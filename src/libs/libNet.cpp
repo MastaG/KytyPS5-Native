@@ -1515,6 +1515,21 @@ static int KYTY_SYSV_ABI Http2ReadDataAsync(int req_id, void* data, size_t size,
 	return 0;
 }
 
+static int KYTY_SYSV_ABI Http2AbortRequest(int req_id) {
+	PRINT_NAME();
+
+	LOGF("\t req_id = %d\n", req_id);
+
+	// Requests stop at the send step here, so an abort has nothing to cancel. It still
+	// reports the same thing the library does: unknown ids fail, known ones succeed.
+	auto request = g_http2_requests.find(req_id);
+	if (request == g_http2_requests.end()) {
+		return HTTP2_ERROR_INVALID_ID;
+	}
+
+	return 0;
+}
+
 static int KYTY_SYSV_ABI Http2DeleteRequest(int req_id) {
 	PRINT_NAME();
 
@@ -1555,6 +1570,7 @@ LIB_DEFINE(InitNet_1_Http2) {
 	LIB_FUNC("YrWX+DhPHQY", LibHttp2::Http2SetSslCallback);
 	LIB_FUNC("rbqZig38AT8", LibHttp2::Http2SendRequest);
 	LIB_FUNC("A+NVAFu4eCg", LibHttp2::Http2SendRequestAsync);
+	LIB_FUNC("IZ-qjhRqvjk", LibHttp2::Http2AbortRequest);
 	LIB_FUNC("o0DBQpFE13o", LibHttp2::Http2GetResponseContentLength);
 	LIB_FUNC("9XYJwCf3lEA", LibHttp2::Http2GetStatusCode);
 	LIB_FUNC("-rdXUi2XW90", LibHttp2::Http2GetAllResponseHeaders);
