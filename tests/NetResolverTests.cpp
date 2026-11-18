@@ -15,6 +15,10 @@ namespace Libs::LibNet {
 void InitNet_1_Net(Loader::SymbolDatabase *symbols);
 }
 
+namespace Libs::LibSsl {
+void InitNet_1_Ssl(Loader::SymbolDatabase *symbols);
+}
+
 namespace {
 
 namespace Network = Libs::Network;
@@ -25,6 +29,8 @@ using StartNtoa = int(KYTY_SYSV_ABI *)(int, const char *, uint32_t *, int, int,
 using StartNtoaMultipleRecords = int(KYTY_SYSV_ABI *)(int, const char *,
                                                       NetResolverInfo *, int,
                                                       int, int);
+using SslGetMemoryPoolStats =
+    int(KYTY_SYSV_ABI *)(int, Network::Net::NetMemoryPoolStats *);
 
 class NetResolverTest : public testing::Test {
 protected:
@@ -189,6 +195,24 @@ TEST_F(NetResolverTest, OfflineBlocksExternalDnsAndSockets) {
   EXPECT_EQ(Network::Net::Sendto(udp, probe, sizeof(probe) - 1, 0, ssdp.data(), ssdp.size()), -1);
   EXPECT_EQ(*Libs::Posix::GetErrorAddr(), Libs::Posix::POSIX_ENETUNREACH);
   EXPECT_EQ(Network::Net::SocketClose(udp), 0);
+}
+
+TEST_F(NetResolverTest, SslMemoryPoolStatsReportInitPoolSize) {
+  Libs::LibSsl::InitNet_1_Ssl(&symbols);
+  const auto get_stats = Function<SslGetMemoryPoolStats>("-PoIzr3PEk0");
+  ASSERT_NE(get_stats, nullptr);
+  const int ssl = Network::Ssl::SslInit(0x24000);
+  Network::Net::NetMemoryPoolStats stats;
+  std::memset(&stats, 0xff, sizeof(stats));
+  ASSERT_EQ(get_stats(ssl, &stats), 0);
+  EXPECT_EQ(stats.pool_size, 0x24000u);
+  EXPECT_EQ(stats.max_inuse_size, 0u);
+  EXPECT_EQ(stats.current_inuse_size, 0u);
+  EXPECT_EQ(stats.reserved, 0);
+  ASSERT_EQ(Network::Ssl::SslTerm(ssl), 0);
+  EXPECT_EQ(get_stats(ssl, nullptr), Network::SSL_ERROR_INVALID_VALUE);
+  EXPECT_EQ(get_stats(ssl, &stats), Network::SSL_ERROR_INVALID_ID);
+  EXPECT_EQ(stats.pool_size, 0u);
 }
 
 } // namespace
