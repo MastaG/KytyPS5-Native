@@ -691,6 +691,9 @@ add_kyty_full_emulator_test(event_flag_tests
 add_kyty_full_emulator_test(semaphore_tests
 	"${KYTY_TESTS_DIR}/SemaphoreTests.cpp")
 
+add_kyty_full_emulator_test(kernel_module_info_tests "${KYTY_TESTS_DIR}/KernelModuleInfoTests.cpp")
+target_link_libraries(kernel_module_info_tests kyty_test_gtest)
+
 add_executable(sync_on_address_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/SyncOnAddressTests.cpp"
 	"${KYTY_SOURCE_DIR}/kernel/syncOnAddress.cpp"
