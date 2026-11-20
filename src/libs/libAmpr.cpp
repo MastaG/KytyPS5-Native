@@ -928,8 +928,27 @@ static bool UpdateCommandBufferTypeFlags(uint64_t command_buffer, uint32_t set_b
 	return true;
 }
 
+// KYTY_AMPR_OWNER_LOOKUP=1 resolves a submitted buffer to the command buffer that owns it (its alias)
+// first, and only then to a state registered at that address (upstream Kyty 91bc5e2e). Unset, a state at
+// the address that still holds commands wins over the owner, as before: if the submitted buffer reuses
+// the header storage of a command buffer that was never destroyed, that stale state runs instead of the
+// owner's commands. Parsed once.
+static bool AmprOwnerLookup() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_AMPR_OWNER_LOOKUP");
+		return v != nullptr && v[0] == '1';
+	}();
+	return on;
+}
+
 static std::unordered_map<uint64_t, CommandBufferState>::iterator
 ResolveCommandBufferStateLocked(uint64_t command_buffer) {
+	if (AmprOwnerLookup()) {
+		const auto alias = g_command_buffer_aliases.find(command_buffer);
+		return g_command_buffers.find(alias != g_command_buffer_aliases.end() ? alias->second
+		                                                                      : command_buffer);
+	}
+
 	auto it = g_command_buffers.find(command_buffer);
 	if (it != g_command_buffers.end() && !it->second.commands.empty()) {
 		return it;
