@@ -285,6 +285,14 @@ void RenderContext::DeleteInterruptEq(LibKernel::EventQueue::KernelEqueue eq, in
 	m_interrupt_eqs.erase(it);
 }
 
+bool AgcEventDataPacked() {
+	static const bool packed = [] {
+		const char* v = std::getenv("KYTY_AGC_EVENT_DATA_PACKED");
+		return v != nullptr && v[0] == '1';
+	}();
+	return packed;
+}
+
 // Every guest end-of-pipe interrupt, from Kyty's command processor or the native tracker, passes the
 // PS5 kernel's dispatch here first. A context with bit 27 set belongs to the kernel: an EOP flip's
 // (sceVideoOutSubmitEopFlip) submits that flip, and any other kernel-internal one is not the title's
@@ -305,6 +313,21 @@ void RenderContext::TriggerInterrupt(int event_id, uint32_t context_id) {
 				registrations.push_back(registration);
 			}
 		}
+	}
+
+	if (AgcEventDataPacked()) {
+		const auto ident = static_cast<uintptr_t>(event_id);
+		auto*      data  = reinterpret_cast<void*>((static_cast<uintptr_t>(context_id) << 16u) | ident);
+		for (const auto& registration: registrations) {
+			const auto result = LibKernel::EventQueue::KernelTriggerEvent(
+			    registration.eq, ident, LibKernel::EventQueue::KERNEL_EVFILT_GRAPHICS, data);
+			if (result == LibKernel::KERNEL_ERROR_EBADF || result == LibKernel::KERNEL_ERROR_ENOENT) {
+				DeleteInterruptEq(registration.eq, registration.event_id);
+				continue;
+			}
+			EXIT_NOT_IMPLEMENTED(result != OK);
+		}
+		return;
 	}
 
 	for (const auto& registration: registrations) {
