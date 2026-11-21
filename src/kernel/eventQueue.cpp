@@ -11,6 +11,7 @@
 #include "libs/libs.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <fmt/format.h>
 #include <limits>
 #include <list>
@@ -200,6 +201,18 @@ int KernelEqueuePrivate::WaitForEvents(KernelEvent* ev, int num, uint32_t micros
 	return 0;
 }
 
+// KYTY_EQUEUE_WAKE_ALL=1 makes AddEvent and TriggerEvent wake every waiter on the queue instead of one
+// (upstream Kyty db7035c3): a level event stays triggered, so each waiter can collect it, and a single
+// wake leaves the others asleep until something else signals. Unset, one waiter is woken as before.
+// Parsed once.
+static bool EqueueWakeAll() {
+	static const bool wake_all = [] {
+		const char* v = std::getenv("KYTY_EQUEUE_WAKE_ALL");
+		return v != nullptr && v[0] == '1';
+	}();
+	return wake_all;
+}
+
 int KernelEqueuePrivate::AddEvent(const KernelEqueueEvent& event) {
 	Common::LockGuard lock(m_mutex);
 
@@ -222,7 +235,11 @@ int KernelEqueuePrivate::AddEvent(const KernelEqueueEvent& event) {
 		m_events.push_back(event);
 	}
 
-	m_cond_var.Signal();
+	if (EqueueWakeAll()) {
+		m_cond_var.SignalAll();
+	} else {
+		m_cond_var.Signal();
+	}
 	return OK;
 }
 
@@ -244,7 +261,11 @@ int KernelEqueuePrivate::TriggerEvent(uintptr_t ident, int16_t filter, void* tri
 			event.triggered = true;
 		}
 
-		m_cond_var.Signal();
+		if (EqueueWakeAll()) {
+			m_cond_var.SignalAll();
+		} else {
+			m_cond_var.Signal();
+		}
 
 		return OK;
 	}
