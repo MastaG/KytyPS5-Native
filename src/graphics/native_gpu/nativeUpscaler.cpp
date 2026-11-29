@@ -3535,12 +3535,22 @@ bool FgHudlessShaderMatch(uint64_t ps) {
 bool FgHudlessWanted() {
 	return g_fg.hl_bytes != 0 && g_fg.state.load(std::memory_order_relaxed) == 2 && FgWanted();
 }
+// The display-copy route: the title composites its own scene into the video-out buffer (an 8_8_8_8 surface, its
+// pixels already encoded) and blends its UI on afterwards, and HLX's composite route is not the one drawing it (then
+// TakeComposite saves the HUD-less frame itself, from HLX's output).
+bool FgHudlessDisplayWanted() {
+	static const bool on = [] { // KYTY_FRAMEGEN_HUDLESS=0 (A/B runs): the display copy off, the frames as without it
+		const char* v = std::getenv("KYTY_FRAMEGEN_HUDLESS");
+		return v == nullptr || v[0] != '0';
+	}();
+	return on && Prof().taa_hl_rgba8 && !CompositeRouteWanted() && FgHudlessWanted();
+}
 namespace {
 bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32_t>& ib, bool mirror_x, bool encoded = false);
 }
 bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t ud_have, std::vector<uint32_t>& ib) {
 	const TitleProfile& P = Prof();
-	if (P.taa_hl_replay || P.taa_hl_rgba8 || P.taa_hl_hash == 0 || ps == 0 || !FgHudlessWanted()) return false; // (rgba8: TakeComposite saves it)
+	if (P.taa_hl_replay || P.taa_hl_rgba8 || P.taa_hl_hash == 0 || ps == 0 || !FgHudlessWanted()) return false; // (rgba8: the display copy after the composite, FgHudlessDisplayCopy)
 	{
 		std::lock_guard lock(g_hl_mutex);
 		auto it = g_hl_shaders.find(ps);
@@ -3620,6 +3630,33 @@ bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile
 	// is A2B10G10R10, matching the presenter's channel conversion.
 	t.fields[3] = 6u | (5u << 3u) | (4u << 6u) | (7u << 9u) | (tile << 20u) | (9u << 28u);
 	return EmitHudless(t, g_fg_translated.load(std::memory_order_acquire), ib, false, true);
+}
+
+bool FgHudlessDisplayCopy(const HudlessDisplay::DisplayTarget& target, std::vector<uint32_t>& ib) {
+	if (!FgHudlessDisplayWanted()) return false;
+	if (const char* why = HudlessDisplay::Refuse(target, g_fg.hl_w, g_fg.hl_h); why != nullptr) {
+		static std::atomic<unsigned> refused {0};
+		if (refused.fetch_add(1) < 3) {
+			LogJson("{\"event\":\"hudless_skipped\",\"why\":\"%s\",\"size\":[%u,%u],\"tile\":%u,\"format\":%u,\"order\":%u,"
+			        "\"samples\":%u,\"dcc\":%u,\"view\":%u,\"capacity\":[%u,%u]}",
+			        why, target.width, target.height, target.tile, target.format, target.order, target.samples, target.dcc ? 1u : 0u,
+			        target.view ? 1u : 0u, g_fg.hl_w, g_fg.hl_h);
+		}
+		return false;
+	}
+	// The display target's own descriptor: the texture unit undoes the tiling, and the shader only repacks the bytes
+	// it loads (fg_hudless.s, an 8_8_8_8 display: the pixels are already what the screen shows, so no sRGB here).
+	ShaderTextureResource t {};
+	uint32_t              words[8] {};
+	HudlessDisplay::Descriptor(target, words);
+	for (unsigned i = 0; i < 8; i++) t.fields[i] = words[i];
+	const bool emitted = EmitHudless(t, g_fg_translated.load(std::memory_order_acquire), ib, false, true);
+	static std::atomic<unsigned> logged {0};
+	if (emitted && logged.fetch_add(1) < 2) {
+		LogJson("{\"event\":\"hudless_display\",\"target\":\"0x%llx\",\"size\":[%u,%u],\"tile\":%u,\"format\":%u,\"order\":%u}",
+		        static_cast<unsigned long long>(target.base), target.width, target.height, target.tile, target.format, target.order);
+	}
+	return emitted;
 }
 
 namespace {
@@ -5387,6 +5424,12 @@ bool FgHudlessWanted() {
 bool FgHudlessShaderMatch(uint64_t) { return false; }
 bool FgHudlessReplayDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
 bool FgHudlessReplayCopy(uint64_t, uint32_t, uint32_t, uint32_t, std::vector<uint32_t>&) { return false; }
+bool FgHudlessDisplayWanted() {
+	return false;
+}
+bool FgHudlessDisplayCopy(const HudlessDisplay::DisplayTarget&, std::vector<uint32_t>&) {
+	return false;
+}
 bool FgHudlessDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) {
 	return false;
 }

@@ -75,6 +75,17 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_pm4_translator_tests)
 endif()
 
+# Frame generation's HUD-less copy of a display target (upscaler/hudlessCopy.h): header-only and pure.
+add_executable(native_gpu_hudless_display_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeGpuHudlessDisplayTests.cpp"
+)
+target_include_directories(native_gpu_hudless_display_tests PRIVATE ${inc_headers})
+
+if(BUILD_TESTING)
+	add_test(NAME native_gpu_hudless_display COMMAND $<TARGET_FILE:native_gpu_hudless_display_tests>)
+	add_dependencies(kyty_tests native_gpu_hudless_display_tests)
+endif()
+
 # Hang watchdog decisions (nativeWatch.h): header-only and pure, so it runs everywhere.
 add_executable(native_gpu_watch_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuWatchTests.cpp"

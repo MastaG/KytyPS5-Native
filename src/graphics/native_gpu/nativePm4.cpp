@@ -7253,6 +7253,40 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 					body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size);
 				}
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+				// The title's own scene composite, into the 8_8_8_8 display it blends its UI onto afterwards, while HLX's
+				// composite route is not the one drawing it (the game's dynamic resolution): once this draw has run the
+				// target holds this frame's scene without UI, so copy it as the frame generation HUD-less frame.
+				if (!skipped && !m_compute_ring && labels && !cond.active && body_count >= 1 && bptr[0] == 3 &&
+				    NativeUpscaler::FgHudlessDisplayWanted() && NativeUpscaler::FgHudlessShaderMatch(raster_ps)) {
+					const uint32_t info = reg(cx, kCbColor0Info), a2 = reg(cx, kCbColor0Attrib2), a3 = reg(cx, kCbColor0Attrib3);
+					NativeUpscaler::HudlessDisplay::DisplayTarget target {};
+					target.base    = (static_cast<uint64_t>(reg(cx, kCbColor0Base)) << 8u) |
+					              (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt) & 0xffu) << 40u);
+					target.width   = ((a2 >> 14u) & 0x3fffu) + 1u;
+					target.height  = (a2 & 0x3fffu) + 1u;
+					target.tile    = (a3 >> 14u) & 31u;
+					target.format  = (info >> 2u) & 0x1fu;
+					target.order   = (info >> 11u) & 0x3u;
+					target.samples = ((reg(cx, kCbColor0Attrib) >> 12u) & 0x7u) + 1u;
+					target.dcc     = (info & kCbDccEnable) != 0;
+					target.view    = reg(cx, kCbColor0View) != 0;
+					// The copy is only ever of a video-out buffer (a draw into another surface with the composite's code
+					// leaves the HUD-less slots alone). FgNoteDisplayWrite answers that without recording it again.
+					std::vector<uint32_t> copy;
+					if (NativeUpscaler::FgNoteDisplayWrite(target.base) && NativeUpscaler::FgHudlessDisplayCopy(target, copy)) {
+						emit_barrier_raw(true); // the composite's colour writes visible to the copy's image reads
+						body.insert(body.end(), copy.begin(), copy.end());
+						body.push_back(Pkt3(IT_EVENT_WRITE, 1, m_compute_ring));
+						body.push_back((4u << 8u) | 7u); // CS_PARTIAL_FLUSH: the copy's stores in memory for the presenter
+						emit_barrier_raw(true);
+						for (const uint32_t off: NativeUpscaler::kTouchedSh) {
+							const auto* v = sh.Find(off);
+							EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, v != nullptr ? *v : 0u), true);
+						}
+					}
+				}
+#endif
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 				if (composite_ud != 0) {
 					EmitSet(body, IT_SET_SH_REG, 0x00Cu + composite_user, PatchSh(0x00Cu + composite_user, reg(sh, 0x00Cu + composite_user)), false);
 					EmitSet(body, IT_SET_SH_REG, 0x00Du + composite_user, PatchSh(0x00Du + composite_user, reg(sh, 0x00Du + composite_user)), false);

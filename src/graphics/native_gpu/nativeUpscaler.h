@@ -22,6 +22,8 @@
 #include <utility>
 #include <vector>
 
+#include "graphics/native_gpu/upscaler/hudlessCopy.h"
+
 namespace NativeUpscaler {
 
 struct Boundary {
@@ -149,8 +151,9 @@ struct FgFrame {
 	uint32_t output_w = 0, output_h = 0;
 	float    jitter[2] {}, mv_scale[2] {}, near_plane = 0, far_plane = 0, fov_y = 0, frame_ms = 0;
 	bool     reset = false;
-	// The frame without its UI at output size (A2B10G10R10, as the display buffer holds it), when the title's profile
-	// names its UI composite (FgHudlessDraw saved it before that draw); else hudless_ok false.
+	// The frame without its UI at output size, as the real frame holds it (R8G8B8A8 for an 8_8_8_8 display,
+	// A2B10G10R10 for a 2_10_10_2 one), when the title's profile names its UI composite (FgHudlessDraw saved it before
+	// that draw, or FgHudlessDisplayCopy after the title's own composite); else hudless_ok false.
 	FgPlane  hudless {};
 	bool     hudless_ok = false;
 };
@@ -167,6 +170,14 @@ bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t ud_have, std::vecto
 // copied on GPU, then the original draw runs with its UI restored. Translator supplies producer/consumer barriers.
 bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib);
 bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile, std::vector<uint32_t>& ib);
+// The title's own composite into an 8_8_8_8 display it blends its UI onto afterwards (taa.hudless
+// "rgba8_composite"), while HLX's composite route is not the one drawing that buffer: frame generation wants the
+// display target copied after that draw, before the UI (a display-wide copy per frame).
+bool FgHudlessDisplayWanted();
+// The translator, after such a composite has run: the dispatch copying its colour target into this frame's HUD-less
+// slot, as the real frame holds the scene (the profile's 8_8_8_8 repack). Refused (with hudless_skipped logged once)
+// when the target is not what the copy can read. True when emitted.
+bool FgHudlessDisplayCopy(const HudlessDisplay::DisplayTarget& target, std::vector<uint32_t>& ib);
 // Presenter thread: the guide buffer once allocated (a new DMA-BUF fd the caller owns), else -1.
 int  FgBufferFd(uint64_t* size, uint64_t* generation);
 // Presenter, at a flip: the set of boundary `want` (the boundary that flip follows, FgFlipBoundary), held until

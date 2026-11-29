@@ -1,0 +1,58 @@
+// A display buffer a title composites its own scene into (taa.hudless "rgba8_composite"): whether the translator can
+// read that colour target through a texture descriptor, and the descriptor itself. Header-only and free of Kyty
+// dependencies, so the decision is tested on its own (tests/NativeGpuHudlessDisplayTests.cpp).
+//
+// The title stretches its render-size scene into an 8_8_8_8 video-out surface (its own tone mapping and dithering,
+// display-referred: the pixels are already what the screen shows) and blends its UI on afterwards. A copy of that
+// target after the composite, before the UI, is the frame FSR 3 interpolates: same size, orientation and encoding as
+// the real frame, so it sees only the UI as the difference between them.
+#pragma once
+#include <cstdint>
+
+namespace NativeUpscaler::HudlessDisplay {
+
+// CB_COLOR0_INFO.FORMAT (Prospero::ChannelLayout::k8_8_8_8).
+inline constexpr uint32_t kChannelLayout8888 = 10;
+// CB_COLOR0_INFO.COMP_SWAP (Prospero::ChannelOrder::kStandard): bytes R,G,B,A, as the presenter's R8G8B8A8 frame.
+inline constexpr uint32_t kChannelOrderStandard = 0;
+// The descriptor's data format (Prospero::BufferFormat::k8_8_8_8UNorm).
+inline constexpr uint32_t kBufferFormat8888Unorm = 56;
+
+// The composite's colour target as the CB registers describe it.
+struct DisplayTarget {
+	uint64_t base = 0; // 40-bit address (CB_COLOR0_BASE and its extension)
+	uint32_t width = 0, height = 0;
+	uint32_t tile = 0;      // CB_COLOR0_ATTRIB3.COLOR_SW_MODE (the surface's tile mode)
+	uint32_t format = 0;    // CB_COLOR0_INFO.FORMAT
+	uint32_t order = 0;     // CB_COLOR0_INFO.COMP_SWAP
+	uint32_t samples = 1;   // CB_COLOR0_ATTRIB.NUM_SAMPLES + 1
+	bool     dcc = false;   // CB_COLOR0_INFO.DCC_ENABLE
+	bool     view = false;  // CB_COLOR0_VIEW: a view onto another base or mip
+};
+
+// Why this target cannot be copied as it is, else nullptr. `cap_w`/`cap_h` are the HUD-less slot's extent.
+inline const char* Refuse(const DisplayTarget& t, uint32_t cap_w, uint32_t cap_h) {
+	if (t.base == 0) return "no display target";
+	if (t.width == 0 || t.height == 0) return "display has no extent";
+	if (t.format != kChannelLayout8888) return "display is not 8_8_8_8";
+	if (t.order != kChannelOrderStandard) return "display is not in the standard channel order";
+	if (t.samples != 1) return "display is multisampled";
+	if (t.dcc) return "display has DCC";
+	if (t.view) return "display is a view onto another base";
+	if (t.tile == 0 || t.tile > 31) return "display is linear (no tile mode a descriptor reads)";
+	if (t.width > cap_w || t.height > cap_h) return "display is larger than the HUD-less slot";
+	return nullptr;
+}
+
+// The descriptor the copy's image_load reads the display through: the surface as the video-out buffer registers it
+// (8_8_8_8 UNORM, standard channels), so the texture unit undoes the tiling and the copy is byte-exact.
+inline void Descriptor(const DisplayTarget& t, uint32_t out[8]) {
+	out[0] = static_cast<uint32_t>(t.base >> 8u);
+	out[1] = static_cast<uint32_t>(t.base >> 40u) | (kBufferFormat8888Unorm << 20u) | (((t.width - 1u) & 3u) << 30u);
+	out[2] = ((t.width - 1u) >> 2u) | ((t.height - 1u) << 14u);
+	// DST_SEL X,Y,Z,W = R,G,B,A (SQ_SEL_X/Y/Z/W = 4,5,6,7); TYPE 9 (a 2-D image); the display's tile mode.
+	out[3] = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u) | (t.tile << 20u) | (9u << 28u);
+	out[4] = out[5] = out[6] = out[7] = 0;
+}
+
+} // namespace NativeUpscaler::HudlessDisplay

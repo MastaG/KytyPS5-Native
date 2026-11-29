@@ -78,6 +78,12 @@ dispatcher return `0x16284`, slots −0xb0/−0xb8/−0x9b30, description store 
 - `KYTY_UPSCALER=auto`: game FSR3 until verified, then HLX FSR 4 (`KYTY_UPSCALER_AUTO=hlx_dlss_e` for DLSS).
   `KYTY_FRAMEGEN=auto`: FSR 3 2× only if the title stays under 50 real FPS with its upscaler running (2× paces the
   title at half the refresh rate). Menu choices cancel the automatic ones.
+- Frame generation's HUD-less frame without HLX's composite route (a title at its own dynamic resolution, still in
+  `taa.hudless` "rgba8_composite"): `FgHudlessDisplayCopy` copies the title's own composite target — the 8_8_8_8
+  video-out buffer, after the composite and before the UI it blends on — into this frame's HUD-less slot. The
+  descriptor comes from the CB registers (`upscaler/hudlessCopy.h`), so the copy is exact (the texture unit undoes
+  the tiling, the shader only repacks 8_8_8_8). FSR then interpolates the scene and takes the UI from the real frame,
+  instead of ghosting the HUD through generated frames. One display-wide copy per real frame.
 
 ## Installing (after a live run)
 

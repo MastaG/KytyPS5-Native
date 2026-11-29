@@ -45,12 +45,12 @@ def load(d, e):
 
 
 def load_hudless(d, e):
-    """The HUD-less frame of dump e (A2B10G10R10), or None."""
+    """The HUD-less frame of dump e (as the real frame's format holds it), or None."""
     if not e.get('hudless'):
         return None
     blob = (d / f"fg-{e['n']:03d}.bin").read_bytes()
     w, h = e['w'], e['h']
-    return colour(blob[e['off'][4]:e['off'][4] + w * h * 4], w, h, VK_A2B10G10R10)
+    return colour(blob[e['off'][4]:e['off'][4] + w * h * 4], w, h, e['vk_format'])
 
 
 def raw10(blob_part, w, h):
