@@ -1,4 +1,6 @@
 #include "kernel/memory.h"
+#include "kernel/memoryBudget.h"
+
 #include <iterator>
 #include <string>
 
@@ -1300,11 +1302,16 @@ void Initialize() {
 	                            3 * INCLUDED_TABLE_MEMORY;
 	const auto memory_budget = GUEST_MEMORY_BUDGET +
 	                           (Loader::SystemContentIsTrinityMode() ? 1216ull * 1024ull * 1024ull : 0);
-	EXIT_IF(g_flexible_memory_size + table_overhead >= memory_budget - RESERVED_CACHE_SIZE);
-	g_guest_memory_size = memory_budget - RESERVED_CACHE_SIZE - table_overhead;
-	LOGF("\t flexible memory size = %" PRIu64 " MiB, direct memory size = %" PRIu64 " MiB\n",
-	     g_flexible_memory_size / (1024ull * 1024ull),
-	     (g_guest_memory_size - g_flexible_memory_size) / (1024ull * 1024ull));
+	// KYTY_DIRECT_MEMORY_MB raises the direct arena past what a console of this mode reports; unset,
+	// the plan is exactly the console's own (see memoryBudget.h for why a title may need more).
+	const auto direct_override = ParseDirectMemoryMiB(std::getenv("KYTY_DIRECT_MEMORY_MB"));
+	const auto plan = PlanGuestMemory(memory_budget, RESERVED_CACHE_SIZE, table_overhead,
+	                                  g_flexible_memory_size, direct_override);
+	EXIT_IF(!plan.valid);
+	g_guest_memory_size = plan.guest_memory;
+	LOGF("\t flexible memory size = %" PRIu64 " MiB, direct memory size = %" PRIu64 " MiB%s\n",
+	     g_flexible_memory_size / (1024ull * 1024ull), plan.direct / (1024ull * 1024ull),
+	     direct_override != 0 ? " (KYTY_DIRECT_MEMORY_MB)" : "");
 
 	// The GEM backing also holds program and runtime memory, past the physical memory (ProgramBacking).
 	const char* gem_env = std::getenv("KYTY_NATIVE_GPU_GEM");
