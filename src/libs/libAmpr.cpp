@@ -43,7 +43,7 @@
 #endif
 
 namespace Common {
-void ArchiveIoStats(uint64_t out[4]); // archive.cpp (build H)
+void ArchiveIoStats(uint64_t out[8]); // archive.cpp (build H); 4..7: ZArchive prefetch asks/bytes/skips/hits
 } // namespace Common
 
 namespace Libs {
@@ -1327,12 +1327,12 @@ static uint64_t DiskReadBytes() {
 static void ReportStreamingIo(double now) {
 	static std::mutex m;
 	static double     last_t = 0;
-	static uint64_t   last_disk = 0, last_io[4] {};
+	static uint64_t   last_disk = 0, last_io[8] {};
 	std::scoped_lock  lock(m);
 	if (last_t != 0 && now - last_t < 5.0) {
 		return;
 	}
-	uint64_t io[4];
+	uint64_t io[8];
 	Common::ArchiveIoStats(io);
 	const uint64_t disk = DiskReadBytes();
 	if (last_t != 0) {
@@ -1340,13 +1340,17 @@ static void ReportStreamingIo(double now) {
 		const uint64_t calls = io[2] - last_io[2];
 		const double   rd_ms = static_cast<double>(io[0] - last_io[0]) / 1e6;
 		const double   cp_ms = static_cast<double>(io[1] - last_io[1]) / 1e6;
+		const uint64_t hits  = io[7] - last_io[7];
 		std::fprintf(stderr,
 		             "[streaming-io] %llu ms window=%.2fs disk=%.0fMB/s archive_out=%.0fMB/s calls=%llu read_avg=%.3fms copy_avg=%.3fms "
-		             "copy_share=%.0f%% reader_busy=%.2f threads\n",
+		             "copy_share=%.0f%% reader_busy=%.2f threads prefetch=%.1fMB/s asks=%llu hits=%.0f%% skip=%llu\n",
 		             static_cast<unsigned long long>(Loader::Timer::GetTimeMs()), secs, static_cast<double>(disk - last_disk) / secs / 1e6,
 		             static_cast<double>(io[3] - last_io[3]) / secs / 1e6, static_cast<unsigned long long>(calls),
 		             calls != 0 ? rd_ms / static_cast<double>(calls) : 0.0, calls != 0 ? cp_ms / static_cast<double>(calls) : 0.0,
-		             rd_ms + cp_ms > 0 ? 100.0 * cp_ms / (rd_ms + cp_ms) : 0.0, (rd_ms + cp_ms) / 1e3 / secs);
+		             rd_ms + cp_ms > 0 ? 100.0 * cp_ms / (rd_ms + cp_ms) : 0.0, (rd_ms + cp_ms) / 1e3 / secs,
+		             static_cast<double>(io[5] - last_io[5]) / secs / 1e6, static_cast<unsigned long long>(io[4] - last_io[4]),
+		             calls != 0 ? 100.0 * static_cast<double>(hits) / static_cast<double>(calls) : 0.0,
+		             static_cast<unsigned long long>(io[6] - last_io[6]));
 	}
 	last_t    = now;
 	last_disk = disk;
@@ -1552,6 +1556,29 @@ static int AprLookahead() {
 	return mode;
 }
 
+// KYTY_APR_PIECE_KB (default 256): the largest piece a read is cut into, at pieces aligned to the file. A piece is one
+// worker's unit and one ZArchive read: on the BC-250 256 KiB of member is ~107 KiB on disk after compression, and 1 MiB
+// is ~430 KiB, which the PCIe 2.0 x2 link serves better at queue depth 8. Larger pieces also mean fewer pieces, so an
+// urgent read waits for less interleaving of a bulk stream. Clamped to 64..4096 KiB.
+static uint64_t AprPieceSize() {
+	static const uint64_t size = [] {
+		const char* v  = std::getenv("KYTY_APR_PIECE_KB");
+		const long  kb = v != nullptr ? std::strtol(v, nullptr, 10) : 0;
+		return static_cast<uint64_t>(kb >= 64 && kb <= 4096 ? kb : 256) * 1024;
+	}();
+	return size;
+}
+
+// KYTY_APR_ARCHIVE_CACHE off (default) opens a Common::File per archive read; 1 keeps one per worker, keyed by file id, so
+// a 256 KiB piece skips the archive path parse and member lookup.
+static bool AprArchiveCache() {
+	static const bool on = [] {
+		const char* p = std::getenv("KYTY_APR_ARCHIVE_CACHE");
+		return p != nullptr && p[0] == '1';
+	}();
+	return on;
+}
+
 // KYTY_LOG_AMM=1: every command as the engine runs it, with the CLOCK_MONOTONIC time.
 static bool LogAmm() {
 	static const bool on = [] {
@@ -1602,13 +1629,12 @@ static bool IsWaitSatisfied(const CommandBufferState::WaitCommand& wait) {
 // of the submission, wait for every read before them. The first command that fails ends the submission with its offset
 // (reads already issued finish first).
 //
-// Reads go to the workers in pieces of up to kPiece bytes cut at kPiece boundaries of the file. A free worker takes a
+// Reads go to the workers in pieces of up to AprPieceSize() bytes cut at its boundaries of the file (KYTY_APR_PIECE_KB). A free worker takes a
 // command that is not a read when one is ready, otherwise the next piece of the most urgent priority with pieces
 // queued (the lower number), in order within a priority: an urgent read waits for one piece, not for the gigabytes of
 // a less urgent stream.
 class CommandEngine {
 public:
-	static constexpr uint64_t kPiece           = 256 * 1024;
 	static constexpr size_t   kMaxPendingReads = 64;
 	static constexpr uint64_t kMaxPendingBytes = 64ull * 1024 * 1024;
 
@@ -1713,9 +1739,10 @@ private:
 		}
 		if (m_engine == Engine::Apr) {
 			std::fprintf(stderr,
-			             "[apr-lookahead] %llu ms mode=%d window=%.2fs submissions=%llu reads=%llu completion_writes=%llu (after a read %llu) "
+			             "[apr-lookahead] %llu ms mode=%d piece=%lluKiB archive_cache=%d window=%.2fs submissions=%llu reads=%llu completion_writes=%llu (after a read %llu) "
 			             "waits=%llu maps=%llu reads_issued_past_writes=%llu reads_issued_for_later_submissions=%llu waits_passed_ahead=%llu\n",
-			             game_ms, AprLookahead(), now - m_timing_start, static_cast<unsigned long long>(m_mix_subs),
+			             game_ms, AprLookahead(), static_cast<unsigned long long>(AprPieceSize() >> 10u), AprArchiveCache() ? 1 : 0,
+			             now - m_timing_start, static_cast<unsigned long long>(m_mix_subs),
 			             static_cast<unsigned long long>(m_mix_reads), static_cast<unsigned long long>(m_mix_writes),
 			             static_cast<unsigned long long>(m_mix_write_after_read), static_cast<unsigned long long>(m_mix_waits),
 			             static_cast<unsigned long long>(m_mix_maps), static_cast<unsigned long long>(m_ahead_past),
@@ -1841,9 +1868,10 @@ private:
 				s.cursor++;
 				continue;
 			}
-			const double queued = m_timing.empty() ? 0.0 : NowSeconds();
+			const double   queued = m_timing.empty() ? 0.0 : NowSeconds();
+			const uint64_t piece  = AprPieceSize();
 			for (uint64_t at = 0; at < r.size;) {
-				const uint64_t next = std::min(r.size, (r.file_offset + at) / kPiece * kPiece + kPiece - r.file_offset);
+				const uint64_t next = std::min(r.size, (r.file_offset + at) / piece * piece + piece - r.file_offset);
 				pieces.push_back({&s, s.cursor, at, next - at, queued});
 				state.pieces_left++;
 				at = next;
@@ -2028,9 +2056,10 @@ private:
 				LogCommand(s.commands[i], OK, s.priority);
 				continue;
 			}
-			const double queued = m_timing.empty() ? 0.0 : NowSeconds();
+			const double   queued = m_timing.empty() ? 0.0 : NowSeconds();
+			const uint64_t piece  = AprPieceSize();
 			for (uint64_t at = 0; at < r.size;) {
-				const uint64_t next = std::min(r.size, (r.file_offset + at) / kPiece * kPiece + kPiece - r.file_offset);
+				const uint64_t next = std::min(r.size, (r.file_offset + at) / piece * piece + piece - r.file_offset);
 				pieces.push_back({&s, i, at, next - at, queued});
 				state.pieces_left++;
 				at = next;
@@ -2467,11 +2496,10 @@ static int ReadHostFileToGuest(uint32_t file_id, const std::filesystem::path& ho
 #endif
 
     const bool archive = Common::IsArchivePath(host_path);
-    static const bool cache_on=[] {const char* p=std::getenv("KYTY_APR_ARCHIVE_CACHE");return p && p[0]=='1';}();
     static thread_local Common::AprArchiveCache cache;
     std::unique_ptr<Common::File> local;
     Common::File* file=nullptr;
-    if (archive && cache_on) file=cache.Get(file_id,host_path);
+    if (archive && AprArchiveCache()) file=cache.Get(file_id,host_path);
     else {
         local=std::make_unique<Common::File>();
         if(local->Open(host_path,Common::File::Mode::Read)) file=local.get();

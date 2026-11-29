@@ -1,6 +1,6 @@
 --- a/include/zarchive/zarchivecommon.h
 +++ b/include/zarchive/zarchivecommon.h
-@@ -256,7 +256,7 @@
+@@ -256,7 +256,7 @@ namespace _ZARCHIVE
  
  			bool IsWithinValidRange(uint64_t fileSize) const
  			{
@@ -19,7 +19,24 @@
  
  #include <filesystem>
  #include <fstream>
-@@ -50,9 +51,15 @@
+@@ -42,6 +43,16 @@ public:
+ 	uint64_t GetFileSize(ZArchiveNodeHandle nodeHandle);
+ 	uint64_t ReadFromFile(ZArchiveNodeHandle nodeHandle, uint64_t offset, uint64_t length, void* buffer);
+ 
++	// Kyty: the counters behind the prefetch fields of "[streaming-io]" (process-wide, cumulative).
++	struct PrefetchStats
++	{
++		uint64_t asks;    // windows handed to readahead()
++		uint64_t bytes;   // archive bytes they covered
++		uint64_t skips;   // windows not asked: past the member, non-contiguous blocks, no descriptor
++		uint64_t hits;    // demand reads whose pread a prefetched window served
++	};
++	static void GetPrefetchStats(PrefetchStats* stats);
++
+ private:
+ 	struct CacheBlock
+ 	{
+@@ -50,9 +61,15 @@ private:
  		// linked-list for LRU
  		CacheBlock* prev;
  		CacheBlock* next;
@@ -36,7 +53,7 @@
  
  	std::vector<uint8_t> m_cacheDataBuffer;
  	std::vector<CacheBlock> m_cacheBlocks;
-@@ -69,6 +76,13 @@
+@@ -69,6 +86,31 @@ private:
  	void RegisterBlock(CacheBlock* block, uint64_t blockIndex);
  	void UnregisterBlock(CacheBlock* block);
  	bool LoadBlock(CacheBlock* block);
@@ -44,15 +61,33 @@
 +	bool ReadRaw(uint64_t offset, void* buffer, uint32_t size);
 +	bool BlockSpan(uint64_t blockIndex, uint64_t* offsetOut, uint32_t* sizeOut) const; // Kyty
 +	bool ReadBlocks(uint64_t firstBlock, uint32_t count, uint8_t* output); // Kyty: one pread for a run of whole blocks
++	bool ReadRange(uint64_t firstBlock, uint32_t count, uint32_t head, uint32_t size, uint8_t* output); // Kyty: one pread for an unaligned range
 +	static bool CoalesceWanted(); // Kyty
 +	CacheBlock* AcquireBlock(uint64_t blockIndex);
 +	void ReleaseBlock(CacheBlock* block);
++
++	// Kyty: a bounded, per-member read-ahead. A title streams a member in 256 KiB pieces read by eight workers
++	// through one shared descriptor, so the kernel's read-ahead, which follows one reader of a descriptor, cannot
++	// track the streams; one explicit readahead() window per piece asks the page cache for the next 256 KiB of the
++	// member (KYTY_ZAR_PREFETCH_KB, 256 by default, 0: off). Not WILLNEED, which did nothing on this btrfs volume.
++	// The window stays small: large read-ahead queued demand reads behind speculative bytes (see PLAN.md).
++	struct PrefetchStream
++	{
++		uint64_t last_end = 0; // furthest end of a read of this member so far
++		uint64_t run      = 0; // bytes read in order
++		uint64_t ahead    = 0; // member offset the page cache was asked for up to
++		double   last     = 0; // when it last read, for expiry
++	};
++	std::mutex m_prefetchMutex;
++	std::unordered_map<ZArchiveNodeHandle, PrefetchStream> m_prefetchStreams; // bounded to 32
++	void PrefetchAfterRead(ZArchiveNodeHandle nodeHandle, uint64_t fileOffset, uint64_t fileSize,
++	                       uint64_t offset, uint64_t size, uint64_t preadUs, uint32_t preadCalls);
  
  	static std::string_view GetName(const std::vector<uint8_t>& nameTable, uint32_t nameOffset);
  
 --- a/src/zarchivereader.cpp
 +++ b/src/zarchivereader.cpp
-@@ -1,7 +1,14 @@
+@@ -1,7 +1,17 @@
 +#include <cstdlib>
 +#include <cstdio>
  #include "zarchive/zarchivereader.h"
@@ -60,6 +95,9 @@
  
  #include <fstream>
 +#include <vector>
++#include <algorithm>
++#include <atomic>
++#include <chrono>
 +#if !defined(_WIN32)
 +#include <fcntl.h>
 +#include <unistd.h>
@@ -67,7 +105,7 @@
  
  #include <zstd.h>
  #include <cassert>
-@@ -14,6 +21,7 @@
+@@ -14,6 +24,7 @@ static uint64_t _ifstream_getFileSize(std::ifstream& file)
  
  static bool _ifstream_readBytes(std::ifstream& file, uint64_t offset, void* buffer, uint32_t size)
  {
@@ -75,7 +113,43 @@
  	file.seekg(offset, std::ios_base::beg);
  	file.read((char*)buffer, size);
  	return file.gcount() == size;
-@@ -80,13 +88,46 @@
+@@ -26,6 +37,35 @@ static uint64_t _getValidElementCount(uint64_t size, uint64_t elementSize)
+ 	return size / elementSize;
+ }
+ 
++namespace
++{
++	// Kyty: the counters behind the prefetch fields of "[streaming-io]" (archive.cpp collects them); process-wide.
++	std::atomic<uint64_t> g_prefetchAsks {0}, g_prefetchBytes {0}, g_prefetchSkips {0}, g_prefetchHits {0};
++
++	// Kyty: a demand pread that comes back faster than the disk answers was served from a prefetched window (a 256 KiB
++	// read from the page cache is copied in tens of microseconds; the BC-250's disk took about 1.2 ms).
++	constexpr uint64_t kPrefetchHitUs = 80;
++
++	uint64_t PrefetchWindow()
++	{
++		static const uint64_t window = [] {
++			const char* v  = std::getenv("KYTY_ZAR_PREFETCH_KB");
++			const long  kb = std::clamp<long>(v != nullptr ? std::strtol(v, nullptr, 10) : 256, 0, 16 * 1024);
++			return (uint64_t)kb << 10u;
++		}();
++		return window;
++	}
++
++	double MonotonicSeconds()
++	{
++		return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
++	}
++
++	// Kyty: the time this thread spent in pread during one ReadFromFile, for the "a prefetched window served it" test.
++	thread_local uint64_t t_preadUs    = 0;
++	thread_local uint32_t t_preadCalls = 0;
++}
++
+ ZArchiveReader* ZArchiveReader::OpenFromFile(const std::filesystem::path& path)
+ {
+ 	std::ifstream file;
+@@ -80,13 +120,47 @@ ZArchiveReader* ZArchiveReader::OpenFromFile(const std::filesystem::path& path)
  	// verify file tree
  	if (fileTree[0].IsFile())
  		return nullptr; // first entry must be root directory
@@ -109,22 +183,23 @@
 +#if !defined(_WIN32)
 +	// Kyty: a descriptor of its own for pread, so blocks load on several threads at once
 +	cfs->m_fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-+	// Kyty: no readahead. Reads are 64 KiB blocks at scattered offsets (or runs of them, read whole below): readahead
-+	// after each filled a slow NVMe link (the BC-250's PCIe 2.0 x2, ~830 MB/s) mostly with bytes nobody read.
-+	// KYTY_ZAR_READAHEAD=1 keeps it.
++	// Kyty: no kernel read-ahead (KYTY_ZAR_READAHEAD=1 keeps it). The kernel follows one reader of a descriptor and a
++	// title reads a member from eight at once, so the reader asks for a bounded window of its own instead
++	// (KYTY_ZAR_PREFETCH_KB, 256 KiB by default; 0: off).
 +	{
 +		const char* v = std::getenv("KYTY_ZAR_READAHEAD");
 +		const bool readahead = v != nullptr && v[0] == '1';
 +		if (cfs->m_fd >= 0 && !readahead)
 +			::posix_fadvise(cfs->m_fd, 0, 0, POSIX_FADV_RANDOM);
-+		std::fprintf(stderr, "ZArchiveReader: %s: readahead %s, whole-block runs %s (KYTY_ZAR_READAHEAD, KYTY_ZAR_COALESCE)\n",
-+		             path.filename().string().c_str(), readahead ? "on" : "off", CoalesceWanted() ? "in one pread" : "block by block");
++		std::fprintf(stderr, "ZArchiveReader: %s: readahead %s, multi-block reads %s, prefetch %llu KiB (KYTY_ZAR_READAHEAD, KYTY_ZAR_COALESCE, KYTY_ZAR_PREFETCH_KB)\n",
++		             path.filename().string().c_str(), readahead ? "on" : "off", CoalesceWanted() ? "in one pread" : "block by block",
++		             (unsigned long long)(PrefetchWindow() >> 10u));
 +	}
 +#endif
  	return cfs;
  }
  
-@@ -97,7 +138,7 @@
+@@ -97,7 +171,7 @@ ZArchiveReader::ZArchiveReader(std::ifstream&& file, std::vector<_ZARCHIVE::Comp
  	m_blockCount = (uint64_t)m_offsetRecords.size() * _ZARCHIVE::ENTRIES_PER_OFFSETRECORD;
  	m_blockDecompressionBuffer.resize(_ZARCHIVE::COMPRESSED_BLOCK_SIZE);
  	// init cache
@@ -133,7 +208,7 @@
  	if ((cacheSize % _ZARCHIVE::COMPRESSED_BLOCK_SIZE) != 0)
  		cacheSize += (_ZARCHIVE::COMPRESSED_BLOCK_SIZE - (cacheSize % _ZARCHIVE::COMPRESSED_BLOCK_SIZE));
  	m_cacheDataBuffer.resize(cacheSize);
-@@ -110,6 +151,8 @@
+@@ -110,6 +184,8 @@ ZArchiveReader::ZArchiveReader(std::ifstream&& file, std::vector<_ZARCHIVE::Comp
  	{
  		m_cacheBlocks[i].blockIndex = 0xFFFFFFFFFFFFFFFF;
  		m_cacheBlocks[i].data = m_cacheDataBuffer.data() + i * _ZARCHIVE::COMPRESSED_BLOCK_SIZE;
@@ -142,7 +217,7 @@
  		m_cacheBlocks[i].prev = prevBlock;
  		m_cacheBlocks[i].next = m_cacheBlocks.data() + i + 1;
  		prevBlock = m_cacheBlocks.data() + i;
-@@ -119,6 +162,10 @@
+@@ -119,6 +195,10 @@ ZArchiveReader::ZArchiveReader(std::ifstream&& file, std::vector<_ZARCHIVE::Comp
  
  ZArchiveReader::~ZArchiveReader()
  {
@@ -153,7 +228,7 @@
  
  }
  
-@@ -218,7 +265,7 @@
+@@ -218,7 +298,7 @@ uint64_t ZArchiveReader::ReadFromFile(ZArchiveNodeHandle nodeHandle, uint64_t of
  {
  	if (nodeHandle >= m_fileTree.size())
  		return 0;
@@ -162,7 +237,16 @@
  	auto& file = m_fileTree.at(nodeHandle);
  	if (!file.IsFile())
  		return 0;
-@@ -236,10 +283,30 @@
+@@ -228,6 +308,8 @@ uint64_t ZArchiveReader::ReadFromFile(ZArchiveNodeHandle nodeHandle, uint64_t of
+ 		return 0;
+ 	uint64_t bytesToRead = std::min(length, (fileSize - offset));
+ 
++	t_preadUs    = 0; // Kyty: measures this call's demand preads for the prefetch hit counter
++	t_preadCalls = 0;
+ 	uint64_t rawReadOffset = fileOffset + offset;
+ 	uint64_t remainingBytes = bytesToRead;
+ 	uint8_t* bufferU8 = (uint8_t*)buffer;
+@@ -236,14 +318,54 @@ uint64_t ZArchiveReader::ReadFromFile(ZArchiveNodeHandle nodeHandle, uint64_t of
  		uint64_t blockIdx = rawReadOffset / _ZARCHIVE::COMPRESSED_BLOCK_SIZE;
  		uint32_t blockOffset = (uint32_t)(rawReadOffset % _ZARCHIVE::COMPRESSED_BLOCK_SIZE);
  		uint32_t stepSize = std::min<uint32_t>(remainingBytes, _ZARCHIVE::COMPRESSED_BLOCK_SIZE - blockOffset);
@@ -170,6 +254,22 @@
 -		if (!block)
 -			return 0;
 -		std::memcpy(bufferU8, block->data + blockOffset, stepSize);
++		// Kyty: a request that spans more than one block (a 1 MiB File::Read, say, which starts and ends inside
++		// blocks): one pread of the whole range instead of a cached head, the run of whole blocks and a cached tail.
++		if (CoalesceWanted() && remainingBytes > _ZARCHIVE::COMPRESSED_BLOCK_SIZE - blockOffset)
++		{
++			const uint64_t lastBlock = (rawReadOffset + remainingBytes - 1) / _ZARCHIVE::COMPRESSED_BLOCK_SIZE;
++			const uint32_t count = (uint32_t)std::min<uint64_t>(lastBlock - blockIdx + 1, 64);
++			const uint32_t rangeSize =
++			    (uint32_t)std::min<uint64_t>(remainingBytes, (uint64_t)count * _ZARCHIVE::COMPRESSED_BLOCK_SIZE - blockOffset);
++			if (ReadRange(blockIdx, count, blockOffset, rangeSize, bufferU8))
++			{
++				rawReadOffset += rangeSize;
++				remainingBytes -= rangeSize;
++				bufferU8 += rangeSize;
++				continue;
++			}
++		}
 +		if (blockOffset == 0 && stepSize == _ZARCHIVE::COMPRESSED_BLOCK_SIZE)
 +		{
 +			// Kyty: a run of whole blocks, whose compressed bytes are contiguous: one pread for all of them
@@ -197,7 +297,15 @@
  		rawReadOffset += stepSize;
  		remainingBytes -= stepSize;
  		bufferU8 += stepSize;
-@@ -325,14 +392,18 @@
+ 	}
++#if defined(__linux__)
++	// Kyty: after the demand read, keep a small window of this member's archive bytes in the page cache.
++	PrefetchAfterRead(nodeHandle, fileOffset, fileSize, offset, bytesToRead, t_preadUs, t_preadCalls);
++#endif
+ 	return bytesToRead;
+ }
+ 
+@@ -325,14 +447,18 @@ bool ZArchiveReader::LoadBlock(CacheBlock* block)
  	// determine offset and size of compressed block
  	auto& record = m_offsetRecords[recordIndex];
  	uint64_t offset = record.baseOffset;
@@ -219,7 +327,7 @@
  		return false;
  	offset += m_compressedDataOffset;
  	if (compressedSize == _ZARCHIVE::COMPRESSED_BLOCK_SIZE)
-@@ -347,10 +418,210 @@
+@@ -347,10 +473,404 @@ bool ZArchiveReader::LoadBlock(CacheBlock* block)
  	return outputSize == _ZARCHIVE::COMPRESSED_BLOCK_SIZE;
  }
  
@@ -229,16 +337,23 @@
 +#if !defined(_WIN32)
 +	if (m_fd >= 0)
 +	{
-+		uint8_t* out = (uint8_t*)buffer;
-+		uint32_t done = 0;
++		const auto began = std::chrono::steady_clock::now();
++		uint8_t*   out   = (uint8_t*)buffer;
++		uint32_t   done  = 0;
++		bool       ok    = true;
 +		while (done < size)
 +		{
 +			const ssize_t n = ::pread(m_fd, out + done, size - done, (off_t)(offset + done));
 +			if (n <= 0)
-+				return false;
++			{
++				ok = false;
++				break;
++			}
 +			done += (uint32_t)n;
 +		}
-+		return true;
++		t_preadUs += (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count();
++		t_preadCalls++;
++		return ok;
 +	}
 +#endif
 +	std::lock_guard<std::mutex> _lock(m_fileMutex);
@@ -288,7 +403,7 @@
 +	return outputSize == _ZARCHIVE::COMPRESSED_BLOCK_SIZE;
 +}
 +
-+// Kyty: KYTY_ZAR_COALESCE=0 reads a run of whole blocks block by block, as before.
++// Kyty: KYTY_ZAR_COALESCE=0 reads multi-block requests block by block, as before.
 +bool ZArchiveReader::CoalesceWanted()
 +{
 +	static const bool on = [] {
@@ -366,6 +481,193 @@
 +	return true;
 +}
 +
++// Kyty: `size` bytes of a request that spans more than one block: `count` blocks from `firstBlock`, starting `head`
++// bytes into the first. The blocks are read with one pread of their compressed bytes, which the writer stores back to
++// back. A block the request covers whole decompresses straight into `output`; the first and last, which it covers in
++// part, into a scratch block. False when the blocks are not contiguous or a read or decompression fails; the caller
++// then reads them the old way (nothing it can see changed: `output` is rewritten whole).
++bool ZArchiveReader::ReadRange(uint64_t firstBlock, uint32_t count, uint32_t head, uint32_t size, uint8_t* output)
++{
++	constexpr uint32_t kMaxRangeBlocks = 64; // as ReadBlocks
++	if (count < 2 || count > kMaxRangeBlocks || head >= _ZARCHIVE::COMPRESSED_BLOCK_SIZE || size == 0)
++		return false;
++	if (firstBlock >= m_blockCount || count > m_blockCount - firstBlock)
++		return false;
++	if (size > (uint64_t)count * _ZARCHIVE::COMPRESSED_BLOCK_SIZE - head)
++		return false;
++	struct Span
++	{
++		uint64_t offset;
++		uint32_t size;
++	};
++	thread_local std::vector<Span> spans;
++	thread_local std::vector<uint8_t> input;
++	thread_local std::vector<uint8_t> scratch;
++	thread_local ThreadDecompressor dec;
++	if (dec.ctx == nullptr)
++		return false;
++	spans.resize(count);
++	for (uint32_t i = 0; i < count; i++)
++	{
++		if (!BlockSpan(firstBlock + i, &spans[i].offset, &spans[i].size))
++			return false;
++		if (i > 0 && spans[i].offset != spans[i - 1].offset + spans[i - 1].size)
++			return false;
++	}
++	const uint64_t total = spans[count - 1].offset + spans[count - 1].size - spans[0].offset;
++	if (input.size() < total)
++		input.resize(total);
++	if (!ReadRaw(spans[0].offset, input.data(), (uint32_t)total))
++		return false;
++	if (scratch.size() < _ZARCHIVE::COMPRESSED_BLOCK_SIZE)
++		scratch.resize(_ZARCHIVE::COMPRESSED_BLOCK_SIZE);
++	const uint64_t requestEnd = (uint64_t)head + size; // in the range's own bytes
++	for (uint32_t i = 0; i < count; i++)
++	{
++		const uint64_t blockStart = (uint64_t)i * _ZARCHIVE::COMPRESSED_BLOCK_SIZE;
++		const uint64_t from = std::max<uint64_t>(head, blockStart);
++		const uint64_t to = std::min<uint64_t>(requestEnd, blockStart + _ZARCHIVE::COMPRESSED_BLOCK_SIZE);
++		if (from >= to)
++			break; // past the end of the request
++		const uint8_t* in = input.data() + (spans[i].offset - spans[0].offset);
++		uint8_t* out = output + (from - head);
++		const uint32_t skip = (uint32_t)(from - blockStart);
++		const uint32_t take = (uint32_t)(to - from);
++		if (spans[i].size == _ZARCHIVE::COMPRESSED_BLOCK_SIZE)
++		{
++			std::memcpy(out, in + skip, take); // stored uncompressed
++		}
++		else if (skip == 0 && take == _ZARCHIVE::COMPRESSED_BLOCK_SIZE)
++		{
++			if (ZSTD_decompressDCtx(dec.ctx, out, _ZARCHIVE::COMPRESSED_BLOCK_SIZE, in, spans[i].size) != _ZARCHIVE::COMPRESSED_BLOCK_SIZE)
++				return false;
++		}
++		else
++		{
++			if (ZSTD_decompressDCtx(dec.ctx, scratch.data(), _ZARCHIVE::COMPRESSED_BLOCK_SIZE, in, spans[i].size) != _ZARCHIVE::COMPRESSED_BLOCK_SIZE)
++				return false;
++			std::memcpy(out, scratch.data() + skip, take);
++		}
++	}
++	return true;
++}
++
++#if defined(__linux__)
++// Kyty: after a demand read, keep one small window of the member's archive bytes in the page cache. A read is
++// sequential when it lies within 2 MiB of the furthest end seen, which is how the out-of-order pieces of one worker
++// pool's stream arrive; the first read of a member and a jump ask for nothing.
++//
++// The window only moves when the reads have consumed the previous one (last_end >= ahead), so at most
++// KYTY_ZAR_PREFETCH_KB of archive bytes are queued per stream. `from`/`to` are member offsets; the compressed bytes of
++// whole 64 KiB blocks are contiguous in the archive (the writer stores them back to back), so one readahead() covers
++// them. readahead(2), not WILLNEED: on the BC-250's btrfs volume WILLNEED had no measurable effect.
++void ZArchiveReader::PrefetchAfterRead(ZArchiveNodeHandle nodeHandle, uint64_t fileOffset, uint64_t fileSize,
++                                       uint64_t offset, uint64_t size, uint64_t preadUs, uint32_t preadCalls)
++{
++	const uint64_t window = PrefetchWindow();
++	if (window == 0 || size == 0)
++		return;
++	uint64_t from = 0;
++	uint64_t to   = 0;
++	{
++		std::lock_guard<std::mutex> _lock(m_prefetchMutex);
++		const double                now = MonotonicSeconds();
++		// 32 streams at most: forget the ones idle for over 2 s, then the one read longest ago.
++		if (m_prefetchStreams.size() >= 32)
++		{
++			for (auto it = m_prefetchStreams.begin(); it != m_prefetchStreams.end();)
++				it = now - it->second.last > 2.0 ? m_prefetchStreams.erase(it) : std::next(it);
++			if (m_prefetchStreams.size() >= 32)
++			{
++				auto oldest = m_prefetchStreams.begin();
++				for (auto it = std::next(oldest); it != m_prefetchStreams.end(); ++it)
++					if (it->second.last < oldest->second.last)
++						oldest = it;
++				m_prefetchStreams.erase(oldest);
++			}
++		}
++		PrefetchStream&   stream   = m_prefetchStreams[nodeHandle];
++		const uint64_t    end      = offset + size;
++		constexpr uint64_t kNear   = 2ull << 20u; // pieces of one stream finish out of order; within this is in order
++		if (stream.last_end == 0)
++		{
++			stream.last_end = end; // the first read of a stream: nothing to go on yet
++			stream.run      = size;
++			stream.ahead    = end;
++		}
++		else if (offset + kNear >= stream.last_end && offset <= stream.last_end + kNear)
++		{
++			// This read began in the window an earlier read asked for and its pread came back off the page cache.
++			const uint64_t hitUs = std::max<uint64_t>(kPrefetchHitUs, size * kPrefetchHitUs / (256ull << 10u));
++			if (preadCalls != 0 && offset < stream.ahead && preadUs / preadCalls <= hitUs)
++				g_prefetchHits.fetch_add(1, std::memory_order_relaxed);
++			stream.run += size;
++			stream.last_end = std::max(stream.last_end, end);
++		}
++		else
++		{
++			stream.last_end = end; // a jump: start over
++			stream.run      = size;
++			stream.ahead    = end;
++		}
++		stream.last = now;
++		// Never after the read that started the stream or a jump (run == size then). Ask only once the reads have
++		// caught up with the previous window, so one window is in flight per stream.
++		if (stream.run <= size || stream.run < (128ull << 10u) || stream.last_end < stream.ahead)
++			return; // not read in order yet, or the window is not consumed: nothing to ask for
++		from = std::max(stream.ahead, stream.last_end);
++		to   = std::min(from + window, fileSize);
++		if (to <= from)
++		{
++			g_prefetchSkips.fetch_add(1, std::memory_order_relaxed); // the end of the member
++			return;
++		}
++		stream.ahead = to;
++	}
++	const uint64_t blockSize  = _ZARCHIVE::COMPRESSED_BLOCK_SIZE;
++	const uint64_t first      = (fileOffset + from) / blockSize;
++	const uint64_t memberLast = (fileOffset + fileSize - 1) / blockSize; // never past the member
++	const uint64_t last       = std::min((fileOffset + to - 1) / blockSize, memberLast);
++	uint64_t       spanStart  = 0;
++	uint64_t       spanEnd    = 0;
++	uint32_t       spanSize   = 0;
++	bool           contiguous = m_fd >= 0 && BlockSpan(first, &spanStart, &spanSize);
++	if (contiguous)
++	{
++		spanEnd = spanStart + spanSize;
++		for (uint64_t block = first + 1; block <= last; block++)
++		{
++			uint64_t blockStart = 0;
++			uint32_t blockBytes = 0;
++			if (!BlockSpan(block, &blockStart, &blockBytes) || blockStart != spanEnd)
++			{
++				contiguous = false;
++				break;
++			}
++			spanEnd += blockBytes;
++		}
++	}
++	if (!contiguous)
++	{
++		g_prefetchSkips.fetch_add(1, std::memory_order_relaxed); // another member's blocks in between: leave it
++		return;
++	}
++	g_prefetchAsks.fetch_add(1, std::memory_order_relaxed);
++	g_prefetchBytes.fetch_add(spanEnd - spanStart, std::memory_order_relaxed);
++	::readahead(m_fd, (off_t)spanStart, (size_t)(spanEnd - spanStart));
++}
++#endif
++
++void ZArchiveReader::GetPrefetchStats(PrefetchStats* stats)
++{
++	if (stats == nullptr)
++		return;
++	stats->asks  = g_prefetchAsks.load(std::memory_order_relaxed);
++	stats->bytes = g_prefetchBytes.load(std::memory_order_relaxed);
++	stats->skips = g_prefetchSkips.load(std::memory_order_relaxed);
++	stats->hits  = g_prefetchHits.load(std::memory_order_relaxed);
++}
++
 +// Kyty: the cached block, loaded by this thread (outside the lock) or by another one it waits for; pinned until
 +// ReleaseBlock. Blocks that are pinned or loading are never recycled.
 +ZArchiveReader::CacheBlock* ZArchiveReader::AcquireBlock(uint64_t blockIndex)
@@ -431,7 +733,7 @@
  		return "";
  	// parse header
  	uint16_t nameLength = nameTable[nameOffset] & 0x7F;
-@@ -359,7 +630,7 @@
+@@ -359,7 +879,7 @@ std::string_view ZArchiveReader::GetName(const std::vector<uint8_t>& nameTable,
  		// extended 2-byte length
  		if (nameOffset + 1 >= nameTable.size())
  			return "";

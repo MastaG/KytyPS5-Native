@@ -28,7 +28,8 @@ static thread_local bool g_archive_host_worker = false;
 void SetArchiveHostWorker(bool enabled) { g_archive_host_worker = enabled; }
 
 // KYTY_LOG_STREAMING_TIMING=1: time in the reader (pread + decompress, on this thread or an archive worker) and in the
-// copy into the caller's (guest) buffer, summed over every ArchiveFile::Read; libAmpr reports them every 5 s.
+// copy into the caller's (guest) buffer, summed over every ArchiveFile::Read; libAmpr reports them every 5 s, with the
+// ZArchive reader's prefetch counters (asks/bytes/skips/hits).
 namespace {
 std::atomic<uint64_t> g_io_read_ns {0}, g_io_copy_ns {0}, g_io_calls {0}, g_io_bytes {0};
 bool                  IoTiming() {
@@ -44,11 +45,17 @@ uint64_t IoNowNs() {
 	return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec);
 }
 } // namespace
-void ArchiveIoStats(uint64_t out[4]) {
+void ArchiveIoStats(uint64_t out[8]) {
 	out[0] = g_io_read_ns.load(std::memory_order_relaxed);
 	out[1] = g_io_copy_ns.load(std::memory_order_relaxed);
 	out[2] = g_io_calls.load(std::memory_order_relaxed);
 	out[3] = g_io_bytes.load(std::memory_order_relaxed);
+	ZArchiveReader::PrefetchStats prefetch {};
+	ZArchiveReader::GetPrefetchStats(&prefetch);
+	out[4] = prefetch.asks;
+	out[5] = prefetch.bytes;
+	out[6] = prefetch.skips;
+	out[7] = prefetch.hits;
 }
 
 // Backends expose immutable metadata and offset-based reads. Cursor management, path routing,
