@@ -7,6 +7,7 @@
 // target after the composite, before the UI, is the frame FSR 3 interpolates: same size, orientation and encoding as
 // the real frame, so it sees only the UI as the difference between them.
 #pragma once
+#include <cstddef>
 #include <cstdint>
 
 namespace NativeUpscaler::HudlessDisplay {
@@ -42,6 +43,35 @@ inline const char* Refuse(const DisplayTarget& t, uint32_t cap_w, uint32_t cap_h
 	if (t.tile == 0 || t.tile > 31) return "display is linear (no tile mode a descriptor reads)";
 	if (t.width > cap_w || t.height > cap_h) return "display is larger than the HUD-less slot";
 	return nullptr;
+}
+
+// Whether a pixel shader's code hash is one of the title's scene composites into the display: the profile's main one
+// (taa.hudless.composite_shader_hash) or one of its further ones (composite_shader_hashes, other output modes).
+inline bool IsComposite(uint64_t hash, uint64_t main, const uint64_t* more, size_t more_count) {
+	if (hash == 0 || main == 0) return false;
+	if (hash == main) return true;
+	for (size_t i = 0; i < more_count; i++) {
+		if (more[i] == hash) return true;
+	}
+	return false;
+}
+
+// A profile's shader hash string: 1..16 hex digits, "0x" allowed in front, nothing after (review ReviewHud1080 #1: a
+// mistyped entry is dropped, never kept as some other hash). False for anything else, or for 0.
+inline bool ParseHash(const char* s, uint64_t* out) {
+	if (s == nullptr) return false;
+	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+	uint64_t v = 0;
+	unsigned n = 0;
+	for (; s[n] != '\0'; n++) {
+		const char c = s[n];
+		const int  d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+		if (d < 0 || n >= 16) return false;
+		v = (v << 4u) | static_cast<uint64_t>(d);
+	}
+	if (n == 0 || v == 0) return false;
+	*out = v;
+	return true;
 }
 
 // The descriptor the copy's image_load reads the display through: the surface as the video-out buffer registers it

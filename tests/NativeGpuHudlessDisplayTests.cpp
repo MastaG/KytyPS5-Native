@@ -12,6 +12,8 @@
 
 using NativeUpscaler::HudlessDisplay::Descriptor;
 using NativeUpscaler::HudlessDisplay::DisplayTarget;
+using NativeUpscaler::HudlessDisplay::IsComposite;
+using NativeUpscaler::HudlessDisplay::ParseHash;
 using NativeUpscaler::HudlessDisplay::Refuse;
 
 namespace {
@@ -122,12 +124,46 @@ void TestDescriptor() {
 	Check((d[2] & 0x3fffu) == (1279u >> 2u) && ((d[2] >> 14u) & 0x3fffu) == 719u, "a 1280x720 display sizes the descriptor");
 }
 
+// GTA VI's composites by code hash (CodeHash64, read from guest memory on the board 29.11): ff9ad6962ce37a33 at output
+// 2160 (the profile's main one, the upscale), 8331313a188faafa at output 1080 (no upscale; the profile's further one).
+// c7603b87d980e3fb is the UI drawn over the display right after the 1080 composite: never a scene composite.
+void TestComposite() {
+	constexpr uint64_t kMain = 0xff9ad6962ce37a33ull, k1080 = 0x8331313a188faafaull, kUi = 0xc7603b87d980e3fbull;
+	const uint64_t     more[] = {k1080};
+	Check(IsComposite(kMain, kMain, more, 1), "the main composite (output 2160)");
+	Check(IsComposite(k1080, kMain, more, 1), "a further composite (output 1080)");
+	Check(!IsComposite(k1080, kMain, nullptr, 0), "a further composite the profile does not list");
+	Check(!IsComposite(kUi, kMain, more, 1), "the UI shader is no scene composite");
+	Check(!IsComposite(0, kMain, more, 1), "an unreadable shader (hash 0)");
+	Check(!IsComposite(k1080, 0, more, 1), "no main composite: the route is off, whatever the further ones");
+	// The display at output 1080 in the slots sized for 4K output: copied at its own size (the presenter gets the
+	// copy's 1920x1080 and copies it 1:1 into a frame of that size).
+	Check(Refuse(Gta6(1920, 1080), 3840, 2160) == nullptr, "a 1920x1080 display in a 3840x2160 slot");
+}
+
+// The profile's composite_shader_hashes entries: a mistyped one is dropped, never read as another hash.
+void TestParseHash() {
+	uint64_t v = 0;
+	Check(ParseHash("8331313a188faafa", &v) && v == 0x8331313a188faafaull, "16 hex digits");
+	Check(ParseHash("0x8331313a188faafa", &v) && v == 0x8331313a188faafaull, "with 0x in front");
+	Check(ParseHash("7cc7d702", &v) && v == 0x7cc7d702ull, "fewer digits");
+	Check(ParseHash("FF9AD6962CE37A33", &v) && v == 0xff9ad6962ce37a33ull, "upper case");
+	v = 1;
+	Check(!ParseHash("18331313a188faafa", &v) && v == 1, "17 digits (would overflow) dropped, the value untouched");
+	Check(!ParseHash("8331313a188faafz", &v), "a non-hex digit");
+	Check(!ParseHash("8331313a188faafa ", &v), "something after the digits");
+	Check(!ParseHash("", &v) && !ParseHash("0x", &v) && !ParseHash(nullptr, &v), "no digits");
+	Check(!ParseHash("0", &v) && !ParseHash("0x0000", &v), "zero (no shader)");
+}
+
 } // namespace
 
 int main() {
 	TestAccept();
 	TestRefuse();
 	TestDescriptor();
+	TestComposite();
+	TestParseHash();
 	std::fprintf(stderr, "NativeGpuHudlessDisplayTests: all passed\n");
 	return 0;
 }

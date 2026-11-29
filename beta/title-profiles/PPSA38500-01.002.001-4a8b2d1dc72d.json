@@ -418,7 +418,11 @@
      0
     ],
     "encoding": "rgba8_composite",
-    "note": "HLX's 4K output, saved at the upscale composite (TakeComposite) as the 8_8_8_8 display holds it; PPSA38500's UI is drawn into its own 4K RGBA8 layer (26e0b7e0) and blended on afterwards (7cc7d702)."
+    "note": "HLX's 4K output, saved at the upscale composite (TakeComposite) as the 8_8_8_8 display holds it; PPSA38500's UI is drawn into its own 4K RGBA8 layer (26e0b7e0) and blended on afterwards (7cc7d702).",
+    "composite_shader_hashes": [
+     "8331313a188faafa"
+    ],
+    "composite_note_1080": "At output 1080 the title draws its scene into the 1920x1080 8_8_8_8 display with 8331313a188faafa (one 3-vertex draw, no upscale), then its UI (c7603b87d980e3fb, ~138 draws): frame generation takes the HUD-less frame after it there."
    }
   }
  }

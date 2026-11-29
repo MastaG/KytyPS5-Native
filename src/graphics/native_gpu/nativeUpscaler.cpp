@@ -3521,14 +3521,21 @@ namespace {
 std::mutex               g_hl_mutex;
 std::map<uint64_t, bool> g_hl_shaders; // pixel shader address -> is the profile's UI composite
 } // namespace
+// The profile's scene composite, or one of its further ones (taa.hudless.composite_shader_hashes: other output modes).
 bool FgHudlessShaderMatch(uint64_t ps) {
- if (Prof().taa_hl_hash == 0 || ps == 0 || !FgHudlessWanted()) return false;
+ const TitleProfile& P = Prof();
+ if (P.taa_hl_hash == 0 || ps == 0 || !FgHudlessWanted()) return false;
  std::lock_guard lock(g_hl_mutex);
  auto it = g_hl_shaders.find(ps);
  if (it == g_hl_shaders.end()) {
   const auto hash = CodeHash64(ps);
   if (hash == 0) return false;
-  it = g_hl_shaders.emplace(ps, hash == Prof().taa_hl_hash).first;
+  const bool composite = HudlessDisplay::IsComposite(hash, P.taa_hl_hash, P.taa_hl_hashes.data(), P.taa_hl_hashes.size());
+  it = g_hl_shaders.emplace(ps, composite).first;
+  if (composite) {
+   LogJson("{\"event\":\"hudless_composite\",\"address\":\"0x%llx\",\"hash\":\"0x%016llx\",\"main\":%u}",
+           static_cast<unsigned long long>(ps), static_cast<unsigned long long>(hash), hash == P.taa_hl_hash ? 1u : 0u);
+  }
  }
  return it->second;
 }
