@@ -742,22 +742,8 @@ struct Generator::Impl {
 		copy(depth, f.depth);
 		copy(motion, f.motion);
 		// The HUD-less frame (this frame's, saved at the title's UI composite) when there is one: what is interpolated.
-		hudless_valid = f.hudless_ok && Hudless().image.image != nullptr && f.hudless.width == real.extent.width &&
-		                f.hudless.height == real.extent.height;
-		if (hudless_valid) {
-			Barrier(command, Hudless().image.image, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
-			        vk::PipelineStageFlagBits2::eAllCommands, vk::AccessFlagBits2::eShaderRead, vk::PipelineStageFlagBits2::eTransfer,
-			        vk::AccessFlagBits2::eTransferWrite);
-			vk::BufferImageCopy region {};
-			region.bufferOffset      = f.hudless.offset;
-			region.bufferRowLength   = f.hudless.pitch;
-			region.imageSubresource  = vk::ImageSubresourceLayers {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
-			region.imageExtent       = vk::Extent3D {f.hudless.width, f.hudless.height, 1};
-			command.copyBufferToImage(buffer, Hudless().image.image, vk::ImageLayout::eTransferDstOptimal, 1, &region);
-			Barrier(command, Hudless().image.image, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eTransferSrcOptimal,
-			        vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite, vk::PipelineStageFlagBits2::eTransfer,
-			        vk::AccessFlagBits2::eTransferRead);
-		}
+		// A frame without one never reuses the previous frame's (it is in another layout and shows other pixels).
+		hudless_valid = f.hudless_ok && UploadHudless(command, real.extent, f.hudless);
 		const Target source = hudless_valid ? Target {Hudless().image.image, real.format, real.extent, real.usage, real.guides, real.linear} : real;
 		// Optical flow's half-size frame (linear filter: a 2x2 box at exactly half).
 		vk::ImageBlit blit {};
@@ -780,6 +766,44 @@ struct Generator::Impl {
 			        vk::AccessFlagBits2::eShaderRead);
 			Hudless().layout = vk::ImageLayout::eShaderReadOnlyOptimal;
 		}
+		return true;
+	}
+
+	// The HUD-less frame (the display after the title's composite, before its UI) into Hudless(): a direct copy when it
+	// is the image's size, else a linear scale through hudless_full (frame generation at a working height). Leaves
+	// Hudless() in TRANSFER_SRC_OPTIMAL, the optical flow's and the vector check's source.
+	bool UploadHudless(vk::CommandBuffer command, vk::Extent2D extent, const NativeUpscaler::FgPlane& p) {
+		hudless_valid = false;
+		if (p.width == 0 || p.height == 0 || p.pitch < p.width || Hudless().image.image == nullptr) return false;
+		using S = vk::PipelineStageFlagBits2; using A = vk::AccessFlagBits2; using L = vk::ImageLayout;
+		vk::BufferImageCopy region {};
+		region.bufferOffset      = p.offset;
+		region.bufferRowLength   = p.pitch;
+		region.bufferImageHeight = 0;
+		region.imageSubresource  = vk::ImageSubresourceLayers {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+		region.imageExtent       = vk::Extent3D {p.width, p.height, 1};
+		if (p.width == extent.width && p.height == extent.height) {
+			Barrier(command, Hudless().image.image, Hudless().layout, L::eTransferDstOptimal, S::eAllCommands,
+			        A::eMemoryRead | A::eMemoryWrite, S::eTransfer, A::eTransferWrite);
+			command.copyBufferToImage(buffer, Hudless().image.image, L::eTransferDstOptimal, 1, &region);
+		} else {
+			if (!WorkingImage(hudless_full, static_cast<vk::Format>(Hudless().info.format), {p.width, p.height})) return false;
+			Barrier(command, hudless_full.image.image, hudless_full.layout, L::eTransferDstOptimal, S::eAllCommands,
+			        A::eMemoryRead | A::eMemoryWrite, S::eTransfer, A::eTransferWrite);
+			command.copyBufferToImage(buffer, hudless_full.image.image, L::eTransferDstOptimal, 1, &region);
+			Barrier(command, hudless_full.image.image, L::eTransferDstOptimal, L::eTransferSrcOptimal, S::eTransfer, A::eTransferWrite,
+			        S::eTransfer, A::eTransferRead);
+			Barrier(command, Hudless().image.image, Hudless().layout, L::eTransferDstOptimal, S::eAllCommands,
+			        A::eMemoryRead | A::eMemoryWrite, S::eTransfer, A::eTransferWrite);
+			Blit(command, hudless_full.image.image, {p.width, p.height}, Hudless().image.image, extent);
+			Barrier(command, hudless_full.image.image, L::eTransferSrcOptimal, L::eShaderReadOnlyOptimal, S::eTransfer, A::eTransferRead,
+			        S::eAllCommands, A::eMemoryRead);
+			hudless_full.layout = L::eShaderReadOnlyOptimal;
+		}
+		Barrier(command, Hudless().image.image, L::eTransferDstOptimal, L::eTransferSrcOptimal, S::eTransfer, A::eTransferWrite,
+		        S::eTransfer, A::eTransferRead);
+		Hudless().layout = L::eTransferSrcOptimal;
+		hudless_valid    = true;
 		return true;
 	}
 
@@ -877,18 +901,7 @@ struct Generator::Impl {
 		hudless_index ^= 1u;
 		hudless_valid = false;
 		using S = vk::PipelineStageFlagBits2; using A = vk::AccessFlagBits2; using L = vk::ImageLayout;
-		if (f.hudless_ok && Hudless().image.image != nullptr && WorkingImage(hudless_full, real.format, {f.hudless.width, f.hudless.height})) {
-			Barrier(command, hudless_full.image.image, hudless_full.layout, L::eTransferDstOptimal, S::eAllCommands, A::eMemoryRead | A::eMemoryWrite, S::eTransfer, A::eTransferWrite);
-			copy(hudless_full, f.hudless);
-			Barrier(command, hudless_full.image.image, L::eTransferDstOptimal, L::eTransferSrcOptimal, S::eTransfer, A::eTransferWrite, S::eTransfer, A::eTransferRead);
-			Barrier(command, Hudless().image.image, Hudless().layout, L::eTransferDstOptimal, S::eAllCommands, A::eMemoryRead | A::eMemoryWrite, S::eTransfer, A::eTransferWrite);
-			Blit(command, hudless_full.image.image, {f.hudless.width, f.hudless.height}, Hudless().image.image, real.extent);
-			Barrier(command, hudless_full.image.image, L::eTransferSrcOptimal, L::eShaderReadOnlyOptimal, S::eTransfer, A::eTransferRead, S::eAllCommands, A::eMemoryRead);
-			hudless_full.layout = L::eShaderReadOnlyOptimal;
-			Barrier(command, Hudless().image.image, L::eTransferDstOptimal, L::eTransferSrcOptimal, S::eTransfer, A::eTransferWrite, S::eTransfer, A::eTransferRead);
-			Hudless().layout = L::eTransferSrcOptimal;
-			hudless_valid = true;
-		}
+		if (f.hudless_ok) UploadHudless(command, real.extent, f.hudless);
 		const Target source = hudless_valid ? Target {Hudless().image.image, real.format, real.extent, Hudless().image.usage, real.guides, real.linear} : real;
 		vk::ImageBlit blit {};
 		blit.srcSubresource = vk::ImageSubresourceLayers {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
