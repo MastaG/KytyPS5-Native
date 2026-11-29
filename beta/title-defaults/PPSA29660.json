@@ -5,6 +5,7 @@
   "present": "Fifo",
   "nativeRt": "1",
   "env": {
+    "KYTY_DIRECT_MEMORY_MB": "12800",
     "KYTY_NATIVE_GPU_VA_EXPLICIT": "1",
     "KYTY_NATIVE_GPU_VA_DEFER": "1",
     "KYTY_NATIVE_GPU_PRESPLIT_EXACT": "1",
