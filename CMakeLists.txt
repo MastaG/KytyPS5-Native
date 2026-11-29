@@ -409,6 +409,12 @@ target_include_directories(scalar_provenance_tests PRIVATE ${inc_headers})
 
 add_executable(build_flags_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/BuildFlagsTests.cpp")
 
+# The physical-memory plan: the console split, the Trinity bonus and KYTY_DIRECT_MEMORY_MB.
+add_executable(memory_budget_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/MemoryBudgetTests.cpp")
+target_link_libraries(memory_budget_tests kyty_test_gtest)
+target_include_directories(memory_budget_tests PRIVATE ${inc_headers})
+
 add_executable(page_manager_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/PageManagerTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/pageManager.cpp"
@@ -745,6 +751,7 @@ if(BUILD_TESTING)
 	add_test(NAME scalar_provenance COMMAND $<TARGET_FILE:scalar_provenance_tests>)
 	add_test(NAME image_page_table COMMAND $<TARGET_FILE:image_page_table_tests>)
 	add_test(NAME memory_tracker COMMAND $<TARGET_FILE:memory_tracker_tests>)
+	add_test(NAME memory_budget COMMAND $<TARGET_FILE:memory_budget_tests>)
 	add_test(NAME page_manager COMMAND $<TARGET_FILE:page_manager_tests>)
 	add_test(NAME build_flags COMMAND $<TARGET_FILE:build_flags_tests>)
 	add_test(NAME archive_file COMMAND $<TARGET_FILE:archive_file_tests>)
@@ -872,6 +879,7 @@ if(BUILD_TESTING)
 		scalar_provenance_tests
 		image_page_table_tests
 		memory_tracker_tests
+		memory_budget_tests
 		page_manager_tests
 		build_flags_tests
 		archive_file_tests
