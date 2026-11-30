@@ -1317,6 +1317,11 @@ void Initialize() {
 	const auto params = Loader::SystemContentGetMemoryParams();
 	if (params.flexible_size != 0) {
 		g_flexible_memory_size = params.flexible_size;
+	} else {
+		// No sce_sys/param.json, none with "kernel", or a zero size: the default, which can be more flexible memory
+		// than the title's console build reserves, and so less direct memory than it expects.
+		std::fprintf(stderr, "memory: no nonzero kernel.flexibleMemorySize in param.json, using the default %llu MiB of flexible memory\n",
+		             static_cast<unsigned long long>(DEFAULT_FLEXIBLE_MEMORY_SIZE / (1024ull * 1024ull)));
 	}
 	g_cpu_table_memory = std::max(params.cpu_table_memory, INCLUDED_TABLE_MEMORY);
 	g_gpu_table_memory = std::max(params.gpu_table_memory, INCLUDED_TABLE_MEMORY);
