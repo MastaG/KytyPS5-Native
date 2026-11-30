@@ -56,8 +56,8 @@ inline bool IsComposite(uint64_t hash, uint64_t main, const uint64_t* more, size
 	return false;
 }
 
-// A profile's shader hash string: 1..16 hex digits, "0x" allowed in front, nothing after (review ReviewHud1080 #1: a
-// mistyped entry is dropped, never kept as some other hash). False for anything else, or for 0.
+// A profile's shader hash string: 1..16 hex digits, "0x" allowed in front, nothing after, so a mistyped entry is
+// dropped instead of being read as some other hash. False for anything else, or for 0.
 inline bool ParseHash(const char* s, uint64_t* out) {
 	if (s == nullptr) return false;
 	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;

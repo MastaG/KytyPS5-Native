@@ -84,6 +84,47 @@ dispatcher return `0x16284`, slots −0xb0/−0xb8/−0x9b30, description store 
   descriptor comes from the CB registers (`upscaler/hudlessCopy.h`), so the copy is exact (the texture unit undoes
   the tiling, the shader only repacks 8_8_8_8). FSR then interpolates the scene and takes the UI from the real frame,
   instead of ghosting the HUD through generated frames. One display-wide copy per real frame.
+  Its cost, measured on the BC-250 with `KYTY_FRAMEGEN_HUDLESS=1` against `0` (the copy off):
+  - setup: output 2160, the title's TAA, FSR 3 2× at working height 1440;
+  - route: one 180 s route replayed from a pad recording, page cache dropped before each run, runs alternated;
+  - the log's `hudless_display` event appears only with the copy on.
+
+  | render | copy | real FPS (median) | p90 low | GPU busy per flip | GPU average |
+  |---|---|---|---|---|---|
+  | 1440 | on | 29.3 / 29.0 | 27.9 / 27.6 | 32.9 / 33.65 ms | 98 / 99.6 % |
+  | 1440 | off | 29.6 / 29.5 | 28.4 / 28.1 | 32.35 / 32.2 ms | 98 / 96.6 % |
+  | 1080 | on | 30.0 (cap) | 29.9 | 30.0 ms | 81.2 % |
+  | 1080 | off | 30.0 (cap) | 29.9 | 26.95 ms | 71.3 % |
+
+  At render 1440 the GPU is the limit and the copy costs about 0.4 real FPS (−1.4 %). At render 1080 both sit at the
+  30 + 30 cap, so the copy shows only in GPU time. A second set at render 1080 (two rounds, rotated order) put the copy
+  at about +5 points of average GPU load, about 1.7 ms of a 33.3 ms frame, and tried lighter synchronisation around it:
+
+  | synchronisation around the copy | GPU average, round 1 / round 2 | mean |
+  |---|---|---|
+  | copy off | 72.4 / 77.2 % | 74.8 % |
+  | full barrier before and after (as shipped) | 77.1 / 82.9 % | 80.0 % |
+  | full barrier before, only `CS_PARTIAL_FLUSH` after | 83.9 / 76.3 % | 80.1 % |
+  | colour caches flushed and GLV/GL1 invalidated before (no L2 write-back or invalidate), only `CS_PARTIAL_FLUSH` after | 78.0 / 79.9 % | 79.0 % |
+
+  The lighter forms made no measurable difference: one point between them against up to seven between rounds of the
+  same mode. So the barriers are not most of the cost.
+
+  Vulkan timestamps in the frame generator (a local diagnostic, render 1080, two runs each way, about 5,700 frames a
+  run) put the presenter's share at +0.45 ms of GPU time per real frame:
+
+  | frame generator stage | copy on | copy off |
+  |---|---|---|
+  | inputs (depth, motion, optical flow's half-size frame) | 0.80 ms | 0.42 ms |
+  | of which the HUD-less upload (3840×2160 buffer → image, then a blit to the 1440 working height) | 0.37 ms | — |
+  | FSR prepare + optical flow | 0.47 ms | 0.47 ms |
+  | interpolation | 1.02 ms | 0.94 ms |
+  | output blit back to 2160 | 0.16 ms | 0.16 ms |
+  | total | 2.45 ms | 2.00 ms |
+
+  The upload is most of it; FSR's use of the HUD-less input adds about 0.08 ms. The rest of the ~1.7 ms (the copy in
+  the title's ring and its barriers) is only known by subtraction from the noisier load figures. Writing the slot at
+  the working height in the title's ring would save the generator the 4K upload and its blit.
 
 ## Installing (after a live run)
 
