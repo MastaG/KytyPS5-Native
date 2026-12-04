@@ -1673,6 +1673,7 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 		                                  [&](uint64_t addr, uint64_t bytes) {
 			                                  return m_presenter.Renderer().DownloadMemoryForDebug(addr, bytes);
 		                                  });
+		Graphics::NativeGpu::ShadowYieldGfxRing();
 		const auto prepare_t0 = std::chrono::steady_clock::now();
 		if (ahead == nullptr) {
 			if (Graphics::NativeGpu::ShadowShowsNativeFrames()) {

@@ -1497,6 +1497,7 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
 		return overlay_wanted && swapchain.PrepareSystemOverlay();
 	}();
 	swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
+	NativeGpu::ShadowYieldGfxRing();
 	return swapchain.Submit(present_scheduler, again);
 }
 
