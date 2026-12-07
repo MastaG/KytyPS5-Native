@@ -1712,6 +1712,23 @@ public:
 			}
 		}
 		m_cv.notify_all();
+		m_poll_events.fetch_add(1, std::memory_order_release);
+		m_poll_cv.notify_all();
+	}
+
+	// Every m_cv.notify_all of the workers' loop: a waiting worker asleep while another one polls (m_poll_cv) wakes too,
+	// as it did on m_cv before (MastaG's tree does this in Wake(), with superkeka ecdcf1e4's m_events, not in this tree).
+	void NotifyWorkers() {
+		m_cv.notify_all();
+		m_poll_events.fetch_add(1, std::memory_order_release);
+		m_poll_cv.notify_all();
+	}
+	// Under m_mutex, before a worker leaves for work or sleeps without polling: a waiting worker that slept while it
+	// polled takes the polling over, so a met wait is still seen within 100 us.
+	void HandPoll() {
+		if (m_poll_sleepers != 0 && !m_polling) {
+			m_poll_cv.notify_one();
+		}
 	}
 
 	void Submit(uint32_t priority, Submission submission) {
@@ -1737,7 +1754,7 @@ public:
 			}
 		}
 		m_queues[priority].push_back(std::move(submission));
-		m_cv.notify_all();
+		NotifyWorkers();
 	}
 
 private:
@@ -1971,7 +1988,7 @@ private:
 			const auto queued = pieces.size();
 			auto* barrier = AdvanceAhead(q, pieces, waiting);
 			if (pieces.size() > queued) {
-				m_cv.notify_all(); // An inline wait may have made new reads ready for sleeping workers.
+				NotifyWorkers(); // An inline wait may have made new reads ready for sleeping workers.
 			}
 			return barrier;
 		}
@@ -2269,8 +2286,9 @@ private:
         if (m_engine == Engine::Apr && direct && direct[0]=='1') Common::SetArchiveHostWorker(true);
 		std::unique_lock lock(m_mutex);
 		while (!stop.stop_requested()) {
-			bool        waiting = false;
-			Submission* barrier = nullptr;
+			const uint64_t seen    = m_poll_events.load(std::memory_order_acquire);
+			bool           waiting = false;
+			Submission*    barrier = nullptr;
 			for (size_t p = 0; p < m_queues.size() && barrier == nullptr; p++) {
 				barrier = Advance(m_queues[p], m_pieces[p], &waiting);
 			}
@@ -2310,6 +2328,7 @@ private:
 						end++;
 					}
 					const bool profile_map = LogStreamingTiming();
+					HandPoll();
 					lock.unlock();
 					size_t                           failed_at     = kNone;
 					int                              failed_rc     = OK;
@@ -2363,7 +2382,7 @@ private:
 					}
 					barrier->cursor += ran;
 					g_queue_order.MapperRan(barrier->seq, barrier->cursor);
-					m_cv.notify_all();
+					NotifyWorkers();
 					continue;
 				}
 #endif
@@ -2375,6 +2394,7 @@ private:
 				const bool va_batch_more =
 				    va_batch && barrier->cursor + 1 < barrier->commands.size() &&
 				    std::holds_alternative<CommandBufferState::AmmMapCommand>(barrier->commands[barrier->cursor + 1].data);
+				HandPoll();
 				lock.unlock();
 				const double started = profile_map ? NowSeconds() : 0.0;
 				if (va_batch) {
@@ -2409,14 +2429,28 @@ private:
 				if (Mapper()) {
 					g_queue_order.MapperRan(barrier->seq, barrier->cursor);
 				}
-				m_cv.notify_all();
+				NotifyWorkers();
 				continue;
 			}
 			auto queue = std::find_if(m_pieces.begin(), m_pieces.end(), [](const auto& pieces) { return !pieces.empty(); });
 			if (queue == m_pieces.end()) {
-				if (waiting) {
+				const auto moved = [&] { return stop.stop_requested() || m_poll_events.load(std::memory_order_acquire) != seen; };
+				// One waiting worker polls (100 us) for a wait to be met (superkeka #68, txjc); the other waiting workers sleep
+				// until an event, or until the poller leaves for work or stops waiting and hands the polling on (HandPoll).
+				// KYTY_APR_ONE_POLLER=0 (live): every waiting worker polls, as before.
+				static const Common::Live::Int one_poller("KYTY_APR_ONE_POLLER", 1);
+				if (waiting && one_poller.Get() == 0) {
 					m_cv.wait_for(lock, std::chrono::microseconds(100));
+				} else if (waiting && !m_polling) {
+					m_polling = true;
+					m_cv.wait_for(lock, std::chrono::microseconds(100));
+					m_polling = false;
+				} else if (waiting) {
+					m_poll_sleepers++;
+					m_poll_cv.wait(lock, [&] { return moved() || !m_polling; });
+					m_poll_sleepers--;
 				} else {
+					HandPoll();
 					m_cv.wait(lock);
 				}
 				continue;
@@ -2426,6 +2460,7 @@ private:
 			const auto& r         = Read(*piece.s, piece.read);
 			const auto* host_file = piece.s->reads[piece.read].host_file;
 			const bool profile_read = LogStreamingTiming();
+			HandPoll();
 			lock.unlock();
 			const double started = profile_read ? NowSeconds() : 0.0;
 			uint64_t  bytes_read = 0;
@@ -2447,7 +2482,7 @@ private:
 				ReportTiming(NowSeconds());
 			}
 			PieceDone(piece, result, bytes_read);
-			m_cv.notify_all();
+			NotifyWorkers();
 		}
 	}
 
@@ -2517,6 +2552,10 @@ private:
 	Engine                              m_engine;
 	std::mutex                          m_mutex;
 	std::condition_variable             m_cv;
+	std::condition_variable             m_poll_cv;                   // waiting workers while another one polls
+	bool                                m_polling       = false;     // under m_mutex: a worker polls for a wait
+	uint32_t                            m_poll_sleepers = 0;         // under m_mutex: waiting workers on m_poll_cv
+	std::atomic<uint64_t>               m_poll_events {0};           // NotifyWorkers calls, for a poll sleeper's wait
 	std::vector<std::deque<Submission>> m_queues;
 	std::vector<std::deque<Piece>>      m_pieces; // the pieces of each priority's reads, in order
 	std::vector<PriorityTiming>         m_timing;
