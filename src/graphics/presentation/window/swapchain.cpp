@@ -1549,6 +1549,10 @@ void Presenter::Impl::RenderAhead(Frame& frame) {
 
 void Presenter::Impl::DrawWanted() {
 	while (!wanted.empty()) {
+		if (FrameGen::Enabled() || fg_real != nullptr || !fg_reals.empty()) {
+			wanted.clear(); // (bc250) frame generation came on meanwhile (see RenderAhead)
+			return;
+		}
 		Frame& frame = *wanted.front().frame;
 		if (!frame.busy || frame.serial != wanted.front().serial) {
 			wanted.pop_front(); // its flip is gone
@@ -1556,10 +1560,9 @@ void Presenter::Impl::DrawWanted() {
 		}
 		const auto visual = GetSystemOverlayVisualState();
 		// An animating overlay is drawn at its vblank; a direct flip, a resize and a colour space change go the
-		// whole way through Present. So does frame generation: a flip's vblank then shows a generated frame or one
-		// from its own queue (TryFrameGen, DynamicTick), not this frame, and an image drawn ahead would be wasted.
+		// whole way through Present (frame generation is handled above).
 		if (direct != nullptr || visual.active || frame.blank || !swapchain.Exists() || swapchain.ImageCount() == 0 ||
-		    FrameGen::Enabled() || swapchain.HdrChanges(frame.IsHdr()) || swapchain.NeedsResize()) {
+		    swapchain.HdrChanges(frame.IsHdr()) || swapchain.NeedsResize()) {
 			return;
 		}
 		const auto stale = std::find_if(ahead.begin(), ahead.end(), Stale);
