@@ -1536,8 +1536,12 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
 // queued with that copy, behind the frame's own work, and not at the vblank behind whatever the title queued since.
 // Present hands the image over at the flip's vblank. Nothing is acquired that could block.
 void Presenter::Impl::RenderAhead(Frame& frame) {
-	if (FrameGen::Enabled()) {
-		return; // (see DrawWanted: not drawn ahead, so not queued for it either)
+	// (bc250) While frame generation is on, or still holds real frames after it went off, every frame goes the whole
+	// way through Present: which frame a vblank shows (a generated one, the real one a vblank later, Dynamic's ticks)
+	// is decided there, and images held ahead next to the ones frame generation acquires could exhaust the swapchain.
+	// The copy ahead (FlipQueue::PrepareAhead) still serves frame generation: it is the real frame it works from.
+	if (FrameGen::Enabled() || fg_real != nullptr || !fg_reals.empty()) {
+		return;
 	}
 	wanted.push_back({&frame, frame.serial});
 	DrawWanted();
