@@ -113,6 +113,7 @@ void Convolves(uint32_t block, uint32_t ring_blocks, uint32_t filter_blocks, uin
 		// Nothing is computed before the batch starts: a title may still prepare its buffers.
 		Acm::AcmBatchId batch = 0;
 		Check(Acm::AcmBatchStartBuffers(1, 0, nullptr, nullptr, &batch) == 0, "AcmBatchStartBuffers");
+		Check(Acm::AcmBatchWait(1, batch, 0) == 0, "AcmBatchWait"); // (KYTY_ACM_ASYNC=1: the job runs on the ACM thread)
 		if (reuse) {
 			history.samples    = ring;
 			tap_buffer.samples = taps;
@@ -246,6 +247,7 @@ void ConvolvesTitleSpectra(uint32_t block, uint32_t ring_blocks, uint32_t filter
 		Check(Acm::AcmConvReverbSharedInput(nullptr, 1, &input, 1, filters, &gain, outputs) == 0, "AcmConvReverbSharedInput");
 		Acm::AcmBatchId batch = 0;
 		Check(Acm::AcmBatchStartBuffers(1, 0, nullptr, nullptr, &batch) == 0, "AcmBatchStartBuffers");
+		Check(Acm::AcmBatchWait(1, batch, 0) == 0, "AcmBatchWait"); // (KYTY_ACM_ASYNC=1: the job runs on the ACM thread)
 		for (uint32_t i = 0; i < block; i++) {
 			const size_t t      = static_cast<size_t>(s) * block + i;
 			double       expect = 0.0;

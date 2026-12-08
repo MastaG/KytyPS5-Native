@@ -1109,9 +1109,12 @@ static bool acm_async() {
 	}();
 	return on;
 }
-static std::mutex                                              g_acm_async_mutex;
-static std::condition_variable                                 g_acm_async_cv, g_acm_async_done_cv;
-static std::deque<std::pair<uint32_t, std::vector<AcmConvJob>>> g_acm_async_queue;
+// Never destroyed (as superkeka's AcmWorkState, ad07b31b): the thread waits on them for good, and a condition variable
+// destroyed at exit while a thread waits on it blocks the exit.
+static std::mutex&                                              g_acm_async_mutex   = *new std::mutex;
+static std::condition_variable&                                 g_acm_async_cv      = *new std::condition_variable;
+static std::condition_variable&                                 g_acm_async_done_cv = *new std::condition_variable;
+static std::deque<std::pair<uint32_t, std::vector<AcmConvJob>>>& g_acm_async_queue  = *new std::deque<std::pair<uint32_t, std::vector<AcmConvJob>>>;
 static uint32_t                                                g_acm_async_done = 0; // the last batch the thread finished
 static uint64_t g_acm_async_waits = 0, g_acm_async_blocked = 0, g_acm_async_blocked_ns = 0;
 static void acm_async_start(uint32_t batch, std::vector<AcmConvJob>&& jobs) {
