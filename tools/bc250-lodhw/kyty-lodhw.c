@@ -257,6 +257,9 @@ static void ScheduleMemCleanup(void) {
 // through hidraw (SDL's HIDAPI driver), which the grab does not touch. The grab goes once the last holder has
 // gone, so the desktop has its touch pad back; the helper rescans every kPadScanMs for controllers connected
 // later. A global udev rule (LIBINPUT_IGNORE_DEVICE) took the touch pad from the desktop as well.
+// The same goes for the keyboard and mouse a Steam Controller (2026) presents itself (its firmware's "lizard mode",
+// 28DE:1302/1303/1304): over USB its A sent Enter next to the gamepad's A, which reached the title through the
+// compositor as Options (KytyPS5's default Enter binding). Steam and SDL read that controller through hidraw.
 // KYTY_LODHW_PAD_GRAB=0 in the service's environment turns it off.
 static const unsigned kPadScanMs = 1000;
 enum { kPadMax = 8 };
@@ -276,6 +279,34 @@ static int PadIsControllerTouchpad(const char* name) {
 	static const char kSuffix[] = "Wireless Controller Touchpad";
 	const size_t      n         = strlen(name);
 	return n >= sizeof(kSuffix) - 1 && strcmp(name + n - (sizeof(kSuffix) - 1), kSuffix) == 0;
+}
+
+// The keyboard/mouse node of a Steam Controller (2026): name "... Steam Controller", USB ids 28DE:1302/1303/1304.
+static int PadIsSteamControllerLizard(const char* sysdir, const char* name) {
+	if (strstr(name, "Steam Controller") == NULL) {
+		return 0;
+	}
+	char     path[320];
+	unsigned vid = 0, pid = 0;
+	snprintf(path, sizeof(path), "%s/device/id/vendor", sysdir);
+	FILE* f = fopen(path, "re");
+	if (f == NULL || fscanf(f, "%x", &vid) != 1) {
+		if (f != NULL) {
+			fclose(f);
+		}
+		return 0;
+	}
+	fclose(f);
+	snprintf(path, sizeof(path), "%s/device/id/product", sysdir);
+	f = fopen(path, "re");
+	if (f == NULL || fscanf(f, "%x", &pid) != 1) {
+		if (f != NULL) {
+			fclose(f);
+		}
+		return 0;
+	}
+	fclose(f);
+	return vid == 0x28de && (pid == 0x1302 || pid == 0x1303 || pid == 0x1304);
 }
 
 static void PadForget(unsigned i, const char* why) {
@@ -316,7 +347,7 @@ static void PadScan(void) {
 			const int got = fgets(name, sizeof(name), f) != NULL;
 			fclose(f);
 			name[strcspn(name, "\n")] = '\0';
-			if (!got || !PadIsControllerTouchpad(name)) {
+			if (!got || (!PadIsControllerTouchpad(name) && !PadIsSteamControllerLizard(g.gl_pathv[k], name))) {
 				continue;
 			}
 			const char* base = strrchr(g.gl_pathv[k], '/');

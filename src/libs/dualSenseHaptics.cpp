@@ -3,7 +3,9 @@
 #include "common/liveFlags.h"
 #include "common/logging/log.h"
 #include "common/threads.h"
+#include "libs/controller.h"
 #include "libs/dualSenseBluetooth.h"
+#include "libs/steamGripHaptics.h"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -80,6 +82,17 @@ void StatLine(Stream* stream, int controller, bool wireless) {
 	Common::Live::Stat(line);
 	s          = {};
 	s.start_ms = now;
+}
+
+// KYTY_PAD_HAPTIC_RUMBLE=0: a pad without haptic audio (not a DualSense, not a Steam Controller (2026)) gets no rumble
+// made from the title's haptics; its normal vibration requests (scePadSetVibration) still rumble it. Some titles stream
+// a vehicle's engine through the haptics port, which then rumbles the pad without a break while driving.
+bool HapticRumbleOff() {
+	static const bool off = [] {
+		const char* v = SDL_getenv("KYTY_PAD_HAPTIC_RUMBLE");
+		return v != nullptr && v[0] == '0' && v[1] == '\0';
+	}();
+	return off;
 }
 
 bool BluetoothHapticsOff() {
@@ -411,6 +424,12 @@ uint64_t Queue(Stream* stream, int controller, const void* data, uint32_t frames
 		return 0;
 	}
 	const bool is_dualsense = IsDualSenseId(controller);
+	// The DualSense backend drives one pad, player 1's. Another player's DualSense gets no haptic audio (a vibration port
+	// plays nowhere, a speaker port on the main output); before, it played on player 1's pad. Steam Controllers (2026)
+	// and the rumble of other pads follow their own player.
+	if (is_dualsense && controller != Controller::GetActiveControllerId()) {
+		return 0;
+	}
 	const bool bt_motors = is_dualsense && BluetoothHapticsOff() && IsWireless(controller);
 	if (bt_motors && !stream->motor_logged) {
 		stream->motor_logged = true;
@@ -422,9 +441,43 @@ uint64_t Queue(Stream* stream, int controller, const void* data, uint32_t frames
 		stream->next_check = 0;
 		return 0;
 	}
+	// A Steam Controller (2026) (KYTY_STEAM_GRIP_HAPTICS=1, guarded by its USB ids): the haptics play on its grips.
+	if (!stream->speaker && !is_dualsense && SteamGrip::Claims(controller)) {
+		CloseDevice(stream);
+		stream->next_check = 0;
+		stream->buffer.assign(static_cast<size_t>(frames) * 2, 0.0f);
+		for (uint32_t frame = 0; frame < frames; frame++) {
+			for (uint32_t ch = 0; ch < 2; ch++) {
+				const auto src_ch = channels == 1 ? 0 : ch;
+				const auto index  = (static_cast<size_t>(first_frame) + frame) * channels + src_ch;
+				float      value  = is_float ? static_cast<const float*>(data)[index]
+				                             : static_cast<const int16_t*>(data)[index] / 32768.0f;
+				stream->stat.raw_sq[ch] += static_cast<double>(value) * value;
+				value *= volume[src_ch] / 32768.0f * gain * (gains != nullptr ? gains[src_ch] : 1.0f);
+				stream->stat.out_sq[ch] += static_cast<double>(value) * value;
+				stream->buffer[static_cast<size_t>(frame) * 2 + ch] = value;
+			}
+		}
+		const uint64_t queued_us = SteamGrip::Queue(controller, stream->buffer.data(), frames, stream->freq);
+		if (queued_us != 0) {
+			stream->stat.blocks++;
+			stream->stat.frames += frames;
+			stream->stat.channels  = channels;
+			stream->stat.volume[0] = volume[0];
+			stream->stat.volume[1] = volume[channels > 1 ? 1 : 0];
+			stream->stat.gain[0]   = gains != nullptr ? gains[0] : 1.0f;
+			stream->stat.gain[1]   = gains != nullptr ? gains[channels > 1 ? 1 : 0] : 1.0f;
+			stream->stat.scale     = gain;
+			StatLine(stream, controller, false);
+			return queued_us;
+		}
+	}
 	if (!stream->speaker && (!is_dualsense || bt_motors)) {
 		CloseDevice(stream);
 		stream->next_check = 0;
+		if (!is_dualsense && HapticRumbleOff()) {
+			return static_cast<uint64_t>(frames) * 1000000 / stream->freq;
+		}
 		// Non-DualSense pads have no haptic audio path: approximate it with the rumble motors.
 		float peak[2] = {0.0f, 0.0f};
 		for (uint32_t frame = 0; frame < frames; frame++) {
@@ -442,8 +495,10 @@ uint64_t Queue(Stream* stream, int controller, const void* data, uint32_t frames
 		};
 		const uint16_t low  = to_motor(peak[0]);
 		const uint16_t high = to_motor(peak[1]);
-		if (bt_motors) {
-			// Nonzero values at most every MOTOR_MIN_MS (the newest block wins); one zero when it goes silent.
+		{
+			// Nonzero values at most every MOTOR_MIN_MS (the newest block wins); one zero when it goes silent. A rumble
+			// request per audio block (~200 a second) was more than an Xbox pad over Bluetooth takes: the requests
+			// queued up and played on after the title had closed (issue #18).
 			const auto now    = SDL_GetTicks();
 			const bool silent = low == 0 && high == 0;
 			const bool was_on = stream->motor_low != 0 || stream->motor_high != 0;
@@ -457,7 +512,7 @@ uint64_t Queue(Stream* stream, int controller, const void* data, uint32_t frames
 		SDL_LockJoysticks();
 		if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(controller));
 		    pad != nullptr) {
-			(void) SDL_RumbleGamepad(pad, low, high, bt_motors ? 150 : 100);
+			(void) SDL_RumbleGamepad(pad, low, high, 150);
 		}
 		SDL_UnlockJoysticks();
 		return static_cast<uint64_t>(frames) * 1000000 / stream->freq;
@@ -551,7 +606,8 @@ uint64_t Queue(Stream* stream, int controller, const void* data, uint32_t frames
 
 bool SetVibration(int controller, uint8_t large_motor, uint8_t small_motor, uint32_t duration_ms) {
 	if (!IsDualSenseId(controller)) {
-		return false;
+		// The grips of a Steam Controller (2026) play the haptics: its rumble would fight them meanwhile.
+		return SteamGrip::Busy(controller);
 	}
 	Common::LockGuard lock(g_mutex);
 	SelectController(controller);
@@ -563,6 +619,7 @@ bool SetVibration(int controller, uint8_t large_motor, uint8_t small_motor, uint
 }
 
 void Shutdown() {
+	SteamGrip::Shutdown();
 	DualSenseBluetooth::Shutdown();
 	Common::LockGuard lock(g_mutex);
 	SelectController(-1);

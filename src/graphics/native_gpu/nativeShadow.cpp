@@ -3985,7 +3985,8 @@ public:
 			}
 			std::fprintf(stderr, "native shadow: reserved gfx VMID %u now serves PASID %u, not ours (%u); following the VMID per flip\n",
 			             m_ps5_gfx_vmid, pasid, m_ps5_pasid);
-			m_ps5_vmid_fixed = false;
+			m_ps5_vmid_fixed          = false;
+			m_ps5_gfx_align_by_kernel = false; // the kernel's DWORD stays on the reserved VMID; the helper follows ours
 			m_fixed_gfx_vmid.store(0, std::memory_order_relaxed);
 		}
 		const uint32_t vmid = m_ps5_hw.GfxVmid(m_ps5_pasid);
@@ -5582,7 +5583,24 @@ private:
 			return;
 		}
 		const uint32_t after = GfxVmidMaskLocked(m_ps5_pasid);
-		const uint32_t vmid  = ReservedGfxVmid(before, after);
+		uint32_t       vmid  = ReservedGfxVmid(before, after);
+		// align: the kernel keeps DWORD on the reserved VMID itself (across resets), and names it.
+		uint32_t kernel_vmid = 0;
+		if ((m_ps5_regs & kPs5Align) != 0) {
+			const int ra = m_submitter->AlignReservedGfxVmid(&kernel_vmid);
+			if (ra == 0) {
+				m_ps5_gfx_align_by_kernel = true;
+				std::fprintf(stderr, "native shadow: gfx VMID %u alignment mode DWORD, kept by the kernel (AMDGPU_VM_OP_BC250_ALIGN)\n",
+				             kernel_vmid);
+				if (vmid != 0 && vmid != kernel_vmid) {
+					std::fprintf(stderr, "native shadow: the IH LUT named gfx VMID %u, the kernel %u; the kernel's is used\n", vmid, kernel_vmid);
+				}
+				vmid = kernel_vmid;
+			} else {
+				std::fprintf(stderr, "native shadow: no AMDGPU_VM_OP_BC250_ALIGN (%s); the helper writes the gfx VMID's alignment mode\n",
+				             std::strerror(-ra));
+			}
+		}
 		if (vmid == 0) {
 			std::fprintf(stderr, "native shadow: gfx VMID reserved but not identified (LUT mask 0x%02x, 0x%02x before); "
 			                     "per-VMID PS5 registers follow it per flip\n", after, before);
@@ -5622,8 +5640,11 @@ private:
 			// PRIVATE_BASE 0x7000, SHARED_BASE 0x8000; amdgpu has 0x1000/0x2000 for gfx VMIDs, KFD 0x2/0x1.
 			Ps5Reg("SH_MEM_BASES", where, kPs5ShMemBases, LodStatsHw::SelVmid(vmid), 0x80007000u, 0xffffffffu);
 		}
-		if ((m_ps5_regs & kPs5Align) != 0) {
-			// ALIGNMENT_MODE [3:2]: 0 DWORD, 3 UNALIGNED (what amdgpu and KFD write).
+		const bool by_kernel = vmid < 8 ? m_ps5_gfx_align_by_kernel && vmid == m_ps5_gfx_vmid
+		                                : KfdAlignDwordByKernel().load(std::memory_order_acquire);
+		if ((m_ps5_regs & kPs5Align) != 0 && !by_kernel) {
+			// ALIGNMENT_MODE [3:2]: 0 DWORD, 3 UNALIGNED (what amdgpu and KFD write). KFD's VMIDs (8-15) only on a
+			// kernel without the per-process flag (KfdAlignDwordWanted): there KFD keeps it for this process alone.
 			Ps5Reg("SH_MEM_CONFIG", where, kPs5ShMemConfig, LodStatsHw::SelVmid(vmid), 0u, 0xcu);
 		}
 	}
@@ -7880,6 +7901,7 @@ private:
 	uint32_t              m_ps5_pasid    = 0;
 	uint32_t              m_ps5_gfx_vmid = 0; // the gfx VMID the per-VMID settings are on now
 	bool                  m_ps5_vmid_fixed  = false; // m_ps5_gfx_vmid is reserved for this VM (InitPs5Regs)
+	bool                  m_ps5_gfx_align_by_kernel = false; // align: amdgpu keeps DWORD on the reserved gfx VMID
 	uint32_t              m_ps5_fixed_checks = 0;
 	std::atomic<uint32_t> m_fixed_gfx_vmid {0}; // the reserved gfx VMID for the watchdog; 0 = ask op 13
 	LabelOracle*          m_label_oracle = nullptr;

@@ -1,6 +1,6 @@
 {
   "env": {
     "KYTY_NATIVE_GPU_KFD_FLUSH_ON_MAP": "1",
-    "KYTY_NATIVE_GPU_ATOMIC_ALIGN": "1"
+    "KYTY_NATIVE_GPU_PS5_REGS": "hqd,kfd_gds,shmem,align"
   }
 }

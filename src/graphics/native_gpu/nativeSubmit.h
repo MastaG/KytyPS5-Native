@@ -584,6 +584,22 @@ public:
 		return prime.submitted && prime.completed && !prime.timed_out ? 0 : -ETIMEDOUT;
 	}
 
+	// (bc250) AMDGPU_VM_OP_BC250_ALIGN (linux-cachyos-bc250 0041): SH_MEM_CONFIG DWORD alignment on the reserved
+	// gfx VMID, kept by amdgpu across resets and resume and put back to UNALIGNED when the fd closes. 0 and the VMID
+	// in *vmid, or -errno (-EINVAL on a kernel without it, which has no such op either).
+	int AlignReservedGfxVmid(uint32_t* vmid) {
+		static constexpr uint32_t kVmOpBc250Align = 0xbc26, kAlignDword = 1u;
+		union drm_amdgpu_vm vm;
+		std::memset(&vm, 0, sizeof(vm));
+		vm.in.op    = kVmOpBc250Align;
+		vm.in.flags = kAlignDword;
+		const int r = Ioctl(m_drm_fd, DRM_IOCTL_AMDGPU_VM, &vm);
+		if (r == 0) {
+			*vmid = static_cast<uint32_t>(vm.out.flags);
+		}
+		return r;
+	}
+
 	Result Submit(std::span<const uint32_t> ib, const std::vector<uint32_t>& bo_handles,
 	              double timeout_sec, RingTarget target = {}) {
 		Result res;

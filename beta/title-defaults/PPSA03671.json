@@ -4,6 +4,7 @@
   "upscale_output": "3840x2160",
   "framegen": "fsr3",
   "env": {
-    "KYTY_AMM_APR_ORDER": "0"
+    "KYTY_AMM_APR_ORDER": "0",
+    "KYTY_NATIVE_GPU_POPS_SLEEP": "64"
   }
 }
