@@ -168,7 +168,8 @@ double FromHalf(uint16_t h) {
 
 // A filter the title made itself: packed blocks of half-float spectra, the last ones short (their length in the
 // buffer's metadata), never through sceAcm_FFT. The output must be the convolution with the samples those spectra hold.
-void ConvolvesTitleSpectra(uint32_t block, uint32_t ring_blocks, uint32_t filter_blocks, uint32_t steps, float gain) {
+void ConvolvesTitleSpectra(uint32_t block, uint32_t ring_blocks, uint32_t filter_blocks, uint32_t steps, float gain,
+                           bool reused_slot = false) {
 	std::mt19937                          rng(block * 17u + filter_blocks);
 	std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
 	std::vector<double>                   h(static_cast<size_t>(filter_blocks) * block);
@@ -211,6 +212,15 @@ void ConvolvesTitleSpectra(uint32_t block, uint32_t ring_blocks, uint32_t filter
 	const size_t used = packed.size();
 	packed.resize(static_cast<size_t>(filter_blocks) * block * 2 + 64, 0x7c00);
 	for (size_t i = used; i < packed.size(); i++) packed[i] = static_cast<uint16_t>(0x5000u + (i * 7919u) % 0x2000u);
+	if (reused_slot) {
+		// The memory was an sceAcm_FFT output slot before the title freed it and wrote its own spectra there.
+		const std::vector<uint16_t> written = packed;
+		std::vector<float>          samples(2 * static_cast<size_t>(block), 0.25f);
+		const void*                 fft_in[1]  = {samples.data()};
+		void*                       fft_out[1] = {packed.data()};
+		Check(Acm::AcmFft(nullptr, static_cast<int>(2 * block), 1, 0, fft_in, 1, fft_out, 1) == 0, "AcmFft");
+		std::memcpy(packed.data(), written.data(), written.size() * sizeof(uint16_t));
+	}
 
 	float* ring      = Blocks(static_cast<size_t>(ring_blocks) * block);
 	float* fresh     = Blocks(block);
@@ -264,6 +274,7 @@ int main() {
 	Convolves(256, 8, 5, 40, 0.5f, true); // (the descriptors cleared between the job and its batch)
 	ConvolvesTitleSpectra(128, 12, 6, 30, 0.5f);
 	ConvolvesTitleSpectra(256, 80, 70, 90, 1.0f); // (long enough for the two-level path)
+	ConvolvesTitleSpectra(128, 12, 6, 30, 0.5f, true); // (in memory that was an sceAcm_FFT output slot)
 	std::printf("AcmConvReverbTests: ok\n");
 	return 0;
 }
