@@ -137,6 +137,38 @@ static bool RewindStreamOn() {
 	static const Common::Live::Int on("KYTY_NATIVE_GPU_REWIND_STREAM", 1);
 	return on.Get() != 0;
 }
+// KYTY_FLIP_AHEAD (live, default 1): a flip's copy (and, without frame generation, its swapchain image) is queued by the
+// pipeline's worker right after the buffer that ends in the flip's release (FlipsAhead); 0: at the flip's interrupt, as
+// before superkeka's 5163fbeb. The worker waits for the GPU thread to queue them (up to 8 ms each): with
+// KYTY_LOG_STREAMING_TIMING=1 (live) live.log has every 5 s how many, how long the worker waited and the timeouts.
+static bool FlipAheadOn() {
+	static const Common::Live::Int on("KYTY_FLIP_AHEAD", 1);
+	return on.Get() != 0;
+}
+std::atomic<uint64_t> g_fa_n {0}, g_fa_us {0}, g_fa_max_us {0}, g_fa_timeouts {0};
+static void ReportFlipAheadLive(double now) {
+	static const Common::Live::Int stats("KYTY_LOG_STREAMING_TIMING", 0);
+	static std::atomic<double>     last {0.0};
+	if (stats.Get() != 1) {
+		return;
+	}
+	double prev = last.load(std::memory_order_relaxed);
+	if (prev == 0.0) {
+		last.compare_exchange_strong(prev, now);
+		return;
+	}
+	if (now - prev < 5.0 || !last.compare_exchange_strong(prev, now)) {
+		return;
+	}
+	const double   secs = now - prev;
+	const uint64_t n = g_fa_n.exchange(0), us = g_fa_us.exchange(0), max_us = g_fa_max_us.exchange(0), late = g_fa_timeouts.exchange(0);
+	char           line[256];
+	std::snprintf(line, sizeof(line),
+	              "[flip-ahead] window=%.2fs on=%d flips=%.1f/s worker_wait avg=%.3fms max=%.3fms total=%.1fms/s timeouts=%llu", secs,
+	              FlipAheadOn() ? 1 : 0, static_cast<double>(n) / secs, n != 0 ? static_cast<double>(us) / 1e3 / static_cast<double>(n) : 0.0,
+	              static_cast<double>(max_us) / 1e3, static_cast<double>(us) / 1e3 / secs, static_cast<unsigned long long>(late));
+	Common::Live::Stat(line);
+}
 // The REWIND stops for live.log (KYTY_LOG_STREAMING_TIMING=1, live): every 5 s, what the per-flip report
 // (KYTY_NATIVE_GPU_FLIP_STATS) gives, without it: stops, how long until the title set the rest valid, the switches.
 std::atomic<uint64_t> g_rw_live_stops {0}, g_rw_live_us {0}, g_rw_live_max_us {0}, g_rw_live_deep {0};
@@ -10038,9 +10070,19 @@ private:
 		if (m_flip_ahead.empty() || Shadow::Instance().StreamActive()) {
 			return;
 		}
-		if (const auto& ahead = HostCallbacks().flip_ahead; ahead) {
+		if (const auto& ahead = HostCallbacks().flip_ahead; ahead && FlipAheadOn()) {
 			for (const uint32_t ctx: m_flip_ahead) {
-				(void)ahead(ctx);
+				const auto t0 = std::chrono::steady_clock::now();
+				const bool ok = ahead(ctx);
+				const auto t1 = std::chrono::steady_clock::now();
+				const auto us = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+				g_fa_n.fetch_add(1, std::memory_order_relaxed);
+				g_fa_us.fetch_add(us, std::memory_order_relaxed);
+				g_fa_timeouts.fetch_add(ok ? 0 : 1, std::memory_order_relaxed);
+				uint64_t cur = g_fa_max_us.load(std::memory_order_relaxed);
+				while (cur < us && !g_fa_max_us.compare_exchange_weak(cur, us, std::memory_order_relaxed)) {
+				}
+				ReportFlipAheadLive(std::chrono::duration<double>(t1.time_since_epoch()).count());
 			}
 		}
 		m_flip_ahead.clear();
