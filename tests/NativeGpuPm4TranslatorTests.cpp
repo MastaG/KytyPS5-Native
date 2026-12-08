@@ -762,10 +762,59 @@ void TestIndirectDraws() {
 	Check(Count(pkts, 0x25u) == 1 && Count(pkts, 0x8Eu) == 0, "indirect draw kept, LOD statistics dropped");
 }
 
-// The PS5's CP keeps the indirect draw base and the gfx ring's dispatch base apart (SET_BASE's shader type); the
-// BC-250's keeps one. Each indirect consumer gets its own base back right before it.
+// The CP keeps the indirect draw base and the gfx ring's dispatch base apart (SET_BASE's shader type): with
+// KYTY_NATIVE_GPU_TYPED_BASES=0 the title's SET_BASEs, indirect draws and dispatches run as written, nothing is added
+// between them.
 void TestTypedIndirectBases() {
 	Pm4Translator         t;
+	t.SetTypedBases(0);
+	std::vector<uint32_t> dcb;
+	Append(dcb, 0x11u /* IT_SET_BASE */, {1u, 0x10000000u, 0x2u}, false); // draw arguments at 0x2_1000_0000
+	Append(dcb, 0x11u /* IT_SET_BASE */, {1u, 0x30000000u, 0x2u}, true);  // dispatch arguments at 0x2_3000_0000
+	Append(dcb, 0x16u /* IT_DISPATCH_INDIRECT */, {0x40u, 0x41u}, false);
+	Append(dcb, 0x25u /* IT_DRAW_INDEX_INDIRECT */, {0x80u, 0u, 0u, 0u}, false);
+	Append(dcb, 0x24u /* IT_DRAW_INDIRECT */, {0xc0u, 0u, 0u, 2u}, false);
+	auto r = t.Translate(dcb);
+	Check(r.ok && r.stats.set_base == 2 && r.stats.set_base_typed == 0 && r.stats.draws == 2, "typed bases: no SET_BASE added");
+	const auto pkts = Decode(r.ib);
+	std::vector<const Packet*> seq;
+	for (const auto& p: pkts) {
+		if (p.op == 0x11u || p.op == 0x16u || p.op == 0x25u || p.op == 0x24u) {
+			seq.push_back(&p);
+		}
+	}
+	const auto base_of = [](const Packet* p) { return static_cast<uint64_t>(p->body[1]) | (static_cast<uint64_t>(p->body[2]) << 32u); };
+	Check(seq.size() == 5 && seq[0]->op == 0x11u && !seq[0]->compute && base_of(seq[0]) == 0x210000000ull && seq[1]->op == 0x11u &&
+	          seq[1]->compute && base_of(seq[1]) == 0x230000000ull,
+	      "the title's two bases as written, each with its shader type");
+	Check(seq.size() == 5 && seq[2]->op == 0x16u && seq[3]->op == 0x25u && seq[4]->op == 0x24u,
+	      "the dispatch and the draws follow with nothing between them");
+	// A multi draw still gets the draw base right before it.
+	Pm4Translator         u;
+	u.SetTypedBases(0);
+	std::vector<uint32_t> multi;
+	Append(multi, 0x11u /* IT_SET_BASE */, {1u, 0x10000000u, 0x2u}, false);
+	Append(multi, 0x11u /* IT_SET_BASE */, {1u, 0x30000000u, 0x2u}, true);
+	Append(multi, 0x2cu /* IT_DRAW_INDIRECT_MULTI */, {0x40u, 0u, 0u, 0u, 1u, 0u, 0u, 16u, 2u}, false);
+	auto ru = u.Translate(multi);
+	const auto mp = Decode(ru.ib);
+	const Packet* last_base = nullptr;
+	for (const auto& p: mp) {
+		if (p.op == 0x11u) {
+			last_base = &p;
+		} else if (p.op == 0x2cu) {
+			break;
+		}
+	}
+	Check(ru.ok && ru.stats.set_base_typed == 1 && Count(mp, 0x11u) == 3 && last_base != nullptr && !last_base->compute &&
+	          base_of(last_base) == 0x210000000ull,
+	      "a multi indirect draw gets the draw base before it");
+}
+
+// KYTY_NATIVE_GPU_TYPED_BASES=1 (unset): each indirect consumer also gets its own base back right before it.
+void TestTypedIndirectBasesReset() {
+	Pm4Translator         t;
+	t.SetTypedBases(1);
 	std::vector<uint32_t> dcb;
 	Append(dcb, 0x11u /* IT_SET_BASE */, {1u, 0x10000000u, 0x2u}, false); // draw arguments at 0x2_1000_0000
 	Append(dcb, 0x11u /* IT_SET_BASE */, {1u, 0x30000000u, 0x2u}, true);  // dispatch arguments at 0x2_3000_0000
@@ -787,6 +836,7 @@ void TestTypedIndirectBases() {
 	      "the draw after a compute SET_BASE reads the graphics base again");
 	// A draw with only a graphics base, and a dispatch before any compute base: as written.
 	Pm4Translator         u;
+	u.SetTypedBases(1);
 	std::vector<uint32_t> plain;
 	Append(plain, 0x11u /* IT_SET_BASE */, {1u, 0x10000000u, 0x2u}, false);
 	Append(plain, 0x16u /* IT_DISPATCH_INDIRECT */, {0x40u, 0x41u}, false);
@@ -3004,6 +3054,85 @@ void TestLabelWriteBackLearned() {
 			Check(later.stats.label_wb_learned == 0 && (event_of(later, a) & wb) == wb, "mode 2: the learned label keeps them");
 		}
 	}
+}
+
+// KYTY_NATIVE_GPU_LABEL_AHEAD=1: the title's own release whose label the same buffer waits on stays as the title
+// wrote it from the start: the wait that takes the added write-backs off again is found ahead, so the packet is never
+// a copy that differs. With 0 (unset) the release gets the write-backs and the copy loses them once the wait is seen.
+void TestWaitedLabelAsWritten() {
+	if (const char* v = std::getenv("KYTY_NATIVE_GPU_LABEL_WB"); v != nullptr && v[0] != '\0') {
+		return;
+	}
+	static uint32_t sync  = 0;
+	static uint32_t done  = 0;
+	static uint32_t unmet = 0;
+	const uint64_t  a     = reinterpret_cast<uint64_t>(&sync);
+	const uint64_t  b     = reinterpret_cast<uint64_t>(&done);
+	const uint64_t  c     = reinterpret_cast<uint64_t>(&unmet);
+	constexpr uint32_t wb = (1u << 12u) | (1u << 21u);
+	const auto event_of   = [&](const std::vector<Packet>& pkts, uint64_t addr, uint32_t nth = 0) {
+		for (const auto& p: pkts) {
+			if (p.op == 0x49u && p.body[2] == static_cast<uint32_t>(addr) && p.body[3] == static_cast<uint32_t>(addr >> 32u) && nth-- == 0) {
+				return p.body[0];
+			}
+		}
+		return 0xffffffffu;
+	};
+
+	std::vector<uint32_t> dcb;
+	AppendGuestRelease(dcb, 1, 0, a, 1);
+	Append(dcb, IT_DISPATCH_DIRECT, {1u, 1u, 1u, 1u}, false);
+	AppendWait(dcb, a, 1);
+	AppendGuestRelease(dcb, 1, 0, b, 1);
+	Pm4Translator t0;
+	TestOracle    o0;
+	t0.SetNativeLabels(&o0, kTrackerVa);
+	t0.SetFenceAddress(kFenceVa);
+	t0.SetLabelAhead(0);
+	auto r0 = t0.Translate(dcb);
+	Check(r0.ok && r0.stats.label_wb_stripped == 1 && r0.stats.label_wb_late == 0 && event_of(Decode(r0.ib), a) == 0x06000514u,
+	      "switched off, the waited label's write-backs come off in the copy");
+
+	Pm4Translator t;
+	TestOracle    o;
+	t.SetNativeLabels(&o, kTrackerVa);
+	t.SetFenceAddress(kFenceVa);
+	t.SetLabelAhead(1);
+	auto r = t.Translate(dcb);
+	Check(r.ok && r.stats.waits_native == 1 && r.stats.label_wb_stripped == 1 && r.stats.label_wb_late == 0 && r.stats.changed_ops[0x49] == 1,
+	      "the waited label's release is not a changed packet");
+	const auto pkts = Decode(r.ib);
+	Check(event_of(pkts, a) == 0x06000514u, "the waited label keeps the title's event");
+	Check(event_of(pkts, b) == (0x06000514u | wb), "the label nobody here waits on gets the write-backs");
+
+	// A wait the label's value does not meet is not the GPU's to run: the release keeps the write-backs.
+	std::vector<uint32_t> other;
+	AppendGuestRelease(other, 1, 0, c, 2);
+	AppendWait(other, c, 1);
+	Pm4Translator t2;
+	TestOracle    o2;
+	t2.SetNativeLabels(&o2, kTrackerVa);
+	t2.SetFenceAddress(kFenceVa);
+	t2.SetLabelAhead(1);
+	auto r2 = t2.Translate(other);
+	Check(r2.ok && r2.stats.label_wb_stripped == 0 && r2.stats.label_wb_late == 0 && event_of(Decode(r2.ib), c) == (0x06000514u | wb),
+	      "a label whose wait its value does not meet keeps the write-backs");
+
+	// Written twice before the wait: the second write decides the wait, the first keeps the write-backs.
+	std::vector<uint32_t> twice;
+	AppendGuestRelease(twice, 1, 0, a, 1);
+	AppendGuestRelease(twice, 1, 0, a, 1);
+	AppendWait(twice, a, 1);
+	Pm4Translator t3;
+	TestOracle    o3;
+	t3.SetNativeLabels(&o3, kTrackerVa);
+	t3.SetFenceAddress(kFenceVa);
+	t3.SetLabelAhead(1);
+	auto       r3 = t3.Translate(twice);
+	const auto p3 = Decode(r3.ib);
+	Check(r3.ok && r3.stats.label_wb_stripped == 1 && r3.stats.label_wb_late == 0 && event_of(p3, a, 0) == (0x06000514u | wb) &&
+	          event_of(p3, a, 1) == 0x06000514u,
+	      "of two writes of a label the one the wait reads goes as written");
 }
 
 void TestLabelsGpuOnly() {
@@ -7387,6 +7516,7 @@ int main() {
 	TestCpDmaIdle();
 	TestIndirectDraws();
 	TestTypedIndirectBases();
+	TestTypedIndirectBasesReset();
 	TestIndirectArgumentResidency();
 	TestIndirectMultiDraws();
 	TestContextStatePushPop();
@@ -7425,6 +7555,7 @@ int main() {
 	TestLabelsGpuOnly();
 	TestLabelWriteBackOnlyForCpu();
 	TestLabelWriteBackLearned();
+	TestWaitedLabelAsWritten();
 	TestPlanRingWait();
 	TestComputeRingForQueue();
 	TestSplitIbAtPackets();

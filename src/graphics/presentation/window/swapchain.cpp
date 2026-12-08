@@ -11,6 +11,7 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
+#include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/presentation/openxrHeadset.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/presenter.h"
@@ -24,6 +25,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -45,6 +47,8 @@ struct Presenter::Frame {
 	uint32_t      source_flags = 0;
 	bool          blank        = false;
 	uint64_t      fg_boundary  = 0; // frame generation: the boundary whose guides are this frame's (SetFrameGuides)
+	// Changes each time the frame leaves the pool: tells a prepared frame from a later one in the same object.
+	uint64_t      serial       = 0;
 
 	[[nodiscard]] bool IsHdr() const { return (source_flags & 4u) != 0; }
 	[[nodiscard]] bool IsLinear() const { return (source_flags & 8u) != 0; }
@@ -53,6 +57,18 @@ struct Presenter::Frame {
 	void CopyFrom(CommandBuffer& command, Image& source);
 	void Clear(CommandBuffer& command, const vk::ClearColorValue& color);
 };
+
+// KYTY_FRAMEPOOL_GROW=1 (from superkeka's dev, e642d23b, txjc #58): Acquire takes the free frame whose presentation
+// is the oldest, and while that presentation is still on the GPU it allocates another frame (up to kGrowCap in the
+// pool) instead of waiting for it. Off by default on the bc250 line until measured on its titles; off, Acquire takes
+// the first compatible free frame and waits for its presentation, and the pool grows only when no frame is free.
+static bool FramePoolGrowEnabled() {
+	static const bool enabled = [] {
+		const char* v = std::getenv("KYTY_FRAMEPOOL_GROW");
+		return v != nullptr && v[0] == '1' && v[1] == '\0';
+	}();
+	return enabled;
+}
 
 class FramePool final {
 public:
@@ -93,24 +109,63 @@ public:
 
 	Presenter::Frame* Acquire(vk::Extent2D extent, vk::Format format) {
 		m_mutex.Lock();
-		// A synchronized flip may need more frames than the swapchain has images.
-		// Queue capacity bounds growth; waiting here can prevent its master from recording.
-		if (m_free.empty()) {
-			auto frame = std::make_unique<Presenter::Frame>();
-			m_free.push_back(frame.get());
-			m_frames.push_back(std::move(frame));
+		std::vector<Presenter::Frame*>::iterator chosen;
+		if (FramePoolGrowEnabled()) {
+			// Prefer the oldest compatible free frame (smallest present_tick) so GuestGpu reuses a
+			// frame whose presentation already completed rather than stalling behind PresentThread.
+			auto pick_oldest = [&](bool only_compatible) {
+				auto best = m_free.end();
+				for (auto it = m_free.begin(); it != m_free.end(); ++it) {
+					const auto* f = *it;
+					if (only_compatible &&
+					    (f->image.extent.width != extent.width ||
+					     f->image.extent.height != extent.height || f->image.format != format)) {
+						continue;
+					}
+					if (best == m_free.end() || f->present_tick < (*best)->present_tick) {
+						best = it;
+					}
+				}
+				return best;
+			};
+			chosen = pick_oldest(true);
+			if (chosen == m_free.end()) {
+				chosen = pick_oldest(false);
+			}
+			// If every free frame's presentation is still in flight on the GPU, allocate another frame
+			// (up to kGrowCap) instead of blocking GuestGpu for 16-50 ms on m_scheduler.Wait.
+			if (chosen != m_free.end() && !m_scheduler.IsFree((*chosen)->present_tick) &&
+			    m_frames.size() < kGrowCap) {
+				chosen = m_free.end();
+			}
+			if (chosen == m_free.end()) {
+				auto frame = std::make_unique<Presenter::Frame>();
+				m_free.push_back(frame.get());
+				m_frames.push_back(std::move(frame));
+				chosen = std::prev(m_free.end());
+			}
+		} else {
+			// A synchronized flip may need more frames than the swapchain has images.
+			// Queue capacity bounds growth; waiting here can prevent its master from recording.
+			if (m_free.empty()) {
+				auto frame = std::make_unique<Presenter::Frame>();
+				m_free.push_back(frame.get());
+				m_frames.push_back(std::move(frame));
+			}
+			chosen = std::ranges::find_if(m_free, [&](const auto* frame) {
+				return frame->image.extent.width == extent.width &&
+				       frame->image.extent.height == extent.height && frame->image.format == format;
+			});
+			if (chosen == m_free.end()) {
+				chosen = std::prev(m_free.end()); // none compatible: the last free frame, reconfigured by its user
+			}
 		}
-		const auto compatible = std::ranges::find_if(m_free, [&](const auto* frame) {
-			return frame->image.extent.width == extent.width &&
-			       frame->image.extent.height == extent.height && frame->image.format == format;
-		});
-		auto*      frame      = compatible == m_free.end() ? m_free.back() : *compatible;
-		if (compatible != m_free.end()) {
-			*compatible = m_free.back();
-		}
+		auto* frame = *chosen;
+		*chosen     = m_free.back();
 		m_free.pop_back();
 		frame->busy         = true;
 		frame->last_acquire = ++m_acquisitions;
+		frame->serial       = ++m_serial;
 		// Idle frames of another size or format (the startup's blank frames in the swapchain's format, a mode the
 		// title left) give their image back after ~2 s unused: each is a whole frame of GPU memory, which is RAM here.
 		std::vector<Presenter::Frame*> stale;
@@ -144,6 +199,10 @@ public:
 	}
 
 private:
+	// With KYTY_FRAMEPOOL_GROW, the pool grows past a free frame still being presented only up to this many frames;
+	// beyond it Acquire waits for that presentation, as it always does with the setting off.
+	static constexpr size_t kGrowCap = 5;
+
 	WindowContext&                                 m_window;
 	CommandScheduler&                              m_scheduler;
 	Common::Mutex                                  m_mutex;
@@ -151,6 +210,7 @@ private:
 	std::vector<Presenter::Frame*>                 m_free;
 	vk::Format                                     m_format = vk::Format::eUndefined;
 	uint64_t                                       m_acquisitions = 0;
+	uint64_t                                       m_serial       = 0;
 };
 
 void Presenter::Frame::Configure(GraphicContext& graphics, vk::Extent2D extent, vk::Format format) {
@@ -277,7 +337,12 @@ void Presenter::Frame::Clear(CommandBuffer& command_buffer, const vk::ClearColor
 
 class Swapchain final {
 public:
-	enum class Status : uint8_t { Success, Recreate, SurfaceLost };
+	enum class Status : uint8_t { Success, Recreate, SurfaceLost, NotReady };
+	// An acquired image and the semaphore of its acquisition.
+	struct Slot {
+		uint32_t image = 0;
+		uint32_t sync  = 0;
+	};
 
 	explicit Swapchain(WindowContext& window): m_window(window) {}
 	~Swapchain();
@@ -292,11 +357,20 @@ public:
 	void                 Release(CommandScheduler& scheduler);
 	[[nodiscard]] bool   Exists() const noexcept { return m_handle != nullptr; }
 	[[nodiscard]] bool   NeedsResize() const;
-	[[nodiscard]] Status AcquireNextImage(CommandScheduler& scheduler);
+	// Without `wait` it never blocks: NotReady when no image is free right now.
+	[[nodiscard]] Status AcquireNextImage(CommandScheduler& scheduler, bool wait = true);
+	// The image AcquireNextImage gave last, and the one the calls below work on.
+	[[nodiscard]] Slot Current() const noexcept { return {m_image_index, m_frame_index}; }
+	void               Select(const Slot& slot) noexcept {
+		m_image_index = slot.image;
+		m_frame_index = slot.sync;
+	}
 	[[nodiscard]] bool   PrepareSystemOverlay();
 	void     RecordPresentCommands(CommandBuffer& command, Presenter::Frame* source,
 	                               const Presenter::Layer& overlay, bool draw_system_overlay);
-	uint64_t Submit(CommandScheduler& scheduler);
+	// `again`: the image already carries a submitted pass (drawn ahead, then its layers changed), which this one
+	// follows and replaces.
+	uint64_t Submit(CommandScheduler& scheduler, bool again = false);
 	[[nodiscard]] Status Present();
 
 	[[nodiscard]] uint32_t ImageCount() const noexcept {
@@ -305,8 +379,9 @@ public:
 	[[nodiscard]] vk::Format Format() const noexcept { return m_format; }
 	[[nodiscard]] bool IsHdrSupported() const noexcept { return m_hdr_supported.load(); }
 	[[nodiscard]] bool HdrActive() const noexcept { return m_hdr_active; }
+	[[nodiscard]] bool HdrChanges(bool hdr) const noexcept { return m_hdr_active != (hdr && IsHdrSupported()); }
 	bool SetHdr(bool hdr) {
-		const bool changed = m_hdr_active != (hdr && IsHdrSupported());
+		const bool changed = HdrChanges(hdr);
 		m_hdr_requested = hdr;
 		return changed;
 	}
@@ -333,6 +408,8 @@ private:
 	std::vector<vk::Semaphore>     m_image_acquired;
 	std::vector<uint64_t>          m_image_acquired_ticks;
 	std::vector<vk::Semaphore>     m_render_complete;
+	// Takes the place of an image's render-complete semaphore when the image is drawn again (Submit).
+	vk::Semaphore                  m_render_spare = nullptr;
 	std::unique_ptr<SystemOverlay> m_system_overlay;
 	vk::DescriptorSetLayout        m_overlay_descriptors = nullptr;
 	vk::PipelineLayout             m_overlay_layout      = nullptr;
@@ -340,6 +417,8 @@ private:
 	vk::Sampler                    m_overlay_sampler     = nullptr;
 	uint32_t                       m_image_index         = 0;
 	uint32_t                       m_frame_index         = 0;
+	// The next acquisition's semaphore: images drawn ahead keep theirs until they are presented.
+	uint32_t                       m_next_sync           = 0;
 	// Image count of a released swapchain whose overlay objects were kept (0: none kept).
 	uint32_t                       m_kept_image_count    = 0;
 };
@@ -364,6 +443,7 @@ struct Presenter::Impl {
 		swapchain.Recreate(status == Swapchain::Status::SurfaceLost);
 		frames.SetFormat(swapchain.Format());
 		NoteSwapchain();
+		ahead.clear(); // its images went with the swapchain, once their passes had run
 	}
 
 	// An HDR10 swapchain ends direct flips for the session: gamescope stops taking the X window's own
@@ -428,6 +508,46 @@ struct Presenter::Impl {
 		}
 	}
 
+	// A swapchain image drawn before its vblank (RenderAhead), and what it shows.
+	struct Ahead {
+		Swapchain::Slot slot;
+		Frame*          main             = nullptr; // null: the flip it was drawn for is gone
+		uint64_t        main_serial      = 0;
+		Layer           overlay {};
+		uint64_t        overlay_serial   = 0;
+		bool            overlay_wanted   = false;
+		uint64_t        overlay_revision = 0;
+	};
+	// Two images held at once is what a swapchain of minImageCount + 1 always allows.
+	static constexpr size_t kAheadImages = 2;
+
+	static bool SameFrame(const Frame* now, const Frame* then, uint64_t serial) {
+		return now == then && (now == nullptr || now->serial == serial);
+	}
+	// The image shows exactly what a present of the current layers would draw.
+	[[nodiscard]] bool Shows(const Ahead& a, bool overlay_wanted, const SystemOverlayVisualState& visual) const {
+		return a.main != nullptr && SameFrame(layers[0].frame, a.main, a.main_serial) &&
+		       SameFrame(layers[1].frame, a.overlay.frame, a.overlay_serial) &&
+		       layers[1].premultiplied_alpha == a.overlay.premultiplied_alpha && overlay_wanted == a.overlay_wanted &&
+		       !visual.active && visual.revision == a.overlay_revision;
+	}
+	// Its frame went back to the pool unshown (a cancelled flip), or a later flip was shown first.
+	[[nodiscard]] static bool Stale(const Ahead& a) {
+		return a.main == nullptr || !a.main->busy || a.main->serial != a.main_serial;
+	}
+	void RenderAhead(Frame& frame);
+	// A frame whose swapchain image is still to be drawn ahead.
+	struct Wanted {
+		Frame*   frame  = nullptr;
+		uint64_t serial = 0;
+	};
+	// Draws the images of the frames in `wanted`, oldest first, for as long as an image can be had without
+	// waiting: a title that queues flips deeper than the images that can be held gets them as images come free,
+	// and never a later flip's image before an earlier one's.
+	void DrawWanted();
+	// Draws the layers (`main` in place of the main one's frame) into the swapchain's current image.
+	uint64_t Draw(Frame* main, bool overlay_wanted, bool again);
+
 	RenderContext&        renderer;
 	WindowContext&        window;
 	Swapchain             swapchain;
@@ -435,6 +555,8 @@ struct Presenter::Impl {
 	FramePool             frames;
 	Common::Mutex         present_mutex;
 	std::array<Layer, 2>  layers {};
+	std::deque<Ahead>     ahead; // oldest first; every frame in it is shown before those in `wanted`
+	std::deque<Wanted>    wanted; // oldest first
 	std::atomic<uint64_t> presented_overlay_revision {0};
 	// Direct flips completed as FLIP since the last Vulkan present.
 	std::atomic<uint32_t> direct_streak {0};
@@ -611,6 +733,8 @@ void Swapchain::Create() {
 		    graphics.device.createSemaphore(&semaphore_info, nullptr, &m_render_complete[i]),
 		    "create swapchain render-complete semaphore");
 	}
+	RequireVulkanSuccess(graphics.device.createSemaphore(&semaphore_info, nullptr, &m_render_spare),
+	                     "create swapchain render-complete semaphore");
 
 	// After Release(), the overlay pipeline and the system overlay were built for the released
 	// swapchain's format and image count; they stay only if this one has the same.
@@ -687,6 +811,10 @@ void Swapchain::DestroySwapchainObjects() {
 			graphics.device.destroySemaphore(semaphore, nullptr);
 		}
 	}
+	if (m_render_spare != nullptr) {
+		graphics.device.destroySemaphore(m_render_spare, nullptr);
+		m_render_spare = nullptr;
+	}
 	for (const auto view: m_image_views) {
 		if (view != nullptr) {
 			graphics.device.destroyImageView(view, nullptr);
@@ -700,6 +828,7 @@ void Swapchain::DestroySwapchainObjects() {
 	m_extent        = {};
 	m_window_extent = {};
 	m_frame_index   = 0;
+	m_next_sync     = 0;
 	m_images.clear();
 	m_image_views.clear();
 	m_image_acquired.clear();
@@ -729,15 +858,24 @@ bool Swapchain::NeedsResize() const {
 	       m_window_extent.height != m_window.graphic_ctx.screen_height;
 }
 
-Swapchain::Status Swapchain::AcquireNextImage(CommandScheduler& scheduler) {
+Swapchain::Status Swapchain::AcquireNextImage(CommandScheduler& scheduler, bool wait) {
 	// Repeated frames can wrap the semaphore ring without acquiring a new source frame.
 	// Wait for the submission that consumed this slot before signaling it again.
-	scheduler.Wait(m_image_acquired_ticks[m_frame_index]);
+	if (!wait && !scheduler.IsFree(m_image_acquired_ticks[m_next_sync])) {
+		return Status::NotReady;
+	}
+	scheduler.Wait(m_image_acquired_ticks[m_next_sync]);
+	uint32_t   image  = 0;
 	const auto result = m_window.graphic_ctx.device.acquireNextImageKHR(
-	    m_handle, std::numeric_limits<uint64_t>::max(), m_image_acquired[m_frame_index], nullptr,
-	    &m_image_index);
+	    m_handle, wait ? std::numeric_limits<uint64_t>::max() : 0, m_image_acquired[m_next_sync], nullptr, &image);
 	switch (result) {
-		case vk::Result::eSuccess: break;
+		case vk::Result::eSuccess:
+			m_image_index = image;
+			m_frame_index = m_next_sync;
+			m_next_sync   = (m_next_sync + 1u) % static_cast<uint32_t>(m_images.size());
+			break;
+		case vk::Result::eNotReady:
+		case vk::Result::eTimeout: return Status::NotReady;
 		case vk::Result::eSuboptimalKHR:
 			LOGF("vkAcquireNextImageKHR returned vk::Result::eSuboptimalKHR\n");
 			return Status::Recreate;
@@ -1045,9 +1183,16 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 	}
 }
 
-uint64_t Swapchain::Submit(CommandScheduler& scheduler) {
+uint64_t Swapchain::Submit(CommandScheduler& scheduler, bool again) {
 	SubmitInfo submit;
-	submit.AddWait(m_image_acquired[m_frame_index], 1, vk::PipelineStageFlagBits::eTransfer);
+	if (again) {
+		// The first pass took the acquisition's semaphore and signals the image's own, which no present has
+		// waited for: this pass waits for it instead and signals another, which becomes the image's.
+		submit.AddWait(m_render_complete[m_image_index], 1, vk::PipelineStageFlagBits::eTransfer);
+		std::swap(m_render_complete[m_image_index], m_render_spare);
+	} else {
+		submit.AddWait(m_image_acquired[m_frame_index], 1, vk::PipelineStageFlagBits::eTransfer);
+	}
 	submit.AddSignal(m_render_complete[m_image_index]);
 	const auto tick                       = scheduler.Submit(submit);
 	m_image_acquired_ticks[m_frame_index] = tick;
@@ -1082,7 +1227,6 @@ Swapchain::Status Swapchain::Present() {
 			return Status::SurfaceLost;
 		default: EXIT("vkQueuePresentKHR failed: %s\n", vk::to_string(result).c_str());
 	}
-	m_frame_index = (m_frame_index + 1u) % static_cast<uint32_t>(m_images.size());
 	return Status::Success;
 }
 
@@ -1256,35 +1400,80 @@ void Presenter::Impl::Present() {
 		// Some window systems keep presenting an old swapchain after a resize.
 		RecoverSwapchain(Swapchain::Status::Recreate);
 	}
+	const bool overlay_wanted = overlay_visual.active || PerformanceOverlayEnabled();
 	for (uint32_t attempt = 0; attempt < 2; attempt++) {
 		if (swapchain.ImageCount() == 0) {
 			return;
 		}
-		auto status = [&] {
-			ScopedTimer acquire_time(Counter::PresentAcquireNs);
-			return swapchain.AcquireNextImage(present_scheduler);
-		}();
-		if (status != Swapchain::Status::Success) {
-			RecoverSwapchain(status);
-			continue;
-		}
-		// present_mutex owns the prepared frames and this scheduler. Only queue submission
-		// is shared with rendering, and it has its own queue_mutex.
-		auto&      command = present_scheduler.BeginCommand();
-		const bool draw_system_overlay = [&] {
-			ScopedTimer overlay_time(Counter::OverlayNs);
-			return (overlay_visual.active || PerformanceOverlayEnabled()) &&
-			       swapchain.PrepareSystemOverlay();
-		}();
-		swapchain.RecordPresentCommands(command, layers[0].frame, layers[1],
-		                                draw_system_overlay);
-		const auto tick = swapchain.Submit(present_scheduler);
-		for (const auto& layer: layers) {
-			if (layer.frame != nullptr) {
-				layer.frame->present_tick = tick;
+		// Flips are shown in order: a frame still waiting for its image when it is shown takes with it those
+		// queued before it, and whatever was drawn ahead then belongs to flips that are never shown.
+		if (const auto mine = std::find_if(wanted.begin(), wanted.end(),
+		                                   [&](const Wanted& w) { return SameFrame(layers[0].frame, w.frame, w.serial); });
+		    mine != wanted.end()) {
+			wanted.erase(wanted.begin(), mine + 1);
+			for (auto& a: ahead) {
+				a.main = nullptr;
 			}
 		}
-		status = swapchain.Present();
+		// An image drawn ahead for exactly these layers goes to the display as it is. Otherwise the layers are
+		// drawn now: into the image drawn ahead for this frame (the overlay changed since), into one whose flip
+		// is gone, into a new one if there is one to have at once, else into the image of the latest frame drawn
+		// ahead, which waits for another. With nothing drawn ahead the new image is waited for.
+		auto       held  = std::find_if(ahead.begin(), ahead.end(),
+		                                [&](const Ahead& a) { return Shows(a, overlay_wanted, overlay_visual); });
+		const bool drawn = held != ahead.end();
+		bool       taken = false; // acquired below
+		if (drawn) {
+			// What was drawn ahead before this one is never shown.
+			for (auto it = ahead.begin(); it != held; ++it) {
+				it->main = nullptr;
+			}
+		} else {
+			held = std::find_if(ahead.begin(), ahead.end(), [&](const Ahead& a) {
+				return a.main != nullptr && SameFrame(layers[0].frame, a.main, a.main_serial);
+			});
+			if (held == ahead.end()) {
+				held = std::find_if(ahead.begin(), ahead.end(), Stale);
+			}
+			if (held == ahead.end() && !ahead.empty()) {
+				const auto status = [&] {
+					ScopedTimer acquire_time(Counter::PresentAcquireNs);
+					return swapchain.AcquireNextImage(present_scheduler, false);
+				}();
+				if (status == Swapchain::Status::Success) {
+					taken = true;
+				} else if (status == Swapchain::Status::NotReady) {
+					held = ahead.end() - 1;
+					wanted.push_front({held->main, held->main_serial});
+				} else {
+					RecoverSwapchain(status);
+					continue;
+				}
+			}
+		}
+		const bool again = held != ahead.end();
+		if (again) {
+			swapchain.Select(held->slot);
+			ahead.erase(held);
+		} else if (!taken) {
+			const auto status = [&] {
+				ScopedTimer acquire_time(Counter::PresentAcquireNs);
+				return swapchain.AcquireNextImage(present_scheduler);
+			}();
+			if (status != Swapchain::Status::Success) {
+				RecoverSwapchain(status);
+				continue;
+			}
+		}
+		if (!drawn) {
+			const auto tick = Draw(layers[0].frame, overlay_wanted, again);
+			for (const auto& layer: layers) {
+				if (layer.frame != nullptr) {
+					layer.frame->present_tick = tick;
+				}
+			}
+		}
+		const auto status = swapchain.Present();
 		if (status != Swapchain::Status::Success) {
 			RecoverSwapchain(status);
 			continue;
@@ -1292,10 +1481,90 @@ void Presenter::Impl::Present() {
 
 		presented_overlay_revision.store(overlay_visual.revision, std::memory_order_release);
 		window.loop.presented_frames.fetch_add(1, std::memory_order_relaxed);
+		DrawWanted();
 		return;
 	}
 	LOGF("Vulkan presentation retry exhausted; dropping frame\n");
 	Common::DebugCounters::Add(Common::DebugCounters::Counter::DroppedPresents);
+}
+
+uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
+	// present_mutex owns the prepared frames and this scheduler. Only queue submission
+	// is shared with rendering, and it has its own queue_mutex.
+	auto&      command             = present_scheduler.BeginCommand();
+	const bool draw_system_overlay = [&] {
+		Common::DebugCounters::ScopedTimer overlay_time(Common::DebugCounters::Counter::OverlayNs);
+		return overlay_wanted && swapchain.PrepareSystemOverlay();
+	}();
+	swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
+	return swapchain.Submit(present_scheduler, again);
+}
+
+// The swapchain image of a flip that is not shown yet, drawn when the flip's frame was copied: the pass is then
+// queued with that copy, behind the frame's own work, and not at the vblank behind whatever the title queued since.
+// Present hands the image over at the flip's vblank. Nothing is acquired that could block.
+void Presenter::Impl::RenderAhead(Frame& frame) {
+	if (FrameGen::Enabled()) {
+		return; // (see DrawWanted: not drawn ahead, so not queued for it either)
+	}
+	wanted.push_back({&frame, frame.serial});
+	DrawWanted();
+}
+
+void Presenter::Impl::DrawWanted() {
+	while (!wanted.empty()) {
+		Frame& frame = *wanted.front().frame;
+		if (!frame.busy || frame.serial != wanted.front().serial) {
+			wanted.pop_front(); // its flip is gone
+			continue;
+		}
+		const auto visual = GetSystemOverlayVisualState();
+		// An animating overlay is drawn at its vblank; a direct flip, a resize and a colour space change go the
+		// whole way through Present. So does frame generation: a flip's vblank then shows a generated frame or one
+		// from its own queue (TryFrameGen, DynamicTick), not this frame, and an image drawn ahead would be wasted.
+		if (direct != nullptr || visual.active || frame.blank || !swapchain.Exists() || swapchain.ImageCount() == 0 ||
+		    FrameGen::Enabled() || swapchain.HdrChanges(frame.IsHdr()) || swapchain.NeedsResize()) {
+			return;
+		}
+		const auto stale = std::find_if(ahead.begin(), ahead.end(), Stale);
+		const bool again = stale != ahead.end();
+		if (again) {
+			swapchain.Select(stale->slot);
+			ahead.erase(stale);
+		} else {
+			if (ahead.size() >= kAheadImages) {
+				return;
+			}
+			const auto status = swapchain.AcquireNextImage(present_scheduler, false);
+			if (status == Swapchain::Status::NotReady) {
+				return;
+			}
+			if (status != Swapchain::Status::Success) {
+				RecoverSwapchain(status);
+				return;
+			}
+		}
+		const bool overlay_wanted = PerformanceOverlayEnabled();
+		const auto tick           = Draw(&frame, overlay_wanted, again);
+		frame.present_tick        = tick;
+		if (layers[1].frame != nullptr) {
+			layers[1].frame->present_tick = tick;
+		}
+		ahead.push_back({swapchain.Current(), &frame, frame.serial, layers[1],
+		                 layers[1].frame != nullptr ? layers[1].frame->serial : 0, overlay_wanted, visual.revision});
+		wanted.pop_front();
+	}
+}
+
+void Presenter::RenderAhead(Frame& frame) {
+	Common::LockGuard lock(m_impl->present_mutex);
+	m_impl->RenderAhead(frame);
+}
+
+bool Presenter::SourceOnGpu(const ImageInfo& info) const {
+	std::vector<NativeGpu::NativeDmabufPiece> pieces;
+	return m_impl->window.graphic_ctx.dma_buf_import_enabled &&
+	       NativeGpu::ShadowDmabufPieces(info.data.address, info.data.size, pieces);
 }
 
 void Presenter::Discard(Frame& frame) {

@@ -5,7 +5,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <random>
+#include <thread>
 #include <vector>
 
 // The convolution reverb against a direct sum: a title's objects as libSceAcm takes them (the layouts AnyPS5 read out
@@ -113,6 +115,7 @@ void Convolves(uint32_t block, uint32_t ring_blocks, uint32_t filter_blocks, uin
 		// Nothing is computed before the batch starts: a title may still prepare its buffers.
 		Acm::AcmBatchId batch = 0;
 		Check(Acm::AcmBatchStartBuffers(1, 0, nullptr, nullptr, &batch) == 0, "AcmBatchStartBuffers");
+		Check(Acm::AcmBatchWait(1, batch, 0) == 0, "AcmBatchWait"); // (KYTY_ACM_ASYNC=1: the job runs on the ACM thread)
 		if (reuse) {
 			history.samples    = ring;
 			tap_buffer.samples = taps;
@@ -236,6 +239,7 @@ void ConvolvesTitleSpectra(uint32_t block, uint32_t ring_blocks, uint32_t filter
 		Check(Acm::AcmConvReverbSharedInput(nullptr, 1, &input, 1, filters, &gain, outputs) == 0, "AcmConvReverbSharedInput");
 		Acm::AcmBatchId batch = 0;
 		Check(Acm::AcmBatchStartBuffers(1, 0, nullptr, nullptr, &batch) == 0, "AcmBatchStartBuffers");
+		Check(Acm::AcmBatchWait(1, batch, 0) == 0, "AcmBatchWait");
 		for (uint32_t i = 0; i < block; i++) {
 			const size_t t      = static_cast<size_t>(s) * block + i;
 			double       expect = 0.0;
@@ -254,9 +258,68 @@ void ConvolvesTitleSpectra(uint32_t block, uint32_t ring_blocks, uint32_t filter
 	std::free(transform);
 }
 
+// Many reverbs, each at buffers of its own (txjc, superkeka dev d6185979): every one convolves exactly, and again after
+// the tables dropped the entries no job named for KYTY_ACM_CACHE_IDLE_S (2 s here, set in main) and made them anew.
+void EvictionKeepsConvolutionExact() {
+	constexpr uint32_t block   = 128;
+	constexpr uint32_t blocks  = 2;
+	constexpr uint32_t reverbs = 300;
+	float*             fresh   = Blocks(block);
+	float*             out_buf = Blocks(2 * block);
+	float*             played  = out_buf + block;
+	fresh[0]                   = 1.0f;
+	std::vector<float*> rings, taps_list, time_list;
+	for (uint32_t n = 0; n < reverbs; ++n) {
+		float* ring = Blocks(static_cast<size_t>(blocks) * block);
+		float* taps = Blocks(static_cast<size_t>(blocks) * block);
+		float* time = Blocks(static_cast<size_t>(blocks) * block);
+		time[0]     = 0.5f;
+		// (through sceAcm_FFT, as a title prepares it: a filter that did not go through it holds spectra)
+		const void* fft_in[blocks]  = {time, time + block};
+		void*       fft_out[blocks] = {taps, taps + block};
+		Check(Acm::AcmFft(nullptr, static_cast<int>(2 * block), static_cast<int>(blocks), 0, fft_in, 1, fft_out, 1) == 0, "eviction AcmFft");
+		rings.push_back(ring);
+		taps_list.push_back(taps);
+		time_list.push_back(time);
+	}
+	for (int pass = 0; pass < 2; pass++) {
+		if (pass == 1) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(2500)); // (every entry idle for longer than the limit)
+		}
+		for (uint32_t n = 0; n < reverbs; ++n) {
+			ReverbBuffer        history {rings[n], nullptr};
+			const ReverbBuffer* history_p = &history;
+			const void*         fresh_p   = fresh;
+			ReverbInput         input {block, blocks, 1, 1, 0, 0, &history_p, &fresh_p};
+			ReverbBuffer        tap_buffer {taps_list[n], nullptr};
+			const ReverbBuffer* tap_p = &tap_buffer;
+			ReverbFilter        filter {block, blocks, 1, 1, nullptr, &tap_p};
+			void*               transform_p = out_buf;
+			void*               played_p    = played;
+			ReverbOutput        output {block, 1, &transform_p, &played_p};
+			const void*         filters[1] = {&filter};
+			void*               outputs[1] = {&output};
+			const float         gain       = 1.0f;
+			played[0]                      = 0.0f;
+			Check(Acm::AcmConvReverbSharedInput(nullptr, 1, &input, 1, filters, &gain, outputs) == 0, "eviction AcmConvReverbSharedInput");
+			Acm::AcmBatchId batch = 0;
+			Check(Acm::AcmBatchStartBuffers(1, 0, nullptr, nullptr, &batch) == 0, "eviction AcmBatchStartBuffers");
+			Check(Acm::AcmBatchWait(1, batch, 0) == 0, "eviction AcmBatchWait");
+			Check(std::fabs(played[0] - 0.5f) < 1e-4f, "eviction impulse response mismatch");
+		}
+	}
+	std::printf("eviction: %u reverbs, twice, exact\n", reverbs);
+	for (float* p: rings) std::free(p);
+	for (float* p: taps_list) std::free(p);
+	for (float* p: time_list) std::free(p);
+	std::free(fresh);
+	std::free(out_buf);
+}
+
 } // namespace
 
 int main() {
+	setenv("KYTY_ACM_CACHE_IDLE_S", "2", 0); // (EvictionKeepsConvolutionExact; read once, at the first job)
 	Convolves(256, 8, 5, 40, 0.5f);   // (the ring longer than the filter)
 	Convolves(256, 6, 6, 30, 1.0f);   // (as long)
 	Convolves(128, 16, 3, 50, 0.25f); // (another block size)
@@ -264,6 +327,7 @@ int main() {
 	Convolves(256, 8, 5, 40, 0.5f, true); // (the descriptors cleared between the job and its batch)
 	ConvolvesTitleSpectra(128, 12, 6, 30, 0.5f);
 	ConvolvesTitleSpectra(256, 80, 70, 90, 1.0f); // (long enough for the two-level path)
+	EvictionKeepsConvolutionExact();
 	std::printf("AcmConvReverbTests: ok\n");
 	return 0;
 }

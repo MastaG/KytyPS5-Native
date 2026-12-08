@@ -458,6 +458,67 @@ public:
 		return on;
 	}
 
+	// Batch page-table update waits across multi-op mapping batches (KYTY_AMM_VA_BATCH=1; dev has it on by default, the
+	// bc250 line keeps it off until measured: with KYTY_NATIVE_GPU_VA_DEFER the title's mapping calls wait for nothing
+	// already, so only the calls that still wait, carves and VA_DEFER=0, would share a wait).
+	static bool VaBatchSyncWanted() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_AMM_VA_BATCH");
+			return v != nullptr && v[0] == '1';
+		}();
+		return on;
+	}
+
+	// Defers end-of-call WaitVaUpdates() inside VaSync::~VaSync() on the current thread until the
+	// outermost DeferVaSync scope ends, coalescing many individual AMM/batch page-table waits into
+	// a single DRM timeline syncobj wait at the highest timeline point recorded by the batch. A VaSync that leaves its
+	// update to the next KFD submission (VA_DEFER) or whose map flush waited already records nothing here.
+	// The one wait at the end runs under m_lock, as every VaSync wait on the bc250 line does (WaitVaUpdates' statistics
+	// and recent-op log are guarded by it).
+	class DeferVaSync {
+	public:
+		explicit DeferVaSync(const GemBacking* g): m_gem(VaBatchSyncWanted() ? g : nullptr) {
+			if (m_gem != nullptr) {
+				auto& s = DeferredVa();
+				if (s.depth == 0) {
+					s.gem   = m_gem;
+					s.point = 0;
+					s.depth = 1;
+					m_owner = true;
+				} else if (s.gem == m_gem) {
+					s.depth++;
+					m_nested = true;
+				}
+			}
+		}
+		~DeferVaSync() { Flush(); }
+		void Flush() {
+			if (m_owner) {
+				auto&          s     = DeferredVa();
+				const uint64_t point = s.point;
+				s.depth              = 0;
+				s.point              = 0;
+				s.gem                = nullptr;
+				m_owner              = false;
+				if (point != 0) {
+					GemLockSite                 gem_lock_site(__func__);
+					std::lock_guard<TimedMutex> lock(m_gem->m_lock);
+					m_gem->WaitVaUpdates(50, point);
+				}
+			} else if (m_nested) {
+				DeferredVa().depth--;
+				m_nested = false;
+			}
+		}
+		DeferVaSync(const DeferVaSync&)            = delete;
+		DeferVaSync& operator=(const DeferVaSync&) = delete;
+
+	private:
+		const GemBacking* m_gem    = nullptr;
+		bool              m_owner  = false;
+		bool              m_nested = false;
+	};
+
 	// True once PromoteBackingAtAlloc ran out of RAM: the game no longer runs in the PS5 mode.
 	[[nodiscard]] bool AllocFailed() const { return m_alloc_failed.load(std::memory_order_acquire); }
 
@@ -639,9 +700,12 @@ public:
 		self->InitKfd();
 		const auto count = (size + BlockSize() - 1) / BlockSize();
 		self->m_blocks.resize(count);
+		self->m_block_resident       = std::make_unique<std::atomic<uint8_t>[]>(count);
+		self->m_block_resident_count = count;
 		for (uint64_t i = 0; i < count; i++) {
 			const uint64_t start    = i * BlockSize();
 			self->m_blocks[i].size = (size - start < BlockSize()) ? size - start : BlockSize();
+			self->m_block_resident[i].store(0, std::memory_order_relaxed);
 		}
 		// The dummy is a block buffer too (always valid with map residency), so that its mappings, like the blocks',
 		// may go with explicit sync (VaExplicit) and submissions need not list it.
@@ -1497,6 +1561,9 @@ public:
 		RetireBoUnlocked(block.bo);
 		block.bo       = Bo {};
 		block.resident = false;
+		if (index < m_block_resident_count) {
+			m_block_resident[index].store(0, std::memory_order_release);
+		}
 		m_resident_bytes -= block.size;
 		::madvise(m_alias + start, block.size, MADV_PAGEOUT);
 		return true;
@@ -1683,6 +1750,56 @@ public:
 		GemLockSite gem_lock_site(__func__);
 		std::lock_guard<TimedMutex> lock(m_lock);
 		return m_resident_bytes;
+	}
+	// Lock-free query of whether block `index` is currently resident in GTT.
+	[[nodiscard]] bool IsBlockResident(uint64_t index) const {
+		return index < m_block_resident_count && m_block_resident[index].load(std::memory_order_acquire) != 0;
+	}
+	[[nodiscard]] uint64_t BlockCount() const { return m_block_resident_count; }
+	// Demotes an always-valid resident block back to a sparse hole in the memfd when no CPU/GPU view and
+	// no display buffer carve overlaps it. Only safe for automatic (AMM) pool blocks that PhysicalMemory
+	// confirmed are 100% free (non-AMM direct memory preserves its bytes across unmap/remap).
+	bool DemoteBlockIfUnused(uint64_t index) {
+		VaJournal::Scope            va_journal_scope(VaJournal::tDemote);
+		GemLockSite                 gem_lock_site(__func__);
+		std::lock_guard<TimedMutex> lock(m_lock);
+		if (index >= m_blocks.size()) {
+			return false;
+		}
+		Block& block = m_blocks[index];
+		if (!block.resident || block.code || !block.bo.always_valid || block.bo.dmabuf_fd >= 0 || block.bo.kfd_handle != 0) {
+			return false;
+		}
+		if (index < m_block_views.size() && !m_block_views[index].empty()) {
+			return false;
+		}
+		const uint64_t start = index * BlockSize();
+		if (CarveOverlapsUnlocked(start, block.size)) {
+			return false;
+		}
+		::fallocate(m_mem_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, static_cast<off_t>(start),
+		            static_cast<off_t>(block.size));
+		if (::mmap(m_alias + start, block.size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, m_mem_fd,
+		           static_cast<off_t>(start)) != m_alias + start) {
+			std::fprintf(stderr, "GemBacking: demote remap of block %llu failed: %s\n",
+			             static_cast<unsigned long long>(index), std::strerror(errno));
+			return false;
+		}
+		MarkVaStale();
+		RetireBoUnlocked(block.bo);
+		block.bo       = Bo {};
+		block.resident = false;
+		if (index < m_block_resident_count) {
+			m_block_resident[index].store(0, std::memory_order_release);
+		}
+		m_resident_bytes -= block.size;
+		m_demoted_blocks++;
+		if (m_demoted_blocks <= 32 || (m_demoted_blocks % 16) == 0) {
+			std::fprintf(stderr, "GemBacking: block %llu demoted (#%llu), %llu MiB of guest memory in GTT\n",
+			             static_cast<unsigned long long>(index), static_cast<unsigned long long>(m_demoted_blocks),
+			             static_cast<unsigned long long>(m_resident_bytes / (1024 * 1024)));
+		}
+		return true;
 	}
 	// Of ResidentBytes, what the CPU had written before each block moved (the rest the GPU may still
 	// use: render targets and other GPU-only memory start out untouched).
@@ -2088,6 +2205,8 @@ public:
 	// with the VaChanges it covered; without KFD queues the buffer is freed at once.
 	// It never waits for m_lock (held across a GEM_VA, which can wait for the GPU work this submission is part of, see
 	// CreatedHandles): a later flush frees what this one could not.
+	[[nodiscard]] bool HasRetired() const { return m_has_retired.load(std::memory_order_acquire); }
+
 	void ReleaseRetired(uint64_t flushed_changes) {
 		VaJournal::Scope va_journal_scope(VaJournal::tRelease);
 		GemLockSite gem_lock_site(__func__);
@@ -2102,6 +2221,7 @@ public:
 			CloseBo(r.second);
 			return true;
 		});
+		m_has_retired.store(!m_retired.empty(), std::memory_order_release);
 	}
 
 	// KFD queues reach the VM through the KFD VMIDs' TLBs, which a render-node GEM_VA change does not
@@ -2886,13 +3006,14 @@ public:
 		}
 	}
 private:
-	// Waits for the page-table update of the last VaOp, up to `timeout_ms`. False on a timeout or an error.
-	bool WaitVaUpdates(int timeout_ms = 50) const {
+	// Waits for the page-table update of the last VaOp, or of timeline point `at` when not 0 (DeferVaSync: the highest
+	// point its scope's calls left), up to `timeout_ms`. Under m_lock. False on a timeout or an error.
+	bool WaitVaUpdates(int timeout_ms = 50, uint64_t at = 0) const {
 		if (m_va_syncobj == 0) {
 			return true;
 		}
 		const uint32_t handle = m_va_syncobj;
-		const uint64_t point  = m_va_point;
+		const uint64_t point  = at != 0 ? at : m_va_point;
 		struct timespec now {};
 		clock_gettime(CLOCK_MONOTONIC, &now);
 		const int64_t start = static_cast<int64_t>(now.tv_sec) * 1000000000 + now.tv_nsec;
@@ -2963,6 +3084,19 @@ private:
 	// compute rings see the mapping as the PS5's do; KFD user queues bypass that ordering, hence their wait. Without
 	// AMDGPU_VM_EXPLICIT_SYNC an update itself waits for every CS job of the VM, so the call waited for the GPU's
 	// frame (2-27 ms, hundreds of times a second while the open-world title streams) on the title's thread, under the backing lock.
+	// Inside a DeferVaSync scope of this backing (KYTY_AMM_VA_BATCH=1), the wait a call would still make at its end is
+	// left to the scope's end (one wait at the highest point). An explicit Finish() mid-call, before more work under the
+	// lock (publishing a range as ready), still waits.
+	struct DeferredVaState {
+		const GemBacking* gem   = nullptr;
+		uint64_t          point = 0;
+		uint32_t          depth = 0;
+	};
+	static DeferredVaState& DeferredVa() {
+		thread_local DeferredVaState state {};
+		return state;
+	}
+
 	struct VaSync {
 		const GemBacking& g;
 		const uint64_t    start;
@@ -2970,8 +3104,8 @@ private:
 		bool              on;
 		bool              defer = false;
 		explicit VaSync(const GemBacking& b, bool wait = true): g(b), start(b.m_va_point), changes(b.VaChanges()), on(wait) {}
-		~VaSync() { Finish(); }
-		void Finish() {
+		~VaSync() { Finish(true); }
+		void Finish(bool at_end = false) {
 			if (on && g.m_va_point != start) {
 				const uint64_t point  = g.m_va_point;
 				const bool     later  = defer && g.VaDeferWanted();
@@ -2987,7 +3121,14 @@ private:
 				}
 				const bool flushed = wanted && g.AfterMap(point, later ? 8u : 50u);
 				if (!later && !flushed) {
-					g.WaitVaUpdates();
+					auto& d = DeferredVa();
+					if (at_end && d.depth != 0 && d.gem == &g) {
+						if (point > d.point) {
+							d.point = point;
+						}
+					} else {
+						g.WaitVaUpdates();
+					}
 				}
 			}
 			on = false;
@@ -3457,6 +3598,7 @@ private:
 		}
 		VaJournal::Retire(bo.handle, VaChanges());
 		m_retired.emplace_back(VaChanges(), bo);
+		m_has_retired.store(true, std::memory_order_release);
 		bo = Bo {};
 	}
 	void CloseBo(Bo& bo) const {
@@ -3986,6 +4128,9 @@ private:
 		            static_cast<off_t>(block.size));
 		block.bo       = bo;
 		block.resident = true;
+		if (index < m_block_resident_count) {
+			m_block_resident[index].store(1, std::memory_order_release);
+		}
 		m_resident_bytes += block.size;
 		m_touched_bytes += touched;
 		std::fprintf(stderr, "GemBacking: block %llu resident (%llu KiB written by the CPU), %llu MiB of guest memory in GTT\n",
@@ -4601,13 +4746,17 @@ private:
 	mutable std::atomic<uint64_t> m_kfd_flushed_changes {0};     // KfdFlushedChanges
 	mutable std::atomic<uint64_t> m_va_changes {0};      // VaOp calls (FlushKfdTlb)
 	std::vector<std::pair<uint64_t, Bo>> m_retired;         // (VaChanges when moved off, buffer): ReleaseRetired
+	std::atomic<bool>             m_has_retired {false};    // lock-free check for pending m_retired entries
 	std::atomic<bool>             m_kfd_queues_used {false}; // SetKfdQueuesUsed
 	mutable uint64_t              m_kfd_va_next = 0x600000000000ull; // private VAs of the KFD allocations
 	uint8_t*                      m_alias  = nullptr;
 	uint64_t                      m_size   = 0;
 	uint64_t                      m_resident_bytes = 0;
 	uint64_t                      m_touched_bytes  = 0;
+	uint64_t                      m_demoted_blocks = 0;
 	std::vector<Block>            m_blocks;
+	std::unique_ptr<std::atomic<uint8_t>[]> m_block_resident;
+	size_t                        m_block_resident_count = 0;
 	std::map<uint64_t, View>      m_views;     // guest VA -> view of the backing
 	// (superkeka 1091faa3) For each 16 MiB block of the backing, the guest VAs of the views that map some of its bytes
 	// (IndexViewUnlocked), so promoting, demoting or carving a block visits its own views, not all of them: a title maps
