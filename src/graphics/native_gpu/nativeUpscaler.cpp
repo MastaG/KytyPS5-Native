@@ -297,6 +297,7 @@ constexpr uint64_t kPassthroughTables = 0x14800; // render-sized TAA exposure co
 constexpr uint64_t kCodeCopy4A1 = 0x17000;
 constexpr uint64_t kCodeCopy1Rz = 0x17100;      // copy1_rz.s: linear view depth -> reversed-Z (taa depth_linear)
 constexpr uint64_t kCodeDespeckle4 = 0x17200;   // despeckle4.s: the composite route's colour copy with a 3x3 neighbour clamp
+constexpr uint64_t kCodeDespeckle4G = 0x17400;  // despeckle4g.s: as despeckle4, capped at the second brightest neighbour (up to 0x400 bytes)
 constexpr uint64_t kCodeCalLuma = 0x16800;      // cal_luma.s: TAA calibration luminance planes (taa_static_v1)
 constexpr uint64_t kCalTables   = 0x16A00;      // its tables: two 64-byte tables per frame generation guide set
 bool StallWanted() {
@@ -658,6 +659,8 @@ bool EnsureControl() {
 	std::memcpy(control.cpu + kCodeCopy1Rz, k_upscaler_copy1_rz, sizeof(k_upscaler_copy1_rz));
 	static_assert(sizeof(k_upscaler_despeckle4) <= 0x200 && kCodeDespeckle4 + 0x200 <= kTransparentUi);
 	std::memcpy(control.cpu + kCodeDespeckle4, k_upscaler_despeckle4, sizeof(k_upscaler_despeckle4));
+	static_assert(sizeof(k_upscaler_despeckle4g) <= 0x400 && kCodeDespeckle4G + 0x400 <= kTransparentUi);
+	std::memcpy(control.cpu + kCodeDespeckle4G, k_upscaler_despeckle4g, sizeof(k_upscaler_despeckle4g));
 	static_assert(sizeof(k_upscaler_fg_guides) <= 0x800);
 	std::memcpy(control.cpu + kCodeFgGuides, k_upscaler_fg_guides, sizeof(k_upscaler_fg_guides));
 	static_assert(sizeof(k_upscaler_scale4_a0) <= 0x1000 && kCodeScale4A0 + 0x1000 <= kControlSize);
@@ -3442,12 +3445,17 @@ bool CompositeKeepsTaa() {
 // KYTY_HLX_DESPECKLE=0: the composite route copies the title's scene into HLX's colour input as it is. By default the
 // copy clamps each pixel to its 8 neighbours (despeckle4.s): the route skips the title's TAA, which would have averaged
 // away the scene's single-pixel noise (the open-world title's stochastic water reflections: black specks HLX keeps as detail).
-bool DespeckleWanted() {
-	static const bool v = [] {
+// KYTY_HLX_DESPECKLE=2: despeckle4g.s instead, which also caps bright pairs at the second brightest neighbour
+// (the stochastic specular glints: 1-2 pixel clumps the 8-neighbour clamp leaves).
+int DespeckleMode() {
+	static const int v = [] {
 		const char* e = std::getenv("KYTY_HLX_DESPECKLE");
-		return e == nullptr || e[0] != '0';
+		return e == nullptr ? 1 : e[0] == '0' ? 0 : e[0] == '2' ? 2 : 1;
 	}();
 	return v;
+}
+bool DespeckleWanted() {
+	return DespeckleMode() != 0;
 }
 bool CompositeRouteWanted() {
 	return Prof().taa_startup_presets && Prof().taa_composite_hash != 0 && g_level.load() > 0 && GetMode() == Mode::Hlx;
@@ -4752,8 +4760,11 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 			if (i == kColor && s->stage == 5 && Prof().taa_composite_table && !CompositeKeepsTaa() && !g_composite_kept_taa.load(std::memory_order_relaxed) && DespeckleWanted() &&
 			    CopyCode(g_dev.region[i].format) == kCodeCopy4) { // despeckle4 stores four channels, as copy4
 				static std::atomic<bool> noted {false};
-				if (!noted.exchange(true)) LogJson("{\"event\":\"despeckle\",\"size\":[%u,%u]}", s->dims[i][0], s->dims[i][1]);
-				EmitDispatch(out->before, kCodeDespeckle4, t, g_dev.region[i], s->dims[i][0], s->dims[i][1], compute_ring, 40);
+				const bool glint = DespeckleMode() == 2;
+				if (!noted.exchange(true))
+					LogJson("{\"event\":\"despeckle\",\"size\":[%u,%u],\"mode\":\"%s\"}", s->dims[i][0], s->dims[i][1], glint ? "glint" : "speck");
+				EmitDispatch(out->before, glint ? kCodeDespeckle4G : kCodeDespeckle4, t, g_dev.region[i], s->dims[i][0], s->dims[i][1],
+				             compute_ring, glint ? 44 : 40);
 				continue;
 			}
 			const uint64_t code = i == kDepth && Prof().taa_depth_linear ? kCodeCopy1Rz : CopyCode(g_dev.region[i].format);
