@@ -475,20 +475,20 @@ public:
 
 	// Defers end-of-call WaitVaUpdates() inside VaSync::~VaSync() on the current thread until the
 	// outermost DeferVaSync scope ends, coalescing many individual AMM/batch page-table waits into
-	// a single DRM timeline syncobj wait at the highest timeline point recorded by the batch. A VaSync that leaves its
-	// update to the next KFD submission (VA_DEFER) or whose map flush waited already records nothing here.
-	// The one wait at the end runs under m_lock, as every VaSync wait on the bc250 line does (WaitVaUpdates' statistics
-	// and recent-op log are guarded by it).
+	// a single DRM timeline syncobj wait at the highest timeline point recorded by the batch. A VaSync that finishes
+	// mid-call (Finish() before more work under the lock) still settles at once. The scope's end settles after the
+	// backing lock (SettleVa with locked = false): the batch's calls released it.
 	class DeferVaSync {
 	public:
 		explicit DeferVaSync(const GemBacking* g): m_gem(VaBatchSyncWanted() ? g : nullptr) {
 			if (m_gem != nullptr) {
 				auto& s = DeferredVa();
 				if (s.depth == 0) {
-					s.gem   = m_gem;
-					s.point = 0;
-					s.depth = 1;
-					m_owner = true;
+					s.gem       = m_gem;
+					s.point     = 0;
+					s.depth     = 1;
+					s.defer_all = true;
+					m_owner     = true;
 				} else if (s.gem == m_gem) {
 					s.depth++;
 					m_nested = true;
@@ -500,14 +500,13 @@ public:
 			if (m_owner) {
 				auto&          s     = DeferredVa();
 				const uint64_t point = s.point;
+				const bool     defer = s.defer_all;
 				s.depth              = 0;
 				s.point              = 0;
 				s.gem                = nullptr;
 				m_owner              = false;
 				if (point != 0) {
-					GemLockSite                 gem_lock_site(__func__);
-					std::lock_guard<TimedMutex> lock(m_gem->m_lock);
-					m_gem->WaitVaUpdates(50, point);
+					m_gem->SettleVa(point, defer, false); // (after the backing lock: the batch's calls released it)
 				}
 			} else if (m_nested) {
 				DeferredVa().depth--;
@@ -2229,7 +2228,7 @@ public:
 		block.resident = false;
 		m_handles_gen.fetch_add(1, std::memory_order_release);
 		if (index < m_block_resident_count) {
-			m_block_resident[index].store(0, std::memory_order_release);
+			m_block_resident[index].store(0, std::memory_order_release); // (#61's AMM placement reads it lock-free)
 		}
 		m_resident_bytes -= block.size;
 		::madvise(m_alias + start, block.size, MADV_PAGEOUT);
@@ -3694,13 +3693,16 @@ public:
 	}
 private:
 	// Waits for the page-table update of the last VaOp, or of timeline point `at` when not 0 (DeferVaSync: the highest
-	// point its scope's calls left), up to `timeout_ms`. Under m_lock. False on a timeout or an error.
+	// point its scope's calls left), up to `timeout_ms`. False on a timeout or an error. `at` != 0 is called from
+	// outside m_lock (a DeferVaSync scope's end): the call counter and the recent ops, which only m_lock guards, are
+	// left alone.
 	bool WaitVaUpdates(int timeout_ms = 50, uint64_t at = 0) const {
 		if (m_va_syncobj == 0) {
 			return true;
 		}
 		const uint32_t handle = m_va_syncobj;
 		const uint64_t point  = at != 0 ? at : m_va_point;
+		const bool     locked = at == 0;
 		struct timespec now {};
 		clock_gettime(CLOCK_MONOTONIC, &now);
 		const int64_t start = static_cast<int64_t>(now.tv_sec) * 1000000000 + now.tv_nsec;
@@ -3713,7 +3715,9 @@ private:
 		const int r     = Ioctl(DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, &w);
 		clock_gettime(CLOCK_MONOTONIC, &now);
 		const double ms = static_cast<double>(static_cast<int64_t>(now.tv_sec) * 1000000000 + now.tv_nsec - start) / 1e6;
-		m_va_waits++;
+		if (locked) {
+			m_va_waits++;
+		}
 		{
 			const auto us = static_cast<uint64_t>(ms * 1e3);
 			m_va_wait_ns.fetch_add(us * 1000u, std::memory_order_relaxed);
@@ -3734,7 +3738,7 @@ private:
 		} else {
 			VaJournal::WaitFail(point, r, static_cast<uint64_t>(ms * 1e6));
 		}
-		if (r != 0 || ms > 2.0) {
+		if (locked && (r != 0 || ms > 2.0)) {
 			if (m_va_slow++ < 24) {
 				std::string ops;
 				for (uint64_t k = point >= 6 ? point - 5 : 1; k <= point; k++) {
@@ -3771,19 +3775,33 @@ private:
 	// compute rings see the mapping as the PS5's do; KFD user queues bypass that ordering, hence their wait. Without
 	// AMDGPU_VM_EXPLICIT_SYNC an update itself waits for every CS job of the VM, so the call waited for the GPU's
 	// frame (2-27 ms, hundreds of times a second while the open-world title streams) on the title's thread, under the backing lock.
-	// Inside a DeferVaSync scope of this backing (KYTY_AMM_VA_BATCH=1), the wait a call would still make at its end is
-	// left to the scope's end (one wait at the highest point). An explicit Finish() mid-call, before more work under the
-	// lock (publishing a range as ready), still waits.
+	// Inside a DeferVaSync scope (KYTY_AMM_VA_BATCH, from #61) the calls only note their last point and whether all of them
+	// may defer; the scope's end settles them once (SettleVa), after the backing lock: one wait, or one flush after
+	// mapping changes, for a whole batch of AMM mappings. An explicit Finish() mid-call, before more work under the lock
+	// (publishing a range as ready), still settles at once.
 	struct DeferredVaState {
-		const GemBacking* gem   = nullptr;
-		uint64_t          point = 0;
-		uint32_t          depth = 0;
+		const GemBacking* gem       = nullptr;
+		uint64_t          point     = 0;
+		uint32_t          depth     = 0;
+		bool              defer_all = true;
 	};
 	static DeferredVaState& DeferredVa() {
 		thread_local DeferredVaState state {};
 		return state;
 	}
-
+	// The end of a mapping call (or of a DeferVaSync scope): its page-table updates up to `point` land before what needs
+	// them. `defer`: the title's own calls (KYTY_NATIVE_GPU_VA_DEFER). `locked`: called under m_lock (a scope's end is not).
+	void SettleVa(uint64_t point, bool defer, bool locked) const {
+		const bool later = defer && VaDeferWanted();
+		if (later) {
+			DeferVaPoint(point);
+		}
+		// The flush after a mapping change waits for the updates in the kernel: no wait of our own after it.
+		const bool flushed = KfdFlushOnMap() && AfterMap(point, later ? 8u : 50u);
+		if (!later && !flushed) {
+			WaitVaUpdates(50, locked ? 0 : point);
+		}
+	}
 	struct VaSync {
 		const GemBacking& g;
 		const uint64_t    start;
@@ -3802,22 +3820,13 @@ private:
 				}
 			}
 			if (on && g.m_va_point != start) {
-				const uint64_t point  = g.m_va_point;
-				const bool     later  = defer && g.VaDeferWanted();
-				if (later) {
-					g.DeferVaPoint(point);
-				}
-				// The flush after a mapping change waits for the updates in the kernel: no wait of our own after it.
-				const bool flushed = KfdFlushOnMap() && g.AfterMap(point, later ? 8u : 50u);
-				if (!later && !flushed) {
-					auto& d = DeferredVa();
-					if (at_end && d.depth != 0 && d.gem == &g) {
-						if (point > d.point) {
-							d.point = point;
-						}
-					} else {
-						g.WaitVaUpdates();
-					}
+				const uint64_t point = g.m_va_point;
+				auto&          d     = DeferredVa();
+				if (at_end && d.depth != 0 && d.gem == &g) {
+					d.point     = std::max(d.point, point);
+					d.defer_all = d.defer_all && defer;
+				} else {
+					g.SettleVa(point, defer, true);
 				}
 			}
 			on = false;

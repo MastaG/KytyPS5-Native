@@ -3327,6 +3327,7 @@ static void UnmapMemoryOwners(const std::vector<VirtualRanges::Range>& ranges, C
 	}
 	{ AmmPhase phase("unmap.callbacks"); FreeCallbacks(ranges); }
 	if (any_direct) {
+		AmmPhase phase("unmap.demote");
 		MaybeDemoteUnusedAutomaticBlocks(false);
 	}
 }
