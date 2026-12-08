@@ -297,6 +297,7 @@ constexpr uint64_t kPassthroughTables = 0x14800; // render-sized TAA exposure co
 constexpr uint64_t kCodeCopy4A1 = 0x17000;
 constexpr uint64_t kCodeCopy1Rz = 0x17100;      // copy1_rz.s: linear view depth -> reversed-Z (taa depth_linear)
 constexpr uint64_t kCodeDespeckle4 = 0x17200;   // despeckle4.s: the composite route's colour copy with a 3x3 neighbour clamp
+constexpr uint64_t kCodeGlintTaa = 0x17800;     // despeckle4gs.s: the route's TAA stand-in (copy4_scale) with KYTY_HLX_GLINT_RANK's clamp (up to 0x800 bytes)
 constexpr uint64_t kCodeDespeckle4G = 0x17400;  // despeckle4g.s: as despeckle4, capped at the second brightest neighbour (up to 0x400 bytes)
 constexpr uint64_t kCodeCalLuma = 0x16800;      // cal_luma.s: TAA calibration luminance planes (taa_static_v1)
 constexpr uint64_t kCalTables   = 0x16A00;      // its tables: two 64-byte tables per frame generation guide set
@@ -661,6 +662,8 @@ bool EnsureControl() {
 	std::memcpy(control.cpu + kCodeDespeckle4, k_upscaler_despeckle4, sizeof(k_upscaler_despeckle4));
 	static_assert(sizeof(k_upscaler_despeckle4g) <= 0x400 && kCodeDespeckle4G + 0x400 <= kTransparentUi);
 	std::memcpy(control.cpu + kCodeDespeckle4G, k_upscaler_despeckle4g, sizeof(k_upscaler_despeckle4g));
+	static_assert(sizeof(k_upscaler_despeckle4gs) <= 0x800 && kCodeGlintTaa + 0x800 <= kTransparentUi);
+	std::memcpy(control.cpu + kCodeGlintTaa, k_upscaler_despeckle4gs, sizeof(k_upscaler_despeckle4gs));
 	static_assert(sizeof(k_upscaler_fg_guides) <= 0x800);
 	std::memcpy(control.cpu + kCodeFgGuides, k_upscaler_fg_guides, sizeof(k_upscaler_fg_guides));
 	static_assert(sizeof(k_upscaler_scale4_a0) <= 0x1000 && kCodeScale4A0 + 0x1000 <= kControlSize);
@@ -3454,6 +3457,17 @@ int DespeckleMode() {
 	}();
 	return v;
 }
+// KYTY_HLX_GLINT_RANK=1..4: the composite route's TAA stand-in clamps the jittered HDR colour, before the title's
+// bloom spreads its fireflies, between the darkest of each pixel's 8 neighbours and the RANK-th brightest
+// (despeckle4gs.s). Unset or 0: the plain copy.
+uint32_t GlintRank() {
+	static const uint32_t v = [] {
+		const char* e = std::getenv("KYTY_HLX_GLINT_RANK");
+		const unsigned long r = e != nullptr ? std::strtoul(e, nullptr, 10) : 0;
+		return static_cast<uint32_t>(r > 4 ? 4 : r);
+	}();
+	return v;
+}
 bool DespeckleWanted() {
 	return DespeckleMode() != 0;
 }
@@ -4636,7 +4650,14 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		out->skip_dispatch = true;
 		out->before = std::move(early);
 		Region region {};
-		EmitDispatch(out->before, kCodeCopy4Scale, tab, region, w, h, compute_ring);
+		if (const uint32_t rank = GlintRank(); rank != 0) {
+			*reinterpret_cast<volatile uint32_t*>(g_dev.control.cpu + tab + 68) = rank;
+			static std::atomic<bool> noted {false};
+			if (!noted.exchange(true)) LogJson("{\"event\":\"glint_filter\",\"rank\":%u,\"render\":[%u,%u]}", rank, w, h);
+			EmitDispatch(out->before, kCodeGlintTaa, tab, region, w, h, compute_ring, 52);
+		} else {
+			EmitDispatch(out->before, kCodeCopy4Scale, tab, region, w, h, compute_ring);
+		}
 		return true;
 	}
 	// The title's own FSR3 (Mode::Off) inserts nothing unless frame generation wants this frame's guides.
