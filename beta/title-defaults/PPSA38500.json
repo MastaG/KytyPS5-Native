@@ -1,5 +1,4 @@
 {
-  "upscaler": "game",
   "upscale_preset": "performance",
   "framegen": "off",
   "present": "Fifo",
