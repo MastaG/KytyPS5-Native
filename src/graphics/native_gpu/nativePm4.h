@@ -351,8 +351,6 @@ struct Pm4TranslateStats {
 	uint32_t interrupts_gpu    = 0; // and those the GPU raises where they run (SetGuestInterruptsOnGpu)
 	uint32_t waits_native      = 0; // native labels: guest waits passed through (an earlier GPU write satisfies them)
 	uint32_t label_wb_stripped = 0; // label releases whose added write-backs a wait of the same buffer took off
-	uint32_t label_wb_learned  = 0; // label releases sent without them because a GPU wait of another buffer or queue
-	                                // was seen on the label before (KYTY_NATIVE_GPU_LABEL_WB=3)
 	uint32_t label_wb_late     = 0; // releases left as written whose wait did not take the write-backs off: sent behind it
 	uint32_t waits_split       = 0; // native labels: guest waits the IB is cut at (no known writer yet)
 	uint32_t dma_data          = 0; // IT_DMA_DATA memory/immediate -> memory passed through
@@ -582,9 +580,6 @@ void SetCpShadowValidation(uint64_t va);
 // Whether the packet check lets MEM_SEMAPHORE (0x39) through: only for KYTY_NATIVE_GPU_MEM_SEMAPHORE=asis, the research
 // pass-through. The stock CP turns it into a hardware semaphore request that took the whole board down (2.11).
 void SetMemSemaphoreValidation(bool asis);
-// How many labels the translators have seen a GPU wait of another buffer or queue on (KYTY_NATIVE_GPU_LABEL_WB=3 sends
-// their releases without the added write-backs).
-uint32_t GpuWaitedLabelCount();
 
 // A piece of a gfx ring's batch as CP shadowing sees it (Shadow::AppendBatch).
 struct CpShadowPiece {
