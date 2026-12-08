@@ -105,6 +105,22 @@ jobs:
           glslangValidator --version
           echo "Qt6_DIR=$Qt6_DIR"
 
+      # The runner's kernel headers (Ubuntu's linux-libc-dev) lag the kernels this is built for: the native GPU code
+      # uses amdgpu / KFD interfaces of newer ones (kfd_ioctl.h 1.18 and later). Kernel 7.3's UAPI headers, put before
+      # the system's, as the package's Arch build has them. Compile time only: on an older kernel a newer ioctl
+      # fails and the code falls back as before. glibc stays the runner's (the AppImage runs on the host's).
+      - name: Kernel 7.3 UAPI headers
+        shell: bash
+        run: |
+          v=7.3 sum=87363c24f10e06321eb362765521094e94471f6bff8bce2d6b3e40f39f004953
+          dir=$RUNNER_TEMP/uapi-$v
+          curl -fsSL --retry 3 -o "$dir.tar.xz" "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$v.tar.xz"
+          echo "$sum  $dir.tar.xz" | sha256sum -c --quiet -
+          mkdir -p "$dir.src" && tar -xJf "$dir.tar.xz" -C "$dir.src" --strip-components=1
+          make -s -C "$dir.src" ARCH=x86_64 INSTALL_HDR_PATH="$dir" headers_install
+          rm -rf "$dir.src" "$dir.tar.xz"
+          echo "KYTY_UAPI_INCLUDE=$dir/include" >> "$GITHUB_ENV"
+
       - name: Configure
         shell: bash
         run: |
@@ -114,6 +130,7 @@ jobs:
             fork=(-DKYTY_NATIVE_UPSCALER=ON)
             export CFLAGS="-march=x86-64-v3 -mtune=znver2" CXXFLAGS="-march=x86-64-v3 -mtune=znver2"
           fi
+          export CFLAGS="${CFLAGS:-} -isystem $KYTY_UAPI_INCLUDE" CXXFLAGS="${CXXFLAGS:-} -isystem $KYTY_UAPI_INCLUDE"
           cmake -S . -B _Build/linux "${fork[@]}" \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
