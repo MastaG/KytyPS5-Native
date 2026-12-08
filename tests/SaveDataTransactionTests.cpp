@@ -1,7 +1,9 @@
-// Save data update transactions (sceSaveDataPrepare / Commit / Cancel, sceSaveDataUmount2 COMMIT|CANCEL).
+// Save data update transactions (sceSaveDataPrepare / Commit / Cancel, sceSaveDataUmount2 COMMIT|CANCEL), on superkeka's
+// staged transactions (2d680732): a writable mount bound to a resource works on a private copy that only a commit publishes.
 // Same harness as tests/SaveDataMemoryTests.cpp: the guest ABI without unrelated emulator subsystems.
 #include "libs/libSaveData.cpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -101,12 +103,16 @@ std::vector<std::string> Search(const char* pattern) {
 	for (uint32_t i = 0; i < result.set_num; ++i) found.emplace_back(names[i].data);
 	return found;
 }
-bool NoTransactionsLeft() {
-	return g_transactions.empty() && (!fs::exists(transaction_root()) || fs::is_empty(transaction_root()));
+// The folder of private copies for the saves of the test title.
+fs::path StageRoot() { return transaction_root(save_directory(get_title_id(), "ANY", 1000)); }
+bool AnyTransactionMount() {
+	return std::any_of(g_transaction_mounts.begin(), g_transaction_mounts.end(), [](const auto& m) { return m.has_value(); });
 }
+bool NoTransactionsLeft() { return !AnyTransactionMount() && (!fs::exists(StageRoot()) || fs::is_empty(StageRoot())); }
 
-// The open-world title's boot check, call for call (traced on Kyty 2026-11-27): the file written inside a cancelled update is gone.
-void TestGtaViBootCheck() {
+// The open-world title's boot check, call for call (traced on Kyty 2026-11-27): the file written inside a cancelled update is
+// gone.
+void TestOpenWorldBootCheck() {
 	const int32_t r = SaveDataCreateTransactionResource(0);
 	CHECK(r > 0);
 	Delete("SAVEDATA00");
@@ -116,10 +122,20 @@ void TestGtaViBootCheck() {
 	std::ofstream(Host(m) / "probe.bin") << std::string(64, 'x');
 	CHECK(fs::exists(Host(m) / "probe.bin"));
 	CHECK(SaveDataUmount2(kUmountCancel, &m.mount_point) == OK);
+	// superkeka's rule (2d680732): a save only the cancelled transaction created does not exist (verify on the title
+	// with no save present: it must take NOT_FOUND here as "no save").
 	SaveDataMountResult ro {};
+	CHECK(Mount("SAVEDATA00", kRdonly, -1, &ro) == SAVE_DATA_ERROR_NOT_FOUND);
+	// An existing save: the probe written inside the cancelled update is gone, the save stays.
+	CHECK(Mount("SAVEDATA00", kCreate2, 0, &m) == OK && m.mount_status == 1);
+	CHECK(SaveDataUmount2(kUmountDefault, &m.mount_point) == OK);
+	CHECK(Mount("SAVEDATA00", kCreate2, r, &m) == OK && m.mount_status == 0);
+	CHECK(Prepare(m, r, 0) == OK);
+	std::ofstream(Host(m) / "probe.bin") << std::string(64, 'x');
+	CHECK(SaveDataUmount2(kUmountCancel, &m.mount_point) == OK);
 	CHECK(Mount("SAVEDATA00", kRdonly, -1, &ro) == OK);
 	CHECK(!fs::exists(Host(ro) / "probe.bin")); // the game's stat() must fail
-	CHECK(fs::exists(Host(ro) / "sce_sys"));     // the save made by CREATE2 before Prepare stays
+	CHECK(fs::exists(Host(ro) / "sce_sys"));
 	CHECK(SaveDataUmount2(kUmountDefault, &ro.mount_point) == OK);
 	CHECK(Delete("SAVEDATA00") == OK);
 	CHECK(SaveDataDeleteTransactionResource(r) == OK);
@@ -189,41 +205,43 @@ void TestCancelWhileMounted() {
 	CHECK(SaveDataCancel(r) == OK);
 	CHECK(!fs::exists(Host(m) / "dropped"));
 	std::ofstream(Host(m) / "after") << "y";
+	CHECK(Prepare(m, r) == OK);
+	std::ofstream(Host(m) / "committed") << "z";
+	CHECK(Commit(r) == OK);
 	CHECK(SaveDataUmount2(kUmountDefault, &m.mount_point) == OK);
-	CHECK(Mount("LIVE", kRdonly, -1, &m) == OK && Read(Host(m) / "after") == "y");
+	CHECK(Mount("LIVE", kRdonly, -1, &m) == OK && Read(Host(m) / "committed") == "z" && !fs::exists(Host(m) / "dropped"));
 	CHECK(SaveDataUmount2(kUmountDefault, &m.mount_point) == OK);
 	CHECK(SaveDataCancel(r) == OK); // nothing left to cancel
 	CHECK(NoTransactionsLeft());
 }
 
-// Kyty's documented leniency: a plain unmount of an uncommitted update keeps it (the SDK has the unmount fail).
-void TestPlainUmountKeepsUncommitted() {
+// As on the PS5: a plain unmount drops an update nobody committed, here with the save the transaction created.
+void TestPlainUmountDropsUncommitted() {
 	const int32_t       r = SaveDataCreateTransactionResource(0);
 	SaveDataMountResult m {};
-	CHECK(Mount("LENIENT", kCreate2, r, &m) == OK);
+	CHECK(Mount("UNCOMMITTED", kCreate2, r, &m) == OK);
 	CHECK(Prepare(m, r) == OK);
-	std::ofstream(Host(m) / "data") << "kept";
+	std::ofstream(Host(m) / "data") << "dropped";
 	CHECK(SaveDataUmount2(kUmountDefault, &m.mount_point) == OK);
-	CHECK(Mount("LENIENT", kRdonly, -1, &m) == OK && Read(Host(m) / "data") == "kept");
-	CHECK(SaveDataUmount2(kUmountDefault, &m.mount_point) == OK);
+	CHECK(Mount("UNCOMMITTED", kRdonly, -1, &m) == SAVE_DATA_ERROR_NOT_FOUND); // (only the transaction made it)
 	CHECK(NoTransactionsLeft());
 }
 
 void TestPrepareNeedsMount() {
 	SaveDataMountResult fake {};
 	std::snprintf(fake.mount_point.data, sizeof(fake.mount_point.data), "/savedata9");
-	CHECK(Prepare(fake, 99) == OK); // lenient, as before: nothing to roll back
+	CHECK(Prepare(fake, 99) == SAVE_DATA_ERROR_NOT_MOUNTED);
 	CHECK(NoTransactionsLeft());
 }
 
-// The copy taken at Prepare is never a save of its own.
+// The private copy is never a save of its own.
 void TestCopyInvisibleToSearch() {
 	const int32_t       r = SaveDataCreateTransactionResource(0);
 	SaveDataMountResult m {};
 	CHECK(Mount("HIDDEN", kCreate2, r, &m) == OK);
 	CHECK(Prepare(m, r) == OK);
-	CHECK(!g_transactions.empty() && fs::exists(g_transactions.begin()->second.snapshot));
-	for (const auto& name: Search("%")) CHECK(name.find("kyty") == std::string::npos && name.find('-') == std::string::npos);
+	CHECK(AnyTransactionMount() && Host(m).string().find(".txn") != std::string::npos && fs::exists(Host(m)));
+	for (const auto& name: Search("%")) CHECK(name.find("txn") == std::string::npos && name != "HIDDEN_COPY");
 	CHECK(SaveDataUmount2(kUmountCancel, &m.mount_point) == OK);
 	CHECK(NoTransactionsLeft());
 }
@@ -264,30 +282,31 @@ void TestCancelLeavesOtherResource() {
 	CHECK(NoTransactionsLeft());
 }
 
-// A failed copy (here: the copy's folder is a file) never fails the save; the update is simply kept.
+// A failed private copy (here: its folder is a file) never fails the save: the mount writes in place, outside the
+// transaction, so the update is kept.
 void TestFailedCopyKeepsSaving() {
-	fs::remove_all(transaction_root());
-	std::ofstream(transaction_root()) << "not a directory";
-	CHECK(fs::is_regular_file(transaction_root()));
+	fs::remove_all(StageRoot());
+	std::ofstream(StageRoot()) << "not a directory";
+	CHECK(fs::is_regular_file(StageRoot()));
 	const int32_t       r = SaveDataCreateTransactionResource(0);
 	SaveDataMountResult m {};
 	CHECK(Mount("NOCOPY", kCreate2, r, &m) == OK);
 	CHECK(Prepare(m, r) == OK);
-	CHECK(g_transactions.empty());
+	CHECK(!AnyTransactionMount());
 	std::ofstream(Host(m) / "data") << "kept";
 	CHECK(SaveDataUmount2(kUmountCancel, &m.mount_point) == OK);
 	CHECK(Mount("NOCOPY", kRdonly, -1, &m) == OK && Read(Host(m) / "data") == "kept");
 	CHECK(SaveDataUmount2(kUmountDefault, &m.mount_point) == OK);
-	fs::remove(transaction_root());
+	fs::remove(StageRoot());
 }
 
 // The open-world title's two real save paths (eboot 0x84081f8 / 0x84092c4, 2026-11-28): Mount3 CREATE2|COPY_ICON|RDONLY (0x31) or
 // CREATE2|RDONLY (0x21) with 16384 blocks and the transaction resource, Prepare(mode 0), write, sceSaveDataCommit,
 // Umount2(DEFAULT). Its only CANCEL is the boot check. New save, then an update of it: the writes are kept every time.
-void TestGtaViRealSavePaths() {
+void TestOpenWorldRealSavePaths() {
 	const int32_t r = SaveDataCreateTransactionResource(0);
 	for (const uint32_t mode: {0x31u, 0x21u}) {
-		const std::string dir = mode == 0x31u ? "SAVEDATA_GTA_A" : "SAVEDATA_GTA_B";
+		const std::string dir = mode == 0x31u ? "SAVEDATA_OW_A" : "SAVEDATA_OW_B";
 		for (const char* contents: {"first", "second"}) {
 			SaveDataMountResult m {};
 			CHECK(Mount(dir.c_str(), mode, r, &m) == OK);
@@ -295,26 +314,24 @@ void TestGtaViRealSavePaths() {
 			CHECK(Prepare(m, r, 0) == OK);
 			std::ofstream(Host(m) / "save.dat") << contents;
 			CHECK(Commit(r) == OK);
-			CHECK(g_transactions.empty());
 			CHECK(SaveDataUmount2(kUmountDefault, &m.mount_point) == OK);
 			SaveDataMountResult ro {};
 			CHECK(Mount(dir.c_str(), kRdonly, -1, &ro) == OK && Read(Host(ro) / "save.dat") == contents);
 			CHECK(SaveDataUmount2(kUmountDefault, &ro.mount_point) == OK);
 		}
 	}
-	CHECK(Search("SAVEDATA_GTA_%") == (std::vector<std::string> {"SAVEDATA_GTA_A", "SAVEDATA_GTA_B"}));
+	CHECK(Search("SAVEDATA_OW_%") == (std::vector<std::string> {"SAVEDATA_OW_A", "SAVEDATA_OW_B"}));
 	CHECK(NoTransactionsLeft());
 }
 
-void TestInitializePreservesOtherSnapshots() {
-	fs::create_directories(transaction_root() / "7" / "sce_sys");
+void TestInitializePreservesOtherCopies() {
+	fs::create_directories(StageRoot() / "7" / "OTHER" / "sce_sys");
 	CHECK(SaveDataInitialize3(nullptr) == OK);
-	CHECK(fs::is_directory(transaction_root() / "7" / "sce_sys"));
+	CHECK(fs::is_directory(StageRoot() / "7" / "OTHER" / "sce_sys"));
 }
 } // namespace
 
 int main() {
-	CHECK(setenv("KYTY_SAVEDATA_TRANSACTIONS", "1", 1) == 0);
 	Config::Initialize();
 	const auto previous = fs::current_path();
 	const auto unique   = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -322,19 +339,19 @@ int main() {
 	CHECK(fs::create_directories(temp));
 	fs::current_path(temp);
 	CHECK(SaveDataInitialize3(nullptr) == OK);
-	TestGtaViBootCheck();
+	TestOpenWorldBootCheck();
 	TestCommitKeeps();
 	TestUmountCommitKeeps();
 	TestCancelRestoresExactState();
 	TestCancelWhileMounted();
-	TestPlainUmountKeepsUncommitted();
+	TestPlainUmountDropsUncommitted();
 	TestPrepareNeedsMount();
 	TestCopyInvisibleToSearch();
 	TestOneResourceTwoMounts();
 	TestCancelLeavesOtherResource();
 	TestFailedCopyKeepsSaving();
-	TestGtaViRealSavePaths();
-	TestInitializePreservesOtherSnapshots();
+	TestOpenWorldRealSavePaths();
+	TestInitializePreservesOtherCopies();
 	CHECK(SaveDataTerminate() == OK);
 	fs::current_path(previous);
 	fs::remove_all(temp);
