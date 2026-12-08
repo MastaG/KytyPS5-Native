@@ -103,6 +103,8 @@ KYTY_SYSV_ABI int  VideoOutSetFlipRate(int handle, int rate);
 // KYTY_FLIP_RATE, switchable while the game runs (the in-game menu): 0-2 overrides the title's flip rate, -1 keeps it.
 int                VideoOutFlipRateOverride();
 void               VideoOutSetFlipRateOverride(int rate);
+// The flip rate the title itself asked for (VideoOutSetFlipRate; 0 until it asks), -1 before the video output opens.
+int                VideoOutTitleFlipRate();
 KYTY_SYSV_ABI int  VideoOutAddFlipEvent(LibKernel::EventQueue::KernelEqueue eq, int handle,
                                         void* udata);
 KYTY_SYSV_ABI int  VideoOutAddVblankEvent(LibKernel::EventQueue::KernelEqueue eq, int handle,

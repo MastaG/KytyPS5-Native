@@ -633,12 +633,51 @@ static const AcmTailOut& acm_tail_output(uintptr_t ring, uintptr_t taps, const A
 }
 
 // The output slots sceAcm_FFT filled: they hold samples (see above). A filter whose first block is not one of them was
-// made by the title itself and holds what the console's DSP takes, spectra (acm_title_filter).
-static std::mutex                    g_acm_fft_slots_mutex;
-static std::unordered_set<uintptr_t> g_acm_fft_slots;
+// made by the title itself and holds what the console's DSP takes, spectra (acm_title_filter). A slot is known by its
+// address and by what it held when filled (acm_block_tag of its samples): memory the title freed and used again for a
+// filter of its own spectra is not taken for samples (it was: a million times too loud). A slot that no longer holds
+// what it was filled with is dropped when seen; past kAcmFftSlotsMax slots the least recently named quarter goes.
+struct AcmFftSlot {
+	uint32_t samples = 0; // size / 2
+	uint64_t tag     = 0;
+	uint64_t used    = 0;
+};
+constexpr size_t                                 kAcmFftSlotsMax = 65536;
+static std::mutex                                g_acm_fft_slots_mutex;
+static std::unordered_map<uintptr_t, AcmFftSlot> g_acm_fft_slots;
+static uint64_t                                  g_acm_fft_slot_uses = 0;
 static bool acm_fft_made(const void* slot) {
 	std::lock_guard lock(g_acm_fft_slots_mutex);
-	return g_acm_fft_slots.count(reinterpret_cast<uintptr_t>(slot)) != 0;
+	const auto      it = g_acm_fft_slots.find(reinterpret_cast<uintptr_t>(slot));
+	if (it == g_acm_fft_slots.end()) {
+		return false;
+	}
+	if (acm_block_tag(static_cast<const float*>(slot), it->second.samples) != it->second.tag) {
+		g_acm_fft_slots.erase(it);
+		return false;
+	}
+	it->second.used = ++g_acm_fft_slot_uses;
+	return true;
+}
+static void acm_fft_slots_trim() { // (under g_acm_fft_slots_mutex)
+	if (g_acm_fft_slots.size() <= kAcmFftSlotsMax) {
+		return;
+	}
+	std::vector<uint64_t> used;
+	used.reserve(g_acm_fft_slots.size());
+	for (const auto& [address, entry]: g_acm_fft_slots) {
+		used.push_back(entry.used);
+	}
+	const size_t drop = g_acm_fft_slots.size() - kAcmFftSlotsMax * 3 / 4;
+	std::nth_element(used.begin(), used.begin() + static_cast<std::ptrdiff_t>(drop - 1), used.end());
+	const uint64_t oldest = used[drop - 1];
+	for (auto it = g_acm_fft_slots.begin(); it != g_acm_fft_slots.end();) {
+		if (it->second.used <= oldest) {
+			it = g_acm_fft_slots.erase(it);
+		} else {
+			++it;
+		}
+	}
 }
 
 static float acm_half(uint16_t h) {
@@ -747,9 +786,12 @@ static void acm_fft_execute(int size, int count, int input_format, const void* c
 	for (int i = 0; i < count; i++) {
 		if (acm_pointer(input[i]) && acm_pointer(output[i])) {
 			std::memmove(output[i], input[i], static_cast<size_t>(size / 2) * sizeof(float));
-			g_acm_fft_slots.insert(reinterpret_cast<uintptr_t>(output[i]));
+			const auto samples = static_cast<uint32_t>(size / 2);
+			g_acm_fft_slots[reinterpret_cast<uintptr_t>(output[i])] = {samples, acm_block_tag(static_cast<const float*>(output[i]), samples),
+			                                                           ++g_acm_fft_slot_uses};
 		}
 	}
+	acm_fft_slots_trim();
 }
 
 // A recorded job. The console's DSP runs it once its batch is started, so a title may fill the input or clear the
@@ -1227,9 +1269,12 @@ static bool acm_async() {
 	}();
 	return on;
 }
-static std::mutex                                              g_acm_async_mutex;
-static std::condition_variable                                 g_acm_async_cv, g_acm_async_done_cv;
-static std::deque<std::pair<uint32_t, std::vector<AcmConvJob>>> g_acm_async_queue;
+// Never destroyed (as superkeka's AcmWorkState, ad07b31b): the thread waits on them for good, and a condition variable
+// destroyed at exit while a thread waits on it blocks the exit.
+static std::mutex&                                              g_acm_async_mutex   = *new std::mutex;
+static std::condition_variable&                                 g_acm_async_cv      = *new std::condition_variable;
+static std::condition_variable&                                 g_acm_async_done_cv = *new std::condition_variable;
+static std::deque<std::pair<uint32_t, std::vector<AcmConvJob>>>& g_acm_async_queue  = *new std::deque<std::pair<uint32_t, std::vector<AcmConvJob>>>;
 static uint32_t                                                g_acm_async_done = 0; // the last batch the thread finished
 static uint64_t g_acm_async_waits = 0, g_acm_async_blocked = 0, g_acm_async_blocked_ns = 0;
 static void acm_async_start(uint32_t batch, std::vector<AcmConvJob>&& jobs) {

@@ -95,6 +95,14 @@ void StepMonitoring(int step) {
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
+// "The game's own" flip rate chosen in the menu (or KYTY_FLIP_RATE=title at start, which is how the menu file keeps
+// that choice): saved as KYTY_FLIP_RATE=title, so that a title default (the open-world title's is 1) does not come
+// back at the next start. Without it a rate the menu never touched is not written, as before.
+bool g_flip_rate_title = [] {
+	const char* v = std::getenv("KYTY_FLIP_RATE");
+	return v != nullptr && std::string(v) == "title";
+}();
+
 // The run script passes KYTY_MENU_SETTINGS (~/.config/KytyPS5-Native/menu/<title id>): the upscaler, frame
 // generation and flip rate cap chosen on the Upscaling page are written there, and the next start uses them.
 void SaveMenuChoice() {
@@ -114,6 +122,8 @@ void SaveMenuChoice() {
 		std::fprintf(f, "KYTY_UPSCALER=%s\nKYTY_FRAMEGEN=%s\n", kUpscaler[static_cast<int>(CurrentSettings().upscaler)], fgs);
 		if (const int flip = VideoOut::VideoOutFlipRateOverride(); flip >= 0) {
 			std::fprintf(f, "KYTY_FLIP_RATE=%d\n", flip);
+		} else if (g_flip_rate_title) {
+			std::fprintf(f, "KYTY_FLIP_RATE=title\n");
 		}
 		if (std::fclose(f) == 0) {
 			std::rename(tmp.c_str(), path);
@@ -133,9 +143,16 @@ void StepUpscaling(int item, int step) {
 		g_revision.fetch_add(1, std::memory_order_acq_rel);
 		return;
 	}
-	if (item == UpItemFlipRate) { // KYTY_FLIP_RATE 1 (a flip every second vblank: 30 fps at 60 Hz) <-> 0 (every vblank), live
+	if (item == UpItemFlipRate) { // live: the game's own -> Off (KYTY_FLIP_RATE 0, every vblank) -> On (1, every 2nd) -> ...
 		// Off is 0, not the title's own rate: a title that caps itself (the open-world title asks for 1) would stay capped.
-		VideoOut::VideoOutSetFlipRateOverride(VideoOut::VideoOutFlipRateOverride() == 0 ? 1 : 0);
+		// The game's own is offered again (issue 14: once changed, the title's rate could not be chosen any more).
+		// Every 3rd vblank (2) comes only from KYTY_FLIP_RATE; stepping from it goes on as from 1.
+		static constexpr int kRates[] = {-1, 0, 1};
+		const int            flip     = VideoOut::VideoOutFlipRateOverride();
+		const int            at       = flip < 0 ? 0 : flip == 0 ? 1 : 2;
+		const int            next     = kRates[(at + (step < 0 ? 2 : 1)) % 3];
+		g_flip_rate_title             = next < 0;
+		VideoOut::VideoOutSetFlipRateOverride(next);
 		SaveMenuChoice();
 		g_revision.fetch_add(1, std::memory_order_acq_rel);
 		return;
@@ -381,7 +398,11 @@ void DrawGameMenu(vk::Extent2D extent) {
             const std::string fg = std::string("< ") + FrameGenName(FrameGen()) + " >";
             row(UpItemFrameGen, "Frame generation", fg.c_str());
             const int         flip  = VideoOut::VideoOutFlipRateOverride();
-            const std::string flips = flip < 0   ? std::string("< The game's own >") :
+            const int         own   = VideoOut::VideoOutTitleFlipRate();
+            const std::string flips = flip < 0   ? std::string("< The game's own") +
+                                                     (own == 0   ? " (every vblank) >" :
+                                                      own == 1   ? " (every 2nd vblank) >" :
+                                                      own == 2   ? " (every 3rd vblank) >" : " >") :
                                       flip == 0 ? std::string("< Off (every vblank) >") :
                                       flip == 1 ? std::string("< On (every 2nd vblank) >") :
                                                   std::string("< On (every 3rd vblank) >");

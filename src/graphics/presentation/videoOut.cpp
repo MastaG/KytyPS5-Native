@@ -2734,6 +2734,16 @@ void VideoOutSetFlipRateOverride(int rate) {
 	}
 }
 
+int VideoOutTitleFlipRate() {
+	for (int handle = 1; handle < VideoOutDriver::Impl::VIDEO_OUT_NUM_MAX; handle++) {
+		if (auto* ctx = DriverState().Get(handle); ctx != nullptr) {
+			Common::LockGuard lock(ctx->mutex);
+			return ctx->title_flip_rate;
+		}
+	}
+	return -1;
+}
+
 KYTY_SYSV_ABI int VideoOutSetFlipRate(int handle, int rate) {
 	PRINT_NAME();
 
