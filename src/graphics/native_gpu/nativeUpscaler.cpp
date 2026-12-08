@@ -59,6 +59,7 @@ using Libs::Graphics::ShaderTextureResource;
 namespace Prospero = Libs::Graphics::Prospero;
 bool CalibratedHlxFlags(uint32_t* flags); // (taa_static_v1 calibration; defined with it)
 bool CompositeRouteWanted();               // (the startup-preset composite route; defined with TakeComposite's helpers)
+int  TargetHeight(UpscalerKind u, int output_h); // (the composite route's HLX output)
 thread_local bool       t_blocking_reads = false; // a thread that may wait for GemBacking's lock (never the translator)
 thread_local bool       t_no_retry       = false; // one attempt only (the calibration snapshot's size-halving reads on the translator)
 
@@ -736,6 +737,17 @@ bool InitDevice(const Snapshot& s) {
 		if (fixed && i == kOutput && GetMode() == Mode::Hlx && target.first != 0 && target.first < out_w) {
 			r.w = target.first;
 			r.h = target.second;
+		}
+		// The composite route: the TAA's output is render-sized, so the target above never applies. HLX's output there is
+		// the composite's scene, whose bicubic stretch takes it to the display: KYTY_UPSCALE_OUTPUT 1440 / 1800 sizes it
+		// (HLX 1080p -> 1440p, the title's composite -> 4K), at the display's aspect ratio.
+		if (fixed && i == kOutput && GetMode() == Mode::Hlx && CompositeRouteWanted()) {
+			const int h = TargetHeight(static_cast<UpscalerKind>(g_upscaler.load()), g_output_h.load());
+			if (h < 2160 && static_cast<uint32_t>(h) > level.second) {
+				r.w = out_h != 0 ? static_cast<uint32_t>(static_cast<uint64_t>(out_w) * static_cast<uint32_t>(h) / out_h)
+				                 : static_cast<uint32_t>(h) * 16u / 9u;
+				r.h = static_cast<uint32_t>(h);
+			}
 		}
 		r.format = static_cast<uint32_t>(s.res[i].t.Format());
 		// Astro stores motion.xy in RGBA16F. The helper needs those two channels only; image_load/store converts
