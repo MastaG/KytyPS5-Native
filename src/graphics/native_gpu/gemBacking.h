@@ -52,6 +52,8 @@
 #include <drm/drm.h>
 #include <linux/kfd_ioctl.h>
 
+#include <cstddef>
+
 namespace Libs::Graphics::NativeGpu {
 
 // Backs guest direct memory so every guest direct-memory mapping is also mapped into the GPU VM
@@ -3309,7 +3311,19 @@ private:
 		}
 		// libhsakmt's first call on a GPU: the process's memory policy, from which KFD programs its VMID's
 		// SH_MEM_CONFIG and apertures. Without it the KFD VMID ran with SH_MEM_BASES and SH_MEM_CONFIG 0.
-		struct kfd_ioctl_set_memory_policy_args policy {};
+		// kfd_ioctl_set_memory_policy_args with its last field by the name newer headers give it: older ones (the
+		// AppImage's build host) call it `pad`. Same layout; the kernel reads misc_process_flag there.
+		struct SetMemoryPolicyArgs {
+			uint64_t alternate_aperture_base;
+			uint64_t alternate_aperture_size;
+			uint32_t gpu_id;
+			uint32_t default_policy;
+			uint32_t alternate_policy;
+			uint32_t misc_process_flag;
+		};
+		static_assert(sizeof(SetMemoryPolicyArgs) == sizeof(kfd_ioctl_set_memory_policy_args));
+		static_assert(offsetof(SetMemoryPolicyArgs, alternate_policy) == offsetof(kfd_ioctl_set_memory_policy_args, alternate_policy));
+		SetMemoryPolicyArgs policy {};
 		policy.gpu_id           = m_kfd_gpu;
 		policy.default_policy   = KFD_IOC_CACHE_POLICY_COHERENT;
 		policy.alternate_policy = KFD_IOC_CACHE_POLICY_COHERENT;
