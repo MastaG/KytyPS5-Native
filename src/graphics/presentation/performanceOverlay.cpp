@@ -5,6 +5,7 @@
 #include "common/hostStats.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/presentation/vrr.h"
+#include "graphics/presentation/window/frameGen.h"
 #include "imgui.h"
 #include "kernel/memory.h"
 
@@ -77,6 +78,7 @@ struct FrameWindow {
 	Clock::time_point                last_flip    = {};
 	Clock::time_point                window_start = {};
 	CounterTotals                    flip_totals {};
+	uint64_t                         presents_base = 0; // g_presents when window_start was taken
 	float                            average_ms = 0.0f;
 	std::array<Hitch, HITCH_HISTORY> hitches {};
 	size_t                           next_hitch = 0;
@@ -116,8 +118,12 @@ struct FrameWindow {
 };
 
 // Shown values, recomputed once per refresh interval.
+// Every image presented to the display, generated frames included (PerformanceOverlayRecordPresent).
+std::atomic<uint64_t> g_presents {0};
+
 struct Snapshot {
 	double                              fps          = 0.0;
+	double                              output_fps   = 0.0; // images presented a second (frame generation: more than fps)
 	double                              frame_ms     = 0.0;
 	double                              max_frame_ms = 0.0;
 	double                              low_fps      = 0.0; // From the 99th percentile.
@@ -794,6 +800,10 @@ void DrawSystem(const Snapshot& shown) {
 
 } // namespace
 
+void PerformanceOverlayRecordPresent() noexcept {
+	g_presents.fetch_add(1, std::memory_order_relaxed);
+}
+
 void PerformanceOverlayRecordFlip(uint32_t guest_width, uint32_t guest_height) noexcept {
 	if (!Common::DebugCounters::Enabled()) {
 		return;
@@ -873,10 +883,13 @@ float DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent
 				                        FRAME_HISTORY];
 			}
 			if (frames.window_start == Clock::time_point {}) {
-				frames.window_start = now;
+				frames.window_start  = now;
+				frames.presents_base = g_presents.load(std::memory_order_relaxed);
 			}
-			const double seconds = std::chrono::duration<double>(now - frames.window_start).count();
-			shown.fps            = seconds > 0.0 ? frames.flips / seconds : 0.0;
+			const double   seconds  = std::chrono::duration<double>(now - frames.window_start).count();
+			const uint64_t presents = g_presents.load(std::memory_order_relaxed);
+			shown.fps               = seconds > 0.0 ? frames.flips / seconds : 0.0;
+			shown.output_fps        = seconds > 0.0 ? static_cast<double>(presents - frames.presents_base) / seconds : 0.0;
 			shown.frame_ms       = frames.flips > 0 ? seconds * 1000.0 / frames.flips : 0.0;
 			shown.max_frame_ms   = frames.max_ms;
 			shown.frame_count    = frames.flips;
@@ -887,9 +900,10 @@ float DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent
 			                        : std::chrono::duration<double>(now - frames.last_flip).count();
 			shown.guest_width = frames.guest_width;
 			shown.guest_height  = frames.guest_height;
-			frames.flips        = 0;
-			frames.max_ms       = 0.0f;
-			frames.window_start = now;
+			frames.flips         = 0;
+			frames.max_ms        = 0.0f;
+			frames.window_start  = now;
+			frames.presents_base = presents;
 		}
 		shown.hitch_activity = HitchActivity(shown.last_hitch);
 		shown_details = details;
@@ -923,6 +937,11 @@ float DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent
 		if (shown.fps > 0.0) {
 			ImGui::TextColored(Color(FrameTimeColor(shown.frame_ms)), "%.1f FPS   %.1f ms",
 			                   shown.fps, shown.frame_ms);
+			// Frame generation: the game's frames above, what reaches the display here.
+			if (FrameGen::Enabled() && shown.output_fps > 0.0) {
+				ImGui::SameLine();
+				ImGui::TextColored(Color(NEUTRAL), "  %.1f shown (FG)", shown.output_fps);
+			}
 		} else if (shown.stalled_s >= 1.0) {
 			ImGui::TextColored(Color(BAD), "No frames for %.0f s", shown.stalled_s);
 		} else {
