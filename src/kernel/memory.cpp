@@ -3816,8 +3816,13 @@ int KYTY_SYSV_ABI KernelVirtualQuery(const void* addr, int flags, VirtualQueryIn
 	info->is_gpu_prt   = prt;
 	CopyVirtualRangeName(info->name, candidate.name);
 
+	// KYTY_LOG_VQUERY_MAX: how many results go to the guest output (default 64; #19 needs the ones before an abort).
+	static const uint32_t log_max = [] {
+		const char* v = std::getenv("KYTY_LOG_VQUERY_MAX");
+		return v != nullptr && v[0] != '\0' ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 64u;
+	}();
 	static std::atomic<uint32_t> log_count {0};
-	if (log_count.fetch_add(1) < 64) {
+	if (log_count.fetch_add(1) < log_max) {
 		LOGF("\t start       = 0x%016" PRIx64 "\n"
 		     "\t end         = 0x%016" PRIx64 "\n"
 		     "\t offset      = 0x%016" PRIx64 "\n"
