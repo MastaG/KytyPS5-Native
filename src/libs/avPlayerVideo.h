@@ -169,6 +169,96 @@ inline std::optional<int> DecoderThreads() {
 	return n;
 }
 
+// KYTY_AVPLAYER_STATS=0: no per-video statistics. Unset or anything else: AvPlayer measures each video and logs one line
+// when it stops (or is restarted by a seek or track change). AvPlayer never drops a frame: a frame finished after its
+// time is handed to the guest as soon as it asks. Whether the decoder keeps up is the decode cost: decoding and
+// conversion time per frame against the frame interval (100 % = exactly real time), which pauses, seeks and the clock do
+// not affect. Lateness is judged on the player's clock, the one Video() hands frames out by; with an audio stream it
+// follows the audio the guest has taken, so it also reflects how the guest pulls audio. It is counted after a warm-up
+// that ends with the first frame ready on time, so start-up and the catch-up after a seek are reported apart. Cost: a
+// few clock reads and one lock of the player per frame.
+inline bool StatsOn() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_AVPLAYER_STATS");
+		return v == nullptr || std::string_view(v) != "0";
+	}();
+	return on;
+}
+
+// One video's statistics; times in ms. Updated by the decoder thread and by the guest's Video() call, both under the
+// player's lock; the line is written after the decoder thread has stopped.
+struct VideoStats {
+	double   frame_ms         = 0; // 1000 / frame rate, 0 when the stream does not say
+	uint32_t decoded          = 0; // frames converted into a guest buffer
+	uint32_t shown            = 0; // frames the guest took
+	double   busy_ms          = 0; // time in the decoder and the conversion (send, receive, conversion)
+	double   busy_max_ms      = 0; // the longest for one frame
+	bool     warmed           = false;
+	uint32_t warmup_frames    = 0; // frames ready late before the first one on time (start-up, catch-up after a seek)
+	int64_t  warmup_late_max  = 0;
+	uint32_t ready_late       = 0; // after the warm-up: frames ready after their time
+	uint32_t ready_late_frame = 0; //   of them more than one frame interval after it
+	int64_t  ready_late_max   = 0;
+	uint32_t shown_late_frame = 0; // after the warm-up: frames the guest took more than one frame interval late
+	int64_t  shown_late_max   = 0;
+	bool     sync_off         = false; // the guest turned the player's timing off (AvPlayerSetAvSyncMode 1) at some point
+
+	// A frame is ready `late_ms` after its time (negative: early) after `frame_busy_ms` of decoding and conversion.
+	// `timed`: false while paused or stopping, when the clock does not run: counted and costed, not judged.
+	void OnReady(int64_t late_ms, double frame_busy_ms, bool timed) {
+		decoded++;
+		busy_ms += frame_busy_ms;
+		busy_max_ms = frame_busy_ms > busy_max_ms ? frame_busy_ms : busy_max_ms;
+		if (!timed) {
+			return;
+		}
+		if (!warmed) {
+			if (late_ms <= 0) {
+				warmed = true;
+			} else {
+				warmup_frames++;
+				warmup_late_max = late_ms > warmup_late_max ? late_ms : warmup_late_max;
+			}
+			return;
+		}
+		if (late_ms > 0) {
+			ready_late++;
+			if (frame_ms > 0 && static_cast<double>(late_ms) > frame_ms) {
+				ready_late_frame++;
+			}
+			ready_late_max = late_ms > ready_late_max ? late_ms : ready_late_max;
+		}
+	}
+	// The guest takes a frame `late_ms` after its time. `timed`: false for frames handed over without timing (a seek
+	// frame while paused, sync turned off): counted, not judged; so are frames taken during the warm-up.
+	void OnShown(int64_t late_ms, bool timed) {
+		shown++;
+		if (!timed || !warmed) {
+			return;
+		}
+		if (frame_ms > 0 && static_cast<double>(late_ms) > frame_ms) {
+			shown_late_frame++;
+		}
+		shown_late_max = late_ms > shown_late_max ? late_ms : shown_late_max;
+	}
+	// Decoding and conversion time per frame as a share of the frame interval: above 100 % the decoder cannot keep up.
+	double CostPercent() const { return decoded > 0 && frame_ms > 0 ? 100.0 * busy_ms / (decoded * frame_ms) : 0; }
+
+	// The log line (no newline).
+	int Format(char* out, size_t size, const char* codec, int width, int height) const {
+		const double fps = frame_ms > 0 ? 1000.0 / frame_ms : 0;
+		return std::snprintf(
+		    out, size,
+		    "AvPlayer video stats: %s %dx%d %.2f fps, %u decoded, %u shown; decode cost %.0f%% of real time (%.1f ms/frame, "
+		    "max %.1f); warm-up %u frames late (max %lld ms)%s; after it: ready late %u (>1 frame %u, max %lld ms), "
+		    "shown >1 frame late %u (max %lld ms)%s (KYTY_AVPLAYER_STATS=0 turns it off)",
+		    codec != nullptr ? codec : "?", width, height, fps, decoded, shown, CostPercent(),
+		    decoded > 0 ? busy_ms / decoded : 0.0, busy_max_ms, warmup_frames, static_cast<long long>(warmup_late_max),
+		    warmed ? "" : " [never on time]", ready_late, ready_late_frame, static_cast<long long>(ready_late_max),
+		    shown_late_frame, static_cast<long long>(shown_late_max), sync_off ? " [sync off]" : "");
+	}
+};
+
 } // namespace Libs::Audio::AvPlayer::Video
 
 #endif /* LIBS_AVPLAYERVIDEO_H_ */

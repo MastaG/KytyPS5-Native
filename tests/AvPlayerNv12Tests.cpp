@@ -234,6 +234,56 @@ TEST(AvPlayerThreads, Parse) {
 	EXPECT_FALSE(Video::ParseThreads("auto"));
 }
 
+TEST(AvPlayerStats, WarmUpThenLateFrames) {
+	Video::VideoStats st;
+	st.frame_ms = 1000.0 / 24;
+	st.OnReady(120, 30.0, true); // start-up: late until the first frame on time
+	st.OnReady(60, 20.0, true);
+	st.OnShown(120, true);       // taken during the warm-up: not judged
+	st.OnReady(-5, 20.0, true);  // first on time: warm-up over
+	st.OnReady(10, 35.0, true);  // late, within a frame
+	st.OnReady(50, 45.0, true);  // late by more than a frame (41.7 ms)
+	st.OnReady(900, 10.0, false); // while paused or stopping: costed, not judged
+	EXPECT_EQ(st.decoded, 6u);
+	EXPECT_TRUE(st.warmed);
+	EXPECT_EQ(st.warmup_frames, 2u);
+	EXPECT_EQ(st.warmup_late_max, 120);
+	EXPECT_EQ(st.ready_late, 2u);
+	EXPECT_EQ(st.ready_late_frame, 1u);
+	EXPECT_EQ(st.ready_late_max, 50);
+	EXPECT_DOUBLE_EQ(st.busy_ms, 160.0);
+	EXPECT_DOUBLE_EQ(st.busy_max_ms, 45.0);
+	EXPECT_NEAR(st.CostPercent(), 100.0 * 160.0 / (6 * 1000.0 / 24), 1e-9);
+	st.OnShown(5, true);
+	st.OnShown(60, true);
+	st.OnShown(500, false);
+	EXPECT_EQ(st.shown, 4u);
+	EXPECT_EQ(st.shown_late_frame, 1u);
+	EXPECT_EQ(st.shown_late_max, 60);
+	char line[640];
+	ASSERT_GT(st.Format(line, sizeof(line), "h264", 3840, 2160), 0);
+	EXPECT_NE(std::string(line).find("h264 3840x2160 24.00 fps, 6 decoded, 4 shown; decode cost 64% of real time "
+	                                 "(26.7 ms/frame, max 45.0); warm-up 2 frames late (max 120 ms); after it: ready "
+	                                 "late 2 (>1 frame 1, max 50 ms), shown >1 frame late 1 (max 60 ms)"),
+	          std::string::npos)
+	    << line;
+}
+
+TEST(AvPlayerStats, NeverOnTimeAndUnknownRate) {
+	Video::VideoStats st;
+	st.OnReady(500, 1.0, true);
+	st.OnReady(600, 1.0, true);
+	st.OnShown(700, true);
+	EXPECT_FALSE(st.warmed);
+	EXPECT_EQ(st.warmup_frames, 2u);
+	EXPECT_EQ(st.ready_late, 0u);
+	EXPECT_EQ(st.shown_late_frame, 0u);
+	EXPECT_EQ(st.CostPercent(), 0.0);
+	char line[640];
+	st.Format(line, sizeof(line), nullptr, 0, 0);
+	EXPECT_NE(std::string(line).find("[never on time]"), std::string::npos) << line;
+}
+
 int main(int argc, char** argv) {
 	::testing::InitGoogleTest(&argc, argv);
 	return RUN_ALL_TESTS();

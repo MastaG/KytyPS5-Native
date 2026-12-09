@@ -831,6 +831,12 @@ public:
 				return AVPLAYER_ERROR_NO_MEMORY;
 			}
 			SeekNoLock(ms);
+			if (video_id) {
+				const auto* vs = fmt->streams[video_id.value()];
+				const auto  fr = vs->avg_frame_rate.num != 0 ? vs->avg_frame_rate : vs->r_frame_rate;
+				video_stats.frame_ms = fr.num > 0 && fr.den > 0 ? 1000.0 * fr.den / fr.num : 0;
+				video_stats.sync_off = sync_mode != 0;
+			}
 			start_time_ms = ms;
 			clock_start   = std::chrono::steady_clock::now();
 			paused_extra  = {};
@@ -900,6 +906,7 @@ public:
 	void SetSync(uint32_t v) {
 		std::lock_guard lock(mutex);
 		sync_mode = v;
+		video_stats.sync_off = video_stats.sync_off || v != 0;
 	}
 	void SetTrick(int32_t v) {
 		std::lock_guard lock(mutex);
@@ -986,6 +993,11 @@ public:
 		}
 		current_video = std::move(*frame);
 		*out          = current_video->info;
+		if (Video::StatsOn()) {
+			const bool timed = !deliver_seek_frame && sync_mode == 0;
+			const auto due   = current_video->info.time_stamp + current_video->timestamp_offset;
+			video_stats.OnShown(static_cast<int64_t>(CurrentTimeNoLock()) - static_cast<int64_t>(due), timed);
+		}
 		RecordLoopBoundary(*current_video);
 		if (deliver_seek_frame) {
 			seek_video_frame_pending = false;
@@ -1053,6 +1065,14 @@ private:
 		streamer.reset();
 	}
 	void ResetNoLock(bool retain_output_buffers = false) {
+		if (video_stats.decoded > 0 && Video::StatsOn()) {
+			char line[512];
+			video_stats.Format(line, sizeof(line), video_ctx != nullptr ? video_ctx->codec->name : nullptr,
+			                   video_ctx != nullptr ? video_ctx->width : 0, video_ctx != nullptr ? video_ctx->height : 0);
+			::printf("%s\n", line);
+		}
+		video_stats      = {};
+		video_busy_ms    = 0;
 		video_packets.Clear();
 		audio_packets.Clear();
 		video_frames.Clear();
@@ -1384,12 +1404,23 @@ private:
 	bool DecodePacket(AVCodecContext* codec, AVPacket* packet, uint64_t timestamp_offset,
 	                  WorkQueue<std::unique_ptr<GuestBuffer>>& buffers,
 	                  WorkQueue<ReadyFrame>& frames, PrepareFrame prepare, const char* kind) {
-		auto result = avcodec_send_packet(codec, packet);
+		const bool timed_video = prepare == &Source::PrepareVideo && Video::StatsOn();
+		auto       send        = [&] {
+			if (!timed_video) {
+				return avcodec_send_packet(codec, packet);
+			}
+			const auto t0 = std::chrono::steady_clock::now();
+			const int  r  = avcodec_send_packet(codec, packet);
+			video_busy_ms +=
+			    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+			return r;
+		};
+		auto result = send();
 		if (result == AVERROR(EAGAIN)) {
 			if (!ReceiveFrames(codec, timestamp_offset, buffers, frames, prepare, kind)) {
 				return false;
 			}
-			result = avcodec_send_packet(codec, packet);
+			result = send();
 		}
 		if (result == AVERROR_EOF) {
 			return true;
@@ -1403,12 +1434,18 @@ private:
 	bool ReceiveFrames(AVCodecContext* codec, uint64_t timestamp_offset,
 	                   WorkQueue<std::unique_ptr<GuestBuffer>>& buffers,
 	                   WorkQueue<ReadyFrame>& frames, PrepareFrame prepare, const char* kind) {
+		const bool timed_video = prepare == &Source::PrepareVideo && Video::StatsOn();
 		while (!worker_stop) {
 			AVFrame* frame = av_frame_alloc();
 			if (frame == nullptr) {
 				return false;
 			}
-			auto result = avcodec_receive_frame(codec, frame);
+			const auto t_receive = std::chrono::steady_clock::now();
+			auto       result    = avcodec_receive_frame(codec, frame);
+			if (timed_video) {
+				video_busy_ms +=
+				    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_receive).count();
+			}
 			if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) {
 				av_frame_free(&frame);
 				return true;
@@ -1424,12 +1461,24 @@ private:
 				return false;
 			}
 			ReadyFrame ready {.buffer = std::move(*buffer)};
+			const auto t_prepare = std::chrono::steady_clock::now();
 			if (!(this->*prepare)(frame, ready.buffer, &ready.info)) {
 				buffers.Push(std::move(ready.buffer));
 				av_frame_free(&frame);
 				return false;
 			}
 			ready.timestamp_offset = timestamp_offset;
+			if (timed_video) {
+				const auto t_ready = std::chrono::steady_clock::now();
+				video_busy_ms += std::chrono::duration<double, std::milli>(t_ready - t_prepare).count();
+				const auto      due = ready.info.time_stamp + timestamp_offset;
+				std::lock_guard lock(mutex);
+				// The clock runs only while playing: frames finished while paused or stopping are costed, not judged.
+				const bool timed = state == State::Playing && !paused;
+				video_stats.OnReady(timed ? static_cast<int64_t>(CurrentTimeNoLock()) - static_cast<int64_t>(due) : 0,
+				                    video_busy_ms, timed);
+				video_busy_ms = 0;
+			}
 			frames.Push(std::move(ready));
 			av_frame_free(&frame);
 		}
@@ -1720,6 +1769,8 @@ private:
 	SwsContext*                              sws            = nullptr;
 	SwrContext*                              swr            = nullptr;
 	AVFrame*                                 sws_frame      = nullptr; // NV12 frame kept for sws_scale output
+	Video::VideoStats                        video_stats;           // this video's, under `mutex` (avPlayerVideo.h)
+	double                                   video_busy_ms  = 0;    // decoder thread only: time since the last frame
 	int                                      sws_src_width  = 0;
 	int                                      sws_src_height = 0;
 	int                                      sws_src_format = AV_PIX_FMT_NONE;
