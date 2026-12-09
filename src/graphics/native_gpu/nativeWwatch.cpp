@@ -1,4 +1,5 @@
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/native_gpu/nativeBlackbox.h"
 #include "kernel/longWait.h"
 
 #include <algorithm>
@@ -1013,6 +1014,55 @@ void WwatchFlush(const char* why) {
 		static const char kPart[] = "native shadow: W watch flush: blocks written; the thread states did not finish in 500 ms\n";
 		(void)!::write(2, kPart, sizeof(kPart) - 1);
 	}
+}
+
+// KYTY_BLACKBOX=1's manifest (nativeBlackbox.h), read only there: nothing here runs unless the black box asks.
+void WwatchCode(uint64_t* lo, uint64_t* hi) {
+	*lo = g_ww_code_lo.load(std::memory_order_relaxed);
+	*hi = g_ww_code_hi.load(std::memory_order_relaxed);
+}
+
+// The watches set now. W's slot address is the only field read (an atomic); X is W - kWwLabelStep. Through /proc/self/mem.
+uint32_t WwatchSetWatches(uint64_t* w, uint32_t* now, bool* read_ok, uint32_t max) {
+	if (g_ww_state.load(std::memory_order_acquire) != 1) {
+		return 0;
+	}
+	uint32_t n = 0;
+	for (uint32_t s = 0; s < kWwSlots && n < max; s++) {
+		const uint64_t a = g_ww_slot[s].addr.load(std::memory_order_acquire);
+		if (a == 0) {
+			continue;
+		}
+		const uint64_t v = WwRead(a);
+		w[n]             = a;
+		now[n]           = static_cast<uint32_t>(v);
+		read_ok[n]       = v != kWwUnmapped;
+		n++;
+	}
+	return n;
+}
+
+// The record file WwOn opened (the same rule); false when the watch is off.
+bool WwatchFilePath(char* out, uint32_t size) {
+	if (size == 0) {
+		return false;
+	}
+	out[0] = '\0';
+	if (g_ww_state.load(std::memory_order_acquire) != 1) {
+		return false;
+	}
+	if (const char* f = std::getenv("KYTY_NATIVE_GPU_WWATCH_FILE"); f != nullptr && f[0] != '\0') {
+		std::snprintf(out, size, "%s", f);
+		return true;
+	}
+	const char* xdg  = std::getenv("XDG_DATA_HOME");
+	const char* home = std::getenv("HOME");
+	if (xdg != nullptr && xdg[0] != '\0') {
+		std::snprintf(out, size, "%s/KytyPS5-Native/logs/wwatch-%d.txt", xdg, static_cast<int>(::getpid()));
+	} else {
+		std::snprintf(out, size, "%s/.local/share/KytyPS5-Native/logs/wwatch-%d.txt", home != nullptr ? home : ".", static_cast<int>(::getpid()));
+	}
+	return true;
 }
 
 } // namespace Libs::Graphics::NativeGpu

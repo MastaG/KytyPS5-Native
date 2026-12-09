@@ -17,6 +17,7 @@
 #include "common/virtualMemory.h"
 #include "graphics/host_gpu/pageManager.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/native_gpu/nativeBlackbox.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
 #include "kernel/fileSystem.h"
 #include "kernel/memory.h"
@@ -1353,6 +1354,12 @@ void RuntimeLinker::UnloadProgram(Program* program) {
 	auto it = std::find(m_programs.begin(), m_programs.end(), program);
 	EXIT_IF(it == m_programs.end());
 	m_programs.erase(it);
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+	if (Libs::Graphics::NativeGpu::BlackboxOn()) { // KYTY_BLACKBOX=1: the manifest's module table
+		Libs::Graphics::NativeGpu::BlackboxNoteModule(program->file_name.filename().string().c_str(), program->base_vaddr,
+		                                              program->mapped_size, false);
+	}
+#endif
 
 	for (auto* importer: m_programs) {
 		const auto& info = *importer->dynamic_info;
@@ -1434,6 +1441,13 @@ Program* RuntimeLinker::LoadProgram(const std::filesystem::path& elf_name) {
 	}
 
 	m_programs.push_back(program_owner.release());
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+	// KYTY_BLACKBOX=1: title code is anonymous memory, so the black box's manifest names each module (off: one branch).
+	if (Libs::Graphics::NativeGpu::BlackboxOn()) {
+		Libs::Graphics::NativeGpu::BlackboxNoteModule(program->file_name.filename().string().c_str(), program->base_vaddr,
+		                                              program->mapped_size, true);
+	}
+#endif
 
 	if (!program->elf->IsShared()) {
 		program->fail_if_global_not_resolved = false;

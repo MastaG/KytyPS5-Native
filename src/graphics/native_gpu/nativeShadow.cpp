@@ -4,6 +4,7 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 
 #include "graphics/native_gpu/nativeAcbNullGate.h"
+#include "graphics/native_gpu/nativeBlackbox.h"
 #include "graphics/native_gpu/nativeJobsAhead.h"
 #include "graphics/native_gpu/nativePm4.h"
 #include "graphics/native_gpu/nativeSubmit.h" // KYTY_GEM_BACKING_SUPPORTED + NativeSubmitter
@@ -4710,6 +4711,98 @@ public:
 #endif
 	}
 
+	// KYTY_BLACKBOX=1 at a gfx stall (WatchLoop, after the hang dump and the W watch flush): the unmet labels for the
+	// manifest, then the hold (nativeBlackbox.cpp). The labels: the unmet memory WAIT_REG_MEMs of the two oldest unfinished
+	// submissions of every slot the hang dump keeps (gfx ones too, which DumpKfdWaitsLocked skips; up to 4 a submission,
+	// kBlackboxLabels in all), read now through the CPU; none when the hang dump is off (nothing is kept then). The W
+	// watch's labels the black box adds itself. Nothing is gathered unless an agent has armed this process: unarmed,
+	// BlackboxHold only logs that there is no agent (no lock, no WaitSeq, no label read).
+	static constexpr uint32_t kBlackboxLabels = 32;
+	void BlackboxStall(const char* reason, double deadline) {
+#if KYTY_GEM_BACKING_SUPPORTED
+		if (!BlackboxArmed()) {
+			BlackboxHold(reason, deadline, m_watch_cfg.margin_ms, m_hang_dump.c_str(), nullptr, 0);
+			return;
+		}
+		std::array<BlackboxLabel, kBlackboxLabels> labels {};
+		uint32_t                                   n = 0;
+		if (!m_hang_dump.empty()) {
+			std::unique_lock<std::mutex> lock(m_mutex, std::defer_lock);
+			for (int i = 0; i < 50 && !lock.try_lock(); i++) {
+				struct timespec ms = {0, 1000000};
+				nanosleep(&ms, nullptr);
+			}
+			if (lock.owns_lock()) {
+				n = BlackboxLabelsLocked(labels.data(), kBlackboxLabels);
+			} else {
+				std::fprintf(stderr, "black box: the submit thread holds the lock: no labels from the kept submissions\n");
+			}
+		}
+		BlackboxHold(reason, deadline, m_watch_cfg.margin_ms, m_hang_dump.c_str(), labels.data(), n);
+#else
+		(void)reason;
+		(void)deadline;
+#endif
+	}
+	uint32_t BlackboxLabelsLocked(BlackboxLabel* out, uint32_t max) {
+		uint32_t n = 0;
+#if KYTY_GEM_BACKING_SUPPORTED
+		if (m_hang_dump.empty() || m_submitter == nullptr) {
+			return 0;
+		}
+		for (uint32_t slot = 0; slot < kTrackerSlots && n < max; slot++) {
+			const NativeSubmitter::RingTarget target = SlotTarget(slot);
+			const bool                        kfd    = !GfxSlot(slot) && m_submitter->OnKfdQueue(slot - 1);
+			uint32_t                          subs   = 0;
+			for (const auto& [seq, ib]: m_hang_kept[slot]) {
+				if (subs >= 2 || n >= max) {
+					break;
+				}
+				if (m_submitter->WaitSeq(seq, 0.0, target)) {
+					continue;
+				}
+				subs++;
+				uint32_t found = 0;
+				for (size_t i = 0; i + 6 < ib.size() && found < 4 && n < max;) {
+					const uint32_t h = ib[i];
+					if ((h >> 30u) != 3u) {
+						i++;
+						continue;
+					}
+					const size_t len = h == 0xffff1000u ? 1u : ((h >> 16u) & 0x3fffu) + 2u; // 0xffff1000: a one-dword NOP
+					if (((h >> 8u) & 0xffu) == 0x3cu && len == 7 && (ib[i + 1] & 0x10u) != 0) {
+						const uint64_t addr = ib[i + 2] | (static_cast<uint64_t>(ib[i + 3]) << 32u);
+						const uint32_t ref  = ib[i + 4];
+						const uint32_t mask = ib[i + 5];
+						const uint32_t func = ib[i + 1] & 7u;
+						uint32_t       now  = 0;
+						const bool     ok   = ReadWordCpu(addr, &now);
+						const uint32_t v    = now & mask;
+						const bool met = ok && (func == 0 || (func == 1 && v < ref) || (func == 2 && v <= ref) || (func == 3 && v == ref) ||
+						                        (func == 4 && v != ref) || (func == 5 && v >= ref) || (func == 6 && v > ref));
+						if (!met) {
+							BlackboxLabel& l = out[n++];
+							l.addr           = addr;
+							l.expected       = ref;
+							l.current        = now;
+							l.read_ok        = ok;
+							std::snprintf(l.what, sizeof(l.what), "slot %u%s%s seq %llu dw %zu func %u mask 0x%x (hang dump)", slot,
+							              GfxSlot(slot) ? " (gfx)" : "", kfd ? " (KFD)" : "", static_cast<unsigned long long>(seq), i,
+							              func, mask);
+							found++;
+						}
+					}
+					i += len;
+				}
+			}
+		}
+#else
+		(void)out;
+		(void)max;
+#endif
+		return n;
+	}
+
 	// KYTY_NATIVE_GPU_HANG_HOOK=<command>: run on a ring timeout before anything is released, so a
 	// capture (tools/bc250-runs/hang-capture-now.sh: CP state and waves) sees the GPU as it hung.
 	static void RunHangHook() {
@@ -5493,6 +5586,13 @@ public:
 			// _exit at the end of StopAndExit would lose them. Written here, after the hang dump (m_mutex released above), before
 			// the hook and before StopGpu releases any wait. Nothing when the watch is off.
 			WwatchFlush(WatchTriggerName(trig));
+			// KYTY_BLACKBOX=1 (diagnostics, nativeBlackbox.cpp; off: this one branch): at a gfx stall, and only when an agent
+			// has armed this process, a manifest and the trigger, then a hold of at most 3 s (it ends 3.5 s before `deadline`)
+			// while the agent captures the process and the GPU, before the hook and StopAndExit release anything. Not in the
+			// signal (DrainAndExit) or exit (ShadowStopGpu) paths: no stall goes through them.
+			if (trig == WatchTrigger::GfxStall && BlackboxOn()) {
+				BlackboxStall(WatchTriggerName(trig), deadline);
+			}
 			if (m_watch_hook) {
 				RunHangHook();
 				RereadUnmetLabels("after the hang hook");
@@ -5533,6 +5633,13 @@ public:
 	//   KYTY_NATIVE_GPU_STREAM_MAX_MS     amdgpu's gfx timeout less 2 s (half of one of 4 s or less; 0: no bound)
 	// amdgpu's timeout is the first field of /sys/module/amdgpu/parameters/lockup_timeout (2000 when it is missing or 0,
 	// none when negative), the timer the watchdog has to beat.
+	// The stall black box's switches (diagnostics, nativeBlackbox.h; all off by default, read once at InitWatch):
+	//   KYTY_BLACKBOX                     0 | 1: at a gfx stall (T1) with an armed agent (/dev/shm/kyty-bb/armed-<pid>), a
+	//                                     manifest, a trigger and a hold before the hook and the stop (BlackboxStall)
+	//   KYTY_BLACKBOX_HOLD_MS             3000 (cap 4000; the hold also ends 3.5 s before the watchdog's deadline)
+	//   KYTY_BLACKBOX_DIR                 event directories, $XDG_DATA_HOME (~/.local/share) + /KytyPS5-Native/logs/blackbox
+	//   KYTY_BLACKBOX_COREFILTER          0 | 1: 0x31 into /proc/self/coredump_filter at start (its own switch)
+	// KYTY_BLACKBOX=1 together with KYTY_NATIVE_GPU_WATCH_HOOK=1 only logs a warning.
 	void InitWatch() {
 #if KYTY_GEM_BACKING_SUPPORTED
 		auto ms = [](const char* name, double def) {
@@ -5557,6 +5664,7 @@ public:
 		m_watch_fault_exit    = !EnvIs("KYTY_NATIVE_GPU_WATCH_FAULT", "log");
 		m_watch_sqkill        = !EnvIs("KYTY_NATIVE_GPU_WATCH_SQKILL", "0");
 		m_watch_hook          = EnvIs("KYTY_NATIVE_GPU_WATCH_HOOK", "1");
+		BlackboxStartup(m_watch_hook); // KYTY_BLACKBOX / KYTY_BLACKBOX_COREFILTER; off: two getenv once
 		m_watch_exit_code     = static_cast<int>(ms("KYTY_NATIVE_GPU_WATCH_EXIT_CODE", 70.0));
 		m_stream_max_s        = ms("KYTY_NATIVE_GPU_STREAM_MAX_MS", WatchConfig::DefaultStreamMaxMs(m_watch_cfg.t_gfx_ms)) * 1e-3;
 		Loader::SystemContentParamSfoGetString("TITLE_ID", &m_title_id);
