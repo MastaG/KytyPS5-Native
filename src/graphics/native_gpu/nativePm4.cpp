@@ -4975,6 +4975,9 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 		stats.labels_cpu++;
 	};
 	auto note_write = [&](const LabelWrite& w) {
+		if (WwatchArmed()) {
+			WwatchGpuWrite(w.addr, w.span_dw != 0 ? w.span_dw * 4ull : (w.wide ? 8ull : 4ull), w.value, m_compute_queue, w.gpu);
+		}
 		segs.back().writes.push_back(w);
 		segs.back().writes.back().data = nullptr; // the buffer's memory is the title's again after this
 		local_writes.push_back(w);
@@ -6353,6 +6356,10 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 					const bool     irq_on_gpu = interrupt && m_guest_irq && op == IT_RELEASE_MEM && !cpu_point &&
 					                        (guest_ctx != 0 || m_guest_irq_ctx0) && guest_ctx < (1u << 27u);
 					if (irq_on_gpu) {
+						// Saros's load stall (ISSUES #20): the label 0x20 above X waits for a writer nobody has named.
+						if (!m_compute_queue && data_sel == 1 && dst != 0 && (value & 0xffffffffull) == 1u && guest_ctx == 0 && WwatchOn()) {
+							WwatchArm(dst);
+						}
 						if (!m_compute_queue && size == 8u && int_sel == 1 && data_sel == 0 && LabelEventOk(bptr[0])) {
 							write_as_written(true);
 						} else {

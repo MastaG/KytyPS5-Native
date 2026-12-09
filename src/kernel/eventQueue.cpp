@@ -1,5 +1,6 @@
 #include "kernel/eventQueue.h"
 #include "kernel/longWait.h"
+#include "graphics/native_gpu/nativeShadow.h"
 
 #include "common/assert.h"
 #include "common/common.h"
@@ -98,6 +99,10 @@ int KernelEqueuePrivate::GetTriggeredEvents(KernelEvent* ev, int num) {
 		bool  erase = false;
 		while (event.triggered) {
 			ev[ret++] = event.event;
+			if (event.event.filter == KERNEL_EVFILT_GRAPHICS && ::Libs::Graphics::NativeGpu::WwatchArmed()) {
+				::Libs::Graphics::NativeGpu::WwatchPick(event.event.ident, static_cast<uint64_t>(event.event.data),
+				                                        static_cast<uint32_t>(event.event.fflags));
+			}
 			if ((event.event.flags & EV_ONESHOT) != 0) {
 				erase = true;
 				break;

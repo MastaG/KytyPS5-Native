@@ -11,6 +11,11 @@
 #include <thread>
 #include <vector>
 
+namespace Libs::Graphics::NativeGpu {
+bool WwatchArmed() { return false; }
+void WwatchPick(uint64_t /*ident*/, uint64_t /*data*/, uint32_t /*fflags*/) {}
+} // namespace Libs::Graphics::NativeGpu
+
 namespace {
 
 namespace EventQueue = Libs::LibKernel::EventQueue;

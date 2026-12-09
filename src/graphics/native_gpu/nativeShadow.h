@@ -222,6 +222,19 @@ void CmdTrapSetCode(uint64_t lo, uint64_t hi);
 bool CmdTrapFault(uint64_t vaddr, uint64_t pc, bool write, void* native_context);
 // KYTY_CMD_TRAP=hle: libSceAgc's register setters report a pixel shader they set (0: none found; `first`: the first pairs).
 bool CmdTrapHleArmed();
+// KYTY_NATIVE_GPU_WWATCH=1 (diagnostics, nativeWwatch.cpp): a hardware write watch on X + 0x20 after a graphics
+// RELEASE_MEM that writes 1 to X and raises the title's interrupt with context id 0 (Saros's load stall, ISSUES #20).
+// The hooks record what touches the watched label while a watch is set; each is one relaxed load when off.
+bool WwatchOn();
+bool WwatchArmed();
+void WwatchArm(uint64_t x);
+void WwatchGpuWrite(uint64_t addr, uint64_t bytes, uint64_t value, bool compute, bool gpu);
+void WwatchIrq(int event_id, uint32_t context_id, uint32_t registrations, int result, int merge);
+void WwatchPick(uint64_t ident, uint64_t data, uint32_t fflags);
+void WwatchSetCode(uint64_t lo, uint64_t hi);
+// The stop paths, before anything is released or the process ends: the blocks of the watches still set, with their
+// records (up to 500 ms; once per process; nothing when the watch is off or no watch is set).
+void WwatchFlush(const char* why);
 void CmdTrapHleRecord(uint32_t ps, uint32_t kind, uint64_t table, const uint32_t* first, uint32_t first_n);
 
 // Called at every video-out flip with the guest surface about to be presented. For the flips

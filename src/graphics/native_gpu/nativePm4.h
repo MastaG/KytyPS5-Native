@@ -790,6 +790,11 @@ struct SourcePiece {
 // KYTY_CMD_TRAP (nativeShadow.cpp, diagnostics): the command memory FlattenIndirectBuffers reads.
 bool CmdTrapOn();
 void CmdTrapNote(uint64_t va, uint64_t bytes);
+// The W write watch (nativeShadow.h, nativeWwatch.cpp).
+bool WwatchOn();
+bool WwatchArmed();
+void WwatchArm(uint64_t x);
+void WwatchGpuWrite(uint64_t addr, uint64_t bytes, uint64_t value, bool compute, bool gpu);
 bool FlattenIndirectBuffers(std::span<const uint32_t> in, std::vector<uint32_t>* out, std::string* why = nullptr,
                             std::vector<SourcePiece>* pieces = nullptr, std::vector<uint32_t>* marks = nullptr);
 // KYTY_NATIVE_GPU_STALE_CHECK=MS (diagnostics): FlattenIndirectBuffers keeps what it took from guest memory and reads it

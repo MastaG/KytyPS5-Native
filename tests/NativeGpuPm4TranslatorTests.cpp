@@ -50,6 +50,10 @@ void Submit(const Pass&) {}
 namespace Libs::Graphics::NativeGpu {
 bool CmdTrapOn() { return false; }
 void CmdTrapNote(uint64_t /*va*/, uint64_t /*bytes*/) {}
+bool WwatchOn() { return false; }
+bool WwatchArmed() { return false; }
+void WwatchArm(uint64_t /*x*/) {}
+void WwatchGpuWrite(uint64_t /*addr*/, uint64_t /*bytes*/, uint64_t /*value*/, bool /*compute*/, bool /*gpu*/) {}
 } // namespace Libs::Graphics::NativeGpu
 
 namespace {

@@ -4858,6 +4858,7 @@ private:
 	[[noreturn]] void DrainAndExit(int sig) {
 		char why[32];
 		std::snprintf(why, sizeof(why), "signal %d", sig);
+		WwatchFlush(why); // KYTY_NATIVE_GPU_WWATCH=1: the records of a watch still set, before _exit
 		StopGpu(why);
 		::_exit(128 + sig);
 	}
@@ -5193,6 +5194,9 @@ public:
 	// has not reset our job already (`reset_seen`), a last line on where the CP stands (L3) and a wait for amdgpu's reset;
 	// then gpu-fault.txt and _exit. A hung title dies, the board lives: amdgpu never resets anything when L1 or L2 work.
 	[[noreturn]] void StopAndExit(const std::string& trigger, double deadline, bool reset_seen) {
+		// KYTY_NATIVE_GPU_WWATCH=1: the records of a watch still set, before StopGpu releases any wait and _exit ends it
+		// all (OnGpuFailureLocked's path; the watchdog's has flushed already and this returns at once).
+		WwatchFlush(trigger.c_str());
 #if KYTY_GEM_BACKING_SUPPORTED
 		const double t0       = NowSecShadow();
 		uint32_t     kills    = 0;
@@ -5485,6 +5489,10 @@ public:
 					std::fprintf(stderr, "native watch: hang dump skipped (the submit thread holds the lock)\n");
 				}
 			}
+			// KYTY_NATIVE_GPU_WWATCH=1: the W watch keeps its records in memory until a block is due (W met, 5 s, 60 s); the
+			// _exit at the end of StopAndExit would lose them. Written here, after the hang dump (m_mutex released above), before
+			// the hook and before StopGpu releases any wait. Nothing when the watch is off.
+			WwatchFlush(WatchTriggerName(trig));
 			if (m_watch_hook) {
 				RunHangHook();
 				RereadUnmetLabels("after the hang hook");
@@ -11167,6 +11175,7 @@ void ShadowSubmitAcb(const uint32_t* acb, uint32_t size_in_dwords) {
 }
 
 void ShadowStopGpu(const char* why) {
+	WwatchFlush(why); // the process's exit (quick_exit, exit, EXIT) and exec: a watch still set gets its block first
 	Shadow::Instance().StopGpu(why);
 }
 
@@ -11894,6 +11903,7 @@ void CmdTrapDemand(uint32_t flips) {
 void CmdTrapSetCode(uint64_t lo, uint64_t hi) {
 	g_ct_code_lo.store(lo);
 	g_ct_code_hi.store(hi);
+	WwatchSetCode(lo, hi);
 }
 
 void CmdTrapNote(uint64_t va, uint64_t bytes) {

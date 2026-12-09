@@ -3,6 +3,7 @@
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "graphics/guest_gpu/graphicsRun.h"
+#include "graphics/host_gpu/renderer/sync.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/presentation/videoOut.h"
 #include "kernel/memory.h"
@@ -307,11 +308,21 @@ void RenderContext::TriggerInterrupt(int event_id, uint32_t context_id) {
 		}
 	}
 
+	const bool watch = NativeGpu::WwatchArmed();
+	if (watch && registrations.empty()) {
+		NativeGpu::WwatchIrq(event_id, context_id, 0, 0, -1);
+	}
 	for (const auto& registration: registrations) {
+		if (watch) {
+			(void)Sync::TakeInterruptMerge(); // forget an earlier trigger's
+		}
 		const auto result = LibKernel::EventQueue::KernelTriggerEvent(
 		    registration.eq, static_cast<uintptr_t>(registration.event_id),
 		    LibKernel::EventQueue::KERNEL_EVFILT_GRAPHICS,
 		    reinterpret_cast<void*>(static_cast<uintptr_t>(context_id)));
+		if (watch) {
+			NativeGpu::WwatchIrq(event_id, context_id, static_cast<uint32_t>(registrations.size()), result, Sync::TakeInterruptMerge());
+		}
 		if (result == LibKernel::KERNEL_ERROR_EBADF || result == LibKernel::KERNEL_ERROR_ENOENT) {
 			DeleteInterruptEq(registration.eq, registration.event_id);
 			continue;
