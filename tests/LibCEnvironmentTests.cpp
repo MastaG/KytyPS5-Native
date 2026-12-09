@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace Libs::LibC {
@@ -97,9 +98,25 @@ void TestNullEntryClearsEnvironment(InitEnv init_env, GetEnv getenv) {
   CHECK(getenv("KYTY_GUEST_ONLY") == nullptr);
 }
 
+// KYTY_LIBC_GUEST_GETENV unset: getenv is not exported and setenv still
+// accepts valid names, as before the port.
+void TestSwitchOff() {
+  ::unsetenv("KYTY_LIBC_GUEST_GETENV");
+  Loader::SymbolDatabase symbols;
+  Libs::LibC::InitLibC_1(&symbols);
+  CHECK(symbols.FindByNid("smbQukfxYJM", Loader::SymbolType::Func) == nullptr);
+  const auto setenv = GetLibCFunction<SetEnv>(symbols, "M4YYbSFfJ8g");
+  if (setenv != nullptr) {
+    CHECK(setenv("KYTY_GUEST_ONLY", "off", 1) == 0);
+  }
+}
+
 } // namespace
 
 int main() {
+  TestSwitchOff();
+
+  ::setenv("KYTY_LIBC_GUEST_GETENV", "1", 1);
   Loader::SymbolDatabase symbols;
   Libs::LibC::InitLibC_1(&symbols);
   const auto init_env = GetLibCFunction<InitEnv>(symbols, "bzQExy189ZI");
