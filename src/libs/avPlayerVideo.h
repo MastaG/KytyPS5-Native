@@ -1,11 +1,18 @@
 #ifndef LIBS_AVPLAYERVIDEO_H_
 #define LIBS_AVPLAYERVIDEO_H_
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <string_view>
+
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 extern "C" {
 #include <libswscale/swscale.h>
@@ -87,6 +94,47 @@ inline bool ConvertDirect() {
 		return v == nullptr || std::string_view(v) != "sws";
 	}();
 	return on;
+}
+
+// KYTY_AVPLAYER_TRIM=0: leave glibc's heap as it is when a video stops. Unset or anything else: after a video stops
+// (its decoder, frames and buffers are freed by then) malloc_trim(0) gives the free memory in glibc's heap areas back
+// to the system, and one line logs how much and how long it took. Without it the decoder's freed frame pool stays in
+// the process (Saros 2026-12-09: 85-115 MiB kept per video without a fixed mmap threshold).
+inline bool TrimOnStop() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_AVPLAYER_TRIM");
+		return v == nullptr || std::string_view(v) != "0";
+	}();
+	return on;
+}
+
+// The process's resident memory in MiB (/proc/self/statm), 0 where it cannot be read.
+inline size_t ResidentMiB() {
+	FILE* f = std::fopen("/proc/self/statm", "r");
+	if (f == nullptr) {
+		return 0;
+	}
+	unsigned long size = 0, resident = 0;
+	const int n = std::fscanf(f, "%lu %lu", &size, &resident);
+	std::fclose(f);
+	return n == 2 ? static_cast<size_t>(resident) * 4096 / (1024 * 1024) : 0;
+}
+
+// Once after a video stopped (see TrimOnStop). Runs on the thread that stopped the player; glibc holds each arena's
+// lock while it trims that arena, so other threads' allocations can wait for that long; the logged time says how long.
+inline void TrimAfterVideo() {
+#if defined(__GLIBC__)
+	if (!TrimOnStop()) {
+		return;
+	}
+	const size_t before = ResidentMiB();
+	const auto   t0     = std::chrono::steady_clock::now();
+	malloc_trim(0);
+	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	std::printf(
+	    "AvPlayer: malloc_trim after the video: resident %zu -> %zu MiB in %.1f ms (KYTY_AVPLAYER_TRIM=0 turns it off)\n",
+	    before, ResidentMiB(), ms);
+#endif
 }
 
 } // namespace Libs::Audio::AvPlayer::Video

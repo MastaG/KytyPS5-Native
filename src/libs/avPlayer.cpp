@@ -872,6 +872,7 @@ public:
 		}
 		if (was_playing_video) {
 			::printf("AvPlayer video stopped\n");
+			Video::TrimAfterVideo();
 		}
 		emit_event(stop_event, AVPLAYER_EVENT_STATE_STOP);
 		return 0;
