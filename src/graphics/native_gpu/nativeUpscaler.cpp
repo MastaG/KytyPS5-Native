@@ -5196,6 +5196,10 @@ bool CompositeDrawCount(uint32_t count) {
 FrameGenMode FrameGen() {
 	return static_cast<FrameGenMode>(g_framegen.load());
 }
+// (The same test FgInit uses for the HUD-less slots: hl_bytes is non-zero only for such a profile.)
+bool FgHasHudless() {
+	return Prof().taa_hl_hash != 0;
+}
 uint32_t FgDepthFlags() {
 	const TitleProfile& P = Prof();
 	if (P.taa && P.taa_depth_linear) return 3u; // converted to reversed Z, infinite far (copy1_rz.s, fg_guides.s)
@@ -5604,6 +5608,9 @@ std::string Status() {
 void GpuComplete(uint64_t, bool) {}
 FrameGenMode FrameGen() {
 	return FrameGenMode::Off;
+}
+bool FgHasHudless() {
+	return false;
 }
 uint32_t FgDepthFlags() {
 	return 1u;

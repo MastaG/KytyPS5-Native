@@ -691,7 +691,12 @@ struct Generator::Impl {
 		KYTY_FG_CHECK(b.fpCreateResource(&b, &resources.dilatedDepth, shared, &dilated_depth));
 		KYTY_FG_CHECK(b.fpCreateResource(&b, &resources.dilatedMotionVectors, shared, &dilated_motion));
 		KYTY_FG_CHECK(b.fpCreateResource(&b, &resources.reconstructedPrevNearestDepth, shared, &previous_depth));
-		if ((real.format == vk::Format::eA2B10G10R10UnormPack32 || real.format == vk::Format::eR8G8B8A8Unorm) &&
+		// Only for a profile that names its UI composite (NativeUpscaler::FgHasHudless): otherwise nothing can ever fill
+		// the image (UploadHudless runs only for FgFrame::hudless_ok, which FgTake sets only from the guide buffer's
+		// HUD-less slots, made only for such a profile), and PreviousHudless, made only beside it, is not made either.
+		// 2 x output size x 4 bytes: about 63 MiB at 4K output, 16 MiB at 1080p.
+		if (NativeUpscaler::FgHasHudless() &&
+		    (real.format == vk::Format::eA2B10G10R10UnormPack32 || real.format == vk::Format::eR8G8B8A8Unorm) &&
 		    !MakeImage(Hudless(), real.format, real.extent,
 		               vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eSampled)) {
 			Report("HUD-less image unavailable\n");
