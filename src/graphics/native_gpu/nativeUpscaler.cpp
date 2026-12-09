@@ -3459,12 +3459,21 @@ std::atomic<bool>         g_composite_kept_taa {false}; // true when the armed T
 uint64_t                  g_deferred_taa_sequence = 0;
 // KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1 (table_bicubic_v1): the title's TAA keeps running and cleans its own noise (dithered
 // transparency, screen-space effects); HLX upscales its resolved, post-processed image at the composite with no jitter.
+// keep_taa_shader_hashes (title profile): a post pass seen only in a state whose chain needs a resolved scene (the
+// open-world title's focus view) switches the route to "keep the title's TAA" for the frames that follow, until none has
+// run for kKeepTaaHoldSec. The decision for a frame is taken at its TAA (before its post chain runs), so the first frame
+// of the state is still reconstructed the usual way; every later one keeps the TAA. The hold covers short gaps.
+constexpr double   kKeepTaaHoldSec = 0.12; // ~3-4 frames at 30 fps: the state persists while its passes keep coming
+std::atomic<double> g_keep_taa_until {0};
 bool CompositeKeepsTaa() {
 	static const bool v = [] {
 		const char* e = std::getenv("KYTY_UPSCALER_COMPOSITE_KEEP_TAA");
 		return e != nullptr && e[0] == '1';
 	}();
-	return v && Prof().taa_composite_table;
+	if (!Prof().taa_composite_table) return false;
+	if (v) return true;
+	const double until = g_keep_taa_until.load(std::memory_order_relaxed);
+	return until != 0 && MonoSec() < until;
 }
 // KYTY_HLX_DESPECKLE=0: the composite route copies the title's scene into HLX's colour input as it is. By default the
 // copy clamps each pixel to its 8 neighbours (despeckle4.s): the route skips the title's TAA, which would have averaged
@@ -3641,6 +3650,51 @@ bool FgHudlessShaderMatch(uint64_t ps) {
 }
 bool FgHudlessWanted() {
 	return g_fg.hl_bytes != 0 && g_fg.state.load(std::memory_order_relaxed) == 2 && FgWanted();
+}
+// keep_taa_shader_hashes: a full-screen draw or a compute dispatch with one of the profile's post shaders (the open-world
+// title's focus-view depth of field, its pause/loading blur pyramid) extends the keep-TAA state (CompositeKeepsTaa) by
+// kKeepTaaHoldSec from now. Per call: a per-thread direct-mapped cache (64 entries) in front of one code hash per shader
+// address. The shared map is cleared at 4096 entries; its generation counter then invalidates every thread's cache.
+namespace {
+std::mutex                   g_kt_mutex;
+std::map<uint64_t, uint64_t> g_kt_shaders; // shader address -> its code hash when listed, else 0 (under g_kt_mutex)
+std::atomic<uint32_t>        g_kt_cache_gen {0};
+struct KeepTaaCacheEntry {
+	uint64_t shader = 0;
+	uint64_t listed = 0; // the code hash when listed, else 0
+	uint32_t gen    = 0;
+};
+} // namespace
+void NoteKeepTaaShader(uint64_t shader) {
+	const TitleProfile& P = Prof();
+	if (P.taa_keep_taa_hashes.empty() || shader == 0 || !P.taa_composite_table) return;
+	thread_local std::array<KeepTaaCacheEntry, 64> tl_cache {};
+	KeepTaaCacheEntry& c = tl_cache[((shader >> 8u) ^ (shader >> 14u)) & 63u];
+	if (c.shader != shader || c.gen != g_kt_cache_gen.load(std::memory_order_acquire)) {
+		std::lock_guard lock(g_kt_mutex);
+		auto it = g_kt_shaders.find(shader);
+		if (it == g_kt_shaders.end()) {
+			const uint64_t hash = CodeHash64(shader);
+			if (hash == 0 && !PatchedUnhashed(shader)) return; // (not readable now: tried again at its next use)
+			if (g_kt_shaders.size() >= 4096) {
+				g_kt_shaders.clear();
+				g_kt_cache_gen.fetch_add(1, std::memory_order_release);
+			}
+			const auto& list = P.taa_keep_taa_hashes;
+			it = g_kt_shaders.emplace(shader, hash != 0 && std::find(list.begin(), list.end(), hash) != list.end() ? hash : 0).first; // (patched, original unhashable: not listed)
+		}
+		c = {shader, it->second, g_kt_cache_gen.load(std::memory_order_acquire)};
+	}
+	if (c.listed == 0) return;
+	const double now = MonoSec(), until = now + kKeepTaaHoldSec;
+	const double before = g_keep_taa_until.exchange(until, std::memory_order_relaxed);
+	if (before == 0 || now > before) { // a new activation (the state ended at least kKeepTaaHoldSec ago)
+		static std::atomic<unsigned> noted {0};
+		if (noted.fetch_add(1) < 64) {
+			LogJson("{\"event\":\"keep_taa\",\"why\":\"post shader\",\"shader\":\"0x%llx\",\"hash\":\"%016llx\"}",
+			        static_cast<unsigned long long>(shader), static_cast<unsigned long long>(c.listed));
+		}
+	}
 }
 // The display-copy route: the title composites its own scene into the video-out buffer (an 8_8_8_8 surface, its
 // pixels already encoded) and blends its UI on afterwards, and HLX's composite route is not the one drawing it (then
@@ -5551,6 +5605,7 @@ bool FgHudlessWanted() {
 	return false;
 }
 bool FgHudlessShaderMatch(uint64_t) { return false; }
+void NoteKeepTaaShader(uint64_t) {}
 bool FgHudlessReplayDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
 bool FgHudlessReplayCopy(uint64_t, uint32_t, uint32_t, uint32_t, std::vector<uint32_t>&) { return false; }
 bool FgHudlessDisplayWanted() {

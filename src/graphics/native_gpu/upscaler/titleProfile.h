@@ -101,6 +101,12 @@ struct TitleProfile {
 	uint32_t taa_composite_scene_format = 71; // the scene's texture format (the open-world title: 50, 2_10_10_10 UNORM)
 	bool     taa_composite_ldr = false;      // the scene is display-referred (after tone mapping): no HDR, no auto exposure
 	std::vector<uint32_t> taa_composite_counts {4}; // the composite draw's vertex count(s) (DeS 4, the open-world title 3)
+	// upscale_composite "keep_taa_shader_hashes": code hashes of post passes (full-screen draws or compute dispatches) that
+	// only run in a title state whose post chain cannot work on the unresolved jittered scene the composite route leaves
+	// (the open-world title's focus view runs a depth-of-field chain on it, its pause and loading screens a blur pyramid).
+	// While one of them runs, the title's TAA keeps running and the composite upscales its resolved result (as
+	// KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1 does for every frame). NoteKeepTaaShader (nativeUpscaler.cpp).
+	std::vector<uint64_t> taa_keep_taa_hashes;
 	// upscale_composite "hdr": the title's final pass when it outputs HDR, a shader of its own over another scene
 	// (the open-world title: 72d4117c259f8461 over an 11_11_10 FLOAT scene, scene-referred). Same table layout as the SDR one.
 	uint64_t taa_composite_hash_hdr         = 0;
@@ -333,6 +339,13 @@ inline TitleProfile LoadTaaBlock(TitleProfile p, const Json* r, bool static_rout
 					p.taa_composite_hash_hdr         = std::strtoull(hh.c_str(), nullptr, 16);
 					p.taa_composite_scene_format_hdr = static_cast<uint32_t>(hf);
 					if (const Json* d = JGet(hdr, "display_referred"); d != nullptr && d->is_boolean()) p.taa_composite_ldr_hdr = d->get<bool>();
+				}
+			}
+			if (const Json* keep = JGet(composite, "keep_taa_shader_hashes"); keep != nullptr && keep->is_array()) {
+				for (const auto& e: *keep) {
+					const std::string a = JStr(&e);
+					const uint64_t    v = a.empty() ? 0 : std::strtoull(a.c_str(), nullptr, 16);
+					if (v != 0) p.taa_keep_taa_hashes.push_back(v);
 				}
 			}
 			p.taa_composite_hash = std::strtoull(hash.c_str(), nullptr, 16);
