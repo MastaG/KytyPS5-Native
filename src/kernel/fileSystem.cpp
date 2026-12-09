@@ -1620,6 +1620,16 @@ int KYTY_SYSV_ABI KernelRmdir(const char* path) {
 	return OK;
 }
 
+// KYTY_REACHABILITY_DIR_SLASH=1, read once: an existing directory path ending in '/' is reported
+// as unreachable (KytyPS5#2729, for PPSA02019). Unset: every existing path is reachable, as before.
+static bool ReachabilityDirSlashOn() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_REACHABILITY_DIR_SLASH");
+		return v != nullptr && v[0] == '1';
+	}();
+	return on;
+}
+
 int KYTY_SYSV_ABI KernelCheckReachability(const char* path) {
 	PRINT_NAME();
 
@@ -1646,8 +1656,9 @@ int KYTY_SYSV_ABI KernelCheckReachability(const char* path) {
 	// opens the directory when this call returns nonzero for the trailing-slash path, and its
 	// caller ignores a failed FindFirst. Returning OK leaves the iterator handle uninitialised and
 	// the game crashes in FindNext. Unverified against hardware: a directory path with a trailing
-	// slash is reported as unreachable.
-	if (info && !info->is_file && mounted_path.size() > 1 && mounted_path.back() == '/') {
+	// slash is reported as unreachable, only with KYTY_REACHABILITY_DIR_SLASH=1.
+	if (ReachabilityDirSlashOn() && info && !info->is_file && mounted_path.size() > 1 &&
+	    mounted_path.back() == '/') {
 		return KERNEL_ERROR_ENOENT;
 	}
 	return info ? OK : KERNEL_ERROR_ENOENT;
