@@ -4611,6 +4611,7 @@ public:
 				             m_hang_dump.c_str(), TrackerValue(slot));
 			}
 		}
+		DumpKfdWaitsLocked();
 		// CP shadowing's S as the hang left it (kCpShadow* layout), and the copy's view of it.
 		if (const std::vector<uint32_t> s = ReadCpShadowLocked(); !s.empty()) {
 			if (std::FILE* f = std::fopen((m_hang_dump + "/cpshadow.bin").c_str(), "wb"); f != nullptr) {
@@ -4622,6 +4623,90 @@ public:
 				std::fclose(f);
 			}
 		}
+#endif
+	}
+
+	// Part of the hang dump, before any wait is released: the WAIT_REG_MEMs of the two oldest unfinished submissions of
+	// each compute slot (KFD queues and compute rings), with what the CPU reads at each label and Kyty's view of its page
+	// (kfd_waits.txt); for each submission's first unmet wait, the 32 words around it (a title's handshake label is often a
+	// neighbour of the one waited on); the title interrupts delivered (irq.txt). Up to 6 unmet labels go to
+	// unmet_labels.txt for the hang hook, which reads them through the GPU's page tables. A queue parked at a wait the CPU
+	// sees met reads through a stale translation or cache line; one the CPU sees unmet waits for a writer.
+	void DumpKfdWaitsLocked() {
+#if KYTY_GEM_BACKING_SUPPORTED
+		m_hang_unmet.clear();
+		const double now_ms = NowSecShadow() * 1e3;
+		if (std::FILE* f = std::fopen((m_hang_dump + "/irq.txt").c_str(), "w"); f != nullptr) {
+			static const char* const kPath[kIrqPaths] = {"EOP log, KFD queue", "EOP log, gfx ring", "tracker"};
+			for (uint32_t i = 0; i < kIrqPaths * kIrqQueues; i++) {
+				if (const uint64_t n = m_irq_count[i].load(std::memory_order_relaxed); n != 0) {
+					std::fprintf(f, "%s, guest queue %u: %llu delivered, last ctx 0x%x %.1f ms before this dump\n", kPath[i / kIrqQueues],
+					             i % kIrqQueues, static_cast<unsigned long long>(n), m_irq_last_ctx[i].load(std::memory_order_relaxed),
+					             now_ms - m_irq_last_ms[i].load(std::memory_order_relaxed));
+				}
+			}
+			std::fclose(f);
+		}
+		std::FILE* f = std::fopen((m_hang_dump + "/kfd_waits.txt").c_str(), "w");
+		if (f == nullptr) {
+			return;
+		}
+		std::FILE* list = std::fopen((m_hang_dump + "/unmet_labels.txt").c_str(), "w");
+		for (uint32_t slot = 0; slot < kTrackerSlots; slot++) {
+			if (GfxSlot(slot)) {
+				continue;
+			}
+			const NativeSubmitter::RingTarget target = SlotTarget(slot);
+			const bool                        kfd    = m_submitter->OnKfdQueue(slot - 1);
+			uint32_t                          subs   = 0;
+			for (const auto& [seq, ib]: m_hang_kept[slot]) {
+				if (subs >= 2 || m_submitter->WaitSeq(seq, 0.0, target)) {
+					continue;
+				}
+				subs++;
+				bool first_unmet = true;
+				for (size_t i = 0; i + 6 < ib.size();) {
+					const uint32_t h = ib[i];
+					if ((h >> 30u) != 3u) {
+						i++;
+						continue;
+					}
+					const size_t n = h == 0xffff1000u ? 1u : ((h >> 16u) & 0x3fffu) + 2u; // 0xffff1000: a one-dword NOP
+					if (((h >> 8u) & 0xffu) == 0x3cu && n == 7 && (ib[i + 1] & 0x10u) != 0) {
+						const uint64_t addr = ib[i + 2] | (static_cast<uint64_t>(ib[i + 3]) << 32u);
+						uint32_t       now  = 0;
+						const bool     ok   = ReadWordCpu(addr, &now);
+						const bool     met  = ok && (now & ib[i + 5]) == ib[i + 4];
+						std::fprintf(f, "slot %u%s seq %llu dw %zu wait 0x%llx ref 0x%x mask 0x%x CPU reads %s0x%x%s | %s\n", slot,
+						             kfd ? " (KFD)" : "", static_cast<unsigned long long>(seq), i, static_cast<unsigned long long>(addr),
+						             ib[i + 4], ib[i + 5], ok ? "" : "?", now, met ? "" : "  <-- UNMET",
+						             m_gem != nullptr ? m_gem->DescribeGpuPage(addr).c_str() : "");
+						if (!met && first_unmet) {
+							first_unmet = false;
+							const uint64_t base = (addr & ~0x3full) - 0x40u;
+							std::fprintf(f, "  words from 0x%llx:", static_cast<unsigned long long>(base));
+							for (uint64_t a = base; a < base + 0x80u; a += 4) {
+								uint32_t   w  = 0;
+								const bool rd = ReadWordCpu(a, &w);
+								std::fprintf(f, "%s%s%x", (a - base) % 0x20u == 0 ? "  " : " ", rd ? "" : "?", w);
+							}
+							std::fprintf(f, "\n");
+						}
+						if (!met && m_hang_unmet.size() < 6) {
+							m_hang_unmet.push_back(addr);
+							if (list != nullptr) {
+								std::fprintf(list, "%llx\n", static_cast<unsigned long long>(addr));
+							}
+						}
+					}
+					i += n;
+				}
+			}
+		}
+		if (list != nullptr) {
+			std::fclose(list);
+		}
+		std::fclose(f);
 #endif
 	}
 
@@ -4732,6 +4817,7 @@ private:
 				return;
 			}
 			m_irq_logged++;
+			NoteIrq(0, static_cast<int>(queue - 1u), ctx);
 			if (HostCallbacks().interrupt) {
 				HostCallbacks().interrupt(static_cast<int>(queue - 1u), ctx);
 			}
@@ -4741,6 +4827,7 @@ private:
 				const uint32_t ring = source & 0xffu;
 				if (((source >> 2u) & 0x3u) == 0u) {
 					m_irq_logged++;
+					NoteIrq(1, 0, ctx);
 					if (HostCallbacks().interrupt) {
 						HostCallbacks().interrupt(0, ctx);
 					}
@@ -5400,6 +5487,7 @@ public:
 			}
 			if (m_watch_hook) {
 				RunHangHook();
+				RereadUnmetLabels("after the hang hook");
 			}
 			std::fflush(stderr);
 			const bool reset = trig == WatchTrigger::Reset;
@@ -8345,6 +8433,45 @@ private:
 	std::atomic<uint64_t> m_irq_gpu {0};          // title interrupts the translator left to the GPU
 	std::atomic<uint64_t> m_irq_logged {0};       // and those the EOP log delivered
 	std::atomic<uint64_t> m_irq_stray {0};        // log entries from a ring with no guest queue here
+	// The title interrupts delivered, by path (0 EOP log from a KFD queue, 1 EOP log from the gfx ring, 2 the tracker) and
+	// guest queue (0-15): count, last context id and when (ms), for the hang dump's irq.txt. Relaxed: a few stores each.
+	static constexpr uint32_t kIrqPaths = 3, kIrqQueues = 16;
+	std::array<std::atomic<uint64_t>, kIrqPaths * kIrqQueues> m_irq_count {};
+	std::array<std::atomic<uint32_t>, kIrqPaths * kIrqQueues> m_irq_last_ctx {};
+	std::array<std::atomic<double>, kIrqPaths * kIrqQueues>   m_irq_last_ms {};
+	std::vector<uint64_t> m_hang_unmet; // the labels the hang dump listed in unmet_labels.txt (read again after the hook)
+public:
+	void NoteIrq(uint32_t path, int queue, uint32_t ctx) {
+		const uint32_t i = path * kIrqQueues + (static_cast<uint32_t>(queue) & (kIrqQueues - 1u));
+		m_irq_count[i].fetch_add(1, std::memory_order_relaxed);
+		m_irq_last_ctx[i].store(ctx, std::memory_order_relaxed);
+		m_irq_last_ms[i].store(NowSecShadow() * 1e3, std::memory_order_relaxed);
+	}
+
+private:
+	// The CPU's view of 4 bytes at a guest address. Through a pipe: write() takes the bytes with copy_from_user, which
+	// reads a GEM mapping too and fails with EFAULT on a hole, where process_vm_readv refuses such mappings.
+	static bool ReadWordCpu(uint64_t addr, uint32_t* out) {
+		static int pipe_fds[2] = {-1, -1};
+		if (pipe_fds[0] < 0 && ::pipe(pipe_fds) != 0) {
+			pipe_fds[0] = pipe_fds[1] = -1;
+		}
+		return pipe_fds[1] >= 0 && ::write(pipe_fds[1], reinterpret_cast<void*>(addr), 4) == 4 && ::read(pipe_fds[0], out, 4) == 4;
+	}
+	// The labels the hang dump listed, read again (after the hang hook), appended to kfd_waits.txt.
+	void RereadUnmetLabels(const char* when) {
+		if (m_hang_dump.empty() || m_hang_unmet.empty()) {
+			return;
+		}
+		if (std::FILE* f = std::fopen((m_hang_dump + "/kfd_waits.txt").c_str(), "a"); f != nullptr) {
+			for (const uint64_t addr: m_hang_unmet) {
+				uint32_t   now = 0;
+				const bool ok  = ReadWordCpu(addr, &now);
+				std::fprintf(f, "%s: 0x%llx CPU reads %s0x%x\n", when, static_cast<unsigned long long>(addr), ok ? "" : "?", now);
+			}
+			std::fclose(f);
+		}
+	}
 	// KFD queue index -> its guest compute queue + 1 (0: none yet, kSharedKfdQueue: more than one).
 	std::array<std::atomic<uint32_t>, 32> m_kfd_guest_queue {};
 	static constexpr uint32_t             kSharedKfdQueue = 0xffffffffu;
@@ -10537,6 +10664,7 @@ private:
 				break;
 			case TrackerPoint::Kind::Interrupt:
 				// The queue's EOP event: the graphics queues' is 0, an ACB's its guest queue number.
+				Shadow::Instance().NoteIrq(2, IsGuestComputeQueue(e.queue) ? static_cast<int>(e.queue) : 0, p.ctx);
 				if (HostCallbacks().interrupt) {
 					HostCallbacks().interrupt(IsGuestComputeQueue(e.queue) ? static_cast<int>(e.queue) : 0, p.ctx);
 				}
