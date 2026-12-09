@@ -314,7 +314,8 @@ bool Claims(int controller) {
 	const std::string path = IsGripNode(sdlpath, product) ? std::string(sdlpath) : std::string();
 	std::vector<std::string> taken;
 	for (auto it = g_grips.begin(); it != g_grips.end();) {
-		const bool gone = SDL_GetGamepadNameForID(static_cast<SDL_JoystickID>(it->first)) == nullptr;
+		const bool gone = SDL_GetGamepadNameForID(static_cast<SDL_JoystickID>(it->first)) == nullptr ||
+		                  !it->second->running.load(); // Forget stopped it
 		if (gone || (!path.empty() && it->second->path == path)) {
 			StopLocked(it->second);
 			it = g_grips.erase(it);
@@ -391,6 +392,14 @@ bool Busy(int controller) {
 	}
 	const uint64_t last = it->second->last_signal_ms.load(std::memory_order_relaxed);
 	return last != 0 && SDL_GetTicks() - last < kBusyMs;
+}
+
+void Forget(int controller) {
+	std::lock_guard lock(g_mutex);
+	g_claims.erase(controller);
+	if (auto it = g_grips.find(controller); it != g_grips.end()) {
+		it->second->running = false; // the sender ends within one period; Claims or Shutdown joins it
+	}
 }
 
 void Shutdown() {

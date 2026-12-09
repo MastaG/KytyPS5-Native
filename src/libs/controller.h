@@ -91,6 +91,25 @@ int  GetActiveControllerIdForUser(int user_id);
 // True when the player has a keyboard or gamepad assigned.
 bool IsPlayerConnected(int player);
 
+// The Home menu's Controllers page. A connected host gamepad and the player it feeds (-1: waiting for a free player).
+struct PadEntry {
+	int  id;      // SDL joystick instance id
+	int  player;  // 0-based, -1 when none
+	bool pinned;  // put there from the menu; KYTY_PAD_FOLLOW leaves it alone until it disconnects
+	bool wireless;
+	int  battery; // percent, -1 when unknown
+	char name[48];
+};
+// Fills at most `max` entries in connection order; returns how many. With `out` null: the number of pads.
+int PadList(PadEntry* out, int max);
+// Puts pad `id` on `player` (0-based), swapping with the pad that has it; the pad stays there (pinned) until it
+// disconnects. False when the pad is unknown or the player is the keyboard's own.
+bool PadAssign(int id, int player);
+// 0: keyboard shared with player 1; 1-4: the keyboard's own player.
+int KeyboardPlayerSetting();
+// Changes whenever a pad connects, disconnects or changes player.
+uint64_t PadRouterRevision();
+
 enum class Setting { SpeakerVolume, VibrationIntensity, TriggerEffectIntensity };
 
 void  CycleSetting(Setting setting);

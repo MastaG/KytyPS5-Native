@@ -575,6 +575,14 @@ add_executable(controller_settings_tests EXCLUDE_FROM_ALL
 target_link_libraries(controller_settings_tests common fmt::fmt SDL3::SDL3-static)
 target_include_directories(controller_settings_tests PRIVATE ${inc_headers})
 
+# The same tests' controller with KYTY_PAD_FOLLOW=input (player 1 follows the controller in use).
+add_executable(pad_follow_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/ControllerSettingsTests.cpp"
+)
+target_compile_definitions(pad_follow_tests PRIVATE KYTY_PAD_FOLLOW_TESTS)
+target_link_libraries(pad_follow_tests common fmt::fmt SDL3::SDL3-static)
+target_include_directories(pad_follow_tests PRIVATE ${inc_headers})
+
 add_executable(host_input_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HostInputTests.cpp")
 target_link_libraries(host_input_tests common fmt::fmt SDL3::SDL3-static)
 target_include_directories(host_input_tests PRIVATE ${inc_headers})
@@ -784,6 +792,7 @@ if(BUILD_TESTING)
 	add_test(NAME ajm_decode COMMAND $<TARGET_FILE:ajm_decode_tests>)
 	add_test(NAME pad_haptics COMMAND $<TARGET_FILE:pad_haptics_tests>)
 	add_test(NAME controller_settings COMMAND $<TARGET_FILE:controller_settings_tests>)
+	add_test(NAME pad_follow COMMAND $<TARGET_FILE:pad_follow_tests>)
 	add_test(NAME host_input COMMAND $<TARGET_FILE:host_input_tests>)
 	add_test(NAME save_data_memory COMMAND $<TARGET_FILE:save_data_memory_tests>)
 	if(TARGET save_data_transaction_tests)
@@ -915,6 +924,7 @@ if(BUILD_TESTING)
 		ajm_decode_tests
 		pad_haptics_tests
 		controller_settings_tests
+		pad_follow_tests
 		host_input_tests
 		save_data_memory_tests
 		png_enc_tests

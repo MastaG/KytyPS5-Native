@@ -19,6 +19,8 @@ bool Claims(int controller);
 uint64_t Queue(int controller, const float* stereo, uint32_t frames, uint32_t freq);
 // Whether the grips played haptics in the last 250 ms (the pad's rumble motors are left alone meanwhile).
 bool Busy(int controller);
+// The pad disconnected: its claim goes and its grip sender stops (joined at the next claim or at shutdown).
+void Forget(int controller);
 void Shutdown();
 
 } // namespace Libs::Controller::SteamGrip
