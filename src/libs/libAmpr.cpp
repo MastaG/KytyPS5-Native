@@ -2609,7 +2609,7 @@ static int AprHostFd(uint32_t file_id, const std::filesystem::path& host_path) {
 	if (auto it = fds.find(file_id); it != fds.end()) {
 		return it->second;
 	}
-	if (fds.size() >= 1024 || Common::IsArchivePath(host_path)) {
+	if (fds.size() >= 512 || Common::IsArchivePath(host_path)) {
 		return -1;
 	}
 	const int fd = ::open(host_path.c_str(), O_RDONLY | O_CLOEXEC);
