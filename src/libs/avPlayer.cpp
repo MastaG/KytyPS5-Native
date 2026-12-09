@@ -1094,8 +1094,24 @@ private:
 		if (swr != nullptr) {
 			swr_free(&swr);
 		}
+		if (video_decoder_threads) {
+			// Closing waits for their frames in flight, under the player's lock: not at idle priority.
+			if (const int refused = video_decoder_threads->NormalAgain(); refused > 0) {
+				::printf("AvPlayer: %d decoder threads stay at idle priority while the decoder closes (RLIMIT_NICE "
+				         "below 20)\n",
+				         refused);
+			}
+			video_decoder_threads.reset();
+		}
 		if (video_ctx != nullptr) {
+			// With decoder threads this waits for the frames in flight, under the player's lock.
+			const int  threads = video_ctx->thread_count;
+			const auto t0      = std::chrono::steady_clock::now();
 			avcodec_free_context(&video_ctx);
+			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+			if (threads > 1 && ms >= 20) {
+				::printf("AvPlayer: closing the video decoder (%d threads) took %.1f ms\n", threads, ms);
+			}
 		}
 		if (audio_ctx != nullptr) {
 			avcodec_free_context(&audio_ctx);
@@ -1158,19 +1174,34 @@ private:
 			avcodec_free_context(&c);
 			return false;
 		}
-		// KYTY_AVPLAYER_THREADS (avPlayerVideo.h): video decoder threads; FFmpeg's one thread when unset.
-		const auto threads = c->codec_type == AVMEDIA_TYPE_VIDEO ? Video::DecoderThreads() : std::nullopt;
-		if (threads) {
-			c->thread_count = *threads;
+		// Video decoder threads (avPlayerVideo.h): KYTY_AVPLAYER_THREADS, at idle priority unless
+		// KYTY_AVPLAYER_THREAD_PRIO=normal.
+		const int threads = c->codec_type == AVMEDIA_TYPE_VIDEO ? Video::DecoderThreads() : 1;
+		if (threads > 1) {
+			c->thread_count = threads;
 			c->thread_type  = FF_THREAD_FRAME | FF_THREAD_SLICE;
+		}
+		std::optional<Video::NewDecoderThreads> fresh;
+		if (threads > 1 && Video::ThreadsIdle()) {
+			fresh.emplace();
 		}
 		if (avcodec_open2(c, dec, nullptr) < 0) {
 			avcodec_free_context(&c);
 			return false;
 		}
-		if (threads) {
-			::printf("AvPlayer: video decoder %s with %d threads (KYTY_AVPLAYER_THREADS)\n", dec->name,
-			         c->thread_count);
+		if (threads > 1) {
+			if (fresh) {
+				::printf("AvPlayer: video decoder %s with %d threads, %d new threads at idle priority "
+				         "(KYTY_AVPLAYER_THREADS, KYTY_AVPLAYER_THREAD_PRIO)\n",
+				         dec->name, c->thread_count, fresh->MakeIdle());
+			} else {
+				::printf("AvPlayer: video decoder %s with %d threads at the opening thread's priority "
+				         "(KYTY_AVPLAYER_THREADS, KYTY_AVPLAYER_THREAD_PRIO)\n",
+				         dec->name, c->thread_count);
+			}
+		}
+		if (fresh) {
+			video_decoder_threads = std::move(fresh);
 		}
 		*out = c;
 		return true;
@@ -1771,6 +1802,7 @@ private:
 	AVFrame*                                 sws_frame      = nullptr; // NV12 frame kept for sws_scale output
 	Video::VideoStats                        video_stats;           // this video's, under `mutex` (avPlayerVideo.h)
 	double                                   video_busy_ms  = 0;    // decoder thread only: time since the last frame
+	std::optional<Video::NewDecoderThreads>  video_decoder_threads; // the idle ones of video_ctx, under `mutex`
 	int                                      sws_src_width  = 0;
 	int                                      sws_src_height = 0;
 	int                                      sws_src_format = AV_PIX_FMT_NONE;

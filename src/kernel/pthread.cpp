@@ -1507,6 +1507,28 @@ static uint64_t GuestRtDeviceMask() {
 	return std::popcount(devices) >= 4 ? devices : g_guest_rt.guest_mask;
 }
 
+// AvPlayer's video decoder threads at idle priority (libs/avPlayerVideo.h: FFmpeg's "av:" threads it put at
+// SCHED_IDLE) go where the devices go, the guest CPUs no title thread has to itself, not on Kyty's own (under sched_ext
+// idle priority is only a low weight, not "spare time only"). FFmpeg threads at normal priority (other decoders,
+// KYTY_AVPLAYER_THREAD_PRIO=normal) stay on Kyty's CPUs.
+static bool IdleDecoderThread(uint64_t tid) {
+	const int policy = sched_getscheduler(static_cast<pid_t>(tid));
+	if (policy < 0 || (policy & ~SCHED_RESET_ON_FORK) != SCHED_IDLE) {
+		return false;
+	}
+	char path[64];
+	std::snprintf(path, sizeof(path), "/proc/self/task/%llu/comm", static_cast<unsigned long long>(tid));
+	char name[32] = {};
+	if (FILE* f = std::fopen(path, "r"); f != nullptr) {
+		const bool ok = std::fgets(name, sizeof(name), f) != nullptr;
+		std::fclose(f);
+		if (!ok) {
+			return false;
+		}
+	}
+	return std::strncmp(name, "av:", 3) == 0;
+}
+
 static void GuestRtKeepHostThreadsOff() {
 	sched_setaffinity(0, sizeof(g_guest_rt.host_cpus), &g_guest_rt.host_cpus);
 	pthread_setname_np(pthread_self(), "kyty-rt-host");
@@ -1529,7 +1551,7 @@ static void GuestRtKeepHostThreadsOff() {
 					                            [&](Pthread t) { return t->host_thread_id == tid; })) {
 						continue;
 					}
-					if (OnGuestCpus(tid)) {
+					if (OnGuestCpus(tid) || IdleDecoderThread(tid)) {
 						sched_setaffinity(static_cast<pid_t>(tid), sizeof(guest_cpus), &guest_cpus);
 					} else {
 						sched_setaffinity(static_cast<pid_t>(tid), sizeof(g_guest_rt.host_cpus), &g_guest_rt.host_cpus);

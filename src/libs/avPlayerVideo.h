@@ -1,6 +1,7 @@
 #ifndef LIBS_AVPLAYERVIDEO_H_
 #define LIBS_AVPLAYERVIDEO_H_
 
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +13,16 @@
 
 #if defined(__GLIBC__)
 #include <malloc.h>
+#endif
+#if defined(__linux__)
+#include <dirent.h>
+#include <sched.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <string>
+#include <thread>
+#include <vector>
 #endif
 
 extern "C" {
@@ -137,12 +148,12 @@ inline void TrimAfterVideo() {
 #endif
 }
 
-// KYTY_AVPLAYER_THREADS=<1..16>: video decoder threads (FFmpeg frame and slice threading). Unset, empty, "0" or anything
-// else that does not parse: FFmpeg's default of one thread, as before. Off by default: the worker threads are not guest
-// threads, so Kyty's thread layout moves them to its host CPUs (13-15 on the BC-250) within a second, where they compete
-// with Kyty's own GPU and submit threads; above 3 they only oversubscribe those CPUs. Frame threading delays output by
-// about one frame per extra thread and keeps one more frame set per thread. With threads on, a seek or stop also waits
-// for the frames in flight while AvPlayer's lock is held. No "auto": FFmpeg would size it from the guest CPUs (about 14).
+// KYTY_AVPLAYER_THREADS=<0..16>: video decoder threads (FFmpeg frame and slice threading); 1 (or 0, its old "off") is
+// FFmpeg's own single thread. Unset or anything that does not parse: kDefaultThreads. The threads run at idle priority
+// unless KYTY_AVPLAYER_THREAD_PRIO=normal (NewDecoderThreads). Frame threading delays output by about one frame per extra
+// thread and keeps one more frame set per thread; a seek or stop also waits for the frames in flight while AvPlayer's
+// lock is held, after the threads get normal priority back (ResetNoLock logs it when that takes long). No "auto":
+// FFmpeg would size it from the CPUs the guest sees (about 14).
 inline std::optional<int> ParseThreads(const char* text) {
 	if (text == nullptr) {
 		return std::nullopt;
@@ -158,16 +169,151 @@ inline std::optional<int> ParseThreads(const char* text) {
 		}
 		n = n * 10 + (ch - '0');
 	}
-	if (n < 1 || n > 16) {
+	if (n > 16) {
 		return std::nullopt;
 	}
+	return n == 0 ? 1 : n;
+}
+
+// 4: Saros' opening video (H.264 4K 60 fps) needs 132 % of real time on one thread of the BC-250; four idle-priority
+// threads can use what the title leaves free.
+inline constexpr int kDefaultThreads = 4;
+
+inline int DecoderThreads() {
+	static const int n = ParseThreads(std::getenv("KYTY_AVPLAYER_THREADS")).value_or(kDefaultThreads);
 	return n;
 }
 
-inline std::optional<int> DecoderThreads() {
-	static const std::optional<int> n = ParseThreads(std::getenv("KYTY_AVPLAYER_THREADS"));
-	return n;
+// KYTY_AVPLAYER_THREAD_PRIO=normal: FFmpeg's decoder threads keep the priority and CPUs of the guest thread that
+// started the video. Unset or anything else: idle priority (SCHED_IDLE). With the kernel's own scheduler that means they
+// run only on CPU time no other thread wants; under a sched_ext scheduler (scx_lavd on the BC-250) it is only the lowest
+// weight, so they still get some time on a busy CPU. kernel/pthread.cpp's thread layout keeps them on the CPUs it gives
+// Kyty's devices (the guest CPUs no title thread has to itself). Measured on Saros 2026-12-09 at normal
+// priority: 2 threads raised frames >= 20 ms from 7-9 % to 11-22 % during 4K 24 fps videos.
+inline bool ThreadsIdle() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_AVPLAYER_THREAD_PRIO");
+		return v == nullptr || std::string_view(v) != "normal";
+	}();
+	return on;
 }
+
+// The threads FFmpeg starts while a decoder opens (avcodec_open2). Construct it right before, call MakeIdle right
+// after: each thread started in between that names itself as FFmpeg's ("av:...", waiting up to kNameWaitMs for threads
+// that have not named themselves yet) goes to idle priority (SCHED_IDLE) on every CPU, until the thread layout (if on)
+// narrows that within a second. The opening thread keeps its priority: it holds
+// AvPlayer's lock meanwhile. NormalAgain gives them normal priority back before the decoder is closed, so the wait for
+// their frames in flight under that lock is not at idle priority.
+class NewDecoderThreads {
+public:
+	static constexpr int kNameWaitMs = 50;
+
+	NewDecoderThreads() {
+#if defined(__linux__)
+		before_ = Tids();
+#endif
+	}
+	// How many threads were put at idle priority; -1 when /proc/self/task could not be read or not on Linux.
+	int MakeIdle() {
+#if defined(__linux__)
+		if (before_.empty()) {
+			return -1;
+		}
+		cpu_set_t all;
+		CPU_ZERO(&all);
+		for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
+			CPU_SET(cpu, &all);
+		}
+		std::vector<long> fresh;
+		for (const long tid: Tids()) {
+			if (!std::binary_search(before_.begin(), before_.end(), tid)) {
+				fresh.push_back(tid);
+			}
+		}
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kNameWaitMs);
+		for (;;) {
+			bool unnamed = false;
+			for (auto& tid: fresh) {
+				if (tid == 0) {
+					continue;
+				}
+				const std::string name = Comm(tid);
+				if (name.rfind("av:", 0) == 0) {
+					sched_param idle {};
+					if (sched_setscheduler(static_cast<pid_t>(tid), SCHED_IDLE, &idle) == 0) {
+						sched_setaffinity(static_cast<pid_t>(tid), sizeof(all), &all);
+						idle_.push_back(tid);
+					}
+					tid = 0;
+				} else if (name.empty()) {
+					tid = 0; // gone
+				} else {
+					unnamed = true; // not FFmpeg's, or not named yet
+				}
+			}
+			if (!unnamed || std::chrono::steady_clock::now() >= deadline) {
+				break;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		return static_cast<int>(idle_.size());
+#else
+		return -1;
+#endif
+	}
+	// Back to normal priority (SCHED_OTHER) for the threads MakeIdle lowered. Leaving SCHED_IDLE needs RLIMIT_NICE of at
+	// least 20 (the BC-250's session has 31) or CAP_SYS_NICE. Returns how many were lowered and could not be raised.
+	int NormalAgain() {
+		int refused = 0;
+#if defined(__linux__)
+		for (const long tid: idle_) {
+			sched_param normal {};
+			if (sched_setscheduler(static_cast<pid_t>(tid), SCHED_OTHER, &normal) != 0 && errno != ESRCH) {
+				refused++;
+			}
+		}
+		idle_.clear();
+#endif
+		return refused;
+	}
+
+#if defined(__linux__)
+	static std::vector<long> Tids() {
+		std::vector<long> v;
+		if (DIR* dir = opendir("/proc/self/task"); dir != nullptr) {
+			while (const auto* entry = readdir(dir)) {
+				const long tid = std::strtol(entry->d_name, nullptr, 10);
+				if (tid > 0) {
+					v.push_back(tid);
+				}
+			}
+			closedir(dir);
+		}
+		std::sort(v.begin(), v.end());
+		return v;
+	}
+	static std::string Comm(long tid) {
+		char path[64];
+		std::snprintf(path, sizeof(path), "/proc/self/task/%ld/comm", tid);
+		FILE* f = std::fopen(path, "r");
+		if (f == nullptr) {
+			return {};
+		}
+		char       name[32] = {};
+		const bool ok       = std::fgets(name, sizeof(name), f) != nullptr;
+		std::fclose(f);
+		std::string s = ok ? name : "";
+		while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) {
+			s.pop_back();
+		}
+		return s;
+	}
+
+private:
+	std::vector<long> before_;
+	std::vector<long> idle_; // at most the decoder's thread count
+#endif
+};
 
 // KYTY_AVPLAYER_STATS=0: no per-video statistics. Unset or anything else: AvPlayer measures each video and logs one line
 // when it stops (or is restarted by a seek or track change). AvPlayer never drops a frame: a frame finished after its
@@ -176,7 +322,8 @@ inline std::optional<int> DecoderThreads() {
 // not affect. Lateness is judged on the player's clock, the one Video() hands frames out by; with an audio stream it
 // follows the audio the guest has taken, so it also reflects how the guest pulls audio. It is counted after a warm-up
 // that ends with the first frame ready on time, so start-up and the catch-up after a seek are reported apart. Cost: a
-// few clock reads and one lock of the player per frame.
+// few clock reads and one lock of the player per frame. With decoder threads the cost is the time the player waited for
+// each frame, not CPU time: above 100 % the threads did not keep up.
 inline bool StatsOn() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_AVPLAYER_STATS");

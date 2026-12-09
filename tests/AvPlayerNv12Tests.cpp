@@ -2,6 +2,13 @@
 
 #include <gtest/gtest.h>
 
+#include <pthread.h>
+#include <sys/resource.h>
+#include <sched.h>
+#include <unistd.h>
+
+#include <atomic>
+
 #include <cstdint>
 #include <random>
 #include <string>
@@ -223,7 +230,7 @@ TEST(AvPlayerNv12, DifferentPlaneStridesMatch) {
 TEST(AvPlayerThreads, Parse) {
 	EXPECT_FALSE(Video::ParseThreads(nullptr));
 	EXPECT_FALSE(Video::ParseThreads(""));
-	EXPECT_FALSE(Video::ParseThreads("0"));
+	EXPECT_EQ(Video::ParseThreads("0"), 1); // the old "off": one thread
 	EXPECT_FALSE(Video::ParseThreads("17"));
 	EXPECT_FALSE(Video::ParseThreads("100"));
 	EXPECT_FALSE(Video::ParseThreads("-1"));
@@ -282,6 +289,107 @@ TEST(AvPlayerStats, NeverOnTimeAndUnknownRate) {
 	char line[640];
 	st.Format(line, sizeof(line), nullptr, 0, 0);
 	EXPECT_NE(std::string(line).find("[never on time]"), std::string::npos) << line;
+}
+
+namespace {
+struct Probe {
+	const char*      name = nullptr; // nullptr: keeps the creator's name
+	std::atomic<int> tid {0};
+	std::atomic<bool> named {false};
+	std::atomic<bool> stop {false};
+};
+void* ProbeMain(void* arg) {
+	auto* p = static_cast<Probe*>(arg);
+	if (p->name != nullptr) {
+		pthread_setname_np(pthread_self(), p->name);
+	}
+	p->tid   = static_cast<int>(gettid());
+	p->named = true;
+	while (!p->stop) {
+		usleep(1000);
+	}
+	return nullptr;
+}
+} // namespace
+
+TEST(AvPlayerThreads, NewDecoderThreadsGoIdle) {
+	const int before = sched_getscheduler(0);
+	if ((before & ~SCHED_RESET_ON_FORK) == SCHED_IDLE) {
+		GTEST_SKIP() << "the test process runs at idle priority already (started from an idle shell)";
+	}
+	Probe ffmpeg, renamed, unnamed;
+	ffmpeg.name  = "av:h264:df0";
+	renamed.name = "kyty-other";
+	pthread_t th[3];
+	Video::NewDecoderThreads fresh;
+	ASSERT_EQ(pthread_create(&th[0], nullptr, ProbeMain, &ffmpeg), 0);
+	ASSERT_EQ(pthread_create(&th[1], nullptr, ProbeMain, &renamed), 0);
+	ASSERT_EQ(pthread_create(&th[2], nullptr, ProbeMain, &unnamed), 0);
+	for (Probe* p: {&ffmpeg, &renamed, &unnamed}) {
+		while (!p->named) {
+			usleep(1000);
+		}
+	}
+	// Only FFmpeg's name counts; a thread that keeps its creator's name is not taken for one.
+	EXPECT_EQ(fresh.MakeIdle(), 1);
+	EXPECT_EQ(sched_getscheduler(ffmpeg.tid) & ~SCHED_RESET_ON_FORK, SCHED_IDLE);
+	EXPECT_NE(sched_getscheduler(unnamed.tid) & ~SCHED_RESET_ON_FORK, SCHED_IDLE);
+	EXPECT_NE(sched_getscheduler(renamed.tid) & ~SCHED_RESET_ON_FORK, SCHED_IDLE);
+	EXPECT_EQ(sched_getscheduler(0), before) << "the opening thread keeps its priority";
+	rlimit nice {};
+	getrlimit(RLIMIT_NICE, &nice);
+	const int refused = fresh.NormalAgain();
+	if (nice.rlim_cur == RLIM_INFINITY || nice.rlim_cur >= 20) {
+		EXPECT_EQ(refused, 0);
+		EXPECT_EQ(sched_getscheduler(ffmpeg.tid) & ~SCHED_RESET_ON_FORK, SCHED_OTHER);
+	} else {
+		// No RLIMIT_NICE for it (a container without CAP_SYS_NICE may refuse it even to root): reported, not hidden.
+		EXPECT_EQ(refused == 0, (sched_getscheduler(ffmpeg.tid) & ~SCHED_RESET_ON_FORK) == SCHED_OTHER);
+	}
+	for (int i = 0; i < 3; i++) {
+		(i == 0 ? ffmpeg : i == 1 ? renamed : unnamed).stop = true;
+		pthread_join(th[i], nullptr);
+	}
+	// Threads that were there before are left alone.
+	Video::NewDecoderThreads none;
+	EXPECT_EQ(none.MakeIdle(), 0);
+}
+
+TEST(AvPlayerThreads, NamesFfmpegGivesLater) {
+	if ((sched_getscheduler(0) & ~SCHED_RESET_ON_FORK) == SCHED_IDLE) {
+		GTEST_SKIP() << "the test process runs at idle priority already";
+	}
+	// A worker that names itself a little after it starts, as FFmpeg's do, is still found.
+	struct Late {
+		std::atomic<int>  tid {0};
+		std::atomic<bool> stop {false};
+	} late;
+	pthread_t th;
+	Video::NewDecoderThreads fresh;
+	ASSERT_EQ(pthread_create(
+	              &th, nullptr,
+	              [](void* arg) -> void* {
+		              auto* l = static_cast<Late*>(arg);
+		              l->tid  = static_cast<int>(gettid());
+		              usleep(10000);
+		              pthread_setname_np(pthread_self(), "av:hevc:df1");
+		              while (!l->stop) {
+			              usleep(1000);
+		              }
+		              return nullptr;
+	              },
+	              &late),
+	          0);
+	EXPECT_EQ(fresh.MakeIdle(), 1);
+	EXPECT_EQ(sched_getscheduler(late.tid) & ~SCHED_RESET_ON_FORK, SCHED_IDLE);
+	late.stop = true;
+	pthread_join(th, nullptr);
+}
+
+TEST(AvPlayerThreads, DefaultsToFourIdle) {
+	// Read once per process from the environment; the test runs without the variables set.
+	EXPECT_EQ(Video::DecoderThreads(), Video::kDefaultThreads);
+	EXPECT_TRUE(Video::ThreadsIdle());
 }
 
 int main(int argc, char** argv) {
