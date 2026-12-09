@@ -1955,15 +1955,10 @@ public:
 	// =1: the KFD VMIDs only while KFD work is queued or being submitted; otherwise the next KFD submission pays theirs
 	// (PayOwedFlush) and the call invalidates the gfx VMIDs alone.
 	// =2: after every mapping change, whatever the queues hold.
-	// =3: as 1, but only after a mapping change that can have left a stale translation behind: a view committed inside
-	// a PRT aperture (sparse pages becoming real ones, the SAROS case), or a call that replaced or removed a mapping the
-	// GPU may have cached (MarkVaStale: the PRT net's holes, replaced and freed buffers). A new mapping of an address
-	// nothing mapped (most of what a streaming title maps) needs none: the GPU cannot hold a translation for it. In
-	// SAROS =1 flushed ~21,000 times in 10 minutes, nearly all of them while it loaded.
 	static int KfdFlushOnMapMode() {
 		static const int mode = [] {
 			const char* v = std::getenv("KYTY_NATIVE_GPU_KFD_FLUSH_ON_MAP");
-			return v == nullptr || v[0] == '\0' || v[0] == '0' ? 0 : (v[0] == '2' ? 2 : v[0] == '3' ? 3 : 1);
+			return v == nullptr || v[0] == '\0' || v[0] == '0' ? 0 : (v[0] == '2' ? 2 : 1);
 		}();
 		return mode;
 	}
@@ -1973,7 +1968,6 @@ public:
 	[[nodiscard]] uint64_t KfdFlushedChanges() const { return m_kfd_flushed_changes.load(std::memory_order_acquire); }
 	struct FlushMapStats {
 		std::atomic<uint64_t> calls {0}, fails {0}, retries {0}, skipped {0}, paid {0}, ns {0}, max_ns {0}, last_report {0};
-		std::atomic<uint64_t> fresh {0}; // =3: mapping changes that left nothing stale, so no flush
 	};
 	static FlushMapStats& FlushStats() {
 		static FlushMapStats st;
@@ -1987,7 +1981,7 @@ public:
 			return false; // a kernel without the op: as with the switch off
 		}
 		m_flush_owed.store(true);
-		if (KfdFlushOnMapMode() != 2 && !KfdBusy::Busy()) {
+		if (KfdFlushOnMapMode() == 1 && !KfdBusy::Busy()) {
 			// Nothing queued on the KFD queues: their VMIDs wait for the next KFD submission (the flag stays). The gfx
 			// VMIDs do not: the streamed gfx chain runs on, and a label it writes through a stale translation is lost
 			// (SAROS: the KFD queue then waits for that label for good, and draws flash).
@@ -2050,13 +2044,11 @@ public:
 			const uint64_t total = st.ns.load(std::memory_order_relaxed);
 			std::fprintf(stderr,
 			             "GemBacking: flush after mapping changes (KYTY_NATIVE_GPU_KFD_FLUSH_ON_MAP=%d): %llu calls, %.1f ms in all (%.1f us each, longest %.0f us), "
-			             "%llu of them for the gfx VMIDs only (no KFD work queued), %llu paid at a KFD submission, %llu retries, %llu failed, %llu fresh changes "
-			             "not flushed (=3), gfx VMIDs 0x%04llx, KFD VMIDs 0x%04llx\n",
+			             "%llu of them for the gfx VMIDs only (no KFD work queued), %llu paid at a KFD submission, %llu retries, %llu failed, gfx VMIDs 0x%04llx, KFD VMIDs 0x%04llx\n",
 			             KfdFlushOnMapMode(), static_cast<unsigned long long>(n), static_cast<double>(total) / 1e6, static_cast<double>(total) / 1e3 / static_cast<double>(n),
 			             static_cast<double>(st.max_ns.load(std::memory_order_relaxed)) / 1e3, static_cast<unsigned long long>(st.skipped.load(std::memory_order_relaxed)),
 			             static_cast<unsigned long long>(st.paid.load(std::memory_order_relaxed)), static_cast<unsigned long long>(st.retries.load(std::memory_order_relaxed)),
-			             static_cast<unsigned long long>(st.fails.load(std::memory_order_relaxed)),
-			             static_cast<unsigned long long>(st.fresh.load(std::memory_order_relaxed)), static_cast<unsigned long long>(out & 0xffffu),
+			             static_cast<unsigned long long>(st.fails.load(std::memory_order_relaxed)), static_cast<unsigned long long>(out & 0xffffu),
 			             static_cast<unsigned long long>((out >> 16u) & 0xffffu));
 		}
 		return r == 0;
@@ -3100,10 +3092,9 @@ private:
 	struct VaSync {
 		const GemBacking& g;
 		const uint64_t    start;
-		const uint64_t    changes; // VaChanges() when the call began: =3 flushes only when it moved
 		bool              on;
 		bool              defer = false;
-		explicit VaSync(const GemBacking& b, bool wait = true): g(b), start(b.m_va_point), changes(b.VaChanges()), on(wait) {}
+		explicit VaSync(const GemBacking& b, bool wait = true): g(b), start(b.m_va_point), on(wait) {}
 		~VaSync() { Finish(true); }
 		void Finish(bool at_end = false) {
 			if (on && g.m_va_point != start) {
@@ -3113,13 +3104,7 @@ private:
 					g.DeferVaPoint(point);
 				}
 				// The flush after a mapping change waits for the updates in the kernel: no wait of our own after it.
-				// =3: only when this call left a stale translation behind (VaChanges moved); else the usual wait.
-				bool wanted = KfdFlushOnMap();
-				if (wanted && KfdFlushOnMapMode() == 3 && g.VaChanges() == changes) {
-					wanted = false;
-					FlushStats().fresh.fetch_add(1, std::memory_order_relaxed);
-				}
-				const bool flushed = wanted && g.AfterMap(point, later ? 8u : 50u);
+				const bool flushed = KfdFlushOnMap() && g.AfterMap(point, later ? 8u : 50u);
 				if (!later && !flushed) {
 					auto& d = DeferredVa();
 					if (at_end && d.depth != 0 && d.gem == &g) {
