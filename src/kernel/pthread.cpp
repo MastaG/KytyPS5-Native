@@ -2399,6 +2399,7 @@ int KYTY_SYSV_ABI PthreadMutexLock(PthreadMutex* mutex) {
 	}
 
 	EXIT_NOT_IMPLEMENTED(*mutex == nullptr);
+	long_wait.SetWaitObject(mutex);
 
 	int result = NativeMutexLock(*mutex, nullptr);
 
@@ -2454,7 +2455,8 @@ int KYTY_SYSV_ABI PthreadMutexTimedlock(PthreadMutex* mutex, KernelUseconds usec
 
 	EXIT_NOT_IMPLEMENTED(*mutex == nullptr);
 
-	int result = NativeMutexLock(*mutex, &usec);
+	LongWait long_wait("mutex_lock", mutex, __builtin_return_address(0), usec);
+	int      result = NativeMutexLock(*mutex, &usec);
 
 	switch (result) {
 		case 0: return OK;
@@ -3082,6 +3084,7 @@ int KYTY_SYSV_ABI PthreadRwlockRdlock(PthreadRwlock* rwlock) {
 
 	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
 
+	LongWait long_wait("rwlock_rd", rwlock, __builtin_return_address(0));
 	return RwlockLockCooperative(*rwlock, false, nullptr);
 }
 
@@ -3099,6 +3102,7 @@ int KYTY_SYSV_ABI PthreadRwlockTimedrdlock(PthreadRwlock* rwlock, KernelUseconds
 
 	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
 
+	LongWait long_wait("rwlock_rd", rwlock, __builtin_return_address(0), usec);
 	return RwlockLockCooperative(*rwlock, false, &usec);
 }
 
@@ -3116,6 +3120,7 @@ int KYTY_SYSV_ABI PthreadRwlockTimedwrlock(PthreadRwlock* rwlock, KernelUseconds
 
 	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
 
+	LongWait long_wait("rwlock_wr", rwlock, __builtin_return_address(0), usec);
 	return RwlockLockCooperative(*rwlock, true, &usec);
 }
 
@@ -3233,6 +3238,7 @@ int KYTY_SYSV_ABI PthreadRwlockWrlock(PthreadRwlock* rwlock) {
 
 	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
 
+	LongWait long_wait("rwlock_wr", rwlock, __builtin_return_address(0));
 	return RwlockLockCooperative(*rwlock, true, nullptr);
 }
 
@@ -3567,7 +3573,12 @@ int KYTY_SYSV_ABI PthreadCondTimedwait(PthreadCond* cond, PthreadMutex* mutex,
 	CondRemoveWaiter(cond_value, thread);
 	cond_lock.unlock();
 
-	int lock_result = NativeMutexLockRecurse(mutex_value, recurse);
+	int lock_result = 0;
+	{
+		// Signaled or timed out: a wait to re-take the mutex now, recorded as one.
+		LongWait relock("mutex_lock", mutex, __builtin_return_address(0));
+		lock_result = NativeMutexLockRecurse(mutex_value, recurse);
+	}
 	if (result == OK) {
 		result = lock_result;
 	}
@@ -3652,7 +3663,12 @@ int KYTY_SYSV_ABI PthreadCondTimedwaitAbs(PthreadCond* cond, PthreadMutex* mutex
 	CondRemoveWaiter(cond_value, thread);
 	cond_lock.unlock();
 
-	int lock_result = NativeMutexLockRecurse(mutex_value, recurse);
+	int lock_result = 0;
+	{
+		// Signaled or timed out: a wait to re-take the mutex now, recorded as one.
+		LongWait relock("mutex_lock", mutex, __builtin_return_address(0));
+		lock_result = NativeMutexLockRecurse(mutex_value, recurse);
+	}
 	if (result == OK) {
 		result = lock_result;
 	}
@@ -3716,7 +3732,11 @@ int KYTY_SYSV_ABI PthreadCondWait(PthreadCond* cond, PthreadMutex* mutex) {
 	CondRemoveWaiter(cond_value, thread);
 	cond_lock.unlock();
 
-	result = NativeMutexLockRecurse(mutex_value, recurse);
+	{
+		// Signaled: a wait to re-take the mutex now, recorded as one (KYTY_LONG_WAITS, the W watch's wait table).
+		LongWait relock("mutex_lock", mutex, __builtin_return_address(0));
+		result = NativeMutexLockRecurse(mutex_value, recurse);
+	}
 
 	switch (result) {
 		case 0: return OK;
@@ -4028,6 +4048,7 @@ int KYTY_SYSV_ABI PthreadDetach(Pthread thread) {
 
 int KYTY_SYSV_ABI PthreadJoin(Pthread thread, void** value) {
 	PRINT_NAME();
+	LongWait long_wait("join", thread, __builtin_return_address(0));
 
 	if (thread == nullptr) {
 		return KERNEL_ERROR_EINVAL;
@@ -4692,6 +4713,55 @@ void* KYTY_SYSV_ABI PthreadGetspecific(PthreadKey key) {
 		return value.data;
 	}
 	return nullptr;
+}
+
+bool WaitStateMutexOwner(const void* guest_mutex, WaitStateMutex* out) {
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
+	// Through /proc/self/mem: guest memory backed by GPU buffers (TTM mappings, VM_PFNMAP | VM_IO) is read through the
+	// driver's access hook there, while process_vm_readv cannot pin those pages and fails (as the W watch found).
+	static const int mem_fd = ::open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
+	auto read = [](const void* addr, void* out, size_t size) {
+		return mem_fd >= 0 && ::pread(mem_fd, out, size, static_cast<off_t>(reinterpret_cast<uintptr_t>(addr))) == static_cast<ssize_t>(size);
+	};
+	PthreadMutexPrivate* mutex = nullptr;
+	if (guest_mutex == nullptr || !read(guest_mutex, &mutex, sizeof(mutex)) || reinterpret_cast<uintptr_t>(mutex) < 0x10000u) {
+		return false;
+	}
+	Pthread                       owner = nullptr;
+	uint32_t                      n     = 0;
+	PthreadMutexPrivate::Waiter*  w     = nullptr;
+	// Addresses of the fields only; every read goes through /proc/self/mem.
+	if (!read(&mutex->owner, &owner, sizeof(owner)) || !read(&mutex->count, &n, sizeof(n)) ||
+	    !read(&mutex->first_waiter, &w, sizeof(w))) {
+		return false;
+	}
+	uint64_t tid = 0;
+	bool     freed = false, exiting = false;
+	// A pool entry is reused after its thread is joined: `free` / `almost_done` say the owner exited (lock abandoned);
+	// a reused entry cannot be told apart here (its tid is a live thread's).
+	if (owner != nullptr && (!read(&owner->host_thread_id, &tid, sizeof(tid)) || !read(&owner->free, &freed, sizeof(freed)) ||
+	                         !read(&owner->almost_done, &exiting, sizeof(exiting)))) {
+		return false;
+	}
+	uint32_t queued = 0;
+	while (w != nullptr && queued < 64) {
+		queued++;
+		if (!read(&w->next, &w, sizeof(w))) {
+			break;
+		}
+	}
+	out->owner_tid     = tid;
+	out->owner         = owner;
+	out->count         = n;
+	out->waiters       = queued;
+	out->owner_free    = freed;
+	out->owner_exiting = exiting;
+	return true;
+#else
+	(void)guest_mutex;
+	(void)out;
+	return false;
+#endif
 }
 
 } // namespace LibKernel
