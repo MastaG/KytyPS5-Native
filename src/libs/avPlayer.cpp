@@ -25,6 +25,8 @@
 #include <string_view>
 #include <utility>
 
+#include "libs/avPlayerVideo.h"
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -1063,6 +1065,7 @@ private:
 			sws_freeContext(sws);
 			sws = nullptr;
 		}
+		av_frame_free(&sws_frame);
 		sws_src_width  = 0;
 		sws_src_height = 0;
 		sws_src_format = AV_PIX_FMT_NONE;
@@ -1510,18 +1513,43 @@ private:
 			return false;
 		}
 		AVFrame* nv12 = src;
-		AVFrame* tmp  = nullptr;
-		if (src->format != AV_PIX_FMT_NV12) {
-			tmp = av_frame_alloc();
-			if (tmp == nullptr) {
-				return false;
-			}
-			tmp->format = AV_PIX_FMT_NV12;
-			tmp->width  = src->width;
-			tmp->height = src->height;
-			if (av_frame_get_buffer(tmp, 0) < 0) {
-				av_frame_free(&tmp);
-				return false;
+		AVFrame* tmp  = nullptr; // the old path's per-frame NV12 frame, freed below
+		// Default: yuv420p goes straight into the guest buffer; other formats go through sws_scale into one NV12 frame
+		// kept for the stream. KYTY_AVPLAYER_CONVERT=sws: a new NV12 frame for every decoded frame, as before
+		// (avPlayerVideo.h). The same bytes reach the guest either way.
+		const bool keep_frame = Video::ConvertDirect();
+		const bool direct     = keep_frame && src->format == AV_PIX_FMT_YUV420P;
+		if (!direct && src->format != AV_PIX_FMT_NV12) {
+			AVFrame* out = nullptr;
+			if (keep_frame) {
+				if (sws_frame == nullptr || sws_frame->width != src->width || sws_frame->height != src->height) {
+					av_frame_free(&sws_frame);
+					sws_frame = av_frame_alloc();
+					if (sws_frame == nullptr) {
+						return false;
+					}
+					sws_frame->format = AV_PIX_FMT_NV12;
+					sws_frame->width  = src->width;
+					sws_frame->height = src->height;
+					if (av_frame_get_buffer(sws_frame, 0) < 0) {
+						av_frame_free(&sws_frame);
+						return false;
+					}
+				}
+				out = sws_frame;
+			} else {
+				tmp = av_frame_alloc();
+				if (tmp == nullptr) {
+					return false;
+				}
+				tmp->format = AV_PIX_FMT_NV12;
+				tmp->width  = src->width;
+				tmp->height = src->height;
+				if (av_frame_get_buffer(tmp, 0) < 0) {
+					av_frame_free(&tmp);
+					return false;
+				}
+				out = tmp;
 			}
 			if (sws == nullptr || sws_src_width != src->width || sws_src_height != src->height ||
 			    sws_src_format != src->format) {
@@ -1539,31 +1567,40 @@ private:
 				av_frame_free(&tmp);
 				return false;
 			}
-			if (sws_scale(sws, src->data, src->linesize, 0, src->height, tmp->data,
-			              tmp->linesize) != src->height) {
+			if (sws_scale(sws, src->data, src->linesize, 0, src->height, out->data, out->linesize) !=
+			    src->height) {
 				av_frame_free(&tmp);
 				return false;
 			}
-			nv12 = tmp;
+			nv12 = out;
 		}
-		if (nv12->data[0] == nullptr || nv12->data[1] == nullptr ||
-		    nv12->linesize[0] < src->width || nv12->linesize[1] < src->width) {
-			if (tmp != nullptr) {
-				av_frame_free(&tmp);
+		auto*         dst      = buffer->Get();
+		auto*         c        = dst + pitch * h;
+		const uint8_t luma_pad = s->codecpar->color_range == AVCOL_RANGE_JPEG ? 0 : 16;
+		if (direct) {
+			const int chroma_width = (src->width + 1) / 2;
+			if (src->data[0] == nullptr || src->data[1] == nullptr || src->data[2] == nullptr ||
+			    src->linesize[0] < src->width || src->linesize[1] < chroma_width || src->linesize[2] < chroma_width) {
+				return false;
 			}
-			return false;
-		}
-		auto* dst = buffer->Get();
-		auto* c   = dst + pitch * h;
-		// PPSA02433 samples the padded columns; zero chroma would turn them green.
-		std::memset(dst, s->codecpar->color_range == AVCOL_RANGE_JPEG ? 0 : 16,
-		            static_cast<size_t>(pitch) * h);
-		std::memset(c, 128, static_cast<size_t>(pitch) * h / 2);
-		for (int y = 0; y < src->height; y++) {
-			std::memcpy(dst + y * pitch, nv12->data[0] + y * nv12->linesize[0], src->width);
-		}
-		for (int y = 0; y < src->height / 2; y++) {
-			std::memcpy(c + y * pitch, nv12->data[1] + y * nv12->linesize[1], src->width);
+			// Padding as below: PPSA02433 samples the padded columns.
+			Video::Yuv420pToNv12(src->data[0], src->linesize[0], src->data[1], src->linesize[1], src->data[2],
+			                     src->linesize[2], src->width, src->height, dst, pitch, h, luma_pad);
+		} else {
+			if (nv12->data[0] == nullptr || nv12->data[1] == nullptr ||
+			    nv12->linesize[0] < src->width || nv12->linesize[1] < src->width) {
+				av_frame_free(&tmp);
+				return false;
+			}
+			// PPSA02433 samples the padded columns; zero chroma would turn them green.
+			std::memset(dst, luma_pad, static_cast<size_t>(pitch) * h);
+			std::memset(c, 128, static_cast<size_t>(pitch) * h / 2);
+			for (int y = 0; y < src->height; y++) {
+				std::memcpy(dst + y * pitch, nv12->data[0] + y * nv12->linesize[0], src->width);
+			}
+			for (int y = 0; y < src->height / 2; y++) {
+				std::memcpy(c + y * pitch, nv12->data[1] + y * nv12->linesize[1], src->width);
+			}
 		}
 		std::memset(info, 0, sizeof(*info));
 		info->data       = dst;
@@ -1658,6 +1695,7 @@ private:
 	AVCodecContext*                          audio_ctx      = nullptr;
 	SwsContext*                              sws            = nullptr;
 	SwrContext*                              swr            = nullptr;
+	AVFrame*                                 sws_frame      = nullptr; // NV12 frame kept for sws_scale output
 	int                                      sws_src_width  = 0;
 	int                                      sws_src_height = 0;
 	int                                      sws_src_format = AV_PIX_FMT_NONE;

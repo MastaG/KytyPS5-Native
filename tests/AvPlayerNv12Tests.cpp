@@ -1,0 +1,176 @@
+#include "libs/avPlayerVideo.h"
+
+#include <gtest/gtest.h>
+
+#include <cstdint>
+#include <random>
+#include <string>
+#include <vector>
+
+extern "C" {
+#include <libavutil/frame.h>
+#include <libavutil/pixfmt.h>
+#include <libswscale/swscale.h>
+}
+
+// The direct yuv420p -> NV12 conversion against the path it replaces in AvPlayer's PrepareVideo: sws_scale
+// (SWS_FAST_BILINEAR, same size) into a new NV12 frame, then the whole guest buffer filled with the padding values and
+// the frame copied in row by row (width bytes per row, floor(height / 2) chroma rows). Same bytes expected everywhere,
+// padding included.
+
+namespace {
+
+namespace Video = Libs::Audio::AvPlayer::Video;
+
+uint32_t AlignUp(uint32_t v, uint32_t a) {
+	return (v + a - 1) / a * a;
+}
+
+struct Case {
+	int      width;
+	int      height;
+	uint32_t pitch;
+	uint32_t rows;
+	uint8_t  luma_pad;
+};
+
+AVFrame* RandomYuv420p(int w, int h, uint32_t seed) {
+	AVFrame* f = av_frame_alloc();
+	f->format  = AV_PIX_FMT_YUV420P;
+	f->width   = w;
+	f->height  = h;
+	EXPECT_GE(av_frame_get_buffer(f, 0), 0);
+	std::mt19937 rng(seed);
+	for (int plane = 0; plane < 3; plane++) {
+		const int ph = plane == 0 ? h : (h + 1) / 2;
+		for (int r = 0; r < ph; r++) {
+			for (int x = 0; x < f->linesize[plane]; x++) {
+				f->data[plane][r * f->linesize[plane] + x] = static_cast<uint8_t>(rng());
+			}
+		}
+	}
+	return f;
+}
+
+// The old PrepareVideo path, as it was before the direct conversion.
+std::vector<uint8_t> OldPath(const AVFrame* src, const Case& k) {
+	std::vector<uint8_t> buf(static_cast<size_t>(k.pitch) * k.rows * 3 / 2, 0xEE);
+	AVFrame*             tmp = av_frame_alloc();
+	tmp->format              = AV_PIX_FMT_NV12;
+	tmp->width               = src->width;
+	tmp->height              = src->height;
+	EXPECT_GE(av_frame_get_buffer(tmp, 0), 0);
+	SwsContext* sws = sws_getContext(src->width, src->height, static_cast<AVPixelFormat>(src->format), src->width,
+	                                 src->height, AV_PIX_FMT_NV12, SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+	EXPECT_NE(sws, nullptr);
+	EXPECT_EQ(sws_scale(sws, src->data, src->linesize, 0, src->height, tmp->data, tmp->linesize), src->height);
+	uint8_t* dst = buf.data();
+	uint8_t* c   = dst + static_cast<size_t>(k.pitch) * k.rows;
+	std::memset(dst, k.luma_pad, static_cast<size_t>(k.pitch) * k.rows);
+	std::memset(c, 128, static_cast<size_t>(k.pitch) * k.rows / 2);
+	for (int y = 0; y < src->height; y++) {
+		std::memcpy(dst + y * k.pitch, tmp->data[0] + y * tmp->linesize[0], src->width);
+	}
+	for (int y = 0; y < src->height / 2; y++) {
+		std::memcpy(c + y * k.pitch, tmp->data[1] + y * tmp->linesize[1], src->width);
+	}
+	sws_freeContext(sws);
+	av_frame_free(&tmp);
+	return buf;
+}
+
+std::vector<uint8_t> NewPath(const AVFrame* src, const Case& k) {
+	std::vector<uint8_t> buf(static_cast<size_t>(k.pitch) * k.rows * 3 / 2, 0xEE);
+	Video::Yuv420pToNv12(src->data[0], src->linesize[0], src->data[1], src->linesize[1], src->data[2], src->linesize[2],
+	                     src->width, src->height, buf.data(), k.pitch, k.rows, k.luma_pad);
+	return buf;
+}
+
+void ExpectSame(const Case& k, uint32_t seed) {
+	AVFrame*   src = RandomYuv420p(k.width, k.height, seed);
+	const auto a   = OldPath(src, k);
+	const auto b   = NewPath(src, k);
+	ASSERT_EQ(a.size(), b.size());
+	size_t first = a.size();
+	for (size_t i = 0; i < a.size(); i++) {
+		if (a[i] != b[i]) {
+			first = i;
+			break;
+		}
+	}
+	EXPECT_EQ(first, a.size()) << k.width << "x" << k.height << " pitch " << k.pitch << " rows " << k.rows
+	                           << ": first difference at byte " << first;
+	av_frame_free(&src);
+}
+
+// AvPlayer's own geometry: width and height aligned to 16 (vdec2 keeps them as they are), pitch aligned to 256.
+Case Player(int w, int h, uint8_t pad = 16) {
+	return {w, h, AlignUp(AlignUp(static_cast<uint32_t>(w), 16), 256), AlignUp(static_cast<uint32_t>(h), 16), pad};
+}
+Case Vdec2(int w, int h, uint8_t pad = 16) {
+	return {w, h, AlignUp(static_cast<uint32_t>(w), 256), static_cast<uint32_t>(h), pad};
+}
+
+} // namespace
+
+TEST(AvPlayerNv12, CommonSizesMatchTheOldPath) {
+	ExpectSame(Player(1920, 1080), 1);
+	ExpectSame(Player(1080, 1080), 2);
+	ExpectSame(Player(1280, 720), 3);
+	ExpectSame(Player(3840, 2160), 4);
+}
+
+TEST(AvPlayerNv12, FullRangePaddingMatches) {
+	ExpectSame(Player(1920, 1080, 0), 5);
+	ExpectSame(Vdec2(1918, 1078, 0), 6);
+}
+
+TEST(AvPlayerNv12, OddAndSmallSizesMatch) {
+	ExpectSame(Player(33, 31), 7);
+	ExpectSame(Player(17, 9), 8);
+	ExpectSame(Vdec2(33, 31), 9);
+	ExpectSame(Vdec2(17, 9), 10);
+	ExpectSame(Vdec2(3, 3), 11);
+	ExpectSame(Vdec2(255, 257), 12);
+	ExpectSame(Player(1919, 1079), 13);
+}
+
+TEST(AvPlayerNv12, FrameSmallerThanTheStream) {
+	// A frame smaller than codecpar's size: the rest is padding.
+	ExpectSame({1280, 720, 2048, 1088, 16}, 14);
+	ExpectSame({641, 361, 2048, 1088, 16}, 15);
+}
+
+TEST(AvPlayerNv12, DifferentPlaneStridesMatch) {
+	// Decoders can hand over U and V planes with different strides, all wider than the picture.
+	const int    w = 99, h = 51, cw = (w + 1) / 2, ch = (h + 1) / 2;
+	const int    ys = 160, us = 80, vs = 144;
+	std::mt19937 rng(17);
+	std::vector<uint8_t> yp(static_cast<size_t>(ys) * h), up(static_cast<size_t>(us) * ch), vp(static_cast<size_t>(vs) * ch);
+	for (auto* p : {&yp, &up, &vp}) {
+		for (auto& b : *p) {
+			b = static_cast<uint8_t>(rng());
+		}
+	}
+	(void)cw;
+	AVFrame* f     = av_frame_alloc();
+	f->format      = AV_PIX_FMT_YUV420P;
+	f->width       = w;
+	f->height      = h;
+	f->data[0]     = yp.data();
+	f->data[1]     = up.data();
+	f->data[2]     = vp.data();
+	f->linesize[0] = ys;
+	f->linesize[1] = us;
+	f->linesize[2] = vs;
+	const Case k   = Vdec2(w, h);
+	const auto a   = OldPath(f, k);
+	const auto n   = NewPath(f, k);
+	EXPECT_TRUE(a == n);
+	av_frame_free(&f);
+}
+
+int main(int argc, char** argv) {
+	::testing::InitGoogleTest(&argc, argv);
+	return RUN_ALL_TESTS();
+}
