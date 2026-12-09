@@ -2,5 +2,8 @@
   "upscaler": "hlx_fsr4",
   "upscale_preset": "quality",
   "upscale_output": "3840x2160",
-  "framegen": "fsr3"
+  "framegen": "fsr3",
+  "env": {
+    "KYTY_NATIVE_GPU_VA_DEFER": "0"
+  }
 }
