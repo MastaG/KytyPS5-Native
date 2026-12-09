@@ -67,6 +67,13 @@ public:
 
 	[[nodiscard]] static bool IsGpuThread() noexcept;
 
+	// KYTY_GPU_DRAIN_IN_SUBMIT_WAIT=1 (read once, off by default): the GPU thread runs queued host
+	// commands (SendCommand, SendCommandSync) while it waits for a flip-queue slot.
+	[[nodiscard]] static bool DrainInSubmitWait();
+	[[nodiscard]] bool        HasPendingCommands() const;
+	// GPU thread only: runs the queued host commands, as between PM4 packets.
+	void                      RunPendingCommands();
+
 private:
 	static constexpr uint32_t ComputePipeCount     = 7;
 	static constexpr uint32_t QueuesPerComputePipe = 8;
