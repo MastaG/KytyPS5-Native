@@ -6,6 +6,8 @@
 #include "loader/gamePatch.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/videoOut.h"
+#include "common/emulatorConfig.h"
+#include "libs/controller.h"
 #include "imgui.h"
 
 #include <SDL3/SDL.h>
@@ -22,9 +24,23 @@ namespace Libs::Graphics {
 
 namespace {
 
-enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, ConfirmExit };
+enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Controllers, ConfirmExit };
 
-enum MainItem : int { ItemResume, ItemMonitoring, ItemUpscaling, ItemCheats, ItemExit, MainItemCount };
+enum MainItem : int { ItemResume, ItemMonitoring, ItemUpscaling, ItemCheats, ItemControllers, ItemExit, MainItemCount };
+// Controllers page: one row per pad, the keyboard, Back.
+constexpr int kPadRowsMax = 8;
+struct PadRows {
+	std::array<Libs::Controller::PadEntry, kPadRowsMax> pads {};
+	int                                                n = 0;
+	[[nodiscard]] int Keyboard() const { return n; }
+	[[nodiscard]] int Back() const { return n + 1; }
+	[[nodiscard]] int Count() const { return n + 2; }
+};
+PadRows ReadPadRows() {
+	PadRows rows;
+	rows.n = Libs::Controller::PadList(rows.pads.data(), kPadRowsMax);
+	return rows;
+}
 enum UpscalingItem : int { UpItemUpscaler, UpItemFrameGen, UpItemFlipRate, UpItemBack, UpItemCount }; // resolution/preset: per-game settings, before launch
 enum ConfirmItem : int { ConfirmExitGame, ConfirmCancel, ConfirmItemCount };
 
@@ -64,8 +80,39 @@ int ItemCount(Page page) {
     if (page == Page::Cheats) {
         return static_cast<int>(Loader::GamePatch::ListCheats().size()) + 1; // Back
     }
+    if (page == Page::Controllers) {
+        return ReadPadRows().Count();
+    }
     return page == Page::ConfirmExit ? static_cast<int>(ConfirmItemCount) :
                                       static_cast<int>(MainItemCount);
+}
+
+// The player after (step 1) or before (-1) `player` (-1: none), skipping the keyboard's own player.
+int StepPlayer(int player, int step) {
+    const int own = Libs::Controller::KeyboardPlayerSetting() - 1; // -1 when the keyboard is shared
+    int       p   = player < 0 ? (step > 0 ? -1 : 0) : player;
+    for (int i = 0; i < Config::MAX_PLAYERS; i++) {
+        p = (p + step + Config::MAX_PLAYERS) % Config::MAX_PLAYERS;
+        if (p != own) {
+            return p;
+        }
+    }
+    return -1;
+}
+
+// Controllers page: Cross on a pad's row makes it player 1, Left / Right moves it to another player; the pad keeps
+// that player until it disconnects. Cross or Left / Right on the keyboard row moves the keyboard.
+void ActivateControllers(int selected, int step) {
+    const PadRows rows = ReadPadRows();
+    if (selected < rows.n) {
+        const auto& e      = rows.pads[static_cast<size_t>(selected)];
+        const int   player = step == 0 ? 0 : StepPlayer(e.player, step);
+        if (player >= 0) {
+            (void)Libs::Controller::PadAssign(e.id, player);
+        }
+    } else if (selected == rows.Keyboard()) {
+        Libs::Controller::CycleKeyboardPlayer();
+    }
 }
 
 std::string CheatMessage() {
@@ -184,8 +231,17 @@ void Activate(const MenuState& state) {
                 SetCheatMessage("");
                 SetState({Page::Cheats, 0});
                 break;
+			case ItemControllers: SetState({Page::Controllers, 0}); break;
 			case ItemExit: SetState({Page::ConfirmExit, ConfirmExitGame}); break;
 			default: break;
+		}
+		return;
+	}
+	if (state.page == Page::Controllers) {
+		if (state.selected >= ReadPadRows().Back()) {
+			SetState({Page::Main, ItemControllers});
+		} else {
+			ActivateControllers(state.selected, 0);
 		}
 		return;
 	}
@@ -221,6 +277,10 @@ void Back(const MenuState& state) {
         SetState({Page::Main, ItemUpscaling});
         return;
     }
+    if (state.page == Page::Controllers) {
+        SetState({Page::Main, ItemControllers});
+        return;
+    }
     if (state.page == Page::Cheats) {
         SetState({Page::Main, ItemCheats});
     } else {
@@ -242,6 +302,8 @@ bool Navigate(int up_down, int left_right, bool accept, bool back) {
 		StepMonitoring(left_right);
 	} else if (left_right != 0 && state.page == Page::Upscaling && NativeUpscaler::TitleSupported()) {
 		StepUpscaling(state.selected, left_right);
+	} else if (left_right != 0 && state.page == Page::Controllers) {
+		ActivateControllers(state.selected, left_right);
 	} else if (accept) {
 		Activate(state);
 	} else if (back) {
@@ -321,7 +383,7 @@ bool GameMenuOpen() noexcept {
 }
 
 uint64_t GameMenuRevision() noexcept {
-	return g_revision.load(std::memory_order_acquire);
+	return g_revision.load(std::memory_order_acquire) + Libs::Controller::PadRouterRevision();
 }
 
 void DrawGameMenu(vk::Extent2D extent) {
@@ -353,22 +415,46 @@ void DrawGameMenu(vk::Extent2D extent) {
 	ImGui::TextDisabled("%s", NativeGpu::PrimaryRendering() ? "native PS5 GPU path" : "Vulkan path");
 	ImGui::Separator();
 	float       row_height = 44.0f * scale; // the patch list uses smaller rows
-	auto        row        = [&](int index, const char* label, const char* value) {
-        const bool selected = state.selected == index;
-        const ImVec2 start  = ImGui::GetCursorScreenPos();
-        const float  width  = ImGui::GetContentRegionAvail().x;
+	// A label longer than the room left of its value is cut and ends in "...".
+	const auto fit = [](const char* text, float room) {
+		std::string s(text);
+		if (ImGui::CalcTextSize(s.c_str()).x <= room) {
+			return s;
+		}
+		while (!s.empty() && ImGui::CalcTextSize((s + "...").c_str()).x > room) {
+			s.pop_back();
+			while (!s.empty() && (static_cast<unsigned char>(s.back()) & 0xC0u) == 0x80u) {
+				s.pop_back(); // no half UTF-8 character
+			}
+		}
+		return s + "...";
+	};
+	// `detail`: a second, smaller line under the label (the Controllers page); the row grows for it.
+	auto row = [&](int index, const char* label, const char* value, const char* detail = nullptr) {
+        const bool   selected = state.selected == index;
+        const ImVec2 start    = ImGui::GetCursorScreenPos();
+        const float  width    = ImGui::GetContentRegionAvail().x;
+        const float  pad      = 12.0f * scale;
+        const float  detail_size = 16.0f * scale;
+        const float  height   = detail != nullptr ? row_height + detail_size : row_height;
+        auto*        draw     = ImGui::GetWindowDrawList();
         if (selected) {
-            ImGui::GetWindowDrawList()->AddRectFilled(start, {start.x + width, start.y + row_height},
-                                                      IM_COL32(255, 255, 255, 40), 6.0f * scale);
+            draw->AddRectFilled(start, {start.x + width, start.y + height}, IM_COL32(255, 255, 255, 40), 6.0f * scale);
         }
-        const float text_y = start.y + (row_height - ImGui::GetTextLineHeight()) * 0.5f;
-        ImGui::GetWindowDrawList()->AddText({start.x + 12.0f * scale, text_y}, IM_COL32(240, 240, 245, 255), label);
+        const float value_width = value != nullptr ? ImGui::CalcTextSize(value).x : 0.0f;
+        const float room        = width - value_width - (value != nullptr ? 3.0f : 2.0f) * pad;
+        const float line        = ImGui::GetTextLineHeight();
+        const float label_y     = start.y + (height - line - (detail != nullptr ? detail_size : 0.0f)) * 0.5f;
+        draw->AddText({start.x + pad, label_y}, IM_COL32(240, 240, 245, 255), fit(label, room).c_str());
+        if (detail != nullptr) {
+            draw->AddText(ImGui::GetFont(), detail_size, {start.x + pad, label_y + line}, IM_COL32(150, 150, 160, 255),
+                          detail);
+        }
         if (value != nullptr) {
-            const float value_width = ImGui::CalcTextSize(value).x;
-            ImGui::GetWindowDrawList()->AddText({start.x + width - value_width - 12.0f * scale, text_y},
-                                                IM_COL32(170, 200, 255, 255), value);
+            draw->AddText({start.x + width - value_width - pad, start.y + (height - line) * 0.5f},
+                          IM_COL32(170, 200, 255, 255), value);
         }
-        ImGui::Dummy({width, row_height});
+        ImGui::Dummy({width, height});
 	};
 	if (state.page == Page::Main) {
 		row(ItemResume, "Resume", nullptr);
@@ -377,6 +463,11 @@ void DrawGameMenu(vk::Extent2D extent) {
 		                                    ? NativeUpscaler::UpscalerName(NativeUpscaler::CurrentSettings().upscaler)
 		                                    : "n/a");
         row(ItemCheats, "Cheats / Patches", nullptr);
+		{
+			char pads[32];
+			std::snprintf(pads, sizeof(pads), "%d connected", Libs::Controller::PadList(nullptr, 0));
+			row(ItemControllers, "Controllers", pads);
+		}
 		row(ItemExit, "Exit game", nullptr);
     } else if (state.page == Page::Upscaling) {
         using namespace NativeUpscaler;
@@ -525,6 +616,34 @@ void DrawGameMenu(vk::Extent2D extent) {
         else
             ImGui::TextWrapped("LIVE: safe one-byte patch only. Code hooks require game restart.");
         ImGui::PopFont();
+	} else if (state.page == Page::Controllers) {
+		ImGui::TextUnformatted("Controllers");
+		const PadRows rows     = ReadPadRows();
+		const int     keyboard = Libs::Controller::KeyboardPlayerSetting();
+		for (int i = 0; i < rows.n; i++) {
+			const auto& e = rows.pads[static_cast<size_t>(i)];
+			char        detail[32];
+			char        value[24];
+			if (e.battery >= 0) {
+				std::snprintf(detail, sizeof(detail), "%s, %d%%", e.wireless ? "Wireless" : "USB", e.battery);
+			} else {
+				std::snprintf(detail, sizeof(detail), "%s", e.wireless ? "Wireless" : "USB");
+			}
+			if (e.player >= 0) {
+				std::snprintf(value, sizeof(value), "< Player %d >", e.player + 1);
+			} else {
+				std::snprintf(value, sizeof(value), "< None >");
+			}
+			row(i, e.name, value, detail);
+		}
+		char kb[48];
+		if (keyboard == 0) {
+			std::snprintf(kb, sizeof(kb), "< Shared with player 1 >");
+		} else {
+			std::snprintf(kb, sizeof(kb), "< Player %d >", keyboard);
+		}
+		row(rows.Keyboard(), "Keyboard", kb);
+		row(rows.Back(), "Back", nullptr);
 	} else {
 		ImGui::TextUnformatted("Exit the game?");
 		ImGui::TextDisabled("Progress the game has not saved is lost.");
