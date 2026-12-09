@@ -412,6 +412,18 @@ struct Generator::Impl {
 		}();
 		return on;
 	}
+	// KYTY_FRAMEGEN_MV_CHECK_CHAIN=1 (dmorazasanchez, 4ef35f53): the vector check's guide-size copy of the frame
+	// (mvc_small) is scaled from optical flow's copy (flow_color, 1/2 or 1/4 size, made from the same source just
+	// before) instead of from the full frame, when flow_color is at least the guides' size: a quarter of the reads at
+	// the usual divisor 2. Not bit-identical: two linear steps instead of one. flow_color then also gets TRANSFER_SRC
+	// usage. Unset: one step from the frame, flow_color's usage as before. Read once.
+	static bool MvcChainWanted() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_FRAMEGEN_MV_CHECK_CHAIN");
+			return v != nullptr && v[0] == '1';
+		}();
+		return on;
+	}
 	vk::ImageView MakeView(vk::Image image, vk::Format f) {
 		vk::ImageViewCreateInfo info {};
 		info.image            = image;
@@ -562,12 +574,23 @@ struct Generator::Impl {
 		// This real frame at guide size (linear filter), into this parity's image.
 		Barrier(command, mvc_small[k].image.image, L::eUndefined, L::eTransferDstOptimal, S::eComputeShader, A::eShaderRead, S::eTransfer,
 		        A::eTransferWrite);
-		vk::ImageBlit blit {};
-		blit.srcSubresource = vk::ImageSubresourceLayers {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
-		blit.dstSubresource = blit.srcSubresource;
-		blit.srcOffsets[1]  = vk::Offset3D {static_cast<int32_t>(real.extent.width), static_cast<int32_t>(real.extent.height), 1};
-		blit.dstOffsets[1]  = vk::Offset3D {static_cast<int32_t>(f.depth.width), static_cast<int32_t>(f.depth.height), 1};
-		command.blitImage(real.image, L::eTransferSrcOptimal, mvc_small[k].image.image, L::eTransferDstOptimal, 1, &blit, vk::Filter::eLinear);
+		const vk::Extent2D flow_extent {flow_color.info.extent.width, flow_color.info.extent.height};
+		if (MvcChainWanted() && flow_extent.width >= f.depth.width && flow_extent.height >= f.depth.height) {
+			// From flow_color (Begin blitted it from this same source and left it SHADER_READ_ONLY for optical flow;
+			// it goes back there).
+			Barrier(command, flow_color.image.image, L::eShaderReadOnlyOptimal, L::eTransferSrcOptimal, S::eTransfer | S::eComputeShader,
+			        A::eTransferWrite, S::eTransfer, A::eTransferRead);
+			Blit(command, flow_color.image.image, flow_extent, mvc_small[k].image.image, {f.depth.width, f.depth.height});
+			Barrier(command, flow_color.image.image, L::eTransferSrcOptimal, L::eShaderReadOnlyOptimal, S::eTransfer, A::eTransferRead,
+			        S::eComputeShader, A::eShaderRead);
+		} else {
+			vk::ImageBlit blit {};
+			blit.srcSubresource = vk::ImageSubresourceLayers {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+			blit.dstSubresource = blit.srcSubresource;
+			blit.srcOffsets[1]  = vk::Offset3D {static_cast<int32_t>(real.extent.width), static_cast<int32_t>(real.extent.height), 1};
+			blit.dstOffsets[1]  = vk::Offset3D {static_cast<int32_t>(f.depth.width), static_cast<int32_t>(f.depth.height), 1};
+			command.blitImage(real.image, L::eTransferSrcOptimal, mvc_small[k].image.image, L::eTransferDstOptimal, 1, &blit, vk::Filter::eLinear);
+		}
 		Barrier(command, mvc_small[k].image.image, L::eTransferDstOptimal, L::eShaderReadOnlyOptimal, S::eTransfer, A::eTransferWrite,
 		        S::eComputeShader, A::eShaderRead);
 		Barrier(command, motion.image.image, L::eShaderReadOnlyOptimal, L::eGeneral, S::eComputeShader, A::eShaderRead, S::eComputeShader,
@@ -646,7 +669,8 @@ struct Generator::Impl {
 		}();
 		if (!MakeImage(depth, vk::Format::eR32Sfloat, cap, read) ||
 		    !MakeImage(motion, vk::Format::eR16G16Sfloat, cap, read | vk::ImageUsageFlagBits::eStorage) ||
-		    !MakeImage(flow_color, real.format, {std::max(real.extent.width / flow_divisor, 1u), std::max(real.extent.height / flow_divisor, 1u)}, read)) {
+		    !MakeImage(flow_color, real.format, {std::max(real.extent.width / flow_divisor, 1u), std::max(real.extent.height / flow_divisor, 1u)},
+		               MvcChainWanted() ? read | vk::ImageUsageFlagBits::eTransferSrc : read)) {
 			Report("image allocation failed; off\n");
 			failed = true;
 			return false;
