@@ -462,7 +462,8 @@ for d in (os.path.join(here, 'title-defaults'), '/usr/share/kytyps5-native/title
     if defaults is not None: break
 if isinstance(defaults, dict):
     for k, v in (defaults.get('env') or {}).items(): export(k, v)
-    if E.get('KYTY_UPSCALER_PROFILE'):
+    # PPSA26344's profile is built into Kyty (nativeUpscaler.cpp Profiles::BuiltinYotei), with no file to find.
+    if E.get('KYTY_UPSCALER_PROFILE') or title == 'PPSA26344':
         up = defaults.get('upscaler', '')
         hlx_ok = hlx_setup()  # also when the game starts with its own: the menu can switch to HLX during play
         if E.get('KYTY_UPSCALER', up).startswith('hlx_') and not hlx_ok:
