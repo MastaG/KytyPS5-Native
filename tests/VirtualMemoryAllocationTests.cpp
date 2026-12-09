@@ -2475,6 +2475,8 @@ void TestPartialUnmapPreservesHostPermissions() {
 #endif
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+// The retry is opt-in and read once, at the first mapping replacement: on for this whole test program.
+[[maybe_unused]] const int g_transient_unmap_retry_env = _putenv_s("KYTY_MEM_TRANSIENT_RETRY", "1");
 std::atomic<uint64_t> g_transient_unmap_retries {0};
 
 // The part of the runtime linker's fault handler that retries accesses to a replaced mapping.

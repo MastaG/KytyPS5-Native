@@ -1286,7 +1286,7 @@ static void NativeGpuRebindGpuRange(uint64_t vaddr, uint64_t size) {
 #endif
 
 uint64_t WaitForTransientUnmap(uint64_t fault_vaddr) noexcept {
-	return TransientUnmapWindows::Wait(fault_vaddr);
+	return TransientUnmapRetryOn() ? TransientUnmapWindows::Wait(fault_vaddr) : 0;
 }
 
 bool RetryTransientUnmapFault(uint64_t fault_vaddr, uint64_t window) noexcept {
@@ -2447,7 +2447,9 @@ static int MapFlexibleMemory(void** addr_in_out, size_t len, int prot, int flags
 			return KERNEL_ERROR_ENOMEM;
 		}
 		if (!IsReservedSpan(in_addr, len)) {
-			replacing.emplace(in_addr, in_addr + len);
+			if (TransientUnmapRetryOn()) {
+				replacing.emplace(in_addr, in_addr + len);
+			}
 			const int result = ReplaceFixedRangeWithReserved(in_addr, len);
 			if (result != OK) {
 				return result;
@@ -3329,7 +3331,9 @@ static int MapDirectMemory(void** addr, size_t len, int prot, int flags,
 #endif
 		{
 			if (!IsReservedSpan(in_addr, len)) {
-				replacing.emplace(in_addr, in_addr + len);
+				if (TransientUnmapRetryOn()) {
+					replacing.emplace(in_addr, in_addr + len);
+				}
 				const int result = ReplaceFixedRangeWithReserved(in_addr, len);
 				if (result != OK) {
 					return result;
