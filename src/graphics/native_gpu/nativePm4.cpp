@@ -216,14 +216,15 @@ uint32_t Pkt3(uint32_t op, uint32_t body_dw, bool compute) {
 	       (compute ? (1u << 1u) : 0u);
 }
 
-// Inline bulk append of dwords (avoids out-of-line std::vector<uint32_t>::_M_range_insert).
-inline void AppendDwords(std::vector<uint32_t>& dst, const uint32_t* src, size_t count) {
+// Inline bulk append of dwords (avoids out-of-line std::vector<uint32_t>::_M_range_insert). Growth doubles but stops
+// at max_dw (FlattenInto's kMaxDwords, which it checks before each append), so capacity never passes that bound.
+inline void AppendDwords(std::vector<uint32_t>& dst, const uint32_t* src, size_t count, size_t max_dw) {
 	if (count == 0) {
 		return;
 	}
 	const size_t at = dst.size();
 	if (at + count > dst.capacity()) {
-		dst.reserve(std::max(at + count, dst.capacity() * 2u));
+		dst.reserve(std::max(at + count, std::min(dst.capacity() * 2u, max_dw)));
 	}
 	dst.resize(at + count);
 	std::memcpy(dst.data() + at, src, count * sizeof(uint32_t));
@@ -2320,7 +2321,7 @@ int FlattenInto(std::span<const uint32_t> in, std::vector<uint32_t>* out, int de
 		if (out->empty() && out->capacity() < in.size() + (in.size() >> 2u)) {
 			out->reserve(std::min<size_t>(kMaxDwords, std::max<size_t>(in.size() + (in.size() >> 2u), 4096u)));
 		}
-		AppendDwords(*out, in.data() + run, len);
+		AppendDwords(*out, in.data() + run, len, kMaxDwords);
 		run = to;
 		return true;
 	};

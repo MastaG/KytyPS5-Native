@@ -9136,6 +9136,7 @@ private:
 	uint64_t                                   m_chunks        = 0;
 	uint32_t                                   m_chunk_refused = 0;
 	std::vector<uint32_t>                      m_chunk_flat;
+	uint32_t                                   m_chunk_flat_idle = 0; // see the bound in TranslateChunks
 	std::vector<SourcePiece>                   m_chunk_source;
 	std::vector<uint32_t>                      m_chunk_marks;
 	std::vector<std::pair<uint32_t, uint32_t>> m_chunk_bounds;
@@ -9827,6 +9828,22 @@ private:
 		auto& flat   = m_chunk_flat;
 		auto& source = m_chunk_source;
 		auto& marks  = m_chunk_marks;
+		// flat keeps its capacity from one DCB to the next (superkeka#67); AppendDwords stops its growth at 16 MiB
+		// (kMaxDwords). Bound: while the capacity is above 4 MiB, m_chunk_flat_idle counts the DCBs in a row whose
+		// inlined size (flat.size() from the previous call) stayed under a quarter of it; one at or above a quarter
+		// resets the count, and at kFlatIdleDcbs the buffer is freed. DCBs with nothing inlined (size 0) count too, so
+		// a title that stops inlining does not keep the buffer for good. kFlatIdleDcbs is meant to be far above the
+		// DCBs of one frame (not measured), so a title with one large DCB per frame keeps its buffer; in any case
+		// there is at most one free per kFlatIdleDcbs DCBs.
+		constexpr uint32_t kFlatIdleDcbs = 1024;
+		if (flat.capacity() > (4u << 20u) / sizeof(uint32_t) && flat.size() < flat.capacity() / 4u) {
+			if (++m_chunk_flat_idle >= kFlatIdleDcbs) {
+				std::vector<uint32_t>().swap(flat);
+				m_chunk_flat_idle = 0;
+			}
+		} else {
+			m_chunk_flat_idle = 0;
+		}
 		flat.clear();
 		source.clear();
 		marks.clear();
