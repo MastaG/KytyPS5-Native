@@ -481,10 +481,15 @@ void TestRumbleFallbackGains() {
 	queue({0.0f, 0.25f});
 	Check(pad_rumble[2].large == 0 && pad_rumble[2].small == 16383,
 	      "rumble fallback ignored per-channel gains");
+	// Rumble made from haptics goes to the pad at most every MOTOR_MIN_MS, the newest block winning (26ca69be).
+	queue({0.5f, 0.0f});
+	Check(pad_rumble[2].large == 0 && pad_rumble[2].small == 16383,
+	      "rumble fallback sent a second block within MOTOR_MIN_MS");
+	now += Haptics::MOTOR_MIN_MS;
 	queue({0.5f, 0.0f});
 	Check(pad_rumble[2].large == 32767 && pad_rumble[2].small == 0,
 	      "rumble fallback swapped per-channel gains");
-	queue({0.0f, 0.0f});
+	queue({0.0f, 0.0f}); // silence goes out at once
 	Check(pad_rumble[2].large == 0 && pad_rumble[2].small == 0,
 	      "muted fallback channels still rumbled");
 	Check(streams.empty() && hid_opens == 0, "rumble fallback opened an audio device");
@@ -534,6 +539,11 @@ void TestSpeaker() {
 	      "queued speaker playback time is wrong");
 	auto other     = Open(true);
 	connected_pads = {3};
+	// Only player 1's DualSense plays haptic audio (a76257e0): while pad 3 is not player 1's, it gets none.
+	const auto effects_before = effects;
+	Check(Haptics::Queue(other.get(), 3, pcm.data(), 2, 2, true, unity.data()) == 0 && effects == effects_before,
+	      "a DualSense that is not player 1's played haptic audio");
+	active_controller = 3; // player 1 switches to pad 3
 	Haptics::Queue(other.get(), 3, pcm.data(), 2, 2, true, unity.data());
 	Check(effects[1][0] == 0x80 && effects[1][1] == 0 && effects[1][7] == 0 && effects[3] == routed,
 	      "switching pads left the old speaker routed");
@@ -700,14 +710,16 @@ void TestSpeakerSwitchAndFailures() {
 	fail_effect = false;
 	now += 2001;
 	Check(queue(1) != 0, "speaker did not recover after routing failed");
-	connected_pads = {3};
-	devices        = {{20, "Speakers (DualSense Wireless Controller)", 4}};
+	connected_pads    = {3};
+	active_controller = 3; // player 1 switches to pad 3
+	devices           = {{20, "Speakers (DualSense Wireless Controller)", 4}};
 	Check(queue(3) != 0 && opened_device == 20 && effects[1][7] == 0 && effects[3][7] == 0x30,
 	      "persistent speaker port did not follow the new controller immediately");
 	// An idle stream on the old pad must not keep the new pad routed after its
 	// last port closes.
-	connected_pads = {1};
-	auto other     = Open(true);
+	connected_pads    = {1};
+	active_controller = 1;
+	auto other        = Open(true);
 	Check(Haptics::Queue(other.get(), 1, pcm.data(), 2, 2, true, unity.data()) != 0,
 	      "second speaker port failed");
 	other.reset();
@@ -789,6 +801,7 @@ void TestBluetoothAudioAndIdentity() {
 
 	// A different active DualSense has a different HID address, even if both are
 	// paired.
+	active_controller = 3;
 	Check(Haptics::Queue(vibration.get(), 3, haptic.data(), 1024, 2, true, unity.data()) != 0 &&
 	          opened_hid_pad == 3,
 	      "Bluetooth stream followed the wrong controller");
@@ -1165,10 +1178,12 @@ void TestUsbAndBluetoothFeatureParity() {
 	Check(Haptics::Queue(wired_speaker.get(), 1, sound.data(), 1024, 2, true, unity.data()) != 0 &&
 	          opened_device == 10,
 	      "Bluetooth pad disabled the wired pad speaker");
+	active_controller = 3; // player 1 switches to the Bluetooth pad
 	Check(Haptics::Queue(wireless_speaker.get(), 3, sound.data(), 1024, 2, true, unity.data()) !=
 	              0 &&
 	          opened_hid_pad == 3,
 	      "wired pad disabled the Bluetooth speaker");
+	active_controller = 1; // and back to the wired pad
 	Check(Haptics::Queue(wired_speaker.get(), 1, sound.data(), 1024, 2, true, unity.data()) != 0 &&
 	          effects[1][7] == 0x30 && effects[3][7] == 0,
 	      "returning to the wired speaker left Bluetooth routing active");
