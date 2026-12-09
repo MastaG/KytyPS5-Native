@@ -2,6 +2,7 @@
 #include "common/archive.h"
 #include "common/common.h"
 #include "common/file.h"
+#include "common/mallocTuning.h"
 #include "common/processLimits.h"
 #include "common/stringUtils.h"
 #include "common/threads.h"
@@ -581,6 +582,8 @@ int main(int argc, char* argv[]) {
 	std::setvbuf(stdout, nullptr, _IOLBF, 0);
 	// Before any thread: a CPU-time limit from whatever started us would otherwise end the run with SIGXCPU.
 	Common::Process::LiftCpuLimits();
+	// Before any thread: the opt-in fixed mmap threshold (KYTY_MALLOC_MMAP_THRESHOLD).
+	Common::Process::ApplyMallocTuning();
 
     return Main(argc, argv);
 }
