@@ -137,6 +137,38 @@ inline void TrimAfterVideo() {
 #endif
 }
 
+// KYTY_AVPLAYER_THREADS=<1..16>: video decoder threads (FFmpeg frame and slice threading). Unset, empty, "0" or anything
+// else that does not parse: FFmpeg's default of one thread, as before. Off by default: the worker threads are not guest
+// threads, so Kyty's thread layout moves them to its host CPUs (13-15 on the BC-250) within a second, where they compete
+// with Kyty's own GPU and submit threads; above 3 they only oversubscribe those CPUs. Frame threading delays output by
+// about one frame per extra thread and keeps one more frame set per thread. With threads on, a seek or stop also waits
+// for the frames in flight while AvPlayer's lock is held. No "auto": FFmpeg would size it from the guest CPUs (about 14).
+inline std::optional<int> ParseThreads(const char* text) {
+	if (text == nullptr) {
+		return std::nullopt;
+	}
+	const std::string_view s(text);
+	if (s.empty() || s.size() > 2) {
+		return std::nullopt;
+	}
+	int n = 0;
+	for (char ch : s) {
+		if (ch < '0' || ch > '9') {
+			return std::nullopt;
+		}
+		n = n * 10 + (ch - '0');
+	}
+	if (n < 1 || n > 16) {
+		return std::nullopt;
+	}
+	return n;
+}
+
+inline std::optional<int> DecoderThreads() {
+	static const std::optional<int> n = ParseThreads(std::getenv("KYTY_AVPLAYER_THREADS"));
+	return n;
+}
+
 } // namespace Libs::Audio::AvPlayer::Video
 
 #endif /* LIBS_AVPLAYERVIDEO_H_ */

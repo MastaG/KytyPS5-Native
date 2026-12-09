@@ -220,6 +220,20 @@ TEST(AvPlayerNv12, DifferentPlaneStridesMatch) {
 	av_frame_free(&f);
 }
 
+TEST(AvPlayerThreads, Parse) {
+	EXPECT_FALSE(Video::ParseThreads(nullptr));
+	EXPECT_FALSE(Video::ParseThreads(""));
+	EXPECT_FALSE(Video::ParseThreads("0"));
+	EXPECT_FALSE(Video::ParseThreads("17"));
+	EXPECT_FALSE(Video::ParseThreads("100"));
+	EXPECT_FALSE(Video::ParseThreads("-1"));
+	EXPECT_FALSE(Video::ParseThreads("4x"));
+	EXPECT_EQ(Video::ParseThreads("1"), 1);
+	EXPECT_EQ(Video::ParseThreads("4"), 4);
+	EXPECT_EQ(Video::ParseThreads("16"), 16);
+	EXPECT_FALSE(Video::ParseThreads("auto"));
+}
+
 int main(int argc, char** argv) {
 	::testing::InitGoogleTest(&argc, argv);
 	return RUN_ALL_TESTS();

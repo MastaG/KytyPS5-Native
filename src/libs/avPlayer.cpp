@@ -1134,10 +1134,23 @@ private:
 		if (c == nullptr) {
 			return false;
 		}
-		if (avcodec_parameters_to_context(c, s->codecpar) < 0 ||
-		    avcodec_open2(c, dec, nullptr) < 0) {
+		if (avcodec_parameters_to_context(c, s->codecpar) < 0) {
 			avcodec_free_context(&c);
 			return false;
+		}
+		// KYTY_AVPLAYER_THREADS (avPlayerVideo.h): video decoder threads; FFmpeg's one thread when unset.
+		const auto threads = c->codec_type == AVMEDIA_TYPE_VIDEO ? Video::DecoderThreads() : std::nullopt;
+		if (threads) {
+			c->thread_count = *threads;
+			c->thread_type  = FF_THREAD_FRAME | FF_THREAD_SLICE;
+		}
+		if (avcodec_open2(c, dec, nullptr) < 0) {
+			avcodec_free_context(&c);
+			return false;
+		}
+		if (threads) {
+			::printf("AvPlayer: video decoder %s with %d threads (KYTY_AVPLAYER_THREADS)\n", dec->name,
+			         c->thread_count);
 		}
 		*out = c;
 		return true;
