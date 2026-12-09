@@ -117,6 +117,12 @@ bool SetVibration(int, uint8_t large_motor, uint8_t small_motor, uint32_t durati
 void Shutdown() {}
 } // namespace Libs::Controller::DualSenseHaptics
 
+// No Steam Controller (2026) grips here (steamGripHaptics.cpp is not linked).
+namespace Libs::Controller::SteamGrip {
+bool Busy(int) { return false; }
+void Forget(int) {}
+} // namespace Libs::Controller::SteamGrip
+
 namespace Libs::LibKernel {
 uint64_t KYTY_SYSV_ABI KernelGetProcessTime() {
 	return now * 1000;

@@ -326,10 +326,22 @@ namespace Libs::Controller {
 int GetActiveControllerId() {
 	return active_controller;
 }
+int GetActiveControllerIdForUser(int) {
+	return active_controller;
+}
 float GetSettingScale(Setting setting) {
 	return setting == Setting::SpeakerVolume ? speaker_scale : vibration_scale;
 }
 } // namespace Libs::Controller
+
+// No Steam Controller (2026) grips here (steamGripHaptics.cpp is not linked).
+namespace Libs::Controller::SteamGrip {
+bool Claims(int) { return false; }
+uint64_t Queue(int, const float*, uint32_t, uint32_t) { return 0; }
+bool Busy(int) { return false; }
+void Forget(int) {}
+void Shutdown() {}
+} // namespace Libs::Controller::SteamGrip
 
 namespace Libs::LibKernel {
 uint64_t KYTY_SYSV_ABI KernelGetProcessTime() {
