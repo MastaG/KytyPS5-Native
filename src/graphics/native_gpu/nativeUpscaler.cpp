@@ -2485,6 +2485,10 @@ int TargetHeight(UpscalerKind u, int output_h) {
 // 15 (1920x1080, 2.0x), Ultra Performance 20 (1280x720, 3.0x). At 1440p: 10, 15, 17 (1664x936), 18, 20, 23.
 int PresetLevelFor(Preset p, int target_h) {
 	if (!Prof().drs && !Prof().taa_startup_presets) return -1;
+	// A startup render patch fixes the render size against the title's 4K output (the profile's levels: quality 10,
+	// balanced 12, performance 15), whatever HLX's output: measured from KYTY_UPSCALE_OUTPUT's height instead, the
+	// level is not the patched render size and the composite route never runs (performance at 1440 = 1280x720).
+	if (Prof().taa_startup_presets) target_h = 2160;
 	double ratio = 0;
 	switch (p) {
 		case Preset::Dlaa: ratio = 1.0; break;
