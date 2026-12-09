@@ -1915,12 +1915,20 @@ void PhysicalMemory::ClearEmptyBlockMarks(uint64_t start, uint64_t size) {
 	}
 }
 
+// Live (common/liveFlags.h): KYTY_AMM_RESIDENT_PACK switches the resident packing for the next placements while a game
+// runs (=0 brings back best fit inside one block). Both readers below ask it, so a change takes effect on the next
+// map whichever way KYTY_AMM_FAST_RESERVE sends it.
+static bool AutomaticResidentPackOn() {
+	static const Common::Live::Int flag("KYTY_AMM_RESIDENT_PACK", 1);
+	return flag.Get() != 0;
+}
+
 // The pool's pages for one AMM map, in as few contiguous pieces as the free list allows: each piece is a host mapping
 // and a GPU page-table update of its own (the PS5 maps any pages with one page-table write, so its pieces cost nothing).
 // The smallest free range that holds it all, placed so it stays inside one GEM block (16 MiB) where that range allows;
 // otherwise the lowest free addresses first. KYTY_AMM_FIRST_FIT=1 (or the older KYTY_AMM_POOL_FIRST_FIT=1): always the
 // lowest free addresses first, as before.
-// KYTY_AMM_RESIDENT_PACK=1 (dev c955d5b0, on by default there; off here until measured), with GEM backing: strongly
+// KYTY_AMM_RESIDENT_PACK (dev c955d5b0; live, AutomaticResidentPackOn), with GEM backing: strongly
 // prefers already-resident blocks at the lowest block indices (single resident block -> contiguous resident blocks ->
 // bounded scatter across largest resident holes, KYTY_AMM_MAX_RESIDENT_PIECES -> lowest unpromoted block) so upper AMM
 // blocks drain completely empty for GTT reclamation (KYTY_AMM_DEMOTE) instead of marching high-water upward.
@@ -1932,11 +1940,7 @@ bool PhysicalMemory::ReserveAutomaticLegacy(uint64_t size, PhysicalRanges* range
 		}
 		return v != nullptr && v[0] == '1';
 	}();
-	static const bool resident_pack_env = [] {
-		const char* v = std::getenv("KYTY_AMM_RESIDENT_PACK");
-		return v != nullptr && v[0] == '1';
-	}();
-	bool resident_pack = resident_pack_env;
+	bool resident_pack = AutomaticResidentPackOn();
 #if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
 	resident_pack = resident_pack || g_test_automatic_block_resident != nullptr; // the packing test sets the hook
 #endif
@@ -2311,14 +2315,10 @@ bool PhysicalMemory::ReserveAutomatic(uint64_t size, PhysicalRanges* ranges) {
 		}
 		return v != nullptr && v[0] == '1';
 	}();
-	// Port to dev: KYTY_AMM_RESIDENT_PACK is read as ReserveAutomaticLegacy reads it in this tree (once, on only with
-	// =1, and for the tests' residency hook), not as upstream's live switch that is on by default. With the packing
-	// off the legacy code alone places the map, whatever KYTY_AMM_FAST_RESERVE says.
-	static const bool resident_pack_env = [] {
-		const char* v = std::getenv("KYTY_AMM_RESIDENT_PACK");
-		return v != nullptr && v[0] == '1';
-	}();
-	bool resident_pack = resident_pack_env;
+	// KYTY_AMM_RESIDENT_PACK is read as ReserveAutomaticLegacy reads it (AutomaticResidentPackOn, live; on for the
+	// tests' residency hook). With the packing off the legacy code alone places the map, whatever
+	// KYTY_AMM_FAST_RESERVE says.
+	bool resident_pack = AutomaticResidentPackOn();
 #if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
 	resident_pack = resident_pack || g_test_automatic_block_resident != nullptr; // the packing tests set the hook
 #endif
@@ -3212,20 +3212,17 @@ static void UnmapGpuRanges(const std::vector<VirtualRanges::Range>& ranges) {
 }
 
 #if KYTY_GEM_BACKING_SUPPORTED
-// KYTY_AMM_DEMOTE=1 (dev c955d5b0, on by default there; off here until measured): unused whole AMM GEM blocks are
-// demoted after a cooldown. Read once; MapAutomaticMemory also asks it so that with the switch off it skips the block
-// residency check and the /proc/meminfo read that only feed the demotion.
+// KYTY_AMM_DEMOTE (from dev c955d5b0): unused whole AMM GEM blocks are demoted after a cooldown. Live
+// (common/liveFlags.h): =0 stops demoting free blocks from now on (demoted ones stay demoted). MapAutomaticMemory also
+// asks it so that with the switch off it skips the block residency check and the /proc/meminfo read that only feed
+// the demotion.
 static bool AutomaticDemoteEnabled() {
-	static const bool enabled = [] {
-		const char* v = std::getenv("KYTY_AMM_DEMOTE");
-		return v != nullptr && v[0] == '1';
-	}();
-	return enabled;
+	static const Common::Live::Int enabled("KYTY_AMM_DEMOTE", 1);
+	return enabled.Get() != 0;
 }
 #endif
 
-// Demotes unused whole AMM GEM blocks after a cooldown to prevent monotonic GTT growth (KYTY_AMM_DEMOTE=1; dev c955d5b0
-// has it on by default, off here until measured).
+// Demotes unused whole AMM GEM blocks after a cooldown to prevent monotonic GTT growth (KYTY_AMM_DEMOTE, live).
 // Caller holds g_memory_operation_mutex (and must NOT hold g_memory_state_mutex).
 static void MaybeDemoteUnusedAutomaticBlocks(bool urgent = false) {
 #if KYTY_GEM_BACKING_SUPPORTED
