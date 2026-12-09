@@ -3465,6 +3465,15 @@ uint64_t                  g_deferred_taa_sequence = 0;
 // of the state is still reconstructed the usual way; every later one keeps the TAA. The hold covers short gaps.
 constexpr double   kKeepTaaHoldSec = 0.12; // ~3-4 frames at 30 fps: the state persists while its passes keep coming
 std::atomic<double> g_keep_taa_until {0};
+// KYTY_UPSCALER_KEEP_TAA_HASHES=1: the profile's keep_taa_shader_hashes take effect. Off by default: the list is
+// parsed, but no shader is looked up and CompositeKeepsTaa() depends on KYTY_UPSCALER_COMPOSITE_KEEP_TAA alone.
+bool KeepTaaHashesWanted() {
+	static const bool v = [] {
+		const char* e = std::getenv("KYTY_UPSCALER_KEEP_TAA_HASHES");
+		return e != nullptr && e[0] == '1';
+	}();
+	return v;
+}
 bool CompositeKeepsTaa() {
 	static const bool v = [] {
 		const char* e = std::getenv("KYTY_UPSCALER_COMPOSITE_KEEP_TAA");
@@ -3472,6 +3481,7 @@ bool CompositeKeepsTaa() {
 	}();
 	if (!Prof().taa_composite_table) return false;
 	if (v) return true;
+	if (!KeepTaaHashesWanted()) return false;
 	const double until = g_keep_taa_until.load(std::memory_order_relaxed);
 	return until != 0 && MonoSec() < until;
 }
@@ -3666,6 +3676,7 @@ struct KeepTaaCacheEntry {
 };
 } // namespace
 void NoteKeepTaaShader(uint64_t shader) {
+	if (!KeepTaaHashesWanted()) return;
 	const TitleProfile& P = Prof();
 	if (P.taa_keep_taa_hashes.empty() || shader == 0 || !P.taa_composite_table) return;
 	thread_local std::array<KeepTaaCacheEntry, 64> tl_cache {};
