@@ -151,8 +151,8 @@ inline void TrimAfterVideo() {
 // KYTY_AVPLAYER_THREADS=<0..16>: video decoder threads (FFmpeg frame and slice threading); 1 (or 0, its old "off") is
 // FFmpeg's own single thread. Unset or anything that does not parse: kDefaultThreads. The threads run at idle priority
 // unless KYTY_AVPLAYER_THREAD_PRIO=normal (NewDecoderThreads). Frame threading delays output by about one frame per extra
-// thread and keeps one more frame set per thread; a seek or stop also waits for the frames in flight while AvPlayer's
-// lock is held, after the threads get normal priority back (ResetNoLock logs it when that takes long). No "auto":
+// thread and keeps one more frame set per thread; a seek or stop also waits for the frames in flight, after the threads
+// get normal priority back and outside AvPlayer's lock (FreeRetiredDecoder; logged when it takes long). No "auto":
 // FFmpeg would size it from the CPUs the guest sees (about 14).
 inline std::optional<int> ParseThreads(const char* text) {
 	if (text == nullptr) {
@@ -203,7 +203,7 @@ inline bool ThreadsIdle() {
 // that have not named themselves yet) goes to idle priority (SCHED_IDLE) on every CPU, until the thread layout (if on)
 // narrows that within a second. The opening thread keeps its priority: it holds
 // AvPlayer's lock meanwhile. NormalAgain gives them normal priority back before the decoder is closed, so the wait for
-// their frames in flight under that lock is not at idle priority.
+// their frames in flight is not at idle priority.
 class NewDecoderThreads {
 public:
 	static constexpr int kNameWaitMs = 50;

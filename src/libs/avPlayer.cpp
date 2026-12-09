@@ -802,17 +802,28 @@ public:
 		return StartImpl(ms);
 	}
 	int StartImpl(uint64_t ms, bool paused_after_start = false, bool show_seek_frame = false) {
+		// Declared before the locks below, so it runs after they are released on every return: frees what a failed
+		// start set aside.
+		struct FreeOnReturn {
+			Source* s;
+			~FreeOnReturn() { s->FreeRetiredDecoder(); }
+		} free_on_return {this};
 		{
 			std::lock_guard lock(mutex);
 			state = State::Ready;
 		}
 		StopWorkers();
 		interrupt_io = false;
+		{
+			std::lock_guard lock(mutex);
+			ResetNoLock(true);
+		}
+		// The old decoder goes before the new one opens: two 4K decoders' frame memory never overlap.
+		FreeRetiredDecoder();
 
 		int result = 0;
 		{
 			std::lock_guard lock(mutex);
-			ResetNoLock(true);
 			if (!video_id && !audio_id) {
 				AutoEnable();
 			}
@@ -876,6 +887,7 @@ public:
 				std::lock_guard lock(mutex);
 				ResetNoLock();
 			}
+			FreeRetiredDecoder();
 		}
 		if (was_playing_video) {
 			::printf("AvPlayer video stopped\n");
@@ -1097,7 +1109,8 @@ private:
 			swr_free(&swr);
 		}
 		if (video_decoder_threads) {
-			// Closing waits for their frames in flight, under the player's lock: not at idle priority.
+			// Closing (FreeRetiredDecoder, outside the player's lock) waits for their frames in flight: not at idle
+			// priority.
 			if (const int refused = video_decoder_threads->NormalAgain(); refused > 0) {
 				::printf("AvPlayer: %d decoder threads stay at idle priority while the decoder closes (RLIMIT_NICE "
 				         "below 20)\n",
@@ -1106,14 +1119,12 @@ private:
 			video_decoder_threads.reset();
 		}
 		if (video_ctx != nullptr) {
-			// With decoder threads this waits for the frames in flight, under the player's lock.
-			const int  threads = video_ctx->thread_count;
-			const auto t0      = std::chrono::steady_clock::now();
-			avcodec_free_context(&video_ctx);
-			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-			if (threads > 1 && ms >= 20) {
-				::printf("AvPlayer: closing the video decoder (%d threads) took %.1f ms\n", threads, ms);
-			}
+			// Freed by FreeRetiredDecoder after `mutex` is released: with decoder threads, closing waits for their
+			// frames in flight (25-28 ms for Saros' 4K video on 4 threads), and the calls a game makes every frame
+			// (Video, Audio, CurrentTime, Active) take `mutex`. At most one waits: an older one is freed here.
+			FreeVideoDecoder(&retired_video_ctx, true);
+			retired_video_ctx = video_ctx;
+			video_ctx         = nullptr;
 		}
 		if (audio_ctx != nullptr) {
 			avcodec_free_context(&audio_ctx);
@@ -1124,6 +1135,30 @@ private:
 		seek_video_frame_pending = false;
 		last_output_loop_offset  = 0;
 		pending_loop_warnings    = 0;
+	}
+	// Start, stop and seek paths (they hold lifecycle_mutex), after releasing `mutex`: frees the video decoder
+	// ResetNoLock set aside. AvPlayer's own workers were joined (StopWorkers); FFmpeg's frame threads may still be
+	// finishing packets sent before, at normal priority (NormalAgain), and avcodec_free_context waits for them.
+	void FreeRetiredDecoder() {
+		AVCodecContext* c = nullptr;
+		{
+			std::lock_guard lock(mutex);
+			std::swap(c, retired_video_ctx);
+		}
+		FreeVideoDecoder(&c, false);
+	}
+	static void FreeVideoDecoder(AVCodecContext** c, bool under_lock) {
+		if (*c == nullptr) {
+			return;
+		}
+		const int  threads = (*c)->thread_count;
+		const auto t0      = std::chrono::steady_clock::now();
+		avcodec_free_context(c);
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		if (threads > 1 && ms >= 20) {
+			::printf("AvPlayer: closing the video decoder (%d threads) took %.1f ms, %s the player lock\n", threads, ms,
+			         under_lock ? "under" : "outside");
+		}
 	}
 	void AutoEnable() {
 		for (uint32_t i = 0; i < fmt->nb_streams; i++) {
@@ -1855,6 +1890,7 @@ private:
 	Video::CatchUp                           catch_up;              // decoder thread only (KYTY_AVPLAYER_DROP)
 	uint64_t                                 segment_start_ms = 0;  // under `mutex`: where this segment was started
 	std::optional<Video::NewDecoderThreads>  video_decoder_threads; // the idle ones of video_ctx, under `mutex`
+	AVCodecContext*                          retired_video_ctx = nullptr; // under `mutex`: FreeRetiredDecoder frees it
 	int                                      sws_src_width  = 0;
 	int                                      sws_src_height = 0;
 	int                                      sws_src_format = AV_PIX_FMT_NONE;
