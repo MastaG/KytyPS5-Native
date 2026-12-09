@@ -1278,6 +1278,19 @@ bool FgWanted() {
 bool FgGuidesWanted() {
 	return FgWanted() || Calibrating();
 }
+// KYTY_FRAMEGEN_TRIM_CAL_PLANES=1 (dmorazasanchez, 4ef35f53): the calibration's two luminance planes per guide set only
+// when the guide buffer is made while the calibration still collects (Calibrating()), not for every profile with a
+// calibration block. A loaded or finished calibration never reads or writes them (the guide pack writes planes 2 and 3
+// only under Calibrating() && planes >= 4), and the calibration state never returns to collecting (0 -> 1 -> 2). Saves
+// 2 planes x kFgSets: about 45 MiB GTT at 720 guide lines and a 16:9 render. Unset: 4 planes for any profile with a
+// calibration block, as before. Read once.
+bool TrimCalPlanesWanted() {
+	static const bool v = [] {
+		const char* e = std::getenv("KYTY_FRAMEGEN_TRIM_CAL_PLANES");
+		return e != nullptr && e[0] == '1';
+	}();
+	return v;
+}
 // Depth and motion planes of kFgSets sets, GTT, at the render size the chosen preset fixes (the output size
 // for the title's own dynamic resolution, which renders up to it). RAM is the BC-250's tightest resource:
 // Yotei leaves about 100 MB of the 16 GB free, so nothing here is sized for 4K unless it renders at 4K.
@@ -1295,7 +1308,8 @@ bool FgInit(uint32_t render_w, uint32_t render_h, uint32_t out_w, uint32_t out_h
 	g_fg.plane_bytes = (static_cast<uint64_t>(g_fg.pitch) * g_fg.cap_h * 4u + 0xffffu) & ~0xffffull;
 	// The HUD-less slots (titles whose profile names their UI composite): output-sized, 4 bytes a pixel, pitch = width.
 	// Planes per set: depth and motion; with a calibration also the colour input's and the output's luminance.
-	g_fg.planes   = Prof().taa_calibrate ? 4u : 2u;
+	// (KYTY_FRAMEGEN_TRIM_CAL_PLANES=1: the luminance planes only while the calibration collects.)
+	g_fg.planes   = (TrimCalPlanesWanted() ? Calibrating() : Prof().taa_calibrate) ? 4u : 2u;
 	g_fg.hl_base  = g_fg.plane_bytes * g_fg.planes * kFgSets;
 	g_fg.hl_bytes = 0;
 	if (Prof().taa_hl_hash != 0) {
