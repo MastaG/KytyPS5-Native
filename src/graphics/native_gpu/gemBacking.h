@@ -2277,9 +2277,20 @@ public:
 	// the old range, and that work may be waiting for the very submission asking here: My First Gran
 	// Turismo deadlocked so), the last list is returned. A block promoted meanwhile is listed by the
 	// next submission; always-valid blocks are never listed.
+	// KYTY_NATIVE_GPU_HANDLES_CACHE=1, read once (superkeka#67): the last list is returned while m_handles_gen is
+	// unchanged, without a scan or m_lock, and the contended path may return an empty last list. Unset: every call
+	// scans as before (the generation is still counted, nothing reads it).
+	static bool HandlesCacheOn() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_HANDLES_CACHE");
+			return v != nullptr && v[0] == '1';
+		}();
+		return on;
+	}
 	[[nodiscard]] std::vector<uint32_t> CreatedHandles() const {
-		const uint64_t gen = m_handles_gen.load(std::memory_order_acquire);
-		{
+		const bool cache = HandlesCacheOn();
+		if (cache) {
+			const uint64_t gen = m_handles_gen.load(std::memory_order_acquire);
 			std::lock_guard<std::mutex> last(m_handles_mutex);
 			if (m_last_handles_gen == gen) {
 				return m_last_handles;
@@ -2289,7 +2300,7 @@ public:
 		std::unique_lock<TimedMutex> lock(m_lock, std::try_to_lock);
 		if (!lock.owns_lock()) {
 			std::lock_guard<std::mutex> last(m_handles_mutex);
-			if (m_last_handles_gen != 0) {
+			if (cache ? m_last_handles_gen != 0 : !m_last_handles.empty()) {
 				return m_last_handles;
 			}
 			lock.lock();

@@ -1849,7 +1849,52 @@ private:
 	// own ring, so a compute ring parked on a WAIT_REG_MEM never holds up the submission that would
 	// release it (with shared round-robin slots, that is a deadlock). Only then the oldest overall.
 	// Slots in the `taken` mask are skipped (the other IBs of the same CS).
+	// KYTY_NATIVE_GPU_PICK_CURSOR=1, read once (superkeka#67): PickSlotCursor. Unset: free slots by index, then the
+	// finished ones oldest first, as before.
+	static bool PickCursorOn() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_PICK_CURSOR");
+			return v != nullptr && v[0] == '1';
+		}();
+		return on;
+	}
 	uint32_t PickSlot(RingTarget target, const std::bitset<kSlots>& taken = {}) {
+		if (PickCursorOn()) {
+			return PickSlotCursor(target, taken);
+		}
+		for (uint32_t i = 0; i < kSlots; i++) {
+			if (!taken[i] && SlotIdle(i)) {
+				return i;
+			}
+		}
+		for (const uint32_t i: SlotsByAge()) {
+			if (!taken[i] && WaitSeq(m_slot[i].seq, 0.0, m_slot[i].target)) {
+				m_slot[i].seq = 0;
+				return i;
+			}
+		}
+		return OldestSlot(target, taken);
+	}
+	// The oldest slot of `target`'s own ring outside `taken`, else the oldest overall.
+	uint32_t OldestSlot(RingTarget target, const std::bitset<kSlots>& taken) const {
+		uint32_t own = kSlots, any = kSlots;
+		for (uint32_t i = 0; i < kSlots; i++) {
+			if (taken[i]) {
+				continue;
+			}
+			const bool same = m_slot[i].target.ip_type == target.ip_type && m_slot[i].target.ring == target.ring;
+			if (same && (own == kSlots || m_slot[i].order < m_slot[own].order)) {
+				own = i;
+			}
+			if (any == kSlots || m_slot[i].order < m_slot[any].order) {
+				any = i;
+			}
+		}
+		return own != kSlots ? own : any;
+	}
+	// The scan starts after the slot picked last and takes the first free or finished slot from there (no sort by
+	// age); failing that, the oldest as PickSlot.
+	uint32_t PickSlotCursor(RingTarget target, const std::bitset<kSlots>& taken) {
 		for (uint32_t step = 0; step < kSlots; step++) {
 			const uint32_t i = (m_pick_cursor + step) & (kSlots - 1u);
 			if (taken[i]) {
@@ -1865,20 +1910,7 @@ private:
 				return i;
 			}
 		}
-		uint32_t own = kSlots, any = kSlots;
-		for (uint32_t i = 0; i < kSlots; i++) {
-			if (taken[i]) {
-				continue;
-			}
-			const bool same = m_slot[i].target.ip_type == target.ip_type && m_slot[i].target.ring == target.ring;
-			if (same && (own == kSlots || m_slot[i].order < m_slot[own].order)) {
-				own = i;
-			}
-			if (any == kSlots || m_slot[i].order < m_slot[any].order) {
-				any = i;
-			}
-		}
-		const uint32_t chosen = own != kSlots ? own : any;
+		const uint32_t chosen = OldestSlot(target, taken);
 		m_pick_cursor         = (chosen + 1u) & (kSlots - 1u);
 		return chosen;
 	}
