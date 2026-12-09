@@ -291,6 +291,98 @@ TEST(AvPlayerStats, NeverOnTimeAndUnknownRate) {
 	EXPECT_NE(std::string(line).find("[never on time]"), std::string::npos) << line;
 }
 
+TEST(AvPlayerCatchUp, DropsLateFramesAndSkipsWhileBehind) {
+	using Skip = Video::CatchUp::Skip;
+	Video::CatchUp c;
+	const double   f = 1000.0 / 60; // 16.7 ms
+	// The first frame of a segment is never dropped, however late.
+	auto s = c.Decide(200, f, true);
+	EXPECT_FALSE(s.drop);
+	EXPECT_EQ(s.skip, Skip::NonRef); // more than two intervals behind
+	// Late by more than one interval: dropped, skipping continues.
+	s = c.Decide(100, f, true);
+	EXPECT_TRUE(s.drop);
+	EXPECT_EQ(s.skip, Skip::NonRef);
+	// Late within one interval: shown, still skipping until a frame is on time.
+	s = c.Decide(10, f, true);
+	EXPECT_FALSE(s.drop);
+	EXPECT_EQ(s.skip, Skip::NonRef);
+	// On time: caught up.
+	s = c.Decide(-3, f, true);
+	EXPECT_FALSE(s.drop);
+	EXPECT_EQ(s.skip, Skip::None);
+}
+
+TEST(AvPlayerCatchUp, KeyFramesOnlyNeedsCloseKeyFramesAndEndsAtAKeyPacket) {
+	using Skip = Video::CatchUp::Skip;
+	Video::CatchUp c;
+	const double   f = 1000.0 / 60;
+	c.OnKeyPacket(0);
+	c.Decide(0, f, true);
+	// One key frame seen: the distance to the next is unknown, so no key-frames-only wait.
+	EXPECT_EQ(c.Decide(Video::kSkipToKeyMs + 1, f, true).skip, Skip::NonRef);
+	c.Decide(-1, f, true);
+	EXPECT_FALSE(c.OnKeyPacket(2000));
+	EXPECT_TRUE(c.KeysClose());
+	auto s = c.Decide(Video::kSkipToKeyMs + 1, f, true);
+	EXPECT_EQ(s.skip, Skip::NonKey);
+	EXPECT_EQ(c.to_key, 1u);
+	// On-time or paused frames do not end it: frames already in flight came from before the switch.
+	EXPECT_EQ(c.Decide(-5, f, true).skip, Skip::NonKey);
+	EXPECT_EQ(c.Decide(0, f, false).skip, Skip::NonKey);
+	EXPECT_EQ(c.to_key, 1u);
+	// The next key packet ends it, down to skipping non-reference frames until a frame is on time.
+	EXPECT_TRUE(c.OnKeyPacket(4000));
+	EXPECT_EQ(c.skip, Skip::NonRef);
+	EXPECT_EQ(c.Decide(-1, f, true).skip, Skip::None);
+	// Key frames far apart: no key-frames-only wait.
+	Video::CatchUp far;
+	far.OnKeyPacket(0);
+	far.OnKeyPacket(Video::kMaxKeyIntervalMs + 1);
+	EXPECT_EQ(far.Decide(5000, f, true).skip, Skip::NonRef);
+}
+
+TEST(AvPlayerCatchUp, NeverMoreThanTheRunInARow) {
+	Video::CatchUp c;
+	const double   f = 1000.0 / 24;
+	EXPECT_FALSE(c.Decide(300, f, true).drop); // first frame
+	uint32_t drops = 0;
+	for (uint32_t i = 0; i < Video::kMaxDropRun; i++) {
+		drops += c.Decide(300, f, true).drop ? 1 : 0;
+	}
+	EXPECT_EQ(drops, Video::kMaxDropRun);
+	EXPECT_FALSE(c.Decide(300, f, true).drop); // one shown
+	EXPECT_TRUE(c.Decide(300, f, true).drop);  // then dropping again
+}
+
+TEST(AvPlayerCatchUp, NothingWhenTheClockStopsOrRateIsUnknown) {
+	using Skip = Video::CatchUp::Skip;
+	Video::CatchUp c;
+	c.Decide(0, 1000.0 / 24, true);
+	c.Decide(5000, 1000.0 / 24, true);
+	auto s = c.Decide(5000, 1000.0 / 24, false); // paused or stopping
+	EXPECT_FALSE(s.drop);
+	EXPECT_EQ(s.skip, Skip::None);
+	EXPECT_EQ(c.skip, Skip::None);
+	s = c.Decide(5000, 0, true); // no frame rate
+	EXPECT_FALSE(s.drop);
+	EXPECT_EQ(s.skip, Skip::None);
+}
+
+TEST(AvPlayerStats, DroppedFramesCountInTheCost) {
+	Video::VideoStats s;
+	s.frame_ms = 1000.0 / 60;
+	s.OnReady(-1, 10.0, true);
+	s.OnDropped(30.0);
+	EXPECT_EQ(s.decoded, 2u);
+	EXPECT_EQ(s.dropped, 1u);
+	EXPECT_EQ(s.ready_late, 0u); // a dropped frame is not judged
+	EXPECT_NEAR(s.CostPercent(), 100.0 * 40.0 / (2 * s.frame_ms), 0.01);
+	char line[640];
+	s.Format(line, sizeof(line), "h264", 3840, 2160);
+	EXPECT_NE(std::string(line).find("dropped 1,"), std::string::npos) << line;
+}
+
 namespace {
 struct Probe {
 	const char*      name = nullptr; // nullptr: keeps the creator's name
@@ -386,10 +478,11 @@ TEST(AvPlayerThreads, NamesFfmpegGivesLater) {
 	pthread_join(th, nullptr);
 }
 
-TEST(AvPlayerThreads, DefaultsToFourIdle) {
+TEST(AvPlayerThreads, DefaultsToFourIdleAndDropOn) {
 	// Read once per process from the environment; the test runs without the variables set.
 	EXPECT_EQ(Video::DecoderThreads(), Video::kDefaultThreads);
 	EXPECT_TRUE(Video::ThreadsIdle());
+	EXPECT_TRUE(Video::DropLate());
 }
 
 int main(int argc, char** argv) {

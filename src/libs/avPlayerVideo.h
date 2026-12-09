@@ -315,6 +315,84 @@ private:
 #endif
 };
 
+// KYTY_AVPLAYER_DROP=0: hand every frame to the guest, however late (AvPlayer before 2026-12-09). Unset or anything
+// else: a video whose decoder falls behind the player's clock catches up as video players do (CatchUp):
+// - a frame more than one frame interval late is dropped before conversion (never a segment's first, at most
+//   kMaxDropRun in a row);
+// - more than two intervals behind, the decoder skips frames no other frame refers to (AVDISCARD_NONREF) until a frame
+//   is on time; that can end at any frame, as nothing needs the skipped ones;
+// - more than kSkipToKeyMs behind, it decodes only key frames (AVDISCARD_NONKEY), and goes back to skipping
+//   non-reference frames right before the next key frame's packet is sent, so it never starts decoding mid-GOP without
+//   the frames the GOP refers to (with frame threading, several packets are in flight when a frame comes out). Only when
+//   the stream has shown key frames at most kMaxKeyIntervalMs apart, so the wait for the next one is bounded.
+// Frames before the segment's start (the lead-in from the key frame before a seek target) are not judged. Judged only
+// while the player's clock runs (playing, not paused), whatever the guest's sync mode. Without it, Saros' opening video
+// (decoder at 132 % of real time) fell 11.8 s behind its audio and its last 12 s were never shown.
+inline bool DropLate() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_AVPLAYER_DROP");
+		return v == nullptr || std::string_view(v) != "0";
+	}();
+	return on;
+}
+
+inline constexpr uint32_t kMaxDropRun       = 7;
+inline constexpr int64_t  kSkipToKeyMs      = 500;
+inline constexpr int64_t  kMaxKeyIntervalMs = 5000;
+
+// The catch-up decision (decoder thread only; a new one per segment).
+struct CatchUp {
+	enum class Skip { None, NonRef, NonKey };
+
+	Skip     skip   = Skip::None;
+	bool     passed = false; // a frame of this segment has gone on to the guest
+	uint32_t run    = 0;     // frames dropped in a row
+	int64_t  key_ms[2] {-1, -1}; // stream times of the last two key packets sent
+	uint32_t to_key = 0;         // times it went to key frames only
+
+	struct Step {
+		bool drop = false;
+		Skip skip = Skip::None;
+	};
+	// For each decoded frame: `late_ms` on the player's clock; `timed`: the clock runs (playing, not paused).
+	Step Decide(int64_t late_ms, double frame_ms, bool timed) {
+		Step step;
+		if (timed && frame_ms > 0) {
+			const double late = static_cast<double>(late_ms);
+			if (late_ms > kSkipToKeyMs && KeysClose() && skip != Skip::NonKey) {
+				skip = Skip::NonKey;
+				to_key++;
+			} else if (late > 2 * frame_ms && skip == Skip::None) {
+				skip = Skip::NonRef;
+			} else if (late_ms <= 0 && skip == Skip::NonRef) {
+				skip = Skip::None;
+			}
+			step.drop = passed && late > frame_ms && run < kMaxDropRun;
+		} else if (skip == Skip::NonRef) {
+			skip = Skip::None; // a NonKey wait ends only at a key packet (OnKeyPacket)
+		}
+		step.skip = skip;
+		run       = step.drop ? run + 1 : 0;
+		passed    = passed || !step.drop;
+		return step;
+	}
+	// Right before a key frame's packet is sent (`ms`: its stream time). True when the skip mode changed.
+	bool OnKeyPacket(int64_t ms) {
+		if (ms != key_ms[1]) {
+			key_ms[0] = key_ms[1];
+			key_ms[1] = ms;
+		}
+		if (skip == Skip::NonKey) {
+			skip = Skip::NonRef;
+			return true;
+		}
+		return false;
+	}
+	bool KeysClose() const {
+		return key_ms[0] >= 0 && key_ms[1] > key_ms[0] && key_ms[1] - key_ms[0] <= kMaxKeyIntervalMs;
+	}
+};
+
 // KYTY_AVPLAYER_STATS=0: no per-video statistics. Unset or anything else: AvPlayer measures each video and logs one line
 // when it stops (or is restarted by a seek or track change). AvPlayer never drops a frame: a frame finished after its
 // time is handed to the guest as soon as it asks. Whether the decoder keeps up is the decode cost: decoding and
@@ -323,7 +401,8 @@ private:
 // follows the audio the guest has taken, so it also reflects how the guest pulls audio. It is counted after a warm-up
 // that ends with the first frame ready on time, so start-up and the catch-up after a seek are reported apart. Cost: a
 // few clock reads and one lock of the player per frame. With decoder threads the cost is the time the player waited for
-// each frame, not CPU time: above 100 % the threads did not keep up.
+// each frame, not CPU time: above 100 % the threads did not keep up. While the decoder skips frames (KYTY_AVPLAYER_DROP)
+// the time for the packets it discards counts toward the frames that come out.
 inline bool StatsOn() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_AVPLAYER_STATS");
@@ -336,7 +415,7 @@ inline bool StatsOn() {
 // player's lock; the line is written after the decoder thread has stopped.
 struct VideoStats {
 	double   frame_ms         = 0; // 1000 / frame rate, 0 when the stream does not say
-	uint32_t decoded          = 0; // frames converted into a guest buffer
+	uint32_t decoded          = 0; // frames out of the decoder, dropped ones included
 	uint32_t shown            = 0; // frames the guest took
 	double   busy_ms          = 0; // time in the decoder and the conversion (send, receive, conversion)
 	double   busy_max_ms      = 0; // the longest for one frame
@@ -348,6 +427,9 @@ struct VideoStats {
 	int64_t  ready_late_max   = 0;
 	uint32_t shown_late_frame = 0; // after the warm-up: frames the guest took more than one frame interval late
 	int64_t  shown_late_max   = 0;
+	uint32_t dropped          = 0; // late frames dropped before conversion (KYTY_AVPLAYER_DROP)
+	uint32_t skipping         = 0; // frames decoded while the decoder skipped frames to catch up
+	uint32_t to_key           = 0; // times it skipped to a key frame
 	bool     sync_off         = false; // the guest turned the player's timing off (AvPlayerSetAvSyncMode 1) at some point
 
 	// A frame is ready `late_ms` after its time (negative: early) after `frame_busy_ms` of decoding and conversion.
@@ -388,6 +470,13 @@ struct VideoStats {
 		}
 		shown_late_max = late_ms > shown_late_max ? late_ms : shown_late_max;
 	}
+	// A late frame dropped before conversion after `frame_busy_ms` of decoding.
+	void OnDropped(double frame_busy_ms) {
+		decoded++;
+		dropped++;
+		busy_ms += frame_busy_ms;
+		busy_max_ms = frame_busy_ms > busy_max_ms ? frame_busy_ms : busy_max_ms;
+	}
 	// Decoding and conversion time per frame as a share of the frame interval: above 100 % the decoder cannot keep up.
 	double CostPercent() const { return decoded > 0 && frame_ms > 0 ? 100.0 * busy_ms / (decoded * frame_ms) : 0; }
 
@@ -398,11 +487,13 @@ struct VideoStats {
 		    out, size,
 		    "AvPlayer video stats: %s %dx%d %.2f fps, %u decoded, %u shown; decode cost %.0f%% of real time (%.1f ms/frame, "
 		    "max %.1f); warm-up %u frames late (max %lld ms)%s; after it: ready late %u (>1 frame %u, max %lld ms), "
-		    "shown >1 frame late %u (max %lld ms)%s (KYTY_AVPLAYER_STATS=0 turns it off)",
+		    "shown >1 frame late %u (max %lld ms); dropped %u, decoded while skipping %u, skipped to a key frame %u "
+		    "times%s (KYTY_AVPLAYER_STATS=0 turns it off)",
 		    codec != nullptr ? codec : "?", width, height, fps, decoded, shown, CostPercent(),
 		    decoded > 0 ? busy_ms / decoded : 0.0, busy_max_ms, warmup_frames, static_cast<long long>(warmup_late_max),
 		    warmed ? "" : " [never on time]", ready_late, ready_late_frame, static_cast<long long>(ready_late_max),
-		    shown_late_frame, static_cast<long long>(shown_late_max), sync_off ? " [sync off]" : "");
+		    shown_late_frame, static_cast<long long>(shown_late_max), dropped, skipping, to_key,
+		    sync_off ? " [sync off]" : "");
 	}
 };
 

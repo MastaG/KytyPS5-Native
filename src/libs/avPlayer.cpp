@@ -838,6 +838,7 @@ public:
 				video_stats.sync_off = sync_mode != 0;
 			}
 			start_time_ms = ms;
+			segment_start_ms = ms;
 			clock_start   = std::chrono::steady_clock::now();
 			paused_extra  = {};
 			paused        = paused_after_start;
@@ -1066,13 +1067,14 @@ private:
 	}
 	void ResetNoLock(bool retain_output_buffers = false) {
 		if (video_stats.decoded > 0 && Video::StatsOn()) {
-			char line[512];
+			char line[640];
 			video_stats.Format(line, sizeof(line), video_ctx != nullptr ? video_ctx->codec->name : nullptr,
 			                   video_ctx != nullptr ? video_ctx->width : 0, video_ctx != nullptr ? video_ctx->height : 0);
 			::printf("%s\n", line);
 		}
 		video_stats      = {};
 		video_busy_ms    = 0;
+		catch_up         = {};
 		video_packets.Clear();
 		audio_packets.Clear();
 		video_frames.Clear();
@@ -1446,6 +1448,17 @@ private:
 			    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 			return r;
 		};
+		// KYTY_AVPLAYER_DROP: a key-frames-only wait ends right before a key frame's packet goes in.
+		if (prepare == &Source::PrepareVideo && Video::DropLate() && packet != nullptr &&
+		    (packet->flags & AV_PKT_FLAG_KEY) != 0 && video_id) {
+			const int64_t ts = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
+			const int64_t ms = ts != AV_NOPTS_VALUE && ts >= 0
+			                       ? static_cast<int64_t>(to_ms(ts, fmt->streams[video_id.value()]->time_base))
+			                       : -1;
+			if (catch_up.OnKeyPacket(ms)) {
+				codec->skip_frame = AVDISCARD_NONREF;
+			}
+		}
 		auto result = send();
 		if (result == AVERROR(EAGAIN)) {
 			if (!ReceiveFrames(codec, timestamp_offset, buffers, frames, prepare, kind)) {
@@ -1465,7 +1478,9 @@ private:
 	bool ReceiveFrames(AVCodecContext* codec, uint64_t timestamp_offset,
 	                   WorkQueue<std::unique_ptr<GuestBuffer>>& buffers,
 	                   WorkQueue<ReadyFrame>& frames, PrepareFrame prepare, const char* kind) {
-		const bool timed_video = prepare == &Source::PrepareVideo && Video::StatsOn();
+		const bool video       = prepare == &Source::PrepareVideo;
+		const bool timed_video = video && Video::StatsOn();
+		const bool catch_up_on = video && Video::DropLate();
 		while (!worker_stop) {
 			AVFrame* frame = av_frame_alloc();
 			if (frame == nullptr) {
@@ -1485,6 +1500,10 @@ private:
 				LOGF("\t avcodec_receive_frame %s failed: %s\n", kind, fferr(result).c_str());
 				av_frame_free(&frame);
 				return false;
+			}
+			if (catch_up_on && CatchUpDrops(codec, frame, timestamp_offset, timed_video)) {
+				av_frame_free(&frame);
+				continue;
 			}
 			auto buffer = buffers.WaitPop(worker_stop);
 			if (!buffer) {
@@ -1514,6 +1533,37 @@ private:
 			av_frame_free(&frame);
 		}
 		return false;
+	}
+	// KYTY_AVPLAYER_DROP (avPlayerVideo.h), decoder thread: true when this decoded video frame is too late to show; sets
+	// what the decoder skips from the next packet on.
+	bool CatchUpDrops(AVCodecContext* codec, const AVFrame* frame, uint64_t timestamp_offset, bool timed_video) {
+		const int64_t pts = frame->best_effort_timestamp != AV_NOPTS_VALUE ? frame->best_effort_timestamp : frame->pts;
+		if (pts == AV_NOPTS_VALUE || !video_id) {
+			return false;
+		}
+		const auto           due = to_ms(pts, fmt->streams[video_id.value()]->time_base) + timestamp_offset;
+		Video::CatchUp::Step step;
+		{
+			std::lock_guard lock(mutex);
+			if (due < segment_start_ms) {
+				return false; // lead-in from the key frame before a seek target: not late, not judged
+			}
+			const bool timed = state == State::Playing && !paused;
+			step = catch_up.Decide(timed ? static_cast<int64_t>(CurrentTimeNoLock()) - static_cast<int64_t>(due) : 0,
+			                       video_stats.frame_ms, timed);
+			if (timed_video) {
+				video_stats.skipping += step.skip != Video::CatchUp::Skip::None ? 1 : 0;
+				video_stats.to_key = catch_up.to_key;
+				if (step.drop) {
+					video_stats.OnDropped(video_busy_ms);
+					video_busy_ms = 0;
+				}
+			}
+		}
+		codec->skip_frame = step.skip == Video::CatchUp::Skip::NonKey   ? AVDISCARD_NONKEY
+		                    : step.skip == Video::CatchUp::Skip::NonRef ? AVDISCARD_NONREF
+		                                                                : AVDISCARD_DEFAULT;
+		return step.drop;
 	}
 	uint32_t Width(AVStream* s) const {
 		return use_vdec2 ? static_cast<uint32_t>(s->codecpar->width)
@@ -1802,6 +1852,8 @@ private:
 	AVFrame*                                 sws_frame      = nullptr; // NV12 frame kept for sws_scale output
 	Video::VideoStats                        video_stats;           // this video's, under `mutex` (avPlayerVideo.h)
 	double                                   video_busy_ms  = 0;    // decoder thread only: time since the last frame
+	Video::CatchUp                           catch_up;              // decoder thread only (KYTY_AVPLAYER_DROP)
+	uint64_t                                 segment_start_ms = 0;  // under `mutex`: where this segment was started
 	std::optional<Video::NewDecoderThreads>  video_decoder_threads; // the idle ones of video_ctx, under `mutex`
 	int                                      sws_src_width  = 0;
 	int                                      sws_src_height = 0;
