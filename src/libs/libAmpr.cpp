@@ -1712,21 +1712,35 @@ public:
 			}
 		}
 		m_cv.notify_all();
-		m_poll_events.fetch_add(1, std::memory_order_release);
-		m_poll_cv.notify_all();
+		if (SinglePoller()) {
+			m_poll_events.fetch_add(1, std::memory_order_release);
+			m_poll_cv.notify_all();
+		}
 	}
 
+	// KYTY_AMPR_SINGLE_POLLER=1, read once (superkeka#68, MastaG cfe7ad12): one waiting worker polls every 100 us, the
+	// others sleep on m_poll_cv. Unset: every waiting worker polls, and NotifyWorkers and HandPoll are m_cv.notify_all
+	// and nothing, as before.
+	static bool SinglePoller() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_AMPR_SINGLE_POLLER");
+			return v != nullptr && v[0] == '1';
+		}();
+		return on;
+	}
 	// Every m_cv.notify_all of the workers' loop: a waiting worker asleep while another one polls (m_poll_cv) wakes too,
 	// as it did on m_cv before (MastaG's tree does this in Wake(), with superkeka ecdcf1e4's m_events, not in this tree).
 	void NotifyWorkers() {
 		m_cv.notify_all();
-		m_poll_events.fetch_add(1, std::memory_order_release);
-		m_poll_cv.notify_all();
+		if (SinglePoller()) {
+			m_poll_events.fetch_add(1, std::memory_order_release);
+			m_poll_cv.notify_all();
+		}
 	}
 	// Under m_mutex, before a worker leaves for work or sleeps without polling: a waiting worker that slept while it
 	// polled takes the polling over, so a met wait is still seen within 100 us.
 	void HandPoll() {
-		if (m_poll_sleepers != 0 && !m_polling) {
+		if (SinglePoller() && m_poll_sleepers != 0 && !m_polling) {
 			m_poll_cv.notify_one();
 		}
 	}
@@ -2286,7 +2300,7 @@ private:
         if (m_engine == Engine::Apr && direct && direct[0]=='1') Common::SetArchiveHostWorker(true);
 		std::unique_lock lock(m_mutex);
 		while (!stop.stop_requested()) {
-			const uint64_t seen    = m_poll_events.load(std::memory_order_acquire);
+			const uint64_t seen    = SinglePoller() ? m_poll_events.load(std::memory_order_acquire) : 0;
 			bool           waiting = false;
 			Submission*    barrier = nullptr;
 			for (size_t p = 0; p < m_queues.size() && barrier == nullptr; p++) {
@@ -2435,11 +2449,10 @@ private:
 			auto queue = std::find_if(m_pieces.begin(), m_pieces.end(), [](const auto& pieces) { return !pieces.empty(); });
 			if (queue == m_pieces.end()) {
 				const auto moved = [&] { return stop.stop_requested() || m_poll_events.load(std::memory_order_acquire) != seen; };
-				// One waiting worker polls (100 us) for a wait to be met (superkeka #68, txjc); the other waiting workers sleep
-				// until an event, or until the poller leaves for work or stops waiting and hands the polling on (HandPoll).
-				// KYTY_APR_ONE_POLLER=0 (live): every waiting worker polls, as before.
-				static const Common::Live::Int one_poller("KYTY_APR_ONE_POLLER", 1);
-				if (waiting && one_poller.Get() == 0) {
+				// KYTY_AMPR_SINGLE_POLLER=1: one waiting worker polls (100 us) for a wait to be met (superkeka #68, txjc); the
+				// other waiting workers sleep until an event, or until the poller leaves for work or stops waiting and hands
+				// the polling on (HandPoll). Unset: every waiting worker polls, as before.
+				if (waiting && !SinglePoller()) {
 					m_cv.wait_for(lock, std::chrono::microseconds(100));
 				} else if (waiting && !m_polling) {
 					m_polling = true;
