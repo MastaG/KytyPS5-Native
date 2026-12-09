@@ -1768,15 +1768,13 @@ static int KYTY_SYSV_ABI KernelDebugOutText(int channel, const char* text) {
 		return KERNEL_ERROR_EFAULT;
 	}
 
-	constexpr size_t  DEBUG_TEXT_LIMIT = 0x10000;
-	const auto*       nul              = static_cast<const char*>(std::memchr(text, '\0', DEBUG_TEXT_LIMIT));
-	const size_t      len              = (nul != nullptr ? static_cast<size_t>(nul - text) : DEBUG_TEXT_LIMIT);
-	const std::string copied(text, len);
+	// One fprintf per call: stdio locks stderr for the whole call, so lines from different threads do not
+	// interleave, and stderr is unbuffered, so no fflush is needed.
+	constexpr int DEBUG_TEXT_LIMIT = 0x10000;
+	const auto*   nul              = static_cast<const char*>(std::memchr(text, '\0', DEBUG_TEXT_LIMIT));
+	const int     len              = (nul != nullptr ? static_cast<int>(nul - text) : DEBUG_TEXT_LIMIT);
 
-	static Common::Mutex    s_debug_output_mutex;
-	const Common::LockGuard lock(s_debug_output_mutex);
-
-	if (std::fprintf(stderr, "[debug:%d] %s", channel, copied.c_str()) < 0 || std::fflush(stderr) != 0) {
+	if (std::fprintf(stderr, "[debug:%d] %.*s", channel, len, text) < 0) {
 		return KERNEL_ERROR_EIO;
 	}
 
@@ -3685,7 +3683,12 @@ LIB_DEFINE(InitLibKernel_1) {
 	LIB_FUNC("iKJMWrAumPE", LibKernel::getargc);
 	LIB_FUNC("NNtFaKJbPt0", LibKernel::close);
 	LIB_FUNC("OMDRKKAZ8I4", LibKernel::KernelDebugRaiseException);
-	LIB_FUNC("9JYNqN6jAKI", LibKernel::KernelDebugOutText);
+	// KYTY_LOG_DEBUG_OUT=1, read once here: KernelDebugOutText (9JYNqN6jAKI, KytyPS5#2726) is exported and prints the
+	// guest's debug text to stderr. Unset: the NID is not exported and the title gets the unresolved-import stub, as
+	// before the port.
+	if (const char* v = std::getenv("KYTY_LOG_DEBUG_OUT"); v != nullptr && v[0] == '1') {
+		LIB_FUNC("9JYNqN6jAKI", LibKernel::KernelDebugOutText);
+	}
 	LIB_FUNC("Ou3iL1abvng", LibKernel::stack_chk_fail);
 	LIB_FUNC("p5EcQeEeJAE", LibKernel::KernelRtldSetApplicationHeapAPI);
 	LIB_FUNC("pB-yGZ2nQ9o", LibKernel::KernelSetThreadAtexitCount);
