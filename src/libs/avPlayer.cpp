@@ -33,6 +33,7 @@ extern "C" {
 #include <libavformat/avio.h>
 #include <libavutil/avutil.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/pixdesc.h>
 #include <libavutil/pixfmt.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
@@ -1514,11 +1515,14 @@ private:
 		}
 		AVFrame* nv12 = src;
 		AVFrame* tmp  = nullptr; // the old path's per-frame NV12 frame, freed below
-		// Default: yuv420p goes straight into the guest buffer; other formats go through sws_scale into one NV12 frame
-		// kept for the stream. KYTY_AVPLAYER_CONVERT=sws: a new NV12 frame for every decoded frame, as before
-		// (avPlayerVideo.h). The same bytes reach the guest either way.
+		// Default: yuv420p, and yuvj420p of a full-range stream, go straight into the guest buffer; other formats go
+		// through sws_scale into one NV12 frame kept for the stream. KYTY_AVPLAYER_CONVERT=sws: a new NV12 frame for every
+		// decoded frame, as before (avPlayerVideo.h).
 		const bool keep_frame = Video::ConvertDirect();
-		const bool direct     = keep_frame && src->format == AV_PIX_FMT_YUV420P;
+		// What the guest is told (FillVideoEx): full range when the stream says so.
+		const bool full_range = s->codecpar->color_range == AVCOL_RANGE_JPEG;
+		const bool direct     = keep_frame && (src->format == AV_PIX_FMT_YUV420P ||
+		                                      (src->format == AV_PIX_FMT_YUVJ420P && full_range));
 		if (!direct && src->format != AV_PIX_FMT_NV12) {
 			AVFrame* out = nullptr;
 			if (keep_frame) {
@@ -1562,6 +1566,12 @@ private:
 				sws_src_width  = src->width;
 				sws_src_height = src->height;
 				sws_src_format = src->format;
+				if (keep_frame && sws != nullptr) {
+					const auto* d       = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(src->format));
+					const bool  src_full = src->color_range == AVCOL_RANGE_JPEG ||
+					                      (d != nullptr && std::string_view(d->name).starts_with("yuvj"));
+					Video::MatchOutputRange(sws, src_full, full_range);
+				}
 			}
 			if (sws == nullptr) {
 				av_frame_free(&tmp);

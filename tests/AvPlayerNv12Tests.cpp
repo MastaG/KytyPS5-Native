@@ -141,6 +141,56 @@ TEST(AvPlayerNv12, FrameSmallerThanTheStream) {
 	ExpectSame({641, 361, 2048, 1088, 16}, 15);
 }
 
+TEST(AvPlayerNv12, FullRangeKeepsItsValues) {
+	// yuvj420p of a stream reported full range goes straight through: luma 0 and 255 stay, padding is full-range black.
+	AVFrame* src = RandomYuv420p(64, 64, 16);
+	src->format  = AV_PIX_FMT_YUVJ420P;
+	const Case k = Player(64, 64, 0);
+	const auto b = NewPath(src, k);
+	for (int y = 0; y < 64; y++) {
+		for (int x = 0; x < 64; x++) {
+			ASSERT_EQ(b[static_cast<size_t>(y) * k.pitch + x], src->data[0][y * src->linesize[0] + x]);
+		}
+		ASSERT_EQ(b[static_cast<size_t>(y) * k.pitch + 64], 0);
+	}
+	av_frame_free(&src);
+}
+
+TEST(AvPlayerNv12, SwsKeepsFullRangeWhenTold) {
+	// A full-range format sws_scale still converts (4:2:2): with MatchOutputRange(full, full) luma 0 and 255 stay.
+	AVFrame* s = av_frame_alloc();
+	s->format  = AV_PIX_FMT_YUVJ422P;
+	s->width   = 64;
+	s->height  = 64;
+	ASSERT_GE(av_frame_get_buffer(s, 0), 0);
+	for (int y = 0; y < 64; y++) {
+		for (int x = 0; x < 64; x++) {
+			s->data[0][y * s->linesize[0] + x] = x < 32 ? 0 : 255;
+		}
+		for (int x = 0; x < 32; x++) {
+			s->data[1][y * s->linesize[1] + x] = 128;
+			s->data[2][y * s->linesize[2] + x] = 128;
+		}
+	}
+	AVFrame* d = av_frame_alloc();
+	d->format  = AV_PIX_FMT_NV12;
+	d->width   = 64;
+	d->height  = 64;
+	ASSERT_GE(av_frame_get_buffer(d, 0), 0);
+	SwsContext* sws = sws_getContext(64, 64, AV_PIX_FMT_YUVJ422P, 64, 64, AV_PIX_FMT_NV12, SWS_FAST_BILINEAR, nullptr,
+	                                 nullptr, nullptr);
+	ASSERT_NE(sws, nullptr);
+	sws_scale(sws, s->data, s->linesize, 0, 64, d->data, d->linesize);
+	EXPECT_EQ(d->data[0][60], 235) << "what the old path gave: limited range";
+	ASSERT_TRUE(Video::MatchOutputRange(sws, true, true));
+	sws_scale(sws, s->data, s->linesize, 0, 64, d->data, d->linesize);
+	EXPECT_EQ(d->data[0][5], 0);
+	EXPECT_EQ(d->data[0][60], 255);
+	sws_freeContext(sws);
+	av_frame_free(&s);
+	av_frame_free(&d);
+}
+
 TEST(AvPlayerNv12, DifferentPlaneStridesMatch) {
 	// Decoders can hand over U and V planes with different strides, all wider than the picture.
 	const int    w = 99, h = 51, cw = (w + 1) / 2, ch = (h + 1) / 2;
