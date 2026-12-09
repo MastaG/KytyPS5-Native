@@ -3474,14 +3474,20 @@ bool KeepTaaHashesWanted() {
 	}();
 	return v;
 }
-bool CompositeKeepsTaa() {
+// KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1 alone: constant for the session.
+bool CompositeKeepsTaaEveryFrame() {
 	static const bool v = [] {
 		const char* e = std::getenv("KYTY_UPSCALER_COMPOSITE_KEEP_TAA");
 		return e != nullptr && e[0] == '1';
 	}();
-	if (!Prof().taa_composite_table) return false;
-	if (v) return true;
-	if (!KeepTaaHashesWanted()) return false;
+	return v && Prof().taa_composite_table;
+}
+// Whether the next TAA invocation keeps the title's TAA (decided there, latched in g_composite_kept_taa). Time
+// dependent with keep_taa_shader_hashes: the later uses for the same frame (despeckle, HLX jitter) read the latch,
+// not this, or a listed pass running after the TAA would flip them for a frame whose TAA was skipped.
+bool CompositeKeepsTaa() {
+	if (CompositeKeepsTaaEveryFrame()) return true;
+	if (!Prof().taa_composite_table || !KeepTaaHashesWanted()) return false;
 	const double until = g_keep_taa_until.load(std::memory_order_relaxed);
 	return until != 0 && MonoSec() < until;
 }
@@ -4869,7 +4875,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 				continue;
 			}
 			WriteCopyTable(t, s->res[i].t, g_dev.hlx[i]);
-			if (i == kColor && s->stage == 5 && Prof().taa_composite_table && !CompositeKeepsTaa() && !g_composite_kept_taa.load(std::memory_order_relaxed) && DespeckleWanted() &&
+			if (i == kColor && s->stage == 5 && Prof().taa_composite_table && !CompositeKeepsTaaEveryFrame() && !g_composite_kept_taa.load(std::memory_order_relaxed) && DespeckleWanted() &&
 			    CopyCode(g_dev.region[i].format) == kCodeCopy4) { // despeckle4 stores four channels, as copy4
 				static std::atomic<bool> noted {false};
 				const bool glint = DespeckleMode() == 2;
@@ -5105,7 +5111,8 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 		SetField<uint32_t>(frame, 0x700, g_dev.region[kOutput].w);
 		SetField<uint32_t>(frame, 0x704, g_dev.region[kOutput].h);
 		SetField<float>(frame, 0x72c, 1.0f); // scene has already passed through exposure/post-processing
-		if (CompositeKeepsTaa() || g_composite_kept_taa.load(std::memory_order_relaxed)) { // the title's TAA resolved the jitter already
+		// (the latch, not CompositeKeepsTaa(): with keep_taa_shader_hashes that can turn true after this frame's TAA ran)
+		if (CompositeKeepsTaaEveryFrame() || g_composite_kept_taa.load(std::memory_order_relaxed)) { // the title's TAA resolved the jitter already
 			SetField<float>(frame, 0x6e8, 0.0f);
 			SetField<float>(frame, 0x6ec, 0.0f);
 		}
