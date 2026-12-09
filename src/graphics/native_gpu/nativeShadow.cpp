@@ -999,6 +999,13 @@ bool EnvIs(const char* name, const char* value) {
 	return v != nullptr && std::strcmp(v, value) == 0;
 }
 
+// KYTY_VO_KEEP_DCC=1, read once: a video-out buffer registered again as the same surface keeps the DCC state
+// learned for it (superkeka#39, Ghost of Yotei after a graphics-mode change). Unset: the state is reset.
+static bool VoKeepDcc() {
+	static const bool on = EnvOn("KYTY_VO_KEEP_DCC");
+	return on;
+}
+
 // KYTY_NATIVE_GPU_ACB_IRQ=0, read once (asked per compute submission).
 static bool AcbIrqOff() {
 	static const bool off = EnvIs("KYTY_NATIVE_GPU_ACB_IRQ", "0");
@@ -2513,8 +2520,9 @@ public:
 		// A buffer registered again as the same surface keeps how the title drew it with DCC: that is learned when
 		// the title next sets up the target, which a title that only changes its mode may not do after registering.
 		// Registered as another surface (size, format, tiling, metadata), what was learned no longer describes it.
+		// Opt-in (KYTY_VO_KEEP_DCC=1); unset, every registration starts without DCC state, as before.
 		const auto&    old   = slot.surface;
-		const bool     same  = old.address == s.address && old.size == s.size && old.metadata == s.metadata &&
+		const bool     same  = VoKeepDcc() && old.address == s.address && old.size == s.size && old.metadata == s.metadata &&
 		                       old.metadata_size == s.metadata_size && old.width == s.width && old.height == s.height &&
 		                       old.format == s.format && old.tile_mode == s.tile_mode;
 		const uint64_t dcc   = same ? slot.dcc.load(std::memory_order_relaxed) : 0;
