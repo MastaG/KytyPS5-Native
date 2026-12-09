@@ -82,6 +82,11 @@ void SetAxis(int id, Axis axis, int value);
 void SetRightStick(int id, int x, int y);
 // A host input controller touch also presses the touch pad button unless click is false.
 void SetTouchPad(int id, int finger, bool down, float x, float y, bool click = true);
+// A touch on touchpad `touchpad` (SDL numbering) of a pad with `touchpads` touchpads, as the game's touch pad sees
+// it (KYTY_PAD_TRACKPADS).
+void SetGamepadTouchPad(int id, int touchpads, int touchpad, int finger, bool down, float x, float y);
+// Whether a pad with `touchpads` touchpads has its two trackpads split over the touch pad (both click it).
+bool SplitTrackpads(int touchpads);
 void SetSensor(int id, Sensor sensor, const float* data, uint64_t time_us);
 void ToggleGyroEmulation(int id);
 void ResetInputState();

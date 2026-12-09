@@ -1471,6 +1471,40 @@ void SetTouchPad(int id, int finger, bool down, float x, float y, bool click) {
 	}
 }
 
+// KYTY_PAD_TRACKPADS, for a pad with two trackpads (Steam Controller (2026), Steam Deck). split (default): the left
+// trackpad is the left half of the DualSense touch pad (finger 0), the right one the right half (finger 1), and a click
+// of either clicks the touch pad, so a title that tells left from right clicks gets both. single: the left trackpad is
+// the whole touch pad and the right one does nothing (before this switch).
+bool SplitTrackpads(int touchpads) {
+	static const bool split = [] {
+		const char*       v = std::getenv("KYTY_PAD_TRACKPADS");
+		const std::string s = v != nullptr ? v : "";
+		if (s == "single") {
+			std::fprintf(stderr, "pad: KYTY_PAD_TRACKPADS=single: the left trackpad is the whole touch pad\n");
+			return false;
+		}
+		if (!s.empty() && s != "split") {
+			std::fprintf(stderr, "pad: KYTY_PAD_TRACKPADS=%s not known (split, single): split\n", s.c_str());
+		}
+		return true;
+	}();
+	return split && touchpads >= 2;
+}
+
+void SetGamepadTouchPad(int id, int touchpads, int touchpad, int finger, bool down, float x, float y) {
+	if (!SplitTrackpads(touchpads)) {
+		if (touchpad == 0) {
+			SetTouchPad(id, finger, down, x, y);
+		}
+		return;
+	}
+	// One finger per trackpad.
+	if (touchpad > 1 || finger != 0) {
+		return;
+	}
+	SetTouchPad(id, touchpad, down, (static_cast<float>(touchpad) + std::clamp(x, 0.0f, 1.0f)) * 0.5f, y);
+}
+
 void SetSensor(int id, Sensor sensor, const float* data, uint64_t time_us) {
 	Common::LockGuard lock(g_router_mutex);
 	if (auto* player = PlayerForDevice(id)) {

@@ -797,6 +797,27 @@ void TestTouchWithoutClick() {
 	      "a host input touch did not press the touch pad button");
 }
 
+// KYTY_PAD_TRACKPADS unset (split): each of two trackpads is its half of the touch pad, one finger each; a pad with one
+// touch pad (DualSense) is unchanged.
+void TestSplitTrackpads() {
+	Controller controller;
+	PadData    data {};
+	Check(SplitTrackpads(2) && !SplitTrackpads(1), "two trackpads are not split by default");
+	SetGamepadTouchPad(1, 2, 0, 0, true, 1.0f, 0.5f);
+	SetGamepadTouchPad(1, 2, 1, 0, true, 0.5f, 0.5f);
+	Check(PadReadState(1, &data) == 0 && data.touch_data.touch_num == 2 && data.touch_data.touch[0].x == 960 &&
+	          data.touch_data.touch[1].x == 1440 && data.buttons == 0,
+	      "the trackpads did not land on their halves of the touch pad");
+	SetGamepadTouchPad(1, 2, 0, 0, false, 1.0f, 0.5f);
+	SetGamepadTouchPad(1, 2, 1, 1, true, 0.1f, 0.5f);
+	Check(PadReadState(1, &data) == 0 && data.touch_data.touch_num == 1 && data.touch_data.touch[0].x == 1440,
+	      "a lifted trackpad stayed down or a trackpad took a second finger");
+	SetGamepadTouchPad(1, 2, 1, 0, false, 0.5f, 0.5f);
+	SetGamepadTouchPad(1, 1, 0, 1, true, 0.5f, 0.5f);
+	Check(PadReadState(1, &data) == 0 && data.touch_data.touch_num == 1 && data.touch_data.touch[0].x == 960,
+	      "a DualSense touch was moved by the trackpad split");
+}
+
 } // namespace
 
 #ifdef KYTY_PAD_FOLLOW_TESTS
@@ -880,10 +901,23 @@ void TestMenuAssignmentPins() {
 }
 } // namespace
 
+// KYTY_PAD_TRACKPADS=single (this binary sets it): the left trackpad is the whole touch pad, the right one does nothing.
+static void TestSingleTrackpad() {
+	Controller controller;
+	PadData    data {};
+	Check(!SplitTrackpads(2), "KYTY_PAD_TRACKPADS=single still split the trackpads");
+	SetGamepadTouchPad(1, 2, 0, 0, true, 1.0f, 0.5f);
+	SetGamepadTouchPad(1, 2, 1, 0, true, 0.5f, 0.5f);
+	Check(PadReadState(1, &data) == 0 && data.touch_data.touch_num == 1 && data.touch_data.touch[0].x == 1920,
+	      "single: the left trackpad is not the whole touch pad, or the right one touched it");
+}
+
 int main() {
 	setenv("KYTY_PAD_FOLLOW", "input", 1);
+	setenv("KYTY_PAD_TRACKPADS", "single", 1);
 	setenv("KYTY_PAD_FOLLOW_IDLE_MS", "2000", 1);
 	Config::Initialize();
+	TestSingleTrackpad();
 	TestFollowOnDisconnect();
 	TestFollowOnInput();
 	TestFollowLeavesCoopAlone();
@@ -908,6 +942,7 @@ int main() {
 	TestTriggerEffectState();
 	TestUnreadPressSurvivesStickBurst();
 	TestTouchWithoutClick();
+	TestSplitTrackpads();
 	TestMultiplayerRouting();
 	TestDedicatedKeyboardOutputs();
 	Config::Shutdown();

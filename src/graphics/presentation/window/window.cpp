@@ -697,6 +697,19 @@ void WindowContext::ProcessEvent(double time_s) {
 
 			c.id                = event->gbutton.which;
 			c.button            = event->gbutton.button;
+			// Split trackpads (KYTY_PAD_TRACKPADS): the right trackpad's click (misc2 on a Steam Controller (2026) and a
+			// Steam Deck) clicks the touch pad as the left one's does; the click lasts while either is down.
+			if (c.button == SDL_GAMEPAD_BUTTON_TOUCHPAD || c.button == SDL_GAMEPAD_BUTTON_MISC2) {
+				auto* pad = SDL_GetGamepadFromID(c.id);
+				if (pad != nullptr && Controller::SplitTrackpads(SDL_GetNumGamepadTouchpads(pad))) {
+					const auto other = c.button == SDL_GAMEPAD_BUTTON_TOUCHPAD ? SDL_GAMEPAD_BUTTON_MISC2
+					                                                            : SDL_GAMEPAD_BUTTON_TOUCHPAD;
+					if (!event->gbutton.down && SDL_GetGamepadButton(pad, other)) {
+						break;
+					}
+					c.button = SDL_GAMEPAD_BUTTON_TOUCHPAD;
+				}
+			}
 			c.axis_id           = SDL_GAMEPAD_AXIS_INVALID;
 			c.axis_value        = 0;
 			c.down              = event->gbutton.down;
@@ -717,12 +730,15 @@ void WindowContext::ProcessEvent(double time_s) {
 		case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
 		case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
 		case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
-			if (event->gtouchpad.touchpad == 0) {
-				Controller::SetTouchPad(event->gtouchpad.which, event->gtouchpad.finger,
-				                        event->gtouchpad.type != SDL_EVENT_GAMEPAD_TOUCHPAD_UP,
-				                        event->gtouchpad.x, event->gtouchpad.y);
-			}
+		{
+			auto*     pad       = SDL_GetGamepadFromID(event->gtouchpad.which);
+			const int touchpads = pad != nullptr ? SDL_GetNumGamepadTouchpads(pad) : 1;
+			Controller::SetGamepadTouchPad(event->gtouchpad.which, touchpads, event->gtouchpad.touchpad,
+			                               event->gtouchpad.finger,
+			                               event->gtouchpad.type != SDL_EVENT_GAMEPAD_TOUCHPAD_UP,
+			                               event->gtouchpad.x, event->gtouchpad.y);
 			break;
+		}
 
 		case SDL_EVENT_GAMEPAD_SENSOR_UPDATE: {
 			const auto& sensor = event->gsensor;
