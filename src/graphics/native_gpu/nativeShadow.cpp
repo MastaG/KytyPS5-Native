@@ -108,6 +108,28 @@ struct RewindReleaseScope {
 };
 std::atomic<uint64_t> g_stream_slices {0};
 std::atomic<uint64_t> g_stream_yields {0};
+// superkeka#62's two gfx-ring fairness parts, each read once, both off by default:
+// KYTY_NATIVE_GPU_STREAM_SLICE=1: an open gfx stream ends at a chunk boundary once its slice reaches
+//   KYTY_NATIVE_GPU_STREAM_SLICE_{DW,WORK,MS} (20480 guest dwords, 240 draws + 4 x dispatches, 4 ms) or presentation
+//   hints (ShadowYieldGfxRing), and the next chunk heads a new stream; with CP shadowing in Load mode a guest
+//   segment is also cut at SLICE_DW, and the split keeps SET_PREDICATION ranges whole (SplitDcbChunks). Unset: the
+//   chunks and the stream are as before.
+// KYTY_NATIVE_GPU_REWIND_RELEASE=1: an open stream ends before TranslateChunks' inlining sleeps on a REWIND the title
+//   has not set valid, and a finished previous DCB's stream is flushed before the inlining. Unset: as before.
+static bool StreamSliceOn() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_STREAM_SLICE");
+		return v != nullptr && v[0] == '1';
+	}();
+	return on;
+}
+static bool RewindReleaseOn() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_REWIND_RELEASE");
+		return v != nullptr && v[0] == '1';
+	}();
+	return on;
+}
 // KYTY_NATIVE_GPU_REWIND_STREAM=1: a DCB cut at a REWIND keeps its stream open for the rest (LabelPipeline::Work).
 // Live (common/liveFlags.h); on by default.
 static bool RewindStreamOn() {
@@ -3643,7 +3665,13 @@ public:
 				             static_cast<double>(g_rewind_stop_max_us.exchange(0)) / 1e3);
 				g_rewind_stops.store(0);
 			}
-			if (m_stream_chunks != 0 || m_stream_fallbacks != 0) {
+			if ((m_stream_chunks != 0 || m_stream_fallbacks != 0) && !StreamSliceOn()) {
+				std::fprintf(stderr,
+				             "native shadow: streamed DCB chunks so far: %llu, chains ended early for want of a slot: %llu, "
+				             "%.1f ms waited for the CP to free a trampoline, %llu ended for a slot wait\n",
+				             static_cast<unsigned long long>(m_stream_chunks), static_cast<unsigned long long>(m_stream_fallbacks),
+				             m_stream_wait_s * 1e3, static_cast<unsigned long long>(m_stream_breaks));
+			} else if (m_stream_chunks != 0 || m_stream_fallbacks != 0) {
 				std::fprintf(stderr,
 				             "native shadow: streamed DCB chunks so far: %llu, slices: %llu (%llu present yields), "
 				             "chains ended early for want of a slot: %llu, "
@@ -7350,7 +7378,9 @@ private:
 			if (m_stream == StreamState::Cont) {
 				PublishStreamLocked(m_stream_pending, 0, 0);
 				m_stream = StreamState::Off;
-				m_cp_stream_on = false;
+				if (StreamSliceOn()) {
+					m_cp_stream_on = false; // as at the other chain ends (superkeka#62)
+				}
 				m_stream_breaks++;
 				m_stream_block_breaks++;
 				// KYTY_NATIVE_GPU_STREAM_REHEAD: no CP waits for this chain any more; the DCB's next chunk heads a new one.
@@ -7366,11 +7396,13 @@ private:
 		// Never keep gfx_0.0.0 parked on a stream trampoline if FlattenIndirectBuffers has to sleep on an
 		// unvalidated REWIND (WaitRewindValid). Only where the inlining runs without m_mutex (RewindReleaseScope):
 		// Submit inlines under it, and EndOpenStream takes it.
-		SetBeforeRewindWait([] {
-			if (t_rewind_release) {
-				Shadow::Instance().EndOpenStream();
-			}
-		});
+		if (RewindReleaseOn()) {
+			SetBeforeRewindWait([] {
+				if (t_rewind_release) {
+					Shadow::Instance().EndOpenStream();
+				}
+			});
+		}
 		{
 			volatile uint8_t* sc = m_submitter->ScratchCpu();
 			*reinterpret_cast<volatile uint32_t*>(sc + kExitAbortOffset) = 0;
@@ -9165,10 +9197,13 @@ private:
 				WorkPrep();
 			}).detach();
 		}
-		std::fprintf(stderr,
-		             "native shadow: gfx ring fairness: rewind_stream=%s, "
-		             "slice=%u dw / %u work / %.1f ms (KYTY_NATIVE_GPU_STREAM_SLICE_{DW,WORK,MS})\n",
-		             RewindStreamOn() ? "on" : "off", m_slice_dw, m_slice_work, m_slice_ms);
+		if (StreamSliceOn() || RewindReleaseOn()) {
+			std::fprintf(stderr,
+			             "native shadow: gfx ring fairness: rewind_stream=%s, rewind_release=%s, slice=%s %u dw / %u work / %.1f ms "
+			             "(KYTY_NATIVE_GPU_STREAM_SLICE_{DW,WORK,MS})\n",
+			             RewindStreamOn() ? "on" : "off", RewindReleaseOn() ? "on" : "off", StreamSliceOn() ? "on" : "off",
+			             m_slice_dw, m_slice_work, m_slice_ms);
+		}
 		// The worker and the tracker are the GPU's command processor front end. KYTY_GPU_RT=1 runs them SCHED_FIFO above
 		// the audio devices: the next DCB then waits less for a CPU, but the mapping and audio threads they push aside
 		// gave longer stalls (more frames over 40 ms), so it is off by default.
@@ -9785,9 +9820,10 @@ private:
 		const bool        stream    = stream_on && !agr;
 		// Close any previous DCB's finished stream before FlattenIndirectBuffers, so an unvalidated REWIND
 		// encountered inside inlining never keeps gfx_0.0.0 parked behind a previous DCB's trampoline.
-		if (stream && !job.continues && Shadow::Instance().StreamActive()) {
+		if (RewindReleaseOn() && stream && !job.continues && Shadow::Instance().StreamActive()) {
 			PumpAndFlush();
 		}
+		const bool slice = stream && StreamSliceOn();
 		auto& flat   = m_chunk_flat;
 		auto& source = m_chunk_source;
 		auto& marks  = m_chunk_marks;
@@ -9824,8 +9860,39 @@ private:
 			source.push_back(SourcePiece {0, job.size_dw, reinterpret_cast<uint64_t>(job.buffer)});
 		}
 		auto& chunks = m_chunk_bounds; // [begin, end) at packet boundaries
-		const uint32_t max_guest_chunk = (stream && Shadow::Instance().CpShadowLoadActive()) ? m_slice_dw : 0u;
-		SplitDcbChunks(whole, marks, m_chunk_guest, kGuestChunkMin, m_chunk_dw, max_guest_chunk, &chunks);
+		if (slice) {
+			const uint32_t max_guest_chunk = Shadow::Instance().CpShadowLoadActive() ? m_slice_dw : 0u;
+			SplitDcbChunks(whole, marks, m_chunk_guest, kGuestChunkMin, m_chunk_dw, max_guest_chunk, &chunks);
+		} else {
+			chunks.clear();
+			uint32_t begin = 0, cond_until = 0;
+			size_t   next_mark = 0;
+			for (uint32_t dw = 0; dw < whole.size();) {
+				const uint32_t header = whole[dw];
+				// The filler NOP (count 0x3fff), which libSceAgc writes too (AgcCbNop of one dword), is one dword.
+				const uint32_t size   = (header >> 30u) != 3u || (header & 0x3fffff00u) == 0x3fff1000u ? 1u : ((header >> 16u) & 0x3fffu) + 2u;
+				if ((header >> 30u) == 3u && ((header >> 8u) & 0xffu) == 0x22u && size >= 5) { // COND_EXEC: EXEC_COUNT dwords follow
+					cond_until = std::max(cond_until, dw + size + (whole[dw + 4] & 0x3fffu));
+				}
+				// WaitUntilSafeForRendering: its label wait, libSceAgc's end marker and the padding stay in one chunk. The
+				// translator leaves the wait to Kyty's command processor only when it sees the padding follow; cut off from
+				// it, the wait would hold the GPU on a label the frame's own flip, reserved when it was recorded, keeps at 1.
+				if (const uint32_t group = WaitFlipGroupDw(whole, dw); group != 0) {
+					cond_until = std::max(cond_until, dw + group);
+				}
+				dw += size;
+				while (next_mark < marks.size() && marks[next_mark] < dw) {
+					next_mark++;
+				}
+				const bool at_cut = m_chunk_guest ? next_mark < marks.size() && marks[next_mark] == dw && dw - begin >= kGuestChunkMin
+				                                  : dw - begin >= m_chunk_dw;
+				if (at_cut && dw >= cond_until && dw < whole.size()) {
+					chunks.emplace_back(begin, dw);
+					begin = dw;
+				}
+			}
+			chunks.emplace_back(begin, static_cast<uint32_t>(whole.size()));
+		}
 		static const bool compare = EnvOn("KYTY_NATIVE_GPU_CHUNK_COMPARE");
 		static bool       compared = false;
 		auto              dump     = [](const std::string& name, std::span<const uint32_t> data) {
@@ -9891,10 +9958,10 @@ private:
 		} stream_end {stream && !keep_open};
 		uint64_t slice_dw   = 0;
 		uint32_t slice_work = 0;
-		double   slice_t0   = NowSecShadow();
-		uint64_t yield_seen = g_gfx_yield_seq.load(std::memory_order_acquire);
+		double   slice_t0   = slice ? NowSecShadow() : 0.0;
+		uint64_t yield_seen = slice ? g_gfx_yield_seq.load(std::memory_order_acquire) : 0;
 		for (size_t c = 0; c < chunks.size(); c++) {
-			if (c > 0 && stream && !Shadow::Instance().StreamActive() && queue.empty()) {
+			if (c > 0 && slice && !Shadow::Instance().StreamActive() && queue.empty()) {
 				// The previous slice ended cleanly via StreamFinal(): start a fresh stream head for the
 				// remaining chunks (or let the final chunk run as a standalone CS when !keep_open).
 				if (c + 1 < chunks.size() || keep_open) {
@@ -9919,7 +9986,8 @@ private:
 			// its last ones, and GT7's first chunked frame hung with vertex waves stuck exporting.
 			// In a stream the chunks after the head carry on in the same IB: no preamble at all; a new
 			// slice head (StreamState::Head or standalone Off) gets its gated hardware shadow preamble.
-			const bool continues = (c > 0 || cont_stream) && stream && Shadow::Instance().StreamContActive();
+			const bool continues = (c > 0 || cont_stream) && stream &&
+			                       (slice ? Shadow::Instance().StreamContActive() : Shadow::Instance().StreamActive());
 			if (!agr) {
 				Shadow::Instance().SetPreambleFromStart(true);
 				Shadow::Instance().SetNoPreamble(continues);
@@ -9953,8 +10021,10 @@ private:
 			if (compare_this) {
 				dump("chunkcmp_" + std::to_string(c) + ".bin", r.ib);
 			}
-			slice_dw += (ce - cb);
-			slice_work += r.stats.draws + 4u * r.stats.dispatches;
+			if (slice) {
+				slice_dw += (ce - cb);
+				slice_work += r.stats.draws + 4u * r.stats.dispatches;
+			}
 			done->tail.insert(done->tail.end(), r.cpu_tail.begin(), r.cpu_tail.end());
 			PushPieces(r, c + 1 == chunks.size() ? done : nullptr, queue);
 			if (c + 1 < chunks.size()) {
@@ -9962,7 +10032,7 @@ private:
 				// guest-dword, draw/dispatch, or wall-time quantum, or when presentation hints it
 				// needs gfx_0.0.0. Ending via StreamFinal() writes *done and EmitCpShadowOff cleanly
 				// with zero wasted trampolines, and the next chunk reopens with gated hardware LOADs.
-				if (stream && Shadow::Instance().CpShadowLoadActive() && Shadow::Instance().StreamActive()) {
+				if (slice && Shadow::Instance().CpShadowLoadActive() && Shadow::Instance().StreamActive()) {
 					const bool yield_now = g_gfx_yield_seq.load(std::memory_order_acquire) != yield_seen;
 					const bool slice_full = (m_slice_dw != 0 && slice_dw >= m_slice_dw) ||
 					                        (m_slice_work != 0 && slice_work >= m_slice_work) ||
@@ -11122,7 +11192,9 @@ void ShadowNoteDcbSubmit() {
 }
 
 void ShadowYieldGfxRing() {
-	g_gfx_yield_seq.fetch_add(1, std::memory_order_release);
+	if (StreamSliceOn()) {
+		g_gfx_yield_seq.fetch_add(1, std::memory_order_release);
+	}
 }
 
 void ShadowFlipStats(double present_seconds) {

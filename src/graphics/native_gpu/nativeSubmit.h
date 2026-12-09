@@ -92,17 +92,17 @@ public:
 	// Allocates a context and the IB buffer on `drm_fd`. Returns nullptr on failure. With `gem` and
 	// KYTY_NATIVE_GPU_KFD_QUEUES=1 the IB buffer is a KFD buffer, so KFD queues can run IBs from it too.
 	static NativeSubmitter* Create(int drm_fd, GemBacking* gem = nullptr) {
-		// Run native gfx submissions at LOW DRM scheduler priority by default so normal-priority
-		// Vulkan present copies (RADV) and high-priority compositor frames (KWin/gamescope)
-		// preempt queued native slices at every CS boundary on Linux drm_sched instead of waiting
-		// behind an entire frame. Unprivileged processes may request <= NORMAL (no CAP_SYS_NICE).
-		// KYTY_NATIVE_GPU_CTX_PRIORITY=normal restores the old priority; =very_low uses VERY_LOW.
-		int32_t     wanted_prio = -512; // AMDGPU_CTX_PRIORITY_LOW
-		const char* prio_name   = "low";
+		// KYTY_NATIVE_GPU_CTX_PRIORITY=low (superkeka#62): native submissions at LOW DRM scheduler priority, so
+		// normal-priority Vulkan present copies (RADV) and high-priority compositor frames (KWin/gamescope) preempt
+		// queued native slices at every CS boundary on drm_sched instead of waiting behind a whole frame.
+		// Unprivileged processes may request <= NORMAL (no CAP_SYS_NICE). =very_low uses VERY_LOW. Unset (or normal):
+		// the context is allocated as before, at NORMAL.
+		int32_t     wanted_prio = 0; // AMDGPU_CTX_PRIORITY_NORMAL
+		const char* prio_name   = "normal";
 		if (const char* v = std::getenv("KYTY_NATIVE_GPU_CTX_PRIORITY"); v != nullptr && v[0] != '\0') {
-			if (std::strcmp(v, "normal") == 0 || std::strcmp(v, "0") == 0) {
-				wanted_prio = 0; // AMDGPU_CTX_PRIORITY_NORMAL
-				prio_name   = "normal";
+			if (std::strcmp(v, "low") == 0) {
+				wanted_prio = -512; // AMDGPU_CTX_PRIORITY_LOW
+				prio_name   = "low";
 			} else if (std::strcmp(v, "very_low") == 0) {
 				wanted_prio = -1023; // AMDGPU_CTX_PRIORITY_VERY_LOW
 				prio_name   = "very_low";
@@ -126,8 +126,10 @@ public:
 				return nullptr;
 			}
 		}
-		std::fprintf(stderr, "NativeSubmitter: DRM context priority %s (%d) (KYTY_NATIVE_GPU_CTX_PRIORITY=low|normal)\n", prio_name,
-		             wanted_prio);
+		if (wanted_prio != 0 || std::strcmp(prio_name, "normal") != 0) {
+			std::fprintf(stderr, "NativeSubmitter: DRM context priority %s (%d) (KYTY_NATIVE_GPU_CTX_PRIORITY=low|very_low)\n",
+			             prio_name, wanted_prio);
+		}
 
 		auto* self     = new NativeSubmitter();
 		self->m_drm_fd = drm_fd;
