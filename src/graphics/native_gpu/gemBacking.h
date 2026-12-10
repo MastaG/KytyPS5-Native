@@ -864,6 +864,22 @@ public:
 		}
 		return true;
 	}
+	// Around a syscall that has the kernel write guest memory through pages it pinned (an O_DIRECT read,
+	// KYTY_APR_DIRECT=2). Such a write does not go through the page tables, so MoveBlock's write protection neither
+	// stops nor sees it: a read still running when the block's data is copied would land in the memfd pages the move
+	// then drops. Enter false: a move is about to run or running, do not write that way now (a write through the page
+	// tables faults and waits as usual). After a true Enter the move waits for Leave, so nothing between the two may
+	// touch guest memory from user space or take a lock: only the syscall.
+	static bool DirectWriteEnter() {
+		s_direct_writers.fetch_add(1, std::memory_order_seq_cst);
+		if (s_mover_wants.load(std::memory_order_seq_cst) != 0) {
+			s_direct_writers.fetch_sub(1, std::memory_order_seq_cst);
+			return false;
+		}
+		return true;
+	}
+	static void DirectWriteLeave() { s_direct_writers.fetch_sub(1, std::memory_order_seq_cst); }
+
 	[[nodiscard]] uint64_t Size() const { return m_size; }
 
 	// True when [offset, offset + size) lies in the backing. The alias covers all of it at all times,
@@ -3983,6 +3999,11 @@ private:
 	// stacks), and a thread that write-protects its own stack faults on its next push and waits for
 	// itself forever. Used for a block's promotion and for a display buffer's carve.
 	void MoveBlock(MoveJob* job) const {
+		// Direct reads into the bytes (DirectWriteEnter) finish first; new ones stay out until the move is done.
+		s_mover_wants.fetch_add(1, std::memory_order_seq_cst);
+		while (s_direct_writers.load(std::memory_order_seq_cst) != 0) {
+			::sched_yield();
+		}
 		s_promoting.fetch_add(1, std::memory_order_acq_rel);
 		for (const auto& p: job->pieces) {
 			if ((p.prot & PROT_WRITE) != 0) {
@@ -4014,6 +4035,7 @@ private:
 		}
 		job->moved = moved;
 		s_promoting.fetch_sub(1, std::memory_order_acq_rel);
+		s_mover_wants.fetch_sub(1, std::memory_order_seq_cst);
 	}
 
 	// Runs MoveBlock(job) on the mover thread (started on first use) and waits for it. Only this
@@ -4838,6 +4860,8 @@ private:
 	Bo                            m_dummy;     // GPU target of every non-resident block
 	uint8_t*                      m_dummy_cpu = nullptr;
 	static inline std::atomic<uint32_t> s_promoting {0}; // blocks being moved right now
+	static inline std::atomic<uint32_t> s_mover_wants {0};    // moves waiting for direct writers, or running
+	static inline std::atomic<uint32_t> s_direct_writers {0}; // DirectWriteEnter without its Leave yet
 	std::thread                   m_mover;      // runs MoveBlock (see there)
 	std::mutex                    m_mover_lock;
 	std::condition_variable       m_mover_cv;

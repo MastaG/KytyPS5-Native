@@ -4,6 +4,7 @@
 #include "common/archive.h"
 #include "common/aprArchiveCache.h"
 #include "common/assert.h"
+#include "common/directRead.h"
 #include "common/file.h"
 #include "common/logging/log.h"
 #include "common/stringUtils.h"
@@ -1506,9 +1507,11 @@ static uint64_t DiskReadBytes() {
 	return total;
 }
 
-// KYTY_APR_VIA_ALIAS (PreadToGuest). With KYTY_APR_DIRECT=1 files opened with O_DIRECT bypass it (see AprDirect).
+// KYTY_APR_VIA_ALIAS (PreadToGuest): buffered reads only; a direct read (KYTY_APR_DIRECT) goes to the guest's own mapping.
 static std::atomic<uint64_t> g_alias_reads {0}, g_alias_bytes {0}, g_alias_no_view {0}, g_alias_efault {0};
 static const Common::Live::Int g_apr_via_alias("KYTY_APR_VIA_ALIAS", 0);
+// KYTY_APR_DIRECT (AprHostFd)
+static const Common::Live::Int g_apr_direct("KYTY_APR_DIRECT", 0);
 [[gnu::format(printf, 1, 2)]] static void StreamLog(const char* format, ...);
 
 // "[streaming-io]" every 5 s (KYTY_LOG_STREAMING_TIMING=1): what the disk delivered, what the archive reader produced,
@@ -2003,6 +2006,18 @@ private:
 			StreamLog("[apr-alias] %llu ms window=%.2fs via_alias=%d reads=%llu MiB=%llu no_view=%llu efault=%llu\n", game_ms,
 			          now - m_timing_start, g_apr_via_alias.Get(), (unsigned long long)ar, (unsigned long long)(ab >> 20u),
 			          (unsigned long long)anv, (unsigned long long)aef);
+		}
+		if (auto& dr = Common::DirectRead::Counters(); m_engine == Engine::Apr) {
+			const uint64_t to_dst = dr.destination_bytes.exchange(0), bounced = dr.bounce_bytes.exchange(0),
+			               unpinnable = dr.unpinnable.exchange(0), gated = dr.gated.exchange(0),
+			               misaligned = dr.misaligned.exchange(0), fallbacks = dr.fallbacks.exchange(0);
+			if (to_dst + bounced + unpinnable + gated + misaligned + fallbacks != 0) {
+				StreamLog("[apr-direct] %llu ms window=%.2fs mode=%d to_destination_MiB=%llu bounced_MiB=%llu unpinnable=%llu "
+				          "gated=%llu misaligned=%llu fallbacks=%llu\n",
+				          game_ms, now - m_timing_start, g_apr_direct.Get(), (unsigned long long)(to_dst >> 20u),
+				          (unsigned long long)(bounced >> 20u), (unsigned long long)unpinnable, (unsigned long long)gated,
+				          (unsigned long long)misaligned, (unsigned long long)fallbacks);
+			}
 		}
 		if (m_engine == Engine::Apr) {
 			StreamLog(
@@ -2832,56 +2847,54 @@ static bool AdvanceCommandBuffer(uint64_t command_buffer, uint64_t record_size, 
 }
 
 #if KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS
-// (superkeka ecdcf1e4) KYTY_APR_DIRECT=1: APR reads go from the disk to the title's buffer without the page cache, as
-// the PS5's APR does (device to title memory; the console has no host cache). A big title keeps most of the BC-250's
-// RAM resident, and a buffered read path keeps refilling and evicting a page cache that cannot hold the title's
-// re-reads anyway. O_DIRECT cannot read into the title's buffers (GPU buffer mappings cannot be pinned), so each APR
-// thread reads into an aligned buffer of its own and copies. Off by default.
-// KYTY_APR_DIRECT=1 bypasses KYTY_APR_VIA_ALIAS: a file opened with O_DIRECT is read by PreadDirectToGuest, which copies
-// into the guest's mapping and never into the GEM backing's alias; only a file whose file system refuses O_DIRECT goes
-// through PreadToGuest and honours VIA_ALIAS. Both set: one log line at the first APR file open (a later live change of
-// KYTY_APR_VIA_ALIAS is not logged).
-static bool AprDirect() {
-	static const bool on = [] {
-		const char* v      = std::getenv("KYTY_APR_DIRECT");
-		const bool  direct = v != nullptr && v[0] == '1';
-		if (direct && g_apr_via_alias.Get() != 0) {
-			std::fprintf(stderr, "[apr] KYTY_APR_DIRECT=1 bypasses KYTY_APR_VIA_ALIAS=%d: O_DIRECT reads copy into the guest's "
-			                     "mapping, not the alias (only files that refuse O_DIRECT read through the alias)\n",
-			             g_apr_via_alias.Get());
-		}
-		return direct;
-	}();
-	return on;
-}
+// KYTY_APR_DIRECT (live; off by default; superkeka ecdcf1e4 brought mode 1): APR reads of plain host files go from the
+// disk to the title's buffer without the page cache (O_DIRECT, common/directRead.h), as the PS5's APR does (device to
+// title memory; the console has no host cache). A big title keeps most of the BC-250's RAM resident, and a buffered
+// read path keeps refilling and evicting a page cache that cannot hold the title's re-reads anyway.
+//   0  buffered reads (pread into the guest's memory).
+//   1  every read lands in an aligned buffer of its APR thread and is copied to the destination: no page cache, one
+//      copy as before (out of a buffer that stays in the CPU's cache instead of out of the page cache).
+//   2  the whole blocks of a read go straight into the destination, without a copy; only its partial first and last
+//      blocks go through the thread's buffer. Reads that cannot go that way are done as in mode 1: a destination that
+//      is not aligned like the file offset, fewer than 32 KiB of whole blocks, and a destination the kernel cannot pin
+//      (EFAULT). With the GEM backing that last one is every block that is resident in a GPU buffer (a TTM mapping,
+//      VM_PFNMAP: get_user_pages does not work on it); only blocks still in the memfd take a read without a copy.
+//      The kernel writes such a read into the pages it pinned, past the page tables: GemBacking keeps block moves away
+//      for the time of the syscall (DirectWriteEnter), but a page write-protected after the read began (the GPU
+//      resource tracker's protection) gets the rest of the read without a fault.
+// The file system's alignment is asked per file (statx, else the block size). A file whose file system refuses
+// O_DIRECT, and a direct read that fails (EINVAL, an I/O error), are read buffered instead, the rest of that read
+// included; one stderr line the first time. Archive members stay buffered (KYTY_APR_HOST_ARCHIVE,
+// KYTY_APR_ARCHIVE_CACHE: they go through the archive reader).
+// What the other switches do with it: KYTY_APR_LOOKAHEAD only changes when the engine issues its reads, not how one is
+// read, and works the same. KYTY_APR_FADVISE sets the page cache's read-ahead of the buffered descriptor; a direct
+// read has no read-ahead (the kernel reads exactly the aligned span asked for, as FADVISE=random does), so it only
+// counts for reads that fall back. KYTY_APR_VIA_ALIAS is for buffered reads too: a direct read writes (mode 2) or
+// copies (mode 1) into the guest's own mapping.
 
 // The host files of APR reads, opened at their first read and kept open: a title's reads come by the thousand a second
 // from a few hundred files, and pread serves them from any thread. fd -1: an archive member or a file that did not open
-// (read the old way, which reports it). `direct`: opened with O_DIRECT (AprDirect, where the file system takes it).
+// (read the old way, which reports it). `direct`: a second descriptor with O_DIRECT, opened at the file's first read
+// with KYTY_APR_DIRECT on (-1: not yet, -2: the file system does not take it).
 struct AprFile {
-	int  fd     = -1;
-	bool direct = false;
+	int                       fd     = -1;
+	int                       direct = -1;
+	Common::DirectRead::Align align;
 };
-static AprFile AprHostFd(uint32_t file_id, const std::filesystem::path& host_path) {
+static AprFile AprHostFd(uint32_t file_id, const std::filesystem::path& host_path, bool want_direct) {
 	static std::mutex                            mutex;
 	static std::unordered_map<uint32_t, AprFile> fds;
 	std::scoped_lock                             lock(mutex);
-	if (auto it = fds.find(file_id); it != fds.end()) {
-		return it->second;
-	}
-	if (fds.size() >= 512 || Common::IsArchivePath(host_path)) {
-		return {};
-	}
-	AprFile f;
-	if (AprDirect()) {
-		f.fd     = ::open(host_path.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECT);
-		f.direct = f.fd >= 0;
-	}
-	if (f.fd < 0) {
+	auto                                         it = fds.find(file_id);
+	if (it == fds.end()) {
+		if (fds.size() >= 512 || Common::IsArchivePath(host_path)) {
+			return {};
+		}
+		AprFile f;
 		f.fd = ::open(host_path.c_str(), O_RDONLY | O_CLOEXEC);
-	}
-	const int fd = f.fd;
-	if (fd >= 0 && !f.direct) {
+		if (f.fd < 0) {
+			return {};
+		}
 		// KYTY_APR_FADVISE=random (default) | normal | sequential: the access hint for the title's files. A title's
 		// streamer reads small pieces spread over huge files; the kernel's read-ahead (read_ahead_kb, often 1 MiB)
 		// then reads data nobody asked for. With RANDOM the disk reads only what the title asks (and what
@@ -2897,54 +2910,22 @@ static AprFile AprHostFd(uint32_t file_id, const std::filesystem::path& host_pat
 			return POSIX_FADV_RANDOM;
 		}();
 		if (advice != POSIX_FADV_NORMAL) {
-			::posix_fadvise(fd, 0, 0, advice);
+			::posix_fadvise(f.fd, 0, 0, advice);
+		}
+		it = fds.emplace(file_id, f).first;
+	}
+	if (want_direct && it->second.direct == -1) {
+		it->second.direct = Common::DirectRead::Open(host_path.c_str(), &it->second.align);
+		if (it->second.direct < 0) {
+			it->second.direct = -2;
+			static bool told = false;
+			if (!told) {
+				told = true;
+				std::fprintf(stderr, "APR: no O_DIRECT for %s (and maybe more files): read buffered\n", host_path.c_str());
+			}
 		}
 	}
-	if (fd >= 0) {
-		fds.emplace(file_id, f);
-	}
-	return f;
-}
-
-// (superkeka ecdcf1e4) An O_DIRECT read (KYTY_APR_DIRECT) through this thread's aligned buffer. False: the file system
-// refused O_DIRECT for it (EINVAL before anything was read); the caller reads it buffered.
-static bool PreadDirectToGuest(int fd, uint64_t file_offset, uint64_t destination, uint64_t size, uint64_t* bytes_read) {
-	constexpr uint64_t kAlign = 4096;
-	constexpr uint64_t kSpan  = 4ull << 20u;
-	struct Aligned {
-		uint8_t* p = nullptr;
-		~Aligned() { std::free(p); }
-	};
-	static thread_local Aligned buffer;
-	if (buffer.p == nullptr) {
-		buffer.p = static_cast<uint8_t*>(std::aligned_alloc(kAlign, kSpan));
-		if (buffer.p == nullptr) {
-			return false;
-		}
-	}
-	while (*bytes_read < size) {
-		const uint64_t at   = file_offset + *bytes_read;
-		const uint64_t from = at & ~(kAlign - 1u);
-		const uint64_t head = at - from;
-		const uint64_t want = std::min<uint64_t>(kSpan, (head + (size - *bytes_read) + kAlign - 1u) & ~(kAlign - 1u));
-		const ssize_t  n    = ::pread(fd, buffer.p, static_cast<size_t>(want), static_cast<off_t>(from));
-		if (n < 0 && errno == EINTR) {
-			continue;
-		}
-		if (n < 0) {
-			return !(errno == EINVAL && *bytes_read == 0);
-		}
-		if (static_cast<uint64_t>(n) <= head) {
-			return true; // end of file
-		}
-		const uint64_t take = std::min<uint64_t>(static_cast<uint64_t>(n) - head, size - *bytes_read);
-		std::memcpy(reinterpret_cast<void*>(destination + *bytes_read), buffer.p + head, static_cast<size_t>(take));
-		*bytes_read += take;
-		if (static_cast<uint64_t>(n) < want) {
-			return true; // a short read: end of file
-		}
-	}
-	return true;
+	return it->second;
 }
 
 // Reads straight into guest memory; a destination the kernel cannot write (EFAULT: a page Kyty keeps protected) goes
@@ -3032,28 +3013,29 @@ static int ReadHostFileToGuest(uint32_t file_id, const std::filesystem::path& ho
 		return LibKernel::KERNEL_ERROR_EFAULT;
 	}
 #if KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS
-	if (const AprFile f = AprHostFd(file_id, host_path); f.fd >= 0) {
-		if (!f.direct || !PreadDirectToGuest(f.fd, file_offset, destination, size, bytes_read)) {
-			if (f.direct) {
-				// The file system refused O_DIRECT for this read: read it through a descriptor without it.
-				static std::mutex                        mutex;
-				static std::unordered_map<uint32_t, int> buffered;
-				int                                      fd = -1;
-				{
-					std::scoped_lock lock(mutex);
-					auto [it, fresh] = buffered.try_emplace(file_id, -1);
-					if (fresh) {
-						it->second = ::open(host_path.c_str(), O_RDONLY | O_CLOEXEC);
-					}
-					fd = it->second;
-				}
-				if (fd >= 0) {
-					PreadToGuest(fd, file_offset, destination, size, bytes_read);
-				}
-			} else {
-				PreadToGuest(f.fd, file_offset, destination, size, bytes_read);
+	const int direct = g_apr_direct.Get();
+	if (const AprFile f = AprHostFd(file_id, host_path, direct != 0); f.fd >= 0) {
+		if (direct != 0 && f.direct >= 0) {
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
+			static const Common::DirectRead::Gate gate {
+			    [](void*) { return Libs::Graphics::NativeGpu::GemBacking::DirectWriteEnter(); },
+			    [](void*) { Libs::Graphics::NativeGpu::GemBacking::DirectWriteLeave(); }, nullptr};
+			const Common::DirectRead::Gate* const moves = &gate;
+#else
+			const Common::DirectRead::Gate* const moves = nullptr;
+#endif
+			if (Common::DirectRead::Read(f.direct, f.align, file_offset, reinterpret_cast<uint8_t*>(destination), size,
+			                             direct == 2 ? Common::DirectRead::Mode::Destination : Common::DirectRead::Mode::Bounce,
+			                             moves, bytes_read)) {
+				return OK;
+			}
+			static std::atomic<bool> told {false};
+			if (!told.exchange(true)) {
+				std::fprintf(stderr, "APR: a direct read of %s failed: read buffered (said once)\n", host_path.c_str());
 			}
 		}
+		// Buffered: the whole read, or what a failed direct read left.
+		PreadToGuest(f.fd, file_offset, destination, size, bytes_read);
 		return OK;
 	}
 #else
