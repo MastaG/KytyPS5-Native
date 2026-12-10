@@ -341,6 +341,26 @@ void TestComputeCuClamp() {
 	Check(seen, "the SET_SH_REG passes through");
 }
 
+void TestComputeCuClampNeverEmpty() {
+	Pm4Translator t;
+	t.SetComputeCuClamp({0x003f003fu, 0x003f003fu, 0u, 0u});
+	std::vector<uint32_t> dcb;
+	// SE0 names only CUs above the clamp (would leave none), SE1 overlaps it; RESOURCE_LIMITS (0x215) is only noted.
+	Append(dcb, IT_SET_SH_REG, {0x215u, 0x12345678u, 0xff00ff00u, 0x00ff00ffu}, true);
+	auto r = t.Translate(dcb);
+	Check(r.ok, "clamped DCB translates");
+	bool seen = false;
+	for (const auto& p: Decode(r.ib)) {
+		if (p.op == IT_SET_SH_REG && p.body.size() == 4 && p.body[0] == 0x215u) {
+			seen = true;
+			Check(p.body[1] == 0x12345678u, "COMPUTE_RESOURCE_LIMITS untouched");
+			Check(p.body[2] == 0x003f003fu, "a mask outside the clamp gets the clamp's CUs, not none");
+			Check(p.body[3] == 0x003f003fu, "an overlapping mask is ANDed");
+		}
+	}
+	Check(seen, "the SET_SH_REG passes through");
+}
+
 void TestUconfigWhitelist() {
 	Pm4Translator t;
 	// 0x243 (VGT_INDEX_TYPE) is allowed; 0x300 is not.
@@ -8260,6 +8280,7 @@ void RunAllCases() {
 	TestIndirectContextExpansion();
 	TestIndirectShComputeBit();
 	TestComputeCuClamp();
+	TestComputeCuClampNeverEmpty();
 	TestUconfigWhitelist();
 	TestUconfigProbed();
 	TestIndirectTablesVerbatim();
