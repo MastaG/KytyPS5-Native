@@ -34,7 +34,9 @@ function Content() {
 
   if (!state) return <PanelSection><PanelSectionRow><Field label="Loading..." /></PanelSectionRow></PanelSection>;
 
-  const kytyUpdate = !!release?.kyty_url && release.tag !== state.kyty_version;
+  // The AppImage's Kyty updates with the AppImage: only the plugin's own install is updated or rolled back here.
+  const ownKyty = state.kyty_source === "plugin";
+  const kytyUpdate = ownKyty && !!release?.kyty_url && release.tag !== state.kyty_version;
   const pluginUpdate = !!release?.plugin_url && !!state.plugin_release && release.tag !== state.plugin_release;
   // Switching the channel reads its release: any tag other than the installed one is offered, an older one too.
   const channelRow = (
@@ -64,7 +66,7 @@ function Content() {
           <Field
             label="Version"
             description={[
-              state.kyty_installed && tagChannel(state.kyty_version),
+              state.kyty_source === "appimage" ? "from the AppImage, which updates it" : state.kyty_installed && tagChannel(state.kyty_version),
               !state.ps5_apu ? "Vulkan path (native mode needs the PS5's APU)" : state.helper ? "Native mode, root helper running" : "Root helper not running",
             ]
               .filter(Boolean)
@@ -192,7 +194,7 @@ function Content() {
             </ButtonItem>
           </PanelSectionRow>
         )}
-        {state.kyty_installed && (
+        {ownKyty && (
           <PanelSectionRow>
             <ButtonItem
               layout="below"

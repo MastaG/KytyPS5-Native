@@ -41,6 +41,9 @@ CHANNELS = ("stable", "nightly")
 NIGHTLY_PREFIX = "nightly-"
 # The Kyty an install replaced, one copy: rollback_kyty swaps it back.
 KYTY_PREV = KYTY_DIR + ".prev"
+# Where the BC-250 AppImage copies its program and runs it from (packaging/appimage/AppRun), refreshed
+# by the AppImage when its version changes. Used when the plugin has not installed a Kyty of its own.
+APPIMAGE_DIR = os.path.join(SHARE, "appimage")
 # Present (holding the release tag) while a newer release is out: the launch wrapper has Kyty say so
 # when a game starts.
 UPDATE_FLAG = os.path.join(CONFIG_DIR, "update-available")
@@ -241,6 +244,22 @@ def _helper_missing():
         return False
     m = re.search(r"^ExecStart=(\S+)", _read("/etc/systemd/system/kyty-lodhw.service"), re.M)
     return not m or not os.path.exists(m.group(1))
+
+
+def _kyty():
+    """The Kyty to use: (folder, "plugin") for the one this plugin installed, else (folder, "appimage")
+    for the AppImage's copy, else ("", "")."""
+    if os.access(os.path.join(KYTY_DIR, "kyty_emulator"), os.X_OK):
+        return KYTY_DIR, "plugin"
+    if os.access(os.path.join(APPIMAGE_DIR, "kyty_emulator"), os.X_OK) and \
+            os.path.exists(os.path.join(APPIMAGE_DIR, "kytyps5-run.sh")):
+        return APPIMAGE_DIR, "appimage"
+    return "", ""
+
+
+def _emulator():
+    """kyty_emulator of the Kyty in use (for --zar-cat); the plugin's path when there is none."""
+    return os.path.join(_kyty()[0] or KYTY_DIR, "kyty_emulator")
 
 
 def _game_running():
@@ -573,7 +592,7 @@ def _sce_sys(path, name):
         return None
     if key not in _zar_files:
         try:
-            p = subprocess.run([os.path.join(KYTY_DIR, "kyty_emulator"), "--zar-cat", path, "sce_sys/" + name],
+            p = subprocess.run([_emulator(), "--zar-cat", path, "sce_sys/" + name],
                                capture_output=True, timeout=60)
         except (OSError, subprocess.TimeoutExpired) as e:
             decky.logger.error("%s %s: %s", path, name, e)
@@ -642,7 +661,7 @@ def _executable_labels(path):
     zar = path.endswith(".zar")
     try:
         if zar:
-            pipe = subprocess.Popen([os.path.join(KYTY_DIR, "kyty_emulator"), "--zar-cat", path, "eboot.bin"],
+            pipe = subprocess.Popen([_emulator(), "--zar-cat", path, "eboot.bin"],
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             stream = pipe.stdout
         else:
@@ -1159,14 +1178,19 @@ class Plugin:
         # A game not looked at yet (new in the folder, or its executable changed) is looked at now.
         if any(addcont.get(g["title_id"], {}).get("key") != _addon_key(g["path"]) for g in games):
             asyncio.get_event_loop().create_task(self._look_for_addons())
+        kyty, source = _kyty()
+        kyty = kyty or KYTY_DIR
         return {
-            "kyty_dir": KYTY_DIR,
-            "runner": os.path.join(KYTY_DIR, "kytyps5-run.sh"),
-            "kyty_version": _read(os.path.join(KYTY_DIR, "VERSION")),
+            "kyty_dir": kyty,
+            "runner": os.path.join(kyty, "kytyps5-run.sh"),
+            "kyty_version": _read(os.path.join(kyty, "VERSION")),
+            # "plugin": installed and updated by this plugin; "appimage": the AppImage's copy, which the
+            # AppImage updates (no install, update or rollback here); "": none.
+            "kyty_source": source,
             "kyty_previous": _read(os.path.join(KYTY_PREV, "VERSION"))
             if os.access(os.path.join(KYTY_PREV, "kyty_emulator"), os.X_OK) else "",
             "channel": _channel(),
-            "kyty_installed": os.access(os.path.join(KYTY_DIR, "kyty_emulator"), os.X_OK),
+            "kyty_installed": bool(source),
             "helper": _run("systemctl", "is-active", "kyty-lodhw.service")[1] == "active",
             "plugin_version": decky.DECKY_PLUGIN_VERSION,
             "plugin_release": _read(os.path.join(decky.DECKY_PLUGIN_DIR, "RELEASE")),
@@ -1194,8 +1218,9 @@ class Plugin:
             decky.logger.error("latest %s release: %s", channel, e)
             return {"tag": "", "channel": channel, "error": str(e)}
         rel["channel"] = channel
-        # Any other tag is an update, older ones too: switching the channel goes to its release.
-        kyty = _read(os.path.join(KYTY_DIR, "VERSION"))
+        # Any other tag is an update, older ones too: switching the channel goes to its release. The
+        # AppImage's Kyty has its own releases and updates: only the plugin's own install is compared.
+        kyty = _read(os.path.join(KYTY_DIR, "VERSION")) if _kyty()[1] == "plugin" else ""
         plugin = _read(os.path.join(decky.DECKY_PLUGIN_DIR, "RELEASE"))
         newer = (kyty and rel["kyty_url"] and rel["tag"] != kyty) or \
                 (plugin and rel["plugin_url"] and rel["tag"] != plugin)
@@ -1434,12 +1459,14 @@ class Plugin:
         s["art_version"] = version
         _save(s)
 
-    async def set_game(self, title_id, appid, keep_steam, path=""):
+    async def set_game(self, title_id, appid, keep_steam, path="", own=True):
         s = _load()
         games = s.setdefault("games", {})
         if appid:
             # shortcut_path: the game the shortcut starts; a game packed to .zar (or unpacked) gets it again.
-            games[title_id] = {"appid": appid, "keep_steam": bool(keep_steam), "shortcut_path": path}
+            # own: False for a shortcut made elsewhere (the AppImage, by hand), which the plugin leaves alone.
+            games[title_id] = {"appid": appid, "keep_steam": bool(keep_steam), "shortcut_path": path,
+                               "own": bool(own)}
         else:
             games.pop(title_id, None)
         _save(s)

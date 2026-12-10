@@ -1,6 +1,7 @@
 // Steam shortcuts for the games: made through SteamClient (only the frontend has it), with artwork
 // composed from the game's own sce_sys/icon0.png and pic0.png (from the folder or the .zar).
 import { callable } from "@decky/api";
+import { kytyShortcuts } from "./steamapps";
 
 export interface Game {
   title_id: string;
@@ -11,6 +12,8 @@ export interface Game {
   shortcut_path?: string;
   appid: number;
   keep_steam: boolean;
+  // False for a shortcut this plugin found (made by the AppImage or by hand) and left as it is.
+  own?: boolean;
   // Add-ons known for the game, and how many of them are switched on.
   addons: number;
   addons_on: number;
@@ -22,7 +25,7 @@ const getArt = callable<[path: string], { icon: string; pic: string }>("get_art"
 type Art = { capsule: string; hero: string; wide: string };
 const getCachedArt = callable<[titleId: string], Partial<Art>>("get_cached_art");
 const saveArt = callable<[titleId: string, kind: string, data: string], void>("save_art");
-const setGame = callable<[titleId: string, appid: number, keepSteam: boolean, path?: string], void>("set_game");
+const setGame = callable<[titleId: string, appid: number, keepSteam: boolean, path?: string, own?: boolean], void>("set_game");
 
 const steam = () => (window as any).SteamClient;
 const appStore = () => (window as any).appStore;
@@ -166,9 +169,28 @@ function byName(name: string): number {
   return app?.appid ?? 0;
 }
 
-// Adds or updates the shortcut of one game; returns its app id.
-export async function syncGame(g: Game, runner: string, kytyDir: string, redoArt = false): Promise<number> {
+// Adds or updates the shortcut of one game; returns its app id. A game that already has a Kyty
+// shortcut of someone else's (the AppImage's --add-shortcuts, or one made by hand: `others`, by game
+// path) keeps that one, untouched: no second shortcut, and its name, launcher and options stay.
+export async function syncGame(
+  g: Game,
+  runner: string,
+  kytyDir: string,
+  redoArt = false,
+  others?: Map<string, number>,
+): Promise<number> {
+  if (g.own === false && exists(g.appid)) {
+    if (g.shortcut_path !== g.path) await setGame(g.title_id, g.appid, g.keep_steam, g.path, false);
+    return g.appid;
+  }
   let appid = exists(g.appid) ? g.appid : byName(shortcutName(g));
+  if (!appid) {
+    const theirs = (others ?? (await kytyShortcuts())).get(g.path.replace(/\/+$/, ""));
+    if (theirs) {
+      await setGame(g.title_id, theirs, g.keep_steam, g.path, false);
+      return theirs;
+    }
+  }
   const fresh = !appid;
   if (fresh) {
     appid = await steam().Apps.AddShortcut(shortcutName(g), `"${runner}"`, "", "");
@@ -187,10 +209,10 @@ export async function syncGame(g: Game, runner: string, kytyDir: string, redoArt
   return appid;
 }
 
-// Shortcuts of games that are no longer in the folder.
-export async function removeGone(gone: Record<string, { appid: number }>) {
-  for (const [titleId, { appid }] of Object.entries(gone)) {
-    if (exists(appid)) steam().Apps.RemoveShortcut(appid);
+// Shortcuts of games that are no longer in the folder. One this plugin did not make is only forgotten.
+export async function removeGone(gone: Record<string, { appid: number; own?: boolean }>) {
+  for (const [titleId, { appid, own }] of Object.entries(gone)) {
+    if (own !== false && exists(appid)) steam().Apps.RemoveShortcut(appid);
     await setGame(titleId, 0, false);
   }
 }
@@ -202,7 +224,9 @@ export async function syncAll(
   kytyDir: string,
   redoArt = false,
 ) {
-  for (const g of games) await syncGame(g, runner, kytyDir, redoArt);
+  // Read once for all games: Steam answers per shortcut.
+  const others = games.some((g) => !exists(g.appid)) ? await kytyShortcuts() : new Map<string, number>();
+  for (const g of games) await syncGame(g, runner, kytyDir, redoArt, others);
   await removeGone(gone);
   const language = await steamLanguage();
   if (language) localStorage.setItem(LANGUAGE_KEY, language);
@@ -210,9 +234,9 @@ export async function syncAll(
 
 // True when a game has no shortcut yet, one was removed or the game moved (packed to .zar or unpacked):
 // an automatic sync is worth it.
-export function needsSync(games: Game[], gone: Record<string, { appid: number }>): boolean {
+export function needsSync(games: Game[], gone: Record<string, { appid: number; own?: boolean }>): boolean {
   return (
-    Object.keys(gone).some((t) => exists(gone[t].appid)) ||
+    Object.keys(gone).some((t) => gone[t].own !== false && exists(gone[t].appid)) ||
     games.some((g) => !exists(g.appid) || g.shortcut_path !== g.path)
   );
 }

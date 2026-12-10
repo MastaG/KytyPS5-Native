@@ -23,6 +23,9 @@ export interface State {
   kyty_previous: string;
   channel: Channel;
   kyty_installed: boolean;
+  // "plugin": installed and updated here; "appimage": the BC-250 AppImage's copy, which the AppImage
+  // updates; "": none.
+  kyty_source: "plugin" | "appimage" | "";
   helper: boolean;
   plugin_version: string;
   plugin_release: string;
@@ -32,7 +35,7 @@ export interface State {
   art_version: number;
   ps5_apu: boolean;
   games: Game[];
-  gone: Record<string, { appid: number }>;
+  gone: Record<string, { appid: number; own?: boolean }>;
   videos: Record<string, boolean>;
   hdr: boolean;
   // The other Decky plugins: `keep` is on when one is left running while a game plays (the others are turned off).
