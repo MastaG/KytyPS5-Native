@@ -45,9 +45,24 @@ const ACHIEVEMENTS_CATEGORY = 22;
 // Per app: its game path ("" for no Kyty game) and its trophies (null: none). At most 32 apps.
 const paths = new Map<number, Promise<string>>();
 const lists = new Map<number, Promise<Trophies | null>>();
-// What is known without waiting: Kyty shortcuts with a trophy list.
+// What is known without waiting: Kyty shortcuts with a trophy list, and shortcuts found to have none
+// (not a Kyty game, or a game without a list). At most LIMIT each.
 const withTrophies = new Set<number>();
+const noTrophies = new Set<number>();
 const LIMIT = 32;
+
+function mark(set: Set<number>, appid: number) {
+  set.delete(appid);
+  set.add(appid);
+  while (set.size > LIMIT) set.delete(set.values().next().value as number);
+}
+
+// Steam's query client (React Query): it keeps a game's achievements for a day, so what it fetched
+// before the trophies were known (switched off, or asked before the list was read) is dropped and asked
+// for again once they are.
+const queryClient = () =>
+  findInSteam((v) => v && typeof v.invalidateQueries === "function" && typeof v.getQueryCache === "function");
+const refetch = (appid: number) => queryClient()?.invalidateQueries?.({ queryKey: ["achievements", appid] });
 
 function remember<T>(map: Map<number, T>, appid: number, value: T): T {
   map.delete(appid);
@@ -65,10 +80,18 @@ function trophiesOf(appid: number): Promise<Trophies | null> {
     const path = await pathOf(appid);
     if (!path) return null;
     const t = await getTrophies(path, await consoleLanguage());
-    if (t?.trophies.length) withTrophies.add(appid);
-    else withTrophies.delete(appid);
     return t?.trophies.length ? t : null;
-  })().catch((e) => {
+  })().then((t) => {
+    if (t) {
+      withTrophies.add(appid);
+      noTrophies.delete(appid);
+      refetch(appid);
+    } else {
+      withTrophies.delete(appid);
+      mark(noTrophies, appid);
+    }
+    return t;
+  }).catch((e) => {
     console.error("KytyPS5-Native: trophies of", appid, e);
     return null;
   });
@@ -147,7 +170,13 @@ function methods(o: Record<string, any>) {
 function message(plain: Record<string, any>, lists: Record<string, any[]>) {
   const body: Record<string, any> = { toObject: () => plain };
   for (const [k, v] of Object.entries(plain)) body[k] = () => (k in lists ? lists[k] : v);
-  return { BSuccess: () => true, GetEResult: () => 1, Body: () => body };
+  // Hdr(): the transport's header; Steam's player-service path checks transport_error() (0: none).
+  return {
+    BSuccess: () => true,
+    GetEResult: () => 1,
+    Hdr: () => ({ transport_error: () => 0, eresult: () => 1 }),
+    Body: () => body,
+  };
 }
 
 // --- hooks ---------------------------------------------------------------------------------------
@@ -222,7 +251,7 @@ function hookClient(): Undo[] {
 // Steam's query client: what it has cached of a game's achievements is dropped after the game ran
 // with Steam kept (--keep-steam), so new unlocks show.
 function watchGameEnd(): Undo {
-  const client = findInSteam((v) => v && typeof v.invalidateQueries === "function" && typeof v.getQueryCache === "function");
+  const client = queryClient();
   try {
     const registration = (window as any).SteamClient.GameSessions.RegisterForAppLifetimeNotifications((n: any) => {
       const appid = n?.unAppID;
@@ -248,23 +277,25 @@ export function showTrophies(on: boolean) {
       ...hookClient(),
       watchGameEnd(),
       onGamePage((appid, sections) => {
-        if (sections.has("achievements")) return undefined;
-        if (withTrophies.has(appid)) {
-          let more = withSection.get(sections);
-          if (!more) withSection.set(sections, (more = new Set([...sections, "achievements"])));
-          return more;
-        }
-        // First look at this app: learnt in the background, shown when the page draws again.
+        // Shortcuts only ("nonsteam"), and not those known to have no trophies. The section draws
+        // nothing until Steam has the list (it hides itself with none), so it is there from the first
+        // open; the list is read meanwhile and Steam's queries are refreshed when it arrives.
+        if (sections.has("achievements") || !sections.has("nonsteam") || noTrophies.has(appid)) return undefined;
         if (!lists.has(appid)) trophiesOf(appid);
-        return undefined;
+        let more = withSection.get(sections);
+        if (!more) withSection.set(sections, (more = new Set([...sections, "achievements"])));
+        return more;
       }),
     ];
   } else if (!on && active) {
     for (const undo of active) undo();
     active = null;
+    // Steam forgets what it was told here, and asks itself next time.
+    for (const appid of withTrophies) refetch(appid);
     lists.clear();
     paths.clear();
     withTrophies.clear();
+    noTrophies.clear();
     withSection = new WeakMap();
   }
 }
