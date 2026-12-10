@@ -1830,20 +1830,37 @@ public:
 		}();
 		return on;
 	}
+	// KYTY_AMPR_CROSS_WAKE=1, read once (superkeka ecdcf1e4 via MastaG e3a67aaf): a polling worker's 100 us sleep ends early
+	// at any NotifyWorkers of its engine, and each engine pokes the other one after a map, a counter write or a read
+	// (PokeOther), so a worker waiting on the other engine wakes when that engine moves. Unset: NotifyWorkers does not
+	// count, PokeOther does nothing and a polling worker sleeps its 100 us unless notified, as before.
+	static bool CrossWake() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_AMPR_CROSS_WAKE");
+			return v != nullptr && v[0] == '1';
+		}();
+		return on;
+	}
 	// Every m_cv.notify_all of the workers' loop: a waiting worker asleep while another one polls (m_poll_cv) wakes too,
-	// as it did on m_cv before. (superkeka ecdcf1e4, MastaG's Wake()) Every call also bumps m_events, which a polling
-	// worker's sleep watches, so a worker waiting on the other engine wakes when that engine moves (PokeOther) instead of
-	// at its next 100 us poll. Lock-free (atomics and notify only), so either engine may poke the other under its own lock.
+	// as it did on m_cv before. With KYTY_AMPR_CROSS_WAKE=1 every call also bumps m_events, which a polling worker's
+	// sleep watches (MastaG's Wake()); both this engine's own notifies and the other engine's pokes end it. Lock-free
+	// (atomics and notify only), so either engine may poke the other under its own lock.
 	void NotifyWorkers() {
-		m_events.fetch_add(1, std::memory_order_release);
+		if (CrossWake()) {
+			m_events.fetch_add(1, std::memory_order_release);
+		}
 		m_cv.notify_all();
 		if (SinglePoller()) {
 			m_poll_events.fetch_add(1, std::memory_order_release);
 			m_poll_cv.notify_all();
 		}
 	}
-	// (superkeka ecdcf1e4) The other engine's workers: a counter this one wrote, a map or a read that the queue order held.
+	// (superkeka ecdcf1e4, KYTY_AMPR_CROSS_WAKE=1 only) The other engine's workers: a counter this one wrote, a map or a
+	// read that the queue order held.
 	void PokeOther() const {
+		if (!CrossWake()) {
+			return;
+		}
 		if (CommandEngine* other = s_engines[m_engine == Engine::Amm ? 0 : 1]; other != nullptr) {
 			other->NotifyWorkers();
 		}
@@ -2412,7 +2429,8 @@ private:
 		std::unique_lock lock(m_mutex);
 		while (!stop.stop_requested()) {
 			const uint64_t seen    = SinglePoller() ? m_poll_events.load(std::memory_order_acquire) : 0;
-			const uint64_t seen_ev = m_events.load(std::memory_order_acquire); // before the scan: a wake during it counts
+			// KYTY_AMPR_CROSS_WAKE=1: taken before the scan, so a wake during it counts.
+			const uint64_t seen_ev = CrossWake() ? m_events.load(std::memory_order_acquire) : 0;
 			bool           waiting = false;
 			Submission*    barrier = nullptr;
 			for (size_t p = 0; p < m_queues.size() && barrier == nullptr; p++) {
@@ -2567,17 +2585,24 @@ private:
 			auto queue = std::find_if(m_pieces.begin(), m_pieces.end(), [](const auto& pieces) { return !pieces.empty(); });
 			if (queue == m_pieces.end()) {
 				const auto moved = [&] { return stop.stop_requested() || m_poll_events.load(std::memory_order_acquire) != seen; };
-				// (superkeka ecdcf1e4) A polling worker's 100 us sleep ends early at any NotifyWorkers of this engine, its own
-				// or the other engine's (PokeOther).
+				// (superkeka ecdcf1e4, KYTY_AMPR_CROSS_WAKE=1) A polling worker's 100 us sleep ends early at any NotifyWorkers
+				// of this engine, its own or the other engine's (PokeOther). Unset: a plain 100 us wait_for, as before.
 				const auto woken = [&] { return stop.stop_requested() || m_events.load(std::memory_order_acquire) != seen_ev; };
+				const auto poll  = [&] {
+					if (CrossWake()) {
+						m_cv.wait_for(lock, std::chrono::microseconds(100), woken);
+					} else {
+						m_cv.wait_for(lock, std::chrono::microseconds(100));
+					}
+				};
 				// KYTY_AMPR_SINGLE_POLLER=1: one waiting worker polls (100 us) for a wait to be met (superkeka #68, txjc); the
 				// other waiting workers sleep until an event, or until the poller leaves for work or stops waiting and hands
 				// the polling on (HandPoll). Unset: every waiting worker polls, as before.
 				if (waiting && !SinglePoller()) {
-					m_cv.wait_for(lock, std::chrono::microseconds(100), woken);
+					poll();
 				} else if (waiting && !m_polling) {
 					m_polling = true;
-					m_cv.wait_for(lock, std::chrono::microseconds(100), woken);
+					poll();
 					m_polling = false;
 				} else if (waiting) {
 					m_poll_sleepers++;
