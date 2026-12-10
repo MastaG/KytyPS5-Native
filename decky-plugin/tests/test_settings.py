@@ -192,6 +192,35 @@ class Launch(unittest.TestCase):
         self.assertTrue(asyncio.run(p.set_graphics_on(T, False))["ok"])  # off still works
         self.assertFalse(os.path.exists(os.path.join(main.ENV_DIR, T)))
 
+    def test_upscaler_kind(self):
+        saved = main.CONFIG_DIR
+        main.CONFIG_DIR = self.root
+        self.addCleanup(setattr, main, "CONFIG_DIR", saved)
+        def prof(name, tid, version, adapter):
+            self.put("kyty/title-profiles/" + name, {"schema": "kyty-upscaler-profile",
+                                                     "game": {"title_id": tid, "version": version},
+                                                     "runtime": {"adapter": adapter} if adapter else None})
+        prof("A-01.json", "PPSA00001", "01.000.000", "taa_static_v1")
+        prof("B-01.json", "PPSA00002", "01.000.000", "ffx_agc_fsr3upscaler_v1")
+        prof("C-01.json", "PPSA00003", "01.000.000", None)
+        prof("D-01.json", "PPSA00004", "01.000.000", "taa_paths_v1")
+        prof("D-02.json", "PPSA00004", "01.000.000", "ffx_agc_fsr3upscaler_v1")  # two that disagree
+        self.put("kyty/title-profiles/A-01.calibration.json", {"schema": "kyty-upscaler-profile",
+                                                               "game": {"title_id": "PPSA00001", "version": "01.000.000"},
+                                                               "runtime": {"adapter": "ffx_agc_fsr3upscaler_v1"}})
+        k = main._upscaler_kind
+        self.assertEqual((k("PPSA00001", "01.000.000"), k("PPSA00001", "01.001.000"), k("PPSA00002", "01.000.000"),
+                          k("PPSA00003", "01.000.000"), k("PPSA00004", "01.000.000"), k("PPSA26344", "x"),
+                          k("PPSA09999", "01.000.000")), ("TAA", "", "FSR3", "", "", "FSR3", ""))
+        self.assertEqual(main._launch_settings("PPSA00002", "01.000.000")["upscaler_game_kind"], "FSR3")
+        # The env file's profile in the config wins; one outside it is not read.
+        os.makedirs(os.path.join(self.root, "upscaler-profiles"))
+        self.put("upscaler-profiles/mine.json", {"runtime": {"adapter": "taa_paths_v1"}})
+        self.put("env/PPSA00002", "KYTY_UPSCALER_PROFILE=" + os.path.join(self.root, "upscaler-profiles/mine.json") + "\n")
+        self.assertEqual(k("PPSA00002", "01.000.000"), "TAA")
+        self.put("env/PPSA00002", "KYTY_UPSCALER_PROFILE=/etc/passwd\n")
+        self.assertEqual(k("PPSA00002", "01.000.000"), "FSR3")
+
     def test_vblank_default_screen(self):
         ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
         self.addCleanup(setattr, main, "_ids", ids)

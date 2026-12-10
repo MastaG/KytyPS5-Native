@@ -113,6 +113,8 @@ export interface GameInfo {
   preset_default: string;
   preset_supported: boolean;
   // Post-processing: the wrapper reads KYTY_POSTFX_* from the menu file; those lines, the env file's, a LUT file.
+  // What the game's own upscaler is, from its upscaler profile: "TAA", "FSR3", or "" (not known).
+  upscaler_game_kind: string;
   postfx_supported: boolean;
   postfx: Record<string, string>;
   postfx_env: Record<string, string>;

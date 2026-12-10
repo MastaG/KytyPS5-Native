@@ -508,6 +508,9 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
       />
     );
   };
+  // "Game default", with what it is when the game's upscaler profile says (as the Home menu shows it).
+  const upscalerName = (id: string) =>
+    id === "game" && game.upscaler_game_kind ? `Game default (${game.upscaler_game_kind})` : UPSCALER_NAMES[id] || id;
   const changeAudio = async (mode: string) => {
     setGame((g) => g && { ...g, audio: mode });
     const r = await setAudio(game.title_id, mode);
@@ -561,8 +564,8 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
             envNote("KYTY_UPSCALER")
           }
           rgOptions={[
-            { data: "default", label: `Default (${UPSCALER_NAMES[game.upscaler_default] || game.upscaler_default})` },
-            ...Object.entries(UPSCALER_NAMES).map(([data, label]) => ({ data, label })),
+            { data: "default", label: `Default (${upscalerName(game.upscaler_default)})` },
+            ...Object.keys(UPSCALER_NAMES).map((data) => ({ data, label: upscalerName(data) })),
           ]}
           selectedOption={game.upscaler}
           onChange={(option) => apply({ upscaler: option.data }, () => setUpscaler(game.title_id, option.data))}

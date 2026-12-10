@@ -1474,6 +1474,47 @@ def _upscaler_versions(tid, render_presets=False):
     return sorted(v for v in versions if v)
 
 
+# The game's own upscaler by the profile's runtime adapter, as Kyty names it (nativeUpscaler.cpp UpscalerName,
+# titleProfile.h LoadProfileFile): the TAA adapters, else the FSR3 one.
+_UPSCALER_ADAPTERS = {"taa_paths_v1": "TAA", "taa_static_v1": "TAA", "ffx_agc_fsr3upscaler_v1": "FSR3"}
+
+
+def _upscaler_kind(tid, version):
+    """What the game's own upscaler is ("TAA", "FSR3"), from the upscaler profile Kyty would load for this title
+    and version (the env file's KYTY_UPSCALER_PROFILE in the user's config, else the shipped title-profiles the
+    wrapper picks from); "" when there is none or the profiles found disagree. Ghost of Yotei's profile is built
+    into Kyty: FSR3."""
+    if tid == "PPSA26344":
+        return "FSR3"
+    named = _keys_read(os.path.join(ENV_DIR, tid)).get("KYTY_UPSCALER_PROFILE", "")
+    paths = [named] if named and _in_config(named) else []
+    if not paths:
+        for d in _wrapper_dirs("title-profiles"):
+            paths = [p for p in sorted(glob.glob(os.path.join(d, "*.json")))
+                     if not p.endswith((".calibration.json", ".runtime.json"))]
+            found = []
+            for path in paths:
+                try:
+                    prof = _json_read(path) if os.path.getsize(path) <= 16 << 20 else None
+                except OSError:
+                    prof = None
+                g = prof.get("game") if prof and prof.get("schema") == "kyty-upscaler-profile" else None
+                if isinstance(g, dict) and g.get("version") == version and \
+                        (tid == g.get("title_id") or tid in (g.get("title_ids") or [])):
+                    found.append(prof)
+            if found:  # the wrapper takes the first folder with a match
+                break
+        else:
+            found = []
+    else:
+        found = [p for p in [_json_read(paths[0])] if p]
+    kinds = set()
+    for prof in found:
+        runtime = prof.get("runtime") if isinstance(prof.get("runtime"), dict) else {}
+        kinds.add(_UPSCALER_ADAPTERS.get(runtime.get("adapter"), ""))
+    return kinds.pop() if len(kinds) == 1 else ""
+
+
 def _wrapper_has(marker):
     """Whether the launch wrapper of the Kyty in use has `marker` in it (the package's /usr/bin/kytyps5-run
     runs the kytyps5-run.sh it installs): how a setting the wrapper learnt later is known to work."""
@@ -1521,6 +1562,8 @@ def _launch_settings(tid, version):
         "upscaler": menu.get("KYTY_UPSCALER") if menu.get("KYTY_UPSCALER") in UPSCALERS else "default",
         "upscaler_default": defaults.get("upscaler") if defaults.get("upscaler") in UPSCALERS else "game",
         "upscaler_supported": tid == "PPSA26344" or version in versions,
+        # "TAA" or "FSR3": what the game's own upscaler ("Game default") is, as Kyty's Home menu shows it.
+        "upscaler_game_kind": _upscaler_kind(tid, version),
         "upscaler_versions": versions,
         "flip_rate": menu.get("KYTY_FLIP_RATE") if menu.get("KYTY_FLIP_RATE") in FLIP_RATES else "default",
         "flip_rate_default": flip_default if flip_default in FLIP_RATES else "title",
