@@ -64,6 +64,19 @@ const queryClient = () =>
   findInSteam((v) => v && typeof v.invalidateQueries === "function" && typeof v.getQueryCache === "function");
 const refetch = (appid: number) => queryClient()?.invalidateQueries?.({ queryKey: ["achievements", appid] });
 
+// Game Mode opens a game's page on its first tab, Activity, which is empty for a shortcut; the trophies
+// are on Your Stuff. The tab is the page address's last part (/library/app/<appid>/tab/<tab>): a Kyty
+// shortcut's page opened without one is moved to Your Stuff, replacing the history entry (Back leaves
+// the page as before). A tab named in the address, chosen by the player, stays.
+const APP_PAGE = /^\/library\/app\/(\d+)\/?$/;
+function openOnYourStuff(appid: number) {
+  setTimeout(() => {
+    const history = (window as any).SteamUIStore?.WindowStore?.GamepadUIMainWindowInstance?.m_history;
+    const m = APP_PAGE.exec(history?.location?.pathname ?? "");
+    if (active && m && Number(m[1]) === appid) history.replace(`/library/app/${appid}/tab/YourStuff`, history.location.state);
+  }, 0);
+}
+
 function remember<T>(map: Map<number, T>, appid: number, value: T): T {
   map.delete(appid);
   map.set(appid, value);
@@ -86,6 +99,7 @@ function trophiesOf(appid: number): Promise<Trophies | null> {
       withTrophies.add(appid);
       noTrophies.delete(appid);
       refetch(appid);
+      openOnYourStuff(appid);
     } else {
       withTrophies.delete(appid);
       mark(noTrophies, appid);
@@ -282,6 +296,7 @@ export function showTrophies(on: boolean) {
         // open; the list is read meanwhile and Steam's queries are refreshed when it arrives.
         if (sections.has("achievements") || !sections.has("nonsteam") || noTrophies.has(appid)) return undefined;
         if (!lists.has(appid)) trophiesOf(appid);
+        else if (withTrophies.has(appid)) openOnYourStuff(appid);
         let more = withSection.get(sections);
         if (!more) withSection.set(sections, (more = new Set([...sections, "achievements"])));
         return more;
