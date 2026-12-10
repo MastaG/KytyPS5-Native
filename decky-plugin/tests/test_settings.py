@@ -135,6 +135,63 @@ class Launch(unittest.TestCase):
         with open(menu) as f:
             self.assertEqual(f.read(), "KYTY_UPSCALER=fsr4\n# kept\n")
 
+    def test_graphics(self):
+        cfg = os.path.join(self.root, "cfg")
+        os.makedirs(cfg)
+        saved = (main.CONFIG_DIR, main.GFX_DIR, main._emulator, main._game_running, main._ids)
+        self.addCleanup(lambda: setattr(main, "CONFIG_DIR", saved[0]) or setattr(main, "GFX_DIR", saved[1]) or
+                        setattr(main, "_emulator", saved[2]) or setattr(main, "_game_running", saved[3]) or
+                        setattr(main, "_ids", saved[4]))
+        main.CONFIG_DIR, main.GFX_DIR = self.root, os.path.join(self.root, "graphics")
+        emu = os.path.join(cfg, "kyty_emulator")
+        with open(emu, "wb") as f:
+            f.write(b"old\0")
+        main._emulator, main._game_running, main._ids = (lambda: emu), (lambda: False), (lambda: (os.getuid(), os.getgid()))
+        p = main.Plugin()
+        T = "PPSA38500"
+        self.assertFalse(main._launch_settings(T, "01.002.001")["graphics_supported"])
+        self.assertFalse(asyncio.run(p.set_graphics_on(T, True))["ok"])  # no engine
+        with open(emu, "ab") as f:
+            f.write(b"kyty-graphics-settings-v1\0")
+        os.utime(emu, ns=(1, 2))
+        self.assertTrue(main._launch_settings(T, "01.002.001")["graphics_supported"])
+        self.assertFalse(main._launch_settings("PPSA00001", "01.002.001")["graphics_supported"])
+        self.assertFalse(asyncio.run(p.set_graphics_value(T, "motion_blur", False))["ok"])  # engine off for the game
+        self.put("env/" + T, "KYTY_OTHER=1\n")
+        self.assertTrue(asyncio.run(p.set_graphics_on(T, True))["ok"])
+        path = os.path.join(main.GFX_DIR, T + ".json")
+        self.assertEqual(main._keys_read(os.path.join(main.ENV_DIR, T)), {"KYTY_OTHER": "1", "KYTY_GRAPHICS_SETTINGS": path})
+        ok = lambda k, v: asyncio.run(p.set_graphics_value(T, k, v))["ok"]
+        self.assertTrue(ok("motion_blur", False))
+        self.assertTrue(ok("directional_shadow_map", 3))
+        self.assertTrue(ok("lod_scale", 1.25))
+        for bad in (("motion_blur", 0), ("directional_shadow_map", 4), ("lod_scale", 1.27), ("lod_scale", True),
+                    ("tex_lod_scale", "1.0"), ("unknown", 1)):
+            self.assertFalse(ok(*bad), bad)
+        with open(path) as f:
+            doc = json.load(f)
+        doc["values"]["someone_elses"] = 7
+        with open(path, "w") as f:
+            json.dump(doc, f)
+        with open(path + ".status.json", "w") as f:
+            json.dump({"settings": {"motion_blur": {"mode": "live", "original": "On", "effective": "Off"}}}, f)
+        g = asyncio.run(p.get_graphics(T))
+        self.assertEqual((g["on"], g["outside"], g["values"], g["status"]["motion_blur"]["original"], len(g["catalog"])),
+                         (True, False, {"motion_blur": False, "directional_shadow_map": 3, "lod_scale": 1.25}, "On", 31))
+        self.assertTrue(ok("lod_scale", None))
+        self.assertTrue(asyncio.run(p.set_graphics_value(T, None, None))["ok"])  # reset keeps unknown ids
+        with open(path) as f:
+            self.assertEqual(json.load(f)["values"], {"someone_elses": 7})
+        main._game_running = lambda: True
+        self.assertFalse(ok("motion_blur", True))
+        main._game_running = lambda: False
+        # A file named outside the config: not read, not written.
+        self.put("env/" + T, "KYTY_GRAPHICS_SETTINGS=/etc/passwd\n")
+        self.assertTrue(asyncio.run(p.get_graphics(T))["outside"])
+        self.assertFalse(ok("motion_blur", True))
+        self.assertTrue(asyncio.run(p.set_graphics_on(T, False))["ok"])  # off still works
+        self.assertFalse(os.path.exists(os.path.join(main.ENV_DIR, T)))
+
     def test_vblank_default_screen(self):
         ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
         self.addCleanup(setattr, main, "_ids", ids)

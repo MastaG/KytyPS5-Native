@@ -181,6 +181,105 @@ POSTFX = {
     "KYTY_POSTFX_BRIGHTNESS": (50, 200, 5, 100),
     "KYTY_POSTFX_LUT_MIX": (0, 100, 25, 100),
 }
+# GTA VI graphics settings (David Mora Sanchez's (dmorazasanchez) engine, fork commit e1dbd8364, ported to Kyty):
+# opt-in per title with KYTY_GRAPHICS_SETTINGS=<json file> in the game's env file. The file holds
+# {"schema": "kyty-graphics-settings-v1", "title_id", "version", "values": {id: bool|number}}; a missing id is the
+# game's own value. Kyty writes <file>.status.json while the game runs. A Kyty with the engine holds the schema name.
+GFX_TITLE, GFX_VERSION = "PPSA38500", "01.002.001"
+GFX_SCHEMA = "kyty-graphics-settings-v1"
+GFX_DIR = os.path.join(CONFIG_DIR, "graphics")
+_TIERS = ("Low", "Medium", "High", "Ultra")
+
+
+def _gfx(id_, group, label, desc, kind, lo, hi, step, unit="", restart=False, choices=None):
+    return {"id": id_, "group": group, "label": label, "desc": desc, "kind": kind, "lo": lo, "hi": hi, "step": step,
+            "unit": unit, "restart": restart, "choices": list(choices or ())}
+
+
+# graphicsSettings.cpp Catalog(): ids, kinds, ranges, steps, units, which need a restart.
+GFX = [
+    _gfx("lod_scale", "LOD & Draw Distance", "Geometry LOD scale", "World geometry LOD switch distance", "float", 0.5, 1.5, 0.05, "x"),
+    _gfx("small_cull_threshold", "LOD & Draw Distance", "Small object cull threshold", "Screen-size cull threshold for small objects; higher culls sooner", "float", 0.5, 3.0, 0.1, "x"),
+    _gfx("vehicle_lod_bias", "LOD & Draw Distance", "Vehicle LOD bias", "Vehicle mesh LOD bias", "float", -1.0, 2.0, 0.1),
+    _gfx("lod_fade_distance", "LOD & Draw Distance", "LOD fade distance", "Scales the 7 LOD fade bands from the game's values; shown as the first band", "float", 5.0, 40.0, 2.5, "m"),
+    _gfx("light_cutoff_distance", "LOD & Draw Distance", "Local light draw distance", "Local light and light shadow cutoff", "float", 200.0, 1500.0, 50.0, "m"),
+    _gfx("lod_lock", "LOD & Draw Distance", "Lock timecycle LOD multipliers (1.0x)", "Area and timecycle LOD multipliers read 1.0 instead", "toggle", 0, 1, 1, restart=True),
+    _gfx("tex_lod_scale", "Texture Streaming", "Texture LOD distance scale", "Scales the 13 texture LOD bands from the game's values", "float", 0.5, 1.5, 0.1, "x"),
+    _gfx("max_tex_upgrades", "Texture Streaming", "Max texture upgrades per frame", "Streaming mip upgrades per frame", "int", 1, 16, 1),
+    _gfx("directional_shadow_map", "Shadows", "Directional shadow map size", "More GPU memory at higher sizes", "selector", 0, 3, 1, restart=True, choices=("1280", "1536", "2048", "4096")),
+    _gfx("soft_shadow_filter", "Shadows", "Soft shadow filter", "Soft shadow filter kernel", "selector", 0, 3, 1, choices=_TIERS),
+    _gfx("world_height_shadows", "Shadows", "World height shadows", "Cascade count 1-8 and distance 50-400 m together", "float", 0.0, 1.0, 0.25),
+    _gfx("shadow_particle", "Shadows", "Particle shadows", "Particles cast shadows", "toggle", 0, 1, 1),
+    _gfx("shadow_alpha_tinted", "Shadows", "Alpha-tinted shadows", "Alpha-tinted shadow rendering", "toggle", 0, 1, 1),
+    _gfx("reflection_map_size", "Reflections & Volumetrics", "Environment reflection map", "Reflection cubemap size", "selector", 0, 1, 1, restart=True, choices=("128", "256")),
+    _gfx("reflection_tree_clip", "Reflections & Volumetrics", "Reflection tree clip distance", "Trees beyond this are clipped in reflections", "float", 0.5, 10.0, 0.5, "m"),
+    _gfx("volumetrics_raymarch", "Reflections & Volumetrics", "Volumetrics raymarch quality", "Volumetric fog and cloud raymarch tier", "selector", 0, 3, 1, choices=_TIERS),
+    _gfx("volumetrics_lighting", "Reflections & Volumetrics", "Volumetrics lighting quality", "Volumetric lighting tier", "selector", 0, 3, 1, choices=_TIERS),
+    _gfx("tree_tessellation", "Vegetation, Terrain & Hair", "Tree tessellation", "Tree trunk and branch tessellation", "toggle", 0, 1, 1),
+    _gfx("terrain_quality", "Vegetation, Terrain & Hair", "Terrain quality", "Terrain detail tier", "selector", 0, 3, 1, choices=_TIERS),
+    _gfx("tessellation_scale", "Vegetation, Terrain & Hair", "Tessellation scale", "Tessellation factor scale", "float", 0.0, 1.5, 0.25, "x"),
+    _gfx("ped_fur_lod_dist", "Vegetation, Terrain & Hair", "Character fur/hair LOD distance", "Distance at which character fur and hair simplify", "float", 5.0, 40.0, 2.5, "m"),
+    _gfx("hair_sim_quality", "Vegetation, Terrain & Hair", "Hair simulation quality", "Hair simulation tier", "selector", 0, 3, 1, restart=True, choices=_TIERS),
+    _gfx("decal_quality", "Vegetation, Terrain & Hair", "Decal quality", "Surface decal tier", "selector", 0, 3, 1, choices=_TIERS),
+    _gfx("ambient_lighting_quality", "Vegetation, Terrain & Hair", "Ambient lighting quality", "Ambient lighting tier", "selector", 0, 3, 1, choices=_TIERS),
+    _gfx("bvh_quality", "Ray Tracing", "RT BVH geometry quality", "Ray tracing BVH quality tier", "selector", 0, 3, 1, restart=True, choices=_TIERS),
+    _gfx("rt_dynamic_shadows", "Ray Tracing", "RT dynamic shadows", "Ray traced dynamic shadows", "toggle", 0, 1, 1),
+    _gfx("rt_lod_light_shadows", "Ray Tracing", "RT LOD light shadows", "Ray traced shadows on distant LOD lights", "toggle", 0, 1, 1, restart=True),
+    _gfx("motion_blur", "Post-Processing", "Motion blur", "Motion blur on or off", "toggle", 0, 1, 1),
+    _gfx("motion_blur_scale", "Post-Processing", "Motion blur strength", "Motion blur scale", "float", 0.0, 1.5, 0.1, "x"),
+    _gfx("sharpen_enabled", "Post-Processing", "In-game sharpening", "The game's sharpening pass; the game can undo this when it applies its settings, and the pass also needs its strength above 0", "toggle", 0, 1, 1),
+    _gfx("sharpen_intensity", "Post-Processing", "Sharpening multiplier", "Multiplies the game's sharpening strength, so it does nothing while that is 0", "float", 0.0, 1.0, 0.05),
+]
+GFX_BY_ID = {g["id"]: g for g in GFX}
+
+
+def _gfx_value_ok(g, value):
+    """Whether `value` is one the engine takes for `g` as the plugin writes it: a bool for a switch, an integer
+    index or count, a number on the step for the sliders; within the range."""
+    if g["kind"] == "toggle":
+        return isinstance(value, bool)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not g["lo"] <= value <= g["hi"]:
+        return False
+    if g["kind"] in ("selector", "int"):
+        return float(value).is_integer()
+    return abs((value - g["lo"]) / g["step"] - round((value - g["lo"]) / g["step"])) < 1e-6
+
+
+def _json_read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.loads(f.read(1 << 20))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _json_write_user(path, doc):
+    """Writes `doc` to a file in the user's config as the user, through a new file and a rename."""
+    _mkdir_user(os.path.dirname(path))
+    tmp = path + ".tmp"
+    if os.path.lexists(tmp):
+        os.remove(tmp)
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w",
+                   encoding="utf-8") as f:
+        f.write(json.dumps(doc, indent=2) + "\n")
+    os.replace(tmp, path)
+    os.lchown(path, *_ids())
+
+
+def _gfx_path(tid):
+    """The settings file the game's env file names, else where the plugin keeps it; and whether it is named."""
+    named = _keys_read(os.path.join(ENV_DIR, tid)).get("KYTY_GRAPHICS_SETTINGS", "")
+    return (named, True) if named else (os.path.join(GFX_DIR, tid + ".json"), False)
+
+
+def _in_config(path):
+    """Whether `path` is a file in the user's Kyty config: the only place the plugin (root) reads or writes a
+    settings file an env file names."""
+    base = os.path.realpath(CONFIG_DIR)
+    return os.path.isabs(path) and os.path.realpath(os.path.dirname(path)).startswith(base + os.sep)
+
+
 # The wrapper reads KYTY_POSTFX_* from the menu file since the postfx change; an older one ignores them there.
 POSTFX_MARKER = "k.startswith('KYTY_POSTFX_')"
 UPSCALERS = ("game", "hlx_fsr4", "hlx_dlss_e")
@@ -1442,6 +1541,8 @@ def _launch_settings(tid, version):
         "postfx": {k: v for k, v in menu.items() if k in POSTFX},
         "postfx_env": {k: v for k, v in env.items() if k.startswith("KYTY_POSTFX_")},
         "postfx_lut": os.path.isfile(os.path.join(LUT_DIR, tid + ".cube")),
+        # GTA VI graphics settings: offered for that title with a Kyty that has the engine.
+        "graphics_supported": tid == GFX_TITLE and _binary_has(_emulator(), GFX_SCHEMA.encode()),
         "rt_available": str(defaults.get("nativeRt", "0")) == "1",
         "rt": env.get("KYTY_NATIVE_RT", "1") != "0",
         "hdr": _word_read(os.path.join(HDR_DIR, tid), HDR_MODES) or "global",
@@ -2607,6 +2708,92 @@ class Plugin:
             decky.logger.exception("menu file")
             return {"ok": False, "log": str(e)}
         return {"ok": True}
+
+    async def get_graphics(self, title_id):
+        """GTA VI graphics settings: the catalogue, whether the env file turns the engine on and which file it
+        names, that file's values, and the last run's status (<file>.status.json) when there is one."""
+        if title_id != GFX_TITLE:
+            return None
+        def work():
+            path, on = _gfx_path(title_id)
+            inside = _in_config(path)
+            doc = (_json_read(path) if inside else None) or {}
+            values = doc.get("values") if isinstance(doc.get("values"), dict) else {}
+            status = (_json_read(path + ".status.json") if inside else None) or {}
+            settings = status.get("settings") if isinstance(status.get("settings"), dict) else {}
+            return {"catalog": GFX, "on": on, "path": path, "outside": not inside,
+                    "values": {k: v for k, v in values.items() if k in GFX_BY_ID},
+                    "status": {k: v for k, v in settings.items() if k in GFX_BY_ID and isinstance(v, dict)},
+                    "supported": _binary_has(_emulator(), GFX_SCHEMA.encode()), "game_running": _game_running()}
+        return await asyncio.to_thread(work)
+
+    async def set_graphics_on(self, title_id, on):
+        """Turns the engine on for the game (KYTY_GRAPHICS_SETTINGS in its env file, naming graphics/<title
+        id>.json, made with no values when missing) or off (the env line goes; the file stays). Refused while a
+        game runs and with a Kyty without the engine."""
+        if title_id != GFX_TITLE or not isinstance(on, bool):
+            return {"ok": False, "log": "not the game of the graphics settings"}
+        if not await asyncio.to_thread(_binary_has, _emulator(), GFX_SCHEMA.encode()):
+            return {"ok": False, "log": "the Kyty in use has no graphics settings"}
+        if await asyncio.to_thread(_game_running):
+            return {"ok": False, "log": "a game is running: change it after the game"}
+        def work():
+            env = os.path.join(ENV_DIR, title_id)
+            path, named = _gfx_path(title_id)
+            if not on:
+                _keys_write(env, "KYTY_GRAPHICS_SETTINGS", None)
+                return
+            if not _in_config(path):
+                raise OSError("the env file names a settings file outside ~/.config/KytyPS5-Native")
+            if not os.path.exists(path):
+                _json_write_user(path, {"schema": GFX_SCHEMA, "title_id": GFX_TITLE, "version": GFX_VERSION,
+                                        "values": {}})
+            if not named:
+                _keys_write(env, "KYTY_GRAPHICS_SETTINGS", path)
+        try:
+            await asyncio.to_thread(work)
+        except OSError as e:
+            decky.logger.exception("graphics settings")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_graphics_value(self, title_id, key, value):
+        """One value in the game's graphics settings file (None: the game's own); key None: every value goes
+        (Reset). Every other key of the file stays. Only while the engine is on for the game and no game runs (the
+        game's Graphics page rewrites the file)."""
+        if title_id != GFX_TITLE or (key is not None and key not in GFX_BY_ID):
+            return {"ok": False, "log": "not a graphics setting"}
+        if key is not None and value is not None and not _gfx_value_ok(GFX_BY_ID[key], value):
+            return {"ok": False, "log": "not a value for that setting"}
+        if await asyncio.to_thread(_game_running):
+            return {"ok": False, "log": "a game is running: change it in the game's Graphics page, or after the game"}
+        def work():
+            path, on = _gfx_path(title_id)
+            if not on:
+                return "the graphics settings are off for this game"
+            if not _in_config(path):
+                return "the env file names a settings file outside ~/.config/KytyPS5-Native: change it there"
+            doc = _json_read(path)
+            if doc is None:
+                if os.path.exists(path):
+                    return "the settings file is not JSON: " + path
+                doc = {"schema": GFX_SCHEMA, "title_id": GFX_TITLE, "version": GFX_VERSION}
+            values = doc.get("values") if isinstance(doc.get("values"), dict) else {}
+            if key is None:
+                values = {k: v for k, v in values.items() if k not in GFX_BY_ID}
+            elif value is None:
+                values.pop(key, None)
+            else:
+                values[key] = value if GFX_BY_ID[key]["kind"] in ("toggle", "float") else int(value)
+            doc["values"] = values
+            _json_write_user(path, doc)
+            return ""
+        try:
+            why = await asyncio.to_thread(work)
+        except OSError as e:
+            decky.logger.exception("graphics settings")
+            return {"ok": False, "log": str(e)}
+        return {"ok": not why, "log": why}
 
     async def set_postfx(self, title_id, key, value):
         """One post-processing value of a game in its menu file (KYTY_POSTFX_*, an integer in its range); None or

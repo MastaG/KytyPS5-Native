@@ -38,6 +38,7 @@ import {
   toast,
 } from "./api";
 import { ControllersTab } from "./gamepads";
+import { GraphicsTab } from "./graphics";
 import { PictureTab } from "./picture";
 import { openFlags } from "./routes";
 
@@ -81,9 +82,10 @@ const CSS = `
 .kyty-body { padding: 0 2.8vw 2.5em; }
 `;
 
-type TabId = "settings" | "picture" | "controllers" | "patches" | "addons" | "about";
-// Settings first (what most games need), then its picture (with a Kyty that has post-processing), its controls, then what some games have: patches, add-ons.
-const TABS: TabId[] = ["settings", "picture", "controllers", "patches", "addons", "about"];
+type TabId = "settings" | "picture" | "graphics" | "controllers" | "patches" | "addons" | "about";
+// Settings first (what most games need), then its picture (with a Kyty that has post-processing), GTA VI's graphics
+// settings (with a Kyty that has that engine), its controls, then what some games have: patches, add-ons.
+const TABS: TabId[] = ["settings", "picture", "graphics", "controllers", "patches", "addons", "about"];
 // The present modes offered, the first Kyty's default: [the word Kyty takes, its name here].
 const PRESENT_MODES: [string, string][] = [
   ["Mailbox", "Mailbox (default)"],
@@ -183,13 +185,14 @@ export function GamePage() {
     addons: ["Add-ons", game.addons.length ? `${addonsOn}/${game.addons.length}` : ""],
     settings: ["Settings", ""],
     picture: ["Picture", Object.keys(game.postfx ?? {}).length ? "On" : ""],
+    graphics: ["Graphics", ""],
     controllers: ["Controllers", ""],
     about: ["About", ""],
   };
 
   // With a bumper the focus goes to the tab's name: what it was on is gone with the tab left.
   const pick = (id: TabId) => setTab(id);
-  const tabs = TABS.filter((id) => id !== "picture" || game.postfx_supported);
+  const tabs = TABS.filter((id) => (id !== "picture" || game.postfx_supported) && (id !== "graphics" || game.graphics_supported));
   const step = (by: number) => {
     const next = tabs[(tabs.indexOf(shown) + by + tabs.length) % tabs.length];
     pick(next);
@@ -253,6 +256,7 @@ export function GamePage() {
               {shown === "settings" && <SettingsTab game={game} setGame={setGame} />}
               {shown === "controllers" && <ControllersTab game={game} />}
               {shown === "picture" && game.postfx_supported && <PictureTab game={game} setGame={setGame} />}
+              {shown === "graphics" && game.graphics_supported && <GraphicsTab game={game} />}
               {shown === "about" && <AboutTab game={game} app={app} />}
             </DialogBody>
           </div>
