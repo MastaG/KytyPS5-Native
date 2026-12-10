@@ -4236,6 +4236,7 @@ LIB_DEFINE(InitAmpr_1) {
 	LIB_FUNC("vxC58+DRk-U", Ampr::MeasureCounterPairAddress);
 	LIB_FUNC("4muPEJ-x5N8", Ampr::MeasureCommandSizeWriteCounterOnCompletion);
 	LIB_FUNC("0BMj1hgG+kE", Ampr::MeasureWaitAddress);
+	LIB_FUNC("jIlc4p5dSD0", Ampr::MeasureWaitAddress);
 	LIB_FUNC("ClnsFLLLcss", Ampr::MeasureWaitCounter);
 	LIB_FUNC("4fgtGfXDrFc", Ampr::MeasureCommandSizeWriteAddress);
 	LIB_FUNC("gAtc79UTt5E", Ampr::MeasureTimeAddress);
