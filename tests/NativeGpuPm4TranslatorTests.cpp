@@ -1,5 +1,6 @@
 #include "graphics/native_gpu/nativePm4.h"
 #include "graphics/native_gpu/nativePassCapture.h"
+#include "NativeGpuPm4ResultCompare.h"
 
 #include <algorithm>
 #include <array>
@@ -3085,11 +3086,14 @@ void TestLabelWriteBackLearned() {
 	// KYTY_NATIVE_GPU_LABEL_WB=3: a label a GPU wait of another buffer was seen on is a GPU-to-GPU sync, so its later
 	// releases go without the added write-backs from the start. Mode 2 keeps them there (only a wait of the same buffer
 	// takes them off), and a label nobody waited on keeps them in both modes. The learned labels are process-wide, so
-	// mode 3 runs first, before the wait has been seen.
-	static uint32_t       sync  = 0;
-	static uint32_t       other = 0;
-	const uint64_t        a     = reinterpret_cast<uint64_t>(&sync);
-	const uint64_t        b     = reinterpret_cast<uint64_t>(&other);
+	// mode 3 runs first, before the wait has been seen. The suite runs every case once per translator switch
+	// combination (RunAllCases), so each run takes a pair of labels no earlier run's wait was seen on.
+	static uint32_t       fresh[16][4] = {};
+	static uint32_t       run          = 0;
+	Check(run < std::size(fresh), "TestLabelWriteBackLearned has labels of its own for this run");
+	const uint64_t        a     = reinterpret_cast<uint64_t>(&fresh[run][0]);
+	const uint64_t        b     = reinterpret_cast<uint64_t>(&fresh[run][2]);
+	run++;
 	constexpr uint32_t    wb    = (1u << 12u) | (1u << 21u);
 	std::vector<uint32_t> releases; // both labels; nobody in this buffer waits on them
 	Append(releases, IT_DISPATCH_DIRECT, {1u, 1u, 1u, 1u}, false);
@@ -7807,6 +7811,327 @@ void TestCpShadowSlicedStream() {
 	Check(cp.shadow == 0u && cp.loads == loads_before, "uncontended back-to-back slice skips all LOAD_*_REGs in hardware");
 }
 
+// KYTY_NATIVE_GPU_TRANSLATE_FAST must not change anything a translation gives or leaves behind. Two translators, the
+// switch off in one and on in the other, set up alike, are fed the same varied buffers one after another (register
+// writes of every form and range, tables, draws and dispatches, pushes and pops, labels and waits, a COND_EXEC now
+// and then, and buffers refused by an unknown packet), and after every call their results and their states must agree.
+void TestTranslateFastSame() {
+	using Libs::Graphics::NativeGpu::SourcePiece;
+	constexpr uint32_t kSetBase = 0x11, kDrawIndexIndirect = 0x25, kIndexBase = 0x26, kWaitRegMem = 0x3C, kReleaseMem = 0x49,
+	                   kCondExec = 0x22, kDispatchIndirect = 0x16;
+	struct Rng {
+		uint64_t s;
+		uint32_t Next() {
+			s ^= s << 13u;
+			s ^= s >> 7u;
+			s ^= s << 17u;
+			return static_cast<uint32_t>(s >> 11u);
+		}
+		uint32_t Below(uint32_t n) { return Next() % n; }
+		bool     Chance(uint32_t percent) { return Below(100) < percent; }
+	};
+	static uint64_t labels[64]  = {};
+	static uint32_t cond_flag   = 1;
+	auto            guest_value = [](Rng& rng) -> uint32_t {
+        switch (rng.Below(8)) {
+            case 0: return 0;
+            case 1: return 0x2u | (16u << 16u);                                       // a V#'s second dword
+            case 2: return static_cast<uint32_t>(0x200000000ull + rng.Below(64) * 0x280000ull); // a buffer in the low window
+            case 3: return 0x08u;                                                     // the high half of an extended-memory address
+            case 4: return 0x20000u + rng.Below(4);                                   // a T# base (address >> 8)
+            case 5: return rng.Below(16);                                             // small constants, repeated
+            default: return rng.Next();                                               // anything, in neither window
+        }
+	};
+	// Register tables, owned here (the translator reads them through the packets' addresses).
+	std::vector<std::vector<uint32_t>> tables;
+	Rng                                table_rng {0x1234567ull};
+	auto                               make_table = [&](uint32_t kind, uint32_t pairs) {
+        std::vector<uint32_t> t;
+        static constexpr uint32_t kCx[] = {0x000, 0x001, 0x003, 0x08E, 0x08F, 0x090, 0x0A0, 0x105, 0x106, 0x191, 0x1B3, 0x1E0, 0x200,
+                                           0x201, 0x202, 0x2A1, 0x2D5, 0x318, 0x31B, 0x31C, 0x31D, 0x31F, 0x321, 0x325, 0x327, 0x32B,
+                                           0x390, 0x3B0, 0x005, 0x007, 0x010, 0x012, 0x014, 0x01A, 0x01E};
+        static constexpr uint32_t kUc[] = {0x242, 0x243, 0x24A, 0x24B, 0x25B, 0x262, 0x340};
+        for (uint32_t i = 0; i < pairs; i++) {
+            uint32_t off = 0, value = guest_value(table_rng);
+            if (kind == 0) {
+                off = kCx[table_rng.Below(std::size(kCx))];
+                if (off == 0x2D5u) {
+                    value &= ~0x4u; // no tessellation
+                }
+            } else if (kind == 1) {
+                off = table_rng.Chance(80) ? 0x0Cu + 0x40u * table_rng.Below(6) + table_rng.Below(32)
+                                           : (table_rng.Chance(50) ? 0x240u + table_rng.Below(16) : 0x008u + 0x80u * table_rng.Below(2));
+            } else {
+                off = kUc[table_rng.Below(std::size(kUc))];
+                value = table_rng.Below(8);
+            }
+            t.push_back(off);
+            t.push_back(value);
+        }
+        tables.push_back(std::move(t));
+	};
+	for (uint32_t i = 0; i < 48; i++) {
+		make_table(i % 3u, 1u + table_rng.Below(i % 3u == 0 ? 60 : 24));
+	}
+	// `typed` (this tree's set-up with KYTY_NATIVE_GPU_TYPED_BASE_ELISION): most indirect draws and dispatches come
+	// without a SET_BASE of their own, behind register writes and other packets, so the typed base the translator puts
+	// back is one its proof has to decide on. The other set-ups draw the same random numbers as before.
+	auto make_dcb = [&](Rng& rng, bool compute_ring, bool cond, bool typed) {
+		std::vector<uint32_t> dcb;
+		bool                  pushed = false;
+		bool                  draw_based = false, dispatch_based = false;
+		const uint32_t        items  = 4u + rng.Below(rng.Chance(20) ? 400 : 60);
+		for (uint32_t i = 0; i < items; i++) {
+			const uint32_t pick = rng.Below(compute_ring ? 40 : 100);
+			if (pick < 30) { // SET_SH_REG
+				std::vector<uint32_t> body;
+				uint32_t              base = 0;
+				const uint32_t        n    = 1u + rng.Below(12);
+				switch (rng.Below(compute_ring ? 2 : 6)) {
+					case 0: base = 0x240u + rng.Below(16 - std::min(n, 16u) + 1); break;
+					case 1: base = 0x214u + rng.Below(8); break; // COMPUTE_STATIC_THREAD_MGMT, PGM and friends
+					case 2: base = 0x008u + 0x80u * rng.Below(2); break;
+					case 3: base = 0x002u + 0x40u * rng.Below(6); break;
+					default: base = 0x0Cu + 0x40u * rng.Below(6) + rng.Below(28); break;
+				}
+				body.push_back(base);
+				for (uint32_t k = 0; k < n; k++) {
+					body.push_back(guest_value(rng));
+				}
+				Append(dcb, IT_SET_SH_REG, body, compute_ring);
+			} else if (pick < 40) { // a table
+				const auto& t    = tables[rng.Below(static_cast<uint32_t>(tables.size()))];
+				const auto  kind = static_cast<uint32_t>(&t - tables.data()) % 3u;
+				if (compute_ring && kind != 1) {
+					continue;
+				}
+				const uint32_t op = kind == 0 ? IT_SET_CONTEXT_REG_INDIRECT : kind == 1 ? IT_SET_SH_REG_INDIRECT : IT_SET_UCONFIG_REG_INDIRECT;
+				AppendIndirect(dcb, op, t, rng.Chance(80) ? 0x80000000u : 0u);
+			} else if (pick < 50) { // SET_CONTEXT_REG
+				static constexpr uint32_t kOff[] = {0x08E, 0x090, 0x0A0, 0x200, 0x2A1, 0x318, 0x31C, 0x31D, 0x327, 0x32B, 0x3B0, 0x005, 0x010};
+				const uint32_t n = 1u + rng.Below(3);
+				std::vector<uint32_t> body {kOff[rng.Below(std::size(kOff))]};
+				for (uint32_t k = 0; k < n; k++) {
+					body.push_back(guest_value(rng));
+				}
+				Append(dcb, IT_SET_CONTEXT_REG, body, false);
+			} else if (pick < 55) {
+				static constexpr uint32_t kUcOff[] = {0x242, 0x243, 0x24A, 0x25B, 0x340, 0x342};
+				Append(dcb, IT_SET_UCONFIG_REG, {kUcOff[rng.Below(std::size(kUcOff))], rng.Below(8)}, false);
+			} else if (pick < 75) { // work
+				switch (rng.Below(5)) {
+					case 0: Append(dcb, IT_DRAW_INDEX_AUTO, {1u + rng.Below(300), 2u}, false); break;
+					case 1: {
+						const uint64_t ib = 0x200000000ull + rng.Below(64) * 0x280000ull;
+						Append(dcb, kIndexBase, {static_cast<uint32_t>(ib), static_cast<uint32_t>(ib >> 32u)}, false);
+						Append(dcb, IT_DRAW_INDEX_2, {1000u, static_cast<uint32_t>(ib), static_cast<uint32_t>(ib >> 32u), 3u * rng.Below(100), 0u}, false);
+						break;
+					}
+					case 2: {
+						const uint64_t args = 0x200000000ull + 0x1000ull * rng.Below(64);
+						if (!typed || !draw_based || rng.Chance(25)) {
+							Append(dcb, kSetBase, {1u, static_cast<uint32_t>(args), static_cast<uint32_t>(args >> 32u)}, false);
+							draw_based = true;
+						}
+						Append(dcb, kDrawIndexIndirect, {0x20u * rng.Below(64), 0u, 0u, 0u}, false);
+						break;
+					}
+					case 3: {
+						const uint64_t args = 0x200000000ull + 0x1000ull * rng.Below(64);
+						if (!typed || !dispatch_based || rng.Chance(25)) {
+							Append(dcb, kSetBase, {1u, static_cast<uint32_t>(args), static_cast<uint32_t>(args >> 32u)}, true);
+							dispatch_based = true;
+						}
+						Append(dcb, kDispatchIndirect, {0x10u * rng.Below(64), 1u}, true);
+						break;
+					}
+					default: Append(dcb, IT_DISPATCH_DIRECT, {1u + rng.Below(64), 1u + rng.Below(8), 1u, 1u}, true); break;
+				}
+				if (compute_ring) { // MEC has no draws: only the dispatch forms
+					while (!dcb.empty()) {
+						uint32_t last = 0;
+						for (uint32_t dw = 0; dw < dcb.size(); dw += PacketSizeDw(dcb[dw])) {
+							last = dw;
+						}
+						const uint32_t op = (dcb[last] >> 8u) & 0xffu;
+						if (op == IT_DISPATCH_DIRECT || op == kDispatchIndirect || op == kSetBase || op == IT_SET_SH_REG ||
+						    op == IT_SET_SH_REG_INDIRECT) {
+							break;
+						}
+						dcb.resize(last);
+					}
+				}
+			} else if (pick < 80 && !compute_ring) { // a context push or pop
+				Append(dcb, IT_CLEAR_STATE, {pushed ? 2u : 1u}, false);
+				pushed = !pushed;
+			} else if (pick < 84) { // a label and a wait on it
+				const uint32_t l   = rng.Below(64);
+				const uint64_t dst = reinterpret_cast<uint64_t>(&labels[l]);
+				Append(dcb, kReleaseMem, {0x28u | (5u << 8u), 1u << 29u, static_cast<uint32_t>(dst), static_cast<uint32_t>(dst >> 32u),
+				                          static_cast<uint32_t>(labels[l] + 1u), 0u, 0u},
+				       compute_ring);
+				if (rng.Chance(60)) {
+					Append(dcb, kWaitRegMem, {3u | 0x10u, static_cast<uint32_t>(dst), static_cast<uint32_t>(dst >> 32u),
+					                          static_cast<uint32_t>(labels[l] + rng.Below(2)), 0xffffffffu, 4u},
+					       compute_ring);
+				}
+			} else if (pick < 87) {
+				Append(dcb, IT_ACQUIRE_MEM, {0u, 0xffffffffu, 0xffffffu, 0u, 0u, 0xau, 0x0u}, compute_ring);
+			} else if (pick < 89 && cond) { // a COND_EXEC over the next packet (a SET_SH_REG of user data)
+				const auto flag = reinterpret_cast<uint64_t>(&cond_flag);
+				Append(dcb, kCondExec, {static_cast<uint32_t>(flag), static_cast<uint32_t>(flag >> 32u), 0u, 4u}, compute_ring);
+				Append(dcb, IT_SET_SH_REG, {compute_ring ? 0x240u : 0x0Cu, guest_value(rng), guest_value(rng)}, compute_ring);
+			} else if (pick < 91) {
+				Append(dcb, IT_EVENT_WRITE, {0x16u | (rng.Below(2) << 8u)}, compute_ring);
+			} else if (pick < 93) {
+				Append(dcb, IT_NOP, {rng.Next()}, compute_ring);
+			} else if (pick < 94 && rng.Chance(30)) {
+				Append(dcb, 0xEEu, {0u}, compute_ring); // no translator knows it: the buffer is refused
+			} else if (!compute_ring) {
+				Append(dcb, IT_NUM_INSTANCES, {1u + rng.Below(4)}, false);
+			}
+		}
+		if (pushed) {
+			Append(dcb, IT_CLEAR_STATE, {2u}, false);
+		}
+		return dcb;
+	};
+	struct Config {
+		const char* name;
+		bool        compute_ring;
+		bool        cond; // COND_EXECs in the buffers
+		void (*setup)(Pm4Translator&, TestOracle&);
+		bool        typed = false; // make_dcb's `typed`
+	};
+	const Config configs[] = {
+	    {"defaults (COND_EXEC refused)", false, true, [](Pm4Translator& t, TestOracle&) { t.SeedPs5Defaults(); }},
+	    {"labels, direct runs, compact refs, CP shadow load with push/pop", false, true,
+	     [](Pm4Translator& t, TestOracle& o) {
+		     o.plan = LabelOracle::Plan::Native;
+		     t.SeedPs5Defaults();
+		     t.SetNativeLabels(&o, kTrackerVa);
+		     t.SetFenceAddress(kFenceVa);
+		     t.SetDirectRuns(64);
+		     t.SetCompactRefs(true);
+		     t.SetWaitsVerbatim(true);
+		     t.SetCpShadow(kTestShadowVa, CpShadowMode::Load);
+		     t.SetCpShadowPushPop(true);
+		     t.SetCpShadowGatedLoads(true);
+		     t.SetCondExec(true);
+	     }},
+	    {"labels, full refs, CP shadow record", false, false,
+	     [](Pm4Translator& t, TestOracle& o) {
+		     t.SeedPs5Defaults();
+		     t.SetNativeLabels(&o, kTrackerVa);
+		     t.SetFenceAddress(kFenceVa);
+		     t.SetCompactRefs(false);
+		     t.SetCpShadow(kTestShadowVa, CpShadowMode::Record);
+	     }},
+	    {"compute ring", true, true,
+	     [](Pm4Translator& t, TestOracle& o) {
+		     o.plan = LabelOracle::Plan::Native;
+		     t.SetNativeLabels(&o, kTrackerVa + 16u);
+		     t.SetFenceAddress(kFenceVa + 8u);
+		     t.SetComputeRing(true);
+		     t.SetComputeQueue(true);
+		     t.SetCompactRefs(true);
+		     t.SetWaitsVerbatim(true);
+	     }},
+	    // Not upstream's: KYTY_NATIVE_GPU_TYPED_BASES with KYTY_NATIVE_GPU_TYPED_BASE_ELISION (SetTypedBaseElision), whose
+	    // proof is kept per packet inside the loop the translator switches rework. The IB (which typed SET_BASEs were left
+	    // out) and the statistics (set_base_proven, set_base_elided) must be the same whatever the switches.
+	    {"typed bases with elision, labels, direct runs, compact refs", false, true,
+	     [](Pm4Translator& t, TestOracle& o) {
+		     o.plan = LabelOracle::Plan::Native;
+		     t.SeedPs5Defaults();
+		     t.SetNativeLabels(&o, kTrackerVa);
+		     t.SetFenceAddress(kFenceVa);
+		     t.SetDirectRuns(64);
+		     t.SetCompactRefs(true);
+		     t.SetWaitsVerbatim(true);
+		     t.SetCondExec(true);
+		     t.SetTypedBases(1);
+		     t.SetTypedBaseElision(true);
+	     },
+	     true},
+	    {"typed bases with elision, defaults", false, false,
+	     [](Pm4Translator& t, TestOracle&) {
+		     t.SeedPs5Defaults();
+		     t.SetTypedBases(1);
+		     t.SetTypedBaseElision(true);
+	     },
+	     true},
+	};
+	// KYTY_NATIVE_GPU_TYPED_BASE_ELISION=1 in the environment (the backend's switch, which this binary does not read
+	// otherwise) turns the elision on in every set-up, upstream's four included.
+	const bool elision_env = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_TYPED_BASE_ELISION");
+		return v != nullptr && std::strcmp(v, "1") == 0;
+	}();
+	uint32_t   proven = 0, elided = 0;
+	SetCpShadowValidation(kTestShadowVa);
+	uint32_t calls = 0, refused = 0;
+	for (const Config& c: configs) {
+		TestOracle    o_off, o_on;
+		Pm4Translator off, on;
+		off.SetTranslateFast(false);
+		on.SetTranslateFast(true);
+		c.setup(off, o_off);
+		c.setup(on, o_on);
+		if (elision_env) {
+			off.SetTypedBaseElision(true);
+			on.SetTypedBaseElision(true);
+		}
+		Rng rng {0x9e3779b97f4a7c15ull ^ static_cast<uint64_t>(c.name[0]) << 7u};
+		for (uint32_t call = 0; call < 300; call++) {
+			const std::vector<uint32_t> dcb      = make_dcb(rng, c.compute_ring, c.cond, c.typed);
+			const bool                  start    = rng.Chance(50);
+			const bool                  no_pre   = rng.Chance(30);
+			const bool                  sourced  = rng.Chance(50);
+			Pm4TranslateResult          results[2];
+			Pm4Translator*              both[2] = {&off, &on};
+			for (int k = 0; k < 2; k++) {
+				both[k]->SetPreambleFromStart(start);
+				both[k]->SetNoPreamble(no_pre);
+				if (sourced) {
+					both[k]->SetSource({SourcePiece {0u, static_cast<uint32_t>(dcb.size()), reinterpret_cast<uint64_t>(dcb.data())}});
+				}
+				results[k] = both[k]->Translate(dcb);
+			}
+			const char* diff = Pm4ResultCompare::FirstDifference(results[0], results[1]);
+			if (diff == nullptr && off.StateDigest() != on.StateDigest()) {
+				diff = "translator state";
+			}
+			if (diff != nullptr) {
+				std::fprintf(stderr, "TestTranslateFastSame: %s, call %u: %s differs\n", c.name, call, diff);
+				Check(false, "KYTY_NATIVE_GPU_TRANSLATE_FAST gives the same results and state");
+			}
+			calls++;
+			refused += results[0].ok ? 0u : 1u;
+			if (c.typed && results[0].ok) {
+				proven += results[0].stats.set_base_proven;
+				elided += results[0].stats.set_base_elided;
+			}
+			if (!results[0].ok && std::getenv("KYTY_TEST_FAST_REFUSALS") != nullptr) { // which packets refuse the buffers
+				std::fprintf(stderr, "%s: refused op 0x%02x why %u\n", c.name, results[0].unknown_op,
+				             results[0].refusals.empty() ? 0u : static_cast<uint32_t>(results[0].refusals[0].why));
+			}
+			if (rng.Chance(5)) { // a label the title moves on
+				labels[rng.Below(64)]++;
+			}
+		}
+	}
+	SetCpShadowValidation(0);
+	Check(refused > 0 && refused < calls, "TestTranslateFastSame refuses some buffers and translates most");
+	std::printf("TestTranslateFastSame: typed set-ups: %u typed SET_BASEs proven redundant, %u left out%s\n", proven, elided,
+	            elision_env ? " (KYTY_NATIVE_GPU_TYPED_BASE_ELISION=1: the elision on in every set-up)" : "");
+	Check(elided >= 200 && elided == proven, "TestTranslateFastSame's typed set-ups leave typed bases out");
+	std::printf("TestTranslateFastSame: %u calls (%u refused) the same with KYTY_NATIVE_GPU_TRANSLATE_FAST off and on\n", calls, refused);
+}
+
+void RunAllCases();
+
 int main() {
 	if (std::getenv("S8_TEST_CAPTURE")) {
 		Pm4Translator t; TestOracle o;
@@ -7828,6 +8153,18 @@ int main() {
 	// The cases check the translator's forms with the strict packet check; TestValidateBlacklist the default one.
 	Libs::Graphics::NativeGpu::SetNativeIbValidation(true);
 	setenv("KYTY_NATIVE_GPU_CP_STATE", "0", 0);
+	TestTranslateFastSame();
+	// Every case twice: with KYTY_NATIVE_GPU_TRANSLATE_FAST off (the default), then with it on.
+	for (int fast = 0; fast < 2; fast++) {
+		Pm4Translator::OverrideTranslateFastDefault(fast);
+		RunAllCases();
+	}
+	Pm4Translator::OverrideTranslateFastDefault(-1);
+	std::puts("NativeGpuPm4TranslatorTests: all passed");
+	return 0;
+}
+
+void RunAllCases() {
 	TestNopsOnly();
 	TestContextShadowAcrossDcbs();
 	TestShaderDetection();
@@ -7957,6 +8294,4 @@ int main() {
 	TestSplitDcbChunks();
 	TestBeforeRewindWaitHook();
 	TestCpShadowSlicedStream();
-	std::puts("NativeGpuPm4TranslatorTests: all passed");
-	return 0;
 }
