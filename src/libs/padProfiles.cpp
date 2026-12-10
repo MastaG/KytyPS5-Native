@@ -9,6 +9,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <nlohmann/json.hpp>
 #include <unordered_map>
 #include <vector>
 
@@ -102,38 +103,63 @@ std::filesystem::path Directory() {
 	return std::filesystem::path(home != nullptr ? home : ".") / ".config" / "KytyPS5-Native" / "controllers";
 }
 
-std::filesystem::path DefaultsDirectory() {
-	if (const char* dir = std::getenv("KYTY_PAD_DEFAULTS"); dir != nullptr && dir[0] != '\0') {
-		return dir;
+// The game's title-defaults file, the first found (the run script's order). Empty when there is none.
+std::filesystem::path TitleDefaultsFile(const std::string& title) {
+	std::vector<std::filesystem::path> dirs;
+	if (const char* dir = std::getenv("KYTY_TITLE_DEFAULTS_DIR"); dir != nullptr && dir[0] != '\0') {
+		dirs.emplace_back(dir);
+	} else {
+		std::error_code ec;
+		if (const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec); !ec) {
+			dirs.push_back(exe.parent_path() / "title-defaults");
+		}
+		dirs.emplace_back("/usr/share/kytyps5-native/title-defaults");
 	}
-	std::error_code ec;
-	const auto      exe = std::filesystem::read_symlink("/proc/self/exe", ec);
-	return ec ? std::filesystem::path {} : exe.parent_path() / "controller-defaults";
+	for (const auto& dir: dirs) {
+		std::error_code ec;
+		if (auto file = dir / (title + ".json"); std::filesystem::is_regular_file(file, ec)) {
+			return file;
+		}
+	}
+	return {};
 }
 
-// The shipped file's lines for this game; everything else in it is skipped.
+// The "controllers" block of the game's title-defaults file for this kind; anything else in the file is skipped.
 std::map<std::string, std::string, std::less<>> LoadShipped(const std::string& kind) {
 	std::map<std::string, std::string, std::less<>> shipped;
 	const auto&                                     title = TitleStore();
-	const auto                                      dir   = DefaultsDirectory();
-	if (title.empty() || dir.empty()) {
+	if (title.empty()) {
 		return shipped;
 	}
-	const auto    prefix = title + ".map.";
-	std::ifstream in(dir / kind);
-	std::string   line;
-	while (std::getline(in, line) && shipped.size() < kMaxMapLines) {
-		while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
-			line.pop_back();
+	const auto file = TitleDefaultsFile(title);
+	if (file.empty()) {
+		return shipped;
+	}
+	std::ifstream in(file);
+	const auto    doc = nlohmann::json::parse(in, nullptr, false);
+	if (doc.is_discarded() || !doc.is_object()) {
+		std::fprintf(stderr, "pad: %s is not a JSON object, its controller defaults are ignored\n", file.c_str());
+		return shipped;
+	}
+	const auto controllers = doc.find("controllers");
+	if (controllers == doc.end() || !controllers->is_object()) {
+		return shipped;
+	}
+	const auto block = controllers->find(kind);
+	if (block == controllers->end() || !block->is_object()) {
+		return shipped;
+	}
+	for (const auto& [source, target]: block->items()) {
+		if (shipped.size() >= kMaxMapLines) {
+			break;
 		}
-		const auto eq = line.find('=');
-		if (eq != std::string::npos && eq > prefix.size() && eq + 1 < line.size() && line.compare(0, prefix.size(), prefix) == 0) {
-			shipped[line.substr(prefix.size(), eq - prefix.size())] = line.substr(eq + 1);
+		if (!source.empty() && target.is_string() && !target.get_ref<const std::string&>().empty()) {
+			shipped[source] = target.get<std::string>();
 		}
 	}
 	if (!shipped.empty()) {
-		std::fprintf(stderr, "pad: %zu shipped %s mapping line(s) for %s from %s\n", shipped.size(), title.c_str(),
-		             kind.c_str(), (dir / kind).c_str());
+		std::fprintf(stderr, "pad: %zu %s controller default(s) for %s from %s\n", shipped.size(), kind.c_str(),
+		             title.c_str(), file.c_str());
 	}
 	return shipped;
 }

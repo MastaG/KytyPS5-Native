@@ -583,7 +583,7 @@ target_include_directories(pad_haptics_tests PRIVATE ${inc_headers})
 add_executable(controller_settings_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/ControllerSettingsTests.cpp"
 )
-target_link_libraries(controller_settings_tests common fmt::fmt SDL3::SDL3-static)
+target_link_libraries(controller_settings_tests common fmt::fmt SDL3::SDL3-static nlohmann_json::nlohmann_json)
 target_include_directories(controller_settings_tests PRIVATE ${inc_headers})
 
 # The same tests' controller with KYTY_PAD_FOLLOW=input (player 1 follows the controller in use).
@@ -591,11 +591,11 @@ add_executable(pad_follow_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/ControllerSettingsTests.cpp"
 )
 target_compile_definitions(pad_follow_tests PRIVATE KYTY_PAD_FOLLOW_TESTS)
-target_link_libraries(pad_follow_tests common fmt::fmt SDL3::SDL3-static)
+target_link_libraries(pad_follow_tests common fmt::fmt SDL3::SDL3-static nlohmann_json::nlohmann_json)
 target_include_directories(pad_follow_tests PRIVATE ${inc_headers})
 
 add_executable(host_input_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HostInputTests.cpp")
-target_link_libraries(host_input_tests common fmt::fmt SDL3::SDL3-static)
+target_link_libraries(host_input_tests common fmt::fmt SDL3::SDL3-static nlohmann_json::nlohmann_json)
 target_include_directories(host_input_tests PRIVATE ${inc_headers})
 
 add_executable(save_data_memory_tests EXCLUDE_FROM_ALL

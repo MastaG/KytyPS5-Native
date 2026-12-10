@@ -24,10 +24,12 @@
 // The game is the basename of KYTY_MENU_SETTINGS (the run script's ~/.config/KytyPS5-Native/menu/<title id>). Without
 // it, mappings for one game are not offered. KYTY_PAD_PROFILES overrides the directory (tests).
 //
-// Shipped defaults: controller-defaults/<kind> next to the emulator binary (beta/controller-defaults in the source;
-// KYTY_PAD_DEFAULTS overrides the directory) holds mappings a game gets on that kind of controller without any setup.
-// Only its <title id>.map. lines for the running game are read; it is never written. A source's mapping is, first
-// found: the user's line for this game, the shipped line for this game, the user's line for every game, the keymap.
+// Shipped defaults: the game's title-defaults/<title id>.json (beta/title-defaults in the source; looked for next to
+// the emulator binary, then in /usr/share/kytyps5-native, like the run script does; KYTY_TITLE_DEFAULTS_DIR overrides
+// the directory) can map sources for a kind of controller, so the game needs no setup on it:
+//   "controllers": { "steam": { "LeftTrigger": "L2@128", "LeftPaddle1": "L2" } }
+// The file is never written. A source's mapping is, first found: the user's line for this game, the shipped line for
+// this game, the user's line for every game, the keymap.
 // The user's line for this game replaces a shipped one (Disabled turns it off); removing it brings the shipped one back.
 
 namespace Libs::Controller::PadProfiles {

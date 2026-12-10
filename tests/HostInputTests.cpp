@@ -354,8 +354,8 @@ void TestProfileSoftAndFullPull() {
 	HostInputPadTrigger(2, true, 0);
 }
 
-// beta/controller-defaults/<kind>: the running game's lines apply under the user's own lines for that game and over
-// the user's lines for every game; other games' lines and lines for every game are not read, and nothing is saved.
+// title-defaults/<title id>.json "controllers": the running game's block for the pad's kind applies under the user's
+// own lines for that game and over the user's lines for every game; other kinds' blocks are not read, nothing is saved.
 void TestShippedDefaults() {
 	namespace Profiles = Libs::Controller::PadProfiles;
 	Inputs inputs;
@@ -366,7 +366,7 @@ void TestShippedDefaults() {
 	Check(Profiles::Target(3, "North") == "Disabled", "a shipped line won over the user's line for the game");
 	Check(Profiles::Target(3, "LeftStick") == "Triangle", "the user's line for every game won over a shipped one");
 	Check(Profiles::ShippedTarget(3, "East").empty() && Profiles::ShippedTarget(3, "South").empty(),
-	      "a shipped line for another game or for every game was read");
+	      "another kind's block or a non-string value was read");
 	HostInputPadButton(3, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, true);
 	Check(steam_buttons == PAD_BUTTON_CIRCLE, "a shipped mapping did not press its control");
 	HostInputPadButton(3, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, false);
@@ -456,15 +456,16 @@ int main() {
 		           f);
 		std::fclose(f);
 	}
-	std::filesystem::create_directories(g_profile_dir + "/shipped");
-	if (FILE* f = std::fopen((g_profile_dir + "/shipped/steam").c_str(), "w")) {
-		std::fputs("# shipped\nPPSA07631.map.LeftPaddle2=Circle\nPPSA07631.map.North=Square\n"
-		           "PPSA07631.map.LeftStick=Triangle\nPPSA00001.map.East=Square\nmap.South=Square\n",
+	std::filesystem::create_directories(g_profile_dir + "/title-defaults");
+	if (FILE* f = std::fopen((g_profile_dir + "/title-defaults/PPSA07631.json").c_str(), "w")) {
+		std::fputs(R"({"env": {"KYTY_X": "1"}, "controllers": {)"
+		           R"("steam": {"LeftPaddle2": "Circle", "North": "Square", "LeftStick": "Triangle", "South": 5},)"
+		           R"("dualsense": {"East": "Square"}}})",
 		           f);
 		std::fclose(f);
 	}
 	setenv("KYTY_PAD_PROFILES", g_profile_dir.c_str(), 1);
-	setenv("KYTY_PAD_DEFAULTS", (g_profile_dir + "/shipped").c_str(), 1);
+	setenv("KYTY_TITLE_DEFAULTS_DIR", (g_profile_dir + "/title-defaults").c_str(), 1);
 	setenv("KYTY_MENU_SETTINGS", "/nonexistent/menu/PPSA07631", 1);
 	Config::Initialize();
 	Config::ConfigOptions options;
