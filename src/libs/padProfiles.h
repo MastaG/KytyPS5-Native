@@ -23,6 +23,12 @@
 //
 // The game is the basename of KYTY_MENU_SETTINGS (the run script's ~/.config/KytyPS5-Native/menu/<title id>). Without
 // it, mappings for one game are not offered. KYTY_PAD_PROFILES overrides the directory (tests).
+//
+// Shipped defaults: controller-defaults/<kind> next to the emulator binary (beta/controller-defaults in the source;
+// KYTY_PAD_DEFAULTS overrides the directory) holds mappings a game gets on that kind of controller without any setup.
+// Only its <title id>.map. lines for the running game are read; it is never written. A source's mapping is, first
+// found: the user's line for this game, the shipped line for this game, the user's line for every game, the keymap.
+// The user's line for this game replaces a shipped one (Disabled turns it off); removing it brings the shipped one back.
 
 namespace Libs::Controller::PadProfiles {
 
@@ -47,16 +53,18 @@ const std::string& Title();
 int  StrengthPercent(int id, Strength strength);
 void SetStrengthPercent(int id, Strength strength, int percent);
 
-// The mapping of one source (a keymap source name): the line for this game over the line for every game. "" when
-// neither has one (the keymap's entry).
+// The mapping of one source (a keymap source name), in the order above. "" when no layer has a line (the keymap's
+// entry).
 std::string Target(int id, std::string_view source);
+// The shipped line for this game, "" when there is none.
+std::string ShippedTarget(int id, std::string_view source);
 // The line in one layer only (this game: title true), "" when there is none.
 std::string TargetIn(int id, std::string_view source, bool title);
 // Sets (target non-empty) or removes the line in one layer, and saves the file.
 void SetTarget(int id, std::string_view source, bool title, std::string_view target);
 // Removes every mapping line of one layer, and saves the file.
 void ResetMapping(int id, bool title);
-// True when the pad's kind has any mapping line, in either layer.
+// True when the pad's kind has any mapping line, in any layer (shipped included).
 bool HasMapping(int id);
 
 // Goes up on every change, for caches and the menu.

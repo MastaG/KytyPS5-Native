@@ -354,6 +354,33 @@ void TestProfileSoftAndFullPull() {
 	HostInputPadTrigger(2, true, 0);
 }
 
+// beta/controller-defaults/<kind>: the running game's lines apply under the user's own lines for that game and over
+// the user's lines for every game; other games' lines and lines for every game are not read, and nothing is saved.
+void TestShippedDefaults() {
+	namespace Profiles = Libs::Controller::PadProfiles;
+	Inputs inputs;
+	steam_buttons = 0;
+	HostInputPadTrigger(3, true, 0); // notes pad 3
+	Check(Profiles::ShippedTarget(3, "LeftPaddle2") == "Circle" && Profiles::Target(3, "LeftPaddle2") == "Circle",
+	      "a shipped line for the game was not read");
+	Check(Profiles::Target(3, "North") == "Disabled", "a shipped line won over the user's line for the game");
+	Check(Profiles::Target(3, "LeftStick") == "Triangle", "the user's line for every game won over a shipped one");
+	Check(Profiles::ShippedTarget(3, "East").empty() && Profiles::ShippedTarget(3, "South").empty(),
+	      "a shipped line for another game or for every game was read");
+	HostInputPadButton(3, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, true);
+	Check(steam_buttons == PAD_BUTTON_CIRCLE, "a shipped mapping did not press its control");
+	HostInputPadButton(3, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, false);
+	Profiles::SetTarget(3, "LeftPaddle2", true, "Disabled");
+	HostInputPadButton(3, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, true);
+	Check(steam_buttons == 0, "the user's Disabled did not turn a shipped mapping off");
+	HostInputPadButton(3, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, false);
+	Profiles::SetTarget(3, "LeftPaddle2", true, "");
+	Check(Profiles::Target(3, "LeftPaddle2") == "Circle", "removing the user's line did not bring the shipped one back");
+	const auto file = ReadFile(g_profile_dir + "/steam");
+	Check(file.find("LeftPaddle2") == std::string::npos && file.find("\nmap.LeftStick=Square\n") != std::string::npos,
+	      "the user's file got a shipped line, or lost one of its own");
+}
+
 void TestProfileStore() {
 	namespace Profiles = Libs::Controller::PadProfiles;
 	Inputs inputs;
@@ -423,13 +450,21 @@ int main() {
 	std::filesystem::create_directories(g_profile_dir);
 	if (FILE* f = std::fopen((g_profile_dir + "/steam").c_str(), "w")) {
 		std::fputs("# test\nvibration=30\nmap.RightPaddle1=Square\nmap.LeftTrigger=L2@200\nmap.RightTrigger=Bogus\n"
-		           "map.North=Triangle\n"
+		           "map.North=Triangle\nmap.LeftStick=Square\n"
 		           "PPSA07631.map.LeftTrigger=L2@128\nPPSA07631.map.LeftPaddle1=L2\nPPSA07631.map.North=Disabled\n"
 		           "PPSA00001.map.South=Circle\n",
 		           f);
 		std::fclose(f);
 	}
+	std::filesystem::create_directories(g_profile_dir + "/shipped");
+	if (FILE* f = std::fopen((g_profile_dir + "/shipped/steam").c_str(), "w")) {
+		std::fputs("# shipped\nPPSA07631.map.LeftPaddle2=Circle\nPPSA07631.map.North=Square\n"
+		           "PPSA07631.map.LeftStick=Triangle\nPPSA00001.map.East=Square\nmap.South=Square\n",
+		           f);
+		std::fclose(f);
+	}
 	setenv("KYTY_PAD_PROFILES", g_profile_dir.c_str(), 1);
+	setenv("KYTY_PAD_DEFAULTS", (g_profile_dir + "/shipped").c_str(), 1);
 	setenv("KYTY_MENU_SETTINGS", "/nonexistent/menu/PPSA07631", 1);
 	Config::Initialize();
 	Config::ConfigOptions options;
@@ -445,6 +480,7 @@ int main() {
 	TestTouchPadSwipes();
 	TestDisabledMappingTabs();
 	TestProfileSoftAndFullPull();
+	TestShippedDefaults();
 	TestProfileStore();
 	TestMenuLists();
 	std::filesystem::remove_all(g_profile_dir);

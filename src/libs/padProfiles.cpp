@@ -64,6 +64,7 @@ struct Profile {
 	std::array<int, static_cast<size_t>(Strength::Count)> strength {-1, -1, -1, -1};
 	std::map<std::string, std::string, std::less<>>        all;   // source -> target, every game
 	std::map<std::string, std::string, std::less<>>        title; // source -> target, this game
+	std::map<std::string, std::string, std::less<>>        shipped; // source -> target, this game, shipped (read-only)
 	std::vector<std::string>                               other; // other games' lines, unknown keys
 };
 
@@ -99,6 +100,42 @@ std::filesystem::path Directory() {
 	}
 	const char* home = std::getenv("HOME");
 	return std::filesystem::path(home != nullptr ? home : ".") / ".config" / "KytyPS5-Native" / "controllers";
+}
+
+std::filesystem::path DefaultsDirectory() {
+	if (const char* dir = std::getenv("KYTY_PAD_DEFAULTS"); dir != nullptr && dir[0] != '\0') {
+		return dir;
+	}
+	std::error_code ec;
+	const auto      exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+	return ec ? std::filesystem::path {} : exe.parent_path() / "controller-defaults";
+}
+
+// The shipped file's lines for this game; everything else in it is skipped.
+std::map<std::string, std::string, std::less<>> LoadShipped(const std::string& kind) {
+	std::map<std::string, std::string, std::less<>> shipped;
+	const auto&                                     title = TitleStore();
+	const auto                                      dir   = DefaultsDirectory();
+	if (title.empty() || dir.empty()) {
+		return shipped;
+	}
+	const auto    prefix = title + ".map.";
+	std::ifstream in(dir / kind);
+	std::string   line;
+	while (std::getline(in, line) && shipped.size() < kMaxMapLines) {
+		while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
+			line.pop_back();
+		}
+		const auto eq = line.find('=');
+		if (eq != std::string::npos && eq > prefix.size() && eq + 1 < line.size() && line.compare(0, prefix.size(), prefix) == 0) {
+			shipped[line.substr(prefix.size(), eq - prefix.size())] = line.substr(eq + 1);
+		}
+	}
+	if (!shipped.empty()) {
+		std::fprintf(stderr, "pad: %zu shipped %s mapping line(s) for %s from %s\n", shipped.size(), title.c_str(),
+		             kind.c_str(), (dir / kind).c_str());
+	}
+	return shipped;
 }
 
 Profile Load(const std::string& kind) {
@@ -247,7 +284,9 @@ void NotePad(int id, uint16_t vendor, uint16_t product, SDL_GamepadType type) {
 				}
 			}
 		}
-		g_profiles.emplace(kind, Load(kind));
+		auto profile    = Load(kind);
+		profile.shipped = LoadShipped(kind);
+		g_profiles.emplace(kind, std::move(profile));
 	}
 	// No revision change: noting a pad changes no other pad's mapping.
 	g_pad_kinds[id] = std::move(kind);
@@ -294,8 +333,21 @@ std::string Target(int id, std::string_view source) {
 	if (const auto it = p->title.find(source); it != p->title.end()) {
 		return it->second;
 	}
+	if (const auto it = p->shipped.find(source); it != p->shipped.end()) {
+		return it->second;
+	}
 	const auto it = p->all.find(source);
 	return it != p->all.end() ? it->second : std::string {};
+}
+
+std::string ShippedTarget(int id, std::string_view source) {
+	std::scoped_lock lock(g_mutex);
+	const auto*      p = ProfileOf(id);
+	if (p == nullptr) {
+		return {};
+	}
+	const auto it = p->shipped.find(source);
+	return it != p->shipped.end() ? it->second : std::string {};
 }
 
 std::string TargetIn(int id, std::string_view source, bool title) {
@@ -339,7 +391,7 @@ void ResetMapping(int id, bool title) {
 bool HasMapping(int id) {
 	std::scoped_lock lock(g_mutex);
 	const auto*      p = ProfileOf(id);
-	return p != nullptr && (!p->all.empty() || !p->title.empty());
+	return p != nullptr && (!p->all.empty() || !p->title.empty() || !p->shipped.empty());
 }
 
 uint64_t Revision() {

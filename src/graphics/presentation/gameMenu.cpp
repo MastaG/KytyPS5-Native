@@ -958,6 +958,9 @@ void DrawGameMenu(vk::Extent2D extent) {
 				std::string value;
 				if (!own.empty()) {
 					value = "< " + TargetLabel(own) + " >";
+				} else if (const auto shipped = title ? Profiles::ShippedTarget(state.pad, source) : std::string {};
+				           !shipped.empty()) {
+					value = "< Game default: " + TargetLabel(shipped) + " >";
 				} else if (const auto every = title ? Profiles::TargetIn(state.pad, source, false) : std::string {};
 				           !every.empty()) {
 					value = "< All games: " + TargetLabel(every) + " >";
