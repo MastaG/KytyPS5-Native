@@ -107,6 +107,12 @@ export interface GameInfo {
   upscaler_supported: boolean;
   // The versions that have one.
   upscaler_versions: string[];
+  // KYTY_UPSCALE_PRESET in the menu file: "default" when none, else quality | balanced | performance. Offered
+  // where the version's profile has render presets (preset_versions) and the launch wrapper reads it there.
+  preset: string;
+  preset_default: string;
+  preset_supported: boolean;
+  preset_versions: string[];
   // KYTY_FLIP_RATE in the menu file: "default" when none, else title | 0 | 1 | 2.
   flip_rate: string;
   flip_rate_default: string;
@@ -191,6 +197,7 @@ export const findAddons = callable<[titleId: string], Result>("find_addons");
 export const setPresentMode = callable<[titleId: string, mode: string], Result>("set_present_mode");
 export const setVblank = callable<[titleId: string, rate: string], Result>("set_vblank");
 export const setUpscaler = callable<[titleId: string, upscaler: string], Result>("set_upscaler");
+export const setUpscalePreset = callable<[titleId: string, preset: string], Result>("set_upscale_preset");
 export const setShortcutGames = callable<[shortcuts: { path: string; appid: number }[]], Result>("set_shortcut_games");
 export const setFlipRate = callable<[titleId: string, rate: string], Result>("set_flip_rate");
 export const setNativeRt = callable<[titleId: string, on: boolean], Result>("set_native_rt");

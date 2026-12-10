@@ -97,6 +97,30 @@ class Launch(unittest.TestCase):
         s = main._launch_settings("PPSA00001", "01.002.001")
         self.assertEqual((s["upscaler"], s["flip_rate"], s["env_sets"]), ("game", "title", {"KYTY_FLIP_RATE": "0"}))
 
+    def test_render_preset(self):
+        taa = {"startup_render_presets": {"patch": "X-render-<preset>.json"}}
+        self.put("kyty/title-profiles/A.json", {"schema": "kyty-upscaler-profile", "runtime": {"taa": taa},
+                                                "game": {"title_id": "PPSA00001", "version": "01.002.001"}})
+        self.put("kyty/title-profiles/B.json", {"schema": "kyty-upscaler-profile",
+                                                "game": {"title_id": "PPSA00001", "version": "01.003.000"}})
+        self.put("kyty/title-defaults/PPSA00001.json", {"upscaler": "game", "upscale_preset": "performance"})
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        # An older wrapper does not read the preset from the menu file: not offered.
+        self.assertEqual((s["preset"], s["preset_default"], s["preset_versions"], s["preset_supported"]),
+                         ("default", "performance", ["01.002.001"], False))
+        self.put("kyty/kytyps5-run.sh", "if k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET')")
+        self.assertTrue(main._launch_settings("PPSA00001", "01.002.001")["preset_supported"])
+        self.assertFalse(main._launch_settings("PPSA00001", "01.003.000")["preset_supported"])  # no presets there
+        ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
+        self.addCleanup(setattr, main, "_ids", ids)
+        p = main.Plugin()
+        self.assertTrue(asyncio.run(p.set_upscale_preset("PPSA00001", "balanced"))["ok"])
+        self.assertEqual(main._keys_read(os.path.join(main.MENU_DIR, "PPSA00001")), {"KYTY_UPSCALE_PRESET": "balanced"})
+        self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["preset"], "balanced")
+        self.assertFalse(asyncio.run(p.set_upscale_preset("PPSA00001", "ultra_performance"))["ok"])
+        self.assertTrue(asyncio.run(p.set_upscale_preset("PPSA00001", "default"))["ok"])
+        self.assertFalse(os.path.exists(os.path.join(main.MENU_DIR, "PPSA00001")))
+
     def test_wrapper_dir_first(self):
         self.put("kyty/title-defaults/PPSA00001.json", {"upscaler": "game"})
         self.put("share/title-defaults/PPSA00001.json", {"upscaler": "hlx_fsr4"})

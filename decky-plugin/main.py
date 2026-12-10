@@ -103,6 +103,9 @@ MENU_DIR = os.path.join(CONFIG_DIR, "menu")
 UPSCALERS = ("game", "hlx_fsr4", "hlx_dlss_e")
 # KYTY_FLIP_RATE: "title" the game's own rate, 0 a flip every vblank, 1 every second, 2 every third.
 FLIP_RATES = ("title", "0", "1", "2")
+# Render presets that fix the render size (a profile's runtime.taa.startup_render_presets): quality is the game's own
+# size (2560x1440 for GTA VI, as on a base PS5), balanced and performance render below it. No ultra_performance.
+RENDER_PRESETS = ("quality", "balanced", "performance")
 # ~/.config/KytyPS5-Native/env/<title id>: the game's own variables (NAME=VALUE lines, # comments), read
 # last by the launch wrapper, so they win over everything above.
 ENV_DIR = os.path.join(CONFIG_DIR, "env")
@@ -1233,9 +1236,10 @@ def _title_defaults(tid):
     return {}
 
 
-def _upscaler_versions(tid):
+def _upscaler_versions(tid, render_presets=False):
     """The game versions with a tested upscaler profile naming this title id (title-profiles/*.json): the
-    wrapper applies an upscaler only to those (and to Ghost of Yotei, whose profile is built into Kyty)."""
+    wrapper applies an upscaler only to those (and to Ghost of Yotei, whose profile is built into Kyty). With
+    render_presets, only the profiles with startup render presets (runtime.taa.startup_render_presets)."""
     versions = set()
     for d in _wrapper_dirs("title-profiles"):
         for path in sorted(glob.glob(os.path.join(d, "*.json"))):
@@ -1249,6 +1253,10 @@ def _upscaler_versions(tid):
             except (OSError, ValueError):
                 continue
             g = prof.get("game") if isinstance(prof, dict) and prof.get("schema") == "kyty-upscaler-profile" else None
+            if render_presets:
+                taa = (prof.get("runtime") or {}).get("taa") if isinstance(prof.get("runtime"), dict) else None
+                if not isinstance(taa, dict) or not taa.get("startup_render_presets"):
+                    continue
             if isinstance(g, dict) and (tid == g.get("title_id") or tid in (g.get("title_ids") or [])):
                 versions.add(str(g.get("version") or ""))
     return sorted(v for v in versions if v)
@@ -1294,6 +1302,7 @@ def _launch_settings(tid, version):
     env = _keys_read(os.path.join(ENV_DIR, tid))
     defaults = _title_defaults(tid)
     versions = _upscaler_versions(tid)
+    preset_versions = _upscaler_versions(tid, True)
     flip_default = str((defaults.get("env") or {}).get("KYTY_FLIP_RATE", "title"))
     hz = _vblank_read(os.path.join(VBLANK_DIR, tid)) or _vblank_read(VBLANK_DEFAULT) or "60"
     return {
@@ -1304,7 +1313,14 @@ def _launch_settings(tid, version):
         "flip_rate": menu.get("KYTY_FLIP_RATE") if menu.get("KYTY_FLIP_RATE") in FLIP_RATES else "default",
         "flip_rate_default": flip_default if flip_default in FLIP_RATES else "title",
         "refresh_hz": int(hz),
-        "env_sets": {k: env[k] for k in ("KYTY_UPSCALER", "KYTY_FLIP_RATE") if k in env},
+        "env_sets": {k: env[k] for k in ("KYTY_UPSCALER", "KYTY_FLIP_RATE", "KYTY_UPSCALE_PRESET") if k in env},
+        # The render size of a game whose profile has render presets: the player's choice in the menu file
+        # ("default": none, the game's own size with its own TAA; title-defaults' preset with HLX). The wrapper
+        # reads it from the menu file since 2026-12-10 (6ff5cffff); an older one ignores it there.
+        "preset": menu.get("KYTY_UPSCALE_PRESET") if menu.get("KYTY_UPSCALE_PRESET") in RENDER_PRESETS else "default",
+        "preset_default": defaults.get("upscale_preset") if defaults.get("upscale_preset") in RENDER_PRESETS else "quality",
+        "preset_versions": preset_versions,
+        "preset_supported": version in preset_versions and _wrapper_has("'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET'"),
         # Native ray tracing: the wrapper passes --native-rt when the title-defaults say "nativeRt": "1"
         # and KYTY_NATIVE_RT is not 0. The switch is offered for those games only.
         "rt_available": str(defaults.get("nativeRt", "0")) == "1",
@@ -2455,6 +2471,19 @@ class Plugin:
         try:
             await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_UPSCALER",
                                     None if upscaler == "default" else upscaler)
+        except OSError as e:
+            decky.logger.exception("menu file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_upscale_preset(self, title_id, preset):
+        """The game's render preset, in the in-game menu's file (KYTY_UPSCALE_PRESET, which Kyty keeps when it
+        rewrites the file); "default": none there, the game's own size."""
+        if preset not in RENDER_PRESETS + ("default",) or not _title_ok(title_id):
+            return {"ok": False, "log": "not a render preset of a game"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_UPSCALE_PRESET",
+                                    None if preset == "default" else preset)
         except OSError as e:
             decky.logger.exception("menu file")
             return {"ok": False, "log": str(e)}

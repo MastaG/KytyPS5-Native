@@ -33,11 +33,17 @@ import {
   setPatch,
   setPresentMode,
   setUpscaler,
+  setUpscalePreset,
   setVblank,
   toast,
 } from "./api";
 import { openFlags } from "./routes";
 
+const PRESET_NAMES: Record<string, string> = {
+  quality: "2560x1440 (as on PS5)",
+  balanced: "2304x1296 (below PS5)",
+  performance: "1920x1080 (below PS5)",
+};
 const UPSCALER_NAMES: Record<string, string> = {
   game: "The game's own",
   hlx_fsr4: "HLX FSR 4",
@@ -455,6 +461,48 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
     game.env_sets[key] !== undefined
       ? `. The game's env file sets ${key}=${game.env_sets[key]}, which wins over this`
       : "";
+  // GTA VI (a profile with render presets): the size the game renders at. The game's own (2560x1440, as on a base
+  // PS5) is the default and writes nothing; a lower one is the player's choice, never a default.
+  const renderRow = () => {
+    if (game.preset_supported) {
+      const up = game.upscaler === "default" ? game.upscaler_default : game.upscaler;
+      const hlx = up.startsWith("hlx_");
+      const options = [
+        { data: "default", label: hlx ? `Default (${PRESET_NAMES[game.preset_default]})` : `${PRESET_NAMES.quality}, the game's own` },
+        ...(hlx || game.preset === "quality" ? [{ data: "quality", label: PRESET_NAMES.quality }] : []),
+        { data: "balanced", label: PRESET_NAMES.balanced },
+        { data: "performance", label: PRESET_NAMES.performance },
+      ];
+      return (
+        <DropdownItem
+          label="Render resolution"
+          description={
+            "The size the game renders at before it is shown. The game's own is 2560x1440, the same as on a base " +
+            "PS5. 2304x1296 and 1920x1080 render below the PS5's resolution: a softer picture for a higher frame " +
+            "rate, if you want that. " +
+            (hlx ? "With an HLX upscaler this is the size it upscales from. " : "") +
+            "Takes effect when the game is started again" +
+            envNote("KYTY_UPSCALE_PRESET")
+          }
+          rgOptions={options}
+          selectedOption={game.preset}
+          onChange={(option) => apply({ preset: option.data }, () => setUpscalePreset(game.title_id, option.data))}
+        />
+      );
+    }
+    if (!game.preset_versions.length) return null;
+    return (
+      <Field
+        label="Render resolution"
+        description={
+          game.preset_versions.includes(game.version)
+            ? "Needs a newer KytyPS5-Native: the launch script in use does not read it yet"
+            : `Tested for version ${game.preset_versions.join(", ")}; this copy is ${game.version || "of another version"}`
+        }
+        focusable
+      />
+    );
+  };
   const changeAudio = async (mode: string) => {
     setGame((g) => g && { ...g, audio: mode });
     const r = await setAudio(game.title_id, mode);
@@ -520,6 +568,7 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
           focusable
         />
       ) : null}
+      {renderRow()}
       <DropdownItem
         label="Frame rate cap"
         description={
