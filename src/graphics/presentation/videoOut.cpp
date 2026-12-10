@@ -1673,6 +1673,7 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 		                                  [&](uint64_t addr, uint64_t bytes) {
 			                                  return m_presenter.Renderer().DownloadMemoryForDebug(addr, bytes);
 		                                  });
+		Graphics::NativeGpu::ShadowYieldGfxRing();
 		const auto prepare_t0 = std::chrono::steady_clock::now();
 		if (ahead == nullptr) {
 			if (Graphics::NativeGpu::ShadowShowsNativeFrames()) {
@@ -1856,6 +1857,22 @@ bool FlipQueue::WaitForSubmitSlot(VideoOutConfig& cfg, bool on_gpu_thread, size_
 			EXIT("video-out queue is saturated by CPU flips queued behind the current EOP\n");
 		}
 		if (timeout_us == 0) {
+			if (on_gpu_thread && Graphics::GuestGpu::DrainInSubmitWait() && Graphics::GuestGpu::IsGpuThread()) {
+				// KYTY_GPU_DRAIN_IN_SUBMIT_WAIT=1 (KytyPS5#2615): host work queued for the GPU thread
+				// (SendCommandSync: an unmap, a write-back wait, a buffer readback) runs while it waits
+				// here, so a thread that frees the slot only after its job returns is not held by it.
+				auto& gpu = m_presenter.Renderer().GetGpu();
+				if (gpu.HasPendingCommands()) {
+					m_mutex.Unlock();
+					gpu.RunPendingCommands();
+					m_mutex.Lock();
+					continue;
+				}
+				// SendCommand does not signal this wait (it takes no video-out lock): look again
+				// after at most a millisecond.
+				m_submit_slot_cond_var.WaitFor(&m_mutex, 1000);
+				continue;
+			}
 			m_submit_slot_cond_var.Wait(&m_mutex);
 			continue;
 		}

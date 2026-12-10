@@ -1761,6 +1761,29 @@ static int KYTY_SYSV_ABI KernelGetModuleInfoFromAddr(uint64_t addr, int n, Modul
 	return 0;
 }
 
+static int KYTY_SYSV_ABI KernelDebugOutText(int channel, const char* text) {
+	PRINT_NAME();
+
+	if (channel < 0) {
+		return KERNEL_ERROR_EINVAL;
+	}
+	if (text == nullptr) {
+		return KERNEL_ERROR_EFAULT;
+	}
+
+	// One fprintf per call: stdio locks stderr for the whole call, so lines from different threads do not
+	// interleave, and stderr is unbuffered, so no fflush is needed.
+	constexpr int DEBUG_TEXT_LIMIT = 0x10000;
+	const auto*   nul              = static_cast<const char*>(std::memchr(text, '\0', DEBUG_TEXT_LIMIT));
+	const int     len              = (nul != nullptr ? static_cast<int>(nul - text) : DEBUG_TEXT_LIMIT);
+
+	if (std::fprintf(stderr, "[debug:%d] %.*s", channel, len, text) < 0) {
+		return KERNEL_ERROR_EIO;
+	}
+
+	return OK;
+}
+
 static void KYTY_SYSV_ABI KernelDebugRaiseExceptionOnReleaseMode(int /*c1*/, int /*c2*/) {
 	PRINT_NAME();
 }
@@ -2204,6 +2227,11 @@ int KYTY_SYSV_ABI getsockname(int s, void* addr, uint32_t* addrlen) {
 	return Network::Net::Getsockname(s, addr, addrlen);
 }
 
+int KYTY_SYSV_ABI getpeername(int s, void* addr, uint32_t* addrlen) {
+	PRINT_NAME();
+	return Network::Net::Getpeername(s, addr, addrlen);
+}
+
 int KYTY_SYSV_ABI getsockopt(int s, int level, int optname, void* optval, uint32_t* optlen) {
 	PRINT_NAME();
 	return Network::Net::Getsockopt(s, level, optname, optval, optlen);
@@ -2370,6 +2398,12 @@ LIB_DEFINE(InitLibKernel_1_Posix) {
 	LIB_FUNC("EotR8a3ASf4", Posix::pthread_self);
 	LIB_FUNC("9vyP6Z7bqzc", Posix::pthread_rename_np);
 	LIB_FUNC("lZzFeSxPl08", Posix::pthread_setcancelstate);
+	// KYTY_POSIX_SETCANCELTYPE=1, read once here: the Posix pthread_setcanceltype (2dEhvvjlq30, KytyPS5#2667) is
+	// exported; it records the guest's cancel type and leaves the host thread deferred. Unset: not exported, the
+	// title gets the unresolved-import stub, as before the port.
+	if (const char* v = std::getenv("KYTY_POSIX_SETCANCELTYPE"); v != nullptr && v[0] == '1') {
+		LIB_FUNC("2dEhvvjlq30", Posix::pthread_setcanceltype);
+	}
 	LIB_FUNC("a2P9wYGeZvc", Posix::pthread_setprio);
 	LIB_FUNC("FIs3-UQT9sg", Posix::pthread_getschedparam);
 	LIB_FUNC("P41kTWUS3EI", Posix::pthread_getschedparam);
@@ -2388,6 +2422,7 @@ LIB_DEFINE(InitLibKernel_1_Posix) {
 	LIB_FUNC("E+tyo3lp5Lw", Posix::pthread_attr_setdetachstate);
 	LIB_FUNC("euKRgm0Vn2M", Posix::pthread_attr_setschedparam);
 	LIB_FUNC("7ZlAakEf0Qg", Posix::pthread_attr_setinheritsched);
+	LIB_FUNC("2+pVfgiEd7A", Posix::pthread_attr_setsolosched_np);
 	LIB_FUNC("0qOtCR-ZHck", Posix::pthread_attr_getstacksize);
 	LIB_FUNC("VUT1ZSrHT0I", Posix::pthread_attr_getdetachstate);
 	LIB_FUNC("JKyG3SWyA10", Posix::pthread_attr_setguardsize);
@@ -2452,6 +2487,7 @@ LIB_DEFINE(InitLibKernel_1_Posix) {
 	LIB_FUNC("TUuiYS2kE8s", Posix::shutdown);
 	LIB_FUNC("3e+4Iv7IJ8U", Posix::accept);
 	LIB_FUNC("RenI1lL1WFk", Posix::getsockname);
+	LIB_FUNC("TXFFFiNldU8", Posix::getpeername);
 	LIB_FUNC("6O8EwYOgH9Y", Posix::getsockopt);
 	LIB_FUNC("fFxGkxF2bVo", Posix::setsockopt);
 	LIB_FUNC("T8fER+tIGgk", Posix::select);
@@ -3655,6 +3691,12 @@ LIB_DEFINE(InitLibKernel_1) {
 	LIB_FUNC("iKJMWrAumPE", LibKernel::getargc);
 	LIB_FUNC("NNtFaKJbPt0", LibKernel::close);
 	LIB_FUNC("OMDRKKAZ8I4", LibKernel::KernelDebugRaiseException);
+	// KYTY_LOG_DEBUG_OUT=1, read once here: KernelDebugOutText (9JYNqN6jAKI, KytyPS5#2726) is exported and prints the
+	// guest's debug text to stderr. Unset: the NID is not exported and the title gets the unresolved-import stub, as
+	// before the port.
+	if (const char* v = std::getenv("KYTY_LOG_DEBUG_OUT"); v != nullptr && v[0] == '1') {
+		LIB_FUNC("9JYNqN6jAKI", LibKernel::KernelDebugOutText);
+	}
 	LIB_FUNC("Ou3iL1abvng", LibKernel::stack_chk_fail);
 	LIB_FUNC("p5EcQeEeJAE", LibKernel::KernelRtldSetApplicationHeapAPI);
 	LIB_FUNC("pB-yGZ2nQ9o", LibKernel::KernelSetThreadAtexitCount);

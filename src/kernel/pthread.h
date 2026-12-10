@@ -254,6 +254,7 @@ void KYTY_SYSV_ABI pthread_exit(void* value);
 LibKernel::Pthread KYTY_SYSV_ABI pthread_self();
 int KYTY_SYSV_ABI                pthread_rename_np(LibKernel::Pthread thread, const char* name);
 int KYTY_SYSV_ABI                pthread_setcancelstate(int state, int* old_state);
+int KYTY_SYSV_ABI                pthread_setcanceltype(int type, int* old_type);
 int KYTY_SYSV_ABI                pthread_setprio(LibKernel::Pthread thread, int prio);
 int KYTY_SYSV_ABI                pthread_getschedparam(LibKernel::Pthread thread, int* policy,
                                                        LibKernel::KernelSchedParam* param);
@@ -280,6 +281,7 @@ int KYTY_SYSV_ABI pthread_attr_getstacksize(const LibKernel::PthreadAttr* attr, 
 int KYTY_SYSV_ABI pthread_attr_setdetachstate(LibKernel::PthreadAttr* attr, int state);
 int KYTY_SYSV_ABI pthread_attr_setguardsize(LibKernel::PthreadAttr* attr, size_t guard_size);
 int KYTY_SYSV_ABI pthread_attr_setinheritsched(LibKernel::PthreadAttr* attr, int inherit_sched);
+int KYTY_SYSV_ABI pthread_attr_setsolosched_np(LibKernel::PthreadAttr* attr, int solosched);
 int KYTY_SYSV_ABI pthread_attr_setschedparam(LibKernel::PthreadAttr*            attr,
                                              const LibKernel::KernelSchedParam* param);
 int KYTY_SYSV_ABI pthread_attr_setschedpolicy(LibKernel::PthreadAttr* attr, int policy);

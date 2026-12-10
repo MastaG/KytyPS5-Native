@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -633,6 +634,22 @@ static bool dir_name_match(const char* str, const char* pattern) {
 	return *str == '\0' && *pattern == '\0';
 }
 
+// KYTY_LOG_SAVEDATA=1: every mount, prepare, commit, cancel and unmount on stderr (the game's log), for save problems.
+[[gnu::format(printf, 1, 2)]] static void sd_trace(const char* format, ...) {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_LOG_SAVEDATA");
+		return v != nullptr && v[0] == '1';
+	}();
+	if (!on) {
+		return;
+	}
+	va_list args;
+	va_start(args, format);
+	std::fprintf(stderr, "[savedata] ");
+	std::vfprintf(stderr, format, args);
+	va_end(args);
+}
+
 static int mount_save_data(int slot, const std::filesystem::path& directory,
                            uint32_t status, SaveDataMountResult* result) {
 	const std::string mount_point = SaveDataMountSlots::MountPoint(static_cast<size_t>(slot));
@@ -820,6 +837,7 @@ int KYTY_SYSV_ABI SaveDataMount3(const SaveDataMount3* mount, SaveDataMountResul
 	const bool create  = ((mount->mount_mode & 4u) != 0);
 	const bool create2 = ((mount->mount_mode & 32u) != 0);
 	const bool open    = (!create && !create2 && ((mount->mount_mode & 3u) != 0));
+	sd_trace("mount %s mode 0x%x resource %d\n", dir_name.c_str(), mount->mount_mode, mount->resource);
 
 	const int slot = g_mount_slots.FindAvailable(mount_dir);
 	if (slot == SaveDataMountSlots::BUSY) {
@@ -870,7 +888,10 @@ int KYTY_SYSV_ABI SaveDataMount3(const SaveDataMount3* mount, SaveDataMountResul
 	}
 
 	*mount_result = {};
-	return mount_save_data(slot, mount_dir, created ? 1u : 0u, mount_result);
+	const int mounted = mount_save_data(slot, mount_dir, created ? 1u : 0u, mount_result);
+	sd_trace("  -> %s: %sin place, slot %d, %s\n", mounted == OK ? "ok" : "FAILED", created ? "created, " : "", slot,
+	         mount_result->mount_point.data);
+	return mounted;
 }
 
 int KYTY_SYSV_ABI SaveDataSetupSaveDataMemory2(const SaveDataMemorySetup2* setup_param,
@@ -1094,10 +1115,15 @@ int KYTY_SYSV_ABI SaveDataUmount2(uint32_t mode, const SaveDataMountPoint* mount
 
 	if (auto it = g_transactions.find(point); it != g_transactions.end()) {
 		if ((mode & SAVE_DATA_UMOUNT_MODE_CANCEL) != 0) {
-			cancel_transaction(&it); // (a failed roll-back keeps the update and still unmounts, as before)
+			const int cancelled = cancel_transaction(&it); // (a failed roll-back keeps the update and still unmounts, as before)
+			sd_trace("umount %s mode 0x%x: prepared, %s, status 0x%x\n", point.c_str(), mode,
+			         cancelled == OK ? "rolled back" : "roll-back FAILED, update kept", static_cast<uint32_t>(cancelled));
 		} else {
 			commit_transaction(it); // UMOUNT_MODE_COMMIT (1), or a plain unmount (see g_transactions)
+			sd_trace("umount %s mode 0x%x: prepared, update kept\n", point.c_str(), mode);
 		}
+	} else {
+		sd_trace("umount %s mode 0x%x: not prepared\n", point.c_str(), mode);
 	}
 	if ((mode & SAVE_DATA_UMOUNT_MODE_BACKUP_ASYNC) != 0) {
 		queue_save_data_event(SAVE_DATA_EVENT_TYPE_UMOUNT_BACKUP_END, 0, nullptr, nullptr);
@@ -1121,15 +1147,26 @@ int KYTY_SYSV_ABI SaveDataPrepare(const SaveDataMountPoint*   mount_point,
 	     "\t prepare_mode = %" PRIu32 "\n",
 	     mount_point->data, param->resource, param->prepare_mode);
 
-	if (!transactions_enabled() || std::memchr(mount_point->data, 0, sizeof(mount_point->data)) == nullptr) {
+	if (!transactions_enabled()) {
+		sd_trace("prepare resource %d: no snapshot (KYTY_SAVEDATA_TRANSACTIONS off), written in place\n", param->resource);
+		return OK; // (as before the transactions)
+	}
+	if (std::memchr(mount_point->data, 0, sizeof(mount_point->data)) == nullptr) {
+		sd_trace("prepare resource %d: mount point not NUL-terminated, no snapshot, written in place\n", param->resource);
 		return OK; // (as before the transactions)
 	}
 	Common::LockGuard lock(g_mount_mutex);
 	const int slot = g_mount_slots.Find(mount_point->data);
 	if (slot == SaveDataMountSlots::FULL) {
+		sd_trace("prepare %s resource %d: not mounted, nothing to roll back\n", mount_point->data, param->resource);
 		return OK; // not a mount of ours: no update to roll back, as before (the SDK would say NOT_MOUNTED)
 	}
-	begin_transaction(param->resource, mount_point->data, g_mount_slots.Directory(static_cast<size_t>(slot)));
+	const bool again  = g_transactions.count(mount_point->data) != 0;
+	const int  copied = begin_transaction(param->resource, mount_point->data, g_mount_slots.Directory(static_cast<size_t>(slot)));
+	sd_trace("prepare %s resource %d: %s\n", mount_point->data, param->resource,
+	         again           ? "already prepared, keeps its first snapshot"
+	         : copied == OK ? "snapshot made, a cancel rolls back"
+	                        : "NO snapshot, written in place; a cancel will not roll back");
 	return OK;
 }
 
@@ -1145,9 +1182,16 @@ int KYTY_SYSV_ABI SaveDataCommit(const SaveDataCommitParam* param) {
 	     param->resource, param->commit_mode);
 
 	Common::LockGuard lock(g_mount_mutex);
+	size_t            kept = 0;
 	for (auto it = g_transactions.begin(); it != g_transactions.end();) {
-		it = it->second.resource == param->resource ? commit_transaction(it) : std::next(it);
+		if (it->second.resource == param->resource) {
+			it = commit_transaction(it);
+			kept++;
+		} else {
+			++it;
+		}
 	}
+	sd_trace("commit resource %d: %zu prepared updates kept\n", param->resource, kept);
 	if ((param->commit_mode & SAVE_DATA_COMMIT_MODE_BACKUP_ASYNC) != 0) {
 		queue_save_data_event(SAVE_DATA_EVENT_TYPE_COMMIT_BACKUP_END, 0, nullptr, nullptr);
 	}
@@ -1161,13 +1205,17 @@ int KYTY_SYSV_ABI SaveDataCancel(int32_t resource) {
 	LOGF("\t resource = %" PRId32 "\n", resource);
 
 	Common::LockGuard lock(g_mount_mutex);
+	size_t            rolled_back = 0;
+	size_t            failed      = 0;
 	for (auto it = g_transactions.begin(); it != g_transactions.end();) {
 		if (it->second.resource != resource) {
 			++it;
 		} else {
-			cancel_transaction(&it); // (a failed roll-back keeps the update, as before)
+			// (a failed roll-back keeps the update, as before)
+			(cancel_transaction(&it) == OK ? rolled_back : failed)++;
 		}
 	}
+	sd_trace("cancel resource %d: %zu rolled back, %zu kept their update (roll-back failed)\n", resource, rolled_back, failed);
 	return OK;
 }
 

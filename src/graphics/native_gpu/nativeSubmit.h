@@ -92,12 +92,43 @@ public:
 	// Allocates a context and the IB buffer on `drm_fd`. Returns nullptr on failure. With `gem` and
 	// KYTY_NATIVE_GPU_KFD_QUEUES=1 the IB buffer is a KFD buffer, so KFD queues can run IBs from it too.
 	static NativeSubmitter* Create(int drm_fd, GemBacking* gem = nullptr) {
+		// KYTY_NATIVE_GPU_CTX_PRIORITY=low (superkeka#62): native submissions at LOW DRM scheduler priority, so
+		// normal-priority Vulkan present copies (RADV) and high-priority compositor frames (KWin/gamescope) preempt
+		// queued native slices at every CS boundary on drm_sched instead of waiting behind a whole frame.
+		// Unprivileged processes may request <= NORMAL (no CAP_SYS_NICE). =very_low uses VERY_LOW. Unset (or normal):
+		// the context is allocated as before, at NORMAL.
+		int32_t     wanted_prio = 0; // AMDGPU_CTX_PRIORITY_NORMAL
+		const char* prio_name   = "normal";
+		if (const char* v = std::getenv("KYTY_NATIVE_GPU_CTX_PRIORITY"); v != nullptr && v[0] != '\0') {
+			if (std::strcmp(v, "low") == 0) {
+				wanted_prio = -512; // AMDGPU_CTX_PRIORITY_LOW
+				prio_name   = "low";
+			} else if (std::strcmp(v, "very_low") == 0) {
+				wanted_prio = -1023; // AMDGPU_CTX_PRIORITY_VERY_LOW
+				prio_name   = "very_low";
+			}
+		}
 		union drm_amdgpu_ctx ctx;
 		std::memset(&ctx, 0, sizeof(ctx));
-		ctx.in.op = AMDGPU_CTX_OP_ALLOC_CTX;
+		ctx.in.op       = AMDGPU_CTX_OP_ALLOC_CTX;
+		ctx.in.priority = wanted_prio;
 		if (Ioctl(drm_fd, DRM_IOCTL_AMDGPU_CTX, &ctx) != 0) {
-			std::fprintf(stderr, "NativeSubmitter: context alloc failed: %s\n", std::strerror(errno));
-			return nullptr;
+			bool ok = false;
+			if (wanted_prio != 0) {
+				std::memset(&ctx, 0, sizeof(ctx));
+				ctx.in.op   = AMDGPU_CTX_OP_ALLOC_CTX;
+				wanted_prio = 0;
+				prio_name   = "normal (fallback)";
+				ok          = Ioctl(drm_fd, DRM_IOCTL_AMDGPU_CTX, &ctx) == 0;
+			}
+			if (!ok) {
+				std::fprintf(stderr, "NativeSubmitter: context alloc failed: %s\n", std::strerror(errno));
+				return nullptr;
+			}
+		}
+		if (wanted_prio != 0 || std::strcmp(prio_name, "normal") != 0) {
+			std::fprintf(stderr, "NativeSubmitter: DRM context priority %s (%d) (KYTY_NATIVE_GPU_CTX_PRIORITY=low|very_low)\n",
+			             prio_name, wanted_prio);
 		}
 
 		auto* self     = new NativeSubmitter();
@@ -1849,7 +1880,19 @@ private:
 	// own ring, so a compute ring parked on a WAIT_REG_MEM never holds up the submission that would
 	// release it (with shared round-robin slots, that is a deadlock). Only then the oldest overall.
 	// Slots in the `taken` mask are skipped (the other IBs of the same CS).
+	// KYTY_NATIVE_GPU_PICK_CURSOR=1, read once (superkeka#67): PickSlotCursor. Unset: free slots by index, then the
+	// finished ones oldest first, as before.
+	static bool PickCursorOn() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_PICK_CURSOR");
+			return v != nullptr && v[0] == '1';
+		}();
+		return on;
+	}
 	uint32_t PickSlot(RingTarget target, const std::bitset<kSlots>& taken = {}) {
+		if (PickCursorOn()) {
+			return PickSlotCursor(target, taken);
+		}
 		for (uint32_t i = 0; i < kSlots; i++) {
 			if (!taken[i] && SlotIdle(i)) {
 				return i;
@@ -1861,6 +1904,10 @@ private:
 				return i;
 			}
 		}
+		return OldestSlot(target, taken);
+	}
+	// The oldest slot of `target`'s own ring outside `taken`, else the oldest overall.
+	uint32_t OldestSlot(RingTarget target, const std::bitset<kSlots>& taken) const {
 		uint32_t own = kSlots, any = kSlots;
 		for (uint32_t i = 0; i < kSlots; i++) {
 			if (taken[i]) {
@@ -1875,6 +1922,28 @@ private:
 			}
 		}
 		return own != kSlots ? own : any;
+	}
+	// The scan starts after the slot picked last and takes the first free or finished slot from there (no sort by
+	// age); failing that, the oldest as PickSlot.
+	uint32_t PickSlotCursor(RingTarget target, const std::bitset<kSlots>& taken) {
+		for (uint32_t step = 0; step < kSlots; step++) {
+			const uint32_t i = (m_pick_cursor + step) & (kSlots - 1u);
+			if (taken[i]) {
+				continue;
+			}
+			if (SlotIdle(i)) {
+				m_pick_cursor = (i + 1u) & (kSlots - 1u);
+				return i;
+			}
+			if (WaitSeq(m_slot[i].seq, 0.0, m_slot[i].target)) {
+				m_slot[i].seq = 0;
+				m_pick_cursor = (i + 1u) & (kSlots - 1u);
+				return i;
+			}
+		}
+		const uint32_t chosen = OldestSlot(target, taken);
+		m_pick_cursor         = (chosen + 1u) & (kSlots - 1u);
+		return chosen;
 	}
 	// Every slot is in use: waits until the submission of any slot outside `taken` ends and returns that
 	// slot, or kSlots after `timeout_sec`. Between looks at them all it waits a moment on `first`.
@@ -1899,7 +1968,8 @@ private:
 	bool     m_gfx_mem_sync = false;
 	std::function<void()> m_before_block; // SetBeforeBlockingWait
 	std::vector<uint32_t> m_part_guard;   // SetGfxPartGuard
-	uint64_t m_slot_order = 0;
+	uint64_t m_slot_order  = 0;
+	uint32_t m_pick_cursor = 0;
 	SlotUse  m_slot[kSlots];
 	static constexpr uint32_t kDoneIps = 4, kDoneRings = 8;
 	std::atomic<uint64_t> m_done_seq[kDoneIps][kDoneRings] {}; // DoneSeq
