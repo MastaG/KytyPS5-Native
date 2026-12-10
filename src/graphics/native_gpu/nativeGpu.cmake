@@ -81,6 +81,16 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_pm4_translator_tests)
 endif()
 
+# The translator's cost on a synthetic flip (tests/NativeGpuPm4TranslateBench.cpp): a benchmark, built on request only.
+# --compare checks KYTY_NATIVE_GPU_TRANSLATE_FAST against the switched-off translator on the same buffers.
+add_executable(native_gpu_pm4_translate_bench EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeGpuPm4TranslateBench.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
+)
+target_include_directories(native_gpu_pm4_translate_bench PRIVATE ${inc_headers})
+target_link_libraries(native_gpu_pm4_translate_bench PRIVATE Threads::Threads)
+
 # Frame generation's HUD-less copy of a display target (upscaler/hudlessCopy.h): header-only and pure.
 add_executable(native_gpu_hudless_display_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuHudlessDisplayTests.cpp"

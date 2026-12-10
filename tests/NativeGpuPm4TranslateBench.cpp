@@ -4,9 +4,17 @@
 // load mode with gated loads and push/pop on the GPU, waits as written, direct runs, compact references, exit guards).
 //
 // Build and run (Mac or Linux):
-//   clang++ -std=c++20 -O2 -g -Wall -Wextra -Isrc src/graphics/native_gpu/nativePm4.cpp tests/NativeGpuPm4TranslateBench.cpp -o t
+//   clang++ -std=c++20 -O2 -g -Wall -Wextra -Isrc src/graphics/native_gpu/nativePm4.cpp src/common/liveFlags.cpp \
+//           tests/NativeGpuPm4TranslateBench.cpp -o t
+// or the CMake target native_gpu_pm4_translate_bench (not built by default, not a test).
 //   ./t [flips] [--digest] [--dump FILE] [--cx N] [--sh N] [--uc N] [--ud PERCENT] [--chunks N] [--variant norefs|nodirect|noshadow|nolabels|fullrefs]
-//       [--acbs N] [--views N] [--churn K] [--seen N] [--cold MIB]
+//       [--acbs N] [--views N] [--churn K] [--seen N] [--cold MIB] [--one-draw N] [--fast 0|1] [--split 0|1] [--compare]
+//       [--refuse K]
+// --one-draw N: how many one-draw chunks time a Translate call's fixed cost (2000).
+// --fast 0|1 and --split 0|1 set KYTY_NATIVE_GPU_TRANSLATE_FAST and _SPLIT for the timed translators. --compare runs a
+// second gfx and a second ACB translator with both off over the same calls (untimed) and stops at the first result or
+// translator state that differs; --refuse K also hands both every K-th chunk with one packet turned into an unknown opcode, so the
+// refusal and what it leaves for the next chunk are compared too.
 // What the board shows and a warm loop over one DCB does not (all off by default, the digest is the DCB's alone):
 //   --acbs N   N ACBs a flip (Demon's Souls: 18, 26k dwords), translated between the chunks by a compute-ring translator
 //              as the backend's ACB translator is set up, and timed apart;
@@ -21,6 +29,8 @@
 // digest does not depend on where the allocator puts them.
 
 #include "graphics/native_gpu/nativePm4.h"
+#include "graphics/native_gpu/nativePassCapture.h"
+#include "NativeGpuPm4ResultCompare.h"
 
 #include <sys/mman.h>
 
@@ -48,6 +58,23 @@ using Libs::Graphics::NativeGpu::Pm4TranslateResult;
 using Libs::Graphics::NativeGpu::Pm4Translator;
 using Libs::Graphics::NativeGpu::SourcePiece;
 using Libs::Graphics::NativeGpu::WaitCond;
+
+// The bench runs without the live pass-capture backend and without nativeShadow.cpp's KYTY_CMD_TRAP: both off here, as
+// in NativeGpuPm4TranslatorTests.cpp.
+namespace NativePassCapture {
+bool Active() { return false; }
+void Submit(const Pass& /*pass*/) {}
+} // namespace NativePassCapture
+
+namespace Libs::Graphics::NativeGpu {
+bool CmdTrapOn() { return false; }
+void CmdTrapNote(uint64_t /*va*/, uint64_t /*bytes*/) {}
+// The W write watch (nativeWwatch.cpp, this tree only): off here too.
+bool WwatchOn() { return false; }
+bool WwatchArmed() { return false; }
+void WwatchArm(uint64_t /*x*/) {}
+void WwatchGpuWrite(uint64_t /*addr*/, uint64_t /*bytes*/, uint64_t /*value*/, bool /*compute*/, bool /*gpu*/) {}
+} // namespace Libs::Graphics::NativeGpu
 
 namespace {
 
@@ -400,8 +427,18 @@ Flip Generate(Arena& arena, const Mix& m) {
 
 // --variant: what a part of the translation costs, by leaving it out (the output then differs, of course).
 std::string g_variant;
+// --fast 0|1, --split 0|1: Pm4Translator::SetTranslateFast and SetTranslateSplit for both translators (default:
+// KYTY_NATIVE_GPU_TRANSLATE_FAST and KYTY_NATIVE_GPU_TRANSLATE_SPLIT).
+int g_fast  = -1;
+int g_split = -1;
 
 void Configure(Pm4Translator& t, BenchOracle& o) {
+	if (g_fast >= 0) {
+		t.SetTranslateFast(g_fast != 0);
+	}
+	if (g_split >= 0) {
+		t.SetTranslateSplit(g_split != 0);
+	}
 	t.SeedPs5Defaults();
 	t.SetNativeLabels(&o, kTrackerVa);
 	t.SetFenceAddress(kFenceVa);
@@ -429,6 +466,12 @@ void Configure(Pm4Translator& t, BenchOracle& o) {
 
 // As the backend sets up its ACB translator for compute rings (Shadow: SetComputeRing, SetComputeQueue, compact references).
 void ConfigureAcb(Pm4Translator& t, BenchOracle& o) {
+	if (g_fast >= 0) {
+		t.SetTranslateFast(g_fast != 0);
+	}
+	if (g_split >= 0) {
+		t.SetTranslateSplit(g_split != 0);
+	}
 	t.SetNativeLabels(&o, kTrackerVa + 16u);
 	t.SetFenceAddress(kFenceVa + 8u);
 	t.SetExitGuard(kScratchVa + 0x100, kScratchVa + 0x108, kScratchVa + 0x110);
@@ -731,7 +774,8 @@ int main(int argc, char** argv) {
 	int         flips  = 40;
 	bool        digest = false;
 	const char* dump   = nullptr;
-	uint32_t    views = 0, churn = 1, seen = 0, cold_mib = 0;
+	uint32_t    views = 0, churn = 1, seen = 0, cold_mib = 0, one_draw = 2000, refuse_every = 0;
+	bool        compare = false;
 	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
 		if (a == "--digest") {
@@ -758,6 +802,16 @@ int main(int argc, char** argv) {
 			churn = static_cast<uint32_t>(std::max(1, std::atoi(argv[++i])));
 		} else if (a == "--seen" && i + 1 < argc) {
 			seen = static_cast<uint32_t>(std::atoi(argv[++i]));
+		} else if (a == "--one-draw" && i + 1 < argc) {
+			one_draw = static_cast<uint32_t>(std::max(1, std::atoi(argv[++i])));
+		} else if (a == "--fast" && i + 1 < argc) {
+			g_fast = std::atoi(argv[++i]);
+		} else if (a == "--split" && i + 1 < argc) {
+			g_split = std::atoi(argv[++i]);
+		} else if (a == "--compare") {
+			compare = true;
+		} else if (a == "--refuse" && i + 1 < argc) {
+			refuse_every = static_cast<uint32_t>(std::atoi(argv[++i]));
 		} else if (a == "--cold" && i + 1 < argc) {
 			cold_mib = static_cast<uint32_t>(std::atoi(argv[++i]));
 		} else {
@@ -793,6 +847,46 @@ int main(int argc, char** argv) {
 	Configure(t, o);
 	Pm4Translator acb_t;
 	ConfigureAcb(acb_t, o);
+	// --compare: the same translators with KYTY_NATIVE_GPU_TRANSLATE_FAST and _SPLIT off.
+	BenchOracle   o2;
+	Pm4Translator t2;
+	Configure(t2, o2);
+	t2.SetTranslateFast(false);
+	t2.SetTranslateSplit(false);
+	Pm4Translator acb_t2;
+	ConfigureAcb(acb_t2, o2);
+	acb_t2.SetTranslateFast(false);
+	acb_t2.SetTranslateSplit(false);
+	uint64_t compared = 0, compared_refused = 0;
+	auto     same     = [&](const char* what, size_t index, const Pm4TranslateResult& a, const Pm4TranslateResult& b, const Pm4Translator& ta,
+                    const Pm4Translator& tb) {
+        compared++;
+        compared_refused += a.ok ? 0u : 1u;
+        const char* diff = Pm4ResultCompare::FirstDifference(a, b);
+        if (diff == nullptr && ta.StateDigest() != tb.StateDigest()) {
+            diff = "translator state";
+        }
+        if (diff != nullptr) {
+            std::fprintf(stderr, "bench --compare: %s %zu: %s differs from the translator with KYTY_NATIVE_GPU_TRANSLATE_FAST and _SPLIT off\n",
+                         what, index, diff);
+            std::exit(1);
+        }
+	};
+	// --refuse: a copy of a chunk with one packet's opcode replaced by one no translator knows.
+	auto                  refused_chunk = [&](std::span<const uint32_t> chunk, uint32_t seed) {
+        uint32_t* at = arena.Dwords(chunk.size());
+        std::memcpy(at, chunk.data(), chunk.size_bytes());
+        uint32_t target = (seed * 2654435761u) % static_cast<uint32_t>(chunk.size()), dw = 0;
+        while (dw < chunk.size()) {
+            const uint32_t size = ((at[dw] >> 16u) & 0x3fffu) + 2u;
+            if (dw + size > target) {
+                break;
+            }
+            dw += size;
+        }
+        at[dw] = (at[dw] & ~0xff00u) | (0xEEu << 8u);
+        return std::span<const uint32_t>(at, chunk.size());
+	};
 	SubmitSide            side;
 	side.churn = churn;
 	if (views != 0) {
@@ -824,6 +918,24 @@ int main(int argc, char** argv) {
 			ms += NowMs() - t0;
 			t.SetPreambleFromStart(false);
 			t.SetNoPreamble(false);
+			if (compare) {
+				t2.SetPreambleFromStart(true);
+				t2.SetNoPreamble(c > 0);
+				t2.SetSource({SourcePiece {0u, ce - cb, reinterpret_cast<uint64_t>(chunk.data())}});
+				const Pm4TranslateResult r2 = t2.Translate(chunk);
+				t2.SetPreambleFromStart(false);
+				t2.SetNoPreamble(false);
+				same("chunk", c, r, r2, t, t2);
+				if (refuse_every != 0 && (k * f.chunks.size() + c) % refuse_every == 0) {
+					// The same refused buffer to both, between this chunk and the next one.
+					const auto bad = refused_chunk(chunk, static_cast<uint32_t>(k * 131u + c));
+					t.SetSource({SourcePiece {0u, ce - cb, reinterpret_cast<uint64_t>(bad.data())}});
+					t2.SetSource({SourcePiece {0u, ce - cb, reinterpret_cast<uint64_t>(bad.data())}});
+					const Pm4TranslateResult b1 = t.Translate(bad);
+					const Pm4TranslateResult b2 = t2.Translate(bad);
+					same("refused copy of chunk", c, b1, b2, t, t2);
+				}
+			}
 			if (!r.ok) {
 				std::fprintf(stderr, "bench: chunk %zu refused: op 0x%02x at dw %u\n", c, r.unknown_op, r.unknown_dw);
 				return 1;
@@ -835,6 +947,9 @@ int main(int argc, char** argv) {
 				const double             a0 = NowMs();
 				const Pm4TranslateResult ar = acb_t.Translate(f.acbs[a]);
 				acb_ms += NowMs() - a0;
+				if (compare) {
+					same("ACB", a, ar, acb_t2.Translate(f.acbs[a]), acb_t, acb_t2);
+				}
 				if (!ar.ok) {
 					if (acb_refused++ == 0) {
 						std::fprintf(stderr, "bench: ACB %zu refused: op 0x%02x at dw %u\n", a, ar.unknown_op, ar.unknown_dw);
@@ -896,13 +1011,18 @@ int main(int argc, char** argv) {
 		std::memcpy(at, tiny, sizeof(tiny));
 		const auto   chunk = std::span<const uint32_t>(at, std::size(tiny));
 		const double t0    = NowMs();
-		for (int i = 0; i < 2000; i++) {
+		for (uint32_t i = 0; i < one_draw; i++) {
 			t.SetPreambleFromStart(true);
 			t.SetNoPreamble(true);
 			t.SetSource({SourcePiece {0u, static_cast<uint32_t>(chunk.size()), reinterpret_cast<uint64_t>(chunk.data())}});
 			(void)t.Translate(chunk);
 		}
-		std::printf("one Translate of a one-draw chunk: %.1f us\n", (NowMs() - t0) * 1e3 / 2000.0);
+		std::printf("one Translate of a one-draw chunk: %.2f us\n", (NowMs() - t0) * 1e3 / one_draw);
+	}
+	if (compare) {
+		std::printf("--compare: %llu calls (%llu refused) gave the same results and translator state as with "
+		            "KYTY_NATIVE_GPU_TRANSLATE_FAST and _SPLIT off\n",
+		            static_cast<unsigned long long>(compared), static_cast<unsigned long long>(compared_refused));
 	}
 	if (digest) {
 		std::printf("%016llx\n", static_cast<unsigned long long>(d.h));
