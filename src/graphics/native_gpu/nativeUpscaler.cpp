@@ -3685,20 +3685,35 @@ bool FgHudlessWanted() {
 // title's focus-view depth of field, its pause/loading blur pyramid) extends the keep-TAA state (CompositeKeepsTaa) by
 // kKeepTaaHoldSec from now. Per call: a per-thread direct-mapped cache (64 entries) in front of one code hash per shader
 // address. The shared map is cleared at 4096 entries; its generation counter then invalidates every thread's cache.
+// HDR: upscale_composite.hdr.keep_taa_shader_hashes (taa_keep_taa_hashes_hdr) are matched as well, but only while the
+// HDR final pass is in use (CompositeHdr(), asked at every call, so a change of variant takes effect at once); the plain
+// list is matched in both modes.
 namespace {
-std::mutex                   g_kt_mutex;
-std::map<uint64_t, uint64_t> g_kt_shaders; // shader address -> its code hash when listed, else 0 (under g_kt_mutex)
-std::atomic<uint32_t>        g_kt_cache_gen {0};
-struct KeepTaaCacheEntry {
-	uint64_t shader = 0;
-	uint64_t listed = 0; // the code hash when listed, else 0
-	uint32_t gen    = 0;
+enum : uint8_t { kKtNotListed = 0, kKtListed = 1, kKtListedHdr = 2 }; // kKtListedHdr: only in the HDR list
+struct KeepTaaShader {
+	uint64_t hash = 0; // the code hash when listed, else 0
+	uint8_t  list = kKtNotListed;
 };
+std::mutex                        g_kt_mutex;
+std::map<uint64_t, KeepTaaShader> g_kt_shaders; // shader address -> its listing (under g_kt_mutex)
+std::atomic<uint32_t>             g_kt_cache_gen {0};
+struct KeepTaaCacheEntry {
+	uint64_t      shader = 0;
+	KeepTaaShader kt {};
+	uint32_t      gen = 0;
+};
+KeepTaaShader KeepTaaListing(const TitleProfile& P, uint64_t hash) {
+	auto on = [hash](const std::vector<uint64_t>& l) { return std::find(l.begin(), l.end(), hash) != l.end(); };
+	if (hash == 0) return {}; // (patched, original unhashable: not listed)
+	if (on(P.taa_keep_taa_hashes)) return {hash, kKtListed};
+	if (on(P.taa_keep_taa_hashes_hdr)) return {hash, kKtListedHdr};
+	return {};
+}
 } // namespace
 void NoteKeepTaaShader(uint64_t shader) {
 	if (!KeepTaaHashesWanted()) return;
 	const TitleProfile& P = Prof();
-	if (P.taa_keep_taa_hashes.empty() || shader == 0 || !P.taa_composite_table) return;
+	if ((P.taa_keep_taa_hashes.empty() && P.taa_keep_taa_hashes_hdr.empty()) || shader == 0 || !P.taa_composite_table) return;
 	thread_local std::array<KeepTaaCacheEntry, 64> tl_cache {};
 	KeepTaaCacheEntry& c = tl_cache[((shader >> 8u) ^ (shader >> 14u)) & 63u];
 	if (c.shader != shader || c.gen != g_kt_cache_gen.load(std::memory_order_acquire)) {
@@ -3711,19 +3726,19 @@ void NoteKeepTaaShader(uint64_t shader) {
 				g_kt_shaders.clear();
 				g_kt_cache_gen.fetch_add(1, std::memory_order_release);
 			}
-			const auto& list = P.taa_keep_taa_hashes;
-			it = g_kt_shaders.emplace(shader, hash != 0 && std::find(list.begin(), list.end(), hash) != list.end() ? hash : 0).first; // (patched, original unhashable: not listed)
+			it = g_kt_shaders.emplace(shader, KeepTaaListing(P, hash)).first;
 		}
 		c = {shader, it->second, g_kt_cache_gen.load(std::memory_order_acquire)};
 	}
-	if (c.listed == 0) return;
+	if (c.kt.list == kKtNotListed || (c.kt.list == kKtListedHdr && !CompositeHdr())) return;
 	const double now = MonoSec(), until = now + kKeepTaaHoldSec;
 	const double before = g_keep_taa_until.exchange(until, std::memory_order_relaxed);
 	if (before == 0 || now > before) { // a new activation (the state ended at least kKeepTaaHoldSec ago)
 		static std::atomic<unsigned> noted {0};
 		if (noted.fetch_add(1) < 64) {
-			LogJson("{\"event\":\"keep_taa\",\"why\":\"post shader\",\"shader\":\"0x%llx\",\"hash\":\"%016llx\"}",
-			        static_cast<unsigned long long>(shader), static_cast<unsigned long long>(c.listed));
+			LogJson("{\"event\":\"keep_taa\",\"why\":\"post shader\",\"shader\":\"0x%llx\",\"hash\":\"%016llx\",\"list\":\"%s\"}",
+			        static_cast<unsigned long long>(shader), static_cast<unsigned long long>(c.kt.hash),
+			        c.kt.list == kKtListedHdr ? "hdr" : "both");
 		}
 	}
 }

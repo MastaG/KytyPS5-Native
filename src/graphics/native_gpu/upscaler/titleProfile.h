@@ -112,6 +112,11 @@ struct TitleProfile {
 	uint64_t taa_composite_hash_hdr         = 0;
 	uint32_t taa_composite_scene_format_hdr = 0;
 	bool     taa_composite_ldr_hdr          = false;
+	// upscale_composite.hdr "keep_taa_shader_hashes": post passes as in taa_keep_taa_hashes that the title runs only with
+	// its HDR output (permutations of their own, another code hash). Matched in addition to taa_keep_taa_hashes, and only
+	// while the HDR final pass is the one in use (CompositeHdr). Read only with a valid "hdr" object (shader_hash and
+	// scene_format), as the other HDR fields.
+	std::vector<uint64_t> taa_keep_taa_hashes_hdr;
 	float    taa_near = 0.1f, taa_far = 10000.0f, taa_fov = 1.0f;
 	bool     taa_depth_linear = false; // "depth_linear": the depth input is view depth (converted to reversed Z at near 0.1)
 	uint32_t taa_hlx_flags = 0;     // 0: Kyty's default
@@ -332,6 +337,15 @@ inline TitleProfile LoadTaaBlock(TitleProfile p, const Json* r, bool static_rout
 				}
 				if (p.taa_composite_counts.empty()) p.taa_composite_counts = {3};
 			}
+			// ["f04bb0d015b87db4", ...]: hex strings; anything else (numbers, "", "zz", null) is skipped, not an array is ignored
+			auto read_hashes = [](const Json* list, std::vector<uint64_t>* out) {
+				if (list == nullptr || !list->is_array()) return;
+				for (const auto& e: *list) {
+					const std::string a = JStr(&e);
+					const uint64_t    v = a.empty() ? 0 : std::strtoull(a.c_str(), nullptr, 16);
+					if (v != 0) out->push_back(v);
+				}
+			};
 			if (const Json* hdr = JGet(composite, "hdr"); hdr != nullptr && hdr->is_object()) {
 				const std::string hh = JStr(JGet(hdr, "shader_hash"));
 				uint64_t          hf = 0;
@@ -339,15 +353,10 @@ inline TitleProfile LoadTaaBlock(TitleProfile p, const Json* r, bool static_rout
 					p.taa_composite_hash_hdr         = std::strtoull(hh.c_str(), nullptr, 16);
 					p.taa_composite_scene_format_hdr = static_cast<uint32_t>(hf);
 					if (const Json* d = JGet(hdr, "display_referred"); d != nullptr && d->is_boolean()) p.taa_composite_ldr_hdr = d->get<bool>();
+					read_hashes(JGet(hdr, "keep_taa_shader_hashes"), &p.taa_keep_taa_hashes_hdr);
 				}
 			}
-			if (const Json* keep = JGet(composite, "keep_taa_shader_hashes"); keep != nullptr && keep->is_array()) {
-				for (const auto& e: *keep) {
-					const std::string a = JStr(&e);
-					const uint64_t    v = a.empty() ? 0 : std::strtoull(a.c_str(), nullptr, 16);
-					if (v != 0) p.taa_keep_taa_hashes.push_back(v);
-				}
-			}
+			read_hashes(JGet(composite, "keep_taa_shader_hashes"), &p.taa_keep_taa_hashes);
 			p.taa_composite_hash = std::strtoull(hash.c_str(), nullptr, 16);
 		}
 	}
