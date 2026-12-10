@@ -141,8 +141,9 @@ struct GripTick {
 	int controller, side, gain_db;
 };
 std::vector<GripTick> grip_ticks;
+bool grip_busy = false;
 namespace Libs::Controller::SteamGrip {
-bool Busy(int) { return false; }
+bool Busy(int) { return grip_busy; }
 void Forget(int) {}
 bool Tick(int controller, int side, int gain_db) {
 	grip_ticks.push_back({controller, side, gain_db});
@@ -378,6 +379,25 @@ void TestVibrationLifetime() {
 	CycleSetting(Setting::VibrationIntensity);
 	Check(rumble.size() == stopped || (rumble.back().large == 0 && rumble.back().small == 0),
 	      "explicitly stopped vibration was resurrected");
+}
+
+// While a Steam Controller's grips play haptics its rumble changes are held, but a running rumble is stopped.
+void TestGripsBusyStopsRumble() {
+	Controller controller;
+	SetRumble(200, 100);
+	Check(rumble.back().large != 0, "rumble did not start");
+	grip_busy = true;
+	now += 100;
+	SetRumble(150, 100);
+	Check(rumble.back().large == 0 && rumble.back().small == 0, "busy grips did not stop the running rumble");
+	const auto calls = rumble.size();
+	SetRumble(0, 0);
+	SetRumble(120, 0);
+	Check(rumble.size() == calls, "busy grips let a rumble change through");
+	grip_busy = false;
+	now += 100;
+	SetRumble(0, 0);
+	Check(rumble.back().large == 0 && rumble.back().small == 0, "a stop did not reach idle grips' motors");
 }
 
 void TestMaskedTriggersAndValidation() {
@@ -1009,6 +1029,7 @@ int main() {
 	TestTouchWithoutClick();
 	TestSplitTrackpads();
 	TestTrackpadClickFeedback();
+	TestGripsBusyStopsRumble();
 	TestMultiplayerRouting();
 	TestDedicatedKeyboardOutputs();
 	Config::Shutdown();

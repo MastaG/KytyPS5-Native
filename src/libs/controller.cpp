@@ -201,6 +201,7 @@ private:
 	std::array<uint8_t, 2> m_vibration {};
 	uint64_t               m_vibration_until   = 0;
 	bool                   m_vibration_nonzero = false;
+	bool                   m_motors_on         = false; // the last SDL rumble sent to the pad was not zero
 	std::array<uint8_t, 3> m_last_lightbar {};
 	bool                   m_lightbar_valid    = false;
 	PadTriggerEffectParam  m_trigger_effect {};
@@ -733,6 +734,7 @@ void GameController::SetDevices(int active_id, bool carry_output) {
 	m_vibration          = {};
 	m_vibration_until    = 0;
 	m_vibration_nonzero  = false;
+	m_motors_on          = false;
 	m_lightbar_valid     = false;
 	m_trigger_effect     = {};
 	m_trigger_state      = {};
@@ -1124,8 +1126,16 @@ void GameController::ApplyVibration() {
 	const auto scale       = duration != 0 ? GetPadSettingScale(Setting::VibrationIntensity, m_active_id) : 0.0f;
 	const auto large_motor = Scale(m_vibration[0], scale);
 	const auto small_motor = Scale(m_vibration[1], scale);
-	// A Steam Controller (2026) whose grips play this player's haptics: its rumble would fight them meanwhile.
+	// A Steam Controller (2026) whose grips play this player's haptics: its rumble would fight them meanwhile. A rumble
+	// already running is stopped, though: SDL repeats a Steam Controller's last rumble every 40 ms until its duration
+	// (65 s here) ends, so a stop dropped here kept the motors going after the game had stopped them (in its menus).
 	if (m_active_id != HOST_INPUT_CONTROLLER_ID && SteamGrip::Busy(m_active_id)) {
+		if (m_motors_on) {
+			if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(m_active_id)); pad != nullptr) {
+				(void)SDL_RumbleGamepad(pad, 0, 0, 0);
+			}
+			m_motors_on = false;
+		}
 		return;
 	}
 	// The DualSense haptics backend drives a single pad, so only player 1 uses it.
@@ -1147,6 +1157,8 @@ void GameController::ApplyVibration() {
 	const auto small = static_cast<uint16_t>(small_motor * 0x101U);
 	if (!SDL_RumbleGamepad(pad, large, small, duration)) {
 		LOGF("\t rumble failed: %s\n", SDL_GetError());
+	} else {
+		m_motors_on = large != 0 || small != 0;
 	}
 }
 
