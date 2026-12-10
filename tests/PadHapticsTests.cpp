@@ -340,8 +340,9 @@ float GetPadSettingScale(Setting setting, int) {
 // No Steam Controller (2026) grips here (steamGripHaptics.cpp is not linked).
 namespace Libs::Controller::SteamGrip {
 bool Claims(int) { return false; }
-uint64_t Queue(int, const float*, uint32_t, uint32_t) { return 0; }
+uint64_t Queue(int, const float*, uint32_t, uint32_t, bool) { return 0; }
 bool Busy(int) { return false; }
+bool SpeakerEnabled() { return false; }
 void Forget(int) {}
 void Shutdown() {}
 } // namespace Libs::Controller::SteamGrip
