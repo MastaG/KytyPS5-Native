@@ -24,6 +24,8 @@
 #if defined(__linux__)
 #include <sys/uio.h>
 #include <unistd.h>
+#include <pthread.h>
+#include <sched.h>
 #endif
 
 namespace Libs::Graphics::NativeGpu {
@@ -3716,8 +3718,166 @@ LodStatsHandoff& LodStatsReports() {
 }
 
 namespace {
-std::atomic<int> g_translate_fast_override {-1}; // Pm4Translator::OverrideTranslateFastDefault
+std::atomic<int> g_translate_fast_override {-1};  // Pm4Translator::OverrideTranslateFastDefault
+std::atomic<int> g_translate_split_override {-1}; // Pm4Translator::OverrideTranslateSplitDefault
+
+void CpuRelax() {
+#if defined(__x86_64__) || defined(__i386__)
+	__builtin_ia32_pause();
+#endif
+}
+
+// A wait on the other side of KYTY_NATIVE_GPU_TRANSLATE_SPLIT's queue: a few hundred pauses, then a yield each time, so
+// two threads that share a CPU (Kyty's three under KYTY_THREAD_LAYOUT, with its other threads) let each other run.
+struct SplitWait {
+	uint32_t spins = 0;
+	void     operator()() {
+        if (++spins < 256) {
+            CpuRelax();
+        } else {
+            std::this_thread::yield();
+        }
+	}
+};
+
+// The register tables of SET_*_REG_INDIRECT sit in guest memory the title has just written, usually from another core:
+// read one by one in the walk, each is a chain of cache misses (in GT7 the walk took twice as long as the same walk on
+// warm caches). Asking for all of them up front lets those misses overlap (KYTY_NATIVE_GPU_TABLE_PREFETCH).
+void PrefetchTables(std::span<const uint32_t> dcb) {
+	for (size_t dw = 0; dw < dcb.size();) {
+		const uint32_t header = dcb[dw];
+		if ((header >> 30u) != 3u) {
+			dw++;
+			continue;
+		}
+		const uint32_t size = PacketSizeDw(header);
+		const uint32_t op   = (header >> 8u) & 0xffu;
+		if ((op == IT_SET_CONTEXT_REG_INDIRECT || op == IT_SET_SH_REG_INDIRECT || op == IT_SET_UCONFIG_REG_INDIRECT) && size >= 5 &&
+		    dw + 4 < dcb.size()) {
+			const uint64_t addr  = (static_cast<uint64_t>(dcb[dw + 1]) & 0xfffffffcull) | (static_cast<uint64_t>(dcb[dw + 2]) << 32u);
+			const uint64_t bytes = 8ull * (dcb[dw + 4] & 0x3fffu);
+			for (uint64_t line = addr & ~63ull; addr != 0 && line < addr + bytes; line += 64) {
+				__builtin_prefetch(reinterpret_cast<const void*>(line));
+			}
+		}
+		dw += size;
+	}
+}
 } // namespace
+
+// KYTY_NATIVE_GPU_TRANSLATE_SPLIT: the helper thread and the queue the walk hands it references in. One job per
+// Translate call: the walk starts it, pushes records, closes the queue (asking for the reference lists when the call
+// gets that far) and waits for it before it returns. Between jobs the thread spins a little (chunks come one after
+// another), then sleeps on `job`.
+struct Pm4Translator::SplitHelper {
+	struct Record {
+		uint64_t a;
+		uint64_t b;
+		uint32_t kind;
+	};
+	static constexpr uint64_t kRing = 8192; // records, a power of 2
+	static constexpr uint32_t kSpin = 8192; // pauses (a yield every 64) before the thread sleeps between jobs
+
+	std::unique_ptr<Record[]>         ring {new Record[kRing]};
+	alignas(64) std::atomic<uint64_t> tail {0}; // records the walk has published
+	alignas(64) std::atomic<uint64_t> head {0}; // records the thread has taken
+	alignas(64) std::atomic<uint32_t> job {0};
+	std::atomic<uint32_t>             done {0};
+	std::atomic<bool>                 closing {false};
+	std::atomic<bool>                 finish {false};
+	std::atomic<bool>                 sleeping {false};
+	std::atomic<bool>                 stop {false};
+	void (*run)(void*) = nullptr;
+	void*       ctx    = nullptr;
+	std::thread thread;
+
+	SplitHelper() {
+		// A std::thread starts on its creator's CPUs: the translating thread's, Kyty's own under KYTY_THREAD_LAYOUT, and
+		// not a guest thread's, so the layout's scan keeps it there too.
+		thread = std::thread([this] { Main(0); }); // `job` is 0 until the first Start, which may come before Main runs
+	}
+	~SplitHelper() {
+		stop.store(true, std::memory_order_seq_cst);
+		job.fetch_add(1, std::memory_order_seq_cst);
+		job.notify_one();
+		thread.join();
+	}
+	void Main(uint32_t seen) {
+#if defined(__linux__)
+		pthread_setname_np(pthread_self(), "kyty-pm4-split");
+#endif
+		for (;;) {
+			uint32_t now = 0;
+			for (uint32_t spin = 0; (now = job.load(std::memory_order_acquire)) == seen; spin++) {
+				if (spin < kSpin) {
+					if (spin % 64 == 63) {
+						std::this_thread::yield(); // a Kyty thread waiting for the CPU goes first
+					} else {
+						CpuRelax();
+					}
+					continue;
+				}
+				sleeping.store(true, std::memory_order_seq_cst);
+				if (job.load(std::memory_order_seq_cst) == seen) {
+					job.wait(seen, std::memory_order_seq_cst);
+				}
+				sleeping.store(false, std::memory_order_relaxed);
+			}
+			seen = now;
+			if (stop.load(std::memory_order_acquire)) {
+				return;
+			}
+			run(ctx);
+			done.store(seen, std::memory_order_release);
+		}
+	}
+	void Start(void (*fn)(void*), void* c) {
+		run = fn;
+		ctx = c;
+		closing.store(false, std::memory_order_relaxed);
+		finish.store(false, std::memory_order_relaxed);
+		job.fetch_add(1, std::memory_order_seq_cst);
+		if (sleeping.load(std::memory_order_seq_cst)) {
+			job.notify_one();
+		}
+	}
+	// No more records after `last`; `lists`: build the reference lists after them.
+	void Close(uint64_t last, bool lists) {
+		tail.store(last, std::memory_order_release);
+		finish.store(lists, std::memory_order_relaxed);
+		closing.store(true, std::memory_order_release);
+	}
+	void Join() const {
+		const uint32_t j = job.load(std::memory_order_relaxed);
+		for (SplitWait wait; done.load(std::memory_order_acquire) != j;) {
+			wait();
+		}
+	}
+	// The thread's side of a job: the records up to the walk's last, each handed to `take`.
+	template <typename F>
+	void Drain(F&& take) {
+		uint64_t h = head.load(std::memory_order_relaxed);
+		for (SplitWait wait;;) {
+			const uint64_t t = tail.load(std::memory_order_acquire);
+			if (h == t) {
+				if (closing.load(std::memory_order_acquire) && h == tail.load(std::memory_order_acquire)) {
+					return;
+				}
+				wait();
+				continue;
+			}
+			wait.spins = 0;
+			for (; h < t; h++) {
+				take(ring[h & (kRing - 1)]);
+			}
+			head.store(h, std::memory_order_release);
+		}
+	}
+};
+
+Pm4Translator::SplitHandle::SplitHandle() = default;
+Pm4Translator::SplitHandle::SplitHandle(const SplitHandle& /*other*/) {}
+Pm4Translator::SplitHandle::~SplitHandle() = default;
 
 bool Pm4Translator::TranslateFastDefault() {
 	static const bool on = [] {
@@ -3730,6 +3890,19 @@ bool Pm4Translator::TranslateFastDefault() {
 
 void Pm4Translator::OverrideTranslateFastDefault(int on) {
 	g_translate_fast_override.store(on, std::memory_order_relaxed);
+}
+
+bool Pm4Translator::TranslateSplitDefault() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_TRANSLATE_SPLIT");
+		return v != nullptr && v[0] == '1';
+	}();
+	const int forced = g_translate_split_override.load(std::memory_order_relaxed);
+	return forced >= 0 ? forced != 0 : on;
+}
+
+void Pm4Translator::OverrideTranslateSplitDefault(int on) {
+	g_translate_split_override.store(on, std::memory_order_relaxed);
 }
 
 uint64_t Pm4Translator::StateDigest() const {
@@ -3815,12 +3988,24 @@ uint64_t Pm4Translator::StateDigest() const {
 }
 
 Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
-	return m_fast ? TranslateImpl<true>(dcb) : TranslateImpl<false>(dcb);
+	if (m_split && m_split_helper.helper == nullptr) {
+		// The helper only pays off on a CPU of its own: a translating thread held to one CPU (where helper and walk
+		// would take turns) translates without it.
+#if defined(__linux__)
+		cpu_set_t cpus;
+		m_split = sched_getaffinity(0, sizeof(cpus), &cpus) != 0 || CPU_COUNT(&cpus) >= 2;
+#endif
+	}
+	if (m_split) {
+		return m_fast ? TranslateImpl<true, true>(dcb) : TranslateImpl<false, true>(dcb);
+	}
+	return m_fast ? TranslateImpl<true, false>(dcb) : TranslateImpl<false, false>(dcb);
 }
 
-template <bool kFast>
+template <bool kFast, bool kSplit>
 Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
-	constexpr bool fast = kFast; // KYTY_NATIVE_GPU_TRANSLATE_FAST (TranslateFastDefault, SetTranslateFast)
+	constexpr bool fast  = kFast;  // KYTY_NATIVE_GPU_TRANSLATE_FAST (TranslateFastDefault, SetTranslateFast)
+	constexpr bool split = kSplit; // KYTY_NATIVE_GPU_TRANSLATE_SPLIT (TranslateSplitDefault, SetTranslateSplit)
 	if (CondLogOn()) {
 		CondLogSample();
 	}
@@ -3828,31 +4013,13 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	const std::vector<SourcePiece> source = std::move(m_source); // SetSource is for this buffer only
 	m_source.clear();
 
-	// The register tables of SET_*_REG_INDIRECT sit in guest memory the title has just written, usually
-	// from another core: read one by one in the walk, each is a chain of cache misses (in GT7 the walk
-	// took twice as long as the same walk on warm caches). Asking for all of them up front lets those
-	// misses overlap. KYTY_NATIVE_GPU_TABLE_PREFETCH=0 turns it off.
+	// KYTY_NATIVE_GPU_TABLE_PREFETCH=0 turns the table prefetch off (PrefetchTables); with the split the helper does it.
 	static const bool table_prefetch = [] {
 		const char* v = std::getenv("KYTY_NATIVE_GPU_TABLE_PREFETCH");
 		return v == nullptr || v[0] != '0';
 	}();
-	for (size_t dw = 0; table_prefetch && dw < dcb.size();) {
-		const uint32_t header = dcb[dw];
-		if ((header >> 30u) != 3u) {
-			dw++;
-			continue;
-		}
-		const uint32_t size = PacketSizeDw(header);
-		const uint32_t op   = (header >> 8u) & 0xffu;
-		if ((op == IT_SET_CONTEXT_REG_INDIRECT || op == IT_SET_SH_REG_INDIRECT || op == IT_SET_UCONFIG_REG_INDIRECT) && size >= 5 &&
-		    dw + 4 < dcb.size()) {
-			const uint64_t addr  = (static_cast<uint64_t>(dcb[dw + 1]) & 0xfffffffcull) | (static_cast<uint64_t>(dcb[dw + 2]) << 32u);
-			const uint64_t bytes = 8ull * (dcb[dw + 4] & 0x3fffu);
-			for (uint64_t line = addr & ~63ull; addr != 0 && line < addr + bytes; line += 64) {
-				__builtin_prefetch(reinterpret_cast<const void*>(line));
-			}
-		}
-		dw += size;
+	if (!split && table_prefetch) {
+		PrefetchTables(dcb);
 	}
 
 	// First pass: walk the DCB, refuse on anything unknown, and fold register writes into the
@@ -4151,10 +4318,36 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			m_bucket_hi = std::max<size_t>(m_bucket_hi, i / 64 + 1);
 		}
 	};
-	auto add_ref = [&](uint64_t addr, uint64_t size, bool pointer, bool index = false) {
-		if (addr == 0 || !m_collect_refs) {
-			return;
+	// KYTY_NATIVE_GPU_TRANSLATE_SPLIT: the references go to the helper thread as records (kRef, kUd: add_ud_ref, kPair:
+	// add_pair; bit 4 pointer, bit 5 index), which it applies as the walk would have, in the walk's order. Nothing but
+	// the helper touches refs and the bucket bits until the job is done.
+	constexpr uint32_t kRecRef = 0, kRecUd = 1, kRecPair = 2, kRecPointer = 0x10, kRecIndex = 0x20;
+	SplitHelper*       split_helper = nullptr;
+	uint64_t           split_tail   = 0; // the walk's next record
+	uint64_t           split_head   = 0; // the helper's progress as the walk last read it
+	if constexpr (split) {
+		if (!m_split_helper.helper) {
+			m_split_helper.helper = std::make_unique<SplitHelper>();
 		}
+		split_helper = m_split_helper.helper.get();
+		split_tail   = split_helper->tail.load(std::memory_order_relaxed);
+		split_head   = split_tail;
+	}
+	auto push_record = [&](uint32_t kind, uint64_t a, uint64_t b) {
+		if (split_tail - split_head >= SplitHelper::kRing) {
+			split_helper->tail.store(split_tail, std::memory_order_release);
+			for (SplitWait wait; split_tail - (split_head = split_helper->head.load(std::memory_order_acquire)) >= SplitHelper::kRing;) {
+				wait();
+			}
+		}
+		split_helper->ring[split_tail & (SplitHelper::kRing - 1)] = {a, b, kind};
+		split_tail++;
+		if ((split_tail & 63u) == 0) {
+			split_helper->tail.store(split_tail, std::memory_order_release);
+		}
+	};
+	// add_ref past its checks.
+	auto apply_ref = [&](uint64_t addr, uint64_t size, bool pointer, bool index) {
 		if (!m_compact_refs || index) {
 			const GpuRef ref {addr, size, pointer, index};
 			if (refs.empty() || !(refs.back() == ref)) {
@@ -4163,6 +4356,16 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			return;
 		}
 		add_buckets(addr, size);
+	};
+	auto add_ref = [&](uint64_t addr, uint64_t size, bool pointer, bool index = false) {
+		if (addr == 0 || !m_collect_refs) {
+			return;
+		}
+		if constexpr (split) {
+			push_record(kRecRef | (pointer ? kRecPointer : 0u) | (index ? kRecIndex : 0u), addr, size);
+		} else {
+			apply_ref(addr, size, pointer, index);
+		}
 	};
 	// A label the GPU can actually touch. GpuWritable is a mapping (a GPU view, or a writable
 	// external range). A view's block stays the dummy page until MakeResident promotes it, and
@@ -4183,17 +4386,134 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// a single dword can be address >> 8 (shader programs, inline image bases).
 	// add_ref for user data, which collect_refs takes only while references are collected (most of the calls: the
 	// compact case stays here).
-	auto add_ud_ref = [&](uint64_t addr, uint64_t size, bool pointer) {
+	auto apply_ud_ref = [&](uint64_t addr, uint64_t size, bool pointer) {
 		if (!m_compact_refs) {
-			add_ref(addr, size, pointer);
+			if (addr != 0 && m_collect_refs) { // add_ref's checks
+				apply_ref(addr, size, pointer, false);
+			}
 		} else if (addr != 0) {
 			add_buckets(addr, size);
 		}
 	};
-	auto add_pair = [&](uint32_t lo, uint32_t hi) {
-		add_ud_ref(static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi & 0xffffu) << 32u), 0, true);
-		add_ud_ref((static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi & 0xffu) << 32u)) << 8u, m_guess_span, false);
+	auto apply_pair = [&](uint32_t lo, uint32_t hi) {
+		apply_ud_ref(static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi & 0xffffu) << 32u), 0, true);
+		apply_ud_ref((static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi & 0xffu) << 32u)) << 8u, m_guess_span, false);
 	};
+	auto add_ud_ref = [&](uint64_t addr, uint64_t size, bool pointer) {
+		if constexpr (split) {
+			if (addr != 0) {
+				push_record(kRecUd | (pointer ? kRecPointer : 0u), addr, size);
+			}
+		} else {
+			apply_ud_ref(addr, size, pointer);
+		}
+	};
+	auto add_pair = [&](uint32_t lo, uint32_t hi) {
+		if constexpr (split) {
+			push_record(kRecPair, lo, hi);
+		} else {
+			apply_pair(lo, hi);
+		}
+	};
+	// The reference lists (refs sorted and unique, the compact buckets in order), once the walk is done: at the end of
+	// the call, or on the helper thread while the walk's thread builds the IB (KYTY_NATIVE_GPU_TRANSLATE_SPLIT).
+	auto finish_refs = [&]() {
+		std::sort(refs.begin(), refs.end());
+		refs.erase(std::unique(refs.begin(), refs.end()), refs.end());
+		r.refs = std::move(refs);
+		if (m_compact_refs) {
+			size_t buckets = 0;
+			for (size_t w = m_bucket_lo; !fast && w < m_bucket_hi; w++) {
+				buckets += static_cast<size_t>(std::popcount(m_bucket_bits[w]));
+			}
+			if constexpr (fast) {
+				// The same list, written in place: a word's buckets all lie in one window. The words between the low
+				// window's last bucket and the extended one's first are mostly 0, and the span often crosses both: eight
+				// at a time.
+				constexpr size_t kWords = (kLowBuckets + kExtBuckets) / 64;
+				std::array<uint16_t, kWords> nonzero; // the indices of the words with a bit, the first `n`
+				size_t                        n       = 0;
+				const uint64_t*               bits_at = m_bucket_bits.data();
+				static_assert(kWords % 8 == 0);
+				for (size_t w = 0; w < kWords; w += 8) {
+					const uint64_t* p = bits_at + w;
+					if ((p[0] | p[1] | p[2] | p[3] | p[4] | p[5] | p[6] | p[7]) == 0) {
+						continue;
+					}
+					for (size_t k = 0; k < 8; k++) {
+						nonzero[n] = static_cast<uint16_t>(w + k);
+						n += p[k] != 0 ? 1u : 0u;
+					}
+				}
+				if (n != 0) {
+					m_bucket_lo = std::min<size_t>(m_bucket_lo, nonzero[0]);
+					m_bucket_hi = std::max<size_t>(m_bucket_hi, nonzero[n - 1] + 1u);
+				}
+				bucket_bounds.open = false;
+				buckets            = 0;
+				for (size_t i = 0; i < n; i++) {
+					buckets += static_cast<size_t>(std::popcount(bits_at[nonzero[i]]));
+				}
+				r.ref_buckets.resize(buckets);
+				uint32_t* out = r.ref_buckets.data();
+				for (size_t i = 0; i < n; i++) {
+					const uint64_t nz   = nonzero[i];
+					const uint64_t base = nz < kLowBuckets / 64 ? nz * 64 : (kExtBase >> kBucketShift) + nz * 64 - kLowBuckets;
+					for (uint64_t bits = bits_at[nz]; bits != 0; bits &= bits - 1) {
+						*out++ = static_cast<uint32_t>(base + static_cast<uint64_t>(std::countr_zero(bits)));
+					}
+				}
+			} else {
+				r.ref_buckets.reserve(buckets);
+				for (size_t w = m_bucket_lo; w < m_bucket_hi; w++) {
+					for (uint64_t bits = m_bucket_bits[w]; bits != 0; bits &= bits - 1) {
+						const uint64_t i = w * 64 + static_cast<uint64_t>(__builtin_ctzll(bits));
+						r.ref_buckets.push_back(static_cast<uint32_t>(i < kLowBuckets ? i : (kExtBase >> kBucketShift) + i - kLowBuckets));
+					}
+				}
+			}
+		}
+	};
+	// KYTY_NATIVE_GPU_TRANSLATE_SPLIT: the helper's job (the table prefetch, then the references as they come, then the
+	// lists when asked), and the walk's end of it: every way out of the call closes the queue and waits for the helper
+	// (the lists only when the call gets to them), before what the helper writes is read or goes away.
+	auto split_job = [&]() {
+		if (table_prefetch) {
+			PrefetchTables(dcb);
+		}
+		split_helper->Drain([&](const SplitHelper::Record& rec) {
+			switch (rec.kind & 0xfu) {
+				case kRecRef: apply_ref(rec.a, rec.b, (rec.kind & kRecPointer) != 0, (rec.kind & kRecIndex) != 0); break;
+				case kRecUd: apply_ud_ref(rec.a, rec.b, (rec.kind & kRecPointer) != 0); break;
+				default: apply_pair(static_cast<uint32_t>(rec.a), static_cast<uint32_t>(rec.b)); break;
+			}
+		});
+		if (split_helper->finish.load(std::memory_order_relaxed)) {
+			finish_refs();
+		}
+	};
+	struct SplitEnd {
+		SplitHelper* helper;
+		uint64_t*    tail;
+		int          state = 0; // 0 running, 1 closed, 2 joined
+		void         Close(bool lists) {
+            if (helper != nullptr && state == 0) {
+                helper->Close(*tail, lists);
+                state = 1;
+            }
+		}
+		void Join() {
+			Close(false);
+			if (helper != nullptr && state == 1) {
+				helper->Join();
+				state = 2;
+			}
+		}
+		~SplitEnd() { Join(); }
+	} split_end {split_helper, &split_tail};
+	if constexpr (split) {
+		split_helper->Start([](void* job) { (*static_cast<decltype(split_job)*>(job))(); }, &split_job);
+	}
 	// SetFindRange diagnostics. Guest VA == host VA, but a stale pointer must not crash the emulator,
 	// so tables are read with process_vm_readv on ourselves (EFAULT instead of SIGSEGV).
 	uint32_t cur_op = 0;
@@ -8734,6 +9054,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			m_time_spans++;
 		}
 		close_segment(true);
+		split_end.Close(true); // the last reference is in: the helper makes the lists while the IB is built
 		// Each kept segment: its preamble (the first one's from the committed shadow, as without native
 		// labels), its body, padding; tracker points and patch sites move from body to IB offsets.
 		r.ib.reserve(body.size() + (m_cx.size() + m_sh.size() + m_uc.size()) * 3 * segs.size() + 8 * segs.size());
@@ -8824,6 +9145,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			r.segments.push_back(std::move(s));
 		}
 	} else {
+		split_end.Close(true);
 		r.ib.reserve(body.size() + (m_cx.size() + m_sh.size() + m_uc.size()) * 3 + 8);
 		if (cp_shadow) {
 			r.ib.insert(r.ib.end(), cp_head.begin(), cp_head.end());
@@ -8844,59 +9166,10 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	std::sort(shaders.begin(), shaders.end());
 	shaders.erase(std::unique(shaders.begin(), shaders.end()), shaders.end());
 	r.shader_addrs = std::move(shaders);
-	std::sort(refs.begin(), refs.end());
-	refs.erase(std::unique(refs.begin(), refs.end()), refs.end());
-	r.refs = std::move(refs);
-	if (m_compact_refs) {
-		size_t buckets = 0;
-		for (size_t w = m_bucket_lo; !fast && w < m_bucket_hi; w++) {
-			buckets += static_cast<size_t>(std::popcount(m_bucket_bits[w]));
-		}
-		if constexpr (fast) {
-			// The same list, written in place: a word's buckets all lie in one window. The words between the low window's
-			// last bucket and the extended one's first are mostly 0, and the span often crosses both: eight at a time.
-			constexpr size_t kWords = (kLowBuckets + kExtBuckets) / 64;
-			std::array<uint16_t, kWords> nonzero; // the indices of the words with a bit, the first `n`
-			size_t                        n       = 0;
-			const uint64_t*               bits_at = m_bucket_bits.data();
-			static_assert(kWords % 8 == 0);
-			for (size_t w = 0; w < kWords; w += 8) {
-				const uint64_t* p = bits_at + w;
-				if ((p[0] | p[1] | p[2] | p[3] | p[4] | p[5] | p[6] | p[7]) == 0) {
-					continue;
-				}
-				for (size_t k = 0; k < 8; k++) {
-					nonzero[n] = static_cast<uint16_t>(w + k);
-					n += p[k] != 0 ? 1u : 0u;
-				}
-			}
-			if (n != 0) {
-				m_bucket_lo = std::min<size_t>(m_bucket_lo, nonzero[0]);
-				m_bucket_hi = std::max<size_t>(m_bucket_hi, nonzero[n - 1] + 1u);
-			}
-			bucket_bounds.open = false;
-			buckets            = 0;
-			for (size_t i = 0; i < n; i++) {
-				buckets += static_cast<size_t>(std::popcount(bits_at[nonzero[i]]));
-			}
-			r.ref_buckets.resize(buckets);
-			uint32_t* out = r.ref_buckets.data();
-			for (size_t i = 0; i < n; i++) {
-				const uint64_t nz = nonzero[i];
-				const uint64_t base = nz < kLowBuckets / 64 ? nz * 64 : (kExtBase >> kBucketShift) + nz * 64 - kLowBuckets;
-				for (uint64_t bits = bits_at[nz]; bits != 0; bits &= bits - 1) {
-					*out++ = static_cast<uint32_t>(base + static_cast<uint64_t>(std::countr_zero(bits)));
-				}
-			}
-		} else {
-			r.ref_buckets.reserve(buckets);
-			for (size_t w = m_bucket_lo; w < m_bucket_hi; w++) {
-				for (uint64_t bits = m_bucket_bits[w]; bits != 0; bits &= bits - 1) {
-					const uint64_t i = w * 64 + static_cast<uint64_t>(__builtin_ctzll(bits));
-					r.ref_buckets.push_back(static_cast<uint32_t>(i < kLowBuckets ? i : (kExtBase >> kBucketShift) + i - kLowBuckets));
-				}
-			}
-		}
+	if constexpr (split) {
+		split_end.Join(); // the helper made the lists
+	} else {
+		finish_refs();
 	}
 	r.render_targets.reserve(targets.size());
 	for (auto& [addr, t]: targets) {

@@ -8,11 +8,12 @@
 //           tests/NativeGpuPm4TranslateBench.cpp -o t
 // or the CMake target native_gpu_pm4_translate_bench (not built by default, not a test).
 //   ./t [flips] [--digest] [--dump FILE] [--cx N] [--sh N] [--uc N] [--ud PERCENT] [--chunks N] [--variant norefs|nodirect|noshadow|nolabels|fullrefs]
-//       [--acbs N] [--views N] [--churn K] [--seen N] [--cold MIB] [--one-draw N] [--fast 0|1] [--compare] [--refuse K]
+//       [--acbs N] [--views N] [--churn K] [--seen N] [--cold MIB] [--one-draw N] [--fast 0|1] [--split 0|1] [--compare]
+//       [--refuse K]
 // --one-draw N: how many one-draw chunks time a Translate call's fixed cost (2000).
-// --fast 0|1 sets KYTY_NATIVE_GPU_TRANSLATE_FAST for the timed translators. --compare runs a second gfx and a second ACB
-// translator with the switch the other way over the same calls (untimed) and stops at the first result or translator
-// state that differs; --refuse K also hands both every K-th chunk with one packet turned into an unknown opcode, so the
+// --fast 0|1 and --split 0|1 set KYTY_NATIVE_GPU_TRANSLATE_FAST and _SPLIT for the timed translators. --compare runs a
+// second gfx and a second ACB translator with both off over the same calls (untimed) and stops at the first result or
+// translator state that differs; --refuse K also hands both every K-th chunk with one packet turned into an unknown opcode, so the
 // refusal and what it leaves for the next chunk are compared too.
 // What the board shows and a warm loop over one DCB does not (all off by default, the digest is the DCB's alone):
 //   --acbs N   N ACBs a flip (Demon's Souls: 18, 26k dwords), translated between the chunks by a compute-ring translator
@@ -426,12 +427,17 @@ Flip Generate(Arena& arena, const Mix& m) {
 
 // --variant: what a part of the translation costs, by leaving it out (the output then differs, of course).
 std::string g_variant;
-// --fast 0|1: Pm4Translator::SetTranslateFast for both translators (default: KYTY_NATIVE_GPU_TRANSLATE_FAST).
-int g_fast = -1;
+// --fast 0|1, --split 0|1: Pm4Translator::SetTranslateFast and SetTranslateSplit for both translators (default:
+// KYTY_NATIVE_GPU_TRANSLATE_FAST and KYTY_NATIVE_GPU_TRANSLATE_SPLIT).
+int g_fast  = -1;
+int g_split = -1;
 
 void Configure(Pm4Translator& t, BenchOracle& o) {
 	if (g_fast >= 0) {
 		t.SetTranslateFast(g_fast != 0);
+	}
+	if (g_split >= 0) {
+		t.SetTranslateSplit(g_split != 0);
 	}
 	t.SeedPs5Defaults();
 	t.SetNativeLabels(&o, kTrackerVa);
@@ -462,6 +468,9 @@ void Configure(Pm4Translator& t, BenchOracle& o) {
 void ConfigureAcb(Pm4Translator& t, BenchOracle& o) {
 	if (g_fast >= 0) {
 		t.SetTranslateFast(g_fast != 0);
+	}
+	if (g_split >= 0) {
+		t.SetTranslateSplit(g_split != 0);
 	}
 	t.SetNativeLabels(&o, kTrackerVa + 16u);
 	t.SetFenceAddress(kFenceVa + 8u);
@@ -797,6 +806,8 @@ int main(int argc, char** argv) {
 			one_draw = static_cast<uint32_t>(std::max(1, std::atoi(argv[++i])));
 		} else if (a == "--fast" && i + 1 < argc) {
 			g_fast = std::atoi(argv[++i]);
+		} else if (a == "--split" && i + 1 < argc) {
+			g_split = std::atoi(argv[++i]);
 		} else if (a == "--compare") {
 			compare = true;
 		} else if (a == "--refuse" && i + 1 < argc) {
@@ -836,15 +847,16 @@ int main(int argc, char** argv) {
 	Configure(t, o);
 	Pm4Translator acb_t;
 	ConfigureAcb(acb_t, o);
-	// --compare: the same translators with KYTY_NATIVE_GPU_TRANSLATE_FAST the other way.
-	const bool    timed_fast = g_fast >= 0 ? g_fast != 0 : Pm4Translator::TranslateFastDefault();
+	// --compare: the same translators with KYTY_NATIVE_GPU_TRANSLATE_FAST and _SPLIT off.
 	BenchOracle   o2;
 	Pm4Translator t2;
 	Configure(t2, o2);
-	t2.SetTranslateFast(!timed_fast);
+	t2.SetTranslateFast(false);
+	t2.SetTranslateSplit(false);
 	Pm4Translator acb_t2;
 	ConfigureAcb(acb_t2, o2);
-	acb_t2.SetTranslateFast(!timed_fast);
+	acb_t2.SetTranslateFast(false);
+	acb_t2.SetTranslateSplit(false);
 	uint64_t compared = 0, compared_refused = 0;
 	auto     same     = [&](const char* what, size_t index, const Pm4TranslateResult& a, const Pm4TranslateResult& b, const Pm4Translator& ta,
                     const Pm4Translator& tb) {
@@ -855,7 +867,8 @@ int main(int argc, char** argv) {
             diff = "translator state";
         }
         if (diff != nullptr) {
-            std::fprintf(stderr, "bench --compare: %s %zu: %s differs with KYTY_NATIVE_GPU_TRANSLATE_FAST off and on\n", what, index, diff);
+            std::fprintf(stderr, "bench --compare: %s %zu: %s differs from the translator with KYTY_NATIVE_GPU_TRANSLATE_FAST and _SPLIT off\n",
+                         what, index, diff);
             std::exit(1);
         }
 	};
@@ -1007,8 +1020,8 @@ int main(int argc, char** argv) {
 		std::printf("one Translate of a one-draw chunk: %.2f us\n", (NowMs() - t0) * 1e3 / one_draw);
 	}
 	if (compare) {
-		std::printf("--compare: %llu calls (%llu refused) gave the same results and translator state with "
-		            "KYTY_NATIVE_GPU_TRANSLATE_FAST off and on\n",
+		std::printf("--compare: %llu calls (%llu refused) gave the same results and translator state as with "
+		            "KYTY_NATIVE_GPU_TRANSLATE_FAST and _SPLIT off\n",
 		            static_cast<unsigned long long>(compared), static_cast<unsigned long long>(compared_refused));
 	}
 	if (digest) {

@@ -1141,6 +1141,15 @@ public:
 	// For tests: what translators constructed from now on take (0 or 1), or the environment's again (-1).
 	static void OverrideTranslateFastDefault(int on);
 	void        SetTranslateFast(bool on) { m_fast = on; }
+	// KYTY_NATIVE_GPU_TRANSLATE_SPLIT=1: a helper thread of the translator's own takes the work the walk does not need
+	// for its own decisions: it prefetches the buffer's register tables, records the guest memory the buffer references
+	// (handed over in a queue as the walk finds it), and sorts and lists those references while the walk's thread builds
+	// the IB. Same results and state as without it (the tests compare). The thread is made on the first such call from
+	// the translating thread, so it starts on that thread's CPUs (Kyty's under KYTY_THREAD_LAYOUT), and sleeps after a
+	// short spin between calls. Off by default; the setter is for tests and the bench.
+	static bool TranslateSplitDefault();
+	static void OverrideTranslateSplitDefault(int on); // for tests, as OverrideTranslateFastDefault
+	void        SetTranslateSplit(bool on) { m_split = on; }
 	// A hash of every piece of state a Translate call leaves for later calls and for the backend (the register copies,
 	// their writers and S's valid bits, the push state, the CP draw state, the display-DCC bookkeeping, sequence
 	// numbers): two translators fed the same calls must agree on it.
@@ -1599,7 +1608,7 @@ public:
 	enum class RegWriter : uint8_t { Seed = 0, Set, Table, Expanded, Insert, Gpu };
 
 private:
-	template <bool kFast>
+	template <bool kFast, bool kSplit>
 	Pm4TranslateResult TranslateImpl(std::span<const uint32_t> dcb);
 	void     EmitPreamble(std::vector<uint32_t>& ib, Pm4TranslateStats& stats, const RegFile& cx, const RegFile& sh,
 	                      const RegFile& uc, const Pm4CpDrawState& cp) const;
@@ -1753,6 +1762,17 @@ private:
 	};
 	CondSnapshot                         m_cond_snap;
 	std::array<DisplayCopy, 32>          m_display_copy_buf;
+	bool                                 m_split = TranslateSplitDefault(); // SetTranslateSplit
+	// KYTY_NATIVE_GPU_TRANSLATE_SPLIT's helper thread, made on first use. A copy of the translator (Clone) makes its own.
+	struct SplitHelper;
+	struct SplitHandle {
+		SplitHandle();
+		SplitHandle(const SplitHandle& other);
+		SplitHandle& operator=(const SplitHandle&) = delete;
+		~SplitHandle();
+		std::unique_ptr<SplitHelper> helper;
+	};
+	SplitHandle                          m_split_helper;
 };
 
 } // namespace Libs::Graphics::NativeGpu
