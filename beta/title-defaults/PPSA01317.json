@@ -1,0 +1,5 @@
+{
+  "env": {
+    "KYTY_AVPLAYER_THREADS": "16"
+  }
+}
