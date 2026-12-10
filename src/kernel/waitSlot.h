@@ -59,6 +59,16 @@ public:
 #endif
 	}
 
+#ifdef KYTY_WAIT_SLOT_FUTEX
+	// Release in two steps, for a releaser that wants to leave the object's lock before the wake: ReleaseNoWake under
+	// the lock returns the word to wake (nullptr: the waiter was not asleep), Wake after the lock is left. The waiter
+	// may be gone by then: see Release.
+	[[nodiscard]] uint32_t* ReleaseNoWake() {
+		return m_state.exchange(RELEASED, std::memory_order_release) == SLEEPING ? reinterpret_cast<uint32_t*>(&m_state) : nullptr;
+	}
+	static void Wake(uint32_t* word) { syscall(SYS_futex, word, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0); }
+#endif
+
 	[[nodiscard]] bool Released() const { return m_state.load(std::memory_order_acquire) == RELEASED; }
 
 	// Spins up to `micros` for the release; true when released.
