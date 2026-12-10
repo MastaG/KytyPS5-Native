@@ -102,6 +102,9 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_NATIVE_GPU_TYPED_BASES", "Keep indirect draw bases", "On", "Indirect draws keep the game's bases; off gives superkeka's form"),
           f("KYTY_NATIVE_GPU_TYPED_BASE_ELISION", "Leave out repeated draw bases", "Off", "A base the GPU provably holds already is not set again. Acts only with \"Keep indirect draw bases\" on. Not measured"),
           f("KYTY_NATIVE_GPU_PACK_RESTORE", "Pack restored registers", "Off", "Adjacent restored registers go out in one packet: same values, fewer dwords. Not measured"),
+          f("KYTY_NATIVE_GPU_TRANSLATE_FAST", "Faster command translation", "Off", "The translator keeps its register copies between calls instead of copying them each time: same output, about 4-10% less translation time in MastaG's bench. Not measured in a game here"),
+          f("KYTY_NATIVE_GPU_TRANSLATE_SPLIT", "Translation helper thread", "Off", "A helper thread does the translator's memory-reference work alongside it: same output, about 5-8% less with the faster translation. Slower when the translating thread has under two CPUs of its own (two threads of one core included). Not measured in a game here"),
+          f("KYTY_NATIVE_GPU_FLATTEN_BOUND", "Free the idle flatten buffer", "Off", "Frees the kept command-flattening buffer (over 4 MiB) after 1024 command buffers in a row used under a quarter of it. The next large one grows it again. From a code review, not a title seen growing it"),
           f("KYTY_NATIVE_GPU_LABEL_AHEAD", "Run labels as written", "Off", "Labels a wait depends on run in the order written. Behind an earlier GT7 freeze"),
           f("KYTY_NATIVE_GPU_STREAM_SLICE", "Slice open streams", "Off", "Long graphics streams are cut at chunk boundaries"),
           f("KYTY_NATIVE_GPU_REWIND_RELEASE", "End stream before rewind waits", "Off", "Ends the open stream before inlining sleeps on a rewind wait"),
@@ -153,6 +156,11 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_AMM_RESIDENT_PACK", "Reclaim GTT", "Off", "Packs resident blocks to free GTT memory"),
           f("KYTY_AMM_DEMOTE", "Demote unused blocks", "Off", "Blocks not used lately are moved out of VRAM"),
           f("KYTY_AMM_VA_BATCH", "Batch address updates", "Off", "Address-space updates are sent in batches"),
+          f("KYTY_AMM_FAST_RESERVE", "Indexed placement search", "Off", "Automatic memory placements are found through a per-block index instead of a full scan, with the same result; Compare runs both and logs the first difference. Acts only with \"Reclaim GTT\" on in this build. A line in ~/.config/KytyPS5-Native/live also changes it while a game runs", [
+            ["0", "Off"],
+            ["1", "On"],
+            ["2", "Compare"],
+          ]),
         ],
       },
       {

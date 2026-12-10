@@ -99,6 +99,63 @@ PAD_KINDS = ("steam", "dualsense", "xbox")
 PAD_KIND = re.compile(r"steam|dualsense|xbox|usb-[0-9a-f]{4}-[0-9a-f]{4}")
 PAD_PERCENT = {"vibration": 100, "trigger_effects": 100, "speaker_volume": 200, "trackpad_click": 200}  # key: max
 PAD_SWITCHES = ("grip_speaker", "receiver_mono")
+# Mappings (padProfiles.cpp kSources / kTargets): "map.<source>=<target>" for every game, "<title id>.map.<source>="
+# for one game, over the every-game line and over the shipped title-defaults' "controllers" block.
+TITLE_ID = re.compile(r"[A-Z]{4}[0-9]{5}")
+PAD_SOURCES = ("South", "East", "West", "North", "LeftShoulder", "RightShoulder", "LeftTrigger", "RightTrigger",
+               "LeftStick", "RightStick", "LeftPaddle1", "RightPaddle1", "LeftPaddle2", "RightPaddle2", "DpadUp",
+               "DpadDown", "DpadLeft", "DpadRight", "Back", "Start", "Touchpad", "Misc1")
+PAD_TARGET = re.compile(r"Disabled|Cross|Circle|Square|Triangle|L1|R1|L3|R3|Options|TouchPad|Up|Down|Left|Right|"
+                        r"[LR]2(?:@(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))?")
+
+
+def _pad_kinds():
+    """steam, dualsense, xbox, then the usb-vvvv-pppp files there are (at most 32)."""
+    try:
+        found = sorted(n for n in os.listdir(PAD_DIR) if PAD_KIND.fullmatch(n) and n not in PAD_KINDS)
+    except OSError:
+        found = []
+    return list(PAD_KINDS) + found[:32]
+
+
+# Kyty that reads "<title id>.<key>=" strength and switch lines (pad session, branch pad-game-strengths) logs this.
+PAD_GAME_STRENGTHS = b"per-game strengths and switches for"
+
+
+def _pad_game_values(path, tid):
+    """This game's strength and switch lines of a profile: {key: value}."""
+    out = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read(1 << 20)
+    except OSError:
+        return out
+    for line in text.splitlines():
+        line = line.rstrip("\r ")
+        key, eq, value = line.partition("=")
+        if eq and key.startswith(tid + ".") and key[len(tid) + 1:] in (*PAD_PERCENT, *PAD_SWITCHES):
+            out[key[len(tid) + 1:]] = value
+    return out
+
+
+def _pad_maps(path, tid):
+    """The every-game and this game's mapping lines of a profile: ({source: target}, {source: target})."""
+    every, game = {}, {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read(1 << 20)
+    except OSError:
+        return every, game
+    for line in text.splitlines():
+        line = line.rstrip("\r ")
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key.startswith("map.") and value:
+            every[key[4:]] = value
+        elif tid and key.startswith(tid + ".map.") and value:
+            game[key[len(tid) + 5:]] = value
+    return every, game
 FLAG_NAME = re.compile(r"KYTY_[A-Z0-9_]{1,64}")
 FLAG_VALUE = re.compile(r"[A-Za-z0-9_.,:/+-]{1,128}")
 # Names the wrapper sets itself and does not take from env-default.
@@ -266,6 +323,36 @@ def _read(path):
 # folder whenever VERSION differs from its own, so the file is left alone). One entry: the program in use.
 _BUILD_LABEL = re.compile(rb"(Official build|Fork build|Source build) ([\x21-\x7e][\x20-\x7e]{0,120})\x00")
 _build_cache = {}
+
+
+_has_cache = {}
+
+
+def _binary_has(path, needle):
+    """Whether the program at `path` holds the bytes `needle` (a log format only a newer Kyty has); read once per
+    size and time of the file, at most 8 entries kept."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    key = (path, st.st_size, st.st_mtime_ns, needle)
+    if key not in _has_cache:
+        found = False
+        try:
+            with open(path, "rb") as f:
+                tail = b""
+                while not found:
+                    chunk = f.read(4 << 20)
+                    if not chunk:
+                        break
+                    found = needle in tail + chunk
+                    tail = chunk[-len(needle):]
+        except OSError:
+            return False
+        if len(_has_cache) >= 8:
+            _has_cache.clear()
+        _has_cache[key] = found
+    return _has_cache[key]
 
 
 def _kyty_build(path):
@@ -2570,12 +2657,8 @@ class Plugin:
     async def get_controllers(self):
         """Each kind's profile: the three kinds Kyty names, then any usb-vvvv-pppp file there is."""
         def work():
-            try:
-                found = sorted(n for n in os.listdir(PAD_DIR) if PAD_KIND.fullmatch(n) and n not in PAD_KINDS)
-            except OSError:
-                found = []
             out = []
-            for kind in list(PAD_KINDS) + found[:32]:
+            for kind in _pad_kinds():
                 path = os.path.join(PAD_DIR, kind)
                 keys = _keys_read(path)
                 maps = 0
@@ -2589,6 +2672,81 @@ class Plugin:
                             "mappings": maps})
             return out
         return {"profiles": await asyncio.to_thread(work), "game_running": await asyncio.to_thread(_game_running)}
+
+    async def get_game_controllers(self, title_id):
+        """A game's mappings by kind of controller: this game's lines, the every-game lines and the shipped ones
+        (title-defaults' "controllers") they override, and the kind's every-game strengths (set elsewhere)."""
+        if not isinstance(title_id, str) or not TITLE_ID.fullmatch(title_id):
+            return None
+        def work():
+            shipped_all = _title_defaults(title_id).get("controllers")
+            shipped_all = shipped_all if isinstance(shipped_all, dict) else {}
+            out = []
+            for kind in _pad_kinds():
+                path = os.path.join(PAD_DIR, kind)
+                every, game = _pad_maps(path, title_id)
+                shipped = shipped_all.get(kind) if isinstance(shipped_all.get(kind), dict) else {}
+                keys = _keys_read(path)
+                out.append({"kind": kind, "game": game, "every": every,
+                            "shipped": {str(k): str(v) for k, v in shipped.items() if k in PAD_SOURCES},
+                            "values": {k: keys[k] for k in (*PAD_PERCENT, *PAD_SWITCHES) if k in keys},
+                            "game_values": _pad_game_values(path, title_id)})
+            return out
+        # Strengths per game are offered only when the Kyty in use reads them; an older one would ignore the lines.
+        return {"profiles": await asyncio.to_thread(work), "game_running": await asyncio.to_thread(_game_running),
+                "game_strengths": await asyncio.to_thread(_binary_has, _emulator(), PAD_GAME_STRENGTHS)}
+
+    async def set_game_strength(self, title_id, kind, key, value):
+        """A strength or switch for one game ("<title id>.<key>=<value>", over the kind's line for every game); None
+        removes it, and the line for every game applies again. Only with a Kyty that reads such lines, and only while
+        no game runs."""
+        if not isinstance(title_id, str) or not TITLE_ID.fullmatch(title_id) or \
+                not isinstance(kind, str) or not PAD_KIND.fullmatch(kind):
+            return {"ok": False, "log": "not a game or not a kind of controller"}
+        if key in PAD_PERCENT:
+            ok = value is None or (isinstance(value, str) and value.isdigit() and int(value) <= PAD_PERCENT[key])
+        else:
+            ok = key in PAD_SWITCHES and value in (None, "0", "1")
+        if not ok:
+            return {"ok": False, "log": "not a value for that setting"}
+        if not await asyncio.to_thread(_binary_has, _emulator(), PAD_GAME_STRENGTHS):
+            return {"ok": False, "log": "the Kyty in use keeps these for all games only"}
+        if await asyncio.to_thread(_game_running):
+            return {"ok": False, "log": "a game is running: change it in the game's Home menu, or after the game"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(PAD_DIR, kind), f"{title_id}.{key}",
+                                    None if value is None else str(int(value)))
+        except OSError as e:
+            decky.logger.exception("controller profile")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_game_mapping(self, title_id, kind, source, target):
+        """One source's mapping for one game ("<title id>.map.<source>=<target>"), or with title id "" for every game
+        ("map.<source>="), as the Home menu's "Applies to" does; None removes the line (for a game: the shipped
+        mapping or the every-game one applies again). source None with target None removes every line of that layer
+        for the kind. Refused while a game runs."""
+        if not isinstance(title_id, str) or not (title_id == "" or TITLE_ID.fullmatch(title_id)) or \
+                not isinstance(kind, str) or not PAD_KIND.fullmatch(kind):
+            return {"ok": False, "log": "not a game or not a kind of controller"}
+        if source is not None and source not in PAD_SOURCES:
+            return {"ok": False, "log": "not a control"}
+        if target is not None and (source is None or not isinstance(target, str) or not PAD_TARGET.fullmatch(target)):
+            return {"ok": False, "log": "not a mapping"}
+        if await asyncio.to_thread(_game_running):
+            return {"ok": False, "log": "a game is running: change it in the game's Home menu, or after the game"}
+        path = os.path.join(PAD_DIR, kind)
+        def work():
+            every, game = _pad_maps(path, title_id)
+            sources = [source] if source is not None else list(game if title_id else every)
+            for s in sources:
+                _keys_write(path, f"{title_id}.map.{s}" if title_id else f"map.{s}", target)
+        try:
+            await asyncio.to_thread(work)
+        except OSError as e:
+            decky.logger.exception("controller profile")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
 
     async def set_controller(self, kind, key, value):
         """One strength (a percent, 0 to its maximum) or switch (0 or 1) of a kind's profile; None: no line, the

@@ -224,6 +224,32 @@ export interface PadProfile {
 }
 export const getControllers = callable<[], { profiles: PadProfile[]; game_running: boolean }>("get_controllers");
 export const setController = callable<[kind: string, key: string, value: string | null], Result>("set_controller");
+// A game's mappings by kind: its own lines, the every-game lines and the shipped ones (title-defaults) under them.
+export interface GamePad {
+  kind: string;
+  game: Record<string, string>;
+  every: Record<string, string>;
+  shipped: Record<string, string>;
+  values: Record<string, string>;
+  // This game's strengths and switches ("<title id>.<key>="), with a Kyty that reads them.
+  game_values: Record<string, string>;
+}
+export interface GamePads {
+  profiles: GamePad[];
+  game_running: boolean;
+  // The Kyty in use reads strengths per game.
+  game_strengths: boolean;
+}
+export const getGameControllers = callable<[titleId: string], GamePads | null>(
+  "get_game_controllers",
+);
+export const setGameStrength = callable<[titleId: string, kind: string, key: string, value: string | null], Result>(
+  "set_game_strength",
+);
+// titleId "": the line for every game. source null with target null: every line of that layer for the kind.
+export const setGameMapping = callable<[titleId: string, kind: string, source: string | null, target: string | null], Result>(
+  "set_game_mapping",
+);
 export const setPatch = callable<[titleId: string, name: string, on: boolean], Result>("set_patch");
 
 export const toast = (body: string, title = "KytyPS5-Native") => toaster.toast({ title, body });

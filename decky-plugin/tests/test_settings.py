@@ -470,3 +470,71 @@ class Controllers(unittest.TestCase):
         self.running = True
         self.assertFalse(asyncio.run(p.set_controller("dualsense", "speaker_volume", "150"))["ok"])
         self.assertFalse(os.path.exists(os.path.join(main.PAD_DIR, "dualsense")))
+
+    def test_game_mappings(self):
+        path = os.path.join(main.PAD_DIR, "steam")
+        with open(path, "w") as f:
+            f.write("# header\nvibration=30\nmap.LeftPaddle1=Cross\nPPSA07631.map.LeftTrigger=L2@128\n"
+                    "PPSA00002.map.South=Circle\n")
+        td = main._title_defaults
+        main._title_defaults = lambda tid: {"controllers": {"steam": {"LeftPaddle1": "L2", "Bogus": "X"}}}
+        self.addCleanup(setattr, main, "_title_defaults", td)
+        p = main.Plugin()
+        steam = asyncio.run(p.get_game_controllers("PPSA07631"))["profiles"][0]
+        self.assertEqual((steam["kind"], steam["game"], steam["every"], steam["shipped"], steam["values"]),
+                         ("steam", {"LeftTrigger": "L2@128"}, {"LeftPaddle1": "Cross"}, {"LeftPaddle1": "L2"},
+                          {"vibration": "30"}))
+        self.assertTrue(asyncio.run(p.set_game_mapping("PPSA07631", "steam", "LeftPaddle1", "Disabled"))["ok"])
+        self.assertTrue(asyncio.run(p.set_game_mapping("PPSA07631", "steam", "RightTrigger", "R2@64"))["ok"])
+        for bad in (("PPSA07631", "steam", "Bogus", "L2"), ("PPSA07631", "steam", "South", "L2@256"),
+                    ("PPSA07631", "steam", "South", "rm -rf"), ("../x", "steam", "South", "L2"),
+                    ("PPSA07631", "steam", None, "L2")):
+            self.assertFalse(asyncio.run(p.set_game_mapping(*bad))["ok"], bad)
+        with open(path) as f:
+            text = f.read()
+        self.assertIn("PPSA07631.map.LeftPaddle1=Disabled", text)
+        self.assertIn("PPSA00002.map.South=Circle", text)  # another game's line stays
+        self.assertTrue(asyncio.run(p.set_game_mapping("PPSA07631", "steam", None, None))["ok"])  # reset
+        with open(path) as f:
+            self.assertEqual(f.read(), "# header\nvibration=30\nmap.LeftPaddle1=Cross\nPPSA00002.map.South=Circle\n")
+        # All games: "map.<source>=", its own reset leaves the game lines alone.
+        self.assertTrue(asyncio.run(p.set_game_mapping("", "steam", "South", "Cross"))["ok"])
+        self.assertTrue(asyncio.run(p.set_game_mapping("", "steam", None, None))["ok"])
+        with open(path) as f:
+            self.assertEqual(f.read(), "# header\nvibration=30\nPPSA00002.map.South=Circle\n")
+        self.assertFalse(asyncio.run(p.get_game_controllers("PPSA07631"))["game_strengths"])
+        self.running = True
+        self.assertFalse(asyncio.run(p.set_game_mapping("PPSA07631", "steam", "South", "L2"))["ok"])
+
+    def test_game_strengths(self):
+        path = os.path.join(main.PAD_DIR, "dualsense")
+        with open(path, "w") as f:
+            f.write("vibration=50\nPPSA00002.vibration=10\nPPSA07631.map.South=Circle\n")
+        emu = os.path.join(main.PAD_DIR, "kyty_emulator")
+        with open(emu, "wb") as f:
+            f.write(b"\0" * 100 + b"old build\0")
+        saved = main._emulator
+        main._emulator = lambda: emu
+        self.addCleanup(setattr, main, "_emulator", saved)
+        p = main.Plugin()
+        r = asyncio.run(p.get_game_controllers("PPSA07631"))
+        self.assertFalse(r["game_strengths"])
+        self.assertFalse(asyncio.run(p.set_game_strength("PPSA07631", "dualsense", "vibration", "30"))["ok"])  # old Kyty
+        with open(emu, "ab") as f:
+            f.write(b"pad: %s: " + main.PAD_GAME_STRENGTHS + b" %s: %d line(s)\n\0")
+        os.utime(emu, ns=(1, 2))  # another size and time: read again
+        r = asyncio.run(p.get_game_controllers("PPSA07631"))
+        self.assertTrue(r["game_strengths"])
+        self.assertTrue(asyncio.run(p.set_game_strength("PPSA07631", "dualsense", "vibration", "30"))["ok"])
+        self.assertTrue(asyncio.run(p.set_game_strength("PPSA07631", "dualsense", "trigger_effects", "0"))["ok"])
+        self.assertFalse(asyncio.run(p.set_game_strength("PPSA07631", "dualsense", "speaker_volume", "201"))["ok"])
+        self.assertFalse(asyncio.run(p.set_game_strength("PPSA07631", "dualsense", "map.South", "1"))["ok"])
+        ds = next(x for x in asyncio.run(p.get_game_controllers("PPSA07631"))["profiles"] if x["kind"] == "dualsense")
+        self.assertEqual((ds["values"], ds["game_values"], ds["game"]),
+                         ({"vibration": "50"}, {"vibration": "30", "trigger_effects": "0"}, {"South": "Circle"}))
+        self.assertTrue(asyncio.run(p.set_game_strength("PPSA07631", "dualsense", "vibration", None))["ok"])
+        with open(path) as f:
+            self.assertEqual(f.read(), "vibration=50\nPPSA00002.vibration=10\nPPSA07631.map.South=Circle\n"
+                                       "PPSA07631.trigger_effects=0\n")
+        self.running = True
+        self.assertFalse(asyncio.run(p.set_game_strength("PPSA07631", "dualsense", "vibration", "5"))["ok"])
