@@ -107,14 +107,22 @@ export interface GameInfo {
   upscaler_supported: boolean;
   // The versions that have one.
   upscaler_versions: string[];
-  // KYTY_UPSCALE_PRESET in the menu file: "default" when none, else quality | balanced | performance. Offered
-  // where the version's profile has render presets (preset_versions) and the launch wrapper reads it there.
+  // KYTY_UPSCALE_PRESET in the menu file: "default" when none, else dlaa | ultra_quality | quality | balanced |
+  // performance | ultra_performance | dynamic. Offered where `presets` has any.
   preset: string;
   preset_default: string;
   preset_supported: boolean;
-  // Post-processing: the wrapper reads KYTY_POSTFX_* from the menu file; those lines, the env file's, a LUT file.
+  // The presets offered for this game (what the wrapper in use applies; "dynamic": Ghost of Yotei's own scaling).
+  presets: string[];
+  // KYTY_UPSCALE_OUTPUT in the menu file ("default": none, 4K), with a wrapper that reads it (output_supported); the
+  // heights offered with HLX and with the game's own upscaler.
+  output: string;
+  output_supported: boolean;
+  outputs_hlx: string[];
+  outputs_game: string[];
   // What the game's own upscaler is, from its upscaler profile: "TAA", "FSR3", or "" (not known).
   upscaler_game_kind: string;
+  // Post-processing: the wrapper reads KYTY_POSTFX_* from the menu file; those lines, the env file's, a LUT file.
   postfx_supported: boolean;
   postfx: Record<string, string>;
   postfx_env: Record<string, string>;
@@ -246,6 +254,7 @@ export const setGraphicsValue = callable<[titleId: string, key: string | null, v
 );
 // key null: every KYTY_POSTFX_ line of the game (Reset); value null or neutral: no line.
 export const setPostfx = callable<[titleId: string, key: string | null, value: number | null], Result>("set_postfx");
+export const setUpscaleOutput = callable<[titleId: string, output: string], Result>("set_upscale_output");
 export const setUpscalePreset = callable<[titleId: string, preset: string], Result>("set_upscale_preset");
 export const setShortcutGames = callable<[shortcuts: { path: string; appid: number }[]], Result>("set_shortcut_games");
 export const setFlipRate = callable<[titleId: string, rate: string], Result>("set_flip_rate");

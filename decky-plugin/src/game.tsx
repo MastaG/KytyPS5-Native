@@ -33,6 +33,7 @@ import {
   setPatch,
   setPresentMode,
   setUpscaler,
+  setUpscaleOutput,
   setUpscalePreset,
   setVblank,
   toast,
@@ -42,11 +43,25 @@ import { GraphicsTab } from "./graphics";
 import { PictureTab } from "./picture";
 import { openFlags } from "./routes";
 
-const PRESET_NAMES: Record<string, string> = {
+// GTA VI's render presets by size (quality is its PS5 size); other titles' by name.
+const GTA_PRESETS: Record<string, string> = {
+  dlaa: "3840x2160 (native 4K, above PS5)",
+  ultra_quality: "2944x1656 (above PS5)",
   quality: "2560x1440 (as on PS5)",
   balanced: "2304x1296 (below PS5)",
   performance: "1920x1080 (below PS5)",
+  ultra_performance: "1280x720 (below PS5)",
 };
+const PRESET_NAMES: Record<string, string> = {
+  dynamic: "Dynamic (the game's own scaling)",
+  dlaa: "DLAA (render at the output size)",
+  ultra_quality: "Ultra quality",
+  quality: "Quality",
+  balanced: "Balanced",
+  performance: "Performance",
+  ultra_performance: "Ultra performance",
+};
+const OUTPUT_NAMES: Record<string, string> = { "1800": "3200x1800", "1440": "2560x1440", "1080": "1920x1080" };
 const UPSCALER_NAMES: Record<string, string> = {
   game: "Game default",
   hlx_fsr4: "HLX FSR 4",
@@ -472,19 +487,37 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
     if (game.preset_supported) {
       const up = game.upscaler === "default" ? game.upscaler_default : game.upscaler;
       const hlx = up.startsWith("hlx_");
+      const gta = game.title_id === "PPSA38500";
+      const yotei = game.title_id === "PPSA26344";
+      const name = (p: string) => (gta && GTA_PRESETS[p]) || PRESET_NAMES[p] || p;
+      // Without HLX a profile's quality is the game's own size, the default row itself: listed only when the menu
+      // file holds it. Ghost of Yotei's default is its title default (its table takes a preset with either upscaler).
+      const presets = game.presets.filter((p) => p !== "quality" || hlx || yotei || game.preset === "quality");
+      const fixedDefault = game.preset_default === "dynamic" || game.presets.includes(game.preset_default) ? game.preset_default : "quality";
       const options = [
-        { data: "default", label: hlx ? `Default (${PRESET_NAMES[game.preset_default]})` : `${PRESET_NAMES.quality} (game default)` },
-        ...(hlx || game.preset === "quality" ? [{ data: "quality", label: PRESET_NAMES.quality }] : []),
-        { data: "balanced", label: PRESET_NAMES.balanced },
-        { data: "performance", label: PRESET_NAMES.performance },
+        {
+          data: "default",
+          label:
+            yotei || hlx
+              ? `Default (${name(yotei ? game.preset_default : fixedDefault)})`
+              : gta
+                ? `${GTA_PRESETS.quality} (game default)`
+                : "Game default (as on PS5)",
+        },
+        ...presets.map((p) => ({ data: p, label: name(p) })),
       ];
+      if (game.preset !== "default" && !options.some((o) => o.data === game.preset))
+        options.push({ data: game.preset, label: `${name(game.preset)} (not offered for this game)` });
       return (
         <DropdownItem
           label="Render resolution"
           description={
-            "The size the game renders at before it is shown. The game default is 2560x1440, the same as on a base " +
-            "PS5. 2304x1296 and 1920x1080 render below the PS5's resolution: a softer picture for a higher frame " +
-            "rate, if you want that. " +
+            (gta
+              ? "The size the game renders at before it is shown. The game default is 2560x1440, the same as on a base PS5. " +
+                (presets.includes("dlaa") ? "3840x2160 and 2944x1656 render above it: a sharper picture at a lower frame rate. " : "")
+              : "The size the game renders at before it is upscaled. Presets above the game's default give a sharper " +
+                "picture at a lower frame rate. ") +
+            "Sizes below the PS5's give a softer picture for a higher frame rate, if you want that. " +
             (hlx ? "With an HLX upscaler this is the size it upscales from. " : "") +
             "Takes effect when the game is started again" +
             envNote("KYTY_UPSCALE_PRESET")
@@ -505,6 +538,39 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
             : `Tested for version ${game.preset_versions.join(", ")}; this copy is ${game.version || "of another version"}`
         }
         focusable
+      />
+    );
+  };
+  // Output resolution (a wrapper that reads KYTY_UPSCALE_OUTPUT): what the frame is upscaled to before Kyty shows it.
+  // HLX offers 3200x1800 and 2560x1440; the game's own upscaler only the sizes a check run showed to work.
+  const outputRow = () => {
+    if (!game.output_supported) return null;
+    const up = game.upscaler === "default" ? game.upscaler_default : game.upscaler;
+    const hlx = up.startsWith("hlx_") && game.upscaler_supported;
+    const offered = hlx ? game.outputs_hlx : game.outputs_game;
+    const options = [
+      { data: "default", label: hlx ? "3840x2160 (4K, default)" : "3840x2160 (4K, the game's own)" },
+      ...offered.map((h) => ({ data: h, label: OUTPUT_NAMES[h] || h })),
+    ];
+    if (game.output !== "default" && !offered.includes(game.output))
+      options.push({ data: game.output, label: `${OUTPUT_NAMES[game.output] || game.output} (not used with this upscaler)` });
+    return (
+      <DropdownItem
+        label="Output resolution"
+        description={
+          (hlx
+            ? "The size HLX upscales to; the screen shows it scaled. Smaller costs less GPU time and looks softer. " +
+              "Only with a fixed render resolution (not Dynamic). "
+            : offered.length
+              ? "The output size the game is told of; it sizes its frame for it. "
+              : "1080p not checked for this game yet. ") +
+          "Takes effect when the game is started again" +
+          envNote("KYTY_UPSCALE_OUTPUT")
+        }
+        rgOptions={options}
+        selectedOption={game.output}
+        disabled={options.length < 2}
+        onChange={(option) => apply({ output: option.data }, () => setUpscaleOutput(game.title_id, option.data))}
       />
     );
   };
@@ -578,6 +644,7 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
         />
       ) : null}
       {renderRow()}
+      {outputRow()}
       <DropdownItem
         label="Frame rate cap"
         description={

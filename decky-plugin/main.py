@@ -286,8 +286,19 @@ UPSCALERS = ("game", "hlx_fsr4", "hlx_dlss_e")
 # KYTY_FLIP_RATE: "title" the game's own rate, 0 a flip every vblank, 1 every second, 2 every third.
 FLIP_RATES = ("title", "0", "1", "2")
 # Render presets that fix the render size (a profile's runtime.taa.startup_render_presets): quality is the game's own
-# size (2560x1440 for GTA VI, as on a base PS5), balanced and performance render below it. No ultra_performance.
-RENDER_PRESETS = ("quality", "balanced", "performance")
+# size (2560x1440 for GTA VI, as on a base PS5), balanced and performance render below it.
+RENDER_PRESETS_BASE = ("quality", "balanced", "performance")
+# The rest of the DLSS ratios (2026-12-11): dlaa and ultra_quality render above the PS5's size, ultra_performance
+# below it. Offered only with a launch wrapper that applies them (an older one starts those at quality with HLX and
+# leaves the game's own size with its TAA).
+RENDER_PRESETS = ("dlaa", "ultra_quality") + RENDER_PRESETS_BASE + ("ultra_performance",)
+RENDER_PRESETS_WRAPPER_MARK = "'dlaa', 'ultra_quality', 'quality', 'balanced', 'performance', 'ultra_performance'"
+# Render and output resolution per game (the per-game-resolution change): the wrapper reads KYTY_UPSCALE_OUTPUT from
+# the menu file and works out what each title offers (title-defaults "resolution", the profile's render patches,
+# Ghost of Yotei's mapped table). "dynamic" is Ghost of Yotei's own scaling. Output heights: 4K (no line) is the
+# game's own; 1800 and 1440 with HLX; 1080 with the game's own upscaler where a check run showed it works.
+RESOLUTION_WRAPPER_MARK = "KYTY_MENU_OUTPUT_HLX"
+UPSCALE_OUTPUTS = ("1800", "1440", "1080")
 # ~/.config/KytyPS5-Native/env/<title id>: the game's own variables (NAME=VALUE lines, # comments), read
 # last by the launch wrapper, so they win over everything above.
 ENV_DIR = os.path.join(CONFIG_DIR, "env")
@@ -1479,6 +1490,44 @@ def _upscaler_versions(tid, render_presets=False):
 _UPSCALER_ADAPTERS = {"taa_paths_v1": "TAA", "taa_static_v1": "TAA", "ffx_agc_fsr3upscaler_v1": "FSR3"}
 
 
+def _profile_path(tid, version):
+    """The upscaler profile the wrapper copies for this title and version: the first shipped one of the first
+    title-profiles folder that has one (the wrapper prefers the one for this executable when there are more)."""
+    for d in _wrapper_dirs("title-profiles"):
+        for path in sorted(glob.glob(os.path.join(d, "*.json"))):
+            if path.endswith((".calibration.json", ".runtime.json")):
+                continue
+            try:
+                prof = _json_read(path) if os.path.getsize(path) <= 16 << 20 else None
+            except OSError:
+                prof = None
+            g = prof.get("game") if prof and prof.get("schema") == "kyty-upscaler-profile" else None
+            if isinstance(g, dict) and g.get("version") == version and \
+                    (tid == g.get("title_id") or tid in (g.get("title_ids") or [])):
+                return path, prof
+    return None, None
+
+
+def _resolution_offer(tid, version, defaults, fixed):
+    """What a title offers for render and output resolution, by the wrapper's rules: (render presets, output
+    heights with HLX, output heights with the game's own upscaler)."""
+    res = defaults.get("resolution") if isinstance(defaults.get("resolution"), dict) else {}
+    presets = [p for p in (res.get("presets") or []) if p in fixed]
+    path, prof = _profile_path(tid, version)
+    if not presets and path:
+        runtime = prof.get("runtime") if isinstance(prof.get("runtime"), dict) else {}
+        taa = runtime.get("taa") if isinstance(runtime.get("taa"), dict) else {}
+        srp = taa.get("startup_render_presets") if isinstance(taa.get("startup_render_presets"), dict) else {}
+        tpl = srp.get("patch") if isinstance(srp.get("patch"), str) else ""
+        if tpl:
+            presets = [p for p in fixed if os.path.isfile(os.path.join(os.path.dirname(path), tpl.replace("<preset>", p)))]
+    if tid == "PPSA26344":  # its dynamic-resolution table is mapped: Kyty offers every preset and its own scaling
+        presets = ["dynamic"] + list(fixed)
+    hlx = ["1800", "1440"] if path or tid == "PPSA26344" else []
+    game = [str(h) for h in (res.get("output_game") or []) if str(h) == "1080"]
+    return presets, hlx, game
+
+
 def _upscaler_kind(tid, version):
     """What the game's own upscaler is ("TAA", "FSR3"), from the upscaler profile Kyty would load for this title
     and version (the env file's KYTY_UPSCALER_PROFILE in the user's config, else the shipped title-profiles the
@@ -1547,6 +1596,21 @@ def _flags(tid):
     return out
 
 
+def _resolution_settings(tid, version, defaults, menu, preset_versions):
+    """The render resolution row (presets: what the wrapper in use applies for this title; empty: no row) and the
+    output resolution row (output_supported, outputs_hlx, outputs_game, output: the menu file's line)."""
+    fixed = RENDER_PRESETS if _wrapper_has(RENDER_PRESETS_WRAPPER_MARK) else RENDER_PRESETS_BASE
+    if _wrapper_has(RESOLUTION_WRAPPER_MARK):
+        presets, hlx, game = _resolution_offer(tid, version, defaults, fixed)
+        return {"presets": presets, "preset_supported": bool(presets), "output_supported": True,
+                "outputs_hlx": hlx, "outputs_game": game,
+                "output": menu.get("KYTY_UPSCALE_OUTPUT") if menu.get("KYTY_UPSCALE_OUTPUT") in UPSCALE_OUTPUTS else "default"}
+    # An older wrapper: presets only where the version's profile has render presets, no output resolution.
+    supported = version in preset_versions and _wrapper_has("'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET'")
+    return {"presets": list(fixed) if supported else [], "preset_supported": supported, "output_supported": False,
+            "outputs_hlx": [], "outputs_game": [], "output": "default"}
+
+
 def _launch_settings(tid, version):
     """The game page's view of the upscaler and the flip rate cap: the choice in the menu file ("default"
     when there is none), what the game starts with without one, and any of them its env file sets (which
@@ -1568,16 +1632,15 @@ def _launch_settings(tid, version):
         "flip_rate": menu.get("KYTY_FLIP_RATE") if menu.get("KYTY_FLIP_RATE") in FLIP_RATES else "default",
         "flip_rate_default": flip_default if flip_default in FLIP_RATES else "title",
         "refresh_hz": int(hz),
-        "env_sets": {k: env[k] for k in ("KYTY_UPSCALER", "KYTY_FLIP_RATE", "KYTY_UPSCALE_PRESET") if k in env},
+        "env_sets": {k: env[k] for k in ("KYTY_UPSCALER", "KYTY_FLIP_RATE", "KYTY_UPSCALE_PRESET", "KYTY_UPSCALE_OUTPUT")
+                     if k in env},
         # The render size of a game whose profile has render presets: the player's choice in the menu file
         # ("default": none, the game's own size with its own TAA; title-defaults' preset with HLX). The wrapper
         # reads it from the menu file since 2026-12-10 (6ff5cffff); an older one ignores it there.
-        "preset": menu.get("KYTY_UPSCALE_PRESET") if menu.get("KYTY_UPSCALE_PRESET") in RENDER_PRESETS else "default",
-        "preset_default": defaults.get("upscale_preset") if defaults.get("upscale_preset") in RENDER_PRESETS else "quality",
+        "preset": menu.get("KYTY_UPSCALE_PRESET") if menu.get("KYTY_UPSCALE_PRESET") in RENDER_PRESETS + ("dynamic",) else "default",
+        "preset_default": defaults.get("upscale_preset") if defaults.get("upscale_preset") in RENDER_PRESETS + ("dynamic",) else "quality",
         "preset_versions": preset_versions,
-        "preset_supported": version in preset_versions and _wrapper_has("'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET'"),
-        # Native ray tracing: the wrapper passes --native-rt when the title-defaults say "nativeRt": "1"
-        # and KYTY_NATIVE_RT is not 0. The switch is offered for those games only.
+        **_resolution_settings(tid, version, defaults, menu, preset_versions),
         # Post-processing (Picture tab): the menu file's KYTY_POSTFX_* lines, the env file's (which win), and
         # whether the game has a LUT file.
         "postfx_supported": _wrapper_has(POSTFX_MARKER),
@@ -1586,6 +1649,8 @@ def _launch_settings(tid, version):
         "postfx_lut": os.path.isfile(os.path.join(LUT_DIR, tid + ".cube")),
         # GTA VI graphics settings: offered for that title with a Kyty that has the engine.
         "graphics_supported": tid == GFX_TITLE and _binary_has(_emulator(), GFX_SCHEMA.encode()),
+        # Native ray tracing: the wrapper passes --native-rt when the title-defaults say "nativeRt": "1"
+        # and KYTY_NATIVE_RT is not 0. The switch is offered for those games only.
         "rt_available": str(defaults.get("nativeRt", "0")) == "1",
         "rt": env.get("KYTY_NATIVE_RT", "1") != "0",
         "hdr": _word_read(os.path.join(HDR_DIR, tid), HDR_MODES) or "global",
@@ -2742,7 +2807,7 @@ class Plugin:
     async def set_upscale_preset(self, title_id, preset):
         """The game's render preset, in the in-game menu's file (KYTY_UPSCALE_PRESET, which Kyty keeps when it
         rewrites the file); "default": none there, the game's own size."""
-        if preset not in RENDER_PRESETS + ("default",) or not _title_ok(title_id):
+        if preset not in RENDER_PRESETS + ("dynamic", "default") or not _title_ok(title_id):
             return {"ok": False, "log": "not a render preset of a game"}
         try:
             await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_UPSCALE_PRESET",
@@ -2864,6 +2929,19 @@ class Plugin:
             _keys_write(path, key, None if off else str(value))
         try:
             await asyncio.to_thread(work)
+        except OSError as e:
+            decky.logger.exception("menu file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_upscale_output(self, title_id, output):
+        """The game's output resolution, in the in-game menu's file (KYTY_UPSCALE_OUTPUT: 1800, 1440 with HLX, 1080
+        with the game's own upscaler where checked); "default": no line, 4K (the game's own)."""
+        if output not in UPSCALE_OUTPUTS + ("default",) or not _title_ok(title_id):
+            return {"ok": False, "log": "not an output resolution of a game"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_UPSCALE_OUTPUT",
+                                    None if output == "default" else output)
         except OSError as e:
             decky.logger.exception("menu file")
             return {"ok": False, "log": str(e)}

@@ -221,6 +221,46 @@ class Launch(unittest.TestCase):
         self.put("env/PPSA00002", "KYTY_UPSCALER_PROFILE=/etc/passwd\n")
         self.assertEqual(k("PPSA00002", "01.000.000"), "FSR3")
 
+    def test_resolution_pair(self):
+        six = "fixed = ('dlaa', 'ultra_quality', 'quality', 'balanced', 'performance', 'ultra_performance')\n"
+        self.put("kyty/kytyps5-run.sh", "if k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET')\n" + six)
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertEqual((s["output_supported"], s["outputs_hlx"], s["output"]), (False, [], "default"))  # older wrapper
+        self.put("kyty/kytyps5-run.sh", six + "export('KYTY_MENU_OUTPUT_HLX', '1800,1440')\n")
+        # A profile with render patches for two presets next to it.
+        self.put("kyty/title-profiles/P-01.json", {"schema": "kyty-upscaler-profile",
+                                                   "game": {"title_id": "PPSA00001", "version": "01.002.001"},
+                                                   "runtime": {"adapter": "taa_static_v1", "taa": {"startup_render_presets": {
+                                                       "patch": "P-render-<preset>.json"}}}})
+        for p in ("dlaa", "balanced"):
+            self.put("kyty/title-profiles/P-render-%s.json" % p, {})
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertEqual((s["preset_supported"], s["presets"], s["outputs_hlx"], s["outputs_game"]),
+                         (True, ["dlaa", "balanced"], ["1800", "1440"], []))
+        # title-defaults' "resolution" wins; output_game keeps 1080 only.
+        self.put("kyty/title-defaults/PPSA00001.json", {"resolution": {"presets": ["quality", "performance", "native"],
+                                                                       "output_game": [2160, 1080]}})
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertEqual((s["presets"], s["outputs_game"]), (["quality", "performance"], ["1080"]))
+        # No profile, no title-defaults: no render row, the output row with nothing beyond 4K.
+        s = main._launch_settings("PPSA00002", "01.000.000")
+        self.assertEqual((s["preset_supported"], s["presets"], s["output_supported"], s["outputs_hlx"], s["outputs_game"]),
+                         (False, [], True, [], []))
+        # Ghost of Yotei: its own scaling and every preset, HLX outputs without a profile file.
+        s = main._launch_settings("PPSA26344", "01.000.000")
+        self.assertEqual((s["presets"][:2], len(s["presets"]), s["outputs_hlx"]), (["dynamic", "dlaa"], 7, ["1800", "1440"]))
+        ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
+        self.addCleanup(setattr, main, "_ids", ids)
+        p = main.Plugin()
+        self.assertTrue(asyncio.run(p.set_upscale_output("PPSA00001", "1440"))["ok"])
+        self.assertTrue(asyncio.run(p.set_upscale_preset("PPSA26344", "dynamic"))["ok"])
+        self.assertFalse(asyncio.run(p.set_upscale_output("PPSA00001", "2160"))["ok"])
+        self.assertFalse(asyncio.run(p.set_upscale_output("PPSA00001", "720"))["ok"])
+        self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["output"], "1440")
+        self.assertEqual(main._launch_settings("PPSA26344", "01.000.000")["preset"], "dynamic")
+        self.assertTrue(asyncio.run(p.set_upscale_output("PPSA00001", "default"))["ok"])
+        self.assertFalse(os.path.exists(os.path.join(main.MENU_DIR, "PPSA00001")))
+
     def test_vblank_default_screen(self):
         ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
         self.addCleanup(setattr, main, "_ids", ids)
@@ -248,13 +288,20 @@ class Launch(unittest.TestCase):
         self.put("kyty/kytyps5-run.sh", "if k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET')")
         self.assertTrue(main._launch_settings("PPSA00001", "01.002.001")["preset_supported"])
         self.assertFalse(main._launch_settings("PPSA00001", "01.003.000")["preset_supported"])  # no presets there
+        # That wrapper applies the base three only; one with all six offers them all.
+        self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["presets"], ["quality", "balanced", "performance"])
+        self.put("kyty/kytyps5-run.sh", "if k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET')\n"
+                 "fixed = ('dlaa', 'ultra_quality', 'quality', 'balanced', 'performance', 'ultra_performance')")
+        self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["presets"],
+                         ["dlaa", "ultra_quality", "quality", "balanced", "performance", "ultra_performance"])
         ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
         self.addCleanup(setattr, main, "_ids", ids)
         p = main.Plugin()
         self.assertTrue(asyncio.run(p.set_upscale_preset("PPSA00001", "balanced"))["ok"])
         self.assertEqual(main._keys_read(os.path.join(main.MENU_DIR, "PPSA00001")), {"KYTY_UPSCALE_PRESET": "balanced"})
         self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["preset"], "balanced")
-        self.assertFalse(asyncio.run(p.set_upscale_preset("PPSA00001", "ultra_performance"))["ok"])
+        self.assertTrue(asyncio.run(p.set_upscale_preset("PPSA00001", "ultra_performance"))["ok"])
+        self.assertFalse(asyncio.run(p.set_upscale_preset("PPSA00001", "native"))["ok"])
         self.assertTrue(asyncio.run(p.set_upscale_preset("PPSA00001", "default"))["ok"])
         self.assertFalse(os.path.exists(os.path.join(main.MENU_DIR, "PPSA00001")))
 
