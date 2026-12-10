@@ -797,6 +797,15 @@ def _addcont_lines(tid):
     return [l for l in lines if _LABEL_LINE.match(l)]
 
 
+def _addcont_foreign(tid):
+    """The game's add-on file exists and was not written by this plugin (no ADDCONT_HEAD first line)."""
+    try:
+        with open(_addcont_file(tid)) as f:
+            return f.readline() != ADDCONT_HEAD
+    except OSError:
+        return False
+
+
 def _addcont_write(tid, entry):
     """The file the wrapper reads: what was found and is not switched off, then the user's own lines."""
     off = set(entry.get("off", []))
@@ -1044,6 +1053,20 @@ def _addons_scan(games, again=""):
             continue
         found = _find_addons(g["path"])
         if found is None:
+            continue
+        if not entry and _addcont_foreign(tid):
+            # A file the plugin did not write (by hand, or by another tool): what it lists stays what the
+            # game gets, and it is not rewritten. Found labels it leaves out start switched off.
+            listed = _addcont_lines(tid)
+            labels = {l.split("=", 1)[0] for l in listed}
+            entry = {"key": key, "found": found, "extra": sorted(l for l in listed if l.split("=", 1)[0] not in found),
+                     "off": [l for l in found if l not in labels]}
+            s = _load()
+            s.setdefault("addcont", {})[tid] = entry
+            _save(s)
+            decky.logger.info("add-ons of %s: %d found, the existing file kept (%d off)", tid, len(found),
+                              len(entry["off"]))
+            done += 1
             continue
         entry = dict(entry or {})
         known = set(found) | set(entry.get("off", []))

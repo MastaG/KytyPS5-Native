@@ -174,5 +174,39 @@ class ShortcutGames(unittest.TestCase):
             main._load, main._save = saved
 
 
+class Addons(unittest.TestCase):
+    """A first look at a game's add-ons keeps an add-on file the plugin did not write."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir=TMP)
+        self.saved = main.ADDCONT_DIR, main._load, main._save, main._find_addons, main._addon_key, main._ids
+        self.settings = {}
+        main.ADDCONT_DIR = self.dir
+        main._load, main._save = (lambda: self.settings), (lambda s: None)
+        main._find_addons = lambda path: ["GHOST2APP0000000", "GHOST2BASE000000", "GHOST2DLC0000001"]
+        main._addon_key = lambda path: "k1"
+        main._ids = lambda: (os.getuid(), os.getgid())
+
+    def tearDown(self):
+        main.ADDCONT_DIR, main._load, main._save, main._find_addons, main._addon_key, main._ids = self.saved
+
+    def test_hand_file_kept(self):
+        path = os.path.join(self.dir, "PPSA26344")
+        text = "# Base game only\nGHOST2APP0000000\nGHOST2BASE000000\nMYLABEL000000001=/x\n"
+        with open(path, "w") as f:
+            f.write(text)
+        self.assertEqual(main._addons_scan([{"title_id": "PPSA26344", "path": "/g"}]), 1)
+        with open(path) as f:
+            self.assertEqual(f.read(), text)
+        e = self.settings["addcont"]["PPSA26344"]
+        self.assertEqual((e["off"], e["extra"]), (["GHOST2DLC0000001"], ["MYLABEL000000001=/x"]))
+        self.assertEqual(main._addons_scan([{"title_id": "PPSA26344", "path": "/g"}]), 0)  # same key: not again
+
+    def test_no_file_all_on(self):
+        main._addons_scan([{"title_id": "PPSA26344", "path": "/g"}])
+        self.assertEqual(main._addcont_lines("PPSA26344"),
+                         ["GHOST2APP0000000", "GHOST2BASE000000", "GHOST2DLC0000001"])
+        self.assertFalse(main._addcont_foreign("PPSA26344"))
+
+
 if __name__ == "__main__":
     unittest.main()
