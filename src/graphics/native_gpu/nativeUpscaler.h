@@ -123,6 +123,10 @@ enum class FrameGenMode : int { Off = 0, Fsr3 = 1, Fsr3Dynamic = 2, Count };
 // set from its flip until the generator has read it: 4 recycled a set still waiting for its flip every other frame.
 constexpr int kFgSets = 6;
 FrameGenMode FrameGen();
+// Frame generation can have a HUD-less frame: the title's profile names its UI composite (taa.hudless). Without one
+// the guide buffer has no HUD-less slots and FgTake never sets FgFrame::hudless_ok, so the presenter needs no HUD-less
+// images.
+bool         FgHasHudless();
 // FidelityFX frame interpolation context flags for the title's depth: bit 0 inverted, bit 1 infinite far plane
 // (FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INVERTED / _INFINITE). Yotei: inverted, finite; a TAA profile: from its HLX
 // depth flags (Demon's Souls: inverted, infinite).
@@ -161,6 +165,10 @@ struct FgFrame {
 // a HUD-less composite in the profile, its buffer allocated).
 bool FgHudlessWanted();
 bool FgHudlessShaderMatch(uint64_t shader);
+// keep_taa_shader_hashes: the translator notes a full-screen draw's pixel shader or a dispatch's compute shader (TAA
+// titles only); a listed one keeps the title's TAA running for a short hold (CompositeKeepsTaa). `dispatch`: the shader
+// is a compute dispatch's, else a draw's (KYTY_UPSCALER_KEEP_TAA_LOG=1 names it).
+void NoteKeepTaaShader(uint64_t shader, bool dispatch);
 // The translator, at a draw into a display buffer on the graphics ring, with the pixel shader's address and user data:
 // when it is the profile's UI composite, the dispatch saving this frame's HUD-less scene into `ib` (it writes the
 // compute SH registers kTouchedSh; the caller puts the title's back, after a barrier that writes GL2 back). True when

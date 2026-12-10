@@ -1278,6 +1278,19 @@ bool FgWanted() {
 bool FgGuidesWanted() {
 	return FgWanted() || Calibrating();
 }
+// KYTY_FRAMEGEN_TRIM_CAL_PLANES=1 (dmorazasanchez, 4ef35f53): the calibration's two luminance planes per guide set only
+// when the guide buffer is made while the calibration still collects (Calibrating()), not for every profile with a
+// calibration block. A loaded or finished calibration never reads or writes them (the guide pack writes planes 2 and 3
+// only under Calibrating() && planes >= 4), and the calibration state never returns to collecting (0 -> 1 -> 2). Saves
+// 2 planes x kFgSets: about 45 MiB GTT at 720 guide lines and a 16:9 render. Unset: 4 planes for any profile with a
+// calibration block, as before. Read once.
+bool TrimCalPlanesWanted() {
+	static const bool v = [] {
+		const char* e = std::getenv("KYTY_FRAMEGEN_TRIM_CAL_PLANES");
+		return e != nullptr && e[0] == '1';
+	}();
+	return v;
+}
 // Depth and motion planes of kFgSets sets, GTT, at the render size the chosen preset fixes (the output size
 // for the title's own dynamic resolution, which renders up to it). RAM is the BC-250's tightest resource:
 // Yotei leaves about 100 MB of the 16 GB free, so nothing here is sized for 4K unless it renders at 4K.
@@ -1295,7 +1308,8 @@ bool FgInit(uint32_t render_w, uint32_t render_h, uint32_t out_w, uint32_t out_h
 	g_fg.plane_bytes = (static_cast<uint64_t>(g_fg.pitch) * g_fg.cap_h * 4u + 0xffffu) & ~0xffffull;
 	// The HUD-less slots (titles whose profile names their UI composite): output-sized, 4 bytes a pixel, pitch = width.
 	// Planes per set: depth and motion; with a calibration also the colour input's and the output's luminance.
-	g_fg.planes   = Prof().taa_calibrate ? 4u : 2u;
+	// (KYTY_FRAMEGEN_TRIM_CAL_PLANES=1: the luminance planes only while the calibration collects.)
+	g_fg.planes   = (TrimCalPlanesWanted() ? Calibrating() : Prof().taa_calibrate) ? 4u : 2u;
 	g_fg.hl_base  = g_fg.plane_bytes * g_fg.planes * kFgSets;
 	g_fg.hl_bytes = 0;
 	if (Prof().taa_hl_hash != 0) {
@@ -3459,12 +3473,37 @@ std::atomic<bool>         g_composite_kept_taa {false}; // true when the armed T
 uint64_t                  g_deferred_taa_sequence = 0;
 // KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1 (table_bicubic_v1): the title's TAA keeps running and cleans its own noise (dithered
 // transparency, screen-space effects); HLX upscales its resolved, post-processed image at the composite with no jitter.
-bool CompositeKeepsTaa() {
+// keep_taa_shader_hashes (title profile): a post pass seen only in a state whose chain needs a resolved scene (the
+// open-world title's focus view) switches the route to "keep the title's TAA" for the frames that follow, until none has
+// run for kKeepTaaHoldSec. The decision for a frame is taken at its TAA (before its post chain runs), so the first frame
+// of the state is still reconstructed the usual way; every later one keeps the TAA. The hold covers short gaps.
+constexpr double   kKeepTaaHoldSec = 0.12; // ~3-4 frames at 30 fps: the state persists while its passes keep coming
+std::atomic<double> g_keep_taa_until {0};
+// KYTY_UPSCALER_KEEP_TAA_HASHES=1: the profile's keep_taa_shader_hashes take effect. Off by default: the list is
+// parsed, but no shader is looked up and CompositeKeepsTaa() depends on KYTY_UPSCALER_COMPOSITE_KEEP_TAA alone.
+bool KeepTaaHashesWanted() {
+	static const bool v = [] {
+		const char* e = std::getenv("KYTY_UPSCALER_KEEP_TAA_HASHES");
+		return e != nullptr && e[0] == '1';
+	}();
+	return v;
+}
+// KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1 alone: constant for the session.
+bool CompositeKeepsTaaEveryFrame() {
 	static const bool v = [] {
 		const char* e = std::getenv("KYTY_UPSCALER_COMPOSITE_KEEP_TAA");
 		return e != nullptr && e[0] == '1';
 	}();
 	return v && Prof().taa_composite_table;
+}
+// Whether the next TAA invocation keeps the title's TAA (decided there, latched in g_composite_kept_taa). Time
+// dependent with keep_taa_shader_hashes: the later uses for the same frame (despeckle, HLX jitter) read the latch,
+// not this, or a listed pass running after the TAA would flip them for a frame whose TAA was skipped.
+bool CompositeKeepsTaa() {
+	if (CompositeKeepsTaaEveryFrame()) return true;
+	if (!Prof().taa_composite_table || !KeepTaaHashesWanted()) return false;
+	const double until = g_keep_taa_until.load(std::memory_order_relaxed);
+	return until != 0 && MonoSec() < until;
 }
 // KYTY_HLX_DESPECKLE=0: the composite route copies the title's scene into HLX's colour input as it is. By default the
 // copy clamps each pixel to its 8 neighbours (despeckle4.s): the route skips the title's TAA, which would have averaged
@@ -3641,6 +3680,106 @@ bool FgHudlessShaderMatch(uint64_t ps) {
 }
 bool FgHudlessWanted() {
 	return g_fg.hl_bytes != 0 && g_fg.state.load(std::memory_order_relaxed) == 2 && FgWanted();
+}
+// keep_taa_shader_hashes: a full-screen draw or a compute dispatch with one of the profile's post shaders (the open-world
+// title's focus-view depth of field, its pause/loading blur pyramid) extends the keep-TAA state (CompositeKeepsTaa) by
+// kKeepTaaHoldSec from now. Per call: a per-thread direct-mapped cache (64 entries) in front of one code hash per shader
+// address. The shared map is cleared at 4096 entries; its generation counter then invalidates every thread's cache.
+// HDR: upscale_composite.hdr.keep_taa_shader_hashes (taa_keep_taa_hashes_hdr) are matched as well, but only while the
+// HDR final pass is in use (CompositeHdr(), asked at every call, so a change of variant takes effect at once); the plain
+// list is matched in both modes.
+namespace {
+enum : uint8_t { kKtNotListed = 0, kKtListed = 1, kKtListedHdr = 2 }; // kKtListedHdr: only in the HDR list
+struct KeepTaaShader {
+	uint64_t hash = 0; // the code hash when listed, else 0
+	uint8_t  list = kKtNotListed;
+};
+std::mutex                        g_kt_mutex;
+std::map<uint64_t, KeepTaaShader> g_kt_shaders; // shader address -> its listing (under g_kt_mutex)
+std::atomic<uint32_t>             g_kt_cache_gen {0};
+struct KeepTaaCacheEntry {
+	uint64_t      shader = 0;
+	KeepTaaShader kt {};
+	uint32_t      gen = 0;
+};
+KeepTaaShader KeepTaaListing(const TitleProfile& P, uint64_t hash) {
+	auto on = [hash](const std::vector<uint64_t>& l) { return std::find(l.begin(), l.end(), hash) != l.end(); };
+	if (hash == 0) return {}; // (patched, original unhashable: not listed)
+	if (on(P.taa_keep_taa_hashes)) return {hash, kKtListed};
+	if (on(P.taa_keep_taa_hashes_hdr)) return {hash, kKtListedHdr};
+	return {};
+}
+// KYTY_UPSCALER_KEEP_TAA_LOG=1 (read once; off by default): a capture log of what the keep-TAA hooks see, to collect a
+// title state's post shaders for keep_taa_shader_hashes (the HDR permutations of the open-world title's focus-view and
+// pause-blur passes). Each distinct code hash is logged once, at the first use of the first address it is seen at:
+//   {"event":"keep_taa_candidate","hash":"..","shader":"0x..","kind":"draw"|"dispatch","hdr":0|1,
+//    "hdr_by":"final_pass"|"video_out","listed":"no"|"both"|"hdr","taa_frame":N,"t":S}
+// kind: a full-screen (3-4 vertex) draw's pixel shader or a compute dispatch's shader; hdr: CompositeHdr() then, decided
+// by the final pass last matched, or by what videoOut told the title before any matched (hdr_by); listed: on the plain
+// list (both modes), only on the HDR list, or neither; taa_frame: TAA dispatches translated so far (about one per title
+// frame); t: CLOCK_MONOTONIC seconds, the kernel log's clock. Bounded: kKeepTaaLogMax distinct hashes, then one
+// keep_taa_candidate_log_full line and nothing more. Independent of KYTY_UPSCALER_KEEP_TAA_HASHES: alone it only logs,
+// no shader keeps the TAA. Unset, the hooks do what they did without it.
+bool KeepTaaLogWanted() {
+	static const bool v = [] {
+		const char* e = std::getenv("KYTY_UPSCALER_KEEP_TAA_LOG");
+		return e != nullptr && e[0] == '1';
+	}();
+	return v;
+}
+constexpr size_t   kKeepTaaLogMax = 1024; // distinct hashes (the open-world title drew ~190 distinct full-screen pixel shaders in one session)
+std::set<uint64_t> g_kt_logged;           // hashes already logged (under g_kt_mutex)
+bool               g_kt_log_full = false; // (under g_kt_mutex)
+void KeepTaaLogCandidate(uint64_t shader, uint64_t hash, const KeepTaaShader& kt, bool dispatch) { // (under g_kt_mutex)
+	if (hash == 0 || g_kt_log_full || g_kt_logged.count(hash) != 0) return;
+	if (g_kt_logged.size() >= kKeepTaaLogMax) {
+		g_kt_log_full = true;
+		LogJson("{\"event\":\"keep_taa_candidate_log_full\",\"hashes\":%zu}", g_kt_logged.size());
+		return;
+	}
+	g_kt_logged.insert(hash);
+	const uint64_t frame = g_taa_diag[0].load(std::memory_order_relaxed) + g_taa_diag[1].load(std::memory_order_relaxed);
+	LogJson("{\"event\":\"keep_taa_candidate\",\"hash\":\"%016llx\",\"shader\":\"0x%llx\",\"kind\":\"%s\",\"hdr\":%d,\"hdr_by\":\"%s\","
+	        "\"listed\":\"%s\",\"taa_frame\":%llu,\"t\":%.3f}",
+	        static_cast<unsigned long long>(hash), static_cast<unsigned long long>(shader), dispatch ? "dispatch" : "draw",
+	        CompositeHdr() ? 1 : 0, g_composite_seen.load(std::memory_order_relaxed) >= 0 ? "final_pass" : "video_out",
+	        kt.list == kKtListed ? "both" : kt.list == kKtListedHdr ? "hdr" : "no", static_cast<unsigned long long>(frame), MonoSec());
+}
+} // namespace
+void NoteKeepTaaShader(uint64_t shader, bool dispatch) {
+	const bool act = KeepTaaHashesWanted(), log = KeepTaaLogWanted();
+	if (!act && !log) return;
+	const TitleProfile& P = Prof();
+	if (shader == 0 || !P.taa_composite_table) return;
+	if (!log && P.taa_keep_taa_hashes.empty() && P.taa_keep_taa_hashes_hdr.empty()) return;
+	thread_local std::array<KeepTaaCacheEntry, 64> tl_cache {};
+	KeepTaaCacheEntry& c = tl_cache[((shader >> 8u) ^ (shader >> 14u)) & 63u];
+	if (c.shader != shader || c.gen != g_kt_cache_gen.load(std::memory_order_acquire)) {
+		std::lock_guard lock(g_kt_mutex);
+		auto it = g_kt_shaders.find(shader);
+		if (it == g_kt_shaders.end()) {
+			const uint64_t hash = CodeHash64(shader);
+			if (hash == 0 && !PatchedUnhashed(shader)) return; // (not readable now: tried again at its next use)
+			if (g_kt_shaders.size() >= 4096) {
+				g_kt_shaders.clear();
+				g_kt_cache_gen.fetch_add(1, std::memory_order_release);
+			}
+			it = g_kt_shaders.emplace(shader, KeepTaaListing(P, hash)).first;
+			if (log) KeepTaaLogCandidate(shader, hash, it->second, dispatch);
+		}
+		c = {shader, it->second, g_kt_cache_gen.load(std::memory_order_acquire)};
+	}
+	if (!act || c.kt.list == kKtNotListed || (c.kt.list == kKtListedHdr && !CompositeHdr())) return;
+	const double now = MonoSec(), until = now + kKeepTaaHoldSec;
+	const double before = g_keep_taa_until.exchange(until, std::memory_order_relaxed);
+	if (before == 0 || now > before) { // a new activation (the state ended at least kKeepTaaHoldSec ago)
+		static std::atomic<unsigned> noted {0};
+		if (noted.fetch_add(1) < 64) {
+			LogJson("{\"event\":\"keep_taa\",\"why\":\"post shader\",\"shader\":\"0x%llx\",\"hash\":\"%016llx\",\"list\":\"%s\"}",
+			        static_cast<unsigned long long>(shader), static_cast<unsigned long long>(c.kt.hash),
+			        c.kt.list == kKtListedHdr ? "hdr" : "both");
+		}
+	}
 }
 // The display-copy route: the title composites its own scene into the video-out buffer (an 8_8_8_8 surface, its
 // pixels already encoded) and blends its UI on afterwards, and HLX's composite route is not the one drawing it (then
@@ -4804,7 +4943,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 				continue;
 			}
 			WriteCopyTable(t, s->res[i].t, g_dev.hlx[i]);
-			if (i == kColor && s->stage == 5 && Prof().taa_composite_table && !CompositeKeepsTaa() && !g_composite_kept_taa.load(std::memory_order_relaxed) && DespeckleWanted() &&
+			if (i == kColor && s->stage == 5 && Prof().taa_composite_table && !CompositeKeepsTaaEveryFrame() && !g_composite_kept_taa.load(std::memory_order_relaxed) && DespeckleWanted() &&
 			    CopyCode(g_dev.region[i].format) == kCodeCopy4) { // despeckle4 stores four channels, as copy4
 				static std::atomic<bool> noted {false};
 				const bool glint = DespeckleMode() == 2;
@@ -5040,7 +5179,8 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 		SetField<uint32_t>(frame, 0x700, g_dev.region[kOutput].w);
 		SetField<uint32_t>(frame, 0x704, g_dev.region[kOutput].h);
 		SetField<float>(frame, 0x72c, 1.0f); // scene has already passed through exposure/post-processing
-		if (CompositeKeepsTaa() || g_composite_kept_taa.load(std::memory_order_relaxed)) { // the title's TAA resolved the jitter already
+		// (the latch, not CompositeKeepsTaa(): with keep_taa_shader_hashes that can turn true after this frame's TAA ran)
+		if (CompositeKeepsTaaEveryFrame() || g_composite_kept_taa.load(std::memory_order_relaxed)) { // the title's TAA resolved the jitter already
 			SetField<float>(frame, 0x6e8, 0.0f);
 			SetField<float>(frame, 0x6ec, 0.0f);
 		}
@@ -5109,6 +5249,10 @@ bool CompositeDrawCount(uint32_t count) {
 
 FrameGenMode FrameGen() {
 	return static_cast<FrameGenMode>(g_framegen.load());
+}
+// (The same test FgInit uses for the HUD-less slots: hl_bytes is non-zero only for such a profile.)
+bool FgHasHudless() {
+	return Prof().taa_hl_hash != 0;
 }
 uint32_t FgDepthFlags() {
 	const TitleProfile& P = Prof();
@@ -5519,6 +5663,9 @@ void GpuComplete(uint64_t, bool) {}
 FrameGenMode FrameGen() {
 	return FrameGenMode::Off;
 }
+bool FgHasHudless() {
+	return false;
+}
 uint32_t FgDepthFlags() {
 	return 1u;
 }
@@ -5551,6 +5698,7 @@ bool FgHudlessWanted() {
 	return false;
 }
 bool FgHudlessShaderMatch(uint64_t) { return false; }
+void NoteKeepTaaShader(uint64_t, bool) {}
 bool FgHudlessReplayDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
 bool FgHudlessReplayCopy(uint64_t, uint32_t, uint32_t, uint32_t, std::vector<uint32_t>&) { return false; }
 bool FgHudlessDisplayWanted() {

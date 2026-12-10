@@ -406,6 +406,14 @@
     "draw_counts": [
      3
     ],
+    "keep_taa_shader_hashes": [
+     "f04bb0d015b87db4",
+     "bf5294393cabf721",
+     "5ce35234bfeffb1f",
+     "ac7b3d2a9e05ab85",
+     "93d8e45d1163a218"
+    ],
+    "keep_taa_note": "Only with KYTY_UPSCALER_KEEP_TAA_HASHES=1 (default off). From addigaz, dmorazasanchez/KytyPS5-Native---BC-250-HelixSR- PR #9: focus-view depth of field f04bb0d015b87db4 (120x68), bf5294393cabf721 (compute), 5ce35234bfeffb1f; pause/loading blur pyramid ac7b3d2a9e05ab85, 93d8e45d1163a218. While one runs (hold 0.12 s) the title's TAA is kept and HLX upscales its resolved scene. Not verified on our tree; the PR reports 30 -> 18 fps for keeping the TAA every frame, so expect focus-view fps to drop.",
     "hdr": {
      "shader_hash": "72d4117c259f8461",
      "scene_format": 36,
