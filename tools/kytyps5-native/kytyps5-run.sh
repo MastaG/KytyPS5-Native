@@ -456,6 +456,15 @@ if not E.get('KYTY_UPSCALER_PROFILE'):
         except OSError as e:
             print('kytyps5-run: profile %s not copied (%s)' % (path, e), file=sys.stderr)
 
+# A kernel without the BC-250 page-table patches (a stock distro kernel; their marker is amdgpu's bc250_va_defer_tlb_flush)
+# takes no AMDGPU_VM_EXPLICIT_SYNC on mappings. Deferred page-table updates and streamed DCBs count on it:
+# without it the GPU reads pages whose updates are still pending (page faults) or the stream stalls, exit 70 (#22).
+# Set here, before title-defaults, so they lose to nothing but the env file.
+if os.path.isdir('/sys/module/amdgpu/parameters') and not os.path.exists('/sys/module/amdgpu/parameters/bc250_va_defer_tlb_flush'):
+    print('kytyps5-run: this kernel has no BC-250 page-table patches; mapping calls wait for their updates and DCBs are not streamed '
+          '(KYTY_NATIVE_GPU_VA_DEFER=0, KYTY_NATIVE_GPU_CHUNK=off; the env file overrides them)', file=sys.stderr)
+    for k, v in (('KYTY_NATIVE_GPU_VA_DEFER', '0'), ('KYTY_NATIVE_GPU_CHUNK', 'off')): export(k, v)
+
 defaults = None
 for d in (os.path.join(here, 'title-defaults'), '/usr/share/kytyps5-native/title-defaults'):
     defaults = load(os.path.join(d, title + '.json'))
