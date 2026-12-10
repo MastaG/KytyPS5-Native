@@ -184,7 +184,7 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Video playback",
         flags: [
-          f("KYTY_AVPLAYER_THREADS", "Decoder threads", "4", "Threads for in-game videos. SAROS 4K video falls behind with 1", nums("1", "2", "4", "8")),
+          f("KYTY_AVPLAYER_THREADS", "Decoder threads", "4", "Threads for in-game videos (at most 16). SAROS 4K video falls behind with 1; GT7's 4K intro wants 16. More than the host's CPUs are lowered to that count", nums("1", "2", "4", "8", "12", "16")),
           f("KYTY_AVPLAYER_THREAD_PRIO", "Decoder priority", "Idle", "Decoder threads at the lowest weight or at the game's priority", [
             ["normal", "Normal"],
             ["idle", "Idle"],
