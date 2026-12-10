@@ -112,6 +112,11 @@ export interface GameInfo {
   // The game's title-defaults turn native ray tracing on; rt: not switched off (KYTY_NATIVE_RT=0, env file).
   rt_available: boolean;
   rt: boolean;
+  // This game's HDR: "global" (the switch for all games, hdr_all), "on" or "off" (hdr/<title id>).
+  hdr: string;
+  hdr_all: boolean;
+  // The launch wrapper in use reads hdr/<title id>; an older one only the switch for all games.
+  hdr_per_game: boolean;
   game_running: boolean;
 }
 
@@ -163,6 +168,7 @@ export const setVblank = callable<[titleId: string, rate: string], Result>("set_
 export const setUpscaler = callable<[titleId: string, upscaler: string], Result>("set_upscaler");
 export const setFlipRate = callable<[titleId: string, rate: string], Result>("set_flip_rate");
 export const setNativeRt = callable<[titleId: string, on: boolean], Result>("set_native_rt");
+export const setGameHdr = callable<[titleId: string, mode: string], Result>("set_game_hdr");
 export const setVblankDefault = callable<[rate: string], Result>("set_vblank_default");
 export const setAudio = callable<[titleId: string, mode: string], Result>("set_audio");
 export const setAudioDefault = callable<[mode: string], Result>("set_audio_default");

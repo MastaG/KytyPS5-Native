@@ -34,6 +34,8 @@
 # ~/.config/KytyPS5-Native/audio/<title id> and ~/.config/KytyPS5-Native/audio-default hold the audio
 # output's channels (KYTY_AUDIO_CHANNELS): 2, 6 or 8, or auto for what the device reports. The game's
 # file wins over the global one. The plugin writes them.
+# ~/.config/KytyPS5-Native/hdr/<title id> holds on or off: the game's HDR, over the plugin's switch for all
+# games ($CONFIG/sdr). The plugin's game page writes it.
 # Saves: ~/.local/share/KytyPS5-Native/data. Log: ~/.local/share/KytyPS5-Native/logs/<title id>.log
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -297,7 +299,13 @@ done
 # With Steam stopped, the gamescope WSI layer (which offers the HDR10 formats) is asked for here; Kyty
 # falls back to SDR when the surface offers no HDR10 format.
 HDR_ARGS=
-if [ ! -e "$CONFIG/sdr" ] &&
+hdr_want=1
+[ -e "$CONFIG/sdr" ] && hdr_want=0
+case $(head -1 "$CONFIG/hdr/$TITLE" 2>/dev/null | tr -d '[:space:]') in
+on) hdr_want=1 ;;
+off) hdr_want=0 ;;
+esac
+if [ "$hdr_want" = 1 ] &&
 	[ "$(DISPLAY=$ROOT_DISPLAY xprop -root GAMESCOPE_DISPLAY_HDR_ENABLED 2>/dev/null | awk '{print $NF}')" = 1 ]; then
 	# The layer talks to gamescope over its own Wayland socket: Steam gives a game its name, this
 	# unit (Steam stopped) reads it where gamescope-session leaves its environment.

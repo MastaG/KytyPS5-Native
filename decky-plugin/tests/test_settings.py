@@ -52,18 +52,21 @@ class Files(unittest.TestCase):
 class Launch(unittest.TestCase):
     def setUp(self):
         root = tempfile.mkdtemp(dir=TMP)
-        self.saved = (main.MENU_DIR, main.ENV_DIR, main.VBLANK_DIR, main.VBLANK_DEFAULT, main.PACKAGE_SHARE, main._kyty)
+        self.saved = (main.MENU_DIR, main.ENV_DIR, main.VBLANK_DIR, main.VBLANK_DEFAULT, main.PACKAGE_SHARE, main._kyty,
+                      main.HDR_DIR, main.SDR_FLAG)
+        main.HDR_DIR, main.SDR_FLAG = os.path.join(root, "hdr"), os.path.join(root, "sdr")
         main.MENU_DIR, main.ENV_DIR = os.path.join(root, "menu"), os.path.join(root, "env")
         main.VBLANK_DIR, main.VBLANK_DEFAULT = os.path.join(root, "vblank"), os.path.join(root, "vblank-default")
         main.PACKAGE_SHARE = os.path.join(root, "share")
         here = os.path.join(root, "kyty")
         main._kyty = lambda: {"dir": here}
-        for d in ("kyty/title-profiles", "kyty/title-defaults", "share/title-defaults", "menu", "env", "vblank"):
+        for d in ("kyty/title-profiles", "kyty/title-defaults", "share/title-defaults", "menu", "env", "vblank", "hdr"):
             os.makedirs(os.path.join(root, d))
         self.root = root
 
     def tearDown(self):
-        (main.MENU_DIR, main.ENV_DIR, main.VBLANK_DIR, main.VBLANK_DEFAULT, main.PACKAGE_SHARE, main._kyty) = self.saved
+        (main.MENU_DIR, main.ENV_DIR, main.VBLANK_DIR, main.VBLANK_DEFAULT, main.PACKAGE_SHARE, main._kyty,
+         main.HDR_DIR, main.SDR_FLAG) = self.saved
 
     def put(self, rel, data):
         with open(os.path.join(self.root, rel), "w") as f:
@@ -105,6 +108,17 @@ class Launch(unittest.TestCase):
         self.assertEqual((s["rt_available"], s["rt"]), (True, True))
         self.put("env/PPSA00001", "KYTY_NATIVE_RT=0\n")
         self.assertFalse(main._launch_settings("PPSA00001", "")["rt"])
+
+    def test_hdr(self):
+        s = main._launch_settings("PPSA00001", "")
+        self.assertEqual((s["hdr"], s["hdr_all"], s["hdr_per_game"]), ("global", True, False))
+        self.put("kyty/kytyps5-run.sh", 'case $(head -1 "$CONFIG/hdr/$TITLE" 2>/dev/null) in\n')
+        self.put("sdr", "")
+        self.put("hdr/PPSA00001", "on\n")
+        s = main._launch_settings("PPSA00001", "")
+        self.assertEqual((s["hdr"], s["hdr_all"], s["hdr_per_game"]), ("on", False, True))
+        self.put("hdr/PPSA00001", "maybe\n")
+        self.assertEqual(main._launch_settings("PPSA00001", "")["hdr"], "global")
 
     def test_ghost_built_in(self):
         self.assertTrue(main._launch_settings("PPSA26344", "02.002.000")["upscaler_supported"])

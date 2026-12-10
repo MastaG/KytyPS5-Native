@@ -27,6 +27,7 @@ import {
   setAddon,
   setAudio,
   setFlipRate,
+  setGameHdr,
   setNativeRt,
   setPatch,
   setPresentMode,
@@ -526,6 +527,24 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
         ]}
         selectedOption={game.flip_rate}
         onChange={(option) => apply({ flip_rate: option.data }, () => setFlipRate(game.title_id, option.data))}
+      />
+      <DropdownItem
+        label="HDR"
+        description={
+          game.hdr_per_game
+            ? "HDR10 when Steam's display outputs HDR. Like all games follows the HDR switch in the panel. " +
+              "Applies from the game's next start"
+            : "This Kyty's launch script only knows the HDR switch for all games (in the panel); a newer one " +
+              "reads this setting"
+        }
+        disabled={!game.hdr_per_game}
+        rgOptions={[
+          { data: "global", label: `Like all games (${game.hdr_all ? "on" : "off"})` },
+          { data: "on", label: "On" },
+          { data: "off", label: "Off" },
+        ]}
+        selectedOption={game.hdr}
+        onChange={(option) => apply({ hdr: option.data }, () => setGameHdr(game.title_id, option.data))}
       />
       {game.rt_available && (
         <ToggleField

@@ -96,6 +96,10 @@ FLIP_RATES = ("title", "0", "1", "2")
 # ~/.config/KytyPS5-Native/env/<title id>: the game's own variables (NAME=VALUE lines, # comments), read
 # last by the launch wrapper, so they win over everything above.
 ENV_DIR = os.path.join(CONFIG_DIR, "env")
+# ~/.config/KytyPS5-Native/hdr/<title id>: "on" or "off", this game's HDR over the switch for all games
+# (SDR_FLAG). Read by launch wrappers from this change on; an older one uses the switch for all games.
+HDR_DIR = os.path.join(CONFIG_DIR, "hdr")
+HDR_MODES = ("on", "off")
 # Where the launch wrapper finds title-profiles and title-defaults: next to it, then the package's.
 PACKAGE_SHARE = "/usr/share/kytyps5-native"
 AUDIO_MODES = ("auto", "2", "6", "8")
@@ -861,6 +865,16 @@ def _title_ok(tid):
     return bool(tid) and os.path.basename(tid) == tid and tid not in (".", "..")
 
 
+def _word_read(path, words):
+    """The first word of one of the wrapper's one-word files when it is one of `words`, else None."""
+    try:
+        with open(path) as f:
+            word = "".join(f.readline().split())
+    except OSError:
+        return None
+    return word if word in words else None
+
+
 def _keys_read(path):
     """NAME=VALUE lines of one of the wrapper's files (# starts a comment); the last of a name wins."""
     out = {}
@@ -942,6 +956,18 @@ def _upscaler_versions(tid):
     return sorted(v for v in versions if v)
 
 
+def _hdr_per_game():
+    """Whether the launch wrapper of the Kyty in use reads hdr/<title id> (the package's /usr/bin/kytyps5-run
+    runs the kytyps5-run.sh it installs)."""
+    k = _kyty()
+    script = os.path.join(PACKAGE_DIR if k.get("source") == "package" else k["dir"], "kytyps5-run.sh")
+    try:
+        with open(script, encoding="utf-8", errors="replace") as f:
+            return '"$CONFIG/hdr/$TITLE"' in f.read(1 << 20)
+    except OSError:
+        return False
+
+
 def _launch_settings(tid, version):
     """The game page's view of the upscaler and the flip rate cap: the choice in the menu file ("default"
     when there is none), what the game starts with without one, and any of them its env file sets (which
@@ -965,6 +991,9 @@ def _launch_settings(tid, version):
         # and KYTY_NATIVE_RT is not 0. The switch is offered for those games only.
         "rt_available": str(defaults.get("nativeRt", "0")) == "1",
         "rt": env.get("KYTY_NATIVE_RT", "1") != "0",
+        "hdr": _word_read(os.path.join(HDR_DIR, tid), HDR_MODES) or "global",
+        "hdr_all": not os.path.exists(SDR_FLAG),
+        "hdr_per_game": _hdr_per_game(),
     }
 
 
@@ -2006,6 +2035,18 @@ class Plugin:
                                     None if on else "0")
         except OSError as e:
             decky.logger.exception("env file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_game_hdr(self, title_id, mode):
+        """This game's HDR: "on", "off", or "global" (no file: the switch for all games)."""
+        if mode not in HDR_MODES + ("global",) or not _title_ok(title_id):
+            return {"ok": False, "log": "not an HDR setting of a game"}
+        try:
+            # The same one-line file as the refresh rate's.
+            await asyncio.to_thread(_vblank_write, os.path.join(HDR_DIR, title_id), None if mode == "global" else mode)
+        except OSError as e:
+            decky.logger.exception("hdr file")
             return {"ok": False, "log": str(e)}
         return {"ok": True}
 
