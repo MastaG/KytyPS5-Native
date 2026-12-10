@@ -242,6 +242,7 @@ struct VideoOutConfig {
 	uint32_t                            slave_count = 0;
 	int                                 flip_rate   = 0;
 	int                                 title_flip_rate = 0; // What the title asked for (VideoOutSetFlipRate).
+	uint32_t                            global_blend_space = 0; // VideoOutSetGlobalBlendSpace; nothing reads it yet
 	uint64_t                            output_mode = VIDEO_OUT_OUTPUT_MODE_DEFAULT;
 	float                               gamma       = 1.0f;
 	uint64_t                            pre_vblanks = 0;
@@ -3911,6 +3912,23 @@ KYTY_SYSV_ABI int VideoOutLatencyMeasureSetStartPoint(int handle, uint32_t point
 
 	LOGF("\t point = %" PRIu32 "\n", point);
 
+	return OK;
+}
+
+// sceVideoOutSetGlobalBlendSpace (David, beta b5fb2729e). Stored only: nothing reads it yet. The beta fork's
+// comment reads 0 as gamma and 1 as linear blending; not verified.
+KYTY_SYSV_ABI int VideoOutSetGlobalBlendSpace(int handle, uint32_t space, uint32_t option) {
+	PRINT_NAME();
+
+	auto* ctx = DriverState().Get(handle);
+	if (ctx == nullptr) {
+		return VIDEO_OUT_ERROR_INVALID_HANDLE;
+	}
+	if (space > 1u || option != 0u) {
+		return VIDEO_OUT_ERROR_INVALID_VALUE;
+	}
+	Common::LockGuard lock(ctx->mutex);
+	ctx->global_blend_space = space;
 	return OK;
 }
 
