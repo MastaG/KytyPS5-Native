@@ -475,6 +475,14 @@ for d in (os.path.join(here, 'title-defaults'), '/usr/share/kytyps5-native/title
     if defaults is not None: break
 if isinstance(defaults, dict):
     for k, v in (defaults.get('env') or {}).items(): export(k, v)
+    # env_16cpu: only on a host with 16 or more CPUs for Kyty (an 8-core BC-250). A layout that keeps CPUs for Kyty's own
+    # threads leaves a 6-core board (12 CPUs) too few for the game; those boards keep Kyty's default.
+    try: ncpu = len(os.sched_getaffinity(0))
+    except OSError: ncpu = os.cpu_count() or 0
+    if ncpu >= 16:
+        for k, v in (defaults.get('env_16cpu') or {}).items(): export(k, v)
+    elif defaults.get('env_16cpu'):
+        print('kytyps5-run: %d CPUs, title defaults for 16 CPUs left out (%s)' % (ncpu, ', '.join(defaults['env_16cpu'])), file=sys.stderr)
     # PPSA26344's profile is built into Kyty (nativeUpscaler.cpp Profiles::BuiltinYotei), with no file to find.
     if E.get('KYTY_UPSCALER_PROFILE') or title == 'PPSA26344':
         up = defaults.get('upscaler', '')
