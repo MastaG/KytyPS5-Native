@@ -1,7 +1,7 @@
 import { ButtonItem, Field, PanelSection, PanelSectionRow, staticClasses } from "@decky/ui";
 import { definePlugin, routerHook } from "@decky/api";
 import { FaPlaystation } from "react-icons/fa";
-import { getShortcuts, pretty, usePlugin } from "./api";
+import { getShortcuts, usePlugin } from "./api";
 import { watchAddons } from "./addons";
 import { FlagsPage } from "./flags";
 import { GamePage } from "./game";
@@ -10,7 +10,7 @@ import { patchLibraryMenu, setMenuGames } from "./menu";
 import { showTrophies, trophiesInSteam } from "./trophies";
 import { Page } from "./page";
 import { FLAGS_PAGE, GAME_PAGE, PAGE_ROUTE, openPage } from "./routes";
-import { kytyFrom, modeText, setupNeeds } from "./setup";
+import { kytyFrom, kytyReplaced, kytyVersion, modeText, setupNeeds } from "./setup";
 
 // The side panel: which Kyty runs, what needs doing (each opens the Setup tab), and the way to the
 // plugin's page. A game's settings are on its own page; the panel is not there during a game, as
@@ -30,8 +30,8 @@ function Content() {
           description={
             state.kyty_installed ? (
               <>
-                <div>{pretty(state.kyty_version) || "Installed"}</div>
-                <div>{`${kytyFrom(state)}. ${modeText(state)}`}</div>
+                <div>{kytyVersion(state)}</div>
+                <div>{[kytyFrom(state), kytyReplaced(state), modeText(state)].filter(Boolean).join(". ")}</div>
               </>
             ) : (
               "Not installed"

@@ -43,6 +43,24 @@ const kytyUpdate = (state: State, release: Release | null) =>
 const pluginUpdate = (state: State, release: Release | null) =>
   !!release?.plugin_url && !!state.plugin_release && !state.plugin_local && release.tag !== state.plugin_release;
 
+// The version shown: the folder's VERSION while the program is that version's, else the program's own build.
+export function kytyVersion(state: State): string {
+  if (!state.kyty_installed) return "Not installed";
+  const b = state.kyty_build;
+  const hash = /([0-9a-f]{7,})$/.exec(state.kyty_version)?.[1] ?? "";
+  if (!b || (b.tag && b.tag === state.kyty_version) || (b.hash && hash && (hash.startsWith(b.hash) || b.hash.startsWith(hash))))
+    return pretty(state.kyty_version) || "Installed";
+  const [y, m, d] = b.date.split("-");
+  return b.tag ? pretty(b.tag) : `Build ${b.hash.slice(0, 9)}${b.dirty ? ", modified" : ""} · ${d}.${m}.${y.slice(2)}`;
+}
+
+// Said when the program is not the one its folder's VERSION names.
+export function kytyReplaced(state: State): string {
+  const b = state.kyty_build;
+  if (!b || kytyVersion(state) === (pretty(state.kyty_version) || "Installed")) return "";
+  return `Put in by hand over ${pretty(state.kyty_version) || state.kyty_version || "the copied version"}`;
+}
+
 export function kytyFrom(state: State): string {
   return state.kyty_source === "appimage"
     ? "From the AppImage, which updates it"
@@ -176,9 +194,16 @@ export function SetupRows({ view, state }: { view: PluginView; state: State }) {
 
   return (
     <>
-      <Field label="KytyPS5-Native" description={[kytyFrom(state), modeText(state)].join(". ")} focusable>
-        <span style={{ whiteSpace: "nowrap" }}>{state.kyty_installed ? pretty(state.kyty_version) || "installed" : "not installed"}</span>
-      </Field>
+      <Field
+        label="KytyPS5-Native"
+        description={
+          <>
+            <div>{kytyVersion(state)}</div>
+            <div>{[kytyFrom(state), kytyReplaced(state), modeText(state)].filter(Boolean).join(". ")}</div>
+          </>
+        }
+        focusable
+      />
       {own && (
         <DropdownItem
           label="Release channel"

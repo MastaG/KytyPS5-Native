@@ -20,6 +20,9 @@ export interface State {
   kyty_dir: string;
   runner: string;
   kyty_version: string;
+  // The build label compiled into kyty_emulator (main.py _kyty_build): what really runs, when the folder's VERSION
+  // file is older than a program put there by hand.
+  kyty_build: { label: string; hash: string; tag: string; dirty: boolean; date: string } | null;
   // The tag of the Kyty the last install replaced, kept for rollback; empty without one.
   kyty_previous: string;
   channel: Channel;

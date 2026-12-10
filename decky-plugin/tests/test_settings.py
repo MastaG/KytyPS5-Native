@@ -258,6 +258,22 @@ class ReleaseTag(unittest.TestCase):
             self.assertFalse(main._release_tag(tag), tag)
 
 
+class KytyBuild(unittest.TestCase):
+    def test_label(self):
+        d = tempfile.mkdtemp(dir=TMP)
+        p = os.path.join(d, "kyty_emulator")
+        for data, want in ((b"\x00" * (5 << 20) + b"Source build fee2c8b-dirty\x00rest", ("fee2c8b", True, "")),
+                           (b"xx\x00Official build KytyPS5-Native-2026-12-06-3c09c3f\x00", ("", False, "KytyPS5-Native-2026-12-06-3c09c3f")),
+                           (b"Fork build someone/repo abc1234\x00", ("abc1234", False, "")),
+                           (b"no label here", None)):
+            with open(p, "wb") as f:
+                f.write(data)
+            os.utime(p, ns=(len(data) * 1000, len(data) * 1000))  # a new key for the cache
+            b = main._kyty_build(p)
+            self.assertEqual(b and (b["hash"], b["dirty"], b["tag"]), want, data[-60:])
+        self.assertIsNone(main._kyty_build(os.path.join(d, "missing")))
+
+
 class DumpFormat(unittest.TestCase):
     def test_formats(self):
         d = tempfile.mkdtemp(dir=TMP)

@@ -247,6 +247,47 @@ def _read(path):
         return ""
 
 
+# The build label compiled into kyty_emulator (src/kytyGitVersion.h.in KYTY_BUILD_LABEL): "Official build <tag>",
+# "Fork build <repository> <hash>" or "Source build <hash>[-dirty]". The folder's VERSION file says what was copied
+# there; a kyty_emulator put in its place by hand keeps the old VERSION (and the AppImage copies itself over the
+# folder whenever VERSION differs from its own, so the file is left alone). One entry: the program in use.
+_BUILD_LABEL = re.compile(rb"(Official build|Fork build|Source build) ([\x21-\x7e][\x20-\x7e]{0,120})\x00")
+_build_cache = {}
+
+
+def _kyty_build(path):
+    """{"label", "hash", "dirty", "date"} of the program at `path`, or None; read once per size and time."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (path, st.st_size, st.st_mtime_ns)
+    if key in _build_cache:
+        return _build_cache[key]
+    found = None
+    try:
+        with open(path, "rb") as f:
+            tail = b""
+            while found is None:
+                chunk = f.read(4 << 20)
+                if not chunk:
+                    break
+                found = _BUILD_LABEL.search(tail + chunk)
+                tail = chunk[-160:]
+    except OSError:
+        return None
+    build = None
+    if found:
+        kind, rest = found.group(1).decode(), found.group(2).decode()
+        last = rest.split()[-1]
+        build = {"label": f"{kind} {rest}", "hash": "" if kind == "Official build" else last.removesuffix("-dirty"),
+                 "tag": rest if kind == "Official build" else "", "dirty": last.endswith("-dirty"),
+                 "date": time.strftime("%Y-%m-%d", time.localtime(st.st_mtime))}
+    _build_cache.clear()
+    _build_cache[key] = build
+    return build
+
+
 def _ps5_apu():
     """The PS5's APU (BC-250 1002:13fe, PS5 1002:13da or 1002:13fc): the native backend, its kernel
     settings and the root helper. Elsewhere Kyty runs on its Vulkan path and needs none of them."""
@@ -1780,6 +1821,7 @@ class Plugin:
             "kyty_dir": kyty["dir"],
             "runner": kyty["runner"],
             "kyty_version": _read(kyty["version"]),
+            "kyty_build": await asyncio.to_thread(_kyty_build, kyty["emulator"]) if kyty["source"] else None,
             # "plugin": installed and updated by this plugin; "package": MastaG's kytyps5-native-git,
             # updated by pacman; "appimage": the AppImage's copy, which the AppImage updates. Only the
             # plugin's own is installed, updated or rolled back here. "": none.
