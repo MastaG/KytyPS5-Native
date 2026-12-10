@@ -1435,9 +1435,8 @@ class Plugin:
         decky.logger.info("KytyPS5-Native plugin %s", decky.DECKY_PLUGIN_VERSION)
         # Nothing is scanned, written or downloaded at start: a game's add-ons are looked for when the
         # game is opened or launched in Steam (look_for_addons_at) or from its page here (find_addons),
-        # the videos when switched on.
+        # the videos when switched on, releases when Updates is pressed.
         loop = asyncio.get_event_loop()
-        loop.create_task(self._watch_updates())
         loop.create_task(self._repair_helper())
 
     # One add-on scan at a time (it reads the whole executable).
@@ -1472,11 +1471,6 @@ class Plugin:
         if await asyncio.to_thread(_helper_missing):
             code, out = await asyncio.to_thread(_install_helper)
             decky.logger.info("root helper reinstalled (%d): %s", code, out)
-
-    async def _watch_updates(self):
-        while True:
-            await self.latest_release()
-            await asyncio.sleep(6 * 3600)
 
     async def _unload(self):
         pass

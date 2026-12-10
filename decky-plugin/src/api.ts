@@ -226,9 +226,9 @@ export function usePlugin() {
       setState(await getState());
     }
   };
+  // Releases are read when asked for (Updates, Install, the channel), not when a view opens.
   useEffect(() => {
     refresh();
-    latestRelease().then(setRelease);
   }, []);
 
   const run = async (what: string, work: () => Promise<void>) => {

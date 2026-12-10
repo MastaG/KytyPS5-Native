@@ -86,11 +86,17 @@ function Content() {
           <PanelSectionRow>
             <ButtonItem
               layout="below"
-              disabled={!!busy || state.game_running || !release?.kyty_url}
+              disabled={!!busy || state.game_running}
               onClick={() =>
                 run("Installing KytyPS5-Native", async () => {
-                  const r = await installKyty(release!.kyty_url!, release!.tag);
-                  toast(r.ok ? `Installed ${short(release!.tag)}` : r.log || "failed");
+                  const rel = release?.kyty_url ? release : await latestRelease();
+                  setRelease(rel);
+                  if (!rel.kyty_url) {
+                    toast(rel.error ? `No connection to GitHub: ${rel.error}` : "No release to install");
+                    return;
+                  }
+                  const r = await installKyty(rel.kyty_url, rel.tag);
+                  toast(r.ok ? `Installed ${short(rel.tag)}` : r.log || "failed");
                 })
               }
             >
