@@ -1126,6 +1126,297 @@ def _icon(path, tid):
     return icon
 
 
+# --- trophies -------------------------------------------------------------------------------------
+# A game's trophies for Steam's achievement pages (frontend: trophies.ts; off until switched on). The
+# list is the game's sce_sys/trophy2/trophy00.ucp, read with the same rules and limits as Kyty's own
+# reader (src/common/trophies.cpp); what is unlocked is the file Kyty writes,
+# <SHARE>/data/_Trophies/<title id>/trophies_<user id>_0.json. Nothing is written back.
+TROPHY_LOCALES = ("ja-JP", "en-US", "fr-FR", "es-ES", "de-DE", "it-IT", "nl-NL", "pt-PT", "ru-RU", "ko-KR",
+                  "zh-Hant", "zh-Hans", "fi-FI", "sv-SE", "da-DK", "no-NO", "pl-PL", "pt-BR", "en-GB", "tr-TR",
+                  "es-419", "ar-AE", "fr-CA", "cs-CZ", "hu-HU", "el-GR", "ro-RO", "th-TH", "vi-VN", "id-ID",
+                  "uk-UA")  # Kyty's console languages, in their order (src/common/localization.cpp)
+TROPHY_PACKAGE_MAX = 1 << 30
+TROPHY_UNLOCKS_MAX = 1 << 20
+TROPHY_EPOCH_TICK = 62135596800000000  # 1970-01-01 in Kyty's ticks (microseconds since 0001-01-01)
+TROPHY_TICK_MAX = 315537897599999999
+TROPHY_GRADES = {"P": "platinum", "G": "gold", "S": "silver", "B": "bronze"}
+TROPHY_DIR = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "trophies")
+TROPHY_UNLOCKS_DIR = os.path.join(SHARE, "data", "_Trophies")
+# Bounds: parsed lists of 4 games in memory, icons of 8 games on disk; the least recently asked for go.
+TROPHY_LISTS = 4
+TROPHY_ICON_GAMES = 8
+_TITLE_ID = re.compile(r"\A[A-Za-z0-9_-]{1,32}\Z")
+_trophy_lists = collections.OrderedDict()
+_trophy_lock = threading.Lock()
+
+
+def _be(data):
+    return int.from_bytes(data, "big")
+
+
+def _ucp_files(read, total):
+    """The files of a trophy package: {name: (offset, length)}, or None when it is not one."""
+    if total < 0x40 or total > TROPHY_PACKAGE_MAX:
+        return None
+    head = read(0, 0x18)
+    if len(head) < 0x18 or _be(head[0:4]) != 0xb228c60a or _be(head[4:8]) != 1:
+        return None
+    size, count, toc = _be(head[8:16]), _be(head[16:20]), _be(head[20:24])
+    if size < 0x40 or size > total or count > 4096 or toc > size or 0x20 + count * 0x40 > size - toc:
+        return None
+    table = read(toc + 0x20, count * 0x40)
+    if len(table) < count * 0x40:
+        return None
+    files = {}
+    for i in range(count):
+        entry = table[i * 0x40:(i + 1) * 0x40]
+        name = entry[:0x20].split(b"\0", 1)[0].decode("utf-8", "replace")
+        offset, length = _be(entry[0x20:0x28]), _be(entry[0x28:0x30])
+        if offset > size or length > size - offset:
+            return None
+        files[name] = (offset, length)
+    return files
+
+
+def _trophy_id(value):
+    """An id as Kyty reads one: a non-negative int, or a string of digits; -1 otherwise."""
+    if isinstance(value, bool):
+        return -1
+    if isinstance(value, int):
+        return value if 0 <= value <= 0x7fffffff else -1
+    if isinstance(value, str) and value.isdigit() and value.isascii():
+        n = int(value)
+        return n if n <= 0x7fffffff else -1
+    return -1
+
+
+def _trophy_unsigned(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, str) and value.isdigit() and value.isascii():
+        return int(value)
+    return None
+
+
+def _ucp_parse(read, files, locale):
+    """The trophy list of a package, texts in `locale` (else the package's default language); None
+    when the package does not read as Kyty would read it."""
+    def json_file(name):
+        if name not in files:
+            return None
+        offset, length = files[name]
+        try:
+            return json.loads(read(offset, length))
+        except ValueError:
+            return None
+
+    conf = json_file("tropconf.json")
+    if not isinstance(conf, dict) or not isinstance(conf.get("trophies"), list) or \
+            len(conf["trophies"]) > 1000 or not isinstance(conf.get("defaultLanguage"), str):
+        return None
+    meta = json_file(f"tropmeta_{locale}.json")
+    if meta is None:
+        meta = json_file(f"tropmeta_{conf['defaultLanguage']}.json")
+    texts = meta.get("metadata") if isinstance(meta, dict) else None
+    if not isinstance(texts, dict) or not isinstance(texts.get("titleMetadata"), dict) or \
+            not isinstance(texts["titleMetadata"].get("name"), str) or \
+            not isinstance(texts.get("trophyMetadata"), list):
+        return None
+    title = texts["titleMetadata"]["name"]
+    groups = {-1: title}
+    trophies = {}
+    for d in conf["trophies"]:
+        if not isinstance(d, dict) or "id" not in d or not isinstance(d.get("grade"), str):
+            return None
+        tid = _trophy_id(d["id"])
+        if tid < 0 or d["grade"] not in TROPHY_GRADES:
+            return None
+        group = -1
+        if "groupId" in d:
+            group = _trophy_id(d["groupId"])
+            if group < 0:
+                return None
+        t = {"id": tid, "grade": TROPHY_GRADES[d["grade"]], "group": group, "hidden": d.get("hidden") is True,
+             "platinum": _trophy_id(d["platinumTrophyId"]) if "platinumTrophyId" in d else -1,
+             "name": "", "detail": "", "target": 0, "icon": f"trop{tid:04}.png" in files}
+        cond = d.get("unlockCondition")
+        if isinstance(cond, dict) and cond.get("progressive") is True:
+            target = _trophy_unsigned(cond.get("targetValue"))
+            if target:
+                t["target"] = target
+        groups.setdefault(group, "")
+        if len(groups) > 50 or tid in trophies:
+            return None
+        trophies[tid] = t
+    for g in texts.get("groupMetadata") or []:
+        if isinstance(g, dict) and isinstance(g.get("name"), str):
+            gid = _trophy_id(g.get("id"))
+            if gid in groups:
+                groups[gid] = g["name"]
+    for text in texts["trophyMetadata"]:
+        t = trophies.get(_trophy_id(text.get("id"))) if isinstance(text, dict) else None
+        if t is None:
+            continue
+        for key, field in (("name", "name"), ("detail", "detail")):
+            if isinstance(text.get(key), str):
+                t[field] = text[key]
+    return {"title": title, "groups": [{"id": g, "name": n} for g, n in sorted(groups.items())],
+            "trophies": [trophies[k] for k in sorted(trophies)]}
+
+
+def _ucp_stamp(path):
+    """Size and time of the game's trophy package (of the .zar holding it): what a change shows in."""
+    target = path if path.endswith(".zar") else os.path.join(path, "sce_sys", "trophy2", "trophy00.ucp")
+    try:
+        st = os.stat(target)
+    except OSError:
+        return None
+    return f"{st.st_size}-{int(st.st_mtime)}"
+
+
+def _ucp_reader(path):
+    """(read(offset, length), total size) for the game's trophy package, None without one. A folder's
+    package is read where needed; one in a .zar comes out whole (Kyty's --zar-cat), is used and dropped,
+    not kept in the .zar cache."""
+    if not path.endswith(".zar"):
+        ucp = os.path.join(path, "sce_sys", "trophy2", "trophy00.ucp")
+        try:
+            total = os.path.getsize(ucp)
+        except OSError:
+            return None
+
+        def read(offset, length):
+            with open(ucp, "rb") as f:
+                f.seek(offset)
+                return f.read(length)
+        return read, total
+    try:
+        p = subprocess.run([_emulator(), "--zar-cat", path, "sce_sys/trophy2/trophy00.ucp"],
+                           capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        decky.logger.error("trophies of %s: %s", path, e)
+        return None
+    if p.returncode != 0 or not p.stdout:
+        return None
+    data = p.stdout
+    return (lambda offset, length: data[offset:offset + length]), len(data)
+
+
+def _icons_current(title_id, stamp):
+    return _read(os.path.join(TROPHY_DIR, title_id, "stamp")) == stamp
+
+
+def _icons_write(title_id, read, files, stamp, trophies):
+    """The trophies' icons as files Decky serves (data/trophies/<title id>/); a locked one is an SVG
+    showing the same picture in grey."""
+    folder = os.path.join(TROPHY_DIR, title_id)
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder, exist_ok=True)
+    for t in trophies:
+        name = f"trop{t['id']:04}"
+        if not t["icon"] or name + ".png" not in files:
+            continue
+        png = read(*files[name + ".png"])
+        with open(os.path.join(folder, name + ".png"), "wb") as f:
+            f.write(png)
+        w, h = (_be(png[16:20]), _be(png[20:24])) if png[12:16] == b"IHDR" else (256, 256)
+        with open(os.path.join(folder, name + "_locked.svg"), "w") as f:
+            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">'
+                    '<filter id="g"><feColorMatrix type="saturate" values="0"/></filter>'
+                    f'<image width="{w}" height="{h}" filter="url(#g)" opacity="0.6" '
+                    f'href="data:image/png;base64,{base64.b64encode(png).decode()}"/></svg>')
+    with open(os.path.join(folder, "stamp"), "w") as f:
+        f.write(stamp)
+
+
+def _icons_keep(title_id):
+    """Marks the game's icons as just used; those of all but the TROPHY_ICON_GAMES most recent go."""
+    try:
+        os.utime(os.path.join(TROPHY_DIR, title_id, "stamp"))
+        games = [d for d in os.listdir(TROPHY_DIR) if os.path.isdir(os.path.join(TROPHY_DIR, d))]
+    except OSError:
+        return
+
+    def used(d):
+        try:
+            return os.path.getmtime(os.path.join(TROPHY_DIR, d, "stamp"))
+        except OSError:
+            return 0
+    for d in sorted(games, key=used, reverse=True)[TROPHY_ICON_GAMES:]:
+        shutil.rmtree(os.path.join(TROPHY_DIR, d), ignore_errors=True)
+
+
+def _trophy_unlocks(title_id):
+    """{trophy id: (unix seconds or 0, ...)}, {trophy id: progress} from Kyty's file (the newest one
+    when there are several users)."""
+    files = glob.glob(os.path.join(TROPHY_UNLOCKS_DIR, title_id, "trophies_*_0.json"))
+    if not files:
+        return {}, {}
+    path = max(files, key=os.path.getmtime)
+    try:
+        if os.path.getsize(path) > TROPHY_UNLOCKS_MAX:
+            return {}, {}
+        with open(path, "rb") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}, {}
+    if not isinstance(data, dict) or not isinstance(data.get("unlockedTrophies"), list):
+        return {}, {}
+    unlocked = {i: 0 for i in map(_trophy_id, data["unlockedTrophies"]) if i >= 0}
+    for key, tick in (data.get("unlockedAt") or {}).items():
+        i, tick = _trophy_id(key), _trophy_unsigned(tick)
+        if i in unlocked and tick is not None and TROPHY_EPOCH_TICK <= tick <= TROPHY_TICK_MAX:
+            unlocked[i] = (tick - TROPHY_EPOCH_TICK) // 1000000
+    progress = {}
+    for key, value in (data.get("progressValues") or {}).items():
+        i, value = _trophy_id(key), _trophy_unsigned(value)
+        if i >= 0 and value is not None:
+            progress[i] = value
+    return unlocked, progress
+
+
+def _trophies(path, language):
+    """The game's trophies and what is unlocked, for Steam; None without a trophy list."""
+    locale = TROPHY_LOCALES[language] if isinstance(language, int) and 0 <= language < len(TROPHY_LOCALES) \
+        else TROPHY_LOCALES[1]
+    try:
+        param = json.loads(_sce_sys(path, "param.json") or b"")
+    except ValueError:
+        return None
+    title_id = param.get("titleId") or ""
+    if not _TITLE_ID.match(title_id):
+        return None
+    stamp = _ucp_stamp(path)
+    if stamp is None:
+        return None
+    key = (path, stamp, locale)
+    with _trophy_lock:
+        listed = _trophy_lists.get(key)
+        if listed is not None:
+            _trophy_lists.move_to_end(key)
+    if listed is None or not _icons_current(title_id, stamp):
+        reader = _ucp_reader(path)
+        files = _ucp_files(*reader) if reader else None
+        if listed is None:
+            listed = _ucp_parse(reader[0], files, locale) if files else None
+            if listed is None:
+                decky.logger.error("trophies of %s: no package, or it does not read", path)
+                return None
+            with _trophy_lock:
+                _trophy_lists[key] = listed
+                while len(_trophy_lists) > TROPHY_LISTS:
+                    _trophy_lists.popitem(last=False)
+        if files and not _icons_current(title_id, stamp):
+            _icons_write(title_id, reader[0], files, stamp, listed["trophies"])
+    _icons_keep(title_id)
+    unlocked, progress = _trophy_unlocks(title_id)
+    return {"title_id": title_id, **listed,
+            "unlocked": {str(k): v for k, v in unlocked.items()},
+            "progress": {str(k): v for k, v in progress.items()}}
+
+
 class Plugin:
     async def _main(self):
         decky.logger.info("KytyPS5-Native plugin %s", decky.DECKY_PLUGIN_VERSION)
@@ -1226,6 +1517,7 @@ class Plugin:
             "ps5_apu": _ps5_apu(),
             "kernel": _kernel_status(),
             "game_running": _game_running(),
+            "trophies_in_steam": bool(s.get("trophies_in_steam")),
         }
 
     async def latest_release(self, channel=None):
@@ -1592,6 +1884,35 @@ class Plugin:
         s = _load()
         games = await asyncio.to_thread(_scan, s.get("games_dir") or os.path.join(HOME, "Games"))
         await self._scan_addons([g for g in games if g["title_id"] == title_id], title_id)
+        return {"ok": True}
+
+    # --- trophies in Steam ----------------------------------------------------------------------------
+
+    _trophies_lock = None
+
+    async def get_trophies(self, path, language=1):
+        """For Steam's achievement pages: the trophies of the game a shortcut starts (folder or .zar),
+        texts in the console language `language`, and what is unlocked. None when switched off or the
+        game has no trophy list."""
+        if not _load().get("trophies_in_steam"):
+            return None
+        if not (os.path.isdir(path) or (path.endswith(".zar") and os.path.isfile(path))):
+            return None
+        if Plugin._trophies_lock is None:
+            Plugin._trophies_lock = asyncio.Lock()
+        async with Plugin._trophies_lock:
+            try:
+                return await asyncio.to_thread(_trophies, path, language)
+            except Exception:
+                decky.logger.exception("trophies of %s", path)
+                return None
+
+    async def set_trophies_in_steam(self, on):
+        s = _load()
+        s["trophies_in_steam"] = bool(on)
+        _save(s)
+        if not on:
+            await asyncio.to_thread(shutil.rmtree, TROPHY_DIR, True)
         return {"ok": True}
 
     async def get_shortcuts(self):
