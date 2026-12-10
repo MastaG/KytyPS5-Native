@@ -487,6 +487,18 @@ if isinstance(defaults, dict):
     if str(defaults.get('nativeRt', '0')) == '1' and E.get('KYTY_NATIVE_RT', '1') != '0':
         out.append('EXTRA_ARGS+=(--native-rt)')
 
+# $CONFIG/env-default: values for every game (the Decky plugin's flag manager writes it; NAME=VALUE a line, # starts a
+# comment). Below everything else: the game's env file, the in-game menu and the title's defaults win over it. The names
+# this script decides itself (upscaler, frame generation, flip rate, ray tracing, profiles) are not taken from it.
+OWN = {'KYTY_UPSCALER', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT', 'KYTY_UPSCALER_PROFILE', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE',
+       'KYTY_NATIVE_RT', 'KYTY_MENU_SETTINGS', 'KYTY_RENDER_PRESET_PATCH'}
+try:
+    with open(os.path.join(config, 'env-default'), encoding='utf-8', errors='replace') as f:
+        for line in f.read(1 << 20).splitlines():
+            k, eq, v = line.split('#', 1)[0].strip().partition('=')
+            if eq and k.isidentifier() and k.isascii() and k not in OWN: export(k, v.strip())
+except OSError: pass
+
 # HDR: the composite HLX hands its output to is the profile's SDR one (upscale_composite); a title's HDR output
 # pass is another shader. Without one in the profile (upscale_composite.hdr) the game keeps its own TAA and size.
 taa = (((load(shipped) or {}).get('runtime') or {}).get('taa') or {}) if shipped else {}
