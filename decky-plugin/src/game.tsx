@@ -354,6 +354,15 @@ function PatchesTab(props: { game: GameInfo; patches?: Patches; setPatches: Disp
   );
 }
 
+// Where the listed add-ons come from: the executable's labels, the user's own lines in the game's file, or both.
+function addonSource(addons: { found: boolean }[]): string {
+  const found = addons.filter((a) => a.found).length;
+  const hand = addons.length - found;
+  if (!hand) return "Found in the game's executable";
+  if (!found) return `Added by hand in the game's file (${hand})`;
+  return `Found in the game's executable (${found}) and added by hand in the game's file (${hand})`;
+}
+
 function AddonsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<GameInfo | null | undefined>> }) {
   const { game, setGame } = props;
   const [looking, setLooking] = useState(false);
@@ -373,11 +382,8 @@ function AddonsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<Gam
         </Field>
       ) : game.addons.length ? (
         <Field
-          label="DLC and licences the game asks about"
-          description={
-            "Found in the game's executable, all on to begin with: Kyty tells the game it has them. " +
-            "Switch off the ones it should not have. Applies from the game's next start"
-          }
+          label="DLC and licences"
+          description={`${addonSource(game.addons)}, all on to begin with: Kyty tells the game it has them. Switch off the ones it should not have. Applies from the game's next start`}
           focusable
         />
       ) : (
