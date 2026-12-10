@@ -3,6 +3,7 @@
 # (SteamClient lives there); this side remembers which shortcut belongs to which game.
 import asyncio
 import base64
+import collections
 import glob
 import http.client
 import json
@@ -13,6 +14,7 @@ import ssl
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.request
 import zipfile
@@ -574,8 +576,26 @@ def _size(path):
 
 
 # A game is a dump folder or a ZArchive of one (.zar, made by Kyty's launcher: Compress to ZAR).
-# Kyty reads files inside an archive for us (zstd, which Decky's Python has no module for).
-_zar_files = {}
+# Kyty reads files inside an archive for us (zstd, which Decky's Python has no module for). What was read
+# stays for the next look (each scan reads every archive's param.json), within a bound: files up to
+# 8 MiB, 32 MiB in all, the least recently used going first. A changed archive's old files age out.
+_zar_files = collections.OrderedDict()
+ZAR_CACHE_FILE = 8 << 20
+ZAR_CACHE_TOTAL = 32 << 20
+
+
+_zar_lock = threading.Lock()  # scans and art reads run in worker threads
+
+
+def _zar_cache_put(key, data):
+    if len(data) > ZAR_CACHE_FILE:
+        return
+    with _zar_lock:
+        _zar_files[key] = data
+        _zar_files.move_to_end(key)
+        total = sum(len(v) for v in _zar_files.values())
+        while total > ZAR_CACHE_TOTAL:
+            total -= len(_zar_files.popitem(last=False)[1])
 
 
 def _sce_sys(path, name):
@@ -590,18 +610,21 @@ def _sce_sys(path, name):
         key = (path, name, os.stat(path).st_mtime)
     except OSError:
         return None
-    if key not in _zar_files:
-        try:
-            p = subprocess.run([_emulator(), "--zar-cat", path, "sce_sys/" + name],
-                               capture_output=True, timeout=60)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            decky.logger.error("%s %s: %s", path, name, e)
-            return None
-        if p.returncode != 0:
-            decky.logger.error("%s %s: %s", path, name, p.stderr.decode(errors="replace").strip()[-300:])
-            return None
-        _zar_files[key] = p.stdout
-    return _zar_files[key]
+    with _zar_lock:
+        if key in _zar_files:
+            _zar_files.move_to_end(key)
+            return _zar_files[key]
+    try:
+        p = subprocess.run([_emulator(), "--zar-cat", path, "sce_sys/" + name],
+                           capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        decky.logger.error("%s %s: %s", path, name, e)
+        return None
+    if p.returncode != 0:
+        decky.logger.error("%s %s: %s", path, name, p.stderr.decode(errors="replace").strip()[-300:])
+        return None
+    _zar_cache_put(key, p.stdout)
+    return p.stdout
 
 
 def _scan(folder):
