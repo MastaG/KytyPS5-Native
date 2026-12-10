@@ -10144,8 +10144,14 @@ private:
 		// a title that stops inlining does not keep the buffer for good. kFlatIdleDcbs is meant to be far above the
 		// DCBs of one frame (not measured), so a title with one large DCB per frame keeps its buffer; in any case
 		// there is at most one free per kFlatIdleDcbs DCBs.
+		// KYTY_NATIVE_GPU_FLATTEN_BOUND=1 (read once; off by default): the free is opt-in. It came from a code review
+		// (erewego, d9ed4556), not from a title seen growing the buffer, and after a free the next large DCB grows it
+		// again (reallocations, copies, page faults). The growth cap in AppendDwords stays on: it cannot change output.
+		static const bool flatten_bound = EnvOn("KYTY_NATIVE_GPU_FLATTEN_BOUND");
 		constexpr uint32_t kFlatIdleDcbs = 1024;
-		if (flat.capacity() > (4u << 20u) / sizeof(uint32_t) && flat.size() < flat.capacity() / 4u) {
+		if (!flatten_bound) {
+			m_chunk_flat_idle = 0;
+		} else if (flat.capacity() > (4u << 20u) / sizeof(uint32_t) && flat.size() < flat.capacity() / 4u) {
 			if (++m_chunk_flat_idle >= kFlatIdleDcbs) {
 				std::vector<uint32_t>().swap(flat);
 				m_chunk_flat_idle = 0;
