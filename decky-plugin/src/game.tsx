@@ -48,7 +48,7 @@ const PRESET_NAMES: Record<string, string> = {
   performance: "1920x1080 (below PS5)",
 };
 const UPSCALER_NAMES: Record<string, string> = {
-  game: "The game's own",
+  game: "Game default",
   hlx_fsr4: "HLX FSR 4",
   hlx_dlss_e: "HLX DLSS",
 };
@@ -466,14 +466,14 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
     game.env_sets[key] !== undefined
       ? `. The game's env file sets ${key}=${game.env_sets[key]}, which wins over this`
       : "";
-  // GTA VI (a profile with render presets): the size the game renders at. The game's own (2560x1440, as on a base
+  // GTA VI (a profile with render presets): the size the game renders at. The game default (2560x1440, as on a base
   // PS5) is the default and writes nothing; a lower one is the player's choice, never a default.
   const renderRow = () => {
     if (game.preset_supported) {
       const up = game.upscaler === "default" ? game.upscaler_default : game.upscaler;
       const hlx = up.startsWith("hlx_");
       const options = [
-        { data: "default", label: hlx ? `Default (${PRESET_NAMES[game.preset_default]})` : `${PRESET_NAMES.quality}, the game's own` },
+        { data: "default", label: hlx ? `Default (${PRESET_NAMES[game.preset_default]})` : `${PRESET_NAMES.quality} (game default)` },
         ...(hlx || game.preset === "quality" ? [{ data: "quality", label: PRESET_NAMES.quality }] : []),
         { data: "balanced", label: PRESET_NAMES.balanced },
         { data: "performance", label: PRESET_NAMES.performance },
@@ -482,7 +482,7 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
         <DropdownItem
           label="Render resolution"
           description={
-            "The size the game renders at before it is shown. The game's own is 2560x1440, the same as on a base " +
+            "The size the game renders at before it is shown. The game default is 2560x1440, the same as on a base " +
             "PS5. 2304x1296 and 1920x1080 render below the PS5's resolution: a softer picture for a higher frame " +
             "rate, if you want that. " +
             (hlx ? "With an HLX upscaler this is the size it upscales from. " : "") +
@@ -556,7 +556,7 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
           label="Upscaler"
           description={
             "Renders the game smaller and upscales it to the output. HLX needs its helper files (HLX DLSS also " +
-            "its one-time DLSS setup); without them the game's own runs. The in-game menu (Upscaling page) " +
+            "its one-time DLSS setup); without them the game default upscaler runs. The in-game menu (Upscaling page) " +
             "changes this too: the last change wins. Applies from the game's next start" +
             envNote("KYTY_UPSCALER")
           }
