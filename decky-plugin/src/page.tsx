@@ -23,7 +23,6 @@ import {
   setHdr,
   setPluginKeep,
   setVblankDefault,
-  setVideo,
   toast,
   usePlugin,
 } from "./api";
@@ -201,27 +200,6 @@ function SettingsTab({ view, state }: { view: PluginView; state: State }) {
             })
           }
         />
-      </DialogControlsSection>
-      <DialogControlsSection>
-        <DialogControlsSectionHeader>Animations</DialogControlsSectionHeader>
-        {(["boot", "exit"] as const).map((kind) => (
-          <ToggleField
-            key={kind}
-            label={kind === "boot" ? "Boot animation" : "Exit animation"}
-            description={
-              (kind === "boot" ? "Before the game starts" : "When you leave the game") +
-              ". Off until switched on: then downloaded from steamdeckrepo.com"
-            }
-            checked={state.videos[kind]}
-            disabled={!!busy}
-            onChange={(on) =>
-              run("Video", async () => {
-                const r = await setVideo(kind, on);
-                if (!r.ok) toast(r.log || "failed");
-              })
-            }
-          />
-        ))}
       </DialogControlsSection>
     </Scroll>
   );

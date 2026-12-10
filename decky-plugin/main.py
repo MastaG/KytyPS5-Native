@@ -1,5 +1,5 @@
 # KytyPS5-Native Decky plugin, the root side: kernel settings, KytyPS5-Native and plugin updates from
-# GitHub releases, the games folder, boot and exit videos. Steam shortcuts are made by the frontend
+# GitHub releases, the games folder. Steam shortcuts are made by the frontend
 # (SteamClient lives there); this side remembers which shortcut belongs to which game.
 import asyncio
 import base64
@@ -105,11 +105,6 @@ PACKAGE_SHARE = "/usr/share/kytyps5-native"
 AUDIO_MODES = ("auto", "2", "6", "8")
 PATCH_CACHE = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "patches")
 PATCH_SOURCE = "https://raw.githubusercontent.com/TeeKay87/HEN-Cheats-Collection/master/cheats/"
-# Sony's PS5 boot and shutdown animations: not ours to ship, fetched from where fans host them.
-VIDEOS = {
-    "boot": "https://steamdeckrepo.com/post/download/YWW81",
-    "exit": "https://steamdeckrepo.com/post/download/n8v11",
-}
 # Recommended kernel settings (README, tools/bc250-amdgpu): GTT 14 GiB, KFD queues without CWSR.
 GRUB_CFG = "/etc/default/grub.d/kytyps5-native.cfg"
 MODPROBE_CONF = "/etc/modprobe.d/kytyps5-native.conf"
@@ -1635,7 +1630,7 @@ class Plugin:
         decky.logger.info("KytyPS5-Native plugin %s", decky.DECKY_PLUGIN_VERSION)
         # Nothing is scanned, written or downloaded at start: a game's add-ons are looked for when the
         # game is opened or launched in Steam (look_for_addons_at) or from its page here (find_addons),
-        # the videos when switched on, releases when Updates is pressed.
+        # releases when Updates is pressed.
         loop = asyncio.get_event_loop()
         loop.create_task(self._repair_helper())
 
@@ -1716,7 +1711,6 @@ class Plugin:
             "art_version": s.get("art_version", 1),
             "games": games,
             "gone": {k: v for k, v in known.items() if k not in {g["title_id"] for g in games} and v.get("appid")},
-            "videos": {k: os.path.exists(os.path.join(CONFIG_DIR, k + ".webm")) for k in VIDEOS},
             "hdr": not os.path.exists(SDR_FLAG),
             "plugins": _plugins_state(),
             "vblank": _vblank_read(VBLANK_DEFAULT) or "60",
@@ -2293,8 +2287,6 @@ class Plugin:
             decky.logger.error("hdr: %s", e)
             return {"ok": False, "log": str(e)}
 
-    # --- videos -----------------------------------------------------------------------------------
-
     async def set_plugin_keep(self, name, keep):
         """Leave this plugin on while a game runs (keep), or turn it off with the others."""
         installed = _plugin_names()
@@ -2312,32 +2304,3 @@ class Plugin:
             return {"ok": False, "log": str(e)}
         return {"ok": True}
 
-    async def set_video(self, kind, on):
-        path = os.path.join(CONFIG_DIR, kind + ".webm")
-        off = path + ".off"
-
-        s = _load()
-        kinds_off = set(s.get("videos_off", []))
-        kinds_off.discard(kind) if on else kinds_off.add(kind)
-        s["videos_off"] = sorted(kinds_off)
-        _save(s)
-
-        def work():
-            _mkdir_user(CONFIG_DIR)
-            if not on:
-                if os.path.exists(path):
-                    os.replace(path, off)
-                return {"ok": True}
-            if os.path.exists(off):
-                os.replace(off, path)
-            elif not os.path.exists(path):
-                tmp = path + ".part"
-                _get(VIDEOS[kind], tmp)
-                os.replace(tmp, path)
-            _chown(CONFIG_DIR)
-            return {"ok": True}
-        try:
-            return await asyncio.to_thread(work)
-        except Exception as e:
-            decky.logger.exception("video")
-            return {"ok": False, "log": str(e)}
