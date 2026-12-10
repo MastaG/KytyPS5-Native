@@ -232,10 +232,16 @@ export interface GamePad {
   shipped: Record<string, string>;
   values: Record<string, string>;
 }
-export const getGameControllers = callable<[titleId: string], { profiles: GamePad[]; game_running: boolean } | null>(
+export interface GamePads {
+  profiles: GamePad[];
+  game_running: boolean;
+  // The Kyty in use reads strengths per game.
+  game_strengths: boolean;
+}
+export const getGameControllers = callable<[titleId: string], GamePads | null>(
   "get_game_controllers",
 );
-// source null with target null: every line of this game for the kind.
+// titleId "": the line for every game. source null with target null: every line of that layer for the kind.
 export const setGameMapping = callable<[titleId: string, kind: string, source: string | null, target: string | null], Result>(
   "set_game_mapping",
 );

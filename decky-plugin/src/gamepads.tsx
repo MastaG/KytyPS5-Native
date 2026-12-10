@@ -1,12 +1,13 @@
 // A game's Controllers tab: its button mappings by kind of controller (Kyty's controller profiles,
 // ~/.config/KytyPS5-Native/controllers/<kind>, "<title id>.map.<source>=<target>"). A line here wins over the
 // game's shipped mapping (title-defaults) and over the line for every game; removing it brings those back.
-// Strengths are per kind for every game (no per-game form in the format): shown, changed on the Controllers page.
+// Laid out as the Home menu's controller pages: a kind of controller, "Applies to" this game or all games, its
+// strengths, its button mapping; each value says which layer it comes from. Strengths per game only with a Kyty that
+// reads them (game_strengths); before that they show the value for all games.
 import { DialogButton, DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field } from "@decky/ui";
 import { useEffect, useState } from "react";
-import { GameInfo, GamePad, getGameControllers, setGameMapping, toast } from "./api";
-import { openControllers } from "./routes";
-import { kindName } from "./controllers";
+import { GameInfo, GamePad, GamePads, getGameControllers, setController, setGameMapping, toast } from "./api";
+import { kindName, optionsWith, settingsOf, valueName } from "./controllers";
 
 // padProfiles.cpp kSources, kTargets.
 const SOURCES: [string, string][] = [
@@ -60,25 +61,18 @@ const TARGETS: [string, string][] = [
 ];
 const targetName = (t: string) => TARGETS.find(([v]) => v === t)?.[1] ?? t;
 
-// What the source gives without this game's line: the shipped mapping, else the every-game line, else the keymap.
-function under(p: GamePad, source: string): string {
-  if (p.shipped[source]) return `Default: ${targetName(p.shipped[source])} (this game's shipped setting)`;
-  if (p.every[source]) return `Default: ${targetName(p.every[source])} (every game)`;
-  return "Default (the keymap)";
-}
-
-function strengths(p: GamePad): string {
-  const v = p.values;
-  const pc = (k: string, unset: string) => (v[k] !== undefined ? (v[k] === "0" ? "off" : `${v[k]}%`) : unset);
-  const parts = [`vibration ${pc("vibration", "global")}`];
-  if (p.kind === "dualsense") parts.push(`triggers ${pc("trigger_effects", "global")}`, `speaker ${pc("speaker_volume", "global")}`);
-  if (p.kind === "steam") parts.push(`trackpad click ${pc("trackpad_click", "100%")}`);
-  return parts.join(", ");
+// What a control gives without a line in the layer shown, named as the Home menu names it.
+function under(p: GamePad, source: string, title: boolean): string {
+  if (title && p.shipped[source]) return `Game default: ${targetName(p.shipped[source])}`;
+  if (title && p.every[source]) return `All games: ${targetName(p.every[source])}`;
+  return "Default";
 }
 
 export function ControllersTab({ game }: { game: GameInfo }) {
-  const [data, setData] = useState<{ profiles: GamePad[]; game_running: boolean } | null | undefined>(undefined);
+  const [data, setData] = useState<GamePads | null | undefined>(undefined);
   const [kind, setKind] = useState("");
+  // As the Home menu's "Applies to": this game's lines, or the lines for all games.
+  const [title, setTitle] = useState(true);
   const load = () =>
     getGameControllers(game.title_id).then((d) => {
       setData(d);
@@ -91,33 +85,26 @@ export function ControllersTab({ game }: { game: GameInfo }) {
   if (!data) return <Field label={data === null ? "Not a game" : "Loading..."} />;
   const p = data.profiles.find((x) => x.kind === kind) ?? data.profiles[0];
   const off = data.game_running;
+  const layer = title ? p.game : p.every;
+  const own = Object.keys(layer).length;
 
-  const change = async (source: string | null, target: string | null) => {
-    if (source)
-      setData((d) =>
-        d && {
-          ...d,
-          profiles: d.profiles.map((x) => {
-            if (x.kind !== p.kind) return x;
-            const g = { ...x.game };
-            if (target === null) delete g[source];
-            else g[source] = target;
-            return { ...x, game: g };
-          }),
-        },
-      );
-    const r = await setGameMapping(game.title_id, p.kind, source, target);
+  const mapping = async (source: string | null, target: string | null) => {
+    const r = await setGameMapping(title ? game.title_id : "", p.kind, source, target);
     if (!r.ok) toast(r.log || "failed", game.name);
     load();
   };
-  const own = Object.keys(p.game).length;
+  const strength = async (key: string, value: string | null) => {
+    const r = await setController(p.kind, key, value);
+    if (!r.ok) toast(r.log || "failed", game.name);
+    load();
+  };
 
   return (
     <>
       <DialogControlsSection>
         <DropdownItem
           label="Controller"
-          description="Mappings are kept per kind of controller. Only the controls a controller has apply"
+          description="Settings are kept per kind of controller. Only the controls a controller has apply"
           rgOptions={data.profiles.map((x) => ({
             data: x.kind,
             label: kindName(x.kind) + (Object.keys(x.game).length ? ` (${Object.keys(x.game).length} for this game)` : ""),
@@ -125,36 +112,83 @@ export function ControllersTab({ game }: { game: GameInfo }) {
           selectedOption={p.kind}
           onChange={(o) => setKind(o.data)}
         />
-        <Field label="Strength for every game" description={`${strengths(p)}. Set per kind of controller, not per game`} childrenContainerWidth="fixed">
-          <DialogButton onClick={() => openControllers()} style={{ minWidth: "11em" }}>
-            Change
-          </DialogButton>
-        </Field>
-        {off && <Field label="A game is running" description="Change mappings in its Home menu, or here after the game" />}
+        <DropdownItem
+          label="Applies to"
+          description={
+            title
+              ? "A line for this game wins over the game's default and the one for all games; Default brings those back"
+              : "Every game without a line of its own"
+          }
+          rgOptions={[
+            { data: "game", label: `This game (${game.title_id})` },
+            { data: "all", label: "All games" },
+          ]}
+          selectedOption={title ? "game" : "all"}
+          onChange={(o) => setTitle(o.data === "game")}
+        />
+        {off && <Field label="A game is running" description="Change these in its Home menu, or here after the game" />}
       </DialogControlsSection>
       <DialogControlsSection>
-        <DialogControlsSectionHeader>Buttons for this game</DialogControlsSectionHeader>
+        <DialogControlsSectionHeader>{kindName(p.kind)}</DialogControlsSectionHeader>
+        {settingsOf(p.kind).map((s) => {
+          const every = p.values[s.key] ?? "";
+          // This game: until the Kyty in use reads strengths per game (data.game_strengths), the value for all games,
+          // read-only. Per-game strength lines are not written before that.
+          if (title)
+            return (
+              <DropdownItem
+                key={s.key}
+                label={s.label}
+                description={`${s.desc}. For all games in the Kyty installed (no per-game form yet): change it under All games`}
+                rgOptions={[{ data: "", label: every ? `All games: ${valueName(s, every)}` : s.unset }]}
+                selectedOption=""
+                disabled
+              />
+            );
+          return (
+            <DropdownItem
+              key={s.key}
+              label={s.label}
+              description={s.desc}
+              rgOptions={[{ data: "", label: s.unset }, ...optionsWith(s, every).map(([data, l]) => ({ data, label: l }))]}
+              selectedOption={every}
+              disabled={off}
+              onChange={(o) => strength(s.key, o.data || null)}
+            />
+          );
+        })}
+      </DialogControlsSection>
+      <DialogControlsSection>
+        <DialogControlsSectionHeader>{title ? "Button mapping for this game" : "Button mapping for all games"}</DialogControlsSectionHeader>
         {SOURCES.map(([source, label]) => {
-          const value = p.game[source] ?? "";
+          const value = layer[source] ?? "";
           const opts = value && !TARGETS.some(([v]) => v === value) ? [...TARGETS, [value, `${value} (set by hand)`] as [string, string]] : TARGETS;
           return (
             <DropdownItem
               key={source}
               label={label}
-              rgOptions={[{ data: "", label: under(p, source) }, ...opts.map(([data, l]) => ({ data, label: l }))]}
+              rgOptions={[{ data: "", label: under(p, source, title) }, ...opts.map(([data, l]) => ({ data, label: l }))]}
               selectedOption={value}
               disabled={off}
-              onChange={(o) => change(source, o.data || null)}
+              onChange={(o) => mapping(source, o.data || null)}
             />
           );
         })}
         {own > 0 && (
-          <Field label="Reset" description={`Remove this game's ${own} mapping${own > 1 ? "s" : ""} for ${kindName(p.kind)}`} childrenContainerWidth="fixed">
-            <DialogButton disabled={off} onClick={() => change(null, null)} style={{ minWidth: "11em" }}>
+          <Field
+            label={title ? "Reset this game's mapping" : "Reset the mapping for all games"}
+            description={`${own} line${own > 1 ? "s" : ""} for ${kindName(p.kind)}`}
+            childrenContainerWidth="fixed"
+          >
+            <DialogButton disabled={off} onClick={() => mapping(null, null)} style={{ minWidth: "11em" }}>
               Reset
             </DialogButton>
           </Field>
         )}
+        <Field
+          label="L2 / R2 at a percentage"
+          description="A button gives that pull, a trigger is scaled to it. Default: the input settings' mapping. Applies from the next game start"
+        />
       </DialogControlsSection>
     </>
   );

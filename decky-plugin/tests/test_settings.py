@@ -497,5 +497,11 @@ class Controllers(unittest.TestCase):
         self.assertTrue(asyncio.run(p.set_game_mapping("PPSA07631", "steam", None, None))["ok"])  # reset
         with open(path) as f:
             self.assertEqual(f.read(), "# header\nvibration=30\nmap.LeftPaddle1=Cross\nPPSA00002.map.South=Circle\n")
+        # All games: "map.<source>=", its own reset leaves the game lines alone.
+        self.assertTrue(asyncio.run(p.set_game_mapping("", "steam", "South", "Cross"))["ok"])
+        self.assertTrue(asyncio.run(p.set_game_mapping("", "steam", None, None))["ok"])
+        with open(path) as f:
+            self.assertEqual(f.read(), "# header\nvibration=30\nPPSA00002.map.South=Circle\n")
+        self.assertFalse(asyncio.run(p.get_game_controllers("PPSA07631"))["game_strengths"])
         self.running = True
         self.assertFalse(asyncio.run(p.set_game_mapping("PPSA07631", "steam", "South", "L2"))["ok"])

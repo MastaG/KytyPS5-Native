@@ -2641,13 +2641,17 @@ class Plugin:
                             "shipped": {str(k): str(v) for k, v in shipped.items() if k in PAD_SOURCES},
                             "values": {k: keys[k] for k in (*PAD_PERCENT, *PAD_SWITCHES) if k in keys}})
             return out
-        return {"profiles": await asyncio.to_thread(work), "game_running": await asyncio.to_thread(_game_running)}
+        # Strengths per game: not in the profile format yet (the pad session adds them); offered only when the Kyty
+        # in use reads them.
+        return {"profiles": await asyncio.to_thread(work), "game_running": await asyncio.to_thread(_game_running),
+                "game_strengths": False}
 
     async def set_game_mapping(self, title_id, kind, source, target):
-        """One source's mapping for one game ("<title id>.map.<source>=<target>"); None removes the line (the shipped
-        mapping or the every-game one applies again). source None with target None removes all of this game's lines
+        """One source's mapping for one game ("<title id>.map.<source>=<target>"), or with title id "" for every game
+        ("map.<source>="), as the Home menu's "Applies to" does; None removes the line (for a game: the shipped
+        mapping or the every-game one applies again). source None with target None removes every line of that layer
         for the kind. Refused while a game runs."""
-        if not isinstance(title_id, str) or not TITLE_ID.fullmatch(title_id) or \
+        if not isinstance(title_id, str) or not (title_id == "" or TITLE_ID.fullmatch(title_id)) or \
                 not isinstance(kind, str) or not PAD_KIND.fullmatch(kind):
             return {"ok": False, "log": "not a game or not a kind of controller"}
         if source is not None and source not in PAD_SOURCES:
@@ -2658,9 +2662,10 @@ class Plugin:
             return {"ok": False, "log": "a game is running: change it in the game's Home menu, or after the game"}
         path = os.path.join(PAD_DIR, kind)
         def work():
-            sources = [source] if source is not None else list(_pad_maps(path, title_id)[1])
+            every, game = _pad_maps(path, title_id)
+            sources = [source] if source is not None else list(game if title_id else every)
             for s in sources:
-                _keys_write(path, f"{title_id}.map.{s}", target)
+                _keys_write(path, f"{title_id}.map.{s}" if title_id else f"map.{s}", target)
         try:
             await asyncio.to_thread(work)
         except OSError as e:

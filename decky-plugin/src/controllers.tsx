@@ -6,63 +6,72 @@ import { useEffect, useState } from "react";
 import { PadProfile, getControllers, setController, toast } from "./api";
 import { Screen, Scroll } from "./page";
 
-type Setting = { key: string; label: string; desc: string; unset: string; opts: [string, string][] };
+export type Setting = { key: string; label: string; desc: string; unset: string; opts: [string, string][] };
 
 const pct = (...v: number[]): [string, string][] => v.map((n) => [String(n), n === 0 ? "Off" : `${n}%`]);
-const SWITCH: [string, string][] = [
-  ["1", "On"],
-  ["0", "Off"],
-];
-const VIBRATION: Setting = {
+const VIBRATION = (label: string): Setting => ({
   key: "vibration",
-  label: "Vibration",
+  label,
   desc: "Rumble and haptics strength for these controllers",
-  unset: "Global setting",
+  unset: "Default (global setting)",
   opts: pct(0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100),
+});
+const SPEAKER: Setting = {
+  key: "speaker_volume",
+  label: "Speaker volume",
+  desc: "The controller's speaker (on a Steam Controller, the sound on the grips); 100% is the PS5 slider's middle",
+  unset: "Default (global setting)",
+  opts: pct(0, 25, 50, 75, 100, 125, 150, 200),
 };
-const SETTINGS: Record<string, Setting[]> = {
+// The rows of the Home menu's controller page, by kind, with its names.
+export const SETTINGS: Record<string, Setting[]> = {
   steam: [
-    VIBRATION,
+    VIBRATION("Haptics strength"),
+    {
+      key: "grip_speaker",
+      label: "Speaker on grips",
+      desc: "Steam Controller (2026): the game's controller speaker plays on the grips instead of the main output",
+      unset: "Default (the flag KYTY_STEAM_GRIP_SPEAKER, off)",
+      opts: [
+        ["1", "On"],
+        ["0", "Off"],
+      ],
+    },
+    SPEAKER,
+    {
+      key: "receiver_mono",
+      label: "Receiver audio",
+      desc: "Steam Controller (2026) over the wireless receiver: 8 kHz mono to both grips keeps more of a voice than 4 kHz stereo",
+      unset: "Default (the flag KYTY_STEAM_GRIP_PUCK_MONO, 4 kHz stereo)",
+      opts: [
+        ["1", "8 kHz mono"],
+        ["0", "4 kHz stereo"],
+      ],
+    },
     {
       key: "trackpad_click",
-      label: "Trackpad click",
+      label: "Trackpad click feedback",
       desc: "The click felt on a trackpad press",
       unset: "Default (100%)",
       opts: pct(0, 25, 50, 75, 100, 150, 200),
     },
-    {
-      key: "grip_speaker",
-      label: "Speaker sound on the grips",
-      desc: "Steam Controller (2026): the game's controller speaker plays on the grips instead of the main output",
-      unset: "Default (the flag KYTY_STEAM_GRIP_SPEAKER, off)",
-      opts: SWITCH,
-    },
-    {
-      key: "receiver_mono",
-      label: "Mono over the receiver",
-      desc: "Steam Controller (2026): over the wireless receiver, 8 kHz mono to both grips instead of 4 kHz stereo; keeps more of a voice",
-      unset: "Default (the flag KYTY_STEAM_GRIP_PUCK_MONO, off)",
-      opts: SWITCH,
-    },
   ],
   dualsense: [
-    VIBRATION,
+    VIBRATION("Vibration strength"),
     {
       key: "trigger_effects",
-      label: "Trigger effects",
+      label: "Adaptive trigger strength",
       desc: "Adaptive trigger strength",
-      unset: "Global setting",
+      unset: "Default (global setting)",
       opts: pct(0, 25, 33, 50, 66, 75, 100),
     },
-    {
-      key: "speaker_volume",
-      label: "Speaker volume",
-      desc: "The controller's speaker; 100% is the PS5 slider's middle",
-      unset: "Global setting",
-      opts: pct(0, 25, 50, 75, 100, 125, 150, 200),
-    },
+    SPEAKER,
   ],
 };
+export const settingsOf = (kind: string) => SETTINGS[kind] ?? [VIBRATION("Vibration strength")];
+export const optionsWith = (s: Setting, value: string): [string, string][] =>
+  value && !s.opts.some(([v]) => v === value) ? [...s.opts, [value, `${value} (set by hand)`]] : s.opts;
+export const valueName = (s: Setting, value: string) => s.opts.find(([v]) => v === value)?.[1] ?? value;
 
 export const kindName = (kind: string) =>
   ({ steam: "Steam Controllers", dualsense: "DualSense controllers", xbox: "Xbox controllers" })[kind] ??
@@ -119,10 +128,9 @@ export function ControllersPage() {
         {data.profiles.map((p) => (
           <DialogControlsSection key={p.kind}>
             <DialogControlsSectionHeader>{kindName(p.kind)}</DialogControlsSectionHeader>
-            {(SETTINGS[p.kind] ?? [VIBRATION]).map((s) => {
+            {settingsOf(p.kind).map((s) => {
               const value = p.values[s.key] ?? "";
-              const opts =
-                value && !s.opts.some(([v]) => v === value) ? [...s.opts, [value, `${value} (set by hand)`] as [string, string]] : s.opts;
+              const opts = optionsWith(s, value);
               return (
                 <DropdownItem
                   key={s.key}
