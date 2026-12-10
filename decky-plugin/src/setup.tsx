@@ -41,7 +41,7 @@ export function Action(props: { label: string; description?: string; button: str
 const kytyUpdate = (state: State, release: Release | null) =>
   state.kyty_source === "plugin" && !!release?.kyty_url && release.tag !== state.kyty_version;
 const pluginUpdate = (state: State, release: Release | null) =>
-  !!release?.plugin_url && !!state.plugin_release && release.tag !== state.plugin_release;
+  !!release?.plugin_url && !!state.plugin_release && !state.plugin_local && release.tag !== state.plugin_release;
 
 export function kytyFrom(state: State): string {
   return state.kyty_source === "appimage"
@@ -203,6 +203,12 @@ export function SetupRows({ view, state }: { view: PluginView; state: State }) {
           disabled={!!busy || state.game_running}
           onClick={install}
         />
+      ) : state.plugin_local && state.kyty_source !== "plugin" ? (
+        <Field
+          label="Updates"
+          description={`Nothing to update here: Kyty comes from ${state.kyty_source === "package" ? "the package (pacman updates it)" : "the AppImage"}, and this plugin is a local build (${state.plugin_release}), which GitHub's releases would replace`}
+          focusable
+        />
       ) : (
         <Action
           label="Updates"
@@ -212,7 +218,9 @@ export function SetupRows({ view, state }: { view: PluginView; state: State }) {
               : release && !release.error
                 ? "Up to date"
                 : state.kyty_source === "plugin"
-                  ? "Looked for only when asked"
+                  ? state.plugin_local
+                    ? `Kyty only, looked for when asked; this plugin is a local build (${state.plugin_release})`
+                    : "Looked for only when asked"
                   : "This plugin's own: Kyty itself updates with its source"
           }
           button={busy === "Update" ? "Updating..." : busy === "Check" ? "Checking..." : kyty || plugin ? "Update" : "Check"}

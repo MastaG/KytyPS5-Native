@@ -41,6 +41,8 @@ ART_CACHE = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "art")
 # tagged nightly-YYYY-MM-DD-<sha>). Kyty and the plugin update from the channel set in the settings.
 CHANNELS = ("stable", "nightly")
 NIGHTLY_PREFIX = "nightly-"
+# A stable release's tag (the nightly ones start with NIGHTLY_PREFIX).
+STABLE_PREFIX = "KytyPS5-Native-"
 # The Kyty an install replaced, one copy: rollback_kyty swaps it back.
 KYTY_PREV = KYTY_DIR + ".prev"
 # Where the BC-250 AppImage copies its program and runs it from (packaging/appimage/AppRun), refreshed
@@ -329,6 +331,19 @@ def _fetch_release(channel):
         raise RuntimeError("no nightly release")
     rels.sort(key=lambda r: r.get("published_at") or r.get("created_at") or "", reverse=True)
     return _release_info(rels[0])
+
+
+def _release_tag(tag):
+    """Whether a RELEASE file names one of the channels' releases. Anything else (a build of a branch,
+    e.g. "trophies-526b73d98") is a local build: GitHub's releases are not newer versions of it, and
+    updating would replace it with a different line's plugin."""
+    return tag.startswith((STABLE_PREFIX, NIGHTLY_PREFIX)) and len(tag) > len(STABLE_PREFIX)
+
+
+def _plugin_release():
+    """The plugin's RELEASE and whether it is a local build ("" counts as neither: not compared)."""
+    tag = _read(os.path.join(decky.DECKY_PLUGIN_DIR, "RELEASE"))
+    return tag, bool(tag) and not _release_tag(tag)
 
 
 def _update_flag(tag, newer):
@@ -1757,6 +1772,10 @@ class Plugin:
             g["addons_on"] = sum(r["on"] for r in rows)
             g["patches_on"] = len(s.get("patches", {}).get(g["title_id"], {}).get("on", []))
         kyty = _kyty()
+        release, local = _plugin_release()
+        # Nothing here can be updated from GitHub: a notice left by an earlier check would be wrong.
+        if local and kyty["source"] != "plugin" and os.path.exists(UPDATE_FLAG):
+            await asyncio.to_thread(_update_flag, "", False)
         return {
             "kyty_dir": kyty["dir"],
             "runner": kyty["runner"],
@@ -1771,7 +1790,8 @@ class Plugin:
             "kyty_installed": bool(kyty["source"]),
             "helper": _run("systemctl", "is-active", "kyty-lodhw.service")[1] == "active",
             "plugin_version": decky.DECKY_PLUGIN_VERSION,
-            "plugin_release": _read(os.path.join(decky.DECKY_PLUGIN_DIR, "RELEASE")),
+            "plugin_release": release,
+            "plugin_local": local,
             "home": HOME,
             "games_dir": folder,
             "games_dir_state": folder_state,
@@ -1799,9 +1819,9 @@ class Plugin:
         # Any other tag is an update, older ones too: switching the channel goes to its release. The
         # AppImage's Kyty has its own releases and updates: only the plugin's own install is compared.
         kyty = _read(os.path.join(KYTY_DIR, "VERSION")) if _kyty()["source"] == "plugin" else ""
-        plugin = _read(os.path.join(decky.DECKY_PLUGIN_DIR, "RELEASE"))
+        plugin, local = _plugin_release()
         newer = (kyty and rel["kyty_url"] and rel["tag"] != kyty) or \
-                (plugin and rel["plugin_url"] and rel["tag"] != plugin)
+                (plugin and not local and rel["plugin_url"] and rel["tag"] != plugin)
         # Only the set channel's release is offered when a game starts.
         if channel == _channel():
             _update_flag(rel["tag"], newer)

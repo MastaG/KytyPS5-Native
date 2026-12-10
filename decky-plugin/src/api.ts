@@ -32,6 +32,8 @@ export interface State {
   helper: boolean;
   plugin_version: string;
   plugin_release: string;
+  // RELEASE names no release of a channel (a branch build): GitHub's releases are not offered for it.
+  plugin_local: boolean;
   home: string;
   games_dir: string;
   games_dir_state: "ok" | "empty" | "missing";

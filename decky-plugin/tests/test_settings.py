@@ -250,6 +250,14 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ReleaseTag(unittest.TestCase):
+    def test_release_tags(self):
+        for tag in ("KytyPS5-Native-2026-12-06-3c09c3f", "nightly-2026-12-09-abc1234"):
+            self.assertTrue(main._release_tag(tag), tag)
+        for tag in ("trophies-526b73d98", "trophies-flags-wip", "KytyPS5-Native-", "", "local"):
+            self.assertFalse(main._release_tag(tag), tag)
+
+
 class DumpFormat(unittest.TestCase):
     def test_formats(self):
         d = tempfile.mkdtemp(dir=TMP)
