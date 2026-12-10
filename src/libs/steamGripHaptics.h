@@ -26,6 +26,15 @@ bool SpeakerEnabled(int controller);
 // Whether `controller` is a Steam Controller (2026) by USB or dongle and grip haptics are on (KYTY_STEAM_GRIP_HAPTICS
 // not 0): the pad menu offers the grip rows for it.
 bool Supported(int controller);
+// Whether `controller` is a Steam Controller (2026) on the wireless receiver (28DE:1304) with grip haptics on.
+bool OnReceiver(int controller);
+// Whether its grips get 8 kHz mono (report 0x89) over the receiver instead of 4 kHz stereo (0x88): the pad menu's
+// "Receiver audio" (receiver_mono in the profile), else KYTY_STEAM_GRIP_PUCK_MONO=1. Off by default. Read when the
+// grip sender starts.
+bool ReceiverMono(int controller);
+// The grip sender of `controller` stops and starts again with the current settings at the next sound (a gap of
+// ~0.2 s), e.g. after "Receiver audio" changed. Nothing happens for a pad without a sender.
+void Restart(int controller);
 // Whether the grips played haptics in the last 250 ms (the pad's rumble motors are left alone meanwhile).
 bool Busy(int controller);
 // A haptic tick on one side of a Steam Controller (2026) (side 1 left, 2 right: SDL's controller_structs.h), the

@@ -527,7 +527,13 @@ bool Claims(int controller) {
 	}
 	std::lock_guard lock(g_mutex);
 	if (auto it = g_grips.find(controller); it != g_grips.end()) {
-		return !it->second->failed.load();
+		if (it->second->failed.load() || it->second->running.load()) {
+			return !it->second->failed.load();
+		}
+		// Restart() stopped it while the pad stays connected: claimed again below with the current settings.
+		StopLocked(it->second);
+		g_grips.erase(it);
+		g_claims.erase(controller);
 	}
 	if (auto it = g_claims.find(controller); it != g_claims.end()) {
 		return false; // asked before: not a Steam Controller (2026), or its grip sender stopped
@@ -567,7 +573,7 @@ bool Claims(int controller) {
 	g->controller = controller;
 	g->path       = path;
 	g->pid        = product;
-	g->mono       = product != kTritonUsb && PuckMono();
+	g->mono       = product != kTritonUsb && ReceiverMono(controller);
 	g->rate       = product == kTritonUsb || g->mono ? 8000 : 4000;
 	g->format     = product == kTritonUsb || g->mono ? 8 : 9;
 	DumpOpen(g.get());
@@ -592,6 +598,22 @@ bool Supported(int controller) {
 	const auto     id      = static_cast<SDL_JoystickID>(controller);
 	const uint16_t product = SDL_GetGamepadProductForID(id);
 	return SDL_GetGamepadVendorForID(id) == kValve && (product == kTritonUsb || product == kTritonDongle);
+}
+
+bool OnReceiver(int controller) {
+	return Supported(controller) && SDL_GetGamepadProductForID(static_cast<SDL_JoystickID>(controller)) == kTritonDongle;
+}
+
+bool ReceiverMono(int controller) {
+	const int menu = PadProfiles::OptionValue(controller, PadProfiles::Option::ReceiverMono);
+	return menu < 0 ? PuckMono() : menu == 1;
+}
+
+void Restart(int controller) {
+	std::lock_guard lock(g_mutex);
+	if (auto it = g_grips.find(controller); it != g_grips.end() && !it->second->failed.load()) {
+		it->second->running = false; // ends within one period; the next Claims joins it and starts a new one
+	}
 }
 
 uint64_t Queue(int controller, const float* stereo, uint32_t frames, uint32_t freq, bool speaker) {

@@ -56,7 +56,7 @@ namespace {
 constexpr std::array<const char*, static_cast<size_t>(Strength::Count)> kStrengthKeys = {
     "vibration", "trigger_effects", "speaker_volume", "trackpad_click"};
 constexpr std::array<int, static_cast<size_t>(Strength::Count)> kStrengthMax = {100, 100, 200, 200};
-constexpr std::array<const char*, static_cast<size_t>(Option::Count)> kOptionKeys = {"grip_speaker"};
+constexpr std::array<const char*, static_cast<size_t>(Option::Count)> kOptionKeys = {"grip_speaker", "receiver_mono"};
 // Bounds: profiles kept (kinds seen in this run), mapping lines per layer, lines of other games kept per file.
 constexpr size_t kMaxProfiles   = 16;
 constexpr size_t kMaxMapLines   = 64;

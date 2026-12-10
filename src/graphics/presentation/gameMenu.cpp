@@ -128,7 +128,7 @@ void ActivateControllers(int selected, int step) {
 // strengths and the mapping belong to the kind (every Steam Controller, every DualSense, ...) and are saved at once
 // (libs/padProfiles.h).
 namespace Profiles = Libs::Controller::PadProfiles;
-enum class PadRow : uint8_t { Player, Vibration, Triggers, GripSpeaker, Speaker, Click, Mapping, Back };
+enum class PadRow : uint8_t { Player, Vibration, Triggers, GripSpeaker, Speaker, Receiver, Click, Mapping, Back };
 constexpr int kVibrationSteps[] = {-1, 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
 constexpr int kTriggerSteps[]   = {-1, 0, 25, 50, 75, 100};
 constexpr int kSpeakerSteps[]   = {-1, 0, 5, 12, 25, 42, 70, 100, 150, 200};
@@ -159,6 +159,9 @@ std::vector<PadRow> PadPageRows(int id) {
 		}
 		if (Libs::Controller::SteamGrip::SpeakerEnabled(id)) {
 			rows.push_back(PadRow::Speaker);
+		}
+		if (Libs::Controller::SteamGrip::OnReceiver(id)) {
+			rows.push_back(PadRow::Receiver);
 		}
 		rows.push_back(PadRow::Click);
 	}
@@ -238,10 +241,13 @@ void StepPadRow(int id, PadRow row, int step) {
 		                      : row == PadRow::Click    ? StepIn(kClickSteps, value, s)
 		                                                : StepIn(kSpeakerSteps, value, s);
 		Profiles::SetStrengthPercent(id, strength, next);
-	} else if (row == PadRow::GripSpeaker) {
+	} else if (row == PadRow::GripSpeaker || row == PadRow::Receiver) {
 		constexpr int kSwitchSteps[] = {-1, 0, 1}; // default (env), off, on
-		const auto    option         = Profiles::Option::GripSpeaker;
+		const auto option = row == PadRow::GripSpeaker ? Profiles::Option::GripSpeaker : Profiles::Option::ReceiverMono;
 		Profiles::SetOptionValue(id, option, StepIn(kSwitchSteps, Profiles::OptionValue(id, option), step == 0 ? 1 : step));
+		if (row == PadRow::Receiver) {
+			Libs::Controller::SteamGrip::Restart(id); // the report format is chosen when the grip sender starts
+		}
 	}
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
@@ -919,6 +925,14 @@ void DrawGameMenu(vk::Extent2D extent) {
 					row(i, "Speaker on grips", value < 0 ? (on ? "< Default (On) >" : "< Default (Off) >")
 					                         : value == 1 ? "< On >"
 					                                      : "< Off >");
+					break;
+				}
+				case PadRow::Receiver: {
+					const int  value = Profiles::OptionValue(state.pad, Profiles::Option::ReceiverMono);
+					const bool mono  = Libs::Controller::SteamGrip::ReceiverMono(state.pad);
+					row(i, "Receiver audio", value < 0 ? (mono ? "< Default (8 kHz mono) >" : "< Default (4 kHz stereo) >")
+					                       : value == 1 ? "< 8 kHz mono >"
+					                                    : "< 4 kHz stereo >");
 					break;
 				}
 				case PadRow::Speaker:
