@@ -197,8 +197,8 @@ export async function updatePlugin(release: Release) {
   const decky = (window as any).DeckyBackend;
   if (decky?.call) {
     await decky.call("utilities/install_plugin", release.plugin_url!, "KytyPS5-Native", release.tag, "", 2);
-    // This panel is the old version's: wait for the new one (the user confirms Decky's prompt first)
-    // and have Decky show it in its place, as when the panel is opened.
+    // This view is the old version's: wait for the new one (the user confirms Decky's prompt first)
+    // and, if Decky's panel shows this plugin, have it show the new one, as when the panel is opened.
     for (let i = 0; i < 60; i++) {
       await new Promise((r) => setTimeout(r, 2000));
       try {

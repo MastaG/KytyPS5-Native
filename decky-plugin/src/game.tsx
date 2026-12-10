@@ -532,9 +532,9 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
         label="HDR"
         description={
           game.hdr_per_game
-            ? "HDR10 when Steam's display outputs HDR. Like all games follows the HDR switch in the panel. " +
+            ? "HDR10 when Steam's display outputs HDR. Like all games follows the HDR switch on the plugin page's Settings tab. " +
               "Applies from the game's next start"
-            : "This Kyty's launch script only knows the HDR switch for all games (in the panel); a newer one " +
+            : "This Kyty's launch script only knows the HDR switch for all games (Settings tab); a newer one " +
               "reads this setting"
         }
         disabled={!game.hdr_per_game}

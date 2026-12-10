@@ -1,7 +1,7 @@
 // The game's page from the game's own menu in the library (the one on the Options button): an item
 // above "Properties...". Steam has no interface for this, so its menu component is looked up among
 // its modules and what it renders gets one more item. Whatever does not look as expected leaves the
-// menu as it was: the page stays reachable from the plugin's panel.
+// menu as it was: the page stays reachable from the plugin's page.
 import { MenuItem, afterPatch, fakeRenderComponent, findInReactTree, findModuleByExport } from "@decky/ui";
 import { openGame } from "./routes";
 

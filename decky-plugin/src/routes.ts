@@ -2,7 +2,7 @@
 import { Navigation } from "@decky/ui";
 
 export const PAGE = "/kytyps5-native";
-// The page opens on the tab named after it (games, display), on the games without one.
+// The page opens on the tab named after it (games, settings, setup, plugins), on the games without one.
 export const PAGE_ROUTE = `${PAGE}/:tab?`;
 export const GAME_PAGE = `${PAGE}/game/:titleId`;
 

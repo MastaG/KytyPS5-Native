@@ -1,8 +1,8 @@
-// The plugin's own page: tabs for the games and the display. Each game has a page of its own
-// (game.tsx); the system side (version, updates, kernel config) is in the side panel.
+// The plugin's own page, in four tabs: the games, the settings for every game, Kyty itself (Setup) and
+// the other Decky plugins. Each game has a page of its own (game.tsx), also reached from the game's
+// page in Steam.
 import {
   DialogBody,
-  DialogButton,
   DialogControlsSection,
   DialogControlsSectionHeader,
   DropdownItem,
@@ -28,6 +28,7 @@ import {
   usePlugin,
 } from "./api";
 import { openGame } from "./routes";
+import { Action, SetupRows } from "./setup";
 import { setTrophiesInSteam, showTrophies } from "./trophies";
 
 // Under Steam's header, by the size Steam sets for it. A page that scrolls by itself also ends above
@@ -51,17 +52,6 @@ const Scroll = ({ children }: { children: ReactNode }) => (
   </div>
 );
 
-// A row with its action on a button at the right.
-function Action(props: { label: string; description?: string; button: string; disabled?: boolean; onClick: () => void }) {
-  return (
-    <Field label={props.label} description={props.description} childrenContainerWidth="fixed">
-      <DialogButton disabled={props.disabled} onClick={props.onClick} style={{ minWidth: "11em" }}>
-        {props.button}
-      </DialogButton>
-    </Field>
-  );
-}
-
 function GamesTab({ view, state }: { view: PluginView; state: State }) {
   const total = state.games.reduce((sum, g) => sum + g.size, 0);
   return (
@@ -74,7 +64,7 @@ function GamesTab({ view, state }: { view: PluginView; state: State }) {
               ? `${state.games.length} ${state.games.length === 1 ? "game" : "games"}, ${gigabytes(total)}`
               : "Games"}
         </DialogControlsSectionHeader>
-        {!state.kyty_installed && <Field label="Install KytyPS5-Native first" description="In the plugin's side panel" focusable />}
+        {!state.kyty_installed && <Field label="Install KytyPS5-Native first" description="On the Setup tab" focusable />}
         {state.games.map((g) => (
           <Field
             key={g.title_id}
@@ -138,7 +128,8 @@ const AUDIO_MODES: [string, string][] = [
   ["8", "7.1"],
 ];
 
-function DisplayTab({ view, state }: { view: PluginView; state: State }) {
+// The settings for every game; a game's own page can set some of them for that game.
+function SettingsTab({ view, state }: { view: PluginView; state: State }) {
   const { busy, run } = view;
   return (
     <Scroll>
@@ -168,6 +159,25 @@ function DisplayTab({ view, state }: { view: PluginView; state: State }) {
           onChange={(option) =>
             run("Refresh rate", async () => {
               const r = await setVblankDefault(option.data);
+              if (!r.ok) toast(r.log || "failed");
+            })
+          }
+        />
+      </DialogControlsSection>
+      <DialogControlsSection>
+        <DialogControlsSectionHeader>Audio</DialogControlsSectionHeader>
+        <DropdownItem
+          label="Output channels"
+          description={
+            "How many speakers games are told the output has, for every game (a game's page can set its own). " +
+            "Auto follows the output device, so Steam's 5.1 or 7.1 setting. Applies from the next game start"
+          }
+          rgOptions={AUDIO_MODES.map(([data, label]) => ({ data, label }))}
+          selectedOption={state.audio}
+          disabled={!!busy}
+          onChange={(option) =>
+            run("Audio", async () => {
+              const r = await setAudioDefault(option.data);
               if (!r.ok) toast(r.log || "failed");
             })
           }
@@ -217,28 +227,12 @@ function DisplayTab({ view, state }: { view: PluginView; state: State }) {
   );
 }
 
-function AudioTab({ view, state }: { view: PluginView; state: State }) {
-  const { busy, run } = view;
+function SetupTab({ view, state }: { view: PluginView; state: State }) {
   return (
     <Scroll>
       <DialogControlsSection>
-        <DialogControlsSectionHeader>Audio</DialogControlsSectionHeader>
-        <DropdownItem
-          label="Output channels"
-          description={
-            "How many speakers games are told the output has, for every game (a game's page can set its own). " +
-            "Auto follows the output device, so Steam's 5.1 or 7.1 setting. Applies from the next game start"
-          }
-          rgOptions={AUDIO_MODES.map(([data, label]) => ({ data, label }))}
-          selectedOption={state.audio}
-          disabled={!!busy}
-          onChange={(option) =>
-            run("Audio", async () => {
-              const r = await setAudioDefault(option.data);
-              if (!r.ok) toast(r.log || "failed");
-            })
-          }
-        />
+        <DialogControlsSectionHeader>KytyPS5-Native</DialogControlsSectionHeader>
+        <SetupRows view={view} state={state} />
       </DialogControlsSection>
     </Scroll>
   );
@@ -279,10 +273,12 @@ function PluginsTab({ view, state }: { view: PluginView; state: State }) {
   );
 }
 
+const TAB_IDS = ["games", "settings", "setup", "plugins"];
+
 export function Page() {
   const view = usePlugin();
   const asked = useParams<{ tab?: string }>().tab;
-  const [tab, setTab] = useState(asked === "display" ? asked : "games");
+  const [tab, setTab] = useState(asked && TAB_IDS.includes(asked) ? asked : "games");
   const state = view.state;
   if (!state)
     return (
@@ -299,8 +295,8 @@ export function Page() {
         onShowTab={setTab}
         tabs={[
           { id: "games", title: "Games", content: <GamesTab view={view} state={state} /> },
-          { id: "display", title: "Display", content: <DisplayTab view={view} state={state} /> },
-          { id: "audio", title: "Audio", content: <AudioTab view={view} state={state} /> },
+          { id: "settings", title: "Settings", content: <SettingsTab view={view} state={state} /> },
+          { id: "setup", title: "Setup", content: <SetupTab view={view} state={state} /> },
           { id: "plugins", title: "Decky plugins", content: <PluginsTab view={view} state={state} /> },
         ]}
       />
