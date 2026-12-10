@@ -4,6 +4,7 @@ import { FaPlaystation } from "react-icons/fa";
 import { getShortcuts, pretty, usePlugin } from "./api";
 import { watchAddons } from "./addons";
 import { GamePage } from "./game";
+import { patchGameInfo } from "./gameinfo";
 import { patchLibraryMenu, setMenuGames } from "./menu";
 import { showTrophies, trophiesInSteam } from "./trophies";
 import { Page } from "./page";
@@ -63,6 +64,7 @@ export default definePlugin(() => {
   routerHook.addRoute(PAGE_ROUTE, Page, { exact: true });
   routerHook.addRoute(GAME_PAGE, GamePage, { exact: true });
   const unpatchMenu = patchLibraryMenu();
+  const unpatchGameInfo = patchGameInfo();
   return {
     name: "KytyPS5-Native",
     titleView: <div className={staticClasses.Title}>KytyPS5-Native</div>,
@@ -72,6 +74,7 @@ export default definePlugin(() => {
       stopAddons();
       showTrophies(false);
       unpatchMenu();
+      unpatchGameInfo();
       routerHook.removeRoute(PAGE_ROUTE);
       routerHook.removeRoute(GAME_PAGE);
     },

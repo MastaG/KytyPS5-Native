@@ -623,6 +623,28 @@ def _zar_cache_put(key, data):
             total -= len(_zar_files.popitem(last=False)[1])
 
 
+def _param_facts(param):
+    """What Steam's Game Info tab shows of a game, from its param.json: content ID, the language count,
+    the age rating (the default one), the package's date and the system software it needs (12.00)."""
+    loc = param.get("localizedParameters") if isinstance(param.get("localizedParameters"), dict) else {}
+    langs = [k for k, v in loc.items() if k != "defaultLanguage" and isinstance(v, dict)]
+    age = param.get("ageLevel") if isinstance(param.get("ageLevel"), dict) else {}
+    created = (param.get("pubtools") or {}).get("creationDate") if isinstance(param.get("pubtools"), dict) else ""
+    system = ""
+    raw = param.get("requiredSystemSoftwareVersion")
+    if isinstance(raw, str) and re.fullmatch(r"0x[0-9a-fA-F]{16}", raw):
+        system = f"{raw[2:4]}.{raw[4:6]}".lstrip("0") or "0"
+        if system.startswith("."):
+            system = "0" + system
+    return {
+        "content_id": str(param.get("contentId") or ""),
+        "languages": len(langs),
+        "age": str(age.get("default", "")) if age else "",
+        "created": str(created or "")[:10],
+        "system": system,
+    }
+
+
 def _sce_sys(path, name):
     """A file of the game's sce_sys, from the folder or from inside the archive; None when missing."""
     if not path.endswith(".zar"):
@@ -2013,6 +2035,7 @@ class Plugin:
             "vblank": _vblank_read(os.path.join(VBLANK_DIR, title_id)) or "global",
             "audio": _audio_read(os.path.join(AUDIO_DIR, title_id)) or "global",
             **_launch_settings(title_id, param.get("contentVersion") or ""),
+            "facts": _param_facts(param),
             "game_running": _game_running(),
         }
 

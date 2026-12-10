@@ -217,3 +217,24 @@ class TrophiesSwitch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ParamFacts(unittest.TestCase):
+    def test_facts(self):
+        param = {
+            "contentId": "EP1004-PPSA38500_00-GRANDTHEFTAUTO00",
+            "localizedParameters": {"defaultLanguage": "en-US", "en-US": {"titleName": "X"}, "fr-FR": {"titleName": "X"}},
+            "ageLevel": {"default": 21, "US": 17},
+            "pubtools": {"creationDate": "2026-11-14 03:57:48"},
+            "requiredSystemSoftwareVersion": "0x0950000000000000",
+        }
+        self.assertEqual(
+            main._param_facts(param),
+            {"content_id": "EP1004-PPSA38500_00-GRANDTHEFTAUTO00", "languages": 2, "age": "21", "created": "2026-11-14", "system": "9.50"},
+        )
+
+    def test_missing_or_odd(self):
+        self.assertEqual(main._param_facts({}), {"content_id": "", "languages": 0, "age": "", "created": "", "system": ""})
+        odd = {"localizedParameters": "x", "ageLevel": [], "pubtools": None, "requiredSystemSoftwareVersion": "12"}
+        self.assertEqual(main._param_facts(odd)["system"], "")
+        self.assertEqual(main._param_facts({"requiredSystemSoftwareVersion": "0x1200000000000000"})["system"], "12.00")

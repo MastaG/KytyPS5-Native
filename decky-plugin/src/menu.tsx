@@ -12,6 +12,8 @@ let titles = new Map<number, string>();
 export const setMenuGames = (games: { appid: number; title_id: string }[]) => {
   titles = new Map(games.filter((g) => g.appid).map((g) => [g.appid, g.title_id]));
 };
+// The title ID of a game's shortcut; undefined for any other app.
+export const titleOf = (appid: number | undefined) => (appid ? titles.get(appid) : undefined);
 
 function libraryMenu(): any {
   const module = findModuleByExport((e: any) => e?.toString?.().includes("().LibraryContextMenu"));

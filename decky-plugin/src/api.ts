@@ -117,6 +117,8 @@ export interface GameInfo {
   hdr_all: boolean;
   // The launch wrapper in use reads hdr/<title id>; an older one only the switch for all games.
   hdr_per_game: boolean;
+  // From the game's param.json, for Steam's Game Info tab.
+  facts: { content_id: string; languages: number; age: string; created: string; system: string };
   game_running: boolean;
 }
 
