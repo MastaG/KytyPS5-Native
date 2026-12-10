@@ -9,6 +9,7 @@
 #include "common/emulatorConfig.h"
 #include "libs/controller.h"
 #include "libs/padProfiles.h"
+#include "libs/steamGripHaptics.h"
 #include "imgui.h"
 
 #include <SDL3/SDL.h>
@@ -152,6 +153,10 @@ std::vector<PadRow> PadPageRows(int id) {
 		rows.push_back(PadRow::Speaker);
 	}
 	if (Profiles::PadKind(id) == "steam") {
+		// KYTY_STEAM_GRIP_SPEAKER=1: the pad speaker port plays on the grips, at this pad's speaker volume.
+		if (Libs::Controller::SteamGrip::SpeakerEnabled()) {
+			rows.push_back(PadRow::Speaker);
+		}
 		rows.push_back(PadRow::Click);
 	}
 	rows.push_back(PadRow::Mapping);
