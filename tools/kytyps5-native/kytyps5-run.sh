@@ -201,7 +201,9 @@ if [ -f "$CONFIG/env/$TITLE" ]; then
 fi
 
 APPID=${SteamAppId:-${SteamGameId:-0}}
-if [ -n "${KYTYPS5_DETACHED:-}" ]; then
+# KYTYPS5_SERIES_STEAM_DOWN=1 (with KYTYPS5_DETACHED=1): a test series unloaded Steam once (series-steam.sh) and
+# brings it back itself: show the game as without Steam, but leave Steam and Decky alone here.
+if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; then
 	# The plugins come back first, so that Steam's frontend finds them when it connects to Decky. The
 	# timeout keeps a Decky that does not answer from holding Steam back.
 	restore_steam() {
