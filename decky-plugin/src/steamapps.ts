@@ -1,11 +1,12 @@
 // Steam's shortcuts that start a PS5 game in Kyty, whoever made them: this plugin (kytyps5-run.sh), the
-// BC-250 AppImage's --add-shortcuts (the AppImage itself) or by hand (kyty_emulator). The game is the
+// BC-250 AppImage's --add-shortcuts (the AppImage itself), the kytyps5-native-git package's syncer
+// (/usr/bin/kytyps5-run) or by hand (kyty_emulator). The game is the
 // first argument of the launch options: a dump folder or a .zar, on any drive.
 const steam = () => (window as any).SteamClient;
 const appStore = () => (window as any).appStore;
 
 export const SHORTCUT_APP_TYPE = 1073741824;
-const KYTY_EXE = [/KytyPS5-Native[^/"]*\.AppImage"?$/i, /\/kytyps5-[\w.-]*run\.sh"?$/, /\/kyty_emulator"?$/];
+const KYTY_EXE = [/KytyPS5-Native[^/"]*\.AppImage"?$/i, /\/kytyps5-[\w.-]*run(\.sh)?"?$/, /\/kyty_emulator"?$/];
 
 export interface ShortcutInfo {
   exe: string;

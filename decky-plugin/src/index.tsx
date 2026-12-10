@@ -68,7 +68,11 @@ function Content() {
           <Field
             label="Version"
             description={[
-              state.kyty_source === "appimage" ? "from the AppImage, which updates it" : state.kyty_installed && tagChannel(state.kyty_version),
+              state.kyty_source === "appimage"
+                ? "from the AppImage, which updates it"
+                : state.kyty_source === "package"
+                  ? "from the kytyps5-native-git package (pacman updates it)"
+                  : state.kyty_installed && tagChannel(state.kyty_version),
               !state.ps5_apu ? "Vulkan path (native mode needs the PS5's APU)" : state.helper ? "Native mode, root helper running" : "Root helper not running",
             ]
               .filter(Boolean)

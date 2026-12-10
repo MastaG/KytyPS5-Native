@@ -46,6 +46,12 @@ KYTY_PREV = KYTY_DIR + ".prev"
 # Where the BC-250 AppImage copies its program and runs it from (packaging/appimage/AppRun), refreshed
 # by the AppImage when its version changes. Used when the plugin has not installed a Kyty of its own.
 APPIMAGE_DIR = os.path.join(SHARE, "appimage")
+# MastaG's kytyps5-native-git package (pacman, bc250-emulators): the program in /usr/lib/kytyps5-native,
+# run through /usr/bin/kytyps5-run, which copies it to ~/.local/share/KytyPS5-Native/package and runs it
+# there. pacman updates it.
+PACKAGE_DIR = "/usr/lib/kytyps5-native"
+PACKAGE_RUNNER = "/usr/bin/kytyps5-run"
+PACKAGE_COPY = os.path.join(SHARE, "package")
 # Present (holding the release tag) while a newer release is out: the launch wrapper has Kyty say so
 # when a game starts.
 UPDATE_FLAG = os.path.join(CONFIG_DIR, "update-available")
@@ -249,19 +255,26 @@ def _helper_missing():
 
 
 def _kyty():
-    """The Kyty to use: (folder, "plugin") for the one this plugin installed, else (folder, "appimage")
-    for the AppImage's copy, else ("", "")."""
+    """The Kyty to use, first found: the one this plugin installed ("plugin"), the kytyps5-native-git
+    package ("package"), the AppImage's copy ("appimage"). A dict: source ("" for none), dir (where
+    shortcuts start; the plugin's own when there is none), runner (what shortcuts run), emulator (for
+    --zar-cat) and version (VERSION file)."""
+    def found(source, folder, runner, program):
+        return {"source": source, "dir": folder, "runner": runner,
+                "emulator": os.path.join(program, "kyty_emulator"), "version": os.path.join(program, "VERSION")}
     if os.access(os.path.join(KYTY_DIR, "kyty_emulator"), os.X_OK):
-        return KYTY_DIR, "plugin"
+        return found("plugin", KYTY_DIR, os.path.join(KYTY_DIR, "kytyps5-run.sh"), KYTY_DIR)
+    if os.access(os.path.join(PACKAGE_DIR, "kyty_emulator"), os.X_OK) and os.access(PACKAGE_RUNNER, os.X_OK):
+        return found("package", PACKAGE_COPY, PACKAGE_RUNNER, PACKAGE_DIR)
     if os.access(os.path.join(APPIMAGE_DIR, "kyty_emulator"), os.X_OK) and \
             os.path.exists(os.path.join(APPIMAGE_DIR, "kytyps5-run.sh")):
-        return APPIMAGE_DIR, "appimage"
-    return "", ""
+        return found("appimage", APPIMAGE_DIR, os.path.join(APPIMAGE_DIR, "kytyps5-run.sh"), APPIMAGE_DIR)
+    return {**found("", KYTY_DIR, os.path.join(KYTY_DIR, "kytyps5-run.sh"), KYTY_DIR), "source": ""}
 
 
 def _emulator():
     """kyty_emulator of the Kyty in use (for --zar-cat); the plugin's path when there is none."""
-    return os.path.join(_kyty()[0] or KYTY_DIR, "kyty_emulator")
+    return _kyty()["emulator"]
 
 
 def _game_running():
@@ -1487,19 +1500,19 @@ class Plugin:
             g["addons"] = len(rows)
             g["addons_on"] = sum(r["on"] for r in rows)
             g["patches_on"] = len(s.get("patches", {}).get(g["title_id"], {}).get("on", []))
-        kyty, source = _kyty()
-        kyty = kyty or KYTY_DIR
+        kyty = _kyty()
         return {
-            "kyty_dir": kyty,
-            "runner": os.path.join(kyty, "kytyps5-run.sh"),
-            "kyty_version": _read(os.path.join(kyty, "VERSION")),
-            # "plugin": installed and updated by this plugin; "appimage": the AppImage's copy, which the
-            # AppImage updates (no install, update or rollback here); "": none.
-            "kyty_source": source,
+            "kyty_dir": kyty["dir"],
+            "runner": kyty["runner"],
+            "kyty_version": _read(kyty["version"]),
+            # "plugin": installed and updated by this plugin; "package": MastaG's kytyps5-native-git,
+            # updated by pacman; "appimage": the AppImage's copy, which the AppImage updates. Only the
+            # plugin's own is installed, updated or rolled back here. "": none.
+            "kyty_source": kyty["source"],
             "kyty_previous": _read(os.path.join(KYTY_PREV, "VERSION"))
             if os.access(os.path.join(KYTY_PREV, "kyty_emulator"), os.X_OK) else "",
             "channel": _channel(),
-            "kyty_installed": bool(source),
+            "kyty_installed": bool(kyty["source"]),
             "helper": _run("systemctl", "is-active", "kyty-lodhw.service")[1] == "active",
             "plugin_version": decky.DECKY_PLUGIN_VERSION,
             "plugin_release": _read(os.path.join(decky.DECKY_PLUGIN_DIR, "RELEASE")),
@@ -1530,7 +1543,7 @@ class Plugin:
         rel["channel"] = channel
         # Any other tag is an update, older ones too: switching the channel goes to its release. The
         # AppImage's Kyty has its own releases and updates: only the plugin's own install is compared.
-        kyty = _read(os.path.join(KYTY_DIR, "VERSION")) if _kyty()[1] == "plugin" else ""
+        kyty = _read(os.path.join(KYTY_DIR, "VERSION")) if _kyty()["source"] == "plugin" else ""
         plugin = _read(os.path.join(decky.DECKY_PLUGIN_DIR, "RELEASE"))
         newer = (kyty and rel["kyty_url"] and rel["tag"] != kyty) or \
                 (plugin and rel["plugin_url"] and rel["tag"] != plugin)

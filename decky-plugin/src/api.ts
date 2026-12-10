@@ -23,9 +23,9 @@ export interface State {
   kyty_previous: string;
   channel: Channel;
   kyty_installed: boolean;
-  // "plugin": installed and updated here; "appimage": the BC-250 AppImage's copy, which the AppImage
-  // updates; "": none.
-  kyty_source: "plugin" | "appimage" | "";
+  // "plugin": installed and updated here; "package": MastaG's kytyps5-native-git (pacman updates it);
+  // "appimage": the BC-250 AppImage's copy, which the AppImage updates; "": none.
+  kyty_source: "plugin" | "package" | "appimage" | "";
   // PS5 trophies on the Kyty shortcuts' achievement pages in Steam.
   trophies_in_steam: boolean;
   helper: boolean;

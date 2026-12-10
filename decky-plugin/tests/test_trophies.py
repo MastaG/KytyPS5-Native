@@ -171,6 +171,36 @@ class Cache(unittest.TestCase):
         self.assertNotIn(0, main._zar_files)
 
 
+class Source(unittest.TestCase):
+    """Which Kyty the plugin uses: its own, then the kytyps5-native-git package, then the AppImage's copy."""
+    def make(self, folder, *names):
+        os.makedirs(folder, exist_ok=True)
+        for n in names:
+            with open(os.path.join(folder, n), "w") as f:
+                f.write("x")
+            os.chmod(os.path.join(folder, n), 0o755)
+
+    def test_order(self):
+        root = tempfile.mkdtemp(dir=TMP)
+        saved = (main.KYTY_DIR, main.PACKAGE_DIR, main.PACKAGE_RUNNER, main.APPIMAGE_DIR)
+        main.KYTY_DIR, main.PACKAGE_DIR = os.path.join(root, "kyty"), os.path.join(root, "usr-lib")
+        main.PACKAGE_RUNNER, main.APPIMAGE_DIR = os.path.join(root, "bin", "kytyps5-run"), os.path.join(root, "appimage")
+        try:
+            self.assertEqual(main._kyty()["source"], "")
+            self.make(main.APPIMAGE_DIR, "kyty_emulator", "kytyps5-run.sh")
+            self.assertEqual(main._kyty()["source"], "appimage")
+            self.make(main.PACKAGE_DIR, "kyty_emulator")
+            self.assertEqual(main._kyty()["source"], "appimage")  # no runner yet
+            self.make(os.path.dirname(main.PACKAGE_RUNNER), "kytyps5-run")
+            k = main._kyty()
+            self.assertEqual((k["source"], k["runner"]), ("package", main.PACKAGE_RUNNER))
+            self.assertEqual(k["emulator"], os.path.join(main.PACKAGE_DIR, "kyty_emulator"))
+            self.make(main.KYTY_DIR, "kyty_emulator")
+            self.assertEqual(main._kyty()["source"], "plugin")
+        finally:
+            main.KYTY_DIR, main.PACKAGE_DIR, main.PACKAGE_RUNNER, main.APPIMAGE_DIR = saved
+
+
 @unittest.skipUnless(os.environ.get("KYTY_TROPHY_SAMPLES"), "KYTY_TROPHY_SAMPLES not set")
 class Samples(unittest.TestCase):
     def test_real_packages(self):
