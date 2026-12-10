@@ -1474,6 +1474,11 @@ def _ucp_parse(read, files, locale):
             "trophies": [trophies[k] for k in sorted(trophies)]}
 
 
+def _trophies_on(s):
+    """Trophies in Steam: on unless switched off (settings key trophies_in_steam)."""
+    return bool(s.get("trophies_in_steam", True))
+
+
 def _ucp_stamp(path):
     """Size and time of the game's trophy package (of the .zar holding it): what a change shows in."""
     target = path if path.endswith(".zar") else os.path.join(path, "sce_sys", "trophy2", "trophy00.ucp")
@@ -1719,7 +1724,7 @@ class Plugin:
             "ps5_apu": _ps5_apu(),
             "kernel": _kernel_status(),
             "game_running": _game_running(),
-            "trophies_in_steam": bool(s.get("trophies_in_steam")),
+            "trophies_in_steam": _trophies_on(s),
         }
 
     async def latest_release(self, channel=None):
@@ -2145,7 +2150,7 @@ class Plugin:
         """For Steam's achievement pages: the trophies of the game a shortcut starts (folder or .zar),
         texts in the console language `language`, and what is unlocked. None when switched off or the
         game has no trophy list."""
-        if not _load().get("trophies_in_steam"):
+        if not _trophies_on(_load()):
             return None
         if not (os.path.isdir(path) or (path.endswith(".zar") and os.path.isfile(path))):
             return None
@@ -2159,7 +2164,7 @@ class Plugin:
                 return None
 
     async def trophies_in_steam(self):
-        return bool(_load().get("trophies_in_steam"))
+        return _trophies_on(_load())
 
     async def set_trophies_in_steam(self, on):
         s = _load()

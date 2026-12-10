@@ -1,6 +1,6 @@
 // A Kyty game's PS5 trophies on its shortcut's achievement pages in Steam, read from the game's
-// trophy list and Kyty's unlock file by the backend (get_trophies). Off until switched on in the
-// plugin's Display tab. Kyty's own in-game toast stays the notification: Steam is usually unloaded
+// trophy list and Kyty's unlock file by the backend (get_trophies). On by default; switched off in
+// the plugin's Display tab. Kyty's own in-game toast stays the notification: Steam is usually unloaded
 // while a game runs.
 //
 // Steam has no interface for this. Its achievement pages ask its client for a game's achievements

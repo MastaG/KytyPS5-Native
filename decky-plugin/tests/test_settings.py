@@ -208,5 +208,12 @@ class Addons(unittest.TestCase):
         self.assertFalse(main._addcont_foreign("PPSA26344"))
 
 
+class TrophiesSwitch(unittest.TestCase):
+    def test_on_by_default(self):
+        self.assertTrue(main._trophies_on({}))
+        self.assertTrue(main._trophies_on({"trophies_in_steam": True}))
+        self.assertFalse(main._trophies_on({"trophies_in_steam": False}))
+
+
 if __name__ == "__main__":
     unittest.main()

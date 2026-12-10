@@ -179,7 +179,7 @@ function DisplayTab({ view, state }: { view: PluginView; state: State }) {
           label="Trophies in Steam"
           description={
             "A game's PS5 trophies on its shortcut's achievement pages, from the game's trophy list and what Kyty " +
-            "has unlocked. Off by default"
+            "has unlocked. On by default"
           }
           checked={state.trophies_in_steam}
           disabled={!!busy}
