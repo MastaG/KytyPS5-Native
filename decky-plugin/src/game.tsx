@@ -1,5 +1,5 @@
 // A game's page, laid out as Steam's own page of a game: the artwork on top with the name over it,
-// then what Kyty adds to the game in tabs: its patches, its add-ons, its settings, what it is.
+// then what Kyty adds to the game in tabs: its settings, its controller mappings, its patches, its add-ons, what it is.
 import {
   DialogBody,
   DialogButton,
@@ -37,6 +37,7 @@ import {
   setVblank,
   toast,
 } from "./api";
+import { ControllersTab } from "./gamepads";
 import { openFlags } from "./routes";
 
 const PRESET_NAMES: Record<string, string> = {
@@ -79,9 +80,9 @@ const CSS = `
 .kyty-body { padding: 0 2.8vw 2.5em; }
 `;
 
-type TabId = "patches" | "addons" | "settings" | "about";
-// Settings first (what most games need), then what some games have: patches, add-ons.
-const TABS: TabId[] = ["settings", "patches", "addons", "about"];
+type TabId = "settings" | "controllers" | "patches" | "addons" | "about";
+// Settings first (what most games need), then its controls, then what some games have: patches, add-ons.
+const TABS: TabId[] = ["settings", "controllers", "patches", "addons", "about"];
 // The present modes offered, the first Kyty's default: [the word Kyty takes, its name here].
 const PRESENT_MODES: [string, string][] = [
   ["Mailbox", "Mailbox (default)"],
@@ -180,6 +181,7 @@ export function GamePage() {
     patches: ["Patches", patchesAll ? `${patchesOn}/${patchesAll}` : ""],
     addons: ["Add-ons", game.addons.length ? `${addonsOn}/${game.addons.length}` : ""],
     settings: ["Settings", ""],
+    controllers: ["Controllers", ""],
     about: ["About", ""],
   };
 
@@ -246,6 +248,7 @@ export function GamePage() {
               {shown === "patches" && <PatchesTab game={game} patches={patches} setPatches={setPatches} />}
               {shown === "addons" && <AddonsTab game={game} setGame={setGame} />}
               {shown === "settings" && <SettingsTab game={game} setGame={setGame} />}
+              {shown === "controllers" && <ControllersTab game={game} />}
               {shown === "about" && <AboutTab game={game} app={app} />}
             </DialogBody>
           </div>

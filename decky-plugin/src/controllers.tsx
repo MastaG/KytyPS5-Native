@@ -64,7 +64,7 @@ const SETTINGS: Record<string, Setting[]> = {
   ],
 };
 
-const kindName = (kind: string) =>
+export const kindName = (kind: string) =>
   ({ steam: "Steam Controllers", dualsense: "DualSense controllers", xbox: "Xbox controllers" })[kind] ??
   `USB controller ${kind.slice(4).replace("-", ":")}`;
 
