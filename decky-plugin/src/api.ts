@@ -119,6 +119,8 @@ export interface GameInfo {
   hdr_per_game: boolean;
   // From the game's param.json, for Steam's Game Info tab.
   facts: { content_id: string; languages: number; age: string; created: string; system: string };
+  // How the dump is stored (main.py _dump_format).
+  format: "folder" | "zar" | "kyl4" | "zar?";
   game_running: boolean;
 }
 
@@ -197,6 +199,8 @@ export const pretty = (tag: string, withChannel = false) => {
   const text = `${m[2]}.${m[1]} · ${m[3]}`;
   return withChannel ? `${tagChannel(tag)} ${text}` : text;
 };
+export const formatName = (format: string) =>
+  ({ folder: "Folder", zar: "ZAR (zstd)", kyl4: "ZAR, LZ4 (KYL4)" } as Record<string, string>)[format] ?? "ZAR, unknown kind";
 export const gigabytes = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 
 // Decky's own installer (as its store): asks, swaps the files and reloads this plugin alone. Without

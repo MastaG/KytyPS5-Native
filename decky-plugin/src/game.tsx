@@ -23,6 +23,7 @@ import {
   findAddons,
   getGame,
   getPatches,
+  formatName,
   gigabytes,
   setAddon,
   setAudio,
@@ -581,6 +582,9 @@ function AboutTab({ game, app }: { game: GameInfo; app: any }) {
       )}
       <Field label="Size" description={game.path} focusable>
         {gigabytes(game.size)}
+      </Field>
+      <Field label="Format" focusable>
+        {formatName(game.format)}
       </Field>
       <Field label="Steam shortcut" focusable>
         {app ? app.display_name : "Not made yet"}

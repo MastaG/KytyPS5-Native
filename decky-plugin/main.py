@@ -631,6 +631,23 @@ def _zar_cache_put(key, data):
             total -= len(_zar_files.popitem(last=False)[1])
 
 
+def _dump_format(path):
+    """How the game is stored: "folder", "zar" (ZArchive, zstd blocks), "kyl4" (the ZArchive layout with LZ4
+    blocks, Kyty's tools/kyl4conv), "zar?" for a .zar whose footer is neither. The footer's last 8 bytes are
+    its version and the ZArchive magic 0x169f52d6, big-endian; KYL4's version is "KYL4"."""
+    if not path.endswith(".zar"):
+        return "folder"
+    try:
+        with open(path, "rb") as f:
+            f.seek(-8, os.SEEK_END)
+            tail = f.read(8)
+    except OSError:
+        return "zar?"
+    if len(tail) != 8 or tail[4:] != b"\x16\x9f\x52\xd6":
+        return "zar?"
+    return {b"\x61\xbf\x3a\x01": "zar", b"KYL4": "kyl4"}.get(tail[:4], "zar?")
+
+
 def _param_facts(param):
     """What Steam's Game Info tab shows of a game, from its param.json: content ID, the language count,
     the age rating (the default one), the package's date and the system software it needs (12.00)."""
@@ -2064,6 +2081,7 @@ class Plugin:
             "audio": _audio_read(os.path.join(AUDIO_DIR, title_id)) or "global",
             **_launch_settings(title_id, param.get("contentVersion") or ""),
             "facts": _param_facts(param),
+            "format": _dump_format(g["path"]),
             "game_running": _game_running(),
         }
 

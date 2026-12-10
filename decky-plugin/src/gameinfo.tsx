@@ -11,7 +11,7 @@
 // the tab as Steam draws it, logged once.
 import { DialogButton } from "@decky/ui";
 import { createElement, useEffect, useState } from "react";
-import { GameInfo, getGame, gigabytes } from "./api";
+import { GameInfo, formatName, getGame, gigabytes } from "./api";
 import { titleOf } from "./menu";
 import { openGame } from "./routes";
 import { findInSteam } from "./steamui";
@@ -89,6 +89,7 @@ function Details({ looks, titleId }: { looks: Look; titleId: string }) {
       <Row looks={looks} label="Title ID" value={game.title_id} />
       <Row looks={looks} label="Version" value={game.version} />
       <Row looks={looks} label="Size" value={gigabytes(game.size)} />
+      <Row looks={looks} label="Format" value={game.format ? formatName(game.format) : ""} />
       <Row looks={looks} label="Languages" value={f?.languages ? String(f.languages) : ""} />
       <Row looks={looks} label="Age rating" value={f?.age ? `${f.age}+` : ""} />
       <Row looks={looks} label="Package date" value={f?.created ?? ""} />

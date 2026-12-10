@@ -250,6 +250,19 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class DumpFormat(unittest.TestCase):
+    def test_formats(self):
+        d = tempfile.mkdtemp(dir=TMP)
+        self.assertEqual(main._dump_format(d), "folder")
+        for tail, want in ((b"\x61\xbf\x3a\x01\x16\x9f\x52\xd6", "zar"), (b"KYL4\x16\x9f\x52\xd6", "kyl4"),
+                           (b"ABCD\x16\x9f\x52\xd6", "zar?"), (b"\x61\xbf\x3a\x01xxxx", "zar?"), (b"\x16", "zar?")):
+            p = os.path.join(d, "G.zar")
+            with open(p, "wb") as f:
+                f.write(b"data" * 10 + tail if len(tail) == 8 else tail)
+            self.assertEqual(main._dump_format(p), want, tail)
+        self.assertEqual(main._dump_format(os.path.join(d, "missing.zar")), "zar?")
+
+
 class ParamFacts(unittest.TestCase):
     def test_facts(self):
         param = {
