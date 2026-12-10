@@ -1376,41 +1376,47 @@ static int ExecuteAmmMapCommandStats(const CommandBufferState::AmmMapCommand& co
 	if (!stats) {
 		return ExecuteAmmMapCommand(command);
 	}
+	// Map commands run on any engine worker that takes them (the AMM engine's one worker, or an APR worker for a map
+	// record in a buffer submitted to APR), so two threads may count at once: the counters are relaxed atomics, and one
+	// caller per window wins the report by moving since_ns forward. A command counted while the report takes the
+	// counters lands in this window or the next (its fields may straddle the two), never lost or counted twice.
 	struct Kind {
-		uint64_t n = 0, bytes = 0, small = 0;
-		double   s = 0;
+		std::atomic<uint64_t> n {0}, bytes {0}, small {0}, ns {0};
 	};
-	static Kind              kinds[8];
-	static double            since = 0;
-	static const char* const names[8] = {"map", "map-direct", "unmap", "map-prt", "allocate-prt", "unmap-to-prt", "?", "?"};
-	const auto               t0       = std::chrono::steady_clock::now();
-	const int                r        = ExecuteAmmMapCommand(command);
-	const auto               t1       = std::chrono::steady_clock::now();
-	Kind&                    k        = kinds[static_cast<uint32_t>(command.kind) & 7u];
-	k.n++;
-	k.bytes += command.size;
-	k.small += command.size <= 0x10000 ? 1 : 0;
-	k.s += std::chrono::duration<double>(t1 - t0).count();
-	const double now = std::chrono::duration<double>(t1.time_since_epoch()).count();
+	static Kind                 kinds[8];
+	static std::atomic<int64_t> since_ns {0};
+	static const char* const    names[8] = {"map", "map-direct", "unmap", "map-prt", "allocate-prt", "unmap-to-prt", "?", "?"};
+	const auto                  t0       = std::chrono::steady_clock::now();
+	const int                   r        = ExecuteAmmMapCommand(command);
+	const auto                  t1       = std::chrono::steady_clock::now();
+	Kind&                       k        = kinds[static_cast<uint32_t>(command.kind) & 7u];
+	k.n.fetch_add(1, std::memory_order_relaxed);
+	k.bytes.fetch_add(command.size, std::memory_order_relaxed);
+	k.small.fetch_add(command.size <= 0x10000 ? 1 : 0, std::memory_order_relaxed);
+	k.ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()),
+	               std::memory_order_relaxed);
+	const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(t1.time_since_epoch()).count();
+	int64_t       since = since_ns.load(std::memory_order_relaxed);
 	if (since == 0) {
-		since = now;
-	} else if (now - since >= 10.0) {
-		const double span = now - since;
+		since_ns.compare_exchange_strong(since, now, std::memory_order_relaxed);
+	} else if (now - since >= 10'000'000'000ll && since_ns.compare_exchange_strong(since, now, std::memory_order_relaxed)) {
+		const double span = static_cast<double>(now - since) * 1e-9;
 		std::string  line;
 		for (uint32_t i = 0; i < 8; i++) {
-			if (kinds[i].n == 0) {
+			const uint64_t n = kinds[i].n.exchange(0, std::memory_order_relaxed);
+			const uint64_t bytes = kinds[i].bytes.exchange(0, std::memory_order_relaxed);
+			const uint64_t small = kinds[i].small.exchange(0, std::memory_order_relaxed);
+			const double   s     = static_cast<double>(kinds[i].ns.exchange(0, std::memory_order_relaxed)) * 1e-9;
+			if (n == 0) {
 				continue;
 			}
 			char buf[200];
 			std::snprintf(buf, sizeof(buf), " %s %.0f/s (%.0f%% <=64K) %.1f MiB/s %.2f ms/s (%.1f us each) |", names[i],
-			              static_cast<double>(kinds[i].n) / span, 100.0 * static_cast<double>(kinds[i].small) / static_cast<double>(kinds[i].n),
-			              static_cast<double>(kinds[i].bytes) / span / 1048576.0, kinds[i].s * 1e3 / span,
-			              kinds[i].s * 1e6 / static_cast<double>(kinds[i].n));
+			              static_cast<double>(n) / span, 100.0 * static_cast<double>(small) / static_cast<double>(n),
+			              static_cast<double>(bytes) / span / 1048576.0, s * 1e3 / span, s * 1e6 / static_cast<double>(n));
 			line += buf;
-			kinds[i] = {};
 		}
 		std::fprintf(stderr, "amm stats:%s\n", line.c_str());
-		since = now;
 	}
 	return r;
 }
