@@ -1,5 +1,7 @@
 #include "libs/steamGripHaptics.h"
 
+#include "libs/padProfiles.h"
+
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <atomic>
@@ -575,8 +577,21 @@ bool Claims(int controller) {
 	return true;
 }
 
-bool SpeakerEnabled() {
-	return Enabled() && SpeakerOn();
+bool SpeakerEnabled(int controller) {
+	if (!Enabled()) {
+		return false;
+	}
+	const int menu = PadProfiles::OptionValue(controller, PadProfiles::Option::GripSpeaker);
+	return menu < 0 ? SpeakerOn() : menu == 1;
+}
+
+bool Supported(int controller) {
+	if (!Enabled() || controller < 0) {
+		return false;
+	}
+	const auto     id      = static_cast<SDL_JoystickID>(controller);
+	const uint16_t product = SDL_GetGamepadProductForID(id);
+	return SDL_GetGamepadVendorForID(id) == kValve && (product == kTritonUsb || product == kTritonDongle);
 }
 
 uint64_t Queue(int controller, const float* stereo, uint32_t frames, uint32_t freq, bool speaker) {

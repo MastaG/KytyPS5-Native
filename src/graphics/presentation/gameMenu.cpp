@@ -128,7 +128,7 @@ void ActivateControllers(int selected, int step) {
 // strengths and the mapping belong to the kind (every Steam Controller, every DualSense, ...) and are saved at once
 // (libs/padProfiles.h).
 namespace Profiles = Libs::Controller::PadProfiles;
-enum class PadRow : uint8_t { Player, Vibration, Triggers, Speaker, Click, Mapping, Back };
+enum class PadRow : uint8_t { Player, Vibration, Triggers, GripSpeaker, Speaker, Click, Mapping, Back };
 constexpr int kVibrationSteps[] = {-1, 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
 constexpr int kTriggerSteps[]   = {-1, 0, 25, 50, 75, 100};
 constexpr int kSpeakerSteps[]   = {-1, 0, 5, 12, 25, 42, 70, 100, 150, 200};
@@ -153,8 +153,11 @@ std::vector<PadRow> PadPageRows(int id) {
 		rows.push_back(PadRow::Speaker);
 	}
 	if (Profiles::PadKind(id) == "steam") {
-		// KYTY_STEAM_GRIP_SPEAKER=1: the pad speaker port plays on the grips, at this pad's speaker volume.
-		if (Libs::Controller::SteamGrip::SpeakerEnabled()) {
+		// The pad speaker port on the grips (off by default), then its volume while it is on.
+		if (Libs::Controller::SteamGrip::Supported(id)) {
+			rows.push_back(PadRow::GripSpeaker);
+		}
+		if (Libs::Controller::SteamGrip::SpeakerEnabled(id)) {
 			rows.push_back(PadRow::Speaker);
 		}
 		rows.push_back(PadRow::Click);
@@ -235,6 +238,10 @@ void StepPadRow(int id, PadRow row, int step) {
 		                      : row == PadRow::Click    ? StepIn(kClickSteps, value, s)
 		                                                : StepIn(kSpeakerSteps, value, s);
 		Profiles::SetStrengthPercent(id, strength, next);
+	} else if (row == PadRow::GripSpeaker) {
+		constexpr int kSwitchSteps[] = {-1, 0, 1}; // default (env), off, on
+		const auto    option         = Profiles::Option::GripSpeaker;
+		Profiles::SetOptionValue(id, option, StepIn(kSwitchSteps, Profiles::OptionValue(id, option), step == 0 ? 1 : step));
 	}
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
@@ -906,6 +913,14 @@ void DrawGameMenu(vk::Extent2D extent) {
 					row(i, "Adaptive trigger strength",
 					    strength(PadRow::Triggers, Libs::Controller::Setting::TriggerEffectIntensity).c_str());
 					break;
+				case PadRow::GripSpeaker: {
+					const int value = Profiles::OptionValue(state.pad, Profiles::Option::GripSpeaker);
+					const bool on   = Libs::Controller::SteamGrip::SpeakerEnabled(state.pad);
+					row(i, "Speaker on grips", value < 0 ? (on ? "< Default (On) >" : "< Default (Off) >")
+					                         : value == 1 ? "< On >"
+					                                      : "< Off >");
+					break;
+				}
 				case PadRow::Speaker:
 					row(i, "Speaker volume", strength(PadRow::Speaker, Libs::Controller::Setting::SpeakerVolume).c_str());
 					break;

@@ -56,6 +56,7 @@ namespace {
 constexpr std::array<const char*, static_cast<size_t>(Strength::Count)> kStrengthKeys = {
     "vibration", "trigger_effects", "speaker_volume", "trackpad_click"};
 constexpr std::array<int, static_cast<size_t>(Strength::Count)> kStrengthMax = {100, 100, 200, 200};
+constexpr std::array<const char*, static_cast<size_t>(Option::Count)> kOptionKeys = {"grip_speaker"};
 // Bounds: profiles kept (kinds seen in this run), mapping lines per layer, lines of other games kept per file.
 constexpr size_t kMaxProfiles   = 16;
 constexpr size_t kMaxMapLines   = 64;
@@ -63,6 +64,11 @@ constexpr size_t kMaxOtherLines = 1024;
 
 struct Profile {
 	std::array<int, static_cast<size_t>(Strength::Count)> strength {-1, -1, -1, -1};
+	std::array<int, static_cast<size_t>(Option::Count)>   option = [] {
+		std::array<int, static_cast<size_t>(Option::Count)> a {};
+		a.fill(-1);
+		return a;
+	}();
 	std::map<std::string, std::string, std::less<>>        all;   // source -> target, every game
 	std::map<std::string, std::string, std::less<>>        title; // source -> target, this game
 	std::map<std::string, std::string, std::less<>>        shipped; // source -> target, this game, shipped (read-only)
@@ -196,6 +202,16 @@ Profile Load(const std::string& kind) {
 				used = true;
 			}
 		}
+		for (size_t i = 0; i < kOptionKeys.size(); i++) {
+			if (key == kOptionKeys[i]) {
+				if (value == "0" || value == "1") {
+					p.option[i] = value[0] - '0';
+				} else {
+					std::fprintf(stderr, "pad: %s: '%s' ignored (0 or 1)\n", kind.c_str(), line.c_str());
+				}
+				used = true;
+			}
+		}
 		if (used) {
 			continue;
 		}
@@ -232,6 +248,11 @@ void Save(const std::string& kind, const Profile& p) {
 	for (size_t i = 0; i < kStrengthKeys.size(); i++) {
 		if (p.strength[i] >= 0) {
 			std::fprintf(f, "%s=%d\n", kStrengthKeys[i], p.strength[i]);
+		}
+	}
+	for (size_t i = 0; i < kOptionKeys.size(); i++) {
+		if (p.option[i] >= 0) {
+			std::fprintf(f, "%s=%d\n", kOptionKeys[i], p.option[i]);
 		}
 	}
 	for (const auto& [source, target]: p.all) {
@@ -347,6 +368,22 @@ void SetStrengthPercent(int id, Strength strength, int percent) {
 	}
 	const auto i = static_cast<size_t>(strength);
 	p->strength[i] = percent < 0 ? -1 : std::min(percent, kStrengthMax[i]);
+	Changed(id, *p);
+}
+
+int OptionValue(int id, Option option) {
+	std::scoped_lock lock(g_mutex);
+	const auto*      p = ProfileOf(id);
+	return p != nullptr ? p->option[static_cast<size_t>(option)] : -1;
+}
+
+void SetOptionValue(int id, Option option, int value) {
+	std::scoped_lock lock(g_mutex);
+	auto*            p = ProfileOf(id);
+	if (p == nullptr) {
+		return;
+	}
+	p->option[static_cast<size_t>(option)] = value < 0 ? -1 : std::min(value, 1);
 	Changed(id, *p);
 }
 

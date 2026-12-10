@@ -399,10 +399,14 @@ void TestProfileStore() {
 	HostInputPadButton(3, SDL_GAMEPAD_BUTTON_EAST, true);
 	Check(steam_buttons == PAD_BUTTON_CROSS, "a mapping set from the menu did not apply at once");
 	HostInputPadButton(3, SDL_GAMEPAD_BUTTON_EAST, false);
+	Check(Profiles::OptionValue(3, Profiles::Option::GripSpeaker) == -1, "a missing switch is not -1");
+	Profiles::SetOptionValue(3, Profiles::Option::GripSpeaker, 7);
+	Check(Profiles::OptionValue(3, Profiles::Option::GripSpeaker) == 1, "a switch is not bounded to 0-1");
 	const auto file = ReadFile(g_profile_dir + "/steam");
 	Check(file.find("\nvibration=30\n") != std::string::npos && file.find("\nPPSA07631.map.East=Cross\n") != std::string::npos &&
 	          file.find("\nPPSA00001.map.South=Circle\n") != std::string::npos &&
-	          file.find("\nmap.RightPaddle1=Square\n") != std::string::npos,
+	          file.find("\nmap.RightPaddle1=Square\n") != std::string::npos &&
+	          file.find("\ngrip_speaker=1\n") != std::string::npos,
 	      "the saved file lost a line or lacks the new one");
 	Profiles::ResetMapping(3, true);
 	Check(Profiles::Target(3, "LeftTrigger") == "L2@200", "resetting the game's layer did not expose every game's");
@@ -415,7 +419,8 @@ void TestProfileStore() {
 	Profiles::ResetForTests();
 	Profiles::NotePad(3, 0x28de, 0x1304, SDL_GAMEPAD_TYPE_STANDARD);
 	Check(Profiles::Target(3, "LeftTrigger") == "L2@200" && Profiles::TargetIn(3, "East", true).empty() &&
-	          Profiles::StrengthPercent(3, Profiles::Strength::Vibration) == 100,
+	          Profiles::StrengthPercent(3, Profiles::Strength::Vibration) == 100 &&
+	          Profiles::OptionValue(3, Profiles::Option::GripSpeaker) == 1,
 	      "the file read back differs from what was saved");
 	Check(Profiles::KindFor(0x054c, 0x0ce6, SDL_GAMEPAD_TYPE_PS5) == "dualsense" &&
 	          Profiles::KindFor(0x045e, 0x028e, SDL_GAMEPAD_TYPE_XBOX360) == "xbox" &&

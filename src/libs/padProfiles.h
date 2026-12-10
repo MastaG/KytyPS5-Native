@@ -15,6 +15,8 @@
 //   trigger_effects=66               adaptive trigger strength in percent (DualSense)
 //   speaker_volume=12                controller speaker volume in percent (DualSense; 100 is the PS5 slider's middle)
 //   trackpad_click=50                trackpad click feedback in percent (Steam Controller; absent: 100, 0: off)
+//   grip_speaker=1                   the pad speaker port plays on the grips (Steam Controller (2026)); 0: on the
+//                                    main output; absent: KYTY_STEAM_GRIP_SPEAKER decides (off unless 1)
 //   map.LeftPaddle1=L2               for every game: this source (keymap source names) gives this control
 //   PPSA07631.map.LeftTrigger=L2@128 for one game, over the line for every game. @0-255: the L2 / R2 value
 //   PPSA07631.map.Misc1=Disabled     the source does nothing
@@ -54,6 +56,12 @@ const std::string& Title();
 // Percent for the pad's kind, -1: the global setting.
 int  StrengthPercent(int id, Strength strength);
 void SetStrengthPercent(int id, Strength strength, int percent);
+
+// Switches for the pad's kind, kept like the strengths: -1 (no line) leaves the default (an env variable), else 0 off,
+// 1 on. Set values are bounded to 0-1.
+enum class Option { GripSpeaker, Count };
+int  OptionValue(int id, Option option);
+void SetOptionValue(int id, Option option, int value);
 
 // The mapping of one source (a keymap source name), in the order above. "" when no layer has a line (the keymap's
 // entry).
