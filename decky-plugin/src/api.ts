@@ -109,6 +109,9 @@ export interface GameInfo {
   refresh_hz: number;
   // KYTY_UPSCALER / KYTY_FLIP_RATE set in the game's env file, which wins over the menu file.
   env_sets: Record<string, string>;
+  // The game's title-defaults turn native ray tracing on; rt: not switched off (KYTY_NATIVE_RT=0, env file).
+  rt_available: boolean;
+  rt: boolean;
   game_running: boolean;
 }
 
@@ -159,6 +162,7 @@ export const setPresentMode = callable<[titleId: string, mode: string], Result>(
 export const setVblank = callable<[titleId: string, rate: string], Result>("set_vblank");
 export const setUpscaler = callable<[titleId: string, upscaler: string], Result>("set_upscaler");
 export const setFlipRate = callable<[titleId: string, rate: string], Result>("set_flip_rate");
+export const setNativeRt = callable<[titleId: string, on: boolean], Result>("set_native_rt");
 export const setVblankDefault = callable<[rate: string], Result>("set_vblank_default");
 export const setAudio = callable<[titleId: string, mode: string], Result>("set_audio");
 export const setAudioDefault = callable<[mode: string], Result>("set_audio_default");

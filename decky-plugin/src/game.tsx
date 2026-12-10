@@ -27,6 +27,7 @@ import {
   setAddon,
   setAudio,
   setFlipRate,
+  setNativeRt,
   setPatch,
   setPresentMode,
   setUpscaler,
@@ -526,6 +527,17 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
         selectedOption={game.flip_rate}
         onChange={(option) => apply({ flip_rate: option.data }, () => setFlipRate(game.title_id, option.data))}
       />
+      {game.rt_available && (
+        <ToggleField
+          label="Ray tracing"
+          description={
+            "The game's ray-traced effects, which its defaults turn on. Off saves GPU time and memory; " +
+            "written as KYTY_NATIVE_RT=0 in the game's env file. Applies from the game's next start"
+          }
+          checked={game.rt}
+          onChange={(on) => apply({ rt: on }, () => setNativeRt(game.title_id, on))}
+        />
+      )}
     </DialogControlsSection>
   );
 }

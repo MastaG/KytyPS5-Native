@@ -98,6 +98,14 @@ class Launch(unittest.TestCase):
         self.put("share/title-defaults/PPSA00001.json", {"upscaler": "hlx_fsr4"})
         self.assertEqual(main._launch_settings("PPSA00001", "")["upscaler_default"], "game")
 
+    def test_native_rt(self):
+        self.assertFalse(main._launch_settings("PPSA00001", "")["rt_available"])
+        self.put("kyty/title-defaults/PPSA00001.json", {"nativeRt": "1"})
+        s = main._launch_settings("PPSA00001", "")
+        self.assertEqual((s["rt_available"], s["rt"]), (True, True))
+        self.put("env/PPSA00001", "KYTY_NATIVE_RT=0\n")
+        self.assertFalse(main._launch_settings("PPSA00001", "")["rt"])
+
     def test_ghost_built_in(self):
         self.assertTrue(main._launch_settings("PPSA26344", "02.002.000")["upscaler_supported"])
 

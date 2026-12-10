@@ -961,6 +961,10 @@ def _launch_settings(tid, version):
         "flip_rate_default": flip_default if flip_default in FLIP_RATES else "title",
         "refresh_hz": int(hz),
         "env_sets": {k: env[k] for k in ("KYTY_UPSCALER", "KYTY_FLIP_RATE") if k in env},
+        # Native ray tracing: the wrapper passes --native-rt when the title-defaults say "nativeRt": "1"
+        # and KYTY_NATIVE_RT is not 0. The switch is offered for those games only.
+        "rt_available": str(defaults.get("nativeRt", "0")) == "1",
+        "rt": env.get("KYTY_NATIVE_RT", "1") != "0",
     }
 
 
@@ -1989,6 +1993,19 @@ class Plugin:
                                     None if rate == "default" else rate)
         except OSError as e:
             decky.logger.exception("menu file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_native_rt(self, title_id, on):
+        """Native ray tracing of a game whose defaults turn it on: off is KYTY_NATIVE_RT=0 in its env file
+        (the only line of that file this changes); on removes that line."""
+        if not _title_ok(title_id):
+            return {"ok": False, "log": "not a game"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(ENV_DIR, title_id), "KYTY_NATIVE_RT",
+                                    None if on else "0")
+        except OSError as e:
+            decky.logger.exception("env file")
             return {"ok": False, "log": str(e)}
         return {"ok": True}
 
