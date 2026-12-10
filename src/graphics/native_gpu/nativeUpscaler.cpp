@@ -3709,11 +3709,49 @@ KeepTaaShader KeepTaaListing(const TitleProfile& P, uint64_t hash) {
 	if (on(P.taa_keep_taa_hashes_hdr)) return {hash, kKtListedHdr};
 	return {};
 }
+// KYTY_UPSCALER_KEEP_TAA_LOG=1 (read once; off by default): a capture log of what the keep-TAA hooks see, to collect a
+// title state's post shaders for keep_taa_shader_hashes (the HDR permutations of the open-world title's focus-view and
+// pause-blur passes). Each distinct code hash is logged once, at the first use of the first address it is seen at:
+//   {"event":"keep_taa_candidate","hash":"..","shader":"0x..","kind":"draw"|"dispatch","hdr":0|1,
+//    "hdr_by":"final_pass"|"video_out","listed":"no"|"both"|"hdr","taa_frame":N,"t":S}
+// kind: a full-screen (3-4 vertex) draw's pixel shader or a compute dispatch's shader; hdr: CompositeHdr() then, decided
+// by the final pass last matched, or by what videoOut told the title before any matched (hdr_by); listed: on the plain
+// list (both modes), only on the HDR list, or neither; taa_frame: TAA dispatches translated so far (about one per title
+// frame); t: CLOCK_MONOTONIC seconds, the kernel log's clock. Bounded: kKeepTaaLogMax distinct hashes, then one
+// keep_taa_candidate_log_full line and nothing more. Independent of KYTY_UPSCALER_KEEP_TAA_HASHES: alone it only logs,
+// no shader keeps the TAA. Unset, the hooks do what they did without it.
+bool KeepTaaLogWanted() {
+	static const bool v = [] {
+		const char* e = std::getenv("KYTY_UPSCALER_KEEP_TAA_LOG");
+		return e != nullptr && e[0] == '1';
+	}();
+	return v;
+}
+constexpr size_t   kKeepTaaLogMax = 1024; // distinct hashes (the open-world title drew ~190 distinct full-screen pixel shaders in one session)
+std::set<uint64_t> g_kt_logged;           // hashes already logged (under g_kt_mutex)
+bool               g_kt_log_full = false; // (under g_kt_mutex)
+void KeepTaaLogCandidate(uint64_t shader, uint64_t hash, const KeepTaaShader& kt, bool dispatch) { // (under g_kt_mutex)
+	if (hash == 0 || g_kt_log_full || g_kt_logged.count(hash) != 0) return;
+	if (g_kt_logged.size() >= kKeepTaaLogMax) {
+		g_kt_log_full = true;
+		LogJson("{\"event\":\"keep_taa_candidate_log_full\",\"hashes\":%zu}", g_kt_logged.size());
+		return;
+	}
+	g_kt_logged.insert(hash);
+	const uint64_t frame = g_taa_diag[0].load(std::memory_order_relaxed) + g_taa_diag[1].load(std::memory_order_relaxed);
+	LogJson("{\"event\":\"keep_taa_candidate\",\"hash\":\"%016llx\",\"shader\":\"0x%llx\",\"kind\":\"%s\",\"hdr\":%d,\"hdr_by\":\"%s\","
+	        "\"listed\":\"%s\",\"taa_frame\":%llu,\"t\":%.3f}",
+	        static_cast<unsigned long long>(hash), static_cast<unsigned long long>(shader), dispatch ? "dispatch" : "draw",
+	        CompositeHdr() ? 1 : 0, g_composite_seen.load(std::memory_order_relaxed) >= 0 ? "final_pass" : "video_out",
+	        kt.list == kKtListed ? "both" : kt.list == kKtListedHdr ? "hdr" : "no", static_cast<unsigned long long>(frame), MonoSec());
+}
 } // namespace
-void NoteKeepTaaShader(uint64_t shader) {
-	if (!KeepTaaHashesWanted()) return;
+void NoteKeepTaaShader(uint64_t shader, bool dispatch) {
+	const bool act = KeepTaaHashesWanted(), log = KeepTaaLogWanted();
+	if (!act && !log) return;
 	const TitleProfile& P = Prof();
-	if ((P.taa_keep_taa_hashes.empty() && P.taa_keep_taa_hashes_hdr.empty()) || shader == 0 || !P.taa_composite_table) return;
+	if (shader == 0 || !P.taa_composite_table) return;
+	if (!log && P.taa_keep_taa_hashes.empty() && P.taa_keep_taa_hashes_hdr.empty()) return;
 	thread_local std::array<KeepTaaCacheEntry, 64> tl_cache {};
 	KeepTaaCacheEntry& c = tl_cache[((shader >> 8u) ^ (shader >> 14u)) & 63u];
 	if (c.shader != shader || c.gen != g_kt_cache_gen.load(std::memory_order_acquire)) {
@@ -3727,10 +3765,11 @@ void NoteKeepTaaShader(uint64_t shader) {
 				g_kt_cache_gen.fetch_add(1, std::memory_order_release);
 			}
 			it = g_kt_shaders.emplace(shader, KeepTaaListing(P, hash)).first;
+			if (log) KeepTaaLogCandidate(shader, hash, it->second, dispatch);
 		}
 		c = {shader, it->second, g_kt_cache_gen.load(std::memory_order_acquire)};
 	}
-	if (c.kt.list == kKtNotListed || (c.kt.list == kKtListedHdr && !CompositeHdr())) return;
+	if (!act || c.kt.list == kKtNotListed || (c.kt.list == kKtListedHdr && !CompositeHdr())) return;
 	const double now = MonoSec(), until = now + kKeepTaaHoldSec;
 	const double before = g_keep_taa_until.exchange(until, std::memory_order_relaxed);
 	if (before == 0 || now > before) { // a new activation (the state ended at least kKeepTaaHoldSec ago)
@@ -5659,7 +5698,7 @@ bool FgHudlessWanted() {
 	return false;
 }
 bool FgHudlessShaderMatch(uint64_t) { return false; }
-void NoteKeepTaaShader(uint64_t) {}
+void NoteKeepTaaShader(uint64_t, bool) {}
 bool FgHudlessReplayDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
 bool FgHudlessReplayCopy(uint64_t, uint32_t, uint32_t, uint32_t, std::vector<uint32_t>&) { return false; }
 bool FgHudlessDisplayWanted() {

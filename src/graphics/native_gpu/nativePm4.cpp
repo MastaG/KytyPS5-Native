@@ -7558,7 +7558,7 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 				// keep_taa_shader_hashes: a post pass of a state whose chain needs the title's resolved TAA (the open-world title's
 				// focus view, its pause/loading blur)
 				if (labels && !cond.active && body_count >= 1 && bptr[0] >= 3 && bptr[0] <= 4 && NativeUpscaler::TaaWanted()) {
-					NativeUpscaler::NoteKeepTaaShader(raster_ps);
+					NativeUpscaler::NoteKeepTaaShader(raster_ps, false);
 				}
 				if (!skipped && labels && !cond.active && body_count >= 1 && bptr[0] >= 3 && bptr[0] <= 6 && NativeUpscaler::TaaWanted() &&
 				    NativeUpscaler::CompositeDrawCount(bptr[0])) {
@@ -7794,7 +7794,8 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 						// keep_taa_shader_hashes: a post pass of a state whose chain needs the title's resolved TAA (the open-world
 						// title's focus view: its depth-of-field dispatches follow the TAA; the frames after them keep the TAA)
 						NativeUpscaler::NoteKeepTaaShader((static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) |
-						                                  (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u));
+						                                  (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u),
+						                                  true);
 						uint32_t ud[16] = {};
 						uint32_t have   = 0;
 						for (uint32_t i = 0; i < 16; i++) {
