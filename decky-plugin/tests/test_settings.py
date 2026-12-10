@@ -97,6 +97,44 @@ class Launch(unittest.TestCase):
         s = main._launch_settings("PPSA00001", "01.002.001")
         self.assertEqual((s["upscaler"], s["flip_rate"], s["env_sets"]), ("game", "title", {"KYTY_FLIP_RATE": "0"}))
 
+    def test_postfx(self):
+        lut = os.path.join(self.root, "lut")
+        saved, main.LUT_DIR = main.LUT_DIR, lut
+        self.addCleanup(setattr, main, "LUT_DIR", saved)
+        running, main._game_running = main._game_running, lambda: False
+        self.addCleanup(setattr, main, "_game_running", running)
+        ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
+        self.addCleanup(setattr, main, "_ids", ids)
+        self.assertFalse(main._launch_settings("PPSA00001", "01.002.001")["postfx_supported"])  # older wrapper
+        self.put("kyty/kytyps5-run.sh", "or k.startswith('KYTY_POSTFX_')) and v and not E.get(k):")
+        menu = os.path.join(main.MENU_DIR, "PPSA00001")
+        with open(menu, "w") as f:
+            f.write("KYTY_UPSCALER=fsr4\n# kept\n")
+        self.put("env/PPSA00001", "KYTY_POSTFX_GAMMA=120\n")
+        p = main.Plugin()
+        ok = lambda *a: asyncio.run(p.set_postfx("PPSA00001", *a))["ok"]
+        self.assertTrue(ok("KYTY_POSTFX_SHARPEN", 40))
+        self.assertTrue(ok("KYTY_POSTFX_VIBRANCE", -30))
+        self.assertTrue(ok("KYTY_POSTFX_SATURATION", 100))  # neutral: no line
+        for bad in (("KYTY_POSTFX_SHARPEN", 110), ("KYTY_POSTFX_CONTRAST", 40), ("KYTY_POSTFX_DEBAND", "2"),
+                    ("KYTY_POSTFX_DEBAND", True), ("KYTY_POSTFX_LUT", 1), ("KYTY_POSTFX_LUT_MIX", 50)):  # no LUT file
+            self.assertFalse(ok(*bad), bad)
+        os.makedirs(lut)
+        open(os.path.join(lut, "PPSA00001.cube"), "w").close()
+        self.assertTrue(ok("KYTY_POSTFX_LUT_MIX", 100))  # written whenever there is a LUT file
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertEqual((s["postfx_supported"], s["postfx"], s["postfx_env"], s["postfx_lut"]),
+                         (True, {"KYTY_POSTFX_SHARPEN": "40", "KYTY_POSTFX_VIBRANCE": "-30", "KYTY_POSTFX_LUT_MIX": "100"},
+                          {"KYTY_POSTFX_GAMMA": "120"}, True))
+        self.assertTrue(ok("KYTY_POSTFX_SHARPEN", 0))  # back to neutral: line removed
+        self.assertNotIn("KYTY_POSTFX_SHARPEN", main._keys_read(menu))
+        main._game_running = lambda: True
+        self.assertFalse(ok("KYTY_POSTFX_SHARPEN", 50))
+        main._game_running = lambda: False
+        self.assertTrue(ok(None, None))  # reset
+        with open(menu) as f:
+            self.assertEqual(f.read(), "KYTY_UPSCALER=fsr4\n# kept\n")
+
     def test_vblank_default_screen(self):
         ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
         self.addCleanup(setattr, main, "_ids", ids)

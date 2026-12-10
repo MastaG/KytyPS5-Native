@@ -112,6 +112,11 @@ export interface GameInfo {
   preset: string;
   preset_default: string;
   preset_supported: boolean;
+  // Post-processing: the wrapper reads KYTY_POSTFX_* from the menu file; those lines, the env file's, a LUT file.
+  postfx_supported: boolean;
+  postfx: Record<string, string>;
+  postfx_env: Record<string, string>;
+  postfx_lut: boolean;
   preset_versions: string[];
   // KYTY_FLIP_RATE in the menu file: "default" when none, else title | 0 | 1 | 2.
   flip_rate: string;
@@ -197,6 +202,8 @@ export const findAddons = callable<[titleId: string], Result>("find_addons");
 export const setPresentMode = callable<[titleId: string, mode: string], Result>("set_present_mode");
 export const setVblank = callable<[titleId: string, rate: string], Result>("set_vblank");
 export const setUpscaler = callable<[titleId: string, upscaler: string], Result>("set_upscaler");
+// key null: every KYTY_POSTFX_ line of the game (Reset); value null or neutral: no line.
+export const setPostfx = callable<[titleId: string, key: string | null, value: number | null], Result>("set_postfx");
 export const setUpscalePreset = callable<[titleId: string, preset: string], Result>("set_upscale_preset");
 export const setShortcutGames = callable<[shortcuts: { path: string; appid: number }[]], Result>("set_shortcut_games");
 export const setFlipRate = callable<[titleId: string, rate: string], Result>("set_flip_rate");

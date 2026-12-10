@@ -292,6 +292,7 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_AMM_STATS", "AMM statistics", "Off", "AMM map commands by kind every 10 s"),
           f("KYTY_LOG_SAVEDATA", "Save data trace", "Off", "Mounts, prepares, commits, cancels, unmounts"),
           f("KYTY_UPSCALER_KEEP_TAA_LOG", "Keep-TAA shader hashes", "Off", "Each distinct shader hash at the keep-TAA hooks"),
+          f("KYTY_POSTFX_STATS", "Post-processing time", "Off", "The GPU time of the post-processing pass (the Picture settings) in the log every 600 frames"),
           f("KYTY_FRAME_TIMES", "Frame times", "Off", "Every flip's time to frametimes.csv in the game's working directory (about 4 MB an hour) and fps / interval percentiles in the log every 10 s", [
             ["1", "On"],
           ]),

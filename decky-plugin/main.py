@@ -167,6 +167,22 @@ AUDIO_DIR = os.path.join(CONFIG_DIR, "audio")
 # them at the next start, over the game's title-defaults and under its env file. The game page sets the
 # upscaler and the flip rate cap there as well, so the last change, here or in the game, wins.
 MENU_DIR = os.path.join(CONFIG_DIR, "menu")
+LUT_DIR = os.path.join(CONFIG_DIR, "lut")
+# Post-processing per game (Kyty's Home menu "Picture" page), in the game's menu file: (lowest, highest, step,
+# neutral). A neutral value is the stage off and gets no line; LUT_MIX gets one whenever the game has a LUT file
+# (lut/<title id>.cube, which the wrapper passes as KYTY_POSTFX_LUT), 100 when it has none.
+POSTFX = {
+    "KYTY_POSTFX_SHARPEN": (0, 100, 10, 0),
+    "KYTY_POSTFX_DEBAND": (0, 3, 1, 0),
+    "KYTY_POSTFX_SATURATION": (0, 200, 10, 100),
+    "KYTY_POSTFX_VIBRANCE": (-100, 100, 10, 0),
+    "KYTY_POSTFX_CONTRAST": (50, 150, 5, 100),
+    "KYTY_POSTFX_GAMMA": (50, 200, 5, 100),
+    "KYTY_POSTFX_BRIGHTNESS": (50, 200, 5, 100),
+    "KYTY_POSTFX_LUT_MIX": (0, 100, 25, 100),
+}
+# The wrapper reads KYTY_POSTFX_* from the menu file since the postfx change; an older one ignores them there.
+POSTFX_MARKER = "k.startswith('KYTY_POSTFX_')"
 UPSCALERS = ("game", "hlx_fsr4", "hlx_dlss_e")
 # KYTY_FLIP_RATE: "title" the game's own rate, 0 a flip every vblank, 1 every second, 2 every third.
 FLIP_RATES = ("title", "0", "1", "2")
@@ -1420,6 +1436,12 @@ def _launch_settings(tid, version):
         "preset_supported": version in preset_versions and _wrapper_has("'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET'"),
         # Native ray tracing: the wrapper passes --native-rt when the title-defaults say "nativeRt": "1"
         # and KYTY_NATIVE_RT is not 0. The switch is offered for those games only.
+        # Post-processing (Picture tab): the menu file's KYTY_POSTFX_* lines, the env file's (which win), and
+        # whether the game has a LUT file.
+        "postfx_supported": _wrapper_has(POSTFX_MARKER),
+        "postfx": {k: v for k, v in menu.items() if k in POSTFX},
+        "postfx_env": {k: v for k, v in env.items() if k.startswith("KYTY_POSTFX_")},
+        "postfx_lut": os.path.isfile(os.path.join(LUT_DIR, tid + ".cube")),
         "rt_available": str(defaults.get("nativeRt", "0")) == "1",
         "rt": env.get("KYTY_NATIVE_RT", "1") != "0",
         "hdr": _word_read(os.path.join(HDR_DIR, tid), HDR_MODES) or "global",
@@ -2581,6 +2603,37 @@ class Plugin:
         try:
             await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_UPSCALE_PRESET",
                                     None if preset == "default" else preset)
+        except OSError as e:
+            decky.logger.exception("menu file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_postfx(self, title_id, key, value):
+        """One post-processing value of a game in its menu file (KYTY_POSTFX_*, an integer in its range); None or
+        the neutral value removes the line (the stage is off), except the LUT mix, kept whenever the game has a LUT
+        file. key None: every KYTY_POSTFX_ line goes (Reset). Refused while a game runs: the game's Home menu
+        rewrites the file, and the wrapper reads it at the start."""
+        if not _title_ok(title_id) or (key is not None and key not in POSTFX):
+            return {"ok": False, "log": "not a post-processing setting of a game"}
+        if key is not None and value is not None:
+            lo, hi, _, _ = POSTFX[key]
+            if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+                return {"ok": False, "log": "not a value for that setting"}
+        if key == "KYTY_POSTFX_LUT_MIX" and not os.path.isfile(os.path.join(LUT_DIR, title_id + ".cube")):
+            return {"ok": False, "log": "this game has no LUT file"}
+        if await asyncio.to_thread(_game_running):
+            return {"ok": False, "log": "a game is running: change it in the game's Home menu, or after the game"}
+        path = os.path.join(MENU_DIR, title_id)
+        def work():
+            if key is None:
+                for k in [k for k in _keys_read(path) if k.startswith("KYTY_POSTFX_")]:
+                    _keys_write(path, k, None)
+                return
+            neutral = POSTFX[key][3]
+            off = value is None or (value == neutral and key != "KYTY_POSTFX_LUT_MIX")
+            _keys_write(path, key, None if off else str(value))
+        try:
+            await asyncio.to_thread(work)
         except OSError as e:
             decky.logger.exception("menu file")
             return {"ok": False, "log": str(e)}
