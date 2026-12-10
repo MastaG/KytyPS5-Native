@@ -27,7 +27,7 @@
 // watchdog's first gfx stall it writes a few facts an outside agent cannot get (the title's modules, the unmet labels,
 // the deadline), tells the agent, and holds still for a bounded time while the agent captures the process and the GPU.
 //
-// Protocol with the agent (both sides; BC250/blackbox-design.md):
+// Protocol with the agent (both sides; docs/blackbox-design.md):
 //   run directory /dev/shm/kyty-bb (mode 0700, made by whoever comes first);
 //   the agent arms a game with an empty armed-<pid> and removes it when the pid is gone;
 //   at a gfx stall, only when armed-<pid> exists, the emulator

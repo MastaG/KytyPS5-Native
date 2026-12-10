@@ -1,5 +1,5 @@
 #!/bin/bash
-# blackbox-dryrun.sh [runs]: black box dry run (BC250/blackbox-design.md, "what must be measured", point 3).
+# blackbox-dryrun.sh [runs]: black box dry run (docs/blackbox-design.md, "what must be measured", point 3).
 # Saros from an empty save, env + KYTY_BLACKBOX=1 + KYTY_BLACKBOX_COREFILTER=1, agent kyty-blackbox.sh armed,
 # wolv-hangwatch stopped (it would halt waves inside a hold). At 30 s after the emulator starts: kyty-snap by hand,
 # with MemAvailable/Dirty/Writeback sampled every 100 ms. Then the run continues to 100 s with Cross presses as in

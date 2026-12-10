@@ -1,5 +1,5 @@
 #!/bin/bash
-# kyty-blackbox.sh: the stall black box's agent (BC250/blackbox-design.md, step 1, B2). With KYTY_BLACKBOX=1 the emulator
+# kyty-blackbox.sh: the stall black box's agent (docs/blackbox-design.md, step 1, B2). With KYTY_BLACKBOX=1 the emulator
 # holds for up to hold_ms at a gfx stall, after its hang dump, if this agent has armed it. Inside the hold the agent
 # captures the process (lane P: /proc per task, then one gdb batch) and the GPU (lane G: debugfs, ring pointers, the
 # manifest's labels; no wave halt, no render or KFD fd), sends SIGCONT, releases the hold with done-<pid> by its end,

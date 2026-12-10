@@ -15,7 +15,7 @@
 //   KYTY_BLACKBOX_COREFILTER=1  writes 0x31 to /proc/self/coredump_filter at start (its own switch: shared anonymous
 //                               memory, so all guest memory behind the memfd, stays out of any core)
 // With KYTY_BLACKBOX=1 and KYTY_NATIVE_GPU_WATCH_HOOK=1 together only a warning is logged (the hook still runs).
-// The protocol with the agent (kyty-blackbox.sh) is in BC250/blackbox-design.md and at BlackboxHold.
+// The protocol with the agent (kyty-blackbox.sh) is in docs/blackbox-design.md and at BlackboxHold.
 
 namespace Libs::Graphics::NativeGpu {
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# kyty-snap <pid> [label address (hex) ...]: the black box's capture by hand, with no hold (BC250/blackbox-design.md,
+# kyty-snap <pid> [label address (hex) ...]: the black box's capture by hand, with no hold (docs/blackbox-design.md,
 # B4), for freezes where the GPU is fine. Lane P (/proc per task, then one gdb batch limited to 3 s: backtraces,
 # registers, 64 KiB above each thread's sp, a core only with >= 8 GB free, >= 1.2 s left and coredump_filter 0x31) and lane G (KFD queues,
 # fences, ring pointers, CP registers; the given labels: 4 bytes through /proc/<pid>/mem and umr VMID 8 and 1) in

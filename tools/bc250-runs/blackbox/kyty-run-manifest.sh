@@ -1,6 +1,6 @@
 #!/bin/bash
 # kyty-run-manifest.sh <title> [tag]: what a run starts with, one file per call: logs/run-manifest-<YYYYmmdd-HHMMSS>.txt
-# (BC250/blackbox-design.md, step 0 S0b). Emulator binary (sha256-8, GNU build-id, date), kernel and its amdgpu
+# (docs/blackbox-design.md, step 0 S0b). Emulator binary (sha256-8, GNU build-id, date), kernel and its amdgpu
 # parameters, sched_ext, the title's env file and its diff from the newest .bak-*, Steam up or down, which loggers run
 # (with their scheduling policy: SSH starts them SCHED_IDLE), the black box agent and its armed files. Call it by hand or
 # from a series script just before the launch, e.g. in a loop: ~/.local/bin/kyty-run-manifest.sh PPSA07631 "$tag" >/dev/null
