@@ -1799,13 +1799,22 @@ public:
 	const Submission* m_va_batch_sub = nullptr; // (bc250) the submission whose VA batch is open on this worker
 	CommandEngine(Engine engine, size_t priorities, uint32_t workers):
 	    m_engine(engine), m_queues(priorities), m_pieces(priorities), m_timing(priorities) {
-		s_engines[engine == Engine::Amm ? 1 : 0] = this;
 		for (uint32_t i = 0; i < workers; i++) {
 			m_workers.emplace_back([this](std::stop_token stop) { Run(stop); });
 		}
+		s_engines[Slot(engine)].store(this, std::memory_order_seq_cst); // the other engine's PokeOther may reach it now
 	}
 
 	~CommandEngine() {
+		// First, while everything is alive: the other engine's workers (still running, the engines are function statics
+		// destroyed one after the other at exit) stop reaching this one, and a PokeOther that already holds the pointer
+		// finishes. seq_cst on both sides (PokeOther counts itself, then loads the pointer; this clears it, then reads
+		// the count): either this sees the poke counted and waits, or the poke sees nullptr. The count is 0 unless
+		// KYTY_AMPR_CROSS_WAKE=1, and a poke is a few atomics and notifies, so the wait is short.
+		s_engines[Slot(m_engine)].store(nullptr, std::memory_order_seq_cst);
+		while (s_pokes[Slot(m_engine)].load(std::memory_order_seq_cst) != 0) {
+			std::this_thread::yield();
+		}
 		{
 			std::scoped_lock lock(m_mutex);
 			for (auto& w: m_workers) {
@@ -1817,7 +1826,6 @@ public:
 			m_poll_events.fetch_add(1, std::memory_order_release);
 			m_poll_cv.notify_all();
 		}
-		s_engines[m_engine == Engine::Amm ? 1 : 0] = nullptr;
 	}
 
 	// KYTY_AMPR_SINGLE_POLLER=1, read once (superkeka#68, MastaG cfe7ad12): one waiting worker polls every 100 us, the
@@ -1861,9 +1869,12 @@ public:
 		if (!CrossWake()) {
 			return;
 		}
-		if (CommandEngine* other = s_engines[m_engine == Engine::Amm ? 0 : 1]; other != nullptr) {
+		const size_t slot = Slot(m_engine == Engine::Amm ? Engine::Apr : Engine::Amm);
+		s_pokes[slot].fetch_add(1, std::memory_order_seq_cst); // before the load: see ~CommandEngine
+		if (CommandEngine* other = s_engines[slot].load(std::memory_order_seq_cst); other != nullptr) {
 			other->NotifyWorkers();
 		}
+		s_pokes[slot].fetch_sub(1, std::memory_order_release);
 	}
 	// Under m_mutex, before a worker leaves for work or sleeps without polling: a waiting worker that slept while it
 	// polled takes the polling over, so a met wait is still seen within 100 us.
@@ -2717,7 +2728,10 @@ private:
 	uint32_t                            m_poll_sleepers = 0;         // under m_mutex: waiting workers on m_poll_cv
 	std::atomic<uint64_t>               m_poll_events {0};           // NotifyWorkers calls, for a poll sleeper's wait
 	std::atomic<uint64_t>               m_events {0};                // NotifyWorkers calls, for a polling worker's sleep
-	inline static CommandEngine*        s_engines[2] = {};           // APR, AMM (PokeOther)
+	// APR, AMM (PokeOther): written by the engines' constructors and destructors, read by the other engine's workers.
+	inline static std::atomic<CommandEngine*> s_engines[2] = {};
+	inline static std::atomic<uint32_t>       s_pokes[2]   = {}; // PokeOther calls in progress on each engine
+	static constexpr size_t Slot(Engine engine) { return engine == Engine::Amm ? 1 : 0; }
 	std::vector<std::deque<Submission>> m_queues;
 	std::vector<std::deque<Piece>>      m_pieces; // the pieces of each priority's reads, in order
 	std::vector<PriorityTiming>         m_timing;
