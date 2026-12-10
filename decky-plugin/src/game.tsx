@@ -80,7 +80,8 @@ const CSS = `
 `;
 
 type TabId = "patches" | "addons" | "settings" | "about";
-const TABS: TabId[] = ["patches", "addons", "settings", "about"];
+// Settings first (what most games need), then what some games have: patches, add-ons.
+const TABS: TabId[] = ["settings", "patches", "addons", "about"];
 // The present modes offered, the first Kyty's default: [the word Kyty takes, its name here].
 const PRESENT_MODES: [string, string][] = [
   ["Mailbox", "Mailbox (default)"],
@@ -129,10 +130,8 @@ export function GamePage() {
   const { titleId } = useParams<{ titleId: string }>();
   const [game, setGame] = useState<GameInfo | null | undefined>(undefined);
   const [patches, setPatches] = useState<Patches | undefined>(undefined);
-  const [tab, setTab] = useState<TabId | undefined>(undefined);
+  const [tab, setTab] = useState<TabId>(TABS[0]);
   const pills = useRef<Partial<Record<TabId, HTMLDivElement | null>>>({});
-  // Set once the user has picked a tab: the page does not pick for them after that.
-  const picked = useRef(false);
 
   // While the game's executable is still being read for the first time, ask again.
   useEffect(() => {
@@ -142,15 +141,12 @@ export function GamePage() {
       const g = await getGame(titleId);
       if (!open) return;
       setGame(g);
-      // The page opens on what the game has: its patches, else its add-ons.
-      if (g) setTab((t) => t ?? (g.patches || !g.addons.length ? "patches" : "addons"));
       if (g && !g.addons_known) timer = setTimeout(load, 1500);
     };
     load();
     getPatches(titleId, false).then((p) => {
       if (!open) return;
       setPatches(p);
-      if (p.mods.length && !picked.current) setTab("patches");
     });
     return () => {
       open = false;
@@ -179,7 +175,7 @@ export function GamePage() {
   const patchesOn = patches ? patches.mods.filter((m) => m.on).length : game.patches_on;
   const patchesAll = patches ? patches.mods.length : game.patches;
   const addonsOn = game.addons.filter((a) => a.on).length;
-  const shown = tab ?? "patches";
+  const shown = tab;
   const titles: Record<TabId, [string, string]> = {
     patches: ["Patches", patchesAll ? `${patchesOn}/${patchesAll}` : ""],
     addons: ["Add-ons", game.addons.length ? `${addonsOn}/${game.addons.length}` : ""],
@@ -188,10 +184,7 @@ export function GamePage() {
   };
 
   // With a bumper the focus goes to the tab's name: what it was on is gone with the tab left.
-  const pick = (id: TabId) => {
-    picked.current = true;
-    setTab(id);
-  };
+  const pick = (id: TabId) => setTab(id);
   const step = (by: number) => {
     const next = TABS[(TABS.indexOf(shown) + by + TABS.length) % TABS.length];
     pick(next);
