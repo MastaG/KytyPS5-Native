@@ -1494,7 +1494,7 @@ static uint64_t DiskReadBytes() {
 	return total;
 }
 
-// KYTY_APR_VIA_ALIAS (PreadToGuest)
+// KYTY_APR_VIA_ALIAS (PreadToGuest). With KYTY_APR_DIRECT=1 files opened with O_DIRECT bypass it (see AprDirect).
 static std::atomic<uint64_t> g_alias_reads {0}, g_alias_bytes {0}, g_alias_no_view {0}, g_alias_efault {0};
 static const Common::Live::Int g_apr_via_alias("KYTY_APR_VIA_ALIAS", 0);
 [[gnu::format(printf, 1, 2)]] static void StreamLog(const char* format, ...);
@@ -2825,10 +2825,20 @@ static bool AdvanceCommandBuffer(uint64_t command_buffer, uint64_t record_size, 
 // RAM resident, and a buffered read path keeps refilling and evicting a page cache that cannot hold the title's
 // re-reads anyway. O_DIRECT cannot read into the title's buffers (GPU buffer mappings cannot be pinned), so each APR
 // thread reads into an aligned buffer of its own and copies. Off by default.
+// KYTY_APR_DIRECT=1 bypasses KYTY_APR_VIA_ALIAS: a file opened with O_DIRECT is read by PreadDirectToGuest, which copies
+// into the guest's mapping and never into the GEM backing's alias; only a file whose file system refuses O_DIRECT goes
+// through PreadToGuest and honours VIA_ALIAS. Both set: one log line at the first APR file open (a later live change of
+// KYTY_APR_VIA_ALIAS is not logged).
 static bool AprDirect() {
 	static const bool on = [] {
-		const char* v = std::getenv("KYTY_APR_DIRECT");
-		return v != nullptr && v[0] == '1';
+		const char* v      = std::getenv("KYTY_APR_DIRECT");
+		const bool  direct = v != nullptr && v[0] == '1';
+		if (direct && g_apr_via_alias.Get() != 0) {
+			std::fprintf(stderr, "[apr] KYTY_APR_DIRECT=1 bypasses KYTY_APR_VIA_ALIAS=%d: O_DIRECT reads copy into the guest's "
+			                     "mapping, not the alias (only files that refuse O_DIRECT read through the alias)\n",
+			             g_apr_via_alias.Get());
+		}
+		return direct;
 	}();
 	return on;
 }
