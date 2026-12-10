@@ -26,6 +26,26 @@ bool Near(double a, double b) {
 	return std::fabs(a - b) < 1e-9;
 }
 
+void TestTitleVblankHz() {
+	// A 120 Hz output: 120 vblanks a second only for a title that asked for a high-rate mode.
+	Check(Vrr::TitleVblankHz(120, false, false) == 60, "120 Hz output, title did not ask: 60");
+	Check(Vrr::TitleVblankHz(120, true, false) == 120, "120 Hz output, title asked: 120");
+	Check(Vrr::TitleVblankHz(119, false, false) == 60, "119 counts as a high rate");
+	Check(Vrr::TitleVblankHz(144, false, false) == 60, "above 120 too");
+	Check(Vrr::TitleVblankHz(144, true, false) == 144, "the configured rate when asked");
+	// KYTY_VBLANK_HIGH_RATE=always: as configured.
+	Check(Vrr::TitleVblankHz(120, false, true) == 120, "always: the configured rate");
+	// Rates below 119 are given as they are.
+	Check(Vrr::TitleVblankHz(60, false, false) == 60, "60 stays");
+	Check(Vrr::TitleVblankHz(60, true, false) == 60, "60 stays when the title asks for 120");
+	Check(Vrr::TitleVblankHz(90, false, false) == 90, "90 stays");
+	Check(Vrr::TitleVblankHz(30, false, false) == 30, "30 stays");
+	// A title capped at 30 (flip rate 1) on a 120 Hz output it did not ask for stays at 30, not 60.
+	const auto t = Vrr::MakeTiming(Vrr::TitleVblankHz(120, false, false), 120);
+	Check(Near(Vrr::FlipDue(0.0, 1, t), 2.0 / 60.0), "flip rate 1 is 30 a second without the high rate");
+	Check(Near(Vrr::FlipDue(0.0, 0, t), 1.0 / 60.0), "flip rate 0 is 60 a second without the high rate");
+}
+
 void TestFlipDue() {
 	const auto t = Vrr::MakeTiming(60, 0);
 	// Rate 0: one period after the last flip; rate 1 (a title capped at 30): two.
@@ -130,6 +150,7 @@ void TestDisplayVblank() {
 } // namespace
 
 int main() {
+	TestTitleVblankHz();
 	TestFlipDue();
 	TestNextVblank();
 	TestTitles();

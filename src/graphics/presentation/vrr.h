@@ -23,6 +23,19 @@ struct Timing {
 constexpr double MIN_REFRESH_HZ = 48.0;
 constexpr double MIN_VBLANK_GAP = 0.001;
 
+// The vblank rate a title gets. The configured rate (--vblank-frequency) says what the output can do. As on the console,
+// a high rate (119 Hz or more) is only given to a title that asked for another output mode than the default one
+// (sceVideoOutConfigureOutput with the 119.88 Hz mode); every other title gets 60 vblanks a second, also on a 120 Hz
+// output. A title paced by vblanks that never asked for 120 Hz otherwise runs at twice its speed (Demon's Souls' intro
+// video). Configured rates below 119 are given as they are. `always`: KYTY_VBLANK_HIGH_RATE=always, the configured rate
+// for every title, as before.
+constexpr uint32_t HIGH_RATE_HZ    = 119;
+constexpr uint32_t DEFAULT_RATE_HZ = 60;
+
+constexpr uint32_t TitleVblankHz(uint32_t configured_hz, bool title_asked, bool always) {
+	return configured_hz >= HIGH_RATE_HZ && !title_asked && !always ? DEFAULT_RATE_HZ : configured_hz;
+}
+
 inline Timing MakeTiming(uint32_t vblank_hz, uint32_t display_hz) {
 	Timing t;
 	t.period     = 1.0 / static_cast<double>(vblank_hz);
