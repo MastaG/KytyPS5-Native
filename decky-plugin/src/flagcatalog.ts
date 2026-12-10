@@ -1,7 +1,8 @@
 // Kyty's switches the flag manager offers: those of the README's switch reference (checked against the
 // source there), in tabs and sections. Each has the values it is offered with; "default" is what Kyty
 // does without the switch. Frame generation and the switches that take a path (hang dump directory,
-// write-watch file, black-box directory) are left to the env file.
+// write-watch file, black-box directory, grip dump directory, a frame-times file other than the default) are left to the
+// env file.
 
 export type Opt = [value: string, label: string];
 export interface Flag {
@@ -99,6 +100,8 @@ export const FLAG_TABS: FlagTab[] = [
         title: "Command stream",
         flags: [
           f("KYTY_NATIVE_GPU_TYPED_BASES", "Keep indirect draw bases", "On", "Indirect draws keep the game's bases; off gives superkeka's form"),
+          f("KYTY_NATIVE_GPU_TYPED_BASE_ELISION", "Leave out repeated draw bases", "Off", "A base the GPU provably holds already is not set again. Acts only with \"Keep indirect draw bases\" on. Not measured"),
+          f("KYTY_NATIVE_GPU_PACK_RESTORE", "Pack restored registers", "Off", "Adjacent restored registers go out in one packet: same values, fewer dwords. Not measured"),
           f("KYTY_NATIVE_GPU_LABEL_AHEAD", "Run labels as written", "Off", "Labels a wait depends on run in the order written. Behind an earlier GT7 freeze"),
           f("KYTY_NATIVE_GPU_STREAM_SLICE", "Slice open streams", "Off", "Long graphics streams are cut at chunk boundaries"),
           f("KYTY_NATIVE_GPU_REWIND_RELEASE", "End stream before rewind waits", "Off", "Ends the open stream before inlining sleeps on a rewind wait"),
@@ -121,6 +124,10 @@ export const FLAG_TABS: FlagTab[] = [
         flags: [
           f("KYTY_FLIP_AHEAD", "Flip ahead", "Off", "A flip's copy is queued right behind its frame. Effect not measured"),
           f("KYTY_VBLANK_LEAD_MS", "Vblank lead (ms)", "0", "How early the game hears of the next vblank", nums("0", "2", "4", "6")),
+          f("KYTY_VBLANK_HIGH_RATE", "120 Hz for every game", "Only games that ask", "A refresh rate of 119 Hz or more reaches every game, as before; by default only a game that asks for the PS5's 120 Hz mode gets it, the rest 60", [
+            ["always", "Every game"],
+          ]),
+          f("KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC", "Explicit sync on display buffers", "Off", "Buffers the presenter imports skip the kernel's implicit fences. Ignored with flip ahead; risk of a torn or stale image. Not measured"),
           f("KYTY_VO_KEEP_DCC", "Keep compression on re-registered buffers", "Off", "A video-out buffer registered again keeps its DCC state"),
         ],
       },
@@ -212,6 +219,23 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_DUALSENSE_BT_HAPTICS", "DualSense haptics over Bluetooth", "On", "Sends the HD-haptics stream to a Bluetooth DualSense"),
         ],
       },
+      {
+        title: "Steam Controller (2026) grips",
+        flags: [
+          f("KYTY_STEAM_GRIP_HAPTICS", "Haptics on the grips", "On", "The game's haptics play on the grips"),
+          f("KYTY_STEAM_GRIP_GAIN", "Grip haptics level", "0.56", "The grips are about 5 dB louder than a DualSense's actuators: 0.56 is -5 dB", nums("0.25", "0.4", "0.56", "0.8", "1.0")),
+          f("KYTY_STEAM_GRIP_IDLE_OFF", "Grip audio off when idle", "On", "Turns the grips' audio mode off once quiet, on at the next sound. Off: on for the whole session"),
+          f("KYTY_STEAM_GRIP_SPEAKER", "Pad speaker on the grips", "Off", "The game's controller speaker sound plays on the grips instead of the main output. A controller profile can set it per kind"),
+          f("KYTY_STEAM_GRIP_SPEAKER_GAIN", "Pad speaker level", "1.0", "Level of the speaker sound on the grips (0-4)", nums("0.5", "1.0", "1.5", "2.0", "3.0")),
+          f("KYTY_STEAM_GRIP_SPEAKER_GAIN_PUCK", "Pad speaker level, wireless", "Pad speaker level", "Over the wireless receiver; its 4 kHz loses more of a voice", nums("0.5", "1.0", "1.5", "2.0", "3.0")),
+          f("KYTY_STEAM_GRIP_SPEAKER_GAIN_USB", "Pad speaker level, cable", "Pad speaker level", "Over USB (8 kHz)", nums("0.5", "1.0", "1.5", "2.0", "3.0")),
+          f("KYTY_STEAM_GRIP_SPEAKER_FILTER", "Speech filter", "On", "Shapes the speaker sound for the grips: high-pass, a shelf where they are loudest, light compression"),
+          f("KYTY_STEAM_GRIP_SPEAKER_HP_HZ", "Speech filter high-pass (Hz)", "300", "Below it the grips make little sound (20-2000)", nums("200", "300", "500", "800")),
+          f("KYTY_STEAM_GRIP_SPEAKER_SHELF_HZ", "Speech filter shelf from (Hz)", "1200", "The grips are loudest at 1.2-2.6 kHz (200-3500)", nums("800", "1200", "1800")),
+          f("KYTY_STEAM_GRIP_SPEAKER_SHELF_DB", "Speech filter shelf (dB)", "12", "Boost above the shelf frequency (-12 to 24)", nums("0", "6", "12", "18")),
+          f("KYTY_STEAM_GRIP_PUCK_MONO", "Mono over the receiver", "Off", "Over the wireless receiver, 8 kHz mono to both grips instead of 4 kHz stereo: keeps more of a voice; haptics mixed to mono. A controller profile can set it per kind"),
+        ],
+      },
     ],
   },
   {
@@ -260,6 +284,9 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_AMM_STATS", "AMM statistics", "Off", "AMM map commands by kind every 10 s"),
           f("KYTY_LOG_SAVEDATA", "Save data trace", "Off", "Mounts, prepares, commits, cancels, unmounts"),
           f("KYTY_UPSCALER_KEEP_TAA_LOG", "Keep-TAA shader hashes", "Off", "Each distinct shader hash at the keep-TAA hooks"),
+          f("KYTY_FRAME_TIMES", "Frame times", "Off", "Every flip's time to frametimes.csv in the game's working directory (about 4 MB an hour) and fps / interval percentiles in the log every 10 s", [
+            ["1", "On"],
+          ]),
         ],
       },
       {
