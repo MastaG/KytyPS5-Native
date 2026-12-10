@@ -276,7 +276,7 @@ class Launch(unittest.TestCase):
         p = main.Plugin()
         self.assertFalse(asyncio.run(p.set_upscaler("PPSA00001", "fsr3"))["ok"])  # older Kyty
         with open(emu, "ab") as f:
-            f.write(b"FSR 3.1 (Kyty)\0")
+            f.write(b"fsr3_context\0")
         os.utime(emu, ns=(1, 2))
         self.put("kyty/kytyps5-run.sh", "if k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALER_SHARPNESS')")
         self.assertTrue(asyncio.run(p.set_upscaler("PPSA00001", "fsr3"))["ok"])

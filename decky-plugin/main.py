@@ -283,8 +283,8 @@ def _in_config(path):
 # The wrapper reads KYTY_POSTFX_* from the menu file since the postfx change; an older one ignores them there.
 POSTFX_MARKER = "k.startswith('KYTY_POSTFX_')"
 UPSCALERS = ("game", "hlx_fsr4", "hlx_dlss_e", "fsr3")  # fsr3: FidelityFX FSR 3.1 in Kyty itself (no HLX files)
-# A kyty_emulator with FSR 3.1 (Kyty) holds its menu name; an older one does not know "fsr3".
-FSR3_MARK = b"FSR 3.1 (Kyty)"
+# A kyty_emulator with FSR 3.1 (Kyty) holds the FSR 3.1 server's log event name; an older one does not know "fsr3".
+FSR3_MARK = b"fsr3_context"
 # KYTY_UPSCALER_SHARPNESS (FSR 3.1 (Kyty) only): "off" or RCAS sharpness 0.0..1.0 in tenths, as Kyty's menu writes it;
 # none: the game's own choice. The wrapper reads it from the menu file with the FSR 3.1 change.
 SHARPNESS = ("off",) + tuple(f"{i // 10}.{i % 10}" for i in range(11))

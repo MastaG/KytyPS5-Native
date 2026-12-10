@@ -548,9 +548,10 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
   const outputRow = () => {
     if (!game.output_supported) return null;
     const up = game.upscaler === "default" ? game.upscaler_default : game.upscaler;
-    const hlx = up.startsWith("hlx_") && game.upscaler_supported;
+    // FSR 3.1 (Kyty) takes the output sizes HLX does (Kyty's HLX output path; not yet tried in a game with it).
     const fsr3 = up === "fsr3";
-    const offered = hlx ? game.outputs_hlx : fsr3 ? [] : game.outputs_game;
+    const hlx = (up.startsWith("hlx_") || fsr3) && game.upscaler_supported;
+    const offered = hlx ? game.outputs_hlx : game.outputs_game;
     const options = [
       { data: "default", label: hlx ? "3840x2160 (4K, default)" : "3840x2160 (4K, the game's own)" },
       ...offered.map((h) => ({ data: h, label: OUTPUT_NAMES[h] || h })),
@@ -562,13 +563,12 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
         label="Output resolution"
         description={
           (hlx
-            ? "The size HLX upscales to; the screen shows it scaled. Smaller costs less GPU time and looks softer. " +
-              "Only with a fixed render resolution (not Dynamic). "
-            : fsr3
-              ? "FSR 3.1 (Kyty) upscales to 4K; other output sizes are not offered for it. "
-              : offered.length
-                ? "The output size the game is told of; it sizes its frame for it. "
-                : "1080p not checked for this game yet. ") +
+            ? `The size ${fsr3 ? "FSR 3.1 (Kyty)" : "HLX"} upscales to; the screen shows it scaled. Smaller costs less ` +
+              "GPU time and looks softer. Only with a fixed render resolution (not Dynamic). " +
+              (fsr3 ? "3200x1800 and 2560x1440 are not tried in a game with FSR 3.1 yet. " : "")
+            : offered.length
+              ? "The output size the game is told of; it sizes its frame for it. "
+              : "1080p not checked for this game yet. ") +
           "Takes effect when the game is started again" +
           envNote("KYTY_UPSCALE_OUTPUT")
         }
