@@ -53,7 +53,7 @@ struct MenuState {
 	Page page      = Page::Closed;
 	int  selected  = 0;
 	int  pad       = -1;    // Pad and PadMapping pages: the pad's SDL joystick id
-	bool all_games = false; // PadMapping page: the layer for every game instead of this game's
+	bool all_games = false; // Pad and PadMapping pages: the layer for every game instead of this game's
 };
 
 std::mutex            g_mutex;
@@ -129,7 +129,7 @@ void ActivateControllers(int selected, int step) {
 // strengths and the mapping belong to the kind (every Steam Controller, every DualSense, ...) and are saved at once
 // (libs/padProfiles.h).
 namespace Profiles = Libs::Controller::PadProfiles;
-enum class PadRow : uint8_t { Player, Vibration, Triggers, GripSpeaker, Speaker, Receiver, Click, Mapping, Back };
+enum class PadRow : uint8_t { Player, Scope, Vibration, Triggers, GripSpeaker, Speaker, Receiver, Click, Mapping, Back };
 constexpr int kVibrationSteps[] = {-1, 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
 constexpr int kTriggerSteps[]   = {-1, 0, 25, 50, 75, 100};
 constexpr int kSpeakerSteps[]   = {-1, 0, 5, 12, 25, 42, 70, 100, 150, 200};
@@ -148,7 +148,11 @@ std::vector<PadRow> PadPageRows(int id) {
 	if (FindPad(ReadPadRows(), id) == nullptr) {
 		return {PadRow::Back}; // disconnected
 	}
-	std::vector<PadRow> rows {PadRow::Player, PadRow::Vibration};
+	std::vector<PadRow> rows {PadRow::Player};
+	if (!Profiles::Title().empty()) {
+		rows.push_back(PadRow::Scope); // this game / every game, as on the mapping page
+	}
+	rows.push_back(PadRow::Vibration);
 	if (Profiles::PadKind(id) == "dualsense") {
 		rows.push_back(PadRow::Triggers);
 		rows.push_back(PadRow::Speaker);
@@ -224,7 +228,15 @@ int StepIn(const int (&steps)[N], int value, int step) {
 	return steps[(at + step + static_cast<int>(N)) % static_cast<int>(N)];
 }
 
-void StepPadRow(int id, PadRow row, int step) {
+void StepPadRow(const MenuState& state, PadRow row, int step) {
+	const int  id    = state.pad;
+	const bool title = !state.all_games;
+	if (row == PadRow::Scope) {
+		MenuState next = state;
+		next.all_games = !state.all_games;
+		SetState(next);
+		return;
+	}
 	if (row == PadRow::Player) {
 		const auto* e = FindPad(ReadPadRows(), id);
 		if (e != nullptr) {
@@ -234,18 +246,20 @@ void StepPadRow(int id, PadRow row, int step) {
 			}
 		}
 	} else if (row == PadRow::Vibration || row == PadRow::Triggers || row == PadRow::Speaker || row == PadRow::Click) {
+		// Steps from the value shown: in this game's scope without its own line, the line for every game.
 		const auto strength = StrengthOf(row);
-		const int  value    = Profiles::StrengthPercent(id, strength);
+		const int  value    = title ? Profiles::StrengthPercent(id, strength) : Profiles::StrengthPercentIn(id, strength, false);
 		const int  s        = step == 0 ? 1 : step;
 		const int  next     = row == PadRow::Vibration ? StepIn(kVibrationSteps, value, s)
 		                      : row == PadRow::Triggers ? StepIn(kTriggerSteps, value, s)
 		                      : row == PadRow::Click    ? StepIn(kClickSteps, value, s)
 		                                                : StepIn(kSpeakerSteps, value, s);
-		Profiles::SetStrengthPercent(id, strength, next);
+		Profiles::SetStrengthPercentIn(id, strength, title, next);
 	} else if (row == PadRow::GripSpeaker || row == PadRow::Receiver) {
 		constexpr int kSwitchSteps[] = {-1, 0, 1}; // default (env), off, on
 		const auto option = row == PadRow::GripSpeaker ? Profiles::Option::GripSpeaker : Profiles::Option::ReceiverMono;
-		Profiles::SetOptionValue(id, option, StepIn(kSwitchSteps, Profiles::OptionValue(id, option), step == 0 ? 1 : step));
+		const int  value  = title ? Profiles::OptionValue(id, option) : Profiles::OptionValueIn(id, option, false);
+		Profiles::SetOptionValueIn(id, option, title, StepIn(kSwitchSteps, value, step == 0 ? 1 : step));
 		if (row == PadRow::Receiver) {
 			Libs::Controller::SteamGrip::Restart(id); // the report format is chosen when the grip sender starts
 		}
@@ -435,7 +449,7 @@ void Activate(const MenuState& state) {
 		if (state.selected >= rows.Back()) {
 			SetState({Page::Main, ItemControllers});
 		} else if (state.selected < rows.n) {
-			SetState({Page::Pad, 0, rows.pads[static_cast<size_t>(state.selected)].id});
+			SetState({Page::Pad, 0, rows.pads[static_cast<size_t>(state.selected)].id, Profiles::Title().empty()});
 		} else {
 			ActivateControllers(state.selected, 0);
 		}
@@ -447,9 +461,9 @@ void Activate(const MenuState& state) {
 		if (row == PadRow::Back) {
 			Back(state);
 		} else if (row == PadRow::Mapping) {
-			SetState({Page::PadMapping, 0, state.pad, Profiles::Title().empty()});
+			SetState({Page::PadMapping, 0, state.pad, state.all_games}); // the scope carries over
 		} else {
-			StepPadRow(state.pad, row, 0);
+			StepPadRow(state, row, 0);
 		}
 		return;
 	}
@@ -513,7 +527,7 @@ void Back(const MenuState& state) {
     if (state.page == Page::PadMapping) {
         const auto rows = PadPageRows(state.pad);
         const auto it   = std::find(rows.begin(), rows.end(), PadRow::Mapping);
-        SetState({Page::Pad, it != rows.end() ? static_cast<int>(it - rows.begin()) : 0, state.pad});
+        SetState({Page::Pad, it != rows.end() ? static_cast<int>(it - rows.begin()) : 0, state.pad, state.all_games});
         return;
     }
     if (state.page == Page::Cheats) {
@@ -542,7 +556,7 @@ bool Navigate(int up_down, int left_right, bool accept, bool back) {
 	} else if (left_right != 0 && state.page == Page::Pad) {
 		const auto rows = PadPageRows(state.pad);
 		if (state.selected < static_cast<int>(rows.size())) {
-			StepPadRow(state.pad, rows[static_cast<size_t>(state.selected)], left_right);
+			StepPadRow(state, rows[static_cast<size_t>(state.selected)], left_right);
 		}
 	} else if (left_right != 0 && state.page == Page::PadMapping) {
 		const auto rows = MappingRows(state.pad);
@@ -901,25 +915,47 @@ void DrawGameMenu(vk::Extent2D extent) {
 		} else if (!kind.empty()) {
 			ImGui::TextDisabled("Strength and mapping apply to all %s and are kept.", Profiles::KindLabel(kind).c_str());
 		}
+		const bool title = !state.all_games && !Profiles::Title().empty();
 		ImGui::PopFont();
 		const auto page_rows = PadPageRows(state.pad);
 		const auto strength  = [&](PadRow r, Libs::Controller::Setting setting) {
-            const int percent = Profiles::StrengthPercent(state.pad, StrengthOf(r));
-            char      text[48];
+            // As on the mapping page: this scope's own line, else (this game) the line for every game, else Default.
+            const int   own     = Profiles::StrengthPercentIn(state.pad, StrengthOf(r), title);
+            const int   every   = title ? Profiles::StrengthPercentIn(state.pad, StrengthOf(r), false) : -1;
+            const int   percent = own >= 0 ? own : every;
+            const char* from    = own < 0 && every >= 0 ? "All games: " : "";
+            char        text[64];
             if (percent < 0) {
                 std::snprintf(text, sizeof(text), "< Default (%d%%) >",
                               r == PadRow::Click
                                   ? 100
                                   : static_cast<int>(std::lround(Libs::Controller::GetSettingScale(setting) * 100.0f)));
             } else if (percent == 0) {
-                std::snprintf(text, sizeof(text), "< Off >");
+                std::snprintf(text, sizeof(text), "< %sOff >", from);
             } else {
-                std::snprintf(text, sizeof(text), "< %d%% >", percent);
+                std::snprintf(text, sizeof(text), "< %s%d%% >", from, percent);
             }
             return std::string(text);
 		};
+		// A switch's value as on the mapping page: this scope's own line, else (this game) the line for every game.
+		const auto switch_value = [&](Profiles::Option option, int& from_all) {
+			const int own = Profiles::OptionValueIn(state.pad, option, title);
+			const int all = title ? Profiles::OptionValueIn(state.pad, option, false) : -1;
+			from_all      = own < 0 && all >= 0;
+			return own >= 0 ? own : all;
+		};
 		for (int i = 0; i < static_cast<int>(page_rows.size()); i++) {
 			switch (page_rows[static_cast<size_t>(i)]) {
+				case PadRow::Scope: {
+					char value[48];
+					if (title) {
+						std::snprintf(value, sizeof(value), "< This game (%s) >", Profiles::Title().c_str());
+					} else {
+						std::snprintf(value, sizeof(value), "< All games >");
+					}
+					row(i, "Applies to", value);
+					break;
+				}
 				case PadRow::Player: {
 					char value[24];
 					if (e != nullptr && e->player >= 0) {
@@ -939,19 +975,21 @@ void DrawGameMenu(vk::Extent2D extent) {
 					    strength(PadRow::Triggers, Libs::Controller::Setting::TriggerEffectIntensity).c_str());
 					break;
 				case PadRow::GripSpeaker: {
-					const int value = Profiles::OptionValue(state.pad, Profiles::Option::GripSpeaker);
-					const bool on   = Libs::Controller::SteamGrip::SpeakerEnabled(state.pad);
+					int        all   = 0;
+					const int  value = switch_value(Profiles::Option::GripSpeaker, all);
+					const bool on    = Libs::Controller::SteamGrip::SpeakerEnabled(state.pad);
 					row(i, "Speaker on grips", value < 0 ? (on ? "< Default (On) >" : "< Default (Off) >")
-					                         : value == 1 ? "< On >"
-					                                      : "< Off >");
+					                         : value == 1 ? (all ? "< All games: On >" : "< On >")
+					                                      : (all ? "< All games: Off >" : "< Off >"));
 					break;
 				}
 				case PadRow::Receiver: {
-					const int  value = Profiles::OptionValue(state.pad, Profiles::Option::ReceiverMono);
+					int        all   = 0;
+					const int  value = switch_value(Profiles::Option::ReceiverMono, all);
 					const bool mono  = Libs::Controller::SteamGrip::ReceiverMono(state.pad);
 					row(i, "Receiver audio", value < 0 ? (mono ? "< Default (8 kHz mono) >" : "< Default (4 kHz stereo) >")
-					                       : value == 1 ? "< 8 kHz mono >"
-					                                    : "< 4 kHz stereo >");
+					                       : value == 1 ? (all ? "< All games: 8 kHz mono >" : "< 8 kHz mono >")
+					                                    : (all ? "< All games: 4 kHz stereo >" : "< 4 kHz stereo >"));
 					break;
 				}
 				case PadRow::Speaker:

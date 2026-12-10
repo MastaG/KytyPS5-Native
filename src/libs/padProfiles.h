@@ -19,11 +19,18 @@
 //                                    main output; absent: KYTY_STEAM_GRIP_SPEAKER decides (off unless 1)
 //   receiver_mono=1                  over the wireless receiver, 8 kHz mono to both grips instead of 4 kHz stereo
 //                                    (Steam Controller (2026)); absent: KYTY_STEAM_GRIP_PUCK_MONO decides (off)
+//   PPSA07631.vibration=60           one game's strength or switch: any key above, same values, over the line for
+//                                    every game (absent: the line for every game decides)
 //   map.LeftPaddle1=L2               for every game: this source (keymap source names) gives this control
 //   PPSA07631.map.LeftTrigger=L2@128 for one game, over the line for every game. @0-255: the L2 / R2 value
 //   PPSA07631.map.Misc1=Disabled     the source does nothing
 // A source without a line keeps the keymap's entry (Pad: lines in the emulator config). Lines of other games are kept
 // as they are when the menu rewrites the file.
+//
+// A strength or switch is, first found: this game's line, the line for every game, the global setting (strengths) or
+// the env variable (switches). The Home menu's controller page has the mapping page's "Applies to" choice (this game,
+// the default when the game is known, or all games) and writes that layer; stepping this game's value to Default
+// removes its line, and the line for every game decides again.
 //
 // The game is the basename of KYTY_MENU_SETTINGS (the run script's ~/.config/KytyPS5-Native/menu/<title id>). Without
 // it, mappings for one game are not offered. KYTY_PAD_PROFILES overrides the directory (tests).
@@ -55,15 +62,22 @@ std::string PadKind(int id);
 // The game's title id, "" when unknown.
 const std::string& Title();
 
-// Percent for the pad's kind, -1: the global setting.
+// Percent for the pad's kind in this game (this game's line, else the line for every game), -1: the global setting.
 int  StrengthPercent(int id, Strength strength);
+// Sets the line for every game; -1 removes it. Values are bounded to the key's range (vibration, trigger_effects
+// 0-100; speaker_volume, trackpad_click 0-200).
 void SetStrengthPercent(int id, Strength strength, int percent);
+// One layer only (this game: title true), -1 when it has no line. Setting this game's layer needs a known title.
+int  StrengthPercentIn(int id, Strength strength, bool title);
+void SetStrengthPercentIn(int id, Strength strength, bool title, int percent);
 
-// Switches for the pad's kind, kept like the strengths: -1 (no line) leaves the default (an env variable), else 0 off,
-// 1 on. Set values are bounded to 0-1.
+// Switches for the pad's kind, kept like the strengths (same layers): -1 (no line) leaves the default (an env
+// variable), else 0 off, 1 on. Set values are bounded to 0-1.
 enum class Option { GripSpeaker, ReceiverMono, Count };
 int  OptionValue(int id, Option option);
 void SetOptionValue(int id, Option option, int value);
+int  OptionValueIn(int id, Option option, bool title);
+void SetOptionValueIn(int id, Option option, bool title, int value);
 
 // The mapping of one source (a keymap source name), in the order above. "" when no layer has a line (the keymap's
 // entry).
