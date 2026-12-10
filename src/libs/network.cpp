@@ -40,6 +40,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -1197,6 +1198,18 @@ static int ConvertGuestSockaddr(const void* addr, uint32_t addrlen, sockaddr_sto
 	return 0;
 }
 
+// KYTY_NET_OFFLINE_ISOLATE=1 (read once at the first check; unset or anything else: off): while the configuration says
+// the network is not connected, DNS lookups other than localhost fail with ENETDOWN, a wildcard bind is narrowed to
+// 127.0.0.1, other non-loopback binds fail with ENETDOWN, non-loopback connect / send / sendto fail with ENETUNREACH,
+// and the host's network information is reported empty (Teo, KytyPS5-Native 7fac0a29). Unset: none of this, as before.
+static bool OfflineIsolated() {
+	static const bool isolate = [] {
+		const char* v = std::getenv("KYTY_NET_OFFLINE_ISOLATE");
+		return v != nullptr && v[0] == '1';
+	}();
+	return isolate && !Config::IsNetworkConnected();
+}
+
 static bool IsLoopbackHostAddr(const sockaddr_storage& addr) {
 	if (addr.ss_family == AF_INET) {
 		const auto* in = reinterpret_cast<const sockaddr_in*>(&addr);
@@ -1545,7 +1558,7 @@ int KYTY_SYSV_ABI NetResolverStartNtoaMultipleRecords(int rid, const char* hostn
 		return OK;
 	}
 
-	if (!Config::IsNetworkConnected()) {
+	if (OfflineIsolated()) {
 		if (IsLocalhostName(hostname)) {
 			const uint32_t loopback = htonl(INADDR_LOOPBACK);
 			std::memcpy(&info->addrs[0].addr, &loopback, sizeof(info->addrs[0].addr));
@@ -2019,7 +2032,7 @@ int KYTY_SYSV_ABI Bind(int s, const void* addr, uint32_t addrlen) {
 		return -1;
 	}
 
-	if (!Config::IsNetworkConnected() && !IsLoopbackHostAddr(host_addr)) {
+	if (OfflineIsolated() && !IsLoopbackHostAddr(host_addr)) {
 		if (IsAnyHostAddr(host_addr)) {
 			auto* in            = reinterpret_cast<sockaddr_in*>(&host_addr);
 			in->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -2120,7 +2133,7 @@ int KYTY_SYSV_ABI Connect(int s, const void* addr, uint32_t addrlen) {
 		return -1;
 	}
 
-	if (!Config::IsNetworkConnected() && !IsLoopbackHostAddr(host_addr)) {
+	if (OfflineIsolated() && !IsLoopbackHostAddr(host_addr)) {
 		LOGF("\t blocked non-loopback connect while offline\n");
 		return SetGuestSocketError(Posix::POSIX_ENETUNREACH);
 	}
@@ -2505,7 +2518,7 @@ int64_t KYTY_SYSV_ABI Sendto(int s, const void* buf, uint64_t len, int flags, co
 	    std::min<uint64_t>(len, std::numeric_limits<SocketIoLength>::max()));
 	int64_t result = 0;
 	if (addr == nullptr) {
-		if (!Config::IsNetworkConnected() && !IsSocketPeerLoopback(socket)) {
+		if (OfflineIsolated() && !IsSocketPeerLoopback(socket)) {
 			LOGF("\t blocked non-loopback send while offline\n");
 			return SetGuestSocketError(Posix::POSIX_ENETUNREACH);
 		}
@@ -2516,7 +2529,7 @@ int64_t KYTY_SYSV_ABI Sendto(int s, const void* buf, uint64_t len, int flags, co
 		if (ConvertGuestSockaddr(addr, addrlen, &host_addr, &host_addrlen) != 0) {
 			return -1;
 		}
-		if (!Config::IsNetworkConnected() && !IsLoopbackHostAddr(host_addr)) {
+		if (OfflineIsolated() && !IsLoopbackHostAddr(host_addr)) {
 			LOGF("\t blocked non-loopback sendto while offline\n");
 			return SetGuestSocketError(Posix::POSIX_ENETUNREACH);
 		}
@@ -3819,7 +3832,7 @@ static void CopyIpv4Netmask(char* dst, size_t dst_size, uint8_t prefix_len) {
 
 static HostNetworkInfo QueryHostNetworkInfo() {
 	HostNetworkInfo info;
-	if (!Config::IsNetworkConnected()) {
+	if (Net::OfflineIsolated()) {
 		return info;
 	}
 #if defined(_WIN32)

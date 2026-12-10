@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 namespace Libs::LibNet {
@@ -107,7 +108,38 @@ TEST_F(NetResolverTest, SocketReuseAddressOption) {
   EXPECT_EQ(Network::Net::SocketClose(s), 0);
 }
 
+// KYTY_NET_OFFLINE_ISOLATE is read once per process: run this binary once without it and once with
+// KYTY_NET_OFFLINE_ISOLATE=1; each run checks its own case and skips the other.
+bool OfflineIsolateEnv() {
+  const char *v = std::getenv("KYTY_NET_OFFLINE_ISOLATE");
+  return v != nullptr && v[0] == '1';
+}
+
+TEST_F(NetResolverTest, OfflineIsolationOffByDefault) {
+  if (OfflineIsolateEnv()) {
+    GTEST_SKIP() << "KYTY_NET_OFFLINE_ISOLATE=1 is set";
+  }
+  ASSERT_FALSE(Config::IsNetworkConnected());
+
+  // Unset: a wildcard bind stays a wildcard bind while offline, as before the isolation.
+  const int udp = Network::Net::Socket(2, 2, 0);
+  ASSERT_GE(udp, 0);
+  std::array<uint8_t, 16> any_addr{16, 2, 0, 0, 0, 0, 0, 0};
+  EXPECT_EQ(Network::Net::Bind(udp, any_addr.data(), any_addr.size()), 0);
+  std::array<uint8_t, 16> bound_addr{};
+  uint32_t bound_len = bound_addr.size();
+  EXPECT_EQ(Network::Net::Getsockname(udp, bound_addr.data(), &bound_len), 0);
+  EXPECT_EQ(bound_addr[4], 0);
+  EXPECT_EQ(bound_addr[5], 0);
+  EXPECT_EQ(bound_addr[6], 0);
+  EXPECT_EQ(bound_addr[7], 0);
+  EXPECT_EQ(Network::Net::SocketClose(udp), 0);
+}
+
 TEST_F(NetResolverTest, OfflineBlocksExternalDnsAndSockets) {
+  if (!OfflineIsolateEnv()) {
+    GTEST_SKIP() << "needs KYTY_NET_OFFLINE_ISOLATE=1";
+  }
   ASSERT_FALSE(Config::IsNetworkConnected());
 
   NetResolverInfo info{};
