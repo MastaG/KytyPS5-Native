@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -912,7 +914,32 @@ static void TestSingleTrackpad() {
 	      "single: the left trackpad is not the whole touch pad, or the right one touched it");
 }
 
+// KYTY_PAD_RECORD (this binary sets it): a trigger effect request is recorded as an "E" line, raw.
+static void TestTriggerEffectRecorded(const char* path) {
+	Controller            controller;
+	PadTriggerEffectParam param {};
+	param.trigger_mask       = 0x01;
+	param.command[0].mode    = 2; // weapon: start, end, strength
+	param.command[0].data[0] = 3;
+	param.command[0].data[1] = 6;
+	param.command[0].data[2] = 7;
+	Check(PadSetTriggerEffect(1, &param) == OK, "trigger request failed");
+	std::FILE* f = std::fopen(path, "r");
+	Check(f != nullptr, "the pad record file was not written");
+	char line[256];
+	bool found = false;
+	while (f != nullptr && std::fgets(line, sizeof(line), f) != nullptr) {
+		found |= std::strstr(line, " E 0 2 3 6 7 0 0 0 0 0 0 0") != nullptr;
+	}
+	if (f != nullptr) {
+		std::fclose(f);
+	}
+	Check(found, "a trigger effect request was not recorded as an E line");
+}
+
 int main() {
+	const std::string record = "/tmp/pad_follow_tests_record." + std::to_string(getpid());
+	setenv("KYTY_PAD_RECORD", record.c_str(), 1);
 	setenv("KYTY_PAD_FOLLOW", "input", 1);
 	setenv("KYTY_PAD_TRACKPADS", "single", 1);
 	setenv("KYTY_PAD_FOLLOW_IDLE_MS", "2000", 1);
@@ -922,6 +949,8 @@ int main() {
 	TestFollowOnInput();
 	TestFollowLeavesCoopAlone();
 	TestMenuAssignmentPins();
+	TestTriggerEffectRecorded(record.c_str());
+	std::remove(record.c_str());
 	Config::Shutdown();
 	std::puts("pad_follow_tests: ok");
 	return 0;

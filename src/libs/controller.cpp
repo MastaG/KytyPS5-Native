@@ -214,7 +214,8 @@ static std::array<std::unique_ptr<GameController>, Config::MAX_PLAYERS> g_specia
 
 // KYTY_PAD_RECORD=<file>: every input event a player takes (buttons, axes, the right stick, the touch pad; not motion)
 // goes to the file as a line "<process time, us> <player> B <button> <down> | A <axis> <value> | R <x> <y> |
-// T <finger> <down> <x> <y>". KYTY_PAD_REPLAY=<file> feeds such a file back from PadInit on, each event at its
+// T <finger> <down> <x> <y>"; the game's trigger effect requests go in as "E <trigger, 0 left> <mode> <data 0..9>", as the
+// game sent them (positions and strengths in its 0-9 zones), and replay skips them. KYTY_PAD_REPLAY=<file> feeds such a file back from PadInit on, each event at its
 // process time plus KYTY_PAD_REPLAY_SHIFT_MS, as host input next to the real pads: a run driven as it was recorded.
 // While KYTY_PAD_REPLAY plays, only its events reach the players: a connected pad's own events (an idle stick
 // reports its jitter hundreds of times a second) would overwrite the replayed axes and buttons.
@@ -1150,6 +1151,13 @@ void GameController::SetLightBar(uint8_t r, uint8_t g, uint8_t b) {
 
 bool GameController::SetTriggerEffect(const PadTriggerEffectParam& param) {
 	Common::LockGuard lock(m_mutex);
+	for (int i = 0; i < 2; i++) {
+		if ((param.trigger_mask & (1u << i)) != 0) {
+			const auto& c = param.command[i];
+			PadRecord(m_player, "E %d %u %u %u %u %u %u %u %u %u %u %u", i, c.mode, c.data[0], c.data[1], c.data[2],
+			          c.data[3], c.data[4], c.data[5], c.data[6], c.data[7], c.data[8], c.data[9]);
+		}
+	}
 	if (!SendTriggerEffect(param)) {
 		return false;
 	}
