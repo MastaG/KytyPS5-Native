@@ -4,9 +4,12 @@
 // load mode with gated loads and push/pop on the GPU, waits as written, direct runs, compact references, exit guards).
 //
 // Build and run (Mac or Linux):
-//   clang++ -std=c++20 -O2 -g -Wall -Wextra -Isrc src/graphics/native_gpu/nativePm4.cpp tests/NativeGpuPm4TranslateBench.cpp -o t
+//   clang++ -std=c++20 -O2 -g -Wall -Wextra -Isrc src/graphics/native_gpu/nativePm4.cpp src/common/liveFlags.cpp \
+//           tests/NativeGpuPm4TranslateBench.cpp -o t
+// or the CMake target native_gpu_pm4_translate_bench (not built by default, not a test).
 //   ./t [flips] [--digest] [--dump FILE] [--cx N] [--sh N] [--uc N] [--ud PERCENT] [--chunks N] [--variant norefs|nodirect|noshadow|nolabels|fullrefs]
-//       [--acbs N] [--views N] [--churn K] [--seen N] [--cold MIB]
+//       [--acbs N] [--views N] [--churn K] [--seen N] [--cold MIB] [--one-draw N]
+// --one-draw N: how many one-draw chunks time a Translate call's fixed cost (2000).
 // What the board shows and a warm loop over one DCB does not (all off by default, the digest is the DCB's alone):
 //   --acbs N   N ACBs a flip (Demon's Souls: 18, 26k dwords), translated between the chunks by a compute-ring translator
 //              as the backend's ACB translator is set up, and timed apart;
@@ -21,6 +24,7 @@
 // digest does not depend on where the allocator puts them.
 
 #include "graphics/native_gpu/nativePm4.h"
+#include "graphics/native_gpu/nativePassCapture.h"
 
 #include <sys/mman.h>
 
@@ -48,6 +52,23 @@ using Libs::Graphics::NativeGpu::Pm4TranslateResult;
 using Libs::Graphics::NativeGpu::Pm4Translator;
 using Libs::Graphics::NativeGpu::SourcePiece;
 using Libs::Graphics::NativeGpu::WaitCond;
+
+// The bench runs without the live pass-capture backend and without nativeShadow.cpp's KYTY_CMD_TRAP: both off here, as
+// in NativeGpuPm4TranslatorTests.cpp.
+namespace NativePassCapture {
+bool Active() { return false; }
+void Submit(const Pass& /*pass*/) {}
+} // namespace NativePassCapture
+
+namespace Libs::Graphics::NativeGpu {
+bool CmdTrapOn() { return false; }
+void CmdTrapNote(uint64_t /*va*/, uint64_t /*bytes*/) {}
+// The W write watch (nativeWwatch.cpp, this tree only): off here too.
+bool WwatchOn() { return false; }
+bool WwatchArmed() { return false; }
+void WwatchArm(uint64_t /*x*/) {}
+void WwatchGpuWrite(uint64_t /*addr*/, uint64_t /*bytes*/, uint64_t /*value*/, bool /*compute*/, bool /*gpu*/) {}
+} // namespace Libs::Graphics::NativeGpu
 
 namespace {
 
@@ -731,7 +752,7 @@ int main(int argc, char** argv) {
 	int         flips  = 40;
 	bool        digest = false;
 	const char* dump   = nullptr;
-	uint32_t    views = 0, churn = 1, seen = 0, cold_mib = 0;
+	uint32_t    views = 0, churn = 1, seen = 0, cold_mib = 0, one_draw = 2000;
 	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
 		if (a == "--digest") {
@@ -758,6 +779,8 @@ int main(int argc, char** argv) {
 			churn = static_cast<uint32_t>(std::max(1, std::atoi(argv[++i])));
 		} else if (a == "--seen" && i + 1 < argc) {
 			seen = static_cast<uint32_t>(std::atoi(argv[++i]));
+		} else if (a == "--one-draw" && i + 1 < argc) {
+			one_draw = static_cast<uint32_t>(std::max(1, std::atoi(argv[++i])));
 		} else if (a == "--cold" && i + 1 < argc) {
 			cold_mib = static_cast<uint32_t>(std::atoi(argv[++i]));
 		} else {
@@ -896,13 +919,13 @@ int main(int argc, char** argv) {
 		std::memcpy(at, tiny, sizeof(tiny));
 		const auto   chunk = std::span<const uint32_t>(at, std::size(tiny));
 		const double t0    = NowMs();
-		for (int i = 0; i < 2000; i++) {
+		for (uint32_t i = 0; i < one_draw; i++) {
 			t.SetPreambleFromStart(true);
 			t.SetNoPreamble(true);
 			t.SetSource({SourcePiece {0u, static_cast<uint32_t>(chunk.size()), reinterpret_cast<uint64_t>(chunk.data())}});
 			(void)t.Translate(chunk);
 		}
-		std::printf("one Translate of a one-draw chunk: %.1f us\n", (NowMs() - t0) * 1e3 / 2000.0);
+		std::printf("one Translate of a one-draw chunk: %.2f us\n", (NowMs() - t0) * 1e3 / one_draw);
 	}
 	if (digest) {
 		std::printf("%016llx\n", static_cast<unsigned long long>(d.h));
