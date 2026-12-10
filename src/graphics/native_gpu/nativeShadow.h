@@ -76,6 +76,10 @@ void ShadowSetEopFlipOrderHost(std::function<uint64_t()> order);
 // on the GPU and before anything else is queued: the host queues that flip's own GPU passes (the copy of its frame),
 // which then run right behind the frame. Returns when they are queued.
 void ShadowSetFlipAheadHost(std::function<bool(uint32_t ctx)> ahead);
+// KYTY_FLIP_AHEAD=1 (exactly "1", read once; unset or anything else: off): the flip's own GPU passes are queued from
+// the pipeline's worker (above) instead of at the flip's interrupt. The one switch for nativeShadow.cpp and
+// videoOut.cpp, so the worker never collects flips the video-out side would not take, or the other way round.
+bool FlipAheadEnabled();
 
 // Guest memory rendered natively, as pieces of exported GPU buffers (dma-buf fd, buffer size, offset,
 // length), so Kyty's presenter can copy a surface on the GPU instead of reading it on the CPU. False

@@ -76,6 +76,16 @@
 
 namespace Libs::Graphics::NativeGpu {
 
+// KYTY_FLIP_AHEAD=1 (exactly "1", read once at the first call; unset or anything else: off). The one switch for the
+// pipeline worker's FlipsAhead here and for videoOut.cpp's EopFlipAhead / PrepareAhead (see nativeShadow.h).
+bool FlipAheadEnabled() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_FLIP_AHEAD");
+		return v != nullptr && v[0] == '1' && v[1] == '\0';
+	}();
+	return on;
+}
+
 namespace {
 
 double NowSecShadow() {
@@ -137,19 +147,19 @@ static bool RewindStreamOn() {
 	static const Common::Live::Int on("KYTY_NATIVE_GPU_REWIND_STREAM", 1);
 	return on.Get() != 0;
 }
-// KYTY_FLIP_AHEAD (live, default 1): a flip's copy (and, without frame generation, its swapchain image) is queued by the
-// pipeline's worker right after the buffer that ends in the flip's release (FlipsAhead); 0: at the flip's interrupt, as
-// before superkeka's 5163fbeb. The worker waits for the GPU thread to queue them (up to 8 ms each): with
-// KYTY_LOG_STREAMING_TIMING=1 (live) live.log has every 5 s how many, how long the worker waited and the timeouts.
-static bool FlipAheadOn() {
-	static const Common::Live::Int on("KYTY_FLIP_AHEAD", 1);
-	return on.Get() != 0;
+// With KYTY_FLIP_AHEAD=1 (FlipAheadEnabled, read once, off by default on this tree) a flip's copy (and, without frame
+// generation, its swapchain image) is queued by the pipeline's worker right after the buffer that ends in the flip's
+// release (FlipsAhead); unset: at the flip's interrupt, as before superkeka's 5163fbeb. The worker waits for the GPU
+// thread to queue them (up to 8 ms each): with KYTY_LOG_STREAMING_TIMING=1 (live) the wait is timed and live.log has
+// every 5 s how many, how long the worker waited and the timeouts (MastaG 702aa262).
+static bool FlipAheadStatsOn() {
+	static const Common::Live::Int stats("KYTY_LOG_STREAMING_TIMING", 0);
+	return stats.Get() == 1;
 }
 std::atomic<uint64_t> g_fa_n {0}, g_fa_us {0}, g_fa_max_us {0}, g_fa_timeouts {0};
 static void ReportFlipAheadLive(double now) {
-	static const Common::Live::Int stats("KYTY_LOG_STREAMING_TIMING", 0);
-	static std::atomic<double>     last {0.0};
-	if (stats.Get() != 1) {
+	static std::atomic<double> last {0.0};
+	if (!FlipAheadStatsOn()) {
 		return;
 	}
 	double prev = last.load(std::memory_order_relaxed);
@@ -165,7 +175,7 @@ static void ReportFlipAheadLive(double now) {
 	char           line[256];
 	std::snprintf(line, sizeof(line),
 	              "[flip-ahead] window=%.2fs on=%d flips=%.1f/s worker_wait avg=%.3fms max=%.3fms total=%.1fms/s timeouts=%llu", secs,
-	              FlipAheadOn() ? 1 : 0, static_cast<double>(n) / secs, n != 0 ? static_cast<double>(us) / 1e3 / static_cast<double>(n) : 0.0,
+	              FlipAheadEnabled() ? 1 : 0, static_cast<double>(n) / secs, n != 0 ? static_cast<double>(us) / 1e3 / static_cast<double>(n) : 0.0,
 	              static_cast<double>(max_us) / 1e3, static_cast<double>(us) / 1e3 / secs, static_cast<unsigned long long>(late));
 	Common::Live::Stat(line);
 }
@@ -10051,16 +10061,10 @@ private:
 
 	// KYTY_FLIP_AHEAD=1 (superkeka's dev commit 5163fbeb, "a flip's copies queued right behind its frame"): the flip
 	// interrupts of a batch are collected in m_flip_ahead, a streamed chain that holds one is ended before the next
-	// StreamBegin, and FlipsAhead hands them to the host. Read the same way as videoOut.cpp's FlipAheadEnabled. Off by
+	// StreamBegin, and FlipsAhead hands them to the host. The same switch as videoOut.cpp's (FlipAheadEnabled). Off by
 	// default: nothing is collected, so FlipsAhead and the cut before StreamBegin never run and the stream is handled as
 	// before the merge.
-	static bool FlipAheadOn() {
-		static const bool on = [] {
-			const char* v = std::getenv("KYTY_FLIP_AHEAD");
-			return v != nullptr && v[0] == '1' && v[1] == '\0';
-		}();
-		return on;
-	}
+	static bool FlipAheadOn() { return FlipAheadEnabled(); }
 
 	// A flip's release has gone to the GPU and the frame it ends has nothing left to queue (its chain is ended): the
 	// host queues the flip's own GPU passes now, before this thread queues the next buffer, so they run right behind
@@ -10071,7 +10075,12 @@ private:
 			return;
 		}
 		if (const auto& ahead = HostCallbacks().flip_ahead; ahead && FlipAheadOn()) {
+			const bool stats = FlipAheadStatsOn();
 			for (const uint32_t ctx: m_flip_ahead) {
+				if (!stats) {
+					(void)ahead(ctx);
+					continue;
+				}
 				const auto t0 = std::chrono::steady_clock::now();
 				const bool ok = ahead(ctx);
 				const auto t1 = std::chrono::steady_clock::now();

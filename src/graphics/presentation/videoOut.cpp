@@ -1708,13 +1708,10 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 
 // KYTY_FLIP_AHEAD=1: native rendering copies a flip's frame (and draws its swapchain image) when the command buffer
 // that ends in its release has been queued (EopFlipAhead, PrepareAhead), not at the flip's interrupt. Off by
-// default on the bc250 line until measured on its titles; off, each flip is copied at its interrupt as before.
+// default on the bc250 line until measured on its titles; off, each flip is copied at its interrupt as before. Read in
+// one place (NativeGpu::FlipAheadEnabled, nativeShadow.cpp), which the pipeline worker's FlipsAhead reads too.
 static bool FlipAheadEnabled() {
-	static const bool enabled = [] {
-		const char* v = std::getenv("KYTY_FLIP_AHEAD");
-		return v != nullptr && v[0] == '1' && v[1] == '\0';
-	}();
-	return enabled;
+	return Graphics::NativeGpu::FlipAheadEnabled();
 }
 
 bool FlipQueue::PrepareAhead(uint32_t ctx, Graphics::CommandBuffer& buffer) {
