@@ -164,6 +164,23 @@ const installPlugin = callable<[url: string, tag: string], Result>("install_plug
 export const kernelApply = callable<[], Result>("kernel_apply");
 export const kernelRevert = callable<[], Result>("kernel_revert");
 export const reboot = callable<[], void>("reboot");
+// This PC: the checks of the AppImage's --doctor; "auto" ones the plugin sets up (and undoes).
+export interface PcCheck {
+  key: string;
+  label: string;
+  state: "ok" | "warn" | "fail" | "reboot";
+  detail: string;
+  fix: "auto" | "bios" | "hand" | "";
+}
+export interface Pc {
+  checks: PcCheck[];
+  changes: string[];
+  undo: boolean;
+  reboot: boolean;
+}
+export const getPc = callable<[], Pc>("get_pc");
+export const pcSetup = callable<[], Result>("pc_setup");
+export const pcUndo = callable<[], Result>("pc_undo");
 export const setGamesDir = callable<[path: string], void>("set_games_dir");
 export const setHdr = callable<[on: boolean], Result>("set_hdr");
 export const setPluginKeep = callable<[name: string, keep: boolean], Result>("set_plugin_keep");

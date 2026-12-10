@@ -4,16 +4,12 @@
 import { ConfirmModal, DialogButton, DropdownItem, Field, showModal } from "@decky/ui";
 import {
   Channel,
-  KernelItem,
   PluginView,
   Release,
   State,
   installKyty,
-  kernelApply,
-  kernelRevert,
   latestRelease,
   pretty,
-  reboot,
   rollbackKyty,
   setChannel,
   short,
@@ -75,16 +71,13 @@ export function modeText(state: State): string {
   return !state.ps5_apu ? "Vulkan path (native mode needs the PS5's APU)" : state.helper ? "Native mode, root helper running" : "Root helper not running";
 }
 
-const kernelText = (it: KernelItem) =>
-  it.reverting ? "on until reboot" : it.ok ? "on" : it.pending ? "after reboot" : it.configured ? `set to ${it.configured}` : "off";
-
 // What the side panel points out: [what, why], in the order to do them.
 export function setupNeeds(state: State): [string, string][] {
   const needs: [string, string][] = [];
   if (!state.kyty_installed) needs.push(["Install KytyPS5-Native", "Nothing to start the games with yet"]);
   if (state.ps5_apu && state.kernel.reboot) needs.push(["Reboot", "For the new kernel config"]);
   else if (state.ps5_apu && state.kernel.method !== "unsupported" && !state.kernel.all_ok)
-    needs.push(["Kernel config", "The recommended config is off"]);
+    needs.push(["Set up this PC", "The recommended kernel config is off"]);
   return needs;
 }
 
@@ -127,70 +120,6 @@ export function SetupRows({ view, state }: { view: PluginView; state: State }) {
       const p = pluginUpdate(state, r);
       toast(r.error ? `No connection to GitHub: ${r.error}` : k || p ? `${pretty(r.tag, true)} is out` : "Up to date");
     });
-
-  const kernelRow = () => {
-    if (!state.ps5_apu) return null;
-    const k = state.kernel;
-    const now = k.items.map((it) => `${it.label} ${kernelText(it)}`).join(", ");
-    if (k.method === "unsupported")
-      return <Field label="Kernel config" description="Not supported on this OS: set it by hand (README)" focusable />;
-    if (k.reboot)
-      return (
-        <Action
-          label="Kernel config"
-          description="Changed: reboot to use it"
-          button="Reboot"
-          onClick={() => confirm("Reboot", "Reboot now for the kernel config to take effect?", "Reboot", () => reboot())}
-        />
-      );
-    if (!k.all_ok)
-      return (
-        <Action
-          label="Kernel config"
-          description={`The recommended config is off. Now: ${now}`}
-          button="Apply"
-          disabled={!!busy}
-          onClick={() =>
-            confirm(
-              "Recommended kernel config",
-              "Kernel options only, the kernel stays the same: GTT 14 GiB (ttm.pages_limit, big games need it) and " +
-                "amdgpu sched_policy=2 vm_update_mode=0 cwsr_enable=0 (the GPU queues PS5 games use). " +
-                `Now: ${now}. ` +
-                (k.method === "rpm-ostree"
-                  ? "Set as kernel arguments with rpm-ostree kargs (a new deployment). "
-                  : k.method === "limine"
-                    ? "Set as kernel arguments in /etc/limine-entry-tool.d/kytyps5-native.conf, then limine-update. "
-                    : "Files: /etc/default/grub.d/kytyps5-native.cfg, /etc/modprobe.d/kytyps5-native.conf. ") +
-                "Takes effect after a reboot; Revert removes them.",
-              "Apply",
-              () =>
-                run("Kernel", async () => {
-                  const r = await kernelApply();
-                  toast(r.ok ? ["Applied, reboot to use it", r.log].filter(Boolean).join(". ") : r.log || "failed");
-                }),
-            )
-          }
-        />
-      );
-    if (k.ours)
-      return (
-        <Action
-          label="Kernel config"
-          description="The recommended config is on, set by this plugin"
-          button="Revert"
-          disabled={!!busy}
-          onClick={() =>
-            confirm("Revert", "Remove the kernel options this plugin added (only those)? Takes effect after a reboot.", "Revert", () =>
-              run("Kernel", async () => {
-                const r = await kernelRevert();
-                toast(r.ok ? ["Reverted, reboot to finish", r.log].filter(Boolean).join(". ") : r.log || "failed");
-              }),
-            )
-          }
-        />
-      );
-    return <Field label="Kernel config" description="The recommended config is on (set by hand)" focusable />;
-  };
 
   return (
     <>
@@ -275,7 +204,6 @@ export function SetupRows({ view, state }: { view: PluginView; state: State }) {
         />
       )}
       {release?.error && <Field label="No connection to GitHub" description={release.error} focusable />}
-      {kernelRow()}
     </>
   );
 }

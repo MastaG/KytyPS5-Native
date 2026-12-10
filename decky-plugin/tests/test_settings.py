@@ -306,3 +306,85 @@ class ParamFacts(unittest.TestCase):
         odd = {"localizedParameters": "x", "ageLevel": [], "pubtools": None, "requiredSystemSoftwareVersion": "12"}
         self.assertEqual(main._param_facts(odd)["system"], "")
         self.assertEqual(main._param_facts({"requiredSystemSoftwareVersion": "0x1200000000000000"})["system"], "12.00")
+
+
+class ThisPc(unittest.TestCase):
+    """The checklist read from a fake /sys and /proc; set-up and undo with the system calls stubbed."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(dir=TMP)
+        self.saved = {k: getattr(main, k) for k in (
+            "SYSFS", "PROC", "SYSCTL_CONF", "ZSWAP_CONF", "_run", "_kernel_status", "_in_group", "_helper_files",
+            "_load", "_save", "_pc_helper", "_game_running", "_read")}
+        sysfs, proc = os.path.join(self.root, "sys"), os.path.join(self.root, "proc")
+        def put(p, v):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write(v)
+        self.put = put
+        dev = os.path.join(sysfs, "class/drm/card0/device")
+        put(os.path.join(dev, "vendor"), "0x1002\n")
+        put(os.path.join(dev, "device"), "0x13fe\n")
+        put(os.path.join(dev, "mem_info_vram_total"), str(512 << 20))
+        put(os.path.join(sysfs, "class/kfd/kfd/topology/nodes/1/properties"), "simd_count 80\nsimd_per_cu 2\n")
+        put(os.path.join(sysfs, "module/zswap/parameters/enabled"), "Y\n")
+        put(os.path.join(sysfs, "module/zswap/parameters/shrinker_enabled"), "Y\n")
+        put(os.path.join(sysfs, "module/amdgpu/parameters/bc250_prt_remainder"), "Y\n")
+        put(os.path.join(proc, "sys/vm/max_map_count"), "65530\n")
+        put(os.path.join(proc, "sys/kernel/osrelease"), "7.4.0-1-cachyos-bc250\n")
+        main.SYSFS, main.PROC = sysfs, proc
+        main.SYSCTL_CONF = os.path.join(self.root, "sysctl.conf")
+        main.ZSWAP_CONF = os.path.join(self.root, "zswap.conf")
+        self.calls = []
+        main._run = lambda *cmd: (self.calls.append(cmd), (0 if cmd[0] in ("usermod", "gpasswd", "sysctl") else 1, ""))[1]
+        self.kernel = {"all_ok": True, "reboot": False, "method": "grub", "ours": False}
+        main._kernel_status = lambda: self.kernel
+        self.member = False
+        main._in_group = lambda user, group: self.member
+        main._helper_files = lambda: ""
+        self.settings = {}
+        main._load = lambda: dict(self.settings)
+        main._save = lambda s: self.settings.update(s) or [self.settings.pop(k) for k in set(self.settings) - set(s)]
+        main._game_running = lambda: False
+        read = self.saved["_read"]
+        main._read = lambda p: "boot-1" if p == "/proc/sys/kernel/random/boot_id" else read(p)
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(main, k, v)
+
+    def states(self):
+        return {c["key"]: (c["state"], c["fix"]) for c in main._pc_checks()}
+
+    def test_checks(self):
+        s = self.states()
+        self.assertEqual(s["gpu"], ("ok", ""))
+        self.assertEqual(s["vram"], ("ok", ""))
+        self.assertEqual(s["cus"], ("ok", ""))
+        self.assertEqual(s["governor"], ("warn", "hand"))
+        self.assertEqual(s["kernel"], ("ok", ""))
+        self.assertEqual(s["zswap"], ("warn", "auto"))
+        self.assertEqual(s["max_map_count"], ("warn", "auto"))
+        self.assertEqual(s["render"], ("fail", "auto"))
+        self.assertEqual(s["helper"], ("warn", "hand"))  # no copy of the helper with this Kyty
+
+    def test_setup_and_undo_only_own(self):
+        p = main.Plugin()
+        r = asyncio.run(p.pc_setup())
+        self.assertTrue(r["ok"], r["log"])
+        self.assertEqual(self.settings["pc_changes"], ["max_map_count", "render", "zswap"])
+        self.assertEqual(self.settings["pc_group_boot"], "boot-1")
+        self.assertTrue(os.path.exists(main.SYSCTL_CONF) and os.path.exists(main.ZSWAP_CONF))
+        self.assertIn(("usermod", "-aG", "render", main.USER), self.calls)
+        self.assertTrue(asyncio.run(p.get_pc())["reboot"])  # the group applies to new logins
+        r = asyncio.run(p.pc_undo())
+        self.assertTrue(r["ok"], r["log"])
+        self.assertFalse(os.path.exists(main.SYSCTL_CONF) or os.path.exists(main.ZSWAP_CONF))
+        self.assertIn(("gpasswd", "-d", main.USER, "render"), self.calls)
+        self.assertEqual(self.settings["pc_changes"], [])
+
+    def test_zswap_file_of_the_appimage_is_kept(self):
+        self.put(main.ZSWAP_CONF, "w x - - - - N\n")
+        self.member = True
+        asyncio.run(main.Plugin().pc_setup())
+        self.assertNotIn("zswap", self.settings["pc_changes"])

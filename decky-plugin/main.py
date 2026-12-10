@@ -309,6 +309,179 @@ def _install_helper():
     return p.returncode, (p.stdout + p.stderr).strip()[-400:]
 
 
+# --- this PC (the Setup tab's checklist) ------------------------------------------------------------
+# The checks of the AppImage's --doctor (packaging/appimage/doctor.sh), read by the backend, and the ones of them
+# the plugin can fix: vm.max_map_count, zswap's shrinker, the user in the group render, the GPU helper, and the
+# kernel config (kernel_apply). What the plugin changed is kept in the settings ("pc_changes"), and Undo reverses
+# only that.
+
+SYSFS = "/sys"
+PROC = "/proc"
+SYSCTL_CONF = "/etc/sysctl.d/99-kytyps5-native.conf"
+ZSWAP_CONF = "/etc/tmpfiles.d/kytyps5-zswap.conf"  # the AppImage's --install-helper writes the same file
+MAX_MAP_COUNT = 1048576
+HELPER_SOCKET = "/run/kyty-lodhw.sock"
+HELPER_UNIT = "/etc/systemd/system/kyty-lodhw.service"
+GOVERNORS = ("cyan-skillfish-governor-smu", "cyan-skillfish-governor", "cyan-skillfish-governor-tt", "oberon-governor")
+
+
+def _param(module, name):
+    return _read(os.path.join(SYSFS, "module", module, "parameters", name))
+
+
+def _amd_gpu():
+    for dev in sorted(glob.glob(os.path.join(SYSFS, "class/drm/card*/device"))):
+        if _read(os.path.join(dev, "vendor")) == "0x1002":
+            return dev
+    return ""
+
+
+def _compute_units():
+    best = 0
+    for props in glob.glob(os.path.join(SYSFS, "class/kfd/kfd/topology/nodes/*/properties")):
+        kv = dict(l.split()[:2] for l in _read(props).splitlines() if len(l.split()) >= 2)
+        try:
+            simd, per = int(kv.get("simd_count", 0)), int(kv.get("simd_per_cu", 0))
+        except ValueError:
+            continue
+        if simd > 0 and per > 0:
+            best = max(best, simd // per)
+    return best
+
+
+def _in_group(user, group):
+    import grp
+    import pwd
+    try:
+        g = grp.getgrnam(group)
+        return user in g.gr_mem or pwd.getpwnam(user).pw_gid == g.gr_gid
+    except KeyError:
+        return False
+
+
+def _helper_files():
+    """The folder with kyty-lodhw and its unit for the Kyty in use (the plugin's or the package's); "" when it has
+    none (the AppImage's program folder: its --install-helper installs the helper)."""
+    k = _kyty()
+    for d in (KYTY_DIR if k["source"] == "plugin" else "", PACKAGE_DIR if k["source"] == "package" else ""):
+        if d and os.path.exists(os.path.join(d, "kyty-lodhw")) and os.path.exists(os.path.join(d, "kyty-lodhw.service")):
+            return d
+    return ""
+
+
+def _pc_checks():
+    """[{key, label, state (ok, warn, fail, reboot), detail, fix ("auto", "bios", "hand", "")}] in --doctor's order."""
+    out = []
+
+    def add(key, label, state, detail, fix=""):
+        out.append({"key": key, "label": label, "state": state, "detail": detail, "fix": fix if state != "ok" else ""})
+
+    gpu = _amd_gpu()
+    dev = _read(os.path.join(gpu, "device")) if gpu else ""
+    if not gpu:
+        add("gpu", "GPU", "fail", "No AMD GPU found")
+    else:
+        apu = dev in ("0x13fe", "0x13f9", "0x13da", "0x13fc")
+        add("gpu", "GPU", "ok" if apu else "warn",
+            f"AMD PS5 APU (1002:{dev[2:]})" if apu else
+            f"1002:{dev[2:]} is not a BC-250: this build is made for the BC-250's PS5 APU")
+        try:
+            mib = int(_read(os.path.join(gpu, "mem_info_vram_total")) or 0) // 1048576
+        except ValueError:
+            mib = 0
+        if mib <= 0:
+            add("vram", "VRAM", "warn", "Size unknown")
+        else:
+            add("vram", "VRAM", "ok" if mib <= 512 else "warn",
+                f"{mib} MiB" if mib <= 512 else
+                f"{mib} MiB: 512 MiB is recommended, the rest is RAM the larger games need (BIOS: UMA Frame Buffer Size 512M)",
+                "bios")
+    cus = _compute_units()
+    add("cus", "Compute units", "ok" if cus > 0 else "fail",
+        f"{cus}, unlocked by the driver" if cus >= 36 else
+        f"The driver reports {cus}: fine if a tool unlocked them after boot" if cus else
+        "No KFD GPU node: amdgpu not loaded, or a kernel without KFD")
+    gov = next((g for g in GOVERNORS if _run("systemctl", "is-active", "--quiet", g + ".service")[0] == 0), "")
+    add("governor", "GPU clock governor", "ok" if gov else "warn",
+        gov or "None (cyan-skillfish-governor): the GPU then stays near 1500 MHz", "hand")
+    release = _read(os.path.join(PROC, "sys/kernel/osrelease"))
+    if re.search(r"cachyos.*bc250", release):
+        add("kernel", "Kernel", "ok" if _param("amdgpu", "bc250_prt_remainder") == "Y" else "warn",
+            f"linux-cachyos-bc250 {release}" if _param("amdgpu", "bc250_prt_remainder") == "Y" else
+            f"An older linux-cachyos-bc250 ({release}): update it", "hand")
+    elif re.search(r"^ID=\"?steamos", _read("/etc/os-release"), re.M) or re.search(r"valve|neptune", release, re.I):
+        add("kernel", "Kernel", "ok", f"SteamOS (Valve) kernel {release}")
+    else:
+        add("kernel", "Kernel", "warn",
+            f"{release}: not known to have explicit sync; games may stutter while streaming", "hand")
+    k = _kernel_status()
+    add("kernel_config", "Kernel config", "ok" if k["all_ok"] else "reboot" if k["reboot"] else "warn",
+        "GTT 14 GiB and amdgpu sched_policy=2 vm_update_mode=0 cwsr_enable=0" +
+        ("" if k["all_ok"] else ": set, reboot to use it" if k["reboot"] else ": off"),
+        "" if k["reboot"] else "auto" if k["method"] != "unsupported" else "hand")
+    lock = re.search(r"\[(\w+)\]", _read(os.path.join(SYSFS, "kernel/security/lockdown")))
+    if lock and lock.group(1) != "none":
+        add("lockdown", "Kernel lockdown", "warn", "On (Secure Boot): the GPU helper cannot reach the GPU registers", "bios")
+    if _param("zswap", "enabled") == "Y":
+        on = _param("zswap", "shrinker_enabled") == "Y"
+        add("zswap", "zswap shrinker", "warn" if on else "ok",
+            "On: cold pages are written to the swap device and streaming games stall on the disk" if on else
+            "Off: compressed pages stay in RAM", "auto")
+    try:
+        mmc = int(_read(os.path.join(PROC, "sys/vm/max_map_count")) or 0)
+    except ValueError:
+        mmc = 0
+    add("max_map_count", "vm.max_map_count", "ok" if mmc >= MAX_MAP_COUNT else "warn",
+        str(mmc) if mmc >= MAX_MAP_COUNT else f"{mmc}: {MAX_MAP_COUNT} or more (the emulator makes tens of thousands of mappings)",
+        "auto")
+    member = _in_group(USER, "render")
+    add("render", "Group render", "ok" if member else "fail",
+        f"{USER} is in it" if member else f"{USER} is not: the GPU's devices are the group's", "auto")
+    for node in ("/dev/kfd", "/dev/dri/renderD128"):
+        if not os.path.exists(node):
+            add("dev", "GPU devices", "fail", f"{node} missing")
+            break
+    helper = os.path.exists(HELPER_SOCKET)
+    files = _helper_files()
+    add("helper", "GPU helper (kyty-lodhw)", "ok" if helper else "warn",
+        "Running" if helper else
+        "Not running: LOD statistics, KFD TLB flushes, GFXOFF off while a game runs" +
+        ("" if files else ". This Kyty has no copy: the AppImage's --install-helper installs it"),
+        "auto" if files else "hand")
+    radv = any(glob.glob(p) for p in ("/usr/share/vulkan/icd.d/radeon_icd*.json", "/etc/vulkan/icd.d/radeon_icd*.json"))
+    add("radv", "Vulkan driver", "ok" if radv else "fail", "Mesa RADV" if radv else "No RADV (radeon_icd*.json)", "hand")
+    return out
+
+
+def _pc_fix_sysctl():
+    with open(SYSCTL_CONF, "w") as f:
+        f.write(f"# KytyPS5-Native (Decky plugin): the emulator makes tens of thousands of mappings.\nvm.max_map_count = {MAX_MAP_COUNT}\n")
+    os.chmod(SYSCTL_CONF, 0o644)
+    _run("sysctl", "-w", f"vm.max_map_count={MAX_MAP_COUNT}")
+
+
+def _pc_fix_zswap():
+    param = os.path.join(SYSFS, "module/zswap/parameters/shrinker_enabled")
+    with open(ZSWAP_CONF, "w") as f:
+        f.write("# KytyPS5-Native (Decky plugin): zswap keeps compressed pages in RAM instead of writing them\n"
+                f"# to the swap device in the background.\nw {param} - - - - N\n")
+    os.chmod(ZSWAP_CONF, 0o644)
+    try:
+        with open(param, "w") as f:
+            f.write("N")
+    except OSError:
+        pass
+
+
+def _pc_helper(remove=False):
+    script = os.path.join(decky.DECKY_PLUGIN_DIR, "install-helper.sh")
+    if not os.path.exists(script):
+        script = os.path.join(KYTY_DIR, "install-helper.sh")
+    env = dict(os.environ, SUDO_GID=str(_ids()[1]), KYTY_HELPER_FILES=_helper_files() or KYTY_DIR)
+    p = subprocess.run(["sh", script] + (["--remove"] if remove else []), capture_output=True, text=True, env=env)
+    return p.returncode, (p.stdout + p.stderr).strip()[-300:]
+
+
 def _helper_missing():
     """Kyty is installed but its helper is not: no unit, or no binary where the unit runs it."""
     if not _ps5_apu() or not os.path.exists(os.path.join(KYTY_DIR, "kyty-lodhw")):
@@ -2083,6 +2256,109 @@ class Plugin:
             _save(s)
             return {"ok": True, "log": "\n".join(x for x in log if x)}
         return await asyncio.to_thread(work)
+
+    # --- this PC --------------------------------------------------------------------------------
+
+    async def get_pc(self):
+        """The checklist, and what the plugin changed (Undo's list)."""
+        checks = await asyncio.to_thread(_pc_checks)
+        s = _load()
+        # A group change applies to new logins: reboot until the boot it was made in is over.
+        group = s.get("pc_group_boot") == _read("/proc/sys/kernel/random/boot_id")
+        return {"checks": checks, "changes": s.get("pc_changes", []),
+                "undo": bool(s.get("pc_changes")) or (await asyncio.to_thread(_kernel_status))["ours"],
+                "reboot": group or any(c["state"] == "reboot" for c in checks)}
+
+    async def pc_setup(self):
+        """Fixes every check that is off and that the plugin can fix; returns what it did and what is left."""
+        if _game_running():
+            return {"ok": False, "log": "a game is running"}
+        checks = {c["key"]: c for c in await asyncio.to_thread(_pc_checks)}
+        todo = [k for k, c in checks.items() if c["state"] != "ok" and c["fix"] == "auto"]
+        done, log, ok, group = [], [], True, False
+        for key in todo:
+            try:
+                if key == "max_map_count":
+                    await asyncio.to_thread(_pc_fix_sysctl)
+                    log.append(f"vm.max_map_count {MAX_MAP_COUNT} ({SYSCTL_CONF})")
+                elif key == "zswap":
+                    existed = os.path.exists(ZSWAP_CONF)
+                    await asyncio.to_thread(_pc_fix_zswap)
+                    if existed:
+                        key = ""  # the AppImage's file: not this plugin's to remove
+                    log.append(f"zswap shrinker off ({ZSWAP_CONF})")
+                elif key == "render":
+                    code, out = await asyncio.to_thread(_run, "usermod", "-aG", "render", USER)
+                    if code != 0:
+                        raise OSError(out)
+                    log.append(f"{USER} added to the group render (applies after a reboot)")
+                    group = True
+                elif key == "helper":
+                    existed = os.path.exists(HELPER_UNIT)
+                    code, out = await asyncio.to_thread(_pc_helper)
+                    if code != 0:
+                        raise OSError(out)
+                    if existed:
+                        key = ""
+                    log.append("GPU helper installed")
+                elif key == "kernel_config":
+                    r = await self.kernel_apply()
+                    if not r.get("ok"):
+                        raise OSError(r.get("log") or "kernel config failed")
+                    log.append("Kernel config set (applies after a reboot)" + (f": {r['log']}" if r.get("log") else ""))
+                    key = ""  # kernel_revert knows what it added
+                if key:
+                    done.append(key)
+            except OSError as e:
+                ok = False
+                log.append(f"{checks[key]['label'] if key in checks else 'step'} failed: {str(e)[-200:]}")
+                decky.logger.exception("pc setup %s", key)
+        s = _load()
+        s["pc_changes"] = sorted(set(s.get("pc_changes", [])) | set(done))
+        if group:
+            s["pc_group_boot"] = _read("/proc/sys/kernel/random/boot_id")
+        _save(s)
+        return {"ok": ok, "log": "\n".join(log) or "Nothing to set up"}
+
+    async def pc_undo(self):
+        """Reverses what pc_setup changed (and the kernel config this plugin added); the rest stays."""
+        if _game_running():
+            return {"ok": False, "log": "a game is running"}
+        changes = _load().get("pc_changes", [])
+        log, left, group = [], [], False
+        for key in changes:
+            try:
+                if key == "max_map_count":
+                    if os.path.exists(SYSCTL_CONF):
+                        os.remove(SYSCTL_CONF)
+                    log.append("vm.max_map_count file removed (the old value comes back with a reboot)")
+                elif key == "zswap":
+                    if os.path.exists(ZSWAP_CONF):
+                        os.remove(ZSWAP_CONF)
+                    log.append("zswap file removed (the shrinker comes back with a reboot)")
+                elif key == "render":
+                    code, out = await asyncio.to_thread(_run, "gpasswd", "-d", USER, "render")
+                    if code != 0:
+                        raise OSError(out)
+                    log.append(f"{USER} removed from the group render")
+                    group = True
+                elif key == "helper":
+                    code, out = await asyncio.to_thread(_pc_helper, True)
+                    if code != 0:
+                        raise OSError(out)
+                    log.append("GPU helper removed")
+            except OSError as e:
+                left.append(key)
+                log.append(f"{key} not undone: {str(e)[-200:]}")
+        if (await asyncio.to_thread(_kernel_status))["ours"]:
+            r = await self.kernel_revert()
+            log.append("Kernel config removed (after a reboot)" if r.get("ok") else f"kernel config not reverted: {r.get('log')}")
+        s = _load()
+        s["pc_changes"] = left
+        if group:
+            s["pc_group_boot"] = _read("/proc/sys/kernel/random/boot_id")
+        _save(s)
+        return {"ok": not left, "log": "\n".join(log) or "Nothing to undo"}
 
     async def reboot(self):
         subprocess.Popen(["sh", "-c", "sleep 1; systemctl reboot"], start_new_session=True)

@@ -27,6 +27,7 @@ import {
   usePlugin,
 } from "./api";
 import { openFlags, openGame } from "./routes";
+import { PcRows } from "./pc";
 import { Action, SetupRows } from "./setup";
 import { setTrophiesInSteam, showTrophies } from "./trophies";
 
@@ -220,6 +221,10 @@ function SetupTab({ view, state }: { view: PluginView; state: State }) {
       <DialogControlsSection>
         <DialogControlsSectionHeader>KytyPS5-Native</DialogControlsSectionHeader>
         <SetupRows view={view} state={state} />
+      </DialogControlsSection>
+      <DialogControlsSection>
+        <DialogControlsSectionHeader>This PC</DialogControlsSectionHeader>
+        <PcRows view={view} state={state} />
       </DialogControlsSection>
     </Scroll>
   );
