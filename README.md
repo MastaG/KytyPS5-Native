@@ -51,6 +51,40 @@ All five are published; they are merged, never rebased.
 The merge commits list, per branch, what is switched, what is always on and how conflicts were resolved. The
 first-parent history of `dev` after `integrate-dev` reads as a changelog: `git log --first-parent integrate-dev..dev`.
 
+## Sources
+
+Commits taken from other repositories keep their author; git's `(cherry picked from commit ...)` line gives the hash
+in the source repository, which this table names. From 2026-12-10 on, each such commit also carries a
+`Source: <repository> (branch, commit, PR)` line.
+
+| Source repository | Branch / PR | Taken as | Commits here |
+|---|---|---|---|
+| [MastaG/KytyPS5-Native](https://github.com/MastaG/KytyPS5-Native) | `bc250` up to `0deaa17d` (2026-12-08) | merged into `integrate-dev` | the BC-250 base |
+| [superkeka/KytyPS5-Native](https://github.com/superkeka/KytyPS5-Native) | `dev` up to `aee64fcb` | merged into `integrate-dev` | txjc, joyel24, capnclaww180, moi952 and others |
+| MastaG/KytyPS5-Native | `bc250` | 5 cherry-picks in `integrate-dev` (`2ae6e13e`..`cb232154`) | HLX preset level, Decky helper, PPSA26344 `VA_DEFER=0`, `KFD_FLUSH_ON_MAP=3` removal, APR 512-fd cache |
+| MastaG/KytyPS5-Native | `bc250` | 12 cherry-picks in `dev` | `2338e9ca0`←`d9d7a8ef0`, `0b3b81229`←`45e6cd01c`, `6c2649089`←`702aa262a`, `f2e8d6697`←`f065bfdac`, `32e8fb33f`←`a2bfcbcdd`, `c6f32c3f2`←`65bde51d4`, `816b288e1`←`239b9d0cb`, `87c39662a`←`469f70b84` (Teo; itself MastaG's pick of `7fac0a29`, origin not checked), `5f445fe7e`←`ac299552c` (from superkeka/KytyPS5-Native#66, txjc), `c4ff6f568`←`8bcc56d60`, `95f18858b`←`084f2a0d9`, `cc3e83032`←`e3a67aaf4` (superkeka `ecdcf1e4`) |
+| [KytyPS5/KytyPS5](https://github.com/KytyPS5/KytyPS5) | `main` (as of `d3e32515`, 2026-12-02) | branch `upstream-ports`, 37 commits | nmzik (32), Ettore (3), DIMITRIS, lordra9-svg; each with the upstream hash and an "Adapted for KytyPS5-Native" note |
+| KytyPS5/KytyPS5 | PR #2615 | `pr-ports` `9c8616430` (Artyom Zabroda) | GPU thread runs queued host commands while waiting for a flip slot |
+| KytyPS5/KytyPS5 | PR #2395 | `pr-ports` `f24006189` (Oguzhan Ozdemir) | retry guest accesses during a mapping replacement |
+| KytyPS5/KytyPS5 | PR #2667 | `pr-ports` `f484c1b14` (Omix01) | Posix cancel type setter |
+| KytyPS5/KytyPS5 | PR #2578 | `pr-ports` `4775c40d0` (lordra9-svg) | Posix solosched attribute setter |
+| KytyPS5/KytyPS5 | PR #2452 | `pr-ports` `30bb0ecd6` (yasaiiko) | guest getenv/setenv |
+| KytyPS5/KytyPS5 | PR #2726 | `pr-ports` `c808fa2b6` | KernelDebugOutText export |
+| KytyPS5/KytyPS5 | PR #2129 | `pr-ports` `31602f98c`, `05d9b3f53` (NevesHenry) | getpeername, sceNetGetpeername |
+| KytyPS5/KytyPS5 | PR #2139 | `pr-ports` `f8970e35d`, `b93c17dcd`, `ba8e0faec` (QW1CKS) | sceHttp2AbortRequest |
+| KytyPS5/KytyPS5 | PR #2729 | `pr-ports` `0a85b8ae3` (Hector Mödinger S.) | CheckReachability trailing-slash paths |
+| KytyPS5/KytyPS5 | `main` `75026cbe` | `pr-ports` `bbeede549` (nmzik) | synchronous AudioOut2 push waits for a free entry |
+| superkeka/KytyPS5-Native | PR #39 | `pr-ports` `df6b52c1d` (moi952) | video-out buffer keeps its DCC state |
+| superkeka/KytyPS5-Native | PR #62 | `pr-ports` `195723de5` (Teo) | gfx ring fairness: priority, REWIND release, stream slicing |
+| superkeka/KytyPS5-Native | PR #67 | `pr-ports` `34af26c79` (Teo) | CreatedHandles cache, PickSlot cursor, translator scratch reuse |
+| superkeka/KytyPS5-Native | PR #68 | `pr-ports` `ca0c24b04` (Teo) | lockless eventFlag/semaphore fast paths, single AMPR poller |
+| superkeka/KytyPS5-Native | PR #72 (as MastaG's `237820e7b`) | `pr-ports` `7dc3c08df` | savedata trace |
+| [dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-) | PR #9 (addigaz) | `hlx-ports` `8043056fa`, `e6c35bfbf` (hand port) | keep-TAA shader hashes |
+| dmorazasanchez/KytyPS5-Native---BC-250-HelixSR- | commit `4ef35f53` (David) | `hlx-ports` `e9cffcf64`, `4c50fe86e`, `2d2e427cb` (partial port) | frame-generation memory cuts |
+
+Each port in `pr-ports` is followed by an erewego commit that puts it behind a switch or fixes a review finding; those
+commits name the PR in their message.
+
 ## Requirements
 
 - **An AMD BC-250** with MastaG's CachyOS kernel and packages:
