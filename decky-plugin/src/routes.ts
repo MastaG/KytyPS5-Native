@@ -5,9 +5,16 @@ export const PAGE = "/kytyps5-native";
 // The page opens on the tab named after it (games, settings, setup, plugins), on the games without one.
 export const PAGE_ROUTE = `${PAGE}/:tab?`;
 export const GAME_PAGE = `${PAGE}/game/:titleId`;
+// The flag manager, for every game or (with a title id) for one.
+export const FLAGS_PAGE = `${PAGE}-flags/:titleId?`;
 
 export const openPage = (tab = "") => {
   Navigation.Navigate(tab ? `${PAGE}/${tab}` : PAGE);
+  Navigation.CloseSideMenus();
+};
+
+export const openFlags = (titleId = "") => {
+  Navigation.Navigate(`${PAGE}-flags${titleId ? `/${titleId}` : ""}`);
   Navigation.CloseSideMenus();
 };
 

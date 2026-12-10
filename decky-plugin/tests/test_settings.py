@@ -1,6 +1,7 @@
 """Per-game launch settings of the Decky plugin's backend (main.py): the files the launch wrapper reads.
 
     python3 -m unittest discover -s decky-plugin/tests"""
+import asyncio
 import json
 import os
 import tempfile
@@ -122,6 +123,36 @@ class Launch(unittest.TestCase):
 
     def test_ghost_built_in(self):
         self.assertTrue(main._launch_settings("PPSA26344", "02.002.000")["upscaler_supported"])
+
+
+    def test_flags(self):
+        saved = main.ENV_DEFAULT, main._ids
+        main.ENV_DEFAULT = os.path.join(self.root, "env-default")
+        main._ids = lambda: (os.getuid(), os.getgid())
+        try:
+            self.put("kyty/title-defaults/PPSA00001.json", {"env": {"KYTY_AMM_APR_ORDER": "0", "OTHER": "1"}})
+            self.put("env/PPSA00001", "KYTY_SYNC_FASTPATH=1\nDXVK_HUD=1\n")
+            f = main._flags("PPSA00001")
+            self.assertEqual(f["global"], {})
+            self.assertFalse(f["global_supported"])  # no wrapper script in the test's Kyty folder
+            self.assertEqual(f["game"], {"KYTY_SYNC_FASTPATH": "1"})
+            self.assertEqual(f["title_defaults"], {"KYTY_AMM_APR_ORDER": "0"})
+            self.assertNotIn("game", main._flags(""))
+            p = main.Plugin()
+            run = asyncio.run
+            self.assertTrue(run(p.set_flag("", "KYTY_AVPLAYER_THREADS", "2"))["ok"])
+            self.assertEqual(main._flags("")["global"], {"KYTY_AVPLAYER_THREADS": "2"})
+            self.assertTrue(run(p.set_flag("PPSA00001", "KYTY_SYNC_FASTPATH", None))["ok"])
+            with open(os.path.join(self.root, "env/PPSA00001")) as fh:
+                self.assertEqual(fh.read(), "DXVK_HUD=1\n")
+            for args in (("", "KYTY_UPSCALER", "game"), ("", "LD_PRELOAD", "x"), ("", "KYTY_A", "1\nKYTY_B=2"),
+                         ("", "KYTY_A", "$(x)"), ("../x", "KYTY_A", "1"), ("", "KYTY_A", "")):
+                self.assertFalse(run(p.set_flag(*args))["ok"], args)
+            os.makedirs(os.path.join(self.root, "kyty"), exist_ok=True)
+            self.put("kyty/kytyps5-run.sh", "open(os.path.join(config, 'env-default'))\n")
+            self.assertTrue(main._flags("")["global_supported"])
+        finally:
+            main.ENV_DEFAULT, main._ids = saved
 
 
 class ShortcutGames(unittest.TestCase):

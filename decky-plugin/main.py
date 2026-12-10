@@ -84,6 +84,14 @@ VBLANK_RATES = ("60", "90", "120")
 # The audio output's channels (KYTY_AUDIO_CHANNELS): 2, 6, 8 or auto, in audio-default and, for a game, in
 # audio/<title id>, which wins.
 AUDIO_DEFAULT = os.path.join(CONFIG_DIR, "audio-default")
+# Kyty's switches for every game (the flag manager); the wrapper reads it below a game's own env file, the
+# in-game menu and the title's defaults.
+ENV_DEFAULT = os.path.join(CONFIG_DIR, "env-default")
+FLAG_NAME = re.compile(r"KYTY_[A-Z0-9_]{1,64}")
+FLAG_VALUE = re.compile(r"[A-Za-z0-9_.,:/+-]{1,128}")
+# Names the wrapper sets itself and does not take from env-default.
+FLAG_WRAPPER_OWN = {"KYTY_UPSCALER", "KYTY_UPSCALE_PRESET", "KYTY_UPSCALE_OUTPUT", "KYTY_UPSCALER_PROFILE", "KYTY_FRAMEGEN",
+                    "KYTY_FLIP_RATE", "KYTY_NATIVE_RT", "KYTY_MENU_SETTINGS", "KYTY_RENDER_PRESET_PATCH"}
 AUDIO_DIR = os.path.join(CONFIG_DIR, "audio")
 # The in-game menu's choices, ~/.config/KytyPS5-Native/menu/<title id>: KYTY_UPSCALER, KYTY_FRAMEGEN and
 # KYTY_FLIP_RATE lines Kyty writes when they are switched on its Upscaling page; the launch wrapper reads
@@ -1000,16 +1008,36 @@ def _upscaler_versions(tid):
     return sorted(v for v in versions if v)
 
 
-def _hdr_per_game():
-    """Whether the launch wrapper of the Kyty in use reads hdr/<title id> (the package's /usr/bin/kytyps5-run
-    runs the kytyps5-run.sh it installs)."""
+def _wrapper_has(marker):
+    """Whether the launch wrapper of the Kyty in use has `marker` in it (the package's /usr/bin/kytyps5-run
+    runs the kytyps5-run.sh it installs): how a setting the wrapper learnt later is known to work."""
     k = _kyty()
     script = os.path.join(PACKAGE_DIR if k.get("source") == "package" else k["dir"], "kytyps5-run.sh")
     try:
         with open(script, encoding="utf-8", errors="replace") as f:
-            return '"$CONFIG/hdr/$TITLE"' in f.read(1 << 20)
+            return marker in f.read(1 << 20)
     except OSError:
         return False
+
+
+def _hdr_per_game():
+    """Whether the wrapper reads hdr/<title id>."""
+    return _wrapper_has('"$CONFIG/hdr/$TITLE"')
+
+
+def _flags(tid):
+    """The flag manager's view: Kyty switches for every game (env-default), and with a title id the game's
+    own (its env file) and its title defaults' ("env" of title-defaults/<title id>.json)."""
+    out = {
+        "global": {k: v for k, v in _keys_read(ENV_DEFAULT).items() if FLAG_NAME.fullmatch(k)},
+        "global_supported": _wrapper_has("'env-default'"),
+    }
+    if tid:
+        out["game"] = {k: v for k, v in _keys_read(os.path.join(ENV_DIR, tid)).items() if FLAG_NAME.fullmatch(k)}
+        env = _title_defaults(tid).get("env")
+        out["title_defaults"] = {str(k): str(v) for k, v in (env if isinstance(env, dict) else {}).items()
+                                 if FLAG_NAME.fullmatch(str(k))}
+    return out
 
 
 def _launch_settings(tid, version):
@@ -2140,6 +2168,33 @@ class Plugin:
             await asyncio.to_thread(_audio_write, os.path.join(AUDIO_DIR, title_id), None if mode == "global" else mode)
         except OSError as e:
             decky.logger.exception("audio file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def get_flags(self, title_id=""):
+        """Kyty switches for every game and, with a title id, the game's; None for a name that is not a game."""
+        if title_id and not _title_ok(title_id):
+            return None
+        return await asyncio.to_thread(_flags, title_id)
+
+    async def set_flag(self, title_id, name, value):
+        """Sets a Kyty switch (value None: no line for it) in the game's env file, or with no title id in
+        env-default. Only KYTY_ names and plain values; env-default refuses the names the wrapper decides."""
+        if not isinstance(name, str) or not FLAG_NAME.fullmatch(name) or \
+                (value is not None and (not isinstance(value, str) or not FLAG_VALUE.fullmatch(value))):
+            return {"ok": False, "log": "not a Kyty switch and value"}
+        if title_id:
+            if not _title_ok(title_id):
+                return {"ok": False, "log": "not a game"}
+            path = os.path.join(ENV_DIR, title_id)
+        elif name in FLAG_WRAPPER_OWN:
+            return {"ok": False, "log": "%s is set per game" % name}
+        else:
+            path = ENV_DEFAULT
+        try:
+            await asyncio.to_thread(_keys_write, path, name, value)
+        except OSError as e:
+            decky.logger.exception("env file")
             return {"ok": False, "log": str(e)}
         return {"ok": True}
 

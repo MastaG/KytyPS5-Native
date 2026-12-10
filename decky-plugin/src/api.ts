@@ -176,6 +176,14 @@ export const setAudio = callable<[titleId: string, mode: string], Result>("set_a
 export const setAudioDefault = callable<[mode: string], Result>("set_audio_default");
 export const getPatches = callable<[titleId: string, again: boolean], Patches>("get_patches");
 // With no name and `on` false: all of them off.
+export interface Flags {
+  global: Record<string, string>;
+  global_supported: boolean;
+  game?: Record<string, string>;
+  title_defaults?: Record<string, string>;
+}
+export const getFlags = callable<[titleId: string], Flags | null>("get_flags");
+export const setFlag = callable<[titleId: string, name: string, value: string | null], Result>("set_flag");
 export const setPatch = callable<[titleId: string, name: string, on: boolean], Result>("set_patch");
 
 export const toast = (body: string, title = "KytyPS5-Native") => toaster.toast({ title, body });

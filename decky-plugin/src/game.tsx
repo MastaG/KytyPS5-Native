@@ -35,6 +35,7 @@ import {
   setVblank,
   toast,
 } from "./api";
+import { openFlags } from "./routes";
 
 const UPSCALER_NAMES: Record<string, string> = {
   game: "The game's own",
@@ -557,6 +558,12 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
           onChange={(on) => apply({ rt: on }, () => setNativeRt(game.title_id, on))}
         />
       )}
+      <Action
+        label="Flags"
+        description="Kyty's switches for this game, over the ones for every game and the game's defaults"
+        button="Open"
+        onClick={() => openFlags(game.title_id)}
+      />
     </DialogControlsSection>
   );
 }

@@ -26,14 +26,14 @@ import {
   toast,
   usePlugin,
 } from "./api";
-import { openGame } from "./routes";
+import { openFlags, openGame } from "./routes";
 import { Action, SetupRows } from "./setup";
 import { setTrophiesInSteam, showTrophies } from "./trophies";
 
 // Under Steam's header, by the size Steam sets for it. A page that scrolls by itself also ends above
 // Steam's footer (the button hints): a row under it could not be scrolled into view. Tabs leave that
 // room on their own.
-const Screen = ({ children, tabs }: { children: ReactNode; tabs?: boolean }) => (
+export const Screen = ({ children, tabs }: { children: ReactNode; tabs?: boolean }) => (
   <div
     style={{
       marginTop: "var(--basicui-header-height, 40px)",
@@ -45,7 +45,7 @@ const Screen = ({ children, tabs }: { children: ReactNode; tabs?: boolean }) => 
     {children}
   </div>
 );
-const Scroll = ({ children }: { children: ReactNode }) => (
+export const Scroll = ({ children }: { children: ReactNode }) => (
   <div style={{ height: "100%", overflowY: "auto", padding: "0 2.8vw 2em", boxSizing: "border-box" }}>
     <DialogBody>{children}</DialogBody>
   </div>
@@ -180,6 +180,15 @@ function SettingsTab({ view, state }: { view: PluginView; state: State }) {
               if (!r.ok) toast(r.log || "failed");
             })
           }
+        />
+      </DialogControlsSection>
+      <DialogControlsSection>
+        <DialogControlsSectionHeader>Kyty</DialogControlsSectionHeader>
+        <Action
+          label="Flags"
+          description="Kyty's switches for every game, by area, each with what it does. A game's page sets its own"
+          button="Open"
+          onClick={() => openFlags()}
         />
       </DialogControlsSection>
       <DialogControlsSection>
