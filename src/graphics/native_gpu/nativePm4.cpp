@@ -3121,6 +3121,49 @@ void Pm4Translator::ResetShadow() {
 	m_cp = {};
 }
 
+namespace {
+// KYTY_NATIVE_GPU_PACK_RESTORE=1: a preamble's register restore writes each run of adjacent registers of one packet
+// type (and shader type) with one SET packet instead of one SET per register; order, holes, values and the per-register
+// patching (PatchContext, PatchSh) are unchanged, so the CP writes the same registers in the same order. A run stops
+// at a hole, at a packet or shader type change, at the overflow registers (>= RegFile::kDense) and at 0x3ffe registers.
+// Saves two dwords (the header and the offset) per register that joins a run. Default off. (David, beta 08b86013e.)
+bool PackRestoreRuns() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_PACK_RESTORE");
+		return v != nullptr && std::strcmp(v, "1") == 0;
+	}();
+	return on;
+}
+
+struct RestoreRun {
+	std::vector<uint32_t>& ib;
+	bool                   enabled     = false;
+	size_t                 header      = 0;
+	uint32_t               previous    = 0;
+	uint32_t               count       = 0;
+	uint32_t               opcode      = 0;
+	bool                   shader_type = false;
+
+	void Add(uint32_t op, uint32_t offset, uint32_t value, bool compute) {
+		if (enabled && count != 0 && count < 0x3ffeu && offset < RegFile::kDense && previous < RegFile::kDense &&
+		    offset == previous + 1u && op == opcode && compute == shader_type) {
+			ib.push_back(value);
+			++count;
+			ib[header] = Pkt3(op, count + 1, compute);
+		} else {
+			header = ib.size();
+			EmitSet(ib, op, offset, value, compute);
+			count = 1;
+		}
+		previous    = offset;
+		opcode      = op;
+		shader_type = compute;
+	}
+	// The next Add starts a packet of its own (something else was written in between).
+	void Break() { count = 0; }
+};
+} // namespace
+
 void Pm4Translator::EmitPreamble(std::vector<uint32_t>& ib, Pm4TranslateStats& stats, const RegFile& cx,
                                  const RegFile& sh, const RegFile& uc, const Pm4CpDrawState& cp) const {
 	if (m_compute_ring) {
@@ -3128,8 +3171,9 @@ void Pm4Translator::EmitPreamble(std::vector<uint32_t>& ib, Pm4TranslateStats& s
 		// tables have no handler in its microcode, stock or the PS5's. SET_UCONFIG_REG has one, but the UCONFIG keys
 		// are geometry state, which a compute ring has no use for, but TA_CS_BC_BASE_ADDR. SH state is replayed: other jobs
 		// share the ring, and the UCONFIG one with it, since it is the GPU's only copy.
+		RestoreRun run {ib, PackRestoreRuns()};
 		for (const auto& [offset, value]: sh) {
-			EmitSet(ib, IT_SET_SH_REG, offset, PatchSh(offset, value), true);
+			run.Add(IT_SET_SH_REG, offset, PatchSh(offset, value), true);
 			stats.preamble_sh++;
 		}
 		for (const auto& [offset, value]: uc) {
@@ -3382,17 +3426,21 @@ void Pm4Translator::EmitPreambleState(std::vector<uint32_t>& ib, const RegFile& 
 
 void Pm4Translator::EmitRegisterSets(std::vector<uint32_t>& ib, Pm4TranslateStats& stats, const RegFile& cx, const RegFile& sh,
                                      const RegFile& uc, uint32_t replay) const {
+	RestoreRun run {ib, PackRestoreRuns()};
 	ForEachNotLoaded(cx, PredicateBits<CpShadowLoadsContext>(), (replay & kCpShadowContext) != 0, [&](uint32_t offset, uint32_t value) {
-		EmitSet(ib, IT_SET_CONTEXT_REG, offset, PatchContext(offset, value), false);
+		run.Add(IT_SET_CONTEXT_REG, offset, PatchContext(offset, value), false);
 		stats.preamble_cx++;
 	});
 	if (m_ps5_reg_overrides && cx.count(kPaScShaderControl) == 0) {
+		run.Break();
 		EmitSet(ib, IT_SET_CONTEXT_REG, kPaScShaderControl, PatchContext(kPaScShaderControl, 0), false);
 	}
 	if (m_depth_mode == DepthDebugMode::HizOff && cx.count(kDbRenderOverride) == 0) {
+		run.Break();
 		EmitSet(ib, IT_SET_CONTEXT_REG, kDbRenderOverride, PatchContext(kDbRenderOverride, 0), false);
 	}
 	// SH: graphics below kShComputeBase, compute from there (the overflow included), each class replayed whole or not.
+	run.Break();
 	static_assert(kShComputeBase % 64 == 0);
 	RegBits sh_skip = PredicateBits<CpShadowLoadsSh>();
 	for (uint32_t w = 0; w < RegFile::kDense / 64; w++) {
@@ -3401,11 +3449,18 @@ void Pm4Translator::EmitRegisterSets(std::vector<uint32_t>& ib, Pm4TranslateStat
 		}
 	}
 	ForEachNotLoaded(sh, sh_skip, false, [&](uint32_t offset, uint32_t value) {
-		EmitSet(ib, IT_SET_SH_REG, offset, PatchSh(offset, value), offset >= kShComputeBase);
+		run.Add(IT_SET_SH_REG, offset, PatchSh(offset, value), offset >= kShComputeBase);
 		stats.preamble_sh++;
 	});
+	run.Break();
+	// VGT_PRIMITIVE_TYPE and VGT_INDEX_TYPE keep their SET_UCONFIG_REG_INDEX forms (EmitSetUconfig), each in a packet.
 	ForEachNotLoaded(uc, PredicateBits<CpShadowLoadsUconfig>(), (replay & kCpShadowUconfig) != 0, [&](uint32_t offset, uint32_t value) {
-		EmitSetUconfig(ib, offset, value);
+		if (offset == 0x242 || offset == 0x243) {
+			run.Break();
+			EmitSetUconfig(ib, offset, value);
+		} else {
+			run.Add(IT_SET_UCONFIG_REG, offset, value, false);
+		}
 		stats.preamble_uc++;
 	});
 }
