@@ -54,6 +54,7 @@ const UPSCALER_NAMES: Record<string, string> = {
 function flipRateName(rate: string, hz: number): string {
   if (rate === "title") return "The game's own";
   const n = Number(rate) + 1;
+  if (!hz) return n === 1 ? "Every refresh" : `Every ${n === 2 ? "2nd" : "3rd"} refresh`;  // the screen's rate
   const fps = Math.round(hz / n);
   return n === 1 ? `Every refresh (up to ${fps} fps)` : `Every ${n === 2 ? "2nd" : "3rd"} refresh (${fps} fps)`;
 }
@@ -516,8 +517,9 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
       <DropdownItem
         label="Refresh rate"
         description={
-          "The rate Kyty gives this game and paces its frames on: match the screen, 120 Hz on a 120 Hz one. " +
-          "Applies from the game's next start"
+          "The rate Kyty gives this game and paces its frames on. The global setting follows the screen unless it " +
+          "is set to a rate. 120 Hz reaches the game only if the game supports the PS5's 120 Hz mode; otherwise " +
+          "it runs at 60. Applies from the game's next start"
         }
         rgOptions={VBLANK_RATES.map(([data, label]) => ({ data, label }))}
         selectedOption={game.vblank}

@@ -79,7 +79,9 @@ PRESENT_MODES = ("Mailbox", "Fifo")
 # line each (a * line: all of them); this plugin is always left on.
 KEEP_PLUGINS = os.path.join(CONFIG_DIR, "keep-plugins")
 # The refresh rate Kyty gives the games, in Hz (--vblank-frequency): vblank-default for every game and, for
-# a game, vblank/<title id>, which wins. 60 is Kyty's default.
+# a game, vblank/<title id>, which wins. Without either Kyty follows the screen (since dev 735a1ab09: gamescope's
+# rate, 119 Hz or more = 120, else 60; an older Kyty then runs 60). A game gets 120 only when it asks for the
+# PS5's 120 Hz output mode itself.
 VBLANK_DEFAULT = os.path.join(CONFIG_DIR, "vblank-default")
 VBLANK_DIR = os.path.join(CONFIG_DIR, "vblank")
 VBLANK_RATES = ("60", "90", "120")
@@ -1304,7 +1306,7 @@ def _launch_settings(tid, version):
     versions = _upscaler_versions(tid)
     preset_versions = _upscaler_versions(tid, True)
     flip_default = str((defaults.get("env") or {}).get("KYTY_FLIP_RATE", "title"))
-    hz = _vblank_read(os.path.join(VBLANK_DIR, tid)) or _vblank_read(VBLANK_DEFAULT) or "60"
+    hz = _vblank_read(os.path.join(VBLANK_DIR, tid)) or _vblank_read(VBLANK_DEFAULT) or "0"  # 0: the screen's
     return {
         "upscaler": menu.get("KYTY_UPSCALER") if menu.get("KYTY_UPSCALER") in UPSCALERS else "default",
         "upscaler_default": defaults.get("upscaler") if defaults.get("upscaler") in UPSCALERS else "game",
@@ -2031,7 +2033,7 @@ class Plugin:
             "gone": {k: v for k, v in known.items() if k not in {g["title_id"] for g in games} and v.get("appid")},
             "hdr": not os.path.exists(SDR_FLAG),
             "plugins": _plugins_state(),
-            "vblank": _vblank_read(VBLANK_DEFAULT) or "60",
+            "vblank": _vblank_read(VBLANK_DEFAULT) or "screen",
             "audio": _audio_read(AUDIO_DEFAULT) or "auto",
             "ps5_apu": _ps5_apu(),
             "kernel": _kernel_status(),
@@ -2537,10 +2539,11 @@ class Plugin:
         return {"ok": True}
 
     async def set_vblank_default(self, rate):
-        if rate not in VBLANK_RATES:
+        """The rate for every game: "screen" (no file: Kyty follows the screen) or a rate, 60 included."""
+        if rate not in VBLANK_RATES + ("screen",):
             return {"ok": False, "log": "not a refresh rate"}
         try:
-            await asyncio.to_thread(_vblank_write, VBLANK_DEFAULT, None if rate == VBLANK_RATES[0] else rate)
+            await asyncio.to_thread(_vblank_write, VBLANK_DEFAULT, None if rate == "screen" else rate)
         except OSError as e:
             decky.logger.exception("refresh rate default file")
             return {"ok": False, "log": str(e)}

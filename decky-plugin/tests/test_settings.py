@@ -77,7 +77,7 @@ class Launch(unittest.TestCase):
         s = main._launch_settings("PPSA00001", "01.000.000")
         self.assertEqual((s["upscaler"], s["upscaler_default"], s["upscaler_supported"]), ("default", "game", False))
         self.assertEqual((s["flip_rate"], s["flip_rate_default"], s["refresh_hz"], s["env_sets"]),
-                         ("default", "title", 60, {}))
+                         ("default", "title", 0, {}))  # 0: the screen's rate
 
     def test_profile_defaults_menu_env(self):
         self.put("kyty/title-profiles/A.json", {"schema": "kyty-upscaler-profile",
@@ -96,6 +96,19 @@ class Launch(unittest.TestCase):
         self.put("env/PPSA00001", "KYTY_FLIP_RATE=0 # mine\n")
         s = main._launch_settings("PPSA00001", "01.002.001")
         self.assertEqual((s["upscaler"], s["flip_rate"], s["env_sets"]), ("game", "title", {"KYTY_FLIP_RATE": "0"}))
+
+    def test_vblank_default_screen(self):
+        ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
+        self.addCleanup(setattr, main, "_ids", ids)
+        p = main.Plugin()
+        path = main.VBLANK_DEFAULT
+        self.assertTrue(asyncio.run(p.set_vblank_default("60"))["ok"])  # 60 is a choice now, written
+        self.assertEqual(main._vblank_read(path), "60")
+        self.assertEqual(main._launch_settings("PPSA00001", "")["refresh_hz"], 60)
+        self.assertTrue(asyncio.run(p.set_vblank_default("screen"))["ok"])
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(main._launch_settings("PPSA00001", "")["refresh_hz"], 0)
+        self.assertFalse(asyncio.run(p.set_vblank_default("75"))["ok"])
 
     def test_render_preset(self):
         taa = {"startup_render_presets": {"patch": "X-render-<preset>.json"}}

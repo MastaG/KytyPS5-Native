@@ -115,7 +115,8 @@ function GamesTab({ view, state }: { view: PluginView; state: State }) {
 
 // The refresh rates offered for every game: [what the wrapper takes, its name here].
 const VBLANK_RATES: [string, string][] = [
-  ["60", "60 Hz (default)"],
+  ["screen", "Screen (default)"],
+  ["60", "60 Hz"],
   ["90", "90 Hz"],
   ["120", "120 Hz"],
 ];
@@ -150,8 +151,9 @@ function SettingsTab({ view, state }: { view: PluginView; state: State }) {
         <DropdownItem
           label="Refresh rate"
           description={
-            "The rate Kyty gives games, for every game (a game's page can set its own). Kyty paces the frames on it: " +
-            "match the screen, 120 Hz on a 120 Hz one. Applies from the next game start"
+            "The rate Kyty gives games, for every game (a game's page can set its own). Kyty paces the frames on it. " +
+            "Screen: 120 Hz on a screen running at 120 Hz, else 60. 120 Hz reaches a game only if the game supports " +
+            "the PS5's 120 Hz mode; otherwise it runs at 60. Applies from the next game start"
           }
           rgOptions={VBLANK_RATES.map(([data, label]) => ({ data, label }))}
           selectedOption={state.vblank}

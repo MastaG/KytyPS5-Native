@@ -116,7 +116,7 @@ export interface GameInfo {
   // KYTY_FLIP_RATE in the menu file: "default" when none, else title | 0 | 1 | 2.
   flip_rate: string;
   flip_rate_default: string;
-  // The refresh rate the game runs at (its own, else the global one, else 60), for the cap's fps.
+  // The refresh rate the game runs at (its own, else the global one), for the cap's fps; 0: the screen's.
   refresh_hz: number;
   // KYTY_UPSCALER / KYTY_FLIP_RATE set in the game's env file, which wins over the menu file.
   env_sets: Record<string, string>;
