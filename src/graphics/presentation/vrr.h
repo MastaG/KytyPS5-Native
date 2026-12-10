@@ -32,6 +32,13 @@ constexpr double MIN_VBLANK_GAP = 0.001;
 constexpr uint32_t HIGH_RATE_HZ    = 119;
 constexpr uint32_t DEFAULT_RATE_HZ = 60;
 
+// The output's rate. Not configured (no --vblank-frequency, or "auto"): the display's, as a console sees it: a display
+// of 119 Hz or more (gamescope's refresh rate, DisplayHz) gives a 120 Hz output, any other display, or one whose rate is
+// not known, a 60 Hz one. Configured: that rate.
+constexpr uint32_t OutputHz(uint32_t configured_hz, bool automatic, uint32_t display_hz) {
+	return !automatic ? configured_hz : (display_hz >= HIGH_RATE_HZ ? 120u : DEFAULT_RATE_HZ);
+}
+
 constexpr uint32_t TitleVblankHz(uint32_t configured_hz, bool title_asked, bool always) {
 	return configured_hz >= HIGH_RATE_HZ && !title_asked && !always ? DEFAULT_RATE_HZ : configured_hz;
 }

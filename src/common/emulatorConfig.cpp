@@ -146,6 +146,10 @@ uint32_t GetVblankFrequency() {
 	return std::clamp(g_config->vblank_frequency, 30u, 360u);
 }
 
+bool VblankFrequencyAuto() {
+	return g_config->vblank_frequency_auto;
+}
+
 uint32_t GetConsoleLanguage() {
 	return g_config->console_language;
 }

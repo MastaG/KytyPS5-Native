@@ -40,6 +40,19 @@ void TestTitleVblankHz() {
 	Check(Vrr::TitleVblankHz(60, true, false) == 60, "60 stays when the title asks for 120");
 	Check(Vrr::TitleVblankHz(90, false, false) == 90, "90 stays");
 	Check(Vrr::TitleVblankHz(30, false, false) == 30, "30 stays");
+	// Without a configured rate the output follows the display: 120 on a display of 119 Hz or more, else 60.
+	Check(Vrr::OutputHz(60, true, 120) == 120, "auto: a 120 Hz display gives a 120 Hz output");
+	Check(Vrr::OutputHz(60, true, 144) == 120, "auto: a 144 Hz display gives a 120 Hz output");
+	Check(Vrr::OutputHz(60, true, 119) == 120, "auto: 119 counts");
+	Check(Vrr::OutputHz(60, true, 90) == 60, "auto: a 90 Hz display gives a 60 Hz output");
+	Check(Vrr::OutputHz(60, true, 60) == 60, "auto: a 60 Hz display");
+	Check(Vrr::OutputHz(60, true, 0) == 60, "auto: display not known");
+	Check(Vrr::OutputHz(120, true, 60) == 60, "auto ignores the configured number");
+	Check(Vrr::OutputHz(90, false, 120) == 90, "a configured rate wins over the display");
+	Check(Vrr::OutputHz(60, false, 120) == 60, "configured 60 on a 120 Hz display stays 60");
+	// Together: a 120 Hz display, nothing configured, a title that did not ask gets 60, one that asked 120.
+	Check(Vrr::TitleVblankHz(Vrr::OutputHz(60, true, 120), false, false) == 60, "auto, title did not ask");
+	Check(Vrr::TitleVblankHz(Vrr::OutputHz(60, true, 120), true, false) == 120, "auto, title asked");
 	// A title capped at 30 (flip rate 1) on a 120 Hz output it did not ask for stays at 30, not 60.
 	const auto t = Vrr::MakeTiming(Vrr::TitleVblankHz(120, false, false), 120);
 	Check(Near(Vrr::FlipDue(0.0, 1, t), 2.0 / 60.0), "flip rate 1 is 30 a second without the high rate");

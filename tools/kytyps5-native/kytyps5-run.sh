@@ -29,7 +29,8 @@
 # ~/.config/KytyPS5-Native/present-mode/<title id> holds the game's present mode while it is not Kyty's
 # default (Mailbox): the word Fifo or Immediate on its first line. The plugin's game page writes it.
 # ~/.config/KytyPS5-Native/vblank/<title id> and ~/.config/KytyPS5-Native/vblank-default hold the refresh
-# rate Kyty gives the game, in Hz (--vblank-frequency, 30 to 360; Kyty's default is 60). The game's file wins
+# rate Kyty gives the game, in Hz (--vblank-frequency, 30 to 360; without a file Kyty follows the display: 120 on
+# a display of 119 Hz or more, else 60; a title gets 120 only when it asks for that output mode). The game's file wins
 # over the global one. The plugin writes them.
 # ~/.config/KytyPS5-Native/audio/<title id> and ~/.config/KytyPS5-Native/audio-default hold the audio
 # output's channels (KYTY_AUDIO_CHANNELS): 2, 6 or 8, or auto for what the device reports. The game's

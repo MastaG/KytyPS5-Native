@@ -750,9 +750,13 @@ static bool HighRateAlways() {
 }
 
 // The vblank rate the title gets now (Vrr::TitleVblankHz); it follows the title's output mode as it changes.
+// The output's rate now: the configured one, or without one the display's (Vrr::OutputHz), which follows gamescope.
+static uint32_t OutputHzNow() {
+	return Vrr::OutputHz(Config::GetVblankFrequency(), Config::VblankFrequencyAuto(), Vrr::DisplayHz());
+}
+
 static uint32_t TitleVblankHzNow() {
-	return Vrr::TitleVblankHz(Config::GetVblankFrequency(), g_high_rate_ports.load(std::memory_order_relaxed) > 0,
-	                          HighRateAlways());
+	return Vrr::TitleVblankHz(OutputHzNow(), g_high_rate_ports.load(std::memory_order_relaxed) > 0, HighRateAlways());
 }
 
 // The timing of VRR vblanks now: the output mode's period and the display's highest refresh.
@@ -1227,23 +1231,33 @@ double VideoOutDriver::Impl::VrrWaitForVblank(std::stop_token& token, double las
 
 void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 	using Clock = std::chrono::steady_clock;
-	uint32_t hz = 0;
-	auto     period = Clock::duration {};
+	uint32_t hz          = 0;
+	uint32_t last_output = 0;
+	auto     period      = Clock::duration {};
 
 	std::chrono::nanoseconds total_wait {};
 	bool                     vrr             = false;
 	double                   vrr_last_vblank = 0;
 	while (!token.stop_requested()) {
 		// The rate follows the title's output mode (TitleVblankHzNow); the VRR path reads it per vblank (VrrTimingNow).
-		if (const uint32_t hz_now = TitleVblankHzNow(); hz_now != hz) {
-			if (const uint32_t configured = Config::GetVblankFrequency(); hz != 0 || hz_now != configured) {
-				std::fprintf(stderr, "video out: %u vblanks a second (output set to %u Hz; %s)\n", hz_now, configured,
-				             hz_now == configured ? "the title asked for the high-rate output mode"
-				                                  : "the title has not asked for a high-rate output mode");
+		const uint32_t output = OutputHzNow();
+		if (const uint32_t hz_now = TitleVblankHzNow(); hz_now != hz || output != last_output) {
+			// Said at every change; not at the start for a rate that was set and is given as it is (as before).
+			const bool automatic = Config::VblankFrequencyAuto();
+			if (hz != 0 || automatic || hz_now != output) {
+				std::fprintf(stderr, "video out: %u vblanks a second (output at %u Hz, %s%s)\n", hz_now, output,
+				             automatic ? "from the display" : "as set",
+				             output < Vrr::HIGH_RATE_HZ ? ""
+				             : HighRateAlways()       ? "; KYTY_VBLANK_HIGH_RATE=always"
+				             : hz_now == output       ? "; the title asked for the high-rate output mode"
+				                                      : "; the title has not asked for a high-rate output mode");
 			}
-			hz         = hz_now;
-			period     = Clock::duration(std::chrono::seconds(1)) / hz;
-			total_wait = {};
+			if (hz_now != hz) {
+				hz         = hz_now;
+				period     = Clock::duration(std::chrono::seconds(1)) / hz;
+				total_wait = {};
+			}
+			last_output = output;
 		}
 		// VRR (Vrr::Active): the vblank comes when a flip is ready and due, or one period after the
 		// last (longer while a flip is pending, up to the display's lowest refresh).
@@ -3784,7 +3798,7 @@ KYTY_SYSV_ABI int VideoOutIsOutputSupported(int handle, uint64_t mode,
 	}
 
 	if (mode == VIDEO_OUT_OUTPUT_MODE_119_88HZ) {
-		return (Config::GetVblankFrequency() >= 119 ? VIDEO_OUT_TRUE : VIDEO_OUT_FALSE);
+		return (OutputHzNow() >= Vrr::HIGH_RATE_HZ ? VIDEO_OUT_TRUE : VIDEO_OUT_FALSE);
 	}
 
 	return VIDEO_OUT_TRUE;
