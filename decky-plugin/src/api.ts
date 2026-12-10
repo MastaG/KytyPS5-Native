@@ -231,6 +231,8 @@ export interface GamePad {
   every: Record<string, string>;
   shipped: Record<string, string>;
   values: Record<string, string>;
+  // This game's strengths and switches ("<title id>.<key>="), with a Kyty that reads them.
+  game_values: Record<string, string>;
 }
 export interface GamePads {
   profiles: GamePad[];
@@ -240,6 +242,9 @@ export interface GamePads {
 }
 export const getGameControllers = callable<[titleId: string], GamePads | null>(
   "get_game_controllers",
+);
+export const setGameStrength = callable<[titleId: string, kind: string, key: string, value: string | null], Result>(
+  "set_game_strength",
 );
 // titleId "": the line for every game. source null with target null: every line of that layer for the kind.
 export const setGameMapping = callable<[titleId: string, kind: string, source: string | null, target: string | null], Result>(

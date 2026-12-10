@@ -6,7 +6,7 @@
 // reads them (game_strengths); before that they show the value for all games.
 import { DialogButton, DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field } from "@decky/ui";
 import { useEffect, useState } from "react";
-import { GameInfo, GamePad, GamePads, getGameControllers, setController, setGameMapping, toast } from "./api";
+import { GameInfo, GamePad, GamePads, getGameControllers, setController, setGameMapping, setGameStrength, toast } from "./api";
 import { kindName, optionsWith, settingsOf, valueName } from "./controllers";
 
 // padProfiles.cpp kSources, kTargets.
@@ -94,7 +94,7 @@ export function ControllersTab({ game }: { game: GameInfo }) {
     load();
   };
   const strength = async (key: string, value: string | null) => {
-    const r = await setController(p.kind, key, value);
+    const r = title ? await setGameStrength(game.title_id, p.kind, key, value) : await setController(p.kind, key, value);
     if (!r.ok) toast(r.log || "failed", game.name);
     load();
   };
@@ -132,14 +132,30 @@ export function ControllersTab({ game }: { game: GameInfo }) {
         <DialogControlsSectionHeader>{kindName(p.kind)}</DialogControlsSectionHeader>
         {settingsOf(p.kind).map((s) => {
           const every = p.values[s.key] ?? "";
-          // This game: until the Kyty in use reads strengths per game (data.game_strengths), the value for all games,
-          // read-only. Per-game strength lines are not written before that.
+          const mine = p.game_values[s.key] ?? "";
+          // This game, with a Kyty that reads strengths per game: its own line over the one for all games.
+          if (title && data.game_strengths)
+            return (
+              <DropdownItem
+                key={s.key}
+                label={s.label}
+                description={s.desc}
+                rgOptions={[
+                  { data: "", label: every ? `All games: ${valueName(s, every)}` : s.unset },
+                  ...optionsWith(s, mine).map(([data, l]) => ({ data, label: l })),
+                ]}
+                selectedOption={mine}
+                disabled={off}
+                onChange={(o) => strength(s.key, o.data || null)}
+              />
+            );
+          // This game with an older Kyty: the value for all games, read-only; no per-game line is written.
           if (title)
             return (
               <DropdownItem
                 key={s.key}
                 label={s.label}
-                description={`${s.desc}. For all games in the Kyty installed (no per-game form yet): change it under All games`}
+                description={`${s.desc}. The Kyty installed keeps this for all games only: change it under All games`}
                 rgOptions={[{ data: "", label: every ? `All games: ${valueName(s, every)}` : s.unset }]}
                 selectedOption=""
                 disabled

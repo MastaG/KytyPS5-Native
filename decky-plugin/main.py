@@ -118,6 +118,26 @@ def _pad_kinds():
     return list(PAD_KINDS) + found[:32]
 
 
+# Kyty that reads "<title id>.<key>=" strength and switch lines (pad session, branch pad-game-strengths) logs this.
+PAD_GAME_STRENGTHS = b"per-game strengths and switches for"
+
+
+def _pad_game_values(path, tid):
+    """This game's strength and switch lines of a profile: {key: value}."""
+    out = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read(1 << 20)
+    except OSError:
+        return out
+    for line in text.splitlines():
+        line = line.rstrip("\r ")
+        key, eq, value = line.partition("=")
+        if eq and key.startswith(tid + ".") and key[len(tid) + 1:] in (*PAD_PERCENT, *PAD_SWITCHES):
+            out[key[len(tid) + 1:]] = value
+    return out
+
+
 def _pad_maps(path, tid):
     """The every-game and this game's mapping lines of a profile: ({source: target}, {source: target})."""
     every, game = {}, {}
@@ -303,6 +323,36 @@ def _read(path):
 # folder whenever VERSION differs from its own, so the file is left alone). One entry: the program in use.
 _BUILD_LABEL = re.compile(rb"(Official build|Fork build|Source build) ([\x21-\x7e][\x20-\x7e]{0,120})\x00")
 _build_cache = {}
+
+
+_has_cache = {}
+
+
+def _binary_has(path, needle):
+    """Whether the program at `path` holds the bytes `needle` (a log format only a newer Kyty has); read once per
+    size and time of the file, at most 8 entries kept."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    key = (path, st.st_size, st.st_mtime_ns, needle)
+    if key not in _has_cache:
+        found = False
+        try:
+            with open(path, "rb") as f:
+                tail = b""
+                while not found:
+                    chunk = f.read(4 << 20)
+                    if not chunk:
+                        break
+                    found = needle in tail + chunk
+                    tail = chunk[-len(needle):]
+        except OSError:
+            return False
+        if len(_has_cache) >= 8:
+            _has_cache.clear()
+        _has_cache[key] = found
+    return _has_cache[key]
 
 
 def _kyty_build(path):
@@ -2639,12 +2689,37 @@ class Plugin:
                 keys = _keys_read(path)
                 out.append({"kind": kind, "game": game, "every": every,
                             "shipped": {str(k): str(v) for k, v in shipped.items() if k in PAD_SOURCES},
-                            "values": {k: keys[k] for k in (*PAD_PERCENT, *PAD_SWITCHES) if k in keys}})
+                            "values": {k: keys[k] for k in (*PAD_PERCENT, *PAD_SWITCHES) if k in keys},
+                            "game_values": _pad_game_values(path, title_id)})
             return out
-        # Strengths per game: not in the profile format yet (the pad session adds them); offered only when the Kyty
-        # in use reads them.
+        # Strengths per game are offered only when the Kyty in use reads them; an older one would ignore the lines.
         return {"profiles": await asyncio.to_thread(work), "game_running": await asyncio.to_thread(_game_running),
-                "game_strengths": False}
+                "game_strengths": await asyncio.to_thread(_binary_has, _emulator(), PAD_GAME_STRENGTHS)}
+
+    async def set_game_strength(self, title_id, kind, key, value):
+        """A strength or switch for one game ("<title id>.<key>=<value>", over the kind's line for every game); None
+        removes it, and the line for every game applies again. Only with a Kyty that reads such lines, and only while
+        no game runs."""
+        if not isinstance(title_id, str) or not TITLE_ID.fullmatch(title_id) or \
+                not isinstance(kind, str) or not PAD_KIND.fullmatch(kind):
+            return {"ok": False, "log": "not a game or not a kind of controller"}
+        if key in PAD_PERCENT:
+            ok = value is None or (isinstance(value, str) and value.isdigit() and int(value) <= PAD_PERCENT[key])
+        else:
+            ok = key in PAD_SWITCHES and value in (None, "0", "1")
+        if not ok:
+            return {"ok": False, "log": "not a value for that setting"}
+        if not await asyncio.to_thread(_binary_has, _emulator(), PAD_GAME_STRENGTHS):
+            return {"ok": False, "log": "the Kyty in use keeps these for all games only"}
+        if await asyncio.to_thread(_game_running):
+            return {"ok": False, "log": "a game is running: change it in the game's Home menu, or after the game"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(PAD_DIR, kind), f"{title_id}.{key}",
+                                    None if value is None else str(int(value)))
+        except OSError as e:
+            decky.logger.exception("controller profile")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
 
     async def set_game_mapping(self, title_id, kind, source, target):
         """One source's mapping for one game ("<title id>.map.<source>=<target>"), or with title id "" for every game
