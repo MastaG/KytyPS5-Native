@@ -1,0 +1,124 @@
+// The flag manager: Kyty's switches (flagcatalog.ts) in tabs and sections, for every game or for one
+// game, as PCSX2 and Dolphin do their per-game settings. A game's value goes to its env file
+// (env/<title id>); a value for every game to env-default. When a game has none, what it starts with
+// is its title defaults' value, else the one for every game, else Kyty's own: the first entry of each
+// list says which.
+import { DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field, Tabs, useParams } from "@decky/ui";
+import { useEffect, useState } from "react";
+import { Flags, getFlags, getGame, setFlag, toast } from "./api";
+import { FLAG_TABS, Flag, Opt } from "./flagcatalog";
+import { Screen, Scroll } from "./page";
+
+const labelOf = (flag: Flag, value: string) => flag.opts.find(([v]) => v === value)?.[1] ?? value;
+
+function inherited(flag: Flag, flags: Flags, game: boolean): string {
+  const td = flags.title_defaults?.[flag.name];
+  if (game && td !== undefined) return `Title default: ${labelOf(flag, td)}`;
+  const all = flags.global[flag.name];
+  if (game && all !== undefined) return `Every game: ${labelOf(flag, all)}`;
+  return `Default: ${flag.def}`;
+}
+
+function Row(props: { flag: Flag; flags: Flags; titleId: string; disabled: boolean; change: (name: string, value: string | null) => void }) {
+  const { flag, flags, titleId } = props;
+  const game = !!titleId;
+  const value = (game ? flags.game?.[flag.name] : flags.global[flag.name]) ?? "";
+  // A value set by hand in the file that is not offered here still shows.
+  const opts: Opt[] = value && !flag.opts.some(([v]) => v === value) ? [...flag.opts, [value, `${value} (set by hand)`]] : flag.opts;
+  return (
+    <DropdownItem
+      label={flag.label}
+      description={`${flag.desc}. ${flag.name}`}
+      rgOptions={[{ data: "", label: inherited(flag, flags, game) }, ...opts.map(([data, label]) => ({ data, label }))]}
+      selectedOption={value}
+      disabled={props.disabled}
+      onChange={(o) => props.change(flag.name, o.data || null)}
+    />
+  );
+}
+
+export function FlagsPage() {
+  const titleId = useParams<{ titleId?: string }>().titleId ?? "";
+  const [flags, setFlags] = useState<Flags | null | undefined>(undefined);
+  const [name, setName] = useState("");
+  const [tab, setTab] = useState(FLAG_TABS[0].id);
+
+  const load = () => getFlags(titleId).then(setFlags);
+  useEffect(() => {
+    load();
+    if (titleId) getGame(titleId).then((g) => g && setName(g.name));
+  }, [titleId]);
+
+  if (!flags)
+    return (
+      <Screen>
+        <Scroll>
+          <Field label={flags === null ? "Not a game" : "Loading..."} />
+        </Scroll>
+      </Screen>
+    );
+
+  const game = !!titleId;
+  const mine = game ? flags.game ?? {} : flags.global;
+  const disabled = !game && !flags.global_supported;
+  const change = async (key: string, value: string | null) => {
+    setFlags((f) => {
+      if (!f) return f;
+      const next = { ...(game ? f.game : f.global) };
+      if (value === null) delete next[key];
+      else next[key] = value;
+      return game ? { ...f, game: next } : { ...f, global: next };
+    });
+    const r = await setFlag(titleId, key, value);
+    if (!r.ok) {
+      toast(r.log || "failed");
+      load();
+    }
+  };
+
+  return (
+    <Screen tabs>
+      <Tabs
+        activeTab={tab}
+        onShowTab={setTab}
+        tabs={FLAG_TABS.map((t) => {
+          const set = t.sections.reduce((n, s) => n + s.flags.filter((x) => mine[x.name] !== undefined).length, 0);
+          return {
+            id: t.id,
+            title: set ? `${t.title} (${set})` : t.title,
+            content: (
+              <Scroll>
+                <DialogControlsSection>
+                  <Field
+                    label={game ? `Flags of ${name || titleId}` : "Flags for every game"}
+                    description={
+                      (game
+                        ? "Set here, a flag wins over everything else for this game; the first entry is what it gets otherwise. "
+                        : "A game's own flags and its title defaults win over these. ") +
+                      (t.note ? `${t.note} ` : "") +
+                      "Applies from the next game start"
+                    }
+                  />
+                  {disabled && (
+                    <Field
+                      label="The Kyty in use does not read flags for every game"
+                      description="Its launch script is older than this page; set flags on a game's page until Kyty is updated"
+                    />
+                  )}
+                </DialogControlsSection>
+                {t.sections.map((s) => (
+                  <DialogControlsSection key={s.title}>
+                    <DialogControlsSectionHeader>{s.title}</DialogControlsSectionHeader>
+                    {s.flags.map((x) => (
+                      <Row key={x.name} flag={x} flags={flags} titleId={titleId} disabled={disabled} change={change} />
+                    ))}
+                  </DialogControlsSection>
+                ))}
+              </Scroll>
+            ),
+          };
+        })}
+      />
+    </Screen>
+  );
+}

@@ -16,7 +16,41 @@ import {
   useParams,
 } from "@decky/ui";
 import { Dispatch, SetStateAction, useEffect, useRef, useState } from "react";
-import { GameInfo, Patches, findAddons, getGame, getPatches, gigabytes, setAddon, setAudio, setPatch, setPresentMode, setVblank, toast } from "./api";
+import {
+  GameInfo,
+  Patches,
+  Result,
+  findAddons,
+  getGame,
+  getPatches,
+  formatName,
+  gigabytes,
+  setAddon,
+  setAudio,
+  setFlipRate,
+  setGameHdr,
+  setNativeRt,
+  setPatch,
+  setPresentMode,
+  setUpscaler,
+  setVblank,
+  toast,
+} from "./api";
+import { openFlags } from "./routes";
+
+const UPSCALER_NAMES: Record<string, string> = {
+  game: "The game's own",
+  hlx_fsr4: "HLX FSR 4",
+  hlx_dlss_e: "HLX DLSS",
+};
+
+// KYTY_FLIP_RATE: how many vblanks a frame stays at least, at the game's refresh rate.
+function flipRateName(rate: string, hz: number): string {
+  if (rate === "title") return "The game's own";
+  const n = Number(rate) + 1;
+  const fps = Math.round(hz / n);
+  return n === 1 ? `Every refresh (up to ${fps} fps)` : `Every ${n === 2 ? "2nd" : "3rd"} refresh (${fps} fps)`;
+}
 
 // Sizes and colours are those of Steam's page of a game, so the two read as one.
 const CSS = `
@@ -320,6 +354,15 @@ function PatchesTab(props: { game: GameInfo; patches?: Patches; setPatches: Disp
   );
 }
 
+// Where the listed add-ons come from: the executable's labels, the user's own lines in the game's file, or both.
+function addonSource(addons: { found: boolean }[]): string {
+  const found = addons.filter((a) => a.found).length;
+  const hand = addons.length - found;
+  if (!hand) return "Found in the game's executable";
+  if (!found) return `Added by hand in the game's file (${hand})`;
+  return `Found in the game's executable (${found}) and added by hand in the game's file (${hand})`;
+}
+
 function AddonsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<GameInfo | null | undefined>> }) {
   const { game, setGame } = props;
   const [looking, setLooking] = useState(false);
@@ -339,11 +382,8 @@ function AddonsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<Gam
         </Field>
       ) : game.addons.length ? (
         <Field
-          label="DLC and licences the game asks about"
-          description={
-            "Found in the game's executable, all on to begin with: Kyty tells the game it has them. " +
-            "Switch off the ones it should not have. Applies from the game's next start"
-          }
+          label="DLC and licences"
+          description={`${addonSource(game.addons)}, all on to begin with: Kyty tells the game it has them. Switch off the ones it should not have. Applies from the game's next start`}
           focusable
         />
       ) : (
@@ -402,6 +442,19 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
       setGame(await getGame(game.title_id));
     }
   };
+  // A setting changed here: shown at once, read back from the backend when it fails.
+  const apply = async (patch: Partial<GameInfo>, call: () => Promise<Result>) => {
+    setGame((g) => g && { ...g, ...patch });
+    const r = await call();
+    if (!r.ok) {
+      toast(r.log || "failed", game.name);
+      setGame(await getGame(game.title_id));
+    }
+  };
+  const envNote = (key: string) =>
+    game.env_sets[key] !== undefined
+      ? `. The game's env file sets ${key}=${game.env_sets[key]}, which wins over this`
+      : "";
   const changeAudio = async (mode: string) => {
     setGame((g) => g && { ...g, audio: mode });
     const r = await setAudio(game.title_id, mode);
@@ -444,6 +497,80 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
         selectedOption={game.present_mode}
         onChange={(option) => change(option.data)}
       />
+      {game.upscaler_supported ? (
+        <DropdownItem
+          label="Upscaler"
+          description={
+            "Renders the game smaller and upscales it to the output. HLX needs its helper files (HLX DLSS also " +
+            "its one-time DLSS setup); without them the game's own runs. The in-game menu (Upscaling page) " +
+            "changes this too: the last change wins. Applies from the game's next start" +
+            envNote("KYTY_UPSCALER")
+          }
+          rgOptions={[
+            { data: "default", label: `Default (${UPSCALER_NAMES[game.upscaler_default] || game.upscaler_default})` },
+            ...Object.entries(UPSCALER_NAMES).map(([data, label]) => ({ data, label })),
+          ]}
+          selectedOption={game.upscaler}
+          onChange={(option) => apply({ upscaler: option.data }, () => setUpscaler(game.title_id, option.data))}
+        />
+      ) : game.upscaler_versions.length ? (
+        <Field
+          label="Upscaler"
+          description={`Tested for version ${game.upscaler_versions.join(", ")}; this copy is ${game.version || "of another version"}`}
+          focusable
+        />
+      ) : null}
+      <DropdownItem
+        label="Frame rate cap"
+        description={
+          "How often the game may show a new frame. The game's own is the rate it asks for (often 30 fps); a " +
+          "faster one lets a capped game run higher, but a game whose timing follows its frames may then run " +
+          "too fast. The in-game menu (Upscaling page) changes this too: the last change wins. Applies from " +
+          "the game's next start" +
+          envNote("KYTY_FLIP_RATE")
+        }
+        rgOptions={[
+          { data: "default", label: `Default (${flipRateName(game.flip_rate_default, game.refresh_hz)})` },
+          ...["title", "0", "1", "2"].map((data) => ({ data, label: flipRateName(data, game.refresh_hz) })),
+        ]}
+        selectedOption={game.flip_rate}
+        onChange={(option) => apply({ flip_rate: option.data }, () => setFlipRate(game.title_id, option.data))}
+      />
+      <DropdownItem
+        label="HDR"
+        description={
+          game.hdr_per_game
+            ? "HDR10 when Steam's display outputs HDR. Like all games follows the HDR switch on the plugin page's Settings tab. " +
+              "Applies from the game's next start"
+            : "This Kyty's launch script only knows the HDR switch for all games (Settings tab); a newer one " +
+              "reads this setting"
+        }
+        disabled={!game.hdr_per_game}
+        rgOptions={[
+          { data: "global", label: `Like all games (${game.hdr_all ? "on" : "off"})` },
+          { data: "on", label: "On" },
+          { data: "off", label: "Off" },
+        ]}
+        selectedOption={game.hdr}
+        onChange={(option) => apply({ hdr: option.data }, () => setGameHdr(game.title_id, option.data))}
+      />
+      {game.rt_available && (
+        <ToggleField
+          label="Ray tracing"
+          description={
+            "The game's ray-traced effects, which its defaults turn on. Off saves GPU time and memory; " +
+            "written as KYTY_NATIVE_RT=0 in the game's env file. Applies from the game's next start"
+          }
+          checked={game.rt}
+          onChange={(on) => apply({ rt: on }, () => setNativeRt(game.title_id, on))}
+        />
+      )}
+      <Action
+        label="Flags"
+        description="Kyty's switches for this game, over the ones for every game and the game's defaults"
+        button="Open"
+        onClick={() => openFlags(game.title_id)}
+      />
     </DialogControlsSection>
   );
 }
@@ -461,6 +588,9 @@ function AboutTab({ game, app }: { game: GameInfo; app: any }) {
       )}
       <Field label="Size" description={game.path} focusable>
         {gigabytes(game.size)}
+      </Field>
+      <Field label="Format" focusable>
+        {formatName(game.format)}
       </Field>
       <Field label="Steam shortcut" focusable>
         {app ? app.display_name : "Not made yet"}

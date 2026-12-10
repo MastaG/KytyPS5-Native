@@ -1,8 +1,9 @@
 # KytyPS5-Native Decky plugin, the root side: kernel settings, KytyPS5-Native and plugin updates from
-# GitHub releases, the games folder, boot and exit videos. Steam shortcuts are made by the frontend
+# GitHub releases, the games folder. Steam shortcuts are made by the frontend
 # (SteamClient lives there); this side remembers which shortcut belongs to which game.
 import asyncio
 import base64
+import collections
 import glob
 import http.client
 import json
@@ -13,6 +14,7 @@ import ssl
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.request
 import zipfile
@@ -39,8 +41,19 @@ ART_CACHE = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "art")
 # tagged nightly-YYYY-MM-DD-<sha>). Kyty and the plugin update from the channel set in the settings.
 CHANNELS = ("stable", "nightly")
 NIGHTLY_PREFIX = "nightly-"
+# A stable release's tag (the nightly ones start with NIGHTLY_PREFIX).
+STABLE_PREFIX = "KytyPS5-Native-"
 # The Kyty an install replaced, one copy: rollback_kyty swaps it back.
 KYTY_PREV = KYTY_DIR + ".prev"
+# Where the BC-250 AppImage copies its program and runs it from (packaging/appimage/AppRun), refreshed
+# by the AppImage when its version changes. Used when the plugin has not installed a Kyty of its own.
+APPIMAGE_DIR = os.path.join(SHARE, "appimage")
+# MastaG's kytyps5-native-git package (pacman, bc250-emulators): the program in /usr/lib/kytyps5-native,
+# run through /usr/bin/kytyps5-run, which copies it to ~/.local/share/KytyPS5-Native/package and runs it
+# there. pacman updates it.
+PACKAGE_DIR = "/usr/lib/kytyps5-native"
+PACKAGE_RUNNER = "/usr/bin/kytyps5-run"
+PACKAGE_COPY = os.path.join(SHARE, "package")
 # Present (holding the release tag) while a newer release is out: the launch wrapper has Kyty say so
 # when a game starts.
 UPDATE_FLAG = os.path.join(CONFIG_DIR, "update-available")
@@ -73,15 +86,35 @@ VBLANK_RATES = ("60", "90", "120")
 # The audio output's channels (KYTY_AUDIO_CHANNELS): 2, 6, 8 or auto, in audio-default and, for a game, in
 # audio/<title id>, which wins.
 AUDIO_DEFAULT = os.path.join(CONFIG_DIR, "audio-default")
+# Kyty's switches for every game (the flag manager); the wrapper reads it below a game's own env file, the
+# in-game menu and the title's defaults.
+ENV_DEFAULT = os.path.join(CONFIG_DIR, "env-default")
+FLAG_NAME = re.compile(r"KYTY_[A-Z0-9_]{1,64}")
+FLAG_VALUE = re.compile(r"[A-Za-z0-9_.,:/+-]{1,128}")
+# Names the wrapper sets itself and does not take from env-default.
+FLAG_WRAPPER_OWN = {"KYTY_UPSCALER", "KYTY_UPSCALE_PRESET", "KYTY_UPSCALE_OUTPUT", "KYTY_UPSCALER_PROFILE", "KYTY_FRAMEGEN",
+                    "KYTY_FLIP_RATE", "KYTY_NATIVE_RT", "KYTY_MENU_SETTINGS", "KYTY_RENDER_PRESET_PATCH"}
 AUDIO_DIR = os.path.join(CONFIG_DIR, "audio")
+# The in-game menu's choices, ~/.config/KytyPS5-Native/menu/<title id>: KYTY_UPSCALER, KYTY_FRAMEGEN and
+# KYTY_FLIP_RATE lines Kyty writes when they are switched on its Upscaling page; the launch wrapper reads
+# them at the next start, over the game's title-defaults and under its env file. The game page sets the
+# upscaler and the flip rate cap there as well, so the last change, here or in the game, wins.
+MENU_DIR = os.path.join(CONFIG_DIR, "menu")
+UPSCALERS = ("game", "hlx_fsr4", "hlx_dlss_e")
+# KYTY_FLIP_RATE: "title" the game's own rate, 0 a flip every vblank, 1 every second, 2 every third.
+FLIP_RATES = ("title", "0", "1", "2")
+# ~/.config/KytyPS5-Native/env/<title id>: the game's own variables (NAME=VALUE lines, # comments), read
+# last by the launch wrapper, so they win over everything above.
+ENV_DIR = os.path.join(CONFIG_DIR, "env")
+# ~/.config/KytyPS5-Native/hdr/<title id>: "on" or "off", this game's HDR over the switch for all games
+# (SDR_FLAG). Read by launch wrappers from this change on; an older one uses the switch for all games.
+HDR_DIR = os.path.join(CONFIG_DIR, "hdr")
+HDR_MODES = ("on", "off")
+# Where the launch wrapper finds title-profiles and title-defaults: next to it, then the package's.
+PACKAGE_SHARE = "/usr/share/kytyps5-native"
 AUDIO_MODES = ("auto", "2", "6", "8")
 PATCH_CACHE = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "patches")
 PATCH_SOURCE = "https://raw.githubusercontent.com/TeeKay87/HEN-Cheats-Collection/master/cheats/"
-# Sony's PS5 boot and shutdown animations: not ours to ship, fetched from where fans host them.
-VIDEOS = {
-    "boot": "https://steamdeckrepo.com/post/download/YWW81",
-    "exit": "https://steamdeckrepo.com/post/download/n8v11",
-}
 # Recommended kernel settings (README, tools/bc250-amdgpu): GTT 14 GiB, KFD queues without CWSR.
 GRUB_CFG = "/etc/default/grub.d/kytyps5-native.cfg"
 MODPROBE_CONF = "/etc/modprobe.d/kytyps5-native.conf"
@@ -214,6 +247,47 @@ def _read(path):
         return ""
 
 
+# The build label compiled into kyty_emulator (src/kytyGitVersion.h.in KYTY_BUILD_LABEL): "Official build <tag>",
+# "Fork build <repository> <hash>" or "Source build <hash>[-dirty]". The folder's VERSION file says what was copied
+# there; a kyty_emulator put in its place by hand keeps the old VERSION (and the AppImage copies itself over the
+# folder whenever VERSION differs from its own, so the file is left alone). One entry: the program in use.
+_BUILD_LABEL = re.compile(rb"(Official build|Fork build|Source build) ([\x21-\x7e][\x20-\x7e]{0,120})\x00")
+_build_cache = {}
+
+
+def _kyty_build(path):
+    """{"label", "hash", "dirty", "date"} of the program at `path`, or None; read once per size and time."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (path, st.st_size, st.st_mtime_ns)
+    if key in _build_cache:
+        return _build_cache[key]
+    found = None
+    try:
+        with open(path, "rb") as f:
+            tail = b""
+            while found is None:
+                chunk = f.read(4 << 20)
+                if not chunk:
+                    break
+                found = _BUILD_LABEL.search(tail + chunk)
+                tail = chunk[-160:]
+    except OSError:
+        return None
+    build = None
+    if found:
+        kind, rest = found.group(1).decode(), found.group(2).decode()
+        last = rest.split()[-1]
+        build = {"label": f"{kind} {rest}", "hash": "" if kind == "Official build" else last.removesuffix("-dirty"),
+                 "tag": rest if kind == "Official build" else "", "dirty": last.endswith("-dirty"),
+                 "date": time.strftime("%Y-%m-%d", time.localtime(st.st_mtime))}
+    _build_cache.clear()
+    _build_cache[key] = build
+    return build
+
+
 def _ps5_apu():
     """The PS5's APU (BC-250 1002:13fe, PS5 1002:13da or 1002:13fc): the native backend, its kernel
     settings and the root helper. Elsewhere Kyty runs on its Vulkan path and needs none of them."""
@@ -235,12 +309,208 @@ def _install_helper():
     return p.returncode, (p.stdout + p.stderr).strip()[-400:]
 
 
+# --- this PC (the Setup tab's checklist) ------------------------------------------------------------
+# The checks of the AppImage's --doctor (packaging/appimage/doctor.sh), read by the backend, and the ones of them
+# the plugin can fix: vm.max_map_count, zswap's shrinker, the user in the group render, the GPU helper, and the
+# kernel config (kernel_apply). What the plugin changed is kept in the settings ("pc_changes"), and Undo reverses
+# only that.
+
+SYSFS = "/sys"
+PROC = "/proc"
+SYSCTL_CONF = "/etc/sysctl.d/99-kytyps5-native.conf"
+ZSWAP_CONF = "/etc/tmpfiles.d/kytyps5-zswap.conf"  # the AppImage's --install-helper writes the same file
+MAX_MAP_COUNT = 1048576
+HELPER_SOCKET = "/run/kyty-lodhw.sock"
+HELPER_UNIT = "/etc/systemd/system/kyty-lodhw.service"
+GOVERNORS = ("cyan-skillfish-governor-smu", "cyan-skillfish-governor", "cyan-skillfish-governor-tt", "oberon-governor")
+
+
+def _param(module, name):
+    return _read(os.path.join(SYSFS, "module", module, "parameters", name))
+
+
+def _amd_gpu():
+    for dev in sorted(glob.glob(os.path.join(SYSFS, "class/drm/card*/device"))):
+        if _read(os.path.join(dev, "vendor")) == "0x1002":
+            return dev
+    return ""
+
+
+def _compute_units():
+    best = 0
+    for props in glob.glob(os.path.join(SYSFS, "class/kfd/kfd/topology/nodes/*/properties")):
+        kv = dict(l.split()[:2] for l in _read(props).splitlines() if len(l.split()) >= 2)
+        try:
+            simd, per = int(kv.get("simd_count", 0)), int(kv.get("simd_per_cu", 0))
+        except ValueError:
+            continue
+        if simd > 0 and per > 0:
+            best = max(best, simd // per)
+    return best
+
+
+def _in_group(user, group):
+    import grp
+    import pwd
+    try:
+        g = grp.getgrnam(group)
+        return user in g.gr_mem or pwd.getpwnam(user).pw_gid == g.gr_gid
+    except KeyError:
+        return False
+
+
+def _helper_files():
+    """The folder with kyty-lodhw and its unit for the Kyty in use (the plugin's or the package's); "" when it has
+    none (the AppImage's program folder: its --install-helper installs the helper)."""
+    k = _kyty()
+    for d in (KYTY_DIR if k["source"] == "plugin" else "", PACKAGE_DIR if k["source"] == "package" else ""):
+        if d and os.path.exists(os.path.join(d, "kyty-lodhw")) and os.path.exists(os.path.join(d, "kyty-lodhw.service")):
+            return d
+    return ""
+
+
+def _pc_checks():
+    """[{key, label, state (ok, warn, fail, reboot), detail, fix ("auto", "bios", "hand", "")}] in --doctor's order."""
+    out = []
+
+    def add(key, label, state, detail, fix=""):
+        out.append({"key": key, "label": label, "state": state, "detail": detail, "fix": fix if state != "ok" else ""})
+
+    gpu = _amd_gpu()
+    dev = _read(os.path.join(gpu, "device")) if gpu else ""
+    if not gpu:
+        add("gpu", "GPU", "fail", "No AMD GPU found")
+    else:
+        apu = dev in ("0x13fe", "0x13f9", "0x13da", "0x13fc")
+        add("gpu", "GPU", "ok" if apu else "warn",
+            f"AMD PS5 APU (1002:{dev[2:]})" if apu else
+            f"1002:{dev[2:]} is not a BC-250: this build is made for the BC-250's PS5 APU")
+        try:
+            mib = int(_read(os.path.join(gpu, "mem_info_vram_total")) or 0) // 1048576
+        except ValueError:
+            mib = 0
+        if mib <= 0:
+            add("vram", "VRAM", "warn", "Size unknown")
+        else:
+            add("vram", "VRAM", "ok" if mib <= 512 else "warn",
+                f"{mib} MiB" if mib <= 512 else
+                f"{mib} MiB: 512 MiB is recommended, the rest is RAM the larger games need (BIOS: UMA Frame Buffer Size 512M)",
+                "bios")
+    cus = _compute_units()
+    add("cus", "Compute units", "ok" if cus > 0 else "fail",
+        f"{cus}, unlocked by the driver" if cus >= 36 else
+        f"The driver reports {cus}: fine if a tool unlocked them after boot" if cus else
+        "No KFD GPU node: amdgpu not loaded, or a kernel without KFD")
+    gov = next((g for g in GOVERNORS if _run("systemctl", "is-active", "--quiet", g + ".service")[0] == 0), "")
+    add("governor", "GPU clock governor", "ok" if gov else "warn",
+        gov or "None (cyan-skillfish-governor): the GPU then stays near 1500 MHz", "hand")
+    release = _read(os.path.join(PROC, "sys/kernel/osrelease"))
+    if re.search(r"cachyos.*bc250", release):
+        add("kernel", "Kernel", "ok" if _param("amdgpu", "bc250_prt_remainder") == "Y" else "warn",
+            f"linux-cachyos-bc250 {release}" if _param("amdgpu", "bc250_prt_remainder") == "Y" else
+            f"An older linux-cachyos-bc250 ({release}): update it", "hand")
+    elif re.search(r"^ID=\"?steamos", _read("/etc/os-release"), re.M) or re.search(r"valve|neptune", release, re.I):
+        add("kernel", "Kernel", "ok", f"SteamOS (Valve) kernel {release}")
+    else:
+        add("kernel", "Kernel", "warn",
+            f"{release}: not known to have explicit sync; games may stutter while streaming", "hand")
+    k = _kernel_status()
+    add("kernel_config", "Kernel config", "ok" if k["all_ok"] else "reboot" if k["reboot"] else "warn",
+        "GTT 14 GiB and amdgpu sched_policy=2 vm_update_mode=0 cwsr_enable=0" +
+        ("" if k["all_ok"] else ": set, reboot to use it" if k["reboot"] else ": off"),
+        "" if k["reboot"] else "auto" if k["method"] != "unsupported" else "hand")
+    lock = re.search(r"\[(\w+)\]", _read(os.path.join(SYSFS, "kernel/security/lockdown")))
+    if lock and lock.group(1) != "none":
+        add("lockdown", "Kernel lockdown", "warn", "On (Secure Boot): the GPU helper cannot reach the GPU registers", "bios")
+    if _param("zswap", "enabled") == "Y":
+        on = _param("zswap", "shrinker_enabled") == "Y"
+        add("zswap", "zswap shrinker", "warn" if on else "ok",
+            "On: cold pages are written to the swap device and streaming games stall on the disk" if on else
+            "Off: compressed pages stay in RAM", "auto")
+    try:
+        mmc = int(_read(os.path.join(PROC, "sys/vm/max_map_count")) or 0)
+    except ValueError:
+        mmc = 0
+    add("max_map_count", "vm.max_map_count", "ok" if mmc >= MAX_MAP_COUNT else "warn",
+        str(mmc) if mmc >= MAX_MAP_COUNT else f"{mmc}: {MAX_MAP_COUNT} or more (the emulator makes tens of thousands of mappings)",
+        "auto")
+    member = _in_group(USER, "render")
+    add("render", "Group render", "ok" if member else "fail",
+        f"{USER} is in it" if member else f"{USER} is not: the GPU's devices are the group's", "auto")
+    for node in ("/dev/kfd", "/dev/dri/renderD128"):
+        if not os.path.exists(node):
+            add("dev", "GPU devices", "fail", f"{node} missing")
+            break
+    helper = os.path.exists(HELPER_SOCKET)
+    files = _helper_files()
+    add("helper", "GPU helper (kyty-lodhw)", "ok" if helper else "warn",
+        "Running" if helper else
+        "Not running: LOD statistics, KFD TLB flushes, GFXOFF off while a game runs" +
+        ("" if files else ". This Kyty has no copy: the AppImage's --install-helper installs it"),
+        "auto" if files else "hand")
+    radv = any(glob.glob(p) for p in ("/usr/share/vulkan/icd.d/radeon_icd*.json", "/etc/vulkan/icd.d/radeon_icd*.json"))
+    add("radv", "Vulkan driver", "ok" if radv else "fail", "Mesa RADV" if radv else "No RADV (radeon_icd*.json)", "hand")
+    return out
+
+
+def _pc_fix_sysctl():
+    with open(SYSCTL_CONF, "w") as f:
+        f.write(f"# KytyPS5-Native (Decky plugin): the emulator makes tens of thousands of mappings.\nvm.max_map_count = {MAX_MAP_COUNT}\n")
+    os.chmod(SYSCTL_CONF, 0o644)
+    _run("sysctl", "-w", f"vm.max_map_count={MAX_MAP_COUNT}")
+
+
+def _pc_fix_zswap():
+    param = os.path.join(SYSFS, "module/zswap/parameters/shrinker_enabled")
+    with open(ZSWAP_CONF, "w") as f:
+        f.write("# KytyPS5-Native (Decky plugin): zswap keeps compressed pages in RAM instead of writing them\n"
+                f"# to the swap device in the background.\nw {param} - - - - N\n")
+    os.chmod(ZSWAP_CONF, 0o644)
+    try:
+        with open(param, "w") as f:
+            f.write("N")
+    except OSError:
+        pass
+
+
+def _pc_helper(remove=False):
+    script = os.path.join(decky.DECKY_PLUGIN_DIR, "install-helper.sh")
+    if not os.path.exists(script):
+        script = os.path.join(KYTY_DIR, "install-helper.sh")
+    env = dict(os.environ, SUDO_GID=str(_ids()[1]), KYTY_HELPER_FILES=_helper_files() or KYTY_DIR)
+    p = subprocess.run(["sh", script] + (["--remove"] if remove else []), capture_output=True, text=True, env=env)
+    return p.returncode, (p.stdout + p.stderr).strip()[-300:]
+
+
 def _helper_missing():
     """Kyty is installed but its helper is not: no unit, or no binary where the unit runs it."""
     if not _ps5_apu() or not os.path.exists(os.path.join(KYTY_DIR, "kyty-lodhw")):
         return False
     m = re.search(r"^ExecStart=(\S+)", _read("/etc/systemd/system/kyty-lodhw.service"), re.M)
     return not m or not os.path.exists(m.group(1))
+
+
+def _kyty():
+    """The Kyty to use, first found: the one this plugin installed ("plugin"), the kytyps5-native-git
+    package ("package"), the AppImage's copy ("appimage"). A dict: source ("" for none), dir (where
+    shortcuts start; the plugin's own when there is none), runner (what shortcuts run), emulator (for
+    --zar-cat) and version (VERSION file)."""
+    def found(source, folder, runner, program):
+        return {"source": source, "dir": folder, "runner": runner,
+                "emulator": os.path.join(program, "kyty_emulator"), "version": os.path.join(program, "VERSION")}
+    if os.access(os.path.join(KYTY_DIR, "kyty_emulator"), os.X_OK):
+        return found("plugin", KYTY_DIR, os.path.join(KYTY_DIR, "kytyps5-run.sh"), KYTY_DIR)
+    if os.access(os.path.join(PACKAGE_DIR, "kyty_emulator"), os.X_OK) and os.access(PACKAGE_RUNNER, os.X_OK):
+        return found("package", PACKAGE_COPY, PACKAGE_RUNNER, PACKAGE_DIR)
+    if os.access(os.path.join(APPIMAGE_DIR, "kyty_emulator"), os.X_OK) and \
+            os.path.exists(os.path.join(APPIMAGE_DIR, "kytyps5-run.sh")):
+        return found("appimage", APPIMAGE_DIR, os.path.join(APPIMAGE_DIR, "kytyps5-run.sh"), APPIMAGE_DIR)
+    return {**found("", KYTY_DIR, os.path.join(KYTY_DIR, "kytyps5-run.sh"), KYTY_DIR), "source": ""}
+
+
+def _emulator():
+    """kyty_emulator of the Kyty in use (for --zar-cat); the plugin's path when there is none."""
+    return _kyty()["emulator"]
 
 
 def _game_running():
@@ -275,6 +545,19 @@ def _fetch_release(channel):
         raise RuntimeError("no nightly release")
     rels.sort(key=lambda r: r.get("published_at") or r.get("created_at") or "", reverse=True)
     return _release_info(rels[0])
+
+
+def _release_tag(tag):
+    """Whether a RELEASE file names one of the channels' releases. Anything else (a build of a branch,
+    e.g. "trophies-526b73d98") is a local build: GitHub's releases are not newer versions of it, and
+    updating would replace it with a different line's plugin."""
+    return tag.startswith((STABLE_PREFIX, NIGHTLY_PREFIX)) and len(tag) > len(STABLE_PREFIX)
+
+
+def _plugin_release():
+    """The plugin's RELEASE and whether it is a local build ("" counts as neither: not compared)."""
+    tag = _read(os.path.join(decky.DECKY_PLUGIN_DIR, "RELEASE"))
+    return tag, bool(tag) and not _release_tag(tag)
 
 
 def _update_flag(tag, newer):
@@ -555,8 +838,65 @@ def _size(path):
 
 
 # A game is a dump folder or a ZArchive of one (.zar, made by Kyty's launcher: Compress to ZAR).
-# Kyty reads files inside an archive for us (zstd, which Decky's Python has no module for).
-_zar_files = {}
+# Kyty reads files inside an archive for us (zstd, which Decky's Python has no module for). What was read
+# stays for the next look (each scan reads every archive's param.json), within a bound: files up to
+# 8 MiB, 32 MiB in all, the least recently used going first. A changed archive's old files age out.
+_zar_files = collections.OrderedDict()
+ZAR_CACHE_FILE = 8 << 20
+ZAR_CACHE_TOTAL = 32 << 20
+
+
+_zar_lock = threading.Lock()  # scans and art reads run in worker threads
+
+
+def _zar_cache_put(key, data):
+    if len(data) > ZAR_CACHE_FILE:
+        return
+    with _zar_lock:
+        _zar_files[key] = data
+        _zar_files.move_to_end(key)
+        total = sum(len(v) for v in _zar_files.values())
+        while total > ZAR_CACHE_TOTAL:
+            total -= len(_zar_files.popitem(last=False)[1])
+
+
+def _dump_format(path):
+    """How the game is stored: "folder", "zar" (ZArchive, zstd blocks), "kyl4" (the ZArchive layout with LZ4
+    blocks, Kyty's tools/kyl4conv), "zar?" for a .zar whose footer is neither. The footer's last 8 bytes are
+    its version and the ZArchive magic 0x169f52d6, big-endian; KYL4's version is "KYL4"."""
+    if not path.endswith(".zar"):
+        return "folder"
+    try:
+        with open(path, "rb") as f:
+            f.seek(-8, os.SEEK_END)
+            tail = f.read(8)
+    except OSError:
+        return "zar?"
+    if len(tail) != 8 or tail[4:] != b"\x16\x9f\x52\xd6":
+        return "zar?"
+    return {b"\x61\xbf\x3a\x01": "zar", b"KYL4": "kyl4"}.get(tail[:4], "zar?")
+
+
+def _param_facts(param):
+    """What Steam's Game Info tab shows of a game, from its param.json: content ID, the language count,
+    the age rating (the default one), the package's date and the system software it needs (12.00)."""
+    loc = param.get("localizedParameters") if isinstance(param.get("localizedParameters"), dict) else {}
+    langs = [k for k, v in loc.items() if k != "defaultLanguage" and isinstance(v, dict)]
+    age = param.get("ageLevel") if isinstance(param.get("ageLevel"), dict) else {}
+    created = (param.get("pubtools") or {}).get("creationDate") if isinstance(param.get("pubtools"), dict) else ""
+    system = ""
+    raw = param.get("requiredSystemSoftwareVersion")
+    if isinstance(raw, str) and re.fullmatch(r"0x[0-9a-fA-F]{16}", raw):
+        system = f"{raw[2:4]}.{raw[4:6]}".lstrip("0") or "0"
+        if system.startswith("."):
+            system = "0" + system
+    return {
+        "content_id": str(param.get("contentId") or ""),
+        "languages": len(langs),
+        "age": str(age.get("default", "")) if age else "",
+        "created": str(created or "")[:10],
+        "system": system,
+    }
 
 
 def _sce_sys(path, name):
@@ -571,26 +911,45 @@ def _sce_sys(path, name):
         key = (path, name, os.stat(path).st_mtime)
     except OSError:
         return None
-    if key not in _zar_files:
-        try:
-            p = subprocess.run([os.path.join(KYTY_DIR, "kyty_emulator"), "--zar-cat", path, "sce_sys/" + name],
-                               capture_output=True, timeout=60)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            decky.logger.error("%s %s: %s", path, name, e)
-            return None
-        if p.returncode != 0:
-            decky.logger.error("%s %s: %s", path, name, p.stderr.decode(errors="replace").strip()[-300:])
-            return None
-        _zar_files[key] = p.stdout
-    return _zar_files[key]
+    with _zar_lock:
+        if key in _zar_files:
+            _zar_files.move_to_end(key)
+            return _zar_files[key]
+    try:
+        p = subprocess.run([_emulator(), "--zar-cat", path, "sce_sys/" + name],
+                           capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        decky.logger.error("%s %s: %s", path, name, e)
+        return None
+    if p.returncode != 0:
+        decky.logger.error("%s %s: %s", path, name, p.stderr.decode(errors="replace").strip()[-300:])
+        return None
+    _zar_cache_put(key, p.stdout)
+    return p.stdout
 
 
-def _scan(folder):
+# The game paths of Kyty shortcuts, as the frontend last read them from Steam (set_shortcut_games): games
+# kept outside the games folder, on another drive or where the AppImage's --add-shortcuts found them.
+SHORTCUT_GAMES_MAX = 256
+
+
+def _games(s=None):
+    """Every game the plugin shows: the games folder's, then those of Kyty shortcuts elsewhere."""
+    s = s or _load()
+    # The plugin's own shortcuts are not followed: a game of one that left the folder is gone, as before.
+    own = {g.get("appid") for g in s.get("games", {}).values() if g.get("own", True)}
+    extra = [e["path"] for e in s.get("shortcut_games", []) if e.get("appid") not in own]
+    return _scan(s.get("games_dir") or os.path.join(HOME, "Games"), extra)
+
+
+def _scan(folder, extra=()):
+    """The games in `folder`, then those at the `extra` paths (games of Kyty shortcuts elsewhere) that
+    are not among them; a game shows once, by title id."""
     games = []
     try:
         entries = sorted(os.listdir(folder))
     except OSError:
-        return games
+        entries = []
     seen = set()
     s = _load()
     # What each archive held when it was last read: a .zar that cannot be read for a moment (Kyty being
@@ -598,8 +957,10 @@ def _scan(folder):
     zars = s.get("zar_meta", {})
     zars_before = dict(zars)
     # Folders first: a game both unpacked and packed shows once, as the folder.
-    for e in sorted(entries, key=lambda e: e.endswith(".zar")):
-        path = os.path.join(folder, e)
+    paths = [(os.path.join(folder, e), False) for e in sorted(entries, key=lambda e: e.endswith(".zar"))]
+    paths += [(p, True) for p in extra if os.path.dirname(p.rstrip("/")) != folder.rstrip("/")]
+    for path, outside in paths:
+        e = os.path.basename(path.rstrip("/"))
         zar = e.endswith(".zar")
         if zar != os.path.isfile(path):
             continue
@@ -615,11 +976,11 @@ def _scan(folder):
             tid, name = zars[path]["title_id"], zars[path]["name"]
         else:
             continue
-        if tid in seen:
+        if tid in seen or not _TITLE_ID.fullmatch(str(tid)):
             continue
         seen.add(tid)
         games.append({"title_id": tid, "name": name or tid, "path": path, "size": _size(path),
-                      "icon": _icon(path, tid)})
+                      "icon": _icon(path, tid), "outside": outside})
     zars = {p: m for p, m in zars.items() if os.path.exists(p)}
     if zars != zars_before:
         # Read again: a shortcut saved meanwhile (set_game) stays.
@@ -642,7 +1003,7 @@ def _executable_labels(path):
     zar = path.endswith(".zar")
     try:
         if zar:
-            pipe = subprocess.Popen([os.path.join(KYTY_DIR, "kyty_emulator"), "--zar-cat", path, "eboot.bin"],
+            pipe = subprocess.Popen([_emulator(), "--zar-cat", path, "eboot.bin"],
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             stream = pipe.stdout
         else:
@@ -705,6 +1066,15 @@ def _addcont_lines(tid):
     except OSError:
         return []
     return [l for l in lines if _LABEL_LINE.match(l)]
+
+
+def _addcont_foreign(tid):
+    """The game's add-on file exists and was not written by this plugin (no ADDCONT_HEAD first line)."""
+    try:
+        with open(_addcont_file(tid)) as f:
+            return f.readline() != ADDCONT_HEAD
+    except OSError:
+        return False
 
 
 def _addcont_write(tid, entry):
@@ -788,6 +1158,163 @@ def _audio_write(path, mode):
     os.lchown(path, *_ids())
 
 
+def _title_ok(tid):
+    """A title id that names a file in one of the wrapper's folders, never a path."""
+    return bool(tid) and os.path.basename(tid) == tid and tid not in (".", "..")
+
+
+def _word_read(path, words):
+    """The first word of one of the wrapper's one-word files when it is one of `words`, else None."""
+    try:
+        with open(path) as f:
+            word = "".join(f.readline().split())
+    except OSError:
+        return None
+    return word if word in words else None
+
+
+def _keys_read(path):
+    """NAME=VALUE lines of one of the wrapper's files (# starts a comment); the last of a name wins."""
+    out = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read(1 << 20)
+    except OSError:
+        return out
+    for line in text.splitlines():
+        k, eq, v = line.split("#", 1)[0].strip().partition("=")
+        if eq and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
+            out[k] = v.strip()
+    return out
+
+
+def _keys_write(path, key, value):
+    """Sets key=value in one of the wrapper's NAME=VALUE files (value None: no line for it), keeping
+    every other line, comments included, as it is. A file left with nothing in it is removed."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read(1 << 20)
+    except FileNotFoundError:
+        text = ""
+    keep = [l for l in text.splitlines() if l.split("#", 1)[0].strip().partition("=")[0].strip() != key]
+    if value is not None:
+        keep.append("%s=%s" % (key, value))
+    if not any(l.strip() for l in keep):
+        if os.path.lexists(path):
+            os.remove(path)
+        return
+    _mkdir_user(os.path.dirname(path))
+    tmp = path + ".tmp"
+    if os.path.lexists(tmp):
+        os.remove(tmp)
+    # Root writes in the user's folder: never through a link put there.
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w",
+                   encoding="utf-8") as f:
+        f.write("".join(l + "\n" for l in keep))
+    os.replace(tmp, path)
+    os.lchown(path, *_ids())
+
+
+def _wrapper_dirs(name):
+    """The folders the launch wrapper of the Kyty in use reads `name` (title-profiles, title-defaults) from,
+    in its order."""
+    return [os.path.join(_kyty()["dir"], name), os.path.join(PACKAGE_SHARE, name)]
+
+
+def _title_defaults(tid):
+    """The game's title-defaults/<title id>.json as the wrapper finds it, {} when there is none."""
+    for d in _wrapper_dirs("title-defaults"):
+        try:
+            with open(os.path.join(d, tid + ".json"), encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        return data if isinstance(data, dict) else {}
+    return {}
+
+
+def _upscaler_versions(tid):
+    """The game versions with a tested upscaler profile naming this title id (title-profiles/*.json): the
+    wrapper applies an upscaler only to those (and to Ghost of Yotei, whose profile is built into Kyty)."""
+    versions = set()
+    for d in _wrapper_dirs("title-profiles"):
+        for path in sorted(glob.glob(os.path.join(d, "*.json"))):
+            if path.endswith((".calibration.json", ".runtime.json")):
+                continue
+            try:
+                if os.path.getsize(path) > 16 << 20:
+                    continue
+                with open(path, encoding="utf-8") as f:
+                    prof = json.load(f)
+            except (OSError, ValueError):
+                continue
+            g = prof.get("game") if isinstance(prof, dict) and prof.get("schema") == "kyty-upscaler-profile" else None
+            if isinstance(g, dict) and (tid == g.get("title_id") or tid in (g.get("title_ids") or [])):
+                versions.add(str(g.get("version") or ""))
+    return sorted(v for v in versions if v)
+
+
+def _wrapper_has(marker):
+    """Whether the launch wrapper of the Kyty in use has `marker` in it (the package's /usr/bin/kytyps5-run
+    runs the kytyps5-run.sh it installs): how a setting the wrapper learnt later is known to work."""
+    k = _kyty()
+    script = os.path.join(PACKAGE_DIR if k.get("source") == "package" else k["dir"], "kytyps5-run.sh")
+    try:
+        with open(script, encoding="utf-8", errors="replace") as f:
+            return marker in f.read(1 << 20)
+    except OSError:
+        return False
+
+
+def _hdr_per_game():
+    """Whether the wrapper reads hdr/<title id>."""
+    return _wrapper_has('"$CONFIG/hdr/$TITLE"')
+
+
+def _flags(tid):
+    """The flag manager's view: Kyty switches for every game (env-default), and with a title id the game's
+    own (its env file) and its title defaults' ("env" of title-defaults/<title id>.json)."""
+    out = {
+        "global": {k: v for k, v in _keys_read(ENV_DEFAULT).items() if FLAG_NAME.fullmatch(k)},
+        "global_supported": _wrapper_has("'env-default'"),
+    }
+    if tid:
+        out["game"] = {k: v for k, v in _keys_read(os.path.join(ENV_DIR, tid)).items() if FLAG_NAME.fullmatch(k)}
+        env = _title_defaults(tid).get("env")
+        out["title_defaults"] = {str(k): str(v) for k, v in (env if isinstance(env, dict) else {}).items()
+                                 if FLAG_NAME.fullmatch(str(k))}
+    return out
+
+
+def _launch_settings(tid, version):
+    """The game page's view of the upscaler and the flip rate cap: the choice in the menu file ("default"
+    when there is none), what the game starts with without one, and any of them its env file sets (which
+    wins over the menu file)."""
+    menu = _keys_read(os.path.join(MENU_DIR, tid))
+    env = _keys_read(os.path.join(ENV_DIR, tid))
+    defaults = _title_defaults(tid)
+    versions = _upscaler_versions(tid)
+    flip_default = str((defaults.get("env") or {}).get("KYTY_FLIP_RATE", "title"))
+    hz = _vblank_read(os.path.join(VBLANK_DIR, tid)) or _vblank_read(VBLANK_DEFAULT) or "60"
+    return {
+        "upscaler": menu.get("KYTY_UPSCALER") if menu.get("KYTY_UPSCALER") in UPSCALERS else "default",
+        "upscaler_default": defaults.get("upscaler") if defaults.get("upscaler") in UPSCALERS else "game",
+        "upscaler_supported": tid == "PPSA26344" or version in versions,
+        "upscaler_versions": versions,
+        "flip_rate": menu.get("KYTY_FLIP_RATE") if menu.get("KYTY_FLIP_RATE") in FLIP_RATES else "default",
+        "flip_rate_default": flip_default if flip_default in FLIP_RATES else "title",
+        "refresh_hz": int(hz),
+        "env_sets": {k: env[k] for k in ("KYTY_UPSCALER", "KYTY_FLIP_RATE") if k in env},
+        # Native ray tracing: the wrapper passes --native-rt when the title-defaults say "nativeRt": "1"
+        # and KYTY_NATIVE_RT is not 0. The switch is offered for those games only.
+        "rt_available": str(defaults.get("nativeRt", "0")) == "1",
+        "rt": env.get("KYTY_NATIVE_RT", "1") != "0",
+        "hdr": _word_read(os.path.join(HDR_DIR, tid), HDR_MODES) or "global",
+        "hdr_all": not os.path.exists(SDR_FLAG),
+        "hdr_per_game": _hdr_per_game(),
+    }
+
+
 def _present_mode_write(tid, mode):
     """The file the wrapper reads; none for the default."""
     path = os.path.join(PRESENT_DIR, tid)
@@ -817,6 +1344,20 @@ def _addons_scan(games, again=""):
             continue
         found = _find_addons(g["path"])
         if found is None:
+            continue
+        if not entry and _addcont_foreign(tid):
+            # A file the plugin did not write (by hand, or by another tool): what it lists stays what the
+            # game gets, and it is not rewritten. Found labels it leaves out start switched off.
+            listed = _addcont_lines(tid)
+            labels = {l.split("=", 1)[0] for l in listed}
+            entry = {"key": key, "found": found, "extra": sorted(l for l in listed if l.split("=", 1)[0] not in found),
+                     "off": [l for l in found if l not in labels]}
+            s = _load()
+            s.setdefault("addcont", {})[tid] = entry
+            _save(s)
+            decky.logger.info("add-ons of %s: %d found, the existing file kept (%d off)", tid, len(found),
+                              len(entry["off"]))
+            done += 1
             continue
         entry = dict(entry or {})
         known = set(found) | set(entry.get("off", []))
@@ -1084,55 +1625,343 @@ def _icon(path, tid):
     return icon
 
 
+# --- trophies -------------------------------------------------------------------------------------
+# A game's trophies for Steam's achievement pages (frontend: trophies.ts; off until switched on). The
+# list is the game's sce_sys/trophy2/trophy00.ucp, read with the same rules and limits as Kyty's own
+# reader (src/common/trophies.cpp); what is unlocked is the file Kyty writes,
+# <SHARE>/data/_Trophies/<title id>/trophies_<user id>_0.json. Nothing is written back.
+TROPHY_LOCALES = ("ja-JP", "en-US", "fr-FR", "es-ES", "de-DE", "it-IT", "nl-NL", "pt-PT", "ru-RU", "ko-KR",
+                  "zh-Hant", "zh-Hans", "fi-FI", "sv-SE", "da-DK", "no-NO", "pl-PL", "pt-BR", "en-GB", "tr-TR",
+                  "es-419", "ar-AE", "fr-CA", "cs-CZ", "hu-HU", "el-GR", "ro-RO", "th-TH", "vi-VN", "id-ID",
+                  "uk-UA")  # Kyty's console languages, in their order (src/common/localization.cpp)
+TROPHY_PACKAGE_MAX = 1 << 30
+TROPHY_UNLOCKS_MAX = 1 << 20
+TROPHY_EPOCH_TICK = 62135596800000000  # 1970-01-01 in Kyty's ticks (microseconds since 0001-01-01)
+TROPHY_TICK_MAX = 315537897599999999
+TROPHY_GRADES = {"P": "platinum", "G": "gold", "S": "silver", "B": "bronze"}
+TROPHY_DIR = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "trophies")
+TROPHY_UNLOCKS_DIR = os.path.join(SHARE, "data", "_Trophies")
+# Bounds: parsed lists of 4 games in memory, icons of 8 games on disk; the least recently asked for go.
+TROPHY_LISTS = 4
+TROPHY_ICON_GAMES = 8
+_TITLE_ID = re.compile(r"\A[A-Za-z0-9_-]{1,32}\Z")
+_trophy_lists = collections.OrderedDict()
+_trophy_lock = threading.Lock()
+
+
+def _be(data):
+    return int.from_bytes(data, "big")
+
+
+def _ucp_files(read, total):
+    """The files of a trophy package: {name: (offset, length)}, or None when it is not one."""
+    if total < 0x40 or total > TROPHY_PACKAGE_MAX:
+        return None
+    head = read(0, 0x18)
+    if len(head) < 0x18 or _be(head[0:4]) != 0xb228c60a or _be(head[4:8]) != 1:
+        return None
+    size, count, toc = _be(head[8:16]), _be(head[16:20]), _be(head[20:24])
+    if size < 0x40 or size > total or count > 4096 or toc > size or 0x20 + count * 0x40 > size - toc:
+        return None
+    table = read(toc + 0x20, count * 0x40)
+    if len(table) < count * 0x40:
+        return None
+    files = {}
+    for i in range(count):
+        entry = table[i * 0x40:(i + 1) * 0x40]
+        name = entry[:0x20].split(b"\0", 1)[0].decode("utf-8", "replace")
+        offset, length = _be(entry[0x20:0x28]), _be(entry[0x28:0x30])
+        if offset > size or length > size - offset:
+            return None
+        files[name] = (offset, length)
+    return files
+
+
+def _trophy_id(value):
+    """An id as Kyty reads one: a non-negative int, or a string of digits; -1 otherwise."""
+    if isinstance(value, bool):
+        return -1
+    if isinstance(value, int):
+        return value if 0 <= value <= 0x7fffffff else -1
+    if isinstance(value, str) and value.isdigit() and value.isascii():
+        n = int(value)
+        return n if n <= 0x7fffffff else -1
+    return -1
+
+
+def _trophy_unsigned(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, str) and value.isdigit() and value.isascii():
+        return int(value)
+    return None
+
+
+def _ucp_parse(read, files, locale):
+    """The trophy list of a package, texts in `locale` (else the package's default language); None
+    when the package does not read as Kyty would read it."""
+    def json_file(name):
+        if name not in files:
+            return None
+        offset, length = files[name]
+        try:
+            return json.loads(read(offset, length))
+        except ValueError:
+            return None
+
+    conf = json_file("tropconf.json")
+    if not isinstance(conf, dict) or not isinstance(conf.get("trophies"), list) or \
+            len(conf["trophies"]) > 1000 or not isinstance(conf.get("defaultLanguage"), str):
+        return None
+    meta = json_file(f"tropmeta_{locale}.json")
+    if meta is None:
+        meta = json_file(f"tropmeta_{conf['defaultLanguage']}.json")
+    texts = meta.get("metadata") if isinstance(meta, dict) else None
+    if not isinstance(texts, dict) or not isinstance(texts.get("titleMetadata"), dict) or \
+            not isinstance(texts["titleMetadata"].get("name"), str) or \
+            not isinstance(texts.get("trophyMetadata"), list):
+        return None
+    title = texts["titleMetadata"]["name"]
+    groups = {-1: title}
+    trophies = {}
+    for d in conf["trophies"]:
+        if not isinstance(d, dict) or "id" not in d or not isinstance(d.get("grade"), str):
+            return None
+        tid = _trophy_id(d["id"])
+        if tid < 0 or d["grade"] not in TROPHY_GRADES:
+            return None
+        group = -1
+        if "groupId" in d:
+            group = _trophy_id(d["groupId"])
+            if group < 0:
+                return None
+        t = {"id": tid, "grade": TROPHY_GRADES[d["grade"]], "group": group, "hidden": d.get("hidden") is True,
+             "platinum": _trophy_id(d["platinumTrophyId"]) if "platinumTrophyId" in d else -1,
+             "name": "", "detail": "", "target": 0, "icon": f"trop{tid:04}.png" in files}
+        cond = d.get("unlockCondition")
+        if isinstance(cond, dict) and cond.get("progressive") is True:
+            target = _trophy_unsigned(cond.get("targetValue"))
+            if target:
+                t["target"] = target
+        groups.setdefault(group, "")
+        if len(groups) > 50 or tid in trophies:
+            return None
+        trophies[tid] = t
+    for g in texts.get("groupMetadata") or []:
+        if isinstance(g, dict) and isinstance(g.get("name"), str):
+            gid = _trophy_id(g.get("id"))
+            if gid in groups:
+                groups[gid] = g["name"]
+    for text in texts["trophyMetadata"]:
+        t = trophies.get(_trophy_id(text.get("id"))) if isinstance(text, dict) else None
+        if t is None:
+            continue
+        for key, field in (("name", "name"), ("detail", "detail")):
+            if isinstance(text.get(key), str):
+                t[field] = text[key]
+    return {"title": title, "groups": [{"id": g, "name": n} for g, n in sorted(groups.items())],
+            "trophies": [trophies[k] for k in sorted(trophies)]}
+
+
+def _trophies_on(s):
+    """Trophies in Steam: on unless switched off (settings key trophies_in_steam)."""
+    return bool(s.get("trophies_in_steam", True))
+
+
+def _ucp_stamp(path):
+    """Size and time of the game's trophy package (of the .zar holding it): what a change shows in."""
+    target = path if path.endswith(".zar") else os.path.join(path, "sce_sys", "trophy2", "trophy00.ucp")
+    try:
+        st = os.stat(target)
+    except OSError:
+        return None
+    return f"{st.st_size}-{int(st.st_mtime)}"
+
+
+def _ucp_reader(path):
+    """(read(offset, length), total size) for the game's trophy package, None without one. A folder's
+    package is read where needed; one in a .zar comes out whole (Kyty's --zar-cat), is used and dropped,
+    not kept in the .zar cache."""
+    if not path.endswith(".zar"):
+        ucp = os.path.join(path, "sce_sys", "trophy2", "trophy00.ucp")
+        try:
+            total = os.path.getsize(ucp)
+        except OSError:
+            return None
+
+        def read(offset, length):
+            with open(ucp, "rb") as f:
+                f.seek(offset)
+                return f.read(length)
+        return read, total
+    try:
+        p = subprocess.run([_emulator(), "--zar-cat", path, "sce_sys/trophy2/trophy00.ucp"],
+                           capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        decky.logger.error("trophies of %s: %s", path, e)
+        return None
+    if p.returncode != 0 or not p.stdout:
+        return None
+    data = p.stdout
+    return (lambda offset, length: data[offset:offset + length]), len(data)
+
+
+def _icons_current(title_id, stamp):
+    return _read(os.path.join(TROPHY_DIR, title_id, "stamp")) == stamp
+
+
+def _icons_write(title_id, read, files, stamp, trophies):
+    """The trophies' icons as files Decky serves (data/trophies/<title id>/); a locked one is an SVG
+    showing the same picture in grey."""
+    folder = os.path.join(TROPHY_DIR, title_id)
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder, exist_ok=True)
+    for t in trophies:
+        name = f"trop{t['id']:04}"
+        if not t["icon"] or name + ".png" not in files:
+            continue
+        png = read(*files[name + ".png"])
+        with open(os.path.join(folder, name + ".png"), "wb") as f:
+            f.write(png)
+        w, h = (_be(png[16:20]), _be(png[20:24])) if png[12:16] == b"IHDR" else (256, 256)
+        with open(os.path.join(folder, name + "_locked.svg"), "w") as f:
+            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">'
+                    '<filter id="g"><feColorMatrix type="saturate" values="0"/></filter>'
+                    f'<image width="{w}" height="{h}" filter="url(#g)" opacity="0.6" '
+                    f'href="data:image/png;base64,{base64.b64encode(png).decode()}"/></svg>')
+    with open(os.path.join(folder, "stamp"), "w") as f:
+        f.write(stamp)
+
+
+def _icons_keep(title_id):
+    """Marks the game's icons as just used; those of all but the TROPHY_ICON_GAMES most recent go."""
+    try:
+        os.utime(os.path.join(TROPHY_DIR, title_id, "stamp"))
+        games = [d for d in os.listdir(TROPHY_DIR) if os.path.isdir(os.path.join(TROPHY_DIR, d))]
+    except OSError:
+        return
+
+    def used(d):
+        try:
+            return os.path.getmtime(os.path.join(TROPHY_DIR, d, "stamp"))
+        except OSError:
+            return 0
+    for d in sorted(games, key=used, reverse=True)[TROPHY_ICON_GAMES:]:
+        shutil.rmtree(os.path.join(TROPHY_DIR, d), ignore_errors=True)
+
+
+def _trophy_unlocks(title_id):
+    """{trophy id: (unix seconds or 0, ...)}, {trophy id: progress} from Kyty's file (the newest one
+    when there are several users)."""
+    files = glob.glob(os.path.join(TROPHY_UNLOCKS_DIR, title_id, "trophies_*_0.json"))
+    if not files:
+        return {}, {}
+    path = max(files, key=os.path.getmtime)
+    try:
+        if os.path.getsize(path) > TROPHY_UNLOCKS_MAX:
+            return {}, {}
+        with open(path, "rb") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}, {}
+    if not isinstance(data, dict) or not isinstance(data.get("unlockedTrophies"), list):
+        return {}, {}
+    unlocked = {i: 0 for i in map(_trophy_id, data["unlockedTrophies"]) if i >= 0}
+    for key, tick in (data.get("unlockedAt") or {}).items():
+        i, tick = _trophy_id(key), _trophy_unsigned(tick)
+        if i in unlocked and tick is not None and TROPHY_EPOCH_TICK <= tick <= TROPHY_TICK_MAX:
+            unlocked[i] = (tick - TROPHY_EPOCH_TICK) // 1000000
+    progress = {}
+    for key, value in (data.get("progressValues") or {}).items():
+        i, value = _trophy_id(key), _trophy_unsigned(value)
+        if i >= 0 and value is not None:
+            progress[i] = value
+    return unlocked, progress
+
+
+def _trophies(path, language):
+    """The game's trophies and what is unlocked, for Steam; None without a trophy list."""
+    locale = TROPHY_LOCALES[language] if isinstance(language, int) and 0 <= language < len(TROPHY_LOCALES) \
+        else TROPHY_LOCALES[1]
+    try:
+        param = json.loads(_sce_sys(path, "param.json") or b"")
+    except ValueError:
+        return None
+    title_id = param.get("titleId") or ""
+    if not _TITLE_ID.match(title_id):
+        return None
+    stamp = _ucp_stamp(path)
+    if stamp is None:
+        return None
+    key = (path, stamp, locale)
+    with _trophy_lock:
+        listed = _trophy_lists.get(key)
+        if listed is not None:
+            _trophy_lists.move_to_end(key)
+    if listed is None or not _icons_current(title_id, stamp):
+        reader = _ucp_reader(path)
+        files = _ucp_files(*reader) if reader else None
+        if listed is None:
+            listed = _ucp_parse(reader[0], files, locale) if files else None
+            if listed is None:
+                decky.logger.error("trophies of %s: no package, or it does not read", path)
+                return None
+            with _trophy_lock:
+                _trophy_lists[key] = listed
+                while len(_trophy_lists) > TROPHY_LISTS:
+                    _trophy_lists.popitem(last=False)
+        if files and not _icons_current(title_id, stamp):
+            _icons_write(title_id, reader[0], files, stamp, listed["trophies"])
+    _icons_keep(title_id)
+    unlocked, progress = _trophy_unlocks(title_id)
+    return {"title_id": title_id, **listed,
+            "unlocked": {str(k): v for k, v in unlocked.items()},
+            "progress": {str(k): v for k, v in progress.items()}}
+
+
 class Plugin:
     async def _main(self):
         decky.logger.info("KytyPS5-Native plugin %s", decky.DECKY_PLUGIN_VERSION)
+        # Nothing is scanned, written or downloaded at start: a game's add-ons are looked for when the
+        # game is opened or launched in Steam (look_for_addons_at) or from its page here (find_addons),
+        # releases when Updates is pressed.
         loop = asyncio.get_event_loop()
-        loop.create_task(self._default_videos())
-        loop.create_task(self._watch_updates())
         loop.create_task(self._repair_helper())
-        loop.create_task(self._look_for_addons())
 
-    # Add-ons are found without the panel being opened: a game added to the folder starts with them.
-    _addons_running = False
+    # One add-on scan at a time (it reads the whole executable).
+    _addons_lock = None
 
-    async def _look_for_addons(self, again=""):
-        if Plugin._addons_running:
-            return
-        Plugin._addons_running = True
+    async def _scan_addons(self, games, again=""):
+        if Plugin._addons_lock is None:
+            Plugin._addons_lock = asyncio.Lock()
+        async with Plugin._addons_lock:
+            try:
+                return await asyncio.to_thread(_addons_scan, games, again)
+            except Exception:
+                decky.logger.exception("add-ons")
+                return 0
+
+    async def look_for_addons_at(self, path):
+        """The add-ons of the game a Steam shortcut starts (folder or .zar, anywhere), when the shortcut
+        is opened or launched: looked for once per executable, as for the games in the folder."""
+        if not (os.path.isdir(path) or (path.endswith(".zar") and os.path.isfile(path))):
+            return {"ok": False, "log": "no game there"}
         try:
-            s = _load()
-            games = await asyncio.to_thread(_scan, s.get("games_dir") or os.path.join(HOME, "Games"))
-            await asyncio.to_thread(_addons_scan, games, again)
-        except Exception:
-            decky.logger.exception("add-ons")
-        Plugin._addons_running = False
+            param = json.loads(await asyncio.to_thread(_sce_sys, path, "param.json") or b"")
+        except ValueError:
+            param = {}
+        tid = param.get("titleId") or ""
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", tid):
+            return {"ok": False, "log": "no title id"}
+        return {"ok": True, "found": await self._scan_addons([{"title_id": tid, "path": path}])}
 
     # A helper that did not install (stock SteamOS before 2026-10-30) or went missing goes in again.
     async def _repair_helper(self):
         if await asyncio.to_thread(_helper_missing):
             code, out = await asyncio.to_thread(_install_helper)
             decky.logger.info("root helper reinstalled (%d): %s", code, out)
-
-    async def _watch_updates(self):
-        while True:
-            await self.latest_release()
-            await asyncio.sleep(6 * 3600)
-
-    # The videos are on by default: fetched once, unless the user turned one off. A few tries, the
-    # network may come up after Decky.
-    async def _default_videos(self):
-        for _ in range(10):
-            off = set(_load().get("videos_off", []))
-            missing = [k for k in VIDEOS if k not in off and not os.path.exists(os.path.join(CONFIG_DIR, k + ".webm"))]
-            if not missing:
-                return
-            for k in missing:
-                if os.path.exists(os.path.join(CONFIG_DIR, k + ".webm.off")):
-                    continue
-                r = await self.set_video(k, True)
-                decky.logger.info("default %s video: %s", k, r)
-            await asyncio.sleep(60)
 
     async def _unload(self):
         pass
@@ -1142,7 +1971,7 @@ class Plugin:
     async def get_state(self):
         s = _load()
         folder = s.get("games_dir") or os.path.join(HOME, "Games")
-        games = await asyncio.to_thread(_scan, folder)
+        games = await asyncio.to_thread(_games, s)
         known = s.get("games", {})
         # A missing folder (a drive not mounted) has no games: their shortcuts go, and come back with it.
         try:
@@ -1156,27 +1985,34 @@ class Plugin:
             g["addons"] = len(rows)
             g["addons_on"] = sum(r["on"] for r in rows)
             g["patches_on"] = len(s.get("patches", {}).get(g["title_id"], {}).get("on", []))
-        # A game not looked at yet (new in the folder, or its executable changed) is looked at now.
-        if any(addcont.get(g["title_id"], {}).get("key") != _addon_key(g["path"]) for g in games):
-            asyncio.get_event_loop().create_task(self._look_for_addons())
+        kyty = _kyty()
+        release, local = _plugin_release()
+        # Nothing here can be updated from GitHub: a notice left by an earlier check would be wrong.
+        if local and kyty["source"] != "plugin" and os.path.exists(UPDATE_FLAG):
+            await asyncio.to_thread(_update_flag, "", False)
         return {
-            "kyty_dir": KYTY_DIR,
-            "runner": os.path.join(KYTY_DIR, "kytyps5-run.sh"),
-            "kyty_version": _read(os.path.join(KYTY_DIR, "VERSION")),
+            "kyty_dir": kyty["dir"],
+            "runner": kyty["runner"],
+            "kyty_version": _read(kyty["version"]),
+            "kyty_build": await asyncio.to_thread(_kyty_build, kyty["emulator"]) if kyty["source"] else None,
+            # "plugin": installed and updated by this plugin; "package": MastaG's kytyps5-native-git,
+            # updated by pacman; "appimage": the AppImage's copy, which the AppImage updates. Only the
+            # plugin's own is installed, updated or rolled back here. "": none.
+            "kyty_source": kyty["source"],
             "kyty_previous": _read(os.path.join(KYTY_PREV, "VERSION"))
             if os.access(os.path.join(KYTY_PREV, "kyty_emulator"), os.X_OK) else "",
             "channel": _channel(),
-            "kyty_installed": os.access(os.path.join(KYTY_DIR, "kyty_emulator"), os.X_OK),
+            "kyty_installed": bool(kyty["source"]),
             "helper": _run("systemctl", "is-active", "kyty-lodhw.service")[1] == "active",
             "plugin_version": decky.DECKY_PLUGIN_VERSION,
-            "plugin_release": _read(os.path.join(decky.DECKY_PLUGIN_DIR, "RELEASE")),
+            "plugin_release": release,
+            "plugin_local": local,
             "home": HOME,
             "games_dir": folder,
             "games_dir_state": folder_state,
             "art_version": s.get("art_version", 1),
             "games": games,
             "gone": {k: v for k, v in known.items() if k not in {g["title_id"] for g in games} and v.get("appid")},
-            "videos": {k: os.path.exists(os.path.join(CONFIG_DIR, k + ".webm")) for k in VIDEOS},
             "hdr": not os.path.exists(SDR_FLAG),
             "plugins": _plugins_state(),
             "vblank": _vblank_read(VBLANK_DEFAULT) or "60",
@@ -1184,6 +2020,7 @@ class Plugin:
             "ps5_apu": _ps5_apu(),
             "kernel": _kernel_status(),
             "game_running": _game_running(),
+            "trophies_in_steam": _trophies_on(s),
         }
 
     async def latest_release(self, channel=None):
@@ -1194,11 +2031,12 @@ class Plugin:
             decky.logger.error("latest %s release: %s", channel, e)
             return {"tag": "", "channel": channel, "error": str(e)}
         rel["channel"] = channel
-        # Any other tag is an update, older ones too: switching the channel goes to its release.
-        kyty = _read(os.path.join(KYTY_DIR, "VERSION"))
-        plugin = _read(os.path.join(decky.DECKY_PLUGIN_DIR, "RELEASE"))
+        # Any other tag is an update, older ones too: switching the channel goes to its release. The
+        # AppImage's Kyty has its own releases and updates: only the plugin's own install is compared.
+        kyty = _read(os.path.join(KYTY_DIR, "VERSION")) if _kyty()["source"] == "plugin" else ""
+        plugin, local = _plugin_release()
         newer = (kyty and rel["kyty_url"] and rel["tag"] != kyty) or \
-                (plugin and rel["plugin_url"] and rel["tag"] != plugin)
+                (plugin and not local and rel["plugin_url"] and rel["tag"] != plugin)
         # Only the set channel's release is offered when a game starts.
         if channel == _channel():
             _update_flag(rel["tag"], newer)
@@ -1419,6 +2257,109 @@ class Plugin:
             return {"ok": True, "log": "\n".join(x for x in log if x)}
         return await asyncio.to_thread(work)
 
+    # --- this PC --------------------------------------------------------------------------------
+
+    async def get_pc(self):
+        """The checklist, and what the plugin changed (Undo's list)."""
+        checks = await asyncio.to_thread(_pc_checks)
+        s = _load()
+        # A group change applies to new logins: reboot until the boot it was made in is over.
+        group = s.get("pc_group_boot") == _read("/proc/sys/kernel/random/boot_id")
+        return {"checks": checks, "changes": s.get("pc_changes", []),
+                "undo": bool(s.get("pc_changes")) or (await asyncio.to_thread(_kernel_status))["ours"],
+                "reboot": group or any(c["state"] == "reboot" for c in checks)}
+
+    async def pc_setup(self):
+        """Fixes every check that is off and that the plugin can fix; returns what it did and what is left."""
+        if _game_running():
+            return {"ok": False, "log": "a game is running"}
+        checks = {c["key"]: c for c in await asyncio.to_thread(_pc_checks)}
+        todo = [k for k, c in checks.items() if c["state"] != "ok" and c["fix"] == "auto"]
+        done, log, ok, group = [], [], True, False
+        for key in todo:
+            try:
+                if key == "max_map_count":
+                    await asyncio.to_thread(_pc_fix_sysctl)
+                    log.append(f"vm.max_map_count {MAX_MAP_COUNT} ({SYSCTL_CONF})")
+                elif key == "zswap":
+                    existed = os.path.exists(ZSWAP_CONF)
+                    await asyncio.to_thread(_pc_fix_zswap)
+                    if existed:
+                        key = ""  # the AppImage's file: not this plugin's to remove
+                    log.append(f"zswap shrinker off ({ZSWAP_CONF})")
+                elif key == "render":
+                    code, out = await asyncio.to_thread(_run, "usermod", "-aG", "render", USER)
+                    if code != 0:
+                        raise OSError(out)
+                    log.append(f"{USER} added to the group render (applies after a reboot)")
+                    group = True
+                elif key == "helper":
+                    existed = os.path.exists(HELPER_UNIT)
+                    code, out = await asyncio.to_thread(_pc_helper)
+                    if code != 0:
+                        raise OSError(out)
+                    if existed:
+                        key = ""
+                    log.append("GPU helper installed")
+                elif key == "kernel_config":
+                    r = await self.kernel_apply()
+                    if not r.get("ok"):
+                        raise OSError(r.get("log") or "kernel config failed")
+                    log.append("Kernel config set (applies after a reboot)" + (f": {r['log']}" if r.get("log") else ""))
+                    key = ""  # kernel_revert knows what it added
+                if key:
+                    done.append(key)
+            except OSError as e:
+                ok = False
+                log.append(f"{checks[key]['label'] if key in checks else 'step'} failed: {str(e)[-200:]}")
+                decky.logger.exception("pc setup %s", key)
+        s = _load()
+        s["pc_changes"] = sorted(set(s.get("pc_changes", [])) | set(done))
+        if group:
+            s["pc_group_boot"] = _read("/proc/sys/kernel/random/boot_id")
+        _save(s)
+        return {"ok": ok, "log": "\n".join(log) or "Nothing to set up"}
+
+    async def pc_undo(self):
+        """Reverses what pc_setup changed (and the kernel config this plugin added); the rest stays."""
+        if _game_running():
+            return {"ok": False, "log": "a game is running"}
+        changes = _load().get("pc_changes", [])
+        log, left, group = [], [], False
+        for key in changes:
+            try:
+                if key == "max_map_count":
+                    if os.path.exists(SYSCTL_CONF):
+                        os.remove(SYSCTL_CONF)
+                    log.append("vm.max_map_count file removed (the old value comes back with a reboot)")
+                elif key == "zswap":
+                    if os.path.exists(ZSWAP_CONF):
+                        os.remove(ZSWAP_CONF)
+                    log.append("zswap file removed (the shrinker comes back with a reboot)")
+                elif key == "render":
+                    code, out = await asyncio.to_thread(_run, "gpasswd", "-d", USER, "render")
+                    if code != 0:
+                        raise OSError(out)
+                    log.append(f"{USER} removed from the group render")
+                    group = True
+                elif key == "helper":
+                    code, out = await asyncio.to_thread(_pc_helper, True)
+                    if code != 0:
+                        raise OSError(out)
+                    log.append("GPU helper removed")
+            except OSError as e:
+                left.append(key)
+                log.append(f"{key} not undone: {str(e)[-200:]}")
+        if (await asyncio.to_thread(_kernel_status))["ours"]:
+            r = await self.kernel_revert()
+            log.append("Kernel config removed (after a reboot)" if r.get("ok") else f"kernel config not reverted: {r.get('log')}")
+        s = _load()
+        s["pc_changes"] = left
+        if group:
+            s["pc_group_boot"] = _read("/proc/sys/kernel/random/boot_id")
+        _save(s)
+        return {"ok": not left, "log": "\n".join(log) or "Nothing to undo"}
+
     async def reboot(self):
         subprocess.Popen(["sh", "-c", "sleep 1; systemctl reboot"], start_new_session=True)
 
@@ -1434,12 +2375,14 @@ class Plugin:
         s["art_version"] = version
         _save(s)
 
-    async def set_game(self, title_id, appid, keep_steam, path=""):
+    async def set_game(self, title_id, appid, keep_steam, path="", own=True):
         s = _load()
         games = s.setdefault("games", {})
         if appid:
             # shortcut_path: the game the shortcut starts; a game packed to .zar (or unpacked) gets it again.
-            games[title_id] = {"appid": appid, "keep_steam": bool(keep_steam), "shortcut_path": path}
+            # own: False for a shortcut made elsewhere (the AppImage, by hand), which the plugin leaves alone.
+            games[title_id] = {"appid": appid, "keep_steam": bool(keep_steam), "shortcut_path": path,
+                               "own": bool(own)}
         else:
             games.pop(title_id, None)
         _save(s)
@@ -1448,7 +2391,7 @@ class Plugin:
 
     async def get_game(self, title_id):
         s = _load()
-        games = await asyncio.to_thread(_scan, s.get("games_dir") or os.path.join(HOME, "Games"))
+        games = await asyncio.to_thread(_games, s)
         g = next((g for g in games if g["title_id"] == title_id), None)
         if g is None:
             return None
@@ -1474,6 +2417,9 @@ class Plugin:
             "present_mode": _present_mode(title_id),
             "vblank": _vblank_read(os.path.join(VBLANK_DIR, title_id)) or "global",
             "audio": _audio_read(os.path.join(AUDIO_DIR, title_id)) or "global",
+            **_launch_settings(title_id, param.get("contentVersion") or ""),
+            "facts": _param_facts(param),
+            "format": _dump_format(g["path"]),
             "game_running": _game_running(),
         }
 
@@ -1499,6 +2445,55 @@ class Plugin:
             await asyncio.to_thread(_present_mode_write, title_id, mode)
         except OSError as e:
             decky.logger.exception("present mode file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_upscaler(self, title_id, upscaler):
+        """The game's upscaler, in the in-game menu's file; "default": none there (title-defaults decide)."""
+        if upscaler not in UPSCALERS + ("default",) or not _title_ok(title_id):
+            return {"ok": False, "log": "not an upscaler of a game"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_UPSCALER",
+                                    None if upscaler == "default" else upscaler)
+        except OSError as e:
+            decky.logger.exception("menu file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_flip_rate(self, title_id, rate):
+        """The game's flip rate cap, in the in-game menu's file; "default": none there."""
+        if rate not in FLIP_RATES + ("default",) or not _title_ok(title_id):
+            return {"ok": False, "log": "not a flip rate of a game"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_FLIP_RATE",
+                                    None if rate == "default" else rate)
+        except OSError as e:
+            decky.logger.exception("menu file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_native_rt(self, title_id, on):
+        """Native ray tracing of a game whose defaults turn it on: off is KYTY_NATIVE_RT=0 in its env file
+        (the only line of that file this changes); on removes that line."""
+        if not _title_ok(title_id):
+            return {"ok": False, "log": "not a game"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(ENV_DIR, title_id), "KYTY_NATIVE_RT",
+                                    None if on else "0")
+        except OSError as e:
+            decky.logger.exception("env file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_game_hdr(self, title_id, mode):
+        """This game's HDR: "on", "off", or "global" (no file: the switch for all games)."""
+        if mode not in HDR_MODES + ("global",) or not _title_ok(title_id):
+            return {"ok": False, "log": "not an HDR setting of a game"}
+        try:
+            # The same one-line file as the refresh rate's.
+            await asyncio.to_thread(_vblank_write, os.path.join(HDR_DIR, title_id), None if mode == "global" else mode)
+        except OSError as e:
+            decky.logger.exception("hdr file")
             return {"ok": False, "log": str(e)}
         return {"ok": True}
 
@@ -1532,6 +2527,33 @@ class Plugin:
             return {"ok": False, "log": str(e)}
         return {"ok": True}
 
+    async def get_flags(self, title_id=""):
+        """Kyty switches for every game and, with a title id, the game's; None for a name that is not a game."""
+        if title_id and not _title_ok(title_id):
+            return None
+        return await asyncio.to_thread(_flags, title_id)
+
+    async def set_flag(self, title_id, name, value):
+        """Sets a Kyty switch (value None: no line for it) in the game's env file, or with no title id in
+        env-default. Only KYTY_ names and plain values; env-default refuses the names the wrapper decides."""
+        if not isinstance(name, str) or not FLAG_NAME.fullmatch(name) or \
+                (value is not None and (not isinstance(value, str) or not FLAG_VALUE.fullmatch(value))):
+            return {"ok": False, "log": "not a Kyty switch and value"}
+        if title_id:
+            if not _title_ok(title_id):
+                return {"ok": False, "log": "not a game"}
+            path = os.path.join(ENV_DIR, title_id)
+        elif name in FLAG_WRAPPER_OWN:
+            return {"ok": False, "log": "%s is set per game" % name}
+        else:
+            path = ENV_DEFAULT
+        try:
+            await asyncio.to_thread(_keys_write, path, name, value)
+        except OSError as e:
+            decky.logger.exception("env file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
     async def set_audio_default(self, mode):
         if mode not in AUDIO_MODES:
             return {"ok": False, "log": "not an audio setting"}
@@ -1543,12 +2565,71 @@ class Plugin:
         return {"ok": True}
 
     async def find_addons(self, title_id):
-        await self._look_for_addons(title_id)
+        """Looks again, for this game only."""
+        games = await asyncio.to_thread(_games)
+        await self._scan_addons([g for g in games if g["title_id"] == title_id], title_id)
         return {"ok": True}
+
+    # --- trophies in Steam ----------------------------------------------------------------------------
+
+    _trophies_lock = None
+
+    async def get_trophies(self, path, language=1):
+        """For Steam's achievement pages: the trophies of the game a shortcut starts (folder or .zar),
+        texts in the console language `language`, and what is unlocked. None when switched off or the
+        game has no trophy list."""
+        if not _trophies_on(_load()):
+            return None
+        if not (os.path.isdir(path) or (path.endswith(".zar") and os.path.isfile(path))):
+            return None
+        if Plugin._trophies_lock is None:
+            Plugin._trophies_lock = asyncio.Lock()
+        async with Plugin._trophies_lock:
+            try:
+                return await asyncio.to_thread(_trophies, path, language)
+            except Exception:
+                decky.logger.exception("trophies of %s", path)
+                return None
+
+    async def trophies_in_steam(self):
+        return _trophies_on(_load())
+
+    async def set_trophies_in_steam(self, on):
+        s = _load()
+        s["trophies_in_steam"] = bool(on)
+        _save(s)
+        if not on:
+            await asyncio.to_thread(shutil.rmtree, TROPHY_DIR, True)
+        return {"ok": True}
+
+    async def set_shortcut_games(self, shortcuts):
+        """Steam's Kyty shortcuts as [{path, appid}] (the frontend reads them; the backend cannot): the
+        games of those this plugin did not make are listed with the games folder's. Absolute paths only,
+        at most SHORTCUT_GAMES_MAX."""
+        if not isinstance(shortcuts, list):
+            return {"ok": False, "log": "not a list"}
+        keep, paths = [], set()
+        for e in shortcuts:
+            p, appid = (e.get("path"), e.get("appid")) if isinstance(e, dict) else (None, None)
+            if isinstance(p, str) and p.startswith("/") and "\0" not in p and len(p) < 4096 and isinstance(appid, int):
+                p = os.path.normpath(p)
+                if p not in paths:
+                    paths.add(p)
+                    keep.append({"path": p, "appid": appid})
+        keep = keep[:SHORTCUT_GAMES_MAX]
+        s = _load()
+        if s.get("shortcut_games") != keep:
+            s["shortcut_games"] = keep
+            _save(s)
+        return {"ok": True}
+
+    async def get_shortcuts(self):
+        """The games' shortcuts as the settings have them (no folder scan): for the library's menu."""
+        return [{"title_id": t, "appid": g.get("appid", 0)} for t, g in _load().get("games", {}).items()]
 
     async def _version(self, title_id):
         """The game's version as its param.json has it; None when the game is not in the folder."""
-        games = await asyncio.to_thread(_scan, _load().get("games_dir") or os.path.join(HOME, "Games"))
+        games = await asyncio.to_thread(_games)
         g = next((g for g in games if g["title_id"] == title_id), None)
         if g is None:
             return None
@@ -1597,10 +2678,16 @@ class Plugin:
         return {"ok": True}
 
     # Artwork made once per game (the frontend composes it) and kept: a shortcut added again reuses it.
+    # The composed artwork, by "<title id>-v<version>" (shortcuts.ts ART_VERSION): capsule, hero, wide, and a
+    # logo, which a game without one has as an empty file.
+    ART_KINDS = ("capsule", "hero", "wide", "logo")
+
     async def get_cached_art(self, title_id):
         def work():
+            if not _title_ok(title_id):
+                return {}
             out = {}
-            for kind in ("capsule", "hero", "wide"):
+            for kind in self.ART_KINDS:
                 try:
                     with open(os.path.join(ART_CACHE, title_id, kind + ".png"), "rb") as f:
                         out[kind] = base64.b64encode(f.read()).decode()
@@ -1611,16 +2698,26 @@ class Plugin:
 
     async def save_art(self, title_id, kind, data):
         def work():
+            if kind not in self.ART_KINDS or not _title_ok(title_id):
+                return
             d = os.path.join(ART_CACHE, title_id)
+            # One version kept per game: the others' folders go when a new one is written.
+            base, _, version = title_id.rpartition("-v")
+            if base and version.isdigit():
+                for old in glob.glob(os.path.join(ART_CACHE, glob.escape(base) + "-v*")):
+                    if old != d and os.path.isdir(old):
+                        shutil.rmtree(old, ignore_errors=True)
             os.makedirs(d, exist_ok=True)
             with open(os.path.join(d, kind + ".png"), "wb") as f:
                 f.write(base64.b64decode(data))
         await asyncio.to_thread(work)
 
     async def get_art(self, path):
+        """The game's icon0, pic0 and pic2 (the layer the PS5 draws over the key art: a title logo in some
+        games, a figure or nothing in others)."""
         def b64(name):
             return base64.b64encode(_sce_sys(path, name) or b"").decode()
-        return await asyncio.to_thread(lambda: {"icon": b64("icon0.png"), "pic": b64("pic0.png")})
+        return await asyncio.to_thread(lambda: {"icon": b64("icon0.png"), "pic": b64("pic0.png"), "over": b64("pic2.png")})
 
     # --- display ----------------------------------------------------------------------------------
 
@@ -1640,8 +2737,6 @@ class Plugin:
             decky.logger.error("hdr: %s", e)
             return {"ok": False, "log": str(e)}
 
-    # --- videos -----------------------------------------------------------------------------------
-
     async def set_plugin_keep(self, name, keep):
         """Leave this plugin on while a game runs (keep), or turn it off with the others."""
         installed = _plugin_names()
@@ -1659,32 +2754,3 @@ class Plugin:
             return {"ok": False, "log": str(e)}
         return {"ok": True}
 
-    async def set_video(self, kind, on):
-        path = os.path.join(CONFIG_DIR, kind + ".webm")
-        off = path + ".off"
-
-        s = _load()
-        kinds_off = set(s.get("videos_off", []))
-        kinds_off.discard(kind) if on else kinds_off.add(kind)
-        s["videos_off"] = sorted(kinds_off)
-        _save(s)
-
-        def work():
-            _mkdir_user(CONFIG_DIR)
-            if not on:
-                if os.path.exists(path):
-                    os.replace(path, off)
-                return {"ok": True}
-            if os.path.exists(off):
-                os.replace(off, path)
-            elif not os.path.exists(path):
-                tmp = path + ".part"
-                _get(VIDEOS[kind], tmp)
-                os.replace(tmp, path)
-            _chown(CONFIG_DIR)
-            return {"ok": True}
-        try:
-            return await asyncio.to_thread(work)
-        except Exception as e:
-            decky.logger.exception("video")
-            return {"ok": False, "log": str(e)}

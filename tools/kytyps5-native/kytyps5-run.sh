@@ -34,6 +34,8 @@
 # ~/.config/KytyPS5-Native/audio/<title id> and ~/.config/KytyPS5-Native/audio-default hold the audio
 # output's channels (KYTY_AUDIO_CHANNELS): 2, 6 or 8, or auto for what the device reports. The game's
 # file wins over the global one. The plugin writes them.
+# ~/.config/KytyPS5-Native/hdr/<title id> holds on or off: the game's HDR, over the plugin's switch for all
+# games ($CONFIG/sdr). The plugin's game page writes it.
 # Saves: ~/.local/share/KytyPS5-Native/data. Log: ~/.local/share/KytyPS5-Native/logs/<title id>.log
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -297,7 +299,13 @@ done
 # With Steam stopped, the gamescope WSI layer (which offers the HDR10 formats) is asked for here; Kyty
 # falls back to SDR when the surface offers no HDR10 format.
 HDR_ARGS=
-if [ ! -e "$CONFIG/sdr" ] &&
+hdr_want=1
+[ -e "$CONFIG/sdr" ] && hdr_want=0
+case $(head -1 "$CONFIG/hdr/$TITLE" 2>/dev/null | tr -d '[:space:]') in
+on) hdr_want=1 ;;
+off) hdr_want=0 ;;
+esac
+if [ "$hdr_want" = 1 ] &&
 	[ "$(DISPLAY=$ROOT_DISPLAY xprop -root GAMESCOPE_DISPLAY_HDR_ENABLED 2>/dev/null | awk '{print $NF}')" = 1 ]; then
 	# The layer talks to gamescope over its own Wayland socket: Steam gives a game its name, this
 	# unit (Steam stopped) reads it where gamescope-session leaves its environment.
@@ -499,6 +507,18 @@ if isinstance(defaults, dict):
         out.append('PRESENT_ARGS=(--present-mode %s)' % defaults['present'])
     if str(defaults.get('nativeRt', '0')) == '1' and E.get('KYTY_NATIVE_RT', '1') != '0':
         out.append('EXTRA_ARGS+=(--native-rt)')
+
+# $CONFIG/env-default: values for every game (the Decky plugin's flag manager writes it; NAME=VALUE a line, # starts a
+# comment). Below everything else: the game's env file, the in-game menu and the title's defaults win over it. The names
+# this script decides itself (upscaler, frame generation, flip rate, ray tracing, profiles) are not taken from it.
+OWN = {'KYTY_UPSCALER', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT', 'KYTY_UPSCALER_PROFILE', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE',
+       'KYTY_NATIVE_RT', 'KYTY_MENU_SETTINGS', 'KYTY_RENDER_PRESET_PATCH'}
+try:
+    with open(os.path.join(config, 'env-default'), encoding='utf-8', errors='replace') as f:
+        for line in f.read(1 << 20).splitlines():
+            k, eq, v = line.split('#', 1)[0].strip().partition('=')
+            if eq and k.isidentifier() and k.isascii() and k not in OWN: export(k, v.strip())
+except OSError: pass
 
 # HDR: the composite HLX hands its output to is the profile's SDR one (upscale_composite); a title's HDR output
 # pass is another shader. Without one in the profile (upscale_composite.hdr) the game keeps its own TAA and size.

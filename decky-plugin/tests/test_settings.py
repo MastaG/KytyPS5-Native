@@ -1,0 +1,390 @@
+"""Per-game launch settings of the Decky plugin's backend (main.py): the files the launch wrapper reads.
+
+    python3 -m unittest discover -s decky-plugin/tests"""
+import asyncio
+import json
+import os
+import tempfile
+import unittest
+
+from test_trophies import TMP, main
+
+
+class Files(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir=TMP)
+        self.ids = main._ids
+        main._ids = lambda: (os.getuid(), os.getgid())
+
+    def tearDown(self):
+        main._ids = self.ids
+
+    def test_keys_write_keeps_other_lines(self):
+        path = os.path.join(self.dir, "env", "PPSA00001")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            f.write("# mine\nKYTY_A=1\n  KYTY_NATIVE_RT=1  # by hand\n# KYTY_NATIVE_RT=5\nKYTY_B=x=y\n")
+        main._keys_write(path, "KYTY_NATIVE_RT", "0")
+        with open(path) as f:
+            self.assertEqual(f.read(), "# mine\nKYTY_A=1\n# KYTY_NATIVE_RT=5\nKYTY_B=x=y\nKYTY_NATIVE_RT=0\n")
+        self.assertEqual(main._keys_read(path), {"KYTY_A": "1", "KYTY_B": "x=y", "KYTY_NATIVE_RT": "0"})
+        main._keys_write(path, "KYTY_NATIVE_RT", None)
+        self.assertNotIn("KYTY_NATIVE_RT", main._keys_read(path))
+        self.assertTrue(os.path.exists(path))
+
+    def test_keys_write_removes_empty_file(self):
+        path = os.path.join(self.dir, "menu", "PPSA00001")
+        main._keys_write(path, "KYTY_UPSCALER", "hlx_fsr4")
+        main._keys_write(path, "KYTY_FLIP_RATE", "0")
+        self.assertEqual(main._keys_read(path), {"KYTY_UPSCALER": "hlx_fsr4", "KYTY_FLIP_RATE": "0"})
+        main._keys_write(path, "KYTY_UPSCALER", None)
+        main._keys_write(path, "KYTY_FLIP_RATE", None)
+        self.assertFalse(os.path.exists(path))
+
+    def test_keys_write_not_through_link(self):
+        path = os.path.join(self.dir, "PPSA00001")
+        target = os.path.join(self.dir, "elsewhere")
+        os.symlink(target, path + ".tmp")
+        main._keys_write(path, "K", "1")  # the stale .tmp link is removed, not followed
+        self.assertFalse(os.path.exists(target))
+        self.assertEqual(main._keys_read(path), {"K": "1"})
+
+
+class Launch(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.mkdtemp(dir=TMP)
+        self.saved = (main.MENU_DIR, main.ENV_DIR, main.VBLANK_DIR, main.VBLANK_DEFAULT, main.PACKAGE_SHARE, main._kyty,
+                      main.HDR_DIR, main.SDR_FLAG)
+        main.HDR_DIR, main.SDR_FLAG = os.path.join(root, "hdr"), os.path.join(root, "sdr")
+        main.MENU_DIR, main.ENV_DIR = os.path.join(root, "menu"), os.path.join(root, "env")
+        main.VBLANK_DIR, main.VBLANK_DEFAULT = os.path.join(root, "vblank"), os.path.join(root, "vblank-default")
+        main.PACKAGE_SHARE = os.path.join(root, "share")
+        here = os.path.join(root, "kyty")
+        main._kyty = lambda: {"dir": here}
+        for d in ("kyty/title-profiles", "kyty/title-defaults", "share/title-defaults", "menu", "env", "vblank", "hdr"):
+            os.makedirs(os.path.join(root, d))
+        self.root = root
+
+    def tearDown(self):
+        (main.MENU_DIR, main.ENV_DIR, main.VBLANK_DIR, main.VBLANK_DEFAULT, main.PACKAGE_SHARE, main._kyty,
+         main.HDR_DIR, main.SDR_FLAG) = self.saved
+
+    def put(self, rel, data):
+        with open(os.path.join(self.root, rel), "w") as f:
+            f.write(data if isinstance(data, str) else json.dumps(data))
+
+    def test_nothing_set(self):
+        s = main._launch_settings("PPSA00001", "01.000.000")
+        self.assertEqual((s["upscaler"], s["upscaler_default"], s["upscaler_supported"]), ("default", "game", False))
+        self.assertEqual((s["flip_rate"], s["flip_rate_default"], s["refresh_hz"], s["env_sets"]),
+                         ("default", "title", 60, {}))
+
+    def test_profile_defaults_menu_env(self):
+        self.put("kyty/title-profiles/A.json", {"schema": "kyty-upscaler-profile",
+                                                "game": {"title_id": "PPSA00002", "title_ids": ["PPSA00001"],
+                                                         "version": "01.002.001"}})
+        self.put("kyty/title-profiles/A.calibration.json", {"schema": "kyty-upscaler-profile",
+                                                            "game": {"title_id": "PPSA00001", "version": "9"}})
+        self.put("share/title-defaults/PPSA00001.json", {"upscaler": "hlx_fsr4", "env": {"KYTY_FLIP_RATE": "1"}})
+        self.put("vblank-default", "120\n")
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertEqual((s["upscaler_supported"], s["upscaler_versions"], s["upscaler_default"]),
+                         (True, ["01.002.001"], "hlx_fsr4"))
+        self.assertEqual((s["flip_rate_default"], s["refresh_hz"]), ("1", 120))
+        self.assertFalse(main._launch_settings("PPSA00001", "01.000.000")["upscaler_supported"])
+        self.put("menu/PPSA00001", "KYTY_UPSCALER=game\nKYTY_FRAMEGEN=off\nKYTY_FLIP_RATE=title\n")
+        self.put("env/PPSA00001", "KYTY_FLIP_RATE=0 # mine\n")
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertEqual((s["upscaler"], s["flip_rate"], s["env_sets"]), ("game", "title", {"KYTY_FLIP_RATE": "0"}))
+
+    def test_wrapper_dir_first(self):
+        self.put("kyty/title-defaults/PPSA00001.json", {"upscaler": "game"})
+        self.put("share/title-defaults/PPSA00001.json", {"upscaler": "hlx_fsr4"})
+        self.assertEqual(main._launch_settings("PPSA00001", "")["upscaler_default"], "game")
+
+    def test_native_rt(self):
+        self.assertFalse(main._launch_settings("PPSA00001", "")["rt_available"])
+        self.put("kyty/title-defaults/PPSA00001.json", {"nativeRt": "1"})
+        s = main._launch_settings("PPSA00001", "")
+        self.assertEqual((s["rt_available"], s["rt"]), (True, True))
+        self.put("env/PPSA00001", "KYTY_NATIVE_RT=0\n")
+        self.assertFalse(main._launch_settings("PPSA00001", "")["rt"])
+
+    def test_hdr(self):
+        s = main._launch_settings("PPSA00001", "")
+        self.assertEqual((s["hdr"], s["hdr_all"], s["hdr_per_game"]), ("global", True, False))
+        self.put("kyty/kytyps5-run.sh", 'case $(head -1 "$CONFIG/hdr/$TITLE" 2>/dev/null) in\n')
+        self.put("sdr", "")
+        self.put("hdr/PPSA00001", "on\n")
+        s = main._launch_settings("PPSA00001", "")
+        self.assertEqual((s["hdr"], s["hdr_all"], s["hdr_per_game"]), ("on", False, True))
+        self.put("hdr/PPSA00001", "maybe\n")
+        self.assertEqual(main._launch_settings("PPSA00001", "")["hdr"], "global")
+
+    def test_ghost_built_in(self):
+        self.assertTrue(main._launch_settings("PPSA26344", "02.002.000")["upscaler_supported"])
+
+
+    def test_flags(self):
+        saved = main.ENV_DEFAULT, main._ids
+        main.ENV_DEFAULT = os.path.join(self.root, "env-default")
+        main._ids = lambda: (os.getuid(), os.getgid())
+        try:
+            self.put("kyty/title-defaults/PPSA00001.json", {"env": {"KYTY_AMM_APR_ORDER": "0", "OTHER": "1"}})
+            self.put("env/PPSA00001", "KYTY_SYNC_FASTPATH=1\nDXVK_HUD=1\n")
+            f = main._flags("PPSA00001")
+            self.assertEqual(f["global"], {})
+            self.assertFalse(f["global_supported"])  # no wrapper script in the test's Kyty folder
+            self.assertEqual(f["game"], {"KYTY_SYNC_FASTPATH": "1"})
+            self.assertEqual(f["title_defaults"], {"KYTY_AMM_APR_ORDER": "0"})
+            self.assertNotIn("game", main._flags(""))
+            p = main.Plugin()
+            run = asyncio.run
+            self.assertTrue(run(p.set_flag("", "KYTY_AVPLAYER_THREADS", "2"))["ok"])
+            self.assertEqual(main._flags("")["global"], {"KYTY_AVPLAYER_THREADS": "2"})
+            self.assertTrue(run(p.set_flag("PPSA00001", "KYTY_SYNC_FASTPATH", None))["ok"])
+            with open(os.path.join(self.root, "env/PPSA00001")) as fh:
+                self.assertEqual(fh.read(), "DXVK_HUD=1\n")
+            for args in (("", "KYTY_UPSCALER", "game"), ("", "LD_PRELOAD", "x"), ("", "KYTY_A", "1\nKYTY_B=2"),
+                         ("", "KYTY_A", "$(x)"), ("../x", "KYTY_A", "1"), ("", "KYTY_A", "")):
+                self.assertFalse(run(p.set_flag(*args))["ok"], args)
+            os.makedirs(os.path.join(self.root, "kyty"), exist_ok=True)
+            self.put("kyty/kytyps5-run.sh", "open(os.path.join(config, 'env-default'))\n")
+            self.assertTrue(main._flags("")["global_supported"])
+        finally:
+            main.ENV_DEFAULT, main._ids = saved
+
+
+class ShortcutGames(unittest.TestCase):
+    """Games of Kyty shortcuts outside the games folder are listed with the folder's."""
+    def game(self, folder, tid):
+        os.makedirs(os.path.join(folder, "sce_sys"))
+        with open(os.path.join(folder, "sce_sys", "param.json"), "w") as f:
+            json.dump({"titleId": tid, "localizedParameters": {"defaultLanguage": "en-US",
+                                                               "en-US": {"titleName": "Game " + tid}}}, f)
+        return folder
+
+    def test_games(self):
+        root = tempfile.mkdtemp(dir=TMP)
+        saved = main._load, main._save
+        settings = {"games_dir": os.path.join(root, "Games"), "games": {}}
+        main._load, main._save = (lambda: settings), (lambda s: None)
+        try:
+            self.game(os.path.join(root, "Games", "A"), "PPSA00001")
+            other = self.game(os.path.join(root, "drive", "B"), "PPSA00002")
+            dup = self.game(os.path.join(root, "drive", "A2"), "PPSA00001")
+            mine = self.game(os.path.join(root, "old", "C"), "PPSA00003")
+            settings["shortcut_games"] = [{"path": other, "appid": 11}, {"path": dup, "appid": 12},
+                                          {"path": mine, "appid": 13},
+                                          {"path": os.path.join(root, "Games", "A"), "appid": 14},
+                                          {"path": os.path.join(root, "gone"), "appid": 15}]
+            settings["games"] = {"PPSA00003": {"appid": 13}, "PPSA00002": {"appid": 11, "own": False}}
+            games = main._games()
+            self.assertEqual([(g["title_id"], g["path"], g["outside"]) for g in games],
+                             [("PPSA00001", os.path.join(root, "Games", "A"), False), ("PPSA00002", other, True)])
+            settings["games_dir"] = os.path.join(root, "missing")
+            self.assertEqual([g["title_id"] for g in main._games()], ["PPSA00002", "PPSA00001"])
+        finally:
+            main._load, main._save = saved
+
+    def test_set_shortcut_games(self):
+        import asyncio
+        saved = main._load, main._save
+        settings = {}
+        main._load, main._save = (lambda: settings), (lambda s: settings.update(s))
+        try:
+            r = asyncio.run(main.Plugin().set_shortcut_games(
+                [{"path": "/a/b/", "appid": 1}, {"path": "/a//b", "appid": 2}, {"path": "rel", "appid": 3},
+                 {"path": "/x\0y", "appid": 4}, {"path": "/c", "appid": "5"}, "junk"]))
+            self.assertTrue(r["ok"])
+            self.assertEqual(settings["shortcut_games"], [{"path": "/a/b", "appid": 1}])
+            many = [{"path": "/g%d" % i, "appid": i} for i in range(300)]
+            asyncio.run(main.Plugin().set_shortcut_games(many))
+            self.assertEqual(len(settings["shortcut_games"]), main.SHORTCUT_GAMES_MAX)
+        finally:
+            main._load, main._save = saved
+
+
+class Addons(unittest.TestCase):
+    """A first look at a game's add-ons keeps an add-on file the plugin did not write."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir=TMP)
+        self.saved = main.ADDCONT_DIR, main._load, main._save, main._find_addons, main._addon_key, main._ids
+        self.settings = {}
+        main.ADDCONT_DIR = self.dir
+        main._load, main._save = (lambda: self.settings), (lambda s: None)
+        main._find_addons = lambda path: ["GHOST2APP0000000", "GHOST2BASE000000", "GHOST2DLC0000001"]
+        main._addon_key = lambda path: "k1"
+        main._ids = lambda: (os.getuid(), os.getgid())
+
+    def tearDown(self):
+        main.ADDCONT_DIR, main._load, main._save, main._find_addons, main._addon_key, main._ids = self.saved
+
+    def test_hand_file_kept(self):
+        path = os.path.join(self.dir, "PPSA26344")
+        text = "# Base game only\nGHOST2APP0000000\nGHOST2BASE000000\nMYLABEL000000001=/x\n"
+        with open(path, "w") as f:
+            f.write(text)
+        self.assertEqual(main._addons_scan([{"title_id": "PPSA26344", "path": "/g"}]), 1)
+        with open(path) as f:
+            self.assertEqual(f.read(), text)
+        e = self.settings["addcont"]["PPSA26344"]
+        self.assertEqual((e["off"], e["extra"]), (["GHOST2DLC0000001"], ["MYLABEL000000001=/x"]))
+        self.assertEqual(main._addons_scan([{"title_id": "PPSA26344", "path": "/g"}]), 0)  # same key: not again
+
+    def test_no_file_all_on(self):
+        main._addons_scan([{"title_id": "PPSA26344", "path": "/g"}])
+        self.assertEqual(main._addcont_lines("PPSA26344"),
+                         ["GHOST2APP0000000", "GHOST2BASE000000", "GHOST2DLC0000001"])
+        self.assertFalse(main._addcont_foreign("PPSA26344"))
+
+
+class TrophiesSwitch(unittest.TestCase):
+    def test_on_by_default(self):
+        self.assertTrue(main._trophies_on({}))
+        self.assertTrue(main._trophies_on({"trophies_in_steam": True}))
+        self.assertFalse(main._trophies_on({"trophies_in_steam": False}))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class ReleaseTag(unittest.TestCase):
+    def test_release_tags(self):
+        for tag in ("KytyPS5-Native-2026-12-06-3c09c3f", "nightly-2026-12-09-abc1234"):
+            self.assertTrue(main._release_tag(tag), tag)
+        for tag in ("trophies-526b73d98", "trophies-flags-wip", "KytyPS5-Native-", "", "local"):
+            self.assertFalse(main._release_tag(tag), tag)
+
+
+class KytyBuild(unittest.TestCase):
+    def test_label(self):
+        d = tempfile.mkdtemp(dir=TMP)
+        p = os.path.join(d, "kyty_emulator")
+        for data, want in ((b"\x00" * (5 << 20) + b"Source build fee2c8b-dirty\x00rest", ("fee2c8b", True, "")),
+                           (b"xx\x00Official build KytyPS5-Native-2026-12-06-3c09c3f\x00", ("", False, "KytyPS5-Native-2026-12-06-3c09c3f")),
+                           (b"Fork build someone/repo abc1234\x00", ("abc1234", False, "")),
+                           (b"no label here", None)):
+            with open(p, "wb") as f:
+                f.write(data)
+            os.utime(p, ns=(len(data) * 1000, len(data) * 1000))  # a new key for the cache
+            b = main._kyty_build(p)
+            self.assertEqual(b and (b["hash"], b["dirty"], b["tag"]), want, data[-60:])
+        self.assertIsNone(main._kyty_build(os.path.join(d, "missing")))
+
+
+class DumpFormat(unittest.TestCase):
+    def test_formats(self):
+        d = tempfile.mkdtemp(dir=TMP)
+        self.assertEqual(main._dump_format(d), "folder")
+        for tail, want in ((b"\x61\xbf\x3a\x01\x16\x9f\x52\xd6", "zar"), (b"KYL4\x16\x9f\x52\xd6", "kyl4"),
+                           (b"ABCD\x16\x9f\x52\xd6", "zar?"), (b"\x61\xbf\x3a\x01xxxx", "zar?"), (b"\x16", "zar?")):
+            p = os.path.join(d, "G.zar")
+            with open(p, "wb") as f:
+                f.write(b"data" * 10 + tail if len(tail) == 8 else tail)
+            self.assertEqual(main._dump_format(p), want, tail)
+        self.assertEqual(main._dump_format(os.path.join(d, "missing.zar")), "zar?")
+
+
+class ParamFacts(unittest.TestCase):
+    def test_facts(self):
+        param = {
+            "contentId": "EP1004-PPSA38500_00-GRANDTHEFTAUTO00",
+            "localizedParameters": {"defaultLanguage": "en-US", "en-US": {"titleName": "X"}, "fr-FR": {"titleName": "X"}},
+            "ageLevel": {"default": 21, "US": 17},
+            "pubtools": {"creationDate": "2026-11-14 03:57:48"},
+            "requiredSystemSoftwareVersion": "0x0950000000000000",
+        }
+        self.assertEqual(
+            main._param_facts(param),
+            {"content_id": "EP1004-PPSA38500_00-GRANDTHEFTAUTO00", "languages": 2, "age": "21", "created": "2026-11-14", "system": "9.50"},
+        )
+
+    def test_missing_or_odd(self):
+        self.assertEqual(main._param_facts({}), {"content_id": "", "languages": 0, "age": "", "created": "", "system": ""})
+        odd = {"localizedParameters": "x", "ageLevel": [], "pubtools": None, "requiredSystemSoftwareVersion": "12"}
+        self.assertEqual(main._param_facts(odd)["system"], "")
+        self.assertEqual(main._param_facts({"requiredSystemSoftwareVersion": "0x1200000000000000"})["system"], "12.00")
+
+
+class ThisPc(unittest.TestCase):
+    """The checklist read from a fake /sys and /proc; set-up and undo with the system calls stubbed."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(dir=TMP)
+        self.saved = {k: getattr(main, k) for k in (
+            "SYSFS", "PROC", "SYSCTL_CONF", "ZSWAP_CONF", "_run", "_kernel_status", "_in_group", "_helper_files",
+            "_load", "_save", "_pc_helper", "_game_running", "_read")}
+        sysfs, proc = os.path.join(self.root, "sys"), os.path.join(self.root, "proc")
+        def put(p, v):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write(v)
+        self.put = put
+        dev = os.path.join(sysfs, "class/drm/card0/device")
+        put(os.path.join(dev, "vendor"), "0x1002\n")
+        put(os.path.join(dev, "device"), "0x13fe\n")
+        put(os.path.join(dev, "mem_info_vram_total"), str(512 << 20))
+        put(os.path.join(sysfs, "class/kfd/kfd/topology/nodes/1/properties"), "simd_count 80\nsimd_per_cu 2\n")
+        put(os.path.join(sysfs, "module/zswap/parameters/enabled"), "Y\n")
+        put(os.path.join(sysfs, "module/zswap/parameters/shrinker_enabled"), "Y\n")
+        put(os.path.join(sysfs, "module/amdgpu/parameters/bc250_prt_remainder"), "Y\n")
+        put(os.path.join(proc, "sys/vm/max_map_count"), "65530\n")
+        put(os.path.join(proc, "sys/kernel/osrelease"), "7.4.0-1-cachyos-bc250\n")
+        main.SYSFS, main.PROC = sysfs, proc
+        main.SYSCTL_CONF = os.path.join(self.root, "sysctl.conf")
+        main.ZSWAP_CONF = os.path.join(self.root, "zswap.conf")
+        self.calls = []
+        main._run = lambda *cmd: (self.calls.append(cmd), (0 if cmd[0] in ("usermod", "gpasswd", "sysctl") else 1, ""))[1]
+        self.kernel = {"all_ok": True, "reboot": False, "method": "grub", "ours": False}
+        main._kernel_status = lambda: self.kernel
+        self.member = False
+        main._in_group = lambda user, group: self.member
+        main._helper_files = lambda: ""
+        self.settings = {}
+        main._load = lambda: dict(self.settings)
+        main._save = lambda s: self.settings.update(s) or [self.settings.pop(k) for k in set(self.settings) - set(s)]
+        main._game_running = lambda: False
+        read = self.saved["_read"]
+        main._read = lambda p: "boot-1" if p == "/proc/sys/kernel/random/boot_id" else read(p)
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(main, k, v)
+
+    def states(self):
+        return {c["key"]: (c["state"], c["fix"]) for c in main._pc_checks()}
+
+    def test_checks(self):
+        s = self.states()
+        self.assertEqual(s["gpu"], ("ok", ""))
+        self.assertEqual(s["vram"], ("ok", ""))
+        self.assertEqual(s["cus"], ("ok", ""))
+        self.assertEqual(s["governor"], ("warn", "hand"))
+        self.assertEqual(s["kernel"], ("ok", ""))
+        self.assertEqual(s["zswap"], ("warn", "auto"))
+        self.assertEqual(s["max_map_count"], ("warn", "auto"))
+        self.assertEqual(s["render"], ("fail", "auto"))
+        self.assertEqual(s["helper"], ("warn", "hand"))  # no copy of the helper with this Kyty
+
+    def test_setup_and_undo_only_own(self):
+        p = main.Plugin()
+        r = asyncio.run(p.pc_setup())
+        self.assertTrue(r["ok"], r["log"])
+        self.assertEqual(self.settings["pc_changes"], ["max_map_count", "render", "zswap"])
+        self.assertEqual(self.settings["pc_group_boot"], "boot-1")
+        self.assertTrue(os.path.exists(main.SYSCTL_CONF) and os.path.exists(main.ZSWAP_CONF))
+        self.assertIn(("usermod", "-aG", "render", main.USER), self.calls)
+        self.assertTrue(asyncio.run(p.get_pc())["reboot"])  # the group applies to new logins
+        r = asyncio.run(p.pc_undo())
+        self.assertTrue(r["ok"], r["log"])
+        self.assertFalse(os.path.exists(main.SYSCTL_CONF) or os.path.exists(main.ZSWAP_CONF))
+        self.assertIn(("gpasswd", "-d", main.USER, "render"), self.calls)
+        self.assertEqual(self.settings["pc_changes"], [])
+
+    def test_zswap_file_of_the_appimage_is_kept(self):
+        self.put(main.ZSWAP_CONF, "w x - - - - N\n")
+        self.member = True
+        asyncio.run(main.Plugin().pc_setup())
+        self.assertNotIn("zswap", self.settings["pc_changes"])
