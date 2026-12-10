@@ -5056,7 +5056,12 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 	const TitleProfile& P  = Prof();
 	const uint32_t      cu = P.taa_composite_table ? P.taa_composite_ud : 0u; // the user data pair the composite reads through
 	if (!CompositeRouteWanted()) return false;
-	static std::map<uint64_t, int> shaders; // -1 not a composite, 0 the SDR pass, 1 the HDR pass
+	// Each full-screen pixel shader seen here (key: its shader address word, as CodeHash64 takes it) -> -1 not a
+	// composite, 0 the SDR pass, 1 the HDR pass. Bounded: shader addresses change as a title loads and unloads code, so
+	// past kMaxShaders entries the map is cleared and each shader is classified again at its next draw (one CodeHash64).
+	// A title draws far fewer distinct full-screen shaders (about 200 on GTA VI).
+	constexpr size_t               kMaxShaders = 4096;
+	static std::map<uint64_t, int> shaders;
 	int variant = -1;
 	{
 		std::lock_guard lock(g_hl_mutex);
@@ -5064,6 +5069,14 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 		if (it == shaders.end()) {
 			const uint64_t hash = CodeHash64(ps);
 			if (hash == 0) return false;
+			if (shaders.size() >= kMaxShaders) {
+				static bool told = false; // under g_hl_mutex
+				if (!told) {
+					told = true;
+					LogJson("{\"event\":\"composite_shader_cache_cleared\",\"entries\":%zu,\"cap\":%zu}", shaders.size(), kMaxShaders);
+				}
+				shaders.clear();
+			}
 			it = shaders.emplace(ps, hash == P.taa_composite_hash ? 0 : P.taa_composite_hash_hdr != 0 && hash == P.taa_composite_hash_hdr ? 1 : -1).first;
 		}
 		variant = it->second;
