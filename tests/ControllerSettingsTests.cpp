@@ -862,6 +862,95 @@ void TestTrackpadClickFeedback() {
 	(void)std::system(rm.c_str());
 }
 
+// Per-game strengths and switches: "<title>.<key>=" lines win over the line for every game, which wins over the global
+// setting; each layer is set on its own; other games' lines and unknown lines are kept on rewrite.
+void TestPerGameStrengths() {
+	namespace Profiles = Libs::Controller::PadProfiles;
+	using S            = Profiles::Strength;
+	using O            = Profiles::Option;
+	const std::string dir = "/tmp/controller_settings_pergame." + std::to_string(getpid());
+	(void)std::system(("mkdir -p " + dir).c_str());
+	const std::string file = dir + "/steam";
+	{
+		FILE* f = std::fopen(file.c_str(), "w");
+		Check(f != nullptr, "cannot write the test profile");
+		std::fputs("vibration=50\nspeaker_volume=12\ngrip_speaker=0\nPPSA07631.vibration=30\n"
+		           "PPSA07631.grip_speaker=1\nPPSA07631.trigger_effects=abc\nPPSA99999.vibration=80\n"
+		           "PPSA99999.map.South=Circle\nPPSA99999.receiver_mono=1\n",
+		           f);
+		std::fclose(f);
+	}
+	const auto read_file = [&] {
+		std::string s = "\n";
+		FILE*       f = std::fopen(file.c_str(), "r");
+		Check(f != nullptr, "the profile was not written");
+		for (int c; (c = std::fgetc(f)) != EOF;) {
+			s += static_cast<char>(c);
+		}
+		std::fclose(f);
+		return s;
+	};
+	const auto has = [&](const std::string& s, const char* line) {
+		return s.find(std::string("\n") + line + "\n") != std::string::npos;
+	};
+	setenv("KYTY_PAD_PROFILES", dir.c_str(), 1);
+	setenv("KYTY_MENU_SETTINGS", "/nonexistent/menu/PPSA07631", 1);
+	Profiles::ResetForTests();
+	Profiles::NotePad(41, 0x28de, 0x1302, SDL_GAMEPAD_TYPE_STANDARD);
+	Check(Profiles::StrengthPercent(41, S::Vibration) == 30 && Profiles::StrengthPercentIn(41, S::Vibration, true) == 30 &&
+	          Profiles::StrengthPercentIn(41, S::Vibration, false) == 50,
+	      "this game's vibration line did not win over the line for every game");
+	Check(GetPadSettingScale(Setting::VibrationIntensity, 41) == 0.30f, "the pad's scale did not use this game's line");
+	Check(Profiles::StrengthPercent(41, S::SpeakerVolume) == 12, "a key without a game line lost the line for every game");
+	Check(Profiles::StrengthPercent(41, S::TriggerEffects) == -1, "an invalid game line was not ignored");
+	Check(Profiles::OptionValue(41, O::GripSpeaker) == 1 && Profiles::OptionValueIn(41, O::GripSpeaker, false) == 0,
+	      "this game's switch did not win over the line for every game");
+	Check(Profiles::OptionValue(41, O::ReceiverMono) == -1, "another game's switch applied to this game");
+	// Each layer on its own (the menu's "Applies to" scope); the plain setter is the line for every game.
+	Profiles::SetStrengthPercentIn(41, S::Vibration, true, 40);
+	Profiles::SetStrengthPercent(41, S::SpeakerVolume, 25);
+	Check(Profiles::StrengthPercent(41, S::Vibration) == 40 &&
+	          Profiles::StrengthPercentIn(41, S::Vibration, false) == 50 &&
+	          Profiles::StrengthPercentIn(41, S::SpeakerVolume, true) == -1 &&
+	          Profiles::StrengthPercent(41, S::SpeakerVolume) == 25,
+	      "a setter changed the wrong layer");
+	Profiles::SetStrengthPercentIn(41, S::Vibration, true, -1);
+	Check(Profiles::StrengthPercent(41, S::Vibration) == 50 && Profiles::StrengthPercentIn(41, S::Vibration, true) == -1,
+	      "removing this game's line did not hand back to the line for every game");
+	Profiles::SetStrengthPercentIn(41, S::TrackpadClick, true, 999);
+	Profiles::SetOptionValueIn(41, O::GripSpeaker, true, 0);
+	Check(Profiles::StrengthPercent(41, S::TrackpadClick) == 200 && Profiles::OptionValueIn(41, O::GripSpeaker, true) == 0,
+	      "a game line was not set or not bounded");
+	auto s = read_file();
+	Check(has(s, "vibration=50") && has(s, "speaker_volume=25") && has(s, "grip_speaker=0") &&
+	          has(s, "PPSA07631.trackpad_click=200") && has(s, "PPSA07631.grip_speaker=0") &&
+	          s.find("PPSA07631.vibration") == std::string::npos && s.find("PPSA07631.trigger_effects") == std::string::npos,
+	      "the rewritten file does not hold this game's lines as set");
+	Check(has(s, "PPSA99999.vibration=80") && has(s, "PPSA99999.map.South=Circle") && has(s, "PPSA99999.receiver_mono=1"),
+	      "another game's lines were not kept");
+	// Read back.
+	Profiles::ResetForTests();
+	Profiles::NotePad(41, 0x28de, 0x1302, SDL_GAMEPAD_TYPE_STANDARD);
+	Check(Profiles::StrengthPercent(41, S::TrackpadClick) == 200 && Profiles::StrengthPercent(41, S::Vibration) == 50 &&
+	          Profiles::OptionValue(41, O::GripSpeaker) == 0,
+	      "the saved game lines did not read back");
+	// No title: game lines do not apply, cannot be set, and are kept.
+	unsetenv("KYTY_MENU_SETTINGS");
+	Profiles::ResetForTests();
+	Profiles::NotePad(41, 0x28de, 0x1302, SDL_GAMEPAD_TYPE_STANDARD);
+	Check(Profiles::StrengthPercent(41, S::TrackpadClick) == -1 && Profiles::OptionValue(41, O::GripSpeaker) == 0,
+	      "a game's line applied without a title");
+	Profiles::SetStrengthPercentIn(41, S::Vibration, true, 70);
+	Check(Profiles::StrengthPercentIn(41, S::Vibration, true) == -1, "a game line was set without a title");
+	Profiles::SetStrengthPercent(41, S::SpeakerVolume, 42);
+	s = read_file();
+	Check(has(s, "speaker_volume=42") && has(s, "PPSA07631.trackpad_click=200") && has(s, "PPSA99999.vibration=80"),
+	      "game lines were lost when the file was rewritten without a title");
+	Profiles::ResetForTests();
+	unsetenv("KYTY_PAD_PROFILES");
+	(void)std::system(("rm -rf " + dir).c_str());
+}
+
 void TestSplitTrackpads() {
 	Controller controller;
 	PadData    data {};
@@ -1034,6 +1123,7 @@ int main() {
 	TestTouchWithoutClick();
 	TestSplitTrackpads();
 	TestTrackpadClickFeedback();
+	TestPerGameStrengths();
 	TestGripsBusyStopsRumble();
 	TestMultiplayerRouting();
 	TestDedicatedKeyboardOutputs();

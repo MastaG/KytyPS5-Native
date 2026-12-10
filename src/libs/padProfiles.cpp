@@ -62,13 +62,21 @@ constexpr size_t kMaxProfiles   = 16;
 constexpr size_t kMaxMapLines   = 64;
 constexpr size_t kMaxOtherLines = 1024;
 
+using Strengths = std::array<int, static_cast<size_t>(Strength::Count)>;
+using Options   = std::array<int, static_cast<size_t>(Option::Count)>;
+
+template <typename A>
+A Unset() {
+	A a {};
+	a.fill(-1);
+	return a;
+}
+
 struct Profile {
-	std::array<int, static_cast<size_t>(Strength::Count)> strength {-1, -1, -1, -1};
-	std::array<int, static_cast<size_t>(Option::Count)>   option = [] {
-		std::array<int, static_cast<size_t>(Option::Count)> a {};
-		a.fill(-1);
-		return a;
-	}();
+	Strengths strength       = Unset<Strengths>(); // every game; -1: no line
+	Options   option         = Unset<Options>();
+	Strengths title_strength = Unset<Strengths>(); // this game ("<title>.<key>" lines)
+	Options   title_option   = Unset<Options>();
 	std::map<std::string, std::string, std::less<>>        all;   // source -> target, every game
 	std::map<std::string, std::string, std::less<>>        title; // source -> target, this game
 	std::map<std::string, std::string, std::less<>>        shipped; // source -> target, this game, shipped (read-only)
@@ -190,12 +198,22 @@ Profile Load(const std::string& kind) {
 		const std::string_view key(line.data(), eq);
 		const std::string      value = line.substr(eq + 1);
 		bool                   used  = false;
+		// "<title>.<key>": this game's strength or switch. Other games' lines fall through to other.
+		std::string_view setting  = key;
+		bool             for_game = false;
+		if (!title.empty() && key.size() > title.size() + 1 && key.substr(0, title.size()) == title &&
+		    key[title.size()] == '.') {
+			setting  = key.substr(title.size() + 1);
+			for_game = true;
+		}
+		auto& strength = for_game ? p.title_strength : p.strength;
+		auto& option   = for_game ? p.title_option : p.option;
 		for (size_t i = 0; i < kStrengthKeys.size(); i++) {
-			if (key == kStrengthKeys[i]) {
+			if (setting == kStrengthKeys[i]) {
 				char*      end = nullptr;
 				const long v   = std::strtol(value.c_str(), &end, 10);
 				if (end != value.c_str() && *end == '\0' && v >= 0 && v <= kStrengthMax[i]) {
-					p.strength[i] = static_cast<int>(v);
+					strength[i] = static_cast<int>(v);
 				} else {
 					std::fprintf(stderr, "pad: %s: '%s' ignored (0-%d)\n", kind.c_str(), line.c_str(), kStrengthMax[i]);
 				}
@@ -203,9 +221,9 @@ Profile Load(const std::string& kind) {
 			}
 		}
 		for (size_t i = 0; i < kOptionKeys.size(); i++) {
-			if (key == kOptionKeys[i]) {
+			if (setting == kOptionKeys[i]) {
 				if (value == "0" || value == "1") {
-					p.option[i] = value[0] - '0';
+					option[i] = value[0] - '0';
 				} else {
 					std::fprintf(stderr, "pad: %s: '%s' ignored (0 or 1)\n", kind.c_str(), line.c_str());
 				}
@@ -227,6 +245,13 @@ Profile Load(const std::string& kind) {
 		} else if (p.other.size() < kMaxOtherLines) {
 			p.other.push_back(line);
 		}
+	}
+	const int game_lines =
+	    static_cast<int>(std::count_if(p.title_strength.begin(), p.title_strength.end(), [](int v) { return v >= 0; }) +
+	                     std::count_if(p.title_option.begin(), p.title_option.end(), [](int v) { return v >= 0; }));
+	if (game_lines > 0) {
+		std::fprintf(stderr, "pad: %s: per-game strengths and switches for %s: %d line(s)\n", kind.c_str(), title.c_str(),
+		             game_lines);
 	}
 	return p;
 }
@@ -258,8 +283,21 @@ void Save(const std::string& kind, const Profile& p) {
 	for (const auto& [source, target]: p.all) {
 		std::fprintf(f, "map.%s=%s\n", source.c_str(), target.c_str());
 	}
+	const auto& title = TitleStore();
+	if (!title.empty()) {
+		for (size_t i = 0; i < kStrengthKeys.size(); i++) {
+			if (p.title_strength[i] >= 0) {
+				std::fprintf(f, "%s.%s=%d\n", title.c_str(), kStrengthKeys[i], p.title_strength[i]);
+			}
+		}
+		for (size_t i = 0; i < kOptionKeys.size(); i++) {
+			if (p.title_option[i] >= 0) {
+				std::fprintf(f, "%s.%s=%d\n", title.c_str(), kOptionKeys[i], p.title_option[i]);
+			}
+		}
+	}
 	for (const auto& [source, target]: p.title) {
-		std::fprintf(f, "%s.map.%s=%s\n", TitleStore().c_str(), source.c_str(), target.c_str());
+		std::fprintf(f, "%s.map.%s=%s\n", title.c_str(), source.c_str(), target.c_str());
 	}
 	for (const auto& line: p.other) {
 		std::fprintf(f, "%s\n", line.c_str());
@@ -285,6 +323,29 @@ Profile* ProfileOf(int id) {
 void Changed(int id, const Profile& p) {
 	Save(g_pad_kinds[id], p);
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+// Caller holds g_mutex. This game's line when there is one, else the line for every game.
+template <typename A>
+int Effective(const A& title, const A& all, size_t i) {
+	return title[i] >= 0 ? title[i] : all[i];
+}
+
+// Caller holds g_mutex. title: this game's layer (refused without a title), else the layer for every game.
+void SetStrengthLocked(int id, Profile& p, size_t i, bool title, int percent) {
+	if (title && TitleStore().empty()) {
+		return;
+	}
+	(title ? p.title_strength : p.strength)[i] = percent < 0 ? -1 : std::min(percent, kStrengthMax[i]);
+	Changed(id, p);
+}
+
+void SetOptionLocked(int id, Profile& p, size_t i, bool title, int value) {
+	if (title && TitleStore().empty()) {
+		return;
+	}
+	(title ? p.title_option : p.option)[i] = value < 0 ? -1 : std::min(value, 1);
+	Changed(id, p);
 }
 
 } // namespace
@@ -357,7 +418,7 @@ const std::string& Title() {
 int StrengthPercent(int id, Strength strength) {
 	std::scoped_lock lock(g_mutex);
 	const auto*      p = ProfileOf(id);
-	return p != nullptr ? p->strength[static_cast<size_t>(strength)] : -1;
+	return p != nullptr ? Effective(p->title_strength, p->strength, static_cast<size_t>(strength)) : -1;
 }
 
 void SetStrengthPercent(int id, Strength strength, int percent) {
@@ -366,15 +427,26 @@ void SetStrengthPercent(int id, Strength strength, int percent) {
 	if (p == nullptr) {
 		return;
 	}
-	const auto i = static_cast<size_t>(strength);
-	p->strength[i] = percent < 0 ? -1 : std::min(percent, kStrengthMax[i]);
-	Changed(id, *p);
+	SetStrengthLocked(id, *p, static_cast<size_t>(strength), false, percent);
+}
+
+int StrengthPercentIn(int id, Strength strength, bool title) {
+	std::scoped_lock lock(g_mutex);
+	const auto*      p = ProfileOf(id);
+	return p != nullptr ? (title ? p->title_strength : p->strength)[static_cast<size_t>(strength)] : -1;
+}
+
+void SetStrengthPercentIn(int id, Strength strength, bool title, int percent) {
+	std::scoped_lock lock(g_mutex);
+	if (auto* p = ProfileOf(id); p != nullptr) {
+		SetStrengthLocked(id, *p, static_cast<size_t>(strength), title, percent);
+	}
 }
 
 int OptionValue(int id, Option option) {
 	std::scoped_lock lock(g_mutex);
 	const auto*      p = ProfileOf(id);
-	return p != nullptr ? p->option[static_cast<size_t>(option)] : -1;
+	return p != nullptr ? Effective(p->title_option, p->option, static_cast<size_t>(option)) : -1;
 }
 
 void SetOptionValue(int id, Option option, int value) {
@@ -383,8 +455,20 @@ void SetOptionValue(int id, Option option, int value) {
 	if (p == nullptr) {
 		return;
 	}
-	p->option[static_cast<size_t>(option)] = value < 0 ? -1 : std::min(value, 1);
-	Changed(id, *p);
+	SetOptionLocked(id, *p, static_cast<size_t>(option), false, value);
+}
+
+int OptionValueIn(int id, Option option, bool title) {
+	std::scoped_lock lock(g_mutex);
+	const auto*      p = ProfileOf(id);
+	return p != nullptr ? (title ? p->title_option : p->option)[static_cast<size_t>(option)] : -1;
+}
+
+void SetOptionValueIn(int id, Option option, bool title, int value) {
+	std::scoped_lock lock(g_mutex);
+	if (auto* p = ProfileOf(id); p != nullptr) {
+		SetOptionLocked(id, *p, static_cast<size_t>(option), title, value);
+	}
 }
 
 std::string Target(int id, std::string_view source) {
