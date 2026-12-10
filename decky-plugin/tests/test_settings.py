@@ -60,7 +60,7 @@ class Launch(unittest.TestCase):
         main.VBLANK_DIR, main.VBLANK_DEFAULT = os.path.join(root, "vblank"), os.path.join(root, "vblank-default")
         main.PACKAGE_SHARE = os.path.join(root, "share")
         here = os.path.join(root, "kyty")
-        main._kyty = lambda: {"dir": here}
+        main._kyty = lambda: {"dir": here, "emulator": os.path.join(here, "kyty_emulator")}
         for d in ("kyty/title-profiles", "kyty/title-defaults", "share/title-defaults", "menu", "env", "vblank", "hdr"):
             os.makedirs(os.path.join(root, d))
         self.root = root
@@ -260,6 +260,34 @@ class Launch(unittest.TestCase):
         self.assertEqual(main._launch_settings("PPSA26344", "01.000.000")["preset"], "dynamic")
         self.assertTrue(asyncio.run(p.set_upscale_output("PPSA00001", "default"))["ok"])
         self.assertFalse(os.path.exists(os.path.join(main.MENU_DIR, "PPSA00001")))
+
+    def test_fsr3(self):
+        cfg = os.path.join(self.root, "bin")
+        os.makedirs(cfg)
+        emu = os.path.join(cfg, "kyty_emulator")
+        with open(emu, "wb") as f:
+            f.write(b"old\0")
+        saved, main._emulator = main._emulator, (lambda: emu)
+        self.addCleanup(setattr, main, "_emulator", saved)
+        ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
+        self.addCleanup(setattr, main, "_ids", ids)
+        s = main._launch_settings("PPSA00001", "")
+        self.assertEqual((s["fsr3_supported"], s["sharpness_supported"], s["sharpness"]), (False, False, "default"))
+        p = main.Plugin()
+        self.assertFalse(asyncio.run(p.set_upscaler("PPSA00001", "fsr3"))["ok"])  # older Kyty
+        with open(emu, "ab") as f:
+            f.write(b"FSR 3.1 (Kyty)\0")
+        os.utime(emu, ns=(1, 2))
+        self.put("kyty/kytyps5-run.sh", "if k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALER_SHARPNESS')")
+        self.assertTrue(asyncio.run(p.set_upscaler("PPSA00001", "fsr3"))["ok"])
+        self.assertTrue(asyncio.run(p.set_upscaler_sharpness("PPSA00001", "0.3"))["ok"])
+        for bad in ("1.5", "0.35", "on"):
+            self.assertFalse(asyncio.run(p.set_upscaler_sharpness("PPSA00001", bad))["ok"], bad)
+        s = main._launch_settings("PPSA00001", "")
+        self.assertEqual((s["fsr3_supported"], s["sharpness_supported"], s["upscaler"], s["sharpness"]), (True, True, "fsr3", "0.3"))
+        self.put("menu/PPSA00001", "KYTY_UPSCALER_SHARPNESS=1.5\n")
+        self.assertEqual(main._launch_settings("PPSA00001", "")["sharpness"], "default")
+        self.assertEqual((main.SHARPNESS[0], main.SHARPNESS[1], main.SHARPNESS[-1]), ("off", "0.0", "1.0"))
 
     def test_vblank_default_screen(self):
         ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())

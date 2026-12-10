@@ -34,6 +34,7 @@ import {
   setPresentMode,
   setUpscaler,
   setUpscaleOutput,
+  setUpscalerSharpness,
   setUpscalePreset,
   setVblank,
   toast,
@@ -66,6 +67,7 @@ const UPSCALER_NAMES: Record<string, string> = {
   game: "Game default",
   hlx_fsr4: "HLX FSR 4",
   hlx_dlss_e: "HLX DLSS",
+  fsr3: "FSR 3.1 (Kyty)",
 };
 
 // KYTY_FLIP_RATE: how many vblanks a frame stays at least, at the game's refresh rate.
@@ -486,7 +488,7 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
   const renderRow = () => {
     if (game.preset_supported) {
       const up = game.upscaler === "default" ? game.upscaler_default : game.upscaler;
-      const hlx = up.startsWith("hlx_");
+      const hlx = up.startsWith("hlx_") || up === "fsr3"; // an upscaler of Kyty's: HLX's or FSR 3.1
       const gta = game.title_id === "PPSA38500";
       const yotei = game.title_id === "PPSA26344";
       const name = (p: string) => (gta && GTA_PRESETS[p]) || PRESET_NAMES[p] || p;
@@ -518,7 +520,7 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
               : "The size the game renders at before it is upscaled. Presets above the game's default give a sharper " +
                 "picture at a lower frame rate. ") +
             "Sizes below the PS5's give a softer picture for a higher frame rate, if you want that. " +
-            (hlx ? "With an HLX upscaler this is the size it upscales from. " : "") +
+            (hlx ? "With an HLX upscaler or FSR 3.1 (Kyty) this is the size it upscales from. " : "") +
             "Takes effect when the game is started again" +
             envNote("KYTY_UPSCALE_PRESET")
           }
@@ -547,7 +549,8 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
     if (!game.output_supported) return null;
     const up = game.upscaler === "default" ? game.upscaler_default : game.upscaler;
     const hlx = up.startsWith("hlx_") && game.upscaler_supported;
-    const offered = hlx ? game.outputs_hlx : game.outputs_game;
+    const fsr3 = up === "fsr3";
+    const offered = hlx ? game.outputs_hlx : fsr3 ? [] : game.outputs_game;
     const options = [
       { data: "default", label: hlx ? "3840x2160 (4K, default)" : "3840x2160 (4K, the game's own)" },
       ...offered.map((h) => ({ data: h, label: OUTPUT_NAMES[h] || h })),
@@ -561,9 +564,11 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
           (hlx
             ? "The size HLX upscales to; the screen shows it scaled. Smaller costs less GPU time and looks softer. " +
               "Only with a fixed render resolution (not Dynamic). "
-            : offered.length
-              ? "The output size the game is told of; it sizes its frame for it. "
-              : "1080p not checked for this game yet. ") +
+            : fsr3
+              ? "FSR 3.1 (Kyty) upscales to 4K; other output sizes are not offered for it. "
+              : offered.length
+                ? "The output size the game is told of; it sizes its frame for it. "
+                : "1080p not checked for this game yet. ") +
           "Takes effect when the game is started again" +
           envNote("KYTY_UPSCALE_OUTPUT")
         }
@@ -625,13 +630,17 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
           label="Upscaler"
           description={
             "Renders the game smaller and upscales it to the output. HLX needs its helper files (HLX DLSS also " +
-            "its one-time DLSS setup); without them the game default upscaler runs. The in-game menu (Upscaling page) " +
+            "its one-time DLSS setup); without them the game default upscaler runs. " +
+            (game.fsr3_supported ? "FSR 3.1 (Kyty) is AMD's FSR 3.1 run by Kyty itself, with no helper files. " : "") +
+            "The in-game menu (Upscaling page) " +
             "changes this too: the last change wins. Applies from the game's next start" +
             envNote("KYTY_UPSCALER")
           }
           rgOptions={[
             { data: "default", label: `Default (${upscalerName(game.upscaler_default)})` },
-            ...Object.keys(UPSCALER_NAMES).map((data) => ({ data, label: upscalerName(data) })),
+            ...Object.keys(UPSCALER_NAMES)
+              .filter((data) => data !== "fsr3" || game.fsr3_supported || game.upscaler === "fsr3")
+              .map((data) => ({ data, label: upscalerName(data) })),
           ]}
           selectedOption={game.upscaler}
           onChange={(option) => apply({ upscaler: option.data }, () => setUpscaler(game.title_id, option.data))}
@@ -641,6 +650,25 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
           label="Upscaler"
           description={`Tested for version ${game.upscaler_versions.join(", ")}; this copy is ${game.version || "of another version"}`}
           focusable
+        />
+      ) : null}
+      {game.upscaler_supported && game.sharpness_supported &&
+      (game.upscaler === "default" ? game.upscaler_default : game.upscaler) === "fsr3" ? (
+        <DropdownItem
+          label="Sharpening"
+          description={
+            "FSR 3.1 (Kyty)'s sharpening (RCAS). The game's choice is what the game itself asks for (off for the TAA " +
+            "games). The in-game menu (Upscaling page) changes this too: the last change wins. Applies from the " +
+            "game's next start" +
+            envNote("KYTY_UPSCALER_SHARPNESS")
+          }
+          rgOptions={[
+            { data: "default", label: "The game's" },
+            { data: "off", label: "Off" },
+            ...Array.from({ length: 11 }, (_, i) => `${Math.floor(i / 10)}.${i % 10}`).map((v) => ({ data: v, label: v })),
+          ]}
+          selectedOption={game.sharpness}
+          onChange={(option) => apply({ sharpness: option.data }, () => setUpscalerSharpness(game.title_id, option.data))}
         />
       ) : null}
       {renderRow()}

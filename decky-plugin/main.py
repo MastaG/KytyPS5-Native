@@ -282,7 +282,13 @@ def _in_config(path):
 
 # The wrapper reads KYTY_POSTFX_* from the menu file since the postfx change; an older one ignores them there.
 POSTFX_MARKER = "k.startswith('KYTY_POSTFX_')"
-UPSCALERS = ("game", "hlx_fsr4", "hlx_dlss_e")
+UPSCALERS = ("game", "hlx_fsr4", "hlx_dlss_e", "fsr3")  # fsr3: FidelityFX FSR 3.1 in Kyty itself (no HLX files)
+# A kyty_emulator with FSR 3.1 (Kyty) holds its menu name; an older one does not know "fsr3".
+FSR3_MARK = b"FSR 3.1 (Kyty)"
+# KYTY_UPSCALER_SHARPNESS (FSR 3.1 (Kyty) only): "off" or RCAS sharpness 0.0..1.0 in tenths, as Kyty's menu writes it;
+# none: the game's own choice. The wrapper reads it from the menu file with the FSR 3.1 change.
+SHARPNESS = ("off",) + tuple(f"{i // 10}.{i % 10}" for i in range(11))
+SHARPNESS_WRAPPER_MARK = "'KYTY_UPSCALER_SHARPNESS'"
 # KYTY_FLIP_RATE: "title" the game's own rate, 0 a flip every vblank, 1 every second, 2 every third.
 FLIP_RATES = ("title", "0", "1", "2")
 # Render presets that fix the render size (a profile's runtime.taa.startup_render_presets): quality is the game's own
@@ -1626,14 +1632,18 @@ def _launch_settings(tid, version):
         "upscaler": menu.get("KYTY_UPSCALER") if menu.get("KYTY_UPSCALER") in UPSCALERS else "default",
         "upscaler_default": defaults.get("upscaler") if defaults.get("upscaler") in UPSCALERS else "game",
         "upscaler_supported": tid == "PPSA26344" or version in versions,
+        # FSR 3.1 (Kyty) is offered with a Kyty that has it, its sharpening with a wrapper that passes it.
+        "fsr3_supported": _binary_has(_emulator(), FSR3_MARK),
+        "sharpness_supported": _wrapper_has(SHARPNESS_WRAPPER_MARK),
+        "sharpness": menu.get("KYTY_UPSCALER_SHARPNESS") if menu.get("KYTY_UPSCALER_SHARPNESS") in SHARPNESS else "default",
         # "TAA" or "FSR3": what the game's own upscaler ("Game default") is, as Kyty's Home menu shows it.
         "upscaler_game_kind": _upscaler_kind(tid, version),
         "upscaler_versions": versions,
         "flip_rate": menu.get("KYTY_FLIP_RATE") if menu.get("KYTY_FLIP_RATE") in FLIP_RATES else "default",
         "flip_rate_default": flip_default if flip_default in FLIP_RATES else "title",
         "refresh_hz": int(hz),
-        "env_sets": {k: env[k] for k in ("KYTY_UPSCALER", "KYTY_FLIP_RATE", "KYTY_UPSCALE_PRESET", "KYTY_UPSCALE_OUTPUT")
-                     if k in env},
+        "env_sets": {k: env[k] for k in ("KYTY_UPSCALER", "KYTY_FLIP_RATE", "KYTY_UPSCALE_PRESET", "KYTY_UPSCALE_OUTPUT",
+                                         "KYTY_UPSCALER_SHARPNESS") if k in env},
         # The render size of a game whose profile has render presets: the player's choice in the menu file
         # ("default": none, the game's own size with its own TAA; title-defaults' preset with HLX). The wrapper
         # reads it from the menu file since 2026-12-10 (6ff5cffff); an older one ignores it there.
@@ -2796,6 +2806,8 @@ class Plugin:
         """The game's upscaler, in the in-game menu's file; "default": none there (title-defaults decide)."""
         if upscaler not in UPSCALERS + ("default",) or not _title_ok(title_id):
             return {"ok": False, "log": "not an upscaler of a game"}
+        if upscaler == "fsr3" and not await asyncio.to_thread(_binary_has, _emulator(), FSR3_MARK):
+            return {"ok": False, "log": "the Kyty in use has no FSR 3.1 (Kyty)"}
         try:
             await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_UPSCALER",
                                     None if upscaler == "default" else upscaler)
@@ -2942,6 +2954,18 @@ class Plugin:
         try:
             await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_UPSCALE_OUTPUT",
                                     None if output == "default" else output)
+        except OSError as e:
+            decky.logger.exception("menu file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_upscaler_sharpness(self, title_id, sharpness):
+        """FSR 3.1 (Kyty)'s sharpening, in the in-game menu's file; "default": none there (the game's choice)."""
+        if sharpness not in SHARPNESS + ("default",) or not _title_ok(title_id):
+            return {"ok": False, "log": "not a sharpness of a game"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_UPSCALER_SHARPNESS",
+                                    None if sharpness == "default" else sharpness)
         except OSError as e:
             decky.logger.exception("menu file")
             return {"ok": False, "log": str(e)}

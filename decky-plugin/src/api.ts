@@ -120,6 +120,11 @@ export interface GameInfo {
   output_supported: boolean;
   outputs_hlx: string[];
   outputs_game: string[];
+  // FSR 3.1 (Kyty): offered with a Kyty that has it; its sharpening (KYTY_UPSCALER_SHARPNESS in the menu file,
+  // "default" when none: the game's choice, else off | 0.0 .. 1.0) with a wrapper that passes it.
+  fsr3_supported: boolean;
+  sharpness_supported: boolean;
+  sharpness: string;
   // What the game's own upscaler is, from its upscaler profile: "TAA", "FSR3", or "" (not known).
   upscaler_game_kind: string;
   // Post-processing: the wrapper reads KYTY_POSTFX_* from the menu file; those lines, the env file's, a LUT file.
@@ -254,6 +259,7 @@ export const setGraphicsValue = callable<[titleId: string, key: string | null, v
 );
 // key null: every KYTY_POSTFX_ line of the game (Reset); value null or neutral: no line.
 export const setPostfx = callable<[titleId: string, key: string | null, value: number | null], Result>("set_postfx");
+export const setUpscalerSharpness = callable<[titleId: string, sharpness: string], Result>("set_upscaler_sharpness");
 export const setUpscaleOutput = callable<[titleId: string, output: string], Result>("set_upscale_output");
 export const setUpscalePreset = callable<[titleId: string, preset: string], Result>("set_upscale_preset");
 export const setShortcutGames = callable<[shortcuts: { path: string; appid: number }[]], Result>("set_shortcut_games");
