@@ -119,6 +119,9 @@ enum class Setting { SpeakerVolume, VibrationIntensity, TriggerEffectIntensity }
 
 void  CycleSetting(Setting setting);
 float GetSettingScale(Setting setting);
+// The scale for pad `pad_id`: its controller profile's strength when it has one (libs/padProfiles.h), else the global
+// setting above.
+float GetPadSettingScale(Setting setting, int pad_id);
 
 int  PadCheckHandle(int handle);
 bool PadInitialized();

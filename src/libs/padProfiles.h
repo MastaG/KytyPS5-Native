@@ -1,0 +1,86 @@
+#ifndef EMULATOR_INCLUDE_EMULATOR_LIBS_PADPROFILES_H_
+#define EMULATOR_INCLUDE_EMULATOR_LIBS_PADPROFILES_H_
+
+#include <SDL3/SDL_gamepad.h>
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+// Controller profiles: settings and button mapping per kind of controller (all Steam Controllers, all DualSenses, all
+// Xbox pads, or one USB id), kept in ~/.config/KytyPS5-Native/controllers/<kind> and changed from the Home menu.
+//
+// File format, a line each (the menu writes it; it can be edited by hand while no game runs):
+//   vibration=30                     rumble and haptics strength in percent; absent: the global setting
+//   trigger_effects=66               adaptive trigger strength in percent (DualSense)
+//   speaker_volume=12                controller speaker volume in percent (DualSense; 100 is the PS5 slider's middle)
+//   map.LeftPaddle1=L2               for every game: this source (keymap source names) gives this control
+//   PPSA07631.map.LeftTrigger=L2@128 for one game, over the line for every game. @0-255: the L2 / R2 value
+//   PPSA07631.map.Misc1=Disabled     the source does nothing
+// A source without a line keeps the keymap's entry (Pad: lines in the emulator config). Lines of other games are kept
+// as they are when the menu rewrites the file.
+//
+// The game is the basename of KYTY_MENU_SETTINGS (the run script's ~/.config/KytyPS5-Native/menu/<title id>). Without
+// it, mappings for one game are not offered. KYTY_PAD_PROFILES overrides the directory (tests).
+
+namespace Libs::Controller::PadProfiles {
+
+enum class Strength { Vibration, TriggerEffects, SpeakerVolume, Count };
+
+// The kind a pad belongs to: "steam" (Valve, USB vendor 28DE), "dualsense" (SDL's PS5 type), "xbox" (SDL's Xbox 360
+// and Xbox One types), else "usb-vvvv-pppp".
+std::string KindFor(uint16_t vendor, uint16_t product, SDL_GamepadType type);
+// The menu's name for a kind: "Steam Controllers", "DualSense controllers", ...
+std::string KindLabel(std::string_view kind);
+
+// A pad connects (its kind is known from then on, and its profile is read) or disconnects.
+void NotePad(int id, uint16_t vendor, uint16_t product, SDL_GamepadType type);
+void ForgetPad(int id);
+// "" when the pad has not been noted.
+std::string PadKind(int id);
+
+// The game's title id, "" when unknown.
+const std::string& Title();
+
+// Percent for the pad's kind, -1: the global setting.
+int  StrengthPercent(int id, Strength strength);
+void SetStrengthPercent(int id, Strength strength, int percent);
+
+// The mapping of one source (a keymap source name): the line for this game over the line for every game. "" when
+// neither has one (the keymap's entry).
+std::string Target(int id, std::string_view source);
+// The line in one layer only (this game: title true), "" when there is none.
+std::string TargetIn(int id, std::string_view source, bool title);
+// Sets (target non-empty) or removes the line in one layer, and saves the file.
+void SetTarget(int id, std::string_view source, bool title, std::string_view target);
+// Removes every mapping line of one layer, and saves the file.
+void ResetMapping(int id, bool title);
+// True when the pad's kind has any mapping line, in either layer.
+bool HasMapping(int id);
+
+// Goes up on every change, for caches and the menu.
+uint64_t Revision();
+
+// Tests: forget every pad and profile, read the environment again.
+void ResetForTests();
+
+// The menu's lists. Sources: keymap source names with the SDL button or axis they come from (only those the pad has
+// are offered). Targets: what a source can give; "" is the keymap's entry.
+struct SourceInfo {
+	const char*       name;
+	const char*       label;
+	SDL_GamepadButton button; // SDL_GAMEPAD_BUTTON_INVALID for a trigger
+	SDL_GamepadAxis   axis;   // SDL_GAMEPAD_AXIS_INVALID for a button
+};
+struct TargetInfo {
+	const char* target;
+	const char* label;
+};
+extern const SourceInfo kSources[];
+extern const int        kSourceCount;
+extern const TargetInfo kTargets[];
+extern const int        kTargetCount;
+
+} // namespace Libs::Controller::PadProfiles
+
+#endif /* EMULATOR_INCLUDE_EMULATOR_LIBS_PADPROFILES_H_ */

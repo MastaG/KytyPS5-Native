@@ -332,6 +332,9 @@ int GetActiveControllerIdForUser(int) {
 float GetSettingScale(Setting setting) {
 	return setting == Setting::SpeakerVolume ? speaker_scale : vibration_scale;
 }
+float GetPadSettingScale(Setting setting, int) {
+	return GetSettingScale(setting);
+}
 } // namespace Libs::Controller
 
 // No Steam Controller (2026) grips here (steamGripHaptics.cpp is not linked).

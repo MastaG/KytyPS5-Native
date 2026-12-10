@@ -17,6 +17,7 @@
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "libs/padData.h"
+#include "libs/padProfiles.h"
 
 #include <algorithm>
 #include <array>
@@ -448,6 +449,18 @@ void CycleSetting(Setting setting) {
 
 float GetSettingScale(Setting setting) {
 	return g_players[0] != nullptr ? g_players[0]->GetSettingScale(setting) : 1.0f;
+}
+
+float GetPadSettingScale(Setting setting, int pad_id) {
+	if (pad_id >= 0) {
+		const auto strength = setting == Setting::SpeakerVolume        ? PadProfiles::Strength::SpeakerVolume
+		                      : setting == Setting::VibrationIntensity ? PadProfiles::Strength::Vibration
+		                                                               : PadProfiles::Strength::TriggerEffects;
+		if (const int percent = PadProfiles::StrengthPercent(pad_id, strength); percent >= 0) {
+			return static_cast<float>(percent) / 100.0f;
+		}
+	}
+	return GetSettingScale(setting);
 }
 
 void GameController::CycleSetting(Setting setting) {
@@ -1096,7 +1109,7 @@ void GameController::ApplyVibration() {
 	const auto now = SDL_GetTicks();
 	const auto duration =
 	    m_vibration_until > now ? static_cast<uint32_t>(m_vibration_until - now) : 0;
-	const auto scale       = duration != 0 ? GetSettingScale(Setting::VibrationIntensity) : 0.0f;
+	const auto scale       = duration != 0 ? GetPadSettingScale(Setting::VibrationIntensity, m_active_id) : 0.0f;
 	const auto large_motor = Scale(m_vibration[0], scale);
 	const auto small_motor = Scale(m_vibration[1], scale);
 	// A Steam Controller (2026) whose grips play this player's haptics: its rumble would fight them meanwhile.
@@ -1192,7 +1205,7 @@ bool GameController::SendTriggerEffect(const PadTriggerEffectParam& param) {
 	}
 
 	DualSenseEffects effect {};
-	const auto       scale = GetSettingScale(Setting::TriggerEffectIntensity);
+	const auto       scale = GetPadSettingScale(Setting::TriggerEffectIntensity, m_active_id);
 	if ((param.trigger_mask & 0x01u) != 0) {
 		effect.enable_bits |= 0x08;
 		if (!trigger_effect_to_dualsense(param.command[0], effect.left_trigger, scale)) {
@@ -1403,6 +1416,9 @@ void Connect(int id) {
 		return;
 	}
 	g_pad_players.emplace_back(id, -1);
+	if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
+		PadProfiles::NotePad(id, SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad), SDL_GetGamepadType(pad));
+	}
 	RefreshPlayers();
 }
 
@@ -1412,6 +1428,7 @@ void Disconnect(int id) {
 	                                        [id](const auto& pad) { return pad.first == id && pad.second == 0; });
 	std::erase_if(g_pad_players, [id](const auto& pad) { return pad.first == id; });
 	PadForget(id);
+	PadProfiles::ForgetPad(id);
 	SteamGrip::Forget(id);
 	RefreshPlayers(had_player_one && PadFollowPromote(id));
 }

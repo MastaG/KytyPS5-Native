@@ -103,6 +103,7 @@ bool GetBooleanProperty(SDL_PropertiesID pad, const char* name, bool) {
 #define SDL_GetGamepadConnectionState Fake::GetGamepadConnectionState
 #define SDL_GetGamepadPowerInfo     Fake::GetGamepadPowerInfo
 #include "libs/controller.cpp"
+#include "libs/padProfiles.cpp"
 #undef SDL_GetTicks
 #undef SDL_GetGamepadFromID
 #undef SDL_GetGamepadType

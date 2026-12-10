@@ -8,23 +8,26 @@
 #include "graphics/presentation/videoOut.h"
 #include "common/emulatorConfig.h"
 #include "libs/controller.h"
+#include "libs/padProfiles.h"
 #include "imgui.h"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace Libs::Graphics {
 
 namespace {
 
-enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Controllers, ConfirmExit };
+enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Controllers, Pad, PadMapping, ConfirmExit };
 
 enum MainItem : int { ItemResume, ItemMonitoring, ItemUpscaling, ItemCheats, ItemControllers, ItemExit, MainItemCount };
 // Controllers page: one row per pad, the keyboard, Back.
@@ -45,8 +48,10 @@ enum UpscalingItem : int { UpItemUpscaler, UpItemFrameGen, UpItemFlipRate, UpIte
 enum ConfirmItem : int { ConfirmExitGame, ConfirmCancel, ConfirmItemCount };
 
 struct MenuState {
-	Page page     = Page::Closed;
-	int  selected = 0;
+	Page page      = Page::Closed;
+	int  selected  = 0;
+	int  pad       = -1;    // Pad and PadMapping pages: the pad's SDL joystick id
+	bool all_games = false; // PadMapping page: the layer for every game instead of this game's
 };
 
 std::mutex            g_mutex;
@@ -72,6 +77,8 @@ void SetState(MenuState state) {
 	g_open.store(state.page != Page::Closed, std::memory_order_release);
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
+
+int ItemCount(const MenuState& state);
 
 int ItemCount(Page page) {
     if (page == Page::Upscaling) {
@@ -100,8 +107,9 @@ int StepPlayer(int player, int step) {
     return -1;
 }
 
-// Controllers page: Cross on a pad's row makes it player 1, Left / Right moves it to another player; the pad keeps
-// that player until it disconnects. Cross or Left / Right on the keyboard row moves the keyboard.
+// Controllers page: Left / Right on a pad's row moves it to another player; the pad keeps that player until it
+// disconnects. Cross on a pad's row opens its page (Cross on its Player row makes it player 1). Cross or Left / Right
+// on the keyboard row moves the keyboard.
 void ActivateControllers(int selected, int step) {
     const PadRows rows = ReadPadRows();
     if (selected < rows.n) {
@@ -113,6 +121,145 @@ void ActivateControllers(int selected, int step) {
     } else if (selected == rows.Keyboard()) {
         Libs::Controller::CycleKeyboardPlayer();
     }
+}
+
+// A pad's page (Cross on its row of the Controllers page): its player, its kind's strengths and button mapping. The
+// strengths and the mapping belong to the kind (every Steam Controller, every DualSense, ...) and are saved at once
+// (libs/padProfiles.h).
+namespace Profiles = Libs::Controller::PadProfiles;
+enum class PadRow : uint8_t { Player, Vibration, Triggers, Speaker, Mapping, Back };
+constexpr int kVibrationSteps[] = {-1, 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
+constexpr int kTriggerSteps[]   = {-1, 0, 25, 50, 75, 100};
+constexpr int kSpeakerSteps[]   = {-1, 0, 5, 12, 25, 42, 70, 100, 150, 200};
+
+const Libs::Controller::PadEntry* FindPad(const PadRows& rows, int id) {
+	for (int i = 0; i < rows.n; i++) {
+		if (rows.pads[static_cast<size_t>(i)].id == id) {
+			return &rows.pads[static_cast<size_t>(i)];
+		}
+	}
+	return nullptr;
+}
+
+std::vector<PadRow> PadPageRows(int id) {
+	if (FindPad(ReadPadRows(), id) == nullptr) {
+		return {PadRow::Back}; // disconnected
+	}
+	std::vector<PadRow> rows {PadRow::Player, PadRow::Vibration};
+	if (Profiles::PadKind(id) == "dualsense") {
+		rows.push_back(PadRow::Triggers);
+		rows.push_back(PadRow::Speaker);
+	}
+	rows.push_back(PadRow::Mapping);
+	rows.push_back(PadRow::Back);
+	return rows;
+}
+
+// Mapping page rows: kScopeRow (this game / every game, when the game is known), indices into Profiles::kSources for
+// the buttons and triggers the pad has, kResetRow, kBackRow.
+constexpr int kScopeRow = -1;
+constexpr int kResetRow = -2;
+constexpr int kBackRow  = -3;
+std::vector<int> MappingRows(int id) {
+	std::vector<int> rows;
+	auto*            pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id));
+	if (pad != nullptr && !Profiles::PadKind(id).empty()) {
+		if (!Profiles::Title().empty()) {
+			rows.push_back(kScopeRow);
+		}
+		for (int i = 0; i < Profiles::kSourceCount; i++) {
+			const auto& source = Profiles::kSources[i];
+			if (source.button != SDL_GAMEPAD_BUTTON_INVALID ? SDL_GamepadHasButton(pad, source.button)
+			                                                : SDL_GamepadHasAxis(pad, source.axis)) {
+				rows.push_back(i);
+			}
+		}
+		rows.push_back(kResetRow);
+	}
+	rows.push_back(kBackRow);
+	return rows;
+}
+
+int ItemCount(const MenuState& state) {
+	if (state.page == Page::Pad) {
+		return static_cast<int>(PadPageRows(state.pad).size());
+	}
+	if (state.page == Page::PadMapping) {
+		return static_cast<int>(MappingRows(state.pad).size());
+	}
+	return ItemCount(state.page);
+}
+
+Profiles::Strength StrengthOf(PadRow row) {
+	return row == PadRow::Vibration ? Profiles::Strength::Vibration
+	       : row == PadRow::Triggers ? Profiles::Strength::TriggerEffects
+	                                 : Profiles::Strength::SpeakerVolume;
+}
+
+template <size_t N>
+int StepIn(const int (&steps)[N], int value, int step) {
+	int at = 0;
+	for (size_t i = 0; i < N; i++) {
+		if (steps[i] == value) {
+			at = static_cast<int>(i);
+		}
+	}
+	return steps[(at + step + static_cast<int>(N)) % static_cast<int>(N)];
+}
+
+void StepPadRow(int id, PadRow row, int step) {
+	if (row == PadRow::Player) {
+		const auto* e = FindPad(ReadPadRows(), id);
+		if (e != nullptr) {
+			const int player = step == 0 ? 0 : StepPlayer(e->player, step);
+			if (player >= 0) {
+				(void)Libs::Controller::PadAssign(id, player);
+			}
+		}
+	} else if (row == PadRow::Vibration || row == PadRow::Triggers || row == PadRow::Speaker) {
+		const auto strength = StrengthOf(row);
+		const int  value    = Profiles::StrengthPercent(id, strength);
+		const int  next     = row == PadRow::Vibration ? StepIn(kVibrationSteps, value, step == 0 ? 1 : step)
+		                      : row == PadRow::Triggers ? StepIn(kTriggerSteps, value, step == 0 ? 1 : step)
+		                                                : StepIn(kSpeakerSteps, value, step == 0 ? 1 : step);
+		Profiles::SetStrengthPercent(id, strength, next);
+	}
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+int TargetIndex(const std::string& target) {
+	for (int i = 0; i < Profiles::kTargetCount; i++) {
+		if (target == Profiles::kTargets[i].target) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+std::string TargetLabel(const std::string& target) {
+	const int i = TargetIndex(target);
+	return i >= 0 ? Profiles::kTargets[i].label : target;
+}
+
+void StepMappingRow(const MenuState& state, int row, int step) {
+	if (row == kScopeRow) {
+		MenuState next = state;
+		next.all_games = !state.all_games;
+		SetState(next);
+		return;
+	}
+	if (row == kResetRow) {
+		if (step == 0) {
+			Profiles::ResetMapping(state.pad, !state.all_games);
+		}
+	} else if (row >= 0) {
+		const char* source = Profiles::kSources[row].name;
+		const auto  at     = std::max(TargetIndex(Profiles::TargetIn(state.pad, source, !state.all_games)), 0);
+		const int   n      = Profiles::kTargetCount;
+		Profiles::SetTarget(state.pad, source, !state.all_games,
+		                    Profiles::kTargets[(at + (step == 0 ? 1 : step) + n) % n].target);
+	}
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
 std::string CheatMessage() {
@@ -221,6 +368,8 @@ void LeaveGame() {
 	SDL_PushEvent(&quit);
 }
 
+void Back(const MenuState& state);
+
 void Activate(const MenuState& state) {
 	if (state.page == Page::Main) {
 		switch (state.selected) {
@@ -238,10 +387,35 @@ void Activate(const MenuState& state) {
 		return;
 	}
 	if (state.page == Page::Controllers) {
-		if (state.selected >= ReadPadRows().Back()) {
+		const PadRows rows = ReadPadRows();
+		if (state.selected >= rows.Back()) {
 			SetState({Page::Main, ItemControllers});
+		} else if (state.selected < rows.n) {
+			SetState({Page::Pad, 0, rows.pads[static_cast<size_t>(state.selected)].id});
 		} else {
 			ActivateControllers(state.selected, 0);
+		}
+		return;
+	}
+	if (state.page == Page::Pad) {
+		const auto rows = PadPageRows(state.pad);
+		const auto row  = rows[static_cast<size_t>(std::clamp(state.selected, 0, static_cast<int>(rows.size()) - 1))];
+		if (row == PadRow::Back) {
+			Back(state);
+		} else if (row == PadRow::Mapping) {
+			SetState({Page::PadMapping, 0, state.pad, Profiles::Title().empty()});
+		} else {
+			StepPadRow(state.pad, row, 0);
+		}
+		return;
+	}
+	if (state.page == Page::PadMapping) {
+		const auto rows = MappingRows(state.pad);
+		const int  row  = rows[static_cast<size_t>(std::clamp(state.selected, 0, static_cast<int>(rows.size()) - 1))];
+		if (row == kBackRow) {
+			Back(state);
+		} else {
+			StepMappingRow(state, row, 0);
 		}
 		return;
 	}
@@ -281,6 +455,23 @@ void Back(const MenuState& state) {
         SetState({Page::Main, ItemControllers});
         return;
     }
+    if (state.page == Page::Pad) {
+        const PadRows rows = ReadPadRows();
+        int           at   = 0;
+        for (int i = 0; i < rows.n; i++) {
+            if (rows.pads[static_cast<size_t>(i)].id == state.pad) {
+                at = i;
+            }
+        }
+        SetState({Page::Controllers, at});
+        return;
+    }
+    if (state.page == Page::PadMapping) {
+        const auto rows = PadPageRows(state.pad);
+        const auto it   = std::find(rows.begin(), rows.end(), PadRow::Mapping);
+        SetState({Page::Pad, it != rows.end() ? static_cast<int>(it - rows.begin()) : 0, state.pad});
+        return;
+    }
     if (state.page == Page::Cheats) {
         SetState({Page::Main, ItemCheats});
     } else {
@@ -295,7 +486,7 @@ bool Navigate(int up_down, int left_right, bool accept, bool back) {
 		return false;
 	}
 	if (up_down != 0) {
-		const int count = ItemCount(state.page);
+		const int count = ItemCount(state);
 		state.selected  = (state.selected + up_down + count) % count;
 		SetState(state);
 	} else if (left_right != 0 && state.page == Page::Main && state.selected == ItemMonitoring) {
@@ -304,6 +495,16 @@ bool Navigate(int up_down, int left_right, bool accept, bool back) {
 		StepUpscaling(state.selected, left_right);
 	} else if (left_right != 0 && state.page == Page::Controllers) {
 		ActivateControllers(state.selected, left_right);
+	} else if (left_right != 0 && state.page == Page::Pad) {
+		const auto rows = PadPageRows(state.pad);
+		if (state.selected < static_cast<int>(rows.size())) {
+			StepPadRow(state.pad, rows[static_cast<size_t>(state.selected)], left_right);
+		}
+	} else if (left_right != 0 && state.page == Page::PadMapping) {
+		const auto rows = MappingRows(state.pad);
+		if (state.selected < static_cast<int>(rows.size()) && rows[static_cast<size_t>(state.selected)] != kResetRow) {
+			StepMappingRow(state, rows[static_cast<size_t>(state.selected)], left_right);
+		}
 	} else if (accept) {
 		Activate(state);
 	} else if (back) {
@@ -383,7 +584,8 @@ bool GameMenuOpen() noexcept {
 }
 
 uint64_t GameMenuRevision() noexcept {
-	return g_revision.load(std::memory_order_acquire) + Libs::Controller::PadRouterRevision();
+	return g_revision.load(std::memory_order_acquire) + Libs::Controller::PadRouterRevision() +
+	       Profiles::Revision();
 }
 
 void DrawGameMenu(vk::Extent2D extent) {
@@ -644,6 +846,125 @@ void DrawGameMenu(vk::Extent2D extent) {
 		}
 		row(rows.Keyboard(), "Keyboard", kb);
 		row(rows.Back(), "Back", nullptr);
+	} else if (state.page == Page::Pad) {
+		const PadRows rows = ReadPadRows();
+		const auto*   e    = FindPad(rows, state.pad);
+		ImGui::TextUnformatted(e != nullptr ? e->name : "Controller");
+		const auto kind = Profiles::PadKind(state.pad);
+		ImGui::PushFont(nullptr, 16.0f * scale);
+		if (e == nullptr) {
+			ImGui::TextDisabled("Disconnected.");
+		} else if (!kind.empty()) {
+			ImGui::TextDisabled("Strength and mapping apply to all %s and are kept.", Profiles::KindLabel(kind).c_str());
+		}
+		ImGui::PopFont();
+		const auto page_rows = PadPageRows(state.pad);
+		const auto strength  = [&](PadRow r, Libs::Controller::Setting setting) {
+            const int percent = Profiles::StrengthPercent(state.pad, StrengthOf(r));
+            char      text[48];
+            if (percent < 0) {
+                std::snprintf(text, sizeof(text), "< Default (%d%%) >",
+                              static_cast<int>(std::lround(Libs::Controller::GetSettingScale(setting) * 100.0f)));
+            } else if (percent == 0) {
+                std::snprintf(text, sizeof(text), "< Off >");
+            } else {
+                std::snprintf(text, sizeof(text), "< %d%% >", percent);
+            }
+            return std::string(text);
+		};
+		for (int i = 0; i < static_cast<int>(page_rows.size()); i++) {
+			switch (page_rows[static_cast<size_t>(i)]) {
+				case PadRow::Player: {
+					char value[24];
+					if (e != nullptr && e->player >= 0) {
+						std::snprintf(value, sizeof(value), "< Player %d >", e->player + 1);
+					} else {
+						std::snprintf(value, sizeof(value), "< None >");
+					}
+					row(i, "Player", value);
+					break;
+				}
+				case PadRow::Vibration:
+					row(i, kind == "steam" ? "Haptics strength" : "Vibration strength",
+					    strength(PadRow::Vibration, Libs::Controller::Setting::VibrationIntensity).c_str());
+					break;
+				case PadRow::Triggers:
+					row(i, "Adaptive trigger strength",
+					    strength(PadRow::Triggers, Libs::Controller::Setting::TriggerEffectIntensity).c_str());
+					break;
+				case PadRow::Speaker:
+					row(i, "Speaker volume", strength(PadRow::Speaker, Libs::Controller::Setting::SpeakerVolume).c_str());
+					break;
+				case PadRow::Mapping: row(i, "Button mapping", Profiles::HasMapping(state.pad) ? "Changed  >" : ">"); break;
+				case PadRow::Back: row(i, "Back", nullptr); break;
+			}
+		}
+	} else if (state.page == Page::PadMapping) {
+		const PadRows rows = ReadPadRows();
+		const auto*   e    = FindPad(rows, state.pad);
+		ImGui::TextUnformatted("Button mapping");
+		ImGui::PushFont(nullptr, 16.0f * scale);
+		ImGui::TextDisabled("%s: every %s", e != nullptr ? e->name : "Controller",
+		                    Profiles::KindLabel(Profiles::PadKind(state.pad)).c_str());
+		ImGui::PopFont();
+		const auto  list    = MappingRows(state.pad);
+		const bool  title   = !state.all_games;
+		const int   total   = static_cast<int>(list.size());
+		row_height          = 34.0f * scale;
+		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {12.0f * scale, 4.0f * scale});
+		ImGui::PushFont(nullptr, 19.0f * scale);
+		const float spacing = 4.0f * scale;
+		const float fixed   = 290.0f * scale;
+		const int   fit     = std::max(3, static_cast<int>((display.y * 0.92f - fixed) / (row_height + spacing)));
+		const int   shown   = std::min(total, fit);
+		static int  first   = 0;
+		if (state.selected < first) first = state.selected;
+		if (state.selected >= first + shown) first = state.selected - shown + 1;
+		first = std::clamp(first, 0, total - shown);
+		ImGui::PushFont(nullptr, 16.0f * scale);
+		if (first > 0)
+			ImGui::TextDisabled("^ %d more above", first);
+		ImGui::PopFont();
+		for (int index = first; index < first + shown; ++index) {
+			const int r = list[static_cast<size_t>(index)];
+			if (r == kScopeRow) {
+				char value[48];
+				if (title) {
+					std::snprintf(value, sizeof(value), "< This game (%s) >", Profiles::Title().c_str());
+				} else {
+					std::snprintf(value, sizeof(value), "< All games >");
+				}
+				row(index, "Applies to", value);
+			} else if (r == kResetRow) {
+				row(index, title ? "Reset this game's mapping" : "Reset the mapping for all games", nullptr);
+			} else if (r == kBackRow) {
+				row(index, "Back", nullptr);
+			} else {
+				const char* source = Profiles::kSources[r].name;
+				const auto  own    = Profiles::TargetIn(state.pad, source, title);
+				std::string value;
+				if (!own.empty()) {
+					value = "< " + TargetLabel(own) + " >";
+				} else if (const auto every = title ? Profiles::TargetIn(state.pad, source, false) : std::string {};
+				           !every.empty()) {
+					value = "< All games: " + TargetLabel(every) + " >";
+				} else {
+					value = "< Default >";
+				}
+				row(index, Profiles::kSources[r].label, value.c_str());
+			}
+		}
+		ImGui::PushFont(nullptr, 16.0f * scale);
+		if (first + shown < total)
+			ImGui::TextDisabled("v %d more below", total - first - shown);
+		ImGui::PopFont();
+		ImGui::PopFont();
+		ImGui::PopStyleVar();
+		ImGui::Separator();
+		ImGui::PushFont(nullptr, 16.0f * scale);
+		ImGui::TextWrapped("Left / Right: change. Default: the input settings' mapping. L2 / R2 at a percentage: a "
+		                   "button gives that pull, a trigger is scaled to it. Saved at once.");
+		ImGui::PopFont();
 	} else {
 		ImGui::TextUnformatted("Exit the game?");
 		ImGui::TextDisabled("Progress the game has not saved is lost.");
