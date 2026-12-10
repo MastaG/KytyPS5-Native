@@ -196,7 +196,9 @@ export const short = (tag: string) => tag.replace(/^KytyPS5-Native-/, "");
 export const tagChannel = (tag: string): Channel | "" => (!tag ? "" : tag.startsWith("nightly-") ? "nightly" : "stable");
 // A release tag the way the panel shows it, on one line: "27.11 · e8a5324" (withChannel: "nightly 27.11 · e8a5324").
 export const pretty = (tag: string, withChannel = false) => {
-  const m = /^(?:KytyPS5-Native-|nightly-)?\d{4}-(\d{2})-(\d{2})-([0-9a-f]+)$/.exec(tag || "");
+  // KytyPS5-Native-2026-12-06-3c09c3f, nightly-2026-12-09-abc1234, and the AppImage's
+  // bc250-nightly-20261205-1313-df38e7d (date without dashes, a time after it).
+  const m = /^(?:[A-Za-z0-9]+-)*?\d{4}-?(\d{2})-?(\d{2})(?:-\d{4})?-([0-9a-f]{6,})$/.exec(tag || "");
   if (!m) return short(tag);
   const text = `${m[2]}.${m[1]} · ${m[3]}`;
   return withChannel ? `${tagChannel(tag)} ${text}` : text;

@@ -23,9 +23,21 @@ function Content() {
   return (
     <PanelSection>
       <PanelSectionRow>
-        <Field label="KytyPS5-Native" description={state.kyty_installed ? `${kytyFrom(state)}. ${modeText(state)}` : undefined}>
-          <span style={{ whiteSpace: "nowrap" }}>{state.kyty_installed ? pretty(state.kyty_version) || "installed" : "not installed"}</span>
-        </Field>
+        {/* All in the description: a value beside the label squeezed the text into a narrow column, and a
+            long version ran past the panel's edge. */}
+        <Field
+          label="KytyPS5-Native"
+          description={
+            state.kyty_installed ? (
+              <>
+                <div>{pretty(state.kyty_version) || "Installed"}</div>
+                <div>{`${kytyFrom(state)}. ${modeText(state)}`}</div>
+              </>
+            ) : (
+              "Not installed"
+            )
+          }
+        />
       </PanelSectionRow>
       {setupNeeds(state).map(([what, why]) => (
         <PanelSectionRow key={what}>
