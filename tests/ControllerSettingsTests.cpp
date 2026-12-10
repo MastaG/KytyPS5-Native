@@ -137,9 +137,17 @@ void Shutdown() {}
 } // namespace Libs::Controller::DualSenseHaptics
 
 // No Steam Controller (2026) grips here (steamGripHaptics.cpp is not linked).
+struct GripTick {
+	int controller, side, gain_db;
+};
+std::vector<GripTick> grip_ticks;
 namespace Libs::Controller::SteamGrip {
 bool Busy(int) { return false; }
 void Forget(int) {}
+bool Tick(int controller, int side, int gain_db) {
+	grip_ticks.push_back({controller, side, gain_db});
+	return true;
+}
 } // namespace Libs::Controller::SteamGrip
 
 namespace Libs::LibKernel {
@@ -802,6 +810,33 @@ void TestTouchWithoutClick() {
 
 // KYTY_PAD_TRACKPADS unset (split): each of two trackpads is its half of the touch pad, one finger each; a pad with one
 // touch pad (DualSense) is unchanged.
+// A trackpad click on a Steam Controller (2026) ticks its side, as strong as the profile says; other pads do not.
+void TestTrackpadClickFeedback() {
+	namespace Profiles = Libs::Controller::PadProfiles;
+	const std::string dir = "/tmp/controller_settings_profiles." + std::to_string(getpid());
+	setenv("KYTY_PAD_PROFILES", dir.c_str(), 1);
+	Profiles::ResetForTests();
+	grip_ticks.clear();
+	Profiles::NotePad(41, 0x28de, 0x1304, SDL_GAMEPAD_TYPE_STANDARD);
+	Profiles::NotePad(42, 0x054c, 0x0ce6, SDL_GAMEPAD_TYPE_PS5);
+	TrackpadClickFeedback(41, false, true);
+	TrackpadClickFeedback(41, true, false);
+	TrackpadClickFeedback(42, false, true);
+	Check(grip_ticks.size() == 2 && grip_ticks[0].controller == 41 && grip_ticks[0].side == 1 &&
+	          grip_ticks[0].gain_db == 0 && grip_ticks[1].side == 2 && grip_ticks[1].gain_db == -6,
+	      "a click did not tick its side at 0 dB (release -6 dB), or a DualSense ticked");
+	grip_ticks.clear();
+	Profiles::SetStrengthPercent(41, Profiles::Strength::TrackpadClick, 50);
+	TrackpadClickFeedback(41, false, true);
+	Profiles::SetStrengthPercent(41, Profiles::Strength::TrackpadClick, 0);
+	TrackpadClickFeedback(41, false, true);
+	Check(grip_ticks.size() == 1 && grip_ticks[0].gain_db == -6, "the profile's click strength was not applied");
+	Profiles::ResetForTests();
+	unsetenv("KYTY_PAD_PROFILES");
+	std::string rm = "rm -rf " + dir;
+	(void)std::system(rm.c_str());
+}
+
 void TestSplitTrackpads() {
 	Controller controller;
 	PadData    data {};
@@ -973,6 +1008,7 @@ int main() {
 	TestUnreadPressSurvivesStickBurst();
 	TestTouchWithoutClick();
 	TestSplitTrackpads();
+	TestTrackpadClickFeedback();
 	TestMultiplayerRouting();
 	TestDedicatedKeyboardOutputs();
 	Config::Shutdown();

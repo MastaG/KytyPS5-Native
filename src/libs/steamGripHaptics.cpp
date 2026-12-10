@@ -168,6 +168,7 @@ struct Grip {
 
 std::mutex                                       g_mutex;
 std::unordered_map<int, bool>                    g_claims; // controller id -> Steam Controller (2026) by SDL's ids
+std::unordered_map<int, int>                     g_tick_fds; // controller id -> hidraw fd for ticks, -1: none
 std::unordered_map<int, std::unique_ptr<Grip>>   g_grips;
 
 bool WriteReport(int fd, const uint8_t* r, size_t len) {
@@ -394,9 +395,41 @@ bool Busy(int controller) {
 	return last != 0 && SDL_GetTicks() - last < kBusyMs;
 }
 
+bool Tick(int controller, int side, int gain_db) {
+	if (controller < 0 || (side != 1 && side != 2)) {
+		return false;
+	}
+	std::lock_guard lock(g_mutex);
+	auto            it = g_tick_fds.find(controller);
+	if (it == g_tick_fds.end()) {
+		const auto     id      = static_cast<SDL_JoystickID>(controller);
+		const uint16_t vendor  = SDL_GetGamepadVendorForID(id);
+		const uint16_t product = SDL_GetGamepadProductForID(id);
+		const char*    path    = SDL_GetGamepadPathForID(id);
+		int            fd      = -1;
+		if (vendor == kValve && (product == kTritonUsb || product == kTritonDongle) && IsGripNode(path, product)) {
+			fd = ::open(path, O_WRONLY | O_CLOEXEC);
+			std::fprintf(stderr, "SteamGrip: controller %d: trackpad click ticks on %s%s\n", controller, path,
+			             fd < 0 ? " failed to open" : "");
+		}
+		it = g_tick_fds.emplace(controller, fd).first;
+	}
+	if (it->second < 0) {
+		return false;
+	}
+	const uint8_t r[4] = {0x82, static_cast<uint8_t>(side), 1, static_cast<uint8_t>(static_cast<int8_t>(std::clamp(gain_db, -24, 12)))};
+	return WriteReport(it->second, r, sizeof(r));
+}
+
 void Forget(int controller) {
 	std::lock_guard lock(g_mutex);
 	g_claims.erase(controller);
+	if (auto it = g_tick_fds.find(controller); it != g_tick_fds.end()) {
+		if (it->second >= 0) {
+			::close(it->second);
+		}
+		g_tick_fds.erase(it);
+	}
 	if (auto it = g_grips.find(controller); it != g_grips.end()) {
 		it->second->running = false; // the sender ends within one period; Claims or Shutdown joins it
 	}
@@ -409,6 +442,12 @@ void Shutdown() {
 	}
 	g_grips.clear();
 	g_claims.clear();
+	for (const auto& [id, fd]: g_tick_fds) {
+		if (fd >= 0) {
+			::close(fd);
+		}
+	}
+	g_tick_fds.clear();
 }
 
 } // namespace Libs::Controller::SteamGrip

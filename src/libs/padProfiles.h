@@ -14,6 +14,7 @@
 //   vibration=30                     rumble and haptics strength in percent; absent: the global setting
 //   trigger_effects=66               adaptive trigger strength in percent (DualSense)
 //   speaker_volume=12                controller speaker volume in percent (DualSense; 100 is the PS5 slider's middle)
+//   trackpad_click=50                trackpad click feedback in percent (Steam Controller; absent: 100, 0: off)
 //   map.LeftPaddle1=L2               for every game: this source (keymap source names) gives this control
 //   PPSA07631.map.LeftTrigger=L2@128 for one game, over the line for every game. @0-255: the L2 / R2 value
 //   PPSA07631.map.Misc1=Disabled     the source does nothing
@@ -25,7 +26,7 @@
 
 namespace Libs::Controller::PadProfiles {
 
-enum class Strength { Vibration, TriggerEffects, SpeakerVolume, Count };
+enum class Strength { Vibration, TriggerEffects, SpeakerVolume, TrackpadClick, Count };
 
 // The kind a pad belongs to: "steam" (Valve, USB vendor 28DE), "dualsense" (SDL's PS5 type), "xbox" (SDL's Xbox 360
 // and Xbox One types), else "usb-vvvv-pppp".

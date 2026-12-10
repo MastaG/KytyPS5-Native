@@ -463,6 +463,18 @@ float GetPadSettingScale(Setting setting, int pad_id) {
 	return GetSettingScale(setting);
 }
 
+void TrackpadClickFeedback(int pad_id, bool right, bool down) {
+	if (pad_id < 0 || PadProfiles::PadKind(pad_id) != "steam") {
+		return;
+	}
+	const int percent = PadProfiles::StrengthPercent(pad_id, PadProfiles::Strength::TrackpadClick);
+	if (percent == 0) {
+		return;
+	}
+	const double gain_db = 20.0 * std::log10((percent < 0 ? 100 : percent) / 100.0) - (down ? 0.0 : 6.0);
+	(void)SteamGrip::Tick(pad_id, right ? 2 : 1, static_cast<int>(std::lround(gain_db)));
+}
+
 void GameController::CycleSetting(Setting setting) {
 	Common::LockGuard lock(m_mutex);
 	auto&             step = m_setting_steps[static_cast<size_t>(setting)];

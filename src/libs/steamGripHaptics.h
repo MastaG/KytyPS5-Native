@@ -19,6 +19,11 @@ bool Claims(int controller);
 uint64_t Queue(int controller, const float* stereo, uint32_t frames, uint32_t freq);
 // Whether the grips played haptics in the last 250 ms (the pad's rumble motors are left alone meanwhile).
 bool Busy(int controller);
+// A haptic tick on one side of a Steam Controller (2026) (side 1 left, 2 right: SDL's controller_structs.h), the
+// controller's own effect (output report 0x82, command 1), `gain_db` relative to its default. For trackpad clicks; works
+// without the grip sender, on the pad's own hidraw node (SDL's path, checked like the grips'). False when the pad is not
+// a Steam Controller (2026) by USB or dongle, or the write failed.
+bool Tick(int controller, int side, int gain_db);
 // The pad disconnected: its claim goes and its grip sender stops (joined at the next claim or at shutdown).
 void Forget(int controller);
 void Shutdown();

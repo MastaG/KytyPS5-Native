@@ -52,16 +52,16 @@ const int kTargetCount = static_cast<int>(std::size(kTargets));
 
 namespace {
 
-constexpr std::array<const char*, static_cast<size_t>(Strength::Count)> kStrengthKeys = {"vibration", "trigger_effects",
-                                                                                          "speaker_volume"};
-constexpr std::array<int, static_cast<size_t>(Strength::Count)>         kStrengthMax  = {100, 100, 200};
+constexpr std::array<const char*, static_cast<size_t>(Strength::Count)> kStrengthKeys = {
+    "vibration", "trigger_effects", "speaker_volume", "trackpad_click"};
+constexpr std::array<int, static_cast<size_t>(Strength::Count)> kStrengthMax = {100, 100, 200, 200};
 // Bounds: profiles kept (kinds seen in this run), mapping lines per layer, lines of other games kept per file.
 constexpr size_t kMaxProfiles   = 16;
 constexpr size_t kMaxMapLines   = 64;
 constexpr size_t kMaxOtherLines = 1024;
 
 struct Profile {
-	std::array<int, static_cast<size_t>(Strength::Count)> strength {-1, -1, -1};
+	std::array<int, static_cast<size_t>(Strength::Count)> strength {-1, -1, -1, -1};
 	std::map<std::string, std::string, std::less<>>        all;   // source -> target, every game
 	std::map<std::string, std::string, std::less<>>        title; // source -> target, this game
 	std::vector<std::string>                               other; // other games' lines, unknown keys

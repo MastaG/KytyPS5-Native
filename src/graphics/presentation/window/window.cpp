@@ -701,6 +701,11 @@ void WindowContext::ProcessEvent(double time_s) {
 			// Steam Deck) clicks the touch pad as the left one's does; the click lasts while either is down.
 			if (c.button == SDL_GAMEPAD_BUTTON_TOUCHPAD || c.button == SDL_GAMEPAD_BUTTON_MISC2) {
 				auto* pad = SDL_GetGamepadFromID(c.id);
+				// Its trackpads have no click of their own: a haptic tick on the clicked side (left: touchpad, right: misc2).
+				if (pad != nullptr && SDL_GetNumGamepadTouchpads(pad) == 2) {
+					Controller::TrackpadClickFeedback(static_cast<int>(c.id), c.button == SDL_GAMEPAD_BUTTON_MISC2,
+					                                  event->gbutton.down);
+				}
 				if (pad != nullptr && Controller::SplitTrackpads(SDL_GetNumGamepadTouchpads(pad))) {
 					const auto other = c.button == SDL_GAMEPAD_BUTTON_TOUCHPAD ? SDL_GAMEPAD_BUTTON_MISC2
 					                                                            : SDL_GAMEPAD_BUTTON_TOUCHPAD;

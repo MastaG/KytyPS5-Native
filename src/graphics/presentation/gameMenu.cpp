@@ -127,10 +127,11 @@ void ActivateControllers(int selected, int step) {
 // strengths and the mapping belong to the kind (every Steam Controller, every DualSense, ...) and are saved at once
 // (libs/padProfiles.h).
 namespace Profiles = Libs::Controller::PadProfiles;
-enum class PadRow : uint8_t { Player, Vibration, Triggers, Speaker, Mapping, Back };
+enum class PadRow : uint8_t { Player, Vibration, Triggers, Speaker, Click, Mapping, Back };
 constexpr int kVibrationSteps[] = {-1, 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
 constexpr int kTriggerSteps[]   = {-1, 0, 25, 50, 75, 100};
 constexpr int kSpeakerSteps[]   = {-1, 0, 5, 12, 25, 42, 70, 100, 150, 200};
+constexpr int kClickSteps[]     = {-1, 0, 25, 50, 100, 150, 200};
 
 const Libs::Controller::PadEntry* FindPad(const PadRows& rows, int id) {
 	for (int i = 0; i < rows.n; i++) {
@@ -149,6 +150,9 @@ std::vector<PadRow> PadPageRows(int id) {
 	if (Profiles::PadKind(id) == "dualsense") {
 		rows.push_back(PadRow::Triggers);
 		rows.push_back(PadRow::Speaker);
+	}
+	if (Profiles::PadKind(id) == "steam") {
+		rows.push_back(PadRow::Click);
 	}
 	rows.push_back(PadRow::Mapping);
 	rows.push_back(PadRow::Back);
@@ -193,6 +197,7 @@ int ItemCount(const MenuState& state) {
 Profiles::Strength StrengthOf(PadRow row) {
 	return row == PadRow::Vibration ? Profiles::Strength::Vibration
 	       : row == PadRow::Triggers ? Profiles::Strength::TriggerEffects
+	       : row == PadRow::Click    ? Profiles::Strength::TrackpadClick
 	                                 : Profiles::Strength::SpeakerVolume;
 }
 
@@ -216,12 +221,14 @@ void StepPadRow(int id, PadRow row, int step) {
 				(void)Libs::Controller::PadAssign(id, player);
 			}
 		}
-	} else if (row == PadRow::Vibration || row == PadRow::Triggers || row == PadRow::Speaker) {
+	} else if (row == PadRow::Vibration || row == PadRow::Triggers || row == PadRow::Speaker || row == PadRow::Click) {
 		const auto strength = StrengthOf(row);
 		const int  value    = Profiles::StrengthPercent(id, strength);
-		const int  next     = row == PadRow::Vibration ? StepIn(kVibrationSteps, value, step == 0 ? 1 : step)
-		                      : row == PadRow::Triggers ? StepIn(kTriggerSteps, value, step == 0 ? 1 : step)
-		                                                : StepIn(kSpeakerSteps, value, step == 0 ? 1 : step);
+		const int  s        = step == 0 ? 1 : step;
+		const int  next     = row == PadRow::Vibration ? StepIn(kVibrationSteps, value, s)
+		                      : row == PadRow::Triggers ? StepIn(kTriggerSteps, value, s)
+		                      : row == PadRow::Click    ? StepIn(kClickSteps, value, s)
+		                                                : StepIn(kSpeakerSteps, value, s);
 		Profiles::SetStrengthPercent(id, strength, next);
 	}
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
@@ -864,7 +871,9 @@ void DrawGameMenu(vk::Extent2D extent) {
             char      text[48];
             if (percent < 0) {
                 std::snprintf(text, sizeof(text), "< Default (%d%%) >",
-                              static_cast<int>(std::lround(Libs::Controller::GetSettingScale(setting) * 100.0f)));
+                              r == PadRow::Click
+                                  ? 100
+                                  : static_cast<int>(std::lround(Libs::Controller::GetSettingScale(setting) * 100.0f)));
             } else if (percent == 0) {
                 std::snprintf(text, sizeof(text), "< Off >");
             } else {
@@ -894,6 +903,10 @@ void DrawGameMenu(vk::Extent2D extent) {
 					break;
 				case PadRow::Speaker:
 					row(i, "Speaker volume", strength(PadRow::Speaker, Libs::Controller::Setting::SpeakerVolume).c_str());
+					break;
+				case PadRow::Click:
+					row(i, "Trackpad click feedback",
+					    strength(PadRow::Click, Libs::Controller::Setting::VibrationIntensity).c_str());
 					break;
 				case PadRow::Mapping: row(i, "Button mapping", Profiles::HasMapping(state.pad) ? "Changed  >" : ">"); break;
 				case PadRow::Back: row(i, "Back", nullptr); break;
