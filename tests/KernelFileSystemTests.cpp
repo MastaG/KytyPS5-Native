@@ -68,6 +68,10 @@ namespace Libs::LibAmpr {
 void InitAmpr_1(Loader::SymbolDatabase *symbols);
 }
 
+namespace Libs::LibAudioPropagation {
+void InitAudio_1_AudioPropagation(Loader::SymbolDatabase *symbols);
+}
+
 namespace Libs::LibNet {
 void InitNet_1_Net(Loader::SymbolDatabase *symbols);
 }
@@ -324,6 +328,16 @@ void KYTY_SYSV_ABI HoldSignal(int, void *) {
   }
 }
 
+// Raises again on a thread whose HoldSignal runs and checks the raise waits for it to return.
+void CheckRaiseWaitsForHeldHandler(const SignalExports &signals, Libs::LibKernel::Pthread thread) {
+  WaitForMutexTest([] { return dispatched_signals.load() == 1; });
+  Check(signals.raise(thread, 30) == OK, "raise a signal during its handler");
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  Check(dispatched_signals.load() == 1, "a raise during the handler waits until it returns");
+  release_signal = true;
+  WaitForMutexTest([] { return dispatched_signals.load() == 2; });
+}
+
 void *KYTY_SYSV_ABI SleepUntilStopped(void *) {
   sleepers_started++;
   while (!stop_sleepers) {
@@ -365,15 +379,32 @@ void TestSignalWaitsForRunningHandler() {
         "install holding signal handler");
   auto *sleeper = StartSleeper();
   Check(signals.raise(sleeper, 30) == OK, "raise a signal on a sleeping thread");
-  WaitForMutexTest([] { return dispatched_signals.load() == 1; });
-  Check(signals.raise(sleeper, 30) == OK, "raise a signal during its handler");
-  std::this_thread::sleep_for(std::chrono::milliseconds(30));
-  Check(dispatched_signals.load() == 1, "a raise during the handler waits until it returns");
-  release_signal = true;
-  WaitForMutexTest([] { return dispatched_signals.load() == 2; });
+  CheckRaiseWaitsForHeldHandler(signals, sleeper);
   stop_sleepers = true;
   Check(PthreadJoin(sleeper, nullptr) == OK && signals.remove(30) == OK,
         "stop the signaled thread");
+}
+
+void *KYTY_SYSV_ABI RaiseOnSelf(void *arg) {
+  const auto &signals = *static_cast<const SignalExports *>(arg);
+  Check(signals.raise(Libs::LibKernel::PthreadSelf(), 30) == OK,
+        "raise a signal on the current thread");
+  return nullptr;
+}
+
+void TestSelfRaiseHoldsOtherRaises() {
+  using namespace Libs::LibKernel;
+  auto signals = ResolveSignalExports();
+  dispatched_signals = 0;
+  release_signal = false;
+  Check(signals.install(30, reinterpret_cast<void *>(HoldSignal)) == OK,
+        "install holding signal handler");
+  Pthread raiser = nullptr;
+  Check(PthreadCreate(&raiser, nullptr, RaiseOnSelf, &signals, "SelfRaiser") == OK,
+        "create a self-raising thread");
+  CheckRaiseWaitsForHeldHandler(signals, raiser);
+  Check(PthreadJoin(raiser, nullptr) == OK && signals.remove(30) == OK,
+        "stop the self-raising thread");
 }
 
 void TestThreadCreatedInHandlerTakesSignals() {
@@ -400,8 +431,7 @@ void TestThreadCreatedInHandlerTakesSignals() {
 
 void *KYTY_SYSV_ABI ReturnFromGuestThread(void *) { return nullptr; }
 
-// An exiting thread stops taking guest signals before it frees its TLS.
-void TestExitingThreadStopsTakingSignals() {
+void TestExitedThreadLifetime() {
   using namespace Libs::LibKernel;
   Pthread exiting = nullptr;
   auto exiting_attr = AttrWithOwnStack();
@@ -413,6 +443,15 @@ void TestExitingThreadStopsTakingSignals() {
   });
   Check(PthreadJoin(exiting, nullptr) == OK && !PthreadHasPendingSignal(exiting, 30),
         "joining clears signals the exiting thread did not take");
+
+  stop_sleepers = false;
+  auto *successor = StartSleeper();
+  const auto canceled = PthreadCancel(exiting);
+  stop_sleepers = true;
+  void *result = nullptr;
+  Check(PthreadJoin(successor, &result) == OK && result == nullptr &&
+            canceled == KERNEL_ERROR_ESRCH,
+        "canceling a joined thread leaves its successor running");
 }
 
 class TempDirectory {
@@ -577,6 +616,17 @@ void TestFileDescriptorFlags() {
           "O_CLOEXEC sets the descriptor flag on open");
     Check(FileSystem::KernelClose(cloexec_fd) == OK, "close flagged entropy source");
   }
+}
+
+void TestAudioPropagationSourceDestroyExport() {
+  Loader::SymbolDatabase symbols;
+  Libs::LibAudioPropagation::InitAudio_1_AudioPropagation(&symbols);
+  const auto* symbol = symbols.Find(
+      {"wkseM3LWPuc", "AudioPropagation", 1, "AudioPropagation", 1, 0, Loader::SymbolType::Func});
+  Check(symbol != nullptr, "AudioPropagation source destroy export resolves");
+  const auto destroy =
+      reinterpret_cast<int32_t (KYTY_SYSV_ABI *)(uint64_t)>(symbol->vaddr);
+  Check(destroy(1) == 0, "AudioPropagation source destroy accepts a source handle");
 }
 
 void TestSysmoduleReferences() {
@@ -3048,8 +3098,9 @@ int main(int argc, char** argv) {
   TestMutexHandoff();
   TestStaticRwlockDestroy();
   TestSignalWaitsForRunningHandler();
+  TestSelfRaiseHoldsOtherRaises();
   TestThreadCreatedInHandlerTakesSignals();
-  TestExitingThreadStopsTakingSignals();
+  TestExitedThreadLifetime();
   if (argc == 2 && std::string_view(argv[1]) == "--mutex-only") {
     subsystems.Destroy();
     std::printf("KernelFileSystemTests: mutex cases passed\n");
@@ -3069,6 +3120,7 @@ int main(int argc, char** argv) {
   CheckOpenFileCoherence(temporary.Path());
   FileSystem::Initialize();
   TestSysmoduleReferences();
+  TestAudioPropagationSourceDestroyExport();
   TestSystemServiceEntitlementEvents();
   TestAddContent(temporary.Path());
   TestRandomDevices();

@@ -6333,6 +6333,10 @@ int KYTY_SYSV_ABI AgcDriverGetEqEventType(const LibKernel::EventQueue::KernelEve
 		return 0;
 	}
 
+	if (AgcEventDataPacked()) {
+		return static_cast<int>(ev->data);
+	}
+
 	if (ev->filter == LibKernel::EventQueue::KERNEL_EVFILT_GRAPHICS) {
 		return static_cast<int>(ev->ident);
 	}
@@ -6345,6 +6349,10 @@ uint32_t KYTY_SYSV_ABI AgcDriverGetEqContextId(const LibKernel::EventQueue::Kern
 
 	if (ev == nullptr) {
 		return 0;
+	}
+
+	if (AgcEventDataPacked()) {
+		return static_cast<uint32_t>(ev->data >> 16u);
 	}
 
 	if (ev->filter == LibKernel::EventQueue::KERNEL_EVFILT_GRAPHICS) {
