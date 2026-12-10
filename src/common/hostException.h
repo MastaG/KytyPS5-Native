@@ -51,6 +51,28 @@ int GuestSignalDispatchSignal();
 // Blocks or unblocks GuestSignalDispatchSignal() on the calling thread and returns whether it was
 // blocked before.
 bool SetGuestSignalDispatchBlocked(bool blocked);
+
+// Keeps GuestSignalDispatchSignal() blocked on the calling thread from construction to End() or destruction, so no
+// guest signal handler runs on this thread in between; a guest signal raised on it meanwhile stays pending and its
+// handler runs at End(). Nests: when the signal was blocked already (inside a guest handler, or an outer block), End()
+// leaves it blocked. Cost: one pthread_sigmask call when it was blocked already, two otherwise.
+class GuestSignalDispatchBlock {
+public:
+	GuestSignalDispatchBlock(): m_unblock(!SetGuestSignalDispatchBlocked(true)) {}
+	~GuestSignalDispatchBlock() { End(); }
+
+	void End() {
+		if (m_unblock) {
+			m_unblock = false;
+			SetGuestSignalDispatchBlocked(false);
+		}
+	}
+
+	KYTY_CLASS_NO_COPY(GuestSignalDispatchBlock)
+
+private:
+	bool m_unblock;
+};
 #endif
 
 } // namespace Common::HostException

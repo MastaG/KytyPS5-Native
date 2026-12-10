@@ -689,6 +689,14 @@ add_executable(sync_on_address_tests EXCLUDE_FROM_ALL
 target_link_libraries(sync_on_address_tests common)
 target_include_directories(sync_on_address_tests PRIVATE ${inc_headers})
 
+# The guest dispatch signal block that pthread.cpp holds with a thread's native_mutex (POSIX hosts only).
+if(NOT WIN32)
+	add_executable(guest_signal_dispatch_block_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/GuestSignalDispatchBlockTests.cpp")
+	target_link_libraries(guest_signal_dispatch_block_tests common)
+	target_include_directories(guest_signal_dispatch_block_tests PRIVATE ${inc_headers})
+endif()
+
 add_executable(image_page_table_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/ImagePageTableTests.cpp"
 )
@@ -809,6 +817,9 @@ if(BUILD_TESTING)
 	add_test(NAME kernel_file_system COMMAND $<TARGET_FILE:kernel_file_system_tests>)
 	add_test(NAME event_flag COMMAND $<TARGET_FILE:event_flag_tests>)
 	add_test(NAME sync_on_address COMMAND $<TARGET_FILE:sync_on_address_tests>)
+	if(TARGET guest_signal_dispatch_block_tests)
+		add_test(NAME guest_signal_dispatch_block COMMAND $<TARGET_FILE:guest_signal_dispatch_block_tests>)
+	endif()
 	add_test(NAME audio_out2_port COMMAND $<TARGET_FILE:audio_out2_port_tests>)
 	add_test(NAME audio_out_timing COMMAND $<TARGET_FILE:audio_out_timing_tests>)
 	add_test(NAME ngs2_sampler COMMAND $<TARGET_FILE:ngs2_sampler_tests>)
@@ -972,6 +983,9 @@ if(BUILD_TESTING)
 	)
 	if(TARGET save_data_transaction_tests)
 		add_dependencies(kyty_tests save_data_transaction_tests)
+	endif()
+	if(TARGET guest_signal_dispatch_block_tests)
+		add_dependencies(kyty_tests guest_signal_dispatch_block_tests)
 	endif()
 endif()
 

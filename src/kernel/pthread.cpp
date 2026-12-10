@@ -550,6 +550,35 @@ struct PthreadPrivate {
 #endif
 };
 
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
+using NativeLockSignalBlock = Common::HostException::GuestSignalDispatchBlock;
+#else
+struct NativeLockSignalBlock {
+	void End() {}
+};
+#endif
+
+// A thread's native_mutex, held with the guest dispatch signal blocked on the holding thread. native_mutex is not
+// recursive, and a guest handler that ran on the holder could take it again: a raise on the same target thread
+// (PthreadKillHost), or a set-priority or cancel of it, locks it from the frame the signal interrupted and never
+// returns; the target then cannot leave CleanupThread, and a join of it waits forever. Blocked first and unblocked
+// after the unlock: a guest signal raised meanwhile is handled once the mutex is free.
+class NativeLock {
+public:
+	explicit NativeLock(Pthread thread): m_lock(thread->native_mutex) {}
+
+	void Unlock() {
+		m_lock.unlock();
+		m_block.End();
+	}
+
+	KYTY_CLASS_NO_COPY(NativeLock)
+
+private:
+	NativeLockSignalBlock        m_block; // first: constructed before the lock is taken, destroyed after it is released
+	std::unique_lock<std::mutex> m_lock;
+};
+
 static PthreadAttrPrivate* GetPthreadAttrValue(const PthreadAttr* attr, const char* func_name) {
 	if (attr == nullptr) {
 		return nullptr;
@@ -3781,7 +3810,7 @@ bool PthreadKillHost(Pthread thread, int host_signal) {
 	if (thread == nullptr) {
 		return false;
 	}
-	std::lock_guard lock(thread->native_mutex);
+	NativeLock lock(thread);
 	if (thread->state != PthreadState::Running) {
 		return false;
 	}
@@ -3865,7 +3894,7 @@ static void CleanupThread(void* arg) {
 	// Guest signal handlers stop here: they would run on freed TLS (as KytyPS5's thread exit).
 	// Set under native_mutex so kill, cancel and set-priority do not reach an exiting thread.
 	{
-		std::lock_guard lock(thread->native_mutex);
+		NativeLock lock(thread);
 		thread->state = PthreadState::Exiting;
 	}
 	auto* rt = Common::Singleton<Loader::RuntimeLinker>::Instance();
@@ -3967,7 +3996,7 @@ int KYTY_SYSV_ABI PthreadCreate(Pthread* thread, const PthreadAttr* attr,
 	PRINT_NAME_ENABLE(false);
 
 	auto* created_thread = pthread_pool->Create();
-	std::unique_lock native_lock(created_thread->native_mutex);
+	NativeLock native_lock(created_thread);
 	*thread = created_thread;
 
 	if (created_thread->attr != nullptr) {
@@ -4022,7 +4051,7 @@ int KYTY_SYSV_ABI PthreadCreate(Pthread* thread, const PthreadAttr* attr,
 	PthreadAttrDbgPrint(&created_thread->attr);
 	if (result != 0) {
 		created_thread->state = PthreadState::Retired;
-		native_lock.unlock();
+		native_lock.Unlock();
 		pthread_pool->Retire(created_thread);
 	}
 
@@ -4068,12 +4097,12 @@ int KYTY_SYSV_ABI PthreadJoin(Pthread thread, void** value) {
 	if (!joining.owns_lock()) {
 		return KERNEL_ERROR_EOPNOTSUPP;
 	}
-	std::unique_lock native_lock(thread->native_mutex);
+	NativeLock native_lock(thread);
 	if (thread->state == PthreadState::Retired) {
 		return KERNEL_ERROR_ESRCH;
 	}
 	const auto native_thread = thread->p;
-	native_lock.unlock();
+	native_lock.Unlock();
 
 	int result = pthread_join(native_thread, value);
 
@@ -4105,7 +4134,7 @@ int KYTY_SYSV_ABI PthreadCancel(Pthread thread) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	std::lock_guard lock(thread->native_mutex);
+	NativeLock lock(thread);
 	if (thread->state != PthreadState::Running) {
 		return KERNEL_ERROR_ESRCH;
 	}
@@ -4236,7 +4265,7 @@ int KYTY_SYSV_ABI PthreadSetprio(Pthread thread, int prio) {
 		return KERNEL_ERROR_ESRCH;
 	}
 
-	std::lock_guard lock(thread->native_mutex);
+	NativeLock lock(thread);
 	if (thread->state != PthreadState::Running) {
 		return KERNEL_ERROR_ESRCH;
 	}
