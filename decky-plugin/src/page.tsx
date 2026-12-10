@@ -178,7 +178,10 @@ function DisplayTab({ view, state }: { view: PluginView; state: State }) {
           <ToggleField
             key={kind}
             label={kind === "boot" ? "Boot animation" : "Exit animation"}
-            description={kind === "boot" ? "Before the game starts" : "When you leave the game"}
+            description={
+              (kind === "boot" ? "Before the game starts" : "When you leave the game") +
+              ". Off until switched on: then downloaded from steamdeckrepo.com"
+            }
             checked={state.videos[kind]}
             disabled={!!busy}
             onChange={(on) =>

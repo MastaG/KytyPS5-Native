@@ -1129,26 +1129,39 @@ def _icon(path, tid):
 class Plugin:
     async def _main(self):
         decky.logger.info("KytyPS5-Native plugin %s", decky.DECKY_PLUGIN_VERSION)
+        # Nothing is scanned, written or downloaded at start: a game's add-ons are looked for when the
+        # game is opened or launched in Steam (look_for_addons_at) or from its page here (find_addons),
+        # the videos when switched on.
         loop = asyncio.get_event_loop()
-        loop.create_task(self._default_videos())
         loop.create_task(self._watch_updates())
         loop.create_task(self._repair_helper())
-        loop.create_task(self._look_for_addons())
 
-    # Add-ons are found without the panel being opened: a game added to the folder starts with them.
-    _addons_running = False
+    # One add-on scan at a time (it reads the whole executable).
+    _addons_lock = None
 
-    async def _look_for_addons(self, again=""):
-        if Plugin._addons_running:
-            return
-        Plugin._addons_running = True
+    async def _scan_addons(self, games, again=""):
+        if Plugin._addons_lock is None:
+            Plugin._addons_lock = asyncio.Lock()
+        async with Plugin._addons_lock:
+            try:
+                return await asyncio.to_thread(_addons_scan, games, again)
+            except Exception:
+                decky.logger.exception("add-ons")
+                return 0
+
+    async def look_for_addons_at(self, path):
+        """The add-ons of the game a Steam shortcut starts (folder or .zar, anywhere), when the shortcut
+        is opened or launched: looked for once per executable, as for the games in the folder."""
+        if not (os.path.isdir(path) or (path.endswith(".zar") and os.path.isfile(path))):
+            return {"ok": False, "log": "no game there"}
         try:
-            s = _load()
-            games = await asyncio.to_thread(_scan, s.get("games_dir") or os.path.join(HOME, "Games"))
-            await asyncio.to_thread(_addons_scan, games, again)
-        except Exception:
-            decky.logger.exception("add-ons")
-        Plugin._addons_running = False
+            param = json.loads(await asyncio.to_thread(_sce_sys, path, "param.json") or b"")
+        except ValueError:
+            param = {}
+        tid = param.get("titleId") or ""
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", tid):
+            return {"ok": False, "log": "no title id"}
+        return {"ok": True, "found": await self._scan_addons([{"title_id": tid, "path": path}])}
 
     # A helper that did not install (stock SteamOS before 2026-10-30) or went missing goes in again.
     async def _repair_helper(self):
@@ -1160,21 +1173,6 @@ class Plugin:
         while True:
             await self.latest_release()
             await asyncio.sleep(6 * 3600)
-
-    # The videos are on by default: fetched once, unless the user turned one off. A few tries, the
-    # network may come up after Decky.
-    async def _default_videos(self):
-        for _ in range(10):
-            off = set(_load().get("videos_off", []))
-            missing = [k for k in VIDEOS if k not in off and not os.path.exists(os.path.join(CONFIG_DIR, k + ".webm"))]
-            if not missing:
-                return
-            for k in missing:
-                if os.path.exists(os.path.join(CONFIG_DIR, k + ".webm.off")):
-                    continue
-                r = await self.set_video(k, True)
-                decky.logger.info("default %s video: %s", k, r)
-            await asyncio.sleep(60)
 
     async def _unload(self):
         pass
@@ -1198,9 +1196,6 @@ class Plugin:
             g["addons"] = len(rows)
             g["addons_on"] = sum(r["on"] for r in rows)
             g["patches_on"] = len(s.get("patches", {}).get(g["title_id"], {}).get("on", []))
-        # A game not looked at yet (new in the folder, or its executable changed) is looked at now.
-        if any(addcont.get(g["title_id"], {}).get("key") != _addon_key(g["path"]) for g in games):
-            asyncio.get_event_loop().create_task(self._look_for_addons())
         kyty, source = _kyty()
         kyty = kyty or KYTY_DIR
         return {
@@ -1593,8 +1588,15 @@ class Plugin:
         return {"ok": True}
 
     async def find_addons(self, title_id):
-        await self._look_for_addons(title_id)
+        """Looks again, for this game only."""
+        s = _load()
+        games = await asyncio.to_thread(_scan, s.get("games_dir") or os.path.join(HOME, "Games"))
+        await self._scan_addons([g for g in games if g["title_id"] == title_id], title_id)
         return {"ok": True}
+
+    async def get_shortcuts(self):
+        """The games' shortcuts as the settings have them (no folder scan): for the library's menu."""
+        return [{"title_id": t, "appid": g.get("appid", 0)} for t, g in _load().get("games", {}).items()]
 
     async def _version(self, title_id):
         """The game's version as its param.json has it; None when the game is not in the folder."""

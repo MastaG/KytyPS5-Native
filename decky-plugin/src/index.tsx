@@ -4,7 +4,7 @@ import { FaPlaystation } from "react-icons/fa";
 import {
   Channel,
   KernelItem,
-  autoSync,
+  getShortcuts,
   installKyty,
   kernelApply,
   kernelRevert,
@@ -19,8 +19,9 @@ import {
   updatePlugin,
   usePlugin,
 } from "./api";
+import { watchAddons } from "./addons";
 import { GamePage } from "./game";
-import { patchLibraryMenu } from "./menu";
+import { patchLibraryMenu, setMenuGames } from "./menu";
 import { Page } from "./page";
 import { GAME_PAGE, PAGE_ROUTE, openPage } from "./routes";
 
@@ -252,9 +253,13 @@ function Content() {
 }
 
 export default definePlugin(() => {
-  const auto = () => autoSync().catch((e) => console.error("KytyPS5-Native sync", e));
-  setTimeout(auto, 15000);
-  const timer = setInterval(auto, 10 * 60 * 1000);
+  // Nothing runs on its own: shortcuts are made when the plugin's panel or page is opened, a game's
+  // add-ons are looked for when its shortcut is opened or launched. The library's menu only needs the
+  // shortcuts the settings know.
+  getShortcuts()
+    .then(setMenuGames)
+    .catch((e) => console.error("KytyPS5-Native shortcuts", e));
+  const stopAddons = watchAddons();
   routerHook.addRoute(PAGE_ROUTE, Page, { exact: true });
   routerHook.addRoute(GAME_PAGE, GamePage, { exact: true });
   const unpatchMenu = patchLibraryMenu();
@@ -264,7 +269,7 @@ export default definePlugin(() => {
     content: <Content />,
     icon: <FaPlaystation />,
     onDismount() {
-      clearInterval(timer);
+      stopAddons();
       unpatchMenu();
       routerHook.removeRoute(PAGE_ROUTE);
       routerHook.removeRoute(GAME_PAGE);

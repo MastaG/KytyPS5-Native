@@ -204,11 +204,7 @@ async function sync(s: State) {
 const wantsSync = async (s: State) =>
   s.kyty_installed && (needsSync(s.games, s.gone) || s.art_version !== ART_VERSION || (await languageChanged()));
 
-// Also when nothing of the plugin is open: at start and every 10 minutes.
-export async function autoSync() {
-  const s = await getState();
-  if (await wantsSync(s)) await sync(s);
-}
+export const getShortcuts = callable<[], { title_id: string; appid: number }[]>("get_shortcuts");
 
 // The plugin's state for a view: read when the view opens, and again after each action.
 export function usePlugin() {
