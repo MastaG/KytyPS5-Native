@@ -657,12 +657,28 @@ def _sce_sys(path, name):
     return p.stdout
 
 
-def _scan(folder):
+# The game paths of Kyty shortcuts, as the frontend last read them from Steam (set_shortcut_games): games
+# kept outside the games folder, on another drive or where the AppImage's --add-shortcuts found them.
+SHORTCUT_GAMES_MAX = 256
+
+
+def _games(s=None):
+    """Every game the plugin shows: the games folder's, then those of Kyty shortcuts elsewhere."""
+    s = s or _load()
+    # The plugin's own shortcuts are not followed: a game of one that left the folder is gone, as before.
+    own = {g.get("appid") for g in s.get("games", {}).values() if g.get("own", True)}
+    extra = [e["path"] for e in s.get("shortcut_games", []) if e.get("appid") not in own]
+    return _scan(s.get("games_dir") or os.path.join(HOME, "Games"), extra)
+
+
+def _scan(folder, extra=()):
+    """The games in `folder`, then those at the `extra` paths (games of Kyty shortcuts elsewhere) that
+    are not among them; a game shows once, by title id."""
     games = []
     try:
         entries = sorted(os.listdir(folder))
     except OSError:
-        return games
+        entries = []
     seen = set()
     s = _load()
     # What each archive held when it was last read: a .zar that cannot be read for a moment (Kyty being
@@ -670,8 +686,10 @@ def _scan(folder):
     zars = s.get("zar_meta", {})
     zars_before = dict(zars)
     # Folders first: a game both unpacked and packed shows once, as the folder.
-    for e in sorted(entries, key=lambda e: e.endswith(".zar")):
-        path = os.path.join(folder, e)
+    paths = [(os.path.join(folder, e), False) for e in sorted(entries, key=lambda e: e.endswith(".zar"))]
+    paths += [(p, True) for p in extra if os.path.dirname(p.rstrip("/")) != folder.rstrip("/")]
+    for path, outside in paths:
+        e = os.path.basename(path.rstrip("/"))
         zar = e.endswith(".zar")
         if zar != os.path.isfile(path):
             continue
@@ -687,11 +705,11 @@ def _scan(folder):
             tid, name = zars[path]["title_id"], zars[path]["name"]
         else:
             continue
-        if tid in seen:
+        if tid in seen or not _TITLE_ID.fullmatch(str(tid)):
             continue
         seen.add(tid)
         games.append({"title_id": tid, "name": name or tid, "path": path, "size": _size(path),
-                      "icon": _icon(path, tid)})
+                      "icon": _icon(path, tid), "outside": outside})
     zars = {p: m for p, m in zars.items() if os.path.exists(p)}
     if zars != zars_before:
         # Read again: a shortcut saved meanwhile (set_game) stays.
@@ -1634,7 +1652,7 @@ class Plugin:
     async def get_state(self):
         s = _load()
         folder = s.get("games_dir") or os.path.join(HOME, "Games")
-        games = await asyncio.to_thread(_scan, folder)
+        games = await asyncio.to_thread(_games, s)
         known = s.get("games", {})
         # A missing folder (a drive not mounted) has no games: their shortcuts go, and come back with it.
         try:
@@ -1946,7 +1964,7 @@ class Plugin:
 
     async def get_game(self, title_id):
         s = _load()
-        games = await asyncio.to_thread(_scan, s.get("games_dir") or os.path.join(HOME, "Games"))
+        games = await asyncio.to_thread(_games, s)
         g = next((g for g in games if g["title_id"] == title_id), None)
         if g is None:
             return None
@@ -2092,8 +2110,7 @@ class Plugin:
 
     async def find_addons(self, title_id):
         """Looks again, for this game only."""
-        s = _load()
-        games = await asyncio.to_thread(_scan, s.get("games_dir") or os.path.join(HOME, "Games"))
+        games = await asyncio.to_thread(_games)
         await self._scan_addons([g for g in games if g["title_id"] == title_id], title_id)
         return {"ok": True}
 
@@ -2129,13 +2146,34 @@ class Plugin:
             await asyncio.to_thread(shutil.rmtree, TROPHY_DIR, True)
         return {"ok": True}
 
+    async def set_shortcut_games(self, shortcuts):
+        """Steam's Kyty shortcuts as [{path, appid}] (the frontend reads them; the backend cannot): the
+        games of those this plugin did not make are listed with the games folder's. Absolute paths only,
+        at most SHORTCUT_GAMES_MAX."""
+        if not isinstance(shortcuts, list):
+            return {"ok": False, "log": "not a list"}
+        keep, paths = [], set()
+        for e in shortcuts:
+            p, appid = (e.get("path"), e.get("appid")) if isinstance(e, dict) else (None, None)
+            if isinstance(p, str) and p.startswith("/") and "\0" not in p and len(p) < 4096 and isinstance(appid, int):
+                p = os.path.normpath(p)
+                if p not in paths:
+                    paths.add(p)
+                    keep.append({"path": p, "appid": appid})
+        keep = keep[:SHORTCUT_GAMES_MAX]
+        s = _load()
+        if s.get("shortcut_games") != keep:
+            s["shortcut_games"] = keep
+            _save(s)
+        return {"ok": True}
+
     async def get_shortcuts(self):
         """The games' shortcuts as the settings have them (no folder scan): for the library's menu."""
         return [{"title_id": t, "appid": g.get("appid", 0)} for t, g in _load().get("games", {}).items()]
 
     async def _version(self, title_id):
         """The game's version as its param.json has it; None when the game is not in the folder."""
-        games = await asyncio.to_thread(_scan, _load().get("games_dir") or os.path.join(HOME, "Games"))
+        games = await asyncio.to_thread(_games)
         g = next((g for g in games if g["title_id"] == title_id), None)
         if g is None:
             return None

@@ -124,5 +124,55 @@ class Launch(unittest.TestCase):
         self.assertTrue(main._launch_settings("PPSA26344", "02.002.000")["upscaler_supported"])
 
 
+class ShortcutGames(unittest.TestCase):
+    """Games of Kyty shortcuts outside the games folder are listed with the folder's."""
+    def game(self, folder, tid):
+        os.makedirs(os.path.join(folder, "sce_sys"))
+        with open(os.path.join(folder, "sce_sys", "param.json"), "w") as f:
+            json.dump({"titleId": tid, "localizedParameters": {"defaultLanguage": "en-US",
+                                                               "en-US": {"titleName": "Game " + tid}}}, f)
+        return folder
+
+    def test_games(self):
+        root = tempfile.mkdtemp(dir=TMP)
+        saved = main._load, main._save
+        settings = {"games_dir": os.path.join(root, "Games"), "games": {}}
+        main._load, main._save = (lambda: settings), (lambda s: None)
+        try:
+            self.game(os.path.join(root, "Games", "A"), "PPSA00001")
+            other = self.game(os.path.join(root, "drive", "B"), "PPSA00002")
+            dup = self.game(os.path.join(root, "drive", "A2"), "PPSA00001")
+            mine = self.game(os.path.join(root, "old", "C"), "PPSA00003")
+            settings["shortcut_games"] = [{"path": other, "appid": 11}, {"path": dup, "appid": 12},
+                                          {"path": mine, "appid": 13},
+                                          {"path": os.path.join(root, "Games", "A"), "appid": 14},
+                                          {"path": os.path.join(root, "gone"), "appid": 15}]
+            settings["games"] = {"PPSA00003": {"appid": 13}, "PPSA00002": {"appid": 11, "own": False}}
+            games = main._games()
+            self.assertEqual([(g["title_id"], g["path"], g["outside"]) for g in games],
+                             [("PPSA00001", os.path.join(root, "Games", "A"), False), ("PPSA00002", other, True)])
+            settings["games_dir"] = os.path.join(root, "missing")
+            self.assertEqual([g["title_id"] for g in main._games()], ["PPSA00002", "PPSA00001"])
+        finally:
+            main._load, main._save = saved
+
+    def test_set_shortcut_games(self):
+        import asyncio
+        saved = main._load, main._save
+        settings = {}
+        main._load, main._save = (lambda: settings), (lambda s: settings.update(s))
+        try:
+            r = asyncio.run(main.Plugin().set_shortcut_games(
+                [{"path": "/a/b/", "appid": 1}, {"path": "/a//b", "appid": 2}, {"path": "rel", "appid": 3},
+                 {"path": "/x\0y", "appid": 4}, {"path": "/c", "appid": "5"}, "junk"]))
+            self.assertTrue(r["ok"])
+            self.assertEqual(settings["shortcut_games"], [{"path": "/a/b", "appid": 1}])
+            many = [{"path": "/g%d" % i, "appid": i} for i in range(300)]
+            asyncio.run(main.Plugin().set_shortcut_games(many))
+            self.assertEqual(len(settings["shortcut_games"]), main.SHORTCUT_GAMES_MAX)
+        finally:
+            main._load, main._save = saved
+
+
 if __name__ == "__main__":
     unittest.main()

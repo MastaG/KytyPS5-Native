@@ -4,6 +4,7 @@ import { callable, toaster } from "@decky/api";
 import { useEffect, useState } from "react";
 import { setMenuGames } from "./menu";
 import { ART_VERSION, Game, languageChanged, needsSync, syncAll } from "./shortcuts";
+import { kytyShortcuts } from "./steamapps";
 
 export interface KernelItem {
   key: string;
@@ -166,6 +167,7 @@ export const findAddons = callable<[titleId: string], Result>("find_addons");
 export const setPresentMode = callable<[titleId: string, mode: string], Result>("set_present_mode");
 export const setVblank = callable<[titleId: string, rate: string], Result>("set_vblank");
 export const setUpscaler = callable<[titleId: string, upscaler: string], Result>("set_upscaler");
+export const setShortcutGames = callable<[shortcuts: { path: string; appid: number }[]], Result>("set_shortcut_games");
 export const setFlipRate = callable<[titleId: string, rate: string], Result>("set_flip_rate");
 export const setNativeRt = callable<[titleId: string, on: boolean], Result>("set_native_rt");
 export const setGameHdr = callable<[titleId: string, mode: string], Result>("set_game_hdr");
@@ -244,6 +246,8 @@ export function usePlugin() {
 
   // New games in the folder (and the folder itself) get their shortcuts on their own.
   const refresh = async () => {
+    // Games of Kyty shortcuts outside the games folder are listed too: their paths come from Steam.
+    await setShortcutGames([...(await kytyShortcuts())].map(([path, appid]) => ({ path, appid }))).catch(() => undefined);
     const s = await getState();
     setState(s);
     if ((await wantsSync(s)) && !syncRunning) {
