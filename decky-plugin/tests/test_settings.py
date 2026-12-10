@@ -425,3 +425,48 @@ class ThisPc(unittest.TestCase):
         self.member = True
         asyncio.run(main.Plugin().pc_setup())
         self.assertNotIn("zswap", self.settings["pc_changes"])
+
+
+class Controllers(unittest.TestCase):
+    """Controller profiles: only the plugin's keys change, every other line stays, nothing while a game runs."""
+
+    def setUp(self):
+        self.saved = (main.PAD_DIR, main._ids, main._game_running)
+        main.PAD_DIR = tempfile.mkdtemp(dir=TMP)
+        main._ids = lambda: (os.getuid(), os.getgid())
+        self.running = False
+        main._game_running = lambda: self.running
+
+    def tearDown(self):
+        main.PAD_DIR, main._ids, main._game_running = self.saved
+
+    def test_keeps_other_lines(self):
+        path = os.path.join(main.PAD_DIR, "steam")
+        with open(path, "w") as f:
+            f.write("# KytyPS5-Native controller profile for Steam Controllers\nvibration=30\nmap.LeftPaddle1=L2\n"
+                    "PPSA07631.map.LeftTrigger=L2@128\nsomething_new=5\n")
+        p = main.Plugin()
+        self.assertTrue(asyncio.run(p.set_controller("steam", "vibration", "50"))["ok"])
+        self.assertTrue(asyncio.run(p.set_controller("steam", "grip_speaker", "1"))["ok"])
+        with open(path) as f:
+            lines = f.read().splitlines()
+        self.assertEqual(lines, ["# KytyPS5-Native controller profile for Steam Controllers", "map.LeftPaddle1=L2",
+                                 "PPSA07631.map.LeftTrigger=L2@128", "something_new=5", "vibration=50", "grip_speaker=1"])
+        r = asyncio.run(p.get_controllers())
+        steam = next(x for x in r["profiles"] if x["kind"] == "steam")
+        self.assertEqual((steam["values"], steam["mappings"]), ({"vibration": "50", "grip_speaker": "1"}, 2))
+        self.assertTrue(asyncio.run(p.set_controller("steam", "vibration", None))["ok"])
+        with open(path) as f:
+            self.assertNotIn("vibration=50", f.read())
+
+    def test_refused(self):
+        p = main.Plugin()
+        for kind, key, value in (("steam", "vibration", "101"), ("dualsense", "speaker_volume", "201"),
+                                 ("steam", "grip_speaker", "2"), ("../x", "vibration", "5"), ("steam", "map.A", "B"),
+                                 ("usb-12-34", "vibration", "5")):
+            self.assertFalse(asyncio.run(p.set_controller(kind, key, value))["ok"], (kind, key, value))
+        self.assertTrue(asyncio.run(p.set_controller("usb-045e-028e", "vibration", "40"))["ok"])
+        self.assertIn("usb-045e-028e", [x["kind"] for x in asyncio.run(p.get_controllers())["profiles"]])
+        self.running = True
+        self.assertFalse(asyncio.run(p.set_controller("dualsense", "speaker_volume", "150"))["ok"])
+        self.assertFalse(os.path.exists(os.path.join(main.PAD_DIR, "dualsense")))

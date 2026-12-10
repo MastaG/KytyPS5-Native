@@ -3,13 +3,14 @@ import { definePlugin, routerHook } from "@decky/api";
 import { FaPlaystation } from "react-icons/fa";
 import { getShortcuts, usePlugin } from "./api";
 import { watchAddons } from "./addons";
+import { ControllersPage } from "./controllers";
 import { FlagsPage } from "./flags";
 import { GamePage } from "./game";
 import { patchGameInfo } from "./gameinfo";
 import { patchLibraryMenu, setMenuGames } from "./menu";
 import { showTrophies, trophiesInSteam } from "./trophies";
 import { Page } from "./page";
-import { FLAGS_PAGE, GAME_PAGE, PAGE_ROUTE, openPage } from "./routes";
+import { CONTROLLERS_PAGE, FLAGS_PAGE, GAME_PAGE, PAGE_ROUTE, openPage } from "./routes";
 import { kytyFrom, kytyReplaced, kytyVersion, modeText, setupNeeds } from "./setup";
 
 // The side panel: which Kyty runs, what needs doing (each opens the Setup tab), and the way to the
@@ -77,6 +78,7 @@ export default definePlugin(() => {
   routerHook.addRoute(PAGE_ROUTE, Page, { exact: true });
   routerHook.addRoute(GAME_PAGE, GamePage, { exact: true });
   routerHook.addRoute(FLAGS_PAGE, FlagsPage, { exact: true });
+  routerHook.addRoute(CONTROLLERS_PAGE, ControllersPage, { exact: true });
   const unpatchMenu = patchLibraryMenu();
   const unpatchGameInfo = patchGameInfo();
   return {
@@ -92,6 +94,7 @@ export default definePlugin(() => {
       routerHook.removeRoute(PAGE_ROUTE);
       routerHook.removeRoute(GAME_PAGE);
       routerHook.removeRoute(FLAGS_PAGE);
+      routerHook.removeRoute(CONTROLLERS_PAGE);
     },
   };
 });

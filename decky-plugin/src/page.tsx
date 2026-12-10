@@ -26,7 +26,7 @@ import {
   toast,
   usePlugin,
 } from "./api";
-import { openFlags, openGame } from "./routes";
+import { openControllers, openFlags, openGame } from "./routes";
 import { PcRows } from "./pc";
 import { Action, SetupRows } from "./setup";
 import { setTrophiesInSteam, showTrophies } from "./trophies";
@@ -192,6 +192,12 @@ function SettingsTab({ view, state }: { view: PluginView; state: State }) {
           description="Kyty's switches for every game, by area, each with what it does. A game's page sets its own"
           button="Open"
           onClick={() => openFlags()}
+        />
+        <Action
+          label="Controllers"
+          description="Vibration, trigger effects, speaker and grips for every game, by kind of controller"
+          button="Open"
+          onClick={() => openControllers()}
         />
       </DialogControlsSection>
       <DialogControlsSection>

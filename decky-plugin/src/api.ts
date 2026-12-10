@@ -215,6 +215,15 @@ export interface Flags {
 }
 export const getFlags = callable<[titleId: string], Flags | null>("get_flags");
 export const setFlag = callable<[titleId: string, name: string, value: string | null], Result>("set_flag");
+// Controller profiles (~/.config/KytyPS5-Native/controllers/<kind>): the plugin's settings of each kind, and how
+// many mapping lines the file has (kept as they are).
+export interface PadProfile {
+  kind: string;
+  values: Record<string, string>;
+  mappings: number;
+}
+export const getControllers = callable<[], { profiles: PadProfile[]; game_running: boolean }>("get_controllers");
+export const setController = callable<[kind: string, key: string, value: string | null], Result>("set_controller");
 export const setPatch = callable<[titleId: string, name: string, on: boolean], Result>("set_patch");
 
 export const toast = (body: string, title = "KytyPS5-Native") => toaster.toast({ title, body });

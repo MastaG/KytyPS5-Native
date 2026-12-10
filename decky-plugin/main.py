@@ -91,6 +91,14 @@ AUDIO_DEFAULT = os.path.join(CONFIG_DIR, "audio-default")
 # Kyty's switches for every game (the flag manager); the wrapper reads it below a game's own env file, the
 # in-game menu and the title's defaults.
 ENV_DEFAULT = os.path.join(CONFIG_DIR, "env-default")
+# Controller profiles, one file per kind of controller (Kyty's src/libs/padProfiles.h has the format; the in-game Home
+# menu writes them). The plugin sets only the strengths and switches below, keeps every other line (mappings, lines of
+# other games, comments) and writes only while no game runs.
+PAD_DIR = os.path.join(CONFIG_DIR, "controllers")
+PAD_KINDS = ("steam", "dualsense", "xbox")
+PAD_KIND = re.compile(r"steam|dualsense|xbox|usb-[0-9a-f]{4}-[0-9a-f]{4}")
+PAD_PERCENT = {"vibration": 100, "trigger_effects": 100, "speaker_volume": 200, "trackpad_click": 200}  # key: max
+PAD_SWITCHES = ("grip_speaker", "receiver_mono")
 FLAG_NAME = re.compile(r"KYTY_[A-Z0-9_]{1,64}")
 FLAG_VALUE = re.compile(r"[A-Za-z0-9_.,:/+-]{1,128}")
 # Names the wrapper sets itself and does not take from env-default.
@@ -2556,6 +2564,50 @@ class Plugin:
             await asyncio.to_thread(_audio_write, os.path.join(AUDIO_DIR, title_id), None if mode == "global" else mode)
         except OSError as e:
             decky.logger.exception("audio file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def get_controllers(self):
+        """Each kind's profile: the three kinds Kyty names, then any usb-vvvv-pppp file there is."""
+        def work():
+            try:
+                found = sorted(n for n in os.listdir(PAD_DIR) if PAD_KIND.fullmatch(n) and n not in PAD_KINDS)
+            except OSError:
+                found = []
+            out = []
+            for kind in list(PAD_KINDS) + found[:32]:
+                path = os.path.join(PAD_DIR, kind)
+                keys = _keys_read(path)
+                maps = 0
+                try:
+                    with open(path, encoding="utf-8", errors="replace") as f:
+                        maps = sum(1 for l in f.read(1 << 20).splitlines()
+                                   if not l.startswith("#") and re.match(r"(?:[A-Z0-9]{9}\.)?map\.", l))
+                except OSError:
+                    pass
+                out.append({"kind": kind, "values": {k: keys[k] for k in (*PAD_PERCENT, *PAD_SWITCHES) if k in keys},
+                            "mappings": maps})
+            return out
+        return {"profiles": await asyncio.to_thread(work), "game_running": await asyncio.to_thread(_game_running)}
+
+    async def set_controller(self, kind, key, value):
+        """One strength (a percent, 0 to its maximum) or switch (0 or 1) of a kind's profile; None: no line, the
+        global setting or Kyty's default. Refused while a game runs: its Home menu rewrites the file."""
+        if not isinstance(kind, str) or not PAD_KIND.fullmatch(kind):
+            return {"ok": False, "log": "not a kind of controller"}
+        if key in PAD_PERCENT:
+            ok = value is None or (isinstance(value, str) and value.isdigit() and int(value) <= PAD_PERCENT[key])
+        else:
+            ok = key in PAD_SWITCHES and value in (None, "0", "1")
+        if not ok:
+            return {"ok": False, "log": "not a value for that setting"}
+        if await asyncio.to_thread(_game_running):
+            return {"ok": False, "log": "a game is running: change it in the game's Home menu, or after the game"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(PAD_DIR, kind), key,
+                                    None if value is None else str(int(value)))
+        except OSError as e:
+            decky.logger.exception("controller profile")
             return {"ok": False, "log": str(e)}
         return {"ok": True}
 

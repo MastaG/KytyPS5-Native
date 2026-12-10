@@ -13,6 +13,13 @@ export const openPage = (tab = "") => {
   Navigation.CloseSideMenus();
 };
 
+// Controller defaults by kind of controller.
+export const CONTROLLERS_PAGE = `${PAGE}-controllers`;
+export const openControllers = () => {
+  Navigation.Navigate(CONTROLLERS_PAGE);
+  Navigation.CloseSideMenus();
+};
+
 export const openFlags = (titleId = "") => {
   Navigation.Navigate(`${PAGE}-flags${titleId ? `/${titleId}` : ""}`);
   Navigation.CloseSideMenus();
