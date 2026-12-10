@@ -842,6 +842,51 @@ void TestTypedBaseElision() {
 	      "next submission restores its own base");
 }
 
+// SetTypedBaseElision where register writes run in place (SetDirectRuns with a source): a SET_SH_REG as written keeps
+// the proof, a predicated one drops it. KYTY_NATIVE_GPU_TRANSLATE_FAST takes such packets in a loop of its own, outside
+// the general step the proof was written for; the suite runs this case with that switch off and on, and both must
+// leave out the same bases.
+void TestTypedBaseElisionInPlace() {
+	constexpr uint64_t    draw = 0x210000000ull, kVa = 0x123400000ull;
+	std::vector<uint32_t> dcb;
+	auto                  draw_one = [&] { Append(dcb, 0x25u, {0x40u, 0u, 0u, 0u}, false); };
+	Append(dcb, 0x11u, {1u, static_cast<uint32_t>(draw), static_cast<uint32_t>(draw >> 32u)}, false);
+	draw_one(); // behind the title's own base: proven
+	Append(dcb, IT_SET_SH_REG, {0x00cu, 1u, 2u}, false);
+	draw_one(); // behind a register write as written: proven
+	const size_t predicated = dcb.size();
+	Append(dcb, IT_SET_SH_REG, {0x00cu, 3u}, false);
+	dcb[predicated] |= 1u;
+	draw_one(); // behind a predicated packet: the base is put back
+	Append(dcb, IT_SET_SH_REG, {0x00cu, 4u}, false);
+	Append(dcb, IT_SET_SH_REG, {0x04cu, 5u, 6u, 7u}, false);
+	draw_one(); // proven again, behind the base just put back
+	for (bool on: {false, true}) {
+		Pm4Translator t;
+		t.SeedPs5Defaults();
+		t.SetTypedBases(1);
+		t.SetTypedBaseElision(on);
+		t.SetDirectRuns(64);
+		t.SetSource({{0u, static_cast<uint32_t>(dcb.size()), kVa}});
+		const auto r = t.Translate(dcb);
+		Check(r.ok && ValidateNativeIb(r.ib, false, nullptr, NativeIbKind::Gfx), "typed bases with direct runs validate");
+		Check(r.stats.set_base_proven == 3 && r.stats.set_base_elided == (on ? 3u : 0u) && r.stats.set_base_typed == (on ? 1u : 4u),
+		      "a SET_SH_REG run in place keeps the typed-base proof, a predicated one drops it");
+		uint64_t actual = 0;
+		uint32_t seen   = 0;
+		for (const auto& p: Decode(r.ib)) {
+			if (p.op == 0x11u && p.body.size() == 3 && p.body[0] == 1) {
+				actual = static_cast<uint64_t>(p.body[1]) | (static_cast<uint64_t>(p.body[2]) << 32u);
+			}
+			if (p.op == 0x25u) {
+				Check(actual == draw, "every indirect draw behind its base");
+				seen++;
+			}
+		}
+		Check(seen == 4, "all four indirect draws retained");
+	}
+}
+
 void TestTypedIndirectBases() {
 	Pm4Translator         t;
 	t.SetTypedBases(0);
@@ -7900,6 +7945,11 @@ void TestTranslateFastSame() {
 					body.push_back(guest_value(rng));
 				}
 				Append(dcb, IT_SET_SH_REG, body, compute_ring);
+				if (typed && rng.Chance(4)) {
+					// A predicated SET_SH_REG (header bit 0): it runs in place like any other, and the typed-base proof
+					// has to drop there, in KYTY_NATIVE_GPU_TRANSLATE_FAST's SET_SH_REG loop too.
+					dcb[dcb.size() - body.size() - 1] |= 1u;
+				}
 			} else if (pick < 40) { // a table
 				const auto& t    = tables[rng.Below(static_cast<uint32_t>(tables.size()))];
 				const auto  kind = static_cast<uint32_t>(&t - tables.data()) % 3u;
@@ -8202,6 +8252,7 @@ void RunAllCases() {
 	TestCpDmaIdle();
 	TestIndirectDraws();
 	TestTypedBaseElision();
+	TestTypedBaseElisionInPlace();
 	TestTypedIndirectBases();
 	TestTypedIndirectBasesReset();
 	TestIndirectArgumentResidency();

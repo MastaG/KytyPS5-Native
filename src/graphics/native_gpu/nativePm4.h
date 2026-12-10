@@ -106,6 +106,18 @@ public:
 			Add(off) = value;
 		}
 	}
+	// SetDense of `n` registers from `first` (first + n <= kDense), a word of presence bits at a time.
+	void SetDenseRange(uint32_t first, const uint32_t* values, uint32_t n) {
+		std::copy_n(values, n, m_values.begin() + first);
+		for (uint32_t off = first, end = first + n; off < end;) {
+			const uint32_t w    = off / 64;
+			const uint32_t to   = std::min(end, (w + 1) * 64);
+			const uint64_t bits = (~0ull >> (64 - (to - off))) << (off % 64);
+			m_count += static_cast<size_t>(std::popcount(bits & ~m_present[w]));
+			m_present[w] |= bits;
+			off = to;
+		}
+	}
 	// nullptr when the register was never written.
 	[[nodiscard]] const uint32_t* Find(uint32_t off) const {
 		if (off >= kDense) {
@@ -191,6 +203,12 @@ public:
 	[[gnu::always_inline]] void Set(uint32_t off, uint32_t value) {
 		Mark(off);
 		RegFile::Set(off, value);
+	}
+	void SetDenseRange(uint32_t first, const uint32_t* values, uint32_t n) {
+		for (uint32_t b = first / kBlock; b <= (first + n - 1) / kBlock; b++) {
+			m_dirty[b] = 1;
+		}
+		RegFile::SetDenseRange(first, values, n);
 	}
 	void emplace(uint32_t off, uint32_t value) {
 		if (count(off) == 0) {
