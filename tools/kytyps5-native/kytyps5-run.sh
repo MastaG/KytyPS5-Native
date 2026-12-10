@@ -591,6 +591,23 @@ helix_dlss_first_start() {
 	return 0
 }
 helix_dlss_first_start
+# Per-launch flip traces: with KYTY_NATIVE_GPU_FLIP_TRACE Kyty writes flips.csv into its working directory and each
+# launch starts it anew. Before a launch and after the game exits, a flips.csv there goes to
+# logs/flips-<title>-<start>.csv, named from flips.owner (written at each launch; a launch stopped with its unit leaves
+# its file for the next launch to move). The newest 40 of these files are kept.
+keep_flips() {
+	local f=$SHARE/data/flips.csv o=$SHARE/data/flips.owner name
+	if [ -s "$f" ]; then
+		name=$(cat "$o" 2>/dev/null)
+		name=${name:-unknown-$(date -r "$f" +%Y%m%d-%H%M%S)}
+		mv -f "$f" "$SHARE/logs/flips-$name.csv"
+	fi
+	rm -f "$o"
+	ls -1t "$SHARE"/logs/flips-*-20[0-9][0-9][0-1][0-9][0-3][0-9]-[0-2][0-9][0-5][0-9][0-5][0-9].csv 2>/dev/null |
+		tail -n +41 | while read -r old; do rm -f "$old"; done
+}
+keep_flips
+printf '%s-%s\n' "$TITLE" "$(date +%Y%m%d-%H%M%S)" > "$SHARE/data/flips.owner"
 MARKER=$SHARE/data/.exit-$TITLE
 rm -f "$MARKER" "$VIDEO_FLAG"
 front "$GAME_APPID"
@@ -662,3 +679,4 @@ while kill -0 $EMUPID 2>/dev/null; do
 done
 wait $EMUPID
 wait $WATCH
+keep_flips
