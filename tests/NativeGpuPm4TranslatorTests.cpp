@@ -769,6 +769,78 @@ void TestIndirectDraws() {
 // The CP keeps the indirect draw base and the gfx ring's dispatch base apart (SET_BASE's shader type): with
 // KYTY_NATIVE_GPU_TYPED_BASES=0 the title's SET_BASEs, indirect draws and dispatches run as written, nothing is added
 // between them.
+// SetTypedBaseElision (David, beta 08b86013e): with and without it every indirect consumer sees the same base; the
+// proof holds across a run of draws behind one base, a predicated packet drops it, a new submission starts without it.
+void TestTypedBaseElision() {
+	constexpr uint64_t    draw = 0x210000000ull, dispatch = 0x230000000ull;
+	std::vector<uint32_t> dcb;
+	auto                  base = [&](uint64_t va, bool compute) {
+		Append(dcb, 0x11u, {1u, static_cast<uint32_t>(va), static_cast<uint32_t>(va >> 32u)}, compute);
+	};
+	auto draw_one     = [&] { Append(dcb, 0x25u, {0x40u, 0u, 0u, 0u}, false); };
+	auto dispatch_one = [&] { Append(dcb, 0x16u, {0x40u, 0x41u}, true); };
+	base(draw, false);
+	for (unsigned i = 0; i < 64; ++i) {
+		Append(dcb, IT_SET_SH_REG, {0x00cu, i}, false);
+		draw_one();
+	}
+	base(dispatch, true);
+	dispatch_one();
+	dispatch_one();
+	draw_one();
+	draw_one();
+	dispatch_one();
+	dispatch_one();
+	Append(dcb, 0x12u, {0u}, false);
+	draw_one();
+	draw_one();
+	std::vector<std::pair<uint32_t, uint64_t>> oracle;
+	for (bool on: {false, true}) {
+		Pm4Translator t;
+		t.SeedPs5Defaults();
+		t.SetTypedBaseElision(on);
+		const auto r = t.Translate(dcb);
+		Check(r.ok && ValidateNativeIb(r.ib, false, nullptr, NativeIbKind::Gfx), "typed-base stream validates");
+		uint64_t                                   actual = 0;
+		std::vector<std::pair<uint32_t, uint64_t>> consumers;
+		for (const auto& p: Decode(r.ib)) {
+			if (p.op == 0x11u && p.body.size() == 3 && p.body[0] == 1) {
+				actual = static_cast<uint64_t>(p.body[1]) | (static_cast<uint64_t>(p.body[2]) << 32u);
+			}
+			if (p.op == 0x25u || p.op == 0x16u) {
+				consumers.emplace_back(p.op, actual);
+			}
+		}
+		Check(consumers.size() == 72, "all indirect consumers retained");
+		if (!on) {
+			oracle = consumers;
+		} else {
+			Check(consumers == oracle, "every indirect consumer sees exactly the reference hardware base");
+		}
+		Check(r.stats.set_base_proven >= 64 && r.stats.set_base_elided == (on ? r.stats.set_base_proven : 0u),
+		      "repeated restores proven without losing switches");
+		for (const auto& [op, va]: consumers) {
+			Check(va == (op == 0x25u ? draw : dispatch), "separate guest bases preserved");
+		}
+	}
+	Pm4Translator t;
+	t.SeedPs5Defaults();
+	t.SetTypedBaseElision(true);
+	std::vector<uint32_t> unsafe;
+	Append(unsafe, 0x11u, {1u, static_cast<uint32_t>(draw), static_cast<uint32_t>(draw >> 32u)}, false);
+	Append(unsafe, 0x25u, {0x40u, 0u, 0u, 0u}, false);
+	Append(unsafe, 0x25u, {0x40u, 0u, 0u, 0u}, false);
+	unsafe[9] |= 1u;
+	Append(unsafe, 0x25u, {0x40u, 0u, 0u, 0u}, false);
+	const auto r = t.Translate(unsafe);
+	Check(r.ok && r.stats.set_base_elided == 1, "predicate invalidates local hardware base proof");
+	std::vector<uint32_t> later;
+	Append(later, 0x25u, {0x40u, 0u, 0u, 0u}, false);
+	const auto second = t.Translate(later);
+	Check(second.ok && second.stats.set_base_typed == 1 && second.stats.set_base_elided == 0,
+	      "next submission restores its own base");
+}
+
 void TestTypedIndirectBases() {
 	Pm4Translator         t;
 	t.SetTypedBases(0);
@@ -4459,6 +4531,82 @@ void TestCpShadowClearState() {
 	Check(cp.cx[0x30] == ToyCp::Csb(0x30u) && cp.cx[0x10] == 1u, "so the cleared register stays at the clear state, as today");
 }
 
+// KYTY_NATIVE_GPU_PACK_RESTORE (David, beta 08b86013e): default off in this tree, so each test expects the packed
+// form only with the switch set to 1 (the suite runs once unset and once set).
+bool PackRestoreOn() {
+	const char* e = std::getenv("KYTY_NATIVE_GPU_PACK_RESTORE");
+	return e != nullptr && std::strcmp(e, "1") == 0;
+}
+
+void TestGraphicsRestoreRuns() {
+	Pm4Translator t;
+	Start(t, {{0x10u, 11u}, {0x11u, 12u}, {0x13u, 13u}}, {{0x1feu, 21u}, {0x1ffu, 22u}, {0x200u, 23u}, {0x201u, 24u}},
+	      {{0x242u, 4u}, {0x243u, 0x480u}, {0x24eu, 31u}, {0x24fu, 32u}, {0x250u, 33u}});
+	std::vector<uint32_t> dcb;
+	Append(dcb, IT_DRAW_INDEX_AUTO, {3u, 0u}, false);
+	auto r = t.Translate(dcb);
+	Check(r.ok, "graphics restore translates");
+	auto                                      pkts = Decode(r.ib);
+	std::vector<std::pair<uint32_t, uint32_t>> cx, sh;
+	unsigned                                   cx_packets = 0;
+	for (auto& p: pkts) {
+		if (p.op == IT_DRAW_INDEX_AUTO) {
+			break;
+		}
+		if (p.op == IT_SET_CONTEXT_REG && p.body[0] >= 0x10u && p.body[0] <= 0x13u) {
+			++cx_packets;
+			for (size_t i = 1; i < p.body.size(); ++i) {
+				cx.emplace_back(p.body[0] + static_cast<uint32_t>(i) - 1u, p.body[i]);
+			}
+		}
+		if (p.op == IT_SET_SH_REG && p.body[0] >= 0x1feu && p.body[0] <= 0x201u) {
+			for (size_t i = 1; i < p.body.size(); ++i) {
+				const uint32_t off = p.body[0] + static_cast<uint32_t>(i) - 1u;
+				Check(p.compute == (off >= 0x200u), "SH class boundary stays separate");
+				sh.emplace_back(off, p.body[i]);
+			}
+		}
+	}
+	Check(cx == Regs {{0x10u, 11u}, {0x11u, 12u}, {0x13u, 13u}}, "same ordered context writes and holes");
+	Check(sh == Regs {{0x1feu, 21u}, {0x1ffu, 22u}, {0x200u, 23u}, {0x201u, 24u}}, "same ordered shader writes");
+	Check(cx_packets == (PackRestoreOn() ? 2u : 3u), "pack only adjacent context registers");
+}
+
+void TestComputeRestoreRuns() {
+	Pm4Translator t;
+	t.SetComputeQueue(true);
+	t.SetComputeRing(true);
+	t.SetComputeCuClamp({0x55u, 0x33u, 0u, 0xf0u});
+	std::vector<uint32_t> seed;
+	Append(seed, IT_SET_SH_REG, {0x216u, 0xffu, 0xffu}, true);
+	Append(seed, IT_SET_SH_REG, {0x219u, 0x1234u, 0xffu}, true);
+	Append(seed, IT_SET_SH_REG, {0x240u, 0xabcdu, 0x9876u, 0x1122u}, true);
+	Append(seed, IT_DISPATCH_DIRECT, {1u, 1u, 1u, 1u}, true);
+	Check(t.Translate(seed).ok, "seed compute restore state");
+	std::vector<uint32_t> acb;
+	Append(acb, IT_DISPATCH_DIRECT, {1u, 1u, 1u, 1u}, true);
+	auto r = t.Translate(acb);
+	Check(r.ok && r.stats.preamble_sh == 7, "restore seven registers");
+	std::vector<std::vector<uint32_t>> runs;
+	for (const auto& pkt: Decode(r.ib)) {
+		if (pkt.op == IT_DISPATCH_DIRECT) {
+			break;
+		}
+		if (pkt.op == IT_SET_SH_REG) {
+			Check(pkt.compute, "MEC run compute bit");
+			runs.push_back(pkt.body);
+		}
+	}
+	const bool packed = PackRestoreOn();
+	const std::vector<std::vector<uint32_t>> expected =
+	    packed ? std::vector<std::vector<uint32_t>> {{0x216u, 0x55u, 0x33u}, {0x219u, 0x1234u, 0xf0u}, {0x240u, 0xabcdu, 0x9876u, 0x1122u}}
+	           : std::vector<std::vector<uint32_t>> {{0x216u, 0x55u}, {0x217u, 0x33u}, {0x219u, 0x1234u}, {0x21au, 0xf0u},
+	                                                 {0x240u, 0xabcdu}, {0x241u, 0x9876u}, {0x242u, 0x1122u}};
+	Check(runs == expected, "restore runs preserve order, values, clamps and gaps");
+	uint32_t bad = 0;
+	Check(ValidateNativeIb(r.ib, false, &bad, NativeIbKind::Compute), "batched restore passes MEC validator");
+}
+
 // A compute ring never shadows: MEC has no CONTEXT_CONTROL.
 void TestCpShadowComputeRing() {
 	Pm4Translator t;
@@ -7708,6 +7856,7 @@ int main() {
 	TestComputeQueueDispatchIndirect();
 	TestCpDmaIdle();
 	TestIndirectDraws();
+	TestTypedBaseElision();
 	TestTypedIndirectBases();
 	TestTypedIndirectBasesReset();
 	TestIndirectArgumentResidency();
@@ -7771,6 +7920,8 @@ int main() {
 	TestCpShadowResume();
 	TestCpShadowClearState();
 	TestCpShadowComputeRing();
+	TestGraphicsRestoreRuns();
+	TestComputeRestoreRuns();
 	TestCpShadowClasses();
 	TestCpShadowCompare();
 	TestCpShadowStartKeys();

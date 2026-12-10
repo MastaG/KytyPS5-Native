@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -334,6 +335,21 @@ void SaveMenuChoice() {
 	static_assert(std::size(kUpscaler) == static_cast<size_t>(UpscalerKind::Count));
 	const auto  fg  = FrameGen();
 	const char* fgs = fg == FrameGenMode::Off ? "off" : fg == FrameGenMode::Fsr3Dynamic ? "fsr3_dynamic" : "fsr3";
+	// A KYTY_UPSCALE_PRESET line is the player's render preset (the run script applies it at the next start, with
+	// the game's TAA too); the menu has no row for it, so it is carried over as it is.
+	std::string preset_line;
+	if (FILE* old = std::fopen(path, "r")) {
+		char line[256];
+		while (std::fgets(line, sizeof(line), old) != nullptr) {
+			if (std::strncmp(line, "KYTY_UPSCALE_PRESET=", 20) == 0) {
+				preset_line = line;
+				if (preset_line.back() != '\n') {
+					preset_line += '\n';
+				}
+			}
+		}
+		std::fclose(old);
+	}
 	std::error_code ec;
 	std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
 	const std::string tmp = std::string(path) + ".new";
@@ -343,6 +359,9 @@ void SaveMenuChoice() {
 			std::fprintf(f, "KYTY_FLIP_RATE=%d\n", flip);
 		} else if (g_flip_rate_title) {
 			std::fprintf(f, "KYTY_FLIP_RATE=title\n");
+		}
+		if (!preset_line.empty()) {
+			std::fputs(preset_line.c_str(), f);
 		}
 		if (std::fclose(f) == 0) {
 			std::rename(tmp.c_str(), path);

@@ -188,6 +188,8 @@ struct Pm4TranslateStats {
 	uint32_t set_base          = 0; // IT_SET_BASE passed through (indirect argument base)
 	uint32_t set_base_typed    = 0; // SET_BASE put before a multi indirect draw, and with KYTY_NATIVE_GPU_TYPED_BASES
 	                                // (SetTypedBases) before a single indirect draw or dispatch (Pm4CpDrawState::dispatch_base)
+	uint32_t set_base_proven = 0; // typed SET_BASEs proven redundant within the stream (SetTypedBaseElision)
+	uint32_t set_base_elided = 0; // of those, left out (only with SetTypedBaseElision(true))
 	uint32_t pfp_sync_me       = 0; // IT_PFP_SYNC_ME passed through
 	uint32_t acquire_mem       = 0; // IT_ACQUIRE_MEM
 	uint32_t event_write       = 0; // IT_EVENT_WRITE
@@ -1369,6 +1371,9 @@ public:
 	// KYTY_NATIVE_GPU_TYPED_BASES for this translator's buffers (tests): 1 puts each indirect draw's and gfx-ring
 	// dispatch's own SET_BASE back right before it, 0 runs the title's as written; -1, the default, reads the variable.
 	void SetTypedBases(int on) { m_typed_bases = on; }
+	// KYTY_NATIVE_GPU_TYPED_BASE_ELISION=1: leave out a typed SET_BASE the emitted stream proves the CP already holds
+	// (Translate's set_typed_base). Off: the proof is still counted (set_base_proven), nothing is left out.
+	void SetTypedBaseElision(bool on) { m_typed_base_elision = on; }
 	// A zero-byte DMA_DATA with CP_SYNC before a job ends after a DMA_DATA without CP_SYNC (on by default).
 	void SetCpDmaIdle(bool on) { m_cp_dma_idle = on; }
 	// Guest WAIT_REG_MEM / WAIT_REG_MEM_64 on the gfx ring as written, CACHE_POLICY and poll interval included: the
@@ -1562,6 +1567,7 @@ private:
 	uint64_t                     m_inject_shader_va      = 0;     // SetInjectShader
 	bool                         m_pfp_sync_indirect = false;
 	int                          m_typed_bases       = -1; // SetTypedBases
+	bool                         m_typed_base_elision = false; // SetTypedBaseElision
 	bool                         m_cp_dma_idle       = true;
 	bool                         m_waits_verbatim    = false;
 	bool                         m_gds_dma_sync      = false;

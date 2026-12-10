@@ -3415,17 +3415,56 @@ private:
 		return true;
 	}
 
-	// A cached GTT buffer (TTM zeroes it) exported as a dma-buf for CPU mappings.
+	// KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC=1 (exactly "1", read once; unset or anything else: off; the beta fork, whose
+	// switch this is, has it on by default): CreateBo's buffers get AMDGPU_GEM_CREATE_EXPLICIT_SYNC, as the VRAM scan-out
+	// buffer (CreateScanoutBo) has. Without it every AMDGPU_CS that lists such a buffer leaves its fence on the buffer's
+	// dma_resv as an implicit write, and a CS of another owner (the presenter's Vulkan device, which imports the display
+	// buffers as dma-bufs) waits for it, and the other way round. With it, the fences are bookkeeping only and nobody
+	// waits on them: the presenter is ordered after a frame by the flip's EOP interrupt alone. Ignored with
+	// KYTY_FLIP_AHEAD=1, whose copy is queued before the frame's end of pipe and has only the implicit fence to wait for.
+	static bool ExportExplicitSyncWanted() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC");
+			if (v == nullptr || std::strcmp(v, "1") != 0) {
+				return false;
+			}
+			const char* ahead = std::getenv("KYTY_FLIP_AHEAD");
+			if (ahead != nullptr && std::strcmp(ahead, "1") == 0) {
+				std::fprintf(stderr, "GemBacking: KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC=1 ignored: KYTY_FLIP_AHEAD=1 copies a frame "
+				                     "before its end of pipe and needs the implicit fence\n");
+				return false;
+			}
+			std::fprintf(stderr, "GemBacking: exported GTT buffers are explicit sync (KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC=1)\n");
+			return true;
+		}();
+		return on;
+	}
+
+	// A cached GTT buffer (TTM zeroes it) exported as a dma-buf for CPU mappings and the presenter's dma-buf imports.
+	// Implicit sync unless ExportExplicitSyncWanted().
 	bool CreateBo(uint64_t size, Bo* out) const {
 		if (m_kfd_memory) {
-			return CreateKfdBo(size, out);
+			return CreateKfdBo(size, out); // KFD memory cannot be explicit sync
 		}
+		const bool explicit_sync = ExportExplicitSyncWanted();
 		union drm_amdgpu_gem_create c;
 		std::memset(&c, 0, sizeof(c));
-		c.in.bo_size   = size;
-		c.in.alignment = 2ull * 1024 * 1024;
-		c.in.domains   = AMDGPU_GEM_DOMAIN_GTT;
-		int r          = Ioctl(DRM_IOCTL_AMDGPU_GEM_CREATE, &c);
+		c.in.bo_size      = size;
+		c.in.alignment    = 2ull * 1024 * 1024;
+		c.in.domains      = AMDGPU_GEM_DOMAIN_GTT;
+		c.in.domain_flags = explicit_sync ? AMDGPU_GEM_CREATE_EXPLICIT_SYNC : 0u;
+		int r             = Ioctl(DRM_IOCTL_AMDGPU_GEM_CREATE, &c);
+		if (r == -EINVAL && explicit_sync) { // a kernel that refuses the flag: implicit sync, as without the switch
+			static std::atomic<bool> told {false};
+			if (!told.exchange(true)) {
+				std::fprintf(stderr, "GemBacking: GEM_CREATE refused EXPLICIT_SYNC; exported buffers stay implicit sync\n");
+			}
+			std::memset(&c, 0, sizeof(c));
+			c.in.bo_size   = size;
+			c.in.alignment = 2ull * 1024 * 1024;
+			c.in.domains   = AMDGPU_GEM_DOMAIN_GTT;
+			r              = Ioctl(DRM_IOCTL_AMDGPU_GEM_CREATE, &c);
+		}
 		if (r != 0) {
 			std::fprintf(stderr, "GemBacking: GEM_CREATE of %llu MiB failed: %s\n",
 			             static_cast<unsigned long long>(size / (1024 * 1024)), std::strerror(-r));

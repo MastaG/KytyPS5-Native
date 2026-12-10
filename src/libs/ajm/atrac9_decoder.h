@@ -107,6 +107,10 @@ struct AjmSidebandDecAt9CodecInfo {
 static constexpr uint64_t AJM_INSTANCE_FLAG_DEC_AT9_PARSE_RIFF_HEADER =
     1ull << (AJM_INSTANCE_FLAG_CODEC_OFFSET + 0u);
 
+// At most this many bytes of a partial superframe or RIFF header are carried to the next decode
+// job (AjmAt9Decoder::Decode).
+static constexpr size_t AJM_AT9_MAX_PENDING_BYTES = 64u * 1024u;
+
 static uint16_t AjmReadLe16(const uint8_t* data) {
 	return static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8u);
 }
@@ -141,6 +145,7 @@ public:
 		if (!InitializeConfig(params->config_data, &result)) {
 			return result;
 		}
+		m_pending.clear();
 
 		return MakeResult();
 	}
@@ -151,6 +156,7 @@ public:
 		m_num_frames              = 0;
 		m_total_decoded_samples   = 0;
 		m_superframe_bytes_remain = 0;
+		m_pending.clear();
 
 		if (m_has_config) {
 			auto result = MakeResult();
@@ -167,25 +173,57 @@ public:
 			return result;
 		}
 
+		const size_t pending_size = m_pending.size();
+		if (pending_size != 0) {
+			m_pending.insert(m_pending.end(), static_cast<const uint8_t*>(input),
+			                 static_cast<const uint8_t*>(input) + input_size);
+			input      = m_pending.data();
+			input_size = m_pending.size();
+		}
+		const auto  finish = [&](AjmDecodeResult& done, size_t consumed, bool stash_tail) {
+			if (stash_tail && consumed < input_size &&
+			    input_size - consumed > AJM_AT9_MAX_PENDING_BYTES) {
+				// Bound: a superframe tail is smaller than one superframe and an AT9 RIFF header is a
+				// few hundred bytes; more than this is a broken stream. Drop what was kept and
+				// report the tail as not consumed, as before the carry-over.
+				LOGF("AJM ATRAC9: partial input of %zu bytes exceeds the carry-over bound, dropped\n",
+				     input_size - consumed);
+				m_pending.clear();
+			} else if (stash_tail && consumed < input_size) {
+				std::vector<uint8_t> tail(static_cast<const uint8_t*>(input) + consumed,
+				                          static_cast<const uint8_t*>(input) + input_size);
+				m_pending = std::move(tail);
+				consumed  = input_size;
+			} else if (consumed < pending_size) {
+				std::vector<uint8_t> tail(static_cast<const uint8_t*>(input) + consumed,
+				                          static_cast<const uint8_t*>(input) + pending_size);
+				m_pending = std::move(tail);
+			} else {
+				m_pending.clear();
+			}
+			done.input_consumed = consumed > pending_size ? consumed - pending_size : 0;
+			return done;
+		};
+
 		const auto* input_bytes  = static_cast<const uint8_t*>(input);
 		auto*       output_bytes = static_cast<uint8_t*>(output);
 		size_t      input_offset = 0;
+		bool        stash_tail   = false;
 
 		if (m_parse_riff_header && input_size >= 12 &&
 		    AjmFourCcEquals(input_bytes, 'R', 'I', 'F', 'F')) {
 			if (!ParseRiffHeader(input_bytes, input_size, &input_offset, gapless, &result)) {
-				return result;
+				return finish(result, 0, result.result == AJM_RESULT_PARTIAL_INPUT);
 			}
 			if (input_offset >= input_size) {
-				result.input_consumed = input_offset;
-				result.result         = AJM_RESULT_PARTIAL_INPUT;
-				return result;
+				result.result = AJM_RESULT_PARTIAL_INPUT;
+				return finish(result, input_offset, false);
 			}
 		}
 
 		if (!m_is_initialized) {
 			result.result = AJM_RESULT_NOT_INITIALIZED;
-			return result;
+			return finish(result, 0, false);
 		}
 
 		for (;;) {
@@ -201,6 +239,7 @@ public:
 				if (result.frames == 0) {
 					result.result = AJM_RESULT_PARTIAL_INPUT;
 				}
+				stash_tail = true;
 				break;
 			}
 
@@ -251,7 +290,7 @@ public:
 
 		result.total_decoded_samples = m_total_decoded_samples;
 		result.format                = GetFormat();
-		return result;
+		return finish(result, input_offset, stash_tail);
 	}
 
 	void WriteCodecInfo(void* output, size_t output_size,
@@ -646,6 +685,7 @@ private:
 	Atrac9CodecInfo      m_codec_info {};
 	std::vector<uint8_t> m_pcm_buffer;
 	std::vector<uint8_t> m_stream_pcm;
+	std::vector<uint8_t> m_pending;
 };
 
 } // namespace Libs::Audio::Ajm

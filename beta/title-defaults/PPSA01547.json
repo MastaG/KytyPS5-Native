@@ -21,6 +21,10 @@
     "KYTY_NATIVE_GPU_SHADER_SCAN": "0",
     "KYTY_SAVEDATA_TRANSACTIONS": "1"
   },
+  "env_16cpu": {
+    "KYTY_THREAD_LAYOUT": "host",
+    "KYTY_GUEST_CPU_THREADS": ""
+  },
   "env_framegen": {
     "KYTY_FRAMEGEN_WORKING_HEIGHT": "1440"
   }

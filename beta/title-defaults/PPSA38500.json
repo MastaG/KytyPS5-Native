@@ -27,6 +27,10 @@
     "KYTY_NATIVE_GPU_STREAM_SLOT_RELEASE": "1",
     "KYTY_NATIVE_GPU_STREAM_LIVE_FLUSH": "2"
   },
+  "env_16cpu": {
+    "KYTY_THREAD_LAYOUT": "host",
+    "KYTY_GUEST_CPU_THREADS": ""
+  },
   "env_framegen": {
     "KYTY_FRAMEGEN_WORKING_HEIGHT": "1440"
   }
