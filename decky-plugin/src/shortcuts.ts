@@ -21,8 +21,9 @@ export interface Game {
   patches_on: number;
 }
 
-const getArt = callable<[path: string], { icon: string; pic: string }>("get_art");
-type Art = { capsule: string; hero: string; wide: string };
+const getArt = callable<[path: string], { icon: string; pic: string; over: string }>("get_art");
+// logo: "" for a game without one.
+type Art = { capsule: string; hero: string; wide: string; logo: string };
 const getCachedArt = callable<[titleId: string], Partial<Art>>("get_cached_art");
 const saveArt = callable<[titleId: string, kind: string, data: string], void>("save_art");
 const setGame = callable<[titleId: string, appid: number, keepSteam: boolean, path?: string, own?: boolean], void>("set_game");
@@ -127,13 +128,82 @@ function canvas(w: number, h: number, draw: (ctx: CanvasRenderingContext2D) => v
   return c.toDataURL("image/png").split(",")[1];
 }
 
-// Steam's custom artwork kinds: 0 capsule (600x900), 1 hero (1920x620), 3 wide capsule (920x430).
+// The title logo in pic2, the transparent layer the PS5 draws over the key art: there when what is not transparent
+// is a compact block (GT7's logo), not when it fills much of the frame (Wolverine's figure) or is empty (GTA VI).
+// Returned cropped to it with a margin, at most 1280x720.
+function logoOf(over: HTMLImageElement | null): HTMLCanvasElement | null {
+  if (!over) return null;
+  const W = 384, H = 216;
+  const probe = document.createElement("canvas");
+  probe.width = W;
+  probe.height = H;
+  const pctx = probe.getContext("2d", { willReadFrequently: true })!;
+  pctx.drawImage(over, 0, 0, W, H);
+  const a = pctx.getImageData(0, 0, W, H).data;
+  let x0 = W, y0 = H, x1 = -1, y1 = -1;
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++)
+      if (a[(y * W + x) * 4 + 3] > 16) {
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+  if (x1 < 0) return null;
+  const w = (x1 - x0 + 1) / W, h = (y1 - y0 + 1) / H;
+  if (w * h > 0.25 || w > 0.7 || h > 0.5 || w < 0.05) return null;
+  const sx = over.width / W, sy = over.height / H, m = 4;
+  const cx = Math.max(0, (x0 - m) * sx), cy = Math.max(0, (y0 - m) * sy);
+  const cw = Math.min(over.width - cx, (x1 - x0 + 1 + 2 * m) * sx), ch = Math.min(over.height - cy, (y1 - y0 + 1 + 2 * m) * sy);
+  const s = Math.min(1, 1280 / cw, 720 / ch);
+  const out = document.createElement("canvas");
+  out.width = Math.round(cw * s);
+  out.height = Math.round(ch * s);
+  out.getContext("2d")!.drawImage(over, cx, cy, cw, ch, 0, 0, out.width, out.height);
+  return out;
+}
+
+// Draws the logo centred in the box (x, y, w, h), as large as fits, with a soft shadow.
+function placeLogo(ctx: CanvasRenderingContext2D, logo: HTMLCanvasElement, x: number, y: number, w: number, h: number) {
+  const s = Math.min(w / logo.width, h / logo.height);
+  const dw = logo.width * s, dh = logo.height * s;
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.6)";
+  ctx.shadowBlur = 18;
+  ctx.drawImage(logo, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+  ctx.restore();
+}
+
+// Steam's custom artwork kinds: 0 capsule (600x900), 1 hero (1920x620), 2 logo, 3 wide capsule (920x430). A game
+// with a logo gets its key art with the logo on the capsules; one without, its icon on the blurred key art.
 async function composeArt(g: Game): Promise<Art | null> {
   const art = await getArt(g.path);
   const icon = await image(art.icon);
   const pic = (await image(art.pic)) ?? icon;
   if (!icon || !pic) return null;
+  const logo = logoOf(await image(art.over));
+  if (logo)
+    return {
+      capsule: canvas(600, 900, (ctx) => {
+        cover(ctx, pic, 600, 900);
+        const shade = ctx.createLinearGradient(0, 520, 0, 900);
+        shade.addColorStop(0, "rgba(0,0,0,0)");
+        shade.addColorStop(1, "rgba(0,0,0,0.65)");
+        ctx.fillStyle = shade;
+        ctx.fillRect(0, 520, 600, 380);
+        placeLogo(ctx, logo, 45, 640, 510, 210);
+      }),
+      hero: canvas(1920, 620, (ctx) => cover(ctx, pic, 1920, 620)),
+      wide: canvas(920, 430, (ctx) => {
+        cover(ctx, pic, 920, 430);
+        ctx.fillStyle = "rgba(0,0,0,0.2)";
+        ctx.fillRect(0, 0, 920, 430);
+        placeLogo(ctx, logo, 160, 80, 600, 270);
+      }),
+      logo: logo.toDataURL("image/png").split(",")[1],
+    };
   return {
+    logo: "",
     capsule: canvas(600, 900, (ctx) => {
       ctx.filter = "blur(12px) brightness(0.85)";
       cover(ctx, pic, 600, 900, 24);
@@ -151,7 +221,7 @@ async function composeArt(g: Game): Promise<Art | null> {
 }
 
 // Raised when the artwork's look changes: shortcuts get it again, the cache keeps one per version.
-export const ART_VERSION = 2;
+export const ART_VERSION = 3;
 
 async function setArtwork(appid: number, g: Game) {
   const key = `${g.title_id}-v${ART_VERSION}`;
@@ -160,11 +230,13 @@ async function setArtwork(appid: number, g: Game) {
     const made = await composeArt(g);
     if (!made) return;
     art = made;
-    for (const kind of ["capsule", "hero", "wide"] as const) await saveArt(key, kind, art[kind]);
+    for (const kind of ["capsule", "hero", "wide", "logo"] as const) await saveArt(key, kind, art[kind]);
   }
   await steam().Apps.SetCustomArtworkForApp(appid, art.capsule, "png", 0);
   await steam().Apps.SetCustomArtworkForApp(appid, art.hero, "png", 1);
   await steam().Apps.SetCustomArtworkForApp(appid, art.wide, "png", 3);
+  // A logo set by an earlier version (or by hand) stays when this one has none.
+  if (art.logo) await steam().Apps.SetCustomArtworkForApp(appid, art.logo, "png", 2);
 }
 
 // A shortcut already in Steam with this name (one the settings lost, or made by hand): taken over

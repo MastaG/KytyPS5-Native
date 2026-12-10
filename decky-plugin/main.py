@@ -2402,10 +2402,16 @@ class Plugin:
         return {"ok": True}
 
     # Artwork made once per game (the frontend composes it) and kept: a shortcut added again reuses it.
+    # The composed artwork, by "<title id>-v<version>" (shortcuts.ts ART_VERSION): capsule, hero, wide, and a
+    # logo, which a game without one has as an empty file.
+    ART_KINDS = ("capsule", "hero", "wide", "logo")
+
     async def get_cached_art(self, title_id):
         def work():
+            if not _title_ok(title_id):
+                return {}
             out = {}
-            for kind in ("capsule", "hero", "wide"):
+            for kind in self.ART_KINDS:
                 try:
                     with open(os.path.join(ART_CACHE, title_id, kind + ".png"), "rb") as f:
                         out[kind] = base64.b64encode(f.read()).decode()
@@ -2416,16 +2422,26 @@ class Plugin:
 
     async def save_art(self, title_id, kind, data):
         def work():
+            if kind not in self.ART_KINDS or not _title_ok(title_id):
+                return
             d = os.path.join(ART_CACHE, title_id)
+            # One version kept per game: the others' folders go when a new one is written.
+            base, _, version = title_id.rpartition("-v")
+            if base and version.isdigit():
+                for old in glob.glob(os.path.join(ART_CACHE, glob.escape(base) + "-v*")):
+                    if old != d and os.path.isdir(old):
+                        shutil.rmtree(old, ignore_errors=True)
             os.makedirs(d, exist_ok=True)
             with open(os.path.join(d, kind + ".png"), "wb") as f:
                 f.write(base64.b64decode(data))
         await asyncio.to_thread(work)
 
     async def get_art(self, path):
+        """The game's icon0, pic0 and pic2 (the layer the PS5 draws over the key art: a title logo in some
+        games, a figure or nothing in others)."""
         def b64(name):
             return base64.b64encode(_sce_sys(path, name) or b"").decode()
-        return await asyncio.to_thread(lambda: {"icon": b64("icon0.png"), "pic": b64("pic0.png")})
+        return await asyncio.to_thread(lambda: {"icon": b64("icon0.png"), "pic": b64("pic0.png"), "over": b64("pic2.png")})
 
     # --- display ----------------------------------------------------------------------------------
 
