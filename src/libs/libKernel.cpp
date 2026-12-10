@@ -3511,6 +3511,8 @@ LIB_DEFINE(InitLibKernel_1_Mem) {
 	LIB_FUNC("n1-v6FgU7MQ", Memory::KernelConfiguredFlexibleMemorySize);
 	LIB_FUNC("vSMAm3cxYTY", LibKernel::OnHostStack<&Memory::KernelMprotect>::Call);
 	LIB_FUNC("9bfdLIyuwCY", LibKernel::OnHostStack<&Memory::KernelMtypeprotect>::Call);
+	LIB_FUNC("RPAHEYSOt1s", Memory::KernelWriteRemapIntoPrtCommand);
+	LIB_FUNC("vnKYv2NuO5U", Memory::KernelWriteUnmapToPrtCommand);
 	LIB_FUNC("2SKEx6bSq-4", LibKernel::OnHostStack<&Memory::KernelBatchMap>::Call);
 	LIB_FUNC("kBJzF8x4SyE", LibKernel::OnHostStack<&Memory::KernelBatchMap2>::Call);
 	LIB_FUNC("pU-QydtGcGY", Memory::KernelMemoryPoolReserve);
