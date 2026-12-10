@@ -483,6 +483,7 @@ These act only while a title plays a video; the defaults are on (see [Always-on 
 | `KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1` | off | keep the title's TAA every frame on the composite route | beta fork, via MastaG `e3bde508` | |
 | `KYTY_FRAMEGEN_TRIM_CAL_PLANES=1` | off | calibration planes only while calibrating | David `4ef35f53` (cut a); hlx-ports `e9cffcf64` | about 45 MiB GTT computed, not measured |
 | `KYTY_FRAMEGEN_MV_CHECK_CHAIN=1` | off | motion-vector check's small frame blitted from `flow_color` | David `4ef35f53` (cut e); hlx-ports `2d2e427cb` | not bit-identical; not built or run at the commit |
+| `KYTY_UPSCALE_PRESET=quality\|balanced\|performance` (env file `~/.config/KytyPS5-Native/env/PPSA38500`, or a line in the menu file `~/.config/KytyPS5-Native/menu/PPSA38500`) | unset: the game's own 2560x1440 | PPSA38500 01.002.001 (sha256 `4a8b2d1dc72d`, and its two regional ids): the run script applies the profile's render preset at boot with the game's own TAA too, not only with HLX: quality 2560x1440 (the game's 0.667), balanced 2304x1296 (0.6), performance 1920x1080 (0.5). A preset from title-defaults applies with HLX only. The 1080p/720p resolution cheats are left out for such a start (they patch the same code) | run script; cheat skip from the beta fork (dmorazasanchez `08b86013e`) | boot only: a change applies at the next start; `KYTY_RENDER_PRESET_PLAYER=1` is set by the run script, not by hand; no game run with the game's TAA at a preset yet |
 
 ### Network and savedata
 

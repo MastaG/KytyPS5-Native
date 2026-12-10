@@ -315,7 +315,8 @@ fi
 # title-defaults/<title id>.json says what is on by default (the in-game menu's last choice wins over it): upscaler, preset, output, frame generation, present mode,
 # native ray tracing ("nativeRt"), and variables of its own ("env"; "env_framegen" when frame generation is on). A
 # profile with render presets (runtime.taa.startup_render_presets) renders the preset's size: its patch is applied
-# when an HLX upscaler runs and the executable holds the bytes the patch replaces.
+# when the executable holds the bytes the patch replaces and either an HLX upscaler runs or, with the game's own TAA,
+# the player chose the preset (KYTY_UPSCALE_PRESET in the env file or the menu file; never title-defaults' preset).
 # HLX: the helper (hlx/ next to this script, built with the package or the AppImage), the official HelixSR release
 # (helixsr/ next to this script in the AppImage, else the helixsr package's /usr/share/helixsr; its FSR 4 DLL is
 # unpacked into ~/.local/share/KytyPS5-Native/hlx) and Proton 11.0 (proton-cachyos-native-bc250, or Steam's Proton 11.0). Without them an HLX upscaler falls back to the game's own.
@@ -326,6 +327,7 @@ SETUP=$(HDR=$HDR_ARGS HERE=$HERE CONFIG=$CONFIG SHARE=$SHARE TITLE=$TITLE GAME=$
 import filecmp, glob, hashlib, json, os, shlex, shutil, subprocess, sys, zipfile
 E = os.environ
 user_upscaler = E.get('KYTY_UPSCALER', '')  # from the env file: the player's choice, kept as it is
+user_preset = E.get('KYTY_UPSCALE_PRESET', '')  # likewise: the env file's (or the launcher's) render preset
 here, config, share, title, game = E['HERE'], E['CONFIG'], E['SHARE'], E['TITLE'], E['GAME']
 out = []
 def export(name, value, force=False):
@@ -337,16 +339,18 @@ def load(path):
         with open(path, encoding='utf-8') as f: return json.load(f)
     except (OSError, ValueError): return None
 # The in-game menu's last choice of upscaler, frame generation and flip rate cap (Kyty writes $CONFIG/menu/<title id> when they are
-# switched there): it wins over title-defaults; the env file wins over it.
+# switched there): it wins over title-defaults; the env file wins over it. A KYTY_UPSCALE_PRESET line there (the menu
+# has no preset row: the player writes it, and Kyty keeps it when it rewrites the file) is the player's preset choice.
 menu = os.path.join(config, 'menu', title)
 export('KYTY_MENU_SETTINGS', menu, force=True)
 try:
     with open(menu, encoding='utf-8') as f:
         for line in f:
             k, _, v = line.strip().partition('=')
-            if k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE') and v and not E.get(k):
+            if k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET') and v and not E.get(k):
                 export(k, v)
                 if k == 'KYTY_UPSCALER': user_upscaler = v
+                if k == 'KYTY_UPSCALE_PRESET': user_preset = v
 except OSError: pass
 try: version = json.loads(sys.argv[1]).get('contentVersion', '')
 except ValueError: version = ''
@@ -496,11 +500,18 @@ if E.get('HDR') == '--hdr' and comp and not comp.get('hdr') and not user_upscale
         and E.get('KYTY_UPSCALER', 'game').startswith('hlx_'):
     print('kytyps5-run: HDR output, and the profile has no HDR composite: the game keeps its own TAA', file=sys.stderr)
     export('KYTY_UPSCALER', 'game', force=True)
-# Render presets: the shipped profile's patch for the preset, when an HLX upscaler runs.
-if shipped and not E.get('KYTY_RENDER_PRESET_PATCH') and E.get('KYTY_UPSCALER', 'game').startswith('hlx_'):
+# Render presets: the shipped profile's patch for the preset, applied once at boot. With an HLX upscaler: the preset in
+# effect (env file, menu file or title-defaults; quality when none of the three). With the game's own TAA: only a
+# preset the player chose (user_preset: env file or menu file), never title-defaults' (PPSA38500's "performance" is
+# meant for HLX); without one the game keeps its own render size (PPSA38500: 2560x1440).
+# KYTY_RENDER_PRESET_PLAYER=1 tells Kyty the patched size is the player's, so it holds for either upscaler (no
+# "restart for the native resolution" notice when the upscaler is switched in the menu).
+fixed = ('quality', 'balanced', 'performance')  # no ultra_performance: the presets fix the render size
+hlx_run = E.get('KYTY_UPSCALER', 'game').startswith('hlx_')
+if shipped and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset in fixed):
     rp = taa.get('startup_render_presets') or {}
-    preset = E.get('KYTY_UPSCALE_PRESET', '')
-    if preset not in ('quality', 'balanced', 'performance'): preset = 'quality'  # the presets fix the render size
+    preset = E.get('KYTY_UPSCALE_PRESET', '') if hlx_run else user_preset
+    if preset not in fixed: preset = 'quality'
     patch = os.path.join(os.path.dirname(shipped), rp['patch'].replace('<preset>', preset)) if rp.get('patch') else ''
     plan = load(patch) if patch else None
     if isinstance(plan, dict):
@@ -510,6 +521,9 @@ if shipped and not E.get('KYTY_RENDER_PRESET_PATCH') and E.get('KYTY_UPSCALER', 
         if ok and exe:
             export('KYTY_RENDER_PRESET_PATCH', patch, force=True)
             if E.get('KYTY_UPSCALE_PRESET') != preset: export('KYTY_UPSCALE_PRESET', preset, force=True)
+            if preset == user_preset: export('KYTY_RENDER_PRESET_PLAYER', '1', force=True)
+            print('kytyps5-run: render preset %s (%s, %s)' % (preset, 'the player\'s' if preset == user_preset else 'default',
+                  'HLX' if hlx_run else 'the game\'s TAA'), file=sys.stderr)
         else:
             print('kytyps5-run: %s does not match this executable; the game keeps its render size' % os.path.basename(patch), file=sys.stderr)
 print('\n'.join(out))

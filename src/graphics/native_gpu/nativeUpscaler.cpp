@@ -5429,6 +5429,13 @@ struct FgPairing {
 } // namespace
 int RenderSizeRestart() {
 	if (!Prof().taa_has_startup_presets) return 0;
+	// The run script's KYTY_RENDER_PRESET_PLAYER=1: the patched render size is the player's preset, applied at every
+	// start whichever upscaler runs, so switching the upscaler leaves the render size as the next start makes it.
+	static const bool player_preset = [] {
+		const char* v = std::getenv("KYTY_RENDER_PRESET_PLAYER");
+		return v != nullptr && std::strcmp(v, "1") == 0;
+	}();
+	if (player_preset && Prof().taa_startup_presets) return 0;
 	const bool hlx = CurrentSettings().upscaler != UpscalerKind::Game;
 	return Prof().taa_startup_presets && !hlx ? 1 : !Prof().taa_startup_presets && hlx ? 2 : 0;
 }
