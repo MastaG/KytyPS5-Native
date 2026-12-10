@@ -94,6 +94,21 @@ export interface GameInfo {
   vblank: string;
   // The game's own audio channels: "global" (the setting for every game), "auto", "2", "6" or "8".
   audio: string;
+  // The in-game menu's file (menu/<title id>): "default" when it holds none, else game | hlx_fsr4 | hlx_dlss_e.
+  upscaler: string;
+  // What the game starts with when the menu file holds none (its title-defaults).
+  upscaler_default: string;
+  // The game's version has a tested upscaler profile: only then the launch wrapper applies one.
+  upscaler_supported: boolean;
+  // The versions that have one.
+  upscaler_versions: string[];
+  // KYTY_FLIP_RATE in the menu file: "default" when none, else title | 0 | 1 | 2.
+  flip_rate: string;
+  flip_rate_default: string;
+  // The refresh rate the game runs at (its own, else the global one, else 60), for the cap's fps.
+  refresh_hz: number;
+  // KYTY_UPSCALER / KYTY_FLIP_RATE set in the game's env file, which wins over the menu file.
+  env_sets: Record<string, string>;
   game_running: boolean;
 }
 
@@ -142,6 +157,8 @@ export const setAddon = callable<[titleId: string, label: string, on: boolean], 
 export const findAddons = callable<[titleId: string], Result>("find_addons");
 export const setPresentMode = callable<[titleId: string, mode: string], Result>("set_present_mode");
 export const setVblank = callable<[titleId: string, rate: string], Result>("set_vblank");
+export const setUpscaler = callable<[titleId: string, upscaler: string], Result>("set_upscaler");
+export const setFlipRate = callable<[titleId: string, rate: string], Result>("set_flip_rate");
 export const setVblankDefault = callable<[rate: string], Result>("set_vblank_default");
 export const setAudio = callable<[titleId: string, mode: string], Result>("set_audio");
 export const setAudioDefault = callable<[mode: string], Result>("set_audio_default");

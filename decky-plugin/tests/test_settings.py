@@ -1,0 +1,106 @@
+"""Per-game launch settings of the Decky plugin's backend (main.py): the files the launch wrapper reads.
+
+    python3 -m unittest discover -s decky-plugin/tests"""
+import json
+import os
+import tempfile
+import unittest
+
+from test_trophies import TMP, main
+
+
+class Files(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir=TMP)
+        self.ids = main._ids
+        main._ids = lambda: (os.getuid(), os.getgid())
+
+    def tearDown(self):
+        main._ids = self.ids
+
+    def test_keys_write_keeps_other_lines(self):
+        path = os.path.join(self.dir, "env", "PPSA00001")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            f.write("# mine\nKYTY_A=1\n  KYTY_NATIVE_RT=1  # by hand\n# KYTY_NATIVE_RT=5\nKYTY_B=x=y\n")
+        main._keys_write(path, "KYTY_NATIVE_RT", "0")
+        with open(path) as f:
+            self.assertEqual(f.read(), "# mine\nKYTY_A=1\n# KYTY_NATIVE_RT=5\nKYTY_B=x=y\nKYTY_NATIVE_RT=0\n")
+        self.assertEqual(main._keys_read(path), {"KYTY_A": "1", "KYTY_B": "x=y", "KYTY_NATIVE_RT": "0"})
+        main._keys_write(path, "KYTY_NATIVE_RT", None)
+        self.assertNotIn("KYTY_NATIVE_RT", main._keys_read(path))
+        self.assertTrue(os.path.exists(path))
+
+    def test_keys_write_removes_empty_file(self):
+        path = os.path.join(self.dir, "menu", "PPSA00001")
+        main._keys_write(path, "KYTY_UPSCALER", "hlx_fsr4")
+        main._keys_write(path, "KYTY_FLIP_RATE", "0")
+        self.assertEqual(main._keys_read(path), {"KYTY_UPSCALER": "hlx_fsr4", "KYTY_FLIP_RATE": "0"})
+        main._keys_write(path, "KYTY_UPSCALER", None)
+        main._keys_write(path, "KYTY_FLIP_RATE", None)
+        self.assertFalse(os.path.exists(path))
+
+    def test_keys_write_not_through_link(self):
+        path = os.path.join(self.dir, "PPSA00001")
+        target = os.path.join(self.dir, "elsewhere")
+        os.symlink(target, path + ".tmp")
+        main._keys_write(path, "K", "1")  # the stale .tmp link is removed, not followed
+        self.assertFalse(os.path.exists(target))
+        self.assertEqual(main._keys_read(path), {"K": "1"})
+
+
+class Launch(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.mkdtemp(dir=TMP)
+        self.saved = (main.MENU_DIR, main.ENV_DIR, main.VBLANK_DIR, main.VBLANK_DEFAULT, main.PACKAGE_SHARE, main._kyty)
+        main.MENU_DIR, main.ENV_DIR = os.path.join(root, "menu"), os.path.join(root, "env")
+        main.VBLANK_DIR, main.VBLANK_DEFAULT = os.path.join(root, "vblank"), os.path.join(root, "vblank-default")
+        main.PACKAGE_SHARE = os.path.join(root, "share")
+        here = os.path.join(root, "kyty")
+        main._kyty = lambda: {"dir": here}
+        for d in ("kyty/title-profiles", "kyty/title-defaults", "share/title-defaults", "menu", "env", "vblank"):
+            os.makedirs(os.path.join(root, d))
+        self.root = root
+
+    def tearDown(self):
+        (main.MENU_DIR, main.ENV_DIR, main.VBLANK_DIR, main.VBLANK_DEFAULT, main.PACKAGE_SHARE, main._kyty) = self.saved
+
+    def put(self, rel, data):
+        with open(os.path.join(self.root, rel), "w") as f:
+            f.write(data if isinstance(data, str) else json.dumps(data))
+
+    def test_nothing_set(self):
+        s = main._launch_settings("PPSA00001", "01.000.000")
+        self.assertEqual((s["upscaler"], s["upscaler_default"], s["upscaler_supported"]), ("default", "game", False))
+        self.assertEqual((s["flip_rate"], s["flip_rate_default"], s["refresh_hz"], s["env_sets"]),
+                         ("default", "title", 60, {}))
+
+    def test_profile_defaults_menu_env(self):
+        self.put("kyty/title-profiles/A.json", {"schema": "kyty-upscaler-profile",
+                                                "game": {"title_id": "PPSA00002", "title_ids": ["PPSA00001"],
+                                                         "version": "01.002.001"}})
+        self.put("kyty/title-profiles/A.calibration.json", {"schema": "kyty-upscaler-profile",
+                                                            "game": {"title_id": "PPSA00001", "version": "9"}})
+        self.put("share/title-defaults/PPSA00001.json", {"upscaler": "hlx_fsr4", "env": {"KYTY_FLIP_RATE": "1"}})
+        self.put("vblank-default", "120\n")
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertEqual((s["upscaler_supported"], s["upscaler_versions"], s["upscaler_default"]),
+                         (True, ["01.002.001"], "hlx_fsr4"))
+        self.assertEqual((s["flip_rate_default"], s["refresh_hz"]), ("1", 120))
+        self.assertFalse(main._launch_settings("PPSA00001", "01.000.000")["upscaler_supported"])
+        self.put("menu/PPSA00001", "KYTY_UPSCALER=game\nKYTY_FRAMEGEN=off\nKYTY_FLIP_RATE=title\n")
+        self.put("env/PPSA00001", "KYTY_FLIP_RATE=0 # mine\n")
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertEqual((s["upscaler"], s["flip_rate"], s["env_sets"]), ("game", "title", {"KYTY_FLIP_RATE": "0"}))
+
+    def test_wrapper_dir_first(self):
+        self.put("kyty/title-defaults/PPSA00001.json", {"upscaler": "game"})
+        self.put("share/title-defaults/PPSA00001.json", {"upscaler": "hlx_fsr4"})
+        self.assertEqual(main._launch_settings("PPSA00001", "")["upscaler_default"], "game")
+
+    def test_ghost_built_in(self):
+        self.assertTrue(main._launch_settings("PPSA26344", "02.002.000")["upscaler_supported"])
+
+
+if __name__ == "__main__":
+    unittest.main()

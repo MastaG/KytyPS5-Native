@@ -85,6 +85,19 @@ VBLANK_RATES = ("60", "90", "120")
 # audio/<title id>, which wins.
 AUDIO_DEFAULT = os.path.join(CONFIG_DIR, "audio-default")
 AUDIO_DIR = os.path.join(CONFIG_DIR, "audio")
+# The in-game menu's choices, ~/.config/KytyPS5-Native/menu/<title id>: KYTY_UPSCALER, KYTY_FRAMEGEN and
+# KYTY_FLIP_RATE lines Kyty writes when they are switched on its Upscaling page; the launch wrapper reads
+# them at the next start, over the game's title-defaults and under its env file. The game page sets the
+# upscaler and the flip rate cap there as well, so the last change, here or in the game, wins.
+MENU_DIR = os.path.join(CONFIG_DIR, "menu")
+UPSCALERS = ("game", "hlx_fsr4", "hlx_dlss_e")
+# KYTY_FLIP_RATE: "title" the game's own rate, 0 a flip every vblank, 1 every second, 2 every third.
+FLIP_RATES = ("title", "0", "1", "2")
+# ~/.config/KytyPS5-Native/env/<title id>: the game's own variables (NAME=VALUE lines, # comments), read
+# last by the launch wrapper, so they win over everything above.
+ENV_DIR = os.path.join(CONFIG_DIR, "env")
+# Where the launch wrapper finds title-profiles and title-defaults: next to it, then the package's.
+PACKAGE_SHARE = "/usr/share/kytyps5-native"
 AUDIO_MODES = ("auto", "2", "6", "8")
 PATCH_CACHE = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "patches")
 PATCH_SOURCE = "https://raw.githubusercontent.com/TeeKay87/HEN-Cheats-Collection/master/cheats/"
@@ -841,6 +854,114 @@ def _audio_write(path, mode):
         f.write(mode + "\n")
     os.replace(tmp, path)
     os.lchown(path, *_ids())
+
+
+def _title_ok(tid):
+    """A title id that names a file in one of the wrapper's folders, never a path."""
+    return bool(tid) and os.path.basename(tid) == tid and tid not in (".", "..")
+
+
+def _keys_read(path):
+    """NAME=VALUE lines of one of the wrapper's files (# starts a comment); the last of a name wins."""
+    out = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read(1 << 20)
+    except OSError:
+        return out
+    for line in text.splitlines():
+        k, eq, v = line.split("#", 1)[0].strip().partition("=")
+        if eq and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
+            out[k] = v.strip()
+    return out
+
+
+def _keys_write(path, key, value):
+    """Sets key=value in one of the wrapper's NAME=VALUE files (value None: no line for it), keeping
+    every other line, comments included, as it is. A file left with nothing in it is removed."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read(1 << 20)
+    except FileNotFoundError:
+        text = ""
+    keep = [l for l in text.splitlines() if l.split("#", 1)[0].strip().partition("=")[0].strip() != key]
+    if value is not None:
+        keep.append("%s=%s" % (key, value))
+    if not any(l.strip() for l in keep):
+        if os.path.lexists(path):
+            os.remove(path)
+        return
+    _mkdir_user(os.path.dirname(path))
+    tmp = path + ".tmp"
+    if os.path.lexists(tmp):
+        os.remove(tmp)
+    # Root writes in the user's folder: never through a link put there.
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w",
+                   encoding="utf-8") as f:
+        f.write("".join(l + "\n" for l in keep))
+    os.replace(tmp, path)
+    os.lchown(path, *_ids())
+
+
+def _wrapper_dirs(name):
+    """The folders the launch wrapper of the Kyty in use reads `name` (title-profiles, title-defaults) from,
+    in its order."""
+    return [os.path.join(_kyty()["dir"], name), os.path.join(PACKAGE_SHARE, name)]
+
+
+def _title_defaults(tid):
+    """The game's title-defaults/<title id>.json as the wrapper finds it, {} when there is none."""
+    for d in _wrapper_dirs("title-defaults"):
+        try:
+            with open(os.path.join(d, tid + ".json"), encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        return data if isinstance(data, dict) else {}
+    return {}
+
+
+def _upscaler_versions(tid):
+    """The game versions with a tested upscaler profile naming this title id (title-profiles/*.json): the
+    wrapper applies an upscaler only to those (and to Ghost of Yotei, whose profile is built into Kyty)."""
+    versions = set()
+    for d in _wrapper_dirs("title-profiles"):
+        for path in sorted(glob.glob(os.path.join(d, "*.json"))):
+            if path.endswith((".calibration.json", ".runtime.json")):
+                continue
+            try:
+                if os.path.getsize(path) > 16 << 20:
+                    continue
+                with open(path, encoding="utf-8") as f:
+                    prof = json.load(f)
+            except (OSError, ValueError):
+                continue
+            g = prof.get("game") if isinstance(prof, dict) and prof.get("schema") == "kyty-upscaler-profile" else None
+            if isinstance(g, dict) and (tid == g.get("title_id") or tid in (g.get("title_ids") or [])):
+                versions.add(str(g.get("version") or ""))
+    return sorted(v for v in versions if v)
+
+
+def _launch_settings(tid, version):
+    """The game page's view of the upscaler and the flip rate cap: the choice in the menu file ("default"
+    when there is none), what the game starts with without one, and any of them its env file sets (which
+    wins over the menu file)."""
+    menu = _keys_read(os.path.join(MENU_DIR, tid))
+    env = _keys_read(os.path.join(ENV_DIR, tid))
+    defaults = _title_defaults(tid)
+    versions = _upscaler_versions(tid)
+    flip_default = str((defaults.get("env") or {}).get("KYTY_FLIP_RATE", "title"))
+    hz = _vblank_read(os.path.join(VBLANK_DIR, tid)) or _vblank_read(VBLANK_DEFAULT) or "60"
+    return {
+        "upscaler": menu.get("KYTY_UPSCALER") if menu.get("KYTY_UPSCALER") in UPSCALERS else "default",
+        "upscaler_default": defaults.get("upscaler") if defaults.get("upscaler") in UPSCALERS else "game",
+        "upscaler_supported": tid == "PPSA26344" or version in versions,
+        "upscaler_versions": versions,
+        "flip_rate": menu.get("KYTY_FLIP_RATE") if menu.get("KYTY_FLIP_RATE") in FLIP_RATES else "default",
+        "flip_rate_default": flip_default if flip_default in FLIP_RATES else "title",
+        "refresh_hz": int(hz),
+        "env_sets": {k: env[k] for k in ("KYTY_UPSCALER", "KYTY_FLIP_RATE") if k in env},
+    }
 
 
 def _present_mode_write(tid, mode):
@@ -1818,6 +1939,7 @@ class Plugin:
             "present_mode": _present_mode(title_id),
             "vblank": _vblank_read(os.path.join(VBLANK_DIR, title_id)) or "global",
             "audio": _audio_read(os.path.join(AUDIO_DIR, title_id)) or "global",
+            **_launch_settings(title_id, param.get("contentVersion") or ""),
             "game_running": _game_running(),
         }
 
@@ -1843,6 +1965,30 @@ class Plugin:
             await asyncio.to_thread(_present_mode_write, title_id, mode)
         except OSError as e:
             decky.logger.exception("present mode file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_upscaler(self, title_id, upscaler):
+        """The game's upscaler, in the in-game menu's file; "default": none there (title-defaults decide)."""
+        if upscaler not in UPSCALERS + ("default",) or not _title_ok(title_id):
+            return {"ok": False, "log": "not an upscaler of a game"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_UPSCALER",
+                                    None if upscaler == "default" else upscaler)
+        except OSError as e:
+            decky.logger.exception("menu file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_flip_rate(self, title_id, rate):
+        """The game's flip rate cap, in the in-game menu's file; "default": none there."""
+        if rate not in FLIP_RATES + ("default",) or not _title_ok(title_id):
+            return {"ok": False, "log": "not a flip rate of a game"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_FLIP_RATE",
+                                    None if rate == "default" else rate)
+        except OSError as e:
+            decky.logger.exception("menu file")
             return {"ok": False, "log": str(e)}
         return {"ok": True}
 
