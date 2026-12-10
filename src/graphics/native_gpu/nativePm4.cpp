@@ -4609,11 +4609,14 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 	// Color targets in a video-out buffer are drawn without DCC (AddDisplayRange). The shadow holds
 	// the value sent, so preambles agree; a slot that moves elsewhere gets the guest's value back.
 	// SetDisplayCopies: this translation's view of the video-out buffers presented from plain copies.
-	std::array<DisplayCopy, 32> display_copy_list;
+	// The list is m_display_copy_buf, reset to defaults before the callback fills it (as a fresh local array was).
+	std::array<DisplayCopy, 32>& display_copy_list = m_display_copy_buf;
+	const bool                   display_listed    = m_display_copy_shader != 0 && m_display_copies_fn != nullptr;
+	if (display_listed) {
+		display_copy_list.fill(DisplayCopy {});
+	}
 	const std::span<DisplayCopy> display_copies(
-	    display_copy_list.data(), m_display_copy_shader != 0 && m_display_copies_fn != nullptr
-	                                  ? m_display_copies_fn(display_copy_list.data(), display_copy_list.size())
-	                                  : 0);
+	    display_copy_list.data(), display_listed ? m_display_copies_fn(display_copy_list.data(), display_copy_list.size()) : 0);
 	auto fix_display_dcc = [&]() {
 		// SetDisplayCopies: how the title draws a copied buffer with DCC. The copy's pass reads the buffer the same way:
 		// the metadata at CB_COLORn_DCC_BASE, block sizes of DCC_CONTROL, pipe alignment of ATTRIB3.
@@ -5482,9 +5485,9 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 		size_t   seg_writes    = 0; // segs.back().writes when it began
 		uint32_t fence_seq     = 0;
 		size_t   guards        = 0; // body_guards when it began (a compute ring's exit guards), the one before it included
-		// The registers when it began (register writes inside the range), with their writers and the push state.
-		RegFile                             cx, sh, uc;
-		std::array<uint8_t, RegFile::kDense> wcx {}, wsh {}, wuc {};
+		// The registers when it began (register writes inside the range), with their writers (m_cond_snap: written when
+		// a range begins, read only while it is active), and the push state.
+		CondSnapshot&                       regs;
 		bool                                pushed = false;
 		uint64_t                            push_cond = 0;     // push_cond when it began
 		bool                                lockstep  = false; // run exactly where the range that left that push open ran
@@ -5493,7 +5496,7 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 		uint64_t                            addr   = 0; // its flag (KYTY_NATIVE_GPU_COND_LOG)
 		uint32_t                            count  = 0; // EXEC_COUNT as written
 		int                                 settled = 0; // registers only the GPU knows after it
-	} cond;
+	} cond {.regs = m_cond_snap};
 	// False when something left the GPU's stream inside the range (see above). A wake that comes anyway is harmless, also
 	// as a tracker store inside the range (the points a GPU wait there flushes first): the tracker passes a point once
 	// its sequence or a later one is written (Reached), so a store the CP skips with the range is done at the next one.
@@ -5604,9 +5607,9 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
                 }
             }
 		};
-		settle(cx, cond.cx, wcx, cond.wcx);
-		settle(sh, cond.sh, wsh, cond.wsh);
-		settle(uc, cond.uc, wuc, cond.wuc);
+		settle(cx, cond.regs.cx, wcx, cond.regs.wcx);
+		settle(sh, cond.regs.sh, wsh, cond.regs.wsh);
+		settle(uc, cond.regs.uc, wuc, cond.regs.wuc);
 		if (!ok) {
 			cond.why = kCondRegister;
 		}
@@ -8216,12 +8219,12 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 					cond.writes     = local_writes.size();
 					cond.seg_writes = segs.back().writes.size();
 					cond.fence_seq  = m_fence_seq;
-					cond.cx         = cx;
-					cond.sh         = sh;
-					cond.uc         = uc;
-					cond.wcx        = wcx;
-					cond.wsh        = wsh;
-					cond.wuc        = wuc;
+					cond.regs.cx    = cx;
+					cond.regs.sh    = sh;
+					cond.regs.uc    = uc;
+					cond.regs.wcx   = wcx;
+					cond.regs.wsh   = wsh;
+					cond.regs.wuc   = wuc;
 					cond.pushed     = cx_pushed;
 					cond.push_cond  = push_cond;
 					cond.lockstep   = push_cond != 0 && (addr == push_cond || reset_queue);
