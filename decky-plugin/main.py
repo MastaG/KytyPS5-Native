@@ -1907,6 +1907,9 @@ class Plugin:
                 decky.logger.exception("trophies of %s", path)
                 return None
 
+    async def trophies_in_steam(self):
+        return bool(_load().get("trophies_in_steam"))
+
     async def set_trophies_in_steam(self, on):
         s = _load()
         s["trophies_in_steam"] = bool(on)

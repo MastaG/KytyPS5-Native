@@ -22,6 +22,7 @@ import {
 import { watchAddons } from "./addons";
 import { GamePage } from "./game";
 import { patchLibraryMenu, setMenuGames } from "./menu";
+import { showTrophies, trophiesInSteam } from "./trophies";
 import { Page } from "./page";
 import { GAME_PAGE, PAGE_ROUTE, openPage } from "./routes";
 
@@ -260,6 +261,9 @@ export default definePlugin(() => {
     .then(setMenuGames)
     .catch((e) => console.error("KytyPS5-Native shortcuts", e));
   const stopAddons = watchAddons();
+  trophiesInSteam()
+    .then(showTrophies)
+    .catch((e) => console.error("KytyPS5-Native trophies", e));
   routerHook.addRoute(PAGE_ROUTE, Page, { exact: true });
   routerHook.addRoute(GAME_PAGE, GamePage, { exact: true });
   const unpatchMenu = patchLibraryMenu();
@@ -270,6 +274,7 @@ export default definePlugin(() => {
     icon: <FaPlaystation />,
     onDismount() {
       stopAddons();
+      showTrophies(false);
       unpatchMenu();
       routerHook.removeRoute(PAGE_ROUTE);
       routerHook.removeRoute(GAME_PAGE);

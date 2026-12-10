@@ -28,6 +28,7 @@ import {
   usePlugin,
 } from "./api";
 import { openGame } from "./routes";
+import { setTrophiesInSteam, showTrophies } from "./trophies";
 
 // Under Steam's header, by the size Steam sets for it. A page that scrolls by itself also ends above
 // Steam's footer (the button hints): a row under it could not be scrolled into view. Tabs leave that
@@ -168,6 +169,25 @@ function DisplayTab({ view, state }: { view: PluginView; state: State }) {
             run("Refresh rate", async () => {
               const r = await setVblankDefault(option.data);
               if (!r.ok) toast(r.log || "failed");
+            })
+          }
+        />
+      </DialogControlsSection>
+      <DialogControlsSection>
+        <DialogControlsSectionHeader>Steam</DialogControlsSectionHeader>
+        <ToggleField
+          label="Trophies in Steam"
+          description={
+            "A game's PS5 trophies on its shortcut's achievement pages, from the game's trophy list and what Kyty " +
+            "has unlocked. Off by default"
+          }
+          checked={state.trophies_in_steam}
+          disabled={!!busy}
+          onChange={(on) =>
+            run("Trophies", async () => {
+              const r = await setTrophiesInSteam(on);
+              if (!r.ok) toast("failed");
+              else showTrophies(on);
             })
           }
         />

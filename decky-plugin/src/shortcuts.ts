@@ -78,6 +78,11 @@ async function steamLanguage(): Promise<string> {
   }
 }
 
+// The console language for Steam's language; English when the console has none for it.
+export async function consoleLanguage(): Promise<number> {
+  return CONSOLE_LANGUAGE[await steamLanguage()] ?? 1;
+}
+
 // A language Steam has and the console does not keeps the emulator's default.
 async function languageOption(): Promise<string> {
   const language = CONSOLE_LANGUAGE[await steamLanguage()];

@@ -26,6 +26,8 @@ export interface State {
   // "plugin": installed and updated here; "appimage": the BC-250 AppImage's copy, which the AppImage
   // updates; "": none.
   kyty_source: "plugin" | "appimage" | "";
+  // PS5 trophies on the Kyty shortcuts' achievement pages in Steam.
+  trophies_in_steam: boolean;
   helper: boolean;
   plugin_version: string;
   plugin_release: string;
