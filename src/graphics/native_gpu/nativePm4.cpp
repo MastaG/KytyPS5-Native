@@ -4795,17 +4795,21 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 		return e == nullptr || e[0] != '0';
 	}();
 	const bool typed_bases    = m_typed_bases >= 0 ? m_typed_bases != 0 : typed_bases_env;
-	auto       set_typed_base = [&](bool compute) {
-		const uint64_t base = compute ? cp.dispatch_base : cp.draw_base;
-		if (!typed_bases || m_compute_ring || (compute ? !cp.dispatch_set : base == 0)) {
-			return;
-		}
-		body.push_back(Pkt3(IT_SET_BASE, 3, compute));
-		body.push_back(1u);
-		body.push_back(static_cast<uint32_t>(base));
-		body.push_back(static_cast<uint32_t>(base >> 32u));
-		stats.set_base_typed++;
-	};
+	// SetTypedBaseElision (KYTY_NATIVE_GPU_TYPED_BASE_ELISION=1; David, beta 08b86013e): what the CP's SET_BASE holds is
+	// known from the emitted stream alone, within one segment of this buffer, as long as every packet since the last
+	// SET_BASE went to the GPU as written and is one that leaves the base alone (register writes, NUM_INSTANCES,
+	// INDEX_BASE, INDEX_BUFFER_SIZE, PFP_SYNC_ME, a NOP, an indirect draw or dispatch right behind its own typed base).
+	// A typed base equal to it is then left out. Anything else drops the proof: another segment (a cut, a rewind or
+	// resume, a new submission: it starts invalid in every Translate), a predicated packet, a COND_EXEC range, a held
+	// segment, a compute queue or ring, a skipped or refused packet, an inserted upscaler or display-copy pass, any
+	// other packet. With KYTY_NATIVE_GPU_TYPED_BASES=0 no typed base is put in, so there is nothing to leave out.
+	bool     physical_base_valid   = false; // the proof holds: the CP's base is physical_base, of that shader type
+	bool     physical_base_compute = false;
+	bool     proof_allowed         = false; // the packet being translated may keep the proof
+	bool     proof_touched         = false; // set_typed_base ran for it with the proof checked
+	uint64_t physical_base         = 0;
+	size_t   proof_seg             = 0; // segs.size() and body.size() where the packet started
+	size_t   proof_body            = 0;
 	auto set_draw_base = [&]() {
 		if (m_compute_ring || cp.draw_base == 0) {
 			return;
@@ -4945,6 +4949,31 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 	// does anything (an empty first segment is left out), plus every label write so far in order.
 	const bool                         labels = m_labels != nullptr;
 	std::vector<Pm4Segment>            segs(1);
+	auto set_typed_base = [&](bool compute) {
+		const uint64_t base = compute ? cp.dispatch_base : cp.draw_base;
+		if (!typed_bases || m_compute_ring || (compute ? !cp.dispatch_set : base == 0)) {
+			return;
+		}
+		// Proven only as the packet's first output, in the segment it started in.
+		const bool prove     = proof_allowed && proof_seg == segs.size() && proof_body == body.size();
+		const bool redundant = prove && physical_base_valid && physical_base_compute == compute && physical_base == base;
+		proof_touched         = prove;
+		physical_base_valid   = prove;
+		physical_base_compute = compute;
+		physical_base         = base;
+		if (redundant) {
+			++stats.set_base_proven;
+			if (m_typed_base_elision) {
+				++stats.set_base_elided;
+				return;
+			}
+		}
+		body.push_back(Pkt3(IT_SET_BASE, 3, compute));
+		body.push_back(1u);
+		body.push_back(static_cast<uint32_t>(base));
+		body.push_back(static_cast<uint32_t>(base >> 32u));
+		stats.set_base_typed++;
+	};
 	std::vector<uint32_t>              seg_body(1, 0);
 	std::vector<std::vector<uint32_t>> seg_pre(1);
 	std::vector<bool>                  seg_keep(1, true);
@@ -5980,6 +6009,7 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 	};
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 	auto emit_upscaler_boundary = [&](const NativeUpscaler::Boundary& upscaler) {
+		physical_base_valid = false;
 		// Drain the accumulate waves and make every producer's writes visible to the pack's image loads.
 		body.push_back(Pkt3(IT_EVENT_WRITE, 1, m_compute_ring));
 		body.push_back((4u << 8u) | 7u); // CS_PARTIAL_FLUSH
@@ -6023,6 +6053,7 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 	// SetDisplayCopies: the pass that fills the plain copy of the video-out buffer a flip shows: the buffer (by its
 	// flip label) the flip's interrupt context was reserved for, or the one whose label this release writes.
 	auto emit_display_copy = [&](uint64_t label, uint32_t ctx) {
+		physical_base_valid = false;
 		// A title registers one buffer under several indices, with different formats: the flip's own index decides.
 		const uint64_t reserved = m_display_flip_source != nullptr ? m_display_flip_source(ctx) : 0;
 		const uint64_t wanted   = reserved != 0 ? reserved : label;
@@ -6122,6 +6153,16 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 		const uint32_t body_count  = size - 1u;
 		const uint32_t* const bptr = dcb.data() + dw + 1;
 		stats.packets++;
+		if (physical_base_valid && proof_seg != segs_before) {
+			physical_base_valid = false;
+		}
+		proof_allowed = !m_compute_ring && !m_compute_queue && !cond.active && !held_open && (header & 1u) == 0;
+		proof_touched = false;
+		proof_seg     = segs_before;
+		proof_body    = body_before;
+		if (!proof_allowed) {
+			physical_base_valid = false;
+		}
 		// KYTY_NATIVE_GPU_WATCH_ADDR=0xADDR: log every packet whose body holds that 64-bit address
 		// (any 8-aligned split into a low and a high dword), to find who writes or waits on a label.
 		static const uint64_t watch_addr = [] {
@@ -6145,11 +6186,13 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 		}
 
 		if (m_skip_ops.count(op) != 0) {
+			physical_base_valid = false;
 			stats.packets_skipped++;
 			dw += size;
 			continue;
 		}
 		if (!m_force_refuse.empty() && m_force_refuse.count(op) != 0) {
+			physical_base_valid = false;
 			soft_unknown(op, dw);
 			dw += size;
 			continue;
@@ -8288,6 +8331,33 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 		}
 		const bool same = in_place || (same_seg && body.size() - body_before == size &&
 		                               std::memcmp(body.data() + body_before, dcb.data() + dw, size * 4u) == 0);
+		// The typed-base proof (SetTypedBaseElision) from what this packet put in the stream.
+		if (!proof_allowed || !same_seg || cond.active || held_open) {
+			physical_base_valid = false;
+		} else if (op == IT_SET_BASE && same && body_count == 3 && bptr[0] == 1u && bptr[2] <= 0xffffu) {
+			physical_base_valid   = true;
+			physical_base_compute = (header & 2u) != 0;
+			physical_base         = static_cast<uint64_t>(bptr[1]) | (static_cast<uint64_t>(bptr[2]) << 32u);
+		} else if (op == IT_DRAW_INDIRECT || op == IT_DRAW_INDEX_INDIRECT || op == IT_DRAW_INDIRECT_MULTI ||
+		           op == IT_DRAW_INDEX_INDIRECT_MULTI || op == IT_DISPATCH_INDIRECT) {
+			physical_base_valid = physical_base_valid && proof_touched;
+		} else {
+			switch (op) {
+				case IT_SET_SH_REG:
+				case IT_SET_CONTEXT_REG:
+				case IT_SET_UCONFIG_REG:
+				case IT_SET_UCONFIG_REG_INDEX:
+				case IT_SET_SH_REG_INDIRECT:
+				case IT_SET_CONTEXT_REG_INDIRECT:
+				case IT_SET_UCONFIG_REG_INDIRECT:
+				case IT_NUM_INSTANCES:
+				case IT_INDEX_BASE:
+				case IT_INDEX_BUFFER_SIZE:
+				case IT_PFP_SYNC_ME: physical_base_valid = physical_base_valid && same; break;
+				case IT_NOP: physical_base_valid = physical_base_valid && same && ((header >> 2u) & 0x3fu) == R_ZERO; break;
+				default: physical_base_valid = false; break;
+			}
+		}
 		stats.ops[op]++;
 		if (same) {
 			stats.verbatim_dw += size;

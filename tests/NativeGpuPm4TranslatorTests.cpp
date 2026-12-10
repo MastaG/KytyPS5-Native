@@ -769,6 +769,78 @@ void TestIndirectDraws() {
 // The CP keeps the indirect draw base and the gfx ring's dispatch base apart (SET_BASE's shader type): with
 // KYTY_NATIVE_GPU_TYPED_BASES=0 the title's SET_BASEs, indirect draws and dispatches run as written, nothing is added
 // between them.
+// SetTypedBaseElision (David, beta 08b86013e): with and without it every indirect consumer sees the same base; the
+// proof holds across a run of draws behind one base, a predicated packet drops it, a new submission starts without it.
+void TestTypedBaseElision() {
+	constexpr uint64_t    draw = 0x210000000ull, dispatch = 0x230000000ull;
+	std::vector<uint32_t> dcb;
+	auto                  base = [&](uint64_t va, bool compute) {
+		Append(dcb, 0x11u, {1u, static_cast<uint32_t>(va), static_cast<uint32_t>(va >> 32u)}, compute);
+	};
+	auto draw_one     = [&] { Append(dcb, 0x25u, {0x40u, 0u, 0u, 0u}, false); };
+	auto dispatch_one = [&] { Append(dcb, 0x16u, {0x40u, 0x41u}, true); };
+	base(draw, false);
+	for (unsigned i = 0; i < 64; ++i) {
+		Append(dcb, IT_SET_SH_REG, {0x00cu, i}, false);
+		draw_one();
+	}
+	base(dispatch, true);
+	dispatch_one();
+	dispatch_one();
+	draw_one();
+	draw_one();
+	dispatch_one();
+	dispatch_one();
+	Append(dcb, 0x12u, {0u}, false);
+	draw_one();
+	draw_one();
+	std::vector<std::pair<uint32_t, uint64_t>> oracle;
+	for (bool on: {false, true}) {
+		Pm4Translator t;
+		t.SeedPs5Defaults();
+		t.SetTypedBaseElision(on);
+		const auto r = t.Translate(dcb);
+		Check(r.ok && ValidateNativeIb(r.ib, false, nullptr, NativeIbKind::Gfx), "typed-base stream validates");
+		uint64_t                                   actual = 0;
+		std::vector<std::pair<uint32_t, uint64_t>> consumers;
+		for (const auto& p: Decode(r.ib)) {
+			if (p.op == 0x11u && p.body.size() == 3 && p.body[0] == 1) {
+				actual = static_cast<uint64_t>(p.body[1]) | (static_cast<uint64_t>(p.body[2]) << 32u);
+			}
+			if (p.op == 0x25u || p.op == 0x16u) {
+				consumers.emplace_back(p.op, actual);
+			}
+		}
+		Check(consumers.size() == 72, "all indirect consumers retained");
+		if (!on) {
+			oracle = consumers;
+		} else {
+			Check(consumers == oracle, "every indirect consumer sees exactly the reference hardware base");
+		}
+		Check(r.stats.set_base_proven >= 64 && r.stats.set_base_elided == (on ? r.stats.set_base_proven : 0u),
+		      "repeated restores proven without losing switches");
+		for (const auto& [op, va]: consumers) {
+			Check(va == (op == 0x25u ? draw : dispatch), "separate guest bases preserved");
+		}
+	}
+	Pm4Translator t;
+	t.SeedPs5Defaults();
+	t.SetTypedBaseElision(true);
+	std::vector<uint32_t> unsafe;
+	Append(unsafe, 0x11u, {1u, static_cast<uint32_t>(draw), static_cast<uint32_t>(draw >> 32u)}, false);
+	Append(unsafe, 0x25u, {0x40u, 0u, 0u, 0u}, false);
+	Append(unsafe, 0x25u, {0x40u, 0u, 0u, 0u}, false);
+	unsafe[9] |= 1u;
+	Append(unsafe, 0x25u, {0x40u, 0u, 0u, 0u}, false);
+	const auto r = t.Translate(unsafe);
+	Check(r.ok && r.stats.set_base_elided == 1, "predicate invalidates local hardware base proof");
+	std::vector<uint32_t> later;
+	Append(later, 0x25u, {0x40u, 0u, 0u, 0u}, false);
+	const auto second = t.Translate(later);
+	Check(second.ok && second.stats.set_base_typed == 1 && second.stats.set_base_elided == 0,
+	      "next submission restores its own base");
+}
+
 void TestTypedIndirectBases() {
 	Pm4Translator         t;
 	t.SetTypedBases(0);
@@ -7784,6 +7856,7 @@ int main() {
 	TestComputeQueueDispatchIndirect();
 	TestCpDmaIdle();
 	TestIndirectDraws();
+	TestTypedBaseElision();
 	TestTypedIndirectBases();
 	TestTypedIndirectBasesReset();
 	TestIndirectArgumentResidency();

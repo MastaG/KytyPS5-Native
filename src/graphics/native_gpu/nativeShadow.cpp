@@ -1943,6 +1943,8 @@ public:
 		m_write_data_dw += result.stats.write_data_dw;
 		m_direct_ib2 += result.stats.direct_ib2;
 		m_direct_dw += result.stats.direct_dw;
+		m_base_proven += result.stats.set_base_proven;
+		m_base_elided += result.stats.set_base_elided;
 		m_context_ops += result.stats.context_ops;
 		m_context_checks += result.stats.context_checks;
 		if (result.stats.cond_state_ranges != 0) {
@@ -3636,6 +3638,11 @@ public:
 					             static_cast<double>(m_direct_ib2) / m_flips, static_cast<double>(m_direct_dw) / m_flips);
 				}
 				m_direct_ib2 = m_direct_dw = 0;
+				if (m_base_proven != 0) {
+					std::fprintf(stderr, "native shadow: typed base per flip: %.1f proven redundant, %.1f left out\n",
+					             static_cast<double>(m_base_proven) / m_flips, static_cast<double>(m_base_elided) / m_flips);
+				}
+				m_base_proven = m_base_elided = 0;
 				m_run_hist    = {};
 				m_changed_ops = {};
 				m_ops         = {};
@@ -7683,6 +7690,12 @@ private:
 		if (!EnvIs("KYTY_NATIVE_GPU_WAITS_VERBATIM", "0")) {
 			m_translator.SetWaitsVerbatim(true);
 		}
+		// KYTY_NATIVE_GPU_TYPED_BASE_ELISION=1 (beta fork 08b86013e, on there): leave out the typed SET_BASEs the DCB's
+		// own stream proves redundant. Default off; nothing to leave out with KYTY_NATIVE_GPU_TYPED_BASES=0.
+		if (EnvIs("KYTY_NATIVE_GPU_TYPED_BASE_ELISION", "1")) {
+			m_translator.SetTypedBaseElision(true);
+			std::fprintf(stderr, "native shadow: typed SET_BASEs proven redundant are left out (KYTY_NATIVE_GPU_TYPED_BASE_ELISION)\n");
+		}
 		if (EnvOn("KYTY_NATIVE_GPU_PFP_SYNC_INDIRECT")) {
 			m_translator.SetPfpSyncIndirect(true);
 			m_acb_translator.SetPfpSyncIndirect(true);
@@ -8907,6 +8920,8 @@ private:
 	uint64_t                                  m_span_sub_next = 0;
 	uint64_t                m_direct_ib2    = 0; // Pm4TranslateStats::direct_ib2 and direct_dw, same flips
 	uint64_t                m_direct_dw     = 0;
+	uint64_t                m_base_proven   = 0; // Pm4TranslateStats::set_base_proven and set_base_elided, same flips
+	uint64_t                m_base_elided   = 0;
 	uint32_t                m_direct_min_dw = 0; // KYTY_NATIVE_GPU_DIRECT_RUNS
 	std::array<uint64_t, 4> m_run_hist {};
 	std::array<std::array<uint64_t, 256>, 2> m_changed_ops {}; // DCB, ACB
