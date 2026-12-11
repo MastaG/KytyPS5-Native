@@ -1,0 +1,5 @@
+{
+  "env": {
+    "KYTY_GUEST_MUTEX_FAST": "1"
+  }
+}
