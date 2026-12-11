@@ -24,6 +24,7 @@ Switches are environment variables (env file `~/.config/KytyPS5-Native/env/<titl
 | Change | Switch | Default |
 |---|---|---|
 | GPU mapping calls return at once; the wait moves to the next GPU submission. Better in play on the BC-250 | `KYTY_NATIVE_GPU_VA_DEFER=1` | on for the open-world title |
+| The title's asynchronous compute runs on the stock 24 CU share (6 per shader array); graphics keeps every CU. Stops the one-behind gfx wait above 30 CU (#15, #28); no-op on a 24 CU board | `KYTY_NATIVE_GPU_ACB_CUS_PER_SH=6` | set for the open-world title |
 | Page-table updates use `AMDGPU_VM_EXPLICIT_SYNC` when the kernel has it (kernel 0030/0031): a remap no longer waits for all of the title's GPU work | probed at start | on |
 | A ring's highest finished sequence answers `WAIT_CS` for every earlier one (Kim Hagen) | - | on |
 | GPU-only memory (type 11) as write-combined, unsnooped buffers. Dead end for this title: its watchdog asserts | `KYTY_NATIVE_GPU_GARLIC=1` | off |
