@@ -560,6 +560,13 @@ add_executable(acm_conv_reverb_tests EXCLUDE_FROM_ALL
 target_link_libraries(acm_conv_reverb_tests common fmt::fmt)
 target_include_directories(acm_conv_reverb_tests PRIVATE ${inc_headers})
 
+add_executable(audio_propagation_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/AudioPropagationTests.cpp"
+	"${KYTY_SOURCE_DIR}/libs/audioPropagation.cpp"
+)
+target_link_libraries(audio_propagation_tests common fmt::fmt)
+target_include_directories(audio_propagation_tests PRIVATE ${inc_headers})
+
 add_executable(ajm_resample_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/AjmResampleTests.cpp"
 	"${KYTY_SOURCE_DIR}/loader/timer.cpp"
