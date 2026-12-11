@@ -3309,7 +3309,6 @@ KYTY_SYSV_ABI int VideoOutSubmitEopFlip(int handle, int index, int flip_mode, in
                                         uint32_t* ctx) {
 	PRINT_NAME();
 	EXIT_IF(g_video_out_driver == nullptr);
-	Loader::GraphicsSettings::OnFrameBoundary(); // GTA VI graphics settings, when opted in
 	NativePassCapture::NoteFlip(3); // (libSceAgc's SetFlip: the flip most titles use)
 
 	const int result = g_video_out_driver->SubmitEopFlip(handle, index, flip_mode, flip_arg, ctx, false);
@@ -3405,6 +3404,7 @@ bool VideoOutDriver::IsSafeForRendering(int handle, int index, uint64_t before, 
 // queue, so flips submitted after it are shown after it.
 int VideoOutDriver::SubmitEopFlip(int handle, int index, int flip_mode, int64_t flip_arg,
                                   uint32_t* ctx, bool wait_for_slot) {
+	Loader::GraphicsSettings::OnFrameBoundary(); // GTA VI graphics settings, opt-in (Agc's SetFlip calls this directly)
 	if (ctx == nullptr) {
 		return VIDEO_OUT_ERROR_INVALID_ADDRESS;
 	}

@@ -74,7 +74,8 @@ struct MenuSnapshot {
 void Initialize(Program* main_program);
 void Clear();
 
-// Every flip request (VideoOutSubmitFlip, SubmitFlipFromGpu, VideoOutSubmitEopFlip). One relaxed load when inactive.
+// Every flip request (VideoOutSubmitFlip, SubmitFlipFromGpu, VideoOutDriver::SubmitEopFlip: sceVideoOutSubmitEopFlip
+// and libSceAgc's SetFlip, which calls the driver directly). One relaxed load when inactive.
 void OnFrameBoundary();
 
 // The in-game menu (window thread). None of these touch the game's memory: live changes are written at the next flip.
