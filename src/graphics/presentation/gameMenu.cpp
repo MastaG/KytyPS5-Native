@@ -7,6 +7,7 @@
 #include "loader/graphicsSettings.h"
 #include "loader/liveRenderScale.h"
 #include "loader/renderResolution.h"
+#include "loader/renderStepTable.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/videoOut.h"
@@ -226,10 +227,14 @@ std::string OutputChoiceName(const std::string& h) {
 //   the best level the game's current graphics mode allows, Fixed a height; both upper limits (the mode can clamp
 //   them). Live with the game's own FSR3 at the 4K output; with HLX or FSR 3.1 (Kyty) for the next start: a level change
 //   restarts their helper, which sizes its textures and network for the render size.
-// No line (the title default) shows as what it is: the game's own size for GTA VI, Ghost of Yotei's title-default
-// preset as a Fixed height. A title with neither backend has no such rows.
+// - Wolverine 01.001.005 (loader/renderStepTable.h): the game's own fixed path holds a step of its resolution table
+//   against its DRS. Live with any upscaler. Scale is a percent of the current graphics mode's best step, Fixed a height
+//   of that mode's steps (the rows offer the heights the mode reaches); a change of mode is followed. Another version
+//   of the game: the rows say they are not available.
+// No line (the title default) shows as what it is: the game's own size for GTA VI and Wolverine, Ghost of Yotei's
+// title-default preset as a Fixed height. A title with no backend has no such rows.
 namespace RR = RenderResolution;
-enum class RrBackend : uint8_t { None, Gta, Table };
+enum class RrBackend : uint8_t { None, Gta, Table, Step };
 void SaveMenuChoice();
 
 bool LiveScaleHlx() {
@@ -238,6 +243,7 @@ bool LiveScaleHlx() {
 
 RrBackend RrWhich() {
 	if (Loader::LiveRenderScale::Active()) return LiveScaleHlx() ? RrBackend::None : RrBackend::Gta;
+	if (Loader::RenderStepTable::State().status != 0) return RrBackend::Step;
 	return NativeUpscaler::RenderTableMapped() ? RrBackend::Table : RrBackend::None;
 }
 
@@ -247,7 +253,7 @@ bool TableAt4k() {
 }
 
 bool RrLive(RrBackend b) {
-	return b == RrBackend::Gta ||
+	return b == RrBackend::Gta || b == RrBackend::Step ||
 	       (b == RrBackend::Table && NativeUpscaler::CurrentSettings().upscaler == NativeUpscaler::UpscalerKind::Game && TableAt4k());
 }
 
@@ -260,6 +266,10 @@ struct RrView {
 	int              ps5_h    = 0; // the game's own size (GTA VI), the mode's best (a table, once seen); 0 unknown
 	double           game = 0, max = 0; // GTA VI: the setter's scale at start, the memory plan's limit
 	int              best = -1, top = 0; // a table: the mode's best level (-1 unknown), the target's top level
+	bool             unavailable = false; // Wolverine of another version: the rows say so
+	bool             mode_known  = false; // Wolverine: the game's graphics mode was read
+	RR::StepMode     steps;               // Wolverine: the current mode's step range
+	int              now_h = 0;           // Wolverine: the render height now (0 unknown)
 };
 
 RrView RrViewNow() {
@@ -285,6 +295,16 @@ RrView RrViewNow() {
 		v.best       = v.ps5_h > 0 ? RR::LevelForHeight(v.ps5_h) : -1;
 		v.scales     = RR::ScaleSteps(100); // the mode's best is the top
 		v.heights    = RR::FixedHeights(v.target_h);
+	} else if (v.backend == RrBackend::Step) {
+		const auto i  = Loader::RenderStepTable::State();
+		v.unavailable = i.status != 1;
+		v.mode_known  = i.ready;
+		// Before the game has set its mode: every step it has (both modes' together: sel 0's 0..8).
+		v.steps   = i.ready ? RR::StepMode {i.base, i.count, i.offset} : RR::StepMode {0, RR::kStepCount, 0};
+		v.scales  = RR::ScaleSteps(100); // the mode's best step is the top
+		v.heights = RR::StepHeightsOf(v.steps);
+		v.ps5_h   = i.ready ? RR::StepHeight(i.base) : 0;
+		v.now_h   = RR::StepHeight(i.step);
 	}
 	return v;
 }
@@ -313,12 +333,14 @@ RrShown RrShownChoice(const RrView& v) {
 // The render height a choice comes to (0: not known yet: Scale before the mode's best size was seen).
 int RrHeight(const RrView& v, const RR::Choice& c) {
 	if (v.backend == RrBackend::Gta) return RR::HeightOf(RR::ScaleFor(c, v.game, v.max, v.output_h), v.output_h);
+	if (v.backend == RrBackend::Step) return v.mode_known || c.kind == RR::Kind::Fixed ? RR::StepHeight(RR::StepFor(c, v.steps)) : 0;
 	if (v.backend != RrBackend::Table || c.kind == RR::Kind::Game || c.kind == RR::Kind::Default) return 0;
 	if (c.kind == RR::Kind::Scale && v.best < 0) return 0;
 	return RR::LevelHeight(RR::LevelFor(c, v.best, v.top));
 }
 
 std::string RrValueText(const RrView& v, const RrShown& s) {
+	if (v.unavailable) return "Not available for this version";
 	const int h = RrHeight(v, s.c);
 	std::string t;
 	if (h == 0) {
@@ -326,6 +348,7 @@ std::string RrValueText(const RrView& v, const RrShown& s) {
 	} else {
 		t = RR::ValueLabel(s.c, h, v.drs, v.ps5_h, v.hlx ? RR::DlssName(h, v.target_h) : nullptr);
 	}
+	if (v.backend == RrBackend::Step && s.c.kind == RR::Kind::Scale && s.c.value > 100) t += " \xc2\xb7 the mode's best: no more";
 	if (s.title_default) t += " \xc2\xb7 title default";
 	return "< " + t + " >";
 }
@@ -335,6 +358,13 @@ std::string RrStatus(const RrView& v) {
 	if (v.backend == RrBackend::Gta) {
 		std::string st = RR::StatusLine("", v.ps5_h, false, 0, 0, static_cast<int>(Live::RenderSize().second));
 		return Live::Busy() ? st + " \xc2\xb7 applying" : st;
+	}
+	if (v.backend == RrBackend::Step) { // the mode's range: the game's DRS moves inside it, a choice holds one step
+		if (v.unavailable) return "This version of the game is not the one its resolution controls were found in.";
+		if (!v.mode_known) return "Waiting for the game's graphics mode";
+		const auto i = Loader::RenderStepTable::State();
+		std::string st = RR::StatusLine("", v.ps5_h, true, RR::StepHeight(RR::StepBottom(v.steps)), v.ps5_h, v.now_h);
+		return i.held ? st + " \xc2\xb7 held" : st;
 	}
 	const auto i  = NativeUpscaler::RenderResolutionState();
 	std::string st = RR::StatusLine("", i.mode_best_h, true, i.game_lo_h, i.game_hi_h, i.now_h);
@@ -348,6 +378,8 @@ void RrApply(const RrView& v, const RR::Choice& c) {
 		Loader::LiveRenderScale::Request(static_cast<float>(RR::ScaleFor(c, v.game, v.max, v.output_h)));
 	} else if (v.backend == RrBackend::Table) {
 		NativeUpscaler::RenderResolutionSet(static_cast<int>(c.kind), c.value, v.live);
+	} else if (v.backend == RrBackend::Step) {
+		Loader::RenderStepTable::Request(static_cast<int>(c.kind), c.value);
 	}
 }
 
@@ -357,7 +389,7 @@ void RrApply(const RrView& v, const RR::Choice& c) {
 void StepRenderResolution(UpscalingItem item, int step) {
 	namespace Live   = Loader::LiveRenderScale;
 	const RrView  v  = RrViewNow();
-	if (v.backend == RrBackend::None) return;
+	if (v.backend == RrBackend::None || v.unavailable) return;
 	const RrShown s  = RrShownChoice(v);
 	RR::Choice    to = s.c;
 	if (item == UpItemRenderMode) {
@@ -366,6 +398,9 @@ void StepRenderResolution(UpscalingItem item, int step) {
 		if (v.backend == RrBackend::Gta) {
 			now_h   = RR::HeightOf(Live::Scale(), v.output_h);
 			now_pct = v.game > 0 ? static_cast<int>(std::lround(Live::Scale() / v.game * 100.0)) : 100;
+		} else if (v.backend == RrBackend::Step) {
+			now_h   = v.now_h > 0 ? v.now_h : (v.heights.empty() ? 0 : v.heights.front());
+			now_pct = v.ps5_h > 0 && v.now_h > 0 ? static_cast<int>(std::lround(100.0 * v.now_h / v.ps5_h)) : 100;
 		} else {
 			const auto i = NativeUpscaler::RenderResolutionState();
 			now_h        = i.now_h > 0 ? i.now_h : v.target_h;
@@ -415,7 +450,13 @@ std::string UpscalingNote(UpscalingItem item) {
 		const RrView v = RrViewNow();
 		std::string  n = "Game: what the game renders on a PS5. Scale: a share of that. Fixed: one height in every mode. Kept for "
 		                 "the next start. ";
-		if (v.backend == RrBackend::Gta) {
+		if (v.backend == RrBackend::Step && v.unavailable) {
+			return "Not available for this version of the game: its resolution controls were found in 01.001.005.";
+		}
+		if (v.backend == RrBackend::Step) {
+			n += "Changes now. The game's resolution is dynamic within its graphics mode's range; Scale and Fixed hold one step of "
+			     "it (Fixed: the mode's nearest height not above the one chosen), and follow a change of mode.";
+		} else if (v.backend == RrBackend::Gta) {
 			n += "Changes now, through the game's own graphics reset (a short pause). Up to " + std::to_string(v.heights.empty() ? 0 : v.heights.front()) +
 			     "p: the game plans its render memory at start.";
 		} else if (v.backend == RrBackend::Table) {
@@ -442,7 +483,7 @@ std::vector<UpscalingItem> UpscalingItems() {
 	if (NativeUpscaler::TitleSupported()) v = {UpItemUpscaler, UpItemSharpness, UpItemFrameGen, UpItemFlipRate};
 	if (const RrView rv = RrViewNow(); rv.backend != RrBackend::None) {
 		v.push_back(UpItemRenderMode);
-		if (RrShownChoice(rv).c.kind != RR::Kind::Game) v.push_back(UpItemRenderValue);
+		if (!rv.unavailable && RrShownChoice(rv).c.kind != RR::Kind::Game) v.push_back(UpItemRenderValue);
 	} else if (RenderChoices().size() > 1) {
 		v.push_back(UpItemRender);
 	}
@@ -1332,7 +1373,8 @@ void DrawGameMenu(vk::Extent2D extent) {
             if (at(UpItemRenderMode) < static_cast<int>(items.size())) {
                 const RrView      rv   = RrViewNow();
                 const RrShown     rs   = RrShownChoice(rv);
-                const std::string mode = std::string("< ") + RR::KindName(rs.c.kind) + " >";
+                const std::string mode = rv.unavailable ? std::string("Not available for this version")
+                                                        : std::string("< ") + RR::KindName(rs.c.kind) + " >";
                 row(at(UpItemRenderMode), rv.live ? "Render resolution" : "Render resolution (next start)", mode.c_str());
                 if (at(UpItemRenderValue) < static_cast<int>(items.size())) {
                     row(at(UpItemRenderValue), rs.c.kind == RR::Kind::Scale ? "Scale" : "Height", RrValueText(rv, rs).c_str());
