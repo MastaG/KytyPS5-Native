@@ -116,7 +116,7 @@ AudioPropagationSourceGetAudioPath(AudioPropagationHandle source_handle, uint32_
 	PRINT_NAME();
 
 	// On: the same handle for the same (source, path) every time, so SetAudioPath knows where a path belongs.
-	// Off (the default): a fresh counter handle, as before.
+	// Off (KYTY_AUDIO_PROPAGATION=0, diagnosis only): a fresh counter handle.
 	if (out_path_handle != nullptr) {
 		*out_path_handle = Audio::Propagation::Enabled() ? Audio::Propagation::PathHandle(source_handle, id)
 		                                                 : AudioPropagationNextHandle();
@@ -141,7 +141,7 @@ static int32_t KYTY_SYSV_ABI AudioPropagationSourceRender(AudioPropagationHandle
                                                           uint32_t num_sources) {
 	PRINT_NAME();
 
-	// Off (the default): the bus keeps what the game put there, as before.
+	// Off (KYTY_AUDIO_PROPAGATION=0, diagnosis only): the bus keeps what the game put there.
 	if (Audio::Propagation::Enabled()) {
 		Audio::Propagation::SourceRender(static_cast<const Audio::Propagation::RenderInfo*>(render_info), num_sources);
 	}

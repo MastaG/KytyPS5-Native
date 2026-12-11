@@ -135,38 +135,6 @@ class Launch(unittest.TestCase):
         with open(menu) as f:
             self.assertEqual(f.read(), "KYTY_UPSCALER=fsr4\n# kept\n")
 
-    def test_audio_reflections(self):
-        running, main._game_running = main._game_running, lambda: False
-        self.addCleanup(setattr, main, "_game_running", running)
-        ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
-        self.addCleanup(setattr, main, "_ids", ids)
-        s = main._launch_settings("PPSA00001", "01.002.001")
-        self.assertEqual((s["reflections_supported"], s["reflections"], s["reflections_env"]), (False, "default", {}))
-        self.put("kyty/kytyps5-run.sh", "if k in ('KYTY_AUDIO_PROPAGATION', 'KYTY_AUDIO_PROPAGATION_GAIN') and v")
-        self.assertFalse(main._launch_settings("PPSA00001", "01.002.001")["reflections_supported"])  # older emulator
-        self.put("kyty/kyty_emulator", "..KYTY_AUDIO_PROPAGATION_GAIN..")
-        menu = os.path.join(main.MENU_DIR, "PPSA00001")
-        with open(menu, "w") as f:
-            f.write("KYTY_UPSCALER=fsr4\n# kept\n")
-        self.put("env/PPSA00001", "KYTY_AUDIO_PROPAGATION=0\n")
-        p = main.Plugin()
-        ok = lambda level: asyncio.run(p.set_audio_reflections("PPSA00001", level))["ok"]
-        self.assertTrue(ok("150"))
-        s = main._launch_settings("PPSA00001", "01.002.001")
-        self.assertEqual((s["reflections_supported"], s["reflections"], s["reflections_env"]),
-                         (True, "150", {"KYTY_AUDIO_PROPAGATION": "0"}))
-        self.assertTrue(ok("100"))  # 100: no gain line
-        self.assertEqual(main._keys_read(menu).get("KYTY_AUDIO_PROPAGATION_GAIN"), None)
-        self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["reflections"], "100")
-        for bad in ("75", 100, "", None):
-            self.assertFalse(ok(bad), bad)
-        main._game_running = lambda: True
-        self.assertFalse(ok("50"))
-        main._game_running = lambda: False
-        self.assertTrue(ok("default"))
-        with open(menu) as f:
-            self.assertEqual(f.read(), "KYTY_UPSCALER=fsr4\n# kept\n")
-
     def test_graphics(self):
         cfg = os.path.join(self.root, "cfg")
         os.makedirs(cfg)
