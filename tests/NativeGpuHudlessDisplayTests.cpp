@@ -13,6 +13,7 @@
 using NativeUpscaler::HudlessDisplay::Descriptor;
 using NativeUpscaler::HudlessDisplay::DisplayTarget;
 using NativeUpscaler::HudlessDisplay::IsComposite;
+using NativeUpscaler::HudlessDisplay::IsTenBit;
 using NativeUpscaler::HudlessDisplay::ParseHash;
 using NativeUpscaler::HudlessDisplay::Refuse;
 
@@ -124,6 +125,33 @@ void TestDescriptor() {
 	Check((d[2] & 0x3fffu) == (1279u >> 2u) && ((d[2] >> 14u) & 0x3fffu) == 719u, "a 1280x720 display sizes the descriptor");
 }
 
+// The open-world title's HDR10 display on the board (2026-12-11, hudless_skipped after 7012ebb0c0343d64): 3840x2160
+// 2_10_10_10, standard order, tile 27, one sample, no DCC. Copyable only when the profile lists HDR composites.
+void TestTenBit() {
+	DisplayTarget t = OpenWorldDisplay();
+	t.format        = 9;
+	Check(IsTenBit(t) && !IsTenBit(OpenWorldDisplay()), "2_10_10_10 is ten-bit, 8_8_8_8 is not");
+	Check(Refuse(t, 3840, 2160) != nullptr, "a 10-bit display without HDR composites in the profile is refused");
+	Check(Refuse(t, 3840, 2160, true) == nullptr, "a 10-bit display with HDR composites is copyable");
+	Check(Refuse(OpenWorldDisplay(), 3840, 2160, true) == nullptr, "8_8_8_8 stays copyable with HDR composites listed");
+	{
+		DisplayTarget other = t;
+		other.format        = 8; // 10_10_10_2: another layout, never copied
+		Check(Refuse(other, 3840, 2160, true) != nullptr, "10_10_10_2 is refused even with HDR composites");
+		DisplayTarget alt = t;
+		alt.order         = 1;
+		Check(Refuse(alt, 3840, 2160, true) != nullptr, "a 10-bit display in the swapped order is refused");
+		DisplayTarget dcc = t;
+		dcc.dcc           = true;
+		Check(Refuse(dcc, 3840, 2160, true) != nullptr, "a 10-bit display with DCC is refused");
+	}
+	uint32_t d[8] {};
+	Descriptor(t, d);
+	Check(((d[1] >> 20u) & 0xffu) == 50u, "format 50 (2_10_10_10 UNORM) for a 10-bit display");
+	Check((d[3] & 0xfffu) == 0xfacu, "DST_SEL 4,5,6,7: R from bits 0-9 (standard order)");
+	Check(((d[3] >> 20u) & 31u) == 27u, "the display's tile mode");
+}
+
 // The open-world title's composites by code hash (CodeHash64, read from guest memory on the board 29.11): ff9ad6962ce37a33 at output
 // 2160 (the profile's main one, the upscale), 8331313a188faafa at output 1080 (no upscale; the profile's further one).
 // c7603b87d980e3fb is the UI drawn over the display right after the 1080 composite: never a scene composite.
@@ -162,6 +190,7 @@ int main() {
 	TestAccept();
 	TestRefuse();
 	TestDescriptor();
+	TestTenBit();
 	TestComposite();
 	TestParseHash();
 	std::fprintf(stderr, "NativeGpuHudlessDisplayTests: all passed\n");

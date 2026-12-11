@@ -18,6 +18,10 @@ inline constexpr uint32_t kChannelLayout8888 = 10;
 inline constexpr uint32_t kChannelOrderStandard = 0;
 // The descriptor's data format (Prospero::BufferFormat::k8_8_8_8UNorm).
 inline constexpr uint32_t kBufferFormat8888Unorm = 56;
+// CB_COLOR0_INFO.FORMAT 2_10_10_10 (an HDR10 display: A2B10G10R10 with the standard order, R in bits 0-9, PQ-encoded
+// by the title), and the descriptor's data format for it (2_10_10_10 UNORM, as Astro's replay copy reads its display).
+inline constexpr uint32_t kChannelLayout2101010    = 9;
+inline constexpr uint32_t kBufferFormat2101010Unorm = 50;
 
 // The composite's colour target as the CB registers describe it.
 struct DisplayTarget {
@@ -31,11 +35,19 @@ struct DisplayTarget {
 	bool     view = false;  // CB_COLOR0_VIEW: a view onto another base or mip
 };
 
+// A 2_10_10_10 display (HDR10): copied as its 10-bit values, already PQ-encoded by the title.
+inline bool IsTenBit(const DisplayTarget& t) {
+	return t.format == kChannelLayout2101010;
+}
+
 // Why this target cannot be copied as it is, else nullptr. `cap_w`/`cap_h` are the HUD-less slot's extent.
-inline const char* Refuse(const DisplayTarget& t, uint32_t cap_w, uint32_t cap_h) {
+// `ten_bit`: the profile lists HDR composites (taa.hudless.hdr_composite_shader_hashes), so a 2_10_10_10 display is
+// copyable too; without them only 8_8_8_8 is.
+inline const char* Refuse(const DisplayTarget& t, uint32_t cap_w, uint32_t cap_h, bool ten_bit = false) {
 	if (t.base == 0) return "no display target";
 	if (t.width == 0 || t.height == 0) return "display has no extent";
-	if (t.format != kChannelLayout8888) return "display is not 8_8_8_8";
+	if (IsTenBit(t) && !ten_bit) return "display is 2_10_10_10 and the profile lists no HDR composite";
+	if (t.format != kChannelLayout8888 && !IsTenBit(t)) return "display is not 8_8_8_8";
 	if (t.order != kChannelOrderStandard) return "display is not in the standard channel order";
 	if (t.samples != 1) return "display is multisampled";
 	if (t.dcc) return "display has DCC";
@@ -75,10 +87,11 @@ inline bool ParseHash(const char* s, uint64_t* out) {
 }
 
 // The descriptor the copy's image_load reads the display through: the surface as the video-out buffer registers it
-// (8_8_8_8 UNORM, standard channels), so the texture unit undoes the tiling and the copy is byte-exact.
+// (8_8_8_8 or 2_10_10_10 UNORM, standard channels), so the texture unit undoes the tiling and the copy is exact.
 inline void Descriptor(const DisplayTarget& t, uint32_t out[8]) {
+	const uint32_t format = IsTenBit(t) ? kBufferFormat2101010Unorm : kBufferFormat8888Unorm;
 	out[0] = static_cast<uint32_t>(t.base >> 8u);
-	out[1] = static_cast<uint32_t>(t.base >> 40u) | (kBufferFormat8888Unorm << 20u) | (((t.width - 1u) & 3u) << 30u);
+	out[1] = static_cast<uint32_t>(t.base >> 40u) | (format << 20u) | (((t.width - 1u) & 3u) << 30u);
 	out[2] = ((t.width - 1u) >> 2u) | ((t.height - 1u) << 14u);
 	// DST_SEL X,Y,Z,W = R,G,B,A (SQ_SEL_X/Y/Z/W = 4,5,6,7); TYPE 9 (a 2-D image); the display's tile mode.
 	out[3] = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u) | (t.tile << 20u) | (9u << 28u);
