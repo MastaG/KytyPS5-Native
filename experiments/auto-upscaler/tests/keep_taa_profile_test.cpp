@@ -34,8 +34,9 @@ int main(int argc, char** argv) {
 	if (argc != 3) return 2;
 	const TitleProfile gta = LoadProfileFile(argv[1]);
 	CHECK(gta.taa && gta.taa_composite_table);
-	const std::vector<uint64_t> want = {0xf04bb0d015b87db4ull, 0xbf5294393cabf721ull, 0x5ce35234bfeffb1full,
-	                                    0xac7b3d2a9e05ab85ull, 0x93d8e45d1163a218ull};
+	// The pause/loading blur pyramid hashes (ac7b3d2a9e05ab85, 93d8e45d1163a218) are not
+	// kept: they also run in normal in-game vehicle transitions and blur the image (#30).
+	const std::vector<uint64_t> want = {0xf04bb0d015b87db4ull, 0xbf5294393cabf721ull, 0x5ce35234bfeffb1full};
 	CHECK(gta.taa_keep_taa_hashes == want);
 
 	std::ifstream     in(argv[1]);
