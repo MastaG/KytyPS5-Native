@@ -369,6 +369,14 @@ try:
                 if k == 'KYTY_UPSCALE_PRESET': user_preset = v
                 if k == 'KYTY_UPSCALE_OUTPUT': user_output = v
 except OSError: pass
+# Audio reflections (AudioPropagation, off by default): the Home menu's row or the Decky plugin writes
+# KYTY_AUDIO_PROPAGATION=1 and KYTY_AUDIO_PROPAGATION_GAIN (percent) to the menu file; the env file wins over them.
+try:
+    with open(menu, encoding='utf-8') as f:
+        for line in f:
+            k, _, v = line.strip().partition('=')
+            if k in ('KYTY_AUDIO_PROPAGATION', 'KYTY_AUDIO_PROPAGATION_GAIN') and v and not E.get(k): export(k, v)
+except OSError: pass
 # Post-processing's colour LUT (KYTY_POSTFX_LUT): $CONFIG/lut/<title id>.cube when there is one and nothing above named one.
 lut = os.path.join(config, 'lut', title + '.cube')
 if os.path.isfile(lut): export('KYTY_POSTFX_LUT', lut)

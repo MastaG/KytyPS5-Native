@@ -39,6 +39,7 @@ import {
   setVblank,
   toast,
 } from "./api";
+import { setAudioReflections } from "./api";
 import { ControllersTab } from "./gamepads";
 import { GraphicsTab } from "./graphics";
 import { PictureTab } from "./picture";
@@ -722,6 +723,7 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
           onChange={(on) => apply({ rt: on }, () => setNativeRt(game.title_id, on))}
         />
       )}
+      {game.reflections_supported && <ReflectionsRow game={game} apply={apply} />}
       <Action
         label="Flags"
         description="Kyty's switches for this game, over the ones for every game and the game's defaults"
@@ -729,6 +731,32 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
         onClick={() => openFlags(game.title_id)}
       />
     </DialogControlsSection>
+  );
+}
+
+// Audio reflections (AudioPropagation): room echoes for games that hand the library propagation paths (Saros). Off by
+// default; nothing is written until a level is picked. The game's Home menu has the same row, live.
+function ReflectionsRow(props: { game: GameInfo; apply: (patch: Partial<GameInfo>, call: () => Promise<Result>) => Promise<void> }) {
+  const { game, apply } = props;
+  const level = game.reflections ?? "default";
+  const options = [
+    { data: "default", label: "Off (default)" },
+    ...["50", "100", "150"].map((p) => ({ data: p, label: `${p}%` })),
+  ];
+  if (!options.some((o) => o.data === level)) options.push({ data: level, label: `${level}% (set by hand)` });
+  const env = Object.entries(game.reflections_env ?? {});
+  return (
+    <DropdownItem
+      label="Audio reflections"
+      description={
+        "Room echoes, for games that hand Kyty their sound's reflection paths (Saros); other games do not change. " +
+        "Not yet compared with a PS5. The game's Home menu changes this too, at once; here it applies from the game's next start" +
+        (env.length ? `. The game's env file sets ${env.map(([k, v]) => `${k}=${v}`).join(", ")}, which wins over this` : "")
+      }
+      rgOptions={options}
+      selectedOption={level}
+      onChange={(option) => apply({ reflections: option.data }, () => setAudioReflections(game.title_id, option.data))}
+    />
   );
 }
 

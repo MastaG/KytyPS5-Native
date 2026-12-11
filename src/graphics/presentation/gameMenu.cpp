@@ -10,6 +10,7 @@
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/videoOut.h"
 #include "common/emulatorConfig.h"
+#include "libs/audioPropagation.h"
 #include "libs/controller.h"
 #include "libs/padProfiles.h"
 #include "libs/steamGripHaptics.h"
@@ -40,6 +41,7 @@ enum MainItem : int {
 	ItemUpscaling,
 	ItemGraphics,
 	ItemPicture,
+	ItemAudioReflections,
 	ItemCheats,
 	ItemControllers,
 	ItemExit,
@@ -579,6 +581,7 @@ void SaveMenuChoice() {
 	// upscaler profile, whose page has no rows for them.
 	const bool             supported = TitleSupported();
 	const NextStart        next      = NextStartChoice();
+	const auto             reflections = Libs::Audio::Propagation::MenuSaveLines(); // (nullopt: the row not touched)
 	std::vector<std::string> kept;
 	if (FILE* old = std::fopen(path, "r")) {
 		char line[256];
@@ -591,6 +594,7 @@ void SaveMenuChoice() {
 			if (supported && (key == "KYTY_UPSCALER" || key == "KYTY_FRAMEGEN" || key == "KYTY_FLIP_RATE" ||
 			                  key == "KYTY_UPSCALER_SHARPNESS")) continue;
 			if (key.rfind("KYTY_POSTFX_", 0) == 0 && key != "KYTY_POSTFX_LUT") continue; // (PostFx::SaveLines writes them)
+			if (reflections && (key == "KYTY_AUDIO_PROPAGATION" || key == "KYTY_AUDIO_PROPAGATION_GAIN")) continue;
 			kept.push_back(l);
 		}
 		std::fclose(old);
@@ -627,6 +631,9 @@ void SaveMenuChoice() {
 			std::fprintf(f, "KYTY_HLX_BACKEND=%s\n", next.hlx_backend.c_str());
 		}
 		std::fputs(PostFx::SaveLines().c_str(), f);
+		if (reflections) {
+			std::fputs(reflections->c_str(), f);
+		}
 		if (std::fclose(f) == 0) {
 			std::rename(tmp.c_str(), path);
 		}
@@ -724,6 +731,33 @@ void StepPicture(int item, int step) {
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
+// Audio reflections (libs/audioPropagation.h): off, 50, 100, 150 % of the reflections' level, live (the next audio
+// block), kept in the menu file for this game's next start.
+constexpr int kReflectionLevels[] = {0, 50, 100, 150};
+
+void StepAudioReflections(int step) {
+	const int cur = Libs::Audio::Propagation::MenuLevel();
+	const int n   = static_cast<int>(std::size(kReflectionLevels));
+	int       at  = 0; // a level from the env file (any percent) steps from the nearest one
+	for (int i = 0; i < n; i++) {
+		if (std::abs(kReflectionLevels[i] - cur) < std::abs(kReflectionLevels[at] - cur)) at = i;
+	}
+	Libs::Audio::Propagation::SetMenuLevel(kReflectionLevels[(at + (step < 0 ? n - 1 : 1)) % n]);
+	SaveMenuChoice();
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+std::string AudioReflectionsLabel() {
+	const int level = Libs::Audio::Propagation::MenuLevel();
+	char      buf[48];
+	if (level == 0) {
+		std::snprintf(buf, sizeof(buf), "Off");
+	} else {
+		std::snprintf(buf, sizeof(buf), "%d%%", level);
+	}
+	return Libs::Audio::Propagation::Used() ? buf : std::string(buf) + " (not used yet)";
+}
+
 std::string PictureLabel(PostFx::Value v) {
 	using PostFx::Value;
 	const int x = PostFx::Get(v);
@@ -795,6 +829,7 @@ void Activate(const MenuState& state) {
 				SetState({Page::Graphics, 0});
 				break;
 			case ItemPicture: SetState({Page::Picture, 0}); break;
+			case ItemAudioReflections: StepAudioReflections(1); break;
             case ItemCheats:
                 SetCheatMessage("");
                 SetState({Page::Cheats, 0});
@@ -934,6 +969,8 @@ bool Navigate(int up_down, int left_right, bool accept, bool back) {
 		SetState(state);
 	} else if (left_right != 0 && state.page == Page::Main && state.selected == ItemMonitoring) {
 		StepMonitoring(left_right);
+	} else if (left_right != 0 && state.page == Page::Main && state.selected == ItemAudioReflections) {
+		StepAudioReflections(left_right);
 	} else if (left_right != 0 && state.page == Page::Upscaling) {
 		StepUpscaling(UpscalingItemAt(state.selected), left_right);
 	} else if (left_right != 0 && state.page == Page::Graphics) {
@@ -1118,6 +1155,8 @@ void DrawGameMenu(vk::Extent2D extent) {
 			    !gfx.active ? "off" : gfx.any_pending_restart ? "restart pending" : gfx.game_name.c_str());
 		}
 		row(ItemPicture, "Picture", PostFx::Active() ? "On" : "Off");
+		row(ItemAudioReflections, "Audio reflections", AudioReflectionsLabel().c_str(),
+		    "Room echoes; applies at once, kept for this game");
         row(ItemCheats, "Cheats / Patches", nullptr);
 		{
 			char pads[32];

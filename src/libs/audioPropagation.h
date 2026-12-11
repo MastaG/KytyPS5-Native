@@ -3,6 +3,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <string>
 
 // libSceAudioPropagation renders a game's propagation paths (source -> reflection points -> listener) into an
 // ambisonic bus. The game finds the paths itself (Saros traces them on the GPU) and hands each one over per audio
@@ -93,6 +95,18 @@ static_assert(sizeof(RenderInfo) == 0x30 && offsetof(RenderInfo, source) == 0x10
 
 bool Enabled();
 
+// The Home menu's per-game "Audio reflections" row (graphics/presentation/gameMenu.cpp): the level in percent of
+// KYTY_AUDIO_PROPAGATION_GAIN, 0 off. Until the row is touched it shows what KYTY_AUDIO_PROPAGATION and _GAIN say (the
+// live file, else the environment, which the run script fills from the menu file); once touched, the row's level holds
+// for the rest of the run, at once (the next render).
+int  MenuLevel();
+void SetMenuLevel(int percent);
+// The menu file's lines for the row: nullopt until the row is touched (the file's own lines stay as they are), else
+// the lines for its level ("" for off: no line).
+std::optional<std::string> MenuSaveLines();
+// Whether the game has called the library's source functions since the start (the row says so when it has not).
+bool Used();
+
 // The handle SourceGetAudioPath gives out for path `index` of `source`; SourceSetAudioPath takes it back.
 uint64_t PathHandle(uint64_t source, uint32_t index);
 
@@ -109,6 +123,7 @@ void EncodeFirstOrder(const float direction[3], float out[4]);
 // Tests: forget every source; pick the AVX2 loop (when built with it) or the plain one, and whether sources whose input
 // has been zero for longer than any delay are skipped (both on in the emulator).
 void ResetForTests();
+void ResetMenuForTests(); // the Home menu row back to "not touched"
 void SetFastPathsForTests(bool simd, bool skip_quiet);
 bool HasSimdForTests();
 

@@ -256,6 +256,21 @@ void TestFastPathsMatch() {
 
 } // namespace
 
+// The Home menu's row: untouched it follows the switches; a level holds at once and gives its menu file lines.
+void TestMenuRow() {
+	Check(Ap::MenuLevel() == 100 && !Ap::MenuSaveLines(), "untouched row follows KYTY_AUDIO_PROPAGATION");
+	Ap::SetMenuLevel(0);
+	Check(!Ap::Enabled() && Ap::MenuLevel() == 0 && Ap::MenuSaveLines() == std::string(), "row off: off, no line");
+	Ap::SetMenuLevel(150);
+	Check(Ap::Enabled() && Ap::MenuSaveLines() == std::string("KYTY_AUDIO_PROPAGATION=1\nKYTY_AUDIO_PROPAGATION_GAIN=150\n"),
+	      "row 150%: on, two lines");
+	Ap::SetMenuLevel(100);
+	Check(Ap::MenuSaveLines() == std::string("KYTY_AUDIO_PROPAGATION=1\n"), "row 100%: one line");
+	Check(Ap::Used(), "library seen in use");
+	Ap::ResetMenuForTests();
+	Check(Ap::Enabled() && !Ap::MenuSaveLines(), "row back to untouched");
+}
+
 int main() {
 	setenv("KYTY_AUDIO_PROPAGATION", "1", 1);
 	Check(Ap::Enabled(), "switch on");
@@ -268,6 +283,7 @@ int main() {
 	TestOneReflection();
 	TestFadeAndAdd();
 	Ap::SetFastPathsForTests(true, true);
+	TestMenuRow();
 	std::printf("AudioPropagationTests: ok\n");
 	return 0;
 }
