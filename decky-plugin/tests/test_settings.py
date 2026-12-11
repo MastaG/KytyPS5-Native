@@ -235,8 +235,15 @@ class Launch(unittest.TestCase):
         for p in ("dlaa", "balanced"):
             self.put("kyty/title-profiles/P-render-%s.json" % p, {})
         s = main._launch_settings("PPSA00001", "01.002.001")
+        # (no HLX output sizes with startup render patches: HLX's output stays 4K there)
         self.assertEqual((s["preset_supported"], s["presets"], s["outputs_hlx"], s["outputs_game"]),
-                         (True, ["dlaa", "balanced"], ["1800", "1440"], []))
+                         (True, ["dlaa", "balanced"], [], []))
+        # A profile without render patches: HLX's output sizes, no render presets.
+        self.put("kyty/title-profiles/Q-01.json", {"schema": "kyty-upscaler-profile",
+                                                   "game": {"title_id": "PPSA00003", "version": "01.000.000"},
+                                                   "runtime": {"adapter": "taa_paths_v1", "taa": {}}})
+        s = main._launch_settings("PPSA00003", "01.000.000")
+        self.assertEqual((s["preset_supported"], s["outputs_hlx"]), (False, ["1800", "1440"]))
         # title-defaults' "resolution" wins; output_game keeps 1080 only.
         self.put("kyty/title-defaults/PPSA00001.json", {"resolution": {"presets": ["quality", "performance", "native"],
                                                                        "output_game": [2160, 1080]}})

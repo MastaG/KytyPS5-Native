@@ -565,7 +565,11 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
           (hlx
             ? `The size ${fsr3 ? "FSR 3.1 (Kyty)" : "HLX"} upscales to; the screen shows it scaled. Smaller costs less ` +
               "GPU time and looks softer. Only with a fixed render resolution (not Dynamic). " +
-              (fsr3 ? "3200x1800 and 2560x1440 are not tried in a game with FSR 3.1 yet. " : "")
+              (!offered.length
+                ? "Other output sizes are not offered for this game yet. "
+                : fsr3
+                  ? "3200x1800 and 2560x1440 are not tried in a game with FSR 3.1 yet. "
+                  : "")
             : offered.length
               ? "The output size the game is told of; it sizes its frame for it. "
               : "1080p not checked for this game yet. ") +

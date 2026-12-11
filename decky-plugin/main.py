@@ -1520,16 +1520,19 @@ def _resolution_offer(tid, version, defaults, fixed):
     res = defaults.get("resolution") if isinstance(defaults.get("resolution"), dict) else {}
     presets = [p for p in (res.get("presets") or []) if p in fixed]
     path, prof = _profile_path(tid, version)
+    runtime = prof.get("runtime") if path and isinstance(prof.get("runtime"), dict) else {}
+    taa = runtime.get("taa") if isinstance(runtime.get("taa"), dict) else {}
+    srp = taa.get("startup_render_presets") if isinstance(taa.get("startup_render_presets"), dict) else {}
     if not presets and path:
-        runtime = prof.get("runtime") if isinstance(prof.get("runtime"), dict) else {}
-        taa = runtime.get("taa") if isinstance(runtime.get("taa"), dict) else {}
-        srp = taa.get("startup_render_presets") if isinstance(taa.get("startup_render_presets"), dict) else {}
         tpl = srp.get("patch") if isinstance(srp.get("patch"), str) else ""
         if tpl:
             presets = [p for p in fixed if os.path.isfile(os.path.join(os.path.dirname(path), tpl.replace("<preset>", p)))]
     if tid == "PPSA26344":  # its dynamic-resolution table is mapped: Kyty offers every preset and its own scaling
         presets = ["dynamic"] + list(fixed)
-    hlx = ["1800", "1440"] if path or tid == "PPSA26344" else []
+    # HLX output sizes: not with startup render patches (GTA VI), where KYTY_UPSCALE_OUTPUT=1440 reaches the settings
+    # but HLX's output region stays 3840x2160 (ISSUES.md, GTA VI render presets, run 01:33 on 2026-12-11); the
+    # wrapper's KYTY_MENU_OUTPUT_HLX follows the same rule (per-game-resolution 42acbf0cb).
+    hlx = ["1800", "1440"] if tid == "PPSA26344" or (path and not srp) else []
     game = [str(h) for h in (res.get("output_game") or []) if str(h) == "1080"]
     return presets, hlx, game
 
