@@ -128,6 +128,9 @@ struct TitleProfile {
 	// "composite_shader_hashes" (rgba8_composite only): further composites that draw the scene into the display before
 	// the UI, in output modes the main one does not run in (the open-world title at output 1080 composites without upscaling).
 	std::vector<uint64_t> taa_hl_hashes;
+	// "hdr_composite_shader_hashes" (rgba8_composite only): the pass that writes the scene into a 2_10_10_10 (HDR10) display
+	// before the UI, matched only while the title's HDR final pass is in use (CompositeHdr()). Empty: no HDR HUD-less frame.
+	std::vector<uint64_t> taa_hl_hashes_hdr;
 	Path     taa_hl_scene;
 	// adapter taa_static_v1 (tools/upscaler-scan static discovery, no launch): the paths come from the shaders; what only
 	// data can tell (jitter, vector convention, exposure, depth convention) is calibrated at run time (taaCalibration.h)
@@ -388,6 +391,12 @@ inline TitleProfile LoadTaaBlock(TitleProfile p, const Json* r, bool static_rout
 			for (const auto& entry: *more) {
 				uint64_t value = 0;
 				if (HudlessDisplay::ParseHash(JStr(&entry).c_str(), &value)) p.taa_hl_hashes.push_back(value);
+			}
+		}
+		if (const Json* hdr = JGet(hl, "hdr_composite_shader_hashes"); p.taa_hl_rgba8 && p.taa_hl_hash != 0 && hdr != nullptr && hdr->is_array()) {
+			for (const auto& entry: *hdr) {
+				uint64_t value = 0;
+				if (HudlessDisplay::ParseHash(JStr(&entry).c_str(), &value)) p.taa_hl_hashes_hdr.push_back(value);
 			}
 		}
 	}

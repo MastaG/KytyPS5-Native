@@ -2312,7 +2312,7 @@ void Worker() {
 				if (avail >= 0 && avail < 200) {
 					std::lock_guard lock(g_up_note_mutex);
 					g_up_note = std::string(UpscalerName(static_cast<UpscalerKind>(g_upscaler.load()))) +
-					            " stopped: the system ran out of memory. Game FSR3 is running; select it again to retry.";
+					            " stopped: the system ran out of memory. The game's own upscaler is running; select it again to retry.";
 				}
 				g_hlx_healthy.store(false); // FSR3 runs again from the next invocation on
 				g_hlx_good.store(0);
@@ -2484,8 +2484,11 @@ const char* PresetName(Preset p) {
 	}
 }
 const char* UpscalerName(UpscalerKind u) {
-	// (The title's own upscaler: its FSR3, or its TAA for a taa_paths_v1 profile.)
-	return u == UpscalerKind::Hlx ? "HLX FSR 4" : u == UpscalerKind::HlxDlss ? "HLX DLSS (Model E)" : Prof().taa ? "Game TAA" : "Game FSR3";
+	// The title's own upscaler, whatever it is. What it is shows only where a usable profile says so: its TAA for a
+	// taa_paths_v1 profile, else the FSR3 passes the profile matched. Without a profile Kyty does not know.
+	if (u == UpscalerKind::Hlx) return "HLX FSR 4";
+	if (u == UpscalerKind::HlxDlss) return "HLX DLSS (Model E)";
+	return !Prof().usable ? "Game default" : Prof().taa ? "Game default (TAA)" : "Game default (FSR3)";
 }
 namespace {
 // The output height presets are relative to: HLX's chosen output resolution, else the title's (4K) output.
@@ -3658,7 +3661,7 @@ void TaaNoteIndirect(uint64_t shader, bool compute_ring) {
 // ---- frame generation's HUD-less frame (taa.hudless): the scene the title's final composite draws its UI over ----
 namespace {
 std::mutex               g_hl_mutex;
-std::map<uint64_t, bool> g_hl_shaders; // pixel shader address -> is the profile's UI composite
+std::map<uint64_t, uint8_t> g_hl_shaders; // pixel shader address -> 0 none, 1 the profile's composite, 2 its HDR one
 } // namespace
 // The profile's scene composite, or one of its further ones (taa.hudless.composite_shader_hashes: other output modes).
 bool FgHudlessShaderMatch(uint64_t ps) {
@@ -3670,13 +3673,16 @@ bool FgHudlessShaderMatch(uint64_t ps) {
   const auto hash = CodeHash64(ps);
   if (hash == 0 && !PatchedUnhashed(ps)) return false;
   const bool composite = hash != 0 && HudlessDisplay::IsComposite(hash, P.taa_hl_hash, P.taa_hl_hashes.data(), P.taa_hl_hashes.size());
-  it = g_hl_shaders.emplace(ps, composite).first;
-  if (composite) {
-   LogJson("{\"event\":\"hudless_composite\",\"address\":\"0x%llx\",\"hash\":\"0x%016llx\",\"main\":%u}",
-           static_cast<unsigned long long>(ps), static_cast<unsigned long long>(hash), hash == P.taa_hl_hash ? 1u : 0u);
+  const bool hdr = !composite && hash != 0 &&
+                  std::find(P.taa_hl_hashes_hdr.begin(), P.taa_hl_hashes_hdr.end(), hash) != P.taa_hl_hashes_hdr.end();
+  it = g_hl_shaders.emplace(ps, static_cast<uint8_t>(composite ? 1 : hdr ? 2 : 0)).first;
+  if (composite || hdr) {
+   LogJson("{\"event\":\"hudless_composite\",\"address\":\"0x%llx\",\"hash\":\"0x%016llx\",\"main\":%u,\"hdr\":%u}",
+           static_cast<unsigned long long>(ps), static_cast<unsigned long long>(hash), hash == P.taa_hl_hash ? 1u : 0u, hdr ? 1u : 0u);
   }
  }
- return it->second;
+ // An HDR composite counts only while the title's HDR final pass is in use: in SDR the profile's 8_8_8_8 composites do.
+ return it->second == 1 || (it->second == 2 && CompositeHdr());
 }
 bool FgHudlessWanted() {
 	return g_fg.hl_bytes != 0 && g_fg.state.load(std::memory_order_relaxed) == 2 && FgWanted();
@@ -3792,7 +3798,9 @@ bool FgHudlessDisplayWanted() {
 	return on && Prof().taa_hl_rgba8 && !CompositeRouteWanted() && FgHudlessWanted();
 }
 namespace {
-bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32_t>& ib, bool mirror_x, bool encoded = false);
+// rgba8: pack as an 8_8_8_8 display (1), as 2_10_10_10 (0), or as the profile says (-1, taa.hudless rgba8_composite).
+bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32_t>& ib, bool mirror_x, bool encoded = false,
+                 int rgba8 = -1);
 }
 bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t ud_have, std::vector<uint32_t>& ib) {
 	const TitleProfile& P = Prof();
@@ -3880,7 +3888,7 @@ bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile
 
 bool FgHudlessDisplayCopy(const HudlessDisplay::DisplayTarget& target, std::vector<uint32_t>& ib) {
 	if (!FgHudlessDisplayWanted()) return false;
-	if (const char* why = HudlessDisplay::Refuse(target, g_fg.hl_w, g_fg.hl_h); why != nullptr) {
+	if (const char* why = HudlessDisplay::Refuse(target, g_fg.hl_w, g_fg.hl_h, !Prof().taa_hl_hashes_hdr.empty()); why != nullptr) {
 		static std::atomic<unsigned> refused {0};
 		if (refused.fetch_add(1) < 3) {
 			LogJson("{\"event\":\"hudless_skipped\",\"why\":\"%s\",\"size\":[%u,%u],\"tile\":%u,\"format\":%u,\"order\":%u,"
@@ -3890,13 +3898,15 @@ bool FgHudlessDisplayCopy(const HudlessDisplay::DisplayTarget& target, std::vect
 		}
 		return false;
 	}
-	// The display target's own descriptor: the texture unit undoes the tiling, and the shader only repacks the bytes
-	// it loads (fg_hudless.s, an 8_8_8_8 display: the pixels are already what the screen shows, so no sRGB here).
+	// The display target's own descriptor: the texture unit undoes the tiling, and the shader only repacks the values
+	// it loads (fg_hudless.s, an 8_8_8_8 or a 2_10_10_10 display: the pixels are already what the screen shows, sRGB or
+	// PQ as the title encoded them, so no encoding here).
 	ShaderTextureResource t {};
 	uint32_t              words[8] {};
 	HudlessDisplay::Descriptor(target, words);
 	for (unsigned i = 0; i < 8; i++) t.fields[i] = words[i];
-	const bool emitted = EmitHudless(t, g_fg_translated.load(std::memory_order_acquire), ib, false, true);
+	const bool emitted = EmitHudless(t, g_fg_translated.load(std::memory_order_acquire), ib, false, true,
+	                                 HudlessDisplay::IsTenBit(target) ? 0 : 1);
 	static std::atomic<unsigned> logged {0};
 	if (emitted && logged.fetch_add(1) < 2) {
 		LogJson("{\"event\":\"hudless_display\",\"target\":\"0x%llx\",\"size\":[%u,%u],\"tile\":%u,\"format\":%u,\"order\":%u}",
@@ -3906,7 +3916,7 @@ bool FgHudlessDisplayCopy(const HudlessDisplay::DisplayTarget& target, std::vect
 }
 
 namespace {
-bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32_t>& ib, bool mirror_x, bool encoded) {
+bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32_t>& ib, bool mirror_x, bool encoded, int rgba8) {
 	if (!FgHudlessWanted() || id == 0 || g_fg.hl_last.load(std::memory_order_relaxed) == id) return false;
 	const uint32_t w = t.Width5() + 1u, h = t.Height5() + 1u;
 	if (w > g_fg.hl_w || h > g_fg.hl_h) return false;
@@ -3924,7 +3934,7 @@ bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32
 		p[11] = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u) | (20u << 12u) | (1u << 24u); // 32_UINT
 		p[12] = mirror_x ? 1u : 0u;
 		p[13] = encoded ? 1u : 0u;
-		p[14] = Prof().taa_hl_rgba8 ? 1u : 0u; // (fg_hudless.s: an 8_8_8_8 display)
+		p[14] = (rgba8 < 0 ? Prof().taa_hl_rgba8 : rgba8 != 0) ? 1u : 0u; // (fg_hudless.s: an 8_8_8_8 display, else 2_10_10_10)
 	}
 	const uint64_t code = g_dev.control.va + kCodeFgHudless, tva = g_dev.control.va + tab;
 	const uint32_t rsrc1 = ((16u / 4u) - 1u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u); // 16 VGPRs wave64, denorms, DX10_CLAMP, MEM_ORDERED

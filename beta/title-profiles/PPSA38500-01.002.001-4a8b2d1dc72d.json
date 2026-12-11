@@ -435,6 +435,8 @@
     "composite_shader_hashes": [
      "8331313a188faafa"
     ],
+        "hdr_composite_shader_hashes": ["7012ebb0c0343d64"],
+        "hdr_composite_note": "HDR output (2026-12-11, two profile-only runs): 72d4117c259f8461 and b5196ef797c3effc draw into a 4K format-6 intermediate, 7012ebb0c0343d64 (3-vertex) writes the 3840x2160 2_10_10_10 display (standard order, tile 27, no DCC); the UI is expected after it (not yet confirmed). Frame generation copies the display after it, as the title PQ-encoded it.",
     "composite_note_1080": "At output 1080 the title draws its scene into the 1920x1080 8_8_8_8 display with 8331313a188faafa (one 3-vertex draw, no upscale), then its UI (c7603b87d980e3fb, ~138 draws): frame generation takes the HUD-less frame after it there."
    }
   }

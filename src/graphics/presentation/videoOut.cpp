@@ -1777,6 +1777,10 @@ bool FlipQueue::PrepareAhead(uint32_t ctx, Graphics::CommandBuffer& buffer) {
 	if (!FlipAheadEnabled()) {
 		return false;
 	}
+	// Not with frame generation on (see nativeShadow.cpp, FlipAheadOn): the flip is copied at its interrupt instead.
+	if (NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off) {
+		return false;
+	}
 	// A direct flip has no copy; it goes to the display from its interrupt.
 	if ((ctx & 0x0fffff00u) != VIDEO_OUT_EOP_FLIP_CONTEXT || m_direct != nullptr ||
 	    !Graphics::NativeGpu::ShadowShowsNativeFrames()) {
@@ -3364,7 +3368,7 @@ void VideoOutDriver::DrawFlipAhead() {
 }
 
 bool VideoOutDriver::EopFlipAhead(uint32_t ctx) {
-	if (!FlipAheadEnabled()) {
+	if (!FlipAheadEnabled() || NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off) {
 		return false; // (nothing queued: the pipeline's worker does not wait for the GPU thread)
 	}
 	return m_impl->Renderer().GetGpu().SubmitEopFlipAhead(ctx);
