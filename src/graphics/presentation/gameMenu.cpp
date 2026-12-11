@@ -48,7 +48,7 @@ PadRows ReadPadRows() {
 }
 // Render and output resolution: choices for the next start (the title sizes its frame for them at boot), written to the
 // menu file; shown when the title offers more than its own size (UpscalingItems).
-enum UpscalingItem : int { UpItemUpscaler, UpItemFrameGen, UpItemFlipRate, UpItemRender, UpItemOutput, UpItemBack };
+enum UpscalingItem : int { UpItemUpscaler, UpItemSharpness, UpItemFrameGen, UpItemFlipRate, UpItemRender, UpItemOutput, UpItemBack };
 enum ConfirmItem : int { ConfirmExitGame, ConfirmCancel, ConfirmItemCount };
 
 struct MenuState {
@@ -194,7 +194,7 @@ std::string OutputChoiceName(const std::string& h) {
 // offers more than its own size, Back.
 std::vector<UpscalingItem> UpscalingItems() {
 	std::vector<UpscalingItem> v;
-	if (NativeUpscaler::TitleSupported()) v = {UpItemUpscaler, UpItemFrameGen, UpItemFlipRate};
+	if (NativeUpscaler::TitleSupported()) v = {UpItemUpscaler, UpItemSharpness, UpItemFrameGen, UpItemFlipRate};
 	if (RenderChoices().size() > 1) v.push_back(UpItemRender);
 	if (OutputChoices().size() > 1 || !NextStartChoice().output.empty()) v.push_back(UpItemOutput);
 	v.push_back(UpItemBack);
@@ -469,7 +469,7 @@ void SaveMenuChoice() {
 		return;
 	}
 	using namespace NativeUpscaler;
-	static const char* const kUpscaler[] = {"game", "hlx_fsr4", "hlx_dlss_e"};
+	static const char* const kUpscaler[] = {"game", "hlx_fsr4", "hlx_dlss_e", "fsr3"};
 	static_assert(std::size(kUpscaler) == static_cast<size_t>(UpscalerKind::Count));
 	const auto  fg  = FrameGen();
 	const char* fgs = fg == FrameGenMode::Off ? "off" : fg == FrameGenMode::Fsr3Dynamic ? "fsr3_dynamic" : "fsr3";
@@ -487,7 +487,8 @@ void SaveMenuChoice() {
 			if (l.back() != '\n') l += '\n';
 			const std::string key = l.substr(0, l.find('='));
 			if (key == "KYTY_UPSCALE_PRESET" || key == "KYTY_UPSCALE_OUTPUT") continue;
-			if (supported && (key == "KYTY_UPSCALER" || key == "KYTY_FRAMEGEN" || key == "KYTY_FLIP_RATE")) continue;
+			if (supported && (key == "KYTY_UPSCALER" || key == "KYTY_FRAMEGEN" || key == "KYTY_FLIP_RATE" ||
+			                  key == "KYTY_UPSCALER_SHARPNESS")) continue;
 			kept.push_back(l);
 		}
 		std::fclose(old);
@@ -498,6 +499,13 @@ void SaveMenuChoice() {
 	if (FILE* f = std::fopen(tmp.c_str(), "w")) {
 		if (supported) {
 			std::fprintf(f, "KYTY_UPSCALER=%s\nKYTY_FRAMEGEN=%s\n", kUpscaler[static_cast<int>(CurrentSettings().upscaler)], fgs);
+			if (const auto s = CurrentSettings(); s.sharpness >= 0) { // (FSR 3.1 (Kyty)'s RCAS sharpness; without the line: what the game passes)
+				if (s.sharpness == 0) {
+					std::fprintf(f, "KYTY_UPSCALER_SHARPNESS=off\n");
+				} else {
+					std::fprintf(f, "KYTY_UPSCALER_SHARPNESS=%d.%d\n", s.sharpness / 10, s.sharpness % 10);
+				}
+			}
 			if (const int flip = VideoOut::VideoOutFlipRateOverride(); flip >= 0) {
 				std::fprintf(f, "KYTY_FLIP_RATE=%d\n", flip);
 			} else if (g_flip_rate_title) {
@@ -561,11 +569,20 @@ void StepUpscaling(UpscalingItem item, int step) {
 		g_revision.fetch_add(1, std::memory_order_acq_rel);
 		return;
 	}
+	if (item == UpItemSharpness) { // FSR 3.1 (Kyty)'s RCAS, live: the game's -> off -> 0.1 -> .. -> 1.0 -> the game's
+		auto s      = CurrentSettings();
+		const int n = 12; // -1 .. 10
+		s.sharpness = (s.sharpness + 1 + (step < 0 ? n - 1 : 1)) % n - 1;
+		ApplySettings(s);
+		SaveMenuChoice();
+		g_revision.fetch_add(1, std::memory_order_acq_rel);
+		return;
+	}
 	if (item != UpItemUpscaler) {
 		return;
 	}
 	auto s     = CurrentSettings();
-	const int n = static_cast<int>(UpscalerKind::Count); // Game FSR3 -> HLX FSR 4 -> HLX DLSS (Model E) -> ...
+	const int n = static_cast<int>(UpscalerKind::Count); // Game FSR3 -> HLX FSR 4 -> HLX DLSS (Model E) -> FSR 3.1 (Kyty) -> ...
 	s.upscaler  = static_cast<UpscalerKind>((static_cast<int>(s.upscaler) + (step < 0 ? n - 1 : 1)) % n);
 	ApplySettings(s);
 	SaveMenuChoice();
@@ -923,6 +940,15 @@ void DrawGameMenu(vk::Extent2D extent) {
             char       ratio[160];
             const std::string up = std::string("< ") + UpscalerName(s.upscaler) + " >";
             row(UpItemUpscaler, "Upscaler", up.c_str());
+            char sharp[64];
+            if (s.sharpness < 0) {
+                std::snprintf(sharp, sizeof(sharp), "< The game's >");
+            } else if (s.sharpness == 0) {
+                std::snprintf(sharp, sizeof(sharp), "< Off >");
+            } else {
+                std::snprintf(sharp, sizeof(sharp), "< %d.%d >", s.sharpness / 10, s.sharpness % 10);
+            }
+            row(UpItemSharpness, s.upscaler == UpscalerKind::Fsr3 ? "Sharpening" : "Sharpening (FSR 3.1 only)", sharp);
             const std::string fg = std::string("< ") + FrameGenName(FrameGen()) + " >";
             row(UpItemFrameGen, "Frame generation", fg.c_str());
             const int         flip  = VideoOut::VideoOutFlipRateOverride();

@@ -41,7 +41,8 @@ inline constexpr uint32_t kTouchedSh[] = {0x204u, 0x205u, 0x206u, 0x207u, 0x208u
                                           0x212u, 0x213u, 0x228u, 0x240u, 0x241u, 0x242u, 0x243u, 0x244u, 0x245u};
 
 // ---- User settings (in-game menu "Upscaling"), live and persisted per title in _Upscaling/<title>.json ----
-enum class UpscalerKind : int { Game = 0, Hlx = 1, HlxDlss = 2, Count }; // Hlx = HLX FSR 4, HlxDlss = HLX DLSS Model E
+// Hlx = HLX FSR 4, HlxDlss = HLX DLSS Model E (the Wine helper); Fsr3 = FidelityFX FSR 3.1 in this process (nativeFsr3.h).
+enum class UpscalerKind : int { Game = 0, Hlx = 1, HlxDlss = 2, Fsr3 = 3, Count };
 enum class Preset : int { Dynamic = 0, Dlaa, UltraQuality, Quality, Balanced, Performance, UltraPerformance, Custom, Count };
 // Render levels: 128x72 steps from 3840x2160. 0..15 are the title's own table (down to 1920x1080); 16..24 continue
 // the same steps below it (1792x1008 .. 768x432) through level 15's entry.
@@ -51,6 +52,9 @@ struct Settings {
 	Preset       preset   = Preset::Dynamic;
 	int          level    = -1; // -1: the title's own dynamic resolution
 	int          output_h = 0;  // HLX's output resolution: 1800 (3200x1800) or 1440 (2560x1440); 0 the title's (4K)
+	// FSR 3.1 (Kyty)'s RCAS sharpening in tenths: 0 off, 1..10 = 0.1..1.0; -1 what the title passes its own upscaler (a
+	// TAA title: none). Per game (the menu file), live.
+	int          sharpness = -1;
 };
 // True when the running executable is the one its title profile describes (checked in guest memory).
 bool                          TitleSupported();

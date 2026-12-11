@@ -2,9 +2,11 @@
 
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 #include "graphics/native_gpu/gemBacking.h"
+#include "graphics/native_gpu/nativeFsr3.h"
 #include "graphics/native_gpu/nativeShaderPatches.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/upscaler/frameGenGuard.h"
+#include "graphics/native_gpu/upscaler/hlxWire.h"
 #include "graphics/native_gpu/upscaler/taaCalibration.h"
 #include "loader/systemContent.h"
 #include "graphics/native_gpu/upscaler/titleProfile.h"
@@ -131,6 +133,7 @@ std::atomic<int> g_upscaler {0};   // UpscalerKind, set by the settings (menu, f
 std::atomic<int> g_level {-1};     // -1 dynamic, else a level of the 128x72 grid (LevelSize; 16+ below the title's table)
 std::atomic<int> g_preset {0};     // Preset
 std::atomic<int> g_output_h {0};   // HLX output height (1440, 1800); 0 the title's own output
+std::atomic<int> g_sharpness {-1}; // FSR 3.1 (Kyty) RCAS sharpness in tenths (0 off .. 10); -1 what the title passes
 std::atomic<bool> g_hlx_reset {true}; // the next HLX frame starts a new history (activation, resolution change)
 // KYTY_NATIVE_UPSCALER: test modes (probe/roundtrip/passthrough) fix the mode; "hlx" only sets the initial choice.
 Mode EnvMode() {
@@ -154,7 +157,10 @@ Mode GetMode() {
 		return env;
 	}
 	const int u = g_upscaler.load(std::memory_order_relaxed);
-	return u == static_cast<int>(UpscalerKind::Hlx) || u == static_cast<int>(UpscalerKind::HlxDlss) ? Mode::Hlx : Mode::Off;
+	// (FSR 3.1 (Kyty) is served through the same boundary as HLX: Mode::Hlx, an in-process server.)
+	return u == static_cast<int>(UpscalerKind::Hlx) || u == static_cast<int>(UpscalerKind::HlxDlss) || u == static_cast<int>(UpscalerKind::Fsr3)
+	           ? Mode::Hlx
+	           : Mode::Off;
 }
 // Last seen per frame, for the menu's status line.
 std::atomic<uint32_t> g_last_render {0}, g_last_output {0}; // (w << 16) | h
@@ -360,44 +366,16 @@ bool Plain2D(const ShaderTextureResource& t) {
 	       BytesPerElement(static_cast<uint32_t>(t.Format())) != 0 && t.Width5() + 1u >= 32 && t.Height5() + 1u >= 18;
 }
 
-// ---- HLX server (helper/hlx_server.cpp): wire format shared with it ------------------------------
-constexpr uint32_t kLayoutMagic = 0x314c484bu, kFrameMagic = 0x3146484bu, kDoneMagic = 0x3144484bu;
-constexpr unsigned kHlxOrder[6] = {kColor, kDepth, kMotion, kReactive, kComposition, kOutput};
-struct WireRegion {
-	uint64_t offset;
-	uint32_t w, h, pitch, format, bpp, pad;
-};
-struct WireLayout {
-	uint32_t   magic, count;
-	uint64_t   total;
-	WireRegion r[6];
-	uint32_t   flags, pad;
-};
-struct WireLayoutReply {
-	uint32_t magic;
-	int32_t  status;
-	uint64_t size[6]; // followed by six fds (SCM_RIGHTS), in kHlxOrder
-};
-struct WireFrame {
-	uint32_t magic, reset;
-	uint64_t id;
-	uint32_t rw, rh, ow, oh;
-	float    jitter[2], mv_scale[2], pre_exposure, frame_ms;
-	uint32_t backend, pad; // 0 HLX FSR 4 (FidelityFX), 1 HLX DLSS Model E (NGX)
-	// The title's camera and sharpening, as its FSR3 receives them. Description offsets verified in its provider
-	// adapter (re/provider-adapter.disasm 0x3a82..0x3ad1: public ffxDispatchDescUpscale +0x188/+0x18c/+0x19c..+0x1ab,
-	// FidelityFX API header layout, copied to the internal description at rbp-0x760 +0x708/+0x70c/+0x71c..+0x72b).
-	float    camera_near, camera_far, fov_y, meters_per_unit;
-	uint32_t sharpen;
-	float    sharpness;
-};
-struct WireDone {
-	uint32_t magic;
-	int32_t  status;
-	uint64_t id;
-	float    gpu_ms_total, gpu_ms_hlx, cpu_ms;
-	uint32_t pad;
-};
+// ---- HLX server (helper/hlx_server.cpp) or the in-process FSR 3.1 server (nativeFsr3.cpp): upscaler/hlxWire.h ----
+using Wire::kDoneMagic;
+using Wire::kFrameMagic;
+using Wire::kLayoutMagic;
+using Wire::WireDone;
+using Wire::WireFrame;
+using Wire::WireLayout;
+using Wire::WireLayoutReply;
+constexpr unsigned kHlxOrder[6] = {kColor, kDepth, kMotion, kReactive, kComposition, kOutput}; // (Wire::Region order)
+static_assert(Wire::kRegions == 6);
 int g_hlx = -1; // connected socket
 // The helper's lifecycle. A switch between HLX networks restarts it (freed memory is not given back inside it:
 // vkd3d pools and the networks keep it), a switch to the title's FSR3 or an HLX failure stops it: it never holds
@@ -550,27 +528,36 @@ bool ConnectHlx(uint64_t total) {
 		bool ok = false;
 		~Result() { g_server_state = ok ? 2 : -1; }
 	} result;
-	std::string spawned;
-	const char* path = std::getenv("KYTY_HLX_SOCKET"); // a server started by the launcher
-	if (path == nullptr) {
-		spawned = SpawnHlxServer();
-		if (spawned.empty()) {
+	int s = -1;
+	if (g_upscaler.load() == static_cast<int>(UpscalerKind::Fsr3)) {
+		// FSR 3.1 (Kyty): the in-process server, the same protocol over a socketpair.
+		s = Fsr3::Start([](const char* line) { LogJson("%s", line); });
+		if (s < 0) {
 			return false;
 		}
-		path = spawned.c_str();
-	}
-	int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-	sockaddr_un addr {};
-	addr.sun_family = AF_UNIX;
-	std::strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
-	bool ok = false;
-	for (int i = 0; i < 400 && !ok; i++) { // the server may still be starting (Wine, vkd3d, HLX context)
-		ok = connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
-		if (!ok) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-	}
-	if (!ok) {
-		close(s);
-		return false;
+	} else {
+		std::string spawned;
+		const char* path = std::getenv("KYTY_HLX_SOCKET"); // a server started by the launcher
+		if (path == nullptr) {
+			spawned = SpawnHlxServer();
+			if (spawned.empty()) {
+				return false;
+			}
+			path = spawned.c_str();
+		}
+		s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+		sockaddr_un addr {};
+		addr.sun_family = AF_UNIX;
+		std::strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
+		bool ok = false;
+		for (int i = 0; i < 400 && !ok; i++) { // the server may still be starting (Wine, vkd3d, HLX context)
+			ok = connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
+			if (!ok) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		}
+		if (!ok) {
+			close(s);
+			return false;
+		}
 	}
 	WireLayout l {};
 	l.magic = kLayoutMagic;
@@ -2089,6 +2076,7 @@ void TeardownHlx() {
 	// The helper exits once its socket closes; its Wine process tree goes with it. Wait (5 s at most) so the next
 	// helper never overlaps it.
 	const double t0 = MonoSec();
+	Fsr3::Join(5.0); // (the in-process FSR 3.1 server, when it was the one: its thread releases its device)
 	if (g_hlx_pid > 0) {
 		for (;;) {
 			int        status = 0;
@@ -2249,13 +2237,22 @@ void Worker() {
 			f.frame_ms     = s->Field<float>(0x710);
 			f.pre_exposure = s->Field<float>(0x714);
 			f.reset        = s->Field<uint8_t>(0x718) | (g_hlx_reset.exchange(false) ? 1u : 0u);
-			f.backend      = g_upscaler.load() == static_cast<int>(UpscalerKind::HlxDlss) ? 1u : 0u;
+			const int up   = g_upscaler.load();
+			f.backend      = up == static_cast<int>(UpscalerKind::HlxDlss) ? Wire::kBackendHlxDlss
+			                 : up == static_cast<int>(UpscalerKind::Fsr3)  ? Wire::kBackendFsr3
+			                                                               : Wire::kBackendHlxFsr4;
 			f.camera_near     = s->Field<float>(0x71c);
 			f.camera_far      = s->Field<float>(0x720);
 			f.fov_y           = s->Field<float>(0x724);
 			f.meters_per_unit = s->Field<float>(0x728);
 			f.sharpen         = s->Field<uint8_t>(0x708);
 			f.sharpness       = s->Field<float>(0x70c);
+			// FSR 3.1 (Kyty): the player's RCAS sharpness for this game, else (-1) what the title passes its own upscaler
+			// (a TAA title passes none: TaaCapture fills its description with sharpening off).
+			if (const int sharp = g_sharpness.load(); up == static_cast<int>(UpscalerKind::Fsr3) && sharp >= 0) {
+				f.sharpen   = sharp > 0 ? 1u : 0u;
+				f.sharpness = static_cast<float>(sharp) / 10.0f;
+			}
 			WireDone d {};
 			auto io = [](ssize_t r) { return r; };
 			ssize_t sent;
@@ -2370,15 +2367,33 @@ constexpr double  kFgAutoBelowFps = 50.0;
 // The per-game profile of the frontend (SharpEmu bridge) passes KYTY_UPSCALER=game|hlx_fsr4 and
 // KYTY_UPSCALE_PRESET=dynamic|dlaa|quality|balanced|performance|ultra_performance. KYTY_NATIVE_UPSCALER=hlx and
 // KYTY_NATIVE_UPSCALER_DRS_INDEX (experiment launcher) override. Nothing is written by Kyty.
+// The menu file's / launcher's upscaler keys (gameMenu.cpp SaveMenuChoice, decky-plugin UPSCALERS).
+UpscalerKind UpscalerFromKey(const char* k) {
+	return std::strcmp(k, "hlx_fsr4") == 0     ? UpscalerKind::Hlx
+	       : std::strcmp(k, "hlx_dlss_e") == 0 ? UpscalerKind::HlxDlss
+	       : std::strcmp(k, "fsr3") == 0       ? UpscalerKind::Fsr3
+	                                           : UpscalerKind::Game;
+}
+int SharpnessFromKey(const char* v) {
+	if (std::strcmp(v, "off") == 0) return 0;
+	char*        end = nullptr;
+	const double x   = std::strtod(v, &end);
+	if (end == v || !std::isfinite(x) || x < 0.0 || x > 1.0) return -1; // "game", or anything else
+	return static_cast<int>(std::lround(x * 10.0));
+}
 void LoadSettings() {
 	if (const char* u = std::getenv("KYTY_UPSCALER")) {
-		g_upscaler = std::strcmp(u, "hlx_fsr4") == 0 ? 1 : std::strcmp(u, "hlx_dlss_e") == 0 ? 2 : 0;
+		g_upscaler = static_cast<int>(UpscalerFromKey(u));
 		if (std::strcmp(u, "auto") == 0) {
 			g_auto = true;
 			const char* a = std::getenv("KYTY_UPSCALER_AUTO");
-			g_auto_upscaler = a != nullptr && std::strcmp(a, "hlx_dlss_e") == 0 ? static_cast<int>(UpscalerKind::HlxDlss)
-			                                                                    : static_cast<int>(UpscalerKind::Hlx);
+			const auto  k = a != nullptr ? UpscalerFromKey(a) : UpscalerKind::Game;
+			g_auto_upscaler = static_cast<int>(k == UpscalerKind::Game ? UpscalerKind::Hlx : k);
 		}
+	}
+	// KYTY_UPSCALER_SHARPNESS (the menu file): game | off | 0.1 .. 1.0, FSR 3.1 (Kyty)'s RCAS sharpness for this game.
+	if (const char* v = std::getenv("KYTY_UPSCALER_SHARPNESS")) {
+		g_sharpness = SharpnessFromKey(v);
 	}
 	if (const char* o = std::getenv("KYTY_UPSCALE_OUTPUT")) { // 2160 (or native) | 1800 | 1440: HLX's output resolution
 		const int h = std::atoi(o);
@@ -2428,9 +2443,9 @@ void LoadSettings() {
 		g_auto_framegen = g_framegen.load();
 		g_framegen      = static_cast<int>(FrameGenMode::Off);
 	}
-	LogJson("{\"event\":\"settings\",\"upscaler\":\"%s\",\"auto\":%d,\"preset\":\"%s\",\"level\":%d,\"output_h\":%d,\"framegen\":\"%s\"}",
+	LogJson("{\"event\":\"settings\",\"upscaler\":\"%s\",\"auto\":%d,\"preset\":\"%s\",\"level\":%d,\"output_h\":%d,\"sharpness\":%d,\"framegen\":\"%s\"}",
 	        UpscalerName(static_cast<UpscalerKind>(g_upscaler.load())), g_auto.load() ? 1 : 0, PresetName(static_cast<Preset>(g_preset.load())),
-	        g_level.load(), g_output_h.load(),
+	        g_level.load(), g_output_h.load(), g_sharpness.load(),
 	        FrameGenName(static_cast<FrameGenMode>(g_auto.load() ? g_auto_framegen.load() : g_framegen.load())));
 }
 // Writes the title's own fixed-level override every frame (game thread, at prepare_inputs). A level below the
@@ -2488,6 +2503,7 @@ const char* UpscalerName(UpscalerKind u) {
 	// taa_paths_v1 profile, else the FSR3 passes the profile matched. Without a profile Kyty does not know.
 	if (u == UpscalerKind::Hlx) return "HLX FSR 4";
 	if (u == UpscalerKind::HlxDlss) return "HLX DLSS (Model E)";
+	if (u == UpscalerKind::Fsr3) return "FSR 3.1 (Kyty)";
 	return !Prof().usable ? "Game default" : Prof().taa ? "Game default (TAA)" : "Game default (FSR3)";
 }
 namespace {
@@ -2632,7 +2648,8 @@ bool RenderTableMapped() {
 }
 
 Settings CurrentSettings() {
-	return {static_cast<UpscalerKind>(g_upscaler.load()), static_cast<Preset>(g_preset.load()), g_level.load(), g_output_h.load()};
+	return {static_cast<UpscalerKind>(g_upscaler.load()), static_cast<Preset>(g_preset.load()), g_level.load(), g_output_h.load(),
+	        g_sharpness.load()};
 }
 
 // Starting HLX (a Wine/vkd3d helper with the network loaded) takes RAM, which on this machine is the GPU's too.
@@ -2714,12 +2731,13 @@ void ApplySettings(const Settings& in) {
 		g_hlx_reset = true; // the other network starts its own history
 	}
 	if (level != g_level.load()) g_hlx_reset = true;
-	g_upscaler = static_cast<int>(in.upscaler);
-	g_preset   = static_cast<int>(in.preset);
-	g_level    = level;
-	g_output_h = output_h;
-	LogJson("{\"event\":\"settings\",\"upscaler\":\"%s\",\"preset\":\"%s\",\"level\":%d,\"output_h\":%d}", UpscalerName(in.upscaler),
-	        PresetName(in.preset), level, output_h);
+	g_upscaler  = static_cast<int>(in.upscaler);
+	g_preset    = static_cast<int>(in.preset);
+	g_level     = level;
+	g_output_h  = output_h;
+	g_sharpness = in.sharpness >= 0 && in.sharpness <= 10 ? in.sharpness : -1; // (live: the next frame's)
+	LogJson("{\"event\":\"settings\",\"upscaler\":\"%s\",\"preset\":\"%s\",\"level\":%d,\"output_h\":%d,\"sharpness\":%d}",
+	        UpscalerName(in.upscaler), PresetName(in.preset), level, output_h, g_sharpness.load());
 }
 
 namespace {
@@ -2946,7 +2964,8 @@ std::string Status() {
 	} else if (!g_hlx_healthy.load()) {
 		std::snprintf(line, sizeof(line), "%s stopped after an error; game FSR3 is running (%s)", hlx, size);
 	} else if (g_server_state.load() == -1 || g_dev.state.load() == -1) {
-		std::snprintf(line, sizeof(line), "%s could not start (see logs/hlx_server-*.log); game FSR3 is running", hlx);
+		std::snprintf(line, sizeof(line), "%s could not start (see %s); game FSR3 is running", hlx,
+		              static_cast<UpscalerKind>(g_upscaler.load()) == UpscalerKind::Fsr3 ? "the emulator log, fsr3_error" : "logs/hlx_server-*.log");
 	} else if (Calibrating()) {
 		std::snprintf(line, sizeof(line), "%s: measuring this game's TAA (first run only, about a minute of play): game TAA meanwhile", hlx);
 	} else if (g_dev.state.load() != 2) {

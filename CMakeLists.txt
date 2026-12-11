@@ -1030,6 +1030,15 @@ if(KYTY_NATIVE_UPSCALER AND LINUX)
 	add_subdirectory("${KYTY_THIRD_PARTY_DIR}/fidelityfx" "${CMAKE_CURRENT_BINARY_DIR}/3rdparty/fidelityfx")
 	target_compile_definitions(kyty_emulator PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
 	target_link_libraries(kyty_emulator kyty_fidelityfx)
+	# The in-process FSR 3.1 upscaler on synthetic frames: GPU time per dispatch, no game (tests/NativeFsr3Bench.cpp).
+	# Runs on the BC-250 only; not part of kyty_tests.
+	find_package(Threads REQUIRED)
+	add_executable(native_fsr3_bench EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/NativeFsr3Bench.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeFsr3.cpp")
+	target_include_directories(native_fsr3_bench PRIVATE ${inc_headers})
+	target_compile_definitions(native_fsr3_bench PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
+	target_link_libraries(native_fsr3_bench PRIVATE kyty_fidelityfx fmt::fmt Threads::Threads ${CMAKE_DL_LIBS})
 endif()
 # BC-250 fork, release packages: link against the libm of an older distribution (a directory holding its libm.so,
 # e.g. a symlink to SteamOS's libm.so.6) so the binary also runs on that glibc. Only libm's newest symbol versions
