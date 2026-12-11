@@ -51,6 +51,8 @@ APPIMAGE_DIR = os.path.join(SHARE, "appimage")
 # The HLX helper kytyps5-run.sh starts (KYTY_HLX_HOME), and a log line only its Vulkan backend has.
 HLX_HELPER = os.path.join(SHARE, "hlx/helper/hlx_server.exe.so")
 HLX_VULKAN_MARK = b"HLX_SERVER backend vulkan"
+# A kyty_emulator whose KYTY_LIVE_RENDER_SCALE takes "menu" (the Home menu's Render scale (live) row) logs this.
+LIVE_SCALE_MARK = b"live render scale: menu row"
 # MastaG's kytyps5-native-git package (pacman, bc250-emulators): the program in /usr/lib/kytyps5-native,
 # run through /usr/bin/kytyps5-run, which copies it to ~/.local/share/KytyPS5-Native/package and runs it
 # there. pacman updates it.
@@ -1603,8 +1605,10 @@ def _flags(tid):
     out = {
         "global": {k: v for k, v in _keys_read(ENV_DEFAULT).items() if FLAG_NAME.fullmatch(k)},
         "global_supported": _wrapper_has("'env-default'"),
-        # Switches only a newer helper reads: KYTY_HLX_BACKEND=vulkan (hlx_server's hlx_vulkan.cpp).
-        "supports": {"hlx_vulkan": _binary_has(HLX_HELPER, HLX_VULKAN_MARK)},
+        # Switches only a newer helper or Kyty reads: KYTY_HLX_BACKEND=vulkan (hlx_server's hlx_vulkan.cpp),
+        # KYTY_LIVE_RENDER_SCALE=menu (runtimeLinker.cpp).
+        "supports": {"hlx_vulkan": _binary_has(HLX_HELPER, HLX_VULKAN_MARK),
+                     "live_render_scale": _binary_has(_emulator(), LIVE_SCALE_MARK)},
     }
     if tid:
         out["game"] = {k: v for k, v in _keys_read(os.path.join(ENV_DIR, tid)).items() if FLAG_NAME.fullmatch(k)}

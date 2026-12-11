@@ -384,15 +384,23 @@ class Launch(unittest.TestCase):
             self.assertFalse(f["global_supported"])  # no wrapper script in the test's Kyty folder
             self.assertEqual(f["game"], {"KYTY_SYNC_FASTPATH": "1"})
             self.assertEqual(f["title_defaults"], {"KYTY_AMM_APR_ORDER": "0"})
-            self.assertEqual(f["supports"], {"hlx_vulkan": False})  # no helper in the test's folder
+            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False})  # no helper or Kyty in the test's folder
             helper = os.path.join(self.root, "hlx-helper.so")
             with open(helper, "wb") as fh:
                 fh.write(b"\0" * 100 + main.HLX_VULKAN_MARK + b" (HelixSR)\0")
             saved_helper, main.HLX_HELPER = main.HLX_HELPER, helper
             try:
-                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True})
+                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False})
             finally:
                 main.HLX_HELPER = saved_helper
+            emu = os.path.join(self.root, "kyty_emulator")
+            with open(emu, "wb") as fh:
+                fh.write(b"\0" * 100 + b" (the game's; " + main.LIVE_SCALE_MARK + b" on)\0")
+            saved_emu, main._emulator = main._emulator, lambda: emu
+            try:
+                self.assertTrue(main._flags("")["supports"]["live_render_scale"])
+            finally:
+                main._emulator = saved_emu
             self.assertNotIn("game", main._flags(""))
             p = main.Plugin()
             run = asyncio.run
