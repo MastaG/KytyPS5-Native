@@ -513,6 +513,8 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
   const rrShown = game.rr_supported && !(game.rr_backend === "gta" && upNext !== "game");
   const rrRows = () => {
     const table = game.rr_backend === "table";
+    // Wolverine 01.001.005: its own fixed path holds one step of its resolution table; the heights are its table's.
+    const step = game.rr_backend === "step";
     const hlx = upNext !== "game";
     const [kind, n]: [string, number] =
       game.rr === "game"
@@ -529,13 +531,15 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
     const target = hlx && table && (game.output === "1800" || game.output === "1440") ? Number(game.output) : 2160;
     const heights = game.rr_heights.filter((h) => h <= target);
     const heightLabel = (h: number) => {
-      const dlss = hlx ? dlssName(h, target) : "";
+      const dlss = hlx && !step ? dlssName(h, target) : "";
       return `${game.rr_drs ? "up to " : ""}${h}p${h === game.rr_ps5 ? " (PS5)" : ""}${dlss ? ` · ${dlss}` : ""}`;
     };
     // GTA VI: a share of its own 2560x1440; Ghost of Yotei: of its current mode's best size, which only the running
     // game shows (its Home menu gives the height).
     const scaleLabel = (p: number) =>
-      game.rr_backend === "gta" ? `${p} % · ${Math.round((game.rr_ps5 * p) / 100)}p` : `${p} % of the mode's best size`;
+      game.rr_backend === "gta"
+        ? `${p} % · ${Math.round((game.rr_ps5 * p) / 100)}p`
+        : `${p} % of the mode's best size${step && p > 100 ? " (the best: no more)" : ""}`;
     const write = (value: string) => apply({ rr: value }, () => setRenderResolution(game.title_id, value));
     const firstHeight = (want: number) => heights.find((h) => h <= want) || heights[heights.length - 1];
     const values =
@@ -552,10 +556,13 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
           label="Render resolution"
           description={
             "Game: what the game renders on a PS5. Scale: a share of that. Fixed: one height in every mode. " +
-            (table
-              ? "The game's resolution is dynamic: the value is an upper limit, and its graphics mode can allow less; " +
-                "Scale follows the mode. Applies at the 4K output. "
-              : "Up to 2560x1440, what the game's render memory plan takes at 4K; with the game's own TAA only. ") +
+            (step
+              ? "The game's resolution is dynamic within its graphics mode's range: Scale and Fixed hold one step of it, " +
+                "the mode's nearest height not above the one chosen (one of its modes reaches 1440p at most). "
+              : table
+                ? "The game's resolution is dynamic: the value is an upper limit, and its graphics mode can allow less; " +
+                  "Scale follows the mode. Applies at the 4K output. "
+                : "Up to 2560x1440, what the game's render memory plan takes at 4K; with the game's own TAA only. ") +
             "In the game's Home menu it also changes during play" +
             (table ? " with the game's own upscaler" : "") +
             ". Takes effect when the game is started again" +
@@ -577,8 +584,8 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
             label={shown === "scale" ? "Scale" : "Height"}
             description={
               shown === "scale"
-                ? "Of the game's own render size" + (table ? " in its current graphics mode" : "")
-                : "The render height" + (table ? ", at most: the game's mode can render less" : "")
+                ? "Of the game's own render size" + (table || step ? " in its current graphics mode" : "")
+                : "The render height" + (table || step ? ", at most: the game's mode can render less" : "")
             }
             rgOptions={values}
             selectedOption={kind === "default" ? "default" : game.rr}

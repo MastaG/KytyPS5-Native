@@ -397,6 +397,22 @@ class Launch(unittest.TestCase):
         # The env file's line wins: shown as such.
         self.put("env/PPSA26344", "KYTY_RENDER_RESOLUTION=fixed:1080\n")
         self.assertEqual(main._launch_settings("PPSA26344", "02.002.000")["env_sets"], {"KYTY_RENDER_RESOLUTION": "fixed:1080"})
+        # Wolverine 01.001.005: the "step" backend, only with a Kyty that has it; its table's heights, upper limits;
+        # its heights are valid values; KYTY_RENDER_STEP_TABLE=0 in the env file turns it off; another version: none.
+        s = main._launch_settings("PPSA03671", "01.001.005")
+        self.assertEqual((s["rr_backend"], s["rr_supported"]), ("step", False))
+        with open(emu, "wb") as f:
+            f.write(b"\0" + main.RENDER_RES_MARK + b"%s\0" + main.RENDER_RES_STEP_MARK + b" at 0x%llx\0")
+        s = main._launch_settings("PPSA03671", "01.001.005")
+        self.assertEqual((s["rr_supported"], s["rr_heights"][0], s["rr_heights"][-1], s["rr_ps5"], s["rr_drs"], s["rr_default"]),
+                         (True, 1872, 936, 0, True, ""))
+        for v in ("fixed:1008", "fixed:1872", "scale:75", "game"):
+            self.assertTrue(run(p.set_render_resolution("PPSA03671", v))["ok"], v)
+            self.assertEqual(main._launch_settings("PPSA03671", "01.001.005")["rr"], v)
+        self.assertFalse(run(p.set_render_resolution("PPSA03671", "fixed:1000"))["ok"])
+        self.assertEqual(main._launch_settings("PPSA03671", "01.001.004")["rr_backend"], "")
+        self.put("env/PPSA03671", "KYTY_RENDER_STEP_TABLE=0\n")
+        self.assertEqual(main._launch_settings("PPSA03671", "01.001.005")["rr_backend"], "")
 
     def test_wrapper_dir_first(self):
         self.put("kyty/title-defaults/PPSA00001.json", {"upscaler": "game"})

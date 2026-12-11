@@ -57,12 +57,20 @@ LIVE_SCALE_MARK = b"live render scale: menu row"
 # The Render resolution rows (Game / Scale / Fixed), here and in the Home menu: KYTY_RENDER_RESOLUTION in the menu file,
 # "game", "scale:<percent>" or "fixed:<height>"; no line: the title default. A kyty_emulator that reads it logs the first
 # bytes; a wrapper that passes it on from the menu file names the second among the menu file's keys. Backends: GTA VI
-# 01.002.001 with its live render scale on (the game's own TAA), Ghost of Yotei 02.002.000 (its mapped table).
+# 01.002.001 with its live render scale on (the game's own TAA), Ghost of Yotei 02.002.000 (its mapped table),
+# Wolverine 01.001.005 (its own fixed path on its resolution table: a Kyty with that backend logs RENDER_RES_STEP_MARK).
 RENDER_RES_MARK = b"render resolution: KYTY_RENDER_RESOLUTION="
 RENDER_RES_WRAPPER_MARK = "'KYTY_RENDER_RESOLUTION'"
 RENDER_RES_SCALES = (150, 115, 100, 90, 85, 80, 75, 67, 60, 50)
 RENDER_RES_HEIGHTS = (2160, 1800, 1656, 1440, 1296, 1080, 720)
 RENDER_RES_TABLE = ("PPSA26344", "02.002.000")
+# Wolverine's table heights (loader/renderResolution.h kStepHeights); its two graphics modes reach steps 0..8 (1872 ..
+# 936) and 3..8 (1440 .. 936). Without the game running the mode is not known: all of 1872 .. 936 are offered, each an
+# upper limit (the mode's nearest height not above it).
+RENDER_RES_STEP = ("PPSA03671", "01.001.005")
+RENDER_RES_STEP_MARK = b"render step table: fixed path"
+RENDER_RES_STEP_HEIGHTS = (2160, 2016, 1872, 1728, 1584, 1440, 1296, 1152, 1080, 1008, 936)
+RENDER_RES_STEP_OFFERED = RENDER_RES_STEP_HEIGHTS[2:]
 # MastaG's kytyps5-native-git package (pacman, bc250-emulators): the program in /usr/lib/kytyps5-native,
 # run through /usr/bin/kytyps5-run, which copies it to ~/.local/share/KytyPS5-Native/package and runs it
 # there. pacman updates it.
@@ -1650,12 +1658,14 @@ def _render_res_ok(value):
     kind, _, n = str(value).partition(":")
     if not n.isdigit() or n != str(int(n)):
         return False
-    return (kind == "scale" and int(n) in RENDER_RES_SCALES) or (kind == "fixed" and int(n) in RENDER_RES_HEIGHTS)
+    return (kind == "scale" and int(n) in RENDER_RES_SCALES) or \
+        (kind == "fixed" and (int(n) in RENDER_RES_HEIGHTS or int(n) in RENDER_RES_STEP_HEIGHTS))
 
 
 def _render_resolution(tid, version, defaults, menu, env):
     """The Render resolution rows: which backend the title has ("gta": GTA VI 01.002.001 with KYTY_LIVE_RENDER_SCALE=menu
-    from its title defaults or env file; "table": Ghost of Yotei 02.002.000; "": none, no rows), whether the Kyty and
+    from its title defaults or env file; "table": Ghost of Yotei 02.002.000; "step": Wolverine 01.001.005; "": none, no
+    rows), whether the Kyty and
     wrapper in use take it, the menu file's choice ("default": none), the steps offered (GTA VI: up to its PS5 size, what
     its render memory plan takes at the 4K output; Ghost of Yotei: up to its mode's best), the game's own height where
     known without the game running (GTA VI 1440), whether the value is an upper limit (dynamic resolution), and the title
@@ -1663,18 +1673,20 @@ def _render_resolution(tid, version, defaults, menu, env):
     tdenv = defaults.get("env") if isinstance(defaults.get("env"), dict) else {}
     live = str(env.get("KYTY_LIVE_RENDER_SCALE", tdenv.get("KYTY_LIVE_RENDER_SCALE", "")))
     backend = ("gta" if (tid, version) == (GFX_TITLE, GFX_VERSION) and live.startswith("menu")
-               else "table" if (tid, version) == RENDER_RES_TABLE else "")
+               else "table" if (tid, version) == RENDER_RES_TABLE
+               else "step" if (tid, version) == RENDER_RES_STEP and str(env.get("KYTY_RENDER_STEP_TABLE", "")) != "0" else "")
     value = menu.get("KYTY_RENDER_RESOLUTION", "")
     gta = backend == "gta"
     preset = defaults.get("upscale_preset") if backend == "table" and defaults.get("upscale_preset") in RENDER_PRESETS else ""
     return {
         "rr_backend": backend,
-        "rr_supported": bool(backend) and _binary_has(_emulator(), RENDER_RES_MARK) and _wrapper_has(RENDER_RES_WRAPPER_MARK),
+        "rr_supported": bool(backend) and _binary_has(_emulator(), RENDER_RES_MARK) and _wrapper_has(RENDER_RES_WRAPPER_MARK)
+        and (backend != "step" or _binary_has(_emulator(), RENDER_RES_STEP_MARK)),
         "rr": value if _render_res_ok(value) else "default",
         "rr_scales": [p for p in RENDER_RES_SCALES if p <= 100],
-        "rr_heights": [h for h in RENDER_RES_HEIGHTS if not gta or h <= 1440],
+        "rr_heights": list(RENDER_RES_STEP_OFFERED) if backend == "step" else [h for h in RENDER_RES_HEIGHTS if not gta or h <= 1440],
         "rr_ps5": 1440 if gta else 0,
-        "rr_drs": backend == "table",
+        "rr_drs": backend in ("table", "step"),
         "rr_default": preset,
     }
 
