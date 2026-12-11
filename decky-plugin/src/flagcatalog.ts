@@ -11,6 +11,8 @@ export interface Flag {
   desc: string;
   def: string;
   opts: Opt[];
+  // Shown only when get_flags' "supports" has this key true (the installed Kyty or its helper has the switch).
+  needs?: string;
 }
 export interface Section {
   title: string;
@@ -273,6 +275,17 @@ export const FLAG_TABS: FlagTab[] = [
         flags: [
           f("KYTY_UPSCALER_KEEP_TAA_HASHES", "Keep TAA for listed shaders", "Off", "Keeps the game's TAA briefly while a post shader named in the profile runs"),
           f("KYTY_UPSCALER_COMPOSITE_KEEP_TAA", "Keep TAA on the composite route", "Off", "Keeps the game's TAA every frame on the composite route"),
+        ],
+      },
+      {
+        title: "HLX helper",
+        flags: [
+          {
+            ...f("KYTY_HLX_BACKEND", "HLX DLSS backend", "D3D12", "Vulkan: HLX DLSS through HelixSR's own Vulkan kernels instead of D3D12 on vkd3d-proton; HLX FSR 4 stays on D3D12", [
+              ["vulkan", "Vulkan"],
+            ]),
+            needs: "hlx_vulkan",
+          },
         ],
       },
     ],

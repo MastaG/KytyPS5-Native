@@ -212,6 +212,7 @@ export interface Flags {
   global_supported: boolean;
   game?: Record<string, string>;
   title_defaults?: Record<string, string>;
+  supports?: Record<string, boolean>;
 }
 export const getFlags = callable<[titleId: string], Flags | null>("get_flags");
 export const setFlag = callable<[titleId: string, name: string, value: string | null], Result>("set_flag");

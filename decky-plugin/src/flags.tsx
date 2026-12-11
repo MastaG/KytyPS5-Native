@@ -61,6 +61,7 @@ export function FlagsPage() {
   const game = !!titleId;
   const mine = game ? flags.game ?? {} : flags.global;
   const disabled = !game && !flags.global_supported;
+  const shown = (x: Flag) => !x.needs || flags.supports?.[x.needs] === true;
   const change = async (key: string, value: string | null) => {
     setFlags((f) => {
       if (!f) return f;
@@ -106,10 +107,10 @@ export function FlagsPage() {
                     />
                   )}
                 </DialogControlsSection>
-                {t.sections.map((s) => (
+                {t.sections.filter((s) => s.flags.some(shown)).map((s) => (
                   <DialogControlsSection key={s.title}>
                     <DialogControlsSectionHeader>{s.title}</DialogControlsSectionHeader>
-                    {s.flags.map((x) => (
+                    {s.flags.filter(shown).map((x) => (
                       <Row key={x.name} flag={x} flags={flags} titleId={titleId} disabled={disabled} change={change} />
                     ))}
                   </DialogControlsSection>
