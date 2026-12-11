@@ -150,6 +150,10 @@ public:
 		return MakeResult();
 	}
 
+	// A caller that keeps a job's unconsumed tail itself (the NGS2 sampler: a partial job reports nothing consumed
+	// and the sampler resubmits tail + next block) turns the carry-over off.
+	void SetCarryPartial(bool on) { m_carry_partial = on; }
+
 	void Reset() override {
 		m_streams.clear();
 		m_is_initialized          = false;
@@ -181,6 +185,7 @@ public:
 			input_size = m_pending.size();
 		}
 		const auto  finish = [&](AjmDecodeResult& done, size_t consumed, bool stash_tail) {
+			stash_tail = stash_tail && m_carry_partial;
 			if (stash_tail && consumed < input_size &&
 			    input_size - consumed > AJM_AT9_MAX_PENDING_BYTES) {
 				// Bound: a superframe tail is smaller than one superframe and an AT9 RIFF header is a
@@ -686,6 +691,7 @@ private:
 	std::vector<uint8_t> m_pcm_buffer;
 	std::vector<uint8_t> m_stream_pcm;
 	std::vector<uint8_t> m_pending;
+	bool                 m_carry_partial = true;
 };
 
 } // namespace Libs::Audio::Ajm
