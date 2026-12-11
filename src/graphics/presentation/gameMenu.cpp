@@ -1265,8 +1265,11 @@ bool Navigate(int up_down, int left_right, bool accept, bool back) {
 	if (up_down != 0) {
 		const int count = ItemCount(state);
 		state.selected  = (state.selected + up_down + count) % count;
-		if (state.page == Page::Main && state.selected == ItemRestart && RestartExitCode() == 0) {
-			state.selected = (state.selected + up_down + count) % count; // no row without the wrapper's restart
+		for (int hop = 0; hop < 2 && state.page == Page::Main &&
+		                 ((state.selected == ItemRestart && RestartExitCode() == 0) ||
+		                  (state.selected == ItemGraphics && !Loader::GraphicsSettings::Snapshot().active));
+		     hop++) {
+			state.selected = (state.selected + up_down + count) % count; // hidden rows: no wrapper restart, no graphics settings
 		}
 		SetState(state);
 	} else if (left_right != 0 && state.page == Page::Main && state.selected == ItemMonitoring) {
@@ -1449,10 +1452,8 @@ void DrawGameMenu(vk::Extent2D extent) {
 		row(ItemUpscaling, "Upscaling", NativeUpscaler::TitleSupported() ? NativeUpscaler::UpscalerName(NativeUpscaler::CurrentSettings().upscaler)
 		                                : UpscalingItems().size() > 1     ? "Resolution"
 		                                                                  : "n/a");
-		{
-			const auto gfx = Loader::GraphicsSettings::Snapshot();
-			row(ItemGraphics, "Graphics settings",
-			    !gfx.active ? "off" : gfx.any_pending_restart ? "restart pending" : gfx.game_name.c_str());
+		if (const auto gfx = Loader::GraphicsSettings::Snapshot(); gfx.active) { // only titles that have settings
+			row(ItemGraphics, "Graphics settings", gfx.any_pending_restart ? "restart pending" : gfx.game_name.c_str());
 		}
 		row(ItemPicture, "Picture", PostFx::Active() ? "On" : "Off");
         row(ItemCheats, "Cheats / Patches", nullptr);
@@ -1649,8 +1650,6 @@ void DrawGameMenu(vk::Extent2D extent) {
         if (!snap.active) {
             ImGui::PushFont(nullptr, 16.0f * scale);
             ImGui::TextWrapped("%s", snap.status_message.c_str());
-            ImGui::TextWrapped("Opt-in: KYTY_GRAPHICS_SETTINGS=<file> in the title's settings; a file holding {} only reads "
-                               "the game's values.");
             ImGui::PopFont();
             row(0, "Back", nullptr);
         } else {
