@@ -71,6 +71,21 @@ RENDER_RES_STEP = ("PPSA03671", "01.001.005")
 RENDER_RES_STEP_MARK = b"render step table: fixed path"
 RENDER_RES_STEP_HEIGHTS = (2160, 2016, 1872, 1728, 1584, 1440, 1296, 1152, 1080, 1008, 936)
 RENDER_RES_STEP_OFFERED = RENDER_RES_STEP_HEIGHTS[2:]
+# A render size written at start (loader/renderModeTable.h; a Kyty with it logs RENDER_RES_MODE_MARK), no dynamic
+# resolution: Demon's Souls 01.007.000's display-mode table (Scale of its Performance mode's 1440p, every step: 150 and
+# 115 too, its own Cinematic mode renders 4K) and Gran Turismo 7 01.710.000's render-size immediates (Scale of 2160p, up
+# to 100: above 2160 is its 8K path). Fixed every RENDER_RES_HEIGHTS. Value: (the game's own height, the largest Scale).
+RENDER_RES_MODE = {("PPSA01341", "01.007.000"): (1440, 150), ("PPSA01317", "01.710.000"): (2160, 100)}
+RENDER_RES_MODE_MARK = b"render mode table: %s, KYTY_RENDER_RESOLUTION="
+# Saros 01.005.002: Unreal Engine's dynamic-resolution bounds, live (loader/renderDrsBounds.h): Scale scales the game's
+# 900p..1296p, Fixed sets the upper bound (2160 .. 720).
+RENDER_RES_BOUNDS = ("PPSA07631", "01.005.002")
+RENDER_RES_BOUNDS_MARK = b"render drs bounds: Saros 01.005.002"
+# Astro Bot 01.019.000: its own Fixed Resolution setting holds one of its tiers, live (loader/renderFixedTier.h);
+# Fixed only, 2160 / 1872 / 1368 (the PS5's gameplay cap).
+RENDER_RES_TIER = ("PPSA21564", "01.019.000")
+RENDER_RES_TIER_MARK = b"render fixed tier: Astro Bot 01.019.000"
+RENDER_RES_TIER_HEIGHTS = (2160, 1872, 1368)
 # MastaG's kytyps5-native-git package (pacman, bc250-emulators): the program in /usr/lib/kytyps5-native,
 # run through /usr/bin/kytyps5-run, which copies it to ~/.local/share/KytyPS5-Native/package and runs it
 # there. pacman updates it.
@@ -1664,12 +1679,14 @@ def _render_res_ok(value):
     if not n.isdigit() or n != str(int(n)):
         return False
     return (kind == "scale" and int(n) in RENDER_RES_SCALES) or \
-        (kind == "fixed" and (int(n) in RENDER_RES_HEIGHTS or int(n) in RENDER_RES_STEP_HEIGHTS))
+        (kind == "fixed" and (int(n) in RENDER_RES_HEIGHTS or int(n) in RENDER_RES_STEP_HEIGHTS or int(n) in RENDER_RES_TIER_HEIGHTS))
 
 
 def _render_resolution(tid, version, defaults, menu, env):
     """The Render resolution rows: which backend the title has ("gta": GTA VI 01.002.001 with KYTY_LIVE_RENDER_SCALE=menu
-    from its title defaults or env file; "table": Ghost of Yotei 02.002.000; "step": Wolverine 01.001.005; "": none, no
+    from its title defaults or env file; "table": Ghost of Yotei 02.002.000; "step": Wolverine 01.001.005; "mode":
+    Demon's Souls 01.007.000 and Gran Turismo 7 01.710.000 (at start only); "bounds": Saros 01.005.002; "tier": Astro
+    Bot 01.019.000; "": none, no
     rows), whether the Kyty and
     wrapper in use take it, the menu file's choice ("default": none), the steps offered (GTA VI: up to its PS5 size, what
     its render memory plan takes at the 4K output; Ghost of Yotei: up to its mode's best), the game's own height where
@@ -1679,19 +1696,28 @@ def _render_resolution(tid, version, defaults, menu, env):
     live = str(env.get("KYTY_LIVE_RENDER_SCALE", tdenv.get("KYTY_LIVE_RENDER_SCALE", "")))
     backend = ("gta" if (tid, version) == (GFX_TITLE, GFX_VERSION) and live.startswith("menu")
                else "table" if (tid, version) == RENDER_RES_TABLE
-               else "step" if (tid, version) == RENDER_RES_STEP and str(env.get("KYTY_RENDER_STEP_TABLE", "")) != "0" else "")
+               else "step" if (tid, version) == RENDER_RES_STEP and str(env.get("KYTY_RENDER_STEP_TABLE", "")) != "0"
+               else "mode" if (tid, version) in RENDER_RES_MODE and str(env.get("KYTY_RENDER_MODE_TABLE", "")) != "0"
+               else "bounds" if (tid, version) == RENDER_RES_BOUNDS and str(env.get("KYTY_RENDER_DRS_BOUNDS", "")) != "0"
+               else "tier" if (tid, version) == RENDER_RES_TIER and str(env.get("KYTY_RENDER_FIXED_TIER", "")) != "0" else "")
+    own_h, max_scale = RENDER_RES_MODE.get((tid, version), (0, 0))
     value = menu.get("KYTY_RENDER_RESOLUTION", "")
     gta = backend == "gta"
     preset = defaults.get("upscale_preset") if backend == "table" and defaults.get("upscale_preset") in RENDER_PRESETS else ""
     return {
         "rr_backend": backend,
         "rr_supported": bool(backend) and _binary_has(_emulator(), RENDER_RES_MARK) and _wrapper_has(RENDER_RES_WRAPPER_MARK)
-        and (backend != "step" or _binary_has(_emulator(), RENDER_RES_STEP_MARK)),
+        and (backend != "step" or _binary_has(_emulator(), RENDER_RES_STEP_MARK))
+        and (backend != "mode" or _binary_has(_emulator(), RENDER_RES_MODE_MARK))
+        and (backend != "bounds" or _binary_has(_emulator(), RENDER_RES_BOUNDS_MARK))
+        and (backend != "tier" or _binary_has(_emulator(), RENDER_RES_TIER_MARK)),
         "rr": value if _render_res_ok(value) else "default",
-        "rr_scales": [p for p in RENDER_RES_SCALES if p <= 100],
-        "rr_heights": list(RENDER_RES_STEP_OFFERED) if backend == "step" else [h for h in RENDER_RES_HEIGHTS if not gta or h <= 1440],
-        "rr_ps5": 1440 if gta else 0,
-        "rr_drs": backend in ("table", "step"),
+        "rr_scales": ([p for p in RENDER_RES_SCALES if p <= max_scale] if backend == "mode" else list(RENDER_RES_SCALES)
+                      if backend == "bounds" else [] if backend == "tier" else [p for p in RENDER_RES_SCALES if p <= 100]),
+        "rr_heights": (list(RENDER_RES_STEP_OFFERED) if backend == "step" else list(RENDER_RES_TIER_HEIGHTS) if backend == "tier"
+                       else [h for h in RENDER_RES_HEIGHTS if not gta or h <= 1440]),
+        "rr_ps5": 1440 if gta else own_h if backend == "mode" else 1296 if backend == "bounds" else 1368 if backend == "tier" else 0,
+        "rr_drs": backend in ("table", "step", "bounds"),
         "rr_default": preset,
     }
 

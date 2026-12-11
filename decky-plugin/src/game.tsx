@@ -515,6 +515,14 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
     const table = game.rr_backend === "table";
     // Wolverine 01.001.005: its own fixed path holds one step of its resolution table; the heights are its table's.
     const step = game.rr_backend === "step";
+    // Demon's Souls 01.007.000 / GT7 01.710.000: a render size written at start; Scale of the game's own height
+    // (Demon's Souls: its Performance mode's 1440p; GT7 2160p).
+    const mode = game.rr_backend === "mode";
+    const gt7 = mode && game.title_id === "PPSA01317";
+    // Saros 01.005.002: Unreal Engine's dynamic-resolution bounds (900p .. 1296p on a PS5), live.
+    const bounds = game.rr_backend === "bounds";
+    // Astro Bot 01.019.000: its own Fixed Resolution setting, its tiers; no Scale.
+    const tier = game.rr_backend === "tier";
     const hlx = upNext !== "game";
     const [kind, n]: [string, number] =
       game.rr === "game"
@@ -539,6 +547,10 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
     const scaleLabel = (p: number) =>
       game.rr_backend === "gta"
         ? `${p} % · ${Math.round((game.rr_ps5 * p) / 100)}p`
+        : mode
+        ? `${p} % · ${Math.round((game.rr_ps5 * p) / 100 / 8) * 8}p`
+        : bounds
+        ? `${p} % · up to ${Math.round((game.rr_ps5 * p) / 100)}p`
         : `${p} % of the mode's best size${step && p > 100 ? " (the best: no more)" : ""}`;
     const write = (value: string) => apply({ rr: value }, () => setRenderResolution(game.title_id, value));
     const firstHeight = (want: number) => heights.find((h) => h <= want) || heights[heights.length - 1];
@@ -556,21 +568,31 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
           label="Render resolution"
           description={
             "Game: what the game renders on a PS5. Scale: a share of that. Fixed: one height in every mode. " +
-            (step
+            (gt7
+              ? "The game's own size is 3840x2160 (checkerboard); smaller sizes only, the output stays 4K. "
+              : mode
+              ? "Scale: of the Performance mode's 1440p (the Cinematic mode keeps native 4K). Fixed: that height in the " +
+                "Performance and the Cinematic mode. The output stays 4K. "
+              : bounds
+              ? "The game's resolution is dynamic (900p to 1296p on a PS5): Fixed sets the upper limit, Scale moves both " +
+                "limits. Above 1296p the game allocates larger render buffers once. "
+              : tier
+              ? "Game: the game's own dynamic resolution (up to 1368p in a level on a PS5). Fixed: one of the game's render " +
+                "sizes in every scene (its own Fixed Resolution setting). "
+              : step
               ? "The game's resolution is dynamic within its graphics mode's range: Scale and Fixed hold one step of it, " +
                 "the mode's nearest height not above the one chosen (one of its modes reaches 1440p at most). "
               : table
                 ? "The game's resolution is dynamic: the value is an upper limit, and its graphics mode can allow less; " +
                   "Scale follows the mode. Applies at the 4K output. "
                 : "Up to 2560x1440, what the game's render memory plan takes at 4K; with the game's own TAA only. ") +
-            "In the game's Home menu it also changes during play" +
-            (table ? " with the game's own upscaler" : "") +
-            ". Takes effect when the game is started again" +
+            (mode ? "" : "In the game's Home menu it also changes during play" + (table ? " with the game's own upscaler" : "")) +
+            (mode ? "Takes effect" : ". Takes effect") + " when the game is started again" +
             envNote("KYTY_RENDER_RESOLUTION")
           }
           rgOptions={[
             { data: "game", label: kind === "default" && !defHeight ? "Game (default)" : "Game" },
-            { data: "scale", label: "Scale" },
+            ...(game.rr_scales.length ? [{ data: "scale", label: "Scale" }] : []),
             { data: "fixed", label: "Fixed" },
           ]}
           selectedOption={shown}
@@ -584,7 +606,7 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
             label={shown === "scale" ? "Scale" : "Height"}
             description={
               shown === "scale"
-                ? "Of the game's own render size" + (table || step ? " in its current graphics mode" : "")
+                ? "Of the game's own render size" + (mode ? " in the Performance mode" : table || step ? " in its current graphics mode" : "")
                 : "The render height" + (table || step ? ", at most: the game's mode can render less" : "")
             }
             rgOptions={values}

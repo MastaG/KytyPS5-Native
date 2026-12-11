@@ -422,6 +422,39 @@ class Launch(unittest.TestCase):
         self.assertEqual(main._launch_settings("PPSA03671", "01.001.004")["rr_backend"], "")
         self.put("env/PPSA03671", "KYTY_RENDER_STEP_TABLE=0\n")
         self.assertEqual(main._launch_settings("PPSA03671", "01.001.005")["rr_backend"], "")
+        # Demon's Souls 01.007.000: the "mode" backend (at start), only with a Kyty that has it; every scale step and
+        # the fixed heights, not upper limits; KYTY_RENDER_MODE_TABLE=0 turns it off; another version: none.
+        s = main._launch_settings("PPSA01341", "01.007.000")
+        self.assertEqual((s["rr_backend"], s["rr_supported"]), ("mode", False))
+        with open(emu, "wb") as f:
+            f.write(b"\0" + main.RENDER_RES_MARK + b"%s\0" + main.RENDER_RES_MODE_MARK + b"%s\n\0")
+        s = main._launch_settings("PPSA01341", "01.007.000")
+        self.assertEqual((s["rr_supported"], s["rr_scales"][0], s["rr_heights"], s["rr_ps5"], s["rr_drs"]),
+                         (True, 150, [2160, 1800, 1656, 1440, 1296, 1080, 720], 1440, False))
+        for v in ("fixed:1800", "scale:115", "game"):
+            self.assertTrue(run(p.set_render_resolution("PPSA01341", v))["ok"], v)
+            self.assertEqual(main._launch_settings("PPSA01341", "01.007.000")["rr"], v)
+        self.assertEqual(main._launch_settings("PPSA01341", "01.006.000")["rr_backend"], "")
+        self.put("env/PPSA01341", "KYTY_RENDER_MODE_TABLE=0\n")
+        self.assertEqual(main._launch_settings("PPSA01341", "01.007.000")["rr_backend"], "")
+        # GT7 01.710.000: the same backend; scale up to 100, its own 2160.
+        s = main._launch_settings("PPSA01317", "01.710.000")
+        self.assertEqual((s["rr_backend"], s["rr_supported"], s["rr_scales"][0], s["rr_ps5"], s["rr_drs"]), ("mode", True, 100, 2160, False))
+        # Saros 01.005.002: "bounds", live, upper limits; only with a Kyty that has it.
+        s = main._launch_settings("PPSA07631", "01.005.002")
+        self.assertEqual((s["rr_backend"], s["rr_supported"]), ("bounds", False))
+        # Astro Bot 01.019.000: "tier", Fixed only (no scales), its tiers; 1368 is a valid value.
+        with open(emu, "wb") as f:
+            f.write(b"\0" + main.RENDER_RES_MARK + b"%s\0" + main.RENDER_RES_BOUNDS_MARK + b", cvars\0" + main.RENDER_RES_TIER_MARK + b", x\0")
+        s = main._launch_settings("PPSA07631", "01.005.002")
+        self.assertEqual((s["rr_supported"], s["rr_scales"][0], s["rr_ps5"], s["rr_drs"]), (True, 150, 1296, True))
+        s = main._launch_settings("PPSA21564", "01.019.000")
+        self.assertEqual((s["rr_backend"], s["rr_supported"], s["rr_scales"], s["rr_heights"], s["rr_ps5"], s["rr_drs"]),
+                         ("tier", True, [], [2160, 1872, 1368], 1368, False))
+        self.assertTrue(run(p.set_render_resolution("PPSA21564", "fixed:1368"))["ok"])
+        self.assertEqual(main._launch_settings("PPSA21564", "01.019.000")["rr"], "fixed:1368")
+        self.put("env/PPSA21564", "KYTY_RENDER_FIXED_TIER=0\n")
+        self.assertEqual(main._launch_settings("PPSA21564", "01.019.000")["rr_backend"], "")
 
     def test_wrapper_dir_first(self):
         self.put("kyty/title-defaults/PPSA00001.json", {"upscaler": "game"})
