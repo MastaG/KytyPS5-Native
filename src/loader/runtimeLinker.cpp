@@ -27,6 +27,7 @@
 #include "loader/graphicsSettings.h"
 #include "loader/guestInstructionPatcher.h"
 #include "loader/jit.h"
+#include "loader/addressProbe.h"
 #include "loader/liveRenderScale.h"
 #include "loader/symbolDatabase.h"
 #include "loader/x64InstructionEmulator.h"
@@ -1767,6 +1768,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	}
 	LiveRenderScaleSetup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_LIVE_RENDER_SCALE ("menu" in PPSA38500's title defaults)
 #endif
+	AddressProbe::Setup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_PROBE / KYTY_POKE, diagnosis only
 
 	if (!game_patch.empty()) {
 		if (!GamePatch::Apply(game_patch, m_programs.empty() ? nullptr : m_programs.front(),
