@@ -538,9 +538,9 @@ if E.get('HDR') == '--hdr' and comp and not comp.get('hdr') and not user_upscale
 # KYTY_RENDER_PRESET_PLAYER=1 tells Kyty the patched size is the player's, so it holds for either upscaler (no
 # "restart for the native resolution" notice when the upscaler is switched in the menu).
 # The presets fix the render size: all six of nativeUpscaler.cpp's, as the profile ships a patch for each (one it does
-# not ship leaves the game's own size). PPSA38500 at its 4K output: dlaa and ultra_quality ask for more than its own
-# render-memory budget and the game asserts at start (measured 2026-12-11); shipped at the user's choice, for an output
-# below 4K once that reaches the title.
+# not ship leaves the game's own size). PPSA38500 at its 4K output: dlaa asks for more than its own render-memory budget
+# and the game asserts at start (measured 2026-12-11); shipped at the user's choice, for an output below 4K once that
+# reaches the title. ultra_quality's patch raises that budget (728 -> 896 MiB) and runs.
 fixed = ('dlaa', 'ultra_quality', 'quality', 'balanced', 'performance', 'ultra_performance')
 hlx_run = E.get('KYTY_UPSCALER', 'game').startswith('hlx_')
 if shipped and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset in fixed):

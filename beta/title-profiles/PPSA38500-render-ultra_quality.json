@@ -13,6 +13,17 @@
      "on": "b84444443f898790000000898794000000c3"
     }
    ]
+  },
+  {
+   "name": "render-memory budget 728 -> 896 MiB (0x3e0fb75: mov ebx, 0x2d80 -> 0x3800 blocks of 64 KiB, reserved once at start by 0x3e0fb40; 2944x1656 needs 863 MiB, checked by the assert at 0x8530da7)",
+   "enabled": true,
+   "memory": [
+    {
+     "offset": "3e0fb75",
+     "off": "bb802d0000",
+     "on": "bb00380000"
+    }
+   ]
   }
  ],
  "relocate_console_immediates": false
