@@ -22,16 +22,9 @@ namespace Libs::Audio::Propagation {
 
 namespace {
 
-Common::Live::Int g_enabled("KYTY_AUDIO_PROPAGATION", 0);
-Common::Live::Int g_gain_percent("KYTY_AUDIO_PROPAGATION_GAIN", 100);
-// The Home menu's level once the player has touched the row (-1: not touched, the switches above apply).
-std::atomic<int>  g_menu_level {-1};
-std::atomic<bool> g_used {false};
-
-int GainPercent() {
-	const int menu = g_menu_level.load(std::memory_order_relaxed);
-	return menu > 0 ? menu : g_gain_percent.Get();
-}
+// On for every game that uses the library, as on the PS5, where it is part of the system software. 0 turns it off
+// (diagnosis only: no menu row).
+Common::Live::Int g_enabled("KYTY_AUDIO_PROPAGATION", 1);
 Common::Live::Int g_reflect_percent("KYTY_AUDIO_PROPAGATION_REFLECT", 60);
 Common::Live::Int g_log("KYTY_AUDIO_PROPAGATION_LOG", 0);
 
@@ -140,8 +133,7 @@ bool PathTarget(const Source& s, const PathState& p, float* delay, std::array<fl
 	const float  direct       = Distance(points[0], listener);
 
 	// Relative to the direct path: the input is taken to carry the direct path's own distance attenuation already.
-	float gain = static_cast<float>(GainPercent()) / 100.0f * p.latest_gain *
-	             std::min(1.0f, std::max(direct, 1.0f) / std::max(length, 1.0f));
+	float gain = p.latest_gain * std::min(1.0f, std::max(direct, 1.0f) / std::max(length, 1.0f));
 	const float reflect = static_cast<float>(g_reflect_percent.Get()) / 100.0f;
 	for (uint32_t k = 1; k + 1 < n; k++) {
 		gain *= reflect * path.points[k].gain;
@@ -270,46 +262,11 @@ uint32_t RenderSourceLocked(Source* s, float* out, uint32_t frames, bool* quiet_
 } // namespace
 
 bool Enabled() {
-	if (!g_used.load(std::memory_order_relaxed)) {
-		g_used.store(true, std::memory_order_relaxed);
-	}
-	const int  menu = g_menu_level.load(std::memory_order_relaxed);
-	const bool on   = menu >= 0 ? menu > 0 : g_enabled.Get() != 0;
+	const bool on = g_enabled.Get() != 0;
 	if (!on) {
 		g_was_enabled.store(false);
 	}
 	return on;
-}
-
-int MenuLevel() {
-	const int menu = g_menu_level.load(std::memory_order_relaxed);
-	if (menu >= 0) {
-		return menu;
-	}
-	return g_enabled.Get() != 0 ? std::max(GainPercent(), 1) : 0;
-}
-
-void SetMenuLevel(int percent) {
-	g_menu_level.store(std::clamp(percent, 0, 400), std::memory_order_relaxed);
-}
-
-std::optional<std::string> MenuSaveLines() {
-	const int menu = g_menu_level.load(std::memory_order_relaxed);
-	if (menu < 0) {
-		return std::nullopt;
-	}
-	if (menu == 0) {
-		return std::string();
-	}
-	std::string out = "KYTY_AUDIO_PROPAGATION=1\n";
-	if (menu != 100) {
-		out += "KYTY_AUDIO_PROPAGATION_GAIN=" + std::to_string(menu) + "\n";
-	}
-	return out;
-}
-
-bool Used() {
-	return g_used.load(std::memory_order_relaxed);
 }
 
 uint64_t PathHandle(uint64_t source, uint32_t index) {
@@ -480,10 +437,6 @@ void EncodeFirstOrder(const float direction[3], float out[4]) {
 	out[1]                = -kNorm * std::cos(azimuth) * ce;
 	out[2]                = kNorm * std::sin(elevation);
 	out[3]                = kNorm * std::sin(azimuth) * ce;
-}
-
-void ResetMenuForTests() {
-	g_menu_level.store(-1, std::memory_order_relaxed);
 }
 
 void ResetForTests() {
