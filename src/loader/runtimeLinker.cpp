@@ -31,6 +31,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -64,6 +66,102 @@ void SetProgName(const std::string& name);
 } // namespace Libs::LibKernel
 
 namespace Loader {
+
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER)
+namespace {
+// KYTY_LIVE_RENDER_SCALE (experiment, off by default; the open-world title PPSA38500 01.002.001 only, checked by its
+// bytes): changes the render scale while the game runs, through the engine's own device reset.
+//   value: "<scale at start>[;<seconds>=<scale>]...", e.g. "0.6666667;90=0.5;130=0.6666667"
+// At start the title's scale setter (RVA 0x62eadc0, the TAA scaler's vtable slot 0x50, 18 bytes: it stores two floats
+// at [obj+0x90]) is replaced by "mov rax, [g_live_scale]; mov [rdi+0x90], rax; ret", so the scale comes from here.
+// At each step (seconds after this point), the pair is stored and the title's reset flag (RVA 0xe3bdd40, the byte its
+// own function 0x852f9a0 sets after a graphics-settings apply or an HDR change) is set: the next frame frees the
+// render heap, runs the 48 reset callbacks (render size recomputed, render targets recreated) and plans the heap again
+// (where the 728 MiB budget assert sits: above 2560x1440 it stops the game, as at start). Every step is logged with the
+// render size the title computed (RVA 0xd6fabb0/4) once the flag is clear again.
+// Found statically (render-scale vtable 0xa34c4e0, object 0xb3d2db0, reset list 0xe3bd538); not used by the default
+// path. The scale is clamped by the title to [0.2, 1].
+alignas(8) volatile uint64_t g_live_scale = 0;
+
+uint64_t LiveScalePair(float s) {
+	uint32_t b = 0;
+	std::memcpy(&b, &s, 4);
+	return (static_cast<uint64_t>(b) << 32u) | b;
+}
+
+void LiveRenderScaleSetup(const Program* program) {
+	const char* v = std::getenv("KYTY_LIVE_RENDER_SCALE");
+	if (v == nullptr || *v == '\0' || program == nullptr) return;
+	std::vector<std::pair<double, float>> steps;
+	char*       end = nullptr;
+	const float s0  = std::strtof(v, &end);
+	for (const char* p = end; p != nullptr && *p == ';';) {
+		char*        e1 = nullptr;
+		char*        e2 = nullptr;
+		const double t  = std::strtod(p + 1, &e1);
+		if (e1 == p + 1 || *e1 != '=') break;
+		const float s = std::strtof(e1 + 1, &e2);
+		if (e2 == e1 + 1) break;
+		steps.emplace_back(t, s);
+		p = e2;
+	}
+	if (!(s0 >= 0.2f && s0 <= 1.0f)) {
+		::printf("live render scale: KYTY_LIVE_RENDER_SCALE=%s not understood, off\n", v);
+		return;
+	}
+	constexpr uint64_t kSetter = 0x62eadc0, kFlagFn = 0x852f9a0, kFlag = 0xe3bdd40, kSize = 0xd6fabb0;
+	const uint64_t     base    = program->base_vaddr;
+	auto*              setter  = reinterpret_cast<uint8_t*>(base + kSetter);
+	static const uint8_t kOriginal[18] = {0xc4, 0xe2, 0x79, 0x18, 0x05, 0x23, 0x0c, 0x99, 0x03,
+	                                      0xc5, 0xf8, 0x13, 0x87, 0x90, 0x00, 0x00, 0x00, 0xc3};
+	static const uint8_t kPresetTail[13] = {0x89, 0x87, 0x90, 0x00, 0x00, 0x00, 0x89, 0x87, 0x94, 0x00, 0x00, 0x00, 0xc3};
+	const auto*          flag_fn         = reinterpret_cast<const uint8_t*>(base + kFlagFn);
+	int32_t              rel             = 0;
+	std::memcpy(&rel, flag_fn + 2, 4);
+	const bool setter_ok = std::memcmp(setter, kOriginal, 18) == 0 || (setter[0] == 0xb8 && std::memcmp(setter + 5, kPresetTail, 13) == 0);
+	const bool flag_ok   = flag_fn[0] == 0xc6 && flag_fn[1] == 0x05 && flag_fn[6] == 0x01 && flag_fn[7] == 0xc3 &&
+	                     base + kFlagFn + 7 + static_cast<int64_t>(rel) == base + kFlag;
+	if (!setter_ok || !flag_ok) {
+		::printf("live render scale: this executable is not the one it was found in (setter %d, reset flag %d), off\n",
+		         setter_ok ? 1 : 0, flag_ok ? 1 : 0);
+		return;
+	}
+	g_live_scale         = LiveScalePair(s0);
+	const uint64_t where = reinterpret_cast<uint64_t>(&g_live_scale);
+	uint8_t        code[18] {0x48, 0xa1}; // mov rax, [moffs64]
+	std::memcpy(code + 2, &where, 8);
+	const uint8_t store[8] = {0x48, 0x89, 0x87, 0x90, 0x00, 0x00, 0x00, 0xc3}; // mov [rdi+0x90], rax; ret
+	std::memcpy(code + 10, store, 8);
+	std::memcpy(setter, code, 18);
+	Common::VirtualMemory::FlushInstructionCache(base + kSetter, 18);
+	::printf("live render scale: setter at 0x%llx reads 0x%llx, scale %.7f at start, %zu step(s)\n",
+	         static_cast<unsigned long long>(base + kSetter), static_cast<unsigned long long>(where), s0, steps.size());
+	if (steps.empty()) return;
+	std::thread([base, steps] {
+		const auto start = std::chrono::steady_clock::now();
+		auto*      flag  = reinterpret_cast<volatile uint8_t*>(base + kFlag);
+		auto*      size  = reinterpret_cast<volatile uint32_t*>(base + kSize);
+		for (const auto& [t, s]: steps) {
+			std::this_thread::sleep_until(start + std::chrono::duration<double>(t));
+			const uint32_t w0 = size[0], h0 = size[1];
+			g_live_scale      = LiveScalePair(s);
+			*flag             = 1;
+			const auto set    = std::chrono::steady_clock::now();
+			::printf("live render scale: t=%.0f s scale %.7f, reset requested (render size %ux%u)\n", t, s, w0, h0);
+			std::fflush(stdout);
+			while (*flag != 0 && std::chrono::steady_clock::now() - set < std::chrono::seconds(10)) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - set).count();
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			::printf("live render scale: t=%.0f s flag %s after %.0f ms, render size now %ux%u\n", t, *flag == 0 ? "cleared" : "still set",
+			         ms, size[0], size[1]);
+			std::fflush(stdout);
+		}
+	}).detach();
+}
+} // namespace
+#endif
 
 Program::Program() = default;
 
@@ -1562,6 +1660,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		}
 		GamePatch::Clear(); // these writes are all within the module; no live cheats or code caves to retain
 	}
+	LiveRenderScaleSetup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_LIVE_RENDER_SCALE, off by default
 #endif
 
 	if (!game_patch.empty()) {
