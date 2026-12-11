@@ -63,7 +63,7 @@ PadRows ReadPadRows() {
 }
 // Render and output resolution: choices for the next start (the title sizes its frame for them at boot), written to the
 // menu file; shown when the title offers more than its own size (UpscalingItems).
-enum UpscalingItem : int { UpItemUpscaler, UpItemSharpness, UpItemFrameGen, UpItemFlipRate, UpItemLiveScale, UpItemRender, UpItemOutput, UpItemBack };
+enum UpscalingItem : int { UpItemUpscaler, UpItemSharpness, UpItemFrameGen, UpItemFlipRate, UpItemLiveScale, UpItemRender, UpItemOutput, UpItemHlxBackend, UpItemBack };
 enum ConfirmItem : int { ConfirmExitGame, ConfirmCancel, ConfirmItemCount };
 // Picture page (post-processing, presentation/postFx.h): the values in PostFx::Value's order, then Reset and Back.
 enum PictureItem : int { PicSharpen, PicDeband, PicSaturation, PicVibrance, PicContrast, PicGamma, PicBrightness, PicLut, PicReset, PicBack, PicItemCount };
@@ -115,6 +115,7 @@ struct NextStart {
 	bool        loaded = false;
 	std::string preset; // KYTY_UPSCALE_PRESET line ("" none: the game's own size)
 	std::string output; // KYTY_UPSCALE_OUTPUT line ("" none: the 4K the PS5 reports)
+	std::string hlx_backend; // KYTY_HLX_BACKEND line ("" none: the env file's, else D3D12)
 };
 std::mutex g_next_mutex;
 NextStart  g_next;
@@ -132,6 +133,7 @@ NextStart NextStartChoice() {
 				while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
 				if (l.rfind("KYTY_UPSCALE_PRESET=", 0) == 0) g_next.preset = l.substr(20);
 				if (l.rfind("KYTY_UPSCALE_OUTPUT=", 0) == 0) g_next.output = l.substr(20);
+				if (l.rfind("KYTY_HLX_BACKEND=", 0) == 0) g_next.hlx_backend = l.substr(17);
 			}
 			std::fclose(f);
 		}
@@ -247,8 +249,30 @@ void StepLiveScale(int step) {
 	if (next != cur) Live::Request(next);
 }
 
+// HLX DLSS backend (next start): KYTY_HLX_BACKEND in the menu file, read by the run script (the game's env file wins
+// over it). Offered when the helper has the Vulkan route: the run script's KYTY_MENU_HLX_VULKAN is 1, or "built" when
+// HelixSR's Vulkan kernels are built already. No line until the player picks a value.
+bool HlxBackendOffered() {
+	const char* v = std::getenv("KYTY_MENU_HLX_VULKAN");
+	return NativeUpscaler::TitleSupported() && v != nullptr && v[0] != '\0';
+}
+
+std::string HlxBackendNext() { // "vulkan", or anything else (D3D12)
+	const NextStart next = NextStartChoice();
+	const char*     v    = std::getenv("KYTY_HLX_BACKEND");
+	return !next.hlx_backend.empty() ? next.hlx_backend : v != nullptr ? v : "";
+}
+
 // The note under the Upscaling page's rows for the selected row ("" none).
 std::string UpscalingNote(UpscalingItem item) {
+	if (item == UpItemHlxBackend) {
+		const char* v = std::getenv("KYTY_MENU_HLX_VULKAN");
+		return std::string("For HLX DLSS, from the next start (the game's env file wins over this row). D3D12 is the default and the "
+		                   "faster one (HLX DLSS 4.4 ms a frame against 5.4 ms on Vulkan, GTA VI at 4K). ") +
+		       (v != nullptr && std::string(v) == "built" ? "HelixSR's Vulkan kernels are built already."
+		                                                  : "The first start with Vulkan builds HelixSR's Vulkan kernels before the game "
+		                                                    "starts: about 23 minutes, once.");
+	}
 	if (item == UpItemLiveScale) {
 		return LiveScaleHlx() ? "Render scale (live) works with the game's own TAA only: a live change was not checked with HLX."
 		                      : "Changes the render resolution now, through the game's own graphics reset (a short pause). Not kept: "
@@ -266,6 +290,7 @@ std::vector<UpscalingItem> UpscalingItems() {
 	if (Loader::LiveRenderScale::Active()) v.push_back(UpItemLiveScale);
 	if (RenderChoices().size() > 1) v.push_back(UpItemRender);
 	if (OutputChoices().size() > 1 || !NextStartChoice().output.empty()) v.push_back(UpItemOutput);
+	if (HlxBackendOffered()) v.push_back(UpItemHlxBackend);
 	v.push_back(UpItemBack);
 	return v;
 }
@@ -562,7 +587,7 @@ void SaveMenuChoice() {
 			if (l.empty() || l == "\n") continue;
 			if (l.back() != '\n') l += '\n';
 			const std::string key = l.substr(0, l.find('='));
-			if (key == "KYTY_UPSCALE_PRESET" || key == "KYTY_UPSCALE_OUTPUT") continue;
+			if (key == "KYTY_UPSCALE_PRESET" || key == "KYTY_UPSCALE_OUTPUT" || key == "KYTY_HLX_BACKEND") continue;
 			if (supported && (key == "KYTY_UPSCALER" || key == "KYTY_FRAMEGEN" || key == "KYTY_FLIP_RATE" ||
 			                  key == "KYTY_UPSCALER_SHARPNESS")) continue;
 			if (key.rfind("KYTY_POSTFX_", 0) == 0 && key != "KYTY_POSTFX_LUT") continue; // (PostFx::SaveLines writes them)
@@ -598,6 +623,9 @@ void SaveMenuChoice() {
 		if (!next.output.empty()) {
 			std::fprintf(f, "KYTY_UPSCALE_OUTPUT=%s\n", next.output.c_str());
 		}
+		if (!next.hlx_backend.empty()) {
+			std::fprintf(f, "KYTY_HLX_BACKEND=%s\n", next.hlx_backend.c_str());
+		}
 		std::fputs(PostFx::SaveLines().c_str(), f);
 		if (std::fclose(f) == 0) {
 			std::rename(tmp.c_str(), path);
@@ -611,6 +639,16 @@ void StepUpscaling(UpscalingItem item, int step) {
 	using namespace NativeUpscaler;
 	if (item == UpItemLiveScale) { // live: the title's reset, not written to the menu file
 		StepLiveScale(step);
+		g_revision.fetch_add(1, std::memory_order_acq_rel);
+		return;
+	}
+	if (item == UpItemHlxBackend) { // D3D12 <-> Vulkan for the next start, written to the menu file now
+		const std::string next = HlxBackendNext() == "vulkan" ? "d3d12" : "vulkan";
+		{
+			std::scoped_lock lock(g_next_mutex); // (HlxBackendNext loaded the menu file)
+			g_next.hlx_backend = next;
+		}
+		SaveMenuChoice();
 		g_revision.fetch_add(1, std::memory_order_acq_rel);
 		return;
 	}
@@ -1141,6 +1179,10 @@ void DrawGameMenu(vk::Extent2D extent) {
             if (at(UpItemOutput) < static_cast<int>(items.size())) {
                 const std::string v = "< " + OutputChoiceName(next.output) + " >";
                 row(at(UpItemOutput), "Output resolution (next start)", v.c_str());
+            }
+            if (at(UpItemHlxBackend) < static_cast<int>(items.size())) {
+                row(at(UpItemHlxBackend), "HLX DLSS backend (next start)",
+                    HlxBackendNext() == "vulkan" ? "< Vulkan >" : "< D3D12 (default, faster) >");
             }
             row(at(UpItemBack), "Back", nullptr);
             if (const std::string note = UpscalingNote(UpscalingItemAt(state.selected)); !note.empty()) {
