@@ -413,6 +413,10 @@ public:
 	// Between BeginUnbindBatch and EndUnbindBatch (same thread; the caller holds the memory locks throughout and frees
 	// nothing another mapping could reuse before EndUnbindBatch) Unmap only collects its range, and EndUnbindBatch
 	// unmaps each run of adjacent ranges with one placeholder mmap and one UnbindView. KYTY_AMM_UNBIND_BATCH=0: off.
+	// KYTY_AMM_WINMAP: a protection change inside a window (WinCpuProtect; 0: no window there, mprotect as before).
+	int WinProtect(uint64_t vaddr, uint64_t size, VirtualMemory::Mode mode) const {
+		return m_gem != nullptr ? m_gem->WinCpuProtect(vaddr, size, GetProtect(mode)) : 0;
+	}
 	static bool UnbindBatchOn() {
 		static const bool on = [] {
 			const char* v = std::getenv("KYTY_AMM_UNBIND_BATCH");
@@ -449,7 +453,13 @@ private:
 	void UnmapRun(uint64_t vaddr, uint64_t size) {
 		// Replace only the requested range so concurrent accesses and GPU watch
 		// protections on the surviving mappings remain intact.
+#if KYTY_GEM_BACKING_SUPPORTED
+		// KYTY_AMM_WINMAP: inside a window the CPU side is a window UNMAP instead (WinCpuUnmap; 0: no window there).
+		const int win = m_gem != nullptr ? m_gem->WinCpuUnmap(vaddr, size) : 0;
+		EXIT_IF(win < 0 || (win == 0 && !UnmapViewPreservePlaceholder(reinterpret_cast<void*>(vaddr), size)));
+#else
 		EXIT_IF(!UnmapViewPreservePlaceholder(reinterpret_cast<void*>(vaddr), size));
+#endif
 		ClearPages(vaddr, size);
 #if KYTY_GEM_BACKING_SUPPORTED
 		if (m_gem != nullptr) {
@@ -737,6 +747,20 @@ public:
 #endif
 		ReserveGuestRegions();
 		m_backing = new GuestBackingStore(backing_size);
+#if KYTY_GEM_BACKING_SUPPORTED
+		// KYTY_AMM_WINMAP: the extended (AMM) range gets DRM_IOCTL_AMDGPU_BC250_WINMAP windows over its placeholder. Only
+		// that range: the low ones mix private commits (flexible memory, code, stacks), which a window cannot hold.
+		if (auto* gem = m_backing->Gem(); gem != nullptr && Libs::Graphics::NativeGpu::GemBacking::WinMapMode() != 0) {
+			const bool whole = std::any_of(m_owned.begin(), m_owned.end(), [](const auto& owned) {
+				return owned.first <= kExtendedMemoryBase && owned.first + owned.second >= kExtendedMemoryBase + kExtendedMemorySize;
+			});
+			if (whole) {
+				gem->EnableWindows(kExtendedMemoryBase, kExtendedMemorySize);
+			} else {
+				std::fprintf(stderr, "[amm-winmap] off: the extended guest range is not one reserved placeholder\n");
+			}
+		}
+#endif
 	}
 
 	~GuestAddressSpace() {
@@ -945,6 +969,12 @@ public:
 		AddMappedUnlocked(vaddr, size, MappingType::Private);
 		return true;
 #else
+#if KYTY_GEM_BACKING_SUPPORTED
+		// A window holds only buffer pieces: the windows a private commit goes into give their CPU side up first.
+		if (auto* gem = m_backing->Gem(); gem != nullptr) {
+			gem->WinEjectRange(vaddr, size, Libs::Graphics::NativeGpu::WinMap::kEjectCommit);
+		}
+#endif
 		if (VirtualMemory::Protect(vaddr, size, host_mode)) {
 			AddMappedUnlocked(vaddr, size, MappingType::Private);
 			return true;
@@ -1053,6 +1083,14 @@ private:
 			if (range_start >= range_end) {
 				continue;
 			}
+#if KYTY_GEM_BACKING_SUPPORTED
+			if (const int win = m_backing->WinProtect(range_start, range_end - range_start, mode); win != 0) {
+				if (win < 0) {
+					return false;
+				}
+				continue;
+			}
+#endif
 			if (!VirtualMemory::Protect(range_start, range_end - range_start, mode)) {
 				return false;
 			}

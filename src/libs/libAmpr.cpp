@@ -1753,6 +1753,14 @@ static bool LogAmm() {
 	return on;
 }
 
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
+// KYTY_AMM_WINMAP with windows open (GemBacking::EnableWindows).
+static bool AmmWinMapActive() {
+	const auto* gem = LibKernel::Memory::GetGemBacking();
+	return gem != nullptr && gem->WinActive();
+}
+#endif
+
 // Live (common/liveFlags.h): the statistics can be switched on and off while a game runs; their lines also go to
 // logs/live.log, so a measurement needs no KYTYPS5_LOG.
 static bool LogStreamingTiming() {
@@ -2499,7 +2507,9 @@ private:
 				// KYTY_AMM_VA_BATCH=1 (dev c955d5b0; off by default here): up to 64 consecutive map commands of the submission
 				// run in one go under one GemBacking::DeferVaSync, so the page-table waits they still make become one wait at
 				// the end. The (bc250) VA batch and the timing of the one-command path below apply as there.
-				if (Mapper() && Libs::Graphics::NativeGpu::GemBacking::VaBatchSyncWanted() &&
+				// KYTY_AMM_WINMAP: the group also runs under one GemBacking::WinScope, so its window ops go to the kernel
+				// as one batch per window and side, before the submission can complete or a read be issued.
+				if (Mapper() && (Libs::Graphics::NativeGpu::GemBacking::VaBatchSyncWanted() || AmmWinMapActive()) &&
 				    std::holds_alternative<CommandBufferState::AmmMapCommand>(barrier->commands[barrier->cursor].data)) {
 					constexpr size_t kMaxAmmBatch = 64;
 					const size_t     start        = barrier->cursor;
@@ -2525,6 +2535,7 @@ private:
 					std::array<double, kMaxAmmBatch> took {};
 					{
 						Libs::Graphics::NativeGpu::GemBacking::DeferVaSync defer_va(LibKernel::Memory::GetGemBacking());
+						const Libs::Graphics::NativeGpu::GemBacking::WinScope win_scope(LibKernel::Memory::GetGemBacking());
 						for (size_t i = start; i < end; i++) {
 							const auto&  cmd     = barrier->commands[i];
 							const double started = profile_map ? NowSeconds() : 0.0;
