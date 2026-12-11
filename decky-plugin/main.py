@@ -51,8 +51,18 @@ APPIMAGE_DIR = os.path.join(SHARE, "appimage")
 # The HLX helper kytyps5-run.sh starts (KYTY_HLX_HOME), and a log line only its Vulkan backend has.
 HLX_HELPER = os.path.join(SHARE, "hlx/helper/hlx_server.exe.so")
 HLX_VULKAN_MARK = b"HLX_SERVER backend vulkan"
-# A kyty_emulator whose KYTY_LIVE_RENDER_SCALE takes "menu" (the Home menu's Render scale (live) row) logs this.
+# A kyty_emulator whose KYTY_LIVE_RENDER_SCALE takes "menu" (GTA VI's backend of the Home menu's Render resolution rows)
+# logs this.
 LIVE_SCALE_MARK = b"live render scale: menu row"
+# The Render resolution rows (Game / Scale / Fixed), here and in the Home menu: KYTY_RENDER_RESOLUTION in the menu file,
+# "game", "scale:<percent>" or "fixed:<height>"; no line: the title default. A kyty_emulator that reads it logs the first
+# bytes; a wrapper that passes it on from the menu file names the second among the menu file's keys. Backends: GTA VI
+# 01.002.001 with its live render scale on (the game's own TAA), Ghost of Yotei 02.002.000 (its mapped table).
+RENDER_RES_MARK = b"render resolution: KYTY_RENDER_RESOLUTION="
+RENDER_RES_WRAPPER_MARK = "'KYTY_RENDER_RESOLUTION'"
+RENDER_RES_SCALES = (150, 115, 100, 90, 85, 80, 75, 67, 60, 50)
+RENDER_RES_HEIGHTS = (2160, 1800, 1656, 1440, 1296, 1080, 720)
+RENDER_RES_TABLE = ("PPSA26344", "02.002.000")
 # MastaG's kytyps5-native-git package (pacman, bc250-emulators): the program in /usr/lib/kytyps5-native,
 # run through /usr/bin/kytyps5-run, which copies it to ~/.local/share/KytyPS5-Native/package and runs it
 # there. pacman updates it.
@@ -1633,6 +1643,42 @@ def _resolution_settings(tid, version, defaults, menu, preset_versions):
             "outputs_hlx": [], "outputs_game": [], "output": "default"}
 
 
+def _render_res_ok(value):
+    """Whether `value` is a KYTY_RENDER_RESOLUTION Kyty takes (loader/renderResolution.h Parse)."""
+    if value == "game":
+        return True
+    kind, _, n = str(value).partition(":")
+    if not n.isdigit() or n != str(int(n)):
+        return False
+    return (kind == "scale" and int(n) in RENDER_RES_SCALES) or (kind == "fixed" and int(n) in RENDER_RES_HEIGHTS)
+
+
+def _render_resolution(tid, version, defaults, menu, env):
+    """The Render resolution rows: which backend the title has ("gta": GTA VI 01.002.001 with KYTY_LIVE_RENDER_SCALE=menu
+    from its title defaults or env file; "table": Ghost of Yotei 02.002.000; "": none, no rows), whether the Kyty and
+    wrapper in use take it, the menu file's choice ("default": none), the steps offered (GTA VI: up to its PS5 size, what
+    its render memory plan takes at the 4K output; Ghost of Yotei: up to its mode's best), the game's own height where
+    known without the game running (GTA VI 1440), whether the value is an upper limit (dynamic resolution), and the title
+    default's preset for Ghost of Yotei (its "upscale_preset")."""
+    tdenv = defaults.get("env") if isinstance(defaults.get("env"), dict) else {}
+    live = str(env.get("KYTY_LIVE_RENDER_SCALE", tdenv.get("KYTY_LIVE_RENDER_SCALE", "")))
+    backend = ("gta" if (tid, version) == (GFX_TITLE, GFX_VERSION) and live.startswith("menu")
+               else "table" if (tid, version) == RENDER_RES_TABLE else "")
+    value = menu.get("KYTY_RENDER_RESOLUTION", "")
+    gta = backend == "gta"
+    preset = defaults.get("upscale_preset") if backend == "table" and defaults.get("upscale_preset") in RENDER_PRESETS else ""
+    return {
+        "rr_backend": backend,
+        "rr_supported": bool(backend) and _binary_has(_emulator(), RENDER_RES_MARK) and _wrapper_has(RENDER_RES_WRAPPER_MARK),
+        "rr": value if _render_res_ok(value) else "default",
+        "rr_scales": [p for p in RENDER_RES_SCALES if p <= 100],
+        "rr_heights": [h for h in RENDER_RES_HEIGHTS if not gta or h <= 1440],
+        "rr_ps5": 1440 if gta else 0,
+        "rr_drs": backend == "table",
+        "rr_default": preset,
+    }
+
+
 def _launch_settings(tid, version):
     """The game page's view of the upscaler and the flip rate cap: the choice in the menu file ("default"
     when there is none), what the game starts with without one, and any of them its env file sets (which
@@ -1659,7 +1705,7 @@ def _launch_settings(tid, version):
         "flip_rate_default": flip_default if flip_default in FLIP_RATES else "title",
         "refresh_hz": int(hz),
         "env_sets": {k: env[k] for k in ("KYTY_UPSCALER", "KYTY_FLIP_RATE", "KYTY_UPSCALE_PRESET", "KYTY_UPSCALE_OUTPUT",
-                                         "KYTY_UPSCALER_SHARPNESS") if k in env},
+                                         "KYTY_UPSCALER_SHARPNESS", "KYTY_RENDER_RESOLUTION") if k in env},
         # The render size of a game whose profile has render presets: the player's choice in the menu file
         # ("default": none, the game's own size with its own TAA; title-defaults' preset with HLX). The wrapper
         # reads it from the menu file since 2026-12-10 (6ff5cffff); an older one ignores it there.
@@ -1667,6 +1713,7 @@ def _launch_settings(tid, version):
         "preset_default": defaults.get("upscale_preset") if defaults.get("upscale_preset") in RENDER_PRESETS + ("dynamic",) else "quality",
         "preset_versions": preset_versions,
         **_resolution_settings(tid, version, defaults, menu, preset_versions),
+        **_render_resolution(tid, version, defaults, menu, env),
         # Post-processing (Picture tab): the menu file's KYTY_POSTFX_* lines, the env file's (which win), and
         # whether the game has a LUT file.
         "postfx_supported": _wrapper_has(POSTFX_MARKER),
@@ -2840,6 +2887,22 @@ class Plugin:
         try:
             await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_UPSCALE_PRESET",
                                     None if preset == "default" else preset)
+        except OSError as e:
+            decky.logger.exception("menu file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_render_resolution(self, title_id, value):
+        """The Render resolution rows' choice, in the in-game menu's file (KYTY_RENDER_RESOLUTION, which Kyty keeps when it
+        rewrites the file and the Home menu's rows change): game | scale:<percent> | fixed:<height>; "default": none
+        there, the title default. For the next start: refused while a game runs (its Home menu changes it then)."""
+        if not _title_ok(title_id) or not (value == "default" or _render_res_ok(value)):
+            return {"ok": False, "log": "not a render resolution"}
+        if await asyncio.to_thread(_game_running):
+            return {"ok": False, "log": "a game is running: change it in the game's Home menu, or after the game"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_RENDER_RESOLUTION",
+                                    None if value == "default" else value)
         except OSError as e:
             decky.logger.exception("menu file")
             return {"ok": False, "log": str(e)}

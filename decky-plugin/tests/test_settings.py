@@ -344,6 +344,60 @@ class Launch(unittest.TestCase):
         self.assertTrue(asyncio.run(p.set_upscale_preset("PPSA00001", "default"))["ok"])
         self.assertFalse(os.path.exists(os.path.join(main.MENU_DIR, "PPSA00001")))
 
+    def test_render_resolution(self):
+        emu = os.path.join(self.root, "kyty", "kyty_emulator")
+        running, main._game_running = main._game_running, lambda: False
+        self.addCleanup(setattr, main, "_game_running", running)
+        ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
+        self.addCleanup(setattr, main, "_ids", ids)
+        # GTA VI 01.002.001 with its live render scale on (title defaults): the "gta" backend; not with an older Kyty
+        # or wrapper, nor with KYTY_LIVE_RENDER_SCALE=0 in the env file, nor for another version or title.
+        self.put("kyty/title-defaults/PPSA38500.json", {"env": {"KYTY_LIVE_RENDER_SCALE": "menu"}})
+        s = main._launch_settings("PPSA38500", "01.002.001")
+        self.assertEqual((s["rr_backend"], s["rr_supported"], s["rr"]), ("gta", False, "default"))
+        with open(emu, "wb") as f:
+            f.write(b"\0" + main.RENDER_RES_MARK + b"%s: %s\0")
+        self.assertFalse(main._launch_settings("PPSA38500", "01.002.001")["rr_supported"])  # older wrapper
+        self.put("kyty/kytyps5-run.sh", "'KYTY_UPSCALER_SHARPNESS', 'KYTY_HLX_BACKEND', 'KYTY_RENDER_RESOLUTION')\n")
+        s = main._launch_settings("PPSA38500", "01.002.001")
+        self.assertEqual((s["rr_supported"], s["rr_scales"][0], s["rr_scales"][-1], s["rr_heights"], s["rr_ps5"], s["rr_drs"]),
+                         (True, 100, 50, [1440, 1296, 1080, 720], 1440, False))
+        self.assertEqual(main._launch_settings("PPSA38500", "01.003.000")["rr_backend"], "")
+        self.put("env/PPSA38500", "KYTY_LIVE_RENDER_SCALE=0\n")
+        self.assertEqual(main._launch_settings("PPSA38500", "01.002.001")["rr_backend"], "")
+        os.remove(os.path.join(self.root, "env/PPSA38500"))
+        self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["rr_backend"], "")
+        # Ghost of Yotei 02.002.000: the "table" backend, every height, an upper limit, its title-default preset.
+        self.put("kyty/title-defaults/PPSA26344.json", {"upscale_preset": "quality"})
+        s = main._launch_settings("PPSA26344", "02.002.000")
+        self.assertEqual((s["rr_backend"], s["rr_supported"], s["rr_heights"][0], s["rr_ps5"], s["rr_drs"], s["rr_default"]),
+                         ("table", True, 2160, 0, True, "quality"))
+        self.assertEqual(main._launch_settings("PPSA26344", "02.001.000")["rr_backend"], "")
+        # Written to the menu file in the Home menu's key, other lines kept; refused while a game runs.
+        self.put("menu/PPSA26344", "KYTY_UPSCALER=hlx_fsr4\n")
+        p = main.Plugin()
+        run = asyncio.run
+        for v in ("scale:75", "fixed:1440", "game"):
+            self.assertTrue(run(p.set_render_resolution("PPSA26344", v))["ok"], v)
+            self.assertEqual(main._launch_settings("PPSA26344", "02.002.000")["rr"], v)
+        self.assertEqual(main._keys_read(os.path.join(main.MENU_DIR, "PPSA26344")),
+                         {"KYTY_UPSCALER": "hlx_fsr4", "KYTY_RENDER_RESOLUTION": "game"})
+        for bad in ("scale:74", "fixed:1441", "fixed:01440", "scale:", "Game", "fixed:1440\nKYTY_X=1", "1440"):
+            self.assertFalse(run(p.set_render_resolution("PPSA26344", bad))["ok"], bad)
+        self.assertFalse(run(p.set_render_resolution("../x", "game"))["ok"])
+        main._game_running = lambda: True
+        self.assertFalse(run(p.set_render_resolution("PPSA26344", "fixed:1080"))["ok"])
+        main._game_running = lambda: False
+        self.assertEqual(main._launch_settings("PPSA26344", "02.002.000")["rr"], "game")
+        self.assertTrue(run(p.set_render_resolution("PPSA26344", "default"))["ok"])
+        self.assertEqual(main._keys_read(os.path.join(main.MENU_DIR, "PPSA26344")), {"KYTY_UPSCALER": "hlx_fsr4"})
+        # A line Kyty would not take reads as the default.
+        self.put("menu/PPSA26344", "KYTY_RENDER_RESOLUTION=fixed:999\n")
+        self.assertEqual(main._launch_settings("PPSA26344", "02.002.000")["rr"], "default")
+        # The env file's line wins: shown as such.
+        self.put("env/PPSA26344", "KYTY_RENDER_RESOLUTION=fixed:1080\n")
+        self.assertEqual(main._launch_settings("PPSA26344", "02.002.000")["env_sets"], {"KYTY_RENDER_RESOLUTION": "fixed:1080"})
+
     def test_wrapper_dir_first(self):
         self.put("kyty/title-defaults/PPSA00001.json", {"upscaler": "game"})
         self.put("share/title-defaults/PPSA00001.json", {"upscaler": "hlx_fsr4"})
