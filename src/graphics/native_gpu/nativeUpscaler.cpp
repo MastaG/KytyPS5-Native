@@ -2624,6 +2624,9 @@ bool TitleSupported() {
 	}
 	return g_title_state.load(std::memory_order_acquire) == 1;
 }
+bool RenderTableMapped() {
+	return TitleSupported() && Prof().drs;
+}
 
 Settings CurrentSettings() {
 	return {static_cast<UpscalerKind>(g_upscaler.load()), static_cast<Preset>(g_preset.load()), g_level.load(), g_output_h.load()};

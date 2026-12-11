@@ -54,6 +54,8 @@ struct Settings {
 };
 // True when the running executable is the one its title profile describes (checked in guest memory).
 bool                          TitleSupported();
+// The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: ApplyLevel).
+bool                          RenderTableMapped();
 Settings                      CurrentSettings();
 void                          ApplySettings(const Settings& s);
 const char*                   PresetName(Preset p);

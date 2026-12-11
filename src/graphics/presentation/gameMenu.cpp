@@ -46,7 +46,9 @@ PadRows ReadPadRows() {
 	rows.n = Libs::Controller::PadList(rows.pads.data(), kPadRowsMax);
 	return rows;
 }
-enum UpscalingItem : int { UpItemUpscaler, UpItemFrameGen, UpItemFlipRate, UpItemBack, UpItemCount }; // resolution/preset: per-game settings, before launch
+// Render and output resolution: choices for the next start (the title sizes its frame for them at boot), written to the
+// menu file; shown when the title offers more than its own size (UpscalingItems).
+enum UpscalingItem : int { UpItemUpscaler, UpItemFrameGen, UpItemFlipRate, UpItemRender, UpItemOutput, UpItemBack };
 enum ConfirmItem : int { ConfirmExitGame, ConfirmCancel, ConfirmItemCount };
 
 struct MenuState {
@@ -82,9 +84,131 @@ void SetState(MenuState state) {
 
 int ItemCount(const MenuState& state);
 
+// ---- Render and output resolution for the next start (per game, the menu file) ----
+// The run script (kytyps5-run.sh) passes what this title offers: KYTY_MENU_RENDER_PRESETS (presets it has render
+// patches for, or the title-defaults' checked list), KYTY_MENU_OUTPUT_HLX (HLX's output heights) and
+// KYTY_MENU_OUTPUT_GAME (heights the title was checked at with its own upscaler, told through VideoOutGetOutputStatus).
+// A title whose dynamic-resolution table is mapped takes every Kyty preset. The first choice is always the game's own
+// size (no line in the menu file: as on a PS5); nothing lower is chosen unless the player picks it.
+constexpr const char* kPresetKeys[] = {"dynamic", "dlaa", "ultra_quality", "quality", "balanced", "performance", "ultra_performance"};
+static_assert(std::size(kPresetKeys) == static_cast<size_t>(NativeUpscaler::Preset::Custom));
+
+struct NextStart {
+	bool        loaded = false;
+	std::string preset; // KYTY_UPSCALE_PRESET line ("" none: the game's own size)
+	std::string output; // KYTY_UPSCALE_OUTPUT line ("" none: the 4K the PS5 reports)
+};
+std::mutex g_next_mutex;
+NextStart  g_next;
+
+// Window thread; the menu file's player choices, read once.
+NextStart NextStartChoice() {
+	std::scoped_lock lock(g_next_mutex);
+	if (!g_next.loaded) {
+		g_next.loaded = true;
+		const char* path = std::getenv("KYTY_MENU_SETTINGS");
+		if (FILE* f = path != nullptr && path[0] != '\0' ? std::fopen(path, "r") : nullptr) {
+			char line[256];
+			while (std::fgets(line, sizeof(line), f) != nullptr) {
+				std::string l(line);
+				while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+				if (l.rfind("KYTY_UPSCALE_PRESET=", 0) == 0) g_next.preset = l.substr(20);
+				if (l.rfind("KYTY_UPSCALE_OUTPUT=", 0) == 0) g_next.output = l.substr(20);
+			}
+			std::fclose(f);
+		}
+		if (g_next.output == "2160" || g_next.output == "2160p") g_next.output.clear();
+	}
+	return g_next;
+}
+
+std::vector<std::string> SplitList(const char* v) {
+	std::vector<std::string> out;
+	std::string              cur;
+	for (const char* c = v != nullptr ? v : ""; ; c++) {
+		if (*c == ',' || *c == '\0') {
+			if (!cur.empty()) out.push_back(cur);
+			cur.clear();
+			if (*c == '\0') break;
+		} else {
+			cur += *c;
+		}
+	}
+	return out;
+}
+
+// The preset in effect without a player's line (KYTY_MENU_RENDER_DEFAULT: the title-defaults' preset where it applies,
+// e.g. Ghost of Yotei's quality); "" none, the game's own size.
+std::string RenderDefault() {
+	const char* v = std::getenv("KYTY_MENU_RENDER_DEFAULT");
+	return v != nullptr ? v : "";
+}
+
+// "" first (no line: the title default, else the game's own size), then the presets this title offers. A mapped
+// dynamic-resolution table also takes "dynamic" (the game's own resolution changes, as on a PS5) when a title default
+// would otherwise fix it.
+std::vector<std::string> RenderChoices() {
+	std::vector<std::string> out {""};
+	if (NativeUpscaler::RenderTableMapped()) {
+		if (!RenderDefault().empty() && RenderDefault() != "dynamic") out.push_back("dynamic");
+		out.insert(out.end(), std::begin(kPresetKeys) + 1, std::end(kPresetKeys));
+	} else {
+		for (const auto& p: SplitList(std::getenv("KYTY_MENU_RENDER_PRESETS"))) {
+			if (std::find(std::begin(kPresetKeys) + 1, std::end(kPresetKeys), p) != std::end(kPresetKeys)) out.push_back(p);
+		}
+	}
+	return out;
+}
+
+// "" first (4K), then the heights the upscaler of the next start offers (the Upscaling page's, kept in the menu file).
+std::vector<std::string> OutputChoices() {
+	std::vector<std::string> out {""};
+	const bool hlx = NativeUpscaler::TitleSupported() && NativeUpscaler::CurrentSettings().upscaler != NativeUpscaler::UpscalerKind::Game;
+	for (const auto& h: SplitList(std::getenv(hlx ? "KYTY_MENU_OUTPUT_HLX" : "KYTY_MENU_OUTPUT_GAME"))) {
+		if (h == "1800" || h == "1440" || h == "1080") out.push_back(h);
+	}
+	return out;
+}
+
+std::string RenderChoiceName(const std::string& p) {
+	if (p.empty()) {
+		const std::string d = RenderDefault();
+		return d.empty() || d == "dynamic" ? std::string("The game's own") : "Title default (" + RenderChoiceName(d) + ")";
+	}
+	if (p == "dynamic") return "The game's own (dynamic)";
+	for (int i = 1; i < static_cast<int>(std::size(kPresetKeys)); i++) {
+		if (p == kPresetKeys[i]) return NativeUpscaler::PresetName(static_cast<NativeUpscaler::Preset>(i));
+	}
+	return p;
+}
+
+std::string OutputChoiceName(const std::string& h) {
+	if (h.empty()) return "4K (the game's own)";
+	if (h == "1800") return "3200 x 1800";
+	if (h == "1440") return "2560 x 1440";
+	if (h == "1080") return "1920 x 1080";
+	return h;
+}
+
+// The Upscaling page's rows in order: the upscaler rows for a title with a profile, the resolution rows when the title
+// offers more than its own size, Back.
+std::vector<UpscalingItem> UpscalingItems() {
+	std::vector<UpscalingItem> v;
+	if (NativeUpscaler::TitleSupported()) v = {UpItemUpscaler, UpItemFrameGen, UpItemFlipRate};
+	if (RenderChoices().size() > 1) v.push_back(UpItemRender);
+	if (OutputChoices().size() > 1 || !NextStartChoice().output.empty()) v.push_back(UpItemOutput);
+	v.push_back(UpItemBack);
+	return v;
+}
+
+UpscalingItem UpscalingItemAt(int selected) {
+	const auto v = UpscalingItems();
+	return v[static_cast<size_t>(std::clamp(selected, 0, static_cast<int>(v.size()) - 1))];
+}
+
 int ItemCount(Page page) {
     if (page == Page::Upscaling) {
-        return NativeUpscaler::TitleSupported() ? static_cast<int>(UpItemCount) : 1; // Back only
+        return static_cast<int>(UpscalingItems().size());
     }
     if (page == Page::Cheats) {
         return static_cast<int>(Loader::GamePatch::ListCheats().size()) + 1; // Back
@@ -349,18 +473,22 @@ void SaveMenuChoice() {
 	static_assert(std::size(kUpscaler) == static_cast<size_t>(UpscalerKind::Count));
 	const auto  fg  = FrameGen();
 	const char* fgs = fg == FrameGenMode::Off ? "off" : fg == FrameGenMode::Fsr3Dynamic ? "fsr3_dynamic" : "fsr3";
-	// A KYTY_UPSCALE_PRESET line is the player's render preset (the run script applies it at the next start, with
-	// the game's TAA too); the menu has no row for it, so it is carried over as it is.
-	std::string preset_line;
+	// The render (KYTY_UPSCALE_PRESET) and output (KYTY_UPSCALE_OUTPUT) lines come from the next-start choice. Other
+	// lines are kept as they are; so are the upscaler, frame generation and flip rate lines of a title without an
+	// upscaler profile, whose page has no rows for them.
+	const bool             supported = TitleSupported();
+	const NextStart        next      = NextStartChoice();
+	std::vector<std::string> kept;
 	if (FILE* old = std::fopen(path, "r")) {
 		char line[256];
 		while (std::fgets(line, sizeof(line), old) != nullptr) {
-			if (std::strncmp(line, "KYTY_UPSCALE_PRESET=", 20) == 0) {
-				preset_line = line;
-				if (preset_line.back() != '\n') {
-					preset_line += '\n';
-				}
-			}
+			std::string l(line);
+			if (l.empty() || l == "\n") continue;
+			if (l.back() != '\n') l += '\n';
+			const std::string key = l.substr(0, l.find('='));
+			if (key == "KYTY_UPSCALE_PRESET" || key == "KYTY_UPSCALE_OUTPUT") continue;
+			if (supported && (key == "KYTY_UPSCALER" || key == "KYTY_FRAMEGEN" || key == "KYTY_FLIP_RATE")) continue;
+			kept.push_back(l);
 		}
 		std::fclose(old);
 	}
@@ -368,14 +496,22 @@ void SaveMenuChoice() {
 	std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
 	const std::string tmp = std::string(path) + ".new";
 	if (FILE* f = std::fopen(tmp.c_str(), "w")) {
-		std::fprintf(f, "KYTY_UPSCALER=%s\nKYTY_FRAMEGEN=%s\n", kUpscaler[static_cast<int>(CurrentSettings().upscaler)], fgs);
-		if (const int flip = VideoOut::VideoOutFlipRateOverride(); flip >= 0) {
-			std::fprintf(f, "KYTY_FLIP_RATE=%d\n", flip);
-		} else if (g_flip_rate_title) {
-			std::fprintf(f, "KYTY_FLIP_RATE=title\n");
+		if (supported) {
+			std::fprintf(f, "KYTY_UPSCALER=%s\nKYTY_FRAMEGEN=%s\n", kUpscaler[static_cast<int>(CurrentSettings().upscaler)], fgs);
+			if (const int flip = VideoOut::VideoOutFlipRateOverride(); flip >= 0) {
+				std::fprintf(f, "KYTY_FLIP_RATE=%d\n", flip);
+			} else if (g_flip_rate_title) {
+				std::fprintf(f, "KYTY_FLIP_RATE=title\n");
+			}
 		}
-		if (!preset_line.empty()) {
-			std::fputs(preset_line.c_str(), f);
+		for (const auto& l: kept) {
+			std::fputs(l.c_str(), f);
+		}
+		if (!next.preset.empty()) {
+			std::fprintf(f, "KYTY_UPSCALE_PRESET=%s\n", next.preset.c_str());
+		}
+		if (!next.output.empty()) {
+			std::fprintf(f, "KYTY_UPSCALE_OUTPUT=%s\n", next.output.c_str());
 		}
 		if (std::fclose(f) == 0) {
 			std::rename(tmp.c_str(), path);
@@ -385,8 +521,24 @@ void SaveMenuChoice() {
 
 // Upscaling page: the upscaler switches live (next frame). Resolution and preset come from the game's settings in
 // the launcher, because the title sizes its frame for them.
-void StepUpscaling(int item, int step) {
+void StepUpscaling(UpscalingItem item, int step) {
 	using namespace NativeUpscaler;
+	if (item == UpItemRender || item == UpItemOutput) { // the next start's choice, written to the menu file now
+		const auto choices = item == UpItemRender ? RenderChoices() : OutputChoices();
+		{
+			NextStartChoice(); // loaded before the change
+			std::scoped_lock lock(g_next_mutex);
+			std::string&     cur = item == UpItemRender ? g_next.preset : g_next.output;
+			const auto       it  = std::find(choices.begin(), choices.end(), cur);
+			const int        n   = static_cast<int>(choices.size());
+			// A value no longer offered (another upscaler, another wrapper) steps to the first or last choice.
+			const int at = it != choices.end() ? static_cast<int>(it - choices.begin()) : (step < 0 ? 0 : n - 1);
+			cur          = choices[static_cast<size_t>((at + (step < 0 ? n - 1 : 1)) % n)];
+		}
+		SaveMenuChoice();
+		g_revision.fetch_add(1, std::memory_order_acq_rel);
+		return;
+	}
 	if (item == UpItemFrameGen) { // Off <-> FSR 3 (2x), live: the next flip
 		// (Dynamic uses the same memory as 2x and is not offered: development only, KYTY_FRAMEGEN=fsr3_dynamic.)
 		const int n = FrameGen() == FrameGenMode::Fsr3Dynamic ? static_cast<int>(FrameGenMode::Count) : static_cast<int>(FrameGenMode::Fsr3Dynamic);
@@ -478,10 +630,10 @@ void Activate(const MenuState& state) {
 		return;
 	}
     if (state.page == Page::Upscaling) {
-        if (!NativeUpscaler::TitleSupported() || state.selected == UpItemBack) {
+        if (const UpscalingItem item = UpscalingItemAt(state.selected); item == UpItemBack) {
             SetState({Page::Main, ItemUpscaling});
         } else {
-            StepUpscaling(state.selected, 1);
+            StepUpscaling(item, 1);
         }
         return;
     }
@@ -549,8 +701,8 @@ bool Navigate(int up_down, int left_right, bool accept, bool back) {
 		SetState(state);
 	} else if (left_right != 0 && state.page == Page::Main && state.selected == ItemMonitoring) {
 		StepMonitoring(left_right);
-	} else if (left_right != 0 && state.page == Page::Upscaling && NativeUpscaler::TitleSupported()) {
-		StepUpscaling(state.selected, left_right);
+	} else if (left_right != 0 && state.page == Page::Upscaling) {
+		StepUpscaling(UpscalingItemAt(state.selected), left_right);
 	} else if (left_right != 0 && state.page == Page::Controllers) {
 		ActivateControllers(state.selected, left_right);
 	} else if (left_right != 0 && state.page == Page::Pad) {
@@ -719,9 +871,9 @@ void DrawGameMenu(vk::Extent2D extent) {
 	if (state.page == Page::Main) {
 		row(ItemResume, "Resume", nullptr);
 		row(ItemMonitoring, "Monitoring", MonitoringLabel(PerformanceOverlayMode()));
-		row(ItemUpscaling, "Upscaling", NativeUpscaler::TitleSupported()
-		                                    ? NativeUpscaler::UpscalerName(NativeUpscaler::CurrentSettings().upscaler)
-		                                    : "n/a");
+		row(ItemUpscaling, "Upscaling", NativeUpscaler::TitleSupported() ? NativeUpscaler::UpscalerName(NativeUpscaler::CurrentSettings().upscaler)
+		                                : UpscalingItems().size() > 1     ? "Resolution"
+		                                                                  : "n/a");
         row(ItemCheats, "Cheats / Patches", nullptr);
 		{
 			char pads[32];
@@ -732,11 +884,36 @@ void DrawGameMenu(vk::Extent2D extent) {
     } else if (state.page == Page::Upscaling) {
         using namespace NativeUpscaler;
         ImGui::TextUnformatted("Upscaling");
+        const auto items = UpscalingItems();
+        const auto at    = [&](UpscalingItem it) {
+            return static_cast<int>(std::find(items.begin(), items.end(), it) - items.begin());
+        };
+        // Render and output resolution (next start), then Back.
+        const auto resolution_rows = [&] {
+            const NextStart next = NextStartChoice();
+            if (at(UpItemRender) < static_cast<int>(items.size())) {
+                const std::string v = "< " + RenderChoiceName(next.preset) + " >";
+                row(at(UpItemRender), "Render resolution (next start)", v.c_str());
+            }
+            if (at(UpItemOutput) < static_cast<int>(items.size())) {
+                const std::string v = "< " + OutputChoiceName(next.output) + " >";
+                row(at(UpItemOutput), "Output resolution (next start)", v.c_str());
+            }
+            row(at(UpItemBack), "Back", nullptr);
+        };
         if (!TitleSupported()) {
             ImGui::PushFont(nullptr, 16.0f * scale);
             ImGui::TextWrapped("%s", Status().c_str());
             ImGui::PopFont();
-            row(0, "Back", nullptr);
+            resolution_rows();
+            if (items.size() > 1) {
+                ImGui::PushFont(nullptr, 16.0f * scale);
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                ImGui::TextWrapped("Left / Right: render and output resolution for the next start (the game's own is the PS5's). "
+                                   "Below it the picture is softer than on a PS5.");
+                ImGui::PopStyleColor();
+                ImGui::PopFont();
+            }
         } else {
             const auto s      = CurrentSettings();
             const int  level  = s.preset == Preset::Custom ? s.level : PresetLevel(s.preset);
@@ -758,7 +935,7 @@ void DrawGameMenu(vk::Extent2D extent) {
                                       flip == 1 ? std::string("< On (every 2nd vblank) >") :
                                                   std::string("< On (every 3rd vblank) >");
             row(UpItemFlipRate, "Flip rate cap", flips.c_str());
-            row(UpItemBack, "Back", nullptr);
+            resolution_rows();
             ImGui::Separator();
             ImGui::PushFont(nullptr, 16.0f * scale);
             if (level >= 0 && size.first != 0 && target.first != 0 && target.first != output.first) {
@@ -804,8 +981,9 @@ void DrawGameMenu(vk::Extent2D extent) {
                                "tight (with frame generation in particular). Choose it in the launcher before starting the game.");
             ImGui::PopStyleColor();
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-            ImGui::TextWrapped("Left / Right: switch upscaler (next frame; the render resolution at the next start). Preset and output "
-                               "resolution: game settings in the launcher.");
+            ImGui::TextWrapped("Left / Right: switch upscaler (next frame; the render resolution at the next start). Render and output "
+                               "resolution: the rows above or the game's settings in the launcher, at the next start (the game's own "
+                               "is the PS5's; below it the picture is softer than on a PS5).");
             ImGui::PopStyleColor();
             ImGui::PopFont();
         }
