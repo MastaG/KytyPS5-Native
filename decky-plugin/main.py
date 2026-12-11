@@ -88,6 +88,8 @@ RENDER_RES_TIER_MARK = b"render fixed tier: Astro Bot 01.019.000"
 RENDER_RES_TIER_HEIGHTS = (2160, 1872, 1368)
 # A kyty_emulator that reads KYTY_AMM_WINMAP (the BC-250 window map) has this log line.
 AMM_WINMAP_MARK = b"[amm-winmap] on: "
+# A kyty_emulator that writes KYTY_STATUS_SHM (flip intervals for the USB status panel) has this log line.
+STATUS_SHM_MARK = b"status shm: flip intervals in "
 # MastaG's kytyps5-native-git package (pacman, bc250-emulators): the program in /usr/lib/kytyps5-native,
 # run through /usr/bin/kytyps5-run, which copies it to ~/.local/share/KytyPS5-Native/package and runs it
 # there. pacman updates it.
@@ -1646,10 +1648,12 @@ def _flags(tid):
         "global": {k: v for k, v in _keys_read(ENV_DEFAULT).items() if FLAG_NAME.fullmatch(k)},
         "global_supported": _wrapper_has("'env-default'"),
         # Switches only a newer helper or Kyty reads: KYTY_HLX_BACKEND=vulkan (hlx_server's hlx_vulkan.cpp),
-        # KYTY_LIVE_RENDER_SCALE=menu (runtimeLinker.cpp), KYTY_AMM_WINMAP (gemBacking.h).
+        # KYTY_LIVE_RENDER_SCALE=menu (runtimeLinker.cpp), KYTY_AMM_WINMAP (gemBacking.h),
+        # KYTY_STATUS_SHM (performanceOverlay.cpp).
         "supports": {"hlx_vulkan": _binary_has(HLX_HELPER, HLX_VULKAN_MARK),
                      "live_render_scale": _binary_has(_emulator(), LIVE_SCALE_MARK),
-                     "amm_winmap": _binary_has(_emulator(), AMM_WINMAP_MARK)},
+                     "amm_winmap": _binary_has(_emulator(), AMM_WINMAP_MARK),
+                     "status_shm": _binary_has(_emulator(), STATUS_SHM_MARK)},
     }
     if tid:
         out["game"] = {k: v for k, v in _keys_read(os.path.join(ENV_DIR, tid)).items() if FLAG_NAME.fullmatch(k)}

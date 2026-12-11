@@ -320,6 +320,10 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_FRAME_TIMES", "Frame times", "Off", "Every flip's time to frametimes.csv in the game's working directory (about 4 MB an hour) and fps / interval percentiles in the log every 10 s", [
             ["1", "On"],
           ]),
+          {
+            ...f("KYTY_STATUS_SHM", "Status panel feed", "Off", "The last 256 frame intervals in /dev/shm/kyty-status (4 KB) for the BC-250's USB status panel (kyty-screen) to show FPS and frame times. A clock read per frame; cost in a game not measured"),
+            needs: "status_shm",
+          },
         ],
       },
       {
