@@ -353,18 +353,22 @@ def load(path):
 # switched there): it wins over title-defaults; the env file wins over it. KYTY_UPSCALE_PRESET (render resolution) and
 # KYTY_UPSCALE_OUTPUT (output resolution) lines there are the player's choices, from the menu's rows for the next start
 # or the Decky plugin; no line = the game's own size (as on a PS5). KYTY_HLX_BACKEND (d3d12 or vulkan): the menu's HLX
-# DLSS backend row (no line: D3D12, the default).
+# DLSS backend row (no line: D3D12, the default). KYTY_RENDER_RESOLUTION (game, scale:<N>, fixed:<H>): the menu's and
+# the plugin's Render resolution rows, read by Kyty itself for a title with a backend for them (GTA VI's live render
+# scale with its own TAA, Ghost of Yotei's mapped table); no line: the title default.
 user_output = E.get('KYTY_UPSCALE_OUTPUT', '')  # the env file's output resolution (title-defaults' is not the player's)
 menu = os.path.join(config, 'menu', title)
 export('KYTY_MENU_SETTINGS', menu, force=True)
+menu_set = set()  # the keys taken from the menu file
 try:
     with open(menu, encoding='utf-8') as f:
         for line in f:
             k, _, v = line.strip().partition('=')
             if (k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT',
-                     'KYTY_UPSCALER_SHARPNESS', 'KYTY_HLX_BACKEND') or k.startswith('KYTY_POSTFX_')) \
+                     'KYTY_UPSCALER_SHARPNESS', 'KYTY_HLX_BACKEND', 'KYTY_RENDER_RESOLUTION') or k.startswith('KYTY_POSTFX_')) \
                     and v and not E.get(k):
                 export(k, v)
+                menu_set.add(k)
                 if k == 'KYTY_UPSCALER': user_upscaler = v
                 if k == 'KYTY_UPSCALE_PRESET': user_preset = v
                 if k == 'KYTY_UPSCALE_OUTPUT': user_output = v
@@ -524,7 +528,7 @@ if isinstance(defaults, dict):
 # comment). Below everything else: the game's env file, the in-game menu and the title's defaults win over it. The names
 # this script decides itself (upscaler, frame generation, flip rate, ray tracing, profiles) are not taken from it.
 OWN = {'KYTY_UPSCALER', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT', 'KYTY_UPSCALER_PROFILE', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE',
-       'KYTY_NATIVE_RT', 'KYTY_MENU_SETTINGS', 'KYTY_RENDER_PRESET_PATCH'}
+       'KYTY_NATIVE_RT', 'KYTY_MENU_SETTINGS', 'KYTY_RENDER_PRESET_PATCH', 'KYTY_RENDER_RESOLUTION'}
 try:
     with open(os.path.join(config, 'env-default'), encoding='utf-8', errors='replace') as f:
         for line in f.read(1 << 20).splitlines():
@@ -552,6 +556,12 @@ if E.get('HDR') == '--hdr' and comp and not comp.get('hdr') and not user_upscale
 # reaches the title. ultra_quality's patch raises that budget (728 -> 896 MiB) and runs.
 fixed = ('dlaa', 'ultra_quality', 'quality', 'balanced', 'performance', 'ultra_performance')
 hlx_run = E.get('KYTY_UPSCALER', 'game').startswith('hlx_')
+# With the game's own TAA, a Render resolution line in the menu file decides the render size (Kyty's live render scale
+# starts at it): a render preset the menu file also holds (the preset row's, which shows with HLX) is for HLX then.
+if not hlx_run and 'KYTY_RENDER_RESOLUTION' in menu_set and 'KYTY_UPSCALE_PRESET' in menu_set and user_preset:
+    print('kytyps5-run: render preset %s from the menu file left for HLX: the Render resolution choice (%s) decides with the '
+          'game\'s TAA' % (user_preset, E['KYTY_RENDER_RESOLUTION']), file=sys.stderr)
+    user_preset = ''
 if shipped and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset in fixed):
     rp = taa.get('startup_render_presets') or {}
     preset = E.get('KYTY_UPSCALE_PRESET', '') if hlx_run else user_preset
