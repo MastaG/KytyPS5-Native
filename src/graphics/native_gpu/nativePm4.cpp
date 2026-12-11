@@ -3720,6 +3720,8 @@ LodStatsHandoff& LodStatsReports() {
 namespace {
 std::atomic<int> g_translate_fast_override {-1};  // Pm4Translator::OverrideTranslateFastDefault
 std::atomic<int> g_translate_split_override {-1}; // Pm4Translator::OverrideTranslateSplitDefault
+std::atomic<int> g_register_once_override {-1};   // Pm4Translator::OverrideRegisterOnceDefault
+std::atomic<uint64_t> g_register_once_joined {0}; // Pm4Translator::RegisterOnceJoined
 
 void CpuRelax() {
 #if defined(__x86_64__) || defined(__i386__)
@@ -3903,6 +3905,23 @@ bool Pm4Translator::TranslateSplitDefault() {
 
 void Pm4Translator::OverrideTranslateSplitDefault(int on) {
 	g_translate_split_override.store(on, std::memory_order_relaxed);
+}
+
+bool Pm4Translator::RegisterOnceDefault() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_REGISTER_ONCE");
+		return v != nullptr && v[0] == '1';
+	}();
+	const int forced = g_register_once_override.load(std::memory_order_relaxed);
+	return forced >= 0 ? forced != 0 : on;
+}
+
+void Pm4Translator::OverrideRegisterOnceDefault(int on) {
+	g_register_once_override.store(on, std::memory_order_relaxed);
+}
+
+uint64_t Pm4Translator::RegisterOnceJoined() {
+	return g_register_once_joined.load(std::memory_order_relaxed);
 }
 
 uint64_t Pm4Translator::StateDigest() const {
@@ -6635,7 +6654,63 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		return v == nullptr || std::strtoull(v, nullptr, 0) == 0;
 	}();
 	const bool sh_loop = fast && watch_off && !m_compute_ring && !cs_guards && m_skip_ops.empty() && m_force_refuse.empty();
+	// KYTY_NATIVE_GPU_REGISTER_ONCE (SetRegisterOnce; dmorazasanchez's, his 0.1.3 snapshot 08b86013): whether a
+	// SET_CONTEXT_REG / SET_SH_REG range holds no register PatchContext / PatchSh would change with this translator's
+	// switches, decided once per packet. Such a packet goes as written: no per-register patch call, no memcmp after it
+	// (known_same). Must agree with PatchContext and PatchSh: a register either patches gets a term here.
+	const bool register_once = m_register_once;
+	auto       in_range      = [](uint32_t base, uint32_t count, uint32_t off) { return off - base < count; }; // unsigned: wraps
+	auto       cx_identity   = [&](uint32_t base, uint32_t count) {
+        if (count == 0) {
+            return true;
+        }
+        if (m_no_dcc) {
+            return false; // every CB_COLORn_INFO: not worth the range test
+        }
+        return (m_target_mask == 0xffffffffu || !in_range(base, count, kCbTargetMask)) &&
+               (!m_ps5_reg_overrides || !in_range(base, count, kPaScShaderControl)) &&
+               (m_depth_mode != DepthDebugMode::HizOff || !in_range(base, count, kDbRenderOverride)) &&
+               (m_depth_mode != DepthDebugMode::NoHtile || (!in_range(base, count, kDbZInfo) && !in_range(base, count, kDbStencilInfo)));
+	};
+	auto sh_identity = [&](uint32_t base, uint32_t count) {
+		return (m_cu_clamp[0] == 0 || !in_range(base, count, 0x216u)) && (m_cu_clamp[1] == 0 || !in_range(base, count, 0x217u)) &&
+		       (m_cu_clamp[2] == 0 || !in_range(base, count, 0x219u)) && (m_cu_clamp[3] == 0 || !in_range(base, count, 0x21au));
+	};
+	// KYTY_NATIVE_GPU_REGISTER_ONCE's coalesced copy: on the copied path, consecutive packets proven unchanged are appended
+	// to body in one insert (flush_copy) when the next packet is not one of them. Only where nothing of ours can come
+	// between two packets and no step counts body offsets per packet: no direct runs, a gfx ring, no COND_EXEC range (its
+	// count is over body's dwords), no label write-back ahead. copy_continues decides, before anything else of the step,
+	// whether the packet at `at` joins the open copy; any other packet flushes it first, so body_before is right for it.
+	uint32_t copy_start = 0, copy_len = 0;
+	uint64_t copy_joined = 0; // packets that joined an open copy (RegisterOnceJoined, for the tests)
+	auto     coalesce_ok = [&]() { return register_once && !direct && !m_compute_ring && !cs_guards && !cond.active && labels_ahead.empty(); };
+	auto     flush_copy  = [&]() {
+        if (copy_len != 0) {
+            body.insert(body.end(), dcb.begin() + copy_start, dcb.begin() + copy_start + copy_len);
+            copy_len = 0;
+        }
+	};
+	auto copy_continues = [&](uint32_t at) {
+		if (!coalesce_ok() || copy_start + copy_len != at || (dcb[at] >> 30u) != 3u) {
+			return false;
+		}
+		const uint32_t h = dcb[at], size = PacketSizeDw(h), op = (h >> 8u) & 0xffu;
+		if (size == 0 || at + size > dcb.size() || (m_skip_ops.count(op) != 0) || (!m_force_refuse.empty() && m_force_refuse.count(op) != 0)) {
+			return false;
+		}
+		const uint32_t n = size - 1u; // body_count
+		if (op == IT_SET_CONTEXT_REG) {
+			return cx_identity(n >= 1 ? Normalize(dcb[at + 1]) : 0u, n >= 1 ? n - 1 : 0u);
+		}
+		if (op == IT_SET_SH_REG) {
+			return sh_identity(n >= 1 ? dcb[at + 1] : 0u, n >= 1 ? n - 1 : 0u);
+		}
+		return false;
+	};
 	while (dw < dcb.size()) {
+		if (copy_len != 0 && !copy_continues(dw)) {
+			flush_copy();
+		}
 		if constexpr (fast) {
 			while (sh_loop && direct && !cond.active && labels_ahead.empty() && dw < dcb.size()) {
 				const uint32_t header = dcb[dw];
@@ -6737,6 +6812,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		const size_t   segs_before = segs.size();
 		bool           in_place    = false; // passed on as written without a copy in body (direct runs)
 		bool           reg_write   = false; // it writes registers: with CP shadowing its segment is not dropped
+		bool           known_same  = false; // KYTY_NATIVE_GPU_REGISTER_ONCE: proven as written (in body, or in the open copy)
 		const uint32_t header = dcb[dw];
 		if ((header >> 30u) != 3u) {
 			return fail(0xffffffffu, dw, RefuseWhy::NotType3); // not a type-3 packet
@@ -7215,24 +7291,41 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 
 			case IT_SET_CONTEXT_REG: {
 				// With direct runs a packet no value of which is patched runs in place, without a copy.
+				// KYTY_NATIVE_GPU_REGISTER_ONCE: a range proven unchanged (cx_identity) needs no PatchContext per register.
 				bool           unchanged = true;
 				const uint32_t base      = body_count >= 1 ? Normalize(bptr[0]) : 0u;
+				const bool     identity  = register_once && cx_identity(base, body_count >= 1 ? body_count - 1 : 0u);
 				for (uint32_t i = 1; i < body_count; i++) {
 					uint32_t&  slot    = cx[base + (i - 1)];
 					const bool changed = slot != bptr[i];
 					slot               = bptr[i];
 					mark_cx(base + (i - 1), changed);
 					writer(wcx, base + (i - 1), RegWriter::Set);
-					unchanged = unchanged && PatchContext(base + (i - 1), bptr[i]) == bptr[i];
+					if (!identity && (direct || !register_once)) {
+						unchanged = unchanged && PatchContext(base + (i - 1), bptr[i]) == bptr[i];
+					}
 				}
 				reg_write = body_count >= 2;
 				if (direct && unchanged) {
 					in_place = true;
+				} else if (identity && coalesce_ok()) {
+					if (copy_len == 0) {
+						copy_start = dw; // (an open copy ends right here: copy_continues checked it)
+					} else {
+						copy_joined++;
+					}
+					copy_len += size;
+					known_same = true;
 				} else {
+					flush_copy(); // (none open: copy_continues flushed it unless this packet joins it)
 					const size_t at = body.size();
 					body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size);
-					for (uint32_t i = 1; i < body_count; i++) {
-						body[at + 1 + i] = PatchContext(base + (i - 1), bptr[i]);
+					if (identity) {
+						known_same = true;
+					} else {
+						for (uint32_t i = 1; i < body_count; i++) {
+							body[at + 1 + i] = PatchContext(base + (i - 1), bptr[i]);
+						}
 					}
 				}
 				stats.set_context++;
@@ -7243,7 +7336,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				// With direct runs a packet no value of which is patched runs in place, without a copy. On MEC too: its
 				// SET_SH_REG handler is the PS5's (microcode), and there the copy of such a packet is the title's, header
 				// included (MecPlainOp), as long as direct runs stay on the gfx ring.
-				bool unchanged = true;
+				// KYTY_NATIVE_GPU_REGISTER_ONCE: a range proven unchanged (sh_identity) needs no PatchSh per register.
+				bool       unchanged = true;
+				const bool identity  = register_once && sh_identity(body_count >= 1 ? bptr[0] : 0u, body_count >= 1 ? body_count - 1 : 0u);
 				if (body_count >= 1) {
 					const uint32_t base = bptr[0];
 					const uint32_t last = base + body_count - 2;
@@ -7255,7 +7350,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 						}
 						mark_sh(base + (i - 1), bptr[i]);
 						writer(wsh, base + (i - 1), RegWriter::Set);
-						unchanged = unchanged && PatchSh(base + (i - 1), bptr[i]) == bptr[i];
+						if (!identity && (direct || !register_once)) {
+							unchanged = unchanged && PatchSh(base + (i - 1), bptr[i]) == bptr[i];
+						}
 					}
 					reg_write = body_count >= 2;
 					// A shader address needs its PGM_LO and PGM_HI: once per range that touches either (most ranges are user
@@ -7270,12 +7367,23 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				}
 				if (direct && unchanged) {
 					in_place = true;
+				} else if (identity && coalesce_ok()) {
+					if (copy_len == 0) {
+						copy_start = dw; // (an open copy ends right here: copy_continues checked it)
+					} else {
+						copy_joined++;
+					}
+					copy_len += size;
+					known_same = true;
 				} else {
+					flush_copy(); // (none open: copy_continues flushed it unless this packet joins it)
 					body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size);
 					if (m_compute_ring) {
 						body[body.size() - size] |= 2u;
+					} else if (identity) {
+						known_same = true;
 					}
-					if (body_count >= 1) {
+					if (body_count >= 1 && !identity) {
 						const size_t at = body.size() - size;
 						for (uint32_t i = 1; i < body_count; i++) {
 							body[at + 1 + i] = PatchSh(bptr[0] + (i - 1), bptr[i]);
@@ -8936,14 +9044,15 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		const bool same_seg = segs.size() == segs_before;
 		if (!same_seg && segs.back().held) {
 			held_open = true;
-		} else if (in_place || body.size() != body_before) {
+		} else if (in_place || known_same || body.size() != body_before) {
 			held_open = false;
 		}
 		if (in_place && (!same_seg || body.size() != body_before)) {
 			return fail(op, dw, RefuseWhy::InPlace); // a packet run in place has nothing of ours around it
 		}
-		const bool same = in_place || (same_seg && body.size() - body_before == size &&
-		                               std::memcmp(body.data() + body_before, dcb.data() + dw, size * 4u) == 0);
+		const bool same = in_place || (known_same && same_seg) ||
+		                  (same_seg && body.size() - body_before == size &&
+		                   std::memcmp(body.data() + body_before, dcb.data() + dw, size * 4u) == 0);
 		// The typed-base proof (SetTypedBaseElision) from what this packet put in the stream.
 		if (!proof_allowed || !same_seg || cond.active || held_open) {
 			physical_base_valid = false;
@@ -9008,6 +9117,10 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		}
 
 		dw += size;
+	}
+	flush_copy(); // KYTY_NATIVE_GPU_REGISTER_ONCE: the buffer's last packets, when they were a coalesced copy
+	if (copy_joined != 0) {
+		g_register_once_joined.fetch_add(copy_joined, std::memory_order_relaxed);
 	}
 	late_write_backs(static_cast<uint32_t>(dcb.size()));
 	if (cond.active && (!cond_clean() || dw != cond.end || !cond_close())) {

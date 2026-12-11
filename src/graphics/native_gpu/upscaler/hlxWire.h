@@ -48,4 +48,30 @@ struct WireDone {
 	uint32_t pad;
 };
 
+// HLX pipelining (dmorazasanchez's, his 0.1.3 snapshot 08b86013 and v0.1.5 b1fdfcc; beta/hlx-helper/vk/hlx_wire.h is his
+// helper-side copy). Only the helper's Vulkan route (vk/hlx_run_vulkan.inc, KYTY_HLX_BACKEND=vulkan) speaks these; its
+// D3D12 route and the in-process FSR 3.1 server do not, and send no note, so Kyty sends a kPrepMagic frame or a WireGo
+// only after a note showed the helper takes them (nativeUpscaler.cpp, g_prep_ok).
+// WireLayout.pad bit 0 (kLayoutWantSubmitted): a WireSubmitted note right after the helper submits a frame's job, before
+// it waits for it (KYTY_HLX_EARLY_RELEASE, and KYTY_HLX_PRERECORD's capability check). Bit 1 (kLayoutEarlyStart): the
+// helper may take kGoFenceMagic (KYTY_HLX_EARLY_START); it says so with status bit 1 in its notes.
+// kPrepMagic: a WireFrame the helper records but does not submit (KYTY_HLX_PRERECORD); a WireGo with kGoMagic and its id
+// submits it (cancel 1 drops it), one with kGoFenceMagic carries a sync_file (SCM_RIGHTS) the job waits for on the GPU.
+constexpr uint32_t kPrepMagic           = 0x3150484bu; // "KHP1"
+constexpr uint32_t kGoMagic             = 0x3147484bu; // "KHG1"
+constexpr uint32_t kGoFenceMagic        = 0x4647484bu; // "KHGF"
+constexpr uint32_t kSubmittedMagic      = 0x3153484bu; // "KHS1"
+constexpr uint32_t kLayoutWantSubmitted = 1u;
+constexpr uint32_t kLayoutEarlyStart    = 2u;
+struct WireSubmitted {
+	uint32_t magic;
+	int32_t  status; // bit 1: the helper takes kGoFenceMagic
+	uint64_t id;
+};
+struct WireGo {
+	uint32_t magic;
+	uint32_t cancel;
+	uint64_t id;
+};
+
 } // namespace NativeUpscaler::Wire

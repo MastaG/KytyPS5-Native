@@ -8112,6 +8112,30 @@ void TestTranslateFastSame() {
 		     t.SetTypedBaseElision(true);
 	     },
 	     true},
+	    // KYTY_NATIVE_GPU_REGISTER_ONCE's identity proof against registers the translator does patch: CB_TARGET_MASK
+	    // (0x08E), DB_Z_INFO / DB_STENCIL_INFO (0x010, 0x011), CB_COLOR0_INFO (0x31C), COMPUTE_STATIC_THREAD_MGMT_SE0/1/3
+	    // (0x216, 0x217, 0x21A), all in make_dcb's ranges; once on the copied path (its coalesced copy), once with direct runs.
+	    {"patched registers: target mask, PS5 overrides, no HTILE, CU clamp", false, true,
+	     [](Pm4Translator& t, TestOracle&) {
+		     t.SeedPs5Defaults();
+		     t.SetTargetMask(0x0000ffffu);
+		     t.SetPs5RegOverrides(true);
+		     t.SetDepthDebugMode(Pm4Translator::DepthDebugMode::NoHtile);
+		     t.SetComputeCuClamp({0x3fu, 0x3fu, 0u, 0x0fu});
+	     }},
+	    {"patched registers with labels and direct runs: no DCC, HiZ off, CU clamp", false, true,
+	     [](Pm4Translator& t, TestOracle& o) {
+		     o.plan = LabelOracle::Plan::Native;
+		     t.SeedPs5Defaults();
+		     t.SetNativeLabels(&o, kTrackerVa);
+		     t.SetFenceAddress(kFenceVa);
+		     t.SetDirectRuns(64);
+		     t.SetCompactRefs(true);
+		     t.SetCondExec(true);
+		     t.SetNoDcc(true);
+		     t.SetDepthDebugMode(Pm4Translator::DepthDebugMode::HizOff);
+		     t.SetComputeCuClamp({0u, 0xffu, 0u, 0u});
+	     }},
 	};
 	// KYTY_NATIVE_GPU_TYPED_BASE_ELISION=1 in the environment (the backend's switch, which this binary does not read
 	// otherwise) turns the elision on in every set-up, upstream's four included.
@@ -8123,13 +8147,14 @@ void TestTranslateFastSame() {
 	SetCpShadowValidation(kTestShadowVa);
 	uint32_t calls = 0, refused = 0;
 	for (const Config& c: configs) {
-		// [0] both off (the reference), [1] fast, [2] split, [3] both on.
-		constexpr int kModes = 4;
+		// [0] all off (the reference); bit 0 fast, bit 1 split, bit 2 KYTY_NATIVE_GPU_REGISTER_ONCE.
+		constexpr int kModes = 8;
 		TestOracle    oracles[kModes];
 		Pm4Translator modes[kModes];
 		for (int k = 0; k < kModes; k++) {
 			modes[k].SetTranslateFast((k & 1) != 0);
 			modes[k].SetTranslateSplit((k & 2) != 0);
+			modes[k].SetRegisterOnce((k & 4) != 0);
 			c.setup(modes[k], oracles[k]);
 			if (elision_env) {
 				modes[k].SetTypedBaseElision(true);
@@ -8156,9 +8181,9 @@ void TestTranslateFastSame() {
 					diff = "translator state";
 				}
 				if (diff != nullptr) {
-					std::fprintf(stderr, "TestTranslateFastSame: %s, call %u, fast %d split %d: %s differs\n", c.name, call, k & 1,
-					             (k >> 1) & 1, diff);
-					Check(false, "KYTY_NATIVE_GPU_TRANSLATE_FAST and _SPLIT give the same results and state");
+					std::fprintf(stderr, "TestTranslateFastSame: %s, call %u, fast %d split %d register-once %d: %s differs\n", c.name,
+					             call, k & 1, (k >> 1) & 1, (k >> 2) & 1, diff);
+					Check(false, "KYTY_NATIVE_GPU_TRANSLATE_FAST, _SPLIT and _REGISTER_ONCE give the same results and state");
 				}
 			}
 			calls++;
@@ -8181,9 +8206,12 @@ void TestTranslateFastSame() {
 	std::printf("TestTranslateFastSame: typed set-ups: %u typed SET_BASEs proven redundant, %u left out%s\n", proven, elided,
 	            elision_env ? " (KYTY_NATIVE_GPU_TYPED_BASE_ELISION=1: the elision on in every set-up)" : "");
 	Check(elided >= 200 && elided == proven, "TestTranslateFastSame's typed set-ups leave typed bases out");
-	std::printf("TestTranslateFastSame: %u calls (%u refused) the same with KYTY_NATIVE_GPU_TRANSLATE_FAST and _SPLIT in every "
-	            "combination\n",
+	std::printf("TestTranslateFastSame: %u calls (%u refused) the same with KYTY_NATIVE_GPU_TRANSLATE_FAST, _SPLIT and "
+	            "_REGISTER_ONCE in every combination\n",
 	            calls, refused);
+	std::printf("TestTranslateFastSame: %llu SET_*_REG packets joined a coalesced copy (KYTY_NATIVE_GPU_REGISTER_ONCE)\n",
+	            static_cast<unsigned long long>(Pm4Translator::RegisterOnceJoined()));
+	Check(Pm4Translator::RegisterOnceJoined() >= 100, "TestTranslateFastSame's copied-path set-ups coalesce register packets");
 }
 
 void RunAllCases();
@@ -8210,14 +8238,17 @@ int main() {
 	Libs::Graphics::NativeGpu::SetNativeIbValidation(true);
 	setenv("KYTY_NATIVE_GPU_CP_STATE", "0", 0);
 	TestTranslateFastSame();
-	// Every case four times: KYTY_NATIVE_GPU_TRANSLATE_FAST and _SPLIT off (the default), then in each other combination.
-	for (int mode = 0; mode < 4; mode++) {
+	// Every case eight times: KYTY_NATIVE_GPU_TRANSLATE_FAST, _SPLIT and _REGISTER_ONCE off (the default), then in each
+	// other combination.
+	for (int mode = 0; mode < 8; mode++) {
 		Pm4Translator::OverrideTranslateFastDefault(mode & 1);
 		Pm4Translator::OverrideTranslateSplitDefault((mode >> 1) & 1);
+		Pm4Translator::OverrideRegisterOnceDefault((mode >> 2) & 1);
 		RunAllCases();
 	}
 	Pm4Translator::OverrideTranslateFastDefault(-1);
 	Pm4Translator::OverrideTranslateSplitDefault(-1);
+	Pm4Translator::OverrideRegisterOnceDefault(-1);
 	std::puts("NativeGpuPm4TranslatorTests: all passed");
 	return 0;
 }

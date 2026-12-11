@@ -26,6 +26,18 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_shader_scan_tests)
 endif()
 
+# KYTY_RENDER_PRESET_SCALED's plan reader (upscaler/titleProfile.h StartupPresetReferenceHeight): header-only, CPU only.
+add_executable(native_upscaler_render_preset_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/RenderPresetReferenceTests.cpp"
+)
+target_include_directories(native_upscaler_render_preset_tests PRIVATE ${inc_headers})
+target_link_libraries(native_upscaler_render_preset_tests nlohmann_json::nlohmann_json)
+
+if(BUILD_TESTING)
+	add_test(NAME native_upscaler_render_preset COMMAND $<TARGET_FILE:native_upscaler_render_preset_tests>)
+	add_dependencies(kyty_tests native_upscaler_render_preset_tests)
+endif()
+
 # Mapping metadata and synchronization regressions run entirely on the CPU.
 find_package(Threads REQUIRED)
 add_executable(native_gpu_mapping_index_tests EXCLUDE_FROM_ALL
