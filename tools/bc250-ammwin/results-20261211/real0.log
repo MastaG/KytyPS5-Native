@@ -1,0 +1,17 @@
+scheduling policy: was 5, now 0 (0 = SCHED_OTHER)
+== real sizes, flush mode zap: window 24986 MiB, pool 6236 MiB, MemAvailable 11172 MiB ==
+  ok    pool created (no pages yet)
+  ok    window mapped
+  ok    one VMA
+  ok    390 MAPs of 16 MiB in one call, first use of every block: 632.3 ms (1.62 ms per block, allocation and zeroing included), installed 1596416, errno 0
+        MemAvailable now 4957 MiB
+  ok    one write to each of the 1596416 pages: 0 page faults, 23 ms
+  ok    the whole pool again as read-only aliases, blocks exist: 13.1 ms for 1596416 PTEs (8.2 ns per PTE)
+  ok    every alias page shows its pool page's value, 0 page faults
+  ok    the aliases are read-only
+  ok    pool allocated: 6236 MiB in 390 blocks
+  ok    780 UNMAPs in one call: 28.2 ms, cleared 3192832, flushes 780
+  ok    everything faults again
+  ok    one UNMAP of the whole empty window: 2.7 ms
+        munmap + close (frees the pool): 93 ms, MemAvailable 11192 MiB
+real sizes: 12 passed, 0 failed (totals)
