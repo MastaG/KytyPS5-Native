@@ -2312,7 +2312,7 @@ void Worker() {
 				if (avail >= 0 && avail < 200) {
 					std::lock_guard lock(g_up_note_mutex);
 					g_up_note = std::string(UpscalerName(static_cast<UpscalerKind>(g_upscaler.load()))) +
-					            " stopped: the system ran out of memory. Game FSR3 is running; select it again to retry.";
+					            " stopped: the system ran out of memory. The game's own upscaler is running; select it again to retry.";
 				}
 				g_hlx_healthy.store(false); // FSR3 runs again from the next invocation on
 				g_hlx_good.store(0);
@@ -2484,8 +2484,11 @@ const char* PresetName(Preset p) {
 	}
 }
 const char* UpscalerName(UpscalerKind u) {
-	// (The title's own upscaler: its FSR3, or its TAA for a taa_paths_v1 profile.)
-	return u == UpscalerKind::Hlx ? "HLX FSR 4" : u == UpscalerKind::HlxDlss ? "HLX DLSS (Model E)" : Prof().taa ? "Game TAA" : "Game FSR3";
+	// The title's own upscaler, whatever it is. What it is shows only where a usable profile says so: its TAA for a
+	// taa_paths_v1 profile, else the FSR3 passes the profile matched. Without a profile Kyty does not know.
+	if (u == UpscalerKind::Hlx) return "HLX FSR 4";
+	if (u == UpscalerKind::HlxDlss) return "HLX DLSS (Model E)";
+	return !Prof().usable ? "Game default" : Prof().taa ? "Game default (TAA)" : "Game default (FSR3)";
 }
 namespace {
 // The output height presets are relative to: HLX's chosen output resolution, else the title's (4K) output.

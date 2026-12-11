@@ -785,7 +785,7 @@ void DrawGameMenu(vk::Extent2D extent) {
                 ImGui::TextWrapped("Below 1920 x 1080 (the game's lowest built-in level) is experimental.");
             }
             if (s.output_h != 0 && s.upscaler == UpscalerKind::Game) {
-                ImGui::TextWrapped("Output %dp applies to HLX; the game's FSR3 always outputs at the game's resolution.", s.output_h);
+                ImGui::TextWrapped("Output %dp applies to HLX; the game's own upscaler outputs at the game's resolution.", s.output_h);
             } else if (s.output_h != 0 && level < 0) {
                 ImGui::TextWrapped("Output %dp needs a fixed preset; with the game's dynamic resolution HLX outputs at the game's resolution.",
                                    s.output_h);
