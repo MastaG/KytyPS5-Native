@@ -233,7 +233,9 @@ export const FLAG_TABS: FlagTab[] = [
         title: "Steam Controller (2026) grips",
         flags: [
           f("KYTY_STEAM_GRIP_HAPTICS", "Haptics on the grips", "On", "The game's haptics play on the grips"),
-          f("KYTY_STEAM_GRIP_GAIN", "Grip haptics level", "0.56", "The grips are about 5 dB louder than a DualSense's actuators: 0.56 is -5 dB", nums("0.25", "0.4", "0.56", "0.8", "1.0")),
+          // No row for KYTY_STEAM_GRIP_GAIN: the controller profile's "Haptics strength" is the one control for the
+          // grips' level (Controllers page); the variable is a calibration for testing. A line of it in an env file
+          // is kept and works, unlisted.
           f("KYTY_STEAM_GRIP_IDLE_OFF", "Grip audio off when idle", "On", "Turns the grips' audio mode off once quiet, on at the next sound. Off: on for the whole session"),
           f("KYTY_STEAM_GRIP_SPEAKER", "Pad speaker on the grips", "Off", "The game's controller speaker sound plays on the grips instead of the main output. A controller profile can set it per kind"),
           f("KYTY_STEAM_GRIP_SPEAKER_GAIN", "Pad speaker level", "1.0", "Level of the speaker sound on the grips (0-4)", nums("0.5", "1.0", "1.5", "2.0", "3.0")),

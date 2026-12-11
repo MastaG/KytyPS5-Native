@@ -11,7 +11,8 @@
 // Xbox pads, or one USB id), kept in ~/.config/KytyPS5-Native/controllers/<kind> and changed from the Home menu.
 //
 // File format, a line each (the menu writes it; it can be edited by hand while no game runs):
-//   vibration=30                     rumble and haptics strength in percent; absent: the global setting
+//   vibration=30                     rumble and haptics strength in percent; absent: the global setting (Steam
+//                                    Controllers: half of it, see kSteamVibrationShown)
 //   trigger_effects=66               adaptive trigger strength in percent (DualSense)
 //   speaker_volume=12                controller speaker volume in percent (DualSense; 100 is the PS5 slider's middle)
 //   trackpad_click=50                trackpad click feedback in percent (Steam Controller; absent: 100, 0: off)
@@ -46,6 +47,11 @@
 namespace Libs::Controller::PadProfiles {
 
 enum class Strength { Vibration, TriggerEffects, SpeakerVolume, TrackpadClick, Count };
+
+// Steam Controllers: the Home menu and the Decky plugin show the vibration line times this (a line of 50 shows as
+// 100%, 100 as 200%), and without a line their haptics and rumble play at the global setting divided by it, shown
+// as the global setting's percent (100% unless changed). The line keeps its meaning: percent of full strength.
+constexpr int kSteamVibrationShown = 2;
 
 // The kind a pad belongs to: "steam" (Valve, USB vendor 28DE), "dualsense" (SDL's PS5 type), "xbox" (SDL's Xbox 360
 // and Xbox One types), else "usb-vvvv-pppp".

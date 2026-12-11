@@ -959,6 +959,17 @@ void TestPerGameStrengths() {
 	s = read_file();
 	Check(has(s, "speaker_volume=42") && has(s, "PPSA07631.trackpad_click=200") && has(s, "PPSA99999.vibration=80"),
 	      "game lines were lost when the file was rewritten without a title");
+	// A Steam Controller's vibration line of 50 (shown as 100%) plays as before; without a line it plays at half the
+	// global setting (also shown as 100%). Other kinds and strengths keep the global setting.
+	Check(GetPadSettingScale(Setting::VibrationIntensity, 41) == 0.5f, "a steam vibration line of 50 changed");
+	Profiles::SetStrengthPercent(41, S::Vibration, -1);
+	Profiles::NotePad(42, 0x054c, 0x0ce6, SDL_GAMEPAD_TYPE_PS5);
+	Check(Profiles::StrengthPercent(41, S::Vibration) == -1 &&
+	          GetPadSettingScale(Setting::VibrationIntensity, 41) == GetSettingScale(Setting::VibrationIntensity) * 0.5f &&
+	          GetPadSettingScale(Setting::VibrationIntensity, 42) == GetSettingScale(Setting::VibrationIntensity) &&
+	          GetPadSettingScale(Setting::TriggerEffectIntensity, 41) ==
+	              GetSettingScale(Setting::TriggerEffectIntensity),
+	      "a steam pad without a vibration line did not play at half the global setting, or another kind changed");
 	Profiles::ResetForTests();
 	unsetenv("KYTY_PAD_PROFILES");
 	(void)std::system(("rm -rf " + dir).c_str());
