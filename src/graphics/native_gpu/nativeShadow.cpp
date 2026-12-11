@@ -10079,7 +10079,13 @@ private:
 	// StreamBegin, and FlipsAhead hands them to the host. The same switch as videoOut.cpp's (FlipAheadEnabled). Off by
 	// default: nothing is collected, so FlipsAhead and the cut before StreamBegin never run and the stream is handled as
 	// before the merge.
-	static bool FlipAheadOn() { return FlipAheadEnabled(); }
+	// Not while frame generation is on (checked per call, so it follows the menu's live switch): a flip copied ahead
+	// is marked done before its copy has run on the GPU, and the copy is ordered behind the native frame only by the
+	// kernel's implicit fence; with frame generation on, players saw artifacts with KYTY_FLIP_AHEAD=1 (2026-12-11,
+	// cause unconfirmed). Such flips take the at-interrupt path, whose completion waits for the copy.
+	static bool FlipAheadOn() {
+		return FlipAheadEnabled() && NativeUpscaler::FrameGen() == NativeUpscaler::FrameGenMode::Off;
+	}
 
 	// A flip's release has gone to the GPU and the frame it ends has nothing left to queue (its chain is ended): the
 	// host queues the flip's own GPU passes now, before this thread queues the next buffer, so they run right behind
