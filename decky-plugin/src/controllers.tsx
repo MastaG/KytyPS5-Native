@@ -6,7 +6,15 @@ import { useEffect, useState } from "react";
 import { PadProfile, getControllers, setController, toast } from "./api";
 import { Screen, Scroll } from "./page";
 
-export type Setting = { key: string; label: string; desc: string; unset: string; opts: [string, string][] };
+// shown: an option's label is its value times this (Steam Controller haptics: 2); the file keeps the value.
+export type Setting = {
+  key: string;
+  label: string;
+  desc: string;
+  unset: string;
+  opts: [string, string][];
+  shown?: number;
+};
 
 const pct = (...v: number[]): [string, string][] => v.map((n) => [String(n), n === 0 ? "Off" : `${n}%`]);
 const VIBRATION = (label: string): Setting => ({
@@ -16,6 +24,17 @@ const VIBRATION = (label: string): Setting => ({
   unset: "Default (global setting)",
   opts: pct(0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100),
 });
+// Steam Controllers: the haptics line is shown doubled, as in Kyty's Home menu (padProfiles.h kSteamVibrationShown).
+// The line keeps its meaning, percent of full strength: 50 shows as 100%, as strong as no line (half the global
+// setting, which is 100% unless changed); 100 shows as 200%.
+const STEAM_HAPTICS: Setting = {
+  key: "vibration",
+  label: "Haptics strength",
+  desc: "Haptics and rumble strength for these controllers; 200% is full strength",
+  unset: "Default (100%)",
+  opts: [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map((n): [string, string] => [String(n), n === 0 ? "Off" : `${n * 2}%`]),
+  shown: 2,
+};
 const SPEAKER: Setting = {
   key: "speaker_volume",
   label: "Speaker volume",
@@ -26,7 +45,7 @@ const SPEAKER: Setting = {
 // The rows of the Home menu's controller page, by kind, with its names.
 export const SETTINGS: Record<string, Setting[]> = {
   steam: [
-    VIBRATION("Haptics strength"),
+    STEAM_HAPTICS,
     {
       key: "grip_speaker",
       label: "Speaker on grips",
@@ -69,9 +88,12 @@ export const SETTINGS: Record<string, Setting[]> = {
   ],
 };
 export const settingsOf = (kind: string) => SETTINGS[kind] ?? [VIBRATION("Vibration strength")];
+// A value that is not an option (set by hand): as the file has it, or for a shown scale the percent shown.
+const handName = (s: Setting, value: string) =>
+  s.shown && /^\d+$/.test(value) ? `${Number(value) * s.shown}%` : value;
 export const optionsWith = (s: Setting, value: string): [string, string][] =>
-  value && !s.opts.some(([v]) => v === value) ? [...s.opts, [value, `${value} (set by hand)`]] : s.opts;
-export const valueName = (s: Setting, value: string) => s.opts.find(([v]) => v === value)?.[1] ?? value;
+  value && !s.opts.some(([v]) => v === value) ? [...s.opts, [value, `${handName(s, value)} (set by hand)`]] : s.opts;
+export const valueName = (s: Setting, value: string) => s.opts.find(([v]) => v === value)?.[1] ?? handName(s, value);
 
 export const kindName = (kind: string) =>
   ({ steam: "Steam Controllers", dualsense: "DualSense controllers", xbox: "Xbox controllers" })[kind] ??

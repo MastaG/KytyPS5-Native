@@ -1476,6 +1476,9 @@ void DrawGameMenu(vk::Extent2D extent) {
             const int   every   = title ? Profiles::StrengthPercentIn(state.pad, StrengthOf(r), false) : -1;
             const int   percent = own >= 0 ? own : every;
             const char* from    = own < 0 && every >= 0 ? "All games: " : "";
+            // A Steam Controller's haptics line is shown doubled (padProfiles.h kSteamVibrationShown); its Default,
+            // half the global setting, then shows as the global setting's percent like the other kinds' Default.
+            const int   shown   = r == PadRow::Vibration && kind == "steam" ? Profiles::kSteamVibrationShown : 1;
             char        text[64];
             if (percent < 0) {
                 std::snprintf(text, sizeof(text), "< Default (%d%%) >",
@@ -1485,7 +1488,7 @@ void DrawGameMenu(vk::Extent2D extent) {
             } else if (percent == 0) {
                 std::snprintf(text, sizeof(text), "< %sOff >", from);
             } else {
-                std::snprintf(text, sizeof(text), "< %s%d%% >", from, percent);
+                std::snprintf(text, sizeof(text), "< %s%d%% >", from, percent * shown);
             }
             return std::string(text);
 		};

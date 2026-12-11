@@ -462,6 +462,10 @@ float GetPadSettingScale(Setting setting, int pad_id) {
 		if (const int percent = PadProfiles::StrengthPercent(pad_id, strength); percent >= 0) {
 			return static_cast<float>(percent) / 100.0f;
 		}
+		// A Steam Controller without a vibration line: half the global setting, the menu's 100% (padProfiles.h).
+		if (setting == Setting::VibrationIntensity && PadProfiles::PadKind(pad_id) == "steam") {
+			return GetSettingScale(setting) / static_cast<float>(PadProfiles::kSteamVibrationShown);
+		}
 	}
 	return GetSettingScale(setting);
 }
