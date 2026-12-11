@@ -4271,8 +4271,14 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			}
 		}
 	} bucket_bounds {this, fast && m_compact_refs};
+	// KYTY_NATIVE_GPU_TRANSLATE_FAST: whether this call set any bucket. The bits are all 0 after the clear above, so a
+	// call that set none needs no scan of the 1536 words at the end: its list is empty and its bounds stay as they are.
+	// (Written where add_buckets runs: the walk's thread, or the helper with KYTY_NATIVE_GPU_TRANSLATE_SPLIT, which also
+	// runs finish_refs or is joined before it runs.)
+	bool buckets_set = false;
 	// Compact refs: the buckets of [addr, addr + size) (size 0: one byte).
 	auto add_buckets = [&](uint64_t addr, uint64_t size) {
+		buckets_set = true;
 		const uint64_t first = addr >> kBucketShift;
 		const uint64_t last  = (addr + (size != 0 ? size : 1) - 1) >> kBucketShift;
 		if (fast && first <= last && last < kLowBuckets) {
@@ -4435,7 +4441,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				size_t                        n       = 0;
 				const uint64_t*               bits_at = m_bucket_bits.data();
 				static_assert(kWords % 8 == 0);
-				for (size_t w = 0; w < kWords; w += 8) {
+				for (size_t w = 0; buckets_set && w < kWords; w += 8) {
 					const uint64_t* p = bits_at + w;
 					if ((p[0] | p[1] | p[2] | p[3] | p[4] | p[5] | p[6] | p[7]) == 0) {
 						continue;
