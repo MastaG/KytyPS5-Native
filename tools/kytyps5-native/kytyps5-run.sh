@@ -565,6 +565,32 @@ if shipped and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset
     preset = E.get('KYTY_UPSCALE_PRESET', '') if hlx_run else user_preset
     if preset not in fixed: preset = 'quality'
     patch = os.path.join(os.path.dirname(shipped), rp['patch'].replace('<preset>', preset)) if rp.get('patch') else ''
+    # KYTY_RENDER_PRESET_SCALED=1 (env file; off by default): with HLX at an output below 4K (KYTY_UPSCALE_OUTPUT 1800 or
+    # 1440), PPSA38500's preset renders at its size for that output instead of for 4K (quality at 1440: 1664x936, not
+    # 2560x1440). The plan comes from title-profiles/gta-render-preset.py (dmorazasanchez's generator, his fork 7cd7f8f1e;
+    # at 2160 it writes the shipped plans' bytes) into $CONFIG/render-presets (one file per preset and height, rewritten);
+    # Kyty reads its render_preset_reference_height (PresetLevelFor, HLX's output). A render size above the 2560x1440
+    # the title's own render-memory budget holds (dlaa at 1800) keeps the shipped plan, as without the switch.
+    out_req = E.get('KYTY_UPSCALE_OUTPUT', '').lower().removesuffix('p')
+    gen = os.path.join(os.path.dirname(shipped), 'gta-render-preset.py')
+    if E.get('KYTY_RENDER_PRESET_SCALED') == '1' and hlx_run and out_req in ('1800', '1440') and os.path.isfile(gen) \
+            and os.path.basename(shipped).startswith('PPSA38500-'):
+        dest = os.path.join(config, 'render-presets', 'PPSA38500-render-%s-%sp.json' % (preset, out_req))
+        try:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            sizes = subprocess.run([sys.executable, '-I', gen, preset, out_req, dest], capture_output=True, text=True,
+                                   timeout=30, check=True).stdout.split()
+            rw, rh = (int(v) for v in sizes[0].split('x'))
+            if rw * rh <= 2560 * 1440 and rh <= 1440:
+                patch = dest
+                export('KYTY_RENDER_PRESET_SCALED', '1', force=True)
+                print('kytyps5-run: render preset %s at %dx%d for HLX output %sp (KYTY_RENDER_PRESET_SCALED)' % (preset, rw, rh, out_req),
+                      file=sys.stderr)
+            else:
+                print('kytyps5-run: %s at output %sp renders %dx%d, above the title\'s 2560x1440 budget: the shipped plan stays'
+                      % (preset, out_req, rw, rh), file=sys.stderr)
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
+            print('kytyps5-run: render preset plan for output %sp not generated (%s): the shipped plan stays' % (out_req, e), file=sys.stderr)
     plan = load(patch) if patch else None
     if isinstance(plan, dict):
         exe = executable()
@@ -598,7 +624,8 @@ export('KYTY_MENU_RENDER_DEFAULT', render_default, force=True)
 export('KYTY_MENU_OUTPUT_GAME', ','.join(h for h in out_game if h != '2160'), force=True)
 # HLX output below 4K is offered only where the render size comes from a mapped table (Ghost of Yotei): with startup
 # render patches (GTA VI) KYTY_UPSCALE_OUTPUT=1440 reaches the settings but HLX's output region stays 3840x2160
-# (ISSUES.md, GTA VI render presets 2026-12-11, run 01:33), so the menu does not offer it there.
+# (ISSUES.md, GTA VI render presets 2026-12-11, run 01:33), so the menu does not offer it there. KYTY_RENDER_PRESET_SCALED=1
+# in the env file (render presets, above) is meant to fix that; not measured yet, so the menu still does not offer it.
 # A profile maps a table with runtime.resolution_controller {"kind": "level_table_override"} (titleProfile.h); Ghost of
 # Yotei's table is built in. A profile with neither (Wolverine's) leaves the render size to the game: HLX keeps 4K.
 rc = (((load(shipped) or {}).get('runtime') or {}).get('resolution_controller') or {}) if shipped else {}

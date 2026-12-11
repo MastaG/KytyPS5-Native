@@ -779,9 +779,13 @@ bool InitDevice(const Snapshot& s) {
 		// The composite route: the TAA's output is render-sized, so the target above never applies. HLX's output there is
 		// the composite's scene, whose bicubic stretch takes it to the display: KYTY_UPSCALE_OUTPUT 1440 / 1800 sizes it
 		// (HLX 1080p -> 1440p, the title's composite -> 4K), at the display's aspect ratio.
+		// KYTY_RENDER_PRESET_SCALED=1 with a plan made for this very output height (taa_preset_reference_height == h): a
+		// render size equal to it is that output's DLAA, so HLX's output takes the height too (dmorazasanchez's TargetSize,
+		// 7cd7f8f1e's tree); otherwise only a render size below it does, as before.
 		if (fixed && i == kOutput && GetMode() == Mode::Hlx && CompositeRouteWanted()) {
-			const int h = TargetHeight(static_cast<UpscalerKind>(g_upscaler.load()), g_output_h.load());
-			if (h < 2160 && static_cast<uint32_t>(h) > level.second) {
+			const int  h       = TargetHeight(static_cast<UpscalerKind>(g_upscaler.load()), g_output_h.load());
+			const bool for_out = Prof().taa_startup_presets && Prof().taa_preset_reference_height == h;
+			if (h < 2160 && (static_cast<uint32_t>(h) > level.second || (for_out && static_cast<uint32_t>(h) == level.second))) {
 				r.w = out_h != 0 ? static_cast<uint32_t>(static_cast<uint64_t>(out_w) * static_cast<uint32_t>(h) / out_h)
 				                 : static_cast<uint32_t>(h) * 16u / 9u;
 				r.h = static_cast<uint32_t>(h);
@@ -2809,7 +2813,10 @@ int PresetLevelFor(Preset p, int target_h) {
 	// A startup render patch fixes the render size against the title's 4K output (the profile's levels: quality 10,
 	// balanced 12, performance 15), whatever HLX's output: measured from KYTY_UPSCALE_OUTPUT's height instead, the
 	// level is not the patched render size and the composite route never runs (performance at 1440 = 1280x720).
-	if (Prof().taa_startup_presets) target_h = 2160;
+	// KYTY_RENDER_PRESET_SCALED=1: a plan made for HLX's output height (gta-render-preset.py) says which output its render
+	// size is relative to (taa_preset_reference_height, StartupPresetReferenceHeight; 2160 for the shipped plans), and the
+	// level is measured against that: the same grid the generator picked the render size from (dmorazasanchez, 7cd7f8f1e).
+	if (Prof().taa_startup_presets) target_h = Prof().taa_preset_reference_height;
 	double ratio = 0;
 	switch (p) {
 		case Preset::Dlaa: ratio = 1.0; break;

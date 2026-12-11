@@ -86,6 +86,9 @@ struct TitleProfile {
 	bool     taa_display_mirror_x = false; // final composite reverses X; FG's colour, guides and jitter use display coordinates
 	bool     taa_startup_presets = false; // the launcher applied the profile's render constants before title initialization
 	bool     taa_has_startup_presets = false; // the profile has render presets (applied at start when HLX runs)
+	// KYTY_RENDER_PRESET_SCALED=1: the output height the startup plan's render size was chosen for (its
+	// render_preset_reference_height, StartupPresetReferenceHeight). 2160 otherwise: the shipped plans' 4K output.
+	int      taa_preset_reference_height = 2160;
 	uint64_t taa_composite_hash = 0; // optional lower-resolution scene/UI composite to replace with HLX's output
 	Path     taa_composite_scene;
 	// upscale_composite kind "table_bicubic_v1" (the open-world title): the composite reads its scene T# from a table
@@ -216,6 +219,36 @@ inline float JFloat(const Json* v, float def) {
 	return v != nullptr && v->is_number() ? v->get<float>() : def;
 }
 
+// The output height a startup render-preset plan (KYTY_RENDER_PRESET_PATCH) was made for: its
+// "render_preset_reference_height" (1080, 1440, 1800 or 2160), else the " -> HLX <w>x<h>" ending of its first mod's name
+// (beta/title-profiles/gta-render-preset.py writes both; the shipped PPSA38500-render-*.json name 3840x2160), else 2160.
+// After dmorazasanchez's StartupPresetReferenceHeight (his fork, 7cd7f8f1e). A plan that cannot be read: 2160.
+inline int StartupPresetReferenceHeight(const char* path) {
+	std::ifstream in(path);
+	if (!in) return 2160;
+	const Json plan = Json::parse(in, nullptr, false);
+	if (!plan.is_object()) return 2160;
+	uint64_t explicit_h = 0;
+	if (JU64(JGet(&plan, "render_preset_reference_height"), &explicit_h) &&
+	    (explicit_h == 1080 || explicit_h == 1440 || explicit_h == 1800 || explicit_h == 2160)) {
+		return static_cast<int>(explicit_h);
+	}
+	const Json* mods = JGet(&plan, "mods");
+	if (mods != nullptr && mods->is_array() && !mods->empty()) {
+		const std::string name = JStr(JGet(&(*mods)[0], "name"));
+		for (const int h: {1080, 1440, 1800, 2160}) {
+			if (name.ends_with(" -> HLX " + std::to_string(h * 16 / 9) + "x" + std::to_string(h))) return h;
+		}
+	}
+	return 2160;
+}
+// KYTY_RENDER_PRESET_SCALED=1 (off by default; kytyps5-run.sh sets it with a plan it generated for HLX's output height):
+// the startup plan's own reference height counts (PresetLevelFor, the composite route's HLX output). Off: 2160, as before.
+inline bool RenderPresetScaledOn() {
+	const char* v = std::getenv("KYTY_RENDER_PRESET_SCALED");
+	return v != nullptr && v[0] == '1';
+}
+
 // runtime.taa: {"shader_hash": "0x..", "color": [ud, off...], "depth": [...], "motion": [...], "output": [...],
 //               "jitter": {"path": [...], "units": "uv"|"pixels", "sign": [x, y]}, "motion_vectors": "uv_current_minus_previous",
 //               "formats": {"color": 71, ...}, "camera": {"near":, "far":, "fov":}, "hlx_flags": n}
@@ -306,6 +339,7 @@ inline TitleProfile LoadTaaBlock(TitleProfile p, const Json* r, bool static_rout
 	const char* preset_plan = std::getenv("KYTY_RENDER_PRESET_PATCH");
 	p.taa_startup_presets = preset_plan != nullptr && *preset_plan != '\0' &&
 	                        JGet(t, "startup_render_presets") != nullptr;
+	if (p.taa_startup_presets && RenderPresetScaledOn()) p.taa_preset_reference_height = StartupPresetReferenceHeight(preset_plan);
 	if (const Json* composite = JGet(t, "upscale_composite"); composite != nullptr && JStr(JGet(composite, "kind")) == "scene_ui_bicubic_v1") {
 		const std::string hash = JStr(JGet(composite, "shader_hash"));
 		if (!hash.empty() && JPath(JGet(composite, "scene"), &p.taa_composite_scene)) {
