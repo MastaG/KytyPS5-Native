@@ -25,6 +25,7 @@
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/directPresent.h"
+#include "graphics/presentation/postFx.h"
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
 #include "libs/errno.h"
@@ -2350,7 +2351,7 @@ bool FlipQueue::TryDirect(uint64_t request_id, bool complete_follows) {
 	// port, no flip master or slave, no headset image or other port composed over it, no colour change.
 	if (slot.pixmap == 0 || !cfg->buffers[r.index].Occupied() || cfg->buffers[r.index].data_address != slot.address ||
 	    cfg->bus != VIDEO_OUT_BUS_TYPE_MAIN || cfg->master != nullptr || cfg->slave_count != 0 || r.group != r.id ||
-	    g_headset_mirror.load(std::memory_order_relaxed) || !m_side_shown.empty() || cfg->gamma != 1.0f ||
+	    g_headset_mirror.load(std::memory_order_relaxed) || !m_side_shown.empty() || cfg->gamma != 1.0f || Graphics::PostFx::Active() ||
 	    (cfg->output_mode != VIDEO_OUT_OUTPUT_MODE_DEFAULT && cfg->output_mode != VIDEO_OUT_OUTPUT_MODE_119_88HZ) ||
 	    !m_direct->WindowIs(slot.width, slot.height)) {
 		return false;

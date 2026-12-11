@@ -358,11 +358,14 @@ try:
     with open(menu, encoding='utf-8') as f:
         for line in f:
             k, _, v = line.strip().partition('=')
-            if k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET') and v and not E.get(k):
+            if (k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET') or k.startswith('KYTY_POSTFX_')) and v and not E.get(k):
                 export(k, v)
                 if k == 'KYTY_UPSCALER': user_upscaler = v
                 if k == 'KYTY_UPSCALE_PRESET': user_preset = v
 except OSError: pass
+# Post-processing's colour LUT (KYTY_POSTFX_LUT): $CONFIG/lut/<title id>.cube when there is one and nothing above named one.
+lut = os.path.join(config, 'lut', title + '.cube')
+if os.path.isfile(lut): export('KYTY_POSTFX_LUT', lut)
 try: version = json.loads(sys.argv[1]).get('contentVersion', '')
 except ValueError: version = ''
 _exe = []
