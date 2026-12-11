@@ -11,6 +11,7 @@
 #include "common/subsystems.h"
 #include "common/systemInfo.h"
 #include "common/threads.h"
+#include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/window.h"
 #include "kernel/fileSystem.h"
@@ -26,6 +27,7 @@
 #include "loader/runtimeLinker.h"
 #include "loader/systemContent.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <thread>
@@ -136,7 +138,14 @@ static void Execute(const std::filesystem::path& game_patch) {
 		Common::Singleton<Loader::RuntimeLinker>::Instance()->Execute(game_patch);
 	}).detach();
 	Libs::Graphics::WindowRun();
-	std::quick_exit(0);
+	// 0, or after Restart game in the in-game menu the launch wrapper's restart status (it starts the game again).
+	const int status = Libs::Graphics::GameExitStatus();
+	if (status != 0) {
+		Log::WriteToConsoleAndLog(
+		    fmt::format("Restart game: exit status {}, the launch wrapper starts the game again\n", status));
+		std::fflush(nullptr);
+	}
+	std::quick_exit(status);
 }
 
 void Run(const RunOptions& options) {

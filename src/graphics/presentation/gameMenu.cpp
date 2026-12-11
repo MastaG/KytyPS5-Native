@@ -37,7 +37,7 @@ namespace Libs::Graphics {
 
 namespace {
 
-enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Graphics, Picture, Controllers, Pad, PadMapping, ConfirmExit };
+enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Graphics, Picture, Controllers, Pad, PadMapping, ConfirmExit, ConfirmRestart };
 
 enum MainItem : int {
 	ItemResume,
@@ -47,6 +47,7 @@ enum MainItem : int {
 	ItemPicture,
 	ItemCheats,
 	ItemControllers,
+	ItemRestart, // only when the launch wrapper offers a restart (RestartExitCode()); skipped otherwise
 	ItemExit,
 	MainItemCount
 };
@@ -71,6 +72,7 @@ PadRows ReadPadRows() {
 // output resolution: choices for the next start (the title sizes its frame for them at boot), written to the menu
 // file; shown when the title offers more than its own size (UpscalingItems).
 enum UpscalingItem : int { UpItemUpscaler, UpItemSharpness, UpItemFrameGen, UpItemFlipRate, UpItemRenderMode, UpItemRenderValue, UpItemRender, UpItemOutput, UpItemHlxBackend, UpItemBack };
+// The Exit and Restart confirm pages: the action, Cancel.
 enum ConfirmItem : int { ConfirmExitGame, ConfirmCancel, ConfirmItemCount };
 // Picture page (post-processing, presentation/postFx.h): the values in PostFx::Value's order, then Reset and Back.
 enum PictureItem : int { PicSharpen, PicDeband, PicSaturation, PicVibrance, PicContrast, PicGamma, PicBrightness, PicLut, PicReset, PicBack, PicItemCount };
@@ -621,8 +623,8 @@ int ItemCount(Page page) {
     if (page == Page::Controllers) {
         return ReadPadRows().Count();
     }
-    return page == Page::ConfirmExit ? static_cast<int>(ConfirmItemCount) :
-                                      static_cast<int>(MainItemCount);
+    return page == Page::ConfirmExit || page == Page::ConfirmRestart ? static_cast<int>(ConfirmItemCount) :
+                                                                      static_cast<int>(MainItemCount);
 }
 
 // The player after (step 1) or before (-1) `player` (-1: none), skipping the keyboard's own player.
@@ -1115,6 +1117,9 @@ void Activate(const MenuState& state) {
                 SetState({Page::Cheats, 0});
                 break;
 			case ItemControllers: SetState({Page::Controllers, 0}); break;
+			case ItemRestart:
+				if (RestartExitCode() != 0) SetState({Page::ConfirmRestart, ConfirmExitGame});
+				break;
 			case ItemExit: SetState({Page::ConfirmExit, ConfirmExitGame}); break;
 			default: break;
 		}
@@ -1187,6 +1192,18 @@ void Activate(const MenuState& state) {
         }
         return;
     }
+	if (state.page == Page::ConfirmRestart) {
+		// The same way out as Exit game (the window loop ends, Kyty exits through its normal path), with the
+		// wrapper's restart status; no exit marker, so no exit video.
+		if (state.selected == ConfirmExitGame) {
+			SetState({});
+			MarkUserRestart();
+			LeaveGame();
+		} else {
+			SetState({Page::Main, ItemRestart});
+		}
+		return;
+	}
 	if (state.selected == ConfirmExitGame) {
 		SetState({});
         MarkUserExit();
@@ -1232,6 +1249,8 @@ void Back(const MenuState& state) {
     }
     if (state.page == Page::Cheats) {
         SetState({Page::Main, ItemCheats});
+    } else if (state.page == Page::ConfirmRestart) {
+        SetState({Page::Main, ItemRestart});
     } else {
 	    SetState(state.page == Page::ConfirmExit ? MenuState {Page::Main, ItemExit} : MenuState {});
     }
@@ -1246,6 +1265,9 @@ bool Navigate(int up_down, int left_right, bool accept, bool back) {
 	if (up_down != 0) {
 		const int count = ItemCount(state);
 		state.selected  = (state.selected + up_down + count) % count;
+		if (state.page == Page::Main && state.selected == ItemRestart && RestartExitCode() == 0) {
+			state.selected = (state.selected + up_down + count) % count; // no row without the wrapper's restart
+		}
 		SetState(state);
 	} else if (left_right != 0 && state.page == Page::Main && state.selected == ItemMonitoring) {
 		StepMonitoring(left_right);
@@ -1439,6 +1461,9 @@ void DrawGameMenu(vk::Extent2D extent) {
 			std::snprintf(pads, sizeof(pads), "%d connected", Libs::Controller::PadList(nullptr, 0));
 			row(ItemControllers, "Controllers", pads);
 		}
+		if (RestartExitCode() != 0) {
+			row(ItemRestart, "Restart game", nullptr);
+		}
 		row(ItemExit, "Exit game", nullptr);
     } else if (state.page == Page::Picture) {
 		using PostFx::Value;
@@ -1504,7 +1529,17 @@ void DrawGameMenu(vk::Extent2D extent) {
                     HlxBackendNext() == "vulkan" ? "< Vulkan >" : "< D3D12 (default, faster) >");
             }
             row(at(UpItemBack), "Back", nullptr);
-            if (const std::string note = UpscalingNote(UpscalingItemAt(state.selected)); !note.empty()) {
+            const UpscalingItem selected_item = UpscalingItemAt(state.selected);
+            std::string         note          = UpscalingNote(selected_item);
+            // A row marked (next start): Restart game (Main page) is the way to it now. Text only.
+            const bool next_start = selected_item == UpItemRender || selected_item == UpItemOutput ||
+                                    selected_item == UpItemHlxBackend ||
+                                    ((selected_item == UpItemRenderMode || selected_item == UpItemRenderValue) &&
+                                     at(UpItemRenderMode) < static_cast<int>(items.size()) && !RrViewNow().live);
+            if (next_start && RestartExitCode() != 0) {
+                note += note.empty() || note.back() == ' ' ? "Restart game applies it now." : " Restart game applies it now.";
+            }
+            if (!note.empty()) {
                 ImGui::PushFont(nullptr, 16.0f * scale);
                 ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
                 ImGui::TextWrapped("%s", note.c_str());
@@ -1940,6 +1975,16 @@ void DrawGameMenu(vk::Extent2D extent) {
 		ImGui::TextWrapped("Left / Right: change. Default: the input settings' mapping. L2 / R2 at a percentage: a "
 		                   "button gives that pull, a trigger is scaled to it. Saved at once.");
 		ImGui::PopFont();
+	} else if (state.page == Page::ConfirmRestart) {
+		ImGui::TextUnformatted("Restart the game?");
+		ImGui::TextDisabled("Unsaved progress is lost.");
+		ImGui::PushFont(nullptr, 16.0f * scale);
+		ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+		ImGui::TextWrapped("The game closes and starts again with the choices marked (next start).");
+		ImGui::PopStyleColor();
+		ImGui::PopFont();
+		row(ConfirmExitGame, "Restart game", nullptr);
+		row(ConfirmCancel, "Cancel", nullptr);
 	} else {
 		ImGui::TextUnformatted("Exit the game?");
 		ImGui::TextDisabled("Progress the game has not saved is lost.");
