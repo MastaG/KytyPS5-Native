@@ -379,7 +379,7 @@ struct EngineState {
 	bool                  active = false;
 	uint64_t              base   = 0;
 	uint64_t              size   = 0;
-	std::string           status = "Off (KYTY_GRAPHICS_SETTINGS not set)";
+	std::string           status = "Off";
 	std::string           last_action;
 	std::filesystem::path config_path;
 	std::filesystem::path status_path;
@@ -985,14 +985,12 @@ void Initialize(Program* main_program) {
 	g_flips.store(0, std::memory_order_relaxed);
 	Bump();
 
-	const char* cfg = std::getenv("KYTY_GRAPHICS_SETTINGS");
-	if (cfg == nullptr || cfg[0] == '\0') {
-		return; // off: nothing of the game is read or written
-	}
-	std::error_code ec;
-	if (!std::filesystem::is_regular_file(cfg, ec)) {
-		g_state.status = std::string("Off: settings file ") + cfg + " not found";
-		::printf("[GraphicsSettings] %s\n", g_state.status.c_str());
+	// KYTY_GRAPHICS_SETTINGS names the settings file; "0" or "off" turns the feature off. Unset: the per-title default
+	// file below, created as {} (read only) for a title that has a settings table.
+	const char* env = std::getenv("KYTY_GRAPHICS_SETTINGS");
+	const bool  env_set = env != nullptr && env[0] != '\0';
+	if (env_set && (std::strcmp(env, "0") == 0 || Common::EqualNoCase(env, "off"))) {
+		g_state.status = "Off (KYTY_GRAPHICS_SETTINGS=" + std::string(env) + ")";
 		return;
 	}
 	std::string title_id, version;
@@ -1014,13 +1012,29 @@ void Initialize(Program* main_program) {
 		::printf("[GraphicsSettings] %s\n", g_state.status.c_str());
 		return;
 	}
+	std::error_code ec;
+	if (env_set) {
+		g_state.config_path = env;
+		g_state.status_path = std::string(env) + ".status.json";
+	} else {
+		const char* home    = std::getenv("HOME");
+		const auto  dir     = std::filesystem::path(home != nullptr ? home : ".") / ".config" / "KytyPS5-Native" / "graphics";
+		g_state.config_path = dir / (std::string(kTitleId) + ".graphics.json");
+		if (!std::filesystem::exists(g_state.config_path, ec)) {
+			std::filesystem::create_directories(dir, ec);
+			std::ofstream(g_state.config_path) << "{}\n";
+		}
+	}
+	if (!std::filesystem::is_regular_file(g_state.config_path, ec)) {
+		g_state.status = "Off: settings file " + g_state.config_path.string() + " not found";
+		::printf("[GraphicsSettings] %s\n", g_state.status.c_str());
+		return;
+	}
 	for (const auto& d: Catalog()) {
 		Setting st;
 		st.def = &d;
 		g_state.settings.push_back(std::move(st));
 	}
-	g_state.config_path = cfg;
-	g_state.status_path = std::string(cfg) + ".status.json";
 	if (std::string why; !LoadConfig(g_state.config_path, g_state, &why)) {
 		g_state.settings.clear();
 		g_state.status = "Off: " + why;
@@ -1035,7 +1049,8 @@ void Initialize(Program* main_program) {
 	for (const auto& st: g_state.settings) {
 		overrides += st.has_override ? 1 : 0;
 	}
-	::printf("[GraphicsSettings] active for GTA VI, %zu settings, %zu set in %s\n", g_state.settings.size(), overrides, cfg);
+	::printf("[GraphicsSettings] active for GTA VI, %zu settings, %zu set in %s\n", g_state.settings.size(), overrides,
+	         g_state.config_path.c_str());
 	g_active.store(true, std::memory_order_release);
 	g_needs_work.store(true, std::memory_order_release);
 }
