@@ -258,12 +258,6 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_NET_OFFLINE_ISOLATE", "Isolate offline games", "Off", "While the network is set as not connected, the game cannot reach outside the PC"),
         ],
       },
-      {
-        title: "Save data",
-        flags: [
-          f("KYTY_SAVEDATA_TRANSACTIONS", "Save transactions", "Off", "A cancelled save restores the copy taken before it"),
-        ],
-      },
     ],
   },
   {

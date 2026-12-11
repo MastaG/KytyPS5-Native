@@ -496,7 +496,6 @@ These act only while a title plays a video; the defaults are on (see [Always-on 
 | Switch | Default | Effect | From | Note |
 |---|---|---|---|---|
 | `KYTY_NET_OFFLINE_ISOLATE=1` | off, once | while the network is configured as not connected: external DNS fails, wildcard binds narrowed to 127.0.0.1, non-loopback connect/send fail, no host network info | Teo (KytyPS5-Native `7fac0a29`) via MastaG `469f70b84`; dev `87c39662a`, `e1c2e0b9b` | which titles need or tolerate it: unknown |
-| `KYTY_SAVEDATA_TRANSACTIONS=1` | off | writes land in the save; Prepare copies it aside, a cancel swaps the copy back | beta fork, via MastaG `e3bde508` | title default for PPSA38500 and its two regional ids |
 | `KYTY_LOG_SAVEDATA=1` | off | traces mounts, prepares, commits, cancels, unmounts | MastaG (superkeka#72); pr-ports `7dc3c08df` | |
 
 ### Logging
