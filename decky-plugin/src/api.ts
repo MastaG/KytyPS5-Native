@@ -132,10 +132,6 @@ export interface GameInfo {
   postfx: Record<string, string>;
   postfx_env: Record<string, string>;
   postfx_lut: boolean;
-  // Audio reflections (AudioPropagation): "default" (off) or the level in percent, from the menu file; the env file's lines.
-  reflections_supported?: boolean;
-  reflections?: string;
-  reflections_env?: Record<string, string>;
   // GTA VI graphics settings: that title, with a Kyty that has the engine.
   graphics_supported: boolean;
   preset_versions: string[];
@@ -264,7 +260,6 @@ export const setGraphicsValue = callable<[titleId: string, key: string | null, v
 // key null: every KYTY_POSTFX_ line of the game (Reset); value null or neutral: no line.
 export const setPostfx = callable<[titleId: string, key: string | null, value: number | null], Result>("set_postfx");
 // "default": off (no line); "50", "100", "150": on at that level.
-export const setAudioReflections = callable<[titleId: string, level: string], Result>("set_audio_reflections");
 export const setUpscalerSharpness = callable<[titleId: string, sharpness: string], Result>("set_upscaler_sharpness");
 export const setUpscaleOutput = callable<[titleId: string, output: string], Result>("set_upscale_output");
 export const setUpscalePreset = callable<[titleId: string, preset: string], Result>("set_upscale_preset");
