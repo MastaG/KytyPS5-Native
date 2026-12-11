@@ -8,7 +8,9 @@
 # with exit 1: the game starts anyway and the next start tries again. KYTYPS5_HLX_DLSS_AUTO=0 turns that off.
 # By hand, with HelixSR's questions: `kytyps5-native --setup-helix-dlss` (package) or the AppImage's
 # --setup-helix-dlss; other arguments go to helixsr-setup.sh. The result goes where kytyps5-run.sh's HLX home
-# expects it: ${XDG_DATA_HOME:-~/.local/share}/KytyPS5-Native/hlx/dlls/hlx-dlss/helixsr.dll (+ helixsr.ini)
+# expects it: ${XDG_DATA_HOME:-~/.local/share}/KytyPS5-Native/hlx/dlls/hlx-dlss/helixsr.dll (+ helixsr.ini, and
+# HelixSR's helixsr_setup.json: what was built, read by kytyps5-run.sh). With --vulkan (and --rebuild when built
+# already) HelixSR also builds its Vulkan kernels, for KYTY_HLX_BACKEND=vulkan; kytyps5-run.sh asks for that by itself.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 SHARE=${XDG_DATA_HOME:-$HOME/.local/share}/KytyPS5-Native
@@ -16,6 +18,12 @@ DEST=$SHARE/hlx/dlls/hlx-dlss
 AUTO=0 STATUS= shim=
 TITLE='Setting up HLX DLSS (one time)'
 NOTE='This happens once. The game starts by itself when it is done.'
+VULKAN=0
+case " $* " in *" --vulkan "*)
+	VULKAN=1
+	TITLE='Building HLX DLSS for Vulkan (one time)'
+	NOTE='About 25 minutes on a BC-250. The game starts by itself when it is done.' ;;
+esac
 
 # The progress screen's file: whole lines, written by rename so the screen never reads half of it.
 status() {   # status STATE PERCENT TEXT [NOTE]
@@ -82,16 +90,67 @@ fi
 rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/HelixSR/wineprefix"
 shim=$(mktemp -d "${TMPDIR:-/tmp}/kyty-helix-wine.XXXXXXXX")
 ln -s "$WINE" "$shim/wine"
+
+# --vulkan: HelixSR compiles its Vulkan kernels with the native Linux DXC 1.9.2609, which crashes on the five largest
+# and leaves 20 of 245 out (see kytyps5-dxc-vk). HelixSR takes that DXC from $XDG_CACHE_HOME/helixsr-setup/
+# dxc2609-linux/bin/dxc, so for its run XDG_CACHE_HOME names a folder of ours whose bin/dxc runs kytyps5-dxc-vk, which
+# runs the real one: HelixSR's own download when there, else fetched here from the URL HelixSR names and checked
+# against the SHA-256 HelixSR checks. Without kytyps5-dxc-vk, that DXC or spirv-opt, HelixSR builds as by itself.
+VKENV=()
+if [ $VULKAN = 1 ]; then
+	wrapper=
+	for w in "$HERE/kytyps5-dxc-vk" /usr/lib/kytyps5-native/kytyps5-dxc-vk; do [ -x "$w" ] && { wrapper=$w; break; }; done
+	real=${XDG_CACHE_HOME:-$HOME/.cache}/helixsr-setup/dxc2609-linux
+	if [ ! -x "$real/bin/dxc" ]; then
+		real=$SHARE/hlx/dxc2609-linux
+		[ -x "$real/bin/dxc" ] || python3 -c '
+import ast, hashlib, io, sys, tarfile, urllib.request
+from pathlib import Path
+url = sha = None
+for node in ast.parse(Path(sys.argv[1]).read_text()).body:
+    if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "DXC2609_LINUX" for t in node.targets):
+        url, sha = ast.literal_eval(node.value)
+if not url:
+    sys.exit("HelixSR names no Linux DXC")
+print("downloading the Linux DirectX Shader Compiler HelixSR uses for Vulkan (13 MB): " + url, flush=True)
+data = urllib.request.urlopen(url, timeout=120).read()
+if not hashlib.sha256(data).hexdigest().startswith(sha):
+    sys.exit("the Linux DirectX Shader Compiler download is not the file HelixSR expects")
+out = Path(sys.argv[2])
+with tarfile.open(fileobj=io.BytesIO(data)) as t:
+    for m in t.getmembers():
+        name = m.name.lstrip("./")
+        if m.isfile() and (name == "bin/dxc" or name.startswith("lib/libdxcompiler")):
+            (out / name).parent.mkdir(parents=True, exist_ok=True)
+            (out / name).write_bytes(t.extractfile(m).read())
+            (out / name).chmod(0o755)
+' "$REL/setup/helixsr_setup.py" "$real" || true
+	fi
+	spv=
+	[ -x "$HERE/hlx/spirv/spirv-opt" ] && spv=$HERE/hlx/spirv
+	if [ -n "$wrapper" ] && [ -x "$real/bin/dxc" ] && { [ -n "$spv" ] || command -v spirv-opt >/dev/null; }; then
+		vkc=$SHARE/hlx/vulkan-compiler
+		mkdir -p "$vkc/helixsr-setup/dxc2609-linux/bin" "$SHARE/hlx/logs"
+		printf '#!/bin/bash\nKYTY_DXC_VK_REAL=%q KYTY_SPIRV_DIR=%q KYTY_DXC_VK_LOG=%q exec %q "$@"\n' \
+			"$real/bin/dxc" "$spv" "$SHARE/hlx/logs/helix-dlss-vulkan.log" "$wrapper" > "$vkc/helixsr-setup/dxc2609-linux/bin/dxc"
+		chmod +x "$vkc/helixsr-setup/dxc2609-linux/bin/dxc"
+		VKENV=(XDG_CACHE_HOME="$vkc")
+		echo "== $(date) Vulkan kernels through kytyps5-dxc-vk" >> "$SHARE/hlx/logs/helix-dlss-vulkan.log"
+	else
+		echo "note: HelixSR builds its Vulkan kernels by itself (no kytyps5-dxc-vk, Linux DXC or spirv-opt): 20 are left out"
+	fi
+fi
 if [ $AUTO = 0 ]; then
 	echo "HelixSR's setup will ask before downloading NVIDIA's DLSS DLL. When it shows a list of PC games at the"
 	echo "end, press Enter on an empty line: KytyPS5-Native does not need HelixSR in any PC game."
 	echo
-	PATH="$shim:$PATH" "$REL/helixsr-setup.sh" --no-fg "$@" || true
+	PATH="$shim:$PATH" env "${VKENV[@]}" "$REL/helixsr-setup.sh" --no-fg "$@" || true
 else
 	status running 0 'Downloading and building (a few minutes)...'
 	# HelixSR's own progress lines ("[helixsr-setup] [###---]  25%  0:22  starting the shader compiler", curl's
 	# \r updates) go to the log and, as percent and text, to the progress screen.
-	PATH="$shim:$PATH" PYTHONUNBUFFERED=1 timeout 45m "$REL/helixsr-setup.sh" --no-fg "$@" 2>&1 |
+	PATH="$shim:$PATH" PYTHONUNBUFFERED=1 env "${VKENV[@]}" timeout "$([ $VULKAN = 1 ] && echo 120m || echo 45m)" \
+		"$REL/helixsr-setup.sh" --no-fg "$@" 2>&1 |
 		STATUS=$STATUS TITLE=$TITLE NOTE=$NOTE python3 -u -c '
 import os, re, sys
 status, title, note = os.environ.get("STATUS"), os.environ["TITLE"], os.environ["NOTE"]
@@ -126,6 +185,7 @@ DLL=$REL/HelixSR/helixsr.dll
 if [ -f "$DLL" ] && [ "$(stat -c %s "$DLL")" -ge 20000000 ]; then
 	mkdir -p "$DEST"
 	cp -p "$REL/HelixSR/helixsr.ini" "$DEST/"
+	cp -p "$REL/helixsr_setup.json" "$DEST/" 2>/dev/null || rm -f "$DEST/helixsr_setup.json"
 	cp -p "$DLL" "$DEST/helixsr.dll.new" && mv -f "$DEST/helixsr.dll.new" "$DEST/helixsr.dll"
 	echo "HLX DLSS is ready: choose it as the upscaler (launcher, or the in-game menu)."
 	status done 100 'HLX DLSS is ready.'

@@ -239,7 +239,7 @@ jobs:
         run: |
           # wineg++ from Arch's wine, as the kytyps5-native-git package builds the helper.
           docker run --rm -v "$PWD":/src -w /src archlinux:base-devel bash -c '
-            pacman -Syu --noconfirm --needed wine libarchive curl >/dev/null
+            pacman -Syu --noconfirm --needed wine libarchive curl spirv-tools >/dev/null
             packaging/appimage/hlx-extras.sh _Build/hlx-extras
             chown -R '"$(id -u):$(id -g)"' _Build/hlx-extras'
 
