@@ -281,7 +281,7 @@ export const FLAG_TABS: FlagTab[] = [
         title: "HLX helper",
         flags: [
           {
-            ...f("KYTY_HLX_BACKEND", "HLX DLSS backend", "D3D12", "Vulkan: HLX DLSS through HelixSR's own Vulkan kernels instead of D3D12 on vkd3d-proton; HLX FSR 4 stays on D3D12", [
+            ...f("KYTY_HLX_BACKEND", "HLX DLSS backend", "D3D12", "Vulkan: HLX DLSS through HelixSR's own Vulkan kernels instead of D3D12 on vkd3d-proton; HLX FSR 4 stays on D3D12. The next start builds those kernels once (about 25 minutes on a BC-250)", [
               ["vulkan", "Vulkan"],
             ]),
             needs: "hlx_vulkan",
