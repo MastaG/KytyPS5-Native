@@ -38,7 +38,15 @@
 # ~/.config/KytyPS5-Native/hdr/<title id> holds on or off: the game's HDR, over the plugin's switch for all
 # games ($CONFIG/sdr). The plugin's game page writes it.
 # Saves: ~/.local/share/KytyPS5-Native/data. Log: ~/.local/share/KytyPS5-Native/logs/<title id>.log
+# Restart game (the in-game Home menu): Kyty exits with RESTART_STATUS (given to it as KYTY_RESTART_EXIT_CODE; without
+# that variable the menu has no Restart row) and this script execs itself again, in the same process (same PID, process
+# group, systemd unit and lock), with the arguments and environment it was started with: the env file, the menu file
+# and the title defaults are read anew, so the menu's (next start) choices apply. The Steam unload and the boot video
+# are not done again. More than 3 restarts in 60 s: the game is not started again (a loop guard), the log says why.
 set -u
+RESTART_STATUS=75
+START_DIR=$PWD
+mapfile -d '' START_ENV < <(env -0) # the environment as started, for a restart
 HERE=$(cd "$(dirname "$0")" && pwd)
 EMU=$HERE/kyty_emulator
 GAME=${1:?game folder}
@@ -167,8 +175,11 @@ export KYTYPS5_ROOT_DISPLAY=${KYTYPS5_ROOT_DISPLAY:-:0}
 ROOT_DISPLAY=$KYTYPS5_ROOT_DISPLAY
 
 # One game at a time: two Kyty on the native path fight over the same GPU queues. The lock is held
-# for the whole session (the exit video too); a second launch leaves at once, Steam untouched.
-exec 9>"$SHARE/.running"
+# for the whole session (the exit video too); a second launch leaves at once, Steam untouched. A restart keeps the
+# descriptor it holds the lock on (exec passes it on): a new one could find the old one still held by a leftover child.
+if [ -z "${KYTYPS5_RESTARTS:-}" ] || [ ! -e /proc/self/fd/9 ]; then
+	exec 9>"$SHARE/.running"
+fi
 if ! flock -n 9; then
 	echo "== $(date) $GAME: another game is running" >> "$LOG"
 	exit 1
@@ -215,19 +226,22 @@ if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; th
 	trap restore_steam EXIT
 	# A stop sends SIGTERM, on which bash may skip the EXIT trap: restore there too.
 	trap 'trap - EXIT; restore_steam; exit 143' TERM INT HUP
-	# Steam stopped while it is still starting hangs in its stop: let it have been up for 20 s first.
-	started=$(systemctl --user show steam-launcher.service -p ActiveEnterTimestampMonotonic --value)
-	if [ "${started:-0}" -gt 0 ]; then
-		up=$(( $(awk '{printf "%d", $1 * 1000000}' /proc/uptime) - started ))
-		[ "$up" -lt 20000000 ] && sleep $(( (20000000 - up) / 1000000 + 1 ))
+	# A restart: Steam, mangoapp and Decky's plugins are down already (the traps above bring them back at the end).
+	if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
+		# Steam stopped while it is still starting hangs in its stop: let it have been up for 20 s first.
+		started=$(systemctl --user show steam-launcher.service -p ActiveEnterTimestampMonotonic --value)
+		if [ "${started:-0}" -gt 0 ]; then
+			up=$(( $(awk '{printf "%d", $1 * 1000000}' /proc/uptime) - started ))
+			[ "$up" -lt 20000000 ] && sleep $(( (20000000 - up) / 1000000 + 1 ))
+		fi
+		systemctl --user mask --runtime steam-launcher.service
+		systemctl --user stop steam-launcher.service
+		systemctl --user stop gamescope-mangoapp.service 2>/dev/null
+		# Decky and its plugins run without Steam and hold memory the game needs: Decky turns them off, as
+		# its plugin menu does (see kytyps5-decky.py), and they come back when the game is left. Steam is
+		# stopped by now, so no frontend holds Decky's websocket.
+		timeout 90 python3 "$HERE/kytyps5-decky.py" disable >> "$LOG" 2>&1
 	fi
-	systemctl --user mask --runtime steam-launcher.service
-	systemctl --user stop steam-launcher.service
-	systemctl --user stop gamescope-mangoapp.service 2>/dev/null
-	# Decky and its plugins run without Steam and hold memory the game needs: Decky turns them off, as
-	# its plugin menu does (see kytyps5-decky.py), and they come back when the game is left. Steam is
-	# stopped by now, so no frontend holds Decky's websocket.
-	timeout 90 python3 "$HERE/kytyps5-decky.py" disable >> "$LOG" 2>&1
 fi
 
 # The window is fullscreen at the connected display's native mode, so the swapchain matches the screen.
@@ -264,7 +278,7 @@ if [ "$LAUNCHER" = 1 ]; then
 else
 	cd "$SHARE/data"
 fi
-play_video "$CONFIG/boot.webm"
+[ -n "${KYTYPS5_RESTARTS:-}" ] || play_video "$CONFIG/boot.webm"
 
 # Notices Kyty shows in its trophy toast once the game is up, a line each.
 NOTICE_TITLES=""
@@ -728,10 +742,12 @@ front "$GAME_APPID"
 			# the title defaults' flags.
 			local patch=("${PATCH_ARGS[@]}") a
 			for a in "${LAUNCHER_ARGS[@]}"; do [ "$a" = --game-patch ] && patch=(); done
-			SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" "$EMU" "${LAUNCHER_ARGS[@]}" "${patch[@]}" "${EXTRA_ARGS[@]}"
+			SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_RESTART_EXIT_CODE=$RESTART_STATUS "$EMU" \
+				"${LAUNCHER_ARGS[@]}" "${patch[@]}" "${EXTRA_ARGS[@]}"
 			return
 		fi
-		SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_GAMESCOPE_APPID=$GAME_APPID "$EMU" --game "$GAME" \
+		SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_RESTART_EXIT_CODE=$RESTART_STATUS \
+			KYTY_GAMESCOPE_APPID=$GAME_APPID "$EMU" --game "$GAME" \
 			--screen-width "${SCREEN%x*}" --screen-height "${SCREEN#*x}" --fullscreen --no-splash --skip-notice-screen $HDR_ARGS $LANGUAGE_ARGS \
 			"${ADDCONT_ARGS[@]}" "${PATCH_ARGS[@]}" "${PRESENT_ARGS[@]}" "${VBLANK_ARGS[@]}" "${EXTRA_ARGS[@]}"
 	}
@@ -747,7 +763,9 @@ front "$GAME_APPID"
 	else
 		run_emu
 	fi
-	echo "== exit=$?"
+	rc=$?
+	echo "== exit=$rc"
+	exit $rc # this block runs in a subshell: its status is Kyty's (wait below)
 } >> "$LOG" 2>&1 &
 EMUPID=$!
 # The exit video starts as soon as the user leaves from the menu, while the game shuts down.
@@ -764,5 +782,35 @@ while kill -0 $EMUPID 2>/dev/null; do
 	[ ! -e "$MARKER" ] && [ ! -e "$VIDEO_FLAG" ] && front "$GAME_APPID"
 done
 wait $EMUPID
+EMU_STATUS=$?
 wait $WATCH
 keep_flips
+# Restart game from the Home menu (see the top): once more as started, unless 3 restarts happened in the last 60 s.
+# KYTYPS5_RESTARTS holds their times (epoch seconds, the last 60 s only). Any other status (Exit game's 0, a crash, a
+# stop) ends the session as before.
+if [ "$EMU_STATUS" = "$RESTART_STATUS" ]; then
+	now=$(date +%s)
+	recent=()
+	for t in ${KYTYPS5_RESTARTS:-}; do
+		case $t in *[!0-9]* | '') continue ;; esac
+		[ $((now - t)) -lt 60 ] && recent+=("$t")
+	done
+	if [ ${#recent[@]} -ge 3 ]; then
+		echo "== $(date) restart not done: ${#recent[@]} restarts in the last 60 s already (a loop guard); the game stays closed" >> "$LOG"
+	else
+		recent+=("$now")
+		echo "== $(date) restart from the Home menu (exit $RESTART_STATUS): starting the game again (${#recent[@]} in the last 60 s)" >> "$LOG"
+		env=()
+		for e in "${START_ENV[@]}"; do
+			case $e in KYTYPS5_RESTARTS=*) ;; *) env+=("$e") ;; esac
+		done
+		# $0 as it was started (a relative path is relative to the directory it was started in). A failed exec falls
+		# through to the end of the script, so the EXIT trap still brings Steam back.
+		cd "$START_DIR" 2>/dev/null || cd /
+		if [ -x "$0" ]; then
+			shopt -s execfail
+			exec env -i "${env[@]}" KYTYPS5_RESTARTS="${recent[*]}" "$0" "$@"
+		fi
+		echo "== $(date) restart failed: $0 could not be started again" >> "$LOG"
+	fi
+fi
