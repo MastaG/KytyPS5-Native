@@ -4,6 +4,7 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/exitVideo.h"
 #include "loader/gamePatch.h"
+#include "loader/graphicsSettings.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/videoOut.h"
 #include "common/emulatorConfig.h"
@@ -29,9 +30,20 @@ namespace Libs::Graphics {
 
 namespace {
 
-enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Controllers, Pad, PadMapping, ConfirmExit };
+enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Graphics, Controllers, Pad, PadMapping, ConfirmExit };
 
-enum MainItem : int { ItemResume, ItemMonitoring, ItemUpscaling, ItemCheats, ItemControllers, ItemExit, MainItemCount };
+enum MainItem : int {
+	ItemResume,
+	ItemMonitoring,
+	ItemUpscaling,
+	ItemGraphics,
+	ItemCheats,
+	ItemControllers,
+	ItemExit,
+	MainItemCount
+};
+// Graphics page (loader/graphicsSettings.h): one row per setting, then these. Inactive: Back only.
+enum GraphicsAction : int { GfxApply, GfxSave, GfxRestore, GfxBack, GfxActionCount };
 // Controllers page: one row per pad, the keyboard, Back.
 constexpr int kPadRowsMax = 8;
 struct PadRows {
@@ -88,6 +100,10 @@ int ItemCount(Page page) {
     }
     if (page == Page::Cheats) {
         return static_cast<int>(Loader::GamePatch::ListCheats().size()) + 1; // Back
+    }
+    if (page == Page::Graphics) {
+        const auto snap = Loader::GraphicsSettings::Snapshot();
+        return snap.active ? static_cast<int>(snap.settings.size()) + static_cast<int>(GfxActionCount) : 1;
     }
     if (page == Page::Controllers) {
         return ReadPadRows().Count();
@@ -428,12 +444,42 @@ void LeaveGame() {
 
 void Back(const MenuState& state);
 
+// Graphics page: Cross or Left / Right on a setting stages the next value; Cross on an action runs it.
+void ActivateGraphics(const MenuState& state, int step) {
+	namespace Gfx   = Loader::GraphicsSettings;
+	const auto snap = Gfx::Snapshot();
+	const int  n    = static_cast<int>(snap.settings.size());
+	if (!snap.active || state.selected >= n + static_cast<int>(GfxBack)) {
+		if (step == 0) {
+			SetState({Page::Main, ItemGraphics});
+		}
+		return;
+	}
+	if (state.selected < n) {
+		(void)Gfx::StageStep(snap.settings[static_cast<size_t>(state.selected)].id, step == 0 ? 1 : step);
+		return;
+	}
+	if (step != 0) {
+		return;
+	}
+	switch (state.selected - n) {
+		case GfxApply: (void)Gfx::ApplyStaged(nullptr); break;
+		case GfxSave: (void)Gfx::SaveConfig(nullptr); break;
+		case GfxRestore: (void)Gfx::RestoreGameValues(nullptr); break;
+		default: break;
+	}
+}
+
 void Activate(const MenuState& state) {
 	if (state.page == Page::Main) {
 		switch (state.selected) {
 			case ItemResume: SetState({}); break;
 			case ItemMonitoring: StepMonitoring(1); break;
 			case ItemUpscaling: SetState({Page::Upscaling, 0}); break;
+			case ItemGraphics:
+				Loader::GraphicsSettings::RefreshReadbackNow(); // read at the next flip
+				SetState({Page::Graphics, 0});
+				break;
             case ItemCheats:
                 SetCheatMessage("");
                 SetState({Page::Cheats, 0});
@@ -485,6 +531,10 @@ void Activate(const MenuState& state) {
         }
         return;
     }
+    if (state.page == Page::Graphics) {
+        ActivateGraphics(state, 0);
+        return;
+    }
     if (state.page == Page::Cheats) {
         const auto cheats = Loader::GamePatch::ListCheats();
         if (state.selected < static_cast<int>(cheats.size())) {
@@ -507,6 +557,10 @@ void Activate(const MenuState& state) {
 void Back(const MenuState& state) {
     if (state.page == Page::Upscaling) {
         SetState({Page::Main, ItemUpscaling});
+        return;
+    }
+    if (state.page == Page::Graphics) {
+        SetState({Page::Main, ItemGraphics});
         return;
     }
     if (state.page == Page::Controllers) {
@@ -551,6 +605,8 @@ bool Navigate(int up_down, int left_right, bool accept, bool back) {
 		StepMonitoring(left_right);
 	} else if (left_right != 0 && state.page == Page::Upscaling && NativeUpscaler::TitleSupported()) {
 		StepUpscaling(state.selected, left_right);
+	} else if (left_right != 0 && state.page == Page::Graphics) {
+		ActivateGraphics(state, left_right);
 	} else if (left_right != 0 && state.page == Page::Controllers) {
 		ActivateControllers(state.selected, left_right);
 	} else if (left_right != 0 && state.page == Page::Pad) {
@@ -643,7 +699,7 @@ bool GameMenuOpen() noexcept {
 
 uint64_t GameMenuRevision() noexcept {
 	return g_revision.load(std::memory_order_acquire) + Libs::Controller::PadRouterRevision() +
-	       Profiles::Revision();
+	       Profiles::Revision() + Loader::GraphicsSettings::Revision();
 }
 
 void DrawGameMenu(vk::Extent2D extent) {
@@ -659,8 +715,9 @@ void DrawGameMenu(vk::Extent2D extent) {
     ImGui::PushFont(nullptr, 17.0f * scale);
     const float hint_width = ImGui::CalcTextSize(hint).x + 2.0f * 24.0f * scale;
     ImGui::PopFont();
+    const float base_width = (state.page == Page::Graphics ? 640.0f : 460.0f) * scale; // the graphics rows carry two values
     ImGui::SetNextWindowSize(
-        {std::max(std::min(std::max(460.0f * scale, hint_width), display.x - 32.0f), 1.0f), 0.0f},
+        {std::max(std::min(std::max(base_width, hint_width), display.x - 32.0f), 1.0f), 0.0f},
         ImGuiCond_Always);
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {24.0f * scale, 22.0f * scale});
 	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {12.0f * scale, 12.0f * scale});
@@ -722,6 +779,11 @@ void DrawGameMenu(vk::Extent2D extent) {
 		row(ItemUpscaling, "Upscaling", NativeUpscaler::TitleSupported()
 		                                    ? NativeUpscaler::UpscalerName(NativeUpscaler::CurrentSettings().upscaler)
 		                                    : "n/a");
+		{
+			const auto gfx = Loader::GraphicsSettings::Snapshot();
+			row(ItemGraphics, "Graphics settings",
+			    !gfx.active ? "off" : gfx.any_pending_restart ? "restart pending" : gfx.game_name.c_str());
+		}
         row(ItemCheats, "Cheats / Patches", nullptr);
 		{
 			char pads[32];
@@ -806,6 +868,76 @@ void DrawGameMenu(vk::Extent2D extent) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
             ImGui::TextWrapped("Left / Right: switch upscaler (next frame; the render resolution at the next start). Preset and output "
                                "resolution: game settings in the launcher.");
+            ImGui::PopStyleColor();
+            ImGui::PopFont();
+        }
+    } else if (state.page == Page::Graphics) {
+        namespace Gfx   = Loader::GraphicsSettings;
+        const auto snap = Gfx::Snapshot();
+        ImGui::TextUnformatted(snap.active ? "Graphics settings: Grand Theft Auto VI" : "Graphics settings");
+        if (!snap.active) {
+            ImGui::PushFont(nullptr, 16.0f * scale);
+            ImGui::TextWrapped("%s", snap.status_message.c_str());
+            ImGui::TextWrapped("Opt-in: KYTY_GRAPHICS_SETTINGS=<file> in the title's settings; a file holding {} only reads "
+                               "the game's values.");
+            ImGui::PopFont();
+            row(0, "Back", nullptr);
+        } else {
+            // Like the patch list: only the rows that fit are drawn and the window follows the selection. A setting's
+            // row shows the chosen value; its second line the game's own value and what is in memory now.
+            const int   n       = static_cast<int>(snap.settings.size());
+            const int   total   = n + static_cast<int>(GfxActionCount);
+            row_height          = 30.0f * scale;
+            const float detail_h = 16.0f * scale; // the second line of a setting's row
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {12.0f * scale, 4.0f * scale});
+            ImGui::PushFont(nullptr, 19.0f * scale);
+            const float spacing = 4.0f * scale;
+            const float fixed   = 330.0f * scale; // title, hint lines, the note, padding
+            const int   fit     = std::max(3, static_cast<int>((display.y * 0.92f - fixed) / (row_height + detail_h + spacing)));
+            const int   shown   = std::min(total, fit);
+            static int  first   = 0;
+            if (state.selected < first) first = state.selected;
+            if (state.selected >= first + shown) first = state.selected - shown + 1;
+            first = std::clamp(first, 0, total - shown);
+            ImGui::PushFont(nullptr, 16.0f * scale);
+            if (first > 0)
+                ImGui::TextDisabled("^ %d more above", first);
+            ImGui::PopFont();
+            static constexpr const char* kActions[GfxActionCount] = {"Apply (live settings now)", "Save to the settings file",
+                                                                     "Give all back to the game", "Back"};
+            for (int index = first; index < first + shown; ++index) {
+                if (index >= n) {
+                    row(index, kActions[index - n], nullptr);
+                    continue;
+                }
+                const auto& v = snap.settings[static_cast<size_t>(index)];
+                std::string value = "< " + v.formatted_staged + " >";
+                if (v.pending_restart) value += "  restart";
+                if (v.overwritten_by_game) value += "  game changed";
+                char line[192];
+                std::snprintf(line, sizeof(line), "%s%s  |  game's own: %s  |  now: %s",
+                              v.apply_mode == Gfx::ApplyMode::Live ? "live" : "at start",
+                              v.staged_has_override != v.has_override ? " (not applied)" : "",
+                              v.original_known ? v.formatted_original.c_str() : "?", v.formatted_effective.c_str());
+                row(index, v.label.c_str(), value.c_str(), line);
+            }
+            ImGui::PushFont(nullptr, 16.0f * scale);
+            if (first + shown < total)
+                ImGui::TextDisabled("v %d more below", total - first - shown);
+            ImGui::PopFont();
+            ImGui::PopFont();
+            ImGui::PopStyleVar();
+            ImGui::Separator();
+            ImGui::PushFont(nullptr, 16.0f * scale);
+            if (!snap.last_action_message.empty()) {
+                ImGui::TextWrapped("%s", snap.last_action_message.c_str());
+            }
+            if (state.selected < n) {
+                ImGui::TextWrapped("%s", snap.settings[static_cast<size_t>(state.selected)].description.c_str());
+            }
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("Left / Right: choose. Live settings take effect with Apply; 'at start' ones after Save and a "
+                               "restart. Nothing is saved until Save.");
             ImGui::PopStyleColor();
             ImGui::PopFont();
         }
