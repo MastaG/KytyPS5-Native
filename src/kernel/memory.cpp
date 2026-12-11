@@ -22,8 +22,10 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cerrno>
 #include <chrono>
 #include <cinttypes>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -307,6 +309,221 @@ struct AmmPhase {
         window = Clock::now();
     }
 };
+
+// KYTY_AMM_TRACE_FILE=<path> (logging only; unset = off, and then each emit point costs one load of g_amm_trace_on and a
+// branch): the direct-memory views mapped into and unmapped from the AMM window (kExtendedMemoryBase, 512 GiB), written
+// as a trace that tools/bc250-ammbench replays. One line per event, hex, the last column the time in microseconds
+// since the file was opened (monotonic clock):
+//   M va size dmem t_us    a host view of direct memory mapped at va (MapDirectMemory: one per contiguous piece)
+//   U va size t_us         a direct view unmapped (UnmapMemoryOwner). A map over mapped addresses replaces them
+//                          atomically and writes no U line.
+//   B commands t_us        a command buffer with AMM map commands completed (libAmpr CommandEngine::Complete)
+//   # pool dmem size t_us  direct memory given to the automatic (AMM) pool
+// Bounded by KYTY_AMM_TRACE_MAX_LINES (default 4000000, 1000..50000000): at the bound "# truncated" is written and the
+// trace stops. The file has a 1 MiB stdio buffer that a thread flushes once a second, so a killed game loses at most
+// the last second. No allocation per line.
+std::atomic<bool> g_amm_trace_on {false};
+
+namespace AmmTrace {
+
+struct State {
+	std::mutex                            mutex;
+	std::condition_variable               wake;
+	std::thread                           flusher;
+	std::FILE*                            file      = nullptr;
+	char*                                 buffer    = nullptr;
+	uint64_t                              lines     = 0;
+	uint64_t                              max_lines = 0;
+	std::chrono::steady_clock::time_point start;
+	bool                                  dirty = false;
+	bool                                  stop  = false;
+};
+
+static constexpr size_t   kBufferSize      = 1u << 20;
+static std::atomic<bool>  g_used {false}; // a trace was opened at some point in this process
+
+// Never destroyed: the flusher thread and the exit handler may use it while the process ends.
+static State& S() {
+	static State* const s = new State;
+	return *s;
+}
+
+// The caller holds the mutex.
+static void FinishLocked(State& s) {
+	g_amm_trace_on.store(false, std::memory_order_relaxed);
+	if (s.file != nullptr) {
+		std::fclose(s.file);
+		s.file = nullptr;
+	}
+	s.dirty = false;
+}
+
+static void FlusherMain(State* s) {
+	std::unique_lock lock(s->mutex);
+	while (!s->stop) {
+		if (s->file == nullptr) {
+			s->wake.wait(lock, [s] { return s->stop || s->file != nullptr; });
+			continue;
+		}
+		s->wake.wait_for(lock, std::chrono::seconds(1));
+		if (s->file != nullptr && s->dirty) {
+			std::fflush(s->file);
+			s->dirty = false;
+		}
+	}
+}
+
+// At a clean exit and at Shutdown. Never waits: a thread that exits while another one writes a line leaves the rest
+// to the last flush of the flusher (at most a second old).
+static void Flush() {
+	if (!g_used.load(std::memory_order_relaxed)) {
+		return;
+	}
+	State& s = S();
+	if (s.mutex.try_lock()) {
+		if (s.file != nullptr) {
+			std::fflush(s.file);
+			s.dirty = false;
+		}
+		s.mutex.unlock();
+	}
+}
+
+[[gnu::noinline]] static void Line(char kind, uint64_t a, uint64_t b, uint64_t c) {
+	State&          s = S();
+	std::lock_guard lock(s.mutex);
+	if (s.file == nullptr) {
+		return;
+	}
+	const auto t_us = static_cast<unsigned long long>(
+	    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - s.start).count());
+	const auto x = static_cast<unsigned long long>(a), y = static_cast<unsigned long long>(b), z = static_cast<unsigned long long>(c);
+	switch (kind) {
+		case 'M': std::fprintf(s.file, "M 0x%llx 0x%llx 0x%llx %llu\n", x, y, z, t_us); break;
+		case 'U': std::fprintf(s.file, "U 0x%llx 0x%llx %llu\n", x, y, t_us); break;
+		case 'B': std::fprintf(s.file, "B %llu %llu\n", x, t_us); break;
+		default: std::fprintf(s.file, "# pool 0x%llx 0x%llx %llu\n", x, y, t_us); break;
+	}
+	s.dirty = true;
+	if (++s.lines >= s.max_lines) {
+		std::fputs("# truncated\n", s.file);
+		FinishLocked(s);
+	}
+}
+
+static inline bool InWindow(uint64_t va, uint64_t size) {
+	return va >= kExtendedMemoryBase && va - kExtendedMemoryBase < kExtendedMemorySize &&
+	       size <= kExtendedMemoryBase + kExtendedMemorySize - va;
+}
+static inline void Map(uint64_t va, uint64_t size, uint64_t dmem) {
+	if (g_amm_trace_on.load(std::memory_order_relaxed)) [[unlikely]] {
+		if (InWindow(va, size)) {
+			Line('M', va, size, dmem);
+		}
+	}
+}
+static inline void Unmap(uint64_t va, uint64_t size) {
+	if (g_amm_trace_on.load(std::memory_order_relaxed)) [[unlikely]] {
+		if (InWindow(va, size)) {
+			Line('U', va, size, 0);
+		}
+	}
+}
+static inline void Pool(uint64_t dmem, uint64_t size) {
+	if (g_amm_trace_on.load(std::memory_order_relaxed)) [[unlikely]] {
+		Line('P', dmem, size, 0);
+	}
+}
+
+} // namespace AmmTrace
+
+void AmmTraceClose() {
+	if (!AmmTrace::g_used.load(std::memory_order_relaxed)) {
+		return;
+	}
+	AmmTrace::State& s = AmmTrace::S();
+	std::thread      flusher;
+	{
+		std::lock_guard lock(s.mutex);
+		AmmTrace::FinishLocked(s);
+		s.stop  = true;
+		flusher = std::move(s.flusher);
+	}
+	s.wake.notify_all();
+	if (flusher.joinable()) {
+		flusher.join();
+	}
+}
+
+bool AmmTraceOpen(const char* path, uint64_t max_lines) {
+	AmmTraceClose();
+	if (path == nullptr || path[0] == '\0') {
+		return false;
+	}
+	AmmTrace::State& s = AmmTrace::S();
+	std::lock_guard  lock(s.mutex);
+	std::FILE*       f = std::fopen(path, "w");
+	if (f == nullptr) {
+		std::fprintf(stderr, "amm trace: cannot open %s: %s (KYTY_AMM_TRACE_FILE); no trace\n", path, std::strerror(errno));
+		return false;
+	}
+	if (s.buffer == nullptr) {
+		s.buffer = static_cast<char*>(std::malloc(AmmTrace::kBufferSize));
+	}
+	if (s.buffer != nullptr) {
+		std::setvbuf(f, s.buffer, _IOFBF, AmmTrace::kBufferSize);
+	}
+	s.file      = f;
+	s.lines     = 0;
+	s.max_lines = std::clamp<uint64_t>(max_lines, 1000, 50'000'000);
+	s.start     = std::chrono::steady_clock::now();
+	s.dirty     = true;
+	s.stop      = false;
+	std::fprintf(f,
+	             "# kyty amm trace v1: M va size dmem t_us | U va size t_us | B commands t_us | # pool dmem size t_us; hex, t_us = "
+	             "microseconds since this line (monotonic); amm_window 0x%llx 0x%llx; max_lines %llu\n",
+	             static_cast<unsigned long long>(kExtendedMemoryBase), static_cast<unsigned long long>(kExtendedMemorySize),
+	             static_cast<unsigned long long>(s.max_lines));
+	if (!s.flusher.joinable()) {
+		s.flusher = std::thread(AmmTrace::FlusherMain, &s);
+	}
+	s.wake.notify_all();
+	if (!AmmTrace::g_used.exchange(true, std::memory_order_relaxed)) {
+		std::atexit(AmmTrace::Flush);
+	}
+	g_amm_trace_on.store(true, std::memory_order_relaxed);
+	std::fprintf(stderr, "amm trace: writing %s, at most %llu lines (KYTY_AMM_TRACE_FILE)\n", path,
+	             static_cast<unsigned long long>(s.max_lines));
+	return true;
+}
+
+void AmmTraceBatchEnd(uint64_t commands) {
+	if (g_amm_trace_on.load(std::memory_order_relaxed)) [[unlikely]] {
+		AmmTrace::Line('B', commands, 0, 0);
+	}
+}
+
+// Once per process: Initialize can run again after a Shutdown, and the trace goes on across it.
+static void AmmTraceOpenFromEnv() {
+	static bool done = false;
+	if (done) {
+		return;
+	}
+	done             = true;
+	const char* path = std::getenv("KYTY_AMM_TRACE_FILE");
+	if (path == nullptr || path[0] == '\0') {
+		return;
+	}
+	uint64_t max_lines = 4'000'000;
+	if (const char* v = std::getenv("KYTY_AMM_TRACE_MAX_LINES"); v != nullptr && v[0] != '\0') {
+		char*                    end = nullptr;
+		const unsigned long long n   = std::strtoull(v, &end, 10);
+		if (end != v) {
+			max_lines = n;
+		}
+	}
+	AmmTraceOpen(path, max_lines);
+}
 
 #include "memoryAddressSpace.inc"
 
@@ -1455,9 +1672,11 @@ void Initialize() {
 	g_virtual_ranges      = std::make_unique<VirtualRanges>();
 	EXIT_IF(!g_guest_address_space->SelfTest());
 	EXIT_IF(!SelfTestSub64SharedPlaceholderAlias());
+	AmmTraceOpenFromEnv();
 }
 
 void Shutdown() {
+	AmmTrace::Flush();
 	g_pooled_memory.reset();
 	g_flexible_memory.reset();
 	g_physical_memory.reset();
@@ -2915,6 +3134,9 @@ static void UnmapMemoryOwner(const VirtualRanges::Range& range, bool keep_pool_r
 		     len);
 	}
 
+	if (range.type == VirtualRangeType::Direct) {
+		AmmTrace::Unmap(vaddr, len);
+	}
 	g_virtual_ranges->Remove(vaddr, len);
 	if (range.type == VirtualRangeType::Code || range.type == VirtualRangeType::Runtime) {
 		return;
@@ -3375,6 +3597,9 @@ int AllocateDirectMemory(int64_t search_start, int64_t search_end, size_t len, s
 
 	*phys_addr_out = static_cast<int64_t>(addr);
 	LogDirectMemory(automatic ? "automatic" : "allocate", addr, len, memory_type, static_cast<int64_t>(len));
+	if (automatic) {
+		AmmTrace::Pool(addr, len);
+	}
 #if KYTY_GEM_BACKING_SUPPORTED
 	if (auto* gem = GetGemBacking(); gem != nullptr) {
 		gem->SetMemoryType(addr, len, memory_type);
@@ -3645,6 +3870,7 @@ static int MapDirectMemory(void** addr, size_t len, int prot, int flags,
 			        : g_virtual_ranges->Add(out_addr, len, direct_memory_start, prot, memory_type,
 			                                VirtualRangeType::Direct, range_name);
 			EXIT_IF(!published);
+			AmmTrace::Map(out_addr, len, static_cast<uint64_t>(direct_memory_start));
 		}
 		// Failing to replace direct views after releasing their physical records is an emulator
 		// fault.

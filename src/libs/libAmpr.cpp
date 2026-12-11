@@ -2072,6 +2072,16 @@ private:
 
 	void Complete(Submission& submission, int result, uint32_t error_offset) {
 		g_queue_order.Done(Mapper(), submission.seq);
+		if (LibKernel::Memory::AmmTraceOn()) [[unlikely]] {
+			// KYTY_AMM_TRACE_FILE: the end of a command buffer that held map commands, after the lines of those commands.
+			uint64_t maps = 0;
+			for (const auto& c: submission.commands) {
+				maps += std::holds_alternative<CommandBufferState::AmmMapCommand>(c.data) ? 1 : 0;
+			}
+			if (maps != 0) {
+				LibKernel::Memory::AmmTraceBatchEnd(maps);
+			}
+		}
         if (LogStreamingTiming()) {
             DiagStage(submission, 0);
             const double now = NowSeconds();
