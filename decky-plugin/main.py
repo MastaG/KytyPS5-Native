@@ -1529,10 +1529,14 @@ def _resolution_offer(tid, version, defaults, fixed):
             presets = [p for p in fixed if os.path.isfile(os.path.join(os.path.dirname(path), tpl.replace("<preset>", p)))]
     if tid == "PPSA26344":  # its dynamic-resolution table is mapped: Kyty offers every preset and its own scaling
         presets = ["dynamic"] + list(fixed)
-    # HLX output sizes: not with startup render patches (GTA VI), where KYTY_UPSCALE_OUTPUT=1440 reaches the settings
-    # but HLX's output region stays 3840x2160 (ISSUES.md, GTA VI render presets, run 01:33 on 2026-12-11); the
-    # wrapper's KYTY_MENU_OUTPUT_HLX follows the same rule (per-game-resolution 42acbf0cb).
-    hlx = ["1800", "1440"] if tid == "PPSA26344" or (path and not srp) else []
+    # HLX output sizes only where a mapped dynamic-resolution table sets the render size: Ghost of Yotei's built-in
+    # one, or a profile's runtime.resolution_controller {"kind": "level_table_override"}. Not with startup render
+    # patches (GTA VI: KYTY_UPSCALE_OUTPUT=1440 reaches the settings but HLX's output region stays 3840x2160, ISSUES.md
+    # run 01:33 on 2026-12-11), nor with neither (Wolverine: the game keeps its render size, HLX 4K). The wrapper's
+    # KYTY_MENU_OUTPUT_HLX follows the same rule (per-game-resolution fe39b6d4d).
+    rc = runtime.get("resolution_controller") if isinstance(runtime.get("resolution_controller"), dict) else {}
+    mapped = rc.get("kind") == "level_table_override" and not srp
+    hlx = ["1800", "1440"] if tid == "PPSA26344" or (path and mapped) else []
     game = [str(h) for h in (res.get("output_game") or []) if str(h) == "1080"]
     return presets, hlx, game
 

@@ -238,12 +238,16 @@ class Launch(unittest.TestCase):
         # (no HLX output sizes with startup render patches: HLX's output stays 4K there)
         self.assertEqual((s["preset_supported"], s["presets"], s["outputs_hlx"], s["outputs_game"]),
                          (True, ["dlaa", "balanced"], [], []))
-        # A profile without render patches: HLX's output sizes, no render presets.
-        self.put("kyty/title-profiles/Q-01.json", {"schema": "kyty-upscaler-profile",
-                                                   "game": {"title_id": "PPSA00003", "version": "01.000.000"},
-                                                   "runtime": {"adapter": "taa_paths_v1", "taa": {}}})
+        # A profile with neither render patches nor a mapped table (Wolverine): no HLX output sizes.
+        q = {"schema": "kyty-upscaler-profile", "game": {"title_id": "PPSA00003", "version": "01.000.000"},
+             "runtime": {"adapter": "taa_paths_v1", "taa": {}}}
+        self.put("kyty/title-profiles/Q-01.json", q)
         s = main._launch_settings("PPSA00003", "01.000.000")
-        self.assertEqual((s["preset_supported"], s["outputs_hlx"]), (False, ["1800", "1440"]))
+        self.assertEqual((s["preset_supported"], s["outputs_hlx"]), (False, []))
+        # A profile that maps a dynamic-resolution table: HLX's output sizes.
+        q["runtime"]["resolution_controller"] = {"kind": "level_table_override"}
+        self.put("kyty/title-profiles/Q-01.json", q)
+        self.assertEqual(main._launch_settings("PPSA00003", "01.000.000")["outputs_hlx"], ["1800", "1440"])
         # title-defaults' "resolution" wins; output_game keeps 1080 only.
         self.put("kyty/title-defaults/PPSA00001.json", {"resolution": {"presets": ["quality", "performance", "native"],
                                                                        "output_game": [2160, 1080]}})
