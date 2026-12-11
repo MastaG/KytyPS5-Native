@@ -275,7 +275,6 @@ if [[ "$mode" == upstream && "$content_title" == PPSA38500 && -x "$ppsa38500_bin
         export KYTY_AMM_SKIP_RESERVED_UNMAP=1 KYTY_AMM_RENDERER_BATCH=1 KYTY_AMM_SKIP_PRESENT_DRAIN=1
         export KYTY_NATIVE_GPU_STREAM_VM_RENEW=1 KYTY_NATIVE_GPU_VM_COMPLETION=0 KYTY_NATIVE_GPU_VM_UNLOCKED_WAIT=0
         export KYTY_NATIVE_GPU_SHADER_SCAN=0
-        export KYTY_SAVEDATA_TRANSACTIONS=1
         if [[ "$up_kind" != game && "$fg_mode" == off && ( "$up_fg" == auto || "$up_fg" == fsr3 || "$up_fg" == fsr3_dynamic ) ]]; then
             up_fg=fsr3
             export KYTY_FRAMEGEN_WORKING_HEIGHT=1440

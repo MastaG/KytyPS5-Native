@@ -73,7 +73,8 @@ namespace Loader {
 
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER)
 namespace {
-// KYTY_LIVE_RENDER_SCALE (experiment, off by default; the open-world title PPSA38500 01.002.001 only, checked by its
+// KYTY_LIVE_RENDER_SCALE ("menu" from PPSA38500's title defaults, else off; 0 off; the open-world title PPSA38500
+// 01.002.001 only, checked by its
 // bytes): changes the render scale while the game runs, through the engine's own device reset.
 //   value: "<scale at start>[;<seconds>=<scale>]...", e.g. "0.6666667;90=0.5;130=0.6666667", or "menu[;...]": the
 //   scale the game starts with (its own, or the render preset's), and the Home menu's "Render scale (live)" row
@@ -145,7 +146,7 @@ void LiveScaleWorker(uint64_t base) {
 
 void LiveRenderScaleSetup(const Program* program) {
 	const char* v = std::getenv("KYTY_LIVE_RENDER_SCALE");
-	if (v == nullptr || *v == '\0' || program == nullptr) return;
+	if (v == nullptr || *v == '\0' || std::strcmp(v, "0") == 0 || program == nullptr) return;
 	std::vector<std::pair<double, float>> steps;
 	char*       end  = nullptr;
 	const bool  menu = std::strncmp(v, "menu", 4) == 0;
@@ -1764,7 +1765,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		}
 		GamePatch::Clear(); // these writes are all within the module; no live cheats or code caves to retain
 	}
-	LiveRenderScaleSetup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_LIVE_RENDER_SCALE, off by default
+	LiveRenderScaleSetup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_LIVE_RENDER_SCALE ("menu" in PPSA38500's title defaults)
 #endif
 
 	if (!game_patch.empty()) {

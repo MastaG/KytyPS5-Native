@@ -1,10 +1,10 @@
 {
-  "upscaler": "game",
   "upscale_preset": "performance",
   "framegen": "off",
   "present": "Fifo",
   "nativeRt": "1",
   "env": {
+    "KYTY_LIVE_RENDER_SCALE": "menu",
     "KYTY_DIRECT_MEMORY_MB": "12800",
     "KYTY_NATIVE_GPU_VA_EXPLICIT": "1",
     "KYTY_NATIVE_GPU_VA_DEFER": "1",
@@ -19,7 +19,6 @@
     "KYTY_NATIVE_GPU_VM_COMPLETION": "0",
     "KYTY_NATIVE_GPU_VM_UNLOCKED_WAIT": "0",
     "KYTY_NATIVE_GPU_SHADER_SCAN": "0",
-    "KYTY_SAVEDATA_TRANSACTIONS": "1",
     "KYTY_APR_FADVISE": "normal",
     "KYTY_FLIP_RATE": "1",
     "KYTY_NATIVE_GPU_VA_BATCH": "1",

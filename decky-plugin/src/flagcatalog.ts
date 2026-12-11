@@ -258,12 +258,6 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_NET_OFFLINE_ISOLATE", "Isolate offline games", "Off", "While the network is set as not connected, the game cannot reach outside the PC"),
         ],
       },
-      {
-        title: "Save data",
-        flags: [
-          f("KYTY_SAVEDATA_TRANSACTIONS", "Save transactions", "Off", "A cancelled save restores the copy taken before it"),
-        ],
-      },
     ],
   },
   {
@@ -276,8 +270,9 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_UPSCALER_KEEP_TAA_HASHES", "Keep TAA for listed shaders", "Off", "Keeps the game's TAA briefly while a post shader named in the profile runs"),
           f("KYTY_UPSCALER_COMPOSITE_KEEP_TAA", "Keep TAA on the composite route", "Off", "Keeps the game's TAA every frame on the composite route"),
           {
-            ...f("KYTY_LIVE_RENDER_SCALE", "Live render scale (GTA VI 01.002.001)", "Off", "On: the Home menu's Upscaling page gets a Render scale (live) row that changes GTA VI's render resolution while it runs (the game's own TAA only; up to Quality, or the preset it started with). Not kept for the next start. Other games and versions: no effect", [
+            ...f("KYTY_LIVE_RENDER_SCALE", "Live render scale (GTA VI 01.002.001)", "Off", "On (GTA VI's title default): the Home menu's Upscaling page gets a Render scale (live) row that changes GTA VI's render resolution while it runs (the game's own TAA only; up to Quality, or the preset it started with). Not kept for the next start. Other games and versions: no effect", [
               ["menu", "On"],
+              ["0", "Off"],
             ]),
             needs: "live_render_scale",
           },

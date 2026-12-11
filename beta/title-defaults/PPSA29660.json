@@ -1,5 +1,4 @@
 {
-  "upscaler": "game",
   "upscale_preset": "performance",
   "framegen": "off",
   "present": "Fifo",
@@ -19,7 +18,6 @@
     "KYTY_NATIVE_GPU_VM_COMPLETION": "0",
     "KYTY_NATIVE_GPU_VM_UNLOCKED_WAIT": "0",
     "KYTY_NATIVE_GPU_SHADER_SCAN": "0",
-    "KYTY_SAVEDATA_TRANSACTIONS": "1",
     "KYTY_AMM_FAST_RESERVE": "1"
   },
   "env_16cpu": {
