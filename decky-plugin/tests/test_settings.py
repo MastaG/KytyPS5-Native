@@ -384,13 +384,13 @@ class Launch(unittest.TestCase):
             self.assertFalse(f["global_supported"])  # no wrapper script in the test's Kyty folder
             self.assertEqual(f["game"], {"KYTY_SYNC_FASTPATH": "1"})
             self.assertEqual(f["title_defaults"], {"KYTY_AMM_APR_ORDER": "0"})
-            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False})  # no helper or Kyty in the test's folder
+            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False, "amm_winmap": False})  # no helper or Kyty in the test's folder
             helper = os.path.join(self.root, "hlx-helper.so")
             with open(helper, "wb") as fh:
                 fh.write(b"\0" * 100 + main.HLX_VULKAN_MARK + b" (HelixSR)\0")
             saved_helper, main.HLX_HELPER = main.HLX_HELPER, helper
             try:
-                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False})
+                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False, "amm_winmap": False})
             finally:
                 main.HLX_HELPER = saved_helper
             emu = os.path.join(self.root, "kyty_emulator")
@@ -399,6 +399,15 @@ class Launch(unittest.TestCase):
             saved_emu, main._emulator = main._emulator, lambda: emu
             try:
                 self.assertTrue(main._flags("")["supports"]["live_render_scale"])
+                self.assertFalse(main._flags("")["supports"]["amm_winmap"])
+            finally:
+                main._emulator = saved_emu
+            emu_wm = os.path.join(self.root, "kyty_emulator_winmap")
+            with open(emu_wm, "wb") as fh:
+                fh.write(b"\0" * 100 + main.AMM_WINMAP_MARK + b"%u window(s) of up to\0")
+            main._emulator = lambda: emu_wm
+            try:
+                self.assertTrue(main._flags("")["supports"]["amm_winmap"])
             finally:
                 main._emulator = saved_emu
             self.assertNotIn("game", main._flags(""))

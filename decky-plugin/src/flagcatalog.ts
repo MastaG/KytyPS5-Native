@@ -88,6 +88,14 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Memory mapping",
         flags: [
+          {
+            ...f("KYTY_AMM_WINMAP", "Batched memory mapping (BC-250 kernel)", "On", "The game's streamed memory (AMM) is mapped in batches through the BC-250 kernel's window map: one CPU and one GPU page-table update per mapping call instead of one per piece. Needs the BC-250 window-map kernel (linux-cachyos-bc250 patches 0043/0044); does nothing on other kernels. Measured on GTA VI only", [
+              ["1", "On"],
+              ["0", "Off"],
+              ["2", "GPU side only"],
+            ]),
+            needs: "amm_winmap",
+          },
           f("KYTY_NATIVE_GPU_VA_DEFER", "Deferred page-table updates", "On", "Mapping calls return before page tables are updated. Off on Ghost of Yotei (stutter)"),
           f("KYTY_NATIVE_GPU_KFD_FLUSH_ON_MAP", "Flush compute VMIDs on map", "Off", "After a mapping change, also invalidate compute queues. Costs frame time; SAROS uses 1", [
             ["1", "While compute work queued"],
