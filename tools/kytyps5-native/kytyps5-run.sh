@@ -352,7 +352,8 @@ def load(path):
 # The in-game menu's last choice of upscaler, FSR 3.1 sharpening, frame generation and flip rate cap (Kyty writes $CONFIG/menu/<title id> when they are
 # switched there): it wins over title-defaults; the env file wins over it. KYTY_UPSCALE_PRESET (render resolution) and
 # KYTY_UPSCALE_OUTPUT (output resolution) lines there are the player's choices, from the menu's rows for the next start
-# or the Decky plugin; no line = the game's own size (as on a PS5).
+# or the Decky plugin; no line = the game's own size (as on a PS5). KYTY_HLX_BACKEND (d3d12 or vulkan): the menu's HLX
+# DLSS backend row (no line: D3D12, the default).
 user_output = E.get('KYTY_UPSCALE_OUTPUT', '')  # the env file's output resolution (title-defaults' is not the player's)
 menu = os.path.join(config, 'menu', title)
 export('KYTY_MENU_SETTINGS', menu, force=True)
@@ -361,7 +362,7 @@ try:
         for line in f:
             k, _, v = line.strip().partition('=')
             if (k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT',
-                     'KYTY_UPSCALER_SHARPNESS') or k.startswith('KYTY_POSTFX_')) \
+                     'KYTY_UPSCALER_SHARPNESS', 'KYTY_HLX_BACKEND') or k.startswith('KYTY_POSTFX_')) \
                     and v and not E.get(k):
                 export(k, v)
                 if k == 'KYTY_UPSCALER': user_upscaler = v
@@ -596,6 +597,16 @@ rc = (((load(shipped) or {}).get('runtime') or {}).get('resolution_controller') 
 hlx_out = title == 'PPSA26344' or (E.get('KYTY_UPSCALER_PROFILE') and isinstance(rc, dict)
                                    and rc.get('kind') == 'level_table_override' and not taa.get('startup_render_presets'))
 export('KYTY_MENU_OUTPUT_HLX', '1800,1440' if hlx_out else '', force=True)
+# The menu's HLX DLSS backend row (next start) needs a helper with the Vulkan route: 1, or "built" when HelixSR's
+# Vulkan kernels are built already (helixsr_setup.json beside the DLL, as helix_dlss_first_start checks below).
+try:
+    with open(os.path.join(share, 'hlx', 'helper', 'hlx_server.exe.so'), 'rb') as f: hlx_vk = b'HLX_SERVER backend vulkan' in f.read()
+except OSError: hlx_vk = False
+try:
+    with open(os.path.join(share, 'hlx', 'dlls', 'hlx-dlss', 'helixsr_setup.json'), encoding='utf-8', errors='replace') as f:
+        hlx_vk_built = '"vulkan": true' in f.read()
+except OSError: hlx_vk_built = False
+export('KYTY_MENU_HLX_VULKAN', ('built' if hlx_vk_built else '1') if hlx_vk else '', force=True)
 # The player's output resolution with the game's own upscaler: the title is told of a 1080p output
 # (KYTY_VIDEO_OUT_RESOLUTION, videoOut.cpp) and sizes its frame for it. Only for a title checked at 1080; the env file's
 # KYTY_VIDEO_OUT_RESOLUTION wins. With HLX the emulator reads KYTY_UPSCALE_OUTPUT itself (1800, 1440; 2160 = 4K).

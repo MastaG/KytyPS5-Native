@@ -27,12 +27,15 @@
 #include "loader/graphicsSettings.h"
 #include "loader/guestInstructionPatcher.h"
 #include "loader/jit.h"
+#include "loader/liveRenderScale.h"
 #include "loader/symbolDatabase.h"
 #include "loader/x64InstructionEmulator.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 #include <cstddef>
 #include <cstdio>
@@ -72,17 +75,33 @@ namespace Loader {
 namespace {
 // KYTY_LIVE_RENDER_SCALE (experiment, off by default; the open-world title PPSA38500 01.002.001 only, checked by its
 // bytes): changes the render scale while the game runs, through the engine's own device reset.
-//   value: "<scale at start>[;<seconds>=<scale>]...", e.g. "0.6666667;90=0.5;130=0.6666667"
+//   value: "<scale at start>[;<seconds>=<scale>]...", e.g. "0.6666667;90=0.5;130=0.6666667", or "menu[;...]": the
+//   scale the game starts with (its own, or the render preset's), and the Home menu's "Render scale (live)" row
+//   (gameMenu.cpp, loader/liveRenderScale.h) changes it.
 // At start the title's scale setter (RVA 0x62eadc0, the TAA scaler's vtable slot 0x50, 18 bytes: it stores two floats
 // at [obj+0x90]) is replaced by "mov rax, [g_live_scale]; mov [rdi+0x90], rax; ret", so the scale comes from here.
-// At each step (seconds after this point), the pair is stored and the title's reset flag (RVA 0xe3bdd40, the byte its
-// own function 0x852f9a0 sets after a graphics-settings apply or an HDR change) is set: the next frame frees the
-// render heap, runs the 48 reset callbacks (render size recomputed, render targets recreated) and plans the heap again
-// (where the 728 MiB budget assert sits: above 2560x1440 it stops the game, as at start). Every step is logged with the
-// render size the title computed (RVA 0xd6fabb0/4) once the flag is clear again.
+// The setter is taken as shipped (a float it loads RIP-relative; the balanced and performance preset patches point it
+// at another float) or as the other presets' patch (mov eax, imm32).
+// At each step (seconds after this point) or menu choice, the pair is stored and the title's reset flag (RVA 0xe3bdd40,
+// the byte its own function 0x852f9a0 sets after a graphics-settings apply or an HDR change) is set: the next frame
+// frees the render heap, runs the 48 reset callbacks (render size recomputed, render targets recreated) and plans the
+// heap again (where the 728 MiB budget assert sits: above 2560x1440 it stops the game, as at start; the menu does not
+// offer more than the game started with or 2560x1440). Steps and menu choices share one request slot and one thread:
+// a request made while a reset runs is applied after it, the last one wins. Every reset is logged with the render size
+// the title computed (RVA 0xd6fabb0/4) once the flag is clear again.
 // Found statically (render-scale vtable 0xa34c4e0, object 0xb3d2db0, reset list 0xe3bd538); not used by the default
 // path. The scale is clamped by the title to [0.2, 1].
 alignas(8) volatile uint64_t g_live_scale = 0;
+
+constexpr uint64_t kLiveSetter = 0x62eadc0, kLiveFlagFn = 0x852f9a0, kLiveFlag = 0xe3bdd40, kLiveSize = 0xd6fabb0;
+
+std::mutex              g_live_mutex;
+std::condition_variable g_live_cv;
+uint64_t                g_live_base    = 0; // the executable's base once the setter is replaced; 0: off
+float                   g_live_start   = 0.0f;
+float                   g_live_target  = 0.0f; // the last request
+float                   g_live_applied = 0.0f; // the last one stored with a reset asked for
+bool                    g_live_busy    = false;
 
 uint64_t LiveScalePair(float s) {
 	uint32_t b = 0;
@@ -90,12 +109,48 @@ uint64_t LiveScalePair(float s) {
 	return (static_cast<uint64_t>(b) << 32u) | b;
 }
 
+void LiveScaleWorker(uint64_t base) {
+	auto*      flag = reinterpret_cast<volatile uint8_t*>(base + kLiveFlag);
+	auto*      size = reinterpret_cast<volatile uint32_t*>(base + kLiveSize);
+	const auto wait_clear = [flag] {
+		const auto set = std::chrono::steady_clock::now();
+		while (*flag != 0 && std::chrono::steady_clock::now() - set < std::chrono::seconds(10)) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - set).count();
+	};
+	for (;;) {
+		float s = 0.0f;
+		{
+			std::unique_lock lock(g_live_mutex);
+			g_live_busy = false;
+			g_live_cv.wait(lock, [] { return g_live_target != g_live_applied; });
+			s              = g_live_target;
+			g_live_applied = s;
+			g_live_busy    = true;
+		}
+		wait_clear(); // a reset the title asked for itself runs first
+		const uint32_t w0 = size[0], h0 = size[1];
+		g_live_scale      = LiveScalePair(s);
+		*flag             = 1;
+		::printf("live render scale: scale %.7f, reset requested (render size %ux%u)\n", s, w0, h0);
+		std::fflush(stdout);
+		const double ms = wait_clear();
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		::printf("live render scale: scale %.7f, flag %s after %.0f ms, render size now %ux%u\n", s, *flag == 0 ? "cleared" : "still set",
+		         ms, size[0], size[1]);
+		std::fflush(stdout);
+	}
+}
+
 void LiveRenderScaleSetup(const Program* program) {
 	const char* v = std::getenv("KYTY_LIVE_RENDER_SCALE");
 	if (v == nullptr || *v == '\0' || program == nullptr) return;
 	std::vector<std::pair<double, float>> steps;
-	char*       end = nullptr;
-	const float s0  = std::strtof(v, &end);
+	char*       end  = nullptr;
+	const bool  menu = std::strncmp(v, "menu", 4) == 0;
+	float       s0   = menu ? 0.0f : std::strtof(v, &end);
+	if (menu) end = const_cast<char*>(v + 4);
 	for (const char* p = end; p != nullptr && *p == ';';) {
 		char*        e1 = nullptr;
 		char*        e2 = nullptr;
@@ -106,26 +161,38 @@ void LiveRenderScaleSetup(const Program* program) {
 		steps.emplace_back(t, s);
 		p = e2;
 	}
-	if (!(s0 >= 0.2f && s0 <= 1.0f)) {
+	if (!menu && !(s0 >= 0.2f && s0 <= 1.0f)) {
 		::printf("live render scale: KYTY_LIVE_RENDER_SCALE=%s not understood, off\n", v);
 		return;
 	}
-	constexpr uint64_t kSetter = 0x62eadc0, kFlagFn = 0x852f9a0, kFlag = 0xe3bdd40, kSize = 0xd6fabb0;
-	const uint64_t     base    = program->base_vaddr;
-	auto*              setter  = reinterpret_cast<uint8_t*>(base + kSetter);
-	static const uint8_t kOriginal[18] = {0xc4, 0xe2, 0x79, 0x18, 0x05, 0x23, 0x0c, 0x99, 0x03,
-	                                      0xc5, 0xf8, 0x13, 0x87, 0x90, 0x00, 0x00, 0x00, 0xc3};
+	const uint64_t base   = program->base_vaddr;
+	auto*          setter = reinterpret_cast<uint8_t*>(base + kLiveSetter);
+	// vbroadcastss xmm0, [rip+disp32]; vmovlps [rdi+0x90], xmm0; ret (any disp32), or mov eax, imm32; mov [rdi+0x90], eax;
+	// mov [rdi+0x94], eax; ret
+	static const uint8_t kLoadHead[5]    = {0xc4, 0xe2, 0x79, 0x18, 0x05};
+	static const uint8_t kLoadTail[9]    = {0xc5, 0xf8, 0x13, 0x87, 0x90, 0x00, 0x00, 0x00, 0xc3};
 	static const uint8_t kPresetTail[13] = {0x89, 0x87, 0x90, 0x00, 0x00, 0x00, 0x89, 0x87, 0x94, 0x00, 0x00, 0x00, 0xc3};
-	const auto*          flag_fn         = reinterpret_cast<const uint8_t*>(base + kFlagFn);
+	const auto*          flag_fn         = reinterpret_cast<const uint8_t*>(base + kLiveFlagFn);
 	int32_t              rel             = 0;
 	std::memcpy(&rel, flag_fn + 2, 4);
-	const bool setter_ok = std::memcmp(setter, kOriginal, 18) == 0 || (setter[0] == 0xb8 && std::memcmp(setter + 5, kPresetTail, 13) == 0);
+	const bool load      = std::memcmp(setter, kLoadHead, 5) == 0 && std::memcmp(setter + 5 + 4, kLoadTail, 9) == 0;
+	const bool imm       = setter[0] == 0xb8 && std::memcmp(setter + 5, kPresetTail, 13) == 0;
+	const bool setter_ok = load || imm;
 	const bool flag_ok   = flag_fn[0] == 0xc6 && flag_fn[1] == 0x05 && flag_fn[6] == 0x01 && flag_fn[7] == 0xc3 &&
-	                     base + kFlagFn + 7 + static_cast<int64_t>(rel) == base + kFlag;
+	                     base + kLiveFlagFn + 7 + static_cast<int64_t>(rel) == base + kLiveFlag;
 	if (!setter_ok || !flag_ok) {
 		::printf("live render scale: this executable is not the one it was found in (setter %d, reset flag %d), off\n",
 		         setter_ok ? 1 : 0, flag_ok ? 1 : 0);
 		return;
+	}
+	if (menu) { // the scale the setter stores now: the game's own or the render preset's
+		int32_t disp = 0;
+		std::memcpy(&disp, setter + 5, 4);
+		std::memcpy(&s0, load ? reinterpret_cast<const uint8_t*>(base + kLiveSetter + 9 + static_cast<int64_t>(disp)) : setter + 1, 4);
+		if (!(s0 >= 0.2f && s0 <= 1.0f)) {
+			::printf("live render scale: the game's scale %.7f is outside [0.2, 1], off\n", s0);
+			return;
+		}
 	}
 	g_live_scale         = LiveScalePair(s0);
 	const uint64_t where = reinterpret_cast<uint64_t>(&g_live_scale);
@@ -134,35 +201,71 @@ void LiveRenderScaleSetup(const Program* program) {
 	const uint8_t store[8] = {0x48, 0x89, 0x87, 0x90, 0x00, 0x00, 0x00, 0xc3}; // mov [rdi+0x90], rax; ret
 	std::memcpy(code + 10, store, 8);
 	std::memcpy(setter, code, 18);
-	Common::VirtualMemory::FlushInstructionCache(base + kSetter, 18);
-	::printf("live render scale: setter at 0x%llx reads 0x%llx, scale %.7f at start, %zu step(s)\n",
-	         static_cast<unsigned long long>(base + kSetter), static_cast<unsigned long long>(where), s0, steps.size());
+	Common::VirtualMemory::FlushInstructionCache(base + kLiveSetter, 18);
+	{
+		std::scoped_lock lock(g_live_mutex);
+		g_live_base  = base;
+		g_live_start = g_live_target = g_live_applied = s0;
+	}
+	::printf("live render scale: setter at 0x%llx reads 0x%llx, scale %.7f at start%s, %zu step(s)\n",
+	         static_cast<unsigned long long>(base + kLiveSetter), static_cast<unsigned long long>(where), s0,
+	         menu ? " (the game's; live render scale: menu row on)" : "", steps.size());
+	std::thread(LiveScaleWorker, base).detach();
 	if (steps.empty()) return;
-	std::thread([base, steps] {
+	std::thread([steps] {
 		const auto start = std::chrono::steady_clock::now();
-		auto*      flag  = reinterpret_cast<volatile uint8_t*>(base + kFlag);
-		auto*      size  = reinterpret_cast<volatile uint32_t*>(base + kSize);
 		for (const auto& [t, s]: steps) {
 			std::this_thread::sleep_until(start + std::chrono::duration<double>(t));
-			const uint32_t w0 = size[0], h0 = size[1];
-			g_live_scale      = LiveScalePair(s);
-			*flag             = 1;
-			const auto set    = std::chrono::steady_clock::now();
-			::printf("live render scale: t=%.0f s scale %.7f, reset requested (render size %ux%u)\n", t, s, w0, h0);
+			::printf("live render scale: t=%.0f s, scale %.7f requested\n", t, s);
 			std::fflush(stdout);
-			while (*flag != 0 && std::chrono::steady_clock::now() - set < std::chrono::seconds(10)) {
-				std::this_thread::sleep_for(std::chrono::milliseconds(1));
-			}
-			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - set).count();
-			std::this_thread::sleep_for(std::chrono::milliseconds(200));
-			::printf("live render scale: t=%.0f s flag %s after %.0f ms, render size now %ux%u\n", t, *flag == 0 ? "cleared" : "still set",
-			         ms, size[0], size[1]);
-			std::fflush(stdout);
+			LiveRenderScale::Request(s);
 		}
 	}).detach();
 }
 } // namespace
 #endif
+
+namespace LiveRenderScale {
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER)
+bool Active() {
+	std::scoped_lock lock(g_live_mutex);
+	return g_live_base != 0;
+}
+float StartScale() {
+	std::scoped_lock lock(g_live_mutex);
+	return g_live_start;
+}
+float Scale() {
+	std::scoped_lock lock(g_live_mutex);
+	return g_live_target;
+}
+bool Busy() {
+	std::scoped_lock lock(g_live_mutex);
+	return g_live_busy || g_live_target != g_live_applied;
+}
+std::pair<uint32_t, uint32_t> RenderSize() {
+	std::scoped_lock lock(g_live_mutex);
+	if (g_live_base == 0) return {0, 0};
+	const auto* size = reinterpret_cast<const volatile uint32_t*>(g_live_base + kLiveSize);
+	return {size[0], size[1]};
+}
+void Request(float scale) {
+	{
+		std::scoped_lock lock(g_live_mutex);
+		if (g_live_base == 0 || !(scale >= 0.2f && scale <= 1.0f)) return;
+		g_live_target = scale;
+	}
+	g_live_cv.notify_one();
+}
+#else
+bool Active() { return false; }
+float StartScale() { return 0.0f; }
+float Scale() { return 0.0f; }
+bool Busy() { return false; }
+std::pair<uint32_t, uint32_t> RenderSize() { return {0, 0}; }
+void Request(float /*scale*/) {}
+#endif
+} // namespace LiveRenderScale
 
 Program::Program() = default;
 
