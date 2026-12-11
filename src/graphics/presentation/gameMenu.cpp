@@ -1381,7 +1381,17 @@ void DrawGameMenu(vk::Extent2D extent) {
                     HlxBackendNext() == "vulkan" ? "< Vulkan >" : "< D3D12 (default, faster) >");
             }
             row(at(UpItemBack), "Back", nullptr);
-            if (const std::string note = UpscalingNote(UpscalingItemAt(state.selected)); !note.empty()) {
+            const UpscalingItem selected_item = UpscalingItemAt(state.selected);
+            std::string         note          = UpscalingNote(selected_item);
+            // A row marked (next start): Restart game (Main page) is the way to it now. Text only.
+            const bool next_start = selected_item == UpItemRender || selected_item == UpItemOutput ||
+                                    selected_item == UpItemHlxBackend ||
+                                    ((selected_item == UpItemRenderMode || selected_item == UpItemRenderValue) &&
+                                     at(UpItemRenderMode) < static_cast<int>(items.size()) && !RrViewNow().live);
+            if (next_start && RestartExitCode() != 0) {
+                note += note.empty() || note.back() == ' ' ? "Restart game applies it now." : " Restart game applies it now.";
+            }
+            if (!note.empty()) {
                 ImGui::PushFont(nullptr, 16.0f * scale);
                 ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
                 ImGui::TextWrapped("%s", note.c_str());
