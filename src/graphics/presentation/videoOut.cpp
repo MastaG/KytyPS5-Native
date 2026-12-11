@@ -30,6 +30,7 @@
 #include "libs/errno.h"
 #include "libs/hmd2.h"
 #include "libs/libs.h"
+#include "loader/graphicsSettings.h"
 #include "loader/systemContent.h"
 
 #include <algorithm>
@@ -3281,6 +3282,7 @@ KYTY_SYSV_ABI int VideoOutUnregisterBuffers(int handle, int set_index) {
 }
 
 KYTY_SYSV_ABI int VideoOutSubmitFlip(int handle, int index, int flip_mode, int64_t flip_arg) {
+	Loader::GraphicsSettings::OnFrameBoundary(); // GTA VI graphics settings, when opted in
 	NativePassCapture::NoteFlip(1); // (KYTY_PASS_CAPTURE: frames are counted by flip requests)
 	PRINT_NAME();
 
@@ -3307,6 +3309,7 @@ KYTY_SYSV_ABI int VideoOutSubmitEopFlip(int handle, int index, int flip_mode, in
                                         uint32_t* ctx) {
 	PRINT_NAME();
 	EXIT_IF(g_video_out_driver == nullptr);
+	Loader::GraphicsSettings::OnFrameBoundary(); // GTA VI graphics settings, when opted in
 	NativePassCapture::NoteFlip(3); // (libSceAgc's SetFlip: the flip most titles use)
 
 	const int result = g_video_out_driver->SubmitEopFlip(handle, index, flip_mode, flip_arg, ctx, false);
@@ -3333,6 +3336,7 @@ KYTY_SYSV_ABI int VideoOutGetBufferLabelAddress(int handle, void** address) {
 
 int VideoOutDriver::SubmitFlipFromGpu(Graphics::CommandBuffer& buffer, int handle, int index,
                                       int flip_mode, int64_t flip_arg, uint64_t& request_id) {
+	Loader::GraphicsSettings::OnFrameBoundary(); // GTA VI graphics settings, when opted in
 	NativePassCapture::NoteFlip(2);
 	EXIT_IF(buffer.IsInvalid());
 
