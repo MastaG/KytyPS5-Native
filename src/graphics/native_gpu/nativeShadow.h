@@ -93,6 +93,8 @@ struct NativeDmabufPiece {
 bool ShadowDmabufPieces(uint64_t vaddr, uint64_t size, std::vector<NativeDmabufPiece>& out);
 // A label a held piece waits on was written outside the tracker (host memory): look at held pieces now.
 void ShadowWakeHeld();
+// KYTY_HLX_EARLY_RELEASE: the next CS on the title's gfx ring waits in the kernel for this sync_file (the caller keeps it).
+bool ShadowSetGfxInFence(int sync_file);
 
 // A video-out buffer registered with DCC: in native primary mode (KYTY_NATIVE_GPU_GEM and
 // KYTY_NATIVE_GPU_PRIMARY, unless KYTY_NATIVE_GPU_DISPLAY_DCC=1) the presenter takes it as uncompressed; true then.

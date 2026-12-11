@@ -28,6 +28,8 @@
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
+#include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <unistd.h>
 
@@ -117,6 +119,8 @@ struct Snapshot {
 	int                        fg_set  = -1;   // frame generation guide set written at this boundary
 	bool                       gated   = true; // false: a guide copy only (no CPU-held gate, nothing to release)
 	bool                       keep_taa = false; // title constant flag requires keeping TAA this frame (e.g. auxiliary masks)
+	bool                       compute_ring   = false; // the boundary is on a compute ring (KYTY_HLX_EARLY_RELEASE: not released early)
+	bool                       released_early = false; // KYTY_HLX_EARLY_RELEASE: its rest went to the GPU at the helper's note
 	std::array<Resource, kResCount> res {};
 	std::array<std::array<uint32_t, 2>, kResCount> dims {}; // this frame's packed extent per resource
 	std::array<uint8_t, 0x730> p {};
@@ -377,6 +381,37 @@ using Wire::WireLayoutReply;
 constexpr unsigned kHlxOrder[6] = {kColor, kDepth, kMotion, kReactive, kComposition, kOutput}; // (Wire::Region order)
 static_assert(Wire::kRegions == 6);
 int g_hlx = -1; // connected socket
+// ---- HLX pipelining (dmorazasanchez's; upscaler/hlxWire.h): each switch off unless set to 1 ----------------------
+// KYTY_HLX_PRERECORD: when the title's translator reaches a gated boundary, the helper records the frame's command list
+// (kPrepMagic) while the GPU still renders up to it; at the boundary a WireGo submits it. dmorazasanchez's default is on;
+// here off. Only once a note (WireSubmitted) showed the helper takes it (g_prep_ok; the request for notes goes with it).
+// KYTY_HLX_EARLY_RELEASE: at the helper's note the boundary's rest goes to the GPU at once, its CS waiting in the kernel
+// for the helper's job (the fence on the shared output image, DMA_BUF_IOCTL_EXPORT_SYNC_FILE), instead of after Done.
+// KYTY_HLX_EARLY_START: the fence of the title's CS holding the boundary goes to the helper (kGoFenceMagic), which
+// submits the prepared job at once, waiting for it on the GPU (needs KYTY_HLX_PRERECORD: only a prepared job starts so).
+// KYTY_HLX_END_AT_BOUNDARY (with EARLY_START, nativeShadow.cpp): the stream chain ends right after a gated boundary.
+// KYTY_HLX_RT: the hand-off worker runs SCHED_FIFO 15 (the helper's Vulkan route reads the same variable).
+bool HlxEnvOn(const char* name) {
+	const char* v = std::getenv(name);
+	return v != nullptr && v[0] == '1';
+}
+bool HlxPrerecordWanted() {
+	static const bool on = HlxEnvOn("KYTY_HLX_PRERECORD");
+	return on;
+}
+bool EarlyStartOn() {
+	static const bool on = HlxEnvOn("KYTY_HLX_EARLY_START");
+	return on;
+}
+bool EarlyReleaseWanted() {
+	static const bool on = HlxEnvOn("KYTY_HLX_EARLY_RELEASE");
+	return on;
+}
+int               g_hlx_out_fd = -1;        // KYTY_HLX_EARLY_RELEASE: a dup of the output image's dma-buf; -1 when off
+std::atomic<bool> g_early_ok {true};        // cleared for the session when early release does not work here
+std::atomic<bool> g_prep_ok {false};        // the connected helper sent a WireSubmitted note (takes kPrepMagic, WireGo)
+std::atomic<bool> g_start_ok {false};       // and its notes say it takes kGoFenceMagic (status bit 1)
+uint64_t          g_early_released = 0, g_early_checked = 0, g_early_suspect = 0, g_early_failed = 0, g_early_started = 0;
 // The helper's lifecycle. A switch between HLX networks restarts it (freed memory is not given back inside it:
 // vkd3d pools and the networks keep it), a switch to the title's FSR3 or an HLX failure stops it: it never holds
 // two networks, and nothing when HLX is not in use.
@@ -573,6 +608,14 @@ bool ConnectHlx(uint64_t total) {
 	g_layout_hdr.store(CompositeHdr() ? 1 : 0);
 	if (CompositeLdr() && CompositeRouteWanted()) l.flags &= ~(0x1u | 0x20u); // (display-referred scene: no HDR, no auto exposure)
 	if (const char* f = std::getenv("KYTY_NATIVE_UPSCALER_HLX_FLAGS")) l.flags = static_cast<uint32_t>(std::strtoul(f, nullptr, 0));
+	// HLX pipelining: notes for any of the three switches, early start for its own. A server without them ignores pad.
+	// The in-process FSR 3.1 server gets none of it.
+	const bool pipelining = g_upscaler.load() != static_cast<int>(UpscalerKind::Fsr3);
+	l.pad = pipelining ? ((HlxPrerecordWanted() || EarlyReleaseWanted() || EarlyStartOn() ? Wire::kLayoutWantSubmitted : 0u) |
+	                      (EarlyStartOn() ? Wire::kLayoutEarlyStart : 0u))
+	                   : 0u;
+	g_prep_ok.store(false);
+	g_start_ok.store(false);
 	for (unsigned k = 0; k < 6; k++) {
 		const auto& r = g_dev.region[kHlxOrder[k]];
 		l.r[k]        = {r.offset, r.w, r.h, r.pitch, r.format, r.bpp, 0};
@@ -601,6 +644,13 @@ bool ConnectHlx(uint64_t total) {
 		const unsigned i = kHlxOrder[k];
 		const auto&    r = g_dev.region[i];
 		got = ImportTexture(fds[k], 0x640000000000ull + k * 0x10000000ull, rep.size[k], r.format, r.w, r.h, &g_dev.hlx[i]);
+	}
+	if (g_hlx_out_fd >= 0) {
+		close(g_hlx_out_fd);
+		g_hlx_out_fd = -1;
+	}
+	if (got && pipelining && EarlyReleaseWanted() && fds[5] >= 0) { // kHlxOrder[5] = kOutput
+		g_hlx_out_fd = fcntl(fds[5], F_DUPFD_CLOEXEC, 3);
 	}
 	for (int fd: fds) {
 		if (fd >= 0) close(fd); // KFD holds its own reference
@@ -950,6 +1000,9 @@ void Dump(const Snapshot& s, unsigned which) {
 struct Work {
 	uint64_t id;
 	bool     reached;
+	bool     prepare_only = false; // KYTY_HLX_PRERECORD: the translator reached the boundary; the helper may record it now
+	bool     start        = false; // KYTY_HLX_EARLY_START: the CS holding the boundary was submitted (BoundarySubmitted)
+	int      start_fd     = -1;    // its fence (sync_file), -1: none; the worker closes it
 };
 std::mutex              g_work_mutex;
 std::condition_variable g_work_cv;
@@ -2051,9 +2104,70 @@ void Release(const Snapshot& s, bool run_unpack) {
 	Libs::Graphics::NativeGpu::ShadowWakeHeld();
 }
 
+// KYTY_HLX_EARLY_RELEASE (dmorazasanchez's EarlyRelease): the helper has submitted this boundary's job. The fence on the
+// shared output image is that job's; the next CS on the title's gfx ring waits for it in the kernel
+// (ShadowSetGfxInFence), and the boundary is released now, so its rest is submitted while the helper's job still runs.
+// False: release the old way, after Done. A fence already signalled right after the submission means the job is not on
+// the image (the job takes ms): after a few, early release is off for the session.
+void EarlyReleaseOff(const char* why, int err) {
+	if (g_early_ok.exchange(false)) {
+		LogJson("{\"event\":\"hlx_early_release_off\",\"why\":\"%s\",\"errno\":%d,\"released\":%llu,\"checked\":%llu,\"suspect\":%llu}", why, err,
+		        static_cast<unsigned long long>(g_early_released), static_cast<unsigned long long>(g_early_checked),
+		        static_cast<unsigned long long>(g_early_suspect));
+	}
+}
+bool EarlyRelease(const Snapshot& s) {
+	if (!g_early_ok.load(std::memory_order_relaxed) || g_hlx_out_fd < 0) {
+		return false;
+	}
+	if (s.compute_ring) {
+		// The kernel wait goes on the gfx ring only (ShadowSetGfxInFence): a boundary on a compute ring is released the
+		// old way, after the helper's Done.
+		static std::atomic<bool> told {false};
+		if (!told.exchange(true)) LogJson("{\"event\":\"hlx_early_release_skipped\",\"why\":\"compute ring boundary\"}");
+		return false;
+	}
+	dma_buf_export_sync_file e {};
+	e.flags = DMA_BUF_SYNC_READ; // the fences a reader of the image waits for: its writers'
+	e.fd    = -1;
+	if (ioctl(g_hlx_out_fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &e) != 0 || e.fd < 0) {
+		EarlyReleaseOff("export_sync_file", errno);
+		return false;
+	}
+	g_early_checked++;
+	pollfd pf {e.fd, POLLIN, 0};
+	if (poll(&pf, 1, 0) != 0) {
+		close(e.fd);
+		if (++g_early_suspect >= 8 && g_early_suspect * 4 > g_early_checked) {
+			EarlyReleaseOff("fence_already_signalled", 0);
+		}
+		return false;
+	}
+	const bool set = Libs::Graphics::NativeGpu::ShadowSetGfxInFence(e.fd);
+	close(e.fd);
+	if (!set) {
+		EarlyReleaseOff("import", 0);
+		return false;
+	}
+	Release(s, true);
+	if (++g_early_released <= 2 || g_early_released % 3000 == 0) {
+		LogJson("{\"event\":\"hlx_early_release\",\"invocation\":%llu,\"released\":%llu,\"checked\":%llu,\"suspect\":%llu,\"failed\":%llu}",
+		        static_cast<unsigned long long>(s.id), static_cast<unsigned long long>(g_early_released),
+		        static_cast<unsigned long long>(g_early_checked), static_cast<unsigned long long>(g_early_suspect),
+		        static_cast<unsigned long long>(g_early_failed));
+	}
+	return true;
+}
+
 // Stops the helper: closes its socket (it exits), unmaps and frees the imported textures, waits for its process
 // to go, and leaves the device to be set up again (a new helper) when HLX is wanted next. Worker thread only.
 void TeardownHlx() {
+	if (g_hlx_out_fd >= 0) {
+		close(g_hlx_out_fd);
+		g_hlx_out_fd = -1;
+	}
+	g_prep_ok.store(false);
+	g_start_ok.store(false);
 	const long before = MemAvailableMiB();
 	if (g_hlx >= 0) {
 		close(g_hlx);
@@ -2132,6 +2246,14 @@ void MaybeRetireHlx() {
 }
 
 void Worker() {
+	// KYTY_HLX_RT=1 (dmorazasanchez's): this hand-off worker runs SCHED_FIFO 15, as the helper's Vulkan route raises its
+	// frame loop. SCHED_RESET_ON_FORK: the helper, Wine and its server started from here stay normal threads.
+	if (HlxEnvOn("KYTY_HLX_RT")) {
+		sched_param rt {};
+		rt.sched_priority = 15;
+		const int r       = sched_setscheduler(0, SCHED_FIFO | 0x40000000 /* SCHED_RESET_ON_FORK */, &rt);
+		std::fprintf(stderr, "[native upscaler] KYTY_HLX_RT: hand-off worker %s\n", r == 0 ? "SCHED_FIFO 15" : std::strerror(errno));
+	}
 	static const unsigned dump_count = [] {
 		const char* v = std::getenv("KYTY_NATIVE_UPSCALER_DUMP_COUNT");
 		return v != nullptr ? std::min(8u, static_cast<unsigned>(std::strtoul(v, nullptr, 10))) : 0u;
@@ -2141,12 +2263,70 @@ void Worker() {
 		return v != nullptr ? std::max(1u, static_cast<unsigned>(std::strtoul(v, nullptr, 10))) : 60u;
 	}();
 	unsigned dumped = 0;
+	// The frame message for boundary `s` (kFrameMagic, or kPrepMagic for KYTY_HLX_PRERECORD).
+	auto build_wire_frame = [](Snapshot& s, uint32_t magic) -> WireFrame {
+		WireFrame f {};
+		f.magic        = magic;
+		f.id           = s.id;
+		f.rw           = s.dims[kColor][0];
+		f.rh           = s.dims[kColor][1];
+		f.ow           = std::min(s.dims[kOutput][0], g_dev.region[kOutput].w); // (the output resolution setting)
+		f.oh           = std::min(s.dims[kOutput][1], g_dev.region[kOutput].h);
+		f.jitter[0]    = s.Field<float>(0x6e8);
+		f.jitter[1]    = s.Field<float>(0x6ec);
+		f.mv_scale[0]  = s.Field<float>(0x6f0);
+		f.mv_scale[1]  = s.Field<float>(0x6f4);
+		f.frame_ms     = s.Field<float>(0x710);
+		f.pre_exposure = s.Field<float>(0x714);
+		// A history reset is taken by the first message of the frame (a recorded one keeps it in the snapshot, so the
+		// frame sent instead of a prepared one carries it too).
+		if (g_hlx_reset.exchange(false)) {
+			s.p[0x718] = 1u;
+		}
+		f.reset        = s.Field<uint8_t>(0x718);
+		const int up   = g_upscaler.load();
+		f.backend      = up == static_cast<int>(UpscalerKind::HlxDlss) ? Wire::kBackendHlxDlss
+		                 : up == static_cast<int>(UpscalerKind::Fsr3)  ? Wire::kBackendFsr3
+		                                                               : Wire::kBackendHlxFsr4;
+		f.camera_near     = s.Field<float>(0x71c);
+		f.camera_far      = s.Field<float>(0x720);
+		f.fov_y           = s.Field<float>(0x724);
+		f.meters_per_unit = s.Field<float>(0x728);
+		f.sharpen         = s.Field<uint8_t>(0x708);
+		f.sharpness       = s.Field<float>(0x70c);
+		// FSR 3.1 (Kyty): the player's RCAS sharpness for this game, else (-1) what the title passes its own upscaler
+		// (a TAA title passes none: TaaCapture fills its description with sharpening off).
+		if (const int sharp = g_sharpness.load(); up == static_cast<int>(UpscalerKind::Fsr3) && sharp >= 0) {
+			f.sharpen   = sharp > 0 ? 1u : 0u;
+			f.sharpness = static_cast<float>(sharp) / 10.0f;
+		}
+		return f;
+	};
+	// KYTY_HLX_PRERECORD: the boundary whose frame the helper holds recorded (0: none), and (KYTY_HLX_EARLY_START) the one
+	// already sent with its fence. At most one: a new frame, a failure or a lost connection drops it (a WireGo cancel).
+	uint64_t prepared_id = 0, started_id = 0;
+	auto     send_go     = [](uint32_t magic, uint32_t cancel, uint64_t id) {
+        Wire::WireGo g {magic, cancel, id};
+        ssize_t      r;
+        do {
+            r = g_hlx >= 0 ? send(g_hlx, &g, sizeof(g), MSG_NOSIGNAL) : -1;
+        } while (r < 0 && errno == EINTR);
+        return r == static_cast<ssize_t>(sizeof(g));
+	};
+	auto cancel_prepared = [&]() {
+		started_id = 0;
+		if (prepared_id != 0) {
+			send_go(Wire::kGoMagic, 1u, prepared_id);
+		}
+		prepared_id = 0;
+	};
 	for (;;) {
 		Work w;
 		{
 			std::unique_lock lock(g_work_mutex);
 			if (!g_work_cv.wait_for(lock, std::chrono::milliseconds(100), [] { return !g_work.empty(); })) {
 				lock.unlock();
+				if (g_hlx < 0) prepared_id = started_id = 0;
 				MaybeRetireHlx();
 				continue;
 			}
@@ -2154,6 +2334,94 @@ void Worker() {
 			g_work.pop_front();
 		}
 		MaybeRetireHlx(); // (every notice: at 60 frames a second the wait above never times out)
+		if (g_hlx < 0) prepared_id = started_id = 0;
+		if (w.start) {
+			// KYTY_HLX_EARLY_START: the CS holding the boundary is submitted. The helper, which recorded this frame
+			// (kPrepMagic), gets the CS's fence and submits now, its job waiting for the fence on the GPU; the WireGo at the
+			// boundary is then not needed. Otherwise nothing changes: the WireGo follows when the boundary is reached.
+			bool sent = false;
+			if (g_start_ok.load(std::memory_order_relaxed) && prepared_id == w.id && started_id != w.id && g_hlx >= 0 &&
+			    GetMode() == Mode::Hlx) {
+				Wire::WireGo g {Wire::kGoFenceMagic, 0u, w.id};
+				iovec        iov {&g, sizeof(g)};
+				char         ctl[CMSG_SPACE(sizeof(int))] {};
+				msghdr       m {};
+				m.msg_iov        = &iov;
+				m.msg_iovlen     = 1;
+				m.msg_control    = ctl;
+				m.msg_controllen = sizeof(ctl);
+				cmsghdr* c       = CMSG_FIRSTHDR(&m);
+				c->cmsg_level    = SOL_SOCKET;
+				c->cmsg_type     = SCM_RIGHTS;
+				c->cmsg_len      = CMSG_LEN(sizeof(int));
+				std::memcpy(CMSG_DATA(c), &w.start_fd, sizeof(int));
+				ssize_t r;
+				do {
+					r = sendmsg(g_hlx, &m, MSG_NOSIGNAL);
+				} while (r < 0 && errno == EINTR);
+				sent = r == static_cast<ssize_t>(sizeof(g));
+			}
+			if (w.start_fd >= 0) close(w.start_fd);
+			if (sent && EarlyReleaseWanted()) {
+				// The helper submits at once and notes it: release the boundary's rest now, so the whole chain (the title's
+				// job, the helper's job waiting for it, the rest waiting for the helper's) is queued in the kernel before the
+				// GPU gets there. Only the note is taken (MSG_PEEK first); anything else stays for the boundary's turn.
+				// 20 ms at most: the note normally follows within a fraction of a millisecond.
+				pollfd pf {g_hlx, POLLIN, 0};
+				if (poll(&pf, 1, 20) == 1) {
+					Wire::WireSubmitted note {};
+					const ssize_t       got = recv(g_hlx, &note, sizeof(note), MSG_PEEK | MSG_DONTWAIT);
+					if (got == static_cast<ssize_t>(sizeof(note)) && note.magic == Wire::kSubmittedMagic && note.id == w.id) {
+						(void)recv(g_hlx, &note, sizeof(note), MSG_DONTWAIT);
+						std::shared_ptr<Snapshot> early;
+						{
+							std::lock_guard g(g_mutex);
+							if (auto it = g_inflight.find(w.id); it != g_inflight.end()) early = it->second;
+						}
+						if (early != nullptr && early->gated && !early->released_early && EarlyRelease(*early)) {
+							early->released_early = true;
+						}
+					}
+				}
+			}
+			if (sent) {
+				started_id = w.id;
+				if (++g_early_started <= 2 || g_early_started % 3000 == 0) {
+					LogJson("{\"event\":\"hlx_early_start\",\"invocation\":%llu,\"started\":%llu}", static_cast<unsigned long long>(w.id),
+					        static_cast<unsigned long long>(g_early_started));
+				}
+			}
+			continue;
+		}
+		if (w.prepare_only) {
+			// KYTY_HLX_PRERECORD: the helper records the frame's command list while the GPU still renders up to the
+			// boundary. One prepared frame at a time; not before a helper's note said it takes them, not for the first
+			// frame of a network (its start or a switch: that one builds pipelines) and not after a failure.
+			if (prepared_id != 0 || g_hlx < 0 || !g_prep_ok.load() || !g_hlx_healthy.load() || GetMode() != Mode::Hlx) continue;
+			std::shared_ptr<Snapshot> ps;
+			{
+				std::lock_guard g(g_mutex);
+				auto it = g_inflight.find(w.id);
+				if (it == g_inflight.end()) continue;
+				// Only the oldest gated boundary still owed to the helper: with an earlier one not yet sent (its EOP
+				// not reached), this frame's job would go ahead of it (KYTY_HLX_EARLY_START) on the output image.
+				bool older = false;
+				for (auto o = g_inflight.begin(); o != it && !older; ++o) older = o->second->gated;
+				if (older) continue;
+				ps = it->second;
+			}
+			if (!ps->gated) continue;
+			WireFrame f = build_wire_frame(*ps, Wire::kPrepMagic);
+			if (static_cast<int>(f.backend) != g_hlx_backend.load()) continue;
+			ssize_t sent;
+			do {
+				sent = send(g_hlx, &f, sizeof(f), MSG_NOSIGNAL);
+			} while (sent < 0 && errno == EINTR);
+			if (sent == sizeof(f)) {
+				prepared_id = ps->id;
+			}
+			continue;
+		}
 		std::shared_ptr<Snapshot> s;
 		{
 			std::lock_guard g(g_mutex);
@@ -2179,8 +2447,9 @@ void Worker() {
 		}
 		const Mode mode = GetMode();
 		if (!w.reached) {
+			if (prepared_id == s->id) cancel_prepared();
 			LogJson("{\"event\":\"fallback\",\"invocation\":%llu,\"why\":\"boundary_not_reached\"}", static_cast<unsigned long long>(w.id));
-			Release(*s, false);
+			if (!s->released_early) Release(*s, false); // (released early: its rest is on the GPU already)
 			continue;
 		}
 		if (w.id <= 2) {
@@ -2223,55 +2492,54 @@ void Worker() {
 			static double   sum_rt = 0, sum_gpu = 0, sum_hlx = 0, max_rt = 0;
 			static unsigned n = 0, failures = 0;
 			const double    t0 = MonoSec();
-			WireFrame       f {};
-			f.magic        = kFrameMagic;
-			f.id           = s->id;
-			f.rw           = s->dims[kColor][0];
-			f.rh           = s->dims[kColor][1];
-			f.ow           = std::min(s->dims[kOutput][0], g_dev.region[kOutput].w); // (the output resolution setting)
-			f.oh           = std::min(s->dims[kOutput][1], g_dev.region[kOutput].h);
-			f.jitter[0]    = s->Field<float>(0x6e8);
-			f.jitter[1]    = s->Field<float>(0x6ec);
-			f.mv_scale[0]  = s->Field<float>(0x6f0);
-			f.mv_scale[1]  = s->Field<float>(0x6f4);
-			f.frame_ms     = s->Field<float>(0x710);
-			f.pre_exposure = s->Field<float>(0x714);
-			f.reset        = s->Field<uint8_t>(0x718) | (g_hlx_reset.exchange(false) ? 1u : 0u);
-			const int up   = g_upscaler.load();
-			f.backend      = up == static_cast<int>(UpscalerKind::HlxDlss) ? Wire::kBackendHlxDlss
-			                 : up == static_cast<int>(UpscalerKind::Fsr3)  ? Wire::kBackendFsr3
-			                                                               : Wire::kBackendHlxFsr4;
-			f.camera_near     = s->Field<float>(0x71c);
-			f.camera_far      = s->Field<float>(0x720);
-			f.fov_y           = s->Field<float>(0x724);
-			f.meters_per_unit = s->Field<float>(0x728);
-			f.sharpen         = s->Field<uint8_t>(0x708);
-			f.sharpness       = s->Field<float>(0x70c);
-			// FSR 3.1 (Kyty): the player's RCAS sharpness for this game, else (-1) what the title passes its own upscaler
-			// (a TAA title passes none: TaaCapture fills its description with sharpening off).
-			if (const int sharp = g_sharpness.load(); up == static_cast<int>(UpscalerKind::Fsr3) && sharp >= 0) {
-				f.sharpen   = sharp > 0 ? 1u : 0u;
-				f.sharpness = static_cast<float>(sharp) / 10.0f;
-			}
-			WireDone d {};
-			auto io = [](ssize_t r) { return r; };
+			WireFrame       f  = build_wire_frame(*s, kFrameMagic);
+			WireDone        d {};
+			auto            io = [](ssize_t r) { return r; };
+			// KYTY_HLX_PRERECORD: a frame the helper holds recorded goes with a WireGo (KYTY_HLX_EARLY_START: or went with
+			// its fence already); any other prepared frame is dropped first, and this one is sent whole.
+			const bool first   = static_cast<int>(f.backend) != g_hlx_backend.load();
+			const bool use_go  = !first && prepared_id == s->id && g_hlx >= 0;
+			const bool started = use_go && started_id == s->id;
+			if (!use_go && prepared_id != 0) cancel_prepared();
+			prepared_id = started_id = 0;
 			ssize_t sent;
-			do {
-				sent = g_hlx >= 0 ? send(g_hlx, &f, sizeof(f), MSG_NOSIGNAL) : -1;
-			} while (sent < 0 && errno == EINTR);
-			bool ok = sent == sizeof(f);
+			bool    ok = false;
+			if (started) {
+				ok = true; // its note and Done come on the socket as usual
+			} else if (use_go) {
+				ok = send_go(Wire::kGoMagic, 0u, s->id);
+			} else {
+				do {
+					sent = g_hlx >= 0 ? send(g_hlx, &f, sizeof(f), MSG_NOSIGNAL) : -1;
+				} while (sent < 0 && errno == EINTR);
+				ok = sent == sizeof(f);
+			}
 			// The first frame of a network (start, or a switch: the history reset) builds its pipelines and, for
 			// HLX DLSS, its NGX feature: seconds once. Every other frame keeps the 0.5 s limit.
-			const bool first = static_cast<int>(f.backend) != g_hlx_backend.load();
 			if (first) {
 				timeval slow {15, 0};
 				setsockopt(g_hlx, SOL_SOCKET, SO_RCVTIMEO, &slow, sizeof(slow));
 			}
+			bool released_early = s->released_early; // KYTY_HLX_EARLY_START: already at the helper's note
 			while (ok) { // a late reply to an abandoned frame is skipped by id; EINTR is retried, the timeout is not
 				ssize_t got;
 				do {
 					got = io(recv(g_hlx, &d, sizeof(d), 0));
 				} while (got < 0 && errno == EINTR);
+				// A WireSubmitted note (requested by any of the pipelining switches): the helper submitted a job. It takes
+				// kPrepMagic and WireGo (g_prep_ok); status bit 1, kGoFenceMagic too. KYTY_HLX_EARLY_RELEASE: this frame's
+				// rest goes now and waits on the GPU.
+				if (got == static_cast<ssize_t>(sizeof(Wire::WireSubmitted)) && d.magic == Wire::kSubmittedMagic) {
+					if (!g_prep_ok.exchange(true)) {
+						LogJson("{\"event\":\"hlx_pipelining_ready\",\"prerecord\":%d,\"early_release\":%d,\"early_start\":%d}",
+						        HlxPrerecordWanted() ? 1 : 0, EarlyReleaseWanted() ? 1 : 0, EarlyStartOn() && (d.status & 2) != 0 ? 1 : 0);
+					}
+					if (EarlyStartOn() && (d.status & 2) != 0) g_start_ok.store(true);
+					if (d.id == s->id && !released_early && EarlyRelease(*s)) {
+						released_early = true;
+					}
+					continue;
+				}
 				ok = got == sizeof(d) && d.magic == kDoneMagic;
 				if (!ok || d.id >= s->id) break;
 			}
@@ -2317,7 +2585,14 @@ void Worker() {
 			} else if (g_hlx_good.fetch_add(1) + 1 >= 180) {
 				PoolDemoteAsync(); // FSR3's working memory has been idle for ~3 s
 			}
-			Release(*s, ok); // not ok: the unpack is skipped and the title's own FSR3 output stays
+			if (!released_early) {
+				Release(*s, ok); // not ok: the unpack is skipped and the title's own FSR3 output stays
+			} else if (!ok) {
+				// KYTY_HLX_EARLY_RELEASE: released early, then the helper's job failed or never answered: this frame shows
+				// what the output image holds.
+				g_early_failed++;
+				LogJson("{\"event\":\"hlx_early_release_failed_frame\",\"invocation\":%llu}", static_cast<unsigned long long>(s->id));
+			}
 			if (StallWanted() && s->id > 8) { // a frame 8 boundaries back has long resumed: its whole stall
 				static double   sum_stall = 0, max_stall = 0;
 				static unsigned stalls    = 0;
@@ -2344,6 +2619,19 @@ void Worker() {
 void StartWorker() {
 	static std::once_flag once;
 	std::call_once(once, [] { std::thread(Worker).detach(); });
+}
+// KYTY_HLX_PRERECORD: the translator has reached a gated boundary (its jobs are in the translated buffer, the GPU has
+// not run them yet): the worker may have the helper record the frame now. The queue holds at most one such hint per
+// boundary and the worker keeps at most one recorded frame (prepared_id).
+void PrerecordHint(uint64_t id) {
+	if (!HlxPrerecordWanted() || !g_prep_ok.load(std::memory_order_relaxed)) {
+		return;
+	}
+	{
+		std::lock_guard wg(g_work_mutex);
+		g_work.push_back({id, true, true});
+	}
+	g_work_cv.notify_one();
 }
 
 } // namespace
@@ -4992,8 +5280,10 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 			// The final composite samples HLX's 4K image directly. No copy back
 			// into the render-sized TAA image, and no second spatial upscale.
 			out->skip_dispatch = true;
+			s->compute_ring   = compute_ring;
 			g_inflight[s->id] = s;
 			StartWorker();
+			PrerecordHint(s->id);
 			return true;
 		}
 		const uint64_t t          = kTables + (slot * kTablesPerSlot + table) * 64u;
@@ -5039,8 +5329,10 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		out->after.push_back(static_cast<uint32_t>(d.size()));
 		out->after.insert(out->after.end(), d.begin(), d.end());
 		out->skip_dispatch = !Prof().taa_raster && SkipWanted();
+		s->compute_ring   = compute_ring;
 		g_inflight[s->id] = s;
 		StartWorker();
+		PrerecordHint(s->id);
 		return true;
 	}
 	for (unsigned i: kPack) {
@@ -5646,6 +5938,28 @@ void GpuComplete(uint64_t id, bool reached) {
 	g_work_cv.notify_one();
 }
 
+bool EarlyStartWanted() {
+	return EarlyStartOn() && HlxPrerecordWanted();
+}
+
+bool BoundaryGated(uint64_t id) {
+	std::lock_guard g(g_mutex);
+	const auto it = g_inflight.find(id);
+	return it != g_inflight.end() && it->second->gated;
+}
+
+void BoundarySubmitted(uint64_t id, int fence_fd) {
+	if (!EarlyStartWanted() || fence_fd < 0) {
+		if (fence_fd >= 0) close(fence_fd);
+		return;
+	}
+	{
+		std::lock_guard g(g_work_mutex);
+		g_work.push_back({id, false, false, true, fence_fd});
+	}
+	g_work_cv.notify_one();
+}
+
 } // namespace NativeUpscaler
 
 #else
@@ -5712,6 +6026,13 @@ std::string Status() {
 	return "Not available in this build.";
 }
 void GpuComplete(uint64_t, bool) {}
+bool EarlyStartWanted() {
+	return false;
+}
+bool BoundaryGated(uint64_t) {
+	return false;
+}
+void BoundarySubmitted(uint64_t, int) {} // (never given a fence here: no boundary is noted without EarlyStartWanted)
 FrameGenMode FrameGen() {
 	return FrameGenMode::Off;
 }
