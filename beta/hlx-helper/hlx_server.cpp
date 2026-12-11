@@ -252,6 +252,8 @@ struct WineVk {
 	}
 };
 
+int HlxVulkanTry(int conn, const void* layout, size_t layout_size, const char* dlss_path, const char* dlss_appdata);
+
 int main(int argc, char** argv) {
 	setvbuf(stdout, nullptr, _IONBF, 0);
 	const char* sock_path = getenv("KYTY_HLX_SOCKET");
@@ -316,6 +318,9 @@ int main(int argc, char** argv) {
 	for (uint32_t i = 0; i < kRegions; i++)
 		printf("HLX_SERVER region %u offset=%llu %ux%u pitch=%u format=%u bpp=%u\n", i, (unsigned long long)lay.r[i].offset, lay.r[i].w,
 		       lay.r[i].h, lay.r[i].pitch, lay.r[i].format, lay.r[i].bpp);
+	// KYTY_HLX_BACKEND=vulkan (opt-in): HLX DLSS through helixsr.dll's own Vulkan entry points (hlx_vulkan.cpp),
+	// without vkd3d-proton. Not selected, or a check before the layout reply failed: the D3D12 path below.
+	if (const int vk = HlxVulkanTry(conn, &lay, sizeof(lay), dlss_path, dlss_appdata); vk >= 0) return vk;
 
 	IDXGIFactory4* factory = nullptr;
 	Check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "factory");
