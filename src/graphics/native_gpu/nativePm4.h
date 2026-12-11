@@ -1168,6 +1168,16 @@ public:
 	static bool TranslateSplitDefault();
 	static void OverrideTranslateSplitDefault(int on); // for tests, as OverrideTranslateFastDefault
 	void        SetTranslateSplit(bool on) { m_split = on; }
+	// KYTY_NATIVE_GPU_REGISTER_ONCE=1 (dmorazasanchez's, his 0.1.3 snapshot 08b86013): a SET_CONTEXT_REG or SET_SH_REG
+	// whose range holds no register PatchContext / PatchSh can change with the current switches (no-DCC, target mask,
+	// PS5 register overrides, depth experiment, CU clamp) is proven unchanged once per packet instead of per register;
+	// such a packet is not compared with memcmp afterwards, and on the copied path (no direct runs, gfx ring, outside a
+	// COND_EXEC range) consecutive ones are appended to the IB in one copy. Same IB, results and state as without it
+	// (tests/NativeGpuPm4TranslatorTests.cpp compares). Off by default; the setter is for the tests.
+	static bool RegisterOnceDefault();
+	static void OverrideRegisterOnceDefault(int on); // for tests, as OverrideTranslateFastDefault
+	static uint64_t RegisterOnceJoined(); // packets appended to an open coalesced copy so far, all translators (tests)
+	void        SetRegisterOnce(bool on) { m_register_once = on; }
 	// A hash of every piece of state a Translate call leaves for later calls and for the backend (the register copies,
 	// their writers and S's valid bits, the push state, the CP draw state, the display-DCC bookkeeping, sequence
 	// numbers): two translators fed the same calls must agree on it.
@@ -1767,6 +1777,7 @@ private:
 	std::bitset<RegFile::kDense>         m_cp_valid_cx;
 	std::bitset<RegFile::kDense>         m_saved_valid_cx; // m_cp_valid_cx at the GPU push
 	bool                                 m_fast = TranslateFastDefault(); // SetTranslateFast
+	bool                                 m_register_once = RegisterOnceDefault(); // SetRegisterOnce
 	// KYTY_NATIVE_GPU_TRANSLATE_FAST: Translate's working copies of m_cx, m_saved_cx, m_sh and m_uc. Each is synced
 	// from its committed file when a call starts (a refused call's changes are undone there) and the committed file
 	// from it when the call succeeds; only these two pairs ever sync with each other.
