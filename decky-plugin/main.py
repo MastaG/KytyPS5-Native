@@ -285,6 +285,20 @@ def _in_config(path):
 
 # The wrapper reads KYTY_POSTFX_* from the menu file since the postfx change; an older one ignores them there.
 POSTFX_MARKER = "k.startswith('KYTY_POSTFX_')"
+# Audio reflections (AudioPropagation, off by default): the wrapper reads KYTY_AUDIO_PROPAGATION and _GAIN from the
+# menu file since the audio-propagation-rows change, and a kyty_emulator with the renderer holds the gain switch's name.
+# The levels are the Home menu row's (percent of the gain); "default": no line, off.
+AUDIO_REFLECTIONS_MARKER = "('KYTY_AUDIO_PROPAGATION', 'KYTY_AUDIO_PROPAGATION_GAIN')"
+AUDIO_REFLECTIONS_MARK = b"KYTY_AUDIO_PROPAGATION_GAIN"
+AUDIO_REFLECTIONS = ("50", "100", "150")
+
+
+def _reflections_level(menu):
+    """The menu file's audio reflections level: "default" (off) without KYTY_AUDIO_PROPAGATION=1, else the gain
+    percent ("100" without a gain line; a percent set by hand comes back as it is)."""
+    if menu.get("KYTY_AUDIO_PROPAGATION", "0") in ("", "0"):
+        return "default"
+    return menu.get("KYTY_AUDIO_PROPAGATION_GAIN") or "100"
 UPSCALERS = ("game", "hlx_fsr4", "hlx_dlss_e", "fsr3")  # fsr3: FidelityFX FSR 3.1 in Kyty itself (no HLX files)
 # A kyty_emulator with FSR 3.1 (Kyty) holds the FSR 3.1 server's log event name; an older one does not know "fsr3".
 FSR3_MARK = b"fsr3_context"
@@ -1669,6 +1683,10 @@ def _launch_settings(tid, version):
         "postfx": {k: v for k, v in menu.items() if k in POSTFX},
         "postfx_env": {k: v for k, v in env.items() if k.startswith("KYTY_POSTFX_")},
         "postfx_lut": os.path.isfile(os.path.join(LUT_DIR, tid + ".cube")),
+        # Audio reflections: the menu file's level (the Home menu's row writes it too) and the env file's lines (which win).
+        "reflections_supported": _wrapper_has(AUDIO_REFLECTIONS_MARKER) and _binary_has(_emulator(), AUDIO_REFLECTIONS_MARK),
+        "reflections": _reflections_level(menu),
+        "reflections_env": {k: env[k] for k in ("KYTY_AUDIO_PROPAGATION", "KYTY_AUDIO_PROPAGATION_GAIN") if k in env},
         # GTA VI graphics settings: offered for that title with a Kyty that has the engine.
         "graphics_supported": tid == GFX_TITLE and _binary_has(_emulator(), GFX_SCHEMA.encode()),
         # Native ray tracing: the wrapper passes --native-rt when the title-defaults say "nativeRt": "1"
@@ -2951,6 +2969,25 @@ class Plugin:
             neutral = POSTFX[key][3]
             off = value is None or (value == neutral and key != "KYTY_POSTFX_LUT_MIX")
             _keys_write(path, key, None if off else str(value))
+        try:
+            await asyncio.to_thread(work)
+        except OSError as e:
+            decky.logger.exception("menu file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_audio_reflections(self, title_id, level):
+        """A game's audio reflections level in its menu file: "50", "100" or "150" (KYTY_AUDIO_PROPAGATION=1, and
+        KYTY_AUDIO_PROPAGATION_GAIN unless 100); "default" removes both lines (off). Refused while a game runs: the
+        game's Home menu rewrites the file and has the same row, live."""
+        if level not in AUDIO_REFLECTIONS + ("default",) or not _title_ok(title_id):
+            return {"ok": False, "log": "not an audio reflections level of a game"}
+        if await asyncio.to_thread(_game_running):
+            return {"ok": False, "log": "a game is running: change it in the game's Home menu, or after the game"}
+        path = os.path.join(MENU_DIR, title_id)
+        def work():
+            _keys_write(path, "KYTY_AUDIO_PROPAGATION", None if level == "default" else "1")
+            _keys_write(path, "KYTY_AUDIO_PROPAGATION_GAIN", None if level in ("default", "100") else level)
         try:
             await asyncio.to_thread(work)
         except OSError as e:
