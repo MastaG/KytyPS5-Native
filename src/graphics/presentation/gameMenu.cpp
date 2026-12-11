@@ -5,6 +5,7 @@
 #include "graphics/presentation/exitVideo.h"
 #include "loader/gamePatch.h"
 #include "loader/graphicsSettings.h"
+#include "loader/liveRenderScale.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/videoOut.h"
@@ -62,7 +63,7 @@ PadRows ReadPadRows() {
 }
 // Render and output resolution: choices for the next start (the title sizes its frame for them at boot), written to the
 // menu file; shown when the title offers more than its own size (UpscalingItems).
-enum UpscalingItem : int { UpItemUpscaler, UpItemSharpness, UpItemFrameGen, UpItemFlipRate, UpItemRender, UpItemOutput, UpItemBack };
+enum UpscalingItem : int { UpItemUpscaler, UpItemSharpness, UpItemFrameGen, UpItemFlipRate, UpItemLiveScale, UpItemRender, UpItemOutput, UpItemBack };
 enum ConfirmItem : int { ConfirmExitGame, ConfirmCancel, ConfirmItemCount };
 // Picture page (post-processing, presentation/postFx.h): the values in PostFx::Value's order, then Reset and Back.
 enum PictureItem : int { PicSharpen, PicDeband, PicSaturation, PicVibrance, PicContrast, PicGamma, PicBrightness, PicLut, PicReset, PicBack, PicItemCount };
@@ -207,11 +208,62 @@ std::string OutputChoiceName(const std::string& h) {
 	return h;
 }
 
-// The Upscaling page's rows in order: the upscaler rows for a title with a profile, the resolution rows when the title
-// offers more than its own size, Back.
+// Render scale (live): with KYTY_LIVE_RENDER_SCALE at start (PPSA38500 01.002.001, loader/liveRenderScale.h) the
+// render scale changes now, through the title's own graphics reset. The DLSS ratios the render presets use, up to
+// Quality (2560 x 1440 at the 4K output) or the scale the game started with: the title plans its render memory at start
+// (728 MiB asserts above 2560 x 1440; Ultra quality's patch raises it). The game's own TAA only (not checked with HLX).
+// Not kept: the next start uses the Render resolution row.
+constexpr std::pair<float, const char*> kLiveScales[] = {{0.3333333f, "ultra_performance"}, {0.5f, "performance"}, {0.6f, "balanced"},
+                                                         {0.6666667f, "quality"}, {0.7666667f, "ultra_quality"}, {1.0f, "dlaa"}};
+
+bool LiveScaleHlx() {
+	return NativeUpscaler::TitleSupported() && NativeUpscaler::CurrentSettings().upscaler != NativeUpscaler::UpscalerKind::Game;
+}
+
+std::string LiveScaleName(float s) {
+	for (const auto& [v, key]: kLiveScales) {
+		if (std::fabs(s - v) < 1e-4f) return RenderChoiceName(key);
+	}
+	char b[32];
+	std::snprintf(b, sizeof(b), "%.3f", static_cast<double>(s));
+	return b;
+}
+
+// Left / Right: the next ratio above or below the scale now (no wrap: a step is one reset).
+void StepLiveScale(int step) {
+	namespace Live = Loader::LiveRenderScale;
+	if (LiveScaleHlx()) return;
+	const float top = std::max(0.6666667f, Live::StartScale()) + 1e-4f;
+	const float cur = Live::Scale();
+	float       next = cur;
+	constexpr size_t n = std::size(kLiveScales);
+	for (size_t i = 0; i < n; i++) {
+		const float s = kLiveScales[step > 0 ? i : n - 1 - i].first;
+		if (s <= top && (step > 0 ? s > cur + 1e-4f : s < cur - 1e-4f)) {
+			next = s;
+			break;
+		}
+	}
+	if (next != cur) Live::Request(next);
+}
+
+// The note under the Upscaling page's rows for the selected row ("" none).
+std::string UpscalingNote(UpscalingItem item) {
+	if (item == UpItemLiveScale) {
+		return LiveScaleHlx() ? "Render scale (live) works with the game's own TAA only: a live change was not checked with HLX."
+		                      : "Changes the render resolution now, through the game's own graphics reset (a short pause). Not kept: "
+		                        "the next start uses Render resolution (next start). Up to Quality, or what the game started with: "
+		                        "the game plans its render memory at start.";
+	}
+	return "";
+}
+
+// The Upscaling page's rows in order: the upscaler rows for a title with a profile, the live render scale row, the
+// resolution rows when the title offers more than its own size, Back.
 std::vector<UpscalingItem> UpscalingItems() {
 	std::vector<UpscalingItem> v;
 	if (NativeUpscaler::TitleSupported()) v = {UpItemUpscaler, UpItemSharpness, UpItemFrameGen, UpItemFlipRate};
+	if (Loader::LiveRenderScale::Active()) v.push_back(UpItemLiveScale);
 	if (RenderChoices().size() > 1) v.push_back(UpItemRender);
 	if (OutputChoices().size() > 1 || !NextStartChoice().output.empty()) v.push_back(UpItemOutput);
 	v.push_back(UpItemBack);
@@ -557,6 +609,11 @@ void SaveMenuChoice() {
 // the launcher, because the title sizes its frame for them.
 void StepUpscaling(UpscalingItem item, int step) {
 	using namespace NativeUpscaler;
+	if (item == UpItemLiveScale) { // live: the title's reset, not written to the menu file
+		StepLiveScale(step);
+		g_revision.fetch_add(1, std::memory_order_acq_rel);
+		return;
+	}
 	if (item == UpItemRender || item == UpItemOutput) { // the next start's choice, written to the menu file now
 		const auto choices = item == UpItemRender ? RenderChoices() : OutputChoices();
 		{
@@ -1062,9 +1119,21 @@ void DrawGameMenu(vk::Extent2D extent) {
         const auto at    = [&](UpscalingItem it) {
             return static_cast<int>(std::find(items.begin(), items.end(), it) - items.begin());
         };
-        // Render and output resolution (next start), then Back.
+        // Render scale (live), render and output resolution (next start), then Back and the selected row's note.
         const auto resolution_rows = [&] {
             const NextStart next = NextStartChoice();
+            if (at(UpItemLiveScale) < static_cast<int>(items.size())) {
+                namespace Live = Loader::LiveRenderScale;
+                std::string v  = "Game's TAA only";
+                if (!LiveScaleHlx()) {
+                    const auto size = Live::RenderSize();
+                    v = "< " + LiveScaleName(Live::Scale()) +
+                        (Live::Busy() ? std::string(" (applying)") :
+                         size.first != 0 ? " - " + std::to_string(size.first) + " x " + std::to_string(size.second) : std::string()) +
+                        " >";
+                }
+                row(at(UpItemLiveScale), "Render scale (live)", v.c_str());
+            }
             if (at(UpItemRender) < static_cast<int>(items.size())) {
                 const std::string v = "< " + RenderChoiceName(next.preset) + " >";
                 row(at(UpItemRender), "Render resolution (next start)", v.c_str());
@@ -1074,6 +1143,13 @@ void DrawGameMenu(vk::Extent2D extent) {
                 row(at(UpItemOutput), "Output resolution (next start)", v.c_str());
             }
             row(at(UpItemBack), "Back", nullptr);
+            if (const std::string note = UpscalingNote(UpscalingItemAt(state.selected)); !note.empty()) {
+                ImGui::PushFont(nullptr, 16.0f * scale);
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                ImGui::TextWrapped("%s", note.c_str());
+                ImGui::PopStyleColor();
+                ImGui::PopFont();
+            }
         };
         if (!TitleSupported()) {
             ImGui::PushFont(nullptr, 16.0f * scale);
