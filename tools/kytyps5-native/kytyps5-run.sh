@@ -582,7 +582,11 @@ export('KYTY_MENU_OUTPUT_GAME', ','.join(h for h in out_game if h != '2160'), fo
 # HLX output below 4K is offered only where the render size comes from a mapped table (Ghost of Yotei): with startup
 # render patches (GTA VI) KYTY_UPSCALE_OUTPUT=1440 reaches the settings but HLX's output region stays 3840x2160
 # (ISSUES.md, GTA VI render presets 2026-12-11, run 01:33), so the menu does not offer it there.
-hlx_out = title == 'PPSA26344' or (E.get('KYTY_UPSCALER_PROFILE') and not taa.get('startup_render_presets'))
+# A profile maps a table with runtime.resolution_controller {"kind": "level_table_override"} (titleProfile.h); Ghost of
+# Yotei's table is built in. A profile with neither (Wolverine's) leaves the render size to the game: HLX keeps 4K.
+rc = (((load(shipped) or {}).get('runtime') or {}).get('resolution_controller') or {}) if shipped else {}
+hlx_out = title == 'PPSA26344' or (E.get('KYTY_UPSCALER_PROFILE') and isinstance(rc, dict)
+                                   and rc.get('kind') == 'level_table_override' and not taa.get('startup_render_presets'))
 export('KYTY_MENU_OUTPUT_HLX', '1800,1440' if hlx_out else '', force=True)
 # The player's output resolution with the game's own upscaler: the title is told of a 1080p output
 # (KYTY_VIDEO_OUT_RESOLUTION, videoOut.cpp) and sizes its frame for it. Only for a title checked at 1080; the env file's
