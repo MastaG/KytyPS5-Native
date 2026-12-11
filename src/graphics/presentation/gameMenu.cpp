@@ -6,6 +6,7 @@
 #include "loader/gamePatch.h"
 #include "loader/graphicsSettings.h"
 #include "graphics/presentation/performanceOverlay.h"
+#include "graphics/presentation/postFx.h"
 #include "graphics/presentation/videoOut.h"
 #include "common/emulatorConfig.h"
 #include "libs/controller.h"
@@ -30,13 +31,14 @@ namespace Libs::Graphics {
 
 namespace {
 
-enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Graphics, Controllers, Pad, PadMapping, ConfirmExit };
+enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Graphics, Picture, Controllers, Pad, PadMapping, ConfirmExit };
 
 enum MainItem : int {
 	ItemResume,
 	ItemMonitoring,
 	ItemUpscaling,
 	ItemGraphics,
+	ItemPicture,
 	ItemCheats,
 	ItemControllers,
 	ItemExit,
@@ -62,6 +64,9 @@ PadRows ReadPadRows() {
 // menu file; shown when the title offers more than its own size (UpscalingItems).
 enum UpscalingItem : int { UpItemUpscaler, UpItemSharpness, UpItemFrameGen, UpItemFlipRate, UpItemRender, UpItemOutput, UpItemBack };
 enum ConfirmItem : int { ConfirmExitGame, ConfirmCancel, ConfirmItemCount };
+// Picture page (post-processing, presentation/postFx.h): the values in PostFx::Value's order, then Reset and Back.
+enum PictureItem : int { PicSharpen, PicDeband, PicSaturation, PicVibrance, PicContrast, PicGamma, PicBrightness, PicLut, PicReset, PicBack, PicItemCount };
+static_assert(PicLut == static_cast<int>(PostFx::Value::LutMix) && PicReset == static_cast<int>(PostFx::Value::Count));
 
 struct MenuState {
 	Page page      = Page::Closed;
@@ -228,6 +233,9 @@ int ItemCount(Page page) {
     if (page == Page::Graphics) {
         const auto snap = Loader::GraphicsSettings::Snapshot();
         return snap.active ? static_cast<int>(snap.settings.size()) + static_cast<int>(GfxActionCount) : 1;
+    }
+    if (page == Page::Picture) {
+        return static_cast<int>(PicItemCount);
     }
     if (page == Page::Controllers) {
         return ReadPadRows().Count();
@@ -505,6 +513,7 @@ void SaveMenuChoice() {
 			if (key == "KYTY_UPSCALE_PRESET" || key == "KYTY_UPSCALE_OUTPUT") continue;
 			if (supported && (key == "KYTY_UPSCALER" || key == "KYTY_FRAMEGEN" || key == "KYTY_FLIP_RATE" ||
 			                  key == "KYTY_UPSCALER_SHARPNESS")) continue;
+			if (key.rfind("KYTY_POSTFX_", 0) == 0 && key != "KYTY_POSTFX_LUT") continue; // (PostFx::SaveLines writes them)
 			kept.push_back(l);
 		}
 		std::fclose(old);
@@ -537,6 +546,7 @@ void SaveMenuChoice() {
 		if (!next.output.empty()) {
 			std::fprintf(f, "KYTY_UPSCALE_OUTPUT=%s\n", next.output.c_str());
 		}
+		std::fputs(PostFx::SaveLines().c_str(), f);
 		if (std::fclose(f) == 0) {
 			std::rename(tmp.c_str(), path);
 		}
@@ -605,6 +615,46 @@ void StepUpscaling(UpscalingItem item, int step) {
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
+// Picture page: a value steps by its menu step within its range, live (the next frame), and is kept in the menu file.
+void StepPicture(int item, int step) {
+	if (item < PicSharpen || item > PicLut) {
+		return;
+	}
+	const auto v = static_cast<PostFx::Value>(item);
+	if (v == PostFx::Value::LutMix && PostFx::LutPath().empty()) {
+		return;
+	}
+	PostFx::Set(v, PostFx::Get(v) + step * PostFx::RangeOf(v).step);
+	SaveMenuChoice();
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+std::string PictureLabel(PostFx::Value v) {
+	using PostFx::Value;
+	const int x = PostFx::Get(v);
+	char      buf[48];
+	switch (v) {
+		case Value::Sharpen:
+			if (x == 0) return "< Off >";
+			std::snprintf(buf, sizeof(buf), "< %d%% >", x);
+			break;
+		case Value::Deband: {
+			static const char* const kLevels[] = {"Off", "Low", "Medium", "High"};
+			std::snprintf(buf, sizeof(buf), "< %s >", kLevels[std::clamp(x, 0, 3)]);
+			break;
+		}
+		case Value::Vibrance: std::snprintf(buf, sizeof(buf), x > 0 ? "< +%d >" : "< %d >", x); break;
+		case Value::Gamma: std::snprintf(buf, sizeof(buf), "< %.2f >", static_cast<double>(x) / 100.0); break;
+		case Value::LutMix:
+			if (PostFx::LutPath().empty()) return "no LUT file";
+			if (x == 0) return "< Off >";
+			std::snprintf(buf, sizeof(buf), "< %d%% >", x);
+			break;
+		default: std::snprintf(buf, sizeof(buf), "< %d%% >", x); break;
+	}
+	return buf;
+}
+
 void LeaveGame() {
 	SDL_Event quit {};
 	quit.type = SDL_EVENT_QUIT;
@@ -649,6 +699,7 @@ void Activate(const MenuState& state) {
 				Loader::GraphicsSettings::RefreshReadbackNow(); // read at the next flip
 				SetState({Page::Graphics, 0});
 				break;
+			case ItemPicture: SetState({Page::Picture, 0}); break;
             case ItemCheats:
                 SetCheatMessage("");
                 SetState({Page::Cheats, 0});
@@ -692,6 +743,18 @@ void Activate(const MenuState& state) {
 		}
 		return;
 	}
+    if (state.page == Page::Picture) {
+        if (state.selected == PicBack) {
+            SetState({Page::Main, ItemPicture});
+        } else if (state.selected == PicReset) {
+            PostFx::Reset();
+            SaveMenuChoice();
+            g_revision.fetch_add(1, std::memory_order_acq_rel);
+        } else {
+            StepPicture(state.selected, 1);
+        }
+        return;
+    }
     if (state.page == Page::Upscaling) {
         if (const UpscalingItem item = UpscalingItemAt(state.selected); item == UpItemBack) {
             SetState({Page::Main, ItemUpscaling});
@@ -724,6 +787,10 @@ void Activate(const MenuState& state) {
 }
 
 void Back(const MenuState& state) {
+    if (state.page == Page::Picture) {
+        SetState({Page::Main, ItemPicture});
+        return;
+    }
     if (state.page == Page::Upscaling) {
         SetState({Page::Main, ItemUpscaling});
         return;
@@ -776,6 +843,8 @@ bool Navigate(int up_down, int left_right, bool accept, bool back) {
 		StepUpscaling(UpscalingItemAt(state.selected), left_right);
 	} else if (left_right != 0 && state.page == Page::Graphics) {
 		ActivateGraphics(state, left_right);
+	} else if (left_right != 0 && state.page == Page::Picture) {
+		StepPicture(state.selected, left_right);
 	} else if (left_right != 0 && state.page == Page::Controllers) {
 		ActivateControllers(state.selected, left_right);
 	} else if (left_right != 0 && state.page == Page::Pad) {
@@ -953,6 +1022,7 @@ void DrawGameMenu(vk::Extent2D extent) {
 			row(ItemGraphics, "Graphics settings",
 			    !gfx.active ? "off" : gfx.any_pending_restart ? "restart pending" : gfx.game_name.c_str());
 		}
+		row(ItemPicture, "Picture", PostFx::Active() ? "On" : "Off");
         row(ItemCheats, "Cheats / Patches", nullptr);
 		{
 			char pads[32];
@@ -960,6 +1030,31 @@ void DrawGameMenu(vk::Extent2D extent) {
 			row(ItemControllers, "Controllers", pads);
 		}
 		row(ItemExit, "Exit game", nullptr);
+    } else if (state.page == Page::Picture) {
+		using PostFx::Value;
+		ImGui::TextUnformatted("Picture");
+		row_height = 36.0f * scale; // ten rows
+		row(PicSharpen, "Sharpening (CAS)", PictureLabel(Value::Sharpen).c_str());
+		row(PicDeband, "Debanding", PictureLabel(Value::Deband).c_str());
+		row(PicSaturation, "Saturation", PictureLabel(Value::Saturation).c_str());
+		row(PicVibrance, "Vibrance", PictureLabel(Value::Vibrance).c_str());
+		row(PicContrast, "Contrast", PictureLabel(Value::Contrast).c_str());
+		row(PicGamma, "Gamma", PictureLabel(Value::Gamma).c_str());
+		row(PicBrightness, "Brightness", PictureLabel(Value::Brightness).c_str());
+		row(PicLut, "Colour LUT", PictureLabel(Value::LutMix).c_str());
+		row(PicReset, "Reset all", nullptr);
+		row(PicBack, "Back", nullptr);
+		ImGui::Separator();
+		ImGui::PushFont(nullptr, 16.0f * scale);
+		ImGui::TextWrapped("Applied to the game's frame on its way to the screen (not to this menu), at once; kept for this game's "
+		                   "next start.");
+		const std::string& lut = PostFx::LutPath();
+		if (lut.empty()) {
+			ImGui::TextWrapped("Colour LUT: a .cube file at ~/.config/KytyPS5-Native/lut/<title id>.cube is read when the game starts.");
+		} else {
+			ImGui::TextWrapped("Colour LUT: %s", lut.c_str());
+		}
+		ImGui::PopFont();
     } else if (state.page == Page::Upscaling) {
         using namespace NativeUpscaler;
         ImGui::TextUnformatted("Upscaling");
