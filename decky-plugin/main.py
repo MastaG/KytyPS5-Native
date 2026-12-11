@@ -167,12 +167,144 @@ AUDIO_DIR = os.path.join(CONFIG_DIR, "audio")
 # them at the next start, over the game's title-defaults and under its env file. The game page sets the
 # upscaler and the flip rate cap there as well, so the last change, here or in the game, wins.
 MENU_DIR = os.path.join(CONFIG_DIR, "menu")
-UPSCALERS = ("game", "hlx_fsr4", "hlx_dlss_e")
+LUT_DIR = os.path.join(CONFIG_DIR, "lut")
+# Post-processing per game (Kyty's Home menu "Picture" page), in the game's menu file: (lowest, highest, step,
+# neutral). A neutral value is the stage off and gets no line; LUT_MIX gets one whenever the game has a LUT file
+# (lut/<title id>.cube, which the wrapper passes as KYTY_POSTFX_LUT), 100 when it has none.
+POSTFX = {
+    "KYTY_POSTFX_SHARPEN": (0, 100, 10, 0),
+    "KYTY_POSTFX_DEBAND": (0, 3, 1, 0),
+    "KYTY_POSTFX_SATURATION": (0, 200, 10, 100),
+    "KYTY_POSTFX_VIBRANCE": (-100, 100, 10, 0),
+    "KYTY_POSTFX_CONTRAST": (50, 150, 5, 100),
+    "KYTY_POSTFX_GAMMA": (50, 200, 5, 100),
+    "KYTY_POSTFX_BRIGHTNESS": (50, 200, 5, 100),
+    "KYTY_POSTFX_LUT_MIX": (0, 100, 25, 100),
+}
+# GTA VI graphics settings (David Mora Sanchez's (dmorazasanchez) engine, fork commit e1dbd8364, ported to Kyty):
+# opt-in per title with KYTY_GRAPHICS_SETTINGS=<json file> in the game's env file. The file holds
+# {"schema": "kyty-graphics-settings-v1", "title_id", "version", "values": {id: bool|number}}; a missing id is the
+# game's own value. Kyty writes <file>.status.json while the game runs. A Kyty with the engine holds the schema name.
+GFX_TITLE, GFX_VERSION = "PPSA38500", "01.002.001"
+GFX_SCHEMA = "kyty-graphics-settings-v1"
+GFX_DIR = os.path.join(CONFIG_DIR, "graphics")
+_TIERS = ("Low", "Medium", "High", "Ultra")
+
+
+def _gfx(id_, group, label, desc, kind, lo, hi, step, unit="", restart=False, choices=None):
+    return {"id": id_, "group": group, "label": label, "desc": desc, "kind": kind, "lo": lo, "hi": hi, "step": step,
+            "unit": unit, "restart": restart, "choices": list(choices or ())}
+
+
+# graphicsSettings.cpp Catalog(): ids, kinds, ranges, steps, units, which need a restart.
+GFX = [
+    _gfx("lod_scale", "LOD & Draw Distance", "Geometry LOD scale", "World geometry LOD switch distance", "float", 0.5, 1.5, 0.05, "x"),
+    _gfx("small_cull_threshold", "LOD & Draw Distance", "Small object cull threshold", "Screen-size cull threshold for small objects; higher culls sooner", "float", 0.5, 3.0, 0.1, "x"),
+    _gfx("vehicle_lod_bias", "LOD & Draw Distance", "Vehicle LOD bias", "Vehicle mesh LOD bias", "float", -1.0, 2.0, 0.1),
+    _gfx("lod_fade_distance", "LOD & Draw Distance", "LOD fade distance", "Scales the 7 LOD fade bands from the game's values; shown as the first band", "float", 5.0, 40.0, 2.5, "m"),
+    _gfx("light_cutoff_distance", "LOD & Draw Distance", "Local light draw distance", "Local light and light shadow cutoff", "float", 200.0, 1500.0, 50.0, "m"),
+    _gfx("lod_lock", "LOD & Draw Distance", "Lock timecycle LOD multipliers (1.0x)", "Area and timecycle LOD multipliers read 1.0 instead", "toggle", 0, 1, 1, restart=True),
+    _gfx("tex_lod_scale", "Texture Streaming", "Texture LOD distance scale", "Scales the 13 texture LOD bands from the game's values", "float", 0.5, 1.5, 0.1, "x"),
+    _gfx("max_tex_upgrades", "Texture Streaming", "Max texture upgrades per frame", "Streaming mip upgrades per frame", "int", 1, 16, 1),
+    _gfx("directional_shadow_map", "Shadows", "Directional shadow map size", "More GPU memory at higher sizes", "selector", 0, 3, 1, restart=True, choices=("1280", "1536", "2048", "4096")),
+    _gfx("soft_shadow_filter", "Shadows", "Soft shadow filter", "Soft shadow filter kernel", "selector", 0, 3, 1, choices=_TIERS),
+    _gfx("world_height_shadows", "Shadows", "World height shadows", "Cascade count 1-8 and distance 50-400 m together", "float", 0.0, 1.0, 0.25),
+    _gfx("shadow_particle", "Shadows", "Particle shadows", "Particles cast shadows", "toggle", 0, 1, 1),
+    _gfx("shadow_alpha_tinted", "Shadows", "Alpha-tinted shadows", "Alpha-tinted shadow rendering", "toggle", 0, 1, 1),
+    _gfx("reflection_map_size", "Reflections & Volumetrics", "Environment reflection map", "Reflection cubemap size", "selector", 0, 1, 1, restart=True, choices=("128", "256")),
+    _gfx("reflection_tree_clip", "Reflections & Volumetrics", "Reflection tree clip distance", "Trees beyond this are clipped in reflections", "float", 0.5, 10.0, 0.5, "m"),
+    _gfx("volumetrics_raymarch", "Reflections & Volumetrics", "Volumetrics raymarch quality", "Volumetric fog and cloud raymarch tier", "selector", 0, 3, 1, choices=_TIERS),
+    _gfx("volumetrics_lighting", "Reflections & Volumetrics", "Volumetrics lighting quality", "Volumetric lighting tier", "selector", 0, 3, 1, choices=_TIERS),
+    _gfx("tree_tessellation", "Vegetation, Terrain & Hair", "Tree tessellation", "Tree trunk and branch tessellation", "toggle", 0, 1, 1),
+    _gfx("terrain_quality", "Vegetation, Terrain & Hair", "Terrain quality", "Terrain detail tier", "selector", 0, 3, 1, choices=_TIERS),
+    _gfx("tessellation_scale", "Vegetation, Terrain & Hair", "Tessellation scale", "Tessellation factor scale", "float", 0.0, 1.5, 0.25, "x"),
+    _gfx("ped_fur_lod_dist", "Vegetation, Terrain & Hair", "Character fur/hair LOD distance", "Distance at which character fur and hair simplify", "float", 5.0, 40.0, 2.5, "m"),
+    _gfx("hair_sim_quality", "Vegetation, Terrain & Hair", "Hair simulation quality", "Hair simulation tier", "selector", 0, 3, 1, restart=True, choices=_TIERS),
+    _gfx("decal_quality", "Vegetation, Terrain & Hair", "Decal quality", "Surface decal tier", "selector", 0, 3, 1, choices=_TIERS),
+    _gfx("ambient_lighting_quality", "Vegetation, Terrain & Hair", "Ambient lighting quality", "Ambient lighting tier", "selector", 0, 3, 1, choices=_TIERS),
+    _gfx("bvh_quality", "Ray Tracing", "RT BVH geometry quality", "Ray tracing BVH quality tier", "selector", 0, 3, 1, restart=True, choices=_TIERS),
+    _gfx("rt_dynamic_shadows", "Ray Tracing", "RT dynamic shadows", "Ray traced dynamic shadows", "toggle", 0, 1, 1),
+    _gfx("rt_lod_light_shadows", "Ray Tracing", "RT LOD light shadows", "Ray traced shadows on distant LOD lights", "toggle", 0, 1, 1, restart=True),
+    _gfx("motion_blur", "Post-Processing", "Motion blur", "Motion blur on or off", "toggle", 0, 1, 1),
+    _gfx("motion_blur_scale", "Post-Processing", "Motion blur strength", "Motion blur scale", "float", 0.0, 1.5, 0.1, "x"),
+    _gfx("sharpen_enabled", "Post-Processing", "In-game sharpening", "The game's sharpening pass; the game can undo this when it applies its settings, and the pass also needs its strength above 0", "toggle", 0, 1, 1),
+    _gfx("sharpen_intensity", "Post-Processing", "Sharpening multiplier", "Multiplies the game's sharpening strength, so it does nothing while that is 0", "float", 0.0, 1.0, 0.05),
+]
+GFX_BY_ID = {g["id"]: g for g in GFX}
+
+
+def _gfx_value_ok(g, value):
+    """Whether `value` is one the engine takes for `g` as the plugin writes it: a bool for a switch, an integer
+    index or count, a number on the step for the sliders; within the range."""
+    if g["kind"] == "toggle":
+        return isinstance(value, bool)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not g["lo"] <= value <= g["hi"]:
+        return False
+    if g["kind"] in ("selector", "int"):
+        return float(value).is_integer()
+    return abs((value - g["lo"]) / g["step"] - round((value - g["lo"]) / g["step"])) < 1e-6
+
+
+def _json_read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.loads(f.read(1 << 20))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _json_write_user(path, doc):
+    """Writes `doc` to a file in the user's config as the user, through a new file and a rename."""
+    _mkdir_user(os.path.dirname(path))
+    tmp = path + ".tmp"
+    if os.path.lexists(tmp):
+        os.remove(tmp)
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w",
+                   encoding="utf-8") as f:
+        f.write(json.dumps(doc, indent=2) + "\n")
+    os.replace(tmp, path)
+    os.lchown(path, *_ids())
+
+
+def _gfx_path(tid):
+    """The settings file the game's env file names, else where the plugin keeps it; and whether it is named."""
+    named = _keys_read(os.path.join(ENV_DIR, tid)).get("KYTY_GRAPHICS_SETTINGS", "")
+    return (named, True) if named else (os.path.join(GFX_DIR, tid + ".json"), False)
+
+
+def _in_config(path):
+    """Whether `path` is a file in the user's Kyty config: the only place the plugin (root) reads or writes a
+    settings file an env file names."""
+    base = os.path.realpath(CONFIG_DIR)
+    return os.path.isabs(path) and os.path.realpath(os.path.dirname(path)).startswith(base + os.sep)
+
+
+# The wrapper reads KYTY_POSTFX_* from the menu file since the postfx change; an older one ignores them there.
+POSTFX_MARKER = "k.startswith('KYTY_POSTFX_')"
+UPSCALERS = ("game", "hlx_fsr4", "hlx_dlss_e", "fsr3")  # fsr3: FidelityFX FSR 3.1 in Kyty itself (no HLX files)
+# A kyty_emulator with FSR 3.1 (Kyty) holds the FSR 3.1 server's log event name; an older one does not know "fsr3".
+FSR3_MARK = b"fsr3_context"
+# KYTY_UPSCALER_SHARPNESS (FSR 3.1 (Kyty) only): "off" or RCAS sharpness 0.0..1.0 in tenths, as Kyty's menu writes it;
+# none: the game's own choice. The wrapper reads it from the menu file with the FSR 3.1 change.
+SHARPNESS = ("off",) + tuple(f"{i // 10}.{i % 10}" for i in range(11))
+SHARPNESS_WRAPPER_MARK = "'KYTY_UPSCALER_SHARPNESS'"
 # KYTY_FLIP_RATE: "title" the game's own rate, 0 a flip every vblank, 1 every second, 2 every third.
 FLIP_RATES = ("title", "0", "1", "2")
 # Render presets that fix the render size (a profile's runtime.taa.startup_render_presets): quality is the game's own
-# size (2560x1440 for GTA VI, as on a base PS5), balanced and performance render below it. No ultra_performance.
-RENDER_PRESETS = ("quality", "balanced", "performance")
+# size (2560x1440 for GTA VI, as on a base PS5), balanced and performance render below it.
+RENDER_PRESETS_BASE = ("quality", "balanced", "performance")
+# The rest of the DLSS ratios (2026-12-11): dlaa and ultra_quality render above the PS5's size, ultra_performance
+# below it. Offered only with a launch wrapper that applies them (an older one starts those at quality with HLX and
+# leaves the game's own size with its TAA).
+RENDER_PRESETS = ("dlaa", "ultra_quality") + RENDER_PRESETS_BASE + ("ultra_performance",)
+RENDER_PRESETS_WRAPPER_MARK = "'dlaa', 'ultra_quality', 'quality', 'balanced', 'performance', 'ultra_performance'"
+# Render and output resolution per game (the per-game-resolution change): the wrapper reads KYTY_UPSCALE_OUTPUT from
+# the menu file and works out what each title offers (title-defaults "resolution", the profile's render patches,
+# Ghost of Yotei's mapped table). "dynamic" is Ghost of Yotei's own scaling. Output heights: 4K (no line) is the
+# game's own; 1800 and 1440 with HLX; 1080 with the game's own upscaler where a check run showed it works.
+RESOLUTION_WRAPPER_MARK = "KYTY_MENU_OUTPUT_HLX"
+UPSCALE_OUTPUTS = ("1800", "1440", "1080")
 # ~/.config/KytyPS5-Native/env/<title id>: the game's own variables (NAME=VALUE lines, # comments), read
 # last by the launch wrapper, so they win over everything above.
 ENV_DIR = os.path.join(CONFIG_DIR, "env")
@@ -1359,6 +1491,92 @@ def _upscaler_versions(tid, render_presets=False):
     return sorted(v for v in versions if v)
 
 
+# The game's own upscaler by the profile's runtime adapter, as Kyty names it (nativeUpscaler.cpp UpscalerName,
+# titleProfile.h LoadProfileFile): the TAA adapters, else the FSR3 one.
+_UPSCALER_ADAPTERS = {"taa_paths_v1": "TAA", "taa_static_v1": "TAA", "ffx_agc_fsr3upscaler_v1": "FSR3"}
+
+
+def _profile_path(tid, version):
+    """The upscaler profile the wrapper copies for this title and version: the first shipped one of the first
+    title-profiles folder that has one (the wrapper prefers the one for this executable when there are more)."""
+    for d in _wrapper_dirs("title-profiles"):
+        for path in sorted(glob.glob(os.path.join(d, "*.json"))):
+            if path.endswith((".calibration.json", ".runtime.json")):
+                continue
+            try:
+                prof = _json_read(path) if os.path.getsize(path) <= 16 << 20 else None
+            except OSError:
+                prof = None
+            g = prof.get("game") if prof and prof.get("schema") == "kyty-upscaler-profile" else None
+            if isinstance(g, dict) and g.get("version") == version and \
+                    (tid == g.get("title_id") or tid in (g.get("title_ids") or [])):
+                return path, prof
+    return None, None
+
+
+def _resolution_offer(tid, version, defaults, fixed):
+    """What a title offers for render and output resolution, by the wrapper's rules: (render presets, output
+    heights with HLX, output heights with the game's own upscaler)."""
+    res = defaults.get("resolution") if isinstance(defaults.get("resolution"), dict) else {}
+    presets = [p for p in (res.get("presets") or []) if p in fixed]
+    path, prof = _profile_path(tid, version)
+    runtime = prof.get("runtime") if path and isinstance(prof.get("runtime"), dict) else {}
+    taa = runtime.get("taa") if isinstance(runtime.get("taa"), dict) else {}
+    srp = taa.get("startup_render_presets") if isinstance(taa.get("startup_render_presets"), dict) else {}
+    if not presets and path:
+        tpl = srp.get("patch") if isinstance(srp.get("patch"), str) else ""
+        if tpl:
+            presets = [p for p in fixed if os.path.isfile(os.path.join(os.path.dirname(path), tpl.replace("<preset>", p)))]
+    if tid == "PPSA26344":  # its dynamic-resolution table is mapped: Kyty offers every preset and its own scaling
+        presets = ["dynamic"] + list(fixed)
+    # HLX output sizes only where a mapped dynamic-resolution table sets the render size: Ghost of Yotei's built-in
+    # one, or a profile's runtime.resolution_controller {"kind": "level_table_override"}. Not with startup render
+    # patches (GTA VI: KYTY_UPSCALE_OUTPUT=1440 reaches the settings but HLX's output region stays 3840x2160, ISSUES.md
+    # run 01:33 on 2026-12-11), nor with neither (Wolverine: the game keeps its render size, HLX 4K). The wrapper's
+    # KYTY_MENU_OUTPUT_HLX follows the same rule (per-game-resolution fe39b6d4d).
+    rc = runtime.get("resolution_controller") if isinstance(runtime.get("resolution_controller"), dict) else {}
+    mapped = rc.get("kind") == "level_table_override" and not srp
+    hlx = ["1800", "1440"] if tid == "PPSA26344" or (path and mapped) else []
+    game = [str(h) for h in (res.get("output_game") or []) if str(h) == "1080"]
+    return presets, hlx, game
+
+
+def _upscaler_kind(tid, version):
+    """What the game's own upscaler is ("TAA", "FSR3"), from the upscaler profile Kyty would load for this title
+    and version (the env file's KYTY_UPSCALER_PROFILE in the user's config, else the shipped title-profiles the
+    wrapper picks from); "" when there is none or the profiles found disagree. Ghost of Yotei's profile is built
+    into Kyty: FSR3."""
+    if tid == "PPSA26344":
+        return "FSR3"
+    named = _keys_read(os.path.join(ENV_DIR, tid)).get("KYTY_UPSCALER_PROFILE", "")
+    paths = [named] if named and _in_config(named) else []
+    if not paths:
+        for d in _wrapper_dirs("title-profiles"):
+            paths = [p for p in sorted(glob.glob(os.path.join(d, "*.json")))
+                     if not p.endswith((".calibration.json", ".runtime.json"))]
+            found = []
+            for path in paths:
+                try:
+                    prof = _json_read(path) if os.path.getsize(path) <= 16 << 20 else None
+                except OSError:
+                    prof = None
+                g = prof.get("game") if prof and prof.get("schema") == "kyty-upscaler-profile" else None
+                if isinstance(g, dict) and g.get("version") == version and \
+                        (tid == g.get("title_id") or tid in (g.get("title_ids") or [])):
+                    found.append(prof)
+            if found:  # the wrapper takes the first folder with a match
+                break
+        else:
+            found = []
+    else:
+        found = [p for p in [_json_read(paths[0])] if p]
+    kinds = set()
+    for prof in found:
+        runtime = prof.get("runtime") if isinstance(prof.get("runtime"), dict) else {}
+        kinds.add(_UPSCALER_ADAPTERS.get(runtime.get("adapter"), ""))
+    return kinds.pop() if len(kinds) == 1 else ""
+
+
 def _wrapper_has(marker):
     """Whether the launch wrapper of the Kyty in use has `marker` in it (the package's /usr/bin/kytyps5-run
     runs the kytyps5-run.sh it installs): how a setting the wrapper learnt later is known to work."""
@@ -1391,6 +1609,21 @@ def _flags(tid):
     return out
 
 
+def _resolution_settings(tid, version, defaults, menu, preset_versions):
+    """The render resolution row (presets: what the wrapper in use applies for this title; empty: no row) and the
+    output resolution row (output_supported, outputs_hlx, outputs_game, output: the menu file's line)."""
+    fixed = RENDER_PRESETS if _wrapper_has(RENDER_PRESETS_WRAPPER_MARK) else RENDER_PRESETS_BASE
+    if _wrapper_has(RESOLUTION_WRAPPER_MARK):
+        presets, hlx, game = _resolution_offer(tid, version, defaults, fixed)
+        return {"presets": presets, "preset_supported": bool(presets), "output_supported": True,
+                "outputs_hlx": hlx, "outputs_game": game,
+                "output": menu.get("KYTY_UPSCALE_OUTPUT") if menu.get("KYTY_UPSCALE_OUTPUT") in UPSCALE_OUTPUTS else "default"}
+    # An older wrapper: presets only where the version's profile has render presets, no output resolution.
+    supported = version in preset_versions and _wrapper_has("'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET'")
+    return {"presets": list(fixed) if supported else [], "preset_supported": supported, "output_supported": False,
+            "outputs_hlx": [], "outputs_game": [], "output": "default"}
+
+
 def _launch_settings(tid, version):
     """The game page's view of the upscaler and the flip rate cap: the choice in the menu file ("default"
     when there is none), what the game starts with without one, and any of them its env file sets (which
@@ -1406,18 +1639,33 @@ def _launch_settings(tid, version):
         "upscaler": menu.get("KYTY_UPSCALER") if menu.get("KYTY_UPSCALER") in UPSCALERS else "default",
         "upscaler_default": defaults.get("upscaler") if defaults.get("upscaler") in UPSCALERS else "game",
         "upscaler_supported": tid == "PPSA26344" or version in versions,
+        # FSR 3.1 (Kyty) is offered with a Kyty that has it, its sharpening with a wrapper that passes it.
+        "fsr3_supported": _binary_has(_emulator(), FSR3_MARK),
+        "sharpness_supported": _wrapper_has(SHARPNESS_WRAPPER_MARK),
+        "sharpness": menu.get("KYTY_UPSCALER_SHARPNESS") if menu.get("KYTY_UPSCALER_SHARPNESS") in SHARPNESS else "default",
+        # "TAA" or "FSR3": what the game's own upscaler ("Game default") is, as Kyty's Home menu shows it.
+        "upscaler_game_kind": _upscaler_kind(tid, version),
         "upscaler_versions": versions,
         "flip_rate": menu.get("KYTY_FLIP_RATE") if menu.get("KYTY_FLIP_RATE") in FLIP_RATES else "default",
         "flip_rate_default": flip_default if flip_default in FLIP_RATES else "title",
         "refresh_hz": int(hz),
-        "env_sets": {k: env[k] for k in ("KYTY_UPSCALER", "KYTY_FLIP_RATE", "KYTY_UPSCALE_PRESET") if k in env},
+        "env_sets": {k: env[k] for k in ("KYTY_UPSCALER", "KYTY_FLIP_RATE", "KYTY_UPSCALE_PRESET", "KYTY_UPSCALE_OUTPUT",
+                                         "KYTY_UPSCALER_SHARPNESS") if k in env},
         # The render size of a game whose profile has render presets: the player's choice in the menu file
         # ("default": none, the game's own size with its own TAA; title-defaults' preset with HLX). The wrapper
         # reads it from the menu file since 2026-12-10 (6ff5cffff); an older one ignores it there.
-        "preset": menu.get("KYTY_UPSCALE_PRESET") if menu.get("KYTY_UPSCALE_PRESET") in RENDER_PRESETS else "default",
-        "preset_default": defaults.get("upscale_preset") if defaults.get("upscale_preset") in RENDER_PRESETS else "quality",
+        "preset": menu.get("KYTY_UPSCALE_PRESET") if menu.get("KYTY_UPSCALE_PRESET") in RENDER_PRESETS + ("dynamic",) else "default",
+        "preset_default": defaults.get("upscale_preset") if defaults.get("upscale_preset") in RENDER_PRESETS + ("dynamic",) else "quality",
         "preset_versions": preset_versions,
-        "preset_supported": version in preset_versions and _wrapper_has("'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET'"),
+        **_resolution_settings(tid, version, defaults, menu, preset_versions),
+        # Post-processing (Picture tab): the menu file's KYTY_POSTFX_* lines, the env file's (which win), and
+        # whether the game has a LUT file.
+        "postfx_supported": _wrapper_has(POSTFX_MARKER),
+        "postfx": {k: v for k, v in menu.items() if k in POSTFX},
+        "postfx_env": {k: v for k, v in env.items() if k.startswith("KYTY_POSTFX_")},
+        "postfx_lut": os.path.isfile(os.path.join(LUT_DIR, tid + ".cube")),
+        # GTA VI graphics settings: offered for that title with a Kyty that has the engine.
+        "graphics_supported": tid == GFX_TITLE and _binary_has(_emulator(), GFX_SCHEMA.encode()),
         # Native ray tracing: the wrapper passes --native-rt when the title-defaults say "nativeRt": "1"
         # and KYTY_NATIVE_RT is not 0. The switch is offered for those games only.
         "rt_available": str(defaults.get("nativeRt", "0")) == "1",
@@ -2565,6 +2813,8 @@ class Plugin:
         """The game's upscaler, in the in-game menu's file; "default": none there (title-defaults decide)."""
         if upscaler not in UPSCALERS + ("default",) or not _title_ok(title_id):
             return {"ok": False, "log": "not an upscaler of a game"}
+        if upscaler == "fsr3" and not await asyncio.to_thread(_binary_has, _emulator(), FSR3_MARK):
+            return {"ok": False, "log": "the Kyty in use has no FSR 3.1 (Kyty)"}
         try:
             await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_UPSCALER",
                                     None if upscaler == "default" else upscaler)
@@ -2576,11 +2826,153 @@ class Plugin:
     async def set_upscale_preset(self, title_id, preset):
         """The game's render preset, in the in-game menu's file (KYTY_UPSCALE_PRESET, which Kyty keeps when it
         rewrites the file); "default": none there, the game's own size."""
-        if preset not in RENDER_PRESETS + ("default",) or not _title_ok(title_id):
+        if preset not in RENDER_PRESETS + ("dynamic", "default") or not _title_ok(title_id):
             return {"ok": False, "log": "not a render preset of a game"}
         try:
             await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_UPSCALE_PRESET",
                                     None if preset == "default" else preset)
+        except OSError as e:
+            decky.logger.exception("menu file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def get_graphics(self, title_id):
+        """GTA VI graphics settings: the catalogue, whether the env file turns the engine on and which file it
+        names, that file's values, and the last run's status (<file>.status.json) when there is one."""
+        if title_id != GFX_TITLE:
+            return None
+        def work():
+            path, on = _gfx_path(title_id)
+            inside = _in_config(path)
+            doc = (_json_read(path) if inside else None) or {}
+            values = doc.get("values") if isinstance(doc.get("values"), dict) else {}
+            status = (_json_read(path + ".status.json") if inside else None) or {}
+            settings = status.get("settings") if isinstance(status.get("settings"), dict) else {}
+            return {"catalog": GFX, "on": on, "path": path, "outside": not inside,
+                    "values": {k: v for k, v in values.items() if k in GFX_BY_ID},
+                    "status": {k: v for k, v in settings.items() if k in GFX_BY_ID and isinstance(v, dict)},
+                    "supported": _binary_has(_emulator(), GFX_SCHEMA.encode()), "game_running": _game_running()}
+        return await asyncio.to_thread(work)
+
+    async def set_graphics_on(self, title_id, on):
+        """Turns the engine on for the game (KYTY_GRAPHICS_SETTINGS in its env file, naming graphics/<title
+        id>.json, made with no values when missing) or off (the env line goes; the file stays). Refused while a
+        game runs and with a Kyty without the engine."""
+        if title_id != GFX_TITLE or not isinstance(on, bool):
+            return {"ok": False, "log": "not the game of the graphics settings"}
+        if not await asyncio.to_thread(_binary_has, _emulator(), GFX_SCHEMA.encode()):
+            return {"ok": False, "log": "the Kyty in use has no graphics settings"}
+        if await asyncio.to_thread(_game_running):
+            return {"ok": False, "log": "a game is running: change it after the game"}
+        def work():
+            env = os.path.join(ENV_DIR, title_id)
+            path, named = _gfx_path(title_id)
+            if not on:
+                _keys_write(env, "KYTY_GRAPHICS_SETTINGS", None)
+                return
+            if not _in_config(path):
+                raise OSError("the env file names a settings file outside ~/.config/KytyPS5-Native")
+            if not os.path.exists(path):
+                _json_write_user(path, {"schema": GFX_SCHEMA, "title_id": GFX_TITLE, "version": GFX_VERSION,
+                                        "values": {}})
+            if not named:
+                _keys_write(env, "KYTY_GRAPHICS_SETTINGS", path)
+        try:
+            await asyncio.to_thread(work)
+        except OSError as e:
+            decky.logger.exception("graphics settings")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_graphics_value(self, title_id, key, value):
+        """One value in the game's graphics settings file (None: the game's own); key None: every value goes
+        (Reset). Every other key of the file stays. Only while the engine is on for the game and no game runs (the
+        game's Graphics page rewrites the file)."""
+        if title_id != GFX_TITLE or (key is not None and key not in GFX_BY_ID):
+            return {"ok": False, "log": "not a graphics setting"}
+        if key is not None and value is not None and not _gfx_value_ok(GFX_BY_ID[key], value):
+            return {"ok": False, "log": "not a value for that setting"}
+        if await asyncio.to_thread(_game_running):
+            return {"ok": False, "log": "a game is running: change it in the game's Graphics page, or after the game"}
+        def work():
+            path, on = _gfx_path(title_id)
+            if not on:
+                return "the graphics settings are off for this game"
+            if not _in_config(path):
+                return "the env file names a settings file outside ~/.config/KytyPS5-Native: change it there"
+            doc = _json_read(path)
+            if doc is None:
+                if os.path.exists(path):
+                    return "the settings file is not JSON: " + path
+                doc = {"schema": GFX_SCHEMA, "title_id": GFX_TITLE, "version": GFX_VERSION}
+            values = doc.get("values") if isinstance(doc.get("values"), dict) else {}
+            if key is None:
+                values = {k: v for k, v in values.items() if k not in GFX_BY_ID}
+            elif value is None:
+                values.pop(key, None)
+            else:
+                values[key] = value if GFX_BY_ID[key]["kind"] in ("toggle", "float") else int(value)
+            doc["values"] = values
+            _json_write_user(path, doc)
+            return ""
+        try:
+            why = await asyncio.to_thread(work)
+        except OSError as e:
+            decky.logger.exception("graphics settings")
+            return {"ok": False, "log": str(e)}
+        return {"ok": not why, "log": why}
+
+    async def set_postfx(self, title_id, key, value):
+        """One post-processing value of a game in its menu file (KYTY_POSTFX_*, an integer in its range); None or
+        the neutral value removes the line (the stage is off), except the LUT mix, kept whenever the game has a LUT
+        file. key None: every KYTY_POSTFX_ line goes (Reset). Refused while a game runs: the game's Home menu
+        rewrites the file, and the wrapper reads it at the start."""
+        if not _title_ok(title_id) or (key is not None and key not in POSTFX):
+            return {"ok": False, "log": "not a post-processing setting of a game"}
+        if key is not None and value is not None:
+            lo, hi, _, _ = POSTFX[key]
+            if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+                return {"ok": False, "log": "not a value for that setting"}
+        if key == "KYTY_POSTFX_LUT_MIX" and not os.path.isfile(os.path.join(LUT_DIR, title_id + ".cube")):
+            return {"ok": False, "log": "this game has no LUT file"}
+        if await asyncio.to_thread(_game_running):
+            return {"ok": False, "log": "a game is running: change it in the game's Home menu, or after the game"}
+        path = os.path.join(MENU_DIR, title_id)
+        def work():
+            if key is None:
+                for k in [k for k in _keys_read(path) if k.startswith("KYTY_POSTFX_")]:
+                    _keys_write(path, k, None)
+                return
+            neutral = POSTFX[key][3]
+            off = value is None or (value == neutral and key != "KYTY_POSTFX_LUT_MIX")
+            _keys_write(path, key, None if off else str(value))
+        try:
+            await asyncio.to_thread(work)
+        except OSError as e:
+            decky.logger.exception("menu file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_upscale_output(self, title_id, output):
+        """The game's output resolution, in the in-game menu's file (KYTY_UPSCALE_OUTPUT: 1800, 1440 with HLX, 1080
+        with the game's own upscaler where checked); "default": no line, 4K (the game's own)."""
+        if output not in UPSCALE_OUTPUTS + ("default",) or not _title_ok(title_id):
+            return {"ok": False, "log": "not an output resolution of a game"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_UPSCALE_OUTPUT",
+                                    None if output == "default" else output)
+        except OSError as e:
+            decky.logger.exception("menu file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_upscaler_sharpness(self, title_id, sharpness):
+        """FSR 3.1 (Kyty)'s sharpening, in the in-game menu's file; "default": none there (the game's choice)."""
+        if sharpness not in SHARPNESS + ("default",) or not _title_ok(title_id):
+            return {"ok": False, "log": "not a sharpness of a game"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_UPSCALER_SHARPNESS",
+                                    None if sharpness == "default" else sharpness)
         except OSError as e:
             decky.logger.exception("menu file")
             return {"ok": False, "log": str(e)}

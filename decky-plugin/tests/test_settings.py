@@ -60,7 +60,7 @@ class Launch(unittest.TestCase):
         main.VBLANK_DIR, main.VBLANK_DEFAULT = os.path.join(root, "vblank"), os.path.join(root, "vblank-default")
         main.PACKAGE_SHARE = os.path.join(root, "share")
         here = os.path.join(root, "kyty")
-        main._kyty = lambda: {"dir": here}
+        main._kyty = lambda: {"dir": here, "emulator": os.path.join(here, "kyty_emulator")}
         for d in ("kyty/title-profiles", "kyty/title-defaults", "share/title-defaults", "menu", "env", "vblank", "hdr"):
             os.makedirs(os.path.join(root, d))
         self.root = root
@@ -97,6 +97,209 @@ class Launch(unittest.TestCase):
         s = main._launch_settings("PPSA00001", "01.002.001")
         self.assertEqual((s["upscaler"], s["flip_rate"], s["env_sets"]), ("game", "title", {"KYTY_FLIP_RATE": "0"}))
 
+    def test_postfx(self):
+        lut = os.path.join(self.root, "lut")
+        saved, main.LUT_DIR = main.LUT_DIR, lut
+        self.addCleanup(setattr, main, "LUT_DIR", saved)
+        running, main._game_running = main._game_running, lambda: False
+        self.addCleanup(setattr, main, "_game_running", running)
+        ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
+        self.addCleanup(setattr, main, "_ids", ids)
+        self.assertFalse(main._launch_settings("PPSA00001", "01.002.001")["postfx_supported"])  # older wrapper
+        self.put("kyty/kytyps5-run.sh", "or k.startswith('KYTY_POSTFX_')) and v and not E.get(k):")
+        menu = os.path.join(main.MENU_DIR, "PPSA00001")
+        with open(menu, "w") as f:
+            f.write("KYTY_UPSCALER=fsr4\n# kept\n")
+        self.put("env/PPSA00001", "KYTY_POSTFX_GAMMA=120\n")
+        p = main.Plugin()
+        ok = lambda *a: asyncio.run(p.set_postfx("PPSA00001", *a))["ok"]
+        self.assertTrue(ok("KYTY_POSTFX_SHARPEN", 40))
+        self.assertTrue(ok("KYTY_POSTFX_VIBRANCE", -30))
+        self.assertTrue(ok("KYTY_POSTFX_SATURATION", 100))  # neutral: no line
+        for bad in (("KYTY_POSTFX_SHARPEN", 110), ("KYTY_POSTFX_CONTRAST", 40), ("KYTY_POSTFX_DEBAND", "2"),
+                    ("KYTY_POSTFX_DEBAND", True), ("KYTY_POSTFX_LUT", 1), ("KYTY_POSTFX_LUT_MIX", 50)):  # no LUT file
+            self.assertFalse(ok(*bad), bad)
+        os.makedirs(lut)
+        open(os.path.join(lut, "PPSA00001.cube"), "w").close()
+        self.assertTrue(ok("KYTY_POSTFX_LUT_MIX", 100))  # written whenever there is a LUT file
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertEqual((s["postfx_supported"], s["postfx"], s["postfx_env"], s["postfx_lut"]),
+                         (True, {"KYTY_POSTFX_SHARPEN": "40", "KYTY_POSTFX_VIBRANCE": "-30", "KYTY_POSTFX_LUT_MIX": "100"},
+                          {"KYTY_POSTFX_GAMMA": "120"}, True))
+        self.assertTrue(ok("KYTY_POSTFX_SHARPEN", 0))  # back to neutral: line removed
+        self.assertNotIn("KYTY_POSTFX_SHARPEN", main._keys_read(menu))
+        main._game_running = lambda: True
+        self.assertFalse(ok("KYTY_POSTFX_SHARPEN", 50))
+        main._game_running = lambda: False
+        self.assertTrue(ok(None, None))  # reset
+        with open(menu) as f:
+            self.assertEqual(f.read(), "KYTY_UPSCALER=fsr4\n# kept\n")
+
+    def test_graphics(self):
+        cfg = os.path.join(self.root, "cfg")
+        os.makedirs(cfg)
+        saved = (main.CONFIG_DIR, main.GFX_DIR, main._emulator, main._game_running, main._ids)
+        self.addCleanup(lambda: setattr(main, "CONFIG_DIR", saved[0]) or setattr(main, "GFX_DIR", saved[1]) or
+                        setattr(main, "_emulator", saved[2]) or setattr(main, "_game_running", saved[3]) or
+                        setattr(main, "_ids", saved[4]))
+        main.CONFIG_DIR, main.GFX_DIR = self.root, os.path.join(self.root, "graphics")
+        emu = os.path.join(cfg, "kyty_emulator")
+        with open(emu, "wb") as f:
+            f.write(b"old\0")
+        main._emulator, main._game_running, main._ids = (lambda: emu), (lambda: False), (lambda: (os.getuid(), os.getgid()))
+        p = main.Plugin()
+        T = "PPSA38500"
+        self.assertFalse(main._launch_settings(T, "01.002.001")["graphics_supported"])
+        self.assertFalse(asyncio.run(p.set_graphics_on(T, True))["ok"])  # no engine
+        with open(emu, "ab") as f:
+            f.write(b"kyty-graphics-settings-v1\0")
+        os.utime(emu, ns=(1, 2))
+        self.assertTrue(main._launch_settings(T, "01.002.001")["graphics_supported"])
+        self.assertFalse(main._launch_settings("PPSA00001", "01.002.001")["graphics_supported"])
+        self.assertFalse(asyncio.run(p.set_graphics_value(T, "motion_blur", False))["ok"])  # engine off for the game
+        self.put("env/" + T, "KYTY_OTHER=1\n")
+        self.assertTrue(asyncio.run(p.set_graphics_on(T, True))["ok"])
+        path = os.path.join(main.GFX_DIR, T + ".json")
+        self.assertEqual(main._keys_read(os.path.join(main.ENV_DIR, T)), {"KYTY_OTHER": "1", "KYTY_GRAPHICS_SETTINGS": path})
+        ok = lambda k, v: asyncio.run(p.set_graphics_value(T, k, v))["ok"]
+        self.assertTrue(ok("motion_blur", False))
+        self.assertTrue(ok("directional_shadow_map", 3))
+        self.assertTrue(ok("lod_scale", 1.25))
+        for bad in (("motion_blur", 0), ("directional_shadow_map", 4), ("lod_scale", 1.27), ("lod_scale", True),
+                    ("tex_lod_scale", "1.0"), ("unknown", 1)):
+            self.assertFalse(ok(*bad), bad)
+        with open(path) as f:
+            doc = json.load(f)
+        doc["values"]["someone_elses"] = 7
+        with open(path, "w") as f:
+            json.dump(doc, f)
+        with open(path + ".status.json", "w") as f:
+            json.dump({"settings": {"motion_blur": {"mode": "live", "original": "On", "effective": "Off"}}}, f)
+        g = asyncio.run(p.get_graphics(T))
+        self.assertEqual((g["on"], g["outside"], g["values"], g["status"]["motion_blur"]["original"], len(g["catalog"])),
+                         (True, False, {"motion_blur": False, "directional_shadow_map": 3, "lod_scale": 1.25}, "On", 31))
+        self.assertTrue(ok("lod_scale", None))
+        self.assertTrue(asyncio.run(p.set_graphics_value(T, None, None))["ok"])  # reset keeps unknown ids
+        with open(path) as f:
+            self.assertEqual(json.load(f)["values"], {"someone_elses": 7})
+        main._game_running = lambda: True
+        self.assertFalse(ok("motion_blur", True))
+        main._game_running = lambda: False
+        # A file named outside the config: not read, not written.
+        self.put("env/" + T, "KYTY_GRAPHICS_SETTINGS=/etc/passwd\n")
+        self.assertTrue(asyncio.run(p.get_graphics(T))["outside"])
+        self.assertFalse(ok("motion_blur", True))
+        self.assertTrue(asyncio.run(p.set_graphics_on(T, False))["ok"])  # off still works
+        self.assertFalse(os.path.exists(os.path.join(main.ENV_DIR, T)))
+
+    def test_upscaler_kind(self):
+        saved = main.CONFIG_DIR
+        main.CONFIG_DIR = self.root
+        self.addCleanup(setattr, main, "CONFIG_DIR", saved)
+        def prof(name, tid, version, adapter):
+            self.put("kyty/title-profiles/" + name, {"schema": "kyty-upscaler-profile",
+                                                     "game": {"title_id": tid, "version": version},
+                                                     "runtime": {"adapter": adapter} if adapter else None})
+        prof("A-01.json", "PPSA00001", "01.000.000", "taa_static_v1")
+        prof("B-01.json", "PPSA00002", "01.000.000", "ffx_agc_fsr3upscaler_v1")
+        prof("C-01.json", "PPSA00003", "01.000.000", None)
+        prof("D-01.json", "PPSA00004", "01.000.000", "taa_paths_v1")
+        prof("D-02.json", "PPSA00004", "01.000.000", "ffx_agc_fsr3upscaler_v1")  # two that disagree
+        self.put("kyty/title-profiles/A-01.calibration.json", {"schema": "kyty-upscaler-profile",
+                                                               "game": {"title_id": "PPSA00001", "version": "01.000.000"},
+                                                               "runtime": {"adapter": "ffx_agc_fsr3upscaler_v1"}})
+        k = main._upscaler_kind
+        self.assertEqual((k("PPSA00001", "01.000.000"), k("PPSA00001", "01.001.000"), k("PPSA00002", "01.000.000"),
+                          k("PPSA00003", "01.000.000"), k("PPSA00004", "01.000.000"), k("PPSA26344", "x"),
+                          k("PPSA09999", "01.000.000")), ("TAA", "", "FSR3", "", "", "FSR3", ""))
+        self.assertEqual(main._launch_settings("PPSA00002", "01.000.000")["upscaler_game_kind"], "FSR3")
+        # The env file's profile in the config wins; one outside it is not read.
+        os.makedirs(os.path.join(self.root, "upscaler-profiles"))
+        self.put("upscaler-profiles/mine.json", {"runtime": {"adapter": "taa_paths_v1"}})
+        self.put("env/PPSA00002", "KYTY_UPSCALER_PROFILE=" + os.path.join(self.root, "upscaler-profiles/mine.json") + "\n")
+        self.assertEqual(k("PPSA00002", "01.000.000"), "TAA")
+        self.put("env/PPSA00002", "KYTY_UPSCALER_PROFILE=/etc/passwd\n")
+        self.assertEqual(k("PPSA00002", "01.000.000"), "FSR3")
+
+    def test_resolution_pair(self):
+        six = "fixed = ('dlaa', 'ultra_quality', 'quality', 'balanced', 'performance', 'ultra_performance')\n"
+        self.put("kyty/kytyps5-run.sh", "if k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET')\n" + six)
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertEqual((s["output_supported"], s["outputs_hlx"], s["output"]), (False, [], "default"))  # older wrapper
+        self.put("kyty/kytyps5-run.sh", six + "export('KYTY_MENU_OUTPUT_HLX', '1800,1440')\n")
+        # A profile with render patches for two presets next to it.
+        self.put("kyty/title-profiles/P-01.json", {"schema": "kyty-upscaler-profile",
+                                                   "game": {"title_id": "PPSA00001", "version": "01.002.001"},
+                                                   "runtime": {"adapter": "taa_static_v1", "taa": {"startup_render_presets": {
+                                                       "patch": "P-render-<preset>.json"}}}})
+        for p in ("dlaa", "balanced"):
+            self.put("kyty/title-profiles/P-render-%s.json" % p, {})
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        # (no HLX output sizes with startup render patches: HLX's output stays 4K there)
+        self.assertEqual((s["preset_supported"], s["presets"], s["outputs_hlx"], s["outputs_game"]),
+                         (True, ["dlaa", "balanced"], [], []))
+        # A profile with neither render patches nor a mapped table (Wolverine): no HLX output sizes.
+        q = {"schema": "kyty-upscaler-profile", "game": {"title_id": "PPSA00003", "version": "01.000.000"},
+             "runtime": {"adapter": "taa_paths_v1", "taa": {}}}
+        self.put("kyty/title-profiles/Q-01.json", q)
+        s = main._launch_settings("PPSA00003", "01.000.000")
+        self.assertEqual((s["preset_supported"], s["outputs_hlx"]), (False, []))
+        # A profile that maps a dynamic-resolution table: HLX's output sizes.
+        q["runtime"]["resolution_controller"] = {"kind": "level_table_override"}
+        self.put("kyty/title-profiles/Q-01.json", q)
+        self.assertEqual(main._launch_settings("PPSA00003", "01.000.000")["outputs_hlx"], ["1800", "1440"])
+        # title-defaults' "resolution" wins; output_game keeps 1080 only.
+        self.put("kyty/title-defaults/PPSA00001.json", {"resolution": {"presets": ["quality", "performance", "native"],
+                                                                       "output_game": [2160, 1080]}})
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertEqual((s["presets"], s["outputs_game"]), (["quality", "performance"], ["1080"]))
+        # No profile, no title-defaults: no render row, the output row with nothing beyond 4K.
+        s = main._launch_settings("PPSA00002", "01.000.000")
+        self.assertEqual((s["preset_supported"], s["presets"], s["output_supported"], s["outputs_hlx"], s["outputs_game"]),
+                         (False, [], True, [], []))
+        # Ghost of Yotei: its own scaling and every preset, HLX outputs without a profile file.
+        s = main._launch_settings("PPSA26344", "01.000.000")
+        self.assertEqual((s["presets"][:2], len(s["presets"]), s["outputs_hlx"]), (["dynamic", "dlaa"], 7, ["1800", "1440"]))
+        ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
+        self.addCleanup(setattr, main, "_ids", ids)
+        p = main.Plugin()
+        self.assertTrue(asyncio.run(p.set_upscale_output("PPSA00001", "1440"))["ok"])
+        self.assertTrue(asyncio.run(p.set_upscale_preset("PPSA26344", "dynamic"))["ok"])
+        self.assertFalse(asyncio.run(p.set_upscale_output("PPSA00001", "2160"))["ok"])
+        self.assertFalse(asyncio.run(p.set_upscale_output("PPSA00001", "720"))["ok"])
+        self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["output"], "1440")
+        self.assertEqual(main._launch_settings("PPSA26344", "01.000.000")["preset"], "dynamic")
+        self.assertTrue(asyncio.run(p.set_upscale_output("PPSA00001", "default"))["ok"])
+        self.assertFalse(os.path.exists(os.path.join(main.MENU_DIR, "PPSA00001")))
+
+    def test_fsr3(self):
+        cfg = os.path.join(self.root, "bin")
+        os.makedirs(cfg)
+        emu = os.path.join(cfg, "kyty_emulator")
+        with open(emu, "wb") as f:
+            f.write(b"old\0")
+        saved, main._emulator = main._emulator, (lambda: emu)
+        self.addCleanup(setattr, main, "_emulator", saved)
+        ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
+        self.addCleanup(setattr, main, "_ids", ids)
+        s = main._launch_settings("PPSA00001", "")
+        self.assertEqual((s["fsr3_supported"], s["sharpness_supported"], s["sharpness"]), (False, False, "default"))
+        p = main.Plugin()
+        self.assertFalse(asyncio.run(p.set_upscaler("PPSA00001", "fsr3"))["ok"])  # older Kyty
+        with open(emu, "ab") as f:
+            f.write(b"fsr3_context\0")
+        os.utime(emu, ns=(1, 2))
+        self.put("kyty/kytyps5-run.sh", "if k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALER_SHARPNESS')")
+        self.assertTrue(asyncio.run(p.set_upscaler("PPSA00001", "fsr3"))["ok"])
+        self.assertTrue(asyncio.run(p.set_upscaler_sharpness("PPSA00001", "0.3"))["ok"])
+        for bad in ("1.5", "0.35", "on"):
+            self.assertFalse(asyncio.run(p.set_upscaler_sharpness("PPSA00001", bad))["ok"], bad)
+        s = main._launch_settings("PPSA00001", "")
+        self.assertEqual((s["fsr3_supported"], s["sharpness_supported"], s["upscaler"], s["sharpness"]), (True, True, "fsr3", "0.3"))
+        self.put("menu/PPSA00001", "KYTY_UPSCALER_SHARPNESS=1.5\n")
+        self.assertEqual(main._launch_settings("PPSA00001", "")["sharpness"], "default")
+        self.assertEqual((main.SHARPNESS[0], main.SHARPNESS[1], main.SHARPNESS[-1]), ("off", "0.0", "1.0"))
+
     def test_vblank_default_screen(self):
         ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
         self.addCleanup(setattr, main, "_ids", ids)
@@ -124,13 +327,20 @@ class Launch(unittest.TestCase):
         self.put("kyty/kytyps5-run.sh", "if k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET')")
         self.assertTrue(main._launch_settings("PPSA00001", "01.002.001")["preset_supported"])
         self.assertFalse(main._launch_settings("PPSA00001", "01.003.000")["preset_supported"])  # no presets there
+        # That wrapper applies the base three only; one with all six offers them all.
+        self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["presets"], ["quality", "balanced", "performance"])
+        self.put("kyty/kytyps5-run.sh", "if k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET')\n"
+                 "fixed = ('dlaa', 'ultra_quality', 'quality', 'balanced', 'performance', 'ultra_performance')")
+        self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["presets"],
+                         ["dlaa", "ultra_quality", "quality", "balanced", "performance", "ultra_performance"])
         ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
         self.addCleanup(setattr, main, "_ids", ids)
         p = main.Plugin()
         self.assertTrue(asyncio.run(p.set_upscale_preset("PPSA00001", "balanced"))["ok"])
         self.assertEqual(main._keys_read(os.path.join(main.MENU_DIR, "PPSA00001")), {"KYTY_UPSCALE_PRESET": "balanced"})
         self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["preset"], "balanced")
-        self.assertFalse(asyncio.run(p.set_upscale_preset("PPSA00001", "ultra_performance"))["ok"])
+        self.assertTrue(asyncio.run(p.set_upscale_preset("PPSA00001", "ultra_performance"))["ok"])
+        self.assertFalse(asyncio.run(p.set_upscale_preset("PPSA00001", "native"))["ok"])
         self.assertTrue(asyncio.run(p.set_upscale_preset("PPSA00001", "default"))["ok"])
         self.assertFalse(os.path.exists(os.path.join(main.MENU_DIR, "PPSA00001")))
 

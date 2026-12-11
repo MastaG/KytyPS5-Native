@@ -107,11 +107,33 @@ export interface GameInfo {
   upscaler_supported: boolean;
   // The versions that have one.
   upscaler_versions: string[];
-  // KYTY_UPSCALE_PRESET in the menu file: "default" when none, else quality | balanced | performance. Offered
-  // where the version's profile has render presets (preset_versions) and the launch wrapper reads it there.
+  // KYTY_UPSCALE_PRESET in the menu file: "default" when none, else dlaa | ultra_quality | quality | balanced |
+  // performance | ultra_performance | dynamic. Offered where `presets` has any.
   preset: string;
   preset_default: string;
   preset_supported: boolean;
+  // The presets offered for this game (what the wrapper in use applies; "dynamic": Ghost of Yotei's own scaling).
+  presets: string[];
+  // KYTY_UPSCALE_OUTPUT in the menu file ("default": none, 4K), with a wrapper that reads it (output_supported); the
+  // heights offered with HLX and with the game's own upscaler.
+  output: string;
+  output_supported: boolean;
+  outputs_hlx: string[];
+  outputs_game: string[];
+  // FSR 3.1 (Kyty): offered with a Kyty that has it; its sharpening (KYTY_UPSCALER_SHARPNESS in the menu file,
+  // "default" when none: the game's choice, else off | 0.0 .. 1.0) with a wrapper that passes it.
+  fsr3_supported: boolean;
+  sharpness_supported: boolean;
+  sharpness: string;
+  // What the game's own upscaler is, from its upscaler profile: "TAA", "FSR3", or "" (not known).
+  upscaler_game_kind: string;
+  // Post-processing: the wrapper reads KYTY_POSTFX_* from the menu file; those lines, the env file's, a LUT file.
+  postfx_supported: boolean;
+  postfx: Record<string, string>;
+  postfx_env: Record<string, string>;
+  postfx_lut: boolean;
+  // GTA VI graphics settings: that title, with a Kyty that has the engine.
+  graphics_supported: boolean;
   preset_versions: string[];
   // KYTY_FLIP_RATE in the menu file: "default" when none, else title | 0 | 1 | 2.
   flip_rate: string;
@@ -197,6 +219,48 @@ export const findAddons = callable<[titleId: string], Result>("find_addons");
 export const setPresentMode = callable<[titleId: string, mode: string], Result>("set_present_mode");
 export const setVblank = callable<[titleId: string, rate: string], Result>("set_vblank");
 export const setUpscaler = callable<[titleId: string, upscaler: string], Result>("set_upscaler");
+// GTA VI graphics settings (David Mora Sanchez's engine).
+export interface GfxDef {
+  id: string;
+  group: string;
+  label: string;
+  desc: string;
+  kind: "toggle" | "selector" | "int" | "float";
+  lo: number;
+  hi: number;
+  step: number;
+  unit: string;
+  restart: boolean;
+  choices: string[];
+}
+export interface GfxStatus {
+  mode?: string;
+  effective?: string;
+  original?: string;
+  override?: number;
+  patched_at_start?: boolean;
+  overwritten_by_game?: boolean;
+}
+export interface Graphics {
+  catalog: GfxDef[];
+  on: boolean;
+  path: string;
+  outside: boolean;
+  values: Record<string, boolean | number>;
+  status: Record<string, GfxStatus>;
+  supported: boolean;
+  game_running: boolean;
+}
+export const getGraphics = callable<[titleId: string], Graphics | null>("get_graphics");
+export const setGraphicsOn = callable<[titleId: string, on: boolean], Result>("set_graphics_on");
+// value null: the game's own; key null: every value (Reset).
+export const setGraphicsValue = callable<[titleId: string, key: string | null, value: boolean | number | null], Result>(
+  "set_graphics_value",
+);
+// key null: every KYTY_POSTFX_ line of the game (Reset); value null or neutral: no line.
+export const setPostfx = callable<[titleId: string, key: string | null, value: number | null], Result>("set_postfx");
+export const setUpscalerSharpness = callable<[titleId: string, sharpness: string], Result>("set_upscaler_sharpness");
+export const setUpscaleOutput = callable<[titleId: string, output: string], Result>("set_upscale_output");
 export const setUpscalePreset = callable<[titleId: string, preset: string], Result>("set_upscale_preset");
 export const setShortcutGames = callable<[shortcuts: { path: string; appid: number }[]], Result>("set_shortcut_games");
 export const setFlipRate = callable<[titleId: string, rate: string], Result>("set_flip_rate");

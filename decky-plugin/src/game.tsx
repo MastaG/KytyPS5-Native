@@ -1,5 +1,5 @@
 // A game's page, laid out as Steam's own page of a game: the artwork on top with the name over it,
-// then what Kyty adds to the game in tabs: its settings, its controller mappings, its patches, its add-ons, what it is.
+// then what Kyty adds to the game in tabs: its settings, its picture, its controller mappings, its patches, its add-ons, what it is.
 import {
   DialogBody,
   DialogButton,
@@ -33,22 +33,41 @@ import {
   setPatch,
   setPresentMode,
   setUpscaler,
+  setUpscaleOutput,
+  setUpscalerSharpness,
   setUpscalePreset,
   setVblank,
   toast,
 } from "./api";
 import { ControllersTab } from "./gamepads";
+import { GraphicsTab } from "./graphics";
+import { PictureTab } from "./picture";
 import { openFlags } from "./routes";
 
-const PRESET_NAMES: Record<string, string> = {
+// GTA VI's render presets by size (quality is its PS5 size); other titles' by name.
+const GTA_PRESETS: Record<string, string> = {
+  dlaa: "3840x2160 (native 4K, above PS5)",
+  ultra_quality: "2944x1656 (above PS5)",
   quality: "2560x1440 (as on PS5)",
   balanced: "2304x1296 (below PS5)",
   performance: "1920x1080 (below PS5)",
+  ultra_performance: "1280x720 (below PS5)",
 };
+const PRESET_NAMES: Record<string, string> = {
+  dynamic: "Dynamic (the game's own scaling)",
+  dlaa: "DLAA (render at the output size)",
+  ultra_quality: "Ultra quality",
+  quality: "Quality",
+  balanced: "Balanced",
+  performance: "Performance",
+  ultra_performance: "Ultra performance",
+};
+const OUTPUT_NAMES: Record<string, string> = { "1800": "3200x1800", "1440": "2560x1440", "1080": "1920x1080" };
 const UPSCALER_NAMES: Record<string, string> = {
-  game: "The game's own",
+  game: "Game default",
   hlx_fsr4: "HLX FSR 4",
   hlx_dlss_e: "HLX DLSS",
+  fsr3: "FSR 3.1 (Kyty)",
 };
 
 // KYTY_FLIP_RATE: how many vblanks a frame stays at least, at the game's refresh rate.
@@ -80,9 +99,10 @@ const CSS = `
 .kyty-body { padding: 0 2.8vw 2.5em; }
 `;
 
-type TabId = "settings" | "controllers" | "patches" | "addons" | "about";
-// Settings first (what most games need), then its controls, then what some games have: patches, add-ons.
-const TABS: TabId[] = ["settings", "controllers", "patches", "addons", "about"];
+type TabId = "settings" | "picture" | "graphics" | "controllers" | "patches" | "addons" | "about";
+// Settings first (what most games need), then its picture (with a Kyty that has post-processing), GTA VI's graphics
+// settings (with a Kyty that has that engine), its controls, then what some games have: patches, add-ons.
+const TABS: TabId[] = ["settings", "picture", "graphics", "controllers", "patches", "addons", "about"];
 // The present modes offered, the first Kyty's default: [the word Kyty takes, its name here].
 const PRESENT_MODES: [string, string][] = [
   ["Mailbox", "Mailbox (default)"],
@@ -181,14 +201,17 @@ export function GamePage() {
     patches: ["Patches", patchesAll ? `${patchesOn}/${patchesAll}` : ""],
     addons: ["Add-ons", game.addons.length ? `${addonsOn}/${game.addons.length}` : ""],
     settings: ["Settings", ""],
+    picture: ["Picture", Object.keys(game.postfx ?? {}).length ? "On" : ""],
+    graphics: ["Graphics", ""],
     controllers: ["Controllers", ""],
     about: ["About", ""],
   };
 
   // With a bumper the focus goes to the tab's name: what it was on is gone with the tab left.
   const pick = (id: TabId) => setTab(id);
+  const tabs = TABS.filter((id) => (id !== "picture" || game.postfx_supported) && (id !== "graphics" || game.graphics_supported));
   const step = (by: number) => {
-    const next = TABS[(TABS.indexOf(shown) + by + TABS.length) % TABS.length];
+    const next = tabs[(tabs.indexOf(shown) + by + tabs.length) % tabs.length];
     pick(next);
     requestAnimationFrame(() => pills.current[next]?.focus());
   };
@@ -223,7 +246,7 @@ export function GamePage() {
             flow-children="horizontal"
             navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD}
           >
-            {TABS.map((id) => (
+            {tabs.map((id) => (
               <Focusable
                 key={id}
                 ref={(el) => {
@@ -249,6 +272,8 @@ export function GamePage() {
               {shown === "addons" && <AddonsTab game={game} setGame={setGame} />}
               {shown === "settings" && <SettingsTab game={game} setGame={setGame} />}
               {shown === "controllers" && <ControllersTab game={game} />}
+              {shown === "picture" && game.postfx_supported && <PictureTab game={game} setGame={setGame} />}
+              {shown === "graphics" && game.graphics_supported && <GraphicsTab game={game} />}
               {shown === "about" && <AboutTab game={game} app={app} />}
             </DialogBody>
           </div>
@@ -458,26 +483,44 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
     game.env_sets[key] !== undefined
       ? `. The game's env file sets ${key}=${game.env_sets[key]}, which wins over this`
       : "";
-  // GTA VI (a profile with render presets): the size the game renders at. The game's own (2560x1440, as on a base
+  // GTA VI (a profile with render presets): the size the game renders at. The game default (2560x1440, as on a base
   // PS5) is the default and writes nothing; a lower one is the player's choice, never a default.
   const renderRow = () => {
     if (game.preset_supported) {
       const up = game.upscaler === "default" ? game.upscaler_default : game.upscaler;
-      const hlx = up.startsWith("hlx_");
+      const hlx = up.startsWith("hlx_") || up === "fsr3"; // an upscaler of Kyty's: HLX's or FSR 3.1
+      const gta = game.title_id === "PPSA38500";
+      const yotei = game.title_id === "PPSA26344";
+      const name = (p: string) => (gta && GTA_PRESETS[p]) || PRESET_NAMES[p] || p;
+      // Without HLX a profile's quality is the game's own size, the default row itself: listed only when the menu
+      // file holds it. Ghost of Yotei's default is its title default (its table takes a preset with either upscaler).
+      const presets = game.presets.filter((p) => p !== "quality" || hlx || yotei || game.preset === "quality");
+      const fixedDefault = game.preset_default === "dynamic" || game.presets.includes(game.preset_default) ? game.preset_default : "quality";
       const options = [
-        { data: "default", label: hlx ? `Default (${PRESET_NAMES[game.preset_default]})` : `${PRESET_NAMES.quality}, the game's own` },
-        ...(hlx || game.preset === "quality" ? [{ data: "quality", label: PRESET_NAMES.quality }] : []),
-        { data: "balanced", label: PRESET_NAMES.balanced },
-        { data: "performance", label: PRESET_NAMES.performance },
+        {
+          data: "default",
+          label:
+            yotei || hlx
+              ? `Default (${name(yotei ? game.preset_default : fixedDefault)})`
+              : gta
+                ? `${GTA_PRESETS.quality} (game default)`
+                : "Game default (as on PS5)",
+        },
+        ...presets.map((p) => ({ data: p, label: name(p) })),
       ];
+      if (game.preset !== "default" && !options.some((o) => o.data === game.preset))
+        options.push({ data: game.preset, label: `${name(game.preset)} (not offered for this game)` });
       return (
         <DropdownItem
           label="Render resolution"
           description={
-            "The size the game renders at before it is shown. The game's own is 2560x1440, the same as on a base " +
-            "PS5. 2304x1296 and 1920x1080 render below the PS5's resolution: a softer picture for a higher frame " +
-            "rate, if you want that. " +
-            (hlx ? "With an HLX upscaler this is the size it upscales from. " : "") +
+            (gta
+              ? "The size the game renders at before it is shown. The game default is 2560x1440, the same as on a base PS5. " +
+                (presets.includes("dlaa") ? "3840x2160 and 2944x1656 render above it: a sharper picture at a lower frame rate. " : "")
+              : "The size the game renders at before it is upscaled. Presets above the game's default give a sharper " +
+                "picture at a lower frame rate. ") +
+            "Sizes below the PS5's give a softer picture for a higher frame rate, if you want that. " +
+            (hlx ? "With an HLX upscaler or FSR 3.1 (Kyty) this is the size it upscales from. " : "") +
             "Takes effect when the game is started again" +
             envNote("KYTY_UPSCALE_PRESET")
           }
@@ -500,6 +543,49 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
       />
     );
   };
+  // Output resolution (a wrapper that reads KYTY_UPSCALE_OUTPUT): what the frame is upscaled to before Kyty shows it.
+  // HLX offers 3200x1800 and 2560x1440; the game's own upscaler only the sizes a check run showed to work.
+  const outputRow = () => {
+    if (!game.output_supported) return null;
+    const up = game.upscaler === "default" ? game.upscaler_default : game.upscaler;
+    // FSR 3.1 (Kyty) takes the output sizes HLX does (Kyty's HLX output path; not yet tried in a game with it).
+    const fsr3 = up === "fsr3";
+    const hlx = (up.startsWith("hlx_") || fsr3) && game.upscaler_supported;
+    const offered = hlx ? game.outputs_hlx : game.outputs_game;
+    const options = [
+      { data: "default", label: hlx ? "3840x2160 (4K, default)" : "3840x2160 (4K, the game's own)" },
+      ...offered.map((h) => ({ data: h, label: OUTPUT_NAMES[h] || h })),
+    ];
+    if (game.output !== "default" && !offered.includes(game.output))
+      options.push({ data: game.output, label: `${OUTPUT_NAMES[game.output] || game.output} (not used with this upscaler)` });
+    return (
+      <DropdownItem
+        label="Output resolution"
+        description={
+          (hlx
+            ? `The size ${fsr3 ? "FSR 3.1 (Kyty)" : "HLX"} upscales to; the screen shows it scaled. Smaller costs less ` +
+              "GPU time and looks softer. Only with a fixed render resolution (not Dynamic). " +
+              (!offered.length
+                ? "Other output sizes are not offered for this game yet. "
+                : fsr3
+                  ? "3200x1800 and 2560x1440 are not tried in a game with FSR 3.1 yet. "
+                  : "")
+            : offered.length
+              ? "The output size the game is told of; it sizes its frame for it. "
+              : "1080p not checked for this game yet. ") +
+          "Takes effect when the game is started again" +
+          envNote("KYTY_UPSCALE_OUTPUT")
+        }
+        rgOptions={options}
+        selectedOption={game.output}
+        disabled={options.length < 2}
+        onChange={(option) => apply({ output: option.data }, () => setUpscaleOutput(game.title_id, option.data))}
+      />
+    );
+  };
+  // "Game default", with what it is when the game's upscaler profile says (as the Home menu shows it).
+  const upscalerName = (id: string) =>
+    id === "game" && game.upscaler_game_kind ? `Game default (${game.upscaler_game_kind})` : UPSCALER_NAMES[id] || id;
   const changeAudio = async (mode: string) => {
     setGame((g) => g && { ...g, audio: mode });
     const r = await setAudio(game.title_id, mode);
@@ -548,13 +634,17 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
           label="Upscaler"
           description={
             "Renders the game smaller and upscales it to the output. HLX needs its helper files (HLX DLSS also " +
-            "its one-time DLSS setup); without them the game's own runs. The in-game menu (Upscaling page) " +
+            "its one-time DLSS setup); without them the game default upscaler runs. " +
+            (game.fsr3_supported ? "FSR 3.1 (Kyty) is AMD's FSR 3.1 run by Kyty itself, with no helper files. " : "") +
+            "The in-game menu (Upscaling page) " +
             "changes this too: the last change wins. Applies from the game's next start" +
             envNote("KYTY_UPSCALER")
           }
           rgOptions={[
-            { data: "default", label: `Default (${UPSCALER_NAMES[game.upscaler_default] || game.upscaler_default})` },
-            ...Object.entries(UPSCALER_NAMES).map(([data, label]) => ({ data, label })),
+            { data: "default", label: `Default (${upscalerName(game.upscaler_default)})` },
+            ...Object.keys(UPSCALER_NAMES)
+              .filter((data) => data !== "fsr3" || game.fsr3_supported || game.upscaler === "fsr3")
+              .map((data) => ({ data, label: upscalerName(data) })),
           ]}
           selectedOption={game.upscaler}
           onChange={(option) => apply({ upscaler: option.data }, () => setUpscaler(game.title_id, option.data))}
@@ -566,7 +656,27 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
           focusable
         />
       ) : null}
+      {game.upscaler_supported && game.sharpness_supported &&
+      (game.upscaler === "default" ? game.upscaler_default : game.upscaler) === "fsr3" ? (
+        <DropdownItem
+          label="Sharpening"
+          description={
+            "FSR 3.1 (Kyty)'s sharpening (RCAS). The game's choice is what the game itself asks for (off for the TAA " +
+            "games). The in-game menu (Upscaling page) changes this too: the last change wins. Applies from the " +
+            "game's next start" +
+            envNote("KYTY_UPSCALER_SHARPNESS")
+          }
+          rgOptions={[
+            { data: "default", label: "The game's" },
+            { data: "off", label: "Off" },
+            ...Array.from({ length: 11 }, (_, i) => `${Math.floor(i / 10)}.${i % 10}`).map((v) => ({ data: v, label: v })),
+          ]}
+          selectedOption={game.sharpness}
+          onChange={(option) => apply({ sharpness: option.data }, () => setUpscalerSharpness(game.title_id, option.data))}
+        />
+      ) : null}
       {renderRow()}
+      {outputRow()}
       <DropdownItem
         label="Frame rate cap"
         description={
