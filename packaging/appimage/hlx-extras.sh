@@ -5,13 +5,16 @@
 #   <out>/helixsr/HelixSR-*.zip    the official HelixSR release, complete and unmodified (its licence allows
 #                                  redistribution only so, free of charge); kytyps5-run unpacks its FSR 4 DLL per user
 #   <out>/patches/<title id>.xml   ZiZc3's VI-Patch v1.7 (its 01.002.001 file), copied per game with every patch off
-#   <out>/licenses/                HelixSR's LICENSE and THIRD_PARTY_NOTICES.md
-# Needs curl, bsdtar or unzip, and wineg++ (CI: the archlinux container's wine). Every download is pinned by checksum,
-# with the same versions as the package (MastaG/bc250-emulators packages/{helixsr,kytyps5-native-git}).
+#   <out>/hlx/spirv/               spirv-opt and spirv-val with their two libraries, from Arch's spirv-tools: for
+#                                  HelixSR's Vulkan kernels (kytyps5-dxc-vk), where the system has none
+#   <out>/licenses/                HelixSR's LICENSE and THIRD_PARTY_NOTICES.md, SPIRV-Tools' LICENSE
+# Needs curl, bsdtar or unzip, wineg++ and spirv-tools (CI: the archlinux container's wine and spirv-tools). Every
+# download is pinned by checksum, with the same versions as the package (MastaG/bc250-emulators
+# packages/{helixsr,kytyps5-native-git}).
 #
 #   packaging/appimage/hlx-extras.sh <out dir>
 set -euo pipefail
-[ $# -eq 1 ] || { sed -n '2,13p' "$0"; exit 2; }
+[ $# -eq 1 ] || { sed -n '2,16p' "$0"; exit 2; }
 src=$(cd "$(dirname "$0")/../.." && pwd)
 out=$(mkdir -p "$1" && readlink -f "$1")
 work=$(mktemp -d)
@@ -47,4 +50,10 @@ fetch $ngx/nvsdk_ngx_params.h 943bc8cc5cdae03b6303016fbad3183636f2335ae27a2d1877
 fetch $ngx/nvsdk_ngx_helpers.h 5bcbadfe7478b802cf6d3aca4dc5ddd7d0889b99726e69c63f9e9bd555f44471 "$hlx/deps/nvngx_dlss_sdk/nvsdk_ngx_helpers.h"
 (unset CFLAGS CXXFLAGS LDFLAGS; bash "$hlx/build.sh")
 install -m755 "$hlx/hlx_server.exe.so" "$out/hlx/hlx_server.exe.so"
+mkdir -p "$out/hlx/spirv"
+for f in /usr/bin/spirv-opt /usr/bin/spirv-val /usr/lib/libSPIRV-Tools.so /usr/lib/libSPIRV-Tools-opt.so; do
+	install -m755 "$(readlink -f "$f")" "$out/hlx/spirv/$(basename "$f")"
+done
+# Arch ships no copy of SPIRV-Tools' licence (Apache-2.0, from the licenses package of the base image)
+{ echo "SPIRV-Tools ($(spirv-opt --version 2>&1 | head -1)), https://github.com/KhronosGroup/SPIRV-Tools: Apache License 2.0"; echo; cat /usr/share/licenses/spdx/Apache-2.0.txt; } > "$out/licenses/SPIRV-Tools-LICENSE"
 ls -l "$out"/*/
