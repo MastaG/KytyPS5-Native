@@ -388,9 +388,12 @@
     "patch": "PPSA38500-render-<preset>.json",
     "code_rva": "0x62eadc0",
     "note": "base PS5 renderer: 0x62eadc0 stores the render scale pair (0.667) at this+0x90; 0x62eade0 = output x clamp(scale, 0.2, 1). 0x62e6b90 is the PSSR backend (not used on base PS5: verified 11-27, its table patch left 2560x1440).",
+    "presets_note": "128x72 grid levels at a 3840x2160 output, as nativeUpscaler.cpp PresetLevelFor: dlaa 0 (3840x2160), ultra_quality 7 (2944x1656), quality 10 (2560x1440, the game's own), balanced 12 (2304x1296), performance 15 (1920x1080), ultra_performance 20 (1280x720). 0x62eade0 truncates f32(scale x output) per axis with the x scale, no alignment. quality, balanced and performance point the load at the game's own floats; ultra_performance stores an immediate (mov eax, imm32; two 32-bit stores; ret), the encoding and exact-float choice of dmorazasanchez's gta-render-preset.py (his 0.1.3 snapshot 08b86013). Not shipped: dlaa and ultra_quality, which assert at start (render-pass memory above the 728 MiB budget, the dword at RVA 0xe3d1f20 << 16; assert at eboot+0x8530da7).",
     "levels": {
      "quality": 10,
-     "performance": 15
+     "balanced": 12,
+     "performance": 15,
+     "ultra_performance": 20
     }
    },
    "upscale_composite": {
