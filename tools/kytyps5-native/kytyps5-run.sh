@@ -350,18 +350,22 @@ def load(path):
         with open(path, encoding='utf-8') as f: return json.load(f)
     except (OSError, ValueError): return None
 # The in-game menu's last choice of upscaler, frame generation and flip rate cap (Kyty writes $CONFIG/menu/<title id> when they are
-# switched there): it wins over title-defaults; the env file wins over it. A KYTY_UPSCALE_PRESET line there (the menu
-# has no preset row: the player writes it, and Kyty keeps it when it rewrites the file) is the player's preset choice.
+# switched there): it wins over title-defaults; the env file wins over it. KYTY_UPSCALE_PRESET (render resolution) and
+# KYTY_UPSCALE_OUTPUT (output resolution) lines there are the player's choices, from the menu's rows for the next start
+# or the Decky plugin; no line = the game's own size (as on a PS5).
+user_output = E.get('KYTY_UPSCALE_OUTPUT', '')  # the env file's output resolution (title-defaults' is not the player's)
 menu = os.path.join(config, 'menu', title)
 export('KYTY_MENU_SETTINGS', menu, force=True)
 try:
     with open(menu, encoding='utf-8') as f:
         for line in f:
             k, _, v = line.strip().partition('=')
-            if k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET') and v and not E.get(k):
+            if k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT') \
+                    and v and not E.get(k):
                 export(k, v)
                 if k == 'KYTY_UPSCALER': user_upscaler = v
                 if k == 'KYTY_UPSCALE_PRESET': user_preset = v
+                if k == 'KYTY_UPSCALE_OUTPUT': user_output = v
 except OSError: pass
 try: version = json.loads(sys.argv[1]).get('contentVersion', '')
 except ValueError: version = ''
@@ -557,6 +561,41 @@ if shipped and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset
                   'HLX' if hlx_run else 'the game\'s TAA'), file=sys.stderr)
         else:
             print('kytyps5-run: %s does not match this executable; the game keeps its render size' % os.path.basename(patch), file=sys.stderr)
+# Render and output resolution per game: what this title offers, for the Upscaling page's two rows (choices for the next
+# start, written to the menu file) and the Decky plugin. title-defaults "resolution" lists what a check run showed to work:
+# {"presets": [...], "output_game": [2160, 1080]}. Without it: the render presets this profile ships patches for (Kyty adds
+# its own for a title whose dynamic-resolution table is mapped), output 1800 / 1440 with HLX, and with the game's own
+# upscaler only the 4K the PS5 reports.
+res = (defaults.get('resolution') if isinstance(defaults, dict) else None) or {}
+presets = [p for p in res.get('presets', []) if p in fixed]
+if not presets and shipped and (taa.get('startup_render_presets') or {}).get('patch'):
+    tpl = taa['startup_render_presets']['patch']
+    presets = [p for p in fixed if os.path.isfile(os.path.join(os.path.dirname(shipped), tpl.replace('<preset>', p)))]
+out_game = [str(h) for h in res.get('output_game', []) if str(h) in ('2160', '1080')]
+export('KYTY_MENU_RENDER_PRESETS', ','.join(presets), force=True)
+# The preset that applies without a player's line, for the menu's label: title-defaults' for Ghost of Yotei (its mapped
+# table takes it with either upscaler) and for HLX with render patches (quality when title-defaults name none).
+td_preset = defaults.get('upscale_preset', '') if isinstance(defaults, dict) and (E.get('KYTY_UPSCALER_PROFILE') or title == 'PPSA26344') else ''
+render_default = td_preset if title == 'PPSA26344' else (td_preset if td_preset in fixed else 'quality') if hlx_run and presets else ''
+export('KYTY_MENU_RENDER_DEFAULT', render_default, force=True)
+export('KYTY_MENU_OUTPUT_GAME', ','.join(h for h in out_game if h != '2160'), force=True)
+# HLX output below 4K is offered only where the render size comes from a mapped table (Ghost of Yotei): with startup
+# render patches (GTA VI) KYTY_UPSCALE_OUTPUT=1440 reaches the settings but HLX's output region stays 3840x2160
+# (ISSUES.md, GTA VI render presets 2026-12-11, run 01:33), so the menu does not offer it there.
+hlx_out = title == 'PPSA26344' or (E.get('KYTY_UPSCALER_PROFILE') and not taa.get('startup_render_presets'))
+export('KYTY_MENU_OUTPUT_HLX', '1800,1440' if hlx_out else '', force=True)
+# The player's output resolution with the game's own upscaler: the title is told of a 1080p output
+# (KYTY_VIDEO_OUT_RESOLUTION, videoOut.cpp) and sizes its frame for it. Only for a title checked at 1080; the env file's
+# KYTY_VIDEO_OUT_RESOLUTION wins. With HLX the emulator reads KYTY_UPSCALE_OUTPUT itself (1800, 1440; 2160 = 4K).
+out_h = user_output.lower().removesuffix('p')
+if out_h == '1080' and not hlx_run:
+    if '1080' in out_game and not E.get('KYTY_VIDEO_OUT_RESOLUTION'):
+        export('KYTY_VIDEO_OUT_RESOLUTION', '1080', force=True)
+        print('kytyps5-run: output 1080p (the player\'s, the game\'s own upscaler)', file=sys.stderr)
+    elif '1080' not in out_game:
+        print('kytyps5-run: output 1080p is not checked for this game; it keeps the 4K output', file=sys.stderr)
+elif out_h == '1080':
+    print('kytyps5-run: HLX has no 1080p output yet; it keeps the 4K output', file=sys.stderr)
 print('\n'.join(out))
 PY
 ) && eval "$SETUP"

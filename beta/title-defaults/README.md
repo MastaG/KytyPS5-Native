@@ -7,6 +7,14 @@ so these are starting values the player can change in the game's settings.
 emulator itself: `"controllers": {"steam": {"LeftTrigger": "L2@128", "LeftPaddle1": "L2"}}`. Sources and targets are
 the controller profile's (`src/libs/padProfiles.h`); the player's own mapping for the game in the Home menu wins.
 
+`resolution` lists the render and output resolutions a check run showed to work for the game, offered in the Home
+menu's Upscaling page (rows for the next start) and the Decky plugin: `"resolution": {"presets": ["quality",
+"balanced"], "output_game": [2160, 1080]}`. `presets`: render presets (names of `KYTY_UPSCALE_PRESET`); without it, the
+presets the game's upscaler profile ships patches for (a mapped dynamic-resolution table takes all of Kyty's).
+`output_game`: output heights the game handles with its own upscaler (1080: it is told of a 1080p output,
+`KYTY_VIDEO_OUT_RESOLUTION`); without it only the 4K a PS5 reports. With HLX the output is HLX's (1800, 1440), offered where a mapped table sets the render size (not with startup render patches yet). Nothing
+listed here is a default: the player picks it (`KYTY_UPSCALE_PRESET` / `KYTY_UPSCALE_OUTPUT` in the menu file).
+
 | File | Game (version tested) | Defaults |
 |---|---|---|
 | PPSA26344.json | Ghost of Yōtei 02.002.000 | HLX FSR 4, Quality preset, 4K output, FSR 3 frame generation |
