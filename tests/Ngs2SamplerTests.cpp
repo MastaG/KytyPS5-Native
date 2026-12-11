@@ -637,10 +637,13 @@ void TestAtrac9Discrete() {
 			return decoder.Decode(encoded.data(), input_size, actual.data() + 16,
 			                      output_size, true, nullptr);
 		};
+		// A job that ends inside a superframe is kept by the decoder for the next job and counts as consumed;
+		// Reset drops what was kept.
 		const auto partial = decode(encoded.size() - 1, expected.size());
+		decoder.Reset();
 		const auto short_output = decode(encoded.size(), frame_bytes - 1);
 		Check(partial.result == AJM_RESULT_PARTIAL_INPUT && partial.frames == 0 &&
-		          partial.input_consumed == 0 && partial.output_written == 0 &&
+		          partial.input_consumed == encoded.size() - 1 && partial.output_written == 0 &&
 		          short_output.result == AJM_RESULT_NOT_ENOUGH_ROOM && short_output.frames == 0 &&
 		          short_output.input_consumed == 0 && short_output.output_written == 0 &&
 		          std::ranges::all_of(actual, [](uint8_t byte) { return byte == 0xa5; }),

@@ -322,7 +322,7 @@ void TestNoBitLostOrDoubled() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
 	TestOthersBitsDoNotWake();
 	TestEachWaiterItsOwnBit();
 	TestClearOnReleaseHandsOff();
@@ -333,6 +333,15 @@ int main() {
 	TestPingPong();
 	TestForkJoin();
 	TestNoBitLostOrDoubled();
+	// Once more with the released waiters woken outside the flag's lock (the switch is read at its first use).
+	if (std::getenv("KYTY_EVENT_FLAG_WAKE_UNLOCKED") == nullptr && argc > 0) {
+		std::printf("EventFlagTests: passed, again with KYTY_EVENT_FLAG_WAKE_UNLOCKED=1\n");
+		std::fflush(stdout);
+		setenv("KYTY_EVENT_FLAG_WAKE_UNLOCKED", "1", 1);
+		execv("/proc/self/exe", argv);
+		std::perror("execv");
+		return 1;
+	}
 	std::printf("EventFlagTests: all passed\n");
 	return 0;
 }

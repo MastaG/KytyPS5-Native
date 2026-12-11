@@ -1,6 +1,5 @@
 #include "libs/dualSenseHaptics.h"
 
-#include "common/liveFlags.h"
 #include "common/logging/log.h"
 #include "common/threads.h"
 #include "libs/controller.h"
@@ -79,7 +78,7 @@ void StatLine(Stream* stream, int controller, bool wireless) {
 	              rms(s.raw_sq[0]), rms(s.raw_sq[1]), rms(s.out_sq[0]), rms(s.out_sq[1]), s.volume[0], s.volume[1],
 	              static_cast<double>(s.gain[0]), static_cast<double>(s.gain[1]), static_cast<double>(s.scale),
 	              static_cast<unsigned long long>(s.left_to_right));
-	Common::Live::Stat(line);
+	LOGF("%s\n", line);
 	s          = {};
 	s.start_ms = now;
 }

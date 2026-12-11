@@ -1185,6 +1185,7 @@ struct Ngs2VoiceInternal {
 		if (format.waveform_type == NGS2_WAVEFORM_TYPE_ATRAC9) {
 			decoder = std::make_unique<Ajm::AjmAt9Decoder>(channels, format.sample_rate,
 			                                               Ajm::AjmSampleEncoding::Float, 0);
+			decoder->SetCarryPartial(false); // the sampler keeps a partial frame itself (compressed_input)
 			const std::array<uint8_t, ATRAC9_CONFIG_DATA_SIZE> config = {
 			    static_cast<uint8_t>(format.config_data >> 24u),
 			    static_cast<uint8_t>(format.config_data >> 16u),
