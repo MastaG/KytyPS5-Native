@@ -7,7 +7,8 @@
 // commit b1fdfcc, beta/hlx-helper): vk/hlx_run_vulkan.inc is his hlx_server.cpp from its FFX typedefs through
 // RunVulkan(), vk/hlx_dlss_ngx.h and vk/hlx_wire.h are his headers. Changes here: they are compiled inside namespace
 // hlxvk (this helper's own wire structs and NGX parameter object have the same names), the Done reply is sent in this
-// Kyty's 32-byte form, and Layout.pad is cleared (this Kyty asks for neither early release nor early start).
+// Kyty's 32-byte form, and Layout.pad keeps only the two pipelining bits (kLayoutWantSubmitted, kLayoutEarlyStart), which
+// this Kyty sets only with KYTY_HLX_PRERECORD / _EARLY_RELEASE / _EARLY_START (all off by default).
 // The Vulkan device is created through Wine's winevulkan; the images are made on the host device and exported as fds
 // through the Wine 11.0 object layout, as the D3D12 path does.
 #define NOMINMAX
@@ -88,7 +89,7 @@ int HlxVulkanTry(int conn, const void* layout, size_t layout_size, const char* d
 	SetEnvironmentVariableA("DISABLE_GAMESCOPE_WSI", "1");
 	hlxvk::Layout lay {};
 	memcpy(&lay, layout, sizeof(lay));
-	lay.pad = 0;
+	lay.pad &= hlxvk::kLayoutWantSubmitted | hlxvk::kLayoutEarlyStart; // (0 unless Kyty's pipelining switches are on)
 	printf("HLX_SERVER backend vulkan (HelixSR NVSDK_NGX_VULKAN_*, KYTY_HLX_BACKEND)\n");
 	return hlxvk::RunVulkan(conn, lay, std::string(), dlss_path, dll, dlss_appdata, true);
 }
