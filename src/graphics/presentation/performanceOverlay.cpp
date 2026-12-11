@@ -22,6 +22,14 @@
 #include <stop_token>
 #include <string>
 #include <thread>
+#include <cstdlib>
+#include <cstring>
+
+#if defined(__linux__)
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 namespace Libs::Graphics {
 
@@ -798,6 +806,77 @@ void DrawSystem(const Snapshot& shown) {
 	}
 }
 
+// KYTY_STATUS_SHM=1 (off by default): the last 256 guest flip intervals in /dev/shm/kyty-status, for a monitor outside
+// the emulator (tools/kyty-screen on the BC-250's USB status panel). One 4 KiB file, replaced by each run and removed
+// at exit; a flip costs one clock read and two stores. Layout v1, little-endian: char magic[8] "KYTYSTAT", u32 version
+// (1), u32 pid, u64 count (stored after its slot, release), u64 last flip in CLOCK_MONOTONIC ns, u32 ring (256), u32 0,
+// float interval_ms[256]; interval_ms[(count - 1) % 256] is the newest interval. A reader checks pid against the
+// running emulator (a crashed run leaves a stale file behind).
+struct StatusShm {
+	char     magic[8];
+	uint32_t version;
+	uint32_t pid;
+	uint64_t count;
+	uint64_t last_ns;
+	uint32_t ring;
+	uint32_t pad;
+	float    interval_ms[256];
+};
+static_assert(sizeof(StatusShm) <= 4096);
+
+constexpr const char* kStatusShmPath = "/dev/shm/kyty-status";
+
+StatusShm* StatusShmOpen() {
+#if defined(__linux__)
+	static StatusShm* const shm = []() -> StatusShm* {
+		const char* v = std::getenv("KYTY_STATUS_SHM");
+		if (v == nullptr || v[0] != '1') {
+			return nullptr;
+		}
+		::unlink(kStatusShmPath);
+		const int fd = ::open(kStatusShmPath, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+		if (fd < 0) {
+			std::fprintf(stderr, "status shm: cannot create %s\n", kStatusShmPath);
+			return nullptr;
+		}
+		void* m = ::ftruncate(fd, 4096) == 0 ? ::mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+		::close(fd);
+		if (m == MAP_FAILED) {
+			::unlink(kStatusShmPath);
+			return nullptr;
+		}
+		auto* s    = static_cast<StatusShm*>(m);
+		s->version = 1;
+		s->pid     = static_cast<uint32_t>(::getpid());
+		s->ring    = 256;
+		std::memcpy(s->magic, "KYTYSTAT", 8);
+		std::atexit([] { ::unlink(kStatusShmPath); });
+		std::fprintf(stderr, "status shm: flip intervals in %s\n", kStatusShmPath);
+		return s;
+	}();
+	return shm;
+#else
+	return nullptr;
+#endif
+}
+
+void StatusShmFlip() {
+	StatusShm* s = StatusShmOpen();
+	if (s == nullptr) {
+		return;
+	}
+	static std::mutex           m; // the presenter and the direct-flip path both report flips
+	std::scoped_lock            lock(m);
+	const auto                  now = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+	const uint64_t count = s->count;
+	if (s->last_ns != 0 && now > s->last_ns) {
+		s->interval_ms[count % 256] = static_cast<float>(static_cast<double>(now - s->last_ns) / 1e6);
+		__atomic_store_n(&s->count, count + 1, __ATOMIC_RELEASE);
+	}
+	s->last_ns = now;
+}
+
 } // namespace
 
 void PerformanceOverlayRecordPresent() noexcept {
@@ -805,6 +884,7 @@ void PerformanceOverlayRecordPresent() noexcept {
 }
 
 void PerformanceOverlayRecordFlip(uint32_t guest_width, uint32_t guest_height) noexcept {
+	StatusShmFlip();
 	if (!Common::DebugCounters::Enabled()) {
 		return;
 	}

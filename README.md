@@ -524,6 +524,7 @@ These act only while a title plays a video; the defaults are on (see [Always-on 
 | `KYTY_NATIVE_GPU_WATCH_HOOK=1` | off | runs an external hang hook at a stall | superkeka `7f84fd77` | with the black box only a warning; hook children were seen stuck in D state |
 | `KYTY_NATIVE_GPU_MALLOC_STATS=1` | off | host heap counter in the periodic stats | superkeka `41e034ef` | |
 | `KYTY_FRAME_TIMES=<file>` (`=1`: `frametimes.csv` in the working directory) | off, once | every flip's `flip_t_s,interval_ms` streamed to the file (64 KiB stdio buffer, flushed every 10 s), and `[frame-stats]` on stderr every 10 s: fps, interval p50/p95/p99/max, share over 33.4 and 37 ms | beta fork (dmorazasanchez `08b86013e`) | own lock only, no shadow lock, works without FLIP_STATS; summary window a fixed 4096 intervals; the file grows ~4 MB an hour at 60 flips/s (~17 bytes a line); the last ≤10 s may be lost on a crash; cost not measured |
+| `KYTY_STATUS_SHM=1` | off | the last 256 guest flip intervals in `/dev/shm/kyty-status` (4 KiB, layout v1 in `performanceOverlay.cpp`), replaced by each run and removed at exit; a flip costs one clock read, a mutex and two stores | status-shm-dev | read by `tools/kyty-screen` on the BC-250's USB status panel (FPS, median and p99 frame time); a crashed run leaves the file behind, readers check its pid |
 
 ## Always-on changes
 
