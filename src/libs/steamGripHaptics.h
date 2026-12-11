@@ -10,6 +10,9 @@
 // Bluetooth (28DE:1303) is not measured on Linux and keeps the rumble. Protocol (reports 0x86 / 0x88, mu-law,
 // 31 samples per grip, rates) from RenHDrum's research
 // (docs/research/08-steam-controller-haptics.md, measured by iafx; LiveHaptics); the code is Kyty's own.
+// Level: the game's signal x the controller profile's "Haptics strength" (vibration; the one control the player has,
+// Home menu and Decky) x KYTY_STEAM_GRIP_GAIN (default 0.56, -5 dB against a DualSense; 0 to 4). The variable is a
+// calibration for testing and has no menu or Decky row.
 namespace Libs::Controller::SteamGrip {
 
 // Whether `controller` (an SDL joystick instance id) is a Steam Controller (2026) whose grips take the haptics.

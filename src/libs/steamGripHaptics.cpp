@@ -48,7 +48,10 @@ bool Enabled() {
 	return on;
 }
 
-float Gain() { // the grips are ~5 dB louder than a DualSense's actuators (iafx): -5 dB by default
+// The grips are ~5 dB louder than a DualSense's actuators (iafx): -5 dB by default. A calibration for testing, with no
+// menu or Decky row: the player's control is the controller profile's "Haptics strength" (vibration), already in the
+// samples (dualSenseHaptics.cpp's gain before Queue); this multiplies on top.
+float Gain() {
 	static const float g = [] {
 		const char* v = SDL_getenv("KYTY_STEAM_GRIP_GAIN");
 		const float f = v != nullptr ? static_cast<float>(std::atof(v)) : 0.56f;
