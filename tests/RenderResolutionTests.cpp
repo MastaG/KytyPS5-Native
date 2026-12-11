@@ -111,6 +111,53 @@ int main() {
 	CHECK(StatusLine("", 0, false, 1440, 1800, 1620) == "PS5 renders dynamic 1440-1800p \xc2\xb7 now 1620p");
 	CHECK(StatusLine("", 0, false, 0, 0, 0).empty());
 
+	// A step table (Wolverine 01.001.005): the settings block seen on the box, 9 6 9 6 0 3 3 5 3 (enable, count DRS off,
+	// count sel 0 / 1, base sel 0 / 1, offset DRS off / sel 0 / sel 1). Step s renders row s + 2.
+	const StepMode sel0 {0, 9, 5}, sel1 {3, 6, 3};
+	CHECK(StepModeOk(sel0) && StepModeOk(sel1));
+	CHECK(!StepModeOk(StepMode {3, 7, 0}) && !StepModeOk(StepMode {0, 0, 0}) && !StepModeOk(StepMode {-1, 3, 0}));
+	CHECK(StepHeight(3) == 1440 && StepWidth(3) == 2560);
+	CHECK(StepHeight(6) == 1080 && StepWidth(6) == 1920);
+	CHECK(StepHeight(7) == 1008 && StepWidth(7) == 1792);
+	CHECK(StepHeight(8) == 936 && StepWidth(8) == 1664);
+	CHECK(StepHeight(0) == 1872 && StepHeight(9) == 0 && StepHeight(-1) == 0);
+	CHECK((StepHeightsOf(sel1) == std::vector<int> {1440, 1296, 1152, 1080, 1008, 936}));
+	CHECK(StepHeightsOf(sel0).size() == 9 && StepHeightsOf(sel0).front() == 1872 && StepHeightsOf(sel0).back() == 936);
+	// The game's own formula on the box: level -3 held step 3 (2560x1440), level 0 step 6 (1920x1080).
+	CHECK(StepOfLevel(sel1, -3) == 3);
+	CHECK(StepOfLevel(sel1, 0) == 6);
+	CHECK(StepOfLevel(sel1, -10) == 3 && StepOfLevel(sel1, 10) == 8); // clamped to the mode's range
+	CHECK(StepLevel(sel1, 3) == -3 && StepLevel(sel1, 6) == 0 && StepLevel(sel1, 8) == 2);
+	CHECK(StepLevel(sel0, 0) == -5 && StepLevel(sel0, 8) == 3);
+	for (const StepMode& m: {sel0, sel1}) { // the level Kyty writes gives back the step it wants, in every step
+		for (int st = m.base; st <= StepBottom(m); st++) CHECK(StepOfLevel(m, StepLevel(m, st)) == st);
+	}
+	// Fixed: the largest height not above the one chosen, in the mode; none that low: the mode's lowest step.
+	CHECK(StepForHeight(sel1, 1440) == 3);
+	CHECK(StepForHeight(sel1, 2160) == 3); // above the mode: its best
+	CHECK(StepForHeight(sel1, 1872) == 3);
+	CHECK(StepForHeight(sel1, 1080) == 6);
+	CHECK(StepForHeight(sel1, 1100) == 6);
+	CHECK(StepForHeight(sel1, 720) == 8); // below every step: the lowest
+	CHECK(StepForHeight(sel0, 1872) == 0 && StepForHeight(sel0, 2160) == 0 && StepForHeight(sel0, 1800) == 1);
+	CHECK(StepForHeight(StepMode {}, 1440) == -1);
+	CHECK((StepFor(Choice {Kind::Fixed, 1080}, sel1) == 6));
+	CHECK((StepFor(Choice {Kind::Fixed, 1296}, sel0) == 4));
+	// Scale: the nearest step to N % of the mode's best height; above 100 is 100.
+	CHECK(StepForScale(sel1, 100) == 3);
+	CHECK(StepForScale(sel1, 150) == 3 && StepForScale(sel1, 115) == 3);
+	CHECK(StepForScale(sel1, 75) == 6);  // 1080 of 1440
+	CHECK(StepForScale(sel1, 90) == 4);  // 1296
+	CHECK(StepForScale(sel1, 67) == 8);  // 964.8: 936 (28.8 away) is nearer than 1008 (43.2)
+	CHECK(StepForScale(sel1, 50) == 8);  // 720: the lowest, 936
+	CHECK(StepForScale(sel0, 100) == 0 && StepForScale(sel0, 50) == 8); // 1872 * 0.5 = 936
+	CHECK(StepForScale(sel0, 75) == 3);  // 1404: 1440 (36 away) is nearer than 1296 (108)
+	CHECK((StepFor(Choice {Kind::Scale, 80}, sel1) == 5)); // 1152 of 1440
+	CHECK((StepFor(Choice {Kind::Game, 0}, sel1) == -1) && (StepFor(Choice {}, sel1) == -1));
+	// The table's heights are valid Fixed values (the menu file keeps them); others still are not.
+	for (int h: kStepHeights) CHECK(Parse(Key(Choice {Kind::Fixed, h}).c_str()) == (Choice {Kind::Fixed, h}));
+	CHECK(Parse("fixed:1500").kind == Kind::Default);
+
 	if (g_failed != 0) {
 		std::fprintf(stderr, "RenderResolutionTests: %d failed\n", g_failed);
 		return 1;

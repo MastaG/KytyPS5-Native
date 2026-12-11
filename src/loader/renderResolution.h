@@ -36,6 +36,11 @@ constexpr int kScaleSteps[] = {150, 115, 100, 90, 85, 80, 75, 67, 60, 50};
 // Render heights, largest first. All are levels of Ghost of Yotei's 128x72 grid (2160 - 72 * level): 0, 5, 7, 10, 12,
 // 15, 20.
 constexpr int kFixedHeights[] = {2160, 1800, 1656, 1440, 1296, 1080, 720};
+// Wolverine 01.001.005's resolution table (RVA 0x9b7e7d0, 20-byte rows: u32 width, u32 height, three floats), largest
+// first; its DRS step s renders row s + kStepRow. Fixed heights there are these rows' (a step table, below).
+constexpr int kStepWidths[]  = {3840, 3584, 3328, 3072, 2816, 2560, 2304, 2048, 1920, 1792, 1664};
+constexpr int kStepHeights[] = {2160, 2016, 1872, 1728, 1584, 1440, 1296, 1152, 1080, 1008, 936};
+constexpr int kStepRow       = 2;
 
 inline bool InList(const int* list, size_t n, int v) {
 	for (size_t i = 0; i < n; i++) {
@@ -44,7 +49,8 @@ inline bool InList(const int* list, size_t n, int v) {
 	return false;
 }
 
-// "game", "scale:<N>" with N in kScaleSteps, "fixed:<H>" with H in kFixedHeights; anything else is Default.
+// "game", "scale:<N>" with N in kScaleSteps, "fixed:<H>" with H in kFixedHeights or kStepHeights; anything else is
+// Default.
 inline Choice Parse(const char* v) {
 	Choice c;
 	if (v == nullptr) return c;
@@ -61,7 +67,8 @@ inline Choice Parse(const char* v) {
 	if (scale && InList(kScaleSteps, std::size(kScaleSteps), static_cast<int>(n))) {
 		c.kind  = Kind::Scale;
 		c.value = static_cast<int>(n);
-	} else if (fixed && InList(kFixedHeights, std::size(kFixedHeights), static_cast<int>(n))) {
+	} else if (fixed && (InList(kFixedHeights, std::size(kFixedHeights), static_cast<int>(n)) ||
+	                     InList(kStepHeights, std::size(kStepHeights), static_cast<int>(n)))) {
 		c.kind  = Kind::Fixed;
 		c.value = static_cast<int>(n);
 	}
@@ -156,6 +163,67 @@ inline int LevelFor(const Choice& c, int best, int top) {
 	if (l < b) l = b;
 	if (l < top) l = top;
 	return l;
+}
+
+// ---- A step table with a range per graphics mode (Wolverine 01.001.005: loader/renderStepTable.cpp) ----
+// The game's DRS controller moves its step between base and base + count - 1 of the current mode (its settings block's
+// sel); step s renders kStepHeights[s + kStepRow]. With its fixed-path flag set it holds
+// step = base + clamp(level + offset, 0, count - 1) instead (StepOfLevel), which is what the backend writes.
+struct StepMode {
+	int base = 0, count = 0, offset = 0;
+};
+constexpr int kStepCount = static_cast<int>(std::size(kStepHeights)) - kStepRow; // steps 0..8
+inline bool StepModeOk(const StepMode& m) {
+	return m.count >= 1 && m.base >= 0 && m.base + m.count <= kStepCount;
+}
+inline int StepHeight(int step) {
+	return step >= 0 && step < kStepCount ? kStepHeights[step + kStepRow] : 0;
+}
+inline int StepWidth(int step) {
+	return step >= 0 && step < kStepCount ? kStepWidths[step + kStepRow] : 0;
+}
+inline int StepBottom(const StepMode& m) {
+	return m.base + m.count - 1;
+}
+// The mode's heights, largest first (its best step, base, first).
+inline std::vector<int> StepHeightsOf(const StepMode& m) {
+	std::vector<int> out;
+	for (int s = m.base; StepModeOk(m) && s <= StepBottom(m); s++) out.push_back(StepHeight(s));
+	return out;
+}
+// Fixed: the mode's step with the largest height not above `h`; none that low: the mode's lowest step.
+inline int StepForHeight(const StepMode& m, int h) {
+	if (!StepModeOk(m)) return -1;
+	for (int s = m.base; s <= StepBottom(m); s++) {
+		if (StepHeight(s) <= h) return s;
+	}
+	return StepBottom(m);
+}
+// Scale: the mode's step nearest to `percent` (above 100 counts as 100) of its best height; a tie takes the larger.
+inline int StepForScale(const StepMode& m, int percent) {
+	if (!StepModeOk(m)) return -1;
+	const double want = StepHeight(m.base) * (percent > 100 ? 100 : percent) / 100.0;
+	int          best = m.base;
+	for (int s = m.base; s <= StepBottom(m); s++) {
+		if (std::fabs(StepHeight(s) - want) < std::fabs(StepHeight(best) - want)) best = s;
+	}
+	return best;
+}
+// The step a choice holds in a mode; -1 for Game and Default (the game's own DRS) or a mode not understood.
+inline int StepFor(const Choice& c, const StepMode& m) {
+	if (c.kind == Kind::Fixed) return StepForHeight(m, c.value);
+	if (c.kind == Kind::Scale) return StepForScale(m, c.value);
+	return -1;
+}
+// The fixed path's level that holds `step` (inside the mode), and the step the game takes from a level.
+inline int StepLevel(const StepMode& m, int step) {
+	return step - m.base - m.offset;
+}
+inline int StepOfLevel(const StepMode& m, int level) {
+	int i = level + m.offset;
+	if (i < 0) i = 0;
+	if (i > m.count - 1) i = m.count - 1;
+	return m.base + i;
 }
 
 // ---- A continuous scale (GTA VI: render size = output * scale, scale in [0.2, 1]) ----

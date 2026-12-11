@@ -29,6 +29,7 @@
 #include "loader/jit.h"
 #include "loader/liveRenderScale.h"
 #include "loader/renderResolution.h"
+#include "loader/renderStepTable.h"
 #include "loader/symbolDatabase.h"
 #include "loader/x64InstructionEmulator.h"
 
@@ -1809,6 +1810,9 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		GamePatch::Clear(); // these writes are all within the module; no live cheats or code caves to retain
 	}
 	LiveRenderScaleSetup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_LIVE_RENDER_SCALE ("menu" in PPSA38500's title defaults)
+	if (!m_programs.empty()) { // Wolverine 01.001.005's Render resolution rows (renderStepTable.cpp; checks its bytes)
+		RenderStepTable::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
+	}
 #endif
 
 	if (!game_patch.empty()) {
