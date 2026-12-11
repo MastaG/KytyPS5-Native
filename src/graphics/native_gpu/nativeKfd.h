@@ -321,7 +321,7 @@ public:
 
 	// KYTY_NATIVE_GPU_ACB_CUS_PER_SH=N (experiment, off by default): the title's asynchronous compute runs on at most N
 	// CUs of each shader array (N even: gfx10 enables CUs in WGP pairs), graphics keeps every CU. 0 when unset. For the
-	// BC-250 question "does GTA's async compute stop finishing above 30 CUs": 6 = the factory 24 CUs' share.
+	// BC-250 question "does PPSA38500's async compute stop finishing above 30 CUs" (#15): 6 = the factory 24 CUs' share.
 	static uint32_t AcbCusPerSh() {
 		static const uint32_t n = [] {
 			const char* v = std::getenv("KYTY_NATIVE_GPU_ACB_CUS_PER_SH");
