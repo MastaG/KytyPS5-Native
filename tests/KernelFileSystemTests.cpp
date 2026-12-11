@@ -551,7 +551,7 @@ void TestPosixRename(const std::filesystem::path &root) {
   Loader::SymbolDatabase symbols;
   Libs::InitLibKernel_1(&symbols);
   const auto* symbol = symbols.Find(
-      {"NN01qLRhiqU", "Posix", "libkernel", Loader::SymbolType::Func});
+      {"NN01qLRhiqU", "Posix", 1, "libkernel", 1, 1, Loader::SymbolType::Func});
   Check(symbol != nullptr, "POSIX rename export resolves");
   const auto rename =
       reinterpret_cast<int (KYTY_SYSV_ABI *)(const char*, const char*)>(symbol->vaddr);
@@ -954,7 +954,7 @@ void TestFsync() {
   Check(symbol != nullptr, "POSIX fsync export resolves");
   const auto fsync = reinterpret_cast<int (KYTY_SYSV_ABI *)(int)>(symbol->vaddr);
   const auto* data_sync = symbols.Find(
-      {"30Rh4ixbKy4", "libkernel", "libkernel", Loader::SymbolType::Func});
+      {"30Rh4ixbKy4", "libkernel", 1, "libkernel", 1, 1, Loader::SymbolType::Func});
   Check(data_sync != nullptr, "sceKernelFdatasync export resolves");
   const auto fdatasync = reinterpret_cast<int (KYTY_SYSV_ABI *)(int)>(data_sync->vaddr);
   Check(fsync(std::numeric_limits<int>::min()) == -1 &&
