@@ -134,6 +134,7 @@ std::atomic<int> g_upscaler {0};   // UpscalerKind, set by the settings (menu, f
 std::atomic<int> g_level {-1};     // -1 dynamic, else a level of the 128x72 grid (LevelSize; 16+ below the title's table)
 std::atomic<int> g_preset {0};     // Preset
 std::atomic<int> g_output_h {0};   // HLX output height (1440, 1800); 0 the title's own output
+std::atomic<bool> g_output_kept_told {false}; // hlx_output_kept logged (once a run)
 std::atomic<int> g_sharpness {-1}; // FSR 3.1 (Kyty) RCAS sharpness in tenths (0 off .. 10); -1 what the title passes
 std::atomic<bool> g_hlx_reset {true}; // the next HLX frame starts a new history (activation, resolution change)
 // KYTY_NATIVE_UPSCALER: test modes (probe/roundtrip/passthrough) fix the mode; "hlx" only sets the initial choice.
@@ -729,13 +730,18 @@ bool InitDevice(const Snapshot& s) {
 		}
 		// The composite route: the TAA's output is render-sized, so the target above never applies. HLX's output there is
 		// the composite's scene, whose bicubic stretch takes it to the display: KYTY_UPSCALE_OUTPUT 1440 / 1800 sizes it
-		// (HLX 1080p -> 1440p, the title's composite -> 4K), at the display's aspect ratio.
+		// (HLX 1080p -> 1440p, the title's composite -> 4K), at the display's aspect ratio. An output equal to the render
+		// height (GTA VI quality 2560x1440 at output 1440) is HLX at 1:1 (anti-aliasing only); an output below the render
+		// height is not applied (HLX does not downscale): HLX keeps the 4K output then, and the log says so once.
 		if (fixed && i == kOutput && GetMode() == Mode::Hlx && CompositeRouteWanted()) {
 			const int h = TargetHeight(static_cast<UpscalerKind>(g_upscaler.load()), g_output_h.load());
-			if (h < 2160 && static_cast<uint32_t>(h) > level.second) {
+			if (h < 2160 && static_cast<uint32_t>(h) >= level.second) {
 				r.w = out_h != 0 ? static_cast<uint32_t>(static_cast<uint64_t>(out_w) * static_cast<uint32_t>(h) / out_h)
 				                 : static_cast<uint32_t>(h) * 16u / 9u;
 				r.h = static_cast<uint32_t>(h);
+			} else if (h < 2160 && !g_output_kept_told.exchange(true)) {
+				LogJson("{\"event\":\"hlx_output_kept\",\"why\":\"render above output\",\"render\":[%u,%u],\"output_h\":%d}",
+				        level.first, level.second, h);
 			}
 		}
 		r.format = static_cast<uint32_t>(s.res[i].t.Format());

@@ -598,14 +598,15 @@ td_preset = defaults.get('upscale_preset', '') if isinstance(defaults, dict) and
 render_default = td_preset if title == 'PPSA26344' else (td_preset if td_preset in fixed else 'quality') if hlx_run and presets else ''
 export('KYTY_MENU_RENDER_DEFAULT', render_default, force=True)
 export('KYTY_MENU_OUTPUT_GAME', ','.join(h for h in out_game if h != '2160'), force=True)
-# HLX output below 4K is offered only where the render size comes from a mapped table (Ghost of Yotei): with startup
-# render patches (GTA VI) KYTY_UPSCALE_OUTPUT=1440 reaches the settings but HLX's output region stays 3840x2160
-# (ISSUES.md, GTA VI render presets 2026-12-11, run 01:33), so the menu does not offer it there.
+# HLX output below 4K is offered where the render size comes from a mapped table (Ghost of Yotei), or from startup
+# render patches with the profile's final composite (GTA VI: HLX's output is the composite's scene; an output at or
+# above the preset's render height applies, one below it keeps 4K and logs hlx_output_kept).
 # A profile maps a table with runtime.resolution_controller {"kind": "level_table_override"} (titleProfile.h); Ghost of
 # Yotei's table is built in. A profile with neither (Wolverine's) leaves the render size to the game: HLX keeps 4K.
 rc = (((load(shipped) or {}).get('runtime') or {}).get('resolution_controller') or {}) if shipped else {}
-hlx_out = title == 'PPSA26344' or (E.get('KYTY_UPSCALER_PROFILE') and isinstance(rc, dict)
-                                   and rc.get('kind') == 'level_table_override' and not taa.get('startup_render_presets'))
+hlx_comp = bool(taa.get('startup_render_presets') and (taa.get('upscale_composite') or {}).get('shader_hash'))
+hlx_out = title == 'PPSA26344' or (E.get('KYTY_UPSCALER_PROFILE') and (hlx_comp or (isinstance(rc, dict)
+                                   and rc.get('kind') == 'level_table_override' and not taa.get('startup_render_presets'))))
 export('KYTY_MENU_OUTPUT_HLX', '1800,1440' if hlx_out else '', force=True)
 # The menu's HLX DLSS backend row (next start) needs a helper with the Vulkan route: 1, or "built" when HelixSR's
 # Vulkan kernels are built already (helixsr_setup.json beside the DLL, as helix_dlss_first_start checks below).

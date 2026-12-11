@@ -327,6 +327,9 @@ RENDER_PRESETS_WRAPPER_MARK = "'dlaa', 'ultra_quality', 'quality', 'balanced', '
 # Ghost of Yotei's mapped table). "dynamic" is Ghost of Yotei's own scaling. Output heights: 4K (no line) is the
 # game's own; 1800 and 1440 with HLX; 1080 with the game's own upscaler where a check run showed it works.
 RESOLUTION_WRAPPER_MARK = "KYTY_MENU_OUTPUT_HLX"
+# A wrapper that offers HLX output sizes with startup render patches (GTA VI; Kyty sizes HLX's output on the
+# composite route at or above the render height).
+RESOLUTION_COMPOSITE_MARK = "hlx_comp = bool("
 UPSCALE_OUTPUTS = ("1800", "1440", "1080")
 # ~/.config/KytyPS5-Native/env/<title id>: the game's own variables (NAME=VALUE lines, # comments), read
 # last by the launch wrapper, so they win over everything above.
@@ -1552,14 +1555,16 @@ def _resolution_offer(tid, version, defaults, fixed):
             presets = [p for p in fixed if os.path.isfile(os.path.join(os.path.dirname(path), tpl.replace("<preset>", p)))]
     if tid == "PPSA26344":  # its dynamic-resolution table is mapped: Kyty offers every preset and its own scaling
         presets = ["dynamic"] + list(fixed)
-    # HLX output sizes only where a mapped dynamic-resolution table sets the render size: Ghost of Yotei's built-in
-    # one, or a profile's runtime.resolution_controller {"kind": "level_table_override"}. Not with startup render
-    # patches (GTA VI: KYTY_UPSCALE_OUTPUT=1440 reaches the settings but HLX's output region stays 3840x2160, ISSUES.md
-    # run 01:33 on 2026-12-11), nor with neither (Wolverine: the game keeps its render size, HLX 4K). The wrapper's
-    # KYTY_MENU_OUTPUT_HLX follows the same rule (per-game-resolution fe39b6d4d).
+    # HLX output sizes where a mapped dynamic-resolution table sets the render size (Ghost of Yotei's built-in one, or
+    # a profile's runtime.resolution_controller {"kind": "level_table_override"}), and, with a wrapper and Kyty that
+    # size HLX's output on the composite route (RESOLUTION_COMPOSITE_MARK), where startup render patches set it and
+    # the profile names its final composite (GTA VI). Not with neither (Wolverine: the game keeps its render size,
+    # HLX 4K). The wrapper's KYTY_MENU_OUTPUT_HLX follows the same rule.
     rc = runtime.get("resolution_controller") if isinstance(runtime.get("resolution_controller"), dict) else {}
     mapped = rc.get("kind") == "level_table_override" and not srp
-    hlx = ["1800", "1440"] if tid == "PPSA26344" or (path and mapped) else []
+    comp = taa.get("upscale_composite") if isinstance(taa.get("upscale_composite"), dict) else {}
+    composite = bool(srp and comp.get("shader_hash")) and _wrapper_has(RESOLUTION_COMPOSITE_MARK)
+    hlx = ["1800", "1440"] if tid == "PPSA26344" or (path and (mapped or composite)) else []
     game = [str(h) for h in (res.get("output_game") or []) if str(h) == "1080"]
     return presets, hlx, game
 

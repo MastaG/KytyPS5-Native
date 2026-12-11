@@ -235,9 +235,18 @@ class Launch(unittest.TestCase):
         for p in ("dlaa", "balanced"):
             self.put("kyty/title-profiles/P-render-%s.json" % p, {})
         s = main._launch_settings("PPSA00001", "01.002.001")
-        # (no HLX output sizes with startup render patches: HLX's output stays 4K there)
+        # (no HLX output sizes with startup render patches and no final composite in the profile)
         self.assertEqual((s["preset_supported"], s["presets"], s["outputs_hlx"], s["outputs_game"]),
                          (True, ["dlaa", "balanced"], [], []))
+        # With the profile's final composite (GTA VI): HLX output sizes only with a wrapper that sizes them there.
+        gp = {"schema": "kyty-upscaler-profile", "game": {"title_id": "PPSA00001", "version": "01.002.001"},
+              "runtime": {"adapter": "taa_static_v1", "taa": {"startup_render_presets": {"patch": "P-render-<preset>.json"},
+                                                              "upscale_composite": {"shader_hash": "ff9ad6962ce37a33"}}}}
+        self.put("kyty/title-profiles/P-01.json", gp)
+        self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["outputs_hlx"], [])
+        self.put("kyty/kytyps5-run.sh", six + "export('KYTY_MENU_OUTPUT_HLX', '1800,1440')\nhlx_comp = bool(x)\n")
+        self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["outputs_hlx"], ["1800", "1440"])
+        self.put("kyty/kytyps5-run.sh", six + "export('KYTY_MENU_OUTPUT_HLX', '1800,1440')\n")
         # A profile with neither render patches nor a mapped table (Wolverine): no HLX output sizes.
         q = {"schema": "kyty-upscaler-profile", "game": {"title_id": "PPSA00003", "version": "01.000.000"},
              "runtime": {"adapter": "taa_paths_v1", "taa": {}}}
