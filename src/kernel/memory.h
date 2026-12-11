@@ -5,6 +5,8 @@
 #include "common/common.h"
 #include "common/virtualMemory.h"
 
+#include <atomic>
+
 #if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
 #include <string>
 #include <vector>
@@ -172,6 +174,17 @@ void                   InstallGpuResources(Graphics::RenderContext* renderer) no
 void GpuVaBatchBegin();
 void GpuVaBatchEnd();
 [[nodiscard]] bool GpuVaBatchOpen();
+// KYTY_AMM_TRACE_FILE=<path> (logging only, off when unset): the direct-memory views mapped into and unmapped from the AMM
+// window, as a trace for tools/bc250-ammbench ("M va size dmem t_us", "U va size t_us", "B commands t_us"); see
+// AmmTrace in memory.cpp. AmmTraceOpen replaces a trace being written; max_lines is clamped to 1000..50000000.
+extern std::atomic<bool> g_amm_trace_on;
+[[nodiscard]] inline bool AmmTraceOn() noexcept {
+	return g_amm_trace_on.load(std::memory_order_relaxed);
+}
+bool AmmTraceOpen(const char* path, uint64_t max_lines);
+void AmmTraceClose();
+// A command buffer with `commands` AMM map commands completed.
+void AmmTraceBatchEnd(uint64_t commands);
 [[nodiscard]] bool HandleGpuFault(Graphics::PageFaultAccess access, uint64_t fault_vaddr) noexcept;
 
 int KYTY_SYSV_ABI KernelMapNamedFlexibleMemory(void** addr_in_out, size_t len, int prot, int flags,
