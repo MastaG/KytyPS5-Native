@@ -29,6 +29,9 @@
 #include "loader/jit.h"
 #include "loader/liveRenderScale.h"
 #include "loader/renderResolution.h"
+#include "loader/renderDrsBounds.h"
+#include "loader/renderFixedTier.h"
+#include "loader/renderModeTable.h"
 #include "loader/renderStepTable.h"
 #include "loader/symbolDatabase.h"
 #include "loader/x64InstructionEmulator.h"
@@ -1812,6 +1815,12 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	LiveRenderScaleSetup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_LIVE_RENDER_SCALE ("menu" in PPSA38500's title defaults)
 	if (!m_programs.empty()) { // Wolverine 01.001.005's Render resolution rows (renderStepTable.cpp; checks its bytes)
 		RenderStepTable::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
+		// Demon's Souls 01.007.000's (renderModeTable.cpp; checks its bytes, writes before the game builds its targets)
+		RenderModeTable::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
+		// Saros 01.005.002's (renderDrsBounds.cpp; checks its bytes, live: Unreal Engine's dynamic resolution bounds)
+		RenderDrsBounds::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
+		// Astro Bot 01.019.000's (renderFixedTier.cpp; checks its bytes, live: the game's own Fixed Resolution setting)
+		RenderFixedTier::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
 	}
 #endif
 

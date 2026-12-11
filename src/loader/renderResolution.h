@@ -41,6 +41,9 @@ constexpr int kFixedHeights[] = {2160, 1800, 1656, 1440, 1296, 1080, 720};
 constexpr int kStepWidths[]  = {3840, 3584, 3328, 3072, 2816, 2560, 2304, 2048, 1920, 1792, 1664};
 constexpr int kStepHeights[] = {2160, 2016, 1872, 1728, 1584, 1440, 1296, 1152, 1080, 1008, 936};
 constexpr int kStepRow       = 2;
+// Astro Bot 01.019.000's render tiers that its own Fixed Resolution setting holds (loader/renderFixedTier.h), largest
+// first: tiers 4, 3, 2 (tiers 1 and 0 post-process at 2432x1368 and are not offered). 1368 is the PS5's gameplay cap.
+constexpr int kTierHeights[] = {2160, 1872, 1368};
 
 inline bool InList(const int* list, size_t n, int v) {
 	for (size_t i = 0; i < n; i++) {
@@ -49,7 +52,7 @@ inline bool InList(const int* list, size_t n, int v) {
 	return false;
 }
 
-// "game", "scale:<N>" with N in kScaleSteps, "fixed:<H>" with H in kFixedHeights or kStepHeights; anything else is
+// "game", "scale:<N>" with N in kScaleSteps, "fixed:<H>" with H in kFixedHeights, kStepHeights or kTierHeights; anything else is
 // Default.
 inline Choice Parse(const char* v) {
 	Choice c;
@@ -68,7 +71,8 @@ inline Choice Parse(const char* v) {
 		c.kind  = Kind::Scale;
 		c.value = static_cast<int>(n);
 	} else if (fixed && (InList(kFixedHeights, std::size(kFixedHeights), static_cast<int>(n)) ||
-	                     InList(kStepHeights, std::size(kStepHeights), static_cast<int>(n)))) {
+	                     InList(kStepHeights, std::size(kStepHeights), static_cast<int>(n)) ||
+	                     InList(kTierHeights, std::size(kTierHeights), static_cast<int>(n)))) {
 		c.kind  = Kind::Fixed;
 		c.value = static_cast<int>(n);
 	}
@@ -271,6 +275,43 @@ inline std::string ValueLabel(const Choice& c, int height, bool drs, int ps5_h, 
 	if (ps5_h > 0 && height == ps5_h) s += " (PS5)";
 	if (dlss != nullptr) s += std::string(" \xc2\xb7 ") + dlss;
 	return s;
+}
+
+// ---- Astro Bot 01.019.000's render tiers (0 1920x1080, 1 and 2 2432x1368, 3 3328x1872, 4 3840x2160) ----
+inline int TierWidth(int tier) {
+	constexpr int w[] = {1920, 2432, 2432, 3328, 3840};
+	return tier >= 0 && tier < 5 ? w[tier] : 0;
+}
+inline int TierHeight(int tier) {
+	constexpr int h[] = {1080, 1368, 1368, 1872, 2160};
+	return tier >= 0 && tier < 5 ? h[tier] : 0;
+}
+// The tier a Fixed height holds: the largest of tiers 4, 3, 2 not above it, else tier 2 (the lowest offered).
+inline int TierFor(int height) {
+	for (int t = 4; t >= 2; t--) {
+		if (TierHeight(t) <= height) return t;
+	}
+	return 2;
+}
+
+// ---- A render size written at start (loader/renderModeTable.h): Demon's Souls 01.007.000's display-mode table, Gran
+// Turismo 7 01.710.000's render-size immediates; no dynamic resolution. Scale is a percent of the game's own height
+// (Demon's Souls: its Performance mode's), Fixed one of kFixedHeights.
+constexpr int kModeTableHeight = 1440; // the Performance mode's render height (2560x1440 -> 3840x2160 on a PS5)
+
+// 16:9 width for a height, a multiple of 8 (1440 -> 2560, 968 -> 1720).
+inline int ModeTableWidth(int h) {
+	return h * 16 / 9 / 8 * 8;
+}
+// GT7: 16:9 width for a height, to the nearest multiple of 16 (its checkerboard halves it; 1448 -> 2576).
+inline int Gt7Width(int h) {
+	return static_cast<int>(std::lround(h * 16.0 / 9.0 / 16.0)) * 16;
+}
+// The render height a choice writes (0: none, the game's own sizes). Scale: N % of `base`, to a multiple of 8.
+inline int ModeTableHeight(const Choice& c, int base) {
+	if (c.kind == Kind::Fixed) return InList(kFixedHeights, std::size(kFixedHeights), c.value) ? c.value : 0;
+	if (c.kind == Kind::Scale && c.value > 0) return static_cast<int>(std::lround(base * c.value / 100.0 / 8.0)) * 8;
+	return 0;
 }
 
 // The status line under the rows, from what Kyty knows (0 / empty: unknown, left out):

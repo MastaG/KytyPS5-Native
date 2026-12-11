@@ -1,5 +1,6 @@
 // The Home menu's and Decky's "Render resolution" choice (loader/renderResolution.h): parsing, steps, the mapping onto
 // Ghost of Yotei's level table and GTA VI's continuous scale, labels.
+#include "loader/renderDrsBounds.h"
 #include "loader/renderResolution.h"
 
 #include <cstdio>
@@ -157,6 +158,59 @@ int main() {
 	// The table's heights are valid Fixed values (the menu file keeps them); others still are not.
 	for (int h: kStepHeights) CHECK(Parse(Key(Choice {Kind::Fixed, h}).c_str()) == (Choice {Kind::Fixed, h}));
 	CHECK(Parse("fixed:1500").kind == Kind::Default);
+
+	// A display-mode table (Demon's Souls 01.007.000): Scale of the Performance mode's 1440, multiples of 8; Fixed only
+	// kFixedHeights; widths 16:9 to a multiple of 8.
+	CHECK((ModeTableHeight(Choice {Kind::Scale, 100}, kModeTableHeight) == 1440));
+	CHECK((ModeTableHeight(Choice {Kind::Scale, 150}, kModeTableHeight) == 2160));
+	CHECK((ModeTableHeight(Choice {Kind::Scale, 115}, kModeTableHeight) == 1656));
+	CHECK((ModeTableHeight(Choice {Kind::Scale, 85}, kModeTableHeight) == 1224));
+	CHECK((ModeTableHeight(Choice {Kind::Scale, 67}, kModeTableHeight) == 968));
+	CHECK((ModeTableHeight(Choice {Kind::Scale, 60}, kModeTableHeight) == 864));
+	CHECK((ModeTableHeight(Choice {Kind::Scale, 50}, kModeTableHeight) == 720));
+	CHECK((ModeTableHeight(Choice {Kind::Fixed, 1800}, kModeTableHeight) == 1800));
+	CHECK((ModeTableHeight(Choice {Kind::Fixed, 2016}, kModeTableHeight) == 0)); // a Wolverine step height: not here
+	CHECK((ModeTableHeight(Choice {Kind::Game, 0}, kModeTableHeight) == 0) && (ModeTableHeight(Choice {}, kModeTableHeight) == 0));
+	CHECK(ModeTableWidth(2160) == 3840 && ModeTableWidth(1800) == 3200 && ModeTableWidth(1656) == 2944);
+	CHECK(ModeTableWidth(1440) == 2560 && ModeTableWidth(1224) == 2176 && ModeTableWidth(968) == 1720);
+	CHECK(ModeTableWidth(864) == 1536 && ModeTableWidth(720) == 1280);
+	// GT7: Scale of its 2160 (its 8K path above 2160 is the backend's to refuse); widths to a multiple of 16.
+	CHECK((ModeTableHeight(Choice {Kind::Scale, 90}, 2160) == 1944) && Gt7Width(1944) == 3456);
+	CHECK((ModeTableHeight(Choice {Kind::Scale, 67}, 2160) == 1448) && Gt7Width(1448) == 2576);
+	CHECK((ModeTableHeight(Choice {Kind::Scale, 75}, 2160) == 1624) && Gt7Width(1624) == 2880); // (1620 to a multiple of 8)
+	CHECK(Gt7Width(2160) == 3840 && Gt7Width(1440) == 2560 && Gt7Width(1656) == 2944 && Gt7Width(720) == 1280);
+	for (int h: kFixedHeights) CHECK(Gt7Width(h) % 16 == 0 && h % 8 == 0);
+	for (int s: kScaleSteps) {
+		const int h = ModeTableHeight(Choice {Kind::Scale, s}, kModeTableHeight);
+		CHECK(h % 8 == 0 && ModeTableWidth(h) % 8 == 0 && h >= 720 && h <= 2160);
+	}
+
+	// Astro Bot 01.019.000's tiers: Fixed holds the largest tier not above the height, else tier 2.
+	CHECK(TierFor(2160) == 4 && TierFor(1872) == 3 && TierFor(1368) == 2);
+	CHECK(TierFor(1800) == 2 && TierFor(1900) == 3 && TierFor(1440) == 2 && TierFor(720) == 2 && TierFor(4000) == 4);
+	CHECK(TierWidth(4) == 3840 && TierHeight(3) == 1872 && TierWidth(2) == 2432 && TierHeight(5) == 0 && TierWidth(-1) == 0);
+	for (int h: kTierHeights) {
+		CHECK(Parse(Key(Choice {Kind::Fixed, h}).c_str()) == (Choice {Kind::Fixed, h}));
+		CHECK(TierHeight(TierFor(h)) == h);
+	}
+
+	// Saros 01.005.002's dynamic-resolution bounds (percent of the 2160 output; the game's 41.666 .. 60).
+	{
+		using Loader::RenderDrsBounds::BoundsFor;
+		const auto near = [](double a, double b) { return std::fabs(a - b) < 1e-3; };
+		const auto f1440 = BoundsFor(static_cast<int>(Kind::Fixed), 1440, false);
+		CHECK(near(f1440.max, 66.667) && near(f1440.min, 41.666));
+		const auto f720 = BoundsFor(static_cast<int>(Kind::Fixed), 720, false);
+		CHECK(near(f720.max, 33.333) && near(f720.min, 33.333)); // min never above max
+		const auto f2160 = BoundsFor(static_cast<int>(Kind::Fixed), 2160, true);
+		CHECK(near(f2160.max, 100) && near(f2160.min, 100)); // the lock
+		const auto s150 = BoundsFor(static_cast<int>(Kind::Scale), 150, false);
+		CHECK(near(s150.max, 90) && near(s150.min, 62.499));
+		const auto s100 = BoundsFor(static_cast<int>(Kind::Scale), 100, false);
+		CHECK(near(s100.max, 60) && near(s100.min, 41.666)); // the game's own
+		const auto g = BoundsFor(static_cast<int>(Kind::Game), 0, false);
+		CHECK(g.max == 0 && g.min == 0);
+	}
 
 	if (g_failed != 0) {
 		std::fprintf(stderr, "RenderResolutionTests: %d failed\n", g_failed);
