@@ -1260,6 +1260,11 @@ void InstallGpuResources(Graphics::RenderContext* resources) noexcept {
 
 bool HandleGpuFault(Graphics::PageFaultAccess access, uint64_t fault_vaddr) noexcept {
 #if KYTY_GEM_BACKING_SUPPORTED
+	// KYTY_AMM_WINMAP: an access to a window whose CPU side changed under it (queued ops, or the window giving its CPU
+	// side up) is retried.
+	if (auto* gem = GetGemBacking(); gem != nullptr && gem->WinFaultRetry(fault_vaddr)) {
+		return true;
+	}
 	// The native GPU backend write-protects a block of direct memory while it moves the block into a
 	// GPU buffer; a write that hit it is retried once the move is done.
 	if (access == Graphics::PageFaultAccess::Write && Libs::Graphics::NativeGpu::GemBacking::WaitIfPromoting()) {
@@ -1276,6 +1281,15 @@ Libs::Graphics::NativeGpu::GemBacking* GetGemBacking() {
 	return nullptr;
 #endif
 }
+
+// KYTY_AMM_WINMAP: the window ops a mapping call queues go to the kernel when the thread's outermost scope ends, before
+// the call returns (GemBacking::WinScope; nothing without windows). Opened after the operation lock and after any
+// DeferVaSync, so it closes first.
+#if KYTY_GEM_BACKING_SUPPORTED
+#define KYTY_AMM_WIN_SCOPE() const Libs::Graphics::NativeGpu::GemBacking::WinScope amm_win_scope_(GetGemBacking())
+#else
+#define KYTY_AMM_WIN_SCOPE() static_cast<void>(0)
+#endif
 
 uint8_t* GuestAliasSpan(uint64_t vaddr, uint64_t size, uint64_t* n) {
 	*n = 0;
@@ -3281,6 +3295,7 @@ static void MaybeDemoteUnusedAutomaticBlocks(bool urgent = false) {
 // state change, then runs the free callbacks.
 template <typename Commit>
 static void UnmapMemoryOwners(const std::vector<VirtualRanges::Range>& ranges, Commit&& commit) {
+	KYTY_AMM_WIN_SCOPE();
 	{ AmmPhase phase("unmap.gpu"); UnmapGpuRanges(ranges); }
 	bool any_direct = false;
 	{
@@ -3352,6 +3367,7 @@ int UnmapAmmMemory(uint64_t vaddr, size_t size) {
     AmmPhase lock_phase("UnmapAmmMemory.operation_lock");
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
     lock_phase.Done();
+	KYTY_AMM_WIN_SCOPE();
 	if (!IsAmmMemoryRange(vaddr, size)) return KERNEL_ERROR_EINVAL;
 
 	// AMM unmap accepts holes, including a completely unmapped range.
@@ -3722,6 +3738,7 @@ static int MapDirectMemory(void** addr, size_t len, int prot, int flags,
 	if (addr == nullptr) {
 		return KERNEL_ERROR_EFAULT;
 	}
+	KYTY_AMM_WIN_SCOPE();
 	constexpr uint64_t PAGE_SIZE              = 0x4000;
 	constexpr int      GUEST_MAP_FIXED        = 0x10;
 	constexpr int      GUEST_MAP_NO_OVERWRITE = 0x80;
@@ -3954,6 +3971,7 @@ int MapAutomaticMemory(uint64_t vaddr, size_t size, int type, int prot) {
 #if KYTY_GEM_BACKING_SUPPORTED
 	Libs::Graphics::NativeGpu::GemBacking::DeferVaSync defer_va(GetGemBacking());
 #endif
+	KYTY_AMM_WIN_SCOPE();
 	const int result = ReplaceFixedRangeWithReserved(vaddr, size);
 	if (result != OK) {
 		std::lock_guard state(g_memory_state_mutex);
@@ -4858,6 +4876,7 @@ bool FreeGuestMemory(uint64_t vaddr, uint64_t size) {
 
 // The ABI entry points and batch operations hold g_memory_operation_mutex.
 static int ProtectMemory(const void* addr, size_t len, int prot) {
+	KYTY_AMM_WIN_SCOPE();
 	auto vaddr = reinterpret_cast<uint64_t>(addr);
 
 	LOGF("\t addr = 0x%016" PRIx64 "\n"
@@ -4913,6 +4932,7 @@ int KYTY_SYSV_ABI KernelMprotect(const void* addr, size_t len, int prot) {
 // The direct memory of [vaddr, vaddr + size) takes `type`: its records and, for the GPU, its bytes (the MTYPE of its
 // GPU mapping follows the type). Other committed memory keeps its type.
 static void RetypeMemory(uint64_t vaddr, uint64_t size, int type) {
+	KYTY_AMM_WIN_SCOPE();
 	std::vector<VirtualRanges::Range> ranges;
 	{
 		std::lock_guard state(g_memory_state_mutex);
@@ -4991,6 +5011,7 @@ int ReserveAmmMemory(uint64_t vaddr, size_t size) {
     AmmPhase lock_phase("ReserveAmmMemory.operation_lock");
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
     lock_phase.Done();
+	KYTY_AMM_WIN_SCOPE();
 	if (!IsAmmMemoryRange(vaddr, size)) return KERNEL_ERROR_EINVAL;
 	return ReplaceFixedRangeWithReserved(vaddr, size);
 }
@@ -5008,6 +5029,7 @@ int CommitAmmMemory(uint64_t vaddr, size_t size, int type, int prot) {
 #if KYTY_GEM_BACKING_SUPPORTED
 	Libs::Graphics::NativeGpu::GemBacking::DeferVaSync defer_va(GetGemBacking());
 #endif
+	KYTY_AMM_WIN_SCOPE();
 	auto commit = [&](uint64_t start, uint64_t length) {
 		return length == 0 ? OK : MapAutomaticMemory(start, length, type, prot);
 	};
@@ -5031,6 +5053,7 @@ int RemapIntoPrtMemory(uint64_t prt_vaddr, uint64_t old_vaddr, size_t size, int 
     AmmPhase lock_phase("RemapIntoPrtMemory.operation_lock");
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
     lock_phase.Done();
+	KYTY_AMM_WIN_SCOPE();
 	if (!IsAmmMemoryRange(prt_vaddr, size) || !IsAmmMemoryRange(old_vaddr, size)) {
 		return KERNEL_ERROR_EINVAL;
 	}
@@ -5095,6 +5118,7 @@ int KYTY_SYSV_ABI KernelBatchMap2(KernelBatchMapEntry* entries, int num_entries,
 	PRINT_NAME();
 
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
+	KYTY_AMM_WIN_SCOPE();
 
 	LOGF("\t entries         = %p\n"
 	     "\t num_entries     = %d\n"

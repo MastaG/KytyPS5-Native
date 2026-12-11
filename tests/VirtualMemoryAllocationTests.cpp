@@ -13,6 +13,9 @@
 #include "loader/runtimeLinker.h"
 #include "loader/systemContent.h"
 #include "loader/x64InstructionEmulator.h"
+#if defined(__linux__)
+#include "graphics/native_gpu/gemWinMap.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -6424,6 +6427,133 @@ void TestSmallFiberStacksAndMigration() {
 }
 #endif
 
+#if defined(__linux__)
+// KYTY_AMM_WINMAP (graphics/native_gpu/gemWinMap.h): the window bookkeeping, with a fake DRM_IOCTL_AMDGPU_BC250_WINMAP
+// (no GPU needed). A kernel without the ioctl sets nothing up; one with it gets adjacent windows of the size QUERY gives;
+// ranges split at window edges; a batch interrupted after some ops is sent again from ops_done with the next timeline
+// point; a refused batch reports how far it got; the piece table splits, protects and erases as the kernel's does.
+void TestAmmWinMapBookkeeping() {
+	namespace WM        = Libs::Graphics::NativeGpu::WinMap;
+	const char*    test = "AmmWinMapBookkeeping";
+	const uint64_t gib  = 1ull << 30u;
+	const uint64_t base = 0x080000000000ull;
+	char           why[256] {};
+
+	WM::Windows none([](unsigned long, void*) { return -EINVAL; });
+	Check(test, !none.Open(base, 128 * gib, false, -1, why, sizeof(why)) && none.Count() == 0 && std::strstr(why, "QUERY") != nullptr,
+	      "a kernel without the ioctl must set nothing up");
+
+	struct Fake {
+		uint32_t              next_id = 7;
+		int                   fail    = 0; // 1: EINTR after two ops, 2: ENOSPC at op 1
+		uint32_t              batches = 0;
+		uint32_t              destroyed = 0;
+		std::vector<WM::Uapi::Op> applied;
+		std::vector<uint64_t> points;
+	} fake;
+	WM::Windows w([&fake](unsigned long request, void* arg) -> int {
+		if (request != WM::Uapi::Request()) {
+			return -ENOTTY;
+		}
+		auto* a = static_cast<WM::Uapi::Args*>(arg);
+		switch (a->op) {
+			case WM::Uapi::kOpQuery:
+				a->u.query             = {};
+				a->u.query.version     = 1;
+				a->u.query.enabled     = 1;
+				a->u.query.max_windows = 16;
+				a->u.query.max_ops     = 4096;
+				a->u.query.max_size    = 64ull << 30u;
+				return 0;
+			case WM::Uapi::kOpCreate: a->u.create.window = fake.next_id++; return 0;
+			case WM::Uapi::kOpDestroy: fake.destroyed++; return 0;
+			case WM::Uapi::kOpBatch: {
+				fake.batches++;
+				fake.points.push_back(a->u.batch.vm_timeline_point);
+				const auto* ops = reinterpret_cast<const WM::Uapi::Op*>(a->u.batch.ops);
+				if (fake.fail == 1) {
+					fake.fail = 0;
+					fake.applied.insert(fake.applied.end(), ops, ops + 2);
+					a->u.batch.ops_done   = 2;
+					a->u.batch.fail_index = 2;
+					return -EINTR;
+				}
+				if (fake.fail == 2) {
+					a->u.batch.ops_done   = 0;
+					a->u.batch.fail_index = 1;
+					return -ENOSPC;
+				}
+				fake.applied.insert(fake.applied.end(), ops, ops + a->u.batch.num_ops);
+				a->u.batch.ops_done = a->u.batch.num_ops;
+				return 0;
+			}
+			default: return -EINVAL;
+		}
+	});
+	Check(test, w.Open(base, 128 * gib, false, -1, why, sizeof(why)), why);
+	Check(test, w.Count() == 2 && w.At(0).id == 7 && w.At(1).id == 8 && w.Find(base) == 0 && w.Find(base + 64 * gib) == 1 &&
+	                w.Find(base - 1) == -1 && w.Find(base + 128 * gib) == -1 && !w.At(0).cpu.load(),
+	      "the windows are not where QUERY's size puts them");
+	Check(test, w.Covers(base + 64 * gib - 0x4000, 0x8000) && !w.Covers(base - 0x4000, 0x8000) && w.Overlaps(base - 0x4000, 0x8000) &&
+	                !w.Overlaps(base - 0x8000, 0x8000),
+	      "Covers/Overlaps disagree with the window range");
+	std::vector<std::tuple<int, uint64_t, uint64_t, uint64_t>> parts;
+	const auto collect = [&](int i, uint64_t va, uint64_t len, uint64_t delta) { parts.emplace_back(i, va, len, delta); };
+	w.Split(base + 64 * gib - 0x4000, 0xc000, collect);
+	w.Split(base - 0x4000, 0x8000, collect);
+	const std::vector<std::tuple<int, uint64_t, uint64_t, uint64_t>> want_parts {
+	    {0, base + 64 * gib - 0x4000, 0x4000, 0}, {1, base + 64 * gib, 0x8000, 0x4000}, {-1, base - 0x4000, 0x4000, 0}, {0, base, 0x4000, 0x4000}};
+	Check(test, parts == want_parts, "Split did not cut at the window edges");
+
+	std::vector<WM::Uapi::Op> ops;
+	for (uint64_t k = 0; k < 5; k++) {
+		ops.push_back({base + k * 0x4000, 0x4000, 0, 0, WM::Uapi::kUnmap, WM::Uapi::kSkipCpu, WM::Uapi::kGpuPrt});
+	}
+	uint64_t next  = 10;
+	uint64_t point = 0;
+	uint32_t done  = 0;
+	uint32_t fail  = ~0u;
+	fake.fail      = 1;
+	int r          = w.Submit(0, ops.data(), 5, 0, 3, &next, &point, &done, &fail, true);
+	Check(test, r == 0 && done == 5 && point == 12 && fake.batches == 2 && fake.applied.size() == 5 && fake.applied[2].va == base + 0x8000 &&
+	                fake.points == std::vector<uint64_t> {11, 12} && w.stats.retries.load() == 1 && w.stats.gpu_ops.load() == 5,
+	      "an interrupted batch was not sent again from ops_done with the next point");
+	fake.fail = 2;
+	r         = w.Submit(0, ops.data(), 5, 0, 0, nullptr, &point, &done, &fail, false);
+	Check(test, r == -ENOSPC && done == 0 && fail == 1 && point == 0 && w.stats.cpu_batches.load() == 1,
+	      "a refused batch must report the op at fault and nothing applied");
+
+	Check(test, WM::CpuProt(PROT_NONE) == 0 && WM::CpuProt(PROT_EXEC) == (WM::Uapi::kCpuRead | WM::Uapi::kCpuExec) &&
+	                WM::CpuProt(PROT_WRITE) == (WM::Uapi::kCpuRead | WM::Uapi::kCpuWrite) &&
+	                WM::HostProt(WM::Uapi::kCpuRead | WM::Uapi::kCpuWrite) == (PROT_READ | PROT_WRITE),
+	      "the CPU protection bits are wrong");
+
+	WM::PieceTable t;
+	WM::Piece      p;
+	p.backing     = 0x100000;
+	p.inner       = 0x10000;
+	p.bo_size     = 16ull << 20u;
+	p.mmap_offset = 0x9000;
+	p.handle      = 5;
+	p.prot        = WM::Uapi::kCpuRead | WM::Uapi::kCpuWrite;
+	t.Set(base, 0x10000, p);
+	std::vector<std::pair<uint64_t, WM::Piece>> seen;
+	t.Protect(base + 0x4000, 0x8000, WM::Uapi::kCpuRead, [&](uint64_t start, const WM::Piece& q) { seen.emplace_back(start, q); });
+	Check(test, seen.size() == 1 && seen[0].first == base + 0x4000 && seen[0].second.end == base + 0xc000 && seen[0].second.backing == 0x104000 &&
+	                seen[0].second.inner == 0x14000 && seen[0].second.prot == WM::Uapi::kCpuRead && t.Size() == 3,
+	      "Protect did not split the piece at the range");
+	t.Erase(base + 0x8000, 0x4000);
+	Check(test, t.Size() == 3 && !t.RefersTo(0x108000, 0x4000) && t.RefersTo(0x10c000, 0x1000) && t.RefersTo(0x104000, 0x1000),
+	      "Erase did not cut out exactly the range");
+	t.Set(base, 0x10000, p);
+	Check(test, t.Size() == 1, "Set did not replace what was there");
+
+	w.Close();
+	Check(test, w.Count() == 0 && fake.destroyed == 2, "Close did not destroy the windows");
+	std::printf("[host]    %-48s ok\n", test);
+}
+#endif
+
 } // namespace
 
 #if defined(__linux__) || KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
@@ -6691,6 +6821,9 @@ int main(int argc, char** argv) {
 	RunTest(TestModuleSegmentsUseFlexibleMemory);
 #if defined(__linux__) || KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	RunTest(TestTlsStubsPreserveFlags);
+#endif
+#if defined(__linux__)
+	RunTest(TestAmmWinMapBookkeeping);
 #endif
 	// Memory callbacks remain registered for the rest of the process.
 	RunTest(TestAsanShadowLifetimeAcrossRangeEdits);

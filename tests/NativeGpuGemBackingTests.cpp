@@ -202,6 +202,16 @@ int main() {
 		            std::strerror(errno));
 		return 0;
 	}
+	// KYTY_AMM_WINMAP is read once, at the first buffer, and is on by default: 1 where the kernel has the window ioctl
+	// (case 9), 0 elsewhere, so the other cases take the old path explicitly there.
+	bool winmap = false;
+	{
+		Libs::Graphics::NativeGpu::WinMap::Uapi::Query q {};
+		winmap = Libs::Graphics::NativeGpu::WinMap::Windows::Probe(
+		             [probe](unsigned long request, void* arg) { return ::ioctl(probe, request, arg) == -1 ? -errno : 0; }, &q) == 0 &&
+		         q.enabled != 0;
+		::setenv("KYTY_AMM_WINMAP", winmap ? "1" : "0", 1);
+	}
 	::close(probe);
 
 	const uint64_t chunk = GemBacking::BlockSize();
@@ -773,6 +783,65 @@ int main() {
 		if (!net_ran) {
 			std::puts("NativeGpuGemBackingTests: the PRT net never went on here; only its off sequence was checked");
 		}
+	}
+
+	// Case 9: KYTY_AMM_WINMAP windows (DRM_IOCTL_AMDGPU_BC250_WINMAP, linux-cachyos-bc250 0044). Skipped on a kernel
+	// without the ioctl (main set KYTY_AMM_WINMAP=1 only where QUERY answered). A fresh backing of two blocks, block 0
+	// resident, gets one window over 64 MiB of reserved address space: a view of block 0 mapped and bound there in one
+	// scope (one CPU and one GPU batch at its end), written through and read back through the alias, made read-only and
+	// writable again, then a view of non-resident block 1 in the same window: the window gives its CPU side up, and the
+	// first view keeps its bytes and protection through mmap. Unmaps then take the old path there.
+	if (winmap) {
+		GemBacking* g = GemBacking::Create(chunk * 2);
+		Check(g != nullptr, "Create for the window case failed");
+		Check(g->PromoteBackingAtAlloc(0, chunk) && g->IsBlockResident(0) && !g->IsBlockResident(1), "block 0 alone must be resident");
+		const uint64_t res_len = (64ull << 20u) + (2ull << 20u);
+		auto*          res     = static_cast<uint8_t*>(ReserveGuest(res_len));
+		const uint64_t base    = (reinterpret_cast<uint64_t>(res) + (2ull << 20u) - 1) & ~((2ull << 20u) - 1);
+		Check(g->EnableWindows(base, 64ull << 20u), "EnableWindows failed on a kernel with the ioctl");
+		const auto*    stats = g->WinStats();
+		Check(stats != nullptr, "no window stats");
+		const uint64_t view = base + 0x200000;
+		const uint64_t vlen = 0x20000;
+		const uint64_t voff = 0x100000;
+		{
+			const GemBacking::WinScope scope(g);
+			Check(g->MapView(view, vlen, voff, PROT_READ | PROT_WRITE), "MapView in the window failed");
+			Check(g->BindView(view, vlen, voff), "BindView in the window failed");
+			Check(stats->cpu_batches.load() == 0 && stats->gpu_batches.load() == 0, "the scope must hold the ops until it ends");
+		}
+		Check(stats->cpu_batches.load() == 1 && stats->gpu_batches.load() == 1, "the scope's end must send one CPU and one GPU batch");
+		auto* v = reinterpret_cast<uint32_t*>(view);
+		for (uint32_t i = 0; i < vlen / 4; i++) {
+			v[i] = 0x5a000000u + i;
+		}
+		const auto* a = reinterpret_cast<const uint32_t*>(g->AliasBase() + voff);
+		for (uint32_t i = 0; i < vlen / 4; i++) {
+			Check(a[i] == 0x5a000000u + i, "the alias did not see a write through the window");
+		}
+		Check(g->WinCpuProtect(view, vlen, PROT_READ) == 1, "WinCpuProtect read-only failed");
+		Check(v[7] == 0x5a000007u, "a read-only window piece must stay readable");
+		Check(g->WinCpuProtect(view, vlen, PROT_READ | PROT_WRITE) == 1, "WinCpuProtect read-write failed");
+		v[7] = 0xfeedu;
+		Check(a[7] == 0xfeedu, "a piece made writable again must write the block");
+		// Block 1 is not resident (memfd): the window cannot map it, so it gives its CPU side up.
+		const uint64_t view2 = base + 0x400000;
+		Check(g->MapView(view2, 0x10000, chunk + 0x10000, PROT_READ | PROT_WRITE), "MapView of a non-resident block in the window failed");
+		Check(stats->reasons[Libs::Graphics::NativeGpu::WinMap::kEjectNonResident].load() == 1, "the eject was not counted");
+		Check(v[7] == 0xfeedu && v[8] == 0x5a000008u, "the first view lost its bytes when the window gave its CPU side up");
+		v[9] = 0xbeefu;
+		Check(a[9] == 0xbeefu, "the first view is no longer the block after the eject");
+		reinterpret_cast<uint32_t*>(view2)[0] = 0x77u;
+		Check(g->WinCpuUnmap(view, vlen) == 0, "after the eject an unmap must take the old path");
+		Check(g->UnbindView(view, vlen), "UnbindView in the window failed");
+		Check(stats->reasons[Libs::Graphics::NativeGpu::WinMap::kGpuOff].load() == 0, "a GPU batch was refused");
+		std::printf("NativeGpuGemBackingTests: window case: %llu CPU and %llu GPU batches, %llu+%llu ops, one eject (non-resident) as expected\n",
+		            static_cast<unsigned long long>(stats->cpu_batches.load()), static_cast<unsigned long long>(stats->gpu_batches.load()),
+		            static_cast<unsigned long long>(stats->cpu_ops.load()), static_cast<unsigned long long>(stats->gpu_ops.load()));
+		delete g;
+		::munmap(res, res_len);
+	} else {
+		std::puts("NativeGpuGemBackingTests: window case skipped (no DRM_IOCTL_AMDGPU_BC250_WINMAP on this kernel)");
 	}
 
 	std::puts("NativeGpuGemBackingTests: all cases passed");
