@@ -32,6 +32,7 @@ import {
   setNativeRt,
   setPatch,
   setPresentMode,
+  setRenderResolution,
   setUpscaler,
   setUpscaleOutput,
   setUpscalerSharpness,
@@ -62,6 +63,29 @@ const PRESET_NAMES: Record<string, string> = {
   performance: "Performance",
   ultra_performance: "Ultra performance",
 };
+// Ghost of Yotei's presets as the heights its table renders them at the 4K output (nativeUpscaler.cpp PresetLevelFor).
+const TABLE_PRESET_HEIGHTS: Record<string, number> = {
+  dlaa: 2160,
+  ultra_quality: 1656,
+  quality: 1440,
+  balanced: 1296,
+  performance: 1080,
+  ultra_performance: 720,
+};
+// The DLSS ratio a render height has at an upscaler's target height (output / render), for HLX's labels.
+const DLSS_RATIOS: [number, string][] = [
+  [1.0, "DLAA"],
+  [1.3, "Ultra Quality"],
+  [1.5, "Quality"],
+  [1.7, "Balanced"],
+  [2.0, "Performance"],
+  [3.0, "Ultra Performance"],
+];
+function dlssName(height: number, target: number): string {
+  const r = target / height;
+  const hit = DLSS_RATIOS.find(([ratio]) => Math.abs(r / ratio - 1) <= 0.03);
+  return hit ? hit[1] : "";
+}
 const OUTPUT_NAMES: Record<string, string> = { "1800": "3200x1800", "1440": "2560x1440", "1080": "1920x1080" };
 const UPSCALER_NAMES: Record<string, string> = {
   game: "Game default",
@@ -483,9 +507,120 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
     game.env_sets[key] !== undefined
       ? `. The game's env file sets ${key}=${game.env_sets[key]}, which wins over this`
       : "";
+  // The Render resolution rows (Game / Scale / Fixed and its value), as in the Home menu, for the next start. GTA VI's
+  // backend works with its own TAA only: with HLX or FSR 3.1 (Kyty) for the next start its render preset row stays.
+  const upNext = game.upscaler === "default" ? game.upscaler_default : game.upscaler;
+  const rrShown = game.rr_supported && !(game.rr_backend === "gta" && upNext !== "game");
+  const rrRows = () => {
+    const table = game.rr_backend === "table";
+    // Wolverine 01.001.005: its own fixed path holds one step of its resolution table; the heights are its table's.
+    const step = game.rr_backend === "step";
+    // Demon's Souls 01.007.000 / GT7 01.710.000: a render size written at start; Scale of the game's own height
+    // (Demon's Souls: its Performance mode's 1440p; GT7 2160p).
+    const mode = game.rr_backend === "mode";
+    const gt7 = mode && game.title_id === "PPSA01317";
+    // Saros 01.005.002: Unreal Engine's dynamic-resolution bounds (900p .. 1296p on a PS5), live.
+    const bounds = game.rr_backend === "bounds";
+    // Astro Bot 01.019.000: its own Fixed Resolution setting, its tiers; no Scale.
+    const tier = game.rr_backend === "tier";
+    const hlx = upNext !== "game";
+    const [kind, n]: [string, number] =
+      game.rr === "game"
+        ? ["game", 0]
+        : game.rr.startsWith("scale:")
+          ? ["scale", Number(game.rr.slice(6))]
+          : game.rr.startsWith("fixed:")
+            ? ["fixed", Number(game.rr.slice(6))]
+            : ["default", 0];
+    // No line: the title default as what it is (Ghost of Yotei's preset as a height; GTA VI: the game's own size).
+    const defHeight = table ? TABLE_PRESET_HEIGHTS[game.rr_default] || 0 : 0;
+    const shown = kind === "default" ? (defHeight ? "fixed" : "game") : kind;
+    // HLX's target: its output height when set below 4K (Ghost of Yotei), else 4K. Heights above it are not offered.
+    const target = hlx && table && (game.output === "1800" || game.output === "1440") ? Number(game.output) : 2160;
+    const heights = game.rr_heights.filter((h) => h <= target);
+    const heightLabel = (h: number) => {
+      const dlss = hlx && !step ? dlssName(h, target) : "";
+      return `${game.rr_drs ? "up to " : ""}${h}p${h === game.rr_ps5 ? " (PS5)" : ""}${dlss ? ` · ${dlss}` : ""}`;
+    };
+    // GTA VI: a share of its own 2560x1440; Ghost of Yotei: of its current mode's best size, which only the running
+    // game shows (its Home menu gives the height).
+    const scaleLabel = (p: number) =>
+      game.rr_backend === "gta"
+        ? `${p} % · ${Math.round((game.rr_ps5 * p) / 100)}p`
+        : mode
+        ? `${p} % · ${Math.round((game.rr_ps5 * p) / 100 / 8) * 8}p`
+        : bounds
+        ? `${p} % · up to ${Math.round((game.rr_ps5 * p) / 100)}p`
+        : `${p} % of the mode's best size${step && p > 100 ? " (the best: no more)" : ""}`;
+    const write = (value: string) => apply({ rr: value }, () => setRenderResolution(game.title_id, value));
+    const firstHeight = (want: number) => heights.find((h) => h <= want) || heights[heights.length - 1];
+    const values =
+      shown === "scale"
+        ? game.rr_scales.map((p) => ({ data: `scale:${p}`, label: scaleLabel(p) }))
+        : heights.map((h) => ({ data: `fixed:${h}`, label: heightLabel(h) }));
+    if (kind === "default" && defHeight)
+      values.unshift({ data: "default", label: `${heightLabel(defHeight)} · title default (${PRESET_NAMES[game.rr_default]})` });
+    if (kind !== "default" && kind !== "game" && !values.some((v) => v.data === game.rr))
+      values.push({ data: game.rr, label: `${kind === "scale" ? scaleLabel(n) : heightLabel(n)} (not offered now)` });
+    return (
+      <>
+        <DropdownItem
+          label="Render resolution"
+          description={
+            "Game: what the game renders on a PS5. Scale: a share of that. Fixed: one height in every mode. " +
+            (gt7
+              ? "The game's own size is 3840x2160 (checkerboard); smaller sizes only, the output stays 4K. "
+              : mode
+              ? "Scale: of the Performance mode's 1440p (the Cinematic mode keeps native 4K). Fixed: that height in the " +
+                "Performance and the Cinematic mode. The output stays 4K. "
+              : bounds
+              ? "The game's resolution is dynamic (900p to 1296p on a PS5): Fixed sets the upper limit, Scale moves both " +
+                "limits. Above 1296p the game allocates larger render buffers once. "
+              : tier
+              ? "Game: the game's own dynamic resolution (up to 1368p in a level on a PS5). Fixed: one of the game's render " +
+                "sizes in every scene (its own Fixed Resolution setting). "
+              : step
+              ? "The game's resolution is dynamic within its graphics mode's range: Scale and Fixed hold one step of it, " +
+                "the mode's nearest height not above the one chosen (one of its modes reaches 1440p at most). "
+              : table
+                ? "The game's resolution is dynamic: the value is an upper limit, and its graphics mode can allow less; " +
+                  "Scale follows the mode. Applies at the 4K output. "
+                : "Up to 2560x1440, what the game's render memory plan takes at 4K; with the game's own TAA only. ") +
+            (mode ? "" : "In the game's Home menu it also changes during play" + (table ? " with the game's own upscaler" : "")) +
+            (mode ? "Takes effect" : ". Takes effect") + " when the game is started again" +
+            envNote("KYTY_RENDER_RESOLUTION")
+          }
+          rgOptions={[
+            { data: "game", label: kind === "default" && !defHeight ? "Game (default)" : "Game" },
+            ...(game.rr_scales.length ? [{ data: "scale", label: "Scale" }] : []),
+            { data: "fixed", label: "Fixed" },
+          ]}
+          selectedOption={shown}
+          onChange={(option) => {
+            if (option.data === shown) return;
+            write(option.data === "game" ? "game" : option.data === "scale" ? "scale:100" : `fixed:${firstHeight(defHeight || game.rr_ps5 || 1440)}`);
+          }}
+        />
+        {shown !== "game" && (
+          <DropdownItem
+            label={shown === "scale" ? "Scale" : "Height"}
+            description={
+              shown === "scale"
+                ? "Of the game's own render size" + (mode ? " in the Performance mode" : table || step ? " in its current graphics mode" : "")
+                : "The render height" + (table || step ? ", at most: the game's mode can render less" : "")
+            }
+            rgOptions={values}
+            selectedOption={kind === "default" ? "default" : game.rr}
+            onChange={(option) => option.data !== game.rr && write(option.data)}
+          />
+        )}
+      </>
+    );
+  };
   // GTA VI (a profile with render presets): the size the game renders at. The game default (2560x1440, as on a base
   // PS5) is the default and writes nothing; a lower one is the player's choice, never a default.
   const renderRow = () => {
+    if (rrShown) return rrRows();
     if (game.preset_supported) {
       const up = game.upscaler === "default" ? game.upscaler_default : game.upscaler;
       const hlx = up.startsWith("hlx_") || up === "fsr3"; // an upscaler of Kyty's: HLX's or FSR 3.1

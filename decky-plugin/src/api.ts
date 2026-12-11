@@ -134,6 +134,19 @@ export interface GameInfo {
   postfx_lut: boolean;
   // GTA VI graphics settings: that title, with a Kyty that has the engine.
   graphics_supported: boolean;
+  // The Render resolution rows (Game / Scale / Fixed), KYTY_RENDER_RESOLUTION in the menu file: the title's backend
+  // ("gta": GTA VI 01.002.001 with its live render scale, the game's own TAA; "table": Ghost of Yotei's mapped table;
+  // "": none), whether the Kyty and wrapper in use take it, the menu file's value ("default": none, the title default;
+  // else game | scale:<percent> | fixed:<height>), the steps offered, the game's own height where known (0: not
+  // without the game running), whether the value is an upper limit (dynamic resolution), Yotei's title-default preset.
+  rr_backend: string;
+  rr_supported: boolean;
+  rr: string;
+  rr_scales: number[];
+  rr_heights: number[];
+  rr_ps5: number;
+  rr_drs: boolean;
+  rr_default: string;
   preset_versions: string[];
   // KYTY_FLIP_RATE in the menu file: "default" when none, else title | 0 | 1 | 2.
   flip_rate: string;
@@ -263,6 +276,8 @@ export const setPostfx = callable<[titleId: string, key: string | null, value: n
 export const setUpscalerSharpness = callable<[titleId: string, sharpness: string], Result>("set_upscaler_sharpness");
 export const setUpscaleOutput = callable<[titleId: string, output: string], Result>("set_upscale_output");
 export const setUpscalePreset = callable<[titleId: string, preset: string], Result>("set_upscale_preset");
+// "default" (no line: the title default), "game", "scale:<percent>" or "fixed:<height>"; refused while a game runs.
+export const setRenderResolution = callable<[titleId: string, value: string], Result>("set_render_resolution");
 export const setShortcutGames = callable<[shortcuts: { path: string; appid: number }[]], Result>("set_shortcut_games");
 export const setFlipRate = callable<[titleId: string, rate: string], Result>("set_flip_rate");
 export const setNativeRt = callable<[titleId: string, on: boolean], Result>("set_native_rt");

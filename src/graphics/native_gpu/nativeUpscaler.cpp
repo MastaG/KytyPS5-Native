@@ -13,6 +13,7 @@
 #include "graphics/native_gpu/upscaler/upscalerShaders.h"
 #include "graphics/shader/shaderBindings.h"
 #include "kernel/memory.h"
+#include "loader/renderResolution.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -133,6 +134,7 @@ std::atomic<int> g_upscaler {0};   // UpscalerKind, set by the settings (menu, f
 std::atomic<int> g_level {-1};     // -1 dynamic, else a level of the 128x72 grid (LevelSize; 16+ below the title's table)
 std::atomic<int> g_preset {0};     // Preset
 std::atomic<int> g_output_h {0};   // HLX output height (1440, 1800); 0 the title's own output
+std::atomic<bool> g_output_kept_told {false}; // hlx_output_kept logged (once a run)
 std::atomic<int> g_sharpness {-1}; // FSR 3.1 (Kyty) RCAS sharpness in tenths (0 off .. 10); -1 what the title passes
 std::atomic<bool> g_hlx_reset {true}; // the next HLX frame starts a new history (activation, resolution change)
 // KYTY_NATIVE_UPSCALER: test modes (probe/roundtrip/passthrough) fix the mode; "hlx" only sets the initial choice.
@@ -728,13 +730,18 @@ bool InitDevice(const Snapshot& s) {
 		}
 		// The composite route: the TAA's output is render-sized, so the target above never applies. HLX's output there is
 		// the composite's scene, whose bicubic stretch takes it to the display: KYTY_UPSCALE_OUTPUT 1440 / 1800 sizes it
-		// (HLX 1080p -> 1440p, the title's composite -> 4K), at the display's aspect ratio.
+		// (HLX 1080p -> 1440p, the title's composite -> 4K), at the display's aspect ratio. An output equal to the render
+		// height (GTA VI quality 2560x1440 at output 1440) is HLX at 1:1 (anti-aliasing only); an output below the render
+		// height is not applied (HLX does not downscale): HLX keeps the 4K output then, and the log says so once.
 		if (fixed && i == kOutput && GetMode() == Mode::Hlx && CompositeRouteWanted()) {
 			const int h = TargetHeight(static_cast<UpscalerKind>(g_upscaler.load()), g_output_h.load());
-			if (h < 2160 && static_cast<uint32_t>(h) > level.second) {
+			if (h < 2160 && static_cast<uint32_t>(h) >= level.second) {
 				r.w = out_h != 0 ? static_cast<uint32_t>(static_cast<uint64_t>(out_w) * static_cast<uint32_t>(h) / out_h)
 				                 : static_cast<uint32_t>(h) * 16u / 9u;
 				r.h = static_cast<uint32_t>(h);
+			} else if (h < 2160 && !g_output_kept_told.exchange(true)) {
+				LogJson("{\"event\":\"hlx_output_kept\",\"why\":\"render above output\",\"render\":[%u,%u],\"output_h\":%d}",
+				        level.first, level.second, h);
 			}
 		}
 		r.format = static_cast<uint32_t>(s.res[i].t.Format());
@@ -2381,6 +2388,21 @@ int SharpnessFromKey(const char* v) {
 	if (end == v || !std::isfinite(x) || x < 0.0 || x > 1.0) return -1; // "game", or anything else
 	return static_cast<int>(std::lround(x * 10.0));
 }
+// ---- The Home menu's Render resolution rows on a mapped table (loader/renderResolution.h) ----
+// The choice in effect (KYTY_RENDER_RESOLUTION at start, or the menu's), the current graphics mode's best level as a
+// probe saw it, and what ApplyLevel saw the game render (for the menu's status line).
+namespace RR = RenderResolution;
+std::atomic<int>  g_rr_kind {0}, g_rr_value {0}; // RR::Kind, its value
+std::atomic<int>  g_rr_best {-1};                // the mode's best level; -1 unknown
+std::atomic<bool> g_rr_probe {false};            // asked for: find the mode's best level at the next frames
+std::atomic<bool> g_rr_probing {false};
+std::atomic<int>  g_rr_lo {0}, g_rr_hi {0}, g_rr_now {0}; // heights: the game's own lately (no override), now
+RR::Choice RrChoice() {
+	return {static_cast<RR::Kind>(g_rr_kind.load()), g_rr_value.load()};
+}
+int  RrLevel(const RR::Choice& c); // (after TargetHeight)
+int  PresetOfLevel(int level);
+void RrResolve(uint32_t h, int32_t index, bool steady);
 void LoadSettings() {
 	if (const char* u = std::getenv("KYTY_UPSCALER")) {
 		g_upscaler = static_cast<int>(UpscalerFromKey(u));
@@ -2408,6 +2430,26 @@ void LoadSettings() {
 				g_preset = i;
 				g_level  = PresetLevel(static_cast<Preset>(i));
 			}
+		}
+	}
+	// KYTY_RENDER_RESOLUTION (the Render resolution rows' choice, the menu file; no line: as before, e.g. Ghost of
+	// Yotei's title-default preset): game = the game's own dynamic resolution; fixed:<H> = the level nearest not above
+	// H; scale:<N> = N percent of the current mode's best size, found by a probe at the first frames (ApplyLevel; the
+	// game's own until then). Mapped tables only; the GTA VI backend reads it itself (runtimeLinker.cpp).
+	if (Prof().drs) {
+		const char* rr = std::getenv("KYTY_RENDER_RESOLUTION");
+		const auto  c  = RR::Parse(rr);
+		if (c.kind != RR::Kind::Default) {
+			g_rr_kind  = static_cast<int>(c.kind);
+			g_rr_value = c.value;
+			const int level = c.kind == RR::Kind::Fixed ? RrLevel(c) : -1;
+			g_level         = level;
+			g_preset        = level >= 0 ? PresetOfLevel(level) : static_cast<int>(Preset::Dynamic);
+			if (c.kind == RR::Kind::Scale) g_rr_probe = true;
+			LogJson("{\"event\":\"settings\",\"render_resolution\":\"%s\",\"level\":%d,\"probe\":%d}", rr, level,
+			        c.kind == RR::Kind::Scale ? 1 : 0);
+			std::fprintf(stderr, "[native upscaler] render resolution: KYTY_RENDER_RESOLUTION=%s, level %d%s\n", rr, level,
+			             c.kind == RR::Kind::Scale ? " (the game's own until the mode's best level is found)" : "");
 		}
 	}
 	if (const char* f = std::getenv("KYTY_FRAMEGEN")) { // per-game profile: off | fsr3 | auto
@@ -2456,17 +2498,83 @@ void ApplyLevel() {
 	static int  patched = 15;
 	auto*       entry   = reinterpret_cast<volatile uint32_t*>(Prof().drs_table + 15 * 8);
 	auto*       over    = reinterpret_cast<volatile int32_t*>(Prof().drs_override);
+	const auto* rsize   = reinterpret_cast<const volatile uint32_t*>(Prof().drs_render_size);
+	const auto* index   = reinterpret_cast<const volatile int32_t*>(Prof().drs_index);
 	int         level   = g_level.load(std::memory_order_relaxed);
 	// The table is the 4K output's; another output (1080p through resolution detection) keeps the game's choice
 	// until its own table is mapped.
 	const uint32_t out = g_last_output.load(std::memory_order_relaxed);
-	if (out != ((3840u << 16u) | 2160u)) {
+	const bool     uhd = out == ((3840u << 16u) | 2160u);
+	if (!uhd) {
 		static bool told = false;
 		if (out != 0 && level >= 0 && !told) {
 			told = true;
 			LogJson("{\"event\":\"drs_level\",\"skipped\":\"output %ux%u: presets are mapped for 3840x2160 output\"}", out >> 16u, out & 0xffffu);
 		}
 		level = -1;
+	}
+	// Render resolution, Scale: the current graphics mode's best level. Override 0 asks for 3840x2160; the game clamps
+	// the override to the best level its mode allows and copies that level's size from its table, which is read back
+	// here once it has held for three frames (at most 40). Its frames meanwhile render at the mode's best size.
+	static int      probe      = -1;
+	static uint32_t probe_h    = 0;
+	static int      probe_same = 0;
+	if (g_rr_probe.exchange(false, std::memory_order_acq_rel)) {
+		if (uhd) {
+			probe = probe_same = 0;
+			probe_h            = 0;
+			g_rr_probing       = true;
+		} else {
+			LogJson("{\"event\":\"render_resolution\",\"probe_skipped\":\"output %ux%u: the table is mapped for 3840x2160 output\"}",
+			        out >> 16u, out & 0xffffu);
+		}
+	}
+	if (probe >= 0) {
+		if (!uhd) {
+			probe        = -1;
+			g_rr_probing = false;
+		} else {
+			level           = 0;
+			const uint32_t h = rsize[1];
+			probe_same       = ++probe > 3 && h == probe_h ? probe_same + 1 : 0;
+			probe_h          = h;
+			if (probe_same >= 3 || probe >= 40) {
+				RrResolve(h, *index, probe_same >= 3);
+				probe        = -1;
+				g_rr_probing = false;
+				level        = g_level.load(std::memory_order_relaxed);
+			}
+		}
+	}
+	// What the game renders: now, and the heights it chose itself (no override) over the last two windows of 900
+	// frames. With an override on, a height below it for 30 frames is the game's mode clamping it: its best level now.
+	{
+		const uint32_t  h = rsize[1];
+		static int      win = 0, below = 0;
+		static uint32_t lo[2] {}, hi[2] {};
+		if (h >= 360 && h <= 2160) g_rr_now = static_cast<int>(h);
+		if (probe < 0 && level < 0 && h >= 360 && h <= 2160) {
+			lo[0] = lo[0] == 0 ? h : std::min(lo[0], h);
+			hi[0] = std::max(hi[0], h);
+			if (++win >= 900) {
+				lo[1] = lo[0];
+				hi[1] = hi[0];
+				lo[0] = hi[0] = 0;
+				win           = 0;
+			}
+			g_rr_lo = static_cast<int>(lo[1] == 0 ? lo[0] : lo[0] == 0 ? lo[1] : std::min(lo[0], lo[1]));
+			g_rr_hi = static_cast<int>(std::max(hi[0], hi[1]));
+		} else if (level >= 0) {
+			lo[0] = lo[1] = hi[0] = hi[1] = 0;
+			win                           = 0;
+			g_rr_lo = g_rr_hi = 0;
+		}
+		if (probe < 0 && level >= 0 && level <= 15 && h >= 1080 && h < LevelSize(level).second &&
+		    static_cast<int>((2160 - h) / 72) != g_rr_best.load(std::memory_order_relaxed)) {
+			if (++below == 30) RrResolve(h, *index, true);
+		} else {
+			below = 0;
+		}
 	}
 	const int entry15 = level > 15 ? level : 15;
 	if (entry15 != patched) {
@@ -2567,6 +2675,48 @@ std::pair<uint32_t, uint32_t> OutputSize() {
 }
 
 namespace {
+// The level a Render resolution choice asks for now: on the mode's best level as the probe saw it, never above the
+// upscaler's target (HLX at a 1440 or 1800 output). -1 for Game and Default.
+int RrLevel(const RR::Choice& c) {
+	const int target = TargetHeight(static_cast<UpscalerKind>(g_upscaler.load()), g_output_h.load());
+	return RR::LevelFor(c, g_rr_best.load(), (2160 - target) / 72);
+}
+// The preset whose level this is at the current target (the Upscaling page's ratio line names it), else Custom.
+int PresetOfLevel(int level) {
+	for (int p = static_cast<int>(Preset::Dlaa); p < static_cast<int>(Preset::Custom); p++) {
+		if (PresetLevel(static_cast<Preset>(p)) == level) return p;
+	}
+	return static_cast<int>(Preset::Custom);
+}
+// Game thread (ApplyLevel): the render height `h` the game copied from its table with override 0 asked for (a probe,
+// `steady`: it held for three frames) or below the override (the mode clamped it). A height of the table's grid is the
+// mode's best level; Scale then takes its level from it, unless HLX's helper runs (sized for the render size: a change
+// would restart it; the choice applies at the next start then).
+void RrResolve(uint32_t h, int32_t index, bool steady) {
+	const int  best = h >= 1080 && h <= 2160 && (2160 - h) % 72 == 0 ? static_cast<int>((2160 - h) / 72) : -1;
+	const auto c    = RrChoice();
+	if (best >= 0) g_rr_best = best;
+	int  level   = g_level.load();
+	bool applied = false;
+	if (c.kind == RR::Kind::Scale && best >= 0) {
+		const int l      = RrLevel(c);
+		const bool hlx_on = g_upscaler.load() != static_cast<int>(UpscalerKind::Game) && g_dev.state.load(std::memory_order_acquire) == 2;
+		if (l != level && !hlx_on) {
+			g_level   = l;
+			g_preset  = PresetOfLevel(l);
+			g_hlx_reset = true;
+			level     = l;
+			applied   = true;
+		}
+	}
+	const auto size = LevelSize(level);
+	LogJson("{\"event\":\"render_resolution\",\"mode_best\":{\"height\":%u,\"index\":%d,\"level\":%d,\"steady\":%d},\"choice\":\"%s\","
+	        "\"level\":%d,\"size\":[%u,%u],\"applied\":%d}",
+	        h, index, best, steady ? 1 : 0, RR::Key(c).c_str(), level, size.first, size.second, applied ? 1 : 0);
+}
+} // namespace
+
+namespace {
 std::atomic<int> g_title_state {0}; // 1 this build, -1 another executable, 0 not checked yet
 // On the game thread, at an AgcCbDispatch from the verified executor return address (CaptureHost): guest memory is
 // mapped through DRM, so process_vm_readv cannot read it (EFAULT) and the translator must not take GemBacking's
@@ -2645,6 +2795,46 @@ bool TitleSupported() {
 }
 bool RenderTableMapped() {
 	return TitleSupported() && Prof().drs;
+}
+RenderResolutionInfo RenderResolutionState() {
+	RenderResolutionInfo i;
+	i.kind        = g_rr_kind.load();
+	i.value       = g_rr_value.load();
+	const int b   = g_rr_best.load();
+	i.mode_best_h = b >= 0 ? RR::LevelHeight(b) : 0;
+	i.game_lo_h   = g_rr_lo.load();
+	i.game_hi_h   = g_rr_hi.load();
+	i.now_h       = g_rr_now.load();
+	i.probing     = g_rr_probing.load() || g_rr_probe.load();
+	return i;
+}
+void RenderResolutionSet(int kind, int value, bool now) {
+	if (!RenderTableMapped()) return;
+	const RR::Choice c {static_cast<RR::Kind>(kind), value};
+	if (!now) { // the choice in effect stays the start's
+		LogJson("{\"event\":\"render_resolution\",\"choice\":\"%s\",\"applies\":\"next start\"}", RR::Key(c).c_str());
+		return;
+	}
+	g_rr_kind  = kind;
+	g_rr_value = value;
+	if (c.kind == RR::Kind::Scale) { // the probe finds the mode's best level and applies it (ApplyLevel)
+		g_rr_probe = true;
+		LogJson("{\"event\":\"render_resolution\",\"choice\":\"%s\",\"applies\":\"now, after a probe\"}", RR::Key(c).c_str());
+		return;
+	}
+	auto s = CurrentSettings();
+	if (c.kind == RR::Kind::Fixed) {
+		s.level  = RrLevel(c);
+		s.preset = static_cast<Preset>(PresetOfLevel(s.level));
+	} else { // Game (the menu offers no way back to the title default: that is the menu file without the line)
+		s.level  = -1;
+		s.preset = Preset::Dynamic;
+	}
+	LogJson("{\"event\":\"render_resolution\",\"choice\":\"%s\",\"applies\":\"now\",\"level\":%d}", RR::Key(c).c_str(), s.level);
+	ApplySettings(s);
+}
+void RenderResolutionReprobe() {
+	if (RenderTableMapped() && g_rr_kind.load() == static_cast<int>(RR::Kind::Scale)) g_rr_probe = true;
 }
 
 Settings CurrentSettings() {
@@ -5686,6 +5876,11 @@ bool SkipFsr3Dispatch(uint64_t) {
 bool TitleSupported() {
 	return false;
 }
+RenderResolutionInfo RenderResolutionState() {
+	return {};
+}
+void     RenderResolutionSet(int, int, bool) {}
+void     RenderResolutionReprobe() {}
 Settings CurrentSettings() {
 	return {};
 }

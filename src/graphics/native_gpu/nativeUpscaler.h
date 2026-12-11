@@ -60,6 +60,22 @@ struct Settings {
 bool                          TitleSupported();
 // The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: ApplyLevel).
 bool                          RenderTableMapped();
+// The Home menu's Render resolution rows on a mapped table (loader/renderResolution.h; KYTY_RENDER_RESOLUTION at start).
+// The level override applies at the 4K output only, once the title's FSR3 hook has run; the game clamps it to the
+// best level its current graphics mode allows. Scale needs that best level: a probe asks for level 0 for a few frames
+// and reads back the size the game takes (at start, at a Scale choice, and from RenderResolutionReprobe).
+struct RenderResolutionInfo {
+	int  kind = 0, value = 0;          // the choice in effect (RenderResolution::Kind, its value)
+	int  mode_best_h = 0;              // the current mode's best height as last seen (a probe, or its clamp); 0 unknown
+	int  game_lo_h = 0, game_hi_h = 0; // heights the game chose itself lately (no override); 0 unknown
+	int  now_h = 0;                    // the render height now; 0 unknown
+	bool probing = false;
+};
+RenderResolutionInfo          RenderResolutionState();
+// `now`: apply it now and make it the choice in effect (the game's own FSR3 at the 4K output: the level override alone
+// changes, no helper restarts); otherwise only logged (the menu file has it for the next start).
+void                          RenderResolutionSet(int kind, int value, bool now);
+void                          RenderResolutionReprobe(); // Scale in effect: find the mode's best level again
 Settings                      CurrentSettings();
 void                          ApplySettings(const Settings& s);
 const char*                   PresetName(Preset p);

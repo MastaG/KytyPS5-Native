@@ -28,6 +28,11 @@
 #include "loader/guestInstructionPatcher.h"
 #include "loader/jit.h"
 #include "loader/liveRenderScale.h"
+#include "loader/renderResolution.h"
+#include "loader/renderDrsBounds.h"
+#include "loader/renderFixedTier.h"
+#include "loader/renderModeTable.h"
+#include "loader/renderStepTable.h"
 #include "loader/symbolDatabase.h"
 #include "loader/x64InstructionEmulator.h"
 
@@ -77,8 +82,8 @@ namespace {
 // 01.002.001 only, checked by its
 // bytes): changes the render scale while the game runs, through the engine's own device reset.
 //   value: "<scale at start>[;<seconds>=<scale>]...", e.g. "0.6666667;90=0.5;130=0.6666667", or "menu[;...]": the
-//   scale the game starts with (its own, or the render preset's), and the Home menu's "Render scale (live)" row
-//   (gameMenu.cpp, loader/liveRenderScale.h) changes it.
+//   scale the game starts with (its own, the render preset's, or the Render resolution rows' choice; see below), and the
+//   Home menu's "Render resolution" rows (gameMenu.cpp, loader/liveRenderScale.h) change it.
 // At start the title's scale setter (RVA 0x62eadc0, the TAA scaler's vtable slot 0x50, 18 bytes: it stores two floats
 // at [obj+0x90]) is replaced by "mov rax, [g_live_scale]; mov [rdi+0x90], rax; ret", so the scale comes from here.
 // The setter is taken as shipped (a float it loads RIP-relative; the balanced and performance preset patches point it
@@ -92,7 +97,14 @@ namespace {
 // the title computed (RVA 0xd6fabb0/4) once the flag is clear again.
 // Found statically (render-scale vtable 0xa34c4e0, object 0xb3d2db0, reset list 0xe3bd538); not used by the default
 // path. The scale is clamped by the title to [0.2, 1].
+// The Home menu's Render resolution rows (loader/renderResolution.h) drive it in "menu" mode: their choice is kept in
+// the menu file as KYTY_RENDER_RESOLUTION, and at the next start the scale the game starts with is that choice's
+// (Scale: a percent of the setter's own scale, Fixed: a height at the output), only when the game starts with its own
+// TAA (HLX's render size comes from its render preset, which the setter must then keep). No line, or "game": the
+// setter's own scale, as before.
 alignas(8) volatile uint64_t g_live_scale = 0;
+// The setter's float in this executable as shipped: 2560x1440 at the 4K output, as on a PS5 (title-defaults README).
+constexpr float kLivePs5Scale = 0.6666667f;
 
 constexpr uint64_t kLiveSetter = 0x62eadc0, kLiveFlagFn = 0x852f9a0, kLiveFlag = 0xe3bdd40, kLiveSize = 0xd6fabb0;
 
@@ -100,6 +112,7 @@ std::mutex              g_live_mutex;
 std::condition_variable g_live_cv;
 uint64_t                g_live_base    = 0; // the executable's base once the setter is replaced; 0: off
 float                   g_live_start   = 0.0f;
+float                   g_live_game    = 0.0f; // the setter's own at start (the game's, or its render preset patch's)
 float                   g_live_target  = 0.0f; // the last request
 float                   g_live_applied = 0.0f; // the last one stored with a reset asked for
 bool                    g_live_busy    = false;
@@ -186,6 +199,7 @@ void LiveRenderScaleSetup(const Program* program) {
 		         setter_ok ? 1 : 0, flag_ok ? 1 : 0);
 		return;
 	}
+	float game = s0;
 	if (menu) { // the scale the setter stores now: the game's own or the render preset's
 		int32_t disp = 0;
 		std::memcpy(&disp, setter + 5, 4);
@@ -193,6 +207,24 @@ void LiveRenderScaleSetup(const Program* program) {
 		if (!(s0 >= 0.2f && s0 <= 1.0f)) {
 			::printf("live render scale: the game's scale %.7f is outside [0.2, 1], off\n", s0);
 			return;
+		}
+		game = s0;
+		// The Render resolution rows' choice for this start (KYTY_RENDER_RESOLUTION from the menu file), with the game's
+		// own TAA only: an HLX or FSR 3.1 (Kyty) start sizes its upscaler for the render preset ("auto" switches to HLX).
+		const char* rr = std::getenv("KYTY_RENDER_RESOLUTION");
+		const auto  c  = RenderResolution::Parse(rr);
+		if (c.kind == RenderResolution::Kind::Scale || c.kind == RenderResolution::Kind::Fixed) {
+			const char* up  = std::getenv("KYTY_UPSCALER");
+			const char* nu  = std::getenv("KYTY_NATIVE_UPSCALER");
+			const bool  taa = (up == nullptr || *up == '\0' || std::strcmp(up, "game") == 0) && (nu == nullptr || std::strcmp(nu, "hlx") != 0);
+			const char* vo  = std::getenv("KYTY_VIDEO_OUT_RESOLUTION");
+			const int   out = vo != nullptr && std::strcmp(vo, "1080") == 0 ? 1080 : 2160;
+			const float top = std::max(kLivePs5Scale, game);
+			if (taa) {
+				s0 = static_cast<float>(RenderResolution::ScaleFor(c, game, top, out));
+			}
+			::printf("render resolution: KYTY_RENDER_RESOLUTION=%s: %s (the game's scale %.7f, up to %.7f, output %d lines)\n", rr,
+			         taa ? "applied at start" : "not applied: the start's upscaler is not the game's TAA", game, top, out);
 		}
 	}
 	g_live_scale         = LiveScalePair(s0);
@@ -206,6 +238,7 @@ void LiveRenderScaleSetup(const Program* program) {
 	{
 		std::scoped_lock lock(g_live_mutex);
 		g_live_base  = base;
+		g_live_game  = game;
 		g_live_start = g_live_target = g_live_applied = s0;
 	}
 	::printf("live render scale: setter at 0x%llx reads 0x%llx, scale %.7f at start%s, %zu step(s)\n",
@@ -236,6 +269,17 @@ float StartScale() {
 	std::scoped_lock lock(g_live_mutex);
 	return g_live_start;
 }
+float GameScale() {
+	std::scoped_lock lock(g_live_mutex);
+	return g_live_game;
+}
+float Ps5Scale() {
+	return kLivePs5Scale;
+}
+float MaxScale() {
+	std::scoped_lock lock(g_live_mutex);
+	return std::max(kLivePs5Scale, g_live_game);
+}
 float Scale() {
 	std::scoped_lock lock(g_live_mutex);
 	return g_live_target;
@@ -261,6 +305,9 @@ void Request(float scale) {
 #else
 bool Active() { return false; }
 float StartScale() { return 0.0f; }
+float GameScale() { return 0.0f; }
+float Ps5Scale() { return 0.0f; }
+float MaxScale() { return 0.0f; }
 float Scale() { return 0.0f; }
 bool Busy() { return false; }
 std::pair<uint32_t, uint32_t> RenderSize() { return {0, 0}; }
@@ -1766,6 +1813,15 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		GamePatch::Clear(); // these writes are all within the module; no live cheats or code caves to retain
 	}
 	LiveRenderScaleSetup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_LIVE_RENDER_SCALE ("menu" in PPSA38500's title defaults)
+	if (!m_programs.empty()) { // Wolverine 01.001.005's Render resolution rows (renderStepTable.cpp; checks its bytes)
+		RenderStepTable::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
+		// Demon's Souls 01.007.000's (renderModeTable.cpp; checks its bytes, writes before the game builds its targets)
+		RenderModeTable::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
+		// Saros 01.005.002's (renderDrsBounds.cpp; checks its bytes, live: Unreal Engine's dynamic resolution bounds)
+		RenderDrsBounds::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
+		// Astro Bot 01.019.000's (renderFixedTier.cpp; checks its bytes, live: the game's own Fixed Resolution setting)
+		RenderFixedTier::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
+	}
 #endif
 
 	if (!game_patch.empty()) {

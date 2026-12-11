@@ -6,6 +6,11 @@
 #include "loader/gamePatch.h"
 #include "loader/graphicsSettings.h"
 #include "loader/liveRenderScale.h"
+#include "loader/renderResolution.h"
+#include "loader/renderDrsBounds.h"
+#include "loader/renderFixedTier.h"
+#include "loader/renderModeTable.h"
+#include "loader/renderStepTable.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/videoOut.h"
@@ -61,9 +66,11 @@ PadRows ReadPadRows() {
 	rows.n = Libs::Controller::PadList(rows.pads.data(), kPadRowsMax);
 	return rows;
 }
-// Render and output resolution: choices for the next start (the title sizes its frame for them at boot), written to the
-// menu file; shown when the title offers more than its own size (UpscalingItems).
-enum UpscalingItem : int { UpItemUpscaler, UpItemSharpness, UpItemFrameGen, UpItemFlipRate, UpItemLiveScale, UpItemRender, UpItemOutput, UpItemHlxBackend, UpItemBack };
+// Render resolution (Game / Scale / Fixed and its value): a title with a backend for it (GTA VI's live render scale,
+// Ghost of Yotei's mapped table), live where the backend can, kept in the menu file. Render resolution as a preset and
+// output resolution: choices for the next start (the title sizes its frame for them at boot), written to the menu
+// file; shown when the title offers more than its own size (UpscalingItems).
+enum UpscalingItem : int { UpItemUpscaler, UpItemSharpness, UpItemFrameGen, UpItemFlipRate, UpItemRenderMode, UpItemRenderValue, UpItemRender, UpItemOutput, UpItemHlxBackend, UpItemBack };
 enum ConfirmItem : int { ConfirmExitGame, ConfirmCancel, ConfirmItemCount };
 // Picture page (post-processing, presentation/postFx.h): the values in PostFx::Value's order, then Reset and Back.
 enum PictureItem : int { PicSharpen, PicDeband, PicSaturation, PicVibrance, PicContrast, PicGamma, PicBrightness, PicLut, PicReset, PicBack, PicItemCount };
@@ -116,6 +123,7 @@ struct NextStart {
 	std::string preset; // KYTY_UPSCALE_PRESET line ("" none: the game's own size)
 	std::string output; // KYTY_UPSCALE_OUTPUT line ("" none: the 4K the PS5 reports)
 	std::string hlx_backend; // KYTY_HLX_BACKEND line ("" none: the env file's, else D3D12)
+	std::string render; // KYTY_RENDER_RESOLUTION line ("" none: the title default; loader/renderResolution.h)
 };
 std::mutex g_next_mutex;
 NextStart  g_next;
@@ -134,6 +142,7 @@ NextStart NextStartChoice() {
 				if (l.rfind("KYTY_UPSCALE_PRESET=", 0) == 0) g_next.preset = l.substr(20);
 				if (l.rfind("KYTY_UPSCALE_OUTPUT=", 0) == 0) g_next.output = l.substr(20);
 				if (l.rfind("KYTY_HLX_BACKEND=", 0) == 0) g_next.hlx_backend = l.substr(17);
+				if (l.rfind("KYTY_RENDER_RESOLUTION=", 0) == 0) g_next.render = l.substr(23);
 			}
 			std::fclose(f);
 		}
@@ -210,43 +219,283 @@ std::string OutputChoiceName(const std::string& h) {
 	return h;
 }
 
-// Render scale (live): with KYTY_LIVE_RENDER_SCALE at start (PPSA38500 01.002.001, loader/liveRenderScale.h) the
-// render scale changes now, through the title's own graphics reset. The DLSS ratios the render presets use, up to
-// Quality (2560 x 1440 at the 4K output) or the scale the game started with: the title plans its render memory at start
-// (728 MiB asserts above 2560 x 1440; Ultra quality's patch raises it). The game's own TAA only (not checked with HLX).
-// Not kept: the next start uses the Render resolution row.
-constexpr std::pair<float, const char*> kLiveScales[] = {{0.3333333f, "ultra_performance"}, {0.5f, "performance"}, {0.6f, "balanced"},
-                                                         {0.6666667f, "quality"}, {0.7666667f, "ultra_quality"}, {1.0f, "dlaa"}};
+// ---- Render resolution: Game / Scale / Fixed (loader/renderResolution.h), one choice per game in the menu file ----
+// KYTY_RENDER_RESOLUTION. Backends:
+// - GTA VI 01.002.001 with KYTY_LIVE_RENDER_SCALE (loader/liveRenderScale.h), its own TAA: live, through the title's own
+//   graphics reset (a short pause). Scale is a percent of the scale the game started with (its own: 2560 x 1440 at the
+//   4K output, as on a PS5), Fixed a height at the output; both up to what its render memory plan takes (2560 x 1440
+//   at 4K: 728 MiB asserts above it; the ultra-quality preset's patch raises it). It has no graphics modes that change
+//   it. With HLX the render size is its render preset's: the preset row (next start) stays, as before.
+// - A mapped dynamic-resolution table (Ghost of Yotei): the level override (nativeUpscaler.cpp). Scale is a percent of
+//   the best level the game's current graphics mode allows, Fixed a height; both upper limits (the mode can clamp
+//   them). Live with the game's own FSR3 at the 4K output; with HLX or FSR 3.1 (Kyty) for the next start: a level change
+//   restarts their helper, which sizes its textures and network for the render size.
+// - Wolverine 01.001.005 (loader/renderStepTable.h): the game's own fixed path holds a step of its resolution table
+//   against its DRS. Live with any upscaler. Scale is a percent of the current graphics mode's best step, Fixed a height
+//   of that mode's steps (the rows offer the heights the mode reaches); a change of mode is followed. Another version
+//   of the game: the rows say they are not available.
+// - Demon's Souls 01.007.000 and Gran Turismo 7 01.710.000 (loader/renderModeTable.h): the render size is written at
+//   start (next start here). Demon's Souls: Scale is a percent of the Performance mode's 1440p (Cinematic keeps native
+//   4K), Fixed a height in both modes. GT7: Scale of its 2160p, Fixed up to 2160p.
+// - Saros 01.005.002 (loader/renderDrsBounds.h): Unreal Engine's dynamic-resolution bounds, live. Scale scales both
+//   bounds (the game's 900..1296p), Fixed sets the upper bound (an upper limit: the engine's heuristic can render less).
+// - Astro Bot 01.019.000 (loader/renderFixedTier.h): the game's own Fixed Resolution setting holds one of its tiers
+//   (2160, 1872, 1368p), live. No Scale (the game's own size is a range that changes with the scene).
+// No line (the title default) shows as what it is: the game's own size for GTA VI and Wolverine, Ghost of Yotei's
+// title-default preset as a Fixed height. A title with no backend has no such rows.
+namespace RR = RenderResolution;
+enum class RrBackend : uint8_t { None, Gta, Table, Step, Mode, Bounds, Tier };
+void SaveMenuChoice();
 
 bool LiveScaleHlx() {
 	return NativeUpscaler::TitleSupported() && NativeUpscaler::CurrentSettings().upscaler != NativeUpscaler::UpscalerKind::Game;
 }
 
-std::string LiveScaleName(float s) {
-	for (const auto& [v, key]: kLiveScales) {
-		if (std::fabs(s - v) < 1e-4f) return RenderChoiceName(key);
-	}
-	char b[32];
-	std::snprintf(b, sizeof(b), "%.3f", static_cast<double>(s));
-	return b;
+RrBackend RrWhich() {
+	if (Loader::LiveRenderScale::Active()) return LiveScaleHlx() ? RrBackend::None : RrBackend::Gta;
+	if (Loader::RenderStepTable::State().status != 0) return RrBackend::Step;
+	if (Loader::RenderModeTable::State().status != 0) return RrBackend::Mode;
+	if (Loader::RenderDrsBounds::State().status != 0) return RrBackend::Bounds;
+	if (Loader::RenderFixedTier::State().status != 0) return RrBackend::Tier;
+	return NativeUpscaler::RenderTableMapped() ? RrBackend::Table : RrBackend::None;
 }
 
-// Left / Right: the next ratio above or below the scale now (no wrap: a step is one reset).
-void StepLiveScale(int step) {
+bool TableAt4k() {
+	const auto o = NativeUpscaler::OutputSize();
+	return o.first == 3840 && o.second == 2160;
+}
+
+bool RrLive(RrBackend b) {
+	return b == RrBackend::Gta || b == RrBackend::Step || b == RrBackend::Bounds || b == RrBackend::Tier ||
+	       (b == RrBackend::Table && NativeUpscaler::CurrentSettings().upscaler == NativeUpscaler::UpscalerKind::Game && TableAt4k());
+}
+
+// What a backend offers now, and what a choice comes to.
+struct RrView {
+	RrBackend        backend = RrBackend::None;
+	bool             live = false, drs = false, hlx = false;
+	std::vector<int> scales, heights; // the offered steps, largest first
+	int              output_h = 2160, target_h = 2160;
+	int              ps5_h    = 0; // the game's own size (GTA VI), the mode's best (a table, once seen); 0 unknown
+	double           game = 0, max = 0; // GTA VI: the setter's scale at start, the memory plan's limit
+	int              best = -1, top = 0; // a table: the mode's best level (-1 unknown), the target's top level
+	bool             unavailable = false; // Wolverine / Demon's Souls of another version: the rows say so
+	bool             mode_known  = false; // Wolverine: the game's graphics mode was read
+	RR::StepMode     steps;               // Wolverine: the current mode's step range
+	int              now_h = 0;           // Wolverine: the render height now (0 unknown)
+};
+
+RrView RrViewNow() {
 	namespace Live = Loader::LiveRenderScale;
-	if (LiveScaleHlx()) return;
-	const float top = std::max(0.6666667f, Live::StartScale()) + 1e-4f;
-	const float cur = Live::Scale();
-	float       next = cur;
-	constexpr size_t n = std::size(kLiveScales);
-	for (size_t i = 0; i < n; i++) {
-		const float s = kLiveScales[step > 0 ? i : n - 1 - i].first;
-		if (s <= top && (step > 0 ? s > cur + 1e-4f : s < cur - 1e-4f)) {
-			next = s;
-			break;
+	RrView v;
+	v.backend = RrWhich();
+	v.live    = RrLive(v.backend);
+	if (v.backend == RrBackend::Gta) {
+		const auto o = NativeUpscaler::OutputSize();
+		v.output_h = v.target_h = o.second != 0 ? static_cast<int>(o.second) : 2160;
+		v.game     = Live::GameScale();
+		v.max      = Live::MaxScale();
+		v.ps5_h    = RR::HeightOf(Live::Ps5Scale(), v.output_h);
+		v.scales   = RR::ScaleSteps(RR::MaxPercent(v.game, v.max));
+		v.heights  = RR::FixedHeights(RR::HeightOf(v.max, v.output_h));
+	} else if (v.backend == RrBackend::Table) {
+		const auto s = NativeUpscaler::CurrentSettings();
+		v.drs        = true;
+		v.hlx        = s.upscaler != NativeUpscaler::UpscalerKind::Game;
+		v.target_h   = v.hlx && (s.output_h == 1800 || s.output_h == 1440) ? s.output_h : 2160;
+		v.top        = (2160 - v.target_h) / 72;
+		v.ps5_h      = NativeUpscaler::RenderResolutionState().mode_best_h;
+		v.best       = v.ps5_h > 0 ? RR::LevelForHeight(v.ps5_h) : -1;
+		v.scales     = RR::ScaleSteps(100); // the mode's best is the top
+		v.heights    = RR::FixedHeights(v.target_h);
+	} else if (v.backend == RrBackend::Step) {
+		const auto i  = Loader::RenderStepTable::State();
+		v.unavailable = i.status != 1;
+		v.mode_known  = i.ready;
+		// Before the game has set its mode: every step it has (both modes' together: sel 0's 0..8).
+		v.steps   = i.ready ? RR::StepMode {i.base, i.count, i.offset} : RR::StepMode {0, RR::kStepCount, 0};
+		v.scales  = RR::ScaleSteps(100); // the mode's best step is the top
+		v.heights = RR::StepHeightsOf(v.steps);
+		v.ps5_h   = i.ready ? RR::StepHeight(i.base) : 0;
+		v.now_h   = RR::StepHeight(i.step);
+	} else if (v.backend == RrBackend::Mode) {
+		const auto i  = Loader::RenderModeTable::State();
+		v.unavailable = i.status != 1;
+		v.scales      = RR::ScaleSteps(i.max_scale);
+		v.heights     = RR::FixedHeights(i.max_h);
+		v.ps5_h       = i.base_h;
+		v.now_h       = i.height > 0 ? i.height : i.base_h; // (Demon's Souls: the Performance mode's, as started)
+	} else if (v.backend == RrBackend::Bounds) {
+		const auto i  = Loader::RenderDrsBounds::State();
+		v.unavailable = i.status != 1;
+		v.drs         = true;
+		v.scales      = std::vector<int>(std::begin(RR::kScaleSteps), std::end(RR::kScaleSteps));
+		v.heights     = RR::FixedHeights(2160);
+		v.ps5_h       = static_cast<int>(std::lround(2160.0 * Loader::RenderDrsBounds::kGameMax / 100.0)); // 1296
+		v.now_h       = i.max > 0 ? static_cast<int>(std::lround(2160.0 * i.max / 100.0)) : 0;           // the upper bound now
+	} else if (v.backend == RrBackend::Tier) {
+		const auto i  = Loader::RenderFixedTier::State();
+		v.unavailable = i.status != 1;
+		v.heights     = std::vector<int>(std::begin(RR::kTierHeights), std::end(RR::kTierHeights)); // (no Scale: v.scales empty)
+		v.ps5_h       = 1368; // the PS5's gameplay cap (tier 2)
+		v.now_h       = RR::TierHeight(i.tier);
+	}
+	return v;
+}
+
+// The choice the rows show: the menu file's line, else the title default as what it is.
+struct RrShown {
+	RR::Choice c;
+	bool       title_default = false;
+};
+RrShown RrShownChoice(const RrView& v) {
+	RrShown s;
+	s.c = RR::Parse(NextStartChoice().render.c_str());
+	if (s.c.kind != RR::Kind::Default) return s;
+	s.title_default = true;
+	s.c.kind        = RR::Kind::Game;
+	const std::string d = RenderDefault(); // Ghost of Yotei's title-default preset (KYTY_MENU_RENDER_DEFAULT)
+	for (int i = 1; v.backend == RrBackend::Table && i < static_cast<int>(std::size(kPresetKeys)); i++) {
+		if (d == kPresetKeys[i]) {
+			const int level = NativeUpscaler::PresetLevel(static_cast<NativeUpscaler::Preset>(i));
+			if (level >= 0) s.c = {RR::Kind::Fixed, RR::LevelHeight(level)};
 		}
 	}
-	if (next != cur) Live::Request(next);
+	return s;
+}
+
+// The render height a choice comes to (0: not known yet: Scale before the mode's best size was seen).
+int RrHeight(const RrView& v, const RR::Choice& c) {
+	if (v.backend == RrBackend::Gta) return RR::HeightOf(RR::ScaleFor(c, v.game, v.max, v.output_h), v.output_h);
+	if (v.backend == RrBackend::Step) return v.mode_known || c.kind == RR::Kind::Fixed ? RR::StepHeight(RR::StepFor(c, v.steps)) : 0;
+	if (v.backend == RrBackend::Mode) return RR::ModeTableHeight(c, v.ps5_h);
+	if (v.backend == RrBackend::Tier) return c.kind == RR::Kind::Fixed ? RR::TierHeight(RR::TierFor(c.value)) : 0;
+	if (v.backend == RrBackend::Bounds) {
+		const auto b = Loader::RenderDrsBounds::BoundsFor(static_cast<int>(c.kind), c.value, false);
+		return b.max > 0 ? static_cast<int>(std::lround(2160.0 * b.max / 100.0)) : 0;
+	}
+	if (v.backend != RrBackend::Table || c.kind == RR::Kind::Game || c.kind == RR::Kind::Default) return 0;
+	if (c.kind == RR::Kind::Scale && v.best < 0) return 0;
+	return RR::LevelHeight(RR::LevelFor(c, v.best, v.top));
+}
+
+std::string RrValueText(const RrView& v, const RrShown& s) {
+	if (v.unavailable) return "Not available for this version";
+	const int h = RrHeight(v, s.c);
+	std::string t;
+	if (h == 0) {
+		t = std::to_string(s.c.value) + " % of the mode's best size";
+	} else {
+		t = RR::ValueLabel(s.c, h, v.drs, v.ps5_h, v.hlx ? RR::DlssName(h, v.target_h) : nullptr);
+	}
+	if (v.backend == RrBackend::Step && s.c.kind == RR::Kind::Scale && s.c.value > 100) t += " \xc2\xb7 the mode's best: no more";
+	if (s.title_default) t += " \xc2\xb7 title default";
+	return "< " + t + " >";
+}
+
+std::string RrStatus(const RrView& v) {
+	namespace Live = Loader::LiveRenderScale;
+	if (v.backend == RrBackend::Gta) {
+		std::string st = RR::StatusLine("", v.ps5_h, false, 0, 0, static_cast<int>(Live::RenderSize().second));
+		return Live::Busy() ? st + " \xc2\xb7 applying" : st;
+	}
+	if (v.backend == RrBackend::Tier) { // the tier in use now
+		if (v.unavailable) return "This version of the game is not the one its resolution controls were found in.";
+		const auto i = Loader::RenderFixedTier::State();
+		if (!i.ready) return "Waiting for the game's settings";
+		std::string st = RR::StatusLine("", v.ps5_h, true, 0, 0, v.now_h);
+		return i.held ? st + " \xc2\xb7 held" : st;
+	}
+	if (v.backend == RrBackend::Bounds) { // the engine's bounds now: its heuristic renders inside them
+		if (v.unavailable) return "This version of the game is not the one its resolution controls were found in.";
+		const auto i = Loader::RenderDrsBounds::State();
+		if (!i.ready) return "Waiting for the game's resolution settings";
+		std::string st = RR::StatusLine("", v.ps5_h, true, static_cast<int>(std::lround(2160.0 * Loader::RenderDrsBounds::kGameMin / 100.0)),
+		                                v.ps5_h, 0);
+		st += " \xc2\xb7 now " + std::to_string(static_cast<int>(std::lround(2160.0 * i.min / 100.0))) + "-" + std::to_string(v.now_h) + "p";
+		return i.held ? st + " \xc2\xb7 held" : st;
+	}
+	if (v.backend == RrBackend::Mode) { // at start only: what this start renders
+		if (v.unavailable) return "This version of the game is not the one its resolution controls were found in.";
+		const auto i   = Loader::RenderModeTable::State();
+		const bool gt7 = i.game == Loader::RenderModeTable::Game::Gt7;
+		if (i.height == 0) {
+			return gt7 ? "This start: the game's own size (3840x2160, checkerboard)"
+			           : "This start: the game's own sizes (Performance 2560x1440, Cinematic 3840x2160)";
+		}
+		return "This start: " + std::to_string(i.width) + "x" + std::to_string(i.height) +
+		       (gt7 ? std::string(" (checkerboard)") :
+		        i.every_mode ? std::string(" in the Performance and Cinematic modes") : std::string(" in the Performance mode (Cinematic 3840x2160)"));
+	}
+	if (v.backend == RrBackend::Step) { // the mode's range: the game's DRS moves inside it, a choice holds one step
+		if (v.unavailable) return "This version of the game is not the one its resolution controls were found in.";
+		if (!v.mode_known) return "Waiting for the game's graphics mode";
+		const auto i = Loader::RenderStepTable::State();
+		std::string st = RR::StatusLine("", v.ps5_h, true, RR::StepHeight(RR::StepBottom(v.steps)), v.ps5_h, v.now_h);
+		return i.held ? st + " \xc2\xb7 held" : st;
+	}
+	const auto i  = NativeUpscaler::RenderResolutionState();
+	std::string st = RR::StatusLine("", i.mode_best_h, true, i.game_lo_h, i.game_hi_h, i.now_h);
+	if (i.probing) st += std::string(st.empty() ? "" : " \xc2\xb7 ") + "finding the mode's best size";
+	return st;
+}
+
+// Applies a choice now where the backend is live (Game: the game's own size; a table's Scale after a probe).
+void RrApply(const RrView& v, const RR::Choice& c) {
+	if (v.backend == RrBackend::Gta) {
+		Loader::LiveRenderScale::Request(static_cast<float>(RR::ScaleFor(c, v.game, v.max, v.output_h)));
+	} else if (v.backend == RrBackend::Table) {
+		NativeUpscaler::RenderResolutionSet(static_cast<int>(c.kind), c.value, v.live);
+	} else if (v.backend == RrBackend::Step) {
+		Loader::RenderStepTable::Request(static_cast<int>(c.kind), c.value);
+	} else if (v.backend == RrBackend::Mode) {
+		Loader::RenderModeTable::Request(static_cast<int>(c.kind), c.value); // (the next start's)
+	} else if (v.backend == RrBackend::Bounds) {
+		Loader::RenderDrsBounds::Request(static_cast<int>(c.kind), c.value);
+	} else if (v.backend == RrBackend::Tier) {
+		Loader::RenderFixedTier::Request(static_cast<int>(c.kind), c.value);
+	}
+}
+
+// Left / Right on the two rows. The first row's new kind starts at the size rendered now (Game: the game's own), so
+// switching it changes as little as possible; the second row steps the value (no wrap: each step is one change of the
+// render size). Written to the menu file at once, applied now where live.
+void StepRenderResolution(UpscalingItem item, int step) {
+	namespace Live   = Loader::LiveRenderScale;
+	const RrView  v  = RrViewNow();
+	if (v.backend == RrBackend::None || v.unavailable) return;
+	const RrShown s  = RrShownChoice(v);
+	RR::Choice    to = s.c;
+	if (item == UpItemRenderMode) {
+		to.kind = RR::StepKind(s.c.kind, step);
+		if (to.kind == RR::Kind::Scale && v.scales.empty()) to.kind = RR::StepKind(to.kind, step); // (Astro Bot: Fixed only)
+		int now_h = 0, now_pct = 100;
+		if (v.backend == RrBackend::Gta) {
+			now_h   = RR::HeightOf(Live::Scale(), v.output_h);
+			now_pct = v.game > 0 ? static_cast<int>(std::lround(Live::Scale() / v.game * 100.0)) : 100;
+		} else if (v.backend == RrBackend::Step || v.backend == RrBackend::Mode || v.backend == RrBackend::Bounds ||
+		           v.backend == RrBackend::Tier) {
+			now_h   = v.now_h > 0 ? v.now_h : (v.heights.empty() ? 0 : v.heights.front());
+			now_pct = v.ps5_h > 0 && v.now_h > 0 ? static_cast<int>(std::lround(100.0 * v.now_h / v.ps5_h)) : 100;
+		} else {
+			const auto i = NativeUpscaler::RenderResolutionState();
+			now_h        = i.now_h > 0 ? i.now_h : v.target_h;
+			now_pct      = i.mode_best_h > 0 && i.now_h > 0 ? static_cast<int>(std::lround(100.0 * i.now_h / i.mode_best_h)) : 100;
+		}
+		to.value = to.kind == RR::Kind::Scale ? RR::Snap(v.scales, now_pct) : to.kind == RR::Kind::Fixed ? RR::Snap(v.heights, now_h) : 0;
+	} else if (s.c.kind == RR::Kind::Scale) {
+		to.value = RR::StepValue(v.scales, s.c.value, step);
+	} else if (s.c.kind == RR::Kind::Fixed) {
+		to.value = RR::StepValue(v.heights, s.c.value, step);
+	}
+	if (to == s.c) return;
+	{
+		NextStartChoice(); // loaded before the change
+		std::scoped_lock lock(g_next_mutex);
+		g_next.render = RR::Key(to);
+	}
+	SaveMenuChoice();
+	RrApply(v, to);
 }
 
 // HLX DLSS backend (next start): KYTY_HLX_BACKEND in the menu file, read by the run script (the game's env file wins
@@ -273,22 +522,77 @@ std::string UpscalingNote(UpscalingItem item) {
 		                                                  : "The first start with Vulkan builds HelixSR's Vulkan kernels before the game "
 		                                                    "starts: about 23 minutes, once.");
 	}
-	if (item == UpItemLiveScale) {
-		return LiveScaleHlx() ? "Render scale (live) works with the game's own TAA only: a live change was not checked with HLX."
-		                      : "Changes the render resolution now, through the game's own graphics reset (a short pause). Not kept: "
-		                        "the next start uses Render resolution (next start). Up to Quality, or what the game started with: "
-		                        "the game plans its render memory at start.";
+	if (item == UpItemRenderMode || item == UpItemRenderValue) {
+		const RrView v = RrViewNow();
+		std::string  n = "Game: what the game renders on a PS5. Scale: a share of that. Fixed: one height in every mode. Kept for "
+		                 "the next start. ";
+		if (v.backend == RrBackend::Step && v.unavailable) {
+			return "Not available for this version of the game: its resolution controls were found in 01.001.005.";
+		}
+		if (v.backend == RrBackend::Tier && v.unavailable) {
+			return "Not available for this version of the game: its resolution controls were found in 01.019.000.";
+		}
+		if (v.backend == RrBackend::Tier) {
+			return "Game: the game's own dynamic resolution (up to 1368p in a level on a PS5, 1872p and more in menus). Fixed: one "
+			       "of the game's render sizes in every scene (its own Fixed Resolution setting). Kept for the next start. Changes "
+			       "now; the game rebuilds its render targets (a short pause). The output stays 4K.";
+		}
+		if (v.backend == RrBackend::Bounds && v.unavailable) {
+			return "Not available for this version of the game: its resolution controls were found in 01.005.002.";
+		}
+		if (v.backend == RrBackend::Bounds) {
+			return n + "Changes now. The game's resolution is dynamic (900p to 1296p on a PS5): Fixed sets the upper limit, Scale "
+			           "moves both limits. Above 1296p the game allocates larger render buffers once. The output stays 4K; the "
+			           "game's own TSR scales up.";
+		}
+		const bool gt7 = v.backend == RrBackend::Mode && Loader::RenderModeTable::State().game == Loader::RenderModeTable::Game::Gt7;
+		if (v.backend == RrBackend::Mode && v.unavailable) {
+			return std::string("Not available for this version of the game: its resolution controls were found in ") +
+			       (gt7 ? "01.710.000." : "01.007.000.");
+		}
+		if (gt7) {
+			return n + "From the next start: the game sizes its render targets when it starts. Its own size is 3840x2160 "
+			           "(checkerboard); smaller sizes only, the output stays 4K. Photo mode and Scapes keep their own sizes.";
+		}
+		if (v.backend == RrBackend::Mode) {
+			return n + "From the next start: the game sizes its render targets when it starts. Scale: a share of the Performance "
+			           "mode's 1440p (the Cinematic mode keeps native 4K). Fixed: that height in the Performance and the Cinematic "
+			           "mode. The output stays 4K; the game's own TAA scales up.";
+		}
+		if (v.backend == RrBackend::Step) {
+			n += "Changes now. The game's resolution is dynamic within its graphics mode's range; Scale and Fixed hold one step of "
+			     "it (Fixed: the mode's nearest height not above the one chosen), and follow a change of mode.";
+		} else if (v.backend == RrBackend::Gta) {
+			n += "Changes now, through the game's own graphics reset (a short pause). Up to " + std::to_string(v.heights.empty() ? 0 : v.heights.front()) +
+			     "p: the game plans its render memory at start.";
+		} else if (v.backend == RrBackend::Table) {
+			n += "The game's resolution is dynamic: the value is an upper limit, and its graphics mode can allow less; Scale follows the "
+			     "mode. ";
+			n += v.live ? "Changes now." :
+			     !TableAt4k() ? "Applies at the 4K output only." :
+			                    "With HLX or FSR 3.1 (Kyty) it applies at the next start: a change during play would restart the upscaler.";
+		}
+		return n;
+	}
+	if (item == UpItemRender && Loader::LiveRenderScale::Active()) {
+		return "With HLX the render size is the render preset's, from the next start. With the game's own TAA the Render resolution "
+		       "rows take its place and change it during play.";
 	}
 	return "";
 }
 
-// The Upscaling page's rows in order: the upscaler rows for a title with a profile, the live render scale row, the
-// resolution rows when the title offers more than its own size, Back.
+// The Upscaling page's rows in order: the upscaler rows for a title with a profile, the Render resolution rows for a
+// title with a backend for them (the value row unless Game), else the render preset row (next start) when the title
+// offers more than its own size, the output resolution row, Back.
 std::vector<UpscalingItem> UpscalingItems() {
 	std::vector<UpscalingItem> v;
 	if (NativeUpscaler::TitleSupported()) v = {UpItemUpscaler, UpItemSharpness, UpItemFrameGen, UpItemFlipRate};
-	if (Loader::LiveRenderScale::Active()) v.push_back(UpItemLiveScale);
-	if (RenderChoices().size() > 1) v.push_back(UpItemRender);
+	if (const RrView rv = RrViewNow(); rv.backend != RrBackend::None) {
+		v.push_back(UpItemRenderMode);
+		if (!rv.unavailable && RrShownChoice(rv).c.kind != RR::Kind::Game) v.push_back(UpItemRenderValue);
+	} else if (RenderChoices().size() > 1) {
+		v.push_back(UpItemRender);
+	}
 	if (OutputChoices().size() > 1 || !NextStartChoice().output.empty()) v.push_back(UpItemOutput);
 	if (HlxBackendOffered()) v.push_back(UpItemHlxBackend);
 	v.push_back(UpItemBack);
@@ -574,7 +878,8 @@ void SaveMenuChoice() {
 	static_assert(std::size(kUpscaler) == static_cast<size_t>(UpscalerKind::Count));
 	const auto  fg  = FrameGen();
 	const char* fgs = fg == FrameGenMode::Off ? "off" : fg == FrameGenMode::Fsr3Dynamic ? "fsr3_dynamic" : "fsr3";
-	// The render (KYTY_UPSCALE_PRESET) and output (KYTY_UPSCALE_OUTPUT) lines come from the next-start choice. Other
+	// The render (KYTY_UPSCALE_PRESET, KYTY_RENDER_RESOLUTION) and output (KYTY_UPSCALE_OUTPUT) lines come from the
+	// rows' choice. Other
 	// lines are kept as they are; so are the upscaler, frame generation and flip rate lines of a title without an
 	// upscaler profile, whose page has no rows for them.
 	const bool             supported = TitleSupported();
@@ -587,7 +892,7 @@ void SaveMenuChoice() {
 			if (l.empty() || l == "\n") continue;
 			if (l.back() != '\n') l += '\n';
 			const std::string key = l.substr(0, l.find('='));
-			if (key == "KYTY_UPSCALE_PRESET" || key == "KYTY_UPSCALE_OUTPUT" || key == "KYTY_HLX_BACKEND") continue;
+			if (key == "KYTY_UPSCALE_PRESET" || key == "KYTY_UPSCALE_OUTPUT" || key == "KYTY_HLX_BACKEND" || key == "KYTY_RENDER_RESOLUTION") continue;
 			if (supported && (key == "KYTY_UPSCALER" || key == "KYTY_FRAMEGEN" || key == "KYTY_FLIP_RATE" ||
 			                  key == "KYTY_UPSCALER_SHARPNESS")) continue;
 			if (key.rfind("KYTY_POSTFX_", 0) == 0 && key != "KYTY_POSTFX_LUT") continue; // (PostFx::SaveLines writes them)
@@ -628,6 +933,9 @@ void SaveMenuChoice() {
 		if (!next.hlx_backend.empty()) {
 			std::fprintf(f, "KYTY_HLX_BACKEND=%s\n", next.hlx_backend.c_str());
 		}
+		if (!next.render.empty()) {
+			std::fprintf(f, "KYTY_RENDER_RESOLUTION=%s\n", next.render.c_str());
+		}
 		std::fputs(PostFx::SaveLines().c_str(), f);
 		if (std::fclose(f) == 0) {
 			std::rename(tmp.c_str(), path);
@@ -639,8 +947,8 @@ void SaveMenuChoice() {
 // the launcher, because the title sizes its frame for them.
 void StepUpscaling(UpscalingItem item, int step) {
 	using namespace NativeUpscaler;
-	if (item == UpItemLiveScale) { // live: the title's reset, not written to the menu file
-		StepLiveScale(step);
+	if (item == UpItemRenderMode || item == UpItemRenderValue) { // written to the menu file, applied now where live
+		StepRenderResolution(item, step);
 		g_revision.fetch_add(1, std::memory_order_acq_rel);
 		return;
 	}
@@ -792,7 +1100,11 @@ void Activate(const MenuState& state) {
 		switch (state.selected) {
 			case ItemResume: SetState({}); break;
 			case ItemMonitoring: StepMonitoring(1); break;
-			case ItemUpscaling: SetState({Page::Upscaling, 0}); break;
+			case ItemUpscaling:
+				// Scale on a mapped table: the game's graphics mode may have changed since the last probe.
+				if (RrWhich() == RrBackend::Table && RrLive(RrBackend::Table)) NativeUpscaler::RenderResolutionReprobe();
+				SetState({Page::Upscaling, 0});
+				break;
 			case ItemGraphics:
 				Loader::GraphicsSettings::RefreshReadbackNow(); // read at the next flip
 				SetState({Page::Graphics, 0});
@@ -1160,20 +1472,24 @@ void DrawGameMenu(vk::Extent2D extent) {
         const auto at    = [&](UpscalingItem it) {
             return static_cast<int>(std::find(items.begin(), items.end(), it) - items.begin());
         };
-        // Render scale (live), render and output resolution (next start), then Back and the selected row's note.
+        // Render resolution (Game / Scale / Fixed, its value and status), or render and output resolution (next start),
+        // then Back and the selected row's note.
         const auto resolution_rows = [&] {
             const NextStart next = NextStartChoice();
-            if (at(UpItemLiveScale) < static_cast<int>(items.size())) {
-                namespace Live = Loader::LiveRenderScale;
-                std::string v  = "Game's TAA only";
-                if (!LiveScaleHlx()) {
-                    const auto size = Live::RenderSize();
-                    v = "< " + LiveScaleName(Live::Scale()) +
-                        (Live::Busy() ? std::string(" (applying)") :
-                         size.first != 0 ? " - " + std::to_string(size.first) + " x " + std::to_string(size.second) : std::string()) +
-                        " >";
+            if (at(UpItemRenderMode) < static_cast<int>(items.size())) {
+                const RrView      rv   = RrViewNow();
+                const RrShown     rs   = RrShownChoice(rv);
+                const std::string mode = rv.unavailable ? std::string("Not available for this version")
+                                                        : std::string("< ") + RR::KindName(rs.c.kind) + " >";
+                row(at(UpItemRenderMode), rv.live ? "Render resolution" : "Render resolution (next start)", mode.c_str());
+                if (at(UpItemRenderValue) < static_cast<int>(items.size())) {
+                    row(at(UpItemRenderValue), rs.c.kind == RR::Kind::Scale ? "Scale" : "Height", RrValueText(rv, rs).c_str());
                 }
-                row(at(UpItemLiveScale), "Render scale (live)", v.c_str());
+                if (const std::string st = RrStatus(rv); !st.empty()) {
+                    ImGui::PushFont(nullptr, 16.0f * scale);
+                    ImGui::TextWrapped("%s", st.c_str());
+                    ImGui::PopFont();
+                }
             }
             if (at(UpItemRender) < static_cast<int>(items.size())) {
                 const std::string v = "< " + RenderChoiceName(next.preset) + " >";
