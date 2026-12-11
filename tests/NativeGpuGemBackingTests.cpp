@@ -202,16 +202,15 @@ int main() {
 		            std::strerror(errno));
 		return 0;
 	}
-	// KYTY_AMM_WINMAP is read once, at the first buffer: on only where the kernel has the window ioctl (case 9).
+	// KYTY_AMM_WINMAP is read once, at the first buffer, and is on by default: 1 where the kernel has the window ioctl
+	// (case 9), 0 elsewhere, so the other cases take the old path explicitly there.
 	bool winmap = false;
 	{
 		Libs::Graphics::NativeGpu::WinMap::Uapi::Query q {};
 		winmap = Libs::Graphics::NativeGpu::WinMap::Windows::Probe(
 		             [probe](unsigned long request, void* arg) { return ::ioctl(probe, request, arg) == -1 ? -errno : 0; }, &q) == 0 &&
 		         q.enabled != 0;
-		if (winmap) {
-			::setenv("KYTY_AMM_WINMAP", "1", 1);
-		}
+		::setenv("KYTY_AMM_WINMAP", winmap ? "1" : "0", 1);
 	}
 	::close(probe);
 

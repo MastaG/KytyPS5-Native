@@ -1016,9 +1016,10 @@ public:
 
 	// ---------------------------------------------------------------------------------------------------------------------
 	// (bc250) KYTY_AMM_WINMAP: direct memory in the extended (AMM) guest range through DRM_IOCTL_AMDGPU_BC250_WINMAP
-	// windows (gemWinMap.h; linux-cachyos-bc250 patch 0044). Off unless KYTY_AMM_WINMAP=1 (CPU and GPU sides) or =2 (GPU
-	// side only), read once. With it on and a kernel that has the ioctl, the range gets windows at startup (EnableWindows,
-	// over the PROT_NONE placeholder: MAP_FIXED replaces it in one step). Then, inside a window:
+	// windows (gemWinMap.h; linux-cachyos-bc250 patch 0044). On by default (unset or 1: CPU and GPU sides; 2: GPU side
+	// only; 0: off), read once. A kernel without the ioctl answers QUERY with an error, "[amm-winmap] off: QUERY failed"
+	// is logged and everything maps as before. With a kernel that has the ioctl, the range gets windows at startup
+	// (EnableWindows, over the PROT_NONE placeholder: MAP_FIXED replaces it in one step). Then, inside a window:
 	//  - a view's CPU piece of an always-valid GTT block is a queued MAP (SKIP_GPU) instead of mmap+mremap+munmap; an
 	//    unmap a queued UNMAP instead of the placeholder mmap; an mprotect a queued MAP with the new protection (UNMAP for
 	//    PROT_NONE; the piece table keeps what to map back);
@@ -1034,7 +1035,10 @@ public:
 	static int WinMapMode() {
 		static const int mode = [] {
 			const char* v = std::getenv("KYTY_AMM_WINMAP");
-			if (v == nullptr || v[0] == '\0' || v[0] == '0') {
+			if (v == nullptr || v[0] == '\0') {
+				return 1; // the default: on where the kernel has the ioctl
+			}
+			if (v[0] == '0') {
 				return 0;
 			}
 			return v[0] == '2' ? 2 : 1;
@@ -1044,7 +1048,7 @@ public:
 	[[nodiscard]] bool WinActive() const { return m_win != nullptr; }
 	[[nodiscard]] const WinMap::Stats* WinStats() const { return m_win != nullptr ? &m_win->stats : nullptr; }
 
-	// Windows over guest range [base, base + size). False (and everything as before) when the switch is off, blocks are
+	// Windows over guest range [base, base + size). False (and everything as before) when KYTY_AMM_WINMAP=0, blocks are
 	// not always-valid GTT buffers, or the kernel has no windows; the reason is logged once.
 	bool EnableWindows(uint64_t base, uint64_t size) {
 		if (WinMapMode() == 0 || m_win != nullptr) {
