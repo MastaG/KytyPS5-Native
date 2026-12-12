@@ -319,7 +319,7 @@ jobs:
             if [ -n "$prev" ] && git rev-parse -q --verify "refs/tags/$prev" > /dev/null; then
               echo "## Changes since $prev"
               echo
-              git log --no-merges --format='- %s (%h)' "$prev..$GITHUB_SHA" | head -n 80
+              git log -n 80 --no-merges --format='- %s (%h)' "$prev..$GITHUB_SHA"
             else
               echo "## Changes"
               echo
