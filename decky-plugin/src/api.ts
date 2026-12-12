@@ -295,8 +295,13 @@ export interface Flags {
   game?: Record<string, string>;
   title_defaults?: Record<string, string>;
   supports?: Record<string, boolean>;
+  // HLX FSR 4's skip list (HelixSR's HLX_FSR_skip.txt): the shader sets ("tiers") it leaves out, those written for
+  // another d3d12core.dll than the HLX prefix's ("stale"), and whether the wrapper in use knows the list.
+  hlx_skip?: { supported: boolean; exists: boolean; tiers: number[]; stale: number[]; d3d12core: number };
 }
 export const getFlags = callable<[titleId: string], Flags | null>("get_flags");
+// Moves the skip list aside (refused while a game runs).
+export const hlxSkipClear = callable<[], Result>("hlx_skip_clear");
 export const setFlag = callable<[titleId: string, name: string, value: string | null], Result>("set_flag");
 // Controller profiles (~/.config/KytyPS5-Native/controllers/<kind>): the plugin's settings of each kind, and how
 // many mapping lines the file has (kept as they are).

@@ -355,7 +355,7 @@ fi
 EXTRA_ARGS=()
 SETUP=$(HDR=$HDR_ARGS HERE=$HERE CONFIG=$CONFIG SHARE=$SHARE TITLE=$TITLE GAME=$GAME EMU=$EMU PRESENT_SET=${#PRESENT_ARGS[@]} \
 	python3 -I - "$PARAM" 2>>"$LOG" <<'PY'
-import filecmp, glob, hashlib, json, os, shlex, shutil, subprocess, sys, zipfile
+import filecmp, glob, hashlib, json, os, shlex, shutil, subprocess, sys, time, zipfile
 E = os.environ
 user_upscaler = E.get('KYTY_UPSCALER', '')  # from the env file: the player's choice, kept as it is
 user_preset = E.get('KYTY_UPSCALE_PRESET', '')  # likewise: the env file's (or the launcher's) render preset
@@ -509,6 +509,53 @@ def hlx_setup():
     export('KYTY_HLX_PROTON', proton, force=True)
     return True
 
+# HLX FSR 4's skip list. HelixSR tries its prebuilt shader sets ("tiers") in order; when the game ends while one is being
+# built, the next start leaves that tier out for good: HLX_FSR_skip.txt next to its DLL, a line "tier <n> d3d12core
+# <bytes>" each, <bytes> the size of the d3d12core.dll (vkd3d-proton) it ran on (HelixSR 3.4.1 README: "delete that file
+# to try it again"). A tier 0 left out costs GTA VI 5.0 -> 10.4 ms a frame (tier 1, 1440p -> 4K). The DLL HLX loads is the
+# prefix's system32 copy (above, from Proton). KYTY_HLX_SKIP_GUARD=1 (default off): lines for another d3d12core.dll (a
+# vkd3d-proton since replaced, which builds everything anew) are dropped, the file kept first as
+# HLX_FSR_skip.txt.bak-<date> (the last 3 kept); lines for the current one stay (HelixSR wrote them after a real failure),
+# as do lines of another form. Either way, a skip list left afterwards is named in the log. HLX FSR 4 Full has none.
+def hlx_skip_guard(home):
+    skip = os.path.join(home, 'dlls/hlx/HLX_FSR_skip.txt')
+    if not os.path.isfile(skip): return
+    try: current = os.path.getsize(os.path.join(home, 'wine-prefix/drive_c/windows/system32/d3d12core.dll'))
+    except OSError: current = None
+    def read():
+        with open(skip, encoding='utf-8', errors='replace') as f: return f.read(1 << 16).splitlines()
+    def entry(line):  # (tier, d3d12core bytes), or None for a line of another form
+        p = line.split()
+        return (int(p[1]), int(p[3])) if len(p) == 4 and p[0] == 'tier' and p[2] == 'd3d12core' and p[1].isdigit() and p[3].isdigit() else None
+    try:
+        lines = read()
+        if E.get('KYTY_HLX_SKIP_GUARD') == '1' and current is not None:
+            keep = [l for l in lines if (entry(l) or (0, current))[1] == current]
+            if len(keep) != len(lines):
+                bak = skip + time.strftime('.bak-%Y%m%d-%H%M%S')
+                shutil.copy2(skip, bak)
+                for old in sorted(glob.glob(glob.escape(skip) + '.bak-' + '[0-9]' * 8 + '-' + '[0-9]' * 6))[:-3]: os.remove(old)
+                gone = sorted({entry(l)[0] for l in lines if l not in keep})
+                if any(l.strip() for l in keep):
+                    with open(skip + '.new', 'w', encoding='utf-8') as f: f.write(''.join(l + '\n' for l in keep))
+                    os.replace(skip + '.new', skip)
+                else:
+                    os.remove(skip)
+                print('kytyps5-run: HLX FSR 4 skip list: tier %s dropped, written for another d3d12core.dll than this one (%d bytes); '
+                      'the file was kept as %s (KYTY_HLX_SKIP_GUARD)' % (', '.join(map(str, gone)), current, os.path.basename(bak)), file=sys.stderr)
+        if not os.path.isfile(skip): return
+        found = [e for e in map(entry, read()) if e]
+    except OSError as e:
+        print('kytyps5-run: HLX FSR 4 skip list %s not read (%s)' % (skip, e), file=sys.stderr)
+        return
+    tiers = sorted({t for t, _ in found})
+    stale = sorted({t for t, b in found if current is not None and b != current})
+    print('kytyps5-run: HLX FSR 4 skips tier %s (HLX_FSR_skip.txt; d3d12core %s, this one %s)%s: Decky\'s Clear skip list, or deleting '
+          'the file, lets it try them again' % (', '.join(map(str, tiers)) or 'none',
+                                                 ', '.join(map(str, sorted({b for _, b in found}))) or '?', current if current is not None else '?',
+                                                 '; tier %s for another d3d12core.dll (KYTY_HLX_SKIP_GUARD=1 drops those)' % ', '.join(map(str, stale))
+                                                 if stale else ''), file=sys.stderr)
+
 dirs = [os.path.join(here, 'title-profiles'), '/usr/share/kytyps5-native/title-profiles']
 shipped = None
 if not E.get('KYTY_UPSCALER_PROFILE'):
@@ -591,6 +638,8 @@ try:
             k, eq, v = line.split('#', 1)[0].strip().partition('=')
             if eq and k.isidentifier() and k.isascii() and k not in OWN: export(k, v.strip())
 except OSError: pass
+# HLX FSR 4's skip list (hlx_skip_guard): after env-default, which may hold KYTY_HLX_SKIP_GUARD; before the helper starts.
+if E.get('KYTY_HLX_HOME'): hlx_skip_guard(E['KYTY_HLX_HOME'])
 
 # HDR: the composite HLX hands its output to is the profile's SDR one (upscale_composite); a title's HDR output
 # pass is another shader. Without one in the profile (upscale_composite.hdr) the game keeps its own TAA and size.
