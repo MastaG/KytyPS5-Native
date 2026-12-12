@@ -1536,8 +1536,12 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
 // queued with that copy, behind the frame's own work, and not at the vblank behind whatever the title queued since.
 // Present hands the image over at the flip's vblank. Nothing is acquired that could block.
 void Presenter::Impl::RenderAhead(Frame& frame) {
-	if (FrameGen::Enabled()) {
-		return; // (see DrawWanted: not drawn ahead, so not queued for it either)
+	// (bc250) While frame generation is on, or still holds real frames after it went off, every frame goes the whole
+	// way through Present: which frame a vblank shows (a generated one, the real one a vblank later, Dynamic's ticks)
+	// is decided there, and images held ahead next to the ones frame generation acquires could exhaust the swapchain.
+	// The copy ahead (FlipQueue::PrepareAhead) still serves frame generation: it is the real frame it works from.
+	if (FrameGen::Enabled() || fg_real != nullptr || !fg_reals.empty()) {
+		return;
 	}
 	wanted.push_back({&frame, frame.serial});
 	DrawWanted();
@@ -1545,6 +1549,10 @@ void Presenter::Impl::RenderAhead(Frame& frame) {
 
 void Presenter::Impl::DrawWanted() {
 	while (!wanted.empty()) {
+		if (FrameGen::Enabled() || fg_real != nullptr || !fg_reals.empty()) {
+			wanted.clear(); // (bc250) frame generation came on meanwhile (see RenderAhead)
+			return;
+		}
 		Frame& frame = *wanted.front().frame;
 		if (!frame.busy || frame.serial != wanted.front().serial) {
 			wanted.pop_front(); // its flip is gone
@@ -1552,10 +1560,9 @@ void Presenter::Impl::DrawWanted() {
 		}
 		const auto visual = GetSystemOverlayVisualState();
 		// An animating overlay is drawn at its vblank; a direct flip, a resize and a colour space change go the
-		// whole way through Present. So does frame generation: a flip's vblank then shows a generated frame or one
-		// from its own queue (TryFrameGen, DynamicTick), not this frame, and an image drawn ahead would be wasted.
+		// whole way through Present (frame generation is handled above).
 		if (direct != nullptr || visual.active || frame.blank || !swapchain.Exists() || swapchain.ImageCount() == 0 ||
-		    FrameGen::Enabled() || swapchain.HdrChanges(frame.IsHdr()) || swapchain.NeedsResize()) {
+		    swapchain.HdrChanges(frame.IsHdr()) || swapchain.NeedsResize()) {
 			return;
 		}
 		const auto stale = std::find_if(ahead.begin(), ahead.end(), Stale);

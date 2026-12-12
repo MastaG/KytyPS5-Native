@@ -351,8 +351,6 @@ struct Pm4TranslateStats {
 	uint32_t interrupts_gpu    = 0; // and those the GPU raises where they run (SetGuestInterruptsOnGpu)
 	uint32_t waits_native      = 0; // native labels: guest waits passed through (an earlier GPU write satisfies them)
 	uint32_t label_wb_stripped = 0; // label releases whose added write-backs a wait of the same buffer took off
-	uint32_t label_wb_learned  = 0; // label releases sent without them because a GPU wait of another buffer or queue
-	                                // was seen on the label before (KYTY_NATIVE_GPU_LABEL_WB=3)
 	uint32_t label_wb_late     = 0; // releases left as written whose wait did not take the write-backs off: sent behind it
 	uint32_t waits_split       = 0; // native labels: guest waits the IB is cut at (no known writer yet)
 	uint32_t dma_data          = 0; // IT_DMA_DATA memory/immediate -> memory passed through
@@ -582,9 +580,6 @@ void SetCpShadowValidation(uint64_t va);
 // Whether the packet check lets MEM_SEMAPHORE (0x39) through: only for KYTY_NATIVE_GPU_MEM_SEMAPHORE=asis, the research
 // pass-through. The stock CP turns it into a hardware semaphore request that took the whole board down (2.11).
 void SetMemSemaphoreValidation(bool asis);
-// How many labels the translators have seen a GPU wait of another buffer or queue on (KYTY_NATIVE_GPU_LABEL_WB=3 sends
-// their releases without the added write-backs).
-uint32_t GpuWaitedLabelCount();
 
 // A piece of a gfx ring's batch as CP shadowing sees it (Shadow::AppendBatch).
 struct CpShadowPiece {
@@ -1220,14 +1215,39 @@ public:
 	// with KYTY_NATIVE_GPU_KFD_CU_CLAMP: the kernel sizes a queue's wave save area by the CUs it found
 	// at init (24 on the BC-250), and waves on the CUs enabled after it would overflow it.
 	void SetComputeCuClamp(const std::array<uint32_t, 4>& masks) { m_cu_clamp = masks; }
+	// KYTY_NATIVE_GPU_LOG_CU_REGS=1: each distinct value a title writes to COMPUTE_RESOURCE_LIMITS (0x215) or
+	// COMPUTE_STATIC_THREAD_MGMT_SE0..3 (0x216-0x21a) is printed once (at most 64 lines), with the translator's name.
+	void NoteCuReg(uint32_t offset, uint32_t value) const {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_LOG_CU_REGS");
+			return v != nullptr && v[0] != '\0' && v[0] != '0';
+		}();
+		if (!on) {
+			return;
+		}
+		static std::mutex                         m;
+		static std::set<std::pair<uint32_t, uint32_t>> seen;
+		std::lock_guard                           lock(m);
+		if (seen.size() < 64 && seen.insert({offset, value}).second) {
+			std::fprintf(stderr, "native cu regs: %s writes SH 0x%03x = 0x%08x\n", m_cu_clamp_name, offset, value);
+		}
+	}
+	void SetCuClampName(const char* name) { m_cu_clamp_name = name; }
 	[[nodiscard]] uint32_t PatchSh(uint32_t offset, uint32_t value) const {
 		static constexpr uint32_t kSe[4] = {0x216, 0x217, 0x219, 0x21a};
-		if (offset < kSe[0] || offset > kSe[3]) {
+		if (offset < 0x215u || offset > kSe[3]) {
 			return value; // every other SH register: one compare per write
+		}
+		NoteCuReg(offset, value);
+		if (offset == 0x215u) {
+			return value; // COMPUTE_RESOURCE_LIMITS: only noted
 		}
 		for (uint32_t i = 0; i < 4; i++) {
 			if (offset == kSe[i] && m_cu_clamp[i] != 0) {
-				return value & m_cu_clamp[i];
+				// A mask naming only CUs outside the clamp would leave none: the clamp's own CUs then (a dispatch with
+				// no CU never finishes).
+				const uint32_t v = value & m_cu_clamp[i];
+				return v != 0 || value == 0 ? v : m_cu_clamp[i];
 			}
 		}
 		return value;
@@ -1677,6 +1697,7 @@ private:
 	bool                         m_drop_refused = false;
 	std::set<uint32_t>           m_dropped_seen;
 	std::array<uint32_t, 4>      m_cu_clamp {};
+	const char*                  m_cu_clamp_name = "translator";
 	std::vector<std::pair<uint64_t, uint64_t>> m_display_ranges; // AddDisplayRange
 	uint64_t                     m_display_copy_shader = 0;       // SetDisplayCopies
 	DisplayCopiesFn              m_display_copies_fn   = nullptr;

@@ -1935,11 +1935,9 @@ public:
 		m_verbatim_runs += result.stats.verbatim_runs;
 		m_labels_native += result.stats.labels_native;
 		m_label_wb_stripped += result.stats.label_wb_stripped;
-		m_label_wb_learned += result.stats.label_wb_learned;
 		m_label_wb_late += result.stats.label_wb_late;
 		m_lw_labels.fetch_add(result.stats.labels_native, std::memory_order_relaxed);
 		m_lw_same.fetch_add(result.stats.label_wb_stripped, std::memory_order_relaxed);
-		m_lw_learned.fetch_add(result.stats.label_wb_learned, std::memory_order_relaxed);
 		m_write_data_dw += result.stats.write_data_dw;
 		m_direct_ib2 += result.stats.direct_ib2;
 		m_direct_dw += result.stats.direct_dw;
@@ -3626,13 +3624,13 @@ public:
 					c = {};
 				}
 				std::fprintf(stderr,
-				             "native shadow: GPU label writes per flip: %.0f (%.0f releases without the added write-back, %.0f more for a GPU "
-				             "wait of another buffer or queue, %.2f given it behind their wait), %.0f dwords of WRITE_DATA\n",
+				             "native shadow: GPU label writes per flip: %.0f (%.0f releases without the added write-back, %.2f given it behind "
+				             "their wait), %.0f dwords of WRITE_DATA\n",
 				             static_cast<double>(m_labels_native) / m_flips, static_cast<double>(m_label_wb_stripped) / m_flips,
-				             static_cast<double>(m_label_wb_learned) / m_flips, static_cast<double>(m_label_wb_late) / m_flips,
+				             static_cast<double>(m_label_wb_late) / m_flips,
 				             static_cast<double>(m_write_data_dw) / m_flips);
 				m_verbatim_dw = m_total_dw = m_verbatim_runs = 0;
-				m_labels_native = m_write_data_dw = m_label_wb_stripped = m_label_wb_learned = m_label_wb_late = 0;
+				m_labels_native = m_write_data_dw = m_label_wb_stripped = m_label_wb_late = 0;
 				if (m_direct_min_dw != 0) {
 					std::fprintf(stderr, "native shadow: direct runs per flip: %.0f IB2 calls, %.0f dwords run in place\n",
 					             static_cast<double>(m_direct_ib2) / m_flips, static_cast<double>(m_direct_dw) / m_flips);
@@ -6040,7 +6038,15 @@ private:
 		const bool  clamp     = clamp_env != nullptr && clamp_env[0] != '\0'
 		                            ? clamp_env[0] != '0'
 		                            : !no_save && !KfdQueue::SaveAreaCoversLateCus(m_gem->KfdGpuId());
-		if (!clamp) {
+		if (const uint32_t n = KfdQueue::AcbCusPerSh(); n != 0) {
+			// Experiment: the title's own COMPUTE_STATIC_THREAD_MGMT_SE* writes ANDed with N CUs per SH (both SHs of
+			// SE0/SE1; the masks are logical, the k-th active CU), the queues' default set by KfdQueue::ApplyAcbCuCap.
+			const uint32_t sh   = (1u << n) - 1u;
+			const uint32_t word = sh | (sh << 16u);
+			m_acb_translator.SetComputeCuClamp({word, word, 0u, 0u});
+			std::fprintf(stderr, "native shadow: ACBs capped to %u CUs per shader array (KYTY_NATIVE_GPU_ACB_CUS_PER_SH), mask 0x%08x\n",
+			             n, word);
+		} else if (!clamp) {
 			std::fprintf(stderr, "native shadow: ACBs on every CU (%s)\n",
 			             no_save ? "KFD drains preempted queues, cwsr_enable=0" : "KFD's wave save areas hold them all");
 		} else {
@@ -6579,15 +6585,13 @@ private:
 		              StreamRehead(), StreamSlotRelease(), us_avg(lf.ns_waited, lf.waited), static_cast<double>(lf.max_waited_ns) / 1e3,
 		              us_avg(lf.ns_immediate, lf_immediate), static_cast<double>(lf.max_immediate_ns) / 1e3);
 		Common::Live::Stat(line);
-		// KYTY_NATIVE_GPU_LABEL_WB's effect, for an A/B within one session: the GPU label writes of the window, the
-		// releases a wait of the same buffer took the added write-backs off, those sent without them for a GPU wait of
-		// another buffer or queue seen before (mode 3), and how many such labels are known.
+		// KYTY_NATIVE_GPU_LABEL_WB's effect, for an A/B within one session: the GPU label writes of the window and the
+		// releases a wait of the same buffer took the added write-backs off.
 		std::snprintf(line, sizeof(line),
-		              "[labels] window=%.1fs label_wb=%d writes=%llu wb_off_same_buffer=%llu wb_off_learned=%llu learned_labels=%u", secs,
+		              "[labels] window=%.1fs label_wb=%d writes=%llu wb_off_same_buffer=%llu", secs,
 		              Common::Live::Lookup("KYTY_NATIVE_GPU_LABEL_WB", 2),
 		              static_cast<unsigned long long>(m_lw_labels.exchange(0, std::memory_order_relaxed)),
-		              static_cast<unsigned long long>(m_lw_same.exchange(0, std::memory_order_relaxed)),
-		              static_cast<unsigned long long>(m_lw_learned.exchange(0, std::memory_order_relaxed)), GpuWaitedLabelCount());
+		              static_cast<unsigned long long>(m_lw_same.exchange(0, std::memory_order_relaxed)));
 		Common::Live::Stat(line);
 #endif
 	}
@@ -8938,10 +8942,9 @@ private:
 	uint64_t                m_labels_native = 0; // Pm4TranslateStats::labels_native and write_data_dw, same flips
 	uint64_t                m_write_data_dw = 0;
 	uint64_t                m_label_wb_stripped = 0; // Pm4TranslateStats::label_wb_stripped, same flips
-	uint64_t                m_label_wb_learned  = 0; // Pm4TranslateStats::label_wb_learned, same flips
 	uint64_t                m_label_wb_late     = 0; // Pm4TranslateStats::label_wb_late, same flips
-	// labels_native, label_wb_stripped and label_wb_learned for live.log's [labels] line (ReportStreamLocked, every 10 s).
-	std::atomic<uint64_t> m_lw_labels {0}, m_lw_same {0}, m_lw_learned {0};
+	// labels_native and label_wb_stripped for live.log's [labels] line (ReportStreamLocked, every 10 s).
+	std::atomic<uint64_t> m_lw_labels {0}, m_lw_same {0};
 	uint64_t                m_bench_count   = 0; // KYTY_NATIVE_GPU_TRANSLATE_BENCH
 	// KYTY_NATIVE_GPU_AUDIT (AuditOn), summed since the start: the translators' audit by queue kind (0 DCBs of guest
 	// queue 0, 1 ACBs, 2 the AGR queue's DCBs), what refused buffers (by kind, RefuseWhy and opcode, the first two of

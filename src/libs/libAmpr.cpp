@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <optional>
 #include <filesystem>
 #include <functional>
 #include <limits>
@@ -1221,7 +1222,13 @@ static bool ValidateAmmMapArgs(uint64_t va, uint64_t size) {
 static int KYTY_SYSV_ABI AmmCommandBufferConstructor(void* command_buffer) {
 	PRINT_NAME();
 
-	(void)command_buffer;
+	if (command_buffer == nullptr) {
+		return OK;
+	}
+	// (#61) A buffer constructed where an earlier one lived starts without the earlier one's commands.
+	const auto       command_buffer_addr = reinterpret_cast<uint64_t>(command_buffer);
+	std::scoped_lock lock(g_command_buffer_mutex);
+	EraseCommandBufferStateLocked(command_buffer_addr);
 	return OK;
 }
 
@@ -1826,6 +1833,14 @@ public:
 	static constexpr uint64_t kMaxPendingBytes = 64ull * 1024 * 1024;
 
 	const Submission* m_va_batch_sub = nullptr; // (bc250) the submission whose VA batch is open on this worker
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
+	// (#61, KYTY_AMM_VA_BATCH=1, off by default) A submission's consecutive map commands wait once for their page-table updates, at the
+	// end of the run (at most kMaxAmmDefer of them), instead of once each: opened and closed like the VA batch above.
+	static constexpr uint32_t                                         kMaxAmmDefer = 64;
+	std::optional<Libs::Graphics::NativeGpu::GemBacking::DeferVaSync> m_va_defer;
+	const Submission*                                                 m_va_defer_sub = nullptr;
+	uint32_t                                                          m_va_defer_n   = 0;
+#endif
 	CommandEngine(Engine engine, size_t priorities, uint32_t workers):
 	    m_engine(engine), m_queues(priorities), m_pieces(priorities), m_timing(priorities) {
 		for (uint32_t i = 0; i < workers; i++) {
@@ -2512,6 +2527,16 @@ private:
 				LibKernel::Memory::GpuVaBatchEnd();
 				lock.lock();
 			}
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
+			if (m_va_defer_sub != nullptr &&
+			    (barrier != m_va_defer_sub ||
+			     !std::holds_alternative<CommandBufferState::AmmMapCommand>(barrier->commands[barrier->cursor].data))) {
+				m_va_defer_sub = nullptr;
+				lock.unlock();
+				m_va_defer.reset();
+				lock.lock();
+			}
+#endif
 			if (barrier != nullptr) {
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
 				// KYTY_AMM_VA_BATCH=1 (dev c955d5b0; off by default here): up to 64 consecutive map commands of the submission
@@ -2610,10 +2635,23 @@ private:
 				if (va_batch) {
 					LibKernel::Memory::GpuVaBatchBegin();
 				}
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
+				if (va_batch && !m_va_defer) {
+					m_va_defer.emplace(LibKernel::Memory::GetGemBacking());
+					m_va_defer_n = 0;
+				}
+#endif
 				const int result = ExecuteCommand(command);
 				if (va_batch && (!va_batch_more || result != OK)) {
 					LibKernel::Memory::GpuVaBatchEnd();
 				}
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
+				// The run's updates are in the page tables before the submission can complete or anything else runs.
+				const bool va_defer_open = va_batch && va_batch_more && result == OK && ++m_va_defer_n < kMaxAmmDefer;
+				if (m_va_defer && !va_defer_open) {
+					m_va_defer.reset();
+				}
+#endif
 				const bool va_batch_open = va_batch && va_batch_more && result == OK && LibKernel::Memory::GpuVaBatchOpen();
 				const double ended = profile_map ? NowSeconds() : 0.0;
 				LogCommand(command, result, barrier->priority);
@@ -2631,6 +2669,9 @@ private:
 				}
                 DiagStage(*barrier,0);
 				m_va_batch_sub = va_batch_open ? barrier : nullptr;
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
+				m_va_defer_sub = m_va_defer ? barrier : nullptr;
+#endif
 				barrier->busy = false;
 				if (result != OK) {
 					Fail(*barrier, barrier->cursor, result);

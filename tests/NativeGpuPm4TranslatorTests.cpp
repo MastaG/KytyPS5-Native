@@ -25,7 +25,6 @@ using Libs::Graphics::NativeGpu::LodStatsHandoff;
 using Libs::Graphics::NativeGpu::LodStatsMode;
 using Libs::Graphics::NativeGpu::ParseLodStatsMode;
 using Libs::Graphics::NativeGpu::Pm4TranslateResult;
-using Libs::Graphics::NativeGpu::GpuWaitedLabelCount;
 using Libs::Graphics::NativeGpu::ComputeRingForQueue;
 using Libs::Graphics::NativeGpu::FlattenIndirectBuffers;
 using Libs::Graphics::NativeGpu::NativeIbKind;
@@ -336,6 +335,26 @@ void TestComputeCuClamp() {
 			seen = true;
 			Check(p.body[1] == 0x003f003fu && p.body[2] == 0x003f003fu && p.body[3] == 0xffffffffu,
 			      "CU masks ANDed with the clamp, other registers untouched");
+		}
+	}
+	Check(seen, "the SET_SH_REG passes through");
+}
+
+void TestComputeCuClampNeverEmpty() {
+	Pm4Translator t;
+	t.SetComputeCuClamp({0x003f003fu, 0x003f003fu, 0u, 0u});
+	std::vector<uint32_t> dcb;
+	// SE0 names only CUs above the clamp (would leave none), SE1 overlaps it; RESOURCE_LIMITS (0x215) is only noted.
+	Append(dcb, IT_SET_SH_REG, {0x215u, 0x12345678u, 0xff00ff00u, 0x00ff00ffu}, true);
+	auto r = t.Translate(dcb);
+	Check(r.ok, "clamped DCB translates");
+	bool seen = false;
+	for (const auto& p: Decode(r.ib)) {
+		if (p.op == IT_SET_SH_REG && p.body.size() == 4 && p.body[0] == 0x215u) {
+			seen = true;
+			Check(p.body[1] == 0x12345678u, "COMPUTE_RESOURCE_LIMITS untouched");
+			Check(p.body[2] == 0x003f003fu, "a mask outside the clamp gets the clamp's CUs, not none");
+			Check(p.body[3] == 0x003f003fu, "an overlapping mask is ANDed");
 		}
 	}
 	Check(seen, "the SET_SH_REG passes through");
@@ -3125,60 +3144,6 @@ void TestLabelWriteBackOnlyForCpu() {
 	Check(ra < pkts.size() && (pkts[ra].body[0] & wb) == 0u && (pkts[ra].body[0] & 0x3fu) == 0x28u,
 	      "the GPU-waited label keeps the guest's event without write-backs");
 	Check(rb < pkts.size() && (pkts[rb].body[0] & wb) == wb, "the label nobody here waits on keeps the write-backs");
-}
-
-void TestLabelWriteBackLearned() {
-	// KYTY_NATIVE_GPU_LABEL_WB=3: a label a GPU wait of another buffer was seen on is a GPU-to-GPU sync, so its later
-	// releases go without the added write-backs from the start. Mode 2 keeps them there (only a wait of the same buffer
-	// takes them off), and a label nobody waited on keeps them in both modes. The learned labels are process-wide, so
-	// mode 3 runs first, before the wait has been seen. The suite runs every case once per translator switch
-	// combination (RunAllCases), so each run takes a pair of labels no earlier run's wait was seen on.
-	static uint32_t       fresh[16][4] = {};
-	static uint32_t       run          = 0;
-	Check(run < std::size(fresh), "TestLabelWriteBackLearned has labels of its own for this run");
-	const uint64_t        a     = reinterpret_cast<uint64_t>(&fresh[run][0]);
-	const uint64_t        b     = reinterpret_cast<uint64_t>(&fresh[run][2]);
-	run++;
-	constexpr uint32_t    wb    = (1u << 12u) | (1u << 21u);
-	std::vector<uint32_t> releases; // both labels; nobody in this buffer waits on them
-	Append(releases, IT_DISPATCH_DIRECT, {1u, 1u, 1u, 1u}, false);
-	AppendReleaseMarker(releases, 1, 0, a, 1, 0);
-	AppendReleaseMarker(releases, 1, 0, b, 1, 0);
-	std::vector<uint32_t> waiter; // the GPU waits on `a`, which an earlier buffer writes
-	AppendWait(waiter, a, 1);
-	Append(waiter, IT_DISPATCH_DIRECT, {2u, 1u, 1u, 1u}, false);
-	const auto event_of = [](const Pm4TranslateResult& r, uint64_t addr) -> uint32_t {
-		const auto pkts = Decode(r.ib);
-		const auto at   = IndexOf(pkts, [&](const Packet& p) {
-			return p.op == 0x49u && p.body[1] == (1u << 29u) && p.body[2] == static_cast<uint32_t>(addr) && p.body[4] == 1u;
-		});
-		return at < pkts.size() ? pkts[at].body[0] : 0u;
-	};
-	for (const int mode: {3, 2}) {
-		Pm4Translator t;
-		TestOracle    o;
-		o.plan = LabelOracle::Plan::Native;
-		t.SetNativeLabels(&o, kTrackerVa);
-		t.SetFenceAddress(kFenceVa);
-		t.SetLabelWriteBackMode(mode);
-		const uint32_t known = GpuWaitedLabelCount();
-		if (mode == 3) {
-			auto first = t.Translate(releases);
-			Check(first.ok && first.stats.label_wb_learned == 0 && (event_of(first, a) & wb) == wb && (event_of(first, b) & wb) == wb,
-			      "before any wait both labels keep the write-backs");
-		}
-		auto w = t.Translate(waiter);
-		Check(w.ok && w.stats.waits_native == 1, "the wait on another buffer's label runs on the GPU");
-		Check(mode != 3 || GpuWaitedLabelCount() == known + 1u, "the waited label is learned");
-		auto later = t.Translate(releases);
-		Check(later.ok && (event_of(later, b) & wb) == wb, "the label nobody waited on keeps the write-backs");
-		if (mode == 3) {
-			Check(later.stats.label_wb_learned == 1 && (event_of(later, a) & wb) == 0u && (event_of(later, a) & 0x3fu) == 0x28u,
-			      "mode 3: the learned label's release keeps the guest's event without write-backs");
-		} else {
-			Check(later.stats.label_wb_learned == 0 && (event_of(later, a) & wb) == wb, "mode 2: the learned label keeps them");
-		}
-	}
 }
 
 // KYTY_NATIVE_GPU_LABEL_AHEAD=1: the title's own release whose label the same buffer waits on stays as the title
@@ -8260,6 +8225,7 @@ void RunAllCases() {
 	TestIndirectContextExpansion();
 	TestIndirectShComputeBit();
 	TestComputeCuClamp();
+	TestComputeCuClampNeverEmpty();
 	TestUconfigWhitelist();
 	TestUconfigProbed();
 	TestIndirectTablesVerbatim();
@@ -8323,7 +8289,6 @@ void RunAllCases() {
 	TestGpuTimestamp();
 	TestLabelsGpuOnly();
 	TestLabelWriteBackOnlyForCpu();
-	TestLabelWriteBackLearned();
 	TestWaitedLabelAsWritten();
 	TestPlanRingWait();
 	TestComputeRingForQueue();
