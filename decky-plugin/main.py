@@ -82,7 +82,8 @@ RENDER_RES_MODE_MARK = b"render mode table: %s, KYTY_RENDER_RESOLUTION="
 RENDER_RES_BOUNDS = ("PPSA07631", "01.005.002")
 RENDER_RES_BOUNDS_MARK = b"render drs bounds: Saros 01.005.002"
 # Astro Bot 01.019.000: its own Fixed Resolution setting holds one of its tiers, live (loader/renderFixedTier.h);
-# Fixed only, 2160 / 1872 / 1368 (the PS5's gameplay cap).
+# Fixed only, 2160 / 1872 / 1368 (the PS5's gameplay cap). A Kyty with the resize mark also offers the heights between
+# them (tier 3 resized at start), RENDER_RES_TIER_OFFERED.
 RENDER_RES_TIER = ("PPSA21564", "01.019.000")
 RENDER_RES_TIER_MARK = b"render fixed tier: Astro Bot 01.019.000"
 RENDER_RES_TIER_HEIGHTS = (2160, 1872, 1368)
@@ -90,6 +91,8 @@ RENDER_RES_TIER_HEIGHTS = (2160, 1872, 1368)
 AMM_WINMAP_MARK = b"[amm-winmap] on: "
 # A kyty_emulator that writes KYTY_STATUS_SHM (flip intervals for the USB status panel) has this log line.
 STATUS_SHM_MARK = b"status shm: flip intervals in "
+RENDER_RES_TIER_RESIZE_MARK = b"render fixed tier: tier 3 resized to"
+RENDER_RES_TIER_OFFERED = (2160, 1872, 1800, 1656, 1440, 1368, 1296, 1080, 720)
 # MastaG's kytyps5-native-git package (pacman, bc250-emulators): the program in /usr/lib/kytyps5-native,
 # run through /usr/bin/kytyps5-run, which copies it to ~/.local/share/KytyPS5-Native/package and runs it
 # there. pacman updates it.
@@ -1727,8 +1730,9 @@ def _render_resolution(tid, version, defaults, menu, env):
         "rr": value if _render_res_ok(value) else "default",
         "rr_scales": ([p for p in RENDER_RES_SCALES if p <= max_scale] if backend == "mode" else list(RENDER_RES_SCALES)
                       if backend == "bounds" else [] if backend == "tier" else [p for p in RENDER_RES_SCALES if p <= 100]),
-        "rr_heights": (list(RENDER_RES_STEP_OFFERED) if backend == "step" else list(RENDER_RES_TIER_HEIGHTS) if backend == "tier"
-                       else [h for h in RENDER_RES_HEIGHTS if not gta or h <= 1440]),
+        "rr_heights": (list(RENDER_RES_STEP_OFFERED) if backend == "step"
+                       else list(RENDER_RES_TIER_OFFERED if _binary_has(_emulator(), RENDER_RES_TIER_RESIZE_MARK) else RENDER_RES_TIER_HEIGHTS)
+                       if backend == "tier" else [h for h in RENDER_RES_HEIGHTS if not gta or h <= 1440]),
         "rr_ps5": 1440 if gta else own_h if backend == "mode" else 1296 if backend == "bounds" else 1368 if backend == "tier" else 0,
         "rr_drs": backend in ("table", "step", "bounds"),
         "rr_default": preset,

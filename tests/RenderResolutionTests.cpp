@@ -185,13 +185,23 @@ int main() {
 		CHECK(h % 8 == 0 && ModeTableWidth(h) % 8 == 0 && h >= 720 && h <= 2160);
 	}
 
-	// Astro Bot 01.019.000's tiers: Fixed holds the largest tier not above the height, else tier 2.
-	CHECK(TierFor(2160) == 4 && TierFor(1872) == 3 && TierFor(1368) == 2);
-	CHECK(TierFor(1800) == 2 && TierFor(1900) == 3 && TierFor(1440) == 2 && TierFor(720) == 2 && TierFor(4000) == 4);
+	// Astro Bot 01.019.000's tiers: its own three live; the heights between them resize tier 3 at start.
+	CHECK(TierNow(2160, 0) == 4 && TierNow(1872, 0) == 3 && TierNow(1368, 0) == 2);
+	CHECK(TierNow(1800, 0) == -1 && TierNow(1440, 0) == -1 && TierNow(4000, 0) == -1);
+	CHECK(TierNow(1440, 1440) == 3 && TierNow(1872, 1440) == -1 && TierNow(1800, 1440) == -1 && TierNow(2160, 1440) == 4 &&
+	      TierNow(1368, 1440) == 2);
 	CHECK(TierWidth(4) == 3840 && TierHeight(3) == 1872 && TierWidth(2) == 2432 && TierHeight(5) == 0 && TierWidth(-1) == 0);
-	for (int h: kTierHeights) {
+	CHECK(TierWidth(3, 1656) == 2944 && TierHeight(3, 1656) == 1656 && TierWidth(4, 1656) == 3840 && TierHeight(2, 1656) == 1368);
+	CHECK(TierPatchFor(Choice {Kind::Fixed, 1440}) == 1440 && TierPatchFor(Choice {Kind::Fixed, 1872}) == 0 &&
+	      TierPatchFor(Choice {Kind::Fixed, 2160}) == 0 && TierPatchFor(Choice {Kind::Scale, 80}) == 0 &&
+	      TierPatchFor(Choice {Kind::Game, 0}) == 0);
+	for (int h: kTierOffered) {
 		CHECK(Parse(Key(Choice {Kind::Fixed, h}).c_str()) == (Choice {Kind::Fixed, h}));
-		CHECK(TierHeight(TierFor(h)) == h);
+		// Every offered height is held in a run started with it: a tier of its own, or tier 3 resized.
+		CHECK(TierHeight(TierNow(h, TierPatchFor(Choice {Kind::Fixed, h})), TierPatchFor(Choice {Kind::Fixed, h})) == h);
+	}
+	for (int h: kTierPatchHeights) { // 16:9, whole half and quarter sizes like the game's own rows (W % 128, H % 72)
+		CHECK(h * 16 % 9 == 0 && TierWidth(3, h) % 128 == 0 && h % 72 == 0 && h < 2160);
 	}
 
 	// Saros 01.005.002's dynamic-resolution bounds (percent of the 2160 output; the game's 41.666 .. 60).

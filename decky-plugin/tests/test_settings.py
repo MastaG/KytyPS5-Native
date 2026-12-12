@@ -453,6 +453,13 @@ class Launch(unittest.TestCase):
                          ("tier", True, [], [2160, 1872, 1368], 1368, False))
         self.assertTrue(run(p.set_render_resolution("PPSA21564", "fixed:1368"))["ok"])
         self.assertEqual(main._launch_settings("PPSA21564", "01.019.000")["rr"], "fixed:1368")
+        # A Kyty that resizes tier 3 at start: the heights between the tiers too; 1440 is a valid value.
+        with open(emu, "ab") as f:
+            f.write(b"\0" + main.RENDER_RES_TIER_RESIZE_MARK + b" %dx%d\0")
+        s = main._launch_settings("PPSA21564", "01.019.000")
+        self.assertEqual(s["rr_heights"], [2160, 1872, 1800, 1656, 1440, 1368, 1296, 1080, 720])
+        self.assertTrue(run(p.set_render_resolution("PPSA21564", "fixed:1440"))["ok"])
+        self.assertEqual(main._launch_settings("PPSA21564", "01.019.000")["rr"], "fixed:1440")
         self.put("env/PPSA21564", "KYTY_RENDER_FIXED_TIER=0\n")
         self.assertEqual(main._launch_settings("PPSA21564", "01.019.000")["rr_backend"], "")
 
