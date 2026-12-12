@@ -521,7 +521,7 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
     const gt7 = mode && game.title_id === "PPSA01317";
     // Saros 01.005.002: Unreal Engine's dynamic-resolution bounds (900p .. 1296p on a PS5), live.
     const bounds = game.rr_backend === "bounds";
-    // Astro Bot 01.019.000: its own Fixed Resolution setting, its tiers; no Scale.
+    // Astro Bot 01.019.000: its own Fixed Resolution setting, its tiers (and tier 3 resized at start); no Scale.
     const tier = game.rr_backend === "tier";
     const hlx = upNext !== "game";
     const [kind, n]: [string, number] =
@@ -577,8 +577,9 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
               ? "The game's resolution is dynamic (900p to 1296p on a PS5): Fixed sets the upper limit, Scale moves both " +
                 "limits. Above 1296p the game allocates larger render buffers once. "
               : tier
-              ? "Game: the game's own dynamic resolution (up to 1368p in a level on a PS5). Fixed: one of the game's render " +
-                "sizes in every scene (its own Fixed Resolution setting). "
+              ? "Game: the game's own dynamic resolution (up to 1368p in a level on a PS5). Fixed: one render size in every " +
+                "scene (the game's own Fixed Resolution setting). 2160, 1872 and 1368p are the game's own sizes; the sizes " +
+                "between them resize one of them when the game starts (in the Home menu: from the next start). "
               : step
               ? "The game's resolution is dynamic within its graphics mode's range: Scale and Fixed hold one step of it, " +
                 "the mode's nearest height not above the one chosen (one of its modes reaches 1440p at most). "

@@ -240,7 +240,8 @@ std::string OutputChoiceName(const std::string& h) {
 // - Saros 01.005.002 (loader/renderDrsBounds.h): Unreal Engine's dynamic-resolution bounds, live. Scale scales both
 //   bounds (the game's 900..1296p), Fixed sets the upper bound (an upper limit: the engine's heuristic can render less).
 // - Astro Bot 01.019.000 (loader/renderFixedTier.h): the game's own Fixed Resolution setting holds one of its tiers
-//   (2160, 1872, 1368p), live. No Scale (the game's own size is a range that changes with the scene).
+//   (2160, 1872, 1368p), live; the heights between them resize tier 3 at start (next start here). No Scale (the game's
+//   own size is a range that changes with the scene).
 // No line (the title default) shows as what it is: the game's own size for GTA VI and Wolverine, Ghost of Yotei's
 // title-default preset as a Fixed height. A title with no backend has no such rows.
 namespace RR = RenderResolution;
@@ -283,6 +284,7 @@ struct RrView {
 	bool             mode_known  = false; // Wolverine: the game's graphics mode was read
 	RR::StepMode     steps;               // Wolverine: the current mode's step range
 	int              now_h = 0;           // Wolverine: the render height now (0 unknown)
+	int              patched_h = 0;       // Astro Bot: tier 3 resized to this height at this start (0: not)
 };
 
 // GTA VI's output height: the render height over the scale that made it (1440 / 0.6667 = 2160). Not
@@ -350,9 +352,10 @@ RrView RrViewNow() {
 	} else if (v.backend == RrBackend::Tier) {
 		const auto i  = Loader::RenderFixedTier::State();
 		v.unavailable = i.status != 1;
-		v.heights     = std::vector<int>(std::begin(RR::kTierHeights), std::end(RR::kTierHeights)); // (no Scale: v.scales empty)
+		v.heights     = std::vector<int>(std::begin(RR::kTierOffered), std::end(RR::kTierOffered)); // (no Scale: v.scales empty)
 		v.ps5_h       = 1368; // the PS5's gameplay cap (tier 2)
-		v.now_h       = RR::TierHeight(i.tier);
+		v.patched_h   = i.patched_h;
+		v.now_h       = RR::TierHeight(i.tier, i.patched_h);
 	}
 	return v;
 }
@@ -383,7 +386,7 @@ int RrHeight(const RrView& v, const RR::Choice& c) {
 	if (v.backend == RrBackend::Gta) return RR::HeightOf(RR::ScaleFor(c, v.game, v.max, v.output_h), v.output_h);
 	if (v.backend == RrBackend::Step) return v.mode_known || c.kind == RR::Kind::Fixed ? RR::StepHeight(RR::StepFor(c, v.steps)) : 0;
 	if (v.backend == RrBackend::Mode) return RR::ModeTableHeight(c, v.ps5_h);
-	if (v.backend == RrBackend::Tier) return c.kind == RR::Kind::Fixed ? RR::TierHeight(RR::TierFor(c.value)) : 0;
+	if (v.backend == RrBackend::Tier) return c.kind == RR::Kind::Fixed ? c.value : 0;
 	if (v.backend == RrBackend::Bounds) {
 		const auto b = Loader::RenderDrsBounds::BoundsFor(static_cast<int>(c.kind), c.value, false);
 		return b.max > 0 ? static_cast<int>(std::lround(2160.0 * b.max / 100.0)) : 0;
@@ -403,6 +406,7 @@ std::string RrValueText(const RrView& v, const RrShown& s) {
 		t = RR::ValueLabel(s.c, h, v.drs, v.ps5_h, v.hlx ? RR::DlssName(h, v.target_h) : nullptr);
 	}
 	if (v.backend == RrBackend::Step && s.c.kind == RR::Kind::Scale && s.c.value > 100) t += " \xc2\xb7 the mode's best: no more";
+	if (v.backend == RrBackend::Tier && s.c.kind == RR::Kind::Fixed && RR::TierNow(s.c.value, v.patched_h) < 0) t += " \xc2\xb7 next start";
 	if (s.title_default) t += " \xc2\xb7 title default";
 	return "< " + t + " >";
 }
@@ -418,6 +422,7 @@ std::string RrStatus(const RrView& v) {
 		const auto i = Loader::RenderFixedTier::State();
 		if (!i.ready) return "Waiting for the game's settings";
 		std::string st = RR::StatusLine("", v.ps5_h, true, 0, 0, v.now_h);
+		if (v.patched_h > 0) st += " \xc2\xb7 tier 3 is " + std::to_string(RR::TierWidth(3, v.patched_h)) + "x" + std::to_string(v.patched_h) + " this start";
 		return i.held ? st + " \xc2\xb7 held" : st;
 	}
 	if (v.backend == RrBackend::Bounds) { // the engine's bounds now: its heuristic renders inside them
@@ -548,8 +553,9 @@ std::string UpscalingNote(UpscalingItem item) {
 		}
 		if (v.backend == RrBackend::Tier) {
 			return "Game: the game's own dynamic resolution (up to 1368p in a level on a PS5, 1872p and more in menus). Fixed: one "
-			       "of the game's render sizes in every scene (its own Fixed Resolution setting). Kept for the next start. Changes "
-			       "now; the game rebuilds its render targets (a short pause). The output stays 4K.";
+			       "render size in every scene (the game's own Fixed Resolution setting). Kept for the next start. 2160, 1872 and "
+			       "1368p are the game's own sizes and change now (the game rebuilds its render targets: a short pause); the sizes "
+			       "between them resize one of the game's sizes when it starts: from the next start. The output stays 4K.";
 		}
 		if (v.backend == RrBackend::Bounds && v.unavailable) {
 			return "Not available for this version of the game: its resolution controls were found in 01.005.002.";

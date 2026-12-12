@@ -44,6 +44,10 @@ constexpr int kStepRow       = 2;
 // Astro Bot 01.019.000's render tiers that its own Fixed Resolution setting holds (loader/renderFixedTier.h), largest
 // first: tiers 4, 3, 2 (tiers 1 and 0 post-process at 2432x1368 and are not offered). 1368 is the PS5's gameplay cap.
 constexpr int kTierHeights[] = {2160, 1872, 1368};
+// The heights between them: tier 3 resized at start (W = H * 16 / 9, all of kFixedHeights below 2160), then held.
+constexpr int kTierPatchHeights[] = {1800, 1656, 1440, 1296, 1080, 720};
+// Astro Bot's Fixed heights, largest first: its tiers and the resized tier 3's.
+constexpr int kTierOffered[] = {2160, 1872, 1800, 1656, 1440, 1368, 1296, 1080, 720};
 
 inline bool InList(const int* list, size_t n, int v) {
 	for (size_t i = 0; i < n; i++) {
@@ -52,8 +56,8 @@ inline bool InList(const int* list, size_t n, int v) {
 	return false;
 }
 
-// "game", "scale:<N>" with N in kScaleSteps, "fixed:<H>" with H in kFixedHeights, kStepHeights or kTierHeights; anything else is
-// Default.
+// "game", "scale:<N>" with N in kScaleSteps, "fixed:<H>" with H in kFixedHeights, kStepHeights or kTierHeights; anything
+// else is Default.
 inline Choice Parse(const char* v) {
 	Choice c;
 	if (v == nullptr) return c;
@@ -278,20 +282,27 @@ inline std::string ValueLabel(const Choice& c, int height, bool drs, int ps5_h, 
 }
 
 // ---- Astro Bot 01.019.000's render tiers (0 1920x1080, 1 and 2 2432x1368, 3 3328x1872, 4 3840x2160) ----
-inline int TierWidth(int tier) {
-	constexpr int w[] = {1920, 2432, 2432, 3328, 3840};
-	return tier >= 0 && tier < 5 ? w[tier] : 0;
-}
-inline int TierHeight(int tier) {
+// `patched_h`: the height tier 3 was resized to at this start (0: its own 1872).
+inline int TierHeight(int tier, int patched_h = 0) {
 	constexpr int h[] = {1080, 1368, 1368, 1872, 2160};
+	if (tier == 3 && patched_h > 0) return patched_h;
 	return tier >= 0 && tier < 5 ? h[tier] : 0;
 }
-// The tier a Fixed height holds: the largest of tiers 4, 3, 2 not above it, else tier 2 (the lowest offered).
-inline int TierFor(int height) {
-	for (int t = 4; t >= 2; t--) {
-		if (TierHeight(t) <= height) return t;
-	}
-	return 2;
+inline int TierWidth(int tier, int patched_h = 0) {
+	constexpr int w[] = {1920, 2432, 2432, 3328, 3840};
+	if (tier == 3 && patched_h > 0) return patched_h * 16 / 9;
+	return tier >= 0 && tier < 5 ? w[tier] : 0;
+}
+// The height tier 3 is resized to at start for a choice (0: none; a tier's own height or not Fixed).
+inline int TierPatchFor(const Choice& c) {
+	return c.kind == Kind::Fixed && InList(kTierPatchHeights, std::size(kTierPatchHeights), c.value) ? c.value : 0;
+}
+// The tier that holds a Fixed height in this run, tier 3 resized to `patched_h` at start (0: not resized); -1: none in
+// this run (a height between the tiers other than the one tier 3 has: from the next start).
+inline int TierNow(int height, int patched_h) {
+	if (height == 2160) return 4;
+	if (height == 1368) return 2;
+	return height == (patched_h > 0 ? patched_h : 1872) ? 3 : -1;
 }
 
 // ---- A render size written at start (loader/renderModeTable.h): Demon's Souls 01.007.000's display-mode table, Gran

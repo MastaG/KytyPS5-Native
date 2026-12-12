@@ -25,7 +25,14 @@
 // bad pointer is an error, not a crash), tier first, then the flag and the reset; re-applies them every 500 ms if the
 // game changed them (logged, bounded); Game gives back the flag and tier as they were before Kyty's first write, with a
 // reset.
-// Not covered: run on the box; the sizes between the tiers (a startup patch of tier 3's size, 15 writes: notes 2b).
+// Heights between the tiers (RenderResolution::kTierPatchHeights): tier 3's size is rewritten at start in every copy the
+// game reads it from (notes 2b; the 01.018 beta templates' method, David's commit c300ac2bc, plus the u16 copy and the
+// ratio literal those missed): u32 widths and heights x3, f32 widths x3, u16 widths and heights, three inlined
+// GetTierSize switches, and the width-ratio load redirected from the 3328.0 literal to the float table's tier-3 entry.
+// 15 writes, all original bytes checked before any is written (a mismatch writes nothing). Then Fixed holds tier 3. Tier
+// sizes are read when targets are built and by per-frame code, so the size is a start-time choice; the native tiers stay
+// live. Game after a resize: the game's own DRS, with tier 3 at the resized size until the next start.
+// Not covered: run on the box (n = 0 on 01.019; the method ran on 01.018 at 2944x1656).
 namespace Loader::RenderFixedTier {
 namespace {
 namespace RR = RenderResolution;
@@ -56,11 +63,98 @@ int32_t                 g_saved_tier = 3;
 int                     g_logged     = 0;
 Info                    g_last;
 
+int                     g_patched_h  = 0; // tier 3 resized to this height at start (0: its own 1872)
+
 bool ReadGuest(uint64_t va, void* dst, size_t n) {
 	return RenderGuestMemory::Read(va, dst, n);
 }
 bool WriteGuest(uint64_t va, const void* src, size_t n) {
 	return RenderGuestMemory::Write(va, src, n);
+}
+
+// ---- Tier 3's size at start (notes astro-render-control.md 2b; every RVA's original bytes verified on 01.019.000) ----
+enum class Cell : uint8_t { U32Row, F32Row, U16Row, Switch, Ratio };
+struct Site {
+	uint64_t rva;
+	Cell     cell;
+	bool     height; // the heights row (U32Row / U16Row)
+};
+constexpr Site kSites[] = {
+    {0x84849d4, Cell::U32Row, false}, {0x8714550, Cell::U32Row, false}, {0x87f1e80, Cell::U32Row, false},
+    {0x84849c0, Cell::U32Row, true},  {0x8714564, Cell::U32Row, true},  {0x87f1e94, Cell::U32Row, true},
+    {0x8714578, Cell::F32Row, false}, {0x87ede08, Cell::F32Row, false}, {0x87f1ea8, Cell::F32Row, false},
+    {0x8714fe8, Cell::U16Row, false}, {0x8714ff2, Cell::U16Row, true},
+    {0x739f2fa, Cell::Switch, false}, {0x740669a, Cell::Switch, false}, {0x7406736, Cell::Switch, false},
+    {0x739df85, Cell::Ratio, false},
+};
+// Original bytes per cell kind: tiers 0..4 (1920, 2432, 2432, 3328, 3840 wide; 1080, 1368, 1368, 1872, 2160 high).
+constexpr uint8_t kU32W[]  = {0x80, 0x07, 0, 0, 0x80, 0x09, 0, 0, 0x80, 0x09, 0, 0, 0x00, 0x0d, 0, 0, 0x00, 0x0f, 0, 0};
+constexpr uint8_t kU32H[]  = {0x38, 0x04, 0, 0, 0x58, 0x05, 0, 0, 0x58, 0x05, 0, 0, 0x50, 0x07, 0, 0, 0x70, 0x08, 0, 0};
+constexpr uint8_t kF32W[]  = {0, 0, 0xf0, 0x44, 0, 0, 0x18, 0x45, 0, 0, 0x18, 0x45, 0, 0, 0x50, 0x45, 0, 0, 0x70, 0x45};
+constexpr uint8_t kU16W[]  = {0x80, 0x07, 0x80, 0x09, 0x80, 0x09, 0x00, 0x0d, 0x00, 0x0f};
+constexpr uint8_t kU16H[]  = {0x38, 0x04, 0x58, 0x05, 0x58, 0x05, 0x50, 0x07, 0x70, 0x08};
+// mov dword [rdi], 3328; mov dword [rsi], 1872 (GetTierSize's tier-3 case, inlined three times)
+constexpr uint8_t kSwitch[] = {0xc7, 0x07, 0x00, 0x0d, 0x00, 0x00, 0xc7, 0x06, 0x50, 0x07, 0x00, 0x00};
+// vmovss xmm3, [rip + 0xfad39b] (the 3328.0 literal at 0x834b328) -> [rip + 0x1453f27] (the f32 row 0x87f1ea8's tier-3
+// entry, 0x87f1eb4): the previous/current width ratio stays 1 while the tier is steady.
+constexpr uint8_t kRatioOff[] = {0xc5, 0xfa, 0x10, 0x1d, 0x9b, 0xd3, 0xfa, 0x00};
+constexpr uint8_t kRatioOn[]  = {0xc5, 0xfa, 0x10, 0x1d, 0x27, 0x3f, 0x45, 0x01};
+
+struct Bytes {
+	uint8_t n = 0;
+	uint8_t b[20] {};
+};
+// A site's original bytes, and the same with tier 3 at w x h.
+void SiteBytes(const Site& s, int w, int h, Bytes* off, Bytes* on) {
+	const auto put = [](Bytes* d, const uint8_t* src, size_t n) {
+		d->n = static_cast<uint8_t>(n);
+		std::memcpy(d->b, src, n);
+	};
+	const uint32_t v32 = static_cast<uint32_t>(s.height ? h : w);
+	const uint16_t v16 = static_cast<uint16_t>(s.height ? h : w);
+	const float    f   = static_cast<float>(w);
+	switch (s.cell) {
+		case Cell::U32Row:
+			put(off, s.height ? kU32H : kU32W, 20), put(on, off->b, 20);
+			std::memcpy(on->b + 12, &v32, 4);
+			break;
+		case Cell::F32Row:
+			put(off, kF32W, 20), put(on, kF32W, 20);
+			std::memcpy(on->b + 12, &f, 4);
+			break;
+		case Cell::U16Row:
+			put(off, s.height ? kU16H : kU16W, 10), put(on, off->b, 10);
+			std::memcpy(on->b + 6, &v16, 2);
+			break;
+		case Cell::Switch: {
+			put(off, kSwitch, 12), put(on, kSwitch, 12);
+			const auto w32 = static_cast<uint32_t>(w), h32 = static_cast<uint32_t>(h);
+			std::memcpy(on->b + 2, &w32, 4);
+			std::memcpy(on->b + 8, &h32, 4);
+			break;
+		}
+		case Cell::Ratio: put(off, kRatioOff, 8), put(on, kRatioOn, 8); break;
+	}
+}
+
+// Before the game runs (Setup): all sites checked, then all written; false (nothing written) on any mismatch.
+bool ResizeTier3(uint64_t base, uint64_t size, int h) {
+	const int w = h * 16 / 9;
+	for (const auto& s: kSites) {
+		Bytes off, on;
+		SiteBytes(s, w, h, &off, &on);
+		if (s.rva + off.n > size || std::memcmp(reinterpret_cast<const void*>(base + s.rva), off.b, off.n) != 0) {
+			::printf("render fixed tier: tier 3's size at 0x%llx is not as analysed: not resized\n", static_cast<unsigned long long>(s.rva));
+			std::fflush(stdout);
+			return false;
+		}
+	}
+	for (const auto& s: kSites) {
+		Bytes off, on;
+		SiteBytes(s, w, h, &off, &on);
+		std::memcpy(reinterpret_cast<void*>(base + s.rva), on.b, on.n); // (module bytes are writable here, like GamePatch's)
+	}
+	return true;
 }
 
 uint64_t Settings() {
@@ -73,8 +167,8 @@ void Log(const char* what, int tier, int in_use) {
 	if (g_logged++ == kLogMax) {
 		::printf("render fixed tier: further re-apply lines not logged\n");
 	} else {
-		::printf("render fixed tier: %s: %s, tier %d = %dx%d (in use %d)\n", what, RR::Key(g_choice).c_str(), tier, RR::TierWidth(tier),
-		         RR::TierHeight(tier), in_use);
+		::printf("render fixed tier: %s: %s, tier %d = %dx%d (in use %d)\n", what, RR::Key(g_choice).c_str(), tier,
+		         RR::TierWidth(tier, g_patched_h), RR::TierHeight(tier, g_patched_h), in_use);
 	}
 	std::fflush(stdout);
 }
@@ -101,7 +195,8 @@ void Tick() {
 		}
 		return;
 	}
-	const int32_t want_tier = RR::TierFor(g_choice.value);
+	const int32_t want_tier = RR::TierNow(g_choice.value, g_patched_h);
+	if (want_tier < 0) return; // a height tier 3 was not resized to at this start: from the next start
 	if (!g_saved) {
 		g_saved_flag = flag;
 		g_saved_tier = tier;
@@ -159,25 +254,33 @@ void Setup(uint64_t base, uint64_t size) {
 		}
 		return;
 	}
-	const char* rr = std::getenv("KYTY_RENDER_RESOLUTION");
+	const char*      rr      = std::getenv("KYTY_RENDER_RESOLUTION");
+	const RR::Choice c       = RR::Parse(rr);
+	const int        resize  = RR::TierPatchFor(c);
+	const bool       resized = resize > 0 && ResizeTier3(base, size, resize);
 	{
 		std::scoped_lock lock(g_mutex);
-		g_base   = base;
-		g_status = 1;
-		g_choice = RR::Parse(rr);
-		g_wake   = true;
+		g_base      = base;
+		g_status    = 1;
+		g_choice    = c;
+		g_patched_h = resized ? resize : 0;
+		g_wake      = true;
 	}
 	::printf("render fixed tier: Astro Bot 01.019.000, settings pointer at 0x%llx, KYTY_RENDER_RESOLUTION=%s%s\n",
 	         static_cast<unsigned long long>(base + kSettings), rr != nullptr ? rr : "",
-	         RR::Parse(rr).kind == RR::Kind::Fixed ? " (held once the game's settings exist)" : "");
+	         c.kind != RR::Kind::Fixed ? "" : resize > 0 && !resized ? " (tier 3 not resized: this start holds nothing)" : " (held once the game's settings exist)");
+	if (resized) {
+		::printf("render fixed tier: tier 3 resized to %dx%d at start (15 writes; was 3328x1872)\n", RR::TierWidth(3, resize), resize);
+	}
 	std::fflush(stdout);
 	std::thread(Worker).detach();
 }
 
 Info State() {
 	std::scoped_lock lock(g_mutex);
-	Info i   = g_last;
-	i.status = g_status;
+	Info i      = g_last;
+	i.status    = g_status;
+	i.patched_h = g_patched_h;
 	i.held   = g_held;
 	i.kind   = static_cast<int>(g_choice.kind);
 	i.value  = g_choice.value;
