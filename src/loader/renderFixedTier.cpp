@@ -1,5 +1,6 @@
 #include "loader/renderFixedTier.h"
 
+#include "loader/renderGuestMemory.h"
 #include "loader/renderResolution.h"
 
 #include <chrono>
@@ -11,11 +12,6 @@
 #include <string>
 #include <thread>
 
-#if defined(__linux__)
-#include <sys/uio.h>
-#include <unistd.h>
-#endif
-
 // Astro Bot 01.019.000 (PPSA21564, eboot sha256 869427fe...), the user's executable, analysed statically (notes
 // astro-render-control.md, 2026-12-11). RVAs from the executable's base:
 // - Render tiers: 0 1920x1080, 1 and 2 2432x1368, 3 3328x1872, 4 3840x2160 (the game's debug-menu labels; tiers 0 and 1
@@ -25,9 +21,10 @@
 //   G = *(u64*)(base + 0xF372CF8) (the settings object, on the heap): u8 +0x308ad5 fixed flag, i32 +0x3093b0 fixed tier,
 //   i32 +0x3093b4 tier in use, u8 +0x3093c4 DRS reset (the game's own setter sets it with the flag). Defaults: flag 0,
 //   tier 3. Retail code writes the flag only from dev settings and the debug menu.
-// Kyty reads G and writes the flag and tier through process_vm_readv / writev (a bad pointer is an error, not a crash),
-// tier first, then the flag and the reset; re-applies them every 500 ms if the game changed them (logged, bounded);
-// Game gives back the flag and tier as they were before Kyty's first write, with a reset.
+// Kyty reads G and writes the flag and tier through loader/renderGuestMemory.h (the GEM backing's alias for the heap; a
+// bad pointer is an error, not a crash), tier first, then the flag and the reset; re-applies them every 500 ms if the
+// game changed them (logged, bounded); Game gives back the flag and tier as they were before Kyty's first write, with a
+// reset.
 // Not covered: run on the box; the sizes between the tiers (a startup patch of tier 3's size, 15 writes: notes 2b).
 namespace Loader::RenderFixedTier {
 namespace {
@@ -60,24 +57,10 @@ int                     g_logged     = 0;
 Info                    g_last;
 
 bool ReadGuest(uint64_t va, void* dst, size_t n) {
-#if defined(__linux__)
-	if (va < 0x10000 || va > 0x7fffffffffffULL) return false;
-	iovec local {dst, n}, remote {reinterpret_cast<void*>(va), n};
-	return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
-#else
-	(void)va, (void)dst, (void)n;
-	return false;
-#endif
+	return RenderGuestMemory::Read(va, dst, n);
 }
 bool WriteGuest(uint64_t va, const void* src, size_t n) {
-#if defined(__linux__)
-	if (va < 0x10000 || va > 0x7fffffffffffULL) return false;
-	iovec local {const_cast<void*>(src), n}, remote {reinterpret_cast<void*>(va), n};
-	return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
-#else
-	(void)va, (void)src, (void)n;
-	return false;
-#endif
+	return RenderGuestMemory::Write(va, src, n);
 }
 
 uint64_t Settings() {

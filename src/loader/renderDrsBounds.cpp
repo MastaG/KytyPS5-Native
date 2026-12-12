@@ -1,5 +1,6 @@
 #include "loader/renderDrsBounds.h"
 
+#include "loader/renderGuestMemory.h"
 #include "loader/renderResolution.h"
 
 #include <algorithm>
@@ -13,11 +14,6 @@
 #include <string>
 #include <thread>
 
-#if defined(__linux__)
-#include <sys/uio.h>
-#include <unistd.h>
-#endif
-
 // Saros 01.005.002 (PPSA07631, eboot sha256 6d383b38...), the user's executable, analysed statically (notes
 // saros-render-control.md, 2026-12-11). RVAs from the executable's base:
 // - Dynamic resolution is on: the PS5 device-profile module sets r.DynamicRes.OperationMode to 2 by code (0xc68f90);
@@ -28,9 +24,10 @@
 //   0x93152e8 (Max), OperationMode at 0x9344260; the data holds the value per thread: float [0] game thread, [1] render
 //   thread (read sites 0x4732df9 / 0x4732e55 / 0x4732e63). Registration sites (version check): 0x259d1cd
 //   `41 c7 04 24 00 00 48 42` (Min's default 50.0), 0x259d1ef `41 c7 04 24 00 00 c8 42` (Max's default 100.0).
-// Kyty reads the data pointers and values through process_vm_readv (a bad pointer is an error, not a crash), waits until
-// both bounds read the device profile's values (proof the layout holds; the values Game gives back), then writes its
-// bounds into both slots and re-applies them every 500 ms if they change (each re-apply logged, bounded).
+// Kyty reads the data pointers and values through loader/renderGuestMemory.h (the GEM backing's alias for the heap, which
+// process_vm_readv cannot reach on its own: the first box run never saw the bounds; a bad pointer is an error, not a
+// crash), waits until both bounds read the device profile's values (proof the layout holds; the values Game gives back),
+// then writes its bounds into both slots and re-applies them every 500 ms if they change (each re-apply logged, bounded).
 // Not covered: run on the box; where the engine's heuristic sits inside the bounds (the trace logs buffer sizes, not the
 // viewport); r.DynamicRes.ThrottlingMaxScreenPercentage; PS5 Pro mode (other profile values: not touched).
 namespace Loader::RenderDrsBounds {
@@ -60,27 +57,14 @@ bool                    g_ready = false; // the profile's bounds were seen
 bool                    g_held  = false;
 float                   g_game[2][2] {}; // the game's {min, max} x {game thread, render thread}, as seen
 int                     g_logged = 0;
+int                     g_waited = 0;    // ticks without the game's bounds (one line after a minute)
 Info                    g_last;          // State() between ticks
 
 bool ReadGuest(uint64_t va, void* dst, size_t n) {
-#if defined(__linux__)
-	if (va < 0x10000 || va > 0x7fffffffffffULL) return false;
-	iovec local {dst, n}, remote {reinterpret_cast<void*>(va), n};
-	return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
-#else
-	(void)va, (void)dst, (void)n;
-	return false;
-#endif
+	return RenderGuestMemory::Read(va, dst, n);
 }
 bool WriteGuest(uint64_t va, const void* src, size_t n) {
-#if defined(__linux__)
-	if (va < 0x10000 || va > 0x7fffffffffffULL) return false;
-	iovec local {const_cast<void*>(src), n}, remote {reinterpret_cast<void*>(va), n};
-	return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
-#else
-	(void)va, (void)src, (void)n;
-	return false;
-#endif
+	return RenderGuestMemory::Write(va, src, n);
 }
 
 // The data pointer of a cvar object (0: not constructed yet, or unreadable).
@@ -134,10 +118,18 @@ void Tick() {
 	g_last.opmode = n.opmode;
 	g_last.min    = n.ok ? n.v[0][0] : 0;
 	g_last.max    = n.ok ? n.v[1][0] : 0;
+	const bool profile = n.ok && Near(n.v[0][0], kGameMin) && Near(n.v[0][1], kGameMin) && Near(n.v[1][0], kGameMax) &&
+	                     Near(n.v[1][1], kGameMax);
+	if (!g_ready && !profile && ++g_waited == 120) { // a minute: say what is there (a run that never sees them is not silent)
+		::printf("render drs bounds: the game's bounds not seen yet: data at 0x%llx / 0x%llx, %s min %.3f/%.3f max %.3f/%.3f, opmode %d\n",
+		         static_cast<unsigned long long>(n.at[0]), static_cast<unsigned long long>(n.at[1]), n.ok ? "read" : "NOT READABLE,",
+		         n.v[0][0], n.v[0][1], n.v[1][0], n.v[1][1], n.opmode);
+		std::fflush(stdout);
+	}
 	if (!n.ok) return;
 	if (!g_ready) {
 		// Wait for the device profile: both bounds at its values on both threads.
-		if (!Near(n.v[0][0], kGameMin) || !Near(n.v[0][1], kGameMin) || !Near(n.v[1][0], kGameMax) || !Near(n.v[1][1], kGameMax)) return;
+		if (!profile) return;
 		std::memcpy(g_game, n.v, sizeof(g_game));
 		g_ready = true;
 		::printf("render drs bounds: the game's bounds seen: min %.3f max %.3f %%, opmode %d\n", n.v[0][0], n.v[1][0], n.opmode);
