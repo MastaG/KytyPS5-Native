@@ -41,8 +41,10 @@ inline constexpr uint32_t kTouchedSh[] = {0x204u, 0x205u, 0x206u, 0x207u, 0x208u
                                           0x212u, 0x213u, 0x228u, 0x240u, 0x241u, 0x242u, 0x243u, 0x244u, 0x245u};
 
 // ---- User settings (in-game menu "Upscaling"), live and persisted per title in _Upscaling/<title>.json ----
-// Hlx = HLX FSR 4, HlxDlss = HLX DLSS Model E (the Wine helper); Fsr3 = FidelityFX FSR 3.1 in this process (nativeFsr3.h).
-enum class UpscalerKind : int { Game = 0, Hlx = 1, HlxDlss = 2, Fsr3 = 3, Count };
+// Hlx = HLX FSR 4, HlxDlss = HLX DLSS Model E (the Wine helper); Fsr3 = FidelityFX FSR 3.1 in this process (nativeFsr3.h);
+// HlxFull = HLX FSR 4 Full (HelixSR's full FSR 4.1.2 network: the same helper and wire as Hlx, its own DLL from the
+// release's HelixSR Scaler folder, dlls/hlx-full/). Appended, so the values of the others stay.
+enum class UpscalerKind : int { Game = 0, Hlx = 1, HlxDlss = 2, Fsr3 = 3, HlxFull = 4, Count };
 enum class Preset : int { Dynamic = 0, Dlaa, UltraQuality, Quality, Balanced, Performance, UltraPerformance, Custom, Count };
 // Render levels: 128x72 steps from 3840x2160. 0..15 are the title's own table (down to 1920x1080); 16..24 continue
 // the same steps below it (1792x1008 .. 768x432) through level 15's entry.
@@ -80,7 +82,10 @@ Settings                      CurrentSettings();
 void                          ApplySettings(const Settings& s);
 const char*                   PresetName(Preset p);
 const char*                   UpscalerName(UpscalerKind u);
-int                           PresetLevel(Preset p); // -1 dynamic; relative to the current upscaler's output
+// Whether the upscaler's files are on this PC: false for HlxFull without dlls/hlx-full (a HelixSR release without it),
+// true for the others (their own checks: HLX DLSS's one-time setup, the status line).
+bool                          UpscalerAvailable(UpscalerKind u);
+int                         PresetLevel(Preset p); // -1 dynamic; relative to the current upscaler's output
 std::pair<uint32_t, uint32_t> LevelSize(int level);   // internal resolution of a level
 std::pair<uint32_t, uint32_t> OutputSize();           // the title's output (its FSR3's)
 // The upscaler's own output: HLX's output resolution setting with a fixed preset at 4K output (then scaled into

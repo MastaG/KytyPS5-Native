@@ -309,6 +309,43 @@ class Launch(unittest.TestCase):
         self.assertEqual(main._launch_settings("PPSA00001", "")["sharpness"], "default")
         self.assertEqual((main.SHARPNESS[0], main.SHARPNESS[1], main.SHARPNESS[-1]), ("off", "0.0", "1.0"))
 
+    def test_hlx_fsr4_full(self):
+        import zipfile
+        emu = os.path.join(self.root, "kyty", "kyty_emulator")
+        with open(emu, "wb") as f:
+            f.write(b"old\0")
+        saved, main._emulator = main._emulator, (lambda: emu)
+        self.addCleanup(setattr, main, "_emulator", saved)
+        ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
+        self.addCleanup(setattr, main, "_ids", ids)
+        dll, main.HLX_FULL_DLL = main.HLX_FULL_DLL, os.path.join(self.root, "share", "hlx-full", "amd_fidelityfx_upscaler_dx12.dll")
+        self.addCleanup(setattr, main, "HLX_FULL_DLL", dll)
+        p = main.Plugin()
+        self.assertFalse(main._launch_settings("PPSA00001", "")["hlx_full_supported"])
+        self.assertFalse(asyncio.run(p.set_upscaler("PPSA00001", "hlx_fsr4_full"))["ok"])  # older Kyty and wrapper
+        with open(emu, "ab") as f:
+            f.write(b"hlx_fsr4_full\0")
+        os.utime(emu, ns=(1, 2))
+        self.put("kyty/kytyps5-run.sh", "HLX_FULL = 'helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/'\n")
+        self.assertFalse(main._hlx_full_supported())  # no HelixSR release here, nothing unpacked
+        os.makedirs(os.path.join(self.root, "kyty", "helixsr"))
+        with zipfile.ZipFile(os.path.join(self.root, "kyty", "helixsr", "HelixSR-3.1.0.zip"), "w") as z:
+            z.writestr("HelixSR-3.1.0/HLX-FSR4/amd_fidelityfx_upscaler_dx12.dll", b"x")
+        self.assertFalse(main._hlx_full_supported())  # a release without it
+        with zipfile.ZipFile(os.path.join(self.root, "kyty", "helixsr", "HelixSR-3.4.1.zip"), "w") as z:
+            z.writestr("HelixSR-3.4.1/" + main.HLX_FULL_MEMBER, b"x")
+        self.assertTrue(main._hlx_full_supported())  # the newest release has it
+        self.assertTrue(asyncio.run(p.set_upscaler("PPSA00001", "hlx_fsr4_full"))["ok"])
+        self.assertEqual(main._keys_read(os.path.join(main.MENU_DIR, "PPSA00001")), {"KYTY_UPSCALER": "hlx_fsr4_full"})
+        s = main._launch_settings("PPSA00001", "")
+        self.assertEqual((s["hlx_full_supported"], s["upscaler"]), (True, "hlx_fsr4_full"))
+        os.remove(os.path.join(self.root, "kyty", "helixsr", "HelixSR-3.4.1.zip"))
+        self.assertFalse(main._hlx_full_supported())
+        os.makedirs(os.path.dirname(main.HLX_FULL_DLL))
+        with open(main.HLX_FULL_DLL, "wb") as f:
+            f.write(b"x")
+        self.assertTrue(main._hlx_full_supported())  # unpacked by an earlier start
+
     def test_vblank_default_screen(self):
         ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
         self.addCleanup(setattr, main, "_ids", ids)

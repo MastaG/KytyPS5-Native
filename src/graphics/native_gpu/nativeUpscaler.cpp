@@ -164,7 +164,8 @@ Mode GetMode() {
 	}
 	const int u = g_upscaler.load(std::memory_order_relaxed);
 	// (FSR 3.1 (Kyty) is served through the same boundary as HLX: Mode::Hlx, an in-process server.)
-	return u == static_cast<int>(UpscalerKind::Hlx) || u == static_cast<int>(UpscalerKind::HlxDlss) || u == static_cast<int>(UpscalerKind::Fsr3)
+	return u == static_cast<int>(UpscalerKind::Hlx) || u == static_cast<int>(UpscalerKind::HlxDlss) || u == static_cast<int>(UpscalerKind::Fsr3) ||
+	               u == static_cast<int>(UpscalerKind::HlxFull)
 	           ? Mode::Hlx
 	           : Mode::Off;
 }
@@ -421,6 +422,7 @@ pid_t                 g_hlx_pid = 0;
 std::vector<uint64_t> g_hlx_imports;              // KFD handles of the imported shared textures
 std::atomic<int>      g_hlx_backend {-1};         // the network the running helper serves (-1: none yet)
 std::atomic<bool>     g_hlx_retire {false};       // stop the helper once no HLX frame is in flight
+std::atomic<int>      g_hlx_spawned_full {-1};    // the running helper was given HLX FSR 4 Full's DLL (1) or HLX FSR 4's (0)
 std::atomic<double>   g_hlx_last_release {0.0};   // when the last HLX boundary was released (its unpack follows)
 
 // KYTY_UPSCALER_FIT=1 (default off; upscaler memory diet, upscaler-memory-diet.md): the six shared textures, and with
@@ -547,6 +549,16 @@ static bool HlxDlssMissing() {
 	const char* home = std::getenv("KYTY_HLX_HOME");
 	return home != nullptr && access((std::string(home) + "/dlls/hlx-dlss/helixsr.dll").c_str(), R_OK) != 0;
 }
+// HLX FSR 4 Full: the DLL and its hlx_fsr4.ini (DeepReuse) that kytyps5-run.sh unpacks from the HelixSR release's
+// HelixSR Scaler folder into dlls/hlx-full/ (a release without it: no such DLL, the upscaler is not offered). The
+// DLL reads the ini and writes HLX_FSR.log next to itself. Checked once a run (the run script unpacks before the game).
+static bool HlxFullMissing() {
+	static const bool missing = [] {
+		const char* home = std::getenv("KYTY_HLX_HOME");
+		return home == nullptr || access((std::string(home) + "/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll").c_str(), R_OK) != 0;
+	}();
+	return missing;
+}
 
 std::string SpawnHlxServer() {
 	const char* home   = std::getenv("KYTY_HLX_HOME");
@@ -557,7 +569,10 @@ std::string SpawnHlxServer() {
 	                      "/bin/wine";
 	const char*       run  = std::getenv("XDG_RUNTIME_DIR");
 	const std::string sock = std::string(run != nullptr ? run : "/tmp") + "/kyty-hlx-" + std::to_string(getpid()) + ".sock";
-	std::string       dll  = "Z:" + h + "/dlls/hlx/amd_fidelityfx_upscaler_dx12.dll";
+	// HLX FSR 4 Full: the same helper and FidelityFX calls, its own DLL (a switch between the two restarts the helper,
+	// as between any two networks: ApplySettings, Decide).
+	const bool        full = g_upscaler.load() == static_cast<int>(UpscalerKind::HlxFull);
+	std::string       dll  = "Z:" + h + (full ? "/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll" : "/dlls/hlx/amd_fidelityfx_upscaler_dx12.dll");
 	for (char& c: dll) {
 		if (c == '/') c = '\\';
 	}
@@ -604,7 +619,9 @@ std::string SpawnHlxServer() {
 	const int  r   = posix_spawn(&pid, sh.c_str(), &fa, nullptr, argv.data(), envp.data());
 	posix_spawn_file_actions_destroy(&fa);
 	g_hlx_pid = r == 0 ? pid : 0;
-	LogJson("{\"event\":\"hlx_spawn\",\"status\":%d,\"pid\":%d,\"socket\":\"%s\",\"log\":\"%s\"}", r, static_cast<int>(pid), sock.c_str(), log.c_str());
+	g_hlx_spawned_full.store(r == 0 ? (full ? 1 : 0) : -1);
+	LogJson("{\"event\":\"hlx_spawn\",\"status\":%d,\"pid\":%d,\"socket\":\"%s\",\"log\":\"%s\",\"fsr4_dll\":\"%s\"}", r, static_cast<int>(pid), sock.c_str(),
+	        log.c_str(), full ? "hlx-full" : "hlx");
 	return r == 0 ? sock : std::string();
 }
 
@@ -2307,6 +2324,7 @@ void TeardownHlx() {
 		if (alive) std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
 	g_hlx_backend.store(-1);
+	g_hlx_spawned_full.store(-1);
 	g_dev.ok = false;
 	g_server_state.store(0);
 	g_hlx_retire.store(false);
@@ -2743,10 +2761,11 @@ constexpr double  kFgAutoBelowFps = 50.0;
 // KYTY_NATIVE_UPSCALER_DRS_INDEX (experiment launcher) override. Nothing is written by Kyty.
 // The menu file's / launcher's upscaler keys (gameMenu.cpp SaveMenuChoice, decky-plugin UPSCALERS).
 UpscalerKind UpscalerFromKey(const char* k) {
-	return std::strcmp(k, "hlx_fsr4") == 0     ? UpscalerKind::Hlx
-	       : std::strcmp(k, "hlx_dlss_e") == 0 ? UpscalerKind::HlxDlss
-	       : std::strcmp(k, "fsr3") == 0       ? UpscalerKind::Fsr3
-	                                           : UpscalerKind::Game;
+	return std::strcmp(k, "hlx_fsr4") == 0        ? UpscalerKind::Hlx
+	       : std::strcmp(k, "hlx_dlss_e") == 0    ? UpscalerKind::HlxDlss
+	       : std::strcmp(k, "fsr3") == 0          ? UpscalerKind::Fsr3
+	       : std::strcmp(k, "hlx_fsr4_full") == 0 ? UpscalerKind::HlxFull
+	                                              : UpscalerKind::Game;
 }
 int SharpnessFromKey(const char* v) {
 	if (std::strcmp(v, "off") == 0) return 0;
@@ -2778,6 +2797,13 @@ void LoadSettings() {
 			const char* a = std::getenv("KYTY_UPSCALER_AUTO");
 			const auto  k = a != nullptr ? UpscalerFromKey(a) : UpscalerKind::Game;
 			g_auto_upscaler = static_cast<int>(k == UpscalerKind::Game ? UpscalerKind::Hlx : k);
+		}
+		// HLX FSR 4 Full without its DLL (a HelixSR release without it): HLX FSR 4, which takes the same inputs.
+		for (auto* a: {&g_upscaler, &g_auto_upscaler}) {
+			if (a->load() == static_cast<int>(UpscalerKind::HlxFull) && HlxFullMissing()) {
+				a->store(static_cast<int>(UpscalerKind::Hlx));
+				LogJson("{\"event\":\"settings\",\"hlx_full_missing\":\"dlls/hlx-full\",\"upscaler\":\"HLX FSR 4\"}");
+			}
 		}
 	}
 	// KYTY_UPSCALER_SHARPNESS (the menu file): game | off | 0.1 .. 1.0, FSR 3.1 (Kyty)'s RCAS sharpness for this game.
@@ -2979,7 +3005,11 @@ const char* UpscalerName(UpscalerKind u) {
 	if (u == UpscalerKind::Hlx) return "HLX FSR 4";
 	if (u == UpscalerKind::HlxDlss) return "HLX DLSS (Model E)";
 	if (u == UpscalerKind::Fsr3) return "FSR 3.1 (Kyty)";
+	if (u == UpscalerKind::HlxFull) return "HLX FSR 4 Full";
 	return !Prof().usable ? "Game default" : Prof().taa ? "Game default (TAA)" : "Game default (FSR3)";
+}
+bool UpscalerAvailable(UpscalerKind u) {
+	return u != UpscalerKind::HlxFull || !HlxFullMissing();
 }
 namespace {
 // The output height presets are relative to: HLX's chosen output resolution, else the title's (4K) output.
@@ -3229,6 +3259,14 @@ void ApplySettings(const Settings& in) {
 		const char* v = std::getenv("KYTY_HLX_MEMORY_GUARD");
 		return v != nullptr && v[0] == '1';
 	}();
+	if (!UpscalerAvailable(in.upscaler)) { // (the menu does not offer it then)
+		{
+			std::lock_guard lock(g_up_note_mutex);
+			g_up_note = std::string(UpscalerName(in.upscaler)) + " is not in this HelixSR release (no dlls/hlx-full).";
+		}
+		LogJson("{\"event\":\"settings\",\"refused\":\"%s\",\"why\":\"missing\"}", UpscalerName(in.upscaler));
+		return;
+	}
 	if (in.upscaler != UpscalerKind::Game && static_cast<int>(in.upscaler) != g_upscaler.load() &&
 	    g_dev.state.load(std::memory_order_acquire) != 2) {
 		const MemState ms       = ReadMemState(true);
@@ -5284,6 +5322,13 @@ bool DeviceReady(const Snapshot& s) {
 bool Decide(Snapshot& s) {
 	if (s.use_hlx < 0) {
 		// (Only once the runtime self-check has passed: until then the title's FSR3 runs untouched.)
+		// A running helper given the other FSR 4 DLL (HLX FSR 4 vs Full, which it loads once) goes; the next one gets
+		// the chosen DLL. (ApplySettings asks for this at the switch already; this covers a helper spawned in between.)
+		if (const int up = g_upscaler.load(), full = g_hlx_spawned_full.load();
+		    full >= 0 && (up == static_cast<int>(UpscalerKind::Hlx) || up == static_cast<int>(UpscalerKind::HlxFull)) &&
+		    full != (up == static_cast<int>(UpscalerKind::HlxFull) ? 1 : 0)) {
+			g_hlx_retire.store(true);
+		}
 		const bool hlx_wanted = GetMode() == Mode::Hlx && g_hlx_healthy.load() && !g_hlx_retire.load() && RuntimeVerified();
 		if (!hlx_wanted || !DeviceReady(s)) { // (no helper is started while HLX is not wanted: after a failure, a stop)
 			s.use_hlx = 0;
@@ -6307,6 +6352,9 @@ const char* PresetName(Preset) {
 }
 const char* UpscalerName(UpscalerKind) {
 	return "";
+}
+bool UpscalerAvailable(UpscalerKind u) {
+	return u != UpscalerKind::HlxFull; // (Game always is: the menu's cycle ends)
 }
 int PresetLevel(Preset) {
 	return -1;

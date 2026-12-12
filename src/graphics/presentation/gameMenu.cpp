@@ -927,7 +927,7 @@ void SaveMenuChoice() {
 		return;
 	}
 	using namespace NativeUpscaler;
-	static const char* const kUpscaler[] = {"game", "hlx_fsr4", "hlx_dlss_e", "fsr3"};
+	static const char* const kUpscaler[] = {"game", "hlx_fsr4", "hlx_dlss_e", "fsr3", "hlx_fsr4_full"};
 	static_assert(std::size(kUpscaler) == static_cast<size_t>(UpscalerKind::Count));
 	const auto  fg  = FrameGen();
 	const char* fgs = fg == FrameGenMode::Off ? "off" : fg == FrameGenMode::Fsr3Dynamic ? "fsr3_dynamic" : "fsr3";
@@ -1065,9 +1065,17 @@ void StepUpscaling(UpscalingItem item, int step) {
 	if (item != UpItemUpscaler) {
 		return;
 	}
-	auto s     = CurrentSettings();
-	const int n = static_cast<int>(UpscalerKind::Count); // Game FSR3 -> HLX FSR 4 -> HLX DLSS (Model E) -> FSR 3.1 (Kyty) -> ...
-	s.upscaler  = static_cast<UpscalerKind>((static_cast<int>(s.upscaler) + (step < 0 ? n - 1 : 1)) % n);
+	auto s = CurrentSettings();
+	// Game FSR3 -> HLX FSR 4 -> HLX FSR 4 Full -> HLX DLSS (Model E) -> FSR 3.1 (Kyty) -> ...; one whose files are not on
+	// this PC (UpscalerAvailable: HLX FSR 4 Full from a release without it) is skipped.
+	static const UpscalerKind kOrder[] = {UpscalerKind::Game, UpscalerKind::Hlx, UpscalerKind::HlxFull, UpscalerKind::HlxDlss, UpscalerKind::Fsr3};
+	static_assert(std::size(kOrder) == static_cast<size_t>(UpscalerKind::Count));
+	const int n = static_cast<int>(std::size(kOrder));
+	int       i = static_cast<int>(std::find(std::begin(kOrder), std::end(kOrder), s.upscaler) - std::begin(kOrder)) % n;
+	do {
+		i = (i + (step < 0 ? n - 1 : 1)) % n;
+	} while (!UpscalerAvailable(kOrder[i]));
+	s.upscaler = kOrder[i];
 	ApplySettings(s);
 	SaveMenuChoice();
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
