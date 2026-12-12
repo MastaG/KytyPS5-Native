@@ -91,6 +91,8 @@ RENDER_RES_TIER_HEIGHTS = (2160, 1872, 1368)
 AMM_WINMAP_MARK = b"[amm-winmap] on: "
 # A kyty_emulator that writes KYTY_STATUS_SHM (flip intervals for the USB status panel) has this log line.
 STATUS_SHM_MARK = b"status shm: flip intervals in "
+# A kyty_emulator that reads KYTY_UPSCALER_FIT (upscaler textures and contexts sized to the job) has this event name.
+UPSCALER_FIT_MARK = b"upscaler_fit_grow"
 RENDER_RES_TIER_RESIZE_MARK = b"render fixed tier: tier 3 resized to"
 RENDER_RES_TIER_OFFERED = (2160, 1872, 1800, 1656, 1440, 1368, 1296, 1080, 720)
 # MastaG's kytyps5-native-git package (pacman, bc250-emulators): the program in /usr/lib/kytyps5-native,
@@ -1658,11 +1660,12 @@ def _flags(tid):
         "global_supported": _wrapper_has("'env-default'"),
         # Switches only a newer helper or Kyty reads: KYTY_HLX_BACKEND=vulkan (hlx_server's hlx_vulkan.cpp),
         # KYTY_LIVE_RENDER_SCALE=menu (runtimeLinker.cpp), KYTY_AMM_WINMAP (gemBacking.h),
-        # KYTY_STATUS_SHM (performanceOverlay.cpp).
+        # KYTY_STATUS_SHM (performanceOverlay.cpp), KYTY_UPSCALER_FIT (nativeUpscaler.cpp).
         "supports": {"hlx_vulkan": _binary_has(HLX_HELPER, HLX_VULKAN_MARK),
                      "live_render_scale": _binary_has(_emulator(), LIVE_SCALE_MARK),
                      "amm_winmap": _binary_has(_emulator(), AMM_WINMAP_MARK),
-                     "status_shm": _binary_has(_emulator(), STATUS_SHM_MARK)},
+                     "status_shm": _binary_has(_emulator(), STATUS_SHM_MARK),
+                     "upscaler_fit": _binary_has(_emulator(), UPSCALER_FIT_MARK)},
     }
     if tid:
         out["game"] = {k: v for k, v in _keys_read(os.path.join(ENV_DIR, tid)).items() if FLAG_NAME.fullmatch(k)}

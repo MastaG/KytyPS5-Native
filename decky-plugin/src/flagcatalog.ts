@@ -297,6 +297,10 @@ export const FLAG_TABS: FlagTab[] = [
             ]),
             needs: "hlx_vulkan",
           },
+          {
+            ...f("KYTY_UPSCALER_FIT", "Size to the job", "Off", "HLX FSR 4, HLX DLSS and FSR 3.1 (Kyty) get their shared images and context at the game's own render and output sizes instead of at least 4K: about 200-470 MB less memory, so they fit beside games that use almost all of it (Demon's Souls at 1080). If the game later renders larger, the game's own picture shows for a few seconds while the upscaler restarts larger (at most twice)"),
+            needs: "upscaler_fit",
+          },
         ],
       },
     ],
