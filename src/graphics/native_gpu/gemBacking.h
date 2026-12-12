@@ -3775,7 +3775,7 @@ private:
 	// compute rings see the mapping as the PS5's do; KFD user queues bypass that ordering, hence their wait. Without
 	// AMDGPU_VM_EXPLICIT_SYNC an update itself waits for every CS job of the VM, so the call waited for the GPU's
 	// frame (2-27 ms, hundreds of times a second while the open-world title streams) on the title's thread, under the backing lock.
-	// Inside a DeferVaSync scope (KYTY_AMM_VA_BATCH, from #61) the calls only note their last point and whether all of them
+	// Inside a DeferVaSync scope (KYTY_AMM_VA_BATCH=1, from #61; off by default) the calls only note their last point and whether all of them
 	// may defer; the scope's end settles them once (SettleVa), after the backing lock: one wait, or one flush after
 	// mapping changes, for a whole batch of AMM mappings. An explicit Finish() mid-call, before more work under the lock
 	// (publishing a range as ready), still settles at once.

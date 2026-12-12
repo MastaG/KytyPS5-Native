@@ -1834,7 +1834,7 @@ public:
 
 	const Submission* m_va_batch_sub = nullptr; // (bc250) the submission whose VA batch is open on this worker
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
-	// (#61, KYTY_AMM_VA_BATCH) A submission's consecutive map commands wait once for their page-table updates, at the
+	// (#61, KYTY_AMM_VA_BATCH=1, off by default) A submission's consecutive map commands wait once for their page-table updates, at the
 	// end of the run (at most kMaxAmmDefer of them), instead of once each: opened and closed like the VA batch above.
 	static constexpr uint32_t                                         kMaxAmmDefer = 64;
 	std::optional<Libs::Graphics::NativeGpu::GemBacking::DeferVaSync> m_va_defer;
