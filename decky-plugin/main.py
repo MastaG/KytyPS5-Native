@@ -224,9 +224,11 @@ POSTFX = {
     "KYTY_POSTFX_LUT_MIX": (0, 100, 25, 100),
 }
 # GTA VI graphics settings (David Mora Sanchez's (dmorazasanchez) engine, fork commit e1dbd8364, ported to Kyty):
-# opt-in per title with KYTY_GRAPHICS_SETTINGS=<json file> in the game's env file. The file holds
+# on for GTA VI 01.002.001, reading graphics/<title id>.graphics.json (Kyty makes it as {} when missing) or the file
+# KYTY_GRAPHICS_SETTINGS in the game's env file names; KYTY_GRAPHICS_SETTINGS=0 (or off) turns it off. The file holds
 # {"schema": "kyty-graphics-settings-v1", "title_id", "version", "values": {id: bool|number}}; a missing id is the
-# game's own value. Kyty writes <file>.status.json while the game runs. A Kyty with the engine holds the schema name.
+# game's own value. Kyty writes <file>.status.json while the game runs, for a file the env file names only. A Kyty
+# with the engine holds the schema name.
 GFX_TITLE, GFX_VERSION = "PPSA38500", "01.002.001"
 GFX_SCHEMA = "kyty-graphics-settings-v1"
 GFX_DIR = os.path.join(CONFIG_DIR, "graphics")
@@ -310,9 +312,13 @@ def _json_write_user(path, doc):
 
 
 def _gfx_path(tid):
-    """The settings file the game's env file names, else where the plugin keeps it; and whether it is named."""
+    """The settings file Kyty reads for the game (the one its env file names, else Kyty's default file) and whether
+    the engine is on: off only when the env file sets KYTY_GRAPHICS_SETTINGS=0 or off (graphicsSettings.cpp)."""
     named = _keys_read(os.path.join(ENV_DIR, tid)).get("KYTY_GRAPHICS_SETTINGS", "")
-    return (named, True) if named else (os.path.join(GFX_DIR, tid + ".json"), False)
+    default = os.path.join(GFX_DIR, tid + ".graphics.json")
+    if named.strip().lower() in ("0", "off"):
+        return default, False
+    return (named or default), True
 
 
 def _in_config(path):
@@ -2959,8 +2965,8 @@ class Plugin:
         return {"ok": True}
 
     async def get_graphics(self, title_id):
-        """GTA VI graphics settings: the catalogue, whether the env file turns the engine on and which file it
-        names, that file's values, and the last run's status (<file>.status.json) when there is one."""
+        """GTA VI graphics settings: the catalogue, whether the engine is on (not turned off in the env file) and
+        the file it reads, that file's values, and the last run's status (<file>.status.json) when there is one."""
         if title_id != GFX_TITLE:
             return None
         def work():
@@ -2976,50 +2982,20 @@ class Plugin:
                     "supported": _binary_has(_emulator(), GFX_SCHEMA.encode()), "game_running": _game_running()}
         return await asyncio.to_thread(work)
 
-    async def set_graphics_on(self, title_id, on):
-        """Turns the engine on for the game (KYTY_GRAPHICS_SETTINGS in its env file, naming graphics/<title
-        id>.json, made with no values when missing) or off (the env line goes; the file stays). Refused while a
-        game runs and with a Kyty without the engine."""
-        if title_id != GFX_TITLE or not isinstance(on, bool):
-            return {"ok": False, "log": "not the game of the graphics settings"}
-        if not await asyncio.to_thread(_binary_has, _emulator(), GFX_SCHEMA.encode()):
-            return {"ok": False, "log": "the Kyty in use has no graphics settings"}
-        if await asyncio.to_thread(_game_running):
-            return {"ok": False, "log": "a game is running: change it after the game"}
-        def work():
-            env = os.path.join(ENV_DIR, title_id)
-            path, named = _gfx_path(title_id)
-            if not on:
-                _keys_write(env, "KYTY_GRAPHICS_SETTINGS", None)
-                return
-            if not _in_config(path):
-                raise OSError("the env file names a settings file outside ~/.config/KytyPS5-Native")
-            if not os.path.exists(path):
-                _json_write_user(path, {"schema": GFX_SCHEMA, "title_id": GFX_TITLE, "version": GFX_VERSION,
-                                        "values": {}})
-            if not named:
-                _keys_write(env, "KYTY_GRAPHICS_SETTINGS", path)
-        try:
-            await asyncio.to_thread(work)
-        except OSError as e:
-            decky.logger.exception("graphics settings")
-            return {"ok": False, "log": str(e)}
-        return {"ok": True}
-
     async def set_graphics_value(self, title_id, key, value):
         """One value in the game's graphics settings file (None: the game's own); key None: every value goes
         (Reset). Every other key of the file stays. Only while the engine is on for the game and no game runs (the
-        game's Graphics page rewrites the file)."""
+        game's Home menu rewrites the file)."""
         if title_id != GFX_TITLE or (key is not None and key not in GFX_BY_ID):
             return {"ok": False, "log": "not a graphics setting"}
         if key is not None and value is not None and not _gfx_value_ok(GFX_BY_ID[key], value):
             return {"ok": False, "log": "not a value for that setting"}
         if await asyncio.to_thread(_game_running):
-            return {"ok": False, "log": "a game is running: change it in the game's Graphics page, or after the game"}
+            return {"ok": False, "log": "a game is running: change it in the game's Home menu, or after the game"}
         def work():
             path, on = _gfx_path(title_id)
             if not on:
-                return "the graphics settings are off for this game"
+                return "the graphics settings are off for this game (KYTY_GRAPHICS_SETTINGS=0 in its env file)"
             if not _in_config(path):
                 return "the env file names a settings file outside ~/.config/KytyPS5-Native: change it there"
             doc = _json_read(path)

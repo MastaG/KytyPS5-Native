@@ -150,17 +150,17 @@ class Launch(unittest.TestCase):
         p = main.Plugin()
         T = "PPSA38500"
         self.assertFalse(main._launch_settings(T, "01.002.001")["graphics_supported"])
-        self.assertFalse(asyncio.run(p.set_graphics_on(T, True))["ok"])  # no engine
         with open(emu, "ab") as f:
             f.write(b"kyty-graphics-settings-v1\0")
         os.utime(emu, ns=(1, 2))
         self.assertTrue(main._launch_settings(T, "01.002.001")["graphics_supported"])
         self.assertFalse(main._launch_settings("PPSA00001", "01.002.001")["graphics_supported"])
-        self.assertFalse(asyncio.run(p.set_graphics_value(T, "motion_blur", False))["ok"])  # engine off for the game
-        self.put("env/" + T, "KYTY_OTHER=1\n")
-        self.assertTrue(asyncio.run(p.set_graphics_on(T, True))["ok"])
-        path = os.path.join(main.GFX_DIR, T + ".json")
-        self.assertEqual(main._keys_read(os.path.join(main.ENV_DIR, T)), {"KYTY_OTHER": "1", "KYTY_GRAPHICS_SETTINGS": path})
+        self.put("env/" + T, "KYTY_GRAPHICS_SETTINGS=0\n")  # turned off in the env file, as Kyty reads it
+        self.assertFalse(asyncio.run(p.get_graphics(T))["on"])
+        self.assertFalse(asyncio.run(p.set_graphics_value(T, "motion_blur", False))["ok"])
+        self.put("env/" + T, "KYTY_OTHER=1\n")  # no line: on, with Kyty's default file
+        path = os.path.join(main.GFX_DIR, T + ".graphics.json")
+        self.assertEqual(asyncio.run(p.get_graphics(T))["path"], path)
         ok = lambda k, v: asyncio.run(p.set_graphics_value(T, k, v))["ok"]
         self.assertTrue(ok("motion_blur", False))
         self.assertTrue(ok("directional_shadow_map", 3))
@@ -189,8 +189,8 @@ class Launch(unittest.TestCase):
         self.put("env/" + T, "KYTY_GRAPHICS_SETTINGS=/etc/passwd\n")
         self.assertTrue(asyncio.run(p.get_graphics(T))["outside"])
         self.assertFalse(ok("motion_blur", True))
-        self.assertTrue(asyncio.run(p.set_graphics_on(T, False))["ok"])  # off still works
-        self.assertFalse(os.path.exists(os.path.join(main.ENV_DIR, T)))
+        self.put("env/" + T, "KYTY_GRAPHICS_SETTINGS=Off\n")
+        self.assertFalse(asyncio.run(p.get_graphics(T))["on"])
 
     def test_upscaler_kind(self):
         saved = main.CONFIG_DIR
