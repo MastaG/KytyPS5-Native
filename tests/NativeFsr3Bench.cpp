@@ -8,15 +8,28 @@
 //   e.g. native_fsr3_bench 2560x1440 3840x2160 600
 // Prints one JSON line: mean, median, 95th percentile and max GPU ms over the frames after the first 30.
 // BC-250 only (the server picks the 0x13fe GPU); nothing else may be using the GPU for a clean number.
+//
+// Memory (upscaler memory diet): every run also prints one {"mem":...} line to stderr per stage (start, server,
+// layout = six images exported, frame1 = context created, frames, closed): MemAvailable, this process's RSS and DRM
+// buffer totals (fdinfo), and the same summed over the HLX helper's processes (comm hlx_server*, wineserver, *.exe).
+// BENCH_HLX_SOCKET=<path>: talk to an HLX helper already listening there (started as Kyty starts it) instead of the
+// in-process FSR 3.1 server; BENCH_BACKEND=0 (HLX FSR 4, default with a socket) | 1 (HLX DLSS) | 2 (FSR 3.1).
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/native_gpu/nativeFsr3.h"
 #include "graphics/native_gpu/upscaler/hlxWire.h"
 
 #include <FidelityFX/host/ffx_fsr3upscaler.h>
 
+#include <dirent.h>
 #include <dlfcn.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
+
+#include <chrono>
+#include <set>
+#include <string>
+#include <thread>
 
 #include <algorithm>
 #include <cstdio>
@@ -66,6 +79,88 @@ WireRegion MakeRegion(uint32_t w, uint32_t h, uint32_t format) {
 	return {0, w, h, pitch, format, bpp, 0};
 }
 
+// ---- memory snapshots (MiB) ----
+long MeminfoMiB(const char* key) {
+	FILE* f = std::fopen("/proc/meminfo", "r");
+	if (f == nullptr) return -1;
+	char line[256];
+	long v = -1;
+	while (std::fgets(line, sizeof(line), f) != nullptr) {
+		if (std::strncmp(line, key, std::strlen(key)) == 0) {
+			v = std::atol(line + std::strlen(key)) / 1024;
+			break;
+		}
+	}
+	std::fclose(f);
+	return v;
+}
+struct ProcMem {
+	long rss = 0, anon = 0, gtt = 0, vram = 0; // MiB; gtt/vram: DRM fdinfo drm-total-* (or drm-memory-*), per client once
+	int  procs = 0;
+};
+void AddProc(const std::string& pid, ProcMem* m, std::set<std::string>* clients) {
+	if (FILE* f = std::fopen(("/proc/" + pid + "/status").c_str(), "r")) {
+		char line[256];
+		while (std::fgets(line, sizeof(line), f) != nullptr) {
+			if (std::strncmp(line, "VmRSS:", 6) == 0) m->rss += std::atol(line + 6) / 1024;
+			if (std::strncmp(line, "RssAnon:", 8) == 0) m->anon += std::atol(line + 8) / 1024;
+		}
+		std::fclose(f);
+	}
+	m->procs++;
+	DIR* d = opendir(("/proc/" + pid + "/fdinfo").c_str());
+	if (d == nullptr) return;
+	while (dirent* e = readdir(d)) {
+		if (e->d_name[0] == '.') continue;
+		FILE* f = std::fopen(("/proc/" + pid + "/fdinfo/" + e->d_name).c_str(), "r");
+		if (f == nullptr) continue;
+		char        line[256];
+		std::string client;
+		long        gtt = -1, vram = -1, mgtt = -1, mvram = -1;
+		while (std::fgets(line, sizeof(line), f) != nullptr) {
+			auto val = [&](const char* k) { return std::strncmp(line, k, std::strlen(k)) == 0 ? std::atol(line + std::strlen(k)) : -1L; };
+			if (std::strncmp(line, "drm-client-id:", 14) == 0) client = std::to_string(std::atol(line + 14));
+			if (long v = val("drm-total-gtt:"); v >= 0) gtt = v;
+			if (long v = val("drm-total-vram:"); v >= 0) vram = v;
+			if (long v = val("drm-memory-gtt:"); v >= 0) mgtt = v;
+			if (long v = val("drm-memory-vram:"); v >= 0) mvram = v;
+		}
+		std::fclose(f);
+		if (client.empty() || !clients->insert(client).second) continue; // (one DRM client, several fds)
+		m->gtt += (gtt >= 0 ? gtt : std::max(0L, mgtt)) / 1024;          // KiB
+		m->vram += (vram >= 0 ? vram : std::max(0L, mvram)) / 1024;
+	}
+	closedir(d);
+}
+bool HelperComm(const std::string& pid) {
+	FILE* f = std::fopen(("/proc/" + pid + "/comm").c_str(), "r");
+	if (f == nullptr) return false;
+	char c[64] {};
+	const bool ok = std::fgets(c, sizeof(c), f) != nullptr;
+	std::fclose(f);
+	if (!ok) return false;
+	std::string s(c);
+	while (!s.empty() && (s.back() == '\n')) s.pop_back();
+	return s.rfind("hlx_server", 0) == 0 || s == "wineserver" || (s.size() > 4 && s.compare(s.size() - 4, 4, ".exe") == 0);
+}
+void Mem(const char* stage) {
+	ProcMem               self, helper;
+	std::set<std::string> c1, c2;
+	AddProc(std::to_string(getpid()), &self, &c1);
+	if (DIR* d = opendir("/proc")) {
+		while (dirent* e = readdir(d)) {
+			if (e->d_name[0] < '0' || e->d_name[0] > '9' || std::atoi(e->d_name) == getpid()) continue;
+			if (HelperComm(e->d_name)) AddProc(e->d_name, &helper, &c2);
+		}
+		closedir(d);
+	}
+	std::fprintf(stderr,
+	             "{\"mem\":\"%s\",\"available_mib\":%ld,\"self\":{\"rss\":%ld,\"anon\":%ld,\"gtt\":%ld,\"vram\":%ld},"
+	             "\"helper\":{\"procs\":%d,\"rss\":%ld,\"anon\":%ld,\"gtt\":%ld,\"vram\":%ld}}\n",
+	             stage, MeminfoMiB("MemAvailable:"), self.rss, self.anon, self.gtt, self.vram, helper.procs, helper.rss, helper.anon,
+	             helper.gtt, helper.vram);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -77,6 +172,11 @@ int main(int argc, char** argv) {
 	const int      frames    = argc > 3 ? std::max(40, std::atoi(argv[3])) : 600;
 	const float    sharpness = argc > 4 ? static_cast<float>(std::atof(argv[4])) : -1.0f;
 	const uint32_t color_fmt = argc > 5 ? static_cast<uint32_t>(std::atoi(argv[5])) : 71u;
+	const char*    hlx_sock  = std::getenv("BENCH_HLX_SOCKET");
+	const uint32_t backend   = std::getenv("BENCH_BACKEND") != nullptr ? static_cast<uint32_t>(std::atoi(std::getenv("BENCH_BACKEND")))
+	                           : hlx_sock != nullptr                   ? kBackendHlxFsr4
+	                                                                   : kBackendFsr3;
+	Mem("start");
 
 	// The presenter's part: a loader and an instance for the dispatcher (the server makes its own).
 	void* lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -95,8 +195,26 @@ int main(int argc, char** argv) {
 	}
 	VULKAN_HPP_DEFAULT_DISPATCHER.init(instance);
 
-	const int s = NativeUpscaler::Fsr3::Start([](const char* line) { std::fprintf(stderr, "%s\n", line); });
+	int s = -1;
+	if (hlx_sock != nullptr) { // an HLX helper already listening (it may still be loading: Wine, vkd3d)
+		s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+		sockaddr_un addr {};
+		addr.sun_family = AF_UNIX;
+		std::strncpy(addr.sun_path, hlx_sock, sizeof(addr.sun_path) - 1);
+		bool ok = false;
+		for (int i = 0; i < 600 && !ok; i++) {
+			ok = connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
+			if (!ok) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		}
+		if (!ok) {
+			std::fprintf(stderr, "no HLX helper at %s\n", hlx_sock);
+			return 4;
+		}
+	} else {
+		s = NativeUpscaler::Fsr3::Start([](const char* line) { std::fprintf(stderr, "%s\n", line); });
+	}
 	if (s < 0) return 4;
+	Mem("server");
 	WireLayout l {};
 	l.magic = kLayoutMagic;
 	l.count = kRegions;
@@ -125,6 +243,7 @@ int main(int argc, char** argv) {
 		std::memcpy(fds, CMSG_DATA(c), sizeof(fds));
 		for (int fd: fds) close(fd);
 	}
+	Mem("layout");
 
 	const int32_t      phases = ffxFsr3UpscalerGetJitterPhaseCount(static_cast<int32_t>(rw), static_cast<int32_t>(ow));
 	std::vector<float> gpu;
@@ -140,7 +259,7 @@ int main(int argc, char** argv) {
 		f.pre_exposure = 1.0f;
 		f.frame_ms     = 16.6667f;
 		f.reset        = i == 0 ? 1u : 0u;
-		f.backend      = kBackendFsr3;
+		f.backend      = backend;
 		f.camera_near  = 0.1f;
 		f.camera_far   = 10000.0f;
 		f.fov_y        = 1.0f;
@@ -153,13 +272,20 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "frame %d failed (status %d)\n", i, d.status);
 			return 6;
 		}
+		if (i == 0) Mem("frame1"); // (the context is created by the first frame)
 		if (i >= 30) { // (the first ones: context warm-up, clocks ramping)
 			gpu.push_back(d.gpu_ms_hlx);
 			cpu_sum += d.cpu_ms;
 		}
 	}
+	Mem("frames");
 	close(s);
-	NativeUpscaler::Fsr3::Join(5.0);
+	if (hlx_sock == nullptr) {
+		NativeUpscaler::Fsr3::Join(5.0);
+	} else {
+		std::this_thread::sleep_for(std::chrono::seconds(3)); // (the helper exits once its socket closes)
+	}
+	Mem("closed");
 	std::sort(gpu.begin(), gpu.end());
 	double sum = 0;
 	for (float v: gpu) sum += v;
