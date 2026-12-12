@@ -227,7 +227,7 @@ std::string OutputChoiceName(const std::string& h) {
 //   graphics reset (a short pause). Scale is a percent of the scale the game started with (its own: 2560 x 1440 at the
 //   4K output, as on a PS5), Fixed a height at the output; both up to what its render memory plan takes (2560 x 1440
 //   at 4K: 728 MiB asserts above it; the ultra-quality preset's patch raises it). It has no graphics modes that change
-//   it. With HLX the render size is its render preset's: the preset row (next start) stays, as before.
+//   it. The same with HLX and FSR 3.1 (Kyty), live (RrWhich).
 // - A mapped dynamic-resolution table (Ghost of Yotei): the level override (nativeUpscaler.cpp). Scale is a percent of
 //   the best level the game's current graphics mode allows, Fixed a height; both upper limits (the mode can clamp
 //   them). Live with the game's own FSR3 at the 4K output; with HLX or FSR 3.1 (Kyty) for the next start: a level change
@@ -249,12 +249,14 @@ namespace RR = RenderResolution;
 enum class RrBackend : uint8_t { None, Gta, Table, Step, Mode, Bounds, Tier };
 void SaveMenuChoice();
 
-bool LiveScaleHlx() {
-	return NativeUpscaler::TitleSupported() && NativeUpscaler::CurrentSettings().upscaler != NativeUpscaler::UpscalerKind::Game;
-}
-
+// GTA VI's live render scale with every upscaler (it was the game's own TAA only, as not yet checked with HLX). The
+// scale goes through the game's own setter and graphics reset, so whatever runs after the TAA pass gets the new size
+// with the next frame: HLX DLSS re-creates its feature for a new size (hlx_dlss_ngx.h Ensure), HLX FSR 4 and FSR 3.1
+// (Kyty) are created for 3840 x 2160 and take any size below it per dispatch (hlx_server.cpp). The render preset row
+// (next start) is gone for GTA VI with it: Game is the size the game started with, its render preset patch's when one
+// was applied.
 RrBackend RrWhich() {
-	if (Loader::LiveRenderScale::Active()) return LiveScaleHlx() ? RrBackend::None : RrBackend::Gta;
+	if (Loader::LiveRenderScale::Active()) return RrBackend::Gta;
 	if (Loader::RenderStepTable::State().status != 0) return RrBackend::Step;
 	if (Loader::RenderModeTable::State().status != 0) return RrBackend::Mode;
 	if (Loader::RenderDrsBounds::State().status != 0) return RrBackend::Bounds;

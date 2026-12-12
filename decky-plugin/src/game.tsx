@@ -507,10 +507,10 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
     game.env_sets[key] !== undefined
       ? `. The game's env file sets ${key}=${game.env_sets[key]}, which wins over this`
       : "";
-  // The Render resolution rows (Game / Scale / Fixed and its value), as in the Home menu, for the next start. GTA VI's
-  // backend works with its own TAA only: with HLX or FSR 3.1 (Kyty) for the next start its render preset row stays.
+  // The Render resolution rows (Game / Scale / Fixed and its value), as in the Home menu, for the next start, with every
+  // upscaler (GTA VI's live scale too: its render preset row is gone with them, as in the Home menu).
   const upNext = game.upscaler === "default" ? game.upscaler_default : game.upscaler;
-  const rrShown = game.rr_supported && !(game.rr_backend === "gta" && upNext !== "game");
+  const rrShown = game.rr_supported;
   const rrRows = () => {
     const table = game.rr_backend === "table";
     // Wolverine 01.001.005: its own fixed path holds one step of its resolution table; the heights are its table's.
