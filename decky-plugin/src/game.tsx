@@ -1,9 +1,10 @@
 // A game's page, laid out as Steam's own page of a game: the artwork on top with the name over it,
-// then what Kyty adds to the game in tabs: its settings, its picture, its controller mappings, its patches, its add-ons, what it is.
+// then what Kyty adds to the game in tabs: its settings, its graphics, its controller mappings, its patches, its add-ons, what it is.
 import {
   DialogBody,
   DialogButton,
   DialogControlsSection,
+  DialogControlsSectionHeader,
   DropdownItem,
   Field,
   Focusable,
@@ -123,10 +124,11 @@ const CSS = `
 .kyty-body { padding: 0 2.8vw 2.5em; }
 `;
 
-type TabId = "settings" | "picture" | "graphics" | "controllers" | "patches" | "addons" | "about";
-// Settings first (what most games need), then its picture (with a Kyty that has post-processing), GTA VI's graphics
-// settings (with a Kyty that has that engine), its controls, then what some games have: patches, add-ons.
-const TABS: TabId[] = ["settings", "picture", "graphics", "controllers", "patches", "addons", "about"];
+type TabId = "settings" | "graphics" | "controllers" | "patches" | "addons" | "about";
+// Settings first, then its graphics as the Home menu's Graphics page has them (upscaling rows, post-processing with a
+// Kyty that has it, GTA VI's graphics settings with a Kyty that has that engine), its controls, then what some games
+// have: patches, add-ons.
+const TABS: TabId[] = ["settings", "graphics", "controllers", "patches", "addons", "about"];
 // The present modes offered, the first Kyty's default: [the word Kyty takes, its name here].
 const PRESENT_MODES: [string, string][] = [
   ["Mailbox", "Mailbox (default)"],
@@ -225,7 +227,6 @@ export function GamePage() {
     patches: ["Patches", patchesAll ? `${patchesOn}/${patchesAll}` : ""],
     addons: ["Add-ons", game.addons.length ? `${addonsOn}/${game.addons.length}` : ""],
     settings: ["Settings", ""],
-    picture: ["Picture", Object.keys(game.postfx ?? {}).length ? "On" : ""],
     graphics: ["Graphics", ""],
     controllers: ["Controllers", ""],
     about: ["About", ""],
@@ -233,7 +234,7 @@ export function GamePage() {
 
   // With a bumper the focus goes to the tab's name: what it was on is gone with the tab left.
   const pick = (id: TabId) => setTab(id);
-  const tabs = TABS.filter((id) => (id !== "picture" || game.postfx_supported) && (id !== "graphics" || game.graphics_supported));
+  const tabs = TABS;
   const step = (by: number) => {
     const next = tabs[(tabs.indexOf(shown) + by + tabs.length) % tabs.length];
     pick(next);
@@ -296,7 +297,8 @@ export function GamePage() {
               {shown === "addons" && <AddonsTab game={game} setGame={setGame} />}
               {shown === "settings" && <SettingsTab game={game} setGame={setGame} />}
               {shown === "controllers" && <ControllersTab game={game} />}
-              {shown === "picture" && game.postfx_supported && <PictureTab game={game} setGame={setGame} />}
+              {shown === "graphics" && <SettingsTab game={game} setGame={setGame} part="graphics" />}
+              {shown === "graphics" && game.postfx_supported && <PictureTab game={game} setGame={setGame} />}
               {shown === "graphics" && game.graphics_supported && <GraphicsTab game={game} />}
               {shown === "about" && <AboutTab game={game} app={app} />}
             </DialogBody>
@@ -472,7 +474,12 @@ function AddonsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<Gam
   );
 }
 
-function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<GameInfo | null | undefined>> }) {
+// part "graphics": the Graphics tab's upscaling rows; else the Settings tab's rows.
+function SettingsTab(props: {
+  game: GameInfo;
+  setGame: Dispatch<SetStateAction<GameInfo | null | undefined>>;
+  part?: "graphics";
+}) {
   const { game, setGame } = props;
   // A mode set by hand in the game's file that is not offered here still shows as the game's.
   const modes = PRESENT_MODES.some(([mode]) => mode === game.present_mode)
@@ -507,10 +514,10 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
     game.env_sets[key] !== undefined
       ? `. The game's env file sets ${key}=${game.env_sets[key]}, which wins over this`
       : "";
-  // The Render resolution rows (Game / Scale / Fixed and its value), as in the Home menu, for the next start. GTA VI's
-  // backend works with its own TAA only: with HLX or FSR 3.1 (Kyty) for the next start its render preset row stays.
+  // The Render resolution rows (Game / Scale / Fixed and its value), as in the Home menu, for the next start, with every
+  // upscaler (GTA VI's live scale too: its render preset row is gone with them, as in the Home menu).
   const upNext = game.upscaler === "default" ? game.upscaler_default : game.upscaler;
-  const rrShown = game.rr_supported && !(game.rr_backend === "gta" && upNext !== "game");
+  const rrShown = game.rr_supported;
   const rrRows = () => {
     const table = game.rr_backend === "table";
     // Wolverine 01.001.005: its own fixed path holds one step of its resolution table; the heights are its table's.
@@ -729,6 +736,78 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
       setGame(await getGame(game.title_id));
     }
   };
+  // The Graphics tab's upscaling rows, in the Home menu's order (its Graphics page): upscaler, sharpening, frame rate
+  // cap, render and output resolution.
+  if (props.part === "graphics")
+    return (
+      <DialogControlsSection>
+        <DialogControlsSectionHeader>Upscaling</DialogControlsSectionHeader>
+        {game.upscaler_supported ? (
+          <DropdownItem
+            label="Upscaler"
+            description={
+              "Renders the game smaller and upscales it to the output. HLX needs its helper files (HLX DLSS also " +
+              "its one-time DLSS setup); without them the game default upscaler runs. " +
+              (game.fsr3_supported ? "FSR 3.1 (Kyty) is AMD's FSR 3.1 run by Kyty itself, with no helper files. " : "") +
+              "The in-game menu (Graphics page) " +
+              "changes this too: the last change wins. Applies from the game's next start" +
+              envNote("KYTY_UPSCALER")
+            }
+            rgOptions={[
+              { data: "default", label: `Default (${upscalerName(game.upscaler_default)})` },
+              ...Object.keys(UPSCALER_NAMES)
+                .filter((data) => data !== "fsr3" || game.fsr3_supported || game.upscaler === "fsr3")
+                .map((data) => ({ data, label: upscalerName(data) })),
+            ]}
+            selectedOption={game.upscaler}
+            onChange={(option) => apply({ upscaler: option.data }, () => setUpscaler(game.title_id, option.data))}
+          />
+        ) : game.upscaler_versions.length ? (
+          <Field
+            label="Upscaler"
+            description={`Tested for version ${game.upscaler_versions.join(", ")}; this copy is ${game.version || "of another version"}`}
+            focusable
+          />
+        ) : null}
+        {game.upscaler_supported && game.sharpness_supported &&
+        (game.upscaler === "default" ? game.upscaler_default : game.upscaler) === "fsr3" ? (
+          <DropdownItem
+            label="Sharpening"
+            description={
+              "FSR 3.1 (Kyty)'s sharpening (RCAS). The game's choice is what the game itself asks for (off for the TAA " +
+              "games). The in-game menu (Graphics page) changes this too: the last change wins. Applies from the " +
+              "game's next start" +
+              envNote("KYTY_UPSCALER_SHARPNESS")
+            }
+            rgOptions={[
+              { data: "default", label: "The game's" },
+              { data: "off", label: "Off" },
+              ...Array.from({ length: 11 }, (_, i) => `${Math.floor(i / 10)}.${i % 10}`).map((v) => ({ data: v, label: v })),
+            ]}
+            selectedOption={game.sharpness}
+            onChange={(option) => apply({ sharpness: option.data }, () => setUpscalerSharpness(game.title_id, option.data))}
+          />
+        ) : null}
+        <DropdownItem
+          label="Frame rate cap"
+          description={
+            "How often the game may show a new frame. The game's own is the rate it asks for (often 30 fps); a " +
+            "faster one lets a capped game run higher, but a game whose timing follows its frames may then run " +
+            "too fast. The in-game menu (Graphics page) changes this too: the last change wins. Applies from " +
+            "the game's next start" +
+            envNote("KYTY_FLIP_RATE")
+          }
+          rgOptions={[
+            { data: "default", label: `Default (${flipRateName(game.flip_rate_default, game.refresh_hz)})` },
+            ...["title", "0", "1", "2"].map((data) => ({ data, label: flipRateName(data, game.refresh_hz) })),
+          ]}
+          selectedOption={game.flip_rate}
+          onChange={(option) => apply({ flip_rate: option.data }, () => setFlipRate(game.title_id, option.data))}
+        />
+        {renderRow()}
+        {outputRow()}
+      </DialogControlsSection>
+    );
   return (
     <DialogControlsSection>
       <DropdownItem
@@ -763,70 +842,6 @@ function SettingsTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<G
         rgOptions={modes.map(([data, label]) => ({ data, label }))}
         selectedOption={game.present_mode}
         onChange={(option) => change(option.data)}
-      />
-      {game.upscaler_supported ? (
-        <DropdownItem
-          label="Upscaler"
-          description={
-            "Renders the game smaller and upscales it to the output. HLX needs its helper files (HLX DLSS also " +
-            "its one-time DLSS setup); without them the game default upscaler runs. " +
-            (game.fsr3_supported ? "FSR 3.1 (Kyty) is AMD's FSR 3.1 run by Kyty itself, with no helper files. " : "") +
-            "The in-game menu (Upscaling page) " +
-            "changes this too: the last change wins. Applies from the game's next start" +
-            envNote("KYTY_UPSCALER")
-          }
-          rgOptions={[
-            { data: "default", label: `Default (${upscalerName(game.upscaler_default)})` },
-            ...Object.keys(UPSCALER_NAMES)
-              .filter((data) => data !== "fsr3" || game.fsr3_supported || game.upscaler === "fsr3")
-              .map((data) => ({ data, label: upscalerName(data) })),
-          ]}
-          selectedOption={game.upscaler}
-          onChange={(option) => apply({ upscaler: option.data }, () => setUpscaler(game.title_id, option.data))}
-        />
-      ) : game.upscaler_versions.length ? (
-        <Field
-          label="Upscaler"
-          description={`Tested for version ${game.upscaler_versions.join(", ")}; this copy is ${game.version || "of another version"}`}
-          focusable
-        />
-      ) : null}
-      {game.upscaler_supported && game.sharpness_supported &&
-      (game.upscaler === "default" ? game.upscaler_default : game.upscaler) === "fsr3" ? (
-        <DropdownItem
-          label="Sharpening"
-          description={
-            "FSR 3.1 (Kyty)'s sharpening (RCAS). The game's choice is what the game itself asks for (off for the TAA " +
-            "games). The in-game menu (Upscaling page) changes this too: the last change wins. Applies from the " +
-            "game's next start" +
-            envNote("KYTY_UPSCALER_SHARPNESS")
-          }
-          rgOptions={[
-            { data: "default", label: "The game's" },
-            { data: "off", label: "Off" },
-            ...Array.from({ length: 11 }, (_, i) => `${Math.floor(i / 10)}.${i % 10}`).map((v) => ({ data: v, label: v })),
-          ]}
-          selectedOption={game.sharpness}
-          onChange={(option) => apply({ sharpness: option.data }, () => setUpscalerSharpness(game.title_id, option.data))}
-        />
-      ) : null}
-      {renderRow()}
-      {outputRow()}
-      <DropdownItem
-        label="Frame rate cap"
-        description={
-          "How often the game may show a new frame. The game's own is the rate it asks for (often 30 fps); a " +
-          "faster one lets a capped game run higher, but a game whose timing follows its frames may then run " +
-          "too fast. The in-game menu (Upscaling page) changes this too: the last change wins. Applies from " +
-          "the game's next start" +
-          envNote("KYTY_FLIP_RATE")
-        }
-        rgOptions={[
-          { data: "default", label: `Default (${flipRateName(game.flip_rate_default, game.refresh_hz)})` },
-          ...["title", "0", "1", "2"].map((data) => ({ data, label: flipRateName(data, game.refresh_hz) })),
-        ]}
-        selectedOption={game.flip_rate}
-        onChange={(option) => apply({ flip_rate: option.data }, () => setFlipRate(game.title_id, option.data))}
       />
       <DropdownItem
         label="HDR"

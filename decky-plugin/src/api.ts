@@ -265,7 +265,6 @@ export interface Graphics {
   game_running: boolean;
 }
 export const getGraphics = callable<[titleId: string], Graphics | null>("get_graphics");
-export const setGraphicsOn = callable<[titleId: string, on: boolean], Result>("set_graphics_on");
 // value null: the game's own; key null: every value (Reset).
 export const setGraphicsValue = callable<[titleId: string, key: string | null, value: boolean | number | null], Result>(
   "set_graphics_value",

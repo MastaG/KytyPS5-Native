@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -37,22 +38,20 @@ namespace Libs::Graphics {
 
 namespace {
 
-enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Graphics, Picture, Controllers, Pad, PadMapping, ConfirmExit, ConfirmRestart };
+enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Picture, Controllers, Pad, PadMapping, ConfirmExit, ConfirmRestart };
 
 enum MainItem : int {
 	ItemResume,
 	ItemMonitoring,
-	ItemUpscaling,
-	ItemGraphics,
-	ItemPicture,
+	ItemUpscaling, // "Graphics": the Upscaling page (upscaling rows, Post-processing, the title's graphics settings)
 	ItemCheats,
 	ItemControllers,
 	ItemRestart, // only when the launch wrapper offers a restart (RestartExitCode()); skipped otherwise
 	ItemExit,
 	MainItemCount
 };
-// Graphics page (loader/graphicsSettings.h): one row per setting, then these. Inactive: Back only.
-enum GraphicsAction : int { GfxApply, GfxSave, GfxRestore, GfxBack, GfxActionCount };
+// Graphics settings on the Upscaling page (loader/graphicsSettings.h): one row per setting, then these.
+enum GraphicsAction : int { GfxApply, GfxSave, GfxRestore, GfxActionCount };
 // Controllers page: one row per pad, the keyboard, Back.
 constexpr int kPadRowsMax = 8;
 struct PadRows {
@@ -74,7 +73,9 @@ PadRows ReadPadRows() {
 enum UpscalingItem : int { UpItemUpscaler, UpItemSharpness, UpItemFrameGen, UpItemFlipRate, UpItemRenderMode, UpItemRenderValue, UpItemRender, UpItemOutput, UpItemHlxBackend, UpItemBack };
 // The Exit and Restart confirm pages: the action, Cancel.
 enum ConfirmItem : int { ConfirmExitGame, ConfirmCancel, ConfirmItemCount };
-// Picture page (post-processing, presentation/postFx.h): the values in PostFx::Value's order, then Reset and Back.
+// Picture page (post-processing, presentation/postFx.h), a submenu of the Upscaling page under this name: the values in
+// PostFx::Value's order, then Reset and Back.
+constexpr const char* kPictureName = "Post-processing";
 enum PictureItem : int { PicSharpen, PicDeband, PicSaturation, PicVibrance, PicContrast, PicGamma, PicBrightness, PicLut, PicReset, PicBack, PicItemCount };
 static_assert(PicLut == static_cast<int>(PostFx::Value::LutMix) && PicReset == static_cast<int>(PostFx::Value::Count));
 
@@ -227,7 +228,7 @@ std::string OutputChoiceName(const std::string& h) {
 //   graphics reset (a short pause). Scale is a percent of the scale the game started with (its own: 2560 x 1440 at the
 //   4K output, as on a PS5), Fixed a height at the output; both up to what its render memory plan takes (2560 x 1440
 //   at 4K: 728 MiB asserts above it; the ultra-quality preset's patch raises it). It has no graphics modes that change
-//   it. With HLX the render size is its render preset's: the preset row (next start) stays, as before.
+//   it. The same with HLX and FSR 3.1 (Kyty), live (RrWhich).
 // - A mapped dynamic-resolution table (Ghost of Yotei): the level override (nativeUpscaler.cpp). Scale is a percent of
 //   the best level the game's current graphics mode allows, Fixed a height; both upper limits (the mode can clamp
 //   them). Live with the game's own FSR3 at the 4K output; with HLX or FSR 3.1 (Kyty) for the next start: a level change
@@ -249,12 +250,14 @@ namespace RR = RenderResolution;
 enum class RrBackend : uint8_t { None, Gta, Table, Step, Mode, Bounds, Tier };
 void SaveMenuChoice();
 
-bool LiveScaleHlx() {
-	return NativeUpscaler::TitleSupported() && NativeUpscaler::CurrentSettings().upscaler != NativeUpscaler::UpscalerKind::Game;
-}
-
+// GTA VI's live render scale with every upscaler (it was the game's own TAA only, as not yet checked with HLX). The
+// scale goes through the game's own setter and graphics reset, so whatever runs after the TAA pass gets the new size
+// with the next frame: HLX DLSS re-creates its feature for a new size (hlx_dlss_ngx.h Ensure), HLX FSR 4 and FSR 3.1
+// (Kyty) are created for 3840 x 2160 and take any size below it per dispatch (hlx_server.cpp). The render preset row
+// (next start) is gone for GTA VI with it: Game is the size the game started with, its render preset patch's when one
+// was applied.
 RrBackend RrWhich() {
-	if (Loader::LiveRenderScale::Active()) return LiveScaleHlx() ? RrBackend::None : RrBackend::Gta;
+	if (Loader::LiveRenderScale::Active()) return RrBackend::Gta;
 	if (Loader::RenderStepTable::State().status != 0) return RrBackend::Step;
 	if (Loader::RenderModeTable::State().status != 0) return RrBackend::Mode;
 	if (Loader::RenderDrsBounds::State().status != 0) return RrBackend::Bounds;
@@ -287,14 +290,28 @@ struct RrView {
 	int              now_h = 0;           // Wolverine: the render height now (0 unknown)
 };
 
+// GTA VI's output height: the render height over the scale that made it (1440 / 0.6667 = 2160). Not
+// NativeUpscaler::OutputSize(): with the game's own TAA that is the TAA's output, i.e. the render size itself, and every
+// height on the rows came out scaled twice (the box, 2026-12-12: "PS5 renders 960p", Fixed 720p rendered 1200p). Read
+// only while no change is being applied (Scale() is the one asked for, RenderSize() the one in use); the last good
+// value is kept meanwhile.
+int GtaOutputHeight() {
+	namespace Live = Loader::LiveRenderScale;
+	static std::atomic<int> last {0};
+	const auto  r = Live::RenderSize();
+	const float s = Live::Scale();
+	if (!Live::Busy() && r.second != 0 && s > 0.0f) last = static_cast<int>(std::lround(r.second / static_cast<double>(s)));
+	const int h = last;
+	return h > 0 ? h : 2160;
+}
+
 RrView RrViewNow() {
 	namespace Live = Loader::LiveRenderScale;
 	RrView v;
 	v.backend = RrWhich();
 	v.live    = RrLive(v.backend);
 	if (v.backend == RrBackend::Gta) {
-		const auto o = NativeUpscaler::OutputSize();
-		v.output_h = v.target_h = o.second != 0 ? static_cast<int>(o.second) : 2160;
+		v.output_h = v.target_h = GtaOutputHeight();
 		v.game     = Live::GameScale();
 		v.max      = Live::MaxScale();
 		v.ps5_h    = RR::HeightOf(Live::Ps5Scale(), v.output_h);
@@ -516,6 +533,19 @@ std::string HlxBackendNext() { // "vulkan", or anything else (D3D12)
 
 // The note under the Upscaling page's rows for the selected row ("" none).
 std::string UpscalingNote(UpscalingItem item) {
+	if (item == UpItemUpscaler) {
+		return Loader::LiveRenderScale::Active()
+		           ? "Changes from the next frame; kept for the next start. The render size stays the Render resolution rows' "
+		             "with every upscaler."
+		           : "Changes from the next frame; kept for the next start.";
+	}
+	if (item == UpItemSharpness) {
+		return "Used by FSR 3.1 (Kyty) only: the game's TAA and HLX keep their own. Changes now; kept for the next start.";
+	}
+	if (item == UpItemFlipRate) {
+		return "On: each game frame stays on screen for 2 (or 3) refreshes, at most 30 (20) frames a second at 60 Hz. Changes "
+		       "now; kept for the next start.";
+	}
 	if (item == UpItemHlxBackend) {
 		const char* v = std::getenv("KYTY_MENU_HLX_VULKAN");
 		return std::string("For HLX DLSS, from the next start (the game's env file wins over this row). D3D12 is the default and the "
@@ -601,21 +631,36 @@ std::vector<UpscalingItem> UpscalingItems() {
 	return v;
 }
 
+// The Upscaling page's index of `selected`: UpItemBack past the upscaling rows (Picture entry, graphics settings, Back).
 UpscalingItem UpscalingItemAt(int selected) {
 	const auto v = UpscalingItems();
 	return v[static_cast<size_t>(std::clamp(selected, 0, static_cast<int>(v.size()) - 1))];
 }
 
+// The Upscaling page's row that opens the Picture page: right after the upscaling rows, on every title.
+int PictureEntryRow() {
+	return static_cast<int>(UpscalingItems().size()) - 1;
+}
+
+// The title's graphics settings rows on the Upscaling page, after the Picture entry and before Back: one per setting
+// and the GraphicsAction rows; none for a title without graphics settings.
+int GraphicsRowCount() {
+	const auto snap = Loader::GraphicsSettings::Snapshot();
+	return snap.active ? static_cast<int>(snap.settings.size()) + static_cast<int>(GfxActionCount) : 0;
+}
+
+// The graphics settings row at the Upscaling page's `selected`, -1 for an upscaling row or Back.
+int GraphicsRowAt(int selected) {
+	const int row = selected - PictureEntryRow() - 1;
+	return row >= 0 && row < GraphicsRowCount() ? row : -1;
+}
+
 int ItemCount(Page page) {
     if (page == Page::Upscaling) {
-        return static_cast<int>(UpscalingItems().size());
+        return static_cast<int>(UpscalingItems().size()) + 1 + GraphicsRowCount(); // and the Picture entry
     }
     if (page == Page::Cheats) {
         return static_cast<int>(Loader::GamePatch::ListCheats().size()) + 1; // Back
-    }
-    if (page == Page::Graphics) {
-        const auto snap = Loader::GraphicsSettings::Snapshot();
-        return snap.active ? static_cast<int>(snap.settings.size()) + static_cast<int>(GfxActionCount) : 1;
     }
     if (page == Page::Picture) {
         return static_cast<int>(PicItemCount);
@@ -1071,25 +1116,23 @@ void LeaveGame() {
 
 void Back(const MenuState& state);
 
-// Graphics page: Cross or Left / Right on a setting stages the next value; Cross on an action runs it.
-void ActivateGraphics(const MenuState& state, int step) {
+// Graphics settings row `row` (GraphicsRowAt): Cross or Left / Right on a setting stages the next value; Cross on an
+// action runs it.
+void ActivateGraphics(int row, int step) {
 	namespace Gfx   = Loader::GraphicsSettings;
 	const auto snap = Gfx::Snapshot();
 	const int  n    = static_cast<int>(snap.settings.size());
-	if (!snap.active || state.selected >= n + static_cast<int>(GfxBack)) {
-		if (step == 0) {
-			SetState({Page::Main, ItemGraphics});
-		}
+	if (!snap.active || row < 0 || row >= n + static_cast<int>(GfxActionCount)) {
 		return;
 	}
-	if (state.selected < n) {
-		(void)Gfx::StageStep(snap.settings[static_cast<size_t>(state.selected)].id, step == 0 ? 1 : step);
+	if (row < n) {
+		(void)Gfx::StageStep(snap.settings[static_cast<size_t>(row)].id, step == 0 ? 1 : step);
 		return;
 	}
 	if (step != 0) {
 		return;
 	}
-	switch (state.selected - n) {
+	switch (row - n) {
 		case GfxApply: (void)Gfx::ApplyStaged(nullptr); break;
 		case GfxSave: (void)Gfx::SaveConfig(nullptr); break;
 		case GfxRestore: (void)Gfx::RestoreGameValues(nullptr); break;
@@ -1105,13 +1148,9 @@ void Activate(const MenuState& state) {
 			case ItemUpscaling:
 				// Scale on a mapped table: the game's graphics mode may have changed since the last probe.
 				if (RrWhich() == RrBackend::Table && RrLive(RrBackend::Table)) NativeUpscaler::RenderResolutionReprobe();
+				Loader::GraphicsSettings::RefreshReadbackNow(); // the graphics settings rows: read at the next flip
 				SetState({Page::Upscaling, 0});
 				break;
-			case ItemGraphics:
-				Loader::GraphicsSettings::RefreshReadbackNow(); // read at the next flip
-				SetState({Page::Graphics, 0});
-				break;
-			case ItemPicture: SetState({Page::Picture, 0}); break;
             case ItemCheats:
                 SetCheatMessage("");
                 SetState({Page::Cheats, 0});
@@ -1160,7 +1199,7 @@ void Activate(const MenuState& state) {
 	}
     if (state.page == Page::Picture) {
         if (state.selected == PicBack) {
-            SetState({Page::Main, ItemPicture});
+            SetState({Page::Upscaling, PictureEntryRow()});
         } else if (state.selected == PicReset) {
             PostFx::Reset();
             SaveMenuChoice();
@@ -1171,15 +1210,15 @@ void Activate(const MenuState& state) {
         return;
     }
     if (state.page == Page::Upscaling) {
-        if (const UpscalingItem item = UpscalingItemAt(state.selected); item == UpItemBack) {
+        if (const int gfx_row = GraphicsRowAt(state.selected); gfx_row >= 0) {
+            ActivateGraphics(gfx_row, 0);
+        } else if (state.selected == PictureEntryRow()) {
+            SetState({Page::Picture, 0});
+        } else if (const UpscalingItem item = UpscalingItemAt(state.selected); item == UpItemBack) {
             SetState({Page::Main, ItemUpscaling});
         } else {
             StepUpscaling(item, 1);
         }
-        return;
-    }
-    if (state.page == Page::Graphics) {
-        ActivateGraphics(state, 0);
         return;
     }
     if (state.page == Page::Cheats) {
@@ -1215,15 +1254,11 @@ void Activate(const MenuState& state) {
 
 void Back(const MenuState& state) {
     if (state.page == Page::Picture) {
-        SetState({Page::Main, ItemPicture});
+        SetState({Page::Upscaling, PictureEntryRow()});
         return;
     }
     if (state.page == Page::Upscaling) {
         SetState({Page::Main, ItemUpscaling});
-        return;
-    }
-    if (state.page == Page::Graphics) {
-        SetState({Page::Main, ItemGraphics});
         return;
     }
     if (state.page == Page::Controllers) {
@@ -1265,19 +1300,18 @@ bool Navigate(int up_down, int left_right, bool accept, bool back) {
 	if (up_down != 0) {
 		const int count = ItemCount(state);
 		state.selected  = (state.selected + up_down + count) % count;
-		for (int hop = 0; hop < 2 && state.page == Page::Main &&
-		                 ((state.selected == ItemRestart && RestartExitCode() == 0) ||
-		                  (state.selected == ItemGraphics && !Loader::GraphicsSettings::Snapshot().active));
-		     hop++) {
-			state.selected = (state.selected + up_down + count) % count; // hidden rows: no wrapper restart, no graphics settings
+		if (state.page == Page::Main && state.selected == ItemRestart && RestartExitCode() == 0) {
+			state.selected = (state.selected + up_down + count) % count; // hidden: no wrapper restart
 		}
 		SetState(state);
 	} else if (left_right != 0 && state.page == Page::Main && state.selected == ItemMonitoring) {
 		StepMonitoring(left_right);
 	} else if (left_right != 0 && state.page == Page::Upscaling) {
-		StepUpscaling(UpscalingItemAt(state.selected), left_right);
-	} else if (left_right != 0 && state.page == Page::Graphics) {
-		ActivateGraphics(state, left_right);
+		if (const int gfx_row = GraphicsRowAt(state.selected); gfx_row >= 0) {
+			ActivateGraphics(gfx_row, left_right);
+		} else {
+			StepUpscaling(UpscalingItemAt(state.selected), left_right);
+		}
 	} else if (left_right != 0 && state.page == Page::Picture) {
 		StepPicture(state.selected, left_right);
 	} else if (left_right != 0 && state.page == Page::Controllers) {
@@ -1388,7 +1422,8 @@ void DrawGameMenu(vk::Extent2D extent) {
     ImGui::PushFont(nullptr, 17.0f * scale);
     const float hint_width = ImGui::CalcTextSize(hint).x + 2.0f * 24.0f * scale;
     ImGui::PopFont();
-    const float base_width = (state.page == Page::Graphics ? 640.0f : 460.0f) * scale; // the graphics rows carry two values
+    const bool  graphics_rows = state.page == Page::Upscaling && Loader::GraphicsSettings::Snapshot().active;
+    const float base_width    = (graphics_rows ? 640.0f : 460.0f) * scale; // the graphics settings rows carry two values
     ImGui::SetNextWindowSize(
         {std::max(std::min(std::max(base_width, hint_width), display.x - 32.0f), 1.0f), 0.0f},
         ImGuiCond_Always);
@@ -1405,6 +1440,7 @@ void DrawGameMenu(vk::Extent2D extent) {
 	ImGui::TextDisabled("%s", NativeGpu::PrimaryRendering() ? "native PS5 GPU path" : "Vulkan path");
 	ImGui::Separator();
 	float       row_height = 44.0f * scale; // the patch list uses smaller rows
+	bool        follow_selected = false;    // in a scrolled region (the Upscaling page with graphics settings)
 	// A label longer than the room left of its value is cut and ends in "...".
 	const auto fit = [](const char* text, float room) {
 		std::string s(text);
@@ -1430,6 +1466,9 @@ void DrawGameMenu(vk::Extent2D extent) {
         auto*        draw     = ImGui::GetWindowDrawList();
         if (selected) {
             draw->AddRectFilled(start, {start.x + width, start.y + height}, IM_COL32(255, 255, 255, 40), 6.0f * scale);
+            if (follow_selected) {
+                ImGui::SetScrollHereY(0.5f); // keeps the selected row in view
+            }
         }
         const float value_width = value != nullptr ? ImGui::CalcTextSize(value).x : 0.0f;
         const float room        = width - value_width - (value != nullptr ? 3.0f : 2.0f) * pad;
@@ -1449,13 +1488,14 @@ void DrawGameMenu(vk::Extent2D extent) {
 	if (state.page == Page::Main) {
 		row(ItemResume, "Resume", nullptr);
 		row(ItemMonitoring, "Monitoring", MonitoringLabel(PerformanceOverlayMode()));
-		row(ItemUpscaling, "Upscaling", NativeUpscaler::TitleSupported() ? NativeUpscaler::UpscalerName(NativeUpscaler::CurrentSettings().upscaler)
-		                                : UpscalingItems().size() > 1     ? "Resolution"
-		                                                                  : "n/a");
-		if (const auto gfx = Loader::GraphicsSettings::Snapshot(); gfx.active) { // only titles that have settings
-			row(ItemGraphics, "Graphics settings", gfx.any_pending_restart ? "restart pending" : gfx.game_name.c_str());
+		{
+			const auto gfx = Loader::GraphicsSettings::Snapshot(); // only titles that have graphics settings
+			row(ItemUpscaling, "Graphics",
+			    gfx.active && gfx.any_pending_restart ? "restart pending"
+			    : NativeUpscaler::TitleSupported()    ? NativeUpscaler::UpscalerName(NativeUpscaler::CurrentSettings().upscaler)
+			    : UpscalingItems().size() > 1         ? "Resolution"
+			                                          : nullptr);
 		}
-		row(ItemPicture, "Picture", PostFx::Active() ? "On" : "Off");
         row(ItemCheats, "Cheats / Patches", nullptr);
 		{
 			char pads[32];
@@ -1468,7 +1508,7 @@ void DrawGameMenu(vk::Extent2D extent) {
 		row(ItemExit, "Exit game", nullptr);
     } else if (state.page == Page::Picture) {
 		using PostFx::Value;
-		ImGui::TextUnformatted("Picture");
+		ImGui::TextUnformatted(kPictureName);
 		row_height = 36.0f * scale; // ten rows
 		row(PicSharpen, "Sharpening (CAS)", PictureLabel(Value::Sharpen).c_str());
 		row(PicDeband, "Debanding", PictureLabel(Value::Deband).c_str());
@@ -1493,11 +1533,28 @@ void DrawGameMenu(vk::Extent2D extent) {
 		ImGui::PopFont();
     } else if (state.page == Page::Upscaling) {
         using namespace NativeUpscaler;
-        ImGui::TextUnformatted("Upscaling");
+        namespace Gfx    = Loader::GraphicsSettings;
+        const auto gfx   = Gfx::Snapshot();
         const auto items = UpscalingItems();
         const auto at    = [&](UpscalingItem it) {
             return static_cast<int>(std::find(items.begin(), items.end(), it) - items.begin());
         };
+        // The upscaling rows, the Picture entry, the graphics settings rows, then Back. With graphics settings in a
+        // region that scrolls with the selection, the selected setting's notes under it.
+        const int pic_row    = static_cast<int>(items.size()) - 1;
+        const int gfx_first  = pic_row + 1;
+        const int gfx_n      = static_cast<int>(gfx.settings.size());
+        const int gfx_rows   = gfx.active ? gfx_n + static_cast<int>(GfxActionCount) : 0;
+        const int back_index = gfx_first + gfx_rows;
+        const int gfx_sel    = state.selected >= gfx_first && state.selected < back_index ? state.selected - gfx_first : -1;
+        ImGui::TextUnformatted("Graphics");
+        if (gfx.active) {
+            const float region = std::max(display.y * 0.92f - 260.0f * scale, 200.0f * scale); // title, notes, padding
+            ImGui::SetNextWindowSizeConstraints({0.0f, 0.0f}, {FLT_MAX, region});
+            ImGui::BeginChild("##UpscalingGraphics", {0.0f, 0.0f}, ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize,
+                              ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings);
+            follow_selected = true;
+        }
         // Render resolution (Game / Scale / Fixed, its value and status), or render and output resolution (next start),
         // then Back and the selected row's note.
         const auto resolution_rows = [&] {
@@ -1523,22 +1580,25 @@ void DrawGameMenu(vk::Extent2D extent) {
             }
             if (at(UpItemOutput) < static_cast<int>(items.size())) {
                 const std::string v = "< " + OutputChoiceName(next.output) + " >";
-                row(at(UpItemOutput), "Output resolution (next start)", v.c_str());
+                row(at(UpItemOutput), "Output (next start)", v.c_str()); // (the longer label was cut by its value)
             }
             if (at(UpItemHlxBackend) < static_cast<int>(items.size())) {
                 row(at(UpItemHlxBackend), "HLX DLSS backend (next start)",
                     HlxBackendNext() == "vulkan" ? "< Vulkan >" : "< D3D12 (default, faster) >");
             }
-            row(at(UpItemBack), "Back", nullptr);
-            const UpscalingItem selected_item = UpscalingItemAt(state.selected);
+            row(pic_row, kPictureName, PostFx::Active() ? "On" : "Off");
+            if (gfx_rows == 0) {
+                row(back_index, "Back", nullptr); // with graphics settings: after them
+            }
+            const UpscalingItem selected_item = state.selected >= pic_row ? UpItemBack : UpscalingItemAt(state.selected);
             std::string         note          = UpscalingNote(selected_item);
             // A row marked (next start): Restart game (Main page) is the way to it now. Text only.
             const bool next_start = selected_item == UpItemRender || selected_item == UpItemOutput ||
                                     selected_item == UpItemHlxBackend ||
                                     ((selected_item == UpItemRenderMode || selected_item == UpItemRenderValue) &&
                                      at(UpItemRenderMode) < static_cast<int>(items.size()) && !RrViewNow().live);
-            if (next_start && RestartExitCode() != 0) {
-                note += note.empty() || note.back() == ' ' ? "Restart game applies it now." : " Restart game applies it now.";
+            if (next_start && RestartExitCode() != 0) { // (Restart game is a Main page row)
+                note += note.empty() || note.back() == ' ' ? "To apply it now: Main page, Restart game." : " To apply it now: Main page, Restart game.";
             }
             if (!note.empty()) {
                 ImGui::PushFont(nullptr, 16.0f * scale);
@@ -1578,7 +1638,7 @@ void DrawGameMenu(vk::Extent2D extent) {
             } else {
                 std::snprintf(sharp, sizeof(sharp), "< %d.%d >", s.sharpness / 10, s.sharpness % 10);
             }
-            row(UpItemSharpness, s.upscaler == UpscalerKind::Fsr3 ? "Sharpening" : "Sharpening (FSR 3.1 only)", sharp);
+            row(UpItemSharpness, "FSR 3.1 sharpening", sharp);
             const std::string fg = std::string("< ") + FrameGenName(FrameGen()) + " >";
             row(UpItemFrameGen, "Frame generation", fg.c_str());
             const int         flip  = VideoOut::VideoOutFlipRateOverride();
@@ -1594,19 +1654,22 @@ void DrawGameMenu(vk::Extent2D extent) {
             resolution_rows();
             ImGui::Separator();
             ImGui::PushFont(nullptr, 16.0f * scale);
-            if (level >= 0 && size.first != 0 && target.first != 0 && target.first != output.first) {
-                std::snprintf(ratio, sizeof(ratio), "%s: %u x %u -> %u x %u (%.2fx), scaled to %u x %u", PresetName(s.preset), size.first,
-                              size.second, target.first, target.second, static_cast<double>(target.first) / size.first, output.first,
-                              output.second);
-            } else if (level >= 0 && size.first != 0) {
-                std::snprintf(ratio, sizeof(ratio), "%s: %u x %u -> %u x %u (%.2fx)", PresetName(s.preset), size.first, size.second,
-                              output.first, output.second, static_cast<double>(output.first) / size.first);
-            } else {
-                std::snprintf(ratio, sizeof(ratio), "%s: resolution chosen by the game -> %u x %u", PresetName(s.preset), output.first,
-                              output.second);
+            // What runs now, in one line: the upscaler with its input and output (Status), and the screen when the game
+            // scales its output further (GTA VI's TAA outputs at the render size; the game's own pass fills the 4K
+            // screen). The preset's sizes only when HLX or FSR 3.1 runs with a fixed preset: with the game's own
+            // resolution the Status line already says it all (the old "Dynamic (game): resolution chosen by the game"
+            // line named a preset that was not in use with TAA).
+            std::string now = Status();
+            if (output.second != 0 && output.second != extent.height && now.find(" -> ") != std::string::npos) {
+                now += ", shown at " + std::to_string(extent.width) + "x" + std::to_string(extent.height);
             }
-            ImGui::TextUnformatted(ratio);
-            ImGui::TextWrapped("%s", Status().c_str());
+            ImGui::TextWrapped("%s", now.c_str());
+            if (s.upscaler != UpscalerKind::Game && level >= 0 && size.first != 0) {
+                const auto to = target.first != 0 ? target : output;
+                std::snprintf(ratio, sizeof(ratio), "Render preset %s: %u x %u -> %u x %u (%.2fx)", PresetName(s.preset), size.first,
+                              size.second, to.first, to.second, static_cast<double>(to.first) / size.first);
+                ImGui::TextUnformatted(ratio);
+            }
             if (const std::string fg_status = FrameGenStatus(); !fg_status.empty()) {
                 ImGui::TextWrapped("%s", fg_status.c_str());
             } else if (FrameGen() == FrameGenMode::Fsr3) {
@@ -1623,64 +1686,45 @@ void DrawGameMenu(vk::Extent2D extent) {
                 ImGui::TextWrapped("Output %dp needs a fixed preset; with the game's dynamic resolution HLX outputs at the game's resolution.",
                                    s.output_h);
             }
+            // Amber, only when it applies: a render size that waits for a restart, and the memory warning while the
+            // upscaler or frame generation row is selected (it ran off the bottom of the page when always shown).
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.72f, 0.28f, 1.0f)); // amber
-            if (const int restart = RenderSizeRestart(); restart == 1) {
-                ImGui::TextWrapped("Restart the game for its native resolution: it was started with HLX's %s preset and keeps that "
-                                   "render resolution until it restarts (this choice is kept for the next start).",
+            const std::string next_preset = NextStartChoice().preset;
+            // (GTA VI with the live scale: the Render resolution rows set the size now, with every upscaler)
+            if (const int restart = RrWhich() == RrBackend::Gta ? 0 : RenderSizeRestart(); restart == 1) {
+                ImGui::TextWrapped("This start began with HLX's %s render size; the game's own size comes back at the next start "
+                                   "(Main page: Restart game).",
                                    PresetName(s.preset));
-            } else if (restart == 2) {
-                ImGui::TextWrapped("Restart the game for the %s preset's render resolution: it was started with its own upscaler and "
-                                   "renders at its native resolution until it restarts (this choice is kept for the next start).",
-                                   PresetName(s.preset));
+            } else if (restart == 2 && !next_preset.empty() && next_preset != "dynamic") {
+                // (the next start's preset: "" and "dynamic" are the game's own size, which this start already has)
+                ImGui::TextWrapped("The %s render size applies from the next start (Main page: Restart game); this start began "
+                                   "with the game's own upscaler and size.",
+                                   RenderChoiceName(next_preset).c_str());
             }
-            ImGui::TextWrapped("Warning: changing the upscaler during play restarts it and can crash the system on the BC-250 when memory is "
-                               "tight (with frame generation in particular). Choose it in the launcher before starting the game.");
-            ImGui::PopStyleColor();
-            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-            ImGui::TextWrapped("Left / Right: switch upscaler (next frame; the render resolution at the next start). Render and output "
-                               "resolution: the rows above or the game's settings in the launcher, at the next start (the game's own "
-                               "is the PS5's; below it the picture is softer than on a PS5).");
+            const UpscalingItem sel = state.selected >= pic_row ? UpItemBack : UpscalingItemAt(state.selected); // (as selected_item)
+            if (sel == UpItemUpscaler || sel == UpItemFrameGen) {
+                ImGui::TextWrapped("Switching during play restarts the upscaler; with frame generation and little free memory that "
+                                   "can take the BC-250 down. Safer: choose before the game starts.");
+            }
             ImGui::PopStyleColor();
             ImGui::PopFont();
         }
-    } else if (state.page == Page::Graphics) {
-        namespace Gfx   = Loader::GraphicsSettings;
-        const auto snap = Gfx::Snapshot();
-        ImGui::TextUnformatted(snap.active ? "Graphics settings: Grand Theft Auto VI" : "Graphics settings");
-        if (!snap.active) {
-            ImGui::PushFont(nullptr, 16.0f * scale);
-            ImGui::TextWrapped("%s", snap.status_message.c_str());
-            ImGui::PopFont();
-            row(0, "Back", nullptr);
-        } else {
-            // Like the patch list: only the rows that fit are drawn and the window follows the selection. A setting's
-            // row shows the chosen value; its second line the game's own value and what is in memory now.
-            const int   n       = static_cast<int>(snap.settings.size());
-            const int   total   = n + static_cast<int>(GfxActionCount);
-            row_height          = 30.0f * scale;
-            const float detail_h = 16.0f * scale; // the second line of a setting's row
+        if (gfx.active) {
+            // The title's graphics settings: a setting's row shows the chosen value; its second line the game's own
+            // value and what is in memory now.
+            ImGui::Separator();
+            ImGui::TextUnformatted(("Graphics settings: " + gfx.game_name).c_str());
+            row_height = 30.0f * scale;
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {12.0f * scale, 4.0f * scale});
             ImGui::PushFont(nullptr, 19.0f * scale);
-            const float spacing = 4.0f * scale;
-            const float fixed   = 330.0f * scale; // title, hint lines, the note, padding
-            const int   fit     = std::max(3, static_cast<int>((display.y * 0.92f - fixed) / (row_height + detail_h + spacing)));
-            const int   shown   = std::min(total, fit);
-            static int  first   = 0;
-            if (state.selected < first) first = state.selected;
-            if (state.selected >= first + shown) first = state.selected - shown + 1;
-            first = std::clamp(first, 0, total - shown);
-            ImGui::PushFont(nullptr, 16.0f * scale);
-            if (first > 0)
-                ImGui::TextDisabled("^ %d more above", first);
-            ImGui::PopFont();
             static constexpr const char* kActions[GfxActionCount] = {"Apply (live settings now)", "Save to the settings file",
-                                                                     "Give all back to the game", "Back"};
-            for (int index = first; index < first + shown; ++index) {
-                if (index >= n) {
-                    row(index, kActions[index - n], nullptr);
+                                                                     "Give all back to the game"};
+            for (int index = 0; index < gfx_rows; ++index) {
+                if (index >= gfx_n) {
+                    row(gfx_first + index, kActions[index - gfx_n], nullptr);
                     continue;
                 }
-                const auto& v = snap.settings[static_cast<size_t>(index)];
+                const auto& v = gfx.settings[static_cast<size_t>(index)];
                 std::string value = "< " + v.formatted_staged + " >";
                 if (v.pending_restart) value += "  restart";
                 if (v.overwritten_by_game) value += "  game changed";
@@ -1689,27 +1733,29 @@ void DrawGameMenu(vk::Extent2D extent) {
                               v.apply_mode == Gfx::ApplyMode::Live ? "live" : "at start",
                               v.staged_has_override != v.has_override ? " (not applied)" : "",
                               v.original_known ? v.formatted_original.c_str() : "?", v.formatted_effective.c_str());
-                row(index, v.label.c_str(), value.c_str(), line);
+                row(gfx_first + index, v.label.c_str(), value.c_str(), line);
             }
-            ImGui::PushFont(nullptr, 16.0f * scale);
-            if (first + shown < total)
-                ImGui::TextDisabled("v %d more below", total - first - shown);
-            ImGui::PopFont();
             ImGui::PopFont();
             ImGui::PopStyleVar();
-            ImGui::Separator();
-            ImGui::PushFont(nullptr, 16.0f * scale);
-            if (!snap.last_action_message.empty()) {
-                ImGui::TextWrapped("%s", snap.last_action_message.c_str());
+            row_height = 44.0f * scale;
+            row(back_index, "Back", nullptr);
+            ImGui::EndChild();
+            follow_selected = false;
+            if (gfx_sel >= 0) {
+                ImGui::Separator();
+                ImGui::PushFont(nullptr, 16.0f * scale);
+                if (!gfx.last_action_message.empty()) {
+                    ImGui::TextWrapped("%s", gfx.last_action_message.c_str());
+                }
+                if (gfx_sel < gfx_n) {
+                    ImGui::TextWrapped("%s", gfx.settings[static_cast<size_t>(gfx_sel)].description.c_str());
+                }
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                ImGui::TextWrapped("Left / Right: choose. Live settings take effect with Apply; 'at start' ones after Save and a "
+                                   "restart. Nothing is saved until Save.");
+                ImGui::PopStyleColor();
+                ImGui::PopFont();
             }
-            if (state.selected < n) {
-                ImGui::TextWrapped("%s", snap.settings[static_cast<size_t>(state.selected)].description.c_str());
-            }
-            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-            ImGui::TextWrapped("Left / Right: choose. Live settings take effect with Apply; 'at start' ones after Save and a "
-                               "restart. Nothing is saved until Save.");
-            ImGui::PopStyleColor();
-            ImGui::PopFont();
         }
     } else if (state.page == Page::Cheats) {
         ImGui::TextUnformatted("Cheats / Patches");
