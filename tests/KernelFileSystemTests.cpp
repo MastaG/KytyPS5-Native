@@ -245,20 +245,22 @@ void TestMutexHandoff() {
     Check(PthreadMutexUnlock(&mutex) == OK && PthreadMutexTrylock(&mutex) == OK &&
               PthreadMutexUnlock(&mutex) == OK,
           "partial recursive unlock retains ownership");
-    Check(PthreadMutexUnlock(&mutex) == OK &&
-              PthreadMutexTrylock(&mutex) == KERNEL_ERROR_EBUSY,
-          "unlock reserves ownership before queued waiter runs");
+    // The last unlock frees the mutex and wakes the first waiter; a thread that gets there first takes it, also
+    // while waiters queue. These waiters are parked in the signal handler and not starving, so there is no handoff.
+    Check(PthreadMutexUnlock(&mutex) == OK && PthreadMutexTrylock(&mutex) == OK &&
+              PthreadMutexUnlock(&mutex) == OK,
+          "unlock frees the mutex while non-starving waiters queue");
     for (auto &waiter : waiters) {
       if (&waiter == &waiters[timed]) {
         continue;
       }
       waiter.resume = 1;
       WaitForMutexTest([&] { return waiter.acquired.load(); });
-      Check(PthreadMutexTrylock(&mutex) == KERNEL_ERROR_EBUSY, "FIFO waiter owns mutex");
+      Check(PthreadMutexTrylock(&mutex) == KERNEL_ERROR_EBUSY, "resumed waiter owns the mutex");
       waiter.release = true;
       WaitForMutexTest([&] { return waiter.finished.load(); });
       Check(PthreadJoin(waiter.thread, nullptr) == OK && waiter.result == OK,
-            "FIFO waiter completes");
+            "resumed waiter completes");
     }
     Check(PthreadMutexLock(&mutex) == OK && PthreadMutexUnlock(&mutex) == OK &&
               PthreadMutexDestroy(&mutex) == OK,
@@ -277,9 +279,11 @@ void TestMutexHandoff() {
   Check(PthreadCancel(waiter.thread) == OK, "cancel queued mutex waiter");
   waiter.resume = 1;
   ParkInLockWait(signals, waiter);
-  Check(PthreadMutexUnlock(&mutex) == OK &&
-            PthreadMutexTrylock(&mutex) == KERNEL_ERROR_EBUSY,
-        "canceled waiter retains its queue position");
+  // Cancellation is deferred, so the canceled waiter stays queued. It is not starving, so the unlock frees the
+  // mutex and the main thread can take it and give it back; the waiter takes it once it runs again (checked below).
+  Check(PthreadMutexUnlock(&mutex) == OK && PthreadMutexTrylock(&mutex) == OK &&
+            PthreadMutexUnlock(&mutex) == OK,
+        "canceled waiter stays queued while the freed mutex can be taken");
   waiter.release = true;
   waiter.resume = 2;
   void *result = nullptr;
