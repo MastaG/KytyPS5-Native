@@ -2203,14 +2203,38 @@ public:
 		if (!lock.owns_lock()) {
 			return;
 		}
+		// (GPU-VA lifetime guard) A retired buffer is closed once a flush covered its VA changes, but the
+		// GPU can still execute submissions that reference it: the stream runs ahead of what the CP has
+		// entered, and a KFD queue's TLB keeps stale entries until its next flush. GTA VI's loading phase
+		// hit exactly this: buffers closed ~1.4 s before a page fault on their range (exit 70, fault
+		// 0xc043d8f4000). KYTY_NATIVE_GPU_RELEASE_GRACE_MS (default 0 = off) holds retired buffers alive
+		// for that many more milliseconds before their handles actually close.
+		static const Common::Live::Int release_grace("KYTY_NATIVE_GPU_RELEASE_GRACE_MS", 0);
+		const int64_t grace_ms = release_grace.Get();
+		timespec      now_ts {};
+		clock_gettime(CLOCK_MONOTONIC, &now_ts);
+		const int64_t now_ms = int64_t(now_ts.tv_sec) * 1000 + now_ts.tv_nsec / 1000000;
 		std::erase_if(m_retired, [&](auto& r) {
 			if (r.first > flushed_changes) {
 				return false;
 			}
+			if (grace_ms > 0) {
+				m_retired_grace.push_back({now_ms + grace_ms, r.second});
+				return true;
+			}
 			CloseBo(r.second);
 			return true;
 		});
-		m_has_retired.store(!m_retired.empty(), std::memory_order_release);
+		if (!m_retired_grace.empty()) {
+			std::erase_if(m_retired_grace, [&](auto& g) {
+				if (g.deadline_ms <= now_ms) {
+					CloseBo(g.bo);
+					return true;
+				}
+				return false;
+			});
+		}
+		m_has_retired.store(!m_retired.empty() || !m_retired_grace.empty(), std::memory_order_release);
 	}
 
 	// KFD queues reach the VM through the KFD VMIDs' TLBs, which a render-node GEM_VA change does not
@@ -4771,6 +4795,8 @@ private:
 	mutable std::atomic<uint64_t> m_va_changes {0};      // VaOp calls (FlushKfdTlb)
 	std::vector<std::pair<uint64_t, Bo>> m_retired;         // (VaChanges when moved off, buffer): ReleaseRetired
 	std::atomic<bool>             m_has_retired {false};    // lock-free check for pending m_retired entries
+	struct RetiredGrace { int64_t deadline_ms; Bo bo; };
+	std::vector<RetiredGrace>     m_retired_grace;          // (GPU-VA lifetime guard) retired buffers held past their flush
 	std::atomic<bool>             m_kfd_queues_used {false}; // SetKfdQueuesUsed
 	mutable uint64_t              m_kfd_va_next = 0x600000000000ull; // private VAs of the KFD allocations
 	uint8_t*                      m_alias  = nullptr;

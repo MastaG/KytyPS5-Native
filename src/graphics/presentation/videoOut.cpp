@@ -244,6 +244,7 @@ struct VideoOutConfig {
 	int                                 title_flip_rate = 0; // What the title asked for (VideoOutSetFlipRate).
 	uint64_t                            output_mode = VIDEO_OUT_OUTPUT_MODE_DEFAULT;
 	float                               gamma       = 1.0f;
+	uint32_t                            blend_space = 0;
 	uint64_t                            pre_vblanks = 0;
 	uint64_t                            flip_vblank = 0; // vblank_status.count at the last flip.
 	double                              vrr_flip_time = 0; // VRR: monotonic seconds of the last flip shown
@@ -3913,6 +3914,24 @@ KYTY_SYSV_ABI int VideoOutAdjustColor(int handle, const VideoOutColorSettings* s
 	}
 	ctx->mutex.Lock();
 	ctx->gamma = settings->gamma;
+	ctx->mutex.Unlock();
+
+	return OK;
+}
+
+KYTY_SYSV_ABI int VideoOutSetGlobalBlendSpace(int handle, uint32_t space, uint32_t option) {
+	PRINT_NAME();
+
+	if (space > 1u || option != 0u) {
+		return VIDEO_OUT_ERROR_INVALID_VALUE;
+	}
+
+	auto* ctx = DriverState().Get(handle);
+	if (ctx == nullptr) {
+		return VIDEO_OUT_ERROR_INVALID_HANDLE;
+	}
+	ctx->mutex.Lock();
+	ctx->blend_space = space;
 	ctx->mutex.Unlock();
 
 	return OK;
