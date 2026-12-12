@@ -532,6 +532,19 @@ std::string HlxBackendNext() { // "vulkan", or anything else (D3D12)
 
 // The note under the Upscaling page's rows for the selected row ("" none).
 std::string UpscalingNote(UpscalingItem item) {
+	if (item == UpItemUpscaler) {
+		return Loader::LiveRenderScale::Active()
+		           ? "Changes from the next frame; kept for the next start. The render size stays the Render resolution rows' "
+		             "with every upscaler."
+		           : "Changes from the next frame; kept for the next start.";
+	}
+	if (item == UpItemSharpness) {
+		return "Used by FSR 3.1 (Kyty) only: the game's TAA and HLX keep their own. Changes now; kept for the next start.";
+	}
+	if (item == UpItemFlipRate) {
+		return "On: each game frame stays on screen for 2 (or 3) refreshes, at most 30 (20) frames a second at 60 Hz. Changes "
+		       "now; kept for the next start.";
+	}
 	if (item == UpItemHlxBackend) {
 		const char* v = std::getenv("KYTY_MENU_HLX_VULKAN");
 		return std::string("For HLX DLSS, from the next start (the game's env file wins over this row). D3D12 is the default and the "
@@ -1560,7 +1573,7 @@ void DrawGameMenu(vk::Extent2D extent) {
             }
             if (at(UpItemOutput) < static_cast<int>(items.size())) {
                 const std::string v = "< " + OutputChoiceName(next.output) + " >";
-                row(at(UpItemOutput), "Output resolution (next start)", v.c_str());
+                row(at(UpItemOutput), "Output (next start)", v.c_str()); // (the longer label was cut by its value)
             }
             if (at(UpItemHlxBackend) < static_cast<int>(items.size())) {
                 row(at(UpItemHlxBackend), "HLX DLSS backend (next start)",
@@ -1576,8 +1589,8 @@ void DrawGameMenu(vk::Extent2D extent) {
                                     selected_item == UpItemHlxBackend ||
                                     ((selected_item == UpItemRenderMode || selected_item == UpItemRenderValue) &&
                                      at(UpItemRenderMode) < static_cast<int>(items.size()) && !RrViewNow().live);
-            if (next_start && RestartExitCode() != 0) {
-                note += note.empty() || note.back() == ' ' ? "Restart game applies it now." : " Restart game applies it now.";
+            if (next_start && RestartExitCode() != 0) { // (Restart game is a Main page row)
+                note += note.empty() || note.back() == ' ' ? "To apply it now: Main page, Restart game." : " To apply it now: Main page, Restart game.";
             }
             if (!note.empty()) {
                 ImGui::PushFont(nullptr, 16.0f * scale);
@@ -1617,7 +1630,7 @@ void DrawGameMenu(vk::Extent2D extent) {
             } else {
                 std::snprintf(sharp, sizeof(sharp), "< %d.%d >", s.sharpness / 10, s.sharpness % 10);
             }
-            row(UpItemSharpness, s.upscaler == UpscalerKind::Fsr3 ? "Sharpening" : "Sharpening (FSR 3.1 only)", sharp);
+            row(UpItemSharpness, "FSR 3.1 sharpening", sharp);
             const std::string fg = std::string("< ") + FrameGenName(FrameGen()) + " >";
             row(UpItemFrameGen, "Frame generation", fg.c_str());
             const int         flip  = VideoOut::VideoOutFlipRateOverride();
@@ -1633,19 +1646,22 @@ void DrawGameMenu(vk::Extent2D extent) {
             resolution_rows();
             ImGui::Separator();
             ImGui::PushFont(nullptr, 16.0f * scale);
-            if (level >= 0 && size.first != 0 && target.first != 0 && target.first != output.first) {
-                std::snprintf(ratio, sizeof(ratio), "%s: %u x %u -> %u x %u (%.2fx), scaled to %u x %u", PresetName(s.preset), size.first,
-                              size.second, target.first, target.second, static_cast<double>(target.first) / size.first, output.first,
-                              output.second);
-            } else if (level >= 0 && size.first != 0) {
-                std::snprintf(ratio, sizeof(ratio), "%s: %u x %u -> %u x %u (%.2fx)", PresetName(s.preset), size.first, size.second,
-                              output.first, output.second, static_cast<double>(output.first) / size.first);
-            } else {
-                std::snprintf(ratio, sizeof(ratio), "%s: resolution chosen by the game -> %u x %u", PresetName(s.preset), output.first,
-                              output.second);
+            // What runs now, in one line: the upscaler with its input and output (Status), and the screen when the game
+            // scales its output further (GTA VI's TAA outputs at the render size; the game's own pass fills the 4K
+            // screen). The preset's sizes only when HLX or FSR 3.1 runs with a fixed preset: with the game's own
+            // resolution the Status line already says it all (the old "Dynamic (game): resolution chosen by the game"
+            // line named a preset that was not in use with TAA).
+            std::string now = Status();
+            if (output.second != 0 && output.second != extent.height && now.find(" -> ") != std::string::npos) {
+                now += ", shown at " + std::to_string(extent.width) + "x" + std::to_string(extent.height);
             }
-            ImGui::TextUnformatted(ratio);
-            ImGui::TextWrapped("%s", Status().c_str());
+            ImGui::TextWrapped("%s", now.c_str());
+            if (s.upscaler != UpscalerKind::Game && level >= 0 && size.first != 0) {
+                const auto to = target.first != 0 ? target : output;
+                std::snprintf(ratio, sizeof(ratio), "Render preset %s: %u x %u -> %u x %u (%.2fx)", PresetName(s.preset), size.first,
+                              size.second, to.first, to.second, static_cast<double>(to.first) / size.first);
+                ImGui::TextUnformatted(ratio);
+            }
             if (const std::string fg_status = FrameGenStatus(); !fg_status.empty()) {
                 ImGui::TextWrapped("%s", fg_status.c_str());
             } else if (FrameGen() == FrameGenMode::Fsr3) {
@@ -1662,23 +1678,26 @@ void DrawGameMenu(vk::Extent2D extent) {
                 ImGui::TextWrapped("Output %dp needs a fixed preset; with the game's dynamic resolution HLX outputs at the game's resolution.",
                                    s.output_h);
             }
+            // Amber, only when it applies: a render size that waits for a restart, and the memory warning while the
+            // upscaler or frame generation row is selected (it ran off the bottom of the page when always shown).
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.72f, 0.28f, 1.0f)); // amber
-            if (const int restart = RenderSizeRestart(); restart == 1) {
-                ImGui::TextWrapped("Restart the game for its native resolution: it was started with HLX's %s preset and keeps that "
-                                   "render resolution until it restarts (this choice is kept for the next start).",
+            const std::string next_preset = NextStartChoice().preset;
+            // (GTA VI with the live scale: the Render resolution rows set the size now, with every upscaler)
+            if (const int restart = RrWhich() == RrBackend::Gta ? 0 : RenderSizeRestart(); restart == 1) {
+                ImGui::TextWrapped("This start began with HLX's %s render size; the game's own size comes back at the next start "
+                                   "(Main page: Restart game).",
                                    PresetName(s.preset));
-            } else if (restart == 2) {
-                ImGui::TextWrapped("Restart the game for the %s preset's render resolution: it was started with its own upscaler and "
-                                   "renders at its native resolution until it restarts (this choice is kept for the next start).",
-                                   PresetName(s.preset));
+            } else if (restart == 2 && !next_preset.empty() && next_preset != "dynamic") {
+                // (the next start's preset: "" and "dynamic" are the game's own size, which this start already has)
+                ImGui::TextWrapped("The %s render size applies from the next start (Main page: Restart game); this start began "
+                                   "with the game's own upscaler and size.",
+                                   RenderChoiceName(next_preset).c_str());
             }
-            ImGui::TextWrapped("Warning: changing the upscaler during play restarts it and can crash the system on the BC-250 when memory is "
-                               "tight (with frame generation in particular). Choose it in the launcher before starting the game.");
-            ImGui::PopStyleColor();
-            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-            ImGui::TextWrapped("Left / Right: switch upscaler (next frame; the render resolution at the next start). Render and output "
-                               "resolution: the rows above or the game's settings in the launcher, at the next start (the game's own "
-                               "is the PS5's; below it the picture is softer than on a PS5).");
+            const UpscalingItem sel = gfx_sel >= 0 ? UpItemBack : UpscalingItemAt(state.selected);
+            if (sel == UpItemUpscaler || sel == UpItemFrameGen) {
+                ImGui::TextWrapped("Switching during play restarts the upscaler; with frame generation and little free memory that "
+                                   "can take the BC-250 down. Safer: choose before the game starts.");
+            }
             ImGui::PopStyleColor();
             ImGui::PopFont();
         }
