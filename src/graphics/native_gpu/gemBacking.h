@@ -462,14 +462,13 @@ public:
 		return on;
 	}
 
-	// Batch page-table update waits across multi-op mapping batches (KYTY_AMM_VA_BATCH, default ON).
-	// MERGE NOTE (etisare/dev into bc250): etisare's dev has it off unless =1 ("off until measured: with
-	// KYTY_NATIVE_GPU_VA_DEFER the title's mapping calls wait for nothing already, so only the calls that still wait,
-	// carves and VA_DEFER=0, would share a wait"); this branch keeps its default (on) until the owner decides.
+	// Batch page-table update waits across multi-op mapping batches (KYTY_AMM_VA_BATCH=1; off by default, etisare's dev:
+	// "off until measured: with KYTY_NATIVE_GPU_VA_DEFER the title's mapping calls wait for nothing already, so only the
+	// calls that still wait, carves and VA_DEFER=0, would share a wait").
 	static bool VaBatchSyncWanted() {
 		static const bool on = [] {
 			const char* v = std::getenv("KYTY_AMM_VA_BATCH");
-			return v == nullptr || v[0] != '0';
+			return v != nullptr && v[0] == '1';
 		}();
 		return on;
 	}

@@ -1918,10 +1918,9 @@ void PhysicalMemory::ClearEmptyBlockMarks(uint64_t start, uint64_t size) {
 // Live (common/liveFlags.h): KYTY_AMM_RESIDENT_PACK switches the resident packing for the next placements while a game
 // runs; =0 brings back best fit inside one block. Both readers below ask it, so a change takes effect on the next map
 // whichever way KYTY_AMM_FAST_RESERVE sends it.
-// MERGE, owner to decide: on by default as on this branch so far; etisare/dev has it off by default (default 0, "=1 opts
-// in until it is measured on the box").
+// Off by default (etisare's dev; =1 opts in), as the other defaults taken from his branch on 2026-12-12.
 static bool AutomaticResidentPackOn() {
-	static const Common::Live::Int flag("KYTY_AMM_RESIDENT_PACK", 1);
+	static const Common::Live::Int flag("KYTY_AMM_RESIDENT_PACK", 0);
 	return flag.Get() != 0;
 }
 
@@ -3219,9 +3218,9 @@ static void UnmapGpuRanges(const std::vector<VirtualRanges::Range>& ranges) {
 // (common/liveFlags.h): =1 starts and =0 stops demoting free blocks from then on (demoted ones stay demoted).
 // MapAutomaticMemory also asks it so that with the switch off it skips the block residency check and the /proc/meminfo
 // read that only feed the demotion.
-// MERGE, owner to decide: on by default as on this branch so far; etisare/dev has it off by default (default 0).
+// Off by default (etisare's dev; =1 opts in).
 static bool AutomaticDemoteEnabled() {
-	static const Common::Live::Int enabled("KYTY_AMM_DEMOTE", 1);
+	static const Common::Live::Int enabled("KYTY_AMM_DEMOTE", 0);
 	return enabled.Get() != 0;
 }
 #endif

@@ -76,10 +76,10 @@
 
 namespace Libs::Graphics::NativeGpu {
 
-// KYTY_FLIP_AHEAD (live, default 1 on this branch; etisare's dev: read once, on only with exactly "1"). The one switch
+// KYTY_FLIP_AHEAD (live; off by default as in etisare's dev, =1 turns it on). The one switch
 // for the pipeline worker's FlipsAhead here (see nativeShadow.h).
 bool FlipAheadEnabled() {
-	static const Common::Live::Int on("KYTY_FLIP_AHEAD", 1);
+	static const Common::Live::Int on("KYTY_FLIP_AHEAD", 0);
 	return on.Get() != 0;
 }
 

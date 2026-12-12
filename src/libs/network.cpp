@@ -1225,10 +1225,7 @@ static int ConvertGuestSockaddr(const void* addr, uint32_t addrlen, sockaddr_sto
 static bool OfflineIsolated() {
 	static const bool isolate = [] {
 		const char* v = std::getenv("KYTY_NET_OFFLINE_ISOLATE");
-		// MERGE, owner to decide: this branch isolated whenever the network is not connected (no switch); etisare/dev
-		// made it opt-in (=1 only). Kept provisionally: unset isolates as before here, =0 turns it off. For etisare/dev's
-		// default: return v != nullptr && v[0] == '1';
-		return v == nullptr || v[0] != '0';
+		return v != nullptr && v[0] == '1'; // opt-in (etisare's dev)
 	}();
 	return isolate && !Config::IsNetworkConnected();
 }

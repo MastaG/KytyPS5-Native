@@ -64,12 +64,11 @@ struct Presenter::Frame {
 // is the oldest, and while that presentation is still on the GPU it allocates another frame (up to kGrowCap in the
 // pool) instead of waiting for it. KYTY_FRAMEPOOL_GROW=0: Acquire takes the first compatible free frame and waits for
 // its presentation, and the pool grows only when no frame is free.
-// MERGE NOTE (etisare/dev into bc250): this branch had #58 always on, etisare/dev has it behind this switch and off
-// by default. On by default here until the owner decides.
+// Off by default (etisare's dev); KYTY_FRAMEPOOL_GROW=1 turns it on.
 static bool FramePoolGrowEnabled() {
 	static const bool enabled = [] {
 		const char* v = std::getenv("KYTY_FRAMEPOOL_GROW");
-		return v == nullptr || !(v[0] == '0' && v[1] == '\0');
+		return v != nullptr && v[0] == '1' && v[1] == '\0';
 	}();
 	return enabled;
 }

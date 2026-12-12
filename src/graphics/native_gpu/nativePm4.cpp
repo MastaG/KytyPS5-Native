@@ -5263,11 +5263,11 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// KYTY_NATIVE_GPU_TYPED_BASES (SetTypedBases): 1 also puts its own base back right before every single
 	// indirect draw, and before a gfx-ring DISPATCH_INDIRECT once the title has set a compute base, as before the
 	// as-written form (from when a title's compute SET_BASE between its graphics one and its indirect draws was taken
-	// to move those draws onto the dispatch arguments: counts in the billions, a draw that never ends); 0 (unset on
-	// this branch; etisare's dev has 1 unless =0) runs them as written.
+	// to move those draws onto the dispatch arguments: counts in the billions, a draw that never ends); 0 runs them as
+	// written. On unless =0 (etisare's dev).
 	static const bool typed_bases_env = [] {
 		const char* e = std::getenv("KYTY_NATIVE_GPU_TYPED_BASES");
-		return e != nullptr && e[0] == '1';
+		return e == nullptr || e[0] != '0';
 	}();
 	const bool typed_bases    = m_typed_bases >= 0 ? m_typed_bases != 0 : typed_bases_env;
 	// SetTypedBaseElision (KYTY_NATIVE_GPU_TYPED_BASE_ELISION=1; David, beta 08b86013e): what the CP's SET_BASE holds is
@@ -5468,12 +5468,12 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// it) gets them back right behind it, as a flush of its own (late_write_backs). Holds the releases whose wait
 	// is still ahead.
 	// KYTY_NATIVE_GPU_LABEL_AHEAD (SetLabelAhead), from superkeka's dev cde861cd ("labels a wait follows run as
-	// written"): 1 (unset on this branch; etisare's dev has 0 unless =1) looks the wait up ahead and leaves such a
+	// written"): 1 (off unless =1, etisare's dev) looks the wait up ahead and leaves such a
 	// release as written; 0 gives it the write-backs and takes them off in the copy once the wait is seen, so
 	// labels_ahead stays empty and nothing is sent late.
 	static const bool label_ahead_env = [] {
 		const char* e = std::getenv("KYTY_NATIVE_GPU_LABEL_AHEAD");
-		return e == nullptr || e[0] != '0';
+		return e != nullptr && e[0] == '1';
 	}();
 	const bool label_ahead = m_label_ahead >= 0 ? m_label_ahead != 0 : label_ahead_env;
 	struct LabelAhead {

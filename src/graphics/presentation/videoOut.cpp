@@ -1767,7 +1767,7 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 }
 
 // Flips ahead (EopFlipAhead, PrepareAhead): decided by the pipeline's worker (nativeShadow.cpp: KYTY_FLIP_AHEAD, live,
-// default 1) and, from etisare's dev, never while frame generation is on (see FlipAheadOn there): those flips are copied
+// default 0) and, from etisare's dev, never while frame generation is on (see FlipAheadOn there): those flips are copied
 // at their interrupt. The frame's guides are set by Prepare for both paths.
 bool FlipQueue::PrepareAhead(uint32_t ctx, Graphics::CommandBuffer& buffer) {
 	m_ahead_draw = nullptr;
