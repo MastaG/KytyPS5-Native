@@ -43,8 +43,7 @@ enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Picture, Controller
 enum MainItem : int {
 	ItemResume,
 	ItemMonitoring,
-	ItemUpscaling, // the Upscaling page, with the title's graphics settings below the upscaling rows
-	ItemPicture,
+	ItemUpscaling, // "Graphics": the Upscaling page (upscaling rows, Post-processing, the title's graphics settings)
 	ItemCheats,
 	ItemControllers,
 	ItemRestart, // only when the launch wrapper offers a restart (RestartExitCode()); skipped otherwise
@@ -74,7 +73,9 @@ PadRows ReadPadRows() {
 enum UpscalingItem : int { UpItemUpscaler, UpItemSharpness, UpItemFrameGen, UpItemFlipRate, UpItemRenderMode, UpItemRenderValue, UpItemRender, UpItemOutput, UpItemHlxBackend, UpItemBack };
 // The Exit and Restart confirm pages: the action, Cancel.
 enum ConfirmItem : int { ConfirmExitGame, ConfirmCancel, ConfirmItemCount };
-// Picture page (post-processing, presentation/postFx.h): the values in PostFx::Value's order, then Reset and Back.
+// Picture page (post-processing, presentation/postFx.h), a submenu of the Upscaling page under this name: the values in
+// PostFx::Value's order, then Reset and Back.
+constexpr const char* kPictureName = "Post-processing";
 enum PictureItem : int { PicSharpen, PicDeband, PicSaturation, PicVibrance, PicContrast, PicGamma, PicBrightness, PicLut, PicReset, PicBack, PicItemCount };
 static_assert(PicLut == static_cast<int>(PostFx::Value::LutMix) && PicReset == static_cast<int>(PostFx::Value::Count));
 
@@ -601,13 +602,18 @@ std::vector<UpscalingItem> UpscalingItems() {
 	return v;
 }
 
-// The Upscaling page's index of `selected`: UpItemBack past the upscaling rows (the graphics settings rows and Back).
+// The Upscaling page's index of `selected`: UpItemBack past the upscaling rows (Picture entry, graphics settings, Back).
 UpscalingItem UpscalingItemAt(int selected) {
 	const auto v = UpscalingItems();
 	return v[static_cast<size_t>(std::clamp(selected, 0, static_cast<int>(v.size()) - 1))];
 }
 
-// The title's graphics settings rows on the Upscaling page, after the upscaling rows and before Back: one per setting
+// The Upscaling page's row that opens the Picture page: right after the upscaling rows, on every title.
+int PictureEntryRow() {
+	return static_cast<int>(UpscalingItems().size()) - 1;
+}
+
+// The title's graphics settings rows on the Upscaling page, after the Picture entry and before Back: one per setting
 // and the GraphicsAction rows; none for a title without graphics settings.
 int GraphicsRowCount() {
 	const auto snap = Loader::GraphicsSettings::Snapshot();
@@ -616,13 +622,13 @@ int GraphicsRowCount() {
 
 // The graphics settings row at the Upscaling page's `selected`, -1 for an upscaling row or Back.
 int GraphicsRowAt(int selected) {
-	const int row = selected - (static_cast<int>(UpscalingItems().size()) - 1);
+	const int row = selected - PictureEntryRow() - 1;
 	return row >= 0 && row < GraphicsRowCount() ? row : -1;
 }
 
 int ItemCount(Page page) {
     if (page == Page::Upscaling) {
-        return static_cast<int>(UpscalingItems().size()) + GraphicsRowCount();
+        return static_cast<int>(UpscalingItems().size()) + 1 + GraphicsRowCount(); // and the Picture entry
     }
     if (page == Page::Cheats) {
         return static_cast<int>(Loader::GamePatch::ListCheats().size()) + 1; // Back
@@ -1116,7 +1122,6 @@ void Activate(const MenuState& state) {
 				Loader::GraphicsSettings::RefreshReadbackNow(); // the graphics settings rows: read at the next flip
 				SetState({Page::Upscaling, 0});
 				break;
-			case ItemPicture: SetState({Page::Picture, 0}); break;
             case ItemCheats:
                 SetCheatMessage("");
                 SetState({Page::Cheats, 0});
@@ -1165,7 +1170,7 @@ void Activate(const MenuState& state) {
 	}
     if (state.page == Page::Picture) {
         if (state.selected == PicBack) {
-            SetState({Page::Main, ItemPicture});
+            SetState({Page::Upscaling, PictureEntryRow()});
         } else if (state.selected == PicReset) {
             PostFx::Reset();
             SaveMenuChoice();
@@ -1178,6 +1183,8 @@ void Activate(const MenuState& state) {
     if (state.page == Page::Upscaling) {
         if (const int gfx_row = GraphicsRowAt(state.selected); gfx_row >= 0) {
             ActivateGraphics(gfx_row, 0);
+        } else if (state.selected == PictureEntryRow()) {
+            SetState({Page::Picture, 0});
         } else if (const UpscalingItem item = UpscalingItemAt(state.selected); item == UpItemBack) {
             SetState({Page::Main, ItemUpscaling});
         } else {
@@ -1218,7 +1225,7 @@ void Activate(const MenuState& state) {
 
 void Back(const MenuState& state) {
     if (state.page == Page::Picture) {
-        SetState({Page::Main, ItemPicture});
+        SetState({Page::Upscaling, PictureEntryRow()});
         return;
     }
     if (state.page == Page::Upscaling) {
@@ -1454,13 +1461,12 @@ void DrawGameMenu(vk::Extent2D extent) {
 		row(ItemMonitoring, "Monitoring", MonitoringLabel(PerformanceOverlayMode()));
 		{
 			const auto gfx = Loader::GraphicsSettings::Snapshot(); // only titles that have graphics settings
-			row(ItemUpscaling, gfx.active ? "Upscaling and graphics" : "Upscaling",
+			row(ItemUpscaling, "Graphics",
 			    gfx.active && gfx.any_pending_restart ? "restart pending"
 			    : NativeUpscaler::TitleSupported()    ? NativeUpscaler::UpscalerName(NativeUpscaler::CurrentSettings().upscaler)
 			    : UpscalingItems().size() > 1         ? "Resolution"
-			                                          : "n/a");
+			                                          : nullptr);
 		}
-		row(ItemPicture, "Picture", PostFx::Active() ? "On" : "Off");
         row(ItemCheats, "Cheats / Patches", nullptr);
 		{
 			char pads[32];
@@ -1473,7 +1479,7 @@ void DrawGameMenu(vk::Extent2D extent) {
 		row(ItemExit, "Exit game", nullptr);
     } else if (state.page == Page::Picture) {
 		using PostFx::Value;
-		ImGui::TextUnformatted("Picture");
+		ImGui::TextUnformatted(kPictureName);
 		row_height = 36.0f * scale; // ten rows
 		row(PicSharpen, "Sharpening (CAS)", PictureLabel(Value::Sharpen).c_str());
 		row(PicDeband, "Debanding", PictureLabel(Value::Deband).c_str());
@@ -1504,14 +1510,15 @@ void DrawGameMenu(vk::Extent2D extent) {
         const auto at    = [&](UpscalingItem it) {
             return static_cast<int>(std::find(items.begin(), items.end(), it) - items.begin());
         };
-        // With graphics settings: the upscaling rows, the graphics settings rows, then Back, in a region that scrolls
-        // with the selection; the selected setting's notes under it.
-        const int up_rows    = static_cast<int>(items.size()) - 1;
+        // The upscaling rows, the Picture entry, the graphics settings rows, then Back. With graphics settings in a
+        // region that scrolls with the selection, the selected setting's notes under it.
+        const int pic_row    = static_cast<int>(items.size()) - 1;
+        const int gfx_first  = pic_row + 1;
         const int gfx_n      = static_cast<int>(gfx.settings.size());
         const int gfx_rows   = gfx.active ? gfx_n + static_cast<int>(GfxActionCount) : 0;
-        const int back_index = up_rows + gfx_rows;
-        const int gfx_sel    = state.selected >= up_rows && state.selected < back_index ? state.selected - up_rows : -1;
-        ImGui::TextUnformatted(gfx.active ? "Upscaling and graphics" : "Upscaling");
+        const int back_index = gfx_first + gfx_rows;
+        const int gfx_sel    = state.selected >= gfx_first && state.selected < back_index ? state.selected - gfx_first : -1;
+        ImGui::TextUnformatted("Graphics");
         if (gfx.active) {
             const float region = std::max(display.y * 0.92f - 260.0f * scale, 200.0f * scale); // title, notes, padding
             ImGui::SetNextWindowSizeConstraints({0.0f, 0.0f}, {FLT_MAX, region});
@@ -1550,10 +1557,11 @@ void DrawGameMenu(vk::Extent2D extent) {
                 row(at(UpItemHlxBackend), "HLX DLSS backend (next start)",
                     HlxBackendNext() == "vulkan" ? "< Vulkan >" : "< D3D12 (default, faster) >");
             }
+            row(pic_row, kPictureName, PostFx::Active() ? "On" : "Off");
             if (gfx_rows == 0) {
                 row(back_index, "Back", nullptr); // with graphics settings: after them
             }
-            const UpscalingItem selected_item = gfx_sel >= 0 ? UpItemBack : UpscalingItemAt(state.selected);
+            const UpscalingItem selected_item = state.selected >= pic_row ? UpItemBack : UpscalingItemAt(state.selected);
             std::string         note          = UpscalingNote(selected_item);
             // A row marked (next start): Restart game (Main page) is the way to it now. Text only.
             const bool next_start = selected_item == UpItemRender || selected_item == UpItemOutput ||
@@ -1678,7 +1686,7 @@ void DrawGameMenu(vk::Extent2D extent) {
                                                                      "Give all back to the game"};
             for (int index = 0; index < gfx_rows; ++index) {
                 if (index >= gfx_n) {
-                    row(up_rows + index, kActions[index - gfx_n], nullptr);
+                    row(gfx_first + index, kActions[index - gfx_n], nullptr);
                     continue;
                 }
                 const auto& v = gfx.settings[static_cast<size_t>(index)];
@@ -1690,7 +1698,7 @@ void DrawGameMenu(vk::Extent2D extent) {
                               v.apply_mode == Gfx::ApplyMode::Live ? "live" : "at start",
                               v.staged_has_override != v.has_override ? " (not applied)" : "",
                               v.original_known ? v.formatted_original.c_str() : "?", v.formatted_effective.c_str());
-                row(up_rows + index, v.label.c_str(), value.c_str(), line);
+                row(gfx_first + index, v.label.c_str(), value.c_str(), line);
             }
             ImGui::PopFont();
             ImGui::PopStyleVar();
