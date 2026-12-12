@@ -301,6 +301,10 @@ export const FLAG_TABS: FlagTab[] = [
             ...f("KYTY_UPSCALER_FIT", "Size to the job", "Off", "HLX FSR 4, HLX DLSS and FSR 3.1 (Kyty) get their shared images and context at the game's own render and output sizes instead of at least 4K: about 200-470 MB less memory, so they fit beside games that use almost all of it (Demon's Souls at 1080). If the game later renders larger, the game's own picture shows for a few seconds while the upscaler restarts larger (at most twice)"),
             needs: "upscaler_fit",
           },
+          {
+            ...f("KYTY_HLX_SKIP_GUARD", "Skip list: drop stale lines", "Off", "HLX FSR 4 leaves out a shader set for good once a game ended while that set was being built (HelixSR's HLX_FSR_skip.txt); a slower set then runs (GTA VI: 10.4 instead of 5.0 ms a frame). On: at the game's start, lines written under another vkd3d-proton (d3d12core.dll) than the one in use are dropped, the file kept as a backup first; lines for the one in use stay"),
+            needs: "hlx_skip_guard",
+          },
         ],
       },
     ],

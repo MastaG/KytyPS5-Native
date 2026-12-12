@@ -345,6 +345,17 @@ HLX_FULL_MARK = b"hlx_fsr4_full"
 HLX_FULL_WRAPPER_MARK = "HLX FSR 4 Full/ffx/"
 HLX_FULL_MEMBER = "helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/amd_fidelityfx_upscaler_dx12.dll"
 HLX_FULL_DLL = os.path.join(SHARE, "hlx/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll")
+# HLX FSR 4's skip list (HelixSR 3.4.1): HLX_FSR_skip.txt next to its DLL, a line "tier <n> d3d12core <bytes>" for each
+# prebuilt shader set ("tier") it leaves out because the game ended while that set was being built; <bytes> is the size
+# of the d3d12core.dll (vkd3d-proton) it ran on, the HLX prefix's system32 copy. A wrapper with hlx_skip_guard names the
+# list in the game's log and reads KYTY_HLX_SKIP_GUARD (drop the lines for another d3d12core.dll). The plugin shows the
+# list and moves it aside to HLX_FSR_skip.txt.bak-<date> as the wrapper names its backups (the newest 3 of those kept),
+# never while a game runs: HLX reads the file when its helper starts. HLX FSR 4 Full has no such list.
+HLX_SKIP_FILE = os.path.join(SHARE, "hlx/dlls/hlx/HLX_FSR_skip.txt")
+HLX_D3D12CORE = os.path.join(SHARE, "hlx/wine-prefix/drive_c/windows/system32/d3d12core.dll")
+HLX_SKIP_WRAPPER_MARK = "def hlx_skip_guard("
+HLX_SKIP_BACKUPS = 3
+HLX_SKIP_BACKUP = re.compile(r"HLX_FSR_skip\.txt\.bak-\d{8}-\d{6}")
 # KYTY_UPSCALER_SHARPNESS (FSR 3.1 (Kyty) only): "off" or RCAS sharpness 0.0..1.0 in tenths, as Kyty's menu writes it;
 # none: the game's own choice. The wrapper reads it from the menu file with the FSR 3.1 change.
 SHARPNESS = ("off",) + tuple(f"{i // 10}.{i % 10}" for i in range(11))
@@ -1693,6 +1704,45 @@ def _hlx_full_supported():
     return _zip_has_cache[key]
 
 
+def _hlx_skip():
+    """HLX FSR 4's skip list for the Upscaler tab: whether the wrapper in use knows it ("supported"), whether there is
+    one ("exists"), the tiers it leaves out, those of them written for another d3d12core.dll than the prefix's ("stale";
+    KYTY_HLX_SKIP_GUARD=1 drops them at the next start) and the prefix's d3d12core.dll size (0: none)."""
+    out = {"supported": _wrapper_has(HLX_SKIP_WRAPPER_MARK), "exists": False, "tiers": [], "stale": [], "d3d12core": 0}
+    try:
+        out["d3d12core"] = os.path.getsize(HLX_D3D12CORE)
+    except OSError:
+        pass
+    try:
+        with open(HLX_SKIP_FILE, encoding="utf-8", errors="replace") as f:
+            lines = f.read(1 << 16).splitlines()
+    except OSError:
+        return out
+    out["exists"] = True
+    tiers, stale = set(), set()
+    for line in lines:
+        p = line.split()
+        if len(p) == 4 and p[0] == "tier" and p[2] == "d3d12core" and p[1].isdigit() and p[3].isdigit():
+            tiers.add(int(p[1]))
+            if out["d3d12core"] and int(p[3]) != out["d3d12core"]:
+                stale.add(int(p[1]))
+    out["tiers"], out["stale"] = sorted(tiers), sorted(stale)
+    return out
+
+
+def _hlx_skip_clear():
+    """Moves HLX FSR 4's skip list aside (HLX_FSR_skip.txt.bak-<date>) and keeps the newest HLX_SKIP_BACKUPS of those
+    backups (others, named by hand, stay). The backup's name; None when there is no list."""
+    if not os.path.lexists(HLX_SKIP_FILE):
+        return None
+    bak = HLX_SKIP_FILE + time.strftime(".bak-%Y%m%d-%H%M%S")
+    os.rename(HLX_SKIP_FILE, bak)  # (a link is moved as the link, never followed)
+    folder = os.path.dirname(HLX_SKIP_FILE)
+    for name in sorted(n for n in os.listdir(folder) if HLX_SKIP_BACKUP.fullmatch(n))[:-HLX_SKIP_BACKUPS]:
+        os.remove(os.path.join(folder, name))
+    return os.path.basename(bak)
+
+
 def _flags(tid):
     """The flag manager's view: Kyty switches for every game (env-default), and with a title id the game's
     own (its env file) and its title defaults' ("env" of title-defaults/<title id>.json)."""
@@ -1701,12 +1751,16 @@ def _flags(tid):
         "global_supported": _wrapper_has("'env-default'"),
         # Switches only a newer helper or Kyty reads: KYTY_HLX_BACKEND=vulkan (hlx_server's hlx_vulkan.cpp),
         # KYTY_LIVE_RENDER_SCALE=menu (runtimeLinker.cpp), KYTY_AMM_WINMAP (gemBacking.h),
-        # KYTY_STATUS_SHM (performanceOverlay.cpp), KYTY_UPSCALER_FIT (nativeUpscaler.cpp).
+        # KYTY_STATUS_SHM (performanceOverlay.cpp), KYTY_UPSCALER_FIT (nativeUpscaler.cpp); KYTY_HLX_SKIP_GUARD
+        # (kytyps5-run.sh hlx_skip_guard).
         "supports": {"hlx_vulkan": _binary_has(HLX_HELPER, HLX_VULKAN_MARK),
                      "live_render_scale": _binary_has(_emulator(), LIVE_SCALE_MARK),
                      "amm_winmap": _binary_has(_emulator(), AMM_WINMAP_MARK),
                      "status_shm": _binary_has(_emulator(), STATUS_SHM_MARK),
-                     "upscaler_fit": _binary_has(_emulator(), UPSCALER_FIT_MARK)},
+                     "upscaler_fit": _binary_has(_emulator(), UPSCALER_FIT_MARK),
+                     "hlx_skip_guard": _wrapper_has(HLX_SKIP_WRAPPER_MARK)},
+        # HLX FSR 4's skip list (the Upscaler tab's row while there is one).
+        "hlx_skip": _hlx_skip(),
     }
     if tid:
         out["game"] = {k: v for k, v in _keys_read(os.path.join(ENV_DIR, tid)).items() if FLAG_NAME.fullmatch(k)}
@@ -3316,6 +3370,20 @@ class Plugin:
         if title_id and not _title_ok(title_id):
             return None
         return await asyncio.to_thread(_flags, title_id)
+
+    async def hlx_skip_clear(self):
+        """Moves HLX FSR 4's skip list aside, so HelixSR tries every shader set again at the next start. Refused while a
+        game runs (HLX reads the file when its helper starts) and with a wrapper that does not know the list."""
+        if not await asyncio.to_thread(_wrapper_has, HLX_SKIP_WRAPPER_MARK):
+            return {"ok": False, "log": "the Kyty in use does not know HLX FSR 4's skip list"}
+        if await asyncio.to_thread(_game_running):
+            return {"ok": False, "log": "a game is running: HLX reads its skip list when it starts; clear it after the game"}
+        try:
+            bak = await asyncio.to_thread(_hlx_skip_clear)
+        except OSError as e:
+            decky.logger.exception("hlx skip list")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True, "log": ("moved to %s: the next start tries every shader set again" % bak) if bak else "no skip list"}
 
     async def set_flag(self, title_id, name, value):
         """Sets a Kyty switch (value None: no line for it) in the game's env file, or with no title id in

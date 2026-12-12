@@ -6,6 +6,7 @@
 #include "graphics/native_gpu/nativeShaderPatches.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/upscaler/frameGenGuard.h"
+#include "graphics/native_gpu/upscaler/hlxSkipNote.h"
 #include "graphics/native_gpu/upscaler/hlxWire.h"
 #include "graphics/native_gpu/upscaler/taaCalibration.h"
 #include "loader/systemContent.h"
@@ -37,6 +38,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -424,6 +426,61 @@ std::atomic<int>      g_hlx_backend {-1};         // the network the running hel
 std::atomic<bool>     g_hlx_retire {false};       // stop the helper once no HLX frame is in flight
 std::atomic<int>      g_hlx_spawned_full {-1};    // the running helper was given HLX FSR 4 Full's DLL (1) or HLX FSR 4's (0)
 std::atomic<double>   g_hlx_last_release {0.0};   // when the last HLX boundary was released (its unpack follows)
+std::atomic<int64_t>  g_hlx_spawn_time {0};       // when SpawnHlxServer started the running helper (time(), 0: not by us)
+
+// HLX FSR 4's running shader set when HelixSR's skip list made it leave out one it tries first (HlxSkip::Note, e.g.
+// "tier 1 (skip list)": GTA VI 10.4 instead of 5.0 ms a frame), for the menu's status line. Read from HLX_FSR.log next to
+// the DLL once per helper start, right after the layout reply (the context exists then, and the log's line with it);
+// a log not yet written for this start (older than the spawn) or without a running tier is looked at again from Status()
+// at most every 3 s, kHlxTierTries times in all. Cleared when the helper stops. Never on the frame path.
+constexpr int kHlxTierTries = 10;
+std::mutex    g_hlx_tier_mutex;
+std::string   g_hlx_tier_note;      // empty: tier 0, no skip list, or not known
+int           g_hlx_tier_tries = 0; // reads left for this helper start
+double        g_hlx_tier_next  = 0.0;
+// Caller holds g_hlx_tier_mutex.
+void HlxTierRead() {
+	g_hlx_tier_tries = std::max(g_hlx_tier_tries - 1, 0);
+	g_hlx_tier_next  = MonoSec() + 3.0;
+	const char* home = std::getenv("KYTY_HLX_HOME");
+	if (home == nullptr) {
+		g_hlx_tier_tries = 0;
+		return;
+	}
+	const std::string path = std::string(home) + "/dlls/hlx/HLX_FSR.log";
+	struct stat       st {};
+	if (stat(path.c_str(), &st) != 0 || static_cast<int64_t>(st.st_mtime) < g_hlx_spawn_time.load()) {
+		return; // none yet, or a previous load's
+	}
+	const HlxSkip::LogFacts f = HlxSkip::Parse(HlxSkip::ReadTail(path.c_str()));
+	if (f.active_tier < 0) {
+		return;
+	}
+	g_hlx_tier_tries = 0;
+	g_hlx_tier_note  = HlxSkip::Note(f);
+	std::string set, skipped;
+	for (char c: f.active_set.substr(0, 64)) set += (std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-' || c == '_' || c == '.') ? c : '?';
+	for (int t: f.skipped) skipped += (skipped.empty() ? "" : ",") + std::to_string(t);
+	LogJson("{\"event\":\"hlx_tier\",\"tier\":%d,\"set\":\"%s\",\"skip_list\":[%s]}", f.active_tier, set.c_str(), skipped.c_str());
+}
+void HlxTierStart() { // a helper serving HLX FSR 4 is connected
+	std::lock_guard lock(g_hlx_tier_mutex);
+	g_hlx_tier_note.clear();
+	g_hlx_tier_tries = kHlxTierTries;
+	HlxTierRead();
+}
+void HlxTierStop() {
+	std::lock_guard lock(g_hlx_tier_mutex);
+	g_hlx_tier_note.clear();
+	g_hlx_tier_tries = 0;
+}
+std::string HlxTierNote() { // from Status() (the menu), never per frame
+	std::lock_guard lock(g_hlx_tier_mutex);
+	if (g_hlx_tier_tries > 0 && MonoSec() >= g_hlx_tier_next) {
+		HlxTierRead();
+	}
+	return g_hlx_tier_note;
+}
 
 // KYTY_UPSCALER_FIT=1 (default off; upscaler memory diet, upscaler-memory-diet.md): the six shared textures, and with
 // them every server's context (all three size theirs from the layout), take the job's extents instead of
@@ -616,6 +673,7 @@ std::string SpawnHlxServer() {
 	posix_spawn_file_actions_addopen(&fa, 1, log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	posix_spawn_file_actions_adddup2(&fa, 1, 2);
 	pid_t      pid = 0;
+	g_hlx_spawn_time.store(static_cast<int64_t>(std::time(nullptr))); // (HlxTierRead: HLX_FSR.log of this load only)
 	const int  r   = posix_spawn(&pid, sh.c_str(), &fa, nullptr, argv.data(), envp.data());
 	posix_spawn_file_actions_destroy(&fa);
 	g_hlx_pid = r == 0 ? pid : 0;
@@ -641,6 +699,7 @@ bool ConnectHlx(uint64_t total) {
 	} else {
 		std::string spawned;
 		const char* path = std::getenv("KYTY_HLX_SOCKET"); // a server started by the launcher
+		g_hlx_spawn_time.store(0); // (SpawnHlxServer sets it for its own)
 		if (path == nullptr) {
 			spawned = SpawnHlxServer();
 			if (spawned.empty()) {
@@ -731,6 +790,9 @@ bool ConnectHlx(uint64_t total) {
 	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 	g_hlx = s;
 	LogJson("{\"event\":\"hlx_connected\",\"flags\":\"0x%x\"}", l.flags);
+	if (g_upscaler.load() == static_cast<int>(UpscalerKind::Hlx) && g_hlx_spawned_full.load() != 1) {
+		HlxTierStart(); // (HLX FSR 4 only: Full, DLSS and FSR 3.1 have no tiers)
+	}
 	result.ok = true;
 	return true;
 }
@@ -2325,6 +2387,7 @@ void TeardownHlx() {
 	}
 	g_hlx_backend.store(-1);
 	g_hlx_spawned_full.store(-1);
+	HlxTierStop();
 	g_dev.ok = false;
 	g_server_state.store(0);
 	g_hlx_retire.store(false);
@@ -3568,6 +3631,9 @@ std::string Status() {
 		std::snprintf(line, sizeof(line), "%s: measuring this game's TAA (first run only, about a minute of play): game TAA meanwhile", hlx);
 	} else if (g_dev.state.load() != 2) {
 		std::snprintf(line, sizeof(line), "Starting %s (first start compiles shaders)...", hlx);
+	} else if (const std::string tier = static_cast<UpscalerKind>(g_upscaler.load()) == UpscalerKind::Hlx ? HlxTierNote() : std::string();
+	           !tier.empty()) { // "HLX FSR 4 on tier 1 (skip list), ...": HelixSR left out a faster set (HLX_FSR_skip.txt)
+		std::snprintf(line, sizeof(line), "%s on %s, %s, %.1f ms", hlx, tier.c_str(), size, static_cast<double>(g_last_hlx_ms.load()));
 	} else {
 		std::snprintf(line, sizeof(line), "%s, %s, %.1f ms", hlx, size, static_cast<double>(g_last_hlx_ms.load()));
 	}

@@ -346,6 +346,90 @@ class Launch(unittest.TestCase):
             f.write(b"x")
         self.assertTrue(main._hlx_full_supported())  # unpacked by an earlier start
 
+    def test_hlx_skip(self):
+        hlx = os.path.join(self.root, "share", "hlx")
+        saved = main.HLX_SKIP_FILE, main.HLX_D3D12CORE, main.ENV_DEFAULT, main._game_running
+        self.addCleanup(lambda: setattr(main, "HLX_SKIP_FILE", saved[0]) or setattr(main, "HLX_D3D12CORE", saved[1]) or
+                        setattr(main, "ENV_DEFAULT", saved[2]) or setattr(main, "_game_running", saved[3]))
+        main.HLX_SKIP_FILE = os.path.join(hlx, "dlls", "hlx", "HLX_FSR_skip.txt")
+        main.HLX_D3D12CORE = os.path.join(hlx, "wine-prefix", "drive_c", "windows", "system32", "d3d12core.dll")
+        main.ENV_DEFAULT = os.path.join(self.root, "env-default")
+        main._game_running = lambda: False
+        os.makedirs(os.path.dirname(main.HLX_SKIP_FILE))
+        os.makedirs(os.path.dirname(main.HLX_D3D12CORE))
+        p = main.Plugin()
+        run = asyncio.run
+        # An older wrapper: no row, no switch, clearing refused even with a list there.
+        with open(main.HLX_SKIP_FILE, "w") as f:
+            f.write("tier 0 d3d12core 6533134\n")
+        s = main._hlx_skip()
+        self.assertEqual((s["supported"], s["exists"], s["tiers"]), (False, True, [0]))
+        self.assertFalse(main._flags("")["supports"]["hlx_skip_guard"])
+        self.assertFalse(run(p.hlx_skip_clear())["ok"])
+        self.assertTrue(os.path.exists(main.HLX_SKIP_FILE))
+        # A wrapper with the guard.
+        self.put("kyty/kytyps5-run.sh", "def hlx_skip_guard(home):\n    if E.get('KYTY_HLX_SKIP_GUARD') == '1': pass\n")
+        self.assertTrue(main._flags("")["supports"]["hlx_skip_guard"])
+        with open(main.HLX_D3D12CORE, "wb") as f:
+            f.write(b"\0" * 4321)
+        with open(main.HLX_SKIP_FILE, "w") as f:
+            f.write("tier 0 d3d12core 6533134\ntier 8 d3d12core 6533134\ntier 2 d3d12core 4321\nsomething else\n")
+        with open(main.HLX_SKIP_FILE) as f:
+            original = f.read()
+        self.assertEqual(main._flags("PPSA00001")["hlx_skip"],
+                         {"supported": True, "exists": True, "tiers": [0, 2, 8], "stale": [0, 8], "d3d12core": 4321})
+        # Refused while a game runs: the file stays.
+        main._game_running = lambda: True
+        r = run(p.hlx_skip_clear())
+        self.assertFalse(r["ok"])
+        self.assertIn("a game is running", r["log"])
+        self.assertEqual(os.listdir(os.path.dirname(main.HLX_SKIP_FILE)), ["HLX_FSR_skip.txt"])
+        # Cleared: moved to a dated backup, unchanged.
+        main._game_running = lambda: False
+        r = run(p.hlx_skip_clear())
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(os.path.exists(main.HLX_SKIP_FILE))
+        baks = [n for n in os.listdir(os.path.dirname(main.HLX_SKIP_FILE)) if main.HLX_SKIP_BACKUP.fullmatch(n)]
+        self.assertEqual(len(baks), 1)
+        self.assertIn(baks[0], r["log"])
+        with open(os.path.join(os.path.dirname(main.HLX_SKIP_FILE), baks[0])) as f:
+            self.assertEqual(f.read(), original)
+        s = main._hlx_skip()
+        self.assertEqual((s["exists"], s["tiers"], s["stale"]), (False, [], []))
+        # Nothing to clear.
+        r = run(p.hlx_skip_clear())
+        self.assertEqual((r["ok"], r["log"]), (True, "no skip list"))
+        # Backups bounded: the newest 3 of the dated ones; one named by hand stays.
+        folder = os.path.dirname(main.HLX_SKIP_FILE)
+        for n in os.listdir(folder):
+            os.remove(os.path.join(folder, n))
+        for d in ("20261201-000000", "20261202-000000", "20261203-000000"):
+            with open(os.path.join(folder, "HLX_FSR_skip.txt.bak-" + d), "w") as f:
+                f.write("old\n")
+        with open(os.path.join(folder, "HLX_FSR_skip.txt.bak-removed-1212"), "w") as f:
+            f.write("mine\n")
+        with open(main.HLX_SKIP_FILE, "w") as f:
+            f.write("tier 0 d3d12core 4321\n")
+        self.assertTrue(run(p.hlx_skip_clear())["ok"])
+        left = sorted(os.listdir(folder))
+        self.assertEqual(len([n for n in left if main.HLX_SKIP_BACKUP.fullmatch(n)]), 3)
+        self.assertNotIn("HLX_FSR_skip.txt.bak-20261201-000000", left)
+        self.assertIn("HLX_FSR_skip.txt.bak-removed-1212", left)
+        # No d3d12core.dll in the prefix: nothing is called stale.
+        os.remove(main.HLX_D3D12CORE)
+        with open(main.HLX_SKIP_FILE, "w") as f:
+            f.write("tier 0 d3d12core 6533134\n")
+        s = main._hlx_skip()
+        self.assertEqual((s["tiers"], s["stale"], s["d3d12core"]), ([0], [], 0))
+        # The switch is a flag like the others: for every game or per game.
+        self.put("kyty/kytyps5-run.sh", "def hlx_skip_guard(home):\nopen(os.path.join(config, 'env-default'))\n")
+        ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
+        self.addCleanup(setattr, main, "_ids", ids)
+        self.assertTrue(run(p.set_flag("", "KYTY_HLX_SKIP_GUARD", "1"))["ok"])
+        self.assertEqual(main._flags("")["global"], {"KYTY_HLX_SKIP_GUARD": "1"})
+        self.assertTrue(run(p.set_flag("PPSA00001", "KYTY_HLX_SKIP_GUARD", "0"))["ok"])
+        self.assertEqual(main._flags("PPSA00001")["game"], {"KYTY_HLX_SKIP_GUARD": "0"})
+
     def test_vblank_default_screen(self):
         ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
         self.addCleanup(setattr, main, "_ids", ids)
@@ -540,13 +624,13 @@ class Launch(unittest.TestCase):
             self.assertFalse(f["global_supported"])  # no wrapper script in the test's Kyty folder
             self.assertEqual(f["game"], {"KYTY_SYNC_FASTPATH": "1"})
             self.assertEqual(f["title_defaults"], {"KYTY_AMM_APR_ORDER": "0"})
-            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False, "amm_winmap": False, "status_shm": False, "upscaler_fit": False})  # no helper or Kyty in the test's folder
+            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False, "amm_winmap": False, "status_shm": False, "upscaler_fit": False, "hlx_skip_guard": False})  # no helper or Kyty in the test's folder
             helper = os.path.join(self.root, "hlx-helper.so")
             with open(helper, "wb") as fh:
                 fh.write(b"\0" * 100 + main.HLX_VULKAN_MARK + b" (HelixSR)\0")
             saved_helper, main.HLX_HELPER = main.HLX_HELPER, helper
             try:
-                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False, "amm_winmap": False, "status_shm": False, "upscaler_fit": False})
+                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False, "amm_winmap": False, "status_shm": False, "upscaler_fit": False, "hlx_skip_guard": False})
             finally:
                 main.HLX_HELPER = saved_helper
             emu = os.path.join(self.root, "kyty_emulator")
