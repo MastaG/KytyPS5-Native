@@ -285,14 +285,28 @@ struct RrView {
 	int              now_h = 0;           // Wolverine: the render height now (0 unknown)
 };
 
+// GTA VI's output height: the render height over the scale that made it (1440 / 0.6667 = 2160). Not
+// NativeUpscaler::OutputSize(): with the game's own TAA that is the TAA's output, i.e. the render size itself, and every
+// height on the rows came out scaled twice (the box, 2026-12-12: "PS5 renders 960p", Fixed 720p rendered 1200p). Read
+// only while no change is being applied (Scale() is the one asked for, RenderSize() the one in use); the last good
+// value is kept meanwhile.
+int GtaOutputHeight() {
+	namespace Live = Loader::LiveRenderScale;
+	static std::atomic<int> last {0};
+	const auto  r = Live::RenderSize();
+	const float s = Live::Scale();
+	if (!Live::Busy() && r.second != 0 && s > 0.0f) last = static_cast<int>(std::lround(r.second / static_cast<double>(s)));
+	const int h = last;
+	return h > 0 ? h : 2160;
+}
+
 RrView RrViewNow() {
 	namespace Live = Loader::LiveRenderScale;
 	RrView v;
 	v.backend = RrWhich();
 	v.live    = RrLive(v.backend);
 	if (v.backend == RrBackend::Gta) {
-		const auto o = NativeUpscaler::OutputSize();
-		v.output_h = v.target_h = o.second != 0 ? static_cast<int>(o.second) : 2160;
+		v.output_h = v.target_h = GtaOutputHeight();
 		v.game     = Live::GameScale();
 		v.max      = Live::MaxScale();
 		v.ps5_h    = RR::HeightOf(Live::Ps5Scale(), v.output_h);
