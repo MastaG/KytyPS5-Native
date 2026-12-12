@@ -617,8 +617,12 @@ if isinstance(defaults, dict):
         if E.get('KYTY_UPSCALER', up).startswith('hlx_') and not hlx_ok:
             up = 'game'; E['KYTY_UPSCALER'] = 'game'; out.append('export KYTY_UPSCALER=game')
         if up: export('KYTY_UPSCALER', up)
-        if defaults.get('upscale_preset'): export('KYTY_UPSCALE_PRESET', defaults['upscale_preset'])
-        if defaults.get('upscale_output'): export('KYTY_UPSCALE_OUTPUT', str(defaults['upscale_output']).split('x')[-1])
+        # A tested title's preset and output are HLX's (the menu's choice of HLX sticks, and they apply from the next
+        # start): with the game's own upscaler, the default, the game keeps its own resolution, also where the profile
+        # maps its resolution controller (ApplyLevel would otherwise fix the preset's render size under the game's TAA).
+        if E.get('KYTY_UPSCALER', 'game').startswith('hlx_'):
+            if defaults.get('upscale_preset'): export('KYTY_UPSCALE_PRESET', defaults['upscale_preset'])
+            if defaults.get('upscale_output'): export('KYTY_UPSCALE_OUTPUT', str(defaults['upscale_output']).split('x')[-1])
         if defaults.get('framegen'): export('KYTY_FRAMEGEN', defaults['framegen'])
         if E.get('KYTY_FRAMEGEN', 'off') != 'off':
             for k, v in (defaults.get('env_framegen') or {}).items(): export(k, v)
