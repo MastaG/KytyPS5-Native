@@ -333,9 +333,16 @@ def _in_config(path):
 
 # The wrapper reads KYTY_POSTFX_* from the menu file since the postfx change; an older one ignores them there.
 POSTFX_MARKER = "k.startswith('KYTY_POSTFX_')"
-UPSCALERS = ("game", "hlx_fsr4", "hlx_dlss_e", "fsr3")  # fsr3: FidelityFX FSR 3.1 in Kyty itself (no HLX files)
+UPSCALERS = ("game", "hlx_fsr4", "hlx_dlss_e", "fsr3", "hlx_fsr4_full")  # fsr3: FidelityFX FSR 3.1 in Kyty itself (no HLX files)
 # A kyty_emulator with FSR 3.1 (Kyty) holds the FSR 3.1 server's log event name; an older one does not know "fsr3".
 FSR3_MARK = b"fsr3_context"
+# HLX FSR 4 Full (hlx_fsr4_full): a kyty_emulator that knows it holds its key; the wrapper unpacks it from the HelixSR
+# release's HelixSR Scaler folder (HLX_FULL_MEMBER, which a wrapper that does so names) into hlx/dlls/hlx-full. Offered
+# with both, when that DLL is there or the release the wrapper unpacks from has it.
+HLX_FULL_MARK = b"hlx_fsr4_full"
+HLX_FULL_WRAPPER_MARK = "HLX FSR 4 Full/ffx/"
+HLX_FULL_MEMBER = "helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/amd_fidelityfx_upscaler_dx12.dll"
+HLX_FULL_DLL = os.path.join(SHARE, "hlx/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll")
 # KYTY_UPSCALER_SHARPNESS (FSR 3.1 (Kyty) only): "off" or RCAS sharpness 0.0..1.0 in tenths, as Kyty's menu writes it;
 # none: the game's own choice. The wrapper reads it from the menu file with the FSR 3.1 change.
 SHARPNESS = ("off",) + tuple(f"{i // 10}.{i % 10}" for i in range(11))
@@ -1650,6 +1657,40 @@ def _hdr_per_game():
     return _wrapper_has('"$CONFIG/hdr/$TITLE"')
 
 
+_zip_has_cache = {}
+
+
+def _hlx_full_supported():
+    """Whether HLX FSR 4 Full can be offered: a Kyty and a wrapper that know it, and its DLL unpacked already or in
+    the HelixSR release the wrapper unpacks from (its own helixsr/ folder, else the helixsr package's; the newest
+    zip, as the wrapper picks). The zip's listing is read once per size and time of the file, one entry kept."""
+    if not _binary_has(_emulator(), HLX_FULL_MARK) or not _wrapper_has(HLX_FULL_WRAPPER_MARK):
+        return False
+    if os.path.isfile(HLX_FULL_DLL):
+        return True
+    k = _kyty()
+    folder = PACKAGE_DIR if k.get("source") == "package" else k["dir"]
+    zips = sorted(glob.glob(os.path.join(folder, "helixsr/HelixSR-*.zip"))) or \
+        sorted(glob.glob("/usr/share/helixsr/HelixSR-*.zip"))
+    if not zips:
+        return False
+    try:
+        st = os.stat(zips[-1])
+    except OSError:
+        return False
+    key = (zips[-1], st.st_size, st.st_mtime_ns)
+    if key not in _zip_has_cache:
+        member = os.path.basename(zips[-1])[:-4] + "/" + HLX_FULL_MEMBER
+        try:
+            with zipfile.ZipFile(zips[-1]) as z:
+                found = member in z.namelist()
+        except (OSError, zipfile.BadZipFile):
+            found = False
+        _zip_has_cache.clear()
+        _zip_has_cache[key] = found
+    return _zip_has_cache[key]
+
+
 def _flags(tid):
     """The flag manager's view: Kyty switches for every game (env-default), and with a title id the game's
     own (its env file) and its title defaults' ("env" of title-defaults/<title id>.json)."""
@@ -1756,6 +1797,8 @@ def _launch_settings(tid, version):
         "upscaler_supported": tid == "PPSA26344" or version in versions,
         # FSR 3.1 (Kyty) is offered with a Kyty that has it, its sharpening with a wrapper that passes it.
         "fsr3_supported": _binary_has(_emulator(), FSR3_MARK),
+        # HLX FSR 4 Full with a Kyty, a wrapper and a HelixSR release that have it.
+        "hlx_full_supported": _hlx_full_supported(),
         "sharpness_supported": _wrapper_has(SHARPNESS_WRAPPER_MARK),
         "sharpness": menu.get("KYTY_UPSCALER_SHARPNESS") if menu.get("KYTY_UPSCALER_SHARPNESS") in SHARPNESS else "default",
         # "TAA" or "FSR3": what the game's own upscaler ("Game default") is, as Kyty's Home menu shows it.
@@ -2931,6 +2974,8 @@ class Plugin:
             return {"ok": False, "log": "not an upscaler of a game"}
         if upscaler == "fsr3" and not await asyncio.to_thread(_binary_has, _emulator(), FSR3_MARK):
             return {"ok": False, "log": "the Kyty in use has no FSR 3.1 (Kyty)"}
+        if upscaler == "hlx_fsr4_full" and not await asyncio.to_thread(_hlx_full_supported):
+            return {"ok": False, "log": "HLX FSR 4 Full is not in the Kyty or HelixSR release in use"}
         try:
             await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_UPSCALER",
                                     None if upscaler == "default" else upscaler)

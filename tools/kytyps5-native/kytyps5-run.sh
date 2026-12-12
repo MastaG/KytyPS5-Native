@@ -411,6 +411,39 @@ def executable():  # the game's eboot.bin (read once, only when needed)
         _exe.append(data)
     return _exe[0]
 
+# HLX FSR 4 Full (KYTY_UPSCALER=hlx_fsr4_full): HelixSR's full FSR 4.1.2 network, from the release's HelixSR Scaler
+# folder (3.4.0 and later: one DLL for every RDNA card, no AMD FSR file next to it), into dlls/hlx-full with its
+# hlx_fsr4.ini (DeepReuse; the DLL reads it next to itself). Own release stamp, so a home set up before this unpacks it
+# too. An ini the player changed is kept: the release's copy goes there only when there is none or it is the copy a
+# previous release put there (hlx_fsr4.ini.release). A release without it: no DLL, Kyty and the plugin do not offer it.
+HLX_FULL = 'helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/'
+def hlx_full_setup(archive, release, dlls):
+    stamp = os.path.join(dlls, '.release')
+    try:
+        if os.path.exists(stamp) and open(stamp).read().strip() == release: return
+        with zipfile.ZipFile(archive) as z:
+            names = set(z.namelist())
+            src = '%s/%samd_fidelityfx_upscaler_dx12.dll' % (release, HLX_FULL)
+            if src not in names: return
+            os.makedirs(dlls, exist_ok=True)
+            dll = os.path.join(dlls, 'amd_fidelityfx_upscaler_dx12.dll')
+            with z.open(src) as s, open(dll + '.new', 'wb') as d: shutil.copyfileobj(s, d)
+            os.replace(dll + '.new', dll)
+            ini_src = '%s/%shlx_fsr4.ini' % (release, HLX_FULL)
+            if ini_src in names:
+                ini, shipped = os.path.join(dlls, 'hlx_fsr4.ini'), os.path.join(dlls, 'hlx_fsr4.ini.release')
+                new = z.read(ini_src)
+                if not os.path.exists(ini) or (os.path.exists(shipped) and filecmp.cmp(ini, shipped, False)):
+                    with open(ini + '.new', 'wb') as d: d.write(new)
+                    os.replace(ini + '.new', ini)
+                else:
+                    print('kytyps5-run: HLX FSR 4 Full keeps your %s' % ini, file=sys.stderr)
+                with open(shipped + '.new', 'wb') as d: d.write(new)
+                os.replace(shipped + '.new', shipped)
+        with open(stamp, 'w') as f: f.write(release + '\n')
+    except (OSError, KeyError, zipfile.BadZipFile) as e:
+        print('kytyps5-run: HLX FSR 4 Full not set up (%s); HLX FSR 4 stays available' % e, file=sys.stderr)
+
 # HLX home: the helper, the FSR 4 DLL out of the HelixSR release, Proton 11.0.
 def hlx_setup():
     if E.get('KYTY_HLX_HOME'):
@@ -447,6 +480,7 @@ def hlx_setup():
     except (OSError, KeyError, zipfile.BadZipFile) as e:
         print('kytyps5-run: HLX could not be set up (%s); games keep their own upscaler' % e, file=sys.stderr)
         return False
+    hlx_full_setup(zips[-1], release, os.path.join(home, 'dlls/hlx-full'))
     # The helper's Wine prefix, made once before the game starts: Kyty waits 40 s for the helper, less than a first
     # prefix takes beside a loading game.
     prefix = os.path.join(home, 'wine-prefix')

@@ -91,6 +91,7 @@ const OUTPUT_NAMES: Record<string, string> = { "1800": "3200x1800", "1440": "256
 const UPSCALER_NAMES: Record<string, string> = {
   game: "Game default",
   hlx_fsr4: "HLX FSR 4",
+  hlx_fsr4_full: "HLX FSR 4 Full",
   hlx_dlss_e: "HLX DLSS",
   fsr3: "FSR 3.1 (Kyty)",
 };
@@ -749,6 +750,9 @@ function SettingsTab(props: {
             description={
               "Renders the game smaller and upscales it to the output. HLX needs its helper files (HLX DLSS also " +
               "its one-time DLSS setup); without them the game default upscaler runs. " +
+              (game.hlx_full_supported
+                ? "HLX FSR 4 Full is HelixSR's full FSR 4 network: sharper and slower than HLX FSR 4. "
+                : "") +
               (game.fsr3_supported ? "FSR 3.1 (Kyty) is AMD's FSR 3.1 run by Kyty itself, with no helper files. " : "") +
               "The in-game menu (Graphics page) " +
               "changes this too: the last change wins. Applies from the game's next start" +
@@ -758,6 +762,7 @@ function SettingsTab(props: {
               { data: "default", label: `Default (${upscalerName(game.upscaler_default)})` },
               ...Object.keys(UPSCALER_NAMES)
                 .filter((data) => data !== "fsr3" || game.fsr3_supported || game.upscaler === "fsr3")
+                .filter((data) => data !== "hlx_fsr4_full" || game.hlx_full_supported || game.upscaler === "hlx_fsr4_full")
                 .map((data) => ({ data, label: upscalerName(data) })),
             ]}
             selectedOption={game.upscaler}

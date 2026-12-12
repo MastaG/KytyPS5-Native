@@ -99,7 +99,8 @@ export interface GameInfo {
   vblank: string;
   // The game's own audio channels: "global" (the setting for every game), "auto", "2", "6" or "8".
   audio: string;
-  // The in-game menu's file (menu/<title id>): "default" when it holds none, else game | hlx_fsr4 | hlx_dlss_e.
+  // The in-game menu's file (menu/<title id>): "default" when it holds none, else game | hlx_fsr4 | hlx_dlss_e |
+  // fsr3 | hlx_fsr4_full.
   upscaler: string;
   // What the game starts with when the menu file holds none (its title-defaults).
   upscaler_default: string;
@@ -123,6 +124,8 @@ export interface GameInfo {
   // FSR 3.1 (Kyty): offered with a Kyty that has it; its sharpening (KYTY_UPSCALER_SHARPNESS in the menu file,
   // "default" when none: the game's choice, else off | 0.0 .. 1.0) with a wrapper that passes it.
   fsr3_supported: boolean;
+  // HLX FSR 4 Full: offered with a Kyty, a wrapper and a HelixSR release that have it.
+  hlx_full_supported: boolean;
   sharpness_supported: boolean;
   sharpness: string;
   // What the game's own upscaler is, from its upscaler profile: "TAA", "FSR3", or "" (not known).
