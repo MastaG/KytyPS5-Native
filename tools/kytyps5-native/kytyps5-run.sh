@@ -217,11 +217,14 @@ APPID=${SteamAppId:-${SteamGameId:-0}}
 # brings it back itself: show the game as without Steam, but leave Steam and Decky alone here.
 if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; then
 	# The plugins come back first, so that Steam's frontend finds them when it connects to Decky. The
-	# timeout keeps a Decky that does not answer from holding Steam back.
+	# timeout keeps a Decky that does not answer from holding Steam back. mangoapp (Steam's performance
+	# overlay) comes back after Steam if it ran when the game started: $SHARE/.mangoapp-was-on, written below,
+	# outlives a restart's exec.
 	restore_steam() {
 		systemd-run --user --collect --quiet /bin/sh -c \
-			'timeout 90 python3 "$1" enable >> "$2" 2>&1; systemctl --user unmask --runtime steam-launcher.service; systemctl --user start steam-launcher.service' \
-			sh "$HERE/kytyps5-decky.py" "$LOG"
+			'timeout 90 python3 "$1" enable >> "$2" 2>&1; systemctl --user unmask --runtime steam-launcher.service; systemctl --user start steam-launcher.service
+			if [ -e "$3" ]; then rm -f "$3"; systemctl --user start gamescope-mangoapp.service; fi' \
+			sh "$HERE/kytyps5-decky.py" "$LOG" "$SHARE/.mangoapp-was-on"
 	}
 	trap restore_steam EXIT
 	# A stop sends SIGTERM, on which bash may skip the EXIT trap: restore there too.
@@ -236,7 +239,10 @@ if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; th
 		fi
 		systemctl --user mask --runtime steam-launcher.service
 		systemctl --user stop steam-launcher.service
-		systemctl --user stop gamescope-mangoapp.service 2>/dev/null
+		rm -f "$SHARE/.mangoapp-was-on"
+		if systemctl --user is-active -q gamescope-mangoapp.service 2>/dev/null; then
+			touch "$SHARE/.mangoapp-was-on"; systemctl --user stop gamescope-mangoapp.service
+		fi
 		# Decky and its plugins run without Steam and hold memory the game needs: Decky turns them off, as
 		# its plugin menu does (see kytyps5-decky.py), and they come back when the game is left. Steam is
 		# stopped by now, so no frontend holds Decky's websocket.
