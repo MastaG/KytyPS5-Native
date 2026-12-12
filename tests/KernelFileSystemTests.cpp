@@ -404,7 +404,9 @@ void TestSelfRaiseHoldsOtherRaises() {
   Check(signals.install(30, reinterpret_cast<void *>(HoldSignal)) == OK,
         "install holding signal handler");
   Pthread raiser = nullptr;
-  Check(PthreadCreate(&raiser, nullptr, RaiseOnSelf, &signals, "SelfRaiser") == OK,
+  auto raiser_attr = AttrWithOwnStack();
+  Check(PthreadCreate(&raiser, &raiser_attr, RaiseOnSelf, &signals, "SelfRaiser") == OK &&
+            PthreadAttrDestroy(&raiser_attr) == OK,
         "create a self-raising thread");
   CheckRaiseWaitsForHeldHandler(signals, raiser);
   Check(PthreadJoin(raiser, nullptr) == OK && signals.remove(30) == OK,
