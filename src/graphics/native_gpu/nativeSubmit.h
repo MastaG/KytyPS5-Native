@@ -206,6 +206,11 @@ public:
 			c.handle = m_ib_handle;
 			Ioctl(m_drm_fd, DRM_IOCTL_GEM_CLOSE, &c);
 		}
+		if (m_in_syncobj != 0) { // SetGfxInFence's
+			drm_syncobj_destroy d {};
+			d.handle = m_in_syncobj;
+			Ioctl(m_drm_fd, DRM_IOCTL_SYNCOBJ_DESTROY, &d);
+		}
 		if (m_ctx != 0) {
 			union drm_amdgpu_ctx ctx;
 			std::memset(&ctx, 0, sizeof(ctx));
@@ -808,6 +813,49 @@ public:
 		return r;
 	}
 
+	// KYTY_HLX_EARLY_RELEASE (dmorazasanchez's): a fence (a sync_file: the HLX helper's GPU job) that the next CS on each
+	// gfx ring in `ring_mask` waits for in the kernel (AMDGPU_CHUNK_ID_SYNCOBJ_IN), so the rest of the title's frame starts
+	// when the job ends, with no CPU round trip. Jobs of one context run in order on a ring, so a CS that consumes it before
+	// the one holding the boundary's rest still puts that one after the helper's job. One syncobj, reused: a new fence
+	// replaces one not consumed yet. Under the caller's lock, as Submit. False: import refused (nothing pending).
+	bool SetGfxInFence(int sync_file, uint32_t ring_mask) {
+		if (m_in_syncobj == 0) {
+			drm_syncobj_create c {};
+			if (Ioctl(m_drm_fd, DRM_IOCTL_SYNCOBJ_CREATE, &c) != 0) {
+				return false;
+			}
+			m_in_syncobj = c.handle;
+		}
+		drm_syncobj_handle h {};
+		h.fd     = sync_file;
+		h.handle = m_in_syncobj;
+		h.flags  = DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE;
+		if (Ioctl(m_drm_fd, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, &h) != 0) {
+			return false;
+		}
+		m_in_fence_rings = ring_mask & 0x3u; // gfx rings 0 and 1 (two with the BC-250's patched amdgpu)
+		m_in_fences_set++;
+		return true;
+	}
+	// KYTY_HLX_EARLY_START: the fence of CS job `seq` on `target` (this context) as a sync_file, for the HLX helper to start
+	// its job when the title's GPU work up to the boundary has ended. -1 on failure.
+	int ExportFenceSyncFile(uint64_t seq, RingTarget target) {
+		drm_amdgpu_fence_to_handle f {};
+		f.in.fence.ctx_id      = m_ctx;
+		f.in.fence.ip_type     = target.ip_type;
+		f.in.fence.ip_instance = 0;
+		f.in.fence.ring        = target.ring;
+		f.in.fence.seq_no      = seq;
+		f.in.what              = AMDGPU_FENCE_TO_HANDLE_GET_SYNC_FILE_FD;
+		if (seq == 0 || Ioctl(m_drm_fd, DRM_IOCTL_AMDGPU_FENCE_TO_HANDLE, &f) != 0) {
+			return -1;
+		}
+		return static_cast<int>(f.out.handle);
+	}
+	[[nodiscard]] bool     GfxInFencePending(uint32_t ring) const { return ring < 2 && (m_in_fence_rings & (1u << ring)) != 0; }
+	[[nodiscard]] uint64_t GfxInFencesSet() const { return m_in_fences_set; }
+	[[nodiscard]] uint64_t GfxInFencesUsed() const { return m_in_fences_used; }
+
 	Result Submit(std::span<const uint32_t> ib, const std::vector<uint32_t>& bo_handles,
 	              double timeout_sec, RingTarget target = {}) {
 		Result res;
@@ -918,6 +966,14 @@ public:
 			}
 			m_gem->WaitVaDeferred(m_va_upto != nullptr ? m_va_upto->load(std::memory_order_acquire) : ~0ull);
 			m_gem->RefreshVaCompletion();
+			// KYTY_NATIVE_GPU_RELEASE_ACKED=1 (from dev c955d5b0): with no new mapping change to flush, buffers retired by
+			// changes an earlier flush acknowledged are freed here. Off by default: with the kyty-lodhw helper flush the
+			// acknowledged flush may have run before the page-table update landed, so a KFD wave could still reach a freed
+			// buffer through a stale TLB entry. Off, retired buffers are freed only after a flush following a newer change.
+			static const bool release_acked = [] {
+				const char* v = std::getenv("KYTY_NATIVE_GPU_RELEASE_ACKED");
+				return v != nullptr && v[0] == '1';
+			}();
             if (const uint64_t changes = m_gem->VaChanges(); flush && m_kfd_va_changes.Needs(changes)) {
 				const double tf = NowSec();
 				// A flush after a mapping change has invalidated the KFD VMIDs for these changes already.
@@ -934,9 +990,11 @@ public:
 					std::fprintf(stderr, "NativeSubmitter: KFD TLB flush after GEM_VA changes %s, %.1f ms\n", ok ? "done" : "FAILED",
 					             (NowSec() - tf) * 1e3);
 				}
-			} else if (flush && m_gem->HasRetired() && m_kfd_flushed_changes != 0 && !m_gem->HasDelayedVaCompletion()) {
+			} else if (release_acked && flush && m_gem->HasRetired() && m_kfd_flushed_changes != 0 &&
+			           !m_gem->HasDelayedVaCompletion()) {
 				// (#61) Buffers retired by changes an earlier flush covered, which ReleaseRetired could not free then
 				// (m_lock busy): freed at the next submission even when no new mapping changes came in.
+				// Only with KYTY_NATIVE_GPU_RELEASE_ACKED=1 (release_acked above; etisare's dev), for the stale-TLB reason given there.
 				m_gem->ReleaseRetired(m_kfd_flushed_changes);
 			}
 			const double t0 = NowSec();
@@ -1017,6 +1075,19 @@ public:
 		bo_chunk.chunk_id   = AMDGPU_CHUNK_ID_BO_HANDLES;
 		bo_chunk.length_dw  = sizeof(list) / 4;
 		bo_chunk.chunk_data = reinterpret_cast<uintptr_t>(&list);
+		// SetGfxInFence (KYTY_HLX_EARLY_RELEASE): this gfx ring's next CS waits for the pending fence in the kernel.
+		const uint32_t          in_fence_bit = target.ip_type == AMDGPU_HW_IP_GFX && target.ring < 2 ? 1u << target.ring : 0u;
+		const bool              in_fence     = (m_in_fence_rings & in_fence_bit) != 0 && m_in_syncobj != 0;
+		drm_amdgpu_cs_chunk_sem in_sem {};
+		if (in_fence) {
+			in_sem.handle = m_in_syncobj;
+			drm_amdgpu_cs_chunk c {};
+			c.chunk_id   = AMDGPU_CHUNK_ID_SYNCOBJ_IN;
+			c.length_dw  = sizeof(in_sem) / 4;
+			c.chunk_data = reinterpret_cast<uintptr_t>(&in_sem);
+			chunks.push_back(c);
+			chunk_ptrs.push_back(0);
+		}
 		for (size_t k = 0; k < chunks.size(); k++) {
 			chunk_ptrs[k] = reinterpret_cast<uintptr_t>(&chunks[k]);
 		}
@@ -1046,6 +1117,10 @@ public:
 		if (r != 0) {
 			res.err = r;
 			return res;
+		}
+		if (in_fence) {
+			m_in_fence_rings &= ~in_fence_bit;
+			m_in_fences_used++;
 		}
 		res.submitted      = true;
 		const uint64_t seq = cs.out.handle;
@@ -1516,6 +1591,10 @@ private:
 
 	int      m_drm_fd    = -1;
 	uint32_t m_ctx       = 0;
+	uint32_t m_in_syncobj     = 0; // SetGfxInFence: the syncobj the fence is imported into (one, reused)
+	uint32_t m_in_fence_rings = 0; // gfx rings whose next CS still has to wait for it (bit per ring)
+	uint64_t m_in_fences_set  = 0;
+	uint64_t m_in_fences_used = 0;
 	uint32_t m_ib_handle = 0;
 	void*    m_ib_cpu    = nullptr;
 	uint64_t m_ib_va     = 0;

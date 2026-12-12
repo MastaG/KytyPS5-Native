@@ -22,6 +22,8 @@ namespace Sync {
 int  AddEqEvent(RenderContext& renderer, LibKernel::EventQueue::KernelEqueue eq, int id,
                 void* udata);
 int  DeleteEqEvent(RenderContext& renderer, LibKernel::EventQueue::KernelEqueue eq, int id);
+// How this thread's last graphics interrupt trigger went (0 new, 1 queued, 2 merged; -1 none), then forgets it.
+int  TakeInterruptMerge();
 void ReadGds(const Buffer& gds, uint32_t* dst, uint32_t dw_offset, uint32_t dw_size);
 
 } // namespace Sync

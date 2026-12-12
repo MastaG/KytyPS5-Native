@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Compiles the FidelityFX frame interpolation and optical flow GLSL passes for Vulkan and writes
+"""Compiles the FidelityFX frame interpolation, optical flow and FSR 3.1 upscaler GLSL passes for Vulkan and writes
 the shader blob accessors the SDK's Vulkan backend expects (replaces the SDK's Windows-only
 FidelityFX-SC tool). Bindings are read from the SPIR-V itself.
 
 usage: gen_shaderblobs.py GLSLANG_VALIDATOR SDK_DIR OUTPUT_CPP
-Only wave32, 32-bit permutations are generated; wave64 and FP16 requests return them as well."""
+Only wave32, 32-bit permutations are generated; wave64 and FP16 requests return them as well.
+The permutations are compiled in parallel first (the upscaler alone has 64 per pass); the output does not depend on
+the order they finish in."""
+import concurrent.futures
 import itertools
 import os
 import struct
@@ -212,14 +215,31 @@ def emit_blob(out, symbol, spirv, bindings):
                f"    {counts},\n    {pointers}}};")
 
 
+def permutation_defines(options, base_defines, mask):
+    defines = list(base_defines)
+    for bit, (_, define) in enumerate(options):
+        defines.append(f"-D{define}={(mask >> bit) & 1}")
+    return defines
+
+
+def precompile(glslang, sdk, effects):
+    """Fills COMPILE_CACHE for every permutation of `effects` [(effect_dir, passes, options, base_defines)]."""
+    jobs = []
+    for effect_dir, passes, options, base_defines in effects:
+        for source in dict.fromkeys(source for _, source in passes):
+            for mask in range(1 << len(options)):
+                jobs.append((effect_dir, source, permutation_defines(options, base_defines, mask)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        for future in [pool.submit(compile_permutation, glslang, sdk, *job) for job in jobs]:
+            future.result()
+
+
 def emit_effect(out, glslang, sdk, effect_dir, prefix, passes, options, base_defines):
     tables = []
     for pass_enum, source in passes:
         symbols = []
         for mask in range(1 << len(options)):
-            defines = list(base_defines)
-            for bit, (_, define) in enumerate(options):
-                defines.append(f"-D{define}={(mask >> bit) & 1}")
+            defines = permutation_defines(options, base_defines, mask)
             spirv = compile_permutation(glslang, sdk, effect_dir, source, defines)
             if spirv not in BLOB_CACHE:
                 symbol = f"{prefix}_{source}_{len(BLOB_CACHE)}"
@@ -254,9 +274,14 @@ def main():
            "#define FFX_CPU", "#include <FidelityFX/host/ffx_util.h>",
            '#include "blob_accessors/ffx_frameinterpolation_shaderblobs.h"',
            '#include "blob_accessors/ffx_opticalflow_shaderblobs.h"',
+           '#include "blob_accessors/ffx_fsr3upscaler_shaderblobs.h"',
            "#include <cstring>", ""]
+    precompile(glslang, sdk, [("frameinterpolation", FI_PASSES, FI_OPTIONS, FI_BASE),
+                              ("opticalflow", OF_PASSES, OF_OPTIONS, []),
+                              ("fsr3upscaler", FSR3_PASSES, FSR3_OPTIONS, FSR3_BASE)])
     fi = emit_effect(out, glslang, sdk, "frameinterpolation", "fi", FI_PASSES, FI_OPTIONS, FI_BASE)
     of = emit_effect(out, glslang, sdk, "opticalflow", "of", OF_PASSES, OF_OPTIONS, [])
+    fsr3 = emit_effect(out, glslang, sdk, "fsr3upscaler", "fsr3", FSR3_PASSES, FSR3_OPTIONS, FSR3_BASE)
     out.append('extern "C" {')
     emit_lookup(out, "frameInterpolationGetPermutationBlobByIndex", "FfxFrameInterpolationPass", fi,
                 FI_OPTIONS, " FfxBindStage,")
@@ -264,6 +289,9 @@ def main():
                "    isWave64 = false;\n    return FFX_OK;\n}")
     emit_lookup(out, "opticalflowGetPermutationBlobByIndex", "FfxOpticalflowPass", of, OF_OPTIONS, "")
     out.append("FfxErrorCode opticalflowIsWave64(uint32_t, bool& isWave64) {\n"
+               "    isWave64 = false;\n    return FFX_OK;\n}")
+    emit_lookup(out, "fsr3UpscalerGetPermutationBlobByIndex", "FfxFsr3UpscalerPass", fsr3, FSR3_OPTIONS, "")
+    out.append("FfxErrorCode fsr3UpscalerIsWave64(uint32_t, bool& isWave64) {\n"
                "    isWave64 = false;\n    return FFX_OK;\n}")
     out.append("}")
     tmp = output + ".tmp"

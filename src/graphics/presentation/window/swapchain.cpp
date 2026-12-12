@@ -19,6 +19,8 @@
 #include "graphics/presentation/videoOut.h"
 #include "graphics/presentation/window/directPresent.h"
 #include "graphics/presentation/window/frameGen.h"
+#include "graphics/presentation/postFx.h"
+#include "graphics/presentation/window/postFxPass.h"
 #include "graphics/presentation/window/windowInternal.h"
 
 #include <algorithm>
@@ -57,6 +59,20 @@ struct Presenter::Frame {
 	void CopyFrom(CommandBuffer& command, Image& source);
 	void Clear(CommandBuffer& command, const vk::ClearColorValue& color);
 };
+
+// KYTY_FRAMEPOOL_GROW (from superkeka's dev, e642d23b, txjc #58): Acquire takes the free frame whose presentation
+// is the oldest, and while that presentation is still on the GPU it allocates another frame (up to kGrowCap in the
+// pool) instead of waiting for it. KYTY_FRAMEPOOL_GROW=0: Acquire takes the first compatible free frame and waits for
+// its presentation, and the pool grows only when no frame is free.
+// MERGE NOTE (etisare/dev into bc250): this branch had #58 always on, etisare/dev has it behind this switch and off
+// by default. On by default here until the owner decides.
+static bool FramePoolGrowEnabled() {
+	static const bool enabled = [] {
+		const char* v = std::getenv("KYTY_FRAMEPOOL_GROW");
+		return v == nullptr || !(v[0] == '0' && v[1] == '\0');
+	}();
+	return enabled;
+}
 
 class FramePool final {
 public:
@@ -97,38 +113,56 @@ public:
 
 	Presenter::Frame* Acquire(vk::Extent2D extent, vk::Format format) {
 		m_mutex.Lock();
-		// Prefer the oldest compatible free frame (smallest present_tick) so GuestGpu reuses a
-		// frame whose presentation already completed rather than stalling behind PresentThread.
-		auto pick_oldest = [&](bool only_compatible) {
-			auto best = m_free.end();
-			for (auto it = m_free.begin(); it != m_free.end(); ++it) {
-				const auto* f = *it;
-				if (only_compatible &&
-				    (f->image.extent.width != extent.width ||
-				     f->image.extent.height != extent.height || f->image.format != format)) {
-					continue;
+		std::vector<Presenter::Frame*>::iterator chosen;
+		if (FramePoolGrowEnabled()) {
+			// Prefer the oldest compatible free frame (smallest present_tick) so GuestGpu reuses a
+			// frame whose presentation already completed rather than stalling behind PresentThread.
+			auto pick_oldest = [&](bool only_compatible) {
+				auto best = m_free.end();
+				for (auto it = m_free.begin(); it != m_free.end(); ++it) {
+					const auto* f = *it;
+					if (only_compatible &&
+					    (f->image.extent.width != extent.width ||
+					     f->image.extent.height != extent.height || f->image.format != format)) {
+						continue;
+					}
+					if (best == m_free.end() || f->present_tick < (*best)->present_tick) {
+						best = it;
+					}
 				}
-				if (best == m_free.end() || f->present_tick < (*best)->present_tick) {
-					best = it;
-				}
+				return best;
+			};
+			chosen = pick_oldest(true);
+			if (chosen == m_free.end()) {
+				chosen = pick_oldest(false);
 			}
-			return best;
-		};
-		auto chosen = pick_oldest(true);
-		if (chosen == m_free.end()) {
-			chosen = pick_oldest(false);
-		}
-		// If every free frame's presentation is still in flight on the GPU, allocate another frame
-		// (up to a small cap of 5) instead of blocking GuestGpu for 16-50 ms on m_scheduler.Wait.
-		if (chosen != m_free.end() && !m_scheduler.IsFree((*chosen)->present_tick) &&
-		    m_frames.size() < 5) {
-			chosen = m_free.end();
-		}
-		if (chosen == m_free.end()) {
-			auto frame = std::make_unique<Presenter::Frame>();
-			m_free.push_back(frame.get());
-			m_frames.push_back(std::move(frame));
-			chosen = std::prev(m_free.end());
+			// If every free frame's presentation is still in flight on the GPU, allocate another frame
+			// (up to kGrowCap) instead of blocking GuestGpu for 16-50 ms on m_scheduler.Wait.
+			if (chosen != m_free.end() && !m_scheduler.IsFree((*chosen)->present_tick) &&
+			    m_frames.size() < kGrowCap) {
+				chosen = m_free.end();
+			}
+			if (chosen == m_free.end()) {
+				auto frame = std::make_unique<Presenter::Frame>();
+				m_free.push_back(frame.get());
+				m_frames.push_back(std::move(frame));
+				chosen = std::prev(m_free.end());
+			}
+		} else {
+			// A synchronized flip may need more frames than the swapchain has images.
+			// Queue capacity bounds growth; waiting here can prevent its master from recording.
+			if (m_free.empty()) {
+				auto frame = std::make_unique<Presenter::Frame>();
+				m_free.push_back(frame.get());
+				m_frames.push_back(std::move(frame));
+			}
+			chosen = std::ranges::find_if(m_free, [&](const auto* frame) {
+				return frame->image.extent.width == extent.width &&
+				       frame->image.extent.height == extent.height && frame->image.format == format;
+			});
+			if (chosen == m_free.end()) {
+				chosen = std::prev(m_free.end()); // none compatible: the last free frame, reconfigured by its user
+			}
 		}
 		auto* frame = *chosen;
 		*chosen     = m_free.back();
@@ -169,6 +203,10 @@ public:
 	}
 
 private:
+	// With KYTY_FRAMEPOOL_GROW, the pool grows past a free frame still being presented only up to this many frames;
+	// beyond it Acquire waits for that presentation, as it always does with the setting off.
+	static constexpr size_t kGrowCap = 5;
+
 	WindowContext&                                 m_window;
 	CommandScheduler&                              m_scheduler;
 	Common::Mutex                                  m_mutex;
@@ -176,7 +214,7 @@ private:
 	std::vector<Presenter::Frame*>                 m_free;
 	vk::Format                                     m_format = vk::Format::eUndefined;
 	uint64_t                                       m_acquisitions = 0;
-	uint64_t                                       m_serial = 0;
+	uint64_t                                       m_serial       = 0;
 };
 
 void Presenter::Frame::Configure(GraphicContext& graphics, vk::Extent2D extent, vk::Format format) {
@@ -381,6 +419,8 @@ private:
 	vk::PipelineLayout             m_overlay_layout      = nullptr;
 	vk::Pipeline                   m_overlay_pipeline    = nullptr;
 	vk::Sampler                    m_overlay_sampler     = nullptr;
+	// Post-processing (KYTY_POSTFX_*): made at the first frame that needs it, gone with the overlay objects.
+	std::unique_ptr<PostFxPass>    m_postfx;
 	uint32_t                       m_image_index         = 0;
 	uint32_t                       m_frame_index         = 0;
 	// The next acquisition's semaphore: images drawn ahead keep theirs until they are presented.
@@ -473,6 +513,7 @@ struct Presenter::Impl {
 			fg_real = nullptr;
 		}
 	}
+
 	// A swapchain image drawn before its vblank (RenderAhead), and what it shows.
 	struct Ahead {
 		Swapchain::Slot slot;
@@ -754,6 +795,7 @@ void Swapchain::DestroyOverlayObjects() {
 	if (m_system_overlay != nullptr) {
 		m_system_overlay->ReleaseVulkan();
 	}
+	m_postfx.reset();
 	graphics.device.destroyPipeline(m_overlay_pipeline, nullptr);
 	graphics.device.destroyPipelineLayout(m_overlay_layout, nullptr);
 	graphics.device.destroyDescriptorSetLayout(m_overlay_descriptors, nullptr);
@@ -1017,14 +1059,16 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 	auto       vk_command      = command.Handle();
 	const bool convert_source =
 	    source != nullptr && VideoOutSourceNeedsDraw(source->source_flags, m_hdr_active);
-	const bool blit_source     = source != nullptr && !convert_source;
+	// Post-processing (KYTY_POSTFX_*, presentation/postFx.h) draws the frame through its pass where it would be blitted.
+	const bool postfx_source   = source != nullptr && !convert_source && PostFx::Active();
+	const bool blit_source     = source != nullptr && !convert_source && !postfx_source;
 	const bool draw_overlay    = overlay.frame != nullptr;
-	const bool draw_attachment = convert_source || draw_overlay || draw_system_overlay;
+	const bool draw_attachment = convert_source || postfx_source || draw_overlay || draw_system_overlay;
 	if (blit_source) {
 		source->Transit(vk_command, vk::ImageLayout::eTransferSrcOptimal,
 		                vk::AccessFlagBits2::eTransferRead);
 	}
-	if (convert_source) {
+	if (convert_source || postfx_source) {
 		source->Transit(vk_command, vk::ImageLayout::eShaderReadOnlyOptimal,
 		                vk::AccessFlagBits2::eShaderRead);
 	}
@@ -1124,6 +1168,29 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 			                           vk::DependencyFlagBits::eByRegion, 0, nullptr, 0, nullptr, 1,
 			                           &to_present);
 		};
+		if (postfx_source) {
+			if (source->view == nullptr) {
+				vk::ImageViewCreateInfo view {};
+				view.image            = source->image.image;
+				view.viewType         = vk::ImageViewType::e2D;
+				view.format           = source->image.format;
+				view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+				RequireVulkanSuccess(m_window.graphic_ctx.device.createImageView(&view, nullptr, &source->view),
+				                     "create post-processing source view");
+			}
+			if (m_postfx == nullptr) {
+				m_postfx = std::make_unique<PostFxPass>(m_window.graphic_ctx);
+				// (stderr, not LOGF: the box runs with Kyty's printf log off, and this is what says the pass is in use)
+				std::fprintf(stderr, "PostFx: active, source %ux%u format %d, output %ux%u%s\n", source->image.extent.width,
+				             source->image.extent.height, static_cast<int>(source->image.format), m_extent.width, m_extent.height,
+				             m_hdr_active ? " HDR10" : "");
+			}
+			m_postfx->Record(vk_command, source->view, {source->image.extent.width, source->image.extent.height},
+			                 (source->source_flags & 4u) != 0, m_image_views[m_image_index], m_format, m_extent, game_rect);
+			if (draw_overlay || draw_system_overlay) {
+				attachment_barrier();
+			}
+		}
 		if (convert_source) {
 			DrawLayer(vk_command, {source, 0, false}, game_rect);
 			if (draw_overlay || draw_system_overlay) {
@@ -1471,10 +1538,10 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
 // queued with that copy, behind the frame's own work, and not at the vblank behind whatever the title queued since.
 // Present hands the image over at the flip's vblank. Nothing is acquired that could block.
 void Presenter::Impl::RenderAhead(Frame& frame) {
-	// (bc250) While frame generation is on, every frame goes the whole way through Present: which frame a vblank shows
-	// (a generated one, the real one a vblank later, Dynamic's ticks) is decided there, and images held ahead next to
-	// the ones frame generation acquires could exhaust the swapchain. The copy ahead (FlipQueue::PrepareAhead) still
-	// serves frame generation: it is the real frame it works from.
+	// (bc250) While frame generation is on, or still holds real frames after it went off, every frame goes the whole
+	// way through Present: which frame a vblank shows (a generated one, the real one a vblank later, Dynamic's ticks)
+	// is decided there, and images held ahead next to the ones frame generation acquires could exhaust the swapchain.
+	// The copy ahead (FlipQueue::PrepareAhead) still serves frame generation: it is the real frame it works from.
 	if (FrameGen::Enabled() || fg_real != nullptr || !fg_reals.empty()) {
 		return;
 	}
@@ -1495,9 +1562,9 @@ void Presenter::Impl::DrawWanted() {
 		}
 		const auto visual = GetSystemOverlayVisualState();
 		// An animating overlay is drawn at its vblank; a direct flip, a resize and a colour space change go the
-		// whole way through Present.
+		// whole way through Present (frame generation is handled above).
 		if (direct != nullptr || visual.active || frame.blank || !swapchain.Exists() || swapchain.ImageCount() == 0 ||
-		    swapchain.HdrChanges((frame.source_flags & 4u) != 0) || swapchain.NeedsResize()) {
+		    swapchain.HdrChanges(frame.IsHdr()) || swapchain.NeedsResize()) {
 			return;
 		}
 		const auto stale = std::find_if(ahead.begin(), ahead.end(), Stale);

@@ -327,7 +327,10 @@ struct Pm4TranslateStats {
 	uint32_t gds_releases      = 0; // RELEASE_MEM markers that send GDS data, run natively
 	uint32_t packets_skipped   = 0; // packets left out (SetSkippedOpcodes)
 	uint32_t set_base          = 0; // IT_SET_BASE passed through (indirect argument base)
-	uint32_t set_base_typed    = 0; // SET_BASE put before a multi indirect draw (Pm4CpDrawState::dispatch_base)
+	uint32_t set_base_typed    = 0; // SET_BASE put before a multi indirect draw, and with KYTY_NATIVE_GPU_TYPED_BASES
+	                                // (SetTypedBases) before a single indirect draw or dispatch (Pm4CpDrawState::dispatch_base)
+	uint32_t set_base_proven = 0; // typed SET_BASEs proven redundant within the stream (SetTypedBaseElision)
+	uint32_t set_base_elided = 0; // of those, left out (only with SetTypedBaseElision(true))
 	uint32_t pfp_sync_me       = 0; // IT_PFP_SYNC_ME passed through
 	uint32_t acquire_mem       = 0; // IT_ACQUIRE_MEM
 	uint32_t event_write       = 0; // IT_EVENT_WRITE
@@ -925,6 +928,11 @@ struct SourcePiece {
 // KYTY_CMD_TRAP (nativeShadow.cpp, diagnostics): the command memory FlattenIndirectBuffers reads.
 bool CmdTrapOn();
 void CmdTrapNote(uint64_t va, uint64_t bytes);
+// The W write watch (nativeShadow.h, nativeWwatch.cpp).
+bool WwatchOn();
+bool WwatchArmed();
+void WwatchArm(uint64_t x);
+void WwatchGpuWrite(uint64_t addr, uint64_t bytes, uint64_t value, bool compute, bool gpu);
 bool FlattenIndirectBuffers(std::span<const uint32_t> in, std::vector<uint32_t>* out, std::string* why = nullptr,
                             std::vector<SourcePiece>* pieces = nullptr, std::vector<uint32_t>* marks = nullptr);
 // KYTY_NATIVE_GPU_STALE_CHECK=MS (diagnostics): FlattenIndirectBuffers keeps what it took from guest memory and reads it
@@ -958,6 +966,15 @@ void SetFlattenBranchLog(std::FILE* f);
 // The inlining's waits for a REWIND's valid bit (WaitRewindValid): how many, their time and the longest, in us.
 extern std::atomic<uint64_t> g_flatten_rewind_waits, g_flatten_rewind_us, g_flatten_rewind_max_us;
 extern std::atomic<double>   g_flatten_rewind_seen; // CLOCK_MONOTONIC s when the last waited-on REWIND was seen valid
+// Invoked once before WaitRewindValid sleeps on an invalid REWIND (so the backend can release an open gfx stream).
+using BeforeRewindWaitFn = void (*)();
+void SetBeforeRewindWait(BeforeRewindWaitFn fn);
+// Cuts a flattened graphics buffer into [begin, end) chunks at packet boundaries, never splitting inside
+// COND_EXEC ranges, WaitFlipGroupDw sequences, or active SET_PREDICATION ranges.
+// When `guest_marks` is true, cuts at `marks` once a chunk reaches `guest_min_dw`, or when `max_guest_dw`
+// is non-zero and a single segment reaches `max_guest_dw`. Otherwise cuts every `fixed_dw` dwords.
+void SplitDcbChunks(std::span<const uint32_t> whole, std::span<const uint32_t> marks, bool guest_marks, uint32_t guest_min_dw,
+                    uint32_t fixed_dw, uint32_t max_guest_dw, std::vector<std::pair<uint32_t, uint32_t>>* chunks);
 
 // What the backend knows about labels beyond the buffer being translated.
 class LabelOracle {
@@ -1146,6 +1163,16 @@ public:
 	static bool TranslateSplitDefault();
 	static void OverrideTranslateSplitDefault(int on); // for tests, as OverrideTranslateFastDefault
 	void        SetTranslateSplit(bool on) { m_split = on; }
+	// KYTY_NATIVE_GPU_REGISTER_ONCE=1 (dmorazasanchez's, his 0.1.3 snapshot 08b86013): a SET_CONTEXT_REG or SET_SH_REG
+	// whose range holds no register PatchContext / PatchSh can change with the current switches (no-DCC, target mask,
+	// PS5 register overrides, depth experiment, CU clamp) is proven unchanged once per packet instead of per register;
+	// such a packet is not compared with memcmp afterwards, and on the copied path (no direct runs, gfx ring, outside a
+	// COND_EXEC range) consecutive ones are appended to the IB in one copy. Same IB, results and state as without it
+	// (tests/NativeGpuPm4TranslatorTests.cpp compares). Off by default; the setter is for the tests.
+	static bool RegisterOnceDefault();
+	static void OverrideRegisterOnceDefault(int on); // for tests, as OverrideTranslateFastDefault
+	static uint64_t RegisterOnceJoined(); // packets appended to an open coalesced copy so far, all translators (tests)
+	void        SetRegisterOnce(bool on) { m_register_once = on; }
 	// A hash of every piece of state a Translate call leaves for later calls and for the backend (the register copies,
 	// their writers and S's valid bits, the push state, the CP draw state, the display-DCC bookkeeping, sequence
 	// numbers): two translators fed the same calls must agree on it.
@@ -1461,6 +1488,10 @@ public:
 	void SetPreambleFromStart(bool on) { m_preamble_from_start = on; }
 	// No preamble at all: the buffer continues the previous one within the same IB (a streamed chunk).
 	void SetNoPreamble(bool on) { m_no_preamble = on; }
+	// KYTY_NATIVE_GPU_LABEL_AHEAD for this translator's buffers (tests): 1 leaves a label release whose added
+	// write-backs a wait just ahead in the same buffer would take off again as the title wrote it, 0 gives it the
+	// write-backs and strips them in the copy; -1, the default, reads the variable.
+	void SetLabelAhead(int on) { m_label_ahead = on; }
 	// Run GET_LOD_STATS on the GPU instead of leaving it out (the hardware texture LOD statistics).
 	void SetLodStats(bool on) { m_lod_stats = on; }
 	// Load mode: the shadow preamble's LOADs load only when amdgpu turns the loads on, after another context's job on the
@@ -1528,6 +1559,12 @@ public:
 	}
 	// PFP_SYNC_ME before indirect draws and dispatches (on by default).
 	void SetPfpSyncIndirect(bool on) { m_pfp_sync_indirect = on; }
+	// KYTY_NATIVE_GPU_TYPED_BASES for this translator's buffers (tests): 1 puts each indirect draw's and gfx-ring
+	// dispatch's own SET_BASE back right before it, 0 runs the title's as written; -1, the default, reads the variable.
+	void SetTypedBases(int on) { m_typed_bases = on; }
+	// KYTY_NATIVE_GPU_TYPED_BASE_ELISION=1: leave out a typed SET_BASE the emitted stream proves the CP already holds
+	// (Translate's set_typed_base). Off: the proof is still counted (set_base_proven), nothing is left out.
+	void SetTypedBaseElision(bool on) { m_typed_base_elision = on; }
 	// A zero-byte DMA_DATA with CP_SYNC before a job ends after a DMA_DATA without CP_SYNC (on by default).
 	void SetCpDmaIdle(bool on) { m_cp_dma_idle = on; }
 	// Guest WAIT_REG_MEM / WAIT_REG_MEM_64 on the gfx ring as written, CACHE_POLICY and poll interval included: the
@@ -1674,6 +1711,7 @@ private:
 	bool                         m_compute_ring   = false;
 	bool                         m_preamble_from_start = false; // SetPreambleFromStart
 	bool                         m_no_preamble         = false; // SetNoPreamble
+	int                          m_label_ahead         = -1;    // SetLabelAhead
 	Pm4Translator(const Pm4Translator&) = default; // Clone
 	uint32_t                     m_direct_min_dw  = 0;
 	uint64_t                     m_time_span_va   = 0;
@@ -1721,6 +1759,8 @@ private:
 	bool                         m_inject_wait_bare      = false;
 	uint64_t                     m_inject_shader_va      = 0;     // SetInjectShader
 	bool                         m_pfp_sync_indirect = false;
+	int                          m_typed_bases       = -1; // SetTypedBases
+	bool                         m_typed_base_elision = false; // SetTypedBaseElision
 	bool                         m_cp_dma_idle       = true;
 	bool                         m_waits_verbatim    = false;
 	bool                         m_gds_dma_sync      = false;
@@ -1755,6 +1795,7 @@ private:
 	std::bitset<RegFile::kDense>         m_cp_valid_cx;
 	std::bitset<RegFile::kDense>         m_saved_valid_cx; // m_cp_valid_cx at the GPU push
 	bool                                 m_fast = TranslateFastDefault(); // SetTranslateFast
+	bool                                 m_register_once = RegisterOnceDefault(); // SetRegisterOnce
 	// KYTY_NATIVE_GPU_TRANSLATE_FAST: Translate's working copies of m_cx, m_saved_cx, m_sh and m_uc. Each is synced
 	// from its committed file when a call starts (a refused call's changes are undone there) and the committed file
 	// from it when the call succeeds; only these two pairs ever sync with each other.

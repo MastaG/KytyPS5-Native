@@ -756,11 +756,14 @@ uint32_t Audio::AudioOutOutputs(OutputParam* params, uint32_t num, bool blocking
 
 	for (uint32_t i = 0; i < num; i++) {
 		auto& port = m_out_ports[params[i].handle.GetId()];
+		// A pad port takes its pad's controller profile strength, when it has one.
+		const bool  pad_port = port.type == AUDIO_OUT_PORT_TYPE_PADSPK || port.type == AUDIO_OUT_PORT_TYPE_VIBRATION;
+		const int   pad_id   = pad_port ? Controller::GetActiveControllerIdForUser(port.user_id) : -1;
 		const float gain =
 		    port.type == AUDIO_OUT_PORT_TYPE_PADSPK
-		        ? Controller::GetSettingScale(Controller::Setting::SpeakerVolume)
+		        ? Controller::GetPadSettingScale(Controller::Setting::SpeakerVolume, pad_id)
 		    : port.type == AUDIO_OUT_PORT_TYPE_VIBRATION
-		        ? Controller::GetSettingScale(Controller::Setting::VibrationIntensity)
+		        ? Controller::GetPadSettingScale(Controller::Setting::VibrationIntensity, pad_id)
 		        : 1.0f;
 
 		uint64_t controller_queued_us = 0;

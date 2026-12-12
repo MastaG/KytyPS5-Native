@@ -1,16 +1,17 @@
 import { ButtonItem, Field, PanelSection, PanelSectionRow, staticClasses } from "@decky/ui";
 import { definePlugin, routerHook } from "@decky/api";
 import { FaPlaystation } from "react-icons/fa";
-import { getShortcuts, pretty, usePlugin } from "./api";
+import { getShortcuts, usePlugin } from "./api";
 import { watchAddons } from "./addons";
+import { ControllersPage } from "./controllers";
 import { FlagsPage } from "./flags";
 import { GamePage } from "./game";
 import { patchGameInfo } from "./gameinfo";
 import { patchLibraryMenu, setMenuGames } from "./menu";
 import { showTrophies, trophiesInSteam } from "./trophies";
 import { Page } from "./page";
-import { FLAGS_PAGE, GAME_PAGE, PAGE_ROUTE, openPage } from "./routes";
-import { kytyFrom, modeText, setupNeeds } from "./setup";
+import { CONTROLLERS_PAGE, FLAGS_PAGE, GAME_PAGE, PAGE_ROUTE, openPage } from "./routes";
+import { kytyFrom, kytyReplaced, kytyVersion, modeText, setupNeeds } from "./setup";
 
 // The side panel: which Kyty runs, what needs doing (each opens the Setup tab), and the way to the
 // plugin's page. A game's settings are on its own page; the panel is not there during a game, as
@@ -23,9 +24,21 @@ function Content() {
   return (
     <PanelSection>
       <PanelSectionRow>
-        <Field label="KytyPS5-Native" description={state.kyty_installed ? `${kytyFrom(state)}. ${modeText(state)}` : undefined}>
-          <span style={{ whiteSpace: "nowrap" }}>{state.kyty_installed ? pretty(state.kyty_version) || "installed" : "not installed"}</span>
-        </Field>
+        {/* All in the description: a value beside the label squeezed the text into a narrow column, and a
+            long version ran past the panel's edge. */}
+        <Field
+          label="KytyPS5-Native"
+          description={
+            state.kyty_installed ? (
+              <>
+                <div>{kytyVersion(state)}</div>
+                <div>{[kytyFrom(state), kytyReplaced(state), modeText(state)].filter(Boolean).join(". ")}</div>
+              </>
+            ) : (
+              "Not installed"
+            )
+          }
+        />
       </PanelSectionRow>
       {setupNeeds(state).map(([what, why]) => (
         <PanelSectionRow key={what}>
@@ -65,6 +78,7 @@ export default definePlugin(() => {
   routerHook.addRoute(PAGE_ROUTE, Page, { exact: true });
   routerHook.addRoute(GAME_PAGE, GamePage, { exact: true });
   routerHook.addRoute(FLAGS_PAGE, FlagsPage, { exact: true });
+  routerHook.addRoute(CONTROLLERS_PAGE, ControllersPage, { exact: true });
   const unpatchMenu = patchLibraryMenu();
   const unpatchGameInfo = patchGameInfo();
   return {
@@ -80,6 +94,7 @@ export default definePlugin(() => {
       routerHook.removeRoute(PAGE_ROUTE);
       routerHook.removeRoute(GAME_PAGE);
       routerHook.removeRoute(FLAGS_PAGE);
+      routerHook.removeRoute(CONTROLLERS_PAGE);
     },
   };
 });

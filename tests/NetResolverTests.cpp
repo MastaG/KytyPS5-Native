@@ -8,10 +8,15 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 namespace Libs::LibNet {
 void InitNet_1_Net(Loader::SymbolDatabase *symbols);
+}
+
+namespace Libs::LibSsl {
+void InitNet_1_Ssl(Loader::SymbolDatabase *symbols);
 }
 
 namespace {
@@ -24,6 +29,8 @@ using StartNtoa = int(KYTY_SYSV_ABI *)(int, const char *, uint32_t *, int, int,
 using StartNtoaMultipleRecords = int(KYTY_SYSV_ABI *)(int, const char *,
                                                       NetResolverInfo *, int,
                                                       int, int);
+using SslGetMemoryPoolStats =
+    int(KYTY_SYSV_ABI *)(int, Network::Net::NetMemoryPoolStats *);
 
 class NetResolverTest : public testing::Test {
 protected:
@@ -94,17 +101,118 @@ TEST_F(NetResolverTest, NtoaStoresFirstAddress) {
   EXPECT_EQ(addr, 0x0100007fu);
 }
 
-TEST_F(NetResolverTest, SocketReuseAddressOption) {
-  const int s = Network::Net::Socket(2, 1, 6);
-  ASSERT_GE(s, 0);
-  const int enable = 1;
-  EXPECT_EQ(Network::Net::Setsockopt(s, 0xffff, 0x4, &enable, sizeof(enable)),
-            0);
-  int value = 0;
-  uint32_t length = sizeof(value);
-  EXPECT_EQ(Network::Net::Getsockopt(s, 0xffff, 0x4, &value, &length), 0);
-  EXPECT_NE(value, 0);
-  EXPECT_EQ(Network::Net::SocketClose(s), 0);
+TEST_F(NetResolverTest, BooleanSocketOptions) {
+  const auto check = [](int family, int level, int option) {
+    const int s = Network::Net::Socket(family, 1, 6);
+    ASSERT_GE(s, 0);
+    for (const int enabled : {1, 0}) {
+      EXPECT_EQ(Network::Net::Setsockopt(s, level, option, &enabled, sizeof(enabled)), 0);
+      int value = -1;
+      uint32_t length = sizeof(value);
+      EXPECT_EQ(Network::Net::Getsockopt(s, level, option, &value, &length), 0);
+      EXPECT_EQ(value != 0, enabled != 0);
+    }
+    EXPECT_EQ(Network::Net::SocketClose(s), 0);
+  };
+  check(2, 0xffff, 0x4); // SO_REUSEADDR
+  check(28, 41, 27);     // IPV6_V6ONLY
+}
+
+// KYTY_NET_OFFLINE_ISOLATE is read once per process: run this binary once without it and once with
+// KYTY_NET_OFFLINE_ISOLATE=1; each run checks its own case and skips the other.
+bool OfflineIsolateEnv() {
+  const char *v = std::getenv("KYTY_NET_OFFLINE_ISOLATE");
+  return v != nullptr && v[0] == '1';
+}
+
+TEST_F(NetResolverTest, OfflineIsolationOffByDefault) {
+  if (OfflineIsolateEnv()) {
+    GTEST_SKIP() << "KYTY_NET_OFFLINE_ISOLATE=1 is set";
+  }
+  ASSERT_FALSE(Config::IsNetworkConnected());
+
+  // Unset: a wildcard bind stays a wildcard bind while offline, as before the isolation.
+  const int udp = Network::Net::Socket(2, 2, 0);
+  ASSERT_GE(udp, 0);
+  std::array<uint8_t, 16> any_addr{16, 2, 0, 0, 0, 0, 0, 0};
+  EXPECT_EQ(Network::Net::Bind(udp, any_addr.data(), any_addr.size()), 0);
+  std::array<uint8_t, 16> bound_addr{};
+  uint32_t bound_len = bound_addr.size();
+  EXPECT_EQ(Network::Net::Getsockname(udp, bound_addr.data(), &bound_len), 0);
+  EXPECT_EQ(bound_addr[4], 0);
+  EXPECT_EQ(bound_addr[5], 0);
+  EXPECT_EQ(bound_addr[6], 0);
+  EXPECT_EQ(bound_addr[7], 0);
+  EXPECT_EQ(Network::Net::SocketClose(udp), 0);
+}
+
+TEST_F(NetResolverTest, OfflineBlocksExternalDnsAndSockets) {
+  if (!OfflineIsolateEnv()) {
+    GTEST_SKIP() << "needs KYTY_NET_OFFLINE_ISOLATE=1";
+  }
+  ASSERT_FALSE(Config::IsNetworkConnected());
+
+  NetResolverInfo info{};
+  EXPECT_EQ(multiple(rid, "example.com", &info, 0, 0, 0),
+            Network::NET_ERROR_ENETDOWN);
+  EXPECT_EQ(info.records, 0);
+
+  uint32_t addr = 0;
+  EXPECT_EQ(ntoa(rid, "api.example.com", &addr, 0, 0, 0),
+            Network::NET_ERROR_ENETDOWN);
+
+  const int tcp = Network::Net::Socket(2, 1, 6);
+  ASSERT_GE(tcp, 0);
+  const std::array<uint8_t, 16> remote_https{16, 2, 0x01, 0xbb, 198, 51, 100, 1};
+  EXPECT_EQ(Network::Net::Connect(tcp, remote_https.data(), remote_https.size()), -1);
+  EXPECT_EQ(*Libs::Posix::GetErrorAddr(), Libs::Posix::POSIX_ENETUNREACH);
+  EXPECT_EQ(Network::Net::SocketClose(tcp), 0);
+
+  const int udp = Network::Net::Socket(2, 2, 0);
+  ASSERT_GE(udp, 0);
+  // Wildcard bind is constrained to 127.0.0.1 while offline so no LAN port is exposed.
+  std::array<uint8_t, 16> any_addr{16, 2, 0, 0, 0, 0, 0, 0};
+  EXPECT_EQ(Network::Net::Bind(udp, any_addr.data(), any_addr.size()), 0);
+  std::array<uint8_t, 16> bound_addr{};
+  uint32_t bound_len = bound_addr.size();
+  EXPECT_EQ(Network::Net::Getsockname(udp, bound_addr.data(), &bound_len), 0);
+  EXPECT_EQ(bound_addr[4], 127);
+  EXPECT_EQ(bound_addr[5], 0);
+  EXPECT_EQ(bound_addr[6], 0);
+  EXPECT_EQ(bound_addr[7], 1);
+
+  // Explicit non-loopback bind is rejected while offline.
+  const int udp2 = Network::Net::Socket(2, 2, 0);
+  ASSERT_GE(udp2, 0);
+  const std::array<uint8_t, 16> non_loopback{16, 2, 0, 0, 198, 51, 100, 1};
+  EXPECT_EQ(Network::Net::Bind(udp2, non_loopback.data(), non_loopback.size()), -1);
+  EXPECT_EQ(*Libs::Posix::GetErrorAddr(), Libs::Posix::POSIX_ENETDOWN);
+  EXPECT_EQ(Network::Net::SocketClose(udp2), 0);
+
+  // UPnP SSDP multicast 239.255.255.250:1900 sendto is blocked while offline.
+  const std::array<uint8_t, 16> ssdp{16, 2, 0x07, 0x6c, 239, 255, 255, 250};
+  const char probe[] = "M-SEARCH * HTTP/1.1\r\n";
+  EXPECT_EQ(Network::Net::Sendto(udp, probe, sizeof(probe) - 1, 0, ssdp.data(), ssdp.size()), -1);
+  EXPECT_EQ(*Libs::Posix::GetErrorAddr(), Libs::Posix::POSIX_ENETUNREACH);
+  EXPECT_EQ(Network::Net::SocketClose(udp), 0);
+}
+
+TEST_F(NetResolverTest, SslMemoryPoolStatsReportInitPoolSize) {
+  Libs::LibSsl::InitNet_1_Ssl(&symbols);
+  const auto get_stats = Function<SslGetMemoryPoolStats>("-PoIzr3PEk0");
+  ASSERT_NE(get_stats, nullptr);
+  const int ssl = Network::Ssl::SslInit(0x24000);
+  Network::Net::NetMemoryPoolStats stats;
+  std::memset(&stats, 0xff, sizeof(stats));
+  ASSERT_EQ(get_stats(ssl, &stats), 0);
+  EXPECT_EQ(stats.pool_size, 0x24000u);
+  EXPECT_EQ(stats.max_inuse_size, 0u);
+  EXPECT_EQ(stats.current_inuse_size, 0u);
+  EXPECT_EQ(stats.reserved, 0);
+  ASSERT_EQ(Network::Ssl::SslTerm(ssl), 0);
+  EXPECT_EQ(get_stats(ssl, nullptr), Network::SSL_ERROR_INVALID_VALUE);
+  EXPECT_EQ(get_stats(ssl, &stats), Network::SSL_ERROR_INVALID_ID);
+  EXPECT_EQ(stats.pool_size, 0u);
 }
 
 TEST_F(NetResolverTest, OfflineBlocksExternalDnsAndSockets) {

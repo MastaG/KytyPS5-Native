@@ -1367,4 +1367,21 @@ bool GuestGpu::IsGpuThread() noexcept {
 	return g_gpu_state != nullptr;
 }
 
+bool GuestGpu::DrainInSubmitWait() {
+	static const bool enabled = [] {
+		const char* v = std::getenv("KYTY_GPU_DRAIN_IN_SUBMIT_WAIT");
+		return v != nullptr && v[0] == '1' && v[1] == '\0';
+	}();
+	return enabled;
+}
+
+bool GuestGpu::HasPendingCommands() const {
+	return m_pending_commands.load(std::memory_order_acquire) != 0;
+}
+
+void GuestGpu::RunPendingCommands() {
+	EXIT_IF(!IsGpuThread());
+	ProcessCommands();
+}
+
 } // namespace Libs::Graphics

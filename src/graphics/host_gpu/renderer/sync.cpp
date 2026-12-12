@@ -70,6 +70,16 @@ uint64_t PrepareVideoOutFlip(CommandBuffer& buffer, int handle, int index, int f
 	}
 }
 
+// How the last InterruptEventTriggerFunc on this thread took its trigger (W watch records): 0 new, 1 queued behind a
+// pending event, 2 merged into the newest pending one; -1 none since the last take.
+thread_local int t_interrupt_merge = -1;
+
+int TakeInterruptMerge() {
+	const int m       = t_interrupt_merge;
+	t_interrupt_merge = -1;
+	return m;
+}
+
 static void InterruptEventResetFunc(LibKernel::EventQueue::KernelEqueueEvent* event) {
 	EXIT_IF(event == nullptr);
 	event->triggered    = false;
@@ -90,12 +100,15 @@ static void InterruptEventTriggerFunc(LibKernel::EventQueue::KernelEqueueEvent* 
 		auto& newest = event->pending_events.empty() ? event->event : event->pending_events.back();
 		if (newest.data == triggered_event.data) {
 			newest.fflags++;
+			t_interrupt_merge = 2;
 			return;
 		}
 		event->pending_events.push_back(triggered_event);
+		t_interrupt_merge = 1;
 	} else {
-		event->event     = triggered_event;
-		event->triggered = true;
+		event->event      = triggered_event;
+		event->triggered  = true;
+		t_interrupt_merge = 0;
 	}
 }
 

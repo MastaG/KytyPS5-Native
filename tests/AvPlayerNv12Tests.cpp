@@ -239,6 +239,15 @@ TEST(AvPlayerThreads, Parse) {
 	EXPECT_EQ(Video::ParseThreads("4"), 4);
 	EXPECT_EQ(Video::ParseThreads("16"), 16);
 	EXPECT_FALSE(Video::ParseThreads("auto"));
+	// No more threads than the host has CPUs; an unknown count changes nothing.
+	EXPECT_EQ(Video::ClampThreads(16, 16), 16);
+	EXPECT_EQ(Video::ClampThreads(16, 14), 14);
+	EXPECT_EQ(Video::ClampThreads(16, 12), 12);
+	EXPECT_EQ(Video::ClampThreads(4, 12), 4);
+	EXPECT_EQ(Video::ClampThreads(4, 2), 2);
+	EXPECT_EQ(Video::ClampThreads(1, 1), 1);
+	EXPECT_EQ(Video::ClampThreads(8, 0), 8);
+	EXPECT_EQ(Video::ClampThreads(8, -1), 8);
 }
 
 TEST(AvPlayerStats, WarmUpThenLateFrames) {

@@ -6,11 +6,13 @@
 #include "common/emulatorConfig.h"
 #include "common/logging/log.h"
 #include "libs/controller.h"
+#include "libs/padProfiles.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <string>
@@ -299,13 +301,13 @@ public:
 		return binding != m_bindings.begin() + m_size ? binding->control : INVALID_CONTROL;
 	}
 
-private:
 	static std::size_t SourceFromName(std::string_view name) {
 		const auto item = std::find_if(PAD_SOURCES.begin(), PAD_SOURCES.end(),
 		                               [name](const auto& s) { return s.name == name; });
 		return static_cast<std::size_t>(std::distance(PAD_SOURCES.begin(), item));
 	}
 
+private:
 	void AssignPad(std::size_t control, std::size_t source) {
 		for (auto& existing: m_pad_controls) {
 			if (existing == control) {
@@ -360,6 +362,124 @@ private:
 const InputMap& GetInputMap() {
 	static const InputMap map;
 	return map;
+}
+
+// Controller profiles (libs/padProfiles.h): a pad's kind can map a source to another control, over the keymap's Pad:
+// entries for that pad only. Targets are keymap control names, "Disabled", or L2 / R2 with @<0-255>: a button sends
+// that value while held, an analog trigger is scaled to 0..value (Saros on a Steam Controller (2026), whose triggers
+// have no resistance to stop a soft pull at: LeftTrigger=L2@128, LeftPaddle1=L2). L2 and R2 of a pad with a mapping
+// are the largest value any of its sources gives. Per connected pad: its resolved mapping and, with a mapping, each
+// source's trigger value; both are removed when the pad disconnects or a profile changes.
+struct PadBind {
+	bool        set     = false;           // the profile maps this source
+	std::size_t control = INVALID_CONTROL; // INVALID_CONTROL when set: the source does nothing
+	uint8_t     value   = 255;
+};
+
+struct PadMap {
+	bool                                    any = false;
+	std::array<PadBind, PAD_SOURCES.size()> binds {};
+};
+
+// "Cross", "L2@128", "Disabled". False for anything else (and for a value on a control that is not L2 / R2).
+bool ParsePadTarget(std::string_view target, PadBind* bind) {
+	if (target == "Disabled") {
+		*bind = {true, INVALID_CONTROL, 255};
+		return true;
+	}
+	int value = 255;
+	if (const auto at = target.find('@'); at != std::string_view::npos) {
+		const auto digits = target.substr(at + 1);
+		if (digits.empty() || digits.size() > 3 ||
+		    !std::all_of(digits.begin(), digits.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+			return false;
+		}
+		value  = std::atoi(std::string(digits).c_str());
+		target = target.substr(0, at);
+		if (value > 255) {
+			return false;
+		}
+	}
+	const auto control = ControlFromName(target);
+	if (control == INVALID_CONTROL) {
+		return false;
+	}
+	const auto& info    = CONTROL_INFO[control];
+	const bool  trigger = info.button == Controller::PAD_BUTTON_L2 || info.button == Controller::PAD_BUTTON_R2;
+	if ((info.button == 0 && !info.gyro && info.axis != Controller::Axis::AxisMax) || info.swipe_x != 0.0f ||
+	    info.swipe_y != 0.0f || (value != 255 && !trigger)) {
+		return false;
+	}
+	*bind = {true, control, static_cast<uint8_t>(value)};
+	return true;
+}
+
+std::unordered_map<int, PadMap> g_pad_maps;
+// Per connected pad with a mapping: the value each source gives L2 [0] and R2 [1].
+std::unordered_map<int, std::array<std::array<uint8_t, PAD_SOURCES.size()>, 2>> g_pad_trigger_values;
+uint64_t g_pad_maps_revision = 0;
+
+void ForgetPadMaps() {
+	g_pad_maps.clear();
+	g_pad_trigger_values.clear();
+	g_pad_trigger_pressed.clear();
+}
+
+// Null when the pad has no mapping (the keymap alone).
+const PadMap* PadMapFor(int id) {
+	if (id == Controller::HOST_INPUT_CONTROLLER_ID) {
+		return nullptr;
+	}
+	if (const auto revision = Controller::PadProfiles::Revision(); revision != g_pad_maps_revision) {
+		// A profile changed (in the menu, which holds the pads' input meanwhile): nothing stays held from the old one.
+		if (g_pad_maps_revision != 0 && !g_pad_trigger_values.empty()) {
+			Controller::ResetInputState();
+		}
+		ForgetPadMaps();
+		g_pad_maps_revision = revision;
+	}
+	auto it = g_pad_maps.find(id);
+	if (it == g_pad_maps.end()) {
+		PadMap map;
+		if (Controller::PadProfiles::PadKind(id).empty()) {
+			auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id));
+			if (pad == nullptr) {
+				return nullptr;
+			}
+			Controller::PadProfiles::NotePad(id, SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad),
+			                                 SDL_GetGamepadType(pad));
+		}
+		if (Controller::PadProfiles::HasMapping(id)) {
+			for (std::size_t source = 0; source < PAD_SOURCES.size(); source++) {
+				const auto target = Controller::PadProfiles::Target(id, PAD_SOURCES[source].name);
+				if (target.empty()) {
+					continue;
+				}
+				if (ParsePadTarget(target, &map.binds[source])) {
+					map.any = true;
+				} else {
+					std::fprintf(stderr, "pad: controller %d: mapping %.*s=%s ignored\n", id,
+					             static_cast<int>(PAD_SOURCES[source].name.size()), PAD_SOURCES[source].name.data(),
+					             target.c_str());
+				}
+			}
+		}
+		it = g_pad_maps.emplace(id, map).first;
+	}
+	return it->second.any ? &it->second : nullptr;
+}
+
+// L2 (left) or R2 as one source drives it. A pad with a mapping gets the largest value of all its sources.
+void SetPadTrigger(int id, bool left, std::size_t source, int value) {
+	const auto axis = left ? Controller::Axis::TriggerLeft : Controller::Axis::TriggerRight;
+	value           = std::clamp(value, 0, 255);
+	if (PadMapFor(id) == nullptr || source >= PAD_SOURCES.size()) {
+		Controller::SetAxis(id, axis, value);
+		return;
+	}
+	auto& values   = g_pad_trigger_values[id][left ? 0 : 1];
+	values[source] = static_cast<uint8_t>(value);
+	Controller::SetAxis(id, axis, *std::max_element(values.begin(), values.end()));
 }
 
 void SetButton(uint32_t button, bool down, int id = Controller::HOST_INPUT_CONTROLLER_ID) {
@@ -616,12 +736,14 @@ std::array<int, 2> GamepadLeftStick(int id) {
 	return {value(SDL_GAMEPAD_AXIS_LEFTX), value(SDL_GAMEPAD_AXIS_LEFTY)};
 }
 
-void ApplyPadControl(int id, std::size_t control, std::size_t source, bool down) {
+void ApplyPadControl(int id, std::size_t control, std::size_t source, bool down, uint8_t value = 255) {
 	if (control == INVALID_CONTROL) {
 		return;
 	}
 	const auto& info = CONTROL_INFO[control];
-	if (info.gyro) {
+	if (info.button == Controller::PAD_BUTTON_L2 || info.button == Controller::PAD_BUTTON_R2) {
+		SetPadTrigger(id, info.button == Controller::PAD_BUTTON_L2, source, down ? value : 0);
+	} else if (info.gyro) {
 		if (down) {
 			Controller::ToggleGyroEmulation(id);
 		}
@@ -697,22 +819,28 @@ int PollGamepadTouchPad(uint64_t now_ms) {
 } // namespace
 
 void HostInputPadButton(int id, int button, bool down) {
-	const auto  source = InputMap::SourceFromButton(button);
-	const auto& map    = GetInputMap();
-	ApplyPadControl(id, map.PadControl(source), source, down);
+	const auto source = InputMap::SourceFromButton(button);
+	if (const auto* map = PadMapFor(id); map != nullptr && source < PAD_SOURCES.size() && map->binds[source].set) {
+		ApplyPadControl(id, map->binds[source].control, source, down, map->binds[source].value);
+		return;
+	}
+	ApplyPadControl(id, GetInputMap().PadControl(source), source, down);
 }
 
 void HostInputPadTrigger(int id, bool left, int value) {
-	const auto  source     = left ? LEFT_TRIGGER_SOURCE : RIGHT_TRIGGER_SOURCE;
-	const auto  control    = GetInputMap().PadControl(source);
+	const auto source  = left ? LEFT_TRIGGER_SOURCE : RIGHT_TRIGGER_SOURCE;
+	auto       control = GetInputMap().PadControl(source);
+	int        scale   = 255;
+	if (const auto* map = PadMapFor(id); map != nullptr && map->binds[source].set) {
+		control = map->binds[source].control;
+		scale   = map->binds[source].value;
+	}
 	if (control == INVALID_CONTROL) {
 		return;
 	}
 	const auto& info = CONTROL_INFO[control];
-	if (info.button == Controller::PAD_BUTTON_L2) {
-		Controller::SetAxis(id, Controller::Axis::TriggerLeft, value);
-	} else if (info.button == Controller::PAD_BUTTON_R2) {
-		Controller::SetAxis(id, Controller::Axis::TriggerRight, value);
+	if (info.button == Controller::PAD_BUTTON_L2 || info.button == Controller::PAD_BUTTON_R2) {
+		SetPadTrigger(id, info.button == Controller::PAD_BUTTON_L2, source, value * scale / 255);
 	} else {
 		auto& state = g_pad_trigger_pressed[id][left ? 0 : 1];
 		const bool down = state ? value > 32 : value > 96;
@@ -725,6 +853,8 @@ void HostInputPadTrigger(int id, bool left, int value) {
 
 void HostInputDisconnectGamepad(int id) {
 	g_pad_trigger_pressed.erase(id);
+	g_pad_maps.erase(id);
+	g_pad_trigger_values.erase(id);
 	HostInputDisconnectGamepadTouchPad(id);
 }
 
@@ -743,7 +873,7 @@ void HostInputInit(SDL_Window* window) {
 }
 
 void HostInputShutdown() {
-	g_pad_trigger_pressed.clear();
+	ForgetPadMaps();
 	HostInputSetTouchPadMode(false);
 	int gamepad_touch_id = -1;
 	{

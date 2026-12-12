@@ -1,5 +1,7 @@
 #include "libs/steamGripHaptics.h"
 
+#include "libs/padProfiles.h"
+
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <atomic>
@@ -46,7 +48,10 @@ bool Enabled() {
 	return on;
 }
 
-float Gain() { // the grips are ~5 dB louder than a DualSense's actuators (iafx): -5 dB by default
+// The grips are ~5 dB louder than a DualSense's actuators (iafx): -5 dB by default. A calibration for testing, with no
+// menu or Decky row: the player's control is the controller profile's "Haptics strength" (vibration), already in the
+// samples (dualSenseHaptics.cpp's gain before Queue); this multiplies on top.
+float Gain() {
 	static const float g = [] {
 		const char* v = SDL_getenv("KYTY_STEAM_GRIP_GAIN");
 		const float f = v != nullptr ? static_cast<float>(std::atof(v)) : 0.56f;
@@ -311,6 +316,7 @@ struct Grip {
 
 std::mutex                                       g_mutex;
 std::unordered_map<int, bool>                    g_claims; // controller id -> Steam Controller (2026) by SDL's ids
+std::unordered_map<int, int>                     g_tick_fds; // controller id -> hidraw fd for ticks, -1: none
 std::unordered_map<int, std::unique_ptr<Grip>>   g_grips;
 
 bool WriteReport(int fd, const uint8_t* r, size_t len) {
@@ -524,7 +530,13 @@ bool Claims(int controller) {
 	}
 	std::lock_guard lock(g_mutex);
 	if (auto it = g_grips.find(controller); it != g_grips.end()) {
-		return !it->second->failed.load();
+		if (it->second->failed.load() || it->second->running.load()) {
+			return !it->second->failed.load();
+		}
+		// Restart() stopped it while the pad stays connected: claimed again below with the current settings.
+		StopLocked(it->second);
+		g_grips.erase(it);
+		g_claims.erase(controller);
 	}
 	if (auto it = g_claims.find(controller); it != g_claims.end()) {
 		return false; // asked before: not a Steam Controller (2026), or its grip sender stopped
@@ -564,7 +576,7 @@ bool Claims(int controller) {
 	g->controller = controller;
 	g->path       = path;
 	g->pid        = product;
-	g->mono       = product != kTritonUsb && PuckMono();
+	g->mono       = product != kTritonUsb && ReceiverMono(controller);
 	g->rate       = product == kTritonUsb || g->mono ? 8000 : 4000;
 	g->format     = product == kTritonUsb || g->mono ? 8 : 9;
 	DumpOpen(g.get());
@@ -574,8 +586,37 @@ bool Claims(int controller) {
 	return true;
 }
 
-bool SpeakerEnabled() {
-	return Enabled() && SpeakerOn();
+bool SpeakerEnabled(int controller) {
+	if (!Enabled()) {
+		return false;
+	}
+	const int menu = PadProfiles::OptionValue(controller, PadProfiles::Option::GripSpeaker);
+	return menu < 0 ? SpeakerOn() : menu == 1;
+}
+
+bool Supported(int controller) {
+	if (!Enabled() || controller < 0) {
+		return false;
+	}
+	const auto     id      = static_cast<SDL_JoystickID>(controller);
+	const uint16_t product = SDL_GetGamepadProductForID(id);
+	return SDL_GetGamepadVendorForID(id) == kValve && (product == kTritonUsb || product == kTritonDongle);
+}
+
+bool OnReceiver(int controller) {
+	return Supported(controller) && SDL_GetGamepadProductForID(static_cast<SDL_JoystickID>(controller)) == kTritonDongle;
+}
+
+bool ReceiverMono(int controller) {
+	const int menu = PadProfiles::OptionValue(controller, PadProfiles::Option::ReceiverMono);
+	return menu < 0 ? PuckMono() : menu == 1;
+}
+
+void Restart(int controller) {
+	std::lock_guard lock(g_mutex);
+	if (auto it = g_grips.find(controller); it != g_grips.end() && !it->second->failed.load()) {
+		it->second->running = false; // ends within one period; the next Claims joins it and starts a new one
+	}
 }
 
 uint64_t Queue(int controller, const float* stereo, uint32_t frames, uint32_t freq, bool speaker) {
@@ -674,9 +715,41 @@ bool Busy(int controller) {
 	return last != 0 && SDL_GetTicks() - last < kBusyMs;
 }
 
+bool Tick(int controller, int side, int gain_db) {
+	if (controller < 0 || (side != 1 && side != 2)) {
+		return false;
+	}
+	std::lock_guard lock(g_mutex);
+	auto            it = g_tick_fds.find(controller);
+	if (it == g_tick_fds.end()) {
+		const auto     id      = static_cast<SDL_JoystickID>(controller);
+		const uint16_t vendor  = SDL_GetGamepadVendorForID(id);
+		const uint16_t product = SDL_GetGamepadProductForID(id);
+		const char*    path    = SDL_GetGamepadPathForID(id);
+		int            fd      = -1;
+		if (vendor == kValve && (product == kTritonUsb || product == kTritonDongle) && IsGripNode(path, product)) {
+			fd = ::open(path, O_WRONLY | O_CLOEXEC);
+			std::fprintf(stderr, "SteamGrip: controller %d: trackpad click ticks on %s%s\n", controller, path,
+			             fd < 0 ? " failed to open" : "");
+		}
+		it = g_tick_fds.emplace(controller, fd).first;
+	}
+	if (it->second < 0) {
+		return false;
+	}
+	const uint8_t r[4] = {0x82, static_cast<uint8_t>(side), 1, static_cast<uint8_t>(static_cast<int8_t>(std::clamp(gain_db, -24, 12)))};
+	return WriteReport(it->second, r, sizeof(r));
+}
+
 void Forget(int controller) {
 	std::lock_guard lock(g_mutex);
 	g_claims.erase(controller);
+	if (auto it = g_tick_fds.find(controller); it != g_tick_fds.end()) {
+		if (it->second >= 0) {
+			::close(it->second);
+		}
+		g_tick_fds.erase(it);
+	}
 	if (auto it = g_grips.find(controller); it != g_grips.end()) {
 		it->second->running = false; // the sender ends within one period; Claims or Shutdown joins it
 	}
@@ -689,6 +762,12 @@ void Shutdown() {
 	}
 	g_grips.clear();
 	g_claims.clear();
+	for (const auto& [id, fd]: g_tick_fds) {
+		if (fd >= 0) {
+			::close(fd);
+		}
+	}
+	g_tick_fds.clear();
 }
 
 } // namespace Libs::Controller::SteamGrip

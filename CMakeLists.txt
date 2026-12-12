@@ -320,6 +320,7 @@ add_gpu_blit_shader(gpu_blit_fs_triangle gpu_blit_fs_triangle.vert)
 add_gpu_blit_shader(gpu_blit_color_to_ms_depth gpu_blit_color_to_ms_depth.frag)
 add_gpu_blit_shader(gpu_video_out_overlay gpu_video_out_overlay.frag)
 add_gpu_blit_shader(gpu_imgui_hdr gpu_video_out_overlay.frag -DIMGUI_HDR=1)
+add_gpu_blit_shader(gpu_postfx gpu_postfx.frag) # post-processing of the final frame (presentation/postFx.h)
 add_gpu_blit_shader(gpu_pssr_linear gpu_pssr_linear.comp)
 add_gpu_blit_shader(gpu_bvh_mirror gpu_bvh_mirror.comp)
 add_gpu_blit_shader(gpu_bvh_walk gpu_bvh_mirror.comp -DWALK=1)
@@ -484,6 +485,11 @@ add_executable(lru_cache_tests EXCLUDE_FROM_ALL
 )
 target_include_directories(lru_cache_tests PRIVATE ${inc_headers})
 
+add_executable(game_restart_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/GameRestartTests.cpp"
+)
+target_include_directories(game_restart_tests PRIVATE ${inc_headers})
+
 add_executable(video_out_vrr_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/VideoOutVrrTests.cpp"
 )
@@ -593,10 +599,14 @@ add_executable(pad_haptics_tests EXCLUDE_FROM_ALL
 target_link_libraries(pad_haptics_tests common fmt::fmt SDL3::SDL3-static opus)
 target_include_directories(pad_haptics_tests PRIVATE ${inc_headers})
 
+# The Home menu's and Decky's Render resolution choice (loader/renderResolution.h, header only).
+add_executable(render_resolution_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/RenderResolutionTests.cpp")
+target_include_directories(render_resolution_tests PRIVATE ${inc_headers})
+
 add_executable(controller_settings_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/ControllerSettingsTests.cpp"
 )
-target_link_libraries(controller_settings_tests common fmt::fmt SDL3::SDL3-static)
+target_link_libraries(controller_settings_tests common fmt::fmt SDL3::SDL3-static nlohmann_json::nlohmann_json)
 target_include_directories(controller_settings_tests PRIVATE ${inc_headers})
 
 # The same tests' controller with KYTY_PAD_FOLLOW=input (player 1 follows the controller in use).
@@ -604,11 +614,11 @@ add_executable(pad_follow_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/ControllerSettingsTests.cpp"
 )
 target_compile_definitions(pad_follow_tests PRIVATE KYTY_PAD_FOLLOW_TESTS)
-target_link_libraries(pad_follow_tests common fmt::fmt SDL3::SDL3-static)
+target_link_libraries(pad_follow_tests common fmt::fmt SDL3::SDL3-static nlohmann_json::nlohmann_json)
 target_include_directories(pad_follow_tests PRIVATE ${inc_headers})
 
 add_executable(host_input_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HostInputTests.cpp")
-target_link_libraries(host_input_tests common fmt::fmt SDL3::SDL3-static)
+target_link_libraries(host_input_tests common fmt::fmt SDL3::SDL3-static nlohmann_json::nlohmann_json)
 target_include_directories(host_input_tests PRIVATE ${inc_headers})
 
 add_executable(save_data_memory_tests EXCLUDE_FROM_ALL
@@ -654,6 +664,12 @@ target_include_directories(save_data_dialog_tests PRIVATE ${inc_headers})
 add_kyty_full_emulator_test(http_uri_parse_tests
 	"${KYTY_TESTS_DIR}/HttpUriParseTests.cpp")
 
+add_kyty_full_emulator_test(libc_environment_tests
+	"${KYTY_TESTS_DIR}/LibCEnvironmentTests.cpp")
+
+add_kyty_full_emulator_test(http2_abort_request_tests
+	"${KYTY_TESTS_DIR}/Http2AbortRequestTests.cpp")
+
 add_executable(rtc_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/RtcTests.cpp"
 	"${KYTY_SOURCE_DIR}/libs/libRtc.cpp"
@@ -670,6 +686,15 @@ add_executable(playgo_tests EXCLUDE_FROM_ALL
 	"${KYTY_SOURCE_DIR}/loader/timer.cpp")
 target_link_libraries(playgo_tests common nlohmann_json::nlohmann_json kyty_test_gtest)
 target_include_directories(playgo_tests PRIVATE ${inc_headers})
+
+add_executable(font_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/FontTests.cpp"
+	"${KYTY_SOURCE_DIR}/libs/libFont.cpp"
+	"${KYTY_SOURCE_DIR}/loader/symbolDatabase.cpp"
+	"${KYTY_SOURCE_DIR}/loader/timer.cpp")
+target_link_libraries(font_tests common SDL3::SDL3-static FFmpeg::ffmpeg kyty_test_gtest)
+target_include_directories(font_tests PRIVATE ${inc_headers})
+target_compile_definitions(font_tests PRIVATE KYTY_NOTO_SANS_DIR="${KYTY_NOTO_SANS_DIR}")
 
 add_executable(event_queue_lifetime_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/EventQueueLifetimeTests.cpp"
@@ -689,12 +714,23 @@ add_kyty_full_emulator_test(event_flag_tests
 add_kyty_full_emulator_test(semaphore_tests
 	"${KYTY_TESTS_DIR}/SemaphoreTests.cpp")
 
+add_kyty_full_emulator_test(kernel_module_info_tests "${KYTY_TESTS_DIR}/KernelModuleInfoTests.cpp")
+target_link_libraries(kernel_module_info_tests kyty_test_gtest)
+
 add_executable(sync_on_address_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/SyncOnAddressTests.cpp"
 	"${KYTY_SOURCE_DIR}/kernel/syncOnAddress.cpp"
 )
 target_link_libraries(sync_on_address_tests common)
 target_include_directories(sync_on_address_tests PRIVATE ${inc_headers})
+
+# The guest dispatch signal block that pthread.cpp holds with a thread's native_mutex (POSIX hosts only).
+if(NOT WIN32)
+	add_executable(guest_signal_dispatch_block_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/GuestSignalDispatchBlockTests.cpp")
+	target_link_libraries(guest_signal_dispatch_block_tests common)
+	target_include_directories(guest_signal_dispatch_block_tests PRIVATE ${inc_headers})
+endif()
 
 add_executable(image_page_table_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/ImagePageTableTests.cpp"
@@ -734,6 +770,9 @@ target_link_libraries(virtual_memory_allocation_tests kyty_test_gtest)
 
 add_kyty_full_emulator_test(net_resolver_tests "${KYTY_TESTS_DIR}/NetResolverTests.cpp")
 target_link_libraries(net_resolver_tests kyty_test_gtest)
+
+add_kyty_full_emulator_test(user_service_tests "${KYTY_TESTS_DIR}/UserServiceTests.cpp")
+target_link_libraries(user_service_tests kyty_test_gtest)
 
 add_executable(dlss_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/DlssTests.cpp"
@@ -803,15 +842,21 @@ if(BUILD_TESTING)
 	add_test(NAME vdecsw COMMAND $<TARGET_FILE:vdecsw_tests>)
 	add_test(NAME bit_array COMMAND $<TARGET_FILE:bit_array_tests>)
 	add_test(NAME lru_cache COMMAND $<TARGET_FILE:lru_cache_tests>)
+	add_test(NAME game_restart COMMAND $<TARGET_FILE:game_restart_tests>)
 	add_test(NAME video_out_vrr COMMAND $<TARGET_FILE:video_out_vrr_tests>)
 	add_test(NAME common COMMAND $<TARGET_FILE:common_tests>)
 	add_test(NAME shader_vertex_metadata COMMAND $<TARGET_FILE:shader_vertex_metadata_tests>)
 	add_test(NAME resource_materialization COMMAND $<TARGET_FILE:resource_materialization_tests>)
 	add_test(NAME resource_tracking COMMAND $<TARGET_FILE:resource_tracking_tests>)
 	add_test(NAME event_queue_lifetime COMMAND $<TARGET_FILE:event_queue_lifetime_tests>)
+	add_test(NAME event_queue_lifetime_wake_all COMMAND $<TARGET_FILE:event_queue_lifetime_tests>)
+	set_tests_properties(event_queue_lifetime_wake_all PROPERTIES ENVIRONMENT "KYTY_EQUEUE_WAKE_ALL=1")
 	add_test(NAME kernel_file_system COMMAND $<TARGET_FILE:kernel_file_system_tests>)
 	add_test(NAME event_flag COMMAND $<TARGET_FILE:event_flag_tests>)
 	add_test(NAME sync_on_address COMMAND $<TARGET_FILE:sync_on_address_tests>)
+	if(TARGET guest_signal_dispatch_block_tests)
+		add_test(NAME guest_signal_dispatch_block COMMAND $<TARGET_FILE:guest_signal_dispatch_block_tests>)
+	endif()
 	add_test(NAME audio_out2_port COMMAND $<TARGET_FILE:audio_out2_port_tests>)
 	add_test(NAME audio_out_timing COMMAND $<TARGET_FILE:audio_out_timing_tests>)
 	add_test(NAME ngs2_sampler COMMAND $<TARGET_FILE:ngs2_sampler_tests>)
@@ -819,6 +864,7 @@ if(BUILD_TESTING)
 	add_test(NAME ajm_decode COMMAND $<TARGET_FILE:ajm_decode_tests>)
 	add_test(NAME pad_haptics COMMAND $<TARGET_FILE:pad_haptics_tests>)
 	add_test(NAME controller_settings COMMAND $<TARGET_FILE:controller_settings_tests>)
+	add_test(NAME render_resolution COMMAND $<TARGET_FILE:render_resolution_tests>)
 	add_test(NAME pad_follow COMMAND $<TARGET_FILE:pad_follow_tests>)
 	add_test(NAME host_input COMMAND $<TARGET_FILE:host_input_tests>)
 	add_test(NAME save_data_memory COMMAND $<TARGET_FILE:save_data_memory_tests>)
@@ -832,8 +878,11 @@ if(BUILD_TESTING)
 	add_test(NAME ces COMMAND $<TARGET_FILE:ces_tests>)
 	add_test(NAME save_data_dialog COMMAND $<TARGET_FILE:save_data_dialog_tests>)
 	add_test(NAME http_uri_parse COMMAND $<TARGET_FILE:http_uri_parse_tests>)
+	add_test(NAME libc_environment COMMAND $<TARGET_FILE:libc_environment_tests>)
+	add_test(NAME http2_abort_request COMMAND $<TARGET_FILE:http2_abort_request_tests>)
 	add_test(NAME rtc COMMAND $<TARGET_FILE:rtc_tests>)
 	add_test(NAME playgo COMMAND $<TARGET_FILE:playgo_tests>)
+	add_test(NAME user_service COMMAND $<TARGET_FILE:user_service_tests>)
 	add_test(NAME shader_recompiler_compute COMMAND $<TARGET_FILE:shader_recompiler_compute_tests>)
 	add_test(NAME shader_recompiler_tessellation
 		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --tessellation-only)
@@ -936,6 +985,7 @@ if(BUILD_TESTING)
 		vdecsw_tests
 		bit_array_tests
 		lru_cache_tests
+		game_restart_tests
 		video_out_vrr_tests
 		common_tests
 		shader_vertex_metadata_tests
@@ -954,6 +1004,7 @@ if(BUILD_TESTING)
 		ajm_decode_tests
 		pad_haptics_tests
 		controller_settings_tests
+		render_resolution_tests
 		pad_follow_tests
 		host_input_tests
 		save_data_memory_tests
@@ -964,12 +1015,18 @@ if(BUILD_TESTING)
 		ces_tests
 		save_data_dialog_tests
 		http_uri_parse_tests
+		libc_environment_tests
+		http2_abort_request_tests
 		rtc_tests
 		playgo_tests
 		psml_tests
+		user_service_tests
 	)
 	if(TARGET save_data_transaction_tests)
 		add_dependencies(kyty_tests save_data_transaction_tests)
+	endif()
+	if(TARGET guest_signal_dispatch_block_tests)
+		add_dependencies(kyty_tests guest_signal_dispatch_block_tests)
 	endif()
 endif()
 
@@ -1002,6 +1059,15 @@ if(KYTY_NATIVE_UPSCALER AND LINUX)
 	add_subdirectory("${KYTY_THIRD_PARTY_DIR}/fidelityfx" "${CMAKE_CURRENT_BINARY_DIR}/3rdparty/fidelityfx")
 	target_compile_definitions(kyty_emulator PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
 	target_link_libraries(kyty_emulator kyty_fidelityfx)
+	# The in-process FSR 3.1 upscaler on synthetic frames: GPU time per dispatch, no game (tests/NativeFsr3Bench.cpp).
+	# Runs on the BC-250 only; not part of kyty_tests.
+	find_package(Threads REQUIRED)
+	add_executable(native_fsr3_bench EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/NativeFsr3Bench.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeFsr3.cpp")
+	target_include_directories(native_fsr3_bench PRIVATE ${inc_headers})
+	target_compile_definitions(native_fsr3_bench PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
+	target_link_libraries(native_fsr3_bench PRIVATE kyty_fidelityfx fmt::fmt Threads::Threads ${CMAKE_DL_LIBS})
 endif()
 # BC-250 fork, release packages: link against the libm of an older distribution (a directory holding its libm.so,
 # e.g. a symlink to SteamOS's libm.so.6) so the binary also runs on that glibc. Only libm's newest symbol versions

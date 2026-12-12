@@ -12,6 +12,7 @@ extern "C" {
 
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -287,6 +288,25 @@ void MarkUserExit() {
 			std::fclose(file);
 		}
 	}
+}
+
+namespace {
+std::atomic<bool> g_user_restart {false};
+} // namespace
+
+int RestartExitCode() {
+	static const int code = ParseRestartExitCode(std::getenv("KYTY_RESTART_EXIT_CODE"));
+	return code;
+}
+
+void MarkUserRestart() {
+	if (RestartExitCode() != 0) {
+		g_user_restart.store(true, std::memory_order_release);
+	}
+}
+
+int GameExitStatus() {
+	return g_user_restart.load(std::memory_order_acquire) ? RestartExitCode() : 0;
 }
 
 } // namespace Libs::Graphics

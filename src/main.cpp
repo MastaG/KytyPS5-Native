@@ -71,7 +71,8 @@ static void PrintUsage() {
 	::printf("  --fsr-folder <folder>                FidelityFX DLL folder (Windows).\n");
 	::printf("  --amd-cpu                            Apply AMD CPU instruction patches.\n");
 	::printf("  --guest-tsc                          Run the guest TSC at the PS5's 1.6 GHz.\n");
-	::printf("  --vblank-frequency <num>             Virtual vblank frequency. Default: 60.\n");
+	::printf("  --vblank-frequency <num>|auto        Output refresh rate. Default: auto (the display's: 120 on a display of\n"
+	         "                                       119 Hz or more, else 60).\n");
 	::printf("  --console-language <0-30>            Console language. Default: 1 (English US).\n");
 	::printf("  --vulkan-validation                  Enable Vulkan validation.\n");
 	::printf("  --network-connected                  Use the host local network.\n");
@@ -417,9 +418,13 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 				return false;
 			}
 		} else if (arg == "--vblank-frequency") {
-			if (!ParseUint32(value, options.config.vblank_frequency)) {
+			if (value == "auto") {
+				options.config.vblank_frequency_auto = true;
+			} else if (!ParseUint32(value, options.config.vblank_frequency)) {
 				::printf("invalid vblank frequency: %s\n", value.c_str());
 				return false;
+			} else {
+				options.config.vblank_frequency_auto = false;
 			}
 		} else if (arg == "--flush-draws") {
 			if (!ParseUint32(value, options.config.flush_draws)) {

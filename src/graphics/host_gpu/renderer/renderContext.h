@@ -108,6 +108,12 @@ private:
 	std::vector<InterruptEqRegistration> m_interrupt_eqs;
 };
 
+// KYTY_AGC_EVENT_DATA_PACKED=1 delivers a guest interrupt's event data as (context id << 16) | event id,
+// and AgcDriverGetEqEventType/GetEqContextId decode that word (upstream Kyty 8adeaa1e). Unset, the data
+// is the bare context id and the accessors read ident/data as before. Parsed once; the trigger and both
+// accessors read this one value so they cannot disagree.
+bool AgcEventDataPacked();
+
 } // namespace Libs::Graphics
 
 #endif // EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_RENDERCONTEXT_H_

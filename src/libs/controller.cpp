@@ -17,6 +17,7 @@
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "libs/padData.h"
+#include "libs/padProfiles.h"
 
 #include <algorithm>
 #include <array>
@@ -215,9 +216,10 @@ static std::array<std::unique_ptr<GameController>, Config::MAX_PLAYERS> g_specia
 
 // KYTY_PAD_RECORD=<file>: every input event a player takes (buttons, axes, the right stick, the touch pad; not motion)
 // goes to the file as a line "<process time, us> <player> B <button> <down> | A <axis> <value> | R <x> <y> |
-// T <finger> <down> <x> <y>", and what the title sends back: "V <large> <small>" for a vibration request,
-// "E <trigger> <mode> <data, hex>" for a trigger effect and "S <left> <right>" when a trigger effect state changes
-// (replay skips these). KYTY_PAD_REPLAY=<file> feeds such a file back from PadInit on, each event at its
+// T <finger> <down> <x> <y>", and what the title sends back: "V <large> <small>" for a vibration request, "E <trigger,
+// 0 left> <mode> <data 0..9>" for a trigger effect request as the game sent it (positions and strengths in its 0-9
+// zones) and "S <left> <right>" when a trigger effect state changes (replay skips these). KYTY_PAD_REPLAY=<file> feeds
+// such a file back from PadInit on, each event at its
 // process time plus KYTY_PAD_REPLAY_SHIFT_MS, as host input next to the real pads: a run driven as it was recorded.
 // While KYTY_PAD_REPLAY plays, only its events reach the players: a connected pad's own events (an idle stick
 // reports its jitter hundreds of times a second) would overwrite the replayed axes and buttons.
@@ -452,6 +454,34 @@ float GetSettingScale(Setting setting) {
 	return g_players[0] != nullptr ? g_players[0]->GetSettingScale(setting) : 1.0f;
 }
 
+float GetPadSettingScale(Setting setting, int pad_id) {
+	if (pad_id >= 0) {
+		const auto strength = setting == Setting::SpeakerVolume        ? PadProfiles::Strength::SpeakerVolume
+		                      : setting == Setting::VibrationIntensity ? PadProfiles::Strength::Vibration
+		                                                               : PadProfiles::Strength::TriggerEffects;
+		if (const int percent = PadProfiles::StrengthPercent(pad_id, strength); percent >= 0) {
+			return static_cast<float>(percent) / 100.0f;
+		}
+		// A Steam Controller without a vibration line: half the global setting, the menu's 100% (padProfiles.h).
+		if (setting == Setting::VibrationIntensity && PadProfiles::PadKind(pad_id) == "steam") {
+			return GetSettingScale(setting) / static_cast<float>(PadProfiles::kSteamVibrationShown);
+		}
+	}
+	return GetSettingScale(setting);
+}
+
+void TrackpadClickFeedback(int pad_id, bool right, bool down) {
+	if (pad_id < 0 || PadProfiles::PadKind(pad_id) != "steam") {
+		return;
+	}
+	const int percent = PadProfiles::StrengthPercent(pad_id, PadProfiles::Strength::TrackpadClick);
+	if (percent == 0) {
+		return;
+	}
+	const double gain_db = 20.0 * std::log10((percent < 0 ? 100 : percent) / 100.0) - (down ? 0.0 : 6.0);
+	(void)SteamGrip::Tick(pad_id, right ? 2 : 1, static_cast<int>(std::lround(gain_db)));
+}
+
 void GameController::CycleSetting(Setting setting) {
 	Common::LockGuard lock(m_mutex);
 	auto&             step = m_setting_steps[static_cast<size_t>(setting)];
@@ -484,6 +514,8 @@ static uint8_t Scale(uint8_t value, float scale) {
 	return static_cast<uint8_t>(std::max(1L, std::lround(value * scale)));
 }
 
+constexpr uint8_t DUALSENSE_TRIGGER_OFF = 0x05;
+
 static bool trigger_effect_zones(uint8_t* effect, const uint8_t* strengths, float scale,
                                  uint8_t type, uint8_t frequency = 0) {
 	uint16_t active = 0;
@@ -499,7 +531,7 @@ static bool trigger_effect_zones(uint8_t* effect, const uint8_t* strengths, floa
 		}
 	}
 
-	effect[0] = active != 0 && (type != 0x26 || frequency != 0) ? type : 0x05;
+	effect[0] = active != 0 && (type != 0x26 || frequency != 0) ? type : DUALSENSE_TRIGGER_OFF;
 	effect[1] = static_cast<uint8_t>(active);
 	effect[2] = static_cast<uint8_t>(active >> 8u);
 	effect[3] = static_cast<uint8_t>(packed);
@@ -513,7 +545,7 @@ static bool trigger_effect_zones(uint8_t* effect, const uint8_t* strengths, floa
 static bool trigger_effect_to_dualsense(const PadTriggerEffectCommand& command, uint8_t* effect,
                                         float scale) {
 	std::memset(effect, 0, 11);
-	effect[0] = 0x05;
+	effect[0] = DUALSENSE_TRIGGER_OFF;
 
 	uint8_t strengths[10] = {};
 	switch (command.mode) {
@@ -588,14 +620,19 @@ constexpr int TRIGGER_PRESSED_MIN = 8;
 
 static int32_t TriggerEffectState(const PadTriggerEffectCommand& command, int value,
                                   int32_t previous) {
+	uint8_t effect[11];
+	(void)trigger_effect_to_dualsense(command, effect, 1.0f);
+	if (effect[0] == DUALSENSE_TRIGGER_OFF) {
+		return TRIGGER_STATE_OFF;
+	}
 	// Trigger positions use nonuniform travel ranges, with endpoints at 0 and 255.
 	const int pos = value == 0 ? 0 : value == 255 ? 9 : 1 + value / 32;
 	switch (command.mode) {
 		case 1: // feedback: resistance from position data[0], strength data[1]
 			// A trigger at rest pushes against nothing, even when the zone starts at position 0.
-			return value >= TRIGGER_PRESSED_MIN && command.data[1] != 0 && pos >= command.data[0]
+			return value >= TRIGGER_PRESSED_MIN && pos >= command.data[0]
 			           ? TRIGGER_STATE_FEEDBACK_ACTIVE
-			                                                      : TRIGGER_STATE_FEEDBACK_STANDBY;
+			           : TRIGGER_STATE_FEEDBACK_STANDBY;
 		case 2: // weapon: resistance from data[0], released at data[1]
 			if (value < command.data[0] * 32) {
 				return TRIGGER_STATE_WEAPON_STANDBY;
@@ -605,9 +642,8 @@ static int32_t TriggerEffectState(const PadTriggerEffectCommand& command, int va
 			           ? TRIGGER_STATE_WEAPON_FIRED
 			           : TRIGGER_STATE_WEAPON_PULLING;
 		case 3: // vibration from position data[0], amplitude data[1], frequency data[2]
-			return command.data[1] != 0 && command.data[2] != 0 && pos >= command.data[0]
-			           ? TRIGGER_STATE_VIBRATION_ACTIVE
-			           : TRIGGER_STATE_VIBRATION_STANDBY;
+			return pos >= command.data[0] ? TRIGGER_STATE_VIBRATION_ACTIVE
+			                              : TRIGGER_STATE_VIBRATION_STANDBY;
 		case 4: // multiple-position feedback: strength per position
 			return command.data[pos] != 0 ? TRIGGER_STATE_FEEDBACK_ACTIVE
 			                              : TRIGGER_STATE_FEEDBACK_STANDBY;
@@ -615,9 +651,8 @@ static int32_t TriggerEffectState(const PadTriggerEffectCommand& command, int va
 			return pos >= command.data[0] && pos < command.data[1] ? TRIGGER_STATE_FEEDBACK_ACTIVE
 			                                                       : TRIGGER_STATE_FEEDBACK_STANDBY;
 		case 6: // multiple-position vibration: frequency data[0], amplitude per position
-			return command.data[0] != 0 && command.data[1 + pos] != 0
-			           ? TRIGGER_STATE_VIBRATION_ACTIVE
-			           : TRIGGER_STATE_VIBRATION_STANDBY;
+			return command.data[1 + pos] != 0 ? TRIGGER_STATE_VIBRATION_ACTIVE
+			                                  : TRIGGER_STATE_VIBRATION_STANDBY;
 		default: return TRIGGER_STATE_OFF;
 	}
 }
@@ -1074,8 +1109,8 @@ static void StopHostPad(SDL_Gamepad* pad) {
 	if (SDL_GetGamepadType(pad) == SDL_GAMEPAD_TYPE_PS5) {
 		DualSenseEffects effect {};
 		effect.enable_bits     = 0x0c;
-		effect.right_trigger[0] = 0x05;
-		effect.left_trigger[0]  = 0x05;
+		effect.right_trigger[0] = DUALSENSE_TRIGGER_OFF;
+		effect.left_trigger[0]  = DUALSENSE_TRIGGER_OFF;
 		(void)SDL_SendGamepadEffect(pad, &effect, sizeof(effect));
 	}
 	(void)SDL_RumbleGamepad(pad, 0, 0, 0);
@@ -1102,12 +1137,12 @@ void GameController::ApplyVibration() {
 	const auto now = SDL_GetTicks();
 	const auto duration =
 	    m_vibration_until > now ? static_cast<uint32_t>(m_vibration_until - now) : 0;
-	const auto scale       = duration != 0 ? GetSettingScale(Setting::VibrationIntensity) : 0.0f;
+	const auto scale       = duration != 0 ? GetPadSettingScale(Setting::VibrationIntensity, m_active_id) : 0.0f;
 	const auto large_motor = Scale(m_vibration[0], scale);
 	const auto small_motor = Scale(m_vibration[1], scale);
-	// A Steam Controller (2026) whose grips play this player's haptics: its rumble would fight them meanwhile, so
-	// rumble changes are held. A rumble already running is stopped, though (once): SDL repeats a Steam Controller's
-	// last rumble every 40 ms until its duration (65 s here) ends, so a dropped stop kept the motors going (#23).
+	// A Steam Controller (2026) whose grips play this player's haptics: its rumble would fight them meanwhile. A rumble
+	// already running is stopped, though: SDL repeats a Steam Controller's last rumble every 40 ms until its duration
+	// (65 s here) ends, so a stop dropped here kept the motors going after the game had stopped them (in its menus).
 	if (m_active_id != HOST_INPUT_CONTROLLER_ID && SteamGrip::Busy(m_active_id)) {
 		if (m_motors_on) {
 			if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(m_active_id)); pad != nullptr) {
@@ -1167,6 +1202,13 @@ void GameController::SetLightBar(uint8_t r, uint8_t g, uint8_t b) {
 
 bool GameController::SetTriggerEffect(const PadTriggerEffectParam& param) {
 	Common::LockGuard lock(m_mutex);
+	for (int i = 0; i < 2; i++) {
+		if ((param.trigger_mask & (1u << i)) != 0) {
+			const auto& c = param.command[i];
+			PadRecord(m_player, "E %d %u %u %u %u %u %u %u %u %u %u %u", i, c.mode, c.data[0], c.data[1], c.data[2],
+			          c.data[3], c.data[4], c.data[5], c.data[6], c.data[7], c.data[8], c.data[9]);
+		}
+	}
 	if (!SendTriggerEffect(param)) {
 		return false;
 	}
@@ -1174,11 +1216,6 @@ bool GameController::SetTriggerEffect(const PadTriggerEffectParam& param) {
 		if ((param.trigger_mask & (1u << i)) != 0) {
 			m_trigger_effect.trigger_mask |= static_cast<uint8_t>(1u << i);
 			m_trigger_effect.command[i] = param.command[i];
-			char data[2 * sizeof(param.command[i].data) + 1];
-			for (size_t b = 0; b < sizeof(param.command[i].data); b++) {
-				std::snprintf(data + 2 * b, 3, "%02x", static_cast<unsigned>(param.command[i].data[b]));
-			}
-			PadRecord(m_player, "E %d %u %s", i, param.command[i].mode, data);
 		}
 	}
 	UpdateTriggerEffectState();
@@ -1210,7 +1247,7 @@ bool GameController::SendTriggerEffect(const PadTriggerEffectParam& param) {
 	}
 
 	DualSenseEffects effect {};
-	const auto       scale = GetSettingScale(Setting::TriggerEffectIntensity);
+	const auto       scale = GetPadSettingScale(Setting::TriggerEffectIntensity, m_active_id);
 	if ((param.trigger_mask & 0x01u) != 0) {
 		effect.enable_bits |= 0x08;
 		if (!trigger_effect_to_dualsense(param.command[0], effect.left_trigger, scale)) {
@@ -1421,6 +1458,9 @@ void Connect(int id) {
 		return;
 	}
 	g_pad_players.emplace_back(id, -1);
+	if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
+		PadProfiles::NotePad(id, SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad), SDL_GetGamepadType(pad));
+	}
 	RefreshPlayers();
 }
 
@@ -1430,6 +1470,7 @@ void Disconnect(int id) {
 	                                        [id](const auto& pad) { return pad.first == id && pad.second == 0; });
 	std::erase_if(g_pad_players, [id](const auto& pad) { return pad.first == id; });
 	PadForget(id);
+	PadProfiles::ForgetPad(id);
 	SteamGrip::Forget(id);
 	RefreshPlayers(had_player_one && PadFollowPromote(id));
 }

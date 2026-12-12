@@ -153,7 +153,8 @@ inline void TrimAfterVideo() {
 // unless KYTY_AVPLAYER_THREAD_PRIO=normal (NewDecoderThreads). Frame threading delays output by about one frame per extra
 // thread and keeps one more frame set per thread; a seek or stop also waits for the frames in flight, after the threads
 // get normal priority back and outside AvPlayer's lock (FreeRetiredDecoder; logged when it takes long). No "auto":
-// FFmpeg would size it from the CPUs the guest sees (about 14).
+// FFmpeg would size it from the CPUs the guest sees (about 14). The count is lowered to the host's online CPUs
+// (ClampThreads).
 inline std::optional<int> ParseThreads(const char* text) {
 	if (text == nullptr) {
 		return std::nullopt;
@@ -179,8 +180,23 @@ inline std::optional<int> ParseThreads(const char* text) {
 // threads can use what the title leaves free.
 inline constexpr int kDefaultThreads = 4;
 
+// No more decoder threads than the host has CPUs online: a title default sized on a 16-CPU host (GT7's 4K 60 fps HEVC
+// intro needs 16) is lowered on a 6- or 7-core board, where threads beyond the CPUs decode nothing more but each still
+// delays output by a frame and keeps a frame set. An unknown CPU count (0 or less) changes nothing.
+inline constexpr int ClampThreads(int wanted, int host_cpus) {
+	return host_cpus > 0 && wanted > host_cpus ? host_cpus : wanted;
+}
+
 inline int DecoderThreads() {
-	static const int n = ParseThreads(std::getenv("KYTY_AVPLAYER_THREADS")).value_or(kDefaultThreads);
+	static const int n = [] {
+		const int wanted = ParseThreads(std::getenv("KYTY_AVPLAYER_THREADS")).value_or(kDefaultThreads);
+		const int cpus   = static_cast<int>(sysconf(_SC_NPROCESSORS_ONLN)); // the host's, not the calling thread's mask
+		const int use    = ClampThreads(wanted, cpus);
+		if (use != wanted) {
+			::printf("AvPlayer: %d video decoder threads asked for, %d used: the host has %d CPUs online\n", wanted, use, cpus);
+		}
+		return use;
+	}();
 	return n;
 }
 

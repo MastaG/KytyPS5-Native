@@ -51,6 +51,7 @@ struct Write {
 struct CheatRecord {
     std::string name;
     bool enabled = false;
+    bool suppressed = false; // selected, but left out for this start (a fixed render preset owns its code)
     std::vector<Write> writes;
     std::string app_ver;     // XML: the game version the patch is for, "mask" = any (found by pattern)
 };
@@ -341,6 +342,22 @@ bool LoadXmlPlan(const std::filesystem::path& path, Plan* plan, std::string* err
 	return true;
 }
 
+// The open-world title (PPSA38500 and its two regional ids): a fixed render preset (KYTY_RENDER_PRESET_PATCH, written
+// before the cheat file is applied) changes the render-scale code at 0x62eadc0, which the community 1080p and 720p
+// resolution cheats also patch. Their original bytes no longer match, and the whole cheat file failed ("Failed to apply
+// game cheat"). Those cheats are left out for a start with a preset; the preset sets the resolution. By name, as the
+// beta fork does it (dmorazasanchez/KytyPS5-Native-beta 08b86013e); there it applied with an HLX upscaler only.
+bool RenderPresetOwnsResolution(const std::string& title_id, const std::string& cheat_name) {
+    if (title_id != "PPSA38500" && title_id != "PPSA01547" && title_id != "PPSA29660") {
+        return false;
+    }
+    const char* preset = std::getenv("KYTY_RENDER_PRESET_PATCH");
+    if (preset == nullptr || *preset == '\0') {
+        return false;
+    }
+    return cheat_name.starts_with("1080p") || cheat_name.starts_with("720p");
+}
+
 bool LoadPlan(const std::filesystem::path& path, Plan* plan, std::string* error) {
 	if (Common::EqualNoCase(path.extension().string(), ".xml")) {
 		return LoadXmlPlan(path, plan, error);
@@ -367,7 +384,12 @@ bool LoadPlan(const std::filesystem::path& path, Plan* plan, std::string* error)
         CheatRecord cheat;
         cheat.name = mod["name"].get<std::string>();
         cheat.enabled = mod.value("enabled", true);
-        if (cheat.enabled) plan->mod_names.push_back(cheat.name);
+        cheat.suppressed = cheat.enabled && RenderPresetOwnsResolution(plan->title_id, cheat.name);
+        if (cheat.suppressed) {
+            ::printf("Game patch: '%s' left out for this start: the render preset (KYTY_RENDER_PRESET_PATCH) owns the "
+                     "resolution; it stays selected\n", cheat.name.c_str());
+        }
+        if (cheat.enabled && !cheat.suppressed) plan->mod_names.push_back(cheat.name);
         for (const auto& entry: mod["memory"]) {
             Write write;
             write.source_address = std::stoull(entry["offset"].get<std::string>(), nullptr, 16);
@@ -376,7 +398,7 @@ bool LoadPlan(const std::filesystem::path& path, Plan* plan, std::string* error)
                 write.off.size() != write.on.size()) {
                 return Fail(error, "invalid mod memory bytes");
             }
-            if (cheat.enabled) plan->writes.push_back(write);
+            if (cheat.enabled && !cheat.suppressed) plan->writes.push_back(write);
             cheat.writes.push_back(std::move(write));
         }
         plan->cheats.push_back(std::move(cheat));
@@ -751,7 +773,7 @@ void PublishCheats(const Plan& plan, const Program* program, uint64_t source_bas
         LiveCheat c;
         c.info.name = entry.name;
         c.info.enabled = entry.enabled;
-        c.info.applied = entry.enabled && program != nullptr;
+        c.info.applied = entry.enabled && !entry.suppressed && program != nullptr;
         if (program && !plan.restart_only && entry.writes.size() == 1) {
             const auto& w = entry.writes.front();
             uint64_t target = 0;

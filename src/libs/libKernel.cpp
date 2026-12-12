@@ -1248,10 +1248,13 @@ static int KYTY_SYSV_ABI KernelRaiseException(Pthread thread, int signum) {
 #elif defined(__x86_64__)
 		// Deliver on the target thread.
 		if (thread == PthreadSelfOrNull()) {
+			// Raises from other threads wait until the handler returns, as for a delivered signal.
+			const bool          was_blocked = Common::HostException::SetGuestSignalDispatchBlocked(true);
 			SignalDispatchScope scope;
 			auto                ctx = CreateCurrentGuestCallSignalUcontext(
 			    reinterpret_cast<uint64_t>(__builtin_return_address(0)));
 			handler(signum, &ctx);
+			Common::HostException::SetGuestSignalDispatchBlocked(was_blocked);
 			return OK;
 		}
 
@@ -1394,6 +1397,21 @@ static void* KYTY_SYSV_ABI KernelGetProcParam() {
 	auto* rt = Common::Singleton<Loader::RuntimeLinker>::Instance(); // NOLINT
 
 	return reinterpret_cast<void*>(rt->GetProcParam());
+}
+
+// The SDK version the executable was built with (sceKernelGetProsperoCompiledSdkVersion; nmzik, upstream 221915b5).
+static int KYTY_SYSV_ABI KernelGetProsperoCompiledSdkVersion(uint32_t* version) {
+	PRINT_NAME();
+
+	if (version == nullptr) {
+		return KERNEL_ERROR_EINVAL;
+	}
+	// The procparam starts with its u64 size and holds the compiled SDK version at +0x14.
+	const auto param = Common::Singleton<Loader::RuntimeLinker>::Instance()->GetProcParam(); // NOLINT
+	*version = param != 0 && *reinterpret_cast<const uint64_t*>(param) >= 0x18
+	               ? *reinterpret_cast<const uint32_t*>(param + 0x14)
+	               : 0;
+	return OK;
 }
 
 static int KYTY_SYSV_ABI KernelIsTrinityMode() {
@@ -1758,6 +1776,29 @@ static int KYTY_SYSV_ABI KernelGetModuleInfoFromAddr(uint64_t addr, int n, Modul
 	return 0;
 }
 
+static int KYTY_SYSV_ABI KernelDebugOutText(int channel, const char* text) {
+	PRINT_NAME();
+
+	if (channel < 0) {
+		return KERNEL_ERROR_EINVAL;
+	}
+	if (text == nullptr) {
+		return KERNEL_ERROR_EFAULT;
+	}
+
+	// One fprintf per call: stdio locks stderr for the whole call, so lines from different threads do not
+	// interleave, and stderr is unbuffered, so no fflush is needed.
+	constexpr int DEBUG_TEXT_LIMIT = 0x10000;
+	const auto*   nul              = static_cast<const char*>(std::memchr(text, '\0', DEBUG_TEXT_LIMIT));
+	const int     len              = (nul != nullptr ? static_cast<int>(nul - text) : DEBUG_TEXT_LIMIT);
+
+	if (std::fprintf(stderr, "[debug:%d] %.*s", channel, len, text) < 0) {
+		return KERNEL_ERROR_EIO;
+	}
+
+	return OK;
+}
+
 static void KYTY_SYSV_ABI KernelDebugRaiseExceptionOnReleaseMode(int /*c1*/, int /*c2*/) {
 	PRINT_NAME();
 }
@@ -1942,6 +1983,81 @@ LIB_DEFINE(InitLibKernelWriteThrottling) {
 }
 
 } // namespace LibKernelWriteThrottling
+
+namespace LibKernelModuleInfo {
+
+LIB_VERSION("libkernel_module_info", 1, "libkernel", 1, 1);
+
+struct ModuleInfo2 {
+	uint64_t st_size;
+	char     name[256];
+	struct {
+		uint64_t address;
+		uint32_t size;
+		int32_t  prot;
+	} segments[4];
+	uint32_t segment_count;
+	uint8_t  fingerprint[20];
+};
+static_assert(sizeof(ModuleInfo2) == 0x160);
+
+// The loaded game modules, executable first; system libraries are HLE, not modules.
+static int KYTY_SYSV_ABI KernelGetModuleList2(int32_t* handles, uint64_t num, uint64_t* count) {
+	PRINT_NAME();
+
+	if (handles == nullptr || count == nullptr) {
+		return LibKernel::KERNEL_ERROR_EFAULT;
+	}
+	const auto ids = Common::Singleton<Loader::RuntimeLinker>::Instance()->GetProgramIds();
+	if (ids.size() > num) {
+		return LibKernel::KERNEL_ERROR_ENOMEM;
+	}
+	std::copy(ids.begin(), ids.end(), handles);
+	*count = ids.size();
+	return OK;
+}
+
+static int KYTY_SYSV_ABI KernelGetModuleInfo2(int32_t handle, ModuleInfo2* info) {
+	PRINT_NAME();
+
+	if (info == nullptr) {
+		return LibKernel::KERNEL_ERROR_EFAULT;
+	}
+	if (info->st_size != sizeof(ModuleInfo2)) {
+		return LibKernel::KERNEL_ERROR_EINVAL;
+	}
+	const auto* program =
+	    Common::Singleton<Loader::RuntimeLinker>::Instance()->FindProgramById(handle);
+	if (program == nullptr) {
+		return LibKernel::KERNEL_ERROR_ESRCH;
+	}
+
+	*info = {sizeof(ModuleInfo2)};
+	std::snprintf(info->name, sizeof(info->name), "%s",
+	              Common::PathToString(program->file_name.filename()).c_str());
+	const auto* phdr = program->elf->GetPhdr();
+	for (Loader::Elf64_Half i = 0;
+	     i < program->elf->GetEhdr()->e_phnum && info->segment_count < std::size(info->segments);
+	     i++) {
+		const auto& p = phdr[i];
+		if (p.p_memsz != 0 && (p.p_type == Loader::PT_LOAD || p.p_type == Loader::PT_OS_RELRO)) {
+			// PF_R, PF_W, PF_X are bits 2, 1, 0; read, write, execute are bits 0, 1, 2.
+			const int32_t prot = static_cast<int32_t>(((p.p_flags & Loader::PF_R) >> 2u) |
+			                                          (p.p_flags & Loader::PF_W) |
+			                                          ((p.p_flags & Loader::PF_X) << 2u));
+			info->segments[info->segment_count++] = {program->base_vaddr + p.p_vaddr,
+			                                         static_cast<uint32_t>(p.p_memsz), prot};
+		}
+	}
+	return OK;
+}
+
+LIB_DEFINE(InitLibKernelModuleInfo) {
+	LIB_FUNC("ZzzC3ZGVAkc", KernelGetModuleList2);
+	LIB_FUNC("QgsKEUfkqMA", KernelGetModuleInfo2);
+}
+
+} // namespace LibKernelModuleInfo
 
 namespace Posix {
 
@@ -2166,6 +2282,20 @@ int KYTY_SYSV_ABI fsync(int d) {
 	return POSIX_CALL(LibKernel::FileSystem::KernelFsync(d));
 }
 
+void* KYTY_SYSV_ABI mmap(void* addr, size_t len, int prot, int flags, int fd, int64_t offset) {
+	PRINT_NAME();
+
+	constexpr int GUEST_MAP_SHARING = 0x0003; // MAP_SHARED | MAP_PRIVATE
+	constexpr int GUEST_MAP_ANON    = 0x1000;
+
+	// Anonymous memory is flexible memory; the length rounds up to whole pages.
+	EXIT_NOT_IMPLEMENTED((flags & GUEST_MAP_ANON) == 0 || fd != -1 || offset != 0);
+	const int result = POSIX_CALL(LibKernel::Memory::KernelMapFlexibleMemory(
+	    &addr, (len + 0x3fff) & ~size_t {0x3fff}, prot,
+	    flags & ~(GUEST_MAP_SHARING | GUEST_MAP_ANON)));
+	return result == 0 ? addr : reinterpret_cast<void*>(-1);
+}
+
 int KYTY_SYSV_ABI socket(int family, int type, int protocol) {
 	PRINT_NAME();
 	return Network::Net::Socket(family, type, protocol);
@@ -2199,6 +2329,11 @@ int KYTY_SYSV_ABI accept(int s, void* addr, uint32_t* addrlen) {
 int KYTY_SYSV_ABI getsockname(int s, void* addr, uint32_t* addrlen) {
 	PRINT_NAME();
 	return Network::Net::Getsockname(s, addr, addrlen);
+}
+
+int KYTY_SYSV_ABI getpeername(int s, void* addr, uint32_t* addrlen) {
+	PRINT_NAME();
+	return Network::Net::Getpeername(s, addr, addrlen);
 }
 
 int KYTY_SYSV_ABI getsockopt(int s, int level, int optname, void* optval, uint32_t* optlen) {
@@ -2367,6 +2502,12 @@ LIB_DEFINE(InitLibKernel_1_Posix) {
 	LIB_FUNC("EotR8a3ASf4", Posix::pthread_self);
 	LIB_FUNC("9vyP6Z7bqzc", Posix::pthread_rename_np);
 	LIB_FUNC("lZzFeSxPl08", Posix::pthread_setcancelstate);
+	// KYTY_POSIX_SETCANCELTYPE=1, read once here: the Posix pthread_setcanceltype (2dEhvvjlq30, KytyPS5#2667) is
+	// exported; it records the guest's cancel type and leaves the host thread deferred. Unset: not exported, the
+	// title gets the unresolved-import stub, as before the port.
+	if (const char* v = std::getenv("KYTY_POSIX_SETCANCELTYPE"); v != nullptr && v[0] == '1') {
+		LIB_FUNC("2dEhvvjlq30", Posix::pthread_setcanceltype);
+	}
 	LIB_FUNC("a2P9wYGeZvc", Posix::pthread_setprio);
 	LIB_FUNC("FIs3-UQT9sg", Posix::pthread_getschedparam);
 	LIB_FUNC("P41kTWUS3EI", Posix::pthread_getschedparam);
@@ -2385,6 +2526,7 @@ LIB_DEFINE(InitLibKernel_1_Posix) {
 	LIB_FUNC("E+tyo3lp5Lw", Posix::pthread_attr_setdetachstate);
 	LIB_FUNC("euKRgm0Vn2M", Posix::pthread_attr_setschedparam);
 	LIB_FUNC("7ZlAakEf0Qg", Posix::pthread_attr_setinheritsched);
+	LIB_FUNC("2+pVfgiEd7A", Posix::pthread_attr_setsolosched_np);
 	LIB_FUNC("0qOtCR-ZHck", Posix::pthread_attr_getstacksize);
 	LIB_FUNC("VUT1ZSrHT0I", Posix::pthread_attr_getdetachstate);
 	LIB_FUNC("JKyG3SWyA10", Posix::pthread_attr_setguardsize);
@@ -2428,6 +2570,7 @@ LIB_DEFINE(InitLibKernel_1_Posix) {
 	LIB_FUNC("-quPa4SEJUw", Posix::pthread_getstack);
 	LIB_FUNC("YQOfxL4QfeU", LibKernel::OnHostStack<&Posix::mprotect>::Call);
 	LIB_FUNC("UqDGjXA5yUM", LibKernel::OnHostStack<&Posix::munmap>::Call);
+	LIB_FUNC("BPE9s9vQQXo", LibKernel::OnHostStack<&Posix::mmap>::Call);
 	LIB_FUNC("AqBioC2vF3I", LibKernel::read);
 	LIB_FUNC("wuCroIGjt2g", LibKernel::open);
 	LIB_FUNC("bY-PO6JhzhQ", LibKernel::close);
@@ -2449,6 +2592,7 @@ LIB_DEFINE(InitLibKernel_1_Posix) {
 	LIB_FUNC("TUuiYS2kE8s", Posix::shutdown);
 	LIB_FUNC("3e+4Iv7IJ8U", Posix::accept);
 	LIB_FUNC("RenI1lL1WFk", Posix::getsockname);
+	LIB_FUNC("TXFFFiNldU8", Posix::getpeername);
 	LIB_FUNC("6O8EwYOgH9Y", Posix::getsockopt);
 	LIB_FUNC("fFxGkxF2bVo", Posix::setsockopt);
 	LIB_FUNC("T8fER+tIGgk", Posix::select);
@@ -3382,6 +3526,8 @@ LIB_DEFINE(InitLibKernel_1_Mem) {
 	LIB_FUNC("n1-v6FgU7MQ", Memory::KernelConfiguredFlexibleMemorySize);
 	LIB_FUNC("vSMAm3cxYTY", LibKernel::OnHostStack<&Memory::KernelMprotect>::Call);
 	LIB_FUNC("9bfdLIyuwCY", LibKernel::OnHostStack<&Memory::KernelMtypeprotect>::Call);
+	LIB_FUNC("RPAHEYSOt1s", Memory::KernelWriteRemapIntoPrtCommand);
+	LIB_FUNC("vnKYv2NuO5U", Memory::KernelWriteUnmapToPrtCommand);
 	LIB_FUNC("2SKEx6bSq-4", LibKernel::OnHostStack<&Memory::KernelBatchMap>::Call);
 	LIB_FUNC("kBJzF8x4SyE", LibKernel::OnHostStack<&Memory::KernelBatchMap2>::Call);
 	LIB_FUNC("pU-QydtGcGY", Memory::KernelMemoryPoolReserve);
@@ -3603,6 +3749,7 @@ LIB_DEFINE(InitLibKernel_1) {
 	LibKernelApr::InitLibKernel_1_Apr(s);
 	Posix::InitLibKernel_1_Posix(s);
 	LibKernelWriteThrottling::InitLibKernelWriteThrottling(s);
+	LibKernelModuleInfo::InitLibKernelModuleInfo(s);
 
 	LIB_OBJECT("f7uOxY9mM1U", &LibKernel::g_stack_chk_guard);
 	LIB_OBJECT("djxxOmW6-aw", &LibKernel::g_progname);
@@ -3617,6 +3764,7 @@ LIB_DEFINE(InitLibKernel_1) {
 	LIB_FUNC("6Z83sYWFlA8", LibKernel::exit);
 	LIB_FUNC("8OnWXlgQlvo", LibKernel::KernelRtldThreadAtexitDecrement);
 	LIB_FUNC("959qrazPIrg", LibKernel::KernelGetProcParam);
+	LIB_FUNC("GGeRJk1XdWc", LibKernel::KernelGetProsperoCompiledSdkVersion);
 	LIB_FUNC("tU5e3f9gSiU", LibKernel::KernelIsTrinityMode);
 	LIB_FUNC("yu17wG8L5FI", LibKernel::KernelIsTrinitySoc);
 	LIB_FUNC("NH6xARDOVv8", LibKernel::KernelGetOperationMode);
@@ -3652,6 +3800,12 @@ LIB_DEFINE(InitLibKernel_1) {
 	LIB_FUNC("iKJMWrAumPE", LibKernel::getargc);
 	LIB_FUNC("NNtFaKJbPt0", LibKernel::close);
 	LIB_FUNC("OMDRKKAZ8I4", LibKernel::KernelDebugRaiseException);
+	// KYTY_LOG_DEBUG_OUT=1, read once here: KernelDebugOutText (9JYNqN6jAKI, KytyPS5#2726) is exported and prints the
+	// guest's debug text to stderr. Unset: the NID is not exported and the title gets the unresolved-import stub, as
+	// before the port.
+	if (const char* v = std::getenv("KYTY_LOG_DEBUG_OUT"); v != nullptr && v[0] == '1') {
+		LIB_FUNC("9JYNqN6jAKI", LibKernel::KernelDebugOutText);
+	}
 	LIB_FUNC("Ou3iL1abvng", LibKernel::stack_chk_fail);
 	LIB_FUNC("p5EcQeEeJAE", LibKernel::KernelRtldSetApplicationHeapAPI);
 	LIB_FUNC("pB-yGZ2nQ9o", LibKernel::KernelSetThreadAtexitCount);

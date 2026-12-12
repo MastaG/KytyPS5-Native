@@ -76,6 +76,10 @@ void ShadowSetEopFlipOrderHost(std::function<uint64_t()> order);
 // on the GPU and before anything else is queued: the host queues that flip's own GPU passes (the copy of its frame),
 // which then run right behind the frame. Returns when they are queued.
 void ShadowSetFlipAheadHost(std::function<bool(uint32_t ctx)> ahead);
+// KYTY_FLIP_AHEAD=1 (exactly "1", read once; unset or anything else: off): the flip's own GPU passes are queued from
+// the pipeline's worker (above) instead of at the flip's interrupt. The one switch for nativeShadow.cpp and
+// videoOut.cpp, so the worker never collects flips the video-out side would not take, or the other way round.
+bool FlipAheadEnabled();
 
 // Guest memory rendered natively, as pieces of exported GPU buffers (dma-buf fd, buffer size, offset,
 // length), so Kyty's presenter can copy a surface on the GPU instead of reading it on the CPU. False
@@ -89,6 +93,8 @@ struct NativeDmabufPiece {
 bool ShadowDmabufPieces(uint64_t vaddr, uint64_t size, std::vector<NativeDmabufPiece>& out);
 // A label a held piece waits on was written outside the tracker (host memory): look at held pieces now.
 void ShadowWakeHeld();
+// KYTY_HLX_EARLY_RELEASE: the next CS on the title's gfx ring waits in the kernel for this sync_file (the caller keeps it).
+bool ShadowSetGfxInFence(int sync_file);
 
 // A video-out buffer registered with DCC: in native primary mode (KYTY_NATIVE_GPU_GEM and
 // KYTY_NATIVE_GPU_PRIMARY, unless KYTY_NATIVE_GPU_DISPLAY_DCC=1) the presenter takes it as uncompressed; true then.
@@ -225,6 +231,19 @@ void CmdTrapSetCode(uint64_t lo, uint64_t hi);
 bool CmdTrapFault(uint64_t vaddr, uint64_t pc, bool write, void* native_context);
 // KYTY_CMD_TRAP=hle: libSceAgc's register setters report a pixel shader they set (0: none found; `first`: the first pairs).
 bool CmdTrapHleArmed();
+// KYTY_NATIVE_GPU_WWATCH=1 (diagnostics, nativeWwatch.cpp): a hardware write watch on X + 0x20 after a graphics
+// RELEASE_MEM that writes 1 to X and raises the title's interrupt with context id 0 (Saros's load stall, ISSUES #20).
+// The hooks record what touches the watched label while a watch is set; each is one relaxed load when off.
+bool WwatchOn();
+bool WwatchArmed();
+void WwatchArm(uint64_t x);
+void WwatchGpuWrite(uint64_t addr, uint64_t bytes, uint64_t value, bool compute, bool gpu);
+void WwatchIrq(int event_id, uint32_t context_id, uint32_t registrations, int result, int merge);
+void WwatchPick(uint64_t ident, uint64_t data, uint32_t fflags);
+void WwatchSetCode(uint64_t lo, uint64_t hi);
+// The stop paths, before anything is released or the process ends: the blocks of the watches still set, with their
+// records (up to 500 ms; once per process; nothing when the watch is off or no watch is set).
+void WwatchFlush(const char* why);
 void CmdTrapHleRecord(uint32_t ps, uint32_t kind, uint64_t table, const uint32_t* first, uint32_t first_n);
 
 // Called at every video-out flip with the guest surface about to be presented. For the flips

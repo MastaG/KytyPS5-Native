@@ -40,6 +40,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -121,6 +122,7 @@ public:
 	Id   SslInit(uint64_t pool_size);
 	bool SslTerm(Id ssl_ctx_id);
 	bool SslValid(Id ssl_ctx_id);
+	int  SslGetMemoryPoolStats(Id ssl_ctx_id, Net::NetMemoryPoolStats* stats);
 
 	Id   HttpInit(int memid, Id ssl_ctx_id, uint64_t pool_size);
 	bool HttpTerm(Id http_ctx_id);
@@ -373,6 +375,23 @@ bool Network::SslValid(Id ssl_ctx_id) {
 
 	return ssl_ctx_id.GetType() == Id::Type::Ssl && ssl_ctx_id.GetId() >= 0 &&
 	       ssl_ctx_id.GetId() < SSL_MAX && m_ssl[ssl_ctx_id.GetId()].used;
+}
+
+int Network::SslGetMemoryPoolStats(Id ssl_ctx_id, Net::NetMemoryPoolStats* stats) {
+	if (stats == nullptr) {
+		return SSL_ERROR_INVALID_VALUE;
+	}
+	*stats = {};
+
+	Common::LockGuard lock(m_mutex);
+
+	if (!SslValid(ssl_ctx_id)) {
+		return SSL_ERROR_INVALID_ID;
+	}
+
+	// Nothing allocates from the pool.
+	stats->pool_size = m_ssl[ssl_ctx_id.GetId()].size;
+	return OK;
 }
 
 Network::Id Network::HttpInit(int memid, Id ssl_ctx_id, uint64_t pool_size) {
@@ -1106,6 +1125,8 @@ static int ConvertSocketOptionName(int level, int option) {
 		}
 	} else if (level == 6 && option == 1) {
 		return TCP_NODELAY;
+	} else if (level == 41 && option == 27) {
+		return IPV6_V6ONLY;
 	}
 #if defined(_WIN32)
 	return option;
@@ -1195,6 +1216,21 @@ static int ConvertGuestSockaddr(const void* addr, uint32_t addrlen, sockaddr_sto
 	std::memcpy(&in->sin_addr, bytes + 4, sizeof(in->sin_addr));
 	*out_len = sizeof(sockaddr_in);
 	return 0;
+}
+
+// KYTY_NET_OFFLINE_ISOLATE=1 (read once at the first check; unset or anything else: off): while the configuration says
+// the network is not connected, DNS lookups other than localhost fail with ENETDOWN, a wildcard bind is narrowed to
+// 127.0.0.1, other non-loopback binds fail with ENETDOWN, non-loopback connect / send / sendto fail with ENETUNREACH,
+// and the host's network information is reported empty (Teo, KytyPS5-Native 7fac0a29). Unset: none of this, as before.
+static bool OfflineIsolated() {
+	static const bool isolate = [] {
+		const char* v = std::getenv("KYTY_NET_OFFLINE_ISOLATE");
+		// MERGE, owner to decide: this branch isolated whenever the network is not connected (no switch); etisare/dev
+		// made it opt-in (=1 only). Kept provisionally: unset isolates as before here, =0 turns it off. For etisare/dev's
+		// default: return v != nullptr && v[0] == '1';
+		return v == nullptr || v[0] != '0';
+	}();
+	return isolate && !Config::IsNetworkConnected();
 }
 
 static bool IsLoopbackHostAddr(const sockaddr_storage& addr) {
@@ -1545,7 +1581,7 @@ int KYTY_SYSV_ABI NetResolverStartNtoaMultipleRecords(int rid, const char* hostn
 		return OK;
 	}
 
-	if (!Config::IsNetworkConnected()) {
+	if (OfflineIsolated()) {
 		if (IsLocalhostName(hostname)) {
 			const uint32_t loopback = htonl(INADDR_LOOPBACK);
 			std::memcpy(&info->addrs[0].addr, &loopback, sizeof(info->addrs[0].addr));
@@ -2019,7 +2055,7 @@ int KYTY_SYSV_ABI Bind(int s, const void* addr, uint32_t addrlen) {
 		return -1;
 	}
 
-	if (!Config::IsNetworkConnected() && !IsLoopbackHostAddr(host_addr)) {
+	if (OfflineIsolated() && !IsLoopbackHostAddr(host_addr)) {
 		if (IsAnyHostAddr(host_addr)) {
 			auto* in            = reinterpret_cast<sockaddr_in*>(&host_addr);
 			in->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -2120,7 +2156,7 @@ int KYTY_SYSV_ABI Connect(int s, const void* addr, uint32_t addrlen) {
 		return -1;
 	}
 
-	if (!Config::IsNetworkConnected() && !IsLoopbackHostAddr(host_addr)) {
+	if (OfflineIsolated() && !IsLoopbackHostAddr(host_addr)) {
 		LOGF("\t blocked non-loopback connect while offline\n");
 		return SetGuestSocketError(Posix::POSIX_ENETUNREACH);
 	}
@@ -2251,6 +2287,46 @@ int KYTY_SYSV_ABI Getsockname(int s, void* addr, uint32_t* addrlen) {
 		std::memcpy(static_cast<uint8_t*>(addr) + 8, &state.p2p->virtual_port, sizeof(uint16_t));
 	}
 	return result;
+}
+
+int KYTY_SYSV_ABI Getpeername(int s, void* addr, uint32_t* addrlen) {
+	PRINT_NAME();
+
+	LOGF("\t s       = %d\n"
+	     "\t addr    = 0x%016" PRIx64 "\n"
+	     "\t addrlen = 0x%016" PRIx64 "\n",
+	     s, reinterpret_cast<uint64_t>(addr), reinterpret_cast<uint64_t>(addrlen));
+
+	NativeSocket socket = INVALID_NATIVE_SOCKET;
+	if (!GetSocketBackend(s, &socket)) {
+		return -1;
+	}
+	if (addrlen == nullptr) {
+		return SetGuestSocketError(Posix::POSIX_EFAULT);
+	}
+
+	sockaddr_storage host_addr {};
+	SocketLength     host_addrlen = sizeof(host_addr);
+	if (::getpeername(socket, reinterpret_cast<sockaddr*>(&host_addr), &host_addrlen) != 0) {
+		return SetHostSocketError();
+	}
+
+	// Like FreeBSD, copy out at most the caller's capacity and write back the truncated length.
+	uint8_t  guest_addr[16] = {};
+	uint32_t guest_addrlen  = sizeof(guest_addr);
+	if (ConvertHostSockaddr(&host_addr, host_addrlen, guest_addr, &guest_addrlen) != 0) {
+		return -1;
+	}
+
+	const uint32_t len = std::min<uint32_t>(*addrlen, guest_addrlen);
+	if (len != 0) {
+		if (addr == nullptr) {
+			return SetGuestSocketError(Posix::POSIX_EFAULT);
+		}
+		std::memcpy(addr, guest_addr, len);
+	}
+	*addrlen = len;
+	return 0;
 }
 
 int KYTY_SYSV_ABI Getsockopt(int s, int level, int optname, void* optval, uint32_t* optlen) {
@@ -2465,7 +2541,7 @@ int64_t KYTY_SYSV_ABI Sendto(int s, const void* buf, uint64_t len, int flags, co
 	    std::min<uint64_t>(len, std::numeric_limits<SocketIoLength>::max()));
 	int64_t result = 0;
 	if (addr == nullptr) {
-		if (!Config::IsNetworkConnected() && !IsSocketPeerLoopback(socket)) {
+		if (OfflineIsolated() && !IsSocketPeerLoopback(socket)) {
 			LOGF("\t blocked non-loopback send while offline\n");
 			return SetGuestSocketError(Posix::POSIX_ENETUNREACH);
 		}
@@ -2476,7 +2552,7 @@ int64_t KYTY_SYSV_ABI Sendto(int s, const void* buf, uint64_t len, int flags, co
 		if (ConvertGuestSockaddr(addr, addrlen, &host_addr, &host_addrlen) != 0) {
 			return -1;
 		}
-		if (!Config::IsNetworkConnected() && !IsLoopbackHostAddr(host_addr)) {
+		if (OfflineIsolated() && !IsLoopbackHostAddr(host_addr)) {
 			LOGF("\t blocked non-loopback sendto while offline\n");
 			return SetGuestSocketError(Posix::POSIX_ENETUNREACH);
 		}
@@ -2900,6 +2976,13 @@ int KYTY_SYSV_ABI SslFreeCaCerts(int ssl_ctx_id, void* ca_certs) {
 	certs->pool          = nullptr;
 
 	return OK;
+}
+
+int KYTY_SYSV_ABI SslGetMemoryPoolStats(int ssl_ctx_id, Net::NetMemoryPoolStats* stats) {
+	PRINT_NAME();
+
+	EXIT_IF(g_net == nullptr);
+	return g_net->SslGetMemoryPoolStats(Network::Id(ssl_ctx_id), stats);
 }
 
 } // namespace Ssl
@@ -3779,7 +3862,7 @@ static void CopyIpv4Netmask(char* dst, size_t dst_size, uint8_t prefix_len) {
 
 static HostNetworkInfo QueryHostNetworkInfo() {
 	HostNetworkInfo info;
-	if (!Config::IsNetworkConnected()) {
+	if (Net::OfflineIsolated()) {
 		return info;
 	}
 #if defined(_WIN32)

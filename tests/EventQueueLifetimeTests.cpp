@@ -11,6 +11,11 @@
 #include <thread>
 #include <vector>
 
+namespace Libs::Graphics::NativeGpu {
+bool WwatchArmed() { return false; }
+void WwatchPick(uint64_t /*ident*/, uint64_t /*data*/, uint32_t /*fflags*/) {}
+} // namespace Libs::Graphics::NativeGpu
+
 namespace {
 
 namespace EventQueue = Libs::LibKernel::EventQueue;
@@ -66,6 +71,40 @@ void TestLevelUserEventDelivery() {
 	Check(EventQueue::KernelWaitEqueue(queue, events, 16, &out, &timeout) == KERNEL_ERROR_ETIMEDOUT,
 	      "retriggered edge clears after delivery");
 	Check(EventQueue::KernelDeleteEqueue(queue) == OK, "delete user event queue");
+}
+
+// Needs KYTY_EQUEUE_WAKE_ALL=1 (ctest event_queue_lifetime_wake_all): by default one trigger wakes
+// one waiter, and the other blocks without a timeout.
+void TestLevelEventWakesEveryWaiter() {
+	if (const char* v = std::getenv("KYTY_EQUEUE_WAKE_ALL"); v == nullptr || v[0] != '1') {
+		std::fprintf(stderr, "EventQueueLifetimeTests: skipped TestLevelEventWakesEveryWaiter "
+		                     "(KYTY_EQUEUE_WAKE_ALL unset)\n");
+		return;
+	}
+	EventQueue::KernelEqueue queue = EventQueue::KERNEL_EQUEUE_INVALID;
+	Check(EventQueue::KernelCreateEqueue(&queue, "level-waiters") == OK &&
+	          EventQueue::KernelAddUserEvent(queue, 1) == OK,
+	      "create a queue with a level user event");
+	std::atomic<int> woken {0};
+	auto             wait = [&] {
+		EventQueue::KernelEvent event {};
+		int                     out = 0;
+		if (EventQueue::KernelWaitEqueue(queue, &event, 1, &out, nullptr) == OK && out == 1) {
+			woken++;
+		}
+	};
+	std::thread first(wait);
+	std::thread second(wait);
+	std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	Check(EventQueue::KernelTriggerUserEvent(queue, 1, nullptr) == OK, "trigger the level event");
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+	while (woken < 2 && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::yield();
+	}
+	Check(woken == 2, "one trigger of a level event wakes every waiter");
+	first.join();
+	second.join();
+	Check(EventQueue::KernelDeleteEqueue(queue) == OK, "delete the level-waiters queue");
 }
 
 void TestPeriodicTimerEvents() {
@@ -544,6 +583,7 @@ void TestConcurrentDelete() {
 
 int main() {
 	TestLevelUserEventDelivery();
+	TestLevelEventWakesEveryWaiter();
 	TestPeriodicTimerEvents();
 	TestDuplicateAddPreservesEventState();
 	TestCallbackStateOutlivesPort();

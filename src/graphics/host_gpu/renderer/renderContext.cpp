@@ -3,6 +3,7 @@
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "graphics/guest_gpu/graphicsRun.h"
+#include "graphics/host_gpu/renderer/sync.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/presentation/videoOut.h"
 #include "kernel/memory.h"
@@ -285,6 +286,14 @@ void RenderContext::DeleteInterruptEq(LibKernel::EventQueue::KernelEqueue eq, in
 	m_interrupt_eqs.erase(it);
 }
 
+bool AgcEventDataPacked() {
+	static const bool packed = [] {
+		const char* v = std::getenv("KYTY_AGC_EVENT_DATA_PACKED");
+		return v != nullptr && v[0] == '1';
+	}();
+	return packed;
+}
+
 // Every guest end-of-pipe interrupt, from Kyty's command processor or the native tracker, passes the
 // PS5 kernel's dispatch here first. A context with bit 27 set belongs to the kernel: an EOP flip's
 // (sceVideoOutSubmitEopFlip) submits that flip, and any other kernel-internal one is not the title's
@@ -307,11 +316,26 @@ void RenderContext::TriggerInterrupt(int event_id, uint32_t context_id) {
 		}
 	}
 
+	const bool watch = NativeGpu::WwatchArmed();
+	if (watch && registrations.empty()) {
+		NativeGpu::WwatchIrq(event_id, context_id, 0, 0, -1);
+	}
+	// KYTY_AGC_EVENT_DATA_PACKED=1: the event data is (context_id << 16) | event_id (upstream 8adeaa1e);
+	// unset: the bare context id, as before. Every registration here has registration.event_id == event_id.
+	const bool packed = AgcEventDataPacked();
 	for (const auto& registration: registrations) {
+		if (watch) {
+			(void)Sync::TakeInterruptMerge(); // forget an earlier trigger's
+		}
+		auto* data = packed ? reinterpret_cast<void*>((static_cast<uintptr_t>(context_id) << 16u) |
+		                                              static_cast<uintptr_t>(registration.event_id))
+		                    : reinterpret_cast<void*>(static_cast<uintptr_t>(context_id));
 		const auto result = LibKernel::EventQueue::KernelTriggerEvent(
 		    registration.eq, static_cast<uintptr_t>(registration.event_id),
-		    LibKernel::EventQueue::KERNEL_EVFILT_GRAPHICS,
-		    reinterpret_cast<void*>(static_cast<uintptr_t>(context_id)));
+		    LibKernel::EventQueue::KERNEL_EVFILT_GRAPHICS, data);
+		if (watch) {
+			NativeGpu::WwatchIrq(event_id, context_id, static_cast<uint32_t>(registrations.size()), result, Sync::TakeInterruptMerge());
+		}
 		if (result == LibKernel::KERNEL_ERROR_EBADF || result == LibKernel::KERNEL_ERROR_ENOENT) {
 			DeleteInterruptEq(registration.eq, registration.event_id);
 			continue;

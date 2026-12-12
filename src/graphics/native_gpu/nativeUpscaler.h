@@ -41,7 +41,10 @@ inline constexpr uint32_t kTouchedSh[] = {0x204u, 0x205u, 0x206u, 0x207u, 0x208u
                                           0x212u, 0x213u, 0x228u, 0x240u, 0x241u, 0x242u, 0x243u, 0x244u, 0x245u};
 
 // ---- User settings (in-game menu "Upscaling"), live and persisted per title in _Upscaling/<title>.json ----
-enum class UpscalerKind : int { Game = 0, Hlx = 1, HlxDlss = 2, Count }; // Hlx = HLX FSR 4, HlxDlss = HLX DLSS Model E
+// Hlx = HLX FSR 4, HlxDlss = HLX DLSS Model E (the Wine helper); Fsr3 = FidelityFX FSR 3.1 in this process (nativeFsr3.h);
+// HlxFull = HLX FSR 4 Full (HelixSR's full FSR 4.1.2 network: the same helper and wire as Hlx, its own DLL from the
+// release's HelixSR Scaler folder, dlls/hlx-full/). Appended, so the values of the others stay.
+enum class UpscalerKind : int { Game = 0, Hlx = 1, HlxDlss = 2, Fsr3 = 3, HlxFull = 4, Count };
 enum class Preset : int { Dynamic = 0, Dlaa, UltraQuality, Quality, Balanced, Performance, UltraPerformance, Custom, Count };
 // Render levels: 128x72 steps from 3840x2160. 0..15 are the title's own table (down to 1920x1080); 16..24 continue
 // the same steps below it (1792x1008 .. 768x432) through level 15's entry.
@@ -51,14 +54,38 @@ struct Settings {
 	Preset       preset   = Preset::Dynamic;
 	int          level    = -1; // -1: the title's own dynamic resolution
 	int          output_h = 0;  // HLX's output resolution: 1800 (3200x1800) or 1440 (2560x1440); 0 the title's (4K)
+	// FSR 3.1 (Kyty)'s RCAS sharpening in tenths: 0 off, 1..10 = 0.1..1.0; -1 what the title passes its own upscaler (a
+	// TAA title: none). Per game (the menu file), live.
+	int          sharpness = -1;
 };
 // True when the running executable is the one its title profile describes (checked in guest memory).
 bool                          TitleSupported();
+// The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: ApplyLevel).
+bool                          RenderTableMapped();
+// The Home menu's Render resolution rows on a mapped table (loader/renderResolution.h; KYTY_RENDER_RESOLUTION at start).
+// The level override applies at the 4K output only, once the title's FSR3 hook has run; the game clamps it to the
+// best level its current graphics mode allows. Scale needs that best level: a probe asks for level 0 for a few frames
+// and reads back the size the game takes (at start, at a Scale choice, and from RenderResolutionReprobe).
+struct RenderResolutionInfo {
+	int  kind = 0, value = 0;          // the choice in effect (RenderResolution::Kind, its value)
+	int  mode_best_h = 0;              // the current mode's best height as last seen (a probe, or its clamp); 0 unknown
+	int  game_lo_h = 0, game_hi_h = 0; // heights the game chose itself lately (no override); 0 unknown
+	int  now_h = 0;                    // the render height now; 0 unknown
+	bool probing = false;
+};
+RenderResolutionInfo          RenderResolutionState();
+// `now`: apply it now and make it the choice in effect (the game's own FSR3 at the 4K output: the level override alone
+// changes, no helper restarts); otherwise only logged (the menu file has it for the next start).
+void                          RenderResolutionSet(int kind, int value, bool now);
+void                          RenderResolutionReprobe(); // Scale in effect: find the mode's best level again
 Settings                      CurrentSettings();
 void                          ApplySettings(const Settings& s);
 const char*                   PresetName(Preset p);
 const char*                   UpscalerName(UpscalerKind u);
-int                           PresetLevel(Preset p); // -1 dynamic; relative to the current upscaler's output
+// Whether the upscaler's files are on this PC: false for HlxFull without dlls/hlx-full (a HelixSR release without it),
+// true for the others (their own checks: HLX DLSS's one-time setup, the status line).
+bool                          UpscalerAvailable(UpscalerKind u);
+int                         PresetLevel(Preset p); // -1 dynamic; relative to the current upscaler's output
 std::pair<uint32_t, uint32_t> LevelSize(int level);   // internal resolution of a level
 std::pair<uint32_t, uint32_t> OutputSize();           // the title's output (its FSR3's)
 // The upscaler's own output: HLX's output resolution setting with a fixed preset at 4K output (then scaled into
@@ -106,6 +133,12 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 bool SkipFsr3Dispatch(uint64_t packet);
 // From the label tracker once the boundary EOP has passed (`reached`) or was abandoned (drain/stop).
 void GpuComplete(uint64_t id, bool reached);
+// KYTY_HLX_EARLY_START (with KYTY_HLX_PRERECORD; dmorazasanchez's): whether the shadow notes which CS holds each boundary
+// (EarlyStartWanted), whether a boundary is gated (its rest held for HLX), and the fence of the CS that holds boundary
+// `id` as a sync_file, or -1 (BoundarySubmitted takes the fd in either case).
+bool EarlyStartWanted();
+bool BoundaryGated(uint64_t id);
+void BoundarySubmitted(uint64_t id, int fence_fd);
 // KYTY_NATIVE_UPSCALER_STALL=1 (diagnostic): where the translator writes the GPU clock at a gated boundary's end
 // (`which` 0) and where the frame resumes after the gate (1), to measure the whole stall; 0 when off.
 uint64_t StallStampAddr(uint64_t id, unsigned which);
@@ -123,6 +156,10 @@ enum class FrameGenMode : int { Off = 0, Fsr3 = 1, Fsr3Dynamic = 2, Count };
 // set from its flip until the generator has read it: 4 recycled a set still waiting for its flip every other frame.
 constexpr int kFgSets = 6;
 FrameGenMode FrameGen();
+// Frame generation can have a HUD-less frame: the title's profile names its UI composite (taa.hudless). Without one
+// the guide buffer has no HUD-less slots and FgTake never sets FgFrame::hudless_ok, so the presenter needs no HUD-less
+// images.
+bool         FgHasHudless();
 // FidelityFX frame interpolation context flags for the title's depth: bit 0 inverted, bit 1 infinite far plane
 // (FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INVERTED / _INFINITE). Yotei: inverted, finite; a TAA profile: from its HLX
 // depth flags (Demon's Souls: inverted, infinite).

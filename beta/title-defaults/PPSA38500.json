@@ -4,6 +4,7 @@
   "present": "Fifo",
   "nativeRt": "1",
   "env": {
+    "KYTY_LIVE_RENDER_SCALE": "menu",
     "KYTY_DIRECT_MEMORY_MB": "12800",
     "KYTY_NATIVE_GPU_VA_EXPLICIT": "1",
     "KYTY_NATIVE_GPU_VA_DEFER": "1",
@@ -26,6 +27,7 @@
     "KYTY_NATIVE_GPU_STREAM_LIVE_FLUSH": "2",
     "KYTY_UPSCALER_KEEP_TAA_HASHES": "1",
     "KYTY_AMM_FAST_RESERVE": "1",
+    "KYTY_AMM_WINMAP": "1",
     "KYTY_STEAM_GRIP_SPEAKER": "1",
     "KYTY_STEAM_GRIP_SPEAKER_GAIN": "1.5"
   },

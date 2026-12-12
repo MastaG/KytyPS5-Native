@@ -21,9 +21,11 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <bit>
+#include <cerrno>
 #include <chrono>
+#include <cinttypes>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -32,8 +34,14 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
+#include <thread>
 #include <vector>
+
+#if defined(_M_X64) || defined(__x86_64__)
+#include <immintrin.h>
+#endif
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 #include <windows.h> // IWYU pragma: keep
@@ -301,6 +309,221 @@ struct AmmPhase {
         window = Clock::now();
     }
 };
+
+// KYTY_AMM_TRACE_FILE=<path> (logging only; unset = off, and then each emit point costs one load of g_amm_trace_on and a
+// branch): the direct-memory views mapped into and unmapped from the AMM window (kExtendedMemoryBase, 512 GiB), written
+// as a trace that tools/bc250-ammbench replays. One line per event, hex, the last column the time in microseconds
+// since the file was opened (monotonic clock):
+//   M va size dmem t_us    a host view of direct memory mapped at va (MapDirectMemory: one per contiguous piece)
+//   U va size t_us         a direct view unmapped (UnmapMemoryOwner). A map over mapped addresses replaces them
+//                          atomically and writes no U line.
+//   B commands t_us        a command buffer with AMM map commands completed (libAmpr CommandEngine::Complete)
+//   # pool dmem size t_us  direct memory given to the automatic (AMM) pool
+// Bounded by KYTY_AMM_TRACE_MAX_LINES (default 4000000, 1000..50000000): at the bound "# truncated" is written and the
+// trace stops. The file has a 1 MiB stdio buffer that a thread flushes once a second, so a killed game loses at most
+// the last second. No allocation per line.
+std::atomic<bool> g_amm_trace_on {false};
+
+namespace AmmTrace {
+
+struct State {
+	std::mutex                            mutex;
+	std::condition_variable               wake;
+	std::thread                           flusher;
+	std::FILE*                            file      = nullptr;
+	char*                                 buffer    = nullptr;
+	uint64_t                              lines     = 0;
+	uint64_t                              max_lines = 0;
+	std::chrono::steady_clock::time_point start;
+	bool                                  dirty = false;
+	bool                                  stop  = false;
+};
+
+static constexpr size_t   kBufferSize      = 1u << 20;
+static std::atomic<bool>  g_used {false}; // a trace was opened at some point in this process
+
+// Never destroyed: the flusher thread and the exit handler may use it while the process ends.
+static State& S() {
+	static State* const s = new State;
+	return *s;
+}
+
+// The caller holds the mutex.
+static void FinishLocked(State& s) {
+	g_amm_trace_on.store(false, std::memory_order_relaxed);
+	if (s.file != nullptr) {
+		std::fclose(s.file);
+		s.file = nullptr;
+	}
+	s.dirty = false;
+}
+
+static void FlusherMain(State* s) {
+	std::unique_lock lock(s->mutex);
+	while (!s->stop) {
+		if (s->file == nullptr) {
+			s->wake.wait(lock, [s] { return s->stop || s->file != nullptr; });
+			continue;
+		}
+		s->wake.wait_for(lock, std::chrono::seconds(1));
+		if (s->file != nullptr && s->dirty) {
+			std::fflush(s->file);
+			s->dirty = false;
+		}
+	}
+}
+
+// At a clean exit and at Shutdown. Never waits: a thread that exits while another one writes a line leaves the rest
+// to the last flush of the flusher (at most a second old).
+static void Flush() {
+	if (!g_used.load(std::memory_order_relaxed)) {
+		return;
+	}
+	State& s = S();
+	if (s.mutex.try_lock()) {
+		if (s.file != nullptr) {
+			std::fflush(s.file);
+			s.dirty = false;
+		}
+		s.mutex.unlock();
+	}
+}
+
+[[gnu::noinline]] static void Line(char kind, uint64_t a, uint64_t b, uint64_t c) {
+	State&          s = S();
+	std::lock_guard lock(s.mutex);
+	if (s.file == nullptr) {
+		return;
+	}
+	const auto t_us = static_cast<unsigned long long>(
+	    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - s.start).count());
+	const auto x = static_cast<unsigned long long>(a), y = static_cast<unsigned long long>(b), z = static_cast<unsigned long long>(c);
+	switch (kind) {
+		case 'M': std::fprintf(s.file, "M 0x%llx 0x%llx 0x%llx %llu\n", x, y, z, t_us); break;
+		case 'U': std::fprintf(s.file, "U 0x%llx 0x%llx %llu\n", x, y, t_us); break;
+		case 'B': std::fprintf(s.file, "B %llu %llu\n", x, t_us); break;
+		default: std::fprintf(s.file, "# pool 0x%llx 0x%llx %llu\n", x, y, t_us); break;
+	}
+	s.dirty = true;
+	if (++s.lines >= s.max_lines) {
+		std::fputs("# truncated\n", s.file);
+		FinishLocked(s);
+	}
+}
+
+static inline bool InWindow(uint64_t va, uint64_t size) {
+	return va >= kExtendedMemoryBase && va - kExtendedMemoryBase < kExtendedMemorySize &&
+	       size <= kExtendedMemoryBase + kExtendedMemorySize - va;
+}
+static inline void Map(uint64_t va, uint64_t size, uint64_t dmem) {
+	if (g_amm_trace_on.load(std::memory_order_relaxed)) [[unlikely]] {
+		if (InWindow(va, size)) {
+			Line('M', va, size, dmem);
+		}
+	}
+}
+static inline void Unmap(uint64_t va, uint64_t size) {
+	if (g_amm_trace_on.load(std::memory_order_relaxed)) [[unlikely]] {
+		if (InWindow(va, size)) {
+			Line('U', va, size, 0);
+		}
+	}
+}
+static inline void Pool(uint64_t dmem, uint64_t size) {
+	if (g_amm_trace_on.load(std::memory_order_relaxed)) [[unlikely]] {
+		Line('P', dmem, size, 0);
+	}
+}
+
+} // namespace AmmTrace
+
+void AmmTraceClose() {
+	if (!AmmTrace::g_used.load(std::memory_order_relaxed)) {
+		return;
+	}
+	AmmTrace::State& s = AmmTrace::S();
+	std::thread      flusher;
+	{
+		std::lock_guard lock(s.mutex);
+		AmmTrace::FinishLocked(s);
+		s.stop  = true;
+		flusher = std::move(s.flusher);
+	}
+	s.wake.notify_all();
+	if (flusher.joinable()) {
+		flusher.join();
+	}
+}
+
+bool AmmTraceOpen(const char* path, uint64_t max_lines) {
+	AmmTraceClose();
+	if (path == nullptr || path[0] == '\0') {
+		return false;
+	}
+	AmmTrace::State& s = AmmTrace::S();
+	std::lock_guard  lock(s.mutex);
+	std::FILE*       f = std::fopen(path, "w");
+	if (f == nullptr) {
+		std::fprintf(stderr, "amm trace: cannot open %s: %s (KYTY_AMM_TRACE_FILE); no trace\n", path, std::strerror(errno));
+		return false;
+	}
+	if (s.buffer == nullptr) {
+		s.buffer = static_cast<char*>(std::malloc(AmmTrace::kBufferSize));
+	}
+	if (s.buffer != nullptr) {
+		std::setvbuf(f, s.buffer, _IOFBF, AmmTrace::kBufferSize);
+	}
+	s.file      = f;
+	s.lines     = 0;
+	s.max_lines = std::clamp<uint64_t>(max_lines, 1000, 50'000'000);
+	s.start     = std::chrono::steady_clock::now();
+	s.dirty     = true;
+	s.stop      = false;
+	std::fprintf(f,
+	             "# kyty amm trace v1: M va size dmem t_us | U va size t_us | B commands t_us | # pool dmem size t_us; hex, t_us = "
+	             "microseconds since this line (monotonic); amm_window 0x%llx 0x%llx; max_lines %llu\n",
+	             static_cast<unsigned long long>(kExtendedMemoryBase), static_cast<unsigned long long>(kExtendedMemorySize),
+	             static_cast<unsigned long long>(s.max_lines));
+	if (!s.flusher.joinable()) {
+		s.flusher = std::thread(AmmTrace::FlusherMain, &s);
+	}
+	s.wake.notify_all();
+	if (!AmmTrace::g_used.exchange(true, std::memory_order_relaxed)) {
+		std::atexit(AmmTrace::Flush);
+	}
+	g_amm_trace_on.store(true, std::memory_order_relaxed);
+	std::fprintf(stderr, "amm trace: writing %s, at most %llu lines (KYTY_AMM_TRACE_FILE)\n", path,
+	             static_cast<unsigned long long>(s.max_lines));
+	return true;
+}
+
+void AmmTraceBatchEnd(uint64_t commands) {
+	if (g_amm_trace_on.load(std::memory_order_relaxed)) [[unlikely]] {
+		AmmTrace::Line('B', commands, 0, 0);
+	}
+}
+
+// Once per process: Initialize can run again after a Shutdown, and the trace goes on across it.
+static void AmmTraceOpenFromEnv() {
+	static bool done = false;
+	if (done) {
+		return;
+	}
+	done             = true;
+	const char* path = std::getenv("KYTY_AMM_TRACE_FILE");
+	if (path == nullptr || path[0] == '\0') {
+		return;
+	}
+	uint64_t max_lines = 4'000'000;
+	if (const char* v = std::getenv("KYTY_AMM_TRACE_MAX_LINES"); v != nullptr && v[0] != '\0') {
+		char*                    end = nullptr;
+		const unsigned long long n   = std::strtoull(v, &end, 10);
+		if (end != v) {
+			max_lines = n;
+		}
+	}
+	AmmTraceOpen(path, max_lines);
+}
 
 #include "memoryAddressSpace.inc"
 
@@ -1037,6 +1260,11 @@ void InstallGpuResources(Graphics::RenderContext* resources) noexcept {
 
 bool HandleGpuFault(Graphics::PageFaultAccess access, uint64_t fault_vaddr) noexcept {
 #if KYTY_GEM_BACKING_SUPPORTED
+	// KYTY_AMM_WINMAP: an access to a window whose CPU side changed under it (queued ops, or the window giving its CPU
+	// side up) is retried.
+	if (auto* gem = GetGemBacking(); gem != nullptr && gem->WinFaultRetry(fault_vaddr)) {
+		return true;
+	}
 	// The native GPU backend write-protects a block of direct memory while it moves the block into a
 	// GPU buffer; a write that hit it is retried once the move is done.
 	if (access == Graphics::PageFaultAccess::Write && Libs::Graphics::NativeGpu::GemBacking::WaitIfPromoting()) {
@@ -1053,6 +1281,15 @@ Libs::Graphics::NativeGpu::GemBacking* GetGemBacking() {
 	return nullptr;
 #endif
 }
+
+// KYTY_AMM_WINMAP: the window ops a mapping call queues go to the kernel when the thread's outermost scope ends, before
+// the call returns (GemBacking::WinScope; nothing without windows). Opened after the operation lock and after any
+// DeferVaSync, so it closes first.
+#if KYTY_GEM_BACKING_SUPPORTED
+#define KYTY_AMM_WIN_SCOPE() const Libs::Graphics::NativeGpu::GemBacking::WinScope amm_win_scope_(GetGemBacking())
+#else
+#define KYTY_AMM_WIN_SCOPE() static_cast<void>(0)
+#endif
 
 uint8_t* GuestAliasSpan(uint64_t vaddr, uint64_t size, uint64_t* n) {
 	*n = 0;
@@ -1301,6 +1538,33 @@ static void NativeGpuRebindGpuRange(uint64_t vaddr, uint64_t size) {
 }
 #endif
 
+uint64_t WaitForTransientUnmap(uint64_t fault_vaddr) noexcept {
+	return TransientUnmapRetryOn() ? TransientUnmapWindows::Wait(fault_vaddr) : 0;
+}
+
+bool RetryTransientUnmapFault(uint64_t fault_vaddr, uint64_t window) noexcept {
+	// A page that keeps faulting after it was mapped again is a real access violation.
+	constexpr uint32_t    MaxRetries  = 16;
+	thread_local uint64_t last_page   = 0;
+	thread_local uint64_t last_window = 0;
+	thread_local uint32_t retries     = 0;
+	const auto            page        = fault_vaddr & ~uint64_t {0x3fff};
+	retries     = (page == last_page && window == last_window ? retries + 1 : 1);
+	last_page   = page;
+	last_window = window;
+	if (retries > MaxRetries) {
+		return false;
+	}
+	static std::atomic<uint32_t> logged {0};
+	if (logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+		std::printf("Memory: retried a guest access to 0x%016" PRIx64
+		            " made while its mapping was being replaced\n",
+		            fault_vaddr);
+		std::fflush(stdout);
+	}
+	return true;
+}
+
 struct PrtAperture {
 	uint64_t address = 0;
 	uint64_t size    = 0;
@@ -1422,9 +1686,11 @@ void Initialize() {
 	g_virtual_ranges      = std::make_unique<VirtualRanges>();
 	EXIT_IF(!g_guest_address_space->SelfTest());
 	EXIT_IF(!SelfTestSub64SharedPlaceholderAlias());
+	AmmTraceOpenFromEnv();
 }
 
 void Shutdown() {
+	AmmTrace::Flush();
 	g_pooled_memory.reset();
 	g_flexible_memory.reset();
 	g_physical_memory.reset();
@@ -1649,12 +1915,23 @@ void PhysicalMemory::ClearEmptyBlockMarks(uint64_t start, uint64_t size) {
 	}
 }
 
+// Live (common/liveFlags.h): KYTY_AMM_RESIDENT_PACK switches the resident packing for the next placements while a game
+// runs; =0 brings back best fit inside one block. Both readers below ask it, so a change takes effect on the next map
+// whichever way KYTY_AMM_FAST_RESERVE sends it.
+// MERGE, owner to decide: on by default as on this branch so far; etisare/dev has it off by default (default 0, "=1 opts
+// in until it is measured on the box").
+static bool AutomaticResidentPackOn() {
+	static const Common::Live::Int flag("KYTY_AMM_RESIDENT_PACK", 1);
+	return flag.Get() != 0;
+}
+
 // The pool's pages for one AMM map, in as few contiguous pieces as the free list allows: each piece is a host mapping
 // and a GPU page-table update of its own (the PS5 maps any pages with one page-table write, so its pieces cost nothing).
-// With GEM backing (#61, KYTY_AMM_RESIDENT_PACK, default on): already-resident blocks first, at the lowest block indices
-// (inside one resident block -> across resident blocks -> scattered over the largest resident holes, at most
-// KYTY_AMM_MAX_RESIDENT_PIECES pieces -> the lowest range inside one block -> mixed), so the upper AMM blocks drain
-// empty and MaybeDemoteUnusedAutomaticBlocks can give their GTT back instead of the pool climbing for good.
+// With GEM backing (#61, dev c955d5b0; KYTY_AMM_RESIDENT_PACK, live, AutomaticResidentPackOn): already-resident blocks
+// first, at the lowest block indices (inside one resident block -> across resident blocks -> scattered over the largest
+// resident holes, at most KYTY_AMM_MAX_RESIDENT_PIECES pieces -> the lowest range inside one block -> mixed), so the
+// upper AMM blocks drain empty and MaybeDemoteUnusedAutomaticBlocks can give their GTT back instead of the pool climbing
+// for good.
 // KYTY_AMM_RESIDENT_PACK=0: the smallest free range that holds it all, placed so it stays inside one GEM block (16 MiB)
 // where that range allows; otherwise the lowest free addresses first. KYTY_AMM_FIRST_FIT=1 (or the older
 // KYTY_AMM_POOL_FIRST_FIT=1): always the lowest free addresses first.
@@ -1666,9 +1943,10 @@ bool PhysicalMemory::ReserveAutomaticLegacy(uint64_t size, PhysicalRanges* range
 		}
 		return v != nullptr && v[0] == '1';
 	}();
-	// Live (common/liveFlags.h): KYTY_AMM_RESIDENT_PACK=0 brings back best fit inside one block for the next placements.
-	static const Common::Live::Int resident_pack_flag("KYTY_AMM_RESIDENT_PACK", 1);
-	const bool                     resident_pack = resident_pack_flag.Get() != 0;
+	bool resident_pack = AutomaticResidentPackOn();
+#if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
+	resident_pack = resident_pack || g_test_automatic_block_resident != nullptr; // the packing test sets the hook
+#endif
 	static const size_t max_resident_pieces_cfg = [] {
 		const char* v = std::getenv("KYTY_AMM_MAX_RESIDENT_PIECES");
 		if (v != nullptr && v[0] != '\0') {
@@ -2040,10 +2318,16 @@ bool PhysicalMemory::ReserveAutomatic(uint64_t size, PhysicalRanges* ranges) {
 		}
 		return v != nullptr && v[0] == '1';
 	}();
-	static const Common::Live::Int resident_pack_flag("KYTY_AMM_RESIDENT_PACK", 1);
-	const uint64_t                 block = AutomaticBlockSize();
-	uint64_t                       at    = 0;
-	const bool fast = !first_fit && resident_pack_flag.Get() != 0 && AutomaticHasResidencyTracking() && block != 0 &&
+	// KYTY_AMM_RESIDENT_PACK is read as ReserveAutomaticLegacy reads it (AutomaticResidentPackOn, live; on for the
+	// tests' residency hook). With the packing off the legacy code alone places the map, whatever
+	// KYTY_AMM_FAST_RESERVE says.
+	bool resident_pack = AutomaticResidentPackOn();
+#if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
+	resident_pack = resident_pack || g_test_automatic_block_resident != nullptr; // the packing tests set the hook
+#endif
+	const uint64_t block = AutomaticBlockSize();
+	uint64_t       at    = 0;
+	const bool fast = !first_fit && resident_pack && AutomaticHasResidencyTracking() && block != 0 &&
 	                  size != 0 && size <= block && ranges->empty() && FindResidentAutomaticFit(size, block, &at);
 	if (fast && mode == 1) {
 #if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
@@ -2613,6 +2897,10 @@ static int MapFlexibleMemory(void** addr_in_out, size_t len, int prot, int flags
 		EXIT("unknown prot: %d\n", prot);
 	}
 
+	// Guest threads may use a mapping that MAP_FIXED replaces: until the new one is in place,
+	// their faults wait and are retried.
+	std::optional<TransientUnmapWindows::Scope> replacing;
+
 	auto     in_addr         = reinterpret_cast<uint64_t>(*addr_in_out);
 	uint64_t out_addr        = 0;
 	bool     reserved_target = false;
@@ -2626,6 +2914,9 @@ static int MapFlexibleMemory(void** addr_in_out, size_t len, int prot, int flags
 			return KERNEL_ERROR_ENOMEM;
 		}
 		if (!IsReservedSpan(in_addr, len)) {
+			if (TransientUnmapRetryOn()) {
+				replacing.emplace(in_addr, in_addr + len);
+			}
 			const int result = ReplaceFixedRangeWithReserved(in_addr, len);
 			if (result != OK) {
 				return result;
@@ -2860,6 +3151,9 @@ static void UnmapMemoryOwner(const VirtualRanges::Range& range, bool keep_pool_r
 		     len);
 	}
 
+	if (range.type == VirtualRangeType::Direct) {
+		AmmTrace::Unmap(vaddr, len);
+	}
 	g_virtual_ranges->Remove(vaddr, len);
 	if (range.type == VirtualRangeType::Code || range.type == VirtualRangeType::Runtime) {
 		return;
@@ -2920,13 +3214,23 @@ static void UnmapGpuRanges(const std::vector<VirtualRanges::Range>& ranges) {
     GetGpuResources().UnmapMemoryBatch(runs);
 }
 
-// Demotes unused whole AMM GEM blocks after a cooldown to prevent monotonic GTT growth.
+#if KYTY_GEM_BACKING_SUPPORTED
+// KYTY_AMM_DEMOTE (from dev c955d5b0): unused whole AMM GEM blocks are demoted after a cooldown. Live
+// (common/liveFlags.h): =1 starts and =0 stops demoting free blocks from then on (demoted ones stay demoted).
+// MapAutomaticMemory also asks it so that with the switch off it skips the block residency check and the /proc/meminfo
+// read that only feed the demotion.
+// MERGE, owner to decide: on by default as on this branch so far; etisare/dev has it off by default (default 0).
+static bool AutomaticDemoteEnabled() {
+	static const Common::Live::Int enabled("KYTY_AMM_DEMOTE", 1);
+	return enabled.Get() != 0;
+}
+#endif
+
+// Demotes unused whole AMM GEM blocks after a cooldown to prevent monotonic GTT growth (KYTY_AMM_DEMOTE, live).
 // Caller holds g_memory_operation_mutex (and must NOT hold g_memory_state_mutex).
 static void MaybeDemoteUnusedAutomaticBlocks(bool urgent = false) {
 #if KYTY_GEM_BACKING_SUPPORTED
-	// Live (common/liveFlags.h): KYTY_AMM_DEMOTE=0 stops demoting free blocks from now on (demoted ones stay demoted).
-	static const Common::Live::Int enabled("KYTY_AMM_DEMOTE", 1);
-	if (enabled.Get() == 0 || g_physical_memory == nullptr) {
+	if (!AutomaticDemoteEnabled() || g_physical_memory == nullptr) {
 		return;
 	}
 	auto* gem = GetGemBacking();
@@ -2992,6 +3296,7 @@ static void MaybeDemoteUnusedAutomaticBlocks(bool urgent = false) {
 // state change, then runs the free callbacks.
 template <typename Commit>
 static void UnmapMemoryOwners(const std::vector<VirtualRanges::Range>& ranges, Commit&& commit) {
+	KYTY_AMM_WIN_SCOPE();
 	{ AmmPhase phase("unmap.gpu"); UnmapGpuRanges(ranges); }
 	bool any_direct = false;
 	{
@@ -3064,6 +3369,7 @@ int UnmapAmmMemory(uint64_t vaddr, size_t size) {
     AmmPhase lock_phase("UnmapAmmMemory.operation_lock");
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
     lock_phase.Done();
+	KYTY_AMM_WIN_SCOPE();
 	if (!IsAmmMemoryRange(vaddr, size)) return KERNEL_ERROR_EINVAL;
 
 	// AMM unmap accepts holes, including a completely unmapped range.
@@ -3309,6 +3615,9 @@ int AllocateDirectMemory(int64_t search_start, int64_t search_end, size_t len, s
 
 	*phys_addr_out = static_cast<int64_t>(addr);
 	LogDirectMemory(automatic ? "automatic" : "allocate", addr, len, memory_type, static_cast<int64_t>(len));
+	if (automatic) {
+		AmmTrace::Pool(addr, len);
+	}
 #if KYTY_GEM_BACKING_SUPPORTED
 	if (auto* gem = GetGemBacking(); gem != nullptr) {
 		gem->SetMemoryType(addr, len, memory_type);
@@ -3431,6 +3740,7 @@ static int MapDirectMemory(void** addr, size_t len, int prot, int flags,
 	if (addr == nullptr) {
 		return KERNEL_ERROR_EFAULT;
 	}
+	KYTY_AMM_WIN_SCOPE();
 	constexpr uint64_t PAGE_SIZE              = 0x4000;
 	constexpr int      GUEST_MAP_FIXED        = 0x10;
 	constexpr int      GUEST_MAP_NO_OVERWRITE = 0x80;
@@ -3456,6 +3766,10 @@ static int MapDirectMemory(void** addr, size_t len, int prot, int flags,
 	if (!g_physical_memory->CanMapDirect(static_cast<uint64_t>(direct_memory_start), len)) {
 		return KERNEL_ERROR_ENOMEM;
 	}
+
+	// Guest threads may use a mapping that MAP_FIXED replaces: until the new one is in place,
+	// their faults wait and are retried.
+	std::optional<TransientUnmapWindows::Scope> replacing;
 
 	auto                              in_addr        = reinterpret_cast<uint64_t>(*addr);
 	uint64_t                          target         = 0;
@@ -3492,6 +3806,9 @@ static int MapDirectMemory(void** addr, size_t len, int prot, int flags,
 #endif
 		{
 			if (!IsReservedSpan(in_addr, len)) {
+				if (TransientUnmapRetryOn()) {
+					replacing.emplace(in_addr, in_addr + len);
+				}
 				const int result = ReplaceFixedRangeWithReserved(in_addr, len);
 				if (result != OK) {
 					return result;
@@ -3572,6 +3889,7 @@ static int MapDirectMemory(void** addr, size_t len, int prot, int flags,
 			        : g_virtual_ranges->Add(out_addr, len, direct_memory_start, prot, memory_type,
 			                                VirtualRangeType::Direct, range_name);
 			EXIT_IF(!published);
+			AmmTrace::Map(out_addr, len, static_cast<uint64_t>(direct_memory_start));
 		}
 		// Failing to replace direct views after releasing their physical records is an emulator
 		// fault.
@@ -3655,6 +3973,7 @@ int MapAutomaticMemory(uint64_t vaddr, size_t size, int type, int prot) {
 #if KYTY_GEM_BACKING_SUPPORTED
 	Libs::Graphics::NativeGpu::GemBacking::DeferVaSync defer_va(GetGemBacking());
 #endif
+	KYTY_AMM_WIN_SCOPE();
 	const int result = ReplaceFixedRangeWithReserved(vaddr, size);
 	if (result != OK) {
 		std::lock_guard state(g_memory_state_mutex);
@@ -3669,16 +3988,21 @@ int MapAutomaticMemory(uint64_t vaddr, size_t size, int type, int prot) {
 		// The pool's pages become resident as AMM first maps them, with the allocation's residency (no map budget).
 		if (auto* gem = GetGemBacking(); gem != nullptr && Libs::Graphics::NativeGpu::GemBacking::ResidencyAtAlloc() &&
 		                                 !AutomaticPoolEager()) {
-			const uint64_t block_size = Libs::Graphics::NativeGpu::GemBacking::BlockSize();
-			bool           needs_promote = false;
-			for (uint64_t b = offset / block_size; b <= (offset + length - 1) / block_size; ++b) {
-				if (!gem->IsBlockResident(b)) {
-					needs_promote = true;
-					break;
+			// With KYTY_AMM_DEMOTE=1 (dev c955d5b0), a piece that brings a new block into residency first lets unused
+			// blocks be demoted, urgently when the host has under 2 GiB available. With it off, neither the residency
+			// check nor the /proc/meminfo read is done and the piece is only promoted, as before the switch existed.
+			if (AutomaticDemoteEnabled()) {
+				const uint64_t block_size    = Libs::Graphics::NativeGpu::GemBacking::BlockSize();
+				bool           needs_promote = false;
+				for (uint64_t b = offset / block_size; b <= (offset + length - 1) / block_size; ++b) {
+					if (!gem->IsBlockResident(b)) {
+						needs_promote = true;
+						break;
+					}
 				}
-			}
-			if (needs_promote) {
-				MaybeDemoteUnusedAutomaticBlocks(ReadHostMemAvailableBytesCached() < (uint64_t {2048} << 20u));
+				if (needs_promote) {
+					MaybeDemoteUnusedAutomaticBlocks(ReadHostMemAvailableBytesCached() < (uint64_t {2048} << 20u));
+				}
 			}
 			PromoteDirectMemory(gem, offset, length);
 		}
@@ -4554,6 +4878,7 @@ bool FreeGuestMemory(uint64_t vaddr, uint64_t size) {
 
 // The ABI entry points and batch operations hold g_memory_operation_mutex.
 static int ProtectMemory(const void* addr, size_t len, int prot) {
+	KYTY_AMM_WIN_SCOPE();
 	auto vaddr = reinterpret_cast<uint64_t>(addr);
 
 	LOGF("\t addr = 0x%016" PRIx64 "\n"
@@ -4609,6 +4934,7 @@ int KYTY_SYSV_ABI KernelMprotect(const void* addr, size_t len, int prot) {
 // The direct memory of [vaddr, vaddr + size) takes `type`: its records and, for the GPU, its bytes (the MTYPE of its
 // GPU mapping follows the type). Other committed memory keeps its type.
 static void RetypeMemory(uint64_t vaddr, uint64_t size, int type) {
+	KYTY_AMM_WIN_SCOPE();
 	std::vector<VirtualRanges::Range> ranges;
 	{
 		std::lock_guard state(g_memory_state_mutex);
@@ -4687,6 +5013,7 @@ int ReserveAmmMemory(uint64_t vaddr, size_t size) {
     AmmPhase lock_phase("ReserveAmmMemory.operation_lock");
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
     lock_phase.Done();
+	KYTY_AMM_WIN_SCOPE();
 	if (!IsAmmMemoryRange(vaddr, size)) return KERNEL_ERROR_EINVAL;
 	return ReplaceFixedRangeWithReserved(vaddr, size);
 }
@@ -4704,6 +5031,7 @@ int CommitAmmMemory(uint64_t vaddr, size_t size, int type, int prot) {
 #if KYTY_GEM_BACKING_SUPPORTED
 	Libs::Graphics::NativeGpu::GemBacking::DeferVaSync defer_va(GetGemBacking());
 #endif
+	KYTY_AMM_WIN_SCOPE();
 	auto commit = [&](uint64_t start, uint64_t length) {
 		return length == 0 ? OK : MapAutomaticMemory(start, length, type, prot);
 	};
@@ -4721,11 +5049,78 @@ int CommitAmmMemory(uint64_t vaddr, size_t size, int type, int prot) {
 	return commit(cursor, vaddr + size - cursor);
 }
 
+// Moves a mapped range onto PRT (reserved) addresses; the pages keep their memory type and contents.
+// The new mapping references the pages before the old one releases them, so they do not go back to the pool.
+int RemapIntoPrtMemory(uint64_t prt_vaddr, uint64_t old_vaddr, size_t size, int prot) {
+    AmmPhase lock_phase("RemapIntoPrtMemory.operation_lock");
+	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
+    lock_phase.Done();
+	KYTY_AMM_WIN_SCOPE();
+	if (!IsAmmMemoryRange(prt_vaddr, size) || !IsAmmMemoryRange(old_vaddr, size)) {
+		return KERNEL_ERROR_EINVAL;
+	}
+	if (!IsReservedSpan(prt_vaddr, size)) {
+		return KERNEL_ERROR_EACCES;
+	}
+	std::vector<VirtualRanges::Range> ranges;
+	if (!g_virtual_ranges->QuerySpan(old_vaddr, size, &ranges) ||
+	    std::any_of(ranges.begin(), ranges.end(),
+	                [](const auto& range) { return range.type != VirtualRangeType::Direct; })) {
+		return AMM_ERROR_REGION_NOT_FULLY_MAPPED;
+	}
+	for (const auto& range: ranges) {
+		void* address = reinterpret_cast<void*>(prt_vaddr + (range.start - old_vaddr));
+		EXIT_IF(MapDirectMemory(&address, range.size, prot, 0x10, static_cast<int64_t>(range.offset),
+		                        PRT_PAGE_SIZE, "", range.memory_type) != OK);
+	}
+	UnmapMemoryOwners(ranges, [] {});
+	return OK;
+}
+
+// The AMM record of a remap into PRT, as libkernel writes it (16 bytes).
+int KYTY_SYSV_ABI KernelWriteRemapIntoPrtCommand(uint32_t* record, uint64_t prt_vaddr, uint64_t old_vaddr,
+                                                 uint64_t size, int prot, int prot_mask, uint64_t* record_size) {
+	PRINT_NAME();
+	if (!IsAmmMemoryRange(prt_vaddr, size) || !IsAmmMemoryRange(old_vaddr, size) || (prot & ~0x3f7) != 0 ||
+	    prot_mask != 0x3f3) {
+		return KERNEL_ERROR_EINVAL;
+	}
+	if (record != nullptr) {
+		record[0] = 0x8327u | static_cast<uint32_t>(prot) << 12;
+		record[1] = static_cast<uint32_t>(prt_vaddr >> 14);
+		record[2] = static_cast<uint32_t>(old_vaddr >> 14);
+		record[3] = static_cast<uint32_t>(size >> 14 << 5 | (old_vaddr >> 46 & 3) << 2 | (prt_vaddr >> 46 & 3));
+	}
+	if (record_size != nullptr) {
+		*record_size = 16;
+	}
+	return OK;
+}
+
+// The AMM record of an unmap to PRT (12 bytes; the same words libAmpr's EncodePrtRecord writes for UnmapToPrt).
+int KYTY_SYSV_ABI KernelWriteUnmapToPrtCommand(uint32_t* record, uint64_t vaddr, uint64_t size,
+                                               uint64_t* record_size) {
+	PRINT_NAME();
+	if (!IsAmmMemoryRange(vaddr, size)) {
+		return KERNEL_ERROR_EINVAL;
+	}
+	if (record != nullptr) {
+		record[0] = 0x228u;
+		record[1] = static_cast<uint32_t>(vaddr >> 14);
+		record[2] = static_cast<uint32_t>(size >> 14 << 5 | (vaddr >> 46 & 3));
+	}
+	if (record_size != nullptr) {
+		*record_size = 12;
+	}
+	return OK;
+}
+
 int KYTY_SYSV_ABI KernelBatchMap2(KernelBatchMapEntry* entries, int num_entries,
                                   int* num_entries_out, int flags) {
 	PRINT_NAME();
 
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
+	KYTY_AMM_WIN_SCOPE();
 
 	LOGF("\t entries         = %p\n"
 	     "\t num_entries     = %d\n"

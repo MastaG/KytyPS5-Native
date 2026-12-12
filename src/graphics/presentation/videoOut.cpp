@@ -25,11 +25,13 @@
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/directPresent.h"
+#include "graphics/presentation/postFx.h"
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
 #include "libs/errno.h"
 #include "libs/hmd2.h"
 #include "libs/libs.h"
+#include "loader/graphicsSettings.h"
 #include "loader/systemContent.h"
 
 #include <algorithm>
@@ -242,6 +244,7 @@ struct VideoOutConfig {
 	uint32_t                            slave_count = 0;
 	int                                 flip_rate   = 0;
 	int                                 title_flip_rate = 0; // What the title asked for (VideoOutSetFlipRate).
+	uint32_t                            global_blend_space = 0; // VideoOutSetGlobalBlendSpace; nothing reads it yet
 	uint64_t                            output_mode = VIDEO_OUT_OUTPUT_MODE_DEFAULT;
 	float                               gamma       = 1.0f;
 	uint64_t                            pre_vblanks = 0;
@@ -724,9 +727,43 @@ static bool IsFlipDueLocked(const VideoOutConfig& cfg) {
 	return interval <= 1 || cfg.vblank_status.count - cfg.flip_vblank >= interval;
 }
 
+// Open ports whose title set another output mode than the default one (VideoOutConfigureOutput): what gives a title a
+// configured rate of 119 Hz or more (Vrr::TitleVblankHz).
+static std::atomic<int> g_high_rate_ports {0};
+
+// Under the port's mutex.
+static void SetOutputModeLocked(VideoOutConfig& cfg, uint64_t mode) {
+	const bool was  = cfg.output_mode != VIDEO_OUT_OUTPUT_MODE_DEFAULT;
+	const bool is   = mode != VIDEO_OUT_OUTPUT_MODE_DEFAULT;
+	cfg.output_mode = mode;
+	if (was != is) {
+		g_high_rate_ports.fetch_add(is ? 1 : -1, std::memory_order_relaxed);
+	}
+}
+
+// KYTY_VBLANK_HIGH_RATE=always: every title gets the configured rate, as before; otherwise a configured 119 Hz or more
+// only reaches a title that asked for it.
+static bool HighRateAlways() {
+	static const bool always = [] {
+		const char* v = std::getenv("KYTY_VBLANK_HIGH_RATE");
+		return v != nullptr && std::string_view(v) == "always";
+	}();
+	return always;
+}
+
+// The vblank rate the title gets now (Vrr::TitleVblankHz); it follows the title's output mode as it changes.
+// The output's rate now: the configured one, or without one the display's (Vrr::OutputHz), which follows gamescope.
+static uint32_t OutputHzNow() {
+	return Vrr::OutputHz(Config::GetVblankFrequency(), Config::VblankFrequencyAuto(), Vrr::DisplayHz());
+}
+
+static uint32_t TitleVblankHzNow() {
+	return Vrr::TitleVblankHz(OutputHzNow(), g_high_rate_ports.load(std::memory_order_relaxed) > 0, HighRateAlways());
+}
+
 // The timing of VRR vblanks now: the output mode's period and the display's highest refresh.
 static Vrr::Timing VrrTimingNow() {
-	return Vrr::MakeTiming(Config::GetVblankFrequency(), Vrr::DisplayHz());
+	return Vrr::MakeTiming(TitleVblankHzNow(), Vrr::DisplayHz());
 }
 
 // With VRR the flip rate counts time, not vblanks, which then come with the frames
@@ -1008,7 +1045,7 @@ int VideoOutDriver::Impl::Open(int bus_type, int index) {
 	if (++config.generation == 0) {
 		EXIT("video-out port generation wrapped\n");
 	}
-	config.output_mode               = VIDEO_OUT_OUTPUT_MODE_DEFAULT;
+	SetOutputModeLocked(config, VIDEO_OUT_OUTPUT_MODE_DEFAULT);
 	config.flip_status               = VideoOutFlipStatus();
 	config.flip_status.flipArg       = -1;
 	config.flip_status.currentBuffer = -1;
@@ -1041,6 +1078,7 @@ bool VideoOutDriver::Impl::Close(int handle) {
 			Common::LockGuard config_lock(config.mutex);
 			EXIT_IF(config.slave_count != 0);
 			config.opened = false;
+			SetOutputModeLocked(config, VIDEO_OUT_OUTPUT_MODE_DEFAULT);
 			if (++config.generation == 0) {
 				EXIT("video-out port generation wrapped\n");
 			}
@@ -1194,13 +1232,35 @@ double VideoOutDriver::Impl::VrrWaitForVblank(std::stop_token& token, double las
 }
 
 void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
-	using Clock       = std::chrono::steady_clock;
-	const auto period = Clock::duration(std::chrono::seconds(1)) / Config::GetVblankFrequency();
+	using Clock = std::chrono::steady_clock;
+	uint32_t hz          = 0;
+	uint32_t last_output = 0;
+	auto     period      = Clock::duration {};
 
 	std::chrono::nanoseconds total_wait {};
 	bool                     vrr             = false;
 	double                   vrr_last_vblank = 0;
 	while (!token.stop_requested()) {
+		// The rate follows the title's output mode (TitleVblankHzNow); the VRR path reads it per vblank (VrrTimingNow).
+		const uint32_t output = OutputHzNow();
+		if (const uint32_t hz_now = TitleVblankHzNow(); hz_now != hz || output != last_output) {
+			// Said at every change; not at the start for a rate that was set and is given as it is (as before).
+			const bool automatic = Config::VblankFrequencyAuto();
+			if (hz != 0 || automatic || hz_now != output) {
+				std::fprintf(stderr, "video out: %u vblanks a second (output at %u Hz, %s%s)\n", hz_now, output,
+				             automatic ? "from the display" : "as set",
+				             output < Vrr::HIGH_RATE_HZ ? ""
+				             : HighRateAlways()       ? "; KYTY_VBLANK_HIGH_RATE=always"
+				             : hz_now == output       ? "; the title asked for the high-rate output mode"
+				                                      : "; the title has not asked for a high-rate output mode");
+			}
+			if (hz_now != hz) {
+				hz         = hz_now;
+				period     = Clock::duration(std::chrono::seconds(1)) / hz;
+				total_wait = {};
+			}
+			last_output = output;
+		}
 		// VRR (Vrr::Active): the vblank comes when a flip is ready and due, or one period after the
 		// last (longer while a flip is pending, up to the display's lowest refresh).
 		// It follows gamescope's VRR as it turns on and off; either way the next vblank comes at once.
@@ -1673,6 +1733,7 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 		                                  [&](uint64_t addr, uint64_t bytes) {
 			                                  return m_presenter.Renderer().DownloadMemoryForDebug(addr, bytes);
 		                                  });
+		Graphics::NativeGpu::ShadowYieldGfxRing();
 		const auto prepare_t0 = std::chrono::steady_clock::now();
 		if (ahead == nullptr) {
 			if (Graphics::NativeGpu::ShadowShowsNativeFrames()) {
@@ -1681,10 +1742,11 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 				(void)m_presenter.Renderer().InvalidateMemory(source_info.data.address, source_info.data.size,
 				                                              Graphics::NativeGpu::PrimaryRendering());
 			}
-			Graphics::NativeGpu::ShadowYieldGfxRing();
 			frame = &m_presenter.PrepareFrame(buffer, source_info, video_out_format, headset);
-			m_presenter.SetFrameGuides(*frame, NativeUpscaler::FgFlipGuides(source_info.data.address, index));
 		}
+		// Frame generation: the guides of this flip's frame, copied now or ahead (PrepareAhead). The tag
+		// FgFlipGuides reads was set at the flip's interrupt (TakeEopFlip), which comes before this either way.
+		m_presenter.SetFrameGuides(*frame, NativeUpscaler::FgFlipGuides(source_info.data.address, index));
 		Graphics::NativeGpu::ShadowFlipStats(
 		    std::chrono::duration<double>(std::chrono::steady_clock::now() - prepare_t0).count());
 		if (headset) {
@@ -1704,8 +1766,14 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 	return ahead == nullptr;
 }
 
+// Flips ahead (EopFlipAhead, PrepareAhead): decided by the pipeline's worker (nativeShadow.cpp: KYTY_FLIP_AHEAD, live,
+// default 1) and, from etisare's dev, never while frame generation is on (see FlipAheadOn there): those flips are copied
+// at their interrupt. The frame's guides are set by Prepare for both paths.
 bool FlipQueue::PrepareAhead(uint32_t ctx, Graphics::CommandBuffer& buffer) {
 	m_ahead_draw = nullptr;
+	if (NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off) {
+		return false;
+	}
 	// A direct flip has no copy; it goes to the display from its interrupt.
 	if ((ctx & 0x0fffff00u) != VIDEO_OUT_EOP_FLIP_CONTEXT || m_direct != nullptr ||
 	    !Graphics::NativeGpu::ShadowShowsNativeFrames()) {
@@ -1768,8 +1836,6 @@ bool FlipQueue::PrepareAhead(uint32_t ctx, Graphics::CommandBuffer& buffer) {
 	                                              Graphics::NativeGpu::PrimaryRendering());
 	Graphics::NativeGpu::ShadowYieldGfxRing();
 	auto* frame = &m_presenter.PrepareFrame(buffer, source_info, video_out_format, false);
-	// (bc250) Frame generation's guides for this frame, as Prepare sets them for a frame it copies.
-	m_presenter.SetFrameGuides(*frame, NativeUpscaler::FgFlipGuides(source_info.data.address, index));
 
 	Common::LockGuard lock(m_mutex);
 	const auto        by_id = [request_id](const auto& r) { return r.id == request_id; };
@@ -1844,6 +1910,22 @@ bool FlipQueue::WaitForSubmitSlot(VideoOutConfig& cfg, bool on_gpu_thread, size_
 			EXIT("video-out queue is saturated by CPU flips queued behind the current EOP\n");
 		}
 		if (timeout_us == 0) {
+			if (on_gpu_thread && Graphics::GuestGpu::DrainInSubmitWait() && Graphics::GuestGpu::IsGpuThread()) {
+				// KYTY_GPU_DRAIN_IN_SUBMIT_WAIT=1 (KytyPS5#2615): host work queued for the GPU thread
+				// (SendCommandSync: an unmap, a write-back wait, a buffer readback) runs while it waits
+				// here, so a thread that frees the slot only after its job returns is not held by it.
+				auto& gpu = m_presenter.Renderer().GetGpu();
+				if (gpu.HasPendingCommands()) {
+					m_mutex.Unlock();
+					gpu.RunPendingCommands();
+					m_mutex.Lock();
+					continue;
+				}
+				// SendCommand does not signal this wait (it takes no video-out lock): look again
+				// after at most a millisecond.
+				m_submit_slot_cond_var.WaitFor(&m_mutex, 1000);
+				continue;
+			}
 			m_submit_slot_cond_var.Wait(&m_mutex);
 			continue;
 		}
@@ -2266,7 +2348,7 @@ bool FlipQueue::TryDirect(uint64_t request_id, bool complete_follows) {
 	// port, no flip master or slave, no headset image or other port composed over it, no colour change.
 	if (slot.pixmap == 0 || !cfg->buffers[r.index].Occupied() || cfg->buffers[r.index].data_address != slot.address ||
 	    cfg->bus != VIDEO_OUT_BUS_TYPE_MAIN || cfg->master != nullptr || cfg->slave_count != 0 || r.group != r.id ||
-	    g_headset_mirror.load(std::memory_order_relaxed) || !m_side_shown.empty() || cfg->gamma != 1.0f ||
+	    g_headset_mirror.load(std::memory_order_relaxed) || !m_side_shown.empty() || cfg->gamma != 1.0f || Graphics::PostFx::Active() ||
 	    (cfg->output_mode != VIDEO_OUT_OUTPUT_MODE_DEFAULT && cfg->output_mode != VIDEO_OUT_OUTPUT_MODE_119_88HZ) ||
 	    !m_direct->WindowIs(slot.width, slot.height)) {
 		return false;
@@ -3197,6 +3279,7 @@ KYTY_SYSV_ABI int VideoOutUnregisterBuffers(int handle, int set_index) {
 }
 
 KYTY_SYSV_ABI int VideoOutSubmitFlip(int handle, int index, int flip_mode, int64_t flip_arg) {
+	Loader::GraphicsSettings::OnFrameBoundary(); // GTA VI graphics settings, when opted in
 	NativePassCapture::NoteFlip(1); // (KYTY_PASS_CAPTURE: frames are counted by flip requests)
 	PRINT_NAME();
 
@@ -3249,6 +3332,7 @@ KYTY_SYSV_ABI int VideoOutGetBufferLabelAddress(int handle, void** address) {
 
 int VideoOutDriver::SubmitFlipFromGpu(Graphics::CommandBuffer& buffer, int handle, int index,
                                       int flip_mode, int64_t flip_arg, uint64_t& request_id) {
+	Loader::GraphicsSettings::OnFrameBoundary(); // GTA VI graphics settings, when opted in
 	NativePassCapture::NoteFlip(2);
 	EXIT_IF(buffer.IsInvalid());
 
@@ -3280,6 +3364,9 @@ void VideoOutDriver::DrawFlipAhead() {
 }
 
 bool VideoOutDriver::EopFlipAhead(uint32_t ctx) {
+	if (NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off) {
+		return false; // (nothing queued: the pipeline's worker does not wait for the GPU thread)
+	}
 	return m_impl->Renderer().GetGpu().SubmitEopFlipAhead(ctx);
 }
 
@@ -3314,6 +3401,7 @@ bool VideoOutDriver::IsSafeForRendering(int handle, int index, uint64_t before, 
 // queue, so flips submitted after it are shown after it.
 int VideoOutDriver::SubmitEopFlip(int handle, int index, int flip_mode, int64_t flip_arg,
                                   uint32_t* ctx, bool wait_for_slot) {
+	Loader::GraphicsSettings::OnFrameBoundary(); // GTA VI graphics settings, opt-in (Agc's SetFlip calls this directly)
 	if (ctx == nullptr) {
 		return VIDEO_OUT_ERROR_INVALID_ADDRESS;
 	}
@@ -3613,7 +3701,7 @@ KYTY_SYSV_ABI int VideoOutGetOutputStatus(int handle, VideoOutOutputStatus* stat
 	status->dynamicRange = (attribute & 0x20000000) != 0 && driver.IsHdrSupported() ? 2u : 1u;
 	NativeUpscaler::NoteTitleHdr(status->dynamicRange == 2u);
 	status->refreshRate =
-	    (ctx->output_mode == VIDEO_OUT_OUTPUT_MODE_119_88HZ || Config::GetVblankFrequency() >= 119
+	    (ctx->output_mode == VIDEO_OUT_OUTPUT_MODE_119_88HZ || TitleVblankHzNow() >= Vrr::HIGH_RATE_HZ
 	         ? VIDEO_OUT_REFRESH_RATE_119_88HZ
 	         : VIDEO_OUT_REFRESH_RATE_59_94HZ);
 	status->flags       = 0;
@@ -3711,7 +3799,7 @@ KYTY_SYSV_ABI int VideoOutIsOutputSupported(int handle, uint64_t mode,
 	}
 
 	if (mode == VIDEO_OUT_OUTPUT_MODE_119_88HZ) {
-		return (Config::GetVblankFrequency() >= 119 ? VIDEO_OUT_TRUE : VIDEO_OUT_FALSE);
+		return (OutputHzNow() >= Vrr::HIGH_RATE_HZ ? VIDEO_OUT_TRUE : VIDEO_OUT_FALSE);
 	}
 
 	return VIDEO_OUT_TRUE;
@@ -3738,7 +3826,7 @@ KYTY_SYSV_ABI int VideoOutConfigureOutput(int handle, uint64_t mode,
 	}
 
 	ctx->mutex.Lock();
-	ctx->output_mode = mode;
+	SetOutputModeLocked(*ctx, mode);
 	TriggerVideoOutEvents(*ctx, VideoOutEventKind::OutputMode,
 	                      reinterpret_cast<void*>(ctx->output_mode));
 	ctx->mutex.Unlock();
@@ -3882,6 +3970,23 @@ KYTY_SYSV_ABI int VideoOutLatencyMeasureSetStartPoint(int handle, uint32_t point
 
 	LOGF("\t point = %" PRIu32 "\n", point);
 
+	return OK;
+}
+
+// sceVideoOutSetGlobalBlendSpace (David, beta b5fb2729e). Stored only: nothing reads it yet. The beta fork's
+// comment reads 0 as gamma and 1 as linear blending; not verified.
+KYTY_SYSV_ABI int VideoOutSetGlobalBlendSpace(int handle, uint32_t space, uint32_t option) {
+	PRINT_NAME();
+
+	auto* ctx = DriverState().Get(handle);
+	if (ctx == nullptr) {
+		return VIDEO_OUT_ERROR_INVALID_HANDLE;
+	}
+	if (space > 1u || option != 0u) {
+		return VIDEO_OUT_ERROR_INVALID_VALUE;
+	}
+	Common::LockGuard lock(ctx->mutex);
+	ctx->global_blend_space = space;
 	return OK;
 }
 

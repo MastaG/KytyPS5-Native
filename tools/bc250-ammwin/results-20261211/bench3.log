@@ -1,0 +1,31 @@
+scheduling policy: was 5, now 0 (0 = SCHED_OTHER)
+== micro-benchmark ==
+piece 256 KiB (64 pages), 20480 map+unmap cycles per row, 256 pieces live, addresses cycle through 2048 MiB of a 24986 MiB window, pool offsets through 1024 MiB of a 6236 MiB pool
+warm-up: 8192 pieces mapped once (first use of 64 pool blocks and of the page tables): 13.0 us per map
+15 spinner threads pinned to CPUs 0..14, mapper on CPU 15; background: TLB irq 0/s, CAL irq 82/s; spinner rate 49.62 M iterations/s
+columns: map_us/unmap_us = time in the mapping syscalls per piece (mean, median, p99 of the per-call time divided by K); pair_us = map + unmap;
+         TLB/cyc, CAL/cyc = /proc/interrupts deltas per cycle (whole machine, one count per CPU reached); flt/cyc = minor faults per cycle (process);
+         flush/c = module flush events per cycle, cpus/fl = CPUs addressed per IPI round; touch = us to read one byte of every page of a new piece;
+         spin = spinner throughput relative to calibration
+config                    K |   map_us      p50      p99 | unmap_us      p50      p99 |  pair_us | TLB/cyc CAL/cyc flt/cyc | flush/c cpus/fl |  touch   spin
+memfd mmap+placeholder    1 |     3.34     2.89     8.98 |    15.68    13.91    28.89 |    19.02 |   14.59   14.60    4.00 |   0.000     0.0 |   9.35  0.847
+memfd MAP_POPULATE        1 |    14.73    13.74    22.47 |    15.70    13.87    29.36 |    30.43 |   14.61   14.61    4.00 |   0.000     0.0 |   0.87  0.852
+zap (kernel flush)        1 |     1.64     1.60     2.18 |     7.25     5.75    12.78 |     8.89 |   14.56   14.56    0.00 |   1.000     0.0 |   0.94  0.811
+zap (kernel flush)        8 |     1.05     1.04     1.18 |     6.26     5.18    10.21 |     7.31 |   14.62   14.62    0.00 |   1.000     0.0 |   0.72  0.797
+zap (kernel flush)       32 |     1.01     0.99     1.23 |     6.25     5.31    10.50 |     7.26 |   14.66   14.66    0.00 |   1.000     0.0 |   0.74  0.797
+zap (kernel flush)      128 |     0.97     0.97     1.06 |     6.26     5.87    11.83 |     7.24 |   14.64   14.64    0.00 |   1.000     0.0 |   0.69  0.790
+ipi per op                1 |     1.64     1.55     2.12 |     4.96     4.51    11.23 |     6.60 |    0.00   15.00    0.00 |   1.000    16.0 |   0.90  0.791
+ipi per op                8 |     1.06     1.04     1.65 |     4.36     3.94     7.24 |     5.43 |    0.00   15.00    0.00 |   1.000    16.0 |   0.81  0.773
+ipi per op               32 |     1.04     0.99     1.26 |     4.17     4.03     5.88 |     5.20 |    0.00   15.00    0.00 |   1.000    16.0 |   0.73  0.769
+ipi per op              128 |     0.97     0.97     1.10 |     4.20     4.03    12.63 |     5.17 |    0.00   15.00    0.00 |   1.000    16.0 |   0.69  0.762
+ipi per batch             1 |     1.66     1.59     2.14 |     5.15     4.51    11.31 |     6.80 |    0.00   15.00    0.00 |   1.000    16.0 |   0.91  0.795
+ipi per batch             8 |     1.15     1.05     1.73 |     1.31     1.17     2.34 |     2.46 |    0.00    1.88    0.00 |   0.125    16.0 |   0.75  0.840
+ipi per batch            32 |     1.00     0.99     1.26 |     0.86     0.83     1.24 |     1.87 |    0.00    0.47    0.00 |   0.031    16.0 |   0.70  0.855
+ipi per batch           128 |     1.08     0.97     3.59 |     0.72     0.70     0.94 |     1.79 |    0.00    0.12    0.00 |   0.008    16.0 |   0.70  0.856
+ipi per batch, mixed      1 |     3.18     2.84     6.46 |     3.18     2.84     6.46 |     6.36 |    0.00   15.00    0.00 |   1.000    16.0 |   0.87  0.788
+ipi per batch, mixed      8 |     1.12     1.07     1.78 |     1.12     1.07     1.78 |     2.24 |    0.00    1.88    0.00 |   0.125    16.0 |   0.79  0.838  spin_faults=1
+ipi per batch, mixed     32 |     0.91     0.90     1.12 |     0.91     0.90     1.12 |     1.82 |    0.00    0.47    0.00 |   0.031    16.0 |   0.69  0.850
+ipi per batch, mixed    128 |     0.85     0.84     1.24 |     0.85     0.84     1.24 |     1.70 |    0.00    0.12    0.00 |   0.008    16.0 |   0.72  0.852
+noflush (unsafe)          1 |     1.48     1.44     1.91 |     1.13     1.12     1.43 |     2.62 |    0.00    0.00    0.00 |   0.000     0.0 |   0.85  0.887
+noflush (unsafe)         32 |     1.02     1.00     1.28 |     0.73     0.72     0.99 |     1.74 |    0.00    0.00    0.00 |   0.000     0.0 |   0.68  0.869
+module totals: calls 209328 ops 762880 installed 24412160 cleared 24412160 zap_calls 91136 ipi_rounds 130656 (full 130656) pool 1024 MiB

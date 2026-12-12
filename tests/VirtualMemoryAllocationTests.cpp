@@ -13,6 +13,9 @@
 #include "loader/runtimeLinker.h"
 #include "loader/systemContent.h"
 #include "loader/x64InstructionEmulator.h"
+#if defined(__linux__)
+#include "graphics/native_gpu/gemWinMap.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -87,6 +90,14 @@ int32_t KYTY_SYSV_ABI FiberReturnToThread(uint64_t, uint64_t*);
 
 namespace Libs::DbgAddressSanitizer {
 void TestRegisterMemoryCallbacks();
+}
+
+namespace Libs::LibAmpr {
+void InitAmpr_1(Loader::SymbolDatabase* symbols);
+}
+
+namespace Libs {
+void InitLibKernel_1(Loader::SymbolDatabase* symbols);
 }
 
 namespace {
@@ -1824,6 +1835,36 @@ void TestFlexibleMapQueryAndWholeMunmap() {
 	std::printf("[host]    %-48s ok\n", test);
 }
 
+void TestAnonymousMmapUsesFlexibleMemory() {
+	using Mmap = void*(KYTY_SYSV_ABI*)(void*, size_t, int, int, int, int64_t);
+	const char*            test             = "AnonymousMmapUsesFlexibleMemory";
+	constexpr int          prot_read_write  = 0x3;
+	constexpr int          map_private_anon = 0x1002;
+	Loader::SymbolDatabase symbols;
+	Libs::InitLibKernel_1(&symbols);
+	const auto* symbol = symbols.FindByNid("BPE9s9vQQXo", Loader::SymbolType::Func);
+	Check(test, symbol != nullptr, "mmap does not resolve");
+	const auto mmap     = reinterpret_cast<Mmap>(symbol->vaddr);
+	const auto baseline = AvailableFlexibleMemory(test);
+
+	const auto base = reinterpret_cast<uint64_t>(
+	    mmap(nullptr, SceKernelPageSize + 1, prot_read_write, map_private_anon, -1, 0));
+	Check(test, base != UINT64_MAX, "anonymous mmap failed");
+	ExpectRange(test, Query(test, base), base, base + SceKernelPageSize * 2, prot_read_write, 1, 0,
+	            0, 1, "");
+	Check(test, AvailableFlexibleMemory(test) + SceKernelPageSize * 2 == baseline,
+	      "anonymous mmap should consume whole flexible pages");
+	*Libs::Posix::GetErrorAddr() = 0;
+	Check(test,
+	      mmap(nullptr, 0, prot_read_write, map_private_anon, -1, 0) == reinterpret_cast<void*>(-1) &&
+	          *Libs::Posix::GetErrorAddr() == Libs::Posix::POSIX_EINVAL,
+	      "zero-length mmap should fail with EINVAL");
+
+	CheckOk(test, Libs::LibKernel::Memory::KernelMunmap(base, SceKernelPageSize * 2),
+	        "KernelMunmap");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
 void TestPartialFlexibleMunmapAndFindNext() {
 	const char* test     = "PartialFlexibleMunmapAndFindNext";
 	const auto  baseline = AvailableFlexibleMemory(test);
@@ -2475,6 +2516,108 @@ void TestPartialUnmapPreservesHostPermissions() {
 #endif
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+// The retry is opt-in and read once, at the first mapping replacement: on for this whole test program.
+[[maybe_unused]] const int g_transient_unmap_retry_env = _putenv_s("KYTY_MEM_TRANSIENT_RETRY", "1");
+std::atomic<uint64_t> g_transient_unmap_retries {0};
+
+// The part of the runtime linker's fault handler that retries accesses to a replaced mapping.
+LONG CALLBACK TransientUnmapFaultHandler(EXCEPTION_POINTERS* info) {
+	const auto* record = info->ExceptionRecord;
+	if (record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || record->NumberParameters < 2) {
+		return EXCEPTION_CONTINUE_SEARCH;
+	}
+	const auto address = static_cast<uint64_t>(record->ExceptionInformation[1]);
+	const auto window  = Libs::LibKernel::Memory::WaitForTransientUnmap(address);
+	if (window != 0 && Libs::LibKernel::Memory::RetryTransientUnmapFault(address, window)) {
+		g_transient_unmap_retries.fetch_add(1, std::memory_order_relaxed);
+		return EXCEPTION_CONTINUE_EXECUTION;
+	}
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// On the console, unmapping part of a mapping and MAP_FIXED over a mapping leave the rest of the
+// memory usable by other threads. The emulator briefly unmaps it (Windows view splits, unmap then
+// map for MAP_FIXED); a thread using it meanwhile must not fault for good.
+void TestAccessDuringMappingReplacement() {
+	const char*   test    = "AccessDuringMappingReplacement";
+	constexpr int Pages   = 64;
+	auto*         handler = AddVectoredExceptionHandler(1, TransientUnmapFaultHandler);
+	Check(test, handler != nullptr, "failed to install test exception handler");
+	g_transient_unmap_retries = 0;
+
+	const auto flexible = MapNamedFlexible(test, SceKernelPageSize * Pages, SceKernelProtCpuRw,
+	                                       "transient_split");
+
+	int64_t phys_addr = 0;
+	CheckOk(test,
+	        Libs::LibKernel::Memory::KernelAllocateDirectMemory(
+	            0, Libs::LibKernel::Memory::KernelGetDirectMemorySize(), SceKernelPageSize,
+	            SceKernelPageSize, SceKernelMtypeC, &phys_addr),
+	        "KernelAllocateDirectMemory");
+	void* direct_addr = nullptr;
+	CheckOk(test,
+	        Libs::LibKernel::Memory::KernelMapNamedDirectMemory(&direct_addr, SceKernelPageSize,
+	                                                            SceKernelProtCpuRw, 0, phys_addr,
+	                                                            SceKernelPageSize, "transient_fixed"),
+	        "KernelMapNamedDirectMemory");
+	const auto direct = reinterpret_cast<uint64_t>(direct_addr);
+
+	std::atomic<bool>     stop {false};
+	std::atomic<bool>     started {false};
+	std::atomic<uint64_t> mismatches {0};
+	std::atomic<uint64_t> accesses {0};
+	std::thread           worker([&] {
+		auto*    kept     = reinterpret_cast<volatile uint64_t*>(flexible);
+		auto*    replaced = reinterpret_cast<volatile uint64_t*>(direct);
+		uint64_t i        = 0;
+		for (; !stop.load(std::memory_order_relaxed); i++) {
+			kept[i % 512]     = i;
+			replaced[i % 512] = i;
+			if (kept[i % 512] != i || replaced[i % 512] != i) {
+				mismatches.fetch_add(1, std::memory_order_relaxed);
+			}
+			if (i == 0) {
+				started.store(true, std::memory_order_release);
+			}
+		}
+		accesses = i;
+	});
+	// Replace only while the worker is already using both mappings.
+	while (!started.load(std::memory_order_acquire)) {
+		std::this_thread::yield();
+	}
+
+	// Each unmap is a partial unmap of the view that holds the worker's page.
+	for (int page = Pages - 1; page >= 1; page--) {
+		CheckOk(test,
+		        Libs::LibKernel::Memory::KernelMunmap(flexible + SceKernelPageSize * page,
+		                                              SceKernelPageSize),
+		        "KernelMunmap(split)");
+	}
+	for (int i = 0; i < 256; i++) {
+		void* fixed = direct_addr;
+		CheckOk(test,
+		        Libs::LibKernel::Memory::KernelMapNamedDirectMemory(
+		            &fixed, SceKernelPageSize, SceKernelProtCpuRw, SceKernelMapFixed, phys_addr,
+		            SceKernelPageSize, "transient_fixed"),
+		        "KernelMapNamedDirectMemory(fixed)");
+		Check(test, fixed == direct_addr, "MAP_FIXED moved the mapping");
+	}
+	stop = true;
+	worker.join();
+	RemoveVectoredExceptionHandler(handler);
+
+	Check(test, accesses > 0, "the worker made no accesses during the replacements");
+	Check(test, mismatches == 0, "memory changed while its mapping was replaced");
+	CheckOk(test, Libs::LibKernel::Memory::KernelMunmap(flexible, SceKernelPageSize),
+	        "KernelMunmap(flexible cleanup)");
+	CheckOk(test, Libs::LibKernel::Memory::KernelMunmap(direct, SceKernelPageSize),
+	        "KernelMunmap(direct cleanup)");
+	CheckOk(test, Libs::LibKernel::Memory::KernelReleaseDirectMemory(phys_addr, SceKernelPageSize),
+	        "KernelReleaseDirectMemory");
+	std::printf("[host]    %-48s ok (%" PRIu64 " accesses, %" PRIu64 " retried)\n", test,
+	            accesses.load(), g_transient_unmap_retries.load());
+}
 void TestWindowsBackingViewPermissions() {
 	const char* test = "WindowsBackingViewPermissions";
 	Check(test, Libs::LibKernel::Memory::TestWindowsBackingViewModes(),
@@ -3681,6 +3824,316 @@ void TestLargeHintedReserveHostsSmallDirectMap() {
 	        Libs::LibKernel::Memory::KernelMunmap(reinterpret_cast<uint64_t>(arena), arena_size),
 	        "KernelMunmap(arena reserve)");
 
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+// An AMM command buffer driven through libAmpr's exports (nmzik, upstream 5ad27cdd).
+struct AmmCommandBuffer {
+	struct Result {
+		int32_t  result;
+		uint32_t error_offset;
+	};
+	const char*              test;
+	Loader::SymbolDatabase   symbols;
+	std::array<uint64_t, 3>  header {};
+	std::array<uint32_t, 16> data {};
+
+	explicit AmmCommandBuffer(const char* name): test(name) {
+		Libs::LibAmpr::InitAmpr_1(&symbols);
+		Find<int(KYTY_SYSV_ABI*)(void*)>("8aI7R7WaOlc")(header.data());
+		CheckOk(test,
+		        Find<int(KYTY_SYSV_ABI*)(void*, void*, uint32_t)>("N-FSPA4S3nI")(header.data(), data.data(),
+		                                                                         sizeof(data)),
+		        "set AMM command buffer");
+	}
+	template <class Function>
+	Function Find(const char* nid) {
+		const auto* symbol = symbols.FindByNid(nid, Loader::SymbolType::Func);
+		Check(test, symbol != nullptr, "AMM export does not resolve");
+		return reinterpret_cast<Function>(symbol->vaddr);
+	}
+	uint32_t Offset() { return static_cast<uint32_t>(Find<uint64_t(KYTY_SYSV_ABI*)(void*)>("GnxKOHEawhk")(header.data())); }
+	// Runs every appended command and reports each GPU range change.
+	Result Submit() {
+		Result   result {1234, 5678};
+		uint32_t submission = 0;
+		g_gpu_range_events.clear();
+		Libs::LibKernel::Memory::TestSetGpuRangeCallback(ObserveGpuRange);
+		CheckOk(test,
+		        Find<int(KYTY_SYSV_ABI*)(void*, uint32_t, uint32_t, Result*, uint32_t*)>("OJf3vCckPAM")(
+		            data.data(), Offset(), 0, &result, &submission),
+		        "submit AMM commands");
+		CheckOk(test, Find<int(KYTY_SYSV_ABI*)(uint32_t)>("HXymib4T8gc")(submission), "wait AMM commands");
+		Libs::LibKernel::Memory::TestSetGpuRangeCallback(nullptr);
+		return result;
+	}
+};
+
+// sceAmprAmmCommandBufferRemapIntoPrt, sceKernelWriteRemapIntoPrtCommand and sceKernelWriteUnmapToPrtCommand
+// (nmzik, upstream 5ad27cdd and 24a981a3). Dev: the PRT range is ReserveAmmMemory's (upstream: MapPrtMemory).
+void TestAmmRemapIntoPrt() {
+	using namespace Libs::LibKernel::Memory;
+	const char*        test     = "AmmRemapIntoPrt";
+	constexpr uint64_t block    = 0x200000;
+	constexpr uint64_t page     = SceKernelPageSize;
+	constexpr uint64_t prt      = kExtendedMemoryBase + 0x26000000;
+	constexpr uint64_t old      = kExtendedMemoryBase + 0x28000000;
+	constexpr uint64_t target   = prt + block;
+	constexpr int      all      = 0x3f3;
+	const auto         end      = static_cast<int64_t>(KernelGetDirectMemorySize());
+	int64_t            physical = -1;
+	AmmCommandBuffer   commands(test);
+	const auto         remap =
+	    commands.Find<int(KYTY_SYSV_ABI*)(void*, uint64_t, uint64_t, uint64_t, int32_t, int32_t)>("0Xo9g4goDXU");
+	CheckOk(test, AllocateDirectMemory(0, end, block, block, 0, &physical, true), "allocate automatic backing");
+	CheckOk(test, ReserveAmmMemory(prt, block * 4), "ReserveAmmMemory (PRT range)");
+	CheckOk(test, MapAutomaticMemory(old, block, SceKernelMtypeC, SceKernelProtCpuRw), "MapAutomaticMemory");
+	*reinterpret_cast<uint64_t*>(old + page * 3) = 0x0123456789abcdefull;
+
+	std::array<uint32_t, 4> record {};
+	uint64_t                record_size = 0;
+	CheckOk(test, KernelWriteRemapIntoPrtCommand(nullptr, target, old, block, SceKernelProtCpuRead, all, &record_size),
+	        "measure remapIntoPrt");
+	CheckOk(test, KernelWriteRemapIntoPrtCommand(record.data(), target, old, block, SceKernelProtCpuRead, all, nullptr),
+	        "encode remapIntoPrt");
+	Check(test,
+	      record_size == 16 &&
+	          record == std::array<uint32_t, 4> {0x8327u | SceKernelProtCpuRead << 12, static_cast<uint32_t>(target >> 14),
+	                                             static_cast<uint32_t>(old >> 14), static_cast<uint32_t>(block >> 14 << 5)},
+	      "unexpected remapIntoPrt record");
+	for (const auto [address, source, size, prot, mask]:
+	     {std::tuple<uint64_t, uint64_t, uint64_t, int, int> {target + 1, old, block, 1, all},
+	      {target, old + 1, block, 1, all},
+	      {target, old, 0, 1, all},
+	      {target, old, block, 8, all},
+	      {target, old, block, 1, 0x3f1}})
+		Check(test,
+		      KernelWriteRemapIntoPrtCommand(record.data(), address, source, size, prot, mask, nullptr) ==
+		          Libs::LibKernel::KERNEL_ERROR_EINVAL,
+		      "remapIntoPrt encoder accepted invalid arguments");
+
+	void* outside = nullptr;
+	CheckOk(test, KernelMapDirectMemory(&outside, block, SceKernelProtCpuRw, 0, physical, block),
+	        "KernelMapDirectMemory(outside the AMM range)");
+	const auto alias = reinterpret_cast<uint64_t>(outside);
+	Check(test,
+	      RemapIntoPrtMemory(alias, old, block, SceKernelProtCpuRead) == Libs::LibKernel::KERNEL_ERROR_EINVAL &&
+	          RemapIntoPrtMemory(target, alias, block, SceKernelProtCpuRead) == Libs::LibKernel::KERNEL_ERROR_EINVAL,
+	      "remap accepted a range outside the AMM range");
+	CheckOk(test, KernelMunmap(alias, block), "KernelMunmap(alias)");
+	Check(test, RemapIntoPrtMemory(old, old, block, SceKernelProtCpuRead) == Libs::LibKernel::KERNEL_ERROR_EACCES,
+	      "remap accepted a target that is not PRT");
+	Check(test, RemapIntoPrtMemory(target, prt, block, SceKernelProtCpuRead) == AMM_ERROR_REGION_NOT_FULLY_MAPPED,
+	      "remap accepted an unmapped source");
+
+	Check(test,
+	      remap(commands.header.data(), target, old, block, SceKernelProtCpuRead, 0x3f1) ==
+	              Libs::LibKernel::KERNEL_ERROR_EINVAL &&
+	          remap(commands.header.data(), target, old, block, SceKernelProtCpuExec, all) ==
+	              Libs::LibKernel::KERNEL_ERROR_EINVAL,
+	      "remapIntoPrt accepted invalid arguments");
+	CheckOk(test, remap(commands.header.data(), target, old, block, SceKernelProtCpuRead, all), "append remapIntoPrt");
+	Check(test, commands.Offset() == 16 && std::equal(record.begin(), record.end(), commands.data.begin()),
+	      "remapIntoPrt did not append its four dword record");
+	CheckOk(test, remap(commands.header.data(), target, old, block, SceKernelProtCpuRead, all),
+	        "append repeated remapIntoPrt");
+	const auto result = commands.Submit();
+	Check(test, result.result == Libs::LibKernel::KERNEL_ERROR_EACCES && result.error_offset == 16,
+	      "remapIntoPrt moved a range onto mapped addresses");
+	Check(test,
+	      g_gpu_range_events ==
+	          std::vector<GpuRangeEvent> {{false, target, block}, {true, target, block}, {false, old, block}},
+	      "remapIntoPrt did not replace the new range and unmap the old one on the GPU");
+	ExpectUnmapped(test, old);
+	Check(test, Query(test, target).start == target && Query(test, target).end == target + block &&
+	                Query(test, target).offset == static_cast<uint64_t>(physical) &&
+	                Query(test, target).memory_type == SceKernelMtypeC,
+	      "remapIntoPrt did not map the pages at the PRT range with their memory type");
+	Check(test, *reinterpret_cast<uint64_t*>(target + page * 3) == 0x0123456789abcdefull,
+	      "remapIntoPrt lost the range contents");
+	Check(test,
+	      MapAutomaticMemory(old, page, SceKernelMtypeC, SceKernelProtCpuRw) == Libs::LibKernel::KERNEL_ERROR_EAGAIN,
+	      "remapIntoPrt released the moved pages to the automatic allocator");
+
+	std::array<uint32_t, 3> unmap_record {};
+	CheckOk(test, KernelWriteUnmapToPrtCommand(unmap_record.data(), target, block, &record_size), "encode unmapToPrt");
+	Check(test,
+	      record_size == 12 && unmap_record == std::array<uint32_t, 3> {0x228u, static_cast<uint32_t>(target >> 14),
+	                                                                   static_cast<uint32_t>(block >> 14 << 5)},
+	      "unexpected unmapToPrt record");
+	Check(test, KernelWriteUnmapToPrtCommand(nullptr, target + page / 2, block, nullptr) ==
+	                Libs::LibKernel::KERNEL_ERROR_EINVAL,
+	      "unmapToPrt encoder accepted an unaligned address");
+	AmmCommandBuffer unmap(test);
+	const auto       unmap_to_prt = unmap.Find<int(KYTY_SYSV_ABI*)(void*, uint64_t, uint64_t)>("3A2X6OCHtnA");
+	CheckOk(test, unmap_to_prt(unmap.header.data(), target, block), "append unmapToPrt");
+	Check(test, unmap.Offset() == 12 && std::equal(unmap_record.begin(), unmap_record.end(), unmap.data.begin()),
+	      "dev's unmapToPrt record differs from sceKernelWriteUnmapToPrtCommand's");
+	CheckOk(test, unmap.Submit().result, "submit unmapToPrt");
+	CheckOk(test, MapAutomaticMemory(old, block, SceKernelMtypeC, SceKernelProtCpuRw),
+	        "unmapToPrt kept the pages it unmapped");
+	AmmCommandBuffer again(test);
+	CheckOk(test, remap(again.header.data(), target, old, block, SceKernelProtCpuRead, all),
+	        "append remapIntoPrt after unmapToPrt");
+	CheckOk(test, again.Submit().result, "remapIntoPrt into a range unmapped to PRT");
+	CheckOk(test, UnmapAmmMemory(prt, block * 4), "AMM unmap PRT range");
+	CheckOk(test, KernelCheckedReleaseDirectMemory(physical, block), "KernelCheckedReleaseDirectMemory(donation)");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+// KYTY_AMM_TRACE_FILE (memory.cpp AmmTrace): the lines of a map, an unmap to PRT through an AMM command buffer, an
+// allocate-prt over the hole and an unmap; the once-a-second flush; the line bound; and nothing written when off.
+void TestAmmTraceFile() {
+	using namespace Libs::LibKernel::Memory;
+	const char*        test  = "AmmTraceFile";
+	constexpr uint64_t block = 0x200000;
+	constexpr uint64_t page  = SceKernelPageSize;
+	constexpr uint64_t base  = kExtendedMemoryBase + 0x2a000000;
+	const auto         end   = static_cast<int64_t>(KernelGetDirectMemorySize());
+	if (AmmTraceOn()) {
+		// The whole run is being traced (KYTY_AMM_TRACE_FILE in the environment): this test would end that trace.
+		std::printf("[host]    %-48s skipped (a trace is already being written)\n", test);
+		return;
+	}
+	struct Line {
+		char     kind;
+		uint64_t a, b, c, t;
+	};
+	struct File {
+		std::string       header;
+		std::vector<Line> lines;
+		uint64_t          pool_base = 0, pool_size = 0;
+		bool              truncated_last = false, bad = false;
+	};
+	const auto read = [](const std::string& path) {
+		File       out;
+		std::FILE* f = std::fopen(path.c_str(), "r");
+		if (f == nullptr) {
+			out.bad = true;
+			return out;
+		}
+		char buf[512];
+		bool first = true;
+		while (std::fgets(buf, sizeof(buf), f) != nullptr) {
+			unsigned long long a = 0, b = 0, c = 0, t = 0;
+			out.truncated_last   = false;
+			if (first) {
+				out.header = buf;
+				first      = false;
+				continue;
+			}
+			if (std::strncmp(buf, "# truncated", 11) == 0) {
+				out.truncated_last = true;
+			} else if (std::sscanf(buf, "# pool %llx %llx %llu", &a, &b, &t) == 3) {
+				out.pool_base = a;
+				out.pool_size = b;
+			} else if (std::sscanf(buf, "M %llx %llx %llx %llu", &a, &b, &c, &t) == 4) {
+				out.lines.push_back({'M', a, b, c, t});
+			} else if (std::sscanf(buf, "U %llx %llx %llu", &a, &b, &t) == 3) {
+				out.lines.push_back({'U', a, b, 0, t});
+			} else if (std::sscanf(buf, "B %llu %llu", &a, &t) == 2) {
+				out.lines.push_back({'B', a, 0, 0, t});
+			} else {
+				out.bad = true;
+			}
+		}
+		std::fclose(f);
+		return out;
+	};
+	const std::string path =
+	    (std::filesystem::temp_directory_path() /
+	     ("kyty-amm-trace-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".txt"))
+	        .string();
+
+	Check(test, AmmTraceOpen(path.c_str(), 0) && AmmTraceOn(), "AmmTraceOpen");
+	int64_t physical = -1;
+	CheckOk(test, AllocateDirectMemory(0, end, block, block, 0, &physical, true), "allocate automatic backing");
+	CheckOk(test, MapAutomaticMemory(base, block, SceKernelMtypeC, SceKernelProtCpuRw), "MapAutomaticMemory");
+	// A killed game keeps all but the last second: the line is in the file before anything closes it.
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+	{
+		const File early = read(path);
+		Check(test,
+		      !early.bad && early.lines.size() == 1 && early.lines[0].kind == 'M' && early.lines[0].a == base &&
+		          early.lines[0].b == block && early.lines[0].c == static_cast<uint64_t>(physical),
+		      "the first map was not in the file a second and a half after it");
+		Check(test, early.header.rfind("# kyty amm trace v1", 0) == 0, "the trace does not start with its header");
+		Check(test, early.pool_base == static_cast<uint64_t>(physical) && early.pool_size == block,
+		      "the automatic pool's line is missing or wrong");
+	}
+	// Direct memory mapped outside the AMM window is not part of the trace.
+	int64_t plain   = -1;
+	void*   outside = nullptr;
+	CheckOk(test, KernelAllocateDirectMemory(0, end, page, page, SceKernelMtypeC, &plain), "KernelAllocateDirectMemory");
+	CheckOk(test, KernelMapDirectMemory(&outside, page, SceKernelProtCpuRw, 0, plain, page), "KernelMapDirectMemory");
+	const auto outside_va = reinterpret_cast<uint64_t>(outside);
+	Check(test, outside_va < kExtendedMemoryBase || outside_va >= kExtendedMemoryBase + kExtendedMemorySize,
+	      "a hintless direct map landed in the AMM window");
+	CheckOk(test, KernelMunmap(outside_va, page), "KernelMunmap(outside)");
+	CheckOk(test, KernelCheckedReleaseDirectMemory(plain, page), "release the outside memory");
+	// Two unmapToPrt commands in one AMM command buffer: two U lines, then the buffer's B line.
+	{
+		AmmCommandBuffer buffer(test);
+		const auto       unmap_to_prt = buffer.Find<int(KYTY_SYSV_ABI*)(void*, uint64_t, uint64_t)>("3A2X6OCHtnA");
+		CheckOk(test, unmap_to_prt(buffer.header.data(), base + page, page), "append unmapToPrt");
+		CheckOk(test, unmap_to_prt(buffer.header.data(), base + page * 2, page), "append the second unmapToPrt");
+		CheckOk(test, buffer.Submit().result, "submit two unmapToPrt");
+	}
+	// allocate-prt over the range: only the hole gets pages (and M lines).
+	CheckOk(test, CommitAmmMemory(base, block, SceKernelMtypeC, SceKernelProtCpuRw), "CommitAmmMemory");
+	CheckOk(test, UnmapAmmMemory(base, block), "UnmapAmmMemory");
+	AmmTraceClose();
+	Check(test, !AmmTraceOn(), "the trace is still on after AmmTraceClose");
+	{
+		const File file = read(path);
+		const auto& l   = file.lines;
+		Check(test, !file.bad && !file.truncated_last, "the trace has a line that does not parse");
+		bool   ordered = true;
+		size_t i       = 0;
+		for (size_t k = 1; k < l.size(); k++) {
+			ordered = ordered && l[k].t >= l[k - 1].t;
+		}
+		Check(test, ordered, "the timestamps go backwards");
+		Check(test, l.size() >= 6 && l[0].kind == 'M' && l[1].kind == 'U' && l[1].a == base + page && l[1].b == page &&
+		                l[2].kind == 'U' && l[2].a == base + page * 2 && l[2].b == page && l[3].kind == 'B' && l[3].a == 2,
+		      "unmapToPrt did not write its two U lines and the buffer's B line");
+		uint64_t at = base + page;
+		for (i = 4; i < l.size() && l[i].kind == 'M'; i++) {
+			Check(test,
+			      l[i].a == at && l[i].c >= static_cast<uint64_t>(physical) && l[i].c + l[i].b <= static_cast<uint64_t>(physical) + block,
+			      "allocate-prt wrote an M line outside the hole or the pool");
+			at += l[i].b;
+		}
+		Check(test, at == base + page * 3, "allocate-prt did not write M lines for exactly the hole");
+		uint64_t unmapped = 0;
+		for (; i < l.size() && l[i].kind == 'U'; i++) {
+			Check(test, l[i].a >= base && l[i].a + l[i].b <= base + block, "the unmap wrote a U line outside its range");
+			unmapped += l[i].b;
+		}
+		Check(test, i == l.size() && unmapped == block, "the unmap's U lines do not add up to the range");
+	}
+	// The bound (1000 is the least): 600 maps and unmaps stop at 1000 lines and the trace turns itself off.
+	Check(test, AmmTraceOpen(path.c_str(), 1), "AmmTraceOpen (bound)");
+	for (int k = 0; k < 600; k++) {
+		CheckOk(test, MapAutomaticMemory(base, page, SceKernelMtypeC, SceKernelProtCpuRw), "MapAutomaticMemory (bound)");
+		CheckOk(test, UnmapAmmMemory(base, page), "UnmapAmmMemory (bound)");
+	}
+	Check(test, !AmmTraceOn(), "the trace is still on past its bound");
+	{
+		const File file = read(path);
+		Check(test, !file.bad && file.lines.size() == 1000 && file.truncated_last,
+		      "the bounded trace does not hold 1000 lines and the truncation mark");
+	}
+	AmmTraceClose();
+	// Off: nothing is written.
+	const auto size_before = std::filesystem::file_size(path);
+	CheckOk(test, MapAutomaticMemory(base, page, SceKernelMtypeC, SceKernelProtCpuRw), "MapAutomaticMemory (off)");
+	CheckOk(test, UnmapAmmMemory(base, page), "UnmapAmmMemory (off)");
+	AmmTraceBatchEnd(1);
+	Check(test, std::filesystem::file_size(path) == size_before, "a closed trace was written to");
+	CheckOk(test, KernelCheckedReleaseDirectMemory(physical, block), "KernelCheckedReleaseDirectMemory");
+	std::error_code ignored;
+	std::filesystem::remove(path, ignored);
 	std::printf("[host]    %-48s ok\n", test);
 }
 
@@ -5974,6 +6427,133 @@ void TestSmallFiberStacksAndMigration() {
 }
 #endif
 
+#if defined(__linux__)
+// KYTY_AMM_WINMAP (graphics/native_gpu/gemWinMap.h): the window bookkeeping, with a fake DRM_IOCTL_AMDGPU_BC250_WINMAP
+// (no GPU needed). A kernel without the ioctl sets nothing up; one with it gets adjacent windows of the size QUERY gives;
+// ranges split at window edges; a batch interrupted after some ops is sent again from ops_done with the next timeline
+// point; a refused batch reports how far it got; the piece table splits, protects and erases as the kernel's does.
+void TestAmmWinMapBookkeeping() {
+	namespace WM        = Libs::Graphics::NativeGpu::WinMap;
+	const char*    test = "AmmWinMapBookkeeping";
+	const uint64_t gib  = 1ull << 30u;
+	const uint64_t base = 0x080000000000ull;
+	char           why[256] {};
+
+	WM::Windows none([](unsigned long, void*) { return -EINVAL; });
+	Check(test, !none.Open(base, 128 * gib, false, -1, why, sizeof(why)) && none.Count() == 0 && std::strstr(why, "QUERY") != nullptr,
+	      "a kernel without the ioctl must set nothing up");
+
+	struct Fake {
+		uint32_t              next_id = 7;
+		int                   fail    = 0; // 1: EINTR after two ops, 2: ENOSPC at op 1
+		uint32_t              batches = 0;
+		uint32_t              destroyed = 0;
+		std::vector<WM::Uapi::Op> applied;
+		std::vector<uint64_t> points;
+	} fake;
+	WM::Windows w([&fake](unsigned long request, void* arg) -> int {
+		if (request != WM::Uapi::Request()) {
+			return -ENOTTY;
+		}
+		auto* a = static_cast<WM::Uapi::Args*>(arg);
+		switch (a->op) {
+			case WM::Uapi::kOpQuery:
+				a->u.query             = {};
+				a->u.query.version     = 1;
+				a->u.query.enabled     = 1;
+				a->u.query.max_windows = 16;
+				a->u.query.max_ops     = 4096;
+				a->u.query.max_size    = 64ull << 30u;
+				return 0;
+			case WM::Uapi::kOpCreate: a->u.create.window = fake.next_id++; return 0;
+			case WM::Uapi::kOpDestroy: fake.destroyed++; return 0;
+			case WM::Uapi::kOpBatch: {
+				fake.batches++;
+				fake.points.push_back(a->u.batch.vm_timeline_point);
+				const auto* ops = reinterpret_cast<const WM::Uapi::Op*>(a->u.batch.ops);
+				if (fake.fail == 1) {
+					fake.fail = 0;
+					fake.applied.insert(fake.applied.end(), ops, ops + 2);
+					a->u.batch.ops_done   = 2;
+					a->u.batch.fail_index = 2;
+					return -EINTR;
+				}
+				if (fake.fail == 2) {
+					a->u.batch.ops_done   = 0;
+					a->u.batch.fail_index = 1;
+					return -ENOSPC;
+				}
+				fake.applied.insert(fake.applied.end(), ops, ops + a->u.batch.num_ops);
+				a->u.batch.ops_done = a->u.batch.num_ops;
+				return 0;
+			}
+			default: return -EINVAL;
+		}
+	});
+	Check(test, w.Open(base, 128 * gib, false, -1, why, sizeof(why)), why);
+	Check(test, w.Count() == 2 && w.At(0).id == 7 && w.At(1).id == 8 && w.Find(base) == 0 && w.Find(base + 64 * gib) == 1 &&
+	                w.Find(base - 1) == -1 && w.Find(base + 128 * gib) == -1 && !w.At(0).cpu.load(),
+	      "the windows are not where QUERY's size puts them");
+	Check(test, w.Covers(base + 64 * gib - 0x4000, 0x8000) && !w.Covers(base - 0x4000, 0x8000) && w.Overlaps(base - 0x4000, 0x8000) &&
+	                !w.Overlaps(base - 0x8000, 0x8000),
+	      "Covers/Overlaps disagree with the window range");
+	std::vector<std::tuple<int, uint64_t, uint64_t, uint64_t>> parts;
+	const auto collect = [&](int i, uint64_t va, uint64_t len, uint64_t delta) { parts.emplace_back(i, va, len, delta); };
+	w.Split(base + 64 * gib - 0x4000, 0xc000, collect);
+	w.Split(base - 0x4000, 0x8000, collect);
+	const std::vector<std::tuple<int, uint64_t, uint64_t, uint64_t>> want_parts {
+	    {0, base + 64 * gib - 0x4000, 0x4000, 0}, {1, base + 64 * gib, 0x8000, 0x4000}, {-1, base - 0x4000, 0x4000, 0}, {0, base, 0x4000, 0x4000}};
+	Check(test, parts == want_parts, "Split did not cut at the window edges");
+
+	std::vector<WM::Uapi::Op> ops;
+	for (uint64_t k = 0; k < 5; k++) {
+		ops.push_back({base + k * 0x4000, 0x4000, 0, 0, WM::Uapi::kUnmap, WM::Uapi::kSkipCpu, WM::Uapi::kGpuPrt});
+	}
+	uint64_t next  = 10;
+	uint64_t point = 0;
+	uint32_t done  = 0;
+	uint32_t fail  = ~0u;
+	fake.fail      = 1;
+	int r          = w.Submit(0, ops.data(), 5, 0, 3, &next, &point, &done, &fail, true);
+	Check(test, r == 0 && done == 5 && point == 12 && fake.batches == 2 && fake.applied.size() == 5 && fake.applied[2].va == base + 0x8000 &&
+	                fake.points == std::vector<uint64_t> {11, 12} && w.stats.retries.load() == 1 && w.stats.gpu_ops.load() == 5,
+	      "an interrupted batch was not sent again from ops_done with the next point");
+	fake.fail = 2;
+	r         = w.Submit(0, ops.data(), 5, 0, 0, nullptr, &point, &done, &fail, false);
+	Check(test, r == -ENOSPC && done == 0 && fail == 1 && point == 0 && w.stats.cpu_batches.load() == 1,
+	      "a refused batch must report the op at fault and nothing applied");
+
+	Check(test, WM::CpuProt(PROT_NONE) == 0 && WM::CpuProt(PROT_EXEC) == (WM::Uapi::kCpuRead | WM::Uapi::kCpuExec) &&
+	                WM::CpuProt(PROT_WRITE) == (WM::Uapi::kCpuRead | WM::Uapi::kCpuWrite) &&
+	                WM::HostProt(WM::Uapi::kCpuRead | WM::Uapi::kCpuWrite) == (PROT_READ | PROT_WRITE),
+	      "the CPU protection bits are wrong");
+
+	WM::PieceTable t;
+	WM::Piece      p;
+	p.backing     = 0x100000;
+	p.inner       = 0x10000;
+	p.bo_size     = 16ull << 20u;
+	p.mmap_offset = 0x9000;
+	p.handle      = 5;
+	p.prot        = WM::Uapi::kCpuRead | WM::Uapi::kCpuWrite;
+	t.Set(base, 0x10000, p);
+	std::vector<std::pair<uint64_t, WM::Piece>> seen;
+	t.Protect(base + 0x4000, 0x8000, WM::Uapi::kCpuRead, [&](uint64_t start, const WM::Piece& q) { seen.emplace_back(start, q); });
+	Check(test, seen.size() == 1 && seen[0].first == base + 0x4000 && seen[0].second.end == base + 0xc000 && seen[0].second.backing == 0x104000 &&
+	                seen[0].second.inner == 0x14000 && seen[0].second.prot == WM::Uapi::kCpuRead && t.Size() == 3,
+	      "Protect did not split the piece at the range");
+	t.Erase(base + 0x8000, 0x4000);
+	Check(test, t.Size() == 3 && !t.RefersTo(0x108000, 0x4000) && t.RefersTo(0x10c000, 0x1000) && t.RefersTo(0x104000, 0x1000),
+	      "Erase did not cut out exactly the range");
+	t.Set(base, 0x10000, p);
+	Check(test, t.Size() == 1, "Set did not replace what was there");
+
+	w.Close();
+	Check(test, w.Count() == 0 && fake.destroyed == 2, "Close did not destroy the windows");
+	std::printf("[host]    %-48s ok\n", test);
+}
+#endif
+
 } // namespace
 
 #if defined(__linux__) || KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
@@ -6062,6 +6642,10 @@ int main(int argc, char** argv) {
 		RunTest(TestAsanShadowLifetimeAcrossRangeEdits);
 		RunTest(TestAsanAliasedPhysicalRelease);
 		RunTest(TestAsanPartialFreeAcrossSharedShadowBoundary);
+		return g_failed_tests == 0 ? 0 : 1;
+	}
+	if (argc == 2 && std::strcmp(argv[1], "--amm-trace-only") == 0) {
+		RunTest(TestAmmTraceFile);
 		return g_failed_tests == 0 ? 0 : 1;
 	}
 	if (argc == 2 && std::strcmp(argv[1], "--virtual-ranges-only") == 0) {
@@ -6172,6 +6756,8 @@ int main(int argc, char** argv) {
 	RunTest(TestFixedReserveReplacesFragmentedFlexibleRange);
 	RunTest(TestRuntimeMemoryOwnerLifecycle);
 	RunTest(TestFlexibleMapQueryAndWholeMunmap);
+	RunTest(TestAnonymousMmapUsesFlexibleMemory);
+	RunTest(TestAmmRemapIntoPrt);
 	RunTest(TestPartialFlexibleMunmapAndFindNext);
 	RunTest(TestFlexibleRangeEditsCoalesce);
 	RunTest(TestPageTableStatsTrackRangeEdits);
@@ -6193,6 +6779,7 @@ int main(int argc, char** argv) {
 	RunTest(TestPartialUnmapPreservesHostPermissions);
 #endif
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	RunTest(TestAccessDuringMappingReplacement);
 	RunTest(TestWindowsBackingViewPermissions);
 #endif
 	RunTest(TestDirectMappingNamesTypesAndValidation);
@@ -6216,10 +6803,11 @@ int main(int argc, char** argv) {
 	RunTest(TestLargeHintedReserveHostsSmallDirectMap);
 	RunTest(TestExtendedAndUserMappingsDoNotAlias);
 	RunTest(TestAutomaticMemoryReuseAndAliases);
+	RunTest(TestAmmTraceFile);
 	RunTest(TestAutomaticMemoryFragmentedMap);
-		RunTest(TestAutomaticMemoryBestFit);
-		RunTest(TestAutomaticMemoryResidentPackingAndDemotion);
-		RunTest(TestAutomaticFastReserveIndex);
+	RunTest(TestAutomaticMemoryBestFit);
+	RunTest(TestAutomaticMemoryResidentPackingAndDemotion);
+	RunTest(TestAutomaticFastReserveIndex);
 	RunTest(TestMemoryPoolReserveInsideReservation);
 	RunTest(TestMemoryPoolAlignmentContracts);
 	RunTest(TestProsperoSampleMemoryPoolExpandCommit);
@@ -6233,6 +6821,9 @@ int main(int argc, char** argv) {
 	RunTest(TestModuleSegmentsUseFlexibleMemory);
 #if defined(__linux__) || KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	RunTest(TestTlsStubsPreserveFlags);
+#endif
+#if defined(__linux__)
+	RunTest(TestAmmWinMapBookkeeping);
 #endif
 	// Memory callbacks remain registered for the rest of the process.
 	RunTest(TestAsanShadowLifetimeAcrossRangeEdits);

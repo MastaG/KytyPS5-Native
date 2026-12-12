@@ -1,0 +1,127 @@
+#ifndef EMULATOR_INCLUDE_EMULATOR_LIBS_PADPROFILES_H_
+#define EMULATOR_INCLUDE_EMULATOR_LIBS_PADPROFILES_H_
+
+#include <SDL3/SDL_gamepad.h>
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+// Controller profiles: settings and button mapping per kind of controller (all Steam Controllers, all DualSenses, all
+// Xbox pads, or one USB id), kept in ~/.config/KytyPS5-Native/controllers/<kind> and changed from the Home menu.
+//
+// File format, a line each (the menu writes it; it can be edited by hand while no game runs):
+//   vibration=30                     rumble and haptics strength in percent; absent: the global setting (Steam
+//                                    Controllers: half of it, see kSteamVibrationShown)
+//   trigger_effects=66               adaptive trigger strength in percent (DualSense)
+//   speaker_volume=12                controller speaker volume in percent (DualSense; 100 is the PS5 slider's middle)
+//   trackpad_click=50                trackpad click feedback in percent (Steam Controller; absent: 100, 0: off)
+//   grip_speaker=1                   the pad speaker port plays on the grips (Steam Controller (2026)); 0: on the
+//                                    main output; absent: KYTY_STEAM_GRIP_SPEAKER decides (off unless 1)
+//   receiver_mono=1                  over the wireless receiver, 8 kHz mono to both grips instead of 4 kHz stereo
+//                                    (Steam Controller (2026)); absent: KYTY_STEAM_GRIP_PUCK_MONO decides (off)
+//   PPSA07631.vibration=60           one game's strength or switch: any key above, same values, over the line for
+//                                    every game (absent: the line for every game decides)
+//   map.LeftPaddle1=L2               for every game: this source (keymap source names) gives this control
+//   PPSA07631.map.LeftTrigger=L2@128 for one game, over the line for every game. @0-255: the L2 / R2 value
+//   PPSA07631.map.Misc1=Disabled     the source does nothing
+// A source without a line keeps the keymap's entry (Pad: lines in the emulator config). Lines of other games are kept
+// as they are when the menu rewrites the file.
+//
+// A strength or switch is, first found: this game's line, the line for every game, the global setting (strengths) or
+// the env variable (switches). The Home menu's controller page has the mapping page's "Applies to" choice (this game,
+// the default when the game is known, or all games) and writes that layer; stepping this game's value to Default
+// removes its line, and the line for every game decides again.
+//
+// The game is the basename of KYTY_MENU_SETTINGS (the run script's ~/.config/KytyPS5-Native/menu/<title id>). Without
+// it, mappings for one game are not offered. KYTY_PAD_PROFILES overrides the directory (tests).
+//
+// Shipped defaults: the game's title-defaults/<title id>.json (beta/title-defaults in the source; looked for next to
+// the emulator binary, then in /usr/share/kytyps5-native, like the run script does; KYTY_TITLE_DEFAULTS_DIR overrides
+// the directory) can map sources for a kind of controller, so the game needs no setup on it:
+//   "controllers": { "steam": { "LeftTrigger": "L2@128", "LeftPaddle1": "L2" } }
+// The file is never written. A source's mapping is, first found: the user's line for this game, the shipped line for
+// this game, the user's line for every game, the keymap.
+// The user's line for this game replaces a shipped one (Disabled turns it off); removing it brings the shipped one back.
+
+namespace Libs::Controller::PadProfiles {
+
+enum class Strength { Vibration, TriggerEffects, SpeakerVolume, TrackpadClick, Count };
+
+// Steam Controllers: the Home menu and the Decky plugin show the vibration line times this (a line of 50 shows as
+// 100%, 100 as 200%), and without a line their haptics and rumble play at the global setting divided by it, shown
+// as the global setting's percent (100% unless changed). The line keeps its meaning: percent of full strength.
+constexpr int kSteamVibrationShown = 2;
+
+// The kind a pad belongs to: "steam" (Valve, USB vendor 28DE), "dualsense" (SDL's PS5 type), "xbox" (SDL's Xbox 360
+// and Xbox One types), else "usb-vvvv-pppp".
+std::string KindFor(uint16_t vendor, uint16_t product, SDL_GamepadType type);
+// The menu's name for a kind: "Steam Controllers", "DualSense controllers", ...
+std::string KindLabel(std::string_view kind);
+
+// A pad connects (its kind is known from then on, and its profile is read) or disconnects.
+void NotePad(int id, uint16_t vendor, uint16_t product, SDL_GamepadType type);
+void ForgetPad(int id);
+// "" when the pad has not been noted.
+std::string PadKind(int id);
+
+// The game's title id, "" when unknown.
+const std::string& Title();
+
+// Percent for the pad's kind in this game (this game's line, else the line for every game), -1: the global setting.
+int  StrengthPercent(int id, Strength strength);
+// Sets the line for every game; -1 removes it. Values are bounded to the key's range (vibration, trigger_effects
+// 0-100; speaker_volume, trackpad_click 0-200).
+void SetStrengthPercent(int id, Strength strength, int percent);
+// One layer only (this game: title true), -1 when it has no line. Setting this game's layer needs a known title.
+int  StrengthPercentIn(int id, Strength strength, bool title);
+void SetStrengthPercentIn(int id, Strength strength, bool title, int percent);
+
+// Switches for the pad's kind, kept like the strengths (same layers): -1 (no line) leaves the default (an env
+// variable), else 0 off, 1 on. Set values are bounded to 0-1.
+enum class Option { GripSpeaker, ReceiverMono, Count };
+int  OptionValue(int id, Option option);
+void SetOptionValue(int id, Option option, int value);
+int  OptionValueIn(int id, Option option, bool title);
+void SetOptionValueIn(int id, Option option, bool title, int value);
+
+// The mapping of one source (a keymap source name), in the order above. "" when no layer has a line (the keymap's
+// entry).
+std::string Target(int id, std::string_view source);
+// The shipped line for this game, "" when there is none.
+std::string ShippedTarget(int id, std::string_view source);
+// The line in one layer only (this game: title true), "" when there is none.
+std::string TargetIn(int id, std::string_view source, bool title);
+// Sets (target non-empty) or removes the line in one layer, and saves the file.
+void SetTarget(int id, std::string_view source, bool title, std::string_view target);
+// Removes every mapping line of one layer, and saves the file.
+void ResetMapping(int id, bool title);
+// True when the pad's kind has any mapping line, in any layer (shipped included).
+bool HasMapping(int id);
+
+// Goes up on every change, for caches and the menu.
+uint64_t Revision();
+
+// Tests: forget every pad and profile, read the environment again.
+void ResetForTests();
+
+// The menu's lists. Sources: keymap source names with the SDL button or axis they come from (only those the pad has
+// are offered). Targets: what a source can give; "" is the keymap's entry.
+struct SourceInfo {
+	const char*       name;
+	const char*       label;
+	SDL_GamepadButton button; // SDL_GAMEPAD_BUTTON_INVALID for a trigger
+	SDL_GamepadAxis   axis;   // SDL_GAMEPAD_AXIS_INVALID for a button
+};
+struct TargetInfo {
+	const char* target;
+	const char* label;
+};
+extern const SourceInfo kSources[];
+extern const int        kSourceCount;
+extern const TargetInfo kTargets[];
+extern const int        kTargetCount;
+
+} // namespace Libs::Controller::PadProfiles
+
+#endif /* EMULATOR_INCLUDE_EMULATOR_LIBS_PADPROFILES_H_ */

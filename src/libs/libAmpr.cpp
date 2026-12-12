@@ -613,6 +613,7 @@ constexpr uint64_t AMM_UNMAP_RECORD_SIZE         = 0x20;
 constexpr uint64_t AMM_MAP_PRT_RECORD_SIZE       = 0x0c;
 constexpr uint64_t AMM_ALLOCATE_PRT_RECORD_SIZE  = 0x10;
 constexpr uint64_t AMM_UNMAP_TO_PRT_RECORD_SIZE  = 0x0c;
+constexpr uint64_t AMM_REMAP_INTO_PRT_RECORD_SIZE = 0x10;
 constexpr int      AMM_PRT_PROT_MASK             = 0x3f3;
 constexpr uint64_t AMM_PAGE_SIZE                 = 0x4000;
 constexpr int      AMM_MAP_FIXED                 = 0x10;
@@ -641,6 +642,7 @@ enum class AmmCommandKind : uint32_t {
 	MapPrt,      // addresses without pages
 	AllocatePrt, // pages for a PRT range
 	UnmapToPrt,  // pages released, the addresses stay PRT
+	RemapIntoPrt, // a mapped range's pages moved onto PRT addresses (old_va -> va)
 };
 
 struct CommandBufferState {
@@ -678,6 +680,7 @@ struct CommandBufferState {
 	struct AmmMapCommand {
 		AmmCommandKind kind        = AmmCommandKind::MapAuto;
 		uint64_t       va          = 0;
+		uint64_t       old_va      = 0; // RemapIntoPrt: the range the pages come from
 		uint64_t       dmem_offset = 0;
 		uint64_t       size        = 0;
 		int32_t        type        = 0;
@@ -964,8 +967,27 @@ static bool UpdateCommandBufferTypeFlags(uint64_t command_buffer, uint32_t set_b
 	return true;
 }
 
+// KYTY_AMPR_OWNER_LOOKUP=1 resolves a submitted buffer to the command buffer that owns it (its alias)
+// first, and only then to a state registered at that address (upstream Kyty 91bc5e2e). Unset, a state at
+// the address that still holds commands wins over the owner, as before: if the submitted buffer reuses
+// the header storage of a command buffer that was never destroyed, that stale state runs instead of the
+// owner's commands. Parsed once.
+static bool AmprOwnerLookup() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_AMPR_OWNER_LOOKUP");
+		return v != nullptr && v[0] == '1';
+	}();
+	return on;
+}
+
 static std::unordered_map<uint64_t, CommandBufferState>::iterator
 ResolveCommandBufferStateLocked(uint64_t command_buffer) {
+	if (AmprOwnerLookup()) {
+		const auto alias = g_command_buffer_aliases.find(command_buffer);
+		return g_command_buffers.find(alias != g_command_buffer_aliases.end() ? alias->second
+		                                                                      : command_buffer);
+	}
+
 	auto it = g_command_buffers.find(command_buffer);
 	if (it != g_command_buffers.end() && !it->second.commands.empty()) {
 		return it;
@@ -1215,7 +1237,13 @@ static int KYTY_SYSV_ABI AmmCommandBufferConstructor(void* command_buffer) {
 static int KYTY_SYSV_ABI AmmCommandBufferDestructor(void* command_buffer) {
 	PRINT_NAME();
 
-	(void)command_buffer;
+	if (command_buffer == nullptr) {
+		return OK;
+	}
+
+	const auto       command_buffer_addr = reinterpret_cast<uint64_t>(command_buffer);
+	std::scoped_lock lock(g_command_buffer_mutex);
+	EraseCommandBufferStateLocked(command_buffer_addr);
 	return OK;
 }
 
@@ -1286,6 +1314,9 @@ static int ExecuteAmmMapCommand(const CommandBufferState::AmmMapCommand& command
 		case AmmCommandKind::AllocatePrt:
 			return LibKernel::Memory::CommitAmmMemory(command.va, command.size, command.type,
 			                                          NormalizeAmmProtection(command.prot));
+		case AmmCommandKind::RemapIntoPrt:
+			return LibKernel::Memory::RemapIntoPrtMemory(command.va, command.old_va, command.size,
+			                                             NormalizeAmmProtection(command.prot));
 		case AmmCommandKind::MapDirect: break;
 	}
 
@@ -1342,6 +1373,12 @@ static bool AppendCommandRecord(uint64_t command_buffer, CommandBufferState::Com
             if(record_size!=(kind==1?16u:12u)) return false;
             const auto w=EncodePrtRecord(kind,m->va,m->size,m->type,m->prot);
             std::memcpy(record_addr,w.data(),static_cast<size_t>(record_size));
+        }
+        if(m->kind==AmmCommandKind::RemapIntoPrt &&
+           (record_size!=AMM_REMAP_INTO_PRT_RECORD_SIZE ||
+            LibKernel::Memory::KernelWriteRemapIntoPrtCommand(static_cast<uint32_t*>(record_addr),m->va,m->old_va,
+                                                              m->size,m->prot,0x3f3,nullptr)!=OK)) {
+            return false;
         }
     }
 	state.commands.push_back({state.write_offset, std::move(command)});
@@ -1479,7 +1516,7 @@ static uint64_t DiskReadBytes() {
 	return total;
 }
 
-// KYTY_APR_VIA_ALIAS (PreadToGuest)
+// KYTY_APR_VIA_ALIAS (PreadToGuest): buffered reads only; a direct read (KYTY_APR_DIRECT) goes to the guest's own mapping.
 static std::atomic<uint64_t> g_alias_reads {0}, g_alias_bytes {0}, g_alias_no_view {0}, g_alias_efault {0};
 static const Common::Live::Int g_apr_via_alias("KYTY_APR_VIA_ALIAS", 0);
 // KYTY_APR_DIRECT (AprHostFd)
@@ -1725,6 +1762,14 @@ static bool LogAmm() {
 	return on;
 }
 
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
+// KYTY_AMM_WINMAP with windows open (GemBacking::EnableWindows).
+static bool AmmWinMapActive() {
+	const auto* gem = LibKernel::Memory::GetGemBacking();
+	return gem != nullptr && gem->WinActive();
+}
+#endif
+
 // Live (common/liveFlags.h): the statistics can be switched on and off while a game runs; their lines also go to
 // logs/live.log, so a measurement needs no KYTYPS5_LOG.
 static bool LogStreamingTiming() {
@@ -1810,8 +1855,8 @@ public:
 		// First, while everything is alive: the other engine's workers (still running, the engines are function statics
 		// destroyed one after the other at exit) stop reaching this one, and a PokeOther that already holds the pointer
 		// finishes. seq_cst on both sides (PokeOther counts itself, then loads the pointer; this clears it, then reads
-		// the count): either this sees the poke counted and waits, or the poke sees nullptr. A poke is a few atomics and
-		// notifies, so the wait is short.
+		// the count): either this sees the poke counted and waits, or the poke sees nullptr. The count is 0 unless
+		// KYTY_AMPR_CROSS_WAKE=1, and a poke is a few atomics and notifies, so the wait is short.
 		s_engines[Slot(m_engine)].store(nullptr, std::memory_order_seq_cst);
 		while (s_pokes[Slot(m_engine)].load(std::memory_order_seq_cst) != 0) {
 			std::this_thread::yield();
@@ -2024,6 +2069,16 @@ private:
 
 	void Complete(Submission& submission, int result, uint32_t error_offset) {
 		g_queue_order.Done(Mapper(), submission.seq);
+		if (LibKernel::Memory::AmmTraceOn()) [[unlikely]] {
+			// KYTY_AMM_TRACE_FILE: the end of a command buffer that held map commands, after the lines of those commands.
+			uint64_t maps = 0;
+			for (const auto& c: submission.commands) {
+				maps += std::holds_alternative<CommandBufferState::AmmMapCommand>(c.data) ? 1 : 0;
+			}
+			if (maps != 0) {
+				LibKernel::Memory::AmmTraceBatchEnd(maps);
+			}
+		}
         if (LogStreamingTiming()) {
             DiagStage(submission, 0);
             const double now = NowSeconds();
@@ -2455,6 +2510,89 @@ private:
 			}
 #endif
 			if (barrier != nullptr) {
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
+				// KYTY_AMM_VA_BATCH (dev c955d5b0; its default: GemBacking::VaBatchSyncWanted): up to 64 consecutive map commands of the submission
+				// run in one go under one GemBacking::DeferVaSync, so the page-table waits they still make become one wait at
+				// the end. The (bc250) VA batch and the timing of the one-command path below apply as there.
+				// KYTY_AMM_WINMAP: the group also runs under one GemBacking::WinScope, so its window ops go to the kernel
+				// as one batch per window and side, before the submission can complete or a read be issued.
+				if (Mapper() && (Libs::Graphics::NativeGpu::GemBacking::VaBatchSyncWanted() || AmmWinMapActive()) &&
+				    std::holds_alternative<CommandBufferState::AmmMapCommand>(barrier->commands[barrier->cursor].data)) {
+					constexpr size_t kMaxAmmBatch = 64;
+					const size_t     start        = barrier->cursor;
+					size_t           end          = start + 1;
+					while (end < barrier->commands.size() && end - start < kMaxAmmBatch) {
+						const auto* next = std::get_if<CommandBufferState::AmmMapCommand>(&barrier->commands[end].data);
+						if (next == nullptr) {
+							break;
+						}
+						if (next->size != 0 && QueueOrderOn() &&
+						    g_queue_order.ReadHolds(barrier->seq, next->va, next->va + next->size) != 0) {
+							break;
+						}
+						end++;
+					}
+					const bool profile_map = LogStreamingTiming();
+					HandPoll();
+					lock.unlock();
+					size_t                           failed_at     = kNone;
+					int                              failed_rc     = OK;
+					size_t                           ran           = 0;
+					bool                             va_batch_open = false;
+					std::array<double, kMaxAmmBatch> took {};
+					{
+						Libs::Graphics::NativeGpu::GemBacking::DeferVaSync defer_va(LibKernel::Memory::GetGemBacking());
+						const Libs::Graphics::NativeGpu::GemBacking::WinScope win_scope(LibKernel::Memory::GetGemBacking());
+						for (size_t i = start; i < end; i++) {
+							const auto&  cmd     = barrier->commands[i];
+							const double started = profile_map ? NowSeconds() : 0.0;
+							LibKernel::Memory::GpuVaBatchBegin();
+							const int rc = ExecuteCommand(cmd);
+							took[i - start] = profile_map ? NowSeconds() - started : 0.0;
+							LogCommand(cmd, rc, barrier->priority);
+							ran++;
+							if (rc != OK) {
+								failed_at = i;
+								failed_rc = rc;
+								break;
+							}
+						}
+						const size_t next = start + ran;
+						const bool   more = failed_at == kNone && next < barrier->commands.size() &&
+						                  std::holds_alternative<CommandBufferState::AmmMapCommand>(barrier->commands[next].data);
+						if (!more) {
+							LibKernel::Memory::GpuVaBatchEnd();
+						}
+						va_batch_open = more && LibKernel::Memory::GpuVaBatchOpen();
+					}
+					lock.lock();
+					if (profile_map) {
+						for (size_t k = 0; k < ran; k++) {
+							m_timing[barrier->priority].map.Add(took[k]);
+							if (took[k] >= 0.008 && m_diag_maps < 3000) {
+								++m_diag_maps;
+								const auto& m = std::get<CommandBufferState::AmmMapCommand>(barrier->commands[start + k].data);
+								std::fprintf(stderr, "[ampr-map] %llu ms %s prio=%u kind=%u bytes=%llu total=%.2fms result=0x%x\n",
+								             (unsigned long long)Loader::Timer::GetTimeMs(), m_engine == Engine::Apr ? "APR" : "AMM",
+								             barrier->priority, (unsigned)m.kind, (unsigned long long)m.size, took[k] * 1000,
+								             (unsigned)(start + k == failed_at ? failed_rc : OK));
+							}
+						}
+						ReportTiming(NowSeconds());
+					}
+					DiagStage(*barrier, 0);
+					m_va_batch_sub = va_batch_open ? barrier : nullptr;
+					barrier->busy  = false;
+					if (failed_at != kNone) {
+						Fail(*barrier, failed_at, failed_rc);
+					}
+					barrier->cursor += ran;
+					g_queue_order.MapperRan(barrier->seq, barrier->cursor);
+					Wake();
+					PokeOther(); // a read the queue order held may wait for these maps
+					continue;
+				}
+#endif
 				const auto& command = barrier->commands[barrier->cursor];
 				const bool profile_map = LogStreamingTiming() && std::holds_alternative<CommandBufferState::AmmMapCommand>(command.data);
 				// (bc250) A submission's consecutive map commands share one GPU TLB flush (KYTY_NATIVE_GPU_VA_BATCH=1): the
@@ -2529,8 +2667,10 @@ private:
 				// until an event, or until the poller leaves for work or stops waiting and hands the polling on (HandPoll).
 				// Off by default (erewego: opt-in until it has more game tests); KYTY_APR_ONE_POLLER=1 (live) turns it on.
 				// Off: every waiting worker polls, as before.
+				// KYTY_AMPR_SINGLE_POLLER=1 is the same switch under etisare/dev's name (read once there, live here).
 				static const Common::Live::Int one_poller("KYTY_APR_ONE_POLLER", 0);
-				if (waiting && one_poller.Get() == 0) {
+				static const Common::Live::Int single_poller("KYTY_AMPR_SINGLE_POLLER", 0);
+				if (waiting && one_poller.Get() == 0 && single_poller.Get() == 0) {
 					m_cv.wait_for(lock, std::chrono::microseconds(100), moved);
 				} else if (waiting && !m_polling) {
 					m_polling = true;
@@ -3011,7 +3151,13 @@ static int KYTY_SYSV_ABI AprCommandBufferConstructor(void* command_buffer, void*
 static int KYTY_SYSV_ABI AprCommandBufferDestructor(void* command_buffer) {
 	PRINT_NAME();
 
-	(void)command_buffer;
+	if (command_buffer == nullptr) {
+		return OK;
+	}
+
+	const auto       command_buffer_addr = reinterpret_cast<uint64_t>(command_buffer);
+	std::scoped_lock lock(g_command_buffer_mutex);
+	EraseCommandBufferStateLocked(command_buffer_addr);
 	return OK;
 }
 
@@ -3943,6 +4089,27 @@ static int KYTY_SYSV_ABI AmmCommandBufferUnmapToPrt(void* command_buffer, uint64
 	                           AMM_UNMAP_TO_PRT_RECORD_SIZE);
 }
 
+static int KYTY_SYSV_ABI AmmCommandBufferRemapIntoPrt(void* command_buffer, uint64_t va, uint64_t old_va,
+                                                      uint64_t size, int32_t prot, int32_t prot_mask) {
+	PRINT_NAME();
+
+	if (command_buffer == nullptr || (prot & PROT_CPU_EXEC) != 0 ||
+	    LibKernel::Memory::KernelWriteRemapIntoPrtCommand(nullptr, va, old_va, size, prot, prot_mask, nullptr) != OK) {
+		return LibKernel::KERNEL_ERROR_EINVAL;
+	}
+
+	CommandBufferState::AmmMapCommand command {};
+	command.kind   = AmmCommandKind::RemapIntoPrt;
+	command.va     = va;
+	command.old_va = old_va;
+	command.size   = size;
+	command.prot   = prot;
+
+	return AppendCommandRecord(reinterpret_cast<uint64_t>(command_buffer), command, AMM_REMAP_INTO_PRT_RECORD_SIZE)
+	           ? OK
+	           : LibKernel::KERNEL_ERROR_EBUSY;
+}
+
 static int KYTY_SYSV_ABI AmmGiveDirectMemory(int64_t search_start, int64_t search_end,
                                              uint64_t size, uint64_t align, int32_t usage,
                                              int64_t* dmem_offset) {
@@ -4078,6 +4245,7 @@ LIB_DEFINE(InitAmpr_1) {
 	LIB_FUNC("vxC58+DRk-U", Ampr::MeasureCounterPairAddress);
 	LIB_FUNC("4muPEJ-x5N8", Ampr::MeasureCommandSizeWriteCounterOnCompletion);
 	LIB_FUNC("0BMj1hgG+kE", Ampr::MeasureWaitAddress);
+	LIB_FUNC("jIlc4p5dSD0", Ampr::MeasureWaitAddress);
 	LIB_FUNC("ClnsFLLLcss", Ampr::MeasureWaitCounter);
 	LIB_FUNC("4fgtGfXDrFc", Ampr::MeasureCommandSizeWriteAddress);
 	LIB_FUNC("gAtc79UTt5E", Ampr::MeasureTimeAddress);
@@ -4129,6 +4297,7 @@ LIB_DEFINE(InitAmpr_1) {
 	LIB_FUNC("ZJCgt+aPHAU", Ampr::AmmCommandBufferMapAsPrt);
 	LIB_FUNC("d3lKWPM6odc", Ampr::AmmCommandBufferAllocatePaForPrt);
 	LIB_FUNC("3A2X6OCHtnA", Ampr::AmmCommandBufferUnmapToPrt);
+	LIB_FUNC("0Xo9g4goDXU", Ampr::AmmCommandBufferRemapIntoPrt);
 	LIB_FUNC("lwS-7y3jcBI", Ampr::AmmSubmitCommandBuffer);
 	LIB_FUNC("NnKhlMJtIsI", Ampr::AmmSubmitCommandBufferAndGetId);
 	LIB_FUNC("OJf3vCckPAM", Ampr::AmmSubmitCommandBufferAndGetResult);

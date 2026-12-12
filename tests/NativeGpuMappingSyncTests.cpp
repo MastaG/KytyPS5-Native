@@ -47,6 +47,14 @@ static void Check(bool ok, const char *message) {
 namespace Libs::Graphics::NativeGpu {
 struct GemBackingMappingTest {
   static uint64_t VaPoint(const GemBacking &g) { return g.m_va_point; }
+  // A mapping call whose VaSync settles when it leaves (a promotion, a carve, an
+  // aperture change): one page-table update, no publication after it.
+  static uint64_t CallSettlingAtEnd(GemBacking &g) {
+    std::lock_guard<TimedMutex> lock(g.m_lock);
+    GemBacking::VaSync va_sync(g);
+    g.m_va_point = ++g.m_va_next_point; // as VaOp numbers its updates
+    return g.m_va_point;
+  }
   static std::unique_ptr<GemBacking> Make() {
     std::unique_ptr<GemBacking> g(new GemBacking);
     g->m_size = GemBacking::BlockSize();
@@ -64,6 +72,8 @@ struct GemBackingMappingTest {
 int main() {
   // The fence waits these cases count are the mapping calls' own (deferred to the KFD submissions by default).
   ::setenv("KYTY_NATIVE_GPU_VA_DEFER", "0", 1);
+  // The DeferVaSync case below needs the batching on; it is off by default on this line (KYTY_AMM_VA_BATCH=1 opts in).
+  ::setenv("KYTY_AMM_VA_BATCH", "1", 1);
   auto gem = Libs::Graphics::NativeGpu::GemBackingMappingTest::Make();
   void *reservation = ::mmap(nullptr, 0x8000, PROT_READ | PROT_WRITE,
                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -124,31 +134,40 @@ int main() {
         "external read-only protection");
 
   // (#61's KYTY_AMM_VA_BATCH) Mapping calls inside a DeferVaSync scope leave
-  // their waits to its end: one wait, for the last update, once the calls have
-  // released the backing lock; a call after the scope waits on its own again.
+  // the wait they make when they leave to the scope's end: one wait, for the
+  // last update, once the calls have released the backing lock; a call after
+  // the scope waits on its own again. On this line a call that finishes its
+  // VaSync before publishing the range to the mapping index (BindExternal,
+  // BindView, BindOwnBuffer) still waits at once inside a scope, so the index
+  // never shows a range as ready before its update landed.
   {
+    using Libs::Graphics::NativeGpu::GemBackingMappingTest;
     unsigned before = fence_calls;
-    Check(gem->BindExternal(base + 0x6000, 0x1000, true), "external bind (alone)");
+    GemBackingMappingTest::CallSettlingAtEnd(*gem);
     Check(fence_calls == before + 1, "a mapping call waits on its own");
     before = fence_calls;
     uint64_t last = 0;
     {
       GemBacking::DeferVaSync batch(gem.get());
-      Check(gem->BindExternal(base + 0x7000, 0x1000, true), "batched bind 1");
-      Check(gem->BindExternal(base + 0x6000, 0x1000, false), "batched bind 2");
+      GemBackingMappingTest::CallSettlingAtEnd(*gem);
+      last = GemBackingMappingTest::CallSettlingAtEnd(*gem);
       Check(fence_calls == before, "no wait inside the scope");
-      last = Libs::Graphics::NativeGpu::GemBackingMappingTest::VaPoint(*gem);
       {
         GemBacking::DeferVaSync nested(gem.get());
-        Check(gem->BindExternal(base + 0x7000, 0x1000, false), "nested bind");
-        last = Libs::Graphics::NativeGpu::GemBackingMappingTest::VaPoint(*gem);
+        last = GemBackingMappingTest::CallSettlingAtEnd(*gem);
       }
       Check(fence_calls == before, "a nested scope does not settle");
+      Check(gem->BindExternal(base + 0x7000, 0x1000, true), "bind inside the scope");
+      Check(fence_calls == before + 1 && fence_point == GemBackingMappingTest::VaPoint(*gem),
+            "a bind publishing its range waits inside a scope too");
+      before = fence_calls;
+      last = GemBackingMappingTest::CallSettlingAtEnd(*gem);
+      Check(fence_calls == before, "no wait inside the scope after the bind");
     }
     Check(fence_calls == before + 1 && fence_point == last,
           "one wait at the scope's end, for its last update");
     before = fence_calls;
-    Check(gem->BindExternal(base + 0x6000, 0x1000, true), "bind after the scope");
+    GemBackingMappingTest::CallSettlingAtEnd(*gem);
     Check(fence_calls == before + 1, "the scope's state is reset after it");
   }
   gem.reset();

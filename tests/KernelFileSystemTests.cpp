@@ -245,20 +245,22 @@ void TestMutexHandoff() {
     Check(PthreadMutexUnlock(&mutex) == OK && PthreadMutexTrylock(&mutex) == OK &&
               PthreadMutexUnlock(&mutex) == OK,
           "partial recursive unlock retains ownership");
-    Check(PthreadMutexUnlock(&mutex) == OK &&
-              PthreadMutexTrylock(&mutex) == KERNEL_ERROR_EBUSY,
-          "unlock reserves ownership before queued waiter runs");
+    // The last unlock frees the mutex and wakes the first waiter; a thread that gets there first takes it, also
+    // while waiters queue. These waiters are parked in the signal handler and not starving, so there is no handoff.
+    Check(PthreadMutexUnlock(&mutex) == OK && PthreadMutexTrylock(&mutex) == OK &&
+              PthreadMutexUnlock(&mutex) == OK,
+          "unlock frees the mutex while non-starving waiters queue");
     for (auto &waiter : waiters) {
       if (&waiter == &waiters[timed]) {
         continue;
       }
       waiter.resume = 1;
       WaitForMutexTest([&] { return waiter.acquired.load(); });
-      Check(PthreadMutexTrylock(&mutex) == KERNEL_ERROR_EBUSY, "FIFO waiter owns mutex");
+      Check(PthreadMutexTrylock(&mutex) == KERNEL_ERROR_EBUSY, "resumed waiter owns the mutex");
       waiter.release = true;
       WaitForMutexTest([&] { return waiter.finished.load(); });
       Check(PthreadJoin(waiter.thread, nullptr) == OK && waiter.result == OK,
-            "FIFO waiter completes");
+            "resumed waiter completes");
     }
     Check(PthreadMutexLock(&mutex) == OK && PthreadMutexUnlock(&mutex) == OK &&
               PthreadMutexDestroy(&mutex) == OK,
@@ -277,9 +279,11 @@ void TestMutexHandoff() {
   Check(PthreadCancel(waiter.thread) == OK, "cancel queued mutex waiter");
   waiter.resume = 1;
   ParkInLockWait(signals, waiter);
-  Check(PthreadMutexUnlock(&mutex) == OK &&
-            PthreadMutexTrylock(&mutex) == KERNEL_ERROR_EBUSY,
-        "canceled waiter retains its queue position");
+  // Cancellation is deferred, so the canceled waiter stays queued. It is not starving, so the unlock frees the
+  // mutex and the main thread can take it and give it back; the waiter takes it once it runs again (checked below).
+  Check(PthreadMutexUnlock(&mutex) == OK && PthreadMutexTrylock(&mutex) == OK &&
+            PthreadMutexUnlock(&mutex) == OK,
+        "canceled waiter stays queued while the freed mutex can be taken");
   waiter.release = true;
   waiter.resume = 2;
   void *result = nullptr;
@@ -328,6 +332,16 @@ void KYTY_SYSV_ABI HoldSignal(int, void *) {
   }
 }
 
+// Raises again on a thread whose HoldSignal runs and checks the raise waits for it to return.
+void CheckRaiseWaitsForHeldHandler(const SignalExports &signals, Libs::LibKernel::Pthread thread) {
+  WaitForMutexTest([] { return dispatched_signals.load() == 1; });
+  Check(signals.raise(thread, 30) == OK, "raise a signal during its handler");
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  Check(dispatched_signals.load() == 1, "a raise during the handler waits until it returns");
+  release_signal = true;
+  WaitForMutexTest([] { return dispatched_signals.load() == 2; });
+}
+
 void *KYTY_SYSV_ABI SleepUntilStopped(void *) {
   sleepers_started++;
   while (!stop_sleepers) {
@@ -369,15 +383,34 @@ void TestSignalWaitsForRunningHandler() {
         "install holding signal handler");
   auto *sleeper = StartSleeper();
   Check(signals.raise(sleeper, 30) == OK, "raise a signal on a sleeping thread");
-  WaitForMutexTest([] { return dispatched_signals.load() == 1; });
-  Check(signals.raise(sleeper, 30) == OK, "raise a signal during its handler");
-  std::this_thread::sleep_for(std::chrono::milliseconds(30));
-  Check(dispatched_signals.load() == 1, "a raise during the handler waits until it returns");
-  release_signal = true;
-  WaitForMutexTest([] { return dispatched_signals.load() == 2; });
+  CheckRaiseWaitsForHeldHandler(signals, sleeper);
   stop_sleepers = true;
   Check(PthreadJoin(sleeper, nullptr) == OK && signals.remove(30) == OK,
         "stop the signaled thread");
+}
+
+void *KYTY_SYSV_ABI RaiseOnSelf(void *arg) {
+  const auto &signals = *static_cast<const SignalExports *>(arg);
+  Check(signals.raise(Libs::LibKernel::PthreadSelf(), 30) == OK,
+        "raise a signal on the current thread");
+  return nullptr;
+}
+
+void TestSelfRaiseHoldsOtherRaises() {
+  using namespace Libs::LibKernel;
+  auto signals = ResolveSignalExports();
+  dispatched_signals = 0;
+  release_signal = false;
+  Check(signals.install(30, reinterpret_cast<void *>(HoldSignal)) == OK,
+        "install holding signal handler");
+  Pthread raiser = nullptr;
+  auto raiser_attr = AttrWithOwnStack();
+  Check(PthreadCreate(&raiser, &raiser_attr, RaiseOnSelf, &signals, "SelfRaiser") == OK &&
+            PthreadAttrDestroy(&raiser_attr) == OK,
+        "create a self-raising thread");
+  CheckRaiseWaitsForHeldHandler(signals, raiser);
+  Check(PthreadJoin(raiser, nullptr) == OK && signals.remove(30) == OK,
+        "stop the self-raising thread");
 }
 
 void TestThreadCreatedInHandlerTakesSignals() {
@@ -404,8 +437,7 @@ void TestThreadCreatedInHandlerTakesSignals() {
 
 void *KYTY_SYSV_ABI ReturnFromGuestThread(void *) { return nullptr; }
 
-// An exiting thread stops taking guest signals before it frees its TLS.
-void TestExitingThreadStopsTakingSignals() {
+void TestExitedThreadLifetime() {
   using namespace Libs::LibKernel;
   Pthread exiting = nullptr;
   auto exiting_attr = AttrWithOwnStack();
@@ -417,6 +449,15 @@ void TestExitingThreadStopsTakingSignals() {
   });
   Check(PthreadJoin(exiting, nullptr) == OK && !PthreadHasPendingSignal(exiting, 30),
         "joining clears signals the exiting thread did not take");
+
+  stop_sleepers = false;
+  auto *successor = StartSleeper();
+  const auto canceled = PthreadCancel(exiting);
+  stop_sleepers = true;
+  void *result = nullptr;
+  Check(PthreadJoin(successor, &result) == OK && result == nullptr &&
+            canceled == KERNEL_ERROR_ESRCH,
+        "canceling a joined thread leaves its successor running");
 }
 
 class TempDirectory {
@@ -516,7 +557,7 @@ void TestPosixRename(const std::filesystem::path &root) {
   Loader::SymbolDatabase symbols;
   Libs::InitLibKernel_1(&symbols);
   const auto* symbol = symbols.Find(
-      {"NN01qLRhiqU", "Posix", "libkernel", Loader::SymbolType::Func});
+      {"NN01qLRhiqU", "Posix", 1, "libkernel", 1, 1, Loader::SymbolType::Func});
   Check(symbol != nullptr, "POSIX rename export resolves");
   const auto rename =
       reinterpret_cast<int (KYTY_SYSV_ABI *)(const char*, const char*)>(symbol->vaddr);
@@ -919,7 +960,7 @@ void TestFsync() {
   Check(symbol != nullptr, "POSIX fsync export resolves");
   const auto fsync = reinterpret_cast<int (KYTY_SYSV_ABI *)(int)>(symbol->vaddr);
   const auto* data_sync = symbols.Find(
-      {"30Rh4ixbKy4", "libkernel", "libkernel", Loader::SymbolType::Func});
+      {"30Rh4ixbKy4", "libkernel", 1, "libkernel", 1, 1, Loader::SymbolType::Func});
   Check(data_sync != nullptr, "sceKernelFdatasync export resolves");
   const auto fdatasync = reinterpret_cast<int (KYTY_SYSV_ABI *)(int)>(data_sync->vaddr);
   Check(fsync(std::numeric_limits<int>::min()) == -1 &&
@@ -2705,6 +2746,81 @@ void CheckEtherAddressFormatting() {
         "Ethernet formatting rejects invalid arguments without writing output");
 }
 
+void CheckSocketPeerName() {
+  namespace Net = Libs::Network::Net;
+  Loader::SymbolDatabase symbols;
+  Libs::LibNet::InitNet_1_Net(&symbols);
+  Libs::InitLibKernel_1(&symbols);
+  const auto *posix_symbol = symbols.Find(
+      {"TXFFFiNldU8", "Posix", 1, "libkernel", 1, 1, Loader::SymbolType::Func});
+  const auto *net_symbol = symbols.Find(
+      {"TCkRD0DWNLg", "Net", 1, "Net", 1, 1, Loader::SymbolType::Func});
+  const auto *errno_symbol = symbols.Find(
+      {"HQOwnfMGipQ", "Net", 1, "Net", 1, 1, Loader::SymbolType::Func});
+  Check(posix_symbol && net_symbol && errno_symbol,
+        "POSIX and Net getpeername exports resolve");
+  using Getpeername = int(KYTY_SYSV_ABI *)(int, void *, uint32_t *);
+  using Errno = int *(KYTY_SYSV_ABI *)();
+  const auto posix_getpeername =
+      reinterpret_cast<Getpeername>(posix_symbol->vaddr);
+  const auto net_getpeername = reinterpret_cast<Getpeername>(net_symbol->vaddr);
+  auto *net_errno = reinterpret_cast<Errno>(errno_symbol->vaddr)();
+  const auto [reader, writer] = CreateTcpPair();
+  std::array<uint8_t, 16> reader_name{}, writer_name{}, peer{};
+  uint32_t reader_name_size = 16, writer_name_size = 16, peer_size = 16;
+  Check(Net::Getsockname(reader, reader_name.data(), &reader_name_size) == 0 &&
+            Net::Getsockname(writer, writer_name.data(), &writer_name_size) ==
+                0,
+        "get both ends of the getpeername pair");
+  // 007 First Light checks a loopback pair this way: the accepted end's peer
+  // is the connecting end's own address.
+  Check(posix_getpeername(reader, peer.data(), &peer_size) == 0 &&
+            peer_size == writer_name_size && peer == writer_name,
+        "POSIX getpeername returns the connecting end's address");
+  peer = {};
+  peer_size = 16;
+  Check(net_getpeername(writer, peer.data(), &peer_size) == 0 &&
+            peer_size == reader_name_size && peer == reader_name,
+        "Net getpeername returns the accepted end's address");
+  // FreeBSD truncates the address to the caller's buffer and writes back the
+  // truncated length, not the full 16 bytes.
+  const auto check_truncated = [&](Getpeername call, int fd,
+                                   const std::array<uint8_t, 16> &expected,
+                                   const char *partial_message,
+                                   const char *empty_message) {
+    const auto untouched = [](uint8_t value) { return value == 0xab; };
+    std::array<uint8_t, 16> small;
+    small.fill(0xab);
+    uint32_t small_size = 8;
+    Check(call(fd, small.data(), &small_size) == 0 && small_size == 8 &&
+              std::equal(small.begin(), small.begin() + 8, expected.begin()) &&
+              std::all_of(small.begin() + 8, small.end(), untouched),
+          partial_message);
+    small.fill(0xab);
+    small_size = 0;
+    Check(call(fd, small.data(), &small_size) == 0 && small_size == 0 &&
+              std::all_of(small.begin(), small.end(), untouched),
+          empty_message);
+  };
+  check_truncated(posix_getpeername, reader, writer_name,
+                  "POSIX getpeername truncates to a smaller buffer",
+                  "POSIX getpeername copies nothing for a zero capacity");
+  check_truncated(net_getpeername, writer, reader_name,
+                  "Net getpeername truncates to a smaller buffer",
+                  "Net getpeername copies nothing for a zero capacity");
+  const int unconnected = Net::Socket(2, 1, 0);
+  uint32_t size = 16;
+  Check(unconnected >= 0 &&
+            posix_getpeername(unconnected, peer.data(), &size) == -1 &&
+            *Libs::Posix::GetErrorAddr() == Libs::Posix::POSIX_ENOTCONN &&
+            net_getpeername(unconnected, peer.data(), &size) < 0 &&
+            *net_errno == Libs::Posix::POSIX_ENOTCONN,
+        "getpeername reports ENOTCONN for a socket without a peer");
+  Check(Net::SocketClose(unconnected) == 0 && Net::SocketClose(reader) == 0 &&
+            Net::SocketClose(writer) == 0,
+        "close getpeername sockets");
+}
+
 void CheckSocketWakeup() {
   namespace Net = Libs::Network::Net;
   Loader::SymbolDatabase symbols;
@@ -3053,6 +3169,7 @@ int main(int argc, char** argv) {
 #if defined(__linux__)
     TestNetCtlHostIpv4();
 #endif
+    CheckSocketPeerName();
     TestNpEmulation();
     TestNpAuthEmulation();
     subsystems.Destroy();
@@ -3063,8 +3180,9 @@ int main(int argc, char** argv) {
   TestMutexHandoff();
   TestStaticRwlockDestroy();
   TestSignalWaitsForRunningHandler();
+  TestSelfRaiseHoldsOtherRaises();
   TestThreadCreatedInHandlerTakesSignals();
-  TestExitingThreadStopsTakingSignals();
+  TestExitedThreadLifetime();
   if (argc == 2 && std::string_view(argv[1]) == "--mutex-only") {
     subsystems.Destroy();
     std::printf("KernelFileSystemTests: mutex cases passed\n");
@@ -3108,6 +3226,7 @@ int main(int argc, char** argv) {
   CheckSaveRename(temporary.Path(), "replacement-save");
   TestPosixRename(temporary.Path());
   CheckSocketWakeup();
+  CheckSocketPeerName();
   FileSystem::Shutdown();
   CheckEtherAddressFormatting();
 #if defined(__linux__)

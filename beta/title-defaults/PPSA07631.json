@@ -2,5 +2,14 @@
   "env": {
     "KYTY_NATIVE_GPU_KFD_FLUSH_ON_MAP": "1",
     "KYTY_NATIVE_GPU_PS5_REGS": "hqd,kfd_gds,shmem,align"
+  },
+  "controllers": {
+    "steam": {
+      "LeftTrigger": "L2@128",
+      "LeftPaddle1": "L2",
+      "RightPaddle1": "Cross",
+      "RightPaddle2": "Circle",
+      "LeftPaddle2": "Triangle"
+    }
   }
 }

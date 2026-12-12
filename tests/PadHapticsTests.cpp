@@ -332,6 +332,9 @@ int GetActiveControllerIdForUser(int) {
 float GetSettingScale(Setting setting) {
 	return setting == Setting::SpeakerVolume ? speaker_scale : vibration_scale;
 }
+float GetPadSettingScale(Setting setting, int) {
+	return GetSettingScale(setting);
+}
 } // namespace Libs::Controller
 
 // (bc250) No Steam Controller 2026 here: its grip haptics (steamGripHaptics.cpp) claim no pad.
@@ -339,7 +342,8 @@ namespace Libs::Controller::SteamGrip {
 bool     Claims(int) { return false; }
 uint64_t Queue(int, const float*, uint32_t, uint32_t, bool) { return 0; }
 bool     Busy(int) { return false; }
-bool     SpeakerEnabled() { return false; }
+bool     SpeakerEnabled(int) { return false; }
+void     Forget(int) {}
 void     Shutdown() {}
 } // namespace Libs::Controller::SteamGrip
 

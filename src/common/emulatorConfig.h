@@ -77,6 +77,8 @@ struct ConfigOptions {
 	bool                   network_connected           = false;
 	bool                   psn_emulation_enabled       = false;
 	uint32_t               vblank_frequency            = 60;
+	// No --vblank-frequency (or "auto"): the output's rate follows the display (Libs::VideoOut::Vrr::OutputHz).
+	bool                   vblank_frequency_auto       = true;
 	uint32_t               console_language            = DEFAULT_CONSOLE_LANGUAGE;
 	bool                   vulkan_validation_enabled   = false;
 	bool                   shader_validation_enabled   = false;
@@ -150,6 +152,7 @@ bool     GuestTscEnabled();
 bool     IsNetworkConnected();
 bool     PsnEmulationEnabled();
 uint32_t GetVblankFrequency();
+bool     VblankFrequencyAuto();
 uint32_t GetConsoleLanguage();
 bool     VulkanValidationEnabled();
 

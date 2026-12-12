@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -101,6 +103,7 @@ bool GetBooleanProperty(SDL_PropertiesID pad, const char* name, bool) {
 #define SDL_GetGamepadConnectionState Fake::GetGamepadConnectionState
 #define SDL_GetGamepadPowerInfo     Fake::GetGamepadPowerInfo
 #include "libs/controller.cpp"
+#include "libs/padProfiles.cpp"
 #undef SDL_GetTicks
 #undef SDL_GetGamepadFromID
 #undef SDL_GetGamepadType
@@ -133,15 +136,19 @@ bool SetVibration(int, uint8_t large_motor, uint8_t small_motor, uint32_t durati
 void Shutdown() {}
 } // namespace Libs::Controller::DualSenseHaptics
 
-// (bc250) No Steam Controller 2026 here: its grip haptics (steamGripHaptics.cpp) claim no pad.
+// No Steam Controller (2026) grips here (steamGripHaptics.cpp is not linked).
+struct GripTick {
+	int controller, side, gain_db;
+};
+std::vector<GripTick> grip_ticks;
 bool grip_busy = false;
 namespace Libs::Controller::SteamGrip {
-bool     Claims(int) { return false; }
-uint64_t Queue(int, const float*, uint32_t, uint32_t, bool) { return 0; }
-bool     SpeakerEnabled() { return false; }
-bool     Busy(int) { return grip_busy; }
-void     Shutdown() {}
-void     Forget(int) {}
+bool Busy(int) { return grip_busy; }
+void Forget(int) {}
+bool Tick(int controller, int side, int gain_db) {
+	grip_ticks.push_back({controller, side, gain_db});
+	return true;
+}
 } // namespace Libs::Controller::SteamGrip
 
 namespace Libs::LibKernel {
@@ -345,25 +352,6 @@ void TestGlobalControllerLevels() {
 	Config::Load(Config::ConfigOptions {});
 }
 
-// While a Steam Controller's grips play haptics its rumble changes are held, but a running rumble is stopped (#23).
-void TestGripsBusyStopsRumble() {
-	Controller controller;
-	SetRumble(200, 100);
-	Check(rumble.back().large != 0, "rumble did not start");
-	grip_busy = true;
-	now += 100;
-	SetRumble(150, 100);
-	Check(rumble.back().large == 0 && rumble.back().small == 0, "busy grips did not stop the running rumble");
-	const auto calls = rumble.size();
-	SetRumble(0, 0);
-	SetRumble(120, 0);
-	Check(rumble.size() == calls, "busy grips let a rumble change through");
-	grip_busy = false;
-	now += 100;
-	SetRumble(0, 0);
-	Check(rumble.back().large == 0 && rumble.back().small == 0, "a stop did not reach idle grips' motors");
-}
-
 void TestVibrationLifetime() {
 	Controller controller;
 	SetRumble(255, 1);
@@ -391,6 +379,25 @@ void TestVibrationLifetime() {
 	CycleSetting(Setting::VibrationIntensity);
 	Check(rumble.size() == stopped || (rumble.back().large == 0 && rumble.back().small == 0),
 	      "explicitly stopped vibration was resurrected");
+}
+
+// While a Steam Controller's grips play haptics its rumble changes are held, but a running rumble is stopped.
+void TestGripsBusyStopsRumble() {
+	Controller controller;
+	SetRumble(200, 100);
+	Check(rumble.back().large != 0, "rumble did not start");
+	grip_busy = true;
+	now += 100;
+	SetRumble(150, 100);
+	Check(rumble.back().large == 0 && rumble.back().small == 0, "busy grips did not stop the running rumble");
+	const auto calls = rumble.size();
+	SetRumble(0, 0);
+	SetRumble(120, 0);
+	Check(rumble.size() == calls, "busy grips let a rumble change through");
+	grip_busy = false;
+	now += 100;
+	SetRumble(0, 0);
+	Check(rumble.back().large == 0 && rumble.back().small == 0, "a stop did not reach idle grips' motors");
 }
 
 void TestMaskedTriggersAndValidation() {
@@ -717,7 +724,7 @@ void TestTriggerEffectState() {
 	check_state(2, 5, "pressed feedback at position 0 was suppressed");
 	param.command[0].data[1] = 0;
 	set_effect();
-	check_state(1, 5, "zero-strength feedback reported active");
+	check_state(0, 5, "zero-strength feedback reported an effect state");
 
 	param.command[0]         = {};
 	param.command[0].mode    = 1;
@@ -777,7 +784,7 @@ void TestTriggerEffectState() {
 	check_state(7, 5, "vibration at position 0 was suppressed");
 	param.command[0].data[2] = 0;
 	set_effect();
-	check_state(6, 5, "zero-frequency vibration reported active");
+	check_state(0, 5, "zero-frequency vibration reported an effect state");
 
 	param.command[0]          = {};
 	param.command[0].mode     = 6;
@@ -790,16 +797,21 @@ void TestTriggerEffectState() {
 	check_state(7, 5, "multi-position vibration did not activate at position 9");
 	param.command[0].data[0] = 0;
 	set_effect();
-	check_state(6, 5, "zero-frequency multi-position vibration reported active");
+	check_state(0, 5, "zero-frequency multi-position vibration reported an effect state");
 
 	ResetInputState();
-	check_state(6, 3, "input reset retained a fired weapon");
+	check_state(0, 3, "input reset retained a fired weapon");
 	param.command[0].mode = 0;
 	set_effect();
 	check_state(0, 3, "off mode retained an effect state");
 	Connect(2);
 	Disconnect(1);
 	check_state(0, 0, "switching controllers retained effect states");
+	param.trigger_mask       = 3;
+	param.command[0].mode    = 4;
+	param.command[1].data[2] = 0;
+	set_effect();
+	check_state(0, 0, "forceless multi-position feedback and weapon reported effect states");
 }
 
 void TestUnreadPressSurvivesStickBurst() {
@@ -836,6 +848,133 @@ void TestTouchWithoutClick() {
 
 // KYTY_PAD_TRACKPADS unset (split): each of two trackpads is its half of the touch pad, one finger each; a pad with one
 // touch pad (DualSense) is unchanged.
+// A trackpad click on a Steam Controller (2026) ticks its side, as strong as the profile says; other pads do not.
+void TestTrackpadClickFeedback() {
+	namespace Profiles = Libs::Controller::PadProfiles;
+	const std::string dir = "/tmp/controller_settings_profiles." + std::to_string(getpid());
+	setenv("KYTY_PAD_PROFILES", dir.c_str(), 1);
+	Profiles::ResetForTests();
+	grip_ticks.clear();
+	Profiles::NotePad(41, 0x28de, 0x1304, SDL_GAMEPAD_TYPE_STANDARD);
+	Profiles::NotePad(42, 0x054c, 0x0ce6, SDL_GAMEPAD_TYPE_PS5);
+	TrackpadClickFeedback(41, false, true);
+	TrackpadClickFeedback(41, true, false);
+	TrackpadClickFeedback(42, false, true);
+	Check(grip_ticks.size() == 2 && grip_ticks[0].controller == 41 && grip_ticks[0].side == 1 &&
+	          grip_ticks[0].gain_db == 0 && grip_ticks[1].side == 2 && grip_ticks[1].gain_db == -6,
+	      "a click did not tick its side at 0 dB (release -6 dB), or a DualSense ticked");
+	grip_ticks.clear();
+	Profiles::SetStrengthPercent(41, Profiles::Strength::TrackpadClick, 50);
+	TrackpadClickFeedback(41, false, true);
+	Profiles::SetStrengthPercent(41, Profiles::Strength::TrackpadClick, 0);
+	TrackpadClickFeedback(41, false, true);
+	Check(grip_ticks.size() == 1 && grip_ticks[0].gain_db == -6, "the profile's click strength was not applied");
+	Profiles::ResetForTests();
+	unsetenv("KYTY_PAD_PROFILES");
+	std::string rm = "rm -rf " + dir;
+	(void)std::system(rm.c_str());
+}
+
+// Per-game strengths and switches: "<title>.<key>=" lines win over the line for every game, which wins over the global
+// setting; each layer is set on its own; other games' lines and unknown lines are kept on rewrite.
+void TestPerGameStrengths() {
+	namespace Profiles = Libs::Controller::PadProfiles;
+	using S            = Profiles::Strength;
+	using O            = Profiles::Option;
+	const std::string dir = "/tmp/controller_settings_pergame." + std::to_string(getpid());
+	(void)std::system(("mkdir -p " + dir).c_str());
+	const std::string file = dir + "/steam";
+	{
+		FILE* f = std::fopen(file.c_str(), "w");
+		Check(f != nullptr, "cannot write the test profile");
+		std::fputs("vibration=50\nspeaker_volume=12\ngrip_speaker=0\nPPSA07631.vibration=30\n"
+		           "PPSA07631.grip_speaker=1\nPPSA07631.trigger_effects=abc\nPPSA99999.vibration=80\n"
+		           "PPSA99999.map.South=Circle\nPPSA99999.receiver_mono=1\n",
+		           f);
+		std::fclose(f);
+	}
+	const auto read_file = [&] {
+		std::string s = "\n";
+		FILE*       f = std::fopen(file.c_str(), "r");
+		Check(f != nullptr, "the profile was not written");
+		for (int c; (c = std::fgetc(f)) != EOF;) {
+			s += static_cast<char>(c);
+		}
+		std::fclose(f);
+		return s;
+	};
+	const auto has = [&](const std::string& s, const char* line) {
+		return s.find(std::string("\n") + line + "\n") != std::string::npos;
+	};
+	setenv("KYTY_PAD_PROFILES", dir.c_str(), 1);
+	setenv("KYTY_MENU_SETTINGS", "/nonexistent/menu/PPSA07631", 1);
+	Profiles::ResetForTests();
+	Profiles::NotePad(41, 0x28de, 0x1302, SDL_GAMEPAD_TYPE_STANDARD);
+	Check(Profiles::StrengthPercent(41, S::Vibration) == 30 && Profiles::StrengthPercentIn(41, S::Vibration, true) == 30 &&
+	          Profiles::StrengthPercentIn(41, S::Vibration, false) == 50,
+	      "this game's vibration line did not win over the line for every game");
+	Check(GetPadSettingScale(Setting::VibrationIntensity, 41) == 0.30f, "the pad's scale did not use this game's line");
+	Check(Profiles::StrengthPercent(41, S::SpeakerVolume) == 12, "a key without a game line lost the line for every game");
+	Check(Profiles::StrengthPercent(41, S::TriggerEffects) == -1, "an invalid game line was not ignored");
+	Check(Profiles::OptionValue(41, O::GripSpeaker) == 1 && Profiles::OptionValueIn(41, O::GripSpeaker, false) == 0,
+	      "this game's switch did not win over the line for every game");
+	Check(Profiles::OptionValue(41, O::ReceiverMono) == -1, "another game's switch applied to this game");
+	// Each layer on its own (the menu's "Applies to" scope); the plain setter is the line for every game.
+	Profiles::SetStrengthPercentIn(41, S::Vibration, true, 40);
+	Profiles::SetStrengthPercent(41, S::SpeakerVolume, 25);
+	Check(Profiles::StrengthPercent(41, S::Vibration) == 40 &&
+	          Profiles::StrengthPercentIn(41, S::Vibration, false) == 50 &&
+	          Profiles::StrengthPercentIn(41, S::SpeakerVolume, true) == -1 &&
+	          Profiles::StrengthPercent(41, S::SpeakerVolume) == 25,
+	      "a setter changed the wrong layer");
+	Profiles::SetStrengthPercentIn(41, S::Vibration, true, -1);
+	Check(Profiles::StrengthPercent(41, S::Vibration) == 50 && Profiles::StrengthPercentIn(41, S::Vibration, true) == -1,
+	      "removing this game's line did not hand back to the line for every game");
+	Profiles::SetStrengthPercentIn(41, S::TrackpadClick, true, 999);
+	Profiles::SetOptionValueIn(41, O::GripSpeaker, true, 0);
+	Check(Profiles::StrengthPercent(41, S::TrackpadClick) == 200 && Profiles::OptionValueIn(41, O::GripSpeaker, true) == 0,
+	      "a game line was not set or not bounded");
+	auto s = read_file();
+	Check(has(s, "vibration=50") && has(s, "speaker_volume=25") && has(s, "grip_speaker=0") &&
+	          has(s, "PPSA07631.trackpad_click=200") && has(s, "PPSA07631.grip_speaker=0") &&
+	          s.find("PPSA07631.vibration") == std::string::npos && s.find("PPSA07631.trigger_effects") == std::string::npos,
+	      "the rewritten file does not hold this game's lines as set");
+	Check(has(s, "PPSA99999.vibration=80") && has(s, "PPSA99999.map.South=Circle") && has(s, "PPSA99999.receiver_mono=1"),
+	      "another game's lines were not kept");
+	// Read back.
+	Profiles::ResetForTests();
+	Profiles::NotePad(41, 0x28de, 0x1302, SDL_GAMEPAD_TYPE_STANDARD);
+	Check(Profiles::StrengthPercent(41, S::TrackpadClick) == 200 && Profiles::StrengthPercent(41, S::Vibration) == 50 &&
+	          Profiles::OptionValue(41, O::GripSpeaker) == 0,
+	      "the saved game lines did not read back");
+	// No title: game lines do not apply, cannot be set, and are kept.
+	unsetenv("KYTY_MENU_SETTINGS");
+	Profiles::ResetForTests();
+	Profiles::NotePad(41, 0x28de, 0x1302, SDL_GAMEPAD_TYPE_STANDARD);
+	Check(Profiles::StrengthPercent(41, S::TrackpadClick) == -1 && Profiles::OptionValue(41, O::GripSpeaker) == 0,
+	      "a game's line applied without a title");
+	Profiles::SetStrengthPercentIn(41, S::Vibration, true, 70);
+	Check(Profiles::StrengthPercentIn(41, S::Vibration, true) == -1, "a game line was set without a title");
+	Profiles::SetStrengthPercent(41, S::SpeakerVolume, 42);
+	s = read_file();
+	Check(has(s, "speaker_volume=42") && has(s, "PPSA07631.trackpad_click=200") && has(s, "PPSA99999.vibration=80"),
+	      "game lines were lost when the file was rewritten without a title");
+	// A Steam Controller's vibration line of 50 (shown as 100%) plays as before; without a line it plays at half the
+	// global setting (also shown as 100%). Other kinds and strengths keep the global setting.
+	Check(GetPadSettingScale(Setting::VibrationIntensity, 41) == 0.5f, "a steam vibration line of 50 changed");
+	Profiles::SetStrengthPercent(41, S::Vibration, -1);
+	Profiles::NotePad(42, 0x054c, 0x0ce6, SDL_GAMEPAD_TYPE_PS5);
+	Check(Profiles::StrengthPercent(41, S::Vibration) == -1 &&
+	          GetPadSettingScale(Setting::VibrationIntensity, 41) == GetSettingScale(Setting::VibrationIntensity) * 0.5f &&
+	          GetPadSettingScale(Setting::VibrationIntensity, 42) == GetSettingScale(Setting::VibrationIntensity) &&
+	          GetPadSettingScale(Setting::TriggerEffectIntensity, 41) ==
+	              GetSettingScale(Setting::TriggerEffectIntensity),
+	      "a steam pad without a vibration line did not play at half the global setting, or another kind changed");
+	Profiles::ResetForTests();
+	unsetenv("KYTY_PAD_PROFILES");
+	(void)std::system(("rm -rf " + dir).c_str());
+}
+
 void TestSplitTrackpads() {
 	Controller controller;
 	PadData    data {};
@@ -949,7 +1088,32 @@ static void TestSingleTrackpad() {
 	      "single: the left trackpad is not the whole touch pad, or the right one touched it");
 }
 
+// KYTY_PAD_RECORD (this binary sets it): a trigger effect request is recorded as an "E" line, raw.
+static void TestTriggerEffectRecorded(const char* path) {
+	Controller            controller;
+	PadTriggerEffectParam param {};
+	param.trigger_mask       = 0x01;
+	param.command[0].mode    = 2; // weapon: start, end, strength
+	param.command[0].data[0] = 3;
+	param.command[0].data[1] = 6;
+	param.command[0].data[2] = 7;
+	Check(PadSetTriggerEffect(1, &param) == OK, "trigger request failed");
+	std::FILE* f = std::fopen(path, "r");
+	Check(f != nullptr, "the pad record file was not written");
+	char line[256];
+	bool found = false;
+	while (f != nullptr && std::fgets(line, sizeof(line), f) != nullptr) {
+		found |= std::strstr(line, " E 0 2 3 6 7 0 0 0 0 0 0 0") != nullptr;
+	}
+	if (f != nullptr) {
+		std::fclose(f);
+	}
+	Check(found, "a trigger effect request was not recorded as an E line");
+}
+
 int main() {
+	const std::string record = "/tmp/pad_follow_tests_record." + std::to_string(getpid());
+	setenv("KYTY_PAD_RECORD", record.c_str(), 1);
 	setenv("KYTY_PAD_FOLLOW", "input", 1);
 	setenv("KYTY_PAD_TRACKPADS", "single", 1);
 	setenv("KYTY_PAD_FOLLOW_IDLE_MS", "2000", 1);
@@ -959,6 +1123,8 @@ int main() {
 	TestFollowOnInput();
 	TestFollowLeavesCoopAlone();
 	TestMenuAssignmentPins();
+	TestTriggerEffectRecorded(record.c_str());
+	std::remove(record.c_str());
 	Config::Shutdown();
 	std::puts("pad_follow_tests: ok");
 	return 0;
@@ -973,7 +1139,6 @@ int main() {
 	TestGlobalControllerLevels();
 	// Each following test initializes another controller and requires strong defaults.
 	TestVibrationLifetime();
-	TestGripsBusyStopsRumble();
 	TestMaskedTriggersAndValidation();
 	TestIndependentOutputsAndPadSwitch();
 	TestMonoLedPadGetsNoLightBar();
@@ -982,6 +1147,9 @@ int main() {
 	TestUnreadPressSurvivesStickBurst();
 	TestTouchWithoutClick();
 	TestSplitTrackpads();
+	TestTrackpadClickFeedback();
+	TestPerGameStrengths();
+	TestGripsBusyStopsRumble();
 	TestMultiplayerRouting();
 	TestDedicatedKeyboardOutputs();
 	Config::Shutdown();

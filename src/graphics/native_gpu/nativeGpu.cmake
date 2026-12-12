@@ -26,6 +26,18 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_shader_scan_tests)
 endif()
 
+# KYTY_RENDER_PRESET_SCALED's plan reader (upscaler/titleProfile.h StartupPresetReferenceHeight): header-only, CPU only.
+add_executable(native_upscaler_render_preset_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/RenderPresetReferenceTests.cpp"
+)
+target_include_directories(native_upscaler_render_preset_tests PRIVATE ${inc_headers})
+target_link_libraries(native_upscaler_render_preset_tests nlohmann_json::nlohmann_json)
+
+if(BUILD_TESTING)
+	add_test(NAME native_upscaler_render_preset COMMAND $<TARGET_FILE:native_upscaler_render_preset_tests>)
+	add_dependencies(kyty_tests native_upscaler_render_preset_tests)
+endif()
+
 # Mapping metadata and synchronization regressions run entirely on the CPU.
 find_package(Threads REQUIRED)
 add_executable(native_gpu_mapping_index_tests EXCLUDE_FROM_ALL
@@ -102,6 +114,18 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_hudless_display_tests)
 endif()
 
+# HLX FSR 4's running tier and skip list from HelixSR's log, for the menu's status line (upscaler/hlxSkipNote.h):
+# header-only and pure.
+add_executable(native_gpu_hlx_skip_note_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeGpuHlxSkipNoteTests.cpp"
+)
+target_include_directories(native_gpu_hlx_skip_note_tests PRIVATE ${inc_headers})
+
+if(BUILD_TESTING)
+	add_test(NAME native_gpu_hlx_skip_note COMMAND $<TARGET_FILE:native_gpu_hlx_skip_note_tests>)
+	add_dependencies(kyty_tests native_gpu_hlx_skip_note_tests)
+endif()
+
 # Hang watchdog decisions (nativeWatch.h): header-only and pure, so it runs everywhere.
 add_executable(native_gpu_watch_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuWatchTests.cpp"
@@ -149,6 +173,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-run.sh" DESTINATION .)
 	# HLX DLSS, once per PC (kytyps5-native / the AppImage --setup-helix-dlss)
 	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-setup-helix-dlss.sh" DESTINATION .)
+	# Called by it for HelixSR's Vulkan kernels: builds the five its Linux DXC crashes on through spirv-opt.
+	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-dxc-vk" DESTINATION .)
 	# Called by it: turns the Decky plugins off while the game runs and back on after.
 	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-decky.py" DESTINATION .)
 endif()

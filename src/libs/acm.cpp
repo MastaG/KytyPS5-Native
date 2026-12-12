@@ -105,15 +105,15 @@ static bool acm_pointer(const void* p) {
 	return v >= 0x10000 && v < 0x800000000000ull && (v & 3u) == 0;
 }
 
-// Radix-2 complex FFT, in place, with each stage's twiddles in a row of their own (no strided table walk).
-// Radix-2 complex FFT, in place. The butterflies are txjc's from superkeka's #60 (d6185979): a list of the bit-reversal
-// swaps, each stage's twiddles contiguous at offset `half` (half = 1, 2, 4, ... n/2), stages 2 and 4 without a multiply,
-// stage 8 with SSE+FMA and the stages from 16 on with AVX2+FMA (a build without AVX2/FMA takes the scalar loop).
+// Radix-2 complex FFT, in place, with each stage's twiddles in a row of their own (no strided table walk): stage
+// len = 2, 4, ... n has its len / 2 twiddles at [len / 2, len). The swaps of the bit reversal are listed once; the
+// stages of length 2 and 4 take no multiplies; with AVX2 and FMA the stage of length 8 runs 4 wide and the longer ones
+// 8 wide (txjc, superkeka dev d6185979).
 struct AcmComplexFft {
 	uint32_t                                   n = 0;
 	std::vector<std::pair<uint32_t, uint32_t>> swaps;
-	std::vector<float>                         stage_cos, stage_sin, stage_neg_sin;
-	explicit AcmComplexFft(uint32_t size): n(size), stage_cos(size, 0.0f), stage_sin(size, 0.0f), stage_neg_sin(size, 0.0f) {
+	std::vector<float>                         cosine, sine, neg_sine; // (neg_sine: the inverse's)
+	explicit AcmComplexFft(uint32_t size): n(size), cosine(size, 0.0f), sine(size, 0.0f), neg_sine(size, 0.0f) {
 		uint32_t bits = 0;
 		while ((1u << bits) < n) {
 			bits++;
@@ -131,10 +131,11 @@ struct AcmComplexFft {
 		for (uint32_t len = 2; len <= n; len <<= 1) {
 			const uint32_t half = len / 2;
 			for (uint32_t k = 0; k < half; k++) {
-				const double a          = -2.0 * 3.14159265358979323846 * k / len;
-				stage_cos[half + k]     = static_cast<float>(std::cos(a));
-				stage_sin[half + k]     = static_cast<float>(std::sin(a));
-				stage_neg_sin[half + k] = -stage_sin[half + k];
+				const double a      = -2.0 * 3.14159265358979323846 * k / len;
+				const float  s      = static_cast<float>(std::sin(a));
+				cosine[half + k]    = static_cast<float>(std::cos(a));
+				sine[half + k]      = s;
+				neg_sine[half + k]  = -s;
 			}
 		}
 	}
@@ -143,37 +144,35 @@ struct AcmComplexFft {
 			std::swap(re[i], re[j]);
 			std::swap(im[i], im[j]);
 		}
-		if (n < 2) {
-			return;
-		}
-		// Stage len = 2 (twiddle (1, 0)): add and subtract.
-		for (uint32_t a = 0; a < n; a += 2) {
-			const float ar = re[a], ai = im[a], br = re[a + 1], bi = im[a + 1];
+		// Stage len = 2 (twiddle (1, 0)): adds and subtracts.
+		for (uint32_t a = 0; a + 1 < n; a += 2) {
+			const float ar = re[a], ai = im[a];
+			const float br = re[a + 1], bi = im[a + 1];
 			re[a]     = ar + br;
 			im[a]     = ai + bi;
 			re[a + 1] = ar - br;
 			im[a + 1] = ai - bi;
 		}
-		// Stage len = 4 (twiddles (1, 0) and (0, -1), (0, +1) inverse): no multiply.
+		// Stage len = 4 (twiddles (1, 0) and (0, -1), the inverse's (0, +1)): no multiplies.
 		if (n >= 4) {
+			const float sign = inverse ? -1.0f : 1.0f;
 			for (uint32_t a = 0; a < n; a += 4) {
 				const float ar0 = re[a], ai0 = im[a], br0 = re[a + 2], bi0 = im[a + 2];
 				re[a]     = ar0 + br0;
 				im[a]     = ai0 + bi0;
 				re[a + 2] = ar0 - br0;
 				im[a + 2] = ai0 - bi0;
-				const float ar1 = re[a + 1], ai1 = im[a + 1];
-				const float tr1 = inverse ? -im[a + 3] : im[a + 3], ti1 = inverse ? re[a + 3] : -re[a + 3];
+				const float ar1 = re[a + 1], ai1 = im[a + 1], tr1 = sign * im[a + 3], ti1 = -sign * re[a + 3];
 				re[a + 1] = ar1 + tr1;
 				im[a + 1] = ai1 + ti1;
 				re[a + 3] = ar1 - tr1;
 				im[a + 3] = ai1 - ti1;
 			}
 		}
-		const float* const sin_base = inverse ? stage_neg_sin.data() : stage_sin.data();
-		const float* const cos_base = stage_cos.data();
+		const float* const cos_base = cosine.data();
+		const float* const sin_base = inverse ? neg_sine.data() : sine.data();
 #if defined(__AVX2__) && defined(__FMA__)
-		// Stage len = 8: 128-bit SSE+FMA.
+		// Stage len = 8: 4 wide.
 		if (n >= 8) {
 			const __m128 vc = _mm_loadu_ps(cos_base + 4);
 			const __m128 vs = _mm_loadu_ps(sin_base + 4);
@@ -190,7 +189,7 @@ struct AcmComplexFft {
 				_mm_storeu_ps(im + start + 4, _mm_sub_ps(via, vti));
 			}
 		}
-		// Stages len >= 16: 256-bit AVX2+FMA.
+		// Stages len >= 16: 8 wide.
 		for (uint32_t len = 16; len <= n; len <<= 1) {
 			const uint32_t     half = len / 2;
 			const float* const tw_c = cos_base + half;
@@ -218,17 +217,17 @@ struct AcmComplexFft {
 		}
 #else
 		for (uint32_t len = 8; len <= n; len <<= 1) {
-			const uint32_t     half = len / 2;
-			const float* const tw_c = cos_base + half;
-			const float* const tw_s = sin_base + half;
+			const uint32_t          half = len / 2;
+			const float* __restrict tc   = cos_base + half;
+			const float* __restrict ts   = sin_base + half;
 			for (uint32_t start = 0; start < n; start += len) {
 				float* __restrict ar = re + start;
 				float* __restrict ai = im + start;
 				float* __restrict br = re + start + half;
 				float* __restrict bi = im + start + half;
 				for (uint32_t k = 0; k < half; k++) {
-					const float c = tw_c[k], sn = tw_s[k];
-					const float tr = br[k] * c - bi[k] * sn, ti = br[k] * sn + bi[k] * c;
+					const float c = tc[k], s = ts[k];
+					const float tr = br[k] * c - bi[k] * s, ti = br[k] * s + bi[k] * c;
 					br[k] = ar[k] - tr;
 					bi[k] = ai[k] - ti;
 					ar[k] += tr;
@@ -242,32 +241,6 @@ struct AcmComplexFft {
 // The transform of a real signal of n samples (twice a block: 256 to 2048) through a complex one of n / 2: half the work
 // of transforming it as complex. Forward gives bins 0..n/2; Inverse takes them (the rest mirror them) and gives the n
 // samples, unnormalized like the complex inverse of n.
-// sum += x * h over `count` complex bins (split re/im arrays). AVX2+FMA eight bins at a time, as in #60's kernel.
-static inline void acm_cmac(float* __restrict sr, float* __restrict si, const float* __restrict xr, const float* __restrict xi,
-                            const float* __restrict hr, const float* __restrict hi, uint32_t count) {
-	uint32_t bin = 0;
-#if defined(__AVX2__) && defined(__FMA__)
-	for (; bin + 8 <= count; bin += 8) {
-		__m256       vsr = _mm256_loadu_ps(sr + bin);
-		__m256       vsi = _mm256_loadu_ps(si + bin);
-		const __m256 vxr = _mm256_loadu_ps(xr + bin);
-		const __m256 vxi = _mm256_loadu_ps(xi + bin);
-		const __m256 vhr = _mm256_loadu_ps(hr + bin);
-		const __m256 vhi = _mm256_loadu_ps(hi + bin);
-		vsr              = _mm256_fmadd_ps(vxr, vhr, vsr);
-		vsr              = _mm256_fnmadd_ps(vxi, vhi, vsr);
-		vsi              = _mm256_fmadd_ps(vxr, vhi, vsi);
-		vsi              = _mm256_fmadd_ps(vxi, vhr, vsi);
-		_mm256_storeu_ps(sr + bin, vsr);
-		_mm256_storeu_ps(si + bin, vsi);
-	}
-#endif
-	for (; bin < count; bin++) {
-		sr[bin] = std::fma(xr[bin], hr[bin], std::fma(-xi[bin], hi[bin], sr[bin]));
-		si[bin] = std::fma(xr[bin], hi[bin], std::fma(xi[bin], hr[bin], si[bin]));
-	}
-}
-
 struct AcmFftPlan {
 	uint32_t              n = 0, half = 0;
 	AcmComplexFft         fft;
@@ -373,8 +346,10 @@ template <class T>
 using AcmArray = std::vector<T, AcmPages<T>>;
 
 // The spectra of a ring of blocks (a history, or a filter's blocks): bins 0..blockSize of the 2 x blockSize transform.
+// Each block's row is `stride` floats, bins 0..blockSize padded to a multiple of 8 (whole 8-wide loads, rows 32-byte
+// apart).
 struct AcmSpectra {
-	uint32_t              block_size = 0, block_count = 0;
+	uint32_t              block_size = 0, block_count = 0, stride = 0;
 	AcmArray<float>       re, im;
 	std::vector<uint64_t> tag;   // filters: what the block held when its spectrum was made
 	std::vector<uint8_t>  state; // 0 not made, 1 made, 2 made and all zero
@@ -386,8 +361,9 @@ struct AcmSpectra {
 		}
 		block_size  = size;
 		block_count = count;
-		re.assign(static_cast<size_t>(count) * (size + 1), 0.0f);
-		im.assign(static_cast<size_t>(count) * (size + 1), 0.0f);
+		stride      = (size + 8u) & ~7u; // (size is 128..1024: size + 8)
+		re.assign(static_cast<size_t>(count) * stride, 0.0f);
+		im.assign(static_cast<size_t>(count) * stride, 0.0f);
 		tag.assign(count, 0);
 		state.assign(count, 0);
 	}
@@ -398,20 +374,10 @@ static uint64_t g_acm_conv_jobs = 0, g_acm_conv_ns = 0, g_acm_conv_max_ns = 0, g
 static int64_t  g_acm_conv_report_ms = 0;
 static int64_t  g_acm_job_ms = 0; // when the job that runs now started: the stamp of every table entry it names
 
-// A filter block's fingerprint: 24 of its words (12 pairs) and its tail, hashed over 4 lanes so the multiplies overlap
-// (txjc's, superkeka's #60). Enough to see a block the title filled later. Below 32 samples (the library's blocks are
-// 128 to 1024) the plain walk over the block.
+// A filter block's fingerprint: 24 of its words (12 pairs, spread over the block) and its last pair, hashed in 4 lanes
+// (txjc, superkeka dev d6185979). Enough to see a block the title filled later. Never 0 (0: not read yet).
 static uint64_t acm_block_tag(const float* block, uint32_t block_size) {
-	if (block_size < 32) {
-		uint64_t h = 0x9e3779b97f4a7c15ull ^ block_size;
-		for (uint32_t i = 0; i < block_size; i++) {
-			uint32_t w = 0;
-			std::memcpy(&w, block + i, sizeof(w));
-			h = (h ^ w) * 0x100000001b3ull;
-		}
-		return h | 1u;
-	}
-	const uint32_t stride = block_size / 12u;
+	const uint32_t stride = block_size / 12u; // (>= 10: blocks are 128..1024 samples)
 	uint64_t       h0     = 0x9e3779b97f4a7c15ull ^ block_size;
 	uint64_t       h1     = 0xbf58476d1ce4e5b9ull ^ block_size;
 	uint64_t       h2     = 0x94d049bb133111ebull ^ block_size;
@@ -439,16 +405,28 @@ static void acm_block_spectrum(AcmSpectra* spectra, uint32_t index, const float*
 	const uint32_t b = spectra->block_size, n = 2 * b;
 	(void)work_im;
 	work_re->resize(n);
-	float* x    = work_re->data();
-	bool   loud = false;
-	for (uint32_t i = 0; i < b; i++) {
-		const float v = first != nullptr ? first[i] : 0.0f, w = second != nullptr ? second[i] : 0.0f;
-		x[i]          = std::isfinite(v) ? v : 0.0f;
-		x[b + i]      = std::isfinite(w) ? w : 0.0f;
-		loud          = loud || x[i] != 0.0f || x[b + i] != 0.0f;
+	float* const x    = work_re->data();
+	bool         loud = false;
+	if (first != nullptr) {
+		for (uint32_t i = 0; i < b; i++) {
+			const float v = std::isfinite(first[i]) ? first[i] : 0.0f;
+			x[i]          = v;
+			loud          = loud || v != 0.0f;
+		}
+	} else {
+		std::memset(x, 0, static_cast<size_t>(b) * sizeof(float));
 	}
-	float* re = spectra->re.data() + static_cast<size_t>(index) * (b + 1);
-	float* im = spectra->im.data() + static_cast<size_t>(index) * (b + 1);
+	if (second != nullptr) {
+		for (uint32_t i = 0; i < b; i++) {
+			const float v = std::isfinite(second[i]) ? second[i] : 0.0f;
+			x[b + i]      = v;
+			loud          = loud || v != 0.0f;
+		}
+	} else {
+		std::memset(x + b, 0, static_cast<size_t>(b) * sizeof(float));
+	}
+	float* const re = spectra->re.data() + static_cast<size_t>(index) * spectra->stride;
+	float* const im = spectra->im.data() + static_cast<size_t>(index) * spectra->stride;
 	if (!loud) {
 		std::memset(re, 0, (b + 1) * sizeof(float));
 		std::memset(im, 0, (b + 1) * sizeof(float));
@@ -644,7 +622,10 @@ static const AcmTailOut& acm_tail_output(uintptr_t ring, uintptr_t taps, const A
 		const float* __restrict hi = f.im.data() + static_cast<size_t>(m) * (p + 1);
 		float* __restrict       sr = sum_re->data();
 		float* __restrict       si = sum_im->data();
-		acm_cmac(sr, si, xr, xi, hr, hi, p + 1);
+		for (uint32_t bin = 0; bin <= p; bin++) {
+			sr[bin] = std::fma(xr[bin], hr[bin], std::fma(-xi[bin], hi[bin], sr[bin]));
+			si[bin] = std::fma(xr[bin], hi[bin], std::fma(xi[bin], hr[bin], si[bin]));
+		}
 		loud = true;
 		(*products)++;
 	}
@@ -664,15 +645,18 @@ static const AcmTailOut& acm_tail_output(uintptr_t ring, uintptr_t taps, const A
 
 // The output slots sceAcm_FFT filled: they hold samples (see above). A filter whose first block is not one of them was
 // made by the title itself and holds what the console's DSP takes, spectra (acm_title_filter). A slot is known by its
-// address and by the fingerprint of the samples written there (acm_block_tag): memory the title freed and filled again
-// (its own spectra at an address an FFT once wrote to) no longer matches and is the title's again. By address alone such
-// a filter was read as samples for good.
+// address and by what it held when filled (acm_block_tag of its samples): memory the title freed and used again for a
+// filter of its own spectra is not taken for samples (it was: a million times too loud). A slot that no longer holds
+// what it was filled with is dropped when seen; past kAcmFftSlotsMax slots the least recently named quarter goes.
 struct AcmFftSlot {
-	uint32_t samples = 0;
+	uint32_t samples = 0; // size / 2
 	uint64_t tag     = 0;
+	uint64_t used    = 0;
 };
+constexpr size_t                                 kAcmFftSlotsMax = 65536;
 static std::mutex                                g_acm_fft_slots_mutex;
 static std::unordered_map<uintptr_t, AcmFftSlot> g_acm_fft_slots;
+static uint64_t                                  g_acm_fft_slot_uses = 0;
 static bool acm_fft_made(const void* slot) {
 	std::lock_guard lock(g_acm_fft_slots_mutex);
 	const auto      it = g_acm_fft_slots.find(reinterpret_cast<uintptr_t>(slot));
@@ -683,7 +667,28 @@ static bool acm_fft_made(const void* slot) {
 		g_acm_fft_slots.erase(it);
 		return false;
 	}
+	it->second.used = ++g_acm_fft_slot_uses;
 	return true;
+}
+static void acm_fft_slots_trim() { // (under g_acm_fft_slots_mutex)
+	if (g_acm_fft_slots.size() <= kAcmFftSlotsMax) {
+		return;
+	}
+	std::vector<uint64_t> used;
+	used.reserve(g_acm_fft_slots.size());
+	for (const auto& [address, entry]: g_acm_fft_slots) {
+		used.push_back(entry.used);
+	}
+	const size_t drop = g_acm_fft_slots.size() - kAcmFftSlotsMax * 3 / 4;
+	std::nth_element(used.begin(), used.begin() + static_cast<std::ptrdiff_t>(drop - 1), used.end());
+	const uint64_t oldest = used[drop - 1];
+	for (auto it = g_acm_fft_slots.begin(); it != g_acm_fft_slots.end();) {
+		if (it->second.used <= oldest) {
+			it = g_acm_fft_slots.erase(it);
+		} else {
+			++it;
+		}
+	}
 }
 
 static float acm_half(uint16_t h) {
@@ -791,11 +796,13 @@ static void acm_fft_execute(int size, int count, int input_format, const void* c
 	std::lock_guard lock(g_acm_fft_slots_mutex);
 	for (int i = 0; i < count; i++) {
 		if (acm_pointer(input[i]) && acm_pointer(output[i])) {
-			const uint32_t samples = static_cast<uint32_t>(size / 2);
-			std::memmove(output[i], input[i], static_cast<size_t>(samples) * sizeof(float));
-			g_acm_fft_slots[reinterpret_cast<uintptr_t>(output[i])] = {samples, acm_block_tag(static_cast<const float*>(output[i]), samples)};
+			std::memmove(output[i], input[i], static_cast<size_t>(size / 2) * sizeof(float));
+			const auto samples = static_cast<uint32_t>(size / 2);
+			g_acm_fft_slots[reinterpret_cast<uintptr_t>(output[i])] = {samples, acm_block_tag(static_cast<const float*>(output[i]), samples),
+			                                                           ++g_acm_fft_slot_uses};
 		}
 	}
+	acm_fft_slots_trim();
 }
 
 // A recorded job. The console's DSP runs it once its batch is started, so a title may fill the input or clear the
@@ -948,10 +955,11 @@ static void acm_conv_run(const AcmConvJob& job) {
 	if (plan == nullptr) {
 		return;
 	}
-	static std::vector<float> work_re, work_im, sum_re, sum_im, tail_re, tail_im;
-	const AcmFftPlan*         big = g_acm_two_level && blocks >= kAcmTailMinBlocks ? acm_plan(2 * kAcmTailFactor * b) : nullptr;
-	uint64_t                  used_blocks = 0;
-	bool                      any_loud    = false;
+	static std::vector<float>                     work_re, work_im, sum_re, sum_im, tail_re, tail_im;
+	static std::vector<std::pair<size_t, size_t>> active; // (history row, filter row) of the head blocks with sound
+	const AcmFftPlan*                             big = g_acm_two_level && blocks >= kAcmTailMinBlocks ? acm_plan(2 * kAcmTailFactor * b) : nullptr;
+	uint64_t                                      used_blocks = 0;
+	bool                                          any_loud    = false;
 
 	for (uint32_t channel = 0; channel < channels; channel++) {
 		unsigned char* ring  = job.history[channel];
@@ -1023,9 +1031,7 @@ static void acm_conv_run(const AcmConvJob& job) {
 				AcmSpectra&  response    = g_acm_filters[reinterpret_cast<uintptr_t>(tap_base)];
 				response.used_ms = g_acm_job_ms;
 				response.Shape(b, filter.block_count);
-				sum_re.assign(b + 1, 0.0f);
-				sum_im.assign(b + 1, 0.0f);
-				bool loud = false;
+				active.clear();
 				// A block's fingerprint reads 24 words spread over it: for all of a long filter on every job that was a
 				// quarter of the reverb's time. Blocks never seen are read at once; the others an eighth at a time, so a
 				// block the title fills later is seen within 8 of this filter's jobs.
@@ -1071,15 +1077,72 @@ static void acm_conv_run(const AcmConvJob& job) {
 					if (response.state[k] != 1) {
 						continue;
 					}
-					const float* __restrict xr = past.re.data() + static_cast<size_t>(at) * (b + 1);
-					const float* __restrict xi = past.im.data() + static_cast<size_t>(at) * (b + 1);
-					const float* __restrict hr = response.re.data() + static_cast<size_t>(k) * (b + 1);
-					const float* __restrict hi = response.im.data() + static_cast<size_t>(k) * (b + 1);
-					float* __restrict       sr = sum_re.data();
-					float* __restrict       si = sum_im.data();
-					acm_cmac(sr, si, xr, xi, hr, hi, b + 1);
-					loud = true;
-					used_blocks++;
+					active.emplace_back(static_cast<size_t>(at) * past.stride, static_cast<size_t>(k) * response.stride);
+				}
+				// The products of the blocks with sound, summed one block after the other (the sums stay in L1; txjc,
+				// superkeka dev d6185979): with AVX2 and FMA 8 bins at a time, the first block setting the sums.
+				const bool loud = !active.empty();
+				if (loud) {
+					used_blocks += active.size();
+					sum_re.resize(b + 1);
+					sum_im.resize(b + 1);
+					const float* const pre = past.re.data();
+					const float* const pim = past.im.data();
+					const float* const rre = response.re.data();
+					const float* const rim = response.im.data();
+					float* const       sr  = sum_re.data();
+					float* const       si  = sum_im.data();
+#if defined(__AVX2__) && defined(__FMA__)
+					for (size_t idx = 0; idx < active.size(); idx++) {
+						const auto [poff, roff] = active[idx];
+						const float* const xr   = pre + poff;
+						const float* const xi   = pim + poff;
+						const float* const hr   = rre + roff;
+						const float* const hi   = rim + roff;
+						if (idx == 0) {
+							for (uint32_t bin = 0; bin < b; bin += 8) {
+								const __m256 vxr = _mm256_loadu_ps(xr + bin);
+								const __m256 vxi = _mm256_loadu_ps(xi + bin);
+								const __m256 vhr = _mm256_loadu_ps(hr + bin);
+								const __m256 vhi = _mm256_loadu_ps(hi + bin);
+								_mm256_storeu_ps(sr + bin, _mm256_fmsub_ps(vxr, vhr, _mm256_mul_ps(vxi, vhi)));
+								_mm256_storeu_ps(si + bin, _mm256_fmadd_ps(vxr, vhi, _mm256_mul_ps(vxi, vhr)));
+							}
+							sr[b] = xr[b] * hr[b] - xi[b] * hi[b];
+							si[b] = xr[b] * hi[b] + xi[b] * hr[b];
+							continue;
+						}
+						for (uint32_t bin = 0; bin < b; bin += 8) {
+							__m256       vsr = _mm256_loadu_ps(sr + bin);
+							__m256       vsi = _mm256_loadu_ps(si + bin);
+							const __m256 vxr = _mm256_loadu_ps(xr + bin);
+							const __m256 vxi = _mm256_loadu_ps(xi + bin);
+							const __m256 vhr = _mm256_loadu_ps(hr + bin);
+							const __m256 vhi = _mm256_loadu_ps(hi + bin);
+							vsr              = _mm256_fmadd_ps(vxr, vhr, vsr);
+							vsr              = _mm256_fnmadd_ps(vxi, vhi, vsr);
+							vsi              = _mm256_fmadd_ps(vxr, vhi, vsi);
+							vsi              = _mm256_fmadd_ps(vxi, vhr, vsi);
+							_mm256_storeu_ps(sr + bin, vsr);
+							_mm256_storeu_ps(si + bin, vsi);
+						}
+						sr[b] += xr[b] * hr[b] - xi[b] * hi[b];
+						si[b] += xr[b] * hi[b] + xi[b] * hr[b];
+					}
+#else
+					std::memset(sr, 0, (b + 1) * sizeof(float));
+					std::memset(si, 0, (b + 1) * sizeof(float));
+					for (const auto& [poff, roff]: active) {
+						const float* __restrict xr = pre + poff;
+						const float* __restrict xi = pim + poff;
+						const float* __restrict hr = rre + roff;
+						const float* __restrict hi = rim + roff;
+						for (uint32_t bin = 0; bin <= b; bin++) {
+							sr[bin] = std::fma(xr[bin], hr[bin], std::fma(-xi[bin], hi[bin], sr[bin]));
+							si[bin] = std::fma(xr[bin], hi[bin], std::fma(xi[bin], hr[bin], si[bin]));
+						}
+					}
+#endif
 				}
 				const bool tail_loud = tail_out != nullptr && tail_out->loud;
 				if (!loud && !tail_loud) {

@@ -1,0 +1,176 @@
+// Controller defaults: the strengths and switches of Kyty's controller profiles (one file per kind of controller,
+// ~/.config/KytyPS5-Native/controllers/<kind>; format in Kyty's src/libs/padProfiles.h), for every game. The in-game
+// Home menu changes the same file; mappings stay there. Changes only while no game runs.
+import { DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field } from "@decky/ui";
+import { useEffect, useState } from "react";
+import { PadProfile, getControllers, setController, toast } from "./api";
+import { Screen, Scroll } from "./page";
+
+// shown: an option's label is its value times this (Steam Controller haptics: 2); the file keeps the value.
+export type Setting = {
+  key: string;
+  label: string;
+  desc: string;
+  unset: string;
+  opts: [string, string][];
+  shown?: number;
+};
+
+const pct = (...v: number[]): [string, string][] => v.map((n) => [String(n), n === 0 ? "Off" : `${n}%`]);
+const VIBRATION = (label: string): Setting => ({
+  key: "vibration",
+  label,
+  desc: "Rumble and haptics strength for these controllers",
+  unset: "Default (global setting)",
+  opts: pct(0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100),
+});
+// Steam Controllers: the haptics line is shown doubled, as in Kyty's Home menu (padProfiles.h kSteamVibrationShown).
+// The line keeps its meaning, percent of full strength: 50 shows as 100%, as strong as no line (half the global
+// setting, which is 100% unless changed); 100 shows as 200%.
+const STEAM_HAPTICS: Setting = {
+  key: "vibration",
+  label: "Haptics strength",
+  desc: "Haptics and rumble strength for these controllers; 200% is full strength",
+  unset: "Default (100%)",
+  opts: [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map((n): [string, string] => [String(n), n === 0 ? "Off" : `${n * 2}%`]),
+  shown: 2,
+};
+const SPEAKER: Setting = {
+  key: "speaker_volume",
+  label: "Speaker volume",
+  desc: "The controller's speaker (on a Steam Controller, the sound on the grips); 100% is the PS5 slider's middle",
+  unset: "Default (global setting)",
+  opts: pct(0, 25, 50, 75, 100, 125, 150, 200),
+};
+// The rows of the Home menu's controller page, by kind, with its names.
+export const SETTINGS: Record<string, Setting[]> = {
+  steam: [
+    STEAM_HAPTICS,
+    {
+      key: "grip_speaker",
+      label: "Speaker on grips",
+      desc: "Steam Controller (2026): the game's controller speaker plays on the grips instead of the main output",
+      unset: "Default (the flag KYTY_STEAM_GRIP_SPEAKER, off)",
+      opts: [
+        ["1", "On"],
+        ["0", "Off"],
+      ],
+    },
+    SPEAKER,
+    {
+      key: "receiver_mono",
+      label: "Receiver audio",
+      desc: "Steam Controller (2026) over the wireless receiver: 8 kHz mono to both grips keeps more of a voice than 4 kHz stereo",
+      unset: "Default (the flag KYTY_STEAM_GRIP_PUCK_MONO, 4 kHz stereo)",
+      opts: [
+        ["1", "8 kHz mono"],
+        ["0", "4 kHz stereo"],
+      ],
+    },
+    {
+      key: "trackpad_click",
+      label: "Trackpad click feedback",
+      desc: "The click felt on a trackpad press",
+      unset: "Default (100%)",
+      opts: pct(0, 25, 50, 75, 100, 150, 200),
+    },
+  ],
+  dualsense: [
+    VIBRATION("Vibration strength"),
+    {
+      key: "trigger_effects",
+      label: "Adaptive trigger strength",
+      desc: "Adaptive trigger strength",
+      unset: "Default (global setting)",
+      opts: pct(0, 25, 33, 50, 66, 75, 100),
+    },
+    SPEAKER,
+  ],
+};
+export const settingsOf = (kind: string) => SETTINGS[kind] ?? [VIBRATION("Vibration strength")];
+// A value that is not an option (set by hand): as the file has it, or for a shown scale the percent shown.
+const handName = (s: Setting, value: string) =>
+  s.shown && /^\d+$/.test(value) ? `${Number(value) * s.shown}%` : value;
+export const optionsWith = (s: Setting, value: string): [string, string][] =>
+  value && !s.opts.some(([v]) => v === value) ? [...s.opts, [value, `${handName(s, value)} (set by hand)`]] : s.opts;
+export const valueName = (s: Setting, value: string) => s.opts.find(([v]) => v === value)?.[1] ?? handName(s, value);
+
+export const kindName = (kind: string) =>
+  ({ steam: "Steam Controllers", dualsense: "DualSense controllers", xbox: "Xbox controllers" })[kind] ??
+  `USB controller ${kind.slice(4).replace("-", ":")}`;
+
+export function ControllersPage() {
+  const [data, setData] = useState<{ profiles: PadProfile[]; game_running: boolean } | null>(null);
+  const load = () => getControllers().then(setData);
+  useEffect(() => {
+    load();
+  }, []);
+  if (!data)
+    return (
+      <Screen>
+        <Scroll>
+          <Field label="Loading..." />
+        </Scroll>
+      </Screen>
+    );
+
+  const change = async (kind: string, key: string, value: string | null) => {
+    setData((d) =>
+      d && {
+        ...d,
+        profiles: d.profiles.map((p) => {
+          if (p.kind !== kind) return p;
+          const values = { ...p.values };
+          if (value === null) delete values[key];
+          else values[key] = value;
+          return { ...p, values };
+        }),
+      },
+    );
+    const r = await setController(kind, key, value);
+    if (!r.ok) toast(r.log || "failed");
+    load();
+  };
+
+  return (
+    <Screen>
+      <Scroll>
+        <DialogControlsSection>
+          <Field
+            label="Controller defaults"
+            description={
+              "For every game, by kind of controller. The in-game Home menu (Controllers) changes the same settings; " +
+              "button mappings are set there and kept here as they are. Applies from the next game start"
+            }
+          />
+          {data.game_running && (
+            <Field label="A game is running" description="Change these in its Home menu, or here after the game" />
+          )}
+        </DialogControlsSection>
+        {data.profiles.map((p) => (
+          <DialogControlsSection key={p.kind}>
+            <DialogControlsSectionHeader>{kindName(p.kind)}</DialogControlsSectionHeader>
+            {settingsOf(p.kind).map((s) => {
+              const value = p.values[s.key] ?? "";
+              const opts = optionsWith(s, value);
+              return (
+                <DropdownItem
+                  key={s.key}
+                  label={s.label}
+                  description={s.desc}
+                  rgOptions={[{ data: "", label: s.unset }, ...opts.map(([data, label]) => ({ data, label }))]}
+                  selectedOption={value}
+                  disabled={data.game_running}
+                  onChange={(o) => change(p.kind, s.key, o.data || null)}
+                />
+              );
+            })}
+            {p.mappings > 0 && (
+              <Field label="Button mappings" description={`${p.mappings} in the file, set in the Home menu; kept as they are`} focusable />
+            )}
+          </DialogControlsSection>
+        ))}
+      </Scroll>
+    </Screen>
+  );
+}

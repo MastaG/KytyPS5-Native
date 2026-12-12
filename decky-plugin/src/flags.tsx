@@ -3,9 +3,9 @@
 // (env/<title id>); a value for every game to env-default. When a game has none, what it starts with
 // is its title defaults' value, else the one for every game, else Kyty's own: the first entry of each
 // list says which.
-import { DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field, Tabs, useParams } from "@decky/ui";
+import { ButtonItem, DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field, Tabs, useParams } from "@decky/ui";
 import { useEffect, useState } from "react";
-import { Flags, getFlags, getGame, setFlag, toast } from "./api";
+import { Flags, getFlags, getGame, hlxSkipClear, setFlag, toast } from "./api";
 import { FLAG_TABS, Flag, Opt } from "./flagcatalog";
 import { Screen, Scroll } from "./page";
 
@@ -17,6 +17,34 @@ function inherited(flag: Flag, flags: Flags, game: boolean): string {
   const all = flags.global[flag.name];
   if (game && all !== undefined) return `Every game: ${labelOf(flag, all)}`;
   return `Default: ${flag.def}`;
+}
+
+// HLX FSR 4's skip list (HelixSR's HLX_FSR_skip.txt, one for every game): shown in the Upscaler tab while there is one,
+// with a wrapper that knows it. Clearing moves the file aside; the plugin refuses it while a game runs.
+function HlxSkipRows(props: { skip: NonNullable<Flags["hlx_skip"]>; reload: () => void }) {
+  const { skip } = props;
+  const list = (t: number[]) => t.join(", ");
+  const clear = async () => {
+    const r = await hlxSkipClear();
+    toast(r.log || (r.ok ? "Skip list cleared" : "failed"));
+    props.reload();
+  };
+  return (
+    <DialogControlsSection>
+      <DialogControlsSectionHeader>HLX FSR 4 skip list</DialogControlsSectionHeader>
+      <Field
+        label={skip.tiers.length ? `Shader sets left out: tier ${list(skip.tiers)}` : "Skip list without tier lines"}
+        description={
+          "HLX FSR 4 leaves a shader set out once a game ended while it was being built, and runs a slower one (GTA VI: tier 1 " +
+          "takes 10.4 ms a frame, tier 0 5.0). For every game" +
+          (skip.stale.length ? `. Tier ${list(skip.stale)} written under another vkd3d-proton than the one in use` : "")
+        }
+      />
+      <ButtonItem layout="below" description="HelixSR tries every shader set again at the next start (the file is kept as a backup). Not while a game runs" onClick={clear}>
+        Clear skip list
+      </ButtonItem>
+    </DialogControlsSection>
+  );
 }
 
 function Row(props: { flag: Flag; flags: Flags; titleId: string; disabled: boolean; change: (name: string, value: string | null) => void }) {
@@ -61,6 +89,7 @@ export function FlagsPage() {
   const game = !!titleId;
   const mine = game ? flags.game ?? {} : flags.global;
   const disabled = !game && !flags.global_supported;
+  const shown = (x: Flag) => !x.needs || flags.supports?.[x.needs] === true;
   const change = async (key: string, value: string | null) => {
     setFlags((f) => {
       if (!f) return f;
@@ -106,10 +135,11 @@ export function FlagsPage() {
                     />
                   )}
                 </DialogControlsSection>
-                {t.sections.map((s) => (
+                {t.id === "upscaler" && flags.hlx_skip?.supported && flags.hlx_skip.exists && <HlxSkipRows skip={flags.hlx_skip} reload={load} />}
+                {t.sections.filter((s) => s.flags.some(shown)).map((s) => (
                   <DialogControlsSection key={s.title}>
                     <DialogControlsSectionHeader>{s.title}</DialogControlsSectionHeader>
-                    {s.flags.map((x) => (
+                    {s.flags.filter(shown).map((x) => (
                       <Row key={x.name} flag={x} flags={flags} titleId={titleId} disabled={disabled} change={change} />
                     ))}
                   </DialogControlsSection>
