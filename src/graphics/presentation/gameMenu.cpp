@@ -1701,7 +1701,7 @@ void DrawGameMenu(vk::Extent2D extent) {
                                    "with the game's own upscaler and size.",
                                    RenderChoiceName(next_preset).c_str());
             }
-            const UpscalingItem sel = gfx_sel >= 0 ? UpItemBack : UpscalingItemAt(state.selected);
+            const UpscalingItem sel = state.selected >= pic_row ? UpItemBack : UpscalingItemAt(state.selected); // (as selected_item)
             if (sel == UpItemUpscaler || sel == UpItemFrameGen) {
                 ImGui::TextWrapped("Switching during play restarts the upscaler; with frame generation and little free memory that "
                                    "can take the BC-250 down. Safer: choose before the game starts.");
