@@ -423,6 +423,55 @@ std::atomic<int>      g_hlx_backend {-1};         // the network the running hel
 std::atomic<bool>     g_hlx_retire {false};       // stop the helper once no HLX frame is in flight
 std::atomic<double>   g_hlx_last_release {0.0};   // when the last HLX boundary was released (its unpack follows)
 
+// KYTY_UPSCALER_FIT=1 (default off; upscaler memory diet, upscaler-memory-diet.md): the six shared textures, and with
+// them every server's context (all three size theirs from the layout), take the job's extents instead of
+// max(extent, output, 3840x2160): inputs the title's own render target (a dynamic-resolution title moves its viewport
+// inside it), the output its output target. Measured, no game (native_fsr3_bench, 2026-12-12): FSR 3.1 (Kyty)
+// 706 -> 334 MiB, HLX FSR 4 677 -> 477 MiB for Demon's Souls' 2560x1440 job.
+// A later frame larger than the layout keeps the title's own output (as without the switch) and is counted; after
+// kFitMisses consecutive ones the server is retired (TeardownHlx frees everything first) and the next invocation sets
+// it up again at max(old, needed), rounded up to the 128x72 grid. Grows only, never shrinks; after kFitMaxGrows grows the
+// next one takes the layout the switch replaces, so the worst case is today's memory.
+bool FitOn() {
+	static const bool on = HlxEnvOn("KYTY_UPSCALER_FIT");
+	return on;
+}
+constexpr int         kFitMisses = 8, kFitMaxGrows = 2;
+std::atomic<uint32_t> g_fit_need_in {0};   // (w << 16) | h: the input capacity a grow asks for (0: none)
+std::atomic<uint32_t> g_fit_need_out {0};  // the same for the output
+std::atomic<int>      g_fit_misses {0};    // consecutive invocations a too-small layout kept the title's output
+std::atomic<int>      g_fit_grows {0};     // grows requested this session
+std::atomic<bool>     g_fit_full {false};  // past kFitMaxGrows: the layout without the switch
+std::atomic<bool>     g_fit_out_extent {false}; // the output region took the output target's extent (no output setting)
+uint32_t FitRound(uint32_t v, uint32_t step) {
+	return std::min<uint32_t>(8192, (v + step - 1) / step * step);
+}
+void FitRaise(std::atomic<uint32_t>& need, uint32_t w, uint32_t h) {
+	uint32_t old = need.load();
+	for (;;) {
+		const uint32_t nw = std::max(old >> 16u, FitRound(w, 128)), nh = std::max(old & 0xffffu, FitRound(h, 72));
+		const uint32_t v  = (nw << 16u) | nh;
+		if (v == old || need.compare_exchange_weak(old, v)) return;
+	}
+}
+void FitFitted() {
+	if (FitOn()) g_fit_misses.store(0, std::memory_order_relaxed);
+}
+long MemAvailableMiB(); // (below)
+// A frame the layout is too small for: `w`x`h` is what the region would need (`output`: the output region).
+void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t have_h) {
+	if (!FitOn() || g_fit_full.load() || g_hlx_retire.load()) return;
+	FitRaise(output ? g_fit_need_out : g_fit_need_in, w, h);
+	if (g_fit_misses.fetch_add(1) + 1 < kFitMisses) return;
+	g_fit_misses.store(0);
+	const int grows = g_fit_grows.fetch_add(1) + 1;
+	if (grows > kFitMaxGrows) g_fit_full.store(true);
+	LogJson("{\"event\":\"upscaler_fit_grow\",\"region\":\"%s\",\"need\":[%u,%u],\"had\":[%u,%u],\"grow\":%d,\"full_layout\":%d,"
+	        "\"available_mib\":%ld}",
+	        output ? "output" : "inputs", w, h, have_w, have_h, grows, g_fit_full.load() ? 1 : 0, MemAvailableMiB());
+	g_hlx_retire.store(true); // TeardownHlx between frames; the next invocation runs InitDevice with the new needs
+}
+
 // Maps one of the server's shared textures (a DMA-BUF of RADV's) into this process's GPU VM through
 // KFD, far above Kyty's own KFD allocations, and builds its T# from the image descriptor RADV keeps in
 // the BO's metadata (ac_surface_compute_umd_metadata: [0] version, [1] vendor/device, [2..9] the
@@ -741,6 +790,19 @@ bool InitDevice(const Snapshot& s) {
 	// up to 4K): its network and its output texture at that size, scaled into the title's 4K output (scale4_a0).
 	const auto target = TargetSize();
 	uint64_t   at     = 0;
+	// KYTY_UPSCALER_FIT: job-sized extents (FitOn); at_full is what the layout without the switch would take (the log).
+	const bool     fit      = FitOn() && GetMode() == Mode::Hlx && !g_fit_full.load();
+	const uint32_t need_in  = g_fit_need_in.load(), need_out = g_fit_need_out.load();
+	uint64_t       at_full  = 0;
+	auto           fit_size = [](auto& r, uint32_t w, uint32_t h, uint32_t need) {
+		r.w = std::max<uint32_t>(w, need >> 16u);
+		r.h = std::max<uint32_t>(h, need & 0xffffu);
+	};
+	auto full_bytes = [&](uint32_t w, uint32_t h, uint32_t bpp) {
+		const uint32_t pitch = ((w * bpp + 255u) & ~255u) / bpp;
+		at_full              = (at_full + static_cast<uint64_t>(pitch) * h * bpp + 0xffffu) & ~0xffffull;
+	};
+	g_fit_out_extent.store(false); // (set below only when this layout's output took the target's extent)
 	for (unsigned i = 0; i < kResCount; i++) {
 		// A TAA title supplies no reactive / composition masks: HLX gets its own, cleared every frame (clear1.s).
 		const bool mask = GetMode() == Mode::Hlx && Prof().taa && (i == kReactive || i == kComposition) && !s.res[i].present;
@@ -756,6 +818,8 @@ bool InitDevice(const Snapshot& s) {
 				r.w = level.first;
 				r.h = level.second;
 			}
+			full_bytes(r.w, r.h, 1);
+			if (fit && !fixed) fit_size(r, s.res[kColor].t.Width5() + 1u, s.res[kColor].t.Height5() + 1u, need_in); // (the colour's extent)
 			r.format = 1; // 8_UNORM
 			r.bpp    = 1;
 			r.pitch  = ((r.w * r.bpp + 255u) & ~255u) / r.bpp;
@@ -770,6 +834,7 @@ bool InitDevice(const Snapshot& s) {
 			r.w = std::max<uint32_t>(r.w, 3840);
 			r.h = std::max<uint32_t>(r.h, 2160);
 		}
+		const uint32_t base_w = r.w, base_h = r.h; // (before a preset or the output setting sizes it)
 		if (fixed && i != kOutput) {
 			r.w = level.first;
 			r.h = level.second;
@@ -799,10 +864,24 @@ bool InitDevice(const Snapshot& s) {
 		// through their real descriptors, avoiding a redundant 32 MiB at maximum resolution.
 		if (Prof().taa_raster && i == kMotion && r.format == 71u) r.format = 29u;
 		r.bpp    = BytesPerElement(r.format);
+		full_bytes(r.w, r.h, r.bpp);
+		// KYTY_UPSCALER_FIT: the title's own target extent where neither a preset nor the output setting sized the region.
+		// The output keeps the output setting's size (a deliberate scale, scale4_a0); only an extent-sized output can grow.
+		if (fit && (r.w == base_w && r.h == base_h) && !(fixed && i != kOutput)) {
+			fit_size(r, s.res[i].t.Width5() + 1u, s.res[i].t.Height5() + 1u, i == kOutput ? need_out : need_in);
+			if (i == kOutput) g_fit_out_extent.store(true);
+		}
 		r.pitch  = ((r.w * r.bpp + 255u) & ~255u) / r.bpp;
 		r.offset = at;
 		r.bytes  = static_cast<uint64_t>(r.pitch) * r.h * r.bpp;
 		at       = (at + r.bytes + 0xffffu) & ~0xffffull;
+	}
+	if (fit) {
+		LogJson("{\"event\":\"upscaler_fit\",\"bytes\":%llu,\"bytes_without\":%llu,\"saved_mib\":%.1f,\"color\":[%u,%u],\"output\":[%u,%u],"
+		        "\"output_from_extent\":%d,\"grows\":%d}",
+		        static_cast<unsigned long long>(at), static_cast<unsigned long long>(at_full),
+		        (static_cast<double>(at_full) - static_cast<double>(at)) / 1048576.0, g_dev.region[kColor].w, g_dev.region[kColor].h,
+		        g_dev.region[kOutput].w, g_dev.region[kOutput].h, g_fit_out_extent.load() ? 1 : 0, g_fit_grows.load());
 	}
 	if (GetMode() == Mode::Off) {
 		at = 0; // frame generation alone: its guide buffer is its own (FgInit)
@@ -5213,6 +5292,13 @@ bool Decide(Snapshot& s) {
 			// (A frame larger than the textures, e.g. before the preset's level applies, keeps the whole FSR3.)
 			const bool fits = s.Field<uint32_t>(0x6f8) <= g_dev.region[kColor].w && s.Field<uint32_t>(0x6fc) <= g_dev.region[kColor].h;
 			s.use_hlx       = (g_dev.state.load(std::memory_order_acquire) == 2 && active && fits) ? 1 : 0;
+			if (!fits && active && g_dev.state.load(std::memory_order_acquire) == 2) { // (KYTY_UPSCALER_FIT: a grow, after a few)
+				// (the colour target's whole extent, so a dynamic resolution climbing inside it needs one grow, not several)
+				const auto& t  = s.res[kColor].t;
+				const bool  tx = s.res[kColor].present && Plain2D(t);
+				FitMisfit(false, std::max(s.Field<uint32_t>(0x6f8), tx ? t.Width5() + 1u : 0u), std::max(s.Field<uint32_t>(0x6fc), tx ? t.Height5() + 1u : 0u),
+				          g_dev.region[kColor].w, g_dev.region[kColor].h);
+			}
 		}
 		// FSR3's released memory comes back when FSR3 is really wanted (not while a helper restarts for the
 		// other network: the picture holds meanwhile).
@@ -5385,10 +5471,10 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		}
 		s->dims[i] = {w, h};
 	}
-	auto fits = [&](unsigned i) {
+	auto fits = [&](unsigned i, bool ignore_extent = false) {
 		const auto& r = g_dev.region[i];
 		const auto& t = s->res[i].t;
-		return s->res[i].present && Plain2D(t) && r.bytes != 0 && s->dims[i][0] <= r.w && s->dims[i][1] <= r.h &&
+		return s->res[i].present && Plain2D(t) && r.bytes != 0 && (ignore_extent || (s->dims[i][0] <= r.w && s->dims[i][1] <= r.h)) &&
 		       (static_cast<uint32_t>(t.Format()) == r.format ||
 		        (Prof().taa_raster && i == kMotion && static_cast<uint32_t>(t.Format()) == 71u && r.format == 29u) ||
 		        // (a table_bicubic_v1 composite's scene, the open-world title's 2_10_10_10: copy4 converts it into the RGBA16F colour region)
@@ -5429,8 +5515,17 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		auto synthetic_mask = [&](unsigned i) {
 			return (i == kReactive || i == kComposition) && !s->res[i].present && Prof().taa && g_dev.region[i].bytes != 0;
 		};
+		// KYTY_UPSCALER_FIT: a region that fails on its extent alone asks for a grow (after a few such invocations).
+		auto extent_misfit = [&](unsigned i, bool output) {
+			if (FitOn() && fits(i, true)) {
+				const auto& t = s->res[i].t;
+				FitMisfit(output, std::max(s->dims[i][0], t.Width5() + 1u), std::max(s->dims[i][1], t.Height5() + 1u), g_dev.region[i].w,
+				          g_dev.region[i].h);
+			}
+		};
 		for (unsigned i: {kColor, kDepth, kMotion, kReactive, kComposition}) {
 			if (!synthetic_mask(i) && !fits(i)) {
+				extent_misfit(i, false);
 				return guides_only(); // all or nothing: the title's FSR3 output stays
 			}
 		}
@@ -5439,6 +5534,11 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		// A larger allocation is capacity, not an upscale request. HLX dispatches only the active output
 		// rectangle when a raster title changes it between scenes.
 		const bool  scaled = out_r.w < s->dims[kOutput][0] || out_r.h < s->dims[kOutput][1];
+		if (g_fit_out_extent.load() && !fits(kOutput)) { // (KYTY_UPSCALER_FIT: a larger output target is a misfit, not a scale)
+			extent_misfit(kOutput, true);
+			return guides_only();
+		}
+		FitFitted();
 		if (scaled ? !(s->res[kOutput].present && Plain2D(s->res[kOutput].t) && out_r.bytes != 0 && out_r.format == 71 &&
 		               static_cast<uint32_t>(s->res[kOutput].t.Format()) == 71 && out_r.w < s->dims[kOutput][0] &&
 		               out_r.h < s->dims[kOutput][1] && table + 7 <= kTablesPerSlot)
