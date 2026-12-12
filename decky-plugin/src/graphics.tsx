@@ -1,10 +1,10 @@
-// GTA VI's Graphics tab: David Mora Sanchez's (dmorazasanchez) graphics-settings engine, ported to Kyty. Off unless
-// the game's env file names a settings file (KYTY_GRAPHICS_SETTINGS); then each setting is the game's own value
-// unless the file sets one. Kyty reports the last run in <file>.status.json; the in-game Graphics page changes the
-// live ones at once and rewrites the file.
-import { DialogButton, DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field, ToggleField } from "@decky/ui";
+// GTA VI's graphics settings: David Mora Sanchez's (dmorazasanchez) graphics-settings engine, ported to Kyty. On
+// for the game as in Kyty (its default file, or the one KYTY_GRAPHICS_SETTINGS names; off only with
+// KYTY_GRAPHICS_SETTINGS=0): each setting is the game's own value unless the file sets one. Kyty reports the last run
+// in <file>.status.json for a named file; the in-game Home menu changes the live ones at once and rewrites the file.
+import { DialogButton, DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field } from "@decky/ui";
 import { useEffect, useState } from "react";
-import { GameInfo, GfxDef, Graphics, getGraphics, setGraphicsOn, setGraphicsValue, toast } from "./api";
+import { GameInfo, GfxDef, Graphics, getGraphics, setGraphicsValue, toast } from "./api";
 
 const decimals = (step: number) => (step >= 1 ? 0 : step >= 0.1 && Number.isInteger(step * 10) ? 1 : 2);
 
@@ -45,18 +45,16 @@ export function GraphicsTab({ game }: { game: GameInfo }) {
   return (
     <>
       <DialogControlsSection>
-        <ToggleField
-          label="Kyty graphics settings"
+        <Field
+          label="Graphics settings"
           description={
-            g.on
-              ? `On: ${g.path}${g.outside ? " (outside ~/.config/KytyPS5-Native: change it there)" : ""}. Restart settings apply at the next start; the in-game Graphics page changes the live ones at once`
-              : "Off: the game's own graphics. On: the settings below over the game's values, from the next start (David Mora Sanchez's engine)"
+            !g.on
+              ? "Off: the game's env file sets KYTY_GRAPHICS_SETTINGS=0"
+              : `${g.path}${g.outside ? " (outside ~/.config/KytyPS5-Native: change it there)" : ""}. Each setting is the game's own value unless set here. Restart settings apply at the next start; the in-game Home menu changes the live ones at once (David Mora Sanchez's engine)`
           }
-          checked={g.on}
-          disabled={off || !g.supported}
-          onChange={(on) => run(setGraphicsOn(game.title_id, on))}
+          focusable
         />
-        {off && <Field label="A game is running" description="Change these in its Home menu's Graphics page, or here after the game" />}
+        {off && <Field label="A game is running" description="Change these in its Home menu, or here after the game" />}
       </DialogControlsSection>
       {g.on &&
         !g.outside &&

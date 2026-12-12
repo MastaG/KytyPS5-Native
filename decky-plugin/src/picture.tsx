@@ -1,4 +1,5 @@
-// A game's Picture tab: Kyty's post-processing for that game (the in-game Home menu's "Picture" page), kept as
+// Post-processing on a game's Graphics tab: Kyty's post-processing for that game (the in-game Home menu's Graphics
+// page, Post-processing), kept as
 // KYTY_POSTFX_* lines in the game's menu file. The wrapper passes them at the start; the game's env file wins. A
 // neutral value is the stage off and leaves no line. Changed live only in the Home menu; from here at the next start.
 import { DialogButton, DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field } from "@decky/ui";
@@ -70,9 +71,10 @@ export function PictureTab(props: { game: GameInfo; setGame: Dispatch<SetStateAc
   return (
     <>
       <DialogControlsSection>
+        <DialogControlsSectionHeader>Post-processing</DialogControlsSectionHeader>
         <Field
-          label="Post-processing for this game"
-          description="Applied to the game's picture on its way to the screen, from the next start. In a game the Home menu's Picture page changes these at once"
+          label="For this game"
+          description="Applied to the game's picture on its way to the screen, from the next start. In a game the Home menu's Graphics page (Post-processing) changes these at once"
         />
         {ROWS.map(row)}
       </DialogControlsSection>
