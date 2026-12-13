@@ -964,17 +964,33 @@ oom_adj() {
 	# KYTYPS5_LOG=0 (the env file): Kyty's own output is dropped and its diagnostics that cost time are off (the GEM
 	# lock statistics, the page-table journal); this log keeps the start and exit lines.
 	run_emu() {
+		# MAKO FG is an opt-in Vulkan-layer launch path. Keep Kyty's own FSR3
+		# generator disabled for this process so the two frame generators never stack.
+		local -a emu_cmd
+		emu_cmd=("$EMU")
+		if [ "${KYTY_MAKO_FG:-0}" = 1 ]; then
+			local mako_launch="${KYTY_MAKO_LAUNCH:-}"
+			if [ -z "$mako_launch" ]; then mako_launch="$(command -v mako-launch 2>/dev/null || true)"; fi
+			if [ -z "$mako_launch" ] || [ ! -x "$mako_launch" ]; then
+				echo "MAKO FG requested (KYTY_MAKO_FG=1), but mako-launch was not found or is not executable." >&2
+				echo "Install the MAKO runtime/launcher, or set KYTY_MAKO_LAUNCH to its executable path." >&2
+				return 127
+			fi
+			echo "MAKO FG: launching Kyty through $mako_launch; Kyty native frame generation forced off."
+			emu_cmd=("$mako_launch" "$EMU")
+			if [ -n "${KYTY_MAKO_PROFILE:-}" ]; then export MAKO_PROFILE="$KYTY_MAKO_PROFILE"; fi
+		fi
 		if [ "$LAUNCHER" = 1 ]; then
 			# The launcher's arguments, then the title's patch file unless the launcher names one (its cheats) and
 			# the title defaults' flags.
 			local patch=("${PATCH_ARGS[@]}") a
 			for a in "${LAUNCHER_ARGS[@]}"; do [ "$a" = --game-patch ] && patch=(); done
-			SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_RESTART_EXIT_CODE=$RESTART_STATUS "$EMU" \
+			SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_RESTART_EXIT_CODE=$RESTART_STATUS KYTY_FRAMEGEN="${KYTY_MAKO_FG:+off}" "${emu_cmd[@]}" \
 				"${LAUNCHER_ARGS[@]}" "${patch[@]}" "${EXTRA_ARGS[@]}"
 			return
 		fi
 		SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_RESTART_EXIT_CODE=$RESTART_STATUS \
-			KYTY_GAMESCOPE_APPID=$GAME_APPID "$EMU" --game "$GAME" \
+			KYTY_GAMESCOPE_APPID=$GAME_APPID KYTY_FRAMEGEN="${KYTY_MAKO_FG:+off}" "${emu_cmd[@]}" --game "$GAME" \
 			--screen-width "${SCREEN%x*}" --screen-height "${SCREEN#*x}" --fullscreen --no-splash --skip-notice-screen $HDR_ARGS $LANGUAGE_ARGS \
 			"${ADDCONT_ARGS[@]}" "${PATCH_ARGS[@]}" "${PRESENT_ARGS[@]}" "${VBLANK_ARGS[@]}" "${EXTRA_ARGS[@]}"
 	}
