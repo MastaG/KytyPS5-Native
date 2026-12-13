@@ -49,7 +49,7 @@ If MAKO's launcher is missing, the requested MAKO launch fails with exit code 12
 Run the repository helper before testing:
 
 ```sh
-tools/kytyps5-native/kyty-mako-fg-check.sh
+bash tools/kytyps5-native/kyty-mako-fg-check.sh
 ```
 
 Then launch a supported title and inspect MAKO's overlay/log to confirm that the expected Kyty profile and MAKO FG model were activated. Compare real FPS, output FPS, GPU load, frame pacing, and memory use against the same scene with `KYTY_MAKO_FG` disabled.
