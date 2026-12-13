@@ -977,6 +977,7 @@ oom_adj() {
 				return 127
 			fi
 			echo "MAKO FG: launching Kyty through $mako_launch; Kyty native frame generation forced off."
+			export KYTY_FRAMEGEN=off
 			emu_cmd=("$mako_launch" "$EMU")
 			if [ -n "${KYTY_MAKO_PROFILE:-}" ]; then export MAKO_PROFILE="$KYTY_MAKO_PROFILE"; fi
 		fi
@@ -985,12 +986,12 @@ oom_adj() {
 			# the title defaults' flags.
 			local patch=("${PATCH_ARGS[@]}") a
 			for a in "${LAUNCHER_ARGS[@]}"; do [ "$a" = --game-patch ] && patch=(); done
-			SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_RESTART_EXIT_CODE=$RESTART_STATUS KYTY_FRAMEGEN="${KYTY_MAKO_FG:+off}" "${emu_cmd[@]}" \
+			SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_RESTART_EXIT_CODE=$RESTART_STATUS "${emu_cmd[@]}" \
 				"${LAUNCHER_ARGS[@]}" "${patch[@]}" "${EXTRA_ARGS[@]}"
 			return
 		fi
 		SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_RESTART_EXIT_CODE=$RESTART_STATUS \
-			KYTY_GAMESCOPE_APPID=$GAME_APPID KYTY_FRAMEGEN="${KYTY_MAKO_FG:+off}" "${emu_cmd[@]}" --game "$GAME" \
+			KYTY_GAMESCOPE_APPID=$GAME_APPID "${emu_cmd[@]}" --game "$GAME" \
 			--screen-width "${SCREEN%x*}" --screen-height "${SCREEN#*x}" --fullscreen --no-splash --skip-notice-screen $HDR_ARGS $LANGUAGE_ARGS \
 			"${ADDCONT_ARGS[@]}" "${PATCH_ARGS[@]}" "${PRESENT_ARGS[@]}" "${VBLANK_ARGS[@]}" "${EXTRA_ARGS[@]}"
 	}
