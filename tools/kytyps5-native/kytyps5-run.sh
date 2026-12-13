@@ -978,7 +978,7 @@ oom_adj() {
 			fi
 			echo "MAKO FG: launching Kyty through $mako_launch; Kyty native frame generation forced off."
 			export KYTY_FRAMEGEN=off
-			emu_cmd=("$mako_launch" "$EMU")
+			emu_cmd=("$mako_launch" -- "$EMU")
 			if [ -n "${KYTY_MAKO_PROFILE:-}" ]; then export MAKO_PROFILE="$KYTY_MAKO_PROFILE"; fi
 		fi
 		if [ "$LAUNCHER" = 1 ]; then
