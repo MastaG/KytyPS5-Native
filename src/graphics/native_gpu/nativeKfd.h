@@ -13,6 +13,9 @@
 #include <cstring>
 #include <ctime>
 #include <functional>
+#include <mutex>
+#include <span>
+#include <utility>
 
 #include <fcntl.h>
 #include <linux/kfd_ioctl.h>
@@ -67,7 +70,7 @@ public:
 		    !q->Alloc(&q->m_eop, va + 0x200000, 4096,
 		              KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE | KFD_IOC_ALLOC_MEM_FLAGS_EXECUTABLE |
 		                  KFD_IOC_ALLOC_MEM_FLAGS_NO_SUBSTITUTE) ||
-		    !q->Alloc(&q->m_save, va + 0x1000000, save, gtt)) {
+		    !q->SaveArea(va + 0x1000000, save, gtt)) {
 			std::fprintf(stderr, "KfdQueue: buffers for a queue failed (%u CUs, cwsr %u)\n", cu, cwsr);
 			delete q;
 			return nullptr;
@@ -88,7 +91,7 @@ public:
 		a.queue_priority           = priority;
 		a.eop_buffer_address       = q->m_eop.va;
 		a.eop_buffer_size          = 4096;
-		a.ctx_save_restore_address = q->m_save.va;
+		a.ctx_save_restore_address = q->m_save_va;
 		a.ctx_save_restore_size    = cwsr;
 		a.ctl_stack_size           = ctl;
 		int r = q->KfdIoctl(AMDKFD_IOC_CREATE_QUEUE, &a);
@@ -99,6 +102,7 @@ public:
 		}
 		q->m_queue_id    = a.queue_id;
 		q->m_has_queue   = true;
+		q->ApplyAcbCuCap();
 		constexpr uint64_t kSlice = 8192;
 		void* db = ::mmap(nullptr, kSlice, PROT_READ | PROT_WRITE, MAP_SHARED, kfd_fd, static_cast<off_t>(a.doorbell_offset & ~(kSlice - 1)));
 		if (db == MAP_FAILED) {
@@ -129,6 +133,7 @@ public:
 	}
 
 	~KfdQueue() {
+		KfdBusy::Remove(m_busy_slot);
 		if (m_has_queue) {
 			struct kfd_ioctl_destroy_queue_args d {};
 			d.queue_id = m_queue_id;
@@ -143,13 +148,32 @@ public:
 		Free(&m_ring);
 	}
 
+	// Destroys the queue (KFD dequeues it, a wave or a WAIT_REG_MEM in flight included: kfd_probe stopwait)
+	// and keeps its buffers. Its doorbell then rings nothing. True when KFD did.
+	bool Stop() {
+		if (!m_has_queue) {
+			return false;
+		}
+		struct kfd_ioctl_destroy_queue_args d {};
+		d.queue_id  = m_queue_id;
+		m_has_queue = false;
+		return KfdIoctl(AMDKFD_IOC_DESTROY_QUEUE, &d) == 0;
+	}
+
 	KfdQueue(const KfdQueue&)            = delete;
 	KfdQueue& operator=(const KfdQueue&) = delete;
 
 	// Runs the `dwords` of IB at GPU VA `ib_va`, then writes the returned sequence number to the fence.
 	// False when the ring stayed full for `timeout_sec`.
 	bool Submit(uint64_t ib_va, uint32_t dwords, double timeout_sec, uint64_t* seq) {
-		constexpr uint32_t kPacket = 8 + 4 + 8; // ACQUIRE_MEM + INDIRECT_BUFFER + RELEASE_MEM
+		const std::pair<uint64_t, uint32_t> ib[1] = {{ib_va, dwords}};
+		return Submit(ib, timeout_sec, seq);
+	}
+	// One submission of several IBs run back to back (an ACB longer than a submitter slot, cut at packet
+	// boundaries), with one sequence for them all: the queue carries its state from one IB to the next as it
+	// does through one long IB.
+	bool Submit(std::span<const std::pair<uint64_t, uint32_t>> ibs, double timeout_sec, uint64_t* seq) {
+		const uint32_t     kPacket = 8 + 4 * static_cast<uint32_t>(ibs.size()) + 8; // ACQUIRE_MEM + INDIRECT_BUFFERs + RELEASE_MEM
 		const double       end     = Now() + timeout_sec;
 		while (m_wptr + kPacket - Rptr() > m_ring_dwords - 8) {
 			if (Now() > end) {
@@ -158,6 +182,7 @@ public:
 			::sched_yield();
 		}
 		const uint64_t s = ++m_seq;
+		KfdBusy::Note(m_busy_slot, s);
 		// Before every IB, what amdgpu puts before every IB of a CS (gfx_v10_0_emit_mem_sync): an ACQUIRE_MEM
 		// that writes back and invalidates GL2, GLM, GL1, GLV, GLK and GLI. GL2 caches guest memory (GTT,
 		// MTYPE NC) and does not see the title's CPU stores, so without it a dispatch read descriptors the
@@ -183,10 +208,12 @@ public:
 			Push(1u | (1u << 4u) | (1u << 5u) | (1u << 7u) | (1u << 8u) | (1u << 9u) | (1u << 14u) | (1u << 15u));
 		}
 		// INDIRECT_BUFFER: address (dword aligned), size and VALID; the queue's own VMID runs it.
-		Push(Pkt3(0x3f, 3));
-		Push(static_cast<uint32_t>(ib_va) & ~3u);
-		Push(static_cast<uint32_t>(ib_va >> 32u));
-		Push(dwords | (1u << 23u));
+		for (const auto& [ib_va, dwords]: ibs) {
+			Push(Pkt3(0x3f, 3));
+			Push(static_cast<uint32_t>(ib_va) & ~3u);
+			Push(static_cast<uint32_t>(ib_va >> 32u));
+			Push(dwords | (1u << 23u));
+		}
 		// RELEASE_MEM end of pipe, the 32-bit data written past the caches: the queue's own sequence, which
 		// only says the IB finished (its slot can be reused). With KYTY_NATIVE_GPU_KFD_IB_SYNC=1 amdgpu's
 		// fence form (CACHE_FLUSH_AND_INV_TS_EVENT, GLM and GL2 written back in sequence); else bottom of
@@ -212,6 +239,7 @@ public:
 	// EOP log (KfdEopLog) shows which hardware queue (me, pipe, queue) this queue runs on.
 	void RaiseCalibration(uint32_t ctx) {
 		const uint64_t s = ++m_seq;
+		KfdBusy::Note(m_busy_slot, s);
 		Push(Pkt3(0x49, 7));
 		Push(0x28u | (5u << 8u) | (3u << 25u)); // bottom of pipe, as Submit's fence
 		Push((1u << 29u) | (2u << 24u));        // 32-bit data, INT_SEL 2
@@ -236,6 +264,7 @@ public:
 			return false;
 		}
 		const uint64_t s = ++m_seq;
+		KfdBusy::Note(m_busy_slot, s);
 		Push(Pkt3(0x3c, 6));
 		Push(5u | (1u << 4u)); // greater or equal, memory
 		Push(static_cast<uint32_t>(va) & ~3u);
@@ -258,6 +287,13 @@ public:
 		return true;
 	}
 
+	// A queue that runs the title's work: its unfinished submissions count for KfdBusy (the relay queue's do not: it
+	// waits on Kyty's own memory).
+	void TrackBusy() {
+		if (m_busy_slot < 0) {
+			m_busy_slot = KfdBusy::Add(reinterpret_cast<volatile const uint32_t*>(static_cast<uint8_t*>(m_ptrs.cpu) + kFenceOffset), m_seq);
+		}
+	}
 	// The last sequence number the queue has finished (32-bit wrap-around compare with Reached).
 	[[nodiscard]] uint32_t Fence() const { return *reinterpret_cast<volatile const uint32_t*>(static_cast<uint8_t*>(m_ptrs.cpu) + kFenceOffset); }
 	[[nodiscard]] bool     Reached(uint64_t seq) const { return static_cast<int32_t>(Fence() - static_cast<uint32_t>(seq)) >= 0; }
@@ -283,6 +319,41 @@ public:
 		return true;
 	}
 
+	// KYTY_NATIVE_GPU_ACB_CUS_PER_SH=N (experiment, off by default): the title's asynchronous compute runs on at most N
+	// CUs of each shader array (N even: gfx10 enables CUs in WGP pairs), graphics keeps every CU. 0 when unset. For the
+	// BC-250 question "does PPSA38500's async compute stop finishing above 30 CUs" (#15): 6 = the factory 24 CUs' share.
+	static uint32_t AcbCusPerSh() {
+		static const uint32_t n = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_ACB_CUS_PER_SH");
+			const long  x = v != nullptr ? std::strtol(v, nullptr, 0) : 0;
+			return x >= 2 && x <= 16 ? static_cast<uint32_t>(x & ~1L) : 0u;
+		}();
+		return n;
+	}
+	// The queue's default CU mask (what its dispatches use unless they set COMPUTE_STATIC_THREAD_MGMT_SE* themselves,
+	// which the ACB translator then ANDs with the same cap). KFD maps cu_mask bits symmetrically
+	// (mqd_symmetrically_map_cu_mask): on gfx10 two bits per WGP, WGP0 of every SE/SH first, then WGP1, ...; the
+	// bits are logical (the k-th active CU of an SH), so the lowest WGPs x arrays x 2 bits = N CUs per SH.
+	void ApplyAcbCuCap() {
+		const uint32_t n = AcbCusPerSh();
+		if (n == 0) {
+			return;
+		}
+		constexpr uint32_t kArrays = 4; // BC-250: 2 SEs x 2 SHs
+		const uint32_t     bits    = (n / 2u) * kArrays * 2u;
+		uint32_t           mask[2] = {0, 0};
+		for (uint32_t i = 0; i < bits && i < 64; i++) {
+			mask[i / 32u] |= 1u << (i % 32u);
+		}
+		struct kfd_ioctl_set_cu_mask_args a {};
+		a.queue_id    = m_queue_id;
+		a.num_cu_mask = 64; // a multiple of 32; KFD clamps it to the active CUs
+		a.cu_mask_ptr = reinterpret_cast<uintptr_t>(mask);
+		const int r   = KfdIoctl(AMDKFD_IOC_SET_CU_MASK, &a);
+		std::fprintf(stderr, "KfdQueue: queue %u CU mask 0x%08x%08x (%u CUs per shader array, KYTY_NATIVE_GPU_ACB_CUS_PER_SH): %s\n",
+		             m_queue_id, mask[1], mask[0], n, r == 0 ? "set" : std::strerror(-r));
+	}
+
 	// True when KFD sized its queues' wave save areas for more CUs than amdgpu counted at init (the
 	// BC-250's patched amdgpu: every CU the chip has), so waves may run on CUs enabled after init.
 	static bool SaveAreaCoversLateCus(uint32_t gpu_id) {
@@ -291,9 +362,27 @@ public:
 		return cu > counted;
 	}
 
+	// The CUs KFD sized a queue's wave save area for, from its topology: cwsr_size is the control stack plus 0x55000
+	// bytes of wave state per CU (gfx10: VGPRs, SGPRs, LDS, hardware registers), the control stack 12 bytes for each of
+	// 32 waves per CU plus a 48-byte header, page aligned and at most 0x7000. The control stack alone does not tell 36,
+	// 38 and 40 CUs apart (16 KiB each), and a save area sized for 40 on a 36-CU board is a page too big: KFD refuses
+	// the queue. Neither formula matching (another chip): the control stack decides between `physical` and `counted`.
+	static uint32_t SaveAreaCus(uint32_t counted, uint32_t physical, uint32_t cwsr, uint32_t ctl) {
+		const auto ctl_for = [](uint32_t cus) { return std::min<uint32_t>((cus * 32 * 12 + 48 + 4095) & ~4095u, 0x7000); };
+		constexpr uint32_t kWaveStatePerCu = 0x55000;
+		if (cwsr > ctl && (cwsr - ctl) % kWaveStatePerCu == 0) {
+			const uint32_t cus = (cwsr - ctl) / kWaveStatePerCu;
+			if (cus != 0 && cus <= std::max(counted, physical) && ctl == ctl_for(cus)) {
+				return cus;
+			}
+		}
+		return physical > counted && ctl == ctl_for(physical) ? physical : counted;
+	}
+
 	// True when KFD never saves a queue's waves (amdgpu.cwsr_enable=0, a stock option): a preempted
 	// queue drains its waves instead, so the save area's size does not matter.
 	static bool WavesNeverSaved() {
+		static const bool never = [] {
 		int on = 1;
 		if (FILE* f = std::fopen("/sys/module/amdgpu/parameters/cwsr_enable", "re"); f != nullptr) {
 			if (std::fscanf(f, "%d", &on) != 1) {
@@ -302,6 +391,8 @@ public:
 			std::fclose(f);
 		}
 		return on == 0;
+		}();
+		return never;
 	}
 
 private:
@@ -340,6 +431,35 @@ private:
 			r = ::ioctl(m_kfd, request, arg);
 		} while (r == -1 && (errno == EINTR || errno == EAGAIN));
 		return r == -1 ? -errno : 0;
+	}
+
+	// The queue's context save area. KFD checks that one of exactly the node's size is mapped at the address it is
+	// given (kfd_queue_acquire_buffers), and only a queue with wave saving on (amdgpu.cwsr_enable=1) gets that address
+	// in its MQD. With saving off, the CP never writes the area: one, allocated by the first queue and kept for the
+	// process's lifetime, serves every queue (16 queues x 13.3 MiB on the BC-250 was ~200 MiB of RAM). The kernel
+	// counts each queue's reference to its mapping. With saving on, each queue has its own.
+	bool SaveArea(uint64_t va, uint64_t size, uint32_t flags) {
+		if (!WavesNeverSaved() || std::getenv("KYTY_NATIVE_GPU_KFD_OWN_SAVE_AREA") != nullptr) {
+			if (!Alloc(&m_save, va, size, flags)) return false;
+			m_save_va = m_save.va;
+			return true;
+		}
+		static std::mutex m;
+		static uint64_t   shared_va = 0, shared_size = 0;
+		std::lock_guard   lock(m);
+		if (shared_va == 0 || shared_size != size) {
+			Mem area {};
+			if (!Alloc(&area, va, size, flags)) return false; // (the flags a queue's own area has)
+			if (area.cpu != nullptr) {
+				::munmap(area.cpu, area.size); // (never read or written by the CPU)
+			}
+			shared_va   = area.va; // (kept: never freed)
+			shared_size = size;
+			std::fprintf(stderr, "KfdQueue: waves are never saved (amdgpu.cwsr_enable=0): one %llu KiB context save area for every queue\n",
+			             static_cast<unsigned long long>(size >> 10u));
+		}
+		m_save_va = shared_va;
+		return true;
 	}
 
 	bool Alloc(Mem* m, uint64_t va, uint64_t size, uint32_t flags) {
@@ -417,14 +537,12 @@ private:
 				std::sscanf(line, "ctl_stack_size %u", ctl);
 			}
 			std::fclose(f);
-			// The CUs KFD sized the save area for: the ones amdgpu counted at init, or every CU the chip
-			// has (the BC-250's patched amdgpu: 40, of which bc250-cu-live-manager enables 16 after
-			// init). The control stack, 12 bytes for each of 32 waves per CU plus a 48-byte header,
-			// page aligned, tells which; the debug area the queue's buffer also holds follows from it.
+			// The CUs KFD sized the save area for (SaveAreaCus): the ones amdgpu counted at init, or every
+			// CU the chip has (the BC-250's patched amdgpu: 40, of which bc250-cu-live-manager enables 16
+			// after init); the debug area the queue's buffer also holds follows from it.
 			const uint32_t counted  = per_cu != 0 ? simd / per_cu : 0;
 			const uint32_t physical = arrays * cu_per_array;
-			const auto     ctl_for  = [](uint32_t cus) { return std::min<uint32_t>((cus * 32 * 12 + 48 + 4095) & ~4095u, 0x7000); };
-			*cu                     = physical > counted && *ctl == ctl_for(physical) ? physical : counted;
+			*cu                     = SaveAreaCus(counted, physical, *cwsr, *ctl);
 			if (counted_out != nullptr) {
 				*counted_out = counted;
 			}
@@ -436,13 +554,15 @@ private:
 	int               m_drm = -1;
 	uint32_t          m_gpu = 0;
 	uint32_t          m_ring_dwords = kRingBytes / 4;
-	Mem               m_ring, m_ptrs, m_eop, m_save;
+	Mem               m_ring, m_ptrs, m_eop, m_save; // m_save: a queue's own save area only (SaveArea)
+	uint64_t          m_save_va = 0;
 	uint32_t          m_queue_id  = 0;
 	bool              m_has_queue = false;
 	void*             m_db_page   = nullptr;
 	volatile uint64_t* m_doorbell = nullptr;
 	uint64_t          m_wptr      = 0;
 	uint64_t          m_seq       = 0;
+	int               m_busy_slot = -1; // TrackBusy
 };
 
 // The end-of-pipe interrupt of the tracker's releases: a KFD signal event whose id they carry as
@@ -550,14 +670,15 @@ public:
 	static constexpr uint32_t kEventBit = 1u << 27u;
 
 	// True once the log is registered; false on a kernel without it (ENOTTY) or without KFD.
-	bool Open(int kfd_fd) {
+	bool Open(int kfd_fd, void* user_signal_page=nullptr) {
 		struct kfd_ioctl_create_event_args a {};
 		a.event_type = KFD_IOC_EVENT_SIGNAL;
 		a.auto_reset = 1;
 		if (kfd_fd < 0 || ::ioctl(kfd_fd, AMDKFD_IOC_CREATE_EVENT, &a) != 0 || a.event_page_offset == 0) {
 			return false;
 		}
-		void* page = ::mmap(nullptr, kPageBytes, PROT_READ | PROT_WRITE, MAP_SHARED, kfd_fd, static_cast<off_t>(a.event_page_offset));
+		void* page = user_signal_page != nullptr ? user_signal_page :
+            ::mmap(nullptr, kPageBytes, PROT_READ | PROT_WRITE, MAP_SHARED, kfd_fd, static_cast<off_t>(a.event_page_offset));
 		if (page == MAP_FAILED) {
 			std::fprintf(stderr, "KfdEopLog: signal page mmap failed: %s\n", std::strerror(errno));
 			return false;
@@ -570,12 +691,14 @@ public:
 			if (errno != ENOTTY) {
 				std::fprintf(stderr, "KfdEopLog: registering the log failed: %s\n", std::strerror(errno));
 			}
-			::munmap(page, kPageBytes);
+			if(user_signal_page==nullptr) ::munmap(page,kPageBytes);
 			return false;
 		}
 		m_fd    = kfd_fd;
 		m_event = a.event_id;
 		m_slots = static_cast<volatile uint64_t*>(page);
+        std::fprintf(stderr,"KFD_EOP_LOG: registered event %u, head=%llu tail=%llu dropped=%llu\n",m_event,
+          (unsigned long long)m_slots[kHead],(unsigned long long)m_slots[kTail],(unsigned long long)m_slots[kDropped]);
 		return true;
 	}
 

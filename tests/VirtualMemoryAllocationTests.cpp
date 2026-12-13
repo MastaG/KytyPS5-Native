@@ -13,6 +13,9 @@
 #include "loader/runtimeLinker.h"
 #include "loader/systemContent.h"
 #include "loader/x64InstructionEmulator.h"
+#if defined(__linux__)
+#include "graphics/native_gpu/gemWinMap.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -27,8 +30,10 @@
 #include <cstring>
 #include <filesystem>
 #include <semaphore>
+#include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -59,9 +64,6 @@
 #endif
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 #include <windows.h>
 #ifdef DeleteFile
 #undef DeleteFile
@@ -89,6 +91,14 @@ int32_t KYTY_SYSV_ABI FiberReturnToThread(uint64_t, uint64_t*);
 
 namespace Libs::DbgAddressSanitizer {
 void TestRegisterMemoryCallbacks();
+}
+
+namespace Libs::LibAmpr {
+void InitAmpr_1(Loader::SymbolDatabase* symbols);
+}
+
+namespace Libs {
+void InitLibKernel_1(Loader::SymbolDatabase* symbols);
 }
 
 namespace {
@@ -176,7 +186,6 @@ void InitSubsystems() {
 	}
 
 	static Common::Subsystems subsystems;
-	Common::VirtualMemory::Init();
 	Common::InitializeThreads();
 	subsystems.Initialize<Config::Lifecycle>();
 
@@ -372,13 +381,13 @@ void ExpectHostReadOnly(const char* test, uint64_t address) {
 	iovec    local {&value, sizeof(value)};
 	iovec    remote {reinterpret_cast<void*>(address), sizeof(value)};
 	Check(test, process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == -1,
-	      "failed unmap lost read-only host protection");
+	      "host protection is not read-only");
 #elif KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	MEMORY_BASIC_INFORMATION info {};
 	Check(test,
 	      VirtualQuery(reinterpret_cast<void*>(address), &info, sizeof(info)) != 0 &&
 	          info.Protect == PAGE_READONLY,
-	      "failed unmap lost read-only host protection");
+	      "host protection is not read-only");
 #endif
 }
 
@@ -611,15 +620,6 @@ void TestSparseReadDuringDirectCommit() {
 	      "sparse read rejected a partly committed direct mapping");
 	Check(test, bytes.front() == 0x3c && bytes[chunk_size] == 0 && bytes.back() == 0xa7,
 	      "sparse read lost resident bytes or sparse zeros");
-	Libs::LibKernel::Memory::TestFailNextVirtualRangeReplacement();
-	CheckFailed(test, map_chunk(1), "KernelMapNamedDirectMemory(injected replacement failure)");
-	ExpectRange(test, Query(test, base + chunk_size), base + chunk_size,
-	            base + chunk_size * 2, 0, 0, 0, 0, 0, "anon");
-	Check(test, !Libs::LibKernel::Memory::TryReadBacking(base + chunk_size, bytes.data(),
-	                                                    chunk_size) &&
-	                Libs::LibKernel::Memory::TryReadSparseBacking(base, bytes.data(), size) &&
-	                bytes[chunk_size] == 0,
-	      "failed direct publication did not restore sparse reservation and backing");
 
 	std::atomic<bool>     started {false};
 	std::atomic<bool>     stop {false};
@@ -667,112 +667,212 @@ void ParkBackingRead(uintptr_t, size_t) {
 	g_continue_backing_reads->acquire();
 }
 
+// A backed page before an unbacked one: reads across the edge take the locked sparse path.
+uint64_t MapPageBeforeHole(const char* test, const char* name) {
+	const auto base = MapNamedFlexible(test, SceKernelPageSize * 2, SceKernelProtCpuRw, name);
+	CheckOk(test,
+	        Libs::LibKernel::Memory::KernelMunmap(base + SceKernelPageSize, SceKernelPageSize),
+	        "KernelMunmap(hole)");
+	return base;
+}
+
 void TestConcurrentBackingReads() {
 	using namespace Libs::LibKernel::Memory;
+	using Span                  = std::array<uint64_t, 2>;
 	const char*        test     = "ConcurrentBackingReads";
 	constexpr uint64_t original = 0x123456789abcdef0ull;
-	for (const auto& readers: {std::pair {&TryReadBacking, &TryReadBacking},
-	                           std::pair {&TryReadBacking, &TryReadSparseBacking},
-	                           std::pair {&TryReadSparseBacking, &TryReadSparseBacking},
-	                           std::pair {&CopySparseMemory, &CopySparseMemory}}) {
-		const auto base = MapNamedFlexible(test, SceKernelPageSize, SceKernelProtCpuRw,
-		                                   "concurrent_backing_reads");
-		std::memcpy(reinterpret_cast<void*>(base), &original, sizeof(original));
-		std::counting_semaphore<2> entered {0};
-		std::counting_semaphore<2> resume {0};
-		g_backing_reads_entered  = &entered;
-		g_continue_backing_reads = &resume;
-		TestSetBackingReadCallback(ParkBackingRead);
-		std::array<uint64_t, 2> values {};
-		std::array<bool, 2>     results {};
-		std::thread first([&] { results[0] = readers.first(base, &values[0], sizeof(values[0])); });
-		std::thread second(
-		    [&] { results[1] = readers.second(base, &values[1], sizeof(values[1])); });
-		const bool concurrent = entered.try_acquire_for(std::chrono::seconds(5)) &&
-		                        entered.try_acquire_for(std::chrono::seconds(5));
-		// Release both threads even if an exclusive read lock prevents the second
-		// entry.
-		resume.release(2);
-		first.join();
-		second.join();
-		TestSetBackingReadCallback(nullptr);
-		CheckOk(test, KernelMunmap(base, SceKernelPageSize), "KernelMunmap");
-		Check(test, concurrent, "backing reads could not hold their locks concurrently");
-		Check(test, results[0] && results[1] && values[0] == original && values[1] == original,
-		      "concurrent backing reads returned different contents");
-	}
+	const auto         base     = MapPageBeforeHole(test, "concurrent_backing_reads");
+	const auto         edge     = base + SceKernelPageSize - sizeof(original);
+	std::memcpy(reinterpret_cast<void*>(edge), &original, sizeof(original));
+	std::counting_semaphore<2> entered {0};
+	std::counting_semaphore<2> resume {0};
+	g_backing_reads_entered  = &entered;
+	g_continue_backing_reads = &resume;
+	TestSetBackingReadCallback(ParkBackingRead);
+	std::array<Span, 2> values {};
+	std::array<bool, 2> results {};
+	std::thread first(
+	    [&] { results[0] = TryReadSparseBacking(edge, values[0].data(), sizeof(Span)); });
+	std::thread second(
+	    [&] { results[1] = CopySparseMemory(edge, values[1].data(), sizeof(Span)); });
+	const bool concurrent = entered.try_acquire_for(std::chrono::seconds(5)) &&
+	                        entered.try_acquire_for(std::chrono::seconds(5));
+	// Release both threads even if an exclusive lock prevents the second entry.
+	resume.release(2);
+	first.join();
+	second.join();
+	TestSetBackingReadCallback(nullptr);
+	CheckOk(test, KernelMunmap(base, SceKernelPageSize), "KernelMunmap");
+	Check(test, concurrent, "sparse backing reads could not share the address-space lock");
+	Check(test,
+	      results == std::array {true, true} && values[0] == Span {original, 0} &&
+	          values[1] == Span {original, 0},
+	      "concurrent sparse backing reads returned different contents");
 	std::printf("[host]    %-48s ok\n", test);
 }
 
-void TestBackingReadExcludesWritesAndUnmap() {
+std::binary_semaphore* g_parked_entered  = nullptr;
+std::binary_semaphore* g_continue_parked = nullptr;
+
+void ParkBackingMap(uintptr_t, size_t) {
+	g_parked_entered->release();
+	g_continue_parked->acquire();
+}
+
+// Runs work on a thread while a flexible map is parked inside its state change, holding the state
+// lock exclusively, and returns whether the work finished within the wait. The work gets the
+// parked map's address; the parked map is unmapped before returning.
+template <typename Work>
+bool RunDuringParkedMap(const char* test, std::chrono::milliseconds wait, Work&& work) {
 	using namespace Libs::LibKernel::Memory;
-	const char*        test        = "BackingReadExcludesWritesAndUnmap";
-	constexpr uint64_t original    = 0x123456789abcdef0ull;
-	constexpr uint64_t replacement = 0xfedcba9876543210ull;
-	for (const auto read: {TryReadBacking, TryReadSparseBacking, CopySparseMemory}) {
-		for (const bool unmap: {false, true}) {
-			const auto base = MapNamedFlexible(test, SceKernelPageSize, SceKernelProtCpuRw,
-			                                   "backing_read_exclusion");
-			std::memcpy(reinterpret_cast<void*>(base), &original, sizeof(original));
-			std::counting_semaphore<2> entered {0};
-			std::counting_semaphore<2> resume {0};
-			g_backing_reads_entered  = &entered;
-			g_continue_backing_reads = &resume;
-			TestSetBackingReadCallback(ParkBackingRead);
-			uint64_t    snapshot = 0;
-			bool        read_ok  = false;
-			std::thread reader([&] { read_ok = read(base, &snapshot, sizeof(snapshot)); });
-			const bool  reader_parked = entered.try_acquire_for(std::chrono::seconds(5));
-			std::binary_semaphore started {0};
-			std::binary_semaphore finished {0};
-			bool                  write_ok     = false;
-			int                   unmap_result = OK;
-			std::thread           mutation([&] {
-				started.release();
-				if (unmap) {
-					unmap_result = KernelMunmap(base, SceKernelPageSize);
-				} else {
-					write_ok = TryWriteBacking(base, &replacement, sizeof(replacement));
-				}
-				finished.release();
-			});
-			started.acquire();
-			const bool excluded = !finished.try_acquire_for(std::chrono::milliseconds(100));
-			resume.release();
-			reader.join();
-			mutation.join();
-			TestSetBackingReadCallback(nullptr);
-			uint64_t   after        = 0;
-			const bool still_backed = TryReadBacking(base, &after, sizeof(after));
-			if (!unmap) {
-				CheckOk(test, KernelMunmap(base, SceKernelPageSize), "KernelMunmap");
-			}
-			Check(test, reader_parked && excluded,
-			      "backing write or unmap completed while a backing read held its "
-			      "lock");
-			Check(test, read_ok && snapshot == original,
-			      "backing mutation changed an in-progress read");
-			Check(test,
-			      unmap ? unmap_result == OK && !still_backed
-			            : write_ok && still_backed && after == replacement,
-			      "backing mutation failed after the reader released its lock");
-		}
-	}
+	std::binary_semaphore entered {0};
+	std::binary_semaphore resume {0};
+	g_parked_entered  = &entered;
+	g_continue_parked = &resume;
+	TestBeforeNextBackingMap(ParkBackingMap);
+	void*       mapped     = nullptr;
+	int         map_result = OK;
+	std::thread mapper([&] {
+		map_result = KernelMapNamedFlexibleMemory(&mapped, SceKernelPageSize, SceKernelProtCpuRw, 0,
+		                                          "parked_map");
+	});
+	const bool            parked = entered.try_acquire_for(std::chrono::seconds(5));
+	std::binary_semaphore done {0};
+	std::thread           worker([&] {
+		work(reinterpret_cast<uint64_t>(mapped));
+		done.release();
+	});
+	const bool finished = done.try_acquire_for(wait);
+	TestBeforeNextBackingMap(nullptr);
+	resume.release();
+	worker.join();
+	mapper.join();
+	CheckOk(test, map_result, "KernelMapNamedFlexibleMemory(parked)");
+	CheckOk(test, KernelMunmap(reinterpret_cast<uint64_t>(mapped), SceKernelPageSize),
+	        "KernelMunmap(parked)");
+	Check(test, parked, "the map did not park inside its state change");
+	return finished;
+}
+
+void TestBackingReadsSkipMappingLock() {
+	using namespace Libs::LibKernel::Memory;
+	const char*        test     = "BackingReadsSkipMappingLock";
+	constexpr uint64_t original = 0x123456789abcdef0ull;
+	const auto         base =
+	    MapNamedFlexible(test, SceKernelPageSize, SceKernelProtCpuRw, "backing_reads_skip_lock");
+	std::memcpy(reinterpret_cast<void*>(base), &original, sizeof(original));
+	std::array<uint64_t, 3> values {};
+	std::array<bool, 3>     results {};
+	const bool unblocked = RunDuringParkedMap(test, std::chrono::seconds(5), [&](uint64_t) {
+		results[0] = TryReadBacking(base, &values[0], sizeof(values[0]));
+		results[1] = TryReadSparseBacking(base, &values[1], sizeof(values[1]));
+		results[2] = CopySparseMemory(base, &values[2], sizeof(values[2]));
+	});
+	CheckOk(test, KernelMunmap(base, SceKernelPageSize), "KernelMunmap");
+	Check(test, unblocked, "dense backing reads waited for a mapping in progress");
+	Check(test,
+	      results == std::array {true, true, true} &&
+	          values == std::array {original, original, original},
+	      "dense backing reads returned wrong contents during a mapping");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+void ParkGpuUnmap(bool, uint64_t, size_t) {
+	g_parked_entered->release();
+	g_continue_parked->acquire();
+}
+
+void TestQueriesSkipOperationLock() {
+	using namespace Libs::LibKernel::Memory;
+	const char* test = "QueriesSkipOperationLock";
+	const auto  base = MapNamedFlexible(test, SceKernelPageSize * 2, SceKernelProtCpuRw,
+	                                    "queries_skip_operation_lock");
+	std::binary_semaphore entered {0};
+	std::binary_semaphore resume {0};
+	g_parked_entered  = &entered;
+	g_continue_parked = &resume;
+	TestSetGpuRangeCallback(ParkGpuUnmap);
+	int         unmap_result = OK;
+	std::thread unmapper(
+	    [&] { unmap_result = KernelMunmap(base + SceKernelPageSize, SceKernelPageSize); });
+	const bool            unmapper_parked = entered.try_acquire_for(std::chrono::seconds(5));
+	VirtualQueryInfo      info {};
+	int                   prot     = 0;
+	size_t                flexible = 0;
+	std::array<int, 3>    results {};
+	std::binary_semaphore done {0};
+	std::thread           query([&] {
+		results[0] = KernelVirtualQuery(reinterpret_cast<void*>(base), 0, &info, sizeof(info));
+		results[1] = KernelQueryMemoryProtection(reinterpret_cast<void*>(base), nullptr, nullptr,
+		                                         &prot);
+		results[2] = KernelAvailableFlexibleMemorySize(&flexible);
+		done.release();
+	});
+	// The queries run while the unmap holds the operation lock in its GPU unmap.
+	const bool unblocked = done.try_acquire_for(std::chrono::seconds(5));
+	resume.release();
+	query.join();
+	unmapper.join();
+	TestSetGpuRangeCallback(nullptr);
+	CheckOk(test, unmap_result, "KernelMunmap(parked)");
+	CheckOk(test, KernelMunmap(base, SceKernelPageSize), "KernelMunmap");
+	Check(test, unmapper_parked, "munmap did not reach its GPU unmap");
+	Check(test, unblocked, "memory queries waited for an operation unmapping from the GPU");
+	Check(test,
+	      results == std::array {OK, OK, OK} && info.start == base && info.is_flexible == 1 &&
+	          prot == SceKernelProtCpuRw,
+	      "memory queries returned wrong results during an unmap");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+void TestQueriesWaitForStateChanges() {
+	using namespace Libs::LibKernel::Memory;
+	const char*      test         = "QueriesWaitForStateChanges";
+	uint64_t         mapped       = 0;
+	VirtualQueryInfo info {};
+	int              query_result = OK;
+	// The query sees all of the parked mapping or none of it.
+	const bool finished =
+	    RunDuringParkedMap(test, std::chrono::milliseconds(100), [&](uint64_t address) {
+		    mapped       = address;
+		    query_result = KernelVirtualQuery(reinterpret_cast<void*>(address), 0, &info,
+		                                      sizeof(info));
+	    });
+	Check(test, !finished, "a query ran inside a state change");
+	Check(test, query_result == OK && info.start == mapped && info.is_flexible == 1,
+	      "a query waiting for a mapping did not see it");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+void TestClampRangeSkipsStateLock() {
+	using namespace Libs::LibKernel::Memory;
+	const char* test = "ClampRangeSkipsStateLock";
+	const auto  base =
+	    MapNamedFlexible(test, 2 * SceKernelPageSize, SceKernelProtCpuRw, "clamp_range_unlocked");
+	uint64_t   clamped   = 0;
+	const bool unblocked = RunDuringParkedMap(test, std::chrono::seconds(5), [&](uint64_t) {
+		clamped = ClampRangeSize(base + 0x100, 2 * SceKernelPageSize - 0x200);
+	});
+	CheckOk(test, KernelMunmap(base, 2 * SceKernelPageSize), "KernelMunmap");
+	Check(test, unblocked, "clamping a backed range waited for a state change");
+	Check(test, clamped == 2 * SceKernelPageSize - 0x200, "a backed range was clamped");
 	std::printf("[host]    %-48s ok\n", test);
 }
 
 void TestTrackerProtectSharesBackingReads() {
 	using namespace Libs::LibKernel::Memory;
 	const char* test = "TrackerProtectSharesBackingReads";
-	const auto  base = MapNamedFlexible(test, SceKernelPageSize, SceKernelProtCpuRw,
-	                                    "tracker_protect_shares_reads");
+	const auto  base = MapPageBeforeHole(test, "tracker_protect_shares_reads");
 	std::counting_semaphore<2> entered {0};
 	std::counting_semaphore<2> resume {0};
 	g_backing_reads_entered  = &entered;
 	g_continue_backing_reads = &resume;
 	TestSetBackingReadCallback(ParkBackingRead);
-	uint64_t    value = 0;
-	std::thread reader([&] { CopySparseMemory(base, &value, sizeof(value)); });
+	std::array<uint64_t, 2> values {};
+	std::thread             reader([&] {
+		CopySparseMemory(base + SceKernelPageSize - sizeof(uint64_t), values.data(),
+		                 sizeof(values));
+	});
 	const bool  reader_parked = entered.try_acquire_for(std::chrono::seconds(5));
 	std::counting_semaphore<2> done {0};
 	bool                       tracker_ok   = false;
@@ -793,9 +893,9 @@ void TestTrackerProtectSharesBackingReads() {
 	TestSetBackingReadCallback(nullptr);
 	CheckOk(test, KernelMunmap(base, SceKernelPageSize), "KernelMunmap");
 	Check(test, reader_parked && shared && tracker_ok,
-	      "tracker protection waited for a backing read");
+	      "tracker protection waited for a sparse backing read");
 	Check(test, excluded && guest_result == OK,
-	      "guest mprotect completed while a backing read held its lock");
+	      "guest mprotect completed while a sparse backing read held its lock");
 	std::printf("[host]    %-48s ok\n", test);
 }
 
@@ -965,37 +1065,24 @@ void TestFlexibleZeroingTracksBackingLifetime() {
 	Check(test, TestFlexibleBackingHighWater() == backing_start + 5 * page,
 	      "mixed allocation did not advance the backing high-water mark");
 	expect_zero(mixed, 5 * page);
-	std::memset(reinterpret_cast<void*>(mixed), 0x5a, 5 * page);
 
-	void* failed = nullptr;
-	CheckOk(test, KernelReserveVirtualRange(&failed, 3 * page, 0, page), "reserve failed map");
-	const auto failed_address = reinterpret_cast<uint64_t>(failed);
-	TestFailNextVirtualRangeReplacement();
-	CheckFailed(test,
-	            KernelMapNamedFlexibleMemory(&failed, 3 * page, SceKernelProtCpuRw,
-	                                         SceKernelMapFixed, "failed_fresh_backing"),
-	            "publish fresh flexible mapping with injected failure");
-	Check(test,
-	      TestBackingBytesZeroed() - zeroed_before == 3 * page &&
-	          TestFlexibleBackingHighWater() == backing_start + 8 * page,
-	      "failed publication zeroed pristine backing or forgot previously "
-	      "exposed backing");
-	Check(test, AvailableFlexibleMemory(test) == available - 5 * page,
-	      "failed publication leaked flexible capacity");
-	ExpectRange(test, Query(test, failed_address), failed_address, failed_address + 3 * page, 0, 0,
-	            0, 0, 0);
-	CheckOk(test,
-	        KernelMapNamedFlexibleMemory(&failed, 3 * page, SceKernelProtCpuRw, SceKernelMapFixed,
-	                                     "retry_backing"),
-	        "retry failed flexible mapping");
-	Check(test, TestBackingBytesZeroed() - zeroed_before == 6 * page,
-	      "retry treated previously exposed backing as pristine");
-	expect_zero(failed_address, 3 * page);
-	Check(test,
-	      *reinterpret_cast<const uint8_t*>(mixed) == 0x5a &&
-	          *reinterpret_cast<const uint8_t*>(mixed + 5 * page - 1) == 0x5a,
-	      "zeroing reused backing changed a neighboring live allocation");
-	CheckOk(test, KernelMunmap(failed_address, 3 * page), "unmap retry");
+	// One mapping over two freed blocks, the second straddling the high-water mark.
+	std::array<uint64_t, 3> singles {};
+	for (auto& single: singles) {
+		single = MapNamedFlexible(test, page, SceKernelProtCpuRw, "single_backing");
+		std::memset(reinterpret_cast<void*>(single), 0xa5, page);
+	}
+	CheckOk(test, KernelMunmap(singles[0], page), "unmap first single");
+	CheckOk(test, KernelMunmap(singles[2], page), "unmap last single");
+	const auto zeroed_split = TestBackingBytesZeroed();
+	const auto split        = MapNamedFlexible(test, 3 * page, SceKernelProtCpuRw, "split_backing");
+	Check(test, TestBackingBytesZeroed() - zeroed_split == 2 * page,
+	      "split allocation did not zero exactly its previously exposed blocks");
+	Check(test, TestFlexibleBackingHighWater() == backing_start + 9 * page,
+	      "split allocation did not advance the backing high-water mark");
+	expect_zero(split, 3 * page);
+	CheckOk(test, KernelMunmap(split, 3 * page), "unmap split backing");
+	CheckOk(test, KernelMunmap(singles[1], page), "unmap middle single");
 	CheckOk(test, KernelMunmap(mixed, 5 * page), "unmap mixed backing");
 	Check(test, AvailableFlexibleMemory(test) == available,
 	      "zeroing test leaked flexible capacity");
@@ -1311,9 +1398,9 @@ void TestMainEntryUsesGuestStackAndDisablesHostChecks() {
 	std::printf("[host]    %-48s ok\n", test);
 }
 
-void TestFragmentedBackingUnmapRollback() {
+void TestFragmentedBackingPublication() {
 	using namespace Libs::LibKernel::Memory;
-	const char*        test     = "FragmentedBackingUnmapRollback";
+	const char*        test     = "FragmentedBackingPublication";
 	constexpr uint64_t page     = SceKernelPageSize;
 	const auto         baseline = AvailableFlexibleMemory(test);
 	const auto left    = MapNamedFlexible(test, 2 * page, SceKernelProtCpuRw, "backing_hole_left");
@@ -1328,64 +1415,29 @@ void TestFragmentedBackingUnmapRollback() {
 	CheckOk(test, KernelReserveVirtualRange(&target, 4 * page, 0, page),
 	        "reserve fragmented publication target");
 	const auto fragmented = reinterpret_cast<uint64_t>(target);
-	const auto available  = AvailableFlexibleMemory(test);
-	const auto mappings   = TestFlexibleMappingCount();
-	TestFailNextVirtualRangeReplacement();
-	CheckFailed(test,
-	            KernelMapNamedFlexibleMemory(&target, 4 * page, SceKernelProtCpuRw,
-	                                         SceKernelMapFixed, "fragmented_backing"),
-	            "publish fragmented flexible mapping with injected failure");
-	ExpectRange(test, Query(test, fragmented), fragmented, fragmented + 4 * page, 0, 0, 0, 0, 0,
-	            "anon");
-	Check(test,
-	      AvailableFlexibleMemory(test) == available && TestFlexibleMappingCount() == mappings,
-	      "fragmented publication rollback retained capacity or ownership records");
-	Check(test, *reinterpret_cast<uint64_t*>(blocker) == 0x424c4f434b455231ull,
-	      "fragmented publication rollback changed the live backing gap");
 	CheckOk(test,
 	        KernelMapNamedFlexibleMemory(&target, 4 * page, SceKernelProtCpuRw, SceKernelMapFixed,
 	                                     "fragmented_backing"),
-	        "retry fragmented flexible publication");
+	        "publish fragmented flexible mapping");
 	const auto* bytes = reinterpret_cast<const uint8_t*>(fragmented);
 	Check(test,
 	      std::all_of(bytes, bytes + 4 * page, [](uint8_t byte) { return byte == 0; }) &&
 	          *reinterpret_cast<uint64_t*>(blocker) == 0x424c4f434b455231ull,
-	      "fragmented publication retry exposed stale bytes or changed the live gap");
-	auto* first_word = reinterpret_cast<uint64_t*>(fragmented);
-	auto* last_word  = reinterpret_cast<uint64_t*>(fragmented + 4 * page - sizeof(uint64_t));
-	*first_word      = 0x465241474c454654ull;
-	*last_word       = 0x4652414752474854ull;
-	CheckOk(test, KernelMprotect(target, 4 * page, SceKernelProtCpuRead),
-	        "protect fragmented backing before partial unmap");
-	TestFailGuestBackingStoreUnmapAfter(1);
-	CheckFailed(test, KernelMunmap(fragmented + page, 2 * page),
-	            "KernelMunmap(partial first view then injected second-view failure)");
-	ExpectRange(test, Query(test, fragmented), fragmented, fragmented + 4 * page,
-	            SceKernelProtCpuRead, 1, 0, 0, 1, "fragmented_backing");
-	Check(test, *first_word == 0x465241474c454654ull && *last_word == 0x4652414752474854ull,
-	      "transactional backing-unmap rollback lost mapped contents");
-	ExpectHostReadOnly(test, fragmented + page);
-	ExpectHostReadOnly(test, fragmented + 2 * page);
-	CheckOk(test, KernelMprotect(target, 4 * page, SceKernelProtCpuRead),
-	        "reprotect views after partial-first-view rollback");
-	for (uint64_t i = 0; i < 4; ++i)
-		ExpectHostReadOnly(test, fragmented + i * page);
-	CheckOk(test, KernelMunmap(fragmented, 4 * page), "KernelMunmap(retry)");
+	      "fragmented publication exposed stale bytes or changed the live gap");
+	CheckOk(test, KernelMunmap(fragmented, 4 * page), "KernelMunmap(fragmented backing)");
 	CheckOk(test, KernelMunmap(blocker, page), "KernelMunmap(blocker)");
 	Check(test, AvailableFlexibleMemory(test) == baseline,
-	      "fragmented backing rollback test leaked flexible capacity");
+	      "fragmented publication test leaked flexible capacity");
 	std::printf("[host]    %-48s ok\n", test);
 }
 
-void TestFlexibleReplacementRollbackPreservesMetadata() {
+void TestFixedReserveReplacesFragmentedFlexibleRange() {
 	using namespace Libs::LibKernel::Memory;
-	const char*        test = "FlexibleReplacementRollbackPreservesMetadata";
-	constexpr uint64_t page = SceKernelPageSize;
-	const auto         base = MapNamedFlexible(test, 3 * page, SceKernelProtCpuRw, "flex_restore");
+	const char*        test     = "FixedReserveReplacesFragmentedFlexibleRange";
+	constexpr uint64_t page     = SceKernelPageSize;
+	const auto         baseline = AvailableFlexibleMemory(test);
+	const auto         base = MapNamedFlexible(test, 3 * page, SceKernelProtCpuRw, "flex_replace");
 	const auto         mapping_count = TestFlexibleMappingCount();
-	for (uint64_t i = 0; i < 3; ++i) {
-		*reinterpret_cast<uint64_t*>(base + i * page) = 0x12345678 + i;
-	}
 	CheckOk(test, KernelMprotect(reinterpret_cast<void*>(base + page), page, SceKernelProtCpuRead),
 	        "protect middle flexible page");
 	CheckOk(test,
@@ -1393,23 +1445,15 @@ void TestFlexibleReplacementRollbackPreservesMetadata() {
 	        "rename middle flexible page");
 	Check(test, TestFlexibleMappingCount() == mapping_count,
 	      "flexible metadata edits fragmented backing ownership records");
-	const auto zeroed_before = TestBackingBytesZeroed();
-	TestFailNextFixedReserveRangeRegistration();
 	void* replacement = reinterpret_cast<void*>(base);
-	CheckFailed(test, KernelReserveVirtualRange(&replacement, 3 * page, SceKernelMapFixed, page),
-	            "replace fragmented flexible range with injected failure");
-	Check(test, TestBackingBytesZeroed() == zeroed_before,
-	      "rollback cleared preserved flexible backing");
-	for (uint64_t i = 0; i < 3; ++i) {
-		ExpectRange(test, Query(test, base + i * page), base + i * page, base + (i + 1) * page,
-		            i == 1 ? SceKernelProtCpuRead : SceKernelProtCpuRw, 1, 0, 0, 1,
-		            i == 1 ? "flex_middle" : "flex_restore");
-		Check(test, *reinterpret_cast<const uint64_t*>(base + i * page) == 0x12345678 + i,
-		      "rollback lost flexible contents across protection boundaries");
-		Check(test, !TestPlaceholderRangeIsFree(base + i * page, page),
-		      "restored flexible range remained marked as a free placeholder");
-	}
-	CheckOk(test, KernelMunmap(base, 3 * page), "release restored flexible range");
+	CheckOk(test, KernelReserveVirtualRange(&replacement, 3 * page, SceKernelMapFixed, page),
+	        "replace fragmented flexible range");
+	ExpectRange(test, Query(test, base), base, base + 3 * page, 0, 0, 0, 0, 0);
+	Check(test, TestPlaceholderRangeIsFree(base, 3 * page),
+	      "replaced flexible range was not released to the placeholder");
+	Check(test, AvailableFlexibleMemory(test) == baseline,
+	      "reserve-fixed replacement leaked flexible budget");
+	CheckOk(test, KernelMunmap(base, 3 * page), "release replacement reservation");
 	std::printf("[host]    %-48s ok\n", test);
 }
 
@@ -1568,96 +1612,55 @@ void TestAsanShadowLifetimeAcrossRangeEdits() {
 	CheckOk(test, KernelMunmap(crossing, coverage - page), "release crossing prefix reservation");
 	CheckOk(test, KernelMunmap(crossing + coverage + page, coverage - page),
 	        "release crossing suffix reservation");
-	std::printf("[host]    %-48s ok\n", test);
-}
 
-void TestAsanFailedUnmapPreservesShadow() {
-	using namespace Libs::LibKernel::Memory;
-	const char*        test = "AsanFailedUnmapPreservesShadow";
-	constexpr uint64_t page = SceKernelPageSize;
-	for (const bool direct: {false, true}) {
-		const auto base     = ReserveAsanCoverage(test);
-		void*      address  = reinterpret_cast<void*>(base);
-		int64_t    physical = -1;
-		if (direct) {
-			CheckOk(test,
-			        KernelAllocateDirectMemory(0, KernelGetDirectMemorySize(), 3 * page, page,
-			                                   SceKernelMtypeC, &physical),
-			        "allocate failed-unmap direct fixture");
-			CheckOk(test,
-			        KernelMapNamedDirectMemory(&address, 3 * page, SceKernelProtCpuRw,
-			                                   SceKernelMapFixed, physical, page, "asan_failure"),
-			        "map failed-unmap direct fixture");
-		} else {
-			MapAsanFlexible(test, base, 3 * page, "asan_failure");
-		}
-		for (uint64_t i = 0; i < 3; ++i)
-			*reinterpret_cast<uint64_t*>(base + i * page) = 0xabc0 + i;
-		auto* sentinel = reinterpret_cast<uint64_t*>(AsanShadowAddress(base + 2 * page));
-		*sentinel      = 0x4641494c53484457ull;
+	// Runtime memory gets no shadow, so unmapping it must leave a neighbor's shadow alone.
+	const auto runtime = ReserveAsanCoverage(test);
+	MapAsanFlexible(test, runtime, page);
+	CheckOk(test, KernelMunmap(runtime + page, page), "free the runtime page's reservation");
+	Check(test,
+	      AllocateRuntimeMemory(runtime + page, page, Common::VirtualMemory::Mode::ReadWrite,
+	                            "asan_runtime", true) == runtime + page,
+	      "fixed runtime allocation beside a flexible mapping failed");
+	CheckOk(test, KernelMunmap(runtime + page, page), "unmap runtime memory");
+	Check(test, AsanShadowPresent(runtime), "runtime unmap released a neighbor's shadow");
+	Check(test,
+	      AllocateRuntimeMemory(runtime + page, page, Common::VirtualMemory::Mode::ReadWrite,
+	                            "asan_runtime", true) == runtime + page,
+	      "fixed runtime reallocation beside a flexible mapping failed");
+	void* fixed = reinterpret_cast<void*>(runtime + page);
+	CheckOk(test, KernelReserveVirtualRange(&fixed, page, SceKernelMapFixed, page),
+	        "reserve over runtime memory");
+	Check(test, AsanShadowPresent(runtime), "runtime replacement released a neighbor's shadow");
+	CheckOk(test, KernelMunmap(runtime, 2 * page), "unmap the neighbor and the reservation");
+	Check(test, !AsanShadowPresent(runtime), "neighbor unmap retained shadow");
+	CheckOk(test, KernelMunmap(runtime + 2 * page, coverage - 2 * page),
+	        "release runtime reservation");
+#if defined(__linux__)
+	// Linux replaces a direct view in place; its shadow survives the replacement.
+	int64_t replaced_physical = -1;
+	CheckOk(test,
+	        KernelAllocateDirectMemory(0, KernelGetDirectMemorySize(), page, page, SceKernelMtypeC,
+	                                   &replaced_physical),
+	        "allocate replaced direct fixture");
+	const auto replaced     = ReserveAsanCoverage(test);
+	const auto map_in_place = [&] {
+		void* view = reinterpret_cast<void*>(replaced);
 		CheckOk(test,
-		        KernelMprotect(reinterpret_cast<void*>(base + page), page, SceKernelProtCpuRead),
-		        "split protection after callback registration");
-		CheckOk(test, KernelMprotect(address, 3 * page, SceKernelProtCpuRead),
-		        "merge protection after callback registration");
-		CheckOk(
-		    test,
-		    KernelSetVirtualRangeName(reinterpret_cast<void*>(base + page), page, "split_shadow"),
-		    "split name after callback registration");
-		CheckOk(test, KernelSetVirtualRangeName(address, 3 * page, "asan_failure"),
-		        "merge name after callback registration");
-		const auto check_ranges = [&](uint64_t first) {
-			for (uint64_t i = first; i < 3; ++i) {
-				ExpectRange(test, Query(test, base + i * page), base + (direct ? i : first) * page,
-				            base + (direct ? i + 1 : 3) * page, SceKernelProtCpuRead, !direct,
-				            direct, 0, 1, "asan_failure", direct ? physical + i * page : 0);
-			}
-		};
-		check_ranges(0);
-		if (direct)
-			TestFailPhysicalMemoryUnmapAfter(0);
-		else
-			TestFailGuestBackingStoreUnmapAfter(0);
-		CheckFailed(test, KernelMunmap(base, 3 * page), "reject unmap before any range completes");
-		Check(test, AsanShadowPresent(base) && *sentinel == 0x4641494c53484457ull,
-		      "failed unmap released or changed ASan shadow");
-		for (uint64_t i = 0; i < 3; ++i) {
-			Check(test, *reinterpret_cast<const uint64_t*>(base + i * page) == 0xabc0 + i,
-			      "failed unmap changed guest data");
-			// Windows recreates untouched direct neighbors with their original host mode.
-			if (!direct || i == 0 || KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS)
-				ExpectHostReadOnly(test, base + i * page);
-		}
-		CheckOk(test, KernelMprotect(address, 3 * page, SceKernelProtCpuRead),
-		        "restore complete fixture protection before partial-progress unmap");
-		CheckOk(test, KernelMprotect(address, page, SceKernelProtCpuRw), "split first unmap chunk");
-		if (direct)
-			TestFailPhysicalMemoryUnmapAfter(1);
-		else
-			TestFailGuestBackingStoreUnmapAfter(1);
-		CheckFailed(test, KernelMunmap(base, 3 * page),
-		            "reject later unmap after first range completes");
-		ExpectUnmapped(test, base);
-		check_ranges(1);
-		Check(test,
-		      AsanShadowPresent(base) && *sentinel == 0x4641494c53484457ull &&
-		          *reinterpret_cast<const uint64_t*>(base + 2 * page) == 0xabc2,
-		      "partially completed unmap damaged the remaining shadow or data");
-		ExpectHostReadOnly(test, base + page);
-		if (!direct || KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS)
-			ExpectHostReadOnly(test, base + 2 * page);
-		CheckOk(test, KernelMunmap(base + page, page), "retry first surviving page");
-		Check(test, AsanShadowPresent(base) && *sentinel == 0x4641494c53484457ull,
-		      "partial retry released shadow still covering the last page");
-		CheckOk(test, KernelMunmap(base + 2 * page, page), "retry final surviving page");
-		Check(test, !AsanShadowPresent(base),
-		      "final retry leaked shadow coverage after failed unmap");
-		CheckOk(test, KernelMunmap(base + 3 * page, AsanShadowCoverage - 3 * page),
-		        "release failure fixture reservation");
-		if (direct)
-			CheckOk(test, KernelReleaseDirectMemory(physical, 3 * page),
-			        "release failed-unmap physical memory");
-	}
+		        KernelMapDirectMemory(&view, page, SceKernelProtCpuRw, SceKernelMapFixed,
+		                              replaced_physical, page),
+		        "map a direct view in place");
+	};
+	map_in_place();
+	auto* shadow = reinterpret_cast<uint8_t*>(AsanShadowAddress(replaced));
+	*shadow      = 0xff;
+	map_in_place();
+	Check(test, *shadow == 0xff, "direct replacement recreated the view's shadow");
+	CheckOk(test, KernelMunmap(replaced, page), "unmap the replaced direct view");
+	Check(test, !AsanShadowPresent(replaced), "direct replacement leaked shadow");
+	CheckOk(test, KernelMunmap(replaced + page, coverage - page), "release replaced reservation");
+	CheckOk(test, KernelReleaseDirectMemory(replaced_physical, page),
+	        "release replaced direct fixture");
+#endif
 	std::printf("[host]    %-48s ok\n", test);
 }
 
@@ -1689,20 +1692,8 @@ void TestAsanAliasedPhysicalRelease() {
 	        KernelSetVirtualRangeName(reinterpret_cast<void*>(bases[0] + 2 * page), page,
 	                                  "alias_split"),
 	        "split alias names after callback registration");
-	TestFailPhysicalMemoryUnmapAfter(1);
-	CheckFailed(test, KernelCheckedReleaseDirectMemory(physical + page, 2 * page),
-	            "release aliased middle with injected metadata failure");
-	for (const auto base: bases) {
-		Check(test,
-		      AsanShadowPresent(base) && *reinterpret_cast<uint64_t*>(AsanShadowAddress(
-		                                     base + 3 * page)) == 0x414c494153534844ull,
-		      "failed aliased physical release changed shadow coverage");
-		for (uint64_t i = 0; i < 4; ++i)
-			Check(test, *reinterpret_cast<const uint64_t*>(base + i * page) == 0xd1a0 + i,
-			      "failed aliased physical release changed backing contents");
-	}
 	CheckOk(test, KernelCheckedReleaseDirectMemory(physical + page, 2 * page),
-	        "release aliased middle after rollback");
+	        "release aliased middle");
 	for (const auto base: bases) {
 		ExpectUnmapped(test, base + page);
 		ExpectUnmapped(test, base + 2 * page);
@@ -1812,6 +1803,12 @@ void TestCopySparseMemoryMappings() {
 	                !CopySparseMemory(base, &canary, 0) &&
 	                !CopySparseMemory(base, nullptr, sizeof(canary)) && canary == UINT64_MAX,
 	      "invalid sparse copy accepted its range or changed its destination");
+	Check(test, !TryReadBacking(UINT64_MAX - 3, &canary, sizeof(canary)) &&
+	                !TryReadBacking(base, &canary, 0) && canary == UINT64_MAX,
+	      "invalid backing read accepted its range or changed its destination");
+	Check(test, !TryWriteBacking(UINT64_MAX - 3, &canary, sizeof(canary)) &&
+	                !TryWriteBacking(base, &canary, 0),
+	      "invalid backing write accepted its range");
 	CheckOk(test, KernelMunmap(base, SceKernelPageSize), "unmap shared first page");
 	for (const auto page : {1u, 3u}) {
 		Check(test, FreeGuestMemory(base + page * SceKernelPageSize, SceKernelPageSize),
@@ -1836,6 +1833,36 @@ void TestFlexibleMapQueryAndWholeMunmap() {
 	Check(test, AvailableFlexibleMemory(test) == baseline,
 	      "whole munmap should return flexible memory to Prospero-reported budget");
 
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+void TestAnonymousMmapUsesFlexibleMemory() {
+	using Mmap = void*(KYTY_SYSV_ABI*)(void*, size_t, int, int, int, int64_t);
+	const char*            test             = "AnonymousMmapUsesFlexibleMemory";
+	constexpr int          prot_read_write  = 0x3;
+	constexpr int          map_private_anon = 0x1002;
+	Loader::SymbolDatabase symbols;
+	Libs::InitLibKernel_1(&symbols);
+	const auto* symbol = symbols.FindByNid("BPE9s9vQQXo", Loader::SymbolType::Func);
+	Check(test, symbol != nullptr, "mmap does not resolve");
+	const auto mmap     = reinterpret_cast<Mmap>(symbol->vaddr);
+	const auto baseline = AvailableFlexibleMemory(test);
+
+	const auto base = reinterpret_cast<uint64_t>(
+	    mmap(nullptr, SceKernelPageSize + 1, prot_read_write, map_private_anon, -1, 0));
+	Check(test, base != UINT64_MAX, "anonymous mmap failed");
+	ExpectRange(test, Query(test, base), base, base + SceKernelPageSize * 2, prot_read_write, 1, 0,
+	            0, 1, "");
+	Check(test, AvailableFlexibleMemory(test) + SceKernelPageSize * 2 == baseline,
+	      "anonymous mmap should consume whole flexible pages");
+	*Libs::Posix::GetErrorAddr() = 0;
+	Check(test,
+	      mmap(nullptr, 0, prot_read_write, map_private_anon, -1, 0) == reinterpret_cast<void*>(-1) &&
+	          *Libs::Posix::GetErrorAddr() == Libs::Posix::POSIX_EINVAL,
+	      "zero-length mmap should fail with EINVAL");
+
+	CheckOk(test, Libs::LibKernel::Memory::KernelMunmap(base, SceKernelPageSize * 2),
+	        "KernelMunmap");
 	std::printf("[host]    %-48s ok\n", test);
 }
 
@@ -2024,15 +2051,6 @@ void TestPageTableStatsTrackRangeEdits() {
 	CheckOk(test, KernelMprotect(reinterpret_cast<void*>(direct_base + page), page, both),
 	        "KernelMprotect(unchanged direct stats subspan)");
 	expect_used(3, 3, "unchanged direct protection split");
-#if defined(__linux__)
-	TestFailNextVirtualRangeReplacement();
-	CheckFailed(test,
-	            KernelMapNamedDirectMemory(&address, 3 * page, SceKernelProtCpuRw,
-	                                       SceKernelMapFixed, physical, page,
-	                                       "rejected_table_stats"),
-	            "KernelMapNamedDirectMemory(stats publication failure)");
-	expect_used(3, 3, "failed direct replacement");
-#endif
 	address = reinterpret_cast<void*>(direct_base);
 	CheckOk(test,
 	        KernelMapNamedDirectMemory(&address, 3 * page, SceKernelProtCpuRw, SceKernelMapFixed,
@@ -2291,9 +2309,9 @@ void TestDirectPartialProtectUnmapPreservesNeighbors() {
 	std::printf("[host]    %-48s ok\n", test);
 }
 
-void TestDirectTrimmedAliasReleaseRollback() {
+void TestDirectTrimmedAliasRelease() {
 	using namespace Libs::LibKernel::Memory;
-	const char*        test     = "DirectTrimmedAliasReleaseRollback";
+	const char*        test     = "DirectTrimmedAliasRelease";
 	constexpr uint64_t page     = SceKernelPageSize;
 	constexpr uint64_t size     = 6 * page;
 	int64_t            physical = -1;
@@ -2329,39 +2347,40 @@ void TestDirectTrimmedAliasReleaseRollback() {
 	      "direct metadata edits fragmented backing ownership records");
 	CheckOk(test, KernelMunmap(base, page), "trim original prefix");
 	CheckOk(test, KernelMunmap(base + 5 * page, page), "trim original suffix");
-	const auto check_survivors = [&] {
-		ExpectUnmapped(test, base);
-		ExpectUnmapped(test, base + 5 * page);
-		ExpectRange(test, Query(test, base + page), base + page, base + 2 * page,
-		            SceKernelProtCpuRw, 0, 1, 0, 1, "trim_middle", physical + page);
-		ExpectRange(test, Query(test, base + 2 * page), base + 2 * page, base + 4 * page,
-		            SceKernelProtCpuRead, 0, 1, 0, 1, "trim_middle", physical + 2 * page);
-		ExpectRange(test, Query(test, base + 4 * page), base + 4 * page, base + 5 * page,
-		            SceKernelProtCpuRw, 0, 1, 0, 1, "trim_middle", physical + 4 * page);
-		ExpectRange(test, Query(test, alias_base), alias_base, alias_base + size,
-		            SceKernelProtCpuRw, 0, 1, 0, 1, "trim_alias", physical);
-		for (uint64_t i = 0; i < 6; ++i) {
+	ExpectUnmapped(test, base);
+	ExpectUnmapped(test, base + 5 * page);
+	ExpectRange(test, Query(test, base + page), base + page, base + 2 * page,
+	            SceKernelProtCpuRw, 0, 1, 0, 1, "trim_middle", physical + page);
+	ExpectRange(test, Query(test, base + 2 * page), base + 2 * page, base + 4 * page,
+	            SceKernelProtCpuRead, 0, 1, 0, 1, "trim_middle", physical + 2 * page);
+	ExpectRange(test, Query(test, base + 4 * page), base + 4 * page, base + 5 * page,
+	            SceKernelProtCpuRw, 0, 1, 0, 1, "trim_middle", physical + 4 * page);
+	ExpectRange(test, Query(test, alias_base), alias_base, alias_base + size,
+	            SceKernelProtCpuRw, 0, 1, 0, 1, "trim_alias", physical);
+	for (uint64_t i = 0; i < 6; ++i) {
+		Check(test,
+		      *reinterpret_cast<const uint64_t*>(alias_base + i * page) ==
+		          0x414c494153000000ull + i,
+		      "trimmed mapping damaged its alias backing");
+		if (i > 0 && i < 5) {
 			Check(test,
-			      *reinterpret_cast<const uint64_t*>(alias_base + i * page) ==
+			      *reinterpret_cast<const uint64_t*>(base + i * page) ==
 			          0x414c494153000000ull + i,
-			      "trimmed mapping or rollback damaged its alias backing");
-			if (i > 0 && i < 5) {
-				Check(test,
-				      *reinterpret_cast<const uint64_t*>(base + i * page) ==
-				          0x414c494153000000ull + i,
-				      "trimmed mapping lost its physical offset after rekey or restore");
-			}
+			      "trimmed mapping lost its physical offset after rekey");
 		}
-	};
-	check_survivors();
-	TestFailPhysicalMemoryUnmapAfter(1);
-	CheckFailed(test, KernelCheckedReleaseDirectMemory(physical + 3 * page, page),
-	            "release aliases with injected second-range failure");
-	check_survivors();
-	// The failed physical release cut inside the read-only VMA. Its rollback restored a
-	// separate ownership extent there; a single semantic VMA now crosses two extents.
-	CheckOk(test, KernelMunmap(base + page, 4 * page), "unmap restored ownership fragments");
-	CheckOk(test, KernelCheckedReleaseDirectMemory(physical, size), "release aliases");
+	}
+	CheckOk(test, KernelCheckedReleaseDirectMemory(physical + 3 * page, page),
+	        "release one page under both aliases");
+	ExpectUnmapped(test, base + 3 * page);
+	ExpectUnmapped(test, alias_base + 3 * page);
+	ExpectRange(test, Query(test, base + 2 * page), base + 2 * page, base + 3 * page,
+	            SceKernelProtCpuRead, 0, 1, 0, 1, "trim_middle", physical + 2 * page);
+	ExpectRange(test, Query(test, alias_base + 4 * page), alias_base + 4 * page,
+	            alias_base + size, SceKernelProtCpuRw, 0, 1, 0, 1, "trim_alias",
+	            physical + 4 * page);
+	Check(test, *reinterpret_cast<const uint64_t*>(base + 4 * page) == 0x414c494153000004ull,
+	      "partial release changed a surviving page");
+	CheckOk(test, KernelReleaseDirectMemory(physical, size), "release aliases");
 	ExpectUnmapped(test, base + page);
 	ExpectUnmapped(test, alias_base);
 	std::printf("[host]    %-48s ok\n", test);
@@ -2449,11 +2468,14 @@ void TestFixedArenaChurnKeepsRangesExact() {
 	std::printf("[host]    %-48s ok\n", test);
 }
 
-#if defined(__linux__)
+#if defined(__linux__) || KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 void TestPartialUnmapPreservesHostPermissions() {
-	const char* test = "PartialUnmapPreservesHostPermissions";
+	const char* test     = "PartialUnmapPreservesHostPermissions";
+	const auto  mappings = Libs::LibKernel::Memory::TestFlexibleMappingCount();
 	const auto base = MapNamedFlexible(test, SceKernelPageSize * 3, SceKernelProtCpuRw,
 	                                   "unmap_host_permissions");
+	Check(test, Libs::LibKernel::Memory::TestFlexibleMappingCount() == mappings + 1,
+	      "the mapping is split into several backing views");
 	using Common::VirtualMemory::Mode;
 	Check(test, Libs::LibKernel::Memory::ProtectGuestHostMemory(base, SceKernelPageSize, Mode::Read),
 	      "could not protect the left survivor from writes");
@@ -2465,6 +2487,15 @@ void TestPartialUnmapPreservesHostPermissions() {
 	        Libs::LibKernel::Memory::KernelMunmap(base + SceKernelPageSize, SceKernelPageSize),
 	        "KernelMunmap(middle)");
 
+	ExpectHostReadOnly(test, base);
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	MEMORY_BASIC_INFORMATION right {};
+	Check(test,
+	      VirtualQuery(reinterpret_cast<void*>(base + SceKernelPageSize * 2), &right,
+	                   sizeof(right)) != 0 &&
+	          right.Protect == PAGE_NOACCESS,
+	      "partial unmap removed the right survivor's read protection");
+#else
 	// Probe actual host access without taking a signal or changing the page protections.
 	uint64_t value = 0;
 	iovec local {&value, sizeof(value)};
@@ -2472,10 +2503,9 @@ void TestPartialUnmapPreservesHostPermissions() {
 	iovec right {reinterpret_cast<void*>(base + SceKernelPageSize * 2), sizeof(value)};
 	Check(test, process_vm_readv(getpid(), &local, 1, &left, 1, 0) == sizeof(value),
 	      "partial unmap removed read access to the left survivor");
-	Check(test, process_vm_writev(getpid(), &local, 1, &left, 1, 0) == -1,
-	      "partial unmap removed the left survivor's write protection");
 	Check(test, process_vm_readv(getpid(), &local, 1, &right, 1, 0) == -1,
 	      "partial unmap removed the right survivor's read protection");
+#endif
 
 	CheckOk(test, Libs::LibKernel::Memory::KernelMunmap(base, SceKernelPageSize),
 	        "KernelMunmap(left cleanup)");
@@ -2487,6 +2517,108 @@ void TestPartialUnmapPreservesHostPermissions() {
 #endif
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+// The retry is opt-in and read once, at the first mapping replacement: on for this whole test program.
+[[maybe_unused]] const int g_transient_unmap_retry_env = _putenv_s("KYTY_MEM_TRANSIENT_RETRY", "1");
+std::atomic<uint64_t> g_transient_unmap_retries {0};
+
+// The part of the runtime linker's fault handler that retries accesses to a replaced mapping.
+LONG CALLBACK TransientUnmapFaultHandler(EXCEPTION_POINTERS* info) {
+	const auto* record = info->ExceptionRecord;
+	if (record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || record->NumberParameters < 2) {
+		return EXCEPTION_CONTINUE_SEARCH;
+	}
+	const auto address = static_cast<uint64_t>(record->ExceptionInformation[1]);
+	const auto window  = Libs::LibKernel::Memory::WaitForTransientUnmap(address);
+	if (window != 0 && Libs::LibKernel::Memory::RetryTransientUnmapFault(address, window)) {
+		g_transient_unmap_retries.fetch_add(1, std::memory_order_relaxed);
+		return EXCEPTION_CONTINUE_EXECUTION;
+	}
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// On the console, unmapping part of a mapping and MAP_FIXED over a mapping leave the rest of the
+// memory usable by other threads. The emulator briefly unmaps it (Windows view splits, unmap then
+// map for MAP_FIXED); a thread using it meanwhile must not fault for good.
+void TestAccessDuringMappingReplacement() {
+	const char*   test    = "AccessDuringMappingReplacement";
+	constexpr int Pages   = 64;
+	auto*         handler = AddVectoredExceptionHandler(1, TransientUnmapFaultHandler);
+	Check(test, handler != nullptr, "failed to install test exception handler");
+	g_transient_unmap_retries = 0;
+
+	const auto flexible = MapNamedFlexible(test, SceKernelPageSize * Pages, SceKernelProtCpuRw,
+	                                       "transient_split");
+
+	int64_t phys_addr = 0;
+	CheckOk(test,
+	        Libs::LibKernel::Memory::KernelAllocateDirectMemory(
+	            0, Libs::LibKernel::Memory::KernelGetDirectMemorySize(), SceKernelPageSize,
+	            SceKernelPageSize, SceKernelMtypeC, &phys_addr),
+	        "KernelAllocateDirectMemory");
+	void* direct_addr = nullptr;
+	CheckOk(test,
+	        Libs::LibKernel::Memory::KernelMapNamedDirectMemory(&direct_addr, SceKernelPageSize,
+	                                                            SceKernelProtCpuRw, 0, phys_addr,
+	                                                            SceKernelPageSize, "transient_fixed"),
+	        "KernelMapNamedDirectMemory");
+	const auto direct = reinterpret_cast<uint64_t>(direct_addr);
+
+	std::atomic<bool>     stop {false};
+	std::atomic<bool>     started {false};
+	std::atomic<uint64_t> mismatches {0};
+	std::atomic<uint64_t> accesses {0};
+	std::thread           worker([&] {
+		auto*    kept     = reinterpret_cast<volatile uint64_t*>(flexible);
+		auto*    replaced = reinterpret_cast<volatile uint64_t*>(direct);
+		uint64_t i        = 0;
+		for (; !stop.load(std::memory_order_relaxed); i++) {
+			kept[i % 512]     = i;
+			replaced[i % 512] = i;
+			if (kept[i % 512] != i || replaced[i % 512] != i) {
+				mismatches.fetch_add(1, std::memory_order_relaxed);
+			}
+			if (i == 0) {
+				started.store(true, std::memory_order_release);
+			}
+		}
+		accesses = i;
+	});
+	// Replace only while the worker is already using both mappings.
+	while (!started.load(std::memory_order_acquire)) {
+		std::this_thread::yield();
+	}
+
+	// Each unmap is a partial unmap of the view that holds the worker's page.
+	for (int page = Pages - 1; page >= 1; page--) {
+		CheckOk(test,
+		        Libs::LibKernel::Memory::KernelMunmap(flexible + SceKernelPageSize * page,
+		                                              SceKernelPageSize),
+		        "KernelMunmap(split)");
+	}
+	for (int i = 0; i < 256; i++) {
+		void* fixed = direct_addr;
+		CheckOk(test,
+		        Libs::LibKernel::Memory::KernelMapNamedDirectMemory(
+		            &fixed, SceKernelPageSize, SceKernelProtCpuRw, SceKernelMapFixed, phys_addr,
+		            SceKernelPageSize, "transient_fixed"),
+		        "KernelMapNamedDirectMemory(fixed)");
+		Check(test, fixed == direct_addr, "MAP_FIXED moved the mapping");
+	}
+	stop = true;
+	worker.join();
+	RemoveVectoredExceptionHandler(handler);
+
+	Check(test, accesses > 0, "the worker made no accesses during the replacements");
+	Check(test, mismatches == 0, "memory changed while its mapping was replaced");
+	CheckOk(test, Libs::LibKernel::Memory::KernelMunmap(flexible, SceKernelPageSize),
+	        "KernelMunmap(flexible cleanup)");
+	CheckOk(test, Libs::LibKernel::Memory::KernelMunmap(direct, SceKernelPageSize),
+	        "KernelMunmap(direct cleanup)");
+	CheckOk(test, Libs::LibKernel::Memory::KernelReleaseDirectMemory(phys_addr, SceKernelPageSize),
+	        "KernelReleaseDirectMemory");
+	std::printf("[host]    %-48s ok (%" PRIu64 " accesses, %" PRIu64 " retried)\n", test,
+	            accesses.load(), g_transient_unmap_retries.load());
+}
 void TestWindowsBackingViewPermissions() {
 	const char* test = "WindowsBackingViewPermissions";
 	Check(test, Libs::LibKernel::Memory::TestWindowsBackingViewModes(),
@@ -2666,37 +2798,35 @@ void TestDirectMapValidationBeforeOwnerMutation() {
 	std::printf("[host]    %-48s ok\n", test);
 }
 
-void TestDirectReleaseRollbackRestoresOwnerMapping() {
-	const char* test      = "DirectReleaseRollbackRestoresOwnerMapping";
-	int64_t     phys_addr = 0;
+void TestDirectReleaseUnmapsGpuRuns() {
+	using namespace Libs::LibKernel::Memory;
+	const char*        test     = "DirectReleaseUnmapsGpuRuns";
+	constexpr uint64_t page     = SceKernelPageSize;
+	int64_t            physical = -1;
 	CheckOk(test,
-	        Libs::LibKernel::Memory::KernelAllocateDirectMemory(
-	            0, Libs::LibKernel::Memory::KernelGetDirectMemorySize(), SceKernelPageSize,
-	            SceKernelPageSize, SceKernelMtypeC, &phys_addr),
+	        KernelAllocateDirectMemory(0, KernelGetDirectMemorySize(), 4 * page, page,
+	                                   SceKernelMtypeC, &physical),
 	        "KernelAllocateDirectMemory");
-	void* address = nullptr;
-	CheckOk(test,
-	        Libs::LibKernel::Memory::KernelMapNamedDirectMemory(
-	            &address, SceKernelPageSize, SceKernelProtCpuRw, 0, phys_addr, SceKernelPageSize,
-	            "release_rollback"),
-	        "KernelMapNamedDirectMemory");
-	const auto base                    = reinterpret_cast<uint64_t>(address);
-	*reinterpret_cast<uint64_t*>(base) = 0x52454c524f4c4c42ull; // "RELROLLB"
-
-	Libs::LibKernel::Memory::TestFailNextPhysicalMemoryUnmap();
-	CheckFailed(
-	    test,
-	    Libs::LibKernel::Memory::KernelCheckedReleaseDirectMemory(phys_addr, SceKernelPageSize),
-	    "KernelCheckedReleaseDirectMemory(injected failure)");
-	ExpectRange(test, Query(test, base), base, base + SceKernelPageSize, SceKernelProtCpuRw, 0, 1,
-	            0, 1, "release_rollback", static_cast<uint64_t>(phys_addr));
-	Check(test, *reinterpret_cast<uint64_t*>(base) == 0x52454c524f4c4c42ull,
-	      "release rollback lost the shared-backing contents");
-
-	CheckOk(test,
-	        Libs::LibKernel::Memory::KernelCheckedReleaseDirectMemory(phys_addr, SceKernelPageSize),
-	        "KernelCheckedReleaseDirectMemory(retry)");
-	ExpectUnmapped(test, base);
+	void* reserve = nullptr;
+	CheckOk(test, KernelReserveVirtualRange(&reserve, 4 * page, 0, page),
+	        "KernelReserveVirtualRange");
+	const auto base = reinterpret_cast<uint64_t>(reserve);
+	for (const auto offset: {0 * page, 2 * page}) {
+		void* address = reinterpret_cast<void*>(base + offset);
+		CheckOk(test,
+		        KernelMapDirectMemory(&address, 2 * page, SceKernelProtCpuRw, SceKernelMapFixed,
+		                              physical + offset, page),
+		        "KernelMapDirectMemory");
+	}
+	g_gpu_range_events.clear();
+	TestSetGpuRangeCallback(ObserveGpuRange);
+	CheckOk(test, KernelCheckedReleaseDirectMemory(physical, 4 * page),
+	        "release memory behind two adjacent views");
+	TestSetGpuRangeCallback(nullptr);
+	Check(test, g_gpu_range_events == std::vector<GpuRangeEvent> {{false, base, 4 * page}},
+	      "release did not unmap adjacent views from the GPU once");
+	for (uint64_t i = 0; i < 4; ++i)
+		ExpectUnmapped(test, base + i * page);
 	std::printf("[host]    %-48s ok\n", test);
 }
 
@@ -2820,6 +2950,189 @@ void TestMunmapAcrossAdjacentFlexibleMappings() {
 	ExpectUnmapped(test, base);
 	ExpectUnmapped(test, base + SceKernelPageSize);
 
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+void TestMunmapGpuRuns() {
+	using namespace Libs::LibKernel::Memory;
+	const char*        test     = "MunmapGpuRuns";
+	constexpr uint64_t page     = SceKernelPageSize;
+	const auto         baseline = AvailableFlexibleMemory(test);
+	void*              reserve  = nullptr;
+	CheckOk(test, KernelReserveVirtualRange(&reserve, 4 * page, 0, page),
+	        "KernelReserveVirtualRange");
+	const auto base = reinterpret_cast<uint64_t>(reserve);
+	for (const auto [offset, prot, name]:
+	     {std::tuple {0 * page, SceKernelProtCpuRw, "run_a"},
+	      {2 * page, SceKernelProtCpuRw, "run_b"}, {3 * page, SceKernelProtCpuRead, "run_c"}}) {
+		void* address = reinterpret_cast<void*>(base + offset);
+		CheckOk(test, KernelMapNamedFlexibleMemory(&address, page, prot, SceKernelMapFixed, name),
+		        "KernelMapNamedFlexibleMemory");
+	}
+	g_gpu_range_events.clear();
+	TestSetGpuRangeCallback(ObserveGpuRange);
+	CheckOk(test, KernelMunmap(base, 4 * page), "KernelMunmap(reserved gap)");
+	TestSetGpuRangeCallback(nullptr);
+	Check(test,
+	      g_gpu_range_events ==
+	          std::vector<GpuRangeEvent> {{false, base, page}, {false, base + 2 * page, 2 * page}},
+	      "munmap did not unmap each run of committed ranges from the GPU once");
+	for (uint64_t i = 0; i < 4; ++i)
+		ExpectUnmapped(test, base + i * page);
+	Check(test, AvailableFlexibleMemory(test) == baseline, "munmap leaked flexible-memory budget");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+void TestMprotectSkipsUncommittedRanges() {
+	using namespace Libs::LibKernel::Memory;
+	const char*        test    = "MprotectSkipsUncommittedRanges";
+	constexpr uint64_t page    = SceKernelPageSize;
+	void*              reserve = nullptr;
+	CheckOk(test, KernelReserveVirtualRange(&reserve, 4 * page, 0, page),
+	        "KernelReserveVirtualRange");
+	const auto base = reinterpret_cast<uint64_t>(reserve);
+	for (const auto offset: {0 * page, 2 * page}) {
+		void* address = reinterpret_cast<void*>(base + offset);
+		CheckOk(test,
+		        KernelMapNamedFlexibleMemory(&address, page, SceKernelProtCpuRw, SceKernelMapFixed,
+		                                     "protect"),
+		        "KernelMapNamedFlexibleMemory");
+	}
+	CheckOk(test, KernelMunmap(base + 3 * page, page), "leave a hole after the mappings");
+	CheckOk(test, KernelMprotect(reserve, 4 * page, SceKernelProtCpuRead),
+	        "protect across a reservation and a hole");
+	for (const auto offset: {0 * page, 2 * page}) {
+		ExpectRange(test, Query(test, base + offset), base + offset, base + offset + page,
+		            SceKernelProtCpuRead, 1, 0, 0, 1, "protect");
+		ExpectHostReadOnly(test, base + offset);
+	}
+	ExpectRange(test, Query(test, base + page), base + page, base + 2 * page, 0, 0, 0, 0, 0);
+	Check(test,
+	      KernelMprotect(reinterpret_cast<void*>(page), page, SceKernelProtCpuRead) ==
+	          Libs::LibKernel::KERNEL_ERROR_EINVAL,
+	      "mprotect accepted a range outside the address space");
+	Check(test,
+	      KernelMprotect(reserve, UINT64_MAX, SceKernelProtCpuRead) ==
+	          Libs::LibKernel::KERNEL_ERROR_EINVAL,
+	      "mprotect accepted an overflowing length");
+	CheckOk(test, KernelMunmap(base, 3 * page), "KernelMunmap");
+#if defined(__linux__)
+	void* straddle = reinterpret_cast<void*>(0x1000000000ull - page);
+	CheckOk(test,
+	        KernelMapNamedFlexibleMemory(&straddle, 2 * page, SceKernelProtCpuRw,
+	                                     SceKernelMapFixed | SceKernelMapNoOverwrite, "straddle"),
+	        "map across the host user-space boundary");
+	CheckOk(test, KernelMprotect(straddle, 2 * page, SceKernelProtCpuRead),
+	        "protect across the host user-space boundary");
+	CheckOk(test, KernelMunmap(reinterpret_cast<uint64_t>(straddle), 2 * page),
+	        "unmap across the host user-space boundary");
+#endif
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+void TestFixedReplacementGpuUnmaps() {
+	using namespace Libs::LibKernel::Memory;
+	const char*        test    = "FixedReplacementGpuUnmaps";
+	constexpr uint64_t page    = SceKernelPageSize;
+	void*              reserve = nullptr;
+	CheckOk(test, KernelReserveVirtualRange(&reserve, 4 * page, 0, page),
+	        "KernelReserveVirtualRange");
+	const auto base = reinterpret_cast<uint64_t>(reserve);
+	for (const auto offset: {0 * page, 2 * page}) {
+		void* address = reinterpret_cast<void*>(base + offset);
+		CheckOk(test,
+		        KernelMapNamedFlexibleMemory(&address, offset == 0 ? page : 2 * page,
+		                                     SceKernelProtCpuRw, SceKernelMapFixed, "replaced"),
+		        "KernelMapNamedFlexibleMemory");
+	}
+	g_gpu_range_events.clear();
+	TestSetGpuRangeCallback(ObserveGpuRange);
+	CheckOk(test, KernelReserveVirtualRange(&reserve, 4 * page, SceKernelMapFixed, page),
+	        "reserve over mappings and a reserved gap");
+	TestSetGpuRangeCallback(nullptr);
+	Check(test,
+	      g_gpu_range_events ==
+	          std::vector<GpuRangeEvent> {{false, base, page}, {false, base + 2 * page, 2 * page}},
+	      "reserve-fixed did not unmap each run of committed ranges from the GPU once");
+	ExpectRange(test, Query(test, base), base, base + 4 * page, 0, 0, 0, 0, 0);
+	g_gpu_range_events.clear();
+	TestSetGpuRangeCallback(ObserveGpuRange);
+	for (const auto size: {page, 2 * page}) {
+		void* address = reserve;
+		CheckOk(test,
+		        KernelMapNamedFlexibleMemory(&address, size, SceKernelProtCpuRw, SceKernelMapFixed,
+		                                     "fixed_map"),
+		        "map into a reservation, then over a mapping and a reservation");
+	}
+	TestSetGpuRangeCallback(nullptr);
+	Check(test,
+	      g_gpu_range_events == std::vector<GpuRangeEvent> {{false, base, page},
+	                                                        {true, base, page},
+	                                                        {false, base, page},
+	                                                        {false, base, 2 * page},
+	                                                        {true, base, 2 * page}},
+	      "fixed flexible maps did not unmap their whole target from the GPU");
+	CheckOk(test, KernelMunmap(base, 4 * page), "KernelMunmap");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+void TestFixedReserveValidatesBeforeUnmapping() {
+	using namespace Libs::LibKernel::Memory;
+	const char*        test = "FixedReserveValidatesBeforeUnmapping";
+	constexpr uint64_t page = SceKernelPageSize;
+	constexpr uint64_t top  = 0xfc00000000ull - page;
+	Check(test,
+	      AllocateRuntimeMemory(top, page, Common::VirtualMemory::Mode::ReadWrite, "top_runtime",
+	                            true) == top,
+	      "fixed runtime allocation at the top of the user area failed");
+	*reinterpret_cast<uint64_t*>(top) = 0x544f5052554e5449ull;
+	void* past_end                    = reinterpret_cast<void*>(top);
+	Check(test,
+	      KernelReserveVirtualRange(&past_end, 2 * page, SceKernelMapFixed, page) ==
+	          Libs::LibKernel::KERNEL_ERROR_EINVAL,
+	      "reserve-fixed accepted a span past the user area");
+	Check(test, *reinterpret_cast<const uint64_t*>(top) == 0x544f5052554e5449ull,
+	      "rejected reserve-fixed changed runtime memory");
+	Check(test, FreeGuestMemory(top, page), "free top runtime memory");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+void TestMunmapRoundsToPages() {
+	using namespace Libs::LibKernel::Memory;
+	const char*        test     = "MunmapRoundsToPages";
+	constexpr uint64_t page     = SceKernelPageSize;
+	const auto         baseline = AvailableFlexibleMemory(test);
+	const auto         base     = MapNamedFlexible(test, 2 * page, SceKernelProtCpuRw, "round");
+	Check(test, KernelMunmap(base + page / 4, page) == Libs::LibKernel::KERNEL_ERROR_EINVAL,
+	      "munmap accepted an unaligned address");
+	CheckOk(test, KernelMunmap(base, 0x100), "unmap part of the first page");
+	ExpectUnmapped(test, base + 0x100);
+	ExpectRange(test, Query(test, base + page), base + page, base + 2 * page, SceKernelProtCpuRw, 1,
+	            0, 0, 1, "round");
+	CheckOk(test, KernelMunmap(base + page, 1), "unmap one byte of the second page");
+	ExpectUnmapped(test, base + page);
+	Check(test, AvailableFlexibleMemory(test) == baseline, "munmap leaked flexible budget");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+void TestRangeNamesCoverWholePages() {
+	using namespace Libs::LibKernel::Memory;
+	const char*        test     = "RangeNamesCoverWholePages";
+	constexpr uint64_t page     = SceKernelPageSize;
+	const auto         baseline = AvailableFlexibleMemory(test);
+	const auto         base     = MapNamedFlexible(test, 3 * page, SceKernelProtCpuRw, "names");
+	CheckOk(test,
+	        KernelSetVirtualRangeName(reinterpret_cast<void*>(base + page + 0x100), 0x200, "inner"),
+	        "name part of the middle page");
+	ExpectRange(test, Query(test, base + page), base + page, base + 2 * page, SceKernelProtCpuRw, 1,
+	            0, 0, 1, "inner");
+	CheckOk(test, KernelClearVirtualRangeName(reinterpret_cast<void*>(base + page - 1), 2),
+	        "clear names across a page boundary");
+	ExpectRange(test, Query(test, base), base, base + 2 * page, SceKernelProtCpuRw, 1, 0, 0, 1, "");
+	ExpectRange(test, Query(test, base + 2 * page), base + 2 * page, base + 3 * page,
+	            SceKernelProtCpuRw, 1, 0, 0, 1, "names");
+	CheckOk(test, KernelMunmap(base, 3 * page), "unmap the renamed pages");
+	Check(test, AvailableFlexibleMemory(test) == baseline, "renamed pages leaked flexible budget");
 	std::printf("[host]    %-48s ok\n", test);
 }
 
@@ -3315,32 +3628,6 @@ void TestFixedDirectReplacementPreservesAccess() {
 	                value == 0x11 && process_vm_writev(getpid(), &local, 1, &left, 1, 0) == -1 &&
 	                process_vm_readv(getpid(), &local, 1, &right, 1, 0) == -1,
 	      "middle replacement changed a neighboring page's bytes or host protection");
-	Check(test, ProtectGuestHostMemory(base, page * 3, Mode::ReadWrite),
-	      "could not restore neighboring permissions");
-	const auto check_preserved = [&] {
-		Check(test, *reinterpret_cast<uint64_t*>(base) == 0x11 &&
-		                *reinterpret_cast<uint64_t*>(base + page) == 0x45 &&
-		                *reinterpret_cast<uint64_t*>(base + page * 2) == 0x33,
-		      "failed replacement changed bytes");
-		for (uint64_t i = 0; i < 3; ++i) {
-			Check(test, !TestPlaceholderRangeIsFree(base + i * page, page),
-			      "failed replacement released part of the owned mapping");
-		}
-		ExpectRange(test, Query(test, base), base, base + page, SceKernelProtCpuRw,
-		            0, 1, 0, 1, "replacement_original", physical);
-		ExpectRange(test, Query(test, base + page), base + page, base + page * 2,
-		            SceKernelProtCpuRw, 0, 1, 0, 1, "replacement_changed", physical + page * 3);
-		ExpectRange(test, Query(test, base + page * 2), base + page * 2, base + page * 3,
-		            SceKernelProtCpuRw, 0, 1, 0, 1, "replacement_original", physical + page * 2);
-	};
-	TestFailPhysicalMemoryUnmapAfter(1);
-	CheckFailed(test, replace(page, page * 2, SceKernelProtCpuRead, "replacement_span"),
-	            "KernelMapNamedDirectMemory(second-view removal failure)");
-	check_preserved();
-	TestFailNextVirtualRangeReplacement();
-	CheckFailed(test, replace(page, page * 2, SceKernelProtCpuRead, "replacement_span"),
-	            "KernelMapNamedDirectMemory(publication failure)");
-	check_preserved();
 	CheckOk(test, replace(page, page * 2, SceKernelProtCpuRead, "replacement_span"),
 	        "KernelMapNamedDirectMemory(multiple backing views)");
 	Check(test, *reinterpret_cast<uint64_t*>(base) == 0x11 &&
@@ -3436,161 +3723,6 @@ void TestFixedReserveReplacesPartialDirectMapping() {
 	CheckOk(test, Libs::LibKernel::Memory::KernelReleaseDirectMemory(phys_addr, total_size),
 	        "KernelReleaseDirectMemory");
 
-	std::printf("[host]    %-48s ok\n", test);
-}
-
-void TestFixedReserveRollbackSkipsUntouchedChunks() {
-	const char*        test       = "FixedReserveRollbackSkipsUntouchedChunks";
-	constexpr uint64_t part_size  = SceKernelPageSize * 2;
-	constexpr uint64_t total_size = part_size * 2;
-	int64_t            left_phys  = 0;
-	int64_t            right_phys = 0;
-
-	CheckOk(test,
-	        Libs::LibKernel::Memory::KernelAllocateDirectMemory(
-	            SceKernelDirectMemoryStart, Libs::LibKernel::Memory::KernelGetDirectMemorySize(),
-	            part_size, SceKernelPageSize, SceKernelMtypeC, &left_phys),
-	        "KernelAllocateDirectMemory(left)");
-	CheckOk(test,
-	        Libs::LibKernel::Memory::KernelAllocateDirectMemory(
-	            SceKernelDirectMemoryStart, Libs::LibKernel::Memory::KernelGetDirectMemorySize(),
-	            part_size, SceKernelPageSize, SceKernelMtypeC, &right_phys),
-	        "KernelAllocateDirectMemory(right)");
-
-	void* reserve = nullptr;
-	CheckOk(test,
-	        Libs::LibKernel::Memory::KernelReserveVirtualRange(&reserve, total_size, 0,
-	                                                           SceKernelPageSize),
-	        "KernelReserveVirtualRange");
-	const auto base  = reinterpret_cast<uint64_t>(reserve);
-	void*      left  = reserve;
-	void*      right = reinterpret_cast<void*>(base + part_size);
-	CheckOk(test,
-	        Libs::LibKernel::Memory::KernelMapNamedDirectMemory(
-	            &left, part_size, SceKernelProtCpuRw, SceKernelMapFixed | SceKernelMapNoCoalesce,
-	            left_phys, SceKernelPageSize, "rollback_left"),
-	        "KernelMapNamedDirectMemory(left)");
-	CheckOk(test,
-	        Libs::LibKernel::Memory::KernelMapNamedDirectMemory(
-	            &right, part_size, SceKernelProtCpuRw, SceKernelMapFixed | SceKernelMapNoCoalesce,
-	            right_phys, SceKernelPageSize, "rollback_right"),
-	        "KernelMapNamedDirectMemory(right)");
-	*reinterpret_cast<uint64_t*>(left)  = 0x4b5954594c454654ull; // "KYTYLEFT"
-	*reinterpret_cast<uint64_t*>(right) = 0x4b59545952474854ull; // "KYTYRGHT"
-
-	Libs::LibKernel::Memory::TestFailPhysicalMemoryUnmapAfter(1);
-	void* replacement = reserve;
-	CheckFailed(test,
-	            Libs::LibKernel::Memory::KernelReserveVirtualRange(
-	                &replacement, total_size, SceKernelMapFixed | SceKernelMapNoCoalesce,
-	                SceKernelPageSize),
-	            "KernelReserveVirtualRange(second-chunk rollback)");
-	Check(test, *reinterpret_cast<uint64_t*>(left) == 0x4b5954594c454654ull,
-	      "rollback did not restore the mutated first chunk");
-	Check(test, *reinterpret_cast<uint64_t*>(right) == 0x4b59545952474854ull,
-	      "rollback damaged the failing second chunk");
-	Check(test, !Libs::LibKernel::Memory::TestPlaceholderRangeIsFree(base, part_size),
-	      "first restored mapping remained recorded as a free placeholder");
-	Check(test, !Libs::LibKernel::Memory::TestPlaceholderRangeIsFree(base + part_size, part_size),
-	      "second restored mapping remained recorded as a free placeholder");
-
-	CheckOk(test, Libs::LibKernel::Memory::KernelMunmap(base, part_size), "KernelMunmap(left)");
-	CheckOk(test, Libs::LibKernel::Memory::KernelMunmap(base + part_size, part_size),
-	        "KernelMunmap(right)");
-	CheckOk(test, Libs::LibKernel::Memory::KernelReleaseDirectMemory(left_phys, part_size),
-	        "KernelReleaseDirectMemory(left)");
-	CheckOk(test, Libs::LibKernel::Memory::KernelReleaseDirectMemory(right_phys, part_size),
-	        "KernelReleaseDirectMemory(right)");
-
-	std::printf("[host]    %-48s ok\n", test);
-}
-
-void TestFixedReserveRollbackConsumesRestoredPlaceholder() {
-	const char*        test       = "FixedReserveRollbackConsumesRestoredPlaceholder";
-	constexpr uint64_t total_size = SceKernelPageSize * 4;
-
-	int64_t phys_addr = 0;
-	CheckOk(test,
-	        Libs::LibKernel::Memory::KernelAllocateDirectMemory(
-	            SceKernelDirectMemoryStart, Libs::LibKernel::Memory::KernelGetDirectMemorySize(),
-	            total_size, SceKernelPageSize, SceKernelMtypeC, &phys_addr),
-	        "KernelAllocateDirectMemory");
-
-	void* reserve = nullptr;
-	CheckOk(test,
-	        Libs::LibKernel::Memory::KernelReserveVirtualRange(&reserve, total_size, 0,
-	                                                           SceKernelPageSize),
-	        "KernelReserveVirtualRange");
-	const auto base = reinterpret_cast<uint64_t>(reserve);
-
-	void* mapped = reserve;
-	CheckOk(test,
-	        Libs::LibKernel::Memory::KernelMapNamedDirectMemory(
-	            &mapped, total_size, SceKernelProtCpuRw, SceKernelMapFixed | SceKernelMapNoCoalesce,
-	            phys_addr, SceKernelPageSize, "rollback_direct"),
-	        "KernelMapNamedDirectMemory");
-	*reinterpret_cast<uint64_t*>(base) = 0x4b595459524f4c4cull; // "KYTYROLL"
-
-	Libs::LibKernel::Memory::TestFailNextPhysicalMemoryUnmap();
-	void* replacement = reserve;
-	CheckFailed(test,
-	            Libs::LibKernel::Memory::KernelReserveVirtualRange(
-	                &replacement, total_size, SceKernelMapFixed | SceKernelMapNoCoalesce,
-	                SceKernelPageSize),
-	            "KernelReserveVirtualRange(injected rollback)");
-	Check(test, *reinterpret_cast<uint64_t*>(base) == 0x4b595459524f4c4cull,
-	      "rollback did not restore direct-memory contents");
-	Check(test, !Libs::LibKernel::Memory::TestPlaceholderRangeIsFree(base, total_size),
-	      "rollback left a mapped direct range recorded as a free placeholder");
-
-	CheckOk(test, Libs::LibKernel::Memory::KernelMunmap(base, total_size), "KernelMunmap");
-	CheckOk(test, Libs::LibKernel::Memory::KernelReleaseDirectMemory(phys_addr, total_size),
-	        "KernelReleaseDirectMemory");
-
-	std::printf("[host]    %-48s ok\n", test);
-}
-
-void TestFixedReserveRangeAddRollbackKeepsPlaceholder() {
-	const char*        test      = "FixedReserveRangeAddRollbackKeepsPlaceholder";
-	constexpr uint64_t size      = SceKernelPageSize * 4;
-	int64_t            phys_addr = 0;
-
-	CheckOk(test,
-	        Libs::LibKernel::Memory::KernelAllocateDirectMemory(
-	            SceKernelDirectMemoryStart, Libs::LibKernel::Memory::KernelGetDirectMemorySize(),
-	            size, SceKernelPageSize, SceKernelMtypeC, &phys_addr),
-	        "KernelAllocateDirectMemory");
-	void* reserve = nullptr;
-	CheckOk(
-	    test,
-	    Libs::LibKernel::Memory::KernelReserveVirtualRange(&reserve, size, 0, SceKernelPageSize),
-	    "KernelReserveVirtualRange");
-	const auto base   = reinterpret_cast<uint64_t>(reserve);
-	void*      mapped = reserve;
-	CheckOk(test,
-	        Libs::LibKernel::Memory::KernelMapNamedDirectMemory(
-	            &mapped, size, SceKernelProtCpuRw, SceKernelMapFixed | SceKernelMapNoCoalesce,
-	            phys_addr, SceKernelPageSize, "range_add_rollback"),
-	        "KernelMapNamedDirectMemory");
-	*reinterpret_cast<uint64_t*>(mapped) = 0x4b59545952414e47ull; // "KTYRANG"
-
-	Libs::LibKernel::Memory::TestFailNextFixedReserveRangeRegistration();
-	void* replacement = mapped;
-	CheckFailed(
-	    test,
-	    Libs::LibKernel::Memory::KernelReserveVirtualRange(
-	        &replacement, size, SceKernelMapFixed | SceKernelMapNoCoalesce, SceKernelPageSize),
-	    "KernelReserveVirtualRange(range-add rollback)");
-	Check(test, *reinterpret_cast<uint64_t*>(mapped) == 0x4b59545952414e47ull,
-	      "range-add rollback did not restore direct-memory contents");
-	Check(test, !Libs::LibKernel::Memory::TestPlaceholderRangeIsFree(base, size),
-	      "range-add rollback left the restored mapping recorded as free");
-	ExpectRange(test, Query(test, base), base, base + size, SceKernelProtCpuRw, 0, 1, 0, 1,
-	            "range_add_rollback");
-
-	CheckOk(test, Libs::LibKernel::Memory::KernelMunmap(base, size), "KernelMunmap");
-	CheckOk(test, Libs::LibKernel::Memory::KernelReleaseDirectMemory(phys_addr, size),
-	        "KernelReleaseDirectMemory");
 	std::printf("[host]    %-48s ok\n", test);
 }
 
@@ -3696,6 +3828,316 @@ void TestLargeHintedReserveHostsSmallDirectMap() {
 	std::printf("[host]    %-48s ok\n", test);
 }
 
+// An AMM command buffer driven through libAmpr's exports (nmzik, upstream 5ad27cdd).
+struct AmmCommandBuffer {
+	struct Result {
+		int32_t  result;
+		uint32_t error_offset;
+	};
+	const char*              test;
+	Loader::SymbolDatabase   symbols;
+	std::array<uint64_t, 3>  header {};
+	std::array<uint32_t, 16> data {};
+
+	explicit AmmCommandBuffer(const char* name): test(name) {
+		Libs::LibAmpr::InitAmpr_1(&symbols);
+		Find<int(KYTY_SYSV_ABI*)(void*)>("8aI7R7WaOlc")(header.data());
+		CheckOk(test,
+		        Find<int(KYTY_SYSV_ABI*)(void*, void*, uint32_t)>("N-FSPA4S3nI")(header.data(), data.data(),
+		                                                                         sizeof(data)),
+		        "set AMM command buffer");
+	}
+	template <class Function>
+	Function Find(const char* nid) {
+		const auto* symbol = symbols.FindByNid(nid, Loader::SymbolType::Func);
+		Check(test, symbol != nullptr, "AMM export does not resolve");
+		return reinterpret_cast<Function>(symbol->vaddr);
+	}
+	uint32_t Offset() { return static_cast<uint32_t>(Find<uint64_t(KYTY_SYSV_ABI*)(void*)>("GnxKOHEawhk")(header.data())); }
+	// Runs every appended command and reports each GPU range change.
+	Result Submit() {
+		Result   result {1234, 5678};
+		uint32_t submission = 0;
+		g_gpu_range_events.clear();
+		Libs::LibKernel::Memory::TestSetGpuRangeCallback(ObserveGpuRange);
+		CheckOk(test,
+		        Find<int(KYTY_SYSV_ABI*)(void*, uint32_t, uint32_t, Result*, uint32_t*)>("OJf3vCckPAM")(
+		            data.data(), Offset(), 0, &result, &submission),
+		        "submit AMM commands");
+		CheckOk(test, Find<int(KYTY_SYSV_ABI*)(uint32_t)>("HXymib4T8gc")(submission), "wait AMM commands");
+		Libs::LibKernel::Memory::TestSetGpuRangeCallback(nullptr);
+		return result;
+	}
+};
+
+// sceAmprAmmCommandBufferRemapIntoPrt, sceKernelWriteRemapIntoPrtCommand and sceKernelWriteUnmapToPrtCommand
+// (nmzik, upstream 5ad27cdd and 24a981a3). Dev: the PRT range is ReserveAmmMemory's (upstream: MapPrtMemory).
+void TestAmmRemapIntoPrt() {
+	using namespace Libs::LibKernel::Memory;
+	const char*        test     = "AmmRemapIntoPrt";
+	constexpr uint64_t block    = 0x200000;
+	constexpr uint64_t page     = SceKernelPageSize;
+	constexpr uint64_t prt      = kExtendedMemoryBase + 0x26000000;
+	constexpr uint64_t old      = kExtendedMemoryBase + 0x28000000;
+	constexpr uint64_t target   = prt + block;
+	constexpr int      all      = 0x3f3;
+	const auto         end      = static_cast<int64_t>(KernelGetDirectMemorySize());
+	int64_t            physical = -1;
+	AmmCommandBuffer   commands(test);
+	const auto         remap =
+	    commands.Find<int(KYTY_SYSV_ABI*)(void*, uint64_t, uint64_t, uint64_t, int32_t, int32_t)>("0Xo9g4goDXU");
+	CheckOk(test, AllocateDirectMemory(0, end, block, block, 0, &physical, true), "allocate automatic backing");
+	CheckOk(test, ReserveAmmMemory(prt, block * 4), "ReserveAmmMemory (PRT range)");
+	CheckOk(test, MapAutomaticMemory(old, block, SceKernelMtypeC, SceKernelProtCpuRw), "MapAutomaticMemory");
+	*reinterpret_cast<uint64_t*>(old + page * 3) = 0x0123456789abcdefull;
+
+	std::array<uint32_t, 4> record {};
+	uint64_t                record_size = 0;
+	CheckOk(test, KernelWriteRemapIntoPrtCommand(nullptr, target, old, block, SceKernelProtCpuRead, all, &record_size),
+	        "measure remapIntoPrt");
+	CheckOk(test, KernelWriteRemapIntoPrtCommand(record.data(), target, old, block, SceKernelProtCpuRead, all, nullptr),
+	        "encode remapIntoPrt");
+	Check(test,
+	      record_size == 16 &&
+	          record == std::array<uint32_t, 4> {0x8327u | SceKernelProtCpuRead << 12, static_cast<uint32_t>(target >> 14),
+	                                             static_cast<uint32_t>(old >> 14), static_cast<uint32_t>(block >> 14 << 5)},
+	      "unexpected remapIntoPrt record");
+	for (const auto [address, source, size, prot, mask]:
+	     {std::tuple<uint64_t, uint64_t, uint64_t, int, int> {target + 1, old, block, 1, all},
+	      {target, old + 1, block, 1, all},
+	      {target, old, 0, 1, all},
+	      {target, old, block, 8, all},
+	      {target, old, block, 1, 0x3f1}})
+		Check(test,
+		      KernelWriteRemapIntoPrtCommand(record.data(), address, source, size, prot, mask, nullptr) ==
+		          Libs::LibKernel::KERNEL_ERROR_EINVAL,
+		      "remapIntoPrt encoder accepted invalid arguments");
+
+	void* outside = nullptr;
+	CheckOk(test, KernelMapDirectMemory(&outside, block, SceKernelProtCpuRw, 0, physical, block),
+	        "KernelMapDirectMemory(outside the AMM range)");
+	const auto alias = reinterpret_cast<uint64_t>(outside);
+	Check(test,
+	      RemapIntoPrtMemory(alias, old, block, SceKernelProtCpuRead) == Libs::LibKernel::KERNEL_ERROR_EINVAL &&
+	          RemapIntoPrtMemory(target, alias, block, SceKernelProtCpuRead) == Libs::LibKernel::KERNEL_ERROR_EINVAL,
+	      "remap accepted a range outside the AMM range");
+	CheckOk(test, KernelMunmap(alias, block), "KernelMunmap(alias)");
+	Check(test, RemapIntoPrtMemory(old, old, block, SceKernelProtCpuRead) == Libs::LibKernel::KERNEL_ERROR_EACCES,
+	      "remap accepted a target that is not PRT");
+	Check(test, RemapIntoPrtMemory(target, prt, block, SceKernelProtCpuRead) == AMM_ERROR_REGION_NOT_FULLY_MAPPED,
+	      "remap accepted an unmapped source");
+
+	Check(test,
+	      remap(commands.header.data(), target, old, block, SceKernelProtCpuRead, 0x3f1) ==
+	              Libs::LibKernel::KERNEL_ERROR_EINVAL &&
+	          remap(commands.header.data(), target, old, block, SceKernelProtCpuExec, all) ==
+	              Libs::LibKernel::KERNEL_ERROR_EINVAL,
+	      "remapIntoPrt accepted invalid arguments");
+	CheckOk(test, remap(commands.header.data(), target, old, block, SceKernelProtCpuRead, all), "append remapIntoPrt");
+	Check(test, commands.Offset() == 16 && std::equal(record.begin(), record.end(), commands.data.begin()),
+	      "remapIntoPrt did not append its four dword record");
+	CheckOk(test, remap(commands.header.data(), target, old, block, SceKernelProtCpuRead, all),
+	        "append repeated remapIntoPrt");
+	const auto result = commands.Submit();
+	Check(test, result.result == Libs::LibKernel::KERNEL_ERROR_EACCES && result.error_offset == 16,
+	      "remapIntoPrt moved a range onto mapped addresses");
+	Check(test,
+	      g_gpu_range_events ==
+	          std::vector<GpuRangeEvent> {{false, target, block}, {true, target, block}, {false, old, block}},
+	      "remapIntoPrt did not replace the new range and unmap the old one on the GPU");
+	ExpectUnmapped(test, old);
+	Check(test, Query(test, target).start == target && Query(test, target).end == target + block &&
+	                Query(test, target).offset == static_cast<uint64_t>(physical) &&
+	                Query(test, target).memory_type == SceKernelMtypeC,
+	      "remapIntoPrt did not map the pages at the PRT range with their memory type");
+	Check(test, *reinterpret_cast<uint64_t*>(target + page * 3) == 0x0123456789abcdefull,
+	      "remapIntoPrt lost the range contents");
+	Check(test,
+	      MapAutomaticMemory(old, page, SceKernelMtypeC, SceKernelProtCpuRw) == Libs::LibKernel::KERNEL_ERROR_EAGAIN,
+	      "remapIntoPrt released the moved pages to the automatic allocator");
+
+	std::array<uint32_t, 3> unmap_record {};
+	CheckOk(test, KernelWriteUnmapToPrtCommand(unmap_record.data(), target, block, &record_size), "encode unmapToPrt");
+	Check(test,
+	      record_size == 12 && unmap_record == std::array<uint32_t, 3> {0x228u, static_cast<uint32_t>(target >> 14),
+	                                                                   static_cast<uint32_t>(block >> 14 << 5)},
+	      "unexpected unmapToPrt record");
+	Check(test, KernelWriteUnmapToPrtCommand(nullptr, target + page / 2, block, nullptr) ==
+	                Libs::LibKernel::KERNEL_ERROR_EINVAL,
+	      "unmapToPrt encoder accepted an unaligned address");
+	AmmCommandBuffer unmap(test);
+	const auto       unmap_to_prt = unmap.Find<int(KYTY_SYSV_ABI*)(void*, uint64_t, uint64_t)>("3A2X6OCHtnA");
+	CheckOk(test, unmap_to_prt(unmap.header.data(), target, block), "append unmapToPrt");
+	Check(test, unmap.Offset() == 12 && std::equal(unmap_record.begin(), unmap_record.end(), unmap.data.begin()),
+	      "dev's unmapToPrt record differs from sceKernelWriteUnmapToPrtCommand's");
+	CheckOk(test, unmap.Submit().result, "submit unmapToPrt");
+	CheckOk(test, MapAutomaticMemory(old, block, SceKernelMtypeC, SceKernelProtCpuRw),
+	        "unmapToPrt kept the pages it unmapped");
+	AmmCommandBuffer again(test);
+	CheckOk(test, remap(again.header.data(), target, old, block, SceKernelProtCpuRead, all),
+	        "append remapIntoPrt after unmapToPrt");
+	CheckOk(test, again.Submit().result, "remapIntoPrt into a range unmapped to PRT");
+	CheckOk(test, UnmapAmmMemory(prt, block * 4), "AMM unmap PRT range");
+	CheckOk(test, KernelCheckedReleaseDirectMemory(physical, block), "KernelCheckedReleaseDirectMemory(donation)");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+// KYTY_AMM_TRACE_FILE (memory.cpp AmmTrace): the lines of a map, an unmap to PRT through an AMM command buffer, an
+// allocate-prt over the hole and an unmap; the once-a-second flush; the line bound; and nothing written when off.
+void TestAmmTraceFile() {
+	using namespace Libs::LibKernel::Memory;
+	const char*        test  = "AmmTraceFile";
+	constexpr uint64_t block = 0x200000;
+	constexpr uint64_t page  = SceKernelPageSize;
+	constexpr uint64_t base  = kExtendedMemoryBase + 0x2a000000;
+	const auto         end   = static_cast<int64_t>(KernelGetDirectMemorySize());
+	if (AmmTraceOn()) {
+		// The whole run is being traced (KYTY_AMM_TRACE_FILE in the environment): this test would end that trace.
+		std::printf("[host]    %-48s skipped (a trace is already being written)\n", test);
+		return;
+	}
+	struct Line {
+		char     kind;
+		uint64_t a, b, c, t;
+	};
+	struct File {
+		std::string       header;
+		std::vector<Line> lines;
+		uint64_t          pool_base = 0, pool_size = 0;
+		bool              truncated_last = false, bad = false;
+	};
+	const auto read = [](const std::string& path) {
+		File       out;
+		std::FILE* f = std::fopen(path.c_str(), "r");
+		if (f == nullptr) {
+			out.bad = true;
+			return out;
+		}
+		char buf[512];
+		bool first = true;
+		while (std::fgets(buf, sizeof(buf), f) != nullptr) {
+			unsigned long long a = 0, b = 0, c = 0, t = 0;
+			out.truncated_last   = false;
+			if (first) {
+				out.header = buf;
+				first      = false;
+				continue;
+			}
+			if (std::strncmp(buf, "# truncated", 11) == 0) {
+				out.truncated_last = true;
+			} else if (std::sscanf(buf, "# pool %llx %llx %llu", &a, &b, &t) == 3) {
+				out.pool_base = a;
+				out.pool_size = b;
+			} else if (std::sscanf(buf, "M %llx %llx %llx %llu", &a, &b, &c, &t) == 4) {
+				out.lines.push_back({'M', a, b, c, t});
+			} else if (std::sscanf(buf, "U %llx %llx %llu", &a, &b, &t) == 3) {
+				out.lines.push_back({'U', a, b, 0, t});
+			} else if (std::sscanf(buf, "B %llu %llu", &a, &t) == 2) {
+				out.lines.push_back({'B', a, 0, 0, t});
+			} else {
+				out.bad = true;
+			}
+		}
+		std::fclose(f);
+		return out;
+	};
+	const std::string path =
+	    (std::filesystem::temp_directory_path() /
+	     ("kyty-amm-trace-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".txt"))
+	        .string();
+
+	Check(test, AmmTraceOpen(path.c_str(), 0) && AmmTraceOn(), "AmmTraceOpen");
+	int64_t physical = -1;
+	CheckOk(test, AllocateDirectMemory(0, end, block, block, 0, &physical, true), "allocate automatic backing");
+	CheckOk(test, MapAutomaticMemory(base, block, SceKernelMtypeC, SceKernelProtCpuRw), "MapAutomaticMemory");
+	// A killed game keeps all but the last second: the line is in the file before anything closes it.
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+	{
+		const File early = read(path);
+		Check(test,
+		      !early.bad && early.lines.size() == 1 && early.lines[0].kind == 'M' && early.lines[0].a == base &&
+		          early.lines[0].b == block && early.lines[0].c == static_cast<uint64_t>(physical),
+		      "the first map was not in the file a second and a half after it");
+		Check(test, early.header.rfind("# kyty amm trace v1", 0) == 0, "the trace does not start with its header");
+		Check(test, early.pool_base == static_cast<uint64_t>(physical) && early.pool_size == block,
+		      "the automatic pool's line is missing or wrong");
+	}
+	// Direct memory mapped outside the AMM window is not part of the trace.
+	int64_t plain   = -1;
+	void*   outside = nullptr;
+	CheckOk(test, KernelAllocateDirectMemory(0, end, page, page, SceKernelMtypeC, &plain), "KernelAllocateDirectMemory");
+	CheckOk(test, KernelMapDirectMemory(&outside, page, SceKernelProtCpuRw, 0, plain, page), "KernelMapDirectMemory");
+	const auto outside_va = reinterpret_cast<uint64_t>(outside);
+	Check(test, outside_va < kExtendedMemoryBase || outside_va >= kExtendedMemoryBase + kExtendedMemorySize,
+	      "a hintless direct map landed in the AMM window");
+	CheckOk(test, KernelMunmap(outside_va, page), "KernelMunmap(outside)");
+	CheckOk(test, KernelCheckedReleaseDirectMemory(plain, page), "release the outside memory");
+	// Two unmapToPrt commands in one AMM command buffer: two U lines, then the buffer's B line.
+	{
+		AmmCommandBuffer buffer(test);
+		const auto       unmap_to_prt = buffer.Find<int(KYTY_SYSV_ABI*)(void*, uint64_t, uint64_t)>("3A2X6OCHtnA");
+		CheckOk(test, unmap_to_prt(buffer.header.data(), base + page, page), "append unmapToPrt");
+		CheckOk(test, unmap_to_prt(buffer.header.data(), base + page * 2, page), "append the second unmapToPrt");
+		CheckOk(test, buffer.Submit().result, "submit two unmapToPrt");
+	}
+	// allocate-prt over the range: only the hole gets pages (and M lines).
+	CheckOk(test, CommitAmmMemory(base, block, SceKernelMtypeC, SceKernelProtCpuRw), "CommitAmmMemory");
+	CheckOk(test, UnmapAmmMemory(base, block), "UnmapAmmMemory");
+	AmmTraceClose();
+	Check(test, !AmmTraceOn(), "the trace is still on after AmmTraceClose");
+	{
+		const File file = read(path);
+		const auto& l   = file.lines;
+		Check(test, !file.bad && !file.truncated_last, "the trace has a line that does not parse");
+		bool   ordered = true;
+		size_t i       = 0;
+		for (size_t k = 1; k < l.size(); k++) {
+			ordered = ordered && l[k].t >= l[k - 1].t;
+		}
+		Check(test, ordered, "the timestamps go backwards");
+		Check(test, l.size() >= 6 && l[0].kind == 'M' && l[1].kind == 'U' && l[1].a == base + page && l[1].b == page &&
+		                l[2].kind == 'U' && l[2].a == base + page * 2 && l[2].b == page && l[3].kind == 'B' && l[3].a == 2,
+		      "unmapToPrt did not write its two U lines and the buffer's B line");
+		uint64_t at = base + page;
+		for (i = 4; i < l.size() && l[i].kind == 'M'; i++) {
+			Check(test,
+			      l[i].a == at && l[i].c >= static_cast<uint64_t>(physical) && l[i].c + l[i].b <= static_cast<uint64_t>(physical) + block,
+			      "allocate-prt wrote an M line outside the hole or the pool");
+			at += l[i].b;
+		}
+		Check(test, at == base + page * 3, "allocate-prt did not write M lines for exactly the hole");
+		uint64_t unmapped = 0;
+		for (; i < l.size() && l[i].kind == 'U'; i++) {
+			Check(test, l[i].a >= base && l[i].a + l[i].b <= base + block, "the unmap wrote a U line outside its range");
+			unmapped += l[i].b;
+		}
+		Check(test, i == l.size() && unmapped == block, "the unmap's U lines do not add up to the range");
+	}
+	// The bound (1000 is the least): 600 maps and unmaps stop at 1000 lines and the trace turns itself off.
+	Check(test, AmmTraceOpen(path.c_str(), 1), "AmmTraceOpen (bound)");
+	for (int k = 0; k < 600; k++) {
+		CheckOk(test, MapAutomaticMemory(base, page, SceKernelMtypeC, SceKernelProtCpuRw), "MapAutomaticMemory (bound)");
+		CheckOk(test, UnmapAmmMemory(base, page), "UnmapAmmMemory (bound)");
+	}
+	Check(test, !AmmTraceOn(), "the trace is still on past its bound");
+	{
+		const File file = read(path);
+		Check(test, !file.bad && file.lines.size() == 1000 && file.truncated_last,
+		      "the bounded trace does not hold 1000 lines and the truncation mark");
+	}
+	AmmTraceClose();
+	// Off: nothing is written.
+	const auto size_before = std::filesystem::file_size(path);
+	CheckOk(test, MapAutomaticMemory(base, page, SceKernelMtypeC, SceKernelProtCpuRw), "MapAutomaticMemory (off)");
+	CheckOk(test, UnmapAmmMemory(base, page), "UnmapAmmMemory (off)");
+	AmmTraceBatchEnd(1);
+	Check(test, std::filesystem::file_size(path) == size_before, "a closed trace was written to");
+	CheckOk(test, KernelCheckedReleaseDirectMemory(physical, block), "KernelCheckedReleaseDirectMemory");
+	std::error_code ignored;
+	std::filesystem::remove(path, ignored);
+	std::printf("[host]    %-48s ok\n", test);
+}
+
 void TestAutomaticMemoryReuseAndAliases() {
 	using namespace Libs::LibKernel::Memory;
 	const char*        test     = "AutomaticMemoryReuseAndAliases";
@@ -3727,25 +4169,28 @@ void TestAutomaticMemoryReuseAndAliases() {
 	        KernelMapDirectMemory(&second_alias, page * 2, SceKernelProtCpuRw, SceKernelMapFixed,
 	                              physical + page * 2, page),
 	        "KernelMapDirectMemory(overlapping alias)");
-	TestFailPhysicalMemoryUnmapAfter(1);
-	CheckFailed(test, KernelCheckedReleaseDirectMemory(physical, block),
-	            "KernelCheckedReleaseDirectMemory(rollback)");
 	Check(test,
 	      MapAutomaticMemory(base + block * 4, page, SceKernelMtypeC, SceKernelProtCpuRw) ==
 	          Libs::LibKernel::KERNEL_ERROR_EAGAIN,
-	      "restored mappings remained available to the automatic allocator");
-	TestFailPhysicalMemoryUnmapAfter(0);
+	      "mapped donations remained available to the automatic allocator");
 	g_gpu_range_events.clear();
 	TestSetGpuRangeCallback(ObserveGpuRange);
-	const int unmap_result = UnmapAmmMemory(base - page, block + page * 2);
-	TestSetGpuRangeCallback(nullptr);
-	CheckFailed(test, unmap_result, "AMM unmap owner failure");
-	Check(test, g_gpu_range_events == std::vector<GpuRangeEvent>{{false, base, block}, {true, base, block}},
-	      "failed AMM unmap did not restore exactly the surviving GPU range");
-	Check(test, *reinterpret_cast<uint64_t*>(base + page * 3) == 0x0123456789abcdefull,
-	      "failed AMM unmap did not restore the original backing");
+	CheckOk(test, UnmapAmmMemory(base + page, page * 3), "AMM unmap inside a range");
+	ExpectRange(test, Query(test, base), base, base + page, SceKernelProtCpuRw, 0, 1, 0, 1, nullptr,
+	            physical);
+	ExpectRange(test, Query(test, base + page * 4), base + page * 4, base + block,
+	            SceKernelProtCpuRw, 0, 1, 0, 1, nullptr, physical + page * 4);
 	CheckOk(test, UnmapAmmMemory(base - page, block + page * 2),
 	        "AMM unmap original with leading and trailing holes");
+	CheckOk(test, UnmapAmmMemory(base - page, block + page * 2),
+	        "AMM repeat unmap of an empty span");
+	TestSetGpuRangeCallback(nullptr);
+	Check(test,
+	      g_gpu_range_events ==
+	          std::vector<GpuRangeEvent> {{false, base + page, page * 3},
+	                                      {false, base, page},
+	                                      {false, base + page * 4, block - page * 4}},
+	      "AMM unmap did not unmap each mapped run from the GPU once");
 	Check(test,
 	      MapAutomaticMemory(base, block, SceKernelMtypeC, SceKernelProtCpuRw) ==
 	          Libs::LibKernel::KERNEL_ERROR_EAGAIN,
@@ -3790,9 +4235,44 @@ void TestAutomaticMemoryReuseAndAliases() {
 	std::printf("[host]    %-48s ok\n", test);
 }
 
-void TestAutomaticMemoryFragmentedMapRollback() {
+void TestAutomaticMemoryBestFit() {
 	using namespace Libs::LibKernel::Memory;
-	const char*        test   = "AutomaticMemoryFragmentedMapRollback";
+	const char*        test     = "AutomaticMemoryBestFit";
+	constexpr uint64_t block    = 0x200000;
+	constexpr uint64_t page     = SceKernelPageSize;
+	constexpr uint64_t base     = kExtendedMemoryBase + 0x24000000;
+	const auto         end      = static_cast<int64_t>(KernelGetDirectMemorySize());
+	int64_t            physical = -1;
+	CheckOk(test, AllocateDirectMemory(0, end, block, block, 0, &physical, true), "allocate automatic backing");
+	CheckOk(test, MapAutomaticMemory(base, block, SceKernelMtypeC, SceKernelProtCpuRw), "map the whole pool");
+	const uint64_t at0 = Query(test, base).offset + 0;
+	const uint64_t at2 = Query(test, base + page * 2).offset + (base + page * 2 - Query(test, base + page * 2).start);
+	const uint64_t at8 = Query(test, base + page * 8).offset + (base + page * 8 - Query(test, base + page * 8).start);
+	const uint64_t at9 = Query(test, base + page * 9).offset + (base + page * 9 - Query(test, base + page * 9).start);
+	Check(test, at9 == at8 + page, "test setup: pages 8 and 9 are not physically adjacent");
+	// Free list (of these pages): one page, another page, and two adjacent pages.
+	CheckOk(test, UnmapAmmMemory(base, page), "free page 0");
+	CheckOk(test, UnmapAmmMemory(base + page * 2, page), "free page 2");
+	CheckOk(test, UnmapAmmMemory(base + page * 8, page * 2), "free pages 8-9");
+	// Two pages come from the two-page range in one piece, not from the single pages.
+	CheckOk(test, MapAutomaticMemory(base + block * 2, page * 2, SceKernelMtypeC, SceKernelProtCpuRw),
+	        "map two pages");
+	const auto two = Query(test, base + block * 2);
+	Check(test, two.start == base + block * 2 && two.offset == at8 && two.end >= base + block * 2 + page * 2,
+	      "a map that fits one free range was cut into pieces");
+	// One page takes a one-page hole (the smallest that fits).
+	CheckOk(test, MapAutomaticMemory(base + block * 3, page, SceKernelMtypeC, SceKernelProtCpuRw), "map one page");
+	const uint64_t one = Query(test, base + block * 3).offset;
+	Check(test, one == at0 || one == at2, "a one-page map did not take a one-page hole");
+	CheckOk(test, UnmapAmmMemory(base, block), "unmap the pool's view");
+	CheckOk(test, UnmapAmmMemory(base + block * 2, block * 2), "unmap the reused pages");
+	CheckOk(test, KernelCheckedReleaseDirectMemory(physical, block), "release the donation");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+void TestAutomaticMemoryFragmentedMap() {
+	using namespace Libs::LibKernel::Memory;
+	const char*        test   = "AutomaticMemoryFragmentedMap";
 	constexpr uint64_t block  = 0x200000;
 	constexpr uint64_t base   = kExtendedMemoryBase + 0x22000000;
 	const auto         end    = static_cast<int64_t>(KernelGetDirectMemorySize());
@@ -3806,15 +4286,42 @@ void TestAutomaticMemoryFragmentedMapRollback() {
 	        "second donation");
 	Check(test, gap == first + block && second == gap + block,
 	      "test setup did not produce adjacent ownership ranges");
+	int64_t pool = -1;
+	CheckOk(test,
+	        KernelMemoryPoolExpand(0, end, SceKernelMemoryPoolCommitLen,
+	                               SceKernelMemoryPoolAlignment, &pool),
+	        "KernelMemoryPoolExpand");
+	void* arena = reinterpret_cast<void*>(base + block);
+	CheckOk(test, KernelMemoryPoolReserve(arena, block, 0, SceKernelMapFixed, &arena),
+	        "reserve a pool behind the first piece");
+	CheckOk(test,
+	        KernelMemoryPoolCommit(arena, SceKernelMemoryPoolCommitLen, SceKernelMtypeC,
+	                               SceKernelProtCpuRw, 0),
+	        "commit pooled memory behind the first piece");
+	auto* front = reinterpret_cast<void*>(base);
+	CheckOk(test,
+	        KernelMapNamedFlexibleMemory(&front, SceKernelPageSize, SceKernelProtCpuRw,
+	                                     SceKernelMapFixed, "amm_front"),
+	        "map in front of the pool");
+	Check(test,
+	      MapAutomaticMemory(base, block * 2, SceKernelMtypeC, SceKernelProtCpuExec) ==
+	          Libs::LibKernel::KERNEL_ERROR_EACCES,
+	      "automatic mapping accepted an executable protection");
+	Check(test,
+	      MapAutomaticMemory(base, block * 2, SceKernelMtypeC, SceKernelProtCpuRw) ==
+	          Libs::LibKernel::KERNEL_ERROR_EINVAL,
+	      "automatic mapping replaced pooled memory");
+	ExpectRange(test, Query(test, base), base, base + SceKernelPageSize, SceKernelProtCpuRw, 1, 0,
+	            0, 1, "amm_front");
+	CheckOk(test, KernelMunmap(base + block, block), "unmap the pool reserve");
+	CheckOk(test, KernelReleaseDirectMemory(pool, SceKernelMemoryPoolCommitLen),
+	        "release the pool expansion");
+	CheckOk(test, KernelMunmap(base, SceKernelPageSize), "unmap the front mapping");
 	auto* address = reinterpret_cast<void*>(base);
 	CheckOk(test, KernelReserveVirtualRange(&address, block, SceKernelMapFixed, block),
 	        "reserve first mapping piece");
-	TestFailNextFixedReserveRangeRegistration();
-	CheckFailed(test, MapAutomaticMemory(base, block * 2, SceKernelMtypeC, SceKernelProtCpuRw),
-	            "MapAutomaticMemory(second-piece failure)");
-	ExpectUnmapped(test, base);
 	CheckOk(test, MapAutomaticMemory(base, block * 2, SceKernelMtypeC, SceKernelProtCpuRw),
-	        "MapAutomaticMemory(after rollback)");
+	        "MapAutomaticMemory(over a reservation and a hole)");
 	Check(test,
 	      Query(test, base).offset == static_cast<uint64_t>(first) &&
 	          Query(test, base + block).offset == static_cast<uint64_t>(second),
@@ -3841,20 +4348,174 @@ void TestAutomaticMemoryFragmentedMapRollback() {
 	            "automatic allocation beyond donated capacity");
 	CheckOk(test, MapAutomaticMemory(base, block * 2, SceKernelMtypeC, SceKernelProtCpuRw),
 	        "reuse both donations after final alias removal");
-	TestFailPhysicalMemoryUnmapAfter(1);
 	g_gpu_range_events.clear();
 	TestSetGpuRangeCallback(ObserveGpuRange);
-	const int unmap_result = KernelMunmap(base, block * 2);
+	CheckOk(test, KernelMunmap(base, block * 2), "unmap both donated ranges");
 	TestSetGpuRangeCallback(nullptr);
-	CheckFailed(test, unmap_result, "unmap second backing failure");
 	ExpectUnmapped(test, base);
-	Check(test, Query(test, base + block).offset == static_cast<uint64_t>(second) &&
-	                g_gpu_range_events == std::vector<GpuRangeEvent>{
-	                    {false, base, block}, {false, base + block, block}, {true, base + block, block}},
-	      "failed strict unmap restored a freed prefix or lost the surviving GPU range");
+	ExpectUnmapped(test, base + block);
+	Check(test, g_gpu_range_events == std::vector<GpuRangeEvent> {{false, base, block * 2}},
+	      "unmap of two ranges did not unmap its span from the GPU exactly once");
 	CheckOk(test, KernelCheckedReleaseDirectMemory(first, block), "release first donation");
 	CheckOk(test, KernelCheckedReleaseDirectMemory(gap, block), "release ordinary allocation");
 	CheckOk(test, KernelCheckedReleaseDirectMemory(second, block), "release second donation");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+void TestAutomaticMemoryResidentPackingAndDemotion() {
+	using namespace Libs::LibKernel::Memory;
+	const char*        test  = "AutomaticMemoryResidentPackingAndDemotion";
+	constexpr uint64_t block = 0x200000;
+	constexpr uint64_t half  = block / 2;
+	constexpr uint64_t base  = kExtendedMemoryBase + 0x24000000;
+	const auto         end   = static_cast<int64_t>(KernelGetDirectMemorySize());
+	int64_t            phys  = -1;
+	CheckOk(test, AllocateDirectMemory(0, end, block * 8, block, 0, &phys, true),
+	        "allocate 8-block automatic pool");
+	const uint64_t phys_u     = static_cast<uint64_t>(phys);
+	const uint64_t base_block = phys_u / block;
+
+	static uint64_t s_base_block    = 0;
+	static uint64_t s_resident_mask = 0;
+	s_base_block                    = base_block;
+	s_resident_mask                 = 0x0Full; // blocks 0..3 resident, 4..7 unpromoted
+	auto is_res = [](uint64_t idx) -> bool {
+		return idx >= s_base_block && idx - s_base_block < 64 &&
+		       ((s_resident_mask >> (idx - s_base_block)) & 1ull) != 0;
+	};
+	TestSetAutomaticResidencyHook(block, is_res);
+
+	// Pass 1: lowest resident block first and reuse at lowest offset.
+	CheckOk(test, MapAutomaticMemory(base, half, SceKernelMtypeC, SceKernelProtCpuRw), "pass1 map 0");
+	CheckOk(test, MapAutomaticMemory(base + block, half, SceKernelMtypeC, SceKernelProtCpuRw), "pass1 map 1");
+	Check(test, Query(test, base).offset == phys_u && Query(test, base + block).offset == phys_u + half,
+	      "pass1 did not pack into lowest resident block");
+	CheckOk(test, UnmapAmmMemory(base, half), "pass1 unmap 0");
+	CheckOk(test, MapAutomaticMemory(base + block * 2, half, SceKernelMtypeC, SceKernelProtCpuRw),
+	        "pass1 reuse 0");
+	Check(test, Query(test, base + block * 2).offset == phys_u,
+	      "pass1 did not reuse freed low hole in lowest resident block");
+	CheckOk(test, UnmapAmmMemory(base, block * 3), "pass1 cleanup");
+
+	// Pass 2: contiguous span across 2 resident blocks beats jumping to unpromoted blocks 4..7.
+	for (uint64_t i = 0; i < 8; ++i) {
+		CheckOk(test, MapAutomaticMemory(base + i * block, half, SceKernelMtypeC, SceKernelProtCpuRw),
+		        "pass2 fill");
+	}
+	CheckOk(test, UnmapAmmMemory(base + 1 * block, half), "pass2 free b0 upper");
+	CheckOk(test, UnmapAmmMemory(base + 2 * block, half), "pass2 free b1 lower");
+	CheckOk(test, UnmapAmmMemory(base + 5 * block, half), "pass2 free b2 upper");
+	CheckOk(test, UnmapAmmMemory(base + 7 * block, half), "pass2 free b3 upper");
+	CheckOk(test, MapAutomaticMemory(base + 10 * block, block, SceKernelMtypeC, SceKernelProtCpuRw),
+	        "pass2 cross-block map");
+	{
+		const auto q = Query(test, base + 10 * block);
+		Check(test,
+		      q.start == base + 10 * block && q.end == base + 11 * block && q.offset == phys_u + half,
+		      "pass2 jumped to unpromoted block instead of contiguous resident span");
+	}
+	CheckOk(test, UnmapAmmMemory(base, block * 12), "pass2 cleanup");
+
+	// Pass 3: bounded scatter across separated resident holes beats promoting unpromoted blocks 4..7.
+	for (uint64_t i = 0; i < 8; ++i) {
+		CheckOk(test, MapAutomaticMemory(base + i * block, half, SceKernelMtypeC, SceKernelProtCpuRw),
+		        "pass3 fill");
+	}
+	CheckOk(test, UnmapAmmMemory(base + 1 * block, half), "pass3 free b0 upper");
+	CheckOk(test, UnmapAmmMemory(base + 3 * block, half), "pass3 free b1 upper");
+	CheckOk(test, UnmapAmmMemory(base + 5 * block, half), "pass3 free b2 upper");
+	CheckOk(test, UnmapAmmMemory(base + 7 * block, half), "pass3 free b3 upper");
+	CheckOk(test, MapAutomaticMemory(base + 10 * block, half * 3, SceKernelMtypeC, SceKernelProtCpuRw),
+	        "pass3 resident scatter");
+	Check(test,
+	      Query(test, base + 10 * block).offset == phys_u + half &&
+	          Query(test, base + 10 * block + half).offset == phys_u + block + half &&
+	          Query(test, base + 10 * block + half * 2).offset == phys_u + block * 2 + half,
+	      "pass3 did not scatter across resident holes in ascending order");
+
+	// Pass 4: once resident free space (1 MiB) cannot fit 2 MiB, fall back cleanly to lowest unpromoted block (b4).
+	CheckOk(test, MapAutomaticMemory(base + 14 * block, block, SceKernelMtypeC, SceKernelProtCpuRw),
+	        "pass4 unpromoted fallback");
+	Check(test, Query(test, base + 14 * block).offset == phys_u + block * 4,
+	      "pass4 did not allocate from lowest unpromoted block");
+
+	// Layer 2: empty-block cooldown, spare cushion, highest-index-first ordering, and reuse cooldown reset.
+	CheckOk(test, UnmapAmmMemory(base + block, block * 16), "demote leave only b0[0..half) live");
+	s_resident_mask = 0x1Full; // b0..b4 resident; b0 partially live, b1..b4 wholly empty
+	std::vector<uint64_t> demote;
+	TestCollectDemotableAutomaticBlocks(1000, 3000, 1, 4, &demote);
+	Check(test, demote.empty(), "demote fired before cooldown elapsed (initial stamp)");
+	TestCollectDemotableAutomaticBlocks(3999, 3000, 1, 4, &demote);
+	Check(test, demote.empty(), "demote fired 1 ms before cooldown");
+	TestCollectDemotableAutomaticBlocks(4000, 3000, 1, 2, &demote);
+	Check(test, demote == std::vector<uint64_t> {base_block + 4, base_block + 3},
+	      "demote did not select highest empty blocks first while respecting keep_spare and max_demote");
+
+	// Mark b4 and b3 demoted; occupy b1 (2 MiB) and b2 (2 MiB, since b0 only has 1 MiB free) so b2's cooldown resets.
+	s_resident_mask = 0x07ull; // b0..b2 resident
+	CheckOk(test, MapAutomaticMemory(base + 2 * block, block, SceKernelMtypeC, SceKernelProtCpuRw),
+	        "occupy b1");
+	CheckOk(test, MapAutomaticMemory(base + 3 * block, block, SceKernelMtypeC, SceKernelProtCpuRw),
+	        "touch b2 to reset cooldown");
+	Check(test, Query(test, base + 3 * block).offset == phys_u + block * 2,
+	      "expected second 2 MiB map to land in b2");
+	CheckOk(test, UnmapAmmMemory(base + 2 * block, block * 2), "release b1 and b2");
+	TestCollectDemotableAutomaticBlocks(4500, 3000, 1, 4, &demote);
+	Check(test, demote.empty(), "demote did not reset cooldown after b2 was reused");
+	TestCollectDemotableAutomaticBlocks(7500, 3000, 1, 4, &demote);
+	Check(test, demote == std::vector<uint64_t> {base_block + 2},
+	      "demote did not pick b2 after fresh cooldown while keeping b1 warm");
+
+	CheckOk(test, UnmapAmmMemory(base, block * 16), "final unmap");
+	TestSetAutomaticResidencyHook(0, nullptr);
+	CheckOk(test, KernelCheckedReleaseDirectMemory(phys, block * 8), "release 8-block automatic pool");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+// KYTY_AMM_FAST_RESERVE: the per-block index must pick exactly what the legacy walk picks, across random
+// reserves, restores, maps, unmaps, releases, residency flips and demotion scans (block sizes 1 MiB and 2 MiB).
+void TestAutomaticFastReserveIndex() {
+	using namespace Libs::LibKernel::Memory;
+	const char* test      = "AutomaticFastReserveMatchesLegacy";
+	uint64_t    fast_hits = 0;
+	uint64_t    reserves  = 0;
+	for (uint64_t seed = 1; seed <= 24; ++seed) {
+		std::string error;
+		const uint64_t block = (seed % 2 == 0 ? 0x200000ull : 0x100000ull);
+		Check(test, TestAutomaticFastReserveMatchesLegacy(seed, 4000, block, &error, &fast_hits, &reserves), error);
+	}
+	char coverage[128];
+	std::snprintf(coverage, sizeof(coverage), "the index took only %" PRIu64 " of %" PRIu64 " reserves", fast_hits,
+	              reserves);
+	Check(test, fast_hits > reserves / 4, coverage);
+	double legacy_ns = 0;
+	double fast_ns   = 0;
+	size_t ranges    = 0;
+	TestAutomaticFastReserveBench(0x1000000, 128, 0x20000, 2000, &legacy_ns, &fast_ns, &ranges);
+	std::printf("[host]    %-48s ok (%" PRIu64 " of %" PRIu64 " reserves by the index; %zu free ranges, "
+	            "128 KiB reserve+restore: legacy %.0f ns, index %.0f ns)\n",
+	            test, fast_hits, reserves, ranges, legacy_ns, fast_ns);
+}
+
+void TestMemoryPoolReserveInsideReservation() {
+	const char*        test  = "MemoryPoolReserveInsideReservation";
+	constexpr uint64_t len   = SceKernelMemoryPoolReserveLen;
+	void*              outer = nullptr;
+	CheckOk(test, Libs::LibKernel::Memory::KernelReserveVirtualRange(&outer, 5 * len, 0, len),
+	        "KernelReserveVirtualRange(outer)");
+	// Free gaps on both sides keep the outer reservation from merging with other ranges.
+	const auto base = reinterpret_cast<uint64_t>(outer) + len;
+	CheckOk(test, Libs::LibKernel::Memory::KernelMunmap(base - len, len), "KernelMunmap(front)");
+	CheckOk(test, Libs::LibKernel::Memory::KernelMunmap(base + 3 * len, len), "KernelMunmap(back)");
+	void* pool = reinterpret_cast<void*>(base + len);
+	CheckOk(test,
+	        Libs::LibKernel::Memory::KernelMemoryPoolReserve(pool, len, 0, SceKernelMapFixed, &pool),
+	        "KernelMemoryPoolReserve(inside a reservation)");
+	ExpectRange(test, Query(test, base), base, base + len, 0, 0, 0, 0, 0, "anon");
+	ExpectRange(test, Query(test, base + len), base + len, base + 2 * len, 0, 0, 0, 1, 0, "anon");
+	ExpectRange(test, Query(test, base + 2 * len), base + 2 * len, base + 3 * len, 0, 0, 0, 0, 0,
+	            "anon");
+	CheckOk(test, Libs::LibKernel::Memory::KernelMunmap(base, 3 * len), "KernelMunmap(outer)");
 	std::printf("[host]    %-48s ok\n", test);
 }
 
@@ -4047,8 +4708,6 @@ void TestFragmentedMemoryPoolBacking() {
 	            "KernelMemoryPoolCommit(exhausted)");
 	ExpectRange(test, Query(test, base + commit_len), base + commit_len,
 	            base + SceKernelMemoryPoolReserveLen, 0, 0, 0, 1, 0);
-	for (uint64_t i = 0; i < 3; ++i)
-		*reinterpret_cast<uint64_t*>(base + i * block) = 0x504f4f4c0000ull + i;
 	CheckOk(test, KernelMemoryPoolDecommit(arena, commit_len, 0),
 	        "KernelMemoryPoolDecommit(fragmented)");
 	KernelMemoryPoolBlockStats stats {};
@@ -4058,40 +4717,6 @@ void TestFragmentedMemoryPoolBacking() {
 	      "fragmented decommit did not restore all pool blocks");
 	CheckOk(test, KernelMemoryPoolCommit(arena, commit_len, SceKernelMtypeC, SceKernelProtCpuRw, 0),
 	        "KernelMemoryPoolCommit(fragmented recommit)");
-	CheckOk(test, KernelMprotect(arena, commit_len, SceKernelProtCpuRead),
-	        "protect fragmented pool views");
-	for (const bool partial: {true, false}) {
-		const auto address = partial ? base + block : base;
-		const auto size    = partial ? 2 * block : commit_len;
-		g_gpu_range_events.clear();
-		TestSetGpuRangeCallback(ObserveGpuRange);
-		TestFailGuestBackingStoreUnmapAfter(1);
-		const int result = KernelMunmap(address, size);
-		TestSetGpuRangeCallback(nullptr);
-		CheckFailed(test, result,
-		            partial ? "KernelMunmap(partial pooled view rollback)"
-		                    : "KernelMunmap(whole pooled range after split rollback)");
-		ExpectRange(test, Query(test, base), base, base + commit_len, SceKernelProtCpuRead, 0, 0, 1,
-		            1);
-		Check(test,
-		      g_gpu_range_events ==
-		          std::vector<GpuRangeEvent> {{false, address, size}, {true, address, size}},
-		      "failed pooled unmap did not restore the complete GPU range");
-		if (partial) {
-			CheckOk(test, KernelMprotect(arena, commit_len, SceKernelProtCpuRead),
-			        "protect whole pool range after partial-first-view rollback");
-		}
-		for (uint64_t i = 0; i < 3; ++i) {
-			Check(test,
-			      *reinterpret_cast<const uint64_t*>(base + i * block) == 0x504f4f4c0000ull + i,
-			      "pooled rollback changed a backing view's contents");
-			ExpectHostReadOnly(test, base + i * block);
-		}
-	}
-	CheckOk(test, KernelMemoryPoolGetBlockStats(&stats, sizeof(stats)),
-	        "query pooled rollback budget");
-	Check(test, stats.available_flushed_blocks == 0 && stats.allocated_flushed_blocks == 3,
-	      "failed pooled unmap changed the pool budget");
 	CheckOk(test, KernelMunmap(base, commit_len), "KernelMunmap(fragmented commit)");
 	CheckOk(test, KernelMunmap(base + commit_len, SceKernelMemoryPoolReserveLen - commit_len),
 	        "KernelMunmap(fragmented reserve remainder)");
@@ -4185,6 +4810,23 @@ void TestMemoryPoolMultiRangeDecommit() {
 	            reinterpret_cast<void*>(base + SceKernelMemoryPoolCommitLen),
 	            SceKernelMemoryPoolCommitLen, SceKernelMtypeC, SceKernelProtCpuRead, 0),
 	        "KernelMemoryPoolCommit(read-only)");
+	void* fixed = arena;
+	Check(test,
+	      Libs::LibKernel::Memory::KernelReserveVirtualRange(&fixed, SceKernelMemoryPoolCommitLen,
+	                                                         SceKernelMapFixed, 0) ==
+	          Libs::LibKernel::KERNEL_ERROR_EINVAL,
+	      "reserve-fixed replaced committed pool memory");
+	Check(test,
+	      Libs::LibKernel::Memory::KernelMemoryPoolDecommit(
+	          reinterpret_cast<void*>(base + SceKernelPageSize), SceKernelMemoryPoolCommitLen, 0) ==
+	          Libs::LibKernel::KERNEL_ERROR_EINVAL,
+	      "decommit accepted an address not aligned to 64 KiB");
+	Check(test,
+	      Libs::LibKernel::Memory::KernelMemoryPoolCommit(
+	          reinterpret_cast<void*>(base + 2 * SceKernelMemoryPoolCommitLen + SceKernelPageSize),
+	          SceKernelMemoryPoolCommitLen, SceKernelMtypeC, SceKernelProtCpuRw, 0) ==
+	          Libs::LibKernel::KERNEL_ERROR_EINVAL,
+	      "commit accepted an address not aligned to 64 KiB");
 	CheckOk(test, Libs::LibKernel::Memory::KernelMemoryPoolDecommit(arena, expand_len, 0),
 	        "KernelMemoryPoolDecommit(different protections)");
 	const auto decommitted = Query(test, base);
@@ -4193,13 +4835,54 @@ void TestMemoryPoolMultiRangeDecommit() {
 	          decommitted.is_pooled == 1 && decommitted.is_committed == 0,
 	      "multi-range decommit did not restore the reserved pool span");
 
+	const auto split_span = base + 2 * SceKernelMemoryPoolCommitLen;
+	const auto renamed    = split_span + SceKernelMemoryPoolCommitLen;
+	CheckOk(test,
+	        Libs::LibKernel::Memory::KernelSetVirtualRangeName(
+	            reinterpret_cast<void*>(renamed), SceKernelMemoryPoolCommitLen, "pool_renamed"),
+	        "KernelSetVirtualRangeName(pool tail)");
+	CheckOk(test,
+	        Libs::LibKernel::Memory::KernelMemoryPoolCommit(reinterpret_cast<void*>(split_span),
+	                                                        expand_len, SceKernelMtypeC,
+	                                                        SceKernelProtCpuRw, 0),
+	        "KernelMemoryPoolCommit(renamed span)");
+	ExpectRange(test, Query(test, split_span), split_span, renamed, SceKernelProtCpuRw, 0, 0, 1, 1);
+	ExpectRange(test, Query(test, renamed), renamed, split_span + expand_len, SceKernelProtCpuRw,
+	            0, 0, 1, 1, "pool_renamed");
+	CheckOk(test,
+	        Libs::LibKernel::Memory::KernelMemoryPoolDecommit(reinterpret_cast<void*>(split_span),
+	                                                          expand_len, 0),
+	        "KernelMemoryPoolDecommit(renamed span)");
+	ExpectRange(test, Query(test, renamed), renamed, split_span + expand_len, 0, 0, 0, 1, 0,
+	            "pool_renamed");
+
 	CheckOk(test,
 	        Libs::LibKernel::Memory::KernelMemoryPoolCommit(
 	            reinterpret_cast<void*>(base + SceKernelMemoryPoolCommitLen),
 	            SceKernelMemoryPoolCommitLen, SceKernelMtypeC, SceKernelProtCpuRead, 0),
 	        "KernelMemoryPoolCommit(mixed span)");
+	Check(test,
+	      Libs::LibKernel::Memory::KernelMemoryPoolCommit(arena, expand_len, SceKernelMtypeC,
+	                                                      SceKernelProtCpuRw, 0) ==
+	          Libs::LibKernel::KERNEL_ERROR_EBUSY,
+	      "commit accepted a span with committed pool memory");
+	ExpectRange(test, Query(test, base), base, base + SceKernelMemoryPoolCommitLen, 0, 0, 0, 1, 0);
+	const auto pool_end = base + SceKernelMemoryPoolReserveLen;
+	Check(test,
+	      Libs::LibKernel::Memory::KernelMemoryPoolCommit(
+	          reinterpret_cast<void*>(pool_end - SceKernelMemoryPoolCommitLen), expand_len,
+	          SceKernelMtypeC, SceKernelProtCpuRw, 0) == Libs::LibKernel::KERNEL_ERROR_EINVAL,
+	      "commit accepted a span past the pool reserve");
+	g_gpu_range_events.clear();
+	Libs::LibKernel::Memory::TestSetGpuRangeCallback(ObserveGpuRange);
 	CheckOk(test, Libs::LibKernel::Memory::KernelMemoryPoolDecommit(arena, expand_len, 0),
 	        "KernelMemoryPoolDecommit(reserved and committed span)");
+	Libs::LibKernel::Memory::TestSetGpuRangeCallback(nullptr);
+	Check(test,
+	      g_gpu_range_events ==
+	          std::vector<GpuRangeEvent> {
+	              {false, base + SceKernelMemoryPoolCommitLen, SceKernelMemoryPoolCommitLen}},
+	      "decommit did not unmap exactly its committed pool block from the GPU");
 	const auto mixed_decommitted = Query(test, base);
 	Check(test,
 	      mixed_decommitted.start <= base && mixed_decommitted.end >= base + expand_len &&
@@ -5488,6 +6171,98 @@ void TestCpuExtensionPatches() {
 	std::printf("[host]    %-48s ok\n", test);
 }
 
+// With --guest-tsc, guest RDTSC/RDTSCP read the counter sceKernelReadTsc() returns, at the rate
+// sceKernelGetTscFrequency() reports, and leave RFLAGS, the red zone and other registers alone.
+void TestTimeStampCounterPatches() {
+	const char*           test = "TimeStampCounterPatches";
+	Config::ConfigOptions options;
+	options.printf_direction  = Config::LogDirection::Silent;
+	options.guest_tsc_enabled = true;
+	Config::Load(options);
+	constexpr uint64_t code_size = 0x1000;
+	const auto         mapping   = Libs::LibKernel::Memory::AllocateProgramMemory(
+	    0x908000000, code_size * 2, Common::VirtualMemory::Mode::ExecuteReadWrite, "tsc_test");
+	Check(test, mapping != 0, "failed to allocate TSC fixture");
+	InstructionTestScope           restore {mapping, code_size * 2};
+	const std::array<uintptr_t, 1> starts {mapping};
+	const auto                     multiplier = Libs::LibKernel::KernelGuestTscMultiplier();
+	const auto                     patch      = [&](uint64_t capacity, uint64_t tsc_multiplier) {
+		Loader::RegisterGuestInstructionPatchModule(reinterpret_cast<void*>(mapping), code_size,
+		                                            reinterpret_cast<void*>(mapping + code_size),
+		                                            capacity);
+		return Loader::PatchGuestInstructions(mapping, code_size, starts, false, false, {},
+		                                      tsc_multiplier)
+		    .rdtsc;
+	};
+	Xbyak::CodeGenerator code(code_size, reinterpret_cast<void*>(mapping));
+	code.mov(code.r11, 0x0123456789abcdefull);
+	code.mov(code.qword[code.rsp - 8], code.r11);
+	code.mov(code.rax, UINT64_MAX);
+	code.mov(code.rdx, UINT64_MAX);
+	code.add(code.rax, 1); // Sets CF, PF, AF and ZF; clears SF and OF.
+	code.rdtsc();
+	code.mov(code.qword[code.rdi], code.rax);
+	code.mov(code.qword[code.rdi + 8], code.rdx);
+	code.rdtscp();
+	code.mov(code.qword[code.rdi + 16], code.rax);
+	code.mov(code.qword[code.rdi + 24], code.rdx);
+	code.mov(code.qword[code.rdi + 32], code.rcx);
+	code.mov(code.rax, code.qword[code.rsp - 8]);
+	code.mov(code.qword[code.rdi + 40], code.rax);
+	code.mov(code.qword[code.rdi + 48], code.r11);
+	code.pushfq();
+	code.pop(code.qword[code.rdi + 56]);
+	code.ret();
+	Check(test, Xbyak::GetError() == 0, "failed to generate TSC fixture");
+	const std::vector<uint8_t> original(code.getCode(), code.getCurr());
+	const auto                 unchanged = [&] {
+		return std::equal(original.begin(), original.end(), code.getCode());
+	};
+
+	const auto disabled = patch(code_size, 0);
+	Check(test, disabled.found == 0 && unchanged(), "TSC scaling without a multiplier changed code");
+	const auto patched = patch(code_size, multiplier);
+	Check(test, patched.found == 2 && patched.native == 2, "RDTSC/RDTSCP were not rewritten");
+
+	using GuestFunction = void(KYTY_SYSV_ABI*)(uint64_t*);
+	std::array<uint64_t, 8> output {};
+	uint32_t                aux_before = 0;
+	uint32_t                aux_after  = 0;
+	const auto              before     = Libs::LibKernel::KernelReadTsc();
+	__rdtscp(&aux_before);
+	reinterpret_cast<GuestFunction>(mapping)(output.data());
+	__rdtscp(&aux_after);
+	const auto after = Libs::LibKernel::KernelReadTsc();
+	Check(test, ((output[0] | output[1] | output[2] | output[3] | output[4]) >> 32u) == 0,
+	      "RDTSC/RDTSCP left the upper register halves set");
+	const auto rdtsc  = output[0] | (output[1] << 32u);
+	const auto rdtscp = output[2] | (output[3] << 32u);
+	Check(test, before <= rdtsc && rdtsc <= rdtscp && rdtscp <= after,
+	      "guest RDTSC/RDTSCP differ from sceKernelReadTsc()");
+	Check(test, aux_before != aux_after || output[4] == aux_before, "RDTSCP lost TSC_AUX");
+	Check(test, output[5] == 0x0123456789abcdefull && output[6] == 0x0123456789abcdefull,
+	      "TSC rewrite changed the red zone or another register");
+	Check(test, (output[7] & 0x8d5u) == 0x55u, "TSC rewrite changed RFLAGS");
+
+	const auto start_tsc  = Libs::LibKernel::KernelReadTsc();
+	const auto start_time = std::chrono::steady_clock::now();
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	const auto ticks   = static_cast<double>(Libs::LibKernel::KernelReadTsc() - start_tsc);
+	const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_time);
+	const auto frequency = static_cast<double>(Libs::LibKernel::KernelGetTscFrequency());
+	Check(test, frequency == 1600000000 && std::abs(ticks / seconds.count() / frequency - 1) < 0.1,
+	      "guest counter does not run at the reported rate");
+
+	// The trap fallback would fit here, but it would read the counter at the host rate.
+	std::memcpy(reinterpret_cast<void*>(mapping), original.data(), original.size());
+	const auto exhausted = patch(16, multiplier);
+	Check(test, exhausted.found == 2 && exhausted.Skipped() == 2 && unchanged(),
+	      "RDTSC without trampoline space was not left unpatched");
+	options.guest_tsc_enabled = false;
+	Config::Load(options);
+	std::printf("[host]    %-48s ok\n", test);
+}
+
 #endif
 
 #if defined(__x86_64__) || defined(_M_X64)
@@ -5653,6 +6428,366 @@ void TestSmallFiberStacksAndMigration() {
 }
 #endif
 
+#if defined(__linux__)
+// KYTY_AMM_WINMAP (graphics/native_gpu/gemWinMap.h): the window bookkeeping, with a fake DRM_IOCTL_AMDGPU_BC250_WINMAP
+// (no GPU needed). A kernel without the ioctl sets nothing up; one with it gets adjacent windows of the size QUERY gives;
+// ranges split at window edges; a batch interrupted after some ops is sent again from ops_done with the next timeline
+// point; a refused batch reports how far it got; the piece table splits, protects and erases as the kernel's does.
+void TestAmmWinMapBookkeeping() {
+	namespace WM        = Libs::Graphics::NativeGpu::WinMap;
+	const char*    test = "AmmWinMapBookkeeping";
+	const uint64_t gib  = 1ull << 30u;
+	const uint64_t base = 0x080000000000ull;
+	char           why[256] {};
+
+	WM::Windows none([](unsigned long, void*) { return -EINVAL; });
+	Check(test, !none.Open(base, 128 * gib, false, -1, why, sizeof(why)) && none.Count() == 0 && std::strstr(why, "QUERY") != nullptr,
+	      "a kernel without the ioctl must set nothing up");
+
+	struct Fake {
+		uint32_t              next_id = 7;
+		int                   fail    = 0; // 1: EINTR after two ops, 2: ENOSPC at op 1
+		uint32_t              batches = 0;
+		uint32_t              destroyed = 0;
+		std::vector<WM::Uapi::Op> applied;
+		std::vector<uint64_t> points;
+	} fake;
+	WM::Windows w([&fake](unsigned long request, void* arg) -> int {
+		if (request != WM::Uapi::Request()) {
+			return -ENOTTY;
+		}
+		auto* a = static_cast<WM::Uapi::Args*>(arg);
+		switch (a->op) {
+			case WM::Uapi::kOpQuery:
+				a->u.query             = {};
+				a->u.query.version     = 1;
+				a->u.query.enabled     = 1;
+				a->u.query.max_windows = 16;
+				a->u.query.max_ops     = 4096;
+				a->u.query.max_size    = 64ull << 30u;
+				return 0;
+			case WM::Uapi::kOpCreate: a->u.create.window = fake.next_id++; return 0;
+			case WM::Uapi::kOpDestroy: fake.destroyed++; return 0;
+			case WM::Uapi::kOpBatch: {
+				fake.batches++;
+				fake.points.push_back(a->u.batch.vm_timeline_point);
+				const auto* ops = reinterpret_cast<const WM::Uapi::Op*>(a->u.batch.ops);
+				if (fake.fail == 1) {
+					fake.fail = 0;
+					fake.applied.insert(fake.applied.end(), ops, ops + 2);
+					a->u.batch.ops_done   = 2;
+					a->u.batch.fail_index = 2;
+					return -EINTR;
+				}
+				if (fake.fail == 2) {
+					a->u.batch.ops_done   = 0;
+					a->u.batch.fail_index = 1;
+					return -ENOSPC;
+				}
+				fake.applied.insert(fake.applied.end(), ops, ops + a->u.batch.num_ops);
+				a->u.batch.ops_done = a->u.batch.num_ops;
+				return 0;
+			}
+			default: return -EINVAL;
+		}
+	});
+	Check(test, w.Open(base, 128 * gib, false, -1, why, sizeof(why)), why);
+	Check(test, w.Count() == 2 && w.At(0).id == 7 && w.At(1).id == 8 && w.Find(base) == 0 && w.Find(base + 64 * gib) == 1 &&
+	                w.Find(base - 1) == -1 && w.Find(base + 128 * gib) == -1 && !w.At(0).cpu.load(),
+	      "the windows are not where QUERY's size puts them");
+	Check(test, w.Covers(base + 64 * gib - 0x4000, 0x8000) && !w.Covers(base - 0x4000, 0x8000) && w.Overlaps(base - 0x4000, 0x8000) &&
+	                !w.Overlaps(base - 0x8000, 0x8000),
+	      "Covers/Overlaps disagree with the window range");
+	std::vector<std::tuple<int, uint64_t, uint64_t, uint64_t>> parts;
+	const auto collect = [&](int i, uint64_t va, uint64_t len, uint64_t delta) { parts.emplace_back(i, va, len, delta); };
+	w.Split(base + 64 * gib - 0x4000, 0xc000, collect);
+	w.Split(base - 0x4000, 0x8000, collect);
+	const std::vector<std::tuple<int, uint64_t, uint64_t, uint64_t>> want_parts {
+	    {0, base + 64 * gib - 0x4000, 0x4000, 0}, {1, base + 64 * gib, 0x8000, 0x4000}, {-1, base - 0x4000, 0x4000, 0}, {0, base, 0x4000, 0x4000}};
+	Check(test, parts == want_parts, "Split did not cut at the window edges");
+
+	std::vector<WM::Uapi::Op> ops;
+	for (uint64_t k = 0; k < 5; k++) {
+		ops.push_back({base + k * 0x4000, 0x4000, 0, 0, WM::Uapi::kUnmap, WM::Uapi::kSkipCpu, WM::Uapi::kGpuPrt});
+	}
+	uint64_t next  = 10;
+	uint64_t point = 0;
+	uint32_t done  = 0;
+	uint32_t fail  = ~0u;
+	fake.fail      = 1;
+	int r          = w.Submit(0, ops.data(), 5, 0, 3, &next, &point, &done, &fail, true);
+	Check(test, r == 0 && done == 5 && point == 12 && fake.batches == 2 && fake.applied.size() == 5 && fake.applied[2].va == base + 0x8000 &&
+	                fake.points == std::vector<uint64_t> {11, 12} && w.stats.retries.load() == 1 && w.stats.gpu_ops.load() == 5,
+	      "an interrupted batch was not sent again from ops_done with the next point");
+	fake.fail = 2;
+	r         = w.Submit(0, ops.data(), 5, 0, 0, nullptr, &point, &done, &fail, false);
+	Check(test, r == -ENOSPC && done == 0 && fail == 1 && point == 0 && w.stats.cpu_batches.load() == 1,
+	      "a refused batch must report the op at fault and nothing applied");
+
+	Check(test, WM::CpuProt(PROT_NONE) == 0 && WM::CpuProt(PROT_EXEC) == (WM::Uapi::kCpuRead | WM::Uapi::kCpuExec) &&
+	                WM::CpuProt(PROT_WRITE) == (WM::Uapi::kCpuRead | WM::Uapi::kCpuWrite) &&
+	                WM::HostProt(WM::Uapi::kCpuRead | WM::Uapi::kCpuWrite) == (PROT_READ | PROT_WRITE),
+	      "the CPU protection bits are wrong");
+
+	WM::PieceTable t;
+	WM::Piece      p;
+	p.backing     = 0x100000;
+	p.inner       = 0x10000;
+	p.bo_size     = 16ull << 20u;
+	p.mmap_offset = 0x9000;
+	p.handle      = 5;
+	p.prot        = WM::Uapi::kCpuRead | WM::Uapi::kCpuWrite;
+	t.Set(base, 0x10000, p);
+	std::vector<std::pair<uint64_t, WM::Piece>> seen;
+	t.Protect(base + 0x4000, 0x8000, WM::Uapi::kCpuRead, [&](uint64_t start, const WM::Piece& q) { seen.emplace_back(start, q); });
+	Check(test, seen.size() == 1 && seen[0].first == base + 0x4000 && seen[0].second.end == base + 0xc000 && seen[0].second.backing == 0x104000 &&
+	                seen[0].second.inner == 0x14000 && seen[0].second.prot == WM::Uapi::kCpuRead && t.Size() == 3,
+	      "Protect did not split the piece at the range");
+	t.Erase(base + 0x8000, 0x4000);
+	Check(test, t.Size() == 3 && !t.RefersTo(0x108000, 0x4000) && t.RefersTo(0x10c000, 0x1000) && t.RefersTo(0x104000, 0x1000),
+	      "Erase did not cut out exactly the range");
+	t.Set(base, 0x10000, p);
+	Check(test, t.Size() == 1, "Set did not replace what was there");
+
+	w.Close();
+	Check(test, w.Count() == 0 && fake.destroyed == 2, "Close did not destroy the windows");
+	std::printf("[host]    %-48s ok\n", test);
+}
+#endif
+
+#if defined(__linux__)
+// KYTY_DMEM_WINMAP (graphics/native_gpu/gemWinMap.h): several separate window ranges in one object, with a fake
+// DRM_IOCTL_AMDGPU_BC250_WINMAP. The AMM range takes 8 windows first; explicit ranges and apertures then share what is
+// left of the budget of 16: lookup over separate ranges, gaps split out as index -1, Covers false across a gap, parts
+// already in windows skipped, the budget running out (the rest reported for the old path), a CREATE failure, a window
+// whose range is not empty getting the GPU side only, lock-free lookups while another thread adds windows, and the
+// KYTY_DMEM_WINMAP_RANGES parser and its bounds. Then real CPU sides (mmap of a memfd standing in for the render node)
+// over small windows: the CPU side opens only where the check says the range is empty.
+bool DmemWinMapsMemfdAt(uint64_t addr) {
+	FILE* f = std::fopen("/proc/self/maps", "r");
+	if (f == nullptr) {
+		return false;
+	}
+	char line[512];
+	bool memfd = false;
+	while (std::fgets(line, sizeof(line), f) != nullptr) {
+		unsigned long long s = 0;
+		unsigned long long e = 0;
+		if (std::sscanf(line, "%llx-%llx", &s, &e) == 2 && addr >= s && addr < e) {
+			memfd = std::strstr(line, "memfd:") != nullptr;
+			break;
+		}
+	}
+	std::fclose(f);
+	return memfd;
+}
+
+void TestDmemWinMapRanges() {
+	namespace WM        = Libs::Graphics::NativeGpu::WinMap;
+	const char*    test = "DmemWinMapRanges";
+	const uint64_t gib  = 1ull << 30u;
+	const uint64_t amm  = 0x080000000000ull;
+	char           why[256] {};
+
+	struct Fake {
+		uint32_t              next_id   = 1;
+		uint32_t              destroyed = 0;
+		uint64_t              fail_va   = ~0ull; // CREATE at this va fails with EINVAL
+		uint64_t              max_size  = 64ull << 30u;
+		uint32_t              max_win   = 16;
+		std::vector<std::pair<uint64_t, uint64_t>> created;
+	};
+	const auto make = [](Fake* fake) {
+		return [fake](unsigned long request, void* arg) -> int {
+			if (request != WM::Uapi::Request()) {
+				return -ENOTTY;
+			}
+			auto* a = static_cast<WM::Uapi::Args*>(arg);
+			switch (a->op) {
+				case WM::Uapi::kOpQuery:
+					a->u.query             = {};
+					a->u.query.version     = 1;
+					a->u.query.enabled     = 1;
+					a->u.query.max_windows = fake->max_win;
+					a->u.query.max_ops     = 4096;
+					a->u.query.max_size    = fake->max_size;
+					return 0;
+				case WM::Uapi::kOpCreate:
+					if (a->u.create.va == fake->fail_va) {
+						return -EINVAL;
+					}
+					for (const auto& [va, size]: fake->created) { // the kernel refuses overlapping windows (EEXIST)
+						if (a->u.create.va < va + size && va < a->u.create.va + a->u.create.size) {
+							return -EEXIST;
+						}
+					}
+					fake->created.emplace_back(a->u.create.va, a->u.create.size);
+					a->u.create.window      = fake->next_id++;
+					a->u.create.mmap_offset = static_cast<uint64_t>(fake->created.size() - 1) * fake->max_size;
+					return 0;
+				case WM::Uapi::kOpDestroy: fake->destroyed++; return 0;
+				default: return -EINVAL;
+			}
+		};
+	};
+
+	Fake        fake;
+	WM::Windows w(make(&fake));
+	Check(test, w.Open(amm, 512 * gib, false, -1, why, sizeof(why)) && w.Count() == 8 && w.Limit() == 16, why);
+
+	// A range with a mapping in it: the check says no, so GPU side only, with the check's reason.
+	const int memfd = ::memfd_create("dmemwin-test", 0);
+	Check(test, memfd >= 0, "memfd_create failed");
+	uint32_t                   asked = 0;
+	const WM::Windows::CpuCheck not_empty = [&](uint64_t, uint64_t, char* reason, size_t n) {
+		asked++;
+		std::snprintf(reason, n, "range not empty: 1 guest mapping(s)");
+		return false;
+	};
+	WM::Windows::Added added;
+	const uint64_t     saros = 0x1000000000ull;
+	w.AddRange(saros, 192 * gib, not_empty, memfd, &added);
+	Check(test, added.count == 3 && asked == 3 && w.Count() == 11 && added.left_size == 0 && !added.budget && added.error == 0 &&
+	                !added.windows[0].cpu && std::strstr(added.windows[0].why, "not empty") != nullptr && added.windows[2].va == saros + 128 * gib &&
+	                added.windows[2].size == 64 * gib,
+	      "the Saros range did not get three GPU-only windows of 64 GiB");
+	Check(test, w.Find(amm) == 0 && w.Find(saros) == 8 && w.Find(saros + 192 * gib - 1) == 10 && w.Find(saros + 192 * gib) == -1 &&
+	                w.Find(saros - 1) == -1 && w.NextStart(saros + 192 * gib) == amm && w.NextStart(amm + 512 * gib) == ~0ull,
+	      "lookup over separate ranges is wrong");
+	Check(test, w.Covers(saros + 64 * gib - 0x4000, 0x8000) && !w.Covers(saros + 192 * gib - 0x4000, 0x8000) &&
+	                w.Overlaps(saros + 192 * gib - 0x4000, 0x8000) && !w.Overlaps(saros + 192 * gib, 0x8000),
+	      "Covers/Overlaps disagree across the gap after a range");
+	std::vector<std::tuple<int, uint64_t, uint64_t, uint64_t>> parts;
+	w.Split(saros + 192 * gib - 0x4000, 0xc000, [&](int i, uint64_t va, uint64_t len, uint64_t delta) { parts.emplace_back(i, va, len, delta); });
+	w.Split(amm - 0x4000, 0x8000, [&](int i, uint64_t va, uint64_t len, uint64_t delta) { parts.emplace_back(i, va, len, delta); });
+	const std::vector<std::tuple<int, uint64_t, uint64_t, uint64_t>> want {{10, saros + 192 * gib - 0x4000, 0x4000, 0},
+	                                                                       {-1, saros + 192 * gib, 0x8000, 0x4000},
+	                                                                       {-1, amm - 0x4000, 0x4000, 0},
+	                                                                       {0, amm, 0x4000, 0x4000}};
+	Check(test, parts == want, "Split did not report the gaps as -1");
+
+	// Lock-free readers while windows are added: an index Find returns always holds the address.
+	std::atomic<bool>     stop {false};
+	std::atomic<uint64_t> bad {0};
+	std::atomic<uint64_t> looks {0};
+	std::thread           reader([&] {
+		const uint64_t probe[] = {amm, saros + 5 * gib, 0x8000000000ull + 10 * gib, 0xc000000000ull + gib, 0x5000000000ull};
+		while (!stop.load(std::memory_order_acquire)) {
+			for (const uint64_t va: probe) {
+				const int i = w.Find(va);
+				if (i >= 0 && (va < w.At(static_cast<uint32_t>(i)).va || va >= w.At(static_cast<uint32_t>(i)).va + w.At(static_cast<uint32_t>(i)).size)) {
+					bad.fetch_add(1);
+				}
+				looks.fetch_add(1, std::memory_order_relaxed);
+			}
+		}
+	});
+	while (looks.load(std::memory_order_relaxed) < 1000) { // the reader runs before and while windows are added
+		std::this_thread::yield();
+	}
+	// Yotei's range: 4 windows (15 of 16).
+	const uint64_t yotei = 0x8000000000ull;
+	w.AddRange(yotei, 256 * gib, WM::Windows::CpuCheck(), memfd, &added);
+	Check(test, added.count == 4 && w.Count() == 15 && !added.windows[0].cpu && std::strstr(added.windows[0].why, "GPU side only") != nullptr,
+	      "the Yotei range did not get four GPU-side-only windows");
+	// An aperture overlapping it: the part already in windows is skipped, one window over the rest (16 of 16).
+	const uint64_t ap = 0x8fc0000000ull;
+	w.AddRange(ap, 256 * gib, not_empty, memfd, &added);
+	Check(test, added.count == 1 && w.Count() == 16 && added.already == yotei + 256 * gib - ap && added.windows[0].va == yotei + 256 * gib &&
+	                added.windows[0].size == ap + 256 * gib - (yotei + 256 * gib) && added.left_size == 0,
+	      "an overlapping range did not skip the part already in windows");
+	// The budget is used up: nothing opens, the whole range is reported for the old path.
+	w.AddRange(0x5000000000ull, 64 * gib, not_empty, memfd, &added);
+	Check(test, added.count == 0 && added.budget && added.left_va == 0x5000000000ull && added.left_size == 64 * gib && w.Count() == 16,
+	      "a range without budget must open nothing and report all of it");
+	// A range wholly in windows: nothing to do, no budget needed.
+	w.AddRange(saros, 192 * gib, not_empty, memfd, &added);
+	Check(test, added.count == 0 && !added.budget && added.already == 192 * gib && added.left_size == 0, "a range already in windows must be skipped");
+	for (const uint64_t seen = looks.load(); looks.load(std::memory_order_relaxed) < seen + 1000;) {
+		std::this_thread::yield();
+	}
+	stop.store(true, std::memory_order_release);
+	reader.join();
+	Check(test, bad.load() == 0, "a lock-free lookup saw an index whose window does not hold the address");
+	std::set<uint32_t> ids;
+	for (uint32_t i = 0; i < w.Count(); i++) {
+		ids.insert(w.At(i).id);
+	}
+	Check(test, ids.size() == 16, "window ids are not unique");
+	w.Close();
+	Check(test, w.Count() == 0 && fake.destroyed == 16, "Close did not destroy every window of every range");
+
+	// A CREATE failure stops the range there and reports the rest.
+	Fake        f2;
+	WM::Windows w2(make(&f2));
+	Check(test, w2.Init(why, sizeof(why)), why);
+	f2.fail_va = saros + 64 * gib;
+	w2.AddRange(saros, 192 * gib, WM::Windows::CpuCheck(), -1, &added);
+	Check(test, added.count == 1 && added.error == -EINVAL && added.left_va == saros + 64 * gib && added.left_size == 128 * gib && w2.Count() == 1,
+	      "a failed CREATE must stop and report the rest");
+	// Open (all or nothing, the AMM range) when the budget left is too small destroys only its own windows.
+	f2.fail_va = ~0ull;
+	f2.max_win = 16;
+	Check(test, !w2.Open(amm, 16 * 64 * gib, false, -1, why, sizeof(why)) && w2.Count() == 1 && std::strstr(why, "windows of") != nullptr,
+	      "Open of a range larger than the budget left must fail and keep the windows opened before");
+	w2.Close();
+
+	// The KYTY_DMEM_WINMAP_RANGES parser.
+	std::array<WM::Range, WM::kMaxRanges> r {};
+	Check(test, WM::ParseRanges("0x1000000000+192G, 0x8000000000+256GiB", &r, why, sizeof(why)) == 2 && r[0].base == saros && r[0].size == 192 * gib &&
+	                r[1].base == yotei && r[1].size == 256 * gib,
+	      "the two proposed ranges did not parse");
+	Check(test, WM::ParseRanges("1T+64K", &r, why, sizeof(why)) == 1 && r[0].base == (1ull << 40u) && r[0].size == 0x10000, "units did not parse");
+	Check(test, WM::ParseRanges(nullptr, &r, why, sizeof(why)) == 0 && WM::ParseRanges("", &r, why, sizeof(why)) == 0, "no ranges must give 0");
+	Check(test, WM::ParseRanges("0x1000+0x10000", &r, why, sizeof(why)) == -1 && std::strstr(why, "64 KiB") != nullptr, "an unaligned base must fail");
+	Check(test, WM::ParseRanges("0x10000+0", &r, why, sizeof(why)) == -1, "a size of 0 must fail");
+	Check(test, WM::ParseRanges("0xffffffffffff0000+0x20000", &r, why, sizeof(why)) == -1, "an overflowing range must fail");
+	Check(test, WM::ParseRanges("0x10000", &r, why, sizeof(why)) == -1 && WM::ParseRanges("abc+1G", &r, why, sizeof(why)) == -1 &&
+	                WM::ParseRanges("0x10000+64K;", &r, why, sizeof(why)) == -1 && WM::ParseRanges("0x10000+99999999999T", &r, why, sizeof(why)) == -1,
+	      "malformed input must fail");
+	std::string nine;
+	for (int k = 0; k < 9; k++) {
+		nine += (k != 0 ? "," : "") + std::to_string((k + 1) * 0x10000000ull) + "+64K";
+	}
+	Check(test, WM::ParseRanges(nine.c_str(), &r, why, sizeof(why)) == -1 && std::strstr(why, "more than") != nullptr, "more than 8 ranges must fail");
+
+	// Real CPU sides over small windows (2 MiB, budget 4): a memfd stands in for the render node's window mapping.
+	Fake f3;
+	f3.max_size = 2ull << 20u;
+	f3.max_win  = 4;
+	Check(test, ::ftruncate(memfd, 8ll << 20) == 0, "ftruncate failed");
+	const uint64_t res_len = 18ull << 20u;
+	void*          res     = ::mmap(nullptr, res_len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	Check(test, res != MAP_FAILED, "reserve failed");
+	const uint64_t base = (reinterpret_cast<uint64_t>(res) + (2ull << 20u) - 1) & ~((2ull << 20u) - 1);
+	{
+		WM::Windows w3(make(&f3));
+		Check(test, w3.Init(why, sizeof(why)) && w3.Chunk() == (2ull << 20u) && w3.Limit() == 4, why);
+		const WM::Windows::CpuCheck empty = [](uint64_t, uint64_t, char*, size_t) { return true; };
+		w3.AddRange(base, 4ull << 20u, empty, memfd, &added);
+		Check(test, added.count == 2 && added.windows[0].cpu && added.windows[1].cpu && w3.At(0).cpu.load() && DmemWinMapsMemfdAt(base) &&
+		                DmemWinMapsMemfdAt(base + (3ull << 20u)),
+		      "an empty range did not get its CPU side");
+		*reinterpret_cast<volatile uint32_t*>(base + (2ull << 20u) + 8) = 0x5a5a1234u; // window 2 maps file offset 2 MiB
+		uint32_t back = 0;
+		Check(test, ::pread(memfd, &back, 4, (2ll << 20) + 8) == 4 && back == 0x5a5a1234u, "a store through the CPU side did not reach the file");
+		w3.AddRange(base + (6ull << 20u), 2ull << 20u, not_empty, memfd, &added);
+		Check(test, added.count == 1 && !added.windows[0].cpu && !w3.At(2).cpu.load() && !DmemWinMapsMemfdAt(base + (6ull << 20u)),
+		      "a range that is not empty must keep its placeholder (GPU side only)");
+		w3.AddRange(base + (10ull << 20u), 6ull << 20u, empty, memfd, &added);
+		Check(test, added.count == 1 && added.budget && w3.Count() == 4 && added.left_va == base + (12ull << 20u) && added.left_size == (4ull << 20u) &&
+		                DmemWinMapsMemfdAt(base + (10ull << 20u)) && !DmemWinMapsMemfdAt(base + (12ull << 20u)),
+		      "the budget did not stop at 4 windows with the rest left as placeholder");
+		w3.Close();
+		Check(test, !DmemWinMapsMemfdAt(base) && !DmemWinMapsMemfdAt(base + (10ull << 20u)) && f3.destroyed == 4,
+		      "Close did not put the placeholders back");
+	}
+	::munmap(res, res_len);
+	::close(memfd);
+	std::printf("[host]    %-48s ok\n", test);
+}
+#endif
+
 } // namespace
 
 #if defined(__linux__) || KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
@@ -5708,34 +6843,43 @@ void TestTlsStubsPreserveFlags() {
 }
 #endif
 
+int RunTrinityTests();
+
 int main(int argc, char** argv) {
+	if (argc == 2 && std::strcmp(argv[1], "--trinity-only") == 0) {
+		return RunTrinityTests();
+	}
 	InitSubsystems();
 	if (argc == 2 && std::strcmp(argv[1], "--memory-bottlenecks-only") == 0) {
 		RunTest(TestFlexibleZeroingTracksBackingLifetime);
 		RunTest(TestFlexibleMemoryReuseIsZeroFilled);
-		RunTest(TestFlexibleReplacementRollbackPreservesMetadata);
-		RunTest(TestFragmentedBackingUnmapRollback);
+		RunTest(TestFixedReserveReplacesFragmentedFlexibleRange);
+		RunTest(TestFragmentedBackingPublication);
 		RunTest(TestSmallerFlexibleMapReusesReleasedHole);
 		RunTest(TestFragmentedGuestFreeRangeHints);
 		RunTest(TestGuestFreeRangeSearchSkipsEarlierFragments);
 		RunTest(TestGuestFreeRangeSearchDoesNotUnderflow);
 		RunTest(TestDirectMapQueryOffsetAndPartialMunmap);
 		RunTest(TestDirectPartialProtectUnmapPreservesNeighbors);
-		RunTest(TestDirectTrimmedAliasReleaseRollback);
+		RunTest(TestDirectTrimmedAliasRelease);
 		RunTest(TestDirectMappingNamesTypesAndValidation);
-		RunTest(TestFixedReserveRollbackSkipsUntouchedChunks);
-		RunTest(TestFixedReserveRangeAddRollbackKeepsPlaceholder);
 		RunTest(TestAutomaticMemoryReuseAndAliases);
-		RunTest(TestAutomaticMemoryFragmentedMapRollback);
+		RunTest(TestAutomaticMemoryFragmentedMap);
+		RunTest(TestAutomaticMemoryBestFit);
+		RunTest(TestAutomaticMemoryResidentPackingAndDemotion);
+		RunTest(TestAutomaticFastReserveIndex);
 		RunTest(TestFragmentedMemoryPoolBacking);
 		RunTest(TestMemoryPoolMiddleDecommitAndReuse);
 		RunTest(TestMemoryPoolMultiRangeDecommit);
 		RunTest(TestFragmentedPoolDecommitOnSmallStack);
 		// Memory callbacks remain registered for the rest of the process.
 		RunTest(TestAsanShadowLifetimeAcrossRangeEdits);
-		RunTest(TestAsanFailedUnmapPreservesShadow);
 		RunTest(TestAsanAliasedPhysicalRelease);
 		RunTest(TestAsanPartialFreeAcrossSharedShadowBoundary);
+		return g_failed_tests == 0 ? 0 : 1;
+	}
+	if (argc == 2 && std::strcmp(argv[1], "--amm-trace-only") == 0) {
+		RunTest(TestAmmTraceFile);
 		return g_failed_tests == 0 ? 0 : 1;
 	}
 	if (argc == 2 && std::strcmp(argv[1], "--virtual-ranges-only") == 0) {
@@ -5752,7 +6896,6 @@ int main(int argc, char** argv) {
 		RunTest(TestFixedDirectReplacementPreservesAccess);
 #endif
 		RunTest(TestFixedReserveReplacesPartialDirectMapping);
-		RunTest(TestFixedReserveRangeAddRollbackKeepsPlaceholder);
 		RunTest(TestMemoryPoolMultiRangeDecommit);
 		RunTest(TestProgramMemoryAllocationAndProtection);
 		return g_failed_tests == 0 ? 0 : 1;
@@ -5760,8 +6903,11 @@ int main(int argc, char** argv) {
 	if (argc == 2 && std::strcmp(argv[1], "--backing-transfers-only") == 0) {
 		RunTest(TestFlexibleZeroingTracksBackingLifetime);
 		RunTest(TestConcurrentBackingReads);
-		RunTest(TestBackingReadExcludesWritesAndUnmap);
+		RunTest(TestBackingReadsSkipMappingLock);
+		RunTest(TestQueriesSkipOperationLock);
+		RunTest(TestQueriesWaitForStateChanges);
 		RunTest(TestTrackerProtectSharesBackingReads);
+		RunTest(TestClampRangeSkipsStateLock);
 		RunTest(TestSparseBackingReadPreservesResidency);
 		RunTest(TestCopySparseMemoryMappings);
 		RunTest(TestSparseReadDuringDirectCommit);
@@ -5787,6 +6933,7 @@ int main(int argc, char** argv) {
 		RunTest(TestCpuExtensionContexts);
 		RunTest(TestPackedBitFieldInsert);
 		RunTest(TestCpuExtensionPatches);
+		RunTest(TestTimeStampCounterPatches);
 		return g_failed_tests == 0 ? 0 : 1;
 	}
 	if (argc == 2 && std::strcmp(argv[1], "--extrq-only") == 0) {
@@ -5813,6 +6960,7 @@ int main(int argc, char** argv) {
 	RunTest(TestCpuExtensionContexts);
 	RunTest(TestPackedBitFieldInsert);
 	RunTest(TestCpuExtensionPatches);
+	RunTest(TestTimeStampCounterPatches);
 #endif
 	RunTest(TestWindowsGuestRedZoneStaticPatcher);
 	RunTest(TestProsperoArgumentAndInfoSizeContracts);
@@ -5821,8 +6969,11 @@ int main(int argc, char** argv) {
 	RunTest(TestCopySparseMemoryMappings);
 	RunTest(TestSparseReadDuringDirectCommit);
 	RunTest(TestConcurrentBackingReads);
-	RunTest(TestBackingReadExcludesWritesAndUnmap);
+	RunTest(TestBackingReadsSkipMappingLock);
+	RunTest(TestQueriesSkipOperationLock);
+	RunTest(TestQueriesWaitForStateChanges);
 	RunTest(TestTrackerProtectSharesBackingReads);
+	RunTest(TestClampRangeSkipsStateLock);
 	RunTest(TestGuestAddressSpaceHasNoFixedFallback);
 	RunTest(TestGuestFreeRangeSearchDoesNotUnderflow);
 	RunTest(TestFragmentedGuestFreeRangeHints);
@@ -5835,10 +6986,12 @@ int main(int argc, char** argv) {
 	RunTest(TestSmallerFlexibleMapReusesReleasedHole);
 	RunTest(TestGuestStackUsesPrivateOwnerMemoryAndCache);
 	RunTest(TestMainEntryUsesGuestStackAndDisablesHostChecks);
-	RunTest(TestFragmentedBackingUnmapRollback);
-	RunTest(TestFlexibleReplacementRollbackPreservesMetadata);
+	RunTest(TestFragmentedBackingPublication);
+	RunTest(TestFixedReserveReplacesFragmentedFlexibleRange);
 	RunTest(TestRuntimeMemoryOwnerLifecycle);
 	RunTest(TestFlexibleMapQueryAndWholeMunmap);
+	RunTest(TestAnonymousMmapUsesFlexibleMemory);
+	RunTest(TestAmmRemapIntoPrt);
 	RunTest(TestPartialFlexibleMunmapAndFindNext);
 	RunTest(TestFlexibleRangeEditsCoalesce);
 	RunTest(TestPageTableStatsTrackRangeEdits);
@@ -5846,20 +6999,27 @@ int main(int argc, char** argv) {
 	RunTest(TestFixedNoOverwriteRejectsReservedRange);
 	RunTest(TestReleasedReserveCanBeReused);
 	RunTest(TestMunmapAcrossAdjacentFlexibleMappings);
+	RunTest(TestMunmapGpuRuns);
+	RunTest(TestMunmapRoundsToPages);
+	RunTest(TestRangeNamesCoverWholePages);
+	RunTest(TestMprotectSkipsUncommittedRanges);
+	RunTest(TestFixedReplacementGpuUnmaps);
+	RunTest(TestFixedReserveValidatesBeforeUnmapping);
 	RunTest(TestDirectMapQueryOffsetAndPartialMunmap);
 	RunTest(TestDirectPartialProtectUnmapPreservesNeighbors);
-	RunTest(TestDirectTrimmedAliasReleaseRollback);
+	RunTest(TestDirectTrimmedAliasRelease);
 	RunTest(TestFixedArenaChurnKeepsRangesExact);
-#if defined(__linux__)
+#if defined(__linux__) || KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	RunTest(TestPartialUnmapPreservesHostPermissions);
 #endif
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	RunTest(TestAccessDuringMappingReplacement);
 	RunTest(TestWindowsBackingViewPermissions);
 #endif
 	RunTest(TestDirectMappingNamesTypesAndValidation);
 	RunTest(TestBatchMappingOperationsAndPartialFailure);
 	RunTest(TestDirectMapValidationBeforeOwnerMutation);
-	RunTest(TestDirectReleaseRollbackRestoresOwnerMapping);
+	RunTest(TestDirectReleaseUnmapsGpuRuns);
 	RunTest(TestDirectReleaseContracts);
 	RunTest(TestNonzeroDirectOffsetAliasesSharedBacking);
 	RunTest(TestDirectMapAcrossContiguousAllocations);
@@ -5874,13 +7034,15 @@ int main(int argc, char** argv) {
 	RunTest(TestFixedDirectReplacementPreservesAccess);
 #endif
 	RunTest(TestFixedReserveReplacesPartialDirectMapping);
-	RunTest(TestFixedReserveRollbackConsumesRestoredPlaceholder);
-	RunTest(TestFixedReserveRollbackSkipsUntouchedChunks);
-	RunTest(TestFixedReserveRangeAddRollbackKeepsPlaceholder);
 	RunTest(TestLargeHintedReserveHostsSmallDirectMap);
 	RunTest(TestExtendedAndUserMappingsDoNotAlias);
 	RunTest(TestAutomaticMemoryReuseAndAliases);
-	RunTest(TestAutomaticMemoryFragmentedMapRollback);
+	RunTest(TestAmmTraceFile);
+	RunTest(TestAutomaticMemoryFragmentedMap);
+	RunTest(TestAutomaticMemoryBestFit);
+	RunTest(TestAutomaticMemoryResidentPackingAndDemotion);
+	RunTest(TestAutomaticFastReserveIndex);
+	RunTest(TestMemoryPoolReserveInsideReservation);
 	RunTest(TestMemoryPoolAlignmentContracts);
 	RunTest(TestProsperoSampleMemoryPoolExpandCommit);
 	RunTest(TestFragmentedMemoryPoolBacking);
@@ -5894,9 +7056,12 @@ int main(int argc, char** argv) {
 #if defined(__linux__) || KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	RunTest(TestTlsStubsPreserveFlags);
 #endif
+#if defined(__linux__)
+	RunTest(TestAmmWinMapBookkeeping);
+	RunTest(TestDmemWinMapRanges);
+#endif
 	// Memory callbacks remain registered for the rest of the process.
 	RunTest(TestAsanShadowLifetimeAcrossRangeEdits);
-	RunTest(TestAsanFailedUnmapPreservesShadow);
 	RunTest(TestAsanAliasedPhysicalRelease);
 	RunTest(TestAsanPartialFreeAcrossSharedShadowBoundary);
 

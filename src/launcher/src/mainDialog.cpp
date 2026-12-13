@@ -71,7 +71,7 @@ public:
 
 	void Update();
 	void FindInterpreter();
-	void Run();
+	void Run(const QString& activity);
 
 	[[nodiscard]] const QString& GetInterpreter() const { return m_interpreter; }
 
@@ -270,20 +270,27 @@ static QStringList CreateEmulatorArgs(const Configuration& info) {
 	AddFlag(args, info.stretch_enabled, "--stretch");
 	AddFlag(args, info.readback_linear_images, "--readback-linear-images");
 	AddFlag(args, info.readback_tiled_images, "--readback-tiled-images");
+	AddFlag(args, info.readback_storage_images, "--readback-storage-images");
 	AddFlag(args, info.sync_raw_image_buffers, "--sync-raw-image-buffers");
+	args << "--flush-draws" << QString::number(info.flush_draws);
 	AddFlag(args, !info.trophy_enabled, "--no-trophy-notifications");
 	args << "--trophy-duration" << QString::number(info.trophy_duration_seconds);
 	AddFlag(args, info.perf_overlay_enabled, "--perf-overlay");
 	AddFlag(args, info.skip_notice_screen, "--skip-notice-screen");
+	if (!info.launch_activity.isEmpty()) {
+		args << "--launch-activity" << info.launch_activity;
+	}
 	AddFlag(args, info.network_connected, "--network-connected");
+	AddFlag(args, info.psn_emulation_enabled, "--emulate-psn");
 	AddFlag(args, info.tessellation_enabled, "--tessellation");
 	AddFlag(args, info.occlusion_queries_enabled, "--occlusion-queries");
+	AddFlag(args, info.relaxed_shader_float, "--relaxed-shader-float");
+	AddFlag(args, info.native_rt, "--native-rt");
 	AddFlag(args, info.shader_cache_enabled, "--shader-cache");
 	args << "--vblank-frequency" << QString::number(info.vblank_frequency);
 	args << "--console-language" << QString::number(info.console_language);
 	AddFlag(args, info.vulkan_validation_enabled, "--vulkan-validation");
 	AddFlag(args, info.shader_validation_enabled, "--shader-validation");
-	args << "--shader-optimization-type" << EnumToText(info.shader_optimization_type);
 	args << "--shader-log-direction" << EnumToText(info.shader_log_direction);
 	args << "--shader-log-folder" << info.shader_log_folder;
 	AddFlag(args, info.command_buffer_dump_enabled, "--command-buffer-dump");
@@ -291,7 +298,17 @@ static QStringList CreateEmulatorArgs(const Configuration& info) {
 	args << "--printf-direction" << EnumToText(info.printf_direction);
 	args << "--printf-output-file" << info.printf_output_file;
 	AddFlag(args, info.profiler_enabled, "--profile");
+	AddFlag(args, info.pro_enabled, "--trinity");
+	if (info.pro_enabled) {
+		args << "--pssr-upscaler" << EnumToText(info.pssr_upscaler);
+		if (info.pssr_upscaler == Configuration::PssrUpscaler::DLSS) {
+			args << "--dlss-folder" << info.dlss_folder;
+		} else if (info.pssr_upscaler == Configuration::PssrUpscaler::FSR) {
+			args << "--fsr-folder" << info.fsr_folder;
+		}
+	}
 	AddFlag(args, info.amd_cpu_enabled, "--amd-cpu");
+	AddFlag(args, info.guest_tsc_enabled, "--guest-tsc");
 #if defined(_WIN32)
 	AddFlag(args, info.red_zone_protection_enabled, "--redzone");
 #endif
@@ -417,14 +434,25 @@ void MainDialog::RunInterpreter(QProcess* process, const Configuration& info, bo
 	}
 
 	// Without a terminal, the emulator runs directly.
-	process->setProgram(interpreter);
+	QString program = interpreter;
+#ifdef __linux__
+	// The game runner next to the emulator (kytyps5-run.sh, BC-250 builds): a game started here gets what a Steam
+	// shortcut gives it (title defaults, env file, the in-game menu's choices, patch file, HLX's setup) along with these
+	// arguments. KYTY_LAUNCHER_DIRECT=1 starts the emulator directly, as before.
+	const QString runner = QFileInfo(interpreter).absoluteDir().filePath("kytyps5-run.sh");
+	if (QFileInfo(runner).isExecutable() && qgetenv("KYTY_LAUNCHER_DIRECT") != "1") {
+		args    = QStringList {info.basedir, "--launcher", "--"} + args;
+		program = runner;
+	}
+#endif
+	process->setProgram(program);
 	process->setArguments(args);
 #ifdef __linux__
 	QString     terminal;
 	QStringList terminal_prefix;
 	if (FindTerminal(&terminal, &terminal_prefix)) {
 		process->setProgram(terminal);
-		process->setArguments(terminal_prefix + BashCommand(interpreter, args, close_terminal));
+		process->setArguments(terminal_prefix + BashCommand(program, args, close_terminal));
 	}
 #elif defined(_WIN32)
 	// Use nativeArguments so Qt does not re-quote the /K command string.
@@ -500,7 +528,7 @@ void MainDialogPrivate::ReadSettings(QSettings& s) {
 	s.endGroup();
 }
 
-void MainDialogPrivate::Run() {
+void MainDialogPrivate::Run(const QString& activity) {
 	if (m_update_checker->IsInstalling()) {
 		return;
 	}
@@ -526,7 +554,8 @@ void MainDialogPrivate::Run() {
 			        Update();
 		        }
 	        });
-	auto info = m_ui->widget->CreateConfiguration(*item);
+	auto info             = m_ui->widget->CreateConfiguration(*item);
+	info->launch_activity = activity;
 	m_main_dialog->RunInterpreter(process, *info, g_close_terminal);
 
 	Update();

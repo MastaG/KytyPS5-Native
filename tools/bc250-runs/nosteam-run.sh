@@ -4,9 +4,12 @@
 # unit is masked for the run (runtime only: gone after a reboot) and unmasked and started again after.
 # Usage: nosteam-run.sh <game-run.sh arguments>
 # In a unit of its own: stopping this script's unit kills every process in it, a restore too.
+# mangoapp comes back after Steam if a caller stopped it and left the marker file (kyty-play.sh does).
 restore() {
 	systemd-run --user --collect --quiet /bin/sh -c \
-		'systemctl --user unmask --runtime steam-launcher.service; systemctl --user start steam-launcher.service'
+		'systemctl --user unmask --runtime steam-launcher.service; systemctl --user start steam-launcher.service
+		if [ -e "$1" ]; then rm -f "$1"; systemctl --user start gamescope-mangoapp.service; fi' \
+		sh "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/kyty-mangoapp-was-on"
 }
 trap restore EXIT
 # A stop sends SIGTERM, on which bash may skip the EXIT trap (it did): restore there too.

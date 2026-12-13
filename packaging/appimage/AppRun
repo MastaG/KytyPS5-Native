@@ -1,0 +1,191 @@
+#!/bin/sh
+# KytyPS5-Native AppImage entry point (BC-250 builds of the bc250 branch).
+#
+# KytyPS5-Native keeps saves, caches and logs next to the program, and the AppImage's own folder is read-only
+# and gone once the AppImage exits (kytyps5-run.sh hands the game to a systemd user unit and returns). So the
+# program is copied to ~/.local/share/KytyPS5-Native/appimage, again only when the AppImage's version changes,
+# and runs from there. Games started from Steam keep their saves in ~/.local/share/KytyPS5-Native/data, which the
+# kytyps5-native-git package uses too (its own program copy is .../package, left alone here).
+# kyty-lodhw (the root GPU helper) is not run from here: --install-helper installs it as a system service.
+set -u
+here=$(dirname "$(readlink -f "$0")")
+self=${APPIMAGE:-$here/AppRun}
+data=${XDG_DATA_HOME:-$HOME/.local/share}/KytyPS5-Native
+dst=$data/appimage
+version=$(cat "$here/VERSION" 2>/dev/null || echo unknown)
+
+usage() {
+	cat <<EOF
+KytyPS5-Native $version (BC-250 AppImage)
+
+  $(basename "$self")                          the launcher
+  $(basename "$self") "<game folder or .zar>"  start a game (what Steam shortcuts run)
+  $(basename "$self") --doctor                 check the system: kernel, memory, groups, GPU helper
+  $(basename "$self") --install-helper         install the kyty-lodhw GPU helper service and turn zswap's shrinker off (asks for your password)
+  $(basename "$self") --remove-helper          remove it again
+  $(basename "$self") --add-shortcuts <folder> [--prune]
+        add every game in <folder> to Steam (collection "KytyPS5"), starting through this AppImage;
+        --prune also removes shortcuts of games that are no longer in <folder>.
+        More: --dry-run, --list, --yes (stop and restart Steam without asking), --keep-steam
+  $(basename "$self") --install-desktop        a menu entry for the launcher
+  $(basename "$self") --setup-helix-dlss       build HLX DLSS once on this PC (HelixSR's setup; asks before downloading NVIDIA's DLL)
+  $(basename "$self") --emulator <args>        kyty_emulator itself (--help for its options)
+  $(basename "$self") --upscaler-scan <args>   kyty-upscaler-scan (a game's upscaler profile)
+  $(basename "$self") --kyl4conv <in.zar> <out.zar> [hc_level] [threads]
+        convert a zstd .zar into KYL4 (LZ4 blocks, faster to read; about 12% bigger)
+  $(basename "$self") --version
+
+Keep the AppImage at a fixed path (for example ~/Applications/KytyPS5-Native.AppImage): Steam shortcuts
+point at it. After moving or renaming it, run --add-shortcuts again; the shortcuts follow.
+EOF
+}
+
+# The program in the user's folder, refreshed when the version changes. --remove-destination: a copy still
+# running (another game) keeps its old files instead of failing with "text file busy".
+sync_program() {
+	[ "$(cat "$dst/VERSION" 2>/dev/null)" = "$version" ] && [ -x "$dst/kytyps5-run.sh" ] && return 0
+	mkdir -p "$dst" || exit 1
+	for item in "$here"/program/*; do
+		cp -r --remove-destination "$item" "$dst/" || { echo "KytyPS5-Native: copying to $dst failed" >&2; exit 1; }
+	done
+	printf '%s\n' "$version" > "$dst/VERSION"
+}
+
+# A connected DualSense: WirePlumber starts a new controller at 40% and its USB mixer sits at 80%, far below a
+# PS5. Kyty plays the controller's speaker on the front channels of its 4-channel sink and the haptics on the
+# rear ones (percent; KYTYPS5_DS_SPEAKER=off leaves all of it alone).
+ds_levels() {
+	speaker=${KYTYPS5_DS_SPEAKER:-50} haptics=${KYTYPS5_DS_HAPTICS:-90}
+	{ [ "$speaker" = off ] || [ "$haptics" = off ]; } && return 0
+	if command -v pactl >/dev/null; then
+		pactl list sinks short 2>/dev/null | while read -r _ name _; do
+			case $name in
+			*DualSense*) pactl set-sink-volume "$name" "$speaker%" "$speaker%" "$haptics%" "$haptics%" 2>/dev/null ;;
+			esac
+		done
+	fi
+	if command -v amixer >/dev/null; then
+		sed -n 's/^ *\([0-9][0-9]*\) .*DualSense.*/\1/p' /proc/asound/cards 2>/dev/null | while read -r card; do
+			amixer -q -c "$card" sset PCM 100% 2>/dev/null
+		done
+	fi
+	return 0
+}
+
+# Root for the helper: sudo in a terminal, else pkexec (a password dialog). Root cannot read the AppImage's
+# FUSE mount, so the files go through a temporary folder first.
+as_root() {
+	tmp=$(mktemp -d "${TMPDIR:-/tmp}/kyty-helper.XXXXXX") || exit 1
+	cp "$here/helper/"* "$tmp/" && chmod 755 "$tmp" && chmod a+r "$tmp"/*
+	if [ "$(id -u)" = 0 ]; then
+		set -- sh "$tmp/install-helper.sh" --user "${SUDO_USER:-root}" "$@"
+	elif [ -t 0 ] && command -v sudo >/dev/null; then
+		set -- sudo sh "$tmp/install-helper.sh" --user "$(id -un)" "$@"
+	elif command -v pkexec >/dev/null; then
+		set -- pkexec sh "$tmp/install-helper.sh" --user "$(id -un)" "$@"
+	else
+		echo "need sudo (in a terminal) or pkexec" >&2
+		rm -rf "$tmp"
+		exit 1
+	fi
+	"$@"
+	rc=$?
+	rm -rf "$tmp"
+	exit $rc
+}
+
+case ${1:-} in
+--help | -h)
+	usage
+	;;
+--version)
+	echo "KytyPS5-Native $version"
+	;;
+--doctor)
+	shift
+	exec sh "$here/doctor.sh" "$@"
+	;;
+--install-helper)
+	shift
+	as_root "$@"
+	;;
+--remove-helper)
+	shift
+	as_root --remove
+	;;
+--add-shortcuts)
+	shift
+	[ $# -ge 1 ] && [ "${1#-}" = "$1" ] || { echo "usage: $(basename "$self") --add-shortcuts <folder> [--prune]" >&2; exit 2; }
+	[ -n "${APPIMAGE:-}" ] || { echo "--add-shortcuts needs the AppImage itself (not an extracted copy)" >&2; exit 2; }
+	command -v python3 >/dev/null || { echo "--add-shortcuts needs python3" >&2; exit 1; }
+	sync_program
+	# From the user's copy: the sync may start a user unit that waits for Steam after this AppImage exits.
+	export KYTYPS5_GAMEFS="$dst/tools/upscaler-scan/kyty_upscaler_scan/gamefs.py"
+	exec python3 "$dst/kytyps5-steam-sync" "$@" --runner "$APPIMAGE" --update-runner --no-self \
+		--collection "${KYTYPS5_COLLECTION:-KytyPS5}"
+	;;
+--install-desktop)
+	[ -n "${APPIMAGE:-}" ] || { echo "--install-desktop needs the AppImage itself" >&2; exit 2; }
+	apps=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+	icons=${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps
+	mkdir -p "$apps" "$icons" || exit 1
+	cp "$here/kytyps5-native.svg" "$icons/kytyps5-native-appimage.svg"
+	cat > "$apps/kytyps5-native-appimage.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=KytyPS5-Native
+Comment=PS5 games natively on the BC-250
+Exec="$APPIMAGE"
+Icon=kytyps5-native-appimage
+Categories=Game;Emulator;
+Terminal=false
+EOF
+	echo "menu entry: $apps/kytyps5-native-appimage.desktop -> $APPIMAGE"
+	;;
+--setup-helix-dlss)
+	# HLX DLSS's network, built once on this PC by HelixSR's own setup (it asks before downloading NVIDIA's DLL)
+	shift
+	sync_program
+	exec "$dst/kytyps5-setup-helix-dlss.sh" "$@"
+	;;
+--emulator)
+	shift
+	sync_program
+	exec "$dst/kyty_emulator" "$@"
+	;;
+--upscaler-scan)
+	shift
+	sync_program
+	exec python3 "$dst/tools/upscaler-scan/kyty-upscaler-scan" "$@"
+	;;
+--kyl4conv)
+	shift
+	sync_program
+	exec "$dst/kyl4conv" "$@"
+	;;
+--run)
+	shift
+	sync_program
+	ds_levels
+	exec "$dst/kytyps5-run.sh" "$@"
+	;;
+-*)
+	sync_program
+	cd "$dst" && exec "$dst/kyty_launcher" "$@"
+	;;
+*)
+	# A game folder or a .zar first: a Steam shortcut ("<AppImage>" "<game>" [--keep-steam] ...).
+	if [ $# -ge 1 ] && { [ -d "$1" ] || case $1 in *.zar | *.ZAR) true ;; *) false ;; esac; }; then
+		sync_program
+		ds_levels
+		exec "$dst/kytyps5-run.sh" "$@"
+	fi
+	if [ $# -ge 1 ]; then
+		echo "not a game folder or .zar: $1" >&2
+		usage >&2
+		exit 2
+	fi
+	sync_program
+	cd "$dst" && exec "$dst/kyty_launcher"
+	;;
+esac

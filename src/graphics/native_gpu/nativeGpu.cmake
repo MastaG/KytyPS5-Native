@@ -12,12 +12,65 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_shader_patcher_tests)
 endif()
 
-# GEM backing is header-only (src/graphics/native_gpu/gemBacking.h), so the emulator needs no extra
-# source; this standalone test exercises it directly and skips cleanly off the board.
+# Shader scanner test: synthetic gfx10 words only (no title's shader bytes), CPU only, so it runs on the dev
+# machine too. shaderScanNative.cpp (shader.cpp's registry, xxHash) is the emulator's and is not part of it.
+add_executable(native_gpu_shader_scan_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeGpuShaderScanTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderScan.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderPatcher.cpp"
+)
+target_include_directories(native_gpu_shader_scan_tests PRIVATE ${inc_headers})
+
+if(BUILD_TESTING)
+	add_test(NAME native_gpu_shader_scan COMMAND $<TARGET_FILE:native_gpu_shader_scan_tests>)
+	add_dependencies(kyty_tests native_gpu_shader_scan_tests)
+endif()
+
+# KYTY_RENDER_PRESET_SCALED's plan reader (upscaler/titleProfile.h StartupPresetReferenceHeight): header-only, CPU only.
+add_executable(native_upscaler_render_preset_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/RenderPresetReferenceTests.cpp"
+)
+target_include_directories(native_upscaler_render_preset_tests PRIVATE ${inc_headers})
+target_link_libraries(native_upscaler_render_preset_tests nlohmann_json::nlohmann_json)
+
+if(BUILD_TESTING)
+	add_test(NAME native_upscaler_render_preset COMMAND $<TARGET_FILE:native_upscaler_render_preset_tests>)
+	add_dependencies(kyty_tests native_upscaler_render_preset_tests)
+endif()
+
+# Mapping metadata and synchronization regressions run entirely on the CPU.
+find_package(Threads REQUIRED)
+add_executable(native_gpu_mapping_index_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeGpuMappingIndexTests.cpp"
+)
+target_include_directories(native_gpu_mapping_index_tests PRIVATE ${inc_headers})
+target_link_libraries(native_gpu_mapping_index_tests PRIVATE Threads::Threads)
+if(BUILD_TESTING)
+	add_test(NAME native_gpu_mapping_index COMMAND $<TARGET_FILE:native_gpu_mapping_index_tests>)
+	add_dependencies(kyty_tests native_gpu_mapping_index_tests)
+endif()
+
+if(LINUX)
+	add_executable(native_gpu_mapping_sync_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/NativeGpuMappingSyncTests.cpp"
+		"${KYTY_SOURCE_DIR}/common/liveFlags.cpp" # gemBacking.h's live switches
+	)
+	target_include_directories(native_gpu_mapping_sync_tests PRIVATE ${inc_headers})
+	target_link_libraries(native_gpu_mapping_sync_tests PRIVATE Threads::Threads)
+	target_link_options(native_gpu_mapping_sync_tests PRIVATE "-Wl,--wrap=ioctl")
+	if(BUILD_TESTING)
+		add_test(NAME native_gpu_mapping_sync COMMAND $<TARGET_FILE:native_gpu_mapping_sync_tests>)
+		add_dependencies(kyty_tests native_gpu_mapping_sync_tests)
+	endif()
+endif()
+
+# GEM backing is header-only; this hardware test skips cleanly off the board.
 add_executable(native_gpu_gem_backing_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuGemBackingTests.cpp"
+	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp" # gemBacking.h's live switches
 )
 target_include_directories(native_gpu_gem_backing_tests PRIVATE ${inc_headers})
+target_link_libraries(native_gpu_gem_backing_tests PRIVATE Threads::Threads)
 
 if(BUILD_TESTING)
 	add_test(NAME native_gpu_gem_backing COMMAND $<TARGET_FILE:native_gpu_gem_backing_tests>)
@@ -29,12 +82,81 @@ endif()
 add_executable(native_gpu_pm4_translator_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuPm4TranslatorTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 )
 target_include_directories(native_gpu_pm4_translator_tests PRIVATE ${inc_headers})
+find_package(Threads REQUIRED)
+target_link_libraries(native_gpu_pm4_translator_tests PRIVATE Threads::Threads)
 
 if(BUILD_TESTING)
 	add_test(NAME native_gpu_pm4_translator COMMAND $<TARGET_FILE:native_gpu_pm4_translator_tests>)
 	add_dependencies(kyty_tests native_gpu_pm4_translator_tests)
+endif()
+
+# The translator's cost on a synthetic flip (tests/NativeGpuPm4TranslateBench.cpp): a benchmark, built on request only.
+# --compare checks KYTY_NATIVE_GPU_TRANSLATE_FAST against the switched-off translator on the same buffers.
+add_executable(native_gpu_pm4_translate_bench EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeGpuPm4TranslateBench.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
+)
+target_include_directories(native_gpu_pm4_translate_bench PRIVATE ${inc_headers})
+target_link_libraries(native_gpu_pm4_translate_bench PRIVATE Threads::Threads)
+
+# Frame generation's HUD-less copy of a display target (upscaler/hudlessCopy.h): header-only and pure.
+add_executable(native_gpu_hudless_display_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeGpuHudlessDisplayTests.cpp"
+)
+target_include_directories(native_gpu_hudless_display_tests PRIVATE ${inc_headers})
+
+if(BUILD_TESTING)
+	add_test(NAME native_gpu_hudless_display COMMAND $<TARGET_FILE:native_gpu_hudless_display_tests>)
+	add_dependencies(kyty_tests native_gpu_hudless_display_tests)
+endif()
+
+# HLX FSR 4's running tier and skip list from HelixSR's log, for the menu's status line (upscaler/hlxSkipNote.h):
+# header-only and pure.
+add_executable(native_gpu_hlx_skip_note_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeGpuHlxSkipNoteTests.cpp"
+)
+target_include_directories(native_gpu_hlx_skip_note_tests PRIVATE ${inc_headers})
+
+if(BUILD_TESTING)
+	add_test(NAME native_gpu_hlx_skip_note COMMAND $<TARGET_FILE:native_gpu_hlx_skip_note_tests>)
+	add_dependencies(kyty_tests native_gpu_hlx_skip_note_tests)
+endif()
+
+# Hang watchdog decisions (nativeWatch.h): header-only and pure, so it runs everywhere.
+add_executable(native_gpu_watch_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeGpuWatchTests.cpp"
+)
+target_include_directories(native_gpu_watch_tests PRIVATE ${inc_headers})
+
+if(BUILD_TESTING)
+	add_test(NAME native_gpu_watch COMMAND $<TARGET_FILE:native_gpu_watch_tests>)
+	add_dependencies(kyty_tests native_gpu_watch_tests)
+endif()
+
+# Which buffers go ahead of a graphics buffer being translated (nativeJobsAhead.h): header-only and pure.
+add_executable(native_gpu_jobs_ahead_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeGpuJobsAheadTests.cpp"
+)
+target_include_directories(native_gpu_jobs_ahead_tests PRIVATE ${inc_headers})
+
+if(BUILD_TESTING)
+	add_test(NAME native_gpu_jobs_ahead COMMAND $<TARGET_FILE:native_gpu_jobs_ahead_tests>)
+	add_dependencies(kyty_tests native_gpu_jobs_ahead_tests)
+endif()
+
+# The order between the ACB thread and Kyty's own submissions (nativeAcbNullGate.h): header-only and pure.
+add_executable(native_gpu_acb_null_gate_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeGpuAcbNullGateTests.cpp"
+)
+target_include_directories(native_gpu_acb_null_gate_tests PRIVATE ${inc_headers})
+
+if(BUILD_TESTING)
+	add_test(NAME native_gpu_acb_null_gate COMMAND $<TARGET_FILE:native_gpu_acb_null_gate_tests>)
+	add_dependencies(kyty_tests native_gpu_acb_null_gate_tests)
 endif()
 
 # The root helper (tools/bc250-lodhw): the privileged registers the native backend needs (LOD
@@ -49,4 +171,44 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/tools/bc250-lodhw/kyty-lodhw.service" DESTINATION .)
 	# What the Steam shortcuts (the Decky plugin adds them) start: unloads Steam, boot and exit videos.
 	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-run.sh" DESTINATION .)
+	# HLX DLSS, once per PC (kytyps5-native / the AppImage --setup-helix-dlss)
+	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-setup-helix-dlss.sh" DESTINATION .)
+	# Called by it for HelixSR's Vulkan kernels: builds the five its Linux DXC crashes on through spirv-opt.
+	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-dxc-vk" DESTINATION .)
+	# Called by it: turns the Decky plugins off while the game runs and back on after.
+	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-decky.py" DESTINATION .)
+endif()
+
+add_executable(native_gpu_integer_patcher_tests EXCLUDE_FROM_ALL
+    "${KYTY_TESTS_DIR}/NativeGpuIntegerPatcherTests.cpp"
+    "${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderIntegerPatcher.cpp"
+    "${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderPatcher.cpp"
+    "${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderScan.cpp")
+target_include_directories(native_gpu_integer_patcher_tests PRIVATE ${inc_headers})
+if(BUILD_TESTING)
+    add_test(NAME native_gpu_integer_patcher COMMAND $<TARGET_FILE:native_gpu_integer_patcher_tests>)
+    add_dependencies(kyty_tests native_gpu_integer_patcher_tests)
+endif()
+
+add_executable(native_gpu_atomic_patcher_tests EXCLUDE_FROM_ALL
+    "${KYTY_TESTS_DIR}/NativeGpuAtomicPatcherTests.cpp"
+    "${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderIntegerPatcher.cpp"
+    "${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderPatcher.cpp"
+    "${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderScan.cpp")
+target_include_directories(native_gpu_atomic_patcher_tests PRIVATE ${inc_headers})
+if(BUILD_TESTING)
+    add_test(NAME native_gpu_atomic_patcher COMMAND $<TARGET_FILE:native_gpu_atomic_patcher_tests>)
+    add_dependencies(kyty_tests native_gpu_atomic_patcher_tests)
+endif()
+
+add_executable(native_gpu_float_patcher_tests EXCLUDE_FROM_ALL
+    "${KYTY_TESTS_DIR}/NativeGpuFloatPatcherTests.cpp"
+    "${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderFloatPatcher.cpp"
+    "${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderIntegerPatcher.cpp"
+    "${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderPatcher.cpp"
+    "${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderScan.cpp")
+target_include_directories(native_gpu_float_patcher_tests PRIVATE ${inc_headers})
+if(BUILD_TESTING)
+    add_test(NAME native_gpu_float_patcher COMMAND $<TARGET_FILE:native_gpu_float_patcher_tests>)
+    add_dependencies(kyty_tests native_gpu_float_patcher_tests)
 endif()

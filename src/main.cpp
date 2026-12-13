@@ -1,14 +1,16 @@
+#include "common/additionalContent.h"
 #include "common/archive.h"
 #include "common/common.h"
-#include "common/dateTime.h"
-#include "common/debug.h"
 #include "common/file.h"
+#include "common/mallocTuning.h"
+#include "common/processLimits.h"
 #include "common/stringUtils.h"
 #include "common/threads.h"
-#include "common/virtualMemory.h"
+#include "common/trophies.h"
 #include "emulator.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/presentation/exitVideo.h"
+#include "graphics/presentation/progressScreen.h"
 #include "kytyGitVersion.h"
 
 #include <algorithm>
@@ -17,38 +19,21 @@
 #include <filesystem>
 #include <string_view>
 #include <vector>
-#include <fmt/format.h>
 #include <magic_enum.hpp>
 
 using namespace Common;
 using namespace Emulator;
 
-static std::string GetBuildString() {
-	Date date = Date::FromMacros(std::string(__DATE__));
-
-#if KYTY_BUILD == KYTY_BUILD_DEBUG
-	std::string type = "Debug";
-#elif KYTY_BUILD == KYTY_BUILD_RELEASE
-	std::string type = "Release";
-#else
-	std::string type = "????";
-#endif
-
-	std::string compiler = Debug::GetCompiler() + "-" + Debug::GetLinker();
-
-	std::string str =
-	    fmt::format("{}, {}, ver = {}, git = {}, date = {}", type.c_str(), compiler.c_str(),
-	                KYTY_VERSION, KYTY_GIT_VERSION, date.ToString().c_str());
-
-	return str;
-}
-
 static void PrintUsage() {
-	::printf("%s\n", GetBuildString().c_str());
+	::printf("%s, %s, ver = %s, git = %s, date = %s\n",
+	         KYTY_BUILD == KYTY_BUILD_DEBUG ? "Debug" : "Release", KYTY_TOOLCHAIN, KYTY_VERSION,
+	         KYTY_GIT_VERSION, __DATE__);
 	::printf("kyty_emulator --game <dir|elf|zar> [options]\n\n");
 	::printf("Options:\n");
 	::printf("  --game <dir|elf|zar>                 Game directory, ELF, or ZArchive to load.\n");
-	::printf("  --game-patch <json>                  ETAHen cheat file.\n");
+	::printf("  --game-patch <json|xml>              ETAHen cheat file, or a PS Patch System XML file (patches on: <file>.enabled).\n");
+	::printf("  --list-addon-labels <dir> <title>    List installed DLC entitlement labels and exit.\n");
+	::printf("  --list-activities <dir|elf|zar>       List activity IDs and exit.\n");
 	::printf("  --zar-cat <zar> <file>               Write a file from a ZArchive to stdout and exit.\n");
 	::printf("  --addcont-dir <dir>                  Add-ons (DLC) folder (default: none).\n");
 	::printf(
@@ -77,18 +62,30 @@ static void PrintUsage() {
 	    "  --stretch                            Stretch the image to the window. Default: off.\n");
 	::printf("  --no-splash                          Disable the startup splash screen.\n");
 	::printf("  --vr                                 Enable the virtual VR headset.\n");
+	::printf("  --trinity                            Enable experimental PS5 Pro mode for\n"
+	         "                                       supported titles. Default: off.\n");
+	::printf("  --pssr-upscaler <value>              With --trinity, upscale PSSR with Linear,\n"
+	         "                                       DLSS, or FSR. Default: Linear.\n");
+	::printf("  --dlss-folder <folder>               DLSS model folder.\n");
+	::printf("  --dlss-preset <A-O>                  DLSS preset. Default: the model's own.\n");
+	::printf("  --fsr-folder <folder>                FidelityFX DLL folder (Windows).\n");
 	::printf("  --amd-cpu                            Apply AMD CPU instruction patches.\n");
-	::printf("  --vblank-frequency <num>             Virtual vblank frequency. Default: 60.\n");
-	::printf("  --console-language <0-29>            Console language. Default: 1 (English US).\n");
+	::printf("  --guest-tsc                          Run the guest TSC at the PS5's 1.6 GHz.\n");
+	::printf("  --vblank-frequency <num>|auto        Output refresh rate. Default: auto (the display's: 120 on a display of\n"
+	         "                                       119 Hz or more, else 60).\n");
+	::printf("  --console-language <0-30>            Console language. Default: 1 (English US).\n");
 	::printf("  --vulkan-validation                  Enable Vulkan validation.\n");
 	::printf("  --network-connected                  Use the host local network.\n");
+	::printf("  --emulate-psn                        Simulate PSN sign-in for compatibility.\n");
 	::printf("  --gpu-assisted-validation            Bounds-check shader accesses on the GPU.\n"
 	         "                                       Implies --vulkan-validation; very slow.\n");
 	::printf("  --shader-validation                  Enable shader validation.\n");
 	::printf("  --shader-cache                       Keep compiled shaders and pipelines between boots.\n");
 	::printf("  --tessellation                      Draw tessellation patches; skipped by default.\n");
 	::printf("  --occlusion-queries                  Count occlusion query samples on the GPU.\n");
-	::printf("  --shader-optimization-type <value>   None, Size, or Performance.\n");
+	::printf("  --relaxed-shader-float               Native GPU float ops in shaders; faster, can be inaccurate.\n");
+	::printf("  --native-rt                          Use native RT on the GPU.\n");
+	::printf("  --lod-stats                          Report bound textures in mip statistics.\n");
 	::printf("  --shader-log-direction <value>       Silent, Console, or File.\n");
 	::printf("  --shader-log-folder <path>           Shader log output folder.\n");
 	::printf("  --command-buffer-dump                Enable command buffer dumps.\n");
@@ -100,13 +97,17 @@ static void PrintUsage() {
 	::printf("  --spirv-debug-printf                 Enable SPIR-V debug printf.\n");
 	::printf("  --readback-linear-images             Read back writable linear images on submit.\n");
 	::printf("  --readback-tiled-images              Read back small writable tiled images on submit.\n");
+	::printf("  --readback-storage-images            Read back storage images on GL2 writeback.\n");
 	::printf("  --sync-raw-image-buffers             Synchronize raw reads of GPU images.\n");
+	::printf(
+	    "  --flush-draws <num>                  Submit GPU work every <num> draws; 0 is off.\n");
 	::printf("  --no-trophy-notifications            Disable trophy unlock toasts and their sound.\n");
 	::printf(
 	    "  --trophy-duration <seconds>          Trophy toast duration, 5-10. Default: 6.\n");
 	::printf("  --perf-overlay                       Show the performance panel (F2 or Cmd+P).\n");
-	::printf("  --playgo-hack                       Use the supplied PlayGo stub fallback.\n");
+	::printf("  --playgo-hack                        Report 1000 PlayGo chunks without chunk metadata (or KYTY_PLAYGO_HACK=1).\n");
 	::printf("  --skip-notice-screen                 Skip startup logos and notices in supported games.\n");
+	::printf("  --launch-activity <id>               Launch into this activity (1-32 printable ASCII chars).\n");
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	::printf("  --redzone                            Protect the guest SysV red zone.\n");
 #endif
@@ -126,7 +127,7 @@ static bool NextArg(int argc, char* argv[], int& index, std::string& out) {
 
 template <typename E>
 static bool ParseEnum(const std::string& value, E& out) {
-	auto enum_value = magic_enum::enum_cast<E>(value.c_str());
+	auto enum_value = magic_enum::enum_cast<E>(value, magic_enum::case_insensitive);
 	if (!enum_value.has_value()) {
 		return false;
 	}
@@ -207,20 +208,27 @@ static constexpr Flag FLAGS[] = {
     {"--stretch", &ConfigOptions::stretch_enabled},
     {"--no-splash", &ConfigOptions::splash_enabled, false},
     {"--vr", &ConfigOptions::vr_enabled},
+    {"--trinity", &ConfigOptions::pro_enabled},
     {"--amd-cpu", &ConfigOptions::amd_cpu_enabled},
+    {"--guest-tsc", &ConfigOptions::guest_tsc_enabled},
     {"--network-connected", &ConfigOptions::network_connected},
+    {"--emulate-psn", &ConfigOptions::psn_emulation_enabled},
     {"--vulkan-validation", &ConfigOptions::vulkan_validation_enabled},
     {"--gpu-assisted-validation", &ConfigOptions::gpu_assisted_validation_enabled},
     {"--shader-validation", &ConfigOptions::shader_validation_enabled},
     {"--shader-cache", &ConfigOptions::shader_cache_enabled},
     {"--tessellation", &ConfigOptions::tessellation_enabled},
     {"--occlusion-queries", &ConfigOptions::occlusion_queries_enabled},
+    {"--relaxed-shader-float", &ConfigOptions::relaxed_shader_float},
+    {"--native-rt", &ConfigOptions::native_rt},
+    {"--lod-stats", &ConfigOptions::lod_stats_enabled},
     {"--command-buffer-dump", &ConfigOptions::command_buffer_dump_enabled},
     {"--graphics-debug-dump", &ConfigOptions::graphics_debug_dump_enabled},
     {"--profile", &ConfigOptions::profiler_enabled},
     {"--spirv-debug-printf", &ConfigOptions::spirv_debug_printf_enabled},
     {"--readback-linear-images", &ConfigOptions::readback_linear_images},
     {"--readback-tiled-images", &ConfigOptions::readback_tiled_images},
+    {"--readback-storage-images", &ConfigOptions::readback_storage_images},
     {"--sync-raw-image-buffers", &ConfigOptions::sync_raw_image_buffers},
     {"--no-trophy-notifications", &ConfigOptions::trophy_enabled, false},
     {"--perf-overlay", &ConfigOptions::perf_overlay_enabled},
@@ -230,6 +238,11 @@ static constexpr Flag FLAGS[] = {
     {"--redzone", &ConfigOptions::red_zone_protection_enabled},
 #endif
 };
+
+static bool IsValidActivityId(std::string_view id) {
+	return !id.empty() && id.size() <= 32 &&
+	       std::ranges::all_of(id, [](char c) { return c >= ' ' && c <= '~'; });
+}
 
 static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_help) {
 	show_help = false;
@@ -341,6 +354,12 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 				return false;
 			}
 			options.config.user_name = value;
+		} else if (arg == "--launch-activity") {
+			if (!IsValidActivityId(value)) {
+				::printf("invalid activity ID: must contain 1-32 printable ASCII characters\n");
+				return false;
+			}
+			options.config.launch_activity = value;
 		} else if (arg == "--user-id") {
 			if (!ParseUserId(value, options.config.user_id)) {
 				::printf("invalid user ID: %s\n", value.c_str());
@@ -378,14 +397,38 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 				::printf("invalid present mode: %s\n", value.c_str());
 				return false;
 			}
+		} else if (arg == "--pssr-upscaler") {
+			if (!ParseEnum(value, options.config.pssr_upscaler)) {
+				::printf("invalid PSSR upscaler: %s\n", value.c_str());
+				return false;
+			}
+		} else if (arg == "--dlss-folder") {
+			options.config.dlss_folder = Common::PathFromUtf8(value);
+		} else if (arg == "--dlss-preset") {
+			if (value.size() != 1 || value[0] < 'A' || value[0] > 'O') {
+				::printf("invalid DLSS preset: %s\n", value.c_str());
+				return false;
+			}
+			options.config.dlss_preset = static_cast<uint32_t>(value[0] - 'A' + 1);
+		} else if (arg == "--fsr-folder") {
+			options.config.fsr_folder = Common::PathFromUtf8(value);
 		} else if (arg == "--gpu") {
 			if (!ParseInt32(value, options.config.gpu_index)) {
 				::printf("invalid gpu index: %s\n", value.c_str());
 				return false;
 			}
 		} else if (arg == "--vblank-frequency") {
-			if (!ParseUint32(value, options.config.vblank_frequency)) {
+			if (value == "auto") {
+				options.config.vblank_frequency_auto = true;
+			} else if (!ParseUint32(value, options.config.vblank_frequency)) {
 				::printf("invalid vblank frequency: %s\n", value.c_str());
+				return false;
+			} else {
+				options.config.vblank_frequency_auto = false;
+			}
+		} else if (arg == "--flush-draws") {
+			if (!ParseUint32(value, options.config.flush_draws)) {
+				::printf("invalid draw count: %s\n", value.c_str());
 				return false;
 			}
 		} else if (arg == "--trophy-duration") {
@@ -396,11 +439,6 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 		} else if (arg == "--console-language") {
 			if (!ParseConsoleLanguage(value, options.config.console_language)) {
 				::printf("invalid console language: %s\n", value.c_str());
-				return false;
-			}
-		} else if (arg == "--shader-optimization-type") {
-			if (!ParseEnum(value, options.config.shader_optimization_type)) {
-				::printf("invalid shader optimization type: %s\n", value.c_str());
 				return false;
 			}
 		} else if (arg == "--shader-log-direction") {
@@ -460,15 +498,40 @@ static int ZarCat(const char* archive, const char* member) {
 	}
 }
 
+static int ListActivities(const char* game) {
+	const auto path = Common::PathFromUtf8(Common::FixFilenameSlash(game));
+	auto root       = path;
+	if (!File::IsDirectoryExisting(path)) {
+		root = Common::IsSupportedArchive(path) ? Common::MakeArchivePath(path) : path.parent_path();
+	}
+	for (const auto& id: Common::Trophies::LoadActivityIds(root / Common::Trophies::UdsPackagePath(0))) {
+		if (IsValidActivityId(id)) {
+			std::puts(id.c_str());
+		}
+	}
+	return 0;
+}
+
 static int Main(int argc, char* argv[]) {
 	if (argc == 3 && std::string_view(argv[1]) == "--play-video") {
 		return Libs::Graphics::PlayExitVideo(argv[2]);
 	}
+	if (argc == 3 && std::string_view(argv[1]) == "--progress-screen") {
+		return Libs::Graphics::ShowProgressScreen(argv[2]);
+	}
 	if (argc == 4 && std::string_view(argv[1]) == "--zar-cat") {
 		return ZarCat(argv[2], argv[3]);
 	}
+	if (argc == 3 && std::string_view(argv[1]) == "--list-activities") {
+		return ListActivities(argv[2]);
+	}
+	if (argc == 4 && std::string_view(argv[1]) == "--list-addon-labels") {
+		for (const auto& addon: Common::FindAddContent(Common::PathFromUtf8(argv[2]), argv[3])) {
+			std::puts(addon.entitlement_label.c_str());
+		}
+		return 0;
+	}
 	Libs::Graphics::NativeGpu::ApplyNativeDefaults();
-	VirtualMemory::Init();
 	InitializeThreads();
 
 	RunOptions options;
@@ -520,6 +583,13 @@ int wmain(int argc, wchar_t* argv[]) {
 #else
 
 int main(int argc, char* argv[]) {
+	// Line by line: a run that stops by a signal or a fault must not lose what is still in the buffer.
+	std::setvbuf(stdout, nullptr, _IOLBF, 0);
+	// Before any thread: a CPU-time limit from whatever started us would otherwise end the run with SIGXCPU.
+	Common::Process::LiftCpuLimits();
+	// Before any thread: the opt-in fixed mmap threshold (KYTY_MALLOC_MMAP_THRESHOLD).
+	Common::Process::ApplyMallocTuning();
+
     return Main(argc, argv);
 }
 

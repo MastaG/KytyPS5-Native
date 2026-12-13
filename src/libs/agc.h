@@ -25,11 +25,14 @@ struct MemoryRange {
 
 void Initialize();
 void Shutdown();
+// Leaving with guest threads still running (quick_exit, a fatal error): the native GPU work stops first.
+void EmergencyShutdown();
 
 struct Lifecycle {
-	static constexpr const char* name       = "Graphics";
-	static constexpr auto        initialize = Libs::Graphics::Initialize;
-	static constexpr auto        shutdown   = Libs::Graphics::Shutdown;
+	static constexpr const char* name               = "Graphics";
+	static constexpr auto        initialize         = Libs::Graphics::Initialize;
+	static constexpr auto        shutdown           = Libs::Graphics::Shutdown;
+	static constexpr auto        emergency_shutdown = Libs::Graphics::EmergencyShutdown;
 };
 
 void GraphicsDbgDumpDcb(const char* type, uint32_t num_dw, const uint32_t* cmd_buffer);
@@ -55,6 +58,8 @@ struct AgcStartState {
 AgcStartState AgcStartStateDefaults(uint32_t ver);
 // True for the default context table AgcDcbContextStateOp loads (a clear, a push then clear).
 bool AgcIsDefaultContextTable(const void* table);
+// True for an address inside the SH and UCONFIG default tables AgcDcbResetQueue loads (ops 2, 4 and 0x800).
+bool AgcIsResetTable(const void* table);
 // The version the title passed to AgcInit, UINT32_MAX before it did.
 uint32_t AgcRegisterDefaultsVersion();
 
@@ -110,6 +115,9 @@ int KYTY_SYSV_ABI AgcDriverRegisterResource();
 int KYTY_SYSV_ABI AgcDriverUnregisterOwnerAndResources(uint32_t owner_handle);
 int KYTY_SYSV_ABI AgcDriverUnregisterResource();
 int KYTY_SYSV_ABI AgcDriverRegisterWorkloadStream(uint32_t stream_id, const void* stream);
+int KYTY_SYSV_ABI AgcDriverUnregisterWorkloadStream(uint32_t stream_id);
+int KYTY_SYSV_ABI AgcDriverGetWorkloadStreamInfo(uint32_t stream_id, void* info, size_t info_size,
+                                                 uint64_t* active_mask);
 
 uint32_t* KYTY_SYSV_ABI AgcCbNop(CommandBuffer* buf, uint32_t size_in_dwords);
 uint32_t KYTY_SYSV_ABI  AgcCbNopGetSize(uint32_t size_in_dwords);
@@ -143,15 +151,23 @@ uint32_t* KYTY_SYSV_ABI AgcCbReleaseMem(CommandBuffer* buf, uint8_t action, uint
                                         uint8_t interrupt, uint32_t interrupt_ctx_id);
 uint32_t KYTY_SYSV_ABI  AgcCbQueueEndOfPipeActionGetSize();
 int KYTY_SYSV_ABI       AgcDebugRaiseException(uint32_t exception_id);
-uint32_t* KYTY_SYSV_ABI AgcAcbResetQueue(CommandBuffer* buf, uint32_t op);
-uint32_t* KYTY_SYSV_ABI AgcDcbResetQueue(CommandBuffer* buf, uint32_t op, uint32_t state);
+uint32_t* KYTY_SYSV_ABI AgcAcbResetQueue(CommandBuffer* buf, uint32_t op, uint32_t idx);
+uint32_t* KYTY_SYSV_ABI AgcDcbResetQueue(CommandBuffer* buf, uint32_t op, uint32_t idx);
 uint32_t* KYTY_SYSV_ABI AgcDcbWaitUntilSafeForRendering(CommandBuffer* buf,
                                                         uint32_t       video_out_handle,
-                                                        uint32_t       display_buffer_index);
+                                                        int32_t        display_buffer_index);
+uint32_t* KYTY_SYSV_ABI AgcAcbWaitUntilSafeForRendering(CommandBuffer* buf,
+                                                        uint32_t       video_out_handle,
+                                                        int32_t        display_buffer_index);
 uint32_t* KYTY_SYSV_ABI AgcDcbSetWorkloadsActive(CommandBuffer* buf, uint32_t stream_id,
                                                  const uint32_t* workload_ids,
                                                  uint32_t        workload_count);
+uint32_t* KYTY_SYSV_ABI AgcAcbSetWorkloadsActive(CommandBuffer* buf, uint32_t stream_id,
+                                                 const uint32_t* workload_ids,
+                                                 uint32_t        workload_count);
 uint32_t* KYTY_SYSV_ABI AgcDcbSetWorkloadComplete(CommandBuffer* buf, uint32_t stream_id,
+                                                  uint32_t workload_id);
+uint32_t* KYTY_SYSV_ABI AgcAcbSetWorkloadComplete(CommandBuffer* buf, uint32_t stream_id,
                                                   uint32_t workload_id);
 uint32_t* KYTY_SYSV_ABI AgcDcbSetShRegisterDirect(CommandBuffer* buf, ShaderRegister reg);
 uint32_t* KYTY_SYSV_ABI AgcDcbSetCxRegisterDirect(CommandBuffer* buf, ShaderRegister reg);
@@ -178,10 +194,10 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndex(CommandBuffer* buf, uint32_t index_count
                                         const volatile void* index_addr, uint64_t modifier);
 uint32_t KYTY_SYSV_ABI  AgcDcbDrawIndexGetSize();
 
-uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndexMultiInstanced(CommandBuffer* buf, uint32_t index_count,
-                                                      const volatile void* index_addr,
+uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndexMultiInstanced(CommandBuffer* buf, uint32_t instance_count,
                                                       const volatile void* object_ids,
-                                                      uint32_t instance_count, uint64_t modifier);
+                                                      const volatile void* index_addr,
+                                                      uint32_t index_count, uint64_t modifier);
 uint32_t KYTY_SYSV_ABI  AgcDcbDrawIndexMultiInstancedGetSize();
 int KYTY_SYSV_ABI AgcJumpPatchSetTarget_0300(uint32_t* cmd, uint64_t arg1,
                                        const volatile uint32_t* target, uint32_t size_in_dwords,
@@ -324,7 +340,83 @@ int KYTY_SYSV_ABI AgcWaitRegMemPatchReference(uint32_t* cmd, uint64_t reference)
 int KYTY_SYSV_ABI AgcQueueEndOfPipeActionPatchAddress(uint32_t* cmd, const volatile Label* address);
 int KYTY_SYSV_ABI AgcQueueEndOfPipeActionPatchData(uint32_t* cmd, uint64_t data);
 
+uint32_t* KYTY_SYSV_ABI AgcDcbMemSemaphore(CommandBuffer* buf, const volatile void* address,
+                                           uint8_t mailbox, uint8_t signal_type, uint8_t op);
+uint32_t* KYTY_SYSV_ABI AgcDcbAtomicMem(CommandBuffer* buf, uint8_t engine, uint8_t op,
+                                        uint8_t command, uint8_t cache_policy,
+                                        volatile void* address, uint64_t src, uint64_t cmp,
+                                        uint32_t loop_interval);
+uint32_t* KYTY_SYSV_ABI AgcAcbAtomicMem(CommandBuffer* buf, uint8_t op, uint8_t command,
+                                        volatile void* address, uint8_t cache_policy, uint64_t src,
+                                        uint64_t cmp, uint32_t loop_interval);
+uint32_t KYTY_SYSV_ABI  AgcDcbAtomicMemGetSize();
+uint32_t KYTY_SYSV_ABI  AgcAcbAtomicMemGetSize();
+uint32_t* KYTY_SYSV_ABI AgcCbCondWrite(CommandBuffer* buf, uint8_t function, uint8_t write_space,
+                                       volatile void* write_address, uint32_t write_data,
+                                       const volatile void* poll_address, uint32_t reference,
+                                       uint32_t mask);
+uint32_t KYTY_SYSV_ABI  AgcCbCondWriteGetSize();
+uint32_t KYTY_SYSV_ABI  AgcAcbRewindGetSize();
+uint32_t KYTY_SYSV_ABI  AgcDcbDmaDataGetSize();
+uint32_t KYTY_SYSV_ABI  AgcAcbDmaDataGetSize();
+uint32_t KYTY_SYSV_ABI  AgcAcbDispatchIndirectGetSize();
+uint32_t KYTY_SYSV_ABI  AgcAcbEventWriteGetSize();
+uint32_t KYTY_SYSV_ABI  AgcDcbSetIndexSizeGetSize();
+uint32_t KYTY_SYSV_ABI  AgcDcbSetIndexBufferGetSize();
+uint32_t KYTY_SYSV_ABI  AgcDcbSetIndexCountGetSize();
+uint32_t KYTY_SYSV_ABI  AgcDcbDrawIndexIndirectGetSize();
+uint32_t KYTY_SYSV_ABI  AgcDcbDrawIndirectMultiGetSize();
+uint32_t KYTY_SYSV_ABI AgcDcbAtomicGdsGetSize();
+uint32_t* KYTY_SYSV_ABI AgcDcbAtomicGds(CommandBuffer* buf, uint32_t engine, uint32_t op, uint32_t command, uint32_t write_confirm, uint32_t gds_base,
+                                        uint16_t offset0, uint16_t offset1, uint32_t mask, uint32_t data0, uint64_t data1, uint64_t data2);
+uint32_t* KYTY_SYSV_ABI AgcAcbAtomicGds(CommandBuffer* buf, uint32_t op, uint32_t command, uint32_t write_confirm, uint32_t gds_base, uint16_t offset0,
+                                        uint16_t offset1, uint32_t mask, uint32_t data0, uint64_t data1, uint64_t data2);
+uint32_t KYTY_SYSV_ABI AgcAcbAtomicGdsGetSize();
+uint32_t KYTY_SYSV_ABI AgcDcbPrimeUtcl2GetSize();
+uint32_t KYTY_SYSV_ABI AgcAcbPrimeUtcl2GetSize();
+uint32_t KYTY_SYSV_ABI AgcDcbQueueEndOfShaderActionGetSize();
+uint32_t KYTY_SYSV_ABI AgcAcbQueueEndOfShaderActionGetSize();
+uint32_t KYTY_SYSV_ABI AgcDcbSetBaseDispatchIndirectArgsGetSize();
+uint32_t KYTY_SYSV_ABI AgcDcbSetBaseDrawIndirectArgsGetSize();
+uint32_t KYTY_SYSV_ABI AgcDcbSetBoolPredicationEnableGetSize();
+uint32_t KYTY_SYSV_ABI AgcDcbSetZPassPredicationEnableGetSize();
+uint32_t KYTY_SYSV_ABI AgcDcbSetIndexIndirectArgsGetSize();
+uint32_t KYTY_SYSV_ABI AgcDcbSetShRegisterDirectGetSize();
+uint32_t KYTY_SYSV_ABI AgcDcbSetUcRegisterDirectGetSize();
+uint32_t KYTY_SYSV_ABI AgcDcbSetUcRegistersIndirectGetSize();
+uint32_t KYTY_SYSV_ABI AgcDcbStallCommandBufferParserGetSize();
+uint32_t KYTY_SYSV_ABI AgcCbSetShRegistersDirectGetSize(uint32_t num_regs);
+uint32_t KYTY_SYSV_ABI AgcCbSetUcRegistersDirectGetSize(uint32_t num_regs);
+uint32_t KYTY_SYSV_ABI AgcCbSetUcRegisterRangeDirectGetSize(uint32_t num_values);
+uint32_t KYTY_SYSV_ABI AgcDcbDrawIndexIndirectMultiGetSize();
+uint32_t* KYTY_SYSV_ABI AgcDcbPrimeUtcl2(CommandBuffer* buf, uint32_t permission, uint32_t prime_mode, uint64_t address, uint32_t num_pages);
+uint32_t* KYTY_SYSV_ABI AgcAcbPrimeUtcl2(CommandBuffer* buf, uint32_t permission, uint32_t prime_mode, uint64_t address, uint32_t num_pages);
+uint32_t* KYTY_SYSV_ABI AgcDcbSetIndexIndirectArgs(CommandBuffer* buf, uint64_t address, uint16_t mode);
+uint32_t* KYTY_SYSV_ABI AgcCbSetUcRegisterRangeDirect(CommandBuffer* buf, uint32_t offset, const volatile uint32_t* values, uint32_t num_values);
+int KYTY_SYSV_ABI AgcAcquireMemSetEngine(uint32_t* cmd, uint8_t engine);
+int KYTY_SYSV_ABI AgcBranchPatchSetCompareAddress(uint32_t* cmd, uint64_t address);
+int KYTY_SYSV_ABI AgcBranchPatchSetThenTargetAddress(uint32_t* cmd, uint64_t target, uint32_t size_in_dwords);
+int KYTY_SYSV_ABI AgcBranchPatchSetElseTargetAddress(uint32_t* cmd, uint64_t target, uint32_t size_in_dwords);
+int KYTY_SYSV_ABI AgcBranchPatchSetElseTarget(uint32_t* cmd, uint8_t cache_policy, uint64_t target, uint32_t size_in_dwords);
+int KYTY_SYSV_ABI AgcQueueEndOfPipeActionPatchGcrCntl(uint32_t* cmd, uint32_t gcr_cntl);
+int KYTY_SYSV_ABI AgcQueueEndOfPipeActionPatchType(uint32_t* cmd, uint8_t type);
+int KYTY_SYSV_ABI AgcWaitRegMemPatchCompareFunction(uint32_t* cmd, uint8_t compare_function);
+int KYTY_SYSV_ABI AgcWaitRegMemPatchMask(uint32_t* cmd, uint32_t mask);
+int KYTY_SYSV_ABI AgcWriteDataPatchCachePolicy(uint32_t* cmd, uint8_t cache_policy);
+int KYTY_SYSV_ABI AgcWriteDataPatchDst(uint32_t* cmd, uint8_t dst);
+int KYTY_SYSV_ABI AgcWriteDataPatchDstSel(uint32_t* cmd, uint8_t dst_sel);
+int KYTY_SYSV_ABI AgcWriteDataPatchAddress(uint32_t* cmd, uint64_t address);
+int KYTY_SYSV_ABI AgcGetDataPacketPayloadStart(const uint32_t** payload, const uint32_t* cmd, uint32_t has_offset);
+uint32_t KYTY_SYSV_ABI  AgcDcbGetLodStatsGetSize();
+uint32_t KYTY_SYSV_ABI  AgcDcbSetPredicationDisableGetSize();
+uint64_t KYTY_SYSV_ABI  AgcDcbBeginOcclusionQueryGetSize(uint32_t type);
+uint32_t KYTY_SYSV_ABI  AgcDcbEndOcclusionQueryGetSize();
+int KYTY_SYSV_ABI       AgcSetSemaphoreMemory(void* address, uint64_t size);
+int KYTY_SYSV_ABI       AgcGetSemaphoreLabel(uint32_t index, void** label);
 uint32_t* KYTY_SYSV_ABI AgcDcbSetFlip(CommandBuffer* buf, uint32_t video_out_handle,
+                                      int32_t display_buffer_index, uint32_t flip_mode,
+                                      int64_t flip_arg);
+uint32_t* KYTY_SYSV_ABI AgcAcbSetFlip(CommandBuffer* buf, uint32_t video_out_handle,
                                       int32_t display_buffer_index, uint32_t flip_mode,
                                       int64_t flip_arg);
 
@@ -349,6 +441,9 @@ static_assert(offsetof(Packet, flags) == 0xc);
 int KYTY_SYSV_ABI AgcDriverSubmitDcb(const Packet* packet);
 int KYTY_SYSV_ABI AgcDriverSubmitMultiDcbs(uint32_t* const* dcb_gpu_addrs,
                                            const uint32_t* dcb_sizes_in_dwords, uint32_t count);
+int KYTY_SYSV_ABI AgcDriverAgrSubmitDcb(const Packet* packet);
+int KYTY_SYSV_ABI AgcDriverAgrSubmitMultiDcbs(uint32_t* const* dcb_gpu_addrs,
+                                              const uint32_t* dcb_sizes_in_dwords, uint32_t count);
 int KYTY_SYSV_ABI AgcDriverSubmitCommandBuffer(void* queue_context, const Packet* packet);
 int KYTY_SYSV_ABI AgcDriverSubmitMultiCommandBuffers(void*            queue_context,
                                                      uint32_t* const* command_buffers,

@@ -9,6 +9,7 @@
 namespace Libs::Graphics {
 
 class CommandBuffer;
+class DirectPresenter;
 class RenderContext;
 struct ImageInfo;
 struct WindowContext;
@@ -27,18 +28,48 @@ public:
 	KYTY_CLASS_NO_COPY(Presenter);
 
 	[[nodiscard]] Frame&         PrepareFrame(CommandBuffer& command, const ImageInfo& info,
-	                                          bool hdr = false, bool headset = false);
+	                                          uint64_t video_out_format, bool headset);
 	[[nodiscard]] Frame&         PrepareBlankFrame(uint32_t width, uint32_t height, bool opaque,
 	                                               CommandBuffer* producer = nullptr);
 	[[nodiscard]] bool           PresentLastFrame();
-	[[nodiscard]] bool           IsGuestPaused() const noexcept;
 	[[nodiscard]] bool           IsHdrSupported() const noexcept;
 	[[nodiscard]] bool           NeedsSystemOverlayRefresh() const noexcept;
 	[[nodiscard]] RenderContext& Renderer() const noexcept;
+	// GPU thread, right after the command buffer that holds `frame`'s copy was submitted; takes present_mutex.
+	// Draws the swapchain image of a main-layer flip that is still to be shown, so that its pass is queued
+	// with the copy; Present then only hands the image over.
+	void                         RenderAhead(Frame& frame);
+	// Whether PrepareFrame would read this surface on the GPU (in place, as the native path rendered it),
+	// not through the CPU.
+	[[nodiscard]] bool           SourceOnGpu(const ImageInfo& info) const;
 	void                         Present(Frame& frame);
 	void                         Present(std::span<const Layer> layers);
+	// VideoOut PresentThread, each tick before flips: frame generation 2x leaves a flip's real frame for the
+	// tick after the one that showed its generated frame. True when it was presented now.
+	[[nodiscard]] bool           PresentPendingFrame();
+	// VideoOut PresentThread, each tick after its flips: dynamic frame generation presents what this vblank shows (a
+	// queued real frame or one generated between two). True when it presented.
+	[[nodiscard]] bool           FrameGenTick();
 	void                         ClearLayer(int bus);
+	// Frame generation: the native upscaler boundary whose guides belong to `frame` (NativeUpscaler::FgFlipBoundary).
+	void                         SetFrameGuides(Frame& frame, uint64_t boundary);
 	void                         Discard(Frame& frame);
+
+	// Direct scan-out flips (window/directPresent.h). Null when unavailable: KYTY_DIRECT_PRESENT not 1,
+	// not an X11 window, or the X server cannot take the display buffers.
+	[[nodiscard]] DirectPresenter* Direct() const noexcept;
+	// Any thread, lock-free: a direct flip completed as FLIP. Any Vulkan present resets the streak.
+	void OnDirectShown() noexcept;
+	// VideoOut PresentThread, every tick; takes present_mutex. Once direct flips have run for about
+	// half a second with no overlay to draw, the Vulkan swapchain is released, which ends the gamescope
+	// WSI layer's override of the window's content and frees its images. The next Vulkan present
+	// (menu, toast, fallback flip) creates it again.
+	void MaintainDirect();
+	// Any thread; takes present_mutex. Makes `frame` the main layer without presenting it, so the next
+	// PresentLastFrame draws it under the system overlay. The previous main-layer frame goes back to the pool.
+	void SetMainLayer(Frame& frame);
+	// True once a swapchain was created in HDR10 this session; direct flips are off from then on.
+	[[nodiscard]] bool HdrSwapchainEverUsed() const noexcept;
 
 private:
 	struct Impl;

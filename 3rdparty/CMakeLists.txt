@@ -8,7 +8,6 @@ include(FetchContent)
 set(kyty_build_testing_saved "${BUILD_TESTING}")
 set(BUILD_TESTING OFF)
 set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
-set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 if(MSVC AND CMAKE_C_COMPILER_ID STREQUAL "Clang")
 	# Opus assumes MSVC accepts SSE4.1 intrinsics without per-file flags, but
@@ -34,8 +33,6 @@ FetchContent_Declare(openxr
 	GIT_TAG f2448a8797c85814aa892efc1ab8707900fbcc78 # release-1.1.63
 	GIT_SHALLOW FALSE)
 FetchContent_MakeAvailable(openxr)
-# Keep the loader's headers and library out of the installed package.
-set_property(DIRECTORY "${openxr_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
 # The loader uses exceptions internally.
 if(NOT KYTY_CLANG_CL)
 	target_compile_options(openxr_loader PRIVATE -fexceptions)
@@ -105,6 +102,23 @@ FetchContent_Declare(
 	GIT_SHALLOW FALSE
 	SOURCE_SUBDIR build/cmake
 )
+# KYL4 archives (the ZArchive layout with LZ4 blocks, as HelixSR writes them). LZ4 is built in from source, as zstd
+# is, so neither the emulator nor kyl4conv needs a system liblz4. Plain zstd archives read as before either way.
+option(KYTY_ZARCHIVE_LZ4 "Read KYL4 (LZ4) ZArchives" ON)
+set(kyty_zarchive_kyl4_patch "")
+if(KYTY_ZARCHIVE_LZ4)
+	set(kyty_zarchive_kyl4_patch COMMAND "${GIT_EXECUTABLE}" apply --ignore-whitespace
+		"${CMAKE_CURRENT_SOURCE_DIR}/patches/zarchive-kyl4.patch")
+	# Only lib/lz4.c and lib/lz4hc.c are built (kyty_lz4 below), not lz4's own CMake project or its command-line tool.
+	FetchContent_Declare(
+		lz4
+		GIT_REPOSITORY https://github.com/lz4/lz4.git
+		GIT_TAG ebb370ca83af193212df4dcbadcc5d87bc0de2f0 # v1.10.0
+		GIT_SHALLOW FALSE
+		SOURCE_SUBDIR kyty-library-only
+	)
+	FetchContent_MakeAvailable(lz4)
+endif()
 FetchContent_Declare(
 	zarchive_source
 	GIT_REPOSITORY https://github.com/Exzap/ZArchive.git
@@ -112,9 +126,26 @@ FetchContent_Declare(
 	GIT_SHALLOW FALSE
 	PATCH_COMMAND "${GIT_EXECUTABLE}" apply --ignore-whitespace
 		"${CMAKE_CURRENT_SOURCE_DIR}/patches/zarchive-reader.patch"
+		${kyty_zarchive_kyl4_patch}
 	SOURCE_SUBDIR kyty-library-only
 )
 FetchContent_MakeAvailable(zstd zarchive_source)
+
+# Keep the fetched libraries' install rules out of the package.
+foreach(kyty_dir "${opus_SOURCE_DIR}" "${openxr_SOURCE_DIR}" "${xbyak_SOURCE_DIR}" "${zydis_SOURCE_DIR}"
+		"${zstd_SOURCE_DIR}/build/cmake")
+	set_property(DIRECTORY "${kyty_dir}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+endforeach()
+
+if(KYTY_ZARCHIVE_LZ4)
+	add_library(kyty_lz4 STATIC "${lz4_SOURCE_DIR}/lib/lz4.c" "${lz4_SOURCE_DIR}/lib/lz4hc.c")
+	target_include_directories(kyty_lz4 SYSTEM PUBLIC "${lz4_SOURCE_DIR}/lib")
+	if(MSVC)
+		target_compile_options(kyty_lz4 PRIVATE /W0)
+	else()
+		target_compile_options(kyty_lz4 PRIVATE -w)
+	endif()
+endif()
 
 add_library(zarchive STATIC
 	"${zarchive_source_SOURCE_DIR}/src/zarchivereader.cpp"
@@ -125,11 +156,30 @@ add_library(ZArchive::zarchive ALIAS zarchive)
 target_include_directories(zarchive SYSTEM PUBLIC "${zarchive_source_SOURCE_DIR}/include")
 target_include_directories(zarchive PRIVATE "${zstd_SOURCE_DIR}/lib")
 target_link_libraries(zarchive PRIVATE libzstd_static)
+if(KYTY_ZARCHIVE_LZ4)
+	target_link_libraries(zarchive PRIVATE kyty_lz4)
+endif()
 target_compile_features(zarchive PRIVATE cxx_std_20)
 if(MSVC)
 	target_compile_options(zarchive PRIVATE /W0)
 else()
 	target_compile_options(zarchive PRIVATE -w)
+endif()
+
+# kyl4conv (tools/kyl4conv) turns a zstd .zar into KYL4 with the zstd, LZ4 and SHA-256 code the emulator itself
+# has, and ships next to it; kyl4-ztest reads files from two archives through the reader and compares them. Both
+# are built with the emulator.
+if(KYTY_ZARCHIVE_LZ4 AND UNIX)
+	find_package(Threads REQUIRED)
+	add_executable(kyl4conv "${CMAKE_SOURCE_DIR}/tools/kyl4conv/kyl4conv.cpp")
+	target_include_directories(kyl4conv PRIVATE "${zstd_SOURCE_DIR}/lib" "${zarchive_source_SOURCE_DIR}/src")
+	target_link_libraries(kyl4conv PRIVATE zarchive libzstd_static kyty_lz4 Threads::Threads)
+	target_compile_features(kyl4conv PRIVATE cxx_std_20)
+	add_executable(kyl4-ztest "${CMAKE_SOURCE_DIR}/tools/kyl4conv/ztest.cpp")
+	target_link_libraries(kyl4-ztest PRIVATE zarchive)
+	target_compile_features(kyl4-ztest PRIVATE cxx_std_20)
+	install(TARGETS kyl4conv DESTINATION .)
+	cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL add_dependencies kyty_emulator kyl4conv kyl4-ztest)
 endif()
 
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)

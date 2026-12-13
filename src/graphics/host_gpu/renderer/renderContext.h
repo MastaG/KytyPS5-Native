@@ -15,11 +15,14 @@
 #include "graphics/host_gpu/renderer/pipeline/descriptorHeap.h"
 #include "graphics/host_gpu/renderer/pipeline/imageHeap.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineCache.h"
+#include "graphics/host_gpu/renderer/rayTracing.h"
 #include "kernel/eventQueue.h"
 
 #include <memory>
 #include <shared_mutex>
 #include <vector>
+#include <span>
+#include <utility>
 
 namespace Libs::VideoOut {
 class VideoOutDriver;
@@ -52,6 +55,7 @@ public:
 	TextureCache&       GetTextureCache() { return m_texture_cache; }
 	RenderExecutor&     GetRenderExecutor() { return m_render_executor; }
 	OcclusionQueries&   GetOcclusionQueries() { return m_occlusion_queries; }
+	RayTracing*         GetRayTracing() { return m_ray_tracing.get(); } // With ray queries only.
 
 	[[nodiscard]] bool HandleFault(PageFaultAccess access, uint64_t fault_vaddr) noexcept;
 	// `discard_gpu_copies`: the guest bytes are authoritative (BC-250 native rendering), so cached
@@ -63,6 +67,7 @@ public:
 	[[nodiscard]] bool IsMapped(uint64_t vaddr, uint64_t size) const noexcept;
 	void               MapMemory(uint64_t vaddr, uint64_t size);
 	void               UnmapMemory(uint64_t vaddr, uint64_t size);
+    void UnmapMemoryBatch(std::span<const std::pair<uint64_t,uint64_t>> ranges);
 	void               PrepareBda();
 	void               RunGarbageCollector();
 
@@ -75,6 +80,9 @@ private:
 		LibKernel::EventQueue::KernelEqueue eq       = LibKernel::EventQueue::KERNEL_EQUEUE_INVALID;
 		int                                 event_id = 0;
 	};
+
+	// Waits for the image write-backs over the range's pages; returns whether any overlapped.
+	bool WaitWriteBacks(uint64_t vaddr, uint64_t size);
 
 	GraphicContext&           m_graphics;
 	Common::Mutex             m_mutex;
@@ -93,11 +101,18 @@ private:
 	std::unique_ptr<GuestGpu> m_gpu;
 	VideoOut::VideoOutDriver* m_video_out = nullptr;
 	bool                      m_fault_process_pending = false;
-	bool                      m_bda_logged = false;
+
+	std::unique_ptr<RayTracing> m_ray_tracing;
 
 	Common::Mutex                        m_interrupt_mutex;
 	std::vector<InterruptEqRegistration> m_interrupt_eqs;
 };
+
+// KYTY_AGC_EVENT_DATA_PACKED=1 delivers a guest interrupt's event data as (context id << 16) | event id,
+// and AgcDriverGetEqEventType/GetEqContextId decode that word (upstream Kyty 8adeaa1e). Unset, the data
+// is the bare context id and the accessors read ident/data as before. Parsed once; the trigger and both
+// accessors read this one value so they cannot disagree.
+bool AgcEventDataPacked();
 
 } // namespace Libs::Graphics
 

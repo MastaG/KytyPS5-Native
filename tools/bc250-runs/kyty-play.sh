@@ -9,7 +9,13 @@ TITLE=${1:?title id}
 R=/home/deck/dev/kyty-runs
 # A unit of its own: Steam is stopped by it, so it must not be in Steam's process tree. This script
 # returns at once and Steam sees the shortcut as ended.
-systemctl --user stop gamescope-mangoapp.service 2>/dev/null
+# mangoapp (Steam's performance overlay) is stopped for the game; the marker file tells nosteam-run.sh's
+# restore to start it again with Steam.
+M=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/kyty-mangoapp-was-on
+rm -f "$M"
+if systemctl --user is-active -q gamescope-mangoapp.service 2>/dev/null; then
+	touch "$M"; systemctl --user stop gamescope-mangoapp.service
+fi
 systemctl --user reset-failed "kyty-play-$TITLE" 2>/dev/null
 exec systemd-run --user --collect --quiet --unit="kyty-play-$TITLE" \
 	-E KYTY_EMU="${KYTY_EMU:-/home/deck/dev/kyty-merge/_Build/linux-no-qt/kyty_emulator}" -E OVERLAY= \

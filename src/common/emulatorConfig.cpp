@@ -4,6 +4,7 @@
 #include "common/debugCounters.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <memory>
 
 namespace Config {
@@ -113,12 +114,40 @@ bool VrEnabled() {
 	return g_config->vr_enabled;
 }
 
+bool Ps5ProEnabled() {
+	return g_config->pro_enabled;
+}
+
+PssrUpscaler GetPssrUpscaler() {
+	return g_config->pssr_upscaler;
+}
+
+const std::filesystem::path& GetDlssFolder() {
+	return g_config->dlss_folder;
+}
+
+uint32_t GetDlssPreset() {
+	return g_config->dlss_preset;
+}
+
+const std::filesystem::path& GetFsrFolder() {
+	return g_config->fsr_folder;
+}
+
 bool AmdCpuEnabled() {
 	return g_config->amd_cpu_enabled;
 }
 
+bool GuestTscEnabled() {
+	return g_config->guest_tsc_enabled;
+}
+
 uint32_t GetVblankFrequency() {
 	return std::clamp(g_config->vblank_frequency, 30u, 360u);
+}
+
+bool VblankFrequencyAuto() {
+	return g_config->vblank_frequency_auto;
 }
 
 uint32_t GetConsoleLanguage() {
@@ -130,7 +159,11 @@ bool VulkanValidationEnabled() {
 }
 
 bool IsNetworkConnected() {
-	return g_config->network_connected;
+	return g_config != nullptr && g_config->network_connected;
+}
+
+bool PsnEmulationEnabled() {
+	return g_config->psn_emulation_enabled;
 }
 
 bool ShaderValidationEnabled() {
@@ -139,10 +172,6 @@ bool ShaderValidationEnabled() {
 
 bool ShaderCacheEnabled() {
 	return g_config->shader_cache_enabled;
-}
-
-ShaderOptimizationType GetShaderOptimizationType() {
-	return g_config->shader_optimization_type;
 }
 
 LogDirection GetShaderLogDirection() {
@@ -197,8 +226,16 @@ bool ReadbackTiledImagesEnabled() {
 	return g_config->readback_tiled_images;
 }
 
+bool ReadbackStorageImagesEnabled() {
+	return g_config->readback_storage_images;
+}
+
 bool SyncRawImageBuffersEnabled() {
 	return g_config->sync_raw_image_buffers;
+}
+
+uint32_t GetFlushDraws() {
+	return g_config->flush_draws;
 }
 
 bool TessellationEnabled() {
@@ -209,6 +246,18 @@ bool OcclusionQueriesEnabled() {
 	return g_config->occlusion_queries_enabled;
 }
 
+bool RelaxedShaderFloatEnabled() {
+	return g_config->relaxed_shader_float;
+}
+
+bool NativeRtEnabled() {
+	return g_config->native_rt;
+}
+
+bool LodStatsEnabled() {
+	return g_config->lod_stats_enabled;
+}
+
 bool TrophyEnabled() {
 	return g_config->trophy_enabled;
 }
@@ -217,12 +266,22 @@ uint32_t GetTrophyDurationSeconds() {
 	return std::clamp(g_config->trophy_duration_seconds, 5u, 10u);
 }
 
+// --playgo-hack, or KYTY_PLAYGO_HACK=1 in the environment (the per-title env file of kytyps5-run, which
+// passes no free command-line options).
 bool PlayGoHackEnabled() {
-	return g_config->playgo_hack_enabled;
+	static const bool from_env = [] {
+		const char* v = std::getenv("KYTY_PLAYGO_HACK");
+		return v != nullptr && v[0] == '1';
+	}();
+	return g_config->playgo_hack_enabled || from_env;
 }
 
 bool SkipNoticeScreen() {
 	return g_config->skip_notice_screen;
+}
+
+const std::string& GetLaunchActivity() {
+	return g_config->launch_activity;
 }
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS

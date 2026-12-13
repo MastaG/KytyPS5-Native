@@ -7,11 +7,11 @@
 #include "graphics/host_gpu/regionManager.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
 #include <type_traits>
-#include <utility>
 #include <vector>
 
 namespace Libs::Graphics {
@@ -26,15 +26,11 @@ public:
 	[[nodiscard]] bool IsRegionCpuModified(uint64_t vaddr, uint64_t size);
 	[[nodiscard]] bool IsRegionGpuModified(uint64_t vaddr, uint64_t size);
 	void               MarkRegionAsCpuModified(uint64_t vaddr, uint64_t size);
-	void               MarkRegionAsGpuModified(uint64_t vaddr, uint64_t size);
 	void               UnmarkRegionAsGpuModified(uint64_t vaddr, uint64_t size);
-	void               UntrackMemory(uint64_t vaddr, uint64_t size);
 	// Removes protection from a range and flushes GPU-owned data when required.
 	template <typename Flush>
 	void InvalidateRegion(uint64_t vaddr, uint64_t size, Flush&& on_flush) noexcept {
 		static_assert(std::is_invocable_v<Flush&>);
-		CheckNotInUploadCallback();
-
 		Iterate<false>(vaddr, size, [&](RegionManager* manager, uint64_t offset, uint64_t bytes) {
 			const bool should_flush = [&] {
 				// Perform both the GPU modification check and CPU state change with the lock in
@@ -44,7 +40,7 @@ public:
 				if (manager->IsModified<DirtySource::Gpu>(offset, bytes)) {
 					return true;
 				}
-				manager->ChangeState<DirtySource::Cpu, true>(manager->GetCpuAddr() + offset, bytes);
+				manager->ChangeState<DirtySource::Cpu, true>(offset, bytes);
 				return false;
 			}();
 			if (should_flush) {
@@ -65,13 +61,11 @@ public:
 	template <bool clear, typename Func>
 	void ForEachDownloadRange(uint64_t vaddr, uint64_t size, Func&& func) {
 		static_assert(std::is_nothrow_invocable_v<Func&, uint64_t, uint64_t>);
-		CheckNotInUploadCallback();
 		Iterate<false>(vaddr, size, [&](RegionManager* manager, uint64_t offset, uint64_t bytes) {
 			std::scoped_lock lock(manager->lock);
-			const auto       address = manager->GetCpuAddr() + offset;
-			manager->template ForEachModifiedRange<DirtySource::Gpu, false>(address, bytes, func);
+			manager->ForEachModifiedRange<DirtySource::Gpu, false>(offset, bytes, func);
 			if constexpr (clear) {
-				manager->template ChangeState<DirtySource::Gpu, false>(address, bytes);
+				manager->ChangeState<DirtySource::Gpu, false>(offset, bytes);
 			}
 		});
 	}
@@ -81,12 +75,12 @@ public:
 	                        UploadFunc&& upload_func) {
 		static_assert(std::is_nothrow_invocable_v<RangeFunc&, uint64_t, uint64_t>);
 		static_assert(std::is_nothrow_invocable_v<UploadFunc&>);
-		CheckNotInUploadCallback();
-		const auto* previous_upload_owner = std::exchange(s_upload_owner, this);
 		Iterate<true>(vaddr, size, [&](RegionManager* manager, uint64_t offset, uint64_t bytes) {
+			if (!is_written && !manager->IsModified<DirtySource::Cpu>(offset, bytes)) {
+				return;
+			}
 			manager->lock.lock();
-			manager->ForEachModifiedRange<DirtySource::Cpu, true>(manager->GetCpuAddr() + offset,
-			                                                      bytes, range_func);
+			manager->ForEachModifiedRange<DirtySource::Cpu, true>(offset, bytes, range_func);
 			if (!is_written) {
 				manager->lock.unlock();
 			}
@@ -95,22 +89,23 @@ public:
 		if (is_written) {
 			Iterate<false>(vaddr, size,
 			               [](RegionManager* manager, uint64_t offset, uint64_t bytes) {
-				               manager->template ChangeState<DirtySource::Gpu, true>(
-				                   manager->GetCpuAddr() + offset, bytes);
+				               manager->ChangeState<DirtySource::Gpu, true>(offset, bytes);
 				               manager->lock.unlock();
 			               });
 		}
-		s_upload_owner = previous_upload_owner;
 	}
 
 private:
 	static constexpr size_t REGION_COUNT = TRACKER_ADDRESS_SIZE / TRACKER_REGION_SIZE;
-	inline static thread_local const MemoryTracker* s_upload_owner = nullptr;
+	static constexpr size_t L2_SHIFT     = 10;
+	static constexpr size_t L2_SIZE      = size_t {1} << L2_SHIFT;
+	static constexpr size_t L1_SIZE      = (REGION_COUNT + L2_SIZE - 1) / L2_SIZE;
+	static_assert(L1_SIZE * L2_SIZE >= REGION_COUNT);
+	using L2Table = std::array<std::atomic<RegionManager*>, L2_SIZE>;
 
-	void CheckNotInUploadCallback() const noexcept {
-		if (s_upload_owner == this) {
-			EXIT("memory tracker re-entered from upload callback\n");
-		}
+	RegionManager* FindRegion(uint64_t index) const noexcept {
+		const auto* l2 = m_regions_l1[index >> L2_SHIFT].load(std::memory_order_acquire);
+		return l2 != nullptr ? (*l2)[index & (L2_SIZE - 1)].load(std::memory_order_acquire) : nullptr;
 	}
 
 	template <bool create, typename Func>
@@ -123,7 +118,7 @@ private:
 		uint64_t       offset       = vaddr % TRACKER_REGION_SIZE;
 		while (remaining != 0) {
 			const auto bytes   = std::min(TRACKER_REGION_SIZE - offset, remaining);
-			auto*      manager = m_regions[index].load(std::memory_order_acquire);
+			auto*      manager = FindRegion(index);
 			if (manager == nullptr && create) {
 				manager = GetOrCreateRegion(index);
 			}
@@ -146,7 +141,8 @@ private:
 	static void    ValidateRange(uint64_t vaddr, uint64_t size);
 	RegionManager* GetOrCreateRegion(uint64_t index);
 
-	std::unique_ptr<std::atomic<RegionManager*>[]> m_regions;
+	std::unique_ptr<std::atomic<L2Table*>[]>       m_regions_l1;
+	std::vector<std::unique_ptr<L2Table>>          m_l2_storage;
 	std::vector<std::unique_ptr<RegionManager>>    m_region_storage;
 	std::mutex                                     m_region_mutex;
 	PageManager&                                   m_page_manager;

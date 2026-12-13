@@ -1,7 +1,9 @@
 #include "common/abi.h"
+#include "kernel/pthread.h"
 #include "libs/ajm/aac_decoder.h"
 #include "libs/acm.h"
 #include "libs/audio3d.h"
+#include "libs/audioPropagation.h"
 #include "libs/audio.h"
 #include "libs/ngs2.h"
 #include "libs/libs.h"
@@ -75,6 +77,78 @@ static int32_t KYTY_SYSV_ABI AudioPropagationRoomCreate(AudioPropagationHandle /
 	return 0;
 }
 
+static int32_t KYTY_SYSV_ABI AudioPropagationSourceCreate(
+    AudioPropagationHandle /*system_handle*/, AudioPropagationHandle* out_source_handle) {
+	PRINT_NAME();
+
+	if (out_source_handle != nullptr) {
+		*out_source_handle = AudioPropagationNextHandle();
+	}
+
+	return 0;
+}
+
+static int32_t KYTY_SYSV_ABI
+AudioPropagationSourceDestroy(AudioPropagationHandle source_handle) {
+	PRINT_NAME();
+
+	Audio::Propagation::SourceDestroy(source_handle);
+
+	return 0;
+}
+
+static int32_t KYTY_SYSV_ABI
+AudioPropagationSourceSetAttributes(AudioPropagationHandle source_handle,
+                                    const void* attributes, uint32_t num_attributes) {
+	PRINT_NAME();
+
+	if (Audio::Propagation::Enabled()) {
+		Audio::Propagation::SourceSetAttributes(
+		    source_handle, static_cast<const Audio::Propagation::Attribute*>(attributes), num_attributes);
+	}
+
+	return 0;
+}
+
+static int32_t KYTY_SYSV_ABI
+AudioPropagationSourceGetAudioPath(AudioPropagationHandle source_handle, uint32_t id,
+                                   AudioPropagationHandle* out_path_handle) {
+	PRINT_NAME();
+
+	// On: the same handle for the same (source, path) every time, so SetAudioPath knows where a path belongs.
+	// Off (KYTY_AUDIO_PROPAGATION=0, diagnosis only): a fresh counter handle.
+	if (out_path_handle != nullptr) {
+		*out_path_handle = Audio::Propagation::Enabled() ? Audio::Propagation::PathHandle(source_handle, id)
+		                                                 : AudioPropagationNextHandle();
+	}
+
+	return 0;
+}
+
+static int32_t KYTY_SYSV_ABI AudioPropagationSourceSetAudioPath(
+    AudioPropagationHandle path_handle, const void* path, float gain) {
+	PRINT_NAME();
+
+	if (Audio::Propagation::Enabled()) {
+		Audio::Propagation::SourceSetAudioPath(path_handle, static_cast<const Audio::Propagation::Path*>(path), gain);
+	}
+
+	return 0;
+}
+
+static int32_t KYTY_SYSV_ABI AudioPropagationSourceRender(AudioPropagationHandle /*system_handle*/,
+                                                          void* render_info,
+                                                          uint32_t num_sources) {
+	PRINT_NAME();
+
+	// Off (KYTY_AUDIO_PROPAGATION=0, diagnosis only): the bus keeps what the game put there.
+	if (Audio::Propagation::Enabled()) {
+		Audio::Propagation::SourceRender(static_cast<const Audio::Propagation::RenderInfo*>(render_info), num_sources);
+	}
+
+	return 0;
+}
+
 static int32_t KYTY_SYSV_ABI AudioPropagationSystemRegisterMaterial(
     AudioPropagationHandle /*system_handle*/, const void* /*material*/,
     AudioPropagationHandle* out_material_handle) {
@@ -110,6 +184,12 @@ LIB_DEFINE(InitAudio_1_AudioPropagation) {
 	LIB_FUNC("7xyAxrusLko", LibAudioPropagation::AudioPropagationSystemQueryMemory);
 	LIB_FUNC("aNEqtSHdUSo", LibAudioPropagation::AudioPropagationSystemCreate);
 	LIB_FUNC("8bI5h8req30", LibAudioPropagation::AudioPropagationRoomCreate);
+	LIB_FUNC("d84otraxt2s", LibAudioPropagation::AudioPropagationSourceCreate);
+	LIB_FUNC("wkseM3LWPuc", LibAudioPropagation::AudioPropagationSourceDestroy);
+	LIB_FUNC("-wsUTr31yeg", LibAudioPropagation::AudioPropagationSourceSetAttributes);
+	LIB_FUNC("eEeKqFeNI3o", LibAudioPropagation::AudioPropagationSourceGetAudioPath);
+	LIB_FUNC("tKSmk2JsMAA", LibAudioPropagation::AudioPropagationSourceSetAudioPath);
+	LIB_FUNC("hhz9pITnC8k", LibAudioPropagation::AudioPropagationSourceRender);
 	LIB_FUNC("CPLV6G-eXmk", LibAudioPropagation::AudioPropagationSystemRegisterMaterial);
 	LIB_FUNC("kIdb+iQUzCs", LibAudioPropagation::AudioPropagationSystemSetAttributes);
 	LIB_FUNC("ht-QXT3zGxo", LibAudioPropagation::AudioPropagationSystemGetRays);
@@ -125,10 +205,10 @@ namespace AudioOut = Audio::AudioOut;
 
 LIB_DEFINE(InitAudio_1_AudioOut) {
 	LIB_FUNC("JfEPXVxhFqA", AudioOut::AudioOutInit);
-	LIB_FUNC("ekNvsT22rsY", AudioOut::AudioOutOpen);
+	LIB_FUNC("ekNvsT22rsY", ::Libs::LibKernel::OnHostStack<&AudioOut::AudioOutOpen>::Call);
 	LIB_FUNC("b+uAV89IlxE", AudioOut::AudioOutSetVolume);
-	LIB_FUNC("w3PdaSTSwGE", AudioOut::AudioOutOutputs);
-	LIB_FUNC("QOQtbeDqsT4", AudioOut::AudioOutOutput);
+	LIB_FUNC("w3PdaSTSwGE", ::Libs::LibKernel::OnHostStack<&AudioOut::AudioOutOutputs>::Call);
+	LIB_FUNC("QOQtbeDqsT4", ::Libs::LibKernel::OnHostStack<&AudioOut::AudioOutOutput>::Call);
 	LIB_FUNC("s1--uE9mBFw", AudioOut::AudioOutClose);
 	LIB_FUNC("GrQ9s4IrNaQ", AudioOut::AudioOutGetPortState);
 	LIB_FUNC("R5hemoKKID8", AudioOut::AudioOutGetSystemState);
@@ -263,15 +343,25 @@ struct VoicePort {
 	float    volume     = 1.0f;
 };
 
-static std::array<VoicePort, 256> g_voice_ports;
-static uint32_t                   g_next_voice_port_id = 1;
-static bool                       g_voice_started      = false;
+constexpr int VOICE_ERROR_NOT_INIT         = static_cast<int>(0x804e0801u);
+constexpr int VOICE_ERROR_ALREADY_INIT     = static_cast<int>(0x804e0802u);
+constexpr int VOICE_ERROR_PORT_INVALID     = static_cast<int>(0x804e0804u);
+constexpr int VOICE_ERROR_ARGUMENT_INVALID = static_cast<int>(0x804e0805u);
+constexpr int VOICE_ERROR_NO_FREE_PORT     = static_cast<int>(0x804e0808u);
+
+// Port ids run from 0 to 127; anything above is refused before the port is even looked up.
+constexpr uint32_t VOICE_PORT_ID_MAX = 127;
+
+static std::array<VoicePort, VOICE_PORT_ID_MAX + 1> g_voice_ports;
+static uint32_t                                     g_next_voice_port_id = 1;
+static bool                                         g_voice_initialized  = false;
+static bool                                         g_voice_started      = false;
 
 static uint32_t alloc_voice_port(const VoicePortParam* param) {
-	for (uint32_t i = 0; i < static_cast<uint32_t>(g_voice_ports.size()) - 1; i++) {
+	for (uint32_t i = 0; i < VOICE_PORT_ID_MAX; i++) {
 		const auto id = g_next_voice_port_id;
 		g_next_voice_port_id++;
-		if (g_next_voice_port_id == 0xff) {
+		if (g_next_voice_port_id > VOICE_PORT_ID_MAX) {
 			g_next_voice_port_id = 1;
 		}
 
@@ -298,38 +388,63 @@ static uint32_t alloc_voice_port(const VoicePortParam* param) {
 }
 
 static VoicePort* get_voice_port(uint32_t port_id) {
-	if (port_id >= g_voice_ports.size() || port_id == 0xff || !g_voice_ports[port_id].used) {
+	if (port_id > VOICE_PORT_ID_MAX || !g_voice_ports[port_id].used) {
 		return nullptr;
 	}
 
 	return &g_voice_ports[port_id];
 }
 
-int KYTY_SYSV_ABI VoiceInit(VoiceInitParam* /*param*/, int32_t /*version*/) {
-	PRINT_NAME();
+static void reset_voice() {
 	g_voice_started = false;
 	for (auto& port: g_voice_ports) {
 		port = {};
 	}
 	g_next_voice_port_id = 1;
+}
+
+// Every call but sceVoiceInit answers SCE_VOICE_ERROR_NOT_INIT until the library is initialized,
+// whatever its arguments.
+int KYTY_SYSV_ABI VoiceInit(VoiceInitParam* param, int32_t /*version*/) {
+	PRINT_NAME();
+
+	if (g_voice_initialized) {
+		return VOICE_ERROR_ALREADY_INIT;
+	}
+	if (param == nullptr) {
+		return VOICE_ERROR_ARGUMENT_INVALID;
+	}
+
+	reset_voice();
+	g_voice_initialized = true;
 	return 0;
 }
 
-int KYTY_SYSV_ABI VoiceSetThreadsParams(void* /*params*/) {
+int KYTY_SYSV_ABI VoiceSetThreadsParams(void* params) {
 	PRINT_NAME();
+
+	if (params == nullptr) {
+		return VOICE_ERROR_ARGUMENT_INVALID;
+	}
+	if (!g_voice_initialized) {
+		return VOICE_ERROR_NOT_INIT;
+	}
 	return 0;
 }
 
 int KYTY_SYSV_ABI VoiceCreatePort(uint32_t* port_id, const VoicePortParam* param) {
 	PRINT_NAME();
 
-	if (port_id == nullptr) {
-		return -2142369787;
+	if (!g_voice_initialized) {
+		return VOICE_ERROR_NOT_INIT;
+	}
+	if (port_id == nullptr || param == nullptr) {
+		return VOICE_ERROR_ARGUMENT_INVALID;
 	}
 
 	const auto id = alloc_voice_port(param);
 	if (id == 0xff) {
-		return -2142369784;
+		return VOICE_ERROR_NO_FREE_PORT;
 	}
 
 	*port_id = id;
@@ -338,6 +453,13 @@ int KYTY_SYSV_ABI VoiceCreatePort(uint32_t* port_id, const VoicePortParam* param
 
 int KYTY_SYSV_ABI VoiceConnectIPortToOPort(uint32_t input_port_id, uint32_t output_port_id) {
 	PRINT_NAME();
+
+	if (!g_voice_initialized) {
+		return VOICE_ERROR_NOT_INIT;
+	}
+	if (input_port_id > VOICE_PORT_ID_MAX || output_port_id > VOICE_PORT_ID_MAX) {
+		return VOICE_ERROR_PORT_INVALID;
+	}
 
 	auto* input_port  = get_voice_port(input_port_id);
 	auto* output_port = get_voice_port(output_port_id);
@@ -355,6 +477,13 @@ int KYTY_SYSV_ABI VoiceConnectIPortToOPort(uint32_t input_port_id, uint32_t outp
 int KYTY_SYSV_ABI VoiceDisconnectIPortFromOPort(uint32_t input_port_id, uint32_t output_port_id) {
 	PRINT_NAME();
 
+	if (!g_voice_initialized) {
+		return VOICE_ERROR_NOT_INIT;
+	}
+	if (input_port_id > VOICE_PORT_ID_MAX || output_port_id > VOICE_PORT_ID_MAX) {
+		return VOICE_ERROR_PORT_INVALID;
+	}
+
 	auto* input_port  = get_voice_port(input_port_id);
 	auto* output_port = get_voice_port(output_port_id);
 
@@ -371,9 +500,16 @@ int KYTY_SYSV_ABI VoiceDisconnectIPortFromOPort(uint32_t input_port_id, uint32_t
 int KYTY_SYSV_ABI VoiceDeletePort(uint32_t port_id) {
 	PRINT_NAME();
 
-	if (auto* port = get_voice_port(port_id); port != nullptr) {
-		*port = {};
+	if (!g_voice_initialized) {
+		return VOICE_ERROR_NOT_INIT;
 	}
+
+	// A port that was never created (or is already deleted) is refused, SCE_VOICE_ERROR_PORT_INVALID.
+	auto* port = get_voice_port(port_id);
+	if (port == nullptr) {
+		return VOICE_ERROR_PORT_INVALID;
+	}
+	*port = {};
 
 	return 0;
 }
@@ -381,35 +517,55 @@ int KYTY_SYSV_ABI VoiceDeletePort(uint32_t port_id) {
 int KYTY_SYSV_ABI VoiceEnd() {
 	PRINT_NAME();
 
-	g_voice_started = false;
-	for (auto& port: g_voice_ports) {
-		port = {};
+	if (!g_voice_initialized) {
+		return VOICE_ERROR_NOT_INIT;
 	}
-	g_next_voice_port_id = 1;
+
+	reset_voice();
+	g_voice_initialized = false;
 
 	return 0;
 }
 
-int KYTY_SYSV_ABI VoiceStart(const VoiceStartParam* /*param*/) {
+int KYTY_SYSV_ABI VoiceStart(const VoiceStartParam* param) {
 	PRINT_NAME();
+
+	if (!g_voice_initialized) {
+		return VOICE_ERROR_NOT_INIT;
+	}
+	if (param == nullptr || param->container == nullptr) {
+		return VOICE_ERROR_ARGUMENT_INVALID;
+	}
+
 	g_voice_started = true;
 	return 0;
 }
 
 int KYTY_SYSV_ABI VoiceStop() {
 	PRINT_NAME();
+
+	if (!g_voice_initialized) {
+		return VOICE_ERROR_NOT_INIT;
+	}
+
 	g_voice_started = false;
 	return 0;
 }
 
-int KYTY_SYSV_ABI VoiceReadFromOPort(uint32_t /*output_port_id*/, void* data, uint32_t* size) {
+int KYTY_SYSV_ABI VoiceReadFromOPort(uint32_t output_port_id, void* data, uint32_t* size) {
 	PRINT_NAME();
 
-	if (size == nullptr) {
-		return -2142369787;
+	if (!g_voice_initialized) {
+		return VOICE_ERROR_NOT_INIT;
+	}
+	if (output_port_id > VOICE_PORT_ID_MAX) {
+		return VOICE_ERROR_PORT_INVALID;
+	}
+	if (data == nullptr || size == nullptr) {
+		return VOICE_ERROR_ARGUMENT_INVALID;
 	}
 
-	if (data != nullptr && *size != 0) {
+	if (*size != 0) {
 		std::memset(data, 0, *size);
 	}
 
@@ -417,12 +573,18 @@ int KYTY_SYSV_ABI VoiceReadFromOPort(uint32_t /*output_port_id*/, void* data, ui
 	return 0;
 }
 
-int KYTY_SYSV_ABI VoiceWriteToIPort(uint32_t /*input_port_id*/, const void* /*data*/,
-                                    uint32_t* size, int16_t /*frame_gaps*/) {
+int KYTY_SYSV_ABI VoiceWriteToIPort(uint32_t input_port_id, const void* data, uint32_t* size,
+                                    int16_t /*frame_gaps*/) {
 	PRINT_NAME();
 
-	if (size == nullptr) {
-		return -2142369787;
+	if (!g_voice_initialized) {
+		return VOICE_ERROR_NOT_INIT;
+	}
+	if (input_port_id > VOICE_PORT_ID_MAX) {
+		return VOICE_ERROR_PORT_INVALID;
+	}
+	if (data == nullptr || size == nullptr) {
+		return VOICE_ERROR_ARGUMENT_INVALID;
 	}
 
 	return 0;
@@ -431,8 +593,14 @@ int KYTY_SYSV_ABI VoiceWriteToIPort(uint32_t /*input_port_id*/, const void* /*da
 int KYTY_SYSV_ABI VoiceGetPortInfo(uint32_t port_id, VoicePortInfo* info) {
 	PRINT_NAME();
 
+	if (!g_voice_initialized) {
+		return VOICE_ERROR_NOT_INIT;
+	}
+	if (port_id > VOICE_PORT_ID_MAX) {
+		return VOICE_ERROR_PORT_INVALID;
+	}
 	if (info == nullptr) {
-		return -2142369787;
+		return VOICE_ERROR_ARGUMENT_INVALID;
 	}
 
 	const auto* port = get_voice_port(port_id);
@@ -449,11 +617,17 @@ int KYTY_SYSV_ABI VoiceGetPortInfo(uint32_t port_id, VoicePortInfo* info) {
 	return 0;
 }
 
-int KYTY_SYSV_ABI VoiceGetPortAttr(uint32_t /*port_id*/, int32_t attr, void* value, int32_t size) {
+int KYTY_SYSV_ABI VoiceGetPortAttr(uint32_t port_id, int32_t attr, void* value, int32_t size) {
 	PRINT_NAME();
 
+	if (!g_voice_initialized) {
+		return VOICE_ERROR_NOT_INIT;
+	}
+	if (port_id > VOICE_PORT_ID_MAX) {
+		return VOICE_ERROR_PORT_INVALID;
+	}
 	if (value == nullptr || size <= 0) {
-		return -2142369787;
+		return VOICE_ERROR_ARGUMENT_INVALID;
 	}
 
 	std::memset(value, 0, static_cast<size_t>(size));
@@ -469,18 +643,34 @@ int KYTY_SYSV_ABI VoiceGetPortAttr(uint32_t /*port_id*/, int32_t attr, void* val
 int KYTY_SYSV_ABI VoiceGetBitRate(uint32_t port_id, uint32_t* bitrate) {
 	PRINT_NAME();
 
+	if (!g_voice_initialized) {
+		return VOICE_ERROR_NOT_INIT;
+	}
+	if (port_id > VOICE_PORT_ID_MAX) {
+		return VOICE_ERROR_PORT_INVALID;
+	}
 	if (bitrate == nullptr) {
-		return -2142369787;
+		return VOICE_ERROR_ARGUMENT_INVALID;
 	}
 
 	const auto* port = get_voice_port(port_id);
-	*bitrate         = (port != nullptr && port->bitrate != 0 ? port->bitrate : 48000);
+	if (port == nullptr) {
+		return VOICE_ERROR_PORT_INVALID;
+	}
+	*bitrate = (port->bitrate != 0 ? port->bitrate : 48000);
 
 	return 0;
 }
 
 int KYTY_SYSV_ABI VoiceSetVolume(uint32_t port_id, float volume) {
 	PRINT_NAME();
+
+	if (!g_voice_initialized) {
+		return VOICE_ERROR_NOT_INIT;
+	}
+	if (port_id > VOICE_PORT_ID_MAX) {
+		return VOICE_ERROR_PORT_INVALID;
+	}
 
 	if (auto* port = get_voice_port(port_id); port != nullptr) {
 		port->volume = volume;
@@ -492,8 +682,14 @@ int KYTY_SYSV_ABI VoiceSetVolume(uint32_t port_id, float volume) {
 int KYTY_SYSV_ABI VoiceGetVolume(uint32_t port_id, float* volume) {
 	PRINT_NAME();
 
+	if (!g_voice_initialized) {
+		return VOICE_ERROR_NOT_INIT;
+	}
+	if (port_id > VOICE_PORT_ID_MAX) {
+		return VOICE_ERROR_PORT_INVALID;
+	}
 	if (volume == nullptr) {
-		return -2142369787;
+		return VOICE_ERROR_ARGUMENT_INVALID;
 	}
 
 	const auto* port = get_voice_port(port_id);
@@ -523,6 +719,22 @@ LIB_DEFINE(InitAudio_1_Voice) {
 
 } // namespace LibVoice
 
+namespace LibVoiceChat {
+
+LIB_VERSION("VoiceChat", 1, "VoiceChat", 1, 1);
+
+static int KYTY_SYSV_ABI VoiceChatStub() {
+	return OK;
+}
+
+LIB_DEFINE(InitAudio_1_VoiceChat) {
+	LIB_FUNC("spdS-hedavE", VoiceChatStub);
+	LIB_FUNC("Ptmkf9UnWBg", VoiceChatStub);
+	LIB_FUNC("CscDZAFA5+c", VoiceChatStub);
+}
+
+} // namespace LibVoiceChat
+
 namespace LibAjm {
 
 LIB_VERSION("Ajm", 1, "Ajm", 1, 1);
@@ -534,21 +746,21 @@ LIB_DEFINE(InitAudio_1_Ajm) {
 	LIB_FUNC("Q3dyFuwGn64", Ajm::AjmModuleRegister);
 	LIB_FUNC("Wi7DtlLV+KI", Ajm::AjmModuleUnregister);
 	LIB_FUNC("MHur6qCsUus", Ajm::AjmFinalize);
-	LIB_FUNC("AxoDrINp4J8", Ajm::AjmInstanceCreate);
+	LIB_FUNC("AxoDrINp4J8", ::Libs::LibKernel::OnHostStack<&Ajm::AjmInstanceCreate>::Call);
 	LIB_FUNC("RbLbuKv8zho", Ajm::AjmInstanceDestroy);
 	LIB_FUNC("bkRHEYG6lEM", Ajm::AjmMemoryRegister);
 	LIB_FUNC("pIpGiaYkHkM", Ajm::AjmMemoryUnregister);
 	LIB_FUNC("MmpF1XsQiHw", Ajm::AjmBatchInitialize);
-	LIB_FUNC("5tOfnaClcqM", Ajm::AjmBatchStart);
+	LIB_FUNC("5tOfnaClcqM", ::Libs::LibKernel::OnHostStack<&Ajm::AjmBatchStart>::Call);
 	LIB_FUNC("-qLsfDAywIY", Ajm::AjmBatchWait);
 	LIB_FUNC("NVDXiUesSbA", Ajm::AjmBatchCancel);
 	LIB_FUNC("WfAiBW8Wcek", Ajm::AjmBatchErrorDump);
 	LIB_FUNC("AxhcqVv5AYU", Ajm::AjmStrError);
 	LIB_FUNC("ezM2OhNxzck", Ajm::AjmBatchJobInitialize);
 	LIB_FUNC("uJ3m8INuikg", Ajm::AjmBatchJobClearContext);
-	LIB_FUNC("39WxhR-ePew", Ajm::AjmBatchJobDecode);
-	LIB_FUNC("5LLWbpP5xi8", Ajm::AjmBatchJobDecodeSingle);
-	LIB_FUNC("SJ3i0DXP8vg", Ajm::AjmBatchJobDecodeSplit);
+	LIB_FUNC("39WxhR-ePew", ::Libs::LibKernel::OnHostStack<&Ajm::AjmBatchJobDecode>::Call);
+	LIB_FUNC("5LLWbpP5xi8", ::Libs::LibKernel::OnHostStack<&Ajm::AjmBatchJobDecodeSingle>::Call);
+	LIB_FUNC("SJ3i0DXP8vg", ::Libs::LibKernel::OnHostStack<&Ajm::AjmBatchJobDecodeSplit>::Call);
 	LIB_FUNC("SlVIGK1Kl38", Ajm::AjmBatchJobEncode);
 	LIB_FUNC("TBWW4aPfWcA", Ajm::AjmBatchJobGetInfo);
 	LIB_FUNC("uSrXaxT+oPQ", Ajm::AjmBatchJobGetCodecInfo);
@@ -562,6 +774,7 @@ LIB_DEFINE(InitAudio_1_Ajm) {
 	LIB_FUNC("jVCWcthifr8", Ajm::AjmBatchJobRun);
 	LIB_FUNC("Z9NVCesiP0Q", Ajm::AjmBatchJobRunSplit);
 	LIB_FUNC("1t3ixYNXyuc", Ajm::AjmDecAt9ParseConfigData);
+	LIB_FUNC("eDFeTyi+G3Y", Ajm::AjmDecMp3ParseFrame);
 }
 
 } // namespace LibAjm
@@ -1162,6 +1375,8 @@ LIB_DEFINE(InitAudio_1_Ngs2) {
 	LIB_FUNC("AbYvTOZ8Pts", Ngs2::Ngs2VoiceRunCommands);
 	LIB_FUNC("-TOuuAQ-buE", Ngs2::Ngs2VoiceGetState);
 	LIB_FUNC("rEh728kXk3w", Ngs2::Ngs2VoiceGetStateFlags);
+	LIB_FUNC("9eic4AmjGVI", Ngs2::Ngs2VoiceQueryInfo);
+	LIB_FUNC("WCayTgob7-o", Ngs2::Ngs2VoiceGetPortInfo);
 	LIB_FUNC("i0VnXM-C9fc", Ngs2::Ngs2SystemRender);
 	LIB_FUNC("l4Q2dWEH6UM", Ngs2::Ngs2SystemSetGrainSamples);
 	LIB_FUNC("hyVLT2VlOYk", Ngs2::Ngs2ParseWaveformData);
@@ -1182,6 +1397,7 @@ LIB_DEFINE(InitAudio_1) {
 	LibAudioIn::InitAudio_1_AudioIn(s);
 	LibVoiceQoS::InitAudio_1_VoiceQoS(s);
 	LibVoice::InitAudio_1_Voice(s);
+	LibVoiceChat::InitAudio_1_VoiceChat(s);
 	LibAjm::InitAudio_1_Ajm(s);
 	LibAcm::InitAudio_1_Acm(s);
 	LibAvPlayer::InitAudio_1_AvPlayer(s);

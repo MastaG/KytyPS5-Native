@@ -3,17 +3,23 @@ name: Build KytyPS5-Native
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
-  pull_request:
+    # main and master publish the stable release, dev the nightly prerelease; in MastaG/KytyPS5-Native, bc250
+    # publishes the BC-250 AppImage (jobs appimage and release-bc250).
+    branches: [ main, master, dev, bc250 ]
+  # No pull_request trigger: pull requests come from forks, which cannot run this workflow here (every run failed
+  # before its first job). A merge into bc250 builds and publishes; a PR can still be built by hand.
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   SCCACHE_GHA_ENABLED: "true"
   KYTY_BUILD_ORIGIN: ${{ github.repository != 'KytyPS5/KytyPS5' && 'Fork' || github.event_name == 'push' && 'Official' || 'Source' }}
   KYTY_BUILD_REPOSITORY: ${{ github.repository }}
+  # The BC-250 fork builds what its AppImage and the kytyps5-native-git package ship: the native upscaler and
+  # frame generation, for the BC-250's Zen 2 CPU.
+  KYTY_FORK_BC250: ${{ github.repository == 'MastaG/KytyPS5-Native' && '1' || '' }}
 
 jobs:
   metadata:
@@ -21,13 +27,23 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       release_tag: ${{ steps.release_tag.outputs.value }}
+      channel: ${{ steps.release_tag.outputs.channel }}
 
     steps:
       - name: Generate release tag
         id: release_tag
         shell: bash
         run: |
-          echo "value=KytyPS5-Native-$(date -u +'%Y-%m-%d')-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF" = refs/heads/bc250 ]; then
+            echo "channel=bc250" >> "$GITHUB_OUTPUT"
+            echo "value=bc250-nightly-$(date -u +'%Y%m%d-%H%M')-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_REF" = refs/heads/dev ]; then
+            echo "channel=nightly" >> "$GITHUB_OUTPUT"
+            echo "value=nightly-$(date -u +'%Y-%m-%d')-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          else
+            echo "channel=stable" >> "$GITHUB_OUTPUT"
+            echo "value=KytyPS5-Native-$(date -u +'%Y-%m-%d')-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
 
   linux:
     name: Build KytyPS5 (Linux)
@@ -89,11 +105,33 @@ jobs:
           glslangValidator --version
           echo "Qt6_DIR=$Qt6_DIR"
 
+      # The runner's kernel headers (Ubuntu's linux-libc-dev) lag the kernels this is built for: the native GPU code
+      # uses amdgpu / KFD interfaces of newer ones (kfd_ioctl.h 1.18 and later). Kernel 7.3's UAPI headers, put before
+      # the system's, as the package's Arch build has them. Compile time only: on an older kernel a newer ioctl
+      # fails and the code falls back as before. glibc stays the runner's (the AppImage runs on the host's).
+      - name: Kernel 7.3 UAPI headers
+        shell: bash
+        run: |
+          v=7.3 sum=87363c24f10e06321eb362765521094e94471f6bff8bce2d6b3e40f39f004953
+          dir=$RUNNER_TEMP/uapi-$v
+          curl -fsSL --retry 3 -o "$dir.tar.xz" "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$v.tar.xz"
+          echo "$sum  $dir.tar.xz" | sha256sum -c --quiet -
+          mkdir -p "$dir.src" && tar -xJf "$dir.tar.xz" -C "$dir.src" --strip-components=1
+          make -s -C "$dir.src" ARCH=x86_64 INSTALL_HDR_PATH="$dir" headers_install
+          rm -rf "$dir.src" "$dir.tar.xz"
+          echo "KYTY_UAPI_INCLUDE=$dir/include" >> "$GITHUB_ENV"
+
       - name: Configure
         shell: bash
         run: |
           mkdir -p _Build
-          cmake -S . -B _Build/linux \
+          fork=()
+          if [ -n "$KYTY_FORK_BC250" ]; then
+            fork=(-DKYTY_NATIVE_UPSCALER=ON)
+            export CFLAGS="-march=x86-64-v3 -mtune=znver2" CXXFLAGS="-march=x86-64-v3 -mtune=znver2"
+          fi
+          export CFLAGS="${CFLAGS:-} -isystem $KYTY_UAPI_INCLUDE" CXXFLAGS="${CXXFLAGS:-} -isystem $KYTY_UAPI_INCLUDE"
+          cmake -S . -B _Build/linux "${fork[@]}" \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
@@ -125,17 +163,17 @@ jobs:
         shell: bash
         run: |
           cmake --build _Build/linux \
-            --target launcher page_manager_tests memory_tracker_tests \
-              audio_out2_port_tests pad_haptics_tests controller_settings_tests host_input_tests ime_dialog_tests lru_cache_tests virtual_memory_allocation_tests \
+            --target launcher page_manager_tests memory_tracker_tests memory_budget_tests \
+              audio_out2_port_tests ngs2_sampler_tests pad_haptics_tests controller_settings_tests host_input_tests ime_dialog_tests lru_cache_tests virtual_memory_allocation_tests \
               resource_tracking_tests scalar_provenance_tests \
-              resource_materialization_tests shader_vertex_metadata_tests archive_file_tests avplayer_file_tests \
+              resource_materialization_tests shader_vertex_metadata_tests archive_file_tests avplayer_file_tests direct_read_tests \
             --parallel
 
       - name: Test
         shell: bash
         run: |
           ctest --test-dir _Build/linux --output-on-failure \
-            -R '^(audio_out2_port|pad_haptics|controller_settings|host_input|ime_dialog|lru_cache|memory_tracker|page_manager|resource_tracking|scalar_provenance|resource_materialization|shader_vertex_metadata|archive_file|avplayer_file|virtual_memory_allocation)$'
+            -R '^(audio_out2_port|ngs2_sampler|pad_haptics|controller_settings|host_input|ime_dialog|lru_cache|memory_tracker|memory_budget|page_manager|resource_tracking|scalar_provenance|resource_materialization|shader_vertex_metadata|archive_file|avplayer_file|virtual_memory_allocation|direct_read)$'
 
       - name: Install
         shell: bash
@@ -149,9 +187,11 @@ jobs:
           file _Build/linux/install/kyty_emulator
           test -x _Build/linux/install/kyty_updater
           test -x _Build/linux/install/kyty-lodhw
+          test -z "$(file _Build/linux/install/kyty_* | grep 'not stripped')"
           file _Build/linux/install/kyty_emulator | grep -q "ELF 64-bit LSB .*x86-64"
           ldd _Build/linux/install/kyty_emulator > /dev/null
           readelf -d _Build/linux/install/kyty_launcher | grep -q 'RPATH.*\$ORIGIN/lib'
+          test -z "$(find _Build/linux/install -name '*.so.*.*' -o -name '*.a' -o -name include)"
           while IFS= read -r -d '' binary; do
             while read -r dependency; do
               test -e "_Build/linux/install/lib/$dependency"
@@ -171,6 +211,144 @@ jobs:
           name: KytyPS5-Linux-x86_64
           path: _Build/linux/install/**
           if-no-files-found: error
+
+  appimage:
+    name: Build the BC-250 AppImage
+    if: github.repository == 'MastaG/KytyPS5-Native'
+    needs: [metadata, linux]
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout bc250-emulators (the Steam shortcut syncer)
+        uses: actions/checkout@v4
+        with:
+          repository: MastaG/bc250-emulators
+          path: _bc250-emulators
+
+      - name: Download Linux build
+        uses: actions/download-artifact@v4
+        with:
+          name: KytyPS5-Linux-x86_64
+          path: _Build/install
+
+      - name: Build the HLX helper, fetch HelixSR and the patch files
+        shell: bash
+        run: |
+          # wineg++ from Arch's wine, as the kytyps5-native-git package builds the helper.
+          docker run --rm -v "$PWD":/src -w /src archlinux:base-devel bash -c '
+            pacman -Syu --noconfirm --needed wine libarchive curl spirv-tools >/dev/null
+            packaging/appimage/hlx-extras.sh _Build/hlx-extras
+            chown -R '"$(id -u):$(id -g)"' _Build/hlx-extras'
+
+      - name: Build AppImage
+        shell: bash
+        env:
+          HLX_EXTRAS: _Build/hlx-extras
+          UPDATE_INFO: gh-releases-zsync|MastaG|KytyPS5-Native|latest|KytyPS5-Native-x86_64.AppImage.zsync
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes zsync
+          chmod a+x _Build/install/kyty_launcher _Build/install/kyty_emulator _Build/install/kyty-lodhw \
+            _Build/install/kytyps5-run.sh _Build/install/kyl4conv
+          mkdir -p _Build/appimage
+          packaging/appimage/build-appimage.sh _Build/install "${{ needs.metadata.outputs.release_tag }}" \
+            _bc250-emulators/packages/kytyps5-native-git/kytyps5-steam-sync \
+            _Build/appimage/KytyPS5-Native-x86_64.AppImage
+          # The AppImage starts (without FUSE here) and copies its program; the libraries it takes from the system.
+          cd _Build/appimage
+          export HOME="$RUNNER_TEMP/home" APPIMAGE_EXTRACT_AND_RUN=1
+          ./KytyPS5-Native-x86_64.AppImage --version
+          ./KytyPS5-Native-x86_64.AppImage --help > /dev/null
+          { ./KytyPS5-Native-x86_64.AppImage --add-shortcuts 2>&1 || true; } | grep -q usage
+          ./KytyPS5-Native-x86_64.AppImage --upscaler-scan --help > /dev/null || true   # copies the program
+          test -s KytyPS5-Native-x86_64.AppImage.zsync
+          echo "system libraries kyty_emulator needs:"
+          ldd "$HOME/.local/share/KytyPS5-Native/appimage/kyty_emulator" 2>/dev/null | awk '{ print "  " $1 }' | sort -u || true
+          test -x "$HOME/.local/share/KytyPS5-Native/appimage/kytyps5-run.sh"
+          test -s "$HOME/.local/share/KytyPS5-Native/appimage/hlx/hlx_server.exe.so"
+          ls "$HOME/.local/share/KytyPS5-Native/appimage/helixsr/"HelixSR-*.zip
+          ls "$HOME/.local/share/KytyPS5-Native/appimage/patches/"*.xml
+          sha256sum KytyPS5-Native-x86_64.AppImage > KytyPS5-Native-x86_64.AppImage.sha256
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: KytyPS5-Native-AppImage
+          path: _Build/appimage/KytyPS5-Native-x86_64.AppImage*
+          if-no-files-found: error
+
+  release-bc250:
+    name: Release the BC-250 AppImage
+    if: >-
+      github.repository == 'MastaG/KytyPS5-Native' &&
+      github.ref == 'refs/heads/bc250' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      needs.appimage.result == 'success'
+    needs: [metadata, appimage]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_NAME: ${{ needs.metadata.outputs.release_tag }}
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download AppImage
+        uses: actions/download-artifact@v4
+        with:
+          name: KytyPS5-Native-AppImage
+          path: assets
+
+      - name: Release notes
+        shell: bash
+        run: |
+          # The notes: what users need (packaging/appimage/RELEASE-NOTES.md), then the commits since the last release.
+          prev=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --json tagName \
+                   --jq '[.[] | select(.tagName | startswith("bc250-nightly-"))][0].tagName // ""')
+          {
+            sed "s|@VERSION@|$RELEASE_NAME|g" packaging/appimage/RELEASE-NOTES.md
+            echo
+            if [ -n "$prev" ] && git rev-parse -q --verify "refs/tags/$prev" > /dev/null; then
+              echo "## Changes since $prev"
+              echo
+              git log -n 80 --no-merges --format='- %s (%h)' "$prev..$GITHUB_SHA"
+            else
+              echo "## Changes"
+              echo
+              echo "First AppImage release. The bc250 branch's changes: [docs/BC250-CHANGES.md](https://github.com/$GITHUB_REPOSITORY/blob/bc250/docs/BC250-CHANGES.md)."
+            fi
+          } > notes.md
+          cat notes.md
+
+      - name: Create release
+        shell: bash
+        run: |
+          gh release create "$RELEASE_NAME" assets/KytyPS5-Native-x86_64.AppImage* \
+            --latest \
+            --notes-file notes.md \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "KytyPS5-Native BC-250 $RELEASE_NAME"
+
+      - name: Prune old releases
+        shell: bash
+        run: |
+          # The 10 newest bc250 nightlies stay; older ones go with their tags.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.tag_name | startswith("bc250-nightly-")) | [.created_at, .tag_name] | @tsv' |
+            sort -r | tail -n +11 | cut -f2 |
+            while read -r tag; do
+              echo "removing $tag"
+              gh release delete "$tag" --cleanup-tag --yes --repo "$GITHUB_REPOSITORY"
+            done
 
   decky:
     name: Build the Decky plugin
@@ -224,6 +402,7 @@ jobs:
       contents: write
     env:
       RELEASE_NAME: ${{ needs.metadata.outputs.release_tag }}
+      CHANNEL: ${{ needs.metadata.outputs.channel }}
 
     steps:
       - name: Download Linux build
@@ -249,7 +428,8 @@ jobs:
             "$linux_dir/kyty_updater" \
             "$linux_dir/kyty-lodhw" \
             "$linux_dir/install-helper.sh" \
-            "$linux_dir/kytyps5-run.sh"
+            "$linux_dir/kytyps5-run.sh" \
+            "$linux_dir/kyl4conv"
           tar -C "$linux_dir" -czf \
             "$GITHUB_WORKSPACE/$RELEASE_NAME-Linux-x86_64.tar.gz" .
           cp artifacts/decky/KytyPS5-Native-Decky.zip "$GITHUB_WORKSPACE/$RELEASE_NAME-Decky.zip"
@@ -263,9 +443,31 @@ jobs:
           if gh release view "$RELEASE_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload "$RELEASE_NAME" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
           else
+            # Nightly builds are prereleases and leave the latest (stable) release as it is.
+            if [ "$CHANNEL" = nightly ]; then
+              kind=(--prerelease --latest=false)
+            else
+              kind=(--latest)
+            fi
             gh release create "$RELEASE_NAME" "${assets[@]}" \
+              "${kind[@]}" \
               --generate-notes \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "$RELEASE_NAME"
           fi
+
+      - name: Prune nightly releases
+        if: needs.metadata.outputs.channel == 'nightly'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The 10 newest nightly prereleases stay; older ones go with their tags.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.prerelease and (.tag_name | startswith("nightly-"))) | [.created_at, .tag_name] | @tsv' |
+            sort -r | tail -n +11 | cut -f2 |
+            while read -r tag; do
+              echo "removing $tag"
+              gh release delete "$tag" --cleanup-tag --yes --repo "$GITHUB_REPOSITORY"
+            done

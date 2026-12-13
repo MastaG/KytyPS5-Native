@@ -49,18 +49,30 @@
 //   op 16: GFXOFF off while this client is connected (debugfs amdgpu_gfxoff, a request count in the
 //      kernel: 0 adds a request to keep GFX powered, 1 drops it), as a PS5 title's GPU never powers its
 //      graphics block down between submissions; GFXOFF cost ASTRO BOT five times the late frames. The
-//      helper holds one request while any client asks and drops it when the last one disconnects.
+//      helper holds one request while any client asks and drops it when the last one disconnects. When the last
+//      holder (a title) has gone, the page cache is dropped and memory compacted a few seconds later
+//      (MemCleanup; KYTY_LODHW_DROP_CACHES=0 turns that off). While a holder is connected, the evdev touch pad node
+//      of every DualSense, DualSense Edge and DualShock 4 is grabbed, so the compositor moves no cursor with it
+//      over the title (PadGrab; KYTY_LODHW_PAD_GRAB=0 turns that off).
+//   op 17 | vmid << 8, size = pasid: every wave of gfx-hub VMID `vmid` (1-7) killed, as the PS5 kernel ends a hung
+//      title's waves and as amdgpu's soft recovery does on gfx9 (gfx_v9_0_ring_soft_recovery; gfx10 has none): SQ_CMD
+//      = CMD 3 (KILL) | MODE 1 (broadcast) | CHECK_VMID | vmid << 28. Only when IH_VMID_n_LUT says that VMID serves
+//      `pasid` and the client process holds a DRM fd with that PASID (its /proc fdinfo): a client kills its own waves
+//      and no one else's. KFD's VMIDs (8-15) are refused, since KFD ends its own queues' waves, unless the helper is
+//      built with -DKYTY_LODHW_SQKILL_KFD (probing only). value = the SQ_CMD word written.
 // Build: cc -O2 -pthread -o kyty-lodhw kyty-lodhw.c. Run as root: kyty-lodhw [socket path] [socket group gid]
 
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <linux/input.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -77,6 +89,7 @@ enum {
 	kIhVmidLut  = 0x10A0, // IH_VMID_0_LUT (OSSSYS seg0 0x10A0): the PASID each gfx-hub VMID serves
 	kInvReq     = 0x28b3, // GCVM_INVALIDATE_ENG16_REQ: amdgpu gives its rings 0-13 and keeps 17
 	kInvAck     = 0x28c5, // GCVM_INVALIDATE_ENG16_ACK
+	kSqCmd      = 0x1260 + 0x111b, // SQ_CMD (GC segment 0)
 	kReport     = 1u << 19,
 	kCachePol   = 1u << 28,
 	kEnable     = 1u << 29, // always set by the PS5 kernel
@@ -114,6 +127,7 @@ static const struct {
 } kBanked[] = {
     {0x1260 + 0x100d, kGfxPipe, "GFX_PIPE_CONTROL"},
     {0x1260 + 0x10aa, kVmid, "SH_MEM_BASES"},
+    {0x1260 + 0x10ad, kVmid, "SH_MEM_CONFIG"},
     {0x1260 + 0x11df, kVmid, "SPI_USER_ACCUM_VMID_CNTL"},
     {0x1260 + 0x11ef, kGlobal, "SPI_CONFIG_CNTL_1"},
     {0x1260 + 0x1fad, kHqd, "CP_HQD_PERSISTENT_STATE"},
@@ -153,6 +167,255 @@ static uint32_t        g_gfxoff_holders;   // clients that asked for GFXOFF off 
 // One request to the kernel's GFXOFF count: 0 keeps GFX powered, 1 allows GFXOFF again. 0 or -errno.
 static int GfxoffRequest(uint32_t allow) {
 	return g_gfxoff >= 0 && pwrite(g_gfxoff, &allow, 4, 0) == 4 ? 0 : -EIO;
+}
+
+// After a title: once the last GFXOFF holder (a running title, op 16) has gone and none came back within
+// kMemSettleSec, the page cache and slab caches are dropped and memory is compacted (/proc/sys/vm/drop_caches 3,
+// compact_memory 1). A title leaves gigabytes of its files in the page cache, and the next one asks for ~12 GiB of
+// GTT faster than reclaim frees that cache: ASTRO BOT started right after another title was OOM-killed and only
+// came up on the second try. KYTY_LODHW_DROP_CACHES=0 in the service's environment turns it off.
+static const unsigned  kMemSettleSec = 3;
+static pthread_mutex_t g_mem = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t        g_mem_gen; // the latest departure; an older cleanup thread stands down
+
+static long MemAvailableMiB(void) {
+	FILE* f = fopen("/proc/meminfo", "re");
+	long  kb = -1;
+	if (f != NULL) {
+		char line[128];
+		while (fgets(line, sizeof(line), f) != NULL) {
+			if (sscanf(line, "MemAvailable: %ld kB", &kb) == 1) {
+				break;
+			}
+		}
+		fclose(f);
+	}
+	return kb < 0 ? -1 : kb / 1024;
+}
+
+static int WriteProc(const char* path, const char* value) {
+	const int fd = open(path, O_WRONLY | O_CLOEXEC);
+	if (fd < 0) {
+		return -errno;
+	}
+	const ssize_t n = write(fd, value, strlen(value));
+	const int     r = n == (ssize_t)strlen(value) ? 0 : -errno;
+	close(fd);
+	return r;
+}
+
+static double MemNow(void) {
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+
+static void* MemCleanup(void* arg) {
+	const uint64_t  gen    = (uint64_t)(uintptr_t)arg;
+	struct timespec settle = {(time_t)kMemSettleSec, 0};
+	nanosleep(&settle, NULL); // the title's GPU buffers are freed after its process has gone
+	pthread_mutex_lock(&g_hw);
+	const int back = g_gfxoff_holders != 0;
+	pthread_mutex_unlock(&g_hw);
+	pthread_mutex_lock(&g_mem);
+	const int stale = gen != g_mem_gen;
+	pthread_mutex_unlock(&g_mem);
+	if (back || stale) {
+		return NULL; // a title is running again, or a later departure does it
+	}
+	const long   before = MemAvailableMiB();
+	const double t0     = MemNow();
+	sync();
+	const int    dropped = WriteProc("/proc/sys/vm/drop_caches", "3");
+	const double t1      = MemNow();
+	const int    compact = WriteProc("/proc/sys/vm/compact_memory", "1");
+	const double t2      = MemNow();
+	fprintf(stderr, "kyty-lodhw: after the title: caches dropped %s (%.0f ms), memory compacted %s (%.0f ms), MemAvailable %ld -> %ld MiB\n",
+	        dropped == 0 ? "ok" : strerror(-dropped), (t1 - t0) * 1e3, compact == 0 ? "ok" : strerror(-compact), (t2 - t1) * 1e3, before,
+	        MemAvailableMiB());
+	return NULL;
+}
+
+// The last GFXOFF holder just left (with g_hw held).
+static void ScheduleMemCleanup(void) {
+	const char* v = getenv("KYTY_LODHW_DROP_CACHES");
+	if (v != NULL && v[0] == '0') {
+		return;
+	}
+	pthread_mutex_lock(&g_mem);
+	const uint64_t gen = ++g_mem_gen;
+	pthread_mutex_unlock(&g_mem);
+	pthread_t t;
+	if (pthread_create(&t, NULL, MemCleanup, (void*)(uintptr_t)gen) == 0) {
+		pthread_detach(t);
+	}
+}
+
+// While a title runs (a GFXOFF holder, op 16), the evdev touch pad node of every connected DualSense, DualSense
+// Edge and DualShock 4 is grabbed (EVIOCGRAB). The compositor (gamescope, KWin) reads that node as a touchpad and
+// moved the mouse cursor with it over the title; under the grab it gets no events. The title reads the touch pad
+// through hidraw (SDL's HIDAPI driver), which the grab does not touch. The grab goes once the last holder has
+// gone, so the desktop has its touch pad back; the helper rescans every kPadScanMs for controllers connected
+// later. A global udev rule (LIBINPUT_IGNORE_DEVICE) took the touch pad from the desktop as well.
+// The same goes for the keyboard and mouse a Steam Controller (2026) presents itself (its firmware's "lizard mode",
+// 28DE:1302/1303/1304): over USB its A sent Enter next to the gamepad's A, which reached the title through the
+// compositor as Options (KytyPS5's default Enter binding). Steam and SDL read that controller through hidraw.
+// KYTY_LODHW_PAD_GRAB=0 in the service's environment turns it off.
+static const unsigned kPadScanMs = 1000;
+enum { kPadMax = 8 };
+struct PadGrab {
+	int   fd; // -1: the grab was refused (another process holds one); tried again at every scan
+	dev_t rdev;
+	int   seen;
+	char  node[32];
+};
+static struct PadGrab g_pads[kPadMax];
+static unsigned       g_npads;
+
+// The touch pad input device hid-playstation (and hid-sony) registers next to the controller: "Sony Interactive
+// Entertainment DualSense Wireless Controller Touchpad" over USB, "DualSense Wireless Controller Touchpad" over
+// Bluetooth, "... DualSense Edge Wireless Controller Touchpad", "... Wireless Controller Touchpad" (DualShock 4).
+static int PadIsControllerTouchpad(const char* name) {
+	static const char kSuffix[] = "Wireless Controller Touchpad";
+	const size_t      n         = strlen(name);
+	return n >= sizeof(kSuffix) - 1 && strcmp(name + n - (sizeof(kSuffix) - 1), kSuffix) == 0;
+}
+
+// The keyboard/mouse node of a Steam Controller (2026): name "... Steam Controller", USB ids 28DE:1302/1303/1304.
+static int PadIsSteamControllerLizard(const char* sysdir, const char* name) {
+	if (strstr(name, "Steam Controller") == NULL) {
+		return 0;
+	}
+	char     path[320];
+	unsigned vid = 0, pid = 0;
+	snprintf(path, sizeof(path), "%s/device/id/vendor", sysdir);
+	FILE* f = fopen(path, "re");
+	if (f == NULL || fscanf(f, "%x", &vid) != 1) {
+		if (f != NULL) {
+			fclose(f);
+		}
+		return 0;
+	}
+	fclose(f);
+	snprintf(path, sizeof(path), "%s/device/id/product", sysdir);
+	f = fopen(path, "re");
+	if (f == NULL || fscanf(f, "%x", &pid) != 1) {
+		if (f != NULL) {
+			fclose(f);
+		}
+		return 0;
+	}
+	fclose(f);
+	return vid == 0x28de && (pid == 0x1302 || pid == 0x1303 || pid == 0x1304);
+}
+
+static void PadForget(unsigned i, const char* why) {
+	if (g_pads[i].fd >= 0) {
+		close(g_pads[i].fd); // ends the grab
+		fprintf(stderr, "kyty-lodhw: touch pad %s %s\n", g_pads[i].node, why);
+	}
+	g_pads[i] = g_pads[--g_npads];
+}
+
+static void PadScan(void) {
+	// A grabbed node whose controller went away reads ENODEV; its device number can come back with the next
+	// controller, so it goes before the scan. The events the grab collects are dropped.
+	for (unsigned i = 0; i < g_npads;) {
+		g_pads[i].seen = 0;
+		if (g_pads[i].fd >= 0) {
+			struct input_event ev[64];
+			ssize_t            r;
+			while ((r = read(g_pads[i].fd, ev, sizeof(ev))) > 0) {
+			}
+			if (r < 0 && errno == ENODEV) {
+				PadForget(i, "gone");
+				continue;
+			}
+		}
+		i++;
+	}
+	glob_t g;
+	if (glob("/sys/class/input/event*", 0, NULL, &g) == 0) {
+		for (size_t k = 0; k < g.gl_pathc; k++) {
+			char path[300];
+			char name[256] = "";
+			snprintf(path, sizeof(path), "%s/device/name", g.gl_pathv[k]);
+			FILE* f = fopen(path, "re");
+			if (f == NULL) {
+				continue;
+			}
+			const int got = fgets(name, sizeof(name), f) != NULL;
+			fclose(f);
+			name[strcspn(name, "\n")] = '\0';
+			if (!got || (!PadIsControllerTouchpad(name) && !PadIsSteamControllerLizard(g.gl_pathv[k], name))) {
+				continue;
+			}
+			const char* base = strrchr(g.gl_pathv[k], '/');
+			char        node[32];
+			snprintf(node, sizeof(node), "/dev/input/%s", base != NULL ? base + 1 : "");
+			struct stat st;
+			if (stat(node, &st) != 0) {
+				continue;
+			}
+			unsigned i = 0;
+			while (i < g_npads && g_pads[i].rdev != st.st_rdev) {
+				i++;
+			}
+			const int fresh = i == g_npads;
+			if (!fresh) {
+				g_pads[i].seen = 1;
+				if (g_pads[i].fd >= 0) {
+					continue;
+				}
+			} else if (g_npads < kPadMax) {
+				g_pads[g_npads] = (struct PadGrab){.fd = -1, .rdev = st.st_rdev, .seen = 1};
+				snprintf(g_pads[g_npads].node, sizeof(g_pads[g_npads].node), "%s", node);
+				g_npads++;
+			} else {
+				continue;
+			}
+			const int fd = open(node, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+			if (fd >= 0 && ioctl(fd, EVIOCGRAB, 1) == 0) {
+				g_pads[i].fd = fd;
+				fprintf(stderr, "kyty-lodhw: touch pad %s (%s) grabbed while the title runs\n", node, name);
+				continue;
+			}
+			const int err = errno;
+			if (fd >= 0) {
+				close(fd);
+			}
+			if (fresh) {
+				fprintf(stderr, "kyty-lodhw: touch pad %s (%s) not grabbed: %s\n", node, name, strerror(err));
+			}
+		}
+		globfree(&g);
+	}
+	for (unsigned i = 0; i < g_npads;) {
+		if (!g_pads[i].seen) {
+			PadForget(i, "gone");
+			continue;
+		}
+		i++;
+	}
+}
+
+static void* PadGrabThread(void* arg) {
+	(void)arg;
+	const struct timespec tick = {(time_t)(kPadScanMs / 1000), (long)(kPadScanMs % 1000) * 1000000L};
+	for (;;) {
+		pthread_mutex_lock(&g_hw);
+		const int title = g_gfxoff_holders != 0;
+		pthread_mutex_unlock(&g_hw);
+		if (title) {
+			PadScan();
+		} else {
+			while (g_npads != 0) {
+				PadForget(g_npads - 1, "released");
+			}
+		}
+		nanosleep(&tick, NULL);
+	}
+	return NULL;
 }
 
 static uint32_t Rd(uint32_t reg);
@@ -350,6 +613,65 @@ static void RestoreSaved(const struct Saved* e) {
 	}
 	WrSel(e->reg, e->sel, e->old);
 	fprintf(stderr, "kyty-lodhw: %s [sel 0x%03x] 0x%08x (set 0x%08x) restored to 0x%08x\n", name, e->sel, cur, e->set, e->old);
+}
+
+// Whether process `pid` holds a DRM fd whose fdinfo has "pasid:\t<pasid>" (amdgpu's line for the fd's VM).
+static int PidHasPasid(pid_t pid, uint32_t pasid) {
+	char pattern[64];
+	snprintf(pattern, sizeof(pattern), "/proc/%d/fdinfo/*", (int)pid);
+	glob_t g;
+	if (glob(pattern, 0, NULL, &g) != 0) {
+		return 0;
+	}
+	int found = 0;
+	for (size_t i = 0; i < g.gl_pathc && !found; i++) {
+		FILE* f = fopen(g.gl_pathv[i], "re");
+		if (f == NULL) {
+			continue;
+		}
+		char line[128];
+		while (fgets(line, sizeof(line), f) != NULL) {
+			unsigned v = 0;
+			if (sscanf(line, "pasid: %u", &v) == 1) {
+				found = v == pasid;
+				break;
+			}
+		}
+		fclose(f);
+	}
+	globfree(&g);
+	return found;
+}
+
+// Op 17: SQ_CMD KILL for every wave of `vmid`, if `pasid` owns it and is the client's. 0 or -errno.
+static int SqKill(int c, uint32_t vmid, uint32_t pasid, uint32_t* word) {
+#ifdef KYTY_LODHW_SQKILL_KFD
+	const uint32_t last = 15;
+#else
+	const uint32_t last = 7;
+#endif
+	if (vmid == 0 || vmid > last || pasid == 0) {
+		return -EINVAL;
+	}
+	struct ucred cr;
+	socklen_t    len = sizeof(cr);
+	if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cr, &len) != 0 || !PidHasPasid(cr.pid, pasid)) {
+		return -EPERM;
+	}
+	if (Rd(kIhVmidLut + vmid) != pasid) {
+		return -ESRCH;
+	}
+	// With GFXOFF the SQ is powered down and the write is lost; a client that hangs keeps GFX busy anyway, but
+	// hold a request for the write as op 16 does.
+	const int gfxoff = g_gfxoff_holders == 0 && GfxoffRequest(0) == 0;
+	*word = 3u | 1u << 4 | 1u << 7 | vmid << 28;
+	const int r = Wr(kSqCmd, *word);
+	if (gfxoff) {
+		GfxoffRequest(1);
+	}
+	fprintf(stderr, "kyty-lodhw: SQ_CMD 0x%08x: waves of VMID %u (pasid %u, pid %d) killed%s\n", *word, vmid, pasid, (int)cr.pid,
+	        r == 0 ? "" : " (write failed)");
+	return r;
 }
 
 // One connected client. Only a client that issued reports leaves the reporter to be reset.
@@ -551,6 +873,8 @@ static void* Client(void* arg) {
 				}
 			}
 			rep.value = g_gfxoff_holders;
+		} else if ((q.op & 0xffu) == 17) {
+			rep.status = SqKill(c, q.op >> 8, q.size, &rep.value);
 		} else {
 			rep.status = -EINVAL;
 		}
@@ -564,6 +888,7 @@ static void* Client(void* arg) {
 		pthread_mutex_lock(&g_hw);
 		if (--g_gfxoff_holders == 0) {
 			GfxoffRequest(1);
+			ScheduleMemCleanup(); // the title has gone: its file cache next
 		}
 		fprintf(stderr, "kyty-lodhw: GFXOFF request dropped (%u clients left)\n", g_gfxoff_holders);
 		pthread_mutex_unlock(&g_hw);
@@ -632,6 +957,13 @@ int main(int argc, char** argv) {
 	}
 	globfree(&g);
 	LoadGolden();
+	{
+		const char* v = getenv("KYTY_LODHW_PAD_GRAB");
+		pthread_t   t;
+		if ((v == NULL || v[0] != '0') && pthread_create(&t, NULL, PadGrabThread, NULL) == 0) {
+			pthread_detach(t);
+		}
+	}
 
 	const int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
 	struct sockaddr_un a;

@@ -5,7 +5,9 @@
 #include "common/debugCounters.h"
 #include "common/emulatorConfig.h"
 #include "common/file.h"
+#include "common/fpEnv.h"
 #include "common/hostException.h"
+#include "loader/demonsScreamRecovery.h"
 #include "common/logging/log.h"
 #include "common/platform/sysDbg.h"
 #include "common/profiler.h"
@@ -15,19 +17,32 @@
 #include "common/virtualMemory.h"
 #include "graphics/host_gpu/pageManager.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/native_gpu/nativeBlackbox.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
 #include "kernel/fileSystem.h"
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
 #include "loader/elf.h"
 #include "loader/gamePatch.h"
+#include "loader/graphicsSettings.h"
 #include "loader/guestInstructionPatcher.h"
 #include "loader/jit.h"
+#include "loader/addressProbe.h"
+#include "loader/liveRenderScale.h"
+#include "loader/renderResolution.h"
+#include "loader/renderDrsBounds.h"
+#include "loader/renderFixedTier.h"
+#include "loader/renderModeTable.h"
+#include "loader/renderStepTable.h"
 #include "loader/symbolDatabase.h"
 #include "loader/x64InstructionEmulator.h"
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -38,15 +53,14 @@
 #include <vector>
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 #include <windows.h>
 #else
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #elif KYTY_PLATFORM == KYTY_PLATFORM_LINUX
+#include <asm/prctl.h>
+#include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
 #endif
@@ -62,6 +76,245 @@ void SetProgName(const std::string& name);
 } // namespace Libs::LibKernel
 
 namespace Loader {
+
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER)
+namespace {
+// KYTY_LIVE_RENDER_SCALE ("menu" from PPSA38500's title defaults, else off; 0 off; the open-world title PPSA38500
+// 01.002.001 only, checked by its
+// bytes): changes the render scale while the game runs, through the engine's own device reset.
+//   value: "<scale at start>[;<seconds>=<scale>]...", e.g. "0.6666667;90=0.5;130=0.6666667", or "menu[;...]": the
+//   scale the game starts with (its own, the render preset's, or the Render resolution rows' choice; see below), and the
+//   Home menu's "Render resolution" rows (gameMenu.cpp, loader/liveRenderScale.h) change it.
+// At start the title's scale setter (RVA 0x62eadc0, the TAA scaler's vtable slot 0x50, 18 bytes: it stores two floats
+// at [obj+0x90]) is replaced by "mov rax, [g_live_scale]; mov [rdi+0x90], rax; ret", so the scale comes from here.
+// The setter is taken as shipped (a float it loads RIP-relative; the balanced and performance preset patches point it
+// at another float) or as the other presets' patch (mov eax, imm32).
+// At each step (seconds after this point) or menu choice, the pair is stored and the title's reset flag (RVA 0xe3bdd40,
+// the byte its own function 0x852f9a0 sets after a graphics-settings apply or an HDR change) is set: the next frame
+// frees the render heap, runs the 48 reset callbacks (render size recomputed, render targets recreated) and plans the
+// heap again (where the 728 MiB budget assert sits: above 2560x1440 it stops the game, as at start; the menu does not
+// offer more than the game started with or 2560x1440). Steps and menu choices share one request slot and one thread:
+// a request made while a reset runs is applied after it, the last one wins. Every reset is logged with the render size
+// the title computed (RVA 0xd6fabb0/4) once the flag is clear again.
+// Found statically (render-scale vtable 0xa34c4e0, object 0xb3d2db0, reset list 0xe3bd538); not used by the default
+// path. The scale is clamped by the title to [0.2, 1].
+// The Home menu's Render resolution rows (loader/renderResolution.h) drive it in "menu" mode: their choice is kept in
+// the menu file as KYTY_RENDER_RESOLUTION, and at the next start the scale the game starts with is that choice's
+// (Scale: a percent of the setter's own scale, Fixed: a height at the output), only when the game starts with its own
+// TAA (HLX's render size comes from its render preset, which the setter must then keep). No line, or "game": the
+// setter's own scale, as before.
+alignas(8) volatile uint64_t g_live_scale = 0;
+// The setter's float in this executable as shipped: 2560x1440 at the 4K output, as on a PS5 (title-defaults README).
+constexpr float kLivePs5Scale = 0.6666667f;
+
+constexpr uint64_t kLiveSetter = 0x62eadc0, kLiveFlagFn = 0x852f9a0, kLiveFlag = 0xe3bdd40, kLiveSize = 0xd6fabb0;
+
+std::mutex              g_live_mutex;
+std::condition_variable g_live_cv;
+uint64_t                g_live_base    = 0; // the executable's base once the setter is replaced; 0: off
+float                   g_live_start   = 0.0f;
+float                   g_live_game    = 0.0f; // the setter's own at start (the game's, or its render preset patch's)
+float                   g_live_target  = 0.0f; // the last request
+float                   g_live_applied = 0.0f; // the last one stored with a reset asked for
+bool                    g_live_busy    = false;
+
+uint64_t LiveScalePair(float s) {
+	uint32_t b = 0;
+	std::memcpy(&b, &s, 4);
+	return (static_cast<uint64_t>(b) << 32u) | b;
+}
+
+void LiveScaleWorker(uint64_t base) {
+	auto*      flag = reinterpret_cast<volatile uint8_t*>(base + kLiveFlag);
+	auto*      size = reinterpret_cast<volatile uint32_t*>(base + kLiveSize);
+	const auto wait_clear = [flag] {
+		const auto set = std::chrono::steady_clock::now();
+		while (*flag != 0 && std::chrono::steady_clock::now() - set < std::chrono::seconds(10)) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - set).count();
+	};
+	for (;;) {
+		float s = 0.0f;
+		{
+			std::unique_lock lock(g_live_mutex);
+			g_live_busy = false;
+			g_live_cv.wait(lock, [] { return g_live_target != g_live_applied; });
+			s              = g_live_target;
+			g_live_applied = s;
+			g_live_busy    = true;
+		}
+		wait_clear(); // a reset the title asked for itself runs first
+		const uint32_t w0 = size[0], h0 = size[1];
+		g_live_scale      = LiveScalePair(s);
+		*flag             = 1;
+		::printf("live render scale: scale %.7f, reset requested (render size %ux%u)\n", s, w0, h0);
+		std::fflush(stdout);
+		const double ms = wait_clear();
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		::printf("live render scale: scale %.7f, flag %s after %.0f ms, render size now %ux%u\n", s, *flag == 0 ? "cleared" : "still set",
+		         ms, size[0], size[1]);
+		std::fflush(stdout);
+	}
+}
+
+void LiveRenderScaleSetup(const Program* program) {
+	const char* v = std::getenv("KYTY_LIVE_RENDER_SCALE");
+	if (v == nullptr || *v == '\0' || std::strcmp(v, "0") == 0 || program == nullptr) return;
+	std::vector<std::pair<double, float>> steps;
+	char*       end  = nullptr;
+	const bool  menu = std::strncmp(v, "menu", 4) == 0;
+	float       s0   = menu ? 0.0f : std::strtof(v, &end);
+	if (menu) end = const_cast<char*>(v + 4);
+	for (const char* p = end; p != nullptr && *p == ';';) {
+		char*        e1 = nullptr;
+		char*        e2 = nullptr;
+		const double t  = std::strtod(p + 1, &e1);
+		if (e1 == p + 1 || *e1 != '=') break;
+		const float s = std::strtof(e1 + 1, &e2);
+		if (e2 == e1 + 1) break;
+		steps.emplace_back(t, s);
+		p = e2;
+	}
+	if (!menu && !(s0 >= 0.2f && s0 <= 1.0f)) {
+		::printf("live render scale: KYTY_LIVE_RENDER_SCALE=%s not understood, off\n", v);
+		return;
+	}
+	const uint64_t base   = program->base_vaddr;
+	auto*          setter = reinterpret_cast<uint8_t*>(base + kLiveSetter);
+	// vbroadcastss xmm0, [rip+disp32]; vmovlps [rdi+0x90], xmm0; ret (any disp32), or mov eax, imm32; mov [rdi+0x90], eax;
+	// mov [rdi+0x94], eax; ret
+	static const uint8_t kLoadHead[5]    = {0xc4, 0xe2, 0x79, 0x18, 0x05};
+	static const uint8_t kLoadTail[9]    = {0xc5, 0xf8, 0x13, 0x87, 0x90, 0x00, 0x00, 0x00, 0xc3};
+	static const uint8_t kPresetTail[13] = {0x89, 0x87, 0x90, 0x00, 0x00, 0x00, 0x89, 0x87, 0x94, 0x00, 0x00, 0x00, 0xc3};
+	const auto*          flag_fn         = reinterpret_cast<const uint8_t*>(base + kLiveFlagFn);
+	int32_t              rel             = 0;
+	std::memcpy(&rel, flag_fn + 2, 4);
+	const bool load      = std::memcmp(setter, kLoadHead, 5) == 0 && std::memcmp(setter + 5 + 4, kLoadTail, 9) == 0;
+	const bool imm       = setter[0] == 0xb8 && std::memcmp(setter + 5, kPresetTail, 13) == 0;
+	const bool setter_ok = load || imm;
+	const bool flag_ok   = flag_fn[0] == 0xc6 && flag_fn[1] == 0x05 && flag_fn[6] == 0x01 && flag_fn[7] == 0xc3 &&
+	                     base + kLiveFlagFn + 7 + static_cast<int64_t>(rel) == base + kLiveFlag;
+	if (!setter_ok || !flag_ok) {
+		::printf("live render scale: this executable is not the one it was found in (setter %d, reset flag %d), off\n",
+		         setter_ok ? 1 : 0, flag_ok ? 1 : 0);
+		return;
+	}
+	float game = s0;
+	if (menu) { // the scale the setter stores now: the game's own or the render preset's
+		int32_t disp = 0;
+		std::memcpy(&disp, setter + 5, 4);
+		std::memcpy(&s0, load ? reinterpret_cast<const uint8_t*>(base + kLiveSetter + 9 + static_cast<int64_t>(disp)) : setter + 1, 4);
+		if (!(s0 >= 0.2f && s0 <= 1.0f)) {
+			::printf("live render scale: the game's scale %.7f is outside [0.2, 1], off\n", s0);
+			return;
+		}
+		game = s0;
+		// The Render resolution rows' choice for this start (KYTY_RENDER_RESOLUTION from the menu file), with the game's
+		// own TAA only: an HLX or FSR 3.1 (Kyty) start sizes its upscaler for the render preset ("auto" switches to HLX).
+		const char* rr = std::getenv("KYTY_RENDER_RESOLUTION");
+		const auto  c  = RenderResolution::Parse(rr);
+		if (c.kind == RenderResolution::Kind::Scale || c.kind == RenderResolution::Kind::Fixed) {
+			const char* up  = std::getenv("KYTY_UPSCALER");
+			const char* nu  = std::getenv("KYTY_NATIVE_UPSCALER");
+			const bool  taa = (up == nullptr || *up == '\0' || std::strcmp(up, "game") == 0) && (nu == nullptr || std::strcmp(nu, "hlx") != 0);
+			const char* vo  = std::getenv("KYTY_VIDEO_OUT_RESOLUTION");
+			const int   out = vo != nullptr && std::strcmp(vo, "1080") == 0 ? 1080 : 2160;
+			const float top = std::max(kLivePs5Scale, game);
+			if (taa) {
+				s0 = static_cast<float>(RenderResolution::ScaleFor(c, game, top, out));
+			}
+			::printf("render resolution: KYTY_RENDER_RESOLUTION=%s: %s (the game's scale %.7f, up to %.7f, output %d lines)\n", rr,
+			         taa ? "applied at start" : "not applied: the start's upscaler is not the game's TAA", game, top, out);
+		}
+	}
+	g_live_scale         = LiveScalePair(s0);
+	const uint64_t where = reinterpret_cast<uint64_t>(&g_live_scale);
+	uint8_t        code[18] {0x48, 0xa1}; // mov rax, [moffs64]
+	std::memcpy(code + 2, &where, 8);
+	const uint8_t store[8] = {0x48, 0x89, 0x87, 0x90, 0x00, 0x00, 0x00, 0xc3}; // mov [rdi+0x90], rax; ret
+	std::memcpy(code + 10, store, 8);
+	std::memcpy(setter, code, 18);
+	Common::VirtualMemory::FlushInstructionCache(base + kLiveSetter, 18);
+	{
+		std::scoped_lock lock(g_live_mutex);
+		g_live_base  = base;
+		g_live_game  = game;
+		g_live_start = g_live_target = g_live_applied = s0;
+	}
+	::printf("live render scale: setter at 0x%llx reads 0x%llx, scale %.7f at start%s, %zu step(s)\n",
+	         static_cast<unsigned long long>(base + kLiveSetter), static_cast<unsigned long long>(where), s0,
+	         menu ? " (the game's; live render scale: menu row on)" : "", steps.size());
+	std::thread(LiveScaleWorker, base).detach();
+	if (steps.empty()) return;
+	std::thread([steps] {
+		const auto start = std::chrono::steady_clock::now();
+		for (const auto& [t, s]: steps) {
+			std::this_thread::sleep_until(start + std::chrono::duration<double>(t));
+			::printf("live render scale: t=%.0f s, scale %.7f requested\n", t, s);
+			std::fflush(stdout);
+			LiveRenderScale::Request(s);
+		}
+	}).detach();
+}
+} // namespace
+#endif
+
+namespace LiveRenderScale {
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER)
+bool Active() {
+	std::scoped_lock lock(g_live_mutex);
+	return g_live_base != 0;
+}
+float StartScale() {
+	std::scoped_lock lock(g_live_mutex);
+	return g_live_start;
+}
+float GameScale() {
+	std::scoped_lock lock(g_live_mutex);
+	return g_live_game;
+}
+float Ps5Scale() {
+	return kLivePs5Scale;
+}
+float MaxScale() {
+	std::scoped_lock lock(g_live_mutex);
+	return std::max(kLivePs5Scale, g_live_game);
+}
+float Scale() {
+	std::scoped_lock lock(g_live_mutex);
+	return g_live_target;
+}
+bool Busy() {
+	std::scoped_lock lock(g_live_mutex);
+	return g_live_busy || g_live_target != g_live_applied;
+}
+std::pair<uint32_t, uint32_t> RenderSize() {
+	std::scoped_lock lock(g_live_mutex);
+	if (g_live_base == 0) return {0, 0};
+	const auto* size = reinterpret_cast<const volatile uint32_t*>(g_live_base + kLiveSize);
+	return {size[0], size[1]};
+}
+void Request(float scale) {
+	{
+		std::scoped_lock lock(g_live_mutex);
+		if (g_live_base == 0 || !(scale >= 0.2f && scale <= 1.0f)) return;
+		g_live_target = scale;
+	}
+	g_live_cv.notify_one();
+}
+#else
+bool Active() { return false; }
+float StartScale() { return 0.0f; }
+float GameScale() { return 0.0f; }
+float Ps5Scale() { return 0.0f; }
+float MaxScale() { return 0.0f; }
+float Scale() { return 0.0f; }
+bool Busy() { return false; }
+std::pair<uint32_t, uint32_t> RenderSize() { return {0, 0}; }
+void Request(float /*scale*/) {}
+#endif
+} // namespace LiveRenderScale
 
 Program::Program() = default;
 
@@ -124,6 +377,7 @@ struct StubbedImportRecord {
 	SymbolType  type = SymbolType::Unknown;
 	BindType    bind = BindType::Unknown;
 	std::string program;
+	bool        called = false;
 };
 
 static std::vector<StubbedImportRecord> g_stubbed_imports;
@@ -208,22 +462,26 @@ uint64_t UnresolvedImportStubCalls() {
 static KYTY_SYSV_ABI uint64_t UnresolvedImportStub(uint64_t record_id) {
 	Common::DebugCounters::Add(Common::DebugCounters::Counter::UnresolvedImportCalls);
 	t_unresolved_stub_calls++;
-	const auto log_index = g_unresolved_stub_call_log_count.fetch_add(1);
-	if (log_index < 1024) {
-		if (record_id < g_stubbed_imports.size()) {
-			const auto& record = g_stubbed_imports[record_id];
-			printf("Unresolved import stub called: %s\n", record.name.c_str());
-			LOGF("Unresolved import stub called [%u]: patch_vaddr=0x%016" PRIx64
-			     " jmprela_index=%" PRIu32 " symbol=%s type=%s bind=%s program=%s\n",
-			     log_index, record.patch_vaddr, record.index, record.name.c_str(),
-			     magic_enum::enum_name(record.type), magic_enum::enum_name(record.bind),
-			     record.program.c_str());
-		} else {
-			printf("Unresolved import stub called: <bad-record>\n");
-			LOGF("Unresolved import stub called [%u]: record_id=%" PRIu64 " symbol=<bad-record>\n",
-			     log_index, record_id);
-		}
+	if (record_id >= g_stubbed_imports.size()) {
+		printf("Unresolved import stub called: <bad-record>\n");
+		return 0;
 	}
+	auto& record = g_stubbed_imports[record_id];
+	if (__atomic_exchange_n(&record.called, true, __ATOMIC_RELAXED)) {
+		return 0;
+	}
+	const auto log_index = g_unresolved_stub_call_log_count.fetch_add(1);
+	// A size query or a patch answered with 0 makes the caller work on nothing.
+	const bool risky = record.name.find("GetSize") != std::string::npos ||
+	                   record.name.find("QueryMemory") != std::string::npos ||
+	                   record.name.find("Patch") != std::string::npos;
+	printf("Unresolved import stub called%s: %s (%s)\n", risky ? " (returns 0 where the caller needs a value)" : "",
+	       record.name.c_str(), record.program.c_str());
+	LOGF("Unresolved import stub called [%u]: patch_vaddr=0x%016" PRIx64
+	     " jmprela_index=%" PRIu32 " symbol=%s type=%s bind=%s program=%s\n",
+	     log_index, record.patch_vaddr, record.index, record.name.c_str(),
+	     magic_enum::enum_name(record.type), magic_enum::enum_name(record.bind),
+	     record.program.c_str());
 	return 0;
 }
 
@@ -665,8 +923,48 @@ static bool IsReadableRange(uint64_t addr, uint64_t size) {
 	return true;
 }
 
+static KYTY_MS_ABI uint8_t* TlsMainGetAddr();
+
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+// `mov <reg>, gs:[0]` (PatchProgram's form of the guest's fs:[0] read) on a thread whose gs base is not
+// set yet: the base becomes the thread's TCB, whose first qword points to itself, and the read runs again.
+static bool SetGuestThreadPointer(const Common::HostException::ExceptionInfo& info) {
+	if (info.type != Common::HostException::ExceptionType::AccessViolation || g_tls_main_program == nullptr) {
+		return false;
+	}
+	const auto* code = reinterpret_cast<const uint8_t*>(info.exception_address);
+	if (!g_tls_main_program->elf || info.exception_address < g_tls_main_program->base_vaddr ||
+	    info.exception_address >= g_tls_main_program->base_vaddr + g_tls_main_program->base_size_aligned) {
+		return false;
+	}
+	// The fault address is the instruction's first byte: operand-size prefixes a compiler pads the read with
+	// (66 66 66 64 48 8b 04 25 ...) come before the segment prefix.
+	for (int i = 0; i < 4 && code[0] == 0x66; i++) {
+		code++;
+	}
+	if (code[0] != 0x65 || (code[1] != 0x48 && code[1] != 0x4C) || code[2] != 0x8B || (code[3] & 0xc7u) != 0x04u ||
+	    code[4] != 0x25 || (code[5] | code[6] | code[7] | code[8]) != 0) {
+		return false;
+	}
+	uint64_t base = 0;
+	if (syscall(SYS_arch_prctl, ARCH_GET_GS, &base) != 0 || base != 0) {
+		return false;
+	}
+	return syscall(SYS_arch_prctl, ARCH_SET_GS, reinterpret_cast<uint64_t>(TlsMainGetAddr())) == 0;
+}
+#endif
+
 static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exception_info) {
 	const auto* info = &exception_info;
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && defined(__x86_64__)
+	if (DemonsScreamRecovery::TryRecoverDemonsScreamAssert(info)) return true;
+#endif
+
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+	if (SetGuestThreadPointer(*info)) {
+		return true;
+	}
+#endif
 
 	if (info->type == Common::HostException::ExceptionType::IllegalInstruction &&
 	    Loader::X64InstructionEmulator::TryEmulate(info->native_context)) {
@@ -674,7 +972,20 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 		return true;
 	}
 
-	if (info->type == Common::HostException::ExceptionType::AccessViolation) {
+	// A general-protection SIGSEGV (Linux reports the vector) has no fault address or access type,
+	// so none of the page-fault layers below can claim it; it still gets the guest report.
+	const bool general_protection =
+	    info->type == Common::HostException::ExceptionType::AccessViolation &&
+	    info->trap_number == 13;
+
+	// `int 0x41` (cd 41) is how some PS5 titles raise a fatal assert. User mode
+	// reaches the kernel-only vector as #GP with error code (0x41 << 3) | 2 = 0x20a.
+	const bool guest_int41 = general_protection && IsReadableRange(info->exception_address, 2) &&
+	                         reinterpret_cast<const uint8_t*>(info->exception_address)[0] == 0xcd &&
+	                         reinterpret_cast<const uint8_t*>(info->exception_address)[1] == 0x41;
+
+	if (info->type == Common::HostException::ExceptionType::AccessViolation &&
+	    !general_protection) {
 		using CoreAccess = Common::HostException::AccessViolationType;
 		using GpuAccess  = Libs::Graphics::PageFaultAccess;
 		GpuAccess access;
@@ -689,6 +1000,13 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 		                                                 access == GpuAccess::Write, info->native_context)) {
 			return true;
 		}
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+		// KYTY_CMD_TRAP: CPU writes to guest command memory, traced (diagnostics).
+		if (Libs::Graphics::NativeGpu::CmdTrapFault(info->access_violation_vaddr, info->exception_address,
+		                                            access == GpuAccess::Write, info->native_context)) {
+			return true;
+		}
+#endif
 		if (Libs::LibKernel::Memory::HandleGpuFault(access, info->access_violation_vaddr)) {
 			Common::DebugCounters::Add(Common::DebugCounters::Counter::GpuFaults);
 			return true;
@@ -696,6 +1014,15 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 		if (const auto length =
 		        Libs::Graphics::ShaderRecompiler::IR::SrtWalkerLoadLength(info->exception_address)) {
 			Loader::X64InstructionEmulator::SkipLoad(info->native_context, length);
+			return true;
+		}
+		// A guest range briefly unmapped while the emulator replaced its mapping: wait until it
+		// is mapped again and retry the access. A retry that then hits GPU tracking comes back
+		// here and is resolved above.
+		const auto transient =
+		    Libs::LibKernel::Memory::WaitForTransientUnmap(info->access_violation_vaddr);
+		if (transient != 0 && Libs::LibKernel::Memory::RetryTransientUnmapFault(
+		                          info->access_violation_vaddr, transient)) {
 			return true;
 		}
 	}
@@ -714,6 +1041,18 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 		}
 		std::printf("--- Guest fault context ---\n");
 		std::printf("thread: %s\n", thread_name);
+		if (info->trap_number >= 0) {
+			std::printf("trap: %" PRId64 "%s, error code 0x%" PRIx64 "\n", info->trap_number,
+			            info->trap_number == 14   ? " (page fault)"
+			            : info->trap_number == 13 ? " (general protection)"
+			                                      : "",
+			            info->error_code);
+		}
+		if (guest_int41) {
+			std::printf("guest fatal assert (int 0x41) at pc 0x%016" PRIx64
+			            ": the title stopped itself; this is not an emulator memory fault\n",
+			            info->exception_address);
+		}
 		std::printf("rax=%016" PRIx64 " rbx=%016" PRIx64 " rcx=%016" PRIx64 " rdx=%016" PRIx64 "\n"
 		            "rsi=%016" PRIx64 " rdi=%016" PRIx64 " rbp=%016" PRIx64 " rsp=%016" PRIx64 "\n"
 		            "r8 =%016" PRIx64 " r9 =%016" PRIx64 " r10=%016" PRIx64 " r11=%016" PRIx64 "\n"
@@ -736,6 +1075,25 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 				std::printf("%s %016" PRIx64, (i % 4 == 0) ? "\n " : "", stack[i]);
 			}
 			std::printf("\n");
+		}
+		// Guest return addresses along the rbp chain. Lock-free on purpose (FindProgramByAddr takes
+		// the linker mutex): only the main program is named, as eboot+<ELF vaddr>.
+		{
+			void*       guest_frames[32];
+			const int   depth        = WalkGuestStack(info->rbp, info->rsp, guest_frames,
+			                                          static_cast<int>(std::size(guest_frames)));
+			const auto* main_program = g_tls_main_program;
+			std::printf("guest frames (rbp chain, %d):\n", depth);
+			for (int i = 0; i < depth; i++) {
+				const auto addr = reinterpret_cast<uint64_t>(guest_frames[i]);
+				if (main_program != nullptr && addr >= main_program->base_vaddr &&
+				    addr < main_program->base_vaddr + main_program->base_size_aligned) {
+					std::printf("  [%2d] %016" PRIx64 " eboot+0x%" PRIx64 "\n", i, addr,
+					            addr - main_program->base_vaddr);
+				} else {
+					std::printf("  [%2d] %016" PRIx64 "\n", i, addr);
+				}
+			}
 		}
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
 		// Host frames as module+offset, so a crash in emulator code can be symbolized afterwards
@@ -991,6 +1349,61 @@ static KYTY_MS_ABI uint8_t* TlsMainGetAddr() {
 	return g_tls_cached_main_tcb;
 }
 
+static KYTY_SYSV_ABI void GuestFatalTrap(uint32_t code, uint64_t site) {
+	static std::atomic_uint32_t logged {0};
+	if (logged.fetch_add(1) < 64) {
+		char thread_name[64] = "(host thread)";
+		if (auto self = Libs::LibKernel::PthreadSelfOrNull(); self != nullptr) {
+			if (Libs::LibKernel::PthreadGetname(self, thread_name) != 0) {
+				std::snprintf(thread_name, sizeof(thread_name), "(unnamed guest thread)");
+			}
+		}
+		std::printf("Guest fatal trap 0x%08" PRIx32 " at 0x%016" PRIx64 " on %s: continuing\n", code, site, thread_name);
+		LOGF("Guest fatal trap 0x%08" PRIx32 " at 0x%016" PRIx64 " on %s: continuing\n", code, site, thread_name);
+	}
+}
+
+// Stands in for a guest's `mov fs:[0x28], code; int 0x45`: logs the code and leaves the function, which
+// keeps its frame pointer in rbp.
+static uint64_t AllocateFatalTrapThunk(uint32_t code, uint64_t site) {
+	constexpr uint64_t thunk_size = 41;
+
+	if (g_unresolved_stub_thunk_pages.empty() ||
+	    g_unresolved_stub_thunk_offset + thunk_size > UNRESOLVED_STUB_PAGE_SIZE) {
+		auto page = Libs::LibKernel::Memory::AllocateRuntimeMemory(
+		    0, UNRESOLVED_STUB_PAGE_SIZE, Common::VirtualMemory::Mode::ExecuteReadWrite,
+		    "unresolved_import_thunk");
+		EXIT_NOT_IMPLEMENTED(page == 0);
+		g_unresolved_stub_thunk_pages.push_back(page);
+		g_unresolved_stub_thunk_offset = 0;
+	}
+
+	auto* thunk = reinterpret_cast<uint8_t*>(g_unresolved_stub_thunk_pages.back() +
+	                                         g_unresolved_stub_thunk_offset);
+	g_unresolved_stub_thunk_offset += thunk_size;
+
+	uint8_t bytes[thunk_size] = {
+	    0x53,                                 // push rbx
+	    0x48, 0x89, 0xe3,                     // mov rbx, rsp
+	    0x48, 0x83, 0xe4, 0xf0,               // and rsp, -16
+	    0xbf, 0, 0, 0, 0,                     // mov edi, code
+	    0x48, 0xbe, 0, 0, 0, 0, 0, 0, 0, 0, // mov rsi, site
+	    0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, // mov rax, GuestFatalTrap
+	    0xff, 0xd0,                           // call rax
+	    0x48, 0x89, 0xdc,                     // mov rsp, rbx
+	    0x5b,                                 // pop rbx
+	    0x5d,                                 // pop rbp
+	    0xc3,                                 // ret
+	};
+	const auto target = reinterpret_cast<uint64_t>(GuestFatalTrap);
+	std::memcpy(bytes + 9, &code, sizeof(code));
+	std::memcpy(bytes + 15, &site, sizeof(site));
+	std::memcpy(bytes + 25, &target, sizeof(target));
+	std::memcpy(thunk, bytes, sizeof(bytes));
+	Common::VirtualMemory::FlushInstructionCache(reinterpret_cast<uint64_t>(thunk), thunk_size);
+	return reinterpret_cast<uint64_t>(thunk);
+}
+
 static void PatchProgram(Program* program, uint64_t address, uint64_t size) {
 	EXIT_IF(program == nullptr);
 	EXIT_IF(program->elf == nullptr);
@@ -1009,9 +1422,15 @@ static void PatchProgram(Program* program, uint64_t address, uint64_t size) {
 				     reinterpret_cast<uint64_t>(ptr));
 				if (ptr + 16 < start_ptr + size && ptr[12] == 0xcd && ptr[13] == 0x45 &&
 				    ptr[14] == 0x90 && ptr[15] == 0x0f && ptr[16] == 0x0b) {
-					ptr[0] = 0x5d; // pop rbp
-					ptr[1] = 0xc3; // ret
-					std::memset(ptr + 2, 0x90, 15);
+					uint32_t code = 0;
+					std::memcpy(&code, ptr + 8, sizeof(code));
+					const uint64_t thunk = AllocateFatalTrapThunk(code, reinterpret_cast<uint64_t>(ptr));
+					ptr[0] = 0x48; // mov rax, thunk
+					ptr[1] = 0xb8;
+					std::memcpy(ptr + 2, &thunk, sizeof(thunk));
+					ptr[10] = 0xff; // jmp rax
+					ptr[11] = 0xe0;
+					std::memset(ptr + 12, 0x90, 5);
 				} else {
 					std::memset(ptr, 0x90, 12);
 				}
@@ -1019,6 +1438,23 @@ static void PatchProgram(Program* program, uint64_t address, uint64_t size) {
 		}
 	}
 
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+	// mov <reg>, qword ptr fs:[0] -> mov <reg>, qword ptr gs:[0]: the gs base is the guest thread's TCB
+	// (SetGuestThreadPointer). The instruction stays what it was: a call in its place would push its return
+	// address into the red zone a leaf function keeps its locals in.
+	if (!program->elf->IsShared() && program->tls.handler_vaddr != 0 && size >= 9) {
+		auto* start_ptr = reinterpret_cast<uint8_t*>(address);
+		auto* end_ptr   = start_ptr + size - 9;
+		for (auto* ptr = start_ptr; ptr <= end_ptr; ptr++) {
+			if (ptr[0] == 0x64 && (ptr[1] == 0x48 || ptr[1] == 0x4C) && ptr[2] == 0x8B && (ptr[3] & 0xc7u) == 0x04u &&
+			    ptr[4] == 0x25 && (ptr[5] | ptr[6] | ptr[7] | ptr[8]) == 0) {
+				EXIT_NOT_IMPLEMENTED(((ptr[3] >> 3u) & 7u) == 4u && ptr[1] == 0x48); // rsp
+				ptr[0] = 0x65;
+				ptr += 8;
+			}
+		}
+	}
+#else
 	if (!program->elf->IsShared() && program->tls.handler_vaddr != 0 &&
 	    size >= Jit::Call9::GetSize()) {
 		// Replace:
@@ -1028,7 +1464,7 @@ static void PatchProgram(Program* program, uint64_t address, uint64_t size) {
 		//   call <handler>
 		//   mov <reg>,rax
 		//   nop ...
-		const uint8_t tls_pattern[5]       = {0x64, 0x48, 0x8B, 0x00, 0x25};
+		// <reg> is any of rax..rdi (REX.W) or r8..r15 (REX.WR); rsp never holds the thread pointer.
 		const uint8_t zero_displacement[4] = {};
 
 		EXIT_IF(Jit::Call9::GetSize() != 9);
@@ -1048,13 +1484,14 @@ static void PatchProgram(Program* program, uint64_t address, uint64_t size) {
 				break;
 			}
 
+			const uint8_t rex   = inst_ptr[1];
 			const uint8_t modrm = inst_ptr[3];
-			if (memcmp(inst_ptr, tls_pattern, 3) == 0 && (modrm & 0xc7u) == 0x04u &&
-			    inst_ptr[4] == tls_pattern[4] &&
+			if (inst_ptr[0] == 0x64 && (rex == 0x48 || rex == 0x4C) && inst_ptr[2] == 0x8B &&
+			    (modrm & 0xc7u) == 0x04u && inst_ptr[4] == 0x25 &&
 			    memcmp(inst_ptr + 5, zero_displacement, sizeof(zero_displacement)) == 0) {
 				LOGF("Patch tls at addr: [%016" PRIx64 "]\n", reinterpret_cast<uint64_t>(inst_ptr));
 
-				const auto reg = (modrm >> 3u) & 7u;
+				const auto reg = ((modrm >> 3u) & 7u) | ((rex & 0x04u) << 1u);
 				EXIT_NOT_IMPLEMENTED(reg == 4u);
 
 				// A raw scan can encounter a 0x66 in the preceding instruction, so do not
@@ -1068,6 +1505,7 @@ static void PatchProgram(Program* program, uint64_t address, uint64_t size) {
 			}
 		}
 	}
+#endif
 }
 
 uint64_t RuntimeLinker::GetEntry() {
@@ -1176,6 +1614,12 @@ void RuntimeLinker::UnloadProgram(Program* program) {
 	auto it = std::find(m_programs.begin(), m_programs.end(), program);
 	EXIT_IF(it == m_programs.end());
 	m_programs.erase(it);
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+	if (Libs::Graphics::NativeGpu::BlackboxOn()) { // KYTY_BLACKBOX=1: the manifest's module table
+		Libs::Graphics::NativeGpu::BlackboxNoteModule(program->file_name.filename().string().c_str(), program->base_vaddr,
+		                                              program->mapped_size, false);
+	}
+#endif
 
 	for (auto* importer: m_programs) {
 		const auto& info = *importer->dynamic_info;
@@ -1257,6 +1701,13 @@ Program* RuntimeLinker::LoadProgram(const std::filesystem::path& elf_name) {
 	}
 
 	m_programs.push_back(program_owner.release());
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+	// KYTY_BLACKBOX=1: title code is anonymous memory, so the black box's manifest names each module (off: one branch).
+	if (Libs::Graphics::NativeGpu::BlackboxOn()) {
+		Libs::Graphics::NativeGpu::BlackboxNoteModule(program->file_name.filename().string().c_str(), program->base_vaddr,
+		                                              program->mapped_size, true);
+	}
+#endif
 
 	if (!program->elf->IsShared()) {
 		program->fail_if_global_not_resolved = false;
@@ -1338,8 +1789,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	// initializers execute on the host stack too, so grow it before calling any guest code.
 	size_t expanded_size = 0;
 	while (expanded_size < static_cast<size_t>(768) * 1024) {
-		sys_dbg_stack_info_t stack {};
-		SysStackUsage(stack);
+		const auto stack = SysStackUsage();
 		*reinterpret_cast<uint32_t*>(stack.guard_addr) = 0;
 		expanded_size += stack.guard_size;
 	}
@@ -1350,12 +1800,41 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	auto* libc = Common::File::IsFileExisting(libc_path) ? LoadProgram(libc_path) : nullptr;
 	RelocateAll();
 
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER)
+	// Profile-derived render presets apply before the title constructs its render graph. Keep this plan separate
+	// from the user's cheats, so their original file remains the source of live cheat selections.
+	if (const char* preset = std::getenv("KYTY_RENDER_PRESET_PATCH"); preset != nullptr && *preset != '\0') {
+		if (!GamePatch::Apply(preset, m_programs.empty() ? nullptr : m_programs.front(), m_programs)) {
+			EXIT("Failed to apply render preset\n");
+		}
+		const auto applied = GamePatch::ListCheats();
+		if (applied.empty() || std::any_of(applied.begin(), applied.end(), [](const auto& c) { return !c.applied; })) {
+			EXIT("Render preset did not match the loaded executable\n");
+		}
+		GamePatch::Clear(); // these writes are all within the module; no live cheats or code caves to retain
+	}
+	LiveRenderScaleSetup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_LIVE_RENDER_SCALE ("menu" in PPSA38500's title defaults)
+	if (!m_programs.empty()) { // Wolverine 01.001.005's Render resolution rows (renderStepTable.cpp; checks its bytes)
+		RenderStepTable::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
+		// Demon's Souls 01.007.000's (renderModeTable.cpp; checks its bytes, writes before the game builds its targets)
+		RenderModeTable::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
+		// Saros 01.005.002's (renderDrsBounds.cpp; checks its bytes, live: Unreal Engine's dynamic resolution bounds)
+		RenderDrsBounds::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
+		// Astro Bot 01.019.000's (renderFixedTier.cpp; checks its bytes, live: the game's own Fixed Resolution setting)
+		RenderFixedTier::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
+	}
+#endif
+	AddressProbe::Setup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_PROBE / KYTY_POKE, diagnosis only
+
 	if (!game_patch.empty()) {
 		if (!GamePatch::Apply(game_patch, m_programs.empty() ? nullptr : m_programs.front(),
 		                      m_programs)) {
 			EXIT("Failed to apply game cheat\n");
 		}
 	}
+	// GTA VI graphics settings: off unless KYTY_GRAPHICS_SETTINGS names a file (loader/graphicsSettings.h).
+	GraphicsSettings::Initialize(m_programs.empty() ? nullptr : m_programs.front());
+	Common::WriteFpEnv(Common::GuestFpEnv);
 	if (libc != nullptr && libc->dynamic_info->init_vaddr != 0) {
 		StartModule(libc, 0, nullptr, nullptr);
 	}
@@ -1385,6 +1864,7 @@ void RuntimeLinker::Clear() {
 	// EXIT_NOT_IMPLEMENTED(!Common::Thread::IsMainThread());
 
 	Common::LockGuard lock(m_mutex);
+	GraphicsSettings::Clear();
 	GamePatch::Clear();
 
 	for (auto* p: m_programs) {
@@ -1622,6 +2102,13 @@ Program* RuntimeLinker::FindProgramById(int32_t id) {
 	return nullptr;
 }
 
+std::vector<int32_t> RuntimeLinker::GetProgramIds() {
+	Common::LockGuard    lock(m_mutex);
+	std::vector<int32_t> ids(m_programs.size());
+	std::ranges::transform(m_programs, ids.begin(), &Program::unique_id);
+	return ids;
+}
+
 Program* RuntimeLinker::FindProgramByFileName(const std::filesystem::path& elf_name) {
 	Common::LockGuard lock(m_mutex);
 
@@ -1757,6 +2244,7 @@ uint8_t* RuntimeLinker::TlsGetAddr(Program* program) {
 
 		auto* tcb = reinterpret_cast<uint64_t*>(tls.ptr + tcb_offset);
 		tcb[0]    = reinterpret_cast<uint64_t>(tcb);
+		tcb[7]    = reinterpret_cast<uint64_t>(tcb);
 	}
 
 	return tls.ptr;
@@ -1769,6 +2257,11 @@ void RuntimeLinker::DeleteTls(Program* program, int thread_id) {
 		g_tls_cached_main_program = nullptr;
 		g_tls_cached_main_tcb     = nullptr;
 	}
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+	if (thread_id == Common::Thread::GetThreadIdUnique() && program == g_tls_main_program) {
+		syscall(SYS_arch_prctl, ARCH_SET_GS, 0ull);
+	}
+#endif
 
 	Common::LockGuard lock(program->tls.mutex);
 
@@ -1839,7 +2332,10 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 #else
 	const bool protect_memory_faults = false;
 #endif
-	const bool patch_guest_instructions = protect_memory_faults || emulate_amd;
+	const uint64_t tsc_multiplier =
+	    Config::GuestTscEnabled() ? Libs::LibKernel::KernelGuestTscMultiplier() : 0;
+	const bool patch_guest_instructions =
+	    protect_memory_faults || emulate_amd || tsc_multiplier != 0;
 
 	constexpr uint64_t INSTRUCTION_TRAMPOLINE_SIZE = 8u * 1024u * 1024u;
 	if (patch_guest_instructions) {
@@ -1878,6 +2374,9 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 		LOGF("tls_handler_size       = 0x%016" PRIx64 "\n", tls_handler_size);
 	}
 
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && defined(__x86_64__)
+	DemonsScreamRecovery::ConfigureFromEnvironment();
+#endif
 	if (!Common::HostException::InstallHandler(KytyExceptionHandler)) {
 		EXIT("Failed to install the required vectored exception handler\n");
 	}
@@ -1957,20 +2456,21 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 		    !function_starts.empty();
 		const auto module_name = Common::PathToString(program->file_name.filename());
 		if (!have_function_starts) {
-			Log::WriteToConsoleAndLog(
-			    fmt::format("{}: {} not patched (function boundaries unavailable)\n",
-			                emulate_amd ? "AMD CPU compatibility" : "Guest red-zone protection",
-			                module_name));
+			Log::WriteToConsoleAndLog(fmt::format(
+			    "Guest instruction patches: {} not applied (function boundaries unavailable)\n",
+			    module_name));
 		}
 		GuestInstructionPatchResult totals {};
 		for (const auto& [segment_addr, segment_size]: executable_segments) {
-			const auto result = PatchGuestInstructions(segment_addr, segment_size, function_starts,
-			                                           protect_memory_faults, emulate_amd);
+			const auto result = PatchGuestInstructions(
+			    segment_addr, segment_size, function_starts, protect_memory_faults, emulate_amd,
+			    GetGuestInstructionHostFeatures(), tsc_multiplier);
 			totals.reciprocal_sqrt += result.reciprocal_sqrt;
 			totals.extrq += result.extrq;
 			totals.insertq += result.insertq;
 			totals.rdpid += result.rdpid;
 			totals.clwb += result.clwb;
+			totals.rdtsc += result.rdtsc;
 			if (protect_memory_faults) {
 				LOGF("Windows guest red-zone patching: %s, functions=%" PRIu64 ", red_zone=%" PRIu64
 				     ", memory=%" PRIu64 ", patched=%" PRIu64 ", short=%" PRIu64 ", stack=%" PRIu64
@@ -1983,6 +2483,11 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 				     result.control_flow_memory_instruction_count,
 				     result.unrelocatable_memory_instruction_count);
 			}
+		}
+		if (totals.rdtsc.found != 0) {
+			Log::WriteToConsoleAndLog(
+			    fmt::format("Guest TSC: {} (RDTSC/RDTSCP: native={}, skipped={})\n", module_name,
+			                totals.rdtsc.native, totals.rdtsc.Skipped()));
 		}
 		if (emulate_amd && have_function_starts) {
 			InstructionPatchCounts combined {};
@@ -2291,12 +2796,15 @@ void RuntimeLinker::SetupTlsHandler(Program* program) {
 	EXIT_IF(program->tls.handler_vaddr == 0);
 
 	g_tls_main_program = program;
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+	Libs::Graphics::NativeGpu::CmdTrapSetCode(program->base_vaddr, program->base_vaddr + program->base_size_aligned);
+#endif
 
 	auto* code = new (reinterpret_cast<void*>(program->tls.handler_vaddr)) Jit::SafeCall;
 
 	code->SetFunc(TlsMainGetAddr);
 
-	for (uint8_t reg = 1; reg < 8; reg++) {
+	for (uint8_t reg = 1; reg < 16; reg++) {
 		if (reg == 4) {
 			continue;
 		}

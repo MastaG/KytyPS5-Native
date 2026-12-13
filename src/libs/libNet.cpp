@@ -1,18 +1,24 @@
 #include "common/abi.h"
 #include "common/assert.h"
 #include "common/common.h"
+#include "common/emulatorConfig.h"
 #include "common/logging/log.h"
+#include "kernel/eventQueue.h"
+#include "kernel/pthread.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "libs/network.h"
+#include "libs/systemService.h"
 #include "loader/symbolDatabase.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstring>
 #include <limits>
 #include <map>
 #include <mutex>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
 
@@ -111,12 +117,20 @@ int KYTY_SYSV_ABI NetGetsockname(int s, void* addr, uint32_t* addrlen) {
 	return FinishSocketCall(Net::Getsockname(s, addr, addrlen));
 }
 
+int KYTY_SYSV_ABI NetGetpeername(int s, void* addr, uint32_t* addrlen) {
+	return FinishSocketCall(Net::Getpeername(s, addr, addrlen));
+}
+
 int KYTY_SYSV_ABI NetPoolCreate(const char* name, int size, int flags) {
 	return FinishNetCall(Net::NetPoolCreate(name, size, flags));
 }
 
 int KYTY_SYSV_ABI NetPoolDestroy(int memid) {
 	return FinishNetCall(Net::NetPoolDestroy(memid));
+}
+
+int KYTY_SYSV_ABI NetGetMemoryPoolStats(int memid, Net::NetMemoryPoolStats* stats) {
+	return FinishNetCall(Net::NetGetMemoryPoolStats(memid, stats));
 }
 
 int KYTY_SYSV_ABI NetResolverCreate(const char* name, int memid, int flags) {
@@ -134,6 +148,13 @@ int KYTY_SYSV_ABI NetResolverAbort(int rid, int flags) {
 int KYTY_SYSV_ABI NetResolverStartNtoa(int rid, const char* hostname, void* addr, int timeout,
                                        int retry, int flags) {
 	return FinishNetCall(Net::NetResolverStartNtoa(rid, hostname, addr, timeout, retry, flags));
+}
+
+int KYTY_SYSV_ABI NetResolverStartNtoaMultipleRecords(int rid, const char* hostname,
+                                                      Net::NetResolverInfo* info, int timeout,
+                                                      int retry, int flags) {
+	return FinishNetCall(
+	    Net::NetResolverStartNtoaMultipleRecords(rid, hostname, info, timeout, retry, flags));
 }
 
 int KYTY_SYSV_ABI NetInetPton(int af, const char* src, void* dst) {
@@ -238,16 +259,20 @@ LIB_DEFINE(InitNet_1_Net) {
 	LIB_FUNC("OXXX4mUk3uk", LibNet::NetConnect);
 	LIB_FUNC("dgJBaeJnGpo", LibNet::NetPoolCreate);
 	LIB_FUNC("K7RlrTkI-mw", LibNet::NetPoolDestroy);
+	LIB_FUNC("rMyh97BU5pY", LibNet::NetGetMemoryPoolStats);
 	LIB_FUNC("C4UgDHHPvdw", LibNet::NetResolverCreate);
 	LIB_FUNC("kJlYH5uMAWI", LibNet::NetResolverDestroy);
 	LIB_FUNC("AzqoBha7js4", LibNet::NetResolverAbort);
-	LIB_FUNC("Nd91WaWmG2w", LibNet::NetResolverStartNtoa);
+	LIB_FUNC("Nd91WaWmG2w", ::Libs::LibKernel::OnHostStack<&LibNet::NetResolverStartNtoa>::Call);
+	LIB_FUNC("RCCY01Xd+58",
+	         ::Libs::LibKernel::OnHostStack<&LibNet::NetResolverStartNtoaMultipleRecords>::Call);
 	LIB_FUNC("8Kcp5d-q1Uo", LibNet::NetInetPton);
 	LIB_FUNC("9vA2aW+CHuA", LibNet::NetInetNtop);
 	LIB_FUNC("v6M4txecCuo", LibNet::NetEtherNtostr);
 	LIB_FUNC("6Oc0bLsIYe0", LibNet::NetGetMacAddress);
 	LIB_FUNC("hLuXdjHnhiI", LibNet::NetGetSockInfo);
 	LIB_FUNC("hoOAofhhRvE", LibNet::NetGetsockname);
+	LIB_FUNC("TCkRD0DWNLg", LibNet::NetGetpeername);
 	LIB_FUNC("SF47kB2MNTo", LibNet::NetEpollCreate);
 	LIB_FUNC("ZVw46bsasAk", LibNet::NetEpollControl);
 	LIB_FUNC("drjIbDbA7UQ", LibNet::NetEpollWait);
@@ -281,6 +306,7 @@ LIB_DEFINE(InitNet_1_Ssl) {
 	LIB_FUNC("0K1yQ6Lv-Yc", Ssl::SslTerm);
 	LIB_FUNC("TDfQqO-gMbY", Ssl::SslGetCaCerts);
 	LIB_FUNC("qIvLs0gYxi0", Ssl::SslFreeCaCerts);
+	LIB_FUNC("-PoIzr3PEk0", Ssl::SslGetMemoryPoolStats);
 }
 
 } // namespace LibSsl
@@ -762,10 +788,13 @@ namespace LibHttp2 {
 
 LIB_VERSION("Http2", 1, "Http2", 1, 1);
 
-constexpr int HTTP2_ERROR_INVALID_ID   = -2122641152; /* 0x817B1100 */
-constexpr int HTTP2_ERROR_BEFORE_SEND  = -2122641307; /* 0x817B1065 */
-constexpr int HTTP2_ERROR_TIMEOUT      = -2122641304; /* 0x817B1068 */
-constexpr int HTTP2_ERROR_NULL_POINTER = -2122640859; /* 0x817B1225 */
+namespace EventQueue = LibKernel::EventQueue;
+
+constexpr int HTTP2_ERROR_INVALID_ID    = -2122641152; /* 0x817B1100 */
+constexpr int HTTP2_ERROR_BEFORE_SEND   = -2122641307; /* 0x817B1065 */
+constexpr int HTTP2_ERROR_TIMEOUT       = -2122641304; /* 0x817B1068 */
+constexpr int HTTP2_ERROR_NULL_POINTER  = -2122640859; /* 0x817B1225 */
+constexpr int HTTP2_ERROR_INVALID_VALUE = -2122640898; /* 0x817B11FE */
 
 struct Http2Options {
 	bool     auth_enabled               = false;
@@ -791,6 +820,13 @@ struct Http2Context {
 	int    max_concurrent_requests = 0;
 };
 
+struct Http2MemoryPoolStats {
+	size_t  pool_size;
+	size_t  max_inuse_size;
+	size_t  current_inuse_size;
+	int32_t reserved;
+};
+
 struct Http2Template {
 	int          context_id = 0;
 	std::string  user_agent;
@@ -806,6 +842,7 @@ struct Http2Request {
 	uint64_t                                         content_length = 0;
 	std::vector<std::pair<std::string, std::string>> headers;
 	int                                              send_result = HTTP2_ERROR_BEFORE_SEND;
+	bool                                             aborted     = false;
 	int                                              status_code = 0;
 	std::string                                      response_headers;
 	std::string                                      response_body;
@@ -822,6 +859,16 @@ struct Http2AsyncResult {
 	uint8_t padding[4];
 	void*   reserved;
 };
+
+struct Http2TriggerUserEventArgs {
+	EventQueue::KernelEqueue eq;
+	int                      uniq_id;
+	uint8_t                  padding[4];
+	void*                    udata;
+	void*                    reserved;
+};
+
+static_assert(sizeof(Http2TriggerUserEventArgs) == 32);
 
 static int g_http2_next_context_id  = 1;
 static int g_http2_next_template_id = 1;
@@ -932,6 +979,23 @@ static int KYTY_SYSV_ABI Http2Term(int lib_http2_ctx_id) {
 
 	g_http2_contexts.erase(context);
 
+	return 0;
+}
+
+static int KYTY_SYSV_ABI Http2GetMemoryPoolStats(int lib_http2_ctx_id, Http2MemoryPoolStats* stats) {
+	PRINT_NAME();
+
+	if (stats == nullptr) {
+		return HTTP2_ERROR_INVALID_VALUE;
+	}
+
+	const auto context = g_http2_contexts.find(lib_http2_ctx_id);
+	if (context == g_http2_contexts.end()) {
+		return HTTP2_ERROR_INVALID_ID;
+	}
+
+	// Requests use host storage, not allocations from the library pool
+	*stats = {context->second.pool_size, 0, 0, 0};
 	return 0;
 }
 
@@ -1161,6 +1225,10 @@ static int KYTY_SYSV_ABI Http2SetResolveTimeOut(int id, uint32_t usec) {
 	return 0;
 }
 
+static int KYTY_SYSV_ABI Http2SetResolveRetry(int, int) {
+	return 0;
+}
+
 static int KYTY_SYSV_ABI Http2SetTimeOut(int id, uint32_t usec) {
 	PRINT_NAME();
 
@@ -1225,13 +1293,29 @@ static int KYTY_SYSV_ABI Http2SendRequest(int req_id, const void* post_data, siz
 		return HTTP2_ERROR_INVALID_ID;
 	}
 
+	// An aborted request never reached the send step, so it keeps the result it already
+	// carries instead of being moved to a timeout. The console's own code for this case
+	// is not published.
+	if (request->second.aborted) {
+		return request->second.send_result;
+	}
+
 	request->second.send_result = HTTP2_ERROR_TIMEOUT;
 
 	return request->second.send_result;
 }
 
+// Async operations complete at once; the caller's event queue gets the completion event.
+static void Http2TriggerUserEvent(const Http2TriggerUserEventArgs* kqueue_option) {
+	if (kqueue_option != nullptr) {
+		EventQueue::KernelTriggerUserEvent(kqueue_option->eq, kqueue_option->uniq_id,
+		                                   kqueue_option->udata);
+	}
+}
+
 static int KYTY_SYSV_ABI Http2SendRequestAsync(int req_id, const void* post_data, size_t size,
-                                               void* /*kqueue_option*/, void* /*option*/) {
+                                               const Http2TriggerUserEventArgs* kqueue_option,
+                                               void* /*option*/) {
 	PRINT_NAME();
 
 	LOGF("\t req_id    = %d\n", req_id);
@@ -1247,9 +1331,17 @@ static int KYTY_SYSV_ABI Http2SendRequestAsync(int req_id, const void* post_data
 		return HTTP2_ERROR_INVALID_ID;
 	}
 
+	if (request->second.aborted) {
+		request->second.async_result = request->second.send_result;
+		request->second.async_event  = 0;
+		Http2TriggerUserEvent(kqueue_option);
+		return 0;
+	}
+
 	request->second.send_result  = HTTP2_ERROR_TIMEOUT;
 	request->second.async_result = request->second.send_result;
 	request->second.async_event  = 0;
+	Http2TriggerUserEvent(kqueue_option);
 
 	return 0;
 }
@@ -1399,7 +1491,8 @@ static int KYTY_SYSV_ABI Http2ReadData(int req_id, void* data, size_t size) {
 }
 
 static int KYTY_SYSV_ABI Http2ReadDataAsync(int req_id, void* data, size_t size,
-                                            void* /*kqueue_option*/, void* /*option*/) {
+                                            const Http2TriggerUserEventArgs* kqueue_option,
+                                            void* /*option*/) {
 	PRINT_NAME();
 
 	LOGF("\t req_id = %d\n", req_id);
@@ -1418,22 +1511,42 @@ static int KYTY_SYSV_ABI Http2ReadDataAsync(int req_id, void* data, size_t size,
 	const int send_result = request->second.send_result;
 	if (send_result != 0) {
 		request->second.async_result = send_result;
-		request->second.async_event  = 1;
-		return 0;
+	} else {
+		const auto& body      = request->second.response_body;
+		const auto  remaining = request->second.read_offset < body.size()
+		                            ? body.size() - request->second.read_offset
+		                            : 0;
+		const auto  to_copy   = size < remaining ? size : remaining;
+
+		if (to_copy != 0) {
+			std::memcpy(data, body.data() + request->second.read_offset, to_copy);
+			request->second.read_offset += to_copy;
+		}
+
+		request->second.async_result = static_cast<int>(to_copy);
+	}
+	request->second.async_event = 1;
+	Http2TriggerUserEvent(kqueue_option);
+
+	return 0;
+}
+
+static int KYTY_SYSV_ABI Http2AbortRequest(int req_id) {
+	PRINT_NAME();
+
+	LOGF("\t req_id = %d\n", req_id);
+
+	// Abort only moves an unsent request to an aborted state; DeleteRequest is still
+	// the call that frees it. A request that already reached the send step keeps its
+	// result.
+	auto request = g_http2_requests.find(req_id);
+	if (request == g_http2_requests.end()) {
+		return HTTP2_ERROR_INVALID_ID;
 	}
 
-	const auto& body = request->second.response_body;
-	const auto  remaining =
-	    request->second.read_offset < body.size() ? body.size() - request->second.read_offset : 0;
-	const auto to_copy = size < remaining ? size : remaining;
-
-	if (to_copy != 0) {
-		std::memcpy(data, body.data() + request->second.read_offset, to_copy);
-		request->second.read_offset += to_copy;
+	if (request->second.send_result == HTTP2_ERROR_BEFORE_SEND) {
+		request->second.aborted = true;
 	}
-
-	request->second.async_result = static_cast<int>(to_copy);
-	request->second.async_event  = 1;
 
 	return 0;
 }
@@ -1456,6 +1569,7 @@ static int KYTY_SYSV_ABI Http2DeleteRequest(int req_id) {
 LIB_DEFINE(InitNet_1_Http2) {
 	LIB_FUNC("3JCe3lCbQ8A", LibHttp2::Http2Init);
 	LIB_FUNC("YiBUtz-pGkc", LibHttp2::Http2Term);
+	LIB_FUNC("otUQuZa-mv0", LibHttp2::Http2GetMemoryPoolStats);
 	LIB_FUNC("+wCt7fCijgk", LibHttp2::Http2CreateTemplate);
 	LIB_FUNC("pDom5-078DA", LibHttp2::Http2DeleteTemplate);
 	LIB_FUNC("mmyOCxQMVYQ", LibHttp2::Http2CreateRequestWithURL);
@@ -1472,10 +1586,12 @@ LIB_DEFINE(InitNet_1_Http2) {
 	LIB_FUNC("-HIO4VT87v8", LibHttp2::Http2SetConnectTimeOut);
 	LIB_FUNC("n8hMLe31OPA", LibHttp2::Http2SetConnectionWaitTimeOut);
 	LIB_FUNC("ACjtE27aErY", LibHttp2::Http2SetResolveTimeOut);
+	LIB_FUNC("Gcjh+CisAZM", LibHttp2::Http2SetResolveRetry);
 	LIB_FUNC("VYMxTcBqSE0", LibHttp2::Http2SetTimeOut);
 	LIB_FUNC("YrWX+DhPHQY", LibHttp2::Http2SetSslCallback);
 	LIB_FUNC("rbqZig38AT8", LibHttp2::Http2SendRequest);
 	LIB_FUNC("A+NVAFu4eCg", LibHttp2::Http2SendRequestAsync);
+	LIB_FUNC("IZ-qjhRqvjk", LibHttp2::Http2AbortRequest);
 	LIB_FUNC("o0DBQpFE13o", LibHttp2::Http2GetResponseContentLength);
 	LIB_FUNC("9XYJwCf3lEA", LibHttp2::Http2GetStatusCode);
 	LIB_FUNC("-rdXUi2XW90", LibHttp2::Http2GetAllResponseHeaders);
@@ -1642,6 +1758,7 @@ LIB_DEFINE(InitNet_1_NpManager) {
 	LIB_FUNC("p-o74CnoNzY", NpManager::NpGetNpId);
 	LIB_FUNC("XDncXQIJUSk", NpManager::NpGetOnlineId);
 	LIB_FUNC("rbknaUjpqWo", NpManager::NpGetAccountIdA);
+	LIB_FUNC("VgYczPGB5ss", NpManager::NpGetUserIdByAccountId);
 	LIB_FUNC("JT+t00a3TxA", NpManager::NpGetAccountCountryA);
 	LIB_FUNC("+4DegjBqV1g", NpManager::NpGetAccountAge);
 	LIB_FUNC("3Tcz5bNCfZQ", NpManager::NpGetAccountLanguage2);
@@ -1685,11 +1802,33 @@ LIB_VERSION("NpAuth", 1, "NpAuth", 1, 1);
 constexpr int NP_AUTH_MAX_REQUEST_NUM         = 16;
 constexpr int NP_AUTH_REQUEST_ID_OFFSET       = 0x10000000;
 constexpr int NP_AUTH_ERROR_INVALID_ARGUMENT  = -2141912319; /* 0x80550301 */
+constexpr int NP_AUTH_ERROR_INVALID_SIZE      = -2141912318; /* 0x80550302 */
 constexpr int NP_AUTH_ERROR_ABORTED           = -2141912316; /* 0x80550304 */
 constexpr int NP_AUTH_ERROR_REQUEST_MAX       = -2141912315; /* 0x80550305 */
 constexpr int NP_AUTH_ERROR_REQUEST_NOT_FOUND = -2141912314; /* 0x80550306 */
 constexpr int NP_AUTH_ERROR_INVALID_ID        = -2141912313; /* 0x80550307 */
+constexpr int NP_AUTH_ERROR_SERVICE_DOWN      = -2141912063; /* 0x80550401 */
 constexpr int NP_ERROR_SIGNED_OUT             = -2141913082; /* 0x80550006 */
+
+struct NpAuthGetAuthorizationCodeParameterV3 {
+	size_t      size;
+	int         user_id;
+	uint8_t     padding[4];
+	const void* client_id;
+	const char* scope;
+};
+
+struct NpAuthGetIdTokenParameterV3 {
+	size_t      size;
+	int         user_id;
+	uint8_t     padding[4];
+	const void* client_id;
+	const void* client_secret;
+	const char* scope;
+};
+
+static_assert(sizeof(NpAuthGetAuthorizationCodeParameterV3) == 32);
+static_assert(sizeof(NpAuthGetIdTokenParameterV3) == 40);
 
 enum class NpAuthRequestState {
 	None = 0,
@@ -1822,7 +1961,7 @@ static int np_auth_wait_or_poll_async(int req_id, int* result) {
 	return 0;
 }
 
-static int np_auth_complete_signed_out(NpAuthRequest* request) {
+static int np_auth_complete_unavailable(NpAuthRequest* request, int user_id) {
 	if (request->state == NpAuthRequestState::Complete) {
 		request->result = NP_AUTH_ERROR_INVALID_ARGUMENT;
 		return NP_AUTH_ERROR_INVALID_ARGUMENT;
@@ -1833,9 +1972,11 @@ static int np_auth_complete_signed_out(NpAuthRequest* request) {
 	}
 
 	request->state  = NpAuthRequestState::Complete;
-	request->result = NP_ERROR_SIGNED_OUT;
+	// Emulating sign-in cannot provide a real authorization code or ID token.
+	request->result = Network::NpManager::IsSignedIn(user_id) ? NP_AUTH_ERROR_SERVICE_DOWN
+	                                                        : NP_ERROR_SIGNED_OUT;
 
-	return request->async ? 0 : NP_ERROR_SIGNED_OUT;
+	return request->async ? 0 : request->result;
 }
 
 static int KYTY_SYSV_ABI NpAuthWaitAsync(int req_id, int* result) {
@@ -1856,8 +1997,9 @@ static int KYTY_SYSV_ABI NpAuthPollAsync(int req_id, int* result) {
 	return np_auth_wait_or_poll_async(req_id, result);
 }
 
-static int KYTY_SYSV_ABI NpAuthGetAuthorizationCodeV3(int req_id, const void* param,
-                                                      void* auth_code, int* issuer_id) {
+static int KYTY_SYSV_ABI NpAuthGetAuthorizationCodeV3(
+    int req_id, const NpAuthGetAuthorizationCodeParameterV3* param, void* auth_code,
+    int* issuer_id) {
 	PRINT_NAME();
 
 	LOGF("\t req_id    = %d\n", req_id);
@@ -1865,9 +2007,17 @@ static int KYTY_SYSV_ABI NpAuthGetAuthorizationCodeV3(int req_id, const void* pa
 	LOGF("\t auth_code = 0x%016" PRIx64 "\n", reinterpret_cast<uint64_t>(auth_code));
 	LOGF("\t issuer_id = 0x%016" PRIx64 "\n", reinterpret_cast<uint64_t>(issuer_id));
 
-	if (auth_code != nullptr) {
-		memset(auth_code, 0, 136);
+	if (req_id <= 0 || param == nullptr || auth_code == nullptr) {
+		return NP_AUTH_ERROR_INVALID_ARGUMENT;
 	}
+	if (param->size < sizeof(*param)) {
+		return NP_AUTH_ERROR_INVALID_SIZE;
+	}
+	if (param->client_id == nullptr || param->scope == nullptr) {
+		return NP_AUTH_ERROR_INVALID_ARGUMENT;
+	}
+
+	memset(auth_code, 0, 136);
 	if (issuer_id != nullptr) {
 		*issuer_id = 0;
 	}
@@ -1877,46 +2027,35 @@ static int KYTY_SYSV_ABI NpAuthGetAuthorizationCodeV3(int req_id, const void* pa
 	if (request == nullptr) {
 		return NP_AUTH_ERROR_REQUEST_NOT_FOUND;
 	}
-	if (request->state == NpAuthRequestState::Aborted) {
-		// request->result = 0;
-		// return 0;
-		request->result = NP_AUTH_ERROR_ABORTED;
-		return NP_AUTH_ERROR_ABORTED;
-	}
-	// request->state  = NpAuthRequestState::Complete;
-	// request->result = 0;
-
-	// return 0;
-	return np_auth_complete_signed_out(request);
+	return np_auth_complete_unavailable(request, param->user_id);
 }
 
-static int KYTY_SYSV_ABI NpAuthGetIdTokenV3(int req_id, const void* param, void* id_token) {
+static int KYTY_SYSV_ABI NpAuthGetIdTokenV3(int req_id, const NpAuthGetIdTokenParameterV3* param,
+                                        void* id_token) {
 	PRINT_NAME();
 
 	LOGF("\t req_id   = %d\n", req_id);
 	LOGF("\t param    = 0x%016" PRIx64 "\n", reinterpret_cast<uint64_t>(param));
 	LOGF("\t id_token = 0x%016" PRIx64 "\n", reinterpret_cast<uint64_t>(id_token));
 
-	if (id_token != nullptr) {
-		memset(id_token, 0, 4104);
+	if (req_id <= 0 || param == nullptr || id_token == nullptr) {
+		return NP_AUTH_ERROR_INVALID_ARGUMENT;
 	}
+	if (param->size < sizeof(*param)) {
+		return NP_AUTH_ERROR_INVALID_SIZE;
+	}
+	if (param->client_id == nullptr || param->client_secret == nullptr || param->scope == nullptr) {
+		return NP_AUTH_ERROR_INVALID_ARGUMENT;
+	}
+
+	memset(id_token, 0, 4104);
 
 	std::scoped_lock lock(g_np_auth_request_mutex);
 	auto*            request = np_auth_find_request(req_id);
 	if (request == nullptr) {
 		return NP_AUTH_ERROR_REQUEST_NOT_FOUND;
 	}
-	if (request->state == NpAuthRequestState::Aborted) {
-		// request->result = 0;
-		// return 0;
-		request->result = NP_AUTH_ERROR_ABORTED;
-		return NP_AUTH_ERROR_ABORTED;
-	}
-	// request->state  = NpAuthRequestState::Complete;
-	// request->result = 0;
-
-	// return 0;
-	return np_auth_complete_signed_out(request);
+	return np_auth_complete_unavailable(request, param->user_id);
 }
 
 LIB_DEFINE(InitNet_1_NpAuth) {
@@ -1936,12 +2075,13 @@ namespace LibNpGameIntent {
 
 LIB_VERSION("NpGameIntent", 1, "NpGameIntent", 1, 1);
 
-constexpr int    NP_GAME_INTENT_ERROR_INVALID_ARGUMENT = -2141898748; /* 0x80553804 */
-constexpr int    NP_GAME_INTENT_ERROR_INTENT_NOT_FOUND = -2141898746; /* 0x80553806 */
-constexpr int    NP_GAME_INTENT_ERROR_VALUE_NOT_FOUND  = -2141898745; /* 0x80553807 */
-constexpr int    NP_GAME_INTENT_USER_ID_INVALID        = -1;
-constexpr size_t NP_GAME_INTENT_TYPE_MAX_SIZE          = 33;
-constexpr size_t NP_GAME_INTENT_DATA_MAX_SIZE          = 16 * 1024 + 1;
+constexpr int    NP_GAME_INTENT_ERROR_INVALID_ARGUMENT    = -2141898748; /* 0x80553804 */
+constexpr int    NP_GAME_INTENT_ERROR_INSUFFICIENT_BUFFER = -2141898747; /* 0x80553805 */
+constexpr int    NP_GAME_INTENT_ERROR_INTENT_NOT_FOUND    = -2141898746; /* 0x80553806 */
+constexpr int    NP_GAME_INTENT_ERROR_VALUE_NOT_FOUND     = -2141898745; /* 0x80553807 */
+constexpr int    NP_GAME_INTENT_USER_ID_INVALID           = -1;
+constexpr size_t NP_GAME_INTENT_TYPE_MAX_SIZE             = 33;
+constexpr size_t NP_GAME_INTENT_DATA_MAX_SIZE             = 16 * 1024 + 1;
 
 struct NpGameIntentData {
 	uint8_t data[NP_GAME_INTENT_DATA_MAX_SIZE];
@@ -1960,11 +2100,17 @@ struct NpGameIntentInfo {
 static_assert(sizeof(NpGameIntentData) == 16392);
 static_assert(sizeof(NpGameIntentInfo) == 16704);
 
+static std::atomic_int g_launch_intent = 0; // 1: event queued, 2: intent received
+
 static int KYTY_SYSV_ABI NpGameIntentInitialize(const void* init_param) {
 	PRINT_NAME();
 
 	LOGF("\t init_param = 0x%016" PRIx64 "\n", reinterpret_cast<uint64_t>(init_param));
 
+	int idle = 0;
+	if (!Config::GetLaunchActivity().empty() && g_launch_intent.compare_exchange_strong(idle, 1)) {
+		SystemService::NotifyEvent(SystemService::SYSTEM_SERVICE_EVENT_GAME_INTENT);
+	}
 	return 0;
 }
 
@@ -1979,7 +2125,7 @@ static int KYTY_SYSV_ABI NpGameIntentReceiveIntent(NpGameIntentInfo* intent_info
 
 	LOGF("\t intent_info = 0x%016" PRIx64 "\n", reinterpret_cast<uint64_t>(intent_info));
 
-	if (intent_info == nullptr) {
+	if (intent_info == nullptr || intent_info->size != sizeof(NpGameIntentInfo)) {
 		return NP_GAME_INTENT_ERROR_INVALID_ARGUMENT;
 	}
 
@@ -1987,7 +2133,15 @@ static int KYTY_SYSV_ABI NpGameIntentReceiveIntent(NpGameIntentInfo* intent_info
 	std::memset(intent_info->intent_type, 0, sizeof(intent_info->intent_type));
 	std::memset(&intent_info->intent_data, 0, sizeof(intent_info->intent_data));
 
-	return NP_GAME_INTENT_ERROR_INTENT_NOT_FOUND;
+	int queued = 1;
+	if (!g_launch_intent.compare_exchange_strong(queued, 2)) {
+		return NP_GAME_INTENT_ERROR_INTENT_NOT_FOUND;
+	}
+	const auto data      = nlohmann::json {{"activityId", Config::GetLaunchActivity()}}.dump();
+	intent_info->user_id = Config::GetUserId();
+	std::strcpy(intent_info->intent_type, "launchActivity");
+	std::memcpy(intent_info->intent_data.data, data.data(), data.size());
+	return 0;
 }
 
 static int KYTY_SYSV_ABI NpGameIntentGetPropertyValueString(const NpGameIntentData* intent_data,
@@ -2002,12 +2156,25 @@ static int KYTY_SYSV_ABI NpGameIntentGetPropertyValueString(const NpGameIntentDa
 	     reinterpret_cast<uint64_t>(intent_data), key != nullptr ? key : "(null)",
 	     reinterpret_cast<uint64_t>(value_buf), buf_size);
 
-	if (intent_data == nullptr || key == nullptr || value_buf == nullptr || buf_size == 0) {
+	if (intent_data == nullptr || key == nullptr || key[0] == '\0' || value_buf == nullptr ||
+	    buf_size == 0) {
 		return NP_GAME_INTENT_ERROR_INVALID_ARGUMENT;
 	}
 
-	value_buf[0] = '\0';
-	return NP_GAME_INTENT_ERROR_VALUE_NOT_FOUND;
+	std::memset(value_buf, 0, buf_size);
+	const auto* json  = reinterpret_cast<const char*>(intent_data->data);
+	const auto  data  = nlohmann::json::parse(json, json + strnlen(json, sizeof(intent_data->data)),
+	                                          nullptr, false);
+	const auto  it    = data.find(key);
+	const auto* value = it != data.end() ? it->get_ptr<const std::string*>() : nullptr;
+	if (value == nullptr || value->empty()) {
+		return NP_GAME_INTENT_ERROR_VALUE_NOT_FOUND;
+	}
+	if (value->size() >= buf_size) {
+		return NP_GAME_INTENT_ERROR_INSUFFICIENT_BUFFER;
+	}
+	std::memcpy(value_buf, value->data(), value->size());
+	return 0;
 }
 
 LIB_DEFINE(InitNet_1_NpGameIntent) {
@@ -2347,6 +2514,25 @@ static int KYTY_SYSV_ABI NpWebApi2PushEventRegisterCallback(int user_context_id,
 	return callback_id++;
 }
 
+static int KYTY_SYSV_ABI NpWebApi2PushEventDeleteFilter(int lib_ctx_id, int filter_id) {
+	PRINT_NAME();
+
+	LOGF("\t lib_ctx_id = %d\n", lib_ctx_id);
+	LOGF("\t filter_id  = %d\n", filter_id);
+
+	return 0;
+}
+
+static int KYTY_SYSV_ABI NpWebApi2PushEventUnregisterCallback(int user_context_id,
+                                                              int callback_id) {
+	PRINT_NAME();
+
+	LOGF("\t user_context_id = %d\n", user_context_id);
+	LOGF("\t callback_id     = %d\n", callback_id);
+
+	return 0;
+}
+
 static void KYTY_SYSV_ABI NpWebApi2CheckTimeout() {
 	// Timeout processing is an internal maintenance tick in Prospero. Requests
 	// complete synchronously in this implementation, so there is no pending
@@ -2383,6 +2569,8 @@ LIB_DEFINE(InitNet_1_NpWebApi2) {
 	LIB_FUNC("QafxeZM3WK4", LibNpWebApi2::NpWebApi2PushEventDeletePushContext);
 	LIB_FUNC("MsaFhR+lPE4", LibNpWebApi2::NpWebApi2PushEventCreateFilter);
 	LIB_FUNC("fY3QqeNkF8k", LibNpWebApi2::NpWebApi2PushEventRegisterCallback);
+	LIB_FUNC("KJdPcOGmK58", LibNpWebApi2::NpWebApi2PushEventDeleteFilter);
+	LIB_FUNC("hOnIlcGrO6g", LibNpWebApi2::NpWebApi2PushEventUnregisterCallback);
 	LIB_FUNC("3Tt9zL3tkoc", LibNpWebApi2::NpWebApi2CheckTimeout);
 	LIB_FUNC("bEvXpcEk200", LibNpWebApi2::NpWebApi2Terminate);
 }

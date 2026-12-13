@@ -31,6 +31,10 @@ struct ExceptionInfo {
 	uint64_t            r14                    = 0;
 	uint64_t            r15                    = 0;
 	uint32_t            native_code            = 0;
+	// Hardware exception vector and error code where the platform reports them (Linux: REG_TRAPNO
+	// and REG_ERR; 14 = page fault, 13 = general protection). -1 when unknown.
+	int64_t  trap_number = -1;
+	uint64_t error_code  = 0;
 	// Platform-specific mutable context, valid only for the duration of the handler call.
 	void* native_context = nullptr;
 };
@@ -41,6 +45,34 @@ bool InstallHandler(Handler handler);
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
 bool InitializeThreadSignalStack();
+// The host signal that delivers guest signals. Fault handling blocks it, so a guest handler runs
+// only once the faulting instruction is resolved.
+int GuestSignalDispatchSignal();
+// Blocks or unblocks GuestSignalDispatchSignal() on the calling thread and returns whether it was
+// blocked before.
+bool SetGuestSignalDispatchBlocked(bool blocked);
+
+// Keeps GuestSignalDispatchSignal() blocked on the calling thread from construction to End() or destruction, so no
+// guest signal handler runs on this thread in between; a guest signal raised on it meanwhile stays pending and its
+// handler runs at End(). Nests: when the signal was blocked already (inside a guest handler, or an outer block), End()
+// leaves it blocked. Cost: one pthread_sigmask call when it was blocked already, two otherwise.
+class GuestSignalDispatchBlock {
+public:
+	GuestSignalDispatchBlock(): m_unblock(!SetGuestSignalDispatchBlocked(true)) {}
+	~GuestSignalDispatchBlock() { End(); }
+
+	void End() {
+		if (m_unblock) {
+			m_unblock = false;
+			SetGuestSignalDispatchBlocked(false);
+		}
+	}
+
+	KYTY_CLASS_NO_COPY(GuestSignalDispatchBlock)
+
+private:
+	bool m_unblock;
+};
 #endif
 
 } // namespace Common::HostException

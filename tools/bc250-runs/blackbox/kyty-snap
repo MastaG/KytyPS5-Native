@@ -1,0 +1,37 @@
+#!/bin/bash
+# kyty-snap <pid> [label address (hex) ...]: the black box's capture by hand, with no hold (docs/blackbox-design.md,
+# B4), for freezes where the GPU is fine. Lane P (/proc per task, then one gdb batch limited to 3 s: backtraces,
+# registers, 64 KiB above each thread's sp, a core only with >= 8 GB free, >= 1.2 s left and coredump_filter 0x31) and lane G (KFD queues,
+# fences, ring pointers, CP registers; the given labels: 4 bytes through /proc/<pid>/mem and umr VMID 8 and 1) in
+# parallel, then SIGCONT. Into a new event dir <blackbox dir>/<pid>-snap-<date>-<time>/ with manifest.txt (reason=manual)
+# and blackbox.log (ms per step). Same retention as the agent (5 event dirs or 10 GB). Prints the event dir.
+export LC_ALL=C
+p=$1; shift
+[[ $p =~ ^[0-9]+$ ]] && [ -d /proc/$p ] || { echo "usage: kyty-snap <pid> [label address ...]; no process '$p'" >&2; exit 2; }
+BB=${KYTY_BLACKBOX_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/KytyPS5-Native/logs/blackbox}
+BX=$(dirname "$(readlink -f "$0")")/kyty-blackbox.sh
+ev=$BB/$p-snap-$(date +%Y%m%d-%H%M%S)
+mkdir -p "$ev" || exit 1
+t=$EPOCHREALTIME; T0=$(( 10#${t%.*} * 1000000 + 10#${t#*.} )); END=$(( T0 + 4000000 ))
+exe=$(readlink /proc/$p/exe 2>/dev/null)
+{
+	echo "version=1"; echo "reason=manual"; echo "pid=$p"
+	python3 -c 'import time
+for k, c in (("mono", time.CLOCK_MONOTONIC), ("boottime", time.CLOCK_BOOTTIME)):
+    v = time.clock_gettime_ns(c); print("%s=%d.%09d" % (k, v // 10**9, v % 10**9))'
+	echo "build_id=$(readelf -n "/proc/$p/exe" 2>/dev/null | awk '/Build ID/{print $3; exit}')"
+	echo "exe_base=$(grep -m1 " ${exe% (deleted)}\( (deleted)\)\?$" /proc/$p/maps 2>/dev/null | cut -d- -f1)"
+	for a in "$@"; do echo "label=${a#0x} ? ? given to kyty-snap"; done
+	echo "hold_ms=0"
+} > "$ev/manifest.txt"
+EL=$ev/blackbox.log; echo "      0.0 ms  kyty-snap $p ($(tr -d '\0' < /proc/$p/comm)), event dir $ev" > "$EL"
+sudo -n "$BX" --lane-p "$ev" "$p" "$END" "$T0" 3000000 & lp=$!
+sudo -n "$BX" --lane-g "$ev" "$p" "$END" "$T0" snap & lg=$!
+trap 'kill -CONT '"$p"' 2>/dev/null' EXIT
+wait $lp $lg
+kill -CONT "$p" 2>/dev/null
+rm -f "$ev/.laneP.end" "$ev/.laneG-snap.end"
+t=$EPOCHREALTIME; d=$(( 10#${t%.*} * 1000000 + 10#${t#*.} - T0 ))
+printf '%7d.%d ms  kyty-snap: end, %s, %s\n' $(( d / 1000 )) $(( (d % 1000) / 100 )) "$(grep -m1 '^State' /proc/$p/status 2>/dev/null | tr -s '\t ' ' ')" "$(du -sh "$ev" | cut -f1)" >> "$EL"
+KYTY_BLACKBOX_DIR=$BB "$BX" --retention
+echo "$ev"

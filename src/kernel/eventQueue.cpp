@@ -1,5 +1,6 @@
 #include "kernel/eventQueue.h"
 #include "kernel/longWait.h"
+#include "graphics/native_gpu/nativeShadow.h"
 
 #include "common/assert.h"
 #include "common/common.h"
@@ -11,7 +12,7 @@
 #include "libs/libs.h"
 
 #include <algorithm>
-#include <chrono>
+#include <cstdlib>
 #include <fmt/format.h>
 #include <limits>
 #include <list>
@@ -26,12 +27,6 @@ constexpr uint16_t EV_ADD     = 0x01;
 constexpr uint16_t EV_ONESHOT = 0x10;
 constexpr uint16_t EV_CLEAR   = 0x20;
 constexpr uint16_t EV_ERROR   = 0x4000;
-
-static uint64_t MonotonicTimeNs() {
-	return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-	                                 std::chrono::steady_clock::now().time_since_epoch())
-	                                 .count());
-}
 
 static std::unordered_map<KernelEqueue, KernelEqueueRef> g_equeues;
 static Common::Mutex                                     g_equeues_mutex;
@@ -96,7 +91,7 @@ int KernelEqueuePrivate::GetTriggeredEvents(KernelEvent* ev, int num) {
 		return KERNEL_ERROR_EBADF;
 	}
 
-	TriggerExpiredTimers(MonotonicTimeNs());
+	TriggerExpiredTimers(Common::SteadyNs());
 
 	int ret = 0;
 
@@ -105,6 +100,10 @@ int KernelEqueuePrivate::GetTriggeredEvents(KernelEvent* ev, int num) {
 		bool  erase = false;
 		while (event.triggered) {
 			ev[ret++] = event.event;
+			if (event.event.filter == KERNEL_EVFILT_GRAPHICS && ::Libs::Graphics::NativeGpu::WwatchArmed()) {
+				::Libs::Graphics::NativeGpu::WwatchPick(event.event.ident, static_cast<uint64_t>(event.event.data),
+				                                        static_cast<uint32_t>(event.event.fflags));
+			}
 			if ((event.event.flags & EV_ONESHOT) != 0) {
 				erase = true;
 				break;
@@ -183,7 +182,6 @@ int KernelEqueuePrivate::WaitForEvents(KernelEvent* ev, int num, uint32_t micros
 
 	uint32_t      elapsed = 0;
 	Common::Timer t;
-	t.Start();
 
 	for (;;) {
 		int ret = GetTriggeredEvents(ev, num);
@@ -193,7 +191,7 @@ int KernelEqueuePrivate::WaitForEvents(KernelEvent* ev, int num, uint32_t micros
 		}
 
 		uint32_t   timer_wait = 0;
-		const bool has_timer  = GetNextTimerWaitMicros(MonotonicTimeNs(), &timer_wait);
+		const bool has_timer  = GetNextTimerWaitMicros(Common::SteadyNs(), &timer_wait);
 		if (micros == 0 && !has_timer) {
 			m_cond_var.Wait(&m_mutex);
 		} else {
@@ -208,6 +206,18 @@ int KernelEqueuePrivate::WaitForEvents(KernelEvent* ev, int num, uint32_t micros
 	return 0;
 }
 
+// KYTY_EQUEUE_WAKE_ALL=1 makes AddEvent and TriggerEvent wake every waiter on the queue instead of one
+// (upstream Kyty db7035c3): a level event stays triggered, so each waiter can collect it, and a single
+// wake leaves the others asleep until something else signals. Unset, one waiter is woken as before.
+// Parsed once.
+static bool EqueueWakeAll() {
+	static const bool wake_all = [] {
+		const char* v = std::getenv("KYTY_EQUEUE_WAKE_ALL");
+		return v != nullptr && v[0] == '1';
+	}();
+	return wake_all;
+}
+
 int KernelEqueuePrivate::AddEvent(const KernelEqueueEvent& event) {
 	Common::LockGuard lock(m_mutex);
 
@@ -219,7 +229,7 @@ int KernelEqueuePrivate::AddEvent(const KernelEqueueEvent& event) {
 		                       return e.event.ident == ident && e.event.filter == filter;
 	                       });
 	if (it != m_events.end()) {
-		TriggerExpiredTimers(MonotonicTimeNs());
+		TriggerExpiredTimers(Common::SteadyNs());
 		it->deadline_ns = event.deadline_ns;
 		it->interval_ns = event.interval_ns;
 		it->event.udata = event.event.udata;
@@ -230,7 +240,11 @@ int KernelEqueuePrivate::AddEvent(const KernelEqueueEvent& event) {
 		m_events.push_back(event);
 	}
 
-	m_cond_var.Signal();
+	if (EqueueWakeAll()) {
+		m_cond_var.SignalAll();
+	} else {
+		m_cond_var.Signal();
+	}
 	return OK;
 }
 
@@ -252,7 +266,11 @@ int KernelEqueuePrivate::TriggerEvent(uintptr_t ident, int16_t filter, void* tri
 			event.triggered = true;
 		}
 
-		m_cond_var.Signal();
+		if (EqueueWakeAll()) {
+			m_cond_var.SignalAll();
+		} else {
+			m_cond_var.Signal();
+		}
 
 		return OK;
 	}
@@ -543,7 +561,7 @@ int KYTY_SYSV_ABI KernelDeleteUserEvent(KernelEqueue eq, int id) {
 }
 
 static int AddTimerEvent(KernelEqueue eq, int id, uint64_t delay_ns, bool periodic, void* udata) {
-	const auto now_ns = MonotonicTimeNs();
+	const auto now_ns = Common::SteadyNs();
 	KernelEqueueEvent event {};
 	event.deadline_ns  = delay_ns <= UINT64_MAX - now_ns ? now_ns + delay_ns : UINT64_MAX;
 	event.interval_ns  = periodic ? delay_ns : 0;
@@ -556,6 +574,10 @@ static int AddTimerEvent(KernelEqueue eq, int id, uint64_t delay_ns, bool period
 
 int KYTY_SYSV_ABI KernelAddTimerEvent(KernelEqueue eq, int id, KernelUseconds usec, void* udata) {
 	return AddTimerEvent(eq, id, static_cast<uint64_t>(usec) * 1000, true, udata);
+}
+
+int KYTY_SYSV_ABI KernelDeleteTimerEvent(KernelEqueue eq, int id) {
+	return KernelDeleteEvent(eq, static_cast<uintptr_t>(id), KERNEL_EVFILT_TIMER);
 }
 
 int KYTY_SYSV_ABI KernelAddHRTimerEvent(KernelEqueue eq, int id, const KernelTimespec* ts,

@@ -1,4 +1,5 @@
 #include "graphics/native_gpu/gemBacking.h"
+#include "graphics/native_gpu/nativeKfd.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -14,6 +15,7 @@ int main() {
 
 #else
 
+#include <algorithm>
 #include <cerrno>
 #include <ctime>
 #include <initializer_list>
@@ -24,6 +26,7 @@ int main() {
 #include <unistd.h>
 
 using Libs::Graphics::NativeGpu::GemBacking;
+using Libs::Graphics::NativeGpu::KfdQueue;
 
 namespace {
 
@@ -180,12 +183,35 @@ void RunStore(int fd, uint32_t ctx, const Buffer& ib, const Buffer& code, uint64
 } // namespace
 
 int main() {
+	// The CUs of a KFD queue's save area, from the topology's cwsr_size (no device needed): the stock amdgpu sizes it
+	// for the 24 CUs it counted at init (the BC-250's own numbers), a patched one for 36, 38 or 40, whose control
+	// stacks are all 16 KiB.
+	{
+		auto cwsr_for = [](uint32_t cus, uint32_t ctl) { return cus * 0x55000u + ctl; };
+		Check(KfdQueue::SaveAreaCus(24, 40, 8368128, 12288) == 24, "stock amdgpu: the save area is for the 24 counted CUs");
+		Check(KfdQueue::SaveAreaCus(36, 40, cwsr_for(36, 0x4000), 0x4000) == 36, "a 36-CU board: not 40 from the control stack");
+		Check(KfdQueue::SaveAreaCus(38, 40, cwsr_for(38, 0x4000), 0x4000) == 38, "a 38-CU board: not 40 from the control stack");
+		Check(KfdQueue::SaveAreaCus(24, 40, cwsr_for(40, 0x4000), 0x4000) == 40, "a patched amdgpu sizing for every CU: 40");
+		Check(KfdQueue::SaveAreaCus(24, 40, 12345678, 12288) == 24, "no formula match: the control stack decides");
+	}
+
 	const char* device = "/dev/dri/renderD128";
 	int         probe  = ::open(device, O_RDWR | O_CLOEXEC);
 	if (probe < 0) {
 		std::printf("NativeGpuGemBackingTests: skipped (%s unavailable: %s)\n", device,
 		            std::strerror(errno));
 		return 0;
+	}
+	// KYTY_AMM_WINMAP is read once, at the first buffer, and is on by default: 1 where the kernel has the window ioctl
+	// (case 9), 0 elsewhere, so the other cases take the old path explicitly there.
+	bool winmap = false;
+	{
+		Libs::Graphics::NativeGpu::WinMap::Uapi::Query q {};
+		winmap = Libs::Graphics::NativeGpu::WinMap::Windows::Probe(
+		             [probe](unsigned long request, void* arg) { return ::ioctl(probe, request, arg) == -1 ? -errno : 0; }, &q) == 0 &&
+		         q.enabled != 0;
+		::setenv("KYTY_AMM_WINMAP", winmap ? "1" : "0", 1);
+		::setenv("KYTY_DMEM_WINMAP", winmap ? "1" : "0", 1); // case 10
 	}
 	::close(probe);
 
@@ -214,6 +240,21 @@ int main() {
 		for (uint32_t i = 0; i < len / 4; i++) {
 			Check(a[i] == 0xa5000000u + i, "alias did not see view write (in-chunk)");
 		}
+	}
+
+	// Case 1b: a view replaced in part. View A [a, a + 0x30000) of backing 0x100000, then view B over its middle
+	// [a + 0x10000, a + 0x20000) of backing 0x200000: A's outer parts stay as two views. Case 2's promotion of block 0
+	// must move all three onto the buffer (checked there).
+	auto* split = static_cast<uint32_t*>(ReserveGuest(0x30000));
+	{
+		const uint64_t a = reinterpret_cast<uint64_t>(split);
+		Check(gem->MapView(a, 0x30000, 0x100000, PROT_READ | PROT_WRITE), "MapView of view A failed");
+		Check(gem->MapView(a + 0x10000, 0x10000, 0x200000, PROT_READ | PROT_WRITE), "MapView of view B failed");
+		split[0]           = 0x11110000u; // A's first part, backing 0x100000
+		split[0x10000 / 4] = 0x22220000u; // B, backing 0x200000
+		split[0x20000 / 4] = 0x33330000u; // A's last part, backing 0x120000
+		Check(reinterpret_cast<const uint32_t*>(alias + 0x120000)[0] == 0x33330000u, "A's last part must keep its backing");
+		Check(reinterpret_cast<const uint32_t*>(alias + 0x200000)[0] == 0x22220000u, "B must map its own backing");
 	}
 
 	// Case 2: a view straddling the block 0 / block 1 boundary. Writes through it make both blocks
@@ -246,6 +287,16 @@ int main() {
 		// Alias write must be visible through the view: same GEM pages, two mappings.
 		reinterpret_cast<uint32_t*>(alias + off)[0] = 0xdeadbeefu;
 		Check(view[0] == 0xdeadbeefu, "view did not see alias write");
+
+		// Case 1b after the promotion: every part of the split views kept its data and maps the buffer.
+		Check(split[0] == 0x11110000u && split[0x10000 / 4] == 0x22220000u && split[0x20000 / 4] == 0x33330000u,
+		      "promotion lost data of the split views");
+		reinterpret_cast<uint32_t*>(alias + 0x100004)[0] = 0x44440001u;
+		reinterpret_cast<uint32_t*>(alias + 0x200004)[0] = 0x44440002u;
+		reinterpret_cast<uint32_t*>(alias + 0x120004)[0] = 0x44440003u;
+		Check(split[1] == 0x44440001u, "A's first part does not map the buffer after promotion");
+		Check(split[0x10000 / 4 + 1] == 0x44440002u, "B does not map the buffer after promotion");
+		Check(split[0x20000 / 4 + 1] == 0x44440003u, "A's last part does not map the buffer after promotion");
 
 		uint32_t low_handle  = 0;
 		uint32_t high_handle = 0;
@@ -474,7 +525,444 @@ int main() {
 		            "the GPU used\n");
 	}
 
+	// Case 7: a display buffer across the block 0 / block 1 seam is carved into one VRAM scan-out buffer
+	// (KYTY_DIRECT_PRESENT). Its data survives through every view of those bytes and the alias, which stay
+	// one memory; it is one dma-buf piece; both blocks' offsets resolve into the carve; a new view and a
+	// view straddling the carve's edge map it; the GPU writes into it through the guest address; exporting
+	// the rest of block 1 leaves it alone; the buffer is VRAM. Cases 2 and 4 mapped views
+	// of the same bytes, which must follow too. Skipped without enough CPU-visible VRAM (CI).
+	{
+		uint64_t usable = 0;
+		uint64_t used   = 0;
+		if (!gem->VramHeap(&usable, &used) || usable < (64ull << 20u)) {
+			std::printf("NativeGpuGemBackingTests: carve case skipped (%llu MiB of CPU-visible VRAM)\n",
+			            static_cast<unsigned long long>(usable >> 20u));
+		} else {
+			const uint64_t len  = 0x40000;
+			const uint64_t off  = chunk - len / 2;
+			auto*          view = static_cast<uint32_t*>(ReserveGuest(len));
+			const uint64_t va   = reinterpret_cast<uint64_t>(view);
+			Check(gem->MapView(va, len, off, PROT_READ | PROT_WRITE), "MapView for the carve case failed");
+			Check(gem->BindView(va, len, off), "BindView for the carve case failed");
+			for (uint32_t i = 0; i < len / 4; i++) {
+				view[i] = 0x70000000u + i;
+			}
+			const auto* a = reinterpret_cast<const uint32_t*>(alias + off);
+
+			GemBacking::CarveInfo info;
+			Check(gem->CarveGuestRange(va, len, &info), "CarveGuestRange across the seam failed");
+			Check(info.dmabuf_fd >= 0 && info.handle != 0 && info.bo_size == len && info.bo_offset == 0, "carve info wrong");
+			Check(gem->IsCarved(va, len) && gem->IsCarved(va + 0x1000, 0x1000) && gem->CarvedBytes() == len, "carve not recorded");
+			for (uint32_t i = 0; i < len / 4; i++) {
+				Check(view[i] == 0x70000000u + i, "carve lost data (view)");
+				Check(a[i] == 0x70000000u + i, "carve lost data (alias)");
+			}
+			view[0] = 0x71000000u;
+			Check(a[0] == 0x71000000u, "view write not in the alias after the carve");
+			reinterpret_cast<uint32_t*>(alias + off)[1] = 0x72000000u;
+			Check(view[1] == 0x72000000u, "alias write not in the view after the carve");
+
+			struct drm_amdgpu_gem_create_in created;
+			std::memset(&created, 0, sizeof(created));
+			struct drm_amdgpu_gem_op op;
+			std::memset(&op, 0, sizeof(op));
+			op.handle = info.handle;
+			op.op     = AMDGPU_GEM_OP_GET_GEM_CREATE_INFO;
+			op.value  = reinterpret_cast<uintptr_t>(&created);
+			Check(Ioctl(gem->DrmFd(), DRM_IOCTL_AMDGPU_GEM_OP, &op) == 0, "GEM_OP GET_GEM_CREATE_INFO failed");
+			Check((created.domains & AMDGPU_GEM_DOMAIN_VRAM) != 0, "the carve is not VRAM");
+			Check((created.domain_flags & AMDGPU_GEM_CREATE_EXPLICIT_SYNC) != 0, "the carve is not explicit sync");
+
+			std::vector<GemBacking::DmabufPiece> pieces;
+			Check(gem->DmabufPieces(va, len, pieces) && pieces.size() == 1, "a carved range must be one dma-buf piece");
+			Check(pieces[0].fd == info.dmabuf_fd && pieces[0].bo_offset == 0 && pieces[0].len == len && pieces[0].bo_size == len,
+			      "carved piece at the wrong place");
+			uint32_t h0 = 0;
+			uint32_t h1 = 0;
+			uint64_t i0 = ~0ull;
+			uint64_t i1 = ~0ull;
+			Check(gem->Lookup(off, &h0, &i0) && gem->Lookup(chunk, &h1, &i1), "lookup after the carve failed");
+			Check(h0 == info.handle && h1 == info.handle && i0 == 0 && i1 == len / 2, "both blocks must resolve into the carve");
+
+			// A new view of the same bytes maps the carve; registering it again returns the same carve.
+			auto*          again    = static_cast<uint32_t*>(ReserveGuest(len));
+			const uint64_t again_va = reinterpret_cast<uint64_t>(again);
+			Check(gem->MapView(again_va, len, off, PROT_READ | PROT_WRITE), "MapView of carved bytes failed");
+			Check(again[5] == 0x70000005u, "a new view does not see the carve");
+			again[6] = 0x73000000u;
+			Check(view[6] == 0x73000000u, "a new view is not the carve");
+			GemBacking::CarveInfo same;
+			Check(gem->CarveGuestRange(again_va, len, &same) && same.handle == info.handle && same.bo_offset == 0, "a second carve of the range must reuse it");
+			Check(gem->CarveGuestRange(va + 0x10000, 0x10000, &same) && same.handle == info.handle && same.bo_offset == 0x10000,
+			      "a range inside a carve must return it with its offset");
+			Check(gem->CarvedBytes() == len, "reusing a carve must not carve again");
+			gem->SetCarveRegistered(va, len, false);
+			Check(gem->IsCarved(va, len), "an unregistered carve stays");
+
+			// A view straddling the carve's start maps block 0's buffer, then the carve; carving it is refused.
+			auto*          edge    = static_cast<uint32_t*>(ReserveGuest(0x20000));
+			const uint64_t edge_va = reinterpret_cast<uint64_t>(edge);
+			Check(gem->MapView(edge_va, 0x20000, off - 0x10000, PROT_READ | PROT_WRITE), "MapView over the carve's edge failed");
+			Check(edge[0x10000 / 4 + 7] == 0x70000007u, "a view over the carve's edge does not see the carve");
+			edge[0] = 0x74000000u;
+			Check(reinterpret_cast<const uint32_t*>(alias + off - 0x10000)[0] == 0x74000000u, "a view over the carve's edge lost block 0");
+			Check(!gem->CarveGuestRange(edge_va, 0x20000, &same), "a range overlapping a carve in part must be refused");
+			Check(gem->CarvedBytes() == len, "a refused carve changed something");
+
+			// The GPU writes through the guest address into the carve, which every submission lists.
+			const int fd = gem->DrmFd();
+			union drm_amdgpu_ctx c;
+			std::memset(&c, 0, sizeof(c));
+			c.in.op = AMDGPU_CTX_OP_ALLOC_CTX;
+			Check(Ioctl(fd, DRM_IOCTL_AMDGPU_CTX, &c) == 0, "carve-case context allocation failed");
+			const Buffer ib   = CreateBuffer(fd, 64 * 1024, 0x0086000000ull);
+			const Buffer code = CreateBuffer(fd, 64 * 1024, 0x0087000000ull);
+			std::memcpy(code.cpu, kStoreShader, sizeof(kStoreShader));
+			const std::vector<uint32_t> all = gem->CreatedHandles();
+			Check(std::find(all.begin(), all.end(), info.handle) != all.end(), "submissions must list the carve");
+			RunStore(fd, c.out.alloc.ctx_id, ib, code, va, 0x75000000u, static_cast<uint32_t>(len / 256), all.data(),
+			         static_cast<uint32_t>(all.size()));
+			for (uint32_t i = 0; i < len / 4; i++) {
+				Check(view[i] == 0x75000000u + i, "GPU write into the carve not visible in the view");
+				Check(a[i] == 0x75000000u + i, "GPU write into the carve not visible in the alias");
+			}
+
+			// Exporting the rest of block 1 (always valid by default) moves that block, not the carve.
+			auto*          rest    = static_cast<uint32_t*>(ReserveGuest(0x10000));
+			const uint64_t rest_va = reinterpret_cast<uint64_t>(rest);
+			Check(gem->MapView(rest_va, 0x10000, off + len, PROT_READ | PROT_WRITE), "MapView of the rest of block 1 failed");
+			rest[0] = 0x76000000u;
+			int idles = 0;
+			Check(gem->ExportGuestRange(va, len, [&] { idles++; }) == 0 && idles == 0, "exporting a carved range must move nothing");
+			const uint32_t moved = gem->ExportGuestRange(rest_va, 0x10000, [&] { idles++; });
+			Check(moved <= 1, "exporting the rest of block 1 moved more than block 1");
+			Check(rest[0] == 0x76000000u, "export lost the rest of block 1");
+			for (uint32_t i = 0; i < len / 4; i++) {
+				Check(view[i] == 0x75000000u + i, "export of block 1 changed the carve (view)");
+				Check(a[i] == 0x75000000u + i, "export of block 1 changed the carve (alias)");
+			}
+			Check(gem->Lookup(chunk, &h1, &i1) && h1 == info.handle && i1 == len / 2, "export of block 1 took its carved bytes");
+			Check(gem->Lookup(off + len, &h1, nullptr) && h1 != info.handle, "the rest of block 1 resolves into the carve");
+			view[2] = 0x77000000u;
+			Check(a[2] == 0x77000000u && again[2] == 0x77000000u, "views of the carve split after the export");
+			std::printf("NativeGpuGemBackingTests: a display buffer across blocks was carved into VRAM BO %u (%u block(s) exported "
+			            "beside it)\n",
+			            info.handle, moved);
+		}
+	}
+
 	delete gem;
+
+	// Case 8: the PRT net (KYTY_NATIVE_GPU_PRT_NET). For each mode, a fresh backing (its own GPU VM) gets a net over
+	// two windows of reserved host address space (the guest's own windows are fixed addresses a test cannot reserve)
+	// and runs one scripted map/unmap sequence inside the second window, recording its GEM_VAs. Off issues exactly what
+	// the backing issued before the net existed; with a net, the windows go PRT at once, a bind into a hole is
+	// pre-split, unmaps leave PRT instead of clearing, an aperture inside the net maps and clears nothing, and a GPU
+	// store through a view bound inside the net lands.
+	{
+		using Op               = GemBacking::VaTraceOp;
+		const uint64_t gib     = 1ull << 30u;
+		auto*          res_lo  = static_cast<uint8_t*>(ReserveGuest(68ull << 20u));
+		auto*          res_hi  = static_cast<uint8_t*>(ReserveGuest(2 * gib));
+		const uint64_t win_lo  = (reinterpret_cast<uint64_t>(res_lo) + (2ull << 20u) - 1) & ~((2ull << 20u) - 1);
+		const uint64_t win_hi  = (reinterpret_cast<uint64_t>(res_hi) + gib - 1) & ~(gib - 1);
+		const std::array<std::pair<uint64_t, uint64_t>, 2> windows {{{win_lo, 64ull << 20u}, {win_hi, gib}}};
+		const uint64_t view    = win_hi + 0x200000; // a view of backing bytes 0x100000 +128 KiB
+		const uint64_t vlen    = 0x20000;
+		const uint64_t voff    = 0x100000;
+		const uint64_t ext     = win_hi + 0x400000; // an external (non-backed) range of 64 KiB
+		const uint64_t elen    = 0x10000;
+		const uint64_t aper    = win_hi + 0x800000; // a PRT aperture of 2 MiB
+		const uint64_t alen    = 0x200000;
+		const uint32_t prt     = AMDGPU_VM_PAGE_PRT;
+		bool           net_ran = false;
+		for (const int mode: {2, 1, 0}) {
+			GemBacking* g = GemBacking::Create(chunk);
+			Check(g != nullptr, "Create for the PRT net case failed");
+			std::vector<Op> ops;
+			g->TraceVaOps(&ops);
+			const bool net = g->InstallPrtNet(windows, mode);
+			Check(net == g->PrtNetOn(), "PrtNetOn disagrees with InstallPrtNet");
+			Check(mode != 0 || !net, "mode off installed a net");
+			if (mode != 0 && !net) {
+				std::printf("NativeGpuGemBackingTests: PRT net case, mode %d skipped (forced off: no explicit sync here)\n", mode);
+				g->TraceVaOps(nullptr);
+				delete g;
+				continue;
+			}
+			net_ran = net_ran || net;
+			Check(!net || g->InPrtNet(view, vlen), "the view must lie in the net");
+			Check(!net || (mode == 2) == g->InPrtNet(win_lo, 0x1000), "the low window is netted with \"all\" only");
+
+			Check(g->MapView(view, vlen, voff, PROT_READ | PROT_WRITE), "MapView in the net failed");
+			Check(g->BindView(view, vlen, voff), "BindView in the net failed");
+			Check(g->UnbindView(view, vlen), "UnbindView in the net failed");
+			void* host = ::mmap(reinterpret_cast<void*>(ext), elen, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+			Check(host == reinterpret_cast<void*>(ext), "external host mapping in the window failed");
+			Check(g->BindExternal(ext, elen, true), "BindExternal in the net failed");
+			Check(g->UnbindExternal(ext, elen), "UnbindExternal in the net failed");
+			g->SetPrtAperture(0, aper, alen);
+			g->SetPrtAperture(0, 0, 0);
+			g->TraceVaOps(nullptr);
+
+			// What every case issues; `explicit_sync` is whether unmaps leave PRT (with a net it must be on).
+			const bool explicit_sync = net || std::any_of(ops.begin(), ops.end(), [&](const Op& o) {
+				                           return o.op == AMDGPU_VA_OP_REPLACE && o.handle == 0 && o.vaddr == view;
+			                           });
+			std::vector<Op> want;
+			auto add = [&](uint32_t op, bool bo, uint64_t va, uint64_t size, bool is_prt) {
+				want.push_back({op, bo ? 1u : 0u, va, size, is_prt ? prt : 0u});
+			};
+			if (net) {
+				if (mode == 2) {
+					add(AMDGPU_VA_OP_REPLACE, false, win_lo, 64ull << 20u, true);
+				}
+				add(AMDGPU_VA_OP_REPLACE, false, win_hi, gib, true);
+				add(AMDGPU_VA_OP_REPLACE, false, view, vlen, true); // pre-split
+			}
+			add(AMDGPU_VA_OP_REPLACE, true, view, vlen, false); // the dummy (the block is not resident)
+			if (explicit_sync) {
+				add(AMDGPU_VA_OP_REPLACE, false, view, vlen, true);
+			} else {
+				add(AMDGPU_VA_OP_CLEAR, false, view, vlen, false);
+			}
+			if (net) {
+				add(AMDGPU_VA_OP_REPLACE, false, ext, elen, true); // pre-split
+			}
+			add(AMDGPU_VA_OP_REPLACE, true, ext, elen, false);
+			add(net ? AMDGPU_VA_OP_REPLACE : AMDGPU_VA_OP_CLEAR, false, ext, elen, net);
+			if (!net) { // the aperture's hole goes PRT, then is cleared; inside the net it is PRT already and stays
+				add(AMDGPU_VA_OP_REPLACE, false, aper, alen, true);
+				add(AMDGPU_VA_OP_CLEAR, false, aper, alen, false);
+			}
+			bool same = ops.size() == want.size();
+			for (size_t i = 0; same && i < ops.size(); i++) {
+				same = ops[i].op == want[i].op && (ops[i].handle != 0) == (want[i].handle != 0) && ops[i].vaddr == want[i].vaddr &&
+				       ops[i].size == want[i].size && (ops[i].flags & prt) == want[i].flags;
+			}
+			if (!same) {
+				for (const auto& o: ops) {
+					std::fprintf(stderr, "  GEM_VA op %u %s 0x%llx +0x%llx%s\n", o.op, o.handle != 0 ? "bo" : "--",
+					             static_cast<unsigned long long>(o.vaddr), static_cast<unsigned long long>(o.size),
+					             (o.flags & prt) != 0 ? " PRT" : "");
+				}
+			}
+			Check(same, mode == 0 ? "KYTY_NATIVE_GPU_PRT_NET=off changed the GEM_VA sequence"
+			                      : "the PRT net's GEM_VA sequence is not the expected one");
+			Check(!net || (g->NetPresplits() == 2 && g->NetUnmaps() == 2), "PRT net statistics wrong");
+
+			if (net) {
+				// A view bound again inside the net and made resident: the GPU writes through it (the pre-split and the
+				// huge PRT entries around it leave its own mapping whole).
+				Check(g->MapView(view, vlen, voff, PROT_READ | PROT_WRITE), "MapView in the net (GPU) failed");
+				Check(g->BindView(view, vlen, voff), "BindView in the net (GPU) failed");
+				Check(g->PromoteGuestRange(view, vlen) == 1, "PromoteGuestRange in the net must promote one block");
+				auto* words = reinterpret_cast<uint32_t*>(view);
+				std::memset(words, 0, vlen);
+				const int fd = g->DrmFd();
+				union drm_amdgpu_ctx c;
+				std::memset(&c, 0, sizeof(c));
+				c.in.op = AMDGPU_CTX_OP_ALLOC_CTX;
+				Check(Ioctl(fd, DRM_IOCTL_AMDGPU_CTX, &c) == 0, "PRT net case context allocation failed");
+				const Buffer ib   = CreateBuffer(fd, 64 * 1024, 0x0080000000ull);
+				const Buffer code = CreateBuffer(fd, 64 * 1024, 0x0081000000ull);
+				std::memcpy(code.cpu, kStoreShader, sizeof(kStoreShader));
+				const std::vector<uint32_t> all = g->CreatedHandles();
+				RunStore(fd, c.out.alloc.ctx_id, ib, code, view, 0x7a000000u, static_cast<uint32_t>(vlen / 256), all.data(),
+				         static_cast<uint32_t>(all.size()));
+				for (uint32_t i = 0; i < vlen / 4; i++) {
+					Check(words[i] == 0x7a000000u + i, "GPU write through a view bound inside the PRT net not visible");
+				}
+				Check(g->UnbindView(view, vlen), "UnbindView in the net (GPU) failed");
+			}
+			::munmap(reinterpret_cast<void*>(ext), elen);
+			delete g;
+			std::printf("NativeGpuGemBackingTests: PRT net mode %d: %zu GEM_VAs as expected\n", mode, ops.size());
+		}
+		::munmap(res_lo, 68ull << 20u);
+		::munmap(res_hi, 2 * gib);
+		if (!net_ran) {
+			std::puts("NativeGpuGemBackingTests: the PRT net never went on here; only its off sequence was checked");
+		}
+	}
+
+	// Case 9: KYTY_AMM_WINMAP windows (DRM_IOCTL_AMDGPU_BC250_WINMAP, linux-cachyos-bc250 0044). Skipped on a kernel
+	// without the ioctl (main set KYTY_AMM_WINMAP=1 only where QUERY answered). A fresh backing of two blocks, block 0
+	// resident, gets one window over 64 MiB of reserved address space: a view of block 0 mapped and bound there in one
+	// scope (one CPU and one GPU batch at its end), written through and read back through the alias, made read-only and
+	// writable again, then a view of non-resident block 1 in the same window: the window gives its CPU side up, and the
+	// first view keeps its bytes and protection through mmap. Unmaps then take the old path there.
+	if (winmap) {
+		GemBacking* g = GemBacking::Create(chunk * 2);
+		Check(g != nullptr, "Create for the window case failed");
+		Check(g->PromoteBackingAtAlloc(0, chunk) && g->IsBlockResident(0) && !g->IsBlockResident(1), "block 0 alone must be resident");
+		const uint64_t res_len = (64ull << 20u) + (2ull << 20u);
+		auto*          res     = static_cast<uint8_t*>(ReserveGuest(res_len));
+		const uint64_t base    = (reinterpret_cast<uint64_t>(res) + (2ull << 20u) - 1) & ~((2ull << 20u) - 1);
+		Check(g->EnableWindows(base, 64ull << 20u), "EnableWindows failed on a kernel with the ioctl");
+		const auto*    stats = g->WinStats();
+		Check(stats != nullptr, "no window stats");
+		const uint64_t view = base + 0x200000;
+		const uint64_t vlen = 0x20000;
+		const uint64_t voff = 0x100000;
+		{
+			const GemBacking::WinScope scope(g);
+			Check(g->MapView(view, vlen, voff, PROT_READ | PROT_WRITE), "MapView in the window failed");
+			Check(g->BindView(view, vlen, voff), "BindView in the window failed");
+			Check(stats->cpu_batches.load() == 0 && stats->gpu_batches.load() == 0, "the scope must hold the ops until it ends");
+		}
+		Check(stats->cpu_batches.load() == 1 && stats->gpu_batches.load() == 1, "the scope's end must send one CPU and one GPU batch");
+		auto* v = reinterpret_cast<uint32_t*>(view);
+		for (uint32_t i = 0; i < vlen / 4; i++) {
+			v[i] = 0x5a000000u + i;
+		}
+		const auto* a = reinterpret_cast<const uint32_t*>(g->AliasBase() + voff);
+		for (uint32_t i = 0; i < vlen / 4; i++) {
+			Check(a[i] == 0x5a000000u + i, "the alias did not see a write through the window");
+		}
+		Check(g->WinCpuProtect(view, vlen, PROT_READ) == 1, "WinCpuProtect read-only failed");
+		Check(v[7] == 0x5a000007u, "a read-only window piece must stay readable");
+		Check(g->WinCpuProtect(view, vlen, PROT_READ | PROT_WRITE) == 1, "WinCpuProtect read-write failed");
+		v[7] = 0xfeedu;
+		Check(a[7] == 0xfeedu, "a piece made writable again must write the block");
+		// Block 1 is not resident (memfd): the window cannot map it, so it gives its CPU side up.
+		const uint64_t view2 = base + 0x400000;
+		Check(g->MapView(view2, 0x10000, chunk + 0x10000, PROT_READ | PROT_WRITE), "MapView of a non-resident block in the window failed");
+		Check(stats->reasons[Libs::Graphics::NativeGpu::WinMap::kEjectNonResident].load() == 1, "the eject was not counted");
+		Check(v[7] == 0xfeedu && v[8] == 0x5a000008u, "the first view lost its bytes when the window gave its CPU side up");
+		v[9] = 0xbeefu;
+		Check(a[9] == 0xbeefu, "the first view is no longer the block after the eject");
+		reinterpret_cast<uint32_t*>(view2)[0] = 0x77u;
+		Check(g->WinCpuUnmap(view, vlen) == 0, "after the eject an unmap must take the old path");
+		Check(g->UnbindView(view, vlen), "UnbindView in the window failed");
+		Check(stats->reasons[Libs::Graphics::NativeGpu::WinMap::kGpuOff].load() == 0, "a GPU batch was refused");
+		std::printf("NativeGpuGemBackingTests: window case: %llu CPU and %llu GPU batches, %llu+%llu ops, one eject (non-resident) as expected\n",
+		            static_cast<unsigned long long>(stats->cpu_batches.load()), static_cast<unsigned long long>(stats->gpu_batches.load()),
+		            static_cast<unsigned long long>(stats->cpu_ops.load()), static_cast<unsigned long long>(stats->gpu_ops.load()));
+		delete g;
+		::munmap(res, res_len);
+	} else {
+		std::puts("NativeGpuGemBackingTests: window case skipped (no DRM_IOCTL_AMDGPU_BC250_WINMAP on this kernel)");
+	}
+
+	// Case 10: KYTY_DMEM_WINMAP windows over separate ranges (AddDmemWindows), as for direct memory below the AMM range.
+	// Skipped without the ioctl. Three ranges in 70 MiB of reserved address space: A (32 MiB) and B (32 MiB) with a 2 MiB
+	// gap between them, both with their CPU side, and C (2 MiB) whose check says "not empty", GPU side only. A view across
+	// the gap splits: its window parts are window ops, the gap part mmap; its bind goes to GEM_VA (not covered: gpu-edge).
+	// A private commit into A (WinEjectRange) ejects A alone: a new view in B still goes through B's CPU side. A view in
+	// C maps by mmap and binds through C's GPU side. A retype (coherent memory type) and an unmap to PRT in a window stay
+	// window GPU ops. The GPU reading through the windows is not checked here (no GPU work in this test).
+	if (winmap) {
+		namespace WM  = Libs::Graphics::NativeGpu::WinMap;
+		GemBacking* g = GemBacking::Create(chunk * 2);
+		Check(g != nullptr, "Create for the separate-ranges case failed");
+		Check(g->PromoteBackingAtAlloc(0, chunk) && g->IsBlockResident(0), "block 0 must be resident");
+		const uint64_t mib     = 1ull << 20u;
+		const uint64_t res_len = 72 * mib;
+		auto*          res     = static_cast<uint8_t*>(ReserveGuest(res_len));
+		const uint64_t base    = (reinterpret_cast<uint64_t>(res) + 2 * mib - 1) & ~(2 * mib - 1);
+		const uint64_t ra = base, rb = base + 34 * mib, rc = base + 66 * mib;
+		const WM::Windows::CpuCheck empty     = [](uint64_t, uint64_t, char*, size_t) { return true; };
+		const WM::Windows::CpuCheck not_empty = [](uint64_t, uint64_t, char* why, size_t n) {
+			std::snprintf(why, n, "range not empty (test)");
+			return false;
+		};
+		Check(g->AddDmemWindows(ra, 32 * mib, "test range A", empty) == 1, "range A did not get a window");
+		Check(g->AddDmemWindows(rb, 32 * mib, "test range B", empty) == 1, "range B did not get a window");
+		Check(g->AddDmemWindows(rc, 2 * mib, "test range C", not_empty) == 1, "range C did not get a window");
+		Check(g->AddDmemWindows(ra, 32 * mib, "test range A again", empty) == 0, "a range already in windows must open nothing");
+		Check(g->WinCount() == 3 && g->WinLimit() >= 3, "three windows expected");
+		const auto* stats = g->WinStats();
+		Check(stats != nullptr, "no window stats");
+		const auto r = [&](uint32_t k) { return stats->reasons[k].load(); };
+
+		// A view across the gap between A and B: 64 KiB in A, the 2 MiB gap, 64 KiB in B.
+		const uint64_t view = ra + 32 * mib - 0x10000;
+		const uint64_t vlen = 0x10000 + 2 * mib + 0x10000;
+		const uint64_t voff = 0x100000;
+		const uint64_t edge0 = r(WM::kPassEdge);
+		{
+			const GemBacking::WinScope scope(g);
+			Check(g->MapView(view, vlen, voff, PROT_READ | PROT_WRITE), "MapView across the gap failed");
+			Check(g->BindView(view, vlen, voff), "BindView across the gap failed");
+		}
+		Check(stats->cpu_batches.load() == 2, "a view across the gap must send one CPU batch per window (A and B)");
+		Check(r(WM::kPassEdge) >= edge0 + 1, "a bind across the gap must pass through to GEM_VA (Covers false across a gap)");
+		auto*       v = reinterpret_cast<uint32_t*>(view);
+		const auto* a = reinterpret_cast<const uint32_t*>(g->AliasBase() + voff);
+		for (uint64_t i = 0; i < vlen / 4; i += 1024) {
+			v[i] = 0x3c000000u + static_cast<uint32_t>(i);
+		}
+		for (uint64_t i = 0; i < vlen / 4; i += 1024) {
+			Check(a[i] == 0x3c000000u + static_cast<uint32_t>(i), "a view split across the gap lost a store (window or gap part)");
+		}
+
+		// A private commit into A: A gives its CPU side up, B keeps it.
+		g->WinEjectRange(ra, 0x10000, WM::kEjectCommit);
+		Check(r(WM::kEjectCommit) == 1, "the commit eject was not counted");
+		Check(v[0] == 0x3c000000u, "the A part of the view lost its bytes in the eject");
+		const uint64_t cpu0 = stats->cpu_batches.load();
+		const uint64_t vb   = rb + 4 * mib;
+		{
+			const GemBacking::WinScope scope(g);
+			Check(g->MapView(vb, 0x10000, voff + 0x40000, PROT_READ | PROT_WRITE), "MapView in B failed");
+		}
+		Check(stats->cpu_batches.load() == cpu0 + 1, "after A's eject a view in B must still go through B's CPU side");
+		const uint64_t va2 = ra + 4 * mib;
+		{
+			const GemBacking::WinScope scope(g);
+			Check(g->MapView(va2, 0x10000, voff + 0x80000, PROT_READ | PROT_WRITE), "MapView in A after the eject failed");
+		}
+		Check(stats->cpu_batches.load() == cpu0 + 1, "after the eject a view in A must take the old path");
+		reinterpret_cast<uint32_t*>(vb)[3]  = 0x11u;
+		reinterpret_cast<uint32_t*>(va2)[3] = 0x22u;
+		Check(a[(0x40000 / 4) + 3] == 0x11u && a[(0x80000 / 4) + 3] == 0x22u, "views in B and in ejected A must both write the block");
+
+		// C (GPU side only): the view maps by mmap, the bind is a window GPU op.
+		const uint64_t vc   = rc + 0x10000;
+		const uint64_t gpu0 = stats->gpu_batches.load();
+		const uint64_t c0   = stats->cpu_batches.load();
+		{
+			const GemBacking::WinScope scope(g);
+			Check(g->MapView(vc, 0x10000, voff + 0xc0000, PROT_READ | PROT_WRITE), "MapView in C failed");
+			Check(g->BindView(vc, 0x10000, voff + 0xc0000), "BindView in C failed");
+		}
+		Check(stats->cpu_batches.load() == c0 && stats->gpu_batches.load() == gpu0 + 1, "a view in a GPU-only window must bind through the window alone");
+		reinterpret_cast<uint32_t*>(vc)[1] = 0x33u;
+		Check(a[(0xc0000 / 4) + 1] == 0x33u, "a view in a GPU-only window did not write the block");
+
+		// Retype and unmap to PRT inside B: window GPU ops, no pass-through by flags.
+		const uint64_t flags0 = r(WM::kPassFlags);
+		{
+			const GemBacking::WinScope scope(g);
+			Check(g->BindView(vb, 0x10000, voff + 0x40000), "BindView in B failed");
+		}
+		g->SetMemoryType(voff + 0x40000, 0x10000, 12);
+		const uint64_t gpu1 = stats->gpu_batches.load();
+		{
+			const GemBacking::WinScope scope(g);
+			Check(g->BindView(vb, 0x10000, voff + 0x40000), "BindView after the retype failed");
+		}
+		Check(stats->gpu_batches.load() == gpu1 + 1 && r(WM::kPassFlags) == flags0, "a retyped bind must stay a window GPU op");
+		const uint64_t gpu2 = stats->gpu_batches.load();
+		{
+			const GemBacking::WinScope scope(g);
+			Check(g->UnbindView(vb, 0x10000), "UnbindView in B failed");
+		}
+		Check(stats->gpu_batches.load() == gpu2 + 1, "an unmap in a window must be a window GPU op");
+		Check(r(WM::kGpuOff) == 0 && r(WM::kEjectBatch) == 0, "a window batch was refused");
+		Check(g->WinViews(0) >= 2 && g->WinViews(1) >= 2, "the view counters did not count views in CPU-side and in other windows");
+		std::printf("NativeGpuGemBackingTests: separate-ranges case: 3 windows, %llu CPU and %llu GPU batches, views cpu-side %llu other %llu "
+		            "outside %llu, one commit eject as expected\n",
+		            static_cast<unsigned long long>(stats->cpu_batches.load()), static_cast<unsigned long long>(stats->gpu_batches.load()),
+		            static_cast<unsigned long long>(g->WinViews(0)), static_cast<unsigned long long>(g->WinViews(1)),
+		            static_cast<unsigned long long>(g->WinViews(2)));
+		delete g;
+		::munmap(res, res_len);
+	} else {
+		std::puts("NativeGpuGemBackingTests: separate-ranges case skipped (no DRM_IOCTL_AMDGPU_BC250_WINMAP on this kernel)");
+	}
+
 	std::puts("NativeGpuGemBackingTests: all cases passed");
 	return 0;
 }

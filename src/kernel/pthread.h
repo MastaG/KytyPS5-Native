@@ -4,6 +4,8 @@
 #include "common/abi.h"
 #include "common/common.h"
 
+#include <type_traits>
+
 // IWYU pragma: no_include <pthread.h>
 
 extern "C" {
@@ -126,6 +128,7 @@ bool PthreadKillHost(Pthread thread, int host_signal);
 #endif
 int PthreadGetPriorityForKernel(Pthread thread);
 int PthreadGetCurrentPriorityForKernel();
+int KYTY_SYSV_ABI PthreadSetschedparam(Pthread thread, int policy, const KernelSchedParam* param);
 
 int KYTY_SYSV_ABI          KernelUsleep(KernelUseconds microseconds);
 unsigned int KYTY_SYSV_ABI KernelSleep(unsigned int seconds);
@@ -201,10 +204,40 @@ int KYTY_SYSV_ABI      KernelConvertLocaltimeToUtc(int64_t local_time, int64_t r
 int KYTY_SYSV_ABI      KernelConvertUtcToLocaltime(int64_t utc_time, int64_t* local_time,
                                                    KernelTimesec* st, uint64_t* dst_sec);
 uint64_t KYTY_SYSV_ABI KernelGetTscFrequency();
+// Guest TSC = host TSC * multiplier >> 32.
+uint64_t               KernelGuestTscMultiplier();
 uint64_t KYTY_SYSV_ABI KernelReadTsc();
 uint64_t KYTY_SYSV_ABI KernelGetProcessTime();
 uint64_t KYTY_SYSV_ABI KernelGetProcessTimeCounter();
 uint64_t KYTY_SYSV_ABI KernelGetProcessTimeCounterFrequency();
+
+// Runs fn(arg) on the calling guest thread's host stack (its own pthread stack, idle while guest code runs),
+// as a PS5 system call runs on the kernel's stack: the title's stack and a fiber's buffer (the title's memory,
+// often tens of KiB) only see the call. A direct call on host threads, on the main guest thread and when
+// already on the host stack.
+void PthreadCallOnHostStack(void (*fn)(void*), void* arg);
+
+template <typename F>
+void CallOnHostStack(F&& f) {
+	PthreadCallOnHostStack([](void* p) { (*static_cast<std::remove_reference_t<F>*>(p))(); }, &f);
+}
+
+// An HLE export that does a system call's work (mapping memory into the GPU VM, ...) run by CallOnHostStack:
+// LIB_FUNC("...", OnHostStack<&Fn>::Call).
+template <auto Fn>
+struct OnHostStack;
+template <typename R, typename... A, R(KYTY_SYSV_ABI* Fn)(A...)>
+struct OnHostStack<Fn> {
+	static R KYTY_SYSV_ABI Call(A... a) {
+		if constexpr (std::is_void_v<R>) {
+			CallOnHostStack([&] { Fn(a...); });
+		} else {
+			R r {};
+			CallOnHostStack([&] { r = Fn(a...); });
+			return r;
+		}
+	}
+};
 
 } // namespace LibKernel
 
@@ -221,6 +254,7 @@ void KYTY_SYSV_ABI pthread_exit(void* value);
 LibKernel::Pthread KYTY_SYSV_ABI pthread_self();
 int KYTY_SYSV_ABI                pthread_rename_np(LibKernel::Pthread thread, const char* name);
 int KYTY_SYSV_ABI                pthread_setcancelstate(int state, int* old_state);
+int KYTY_SYSV_ABI                pthread_setcanceltype(int type, int* old_type);
 int KYTY_SYSV_ABI                pthread_setprio(LibKernel::Pthread thread, int prio);
 int KYTY_SYSV_ABI                pthread_getschedparam(LibKernel::Pthread thread, int* policy,
                                                        LibKernel::KernelSchedParam* param);
@@ -247,6 +281,7 @@ int KYTY_SYSV_ABI pthread_attr_getstacksize(const LibKernel::PthreadAttr* attr, 
 int KYTY_SYSV_ABI pthread_attr_setdetachstate(LibKernel::PthreadAttr* attr, int state);
 int KYTY_SYSV_ABI pthread_attr_setguardsize(LibKernel::PthreadAttr* attr, size_t guard_size);
 int KYTY_SYSV_ABI pthread_attr_setinheritsched(LibKernel::PthreadAttr* attr, int inherit_sched);
+int KYTY_SYSV_ABI pthread_attr_setsolosched_np(LibKernel::PthreadAttr* attr, int solosched);
 int KYTY_SYSV_ABI pthread_attr_setschedparam(LibKernel::PthreadAttr*            attr,
                                              const LibKernel::KernelSchedParam* param);
 int KYTY_SYSV_ABI pthread_attr_setschedpolicy(LibKernel::PthreadAttr* attr, int policy);
@@ -254,6 +289,7 @@ int KYTY_SYSV_ABI pthread_attr_setstack(LibKernel::PthreadAttr* attr, void* addr
 int KYTY_SYSV_ABI pthread_attr_setstacksize(LibKernel::PthreadAttr* attr, size_t stack_size);
 int KYTY_SYSV_ABI pthread_cond_broadcast(LibKernel::PthreadCond* cond);
 int KYTY_SYSV_ABI pthread_cond_signal(LibKernel::PthreadCond* cond);
+int KYTY_SYSV_ABI pthread_cond_destroy(LibKernel::PthreadCond* cond);
 int KYTY_SYSV_ABI pthread_cond_init(LibKernel::PthreadCond*           cond,
                                     const LibKernel::PthreadCondattr* attr);
 int KYTY_SYSV_ABI pthread_condattr_init(LibKernel::PthreadCondattr* attr);
@@ -274,6 +310,10 @@ int KYTY_SYSV_ABI pthread_rwlock_rdlock(LibKernel::PthreadRwlock* rwlock);
 int KYTY_SYSV_ABI pthread_rwlock_unlock(LibKernel::PthreadRwlock* rwlock);
 int KYTY_SYSV_ABI pthread_rwlock_wrlock(LibKernel::PthreadRwlock* rwlock);
 int KYTY_SYSV_ABI pthread_rwlock_destroy(LibKernel::PthreadRwlock* rwlock);
+int KYTY_SYSV_ABI pthread_rwlock_tryrdlock(LibKernel::PthreadRwlock* rwlock);
+int KYTY_SYSV_ABI pthread_rwlock_trywrlock(LibKernel::PthreadRwlock* rwlock);
+int KYTY_SYSV_ABI pthread_rwlockattr_init(LibKernel::PthreadRwlockattr* attr);
+int KYTY_SYSV_ABI pthread_rwlockattr_destroy(LibKernel::PthreadRwlockattr* attr);
 int KYTY_SYSV_ABI pthread_rwlock_init(LibKernel::PthreadRwlock*           rwlock,
                                       const LibKernel::PthreadRwlockattr* attr);
 int KYTY_SYSV_ABI pthread_key_create(LibKernel::PthreadKey*                   key,

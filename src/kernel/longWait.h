@@ -10,8 +10,165 @@
 #include <cstring>
 #include <ctime>
 
+#include <sys/syscall.h>
+#include <unistd.h>
+
 namespace Libs::LibKernel {
 
+// The W watch's switch, shared with nativeWwatch.cpp: KYTY_NATIVE_GPU_WWATCH exactly "1", and neither KYTY_CMD_TRAP nor
+// KYTY_CMD_PROBE (they use the same debug registers).
+inline bool WwatchEnvOn() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_WWATCH");
+		return v != nullptr && v[0] == '1' && v[1] == '\0' && std::getenv("KYTY_CMD_TRAP") == nullptr &&
+		       std::getenv("KYTY_CMD_PROBE") == nullptr;
+	}();
+	return on;
+}
+
+// With the W watch on (its stall flush reads it): each thread's current guest wait (kind, object, guest caller, since
+// when), in a bounded table another thread can read while the waiter is blocked; a deadlocked wait never reaches
+// LongWait's end-of-wait log. 1024 slots of 64 bytes, taken by a thread at its first wait and given back when it exits;
+// a thread that finds the table full is counted and not recorded. Waits nest (a condition wait's re-lock is its own
+// mutex_lock wait; the end restores the outer one). Off: one static load per wait.
+struct WaitStateValue {
+	const char* kind   = nullptr;
+	const void* object = nullptr;
+	const void* caller = nullptr;
+	uint64_t    detail = 0;
+	double      t0     = 0.0; // CLOCK_MONOTONIC seconds (coarse unless KYTY_LONG_WAITS is set)
+};
+
+struct WaitStateEntry {
+	uint32_t       tid = 0;
+	WaitStateValue v;
+};
+
+class WaitState {
+public:
+	static bool On() { return WwatchEnvOn(); }
+	// Sets this thread's current wait and returns the previous one. Only the owning thread writes its slot, so plain
+	// stores around a release fence make the sequence (odd while written).
+	static WaitStateValue Set(const WaitStateValue& v) {
+		Slot* s = Mine();
+		if (s == nullptr) {
+			return {};
+		}
+		WaitStateValue prev = s->v;
+		const uint32_t q    = s->seq.load(std::memory_order_relaxed);
+		s->seq.store(q + 1, std::memory_order_relaxed);
+		std::atomic_thread_fence(std::memory_order_release);
+		s->v = v;
+		s->seq.store(q + 2, std::memory_order_release);
+		return prev;
+	}
+	// The threads in a wait now (copied with a sequence check; a slot written, released or taken over meanwhile is
+	// skipped). Returns the number written to `out`; `full` gets the number of threads that found the table full.
+	static size_t Snapshot(WaitStateEntry* out, size_t max, uint64_t* full) {
+		size_t n = 0;
+		for (Slot& s: Table()) {
+			if (n >= max) {
+				break;
+			}
+			const uint32_t a = s.seq.load(std::memory_order_acquire);
+			if ((a & 1u) != 0) {
+				continue;
+			}
+			const uint32_t tid = s.tid.load(std::memory_order_acquire);
+			if (tid == 0) {
+				continue;
+			}
+			WaitStateValue v = s.v;
+			std::atomic_thread_fence(std::memory_order_acquire);
+			if (s.seq.load(std::memory_order_relaxed) != a || s.tid.load(std::memory_order_relaxed) != tid || v.kind == nullptr) {
+				continue;
+			}
+			out[n].tid = tid;
+			out[n].v   = v;
+			n++;
+		}
+		if (full != nullptr) {
+			*full = Full().load(std::memory_order_relaxed);
+		}
+		return n;
+	}
+	static double Now() {
+		struct timespec ts {};
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+	}
+	// For the table's t0: a few ms of resolution is enough for a stall dump, and it costs less on every wait.
+	static double NowCoarse() {
+		struct timespec ts {};
+		clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
+		return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+	}
+
+private:
+	struct alignas(64) Slot {
+		std::atomic<uint32_t> tid {0};
+		std::atomic<uint32_t> seq {0};
+		WaitStateValue        v;
+	};
+	struct Holder {
+		Slot* slot  = nullptr;
+		bool  tried = false;
+		~Holder() {
+			if (slot != nullptr) {
+				// Released inside the sequence: a reader that saw the old tid sees seq move.
+				const uint32_t q = slot->seq.load(std::memory_order_relaxed);
+				slot->seq.store(q + 1, std::memory_order_relaxed);
+				std::atomic_thread_fence(std::memory_order_release);
+				slot->v = {};
+				slot->seq.store(q + 2, std::memory_order_release);
+				// Freed only after the sequence is closed: the next owner's Set starts from an even number.
+				slot->tid.store(0, std::memory_order_release);
+				slot = nullptr;
+			}
+		}
+	};
+	static constexpr size_t kSlots = 1024;
+	static Slot (&Table())[kSlots] {
+		static Slot table[kSlots];
+		return table;
+	}
+	static std::atomic<uint64_t>& Full() {
+		static std::atomic<uint64_t> full {0};
+		return full;
+	}
+	static Slot* Mine() {
+		thread_local Holder holder;
+		if (holder.slot == nullptr && !holder.tried) {
+			holder.tried   = true;
+			const auto tid = static_cast<uint32_t>(::syscall(SYS_gettid));
+			for (Slot& s: Table()) {
+				uint32_t expected = 0;
+				if (s.tid.compare_exchange_strong(expected, tid, std::memory_order_acq_rel)) {
+					holder.slot = &s;
+					break;
+				}
+			}
+			if (holder.slot == nullptr) {
+				Full().fetch_add(1, std::memory_order_relaxed);
+			}
+		}
+		return holder.slot;
+	}
+};
+
+// For a "mutex_lock" wait's object (the guest's pthread mutex variable): the owner (its host thread id, 0: none; its
+// pool entry; whether that entry says the thread exited or is exiting), the lock count and the number of waiters (up to
+// 64). Reads through process_vm_readv, so a bad pointer is an error, not a fault; the fields are read without the
+// mutex's lock (a stuck state does not change). False if the variable does not hold a readable mutex. pthread.cpp.
+struct WaitStateMutex {
+	uint64_t    owner_tid     = 0;
+	const void* owner         = nullptr;
+	uint32_t    count         = 0;
+	uint32_t    waiters       = 0;
+	bool        owner_free    = false;
+	bool        owner_exiting = false;
+};
+bool WaitStateMutexOwner(const void* guest_mutex, WaitStateMutex* out);
 // KYTY_LONG_WAITS=<ms>: every guest wait (event queue, condition variable, mutex, semaphore, event
 // flag, sync-on-address, sleep) that blocks at least that long goes to stderr with its CLOCK_MONOTONIC
 // span (the native flip trace's time base), the thread, the waited object and the guest caller, to
@@ -28,6 +185,18 @@ public:
 	    : m_kind(kind), m_object(object), m_caller(caller), m_detail(detail) {
 		if (Threshold() > 0.0) {
 			m_t0 = Now();
+		}
+		if (WaitState::On()) {
+			m_ws      = true;
+			m_ws_t0   = m_t0 != 0.0 ? m_t0 : WaitState::NowCoarse();
+			m_ws_prev = WaitState::Set({kind, object, caller, detail, m_ws_t0});
+		}
+	}
+	// The wait table's object once the call has resolved it (PthreadStaticObjects::CreateObject returns the same variable
+	// today; kept so the table follows the object the lock actually uses).
+	void SetWaitObject(const void* object) {
+		if (m_ws) {
+			(void)WaitState::Set({m_kind, object, m_caller, m_detail, m_ws_t0});
 		}
 	}
 	LongWait(const LongWait&)            = delete;
@@ -59,6 +228,9 @@ public:
 	}
 
 	~LongWait() {
+		if (m_ws) {
+			(void)WaitState::Set(m_ws_prev);
+		}
 		if (m_t0 == 0.0) {
 			return;
 		}
@@ -148,6 +320,9 @@ private:
 	double      m_t0       = 0.0;
 	Describe    m_describe = nullptr;
 	const void* m_arg      = nullptr;
+	bool           m_ws    = false;
+	double         m_ws_t0 = 0.0;
+	WaitStateValue m_ws_prev;
 };
 
 } // namespace Libs::LibKernel

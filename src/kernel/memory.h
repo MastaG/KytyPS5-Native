@@ -5,6 +5,13 @@
 #include "common/common.h"
 #include "common/virtualMemory.h"
 
+#include <atomic>
+
+#if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
+#include <string>
+#include <vector>
+#endif
+
 namespace Libs::Graphics {
 class RenderContext;
 enum class PageFaultAccess;
@@ -48,6 +55,7 @@ using callback_func_t = void (*)(uintptr_t addr, size_t size);
 constexpr uint32_t KERNEL_MAXIMUM_NAME_LENGTH = 32;
 constexpr uint64_t kExtendedMemoryBase       = 0x080000000000ull;
 constexpr uint64_t kExtendedMemorySize       = 512ull * 1024 * 1024 * 1024;
+constexpr int      AMM_ERROR_REGION_NOT_FULLY_MAPPED = static_cast<int>(0x81912011);
 
 struct VirtualQueryInfo {
 	uintptr_t start;
@@ -134,6 +142,10 @@ int AllocateDirectMemory(int64_t search_start, int64_t search_end, size_t size, 
                          int memory_type, int64_t* phys_addr_out, bool automatic = false);
 int MapAutomaticMemory(uint64_t vaddr, size_t size, int type, int prot);
 int UnmapAmmMemory(uint64_t vaddr, size_t size);
+int ReserveAmmMemory(uint64_t vaddr, size_t size);
+int CommitAmmMemory(uint64_t vaddr, size_t size, int type, int prot);
+// Moves the pages of a mapped AMM range onto a reserved (PRT) range; they keep their memory type and contents.
+int RemapIntoPrtMemory(uint64_t prt_vaddr, uint64_t old_vaddr, size_t size, int prot);
 bool                   TryWriteBacking(uint64_t vaddr, const void* data, uint64_t size);
 bool                   TryReadBacking(uint64_t vaddr, void* data, uint64_t size);
 bool                   TryReadBufferBacking(uint64_t vaddr, void* data, uint64_t size);
@@ -142,12 +154,37 @@ bool                   CopySparseMemory(uint64_t vaddr, void* data, uint64_t siz
 [[nodiscard]] uint64_t ClampRangeSize(uint64_t vaddr, uint64_t size);
 void                   WriteBacking(uint64_t vaddr, const void* data, uint64_t size) noexcept;
 void                   InvalidateMemory(uint64_t vaddr, uint64_t size);
+// For a fault in a guest range briefly unmapped while the emulator replaced its mapping (MAP_FIXED
+// over a mapping, or a Windows file view split by a partial unmap): waits until it is mapped again
+// and returns the range's id. 0 for any other fault.
+[[nodiscard]] uint64_t WaitForTransientUnmap(uint64_t fault_vaddr) noexcept;
+// Whether such a fault can be retried (false once the same page keeps faulting).
+[[nodiscard]] bool RetryTransientUnmapFault(uint64_t fault_vaddr, uint64_t window) noexcept;
 void                   InstallGpuResources(Graphics::RenderContext* renderer) noexcept;
 
 // The amdgpu GEM backing for guest direct memory, or nullptr unless the opt-in KYTY_NATIVE_GPU_GEM
 // switch is on and it was created. The BC-250 native GPU shadow path binds guest ranges into, and
 // submits commands on, this backing's DRM file. See src/graphics/native_gpu/gemBacking.h.
 [[nodiscard]] Libs::Graphics::NativeGpu::GemBacking* GetGemBacking();
+// (bc250) GemBacking::AliasSpan: guest bytes at `vaddr` through the backing's own alias, *n of them; nullptr without
+// the GEM backing or outside its views.
+[[nodiscard]] uint8_t* GuestAliasSpan(uint64_t vaddr, uint64_t size, uint64_t* n);
+// (bc250) GPU VA batch on this thread (GemBacking::BeginVaBatch/EndVaBatch, KYTY_NATIVE_GPU_VA_BATCH=1): the GPU
+// mapping updates in between share one TLB flush, paid by GpuVaBatchEnd. No-ops without the GEM backing.
+void GpuVaBatchBegin();
+void GpuVaBatchEnd();
+[[nodiscard]] bool GpuVaBatchOpen();
+// KYTY_AMM_TRACE_FILE=<path> (logging only, off when unset): the direct-memory views mapped into and unmapped from the AMM
+// window, as a trace for tools/bc250-ammbench ("M va size dmem t_us", "U va size t_us", "B commands t_us"); see
+// AmmTrace in memory.cpp. AmmTraceOpen replaces a trace being written; max_lines is clamped to 1000..50000000.
+extern std::atomic<bool> g_amm_trace_on;
+[[nodiscard]] inline bool AmmTraceOn() noexcept {
+	return g_amm_trace_on.load(std::memory_order_relaxed);
+}
+bool AmmTraceOpen(const char* path, uint64_t max_lines);
+void AmmTraceClose();
+// A command buffer with `commands` AMM map commands completed.
+void AmmTraceBatchEnd(uint64_t commands);
 [[nodiscard]] bool HandleGpuFault(Graphics::PageFaultAccess access, uint64_t fault_vaddr) noexcept;
 
 int KYTY_SYSV_ABI KernelMapNamedFlexibleMemory(void** addr_in_out, size_t len, int prot, int flags,
@@ -189,6 +226,10 @@ int KYTY_SYSV_ABI KernelAvailableFlexibleMemorySize(size_t* size);
 int KYTY_SYSV_ABI KernelConfiguredFlexibleMemorySize(size_t* size);
 int KYTY_SYSV_ABI KernelMprotect(const void* addr, size_t len, int prot);
 int KYTY_SYSV_ABI KernelMtypeprotect(const void* addr, size_t len, int type, int prot);
+int KYTY_SYSV_ABI KernelWriteRemapIntoPrtCommand(uint32_t* record, uint64_t prt_vaddr, uint64_t old_vaddr,
+                                                 uint64_t size, int prot, int prot_mask, uint64_t* record_size);
+int KYTY_SYSV_ABI KernelWriteUnmapToPrtCommand(uint32_t* record, uint64_t vaddr, uint64_t size,
+                                               uint64_t* record_size);
 int KYTY_SYSV_ABI KernelBatchMap(KernelBatchMapEntry* entries, int num_entries,
                                  int* num_entries_out);
 int KYTY_SYSV_ABI KernelBatchMap2(KernelBatchMapEntry* entries, int num_entries,
@@ -225,11 +266,6 @@ bool FreeGuestMemory(uint64_t vaddr, uint64_t size);
 void     TestSetGpuRangeCallback(void (*callback)(bool mapped, uint64_t addr, size_t size));
 void     TestBeforeNextBackingMap(callback_func_t callback);
 void     TestSetBackingReadCallback(callback_func_t callback);
-void     TestFailNextPhysicalMemoryUnmap();
-void     TestFailPhysicalMemoryUnmapAfter(uint32_t successful_unmaps);
-void     TestFailGuestBackingStoreUnmapAfter(uint32_t successful_unmaps);
-void     TestFailNextFixedReserveRangeRegistration();
-void     TestFailNextVirtualRangeReplacement();
 bool     TestPlaceholderRangeIsFree(uint64_t vaddr, uint64_t size);
 bool     TestGuestAddressRangeIsOwned(uint64_t vaddr, uint64_t size);
 bool     TestGuestBackingOutsideAddressSpace();
@@ -240,6 +276,14 @@ uint64_t TestDirectMappingCount();
 uint64_t TestFlexibleMappingCount();
 uint64_t TestBackingBytesZeroed();
 bool     TestGuestFreeRangeBounds();
+void     TestSetAutomaticResidencyHook(uint64_t block_size, bool (*is_resident)(uint64_t));
+void     TestCollectDemotableAutomaticBlocks(uint64_t now_ms, uint64_t cooldown_ms,
+                                             size_t keep_spare, size_t max_demote,
+                                             std::vector<uint64_t>* out_blocks);
+bool     TestAutomaticFastReserveMatchesLegacy(uint64_t seed, int steps, uint64_t block, std::string* error,
+                                               uint64_t* fast_hits, uint64_t* reserves);
+void     TestAutomaticFastReserveBench(uint64_t block, uint64_t blocks, uint64_t size, int iterations,
+                                       double* legacy_ns, double* fast_ns, size_t* free_ranges);
 #endif
 
 } // namespace Libs::LibKernel::Memory

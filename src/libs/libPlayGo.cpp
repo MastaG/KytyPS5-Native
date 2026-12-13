@@ -1,3 +1,5 @@
+#include <cstdlib>
+#include <cstdio>
 #include "common/abi.h"
 #include "common/assert.h"
 #include "common/common.h"
@@ -29,6 +31,10 @@ static constexpr uint64_t PLAYGO_LANGUAGE_MASK_ALL      = 0xffffffffffffffffull;
 static constexpr uint64_t PLAYGO_SCENARIO_MASK_ALL      = 0x1full;
 
 static uint32_t g_chunks_num = 0;
+// No chunk list came with the game (a dump without sce_sys/playgo-chunk.dat): all of the game is on disk, so
+// every chunk a title names is there, and the title is given PLAYGO_DEFAULT_CHUNKS_NUM chunks when it asks for the
+// list (Ghost of Yotei loads its speech only when its language chunk is in that list).
+static bool g_chunks_unknown = false;
 
 struct PlayGoInitParams {
 	const void* buf_addr;
@@ -53,12 +59,15 @@ union PlayGoOptionalChunk {
 	uint64_t scenarios;
 };
 
-static bool ensure_chunks_loaded() {
-	return g_chunks_num != 0 || Loader::SystemContentGetChunksNum(&g_chunks_num);
-}
-
+// KYTY_PLAYGO_UNKNOWN_IDS (no chunk list with the game only): 1 (default) every chunk id a title names is installed;
+// 0 only the PLAYGO_DEFAULT_CHUNKS_NUM ids it is given, so a title that counts its chunks by asking for ids until
+// one is refused stops there (Destruction AllStars asks one id at a time up to 53248, then aborts: #19).
 static bool is_valid_chunk(uint16_t chunk_id) {
-	return ensure_chunks_loaded() && chunk_id < g_chunks_num;
+	static const bool any_id = [] {
+		const char* v = std::getenv("KYTY_PLAYGO_UNKNOWN_IDS");
+		return v == nullptr || v[0] != '0';
+	}();
+	return (g_chunks_unknown && any_id) || chunk_id < g_chunks_num;
 }
 
 static bool is_valid_locus(int8_t locus) {
@@ -98,9 +107,11 @@ int KYTY_SYSV_ABI PlayGoInitialize(const PlayGoInitParams* init) {
 	     "\t reserved = %" PRId32 "\n",
 	     reinterpret_cast<uint64_t>(init->buf_addr), init->buf_size, init->reserved);
 
-	if (Config::PlayGoHackEnabled() && !ensure_chunks_loaded()) {
+	// An application package always has chunk 0, which holds its file system.
+	if (!Loader::SystemContentGetChunksNum(&g_chunks_num)) {
 		g_chunks_num = PLAYGO_DEFAULT_CHUNKS_NUM;
-		LOGF("\t playgo_hack chunks = %" PRIu32 "\n", g_chunks_num);
+		g_chunks_unknown = true;
+		std::printf("PlayGo: no chunk list with the game: %u chunks listed, each reported installed\n", g_chunks_num);
 	}
 
 	return OK;
@@ -120,9 +131,6 @@ int KYTY_SYSV_ABI PlayGoOpen(int* out_handle, const void* param) {
 	}
 	if (param != nullptr) {
 		return PLAYGO_ERROR_INVALID_ARGUMENT;
-	}
-	if (!ensure_chunks_loaded()) {
-		return PLAYGO_ERROR_NOT_SUPPORT_PLAYGO;
 	}
 
 	*out_handle = PLAYGO_HANDLE;
@@ -155,7 +163,6 @@ int KYTY_SYSV_ABI PlayGoGetLocus(int handle, const uint16_t* chunk_ids, uint32_t
 	if (number_of_entries == 0) {
 		return PLAYGO_ERROR_BAD_SIZE;
 	}
-	ensure_chunks_loaded();
 
 	for (uint32_t i = 0; i < number_of_entries; i++) {
 		LOGF("\t chunk_ids[%u] = %" PRIu16 "\n", i, chunk_ids[i]);
@@ -224,7 +231,6 @@ int KYTY_SYSV_ABI PlayGoGetChunkId(int handle, uint16_t* out_chunk_id_list,
 	if (out_chunk_id_list != nullptr && number_of_entries == 0) {
 		return PLAYGO_ERROR_BAD_SIZE;
 	}
-	ensure_chunks_loaded();
 
 	// A null output buffer asks for the total chunk count.
 	if (out_chunk_id_list == nullptr) {

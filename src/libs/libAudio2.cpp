@@ -1,10 +1,12 @@
 #include "common/assert.h"
 #include "common/common.h"
+#include "common/liveFlags.h"
 #include "common/logging/log.h"
 #include "common/threads.h"
 #include "kernel/pthread.h"
 #include "libs/audio.h"
 #include "libs/audio_internal.h"
+#include "libs/padPorts.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
 
@@ -12,7 +14,9 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <span>
 #include <vector>
 
@@ -193,6 +197,16 @@ struct AudioOut2PortStateEntry {
 	std::vector<uint8_t>   pcm_data;
 };
 
+// One grain an Advance latched: each port's PCM and gains as they were then.
+struct AudioOut2GrainPort {
+	AudioOut2PortHandle   handle = 0;
+	size_t                slot   = 0;
+	std::vector<uint8_t>  pcm;
+	std::array<float, 16> gains {};
+	uint32_t              ambisonics = UINT32_MAX;
+};
+using AudioOut2Grain = std::vector<AudioOut2GrainPort>;
+
 struct AudioOut2ContextState {
 	bool                   used                = false;
 	AudioOut2ContextHandle handle              = 0;
@@ -204,6 +218,10 @@ struct AudioOut2ContextState {
 	uint32_t               max_ports           = 0;
 	// Channel slots precede object slots; each partition has its own creation limit.
 	std::vector<AudioOut2PortStateEntry> ports;
+	// Grains advanced and not yet pushed, oldest first. The queue level counts them with the pushed
+	// ones still playing, as the console does: a title that renders as many grains as the level
+	// leaves free and pushes on another thread is held back by its own advances.
+	std::deque<AudioOut2Grain> advanced;
 };
 struct AudioOut2SpeakerArrayState {
 	bool                        used          = false;
@@ -390,22 +408,39 @@ static size_t audioout2_pcm_size(const AudioOut2PortStateEntry& state) {
 	       audioout2_data_format_channels(state.data_format) * bytes_per_sample;
 }
 
+static bool audioout2_port_has_device(const AudioOut2ContextState&   context,
+                                      const AudioOut2PortStateEntry& state) {
+	const int handle = audioout2_port_type_is_object(state.port_type) ? context.object_audio_handle
+	                                                                    : state.audio_handle;
+	return AudioInternal::AudioOutHasDevice(handle);
+}
+
+// Whether the grain the next push plays (the oldest advanced one, else the ports' PCM now) carries
+// PCM to a real device.
 static bool audioout2_context_has_queueable_device(const AudioOut2ContextState& context) {
-	for (const auto& state: context.ports) {
-		if (state.used && !state.pcm_data.empty()) {
-			const int handle = audioout2_port_type_is_object(state.port_type)
-			                       ? context.object_audio_handle
-			                       : state.audio_handle;
-			if (AudioInternal::AudioOutHasDevice(handle)) {
-				return true;
+	if (!context.advanced.empty()) {
+		for (const auto& port: context.advanced.front()) {
+			if (port.slot < context.ports.size() && !port.pcm.empty()) {
+				const auto& state = context.ports[port.slot];
+				if (state.used && state.handle == port.handle &&
+				    audioout2_port_has_device(context, state)) {
+					return true;
+				}
 			}
+		}
+		return false;
+	}
+	for (const auto& state: context.ports) {
+		if (state.used && !state.pcm_data.empty() && audioout2_port_has_device(context, state)) {
+			return true;
 		}
 	}
 	return false;
 }
 
 static void audioout2_mix_object(std::vector<float>& mix, uint32_t num_grains,
-                                 const AudioOut2PortStateEntry& object) {
+                                 const AudioOut2PortStateEntry& object,
+                                 const AudioOut2GrainPort&      grain) {
 	if (mix.empty()) {
 		mix.resize(static_cast<size_t>(num_grains) * 2, 0.0f);
 	}
@@ -414,7 +449,7 @@ static void audioout2_mix_object(std::vector<float>& mix, uint32_t num_grains,
 	// cardioids; FuMa W has a different normalization from ACN/SN3D W.
 	constexpr float half_power = 0.70710678f;
 	float           left = half_power, right = half_power;
-	switch (object.ambisonics) {
+	switch (grain.ambisonics) {
 		case UINT32_MAX:
 		case 64: break;
 		case 0: left = right = 1.0f; break;
@@ -422,16 +457,36 @@ static void audioout2_mix_object(std::vector<float>& mix, uint32_t num_grains,
 		case 65: right = -half_power; break;
 		default: return;
 	}
-	left *= object.gains[0];
-	right *= object.gains[0];
+	left *= grain.gains[0];
+	right *= grain.gains[0];
 	for (uint32_t frame = 0; frame < num_grains; frame++) {
 		const float sample =
 		    object.audio_format == AudioInternal::Format::FloatMono
-		        ? reinterpret_cast<const float*>(object.pcm_data.data())[frame]
-		        : reinterpret_cast<const int16_t*>(object.pcm_data.data())[frame] / 32768.0f;
+		        ? reinterpret_cast<const float*>(grain.pcm.data())[frame]
+		        : reinterpret_cast<const int16_t*>(grain.pcm.data())[frame] / 32768.0f;
 		mix[frame * 2] += sample * left;
 		mix[frame * 2 + 1] += sample * right;
 	}
+}
+
+// A port's PCM covers one grain: the advance takes it, so a port the game stops feeding falls
+// silent.
+static AudioOut2Grain audioout2_latch_grain_locked(AudioOut2ContextState* context) {
+	AudioOut2Grain grain;
+	for (size_t slot = 0; slot < context->ports.size(); slot++) {
+		auto& state = context->ports[slot];
+		if (!state.used || state.pcm_data.empty()) {
+			continue;
+		}
+		AudioOut2GrainPort port;
+		port.handle     = state.handle;
+		port.slot       = slot;
+		port.gains      = state.gains;
+		port.ambisonics = state.ambisonics;
+		port.pcm.swap(state.pcm_data);
+		grain.push_back(std::move(port));
+	}
+	return grain;
 }
 
 static void audioout2_queue_context_audio(AudioOut2ContextHandle ctx, AudioOut2Submission& out,
@@ -443,24 +498,33 @@ static void audioout2_queue_context_audio(AudioOut2ContextHandle ctx, AudioOut2S
 		g_audioout2_state_mutex.Unlock();
 		return;
 	}
+	// The oldest advanced grain; a push with none advanced plays what the ports hold now.
+	AudioOut2Grain grain;
+	if (!context->advanced.empty()) {
+		grain = std::move(context->advanced.front());
+		context->advanced.pop_front();
+	} else {
+		grain = audioout2_latch_grain_locked(context);
+	}
 	out.object_mix.clear();
 	std::vector<AudioInternal::OutputParam> params;
 	params.reserve(AudioInternal::OUT_PORTS_MAX);
-	// A port's PCM covers one grain: the push consumes it, so a port the game stops feeding
-	// falls silent.
-	for (auto& state: context->ports) {
-		if (!state.used || state.pcm_data.empty()) {
+	for (auto& port: grain) {
+		if (port.slot >= context->ports.size()) {
+			continue;
+		}
+		const auto& state = context->ports[port.slot];
+		if (!state.used || state.handle != port.handle) {
 			continue;
 		}
 		if (audioout2_port_type_is_object(state.port_type)) {
-			audioout2_mix_object(out.object_mix, context->num_grains, state);
+			audioout2_mix_object(out.object_mix, context->num_grains, state, port);
 		} else if (state.audio_handle > 0 && params.size() < AudioInternal::OUT_PORTS_MAX) {
 			const auto i = params.size();
-			out.pcm[i].swap(state.pcm_data);
-			out.gains[i] = state.gains;
+			out.pcm[i].swap(port.pcm);
+			out.gains[i] = port.gains;
 			params.push_back({state.audio_handle, out.pcm[i].data(), out.gains[i].data()});
 		}
-		state.pcm_data.clear();
 	}
 	if (!out.object_mix.empty() && params.size() < AudioInternal::OUT_PORTS_MAX) {
 		params.push_back({context->object_audio_handle, out.object_mix.data()});
@@ -613,9 +677,16 @@ int KYTY_SYSV_ABI AudioOut2ContextSetAttributes(AudioOut2ContextHandle    ctx,
 }
 
 int KYTY_SYSV_ABI AudioOut2ContextAdvance(AudioOut2ContextHandle ctx) {
+	// A title that never pushes must not grow the queue without end.
+	constexpr size_t ADVANCED_MAX = 64;
+
 	g_audioout2_state_mutex.Lock();
 	if (auto* state = audioout2_find_context_locked(ctx); state != nullptr) {
 		audioout2_update_context_locked(state);
+		if (state->advanced.size() >= ADVANCED_MAX) {
+			state->advanced.pop_front();
+		}
+		state->advanced.push_back(audioout2_latch_grain_locked(state));
 		for (auto& port: state->ports) {
 			port.attributes_locked = false;
 		}
@@ -625,7 +696,60 @@ int KYTY_SYSV_ABI AudioOut2ContextAdvance(AudioOut2ContextHandle ctx) {
 	return OK;
 }
 
+// KYTY_AUDIO2_PUSH_WAIT_SLOT=1: a synchronous push returns only once a queue entry is free
+// (upstream 75026cbe). Unset, a push behaves as before. Read once.
+static bool audioout2_push_wait_slot() {
+	static const bool enabled = [] {
+		const char* v = std::getenv("KYTY_AUDIO2_PUSH_WAIT_SLOT");
+		return v != nullptr && v[0] == '1' && v[1] == '\0';
+	}();
+	return enabled;
+}
+
+static int audioout2_context_push_wait_slot(AudioOut2ContextHandle ctx, uint32_t blocking) {
+	g_audioout2_state_mutex.Lock();
+	auto* state = audioout2_find_context_locked(ctx);
+	if (state == nullptr) {
+		g_audioout2_state_mutex.Unlock();
+		return AUDIO_OUT2_ERROR_INVALID_PARAM;
+	}
+	audioout2_update_context_locked(state);
+	if (blocking == 0 && state->queued >= state->queue_depth) {
+		g_audioout2_state_mutex.Unlock();
+		return AUDIO_OUT2_ERROR_NOT_READY;
+	}
+	// A synchronous push returns with a free queue entry. The SDL queue paces one carrying PCM to
+	// a real device, so the model counts it only if an entry stays free.
+	const bool device_paced = blocking != 0 && audioout2_context_has_queueable_device(*state);
+	if (state->queued < state->queue_depth - (device_paced ? 1u : 0u)) {
+		state->queued++;
+	}
+	auto&      submission   = audioout2_submission(*state);
+	const auto sleep_micros = audioout2_grain_micros(state->num_grains);
+	g_audioout2_state_mutex.Unlock();
+	audioout2_queue_context_audio(ctx, submission, blocking != 0);
+
+	// Only pushed grains drain with time; grains advanced and not yet pushed leave the queue only
+	// through the title's own pushes, so the wait does not count them (it could not end otherwise).
+	while (blocking != 0) {
+		g_audioout2_state_mutex.Lock();
+		state = audioout2_find_context_locked(ctx);
+		audioout2_update_context_locked(state);
+		const bool full = state != nullptr && state->queued >= state->queue_depth;
+		g_audioout2_state_mutex.Unlock();
+		if (!full) {
+			break;
+		}
+		Common::Thread::SleepMicro(sleep_micros);
+	}
+	return OK;
+}
+
 int KYTY_SYSV_ABI AudioOut2ContextPush(AudioOut2ContextHandle ctx, uint32_t blocking) {
+	if (audioout2_push_wait_slot()) {
+		return audioout2_context_push_wait_slot(ctx, blocking);
+	}
+
 	uint32_t sleep_micros = audioout2_grain_micros(512);
 
 	for (;;) {
@@ -663,31 +787,29 @@ int KYTY_SYSV_ABI AudioOut2ContextPush(AudioOut2ContextHandle ctx, uint32_t bloc
 
 int KYTY_SYSV_ABI AudioOut2ContextGetQueueLevel(AudioOut2ContextHandle ctx, uint32_t* queue_level,
                                                 uint32_t* available_queues) {
+	if (queue_level == nullptr && available_queues == nullptr) {
+		return AUDIO_OUT2_ERROR_INVALID_PARAM;
+	}
+	Common::LockGuard lock(g_audioout2_state_mutex);
+	auto*             state = audioout2_find_context_locked(ctx);
+	if (state == nullptr) {
+		return AUDIO_OUT2_ERROR_INVALID_PARAM;
+	}
+	audioout2_update_context_locked(state);
+	// Grains Advance latched and Push has not played yet are in the queue too.
+	const auto level = state->queued + static_cast<uint32_t>(state->advanced.size());
 	if (queue_level != nullptr) {
-		*queue_level = 0;
+		*queue_level = level;
 	}
 	if (available_queues != nullptr) {
-		*available_queues = 4;
+		*available_queues = (level < state->queue_depth ? state->queue_depth - level : 0);
 	}
-
-	g_audioout2_state_mutex.Lock();
-	if (auto* state = audioout2_find_context_locked(ctx); state != nullptr) {
-		audioout2_update_context_locked(state);
-		if (queue_level != nullptr) {
-			*queue_level = state->queued;
-		}
-		if (available_queues != nullptr) {
-			*available_queues =
-			    (state->queued < state->queue_depth ? state->queue_depth - state->queued : 0);
-		}
-	}
-	g_audioout2_state_mutex.Unlock();
-
-	return OK;
+	return level < state->queue_depth ? OK : AUDIO_OUT2_ERROR_NOT_READY;
 }
 
-int KYTY_SYSV_ABI AudioOut2PortCreate(AudioOut2ContextHandle ctx, const AudioOut2PortParam* params,
-                                      AudioOut2PortHandle* port) {
+// PPSA28180 calls this with rsp off the 16-byte alignment; the host device open needs it.
+[[gnu::force_align_arg_pointer]] int KYTY_SYSV_ABI AudioOut2PortCreate(
+    AudioOut2ContextHandle ctx, const AudioOut2PortParam* params, AudioOut2PortHandle* port) {
 	EXIT_NOT_IMPLEMENTED(params == nullptr);
 	EXIT_NOT_IMPLEMENTED(port == nullptr);
 
@@ -894,11 +1016,41 @@ int KYTY_SYSV_ABI AudioOut2PortGetState(AudioOut2PortHandle port, AudioOut2PortS
 	state->reroute_counter = 0;
 	state->flags           = 0;
 
+	int port_type = -1;
 	g_audioout2_state_mutex.Lock();
 	if (auto* port_state = audioout2_find_port_locked(port); port_state != nullptr) {
 		state->num_channels = audioout2_data_format_channels(port_state->data_format);
+		port_type           = port_state->port_type;
+		// Report where each port type plays, as sceAudioOutGetPortState does (audio.cpp). Every port
+		// used to report output 1 (the main output), so a title polling the state of its pad speaker
+		// and vibration ports saw no controller there and fed them silence (the open-world title: no HD
+		// haptics or controller speaker). Pad ports play on the DualSense: 4.
+		if (!audioout2_port_type_is_object(port_state->port_type)) {
+			switch (audioout2_port_type_to_audio_out_type(port_state->port_type)) {
+				case AUDIO_OUT_PORT_TYPE_VOICE:
+				case AUDIO_OUT_PORT_TYPE_PERSONAL: state->output = 0x40; break;
+				case AUDIO_OUT_PORT_TYPE_PADSPK:
+				case AUDIO_OUT_PORT_TYPE_VIBRATION:
+					// Only a host DualSense has these ports. A DualShock 4 keeps the old main-output
+					// answer, so a title does not feed a pad speaker the DS4 cannot take: its Bluetooth
+					// output path backs up and its input stops (PPSA38500, DualShock 4 over Bluetooth).
+					state->output = Libs::Controller::ActiveControllerHasDualSensePorts() ? 4 : 1;
+					break;
+				case AUDIO_OUT_PORT_TYPE_AUX: state->output = 0x80; break;
+				default: state->output = 1; break;
+			}
+		}
 	}
 	g_audioout2_state_mutex.Unlock();
+
+	// What the title is told, once per port type (live.log).
+	{
+		char key[40], line[128];
+		std::snprintf(key, sizeof(key), "port2state:%d", port_type);
+		std::snprintf(line, sizeof(line), "[audio-api] AudioOut2 port state of type 0x%x: output 0x%x, %u channels", port_type,
+		              static_cast<unsigned>(state->output), static_cast<unsigned>(state->num_channels));
+		Common::Live::StatOnce(key, line);
+	}
 
 	// LOGF("\t port = 0x%016" PRIx64 "\n", port);
 	// LOGF("\t num_channels = %" PRIu8 "\n", state->num_channels);
@@ -1073,11 +1225,22 @@ int KYTY_SYSV_ABI AudioOut2GetSpeakerArrayAmbisonicsCoefficients(AudioOut2Speake
 int KYTY_SYSV_ABI AudioOut2GetSpeakerInfo(AudioOut2SpeakerInfo* info, uint32_t flags) {
 	EXIT_NOT_IMPLEMENTED(info == nullptr);
 	std::memset(info, 0, sizeof(AudioOut2SpeakerInfo));
-	info->type             = 0;
-	info->available_bits   = 0x03;
-	info->flags            = 0;
-	info->speaker_angle[0] = {-30, 0};
-	info->speaker_angle[1] = {30, 0};
+	info->type  = 0;
+	info->flags = 0;
+
+	// Speakers in the order FL FR C LFE BL BR SL SR; the ports still take 8 channels, 5.1 is sent in them.
+	const int host     = DetectedOutputChannels();
+	const int speakers = host >= 8 ? 8 : (host >= 6 ? 6 : 2);
+	if (speakers > 2) {
+		info->available_bits = (1u << speakers) - 1;
+		static constexpr AudioOut2SpeakerAngle ANGLES[8] = {{-30, 0}, {30, 0},   {0, 0},    {0, 0},
+		                                                    {-135, 0}, {135, 0}, {-90, 0}, {90, 0}};
+		std::copy(ANGLES, ANGLES + speakers, info->speaker_angle);
+	} else {
+		info->available_bits   = 0x03;
+		info->speaker_angle[0] = {-30, 0};
+		info->speaker_angle[1] = {30, 0};
+	}
 
 	return OK;
 }

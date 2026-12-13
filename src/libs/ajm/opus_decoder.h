@@ -21,12 +21,29 @@ struct AjmSidebandDecOpusCodecInfo {
 static_assert(sizeof(AjmDecOpusInitializeParameters) == 12);
 static_assert(sizeof(AjmSidebandDecOpusCodecInfo) == 4);
 
+// Stream count, coupled stream count and channel mapping in output order (OpusHead bytes 19 on)
+// for mapping family 1 with 1-8 channels.
+inline constexpr uint8_t AJM_OPUS_SURROUND_LAYOUTS[8][10] {
+    {1, 0, 0},
+    {1, 1, 0, 1},
+    {2, 1, 0, 2, 1},
+    {2, 2, 0, 1, 2, 3},
+    {3, 2, 0, 4, 1, 2, 3},
+    {4, 2, 0, 4, 1, 2, 3, 5},
+    {4, 3, 0, 4, 1, 2, 3, 5, 6},
+    {5, 3, 0, 6, 1, 2, 3, 4, 5, 7},
+};
+
 class AjmOpusDecoder final: public AjmDecoder {
 public:
 	AjmOpusDecoder(uint32_t max_channels, AjmSampleEncoding encoding)
 	    : AjmDecoder(0, 48000, encoding), m_max_channels(max_channels) {}
 
-	~AjmOpusDecoder() override { avcodec_free_context(&m_context); }
+	~AjmOpusDecoder() override {
+		avcodec_free_context(&m_context);
+		av_packet_free(&m_packet);
+		av_frame_free(&m_frame);
+	}
 
 	AjmDecodeResult Initialize(const void* parameters, size_t parameters_size) override {
 		avcodec_free_context(&m_context);
@@ -37,8 +54,10 @@ public:
 			return result;
 		}
 		const auto& params = *static_cast<const AjmDecOpusInitializeParameters*>(parameters);
-		if (params.channel_num == 0 || params.channel_num > 2 || params.sample_rate != 48000 ||
-		    params.mapping_family != 0) {
+		const uint32_t channels_max = params.mapping_family == 1 ? 8 : 2;
+		if (params.channel_num == 0 || params.channel_num > channels_max ||
+		    params.sample_rate != 48000 ||
+		    (params.mapping_family > 1 && params.mapping_family != 255)) {
 			result.result = AJM_RESULT_INVALID_PARAMETER | AJM_RESULT_FATAL;
 			return result;
 		}
@@ -52,7 +71,15 @@ public:
 		if (m_context != nullptr) {
 			av_channel_layout_default(&m_context->ch_layout, static_cast<int>(params.channel_num));
 			m_context->sample_rate = static_cast<int>(params.sample_rate);
-			if (avcodec_open2(m_context, codec, nullptr) < 0) {
+
+			bool ready = true;
+			if (params.mapping_family != 0) {
+				ready = SetStreams(m_context, params.channel_num, params.mapping_family == 1);
+			}
+			if (ready) {
+				ready = avcodec_open2(m_context, codec, nullptr) >= 0;
+			}
+			if (!ready) {
 				avcodec_free_context(&m_context);
 			}
 		}
@@ -130,13 +157,12 @@ public:
 				break;
 			}
 
-			AVFrame* frame = DecodePacket(data, packet_size, &result);
+			const AVFrame* frame = DecodePacket(data, packet_size, &result);
 			if (frame == nullptr) {
 				break;
 			}
 			if (frame->nb_samples != static_cast<int>(samples) ||
 			    frame->ch_layout.nb_channels != static_cast<int>(m_channels)) {
-				av_frame_free(&frame);
 				result.result          = AJM_RESULT_CODEC_ERROR | AJM_RESULT_INVALID_DATA;
 				result.internal_result = 0x1043;
 				break;
@@ -145,7 +171,6 @@ public:
 				std::memcpy(static_cast<uint8_t*>(output) + result.output_written,
 				            frame->data[0] + skip * sample_bytes, output_bytes);
 			}
-			av_frame_free(&frame);
 			if (gapless != nullptr) {
 				gapless->current.skip_samples -= static_cast<uint16_t>(skip);
 				gapless->current.skipped_samples = static_cast<uint16_t>(
@@ -181,35 +206,63 @@ public:
 	}
 
 private:
-	AVFrame* DecodePacket(const uint8_t* data, uint32_t size, AjmDecodeResult* result) {
-		AVPacket* packet = av_packet_alloc();
-		AVFrame*  frame  = av_frame_alloc();
-		if (packet == nullptr || frame == nullptr ||
-		    av_new_packet(packet, static_cast<int>(size)) < 0) {
-			av_packet_free(&packet);
-			av_frame_free(&frame);
+	// Family 1 streams follow the surround layout; family 255 codes one uncoupled mono stream per
+	// channel. Marking the head family 255 keeps the decoded channels in output order.
+	static bool SetStreams(AVCodecContext* context, uint32_t channels, bool surround) {
+		const auto size = 21 + channels;
+		auto*      head = static_cast<uint8_t*>(av_mallocz(size + AV_INPUT_BUFFER_PADDING_SIZE));
+		if (head == nullptr) {
+			return false;
+		}
+		const uint8_t independent[] {static_cast<uint8_t>(channels), 0, 0, 1};
+		std::memcpy(head, "OpusHead", 8);
+		head[8]  = 1;
+		head[9]  = static_cast<uint8_t>(channels);
+		head[18] = 255;
+		std::memcpy(head + 19, surround ? AJM_OPUS_SURROUND_LAYOUTS[channels - 1] : independent,
+		            2 + channels);
+		context->extradata      = head;
+		context->extradata_size = static_cast<int>(size);
+		return true;
+	}
+
+	// The packet, the decoded frame and the converter are kept from packet to packet.
+	const AVFrame* DecodePacket(const uint8_t* data, uint32_t size, AjmDecodeResult* result) {
+		if (m_packet == nullptr) {
+			m_packet = av_packet_alloc();
+		}
+		if (m_frame == nullptr) {
+			m_frame = av_frame_alloc();
+		}
+		if (m_packet == nullptr || m_frame == nullptr ||
+		    av_new_packet(m_packet, static_cast<int>(size)) < 0) {
 			result->result = AJM_RESULT_CODEC_ERROR | AJM_RESULT_FATAL;
 			return nullptr;
 		}
-		std::memcpy(packet->data, data, size);
-		int rc = avcodec_send_packet(m_context, packet);
-		av_packet_free(&packet);
+		std::memcpy(m_packet->data, data, size);
+		int rc = avcodec_send_packet(m_context, m_packet);
+		av_packet_unref(m_packet);
 		if (rc >= 0) {
-			rc = avcodec_receive_frame(m_context, frame);
+			rc = avcodec_receive_frame(m_context, m_frame);
 		}
 		if (rc < 0) {
-			av_frame_free(&frame);
+			av_frame_unref(m_frame);
 			result->result          = AJM_RESULT_CODEC_ERROR | AJM_RESULT_INVALID_DATA;
 			result->internal_result = 0x1043;
 			return nullptr;
 		}
-		AVFrame* converted = AjmConvertFfmpegFrame(frame, m_sample_encoding, result);
-		av_frame_free(&frame);
+		// A family 255 head leaves the layout unspecified, which sample conversion rejects.
+		av_channel_layout_default(&m_frame->ch_layout, m_frame->ch_layout.nb_channels);
+		const AVFrame* converted = m_converter.Convert(m_frame, m_sample_encoding, result);
+		av_frame_unref(m_frame);
 		return converted;
 	}
 
-	AVCodecContext* m_context = nullptr;
-	const uint32_t  m_max_channels;
+	AVCodecContext*    m_context = nullptr;
+	AVPacket*          m_packet  = nullptr;
+	AVFrame*           m_frame   = nullptr;
+	AjmFfmpegConverter m_converter;
+	const uint32_t     m_max_channels;
 	uint32_t        m_frames_per_packet = 0;
 };
 

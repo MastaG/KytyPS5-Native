@@ -1,5 +1,7 @@
 #include "libs/agc.h"
 #include "libs/agcDiff.h"
+#include "graphics/native_gpu/nativePassCapture.h"
+#include "graphics/native_gpu/nativeUpscaler.h"
 
 #include "common/assert.h"
 #include "common/emulatorConfig.h"
@@ -7,7 +9,6 @@
 #include "common/logging/log.h"
 #include "common/singleton.h"
 #include "common/stringUtils.h"
-#include "common/virtualMemory.h"
 #include "graphics/guest_gpu/command_processor/commandProcessor.h"
 #include "graphics/guest_gpu/gpu_defs.h"
 #include "graphics/guest_gpu/graphicsRun.h"
@@ -18,6 +19,7 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/renderer/sync.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/native_gpu/nativeShaderPatches.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/renderDoc.h"
 #include "graphics/presentation/videoOut.h"
@@ -28,6 +30,7 @@
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "loader/runtimeLinker.h"
+#include "loader/systemContent.h"
 
 #include <algorithm>
 #include <array>
@@ -46,13 +49,6 @@
 #include <unordered_map>
 #include <vector>
 
-#ifdef min
-#undef min
-#endif
-#ifdef max
-#undef max
-#endif
-
 namespace Libs::Graphics {
 
 static RenderContext* g_renderer = nullptr;
@@ -62,6 +58,9 @@ namespace Gen5Driver {
 static constexpr uint64_t DriverDmemBase = 0x0fe0000000ull;
 static constexpr uint32_t DriverDmemSize = 0x200000;
 static constexpr uint32_t AgcDmemOffset  = 0x40000;
+// The active-workload masks, one u64 per workload stream (32): libSceAgcDriver's sub-region 2 of
+// this region (offset 0x3a000, 0x200 bytes, in the 2 MiB layout), zeroed with the region.
+static constexpr uint32_t WorkloadDmemOffset = 0x3a000;
 
 struct DriverDmem {
 	std::mutex mutex;
@@ -73,9 +72,12 @@ static void ReleaseDmem();
 
 } // namespace Gen5Driver
 
+// Logs each call's arguments when true.
+static constexpr bool TraceCalls = false;
+
 template <typename... Args>
 static void AgcTrace(const char* format, const Args&... args) {
-	if (Config::GraphicsDebugDumpEnabled()) {
+	if constexpr (TraceCalls) {
 		LOGF(format, args...);
 	}
 }
@@ -97,8 +99,14 @@ void Initialize() {
 	NativeGpu::ShadowSetHost([](int event_id, uint32_t context_id) { g_renderer->TriggerInterrupt(event_id, context_id); },
 	                         [] { return Sync::ReadReferenceClock(); });
 	NativeGpu::ShadowSetFlipHost([](int handle, int index, int flip_mode, int64_t flip_arg) {
+		NativePassCapture::NoteFlip(4);
 		g_renderer->GetGpu().SubmitEopFlip(handle, index, flip_mode, flip_arg);
 	});
+	// The GPU order of the flip releases so far, for the WaitUntilSafeForRendering pads of a native
+	// command buffer's CPU tail (the flips whose release ran before the wait hold its buffer).
+	NativeGpu::ShadowSetEopFlipOrderHost([] { return g_renderer->GetVideoOut().EopFlipOrder(); });
+	// The copy of an EOP flip's frame is queued when its command buffer went to the GPU, not at its interrupt.
+	NativeGpu::ShadowSetFlipAheadHost([](uint32_t ctx) { return g_renderer->GetVideoOut().EopFlipAhead(ctx); });
 	// Native driver module startup reserves its DMEM before the guest can allocate it.
 	EXIT_IF(Gen5Driver::Initialize() != OK);
 	ShaderInit();
@@ -111,6 +119,10 @@ void Shutdown() {
 	VideoOut::VideoOutShutdown();
 	WindowShutdown();
 	g_renderer = nullptr;
+}
+
+void EmergencyShutdown() {
+	NativeGpu::ShadowStopGpu("exit");
 }
 
 void GraphicsDbgDumpDcb(const char* type, uint32_t num_dw, const uint32_t* cmd_buffer) {
@@ -385,9 +397,9 @@ struct Label {
 int KYTY_SYSV_ABI AgcInit(uint32_t* state, uint32_t ver) {
 	PRINT_NAME();
 
-	LOGF("\t state = 0x%016" PRIx64 "\n"
-	     "\t ver   = %u\n",
-	     reinterpret_cast<uint64_t>(state), ver);
+	AgcTrace("\t state = 0x%016" PRIx64 "\n"
+	         "\t ver   = %u\n",
+	         reinterpret_cast<uint64_t>(state), ver);
 
 	if (ver > GRAPHICS_REGISTER_DEFAULTS_MAX_VERSION) {
 		LOGF_COLOR(Log::Color::Red, "\t unsupported version %u\n", ver);
@@ -418,154 +430,151 @@ void* KYTY_SYSV_ABI AgcGetRegisterDefaults2Internal(uint32_t ver) {
 }
 
 static void dbg_dump_shader(const Shader* h) {
-	if (!Config::GraphicsDebugDumpEnabled()) {
-		return;
-	}
-
-	LOGF("\t file_header  = 0x%08" PRIx32 "\n"
-	     "\t version      = 0x%08" PRIx32 "\n"
-	     "\t user_data    = 0x%016" PRIx64 "\n",
-	     h->file_header, h->version, reinterpret_cast<uint64_t>(h->user_data));
+	AgcTrace("\t file_header  = 0x%08" PRIx32 "\n"
+	         "\t version      = 0x%08" PRIx32 "\n"
+	         "\t user_data    = 0x%016" PRIx64 "\n",
+	         h->file_header, h->version, reinterpret_cast<uint64_t>(h->user_data));
 	if (h->user_data != nullptr) {
-		LOGF("\t\t direct_resource_count    = 0x%04" PRIx16 "\n"
-		     "\t\t direct_resource_offset   = 0x%016" PRIx64 "\n",
-		     h->user_data->direct_resource_count,
-		     reinterpret_cast<uint64_t>(h->user_data->direct_resource_offset));
+		AgcTrace("\t\t direct_resource_count    = 0x%04" PRIx16 "\n"
+		         "\t\t direct_resource_offset   = 0x%016" PRIx64 "\n",
+		         h->user_data->direct_resource_count,
+		         reinterpret_cast<uint64_t>(h->user_data->direct_resource_offset));
 		for (int i = 0; i < static_cast<int>(h->user_data->direct_resource_count); i++) {
-			LOGF("\t\t\t offset[%02d] = %04" PRIx16 "\n", i,
-			     h->user_data->direct_resource_offset[i]);
+			AgcTrace("\t\t\t offset[%02d] = %04" PRIx16 "\n", i,
+			         h->user_data->direct_resource_offset[i]);
 		}
 		for (int imm = 0; imm < 4; imm++) {
-			LOGF("\t\t sharp_resource_count  [%d] = 0x%04" PRIx16 "\n", imm,
-			     h->user_data->sharp_resource_count[imm]);
-			LOGF("\t\t sharp_resource_offset [%d] = 0x%016" PRIx64 "\n", imm,
-			     reinterpret_cast<uint64_t>(h->user_data->sharp_resource_offset[imm]));
+			AgcTrace("\t\t sharp_resource_count  [%d] = 0x%04" PRIx16 "\n", imm,
+			         h->user_data->sharp_resource_count[imm]);
+			AgcTrace("\t\t sharp_resource_offset [%d] = 0x%016" PRIx64 "\n", imm,
+			         reinterpret_cast<uint64_t>(h->user_data->sharp_resource_offset[imm]));
 			for (int i = 0; i < static_cast<int>(h->user_data->sharp_resource_count[imm]); i++) {
-				LOGF("\t\t\t offset_dw[%d] = %04" PRIx16 ", size = %" PRIu16 "\n", i,
-				     static_cast<uint16_t>(h->user_data->sharp_resource_offset[imm][i].offset_dw),
-				     static_cast<uint16_t>(h->user_data->sharp_resource_offset[imm][i].size));
+				AgcTrace(
+				    "\t\t\t offset_dw[%d] = %04" PRIx16 ", size = %" PRIu16 "\n", i,
+				    static_cast<uint16_t>(h->user_data->sharp_resource_offset[imm][i].offset_dw),
+				    static_cast<uint16_t>(h->user_data->sharp_resource_offset[imm][i].size));
 			}
 		}
-		LOGF("\t\t eud_size_dw    = 0x%04" PRIx16 "\n"
-		     "\t\t srt_size_dw    = 0x%04" PRIx16 "\n",
-		     h->user_data->eud_size_dw, h->user_data->srt_size_dw);
+		AgcTrace("\t\t eud_size_dw    = 0x%04" PRIx16 "\n"
+		         "\t\t srt_size_dw    = 0x%04" PRIx16 "\n",
+		         h->user_data->eud_size_dw, h->user_data->srt_size_dw);
 	}
-	LOGF("\t code             = 0x%016" PRIx64 "\n"
-	     "\t num_cx_registers = 0x%02" PRIx8 "\n"
-	     "\t cx_registers     = 0x%016" PRIx64 "\n",
-	     reinterpret_cast<uint64_t>(h->code), h->num_cx_registers,
-	     reinterpret_cast<uint64_t>(h->cx_registers));
+	AgcTrace("\t code             = 0x%016" PRIx64 "\n"
+	         "\t num_cx_registers = 0x%02" PRIx8 "\n"
+	         "\t cx_registers     = 0x%016" PRIx64 "\n",
+	         reinterpret_cast<uint64_t>(h->code), h->num_cx_registers,
+	         reinterpret_cast<uint64_t>(h->cx_registers));
 	for (int i = 0; i < static_cast<int>(h->num_cx_registers); i++) {
-		LOGF("\t\t cx[%d]: offset = %08" PRIx32 ", value = %08" PRIx32 "\n", i,
-		     h->cx_registers[i].offset, h->cx_registers[i].value);
+		AgcTrace("\t\t cx[%d]: offset = %08" PRIx32 ", value = %08" PRIx32 "\n", i,
+		         h->cx_registers[i].offset, h->cx_registers[i].value);
 	}
-	LOGF("\t num_sh_registers = 0x%02" PRIx8 "\n"
-	     "\t sh_registers     = 0x%016" PRIx64 "\n",
-	     h->num_sh_registers, reinterpret_cast<uint64_t>(h->sh_registers));
+	AgcTrace("\t num_sh_registers = 0x%02" PRIx8 "\n"
+	         "\t sh_registers     = 0x%016" PRIx64 "\n",
+	         h->num_sh_registers, reinterpret_cast<uint64_t>(h->sh_registers));
 	for (int i = 0; i < static_cast<int>(h->num_sh_registers); i++) {
-		LOGF("\t\t sh[%d]: offset = %08" PRIx32 ", value = %08" PRIx32 "\n", i,
-		     h->sh_registers[i].offset, h->sh_registers[i].value);
+		AgcTrace("\t\t sh[%d]: offset = %08" PRIx32 ", value = %08" PRIx32 "\n", i,
+		         h->sh_registers[i].offset, h->sh_registers[i].value);
 	}
-	LOGF("\t specials                          = 0x%016" PRIx64 "\n",
-	     reinterpret_cast<uint64_t>(h->specials));
-	LOGF("\t\t ge_cntl:              offset = %08" PRIx32 ", value = %08" PRIx32 "\n",
-	     h->specials->ge_cntl.offset, h->specials->ge_cntl.value);
-	LOGF("\t\t vgt_shader_stages_en: offset = %08" PRIx32 ", value = %08" PRIx32 "\n",
-	     h->specials->vgt_shader_stages_en.offset, h->specials->vgt_shader_stages_en.value);
-	LOGF("\t\t vgt_gs_out_prim_type: offset = %08" PRIx32 ", value = %08" PRIx32 "\n",
-	     h->specials->vgt_gs_out_prim_type.offset, h->specials->vgt_gs_out_prim_type.value);
-	LOGF("\t\t ge_user_vgpr_en:      offset = %08" PRIx32 ", value = %08" PRIx32 "\n",
-	     h->specials->ge_user_vgpr_en.offset, h->specials->ge_user_vgpr_en.value);
-	LOGF("\t\t dispatch_modifier = %08" PRIx32 "\n", h->specials->dispatch_modifier);
-	LOGF("\t\t user_data_range: start = %08" PRIx32 ", end = %08" PRIx32 "\n",
-	     h->specials->user_data_range.start, h->specials->user_data_range.end);
-	LOGF("\t\t draw_modifier: enbl_start_vertex_offset   = %08" PRIx32 "\n"
-	     "\t\t draw_modifier: enbl_start_index_offset    = %08" PRIx32 "\n"
-	     "\t\t draw_modifier: enbl_start_instance_offset = %08" PRIx32 "\n"
-	     "\t\t draw_modifier: enbl_draw_index            = %08" PRIx32 "\n"
-	     "\t\t draw_modifier: enbl_user_vgprs            = %08" PRIx32 "\n"
-	     "\t\t draw_modifier: render_target_slice_offset = %08" PRIx32 "\n"
-	     "\t\t draw_modifier: fuse_draws                 = %08" PRIx32 "\n"
-	     "\t\t draw_modifier: compiler_flags             = %08" PRIx32 "\n"
-	     "\t\t draw_modifier: is_default                 = %08" PRIx32 "\n"
-	     "\t\t draw_modifier: reserved                   = %08" PRIx32 "\n"
-	     "\t num_input_semantics               = 0x%08" PRIx32 "\n"
-	     "\t input_semantics                   = 0x%016" PRIx64 "\n",
-	     static_cast<uint32_t>(h->specials->draw_modifier.enbl_start_vertex_offset),
-	     static_cast<uint32_t>(h->specials->draw_modifier.enbl_start_index_offset),
-	     static_cast<uint32_t>(h->specials->draw_modifier.enbl_start_instance_offset),
-	     static_cast<uint32_t>(h->specials->draw_modifier.enbl_draw_index),
-	     static_cast<uint32_t>(h->specials->draw_modifier.enbl_user_vgprs),
-	     static_cast<uint32_t>(h->specials->draw_modifier.render_target_slice_offset),
-	     static_cast<uint32_t>(h->specials->draw_modifier.fuse_draws),
-	     static_cast<uint32_t>(h->specials->draw_modifier.compiler_flags),
-	     static_cast<uint32_t>(h->specials->draw_modifier.is_default),
-	     static_cast<uint32_t>(h->specials->draw_modifier.reserved), h->num_input_semantics,
-	     reinterpret_cast<uint64_t>(h->input_semantics));
+	AgcTrace("\t specials                          = 0x%016" PRIx64 "\n",
+	         reinterpret_cast<uint64_t>(h->specials));
+	AgcTrace("\t\t ge_cntl:              offset = %08" PRIx32 ", value = %08" PRIx32 "\n",
+	         h->specials->ge_cntl.offset, h->specials->ge_cntl.value);
+	AgcTrace("\t\t vgt_shader_stages_en: offset = %08" PRIx32 ", value = %08" PRIx32 "\n",
+	         h->specials->vgt_shader_stages_en.offset, h->specials->vgt_shader_stages_en.value);
+	AgcTrace("\t\t vgt_gs_out_prim_type: offset = %08" PRIx32 ", value = %08" PRIx32 "\n",
+	         h->specials->vgt_gs_out_prim_type.offset, h->specials->vgt_gs_out_prim_type.value);
+	AgcTrace("\t\t ge_user_vgpr_en:      offset = %08" PRIx32 ", value = %08" PRIx32 "\n",
+	         h->specials->ge_user_vgpr_en.offset, h->specials->ge_user_vgpr_en.value);
+	AgcTrace("\t\t dispatch_modifier = %08" PRIx32 "\n", h->specials->dispatch_modifier);
+	AgcTrace("\t\t user_data_range: start = %08" PRIx32 ", end = %08" PRIx32 "\n",
+	         h->specials->user_data_range.start, h->specials->user_data_range.end);
+	AgcTrace("\t\t draw_modifier: enbl_start_vertex_offset   = %08" PRIx32 "\n"
+	         "\t\t draw_modifier: enbl_start_index_offset    = %08" PRIx32 "\n"
+	         "\t\t draw_modifier: enbl_start_instance_offset = %08" PRIx32 "\n"
+	         "\t\t draw_modifier: enbl_draw_index            = %08" PRIx32 "\n"
+	         "\t\t draw_modifier: enbl_user_vgprs            = %08" PRIx32 "\n"
+	         "\t\t draw_modifier: render_target_slice_offset = %08" PRIx32 "\n"
+	         "\t\t draw_modifier: fuse_draws                 = %08" PRIx32 "\n"
+	         "\t\t draw_modifier: compiler_flags             = %08" PRIx32 "\n"
+	         "\t\t draw_modifier: is_default                 = %08" PRIx32 "\n"
+	         "\t\t draw_modifier: reserved                   = %08" PRIx32 "\n"
+	         "\t num_input_semantics               = 0x%08" PRIx32 "\n"
+	         "\t input_semantics                   = 0x%016" PRIx64 "\n",
+	         static_cast<uint32_t>(h->specials->draw_modifier.enbl_start_vertex_offset),
+	         static_cast<uint32_t>(h->specials->draw_modifier.enbl_start_index_offset),
+	         static_cast<uint32_t>(h->specials->draw_modifier.enbl_start_instance_offset),
+	         static_cast<uint32_t>(h->specials->draw_modifier.enbl_draw_index),
+	         static_cast<uint32_t>(h->specials->draw_modifier.enbl_user_vgprs),
+	         static_cast<uint32_t>(h->specials->draw_modifier.render_target_slice_offset),
+	         static_cast<uint32_t>(h->specials->draw_modifier.fuse_draws),
+	         static_cast<uint32_t>(h->specials->draw_modifier.compiler_flags),
+	         static_cast<uint32_t>(h->specials->draw_modifier.is_default),
+	         static_cast<uint32_t>(h->specials->draw_modifier.reserved), h->num_input_semantics,
+	         reinterpret_cast<uint64_t>(h->input_semantics));
 	for (int i = 0; i < static_cast<int>(h->num_input_semantics); i++) {
-		LOGF("\t\t input_semantics[%d]: semantic         = %08" PRIx32 "\n"
-		     "\t\t input_semantics[%d]: hardware_mapping = %08" PRIx32 "\n"
-		     "\t\t input_semantics[%d]: size_in_elements = %08" PRIx32 "\n"
-		     "\t\t input_semantics[%d]: is_f16           = %08" PRIx32 "\n"
-		     "\t\t input_semantics[%d]: is_flat_shaded   = %08" PRIx32 "\n"
-		     "\t\t input_semantics[%d]: is_linear        = %08" PRIx32 "\n"
-		     "\t\t input_semantics[%d]: is_custom        = %08" PRIx32 "\n"
-		     "\t\t input_semantics[%d]: static_vb_index  = %08" PRIx32 "\n"
-		     "\t\t input_semantics[%d]: static_attribute = %08" PRIx32 "\n"
-		     "\t\t input_semantics[%d]: reserved         = %08" PRIx32 "\n"
-		     "\t\t input_semantics[%d]: default_value    = %08" PRIx32 "\n"
-		     "\t\t input_semantics[%d]: default_value_hi = %08" PRIx32 "\n",
-		     i, static_cast<uint32_t>(h->input_semantics[i].semantic), i,
-		     static_cast<uint32_t>(h->input_semantics[i].hardware_mapping), i,
-		     static_cast<uint32_t>(h->input_semantics[i].size_in_elements), i,
-		     static_cast<uint32_t>(h->input_semantics[i].is_f16), i,
-		     static_cast<uint32_t>(h->input_semantics[i].is_flat_shaded), i,
-		     static_cast<uint32_t>(h->input_semantics[i].is_linear), i,
-		     static_cast<uint32_t>(h->input_semantics[i].is_custom), i,
-		     static_cast<uint32_t>(h->input_semantics[i].static_vb_index), i,
-		     static_cast<uint32_t>(h->input_semantics[i].static_attribute), i,
-		     static_cast<uint32_t>(h->input_semantics[i].reserved), i,
-		     static_cast<uint32_t>(h->input_semantics[i].default_value), i,
-		     static_cast<uint32_t>(h->input_semantics[i].default_value_hi));
+		AgcTrace("\t\t input_semantics[%d]: semantic         = %08" PRIx32 "\n"
+		         "\t\t input_semantics[%d]: hardware_mapping = %08" PRIx32 "\n"
+		         "\t\t input_semantics[%d]: size_in_elements = %08" PRIx32 "\n"
+		         "\t\t input_semantics[%d]: is_f16           = %08" PRIx32 "\n"
+		         "\t\t input_semantics[%d]: is_flat_shaded   = %08" PRIx32 "\n"
+		         "\t\t input_semantics[%d]: is_linear        = %08" PRIx32 "\n"
+		         "\t\t input_semantics[%d]: is_custom        = %08" PRIx32 "\n"
+		         "\t\t input_semantics[%d]: static_vb_index  = %08" PRIx32 "\n"
+		         "\t\t input_semantics[%d]: static_attribute = %08" PRIx32 "\n"
+		         "\t\t input_semantics[%d]: reserved         = %08" PRIx32 "\n"
+		         "\t\t input_semantics[%d]: default_value    = %08" PRIx32 "\n"
+		         "\t\t input_semantics[%d]: default_value_hi = %08" PRIx32 "\n",
+		         i, static_cast<uint32_t>(h->input_semantics[i].semantic), i,
+		         static_cast<uint32_t>(h->input_semantics[i].hardware_mapping), i,
+		         static_cast<uint32_t>(h->input_semantics[i].size_in_elements), i,
+		         static_cast<uint32_t>(h->input_semantics[i].is_f16), i,
+		         static_cast<uint32_t>(h->input_semantics[i].is_flat_shaded), i,
+		         static_cast<uint32_t>(h->input_semantics[i].is_linear), i,
+		         static_cast<uint32_t>(h->input_semantics[i].is_custom), i,
+		         static_cast<uint32_t>(h->input_semantics[i].static_vb_index), i,
+		         static_cast<uint32_t>(h->input_semantics[i].static_attribute), i,
+		         static_cast<uint32_t>(h->input_semantics[i].reserved), i,
+		         static_cast<uint32_t>(h->input_semantics[i].default_value), i,
+		         static_cast<uint32_t>(h->input_semantics[i].default_value_hi));
 	}
-	LOGF("\t num_output_semantics              = 0x%04" PRIx16 "\n"
-	     "\t output_semantics                  = 0x%016" PRIx64 "\n",
-	     h->num_output_semantics, reinterpret_cast<uint64_t>(h->output_semantics));
+	AgcTrace("\t num_output_semantics              = 0x%04" PRIx16 "\n"
+	         "\t output_semantics                  = 0x%016" PRIx64 "\n",
+	         h->num_output_semantics, reinterpret_cast<uint64_t>(h->output_semantics));
 	for (int i = 0; i < static_cast<int>(h->num_output_semantics); i++) {
-		LOGF("\t\t output_semantics[%d]: semantic         = %08" PRIx32 "\n"
-		     "\t\t output_semantics[%d]: hardware_mapping = %08" PRIx32 "\n"
-		     "\t\t output_semantics[%d]: size_in_elements = %08" PRIx32 "\n"
-		     "\t\t output_semantics[%d]: is_f16           = %08" PRIx32 "\n"
-		     "\t\t output_semantics[%d]: is_flat_shaded   = %08" PRIx32 "\n"
-		     "\t\t output_semantics[%d]: is_linear        = %08" PRIx32 "\n"
-		     "\t\t output_semantics[%d]: is_custom        = %08" PRIx32 "\n"
-		     "\t\t output_semantics[%d]: static_vb_index  = %08" PRIx32 "\n"
-		     "\t\t output_semantics[%d]: static_attribute = %08" PRIx32 "\n"
-		     "\t\t output_semantics[%d]: reserved         = %08" PRIx32 "\n"
-		     "\t\t output_semantics[%d]: default_value    = %08" PRIx32 "\n"
-		     "\t\t output_semantics[%d]: default_value_hi = %08" PRIx32 "\n",
-		     i, static_cast<uint32_t>(h->output_semantics[i].semantic), i,
-		     static_cast<uint32_t>(h->output_semantics[i].hardware_mapping), i,
-		     static_cast<uint32_t>(h->output_semantics[i].size_in_elements), i,
-		     static_cast<uint32_t>(h->output_semantics[i].is_f16), i,
-		     static_cast<uint32_t>(h->output_semantics[i].is_flat_shaded), i,
-		     static_cast<uint32_t>(h->output_semantics[i].is_linear), i,
-		     static_cast<uint32_t>(h->output_semantics[i].is_custom), i,
-		     static_cast<uint32_t>(h->output_semantics[i].static_vb_index), i,
-		     static_cast<uint32_t>(h->output_semantics[i].static_attribute), i,
-		     static_cast<uint32_t>(h->output_semantics[i].reserved), i,
-		     static_cast<uint32_t>(h->output_semantics[i].default_value), i,
-		     static_cast<uint32_t>(h->output_semantics[i].default_value_hi));
+		AgcTrace("\t\t output_semantics[%d]: semantic         = %08" PRIx32 "\n"
+		         "\t\t output_semantics[%d]: hardware_mapping = %08" PRIx32 "\n"
+		         "\t\t output_semantics[%d]: size_in_elements = %08" PRIx32 "\n"
+		         "\t\t output_semantics[%d]: is_f16           = %08" PRIx32 "\n"
+		         "\t\t output_semantics[%d]: is_flat_shaded   = %08" PRIx32 "\n"
+		         "\t\t output_semantics[%d]: is_linear        = %08" PRIx32 "\n"
+		         "\t\t output_semantics[%d]: is_custom        = %08" PRIx32 "\n"
+		         "\t\t output_semantics[%d]: static_vb_index  = %08" PRIx32 "\n"
+		         "\t\t output_semantics[%d]: static_attribute = %08" PRIx32 "\n"
+		         "\t\t output_semantics[%d]: reserved         = %08" PRIx32 "\n"
+		         "\t\t output_semantics[%d]: default_value    = %08" PRIx32 "\n"
+		         "\t\t output_semantics[%d]: default_value_hi = %08" PRIx32 "\n",
+		         i, static_cast<uint32_t>(h->output_semantics[i].semantic), i,
+		         static_cast<uint32_t>(h->output_semantics[i].hardware_mapping), i,
+		         static_cast<uint32_t>(h->output_semantics[i].size_in_elements), i,
+		         static_cast<uint32_t>(h->output_semantics[i].is_f16), i,
+		         static_cast<uint32_t>(h->output_semantics[i].is_flat_shaded), i,
+		         static_cast<uint32_t>(h->output_semantics[i].is_linear), i,
+		         static_cast<uint32_t>(h->output_semantics[i].is_custom), i,
+		         static_cast<uint32_t>(h->output_semantics[i].static_vb_index), i,
+		         static_cast<uint32_t>(h->output_semantics[i].static_attribute), i,
+		         static_cast<uint32_t>(h->output_semantics[i].reserved), i,
+		         static_cast<uint32_t>(h->output_semantics[i].default_value), i,
+		         static_cast<uint32_t>(h->output_semantics[i].default_value_hi));
 	}
-	LOGF("\t header_size                       = 0x%08" PRIx32 "\n"
-	     "\t shader_size                       = 0x%08" PRIx32 "\n"
-	     "\t embedded_constant_buffer_size_dqw = 0x%08" PRIx32 "\n"
-	     "\t target                            = 0x%08" PRIx32 "\n"
-	     "\t scratch_size_dw_per_thread        = 0x%04" PRIx16 "\n"
-	     "\t special_sizes_bytes               = 0x%04" PRIx16 "\n"
-	     "\t type                              = 0x%02" PRIx8 "\n",
-	     h->header_size, h->shader_size, h->embedded_constant_buffer_size_dqw, h->target,
-	     h->scratch_size_dw_per_thread, h->special_sizes_bytes, h->type);
+	AgcTrace("\t header_size                       = 0x%08" PRIx32 "\n"
+	         "\t shader_size                       = 0x%08" PRIx32 "\n"
+	         "\t embedded_constant_buffer_size_dqw = 0x%08" PRIx32 "\n"
+	         "\t target                            = 0x%08" PRIx32 "\n"
+	         "\t scratch_size_dw_per_thread        = 0x%04" PRIx16 "\n"
+	         "\t special_sizes_bytes               = 0x%04" PRIx16 "\n"
+	         "\t type                              = 0x%02" PRIx8 "\n",
+	         h->header_size, h->shader_size, h->embedded_constant_buffer_size_dqw, h->target,
+	         h->scratch_size_dw_per_thread, h->special_sizes_bytes, h->type);
 }
 
 static constexpr int GRAPHICS5_ERROR_INVALID_SHADER_PROGRAM = static_cast<int>(0x8a6c0005u);
@@ -673,9 +682,9 @@ int KYTY_SYSV_ABI AgcCreateShader(Shader** dst, void* header, const volatile voi
 	EXIT_NOT_IMPLEMENTED(header == nullptr);
 	EXIT_NOT_IMPLEMENTED(code == nullptr);
 
-	LOGF("\t header = 0x%016" PRIx64 "\n"
-	     "\t code   = 0x%016" PRIx64 "\n",
-	     reinterpret_cast<uint64_t>(header), reinterpret_cast<uint64_t>(code));
+	AgcTrace("\t header = 0x%016" PRIx64 "\n"
+	         "\t code   = 0x%016" PRIx64 "\n",
+	         reinterpret_cast<uint64_t>(header), reinterpret_cast<uint64_t>(code));
 
 	auto* h = static_cast<Shader*>(header);
 
@@ -705,16 +714,18 @@ int KYTY_SYSV_ABI AgcCreateShader(Shader** dst, void* header, const volatile voi
 	EXIT_NOT_IMPLEMENTED(h->file_header != 0x34333231);
 	EXIT_NOT_IMPLEMENTED(h->version != 0x00000018);
 
-	auto base = reinterpret_cast<uint64_t>(code);
-
-	LOGF("\t base   = 0x%016" PRIx64 "\n", base);
+	uint32_t native_code_size = 0;
+	if (!NativeGpu::PrepareNativeShader(h, &native_code_size)) {
+		return GRAPHICS5_ERROR_INVALID_SHADER_PROGRAM;
+	}
+	auto base = reinterpret_cast<uint64_t>(h->code);
 
 	ShaderMappedData map;
 	map.type                = static_cast<Prospero::ShaderBinaryType>(h->type);
 	map.user_data           = h->user_data;
 	map.input_semantics     = h->input_semantics;
 	map.num_input_semantics = h->num_input_semantics;
-	map.code_size_bytes     = h->shader_size;
+	map.code_size_bytes     = native_code_size ? native_code_size : h->shader_size;
 	map.scratch_size_dwords = h->scratch_size_dw_per_thread;
 
 	ShaderMapUserData(base, map);
@@ -738,11 +749,11 @@ int KYTY_SYSV_ABI AgcGetFusedShaderSize(SizeAlign* dst, const Shader* front,
                                                const Shader* back) {
 	PRINT_NAME();
 
-	LOGF("\t dst   = 0x%016" PRIx64 "\n"
-	     "\t front = 0x%016" PRIx64 "\n"
-	     "\t back  = 0x%016" PRIx64 "\n",
-	     reinterpret_cast<uint64_t>(dst), reinterpret_cast<uint64_t>(front),
-	     reinterpret_cast<uint64_t>(back));
+	AgcTrace("\t dst   = 0x%016" PRIx64 "\n"
+	         "\t front = 0x%016" PRIx64 "\n"
+	         "\t back  = 0x%016" PRIx64 "\n",
+	         reinterpret_cast<uint64_t>(dst), reinterpret_cast<uint64_t>(front),
+	         reinterpret_cast<uint64_t>(back));
 
 	EXIT_NOT_IMPLEMENTED(dst == nullptr);
 	EXIT_NOT_IMPLEMENTED(front == nullptr);
@@ -776,12 +787,12 @@ static void merge_shader_register_max_field(ShaderRegister* dst, const ShaderReg
 static int fuse_shader_halves(Shader* fused_result, const Shader* front,
                               const Shader* back, void* scratch_mem,
                               bool recompute_shared_vgprs) {
-	LOGF("\t fused_result = 0x%016" PRIx64 "\n"
-	     "\t front        = 0x%016" PRIx64 "\n"
-	     "\t back         = 0x%016" PRIx64 "\n"
-	     "\t scratch_mem  = 0x%016" PRIx64 "\n",
-	     reinterpret_cast<uint64_t>(fused_result), reinterpret_cast<uint64_t>(front),
-	     reinterpret_cast<uint64_t>(back), reinterpret_cast<uint64_t>(scratch_mem));
+	AgcTrace("\t fused_result = 0x%016" PRIx64 "\n"
+	         "\t front        = 0x%016" PRIx64 "\n"
+	         "\t back         = 0x%016" PRIx64 "\n"
+	         "\t scratch_mem  = 0x%016" PRIx64 "\n",
+	         reinterpret_cast<uint64_t>(fused_result), reinterpret_cast<uint64_t>(front),
+	         reinterpret_cast<uint64_t>(back), reinterpret_cast<uint64_t>(scratch_mem));
 
 	EXIT_NOT_IMPLEMENTED(fused_result == nullptr);
 	EXIT_NOT_IMPLEMENTED(front == nullptr);
@@ -903,12 +914,32 @@ static bool is_native_reg_indirect_packet(const uint32_t* cmd, RegIndirectPacket
 	return ((cmd[0] >> 8u) & 0xffu) == reg_indirect_native_op(type);
 }
 
-static constexpr bool is_trinity_mode() {
-	return false;
+static bool is_trinity_mode() {
+	return Loader::SystemContentIsTrinityMode();
 }
 
 static uint32_t reg_indirect_pm4_r(RegIndirectPacket type) {
 	return (type == RegIndirectPacket::Uc && is_trinity_mode() ? 1u : 0u);
+}
+
+// KYTY_CMD_TRAP=hle (diagnostics): a pixel shader an SH register setter sets, with its caller (NativeGpu::CmdTrapHleRecord).
+static void TrapShPairs(const volatile ShaderRegister* regs, uint32_t num_regs, uint32_t kind) {
+	if (!NativeGpu::CmdTrapHleArmed() || regs == nullptr) {
+		return;
+	}
+	uint32_t first[8] = {};
+	for (uint32_t i = 0; i < num_regs && i < 4; i++) {
+		first[2 * i]     = regs[i].offset;
+		first[2 * i + 1] = regs[i].value;
+	}
+	for (uint32_t i = 0; i < num_regs && i < 256; i++) {
+		const uint32_t off = regs[i].offset & 0xffffu;
+		if (off == 0x08u || off == 0x2c08u || off == 0x20cu) { // PGM_LO_PS; COMPUTE_PGM_LO (kind + 16)
+			NativeGpu::CmdTrapHleRecord(regs[i].value, kind + (off == 0x20cu ? 16u : 0u), reinterpret_cast<uint64_t>(regs), first, 8);
+			return;
+		}
+	}
+	NativeGpu::CmdTrapHleRecord(0, kind, reinterpret_cast<uint64_t>(regs), first, 8);
 }
 
 static void reg_indirect_write_packet(uint32_t* cmd, uint64_t vaddr, uint32_t num_regs,
@@ -962,8 +993,8 @@ int KYTY_SYSV_ABI AgcSetCxRegIndirectPatchSetAddress(uint32_t*                  
 	PRINT_NAME();
 
 	AgcTrace("\t cmd  = 0x%016" PRIx64 "\n"
-	     "\t regs = 0x%016" PRIx64 "\n",
-	     reinterpret_cast<uint64_t>(cmd), reinterpret_cast<uint64_t>(regs));
+	         "\t regs = 0x%016" PRIx64 "\n",
+	         reinterpret_cast<uint64_t>(cmd), reinterpret_cast<uint64_t>(regs));
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 	EXIT_NOT_IMPLEMENTED(regs == nullptr);
@@ -978,14 +1009,15 @@ int KYTY_SYSV_ABI AgcSetShRegIndirectPatchSetAddress(uint32_t*                  
 	PRINT_NAME();
 
 	AgcTrace("\t cmd  = 0x%016" PRIx64 "\n"
-	     "\t regs = 0x%016" PRIx64 "\n",
-	     reinterpret_cast<uint64_t>(cmd), reinterpret_cast<uint64_t>(regs));
+	         "\t regs = 0x%016" PRIx64 "\n",
+	         reinterpret_cast<uint64_t>(cmd), reinterpret_cast<uint64_t>(regs));
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 	EXIT_NOT_IMPLEMENTED(regs == nullptr);
 
 	auto vaddr = reinterpret_cast<uint64_t>(regs);
 
+	TrapShPairs(regs, cmd[4] & 0x3fffu, 1);
 	return reg_indirect_patch_set_address(cmd, vaddr, RegIndirectPacket::Sh);
 }
 
@@ -994,8 +1026,8 @@ int KYTY_SYSV_ABI AgcSetUcRegIndirectPatchSetAddress(uint32_t*                  
 	PRINT_NAME();
 
 	AgcTrace("\t cmd  = 0x%016" PRIx64 "\n"
-	     "\t regs = 0x%016" PRIx64 "\n",
-	     reinterpret_cast<uint64_t>(cmd), reinterpret_cast<uint64_t>(regs));
+	         "\t regs = 0x%016" PRIx64 "\n",
+	         reinterpret_cast<uint64_t>(cmd), reinterpret_cast<uint64_t>(regs));
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 	EXIT_NOT_IMPLEMENTED(regs == nullptr);
@@ -1009,8 +1041,8 @@ int KYTY_SYSV_ABI AgcSetCxRegIndirectPatchSetNumRegisters(uint32_t* cmd, uint32_
 	PRINT_NAME();
 
 	AgcTrace("\t cmd      = 0x%016" PRIx64 "\n"
-	     "\t num_regs = %" PRIu32 "\n",
-	     reinterpret_cast<uint64_t>(cmd), num_regs);
+	         "\t num_regs = %" PRIu32 "\n",
+	         reinterpret_cast<uint64_t>(cmd), num_regs);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -1021,8 +1053,8 @@ int KYTY_SYSV_ABI AgcSetShRegIndirectPatchSetNumRegisters(uint32_t* cmd, uint32_
 	PRINT_NAME();
 
 	AgcTrace("\t cmd      = 0x%016" PRIx64 "\n"
-	     "\t num_regs = %" PRIu32 "\n",
-	     reinterpret_cast<uint64_t>(cmd), num_regs);
+	         "\t num_regs = %" PRIu32 "\n",
+	         reinterpret_cast<uint64_t>(cmd), num_regs);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -1033,8 +1065,8 @@ int KYTY_SYSV_ABI AgcSetUcRegIndirectPatchSetNumRegisters(uint32_t* cmd, uint32_
 	PRINT_NAME();
 
 	AgcTrace("\t cmd      = 0x%016" PRIx64 "\n"
-	     "\t num_regs = %" PRIu32 "\n",
-	     reinterpret_cast<uint64_t>(cmd), num_regs);
+	         "\t num_regs = %" PRIu32 "\n",
+	         reinterpret_cast<uint64_t>(cmd), num_regs);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -1045,8 +1077,8 @@ int KYTY_SYSV_ABI AgcSetCxRegIndirectPatchAddRegisters(uint32_t* cmd, uint32_t n
 	PRINT_NAME();
 
 	AgcTrace("\t cmd      = 0x%016" PRIx64 "\n"
-	     "\t num_regs = %" PRIu32 "\n",
-	     reinterpret_cast<uint64_t>(cmd), num_regs);
+	         "\t num_regs = %" PRIu32 "\n",
+	         reinterpret_cast<uint64_t>(cmd), num_regs);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -1057,8 +1089,8 @@ int KYTY_SYSV_ABI AgcSetShRegIndirectPatchAddRegisters(uint32_t* cmd, uint32_t n
 	PRINT_NAME();
 
 	AgcTrace("\t cmd      = 0x%016" PRIx64 "\n"
-	     "\t num_regs = %" PRIu32 "\n",
-	     reinterpret_cast<uint64_t>(cmd), num_regs);
+	         "\t num_regs = %" PRIu32 "\n",
+	         reinterpret_cast<uint64_t>(cmd), num_regs);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -1069,8 +1101,8 @@ int KYTY_SYSV_ABI AgcSetUcRegIndirectPatchAddRegisters(uint32_t* cmd, uint32_t n
 	PRINT_NAME();
 
 	AgcTrace("\t cmd      = 0x%016" PRIx64 "\n"
-	     "\t num_regs = %" PRIu32 "\n",
-	     reinterpret_cast<uint64_t>(cmd), num_regs);
+	         "\t num_regs = %" PRIu32 "\n",
+	         reinterpret_cast<uint64_t>(cmd), num_regs);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -1100,12 +1132,12 @@ int KYTY_SYSV_ABI AgcCreatePrimState(ShaderRegister* cx_regs, ShaderRegister* uc
 	PRINT_NAME();
 
 	AgcTrace("\t cx_regs   = 0x%016" PRIx64 "\n"
-	     "\t uc_regs   = 0x%016" PRIx64 "\n"
-	     "\t hs        = 0x%016" PRIx64 "\n"
-	     "\t gs        = 0x%016" PRIx64 "\n"
-	     "\t prim_type = %" PRIu32 "\n",
-	     reinterpret_cast<uint64_t>(cx_regs), reinterpret_cast<uint64_t>(uc_regs),
-	     reinterpret_cast<uint64_t>(hs), reinterpret_cast<uint64_t>(gs), prim_type);
+	         "\t uc_regs   = 0x%016" PRIx64 "\n"
+	         "\t hs        = 0x%016" PRIx64 "\n"
+	         "\t gs        = 0x%016" PRIx64 "\n"
+	         "\t prim_type = %" PRIu32 "\n",
+	         reinterpret_cast<uint64_t>(cx_regs), reinterpret_cast<uint64_t>(uc_regs),
+	         reinterpret_cast<uint64_t>(hs), reinterpret_cast<uint64_t>(gs), prim_type);
 
 	if (cx_regs == nullptr && uc_regs == nullptr) {
 		return OK;
@@ -1168,9 +1200,9 @@ int KYTY_SYSV_ABI AgcUpdatePrimState(ShaderRegister* cx_regs, ShaderRegister* uc
 	PRINT_NAME();
 
 	AgcTrace("\t cx_regs   = 0x%016" PRIx64 "\n"
-	     "\t uc_regs   = 0x%016" PRIx64 "\n"
-	     "\t prim_type = %" PRIu32 "\n",
-	     reinterpret_cast<uint64_t>(cx_regs), reinterpret_cast<uint64_t>(uc_regs), prim_type);
+	         "\t uc_regs   = 0x%016" PRIx64 "\n"
+	         "\t prim_type = %" PRIu32 "\n",
+	         reinterpret_cast<uint64_t>(cx_regs), reinterpret_cast<uint64_t>(uc_regs), prim_type);
 
 	if (cx_regs != nullptr && (cx_regs[0].value & 0x24u) == 0) {
 		cx_regs[1].value &= ~0x7u;
@@ -1373,10 +1405,10 @@ int KYTY_SYSV_ABI AgcCreateInterpolantMapping(ShaderRegister* regs, const Shader
 	PRINT_NAME();
 
 	AgcTrace("\t regs = 0x%016" PRIx64 "\n"
-	     "\t gs   = 0x%016" PRIx64 "\n"
-	     "\t ps   = 0x%016" PRIx64 "\n",
-	     reinterpret_cast<uint64_t>(regs), reinterpret_cast<uint64_t>(gs),
-	     reinterpret_cast<uint64_t>(ps));
+	         "\t gs   = 0x%016" PRIx64 "\n"
+	         "\t ps   = 0x%016" PRIx64 "\n",
+	         reinterpret_cast<uint64_t>(regs), reinterpret_cast<uint64_t>(gs),
+	         reinterpret_cast<uint64_t>(ps));
 
 	EXIT_NOT_IMPLEMENTED(regs == nullptr);
 	EXIT_NOT_IMPLEMENTED(ps != nullptr && ps->num_input_semantics != 0 &&
@@ -1429,10 +1461,10 @@ int KYTY_SYSV_ABI AgcCreateInterpolantMapping2(ShaderRegister* regs, const Shade
 	PRINT_NAME();
 
 	AgcTrace("\t regs = 0x%016" PRIx64 "\n"
-	     "\t gs   = 0x%016" PRIx64 "\n"
-	     "\t ps   = 0x%016" PRIx64 "\n",
-	     reinterpret_cast<uint64_t>(regs), reinterpret_cast<uint64_t>(gs),
-	     reinterpret_cast<uint64_t>(ps));
+	         "\t gs   = 0x%016" PRIx64 "\n"
+	         "\t ps   = 0x%016" PRIx64 "\n",
+	         reinterpret_cast<uint64_t>(regs), reinterpret_cast<uint64_t>(gs),
+	         reinterpret_cast<uint64_t>(ps));
 
 	EXIT_NOT_IMPLEMENTED(regs == nullptr);
 	EXIT_NOT_IMPLEMENTED(ps != nullptr && ps->num_input_semantics != 0 &&
@@ -1557,18 +1589,18 @@ int KYTY_SYSV_ABI AgcJumpPatchSetTarget(uint32_t* cmd, const volatile uint32_t* 
                                         uint32_t size_in_dwords) {
 	PRINT_NAME();
 
-	LOGF("\t cmd            = 0x%016" PRIx64 "\n"
-	     "\t target         = 0x%016" PRIx64 "\n"
-	     "\t size_in_dwords = %" PRIu32 "\n",
-	     reinterpret_cast<uint64_t>(cmd), reinterpret_cast<uint64_t>(target), size_in_dwords);
+	AgcTrace("\t cmd            = 0x%016" PRIx64 "\n"
+	         "\t target         = 0x%016" PRIx64 "\n"
+	         "\t size_in_dwords = %" PRIu32 "\n",
+	         reinterpret_cast<uint64_t>(cmd), reinterpret_cast<uint64_t>(target), size_in_dwords);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
 	auto cmd_id = cmd[0];
 	auto op     = (cmd_id >> 8u) & 0xffu;
 
-	LOGF("\t cmd_id         = 0x%08" PRIx32 ", op = 0x%02" PRIx32 ", len = %" PRIu32 "\n", cmd_id,
-	     op, KYTY_PM4_LEN(cmd_id));
+	AgcTrace("\t cmd_id         = 0x%08" PRIx32 ", op = 0x%02" PRIx32 ", len = %" PRIu32 "\n",
+	         cmd_id, op, KYTY_PM4_LEN(cmd_id));
 
 	if (op != Pm4::IT_INDIRECT_BUFFER) {
 		return GRAPHICS5_ERROR_INVALID_PACKET;
@@ -1576,8 +1608,9 @@ int KYTY_SYSV_ABI AgcJumpPatchSetTarget(uint32_t* cmd, const volatile uint32_t* 
 
 	auto vaddr = reinterpret_cast<uint64_t>(target);
 
-	cmd[1] = static_cast<uint32_t>(vaddr & 0xffffffffu);
-	cmd[2] = (cmd[2] & 0xffff0000u) | static_cast<uint32_t>((vaddr >> 32u) & 0xffffu);
+	// As libSceAgc: bits 1:0 of the low dword kept, the whole high dword written.
+	cmd[1] = (cmd[1] & 0x3u) | (static_cast<uint32_t>(vaddr) & ~0x3u);
+	cmd[2] = static_cast<uint32_t>(vaddr >> 32u);
 	cmd[3] = (cmd[3] & 0xfff00000u) | (size_in_dwords & 0xfffffu);
 
 	return OK;
@@ -1586,7 +1619,6 @@ int KYTY_SYSV_ABI AgcJumpPatchSetTarget(uint32_t* cmd, const volatile uint32_t* 
 int KYTY_SYSV_ABI AgcSuspendPoint() {
 	PRINT_NAME();
 
-	EXIT_IF(g_renderer == nullptr);
 	g_renderer->GetGpu().SuspendPoint();
 
 	return OK;
@@ -1702,7 +1734,7 @@ static bool context_state_save_restore(CommandBuffer* buf, uint32_t operation, c
 // PUSH_STATE / POP_STATE), 3 push then clear (a push, then the default context loaded).
 uint32_t* KYTY_SYSV_ABI AgcDcbContextStateOp(CommandBuffer* buf, uint32_t operation) {
 	PRINT_NAME();
-	LOGF("\t operation = 0x%08" PRIx32 "\n", operation);
+	AgcTrace("\t operation = 0x%08" PRIx32 "\n", operation);
 
 	if (buf == nullptr || context_state_op_size_dw(operation) == 0) {
 		return nullptr;
@@ -1734,7 +1766,8 @@ uint32_t* KYTY_SYSV_ABI AgcDcbContextStateOp(CommandBuffer* buf, uint32_t operat
 		case 1:
 		case 3: {
 			mark_first();
-			if (!context_state_save_restore(buf, 1, mem)) {
+			// The push's kernel context id carries the operation (libSceAgc passes 3 for a push then clear).
+			if (!context_state_save_restore(buf, operation, mem)) {
 				return nullptr;
 			}
 			break;
@@ -1802,6 +1835,23 @@ static std::mutex g_workload_stream_mutex;
 static uint32_t   g_workload_stream_mask = 0;
 static uint8_t    g_workload_streams[WORKLOAD_STREAM_MAX_ID + 1][WORKLOAD_STREAM_RECORD_SIZE] {};
 
+// The active-workload mask of each stream in driver DMEM, which SetWorkloadsActive and
+// SetWorkloadComplete update with ATOMIC_MEM.
+static uint64_t workload_mask_address(uint32_t stream_id) {
+	return Gen5Driver::DriverDmemBase + Gen5Driver::WorkloadDmemOffset + 8ull * stream_id;
+}
+
+// Driver start: stream 0 ("System") is registered, as libSceAgcDriver does at init.
+static void workload_streams_init() {
+	static constexpr char system_name[] = "System";
+	static_assert(sizeof(system_name) <= WORKLOAD_STREAM_RECORD_SIZE);
+
+	std::lock_guard lock(g_workload_stream_mutex);
+	std::memset(g_workload_streams[0], 0, WORKLOAD_STREAM_RECORD_SIZE);
+	std::memcpy(g_workload_streams[0], system_name, sizeof(system_name));
+	g_workload_stream_mask |= 1u;
+}
+
 uint32_t KYTY_SYSV_ABI AgcDriverGetDefaultOwner() {
 	PRINT_NAME();
 
@@ -1860,9 +1910,9 @@ int KYTY_SYSV_ABI AgcDriverUnregisterResource() {
 int KYTY_SYSV_ABI AgcDriverRegisterWorkloadStream(uint32_t stream_id, const void* stream) {
 	PRINT_NAME();
 
-	LOGF("\t stream_id = %" PRIu32 "\n"
-	     "\t stream    = 0x%016" PRIx64 "\n",
-	     stream_id, reinterpret_cast<uint64_t>(stream));
+	AgcTrace("\t stream_id = %" PRIu32 "\n"
+	         "\t stream    = 0x%016" PRIx64 "\n",
+	         stream_id, reinterpret_cast<uint64_t>(stream));
 
 	if (stream_id < WORKLOAD_STREAM_MIN_ID || stream_id > WORKLOAD_STREAM_MAX_ID) {
 		return GRAPHICS5_DRIVER_ERROR_INVALID_VALUE;
@@ -1882,6 +1932,59 @@ int KYTY_SYSV_ABI AgcDriverRegisterWorkloadStream(uint32_t stream_id, const void
 	std::memset(g_workload_streams[stream_id], 0, WORKLOAD_STREAM_RECORD_SIZE);
 	std::memcpy(g_workload_streams[stream_id], stream, WORKLOAD_STREAM_RECORD_SIZE);
 	g_workload_stream_mask |= stream_bit;
+
+	return OK;
+}
+
+int KYTY_SYSV_ABI AgcDriverUnregisterWorkloadStream(uint32_t stream_id) {
+	PRINT_NAME();
+
+	LOGF("\t stream_id = %" PRIu32 "\n", stream_id);
+
+	if (stream_id < WORKLOAD_STREAM_MIN_ID || stream_id > WORKLOAD_STREAM_MAX_ID) {
+		return GRAPHICS5_DRIVER_ERROR_INVALID_VALUE;
+	}
+
+	std::lock_guard lock(g_workload_stream_mutex);
+
+	const uint32_t stream_bit = 1u << stream_id;
+	if ((g_workload_stream_mask & stream_bit) == 0) {
+		return GRAPHICS5_DRIVER_ERROR_INVALID_VALUE;
+	}
+
+	g_workload_stream_mask &= ~stream_bit;
+	std::memset(g_workload_streams[stream_id], 0, WORKLOAD_STREAM_RECORD_SIZE);
+
+	return OK;
+}
+
+// The stream's record (up to 32 bytes) and its active-workload mask from driver DMEM.
+int KYTY_SYSV_ABI AgcDriverGetWorkloadStreamInfo(uint32_t stream_id, void* info, size_t info_size,
+                                                 uint64_t* active_mask) {
+	PRINT_NAME();
+
+	LOGF("\t stream_id = %" PRIu32 "\n"
+	     "\t info      = 0x%016" PRIx64 "\n"
+	     "\t info_size = %" PRIu64 "\n",
+	     stream_id, reinterpret_cast<uint64_t>(info), static_cast<uint64_t>(info_size));
+
+	if (stream_id > WORKLOAD_STREAM_MAX_ID) {
+		return GRAPHICS5_DRIVER_ERROR_INVALID_VALUE;
+	}
+
+	std::lock_guard lock(g_workload_stream_mutex);
+
+	if ((g_workload_stream_mask & (1u << stream_id)) == 0) {
+		return GRAPHICS5_DRIVER_ERROR_INVALID_VALUE;
+	}
+
+	if (info != nullptr) {
+		std::memcpy(info, g_workload_streams[stream_id],
+		            std::min(info_size, static_cast<size_t>(WORKLOAD_STREAM_RECORD_SIZE)));
+	}
+	if (active_mask != nullptr) {
+		*active_mask = *reinterpret_cast<const volatile uint64_t*>(workload_mask_address(stream_id));
+	}
 
 	return OK;
 }
@@ -1915,6 +2018,10 @@ uint32_t* KYTY_SYSV_ABI AgcCbDispatch(CommandBuffer* buf, uint32_t thread_group_
 		return nullptr;
 	}
 
+	NativeUpscaler::CaptureHost(reinterpret_cast<uint64_t>(__builtin_return_address(0)),
+	                            reinterpret_cast<uint64_t>(__builtin_frame_address(0)),
+	                            reinterpret_cast<uint64_t>(buf->cursor_up));
+
 	auto* cmd = buf->AllocateDW(5);
 
 	if (cmd == nullptr) {
@@ -1940,6 +2047,13 @@ static constexpr uint32_t BranchPacketSizeDw = 14;
 
 static void write_branch_target(uint32_t* words, uint64_t address, uint8_t cache_policy,
                                  uint32_t size_in_dwords) {
+	// No target (libSceAgc): address, size and cache policy all 0, so the CP never runs an IB at VA 0.
+	if (address == 0) {
+		words[0] = words[0] & 0x3u;
+		words[1] = 0;
+		words[2] = words[2] & 0xcff00000u;
+		return;
+	}
 	words[0] = (words[0] & 0x3u) | (static_cast<uint32_t>(address) & ~0x3u);
 	words[1] = static_cast<uint32_t>(address >> 32u);
 	words[2] = (words[2] & 0xcff00000u) | (size_in_dwords & 0xfffffu) |
@@ -1971,20 +2085,20 @@ uint32_t* KYTY_SYSV_ABI AgcCbBranch(CommandBuffer* buf, uint8_t mode, uint8_t co
                                     uint32_t size_in_dwords2) {
 	PRINT_NAME();
 
-	LOGF("\t mode             = 0x%02" PRIx8 "\n"
-	     "\t compare_function = 0x%02" PRIx8 "\n"
-	     "\t compare_addr     = 0x%016" PRIx64 "\n"
-	     "\t mask             = 0x%016" PRIx64 "\n"
-	     "\t reference        = 0x%016" PRIx64 "\n"
-	     "\t cache_policy1    = 0x%02" PRIx8 "\n"
-	     "\t buffer1          = 0x%016" PRIx64 "\n"
-	     "\t size_in_dwords1  = %" PRIu32 "\n"
-	     "\t cache_policy2    = 0x%02" PRIx8 "\n"
-	     "\t buffer2          = 0x%016" PRIx64 "\n"
-	     "\t size_in_dwords2  = %" PRIu32 "\n",
-	     mode, compare_function, reinterpret_cast<uint64_t>(compare_addr), mask, reference,
-	     cache_policy1, reinterpret_cast<uint64_t>(buffer1), size_in_dwords1, cache_policy2,
-	     reinterpret_cast<uint64_t>(buffer2), size_in_dwords2);
+	AgcTrace("\t mode             = 0x%02" PRIx8 "\n"
+	         "\t compare_function = 0x%02" PRIx8 "\n"
+	         "\t compare_addr     = 0x%016" PRIx64 "\n"
+	         "\t mask             = 0x%016" PRIx64 "\n"
+	         "\t reference        = 0x%016" PRIx64 "\n"
+	         "\t cache_policy1    = 0x%02" PRIx8 "\n"
+	         "\t buffer1          = 0x%016" PRIx64 "\n"
+	         "\t size_in_dwords1  = %" PRIu32 "\n"
+	         "\t cache_policy2    = 0x%02" PRIx8 "\n"
+	         "\t buffer2          = 0x%016" PRIx64 "\n"
+	         "\t size_in_dwords2  = %" PRIu32 "\n",
+	         mode, compare_function, reinterpret_cast<uint64_t>(compare_addr), mask, reference,
+	         cache_policy1, reinterpret_cast<uint64_t>(buffer1), size_in_dwords1, cache_policy2,
+	         reinterpret_cast<uint64_t>(buffer2), size_in_dwords2);
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
@@ -2029,6 +2143,10 @@ uint32_t* KYTY_SYSV_ABI AgcCbSetShRegisterRangeDirect(CommandBuffer* buf, uint32
 
 	cmd[0] = KYTY_PM4(num_values + 2, Pm4::IT_SET_SH_REG, 0u);
 	cmd[1] = offset & 0xffffu;
+	if (NativeGpu::CmdTrapHleArmed() && values != nullptr && (offset & 0xffffu) <= 0x08u && (offset & 0xffffu) + num_values > 0x08u) {
+		const uint32_t first[2] = {offset, num_values};
+		NativeGpu::CmdTrapHleRecord(values[0x08u - (offset & 0xffffu)], 5, 0, first, 2);
+	}
 
 	if (values != nullptr) {
 		memcpy(cmd + 2, values, static_cast<size_t>(num_values) * 4);
@@ -2040,14 +2158,15 @@ uint32_t* KYTY_SYSV_ABI AgcCbSetShRegisterRangeDirect(CommandBuffer* buf, uint32
 uint32_t KYTY_SYSV_ABI AgcCbSetShRegisterRangeDirectGetSize(uint32_t num_values) {
 	PRINT_NAME();
 
-	LOGF("\t num_values = %" PRIu32 "\n", num_values);
+	AgcTrace("\t num_values = %" PRIu32 "\n", num_values);
 
 	return 4u * num_values + 8u;
 }
 
-uint32_t* KYTY_SYSV_ABI AgcCbSetShRegistersDirect(CommandBuffer*                 buf,
-                                                  const volatile ShaderRegister* regs,
-                                                  uint32_t                       num_regs) {
+// Emits one packet per run of consecutive offsets. A run's values are read after the previous
+// run is allocated; a run that cannot be allocated is skipped.
+static uint32_t* set_registers_direct(CommandBuffer* buf, const volatile ShaderRegister* regs,
+                                      uint32_t num_regs, uint32_t op) {
 	if (num_regs == 0) {
 		return nullptr;
 	}
@@ -2055,75 +2174,8 @@ uint32_t* KYTY_SYSV_ABI AgcCbSetShRegistersDirect(CommandBuffer*                
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 	EXIT_NOT_IMPLEMENTED(regs == nullptr);
 
-	std::vector<ShaderRegister> local_regs(num_regs);
-	for (uint32_t i = 0; i < num_regs; i++) {
-		local_regs[i].offset = regs[i].offset;
-		local_regs[i].value  = regs[i].value;
-	}
-
-	uint32_t* first_cmd        = nullptr;
-	uint32_t  run_start_index  = 0;
-	uint32_t  run_start_offset = local_regs[0].offset;
-	uint32_t  prev_offset      = run_start_offset;
-
-	for (uint32_t i = 1; i <= num_regs; i++) {
-		const bool flush = (i == num_regs || local_regs[i].offset != prev_offset + 1u);
-
-		if (flush) {
-			const auto run_count = i - run_start_index;
-			auto*      cmd       = buf->AllocateDW(run_count + 2u);
-
-			if (cmd == nullptr) {
-				LOGF_COLOR(Log::Color::Red,
-				           "\t failed to allocate set-sh-registers-direct command\n");
-				return first_cmd;
-			}
-
-			if (first_cmd == nullptr) {
-				first_cmd = cmd;
-			}
-
-			cmd[0] = KYTY_PM4(run_count + 2u, Pm4::IT_SET_SH_REG, 0u);
-			cmd[1] = run_start_offset & 0xffffu;
-
-			for (uint32_t j = 0; j < run_count; j++) {
-				cmd[j + 2u] = local_regs[run_start_index + j].value;
-			}
-
-			if (i < num_regs) {
-				run_start_index  = i;
-				run_start_offset = local_regs[i].offset;
-			}
-		}
-
-		if (i < num_regs) {
-			prev_offset = local_regs[i].offset;
-		}
-	}
-
-	return first_cmd;
-}
-
-uint32_t* KYTY_SYSV_ABI AgcCbSetUcRegistersDirect(CommandBuffer*                 buf,
-                                                  const volatile ShaderRegister* regs,
-                                                  uint32_t                       num_regs) {
-	PRINT_NAME();
-
-	AgcTrace("\t regs     = 0x%016" PRIx64 "\n"
-	     "\t num_regs = %" PRIu32 "\n",
-	     reinterpret_cast<uint64_t>(regs), num_regs);
-
-	if (num_regs == 0) {
-		return nullptr;
-	}
-
-	EXIT_NOT_IMPLEMENTED(buf == nullptr);
-	EXIT_NOT_IMPLEMENTED(regs == nullptr);
-
-	// Original implementation stages register values in a temporary DWORD array. It reads each new run only
-	// after the preceding run has been allocated, so preserve that ordering around grow callbacks.
-	std::vector<uint32_t> values(num_regs);
-	values[0] = regs[0].value;
+	auto* values = static_cast<uint32_t*>(__builtin_alloca(num_regs * sizeof(uint32_t)));
+	values[0]    = regs[0].value;
 
 	uint32_t* first_cmd        = nullptr;
 	uint32_t  run_start_index  = 0;
@@ -2150,20 +2202,16 @@ uint32_t* KYTY_SYSV_ABI AgcCbSetUcRegistersDirect(CommandBuffer*                
 				first_cmd = cmd;
 			}
 
-			cmd[0] = KYTY_PM4(run_count + 2u, Pm4::IT_SET_UCONFIG_REG, 0u);
+			cmd[0] = KYTY_PM4(run_count + 2u, op, 0u);
 			cmd[1] = run_start_offset & 0xffffu;
-			memcpy(cmd + 2, values.data() + run_start_index,
+			memcpy(cmd + 2, values + run_start_index,
 			       static_cast<size_t>(run_count) * sizeof(uint32_t));
-		} else {
-			LOGF_COLOR(Log::Color::Red,
-			           "\t failed to allocate set-uc-registers-direct command\n");
 		}
 
 		if (i == num_regs) {
 			return first_cmd;
 		}
 
-		// Original implementation skips an intermediate run whose grow callback fails, then keeps scanning.
 		run_start_index  = i;
 		run_start_offset = regs[i].offset;
 		prev_offset      = run_start_offset;
@@ -2172,12 +2220,33 @@ uint32_t* KYTY_SYSV_ABI AgcCbSetUcRegistersDirect(CommandBuffer*                
 	}
 }
 
+uint32_t* KYTY_SYSV_ABI AgcCbSetShRegistersDirect(CommandBuffer*                 buf,
+                                                  const volatile ShaderRegister* regs,
+                                                  uint32_t                       num_regs) {
+	TrapShPairs(regs, num_regs, 3);
+	return set_registers_direct(buf, regs, num_regs, Pm4::IT_SET_SH_REG);
+}
+
+uint32_t* KYTY_SYSV_ABI AgcCbSetUcRegistersDirect(CommandBuffer*                 buf,
+                                                  const volatile ShaderRegister* regs,
+                                                  uint32_t                       num_regs) {
+	PRINT_NAME();
+
+	AgcTrace("\t regs     = 0x%016" PRIx64 "\n"
+	         "\t num_regs = %" PRIu32 "\n",
+	         reinterpret_cast<uint64_t>(regs), num_regs);
+
+	return set_registers_direct(buf, regs, num_regs, Pm4::IT_SET_UCONFIG_REG);
+}
+
 int KYTY_SYSV_ABI AgcDebugRaiseException(uint32_t exception_id) {
 	PRINT_NAME();
 
-	LOGF("\t exception_id = 0x%08" PRIx32 "\n", exception_id);
+	AgcTrace("\t exception_id = 0x%08" PRIx32 "\n", exception_id);
 
-	return OK;
+	// libSceAgc's driver raises a kernel debug exception for id 1 and returns an error either way (0x8a6d0003 after
+	// a raised one); no debugger here, so nothing is raised.
+	return static_cast<int>(0x8a6d0003u);
 }
 
 uint32_t* KYTY_SYSV_ABI AgcCbReleaseMem(CommandBuffer* buf, uint8_t action, uint16_t gcr_cntl,
@@ -2238,158 +2307,218 @@ uint32_t KYTY_SYSV_ABI AgcCbQueueEndOfPipeActionGetSize() {
 	return 32;
 }
 
-uint32_t* KYTY_SYSV_ABI AgcAcbResetQueue(CommandBuffer* buf, uint32_t op) {
-	PRINT_NAME();
+// libSceAgc's queue resets (2026-11-01, from its code): a start marker (SQ_THREAD_TRACE_USERDATA_2 0x342), each op bit's
+// block in a fixed order, an end marker. `idx` selects the state AgcInit set up for a version (the default context, SH
+// and UCONFIG register tables); bit 15 of op picks the current one. The marker carries 0xce000000 | op (bit 21: AgcInit
+// not called by the title; bit 22: a call from outside libSceAgc, never here) and the version.
+static uint32_t reset_marker(uint32_t op) {
+	return 0xce000000u | (AgcRegisterDefaultsVersion() == UINT32_MAX ? 1u << 21u : 0u) | (op & 0xffffu);
+}
 
-	AgcTrace("\t op    = 0x%08" PRIx32 "\n", op);
+// The SH and UCONFIG default tables of the version in use, as AgcInit builds them for the resets: {register, value}
+// pairs of the public and internal defaults, guest memory the GPU reads. The context table and the push/pop flag are
+// the context-state op's (context_state_memory). libSceAgc keeps the last 8 UCONFIG entries as a tail op bit 0x800
+// sets on its own; here they are the last 8 of the table in register order.
+struct ResetTables {
+	uint32_t* sh       = nullptr;
+	uint32_t  sh_count = 0;
+	uint32_t* uc       = nullptr;
+	uint32_t  uc_count = 0;
+	uint32_t  version  = UINT32_MAX;
+};
+static constexpr uint32_t RESET_TABLE_PAIRS = 0x400u;
+static constexpr uint32_t RESET_UC_TAIL     = 8u;
+static std::atomic<const uint32_t*> g_reset_tables {nullptr};
 
-	EXIT_NOT_IMPLEMENTED(buf == nullptr);
-	EXIT_NOT_IMPLEMENTED((op & ~0x1c2u) != 0);
+bool AgcIsResetTable(const void* table) {
+	// Op 0x800 points into the UCONFIG table (its last 8 pairs), so any address inside the block counts.
+	const auto* base = g_reset_tables.load(std::memory_order_acquire);
+	const auto* p    = static_cast<const uint32_t*>(table);
+	return base != nullptr && p >= base && p < base + 4u * RESET_TABLE_PAIRS;
+}
 
-	auto* cmd = buf->AllocateDW(2);
+static ResetTables* reset_tables() {
+	static std::mutex           mutex;
+	static ResetTables          t;
+	std::lock_guard<std::mutex> lock(mutex);
+	if (t.sh == nullptr) {
+		const uint64_t addr = LibKernel::Memory::AllocateRuntimeMemory(0, 16ull * RESET_TABLE_PAIRS, Common::VirtualMemory::Mode::ReadWrite,
+		                                                                "agc reset tables");
+		EXIT_NOT_IMPLEMENTED(addr == 0);
+		t.sh = reinterpret_cast<uint32_t*>(addr);
+		t.uc = t.sh + 2u * RESET_TABLE_PAIRS;
+		g_reset_tables.store(t.sh, std::memory_order_release);
+	}
+	const uint32_t ver = AgcRegisterDefaultsVersion();
+	if (t.version != ver) {
+		const auto defaults = AgcStartStateDefaults(ver);
+		EXIT_NOT_IMPLEMENTED(defaults.sh.size() > RESET_TABLE_PAIRS || defaults.uconfig.size() > RESET_TABLE_PAIRS);
+		for (size_t i = 0; i < defaults.sh.size(); i++) {
+			t.sh[2 * i]     = defaults.sh[i].first;
+			t.sh[2 * i + 1] = defaults.sh[i].second;
+		}
+		for (size_t i = 0; i < defaults.uconfig.size(); i++) {
+			t.uc[2 * i]     = defaults.uconfig[i].first;
+			t.uc[2 * i + 1] = defaults.uconfig[i].second;
+		}
+		t.sh_count = static_cast<uint32_t>(defaults.sh.size());
+		t.uc_count = static_cast<uint32_t>(defaults.uconfig.size());
+		t.version  = ver;
+	}
+	return &t;
+}
 
-	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
-
-	cmd[0] = KYTY_PM4(2, Pm4::IT_NOP, Pm4::R_DISPATCH_RESET);
-	cmd[1] = 0;
-
+static uint32_t* put_indirect(uint32_t* cmd, uint32_t op, const void* table, uint32_t count) {
+	const auto addr = reinterpret_cast<uint64_t>(table);
+	*cmd++          = KYTY_PM4(5, op, 0u);
+	*cmd++          = static_cast<uint32_t>(addr) & ~0x3u;
+	*cmd++          = static_cast<uint32_t>(addr >> 32u);
+	*cmd++          = 0x80000000u;
+	*cmd++          = count & 0x3fffu;
 	return cmd;
 }
 
-uint32_t* KYTY_SYSV_ABI AgcDcbResetQueue(CommandBuffer* buf, uint32_t op, uint32_t state) {
+uint32_t* KYTY_SYSV_ABI AgcAcbResetQueue(CommandBuffer* buf, uint32_t op, uint32_t idx) {
 	PRINT_NAME();
 
 	AgcTrace("\t op    = 0x%08" PRIx32 "\n"
-	         "\t state = 0x%08" PRIx32 "\n",
-	         op, state);
+	         "\t idx   = %" PRIu32 "\n",
+	         op, idx);
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
-	EXIT_NOT_IMPLEMENTED((op & ~0xfffu) != 0);
+	EXIT_NOT_IMPLEMENTED((op & ~0x81c2u) != 0);
 
-	auto* cmd = buf->AllocateDW(2);
+	// Start marker, CS_PARTIAL_FLUSH (0x80), the version's ACB setup blob (2; not built here), the caches (0x40, 0x100),
+	// end marker.
+	auto* start = buf->AllocateDW(4);
+	EXIT_NOT_IMPLEMENTED(start == nullptr);
+	start[0] = 0xc0027900u;
+	start[1] = 0x342u;
+	start[2] = reset_marker(op);
+	start[3] = AgcRegisterDefaultsVersion() == UINT32_MAX ? 0u : AgcRegisterDefaultsVersion();
+	if ((op & 0x80u) != 0) {
+		auto* cmd = buf->AllocateDW(2);
+		EXIT_NOT_IMPLEMENTED(cmd == nullptr);
+		cmd[0] = 0xc0004600u;
+		cmd[1] = 0x00000407u;
+	}
+	if ((op & 0x2u) != 0) {
+		static std::atomic<bool> told {false};
+		if (!told.exchange(true)) {
+			std::fprintf(stderr, "agc: AgcAcbResetQueue op 2 (the version's ACB setup blob) is left out\n");
+		}
+	}
+	if ((op & 0x140u) != 0) {
+		AgcAcbAcquireMem(buf, (op & 0x100u) != 0 ? 0xc3a1u : 0xc1u, nullptr, 0, 0);
+	}
+	auto* end = buf->AllocateDW(3);
+	EXIT_NOT_IMPLEMENTED(end == nullptr);
+	end[0] = 0xc0017900u;
+	end[1] = 0x342u;
+	end[2] = (reset_marker(op) & 0xcf600000u) | 0x800000u;
 
-	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
-
-	cmd[0] = KYTY_PM4(2, Pm4::IT_CLEAR_STATE, 0u);
-	cmd[1] = state & 0xfu;
-
-	return cmd;
+	return start;
 }
 
-uint32_t* KYTY_SYSV_ABI AgcDcbWaitUntilSafeForRendering(CommandBuffer* buf,
-                                                        uint32_t       video_out_handle,
-                                                        uint32_t       display_buffer_index) {
+uint32_t* KYTY_SYSV_ABI AgcDcbResetQueue(CommandBuffer* buf, uint32_t op, uint32_t idx) {
 	PRINT_NAME();
 
-	LOGF("\t video_out_handle     = %" PRIu32 "\n"
-	     "\t display_buffer_index = %" PRIu32 "\n",
-	     video_out_handle, display_buffer_index);
+	AgcTrace("\t op    = 0x%08" PRIx32 "\n"
+	         "\t idx   = %" PRIu32 "\n",
+	         op, idx);
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
+	EXIT_NOT_IMPLEMENTED((op & ~0x8fffu) != 0);
 
-	auto* cmd = buf->AllocateDW(7);
+	const ContextStateMemory* ctx = context_state_memory();
+	const ResetTables*        t   = reset_tables();
+	const uint32_t            uc  = (op & 0x804u) == 0x804u ? t->uc_count
+	                                : (op & 0x4u) != 0      ? t->uc_count - std::min(RESET_UC_TAIL, t->uc_count)
+	                                                        : std::min(RESET_UC_TAIL, t->uc_count);
+	const uint32_t* uc_table = (op & 0x804u) == 0x800u ? t->uc + 2u * (t->uc_count - uc) : t->uc;
+	const uint64_t  flags    = reinterpret_cast<uint64_t>(ctx->flags);
+	const uint32_t  marker   = reset_marker(op);
+	// Op 0x200 is PIXEL_PIPE_STAT_CONTROL (EVENT_WRITE 0x38, index 1) as libSceAgc writes it: 0x07fffc00 is the gfx10
+	// control word (COUNTER_ID 0, STRIDE 2, INSTANCE_EN_LO 0xffff for the 16 RBs), not an address, and the high dword
+	// INSTANCE_EN_HI 0. It is the exact packet the translator's preamble sends before every IB, and Kyty's CP ignores
+	// it. KYTY_AGC_RESET_PIXEL_STAT=0 leaves it out, as before.
+	static const bool pixel_stat = [] {
+		const char* v = std::getenv("KYTY_AGC_RESET_PIXEL_STAT");
+		return v == nullptr || v[0] != '0';
+	}();
+	const bool pixel_stat_op = (op & 0x200u) != 0 && pixel_stat;
 
-	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
-
-	cmd[0] = KYTY_PM4(7, Pm4::IT_NOP, Pm4::R_WAIT_FLIP_DONE);
-	cmd[1] = video_out_handle;
-	cmd[2] = display_buffer_index;
-	cmd[3] = 0;
-	cmd[4] = 0;
-	cmd[5] = 0;
-	cmd[6] = 0;
-
-	return cmd;
-}
-
-uint32_t* KYTY_SYSV_ABI AgcDcbSetWorkloadsActive(CommandBuffer* buf, uint32_t stream_id,
-                                                 const uint32_t* workload_ids,
-                                                 uint32_t        workload_count) {
-	PRINT_NAME();
-
-	LOGF("\t stream_id      = %" PRIu32 "\n"
-	     "\t workload_ids   = 0x%016" PRIx64 "\n"
-	     "\t workload_count = %" PRIu32 "\n",
-	     stream_id, reinterpret_cast<uint64_t>(workload_ids), workload_count);
-
-	if (buf == nullptr || workload_ids == nullptr || workload_count == 0 ||
-	    workload_count > WORKLOAD_ACTIVE_COUNT_MAX || stream_id < WORKLOAD_STREAM_MIN_ID ||
-	    stream_id > WORKLOAD_STREAM_MAX_ID) {
-		return nullptr;
+	const uint32_t size = 1u + 4u + ((op & 0x80u) != 0 ? 2u : 0u) + ((op & 0x100u) != 0 ? 2u : 0u) + ((op & 0x400u) != 0 ? 16u : 0u) +
+	                      ((op & 0x1u) != 0 ? 5u : 0u) + ((op & 0x2u) != 0 ? 5u : 0u) + ((op & 0x804u) != 0 ? 5u : 0u) +
+	                      ((op & 0x8u) != 0 ? 2u : 0u) + ((op & 0x10u) != 0 ? 8u : 0u) + ((op & 0x20u) != 0 ? 8u : 0u) +
+	                      ((op & 0x40u) != 0 ? 12u : 0u) + (pixel_stat_op ? 4u : 0u) + 3u;
+	auto* first = buf->AllocateDW(size);
+	EXIT_NOT_IMPLEMENTED(first == nullptr);
+	auto* cmd = first;
+	*cmd++    = 0xffff1000u; // AgcCbNop(buf, 1)
+	for (uint32_t v: {0xc0027904u, 0x342u, marker, AgcRegisterDefaultsVersion() == UINT32_MAX ? 0u : AgcRegisterDefaultsVersion()}) {
+		*cmd++ = v;
 	}
-
-	uint64_t workload_mask = 0;
-	for (uint32_t i = 0; i < workload_count; i++) {
-		const auto workload_id = workload_ids[i];
-		if (workload_id > WORKLOAD_ID_MAX) {
-			return nullptr;
-		}
-
-		const uint64_t workload_bit = 1ull << workload_id;
-		if ((workload_mask & workload_bit) != 0) {
-			return nullptr;
-		}
-		workload_mask |= workload_bit;
+	if ((op & 0x80u) != 0) { // CS_PARTIAL_FLUSH
+		*cmd++ = 0xc0004600u;
+		*cmd++ = 0x00000407u;
 	}
-
-	{
-		std::lock_guard lock(g_workload_stream_mutex);
-		if ((g_workload_stream_mask & (1u << stream_id)) == 0) {
-			return nullptr;
+	if ((op & 0x100u) != 0) { // VS_PARTIAL_FLUSH
+		*cmd++ = 0xc0004600u;
+		*cmd++ = 0x00000410u;
+	}
+	if ((op & 0x400u) != 0) { // a pushed context popped: COND_EXEC on the push flag, CLEAR_STATE 2, the flag back to {0, 1}
+		for (uint32_t v: {0xc0032200u, static_cast<uint32_t>(flags) & ~3u, static_cast<uint32_t>(flags >> 32u), 0u, 0x0000000bu, 0xc0001200u,
+		                  0x00000002u, 0xc0071e00u, 0x40000267u, static_cast<uint32_t>(flags), static_cast<uint32_t>(flags >> 32u), 0u, 1u,
+		                  0u, 0u, 6u}) {
+			*cmd++ = v;
 		}
 	}
-
-	auto* cmd = buf->AllocateDW(WORKLOAD_ACTIVE_PACKET_SIZE_DW);
-	if (cmd == nullptr) {
-		return nullptr;
+	if ((op & 0x1u) != 0) { // the default context
+		cmd = put_indirect(cmd, Pm4::IT_SET_CONTEXT_REG_INDIRECT, ctx->table, CONTEXT_STATE_TABLE_PAIRS);
 	}
-
-	cmd[0] = KYTY_PM4(WORKLOAD_ACTIVE_PACKET_SIZE_DW, Pm4::IT_NOP, Pm4::R_ZERO);
-	std::memset(cmd + 1, 0,
-	            static_cast<size_t>(WORKLOAD_ACTIVE_PACKET_SIZE_DW - 1) * sizeof(uint32_t));
-	cmd[1] = stream_id;
-	cmd[2] = static_cast<uint32_t>(workload_mask & 0xffffffffu);
-	cmd[3] = static_cast<uint32_t>((workload_mask >> 32u) & 0xffffffffu);
-
-	return cmd;
-}
-
-uint32_t* KYTY_SYSV_ABI AgcDcbSetWorkloadComplete(CommandBuffer* buf, uint32_t stream_id,
-                                                  uint32_t workload_id) {
-	PRINT_NAME();
-
-	LOGF("\t stream_id   = %" PRIu32 "\n"
-	     "\t workload_id = %" PRIu32 "\n",
-	     stream_id, workload_id);
-
-	if (buf == nullptr || stream_id < WORKLOAD_STREAM_MIN_ID ||
-	    stream_id > WORKLOAD_STREAM_MAX_ID || workload_id > WORKLOAD_ID_MAX) {
-		return nullptr;
+	if ((op & 0x2u) != 0) { // the default SH registers
+		cmd = put_indirect(cmd, Pm4::IT_SET_SH_REG_INDIRECT, t->sh, t->sh_count);
 	}
-
-	{
-		std::lock_guard lock(g_workload_stream_mutex);
-		if ((g_workload_stream_mask & (1u << stream_id)) == 0) {
-			return nullptr;
+	if ((op & 0x804u) != 0) { // the default UCONFIG registers (4: all but the tail, 0x800: the tail)
+		cmd = put_indirect(cmd, Pm4::IT_SET_UCONFIG_REG_INDIRECT, uc_table, uc);
+	}
+	if ((op & 0x8u) != 0) { // NUM_INSTANCES 1
+		*cmd++ = 0xc0002f00u;
+		*cmd++ = 0x00000001u;
+	}
+	if ((op & 0x10u) != 0) { // the index buffer: VGT_INDEX_TYPE 16-bit, INDEX_BASE 0, INDEX_BUFFER_SIZE 0xffffffff
+		for (uint32_t v: {0xc0017a00u, 0x20000243u, 0x00000480u, 0xc0012600u, 0u, 0u, 0xc0001300u, 0xffffffffu}) {
+			*cmd++ = v;
 		}
 	}
-
-	auto* cmd = buf->AllocateDW(WORKLOAD_COMPLETE_PACKET_SIZE_DW);
-	if (cmd == nullptr) {
-		return nullptr;
+	if ((op & 0x20u) != 0) { // the indirect-argument base (SET_BASE 1) to 0, compute then graphics
+		for (uint32_t v: {0xc0021102u, 1u, 0u, 0u, 0xc0021100u, 1u, 0u, 0u}) {
+			*cmd++ = v;
+		}
 	}
+	if ((op & 0x40u) != 0) { // caches: ACQUIRE_MEM, then the CB/DB meta flushes 0x2e and 0x2c
+		for (uint32_t v: {0xc0065800u, 0x86007fc0u, 0xfffffffeu, 0x000000ffu, 0x00000001u, 0u, 0x00000019u, 0x0000c3e1u, 0xc0004600u, 0x0000002eu,
+		                  0xc0004600u, 0x0000002cu}) {
+			*cmd++ = v;
+		}
+	}
+	if (pixel_stat_op) { // PIXEL_PIPE_STAT_CONTROL: all 16 RB instances, stride 2
+		for (uint32_t v: {0xc0024600u, 0x00000138u, 0x07fffc00u, 0u}) {
+			*cmd++ = v;
+		}
+	} else if ((op & 0x200u) != 0) {
+		static std::atomic<bool> told {false};
+		if (!told.exchange(true)) {
+			std::fprintf(stderr, "agc: AgcDcbResetQueue op 0x200 (PIXEL_PIPE_STAT_CONTROL) is left out (KYTY_AGC_RESET_PIXEL_STAT=0)\n");
+		}
+	}
+	*cmd++ = 0xc0017904u;
+	*cmd++ = 0x342u;
+	*cmd++ = (marker & 0xcf600000u) | 0x800000u;
+	EXIT_NOT_IMPLEMENTED(cmd != first + size);
 
-	const uint64_t workload_clear_mask = ~(1ull << workload_id);
-
-	cmd[0] = KYTY_PM4(WORKLOAD_COMPLETE_PACKET_SIZE_DW, Pm4::IT_NOP, Pm4::R_ZERO);
-	std::memset(cmd + 1, 0,
-	            static_cast<size_t>(WORKLOAD_COMPLETE_PACKET_SIZE_DW - 1) * sizeof(uint32_t));
-	cmd[1] = stream_id;
-	cmd[2] = workload_id;
-	cmd[3] = static_cast<uint32_t>(workload_clear_mask & 0xffffffffu);
-	cmd[4] = static_cast<uint32_t>((workload_clear_mask >> 32u) & 0xffffffffu);
-
-	return cmd;
+	return first;
 }
 
 uint32_t* KYTY_SYSV_ABI AgcDcbSetShRegisterDirect(CommandBuffer* buf, ShaderRegister reg) {
@@ -2407,6 +2536,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetShRegisterDirect(CommandBuffer* buf, ShaderRegi
 	cmd[0] = KYTY_PM4(3, Pm4::IT_SET_SH_REG, 0u);
 	cmd[1] = reg.offset & 0xffffu;
 	cmd[2] = reg.value;
+	TrapShPairs(&reg, 1, 4);
 
 	return cmd;
 }
@@ -2461,8 +2591,8 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetCxRegistersIndirect(CommandBuffer*             
 	PRINT_NAME();
 
 	AgcTrace("\t regs     = 0x%016" PRIx64 "\n"
-	     "\t num_regs = %" PRIu32 "\n",
-	     reinterpret_cast<uint64_t>(regs), num_regs);
+	         "\t num_regs = %" PRIu32 "\n",
+	         reinterpret_cast<uint64_t>(regs), num_regs);
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
@@ -2488,8 +2618,8 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetShRegistersIndirect(CommandBuffer*             
 	PRINT_NAME();
 
 	AgcTrace("\t regs     = 0x%016" PRIx64 "\n"
-	     "\t num_regs = %" PRIu32 "\n",
-	     reinterpret_cast<uint64_t>(regs), num_regs);
+	         "\t num_regs = %" PRIu32 "\n",
+	         reinterpret_cast<uint64_t>(regs), num_regs);
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
@@ -2499,6 +2629,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetShRegistersIndirect(CommandBuffer*             
 
 	auto vaddr = reinterpret_cast<uint64_t>(regs);
 
+	TrapShPairs(regs, num_regs, 2);
 	reg_indirect_write_packet(cmd, vaddr, num_regs, RegIndirectPacket::Sh);
 
 	return cmd;
@@ -2516,8 +2647,8 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetUcRegistersIndirect(CommandBuffer*             
 	PRINT_NAME();
 
 	AgcTrace("\t regs     = 0x%016" PRIx64 "\n"
-	     "\t num_regs = %" PRIu32 "\n",
-	     reinterpret_cast<uint64_t>(regs), num_regs);
+	         "\t num_regs = %" PRIu32 "\n",
+	         reinterpret_cast<uint64_t>(regs), num_regs);
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
@@ -2537,8 +2668,8 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetIndexSize(CommandBuffer* buf, uint8_t index_siz
 	PRINT_NAME();
 
 	AgcTrace("\t index_size   = 0x%" PRIx8 "\n"
-	     "\t cache_policy = 0x%" PRIx8 "\n",
-	     index_size, cache_policy);
+	         "\t cache_policy = 0x%" PRIx8 "\n",
+	         index_size, cache_policy);
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 	auto* cmd = buf->AllocateDW(3);
@@ -2665,11 +2796,12 @@ static uint32_t decode_draw_index_initiator(uint64_t modifier) {
 	return (static_cast<uint32_t>(modifier) >> 3u) & 0x20u;
 }
 
-static constexpr uint32_t AGC_INTERNAL_DATA_REGISTER            = 0x342u;
 static constexpr uint32_t AGC_MARKER_SET_TAG                    = 0xc0000000u; // debug markers (agc_marker_write)
 static constexpr uint32_t AGC_MARKER_PUSH_TAG                   = 0xc1000000u;
 static constexpr uint32_t AGC_MARKER_POP_TAG                    = 0xc2000000u;
 static constexpr uint32_t AGC_DRAW_INDIRECT_MULTI_BEGIN_TAG     = 0xc6000008u;
+static constexpr uint32_t AGC_DRAW_INDEX_INDIRECT_MULTI_BEGIN_TAG = 0xc6000005u;
+static constexpr uint32_t AGC_DRAW_INDEX_MULTI_INSTANCED_BEGIN_TAG = 0xc6000006u;
 static constexpr uint32_t AGC_DRAW_INDIRECT_MULTI_END_TAG       = 0xc6000000u;
 static constexpr uint32_t AGC_WAIT_USER_DATA_BEGIN_32_TAG       = 0xc8010000u;
 static constexpr uint32_t AGC_WAIT_USER_DATA_BEGIN_64_TAG       = 0xc8020000u;
@@ -2677,6 +2809,12 @@ static constexpr uint32_t AGC_WAIT_USER_DATA_END_TAG            = 0xc8000000u;
 static constexpr uint32_t AGC_MEM_SEMAPHORE_SIGNAL_BEGIN_TAG    = 0xc9010000u;
 static constexpr uint32_t AGC_MEM_SEMAPHORE_WAIT_BEGIN_TAG      = 0xc9020000u;
 static constexpr uint32_t AGC_MEM_SEMAPHORE_END_TAG             = 0xc9000000u;
+// libSceAgcDriver's markers (agc_write_marker), tag in the top byte: SetFlip (with a payload),
+// WaitUntilSafeForRendering (begin and end), SetWorkloadsActive (with a payload), SetWorkloadComplete.
+static constexpr uint32_t AGC_FLIP_TAG                          = 0xc7000000u;
+static constexpr uint32_t AGC_WAIT_UNTIL_SAFE_TAG               = 0xcb000000u;
+static constexpr uint32_t AGC_WORKLOADS_ACTIVE_TAG              = 0xcc000000u;
+static constexpr uint32_t AGC_WORKLOAD_COMPLETE_TAG             = 0xcd000000u;
 static constexpr uint32_t AGC_WAIT_USER_DATA_BEGIN_DW           = 4u;
 static constexpr uint32_t AGC_INTERNAL_DATA_PACKET_SIZE_DW      = 3u;
 
@@ -2686,8 +2824,45 @@ static thread_local bool g_agc_internal_data_in_acb = false;
 
 static void write_agc_internal_data_packet(uint32_t* cmd, uint32_t tag) {
 	cmd[0] = KYTY_PM4(AGC_INTERNAL_DATA_PACKET_SIZE_DW, Pm4::IT_SET_UCONFIG_REG, g_agc_internal_data_in_acb ? 0u : 1u);
-	cmd[1] = AGC_INTERNAL_DATA_REGISTER;
+	cmd[1] = Pm4::SQ_THREAD_TRACE_USERDATA_2;
 	cmd[2] = tag;
+}
+
+// The register libSceAgcDriver's markers write their payload to: SQ_THREAD_TRACE_USERDATA_3.
+static constexpr uint32_t AGC_INTERNAL_DATA_PAYLOAD_REGISTER = 0x343u;
+
+// The dwords agc_write_marker writes for a payload of payload_dw dwords.
+static constexpr uint32_t agc_marker_payload_size_dw(uint32_t payload_dw) {
+	return payload_dw == 0 ? AGC_INTERNAL_DATA_PACKET_SIZE_DW : payload_dw == 1 ? 4u : payload_dw + 7u;
+}
+
+// libSceAgcDriver's marker: one SET_UCONFIG_REG of SQ_THREAD_TRACE_USERDATA_2 (0x342) with the value;
+// with a payload the same packet also sets SQ_THREAD_TRACE_USERDATA_3 (0x343) to its first dword, and
+// the rest goes to 0x343 through a WRITE_DATA to the register (DST_SEL 0, WR_CONFIRM). The headers'
+// bit 2 is set in a DCB and clear in an ACB. Returns the dwords written.
+static uint32_t agc_write_marker(uint32_t* p, bool acb, uint32_t value, const uint32_t* payload, uint32_t dwords) {
+	const uint32_t r = acb ? 0u : 1u;
+	if (payload == nullptr || dwords == 0) {
+		p[0] = KYTY_PM4(AGC_INTERNAL_DATA_PACKET_SIZE_DW, Pm4::IT_SET_UCONFIG_REG, r);
+		p[1] = Pm4::SQ_THREAD_TRACE_USERDATA_2;
+		p[2] = value;
+		return AGC_INTERNAL_DATA_PACKET_SIZE_DW;
+	}
+	p[0] = KYTY_PM4(4, Pm4::IT_SET_UCONFIG_REG, r);
+	p[1] = Pm4::SQ_THREAD_TRACE_USERDATA_2;
+	p[2] = value;
+	p[3] = payload[0];
+	if (dwords == 1) {
+		return 4;
+	}
+	const uint32_t rest  = dwords - 1u;
+	auto*          write = p + 4;
+	write[0]             = KYTY_PM4(rest + 4u, Pm4::IT_WRITE_DATA, r);
+	write[1]             = 0x06010000u;
+	write[2]             = 0xc000u | AGC_INTERNAL_DATA_PAYLOAD_REGISTER;
+	write[3]             = 0;
+	std::memcpy(write + 4, payload + 1, static_cast<size_t>(rest) * sizeof(uint32_t));
+	return 8u + rest;
 }
 
 uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndex(CommandBuffer* buf, uint32_t index_count,
@@ -2695,9 +2870,9 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndex(CommandBuffer* buf, uint32_t index_count
 	PRINT_NAME();
 
 	AgcTrace("\t index_count = 0x%" PRIx32 "\n"
-	     "\t index_addr  = 0x%016" PRIx64 "\n"
-	     "\t modifier    = 0x%016" PRIx64 "\n",
-	     index_count, reinterpret_cast<uint64_t>(index_addr), modifier);
+	         "\t index_addr  = 0x%016" PRIx64 "\n"
+	         "\t modifier    = 0x%016" PRIx64 "\n",
+	         index_count, reinterpret_cast<uint64_t>(index_addr), modifier);
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 	EXIT_NOT_IMPLEMENTED(index_addr == nullptr);
@@ -2725,49 +2900,54 @@ uint32_t KYTY_SYSV_ABI AgcDcbDrawIndexGetSize() {
 	return 6u * 4u;
 }
 
-uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndexMultiInstanced(CommandBuffer* buf, uint32_t index_count,
-                                                      const volatile void* index_addr,
+// DRAW_INDEX_MULTI_INST (0x3A): instance_count draws of index_count indices from index_addr, each with VGT_OBJECT_ID
+// from the next dword of object_ids (instance_count dwords). The body is libSceAgc's: N, the table, MAX_SIZE
+// (index_count, at least 1), the index buffer, index_count, the initiator with UNROLLED_INST. libSceAgc checks none of
+// the arguments; the packet's first dword is the instance count, not an index count.
+uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndexMultiInstanced(CommandBuffer* buf, uint32_t instance_count,
                                                       const volatile void* object_ids,
-                                                      uint32_t instance_count, uint64_t modifier) {
+                                                      const volatile void* index_addr,
+                                                      uint32_t index_count, uint64_t modifier) {
 	PRINT_NAME();
 
-	AgcTrace("\t index_count    = 0x%" PRIx32 "\n"
-	     "\t index_addr     = 0x%016" PRIx64 "\n"
-	     "\t instance_count = 0x%" PRIx32 "\n"
-	     "\t object_ids     = 0x%016" PRIx64 "\n"
-	     "\t modifier       = 0x%016" PRIx64 "\n",
-	     index_count, reinterpret_cast<uint64_t>(index_addr), instance_count,
-	     reinterpret_cast<uint64_t>(object_ids), modifier);
+	AgcTrace("\t instance_count = 0x%" PRIx32 "\n"
+	         "\t object_ids     = 0x%016" PRIx64 "\n"
+	         "\t index_addr     = 0x%016" PRIx64 "\n"
+	         "\t index_count    = 0x%" PRIx32 "\n"
+	         "\t modifier       = 0x%016" PRIx64 "\n",
+	         instance_count, reinterpret_cast<uint64_t>(object_ids),
+	         reinterpret_cast<uint64_t>(index_addr), index_count, modifier);
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
-	EXIT_NOT_IMPLEMENTED(index_addr == nullptr);
-	EXIT_NOT_IMPLEMENTED(object_ids == nullptr);
-	EXIT_NOT_IMPLEMENTED((reinterpret_cast<uint64_t>(index_addr) & 1u) != 0);
 
-	auto* cmd = buf->AllocateDW(9);
+	// libSceAgc brackets the packet with internal-data tags (0xc6000006 ... 0xc6000000).
+	auto* start = buf->AllocateDW(AGC_INTERNAL_DATA_PACKET_SIZE_DW + 9u + AGC_INTERNAL_DATA_PACKET_SIZE_DW);
 
-	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
+	EXIT_NOT_IMPLEMENTED(start == nullptr);
+	write_agc_internal_data_packet(start, AGC_DRAW_INDEX_MULTI_INSTANCED_BEGIN_TAG);
+	auto* cmd = start + AGC_INTERNAL_DATA_PACKET_SIZE_DW;
+	write_agc_internal_data_packet(cmd + 9u, AGC_DRAW_INDIRECT_MULTI_END_TAG);
 
-	auto index_vaddr  = reinterpret_cast<uint64_t>(index_addr);
 	auto object_vaddr = reinterpret_cast<uint64_t>(object_ids);
+	auto index_vaddr  = reinterpret_cast<uint64_t>(index_addr);
 
-	cmd[0] = KYTY_PM4(9, Pm4::IT_DISPATCH_DRAW_PREAMBLE, 0u);
-	cmd[1] = index_count;
-	cmd[2] = static_cast<uint32_t>(index_vaddr & 0xffffffffu);
-	cmd[3] = static_cast<uint32_t>((index_vaddr >> 32u) & 0xffffffffu);
-	cmd[4] = (instance_count == 0 ? 1u : instance_count);
-	cmd[5] = static_cast<uint32_t>(object_vaddr & 0xffffffffu);
-	cmd[6] = static_cast<uint32_t>((object_vaddr >> 32u) & 0xffffffffu);
-	cmd[7] = instance_count;
-	cmd[8] = decode_draw_index_initiator(modifier) | 0x80u;
+	cmd[0] = KYTY_PM4(9, Pm4::IT_DRAW_INDEX_MULTI_INST, 0u);
+	cmd[1] = instance_count;
+	cmd[2] = static_cast<uint32_t>(object_vaddr & 0xffffffffu);
+	cmd[3] = static_cast<uint32_t>((object_vaddr >> 32u) & 0xffffffffu);
+	cmd[4] = (index_count == 0 ? 1u : index_count);
+	cmd[5] = static_cast<uint32_t>(index_vaddr & 0xffffffffu);
+	cmd[6] = static_cast<uint32_t>((index_vaddr >> 32u) & 0xffffffffu);
+	cmd[7] = index_count;
+	cmd[8] = decode_draw_index_initiator(modifier) | 0x80u; // UNROLLED_INST
 
-	return cmd;
+	return start;
 }
 
 uint32_t KYTY_SYSV_ABI AgcDcbDrawIndexMultiInstancedGetSize() {
 	PRINT_NAME();
 
-	return 9u * 4u;
+	return (AGC_INTERNAL_DATA_PACKET_SIZE_DW + 9u + AGC_INTERNAL_DATA_PACKET_SIZE_DW) * 4u;
 }
 
 int KYTY_SYSV_ABI AgcJumpPatchSetTarget_0300(uint32_t* cmd, uint64_t arg1,
@@ -2775,14 +2955,14 @@ int KYTY_SYSV_ABI AgcJumpPatchSetTarget_0300(uint32_t* cmd, uint64_t arg1,
                                        uint64_t arg4, uint64_t arg5) {
 	PRINT_NAME();
 
-	LOGF("\t cmd            = 0x%016" PRIx64 "\n"
-	     "\t arg1           = 0x%016" PRIx64 "\n"
-	     "\t target         = 0x%016" PRIx64 "\n"
-	     "\t size_in_dwords = %" PRIu32 "\n"
-	     "\t arg4           = 0x%016" PRIx64 "\n"
-	     "\t arg5           = 0x%016" PRIx64 "\n",
-	     reinterpret_cast<uint64_t>(cmd), arg1, reinterpret_cast<uint64_t>(target), size_in_dwords,
-	     arg4, arg5);
+	AgcTrace("\t cmd            = 0x%016" PRIx64 "\n"
+	         "\t arg1           = 0x%016" PRIx64 "\n"
+	         "\t target         = 0x%016" PRIx64 "\n"
+	         "\t size_in_dwords = %" PRIu32 "\n"
+	         "\t arg4           = 0x%016" PRIx64 "\n"
+	         "\t arg5           = 0x%016" PRIx64 "\n",
+	         reinterpret_cast<uint64_t>(cmd), arg1, reinterpret_cast<uint64_t>(target),
+	         size_in_dwords, arg4, arg5);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2806,8 +2986,8 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndexAuto(CommandBuffer* buf, uint32_t index_c
 	PRINT_NAME();
 
 	AgcTrace("\t index_count = 0x%" PRIx32 "\n"
-	     "\t modifier    = 0x%016" PRIx64 "\n",
-	     index_count, modifier);
+	         "\t modifier    = 0x%016" PRIx64 "\n",
+	         index_count, modifier);
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
@@ -2833,9 +3013,9 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndexOffset(CommandBuffer* buf, uint32_t index
 	PRINT_NAME();
 
 	AgcTrace("\t index_offset = 0x%" PRIx32 "\n"
-	     "\t index_count  = 0x%" PRIx32 "\n"
-	     "\t modifier     = 0x%016" PRIx64 "\n",
-	     index_offset, index_count, modifier);
+	         "\t index_count  = 0x%" PRIx32 "\n"
+	         "\t modifier     = 0x%016" PRIx64 "\n",
+	         index_offset, index_count, modifier);
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
@@ -2887,8 +3067,8 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndexIndirect(CommandBuffer* buf, uint32_t dat
 	PRINT_NAME();
 
 	AgcTrace("\t data_offset = 0x%" PRIx32 "\n"
-	     "\t modifier    = 0x%016" PRIx64 "\n",
-	     data_offset_in_bytes, modifier);
+	         "\t modifier    = 0x%016" PRIx64 "\n",
+	         data_offset_in_bytes, modifier);
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
@@ -2914,8 +3094,8 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndirect(CommandBuffer* buf, uint32_t data_off
 	PRINT_NAME();
 
 	AgcTrace("\t data_offset = 0x%" PRIx32 "\n"
-	     "\t modifier    = 0x%016" PRIx64 "\n",
-	     data_offset_in_bytes, modifier);
+	         "\t modifier    = 0x%016" PRIx64 "\n",
+	         data_offset_in_bytes, modifier);
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
@@ -2943,13 +3123,13 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndirectMulti(CommandBuffer*       buf,
 	PRINT_NAME();
 
 	AgcTrace("\t data_offset        = 0x%" PRIx32 "\n"
-	     "\t count_indirect     = 0x%" PRIx32 "\n"
-	     "\t max_count_or_count = 0x%" PRIx32 "\n"
-	     "\t count_addr         = 0x%016" PRIx64 "\n"
-	     "\t stride_in_bytes    = 0x%" PRIx32 "\n"
-	     "\t modifier           = 0x%016" PRIx64 "\n",
-	     data_offset_in_bytes, count_indirect, max_count_or_count,
-	     reinterpret_cast<uint64_t>(count_addr), stride_in_bytes, modifier);
+	         "\t count_indirect     = 0x%" PRIx32 "\n"
+	         "\t max_count_or_count = 0x%" PRIx32 "\n"
+	         "\t count_addr         = 0x%016" PRIx64 "\n"
+	         "\t stride_in_bytes    = 0x%" PRIx32 "\n"
+	         "\t modifier           = 0x%016" PRIx64 "\n",
+	         data_offset_in_bytes, count_indirect, max_count_or_count,
+	         reinterpret_cast<uint64_t>(count_addr), stride_in_bytes, modifier);
 
 	if (buf == nullptr) {
 		return nullptr;
@@ -3004,18 +3184,23 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndexIndirectMulti(CommandBuffer*       buf,
 	PRINT_NAME();
 
 	AgcTrace("\t data_offset        = 0x%" PRIx32 "\n"
-	     "\t count_indirect     = 0x%" PRIx32 "\n"
-	     "\t max_count_or_count = 0x%" PRIx32 "\n"
-	     "\t count_addr         = 0x%016" PRIx64 "\n"
-	     "\t stride_in_bytes    = 0x%" PRIx32 "\n"
-	     "\t modifier           = 0x%016" PRIx64 "\n",
-	     data_offset_in_bytes, count_indirect, max_count_or_count,
-	     reinterpret_cast<uint64_t>(count_addr), stride_in_bytes, modifier);
+	         "\t count_indirect     = 0x%" PRIx32 "\n"
+	         "\t max_count_or_count = 0x%" PRIx32 "\n"
+	         "\t count_addr         = 0x%016" PRIx64 "\n"
+	         "\t stride_in_bytes    = 0x%" PRIx32 "\n"
+	         "\t modifier           = 0x%016" PRIx64 "\n",
+	         data_offset_in_bytes, count_indirect, max_count_or_count,
+	         reinterpret_cast<uint64_t>(count_addr), stride_in_bytes, modifier);
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 	EXIT_NOT_IMPLEMENTED((count_indirect & ~1u) != 0);
 
-	auto* cmd = buf->AllocateDW(10);
+	// libSceAgc brackets the packet with internal-data tags (0xc6000005 ... 0xc6000000).
+	auto* start = buf->AllocateDW(AGC_INTERNAL_DATA_PACKET_SIZE_DW + 10u + AGC_INTERNAL_DATA_PACKET_SIZE_DW);
+	EXIT_NOT_IMPLEMENTED(start == nullptr);
+	write_agc_internal_data_packet(start, AGC_DRAW_INDEX_INDIRECT_MULTI_BEGIN_TAG);
+	auto* cmd = start + AGC_INTERNAL_DATA_PACKET_SIZE_DW;
+	write_agc_internal_data_packet(cmd + 10u, AGC_DRAW_INDIRECT_MULTI_END_TAG);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -3044,7 +3229,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndexIndirectMulti(CommandBuffer*       buf,
 	cmd[8] = stride_in_bytes;
 	cmd[9] = decode_draw_index_initiator(modifier);
 
-	return cmd;
+	return start;
 }
 
 uint32_t KYTY_SYSV_ABI AgcDcbDrawIndirectGetSize() {
@@ -3107,6 +3292,8 @@ uint32_t* KYTY_SYSV_ABI AgcDcbEventWrite(CommandBuffer* buf, uint8_t event_type,
 			const char* e = std::getenv("KYTY_NATIVE_GPU_ZPASS_DUMP");
 			return e != nullptr && e[0] == '1';
 		}();
+		// For PIXEL_PIPE_STAT_CONTROL (0x38) the "address" is the control word (COUNTER_ID, STRIDE, INSTANCE_EN), which
+		// libSceAgc masks the same way.
 		const uint8_t type = event_type == 0x39u && zpass_dump && Libs::Graphics::NativeGpu::PrimaryRendering() ? 0x15u : event_type;
 		cmd[1] = 0x100u | type;
 		cmd[2] = static_cast<uint32_t>(addr) & 0xfffffff8u;
@@ -3174,6 +3361,24 @@ uint32_t* KYTY_SYSV_ABI AgcDcbAcquireMem(CommandBuffer* buf, uint8_t engine, uin
 	if ((packet_gcr_cntl & 0xc000u) == 0x4000u) {
 		packet_gcr_cntl |= 0x8000u;
 	}
+	// A DB action (cb_db_op bit 26), as libSceAgc writes it: DB_DEST_BASE_ENA, the whole address range, the GL1 and
+	// GL2 actions on all of it instead of a range, and GLI_INV 2 (range) as 1 (all). Only with KYTY_AGC_DB_ACTION=1:
+	// Demon's Souls hung its first frame in load mode with this form (not without CP shadowing); not yet understood.
+	static const bool db_action = [] {
+		const char* v = std::getenv("KYTY_AGC_DB_ACTION");
+		return v != nullptr && v[0] == '1';
+	}();
+	if ((cb_db_op & (1u << 26u)) != 0 && db_action) {
+		cmd[1] |= 0x4000u;
+		cmd[2] = 0xfffffffeu;
+		cmd[3] = 0xffu;
+		cmd[4] = 1u;
+		cmd[5] = 0u;
+		packet_gcr_cntl &= ~((1u << 3u) | (1u << 12u));
+		if ((packet_gcr_cntl & 0x3u) == 0x2u) {
+			packet_gcr_cntl = (packet_gcr_cntl & ~0x3u) | 0x1u;
+		}
+	}
 	cmd[7] = packet_gcr_cntl & 0x7ffffu;
 
 	return cmd;
@@ -3201,9 +3406,9 @@ uint32_t* KYTY_SYSV_ABI AgcDcbCondExec(CommandBuffer* buf, const volatile uint32
                                        uint32_t num_dwords) {
 	PRINT_NAME();
 
-	LOGF("\t address    = 0x%016" PRIx64 "\n"
-	     "\t num_dwords = %" PRIu32 "\n",
-	     reinterpret_cast<uint64_t>(address), num_dwords);
+	AgcTrace("\t address    = 0x%016" PRIx64 "\n"
+	         "\t num_dwords = %" PRIu32 "\n",
+	         reinterpret_cast<uint64_t>(address), num_dwords);
 
 	if (buf == nullptr || address == nullptr) {
 		LOGF_COLOR(Log::Color::Red, "\t invalid arguments\n");
@@ -3242,9 +3447,24 @@ uint32_t KYTY_SYSV_ABI AgcDcbCondExecGetSize() {
 	return 20;
 }
 
+// libSceAgc checks nothing here (the DCB form does): the packet is written with the address and count masked, so the
+// guarded dwords stay guarded whatever the arguments.
 uint32_t* KYTY_SYSV_ABI AgcAcbCondExec(CommandBuffer* buf, const volatile uint32_t* address,
                                        uint32_t num_dwords) {
-	return AgcDcbCondExec(buf, address, num_dwords);
+	if (buf == nullptr) {
+		return nullptr;
+	}
+	auto* cmd = buf->AllocateDW(5);
+	if (cmd == nullptr) {
+		return nullptr;
+	}
+	const auto addr = reinterpret_cast<uint64_t>(address);
+	cmd[0]          = 0xc0032200u;
+	cmd[1]          = static_cast<uint32_t>(addr) & ~0x3u;
+	cmd[2]          = static_cast<uint32_t>(addr >> 32u);
+	cmd[3]          = 0;
+	cmd[4]          = num_dwords & 0x3fffu;
+	return cmd;
 }
 
 uint32_t KYTY_SYSV_ABI AgcAcbCondExecGetSize() {
@@ -3295,8 +3515,8 @@ uint32_t* KYTY_SYSV_ABI AgcAcbWaitRegMem(CommandBuffer* buf, uint8_t size, uint8
 	return cmd;
 }
 
-uint32_t* KYTY_SYSV_ABI AgcAcbMemSemaphore(CommandBuffer* buf, const volatile void* address,
-                                           uint8_t mailbox, uint8_t signal_type, uint8_t op) {
+static uint32_t* agc_mem_semaphore(CommandBuffer* buf, const volatile void* address, uint8_t mailbox,
+                                   uint8_t signal_type, uint8_t op, bool acb) {
 	EXIT_NOT_IMPLEMENTED(op != 6u && op != 7u);
 
 	auto* cmd =
@@ -3307,8 +3527,9 @@ uint32_t* KYTY_SYSV_ABI AgcAcbMemSemaphore(CommandBuffer* buf, const volatile vo
 
 	const auto address_value = reinterpret_cast<uint64_t>(address);
 	const bool signal        = (op == 6u);
-	cmd[0] = KYTY_PM4(AGC_WAIT_USER_DATA_BEGIN_DW, Pm4::IT_SET_UCONFIG_REG, 1u);
-	cmd[1] = AGC_INTERNAL_DATA_REGISTER;
+	// The markers' header bit 2: set in a DCB, clear in an ACB, as libSceAgc writes them.
+	cmd[0] = KYTY_PM4(AGC_WAIT_USER_DATA_BEGIN_DW, Pm4::IT_SET_UCONFIG_REG, acb ? 0u : 1u);
+	cmd[1] = Pm4::SQ_THREAD_TRACE_USERDATA_2;
 	cmd[2] = (signal ? AGC_MEM_SEMAPHORE_SIGNAL_BEGIN_TAG : AGC_MEM_SEMAPHORE_WAIT_BEGIN_TAG) |
 	         static_cast<uint32_t>((address_value >> 32u) & 0xffffu);
 	cmd[3] = static_cast<uint32_t>(address_value);
@@ -3325,10 +3546,23 @@ uint32_t* KYTY_SYSV_ABI AgcAcbMemSemaphore(CommandBuffer* buf, const volatile vo
 	semaphore[3] = (static_cast<uint32_t>(op) << 29u) | ((signal_type & 0x1u) << 20u) |
 	               ((mailbox & 0x1u) << 16u);
 	if (!signal) {
+		const bool was_acb         = g_agc_internal_data_in_acb;
+		g_agc_internal_data_in_acb = acb;
 		write_agc_internal_data_packet(semaphore + 4, AGC_MEM_SEMAPHORE_END_TAG);
+		g_agc_internal_data_in_acb = was_acb;
 	}
 
 	return cmd;
+}
+
+uint32_t* KYTY_SYSV_ABI AgcAcbMemSemaphore(CommandBuffer* buf, const volatile void* address,
+                                           uint8_t mailbox, uint8_t signal_type, uint8_t op) {
+	return agc_mem_semaphore(buf, address, mailbox, signal_type, op, true);
+}
+
+uint32_t* KYTY_SYSV_ABI AgcDcbMemSemaphore(CommandBuffer* buf, const volatile void* address,
+                                           uint8_t mailbox, uint8_t signal_type, uint8_t op) {
+	return agc_mem_semaphore(buf, address, mailbox, signal_type, op, false);
 }
 
 uint64_t KYTY_SYSV_ABI AgcAcbWaitOnAddressGetSize(uint8_t size) {
@@ -3491,16 +3725,16 @@ uint32_t* KYTY_SYSV_ABI AgcDcbCopyData(CommandBuffer* buf, uint8_t dst, uint8_t 
                                        uint8_t write_confirm) {
 	PRINT_NAME();
 
-	LOGF("\t dst                      = 0x%02" PRIx8 "\n"
-	     "\t dst_cache_policy         = 0x%02" PRIx8 "\n"
-	     "\t dst_address              = 0x%016" PRIx64 "\n"
-	     "\t src                      = 0x%02" PRIx8 "\n"
-	     "\t src_cache_policy         = 0x%02" PRIx8 "\n"
-	     "\t src_address_or_immediate = 0x%016" PRIx64 "\n"
-	     "\t item_size                = 0x%02" PRIx8 "\n"
-	     "\t write_confirm            = 0x%02" PRIx8 "\n",
-	     dst, dst_cache_policy, dst_address, src, src_cache_policy, src_address_or_immediate,
-	     item_size, write_confirm);
+	AgcTrace("\t dst                      = 0x%02" PRIx8 "\n"
+	         "\t dst_cache_policy         = 0x%02" PRIx8 "\n"
+	         "\t dst_address              = 0x%016" PRIx64 "\n"
+	         "\t src                      = 0x%02" PRIx8 "\n"
+	         "\t src_cache_policy         = 0x%02" PRIx8 "\n"
+	         "\t src_address_or_immediate = 0x%016" PRIx64 "\n"
+	         "\t item_size                = 0x%02" PRIx8 "\n"
+	         "\t write_confirm            = 0x%02" PRIx8 "\n",
+	         dst, dst_cache_policy, dst_address, src, src_cache_policy, src_address_or_immediate,
+	         item_size, write_confirm);
 
 	if (buf == nullptr) {
 		return nullptr;
@@ -3583,11 +3817,11 @@ uint32_t* KYTY_SYSV_ABI AgcDcbJump(CommandBuffer* buf, uint8_t mode, uint8_t cac
                                    const uint32_t* target, uint32_t size_in_dwords) {
 	PRINT_NAME();
 
-	LOGF("\t mode           = 0x%02" PRIx8 "\n"
-	     "\t cache_policy   = 0x%02" PRIx8 "\n"
-	     "\t target         = 0x%016" PRIx64 "\n"
-	     "\t size_in_dwords = %" PRIu32 "\n",
-	     mode, cache_policy, reinterpret_cast<uint64_t>(target), size_in_dwords);
+	AgcTrace("\t mode           = 0x%02" PRIx8 "\n"
+	         "\t cache_policy   = 0x%02" PRIx8 "\n"
+	         "\t target         = 0x%016" PRIx64 "\n"
+	         "\t size_in_dwords = %" PRIu32 "\n",
+	         mode, cache_policy, reinterpret_cast<uint64_t>(target), size_in_dwords);
 
 	if (buf == nullptr) {
 		return nullptr;
@@ -3625,7 +3859,7 @@ uint32_t KYTY_SYSV_ABI AgcDcbRewindGetSize() {
 uint32_t* KYTY_SYSV_ABI AgcDcbRewind(CommandBuffer* buf, uint32_t initial_state) {
 	PRINT_NAME();
 
-	LOGF("\t initial_state = 0x%08" PRIx32 "\n", initial_state);
+	AgcTrace("\t initial_state = 0x%08" PRIx32 "\n", initial_state);
 
 	if (buf == nullptr) {
 		return nullptr;
@@ -3648,12 +3882,12 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetPredication(CommandBuffer* buf, uint8_t conditi
                                              uint32_t count_in_dwords) {
 	PRINT_NAME();
 
-	LOGF("\t condition       = 0x%02" PRIx8 "\n"
-	     "\t op              = 0x%02" PRIx8 "\n"
-	     "\t wait_op         = 0x%02" PRIx8 "\n"
-	     "\t address         = 0x%016" PRIx64 "\n"
-	     "\t count_in_dwords = %" PRIu32 "\n",
-	     condition, op, wait_op, reinterpret_cast<uint64_t>(address), count_in_dwords);
+	AgcTrace("\t condition       = 0x%02" PRIx8 "\n"
+	         "\t op              = 0x%02" PRIx8 "\n"
+	         "\t wait_op         = 0x%02" PRIx8 "\n"
+	         "\t address         = 0x%016" PRIx64 "\n"
+	         "\t count_in_dwords = %" PRIu32 "\n",
+	         condition, op, wait_op, reinterpret_cast<uint64_t>(address), count_in_dwords);
 
 	if (buf == nullptr) {
 		return nullptr;
@@ -3683,12 +3917,11 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetIndexSize_0600(CommandBuffer* buf, uint32_t arg
                                              uint32_t arg3) {
 	PRINT_NAME();
 
-	LOGF("\t argc = 4\n"
-	     "\t arg0 = 0x%016" PRIx64 "\n"
-	     "\t arg1 = 0x%08" PRIx32 "\n"
-	     "\t arg2 = 0x%08" PRIx32 "\n"
-	     "\t arg3 = 0x%08" PRIx32 "\n",
-	     reinterpret_cast<uint64_t>(buf), arg1, arg2, arg3);
+	AgcTrace("\t arg0 = 0x%016" PRIx64 "\n"
+	         "\t arg1 = 0x%08" PRIx32 "\n"
+	         "\t arg2 = 0x%08" PRIx32 "\n"
+	         "\t arg3 = 0x%08" PRIx32 "\n",
+	         reinterpret_cast<uint64_t>(buf), arg1, arg2, arg3);
 
 	if (buf == nullptr) {
 		return nullptr;
@@ -3748,13 +3981,13 @@ uint32_t KYTY_SYSV_ABI AgcGetPacketSize(uint32_t* packet) {
 int KYTY_SYSV_ABI AgcSetPacketPredication(uint32_t* packet, uint32_t predication) {
 	PRINT_NAME();
 
-	LOGF("\t packet      = 0x%016" PRIx64 "\n"
-	     "\t predication = 0x%08" PRIx32 "\n",
-	     reinterpret_cast<uint64_t>(packet), predication);
+	AgcTrace("\t packet      = 0x%016" PRIx64 "\n"
+	         "\t predication = 0x%08" PRIx32 "\n",
+	         reinterpret_cast<uint64_t>(packet), predication);
 
-	LOGF("\t packet0     = 0x%08" PRIx32 ", op = 0x%02" PRIx32 ", r = 0x%02" PRIx32
-	     ", len = %" PRIu32 "\n",
-	     packet[0], (packet[0] >> 8u) & 0xffu, KYTY_PM4_R(packet[0]), AgcGetPacketSize(packet));
+	AgcTrace("\t packet0     = 0x%08" PRIx32 ", op = 0x%02" PRIx32 ", r = 0x%02" PRIx32
+	         ", len = %" PRIu32 "\n",
+	         packet[0], (packet[0] >> 8u) & 0xffu, KYTY_PM4_R(packet[0]), AgcGetPacketSize(packet));
 
 	packet[0] = (packet[0] & ~1u) | (static_cast<uint8_t>(predication) == 1 ? 1u : 0u);
 
@@ -3773,10 +4006,10 @@ int KYTY_SYSV_ABI AgcSetRangePredication(uint32_t* start, const volatile uint32_
                                          uint32_t predication) {
 	PRINT_NAME();
 
-	LOGF("\t start       = 0x%016" PRIx64 "\n"
-	     "\t end         = 0x%016" PRIx64 "\n"
-	     "\t predication = 0x%08" PRIx32 "\n",
-	     reinterpret_cast<uint64_t>(start), reinterpret_cast<uint64_t>(end), predication);
+	AgcTrace("\t start       = 0x%016" PRIx64 "\n"
+	         "\t end         = 0x%016" PRIx64 "\n"
+	         "\t predication = 0x%08" PRIx32 "\n",
+	         reinterpret_cast<uint64_t>(start), reinterpret_cast<uint64_t>(end), predication);
 
 	auto* packet    = start;
 	auto* range_end = const_cast<uint32_t*>(reinterpret_cast<const volatile uint32_t*>(end));
@@ -3811,9 +4044,9 @@ int KYTY_SYSV_ABI AgcRewindPatchSetRewindState(uint32_t* cmd, uint8_t state) {
 int KYTY_SYSV_ABI AgcCondExecPatchSetEnd(uint32_t* cmd, const volatile uint32_t* buffer) {
 	PRINT_NAME();
 
-	LOGF("\t cmd    = 0x%016" PRIx64 "\n"
-	     "\t buffer = 0x%016" PRIx64 "\n",
-	     reinterpret_cast<uint64_t>(cmd), reinterpret_cast<uint64_t>(buffer));
+	AgcTrace("\t cmd    = 0x%016" PRIx64 "\n"
+	         "\t buffer = 0x%016" PRIx64 "\n",
+	         reinterpret_cast<uint64_t>(cmd), reinterpret_cast<uint64_t>(buffer));
 
 	if (cmd == nullptr || buffer == nullptr) {
 		return GRAPHICS5_ERROR_INVALID_PACKET;
@@ -3870,14 +4103,14 @@ uint32_t* KYTY_SYSV_ABI AgcDcbWriteData(CommandBuffer* buf, uint8_t dst, uint8_t
 	PRINT_NAME();
 
 	AgcTrace("\t dst               = 0x%02" PRIx8 "\n"
-	     "\t cache_policy      = 0x%02" PRIx8 "\n"
-	     "\t address_or_offset = 0x%016" PRIx64 "\n"
-	     "\t data              = 0x%016" PRIx64 "\n"
-	     "\t num_dwords        = %" PRIu32 "\n"
-	     "\t increment         = 0x%02" PRIx8 "\n"
-	     "\t write_confirm     = 0x%02" PRIx8 "\n",
-	     dst, cache_policy, address_or_offset, reinterpret_cast<uint64_t>(data), num_dwords,
-	     increment, write_confirm);
+	         "\t cache_policy      = 0x%02" PRIx8 "\n"
+	         "\t address_or_offset = 0x%016" PRIx64 "\n"
+	         "\t data              = 0x%016" PRIx64 "\n"
+	         "\t num_dwords        = %" PRIu32 "\n"
+	         "\t increment         = 0x%02" PRIx8 "\n"
+	         "\t write_confirm     = 0x%02" PRIx8 "\n",
+	         dst, cache_policy, address_or_offset, reinterpret_cast<uint64_t>(data), num_dwords,
+	         increment, write_confirm);
 
 	if (buf == nullptr || data == nullptr) {
 		LOGF_COLOR(Log::Color::Red, "\t invalid arguments\n");
@@ -3914,7 +4147,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbWriteData(CommandBuffer* buf, uint8_t dst, uint8_t
 uint32_t KYTY_SYSV_ABI AgcDcbWriteDataGetSize(uint32_t num_dwords) {
 	PRINT_NAME();
 
-	LOGF("\t num_dwords = %" PRIu32 "\n", num_dwords);
+	AgcTrace("\t num_dwords = %" PRIu32 "\n", num_dwords);
 
 	return 4u * num_dwords + 16u;
 }
@@ -3926,15 +4159,15 @@ uint32_t* KYTY_SYSV_ABI AgcDcbGetLodStats(CommandBuffer* buf, uint8_t cache_poli
                                           uint32_t reporting_interval_in_100k_clocks) {
 	PRINT_NAME();
 
-	LOGF("\t cache_policy                      = 0x%02" PRIx8 "\n"
-	     "\t buffer                            = 0x%016" PRIx64 "\n"
-	     "\t buffer_size_in_bytes              = %" PRIu32 "\n"
-	     "\t reset_count                       = %" PRIu32 "\n"
-	     "\t force_reset                       = 0x%02" PRIx8 "\n"
-	     "\t report_and_reset                  = 0x%02" PRIx8 "\n"
-	     "\t reporting_interval_in_100k_clocks = %" PRIu32 "\n",
-	     cache_policy, reinterpret_cast<uint64_t>(buffer), buffer_size_in_bytes, reset_count,
-	     force_reset, report_and_reset, reporting_interval_in_100k_clocks);
+	AgcTrace("\t cache_policy                      = 0x%02" PRIx8 "\n"
+	         "\t buffer                            = 0x%016" PRIx64 "\n"
+	         "\t buffer_size_in_bytes              = %" PRIu32 "\n"
+	         "\t reset_count                       = %" PRIu32 "\n"
+	         "\t force_reset                       = 0x%02" PRIx8 "\n"
+	         "\t report_and_reset                  = 0x%02" PRIx8 "\n"
+	         "\t reporting_interval_in_100k_clocks = %" PRIu32 "\n",
+	         cache_policy, reinterpret_cast<uint64_t>(buffer), buffer_size_in_bytes, reset_count,
+	         force_reset, report_and_reset, reporting_interval_in_100k_clocks);
 
 	if (buf == nullptr) {
 		return nullptr;
@@ -4007,9 +4240,9 @@ int KYTY_SYSV_ABI AgcWaitRegMemPatchAddress(uint32_t* cmd, const volatile void* 
 int KYTY_SYSV_ABI AgcWaitRegMemPatchReference(uint32_t* cmd, uint64_t reference) {
 	PRINT_NAME();
 
-	LOGF("\t cmd       = 0x%016" PRIx64 "\n"
-	     "\t reference = 0x%016" PRIx64 "\n",
-	     reinterpret_cast<uint64_t>(cmd), reference);
+	AgcTrace("\t cmd       = 0x%016" PRIx64 "\n"
+	         "\t reference = 0x%016" PRIx64 "\n",
+	         reinterpret_cast<uint64_t>(cmd), reference);
 
 	auto* wait = get_agc_wait_packet(cmd);
 	if (wait == nullptr) {
@@ -4049,9 +4282,9 @@ int KYTY_SYSV_ABI AgcQueueEndOfPipeActionPatchAddress(uint32_t*             cmd,
 int KYTY_SYSV_ABI AgcQueueEndOfPipeActionPatchData(uint32_t* cmd, uint64_t data) {
 	PRINT_NAME();
 
-	LOGF("\t cmd  = 0x%016" PRIx64 "\n"
-	     "\t data = 0x%016" PRIx64 "\n",
-	     reinterpret_cast<uint64_t>(cmd), data);
+	AgcTrace("\t cmd  = 0x%016" PRIx64 "\n"
+	         "\t data = 0x%016" PRIx64 "\n",
+	         reinterpret_cast<uint64_t>(cmd), data);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -4086,12 +4319,21 @@ static uint32_t wait_reg_mem64_control(uint8_t compare_function, uint8_t op, uin
 }
 
 bool AgcIsInternalDataPacket(uint32_t cmd_id, const uint32_t* payload) {
-	if (payload == nullptr || ((cmd_id >> 8u) & 0xffu) != Pm4::IT_SET_UCONFIG_REG || payload[0] != AGC_INTERNAL_DATA_REGISTER) {
+	if (payload == nullptr || ((cmd_id >> 8u) & 0xffu) != Pm4::IT_SET_UCONFIG_REG || payload[0] != Pm4::SQ_THREAD_TRACE_USERDATA_2) {
 		return false;
 	}
 	// Debug markers (agc_marker_write), in DCBs and ACBs.
 	if (const uint32_t tag = payload[1] & 0xff000000u;
 	    (tag == AGC_MARKER_SET_TAG || tag == AGC_MARKER_PUSH_TAG || tag == AGC_MARKER_POP_TAG) && KYTY_PM4_LEN(cmd_id) <= 4u) {
+		return true;
+	}
+	// libSceAgcDriver's flip, WaitUntilSafeForRendering and workload markers (agc_write_marker), in
+	// DCBs and ACBs: the 3-dword form, or the 4-dword one whose second register (0x343) holds the
+	// payload's first dword.
+	if (const uint32_t tag = payload[1] & 0xff000000u;
+	    (tag == AGC_FLIP_TAG || tag == AGC_WAIT_UNTIL_SAFE_TAG || tag == AGC_WORKLOADS_ACTIVE_TAG ||
+	     tag == AGC_WORKLOAD_COMPLETE_TAG) &&
+	    (KYTY_PM4_LEN(cmd_id) == AGC_INTERNAL_DATA_PACKET_SIZE_DW || KYTY_PM4_LEN(cmd_id) == 4u)) {
 		return true;
 	}
 	if (KYTY_PM4_R(cmd_id) != 1u) {
@@ -4107,8 +4349,8 @@ bool AgcIsInternalDataPacket(uint32_t cmd_id, const uint32_t* payload) {
 
 	return size_dw == AGC_INTERNAL_DATA_PACKET_SIZE_DW &&
 	       (payload[1] == AGC_WAIT_USER_DATA_END_TAG || payload[1] == AGC_MEM_SEMAPHORE_END_TAG ||
-	        payload[1] == AGC_DRAW_INDIRECT_MULTI_BEGIN_TAG ||
-	        payload[1] == AGC_DRAW_INDIRECT_MULTI_END_TAG);
+	        payload[1] == AGC_DRAW_INDIRECT_MULTI_BEGIN_TAG || payload[1] == AGC_DRAW_INDEX_INDIRECT_MULTI_BEGIN_TAG ||
+	        payload[1] == AGC_DRAW_INDEX_MULTI_INSTANCED_BEGIN_TAG || payload[1] == AGC_DRAW_INDIRECT_MULTI_END_TAG);
 }
 
 uint32_t* KYTY_SYSV_ABI AgcDcbWaitRegMem(CommandBuffer* buf, uint8_t size, uint8_t compare_function,
@@ -4167,7 +4409,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbWaitRegMem(CommandBuffer* buf, uint8_t size, uint8
 	}
 
 	cmd[0] = KYTY_PM4(AGC_WAIT_USER_DATA_BEGIN_DW, Pm4::IT_SET_UCONFIG_REG, g_agc_internal_data_in_acb ? 0u : 1u);
-	cmd[1] = AGC_INTERNAL_DATA_REGISTER;
+	cmd[1] = Pm4::SQ_THREAD_TRACE_USERDATA_2;
 	cmd[2] = (wait32 ? AGC_WAIT_USER_DATA_BEGIN_32_TAG : AGC_WAIT_USER_DATA_BEGIN_64_TAG) |
 	         static_cast<uint32_t>((address_value >> 32u) & 0xffffu);
 	cmd[3] = static_cast<uint32_t>(address_value);
@@ -4230,7 +4472,7 @@ static uint32_t agc_marker_write(uint32_t* cmd, bool acb, uint32_t tag, const ch
 	const bool     inline4 = str != nullptr && len != 0;
 	const uint32_t rgb555 = ((color >> 1u) & 0x7c00u) | ((color >> 14u) & 0x3e0u) | (color >> 27u);
 	cmd[0] = (inline4 ? 0xc0027900u : 0xc0017900u) | r;
-	cmd[1] = AGC_INTERNAL_DATA_REGISTER;
+	cmd[1] = Pm4::SQ_THREAD_TRACE_USERDATA_2;
 	cmd[2] = tag + ((((len << 13u) + 0x6000u) & 0x7f8000u) + rgb555);
 	uint32_t* out = cmd + 3;
 	if (inline4) {
@@ -4292,7 +4534,7 @@ static uint32_t* agc_pop_marker(CommandBuffer* buf, bool acb) {
 		return nullptr;
 	}
 	cmd[0] = 0xc0017900u | (acb ? 0u : 4u);
-	cmd[1] = AGC_INTERNAL_DATA_REGISTER;
+	cmd[1] = Pm4::SQ_THREAD_TRACE_USERDATA_2;
 	cmd[2] = AGC_MARKER_POP_TAG;
 	return cmd;
 }
@@ -4305,7 +4547,112 @@ uint32_t* KYTY_SYSV_ABI AgcAcbPopMarker(CommandBuffer* buf) {
 	return agc_pop_marker(buf, true);
 }
 
+static constexpr uint32_t AGC_SET_FLIP_PACKET_SIZE_DW            = 64;
+static constexpr uint32_t AGC_WAIT_UNTIL_SAFE_PACKET_SIZE_DW     = 32;
+static constexpr int32_t  AGC_DISPLAY_BUFFER_INDEX_MIN           = -2;
+static constexpr int32_t  AGC_DISPLAY_BUFFER_INDEX_MAX           = 15;
+
+// The display buffer's VideoOut label (u64, 1 while the buffer is or will be on screen), 0 for the
+// special indices. False when VideoOut has no labels for the handle.
+static bool agc_display_buffer_label(int handle, int32_t display_buffer_index, uint64_t* label) {
+	*label = 0;
+	if (display_buffer_index < 0) {
+		return true;
+	}
+	uint64_t* labels = nullptr;
+	if (g_renderer->GetVideoOut().GetBufferLabelAddress(handle, &labels) < 0 || labels == nullptr) {
+		return false;
+	}
+	*label = reinterpret_cast<uint64_t>(labels + display_buffer_index);
+	return true;
+}
+
+// sceAgcDriverSetFlip, which libSceAgc's DcbSetFlip and AcbSetFlip call (64 dwords). libSceAgcDriver
+// answers 0x8029000a for an index outside [-2, 15] and the VideoOut error when the flip cannot be
+// submitted; libSceAgc then returns nullptr. The flip is reserved now, while the buffer is recorded
+// (sceVideoOutSubmitEopFlip); the RELEASE_MEM writes 1 into the buffer's label and raises the
+// interrupt with the flip's kernel context, on which the kernel performs the flip.
+static uint32_t* agc_set_flip(CommandBuffer* buf, bool acb, uint32_t video_out_handle, int32_t display_buffer_index,
+                              uint32_t flip_mode, int64_t flip_arg) {
+	if (buf == nullptr || display_buffer_index < AGC_DISPLAY_BUFFER_INDEX_MIN ||
+	    display_buffer_index > AGC_DISPLAY_BUFFER_INDEX_MAX || !buf->ReserveDW(AGC_SET_FLIP_PACKET_SIZE_DW)) {
+		return nullptr;
+	}
+
+	const auto handle = static_cast<int>(video_out_handle);
+	uint64_t   label  = 0;
+	if (!agc_display_buffer_label(handle, display_buffer_index, &label)) {
+		return nullptr;
+	}
+	uint32_t ctx = 0;
+	if (g_renderer->GetVideoOut().SubmitEopFlip(handle, display_buffer_index, static_cast<int>(flip_mode), flip_arg,
+	                                            &ctx, true) < 0) {
+		return nullptr;
+	}
+
+	auto* cmd = buf->AllocateDW(AGC_SET_FLIP_PACKET_SIZE_DW);
+	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
+
+	const bool     has_label = display_buffer_index >= 0;
+	const auto     index     = static_cast<uint32_t>(display_buffer_index);
+	const auto     arg       = static_cast<uint64_t>(flip_arg);
+	// Two fields libSceAgcDriver derives from the interrupt context (their meaning is unknown); Kyty's
+	// flip contexts (0x08000000 | request) give p = 0 and t = 0.
+	const bool     kernel    = (ctx & 0x0bffc000u) == 0x08000000u;
+	const bool     plain     = ((ctx >> 12u) & 0x3u) == 0 && (ctx & 0xf00u) <= 0x600u;
+	const uint32_t p         = kernel && plain ? (ctx >> 8u) & 0x7u : 7u;
+	const uint32_t t         = kernel && !plain ? (ctx >> 12u) & 0x3u : 0u;
+	const uint32_t value     = AGC_FLIP_TAG | 0x00010000u | (t << 12u) | ((flip_mode & 0xfu) << 8u) | ((index & 0x1fu) << 3u) | p;
+	// The first payload dword comes from a libSceVideoOut call whose meaning is unknown (7VSZJxxcTL8);
+	// nothing reads it back.
+	const uint32_t payload[3] = {0u, static_cast<uint32_t>(arg), static_cast<uint32_t>(arg >> 32u)};
+	uint32_t       n          = agc_write_marker(cmd, acb, value, payload, 3);
+
+	// RELEASE_MEM: CACHE_FLUSH_TS at end of pipe in a DCB, CS_DONE at end of shader in an ACB, GL2
+	// write-back; DST_SEL TC_L2, INT_SEL 2 (after write confirm), DATA_SEL 2 (64-bit 1 into the label)
+	// for a buffer index.
+	auto* release = cmd + n;
+	release[0]    = KYTY_PM4(8, Pm4::IT_RELEASE_MEM, 0u);
+	release[1]    = acb ? 0x0620062fu : 0x06200504u;
+	release[2]    = 0x02010000u | (has_label ? 1u << 30u : 0u);
+	release[3]    = static_cast<uint32_t>(label) & ~0x3u;
+	release[4]    = static_cast<uint32_t>(label >> 32u);
+	release[5]    = has_label ? 1u : 0u;
+	release[6]    = 0;
+	release[7]    = ctx & 0x0fffffffu;
+	n += 8;
+
+	// The PS5 pads to 64 dwords with a NOP and writes only its header; Kyty's bookkeeping goes into the
+	// body (Pm4::KYTY_FLIP_PAD_MAGIC).
+	auto* pad = cmd + n;
+	pad[0]    = KYTY_PM4(AGC_SET_FLIP_PACKET_SIZE_DW - n, Pm4::IT_NOP, Pm4::R_ZERO);
+	std::memset(pad + 1, 0, static_cast<size_t>(AGC_SET_FLIP_PACKET_SIZE_DW - n - 1u) * sizeof(uint32_t));
+	pad[1] = Pm4::KYTY_FLIP_PAD_MAGIC;
+	pad[2] = video_out_handle;
+	pad[3] = index;
+	pad[4] = flip_mode;
+	pad[5] = static_cast<uint32_t>(arg);
+	pad[6] = static_cast<uint32_t>(arg >> 32u);
+	pad[7] = ctx;
+
+	return cmd;
+}
+
 uint32_t* KYTY_SYSV_ABI AgcDcbSetFlip(CommandBuffer* buf, uint32_t video_out_handle,
+                                      int32_t display_buffer_index, uint32_t flip_mode,
+                                      int64_t flip_arg) {
+	PRINT_NAME();
+
+	AgcTrace("\t video_out_handle     = %" PRIu32 "\n"
+	         "\t display_buffer_index = %" PRId32 "\n"
+	         "\t flip_mode            = %" PRIu32 "\n"
+	         "\t flip_arg             = %" PRId64 "\n",
+	         video_out_handle, display_buffer_index, flip_mode, flip_arg);
+
+	return agc_set_flip(buf, false, video_out_handle, display_buffer_index, flip_mode, flip_arg);
+}
+
+uint32_t* KYTY_SYSV_ABI AgcAcbSetFlip(CommandBuffer* buf, uint32_t video_out_handle,
                                       int32_t display_buffer_index, uint32_t flip_mode,
                                       int64_t flip_arg) {
 	PRINT_NAME();
@@ -4316,22 +4663,643 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetFlip(CommandBuffer* buf, uint32_t video_out_han
 	     "\t flip_arg             = %" PRId64 "\n",
 	     video_out_handle, display_buffer_index, flip_mode, flip_arg);
 
-	EXIT_NOT_IMPLEMENTED(buf == nullptr);
+	return agc_set_flip(buf, true, video_out_handle, display_buffer_index, flip_mode, flip_arg);
+}
 
-	auto* cmd = buf->AllocateDW(6);
+// sceAgcDriverWaitUntilSafeForRendering (32 dwords): between two markers, a WAIT_REG_MEM_64 on the
+// PFP until the buffer's label is 0 (the buffer is no longer shown and no flip to it is pending).
+// Errors as agc_set_flip's.
+static uint32_t* agc_wait_until_safe_for_rendering(CommandBuffer* buf, bool acb, uint32_t video_out_handle,
+                                                   int32_t display_buffer_index) {
+	if (buf == nullptr || display_buffer_index < AGC_DISPLAY_BUFFER_INDEX_MIN ||
+	    display_buffer_index > AGC_DISPLAY_BUFFER_INDEX_MAX || !buf->ReserveDW(AGC_WAIT_UNTIL_SAFE_PACKET_SIZE_DW)) {
+		return nullptr;
+	}
 
+	const auto handle = static_cast<int>(video_out_handle);
+	uint64_t   label  = 0;
+	if (!agc_display_buffer_label(handle, display_buffer_index, &label)) {
+		return nullptr;
+	}
+	// Flip requests reserved from here on (the frame's own flip) are not waited for.
+	const uint64_t watermark = g_renderer->GetVideoOut().NextFlipRequestId();
+
+	auto* cmd = buf->AllocateDW(AGC_WAIT_UNTIL_SAFE_PACKET_SIZE_DW);
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
-	cmd[0] = KYTY_PM4(6, Pm4::IT_NOP, Pm4::R_FLIP);
-	cmd[1] = video_out_handle;
-	cmd[2] = display_buffer_index;
-	cmd[3] = flip_mode;
-	cmd[4] = static_cast<uint32_t>(static_cast<uint64_t>(flip_arg) & 0xffffffffu);
-	cmd[5] = static_cast<uint32_t>((static_cast<uint64_t>(flip_arg) >> 32u) & 0xffffffffu);
+	const auto index = static_cast<uint32_t>(display_buffer_index);
+	uint32_t   n     = agc_write_marker(cmd, acb, AGC_WAIT_UNTIL_SAFE_TAG | (index & 0x1fu), nullptr, 0);
+
+	auto* wait = cmd + n;
+	if (display_buffer_index >= 0) {
+		// EQUAL, memory, PFP: the 64-bit label against 0 under a full mask.
+		wait[0] = KYTY_PM4(9, Pm4::IT_WAIT_REG_MEM_64, 0u);
+		wait[1] = 0x06000113u;
+		wait[2] = static_cast<uint32_t>(label) & ~0x7u;
+		wait[3] = static_cast<uint32_t>(label >> 32u) & 0x3ffffu;
+		wait[4] = 0;
+		wait[5] = 0;
+		wait[6] = 0xffffffffu;
+		wait[7] = 0xffffffffu;
+		wait[8] = 0x40u;
+	} else {
+		wait[0] = KYTY_PM4(9, Pm4::IT_NOP, Pm4::R_ZERO);
+		std::memset(wait + 1, 0, 8u * sizeof(uint32_t));
+	}
+	n += 9;
+	n += agc_write_marker(cmd + n, acb, AGC_WAIT_UNTIL_SAFE_TAG | 0x20u | (index & 0x1fu), nullptr, 0);
+
+	// The PS5 pads to 32 dwords with a NOP and writes only its header; for a buffer index Kyty's
+	// bookkeeping goes into the body (Pm4::KYTY_WAIT_FLIP_PAD_MAGIC), where its command processor waits
+	// instead of polling the label. Body: magic, handle, index, watermark lo/hi, then the GPU-order
+	// mark lo/hi, all ones (not set yet): the command processor stores VideoOutDriver::EopFlipOrder()
+	// there when it reaches the wait, so only flips whose release ran before the wait hold the buffer,
+	// as on the PS5.
+	auto* pad = cmd + n;
+	pad[0]    = KYTY_PM4(AGC_WAIT_UNTIL_SAFE_PACKET_SIZE_DW - n, Pm4::IT_NOP, Pm4::R_ZERO);
+	std::memset(pad + 1, 0, static_cast<size_t>(AGC_WAIT_UNTIL_SAFE_PACKET_SIZE_DW - n - 1u) * sizeof(uint32_t));
+	if (display_buffer_index >= 0) {
+		pad[1] = Pm4::KYTY_WAIT_FLIP_PAD_MAGIC;
+		pad[2] = video_out_handle;
+		pad[3] = index;
+		pad[4] = static_cast<uint32_t>(watermark);
+		pad[5] = static_cast<uint32_t>(watermark >> 32u);
+		pad[6] = 0xffffffffu;
+		pad[7] = 0xffffffffu;
+	}
 
 	return cmd;
 }
 
+uint32_t* KYTY_SYSV_ABI AgcDcbWaitUntilSafeForRendering(CommandBuffer* buf, uint32_t video_out_handle,
+                                                        int32_t display_buffer_index) {
+	PRINT_NAME();
+
+	AgcTrace("\t video_out_handle     = %" PRIu32 "\n"
+	     "\t display_buffer_index = %" PRId32 "\n",
+	     video_out_handle, display_buffer_index);
+
+	return agc_wait_until_safe_for_rendering(buf, false, video_out_handle, display_buffer_index);
+}
+
+uint32_t* KYTY_SYSV_ABI AgcAcbWaitUntilSafeForRendering(CommandBuffer* buf, uint32_t video_out_handle,
+                                                        int32_t display_buffer_index) {
+	PRINT_NAME();
+
+	AgcTrace("\t video_out_handle     = %" PRIu32 "\n"
+	     "\t display_buffer_index = %" PRId32 "\n",
+	     video_out_handle, display_buffer_index);
+
+	return agc_wait_until_safe_for_rendering(buf, true, video_out_handle, display_buffer_index);
+}
+
+// The workload packets' ATOMIC_MEM on the stream's mask in driver DMEM: TC_OP 0x67 (64-bit swap) or
+// 0x75 (64-bit AND), command 2; the DCB form sets engine bit 30.
+static void agc_write_workload_atomic(uint32_t* cmd, bool acb, uint32_t op, uint32_t stream_id, uint64_t src) {
+	const uint64_t address = workload_mask_address(stream_id);
+
+	cmd[0] = KYTY_PM4(9, Pm4::IT_ATOMIC_MEM, 0u);
+	cmd[1] = (acb ? 0u : 1u << 30u) | 0x200u | op;
+	cmd[2] = static_cast<uint32_t>(address);
+	cmd[3] = static_cast<uint32_t>(address >> 32u);
+	cmd[4] = static_cast<uint32_t>(src);
+	cmd[5] = static_cast<uint32_t>(src >> 32u);
+	cmd[6] = 0;
+	cmd[7] = 0;
+	cmd[8] = 0;
+}
+
+static bool workload_stream_registered(uint32_t stream_id) {
+	std::lock_guard lock(g_workload_stream_mutex);
+	return (g_workload_stream_mask & (1u << stream_id)) != 0;
+}
+
+// sceAgcDriverSetWorkloadsActive (18 dwords): the marker with the mask as payload, then the mask
+// swapped into the stream's slot.
+static uint32_t* agc_set_workloads_active(CommandBuffer* buf, bool acb, uint32_t stream_id,
+                                          const uint32_t* workload_ids, uint32_t workload_count) {
+	if (buf == nullptr || workload_ids == nullptr || workload_count == 0 ||
+	    workload_count > WORKLOAD_ACTIVE_COUNT_MAX || stream_id < WORKLOAD_STREAM_MIN_ID ||
+	    stream_id > WORKLOAD_STREAM_MAX_ID) {
+		return nullptr;
+	}
+
+	uint64_t workload_mask = 0;
+	for (uint32_t i = 0; i < workload_count; i++) {
+		const auto workload_id = workload_ids[i];
+		if (workload_id > WORKLOAD_ID_MAX) {
+			return nullptr;
+		}
+
+		const uint64_t workload_bit = 1ull << workload_id;
+		if ((workload_mask & workload_bit) != 0) {
+			return nullptr;
+		}
+		workload_mask |= workload_bit;
+	}
+
+	if (!workload_stream_registered(stream_id)) {
+		return nullptr;
+	}
+
+	auto* cmd = buf->AllocateDW(WORKLOAD_ACTIVE_PACKET_SIZE_DW);
+	if (cmd == nullptr) {
+		return nullptr;
+	}
+
+	const uint32_t mask[2] = {static_cast<uint32_t>(workload_mask), static_cast<uint32_t>(workload_mask >> 32u)};
+	const uint32_t n       = agc_write_marker(cmd, acb, AGC_WORKLOADS_ACTIVE_TAG | stream_id, mask, 2);
+	agc_write_workload_atomic(cmd + n, acb, 0x67u, stream_id, workload_mask);
+	static_assert(agc_marker_payload_size_dw(2) + 9u == WORKLOAD_ACTIVE_PACKET_SIZE_DW);
+
+	return cmd;
+}
+
+uint32_t* KYTY_SYSV_ABI AgcDcbSetWorkloadsActive(CommandBuffer* buf, uint32_t stream_id,
+                                                 const uint32_t* workload_ids,
+                                                 uint32_t        workload_count) {
+	PRINT_NAME();
+
+	LOGF("\t stream_id      = %" PRIu32 "\n"
+	     "\t workload_ids   = 0x%016" PRIx64 "\n"
+	     "\t workload_count = %" PRIu32 "\n",
+	     stream_id, reinterpret_cast<uint64_t>(workload_ids), workload_count);
+
+	return agc_set_workloads_active(buf, false, stream_id, workload_ids, workload_count);
+}
+
+uint32_t* KYTY_SYSV_ABI AgcAcbSetWorkloadsActive(CommandBuffer* buf, uint32_t stream_id,
+                                                 const uint32_t* workload_ids,
+                                                 uint32_t        workload_count) {
+	PRINT_NAME();
+
+	LOGF("\t stream_id      = %" PRIu32 "\n"
+	     "\t workload_ids   = 0x%016" PRIx64 "\n"
+	     "\t workload_count = %" PRIu32 "\n",
+	     stream_id, reinterpret_cast<uint64_t>(workload_ids), workload_count);
+
+	return agc_set_workloads_active(buf, true, stream_id, workload_ids, workload_count);
+}
+
+// sceAgcDriverSetWorkloadComplete (12 dwords): the marker, then the workload's bit cleared in the
+// stream's slot.
+static uint32_t* agc_set_workload_complete(CommandBuffer* buf, bool acb, uint32_t stream_id, uint32_t workload_id) {
+	if (buf == nullptr || stream_id < WORKLOAD_STREAM_MIN_ID || stream_id > WORKLOAD_STREAM_MAX_ID ||
+	    workload_id > WORKLOAD_ID_MAX || !workload_stream_registered(stream_id)) {
+		return nullptr;
+	}
+
+	auto* cmd = buf->AllocateDW(WORKLOAD_COMPLETE_PACKET_SIZE_DW);
+	if (cmd == nullptr) {
+		return nullptr;
+	}
+
+	const uint32_t n = agc_write_marker(cmd, acb, AGC_WORKLOAD_COMPLETE_TAG | (workload_id << 5u) | stream_id, nullptr, 0);
+	agc_write_workload_atomic(cmd + n, acb, 0x75u, stream_id, ~(1ull << workload_id));
+	static_assert(agc_marker_payload_size_dw(0) + 9u == WORKLOAD_COMPLETE_PACKET_SIZE_DW);
+
+	return cmd;
+}
+
+uint32_t* KYTY_SYSV_ABI AgcDcbSetWorkloadComplete(CommandBuffer* buf, uint32_t stream_id,
+                                                  uint32_t workload_id) {
+	PRINT_NAME();
+
+	LOGF("\t stream_id   = %" PRIu32 "\n"
+	     "\t workload_id = %" PRIu32 "\n",
+	     stream_id, workload_id);
+
+	return agc_set_workload_complete(buf, false, stream_id, workload_id);
+}
+
+uint32_t* KYTY_SYSV_ABI AgcAcbSetWorkloadComplete(CommandBuffer* buf, uint32_t stream_id,
+                                                  uint32_t workload_id) {
+	PRINT_NAME();
+
+	LOGF("\t stream_id   = %" PRIu32 "\n"
+	     "\t workload_id = %" PRIu32 "\n",
+	     stream_id, workload_id);
+
+	return agc_set_workload_complete(buf, true, stream_id, workload_id);
+}
+
+// ATOMIC_MEM as libSceAgc writes it: the DCB form also takes the engine (bits 31:30), the loop
+// interval is in units of 64 clocks, at most 0xfff.
+static uint32_t* agc_atomic_mem(CommandBuffer* buf, uint32_t engine, uint8_t op, uint8_t command,
+                                uint8_t cache_policy, uint64_t address, uint64_t src,
+                                uint64_t cmp, uint32_t loop_interval) {
+	if (buf == nullptr) {
+		return nullptr;
+	}
+	auto* cmd = buf->AllocateDW(9);
+	if (cmd == nullptr) {
+		return nullptr;
+	}
+	cmd[0] = KYTY_PM4(9, Pm4::IT_ATOMIC_MEM, 0u);
+	cmd[1] = (engine << 30u) | ((cache_policy & 0x3u) << 25u) | ((command & 0xfu) << 8u) |
+	         (op & 0x7fu);
+	cmd[2] = static_cast<uint32_t>(address);
+	cmd[3] = static_cast<uint32_t>(address >> 32u);
+	cmd[4] = static_cast<uint32_t>(src);
+	cmd[5] = static_cast<uint32_t>(src >> 32u);
+	cmd[6] = static_cast<uint32_t>(cmp);
+	cmd[7] = static_cast<uint32_t>(cmp >> 32u);
+	cmd[8] = std::min(loop_interval >> 6u, 0xfffu);
+	return cmd;
+}
+
+uint32_t* KYTY_SYSV_ABI AgcDcbAtomicMem(CommandBuffer* buf, uint8_t engine, uint8_t op,
+                                        uint8_t command, uint8_t cache_policy,
+                                        volatile void* address, uint64_t src, uint64_t cmp,
+                                        uint32_t loop_interval) {
+	PRINT_NAME();
+
+	return agc_atomic_mem(buf, engine, op, command, cache_policy, reinterpret_cast<uint64_t>(address),
+	                      src, cmp, loop_interval);
+}
+
+uint32_t* KYTY_SYSV_ABI AgcAcbAtomicMem(CommandBuffer* buf, uint8_t op, uint8_t command,
+                                        volatile void* address, uint8_t cache_policy, uint64_t src,
+                                        uint64_t cmp, uint32_t loop_interval) {
+	PRINT_NAME();
+
+	return agc_atomic_mem(buf, 0, op, command, cache_policy, reinterpret_cast<uint64_t>(address),
+	                      src, cmp, loop_interval);
+}
+
+uint32_t KYTY_SYSV_ABI AgcDcbAtomicMemGetSize() {
+	return 9u * 4u;
+}
+
+uint32_t KYTY_SYSV_ABI AgcAcbAtomicMemGetSize() {
+	return 9u * 4u;
+}
+
+// COND_WRITE polling memory (POLL_SPACE 1): writes write_data where reference compares with the
+// masked poll value by function.
+uint32_t* KYTY_SYSV_ABI AgcCbCondWrite(CommandBuffer* buf, uint8_t function, uint8_t write_space,
+                                       volatile void* write_address, uint32_t write_data,
+                                       const volatile void* poll_address, uint32_t reference,
+                                       uint32_t mask) {
+	PRINT_NAME();
+
+	if (buf == nullptr) {
+		return nullptr;
+	}
+	auto* cmd = buf->AllocateDW(9);
+	if (cmd == nullptr) {
+		return nullptr;
+	}
+	const auto poll  = reinterpret_cast<uint64_t>(poll_address);
+	const auto write = reinterpret_cast<uint64_t>(write_address);
+	cmd[0]           = KYTY_PM4(9, Pm4::IT_COND_WRITE, 0u);
+	cmd[1]           = ((write_space & 0x3u) << 8u) | 0x10u | (function & 0x7u);
+	cmd[2]           = static_cast<uint32_t>(poll);
+	cmd[3]           = static_cast<uint32_t>(poll >> 32u);
+	cmd[4]           = reference;
+	cmd[5]           = mask;
+	cmd[6]           = static_cast<uint32_t>(write);
+	cmd[7]           = static_cast<uint32_t>(write >> 32u);
+	cmd[8]           = write_data;
+	return cmd;
+}
+
+uint32_t KYTY_SYSV_ABI AgcCbCondWriteGetSize() {
+	return 9u * 4u;
+}
+
+// The sizes libSceAgc answers for builders whose GetSize the titles import.
+uint32_t KYTY_SYSV_ABI AgcAcbRewindGetSize() {
+	return 2u * 4u;
+}
+
+uint32_t KYTY_SYSV_ABI AgcDcbDmaDataGetSize() {
+	return 7u * 4u;
+}
+
+uint32_t KYTY_SYSV_ABI AgcAcbDmaDataGetSize() {
+	return 7u * 4u;
+}
+
+uint32_t KYTY_SYSV_ABI AgcAcbDispatchIndirectGetSize() {
+	return 4u * 4u;
+}
+
+uint32_t KYTY_SYSV_ABI AgcAcbEventWriteGetSize() {
+	return 2u * 4u;
+}
+
+uint32_t KYTY_SYSV_ABI AgcDcbSetIndexSizeGetSize() {
+	return 3u * 4u;
+}
+
+uint32_t KYTY_SYSV_ABI AgcDcbSetIndexBufferGetSize() {
+	return 3u * 4u;
+}
+
+uint32_t KYTY_SYSV_ABI AgcDcbSetIndexCountGetSize() {
+	return 2u * 4u;
+}
+
+uint32_t KYTY_SYSV_ABI AgcDcbDrawIndexIndirectGetSize() {
+	return 5u * 4u;
+}
+
+uint32_t KYTY_SYSV_ABI AgcDcbAtomicGdsGetSize() { return 11u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcAcbAtomicGdsGetSize() { return 11u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcDcbPrimeUtcl2GetSize() { return 5u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcAcbPrimeUtcl2GetSize() { return 5u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcDcbQueueEndOfShaderActionGetSize() { return 8u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcAcbQueueEndOfShaderActionGetSize() { return 8u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcDcbSetBaseDispatchIndirectArgsGetSize() { return 4u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcDcbSetBaseDrawIndirectArgsGetSize() { return 4u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcDcbSetBoolPredicationEnableGetSize() { return 4u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcDcbSetZPassPredicationEnableGetSize() { return 4u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcDcbSetIndexIndirectArgsGetSize() { return 4u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcDcbSetShRegisterDirectGetSize() { return 3u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcDcbSetUcRegisterDirectGetSize() { return 3u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcDcbSetUcRegistersIndirectGetSize() { return 5u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcDcbStallCommandBufferParserGetSize() { return 2u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcCbSetShRegistersDirectGetSize(uint32_t num_regs) { return num_regs * 3u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcCbSetUcRegistersDirectGetSize(uint32_t num_regs) { return num_regs * 3u * 4u; }
+uint32_t KYTY_SYSV_ABI AgcCbSetUcRegisterRangeDirectGetSize(uint32_t num_values) { return (num_values + 2u) * 4u; }
+uint32_t KYTY_SYSV_ABI AgcDcbDrawIndexIndirectMultiGetSize() {
+	return (2u * AGC_INTERNAL_DATA_PACKET_SIZE_DW + 10u) * 4u;
+}
+
+static uint32_t* agc_atomic_gds(CommandBuffer* buf, uint32_t engine, uint32_t op, uint32_t command, uint32_t write_confirm, uint32_t gds_base,
+                                uint16_t offset0, uint16_t offset1, uint32_t mask, uint32_t data0, uint64_t data1, uint64_t data2) {
+	if (buf == nullptr) {
+		return nullptr;
+	}
+	auto* cmd = buf->AllocateDW(11);
+	if (cmd == nullptr) {
+		return nullptr;
+	}
+	cmd[0]  = KYTY_PM4(11, 0x1du /* ATOMIC_GDS */, 0u);
+	cmd[1]  = (engine << 30u) | ((op | (op << 7u)) & 0x1007fu) | ((op & 0x40u) << 14u) | ((op & 0x20u) << 13u) | (command == 1u ? 1u << 17u : 0u);
+	cmd[2]  = (gds_base & 0x3fu) | ((write_confirm & 0x1u) << 8u);
+	cmd[3]  = offset0;
+	cmd[4]  = offset1;
+	cmd[5]  = mask & 0xff00ffu;
+	cmd[6]  = data0;
+	cmd[7]  = static_cast<uint32_t>(data1);
+	cmd[8]  = static_cast<uint32_t>(data1 >> 32u);
+	cmd[9]  = static_cast<uint32_t>(data2);
+	cmd[10] = static_cast<uint32_t>(data2 >> 32u);
+	return cmd;
+}
+
+uint32_t* KYTY_SYSV_ABI AgcDcbAtomicGds(CommandBuffer* buf, uint32_t engine, uint32_t op, uint32_t command, uint32_t write_confirm, uint32_t gds_base,
+                                        uint16_t offset0, uint16_t offset1, uint32_t mask, uint32_t data0, uint64_t data1, uint64_t data2) {
+	return agc_atomic_gds(buf, engine, op, command, write_confirm, gds_base, offset0, offset1, mask, data0, data1, data2);
+}
+
+uint32_t* KYTY_SYSV_ABI AgcAcbAtomicGds(CommandBuffer* buf, uint32_t op, uint32_t command, uint32_t write_confirm, uint32_t gds_base, uint16_t offset0,
+                                        uint16_t offset1, uint32_t mask, uint32_t data0, uint64_t data1, uint64_t data2) {
+	return agc_atomic_gds(buf, 0, op, command, write_confirm, gds_base, offset0, offset1, mask, data0, data1, data2);
+}
+
+static uint32_t* agc_prime_utcl2(CommandBuffer* buf, uint32_t permission, uint32_t prime_mode, uint64_t address, uint32_t num_pages) {
+	if (buf == nullptr) {
+		return nullptr;
+	}
+	auto* cmd = buf->AllocateDW(5);
+	if (cmd == nullptr) {
+		return nullptr;
+	}
+	cmd[0] = KYTY_PM4(5, 0x5du /* PRIME_UTCL2 */, 0u);
+	cmd[1] = (permission & 0x7u) | ((prime_mode & 0x1u) << 3u) | (1u << 30u);
+	cmd[2] = static_cast<uint32_t>(address) & ~0x3fffu;
+	cmd[3] = static_cast<uint32_t>(address >> 32u);
+	cmd[4] = num_pages & 0x3fffu;
+	return cmd;
+}
+
+uint32_t* KYTY_SYSV_ABI AgcDcbPrimeUtcl2(CommandBuffer* buf, uint32_t permission, uint32_t prime_mode, uint64_t address,
+                                         uint32_t num_pages) {
+	return agc_prime_utcl2(buf, permission, prime_mode, address, num_pages);
+}
+
+uint32_t* KYTY_SYSV_ABI AgcAcbPrimeUtcl2(CommandBuffer* buf, uint32_t permission, uint32_t prime_mode, uint64_t address,
+                                         uint32_t num_pages) {
+	return agc_prime_utcl2(buf, permission, prime_mode, address, num_pages);
+}
+
+uint32_t* KYTY_SYSV_ABI AgcDcbSetIndexIndirectArgs(CommandBuffer* buf, uint64_t address, uint16_t mode) {
+	if (buf == nullptr) {
+		return nullptr;
+	}
+	auto* cmd = buf->AllocateDW(4);
+	if (cmd == nullptr) {
+		return nullptr;
+	}
+	cmd[0] = KYTY_PM4(4, 0x91u /* INDEX_ATTRIBUTES_INDIRECT */, 0u);
+	cmd[1] = static_cast<uint32_t>(address) & ~0xfu;
+	cmd[2] = static_cast<uint32_t>(address >> 32u);
+	cmd[3] = mode;
+	return cmd;
+}
+
+uint32_t* KYTY_SYSV_ABI AgcCbSetUcRegisterRangeDirect(CommandBuffer* buf, uint32_t offset, const volatile uint32_t* values,
+                                                      uint32_t num_values) {
+	if (buf == nullptr) {
+		return nullptr;
+	}
+	auto* cmd = buf->AllocateDW(num_values + 2u);
+	if (cmd == nullptr) {
+		return nullptr;
+	}
+	cmd[0] = KYTY_PM4(num_values + 2u, Pm4::IT_SET_UCONFIG_REG, 0u);
+	cmd[1] = offset & 0xffffu;
+	if (values != nullptr) {
+		memcpy(cmd + 2, const_cast<const uint32_t*>(values), static_cast<size_t>(num_values) * 4u);
+	}
+	return cmd;
+}
+
+int KYTY_SYSV_ABI AgcAcquireMemSetEngine(uint32_t* cmd, uint8_t engine) {
+	if (((cmd[0] >> 8u) & 0xffu) != Pm4::IT_ACQUIRE_MEM) {
+		return GRAPHICS5_ERROR_INVALID_PACKET;
+	}
+	cmd[1] = (cmd[1] & 0x7fffffffu) | (static_cast<uint32_t>(engine) << 31u);
+	return OK;
+}
+
+int KYTY_SYSV_ABI AgcBranchPatchSetCompareAddress(uint32_t* cmd, uint64_t address) {
+	if (((cmd[0] >> 8u) & 0xffu) != Pm4::IT_INDIRECT_BUFFER) {
+		return GRAPHICS5_ERROR_INVALID_PACKET;
+	}
+	cmd[2] = (cmd[2] & 0x7u) | (static_cast<uint32_t>(address) & ~0x7u);
+	cmd[3] = static_cast<uint32_t>(address >> 32u);
+	return OK;
+}
+
+int KYTY_SYSV_ABI AgcBranchPatchSetThenTargetAddress(uint32_t* cmd, uint64_t target, uint32_t size_in_dwords) {
+	if (((cmd[0] >> 8u) & 0xffu) != Pm4::IT_INDIRECT_BUFFER) {
+		return GRAPHICS5_ERROR_INVALID_PACKET;
+	}
+	cmd[8]  = (cmd[8] & 0x3u) | (static_cast<uint32_t>(target) & ~0x3u);
+	cmd[9]  = static_cast<uint32_t>(target >> 32u);
+	cmd[10] = (cmd[10] & 0xfff00000u) | (size_in_dwords & 0xfffffu);
+	return OK;
+}
+
+int KYTY_SYSV_ABI AgcBranchPatchSetElseTargetAddress(uint32_t* cmd, uint64_t target, uint32_t size_in_dwords) {
+	if (((cmd[0] >> 8u) & 0xffu) != Pm4::IT_INDIRECT_BUFFER) {
+		return GRAPHICS5_ERROR_INVALID_PACKET;
+	}
+	cmd[11] = (cmd[11] & 0x3u) | (static_cast<uint32_t>(target) & ~0x3u);
+	cmd[12] = static_cast<uint32_t>(target >> 32u);
+	cmd[13] = (cmd[13] & 0xfff00000u) | (size_in_dwords & 0xfffffu);
+	return OK;
+}
+
+int KYTY_SYSV_ABI AgcBranchPatchSetElseTarget(uint32_t* cmd, uint8_t cache_policy, uint64_t target, uint32_t size_in_dwords) {
+	if (((cmd[0] >> 8u) & 0xffu) != Pm4::IT_INDIRECT_BUFFER) {
+		return GRAPHICS5_ERROR_INVALID_PACKET;
+	}
+	cmd[11] = (cmd[11] & 0x3u) | (static_cast<uint32_t>(target) & ~0x3u);
+	cmd[12] = static_cast<uint32_t>(target >> 32u);
+	cmd[13] = (cmd[13] & 0xcff00000u) | (size_in_dwords & 0xfffffu) | ((static_cast<uint32_t>(cache_policy) & 0x3u) << 28u);
+	return OK;
+}
+
+int KYTY_SYSV_ABI AgcQueueEndOfPipeActionPatchGcrCntl(uint32_t* cmd, uint32_t gcr_cntl) {
+	if (((cmd[0] >> 8u) & 0xffu) != Pm4::IT_RELEASE_MEM) {
+		return GRAPHICS5_ERROR_INVALID_PACKET;
+	}
+	cmd[1] = (cmd[1] & ~(0xfffu << 12u)) | ((gcr_cntl & 0xfffu) << 12u);
+	return OK;
+}
+
+// EVENT_INDEX follows the type: 6 for the CS_DONE and PS_DONE family (0x2f and up), 5 for the rest.
+int KYTY_SYSV_ABI AgcQueueEndOfPipeActionPatchType(uint32_t* cmd, uint8_t type) {
+	if (((cmd[0] >> 8u) & 0xffu) != Pm4::IT_RELEASE_MEM) {
+		return GRAPHICS5_ERROR_INVALID_PACKET;
+	}
+	cmd[1] = (cmd[1] & ~0xf3fu) | (type & 0x3fu) | ((type >= 0x2fu ? 6u : 5u) << 8u);
+	return OK;
+}
+
+int KYTY_SYSV_ABI AgcWaitRegMemPatchCompareFunction(uint32_t* cmd, uint8_t compare_function) {
+	auto* wait = get_agc_wait_packet(cmd);
+	if (wait == nullptr) {
+		return GRAPHICS5_ERROR_INVALID_PACKET;
+	}
+	wait[1] = (wait[1] & ~0x7u) | (compare_function & 0x7u);
+	return OK;
+}
+
+int KYTY_SYSV_ABI AgcWaitRegMemPatchMask(uint32_t* cmd, uint32_t mask) {
+	auto* wait = get_agc_wait_packet(cmd);
+	if (wait == nullptr) {
+		return GRAPHICS5_ERROR_INVALID_PACKET;
+	}
+	wait[((wait[0] >> 8u) & 0xffu) == Pm4::IT_WAIT_REG_MEM ? 5u : 6u] = mask;
+	return OK;
+}
+
+// The rest of a WRITE_DATA's fields, as AgcDcbWriteData packs them.
+int KYTY_SYSV_ABI AgcWriteDataPatchCachePolicy(uint32_t* cmd, uint8_t cache_policy) {
+	if (((cmd[0] >> 8u) & 0xffu) != Pm4::IT_WRITE_DATA) {
+		return GRAPHICS5_ERROR_INVALID_PACKET;
+	}
+	cmd[1] = (cmd[1] & 0xf9ffffffu) | ((static_cast<uint32_t>(cache_policy) & 0x3u) << 25u);
+	return OK;
+}
+
+int KYTY_SYSV_ABI AgcWriteDataPatchDst(uint32_t* cmd, uint8_t dst) {
+	if (((cmd[0] >> 8u) & 0xffu) != Pm4::IT_WRITE_DATA) {
+		return GRAPHICS5_ERROR_INVALID_PACKET;
+	}
+	const uint32_t value = dst;
+	cmd[1] = (cmd[1] & 0x3ffff0ffu) | (((value << 30u) | (value << 7u)) & 0x40000f00u);
+	return OK;
+}
+
+int KYTY_SYSV_ABI AgcWriteDataPatchDstSel(uint32_t* cmd, uint8_t dst_sel) {
+	if (((cmd[0] >> 8u) & 0xffu) != Pm4::IT_WRITE_DATA) {
+		return GRAPHICS5_ERROR_INVALID_PACKET;
+	}
+	cmd[1] = (cmd[1] & 0xfffff0ffu) | ((static_cast<uint32_t>(dst_sel) & 0xfu) << 8u);
+	return OK;
+}
+
+int KYTY_SYSV_ABI AgcWriteDataPatchAddress(uint32_t* cmd, uint64_t address) {
+	if (((cmd[0] >> 8u) & 0xffu) != Pm4::IT_WRITE_DATA) {
+		return GRAPHICS5_ERROR_INVALID_PACKET;
+	}
+	cmd[2] = static_cast<uint32_t>(address);
+	cmd[3] = static_cast<uint32_t>(address >> 32u);
+	return OK;
+}
+
+int KYTY_SYSV_ABI AgcGetDataPacketPayloadStart(const uint32_t** payload, const uint32_t* cmd, uint32_t has_offset) {
+	*payload = cmd + (has_offset != 0 ? 2 : 1);
+	return OK;
+}
+
+uint32_t KYTY_SYSV_ABI AgcDcbDrawIndirectMultiGetSize() {
+	return (2u * AGC_INTERNAL_DATA_PACKET_SIZE_DW + 10u) * 4u;
+}
+
+uint32_t KYTY_SYSV_ABI AgcDcbGetLodStatsGetSize() {
+	return 5u * 4u;
+}
+
+uint32_t KYTY_SYSV_ABI AgcDcbSetPredicationDisableGetSize() {
+	return 4u * 4u;
+}
+
+uint64_t KYTY_SYSV_ABI AgcDcbBeginOcclusionQueryGetSize(uint32_t type) {
+	return type == 1 ? 0x120u : (type == 0 ? 0x10u : 0u);
+}
+
+uint32_t KYTY_SYSV_ABI AgcDcbEndOcclusionQueryGetSize() {
+	return 4u * 4u;
+}
+
+// The semaphore memory a title gives the library once: 16 KiB aligned, at most 1 GiB, cleared;
+// GetSemaphoreLabel hands out its 32-byte slots.
+static std::mutex g_semaphore_memory_mutex;
+static uint64_t   g_semaphore_memory      = 0;
+static uint64_t   g_semaphore_memory_size = 0;
+
+int KYTY_SYSV_ABI AgcSetSemaphoreMemory(void* address, uint64_t size) {
+	PRINT_NAME();
+
+	const auto addr = reinterpret_cast<uint64_t>(address);
+	std::lock_guard lock(g_semaphore_memory_mutex);
+	if (g_semaphore_memory_size != 0) {
+		return static_cast<int>(0x8a6c0048u);
+	}
+	if ((size & 0x3fffu) != 0 || (addr & 0x3fffu) != 0) {
+		return static_cast<int>(0x8a6c0002u);
+	}
+	if (size > 0x40000000u) {
+		return static_cast<int>(0x8a6c000bu);
+	}
+	g_semaphore_memory      = addr;
+	g_semaphore_memory_size = size;
+	std::memset(address, 0, size);
+	return OK;
+}
+
+int KYTY_SYSV_ABI AgcGetSemaphoreLabel(uint32_t index, void** label) {
+	PRINT_NAME();
+
+	std::lock_guard lock(g_semaphore_memory_mutex);
+	if (g_semaphore_memory_size == 0) {
+		return static_cast<int>(0x8a6c0049u);
+	}
+	const uint64_t offset = static_cast<uint64_t>(index) << 5u;
+	if (offset + 0x20u > g_semaphore_memory_size) {
+		return static_cast<int>(0x8a6c000bu);
+	}
+	*label = reinterpret_cast<void*>(g_semaphore_memory + offset);
+	return OK;
+}
 
 namespace AgcDiff {
 
@@ -5027,6 +5995,8 @@ int Initialize() {
 	std::memcpy(reinterpret_cast<void*>(function_table), functions.data(), sizeof(functions));
 	std::memcpy(reinterpret_cast<void*>(code_address), validator.data(), sizeof(validator));
 	std::memcpy(reinterpret_cast<void*>(base), descriptor.data(), sizeof(descriptor));
+	// The active-workload masks (WorkloadDmemOffset) start zeroed with the region.
+	Gen5::workload_streams_init();
 	g_driver_dmem.physical_offset = physical_offset;
 	return OK;
 }
@@ -5080,8 +6050,9 @@ static void LogSubmit(const char* what, uint32_t queue, uint32_t size_in_dwords)
 	run  = 1;
 }
 
-// `queue`: the guest graphics queue (0 when the call names none); the native path gives each one a gfx
-// ring of its own while amdgpu has rings for them, as the PS5 does a title's main and AGR rings.
+// `queue`: the guest graphics queue (0 when the call names none, kGuestAgrQueue for the AGR ring); the
+// native path gives each one a gfx ring of its own while amdgpu has rings for them, as the PS5 does a
+// title's main and AGR rings, else they share one.
 static void submit_dcb(uint32_t* dcb, uint32_t size_in_dwords, uint32_t queue = 0) {
 	GraphicsDbgDumpDcb("d", size_in_dwords, dcb);
 	EXIT_IF(g_renderer == nullptr);
@@ -5109,9 +6080,9 @@ int KYTY_SYSV_ABI AgcDriverSubmitDcb(const Packet* packet) {
 	EXIT_NOT_IMPLEMENTED(packet == nullptr);
 
 	AgcTrace("\t addr   = 0x%016" PRIx64 "\n"
-	     "\t dw_num = 0x%08" PRIx32 "\n"
-	     "\t flags  = 0x%02" PRIx8 "\n",
-	     reinterpret_cast<uint64_t>(packet->addr), packet->dw_num, packet->flags);
+	         "\t dw_num = 0x%08" PRIx32 "\n"
+	         "\t flags  = 0x%02" PRIx8 "\n",
+	         reinterpret_cast<uint64_t>(packet->addr), packet->dw_num, packet->flags);
 
 	submit_dcb(packet->addr, packet->dw_num);
 
@@ -5136,8 +6107,8 @@ int KYTY_SYSV_ABI AgcDriverSubmitMultiDcbs(uint32_t* const* dcb_gpu_addrs,
 		uint32_t size_in_dwords = dcb_sizes_in_dwords[i];
 
 		AgcTrace("\t dcb[%" PRIu32 "]  = 0x%016" PRIx64 "\n"
-		     "\t size[%" PRIu32 "] = 0x%08" PRIx32 "\n",
-		     i, reinterpret_cast<uint64_t>(dcb), i, size_in_dwords);
+		         "\t size[%" PRIu32 "] = 0x%08" PRIx32 "\n",
+		         i, reinterpret_cast<uint64_t>(dcb), i, size_in_dwords);
 
 		if (dcb != nullptr) {
 			submit_dcb(dcb, size_in_dwords);
@@ -5147,13 +6118,70 @@ int KYTY_SYSV_ABI AgcDriverSubmitMultiDcbs(uint32_t* const* dcb_gpu_addrs,
 	return OK;
 }
 
+// sceAgcDriverAgrSubmitDcb and sceAgcDriverAgrSubmitMultiDcbs. The PS5 kernel runs these on the
+// title's second graphics ring, the "AGR" ring: gfx pipe 0 queue 1, with registers of its own and a
+// higher queue priority than the main ring. The native path runs them as a guest graphics queue of
+// their own (kGuestAgrQueue) next to queue 0. The log notes the first call with its thread, then every
+// call whose count is a power of two.
+static void NoteAgrSubmit(const char* what, uint32_t dcbs, uint32_t dwords, uint32_t flags) {
+	static std::atomic<uint64_t> calls {0};
+	const uint64_t               n = calls.fetch_add(1, std::memory_order_relaxed) + 1;
+	if ((n & (n - 1)) != 0) {
+		return;
+	}
+	char name[32] = "?";
+	pthread_getname_np(pthread_self(), name, sizeof(name));
+	std::fprintf(stderr, "agc: AGR %s call %" PRIu64 " (thread %s): %u DCBs, %u dwords, flags 0x%02x\n", what, n, name, dcbs,
+	             dwords, flags);
+}
+
+int KYTY_SYSV_ABI AgcDriverAgrSubmitDcb(const Packet* packet) {
+	PRINT_NAME();
+
+	EXIT_NOT_IMPLEMENTED(packet == nullptr);
+
+	AgcTrace("\t addr   = 0x%016" PRIx64 "\n"
+	     "\t dw_num = 0x%08" PRIx32 "\n"
+	     "\t flags  = 0x%02" PRIx8 "\n",
+	     reinterpret_cast<uint64_t>(packet->addr), packet->dw_num, packet->flags);
+
+	NoteAgrSubmit("SubmitDcb", 1, packet->dw_num, packet->flags);
+	submit_dcb(packet->addr, packet->dw_num, Libs::Graphics::NativeGpu::kGuestAgrQueue);
+
+	return OK;
+}
+
+int KYTY_SYSV_ABI AgcDriverAgrSubmitMultiDcbs(uint32_t* const* dcb_gpu_addrs,
+                                              const uint32_t* dcb_sizes_in_dwords, uint32_t count) {
+	PRINT_NAME();
+
+	AgcTrace("\t count = %" PRIu32 "\n", count);
+
+	if (count == 0) {
+		return OK;
+	}
+	if (dcb_gpu_addrs == nullptr || dcb_sizes_in_dwords == nullptr) {
+		return LibKernel::KERNEL_ERROR_EINVAL;
+	}
+
+	uint32_t dwords = 0;
+	for (uint32_t i = 0; i < count; i++) {
+		dwords += dcb_sizes_in_dwords[i];
+	}
+	NoteAgrSubmit("SubmitMultiDcbs", count, dwords, 0);
+
+	for (uint32_t i = 0; i < count; i++) {
+		if (dcb_gpu_addrs[i] != nullptr) {
+			submit_dcb(dcb_gpu_addrs[i], dcb_sizes_in_dwords[i], Libs::Graphics::NativeGpu::kGuestAgrQueue);
+		}
+	}
+
+	return OK;
+}
+
 static void submit_acb(uint32_t queue, uint32_t* acb, uint32_t size_in_dwords) {
 	if (acb == nullptr || size_in_dwords == 0) {
 		return;
-	}
-
-	for (uint32_t i = 0; i < std::min<uint32_t>(size_in_dwords, 8); i++) {
-		AgcTrace("\t acb[%u] = 0x%08" PRIx32 "\n", i, acb[i]);
 	}
 
 	GraphicsDbgDumpDcb("a", size_in_dwords, acb);
@@ -5194,20 +6222,20 @@ static void submit_command_buffer(uint32_t queue, uint32_t* commands, uint32_t s
 int KYTY_SYSV_ABI AgcDriverSubmitCommandBuffer(void* queue_context, const Packet* packet) {
 	PRINT_NAME();
 
-	LOGF("\t queue_context = 0x%016" PRIx64 "\n"
-	     "\t packet        = 0x%016" PRIx64 "\n",
-	     reinterpret_cast<uint64_t>(queue_context), reinterpret_cast<uint64_t>(packet));
+	AgcTrace("\t queue_context = 0x%016" PRIx64 "\n"
+	         "\t packet        = 0x%016" PRIx64 "\n",
+	         reinterpret_cast<uint64_t>(queue_context), reinterpret_cast<uint64_t>(packet));
 
 	if (queue_context == nullptr || packet == nullptr) {
 		return LibKernel::KERNEL_ERROR_EINVAL;
 	}
 
 	const uint32_t queue = get_driver_queue(queue_context);
-	LOGF("\t queue = 0x%08" PRIx32 "\n"
-	     "\t addr  = 0x%016" PRIx64 "\n"
-	     "\t size  = 0x%08" PRIx32 "\n"
-	     "\t flags = 0x%02" PRIx8 "\n",
-	     queue, reinterpret_cast<uint64_t>(packet->addr), packet->dw_num, packet->flags);
+	AgcTrace("\t queue = 0x%08" PRIx32 "\n"
+	         "\t addr  = 0x%016" PRIx64 "\n"
+	         "\t size  = 0x%08" PRIx32 "\n"
+	         "\t flags = 0x%02" PRIx8 "\n",
+	         queue, reinterpret_cast<uint64_t>(packet->addr), packet->dw_num, packet->flags);
 
 	submit_command_buffer(queue, packet->addr, packet->dw_num);
 	return OK;
@@ -5219,9 +6247,9 @@ int KYTY_SYSV_ABI AgcDriverSubmitMultiCommandBuffers(void*            queue_cont
                                                      uint32_t         count) {
 	PRINT_NAME();
 
-	LOGF("\t queue_context = 0x%016" PRIx64 "\n"
-	     "\t count         = %" PRIu32 "\n",
-	     reinterpret_cast<uint64_t>(queue_context), count);
+	AgcTrace("\t queue_context = 0x%016" PRIx64 "\n"
+	         "\t count         = %" PRIu32 "\n",
+	         reinterpret_cast<uint64_t>(queue_context), count);
 
 	if (count == 0) {
 		return OK;
@@ -5260,9 +6288,9 @@ int KYTY_SYSV_ABI AgcDriverSubmitMultiAcbs(uint32_t queue, uint32_t* const* acbs
                                            const uint32_t* sizes_in_dwords, uint32_t count) {
 	PRINT_NAME();
 
-	LOGF("\t queue = 0x%08" PRIx32 "\n"
-	     "\t count = %" PRIu32 "\n",
-	     queue, count);
+	AgcTrace("\t queue = 0x%08" PRIx32 "\n"
+	         "\t count = %" PRIu32 "\n",
+	         queue, count);
 
 	if (count == 0) {
 		return OK;
@@ -5285,7 +6313,6 @@ int KYTY_SYSV_ABI AgcDriverAddEqEvent(LibKernel::EventQueue::KernelEqueue eq, in
 		return LibKernel::KERNEL_ERROR_EBADF;
 	}
 
-	EXIT_IF(g_renderer == nullptr);
 	return Sync::AddEqEvent(*g_renderer, eq, id, udata);
 }
 
@@ -5296,7 +6323,6 @@ int KYTY_SYSV_ABI AgcDriverDeleteEqEvent(LibKernel::EventQueue::KernelEqueue eq,
 		return LibKernel::KERNEL_ERROR_EBADF;
 	}
 
-	EXIT_IF(g_renderer == nullptr);
 	return Sync::DeleteEqEvent(*g_renderer, eq, id);
 }
 
@@ -5305,6 +6331,10 @@ int KYTY_SYSV_ABI AgcDriverGetEqEventType(const LibKernel::EventQueue::KernelEve
 
 	if (ev == nullptr) {
 		return 0;
+	}
+
+	if (AgcEventDataPacked()) {
+		return static_cast<int>(ev->data);
 	}
 
 	if (ev->filter == LibKernel::EventQueue::KERNEL_EVFILT_GRAPHICS) {
@@ -5319,6 +6349,10 @@ uint32_t KYTY_SYSV_ABI AgcDriverGetEqContextId(const LibKernel::EventQueue::Kern
 
 	if (ev == nullptr) {
 		return 0;
+	}
+
+	if (AgcEventDataPacked()) {
+		return static_cast<uint32_t>(ev->data >> 16u);
 	}
 
 	if (ev->filter == LibKernel::EventQueue::KERNEL_EVFILT_GRAPHICS) {
@@ -5337,9 +6371,9 @@ int KYTY_SYSV_ABI AgcDriverSetTFRing(const volatile void* base, uint32_t size) {
 	                                                      g_tessellation_driver_state.hs_offchip_value0,
 	                                                      g_tessellation_driver_state.hs_offchip_value1);
 
-	LOGF("\t base = 0x%016" PRIx64 "\n"
-	     "\t size = 0x%08" PRIx32 "\n",
-	     g_tessellation_driver_state.tf_ring_base, g_tessellation_driver_state.tf_ring_size);
+	AgcTrace("\t base = 0x%016" PRIx64 "\n"
+	         "\t size = 0x%08" PRIx32 "\n",
+	         g_tessellation_driver_state.tf_ring_base, g_tessellation_driver_state.tf_ring_size);
 
 	return OK;
 }
@@ -5354,10 +6388,10 @@ int KYTY_SYSV_ABI AgcDriverSetHsOffchipParam(uint64_t value0, uint64_t value1, u
 	Libs::Graphics::NativeGpu::ShadowSetTessellationRings(g_tessellation_driver_state.tf_ring_base,
 	                                                      g_tessellation_driver_state.tf_ring_size, value0, value1);
 
-	LOGF("\t value0 = 0x%016" PRIx64 "\n"
-	     "\t value1 = 0x%016" PRIx64 "\n"
-	     "\t value2 = 0x%016" PRIx64 "\n",
-	     value0, value1, value2);
+	AgcTrace("\t value0 = 0x%016" PRIx64 "\n"
+	         "\t value1 = 0x%016" PRIx64 "\n"
+	         "\t value2 = 0x%016" PRIx64 "\n",
+	         value0, value1, value2);
 
 	return OK;
 }

@@ -1,21 +1,33 @@
+#include "common/liveFlags.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/native_gpu/nativePassCapture.h"
+#include "graphics/native_gpu/nativeUpscaler.h"
 
+#include "graphics/native_gpu/nativeAcbNullGate.h"
+#include "graphics/native_gpu/nativeBlackbox.h"
+#include "graphics/native_gpu/nativeJobsAhead.h"
 #include "graphics/native_gpu/nativePm4.h"
 #include "graphics/native_gpu/nativeSubmit.h" // KYTY_GEM_BACKING_SUPPORTED + NativeSubmitter
+#include "graphics/native_gpu/nativeWatch.h"
 #include "graphics/native_gpu/shaderPatcher.h"
+#include "graphics/native_gpu/shaderScan.h"
 
+#include "common/deviceThread.h"
 #include "common/threads.h"
 #include "kernel/memory.h"
 #include "kernel/syncOnAddress.h"
 #include "libs/agc.h"
 #include "libs/controller.h"
 #include "libs/libs.h"
+#include "loader/systemContent.h"
 
 #include <algorithm>
 #include <atomic>
 #include <bitset>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
+#include <limits>
 #include <optional>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +35,7 @@
 #include <condition_variable>
 #include <array>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <ctime>
 #include <map>
@@ -47,9 +60,13 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#include <dirent.h>
+#include <linux/hw_breakpoint.h>
+#include <linux/perf_event.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -58,6 +75,13 @@
 #endif
 
 namespace Libs::Graphics::NativeGpu {
+
+// KYTY_FLIP_AHEAD (live; off by default as in etisare's dev, =1 turns it on). The one switch
+// for the pipeline worker's FlipsAhead here (see nativeShadow.h).
+bool FlipAheadEnabled() {
+	static const Common::Live::Int on("KYTY_FLIP_AHEAD", 0);
+	return on.Get() != 0;
+}
 
 namespace {
 
@@ -76,9 +100,174 @@ std::atomic<uint64_t> g_held_wait_us {0};
 // guest submitted them (before INDIRECT_BUFFER chains are inlined), how many went in chunks, and how
 // long they sat queued before the worker took them (behind the ACBs translated first).
 std::atomic<uint64_t> g_dcb_jobs {0};
+std::atomic<uint64_t> g_rewind_stops {0}, g_rewind_stop_us {0}, g_rewind_stop_max_us {0}; // m_rewind_rest: stop to seen valid
+std::atomic<uint64_t> g_rewind_deep_stops {0}; // RewindStop::deep splits
+// Lock-free hint from presentation (ShadowYieldGfxRing) and slice counters for FLIP_STATS.
+std::atomic<uint64_t> g_gfx_yield_seq {0};
+// The REWIND-wait hook (SetBeforeRewindWait) ends an open stream only on a thread that set this: TranslateChunks'
+// inlining on the worker, which holds no Shadow lock. Submit inlines with Shadow::m_mutex held, and the prep thread
+// (KYTY_NATIVE_GPU_PREP_THREAD) runs beside the worker's stream: neither ends it.
+thread_local bool t_rewind_release = false;
+struct RewindReleaseScope {
+	RewindReleaseScope() { t_rewind_release = true; }
+	~RewindReleaseScope() { t_rewind_release = false; }
+	RewindReleaseScope(const RewindReleaseScope&)            = delete;
+	RewindReleaseScope& operator=(const RewindReleaseScope&) = delete;
+};
+std::atomic<uint64_t> g_stream_slices {0};
+std::atomic<uint64_t> g_stream_yields {0};
+// superkeka#62's two gfx-ring fairness parts, each read once, both off by default:
+// KYTY_NATIVE_GPU_STREAM_SLICE=1: an open gfx stream ends at a chunk boundary once its slice reaches
+//   KYTY_NATIVE_GPU_STREAM_SLICE_{DW,WORK,MS} (20480 guest dwords, 240 draws + 4 x dispatches, 4 ms) or presentation
+//   hints (ShadowYieldGfxRing), and the next chunk heads a new stream; with CP shadowing in Load mode a guest
+//   segment is also cut at SLICE_DW, and the split keeps SET_PREDICATION ranges whole (SplitDcbChunks). Unset: the
+//   chunks and the stream are as before.
+// KYTY_NATIVE_GPU_REWIND_RELEASE=1: an open stream ends before TranslateChunks' inlining sleeps on a REWIND the title
+//   has not set valid, and a finished previous DCB's stream is flushed before the inlining. Unset: as before.
+static bool StreamSliceOn() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_STREAM_SLICE");
+		return v != nullptr && v[0] == '1';
+	}();
+	return on;
+}
+static bool RewindReleaseOn() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_REWIND_RELEASE");
+		return v != nullptr && v[0] == '1';
+	}();
+	return on;
+}
+// KYTY_NATIVE_GPU_REWIND_STREAM=1: a DCB cut at a REWIND keeps its stream open for the rest (LabelPipeline::Work).
+// Live (common/liveFlags.h); on by default.
+static bool RewindStreamOn() {
+	static const Common::Live::Int on("KYTY_NATIVE_GPU_REWIND_STREAM", 1);
+	return on.Get() != 0;
+}
+// With KYTY_FLIP_AHEAD (FlipAheadEnabled: live, default 1) a flip's copy (and, without frame
+// generation, its swapchain image) is queued by the pipeline's worker right after the buffer that ends in the flip's
+// release (FlipsAhead); 0: at the flip's interrupt, as before superkeka's 5163fbeb. The worker waits for the GPU
+// thread to queue them (up to 8 ms each): with KYTY_LOG_STREAMING_TIMING=1 (live) the wait is timed and live.log has
+// every 5 s how many, how long the worker waited and the timeouts (MastaG 702aa262).
+static bool FlipAheadStatsOn() {
+	static const Common::Live::Int stats("KYTY_LOG_STREAMING_TIMING", 0);
+	return stats.Get() == 1;
+}
+std::atomic<uint64_t> g_fa_n {0}, g_fa_us {0}, g_fa_max_us {0}, g_fa_timeouts {0};
+static void ReportFlipAheadLive(double now) {
+	static std::atomic<double> last {0.0};
+	if (!FlipAheadStatsOn()) {
+		return;
+	}
+	double prev = last.load(std::memory_order_relaxed);
+	if (prev == 0.0) {
+		last.compare_exchange_strong(prev, now);
+		return;
+	}
+	if (now - prev < 5.0 || !last.compare_exchange_strong(prev, now)) {
+		return;
+	}
+	const double   secs = now - prev;
+	const uint64_t n = g_fa_n.exchange(0), us = g_fa_us.exchange(0), max_us = g_fa_max_us.exchange(0), late = g_fa_timeouts.exchange(0);
+	char           line[256];
+	std::snprintf(line, sizeof(line),
+	              "[flip-ahead] window=%.2fs on=%d flips=%.1f/s worker_wait avg=%.3fms max=%.3fms total=%.1fms/s timeouts=%llu", secs,
+	              FlipAheadEnabled() ? 1 : 0, static_cast<double>(n) / secs, n != 0 ? static_cast<double>(us) / 1e3 / static_cast<double>(n) : 0.0,
+	              static_cast<double>(max_us) / 1e3, static_cast<double>(us) / 1e3 / secs, static_cast<unsigned long long>(late));
+	Common::Live::Stat(line);
+}
+// The REWIND stops for live.log (KYTY_LOG_STREAMING_TIMING=1, live): every 5 s, what the per-flip report
+// (KYTY_NATIVE_GPU_FLIP_STATS) gives, without it: stops, how long until the title set the rest valid, the switches.
+std::atomic<uint64_t> g_rw_live_stops {0}, g_rw_live_us {0}, g_rw_live_max_us {0}, g_rw_live_deep {0};
+static void ReportRewindLive(double now) {
+	static const Common::Live::Int stats("KYTY_LOG_STREAMING_TIMING", 0);
+	static std::atomic<double>     last {0.0};
+	if (stats.Get() != 1) {
+		return;
+	}
+	double prev = last.load(std::memory_order_relaxed);
+	if (prev == 0.0) {
+		last.compare_exchange_strong(prev, now);
+		return;
+	}
+	if (now - prev < 5.0 || !last.compare_exchange_strong(prev, now)) {
+		return;
+	}
+	const double   secs  = now - prev;
+	const uint64_t stops = g_rw_live_stops.exchange(0), us = g_rw_live_us.exchange(0), max_us = g_rw_live_max_us.exchange(0);
+	const uint64_t deep  = g_rw_live_deep.exchange(0);
+	char           line[256];
+	std::snprintf(line, sizeof(line),
+	              "[rewind] window=%.2fs stops=%.1f/s (%.1f/s down a chain) until_valid avg=%.3fms max=%.3fms total=%.1fms/s "
+	              "stream=%d poll_us=%d hops=%d",
+	              secs, static_cast<double>(stops) / secs, static_cast<double>(deep) / secs,
+	              stops != 0 ? static_cast<double>(us) / 1e3 / static_cast<double>(stops) : 0.0, static_cast<double>(max_us) / 1e3,
+	              static_cast<double>(us) / 1e3 / secs, RewindStreamOn() ? 1 : 0, Common::Live::Lookup("KYTY_NATIVE_GPU_REWIND_POLL_US", 2000),
+	              Common::Live::Lookup("KYTY_NATIVE_GPU_REWIND_HOPS", 65536));
+	Common::Live::Stat(line);
+}
+// A streamed DCB's chain (Shadow::StreamFlushLocked): one CS (the head) whose IB chains on to each next chunk while the
+// ring runs it. Where it ends early, every later chunk of the DCB used to go as a CS of its own, each a job: a pipeline
+// sync (the GPU drains), a VM flush, amdgpu's frame and Kyty's full resume. Live switches (common/liveFlags.h), off by
+// default until a drive has shown them:
+// KYTY_NATIVE_GPU_STREAM_REHEAD=1: after a chain ended early (a page-table update, no free slot, the head's age, a
+//   submission that had to wait for a slot, a buffer the head's list lacks) the next chunk heads a new chain, so the rest
+//   of the DCB streams again: one job per end instead of one per chunk.
+// KYTY_NATIVE_GPU_STREAM_LIVE_FLUSH=1: where a page-table update would end the chain, the kernel makes it visible to the
+//   head's running job instead (GemBacking::LiveVmFlush, linux-cachyos-bc250 0036: the update lands, then the TLBs of
+//   the VM's VMID are invalidated), and the chain goes on; 2: also just before a new head's CS, so with
+//   amdgpu.bc250_vm_flush=2 (the kernel credits the VMID) that job needs no VM flush and no pipeline sync before one.
+//   KYTY_NATIVE_GPU_STREAM_FLUSH_MS: how long the kernel may wait for updates in flight (8; on a timeout the chain ends
+//   as before).
+// KYTY_NATIVE_GPU_STREAM_SLOT_RELEASE=1: a streamed chunk's IB slot is free again once the CP is past it
+//   (NativeSubmitter::StreamSlotPassed), instead of when the head's whole job ends, so long chains find slots.
+static int StreamRehead() {
+	static const Common::Live::Int v("KYTY_NATIVE_GPU_STREAM_REHEAD", 0);
+	return v.Get();
+}
+static int StreamLiveFlush() {
+	static const Common::Live::Int v("KYTY_NATIVE_GPU_STREAM_LIVE_FLUSH", 0);
+	return v.Get();
+}
+static int StreamFlushMs() {
+	static const Common::Live::Int v("KYTY_NATIVE_GPU_STREAM_FLUSH_MS", 8);
+	return v.Get();
+}
+static int StreamSlotRelease() {
+	static const Common::Live::Int v("KYTY_NATIVE_GPU_STREAM_SLOT_RELEASE", 0);
+	return v.Get();
+}
+// Stream slices (superkeka #62, txjc), live, all 0 = off: with CP shadowing in load mode a streamed DCB's chain ends at a
+// chunk boundary once the chain has taken KYTY_NATIVE_GPU_STREAM_SLICE_DW guest dwords (txjc: 20480), _WORK draws plus
+// 4 x dispatches (240) or _MS ms (4.0, in tenths: _MS10=40), and the next chunk heads a new chain (a gated shadow preamble,
+// ~1-15 us), so a Vulkan present copy or the compositor's frame on the same gfx ring is not held behind a whole 20-35 ms
+// frame. KYTY_NATIVE_GPU_STREAM_SLICE_DW also cuts a guest segment that long. KYTY_NATIVE_GPU_STREAM_YIELD=1: a present
+// (ShadowYieldGfxRing) ends the chain at the next chunk boundary too.
+static uint32_t StreamSliceDw() {
+	static const Common::Live::Int v("KYTY_NATIVE_GPU_STREAM_SLICE_DW", 0);
+	return static_cast<uint32_t>(std::max(0, v.Get()));
+}
+static uint32_t StreamSliceWork() {
+	static const Common::Live::Int v("KYTY_NATIVE_GPU_STREAM_SLICE_WORK", 0);
+	return static_cast<uint32_t>(std::max(0, v.Get()));
+}
+static double StreamSliceMs() {
+	static const Common::Live::Int v("KYTY_NATIVE_GPU_STREAM_SLICE_MS10", 0);
+	return std::max(0, v.Get()) / 10.0;
+}
+static bool StreamYieldOn() {
+	static const Common::Live::Int v("KYTY_NATIVE_GPU_STREAM_YIELD", 0);
+	return v.Get() != 0;
+}
+double                g_rewind_stop_t0 = 0.0;
 std::atomic<uint64_t> g_dcb_guest_dw {0};
 std::atomic<uint64_t> g_dcb_chunked {0};
 std::atomic<uint64_t> g_dcb_queued_us {0};
+// Compute buffers through the label pipeline since the last flip report: how many, how long they sat queued before the
+// worker took them, and how many it took between the chunks of a graphics buffer (TranslateComputeAhead).
+std::atomic<uint64_t> g_acb_jobs {0};
+std::atomic<uint64_t> g_acb_queued_us {0};
+std::atomic<uint64_t> g_acb_ahead {0};
 // By why the piece was first held: 0 cross-ring writer not submitted yet, 1 the write ahead does not
 // satisfy the wait (value or function), 2 the write ahead is a CPU (tracker) write, 3 partial cover,
 // 4 no write ahead and the label not in memory yet, 5 no native form of the wait.
@@ -90,6 +279,800 @@ bool EnvOn(const char* name) {
 	const char* v = std::getenv(name);
 	return v != nullptr && v[0] != '\0' && v[0] != '0';
 }
+
+// Diagnostic. KYTY_NATIVE_GPU_SUBMIT_TRACE=path: one line per guest submission (E: time, id, queue, buffers of each
+// kind still unfinished), per translated buffer (X: id, kind, draws, draws whose pixel shader or compute shader is in
+// KYTY_NATIVE_GPU_TRACE_PS=0xADDR,..., the first draw's shader) and per finished buffer (D: time, id).
+// KYTY_NATIVE_GPU_SUBMIT_SYNC=1: a graphics buffer's submission returns once it and every buffer submitted before it
+// are finished (at most KYTY_NATIVE_GPU_SUBMIT_SYNC_MS later, 50 by default: a buffer may wait for something the
+// title does later), so the title never sees work it submitted earlier still running.
+class SubmitTrace {
+public:
+	static SubmitTrace& Instance() {
+		static SubmitTrace t;
+		return t;
+	}
+	bool On() const { return m_file != nullptr || m_sync; }
+	bool Logging() const { return m_file != nullptr; }
+
+	uint64_t Enqueued(uint32_t queue, bool acb, uint32_t size_dw) {
+		if (!On()) {
+			return 0;
+		}
+		std::lock_guard<std::mutex> lock(m_mutex);
+		const uint64_t id = ++m_next;
+		m_pending.emplace(id, acb);
+		(acb ? m_open_acb : m_open_dcb)++;
+		if (m_file != nullptr) {
+			std::fprintf(m_file, "E %.6f %llu %x %u %u %u\n", NowSecShadow(), static_cast<unsigned long long>(id), queue, size_dw,
+			             m_open_dcb, m_open_acb);
+		}
+		return id;
+	}
+	void Translated(uint64_t id, bool acb, const std::vector<DrawRecord>& draws) {
+		if (m_file == nullptr || id == 0) {
+			return;
+		}
+		uint32_t marked = 0;
+		for (const auto& d: draws) {
+			marked += m_marks.count(d.ps) != 0 ? 1u : 0u;
+		}
+		std::lock_guard<std::mutex> lock(m_mutex);
+		std::fprintf(m_file, "X %.6f %llu %c %zu %u 0x%llx\n", NowSecShadow(), static_cast<unsigned long long>(id), acb ? 'a' : 'd',
+		             draws.size(), marked, draws.empty() ? 0ull : static_cast<unsigned long long>(draws.front().ps));
+	}
+	void Done(uint64_t id) {
+		if (id == 0) {
+			return;
+		}
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			auto it = m_pending.find(id);
+			if (it == m_pending.end()) {
+				return;
+			}
+			(it->second ? m_open_acb : m_open_dcb)--;
+			m_pending.erase(it);
+			if (m_file != nullptr) {
+				std::fprintf(m_file, "D %.6f %llu\n", NowSecShadow(), static_cast<unsigned long long>(id));
+			}
+		}
+		m_cv.notify_all();
+	}
+	void Flip() {
+		if (m_file == nullptr) {
+			return;
+		}
+		std::lock_guard<std::mutex> lock(m_mutex);
+		std::fprintf(m_file, "F %.6f\n", NowSecShadow());
+		std::fflush(m_file);
+	}
+	// KYTY_NATIVE_GPU_SUBMIT_SYNC: blocks until every buffer up to `id` is finished or the timeout passes.
+	void Wait(uint64_t id, bool acb) {
+		if (!m_sync || id == 0 || acb) {
+			return;
+		}
+		std::unique_lock<std::mutex> lock(m_mutex);
+		const bool done = m_cv.wait_for(lock, std::chrono::milliseconds(m_sync_ms),
+		                                [&] { return m_pending.empty() || m_pending.begin()->first > id; });
+		m_waits++;
+		m_timeouts += done ? 0u : 1u;
+		if ((m_waits & (m_waits - 1)) == 0) {
+			std::fprintf(stderr, "native shadow: submit sync: %llu waits, %llu timed out\n", static_cast<unsigned long long>(m_waits),
+			             static_cast<unsigned long long>(m_timeouts));
+		}
+	}
+
+private:
+	SubmitTrace() {
+		if (const char* path = std::getenv("KYTY_NATIVE_GPU_SUBMIT_TRACE"); path != nullptr && path[0] != '\0') {
+			m_file = std::fopen(path, "w");
+		}
+		m_sync = EnvOn("KYTY_NATIVE_GPU_SUBMIT_SYNC");
+		if (const char* v = std::getenv("KYTY_NATIVE_GPU_SUBMIT_SYNC_MS"); v != nullptr) {
+			m_sync_ms = std::strtoul(v, nullptr, 0);
+		}
+		if (const char* v = std::getenv("KYTY_NATIVE_GPU_TRACE_PS"); v != nullptr) {
+			for (const char* p = v; *p != '\0';) {
+				char* end = nullptr;
+				m_marks.insert(std::strtoull(p, &end, 0));
+				if (end == p) {
+					break;
+				}
+				p = *end == ',' ? end + 1 : end;
+			}
+		}
+	}
+	std::FILE*                         m_file = nullptr;
+	bool                               m_sync = false;
+	uint32_t                           m_sync_ms = 50;
+	std::set<uint64_t>                 m_marks;
+	std::mutex                         m_mutex;
+	std::condition_variable            m_cv;
+	std::map<uint64_t, bool>           m_pending; // id -> ACB
+	uint64_t                           m_next = 0, m_waits = 0, m_timeouts = 0;
+	uint32_t                           m_open_dcb = 0, m_open_acb = 0;
+};
+thread_local uint64_t t_trace_job = 0; // the submission the worker is translating
+// KYTY_NATIVE_GPU_FLIP_TRACE=gpu: when the guest submitted the buffer the worker is translating, and when the worker took it.
+thread_local double t_trace_enqueued = 0.0;
+thread_local double t_trace_picked   = 0.0;
+// KYTY_NATIVE_GPU_VA_DEFER: set while a LabelPipeline job (stamped with its page-table point when the guest submitted it)
+// is translated; Shadow::Submit stamps any other submission with the point when it runs.
+thread_local bool t_va_job = false;
+struct VaJobScope {
+	bool outer = std::exchange(t_va_job, true);
+	~VaJobScope() { t_va_job = outer; }
+};
+
+// KYTY_NATIVE_GPU_AUDIT=1: log-only measurements, summed over the whole run. CPU clocks (CLOCK_MONOTONIC) and counters
+// only: nothing the GPU runs changes (no packet is added, removed or altered, no segment or point moves, no buffer is
+// refused that was not; KYTY_NATIVE_GPU_FLIP_TRACE=gpu and KYTY_NATIVE_GPU_STATS change the IBs and play no part). How
+// long the label pipeline's CS jobs take from their submission until the tracker sees their last point, how long the
+// guest waits the GPU is given hold up their ring and who writes what they wait for (PipelineAudit), the fields of the
+// title's sync packets, what refuses buffers and what its shaders read of the hardware (Shadow::PrintAudit). Printed
+// every 30 s of translation, with every tenth flip report, when the path disables itself and at the stop; every line
+// starts with "native audit:".
+bool AuditOn() {
+	static const bool on = EnvOn("KYTY_NATIVE_GPU_AUDIT");
+	return on;
+}
+// Flips so far (ShadowFlipStats), for the records.
+std::atomic<uint64_t> g_audit_flip {0};
+// A buffer translated a second time is not counted again: LabelPipeline::Translate submits it whole after
+// TranslateChunks already did (one chunk, or its first chunk refused).
+thread_local bool t_audit_retry = false;
+// Buffers Kyty's command processor runs whole [DCB, ACB, AGR][refused, nothing to run], and DCBs a refused chunk after
+// the first cut short (the rest of each dropped), with the dwords dropped.
+std::atomic<uint64_t> g_audit_to_kyty[3][2] {};
+std::atomic<uint64_t> g_audit_chunk_dropped {0};
+std::atomic<uint64_t> g_audit_chunk_dropped_dw {0};
+
+// A run-wide distribution in ms over six bucket edges, with the count, the sum and the largest value.
+struct AuditHist {
+	std::array<uint64_t, 7> n {};
+	uint64_t                count = 0;
+	double                  sum   = 0.0;
+	double                  max   = 0.0;
+	void Add(double ms, const std::array<double, 6>& edges) {
+		size_t b = 0;
+		while (b < edges.size() && ms >= edges[b]) {
+			b++;
+		}
+		n[b]++;
+		count++;
+		sum += ms;
+		max = std::max(max, ms);
+	}
+	[[nodiscard]] double Avg() const { return count != 0 ? sum / static_cast<double>(count) : 0.0; }
+	// "<16 ms 3, <100 1, ...", every bucket.
+	[[nodiscard]] std::string Text(const char* const (&names)[7]) const {
+		std::string s;
+		char        buf[48];
+		for (size_t b = 0; b < n.size(); b++) {
+			std::snprintf(buf, sizeof(buf), "%s%s %llu", b == 0 ? "" : ", ", names[b], static_cast<unsigned long long>(n[b]));
+			s += buf;
+		}
+		return s;
+	}
+};
+constexpr std::array<double, 6> kAuditJobEdges     = {16.0, 100.0, 500.0, 1000.0, 2000.0, 5000.0};
+constexpr std::array<double, 6> kAuditWaitEdges    = {0.1, 1.0, 4.0, 16.0, 100.0, 1000.0};
+constexpr const char*           kAuditJobBuckets[7]  = {"<16 ms", "<100", "<500", "<1 s", "<2 s", "<5 s", ">=5 s"};
+constexpr const char*           kAuditWaitBuckets[7] = {"<0.1 ms", "<1", "<4", "<16", "<100", "<1 s", ">=1 s"};
+// As in the flip stats ("held for ..."), and pieces given to the GPU at the first look.
+constexpr const char* kAuditHoldReasons[kHoldReasons + 1] = {"cross-ring unsubmitted", "write does not satisfy", "CPU writer",
+                                                             "partial cover",          "no writer yet",          "no native form",
+                                                             "not held"};
+
+// A fixed-capacity FIFO, allocated at its first use; when it is full the newest is dropped (and counted).
+template <typename T, size_t N>
+struct AuditFifo {
+	std::vector<T> buf;
+	size_t         head    = 0;
+	size_t         size    = 0;
+	uint64_t       dropped = 0;
+	T*             Push() {
+		if (buf.empty()) {
+			buf.resize(N);
+		}
+		if (size == N) {
+			dropped++;
+			return nullptr;
+		}
+		T* t = &buf[(head + size++) % N];
+		*t   = T {};
+		return t;
+	}
+	T&   At(size_t i) { return buf[(head + i) % N]; }
+	void PopFront() {
+		head = (head + 1) % N;
+		size--;
+	}
+	void PopBack() { size--; }
+};
+
+// What LabelPipeline::Emit tells Shadow::AppendBatch about a piece: its guest queue, its ring's last tracker point once
+// it is appended (LabelPipeline's 64-bit sequence) and the guest waits it gives the GPU.
+struct AuditPiece {
+	uint32_t queue      = 0;
+	uint64_t last_point = 0;
+	uint32_t waits      = 0;
+};
+// The pieces of the batch a ring collects (Shadow, under its m_mutex): one CS job once it is submitted.
+struct AuditBatch {
+	double   first_t    = 0.0; // its first piece appended
+	uint64_t last_point = 0;
+	uint32_t pieces     = 0;
+	uint32_t waits      = 0;
+	uint8_t  queues     = 0; // 1 guest queue 0, 2 the AGR queue, 4 compute queues (ACBs in a gfx ring)
+	void     Add(const AuditPiece& p, double now) {
+		first_t    = pieces == 0 ? now : first_t;
+		last_point = std::max(last_point, p.last_point);
+		pieces++;
+		waits += p.waits;
+		queues = static_cast<uint8_t>(queues | (p.queue == kGuestAgrQueue ? 2u : IsGuestComputeQueue(p.queue) ? 4u : 1u));
+	}
+};
+// A CS job, from its submission until the tracker has seen its last point.
+struct AuditJob {
+	uint64_t last_point  = 0;
+	uint64_t flip        = 0;
+	uint64_t dcb         = 0;   // Shadow's DCB submits so far (each chunk counts)
+	double   t_sub       = 0.0; // its CS ioctl began
+	double   t_first     = 0.0; // its first piece was appended
+	double   t_last_part = 0.0; // a stream: its last part published, or its chain ended (the CP waited for the CPU until then)
+	uint32_t dw          = 0;
+	uint32_t parts       = 1;
+	uint32_t pieces      = 0;
+	uint32_t waits       = 0;
+	uint8_t  queues      = 0;
+	bool     stream      = false; // a streamed DCB's head: the later parts chain on in the same job
+	bool     open        = false; // and its chain has not ended
+};
+// A guest wait the GPU was given: as written (or in our form), a barrier, or a held piece's wait released as either.
+enum class AuditWaitKind : uint8_t { Native, Barrier, HeldGpu, HeldBarrier, Count };
+// Who last wrote the label when the wait was emitted, as far as the pipeline emitted it: the waiter's own buffer, its
+// queue, another guest queue in its ring, another ring or KFD queue, the tracker on the CPU, none seen.
+enum class AuditWho : uint8_t { SameBuffer, SameQueue, OtherQueue, OtherRing, Cpu, None, Count };
+// That write then: still ahead (its segment's end not reached), landed with memory meeting the wait, or a later write
+// needed (landed or none, memory not meeting it).
+enum class AuditWhen : uint8_t { Ahead, Landed, Later, Count };
+struct AuditWaitRec {
+	WaitCond      wait;
+	uint64_t      before       = 0; // its ring's points before (0: none yet) and after it
+	uint64_t      after        = 0;
+	uint64_t      flip         = 0;
+	double        t_emit       = 0.0;
+	double        t_avail      = 0.0; // its CS submitted, or its stream part published (0: not yet)
+	double        hold_ms      = 0.0; // a held piece: how long it was held on the CPU
+	uint32_t      queue        = 0;
+	uint32_t      writer_queue = 0;
+	uint8_t       slot         = 0;
+	uint8_t       writer_slot  = 0;
+	AuditWaitKind kind         = AuditWaitKind::Native;
+	AuditWho      who          = AuditWho::None;
+	AuditWhen     when         = AuditWhen::Later;
+	int8_t        reason       = -1;    // a held piece's hold reason (kAuditHoldReasons), -1 not held
+	bool          met          = false; // memory met it when it was translated
+};
+
+// The label pipeline's part of the audit: CS jobs and GPU waits per tracker slot. Shadow calls it with its m_mutex held
+// (jobs, stream parts, the print), LabelPipeline's worker from Emit and its tracker after a scan with no lock of theirs:
+// the order is Shadow's m_mutex, then this one's. Fixed-capacity queues with drop counts, nothing allocated per packet.
+// Times are bounds from CPU clocks: a point is reached between the tracker's previous scan and the one that saw it.
+class PipelineAudit {
+public:
+	static constexpr uint32_t kSlots = 33; // Shadow::kTrackerSlots
+	using SlotNames                  = std::array<std::array<char, 40>, kSlots>;
+
+	static PipelineAudit& Instance() {
+		static PipelineAudit a;
+		return a;
+	}
+
+	// Shadow::SubmitBufferLocked, before the ioctl: the job, and from now on the GPU has the waits of its pieces. False
+	// when it was not recorded (no room).
+	bool JobBegin(uint32_t slot, const AuditBatch& b, bool stream, double t_sub, size_t dw, uint64_t dcb) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		Slot&                       s = m_slots[slot];
+		Stamp(s, t_sub);
+		AuditJob* j = s.jobs.Push();
+		if (j == nullptr) {
+			return false;
+		}
+		j->last_point  = b.last_point;
+		j->flip        = g_audit_flip.load(std::memory_order_relaxed);
+		j->dcb         = dcb;
+		j->t_sub       = t_sub;
+		j->t_first     = b.first_t;
+		j->t_last_part = t_sub;
+		j->dw          = static_cast<uint32_t>(dw);
+		j->pieces      = b.pieces;
+		j->waits       = b.waits;
+		j->queues      = b.queues;
+		j->stream      = stream;
+		j->open        = stream;
+		return true;
+	}
+	// ... and its ioctl failed (the path disables itself): no job.
+	void JobFailed(uint32_t slot) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (m_slots[slot].jobs.size != 0) {
+			m_slots[slot].jobs.PopBack();
+		}
+	}
+	// Shadow::StreamFlushLocked: a part of the stream (gfx ring 0) published, `end` the chain's last.
+	void StreamPart(const AuditBatch& b, double t, size_t dw, bool end) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		Stamp(m_slots[0], t);
+		if (AuditJob* j = OpenStream()) {
+			j->last_point  = std::max(j->last_point, b.last_point);
+			j->parts++;
+			j->dw += static_cast<uint32_t>(dw);
+			j->pieces += b.pieces;
+			j->waits += b.waits;
+			j->queues      = static_cast<uint8_t>(j->queues | b.queues);
+			j->t_last_part = t;
+			j->open        = !end;
+			if (end) {
+				FinishJobs(0, t);
+			}
+		}
+	}
+	// Shadow::PublishStreamLocked: the chain ends with an empty trampoline.
+	void StreamClosed(double t) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (AuditJob* j = OpenStream()) {
+			j->open        = false;
+			j->t_last_part = t;
+			FinishJobs(0, t);
+		}
+	}
+	// LabelPipeline::Emit: the waits of a piece just appended to its ring's batch, in ring order.
+	void Waits(std::span<const AuditWaitRec> recs) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		for (const AuditWaitRec& r: recs) {
+			Slot&         s = m_slots[std::min<uint32_t>(r.slot, kSlots - 1)];
+			AuditWaitRec* w = s.waits.Push();
+			if (w == nullptr) {
+				continue;
+			}
+			*w = r;
+			s.unstamped++;
+			if (r.kind == AuditWaitKind::HeldGpu || r.kind == AuditWaitKind::HeldBarrier) {
+				const size_t k = r.reason >= 0 && r.reason < kHoldReasons ? static_cast<size_t>(r.reason) : kHoldReasons;
+				m_t.held_n[k]++;
+				m_t.held_ms[k] += r.hold_ms;
+			}
+		}
+	}
+	// LabelPipeline::Track: the points (slot, sequence) one scan found reached, after `t_lo` (the previous scan began)
+	// and by `t_hi` (this one ended).
+	void Reached(std::span<const std::pair<uint32_t, uint64_t>> points, double t_lo, double t_hi) {
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			const double                res = (t_hi - t_lo) * 1e3;
+			m_t.resolution[res < 0.1 ? 0 : res < 1.0 ? 1 : res < 10.0 ? 2 : 3]++;
+			uint64_t touched = 0;
+			for (const auto& [slot, seq]: points) {
+				Slot& s = m_slots[std::min<uint32_t>(slot, kSlots - 1)];
+				// Points sharing a packet share a number, an empty piece reuses its ring's last one, and the tracker's stuck
+				// path puts the 32-bit slot value in: none of them is a new point.
+				if (seq <= s.reached) {
+					continue;
+				}
+				s.reached                     = seq;
+				s.reach[seq % s.reach.size()] = Reach {seq, t_lo, t_hi};
+				touched |= 1ull << std::min<uint32_t>(slot, kSlots - 1);
+			}
+			for (uint32_t slot = 0; slot < kSlots; slot++) {
+				if ((touched & (1ull << slot)) != 0) {
+					FinishJobs(slot, t_hi);
+					FinishWaits(slot, t_lo, t_hi);
+				}
+			}
+		}
+		PrintLongJobs();
+	}
+
+	// Snapshots under the lock, prints after it. `final`: the waits the GPU has not got past, each ring's (a hang shows
+	// there). `names`: the tracker slots as the backend calls them.
+	void Print(bool final, const SlotNames& names) {
+		struct Unfinished {
+			uint32_t n      = 0;
+			double   oldest = 0.0;
+			bool     open   = false;
+		};
+		struct Unreached {
+			size_t       n = 0;
+			uint64_t     dropped = 0;
+			AuditWaitRec first;
+		};
+		auto                                       t = std::make_unique<Totals>();
+		std::array<Unfinished, kJobClasses>        unfinished {};
+		std::array<Unreached, kSlots>              unreached {};
+		uint64_t                                   jobs_dropped = 0;
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			*t = m_t;
+			for (uint32_t slot = 0; slot < kSlots; slot++) {
+				Slot& s = m_slots[slot];
+				jobs_dropped += s.jobs.dropped;
+				for (size_t i = 0; i < s.jobs.size; i++) {
+					const AuditJob& j = s.jobs.At(i);
+					Unfinished&     u = unfinished[JobClass(slot, j.queues)];
+					u.oldest          = u.n == 0 ? j.t_sub : std::min(u.oldest, j.t_sub);
+					u.n++;
+					u.open = u.open || j.open;
+				}
+				unreached[slot].n       = s.waits.size;
+				unreached[slot].dropped = s.waits.dropped;
+				if (s.waits.size != 0) {
+					unreached[slot].first = s.waits.At(0);
+				}
+			}
+		}
+		const double now     = NowSecShadow();
+		bool         any_job = false;
+		for (uint32_t c = 0; c < kJobClasses; c++) {
+			const JobLine&    l = t->jobs[c];
+			const Unfinished& u = unfinished[c];
+			if (l.total.count == 0 && u.n == 0) {
+				continue;
+			}
+			any_job = true;
+			const AuditJob& m = l.max_job;
+			if (l.total.count == 0) {
+				std::fprintf(stderr, "native audit: CS jobs %s: none finished, unfinished %u (oldest %.1f s%s)\n",
+				             JobClassName(c, names).c_str(), u.n, now - u.oldest, u.open ? ", a stream still open" : "");
+				continue;
+			}
+			std::fprintf(stderr,
+			             "native audit: CS jobs %s: %llu, submit to done %s, avg %.2f ms; ring's own time %s; max %.1f ms (flip %llu, DCB "
+			             "%llu, %u dw, %u parts, %u pieces, %u waits, %s, %.1f ms batching); streamed %llu (last part to done avg %.2f "
+			             "ms, max %.1f); unfinished %u (oldest %.1f s%s)\n",
+			             JobClassName(c, names).c_str(), static_cast<unsigned long long>(l.total.count),
+			             l.total.Text(kAuditJobBuckets).c_str(), l.total.Avg(), l.own.Text(kAuditJobBuckets).c_str(), std::max(l.max_ms, 0.0),
+			             static_cast<unsigned long long>(m.flip), static_cast<unsigned long long>(m.dcb), m.dw, m.parts, m.pieces, m.waits,
+			             QueuesText(m.queues).c_str(), std::max(0.0, m.t_sub - m.t_first) * 1e3, static_cast<unsigned long long>(l.streamed),
+			             l.streamed != 0 ? l.tail_sum / static_cast<double>(l.streamed) : 0.0, l.tail_max, u.n, u.n != 0 ? now - u.oldest : 0.0,
+			             u.open ? ", a stream still open" : "");
+		}
+		bool any_wait = false;
+		for (uint32_t c = 0; c < kWaitClasses; c++) {
+			for (uint32_t k = 0; k < static_cast<uint32_t>(AuditWaitKind::Count); k++) {
+				const WaitLine& l = t->waits[c][k];
+				if (l.n == 0) {
+					continue;
+				}
+				any_wait = true;
+				std::string who;
+				for (uint32_t o = 0; o < static_cast<uint32_t>(AuditWho::Count); o++) {
+					const WhoLine& w = l.who[o];
+					if (w.n == 0) {
+						continue;
+					}
+					char buf[192];
+					std::snprintf(buf, sizeof(buf), "%s%s %llu (ahead %llu, landed %llu, later %llu; span <= avg %.2f ms, max %.1f)",
+					              who.empty() ? "" : ", ", kWhoNames[o], static_cast<unsigned long long>(w.n),
+					              static_cast<unsigned long long>(w.when[0]), static_cast<unsigned long long>(w.when[1]),
+					              static_cast<unsigned long long>(w.when[2]), w.sum / static_cast<double>(w.n), w.max);
+					who += buf;
+				}
+				char held[96] = "";
+				if (k == static_cast<uint32_t>(AuditWaitKind::HeldGpu) || k == static_cast<uint32_t>(AuditWaitKind::HeldBarrier)) {
+					std::snprintf(held, sizeof(held), "; held on the CPU avg %.2f ms, max %.1f", l.hold_sum / static_cast<double>(l.n), l.hold_max);
+				}
+				std::fprintf(stderr,
+				             "native audit: GPU waits %s, %s: %llu (%llu sharing a span), span <= avg %.2f ms, max %.1f (%s); span >= max %.1f "
+				             "ms; by writer at emission: %s%s\n",
+				             WaitClassName(c, names).c_str(), kKindNames[k], static_cast<unsigned long long>(l.n),
+				             static_cast<unsigned long long>(l.shared), l.span.Avg(), l.span.max, l.span.Text(kAuditWaitBuckets).c_str(), l.lo_max,
+				             who.c_str(), held);
+			}
+		}
+		// The longest spans: all 16 in a final report, the first 4 in the others.
+		for (size_t i = 0; i < (final ? t->top_n : std::min<size_t>(t->top_n, 4)); i++) {
+			const Top&          top = t->top[i];
+			const AuditWaitRec& w   = top.w;
+			char                held[96] = "";
+			if (w.kind == AuditWaitKind::HeldGpu || w.kind == AuditWaitKind::HeldBarrier) {
+				std::snprintf(held, sizeof(held), ", held %.1f ms (%s)", w.hold_ms,
+				              kAuditHoldReasons[w.reason >= 0 && w.reason < kHoldReasons ? w.reason : kHoldReasons]);
+			}
+			std::fprintf(stderr,
+			             "native audit: top wait %zu: span %.2f..%.2f ms, %s on %s queue 0x%x, flip %llu: 0x%llx %s%s ref 0x%llx mask 0x%llx "
+			             "func %u%s, writer %s%s\n",
+			             i + 1, top.lo, top.hi, kKindNames[static_cast<size_t>(w.kind)], WaitClassName(WaitClass(w.slot, w.queue), names).c_str(),
+			             w.queue, static_cast<unsigned long long>(w.flip), static_cast<unsigned long long>(w.wait.addr), w.wait.wide ? "64" : "32",
+			             w.wait.pfp ? " pfp" : "", static_cast<unsigned long long>(w.wait.ref), static_cast<unsigned long long>(w.wait.mask),
+			             w.wait.function, w.met ? ", met when translated" : "", WriterText(w, names).c_str(), held);
+		}
+		if (any_wait) {
+			std::string held;
+			for (size_t r = 0; r <= kHoldReasons; r++) {
+				if (t->held_n[r] != 0) {
+					char buf[96];
+					std::snprintf(buf, sizeof(buf), "%s%s %llu (%.1f ms)", held.empty() ? "" : ", ", kAuditHoldReasons[r],
+					              static_cast<unsigned long long>(t->held_n[r]), t->held_ms[r]);
+					held += buf;
+				}
+			}
+			std::fprintf(stderr,
+			             "native audit: held pieces by reason (as in the flip stats): %s; tracker scans that found points within 0.1 ms "
+			             "%llu, 1 ms %llu, 10 ms %llu, later %llu\n",
+			             held.empty() ? "none" : held.c_str(), static_cast<unsigned long long>(t->resolution[0]),
+			             static_cast<unsigned long long>(t->resolution[1]), static_cast<unsigned long long>(t->resolution[2]),
+			             static_cast<unsigned long long>(t->resolution[3]));
+		}
+		uint64_t waits_dropped = 0;
+		for (uint32_t slot = 0; slot < kSlots; slot++) {
+			const Unreached& u = unreached[slot];
+			waits_dropped += u.dropped;
+			if (!final || u.n == 0) {
+				continue;
+			}
+			const AuditWaitRec& w = u.first;
+			std::fprintf(stderr,
+			             "native audit: waits not reached on %s: %zu (oldest emitted %.1f s ago: %s, queue 0x%x, 0x%llx %s ref 0x%llx mask "
+			             "0x%llx func %u, writer %s)\n",
+			             names[slot].data(), u.n, now - w.t_emit, kKindNames[static_cast<size_t>(w.kind)], w.queue,
+			             static_cast<unsigned long long>(w.wait.addr), w.wait.wide ? "64" : "32", static_cast<unsigned long long>(w.wait.ref),
+			             static_cast<unsigned long long>(w.wait.mask), w.wait.function, WriterText(w, names).c_str());
+		}
+		if (jobs_dropped + waits_dropped != 0) {
+			std::fprintf(stderr, "native audit: not recorded for want of room: %llu CS jobs, %llu waits\n",
+			             static_cast<unsigned long long>(jobs_dropped), static_cast<unsigned long long>(waits_dropped));
+		}
+		if (!any_job && !any_wait) {
+			std::fprintf(stderr, "native audit: no CS jobs or GPU waits measured (the label pipeline measures them: KYTY_NATIVE_GPU_PRIMARY "
+			                     "with its THREAD and LABELS)\n");
+		}
+	}
+
+private:
+	// Job classes: gfx ring 0 by the guest queues of its pieces (AuditBatch::queues, 0-7), then slot n at 7 + n. Wait
+	// classes: gfx ring 0 by the waiting guest queue (0 queue 0, 1 the AGR queue, 2 a compute queue), then slot n at 2 + n.
+	static constexpr uint32_t kJobClasses  = 8 + kSlots - 1;
+	static constexpr uint32_t kWaitClasses = 3 + kSlots - 1;
+	static constexpr size_t   kKinds       = static_cast<size_t>(AuditWaitKind::Count);
+	static constexpr size_t   kWhos        = static_cast<size_t>(AuditWho::Count);
+	static constexpr const char* kKindNames[kKinds] = {"waits", "barriers", "held, then GPU waits", "held, then barriers"};
+	static constexpr const char* kWhoNames[kWhos]   = {"same buffer", "same queue", "other queue in the ring", "other ring",
+	                                                   "CPU (tracker)", "none seen"};
+	static constexpr const char* kWhenNames[static_cast<size_t>(AuditWhen::Count)] = {"ahead", "landed", "later"};
+
+	static uint32_t JobClass(uint32_t slot, uint8_t queues) { return slot == 0 ? (queues & 7u) : 7u + slot; }
+	static uint32_t WaitClass(uint32_t slot, uint32_t queue) {
+		return slot != 0 ? 2u + slot : queue == kGuestAgrQueue ? 1u : IsGuestComputeQueue(queue) ? 2u : 0u;
+	}
+	// "same queue (ahead) on KFD queue 1 (guest 0x20) queue 0x20": who wrote the label and where (when that is another
+	// queue's or ring's piece, or the tracker's point).
+	static std::string WriterText(const AuditWaitRec& w, const SlotNames& names) {
+		std::string s = std::string(kWhoNames[static_cast<size_t>(w.who)]) + " (" + kWhenNames[static_cast<size_t>(w.when)] + ")";
+		if (w.who != AuditWho::SameBuffer && w.who != AuditWho::None) {
+			char buf[80];
+			std::snprintf(buf, sizeof(buf), " on %s queue 0x%x", names[std::min<uint32_t>(w.writer_slot, kSlots - 1)].data(), w.writer_queue);
+			s += buf;
+		}
+		return s;
+	}
+	static std::string QueuesText(uint8_t queues) {
+		static const char* const kQueue[3] = {"q0", "AGR", "ACB"};
+		std::string              s;
+		for (uint32_t i = 0; i < 3; i++) {
+			if ((queues & (1u << i)) != 0) {
+				s += (s.empty() ? "" : "+") + std::string(kQueue[i]);
+			}
+		}
+		return s.empty() ? "no queue" : s;
+	}
+	static std::string JobClassName(uint32_t c, const SlotNames& names) {
+		return c < 8 ? std::string(names[0].data()) + " (" + QueuesText(static_cast<uint8_t>(c)) + ")" : std::string(names[c - 7].data());
+	}
+	static std::string WaitClassName(uint32_t c, const SlotNames& names) {
+		static const char* const kQueue[3] = {"q0", "AGR", "ACB"};
+		return c < 3 ? std::string(names[0].data()) + " (" + kQueue[c] + ")" : std::string(names[c - 2].data());
+	}
+
+	struct Reach {
+		uint64_t seq = 0;
+		double   lo  = 0.0;
+		double   hi  = 0.0;
+	};
+	struct Slot {
+		AuditFifo<AuditJob, 512>      jobs;
+		AuditFifo<AuditWaitRec, 2048> waits;
+		size_t                        unstamped  = 0;   // waits pushed since the last job or stream part (the newest)
+		uint64_t                      reached    = 0;   // the highest point reached
+		uint64_t                      last_after = ~0ull; // the last finished wait's point after it (waits sharing a span)
+		double                        prev_done  = 0.0; // the previous job's end (an in-order ring's own time)
+		std::array<Reach, 256>        reach {};         // when each recent point was reached, by sequence
+	};
+	struct JobLine {
+		AuditHist total;
+		AuditHist own; // from the later of its submission and the end of the ring's job before it
+		uint64_t  streamed = 0;
+		double    tail_sum = 0.0, tail_max = 0.0;
+		double    max_ms   = -1.0;
+		AuditJob  max_job;
+	};
+	struct WhoLine {
+		uint64_t                n   = 0;
+		double                  sum = 0.0;
+		double                  max = 0.0;
+		std::array<uint64_t, 3> when {};
+	};
+	struct WaitLine {
+		uint64_t                    n      = 0;
+		uint64_t                    shared = 0;
+		AuditHist                   span; // the upper bound
+		double                      lo_max   = 0.0;
+		double                      hold_sum = 0.0;
+		double                      hold_max = 0.0;
+		std::array<WhoLine, kWhos> who {};
+	};
+	struct Top {
+		AuditWaitRec w;
+		double       lo = 0.0;
+		double       hi = 0.0;
+	};
+	struct Totals {
+		std::array<JobLine, kJobClasses>                           jobs {};
+		std::array<std::array<WaitLine, kKinds>, kWaitClasses>     waits {};
+		std::array<Top, 16>                                        top {};
+		size_t                                                     top_n = 0;
+		std::array<uint64_t, kHoldReasons + 1>                     held_n {};
+		std::array<double, kHoldReasons + 1>                       held_ms {};
+		std::array<uint64_t, 4>                                    resolution {};
+	};
+	struct LongJob {
+		uint32_t slot = 0;
+		AuditJob job;
+		double   ms = 0.0;
+	};
+
+	// The waits pushed since the last stamp go to the GPU at `t`.
+	static void Stamp(Slot& s, double t) {
+		const size_t n = std::min(s.unstamped, s.waits.size);
+		for (size_t i = s.waits.size - n; i < s.waits.size; i++) {
+			s.waits.At(i).t_avail = t;
+		}
+		s.unstamped = 0;
+	}
+	// The stream's head job (gfx ring 0) while its chain is open: one of the last jobs of the ring.
+	AuditJob* OpenStream() {
+		Slot& s = m_slots[0];
+		for (size_t i = s.jobs.size; i > 0 && i + 4 > s.jobs.size; i--) {
+			if (s.jobs.At(i - 1).open) {
+				return &s.jobs.At(i - 1);
+			}
+		}
+		return nullptr;
+	}
+	const Reach* Find(const Slot& s, uint64_t seq) const {
+		const Reach& r = s.reach[seq % s.reach.size()];
+		return r.seq == seq ? &r : nullptr;
+	}
+	// Jobs whose last point is reached, in ring order; an open stream stops the ring's (nothing comes after it there).
+	// `t_hi`: the reach's upper bound when that point is no longer in the reach ring.
+	void FinishJobs(uint32_t slot, double t_hi) {
+		Slot& s = m_slots[slot];
+		while (s.jobs.size != 0) {
+			const AuditJob& j = s.jobs.At(0);
+			if (j.open || j.last_point > s.reached) {
+				break;
+			}
+			const Reach* r     = Find(s, j.last_point);
+			const double done  = r != nullptr ? r->hi : t_hi;
+			const double total = std::max(0.0, done - j.t_sub) * 1e3;
+			const double own   = std::max(0.0, done - std::max(j.t_sub, s.prev_done)) * 1e3;
+			s.prev_done        = std::max(s.prev_done, done);
+			JobLine& l         = m_t.jobs[JobClass(slot, j.queues)];
+			l.total.Add(total, kAuditJobEdges);
+			l.own.Add(own, kAuditJobEdges);
+			if (j.stream) {
+				const double tail = std::max(0.0, done - j.t_last_part) * 1e3;
+				l.streamed++;
+				l.tail_sum += tail;
+				l.tail_max = std::max(l.tail_max, tail);
+			}
+			if (total > l.max_ms) {
+				l.max_ms  = total;
+				l.max_job = j;
+			}
+			if (total >= 500.0 && m_long_n < m_long.size() && m_long_logged < 32) {
+				m_long_logged++;
+				m_long[m_long_n++] = LongJob {slot, j, total};
+			}
+			s.jobs.PopFront();
+		}
+	}
+	// Waits whose point after them is reached: the span between the points around them (from when the GPU had it), the
+	// upper bound from the earliest the one before could be reached to the latest the one after was, the lower bound
+	// the other way round.
+	void FinishWaits(uint32_t slot, double t_lo, double t_hi) {
+		Slot& s = m_slots[slot];
+		while (s.waits.size != 0) {
+			const AuditWaitRec& w = s.waits.At(0);
+			if (w.after > s.reached) {
+				break;
+			}
+			const Reach* a        = Find(s, w.after);
+			const Reach* b        = w.before != 0 ? Find(s, w.before) : nullptr;
+			const double avail    = std::max(w.t_avail, w.t_emit);
+			const double start_lo = std::max(b != nullptr ? b->lo : 0.0, avail);
+			const double start_hi = std::max(b != nullptr ? b->hi : 0.0, avail);
+			const double end_lo   = std::max(a != nullptr ? a->lo : t_lo, avail);
+			const double end_hi   = a != nullptr ? a->hi : t_hi;
+			const double hi       = std::max(0.0, end_hi - start_lo) * 1e3;
+			const double lo       = std::max(0.0, end_lo - start_hi) * 1e3;
+			const bool   shared   = w.after == s.last_after;
+			s.last_after          = w.after;
+			WaitLine& l           = m_t.waits[WaitClass(slot, w.queue)][static_cast<size_t>(w.kind)];
+			// Each wait gets the bounds of its span; waits sharing one are counted (their times overlap), and only the
+			// first of them can be a top entry.
+			l.n++;
+			l.shared += shared ? 1u : 0u;
+			l.span.Add(hi, kAuditWaitEdges);
+			l.lo_max = std::max(l.lo_max, lo);
+			if (!shared) {
+				InsertTop(w, lo, hi);
+			}
+			WhoLine& o = l.who[static_cast<size_t>(w.who)];
+			o.n++;
+			o.sum += hi;
+			o.when[static_cast<size_t>(w.when)]++;
+			o.max = std::max(o.max, hi);
+			l.hold_sum += w.hold_ms;
+			l.hold_max = std::max(l.hold_max, w.hold_ms);
+			if (s.unstamped == s.waits.size) {
+				s.unstamped--; // reached before its stamp (a stream part's points can run before StreamPart)
+			}
+			s.waits.PopFront();
+		}
+	}
+	// The 16 longest spans, longest first.
+	void InsertTop(const AuditWaitRec& w, double lo, double hi) {
+		auto& top = m_t.top;
+		if (m_t.top_n == top.size() && hi <= top.back().hi) {
+			return;
+		}
+		size_t i = m_t.top_n < top.size() ? m_t.top_n++ : top.size() - 1;
+		for (; i > 0 && top[i - 1].hi < hi; i--) {
+			top[i] = top[i - 1];
+		}
+		top[i] = Top {w, lo, hi};
+	}
+	// Jobs of 500 ms and more as they finish (the first 32 of the run), after the lock.
+	void PrintLongJobs() {
+		std::array<LongJob, 4> longs;
+		size_t                 n = 0;
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			n = m_long_n;
+			std::copy_n(m_long.begin(), n, longs.begin());
+			m_long_n = 0;
+		}
+		for (size_t i = 0; i < n; i++) {
+			const AuditJob& j = longs[i].job;
+			std::fprintf(stderr,
+			             "native audit: long CS job: %.1f ms from submit to done on tracker slot %u (%s), flip %llu, DCB %llu, %u dw, %u "
+			             "parts, %u pieces, %u waits%s\n",
+			             longs[i].ms, longs[i].slot, QueuesText(j.queues).c_str(), static_cast<unsigned long long>(j.flip),
+			             static_cast<unsigned long long>(j.dcb), j.dw, j.parts, j.pieces, j.waits, j.stream ? ", streamed" : "");
+		}
+	}
+
+	std::mutex             m_mutex;
+	std::array<Slot, kSlots> m_slots {};
+	Totals                 m_t;
+	std::array<LongJob, 4> m_long {}; // finished long jobs not printed yet (at most 4 at a time)
+	size_t                 m_long_n      = 0;
+	uint32_t               m_long_logged = 0;
+};
+PipelineAudit& Audit() { return PipelineAudit::Instance(); }
 
 // An amdgpu module parameter as a number; -1 when it cannot be read.
 int AmdgpuParam(const char* name) {
@@ -107,9 +1090,24 @@ int AmdgpuParam(const char* name) {
 }
 
 // True when `name` is set to exactly `value`.
+static bool AcbIrqOff();
+
 bool EnvIs(const char* name, const char* value) {
 	const char* v = std::getenv(name);
 	return v != nullptr && std::strcmp(v, value) == 0;
+}
+
+// KYTY_VO_KEEP_DCC=1, read once: a video-out buffer registered again as the same surface keeps the DCC state
+// learned for it (superkeka#39, Ghost of Yotei after a graphics-mode change). Unset: the state is reset.
+static bool VoKeepDcc() {
+	static const bool on = EnvOn("KYTY_VO_KEEP_DCC");
+	return on;
+}
+
+// KYTY_NATIVE_GPU_ACB_IRQ=0, read once (asked per compute submission).
+static bool AcbIrqOff() {
+	static const bool off = EnvIs("KYTY_NATIVE_GPU_ACB_IRQ", "0");
+	return off;
 }
 
 // The native GPU workers run at the CPU's top clock (Common::Thread::RunAtTopClock): the same DCB of
@@ -133,6 +1131,12 @@ std::atomic<uint32_t>& DemandedDumps() {
 	static std::atomic<uint32_t> n {0};
 	return n;
 }
+// Of a "dump N" taken by ShadowOnFlip, the flips still to dump. Flips are dumped from the Vulkan path, so
+// DirectPresentWanted is false while this or DemandedDumps is not 0.
+std::atomic<uint32_t>& DumpsLeft() {
+	static std::atomic<uint32_t> n {0};
+	return n;
+}
 
 // Control socket "crumbs N": the next N translated buffers (DCBs and ACBs) are written to
 // KYTY_NATIVE_GPU_DUMP_DIR as <kind><n>.dcb.bin / .ib.bin, without slowing every frame like
@@ -140,6 +1144,20 @@ std::atomic<uint32_t>& DemandedDumps() {
 std::atomic<uint32_t>& DemandedCrumbs() {
 	static std::atomic<uint32_t> n {0};
 	return n;
+}
+
+// Control socket "cpshadow": compare CP shadowing's S with the translator's copy at the next quiet point
+// (Shadow::CpShadowCheck).
+std::atomic<bool>& DemandedCpShadowCheck() {
+	static std::atomic<bool> wanted {false};
+	return wanted;
+}
+
+// Control socket "freeze [N] [nolabels] [paced[=M]] [ready[=M]]": one frame's gfx work run again N times with the title stopped
+// (Shadow::FreezeRoundEnd). The low 16 bits are N, bit 16 leaves the labels as the frame left them.
+std::atomic<uint32_t>& DemandedFreeze() {
+	static std::atomic<uint32_t> wanted {0};
+	return wanted;
 }
 
 // "pad play FILE [ELAPSED]": replays a padrec.py recording (evdev events of an 8BitDo in DInput mode,
@@ -223,7 +1241,7 @@ void StartControlSocket() {
 		std::fprintf(stderr, "native shadow: control socket %s failed: %s\n", path, std::strerror(errno));
 		return;
 	}
-	std::fprintf(stderr, "native shadow: control socket %s (dump [N], crumbs N, ping)\n", path);
+	std::fprintf(stderr, "native shadow: control socket %s (dump [N], crumbs N, cpshadow, ping)\n", path);
 	std::thread([fd] {
 		for (;;) {
 			const int c = ::accept4(fd, nullptr, nullptr, SOCK_CLOEXEC);
@@ -241,7 +1259,8 @@ void StartControlSocket() {
 					line.push_back(ch);
 					continue;
 				}
-				char     reply[128];
+				// Room for the longest reply: the freeze answer, the help line and "pad play" with a 255-character name.
+				char     reply[512];
 				unsigned count = 0;
 				if (line == "ping") {
 					std::snprintf(reply, sizeof(reply), "pong\n");
@@ -257,8 +1276,36 @@ void StartControlSocket() {
 					count = count != 0 ? count : 8u;
 					DemandedDumps().store(count);
 					std::snprintf(reply, sizeof(reply), "ok dumping the next %u flips\n", count);
+				} else if (std::sscanf(line.c_str(), "wtrap %u", &count) == 1) {
+					CmdTrapDemand(count);
+					std::snprintf(reply, sizeof(reply), "ok trapping command writes for %u flips (KYTY_CMD_TRAP=1)\n", count);
+				} else if (line == "freeze" || line.rfind("freeze ", 0) == 0) {
+					count = 0;
+					std::sscanf(line.c_str(), "freeze %u", &count);
+					count = std::clamp(count != 0 ? count : 20u, 1u, 100u);
+					const bool labels = line.find("nolabels") == std::string::npos;
+					uint32_t   paced  = 0;
+					if (const size_t at = line.find("paced"); at != std::string::npos) {
+						paced = 10;
+						std::sscanf(line.c_str() + at, "paced=%u", &paced);
+						paced = std::clamp(paced, 1u, 28u);
+					}
+					uint32_t ready = 0;
+					if (const size_t at = line.find("ready"); at != std::string::npos) {
+						ready = 10;
+						std::sscanf(line.c_str() + at, "ready=%u", &ready);
+						ready = std::clamp(ready, 1u, 28u);
+					}
+					DemandedFreeze().store(count | (labels ? 0u : 0x10000u) | (paced << 20u) | (ready << 25u));
+					std::snprintf(reply, sizeof(reply),
+					              "ok the next whole frame runs %u more times with the title stopped, %u times at the title's pace and %u "
+					              "times as its buffers came (see the log)\n",
+					              count, paced, ready);
+				} else if (line == "cpshadow") {
+					DemandedCpShadowCheck().store(true);
+					std::snprintf(reply, sizeof(reply), "ok comparing the CP shadow with the CPU copy when the gfx ring is next idle (cpshadow_N.txt)\n");
 				} else {
-					std::snprintf(reply, sizeof(reply), "unknown command; try: dump [N], crumbs N, pad play FILE [ELAPSED], ping\n");
+					std::snprintf(reply, sizeof(reply), "unknown command; try: dump [N], crumbs N, cpshadow, freeze [N] [nolabels] [paced[=M]] [ready[=M]], pad play FILE [ELAPSED], ping\n");
 				}
 				::send(c, reply, std::strlen(reply), MSG_NOSIGNAL);
 				line.clear();
@@ -331,7 +1378,8 @@ public:
 		}
 		return pasid;
 	}
-	void SetPasid(uint32_t pasid) { m_pasid = pasid; }
+	void SetPasid(uint32_t pasid) { std::lock_guard<std::mutex> lock(m_mutex); m_pasid = pasid; }
+	bool LodReady() { std::lock_guard<std::mutex> lock(m_mutex); return m_fd >= 0 && m_pasid != 0; }
 	// One report of `size` bytes at `va` in whichever VMID serves this VM now, finished when this
 	// returns 0. -ESRCH: the VM holds no VMID at the moment (nothing of it on the GPU).
 	int Report(uint64_t va, uint32_t size) { return Call(3u | (m_pasid << 8u), size, va, nullptr); }
@@ -348,6 +1396,15 @@ public:
 	static constexpr uint32_t SelGfxPipe(uint32_t pipe) { return kSel | pipe; }
 	static constexpr uint32_t SelHqd(uint32_t me, uint32_t pipe, uint32_t queue) { return kSel | queue << 8u | me << 2u | pipe; }
 	int ReadReg(uint32_t reg, uint32_t sel, uint32_t* value) { return Call(12u | sel << 8u, reg, 0, value); }
+	// Any register by its absolute dword offset (op 4), e.g. CP_ME_HEADER_DUMP for the watchdog's last word.
+	int ReadAbs(uint32_t reg, uint32_t* value) { return Call(4, reg, 0, value); }
+	// The watchdog's L2: every wave of gfx VMID `vmid` killed (op 17, SQ_CMD KILL broadcast for the VMID, as amdgpu's
+	// gfx9 soft recovery), only if the helper finds `pasid` behind that VMID and on the caller's DRM fd. -EINVAL from a
+	// helper without the op.
+	int SqKill(uint32_t vmid, uint32_t pasid) {
+		uint32_t v = 0;
+		return Call(17u | vmid << 8u, pasid, 0, &v);
+	}
 	// Invalidates the gfx hub TLB of KFD's VMIDs 8-15 (op 14); 0 once acknowledged.
 	int InvalidateKfdTlb() { return Call(14u | 0xff00u << 8u, 0, 0, nullptr); }
 	// reg = (reg & ~mask) | (value & mask) if the helper allows it; `now` is the register afterwards.
@@ -465,6 +1522,68 @@ bool PrimaryFeature(const char* name) {
 	return EnvOn("KYTY_NATIVE_GPU_PRIMARY");
 }
 
+// KYTY_NATIVE_GPU_CP_SHADOW (Pm4Translator::SetCpShadow): 0 off, "record" the CP keeps S while the copy still
+// restores, 1 or "load" the restores come from S. Unset: load in primary mode (the register state as the CP ran it,
+// as on a PS5; Demon's Souls' late tables need it), off otherwise.
+CpShadowMode CpShadowWanted() {
+	static const CpShadowMode mode = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_CP_SHADOW");
+		if (v == nullptr || v[0] == '\0') {
+			return EnvOn("KYTY_NATIVE_GPU_PRIMARY") ? CpShadowMode::Load : CpShadowMode::Off;
+		}
+		if (std::strcmp(v, "0") == 0) {
+			return CpShadowMode::Off;
+		}
+		if (std::strcmp(v, "record") == 0) {
+			return CpShadowMode::Record;
+		}
+		if (std::strcmp(v, "1") == 0 || std::strcmp(v, "load") == 0) {
+			return CpShadowMode::Load;
+		}
+		std::fprintf(stderr, "native shadow: KYTY_NATIVE_GPU_CP_SHADOW=%s is not one of 0, record, 1 (load); CP shadowing stays off\n", v);
+		return CpShadowMode::Off;
+	}();
+	return mode;
+}
+
+// KYTY_NATIVE_GPU_CP_SHADOW_CLASSES (default all): the classes load mode restores from S, as a list of ctx, sh
+// (graphics SH), cs (compute SH) and uc, or all but some: "-ctx" (or "all,-ctx") leaves only the context class
+// out. A class left out is replayed from the copy after the LOADs (which every class still gets, for its base).
+uint32_t CpShadowLoadClasses() {
+	const char* v = std::getenv("KYTY_NATIVE_GPU_CP_SHADOW_CLASSES");
+	if (v == nullptr || v[0] == '\0' || std::strcmp(v, "all") == 0) {
+		return kCpShadowClasses;
+	}
+	uint32_t classes = v[0] == '-' ? kCpShadowClasses : 0u;
+	for (const char* p = v; *p != '\0';) {
+		const char* end    = std::strchr(p, ',');
+		const bool  remove = *p == '-';
+		const char* name   = remove ? p + 1 : p;
+		const auto  len    = static_cast<size_t>(end != nullptr ? end - name : std::strlen(name));
+		auto        is     = [&](const char* n) { return std::strlen(n) == len && std::strncmp(name, n, len) == 0; };
+		const uint32_t bit = is("all") ? kCpShadowClasses
+		                     : is("ctx") ? kCpShadowContext
+		                     : is("sh")  ? kCpShadowGfxSh
+		                     : is("cs")  ? kCpShadowCsSh
+		                     : is("uc")  ? kCpShadowUconfig
+		                                 : 0u;
+		classes = remove ? classes & ~bit : classes | bit;
+		p       = end != nullptr ? end + 1 : name + len;
+	}
+	return classes;
+}
+
+std::string CpShadowClassNames(uint32_t classes) {
+	std::string out;
+	for (const auto& [bit, name]: {std::pair {kCpShadowContext, "ctx"}, std::pair {kCpShadowGfxSh, "sh"}, std::pair {kCpShadowCsSh, "cs"},
+	                               std::pair {kCpShadowUconfig, "uc"}}) {
+		if ((classes & bit) != 0) {
+			out += (out.empty() ? "" : ",") + std::string(name);
+		}
+	}
+	return out.empty() ? std::string("none") : out;
+}
+
 // KYTY_LOD_STATS_LOG=N: every Nth scan of the LOD statistics banks (one per GET_LOD_STATS).
 void LogLodScan(const LodBankScan& scan) {
 	static const unsigned long every = [] {
@@ -519,11 +1638,32 @@ struct Host {
 	std::function<void(int, uint32_t)>           interrupt;
 	std::function<uint64_t()>                    reference_clock;
 	std::function<void(int, int, int, int64_t)> flip; // ShadowSetFlipHost
+	std::function<uint64_t()>                    eop_flip_order; // ShadowSetEopFlipOrderHost
+	std::function<bool(uint32_t)>                flip_ahead; // ShadowSetFlipAheadHost
 };
 Host& HostCallbacks() {
 	static Host host;
 	return host;
 }
+
+#if KYTY_GEM_BACKING_SUPPORTED
+#include "graphics/native_gpu/displayCopyShader.inc"
+
+// A texture descriptor of a video-out buffer's layout at `base`, for the display copy: a 2D image of one level, the
+// channels as they lie in memory, no DCC (the pass gives the source its DCC dwords itself).
+void DisplayDescriptor(uint32_t* t, const NativeDisplaySurface& s, uint64_t base) {
+	const uint32_t w = s.width - 1u;
+	const uint32_t h = s.height - 1u;
+	t[0]             = static_cast<uint32_t>(base >> 8u);
+	t[1]             = static_cast<uint32_t>((base >> 40u) & 0xffu) | (s.format << 20u) | ((w & 3u) << 30u);
+	t[2]             = (w >> 2u) | (h << 14u);
+	t[3]             = 0xfacu | (s.tile_mode << 20u) | (9u << 28u);
+	t[4]             = 0;
+	t[5]             = 7u << 20u; // PERF_MOD
+	t[6]             = 0;
+	t[7]             = 0;
+}
+#endif
 
 // Shadow-mode state, built lazily on the first DCB so it sees the final env and the created GEM
 // backing. One instance for the process; submit_dcb is driven from the guest graphics thread, but
@@ -539,6 +1679,10 @@ public:
 	// Lock-free: Kyty's command processor asks for every draw and dispatch, while the pipeline's
 	// worker may hold m_mutex for a whole submission.
 	bool Active() const { return m_active.load(std::memory_order_acquire); }
+	// False once the native path has been set up (on the first DCB) and is not running: it could not start,
+	// turned itself off or was stopped. Before setup it is true, as the native path is still to come.
+	// Lock-free, for DirectPresentWanted.
+	bool NotGivenUp() const { return !m_started.load(std::memory_order_acquire) || Active(); }
 
 	// The draws and dispatches translated since the last call (KYTY_NATIVE_GPU_CTL), for the flip dump.
 	struct FrameDraw {
@@ -551,6 +1695,21 @@ public:
 		std::vector<FrameDraw>      out;
 		out.swap(m_frame_draws);
 		m_frame_buffers = 0;
+		return out;
+	}
+	// The draws translated before the release that raises flip `ctx` and after the previous flip's: that flip's
+	// frame, however far submission runs ahead of the display. Without such a release (a CPU flip), those since the last.
+	std::vector<FrameDraw> TakeFlipDraws(uint32_t ctx) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		std::vector<FrameDraw>      out;
+		auto&                       slot = m_flip_draws[ctx & 0xffu];
+		if (slot.ctx == ctx) {
+			out.swap(slot.draws);
+			slot.ctx = 0;
+		} else {
+			out.swap(m_frame_draws); // a flip from the CPU: the draws since the last
+			m_frame_buffers = 0;
+		}
 		return out;
 	}
 
@@ -568,7 +1727,16 @@ public:
 	// Reads guest memory through the backing (clipped to the view holding `addr`); 0 when unavailable.
 	uint64_t ReadGuest(uint64_t addr, void* dst, uint64_t size) {
 #if KYTY_GEM_BACKING_SUPPORTED
-		return m_gem != nullptr ? m_gem->ReadGuest(addr, dst, size) : 0;
+		// Across views: a surface the title mapped page by page (AMM) is a view per page.
+		uint64_t done = 0;
+		while (m_gem != nullptr && done < size) {
+			const uint64_t n = m_gem->ReadGuest(addr + done, static_cast<uint8_t*>(dst) + done, size - done);
+			if (n == 0) {
+				break;
+			}
+			done += n;
+		}
+		return done;
 #else
 		(void)addr;
 		(void)dst;
@@ -577,15 +1745,49 @@ public:
 #endif
 	}
 
+	// A compute buffer the ACB thread has translated (TranslateAcb), for the worker's FinishAcb.
+	struct AcbTranslation {
+		Pm4TranslateResult    result;
+		std::vector<uint32_t> flat;     // the buffer with its chains and calls inlined, when it had any
+		std::string           flat_why; // why it could not be inlined
+		LodBankScan           lod_left; // what it saw after its last GET_LOD_STATS
+		double                before_ms = 0.0;
+		double                core_ms   = 0.0;
+		bool                  ib_ok     = true; // the packet check
+		uint32_t              bad_dw    = 0;
+	};
+
 	// `acb`: an asynchronous compute buffer. ACBs go through their own translator (their own shadow
 	// of the compute registers) and run on the same gfx ring as the DCBs, in guest submission order.
 	// With `out` (native labels) the buffer is translated and made resident, and the result goes to
 	// the caller, who schedules its segments; false means it is not run natively (refused, or the
 	// native path is off) and Kyty has to run it.
 	// `source`: where `dcb`'s dwords sit in guest memory when it is not the guest's buffer itself (a chunk of
-	// one LabelPipeline flattened), for direct runs.
+	// one LabelPipeline flattened), for direct runs. `agr`: a DCB of the AGR queue, through its own translator
+	// (CreateAgrTranslatorLocked). `pre`: an ACB already translated (FinishAcb); everything up to its translation is done.
+	// KYTY_NATIVE_GPU_VA_DEFER: see m_jobs_va_all.
+	uint64_t VaDeferredNow() const {
+#if KYTY_GEM_BACKING_SUPPORTED
+		return m_gem != nullptr ? m_gem->VaDeferredPoint() : 0;
+#else
+		return 0;
+#endif
+	}
+	void NoteJobVa(uint64_t point, bool gfx) {
+		for (auto* a: {&m_jobs_va_all, gfx ? &m_jobs_va_gfx : nullptr}) {
+			if (a == nullptr) {
+				continue;
+			}
+			uint64_t cur = a->load(std::memory_order_relaxed);
+			while (cur < point && !a->compare_exchange_weak(cur, point, std::memory_order_release, std::memory_order_relaxed)) {
+			}
+		}
+	}
 	bool Submit(std::span<const uint32_t> dcb, bool acb = false, Pm4TranslateResult* out = nullptr,
-	            const std::vector<SourcePiece>* source = nullptr) {
+	            const std::vector<SourcePiece>* source = nullptr, bool agr = false, AcbTranslation* pre = nullptr) {
+		if (!t_va_job) {
+			NoteJobVa(VaDeferredNow(), !acb); // not one of LabelPipeline's jobs: the guest's thread submits it now
+		}
 		const double                t_enter = NowSecShadow();
 		std::lock_guard<std::mutex> lock(m_mutex);
 		const double                t_locked = NowSecShadow();
@@ -603,31 +1805,61 @@ public:
 		if (!m_initialized) {
 			Init();
 			m_initialized = true;
+			m_started.store(true, std::memory_order_release);
 		}
 		if (!m_enabled || m_disabled || (acb && m_acb_mode == AcbMode::Off)) {
 			return false;
 		}
 
-		SyncCollectRefs();
+		if (pre == nullptr) {
+			SyncCollectRefs();
+		}
 		const uint64_t     frame = acb ? m_acbs++ : m_frames++;
 		const char* const  kind  = acb ? "acb" : "frame";
 		if (!acb) {
 			m_trace_last_dcb.store(NowSecShadow(), std::memory_order_relaxed); // FlipTrace
 		}
-		Pm4Translator&     tr    = acb ? m_acb_translator : m_translator;
+		Pm4Translator&     tr    = acb ? m_acb_translator : agr && m_agr_translator != nullptr ? *m_agr_translator : m_translator;
+		// An AGR buffer on the gfx ring's own context leaves its state in the CP, which amdgpu does not count as another
+		// context: the next DCB's shadow preamble loads anyway.
+		if (agr && m_agr_translator != nullptr && !SecondGfxRing()) {
+			m_translator.ForceCpShadowLoad();
+		}
 		if (!acb) {
 			LoadAgcStartState();
+			ActivateCpShadowLocked();
 		}
 		SetStage(Stage::Translate, frame);
 		const double       t_translate = NowSecShadow();
 		// Command buffers written in chunks (INDIRECT_BUFFER chains, REWIND) are translated as the CP
-		// fetches them.
+		// fetches them. A buffer with `source` comes from TranslateChunks, which inlined it already: a second
+		// pass would only walk it to find nothing to inline.
+		// The flattened copy reuses the last one's capacity (m_flat_scratch, under m_mutex): growing a fresh vector
+		// for every buffer was ~5% of the translator thread (reallocation and copy in _M_range_insert).
 		std::vector<uint32_t>    flat;
+		flat.swap(m_flat_scratch);
+		flat.clear();
+		struct FlatBack {
+			std::vector<uint32_t>& flat;
+			std::vector<uint32_t>& keep;
+			~FlatBack() {
+				if (flat.capacity() <= (8u << 20u)) { // keep at most 32 MiB around
+					flat.clear();
+					keep.swap(flat);
+				}
+			}
+		} flat_back {flat, m_flat_scratch};
 		std::string              flat_why;
 		std::vector<SourcePiece> pieces;
 		const bool               direct = m_direct_min_dw != 0 && !acb;
-		if (!FlattenIndirectBuffers(dcb, &flat, &flat_why, direct ? &pieces : nullptr) && !flat_why.empty() &&
-		    m_flatten_failed++ < 8) {
+		if (pre != nullptr) {
+			flat     = std::move(pre->flat);
+			flat_why = std::move(pre->flat_why);
+		}
+		const bool not_inlined = pre != nullptr ? !flat_why.empty()
+		                                        : source == nullptr && !FlattenIndirectBuffers(dcb, &flat, &flat_why, direct ? &pieces : nullptr) &&
+		                                              !flat_why.empty();
+		if (not_inlined && m_flatten_failed++ < 8) {
 			std::fprintf(stderr, "native shadow: %s %llu not inlined: %s\n", kind, static_cast<unsigned long long>(frame),
 			             flat_why.c_str());
 		}
@@ -668,10 +1900,26 @@ public:
 		if (bench_min != 0 && !acb && out != nullptr && dcb.size() >= bench_min && (m_bench_count++ % 120) == 0) {
 			bench_snap = tr.Clone();
 		}
+		if (pre == nullptr) {
+			ArmInjectLocked(acb, agr);
+		}
 		const double       t_core      = NowSecShadow();
-		Pm4TranslateResult result      = tr.Translate(dcb);
-		m_phase_ms[acb ? 2 : 0] += (t_core - t_translate) * 1e3;
-		m_phase_ms[acb ? 3 : 1] += (NowSecShadow() - t_core) * 1e3;
+		const uint64_t     spans_from  = m_translator.GpuSpansNext();
+		Pm4TranslateResult result      = pre != nullptr ? std::move(pre->result) : tr.Translate(dcb);
+		if (m_trace_gpu && !acb) {
+			const double t_done = NowSecShadow();
+			for (uint64_t sp = spans_from; sp < m_translator.GpuSpansNext(); sp++) {
+				m_span_times[sp % kGpuTimesPairs] = SpanTimes {t_trace_enqueued != 0 ? t_trace_enqueued : t_core,
+				                                               t_trace_picked != 0 ? t_trace_picked : t_core, t_done, 0.0, 0.0, 0.0};
+			}
+		}
+		if (result.injected) {
+			std::fprintf(stderr, "native inject: %s at dcb %llu (%s %llu carries it on scratch + %u)\n", InjectName(),
+			             static_cast<unsigned long long>(m_frames), kind, static_cast<unsigned long long>(frame), kInjectOffset);
+			std::fflush(stderr);
+		}
+		m_phase_ms[acb ? 2 : 0] += pre != nullptr ? pre->before_ms : (t_core - t_translate) * 1e3;
+		m_phase_ms[acb ? 3 : 1] += pre != nullptr ? pre->core_ms : (NowSecShadow() - t_core) * 1e3;
 		if (bench_snap != nullptr) {
 			auto run = [&](bool refs, bool direct_runs) {
 				double best = 1e9;
@@ -697,7 +1945,7 @@ public:
 			             "(a copy of the translator %.2f ms, included)\n",
 			             dcb.size(), run(m_collect_refs, true), run(false, true), run(m_collect_refs, false), clone_ms);
 		}
-		const double       translate_ms = (NowSecShadow() - t_translate) * 1e3;
+		const double       translate_ms = pre != nullptr ? pre->before_ms + pre->core_ms : (NowSecShadow() - t_translate) * 1e3;
 		for (uint32_t i = 0; i < result.stats.event_type.size(); i++) {
 			m_event_type_hist[i] += result.stats.event_type[i];
 		}
@@ -706,9 +1954,32 @@ public:
 		m_verbatim_runs += result.stats.verbatim_runs;
 		m_labels_native += result.stats.labels_native;
 		m_label_wb_stripped += result.stats.label_wb_stripped;
+		m_label_wb_late += result.stats.label_wb_late;
+		m_lw_labels.fetch_add(result.stats.labels_native, std::memory_order_relaxed);
+		m_lw_same.fetch_add(result.stats.label_wb_stripped, std::memory_order_relaxed);
 		m_write_data_dw += result.stats.write_data_dw;
 		m_direct_ib2 += result.stats.direct_ib2;
 		m_direct_dw += result.stats.direct_dw;
+		m_base_proven += result.stats.set_base_proven;
+		m_base_elided += result.stats.set_base_elided;
+		m_context_ops += result.stats.context_ops;
+		m_context_checks += result.stats.context_checks;
+		if (result.stats.cond_state_ranges != 0) {
+			// SetCondState: a title's COND_EXEC range that writes registers went to the GPU as written. Told a few times
+			// (with the totals), then only in the per-flip statistics.
+			m_cond_state_ranges += result.stats.cond_state_ranges;
+			m_cond_state_regs += result.stats.cond_state_regs;
+			m_cond_state_unloadable += result.stats.cond_state_unloadable;
+			if (m_cond_state_told < 4 || (result.stats.cond_state_unloadable != 0 && m_cond_state_told < 16)) {
+				m_cond_state_told++;
+				std::fprintf(stderr,
+				             "native shadow: %s %llu: %u COND_EXEC range(s) writing registers left to the GPU (%u context registers "
+				             "now the GPU's, %u not restored by a LOAD from S); %llu so far\n",
+				             kind, static_cast<unsigned long long>(frame), result.stats.cond_state_ranges, result.stats.cond_state_regs,
+				             result.stats.cond_state_unloadable, static_cast<unsigned long long>(m_cond_state_total + result.stats.cond_state_ranges));
+			}
+			m_cond_state_total += result.stats.cond_state_ranges;
+		}
 		for (size_t i = 0; i < 256; i++) {
 			m_changed_ops[acb ? 1 : 0][i] += result.stats.changed_ops[i];
 			m_ops[acb ? 1 : 0][i] += result.stats.ops[i];
@@ -729,6 +2000,17 @@ public:
 		for (uint32_t i = 0; i < result.stats.event_index.size(); i++) {
 			m_event_index_hist[i] += result.stats.event_index[i];
 		}
+		// KYTY_NATIVE_GPU_AUDIT: each buffer once, here: before an ACB dry run returns, and before the refusals below.
+		const int audit_kind = acb ? 1 : agr ? 2 : 0;
+		if (m_audit && !t_audit_retry) {
+			AuditTranslatedLocked(audit_kind, frame, result, flat_why);
+			if (const double now = NowSecShadow(); m_audit_print_s == 0.0) {
+				m_audit_print_s = now;
+			} else if (now - m_audit_print_s >= 30.0) {
+				m_audit_print_s = now;
+				PrintAudit("every 30 s", false, true);
+			}
+		}
 		for (const auto& h: result.find_hits) {
 			const auto key = std::make_tuple(h.shader, h.user_reg, h.depth, h.word);
 			if (m_find_seen.insert(key).second && m_find_seen.size() <= 64) {
@@ -746,12 +2028,24 @@ public:
 			// since the previous one. The pipeline thread publishes it here; the command processor
 			// (the completion thread when submissions are pipelined, otherwise this same thread,
 			// after Submit returns) takes it by buffer address and writes the usage records.
-			Pm4Translator& other = acb ? m_translator : m_acb_translator;
 			for (auto& scan: result.lod_scans) {
-				scan.Merge(other.TakeLodScan());
+				for (Pm4Translator* other: {&m_translator, AcbThreadOn() ? nullptr : &m_acb_translator, m_agr_translator.get()}) {
+					if (other != nullptr && other != &tr) {
+						scan.Merge(other->TakeLodScan());
+					}
+				}
+				// The ACB thread's translator is its own: what it has handed over so far stands in for it.
+				if (AcbThreadOn()) {
+					scan.Merge(m_acb_lod_left);
+					m_acb_lod_left = {};
+					m_lod_reports.fetch_add(1, std::memory_order_release);
+				}
 				LogLodScan(scan);
 				LodStatsReports().Push(scan.addr, scan.banks);
 			}
+		}
+		if (pre != nullptr) {
+			m_acb_lod_left.Merge(pre->lod_left);
 		}
 		// KYTY_NATIVE_GPU_LOG_WAITS=N: report the waits of the first N buffers that were not met when
 		// translated, i.e. work the native path runs before what the guest made it wait for.
@@ -814,6 +2108,9 @@ public:
 					}
 					m_unmet_by_addr.erase(it);
 				}
+				if (m_last_label.size() > 65536) {
+					m_last_label.clear();
+				}
 				m_last_label[a] = v;
 			}
 			for (const auto& w: result.unmet_waits) {
@@ -848,8 +2145,10 @@ public:
 			}
 			InspectDraw(frame, snap);
 		}
-		// A shader that uses GDS hung the board in ASTRO BOT even with a GDS partition; until that is
-		// understood such DCBs stay on Kyty unless KYTY_NATIVE_GPU_GDS_SHADERS=1.
+		// A shader that uses GDS runs natively when every job has the GDS partition, as on the PS5. Without one
+		// (KYTY_NATIVE_GPU_GDS=0, or amdgpu gave none) its DCB stays on Kyty, as with KYTY_NATIVE_GPU_GDS_SHADERS=0. The
+		// ASTRO BOT hang once blamed on such a shader (24.10) came from the same bisection as the FMASK/CMASK one, which
+		// 1.11 traced to Kyty's HLE; primary mode has run them natively since.
 		// Skip mode learns GDS shaders as they appear: the DCB that introduces one was translated
 		// before the scan, so it goes to Kyty whole and the translator drops that shader's draws from
 		// the next DCB on.
@@ -858,6 +2157,10 @@ public:
 			std::set<uint64_t> skip = m_gds_shaders;
 			skip.insert(m_skip_ps.begin(), m_skip_ps.end());
 			m_translator.SetSkippedPixelShaders(skip);
+			if (m_agr_translator != nullptr) {
+				m_agr_translator->SetSkippedPixelShaders(skip);
+			}
+			AuditShadowRefusalLocked(audit_kind, frame, RefuseWhy::GdsShaderLearn, 0, 0, {});
 			m_refused++;
 			return false;
 		}
@@ -868,15 +2171,30 @@ public:
 						std::fprintf(stderr, "native shadow: frame %llu left to Kyty: shader 0x%llx uses GDS\n",
 						             static_cast<unsigned long long>(frame), static_cast<unsigned long long>(va));
 					}
+					const uint32_t shader[2] = {static_cast<uint32_t>(va), static_cast<uint32_t>(va >> 32u)};
+					AuditShadowRefusalLocked(audit_kind, frame, RefuseWhy::GdsShader, 0, 0, shader);
 					m_refused++;
 					return false;
 				}
 			}
 		}
-		if (!result.draw_log.empty()) {
+		SubmitTrace::Instance().Translated(t_trace_job, acb, result.draw_log);
+		if ((!result.draw_log.empty() || !result.flip_marks.empty()) && m_draw_log_frames) {
 			const uint32_t buffer = m_frame_buffers++;
-			for (const auto& d: result.draw_log) {
-				m_frame_draws.push_back(FrameDraw {acb, buffer, d});
+			size_t         i      = 0;
+			// The draws up to a flip's release in this buffer are that flip's frame (TakeFlipDraws), whenever the flip
+			// is shown.
+			for (const auto& [ctx, upto]: result.flip_marks) {
+				for (; i < upto && i < result.draw_log.size(); i++) {
+					m_frame_draws.push_back(FrameDraw {acb, buffer, result.draw_log[i]});
+				}
+				auto& slot = m_flip_draws[ctx & 0xffu];
+				slot.ctx   = ctx;
+				slot.draws.swap(m_frame_draws);
+				m_frame_draws.clear();
+			}
+			for (; i < result.draw_log.size(); i++) {
+				m_frame_draws.push_back(FrameDraw {acb, buffer, result.draw_log[i]});
 			}
 		}
 		if (m_collect_targets) {
@@ -914,6 +2232,24 @@ public:
 					std::fprintf(stderr, "\n");
 				}
 			}
+			// KYTY_NATIVE_GPU_DUMP_REFUSED=N (diagnostics): the first N refused buffers as translated, to
+			// refused_<kind>_<frame>.bin in KYTY_NATIVE_GPU_DUMP_DIR.
+			static const uint32_t dump_refused = [] {
+				const char* v = std::getenv("KYTY_NATIVE_GPU_DUMP_REFUSED");
+				return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 0u;
+			}();
+			if (m_refused_dumped < dump_refused) {
+				m_refused_dumped++;
+				const char*       dir  = std::getenv("KYTY_NATIVE_GPU_DUMP_DIR");
+				const std::string path = std::string(dir != nullptr && dir[0] != '\0' ? dir : ".") + "/refused_" + kind + "_" +
+				                         std::to_string(frame) + ".bin";
+				if (std::FILE* f = std::fopen(path.c_str(), "wb"); f != nullptr) {
+					std::fwrite(dcb.data(), 4, dcb.size(), f);
+					std::fclose(f);
+					std::fprintf(stderr, "native shadow: refused %s %llu written to %s (%zu dwords)\n", kind,
+					             static_cast<unsigned long long>(frame), path.c_str(), dcb.size());
+				}
+			}
 			m_refused++;
 			return false;
 		}
@@ -933,14 +2269,42 @@ public:
 			// Only packet forms that have run on the board before go to the GPU; anything else and the
 			// buffer is Kyty's.
 			const NativeIbKind ib_kind = acb && m_acb_rings ? NativeIbKind::Compute : NativeIbKind::Gfx;
-			if (uint32_t bad = 0; m_validate != 0 && !ValidateNativeIb(result.ib, NativeLodStats(), &bad, ib_kind)) {
+			if (uint32_t bad = pre != nullptr ? pre->bad_dw : 0;
+			    m_validate != 0 && !(pre != nullptr ? pre->ib_ok : ValidateNativeIb(result.ib, NativeLodStats(), &bad, ib_kind))) {
 				if (m_validate_refused++ < 16) {
 					std::fprintf(stderr,
 					             "native shadow: %s %llu left to Kyty by the packet check: op 0x%02x (header 0x%08x) at dw %u\n",
 					             kind, static_cast<unsigned long long>(frame), (result.ib[bad] >> 8u) & 0xffu, result.ib[bad], bad);
 				}
+				AuditShadowRefusalLocked(audit_kind, frame, RefuseWhy::Validate, (result.ib[bad] >> 8u) & 0xffu, bad,
+				                         std::span<const uint32_t>(result.ib).subspan(bad));
 				m_refused++;
 				return false;
+			}
+			// A streamed chunk's resume runs too when the backend puts it in front of the chunk.
+			if (uint32_t bad = 0; m_validate != 0 && !result.cp_shadow_resume.empty() &&
+			                      !ValidateNativeIb(result.cp_shadow_resume, NativeLodStats(), &bad, ib_kind)) {
+				if (m_validate_refused++ < 16) {
+					std::fprintf(stderr, "native shadow: %s %llu left to Kyty by the packet check of its resume: header 0x%08x at dw %u\n", kind,
+					             static_cast<unsigned long long>(frame), result.cp_shadow_resume[bad], bad);
+				}
+				AuditShadowRefusalLocked(audit_kind, frame, RefuseWhy::ValidateResume, (result.cp_shadow_resume[bad] >> 8u) & 0xffu, bad,
+				                         std::span<const uint32_t>(result.cp_shadow_resume).subspan(bad));
+				m_refused++;
+				return false;
+			}
+			NoteDisplayCopies(result.display_copies);
+			m_cps_preambles += result.stats.cp_shadow_preambles;
+			m_cps_load_dw += result.stats.cp_shadow_load_dw;
+			m_cps_load_regs += result.stats.cp_shadow_load_regs;
+			m_cps_anchors += result.stats.cp_shadow_anchors;
+			m_cps_pushes += result.stats.cp_shadow_pushes;
+			m_cps_pops += result.stats.cp_shadow_pops;
+			m_cps_dcc_gpu += result.stats.cp_shadow_dcc_gpu;
+			m_cps_dcc_back += result.stats.cp_shadow_dcc_back;
+			m_cps_wait_wraps += result.stats.cp_shadow_wait_wraps;
+			if (result.cp_shadow) {
+				m_cps_sets += result.stats.preamble_cx + result.stats.preamble_sh + result.stats.preamble_uc;
 			}
 			if (!m_breadcrumbs.empty()) {
 				WriteBreadcrumb(acb ? "acb" : "", frame, dcb, result, result.ib);
@@ -1004,6 +2368,8 @@ public:
 			EmitSample(wrapped, sva + kStatSlots * 8);
 		}
 		EmitTimestamp(wrapped, sva + kTimestampOffset + 8);
+		// Every gfx job ends with CP register shadowing off (kCpShadowOff), a batch of these too.
+		EmitCpShadowOff(wrapped);
 		while ((wrapped.size() & 7u) != 0) {
 			wrapped.push_back(0xffff1000u);
 		}
@@ -1039,6 +2405,9 @@ public:
 				wrapped = std::move(d.ib);
 			}
 			AppendToBatchLocked(wrapped);
+			if (m_trace_gpu && !acb) {
+				StampSpansLocked(m_span_append_from, [](auto& t, double now) { t.appended = now; });
+			}
 			if (!acb && m_acb_defer) {
 				for (const auto& [a, v]: result.label_writes) {
 					if (a != 0) {
@@ -1066,25 +2435,38 @@ public:
 			r       = m_submitter->Submit(ib, handles, m_timeout_sec);
 		}
 		SetStage(Stage::Idle, frame);
+		if (m_trace_gpu && r.submitted && !acb) {
+			StampSpansSubmittedLocked();
+		}
 
 		const bool detail = frame < 3 || (frame % 120 == 0);
 		if (!r.submitted) {
 			std::fprintf(stderr,
 			             "native shadow: %s %llu submit failed: %s (after %d retries, %zu BOs)\n", kind,
-			             static_cast<unsigned long long>(frame), std::strerror(-r.err), r.retries,
+			             static_cast<unsigned long long>(frame),
+			             r.timed_out ? "a slot's earlier submission did not finish (timeout or reset)" : std::strerror(-r.err), r.retries,
 			             handles.size());
-			Disable("submit error");
+			if (r.timed_out || r.err == -ECANCELED || r.err == -ENODEV) {
+				// As a ring timeout seen by WaitSlot: what the rings hold goes to the hang dump first.
+				DumpHangLocked();
+				RunHangHook();
+				OnGpuFailureLocked(r.timed_out ? "slot wait" : "submission refused after a reset", r.err);
+			} else {
+				Disable("submit error");
+			}
 			return false;
 		}
 		m_last_seq = r.seq;
+		if (m_submitter->Async()) {
+			WatchNoteGfxJob(0, r.seq);
+		}
 		if (r.timed_out || r.reset || !r.completed) {
 			std::fprintf(stderr,
-			             "native shadow: %s %llu %s after %.1f ms (ib %zu dw, %u draws); "
-			             "disabling native path\n",
+			             "native shadow: %s %llu %s after %.1f ms (ib %zu dw, %u draws)\n",
 			             kind, static_cast<unsigned long long>(frame),
 			             r.timed_out ? "TIMED OUT" : (r.reset ? "context RESET" : "did not complete"),
 			             r.seconds * 1e3, result.ib.size(), result.stats.draws);
-			Disable("timeout or reset");
+			OnGpuFailureLocked(r.timed_out ? "timeout" : (r.reset ? "context reset" : "did not complete"), 0);
 			return false;
 		}
 
@@ -1194,6 +2576,9 @@ public:
 
 	void AddDisplayRange(uint64_t addr, uint64_t size) {
 		std::lock_guard<std::mutex> lock(m_mutex);
+		if (m_agr_translator != nullptr) {
+			m_agr_translator->AddDisplayRange(addr, size);
+		}
 		if (!m_translator.AddDisplayRange(addr, size)) {
 			return;
 		}
@@ -1201,10 +2586,292 @@ public:
 		             static_cast<unsigned long long>(size >> 20u));
 	}
 
+	// ShadowAddDisplayCopy. The slots are written under the lock and read without it: the translators list them at
+	// the start of each translation (ListDisplayCopies; the ACB one on its own thread), the presenter asks at each
+	// flip (DisplayPlain). A slot's sequence number is odd while it is being written.
+	bool AddDisplayCopy(const NativeDisplaySurface& s) {
+#if KYTY_GEM_BACKING_SUPPORTED
+		std::lock_guard<std::mutex> lock(m_mutex);
+		const auto* gem = m_gem != nullptr ? m_gem : LibKernel::Memory::GetGemBacking();
+		if (gem == nullptr || s.size == 0 || !gem->IsGpuWritable(s.plain) || !gem->IsGpuWritable(s.plain + s.size - 1u)) {
+			std::fprintf(stderr, "native shadow: video-out buffer 0x%llx gets no plain copy: 0x%llx is not mapped for the GPU\n",
+			             static_cast<unsigned long long>(s.address), static_cast<unsigned long long>(s.plain));
+			return false;
+		}
+		uint32_t index = kDisplayCopySlots;
+		for (uint32_t i = 0; i < kDisplayCopySlots; i++) {
+			const bool used = m_display_copies[i].source.load(std::memory_order_relaxed) != 0;
+			if (used && m_display_copies[i].surface.label == s.label) {
+				index = i;
+				break;
+			}
+			if (!used && index == kDisplayCopySlots) {
+				index = i;
+			}
+		}
+		if (index == kDisplayCopySlots) {
+			std::fprintf(stderr, "native shadow: video-out buffer 0x%llx gets no plain copy: no free slot\n",
+			             static_cast<unsigned long long>(s.address));
+			return false;
+		}
+		auto& slot = m_display_copies[index];
+		// A buffer registered again as the same surface keeps how the title drew it with DCC: that is learned when
+		// the title next sets up the target, which a title that only changes its mode may not do after registering.
+		// Registered as another surface (size, format, tiling, metadata), what was learned no longer describes it.
+		// Opt-in (KYTY_VO_KEEP_DCC=1); unset, every registration starts without DCC state, as before.
+		const auto&    old   = slot.surface;
+		const bool     same  = VoKeepDcc() && old.address == s.address && old.size == s.size && old.metadata == s.metadata &&
+		                       old.metadata_size == s.metadata_size && old.width == s.width && old.height == s.height &&
+		                       old.format == s.format && old.tile_mode == s.tile_mode;
+		const uint64_t dcc   = same ? slot.dcc.load(std::memory_order_relaxed) : 0;
+		const uint64_t dcc67 = same ? slot.dcc67.load(std::memory_order_relaxed) : 0;
+		slot.seq.fetch_add(1, std::memory_order_acq_rel);
+		slot.source.store(0, std::memory_order_release);
+		slot.surface   = s;
+		slot.installed = false;
+		slot.resident.store(false, std::memory_order_relaxed);
+		slot.dcc.store(dcc, std::memory_order_relaxed);
+		slot.dcc67.store(dcc67, std::memory_order_relaxed);
+		slot.plain.store(s.plain, std::memory_order_relaxed);
+		slot.label.store(s.label, std::memory_order_relaxed);
+		InstallDisplayCopyLocked(index);
+		slot.source.store(s.address, std::memory_order_release);
+		slot.seq.fetch_add(1, std::memory_order_acq_rel);
+		std::fprintf(stderr, "native shadow: video-out buffer 0x%llx (%ux%u, %llu MiB, format %u%s) is presented from its plain copy 0x%llx\n",
+		             static_cast<unsigned long long>(s.address), s.width, s.height, static_cast<unsigned long long>(s.size >> 20u), s.format,
+		             DisplayCopyMode() == 2 && s.metadata != 0 ? ", keeps its DCC" : "", static_cast<unsigned long long>(s.plain));
+		return true;
+#else
+		(void)s;
+		return false;
+#endif
+	}
+
+	void RemoveDisplayCopy(uint64_t label) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		for (auto& slot: m_display_copies) {
+			if (slot.source.load(std::memory_order_relaxed) != 0 && slot.surface.label == label) {
+				slot.seq.fetch_add(1, std::memory_order_acq_rel);
+				slot.source.store(0, std::memory_order_release);
+				slot.seq.fetch_add(1, std::memory_order_acq_rel);
+			}
+		}
+	}
+
+	// The pass's code, once, and slot `index`'s descriptors. Nothing before there is a submitter: Init installs
+	// what was registered by then.
+	void InstallDisplayCopyLocked(uint32_t index) {
+#if KYTY_GEM_BACKING_SUPPORTED
+		if (m_submitter == nullptr) {
+			return;
+		}
+		if (!m_display_copy_code) {
+			auto* code = reinterpret_cast<volatile uint32_t*>(m_submitter->DisplayCopyCpu());
+			for (size_t i = 0; i < std::size(kDisplayCopyShader); i++) {
+				code[i] = kDisplayCopyShader[i];
+			}
+			m_display_copy_code = true;
+		}
+		auto&    slot  = m_display_copies[index];
+		uint32_t d[16] = {};
+		DisplayDescriptor(d, slot.surface, slot.surface.address);
+		DisplayDescriptor(d + 8, slot.surface, slot.surface.plain);
+		auto* to = reinterpret_cast<volatile uint32_t*>(m_submitter->DisplayCopyCpu() + kDisplayCopyTables + 64ull * index);
+		for (size_t i = 0; i < std::size(d); i++) {
+			to[i] = d[i];
+		}
+		slot.installed = true;
+#else
+		(void)index;
+#endif
+	}
+
+	// Init, once there is a submitter: the translators learn of the pass, and the buffers registered before get
+	// their descriptors.
+	void StartDisplayCopiesLocked() {
+#if KYTY_GEM_BACKING_SUPPORTED
+		if (DisplayCopyMode() == 0 || m_submitter == nullptr) {
+			return;
+		}
+		for (uint32_t i = 0; i < kDisplayCopySlots; i++) {
+			auto& slot = m_display_copies[i];
+			if (slot.source.load(std::memory_order_relaxed) != 0 && !slot.installed) {
+				slot.seq.fetch_add(1, std::memory_order_acq_rel);
+				InstallDisplayCopyLocked(i);
+				slot.seq.fetch_add(1, std::memory_order_acq_rel);
+			}
+		}
+		const auto list = [](Pm4Translator::DisplayCopy* out, size_t max) { return Shadow::Instance().ListDisplayCopies(out, max); };
+		const auto dcc  = [](uint64_t source, uint64_t at, uint32_t dcc6, uint32_t dcc7) {
+            Shadow::Instance().NoteDisplayDcc(source, at, dcc6, dcc7);
+        };
+		const auto flip = [](uint32_t ctx) { return Shadow::Instance().FlipSource(ctx); };
+		m_translator.SetDisplayCopies(m_submitter->DisplayCopyVa(), list, dcc, flip);
+		m_acb_translator.SetDisplayCopies(m_submitter->DisplayCopyVa(), list, dcc, flip);
+#endif
+	}
+
+	// Pm4Translator::DisplayCopiesFn, on a translating thread.
+	size_t ListDisplayCopies(Pm4Translator::DisplayCopy* out, size_t max) {
+		size_t n = 0;
+#if KYTY_GEM_BACKING_SUPPORTED
+		for (uint32_t i = 0; i < kDisplayCopySlots && n < max; i++) {
+			auto& slot = m_display_copies[i];
+			for (int tries = 0; tries < 4; tries++) {
+				const uint32_t seq = slot.seq.load(std::memory_order_acquire);
+				if ((seq & 1u) != 0 || slot.source.load(std::memory_order_acquire) == 0) {
+					break;
+				}
+				const NativeDisplaySurface s         = slot.surface;
+				const bool                 installed = slot.installed;
+				Pm4Translator::DisplayCopy c;
+				c.label     = s.label;
+				c.source    = s.address;
+				c.size      = s.size;
+				c.meta_size = DisplayCopyMode() == 2 && s.metadata != 0 ? s.metadata_size : 0;
+				c.plain     = s.plain;
+				c.table     = m_submitter->DisplayCopyVa() + kDisplayCopyTables + 64ull * i;
+				c.width     = s.width;
+				c.height    = s.height;
+				c.dcc       = slot.dcc.load(std::memory_order_relaxed);
+				c.dcc6      = static_cast<uint32_t>(slot.dcc67.load(std::memory_order_relaxed));
+				c.dcc7      = static_cast<uint32_t>(slot.dcc67.load(std::memory_order_relaxed) >> 32u);
+				if (slot.seq.load(std::memory_order_acquire) == seq) {
+					if (installed) {
+						out[n++] = c;
+					}
+					break;
+				}
+			}
+		}
+#else
+		(void)out;
+		(void)max;
+#endif
+		return n;
+	}
+
+	// Pm4Translator::DisplayDccFn: the DCB translator saw the title draw the buffer with DCC.
+	void NoteDisplayDcc(uint64_t source, uint64_t dcc, uint32_t dcc6, uint32_t dcc7) {
+		for (auto& slot: m_display_copies) {
+			if (slot.source.load(std::memory_order_acquire) == source) {
+				slot.dcc67.store(dcc6 | (static_cast<uint64_t>(dcc7) << 32u), std::memory_order_relaxed);
+				slot.dcc.store(dcc, std::memory_order_release);
+			}
+		}
+	}
+
+	// A translated buffer that is going to the GPU carries the copy passes of these flips.
+	void NoteDisplayCopies(const std::vector<uint32_t>& flips) {
+		for (const uint32_t ctx: flips) {
+			m_flip_copied[ctx & 0xffu].store(ctx, std::memory_order_release);
+		}
+	}
+
+	// ShadowNoteFlipContext: the flip requests are few at a time, and their contexts differ in the low byte.
+	void NoteFlipContext(uint32_t ctx, uint64_t source) {
+		m_flip_copied[ctx & 0xffu].store(0, std::memory_order_relaxed);
+		m_flip_sources[ctx & 0xffu].store(source, std::memory_order_release);
+	}
+	[[nodiscard]] uint64_t FlipSource(uint32_t ctx) const { return m_flip_sources[ctx & 0xffu].load(std::memory_order_acquire); }
+
+	[[nodiscard]] bool HasDisplayCopy(uint64_t address) const {
+		return std::any_of(m_display_copies.begin(), m_display_copies.end(),
+		                   [address](const DisplayCopySlot& slot) { return slot.source.load(std::memory_order_acquire) == address; });
+	}
+
+	// ShadowDisplayPlain. The flip's command buffer carried the copy pass (`ctx`), or the pass runs now as a job of
+	// its own: a flip submitted from the CPU has no packet to put it in front of.
+	bool DisplayPlain(uint64_t label, uint32_t ctx, uint64_t* plain) {
+		for (uint32_t i = 0; i < kDisplayCopySlots; i++) {
+			auto& slot = m_display_copies[i];
+			if (slot.source.load(std::memory_order_acquire) == 0 || slot.label.load(std::memory_order_acquire) != label) {
+				continue;
+			}
+			*plain = slot.plain.load(std::memory_order_relaxed);
+			if (ctx != 0 && m_flip_copied[ctx & 0xffu].exchange(0, std::memory_order_acq_rel) == ctx) {
+				return true;
+			}
+			if (CopyDisplayNow(i)) {
+				return true;
+			}
+			if (!slot.warned.exchange(true, std::memory_order_relaxed)) {
+				std::fprintf(stderr, "native shadow: a video-out buffer (label 0x%llx) could not be copied for a flip: presented as it is\n",
+				             static_cast<unsigned long long>(label));
+			}
+			return false;
+		}
+		return false;
+	}
+
+	// ShadowDisplayPlainCarried.
+	int DisplayPlainCarried(uint64_t label, uint32_t ctx, uint64_t* plain) const {
+		for (const auto& slot: m_display_copies) {
+			if (slot.source.load(std::memory_order_acquire) == 0 || slot.label.load(std::memory_order_acquire) != label) {
+				continue;
+			}
+			*plain = slot.plain.load(std::memory_order_relaxed);
+			return ctx != 0 && m_flip_copied[ctx & 0xffu].load(std::memory_order_acquire) == ctx ? 1 : -1;
+		}
+		return 0;
+	}
+
+	bool CopyDisplayNow(uint32_t index) {
+#if KYTY_GEM_BACKING_SUPPORTED
+		auto& slot = m_display_copies[index];
+		if (m_submitter == nullptr || m_gem == nullptr || !slot.installed) {
+			return false;
+		}
+		const NativeDisplaySurface s = slot.surface;
+		// The plain buffer's blocks are made resident once, as a flipped buffer's are.
+		if (!slot.resident.exchange(true, std::memory_order_acq_rel)) {
+			KeepResident(s.plain, s.size);
+		}
+		std::lock_guard<std::mutex> lock(m_display_copy_mutex);
+		const uint64_t              code  = m_submitter->DisplayCopyVa();
+		const uint64_t              table = code + kDisplayCopyTables + 64ull * index;
+		const uint64_t              dcc67 = DisplayCopyMode() == 2 && s.metadata != 0 ? slot.dcc67.load(std::memory_order_acquire) : 0;
+		// As the pass in a command buffer (Pm4Translator), with the compute state a ring of amdgpu's may not hold.
+		std::vector<uint32_t> ib;
+		auto                  set = [&](uint32_t off, std::initializer_list<uint32_t> v) {
+            ib.push_back((3u << 30u) | (static_cast<uint32_t>(v.size()) << 16u) | (0x76u << 8u) | 2u); // SET_SH_REG, compute
+            ib.push_back(off);
+            ib.insert(ib.end(), v.begin(), v.end());
+        };
+		set(0x20Cu, {static_cast<uint32_t>(code >> 8u), static_cast<uint32_t>(code >> 40u)});
+		set(0x212u, {1u | (3u << 6u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u), (4u << 1u) | (1u << 7u) | (1u << 8u) | (1u << 11u)});
+		set(0x228u, {0u});
+		set(0x204u, {0u, 0u, 0u, 8u, 8u, 1u});
+		set(0x215u, {0u, 0xffffffffu, 0xffffffffu, 0u, 0xffffffffu, 0xffffffffu});
+		set(0x240u, {static_cast<uint32_t>(table), static_cast<uint32_t>(table >> 32u), static_cast<uint32_t>(dcc67),
+		             static_cast<uint32_t>(dcc67 >> 32u)});
+		ib.push_back((3u << 30u) | (3u << 16u) | (0x15u << 8u) | 2u); // DISPATCH_DIRECT, compute
+		ib.insert(ib.end(), {(s.width + 7u) / 8u, (s.height + 7u) / 8u, 1u, 1u | (1u << 2u) | (1u << 6u)});
+		while ((ib.size() & 7u) != 0) {
+			ib.push_back(0xffff1000u);
+		}
+		const bool ok = m_submitter->RunDisplayCopy(ib, m_gem->CreatedHandles(), 1.0);
+		if (ok && !slot.said.exchange(true, std::memory_order_relaxed)) {
+			std::fprintf(stderr, "native shadow: video-out buffer 0x%llx is copied by a job of its own at each flip (the title flips from the CPU)\n",
+			             static_cast<unsigned long long>(s.address));
+		}
+		return ok;
+#else
+		(void)index;
+		return false;
+#endif
+	}
+
 	// Display buffers are written by the GPU (often by compute through a descriptor the translator
 	// cannot see), so whatever is flipped is made resident; until then such writes land in the dummy.
 	void KeepResident(uint64_t addr, uint64_t size) {
 #if KYTY_GEM_BACKING_SUPPORTED
+		// A display buffer carved at registration (ShadowCarveDisplayBuffer) is resident and exported already:
+		// nothing to promote, and above all no idle wait under m_mutex. m_gem is set before Active(), which
+		// ShadowOnFlip checked.
+		if (m_gem != nullptr && m_gem->IsCarved(addr, size)) {
+			return;
+		}
 		std::unique_lock<std::mutex> lock(m_mutex);
 		if (m_gem == nullptr || !m_flipped.insert(addr).second) {
 			return;
@@ -1243,6 +2910,7 @@ public:
 			PublishStreamLocked(m_stream_pending, 0, 0);
 			m_stream = StreamState::Off;
 			m_stream_breaks++;
+			m_stream_idle_breaks++;
 		}
 		return !m_submitter->Async() || m_submitter->WaitIdle(m_timeout_sec);
 #else
@@ -1261,6 +2929,7 @@ public:
 	}
 
 	// Lock-free: the native labels tracker calls this, and m_mutex is held for whole translations.
+	void NoteTraceEnqueued(double t) { m_trace_enqueued.store(t, std::memory_order_relaxed); }
 	void AddGpuBusy(double seconds) {
 		m_gpu_busy_s.fetch_add(seconds, std::memory_order_relaxed);
 		m_trace_gpu_busy_s.fetch_add(seconds, std::memory_order_relaxed);
@@ -1278,6 +2947,35 @@ public:
 		m_chain_max_s = std::max(m_chain_max_s, latency);
 	}
 
+	template <typename Set>
+	void StampSpansLocked(uint64_t& from, Set set) {
+		const double now = NowSecShadow();
+		for (const uint64_t next = m_translator.GpuSpansNext(); from < next; from++) {
+			set(m_span_times[from % kGpuTimesPairs], now);
+		}
+	}
+	void StampSpansSubmittedLocked() {
+		const double now = NowSecShadow();
+		for (const uint64_t next = m_translator.GpuSpansNext(); m_span_submit_from < next; m_span_submit_from++) {
+			m_span_times[m_span_submit_from % kGpuTimesPairs].submitted = now;
+		}
+	}
+	// The CPU time (NowSecShadow) of GPU clock 0: AMDGPU_INFO_TIMESTAMP between two CPU reads.
+	double GpuClockOffset() {
+		uint64_t ticks = 0;
+		struct drm_amdgpu_info request;
+		std::memset(&request, 0, sizeof(request));
+		request.return_pointer = reinterpret_cast<uintptr_t>(&ticks);
+		request.return_size    = sizeof(ticks);
+		request.query          = AMDGPU_INFO_TIMESTAMP;
+		const double a = NowSecShadow();
+		if (::ioctl(m_submitter->DrmFd(), DRM_IOCTL_AMDGPU_INFO, &request) != 0) {
+			return 0.0;
+		}
+		const double b = NowSecShadow();
+		return (a + b) / 2 - static_cast<double>(ticks) / kGpuClockHz;
+	}
+
 	// KYTY_NATIVE_GPU_FLIP_TRACE=gpu: when each buffer writing a label was translated, and when each DCB
 	// whose GPU waits are timed was, to tell a GPU wait for compute work from one for our own latency.
 	void NoteLabelWriters(bool acb, const Pm4TranslateResult& result) {
@@ -1291,6 +2989,11 @@ public:
 		if (!acb) {
 			for (; m_wait_stamped < m_translator.GpuWaitsNext(); m_wait_stamped++) {
 				m_wait_dcb_time[m_wait_stamped % kGpuTimesPairs] = now;
+			}
+			for (; m_span_tr_next < m_translator.GpuSpansNext(); m_span_tr_next++) {
+				m_span_cpu[m_span_tr_next % kGpuTimesPairs] = {now, 0.0};
+				m_span_enq[m_span_tr_next % kGpuTimesPairs] = m_trace_enqueued.load(std::memory_order_relaxed);
+				m_span_seen[m_span_tr_next % kGpuTimesPairs] = g_flatten_rewind_seen.load(std::memory_order_relaxed);
 			}
 		}
 	}
@@ -1354,19 +3057,117 @@ public:
 			uint64_t n = 0, met = 0;
 		};
 		static std::map<std::string, WaitAgg> by_writer;
-		auto take = [&](uint64_t offset, uint64_t& from, uint64_t next, uint32_t* n, bool label_waits) {
+		// The gfx ring idle between two timed buffers, split by what the next one was still waiting for at each moment:
+		// the guest's submission (game), the worker taking it (queue), its translation, the CS ioctl, or nothing of
+		// ours (kernel: scheduler, dependencies, Kyty's own jobs in between). [0..4], ms this flip; bad: a buffer that
+		// started on the GPU before its ioctl returned by over 1 ms (the clock mapping is off).
+		static uint64_t prev_end = 0;
+		double         gap[7] = {0, 0, 0, 0, 0, 0, 0};
+		uint32_t       clock_bad = 0;
+		const double   clock_off = m_trace_gpu ? GpuClockOffset() : 0.0;
+		auto split_gap = [&](uint64_t from_tick, uint64_t to_tick, const SpanTimes& st) {
+			const double g0 = clock_off + static_cast<double>(from_tick) / kGpuClockHz;
+			const double g1 = clock_off + static_cast<double>(to_tick) / kGpuClockHz;
+			if (st.submitted != 0 && g1 + 1e-3 < st.submitted) {
+				clock_bad++;
+			}
+			// A stamp never taken (0) adds nothing: the time goes to the next stage that was stamped.
+			const double marks[6] = {st.guest, st.picked, st.translated, st.appended, st.flushing, st.submitted != 0 ? st.submitted : g1};
+			double       at       = g0;
+			for (int k = 0; k < 6; k++) {
+				const double upto = std::min(g1, std::max(at, marks[k]));
+				gap[k] += (upto - at) * 1e3;
+				at = upto;
+			}
+			gap[6] += (g1 - at) * 1e3;
+		};
+		// The gfx ring's waits by the pass each closes (the targets bound at the wait, what the DCB did since its
+		// previous wait), printed with the writers.
+		struct PassAgg {
+			double   ms = 0, max_ms = 0, long_ms = 0;
+			uint64_t n = 0, long_n = 0, draws = 0, dispatches = 0;
+		};
+		static std::map<std::string, PassAgg> by_pass;
+		// And the waits that only dispatches came before, by the last one's shader and compute state.
+		struct CsAgg {
+			double   ms = 0, max_ms = 0, long_ms = 0, threads = 0;
+			uint64_t n = 0, long_n = 0, dispatches = 0, sized = 0;
+			uint32_t groups[3] = {};
+		};
+		static std::map<std::string, CsAgg> by_cs;
+		static std::map<std::string, WaitAgg> acb_by_writer; // the ACBs' GPU waits, by who writes the label
+		using Iv = std::pair<uint64_t, uint64_t>;          // GPU clocks, begin and end
+		// The gfx ring's waits split: the title's wait itself, and Kyty's packets behind it (exit guard, PFP_SYNC_ME, the
+		// shadow wrap's "on"), by length; over 600 flips.
+		static constexpr double kWaitEdges[]  = {2, 5, 10, 20, 50, 100, 500};   // us
+		static constexpr double kAfterEdges[] = {0.5, 1, 2, 3, 5, 10, 50};      // us
+		static double   wait_bin_us[8] = {}, after_bin_us[8] = {};
+		static uint64_t wait_bin_n[8] = {}, after_bin_n[8] = {};
+		double          title_wait_us = 0, after_us = 0;
+		auto            wait_split    = [&](double wait_us, double kyty_us) {
+			size_t i = 0;
+			while (i < 7 && wait_us >= kWaitEdges[i]) {
+				i++;
+			}
+			wait_bin_us[i] += wait_us;
+			wait_bin_n[i]++;
+			size_t j = 0;
+			while (j < 7 && kyty_us >= kAfterEdges[j]) {
+				j++;
+			}
+			after_bin_us[j] += kyty_us;
+			after_bin_n[j]++;
+			title_wait_us += wait_us;
+			after_us += kyty_us;
+		};
+
+		// `out`: each finished pair with its index. `label_waits`: 1 the gfx ring's waits (by_writer), 2 the ACBs'.
+		auto take = [&](uint64_t offset, uint64_t& from, uint64_t next, uint32_t* n, int label_waits,
+		                std::vector<std::pair<uint64_t, Iv>>* out) {
 			double ms = 0;
 			for (; from < next; from++) {
 				auto* p = reinterpret_cast<volatile uint64_t*>(m_submitter->ScratchCpu() + offset + 16ull * (from % kGpuTimesPairs));
+				// The gfx waits: (right after the wait, past Kyty's packets behind it), same index.
+				auto* q = label_waits == 1 ? reinterpret_cast<volatile uint64_t*>(m_submitter->ScratchCpu() + kGpuTimesOffset +
+				                                                                  64ull * kGpuTimesPairs + 16ull * (from % kGpuTimesPairs))
+				                           : nullptr;
 				const uint64_t b = p[0], e = p[1];
-				if (e == 0 && next - from < 64) {
+				const uint64_t qb = q != nullptr ? q[0] : 0, qe = q != nullptr ? q[1] : 0;
+				if ((e == 0 || (q != nullptr && qe == 0)) && next - from < 64) {
 					break; // still on the GPU
+				}
+				if (q != nullptr) {
+					if (b != 0 && qb >= b && qe >= qb) {
+						wait_split(static_cast<double>(qb - b) * 1e-2, static_cast<double>(qe - qb) * 1e-2); // us
+					}
+					q[0] = 0;
+					q[1] = 0;
+				}
+				if (label_waits == 0 && b != 0 && e >= b) {
+					if (prev_end != 0 && b > prev_end && b - prev_end < 100000000ull) {
+						split_gap(prev_end, b, m_span_times[from % kGpuTimesPairs]);
+					}
+					prev_end = e;
 				}
 				if (b != 0 && e >= b) {
 					const double one = static_cast<double>(e - b) * 1e-5; // 100 MHz
 					ms += one;
 					(*n)++;
-					if (label_waits) {
+					if (out != nullptr) {
+						out->push_back({from, {b, e}});
+					}
+					if (label_waits == 2) {
+						const auto& info = m_acb_translator.GpuWait(from);
+						const auto  w    = m_label_writer.find(info.addr);
+						WaitAgg&    agg  = acb_by_writer[w == m_label_writer.end() ? "no writer seen"
+						                                    : w->second.acb       ? "an ACB"
+						                                                          : "a DCB"];
+						agg.ms += one;
+						agg.max_ms = std::max(agg.max_ms, one);
+						agg.n++;
+						agg.met += info.met ? 1 : 0;
+					}
+					if (label_waits == 1) {
 						const auto&  info = m_translator.GpuWait(from);
 						const double t    = m_wait_dcb_time[from % kGpuTimesPairs];
 						const auto   w    = m_label_writer.find(info.addr);
@@ -1391,6 +3192,42 @@ public:
 						agg.lag_ms += lag;
 						agg.n++;
 						agg.met += info.met ? 1 : 0;
+						char pass[160];
+						const bool color = info.cb_mask != 0 && info.cb_format != 0;
+						std::snprintf(pass, sizeof(pass), "%s %ux%u fmt %u mask 0x%x, depth %s %ux%u, %s",
+						              color ? "color" : "no color", color ? info.cb_w : 0u, color ? info.cb_h : 0u,
+						              color ? info.cb_format : 0u, info.cb_mask, info.z_format != 0 ? "yes" : "no",
+						              info.z_format != 0 ? info.db_w : 0u, info.z_format != 0 ? info.db_h : 0u,
+						              info.draws_since != 0 ? "draws" : info.dispatches_since != 0 ? "dispatches only" : "nothing since the last wait");
+						PassAgg& pa = by_pass[pass];
+						pa.ms += one;
+						pa.max_ms = std::max(pa.max_ms, one);
+						pa.n++;
+						pa.long_n += one >= 0.1 ? 1 : 0;
+						pa.long_ms += one >= 0.1 ? one : 0;
+						pa.draws += info.draws_since;
+						pa.dispatches += info.dispatches_since;
+						if (info.draws_since == 0 && info.dispatches_since != 0) {
+							char cs[220];
+							std::snprintf(cs, sizeof(cs),
+							              "0x%llx %s, a group %ux%ux%u, limits 0x%x, CUs 0x%x 0x%x 0x%x 0x%x, rsrc 0x%x 0x%x, initiator 0x%x",
+							              static_cast<unsigned long long>(info.cs), info.cs_indirect ? "indirect" : "direct",
+							              info.cs_threads[0], info.cs_threads[1], info.cs_threads[2], info.cs_limits, info.cs_se[0],
+							              info.cs_se[1], info.cs_se[2], info.cs_se[3], info.cs_rsrc1, info.cs_rsrc2, info.cs_initiator);
+							CsAgg& ca = by_cs[cs];
+							ca.ms += one;
+							ca.max_ms = std::max(ca.max_ms, one);
+							ca.n++;
+							ca.long_n += one >= 0.1 ? 1 : 0;
+							ca.long_ms += one >= 0.1 ? one : 0;
+							ca.dispatches += info.dispatches_since;
+							if (info.cs_groups[0] != 0) {
+								ca.sized++;
+								ca.threads += static_cast<double>(info.cs_groups[0]) * info.cs_groups[1] * info.cs_groups[2] *
+								              (info.cs_threads[0] & 0xffffu) * (info.cs_threads[1] & 0xffffu) * (info.cs_threads[2] & 0xffffu);
+								std::memcpy(ca.groups, info.cs_groups, sizeof(ca.groups));
+							}
+						}
 					}
 				}
 				p[0] = 0;
@@ -1398,13 +3235,156 @@ public:
 			}
 			return ms;
 		};
-		uint32_t     spans = 0, waits = 0;
-		const double span_ms = take(kGpuTimesOffset, span_from, m_translator.GpuSpansNext(), &spans, false);
-		const double wait_ms = take(kGpuTimesOffset + 16ull * kGpuTimesPairs, wait_from, m_translator.GpuWaitsNext(), &waits, true);
+		uint32_t     spans = 0, waits = 0, acb_spans = 0, acb_waits = 0;
+		std::vector<std::pair<uint64_t, Iv>> gs, gw, as, aw;
+		const double span_ms = take(kGpuTimesOffset, span_from, m_translator.GpuSpansNext(), &spans, 0, &gs);
+		const double wait_ms = take(kGpuTimesOffset + 16ull * kGpuTimesPairs, wait_from, m_translator.GpuWaitsNext(), &waits, 1, &gw);
+		static uint64_t acb_span_from = 0, acb_wait_from = 0;
+		const double    acb_ms      = take(kGpuTimesOffset + 32ull * kGpuTimesPairs, acb_span_from, m_acb_translator.GpuSpansNext(),
+		                                   &acb_spans, 0, &as);
+		const double    acb_wait_ms = take(kGpuTimesOffset + 48ull * kGpuTimesPairs, acb_wait_from, m_acb_translator.GpuWaitsNext(),
+		                                   &acb_waits, 2, &aw);
+		// Where the ACBs run against the gfx ring. A buffer runs from its first clock to its end of pipe, less its own GPU
+		// waits (each buffer's waits by index: a KFD queue's wait says nothing of the other queues). The gfx ring "runs"
+		// outside its waits; in a wait its earlier work may still drain. The gfx side of the previous flip counts too, as
+		// an ACB finished now may have run beside it.
+		static std::map<uint64_t, Iv> gfx_wait_at, acb_wait_at; // waits by index, until their buffer is read
+		for (const auto& [i, iv]: gw) {
+			gfx_wait_at[i] = iv;
+		}
+		for (const auto& [i, iv]: aw) {
+			acb_wait_at[i] = iv;
+		}
+		auto merged = [](std::vector<Iv> v) {
+			std::sort(v.begin(), v.end());
+			std::vector<Iv> u;
+			for (const auto& iv: v) {
+				if (!u.empty() && iv.first <= u.back().second) {
+					u.back().second = std::max(u.back().second, iv.second);
+				} else {
+					u.push_back(iv);
+				}
+			}
+			return u;
+		};
+		auto minus = [](const std::vector<Iv>& a, const std::vector<Iv>& b) { // both merged
+			std::vector<Iv> r;
+			size_t          j = 0;
+			for (Iv iv: a) {
+				while (j < b.size() && b[j].second <= iv.first) {
+					j++;
+				}
+				for (size_t k = j; k < b.size() && b[k].first < iv.second; k++) {
+					if (b[k].first > iv.first) {
+						r.push_back({iv.first, b[k].first});
+					}
+					iv.first = std::max(iv.first, b[k].second);
+				}
+				if (iv.first < iv.second) {
+					r.push_back(iv);
+				}
+			}
+			return r;
+		};
+		auto both = [&](const std::vector<Iv>& a, const std::vector<Iv>& b) { return minus(a, minus(a, b)); };
+		auto length_ms = [](const std::vector<Iv>& v) {
+			uint64_t t = 0;
+			for (const auto& [b, e]: v) {
+				t += e - b;
+			}
+			return static_cast<double>(t) * 1e-5;
+		};
+		auto running = [&](const std::vector<std::pair<uint64_t, Iv>>& buffers, const Pm4Translator& tr, std::map<uint64_t, Iv>& wait_at) {
+			std::vector<Iv> run;
+			for (const auto& [i, span]: buffers) {
+				const auto&     info = tr.GpuSpan(i);
+				std::vector<Iv> own;
+				for (auto it = wait_at.lower_bound(info.waits_from); it != wait_at.end() && it->first < info.waits_to; ++it) {
+					own.push_back({std::max(it->second.first, span.first), std::min(it->second.second, span.second)});
+				}
+				std::erase_if(own, [](const Iv& iv) { return iv.first >= iv.second; });
+				for (const auto& iv: minus({span}, merged(own))) {
+					run.push_back(iv);
+				}
+			}
+			const uint64_t keep = tr.GpuWaitsNext() > 4ull * kGpuTimesPairs ? tr.GpuWaitsNext() - 4ull * kGpuTimesPairs : 0;
+			wait_at.erase(wait_at.begin(), wait_at.lower_bound(keep));
+			return merged(run);
+		};
+		static std::vector<Iv> prev_gfx_span, prev_gfx_run;
+		std::vector<Iv>        gfx_span;
+		for (const auto& [i, iv]: gs) {
+			gfx_span.push_back(iv);
+		}
+		// KYTY_NATIVE_GPU_SPAN_DUMP=1: every gfx buffer's GPU clocks with its CPU translate/submit times, its waits,
+		// long waits and the ACB buffers, to spans.csv, to find where the gfx ring idles in a frame and why.
+		static std::FILE* span_dump = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_SPAN_DUMP");
+			return v != nullptr && v[0] == '1' ? std::fopen("spans.csv", "w") : nullptr;
+		}();
+		if (span_dump != nullptr) {
+			std::fprintf(span_dump, "f,%llu,%.6f\n", static_cast<unsigned long long>(flip), now);
+			for (const auto& [i, iv]: gs) {
+				const auto& info = m_translator.GpuSpan(i);
+				uint64_t    wt = 0, wn = 0;
+				for (auto it = gfx_wait_at.lower_bound(info.waits_from); it != gfx_wait_at.end() && it->first < info.waits_to; ++it) {
+					wt += it->second.second - it->second.first;
+					wn++;
+					if (it->second.second - it->second.first >= 10000) { // 100 us
+						std::fprintf(span_dump, "w,%llu,%llu,%llu\n", static_cast<unsigned long long>(i),
+						             static_cast<unsigned long long>(it->second.first), static_cast<unsigned long long>(it->second.second));
+					}
+				}
+				const auto& c = m_span_cpu[i % kGpuTimesPairs];
+				std::fprintf(span_dump, "s,%llu,%llu,%llu,%.6f,%.6f,%llu,%llu,%.6f,%.6f\n", static_cast<unsigned long long>(i),
+				             static_cast<unsigned long long>(iv.first), static_cast<unsigned long long>(iv.second), c.first, c.second,
+				             static_cast<unsigned long long>(wn), static_cast<unsigned long long>(wt), m_span_enq[i % kGpuTimesPairs],
+				             m_span_seen[i % kGpuTimesPairs]);
+			}
+			for (const auto& [i, iv]: as) {
+				std::fprintf(span_dump, "a,%llu,%llu,%llu\n", static_cast<unsigned long long>(i), static_cast<unsigned long long>(iv.first),
+				             static_cast<unsigned long long>(iv.second));
+			}
+			if ((flip & 31u) == 0) {
+				std::fflush(span_dump);
+			}
+		}
+		const std::vector<Iv> gfx_run_now = running(gs, m_translator, gfx_wait_at);
+		const std::vector<Iv> acb_run     = running(as, m_acb_translator, acb_wait_at);
+		std::vector<Iv>       g_span      = prev_gfx_span;
+		std::vector<Iv>       g_run       = prev_gfx_run;
+		g_span.insert(g_span.end(), gfx_span.begin(), gfx_span.end());
+		g_run.insert(g_run.end(), gfx_run_now.begin(), gfx_run_now.end());
+		g_span                    = merged(g_span);
+		g_run                     = merged(g_run);
+		prev_gfx_span             = merged(gfx_span);
+		prev_gfx_run              = gfx_run_now;
+		const double acb_run_ms   = length_ms(acb_run);
+		const double acb_beside   = length_ms(both(acb_run, g_run));         // the gfx ring runs too
+		const double acb_alone    = length_ms(minus(acb_run, g_span));       // the gfx ring has nothing
+		const double acb_in_waits = acb_run_ms - acb_beside - acb_alone;     // the gfx ring waits (or drains)
+		const double gfx_run_ms   = length_ms(gfx_run_now);
+		static double   acb_sum[7] = {};
+		static uint64_t acb_flips  = 0;
+		const double    one[7]     = {acb_ms, acb_run_ms, acb_beside, acb_in_waits, acb_alone, acb_wait_ms, gfx_run_ms};
+		for (int k = 0; k < 7; k++) {
+			acb_sum[k] += one[k];
+		}
+		acb_flips++;
 		if (flip % 600 == 599 && !by_writer.empty()) {
 			double total = 0;
 			for (const auto& [key, agg]: by_writer) {
 				total += agg.ms;
+			}
+			static std::FILE* wf = std::fopen("flipwaits.txt", "w");
+			if (wf != nullptr) {
+				std::fprintf(wf, "flip %llu: %.2f ms a flip\n", static_cast<unsigned long long>(flip), total / 600.0);
+				for (const auto& [key, agg]: by_writer) {
+					std::fprintf(wf, "  %s: %.2f ms a flip, %.1f waits, %.3f ms each (max %.2f), writer %+.2f ms after the DCB, met %.0f%%\n",
+					             key.c_str(), agg.ms / 600.0, static_cast<double>(agg.n) / 600.0, agg.ms / static_cast<double>(agg.n), agg.max_ms,
+					             agg.lag_ms / static_cast<double>(agg.n), 100.0 * static_cast<double>(agg.met) / static_cast<double>(agg.n));
+				}
+				std::fflush(wf);
 			}
 			std::fprintf(stderr, "native trace: gfx GPU waits over 600 flips: %.2f ms a flip, by the label's writer:\n", total / 600.0);
 			for (const auto& [key, agg]: by_writer) {
@@ -1416,6 +3396,69 @@ public:
 				             100.0 * static_cast<double>(agg.met) / static_cast<double>(agg.n));
 			}
 			by_writer.clear();
+			std::vector<std::pair<std::string, PassAgg>> passes(by_pass.begin(), by_pass.end());
+			std::sort(passes.begin(), passes.end(), [](const auto& a, const auto& b) { return a.second.ms > b.second.ms; });
+			for (size_t i = 0; i < passes.size() && i < 40; i++) {
+				const auto& [key, agg] = passes[i];
+				std::fprintf(stderr,
+				             "native trace:   pass %s: %.2f ms a flip, %.1f waits a flip (%.1f of 100+ us: %.2f ms), max %.2f ms, "
+				             "%.1f draws and %.1f dispatches a wait\n",
+				             key.c_str(), agg.ms / 600.0, static_cast<double>(agg.n) / 600.0, static_cast<double>(agg.long_n) / 600.0,
+				             agg.long_ms / 600.0, agg.max_ms, static_cast<double>(agg.draws) / static_cast<double>(agg.n),
+				             static_cast<double>(agg.dispatches) / static_cast<double>(agg.n));
+			}
+			by_pass.clear();
+			std::vector<std::pair<std::string, CsAgg>> shaders(by_cs.begin(), by_cs.end());
+			std::sort(shaders.begin(), shaders.end(), [](const auto& a, const auto& b) { return a.second.ms > b.second.ms; });
+			for (size_t i = 0; i < shaders.size() && i < 48; i++) {
+				const auto& [key, agg] = shaders[i];
+				std::fprintf(stderr,
+				             "native trace:   compute %s: %.2f ms a flip, %.1f waits a flip (%.1f of 100+ us: %.2f ms), max %.2f ms, "
+				             "%.1f dispatches a wait, %.0f threads a sized wait (%.0f%% sized), last groups %ux%ux%u\n",
+				             key.c_str(), agg.ms / 600.0, static_cast<double>(agg.n) / 600.0, static_cast<double>(agg.long_n) / 600.0,
+				             agg.long_ms / 600.0, agg.max_ms, static_cast<double>(agg.dispatches) / static_cast<double>(agg.n),
+				             agg.sized != 0 ? agg.threads / static_cast<double>(agg.sized) : 0.0,
+				             100.0 * static_cast<double>(agg.sized) / static_cast<double>(agg.n), agg.groups[0], agg.groups[1], agg.groups[2]);
+			}
+			by_cs.clear();
+		}
+		if (m_trace_gpu && flip % 600 == 599 && acb_flips != 0) {
+			const double n = static_cast<double>(acb_flips);
+			std::fprintf(stderr,
+			             "native trace: ACBs over %llu flips, a flip: %.2f ms of buffers on the GPU, %.2f ms running (outside their "
+			             "waits): %.2f ms beside the gfx ring's work, %.2f ms in its waits, %.2f ms with the gfx ring idle; ACB "
+			             "waits %.2f ms; the gfx ring runs %.2f ms\n",
+			             static_cast<unsigned long long>(acb_flips), acb_sum[0] / n, acb_sum[1] / n, acb_sum[2] / n, acb_sum[3] / n,
+			             acb_sum[4] / n, acb_sum[5] / n, acb_sum[6] / n);
+			for (const auto& [key, agg]: acb_by_writer) {
+				std::fprintf(stderr, "native trace:   ACB waits on %s's label: %.2f ms a flip, %.1f waits a flip, %.3f ms each (max %.2f)\n",
+				             key.c_str(), agg.ms / n, static_cast<double>(agg.n) / n, agg.ms / static_cast<double>(agg.n), agg.max_ms);
+			}
+			acb_by_writer.clear();
+			auto bins = [&](const char* what, const double* edges, double* us, uint64_t* cnt) {
+				std::string line;
+				for (int i = 0; i < 8; i++) {
+					char edge[32];
+					if (i == 0) {
+						std::snprintf(edge, sizeof(edge), "<%g", edges[0]);
+					} else if (i == 7) {
+						std::snprintf(edge, sizeof(edge), ">=%g", edges[6]);
+					} else {
+						std::snprintf(edge, sizeof(edge), "%g-%g", edges[i - 1], edges[i]);
+					}
+					char part[96];
+					std::snprintf(part, sizeof(part), "%s%s us: %.1f a flip, %.2f ms", i == 0 ? "" : "; ", edge, static_cast<double>(cnt[i]) / n,
+					              us[i] * 1e-3 / n);
+					line += part;
+					us[i]  = 0;
+					cnt[i] = 0;
+				}
+				std::fprintf(stderr, "native trace:   %s: %s\n", what, line.c_str());
+			};
+			bins("gfx waits, the title's wait itself", kWaitEdges, wait_bin_us, wait_bin_n);
+			bins("gfx waits, Kyty's packets behind them", kAfterEdges, after_bin_us, after_bin_n);
+			std::fill(std::begin(acb_sum), std::end(acb_sum), 0.0);
+			acb_flips = 0;
 		}
 		const Mark cur {now, m_translate_ms_total, m_trace_busy_s, m_trace_gpu_busy_s.load(std::memory_order_relaxed),
 		                m_frames, m_acbs, m_trace_dw[0], m_trace_dw[1], m_labels_stats[2], m_labels_stats[3], m_labels_stats[0]};
@@ -1426,9 +3469,13 @@ public:
 			}
 			std::fprintf(f, "flip,t_s,interval_ms,translate_ms,submit_ms,gpu_busy_ms,present_ms,dcbs,dcb_kdw,acbs,acb_kdw,"
 			                "interrupts,gpu_waits,labels,gfx_gpu_ms,gfx_buffers,gfx_wait_ms,gfx_waits,dcb_ago_ms,stall_max_ms,"
-			                "stalls_4ms,minflt,majflt,nvcsw,nivcsw,guest_dcb_ago_ms,irq_timeouts,dcb_latency_ms,game_gap_ms,acb_gap_ms,acb_latency_max_ms\n");
+			                "stalls_4ms,minflt,majflt,nvcsw,nivcsw,guest_dcb_ago_ms,irq_timeouts,dcb_latency_ms,game_gap_ms,acb_gap_ms,acb_latency_max_ms,"
+			                "acb_gpu_ms,acb_buffers,acb_run_ms,acb_beside_gfx_ms,acb_in_gfx_waits_ms,acb_gfx_idle_ms,acb_wait_ms,"
+			                "acb_waits,gfx_run_ms,gfx_title_wait_ms,gfx_after_wait_ms,"
+			                "idle_game_ms,idle_queue_ms,idle_translate_ms,idle_post_ms,idle_pump_ms,idle_flush_ms,idle_kernel_ms,clock_bad\n");
 		} else {
-			std::fprintf(f, "%llu,%.3f,%.2f,%.2f,%.2f,%.2f,%.2f,%llu,%.1f,%llu,%.1f,%llu,%llu,%llu,%.2f,%u,%.2f,%u,%.2f,%.2f,%llu,%ld,%ld,%ld,%ld,%.2f,%llu,%.2f,%.2f,%.2f,%.2f\n",
+			std::fprintf(f, "%llu,%.3f,%.2f,%.2f,%.2f,%.2f,%.2f,%llu,%.1f,%llu,%.1f,%llu,%llu,%llu,%.2f,%u,%.2f,%u,%.2f,%.2f,%llu,%ld,%ld,%ld,%ld,%.2f,%llu,%.2f,%.2f,%.2f,%.2f,"
+			             "%.2f,%u,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%.2f,%.2f,%.3f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%u\n",
 			             static_cast<unsigned long long>(flip), now, (now - prev.t) * 1e3, cur.translate_ms - prev.translate_ms,
 			             (cur.busy_s - prev.busy_s) * 1e3, (cur.gpu_s - prev.gpu_s) * 1e3, present_s * 1e3,
 			             static_cast<unsigned long long>(cur.dcbs - prev.dcbs), (cur.dcb_dw - prev.dcb_dw) / 1e3,
@@ -1439,7 +3486,9 @@ public:
 			             ru.ru_nvcsw - ru_prev.ru_nvcsw, ru.ru_nivcsw - ru_prev.ru_nivcsw, guest_ago_ms,
 			             static_cast<unsigned long long>(m_irq_timeouts.load(std::memory_order_relaxed) - irq_timeouts_prev),
 			             m_trace_dcb_latency.load(std::memory_order_relaxed) * 1e3, m_trace_game_gap.load(std::memory_order_relaxed) * 1e3,
-			             m_trace_acb_gap.load(std::memory_order_relaxed) * 1e3, m_trace_acb_latency_max.exchange(0.0) * 1e3);
+			             m_trace_acb_gap.load(std::memory_order_relaxed) * 1e3, m_trace_acb_latency_max.exchange(0.0) * 1e3, acb_ms,
+			             acb_spans, acb_run_ms, acb_beside, acb_in_waits, acb_alone, acb_wait_ms, acb_waits, gfx_run_ms,
+			             title_wait_us * 1e-3, after_us * 1e-3, gap[0], gap[1], gap[2], gap[3], gap[4], gap[5], gap[6], clock_bad);
 			if ((flip & 63u) == 0) {
 				std::fflush(f);
 			}
@@ -1593,16 +3642,24 @@ public:
 					std::fprintf(stderr, "\n");
 					c = {};
 				}
-				std::fprintf(stderr, "native shadow: GPU label writes per flip: %.0f (%.0f releases without the added write-back), %.0f dwords of WRITE_DATA\n",
+				std::fprintf(stderr,
+				             "native shadow: GPU label writes per flip: %.0f (%.0f releases without the added write-back, %.2f given it behind "
+				             "their wait), %.0f dwords of WRITE_DATA\n",
 				             static_cast<double>(m_labels_native) / m_flips, static_cast<double>(m_label_wb_stripped) / m_flips,
+				             static_cast<double>(m_label_wb_late) / m_flips,
 				             static_cast<double>(m_write_data_dw) / m_flips);
 				m_verbatim_dw = m_total_dw = m_verbatim_runs = 0;
-				m_labels_native = m_write_data_dw = m_label_wb_stripped = 0;
+				m_labels_native = m_write_data_dw = m_label_wb_stripped = m_label_wb_late = 0;
 				if (m_direct_min_dw != 0) {
 					std::fprintf(stderr, "native shadow: direct runs per flip: %.0f IB2 calls, %.0f dwords run in place\n",
 					             static_cast<double>(m_direct_ib2) / m_flips, static_cast<double>(m_direct_dw) / m_flips);
 				}
 				m_direct_ib2 = m_direct_dw = 0;
+				if (m_base_proven != 0) {
+					std::fprintf(stderr, "native shadow: typed base per flip: %.1f proven redundant, %.1f left out\n",
+					             static_cast<double>(m_base_proven) / m_flips, static_cast<double>(m_base_elided) / m_flips);
+				}
+				m_base_proven = m_base_elided = 0;
 				m_run_hist    = {};
 				m_changed_ops = {};
 				m_ops         = {};
@@ -1613,6 +3670,44 @@ public:
 			std::fprintf(stderr, "native shadow: held pieces per flip: %.1f released, %.1f after waiting, %.2f ms waited\n",
 			             static_cast<double>(held) / m_flips, static_cast<double>(waited) / m_flips,
 			             static_cast<double>(wait_us) / 1e3 / m_flips);
+			// Whether the title uses libSceAgc's context push/pop/clear (emulated on the CPU), and its checks around them.
+			std::fprintf(stderr, "native shadow: context push/pop/clear per flip: %.2f, libSceAgc's checks around them left out: %.2f\n",
+			             static_cast<double>(m_context_ops) / m_flips, static_cast<double>(m_context_checks) / m_flips);
+			m_context_ops = m_context_checks = 0;
+			if (m_cond_state_ranges != 0) {
+				std::fprintf(stderr, "native shadow: COND_EXEC ranges writing registers per flip: %.2f (%.1f context registers left to the GPU, %.2f not LOADed from S)\n",
+				             static_cast<double>(m_cond_state_ranges) / m_flips, static_cast<double>(m_cond_state_regs) / m_flips,
+				             static_cast<double>(m_cond_state_unloadable) / m_flips);
+				m_cond_state_ranges = m_cond_state_regs = m_cond_state_unloadable = 0;
+			}
+			if (m_cp_shadow != CpShadowMode::Off) {
+				const uint64_t guards  = m_cp_batch[0].guards + m_cp_batch[1].guards;
+				const uint64_t resumes = m_cps_resumes + m_cp_batch[0].resumes + m_cp_batch[1].resumes;
+				std::fprintf(stderr,
+				             "native shadow: CP shadow (%s) per flip: %.2f shadow preambles with %.0f LOAD dwords (%.0f registers, %.2f anchors) and "
+				             "%.0f SETs; %.2f resumes put in front of a chunk, %.2f shadowing-off guards before another translator's piece, %.2f "
+				             "gfx job ends; %.2f context pushes and %.2f pops on the GPU; %.2f display-DCC fixes on the GPU (INFO from a "
+				             "verbatim table) and %.2f DCC given back; %.1f GPU waits with shadowing off around them\n",
+				             m_cp_shadow == CpShadowMode::Record ? "record" : "load", static_cast<double>(m_cps_preambles) / m_flips,
+				             static_cast<double>(m_cps_load_dw) / m_flips, static_cast<double>(m_cps_load_regs) / m_flips,
+				             static_cast<double>(m_cps_anchors) / m_flips, static_cast<double>(m_cps_sets) / m_flips,
+				             static_cast<double>(resumes - m_cps_resumes_mark) / m_flips, static_cast<double>(guards - m_cps_guards_mark) / m_flips,
+				             static_cast<double>(m_cps_job_ends) / m_flips, static_cast<double>(m_cps_pushes) / m_flips,
+				             static_cast<double>(m_cps_pops) / m_flips, static_cast<double>(m_cps_dcc_gpu) / m_flips,
+				             static_cast<double>(m_cps_dcc_back) / m_flips, static_cast<double>(m_cps_wait_wraps) / m_flips);
+				m_cps_preambles = m_cps_load_dw = m_cps_load_regs = m_cps_anchors = m_cps_sets = m_cps_job_ends = 0;
+				m_cps_pushes = m_cps_pops = m_cps_dcc_gpu = m_cps_dcc_back = m_cps_wait_wraps = 0;
+				m_cps_resumes_mark = resumes;
+				m_cps_guards_mark  = guards;
+				if (m_cp_checks != 0) {
+					const auto& c = m_cp_check_last;
+					std::fprintf(stderr,
+					             "native shadow: CP shadow check %llu (%s): %u keys, %u equal, %u late tables, %u not shadowed, %u unseen writes, "
+					             "%u outside the keys\n",
+					             static_cast<unsigned long long>(m_cp_checks), m_cp_check_path.c_str(), c.keys, c.equal, c.late, c.unshadowed,
+					             c.unseen, c.outside);
+				}
+			}
 			if (const uint64_t jobs = g_dcb_jobs.exchange(0, std::memory_order_relaxed); jobs != 0) {
 				std::fprintf(stderr, "native shadow: graphics buffers per flip: %.2f, %.0f guest dwords each, %.2f chunked, %.2f ms queued each\n",
 				             static_cast<double>(jobs) / m_flips,
@@ -1620,11 +3715,41 @@ public:
 				             static_cast<double>(g_dcb_chunked.exchange(0, std::memory_order_relaxed)) / m_flips,
 				             static_cast<double>(g_dcb_queued_us.exchange(0, std::memory_order_relaxed)) / 1e3 / jobs);
 			}
-			if (m_stream_chunks != 0 || m_stream_fallbacks != 0) {
+			if (const uint64_t jobs = g_acb_jobs.exchange(0, std::memory_order_relaxed); jobs != 0) {
+				std::fprintf(stderr, "native shadow: compute buffers per flip: %.2f, %.2f ms queued each, %.2f taken between DCB chunks\n",
+				             static_cast<double>(jobs) / m_flips,
+				             static_cast<double>(g_acb_queued_us.exchange(0, std::memory_order_relaxed)) / 1e3 / jobs,
+				             static_cast<double>(g_acb_ahead.exchange(0, std::memory_order_relaxed)) / m_flips);
+			}
+			if (const uint64_t n = g_flatten_rewind_waits.exchange(0, std::memory_order_relaxed); n != 0 || g_rewind_stops.load() != 0) {
+				std::fprintf(stderr, "native shadow: inlining waited on REWIND valid %.2f times per flip, %.3f ms per flip, max %.3f ms; "
+				                     "stops at a REWIND %.2f per flip (%.2f down a chain), %.3f ms per flip until seen valid, max %.3f ms\n",
+				             static_cast<double>(n) / m_flips, static_cast<double>(g_flatten_rewind_us.exchange(0)) / 1e3 / m_flips,
+				             static_cast<double>(g_flatten_rewind_max_us.exchange(0)) / 1e3,
+				             static_cast<double>(g_rewind_stops.load()) / m_flips,
+				             static_cast<double>(g_rewind_deep_stops.exchange(0)) / m_flips,
+				             static_cast<double>(g_rewind_stop_us.exchange(0)) / 1e3 / m_flips,
+				             static_cast<double>(g_rewind_stop_max_us.exchange(0)) / 1e3);
+				g_rewind_stops.store(0);
+			}
+			if ((m_stream_chunks != 0 || m_stream_fallbacks != 0) && !StreamSliceOn()) {
 				std::fprintf(stderr,
-				             "native shadow: streamed DCB chunks so far: %llu, chains ended early for want of a slot: %llu, "
+				             "native shadow: streamed DCB chunks so far: %llu, slices: %llu (%llu for a present), chains ended early "
+				             "for want of a slot: %llu, %.1f ms waited for the CP to free a trampoline, %llu ended for a slot wait\n",
+				             static_cast<unsigned long long>(m_stream_chunks),
+				             static_cast<unsigned long long>(g_stream_slices.load(std::memory_order_relaxed)),
+				             static_cast<unsigned long long>(g_stream_yields.load(std::memory_order_relaxed)),
+				             static_cast<unsigned long long>(m_stream_fallbacks),
+				             m_stream_wait_s * 1e3, static_cast<unsigned long long>(m_stream_breaks));
+			} else if (m_stream_chunks != 0 || m_stream_fallbacks != 0) {
+				std::fprintf(stderr,
+				             "native shadow: streamed DCB chunks so far: %llu, slices: %llu (%llu present yields), "
+				             "chains ended early for want of a slot: %llu, "
 				             "%.1f ms waited for the CP to free a trampoline, %llu ended for a slot wait\n",
-				             static_cast<unsigned long long>(m_stream_chunks), static_cast<unsigned long long>(m_stream_fallbacks),
+				             static_cast<unsigned long long>(m_stream_chunks),
+				             static_cast<unsigned long long>(g_stream_slices.load(std::memory_order_relaxed)),
+				             static_cast<unsigned long long>(g_stream_yields.load(std::memory_order_relaxed)),
+				             static_cast<unsigned long long>(m_stream_fallbacks),
 				             m_stream_wait_s * 1e3, static_cast<unsigned long long>(m_stream_breaks));
 			}
 			static const char* const kReason[kHoldReasons] = {"cross-ring unsubmitted", "write does not satisfy", "CPU writer",
@@ -1701,6 +3826,9 @@ public:
 				}
 #endif
 			}
+			if (m_audit && ++m_audit_reports % 10 == 0) {
+				PrintAudit("every tenth flip report", false, true);
+			}
 			std::lock_guard<std::mutex> chain_lock(m_chain_mutex);
 			if (m_chain_n > 0) {
 				const double per_buf = 1e3 / static_cast<double>(m_chain_n);
@@ -1748,6 +3876,7 @@ public:
 		if (!m_initialized) {
 			Init();
 			m_initialized = true;
+			m_started.store(true, std::memory_order_release);
 		}
 #if KYTY_GEM_BACKING_SUPPORTED
 		if (!m_enabled || m_disabled || m_submitter == nullptr || !m_submitter->Async()) {
@@ -1772,16 +3901,62 @@ public:
 		if (m_acb_rings && KfdQueuesWanted()) {
 			EnableKfdQueues();
 		}
+		// Exit guards (KYTY_NATIVE_GPU_EXIT_GUARDS=0 leaves them out): in every gfx IB, and in compute IBs
+		// on rings a stop cannot take away; KFD queues it destroys.
+		if (!EnvIs("KYTY_NATIVE_GPU_EXIT_GUARDS", "0")) {
+			const uint64_t sv = m_submitter->ScratchVa();
+			m_translator.SetExitGuard(sv + kExitAbortOffset, sv + kExitRunOffset, sv + kExitStubOffset);
+			if (!m_kfd_queues) {
+				m_acb_translator.SetExitGuard(sv + kExitAbortOffset, sv + kExitRunOffset, sv + kExitStubOffset);
+			}
+			m_submitter->SetGfxPartGuard(sv + kExitAbortOffset, sv + kExitStubOffset);
+			std::fprintf(stderr, "native shadow: exit guards in %s IBs: a stop leaves the title's GPU work where it stands\n",
+			             m_kfd_queues ? "gfx" : "gfx and compute");
+		}
 		// Tracker points as the PS5 takes a title's EOP interrupts: each tracker release raises one,
 		// and the tracker sleeps on it instead of polling its slots every millisecond. KYTY_NATIVE_GPU_IRQ=0
 		// keeps the polling.
 		if (!EnvIs("KYTY_NATIVE_GPU_IRQ", "0")) {
+            void* user_signal_page=nullptr;
 			// The patched amdgpu takes them from every ring. The stock one only from KFD queues (or with
 			// KYTY_NATIVE_GPU_STOCK_IRQ=1): the ACBs' points raise the event from their own KFD queues, a
 			// relay queue raises it for the gfx ring's (RelayIrq), and the tracker arms its mailbox
 			// (KfdEopEvent::Arm). KYTY_NATIVE_GPU_STOCK_IRQ=0 polls there instead.
 			if (KfdEopEvent::FromEveryRing() && !EnvIs("KYTY_NATIVE_GPU_STOCK_IRQ", "1")) {
 				m_irq_event = KfdEopEvent::Create(m_gem->KfdFd());
+                // New KFD kernels require a userspace-owned GTT signal page.
+                // A successful registration pins this page to the KFD process;
+                // retain it until process teardown, like other KFD runtime state.
+                if (m_irq_event == 0 && errno == ENOMEM) {
+                    uint32_t handle=0;
+                    int dma_fd=-1;
+                    uint64_t va=0, kfd_handle=0;
+                    constexpr uint64_t signal_bytes=4096ull*8;
+                    if(m_gem->CreateKfdBuffer(signal_bytes,true,&handle,&dma_fd,&va,&kfd_handle)) {
+                        struct kfd_ioctl_create_event_args ev {};
+                        ev.event_type=KFD_IOC_EVENT_SIGNAL;
+                        ev.auto_reset=1;
+                        ev.event_page_offset=kfd_handle;
+                        if(::ioctl(m_gem->KfdFd(),AMDKFD_IOC_CREATE_EVENT,&ev)==0) {
+                            m_irq_event=ev.event_id;
+                            void* mapped=::mmap(nullptr,signal_bytes,PROT_READ|PROT_WRITE,MAP_SHARED,dma_fd,0);
+                            if(mapped!=MAP_FAILED) {
+                                user_signal_page=mapped;
+                                std::fprintf(stderr,"KFD_SIGNAL_PAGE: CPU dma-buf mapping ready\n");
+                            } else {
+                                std::fprintf(stderr,"KFD_SIGNAL_PAGE: dma-buf mapping failed: %s\n",std::strerror(errno));
+                            }
+                            std::fprintf(stderr,"KFD_SIGNAL_PAGE: registered %llu bytes, event %u\n",
+                                (unsigned long long)signal_bytes,m_irq_event);
+                        } else {
+                            // Registration may already have succeeded before event creation
+                            // failed; don't free kernel-owned backing while the VM exists.
+                            std::fprintf(stderr,"KFD_SIGNAL_PAGE: create failed: %s\n",std::strerror(errno));
+                        }
+                    } else {
+                        std::fprintf(stderr,"KFD_SIGNAL_PAGE: allocation failed\n");
+                    }
+                }
 			} else if (m_kfd_queues && !EnvIs("KYTY_NATIVE_GPU_STOCK_IRQ", "0") && m_submitter->CreateKfdRelay()) {
 				m_irq_event = m_irq_stock.Stock(m_gem->KfdFd());
 				m_irq_relay = m_irq_event != 0;
@@ -1789,7 +3964,7 @@ public:
 			// A title's interrupts with context ids reach it through the EOP log (patched amdgpu), raised
 			// by the GPU where its graphics queue's releases run. KYTY_NATIVE_GPU_GUEST_IRQ=0 keeps them
 			// tracker points.
-			if (m_irq_event != 0 && !m_irq_relay && !EnvIs("KYTY_NATIVE_GPU_GUEST_IRQ", "0") && m_eop_log.Open(m_gem->KfdFd())) {
+			if (m_irq_event != 0 && !m_irq_relay && !EnvIs("KYTY_NATIVE_GPU_GUEST_IRQ", "0") && m_eop_log.Open(m_gem->KfdFd(),user_signal_page)) {
 				m_eop_log_open = true;
 				m_translator.SetGuestInterruptsOnGpu(true);
 				// bc250_gfx_eop_events=2: interrupts with context id 0 reach the log too (from inside an IB).
@@ -1838,14 +4013,18 @@ public:
 		// KYTY_NATIVE_GPU_FLIP_TRACE=gpu: the trace also takes GPU clocks around every gfx buffer and GPU
 		// wait. A clock read on an idle gfx ring stopped it (probe clock): this hung ASTRO BOT in a light
 		// scene, where the ring idles between buffers. Diagnostics only.
+		// The ACBs get the other two rings: when each runs and waits, next to the gfx ring's, to see whether async
+		// compute runs beside the graphics work or after it.
 		if (const char* v = std::getenv("KYTY_NATIVE_GPU_FLIP_TRACE"); v != nullptr && std::strcmp(v, "gpu") == 0) {
-			for (uint64_t i = kGpuTimesOffset; i < kGpuTimesOffset + 2 * 16ull * kGpuTimesPairs; i++) {
+			for (uint64_t i = kGpuTimesOffset; i < kGpuTimesOffset + 5 * 16ull * kGpuTimesPairs; i++) {
 				m_submitter->ScratchCpu()[i] = 0;
 			}
 			const uint64_t va = m_submitter->ScratchVa() + kGpuTimesOffset;
-			m_translator.SetGpuTimes(va, va + 16ull * kGpuTimesPairs, kGpuTimesPairs);
+			m_translator.SetGpuTimes(va, va + 16ull * kGpuTimesPairs, kGpuTimesPairs, va + 64ull * kGpuTimesPairs);
+			m_acb_translator.SetGpuTimes(va + 32ull * kGpuTimesPairs, va + 48ull * kGpuTimesPairs, kGpuTimesPairs);
 			m_trace_gpu = true;
 			m_wait_dcb_time.assign(kGpuTimesPairs, 0.0);
+			m_span_times.assign(kGpuTimesPairs, SpanTimes {});
 		}
 		// Direct runs: DCB stretches passed on as written run from the title's buffer as IB2s
 		// (Pm4Translator::SetDirectRuns), as the PS5's CP runs the title's own buffer. An IB2 costs the CP
@@ -1869,10 +4048,65 @@ public:
 			             "writer has been submitted\n",
 			             m_compute_mask);
 		}
+		CreateAgrTranslatorLocked();
+		ActivateCpShadowLocked();
 		return true;
 #else
 		(void)oracle;
 		return false;
+#endif
+	}
+
+	// The AGR queue (kGuestAgrQueue) is a guest graphics queue of its own, as on the PS5, with registers of its
+	// own: a second DCB translator with the first one's settings and the register defaults seeded so far
+	// (LoadAgcStartState gives it AgcInit's start state too). CP shadowing stays queue 0's, S holds one queue's
+	// registers: in queue 0's ring the AGR queue's pieces are another translator's (shadowing off before them,
+	// and queue 0's next piece restores its registers from S), each restoring its own with its preamble, the
+	// state where its buffer starts (as a chunk's: the end state would give a buffer's first draws the
+	// registers its later SETs give its last ones). Its barriers have a fence of their own, the unused +12
+	// dword of slot kGfx1Slot's tracker; no GPU times.
+	void CreateAgrTranslatorLocked() {
+#if KYTY_GEM_BACKING_SUPPORTED
+		m_agr_translator = m_translator.Clone();
+		(void)m_agr_translator->TakeLodScan(); // a LOD window open in the copy is the DCB translator's
+		m_agr_translator->SetCpShadow(0, CpShadowMode::Off);
+		m_agr_translator->SetPreambleFromStart(true);
+		if (m_translator.FenceAddress() != 0) {
+			m_agr_translator->SetFenceAddress(m_submitter->ScratchVa() + kTrackerOffset + kGfx1Slot * kTrackerStride + 12);
+		}
+		m_agr_translator->SetGpuTimes(0, 0, 0);
+		m_agr_translator->SetAudit(m_audit);
+#endif
+	}
+
+	// The AGR queue runs as a queue of its own (LabelPipeline::AgrQueueOwn) only while queue 0's pieces restore
+	// their registers after another translator's: CP shadowing in load mode gives every piece of queue 0's a
+	// preamble or a resume. Without it a streamed chunk carries on from where the chunk before it left the
+	// registers, so the AGR queue's buffers stay in queue 0 as before. 1 yes, 0 no, -1 not decided yet (CP
+	// shadowing waits for AgcInit's start state). It first does what a DCB's translation does (Submit): the
+	// first AGR buffer can come before the first DCB.
+	int AgrTranslatorReady() {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (m_agr_translator == nullptr || !m_enabled || m_disabled) {
+			return 0;
+		}
+		LoadAgcStartState();
+		ActivateCpShadowLocked();
+		if (!m_cp_shadow_decided) {
+			return -1;
+		}
+		return m_translator.CpShadow() == CpShadowMode::Load ? 1 : 0;
+	}
+	// The AGR queue's tracker: its ring's slot (kGfx1Slot on a second gfx ring, else queue 0's slot 0).
+	void UseAgrTracker(uint32_t slot) {
+#if KYTY_GEM_BACKING_SUPPORTED
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (m_agr_translator == nullptr || m_label_oracle == nullptr || m_submitter == nullptr || slot >= kTrackerSlots) {
+			return;
+		}
+		m_agr_translator->SetNativeLabels(m_label_oracle, m_submitter->ScratchVa() + kTrackerOffset + static_cast<uint64_t>(slot) * kTrackerStride);
+#else
+		(void)slot;
 #endif
 	}
 
@@ -1987,20 +4221,36 @@ public:
 	}
 	uint32_t KfdQueueCount() const { return std::max(m_submitter != nullptr ? m_submitter->KfdQueueCount() : 0u, 1u); }
 
-	// The per-VMID PS5 settings follow this VM's gfx VMID, which amdgpu may change between jobs: once
-	// per flip they move to the VMID it holds now and the one it left gets the Linux values back.
+	// With the gfx VMID reserved (InitPs5Regs) the per-VMID PS5 settings were made once before any title
+	// work; every 600 flips the IH LUT is checked to still give it our PASID. Without the reservation they
+	// follow this VM's gfx VMID, which amdgpu may change between jobs: once per flip they move to the VMID
+	// it holds now and the one it left gets the Linux values back.
 	void Ps5RegsOnFlip() {
 #if KYTY_GEM_BACKING_SUPPORTED
-		if ((m_ps5_regs & (kPs5Accum | kPs5ShMem)) == 0) {
+		if ((m_ps5_regs & (kPs5Accum | kPs5ShMem | kPs5Align)) == 0) {
 			return;
 		}
 		std::lock_guard<std::mutex> lock(m_ps5_mutex);
+		if (m_ps5_vmid_fixed) {
+			if (++m_ps5_fixed_checks % 600u != 0) {
+				return;
+			}
+			uint32_t pasid = 0;
+			if (m_ps5_hw.ReadAbs(kIhVmidLut + m_ps5_gfx_vmid, &pasid) != 0 || pasid == m_ps5_pasid) {
+				return;
+			}
+			std::fprintf(stderr, "native shadow: reserved gfx VMID %u now serves PASID %u, not ours (%u); following the VMID per flip\n",
+			             m_ps5_gfx_vmid, pasid, m_ps5_pasid);
+			m_ps5_vmid_fixed          = false;
+			m_ps5_gfx_align_by_kernel = false; // the kernel's DWORD stays on the reserved VMID; the helper follows ours
+			m_fixed_gfx_vmid.store(0, std::memory_order_relaxed);
+		}
 		const uint32_t vmid = m_ps5_hw.GfxVmid(m_ps5_pasid);
 		if (vmid == 0 || vmid == m_ps5_gfx_vmid) {
 			return;
 		}
 		if (m_ps5_gfx_vmid != 0) {
-			for (uint32_t reg: {kPs5ShMemBases, kPs5UserAccumVmid}) {
+			for (uint32_t reg: {kPs5ShMemBases, kPs5ShMemConfig, kPs5UserAccumVmid}) {
 				m_ps5_hw.RestoreRegs(reg, LodStatsHw::SelVmid(m_ps5_gfx_vmid));
 			}
 		}
@@ -2014,24 +4264,78 @@ public:
 	// fence, the slot's last dword. Compute rings run at once, and a barrier releases its own value into
 	// the fence and waits for exactly that value: a fence shared with another ring can be overwritten in
 	// between, and the wait never ends. Called on the label-pipeline thread before that queue is translated.
-	void UseAcbTracker(uint32_t slot) {
+	void UseAcbTracker(uint32_t slot, uint32_t guest_queue) {
 #if KYTY_GEM_BACKING_SUPPORTED
 		if (m_label_oracle == nullptr || m_submitter == nullptr || slot >= kTrackerSlots) {
 			return;
 		}
+		m_acb_translator.SelectComputeQueue(guest_queue);
 		const uint64_t va = m_submitter->ScratchVa() + kTrackerOffset + static_cast<uint64_t>(slot) * kTrackerStride;
-		m_acb_translator.SetNativeLabels(m_label_oracle, va);
+		m_acb_translator.SetNativeLabels(AcbThreadOn() ? m_acb_oracle : m_label_oracle, va);
 		m_acb_translator.SetFenceAddress(va + 12);
 		// A guest compute queue with a KFD queue of its own: its interrupts with context ids are raised
 		// by the GPU too, and the EOP log tells its hardware queue apart (ReadEopLog).
 		const bool own = m_eop_log_open && m_kfd_queues && slot >= 1 && slot - 1 < m_kfd_guest_queue.size() &&
 		                 m_kfd_guest_queue[slot - 1].load() != 0 && m_kfd_guest_queue[slot - 1].load() != kSharedKfdQueue &&
-		                 !EnvIs("KYTY_NATIVE_GPU_ACB_IRQ", "0");
+		                 !AcbIrqOff();
 		m_acb_translator.SetGuestInterruptsOnGpu(own);
 		m_acb_translator.SetGuestInterruptsCtx0(own && m_irq_ctx0);
 #else
 		(void)slot;
+		(void)guest_queue;
 #endif
+	}
+
+	// LabelPipeline's ACB thread takes the ACB translator over, with `oracle` for its labels. Before that thread starts.
+	void UseAcbThread(LabelOracle* oracle) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_acb_oracle       = oracle;
+		m_acb_collect_refs = m_collect_refs;
+		m_acb_kfd_inject   = m_inject == InjectKind::KfdWait;
+	}
+	bool AcbThreadOn() const { return m_acb_oracle != nullptr; }
+
+	// On the ACB thread, without m_mutex: Submit's part up to the end of the translation; FinishAcb goes on from it. False:
+	// not translated (the native path is off), Kyty runs the buffer.
+	bool TranslateAcb(std::span<const uint32_t> acb, AcbTranslation* out) {
+#if KYTY_GEM_BACKING_SUPPORTED
+		if (!m_active.load(std::memory_order_acquire) || m_acb_mode == AcbMode::Off) {
+			return false;
+		}
+		if (const bool collect = m_gem == nullptr || !m_gem->MapComplete(); collect != m_acb_collect_refs) {
+			m_acb_collect_refs = collect;
+			m_acb_translator.SetCollectRefs(collect);
+		}
+		// A LOD window ended on another translator: this one's record of the tables it has read goes with it.
+		if (const uint64_t reports = m_lod_reports.load(std::memory_order_acquire); reports != m_acb_lod_reports) {
+			m_acb_lod_reports = reports;
+			m_acb_translator.ForgetLodSeen();
+		}
+		if (m_acb_kfd_inject && !m_inject_armed.load(std::memory_order_relaxed) && m_frames.load(std::memory_order_relaxed) > m_inject_dcb) {
+			m_acb_translator.SetInjectWait(m_submitter->ScratchVa() + kInjectOffset);
+			m_inject_armed.store(true, std::memory_order_relaxed);
+		}
+		const double t_translate = NowSecShadow();
+		(void)FlattenIndirectBuffers(acb, &out->flat, &out->flat_why);
+		const std::span<const uint32_t> buffer = out->flat.empty() ? acb : std::span<const uint32_t>(out->flat);
+		const double                    t_core = NowSecShadow();
+		out->result                            = m_acb_translator.Translate(buffer);
+		out->before_ms                         = (t_core - t_translate) * 1e3;
+		out->core_ms                           = (NowSecShadow() - t_core) * 1e3;
+		out->lod_left                          = m_acb_translator.TakeLodSeen();
+		if (out->result.ok && m_validate != 0) {
+			out->ib_ok = ValidateNativeIb(out->result.ib, NativeLodStats(), &out->bad_dw, m_acb_rings ? NativeIbKind::Compute : NativeIbKind::Gfx);
+		}
+		return true;
+#else
+		(void)acb;
+		(void)out;
+		return false;
+#endif
+	}
+	// On the worker: the rest of Submit for what TranslateAcb translated, in the order the ACB thread handed it over.
+	bool FinishAcb(std::span<const uint32_t> acb, AcbTranslation* translated, Pm4TranslateResult* out) {
+		return Submit(acb, true, out, nullptr, false, translated);
 	}
 
 	// KYTY_NATIVE_GPU_VALIDATE (1 unless set): 0 no packet check, 1 every translated IB goes through
@@ -2058,8 +4362,16 @@ public:
 #endif
 	}
 
-	// Whether the GPU may write a label at `addr`. Called while translating (the lock is held).
-	bool GpuWritable(uint64_t addr) const {
+	// The range of the last answer of GpuWritable: one per translating thread.
+	struct WritableCache {
+		uint64_t gen      = ~0ull;
+		uint64_t lo       = 0;
+		uint64_t hi       = 0;
+		bool     writable = false;
+	};
+	bool GpuWritable(uint64_t addr) const { return GpuWritable(addr, m_writable); }
+	// Whether the GPU may write a label at `addr`. Called while translating.
+	bool GpuWritable(uint64_t addr, WritableCache& cache) const {
 #if KYTY_GEM_BACKING_SUPPORTED
 		// The range of the last answer, kept while the views stay the same: labels sit in a few views,
 		// and each asked the backing under its lock (~8000 a frame in ASTRO BOT).
@@ -2067,18 +4379,19 @@ public:
 			return false;
 		}
 		const uint64_t gen = m_gem->ViewsGeneration();
-		if (gen == m_writable_gen && addr >= m_writable_lo && addr < m_writable_hi) {
-			return m_writable;
+		if (gen == cache.gen && addr >= cache.lo && addr < cache.hi) {
+			return cache.writable;
 		}
 		uint64_t lo = 0, hi = 0;
 		const bool writable = m_gem->GpuWritableRange(addr, &lo, &hi);
-		m_writable_gen      = gen;
-		m_writable_lo       = lo;
-		m_writable_hi       = hi;
-		m_writable          = writable;
+		cache.gen      = gen;
+		cache.lo       = lo;
+		cache.hi       = hi;
+		cache.writable = writable;
 		return writable;
 #else
 		(void)addr;
+		(void)cache;
 		return false;
 #endif
 	}
@@ -2086,23 +4399,46 @@ public:
 	double TimeoutSec() const { return m_timeout_sec; }
 
 	// Native labels: appends a ready segment to the batch FlushBatch submits. `slot` 0 is the gfx
-	// ring; with ACB rings, slot n > 0 is compute ring n - 1.
-	void AppendBatch(std::span<const uint32_t> ib, uint32_t slot = 0) {
+	// ring; with ACB rings, slot n > 0 is compute ring n - 1. `piece`: what CP shadowing needs to know of it. `audit`:
+	// what KYTY_NATIVE_GPU_AUDIT needs to know of it.
+	void AppendBatch(std::span<const uint32_t> ib, uint32_t slot = 0, const CpShadowPiece& piece = {}, const AuditPiece& audit = {}) {
 #if KYTY_GEM_BACKING_SUPPORTED
 		std::lock_guard<std::mutex> lock(m_mutex);
-		std::vector<uint32_t>& batch = m_acb_rings ? m_ring_batch[slot < kTrackerSlots ? slot : 0] : m_batch;
-		if ((batch.size() + ib.size()) * 4 > NativeSubmitter::kSlotSize) {
+		const uint32_t         ring  = m_acb_rings && slot < kTrackerSlots ? slot : 0;
+		std::vector<uint32_t>& batch = m_acb_rings ? m_ring_batch[ring] : m_batch;
+		CpShadowBatch*         cs    = CpShadowBatchLocked(ring);
+		// Room for the job's end (shadowing off) and what CP shadowing puts in front.
+		const size_t extra = (SlotTarget(ring).ip_type == AMDGPU_HW_IP_GFX ? kCpShadowOff.size() : 0u) + (cs != nullptr ? cs->Extra(piece) : 0u);
+		if ((batch.size() + ib.size() + extra) * 4 > NativeSubmitter::kSlotSize) {
 			// A full gfx batch during a stream is the stream's next part, not a CS of its own behind it.
 			if (&batch == (m_acb_rings ? &m_ring_batch[0] : &m_batch) && m_stream != StreamState::Off) {
 				StreamFlushLocked(batch);
 			} else {
-				SubmitBufferLocked(batch, m_acb_rings ? slot : 0);
+				SubmitBufferLocked(batch, ring);
 			}
 		}
-		batch.insert(batch.end(), ib.begin(), ib.end());
+		// After that flush: the piece is in the next job.
+		if (AuditOn()) {
+			m_audit_batch[ring].Add(audit, NowSecShadow());
+		}
+		if (cs != nullptr) {
+			const uint64_t guards = cs->guards;
+			cs->Append(batch, ib, piece);
+			if (cs->guards != guards && !m_cp_foreign_logged) {
+				m_cp_foreign_logged = true;
+				std::fprintf(stderr,
+				             "native shadow: CP shadow: a piece of another translator (a second guest graphics queue, or one "
+				             "translated before shadowing came on) on gfx ring %u; shadowing goes off before it (counted in the flip stats)\n",
+				             ring == 0 ? 0u : 1u);
+			}
+		} else {
+			batch.insert(batch.end(), ib.begin(), ib.end());
+		}
 #else
 		(void)ib;
 		(void)slot;
+		(void)piece;
+		(void)audit;
 #endif
 	}
 
@@ -2116,6 +4452,7 @@ public:
 		if (m_stream != StreamState::Off) {
 			StreamFlushLocked(m_acb_rings ? m_ring_batch[0] : m_batch);
 		}
+		m_end_at_boundary = false; // (KYTY_HLX_END_AT_BOUNDARY: it applied to this flush, which holds the boundary's piece)
 		if (!m_acb_rings) {
 			SubmitBatchLocked();
 			return;
@@ -2180,6 +4517,59 @@ public:
 		m_stream       = StreamState::Head;
 		m_stream_final = false;
 	}
+	// KYTY_HLX_EARLY_RELEASE (dmorazasanchez's): the next gfx CS waits in the kernel for `sync_file` (the HLX helper's
+	// job), see NativeSubmitter::SetGfxInFence. False: no submitter, the native path is off, or the import was refused.
+	bool SetGfxInFence(int sync_file) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+#if KYTY_GEM_BACKING_SUPPORTED
+		// Only the ring of slot 0, the title's graphics queue, where the boundary's rest goes (its chain, SlotTarget(0)).
+		return m_submitter != nullptr && !m_disabled && m_submitter->SetGfxInFence(sync_file, 1u << SlotTarget(0).ring);
+#else
+		(void)sync_file;
+		return false;
+#endif
+	}
+	// KYTY_HLX_EARLY_START (dmorazasanchez's): a piece with the native upscaler's boundary point went into slot `slot`'s
+	// batch. When the job holding it is submitted and ends with it (a CS, or the part that ends the open stream), its fence
+	// goes to the upscaler (NativeUpscaler::BoundarySubmitted), so the HLX helper's job can wait for it on the GPU. A job
+	// that goes on past the piece (a stream head, a part that keeps the chain open) gives -1: its fence comes only when the
+	// chain ends, which for a gated boundary waits for the boundary's release, which would wait for the helper.
+	// `end_chain` (KYTY_HLX_END_AT_BOUNDARY, gated boundaries): the open stream ends right after this piece, so the job
+	// holding it ends at the boundary. At most kBoundaryIds per slot; one more goes the usual way (-1).
+	static constexpr size_t kBoundaryIds = 8;
+	void NoteBoundary(uint32_t slot, uint64_t id, bool end_chain) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (slot >= kTrackerSlots || m_boundary_ids[slot].size() >= kBoundaryIds) {
+			NativeUpscaler::BoundarySubmitted(id, -1);
+			return;
+		}
+		m_boundary_ids[slot].push_back(id);
+		if (end_chain && slot == 0) {
+			m_end_at_boundary = true;
+		}
+	}
+	void BoundariesDroppedLocked(uint32_t slot) {
+		if (slot < kTrackerSlots) {
+			for (const uint64_t id: m_boundary_ids[slot]) {
+				NativeUpscaler::BoundarySubmitted(id, -1);
+			}
+			m_boundary_ids[slot].clear();
+		}
+	}
+#if KYTY_GEM_BACKING_SUPPORTED
+	void BoundariesSubmittedLocked(uint32_t slot, uint64_t job_seq, const NativeSubmitter::RingTarget& target, bool job_ends) {
+		if (slot >= kTrackerSlots || m_boundary_ids[slot].empty()) {
+			return;
+		}
+		for (const uint64_t id: m_boundary_ids[slot]) {
+			const int fd = job_ends && target.ip_type == AMDGPU_HW_IP_GFX && m_submitter != nullptr
+			                   ? m_submitter->ExportFenceSyncFile(job_seq, target)
+			                   : -1;
+			NativeUpscaler::BoundarySubmitted(id, fd); // takes the fd (-1: nothing, the boundary goes the usual way)
+		}
+		m_boundary_ids[slot].clear();
+	}
+#endif
 	void StreamFinal() {
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_stream_final = m_stream != StreamState::Off;
@@ -2188,9 +4578,166 @@ public:
 		std::lock_guard<std::mutex> lock(m_mutex);
 		return m_stream != StreamState::Off;
 	}
+	bool StreamContActive() {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		return m_stream == StreamState::Cont;
+	}
+	bool CpShadowLoadActive() const {
+		return m_cp_shadow_load.load(std::memory_order_acquire);
+	}
+	// The chain still has to be ended (StreamFinal came, the flush that ends it has not).
+	bool StreamFinalPending() {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		return m_stream != StreamState::Off && m_stream_final;
+	}
+	// An open stream waiting on a REWIND (KYTY_NATIVE_GPU_REWIND_STREAM) that must end now: KeepResident wants an idle
+	// GPU, or the chain is older than `max_s`.
+	bool StreamCloseWanted(double max_s) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		return m_stream != StreamState::Off && (m_stream_hold || NowSecShadow() - m_stream_head_t > max_s);
+	}
+	// The freeze bench (control socket "freeze [N] [nolabels] [paced[=M]]"): the gfx jobs of one frame, from the worker's round end
+	// after one flip to the round end after the next, are noted as they go to the kernel (NativeSubmitter::ReplayFrame).
+	// Then the process is stopped and a helper submits the same jobs N more times, each pass timed from its first
+	// submission to its last fence, with nothing else of the title running: no translation, no guest threads, no compute
+	// queues. A pass against the live frame's time tells what the same GPU work costs without the rest of the title.
+	// Before each pass a job of ours puts back what the frame's labels held before their waits (those a GPU write of
+	// the frame meets; "nolabels" leaves them, so no wait of the frame blocks). Guest memory is not touched otherwise.
+	// "paced" adds M passes (10) in which each submission goes out as long after the first as in the title's own run:
+	// between the two kinds of pass lies what the title's pace of feeding the GPU costs the frame. "ready" adds M (10)
+	// in which each goes out when the title had made its content runnable (its buffer submitted, the REWIND before it
+	// valid): the same pace less the time the translation takes. A REWIND found valid counts from the buffer's
+	// submission, so these passes are the least the frame takes at the title's pace, not the exact time.
+	[[nodiscard]] bool FreezeOn() const { return m_freeze_on.load(std::memory_order_relaxed); }
+	// LabelPipeline::Emit: the piece about to go into a gfx ring's batch was the title's to run from `t` on.
+	void FreezeNoteAvail(double t) {
+#if KYTY_GEM_BACKING_SUPPORTED
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (m_freeze_state == FreezeState::Capturing) {
+			m_submitter->NoteReplayAvail(static_cast<uint64_t>(t * 1e9));
+		}
+#else
+		(void)t;
+#endif
+	}
+	// LabelPipeline::Emit: a piece has gone into a gfx ring's batch. `held_wait`: with its held wait left to the GPU.
+	void FreezeNotePiece(const Pm4Segment& seg, bool held_wait) {
+#if KYTY_GEM_BACKING_SUPPORTED
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (m_freeze_state != FreezeState::Capturing) {
+			return;
+		}
+		auto note_wait = [this](const WaitCond& w) {
+			m_freeze_waits.push_back(w);
+			if (!w.unmet || w.addr == 0) {
+				return;
+			}
+			m_freeze_unmet++;
+			if (m_freeze_reset_addrs.count(w.addr) != 0) {
+				return;
+			}
+			bool writer = w.own;
+			if (const auto it = m_freeze_written.find(w.addr); !writer && it != m_freeze_written.end()) {
+				uint64_t  v = 0;
+				const int c = it->second.Covers(w.addr, w.wide, &v, w.mask);
+				writer      = (c == 1 && w.Met(v)) || it->second.SignalMeets(w);
+			}
+			if (!writer) {
+				m_freeze_left++; // met from outside the frame's gfx work (a compute queue, the CPU): it stays met
+				return;
+			}
+			m_freeze_reset_addrs.insert(w.addr);
+			m_freeze_resets.push_back(w);
+		};
+		if (held_wait) {
+			note_wait(seg.wait);
+		}
+		for (const WaitCond& w: seg.gpu_waits) {
+			note_wait(w);
+		}
+		for (const LabelWrite& w: seg.writes) {
+			if (w.gpu && w.span_dw <= 2) {
+				m_freeze_written[w.addr] = w;
+			}
+		}
+#else
+		(void)seg;
+		(void)held_wait;
+#endif
+	}
+	// LabelPipeline::Work, at the end of a round, with everything it translated submitted. `flip`: a flip has gone into a
+	// batch since the last call; `quiet`: no piece is held back and no stream chain is open.
+	void FreezeRoundEnd(bool flip, bool quiet) {
+#if KYTY_GEM_BACKING_SUPPORTED
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (m_freeze_state == FreezeState::Idle) {
+			const uint32_t want = DemandedFreeze().exchange(0);
+			if (want == 0) {
+				return;
+			}
+			if (m_submitter == nullptr || !m_submitter->Async() || m_disabled || m_stopping.load(std::memory_order_acquire)) {
+				std::fprintf(stderr, "native freeze: the native path is not running\n");
+				return;
+			}
+			m_freeze_passes = std::clamp(want & 0xffffu, 1u, NativeSubmitter::kReplayMaxPasses);
+			m_freeze_labels = (want & 0x10000u) == 0;
+			m_freeze_paced  = (want >> 20u) & 0x1fu;
+			m_freeze_ready  = (want >> 25u) & 0x1fu;
+			m_freeze_tries  = 0;
+			m_freeze_state  = FreezeState::Armed;
+			m_freeze_on.store(true, std::memory_order_relaxed);
+			return;
+		}
+		if (m_freeze_state == FreezeState::Armed) {
+			if (flip && quiet) {
+				m_freeze_frame = {};
+				m_freeze_resets.clear();
+				m_freeze_reset_addrs.clear();
+				m_freeze_written.clear();
+				m_freeze_waits.clear();
+				m_freeze_unmet  = 0;
+				m_freeze_left   = 0;
+				m_freeze_rounds = 0;
+				m_freeze_t0     = NowSecShadow();
+				m_submitter->SetReplayCapture(&m_freeze_frame);
+				m_freeze_state = FreezeState::Capturing;
+			}
+			return;
+		}
+		m_freeze_rounds++;
+		if (!flip) {
+			if (m_freeze_rounds > 4000 || m_freeze_frame.events.size() > 8192) {
+				FreezeRetryLocked("no flip came");
+			}
+			return;
+		}
+		m_submitter->SetReplayCapture(nullptr);
+		if (!quiet) {
+			FreezeRetryLocked("work was held back at the flip");
+			return;
+		}
+		FreezeRunLocked();
+#else
+		(void)flip;
+		(void)quiet;
+#endif
+	}
+
+	void EndOpenStream() {
+#if KYTY_GEM_BACKING_SUPPORTED
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (m_stream == StreamState::Cont) {
+			PublishStreamLocked(m_stream_pending, 0, 0);
+			m_stream_breaks++;
+			m_stream_idle_breaks++;
+		}
+		m_stream       = StreamState::Off;
+		m_cp_stream_on = false;
+#endif
+	}
 
 	// Waits for the last CS submitted to tracker `slot`. True when that ring is idle (or nothing was
-	// submitted there). Each ring has its own fence. A timeout disables the native path.
+	// submitted there). Each ring has its own fence. A timeout or a fence error is a GPU failure (OnGpuFailureLocked).
 	bool WaitSlot(uint32_t slot) {
 #if KYTY_GEM_BACKING_SUPPORTED
 		SlotFence fence;
@@ -2204,17 +4751,19 @@ public:
 		if (fence.seq == 0) {
 			return true;
 		}
-		if (m_submitter != nullptr &&
-		    m_submitter->WaitSeq(fence.seq, m_timeout_sec, {fence.ip_type, fence.ring})) {
+		const int status = m_submitter != nullptr ? m_submitter->WaitSeqStatus(fence.seq, m_timeout_sec, {fence.ip_type, fence.ring}) : 1;
+		if (status == 0) {
 			return true;
 		}
 		std::lock_guard<std::mutex> lock(m_mutex);
 		if (!m_disabled) {
-			std::fprintf(stderr, "native shadow: ring slot %u submission %llu TIMED OUT; disabling native path %s\n", slot,
-			             static_cast<unsigned long long>(fence.seq), m_submitter->QueueState({fence.ip_type, fence.ring}).c_str());
+			// A fence error is amdgpu's reset of the job (-ETIME, -ECANCELED), not a slow ring.
+			std::fprintf(stderr, "native shadow: ring slot %u submission %llu %s %s\n", slot, static_cast<unsigned long long>(fence.seq),
+			             status < 0 ? (std::string("came back with ") + std::strerror(-status) + " (amdgpu reset it)").c_str() : "TIMED OUT",
+			             m_submitter->QueueState({fence.ip_type, fence.ring}).c_str());
 			DumpHangLocked();
 			RunHangHook();
-			Disable("timeout");
+			OnGpuFailureLocked(status < 0 ? "fence error" : "timeout", status < 0 ? status : 0);
 		}
 #else
 		(void)slot;
@@ -2256,7 +4805,195 @@ public:
 				             m_hang_dump.c_str(), TrackerValue(slot));
 			}
 		}
+		DumpKfdWaitsLocked();
+		// CP shadowing's S as the hang left it (kCpShadow* layout), and the copy's view of it.
+		if (const std::vector<uint32_t> s = ReadCpShadowLocked(); !s.empty()) {
+			if (std::FILE* f = std::fopen((m_hang_dump + "/cpshadow.bin").c_str(), "wb"); f != nullptr) {
+				std::fwrite(s.data(), 4, s.size(), f);
+				std::fclose(f);
+			}
+			if (std::FILE* f = std::fopen((m_hang_dump + "/cpshadow.txt").c_str(), "w"); f != nullptr) {
+				m_translator.CompareCpShadow(s, f);
+				std::fclose(f);
+			}
+		}
 #endif
+	}
+
+	// Part of the hang dump, before any wait is released: the WAIT_REG_MEMs of the two oldest unfinished submissions of
+	// each compute slot (KFD queues and compute rings), with what the CPU reads at each label and Kyty's view of its page
+	// (kfd_waits.txt); for each submission's first unmet wait, the 32 words around it (a title's handshake label is often a
+	// neighbour of the one waited on); the title interrupts delivered (irq.txt). Up to 6 unmet labels go to
+	// unmet_labels.txt for the hang hook, which reads them through the GPU's page tables. A queue parked at a wait the CPU
+	// sees met reads through a stale translation or cache line; one the CPU sees unmet waits for a writer.
+	void DumpKfdWaitsLocked() {
+#if KYTY_GEM_BACKING_SUPPORTED
+		m_hang_unmet.clear();
+		const double now_ms = NowSecShadow() * 1e3;
+		if (std::FILE* f = std::fopen((m_hang_dump + "/irq.txt").c_str(), "w"); f != nullptr) {
+			static const char* const kPath[kIrqPaths] = {"EOP log, KFD queue", "EOP log, gfx ring", "tracker"};
+			for (uint32_t i = 0; i < kIrqPaths * kIrqQueues; i++) {
+				if (const uint64_t n = m_irq_count[i].load(std::memory_order_relaxed); n != 0) {
+					std::fprintf(f, "%s, guest queue %u: %llu delivered, last ctx 0x%x %.1f ms before this dump\n", kPath[i / kIrqQueues],
+					             i % kIrqQueues, static_cast<unsigned long long>(n), m_irq_last_ctx[i].load(std::memory_order_relaxed),
+					             now_ms - m_irq_last_ms[i].load(std::memory_order_relaxed));
+				}
+			}
+			std::fclose(f);
+		}
+		std::FILE* f = std::fopen((m_hang_dump + "/kfd_waits.txt").c_str(), "w");
+		if (f == nullptr) {
+			return;
+		}
+		std::FILE* list = std::fopen((m_hang_dump + "/unmet_labels.txt").c_str(), "w");
+		for (uint32_t slot = 0; slot < kTrackerSlots; slot++) {
+			if (GfxSlot(slot)) {
+				continue;
+			}
+			const NativeSubmitter::RingTarget target = SlotTarget(slot);
+			const bool                        kfd    = m_submitter->OnKfdQueue(slot - 1);
+			uint32_t                          subs   = 0;
+			for (const auto& [seq, ib]: m_hang_kept[slot]) {
+				if (subs >= 2 || m_submitter->WaitSeq(seq, 0.0, target)) {
+					continue;
+				}
+				subs++;
+				bool first_unmet = true;
+				for (size_t i = 0; i + 6 < ib.size();) {
+					const uint32_t h = ib[i];
+					if ((h >> 30u) != 3u) {
+						i++;
+						continue;
+					}
+					const size_t n = h == 0xffff1000u ? 1u : ((h >> 16u) & 0x3fffu) + 2u; // 0xffff1000: a one-dword NOP
+					if (((h >> 8u) & 0xffu) == 0x3cu && n == 7 && (ib[i + 1] & 0x10u) != 0) {
+						const uint64_t addr = ib[i + 2] | (static_cast<uint64_t>(ib[i + 3]) << 32u);
+						uint32_t       now  = 0;
+						const bool     ok   = ReadWordCpu(addr, &now);
+						const bool     met  = ok && (now & ib[i + 5]) == ib[i + 4];
+						std::fprintf(f, "slot %u%s seq %llu dw %zu wait 0x%llx ref 0x%x mask 0x%x CPU reads %s0x%x%s | %s\n", slot,
+						             kfd ? " (KFD)" : "", static_cast<unsigned long long>(seq), i, static_cast<unsigned long long>(addr),
+						             ib[i + 4], ib[i + 5], ok ? "" : "?", now, met ? "" : "  <-- UNMET",
+						             m_gem != nullptr ? m_gem->DescribeGpuPage(addr).c_str() : "");
+						if (!met && first_unmet) {
+							first_unmet = false;
+							const uint64_t base = (addr & ~0x3full) - 0x40u;
+							std::fprintf(f, "  words from 0x%llx:", static_cast<unsigned long long>(base));
+							for (uint64_t a = base; a < base + 0x80u; a += 4) {
+								uint32_t   w  = 0;
+								const bool rd = ReadWordCpu(a, &w);
+								std::fprintf(f, "%s%s%x", (a - base) % 0x20u == 0 ? "  " : " ", rd ? "" : "?", w);
+							}
+							std::fprintf(f, "\n");
+						}
+						if (!met && m_hang_unmet.size() < 6) {
+							m_hang_unmet.push_back(addr);
+							if (list != nullptr) {
+								std::fprintf(list, "%llx\n", static_cast<unsigned long long>(addr));
+							}
+						}
+					}
+					i += n;
+				}
+			}
+		}
+		if (list != nullptr) {
+			std::fclose(list);
+		}
+		std::fclose(f);
+#endif
+	}
+
+	// KYTY_BLACKBOX=1 at a gfx stall (WatchLoop, after the hang dump and the W watch flush): the unmet labels for the
+	// manifest, then the hold (nativeBlackbox.cpp). The labels: the unmet memory WAIT_REG_MEMs of the two oldest unfinished
+	// submissions of every slot the hang dump keeps (gfx ones too, which DumpKfdWaitsLocked skips; up to 4 a submission,
+	// kBlackboxLabels in all), read now through the CPU; none when the hang dump is off (nothing is kept then). The W
+	// watch's labels the black box adds itself. Nothing is gathered unless an agent has armed this process: unarmed,
+	// BlackboxHold only logs that there is no agent (no lock, no WaitSeq, no label read).
+	static constexpr uint32_t kBlackboxLabels = 32;
+	void BlackboxStall(const char* reason, double deadline) {
+#if KYTY_GEM_BACKING_SUPPORTED
+		if (!BlackboxArmed()) {
+			BlackboxHold(reason, deadline, m_watch_cfg.margin_ms, m_hang_dump.c_str(), nullptr, 0);
+			return;
+		}
+		std::array<BlackboxLabel, kBlackboxLabels> labels {};
+		uint32_t                                   n = 0;
+		if (!m_hang_dump.empty()) {
+			std::unique_lock<std::mutex> lock(m_mutex, std::defer_lock);
+			for (int i = 0; i < 50 && !lock.try_lock(); i++) {
+				struct timespec ms = {0, 1000000};
+				nanosleep(&ms, nullptr);
+			}
+			if (lock.owns_lock()) {
+				n = BlackboxLabelsLocked(labels.data(), kBlackboxLabels);
+			} else {
+				std::fprintf(stderr, "black box: the submit thread holds the lock: no labels from the kept submissions\n");
+			}
+		}
+		BlackboxHold(reason, deadline, m_watch_cfg.margin_ms, m_hang_dump.c_str(), labels.data(), n);
+#else
+		(void)reason;
+		(void)deadline;
+#endif
+	}
+	uint32_t BlackboxLabelsLocked(BlackboxLabel* out, uint32_t max) {
+		uint32_t n = 0;
+#if KYTY_GEM_BACKING_SUPPORTED
+		if (m_hang_dump.empty() || m_submitter == nullptr) {
+			return 0;
+		}
+		for (uint32_t slot = 0; slot < kTrackerSlots && n < max; slot++) {
+			const NativeSubmitter::RingTarget target = SlotTarget(slot);
+			const bool                        kfd    = !GfxSlot(slot) && m_submitter->OnKfdQueue(slot - 1);
+			uint32_t                          subs   = 0;
+			for (const auto& [seq, ib]: m_hang_kept[slot]) {
+				if (subs >= 2 || n >= max) {
+					break;
+				}
+				if (m_submitter->WaitSeq(seq, 0.0, target)) {
+					continue;
+				}
+				subs++;
+				uint32_t found = 0;
+				for (size_t i = 0; i + 6 < ib.size() && found < 4 && n < max;) {
+					const uint32_t h = ib[i];
+					if ((h >> 30u) != 3u) {
+						i++;
+						continue;
+					}
+					const size_t len = h == 0xffff1000u ? 1u : ((h >> 16u) & 0x3fffu) + 2u; // 0xffff1000: a one-dword NOP
+					if (((h >> 8u) & 0xffu) == 0x3cu && len == 7 && (ib[i + 1] & 0x10u) != 0) {
+						const uint64_t addr = ib[i + 2] | (static_cast<uint64_t>(ib[i + 3]) << 32u);
+						const uint32_t ref  = ib[i + 4];
+						const uint32_t mask = ib[i + 5];
+						const uint32_t func = ib[i + 1] & 7u;
+						uint32_t       now  = 0;
+						const bool     ok   = ReadWordCpu(addr, &now);
+						const uint32_t v    = now & mask;
+						const bool met = ok && (func == 0 || (func == 1 && v < ref) || (func == 2 && v <= ref) || (func == 3 && v == ref) ||
+						                        (func == 4 && v != ref) || (func == 5 && v >= ref) || (func == 6 && v > ref));
+						if (!met) {
+							BlackboxLabel& l = out[n++];
+							l.addr           = addr;
+							l.expected       = ref;
+							l.current        = now;
+							l.read_ok        = ok;
+							std::snprintf(l.what, sizeof(l.what), "slot %u%s%s seq %llu dw %zu func %u mask 0x%x (hang dump)", slot,
+							              GfxSlot(slot) ? " (gfx)" : "", kfd ? " (KFD)" : "", static_cast<unsigned long long>(seq), i,
+							              func, mask);
+							found++;
+						}
+					}
+					i += len;
+				}
+			}
+		}
+#else
+		(void)out;
+		(void)max;
+#endif
+		return n;
 	}
 
 	// KYTY_NATIVE_GPU_HANG_HOOK=<command>: run on a ring timeout before anything is released, so a
@@ -2299,17 +5036,18 @@ public:
 		return std::exchange(m_last_seq, 0);
 	}
 
-	// Waits for an async submission; false on a timeout (the native path then disables itself).
+	// Waits for an async submission; false on a timeout or a fence error (a GPU failure, OnGpuFailureLocked).
 	bool WaitSubmission(uint64_t seq) {
 #if KYTY_GEM_BACKING_SUPPORTED
-		if (m_submitter != nullptr && m_submitter->WaitSeq(seq, m_timeout_sec)) {
+		const int status = m_submitter != nullptr ? m_submitter->WaitSeqStatus(seq, m_timeout_sec) : 1;
+		if (status == 0) {
 			return true;
 		}
 		std::lock_guard<std::mutex> lock(m_mutex);
 		if (!m_disabled) {
-			std::fprintf(stderr, "native shadow: submission %llu TIMED OUT; disabling native path\n",
-			             static_cast<unsigned long long>(seq));
-			Disable("timeout");
+			std::fprintf(stderr, "native shadow: submission %llu %s\n", static_cast<unsigned long long>(seq),
+			             status < 0 ? (std::string("came back with ") + std::strerror(-status) + " (amdgpu reset it)").c_str() : "TIMED OUT");
+			OnGpuFailureLocked(status < 0 ? "fence error" : "timeout", status < 0 ? status : 0);
 		}
 #else
 		(void)seq;
@@ -2365,6 +5103,7 @@ private:
 				return;
 			}
 			m_irq_logged++;
+			NoteIrq(0, static_cast<int>(queue - 1u), ctx);
 			if (HostCallbacks().interrupt) {
 				HostCallbacks().interrupt(static_cast<int>(queue - 1u), ctx);
 			}
@@ -2374,6 +5113,7 @@ private:
 				const uint32_t ring = source & 0xffu;
 				if (((source >> 2u) & 0x3u) == 0u) {
 					m_irq_logged++;
+					NoteIrq(1, 0, ctx);
 					if (HostCallbacks().interrupt) {
 						HostCallbacks().interrupt(0, ctx);
 					}
@@ -2402,42 +5142,873 @@ private:
 	}
 
 	[[noreturn]] void DrainAndExit(int sig) {
-#if KYTY_GEM_BACKING_SUPPORTED
-		{
-			std::lock_guard<std::mutex> lock(m_mutex);
-			m_disabled = true; // nothing more is submitted
-		}
-		uint32_t released = 0;
-		bool     idle     = m_submitter == nullptr;
-		for (int round = 0; round < 40 && !idle; round++) {
-			for (const WaitCond& w: RecentGpuWaits()) {
-				uint64_t cur = 0;
-				if (m_gem->ReadGuest(w.addr, &cur, w.wide ? 8 : 4) == 0 || w.Met(cur)) {
-					continue;
-				}
-				const uint64_t v = SatisfyingValue(w, cur);
-				if (round == 0) {
-					std::fprintf(stderr, "native shadow: pending GPU wait on 0x%llx (%s, func %u, ref 0x%llx, mask 0x%llx): holds 0x%llx\n",
-					             static_cast<unsigned long long>(w.addr), w.wide ? "64-bit" : "32-bit", w.function,
-					             static_cast<unsigned long long>(w.ref), static_cast<unsigned long long>(w.mask),
-					             static_cast<unsigned long long>(cur));
-				}
-				m_gem->WriteGuest(w.addr, &v, w.wide ? 8 : 4);
-				released++;
-			}
-			idle = m_submitter->WaitIdle(0.05);
-		}
-		std::fprintf(stderr, "native shadow: signal %d: %u pending GPU waits released, rings %s; exiting\n", sig, released,
-		             idle ? "idle" : "STILL BUSY");
-		if (m_ps5_regs != 0) {
-			// The helper would do it when the connection closes; here it shows in this log too.
-			std::lock_guard<std::mutex> lock(m_ps5_mutex);
-			std::fprintf(stderr, "native shadow: %d PS5 registers put back (kyty-lodhw logs each)\n", m_ps5_hw.RestoreRegs());
-		}
-#endif
+		char why[32];
+		std::snprintf(why, sizeof(why), "signal %d", sig);
+		WwatchFlush(why); // KYTY_NATIVE_GPU_WWATCH=1: the records of a watch still set, before _exit
+		StopGpu(why);
 		::_exit(128 + sig);
 	}
 
+public:
+	// CP shadowing's check of S against the copy (control socket "cpshadow"; KYTY_NATIVE_GPU_CP_SHADOW_CHECK=<seconds>
+	// every so often): asked for, and lock-free, for the label pipeline's worker after each round.
+	bool CpShadowCheckDue() const {
+		if (!m_cp_shadow_on.load(std::memory_order_acquire)) {
+			return false;
+		}
+		if (DemandedCpShadowCheck().load(std::memory_order_relaxed)) {
+			return true;
+		}
+		static const double every = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_CP_SHADOW_CHECK");
+			return v != nullptr ? std::strtod(v, nullptr) : 0.0;
+		}();
+		return every > 0.0 && NowSecShadow() - m_cp_check_t.load(std::memory_order_relaxed) >= every;
+	}
+	// The worker calls it where every translated piece is on the GPU (nothing queued or held, no open stream):
+	// once the gfx ring is idle, S holds what the GPU ran and the copy what the translator expects there. Writes
+	// each difference to KYTY_NATIVE_GPU_DUMP_DIR/cpshadow_<n>.txt and a summary to the log (and the flip
+	// stats). A ring still busy after half a second (a GPU wait for work not submitted yet) is tried later.
+	void CpShadowCheck() {
+#if KYTY_GEM_BACKING_SUPPORTED
+		SlotFence fence;
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			if (m_submitter == nullptr || m_cp_shadow == CpShadowMode::Off || m_disabled) {
+				return;
+			}
+			fence = m_slot_fence[0];
+		}
+		m_cp_check_t.store(NowSecShadow(), std::memory_order_relaxed);
+		if (fence.seq != 0 && !m_submitter->WaitSeq(fence.seq, 0.5, {fence.ip_type, fence.ring})) {
+			if (m_cp_check_busy++ < 4) {
+				std::fprintf(stderr, "native shadow: CP shadow check put off: the gfx ring is still busy\n");
+			}
+			return;
+		}
+		std::lock_guard<std::mutex> lock(m_mutex);
+		DemandedCpShadowCheck().store(false, std::memory_order_relaxed);
+		const std::vector<uint32_t> s   = ReadCpShadowLocked();
+		const char*                 dir = std::getenv("KYTY_NATIVE_GPU_DUMP_DIR");
+		char                        path[512];
+		std::snprintf(path, sizeof(path), "%s/cpshadow_%llu.txt", dir != nullptr && dir[0] != '\0' ? dir : ".",
+		              static_cast<unsigned long long>(m_cp_checks));
+		std::FILE* f = std::fopen(path, "w");
+		if (f != nullptr) {
+			std::fprintf(f, "# S (as the GPU left it) against the translator's copy after %llu DCBs; one line per difference\n",
+			             static_cast<unsigned long long>(m_frames));
+		}
+		m_cp_check_last = m_translator.CompareCpShadow(s, f);
+		if (f != nullptr) {
+			std::fclose(f);
+		}
+		m_cp_checks++;
+		m_cp_check_path = f != nullptr ? path : "not written";
+		const auto& c   = m_cp_check_last;
+		std::fprintf(stderr,
+		             "native shadow: CP shadow check %llu: %u keys, %u equal, %u late tables, %u not shadowed, %u unseen writes, "
+		             "%u outside the keys (%s)\n",
+		             static_cast<unsigned long long>(m_cp_checks), c.keys, c.equal, c.late, c.unshadowed, c.unseen, c.outside,
+		             m_cp_check_path.c_str());
+#endif
+	}
+
+	// The guest waits LabelPipeline::Emit has just given `slot`'s ring in a segment that ends with point
+	// `end_seq`.
+	void NoteExitWaits(uint32_t slot, uint64_t end_seq, std::vector<WaitCond> waits) {
+		std::lock_guard<std::mutex> lock(m_exit_mutex);
+		while (!m_exit_waits.empty() && Reached(m_exit_waits.front().end_seq, m_exit_waits.front().slot)) {
+			m_exit_waits.pop_front();
+		}
+		// A KFD queue may wait for long ahead of the gfx ring's entries: sweep them all now and then.
+		if (m_exit_waits.size() > 8192) {
+			std::erase_if(m_exit_waits, [this](const ExitWaits& e) { return Reached(e.end_seq, e.slot); });
+		}
+		m_exit_waits.push_back(ExitWaits {slot, end_seq, std::move(waits)});
+	}
+
+	enum class StopMode { Exit, Watch };
+	// Stops the title's GPU work where it stands, as the PS5 kernel stops a title's queues when it ends,
+	// and returns once the rings have left it behind (or after 2 s). Nothing more is submitted; the exit
+	// guards (Pm4Translator::SetExitGuard) are armed, so the CP leaves each IB at its next guard; the KFD
+	// queues are destroyed (KFD dequeues them, waits and all); a streamed DCB's chain is ended; then each
+	// ring's first guest wait not met yet, in a segment the GPU has not finished, gets a value that
+	// satisfies it, one per ring and round, until the ring is idle. What followed it never runs.
+	// Before the guards every recent wait was released at once: the CP ran on with register tables and
+	// arguments the title had not written yet, and the writes went into memory reused since (ASTRO BOT
+	// stopped while loading: "Illegal register access", a GPU reset the BC-250 did not survive).
+	// Once per process; a second caller returns when the first is done.
+	//
+	// StopMode::Watch (the hang watchdog, OnGpuFailure): the stop has to be done before amdgpu's gfx timer fires, as
+	// the PS5 kernel ends a hung title before anything else suffers. The gfx release goes on until `deadline`
+	// (NowSecShadow seconds; 0: 2 s) and `each_round` runs after every round (the watchdog's wave kill). Exit mode
+	// keeps the order every title was verified with (KFD first), unless KYTY_NATIVE_GPU_STOP_KFD_PARALLEL=1. On a
+	// stall the KFD queues are left to process exit instead (see KYTY_NATIVE_GPU_STOP_SKIP_KFD below): destroying a
+	// hung queue here races the exit and frees its MQD twice. True when the gfx rings were idle at the end.
+	bool StopGpu(const char* why, StopMode mode = StopMode::Exit, double deadline = 0.0, const std::function<void()>& each_round = {}) {
+#if KYTY_GEM_BACKING_SUPPORTED
+		std::lock_guard<std::mutex> once(m_stop_mutex);
+		if (m_stopped || m_submitter == nullptr || !m_enabled) {
+			m_stopped = true;
+			return m_stop_idle;
+		}
+		m_stopped = true;
+		m_stopping.store(true, std::memory_order_release);
+		const double t0    = NowSecShadow();
+		const bool   watch = mode == StopMode::Watch;
+		const double until = deadline > t0 ? deadline : t0 + 2.0;
+		// Another thread may hold the lock while it waits on the GPU, for the very ring this releases.
+		std::unique_lock<std::mutex> lock(m_mutex, std::defer_lock);
+		for (int i = 0; i < 100 && !lock.try_lock(); i++) {
+			struct timespec nap = {0, 1000000};
+			nanosleep(&nap, nullptr);
+		}
+		if (lock.owns_lock()) {
+			m_disabled = true;
+			m_active.store(false, std::memory_order_release);
+		}
+		volatile uint8_t* sc = m_submitter->ScratchCpu();
+		*reinterpret_cast<volatile uint32_t*>(sc + kExitAbortOffset) = 1;
+		*reinterpret_cast<volatile uint32_t*>(sc + kExitRunOffset)   = 0;
+		__sync_synchronize();
+		static const bool kfd_parallel_env = EnvOn("KYTY_NATIVE_GPU_STOP_KFD_PARALLEL");
+		// Whether to destroy the KFD queues here at all. A stalled queue's destroy takes KFD seconds, and the process
+		// exits long before it: the ioctl then frees the queue's MQD/GTT-SA without taking the queue off the process's
+		// list, and process exit frees it again in process_termination_nocpsch -> kfd_gtt_sa_free -> kfree, a slub
+		// double free that takes the kernel down ("kernel BUG at mm/slub.c", Comm: AjmWorker). On a stall the queues
+		// are left to process exit, which destroys each exactly once, the way any crashing process's queues go.
+		// KYTY_NATIVE_GPU_STOP_SKIP_KFD=1 skips the teardown on every stop, =0 never skips it; unset skips it only on a
+		// stall (watch).
+		static const char* kfd_skip_env = std::getenv("KYTY_NATIVE_GPU_STOP_SKIP_KFD");
+		const bool         skip_kfd =
+		    kfd_skip_env != nullptr && kfd_skip_env[0] != '\0' ? kfd_skip_env[0] == '1' : watch;
+		const bool kfd_parallel = !skip_kfd && (watch || kfd_parallel_env);
+		uint32_t   kfd          = 0;
+		if (skip_kfd) {
+			std::fprintf(stderr,
+			             "native shadow: stop: KFD queues left to process exit: a stalled queue's destroy ioctl frees "
+			             "its MQD twice at exit\n");
+			std::fflush(stderr);
+		} else if (kfd_parallel) {
+			// Process exit destroys whatever this thread has not got to yet, the same way.
+			NativeSubmitter* submitter = m_submitter;
+			std::thread([submitter, t0] {
+				const uint32_t n = submitter->DestroyKfdQueues();
+				std::fprintf(stderr, "native shadow: stop: %u KFD queues destroyed in %.1f ms (beside the gfx release)\n", n,
+				             (NowSecShadow() - t0) * 1e3);
+				std::fflush(stderr);
+			}).detach();
+		} else {
+			kfd = m_submitter->DestroyKfdQueues();
+		}
+		const double t_kfd = NowSecShadow();
+		// A streamed DCB's chain: its CP waits for the next chunk. Ended without m_mutex (the worker may hold it for
+		// the whole stall), retried each round until the trampoline it waits for is free.
+		bool stream_ended = EndStreamForStop();
+		if (lock.owns_lock() && m_stream != StreamState::Off) {
+			m_stream = StreamState::Off;
+		}
+		std::vector<ExitWaits> pending;
+		{
+			std::lock_guard<std::mutex> l(m_exit_mutex);
+			pending.assign(m_exit_waits.begin(), m_exit_waits.end());
+		}
+		auto on_kfd = [this](uint32_t slot) { return !GfxSlot(slot) && m_submitter->OnKfdQueue(slot - 1); };
+		uint32_t unfinished = 0; // segments with GPU waits the GPU had not finished
+		for (const ExitWaits& e: pending) {
+			unfinished += !on_kfd(e.slot) && !Reached(e.end_seq, e.slot) ? 1u : 0u;
+		}
+		// A wait's word: guest memory, or the scratch page for the hang tests' injected wait (kInjectOffset).
+		const uint64_t scratch_va = m_submitter->ScratchVa();
+		auto           in_scratch = [&](const WaitCond& w) { return w.addr >= scratch_va && w.addr + 8u <= scratch_va + NativeSubmitter::kScratchSize; };
+		auto           read_word  = [&](const WaitCond& w, uint64_t* cur) {
+            if (in_scratch(w)) {
+                *cur = w.wide ? *reinterpret_cast<volatile uint64_t*>(sc + (w.addr - scratch_va))
+                              : *reinterpret_cast<volatile uint32_t*>(sc + (w.addr - scratch_va));
+                return true;
+            }
+            return m_gem->ReadGuest(w.addr, cur, w.wide ? 8 : 4) != 0;
+		};
+		auto write_word = [&](const WaitCond& w, uint64_t v) {
+			if (in_scratch(w)) {
+				if (w.wide) {
+					*reinterpret_cast<volatile uint64_t*>(sc + (w.addr - scratch_va)) = v;
+				} else {
+					*reinterpret_cast<volatile uint32_t*>(sc + (w.addr - scratch_va)) = static_cast<uint32_t>(v);
+				}
+				__sync_synchronize();
+				return;
+			}
+			m_gem->WriteGuest(w.addr, &v, w.wide ? 8 : 4);
+		};
+		uint32_t released  = 0;
+		uint32_t gl2_flush = 0;
+		uint32_t flushed_at = 0; // the count of releases the last invalidate has covered
+		uint32_t rounds    = 0;
+		bool     idle      = false;
+		for (;;) {
+			idle = m_submitter->CsIdle(0.0);
+			if (idle || NowSecShadow() > until) {
+				break;
+			}
+			// A release is a CPU store: the wait the CP already polls holds the old word in GL2 (cached guest memory) and never
+			// sees it. Invalidate GL2 after the releases, and again while the ring is still busy.
+			if (released != flushed_at || (released != 0 && (++rounds % 16u) == 0)) {
+				flushed_at = released;
+				gl2_flush += m_submitter->InvalidateGl2(kStopFlushOffset) ? 1u : 0u;
+			}
+			if (!stream_ended) {
+				stream_ended = EndStreamForStop();
+			}
+			std::set<uint32_t> slots_done;
+			for (const ExitWaits& e: pending) {
+				if (slots_done.count(e.slot) != 0 || on_kfd(e.slot) || Reached(e.end_seq, e.slot)) {
+					continue;
+				}
+				for (const WaitCond& w: e.waits) {
+					uint64_t cur = 0;
+					if (!read_word(w, &cur) || w.Met(cur)) {
+						continue;
+					}
+					const uint64_t v = SatisfyingValue(w, cur);
+					write_word(w, v);
+					if (released++ < 16) {
+						std::fprintf(stderr, "native shadow: stop: ring slot %u waits on 0x%llx (%s, func %u, ref 0x%llx): held 0x%llx, released\n",
+						             e.slot, static_cast<unsigned long long>(w.addr), w.wide ? "64-bit" : "32-bit", w.function,
+						             static_cast<unsigned long long>(w.ref), static_cast<unsigned long long>(cur));
+					}
+					slots_done.insert(e.slot);
+					break;
+				}
+			}
+			if (each_round) {
+				each_round();
+			}
+			struct timespec nap = {0, 2000000};
+			nanosleep(&nap, nullptr);
+		}
+		m_stop_idle = idle;
+		std::fprintf(stderr,
+		             "native shadow: stop (%s): %s%s, %u unfinished segments with GPU waits, %u guest waits released, rings %s after "
+		             "%.0f ms\n",
+		             why, skip_kfd ? "KFD queues left to process exit"
+		                           : kfd_parallel ? "KFD queues destroyed beside it"
+		                                          : (std::to_string(kfd) + " KFD queues destroyed in " +
+		                                             std::to_string(static_cast<int>((t_kfd - t0) * 1e3)) + " ms")
+		                                                .c_str(),
+		             stream_ended ? ", stream chain ended" : "", unfinished, released, idle ? "idle" : "STILL BUSY",
+		             (NowSecShadow() - t0) * 1e3);
+		VaJournal::PrintSummary("native shadow stop");
+		if (gl2_flush != 0) {
+			std::fprintf(stderr, "native shadow: stop: GL2 invalidated %u times for the releases\n", gl2_flush);
+		}
+		if (!idle) {
+			std::fprintf(stderr, "native shadow: stop: %s\n", m_submitter->QueueState({}).c_str());
+		}
+		if (m_ps5_regs != 0) {
+			// The helper would do it when the connection closes; here it shows in this log too.
+			std::lock_guard<std::mutex> l(m_ps5_mutex);
+			std::fprintf(stderr, "native shadow: %d PS5 registers put back (kyty-lodhw logs each)\n", m_ps5_hw.RestoreRegs());
+		}
+		// KYTY_NATIVE_GPU_AUDIT: what was measured, and what the rings had not got past. Without the lock only the
+		// pipeline's part (its own lock and atomics).
+		if (AuditOn()) {
+			PrintAudit("stop", true, lock.owns_lock());
+		}
+		return idle;
+#else
+		(void)why;
+		(void)mode;
+		(void)deadline;
+		(void)each_round;
+		return true;
+#endif
+	}
+
+	// A streamed DCB's chain ended for a stop, without m_mutex: the CP waits on the stream counter for chunk n = counter + 1
+	// (the head's wait, or the last part's); trampoline n gets shadowing off (kCpShadowOff, the job's end) and the counter
+	// n, which is what PublishStreamLocked(n, 0, 0) writes, minus the bookkeeping m_mutex guards. Only once the CP has left
+	// behind the chunk that last used that trampoline (PublishStreamLocked's own rule), else false and the caller tries
+	// again. m_stream_pub keeps the worker's publishing out meanwhile; it publishes nothing once m_stopping is set. With no
+	// stream open nobody waits for n, and a head submitted before the stop that has not run yet finds its chain ended.
+	bool EndStreamForStop() {
+#if KYTY_GEM_BACKING_SUPPORTED
+		while (m_stream_pub.test_and_set(std::memory_order_acquire)) {
+			struct timespec nap = {0, 50000};
+			nanosleep(&nap, nullptr);
+		}
+		volatile uint8_t* sc   = m_submitter->ScratchCpu();
+		const uint32_t    flag = *reinterpret_cast<volatile uint32_t*>(sc + kStreamFlagOffset);
+		const uint32_t    done = *reinterpret_cast<volatile uint32_t*>(sc + kStreamDoneOffset);
+		const uint32_t    n    = flag + 1u;
+		bool              ok   = n <= kStreamTramps || static_cast<int32_t>(done - (n - kStreamTramps)) >= 0;
+		if (ok) {
+			auto*    t = reinterpret_cast<volatile uint32_t*>(sc + StreamTrampOffset(n));
+			uint32_t k = 0;
+			for (; k < kCpShadowOff.size(); k++) {
+				t[k] = kCpShadowOff[k];
+			}
+			for (; k < 8; k++) {
+				t[k] = 0xffff1000u;
+			}
+			__sync_synchronize();
+			*reinterpret_cast<volatile uint32_t*>(sc + kStreamFlagOffset) = n;
+			__sync_synchronize();
+		}
+		m_stream_pub.clear(std::memory_order_release);
+		return ok;
+#else
+		return true;
+#endif
+	}
+
+	// A GPU failure seen on the submit side (with m_mutex held): a ring timeout, a fence amdgpu reset, a submission it
+	// refused after a reset. KYTY_NATIVE_GPU_ON_HANG=exit (the default) ends the title as the PS5 kernel does: nothing
+	// more is translated or submitted, and a thread of its own stops the title's GPU work (StopGpu, Watch mode) and ends
+	// the process with KYTY_NATIVE_GPU_WATCH_EXIT_CODE, instead of the native path turning itself off and the process
+	// lingering with KFD queues and the relay still running. The thread, because StopGpu wants m_mutex, which this
+	// caller holds. Once per process, shared with the watchdog: whoever comes second only stops submitting. `err`: the
+	// fence's -errno, 0 for a timeout. =disable keeps the old Disable().
+	void OnGpuFailureLocked(const char* why, int err) {
+		if (!m_on_hang_exit) {
+			if (!m_disabled) {
+				Disable(why);
+			}
+			return;
+		}
+		m_disabled = true;
+		m_active.store(false, std::memory_order_release);
+		if (m_failure_taken.exchange(true)) {
+			return;
+		}
+		DumpStreamJournal();
+		std::fprintf(stderr, "native watch: GPU failure on the submit side (%s%s%s): stopping the title's GPU work and exiting\n", why,
+		             err != 0 ? ", " : "", err != 0 ? std::strerror(-err) : "");
+		std::fflush(stderr);
+		const std::string trigger = why;
+		const bool        reset   = err != 0;
+		std::thread([this, trigger, reset] {
+			const double now = NowSecShadow();
+			StopAndExit(trigger, now + 2.0, reset);
+		}).detach();
+	}
+
+	// L1-L3 and the exit (the watchdog's escalation and OnGpuFailureLocked's): StopGpu in Watch mode until `deadline`,
+	// with the optional wave kill (L2) once L1 has had KYTY_NATIVE_GPU_WATCH_L1_MS; if the rings are still busy and amdgpu
+	// has not reset our job already (`reset_seen`), a last line on where the CP stands (L3) and a wait for amdgpu's reset;
+	// then gpu-fault.txt and _exit. A hung title dies, the board lives: amdgpu never resets anything when L1 or L2 work.
+	[[noreturn]] void StopAndExit(const std::string& trigger, double deadline, bool reset_seen) {
+		// KYTY_NATIVE_GPU_WWATCH=1: the records of a watch still set, before StopGpu releases any wait and _exit ends it
+		// all (OnGpuFailureLocked's path; the watchdog's has flushed already and this returns at once).
+		WwatchFlush(trigger.c_str());
+#if KYTY_GEM_BACKING_SUPPORTED
+		const double t0       = NowSecShadow();
+		uint32_t     kills    = 0;
+		double       t_kill   = 0.0;
+		bool         kill_off = !m_watch_sqkill || !m_watch_hw.On();
+		auto         each_round = [&]() {
+			if (kill_off) {
+				return;
+			}
+			const double now = NowSecShadow();
+			if (deadline - now < 0.5 || (kills == 0 && now - t0 < m_watch_l1_ms * 1e-3) || (kills == 1 && now - t_kill < 0.150) || kills >= 2) {
+				return;
+			}
+			// L2 (KYTY_NATIVE_GPU_WATCH_SQKILL=1): the title's waves killed through the helper (op 17: SQ_CMD KILL for the
+			// VMID, broadcast, as amdgpu's soft recovery on gfx9), so a draw or barrier behind a hung wave finishes and the
+			// next exit guard takes the job out. The VMID is the reserved one (or the gfx one op 13 gives our PASID); a gfx fault's must match it.
+			const uint32_t fixed = m_fixed_gfx_vmid.load(std::memory_order_relaxed);
+			uint32_t       vmid  = fixed != 0 ? fixed : m_watch_hw.GfxVmid(m_watch_pasid);
+			const uint32_t fault = FaultVmid(m_watch_fault_status.load(std::memory_order_relaxed));
+			if (m_watch_fault_status.load(std::memory_order_relaxed) != 0 && fault >= 1 && fault <= 7 && fault != vmid) {
+				std::fprintf(stderr, "native watch: L2: the fault's VMID %u is not ours (%u); no kill\n", fault, vmid);
+				kill_off = true;
+				return;
+			}
+			if (vmid == 0) {
+				std::fprintf(stderr, "native watch: L2: no gfx VMID for PASID %u; no kill\n", m_watch_pasid);
+				kill_off = true;
+				return;
+			}
+			const int r = m_watch_hw.SqKill(vmid, m_watch_pasid);
+			kills++;
+			t_kill = now;
+			if (r == -EINVAL) {
+				std::fprintf(stderr, "native watch: L2: the kyty-lodhw helper has no wave kill (op 17); skipped\n");
+				kill_off = true;
+				return;
+			}
+			std::fprintf(stderr, "native watch: L2: waves of VMID %u killed (attempt %u, %d) at %.0f ms\n", vmid, kills, r, (now - t0) * 1e3);
+		};
+		const bool idle = StopGpu(("watch: " + trigger).c_str(), StopMode::Watch, deadline, each_round);
+		const char* outcome = idle ? "stopped" : "NOT stopped";
+		if (!idle && !reset_seen) {
+			// L3: the CP's last packet headers, read once (each read shifts its 8-entry history). A WAIT_REG_MEM header
+			// (0xc0053c00) means the CP sits at a wait, where part A leaves shadowing off: amdgpu's reset is likely
+			// survivable. Anything else (a draw, a partial flush behind hung waves) likely is not in load mode.
+			uint32_t  hdr = 0;
+			const int hr  = m_watch_hw.On() ? m_watch_hw.ReadAbs(0x1260u + 0x0f41u, &hdr) : -ENOTCONN;
+			std::fprintf(stderr,
+			             "native watch: could not stop the title's GPU work before amdgpu's reset (%lld ms); shadow wrap %s, last progress "
+			             "%.0f ms ago, CP_ME_HEADER_DUMP %s0x%08x\n",
+			             static_cast<long long>(m_watch_cfg.t_gfx_ms), m_translator.CpShadowWaitWrap() ? "on" : "off",
+			             NowSecShadow() * 1e3 - m_watch_last_progress_ms.load(std::memory_order_relaxed), hr == 0 ? "" : "(no helper) ", hdr);
+			std::fflush(stderr);
+			// Then amdgpu's reset (our fence's error) or the rings going idle after all, up to its timeout and 2 s more.
+			const double until = t0 + (m_watch_cfg.t_gfx_ms < 0 ? 10.0 : static_cast<double>(m_watch_cfg.t_gfx_ms) * 1e-3 + 2.0);
+			while (NowSecShadow() < until) {
+				if (WatchFenceError() != 0) {
+					outcome = "reset by amdgpu";
+					break;
+				}
+				if (m_submitter->CsIdle(0.0)) {
+					outcome = "idle late";
+					break;
+				}
+				struct timespec nap = {0, 20000000};
+				nanosleep(&nap, nullptr);
+			}
+		}
+		VaJournal::WriteRingFile(trigger.c_str());
+		WriteGpuFault(trigger, outcome);
+		std::fprintf(stderr, "native watch: %s: title's GPU work %s, exit %d\n", trigger.c_str(), outcome, m_watch_exit_code);
+		std::fflush(stderr);
+		std::fflush(stdout);
+		::_exit(m_watch_exit_code);
+#else
+		(void)trigger;
+		(void)deadline;
+		(void)reset_seen;
+		::_exit(m_watch_exit_code);
+#endif
+	}
+
+	// The first error among the watched gfx jobs' fences (-ETIME / -ECANCELED / -ENODEV), 0 if none.
+	int WatchFenceError() {
+#if KYTY_GEM_BACKING_SUPPORTED
+		for (uint32_t ring = 0; ring < 2; ring++) {
+			WatchRing&     q = m_watch_rings[ring];
+			const uint32_t h = q.head.load(std::memory_order_acquire);
+			if (h == q.tail.load(std::memory_order_acquire)) {
+				continue;
+			}
+			NativeSubmitter::RingTarget target;
+			target.ring = ring;
+			if (const int st = m_submitter->PollSeq(q.jobs[h % WatchRing::kSize].seq, target); st < 0) {
+				return st;
+			}
+		}
+#endif
+		return 0;
+	}
+
+	// ~/.local/share/KytyPS5-Native/data/gpu-fault.txt (XDG_DATA_HOME honoured), for the Decky plugin and the run
+	// wrapper: what stopped the title, when, which one, and how the stop went.
+	void WriteGpuFault(const std::string& trigger, const char* outcome) const {
+		const char* xdg  = std::getenv("XDG_DATA_HOME");
+		const char* home = std::getenv("HOME");
+		std::string dir  = xdg != nullptr && xdg[0] != '\0' ? std::string(xdg) : (home != nullptr ? std::string(home) + "/.local/share" : std::string());
+		if (dir.empty()) {
+			return;
+		}
+		dir += "/KytyPS5-Native/data";
+		std::error_code made; // a fresh system has no such folder yet
+		std::filesystem::create_directories(dir, made);
+		const std::string path = dir + "/gpu-fault.txt";
+		if (std::FILE* f = std::fopen(path.c_str(), "w"); f != nullptr) {
+			const std::time_t now = std::time(nullptr);
+			char              when[64];
+			std::strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", std::localtime(&now));
+			std::fprintf(f, "trigger: %s\ntime: %s\ntitle: %s\nstop: %s\nexit: %d\n", trigger.c_str(), when, m_title_id.c_str(), outcome,
+			             m_watch_exit_code);
+			std::fclose(f);
+		} else {
+			std::fprintf(stderr, "native watch: %s not written (%s)\n", path.c_str(), std::strerror(errno));
+		}
+	}
+
+	// The submit side's note of a gfx job for the watchdog (with m_mutex held: one producer at a time).
+	void WatchNoteGfxJob(uint32_t ring, uint64_t seq) {
+		if (!m_watch_on.load(std::memory_order_relaxed) || ring > 1) {
+			return;
+		}
+		WatchRing&     q = m_watch_rings[ring];
+		const uint32_t t = q.tail.load(std::memory_order_relaxed);
+		if (t - q.head.load(std::memory_order_acquire) >= WatchRing::kSize) {
+			m_watch_q_full.fetch_add(1, std::memory_order_relaxed); // the watchdog is behind by a whole ring: T1 fires on its own
+			return;
+		}
+		q.jobs[t % WatchRing::kSize] = WatchJob {seq, NowSecShadow() * 1e3};
+		q.tail.store(t + 1, std::memory_order_release);
+	}
+
+	// The watchdog (KYTY_NATIVE_GPU_WATCH, on unless 0; "log" detects and logs only): every
+	// KYTY_NATIVE_GPU_WATCH_POLL_MS it pops the gfx jobs whose fences signalled, reads the progress words (the gfx
+	// rings' trackers, the stream's chunk counter), the VM's last GPU page fault and the context's reset state, and
+	// feeds WatchDecider. It never takes m_mutex: the submit thread may hold it for the whole of a slot wait.
+	void WatchLoop() {
+#if KYTY_GEM_BACKING_SUPPORTED
+		::prctl(PR_SET_TIMERSLACK, 1ul, 0ul, 0ul, 0ul);
+		WatchDecider         d(m_watch_cfg);
+		volatile uint8_t*    sc            = m_submitter->ScratchCpu();
+		bool                 fault_query   = true;
+		bool                 other_reset   = false;
+		double               logged_start  = -1.0;
+		double               logged_prog   = -1.0;
+		WatchTrigger         logged_kind   = WatchTrigger::None;
+		double               not_ours_prog = -1.0;
+		const struct timespec nap          = {0, static_cast<long>(m_watch_poll_ms * 1e6)};
+		for (;;) {
+			nanosleep(&nap, nullptr);
+			if (m_stopping.load(std::memory_order_acquire) || m_failure_taken.load(std::memory_order_acquire)) {
+				return; // a stop is under way elsewhere (exit, a signal, the submit side's failure)
+			}
+			const double now = NowSecShadow() * 1e3;
+			WatchSample  s;
+			s.now_ms      = now;
+			int    err    = 0;
+			double start  = std::numeric_limits<double>::infinity();
+			for (uint32_t ring = 0; ring < 2; ring++) {
+				WatchRing& q = m_watch_rings[ring];
+				for (;;) {
+					const uint32_t h = q.head.load(std::memory_order_relaxed);
+					if (h == q.tail.load(std::memory_order_acquire)) {
+						break;
+					}
+					const WatchJob              j = q.jobs[h % WatchRing::kSize];
+					NativeSubmitter::RingTarget target;
+					target.ring    = ring;
+					const int st   = m_submitter->PollSeq(j.seq, target);
+					if (st == 0) {
+						q.last_signal = now;
+						q.head.store(h + 1, std::memory_order_release);
+						continue;
+					}
+					err           = st < 0 && err == 0 ? st : err;
+					s.gfx_pending = true;
+					// The ring runs its jobs in order: this one started when it was submitted or when the one before it
+					// signalled, whichever was later (a job of another process in between only starts it later still).
+					start = std::min(start, std::max(j.t_submit, q.last_signal));
+					break;
+				}
+			}
+			s.gfx_start_ms = s.gfx_pending ? start : 0.0;
+			const uint32_t flag = *reinterpret_cast<volatile uint32_t*>(sc + kStreamFlagOffset);
+			const uint32_t done = *reinterpret_cast<volatile uint32_t*>(sc + kStreamDoneOffset);
+			s.progress          = {TrackerValue(0), TrackerValue(kGfx1Slot), done};
+			s.stream_parked     = m_watch_stream_open.load(std::memory_order_acquire) && done == flag;
+			if (fault_query) {
+				s.fault_valid = m_submitter->GpuvmFault(&s.fault.addr, &s.fault.status, &s.fault.vmhub);
+				if (!s.fault_valid) {
+					fault_query = false;
+					std::fprintf(stderr, "native watch: this kernel has no AMDGPU_INFO_GPUVM_FAULT (Linux 6.10): page faults are not watched (T2 off)\n");
+				}
+			}
+			const uint32_t flags   = m_submitter->ContextState();
+			const bool     ours    = (flags & (AMDGPU_CTX_QUERY2_FLAGS_GUILTY | AMDGPU_CTX_QUERY2_FLAGS_VRAMLOST)) != 0;
+			s.reset                = err != 0 || ours;
+			if (!s.reset && (flags & AMDGPU_CTX_QUERY2_FLAGS_RESET) != 0 && !other_reset) {
+				other_reset = true;
+				std::fprintf(stderr, "native watch: amdgpu reset something (context flags 0x%x) and our jobs are fine: going on\n", flags);
+			}
+			const WatchTrigger trig = d.Feed(s);
+			m_watch_last_progress_ms.store(d.LastProgressMs(), std::memory_order_relaxed);
+			if (s.fault_valid) {
+				m_watch_fault_status.store(d.Fault().status, std::memory_order_relaxed);
+			}
+			if (trig == WatchTrigger::None || (m_watch_mode == WatchMode::Reset && trig != WatchTrigger::Reset)) {
+				continue;
+			}
+			const GpuvmFault& f = d.Fault();
+			char detail[384];
+			std::snprintf(detail, sizeof(detail),
+			              "oldest gfx job %.0f ms old, no progress for %.0f ms, tracker %u/%u, stream %u/%u%s, fault 0x%llx status 0x%08x "
+			              "(VMID %u, CID 0x%x, %s), context 0x%x%s%s",
+			              s.gfx_pending ? now - s.gfx_start_ms : 0.0, now - d.LastProgressMs(), s.progress[0], s.progress[1], done, flag,
+			              s.stream_parked ? " (parked)" : "", static_cast<unsigned long long>(f.addr), f.status, FaultVmid(f.status),
+			              FaultCid(f.status), FaultWrite(f.status) ? "write" : "read", flags, err != 0 ? ", fence " : "",
+			              err != 0 ? std::strerror(-err) : "");
+			if (trig == WatchTrigger::VmFault) {
+				const std::string page = m_gem != nullptr ? m_gem->DescribeGpuPage(f.addr) : std::string();
+				VaJournal::DumpFault(f.addr, f.status, page.c_str(), stderr, !m_watch_fault_exit);
+			}
+			if (trig == WatchTrigger::StreamParkLog) {
+				std::fprintf(stderr, "native watch: CPU-side stall: the CP waits for stream chunk %u the worker owes (%s)\n", flag + 1u, detail);
+				continue;
+			}
+			if (trig == WatchTrigger::VmFault && !m_watch_fault_exit) {
+				std::fprintf(stderr, "native watch: GPU page fault (KYTY_NATIVE_GPU_WATCH_FAULT=log, going on): %s\n", detail);
+				continue;
+			}
+			// T1 only: a stalled gfx queue running another VMID is gamescope's (or another process's) hang, not ours.
+			// amdgpu resets its job and re-emits ours; nothing to stop. Read twice, 20 ms apart.
+			if (trig == WatchTrigger::GfxStall && m_watch_hw.On()) {
+				if (not_ours_prog == d.LastProgressMs()) {
+					continue;
+				}
+				const uint32_t fixed = m_fixed_gfx_vmid.load(std::memory_order_relaxed);
+				const uint32_t mine  = fixed != 0 ? fixed : m_watch_hw.GfxVmid(m_watch_pasid);
+				uint32_t       v0 = 0, v1 = 0;
+				const int      r0 = m_watch_hw.ReadReg(0x1260u + 0x1e81u, LodStatsHw::SelHqd(0, 0, 0), &v0);
+				struct timespec gap = {0, 20000000};
+				nanosleep(&gap, nullptr);
+				const int r1 = m_watch_hw.ReadReg(0x1260u + 0x1e81u, LodStatsHw::SelHqd(0, 0, 0), &v1);
+				v0 &= 0xfu;
+				v1 &= 0xfu;
+				if (r0 == 0 && r1 == 0 && mine != 0 && v0 == v1 && v0 != 0 && v0 != mine) {
+					not_ours_prog = d.LastProgressMs();
+					std::fprintf(stderr, "native watch: gfx ring stuck in VMID %u (not ours, %u): left to amdgpu (%s)\n", v0, mine, detail);
+					continue;
+				}
+			}
+			const double deadline = d.DeadlineMs() * 1e-3;
+			if (m_watch_mode == WatchMode::Log && trig != WatchTrigger::Reset) {
+				// Once per stall (a stall is its start and its last progress) and per fault. A reset has happened already:
+				// the title stops as in every mode.
+				if (trig != logged_kind || d.StartMs() != logged_start || d.LastProgressMs() != logged_prog || trig == WatchTrigger::VmFault) {
+					logged_kind  = trig;
+					logged_start = d.StartMs();
+					logged_prog  = d.LastProgressMs();
+					std::fprintf(stderr, "native watch: would stop (%s; %s; amdgpu's reset due in %.0f ms)\n", WatchTriggerName(trig), detail,
+					             (deadline - NowSecShadow()) * 1e3 + m_watch_cfg.margin_ms);
+				}
+				continue;
+			}
+			if (m_failure_taken.exchange(true)) {
+				return;
+			}
+			// L0: what fired, and where everything stands.
+			std::fprintf(stderr, "native watch: %s: %s; stopping the title's GPU work (deadline in %.0f ms)\n", WatchTriggerName(trig), detail,
+			             (deadline - NowSecShadow()) * 1e3);
+			DumpStreamJournalTry();
+			if (!m_hang_dump.empty()) {
+				std::unique_lock<std::mutex> lock(m_mutex, std::defer_lock);
+				for (int i = 0; i < 50 && !lock.try_lock(); i++) {
+					struct timespec ms = {0, 1000000};
+					nanosleep(&ms, nullptr);
+				}
+				if (lock.owns_lock()) {
+					DumpHangLocked();
+				} else {
+					std::fprintf(stderr, "native watch: hang dump skipped (the submit thread holds the lock)\n");
+				}
+			}
+			// KYTY_NATIVE_GPU_WWATCH=1: the W watch keeps its records in memory until a block is due (W met, 5 s, 60 s); the
+			// _exit at the end of StopAndExit would lose them. Written here, after the hang dump (m_mutex released above), before
+			// the hook and before StopGpu releases any wait. Nothing when the watch is off.
+			WwatchFlush(WatchTriggerName(trig));
+			// KYTY_BLACKBOX=1 (diagnostics, nativeBlackbox.cpp; off: this one branch): at a gfx stall, and only when an agent
+			// has armed this process, a manifest and the trigger, then a hold of at most 3 s (it ends 3.5 s before `deadline`)
+			// while the agent captures the process and the GPU, before the hook and StopAndExit release anything. Not in the
+			// signal (DrainAndExit) or exit (ShadowStopGpu) paths: no stall goes through them.
+			if (trig == WatchTrigger::GfxStall && BlackboxOn()) {
+				BlackboxStall(WatchTriggerName(trig), deadline);
+			}
+			if (m_watch_hook) {
+				RunHangHook();
+				RereadUnmetLabels("after the hang hook");
+			}
+			std::fflush(stderr);
+			const bool reset = trig == WatchTrigger::Reset;
+			StopAndExit(WatchTriggerName(trig), reset || !std::isfinite(deadline) ? NowSecShadow() + 2.0 : deadline, reset);
+		}
+#endif
+	}
+	void DumpStreamJournalTry() {
+		std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
+		if (lock.owns_lock()) {
+			DumpStreamJournal();
+		}
+	}
+
+	// KYTY_NATIVE_GPU_INJECT_HANG=<kind>[@<dcb>] (hang tests; once per process, from DCB <dcb>, 900 by default, about
+	// 15 s in): wait (a guarded, wrapped wait nobody satisfies at a DCB's start: the watchdog stops it, no amdgpu reset),
+	// wait-nowatch (the same with the watchdog off: amdgpu's reset meets the wrap), wait-bare (unguarded, unwrapped and
+	// unregistered, refused unless CP shadowing is off: the L3 and post-reset paths), stream (the worker publishes a
+	// chunk 3.5 s late: T1s), kfd-wait (the wait at the start of the next ACB, on a KFD queue: nothing stops it unless gfx
+	// waits on it), fault (one wave of Kyty's own at a DCB's start halts on a GPU page fault: T2, then L2), spin (one
+	// such wave that never ends: T1, then L2).
+	// Hang survival's switches, read once at Init (after the submitter's mode is known):
+	//   KYTY_NATIVE_GPU_ON_HANG           exit (default) | disable: a GPU failure on the submit side ends the title
+	//                                     (OnGpuFailureLocked) or turns the native path off as before
+	//   KYTY_NATIVE_GPU_WATCH             1 (default, async submission only) | log (detect and log, never stop) | 0
+	//   KYTY_NATIVE_GPU_WATCH_POLL_MS     20
+	//   KYTY_NATIVE_GPU_WATCH_GFX_MS      T1, clamp(0.3 x amdgpu's gfx lockup_timeout, 500, 1500)
+	//   KYTY_NATIVE_GPU_WATCH_STREAM_MS   T1s, 3000
+	//   KYTY_NATIVE_GPU_WATCH_MARGIN_MS   1000: the stop has to be done this long before amdgpu's timer
+	//   KYTY_NATIVE_GPU_WATCH_L1_MS       300: L1's time before L2
+	//   KYTY_NATIVE_GPU_WATCH_FAULT       exit (default) | log
+	//   KYTY_NATIVE_GPU_WATCH_SQKILL      1 (default) | 0: L2 through the helper's op 17, if it has it
+	//   KYTY_NATIVE_GPU_WATCH_HOOK        0 | 1: KYTY_NATIVE_GPU_HANG_HOOK in the watchdog's path (it eats the deadline)
+	//   KYTY_NATIVE_GPU_WATCH_EXIT_CODE   70 (EX_SOFTWARE)
+	//   KYTY_NATIVE_GPU_STREAM_MAX_MS     amdgpu's gfx timeout less 2 s (half of one of 4 s or less; 0: no bound)
+	// amdgpu's timeout is the first field of /sys/module/amdgpu/parameters/lockup_timeout (2000 when it is missing or 0,
+	// none when negative), the timer the watchdog has to beat.
+	// The stall black box's switches (diagnostics, nativeBlackbox.h; all off by default, read once at InitWatch):
+	//   KYTY_BLACKBOX                     0 | 1: at a gfx stall (T1) with an armed agent (/dev/shm/kyty-bb/armed-<pid>), a
+	//                                     manifest, a trigger and a hold before the hook and the stop (BlackboxStall)
+	//   KYTY_BLACKBOX_HOLD_MS             3000 (cap 4000; the hold also ends 3.5 s before the watchdog's deadline)
+	//   KYTY_BLACKBOX_DIR                 event directories, $XDG_DATA_HOME (~/.local/share) + /KytyPS5-Native/logs/blackbox
+	//   KYTY_BLACKBOX_COREFILTER          0 | 1: 0x31 into /proc/self/coredump_filter at start (its own switch)
+	// KYTY_BLACKBOX=1 together with KYTY_NATIVE_GPU_WATCH_HOOK=1 only logs a warning.
+	void InitWatch() {
+#if KYTY_GEM_BACKING_SUPPORTED
+		auto ms = [](const char* name, double def) {
+			const char* v = std::getenv(name);
+			return v != nullptr && v[0] != '\0' ? std::strtod(v, nullptr) : def;
+		};
+		m_on_hang_exit = !EnvIs("KYTY_NATIVE_GPU_ON_HANG", "disable");
+		std::string lockup;
+		if (std::FILE* f = std::fopen("/sys/module/amdgpu/parameters/lockup_timeout", "re"); f != nullptr) {
+			char line[128] = {};
+			if (std::fgets(line, sizeof(line), f) != nullptr) {
+				lockup = line;
+			}
+			std::fclose(f);
+		}
+		m_watch_cfg.t_gfx_ms  = ParseGfxLockupTimeoutMs(lockup);
+		m_watch_cfg.gfx_ms    = ms("KYTY_NATIVE_GPU_WATCH_GFX_MS", WatchConfig::DefaultGfxMs(m_watch_cfg.t_gfx_ms));
+		m_watch_cfg.stream_ms = ms("KYTY_NATIVE_GPU_WATCH_STREAM_MS", 3000.0);
+		m_watch_cfg.margin_ms = ms("KYTY_NATIVE_GPU_WATCH_MARGIN_MS", 1000.0);
+		m_watch_poll_ms       = std::max(1.0, ms("KYTY_NATIVE_GPU_WATCH_POLL_MS", 20.0));
+		m_watch_l1_ms         = ms("KYTY_NATIVE_GPU_WATCH_L1_MS", 300.0);
+		m_watch_fault_exit    = !EnvIs("KYTY_NATIVE_GPU_WATCH_FAULT", "log");
+		m_watch_sqkill        = !EnvIs("KYTY_NATIVE_GPU_WATCH_SQKILL", "0");
+		m_watch_hook          = EnvIs("KYTY_NATIVE_GPU_WATCH_HOOK", "1");
+		BlackboxStartup(m_watch_hook); // KYTY_BLACKBOX / KYTY_BLACKBOX_COREFILTER; off: two getenv once
+		m_watch_exit_code     = static_cast<int>(ms("KYTY_NATIVE_GPU_WATCH_EXIT_CODE", 70.0));
+		m_stream_max_s        = ms("KYTY_NATIVE_GPU_STREAM_MAX_MS", WatchConfig::DefaultStreamMaxMs(m_watch_cfg.t_gfx_ms)) * 1e-3;
+		Loader::SystemContentParamSfoGetString("TITLE_ID", &m_title_id);
+		const char* w = std::getenv("KYTY_NATIVE_GPU_WATCH");
+		m_watch_mode  = !m_on_hang_exit || !m_submitter->Async()       ? WatchMode::Off
+		                : w != nullptr && std::strcmp(w, "0") == 0     ? WatchMode::Reset
+		                : w != nullptr && std::strcmp(w, "log") == 0 ? WatchMode::Log
+		                                                             : WatchMode::On;
+		if (m_inject == InjectKind::WaitNoWatch && m_watch_mode != WatchMode::Off) {
+			m_watch_mode = WatchMode::Reset; // amdgpu's reset is the test, and what follows it
+		}
+		std::fprintf(stderr,
+		             "native watch: amdgpu gfx timeout %lld ms; on a GPU failure %s; watchdog %s (stall %.0f ms, stream park %.0f ms, margin "
+		             "%.0f ms, faults %s, wave kill %s); stream heads end after %.0f ms\n",
+		             static_cast<long long>(m_watch_cfg.t_gfx_ms), m_on_hang_exit ? "the title stops and exits" : "the native path turns off",
+		             !m_submitter->Async()              ? "off (synchronous submission)"
+		             : m_watch_mode == WatchMode::Off   ? "off"
+		             : m_watch_mode == WatchMode::Reset ? "on amdgpu resets only"
+		             : m_watch_mode == WatchMode::Log   ? "log only (resets acted on)"
+		                                                : "on",
+		             m_watch_cfg.gfx_ms, m_watch_cfg.stream_ms, m_watch_cfg.margin_ms, m_watch_fault_exit ? "stop" : "logged",
+		             m_watch_sqkill ? "on" : "off", m_stream_max_s * 1e3);
+		// Sync mode's Disable deletes the submitter, and the sync path sees every job's end itself.
+		if (m_watch_mode == WatchMode::Off) {
+			return;
+		}
+		if (m_watch_hw.Connect()) {
+			m_watch_pasid = LodStatsHw::Pasid(m_gem->DrmFd());
+		}
+		m_watch_on.store(true, std::memory_order_release);
+		std::thread([this] { WatchLoop(); }).detach();
+#endif
+	}
+
+	enum class InjectKind { None, Wait, WaitNoWatch, WaitBare, Stream, KfdWait, Fault, Spin };
+	const char* InjectName() const {
+		switch (m_inject) {
+			case InjectKind::Wait: return "wait";
+			case InjectKind::WaitNoWatch: return "wait-nowatch";
+			case InjectKind::WaitBare: return "wait-bare";
+			case InjectKind::Stream: return "stream";
+			case InjectKind::KfdWait: return "kfd-wait";
+			case InjectKind::Fault: return "fault";
+			case InjectKind::Spin: return "spin";
+			default: return "none";
+		}
+	}
+	void ParseInject() {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_INJECT_HANG");
+		if (v == nullptr || v[0] == '\0' || std::strcmp(v, "0") == 0) {
+			return;
+		}
+		std::string kind = v;
+		if (const size_t at = kind.find('@'); at != std::string::npos) {
+			m_inject_dcb = std::strtoull(kind.c_str() + at + 1, nullptr, 0);
+			kind.resize(at);
+		}
+		m_inject = kind == "wait"           ? InjectKind::Wait
+		           : kind == "wait-nowatch" ? InjectKind::WaitNoWatch
+		           : kind == "wait-bare"    ? InjectKind::WaitBare
+		           : kind == "stream"       ? InjectKind::Stream
+		           : kind == "kfd-wait"     ? InjectKind::KfdWait
+		           : kind == "fault"        ? InjectKind::Fault
+		           : kind == "spin"         ? InjectKind::Spin
+		                                    : InjectKind::None;
+		if (m_inject == InjectKind::None) {
+			std::fprintf(stderr, "native inject: KYTY_NATIVE_GPU_INJECT_HANG=%s is not one of wait, wait-nowatch, wait-bare, stream, kfd-wait, fault, spin\n", v);
+			return;
+		}
+		std::fprintf(stderr, "native inject: %s from dcb %llu on (hang test)\n", InjectName(), static_cast<unsigned long long>(m_inject_dcb));
+	}
+	// Before a buffer is translated: the inject's wait goes to the translator of the buffer it belongs in, once.
+	void ArmInjectLocked(bool acb, bool agr) {
+#if KYTY_GEM_BACKING_SUPPORTED
+		if (m_inject_armed || m_frames <= m_inject_dcb || agr) {
+			return;
+		}
+		const uint64_t va = m_submitter->ScratchVa() + kInjectOffset;
+		switch (m_inject) {
+			case InjectKind::Wait:
+			case InjectKind::WaitNoWatch:
+				if (!acb) {
+					m_translator.SetInjectWait(va);
+					m_inject_armed = true;
+				}
+				break;
+			case InjectKind::WaitBare:
+				if (!acb) {
+					if (m_cp_shadow != CpShadowMode::Off) {
+						std::fprintf(stderr, "native inject: wait-bare refused: CP shadowing is on (run it with KYTY_NATIVE_GPU_CP_SHADOW=0)\n");
+						m_inject = InjectKind::None;
+						return;
+					}
+					m_translator.SetInjectWait(va, true);
+					m_inject_armed = true;
+				}
+				break;
+			case InjectKind::Fault:
+			case InjectKind::Spin:
+				if (!acb) {
+					// One wave64 of our own: a load from VA 0, which nothing maps, halting the wave on a GPU page fault
+					// (global_load_dword v6, v[4:5]), or s_sleep in a loop forever.
+					static constexpr uint32_t kFault[] = {0x7e080280u, 0x7e0a0280u, 0xdc308000u, 0x067d0004u, 0xbf8c3f70u, 0xbf810000u};
+					static constexpr uint32_t kSpin[]  = {0xbf8e007fu, 0xbf82fffeu, 0xbf810000u};
+					auto* code = reinterpret_cast<volatile uint32_t*>(m_submitter->ScratchCpu() + kInjectCodeOffset);
+					const uint32_t* src = m_inject == InjectKind::Fault ? kFault : kSpin;
+					const size_t    n   = m_inject == InjectKind::Fault ? std::size(kFault) : std::size(kSpin);
+					for (size_t i = 0; i < n; i++) {
+						code[i] = src[i];
+					}
+					std::atomic_thread_fence(std::memory_order_seq_cst);
+					m_translator.SetInjectShader(m_submitter->ScratchVa() + kInjectCodeOffset);
+					m_inject_armed = true;
+				}
+				break;
+			case InjectKind::KfdWait:
+				if (acb) {
+					if (!m_kfd_queues) {
+						std::fprintf(stderr, "native inject: kfd-wait: ACBs are not on KFD queues; the wait goes to the next ACB's ring anyway\n");
+					}
+					m_acb_translator.SetInjectWait(va);
+					m_inject_armed = true;
+				}
+				break;
+			default: break;
+		}
+#else
+		(void)acb;
+		(void)agr;
+#endif
+	}
+
+private:
 	// KYTY_NATIVE_GPU_KFD_QUEUES=1: the compute rings become KFD user-mode queues, rung by doorbell
 	// like the PS5's compute queues. Their VMIDs (8-15, KFD's) get the same GDS partition as the CS jobs
 	// (base 0), which amdgpu leaves empty there; the kyty-lodhw helper writes it, as the PS5 kernel
@@ -2464,6 +6035,16 @@ private:
 		if (const char* v = std::getenv("KYTY_NATIVE_GPU_KFD_QUEUE_RINGS"); v != nullptr && v[0] != '\0') {
 			rings &= static_cast<uint32_t>(std::strtoul(v, nullptr, 0));
 		}
+		// KFD's queue priority for every guest compute queue's queue: KFD makes it CP_HQD_QUEUE_PRIORITY and maps it to
+		// the pipe priority (0-6 low, 7-10 medium, 11-15 high). 0 by default: the PS5 kernel gives a title's compute
+		// queues pipe priority 0. KYTY_NATIVE_GPU_KFD_PRIORITY=<0-15> sets another (7 was the default before).
+		uint32_t priority = 0;
+		if (const char* v = std::getenv("KYTY_NATIVE_GPU_KFD_PRIORITY"); v != nullptr && v[0] != '\0') {
+			priority = static_cast<uint32_t>(std::strtoul(v, nullptr, 0));
+		}
+		for (uint32_t ring = 0; ring < NativeSubmitter::MaxKfdQueues(); ring++) {
+			m_submitter->SetKfdQueuePriority(ring, priority);
+		}
 		// The helper's KFD TLB flush is set before the queues are created: each queue flushes once its
 		// buffers are mapped (KfdQueue::Create), and every GEM_VA change flushes after.
 		if (!LodStatsHw::Instance().On()) {
@@ -2471,6 +6052,7 @@ private:
 		}
 		if (LodStatsHw::Instance().On() && LodStatsHw::Instance().InvalidateKfdTlb() == 0) {
 			m_submitter->SetKfdTlbFlush([] { return LodStatsHw::Instance().InvalidateKfdTlb() == 0; });
+			m_submitter->SetVaUpto(&m_jobs_va_all);
 			std::fprintf(stderr, "native shadow: KFD TLB flushes by the kyty-lodhw helper when queues are made and after GEM_VA changes\n");
 		} else {
 			std::fprintf(stderr, "native shadow: no KFD TLB flush through kyty-lodhw (helper missing or older than op 14)\n");
@@ -2496,7 +6078,15 @@ private:
 		const bool  clamp     = clamp_env != nullptr && clamp_env[0] != '\0'
 		                            ? clamp_env[0] != '0'
 		                            : !no_save && !KfdQueue::SaveAreaCoversLateCus(m_gem->KfdGpuId());
-		if (!clamp) {
+		if (const uint32_t n = KfdQueue::AcbCusPerSh(); n != 0) {
+			// Experiment: the title's own COMPUTE_STATIC_THREAD_MGMT_SE* writes ANDed with N CUs per SH (both SHs of
+			// SE0/SE1; the masks are logical, the k-th active CU), the queues' default set by KfdQueue::ApplyAcbCuCap.
+			const uint32_t sh   = (1u << n) - 1u;
+			const uint32_t word = sh | (sh << 16u);
+			m_acb_translator.SetComputeCuClamp({word, word, 0u, 0u});
+			std::fprintf(stderr, "native shadow: ACBs capped to %u CUs per shader array (KYTY_NATIVE_GPU_ACB_CUS_PER_SH), mask 0x%08x\n",
+			             n, word);
+		} else if (!clamp) {
 			std::fprintf(stderr, "native shadow: ACBs on every CU (%s)\n",
 			             no_save ? "KFD drains preempted queues, cwsr_enable=0" : "KFD's wave save areas hold them all");
 		} else {
@@ -2541,25 +6131,37 @@ private:
 	//   kfd_gds   GWS 0-31 and OA 0-7 for KFD's VMIDs 8-15 (the PS5 title VMID's; GDS itself is
 	//             EnableKfdQueues'; the gfx VMID's comes from KYTY_NATIVE_GPU_GDS)
 	//   shmem     SH_MEM_BASES = 0x80007000 (the PS5 aperture bases) on the game's VMIDs
+	//   align     SH_MEM_CONFIG.ALIGNMENT_MODE = DWORD on the game's VMIDs (amdgpu and KFD set UNALIGNED): the hardware then
+	//             rounds a memory access's address down to its element or a dword, whichever is smaller. A buffer
+	//             atomic at an address that is not a multiple of four halts its wave in UNALIGNED mode on the BC-250,
+	//             and here lands on the dword below, as KYTY_NATIVE_GPU_ATOMIC_ALIGN's instructions make it. Not in
+	//             the default: it applies to every access of the VMID, and which mode the PS5 runs is not known.
 	//   hqd       on each active KFD compute queue: TUNNEL_DISPATCH, the PS5 PERSISTENT_STATE bits and
 	//             the GDS resource state (OA and 48 GWS); written while it runs, and KFD's scheduler
 	//             may reload the queue from its MQD on any remap
 	//   golden    the helper's local golden table (/etc/kyty/ps5-golden.conf)
-	// "all" (or 1) is gfx_pipe,accum,kfd_gds. The game's VMIDs are this VM's gfx VMID (by PASID,
-	// followed per flip) and, with KFD queues, 8-15. Nothing is written before a setting is asked for;
-	// the helper puts every register back when the connection closes (exit or crash).
-	static constexpr uint32_t kPs5GfxPipe = 1u, kPs5Accum = 2u, kPs5KfdGds = 4u, kPs5ShMem = 8u, kPs5Hqd = 16u, kPs5Golden = 32u;
+	// "all" (or 1) is gfx_pipe,accum,kfd_gds. The game's VMIDs are this VM's gfx VMID (reserved at start;
+	// KYTY_NATIVE_GPU_FIXED_VMID=0 or a failed reservation: found by PASID and followed per flip) and, with KFD queues, 8-15. Unset, primary mode writes hqd,kfd_gds,shmem: the compute
+	// queues as the PS5 kernel sets them up (with the OA and GWS their GDS resource state asks for) and its
+	// aperture bases, which FLAT accesses with the PS5's aperture addresses in literals need (BC5 F249); 0
+	// writes nothing. The helper puts every register back when the connection closes (exit or crash).
+	static constexpr uint32_t kPs5GfxPipe = 1u, kPs5Accum = 2u, kPs5KfdGds = 4u, kPs5ShMem = 8u, kPs5Hqd = 16u, kPs5Golden = 32u, kPs5Align = 64u;
 	// Absolute dword offsets (GC segment 0 is 0x1260).
-	static constexpr uint32_t kPs5GfxPipeControl = 0x1260 + 0x100d, kPs5ShMemBases = 0x1260 + 0x10aa,
+	static constexpr uint32_t kPs5GfxPipeControl = 0x1260 + 0x100d, kPs5ShMemBases = 0x1260 + 0x10aa, kPs5ShMemConfig = 0x1260 + 0x10ad,
 	                          kPs5UserAccumVmid = 0x1260 + 0x11df, kPs5SpiConfigCntl1 = 0x1260 + 0x11ef,
 	                          kPs5HqdActive = 0x1260 + 0x1fab, kPs5HqdVmid = 0x1260 + 0x1fac,
 	                          kPs5HqdPersistentState = 0x1260 + 0x1fad, kPs5HqdPqControl = 0x1260 + 0x1fba,
 	                          kPs5HqdGdsResourceState = 0x1260 + 0x1fdb, kPs5GdsGwsVmid0 = 0x1260 + 0x20c0,
 	                          kPs5GdsOaVmid0 = 0x1260 + 0x20d0;
+	// IH_VMID_0_LUT (OSSSYS): the PASID each gfx-hub VMID served last, written at every VMID assignment.
+	static constexpr uint32_t kIhVmidLut = 0x10a0;
 
 	void InitPs5Regs() {
 #if KYTY_GEM_BACKING_SUPPORTED
 		const char* v = std::getenv("KYTY_NATIVE_GPU_PS5_REGS");
+		if ((v == nullptr || v[0] == '\0') && EnvOn("KYTY_NATIVE_GPU_PRIMARY")) {
+			v = "hqd,kfd_gds,shmem";
+		}
 		if (v == nullptr || v[0] == '\0' || std::strcmp(v, "0") == 0) {
 			return;
 		}
@@ -2573,7 +6175,7 @@ private:
 			static const std::pair<const char*, uint32_t> kNames[] = {
 			    {"all", kPs5GfxPipe | kPs5Accum | kPs5KfdGds}, {"1", kPs5GfxPipe | kPs5Accum | kPs5KfdGds},
 			    {"gfx_pipe", kPs5GfxPipe}, {"accum", kPs5Accum}, {"kfd_gds", kPs5KfdGds}, {"shmem", kPs5ShMem},
-			    {"hqd", kPs5Hqd}, {"golden", kPs5Golden}};
+			    {"hqd", kPs5Hqd}, {"golden", kPs5Golden}, {"align", kPs5Align}};
 			const auto* it = std::find_if(std::begin(kNames), std::end(kNames), [&](const auto& n) { return name == n.first; });
 			if (it != std::end(kNames)) {
 				regs |= it->second;
@@ -2608,10 +6210,13 @@ private:
 		if ((regs & kPs5Golden) != 0) {
 			std::fprintf(stderr, "native shadow: PS5 golden table: %d registers changed (kyty-lodhw logs each)\n", m_ps5_hw.ApplyGolden());
 		}
-		if ((regs & (kPs5Accum | kPs5ShMem)) != 0 && m_ps5_pasid == 0) {
+		if ((regs & (kPs5Accum | kPs5ShMem | kPs5Align)) != 0 && m_ps5_pasid == 0) {
 			std::fprintf(stderr, "native shadow: no PASID in the DRM fdinfo; the gfx VMID gets no per-VMID PS5 registers\n");
 		}
-		if ((regs & (kPs5Accum | kPs5KfdGds | kPs5ShMem | kPs5Hqd)) != 0) {
+		if ((regs & (kPs5Accum | kPs5ShMem | kPs5Align)) != 0 && m_ps5_pasid != 0) {
+			ReserveGfxVmidLocked();
+		}
+		if ((regs & (kPs5Accum | kPs5KfdGds | kPs5ShMem | kPs5Hqd | kPs5Align)) != 0) {
 			// KFD queues are created on their first submission; each gets its settings then.
 			m_submitter->SetKfdQueueHook([this](uint32_t ring) {
 				std::lock_guard<std::mutex> lock(m_ps5_mutex);
@@ -2620,6 +6225,66 @@ private:
 			});
 		}
 #endif
+	}
+
+	// The gfx VMIDs (1-7) whose IH LUT entry is `pasid`, as a bit mask; 0 when a read fails.
+	uint32_t GfxVmidMaskLocked(uint32_t pasid) {
+		uint32_t mask = 0;
+		for (uint32_t vmid = 1; vmid < 8; vmid++) {
+			uint32_t v = 0;
+			if (m_ps5_hw.ReadAbs(kIhVmidLut + vmid, &v) != 0) {
+				return 0;
+			}
+			mask |= v == pasid ? 1u << vmid : 0u;
+		}
+		return mask;
+	}
+
+	// A PS5 title runs on one VMID for its whole life. Reserves this VM's gfx VMID before any title work
+	// (KYTY_NATIVE_GPU_FIXED_VMID=0: not), finds it by the IH LUT entry the priming job wrote (one new or
+	// one in all), and sets the per-VMID PS5 registers on it once. Anything unclear leaves the per-flip
+	// following. Callers hold m_ps5_mutex.
+	void ReserveGfxVmidLocked() {
+		const char* env = std::getenv("KYTY_NATIVE_GPU_FIXED_VMID");
+		if (env != nullptr && std::strcmp(env, "0") == 0) {
+			return;
+		}
+		const uint32_t before = GfxVmidMaskLocked(m_ps5_pasid);
+		const int      r      = m_submitter->ReserveGfxVmid();
+		if (r != 0) {
+			std::fprintf(stderr, "native shadow: gfx VMID not reserved: %s; per-VMID PS5 registers follow it per flip\n", std::strerror(-r));
+			return;
+		}
+		const uint32_t after = GfxVmidMaskLocked(m_ps5_pasid);
+		uint32_t       vmid  = ReservedGfxVmid(before, after);
+		// align: the kernel keeps DWORD on the reserved VMID itself (across resets), and names it.
+		uint32_t kernel_vmid = 0;
+		if ((m_ps5_regs & kPs5Align) != 0) {
+			const int ra = m_submitter->AlignReservedGfxVmid(&kernel_vmid);
+			if (ra == 0) {
+				m_ps5_gfx_align_by_kernel = true;
+				std::fprintf(stderr, "native shadow: gfx VMID %u alignment mode DWORD, kept by the kernel (AMDGPU_VM_OP_BC250_ALIGN)\n",
+				             kernel_vmid);
+				if (vmid != 0 && vmid != kernel_vmid) {
+					std::fprintf(stderr, "native shadow: the IH LUT named gfx VMID %u, the kernel %u; the kernel's is used\n", vmid, kernel_vmid);
+				}
+				vmid = kernel_vmid;
+			} else {
+				std::fprintf(stderr, "native shadow: no AMDGPU_VM_OP_BC250_ALIGN (%s); the helper writes the gfx VMID's alignment mode\n",
+				             std::strerror(-ra));
+			}
+		}
+		if (vmid == 0) {
+			std::fprintf(stderr, "native shadow: gfx VMID reserved but not identified (LUT mask 0x%02x, 0x%02x before); "
+			                     "per-VMID PS5 registers follow it per flip\n", after, before);
+			return;
+		}
+		m_ps5_gfx_vmid   = vmid;
+		m_ps5_vmid_fixed = true;
+		m_fixed_gfx_vmid.store(vmid, std::memory_order_relaxed);
+		std::fprintf(stderr, "native shadow: gfx VMID %u reserved for PASID %u; per-VMID PS5 registers set before title work\n", vmid,
+		             m_ps5_pasid);
+		Ps5VmidRegs(vmid);
 	}
 
 	// One PS5 setting: (reg & ~mask) | (value & mask), logged with the old and new value when it changes.
@@ -2647,6 +6312,13 @@ private:
 		if ((m_ps5_regs & kPs5ShMem) != 0) {
 			// PRIVATE_BASE 0x7000, SHARED_BASE 0x8000; amdgpu has 0x1000/0x2000 for gfx VMIDs, KFD 0x2/0x1.
 			Ps5Reg("SH_MEM_BASES", where, kPs5ShMemBases, LodStatsHw::SelVmid(vmid), 0x80007000u, 0xffffffffu);
+		}
+		const bool by_kernel = vmid < 8 ? m_ps5_gfx_align_by_kernel && vmid == m_ps5_gfx_vmid
+		                                : KfdAlignDwordByKernel().load(std::memory_order_acquire);
+		if ((m_ps5_regs & kPs5Align) != 0 && !by_kernel) {
+			// ALIGNMENT_MODE [3:2]: 0 DWORD, 3 UNALIGNED (what amdgpu and KFD write). KFD's VMIDs (8-15) only on a
+			// kernel without the per-process flag (KfdAlignDwordWanted): there KFD keeps it for this process alone.
+			Ps5Reg("SH_MEM_CONFIG", where, kPs5ShMemConfig, LodStatsHw::SelVmid(vmid), 0u, 0xcu);
 		}
 	}
 
@@ -2725,7 +6397,7 @@ private:
 	}
 
 	void AppendToBatchLocked(const std::vector<uint32_t>& ib) {
-		if ((m_batch.size() + ib.size()) * 4 > NativeSubmitter::kSlotSize) {
+		if ((m_batch.size() + ib.size() + kCpShadowOff.size()) * 4 > NativeSubmitter::kSlotSize) {
 			SubmitBatchLocked();
 		}
 		m_batch.insert(m_batch.end(), ib.begin(), ib.end());
@@ -2749,9 +6421,17 @@ private:
 
 	// The CP waits (PFP, so it parses nothing past it) until the stream counter reaches `n`, then chains
 	// to trampoline `n`, 8 dwords that PublishStreamLocked fills.
-	void AppendStreamWaitLocked(std::vector<uint32_t>& ib, uint32_t n) const {
+	// `shadow_on`: CP shadowing is on where the wait sits (the stream is the shadowing translator's). With the wait wrap
+	// (Pm4Translator::SetCpShadowWaitOff) it goes off first, as at every GPU wait of a shadowing job: the worker may owe
+	// the next chunk for long, and a reset there must not find shadowing on. The next part turns it on again right
+	// after its counter write (m_stream_wait_off).
+	void AppendStreamWaitLocked(std::vector<uint32_t>& ib, uint32_t n, bool shadow_on = false) {
 		const uint64_t flag  = m_submitter->ScratchVa() + kStreamFlagOffset;
 		const uint64_t tramp = m_submitter->ScratchVa() + StreamTrampOffset(n);
+		m_stream_wait_off    = shadow_on && m_translator.CpShadowWaitWrap();
+		if (m_stream_wait_off) {
+			ib.insert(ib.end(), kCpShadowWaitOff.begin(), kCpShadowWaitOff.end());
+		}
 		ib.push_back(StatPkt3(0x3c, 6));                     // WAIT_REG_MEM
 		ib.push_back(5u | (1u << 4u) | (1u << 8u));          // greater or equal, memory, PFP
 		ib.push_back(static_cast<uint32_t>(flag));
@@ -2779,9 +6459,9 @@ private:
 	// CP past the wait for it. The CPU translates far ahead of the GPU (Stray: well over kStreamTramps
 	// chunks), so first it waits until the CP has left behind the chunk that last used this trampoline;
 	// overwritten early, the CP followed the newer chain and the gfx ring hung.
-	void PublishStreamLocked(uint32_t n, uint64_t va, size_t len) {
+	void PublishStreamLocked(uint32_t n, uint64_t va, size_t len, bool wait_for_cp = true) {
 		const auto* done = reinterpret_cast<const volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamDoneOffset);
-		if (n > kStreamTramps) {
+		if (n > kStreamTramps && wait_for_cp) {
 			const double t0 = NowSecShadow();
 			while (static_cast<int32_t>(*done - (n - kStreamTramps)) < 0) {
 				if (NowSecShadow() - t0 > m_timeout_sec) {
@@ -2793,7 +6473,30 @@ private:
 			const double waited = NowSecShadow() - t0;
 			m_stream_wait_s += waited;
 		}
+		// A stop ends the chain itself without m_mutex (EndStreamForStop): from then on nothing is published, and a
+		// publish under way finishes before the stop looks at the counter.
+		if (m_stopping.load(std::memory_order_acquire)) {
+			return;
+		}
+		while (m_stream_pub.test_and_set(std::memory_order_acquire)) {
+			struct timespec nap = {0, 50000};
+			nanosleep(&nap, nullptr);
+		}
+		struct PubEnd {
+			std::atomic_flag& f;
+			~PubEnd() { f.clear(std::memory_order_release); }
+		} pub_end {m_stream_pub};
+		if (m_stopping.load(std::memory_order_acquire)) {
+			return;
+		}
 		NoteStream('P', n, va, len);
+		// KYTY_NATIVE_GPU_SPAN_DUMP: the gfx buffers translated so far reach the CP with this chunk.
+		if (m_trace_gpu && va != 0) {
+			const double now = NowSecShadow();
+			for (; m_span_sub_next < m_span_tr_next; m_span_sub_next++) {
+				m_span_cpu[m_span_sub_next % kGpuTimesPairs].second = now;
+			}
+		}
 		auto* t = reinterpret_cast<volatile uint32_t*>(m_submitter->ScratchCpu() + StreamTrampOffset(n));
 		uint32_t k = 0;
 		if (va != 0) {
@@ -2801,6 +6504,11 @@ private:
 			t[k++] = static_cast<uint32_t>(va);
 			t[k++] = static_cast<uint32_t>(va >> 32u) & 0xffffu;
 			t[k++] = static_cast<uint32_t>(len) | (1u << 20u) | (1u << 23u);
+		} else {
+			// The chain ends here, and with it the head's job: CP register shadowing off (kCpShadowOff).
+			for (; k < kCpShadowOff.size(); k++) {
+				t[k] = kCpShadowOff[k];
+			}
 		}
 		while (k < 8) {
 			t[k++] = 0xffff1000u;
@@ -2808,78 +6516,387 @@ private:
 		__sync_synchronize();
 		*reinterpret_cast<volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamFlagOffset) = n;
 		__sync_synchronize();
+		m_submitter->NoteReplayPublish(n, t);
+		if (va == 0) {
+			m_watch_stream_open.store(false, std::memory_order_release);
+		}
+		if (va == 0 && AuditOn()) {
+			Audit().StreamClosed(NowSecShadow());
+		}
+	}
+	// KYTY_NATIVE_GPU_STREAM_REHEAD: whether a chain that just ended may go on as a new one from the next chunk.
+	bool ReheadPossibleLocked() const {
+		return StreamRehead() != 0 && !m_stream_final && !m_disabled && !m_stream_hold && !m_stopping.load(std::memory_order_acquire);
+	}
+	// KYTY_NATIVE_GPU_STREAM_REHEAD: the chain just ended early; `batch`, the DCB's next chunk, heads a new one, so the rest
+	// of the DCB streams again instead of going as CSs of their own, each a job with a pipeline sync, a VM flush and a
+	// full resume. True when it did (or, its head refusing to stream, went as a CS: `batch` is empty then); false and the
+	// caller sends `batch` as before.
+	bool ReheadLocked(std::vector<uint32_t>& batch) {
+		if (!ReheadPossibleLocked()) {
+			return false;
+		}
+		m_stream = StreamState::Head;
+		m_stream_reheads++;
+		StreamFlushLocked(batch); // the head's path: this chunk's CS chains on
+		if (!batch.empty()) {
+			SubmitBufferLocked(batch, 0); // an empty or last part does not stream: an ordinary CS
+		}
+		return true;
+	}
+	// KYTY_NATIVE_GPU_STREAM_LIVE_FLUSH: the page-table updates issued so far become visible to the running head's job
+	// (GemBacking::LiveVmFlush: the kernel waits for those still in flight, then invalidates the TLBs of the VM's VMID)
+	// and the head takes them as its own; true when that happened. `pre_head` (=2): just before a new head's CS, so the
+	// kernel can credit the VMID and that job starts without a VM flush and the drain in front of one.
+	bool StreamLiveFlushLocked(bool pre_head) {
+#if KYTY_GEM_BACKING_SUPPORTED
+		if (StreamLiveFlush() < (pre_head ? 2 : 1) || m_gem == nullptr || m_gem->LiveVmFlushState() < 0) {
+			return false;
+		}
+		// Sampled before the ioctl: what the kernel had taken by then is what the flush covers.
+		const uint64_t generation = m_gem->VaChanges();
+		const uint64_t deferred   = VaDeferredNow();
+		const uint64_t issued     = m_gem->VaIssued();
+		if (pre_head && issued == m_live_flush_issued) {
+			return false; // no update since the last one
+		}
+		if (m_gem->LiveVmFlush(static_cast<uint32_t>(std::max(1, StreamFlushMs()))) != 0) {
+			(pre_head ? m_stream_prehead_fails : m_stream_live_fails)++;
+			return false;
+		}
+		m_live_flush_issued = issued;
+		if (pre_head) {
+			m_stream_preheads++;
+		} else {
+			m_stream_head_generation = generation;
+			m_stream_head_va         = std::max(m_stream_head_va, deferred);
+			m_stream_live_continues++;
+		}
+		return true;
+#else
+		(void)pre_head;
+		return false;
+#endif
+	}
+	// Every 10 s while chains run, into live.log whatever KYTYPS5_LOG says ([stream]): gfx jobs (CSs on the gfx ring),
+	// chain heads and chunks, the chains that ended early by why, those that went on as new heads, the live VM flushes
+	// (calls, of which waited for updates in flight / credited by the kernel / timed out / failed, time in the ioctl, the
+	// VMIDs), and the slots given back early.
+	void ReportStreamLocked() {
+#if KYTY_GEM_BACKING_SUPPORTED
+		const double now = NowSecShadow();
+		if (m_stream_report_t == 0.0) {
+			m_stream_report_t = now;
+			return;
+		}
+		if (now - m_stream_report_t < 10.0 || m_gem == nullptr) {
+			return;
+		}
+		const double secs  = now - m_stream_report_t;
+		m_stream_report_t  = now;
+		const uint64_t cur[] = {m_gfx_jobs,          m_stream_heads,        m_stream_chunks,     m_va_stream_breaks,
+		                        m_stream_age_breaks, m_stream_fallbacks,    m_stream_block_breaks, m_stream_handle_ends,
+		                        m_stream_idle_breaks, m_stream_reheads,     m_stream_live_continues, m_stream_live_fails,
+		                        m_stream_preheads,   m_stream_prehead_fails};
+		static_assert(sizeof(cur) / sizeof(cur[0]) == kStreamReportValues);
+		unsigned long long d[kStreamReportValues];
+		for (size_t i = 0; i < kStreamReportValues; i++) {
+			d[i]                  = static_cast<unsigned long long>(cur[i] - m_stream_report_mark[i]);
+			m_stream_report_mark[i] = cur[i];
+		}
+		const GemBacking::LiveFlushStats lf       = m_gem->TakeLiveFlushStats();
+		const uint64_t                   released = m_submitter != nullptr ? m_submitter->TakeStreamSlotReleases() : 0;
+		char                             line[1024];
+		// The successful calls by whether the kernel waited for page-table updates in flight: average and longest, us.
+		const uint64_t lf_ok        = lf.calls - lf.timeouts - lf.failed;
+		const uint64_t lf_immediate = lf_ok - lf.waited;
+		const auto     us_avg       = [](uint64_t ns, uint64_t n) { return n != 0 ? static_cast<double>(ns) / 1e3 / static_cast<double>(n) : 0.0; };
+		std::snprintf(line, sizeof(line),
+		              "[stream] window=%.1fs gfx_jobs=%llu heads=%llu chunks=%llu ended: va=%llu age=%llu slot=%llu block=%llu handles=%llu "
+		              "idle=%llu reheads=%llu live_flush=%d (%s) continued=%llu failed=%llu preheads=%llu failed=%llu; flushes=%llu waited=%llu "
+		              "credited=%llu timeouts=%llu failed=%llu avg=%.1fus max=%.1fus vmids=0x%llx; slots_released=%llu rehead=%d slot_release=%d; "
+		              "flush waited: avg=%.1fus max=%.1fus, immediate: avg=%.1fus max=%.1fus",
+		              secs, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], StreamLiveFlush(),
+		              m_gem->LiveVmFlushState() < 0 ? "no kernel op" : m_gem->LiveVmFlushState() > 0 ? "kernel op" : "untried", d[10], d[11],
+		              d[12], d[13], static_cast<unsigned long long>(lf.calls), static_cast<unsigned long long>(lf.waited),
+		              static_cast<unsigned long long>(lf.credited), static_cast<unsigned long long>(lf.timeouts),
+		              static_cast<unsigned long long>(lf.failed), lf.calls != 0 ? static_cast<double>(lf.ns) / 1e3 / static_cast<double>(lf.calls) : 0.0,
+		              static_cast<double>(lf.max_ns) / 1e3, static_cast<unsigned long long>(lf.vmids), static_cast<unsigned long long>(released),
+		              StreamRehead(), StreamSlotRelease(), us_avg(lf.ns_waited, lf.waited), static_cast<double>(lf.max_waited_ns) / 1e3,
+		              us_avg(lf.ns_immediate, lf_immediate), static_cast<double>(lf.max_immediate_ns) / 1e3);
+		Common::Live::Stat(line);
+		// KYTY_NATIVE_GPU_LABEL_WB's effect, for an A/B within one session: the GPU label writes of the window and the
+		// releases a wait of the same buffer took the added write-backs off.
+		std::snprintf(line, sizeof(line),
+		              "[labels] window=%.1fs label_wb=%d writes=%llu wb_off_same_buffer=%llu", secs,
+		              Common::Live::Lookup("KYTY_NATIVE_GPU_LABEL_WB", 2),
+		              static_cast<unsigned long long>(m_lw_labels.exchange(0, std::memory_order_relaxed)),
+		              static_cast<unsigned long long>(m_lw_same.exchange(0, std::memory_order_relaxed)));
+		Common::Live::Stat(line);
+#endif
 	}
 	void StreamFlushLocked(std::vector<uint32_t>& batch) {
+		// FLIP_TRACE=gpu: what was translated is with the GPU once this returns (a CS, or a chunk published to the stream).
+		struct StampOnExit {
+			Shadow* self;
+			~StampOnExit() {
+				if (self->m_trace_gpu) {
+					self->StampSpansSubmittedLocked();
+				}
+			}
+		} stamp_on_exit {this};
+		if (m_trace_gpu) {
+			StampSpansLocked(m_span_flush_from, [](auto& t, double now) { t.flushing = now; });
+		}
 #if KYTY_GEM_BACKING_SUPPORTED
 		if (m_stream == StreamState::Head) {
-			if (m_stream_final || m_disabled || batch.empty()) {
+			// KYTY_HLX_END_AT_BOUNDARY: a gated boundary's piece goes as an ordinary CS, which ends with it.
+			if (m_stream_final || m_disabled || batch.empty() || m_end_at_boundary) {
 				NoteStream('x', 0, batch.size(), m_stream_final ? 1 : 0);
 				m_stream = StreamState::Off; // nothing to stream: an ordinary CS
 				return;
 			}
 			const uint32_t n = ++m_stream_counter;
-			AppendStreamWaitLocked(batch, n);
+			{
+				CpShadowBatch* hcs = CpShadowBatchLocked(0);
+				AppendStreamWaitLocked(batch, n, hcs != nullptr && hcs->EndOn(false));
+			}
 			const uint64_t before = m_last_seq;
-			SubmitBufferLocked(batch, 0);
+			// KYTY_NATIVE_GPU_STREAM_LIVE_FLUSH=2: the updates issued so far reach the VM's VMID now, so the kernel
+			// (amdgpu.bc250_vm_flush=2) need not flush it, nor drain the ring first, when this job starts.
+			(void)StreamLiveFlushLocked(true);
+			// KYTY_NATIVE_GPU_VA_DEFER: the kernel orders this CS after every page-table update issued so far, not the
+			// chunks the chain takes on later.
+			m_stream_head_va = VaDeferredNow();
+            // Capture before the CS ioctl: a concurrent mapping after the sample
+            // causes a conservative chain break instead of being missed.
+            m_stream_head_generation = m_gem->VaChanges();
+			SubmitBufferLocked(batch, 0, true); // it chains on: the job ends where the stream does
 			if (m_disabled || m_last_seq == before) {
 				m_stream = StreamState::Off; // the CS never ran: no CP waits for the trampoline
 				return;
 			}
+			m_stream_heads++;
 			m_stream_head_seq = m_last_seq;
 			NoteStream('H', n, m_last_seq, 0);
+			VaJournal::StreamHead(n, m_last_seq, m_stream_head_generation);
 			m_stream_handles  = m_gem->CreatedHandles().size();
 			m_stream_pending  = n;
 			m_stream          = StreamState::Cont;
+			m_stream_head_t   = NowSecShadow();
+			m_watch_stream_open.store(true, std::memory_order_release);
 			m_stream_chunks++;
 			return;
 		}
+		// KYTY_NATIVE_GPU_VA_DEFER: a buffer the title submitted after a mapping call whose page-table update was left for
+		// later must not ride on the head's CS, which the kernel ordered before that update (GPU page fault, 21:13 run):
+		// the chain ends here and this chunk goes as a CS of its own, which the kernel runs after the update.
+        static const bool renew_on_remap=[] {
+            const char* p=std::getenv("KYTY_NATIVE_GPU_STREAM_VM_RENEW");
+            return p && p[0]=='1';
+        }();
+        const uint64_t generation=m_gem->VaChanges();
+        const bool changed=renew_on_remap && generation!=m_stream_head_generation;
+		const bool deferred = (m_acb_rings ? m_jobs_va_gfx : m_jobs_va_all).load(std::memory_order_acquire) > m_stream_head_va;
+		ReportStreamLocked();
+		// KYTY_NATIVE_GPU_STREAM_LIVE_FLUSH: the kernel makes those updates visible to the head's running job instead, and
+		// the chain goes on (a last chunk too, which used to ride on the head without them).
+		// KYTY_HLX_EARLY_RELEASE (SetGfxInFence): a part appended to the open chain would run without the kernel's wait for
+		// the HLX helper's job; the chain ends and the part goes as a CS, which waits (as for a deferred update).
+		const bool in_fence = m_submitter->GfxInFencePending(SlotTarget(0).ring);
+		if (in_fence) {
+			PublishStreamLocked(m_stream_pending, 0, 0);
+			m_stream       = StreamState::Off;
+			m_cp_stream_on = false;
+			m_stream_breaks++;
+			m_stream_in_fence_breaks++;
+			if (m_stream_in_fence_breaks <= 2 || m_stream_in_fence_breaks % 3000 == 0) {
+				std::fprintf(stderr, "native shadow: stream chain ended at chunk %u for the HLX helper's fence (KYTY_HLX_EARLY_RELEASE, %llu so far)\n",
+				             m_stream_pending, static_cast<unsigned long long>(m_stream_in_fence_breaks));
+			}
+			SubmitBufferLocked(batch, 0);
+			return;
+		}
+		if ((changed || deferred) && !StreamLiveFlushLocked(false) && !m_stream_final) {
+			PublishStreamLocked(m_stream_pending, 0, 0);
+			m_stream       = StreamState::Off;
+			m_cp_stream_on = false;
+			m_stream_breaks++;
+            VaJournal::StreamBreak(m_stream_pending,
+                (changed ? 1u : 0u) | (deferred ? 2u : 0u),
+                m_stream_head_generation, generation);
+            if(changed) {
+                ++m_stream_generation_breaks;
+                if(m_stream_generation_breaks==1 || m_stream_generation_breaks%1000==0)
+                    std::fprintf(stderr,"[stream-vm-renew] count=%llu old=%llu now=%llu\n",
+                        (unsigned long long)m_stream_generation_breaks,
+                        (unsigned long long)m_stream_head_generation,(unsigned long long)generation);
+            }
+			if (m_va_stream_breaks++ < 4 || m_va_stream_breaks % 1000 == 0) {
+				std::fprintf(stderr, "native shadow: stream chain ended at chunk %u for a page-table update the title's mapping left "
+				                     "for later (%llu so far)\n",
+				             m_stream_pending, static_cast<unsigned long long>(m_va_stream_breaks));
+			}
+			if (!ReheadLocked(batch)) {
+				SubmitBufferLocked(batch, 0);
+			}
+			return;
+		}
+		// KYTY_NATIVE_GPU_STREAM_MAX_MS: amdgpu times the head's CS, not the progress inside it, so a legal long stream
+		// (a level load chained chunk after chunk) would be reset as a hang. Past the bound the chain ends here, at a chunk
+		// boundary, as before a blocking slot wait (SetBeforeBlockingWait), and this chunk goes as a CS of its own with
+		// its resume in front (CpShadowBatch::Front); the DCB's later chunks follow as CSs, the next DCB streams again.
+		if (m_stream_max_s > 0.0 && !m_stream_final && NowSecShadow() - m_stream_head_t > m_stream_max_s) {
+			PublishStreamLocked(m_stream_pending, 0, 0);
+			m_stream       = StreamState::Off;
+			m_cp_stream_on = false;
+			m_stream_breaks++;
+			if (m_stream_age_breaks++ < 4) {
+				std::fprintf(stderr, "native shadow: stream head older than %.0f ms (KYTY_NATIVE_GPU_STREAM_MAX_MS): chain ended at chunk %u, "
+				                     "the rest goes as CSs\n",
+				             m_stream_max_s * 1e3, m_stream_pending);
+			}
+			if (!ReheadLocked(batch)) {
+				SubmitBufferLocked(batch, 0);
+			}
+			return;
+		}
 		// A buffer created since the head CS is not in its BO list: end the chain there.
-		const bool end = m_stream_final || m_disabled || m_gem->CreatedHandles().size() != m_stream_handles;
+		const bool handles_changed = m_gem->CreatedHandles().size() != m_stream_handles;
+		const bool end             = m_stream_final || m_disabled || handles_changed || m_end_at_boundary;
 		std::vector<uint32_t> ib;
 		AppendStreamDoneLocked(ib, m_stream_pending); // also in an empty chunk, or PublishStreamLocked would wait for it
+		const size_t done_dw = ib.size();
+		// The previous part turned shadowing off for its wait on this chunk: on again, as the part ended (outside the
+		// fallback's copy below, whose CS starts from scratch with its resume).
+		if (m_stream_wait_off) {
+			ib.insert(ib.end(), kCpShadowWaitOn.begin(), kCpShadowWaitOn.end());
+		}
+		// CP shadowing: a chunk of ours without a preamble at the part's front carries on from the stream, unless
+		// what ended the previous part (another translator's piece) left shadowing off.
+		CpShadowBatch*                  cs    = CpShadowBatchLocked(0);
+		const std::span<const uint32_t> front = cs != nullptr ? cs->Front(true, m_cp_stream_on) : std::span<const uint32_t> {};
+		ib.insert(ib.end(), front.begin(), front.end());
+		const size_t content_from = ib.size();
 		ib.insert(ib.end(), batch.begin(), batch.end());
 		batch.clear();
 		const size_t content = ib.size();
+		const bool   part_on = cs != nullptr && cs->EndOn(m_cp_stream_on);
 		uint32_t     next    = 0;
 		if (!end) {
 			next = m_stream_counter + 1;
-			AppendStreamWaitLocked(ib, next);
+			AppendStreamWaitLocked(ib, next, part_on);
+		} else {
+			EmitCpShadowOff(ib); // the head's job ends with this part
 		}
 		while ((ib.size() & 7u) != 0) {
 			ib.push_back(0xffff1000u);
 		}
-		const uint64_t va = ib.empty() ? 0 : m_submitter->WriteStreamIb(ib, m_stream_head_seq, SlotTarget(0));
+		// The slot of chunk m_stream_pending (its first packet tells the CP's done counter so) comes back once the CP is in
+		// the next one (KYTY_NATIVE_GPU_STREAM_SLOT_RELEASE).
+		m_submitter->SetStreamSlotRelease(StreamSlotRelease() != 0);
+		const uint64_t va = ib.empty() ? 0 : m_submitter->WriteStreamIb(ib, m_stream_head_seq, SlotTarget(0), m_stream_pending);
 		if (!ib.empty() && va == 0) {
 			// No free slot (or too long for one): end the chain and send this part as a CS of its own,
-			// which the ring runs after the head's.
+			// which the ring runs after the head's. CP shadowing's front for a CS is SubmitBufferLocked's.
 			PublishStreamLocked(m_stream_pending, 0, 0);
 			m_stream = StreamState::Off;
-			ib.resize(content);
-			batch = std::move(ib);
+			batch.assign(ib.begin(), ib.begin() + static_cast<std::ptrdiff_t>(done_dw));
+			batch.insert(batch.end(), ib.begin() + static_cast<std::ptrdiff_t>(content_from), ib.begin() + static_cast<std::ptrdiff_t>(content));
 			m_stream_fallbacks++;
+			// KYTY_NATIVE_GPU_STREAM_REHEAD: as that CS's head, the DCB's next chunks stream again (otherwise the caller
+			// submits `batch` as it is).
+			(void)ReheadLocked(batch);
 			return;
 		}
+		// KYTY_NATIVE_GPU_INJECT_HANG=stream: the worker owes the CP this chunk for 3.5 s, once (a CPU-side stall the
+		// watchdog's T1s sees: the CP parked on the stream counter, and the head's CS getting old).
+		if (m_inject == InjectKind::Stream && !m_inject_done && m_frames >= m_inject_dcb) {
+			m_inject_done = true;
+			std::fprintf(stderr, "native inject: stream at dcb %llu: chunk %u published 3.5 s late\n", static_cast<unsigned long long>(m_frames),
+			             m_stream_pending);
+			std::fflush(stderr);
+			struct timespec nap = {3, 500000000};
+			nanosleep(&nap, nullptr);
+		}
 		PublishStreamLocked(m_stream_pending, va, ib.size());
+		BoundariesSubmittedLocked(0, m_stream_head_seq, SlotTarget(0), end); // the head CS's job holds this part
+		if (AuditOn()) { // the head's job goes on, and its waits are the GPU's from now on
+			Audit().StreamPart(m_audit_batch[0], NowSecShadow(), ib.size(), end);
+			m_audit_batch[0] = {};
+		}
 		m_stream_chunks++;
+		if (cs != nullptr) {
+			m_cps_resumes += front.empty() ? 0u : 1u;
+			m_cps_job_ends += end ? 1u : 0u;
+			cs->Reset();
+		}
 		if (end) {
-			m_stream = StreamState::Off;
+			m_stream      = StreamState::Off;
+			m_cp_stream_on = false;
+			m_watch_stream_open.store(false, std::memory_order_release);
+			// A chain ended for a buffer its head did not list: the next chunk heads a new one, which lists it
+			// (KYTY_NATIVE_GPU_STREAM_REHEAD).
+			if (handles_changed && !m_stream_final && !m_disabled) {
+				m_stream_handle_ends++;
+				if (ReheadPossibleLocked()) {
+					m_stream = StreamState::Head;
+					m_stream_reheads++;
+				}
+			}
 		} else {
 			m_stream_counter = next;
 			m_stream_pending = next;
+			m_cp_stream_on   = part_on;
 		}
 #else
 		(void)batch;
 #endif
 	}
 
-	void SubmitBufferLocked(std::vector<uint32_t>& batch, uint32_t slot) {
+	// `chains`: the batch ends with a stream head's wait and chain, so its job ends where the stream does.
+	void SubmitBufferLocked(std::vector<uint32_t>& batch, uint32_t slot, bool chains = false) {
 #if KYTY_GEM_BACKING_SUPPORTED
-		if (batch.empty() || m_disabled || m_submitter == nullptr) {
+		CpShadowBatch* cs = CpShadowBatchLocked(slot);
+		// KYTY_NATIVE_GPU_AUDIT: the batch's pieces become this CS job (none: not the label pipeline's).
+		const AuditBatch audit = slot < kTrackerSlots ? std::exchange(m_audit_batch[slot], AuditBatch {}) : AuditBatch {};
+		if (batch.empty() || m_disabled || m_submitter == nullptr || m_stopping.load(std::memory_order_acquire)) {
 			batch.clear();
+			if (cs != nullptr) {
+				cs->Reset();
+			}
+			BoundariesDroppedLocked(slot);
 			return;
 		}
 		const NativeSubmitter::RingTarget target = SlotTarget(slot);
+		if (cs != nullptr) {
+			// A CS of its own starts with shadowing off and no bases: a chunk of ours without a preamble at its
+			// front (after a stream break) gets its resume.
+			if (const std::span<const uint32_t> front = cs->Front(false, false); !front.empty()) {
+				batch.insert(batch.begin(), front.begin(), front.end());
+				m_cps_resumes++;
+			}
+			if (chains) {
+				m_cp_stream_on = cs->EndOn(false); // where the stream's first part begins
+			}
+			cs->Reset();
+		}
+		// Every gfx job ends with CP register shadowing off, with the feature off too (kCpShadowOff).
+		if (target.ip_type == AMDGPU_HW_IP_GFX && !chains) {
+			EmitCpShadowOff(batch);
+			m_cps_job_ends += cs != nullptr ? 1u : 0u;
+		}
+		// Recorded before the ioctl: the tracker may see the job's points before it returns.
+		const bool audit_job = AuditOn() && audit.pieces != 0 &&
+		                       Audit().JobBegin(slot, audit, chains, NowSecShadow(), batch.size(), m_frames);
 		std::vector<uint32_t>   handles = m_gem->CreatedHandles();
+		// KYTY_NATIVE_GPU_SPAN_DUMP: when the gfx buffers translated so far went to the kernel.
+		if (m_trace_gpu && target.ip_type == AMDGPU_HW_IP_GFX && slot == 0) {
+			const double t = NowSecShadow();
+			for (; m_span_sub_next < m_span_tr_next; m_span_sub_next++) {
+				m_span_cpu[m_span_sub_next % kGpuTimesPairs].second = t;
+			}
+		}
 		NativeSubmitter::Result r       = m_submitter->Submit(batch, handles, m_timeout_sec, target);
 		if (!m_hang_dump.empty() && r.submitted && slot < kTrackerSlots) {
 			// Older submissions on the gfx ring are large and a hang there is caught early; a hung compute
@@ -2895,16 +6912,38 @@ private:
 			r       = m_submitter->Submit(batch, handles, m_timeout_sec, target);
 		}
 		batch.clear();
+		if (m_trace_gpu && r.submitted && target.ip_type == AMDGPU_HW_IP_GFX) {
+			StampSpansSubmittedLocked();
+		}
 		if (!r.submitted) {
-			std::fprintf(stderr, "native shadow: batch submit failed: %s (%zu BOs, ip %u ring %u)\n", std::strerror(-r.err),
+			BoundariesDroppedLocked(slot);
+			if (audit_job) {
+				Audit().JobFailed(slot);
+			}
+			std::fprintf(stderr, "native shadow: batch submit failed: %s (%zu BOs, ip %u ring %u)\n",
+			             r.timed_out ? "a slot's earlier submission did not finish (timeout or reset)" : std::strerror(-r.err),
 			             handles.size(), target.ip_type, target.ring);
-			Disable("submit error");
+			// A slot whose earlier job amdgpu reset, or a context amdgpu cancelled, is a GPU failure, not a refused
+			// submission: the title stops as on a hang (OnGpuFailure). Other errors leave the path as before.
+			if (r.timed_out || r.err == -ECANCELED || r.err == -ENODEV) {
+				// As a ring timeout seen by WaitSlot: what the rings hold goes to the hang dump first.
+				DumpHangLocked();
+				RunHangHook();
+				OnGpuFailureLocked(r.timed_out ? "slot wait" : "submission refused after a reset", r.err);
+			} else {
+				Disable("submit error");
+			}
 			return;
 		}
 		m_cs_ms_total += r.cs_seconds * 1e3;
 		m_last_seq = r.seq;
+		m_gfx_jobs += target.ip_type == AMDGPU_HW_IP_GFX ? 1u : 0u;
 		if (slot < kTrackerSlots) {
 			m_slot_fence[slot] = SlotFence {r.seq, target.ip_type, target.ring};
+		}
+		BoundariesSubmittedLocked(slot, r.seq, target, !chains); // (a stream head goes on past its batch)
+		if (GfxSlot(slot) && target.ip_type == AMDGPU_HW_IP_GFX) {
+			WatchNoteGfxJob(target.ring, r.seq);
 		}
 #else
 		(void)batch;
@@ -3127,7 +7166,12 @@ private:
 		}
 		m_collect_refs = collect;
 		m_translator.SetCollectRefs(collect);
-		m_acb_translator.SetCollectRefs(collect);
+		if (!AcbThreadOn()) {
+			m_acb_translator.SetCollectRefs(collect);
+		}
+		if (m_agr_translator != nullptr) {
+			m_agr_translator->SetCollectRefs(collect);
+		}
 		std::fprintf(stderr, collect ? "native shadow: residency by reference: per-draw references and the CPU-write scan are on\n"
 		                             : "native shadow: residency at map time (PS5): no per-draw references, no CPU-write scan\n");
 #endif
@@ -3150,17 +7194,28 @@ private:
 		if (const uint64_t gen = m_gem->ViewsGeneration(); gen != m_views_generation) {
 			m_view_ranges      = m_gem->ViewRanges();
 			m_views_generation = gen;
-			m_resident_buckets.clear();
+			m_resident_buckets.Clear();
 		}
-		auto backed = [&](uint64_t addr) {
+		// Consecutive addresses mostly fall in the same view: the last range found is asked first, while it is still
+		// the last one starting at or below the address (what the search finds).
+		size_t last_view = m_view_ranges.size();
+		auto   backed    = [&](uint64_t addr) {
+			if (last_view < m_view_ranges.size() && m_view_ranges[last_view].first <= addr && addr < m_view_ranges[last_view].second &&
+			    (last_view + 1 == m_view_ranges.size() || m_view_ranges[last_view + 1].first > addr)) {
+				return true;
+			}
 			auto it = std::upper_bound(m_view_ranges.begin(), m_view_ranges.end(),
 			                           std::make_pair(addr, ~0ull));
-			return it != m_view_ranges.begin() && addr < std::prev(it)->second;
+			if (it != m_view_ranges.begin() && addr < std::prev(it)->second) {
+				last_view = static_cast<size_t>(std::prev(it) - m_view_ranges.begin());
+				return true;
+			}
+			return false;
 		};
 		// `kind` counts which reference made blocks resident (m_promoted_by, logged with the averages).
 		auto promote = [&](uint64_t addr, uint64_t size, int kind) {
 			for (uint64_t b = addr >> kBucketShift; b <= (addr + size - 1) >> kBucketShift; b++) {
-				if (m_resident_buckets.insert(b).second) {
+				if (m_resident_buckets.Insert(b)) {
 					m_promoted_by[kind] += m_gem->PromoteGuestRange(b << kBucketShift, 1ull << kBucketShift);
 				}
 			}
@@ -3246,9 +7301,11 @@ private:
 	// COPY_DATA SRC_SEL 9 (GPU clock, gpu_counter_freq = 100 MHz on BC-250) -> memory, 64 bit.
 	static constexpr uint32_t kItCopyData       = 0x40;
 	static constexpr uint32_t kTimestampOffset  = 512;
-	// KYTY_NATIVE_GPU_FLIP_TRACE: the GPU clock pair rings past the 4 KiB of scratch slots.
+	// KYTY_NATIVE_GPU_FLIP_TRACE: the GPU clock pair rings past the 4 KiB of scratch slots (gfx buffers, gfx waits, ACBs,
+	// ACB waits, what follows the gfx waits).
 	static constexpr uint64_t kGpuTimesOffset = 4096;
 	static constexpr uint32_t kGpuTimesPairs  = 2048;
+	static_assert(kGpuTimesOffset + 5 * 16ull * kGpuTimesPairs <= NativeSubmitter::kScratchSize, "the five rings fit in the scratch area");
 	// Native labels: the 32-bit slot tracker points write and, 8 bytes on, the dword flush-only releases
 	// write (the fences are at 1024 and 1032; with ACB rings each ring's is its slot's last dword). ACB
 	// rings give each ring its own slot, stride 16.
@@ -3323,6 +7380,15 @@ private:
 			std::fprintf(stderr, "native shadow: dumped shadow registers of frame %llu to %s\n",
 			             static_cast<unsigned long long>(frame), path);
 		}
+		// With CP shadowing, S too, against the copy.
+		if (const std::vector<uint32_t> s = ReadCpShadowLocked(); !s.empty()) {
+			std::snprintf(path, sizeof(path), "%s/cpshadow_regs_%llu.txt", (dir != nullptr && dir[0] != '\0') ? dir : ".",
+			              static_cast<unsigned long long>(frame));
+			if (std::FILE* f = std::fopen(path, "w"); f != nullptr) {
+				m_translator.CompareCpShadow(s, f);
+				std::fclose(f);
+			}
+		}
 	}
 
 	// The first native CS pays a large one-off cost while amdgpu validates the userptr ranges and
@@ -3349,10 +7415,136 @@ private:
 		m_agc_start_loaded     = true;
 		const auto     state   = Gen5::AgcStartStateDefaults(ver);
 		const uint32_t skipped = m_translator.LoadStartState(state.context, state.sh, state.uconfig);
+		if (m_agr_translator != nullptr) {
+			m_agr_translator->LoadStartState(state.context, state.sh, state.uconfig);
+		}
 		std::fprintf(stderr,
 		             "native shadow: AgcInit start state, register defaults version %u (title asked for %u): %zu context, %zu SH, "
 		             "%zu UCONFIG (%u UCONFIG left out)\n",
 		             state.version, ver, state.context.size(), state.sh.size(), state.uconfig.size() - skipped, skipped);
+	}
+
+	// KYTY_NATIVE_GPU_CP_SHADOW=record|1 (Pm4Translator::SetCpShadow): turns CP register shadowing on for the DCB
+	// translator (guest graphics queue 0) once all it needs holds, after seeding S with the copy, before any
+	// shadowing job. Tried when native labels come on and before each DCB until it is decided; a reason it can
+	// never hold is logged once and leaves it off. Never for the ACB translator: MEC has no CONTEXT_CONTROL.
+	void ActivateCpShadowLocked() {
+#if KYTY_GEM_BACKING_SUPPORTED
+		if (m_cp_shadow_decided) {
+			return;
+		}
+		const CpShadowMode want = CpShadowWanted();
+		const char*        name = want == CpShadowMode::Record ? "record" : "load";
+		auto               refuse = [&](const char* why) {
+			m_cp_shadow_decided = true;
+			std::fprintf(stderr, "native shadow: CP register shadowing (%s) stays off: %s\n", name, why);
+		};
+		if (want == CpShadowMode::Off) {
+			m_cp_shadow_decided = true;
+			return;
+		}
+		if (!ShadowNativeLabels() || m_submitter == nullptr || !m_submitter->Async()) {
+			return refuse("it needs native labels (KYTY_NATIVE_GPU_PRIMARY, THREAD and LABELS) with the asynchronous submitter");
+		}
+		if (!m_labels) {
+			return; // EnableLabels has not run yet: it tries again
+		}
+		if (!m_acb_rings) {
+			return refuse("it needs ACBs on compute rings (KYTY_NATIVE_GPU_ACB_RINGS), not on the gfx ring");
+		}
+		if (EnvOn("KYTY_NATIVE_GPU_NO_PS5_DEFAULTS") || EnvIs("KYTY_NATIVE_GPU_AGC_DEFAULTS", "v11ctx")) {
+			return refuse("it needs the AgcInit start state (KYTY_NATIVE_GPU_NO_PS5_DEFAULTS / AGC_DEFAULTS=v11ctx)");
+		}
+		if (AmdgpuParam("mcbp") == 1) {
+			return refuse("amdgpu.mcbp=1 preempts gfx IBs: another process would run inside our jobs with shadowing on");
+		}
+		// The start state first (a later AgcInit only delays it), and not inside an open stream.
+		if (!m_agc_start_loaded || m_stream != StreamState::Off) {
+			if (!m_cp_shadow_waiting) {
+				m_cp_shadow_waiting = true;
+				std::fprintf(stderr, "native shadow: CP register shadowing (%s) waits for the AgcInit start state\n", name);
+			}
+			return;
+		}
+		if (m_submitter->MidIbPreemption()) {
+			return refuse("amdgpu preempts gfx IBs (MCBP or SR-IOV): another process would run inside our jobs with shadowing on");
+		}
+		// S from the copy, and P with the context a pop restores, so a pop whose push ran before shadowing (or none)
+		// restores the copy's view rather than zeros.
+		std::vector<uint32_t> image(kCpShadowDwords, 0u);
+		std::vector<uint32_t> save(kCpShadowSaveBytes / 4u, 0u);
+		m_translator.WriteCpShadowImage(image, save);
+		volatile uint32_t* s = m_submitter->CpShadowCpu();
+		const auto fix = CpShadowFixTables(); // the register offsets of the display-DCC fix's tables
+		for (uint64_t i = 0; i < NativeSubmitter::kCpShadowReserve / 4u; i++) {
+			const uint64_t p = i - kCpShadowSaveOffset / 4u;
+			const uint64_t f = i - kCpShadowDccFixOffset / 4u;
+			s[i]             = i < image.size()                                       ? image[i]
+			                   : i >= kCpShadowDccFixOffset / 4u && f < fix.size()    ? fix[f]
+			                   : i >= kCpShadowSaveOffset / 4u && p < save.size()     ? save[p]
+			                                                                          : 0u;
+		}
+		__sync_synchronize();
+		const uint64_t va      = m_submitter->CpShadowVa();
+		const uint32_t classes = CpShadowLoadClasses();
+		const bool     rearm   = EnvOn("KYTY_NATIVE_GPU_CP_SHADOW_REARM");
+		// KYTY_NATIVE_GPU_CP_SHADOW_PUSHPOP=0 keeps libSceAgc's push/pop on the CPU in load mode too;
+		// KYTY_NATIVE_GPU_CP_SHADOW_POP_RANGE=all makes the pop LOAD all of 0x000-0x3FF.
+		const bool pushpop = !EnvIs("KYTY_NATIVE_GPU_CP_SHADOW_PUSHPOP", "0");
+		const bool pop_all = EnvIs("KYTY_NATIVE_GPU_CP_SHADOW_POP_RANGE", "all");
+		SetCpShadowValidation(va);
+		m_translator.SetCpShadow(va, want, classes, rearm);
+		m_translator.SetCpShadowPushPop(pushpop, pop_all);
+		m_cp_shadow         = want;
+		m_cp_shadow_decided = true;
+		m_cp_stream_on      = false;
+		for (const uint32_t slot: {0u, kGfx1Slot}) {
+			const std::vector<uint32_t>& batch = m_acb_rings ? m_ring_batch[slot] : m_batch;
+			if (!batch.empty()) {
+				m_cp_batch[slot == 0 ? 0 : 1].HoldsForeign();
+			}
+		}
+		m_cp_shadow_on.store(true, std::memory_order_release);
+		m_cp_shadow_load.store(want == CpShadowMode::Load, std::memory_order_release);
+		size_t keys = 0;
+		for (uint32_t v: image) {
+			keys += v != 0 ? 1u : 0u;
+		}
+		std::fprintf(stderr,
+		             "native shadow: CP register shadowing on (%s): S at 0x%llx, seeded with %zu non-zero registers of the copy; %s%s%s%s\n",
+		             name, static_cast<unsigned long long>(va), keys,
+		             want == CpShadowMode::Record ? "the copy still restores every register (shadowing off at every job end)"
+		                                          : "restores LOAD from S: ",
+		             want == CpShadowMode::Record ? "" : CpShadowClassNames(classes).c_str(),
+		             m_translator.CpShadowGpuPushPop()
+		                 ? (pop_all ? "; context push/pop on the GPU through S (the pop LOADs all of 0x000-0x3FF)" : "; context push/pop on the GPU through S")
+		                 : "; context push/pop on the CPU",
+		             rearm ? "; CONTEXT_CONTROL again after a title's CLEAR_STATE" : "");
+#endif
+	}
+
+	// The batch state of a gfx ring while CP shadowing is on (ring 0, and the second gfx ring); nullptr otherwise.
+	CpShadowBatch* CpShadowBatchLocked(uint32_t slot) {
+		if (m_cp_shadow == CpShadowMode::Off) {
+			return nullptr;
+		}
+		const uint32_t ring = m_acb_rings ? slot : 0u;
+		return ring == 0 ? &m_cp_batch[0] : ring == kGfx1Slot ? &m_cp_batch[1] : nullptr;
+	}
+
+	// S as the GPU holds it now (CpShadowCheck, dumps).
+	std::vector<uint32_t> ReadCpShadowLocked() const {
+		std::vector<uint32_t> s;
+#if KYTY_GEM_BACKING_SUPPORTED
+		if (m_submitter != nullptr && m_cp_shadow != CpShadowMode::Off) {
+			const volatile uint32_t* src = m_submitter->CpShadowCpu();
+			s.resize(kCpShadowDwords);
+			for (uint32_t i = 0; i < kCpShadowDwords; i++) {
+				s[i] = src[i];
+			}
+		}
+#endif
+		return s;
 	}
 
 	void Init() {
@@ -3372,19 +7564,18 @@ private:
 		}
 		LoadAgcStartState();
 		m_stats = EnvOn("KYTY_NATIVE_GPU_STATS");
+		m_audit = AuditOn();
+		m_translator.SetAudit(m_audit);
+		m_acb_translator.SetAudit(m_audit);
+		m_audit_start = NowSecShadow();
+		if (m_audit) {
+			std::fprintf(stderr, "native audit: on (KYTY_NATIVE_GPU_AUDIT): CPU clocks and counters only, the GPU runs the same packets\n");
+		}
 		m_dump_shaders = EnvOn("KYTY_NATIVE_GPU_DUMP_SHADERS");
 		m_log_unmapped = EnvOn("KYTY_NATIVE_GPU_LOG_UNMAPPED");
 		if (EnvOn("KYTY_NATIVE_GPU_NO_DCC")) {
 			m_translator.SetNoDcc(true);
 			std::fprintf(stderr, "native shadow: render targets without DCC (experiment)\n");
-		}
-		if (PrimaryFeature("KYTY_NATIVE_GPU_NO_CMASK_CLEAR")) {
-			// Only MRT4 by default: ASTRO BOT's CMASK-only fast clear there hangs the CB. Turning it off
-			// everywhere leaves other fast-cleared targets stale (8x8 squares around moving objects).
-			const char*    v     = std::getenv("KYTY_NATIVE_GPU_NO_CMASK_CLEAR_SLOTS");
-			const uint32_t slots = v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 0x10u;
-			m_translator.SetNoCmaskClear(true, slots);
-			std::fprintf(stderr, "native shadow: no CMASK fast clear on targets without DCC in MRT slots 0x%02x\n", slots);
 		}
 		if (const char* mask = std::getenv("KYTY_NATIVE_GPU_TARGET_MASK"); mask != nullptr) {
 			m_translator.SetTargetMask(static_cast<uint32_t>(std::strtoul(mask, nullptr, 0)));
@@ -3431,17 +7622,86 @@ private:
 			m_acb_translator.SetSkippedOpcodes(skip);
 			std::fprintf(stderr, "native shadow: leaving %zu packet type(s) out of the IB: %s\n", skip.size(), ops);
 		}
-		// KYTY_NATIVE_GPU_GDS_SHADERS=1 runs draws with GDS shaders natively, =skip leaves just those
-		// draws out of the IB (the rest of their DCB runs natively); unset leaves whole DCBs to Kyty.
+		// KYTY_NATIVE_GPU_KEEP_REFUSED=1: a packet the GPU cannot run sends its whole buffer to Kyty's command processor.
+		if (const char* keep = std::getenv("KYTY_NATIVE_GPU_KEEP_REFUSED"); keep == nullptr || std::atoi(keep) == 0) {
+			m_translator.SetDropRefused(true);
+			m_acb_translator.SetDropRefused(true);
+		}
+		// KYTY_NATIVE_GPU_FORCE_REFUSE=<op,op> (test only): buffers holding these opcodes are refused as unknown, so the
+		// refused-buffer path (Kyty's command processor) runs on the board without a title that needs it.
+		if (const char* ops = std::getenv("KYTY_NATIVE_GPU_FORCE_REFUSE"); ops != nullptr && ops[0] != '\0') {
+			std::set<uint32_t> refuse;
+			for (const char* p = ops; *p != '\0';) {
+				char*      end = nullptr;
+				const auto v   = std::strtoul(p, &end, 0);
+				if (end == p) {
+					break;
+				}
+				refuse.insert(static_cast<uint32_t>(v) & 0xffu);
+				p = (*end == ',') ? end + 1 : end;
+			}
+			m_translator.SetForcedRefusals(refuse);
+			m_acb_translator.SetForcedRefusals(refuse);
+			std::fprintf(stderr, "native shadow: refusing buffers with %zu packet type(s) (test): %s\n", refuse.size(), ops);
+		}
+		// libSceAgc's packets the board's probes have run (2.11: copydata on gfx and MEC, atomicops, condexec2), as the
+		// PS5 runs them, each with a switch to refuse it again (0: the buffer goes to Kyty's command processor):
+		// KYTY_NATIVE_GPU_COPY_DATA (COPY_DATA on the gfx ring), KYTY_NATIVE_GPU_MEC_COPY_DATA (on MEC),
+		// KYTY_NATIVE_GPU_ATOMIC_OPS (every no-return ATOMIC_MEM op) and KYTY_NATIVE_GPU_COND_EXEC (any COND_EXEC, its
+		// count recomputed). KYTY_NATIVE_GPU_MEM_SEMAPHORE: the stock ME took the whole board down on the first 0x39 (probe
+		// memsem, no kernel line), so by default (translate, or 1) the translator builds it from our barrier, a wait and
+		// ATOMIC_MEM; 0 refuses it, asis passes the title's packet on as written (research only).
+		// KYTY_NATIVE_GPU_MULTI_INST (DRAW_INDEX_MULTI_INST, 0x3A): 1 sends NUM_INSTANCES and the packet with NOT_EOP, the
+		// PS5's register writes (microcode, 2.11); off by default, since probe multiinst saw the stock board run 1 + 9 (N
+		// - 1) instances for N draws instead of N, so it is NUM_INSTANCES and one DRAW_INDEX_2.
+		{
+			auto on = [](const char* name, bool def) {
+				const char* v = std::getenv(name);
+				return v != nullptr && v[0] != '\0' ? v[0] == '1' : def;
+			};
+			const bool copy_data = on("KYTY_NATIVE_GPU_COPY_DATA", true);
+			const bool mec_copy  = on("KYTY_NATIVE_GPU_MEC_COPY_DATA", true);
+			const bool atomics   = on("KYTY_NATIVE_GPU_ATOMIC_OPS", true);
+			using MemSemaphore = Pm4Translator::MemSemaphore;
+			const char*        sem_env   = std::getenv("KYTY_NATIVE_GPU_MEM_SEMAPHORE");
+			const MemSemaphore semaphore = sem_env == nullptr || sem_env[0] == '\0' ? MemSemaphore::Translate
+			                               : std::strcmp(sem_env, "asis") == 0     ? MemSemaphore::AsIs
+			                               : sem_env[0] == '0'                     ? MemSemaphore::Refuse
+			                                                                       : MemSemaphore::Translate;
+			const bool cond_exec  = on("KYTY_NATIVE_GPU_COND_EXEC", true);
+			const bool multi_inst = on("KYTY_NATIVE_GPU_MULTI_INST", false);
+			for (Pm4Translator* t: {&m_translator, &m_acb_translator}) {
+				t->SetCopyData(copy_data, mec_copy);
+				t->SetAtomicOps(atomics);
+				t->SetMemSemaphore(semaphore);
+				t->SetCondExec(cond_exec);
+				t->SetCondState(on("KYTY_NATIVE_GPU_COND_STATE", true));
+				t->SetMultiInst(multi_inst);
+			}
+			SetMemSemaphoreValidation(semaphore == MemSemaphore::AsIs);
+			if (!copy_data || !mec_copy || !atomics || semaphore != MemSemaphore::Translate || !cond_exec || !multi_inst) {
+				std::fprintf(stderr, "native shadow: libSceAgc forms (not the defaults): COPY_DATA gfx %d MEC %d, ATOMIC_MEM ops %d, MEM_SEMAPHORE %s, COND_EXEC %d, DRAW_INDEX_MULTI_INST %d\n",
+				             copy_data, mec_copy, atomics, semaphore == MemSemaphore::AsIs ? "asis" : semaphore == MemSemaphore::Refuse ? "refused" : "translated",
+				             cond_exec, multi_inst);
+			}
+		}
+		// Shaders that use GDS run natively wherever every job has the GDS partition (NativeSubmitter: 48 KiB from base
+		// 0 in every mode, as the PS5 kernel gives a title's VMID), as on the PS5. KYTY_NATIVE_GPU_GDS_SHADERS=0 leaves
+		// whole DCBs with such a shader to Kyty, =skip leaves just those draws out of the IB (the rest of their DCB runs
+		// natively), =1 runs them natively even without a partition.
 		if (const char* g = std::getenv("KYTY_NATIVE_GPU_GDS_SHADERS"); g != nullptr) {
 			m_skip_gds_shaders  = std::strcmp(g, "skip") == 0;
 			m_allow_gds_shaders = !m_skip_gds_shaders && g[0] == '1';
-		} else {
-			m_allow_gds_shaders = EnvOn("KYTY_NATIVE_GPU_PRIMARY"); // primary mode has the GDS partition
+			m_gds_shaders_set   = true;
 		}
 		m_collect_targets = std::getenv("KYTY_NATIVE_GPU_DUMP_FLIPS") != nullptr || EnvOn("KYTY_NATIVE_GPU_CTL");
 		if (EnvOn("KYTY_NATIVE_GPU_CTL")) {
 			StartControlSocket();
+			m_translator.SetDrawLog(true);
+			m_acb_translator.SetDrawLog(true);
+			m_draw_log_frames = true;
+		}
+		if (SubmitTrace::Instance().Logging()) {
 			m_translator.SetDrawLog(true);
 			m_acb_translator.SetDrawLog(true);
 		}
@@ -3490,14 +7750,52 @@ private:
 			if (m_stream == StreamState::Cont) {
 				PublishStreamLocked(m_stream_pending, 0, 0);
 				m_stream = StreamState::Off;
+				if (StreamSliceOn()) {
+					m_cp_stream_on = false; // as at the other chain ends (superkeka#62)
+				}
 				m_stream_breaks++;
+				m_stream_block_breaks++;
+				// KYTY_NATIVE_GPU_STREAM_REHEAD: no CP waits for this chain any more; the DCB's next chunk heads a new one.
+				if (ReheadPossibleLocked()) {
+					m_stream = StreamState::Head;
+					m_stream_reheads++;
+				}
 			}
 		});
+		// The stream's done counter, for giving a streamed chunk's slot back once the CP is past it
+		// (KYTY_NATIVE_GPU_STREAM_SLOT_RELEASE).
+		m_submitter->SetStreamDone(reinterpret_cast<const volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamDoneOffset));
+		// Never keep gfx_0.0.0 parked on a stream trampoline if FlattenIndirectBuffers has to sleep on an
+		// unvalidated REWIND (WaitRewindValid). Only where the inlining runs without m_mutex (RewindReleaseScope):
+		// Submit inlines under it, and EndOpenStream takes it.
+		if (RewindReleaseOn()) {
+			SetBeforeRewindWait([] {
+				if (t_rewind_release) {
+					Shadow::Instance().EndOpenStream();
+				}
+			});
+		}
+		{
+			volatile uint8_t* sc = m_submitter->ScratchCpu();
+			*reinterpret_cast<volatile uint32_t*>(sc + kExitAbortOffset) = 0;
+			*reinterpret_cast<volatile uint32_t*>(sc + kExitRunOffset)   = 1;
+			// The empty IB a stopped job ends in: CP register shadowing off first, whether it is on or not
+			// (kCpShadowOff), since the job's own end is never reached.
+			for (uint32_t i = 0; i < 8; i++) {
+				reinterpret_cast<volatile uint32_t*>(sc + kExitStubOffset)[i] = kCpShadowOff[i];
+			}
+			*reinterpret_cast<volatile uint32_t*>(sc + kInjectOffset) = 0;
+			__sync_synchronize();
+		}
 		InitLodStatsHw();
+		if (EnvOn("KYTY_LOD_DIAG")) std::fprintf(stderr, "[lod-diag] S2 enabled; packet and report counters active\n");
 		InitPs5Regs();
 		InstallStopDrain();
 		m_translator.SetGdsAvailable(m_submitter->HasGds());
 		m_acb_translator.SetGdsAvailable(m_submitter->HasGds());
+		if (!m_gds_shaders_set) {
+			m_allow_gds_shaders = m_submitter->HasGds();
+		}
 		m_acb_translator.SetComputeQueue(true);
 		// Residency only needs the 16 MiB buckets the GPU may touch, unless descriptor tables are
 		// followed or unmapped references logged: those need every reference.
@@ -3511,10 +7809,31 @@ private:
 		if (!EnvIs("KYTY_NATIVE_GPU_WAITS_VERBATIM", "0")) {
 			m_translator.SetWaitsVerbatim(true);
 		}
+		// KYTY_NATIVE_GPU_TYPED_BASE_ELISION=1 (beta fork 08b86013e, on there): leave out the typed SET_BASEs the DCB's
+		// own stream proves redundant. Default off; nothing to leave out with KYTY_NATIVE_GPU_TYPED_BASES=0.
+		if (EnvIs("KYTY_NATIVE_GPU_TYPED_BASE_ELISION", "1")) {
+			m_translator.SetTypedBaseElision(true);
+			std::fprintf(stderr, "native shadow: typed SET_BASEs proven redundant are left out (KYTY_NATIVE_GPU_TYPED_BASE_ELISION)\n");
+		}
 		if (EnvOn("KYTY_NATIVE_GPU_PFP_SYNC_INDIRECT")) {
 			m_translator.SetPfpSyncIndirect(true);
 			m_acb_translator.SetPfpSyncIndirect(true);
 			std::fprintf(stderr, "native shadow: PFP_SYNC_ME before indirect draws and dispatches\n");
+		}
+		// Load mode reloads registers from the shadow only after another client's job, as the PS5 only on a queue switch;
+		// KYTY_NATIVE_GPU_CP_SHADOW_GATED=0 reloads before every job (CLEAR_STATE and every load on).
+		if (!EnvIs("KYTY_NATIVE_GPU_CP_SHADOW_GATED", "0")) {
+			m_translator.SetCpShadowGatedLoads(true);
+		}
+		if (EnvIs("KYTY_NATIVE_GPU_IRQ_AT_RELEASE", "0")) {
+			m_translator.SetInterruptsAtRelease(false);
+			m_acb_translator.SetInterruptsAtRelease(false);
+			std::fprintf(stderr, "native shadow: title interrupts at the next GPU wait or segment end (KYTY_NATIVE_GPU_IRQ_AT_RELEASE=0)\n");
+		}
+		if (EnvIs("KYTY_NATIVE_GPU_CP_DMA_IDLE", "0")) {
+			m_translator.SetCpDmaIdle(false);
+			m_acb_translator.SetCpDmaIdle(false);
+			std::fprintf(stderr, "native shadow: no CP DMA idle wait at job ends (KYTY_NATIVE_GPU_CP_DMA_IDLE=0)\n");
 		}
 		// KYTY_NATIVE_GPU_WRITE_DATA_NATIVE=1|2: WRITE_DATA also runs in the native IB (see SetWriteDataNative).
 		if (const char* v = std::getenv("KYTY_NATIVE_GPU_WRITE_DATA_NATIVE"); v != nullptr && v[0] != '0') {
@@ -3554,11 +7873,6 @@ private:
 				             std::strerror(-r));
 			}
 		}
-		if (EnvOn("KYTY_NATIVE_GPU_ACQUIRE_FULL")) {
-			m_translator.SetAcquireFull(true);
-			m_acb_translator.SetAcquireFull(true);
-			std::fprintf(stderr, "native shadow: every ACQUIRE_MEM is a full cache writeback and invalidate\n");
-		}
 		if (EnvOn("KYTY_NATIVE_GPU_GDS_DMA_SYNC")) {
 			m_translator.SetGdsDmaSync(true);
 			m_acb_translator.SetGdsDmaSync(true);
@@ -3567,7 +7881,7 @@ private:
 		// The LOD statistics banks of every draw and dispatch, for Kyty's GET_LOD_STATS
 		// (KYTY_LOD_STATS_MODE=usage, the default, or =banks; also when KYTY_LOD_STATS_LOG is set).
 		// KYTY_LOD_STATS_SCAN_DWORDS: how much of each first-level table is read.
-		if (LodBankScanOn() && !LodStatsHw::Instance().On()) {
+		if (LodBankScanOn() && !LodStatsHw::Instance().LodReady()) {
 			const char*    v      = std::getenv("KYTY_LOD_STATS_SCAN_DWORDS");
 			const uint32_t dwords = v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 1024u;
 			m_translator.SetLodBankScan(true, dwords);
@@ -3592,6 +7906,11 @@ private:
 			m_translator.SetFenceAddress(m_submitter->ScratchVa() + 1024);
 			m_acb_translator.SetFenceAddress(m_submitter->ScratchVa() + 1032);
 			std::fprintf(stderr, "native shadow: guest waits become GPU barriers\n");
+		}
+		// Video-out buffers presented from plain copies (ShadowAddDisplayCopy).
+		StartDisplayCopiesLocked();
+		if (StaleCheckOn()) {
+			SetStaleCheckReader([](uint64_t va, void* dst, uint64_t bytes) { return Shadow::Instance().ReadGuest(va, dst, bytes); });
 		}
 		// KYTY_NATIVE_GPU_FIND=0xADDR:0xSIZE: log the draws/dispatches whose resources reach that range.
 		if (const char* find = std::getenv("KYTY_NATIVE_GPU_FIND"); find != nullptr) {
@@ -3621,6 +7940,11 @@ private:
 			                                                   : Pm4Translator::DepthDebugMode::None));
 			std::fprintf(stderr, "native shadow: depth experiment %s\n", depth);
 		}
+		// Part A of hang survival (Pm4Translator::SetCpShadowWaitOff): GPU waits with CP shadowing off in load mode;
+		// KYTY_NATIVE_GPU_SHADOW_WAIT_OFF=0 leaves them as before, =all wraps them in record mode as well.
+		m_translator.SetCpShadowWaitOff(!EnvIs("KYTY_NATIVE_GPU_SHADOW_WAIT_OFF", "0"), EnvIs("KYTY_NATIVE_GPU_SHADOW_WAIT_OFF", "all"));
+		ParseInject();
+		InitWatch();
 		m_enabled = true;
 		m_active.store(true, std::memory_order_release);
 		std::fprintf(stderr, "native shadow: enabled (gfx-ring shadow submission, %.1f s timeout)\n",
@@ -3647,11 +7971,14 @@ private:
 		             reason, static_cast<unsigned long long>(m_completed),
 		             m_completed > 0 ? m_gpu_ms_total / static_cast<double>(m_completed) : 0.0,
 		             m_dot2c_sites, m_shaders_scanned);
+		if (m_audit) {
+			PrintAudit("disabled", true, true);
+		}
 	}
 
 	void DetectShaders(const std::vector<uint64_t>& addrs) {
 		for (uint64_t va: addrs) {
-			if (va == 0 || !m_seen_shaders.insert(va).second) {
+			if (va == 0 || !m_seen_shaders.Insert(va)) {
 				continue;
 			}
 			// Guest VA == host VA in Kyty, so the ISA is readable through the pointer.
@@ -3660,6 +7987,25 @@ private:
 			m_shaders_scanned++;
 			m_dot2c_sites += scan.sites;
 			m_dot_ops += scan.dot_ops;
+			// KYTY_NATIVE_GPU_SHADER_SCAN (default 1, report only): what in this shader the BC-250 may run
+			// differently than the PS5 (opcodes outside gfx1013, hwregs, messages, traps), once per code hash,
+			// following branches past the first s_endpgm. It reads only and changes nothing: the GDS policy and
+			// the logs above keep CountDot2c's sweep. Where PatchDot2c would go when a title has v_dot2c sites:
+			// AgcCreateShader (copy, patch, redirect PGM_LO/HI to a shader arena next to the IB BO); nothing does
+			// yet, as 9,996 shaders of six titles hold none. Past CountDot2c's sweep, only pages mapped for
+			// the GPU are read.
+			{
+				std::function<bool(uint64_t)> readable;
+#if KYTY_GEM_BACKING_SUPPORTED
+				if (GemBacking* gem = m_gem; gem != nullptr) {
+					readable = [gem](uint64_t addr) { return gem->IsGpuMapped(addr); };
+				}
+#endif
+				ShaderScanDetect(va, scan.dwords, readable);
+			}
+			if (m_audit) {
+				AuditShaderLocked(va, scan);
+			}
 			if (m_shaders_scanned % 500u == 0) {
 				std::fprintf(stderr, "native shadow: %u shaders scanned so far: %u v_dot2c_f32_f16 sites, %u other dot ops\n",
 				             m_shaders_scanned, m_dot2c_sites, m_dot_ops);
@@ -3710,6 +8056,350 @@ private:
 		}
 	}
 
+	// KYTY_NATIVE_GPU_AUDIT: a translated buffer's sync packets and refusals (Pm4Translator::SetAudit), by queue kind (0
+	// DCBs of guest queue 0, 1 ACBs, 2 the AGR queue's DCBs).
+	void AuditTranslatedLocked(int k, uint64_t frame, const Pm4TranslateResult& result, const std::string& flat_why) {
+		m_audit_buffers[k][result.ok ? 0 : 1]++;
+		if (result.ok) {
+			m_audit_cp_dma_idle[k] += result.stats.cp_dma_idle;
+			m_audit_pfp_syncs[k] += result.stats.pfp_syncs_emitted;
+			m_audit_eos_nodata[k] += result.stats.eos_nodata_fixed;
+		}
+		m_audit_sync[k][result.ok ? 0 : 1].Add(result.sync);
+		for (const Pm4Refusal& f: result.refusals) {
+			// An INDIRECT_BUFFER or REWIND left in the buffer: FlattenIndirectBuffers says why.
+			AuditRefusalLocked(k, frame, f, f.op == 0x3fu || f.op == 0x59u ? flat_why : std::string(), false);
+		}
+	}
+	// Submit's own refusals after a translation. `at`: the translated IB from the offending packet (the packet check), or
+	// a GDS shader's address.
+	void AuditShadowRefusalLocked(int k, uint64_t frame, RefuseWhy why, uint32_t op, uint32_t dw, std::span<const uint32_t> at) {
+		if (!m_audit || t_audit_retry) {
+			return;
+		}
+		Pm4Refusal f;
+		f.op    = op;
+		f.why   = why;
+		f.count = 1;
+		f.dw    = dw;
+		f.last  = dw;
+		f.nd    = static_cast<uint32_t>(std::min(at.size(), f.d.size()));
+		std::copy_n(at.begin(), f.nd, f.d.begin());
+		AuditRefusalLocked(k, frame, f, std::string(), true);
+	}
+	void AuditRefusalLocked(int k, uint64_t frame, const Pm4Refusal& f, const std::string& why, bool translated) {
+		const auto key = std::make_tuple(k, static_cast<uint8_t>(f.why), f.op);
+		auto       it  = m_audit_refusals.find(key);
+		if (it == m_audit_refusals.end()) {
+			if (m_audit_refusals.size() >= 128) {
+				m_audit_refusals_more++;
+				return;
+			}
+			it = m_audit_refusals.emplace(key, AuditRefusal {}).first;
+		}
+		AuditRefusal& a = it->second;
+		a.buffers++;
+		a.packets += f.count;
+		if (a.ex_n < a.ex.size()) {
+			a.ex[a.ex_n]    = f;
+			a.ex_at[a.ex_n] = {frame, g_audit_flip.load(std::memory_order_relaxed)};
+			a.ex_n++;
+		}
+		if (a.why.empty() && !why.empty()) {
+			a.why = why;
+		}
+		a.translated = a.translated || translated;
+	}
+	// A shader scanned for the first time (DetectShaders): its hwreg reads and writes, its dot instructions.
+	void AuditShaderLocked(uint64_t va, const Dot2cScan& scan) {
+		for (size_t id = 0; id < scan.getreg.size(); id++) {
+			m_audit_getreg[id][0] += scan.getreg[id];
+			m_audit_getreg[id][1] += scan.getreg[id] != 0 ? 1u : 0u;
+			m_audit_setreg[id][0] += scan.setreg[id];
+			m_audit_setreg[id][1] += scan.setreg[id] != 0 ? 1u : 0u;
+		}
+		for (size_t i = 0; i < scan.dot_by_op.size(); i++) {
+			m_audit_dot[i][0] += scan.dot_by_op[i];
+			m_audit_dot[i][1] += scan.dot_by_op[i] != 0 ? 1u : 0u;
+		}
+		if (scan.getreg[4] + scan.getreg[23] + scan.getreg[24] != 0) {
+			if (m_audit_hwid_shaders < m_audit_hwid_va.size()) {
+				m_audit_hwid_va[m_audit_hwid_shaders] = va;
+			}
+			m_audit_hwid_shaders++;
+		}
+		for (uint32_t i = 0; i < scan.hwid_simm_n; i++) {
+			const auto end = m_audit_hwid_fields.begin() + m_audit_hwid_fields_n;
+			const auto it  = std::find_if(m_audit_hwid_fields.begin(), end, [&](const auto& e) { return e.first == scan.hwid_simm[i]; });
+			if (it != end) {
+				it->second++;
+			} else if (m_audit_hwid_fields_n < m_audit_hwid_fields.size()) {
+				*end = {scan.hwid_simm[i], 1};
+				m_audit_hwid_fields_n++;
+			}
+		}
+	}
+	// "i:n" (or "name:n") for each non-zero count, "none" without any.
+	template <typename A>
+	static std::string AuditCounts(const A& a, const char* const* names = nullptr, bool hex = false) {
+		std::string s;
+		char        buf[64];
+		for (size_t i = 0; i < a.size(); i++) {
+			if (a[i] == 0) {
+				continue;
+			}
+			const auto n = static_cast<unsigned long long>(a[i]);
+			if (names != nullptr) {
+				std::snprintf(buf, sizeof(buf), "%s%s:%llu", s.empty() ? "" : " ", names[i], n);
+			} else {
+				std::snprintf(buf, sizeof(buf), hex ? "%s0x%zx:%llu" : "%s%zu:%llu", s.empty() ? "" : " ", i, n);
+			}
+			s += buf;
+		}
+		return s.empty() ? "none" : s;
+	}
+	// The report. With `locked` (m_mutex held) the translators' part (sync packets, refusals, shaders) first, then the
+	// label pipeline's (its own atomics and lock): its outcomes, CS jobs and GPU waits; `final` adds what the rings had not
+	// got past.
+	void PrintAudit(const char* why, bool final, bool locked) {
+		std::fprintf(stderr, "native audit: report (%s) after %.0f s, flip %llu\n", why, NowSecShadow() - m_audit_start,
+		             static_cast<unsigned long long>(g_audit_flip.load(std::memory_order_relaxed)));
+		if (locked) {
+			PrintAuditSyncLocked();
+			PrintAuditRefusalsLocked();
+			PrintAuditShadersLocked();
+		}
+		auto to_kyty = [](int k, int r) { return static_cast<unsigned long long>(g_audit_to_kyty[k][r].load(std::memory_order_relaxed)); };
+		std::fprintf(stderr,
+		             "native audit: buffers Kyty's command processor runs whole: dcb %llu refused / %llu with nothing to run, acb %llu / %llu, "
+		             "agr %llu / %llu; DCBs cut short by a refused chunk %llu (%llu dwords dropped)\n",
+		             to_kyty(0, 0), to_kyty(0, 1), to_kyty(1, 0), to_kyty(1, 1), to_kyty(2, 0), to_kyty(2, 1),
+		             static_cast<unsigned long long>(g_audit_chunk_dropped.load(std::memory_order_relaxed)),
+		             static_cast<unsigned long long>(g_audit_chunk_dropped_dw.load(std::memory_order_relaxed)));
+		PipelineAudit::SlotNames names {};
+		for (uint32_t s = 0; s < kTrackerSlots; s++) {
+			char* const  n   = names[s].data();
+			const size_t len = names[s].size();
+			if (GfxSlot(s)) {
+				std::snprintf(n, len, "gfx ring %u", s == 0 ? 0u : 1u);
+				continue;
+			}
+#if KYTY_GEM_BACKING_SUPPORTED
+			if (m_submitter != nullptr && m_submitter->OnKfdQueue(s - 1)) {
+				const uint32_t g = m_kfd_guest_queue[s - 1].load();
+				if (g == 0 || g == kSharedKfdQueue) {
+					std::snprintf(n, len, "KFD queue %u%s", s - 1, g == 0 ? "" : " (shared)");
+				} else {
+					std::snprintf(n, len, "KFD queue %u (guest 0x%x)", s - 1, g - 1u);
+				}
+				continue;
+			}
+#endif
+			std::snprintf(n, len, "compute ring %u", s - 1);
+		}
+		Audit().Print(final, names);
+	}
+	void PrintAuditSyncLocked() const {
+		static const char* const kKind[3]        = {"dcb", "acb", "agr"};
+		static const char* const kWaitEngine[4]  = {"me", "pfp", "2", "3"};
+		static const char* const kWriteEngine[4] = {"me", "pfp", "ce", "3"};
+		static const char* const kReleaseGcr[13] = {"GLM_WB",   "GLM_INV", "GLV_INV", "GL1_INV", "GL2_US", "GL2_RANGE0", "GL2_RANGE1",
+		                                            "GL2_DISCARD", "GL2_INV", "GL2_WB", "SEQ0",    "SEQ1",   "bit24"};
+		static const char* const kAcquireGcr[19] = {"GLI_INV0", "GLI_INV1", "GL1_RANGE0", "GL1_RANGE1", "GLM_WB", "GLM_INV", "GLK_WB",
+		                                            "GLK_INV",  "GLV_INV",  "GL1_INV",    "GL2_US",     "GL2_RANGE0", "GL2_RANGE1",
+		                                            "GL2_DISCARD", "GL2_INV", "GL2_WB",   "SEQ0",       "SEQ1",   "RANGE_IS_PA"};
+		auto n = [](uint64_t v) { return static_cast<unsigned long long>(v); };
+		std::fprintf(stderr,
+		             "native audit: buffers translated (refused by the translator): dcb %llu (%llu), acb %llu (%llu), agr %llu (%llu); the "
+		             "packet check and GDS shaders refuse after it, those count as translated\n",
+		             n(m_audit_buffers[0][0]), n(m_audit_buffers[0][1]), n(m_audit_buffers[1][0]), n(m_audit_buffers[1][1]),
+		             n(m_audit_buffers[2][0]), n(m_audit_buffers[2][1]));
+		std::fprintf(stderr,
+		             "native audit: added syncs (dcb/acb/agr): CP DMA idle waits at job ends %llu/%llu/%llu, PFP_SYNC_ME %llu/%llu/%llu, "
+		             "data-less CS_DONE/PS_DONE given a store on gfx %llu/%llu/%llu\n",
+		             n(m_audit_cp_dma_idle[0]), n(m_audit_cp_dma_idle[1]), n(m_audit_cp_dma_idle[2]), n(m_audit_pfp_syncs[0]),
+		             n(m_audit_pfp_syncs[1]), n(m_audit_pfp_syncs[2]), n(m_audit_eos_nodata[0]), n(m_audit_eos_nodata[1]),
+		             n(m_audit_eos_nodata[2]));
+		// Kyty's old marker NOPs (header bits 7:2 set) by marker value; 0 with libSceAgc's own packets.
+		std::string marker_nops;
+		for (int k = 0; k < 3; k++) {
+			uint64_t total = 0;
+			for (int r = 0; r < 2; r++) {
+				for (uint64_t c: m_audit_sync[k][r].marker_nops) {
+					total += c;
+				}
+			}
+			marker_nops += std::string(k == 0 ? "" : ", ") + kKind[k] + " " + std::to_string(total);
+			if (total != 0) {
+				marker_nops += " (" + AuditCounts(m_audit_sync[k][0].marker_nops, nullptr, true) + "; refused " +
+				               AuditCounts(m_audit_sync[k][1].marker_nops, nullptr, true) + ")";
+			}
+		}
+		std::fprintf(stderr, "native audit: marker NOPs (header bits 7:2 set; expected 0): %s\n", marker_nops.c_str());
+		for (int k = 0; k < 3; k++) {
+			for (int r = 0; r < 2; r++) {
+				const SyncAuditT<uint64_t>& s  = m_audit_sync[k][r];
+				const char* const           in = r == 0 ? "" : " in refused buffers";
+				for (int wide = 0; wide < 2; wide++) {
+					const auto f = static_cast<size_t>(wide != 0 ? AuditSync::Wait64 : AuditSync::Wait);
+					if (s.packets[f] != 0) {
+						std::fprintf(stderr,
+						             "native audit: sync %s%s WAIT_REG_MEM%s %llu: CACHE_POLICY %s; ENGINE %s; FUNCTION %s; MEM_SPACE %s; "
+						             "OPERATION %s; odd bits in %llu (0x%08x); policy not given to the GPU %llu\n",
+						             kKind[k], in, wide != 0 ? "_64" : "", n(s.packets[f]), AuditCounts(s.policy[f]).c_str(),
+						             AuditCounts(s.engine[f], kWaitEngine).c_str(), AuditCounts(s.wait_function[wide]).c_str(),
+						             AuditCounts(s.wait_mem_space[wide]).c_str(), AuditCounts(s.wait_operation[wide]).c_str(), n(s.odd[f]),
+						             s.odd_bits[f], n(s.policy_lost[f]));
+					}
+				}
+				for (int marker = 0; marker < 2; marker++) {
+					const auto f = static_cast<size_t>(marker != 0 ? AuditSync::ReleaseMarker : AuditSync::Release);
+					if (s.packets[f] != 0) {
+						std::fprintf(stderr,
+						             "native audit: sync %s%s RELEASE_MEM (%s) %llu: CACHE_POLICY %s; EVENT_TYPE %s; GCR %s; DST_SEL %s; INT_SEL "
+						             "%s; DATA_SEL %s; odd bits in %llu (event 0x%08x, select 0x%08x); policy not given to the GPU %llu "
+						             "(approximately)\n",
+						             kKind[k], in, marker != 0 ? "Kyty's NOP marker" : "libSceAgc's 0x49", n(s.packets[f]),
+						             AuditCounts(s.policy[f]).c_str(), AuditCounts(s.release_event[marker], nullptr, true).c_str(),
+						             AuditCounts(s.release_gcr[marker], kReleaseGcr).c_str(), AuditCounts(s.release_dst_sel[marker]).c_str(),
+						             AuditCounts(s.release_int_sel[marker]).c_str(), AuditCounts(s.release_data_sel[marker]).c_str(), n(s.odd[f]),
+						             s.odd_bits[f], s.release_select_odd[marker], n(s.policy_lost[f]));
+					}
+				}
+				const auto wd = static_cast<size_t>(AuditSync::WriteData);
+				if (s.packets[wd] + s.write_markers != 0) {
+					std::fprintf(stderr,
+					             "native audit: sync %s%s WRITE_DATA %llu, and %llu debug-marker strings: CACHE_POLICY %s; ENGINE %s; DST_SEL %s; "
+					             "WR_CONFIRM %llu; odd bits in %llu (0x%08x)\n",
+					             kKind[k], in, n(s.packets[wd]), n(s.write_markers), AuditCounts(s.policy[wd]).c_str(),
+					             AuditCounts(s.engine[wd], kWriteEngine).c_str(), AuditCounts(s.write_dst_sel).c_str(), n(s.write_confirm),
+					             n(s.odd[wd]), s.odd_bits[wd]);
+				}
+				const auto ac = static_cast<size_t>(AuditSync::Acquire);
+				if (s.packets[ac] != 0) {
+					std::fprintf(stderr, "native audit: sync %s%s ACQUIRE_MEM %llu: ENGINE %s; GCR %s; odd bits in %llu (GCR_CNTL 0x%08x)\n",
+					             kKind[k], in, n(s.packets[ac]), AuditCounts(s.engine[ac]).c_str(),
+					             AuditCounts(s.acquire_gcr, kAcquireGcr).c_str(), n(s.odd[ac]), s.odd_bits[ac]);
+				}
+			}
+		}
+	}
+	void PrintAuditRefusalsLocked() const {
+		static const char* const kKind[3] = {"dcb", "acb", "agr"};
+		size_t                   lines    = 0;
+		for (const auto& [key, a]: m_audit_refusals) {
+			if (lines++ == 24) {
+				std::fprintf(stderr, "native audit: refused: %zu more kinds\n", m_audit_refusals.size() - 24);
+				break;
+			}
+			const auto [k, why_index, op] = key;
+			const auto why                = static_cast<RefuseWhy>(why_index);
+			const bool shader             = why == RefuseWhy::GdsShader || why == RefuseWhy::GdsShaderLearn;
+			char       op_text[16] = "-";
+			if (op == 0x100u) {
+				std::snprintf(op_text, sizeof(op_text), "none");
+			} else if (!shader) {
+				std::snprintf(op_text, sizeof(op_text), "0x%02x", op);
+			}
+			std::string ex;
+			for (uint32_t i = 0; i < a.ex_n; i++) {
+				const Pm4Refusal& f = a.ex[i];
+				char              buf[160];
+				int               len = std::snprintf(buf, sizeof(buf), "%s submit %llu flip %llu", i == 0 ? "" : ";",
+				                                      static_cast<unsigned long long>(a.ex_at[i].first),
+				                                      static_cast<unsigned long long>(a.ex_at[i].second));
+				if (shader && f.nd >= 2) {
+					len += std::snprintf(buf + len, sizeof(buf) - len, " shader 0x%llx",
+					                     static_cast<unsigned long long>(f.d[0] | (static_cast<uint64_t>(f.d[1]) << 32u)));
+				} else if (f.nd != 0) {
+					len += std::snprintf(buf + len, sizeof(buf) - len, " dw %u:", f.dw);
+					for (uint32_t d = 0; d < f.nd; d++) {
+						len += std::snprintf(buf + len, sizeof(buf) - len, " %08x", f.d[d]);
+					}
+				}
+				ex += buf;
+			}
+			std::fprintf(stderr, "native audit: refused %s op %s (%s): %llu buffers, %llu packets%s%s%s; e.g.%s\n", kKind[k], op_text,
+			             RefuseWhyName(why), static_cast<unsigned long long>(a.buffers), static_cast<unsigned long long>(a.packets),
+			             a.translated ? ", after the translation (the dwords are the IB's)" : "", a.why.empty() ? "" : ", not inlined: ",
+			             a.why.c_str(), ex.empty() ? " none" : ex.c_str());
+		}
+		if (m_audit_refusals_more != 0) {
+			std::fprintf(stderr, "native audit: refused: %llu more buffers of kinds not kept\n",
+			             static_cast<unsigned long long>(m_audit_refusals_more));
+		}
+	}
+	void PrintAuditShadersLocked() const {
+		static const char* const kDot[9] = {"v_dot2c_f32_f16", "v_dot4c_i32_i8", "v_dot2_f32_f16", "v_dot2_i32_i16", "v_dot2_u32_u16",
+		                                    "v_dot4_i32_i8",   "v_dot4_u32_u8",  "v_dot8_i32_i4",  "v_dot8_u32_u4"};
+		// gfx10's hwreg ids.
+		auto hwreg = [](size_t id) -> const char* {
+			switch (id) {
+				case 1: return "MODE";
+				case 2: return "STATUS";
+				case 3: return "TRAPSTS";
+				case 4: return "HW_ID";
+				case 5: return "GPR_ALLOC";
+				case 6: return "LDS_ALLOC";
+				case 7: return "IB_STS";
+				case 15: return "SH_MEM_BASES";
+				case 16: return "TBA_LO";
+				case 17: return "TBA_HI";
+				case 18: return "TMA_LO";
+				case 19: return "TMA_HI";
+				case 20: return "FLAT_SCR_LO";
+				case 21: return "FLAT_SCR_HI";
+				case 22: return "XNACK_MASK";
+				case 23: return "HW_ID1";
+				case 24: return "HW_ID2";
+				case 25: return "POPS_PACKER";
+				case 29: return "SHADER_CYCLES";
+				default: return "hwreg";
+			}
+		};
+		auto regs = [&](const std::array<std::array<uint64_t, 2>, 64>& a) {
+			std::string s;
+			for (size_t id = 0; id < a.size(); id++) {
+				if (a[id][0] != 0) {
+					char buf[64];
+					std::snprintf(buf, sizeof(buf), "%s%s(%zu) %llu/%llu", s.empty() ? "" : " ", hwreg(id), id,
+					              static_cast<unsigned long long>(a[id][0]), static_cast<unsigned long long>(a[id][1]));
+					s += buf;
+				}
+			}
+			return s.empty() ? std::string("none") : s;
+		};
+		std::string va;
+		for (size_t i = 0; i < std::min<uint64_t>(m_audit_hwid_shaders, m_audit_hwid_va.size()); i++) {
+			char buf[32];
+			std::snprintf(buf, sizeof(buf), "%s0x%llx", i == 0 ? "e.g. " : " ", static_cast<unsigned long long>(m_audit_hwid_va[i]));
+			va += buf;
+		}
+		std::string fields;
+		for (uint32_t i = 0; i < m_audit_hwid_fields_n; i++) {
+			char buf[32];
+			std::snprintf(buf, sizeof(buf), "%s0x%04x:%llu", i == 0 ? "" : " ", m_audit_hwid_fields[i].first,
+			              static_cast<unsigned long long>(m_audit_hwid_fields[i].second));
+			fields += buf;
+		}
+		std::string dots;
+		for (size_t i = 0; i < m_audit_dot.size(); i++) {
+			if (m_audit_dot[i][0] != 0) {
+				char buf[64];
+				std::snprintf(buf, sizeof(buf), "%s%s %llu/%llu", dots.empty() ? "" : ", ", kDot[i],
+				              static_cast<unsigned long long>(m_audit_dot[i][0]), static_cast<unsigned long long>(m_audit_dot[i][1]));
+				dots += buf;
+			}
+		}
+		std::fprintf(stderr,
+		             "native audit: shaders: %u scanned (each address once), %llu read HW_ID, HW_ID1 or HW_ID2%s%s%s; s_getreg "
+		             "(instructions/shaders): %s; s_setreg: %s\n",
+		             m_shaders_scanned, static_cast<unsigned long long>(m_audit_hwid_shaders), va.empty() ? "" : " (", va.c_str(),
+		             va.empty() ? "" : ")", regs(m_audit_getreg).c_str(), regs(m_audit_setreg).c_str());
+		std::fprintf(stderr, "native audit: shaders: HW_ID fields read (SIMM16:shaders) %s; dot instructions (instructions/shaders): %s\n",
+		             fields.empty() ? "none" : fields.c_str(), dots.empty() ? "none" : dots.c_str());
+	}
+
 	std::mutex    m_mutex;
 	bool          m_initialized = false;
 	bool          m_agc_start_loaded = false; // LoadAgcStartState ran
@@ -3717,6 +8407,14 @@ private:
 	bool          m_disabled    = false;
 	Pm4Translator m_translator;
 	Pm4Translator m_acb_translator; // async compute buffers (KYTY_NATIVE_GPU_ACB)
+	// With an ACB thread (UseAcbThread) that translator is its own. The next four are set before it starts or are its alone.
+	LabelOracle*          m_acb_oracle       = nullptr;
+	bool                  m_acb_collect_refs = true;
+	uint64_t              m_acb_lod_reports  = 0; // m_lod_reports when it last looked
+	bool                  m_acb_kfd_inject   = false;
+	std::atomic<uint64_t> m_lod_reports {0}; // LOD reports made, for the ACB thread to start a new window
+	LodBankScan           m_acb_lod_left;    // what it has handed over since the last report (m_mutex)
+	std::unique_ptr<Pm4Translator> m_agr_translator; // the AGR queue's DCBs (kGuestAgrQueue; CreateAgrTranslatorLocked)
 	AcbMode       m_acb_mode = AcbMode::Off;
 	uint64_t      m_acbs           = 0;
 	uint64_t      m_acbs_completed = 0;
@@ -3730,6 +8428,7 @@ private:
 	bool          m_pipelined        = false;
 	bool          m_labels           = false;
 	int           m_validate         = 1;
+	std::vector<uint32_t> m_flat_scratch; // Submit's flattened copy, kept for its capacity (under m_mutex)
 	uint32_t      m_validate_refused = 0;
 	uint64_t      m_labels_stats[8] = {}; // GPU labels, tracker labels, interrupts, native/cut/barrier waits, CPU timestamps, GPU timestamps
 	uint64_t      m_labels_mark[8]  = {}; // m_labels_stats at the previous flip report (per-flip deltas)
@@ -3748,7 +8447,18 @@ private:
 	uint64_t    m_stream_chunks     = 0;
 	uint64_t    m_stream_fallbacks  = 0;
 	double      m_stream_wait_s     = 0.0;    // spent waiting for the CP to free a trampoline
-	uint64_t    m_stream_breaks     = 0;      // chains ended because a submission had to wait for a slot
+	uint64_t    m_stream_breaks     = 0;      // chains ended early, every reason (the per-flip line's "ended for a slot wait")
+	// ReportStreamLocked's counts: chain heads, CSs on the gfx ring, chains ended by a submission that had to wait for a
+	// slot (SetBeforeBlockingWait), by a buffer the head did not list, for an idle GPU (WaitIdle, EndOpenStream); new heads
+	// after an early end (KYTY_NATIVE_GPU_STREAM_REHEAD); chains kept going by a live VM flush and the ones it could not
+	// (KYTY_NATIVE_GPU_STREAM_LIVE_FLUSH), the flushes before a new head and their failures; GemBacking::VaIssued at the
+	// last good flush; and the report's own clock and marks.
+	uint64_t    m_stream_heads = 0, m_gfx_jobs = 0, m_stream_block_breaks = 0, m_stream_handle_ends = 0, m_stream_idle_breaks = 0;
+	uint64_t    m_stream_reheads = 0, m_stream_live_continues = 0, m_stream_live_fails = 0, m_stream_preheads = 0;
+	uint64_t    m_stream_prehead_fails = 0, m_live_flush_issued = 0;
+	static constexpr size_t kStreamReportValues = 14;
+	uint64_t    m_stream_report_mark[kStreamReportValues] {};
+	double      m_stream_report_t = 0.0;
 	struct StreamEvent {
 		double   t    = 0.0;
 		char     what = 0;
@@ -3758,11 +8468,323 @@ private:
 	};
 	std::array<StreamEvent, 64> m_stream_journal {};
 	size_t                      m_stream_journal_at = 0;
+	// CP register shadowing (ActivateCpShadowLocked): the mode it runs in, the batch state of the two gfx rings, and
+	// whether shadowing is on where the open stream's next part begins.
+	CpShadowMode          m_cp_shadow         = CpShadowMode::Off;
+	std::atomic<bool>     m_cp_shadow_on {false};
+	std::atomic<bool>     m_cp_shadow_load {false}; // m_cp_shadow is Load (stream slices need its gated preamble)
+	bool                  m_cp_shadow_decided = false;
+	bool                  m_cp_shadow_waiting = false;
+	bool                  m_cp_foreign_logged = false;
+	CpShadowBatch         m_cp_batch[2];
+	bool                  m_cp_stream_on      = false;
+	bool                  m_stream_wait_off   = false; // the last stream wait went with shadowing off (AppendStreamWaitLocked)
+	// Its flip stats (sums since the last report, the resumes and guards as running totals with their marks), and the
+	// checker's last result.
+	uint64_t              m_cps_preambles = 0, m_cps_load_dw = 0, m_cps_load_regs = 0, m_cps_anchors = 0, m_cps_sets = 0;
+	uint64_t              m_cps_job_ends = 0, m_cps_resumes = 0, m_cps_resumes_mark = 0, m_cps_guards_mark = 0;
+	uint64_t              m_cps_pushes = 0, m_cps_pops = 0, m_cps_dcc_gpu = 0, m_cps_dcc_back = 0;
+	uint64_t              m_cps_wait_wraps = 0; // Pm4TranslateStats::cp_shadow_wait_wraps
+	uint64_t              m_context_ops = 0, m_context_checks = 0; // Pm4TranslateStats::context_ops / context_checks
+	uint64_t              m_cond_state_ranges = 0, m_cond_state_regs = 0, m_cond_state_unloadable = 0; // SetCondState, per flip
+	uint64_t              m_cond_state_total = 0;
+	// KYTY_NATIVE_GPU_VA_DEFER: the latest deferred page-table point (GemBacking::VaDeferredPoint) when the guest submitted
+	// a buffer translated so far, of all queues and of the gfx ring's; the stream head's when its CS went in.
+	std::atomic<uint64_t> m_jobs_va_all {0}, m_jobs_va_gfx {0};
+	uint64_t              m_stream_head_va    = 0;
+    uint64_t m_stream_head_generation=0, m_stream_generation_breaks=0;
+	uint64_t              m_va_stream_breaks  = 0;
+	uint32_t              m_cond_state_told  = 0;
+	uint64_t              m_cp_checks     = 0;
+	uint32_t              m_cp_check_busy = 0;
+	std::atomic<double>   m_cp_check_t {0.0};
+	std::string           m_cp_check_path;
+	Pm4Translator::CpShadowCheck m_cp_check_last;
+#if KYTY_GEM_BACKING_SUPPORTED
+	// The freeze bench (FreezeRoundEnd).
+	enum class FreezeState { Idle, Armed, Capturing };
+	void FreezeRetryLocked(const char* why) {
+		m_submitter->SetReplayCapture(nullptr);
+		if (++m_freeze_tries >= 40) {
+			std::fprintf(stderr, "native freeze: given up after %u frames (the last: %s)\n", m_freeze_tries, why);
+			m_freeze_state = FreezeState::Idle;
+			m_freeze_on.store(false, std::memory_order_relaxed);
+			return;
+		}
+		m_freeze_state = FreezeState::Armed;
+	}
+	// RELEASE_MEM, end of pipe, 32 bits of data to memory and no interrupt, with the label write-backs, or as a full
+	// flush (the barrier's form).
+	static void FreezeStore(std::vector<uint32_t>& ib, uint64_t addr, uint32_t value, bool compute, bool flush) {
+		ib.push_back((3u << 30u) | (6u << 16u) | (0x49u << 8u) | (compute ? 2u : 0u));
+		ib.push_back(flush ? 0x14u | (5u << 8u) | (1u << 12u) | (1u << 13u) | (1u << 14u) | (1u << 15u) | (1u << 20u) | (1u << 21u)
+		                   : 0x28u | (5u << 8u) | (1u << 12u) | (1u << 21u));
+		ib.push_back(1u << 29u);
+		ib.push_back(static_cast<uint32_t>(addr));
+		ib.push_back(static_cast<uint32_t>(addr >> 32u));
+		ib.push_back(value);
+		ib.push_back(0u);
+		ib.push_back(0u);
+	}
+	void FreezeRunLocked() {
+		NativeSubmitter::ReplayFrame& f = m_freeze_frame;
+		const double                  span_ms = (NowSecShadow() - m_freeze_t0) * 1e3;
+		// A frame the helper can run: it starts with a CS, and its stream parts are numbered one after another.
+		bool     ok    = !f.cs.empty() && !f.events.empty() && f.events.front().cs >= 0 && m_stream == StreamState::Off;
+		uint32_t tramp = 0, last_n = 0;
+		for (const auto& e: f.events) {
+			if (e.cs < 0) {
+				ok     = ok && (tramp == 0 || e.n == last_n + 1u);
+				last_n = e.n;
+				tramp++;
+			}
+		}
+		if (!ok) {
+			FreezeRetryLocked("a frame that does not start at a job of its own");
+			return;
+		}
+		NativeSubmitter::ReplayRun run;
+		std::vector<uint64_t>      words; // each 32-bit word of the labels a pass puts back, in the jobs' order
+		run.frame        = &f;
+		run.passes       = m_freeze_passes;
+		run.paced        = m_freeze_paced;
+		run.ready        = m_freeze_ready;
+		run.flag_offset  = kStreamFlagOffset;
+		run.done_offset  = kStreamDoneOffset;
+		run.tramp_offset = kStreamTrampOffset;
+		run.tramps       = kStreamTramps;
+		if (m_freeze_labels && !m_freeze_resets.empty()) {
+			// Before each pass: what each label held before its first wait. If a pass does not end: what the frame's last
+			// write left there (or anything its wait takes), stored from a compute ring so that the gfx ring's wait sees it.
+			std::vector<uint32_t> reset, rescue;
+			for (const WaitCond& w: m_freeze_resets) {
+				const bool last = &w == &m_freeze_resets.back();
+				FreezeStore(reset, w.addr, static_cast<uint32_t>(w.seen), false, last && !w.wide);
+				words.push_back(w.addr);
+				if (w.wide) {
+					FreezeStore(reset, w.addr + 4u, static_cast<uint32_t>(w.seen >> 32u), false, last);
+					words.push_back(w.addr + 4u);
+				}
+				const auto     it  = m_freeze_written.find(w.addr);
+				const bool     own = it != m_freeze_written.end() && it->second.known && it->second.wide == w.wide;
+				const uint64_t end = own ? it->second.value : SatisfyingValue(w, w.seen);
+				FreezeStore(rescue, w.addr, static_cast<uint32_t>(end), true, last && !w.wide);
+				if (w.wide) {
+					FreezeStore(rescue, w.addr + 4u, static_cast<uint32_t>(end >> 32u), true, last);
+				}
+			}
+			EmitCpShadowOff(reset); // as every gfx job ends
+			while ((reset.size() & 7u) != 0) {
+				reset.push_back(0xffff1000u);
+			}
+			NativeSubmitter::RingTarget compute;
+			compute.ip_type = AMDGPU_HW_IP_COMPUTE;
+			run.reset       = m_submitter->WriteReplayIb(reset, f, SlotTarget(0));
+			run.rescue      = m_submitter->WriteReplayIb(rescue, f, compute);
+			run.restore     = m_submitter->WriteReplayIb(reset, f, SlotTarget(0)); // the helper fills in the values
+			run.words       = words.data();
+			run.word_count  = static_cast<uint32_t>(words.size());
+			if (run.reset.ib_bytes == 0 || run.rescue.ib_bytes == 0 || run.restore.ib_bytes == 0) {
+				FreezeRetryLocked("no free IB slot for the label jobs");
+				return;
+			}
+		}
+		std::fprintf(stderr,
+		             "native freeze: a frame of %zu jobs and %u stream parts (%.0f kdw, %zu IB slots, %u trampolines) submitted over %.1f ms; "
+		             "%zu GPU waits, %u not met when translated; %zu labels put back before a pass%s, %u left as they are (no gfx writer in the frame)\n",
+		             f.cs.size(), f.parts, static_cast<double>(f.dwords) / 1e3, f.slots.size(), tramp, span_ms, m_freeze_waits.size(),
+		             m_freeze_unmet, m_freeze_resets.size(), m_freeze_labels ? "" : " (not put back: nolabels)", m_freeze_left);
+		std::fflush(stderr);
+		const double t0  = NowSecShadow();
+		const bool   ran = m_submitter->RunReplay(run);
+		const double stopped_ms = (NowSecShadow() - t0) * 1e3;
+		static const char* const kWhy[] = {"done",
+		                                   "an IB slot of the frame was reused before the title stood still",
+		                                   "the title's own jobs did not end",
+		                                   "the job that puts the labels back failed",
+		                                   "a job of the frame was refused",
+		                                   "a pass did not end",
+		                                   "no helper process"};
+		const int32_t status = run.status;
+		const int32_t err = run.err;
+		std::fprintf(stderr, "native freeze: %s%s%s: %u of %u passes, the title stopped for %.0f ms (its own jobs ended %.1f ms in)%s%s\n",
+		             kWhy[status >= 0 && status <= 6 ? status : 0], err != 0 ? ", " : "", err < 0 ? std::strerror(-err) : (err > 0 ? "timed out" : ""),
+		             static_cast<uint32_t>(run.done), run.passes + run.paced + run.ready, stopped_ms, static_cast<double>(run.title_ns) / 1e6,
+		             run.rescued ? "; A PASS DID NOT END BY ITSELF: values the labels' waits take were stored from a compute ring" : "",
+		             run.restore_err != 0 ? "; THE LABELS WERE NOT PUT BACK as the title's run left them" : "");
+		const uint32_t done = run.done;
+		const uint32_t fast = std::min(done, run.passes);
+		if (fast != 0) {
+			std::string         line;
+			std::vector<double> ms;
+			double              submit = 0.0, labels = 0.0;
+			for (uint32_t i = 0; i < fast; i++) {
+				char one[32];
+				std::snprintf(one, sizeof(one), " %.2f", static_cast<double>(run.pass_ns[i]) / 1e6);
+				line += one;
+				ms.push_back(static_cast<double>(run.pass_ns[i]) / 1e6);
+				submit += static_cast<double>(run.submit_ns[i]) / 1e6;
+				labels += static_cast<double>(run.reset_ns[i]) / 1e6;
+			}
+			std::sort(ms.begin(), ms.end());
+			std::fprintf(stderr, "native freeze: passes, ms:%s\n", line.c_str());
+			std::fprintf(stderr,
+			             "native freeze: a pass takes %.2f ms (median; %.2f to %.2f), of which the submissions go out in %.2f ms; "
+			             "the labels' job before it %.2f ms; frame taken at %.3f s (flips.csv t_s)\n",
+			             ms[ms.size() / 2], ms.front(), ms.back(), submit / fast, labels / fast, t0);
+		}
+		// The same frame fed as the title fed it, then fed as the title's buffers came: when each submission went out
+		// (or could have), and what a pass takes then.
+		auto group = [&](uint32_t from, uint32_t to, bool ready) {
+			if (to <= from) {
+				return;
+			}
+			ready = ready && f.events.front().avail_ns != 0; // not known: the helper ran them at the title's pace
+			std::string    line;
+			const uint64_t first = ready ? f.events.front().avail_ns : f.events.front().t_ns;
+			uint64_t       lead  = 0;
+			for (const auto& e: f.events) {
+				const uint64_t at = ready ? e.avail_ns : e.t_ns;
+				lead              = at > first && at - first > lead ? at - first : lead;
+				char one[32];
+				if (e.cs >= 0) {
+					std::snprintf(one, sizeof(one), " [%.1f]", static_cast<double>(lead) / 1e6);
+				} else {
+					std::snprintf(one, sizeof(one), " %.1f", static_cast<double>(lead) / 1e6);
+				}
+				line += one;
+			}
+			std::fprintf(stderr, "native freeze: %s, each submission in ms after the first ([a job], a stream part):%s\n",
+			             ready ? "as the title's buffers came (submitted, or the REWIND before them valid)" : "the title's own run", line.c_str());
+			line.clear();
+			std::vector<double> ms;
+			double              submit = 0.0;
+			for (uint32_t i = from; i < to; i++) {
+				char one[32];
+				std::snprintf(one, sizeof(one), " %.2f", static_cast<double>(run.pass_ns[i]) / 1e6);
+				line += one;
+				ms.push_back(static_cast<double>(run.pass_ns[i]) / 1e6);
+				submit += static_cast<double>(run.submit_ns[i]) / 1e6;
+			}
+			std::sort(ms.begin(), ms.end());
+			const char* what = ready ? "fed as the title's buffers came" : "at the title's pace";
+			std::fprintf(stderr, "native freeze: passes %s, ms:%s\n", what, line.c_str());
+			std::fprintf(stderr, "native freeze: a pass %s takes %.2f ms (median; %.2f to %.2f), the last submission going out %.2f ms in\n", what,
+			             ms[ms.size() / 2], ms.front(), ms.back(), submit / (to - from));
+		};
+		group(fast, std::min(done, run.passes + run.paced), false);
+		group(run.passes + run.paced, done, true);
+		std::fflush(stderr);
+		m_freeze_state = FreezeState::Idle;
+		m_freeze_on.store(false, std::memory_order_relaxed);
+		if (!ran) {
+			return;
+		}
+		if (status == NativeSubmitter::kReplayStuck) {
+			// The gfx ring holds the frame's jobs again, parked: their waits are what a stop has to release.
+			{
+				std::lock_guard<std::mutex> l(m_exit_mutex);
+				m_exit_waits.push_back(ExitWaits {0, static_cast<uint64_t>(TrackerValue(0) + 0x10000000u), m_freeze_waits});
+			}
+			OnGpuFailureLocked("frame replay", 0);
+		} else if (status == NativeSubmitter::kReplaySlotsReused || status == NativeSubmitter::kReplayTitleBusy) {
+			m_freeze_on.store(true, std::memory_order_relaxed);
+			FreezeRetryLocked(kWhy[status]);
+		}
+	}
+	FreezeState                              m_freeze_state  = FreezeState::Idle;
+	uint32_t                                 m_freeze_passes = 0;
+	bool                                     m_freeze_labels = true;
+	uint32_t                                 m_freeze_paced  = 0; // more passes, fed at the title's pace
+	uint32_t                                 m_freeze_ready  = 0; // and more, fed as the title's buffers came
+	uint32_t                                 m_freeze_tries  = 0;
+	uint32_t                                 m_freeze_rounds = 0;
+	uint32_t                                 m_freeze_unmet  = 0;
+	uint32_t                                 m_freeze_left   = 0;
+	double                                   m_freeze_t0     = 0.0;
+	NativeSubmitter::ReplayFrame             m_freeze_frame;
+	std::vector<WaitCond>                    m_freeze_resets; // the first unmet wait on each label a pass puts back
+	std::unordered_set<uint64_t>             m_freeze_reset_addrs;
+	std::unordered_map<uint64_t, LabelWrite> m_freeze_written; // the frame's GPU label writes so far
+	std::vector<WaitCond>                    m_freeze_waits;
+#endif
+	std::atomic<bool> m_freeze_on {false}; // the freeze bench is armed or capturing
 	// The stream counter and its trampolines, in the scratch page past the samples and tracker slots.
 	static constexpr uint32_t kStreamFlagOffset  = 2048;
 	static constexpr uint32_t kStreamDoneOffset  = 2052; // the last chunk the CP has entered
 	static constexpr uint32_t kStreamTrampOffset = 2112;
 	static constexpr uint32_t kStreamTramps      = 60;
+	// Exit guards (Pm4Translator::SetExitGuard): the gfx ring's abort word (0 while the title runs), the
+	// compute rings' run word (1), and the empty IB a gfx guard chains to, past the trampolines.
+	static constexpr uint32_t kExitAbortOffset = 2056;
+	static constexpr uint32_t kExitRunOffset   = 2060;
+	static constexpr uint32_t kExitStubOffset  = 4064;
+	static constexpr uint32_t kStopFlushOffset = 4032; // the stop's GL2 invalidate, between the trampolines and the stub
+	// KYTY_NATIVE_GPU_INJECT_HANG's wait word (Pm4Translator::SetInjectWait), between the run word and the trampolines:
+	// 0 from Init on, written by nobody but a stop's release of the injected wait.
+	static constexpr uint32_t kInjectOffset = 2064;
+	// KYTY_NATIVE_GPU_INJECT_HANG=fault|spin's shader, past the GPU clock pairs (4096 + 2048 x 16), 256-byte aligned.
+	static constexpr uint32_t kInjectCodeOffset = 65536;
+	// The guest waits each emitted segment gives the GPU, until the GPU has passed the segment's end
+	// point (StopGpu releases those of the segments it has not).
+	struct ExitWaits {
+		uint32_t              slot    = 0;
+		uint64_t              end_seq = 0;
+		std::vector<WaitCond> waits;
+	};
+	std::mutex            m_exit_mutex;
+	std::deque<ExitWaits> m_exit_waits;
+	std::mutex            m_stop_mutex;
+	bool                  m_stopped = false;
+	std::atomic<bool>     m_stopping {false}; // nothing more is submitted, whoever holds m_mutex
+	bool                  m_stop_idle = false; // what the stop found (a second caller gets it)
+	// A stop ends a stream's chain without m_mutex (EndStreamForStop); this keeps the worker's publishing out meanwhile.
+	std::atomic_flag      m_stream_pub = ATOMIC_FLAG_INIT;
+	// Hang survival (WatchLoop, OnGpuFailureLocked, StopAndExit).
+	// Off: no thread (KYTY_NATIVE_GPU_ON_HANG=disable, or synchronous submission). Reset: KYTY_NATIVE_GPU_WATCH=0, only
+	// amdgpu's reset of our job is acted on (part C: the title stops and exits instead of lingering), no stall or fault
+	// is. Log: stalls and faults logged ("would stop"), a reset acted on. On: everything acted on.
+	enum class WatchMode { Off, Reset, Log, On };
+	struct WatchJob {
+		uint64_t seq      = 0;
+		double   t_submit = 0.0; // ms, NowSecShadow's clock
+	};
+	// A gfx ring's jobs in submission order: pushed with m_mutex held, popped by the watchdog once signalled.
+	struct WatchRing {
+		static constexpr uint32_t kSize = 1024;
+		std::array<WatchJob, kSize> jobs {};
+		std::atomic<uint32_t>       head {0};
+		std::atomic<uint32_t>       tail {0};
+		double                      last_signal = 0.0; // the watchdog's: when it saw the last popped one signalled (ms)
+	};
+	WatchRing             m_watch_rings[2];
+	std::atomic<bool>     m_watch_on {false};
+	std::atomic<uint64_t> m_watch_q_full {0};
+	WatchMode             m_watch_mode       = WatchMode::Off;
+	WatchConfig           m_watch_cfg;
+	double                m_watch_poll_ms    = 20.0;
+	double                m_watch_l1_ms      = 300.0;
+	bool                  m_watch_fault_exit = true;
+	bool                  m_watch_sqkill     = false;
+	bool                  m_watch_hook       = false;
+	int                   m_watch_exit_code  = 70;
+	bool                  m_on_hang_exit     = true;
+	std::atomic<bool>     m_failure_taken {false}; // the watchdog or the submit side is ending the title
+	std::atomic<double>   m_watch_last_progress_ms {0.0};
+	std::atomic<uint32_t> m_watch_fault_status {0};
+	LodStatsHw            m_watch_hw; // the watchdog's own helper connection (ownership check, L2, L3)
+	uint32_t              m_watch_pasid = 0;
+	std::string           m_title_id;
+	// KYTY_NATIVE_GPU_STREAM_MAX_MS: a stream head's CS older than this ends its chain at the next chunk.
+	double                m_stream_max_s      = 0.0;
+	double                m_stream_head_t     = 0.0;
+	uint64_t              m_stream_age_breaks = 0;
+	std::atomic<bool>     m_watch_stream_open {false}; // a stream's chain is open (the CP may park on its counter)
+	// KYTY_NATIVE_GPU_INJECT_HANG (ParseInject).
+	InjectKind            m_inject       = InjectKind::None;
+	uint64_t              m_inject_dcb   = 900;
+	std::atomic<bool>     m_inject_armed {false};
+	bool                  m_inject_done  = false; // the stream kind's delay has happened
 	// Per-ring batches and the last fence on each (KYTY_NATIVE_GPU_ACB_RINGS). Slot 0 is gfx.
 	struct SlotFence {
 		uint64_t seq     = 0;
@@ -3786,6 +8808,45 @@ private:
 	std::atomic<uint64_t> m_irq_gpu {0};          // title interrupts the translator left to the GPU
 	std::atomic<uint64_t> m_irq_logged {0};       // and those the EOP log delivered
 	std::atomic<uint64_t> m_irq_stray {0};        // log entries from a ring with no guest queue here
+	// The title interrupts delivered, by path (0 EOP log from a KFD queue, 1 EOP log from the gfx ring, 2 the tracker) and
+	// guest queue (0-15): count, last context id and when (ms), for the hang dump's irq.txt. Relaxed: a few stores each.
+	static constexpr uint32_t kIrqPaths = 3, kIrqQueues = 16;
+	std::array<std::atomic<uint64_t>, kIrqPaths * kIrqQueues> m_irq_count {};
+	std::array<std::atomic<uint32_t>, kIrqPaths * kIrqQueues> m_irq_last_ctx {};
+	std::array<std::atomic<double>, kIrqPaths * kIrqQueues>   m_irq_last_ms {};
+	std::vector<uint64_t> m_hang_unmet; // the labels the hang dump listed in unmet_labels.txt (read again after the hook)
+public:
+	void NoteIrq(uint32_t path, int queue, uint32_t ctx) {
+		const uint32_t i = path * kIrqQueues + (static_cast<uint32_t>(queue) & (kIrqQueues - 1u));
+		m_irq_count[i].fetch_add(1, std::memory_order_relaxed);
+		m_irq_last_ctx[i].store(ctx, std::memory_order_relaxed);
+		m_irq_last_ms[i].store(NowSecShadow() * 1e3, std::memory_order_relaxed);
+	}
+
+private:
+	// The CPU's view of 4 bytes at a guest address. Through a pipe: write() takes the bytes with copy_from_user, which
+	// reads a GEM mapping too and fails with EFAULT on a hole, where process_vm_readv refuses such mappings.
+	static bool ReadWordCpu(uint64_t addr, uint32_t* out) {
+		static int pipe_fds[2] = {-1, -1};
+		if (pipe_fds[0] < 0 && ::pipe(pipe_fds) != 0) {
+			pipe_fds[0] = pipe_fds[1] = -1;
+		}
+		return pipe_fds[1] >= 0 && ::write(pipe_fds[1], reinterpret_cast<void*>(addr), 4) == 4 && ::read(pipe_fds[0], out, 4) == 4;
+	}
+	// The labels the hang dump listed, read again (after the hang hook), appended to kfd_waits.txt.
+	void RereadUnmetLabels(const char* when) {
+		if (m_hang_dump.empty() || m_hang_unmet.empty()) {
+			return;
+		}
+		if (std::FILE* f = std::fopen((m_hang_dump + "/kfd_waits.txt").c_str(), "a"); f != nullptr) {
+			for (const uint64_t addr: m_hang_unmet) {
+				uint32_t   now = 0;
+				const bool ok  = ReadWordCpu(addr, &now);
+				std::fprintf(f, "%s: 0x%llx CPU reads %s0x%x\n", when, static_cast<unsigned long long>(addr), ok ? "" : "?", now);
+			}
+			std::fclose(f);
+		}
+	}
 	// KFD queue index -> its guest compute queue + 1 (0: none yet, kSharedKfdQueue: more than one).
 	std::array<std::atomic<uint32_t>, 32> m_kfd_guest_queue {};
 	static constexpr uint32_t             kSharedKfdQueue = 0xffffffffu;
@@ -3801,9 +8862,16 @@ private:
 	uint32_t              m_ps5_regs     = 0; // kPs5* bits
 	uint32_t              m_ps5_pasid    = 0;
 	uint32_t              m_ps5_gfx_vmid = 0; // the gfx VMID the per-VMID settings are on now
+	bool                  m_ps5_vmid_fixed  = false; // m_ps5_gfx_vmid is reserved for this VM (InitPs5Regs)
+	bool                  m_ps5_gfx_align_by_kernel = false; // align: amdgpu keeps DWORD on the reserved gfx VMID
+	uint32_t              m_ps5_fixed_checks = 0;
+	std::atomic<uint32_t> m_fixed_gfx_vmid {0}; // the reserved gfx VMID for the watchdog; 0 = ask op 13
 	LabelOracle*          m_label_oracle = nullptr;
 	std::vector<uint32_t> m_ring_batch[kTrackerSlots];
 	SlotFence             m_slot_fence[kTrackerSlots];
+	std::vector<uint64_t> m_boundary_ids[kTrackerSlots]; // NoteBoundary (KYTY_HLX_EARLY_START), at most kBoundaryIds each
+	bool                  m_end_at_boundary        = false; // NoteBoundary's end_chain (KYTY_HLX_END_AT_BOUNDARY)
+	uint64_t              m_stream_in_fence_breaks = 0;     // chains ended for SetGfxInFence (KYTY_HLX_EARLY_RELEASE)
 	struct DeferredAcb {
 		std::vector<uint32_t>                       ib;
 		std::vector<Pm4TranslateResult::UnmetWait> needs;      // waits no submitted DCB satisfies yet
@@ -3816,15 +8884,39 @@ private:
 	uint64_t                 m_acb_resolved   = 0;
 	uint64_t                 m_acb_unresolved = 0;
 	std::atomic<bool> m_active {false};
+	std::atomic<bool> m_started {false}; // Init has run (m_initialized, readable without m_mutex): NotGivenUp
 	unsigned long m_waits_logged     = 0;
 	std::set<uint64_t> m_flipped; // display buffers already made resident
+	// AddDisplayCopy: the video-out buffers presented from plain copies. Slot i's two descriptors are at
+	// DisplayCopyVa() + kDisplayCopyTables + 64 * i, after the pass's code.
+	struct DisplayCopySlot {
+		std::atomic<uint32_t> seq {0};          // odd while the fields below are being written
+		NativeDisplaySurface  surface {};
+		bool                  installed = false; // its descriptors are in place
+		std::atomic<uint64_t> source {0};        // the registered buffer; 0 while the slot is free
+		std::atomic<uint64_t> plain {0};
+		std::atomic<uint64_t> label {0};         // the buffer's flip label: one registration of a buffer, of several
+		std::atomic<bool>     warned {false};
+		std::atomic<bool>     said {false};
+		std::atomic<bool>     resident {false}; // the plain buffer has been made resident for a job of the copy's own
+		// How the title draws the buffer with DCC (Pm4Translator::DisplayCopy): the metadata's address, and the source
+		// descriptor's dwords 6 (low) and 7.
+		std::atomic<uint64_t> dcc {0};
+		std::atomic<uint64_t> dcc67 {0};
+	};
+	static constexpr uint32_t                      kDisplayCopySlots  = 32;
+	static constexpr uint32_t                      kDisplayCopyTables = 256;
+	std::array<DisplayCopySlot, kDisplayCopySlots> m_display_copies;
+	bool                                           m_display_copy_code = false; // the pass's code is in place
+	std::array<std::atomic<uint64_t>, 256>         m_flip_sources {};           // NoteFlipContext
+	std::array<std::atomic<uint32_t>, 256>         m_flip_copied {};            // NoteDisplayCopies: the flips with a pass
+	std::mutex                                     m_display_copy_mutex;        // CopyDisplayNow, one job at a time
 	double        m_busy_s      = 0.0;
 	double        m_wait_lock_s = 0.0;
 	double        m_present_s   = 0.0;
 	std::atomic<double> m_gpu_busy_s {0.0};
-	// GpuWritable's last answer (translation runs under m_mutex).
-	mutable uint64_t m_writable_gen = ~0ull, m_writable_lo = 0, m_writable_hi = 0;
-	mutable bool     m_writable     = false;
+	// GpuWritable's last answer for what is translated under m_mutex.
+	mutable WritableCache m_writable;
 	// KYTY_NATIVE_GPU_FLIP_TRACE=1: never-reset totals FlipTrace takes per-flip differences of.
 	double                  m_trace_busy_s = 0.0;
 	std::atomic<double>     m_trace_last_dcb {0.0};  // when the pipeline took the title's last DCB (FlipTrace)
@@ -3871,11 +8963,18 @@ private:
 	bool          m_collect_targets = false;           // flip dumps compare render targets too
 	bool          m_collect_refs    = true;            // the translators collect per-draw references (SyncCollectRefs)
 	std::map<uint64_t, RenderTargetInfo> m_frame_targets; // color targets bound since the last flip dump
+	bool                                 m_draw_log_frames = false; // KYTY_NATIVE_GPU_CTL keeps them for the flip dump
 	std::vector<FrameDraw>               m_frame_draws;   // KYTY_NATIVE_GPU_CTL: draws since the last flip
+	struct FlipDraws {
+		uint32_t               ctx = 0;
+		std::vector<FrameDraw> draws;
+	};
+	std::array<FlipDraws, 256> m_flip_draws; // KYTY_NATIVE_GPU_CTL: the draws of each pending flip (TakeFlipDraws)
 	uint32_t                             m_frame_buffers = 0;
-	uint64_t      m_frames         = 0;
+	std::atomic<uint64_t> m_frames {0}; // the ACB thread reads it for the hang tests
 	uint64_t      m_completed      = 0;
 	uint32_t      m_refused        = 0;
+	uint32_t      m_refused_dumped = 0;
 	uint64_t      m_flattened      = 0; // buffers FlattenIndirectBuffers inlined
 	uint64_t                m_verbatim_dw   = 0; // Pm4TranslateStats::verbatim_dw over the flips being summed
 	uint64_t                m_total_dw      = 0;
@@ -3883,7 +8982,42 @@ private:
 	uint64_t                m_labels_native = 0; // Pm4TranslateStats::labels_native and write_data_dw, same flips
 	uint64_t                m_write_data_dw = 0;
 	uint64_t                m_label_wb_stripped = 0; // Pm4TranslateStats::label_wb_stripped, same flips
+	uint64_t                m_label_wb_late     = 0; // Pm4TranslateStats::label_wb_late, same flips
+	// labels_native and label_wb_stripped for live.log's [labels] line (ReportStreamLocked, every 10 s).
+	std::atomic<uint64_t> m_lw_labels {0}, m_lw_same {0};
 	uint64_t                m_bench_count   = 0; // KYTY_NATIVE_GPU_TRANSLATE_BENCH
+	// KYTY_NATIVE_GPU_AUDIT (AuditOn), summed since the start: the translators' audit by queue kind (0 DCBs of guest
+	// queue 0, 1 ACBs, 2 the AGR queue's DCBs), what refused buffers (by kind, RefuseWhy and opcode, the first two of
+	// each), the shaders' hwregs and dot instructions (DetectShaders), and each ring's batch as a CS job to be.
+	struct AuditRefusal {
+		uint64_t                                     buffers = 0;
+		uint64_t                                     packets = 0;
+		uint32_t                                     ex_n    = 0;
+		std::array<Pm4Refusal, 2>                    ex {};
+		std::array<std::pair<uint64_t, uint64_t>, 2> ex_at {};          // (Submit index, flip)
+		std::string                                  why;               // FlattenIndirectBuffers' reason (0x3f, 0x59)
+		bool                                         translated = false; // refused after the translation: IB dwords
+	};
+	bool                                                       m_audit         = false;
+	double                                                     m_audit_start   = 0.0;
+	double                                                     m_audit_print_s = 0.0; // the last report from Submit
+	uint32_t                                                   m_audit_reports = 0;   // flip reports so far
+	SyncAuditT<uint64_t>                                       m_audit_sync[3][2] {}; // [kind][translated, refused]
+	uint64_t                                                   m_audit_buffers[3][2] {};
+	uint64_t                                                   m_audit_cp_dma_idle[3] {}; // translated buffers' Pm4TranslateStats sums
+	uint64_t                                                   m_audit_pfp_syncs[3] {};
+	uint64_t                                                   m_audit_eos_nodata[3] {};
+	std::map<std::tuple<int, uint8_t, uint32_t>, AuditRefusal> m_audit_refusals;
+	uint64_t                                                   m_audit_refusals_more = 0;
+	std::array<std::array<uint64_t, 2>, 64>                    m_audit_getreg {}; // by hwreg id: instructions, shaders
+	std::array<std::array<uint64_t, 2>, 64>                    m_audit_setreg {};
+	std::array<std::array<uint64_t, 2>, 9>                     m_audit_dot {};    // Dot2cScan::dot_by_op
+	uint64_t                                                   m_audit_hwid_shaders = 0; // reading HW_ID, HW_ID1 or HW_ID2
+	std::array<uint64_t, 4>                                    m_audit_hwid_va {};      // the first of them
+	std::array<std::pair<uint16_t, uint64_t>, 16>              m_audit_hwid_fields {};  // their SIMM16s, by shaders
+	uint32_t                                                   m_audit_hwid_fields_n = 0;
+	AuditBatch                                                 m_audit_batch[kTrackerSlots];
+	static_assert(PipelineAudit::kSlots == kTrackerSlots, "the audit keeps one record per tracker slot");
 	// KYTY_NATIVE_GPU_FLIP_TRACE=gpu (NoteLabelWriters).
 	struct LabelWriter {
 		double t   = 0;
@@ -3892,9 +9026,23 @@ private:
 	bool                                      m_trace_gpu = false;
 	std::unordered_map<uint64_t, LabelWriter> m_label_writer;
 	std::vector<double>                       m_wait_dcb_time;
+	// Per gfx GPU clock pair (FLIP_TRACE=gpu): the guest's submission, the worker taking it, the translation done, the CS
+	// ioctl done; FlipTrace splits the gfx ring's idle time between buffers by which of these came last.
+	struct SpanTimes { double guest = 0, picked = 0, translated = 0, appended = 0, flushing = 0, submitted = 0; };
+	std::vector<SpanTimes>                    m_span_times;
+	uint64_t                                  m_span_submit_from = 0, m_span_append_from = 0, m_span_flush_from = 0;
 	uint64_t                                  m_wait_stamped = 0;
+	// KYTY_NATIVE_GPU_SPAN_DUMP=1 (with FLIP_TRACE=gpu): per gfx span, CPU time of translation and of its CS ioctl.
+	std::vector<std::pair<double, double>>    m_span_cpu = std::vector<std::pair<double, double>>(kGpuTimesPairs);
+	uint64_t                                  m_span_tr_next  = 0;
+	std::vector<double>                       m_span_enq = std::vector<double>(kGpuTimesPairs);
+	std::vector<double>                       m_span_seen = std::vector<double>(kGpuTimesPairs);
+	std::atomic<double>                       m_trace_enqueued {0.0};
+	uint64_t                                  m_span_sub_next = 0;
 	uint64_t                m_direct_ib2    = 0; // Pm4TranslateStats::direct_ib2 and direct_dw, same flips
 	uint64_t                m_direct_dw     = 0;
+	uint64_t                m_base_proven   = 0; // Pm4TranslateStats::set_base_proven and set_base_elided, same flips
+	uint64_t                m_base_elided   = 0;
 	uint32_t                m_direct_min_dw = 0; // KYTY_NATIVE_GPU_DIRECT_RUNS
 	std::array<uint64_t, 4> m_run_hist {};
 	std::array<std::array<uint64_t, 256>, 2> m_changed_ops {}; // DCB, ACB
@@ -3922,7 +9070,30 @@ private:
 #if KYTY_GEM_BACKING_SUPPORTED
 	uint64_t                                   m_views_generation = ~0ull;
 	std::vector<std::pair<uint64_t, uint64_t>> m_view_ranges;
-	std::set<uint64_t>                         m_resident_buckets; // 16 MiB guest buckets already promoted
+	// 16 MiB guest buckets already promoted: a bit each below 16 TiB (both guest windows; MakeResident asks for every
+	// bucket of every buffer, and a std::set of them was 6% of the translation thread in Demon's Souls), a set above.
+	struct ResidentBuckets {
+		static constexpr uint64_t kBits = 1ull << 20u;
+		std::vector<uint64_t>     bits = std::vector<uint64_t>(kBits / 64u);
+		std::set<uint64_t>        far;
+		// True when `b` was not in the set yet.
+		bool Insert(uint64_t b) {
+			if (b >= kBits) {
+				return far.insert(b).second;
+			}
+			const uint64_t bit = 1ull << (b % 64u);
+			if ((bits[b / 64u] & bit) != 0) {
+				return false;
+			}
+			bits[b / 64u] |= bit;
+			return true;
+		}
+		void Clear() {
+			std::fill(bits.begin(), bits.end(), 0ull);
+			far.clear();
+		}
+	};
+	ResidentBuckets                            m_resident_buckets;
 #endif
 	uint32_t      m_dummy_writes       = 0;
 	uint32_t      m_unmapped_logged    = 0;
@@ -3935,6 +9106,7 @@ private:
 	std::set<uint64_t> m_gds_shaders;         // shaders seen using GDS instructions
 	bool               m_allow_gds_shaders = false;
 	bool               m_skip_gds_shaders  = false;
+	bool               m_gds_shaders_set   = false; // KYTY_NATIVE_GPU_GDS_SHADERS decides, not the GDS partition
 	size_t             m_skipped_shader_count = 0;
 	uint32_t           m_gds_refused       = 0;
 	double        m_timeout_sec    = kDefaultTimeoutSec;
@@ -3942,7 +9114,42 @@ private:
 	uint32_t      m_dot2c_sites    = 0;
 	uint32_t      m_dot_ops = 0; // dot instructions other than v_dot2c_f32_f16 in scanned shaders
 	uint32_t      m_decode_stops   = 0;
-	std::unordered_set<uint64_t> m_seen_shaders;
+	// Shaders DetectShaders has scanned, in open addressing: it asks for every shader of every buffer again, and a
+	// std::unordered_set's nodes were a cache miss per lookup (4.5% of the translation thread in Demon's Souls).
+	struct SeenShaders {
+		std::vector<uint64_t> slots = std::vector<uint64_t>(4096); // 0: empty (DetectShaders skips address 0)
+		size_t                count = 0;
+		// True when `va` was not in the set yet.
+		bool Insert(uint64_t va) {
+			if (2 * (count + 1) > slots.size()) {
+				std::vector<uint64_t> old = std::move(slots);
+				slots.assign(old.size() * 2, 0);
+				for (uint64_t v: old) {
+					if (v != 0) {
+						Place(v);
+					}
+				}
+			}
+			if (!Place(va)) {
+				return false;
+			}
+			count++;
+			return true;
+		}
+		bool Place(uint64_t va) {
+			const size_t mask = slots.size() - 1;
+			for (size_t i = static_cast<size_t>((va >> 8u) * 0x9e3779b97f4a7c15ull >> 32u) & mask;; i = (i + 1) & mask) {
+				if (slots[i] == va) {
+					return false;
+				}
+				if (slots[i] == 0) {
+					slots[i] = va;
+					return true;
+				}
+			}
+		}
+	};
+	SeenShaders m_seen_shaders;
 	std::set<uint32_t> m_skipped_uconfig;
 #if KYTY_GEM_BACKING_SUPPORTED
 	GemBacking*      m_gem       = nullptr;
@@ -4100,8 +9307,45 @@ public:
 	}
 
 	void Enqueue(const uint32_t* buffer, uint32_t size_dw, uint32_t queue, Then then) {
+		const uint64_t trace = buffer != nullptr ? SubmitTrace::Instance().Enqueued(queue, IsGuestComputeQueue(queue), size_dw) : 0;
+		EnqueueJob(buffer, size_dw, queue, std::move(then), trace);
+		SubmitTrace::Instance().Wait(trace, IsGuestComputeQueue(queue));
+	}
+
+	void EnqueueJob(const uint32_t* buffer, uint32_t size_dw, uint32_t queue, Then then, uint64_t trace) {
 		std::lock_guard<std::mutex> lock(m_mutex);
-		m_jobs.push_back(Job {buffer, size_dw, queue, std::move(then), NowSecShadow()});
+		Job job {buffer, size_dw, queue, std::move(then), NowSecShadow()};
+		job.trace = trace;
+		job.va    = Shadow::Instance().VaDeferredNow(); // on the guest's thread, as it submits
+		if (m_acb_thread && buffer != nullptr && IsGuestComputeQueue(queue)) {
+			job.gate = m_acb_gate.EnqueueCompute();
+			m_acb_jobs.push_back(std::move(job));
+			m_acb_cv.notify_one();
+			return;
+		}
+		if (m_acb_thread && buffer == nullptr) {
+			job.gate = m_acb_gate.EnqueueNull();
+		}
+		if (m_prep_on && buffer != nullptr && queue == 0) {
+			job.prep          = std::make_shared<Prep>();
+			job.prep->buffer  = buffer;
+			job.prep->size_dw = size_dw;
+			{
+				std::lock_guard<std::mutex> prep_lock(m_prep_mutex);
+				m_prep_queue.push_back(job.prep);
+			}
+			m_prep_cv.notify_one();
+		}
+		m_jobs.push_back(std::move(job));
+		m_cv.notify_one();
+	}
+
+	// Someone outside the tracker wrote a label a held piece waits on (ShadowWakeHeld).
+	void WakeHeld() {
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_wake = true;
+		}
 		m_cv.notify_one();
 	}
 
@@ -4124,24 +9368,34 @@ public:
 		if (gpu_waits && (!Shadow::GfxSlot(slot) || !m_gfx_shared)) {
 			return Plan::Native;
 		}
-		const Plan plan = PlanWaitHeld(wait);
+		bool       own_writer = false;
+		const Plan plan       = PlanWaitHeld(wait, &own_writer);
+		// On a ring two guest queues share, a wait goes into the IB as a GPU wait only behind a writer of its own
+		// queue: the other queue's pieces may be emitted between now and this piece (a held piece ahead of it in
+		// its queue, a split earlier in this buffer) and change what the ring and memory show now. Ready decides
+		// the rest when the piece is emitted.
+		if (Ring0Shared(slot) && !own_writer) {
+			return Plan::Split;
+		}
 		return gpu_waits && plan == Plan::Met ? Plan::Native : plan;
 	}
 
 private:
-	Plan PlanWaitHeld(const WaitCond& wait) {
+	// `own_writer`: the plan comes from a write of the same queue's pieces still pending (ahead of the waiter).
+	Plan PlanWaitHeld(const WaitCond& wait, bool* own_writer) {
 		auto decide = [&](const LabelWrite& w) -> std::optional<Plan> {
 			uint64_t  v = 0;
 			const int c = w.Covers(wait.addr, wait.wide, &v, wait.mask);
 			if (c == 0) {
 				return std::nullopt;
 			}
-			return c == 1 && wait.Met(v) && w.gpu ? Plan::Native : Plan::Split;
+			return ((c == 1 && wait.Met(v)) || w.SignalMeets(wait)) && w.gpu ? Plan::Native : Plan::Split;
 		};
 		if (auto q = m_pending.find(m_translating); q != m_pending.end()) {
 			for (auto p = q->second.rbegin(); p != q->second.rend(); ++p) {
 				for (auto w = p->seg.writes.rbegin(); w != p->seg.writes.rend(); ++w) {
 					if (auto plan = decide(*w)) {
+						*own_writer = *plan == Plan::Native;
 						return *plan;
 					}
 				}
@@ -4163,12 +9417,94 @@ private:
 	}
 
 private:
+	// KYTY_NATIVE_GPU_PREP_THREAD=1: a thread of its own does the stateless first steps of a queue-0 graphics buffer as
+	// soon as the guest submits it, beside the worker's translation of the buffers before it: the REWIND check
+	// (FindRewindStop) and the inlining of its calls and chains (FlattenIndirectBuffers, which TranslateChunks needs). The
+	// worker takes the result when it gets to the buffer, or does the work itself if the thread has not started on it.
+	// Both read only the guest's buffer, which the guest no longer changes once submitted, but for REWIND valid bits
+	// (0 -> 1 only): a stop seen early is checked again by the worker. Off with the stale check or the command trap,
+	// whose records belong to the worker's inlining.
+	struct Prep {
+		std::atomic<int>         state {0}; // 0 queued, 1 taken, 2 done
+		const uint32_t*          buffer  = nullptr;
+		uint32_t                 size_dw = 0;
+		bool                     stop_found = false;
+		bool                     flattened  = false;
+		std::vector<uint32_t>    flat;
+		std::vector<SourcePiece> source;
+		std::string              why;
+		std::vector<uint32_t>    marks;
+		bool                     counted = false; // the worker's: g_prep_* counted it
+	};
+	static void RunPrep(Prep& p) {
+		RewindStop stop;
+		p.stop_found = FindRewindStop(std::span<const uint32_t>(p.buffer, p.size_dw), &stop);
+		if (!p.stop_found) {
+			p.flattened = FlattenIndirectBuffers(std::span<const uint32_t>(p.buffer, p.size_dw), &p.flat, &p.why, &p.source, &p.marks);
+		}
+	}
+	// The worker's side: the finished Prep for exactly this buffer, or nullptr.
+	static Prep* TakePrep(const std::shared_ptr<Prep>& prep, const uint32_t* buffer, uint32_t size_dw) {
+		if (!prep || prep->buffer != buffer || prep->size_dw != size_dw) {
+			return nullptr;
+		}
+		int expected = 0;
+		if (prep->state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
+			RunPrep(*prep); // the thread has not got to it: no waiting for it
+			prep->state.store(2, std::memory_order_release);
+			if (!std::exchange(prep->counted, true)) {
+				g_prep_inline.fetch_add(1, std::memory_order_relaxed);
+			}
+		} else {
+			while (prep->state.load(std::memory_order_acquire) != 2) {
+				std::this_thread::yield();
+			}
+			if (!std::exchange(prep->counted, true)) {
+				g_prep_ahead.fetch_add(1, std::memory_order_relaxed);
+			}
+		}
+		return prep.get();
+	}
+	static inline std::atomic<uint64_t> g_prep_ahead {0}, g_prep_inline {0};
+	bool                                    m_prep_on = false;
+	std::mutex                              m_prep_mutex;
+	std::condition_variable                 m_prep_cv;
+	std::deque<std::shared_ptr<Prep>>       m_prep_queue;
+	void WorkPrep() {
+		::prctl(PR_SET_NAME, "kyty-dcb-prep", 0ul, 0ul, 0ul);
+		for (uint64_t n = 1;; n++) {
+			std::shared_ptr<Prep> p;
+			{
+				std::unique_lock<std::mutex> lock(m_prep_mutex);
+				m_prep_cv.wait(lock, [this] { return !m_prep_queue.empty(); });
+				p = std::move(m_prep_queue.front());
+				m_prep_queue.pop_front();
+			}
+			int expected = 0;
+			if (p->state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
+				RunPrep(*p);
+				p->state.store(2, std::memory_order_release);
+			}
+			if (n % 20000 == 0) {
+				std::fprintf(stderr, "native shadow: DCB prep thread: %llu buffers done ahead, %llu by the worker itself\n",
+				             static_cast<unsigned long long>(g_prep_ahead.load()), static_cast<unsigned long long>(g_prep_inline.load()));
+			}
+		}
+	}
 	struct Job {
 		const uint32_t* buffer;
 		uint32_t        size_dw;
 		uint32_t        queue;
 		Then            then;
 		double          enqueued;
+		uint64_t        gate  = 0; // m_acb_gate's stamp, with the ACB thread: compute buffers and Kyty's own submissions
+		uint64_t        trace = 0; // SubmitTrace's id
+		uint64_t        va    = 0; // KYTY_NATIVE_GPU_VA_DEFER: the latest deferred page-table point when the guest submitted it
+		std::shared_ptr<Prep> prep; // KYTY_NATIVE_GPU_PREP_THREAD: its first steps, for this exact buffer
+		const uint32_t* flatten_stop = nullptr; // RewindStop::deep: the job ends there, down its chain
+		bool            keep_open    = false;   // KYTY_NATIVE_GPU_REWIND_STREAM: cut at a REWIND, its stream stays open
+		bool            continues    = false;   // the rest after such a cut: it carries on in the open stream
+		double          avail        = 0.0;     // the rest behind a REWIND: when that was seen valid (else `enqueued` counts)
 	};
 	// What runs once a buffer is done.
 	struct Done {
@@ -4181,6 +9517,8 @@ private:
 		double                picked   = 0.0;
 		bool                  gfx      = false; // a guest DCB (FlipTrace times it)
 		bool                  acb      = false; // a guest ACB
+		int                   joins    = 1;     // the queues it is in: Finish runs it once the last one reaches it
+		uint64_t              trace    = 0;     // SubmitTrace's id
 	};
 	// KYTY_NATIVE_GPU_CHUNK_DW=N: graphics buffers longer than N dwords go to the GPU in chunks of about N
 	// (TranslateChunks) instead of at the title's segments.
@@ -4200,8 +9538,29 @@ private:
 		return std::getenv("KYTY_NATIVE_GPU_CHUNK_DW") == nullptr && EnvOn("KYTY_NATIVE_GPU_PRIMARY");
 	}();
 	static constexpr uint32_t kGuestChunkMin = 1024;
-	uint64_t                   m_chunks         = 0;
-	uint32_t                   m_chunk_refused  = 0;
+	// Cooperative gfx_0.0.0 ring slicing (when CP shadowing Load mode is active): caps how much GPU
+	// work enters a single amdgpu CS so normal-priority Vulkan present copies, high-priority compositor
+	// frames (KWin/gamescope), and stock-kernel sdma0 GEM_VA page-table updates are never trapped behind
+	// an entire 20-35 ms monolithic frame. Setting any knob to 0 disables that bound.
+	uint32_t m_slice_dw = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_STREAM_SLICE_DW");
+		return v != nullptr && v[0] != '\0' ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 20480u;
+	}();
+	uint32_t m_slice_work = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_STREAM_SLICE_WORK");
+		return v != nullptr && v[0] != '\0' ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 240u;
+	}();
+	double m_slice_ms = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_STREAM_SLICE_MS");
+		return v != nullptr && v[0] != '\0' ? std::strtod(v, nullptr) : 4.0;
+	}();
+	uint64_t                                   m_chunks        = 0;
+	uint32_t                                   m_chunk_refused = 0;
+	std::vector<uint32_t>                      m_chunk_flat;
+	uint32_t                                   m_chunk_flat_idle = 0; // see the bound in TranslateChunks
+	std::vector<SourcePiece>                   m_chunk_source;
+	std::vector<uint32_t>                      m_chunk_marks;
+	std::vector<std::pair<uint32_t, uint32_t>> m_chunk_bounds;
 	std::map<uint32_t, double> m_hold_since; // queue -> when its front piece was first found held
 	uint32_t                   m_stale_logged = 0;
 	struct Piece {
@@ -4209,6 +9568,9 @@ private:
 		Pm4Segment            seg; // offsets relative to `ib`
 		std::shared_ptr<Done> done; // on the last piece of a buffer
 		uint64_t              made = 0; // m_emits when it was translated: later emits carry writes it may wait for
+		bool                  cp_own = false; // CP shadowing: translated with shadow preambles (Pm4TranslateResult::cp_shadow)
+		std::vector<uint32_t> cp_resume;      // and, a streamed chunk's first piece, its resume
+		double                avail = 0.0;    // Job::avail of its buffer (the freeze bench)
 	};
 	struct Entry {
 		uint64_t              seq;
@@ -4223,6 +9585,16 @@ private:
 		uint32_t   slot  = 0; // which ring wrote it
 		uint64_t   batch = 0; // the m_batch it was appended in: its CS ioctl has returned once that is flushed
 	};
+	// A compute buffer the ACB thread is done with, refused or not.
+	struct AcbReady {
+		const uint32_t*        buffer  = nullptr;
+		uint32_t               size_dw = 0;
+		uint32_t               queue   = 0;
+		std::shared_ptr<Done>  done;
+		uint64_t               made       = 0; // m_emits when its translation began
+		bool                   translated = false;
+		Shadow::AcbTranslation t;
+	};
 	enum class Release { No, Plain, Native, Observed };
 
 	bool Submitted(const RingWrite& w) const { return w.batch < m_batch; }
@@ -4232,14 +9604,53 @@ private:
 		m_acb_rings = Shadow::Instance().AcbRings();
 		m_compute_mask = Shadow::Instance().ComputeRingMask();
 		m_timeout = Shadow::Instance().TimeoutSec();
+		// KYTY_NATIVE_GPU_ACB_THREAD=1: a thread of their own translates the compute buffers. Off by default: the worker does it.
+		m_acb_thread = m_native && m_acb_rings && AllWaitsOnGpu() && EnvIs("KYTY_NATIVE_GPU_ACB_THREAD", "1") &&
+		               !EnvIs("KYTY_NATIVE_GPU_ACB_AHEAD", "0");
+		if (m_acb_thread) {
+			Shadow::Instance().UseAcbThread(&m_acb_oracle);
+		}
+		m_prep_on = m_native && (m_chunk_dw != 0 || m_chunk_guest) && EnvIs("KYTY_NATIVE_GPU_PREP_THREAD", "1") && !StaleCheckOn() &&
+		            !CmdTrapOn();
+		if (m_prep_on) {
+			std::fprintf(stderr, "native shadow: DCB prep thread on (REWIND check and inlining ahead of the worker)\n");
+			std::thread([this] {
+				RunAtTopClock();
+				WorkPrep();
+			}).detach();
+		}
+		if (StreamSliceOn() || RewindReleaseOn()) {
+			std::fprintf(stderr,
+			             "native shadow: gfx ring fairness: rewind_stream=%s, rewind_release=%s, slice=%s %u dw / %u work / %.1f ms "
+			             "(KYTY_NATIVE_GPU_STREAM_SLICE_{DW,WORK,MS})\n",
+			             RewindStreamOn() ? "on" : "off", RewindReleaseOn() ? "on" : "off", StreamSliceOn() ? "on" : "off",
+			             m_slice_dw, m_slice_work, m_slice_ms);
+		}
+		// The worker and the tracker are the GPU's command processor front end. KYTY_GPU_RT=1 runs them SCHED_FIFO above
+		// the audio devices: the next DCB then waits less for a CPU, but the mapping and audio threads they push aside
+		// gave longer stalls (more frames over 40 ms), so it is off by default.
 		std::thread([this] {
 			RunAtTopClock();
+			pthread_setname_np(pthread_self(), "kyty-gpu-work");
+			if (EnvIs("KYTY_GPU_RT", "1")) {
+				Common::Thread::RunAsDevice("KYTY_GPU_RT", 20);
+			}
 			Work();
 		}).detach();
 		std::thread([this] {
 			RunAtTopClock();
+			pthread_setname_np(pthread_self(), "kyty-gpu-track");
+			if (EnvIs("KYTY_GPU_RT", "1")) {
+				Common::Thread::RunAsDevice("KYTY_GPU_RT", 20);
+			}
 			Track();
 		}).detach();
+		if (m_acb_thread) {
+			std::thread([this] {
+				RunAtTopClock();
+				WorkAcb();
+			}).detach();
+		}
 	}
 
 	// With KFD queues every guest wait stays a GPU wait, as on the PS5: each guest queue has a hardware
@@ -4256,15 +9667,26 @@ private:
 	// order, as the PS5 maps each of a title's compute queues onto one hardware queue (more queues
 	// than indexes share them).
 	uint32_t SlotOf(uint32_t queue) const {
-		if (queue < 0x20u || queue >= 0x58u) {
-			// Guest graphics queues take the gfx rings in the order they appear, as the PS5 gives a title
-			// its main ring and its "AGR" ring; a further one shares the first ring.
-			auto [it, fresh] = m_gfx_index.try_emplace(queue, static_cast<uint32_t>(m_gfx_index.size()));
+		if (!IsGuestComputeQueue(queue)) {
+			// Guest graphics queue 0 is the title's main ring and kGuestAgrQueue its "AGR" ring, as the PS5
+			// gives a title two; the AGR queue has a gfx ring of its own with a second one (the BC-250's
+			// patched amdgpu), else it shares queue 0's, and so does any further graphics queue.
+			const uint32_t index = queue == 0 ? 0u : queue == kGuestAgrQueue ? 1u : 2u;
+			auto [it, fresh]     = m_gfx_index.try_emplace(queue, index);
 			const bool own = it->second == 0 || (it->second == 1 && m_acb_rings && Shadow::Instance().SecondGfxRing());
 			if (fresh) {
-				// Decided when the first one appears: by then the submitter knows the gfx rings.
-				m_gfx_shared = it->second == 0 ? !Shadow::Instance().GfxQueueWaitsOnGpu() : (m_gfx_shared || !own);
-				std::fprintf(stderr, "native shadow: guest graphics queue 0x%x runs on gfx ring %u%s\n", queue, own ? it->second : 0u,
+				// Decided when each first appears: by then the submitter knows the gfx rings. Once a guest
+				// queue shares queue 0's ring, the waits of queue 0's buffers translated before it stay GPU
+				// waits; those after it are held while no writer is known to be ahead. A queue 0 GPU wait
+				// for the AGR queue's first buffer, on the ring before it, would stop the ring: with
+				// KYTY_NATIVE_GPU_AGR_QUEUE=1 the AGR queue counts as sharing ring 0 from queue 0's first
+				// buffer on (every title imports the AGR calls, so that alone says nothing).
+				const bool agr_expected = it->second == 0 && EnvIs("KYTY_NATIVE_GPU_AGR_QUEUE", "1") &&
+				                          !(m_acb_rings && Shadow::Instance().SecondGfxRing());
+				m_ring0_shared = m_ring0_shared || !own || agr_expected;
+				m_gfx_shared   = !Shadow::Instance().GfxQueueWaitsOnGpu() || m_ring0_shared;
+				std::fprintf(stderr, "native shadow: guest graphics queue 0x%x runs on gfx ring %u%s%s\n", queue,
+				             own && it->second == 1 ? 1u : 0u, own ? "" : ", in queue 0's ring",
 				             m_gfx_shared ? " (gfx waits with no known writer ahead stay held on the CPU)" : " (gfx waits on the GPU)");
 			}
 			return own && it->second == 1 ? Shadow::kGfx1Slot : 0;
@@ -4275,6 +9697,8 @@ private:
 		if (!Shadow::Instance().KfdQueuesOn()) {
 			return ComputeRingForQueue(queue, m_compute_mask) + 1u;
 		}
+		// The ACB thread and the worker both ask.
+		std::lock_guard<std::mutex> lock(m_slot_mutex);
 		auto [it, fresh] = m_queue_index.try_emplace(queue, static_cast<uint32_t>(m_queue_index.size()) % Shadow::Instance().KfdQueueCount());
 		if (fresh) {
 			std::fprintf(stderr, "native shadow: guest compute queue 0x%x runs on KFD queue %u\n", queue, it->second);
@@ -4282,6 +9706,32 @@ private:
 		}
 		return it->second + 1u;
 	}
+
+	// The AGR queue's buffers (kGuestAgrQueue) run as a guest graphics queue of their own when Shadow restores
+	// queue 0's registers after them (AgrTranslatorReady), else in queue 0 behind the main ring's buffers, as
+	// before; the first one decides, for all of them (the AGR queue's registers carry on from buffer to
+	// buffer). KYTY_NATIVE_GPU_AGR_QUEUE=0: always in queue 0.
+	bool AgrQueueOwn() {
+		if (m_agr_own < 0) {
+			const bool off   = EnvIs("KYTY_NATIVE_GPU_AGR_QUEUE", "0");
+			const int  ready = off || !m_native ? 0 : Shadow::Instance().AgrTranslatorReady();
+			m_agr_own        = ready == 1 ? 1 : 0;
+			const bool late  = m_agr_own == 1 && !m_ring0_shared && !(m_acb_rings && Shadow::Instance().SecondGfxRing());
+			std::fprintf(stderr, "native shadow: AGR buffers run %s%s\n",
+			             m_agr_own == 1 ? "as a guest graphics queue of their own (the PS5's second graphics ring)"
+			             : off          ? "in guest graphics queue 0 (KYTY_NATIVE_GPU_AGR_QUEUE=0)"
+			             : ready < 0    ? "in guest graphics queue 0 (CP shadowing was not on yet at the first one)"
+			                            : "in guest graphics queue 0 (a queue of their own needs CP shadowing in load mode)",
+			             late ? "; queue 0's waits already on the GPU stay there (KYTY_NATIVE_GPU_AGR_QUEUE=1 holds them from "
+			                    "the first buffer on)"
+			                  : "");
+		}
+		return m_agr_own == 1;
+	}
+
+	// Gfx ring 0 runs the AGR queue's pieces besides queue 0's: a wait there must not be one the other guest
+	// queue's work behind it in the ring could be needed for.
+	bool Ring0Shared(uint32_t slot) const { return slot == 0 && m_ring0_shared; }
 
 	static uint64_t ReadLabel(const WaitCond& w) {
 		return w.wide ? *reinterpret_cast<const volatile uint64_t*>(w.addr) : *reinterpret_cast<const volatile uint32_t*>(w.addr);
@@ -4303,23 +9753,140 @@ private:
 
 	void Work() {
 		for (;;) {
-			std::deque<Job> jobs;
 			{
 				std::unique_lock<std::mutex> lock(m_mutex);
-				if (m_held > 0) {
+				if (m_held > 0 || m_rewind_rest) {
 					// A label with no GPU writer shows up in memory when the tracker writes it, or when
-					// the GPU does and the fence (or this timeout) says so. Not a 50 us poll.
-					m_cv.wait_for(lock, std::chrono::milliseconds(2), [this] { return !m_jobs.empty() || m_wake; });
+					// the GPU does and the fence (or this timeout) says so. Not a 50 us poll. A REWIND's valid
+					// bit only shows up in memory.
+					// KYTY_NATIVE_GPU_REWIND_POLL_US: how often a REWIND the title has not set valid yet is looked at again
+					// (live; 2000 by default, at least 20).
+					static const Common::Live::Int poll_us("KYTY_NATIVE_GPU_REWIND_POLL_US", 2000);
+					const auto poll = std::chrono::microseconds(std::max(20, poll_us.Get()));
+					const bool open = m_rewind_rest && m_rewind_rest->continues;
+					m_cv.wait_for(lock, open ? std::chrono::microseconds(100) : m_rewind_rest ? poll : std::chrono::microseconds(2000),
+					              [this] { return !m_jobs.empty() || m_wake || !m_acb_done.empty(); });
+					if (open && Shadow::Instance().StreamCloseWanted(0.5)) {
+						// KeepResident waits for an idle GPU, or the title takes long: the CP stops waiting on our trampoline.
+						Shadow::Instance().EndOpenStream();
+						m_rewind_rest->continues = false;
+					}
 					m_wake = false;
 				} else {
-					m_cv.wait(lock, [this] { return !m_jobs.empty(); });
+					m_cv.wait(lock, [this] { return !m_jobs.empty() || !m_acb_done.empty(); });
 				}
-				jobs.swap(m_jobs);
+				m_round.swap(m_jobs);
 			}
 			const double picked = NowSecShadow();
-			for (auto& job: jobs) {
-				Translate(job, picked);
+			ReportRewindLive(picked);
+			if (m_rewind_rest && (__atomic_load_n(&m_rewind_rest->buffer[1], __ATOMIC_ACQUIRE) & 0x80000000u) != 0) {
+				// The title set the REWIND valid: the rest of its buffer, then what waited behind it, then the new jobs.
+				std::deque<Job> round;
+				m_rewind_rest->avail = picked;
+				round.push_back(std::move(*m_rewind_rest));
+				m_rewind_rest.reset();
+				{
+					const auto us = static_cast<uint64_t>((picked - g_rewind_stop_t0) * 1e6);
+					g_rewind_stops.fetch_add(1, std::memory_order_relaxed);
+					g_rw_live_stops.fetch_add(1, std::memory_order_relaxed);
+					g_rw_live_us.fetch_add(us, std::memory_order_relaxed);
+					for (uint64_t m = g_rw_live_max_us.load(std::memory_order_relaxed);
+					     m < us && !g_rw_live_max_us.compare_exchange_weak(m, us, std::memory_order_relaxed);) {
+					}
+					g_rewind_stop_us.fetch_add(us, std::memory_order_relaxed);
+					if (us > g_rewind_stop_max_us.load(std::memory_order_relaxed)) {
+						g_rewind_stop_max_us.store(us, std::memory_order_relaxed);
+					}
+				}
+				for (auto& behind: m_rewind_behind) {
+					round.push_back(std::move(behind));
+				}
+				m_rewind_behind.clear();
+				for (auto& next: m_round) {
+					round.push_back(std::move(next));
+				}
+				m_round.swap(round);
 			}
+			bool round_work = false;
+			while (!m_round.empty()) {
+				round_work = true;
+				// Out of the deque first: TranslateComputeAhead takes jobs from the middle of it.
+				Job job = std::move(m_round.front());
+				m_round.pop_front();
+				if (m_rewind_rest && !IsGuestComputeQueue(job.queue)) {
+					m_rewind_behind.push_back(std::move(job));
+					continue;
+				}
+				if (job.buffer != nullptr && job.queue == 0) {
+					RewindStop  stop;
+					const Prep* prep = TakePrep(job.prep, job.buffer, job.size_dw);
+					if ((prep == nullptr || prep->stop_found) && FindRewindStop(std::span<const uint32_t>(job.buffer, job.size_dw), &stop)) {
+						Job rest = job;
+						if (stop.deep != nullptr) {
+							// Down the chain: this job runs up to there, the rest (from the REWIND) is the next job.
+							rest.buffer       = stop.deep;
+							rest.size_dw      = stop.deep_size;
+							rest.flatten_stop = nullptr;
+							rest.continues    = RewindStreamOn();
+							job.keep_open     = RewindStreamOn();
+							m_round.push_front(std::move(rest));
+							job.flatten_stop = stop.deep;
+							g_rewind_deep_stops.fetch_add(1, std::memory_order_relaxed);
+							g_rw_live_deep.fetch_add(1, std::memory_order_relaxed);
+						} else if (stop.next != nullptr) {
+							if (stop.call && stop.at + 4u < job.size_dw) {
+								Job back = job; // the caller's dwords after the call, once the target is done
+								back.buffer  = job.buffer + stop.at + 4u;
+								back.size_dw = job.size_dw - stop.at - 4u;
+								m_round.push_front(std::move(back));
+							}
+							rest.buffer  = stop.next;
+							rest.size_dw = stop.next_size;
+							m_round.push_front(std::move(rest));
+						} else {
+							rest.buffer  = job.buffer + stop.at;
+							rest.size_dw = job.size_dw - stop.at;
+							if (m_rewind_stops++ < 4) {
+								std::fprintf(stderr,
+								             "native shadow: graphics buffer %p stops at a REWIND the title has not set valid (dw %u of %u): "
+								             "what comes before it runs, the rest and the graphics jobs after it wait for the REWIND\n",
+								             static_cast<const void*>(job.buffer), stop.at, job.size_dw);
+							}
+							rest.continues = RewindStreamOn();
+							job.keep_open  = RewindStreamOn();
+							m_rewind_rest  = std::move(rest);
+							g_rewind_stop_t0 = NowSecShadow();
+						}
+						if (stop.deep == nullptr) {
+							job.size_dw = stop.at;
+						}
+						if (job.size_dw == 0) {
+							continue;
+						}
+					}
+				}
+				const bool own_submission = m_acb_thread && job.buffer == nullptr;
+				if (own_submission) {
+					WaitForAcbsBefore(job);
+				}
+				Translate(job, picked);
+				if (own_submission) {
+					{
+						std::lock_guard<std::mutex> lock(m_mutex);
+						m_acb_gate.NullPassed();
+					}
+					m_acb_cv.notify_one();
+				}
+				// KYTY_NATIVE_GPU_FLUSH_EACH=1: each buffer goes to the GPU once it is translated, not when the whole round is.
+				// A round holds every buffer queued while the worker was busy (17-56 graphics buffers a flip in the city):
+				// the last chunk of each, and each unchunked buffer, waited for the rest (the gfx ring idled ~6 ms a flip in
+				// the house). Costs a flush (a CS or a stream part) per buffer instead of one per round.
+				static const bool flush_each = EnvOn("KYTY_NATIVE_GPU_FLUSH_EACH");
+				if (flush_each && job.buffer != nullptr && !m_round.empty()) {
+					PumpAndFlush();
+				}
+			}
+			DrainAcbDone();
 			// A cross-ring wait stays on the CPU until the writer's CS ioctl has returned, then the
 			// next pump puts a real WAIT_REG_MEM on the waiter's ring. Same-ring waits are appended
 			// behind the writer in one batch, so they do not need that round trip. Loop until a pump
@@ -4334,44 +9901,116 @@ private:
 				m_last_cs.store(Shadow::Instance().TakeLastSeq(), std::memory_order_release);
 				m_appended = false;
 			}
-			// A streamed DCB's chain must end even when the last pump added nothing: the CP waits for it.
-			if (Shadow::Instance().StreamActive()) {
+			// A streamed DCB's chain must end even when the last pump added nothing: the CP waits for it. A chain kept
+			// open on a REWIND (KYTY_NATIVE_GPU_REWIND_STREAM) gets no empty chunk on every look at the REWIND.
+			if (Shadow::Instance().StreamActive() && (round_work || Shadow::Instance().StreamFinalPending() || !m_rewind_rest)) {
 				Shadow::Instance().FlushBatch();
 				m_batch++;
 				m_last_cs.store(Shadow::Instance().TakeLastSeq(), std::memory_order_release);
+			}
+			FlipsAhead();
+			// The freeze bench cuts its frame here, where a flip's batch has gone.
+			if (Shadow::Instance().FreezeOn() || DemandedFreeze().load(std::memory_order_relaxed) != 0) {
+				const bool quiet = m_held == 0 && !m_rewind_rest && !Shadow::Instance().StreamActive();
+				Shadow::Instance().FreezeRoundEnd(std::exchange(m_freeze_flip, false), quiet);
+			} else {
+				m_freeze_flip = false;
+			}
+			// CP shadowing's check of S against the copy, where every translated piece is on the GPU.
+			if (Shadow::Instance().CpShadowCheckDue()) {
+				bool quiet = m_held == 0;
+				{
+					std::lock_guard<std::mutex> lock(m_mutex);
+					quiet = quiet && m_jobs.empty() && m_acb_jobs.empty() && !m_acb_busy && m_acb_done.empty();
+				}
+				if (quiet && !Shadow::Instance().StreamActive()) {
+					Shadow::Instance().CpShadowCheck();
+				}
 			}
 		}
 	}
 
 	void Translate(Job& job, double picked) {
+		struct TraceScope {
+			uint64_t outer;
+			~TraceScope() { t_trace_job = outer; }
+		} trace_scope {std::exchange(t_trace_job, job.trace)};
+		t_trace_enqueued = job.enqueued;
+		t_trace_picked   = picked;
+		Shadow::Instance().NoteJobVa(job.va, !IsGuestComputeQueue(job.queue));
+		const VaJobScope va_scope;
+		struct StopScope {
+			explicit StopScope(const uint32_t* at) { SetFlattenStop(at); }
+			~StopScope() { SetFlattenStop(nullptr); }
+		} stop_scope {job.flatten_stop};
 		auto done      = std::make_shared<Done>();
+		done->trace    = job.trace;
 		done->then     = std::move(job.then);
 		done->buffer   = job.buffer;
 		done->size_dw  = job.size_dw;
 		done->enqueued = job.enqueued;
 		done->picked   = picked;
-		done->gfx      = job.queue == 0 && job.buffer != nullptr;
-		done->acb      = job.queue != 0 && job.buffer != nullptr;
+		m_job_avail    = job.avail != 0.0 ? job.avail : job.enqueued;
+		Shadow::Instance().NoteTraceEnqueued(job.enqueued); // KYTY_NATIVE_GPU_SPAN_DUMP
+		// KYTY_NATIVE_GPU_AGR_TEST=1: what goes to queue 0 goes through the AGR queue instead, which runs the AGR
+		// queue's path (its translator, the holds of a shared ring) on titles that never submit to it. Kyty's own
+		// submissions too: they keep their place behind the buffers submitted before them (GuestGpu::Enqueue).
+		static const bool agr_test = EnvOn("KYTY_NATIVE_GPU_AGR_TEST");
+		if (agr_test && job.queue == 0) {
+			job.queue = kGuestAgrQueue;
+		}
+		// The PS5 gives a title two graphics rings: any other guest graphics queue is the main one's, and the
+		// AGR queue's buffers join it too unless they run as a queue of their own (AgrQueueOwn: its first
+		// buffer decides, not one of Kyty's own submissions the test sends there).
+		if (!IsGuestComputeQueue(job.queue) && job.queue != 0 &&
+		    (job.queue != kGuestAgrQueue || !(job.buffer != nullptr ? AgrQueueOwn() : m_agr_own == 1))) {
+			job.queue = 0;
+		}
+		// Kyty's own submissions keep their place behind every buffer submitted before them (GuestGpu::Enqueue; a
+		// suspend point lets the title go on with its next frame): with the AGR queue of its own, behind both guest
+		// graphics queues. It goes in both, and Finish runs it once both have reached it.
+		if (job.buffer == nullptr && job.queue == 0 && m_agr_own == 1) {
+			done->joins = 2;
+			m_pending[kGuestAgrQueue].push_back(Piece {{}, {}, done});
+		}
+		const bool compute = IsGuestComputeQueue(job.queue);
+		done->gfx      = !compute && job.buffer != nullptr;
+		done->acb      = compute && job.buffer != nullptr;
 		auto& queue    = m_pending[job.queue];
 		Pm4TranslateResult r;
 		m_translating = job.queue;
-		if (m_acb_rings && job.queue >= 0x20u) {
-			Shadow::Instance().UseAcbTracker(SlotOf(job.queue));
+		if (m_acb_rings && compute && !m_acb_thread) {
+			Shadow::Instance().UseAcbTracker(SlotOf(job.queue), job.queue);
+		} else if (job.queue == kGuestAgrQueue) {
+			Shadow::Instance().UseAgrTracker(SlotOf(job.queue)); // before its waits are planned
 		}
-		if (job.buffer != nullptr && job.queue == 0) {
+		if (job.buffer != nullptr && !compute) {
 			g_dcb_jobs.fetch_add(1, std::memory_order_relaxed);
 			g_dcb_guest_dw.fetch_add(job.size_dw, std::memory_order_relaxed);
 			g_dcb_queued_us.fetch_add(static_cast<uint64_t>((NowSecShadow() - job.enqueued) * 1e6), std::memory_order_relaxed);
+		} else if (job.buffer != nullptr) {
+			g_acb_jobs.fetch_add(1, std::memory_order_relaxed);
+			g_acb_queued_us.fetch_add(static_cast<uint64_t>((NowSecShadow() - job.enqueued) * 1e6), std::memory_order_relaxed);
 		}
 		// The size that matters is the inlined one: a title's DCB is often a few dwords of INDIRECT_BUFFER
 		// calls (GT7: 25 dwords standing for ~100K).
-		if (job.buffer != nullptr && m_native && job.queue == 0 && (m_chunk_dw != 0 || m_chunk_guest) &&
-		    TranslateChunks(job, done, queue)) {
+		bool chunk_submitted = false; // TranslateChunks gave Submit the buffer (KYTY_NATIVE_GPU_AUDIT counted it there)
+		if (job.buffer != nullptr && m_native && (job.queue == 0 || job.queue == kGuestAgrQueue) && (m_chunk_dw != 0 || m_chunk_guest) &&
+		    TranslateChunks(job, done, queue, &chunk_submitted)) {
 			return;
 		}
-		if (job.buffer == nullptr || !m_native ||
-		    !Shadow::Instance().Submit(std::span<const uint32_t>(job.buffer, job.size_dw), job.queue != 0, &r) ||
-		    r.segments.empty()) {
+		const bool translatable = job.buffer != nullptr && m_native;
+		bool       submitted    = false;
+		if (translatable) {
+			const bool retry = std::exchange(t_audit_retry, chunk_submitted);
+			submitted        = Shadow::Instance().Submit(std::span<const uint32_t>(job.buffer, job.size_dw), compute, &r, nullptr,
+			                                             job.queue == kGuestAgrQueue);
+			t_audit_retry    = retry;
+		}
+		if (!submitted || r.segments.empty()) {
+			if (translatable && AuditOn()) {
+				g_audit_to_kyty[compute ? 1 : job.queue == kGuestAgrQueue ? 2 : 0][submitted ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
+			}
 			done->whole = true;
 			queue.push_back(Piece {{}, {}, std::move(done)});
 			return;
@@ -4380,13 +10019,26 @@ private:
 		PushPieces(r, done, queue);
 	}
 
-	// A translated buffer as pieces, one per segment; `done` (when given) on the last.
+	// A translated buffer as pieces, one per segment; `done` (when given) on the last. Takes r's IB.
 	void PushPieces(Pm4TranslateResult& r, const std::shared_ptr<Done>& done, std::deque<Piece>& queue) {
+		PushPieces(r, done, queue, m_emits.load(std::memory_order_relaxed));
+	}
+	// `made`: m_emits when the translation began or ended, for Ready.
+	void PushPieces(Pm4TranslateResult& r, const std::shared_ptr<Done>& done, std::deque<Piece>& queue, uint64_t made) {
 		for (size_t k = 0; k < r.segments.size(); k++) {
 			Piece p;
-			p.made = m_emits;
+			p.made   = made;
+			p.avail  = m_job_avail;
+			p.cp_own = r.cp_shadow;
+			if (k == 0) {
+				p.cp_resume = std::move(r.cp_shadow_resume);
+			}
 			p.seg = std::move(r.segments[k]);
-			p.ib.assign(r.ib.begin() + p.seg.begin, r.ib.begin() + p.seg.end);
+			if (k + 1 == r.segments.size() && p.seg.begin == 0 && p.seg.end == r.ib.size()) {
+				p.ib = std::move(r.ib); // the whole IB, needed no more: no copy
+			} else {
+				p.ib.assign(r.ib.begin() + p.seg.begin, r.ib.begin() + p.seg.end);
+			}
 			for (auto& point: p.seg.points) {
 				point.dw -= p.seg.begin;
 			}
@@ -4400,8 +10052,136 @@ private:
 		}
 	}
 
+	// Between the chunks of a graphics buffer: the compute buffers the title has submitted, translated now instead of
+	// after the rest of it. Each guest compute queue is a hardware queue of its own, as on the PS5, so its work does not
+	// wait for a graphics buffer submitted earlier, while the graphics buffer often waits for labels it writes. Only with
+	// every compute wait on the GPU: then nothing about a compute buffer depends on what the graphics queue has emitted
+	// so far. Their order among themselves stays, and none passes Kyty's own submissions (GuestGpu::Enqueue).
+	// KYTY_NATIVE_GPU_ACB_AHEAD=0: they wait for the graphics buffer.
+	void TranslateComputeAhead(uint32_t gfx_queue) {
+		static const bool on = !EnvIs("KYTY_NATIVE_GPU_ACB_AHEAD", "0");
+		if (m_acb_thread || !on || !m_acb_rings || !AllWaitsOnGpu()) {
+			return;
+		}
+		const auto takes = [](const Job& j) { return j.buffer != nullptr && IsGuestComputeQueue(j.queue); };
+		const auto stops = [](const Job& j) { return j.buffer == nullptr; };
+		std::vector<Job> ahead;
+		if (TakeJobsAhead(m_round, &ahead, takes, stops)) {
+			std::lock_guard<std::mutex> lock(m_mutex);
+			TakeJobsAhead(m_jobs, &ahead, takes, stops);
+		}
+		if (ahead.empty()) {
+			return;
+		}
+		g_acb_ahead.fetch_add(ahead.size(), std::memory_order_relaxed);
+		const double picked = NowSecShadow();
+		for (Job& job: ahead) {
+			Translate(job, picked);
+		}
+		m_translating = gfx_queue;
+	}
+
+	// The ACB thread: translates the compute buffers in order beside the graphics buffers the worker translates, and hands
+	// each to the worker, refused ones too, so every continuation runs. It never takes Shadow's lock and never submits:
+	// the worker finishes each piece of work (Shadow::FinishAcb), pumps and flushes.
+	void WorkAcb() {
+#if defined(__linux__)
+		::prctl(PR_SET_NAME, "kyty-acb-xlate", 0ul, 0ul, 0ul);
+#endif
+		for (;;) {
+			Job job {};
+			{
+				std::unique_lock<std::mutex> lock(m_mutex);
+				m_acb_cv.wait(lock, [this] { return !m_acb_jobs.empty() && m_acb_gate.ComputeMayStart(m_acb_jobs.front().gate); });
+				job = std::move(m_acb_jobs.front());
+				m_acb_jobs.pop_front();
+				m_acb_busy = true;
+			}
+			AcbReady ready = TranslateAcbJob(job);
+			{
+				std::lock_guard<std::mutex> lock(m_mutex);
+				m_acb_done.push_back(std::move(ready));
+				m_acb_gate.ComputeHanded();
+				m_acb_busy = false;
+			}
+			m_cv.notify_one();
+		}
+	}
+
+	AcbReady TranslateAcbJob(Job& job) {
+		Shadow::Instance().NoteJobVa(job.va, false);
+		const VaJobScope va_scope;
+		const double now = NowSecShadow();
+		auto         done = std::make_shared<Done>();
+		done->trace       = job.trace;
+		t_trace_job       = job.trace;
+		done->then        = std::move(job.then);
+		done->buffer      = job.buffer;
+		done->size_dw     = job.size_dw;
+		done->enqueued    = job.enqueued;
+		done->picked      = now;
+		done->acb         = true;
+		g_acb_jobs.fetch_add(1, std::memory_order_relaxed);
+		g_acb_queued_us.fetch_add(static_cast<uint64_t>((now - job.enqueued) * 1e6), std::memory_order_relaxed);
+		AcbReady ready;
+		ready.buffer  = job.buffer;
+		ready.size_dw = job.size_dw;
+		ready.queue   = job.queue;
+		ready.done    = std::move(done);
+		ready.made    = m_emits.load(std::memory_order_relaxed);
+		Shadow::Instance().UseAcbTracker(SlotOf(job.queue), job.queue);
+		ready.translated = Shadow::Instance().TranslateAcb(std::span<const uint32_t>(job.buffer, job.size_dw), &ready.t);
+		return ready;
+	}
+
+	// The compute buffers the ACB thread has handed over, in its order, into their queues.
+	void DrainAcbDone() {
+		if (!m_acb_thread) {
+			return;
+		}
+		std::deque<AcbReady> ready;
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			ready.swap(m_acb_done);
+		}
+		for (AcbReady& a: ready) {
+			auto&              queue     = m_pending[a.queue];
+			Pm4TranslateResult r;
+			const bool         submitted = a.translated && Shadow::Instance().FinishAcb(std::span<const uint32_t>(a.buffer, a.size_dw), &a.t, &r);
+			if (!submitted || r.segments.empty()) {
+				if (AuditOn()) {
+					g_audit_to_kyty[1][submitted ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
+				}
+				a.done->whole = true;
+				queue.push_back(Piece {{}, {}, std::move(a.done)});
+				continue;
+			}
+			a.done->tail = std::move(r.cpu_tail);
+			PushPieces(r, a.done, queue, a.made);
+		}
+	}
+
+	// Kyty's own submission keeps its place behind the compute buffers enqueued before it: until those are in their queues
+	// the worker goes on pumping and holds no lock of Shadow's.
+	void WaitForAcbsBefore(const Job& job) {
+		for (;;) {
+			{
+				std::unique_lock<std::mutex> lock(m_mutex);
+				const auto                   handed = [&] { return m_acb_gate.NullMayGo(job.gate); };
+				if (handed() && m_acb_done.empty()) {
+					return;
+				}
+				if (m_acb_done.empty()) {
+					m_cv.wait_for(lock, std::chrono::milliseconds(2), [&] { return handed() || !m_acb_done.empty(); });
+				}
+			}
+			PumpAndFlush();
+		}
+	}
+
 	// Pumps the pieces ready so far to the GPU, as Work does after each round.
 	void PumpAndFlush() {
+		DrainAcbDone();
 		for (;;) {
 			Pump();
 			if (!m_appended) {
@@ -4412,6 +10192,48 @@ private:
 			m_last_cs.store(Shadow::Instance().TakeLastSeq(), std::memory_order_release);
 			m_appended = false;
 		}
+		FlipsAhead();
+	}
+
+	// KYTY_FLIP_AHEAD (superkeka's dev commit 5163fbeb, "a flip's copies queued right behind its frame"): the flip
+	// interrupts of a batch are collected in m_flip_ahead, a streamed chain that holds one is ended before the next
+	// StreamBegin, and FlipsAhead hands them to the host. With the switch off nothing is collected, so FlipsAhead and
+	// the cut before StreamBegin never run.
+	// Not while frame generation is on (from etisare's dev): players saw artifacts with frame generation and flips
+	// ahead on 2026-12-11, cause unconfirmed. Such flips take the at-interrupt path, whose completion waits for the copy.
+	static bool FlipAheadOn() {
+		return FlipAheadEnabled() && NativeUpscaler::FrameGen() == NativeUpscaler::FrameGenMode::Off;
+	}
+
+	// A flip's release has gone to the GPU and the frame it ends has nothing left to queue (its chain is ended): the
+	// host queues the flip's own GPU passes now, before this thread queues the next buffer, so they run right behind
+	// the frame as the display's flip follows the frame's end of pipe on the console. Queued at the release's
+	// interrupt instead, they would wait behind whatever of the next frame is on the ring by then.
+	void FlipsAhead() {
+		if (m_flip_ahead.empty() || Shadow::Instance().StreamActive()) {
+			return;
+		}
+		if (const auto& ahead = HostCallbacks().flip_ahead; ahead && FlipAheadOn()) {
+			const bool stats = FlipAheadStatsOn();
+			for (const uint32_t ctx: m_flip_ahead) {
+				if (!stats) {
+					(void)ahead(ctx);
+					continue;
+				}
+				const auto t0 = std::chrono::steady_clock::now();
+				const bool ok = ahead(ctx);
+				const auto t1 = std::chrono::steady_clock::now();
+				const auto us = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+				g_fa_n.fetch_add(1, std::memory_order_relaxed);
+				g_fa_us.fetch_add(us, std::memory_order_relaxed);
+				g_fa_timeouts.fetch_add(ok ? 0 : 1, std::memory_order_relaxed);
+				uint64_t cur = g_fa_max_us.load(std::memory_order_relaxed);
+				while (cur < us && !g_fa_max_us.compare_exchange_weak(cur, us, std::memory_order_relaxed)) {
+				}
+				ReportFlipAheadLive(std::chrono::duration<double>(t1.time_since_epoch()).count());
+			}
+		}
+		m_flip_ahead.clear();
 	}
 
 	// A graphics buffer goes to the GPU in chunks as each is translated, instead of after the whole of it:
@@ -4423,13 +10245,67 @@ private:
 	// previous chunk left the registers. `then` comes after the last. A chunk never ends inside a
 	// COND_EXEC's range. False (nothing done) when the first chunk is refused, or when the buffer cannot be
 	// inlined yet: it then goes the usual way. docs/native-gpu-streamed-dcbs.md.
-	bool TranslateChunks(Job& job, std::shared_ptr<Done>& done, std::deque<Piece>& queue) {
-		std::vector<uint32_t>     flat;
-		std::vector<SourcePiece> source;
+	// `submitted`: set once a chunk went to Submit (a false return then translates the buffer a second time).
+	bool TranslateChunks(Job& job, std::shared_ptr<Done>& done, std::deque<Piece>& queue, bool* submitted) {
+		// The AGR queue's buffers are cut the same way, each chunk a piece of its own with its preamble (its translator
+		// restores where a buffer starts): the stream is queue 0's.
+		const bool        agr       = job.queue == kGuestAgrQueue;
+		static const bool stream_on = !EnvIs("KYTY_NATIVE_GPU_CHUNK_STREAM", "0");
+		const bool        stream    = stream_on && !agr;
+		// Close any previous DCB's finished stream before FlattenIndirectBuffers, so an unvalidated REWIND
+		// encountered inside inlining never keeps gfx_0.0.0 parked behind a previous DCB's trampoline.
+		if (RewindReleaseOn() && stream && !job.continues && Shadow::Instance().StreamActive()) {
+			PumpAndFlush();
+		}
+		const bool slice = stream && StreamSliceOn();
+		auto& flat   = m_chunk_flat;
+		auto& source = m_chunk_source;
+		auto& marks  = m_chunk_marks;
+		// flat keeps its capacity from one DCB to the next (superkeka#67); AppendDwords stops its growth at 16 MiB
+		// (kMaxDwords). Bound: while the capacity is above 4 MiB, m_chunk_flat_idle counts the DCBs in a row whose
+		// inlined size (flat.size() from the previous call) stayed under a quarter of it; one at or above a quarter
+		// resets the count, and at kFlatIdleDcbs the buffer is freed. DCBs with nothing inlined (size 0) count too, so
+		// a title that stops inlining does not keep the buffer for good. kFlatIdleDcbs is meant to be far above the
+		// DCBs of one frame (not measured), so a title with one large DCB per frame keeps its buffer; in any case
+		// there is at most one free per kFlatIdleDcbs DCBs.
+		// KYTY_NATIVE_GPU_FLATTEN_BOUND=1 (read once; off by default): the free is opt-in. It came from a code review
+		// (erewego, d9ed4556), not from a title seen growing the buffer, and after a free the next large DCB grows it
+		// again (reallocations, copies, page faults). The growth cap in AppendDwords stays on: it cannot change output.
+		static const bool flatten_bound = EnvOn("KYTY_NATIVE_GPU_FLATTEN_BOUND");
+		constexpr uint32_t kFlatIdleDcbs = 1024;
+		if (!flatten_bound) {
+			m_chunk_flat_idle = 0;
+		} else if (flat.capacity() > (4u << 20u) / sizeof(uint32_t) && flat.size() < flat.capacity() / 4u) {
+			if (++m_chunk_flat_idle >= kFlatIdleDcbs) {
+				std::vector<uint32_t>().swap(flat);
+				m_chunk_flat_idle = 0;
+			}
+		} else {
+			m_chunk_flat_idle = 0;
+		}
+		flat.clear();
+		source.clear();
+		marks.clear();
 		std::span<const uint32_t> whole(job.buffer, job.size_dw);
 		std::string               why;
-		std::vector<uint32_t>     marks;
-		if (FlattenIndirectBuffers(whole, &flat, &why, &source, &marks)) {
+		bool        flattened = false;
+		Prep*       prep      = nullptr;
+		{
+			RewindReleaseScope release; // TakePrep may inline here too, when the prep thread has not got to it
+			prep = TakePrep(job.prep, job.buffer, job.size_dw);
+		}
+		if (prep != nullptr && !prep->stop_found) {
+			flattened = prep->flattened;
+			flat      = std::move(prep->flat);
+			source    = std::move(prep->source);
+			why       = std::move(prep->why);
+			marks     = std::move(prep->marks);
+			prep->buffer = nullptr; // used up: nothing takes it again
+		} else {
+			RewindReleaseScope release;
+			flattened = FlattenIndirectBuffers(whole, &flat, &why, &source, &marks);
+		}
+		if (flattened) {
 			whole = flat;
 		} else if (!why.empty()) {
 			// Not inlined (a REWIND the title has not validated yet, ...): the buffer goes the usual way,
@@ -4437,29 +10313,58 @@ private:
 			// longer match its source and the direct runs would run other memory (GT7 hung at once).
 			return false;
 		} else {
-			source = {SourcePiece {0, job.size_dw, reinterpret_cast<uint64_t>(job.buffer)}};
+			source.push_back(SourcePiece {0, job.size_dw, reinterpret_cast<uint64_t>(job.buffer)});
 		}
-		std::vector<std::pair<uint32_t, uint32_t>> chunks; // [begin, end) at packet boundaries
-		uint32_t                                   begin = 0, cond_until = 0;
-		size_t                                     next_mark = 0;
-		for (uint32_t dw = 0; dw < whole.size();) {
-			const uint32_t header = whole[dw];
-			const uint32_t size   = (header >> 30u) == 3u ? ((header >> 16u) & 0x3fffu) + 2u : 1u;
-			if ((header >> 30u) == 3u && ((header >> 8u) & 0xffu) == 0x22u && size >= 5) { // COND_EXEC: EXEC_COUNT dwords follow
-				cond_until = std::max(cond_until, dw + size + (whole[dw + 4] & 0x3fffu));
+		auto& chunks = m_chunk_bounds; // [begin, end) at packet boundaries
+		// Two ports of superkeka#62's slices, both off by default: this branch's live switches (StreamSliceDw and friends:
+		// `slicing`) and etisare's KYTY_NATIVE_GPU_STREAM_SLICE=1 (`slice`, SplitDcbChunks).
+		// Stream slices (StreamSliceDw): a guest segment that long is cut too.
+		const bool     slicing    = stream && Shadow::Instance().CpShadowLoadActive();
+		const uint32_t slice_dw_n = slicing ? StreamSliceDw() : 0u;
+		if (slice) {
+			const uint32_t max_guest_chunk = Shadow::Instance().CpShadowLoadActive() ? m_slice_dw : 0u;
+			SplitDcbChunks(whole, marks, m_chunk_guest, kGuestChunkMin, m_chunk_dw, max_guest_chunk, &chunks);
+		} else {
+			chunks.clear();
+			uint32_t begin = 0, cond_until = 0;
+			size_t   next_mark = 0;
+			bool     predicated = false;
+			for (uint32_t dw = 0; dw < whole.size();) {
+				const uint32_t header = whole[dw];
+				// The filler NOP (count 0x3fff), which libSceAgc writes too (AgcCbNop of one dword), is one dword.
+				const uint32_t size   = (header >> 30u) != 3u || (header & 0x3fffff00u) == 0x3fff1000u ? 1u : ((header >> 16u) & 0x3fffu) + 2u;
+				if ((header >> 30u) == 3u && ((header >> 8u) & 0xffu) == 0x22u && size >= 5) { // COND_EXEC: EXEC_COUNT dwords follow
+					cond_until = std::max(cond_until, dw + size + (whole[dw + 4] & 0x3fffu));
+				}
+				// (#62, txjc) SET_PREDICATION's state does not carry over into a new CS (a slice, a re-head, CHUNK_STREAM=0): a
+				// predicated range stays in one chunk.
+				if ((header >> 30u) == 3u && ((header >> 8u) & 0xffu) == 0x20u && size >= 3 && dw + size <= whole.size()) {
+					constexpr uint32_t kFlagsMask = 0x00071100u; // PRED_BOOL, HINT, PRED_OP
+					const uint32_t     flags      = size >= 4 && (whole[dw + 1u] & ~kFlagsMask) == 0 && whole[dw + 3u] <= 0xffffu
+					                                    ? whole[dw + 1u]
+					                                    : whole[dw + 2u] & kFlagsMask;
+					predicated = ((flags >> 16u) & 0x7u) != 0; // PRED_OP 0: clear
+				}
+				// WaitUntilSafeForRendering: its label wait, libSceAgc's end marker and the padding stay in one chunk. The
+				// translator leaves the wait to Kyty's command processor only when it sees the padding follow; cut off from
+				// it, the wait would hold the GPU on a label the frame's own flip, reserved when it was recorded, keeps at 1.
+				if (const uint32_t group = WaitFlipGroupDw(whole, dw); group != 0) {
+					cond_until = std::max(cond_until, dw + group);
+				}
+				dw += size;
+				while (next_mark < marks.size() && marks[next_mark] < dw) {
+					next_mark++;
+				}
+				const bool at_cut = m_chunk_guest ? (next_mark < marks.size() && marks[next_mark] == dw && dw - begin >= kGuestChunkMin) ||
+				                                        (slice_dw_n != 0 && dw - begin >= slice_dw_n)
+				                                  : dw - begin >= m_chunk_dw;
+				if (at_cut && dw >= cond_until && !predicated && dw < whole.size()) {
+					chunks.emplace_back(begin, dw);
+					begin = dw;
+				}
 			}
-			dw += size;
-			while (next_mark < marks.size() && marks[next_mark] < dw) {
-				next_mark++;
-			}
-			const bool at_cut = m_chunk_guest ? next_mark < marks.size() && marks[next_mark] == dw && dw - begin >= kGuestChunkMin
-			                                  : dw - begin >= m_chunk_dw;
-			if (at_cut && dw >= cond_until && dw < whole.size()) {
-				chunks.emplace_back(begin, dw);
-				begin = dw;
-			}
+			chunks.emplace_back(begin, static_cast<uint32_t>(whole.size()));
 		}
-		chunks.emplace_back(begin, static_cast<uint32_t>(whole.size()));
 		static const bool compare = EnvOn("KYTY_NATIVE_GPU_CHUNK_COMPARE");
 		static bool       compared = false;
 		auto              dump     = [](const std::string& name, std::span<const uint32_t> data) {
@@ -4470,7 +10375,7 @@ private:
 				std::fclose(f);
 			}
 		};
-		const bool compare_this = compare && !compared && chunks.size() >= 2;
+		const bool compare_this = compare && !compared && chunks.size() >= 2 && !agr;
 		if (compare_this) {
 			compared = true;
 			dump("chunkcmp_whole.bin", Shadow::Instance().TranslateWholeCopy(whole, source));
@@ -4481,10 +10386,15 @@ private:
 			}
 			std::fprintf(stderr, "native shadow: chunk compare: %zu chunks at %s\n", chunks.size(), bounds.c_str());
 		}
-		if (chunks.size() < 2) {
+		// KYTY_NATIVE_GPU_REWIND_STREAM: the rest of a DCB cut at a REWIND carries on in its open stream, and a cut part
+		// leaves it open, as the CP waits at a REWIND until the title sets it valid.
+		const bool cont_stream = stream && job.continues && Shadow::Instance().StreamActive();
+		const bool keep_open   = stream && job.keep_open;
+		if (chunks.size() < 2 && !cont_stream && !keep_open) {
 			// Small enough to go whole: translated from what was inlined here, not inlined again.
 			Pm4TranslateResult r;
-			if (!Shadow::Instance().Submit(whole, false, &r, &source) || r.segments.empty()) {
+			*submitted = true;
+			if (!Shadow::Instance().Submit(whole, false, &r, &source, agr) || r.segments.empty()) {
 				return false;
 			}
 			done->tail = std::move(r.cpu_tail);
@@ -4493,12 +10403,20 @@ private:
 		}
 		// KYTY_NATIVE_GPU_CHUNK_STREAM=0: each chunk a CS of its own with a full preamble, instead of one
 		// streamed IB (Shadow::StreamBegin).
-		static const bool stream = !EnvIs("KYTY_NATIVE_GPU_CHUNK_STREAM", "0");
-		if (stream) {
+		if (stream && !cont_stream) {
 			// Another chunked DCB of the same round (Stray submits several a flip) still has its chain open:
 			// its last pieces go into it first, which ends it.
 			if (Shadow::Instance().StreamActive()) {
 				PumpAndFlush();
+				// A chain that held a flip's release ends here, not inside StreamBegin, so that the flip's passes go
+				// between the two buffers (FlipsAhead).
+				if (!m_flip_ahead.empty() && Shadow::Instance().StreamActive()) {
+					Shadow::Instance().StreamFinal();
+					Shadow::Instance().FlushBatch();
+					m_batch++;
+					m_last_cs.store(Shadow::Instance().TakeLastSeq(), std::memory_order_release);
+					FlipsAhead();
+				}
 			}
 			Shadow::Instance().StreamBegin();
 		}
@@ -4509,8 +10427,29 @@ private:
 					Shadow::Instance().StreamFinal();
 				}
 			}
-		} stream_end {stream};
+		} stream_end {stream && !keep_open};
+		bool     sliced     = false; // the last chunk ended a slice of this branch's kind (`slicing`)
+		uint64_t slice_dw   = 0;
+		uint32_t slice_work = 0;
+		double   slice_t0   = NowSecShadow();
+		uint64_t yield_seen = g_gfx_yield_seq.load(std::memory_order_acquire);
+		bool     slice_head = false; // this chunk heads the chain such a slice began: it gets its preamble
 		for (size_t c = 0; c < chunks.size(); c++) {
+			if (c > 0 && (sliced || slice) && !Shadow::Instance().StreamActive() && queue.empty()) {
+				// The previous chunk ended a slice (StreamFinal): the rest of the DCB streams in a new chain, or the last
+				// chunk goes as a CS of its own when the DCB's chain is not kept open.
+				if (c + 1 < chunks.size() || keep_open) {
+					Shadow::Instance().StreamBegin();
+				}
+				if (sliced) {
+					sliced     = false;
+					slice_head = true;
+				}
+				slice_dw   = 0;
+				slice_work = 0;
+				slice_t0   = NowSecShadow();
+				yield_seen = g_gfx_yield_seq.load(std::memory_order_acquire);
+			}
 			const auto [cb, ce] = chunks[c];
 			std::vector<SourcePiece> part;
 			for (const SourcePiece& piece: source) {
@@ -4523,13 +10462,21 @@ private:
 			// Each chunk's preamble restores the registers as the previous chunk left them: the end state
 			// (what a whole DCB's preamble holds) gave the first draws of a chunk the targets and formats of
 			// its last ones, and GT7's first chunked frame hung with vertex waves stuck exporting.
-			// In a stream the chunks after the first carry on in the same IB: no preamble at all.
-			const bool continues = c > 0 && stream && Shadow::Instance().StreamActive();
-			Shadow::Instance().SetPreambleFromStart(true);
-			Shadow::Instance().SetNoPreamble(continues);
-			const bool ok = Shadow::Instance().Submit(whole.subspan(cb, ce - cb), false, &r, &part);
-			Shadow::Instance().SetPreambleFromStart(false);
-			Shadow::Instance().SetNoPreamble(false);
+			// In a stream the chunks after the first carry on in the same IB: no preamble at all; a new slice head
+			// (slice_head here, StreamState::Head or a standalone CS with KYTY_NATIVE_GPU_STREAM_SLICE) gets its preamble.
+			const bool continues = (c > 0 || cont_stream) && stream && !slice_head &&
+			                       (slice ? Shadow::Instance().StreamContActive() : Shadow::Instance().StreamActive());
+			slice_head           = false;
+			if (!agr) {
+				Shadow::Instance().SetPreambleFromStart(true);
+				Shadow::Instance().SetNoPreamble(continues);
+			}
+			*submitted    = true;
+			const bool ok = Shadow::Instance().Submit(whole.subspan(cb, ce - cb), false, &r, &part, agr);
+			if (!agr) {
+				Shadow::Instance().SetPreambleFromStart(false);
+				Shadow::Instance().SetNoPreamble(false);
+			}
 			if (!ok || r.segments.empty()) {
 				if (c == 0) {
 					return false;
@@ -4539,15 +10486,63 @@ private:
 					std::fprintf(stderr, "native shadow: chunk %zu of %zu of a DCB refused; the rest of it is dropped\n", c,
 					             chunks.size());
 				}
+				if (AuditOn()) {
+					g_audit_chunk_dropped.fetch_add(1, std::memory_order_relaxed);
+					g_audit_chunk_dropped_dw.fetch_add(whole.size() - cb, std::memory_order_relaxed);
+				}
+				// A SetFlip in the dropped part reserved its flip when it was recorded, and only its release's
+				// interrupt lets the flip go: Kyty's command processor runs those releases (the label, then the
+				// interrupt), so the flip shows what the chunks before rendered instead of holding every later one.
+				AppendKernelReleases(whole.subspan(cb), &done->tail);
 				queue.push_back(Piece {{}, {}, std::move(done)});
 				return true;
 			}
 			if (compare_this) {
 				dump("chunkcmp_" + std::to_string(c) + ".bin", r.ib);
 			}
+			slice_dw += ce - cb;
+			slice_work += r.stats.draws + 4u * r.stats.dispatches;
 			done->tail.insert(done->tail.end(), r.cpu_tail.begin(), r.cpu_tail.end());
 			PushPieces(r, c + 1 == chunks.size() ? done : nullptr, queue);
 			if (c + 1 < chunks.size()) {
+				// Stream slices: the chain ends after this chunk (StreamFinal: the flush below ends it cleanly) once the slice
+				// is full or a present asked for the ring. This branch's switches first (not while a flip's release waits
+				// in the chain: FlipsAhead), then etisare's KYTY_NATIVE_GPU_STREAM_SLICE quantum.
+				bool end_slice = false, yield_now = false;
+				if (slicing && m_flip_ahead.empty() && Shadow::Instance().StreamActive()) {
+					const uint32_t sdw = StreamSliceDw(), swork = StreamSliceWork();
+					const double   sms = StreamSliceMs();
+					yield_now = StreamYieldOn() && g_gfx_yield_seq.load(std::memory_order_acquire) != yield_seen;
+					const bool slice_full = (sdw != 0 && slice_dw >= sdw) || (swork != 0 && slice_work >= swork) ||
+					                        (sms > 0.0 && (NowSecShadow() - slice_t0) * 1e3 >= sms);
+					if (yield_now || slice_full) {
+						end_slice = true;
+						sliced    = true;
+					}
+				}
+				if (!end_slice && slice && Shadow::Instance().CpShadowLoadActive() && Shadow::Instance().StreamActive()) {
+					yield_now = g_gfx_yield_seq.load(std::memory_order_acquire) != yield_seen;
+					const bool slice_full = (m_slice_dw != 0 && slice_dw >= m_slice_dw) ||
+					                        (m_slice_work != 0 && slice_work >= m_slice_work) ||
+					                        (m_slice_ms > 0.0 && (NowSecShadow() - slice_t0) * 1e3 >= m_slice_ms);
+					end_slice = yield_now || slice_full;
+				}
+				if (end_slice) {
+					Shadow::Instance().StreamFinal();
+					g_stream_slices.fetch_add(1, std::memory_order_relaxed);
+					if (yield_now) {
+						g_stream_yields.fetch_add(1, std::memory_order_relaxed);
+					}
+				}
+				// KYTY_NATIVE_GPU_FLUSH_FIRST=1: the chunk goes to the GPU before the compute buffers are translated, not
+				// after (the gfx ring idled ~3-7 ms a frame in the city with a translated chunk waiting for them); their
+				// pieces follow in a flush of their own. Compute runs on KFD queues and gfx waits are GPU waits, so
+				// neither order holds the other back.
+				static const bool flush_first = EnvOn("KYTY_NATIVE_GPU_FLUSH_FIRST");
+				if (flush_first) {
+					PumpAndFlush();
+				}
+				TranslateComputeAhead(job.queue);
 				PumpAndFlush(); // this chunk runs while the next is translated
 			}
 		}
@@ -4602,11 +10597,14 @@ private:
 		// With independent queues the wait reads memory as on PS5: a label that already holds a
 		// satisfying value lets it through, even if a write to it is still on its way. Holding for that
 		// write (against a stale value) deadlocked the gfx ring against a KFD queue that waited for the
-		// gfx ring's later write.
-		if (native && Shadow::Instance().KfdQueuesOn() && wait.Met(ReadLabel(wait))) {
+		// gfx ring's later write. Not while the other guest queue on this ring has a write to it ahead
+		// in the ring: by the time the wait runs that write may have replaced the value, and the next
+		// satisfying one could be queued behind the waiter.
+		const bool shared = Ring0Shared(slot);
+		if (native && Shadow::Instance().KfdQueuesOn() && wait.Met(ReadLabel(wait)) && !(shared && same)) {
 			return Release::Native;
 		}
-		switch (PlanRingWait(cover, satisfies, gpu, same, submitted, wait.Met(ReadLabel(wait)), native, gfx_writer)) {
+		switch (PlanRingWait(cover, satisfies, gpu, same, submitted, wait.Met(ReadLabel(wait)), native, gfx_writer, shared)) {
 			case RingWaitRelease::GpuWait: return Release::Native;
 			case RingWaitRelease::Barrier: return Release::Observed;
 			case RingWaitRelease::Hold:
@@ -4746,6 +10744,9 @@ private:
 							m_hold_reason[queue] = m_last_hold_reason;
 							m_hold_start_value[queue] = ReadLabel(pieces.front().seg.wait);
 							TraceLabel('H', queue, pieces.front().seg.wait.addr, pieces.front().seg.wait.ref);
+							if (AuditOn()) {
+								m_audit_hold_from[queue] = NowSecShadow();
+							}
 						}
 						NoteStaleHold(queue, pieces.front());
 						break;
@@ -4762,6 +10763,13 @@ private:
 							g_hold_reason_us[r].fetch_add(us, std::memory_order_relaxed);
 						}
 					}
+					// KYTY_NATIVE_GPU_AUDIT: how long the piece Emit gets was held, and why (2 s and more too).
+					m_audit_hold_ms     = 0.0;
+					m_audit_hold_reason = -1;
+					if (AuditOn() && pieces.front().seg.held && m_hold_since.count(queue) != 0) {
+						m_audit_hold_ms     = (NowSecShadow() - m_audit_hold_from[queue]) * 1e3;
+						m_audit_hold_reason = m_hold_reason[queue];
+					}
 					m_hold_since.erase(queue);
 					if (pieces.front().seg.held) {
 						TraceLabel(how == Release::Native ? 'G' : 'M', queue, pieces.front().seg.wait.addr, pieces.front().seg.wait.ref);
@@ -4772,6 +10780,122 @@ private:
 				}
 			}
 		}
+	}
+
+	// KYTY_NATIVE_GPU_AUDIT (worker side). The label writes this pipeline emitted, the last two at each address
+	// (direct-mapped by address), so a wait's writer is known when the wait is emitted in any configuration (m_ring and
+	// m_last_write are not kept when no wait can be held).
+	struct AuditWrite {
+		uint64_t addr   = 0;
+		uint64_t value  = 0;
+		uint64_t landed = 0; // its segment's end point
+		double   t_emit = 0.0;
+		uint32_t queue  = 0;
+		uint8_t  slot   = 0;
+		bool     known  = false;
+		bool     gpu    = false;
+	};
+	struct AuditWriteSlot {
+		AuditWrite cur;
+		AuditWrite prev;
+	};
+	static constexpr size_t kAuditWriteBits = 14;
+	static size_t           AuditWriteIndex(uint64_t addr) {
+		return static_cast<size_t>(((addr >> 2u) * 0x9e3779b97f4a7c15ull) >> (64u - kAuditWriteBits));
+	}
+	// A block of data counts as a write of its first dword, value unknown.
+	void AuditNoteWrite(const LabelWrite& w, uint32_t queue, uint32_t slot, double now) {
+		if (m_audit_writes.empty()) {
+			m_audit_writes.resize(size_t {1} << kAuditWriteBits);
+		}
+		AuditWriteSlot& e = m_audit_writes[AuditWriteIndex(w.addr)];
+		e.prev            = e.cur.addr == w.addr ? e.cur : AuditWrite {};
+		e.cur = AuditWrite {w.addr, w.value, m_seq, now, queue, static_cast<uint8_t>(slot), w.known && w.span_dw <= 2, w.gpu};
+	}
+	// Who last wrote the wait's label (the newer of the two writes there whose value meets it, else the newest), and where
+	// that write is now: still ahead in its ring, landed with memory meeting the wait, or a later write needed.
+	void AuditWriter(AuditWaitRec& r, bool local) const {
+		if (local) {
+			r.who  = AuditWho::SameBuffer;
+			r.when = AuditWhen::Ahead;
+			return;
+		}
+		const AuditWrite* w = nullptr;
+		if (!m_audit_writes.empty()) {
+			const AuditWriteSlot& e = m_audit_writes[AuditWriteIndex(r.wait.addr)];
+			if (e.cur.addr == r.wait.addr) {
+				const bool cur_meets  = e.cur.known && r.wait.Met(e.cur.value);
+				const bool prev_meets = e.prev.addr == r.wait.addr && e.prev.known && r.wait.Met(e.prev.value);
+				w                     = !cur_meets && prev_meets ? &e.prev : &e.cur;
+			}
+		}
+		const bool memory_meets = r.wait.addr != 0 && r.wait.Met(ReadLabel(r.wait));
+		if (w == nullptr) {
+			r.who  = AuditWho::None;
+			r.when = memory_meets ? AuditWhen::Landed : AuditWhen::Later;
+			return;
+		}
+		r.writer_slot  = w->slot;
+		r.writer_queue = w->queue;
+		r.who          = !w->gpu ? AuditWho::Cpu : w->queue == r.queue ? AuditWho::SameQueue : w->slot == r.slot ? AuditWho::OtherQueue
+		                                                                                                         : AuditWho::OtherRing;
+		r.when = !Shadow::Instance().Reached(w->landed, w->slot) ? AuditWhen::Ahead : memory_meets ? AuditWhen::Landed : AuditWhen::Later;
+	}
+	// The records of the waits piece `p` gives the GPU: the held wait at its front (between the ring's point before the
+	// piece and its first), then the segment's own (Pm4Segment::audit_waits), each between the points around it.
+	void AuditWaitsOf(uint32_t queue, uint32_t slot, uint64_t slot_prev, const Piece& p, Release how, const std::vector<Entry>& entries,
+	                  double now) {
+		m_audit_recs.clear();
+		if (p.ib.empty() || entries.empty()) {
+			return;
+		}
+		const uint64_t flip = g_audit_flip.load(std::memory_order_relaxed);
+		auto add = [&](const WaitCond& wait, AuditWaitKind kind, uint64_t before, uint64_t after, bool local, bool met) {
+			AuditWaitRec r;
+			r.wait   = wait;
+			r.before = before;
+			r.after  = after;
+			r.flip   = flip;
+			r.t_emit = now;
+			r.queue  = queue;
+			r.slot   = static_cast<uint8_t>(slot);
+			r.kind   = kind;
+			r.met    = met;
+			if (kind == AuditWaitKind::HeldGpu || kind == AuditWaitKind::HeldBarrier) {
+				r.hold_ms = m_audit_hold_ms;
+				r.reason  = static_cast<int8_t>(m_audit_hold_reason);
+			}
+			AuditWriter(r, local);
+			m_audit_recs.push_back(r);
+		};
+		if (p.seg.held) {
+			add(p.seg.wait, how == Release::Native ? AuditWaitKind::HeldGpu : AuditWaitKind::HeldBarrier, slot_prev, entries[0].seq, false,
+			    false);
+		}
+		for (const auto& a: p.seg.audit_waits) {
+			if (a.next_point < entries.size()) {
+				add(a.wait, a.barrier ? AuditWaitKind::Barrier : AuditWaitKind::Native,
+				    a.next_point == 0 ? slot_prev : entries[a.next_point - 1].seq, entries[a.next_point].seq, a.local, a.met);
+			}
+		}
+	}
+
+	// libSceAgc's flip among the packets a buffer leaves to Kyty's command processor: a NOP whose first body dword is
+	// one of its flip tags.
+	static bool TailFlips(const std::vector<uint32_t>& tail) {
+		for (size_t dw = 0; dw + 1 < tail.size();) {
+			const uint32_t header = tail[dw];
+			if ((header >> 30u) != 3u) {
+				dw++;
+				continue;
+			}
+			const uint32_t tag = tail[dw + 1];
+			if (((header >> 8u) & 0xffu) == 0x10u && (tag == 0x68750777u || tag == 0x68750778u || tag == 0x68750781u)) {
+				return true;
+			}
+			dw += ((header >> 16u) & 0x3fffu) + 2u;
+		}
+		return false;
 	}
 
 	void Emit(uint32_t queue, Piece& p, Release how) {
@@ -4786,11 +10910,21 @@ private:
 			}
 		}
 		const uint32_t     slot = SlotOf(queue);
+		const uint64_t     slot_prev = m_slot_seq[slot]; // the ring's point before this piece (KYTY_NATIVE_GPU_AUDIT)
 		std::vector<Entry> entries;
 		uint32_t           packet  = ~0u;
 		const bool         relayed = Shadow::Instance().IrqEvent() != 0 && Shadow::Instance().IrqRelayed(slot);
 		m_relay.clear();
+		// The frame ends where a buffer with a flip does: a flip at the GPU's end of pipe, the flip's own interrupt (its
+		// context id carries bit 27), or the title's flip marker left to Kyty's command processor.
+		m_freeze_flip = m_freeze_flip || (p.done != nullptr && TailFlips(p.done->tail));
 		for (auto& point: p.seg.points) {
+			const bool flip_irq = point.kind == TrackerPoint::Kind::Interrupt && (point.ctx & 0x08000000u) != 0 &&
+			                      !IsGuestComputeQueue(queue);
+			m_freeze_flip = m_freeze_flip || point.kind == TrackerPoint::Kind::Flip || flip_irq;
+			if (flip_irq && FlipAheadOn()) {
+				m_flip_ahead.push_back(point.ctx); // FlipsAhead, once this piece is on the GPU
+			}
 			if (point.dw != packet) { // points sharing a packet share its number
 				packet         = point.dw;
 				p.ib[point.dw] = static_cast<uint32_t>(++m_seq);
@@ -4810,20 +10944,30 @@ private:
 			// No GPU work: done once everything ahead of it on its own ring is.
 			entries.push_back(Entry {m_slot_seq[slot], queue, slot, TrackerPoint {}, p.done});
 		}
+		// KYTY_NATIVE_GPU_AUDIT: the guest waits the piece gives the GPU, between which points of its ring, and who wrote
+		// their labels last (before this piece's own writes go in), for PipelineAudit. CPU reads only.
+		const bool   audit     = AuditOn();
+		const double audit_now = audit ? NowSecShadow() : 0.0;
+		if (audit) {
+			AuditWaitsOf(queue, slot, slot_prev, p, how, entries, audit_now);
+		}
 		if (m_last_write.size() > 65536) {
 			m_last_write.clear();
 		}
-		m_emits++;
+		m_emits.fetch_add(1, std::memory_order_relaxed);
 		// Who writes a label matters only to a wait that may be held on the CPU. With every wait on the
 		// GPU (compute queues on KFD, gfx waits while each guest gfx queue has its own ring) none is,
 		// and recording ~5000 label writes a frame in these maps took a fifth of this thread.
 		const bool holds_possible = !AllWaitsOnGpu() || m_gfx_shared;
 		for (const auto& w: p.seg.writes) {
 			TraceLabel(w.gpu ? 'W' : 'C', queue, w.addr, w.value);
+			if (audit) {
+				AuditNoteWrite(w, queue, slot, audit_now);
+			}
 			if (!holds_possible) {
 				continue;
 			}
-			m_last_write[w.addr] = {w, m_emits};
+			m_last_write[w.addr] = {w, m_emits.load(std::memory_order_relaxed)};
 			if (w.span_dw > 2) { // a block of data: each dword touched, its value unknown here
 				for (uint32_t i = 0; i < std::min<uint32_t>(w.span_dw, 64u); i++) {
 					m_ring[w.addr + 4ull * i] = RingWrite {LabelWrite {w.addr + 4ull * i, 0, false, w.gpu, false}, m_seq, slot, m_batch};
@@ -4853,8 +10997,40 @@ private:
 				             p.ib[bad]);
 				Shadow::Instance().DisableNow("packet check");
 			} else {
-				Shadow::Instance().AppendBatch(p.ib, slot);
+				if (p.avail != 0.0 && Shadow::GfxSlot(slot) && Shadow::Instance().FreezeOn()) {
+					Shadow::Instance().FreezeNoteAvail(p.avail);
+				}
+				Shadow::Instance().AppendBatch(p.ib, slot, CpShadowPiece {p.cp_own, p.seg.cp_shadow_head, p.cp_resume},
+				                               AuditPiece {queue, m_slot_seq[slot], audit ? static_cast<uint32_t>(m_audit_recs.size()) : 0u});
 				m_appended = true;
+				if (NativeUpscaler::EarlyStartWanted()) {
+					// KYTY_HLX_EARLY_START: which job holds each boundary (Shadow::NoteBoundary). KYTY_HLX_END_AT_BOUNDARY=1
+					// (dmorazasanchez's, off): the stream chain ends right after a gated boundary's piece, so that job ends there.
+					static const bool end_at_boundary = [] {
+						const char* v = std::getenv("KYTY_HLX_END_AT_BOUNDARY");
+						return v != nullptr && v[0] == '1';
+					}();
+					for (const auto& e: entries) {
+						if (e.point.kind == TrackerPoint::Kind::UpscalerBoundary) {
+							Shadow::Instance().NoteBoundary(slot, e.point.addr, end_at_boundary && NativeUpscaler::BoundaryGated(e.point.addr));
+						}
+					}
+				}
+				if (audit && !m_audit_recs.empty()) {
+					Audit().Waits(m_audit_recs); // after the append: a batch it flushed is not their job
+				}
+				if (Shadow::GfxSlot(slot) && Shadow::Instance().FreezeOn()) {
+					Shadow::Instance().FreezeNotePiece(p.seg, p.seg.held && how == Release::Native);
+				}
+				// The waits the GPU now has, for a stop: the held wait when it stays, then the segment's own.
+				std::vector<WaitCond> waits;
+				if (p.seg.held && how == Release::Native) {
+					waits.push_back(p.seg.wait);
+				}
+				waits.insert(waits.end(), p.seg.gpu_waits.begin(), p.seg.gpu_waits.end());
+				if (!waits.empty() && !p.seg.points.empty()) {
+					Shadow::Instance().NoteExitWaits(slot, m_slot_seq[slot], std::move(waits));
+				}
 			}
 		}
 		for (uint64_t seq: m_relay) {
@@ -4872,10 +11048,13 @@ private:
 #if defined(__linux__)
 		::prctl(PR_SET_TIMERSLACK, 1ul, 0ul, 0ul, 0ul);
 #endif
-		double stuck_since = 0.0;
-		double busy_since  = 0.0; // GPU busy for the flip stats: while tracker points are outstanding
+		double     stuck_since = 0.0;
+		double     busy_since  = 0.0; // GPU busy for the flip stats: while tracker points are outstanding
+		const bool audit       = AuditOn();
 		for (;;) {
 			std::vector<Entry> ready;
+			double             scan_from = 0.0; // KYTY_NATIVE_GPU_AUDIT: before the scan's first look at a slot, after its last
+			double             scan_to   = 0.0;
 			{
 				std::unique_lock<std::mutex> lock(m_track_mutex);
 				if (m_entries.empty() && busy_since != 0.0) {
@@ -4884,6 +11063,7 @@ private:
 				}
 				m_track_cv.wait(lock, [this] { return !m_entries.empty(); });
 				busy_since = busy_since == 0.0 ? NowSecShadow() : busy_since;
+				scan_from  = audit ? NowSecShadow() : 0.0;
 				// In order within a ring, independently across rings: a compute queue waiting on the GPU
 				// for a label (a KFD queue does, as on PS5) must not hold up the gfx ring's points, whose
 				// end-of-frame events are what lets the title submit the buffer that writes that label.
@@ -4898,6 +11078,19 @@ private:
 						++it;
 					}
 				}
+				scan_to = audit ? NowSecShadow() : 0.0;
+			}
+			if (audit) {
+				// A point this scan found reached was not at the previous scan's start (in ring order), and is by now.
+				// Before Run: Kyty's continuations there take long. Not what a drain lets through unreached.
+				if (!ready.empty() && m_native && !m_drain) {
+					m_audit_reached.clear();
+					for (const auto& e: ready) {
+						m_audit_reached.emplace_back(e.slot, e.seq);
+					}
+					Audit().Reached(m_audit_reached, m_audit_scan_prev, scan_to);
+				}
+				m_audit_scan_prev = scan_from;
 			}
 			if (!ready.empty()) {
 				stuck_since = 0.0;
@@ -5001,16 +11194,24 @@ private:
 	void Run(Entry& e) {
 		const TrackerPoint& p = e.point;
 		switch (p.kind) {
+			case TrackerPoint::Kind::UpscalerBoundary:
+				NativeUpscaler::GpuComplete(p.addr, m_native && !m_drain && Shadow::Instance().Reached(e.seq, e.slot));
+				break;
 			case TrackerPoint::Kind::Flip:
+				if (p.data.size() == 5) {
+					NativeUpscaler::FgNoteFlip(static_cast<int>(p.data[1])); // (frame generation: this flip's boundary)
+					NativePassCapture::NoteFlip(5);
+				}
 				if (HostCallbacks().flip && p.data.size() == 5) {
 					HostCallbacks().flip(static_cast<int>(p.data[0]), static_cast<int>(p.data[1]), static_cast<int>(p.data[2]),
 					                     static_cast<int64_t>(p.data[3] | (static_cast<uint64_t>(p.data[4]) << 32u)));
 				}
 				break;
 			case TrackerPoint::Kind::Interrupt:
-				// The queue's EOP event: the graphics queue's is 0, an ACB's its guest queue number.
+				// The queue's EOP event: the graphics queues' is 0, an ACB's its guest queue number.
+				Shadow::Instance().NoteIrq(2, IsGuestComputeQueue(e.queue) ? static_cast<int>(e.queue) : 0, p.ctx);
 				if (HostCallbacks().interrupt) {
-					HostCallbacks().interrupt(static_cast<int>(e.queue), p.ctx);
+					HostCallbacks().interrupt(IsGuestComputeQueue(e.queue) ? static_cast<int>(e.queue) : 0, p.ctx);
 				}
 				break;
 			case TrackerPoint::Kind::CpuWrite: {
@@ -5054,6 +11255,37 @@ private:
 				break;
 			}
 			case TrackerPoint::Kind::Wake: WakeAddress(p.addr); break;
+			case TrackerPoint::Kind::FlipMark:
+				// The GPU has reached a WaitUntilSafeForRendering: the EOP flips released so far are the ones its wait
+				// sees (Finish puts this into the padding's copy in the CPU tail).
+				if (HostCallbacks().eop_flip_order) {
+					m_flip_marks[p.ctx] = HostCallbacks().eop_flip_order();
+					while (m_flip_marks.size() > 4096) { // a mark whose tail never ran (its buffer refused late)
+						m_flip_marks.erase(m_flip_marks.begin());
+					}
+				}
+				break;
+			case TrackerPoint::Kind::Atomic: {
+				// libSceAgc's ATOMIC_MEM where the GPU does not run it (memory the GPU cannot write, or MEC with
+				// KYTY_NATIVE_GPU_ACB_ATOMICS=0):
+				// its TC_OP on the CPU, atomically, 64-bit with bit 5 set (CpuAtomicMem). A swap (7) stores the source, an
+				// AND (0x15) masks the word with it (SetWorkloadsActive, SetWorkloadComplete); with KYTY_NATIVE_GPU_ATOMIC_OPS=1
+				// any integer op (IntegerAtomicOp), a compare-swap with the compare value in data[3..4].
+				if (p.data.size() < 3 || p.addr == 0) {
+					break;
+				}
+				const uint64_t src = p.data[1] | (static_cast<uint64_t>(p.data[2]) << 32u);
+				const uint64_t cmp = p.data.size() >= 5 ? p.data[3] | (static_cast<uint64_t>(p.data[4]) << 32u) : 0u;
+				if (!CpuAtomicMem(reinterpret_cast<void*>(p.addr), p.data[0], src, cmp)) {
+					static std::atomic<uint32_t> told {0};
+					if (told.fetch_add(1) < 8) {
+						std::fprintf(stderr, "native labels: ATOMIC_MEM 0x%08x at 0x%llx not done on the CPU (unknown op, or the compare "
+						                     "of a looping compare-swap never held)\n",
+						             p.data[0], static_cast<unsigned long long>(p.addr));
+					}
+				}
+				break;
+			}
 			case TrackerPoint::Kind::Timestamp: {
 				const uint64_t clock = HostCallbacks().reference_clock ? HostCallbacks().reference_clock() : 0;
 				std::memcpy(reinterpret_cast<void*>(p.addr), &clock, std::min<uint32_t>(p.size, 8));
@@ -5074,19 +11306,31 @@ private:
 				}();
 				static uint64_t  reports  = 0;
 				static uint32_t  no_scan  = 0;
-				if (LodStatsHw::Instance().On()) {
+				static const bool diag = EnvOn("KYTY_LOD_DIAG");
+				static std::atomic<uint64_t> requests{0}, hw_ok{0}, hw_fail{0}, fallback{0};
+				const uint64_t request = diag ? requests.fetch_add(1, std::memory_order_relaxed) + 1 : 0;
+				const bool log = diag && (request <= 16 || request % 256 == 0);
+				if (log) std::fprintf(stderr, "[lod-diag] tracker request=%llu bytes=%u hw_ready=%d\n",
+					static_cast<unsigned long long>(request), p.size, LodStatsHw::Instance().LodReady());
+				if (LodStatsHw::Instance().LodReady()) {
 					// The reporter counted every sample since the previous report; it writes the header
 					// and the records itself and resets the counters, as the PS5's ME does for the packet.
 					static uint32_t failed = 0;
 					const int       r      = LodStatsHw::Instance().Report(p.addr, p.size);
 					if (r == 0) {
+						if (diag) hw_ok.fetch_add(1, std::memory_order_relaxed);
+						if (log) std::fprintf(stderr, "[lod-diag] hardware success total=%llu\n", static_cast<unsigned long long>(hw_ok.load()));
 						break;
 					}
+					if (diag) hw_fail.fetch_add(1, std::memory_order_relaxed);
 					if (failed++ < 8) {
 						std::fprintf(stderr, "LOD stats: hardware report at 0x%016llx failed: %s\n",
 						             static_cast<unsigned long long>(p.addr), std::strerror(-r));
 					}
 				}
+				if (diag) fallback.fetch_add(1, std::memory_order_relaxed);
+				if (log) std::fprintf(stderr, "[lod-diag] fallback total=%llu hw_fail=%llu\n",
+					static_cast<unsigned long long>(fallback.load()), static_cast<unsigned long long>(hw_fail.load()));
 				std::bitset<256> banks;
 				if (mode == LodStatsMode::Usage && TakeLodStatsBanks(p.addr, banks)) {
 					const uint32_t used = WriteLodUsageReport(reinterpret_cast<void*>(p.addr), p.size, banks);
@@ -5118,10 +11362,37 @@ private:
 	}
 
 	void Finish(Done& done) {
+		if (--done.joins > 0) {
+			return;
+		}
+		SubmitTrace::Instance().Done(done.trace);
 		const double start = NowSecShadow();
 		if (done.whole) {
+			// A buffer Kyty's command processor runs whole: its WaitUntilSafeForRendering paddings take the EOP flips
+			// released before it in GPU order (now), not those the tracker runs while it waits for the processor; the
+			// processor sets them back to all ones once the wait has passed. Only the buffer's own dwords are marked: a
+			// padding in a buffer it calls (shared with other submissions) takes its mark when the processor reaches it.
+			if (const auto& order = HostCallbacks().eop_flip_order; order && done.buffer != nullptr && done.size_dw != 0) {
+				const uint64_t now = order();
+				SetWaitFlipMarks(std::span<uint32_t>(const_cast<uint32_t*>(done.buffer), done.size_dw),
+				                 [now](uint32_t /*token*/) { return now; });
+			}
 			done.then(std::span<const uint32_t>(done.buffer, done.size_dw));
 		} else if (!done.tail.empty()) {
+			// WaitUntilSafeForRendering's paddings: the EOP flips released when the GPU reached each (its FlipMark
+			// point, run before this in tracker order), so Kyty's command processor waits as the PS5's GPU would and
+			// does not count a flip recorded before the wait but released after it, such as the frame's own. A padding
+			// without its mark takes the order now: every release before the end of this buffer has run, none after.
+			if (const auto& order = HostCallbacks().eop_flip_order; order) {
+				SetWaitFlipMarks(done.tail, [&](uint32_t token) {
+					if (const auto it = m_flip_marks.find(token); token != 0 && it != m_flip_marks.end()) {
+						const uint64_t mark = it->second;
+						m_flip_marks.erase(it);
+						return mark;
+					}
+					return order();
+				});
+			}
 			// Kyty keeps a span to the packets until its command processor has run them: keep the last
 			// tails alive, far more than it ever has queued.
 			m_tails.push_back(std::move(done.tail));
@@ -5139,10 +11410,34 @@ private:
 		}
 	}
 
+	// What the ACB thread translates through: every compute wait stays a GPU wait there, and its cache is its own.
+	class AcbOracle final: public LabelOracle {
+	public:
+		bool GpuWritable(uint64_t addr) override { return Shadow::Instance().GpuWritable(addr, m_writable); }
+		bool SampleDword(uint64_t addr, uint32_t* out) override { return Shadow::Instance().SampleDword(addr, out); }
+		Plan PlanWait(const WaitCond& /*wait*/) override { return Plan::Native; }
+
+	private:
+		Shadow::WritableCache m_writable;
+	};
 	// Worker side.
 	std::mutex                              m_mutex;
 	std::condition_variable                 m_cv;
 	std::deque<Job>                         m_jobs;
+	// The ACB thread (m_acb_thread, fixed before the threads start); under m_mutex.
+	bool                                    m_acb_thread = false;
+	AcbOracle                               m_acb_oracle;
+	std::condition_variable                 m_acb_cv;
+	std::deque<Job>                         m_acb_jobs; // what it has not taken yet
+	std::deque<AcbReady>                    m_acb_done; // what it has translated, for the worker
+	bool                                    m_acb_busy = false; // it holds a job
+	AcbNullGate                             m_acb_gate;
+	std::deque<Job>                         m_round; // what the worker took from m_jobs and has not translated yet (its thread only)
+	// The rest of a graphics buffer from a REWIND the title has not set valid yet (FindRewindStop), and the graphics
+	// jobs submitted after it: they wait for the REWIND as the CP would, compute queues go on (worker thread only).
+	std::optional<Job>                      m_rewind_rest;
+	std::deque<Job>                         m_rewind_behind;
+	uint32_t                                m_rewind_stops = 0;
 	bool                                    m_native  = false;
 	bool                                    m_acb_rings = false;
 	uint32_t                                m_compute_mask = 0;
@@ -5164,15 +11459,21 @@ private:
 	uint64_t                                m_held        = 0;
 	uint32_t                                m_pending_dumps = 0; // NoteStaleHold's queue dumps so far
 	std::unordered_map<uint64_t, std::pair<LabelWrite, uint64_t>> m_last_write; // label -> its last write emitted, and when
-	uint64_t                                m_emits = 0; // Emit calls so far
+	std::atomic<uint64_t>                   m_emits {0}; // Emit calls so far (the worker's; the ACB thread reads it)
+	mutable std::mutex                      m_slot_mutex;  // m_queue_index
 	mutable std::map<uint32_t, uint32_t>    m_queue_index; // guest compute queue -> its KFD queue index (SlotOf)
-	mutable std::map<uint32_t, uint32_t>    m_gfx_index;   // guest graphics queue -> the order it appeared in (SlotOf)
+	mutable std::map<uint32_t, uint32_t>    m_gfx_index;   // guest graphics queue -> its index: 0 main, 1 AGR, 2 others (SlotOf)
 	mutable bool                            m_gfx_shared = true; // gfx waits with no known writer ahead held (SlotOf decides)
+	mutable bool                            m_ring0_shared = false; // more than one guest queue runs on gfx ring 0 (SlotOf)
+	int                                     m_agr_own = -1; // AgrQueueOwn: -1 until the first AGR buffer decides
 	std::array<LabelEvent, 1024>            m_label_trace {}; // KYTY_NATIVE_GPU_LABEL_TRACE ring
 	uint64_t                                m_label_trace_next = 0;
 	bool                                    m_wake        = false; // the tracker moved; recheck held labels
 	uint64_t                                m_seq         = 0;
 	bool                                    m_appended    = false;
+	bool                                    m_freeze_flip = false; // a flip has gone into a batch (Shadow::FreezeRoundEnd)
+	std::vector<uint32_t>                   m_flip_ahead;          // the flip releases put into a batch (FlipsAhead)
+	double                                  m_job_avail   = 0.0;   // Job::avail of the buffer being translated
 	std::unordered_map<uint64_t, RingWrite> m_ring; // label -> the latest write emitted into the ring
 	size_t                                  m_ring_sweep_at = 16384; // m_ring size that triggers its next sweep
 	uint64_t                                m_batch = 1; // the batch being appended to (RingWrite::batch)
@@ -5183,12 +11484,22 @@ private:
 	std::map<uint32_t, int>                 m_hold_reason; // queue -> why its front piece was first held
 	uint64_t                                m_released_observed = 0;
 	std::atomic<uint64_t>                   m_last_cs {0};
+	// KYTY_NATIVE_GPU_AUDIT, worker side: the writes (AuditNoteWrite), the records of the piece being emitted, and the
+	// hold of a held piece (Pump: when it began, and for the piece Emit gets how long and why).
+	std::vector<AuditWriteSlot>             m_audit_writes;
+	std::vector<AuditWaitRec>               m_audit_recs;
+	std::map<uint32_t, double>              m_audit_hold_from;
+	double                                  m_audit_hold_ms     = 0.0;
+	int                                     m_audit_hold_reason = -1;
 	// Tracker side.
 	std::mutex                              m_track_mutex;
 	std::condition_variable                 m_track_cv;
 	std::deque<Entry>                       m_entries;
 	bool                                    m_drain = false;
 	std::deque<std::vector<uint32_t>>       m_tails;
+	std::map<uint32_t, uint64_t>            m_flip_marks; // FlipMark token -> the EOP flip order when the GPU reached it
+	double                                     m_audit_scan_prev = 0.0; // KYTY_NATIVE_GPU_AUDIT: the previous scan began
+	std::vector<std::pair<uint32_t, uint64_t>> m_audit_reached;         // and what this one found reached
 };
 
 } // namespace
@@ -5200,6 +11511,18 @@ bool ShadowNativeLabels() {
 
 void ShadowSetFlipHost(std::function<void(int, int, int, int64_t)> flip) {
 	HostCallbacks().flip = std::move(flip);
+}
+
+void ShadowSetEopFlipOrderHost(std::function<uint64_t()> order) {
+	HostCallbacks().eop_flip_order = std::move(order);
+}
+
+void ShadowSetFlipAheadHost(std::function<bool(uint32_t)> ahead) {
+	HostCallbacks().flip_ahead = std::move(ahead);
+}
+
+int ShadowDisplayPlainCarried(uint64_t label, uint32_t ctx, uint64_t* plain) {
+	return DisplayCopyMode() != 0 ? Shadow::Instance().DisplayPlainCarried(label, ctx, plain) : 0;
 }
 
 void ShadowSetHost(std::function<void(int, uint32_t)> interrupt, std::function<uint64_t()> reference_clock) {
@@ -5228,6 +11551,14 @@ void ShadowEnqueue(const uint32_t* buffer, uint32_t size_in_dwords, uint32_t que
 	                             });
 }
 
+void ShadowWakeHeld() {
+	LabelPipeline::Instance().WakeHeld();
+}
+
+bool ShadowSetGfxInFence(int sync_file) {
+	return Shadow::Instance().SetGfxInFence(sync_file);
+}
+
 bool ShadowDmabufPieces(uint64_t vaddr, uint64_t size, std::vector<NativeDmabufPiece>& out) {
 	static const bool on = !EnvOn("KYTY_NATIVE_GPU_NO_ZERO_COPY");
 	return on && PrimaryRendering() && Shadow::Instance().DmabufPieces(vaddr, size, out);
@@ -5238,8 +11569,122 @@ bool ShadowDisplayWithoutDcc(uint64_t addr, uint64_t size) {
 	if (!on) {
 		return false;
 	}
+	// The title keeps the buffer's DCC and the presenter takes its plain copy (ShadowAddDisplayCopy).
+	if (DisplayCopyMode() == 2 && Shadow::Instance().HasDisplayCopy(addr)) {
+		return true;
+	}
 	Shadow::Instance().AddDisplayRange(addr, size);
 	return true;
+}
+
+int DisplayCopyMode() {
+	static const int mode = [] {
+		if (!EnvOn("KYTY_NATIVE_GPU_GEM") || !EnvOn("KYTY_NATIVE_GPU_PRIMARY")) {
+			return 0;
+		}
+		// A direct scan-out shows the title's buffer itself, which then has to hold plain pixels.
+		if (const char* direct = std::getenv("KYTY_DIRECT_PRESENT"); direct != nullptr && direct[0] == '1') {
+			return 0;
+		}
+		const char* e = std::getenv("KYTY_NATIVE_GPU_DISPLAY_COPY");
+		return e != nullptr && (e[0] == '0' || e[0] == '1') ? e[0] - '0' : 2;
+	}();
+	return mode;
+}
+
+bool ShadowAddDisplayCopy(const NativeDisplaySurface& surface) {
+	return DisplayCopyMode() != 0 && Shadow::Instance().AddDisplayCopy(surface);
+}
+
+void ShadowRemoveDisplayCopy(uint64_t label) {
+	if (DisplayCopyMode() != 0) {
+		Shadow::Instance().RemoveDisplayCopy(label);
+	}
+}
+
+namespace {
+// Diagnostics (flip dumps, KYTY_CMD_TRAP/PROBE records): the frame a title is building is the number of flips it has
+// reserved so far (sceVideoOutSubmitEopFlip, when it writes the frame's last command buffer); a flip shows the frame
+// its reservation closed.
+std::atomic<uint64_t>                       g_frames_reserved {0};
+std::array<std::atomic<uint64_t>, 256>      g_frame_of_ctx {};
+} // namespace
+
+void ShadowNoteFlipContext(uint32_t ctx, uint64_t label) {
+	g_frame_of_ctx[ctx & 0xffu].store(g_frames_reserved.fetch_add(1, std::memory_order_relaxed), std::memory_order_relaxed);
+	if (DisplayCopyMode() != 0) {
+		Shadow::Instance().NoteFlipContext(ctx, label);
+	}
+}
+
+bool ShadowDisplayPlain(uint64_t label, uint32_t ctx, uint64_t* plain) {
+	return DisplayCopyMode() != 0 && Shadow::Instance().DisplayPlain(label, ctx, plain);
+}
+
+bool DirectPresentWanted() {
+	static const bool switches = [] {
+		const char* v = std::getenv("KYTY_DIRECT_PRESENT");
+		if (v == nullptr || v[0] != '1') {
+			return false;
+		}
+		const char* why = !KYTY_GEM_BACKING_SUPPORTED ? "no GEM backing on this platform"
+		                  : !EnvOn("KYTY_NATIVE_GPU_GEM") ? "KYTY_NATIVE_GPU_GEM is off"
+		                  : !EnvOn("KYTY_NATIVE_GPU_PRIMARY") ? "not in primary mode (KYTY_NATIVE_GPU_PRIMARY)"
+		                  : EnvOn("KYTY_NATIVE_GPU_NULL") ? "nothing renders (KYTY_NATIVE_GPU_NULL)"
+		                  : std::getenv("KYTY_NATIVE_GPU_DUMP_FLIPS") != nullptr ? "flips are dumped (KYTY_NATIVE_GPU_DUMP_FLIPS)"
+		                                                                         : nullptr;
+		if (why != nullptr) {
+			std::fprintf(stderr, "native shadow: KYTY_DIRECT_PRESENT=1 ignored: %s\n", why);
+		}
+		return why == nullptr;
+	}();
+	return switches && LibKernel::Memory::GetGemBacking() != nullptr && Shadow::Instance().NotGivenUp() &&
+	       DemandedDumps().load(std::memory_order_relaxed) == 0 && DumpsLeft().load(std::memory_order_relaxed) == 0;
+}
+
+bool ShadowCarveDisplayBuffer(uint64_t addr, uint64_t size, NativeDisplayBuffer* out) {
+#if KYTY_GEM_BACKING_SUPPORTED
+	if (out == nullptr || addr == 0 || size == 0 || !DirectPresentWanted()) {
+		return false;
+	}
+	// The GEM backing itself, not the native path's m_gem: that is set on the first DCB, and titles register
+	// their display buffers before it. GemBacking has its own lock; m_mutex is never taken.
+	GemBacking* gem = LibKernel::Memory::GetGemBacking();
+	if (gem == nullptr) {
+		return false;
+	}
+	GemBacking::CarveInfo info;
+	if (!gem->CarveGuestRange(addr, size, &info)) {
+		return false;
+	}
+	out->dmabuf_fd = info.dmabuf_fd;
+	out->bo_size   = info.bo_size;
+	out->bo_offset = info.bo_offset;
+	return true;
+#else
+	(void)addr;
+	(void)size;
+	(void)out;
+	return false;
+#endif
+}
+
+void ShadowReleaseDisplayBuffer(uint64_t addr, uint64_t size) {
+#if KYTY_GEM_BACKING_SUPPORTED
+	if (GemBacking* gem = LibKernel::Memory::GetGemBacking(); gem != nullptr && size != 0) {
+		gem->SetCarveRegistered(addr, size, false);
+	}
+#else
+	(void)addr;
+	(void)size;
+#endif
+}
+
+void ShadowOnDirectFlip() {
+	if (Shadow::Instance().Active()) {
+		Shadow::Instance().Ps5RegsOnFlip();
+	}
+	ShadowFlipStats(0.0);
 }
 
 void ShadowSetTessellationRings(uint64_t tf_ring_base, uint32_t tf_ring_bytes, uint64_t offchip_granularity,
@@ -5249,12 +11694,96 @@ void ShadowSetTessellationRings(uint64_t tf_ring_base, uint32_t tf_ring_bytes, u
 	SetTessellationRings(tf_ring_base, tf_ring_bytes, param);
 }
 
+void ShadowYieldGfxRing() {
+	g_gfx_yield_seq.fetch_add(1, std::memory_order_release);
+}
+
 void ShadowNoteDcbSubmit() {
 	Shadow::Instance().NoteGuestDcb();
 }
 
+// KYTY_FRAME_TIMES=<file> (=1: frametimes.csv in the working directory; unset, empty or 0: off): every flip's time and
+// interval, one line each ("flip_t_s,interval_ms"), streamed to the file through a 64 KiB stdio buffer (flushed with
+// each summary), and a "[frame-stats]" line on stderr every 10 s: flips, fps, interval p50/p95/p99/max and the share
+// over 33.4 and 37 ms. The summary's intervals sit in a fixed array of 4096 (68 s at 60 flips a second); a window that
+// fills it is reported early. Off: one static bool test per flip, nothing opened or written, the arrays are untouched
+// zero pages. Independent of KYTY_NATIVE_GPU_FLIP_STATS / FLIP_TRACE (flips.csv): those need the native GPU path, take
+// the shadow's lock every flip and FLIP_TRACE writes ~50 columns (getrusage and GPU clocks); this takes its own lock
+// only and works on every path ShadowFlipStats is called from (presented flips and direct flips). With frame
+// generation these are the title's flips, not the generated frames. Ported from the beta fork (dmorazasanchez,
+// KytyPS5-Native-beta 08b86013e), with the window bounded.
+static void FrameTimesRecord() {
+	static const char* const path = [] {
+		const char* v = std::getenv("KYTY_FRAME_TIMES");
+		return (v == nullptr || v[0] == '\0' || std::strcmp(v, "0") == 0) ? nullptr
+		       : std::strcmp(v, "1") == 0                                 ? "frametimes.csv"
+		                                                                  : v;
+	}();
+	if (path == nullptr) {
+		return;
+	}
+	constexpr size_t                     kWindowMax = 4096;
+	static std::mutex                    mutex;
+	static std::FILE*                    file   = nullptr;
+	static bool                          failed = false;
+	static double                        t0 = 0, last = 0, window_t0 = 0;
+	static std::array<float, kWindowMax> window {};
+	static size_t                        n = 0;
+	std::lock_guard<std::mutex>          lock(mutex);
+	const double                         now = NowSecShadow();
+	if (file == nullptr && !failed) {
+		file = std::fopen(path, "w");
+		if (file == nullptr) {
+			failed = true;
+			std::fprintf(stderr, "[frame-stats] cannot write %s\n", path);
+		} else {
+			static char buffer[1 << 16];
+			std::setvbuf(file, buffer, _IOFBF, sizeof(buffer));
+			std::fprintf(file, "flip_t_s,interval_ms\n");
+			std::fprintf(stderr, "[frame-stats] writing %s\n", path);
+		}
+	}
+	if (t0 == 0) {
+		t0 = window_t0 = last = now;
+		return;
+	}
+	const double ms = (now - last) * 1e3;
+	last            = now;
+	if (file != nullptr) {
+		std::fprintf(file, "%.4f,%.3f\n", now - t0, ms);
+	}
+	window[n++] = static_cast<float>(ms);
+	if (now - window_t0 >= 10.0 || n == kWindowMax) {
+		std::sort(window.begin(), window.begin() + static_cast<std::ptrdiff_t>(n));
+		const auto q = [&](double p) {
+			return static_cast<double>(window[std::min(n - 1, static_cast<size_t>(p * static_cast<double>(n - 1) + 0.5))]);
+		};
+		const double span   = now - window_t0;
+		size_t       over33 = 0, over37 = 0;
+		for (size_t i = 0; i < n; i++) {
+			over33 += window[i] > 33.4f ? 1 : 0;
+			over37 += window[i] > 37.0f ? 1 : 0;
+		}
+		std::fprintf(stderr,
+		             "[frame-stats] %.1fs flips %zu fps %.1f interval p50 %.1f p95 %.1f p99 %.1f max %.1f ms; >33.4 ms %.1f%%; "
+		             ">37 ms %.1f%%\n",
+		             span, n, static_cast<double>(n) / span, q(0.5), q(0.95), q(0.99), static_cast<double>(window[n - 1]),
+		             100.0 * static_cast<double>(over33) / static_cast<double>(n),
+		             100.0 * static_cast<double>(over37) / static_cast<double>(n));
+		if (file != nullptr) {
+			std::fflush(file);
+		}
+		n         = 0;
+		window_t0 = now;
+	}
+}
+
 void ShadowFlipStats(double present_seconds) {
+	FrameTimesRecord();
 	static const bool on = EnvOn("KYTY_NATIVE_GPU_FLIP_STATS");
+	if (AuditOn()) {
+		g_audit_flip.fetch_add(1, std::memory_order_relaxed); // every flip, for KYTY_NATIVE_GPU_AUDIT's records
+	}
 	if (on && Shadow::Instance().Active()) {
 		Shadow::Instance().FlipStats(present_seconds);
 	}
@@ -5265,6 +11794,11 @@ void ShadowSubmitAcb(const uint32_t* acb, uint32_t size_in_dwords) {
 		return;
 	}
 	Shadow::Instance().Submit(std::span<const uint32_t>(acb, size_in_dwords), true);
+}
+
+void ShadowStopGpu(const char* why) {
+	WwatchFlush(why); // the process's exit (quick_exit, exit, EXIT) and exec: a watch still set gets its block first
+	Shadow::Instance().StopGpu(why);
 }
 
 bool NativeAsyncCompute() {
@@ -5444,6 +11978,661 @@ bool LodStatsTrapFault(uint64_t vaddr, uint64_t pc, bool write, void* native_con
 	return false;
 }
 
+namespace {
+
+// Control socket "wtrap N" (KYTY_NATIVE_GPU_CTL, diagnostics): for N flips from the next one, the pages of guest command
+// memory (what FlattenIndirectBuffers read in the last 240 flips) are read-only. Each CPU write there is single-stepped
+// (EFLAGS.TF) with its page open. A write that completes a SET_SH_REG_INDIRECT whose table sets SPI_SHADER_PGM_LO_PS
+// (or, with KYTY_CMD_TRAP_RANGE=lo:hi, leaves a dword in [lo, hi)) is recorded with the writer's pc, the pixel shader,
+// the table and the return addresses on its stack into the program (the loader sets its range, CmdTrapSetCode).
+// Needs KYTY_CMD_TRAP=1, which notes the command pages. cmdtrap_<first flip>.txt in KYTY_NATIVE_GPU_DUMP_DIR when the window closes.
+struct CmdTrapRecord {
+	uint64_t flip;
+	uint64_t frame; // g_frames_reserved
+	uint64_t pc;
+	uint64_t vaddr;
+	uint32_t value[8];
+	uint32_t nret;
+	uint32_t tid;
+	uint64_t pkt;   // the SET_SH_REG_INDIRECT's address
+	uint64_t table; // its table
+	uint32_t ps;    // the PGM_LO_PS the table sets
+	uint64_t ret[32];
+};
+constexpr uint32_t        kCmdTrapRecords = 1u << 17;
+CmdTrapRecord*            g_ct_records    = nullptr;
+std::atomic<uint32_t>     g_ct_next {0};
+std::atomic<bool>         g_ct_armed {false};
+const uint64_t*           g_ct_pages   = nullptr; // sorted host pages, fixed once published
+std::atomic<uint32_t>     g_ct_pages_n {0};
+std::atomic<uint64_t>     g_ct_flip {0};
+std::atomic<uint64_t>     g_ct_faults {0};
+std::atomic<uint32_t>     g_ct_demand {0};
+uint32_t                  g_ct_flips_left = 0; // flip thread only
+uint64_t                  g_ct_arm_flip   = 0;
+uint32_t                  g_ct_lo = 0, g_ct_hi = 0; // KYTY_CMD_TRAP_RANGE
+std::atomic<uint64_t>     g_ct_code_lo {0}, g_ct_code_hi {0};
+std::mutex                g_ct_seen_mutex;
+std::unordered_map<uint64_t, uint64_t> g_ct_seen; // page -> last flip it was read as commands
+const bool                g_ct_on = EnvOn("KYTY_CMD_TRAP");
+// KYTY_CMD_TRAP=hle: no pages are trapped; libSceAgc's register setters report the pixel shaders they set
+// (CmdTrapHleRecord) with their callers.
+const bool                g_ct_hle = [] {
+	const char* v = std::getenv("KYTY_CMD_TRAP");
+	return v != nullptr && std::strcmp(v, "hle") == 0;
+}();
+struct sigaction          g_ct_prev_trap {};
+thread_local uint64_t     t_ct_page[4] = {};
+thread_local uint32_t     t_ct_npages  = 0;
+thread_local uint64_t     t_ct_vaddr = 0, t_ct_pc = 0, t_ct_rsp = 0;
+
+bool CmdTrapPage(uint64_t page) {
+	const uint32_t n = g_ct_pages_n.load(std::memory_order_acquire);
+	const uint64_t* p = g_ct_pages;
+	if (n == 0 || p == nullptr) {
+		return false;
+	}
+	uint32_t lo = 0, hi = n;
+	while (lo < hi) {
+		const uint32_t mid = (lo + hi) / 2;
+		if (p[mid] < page) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
+	return lo < n && p[lo] == page;
+}
+
+// KYTY_CMD_PROBE="ADDR[:REG+OFF,...]/..." (program offsets in hex, diagnostics): while a "wtrap" window is open, a breakpoint at
+// each ADDR (a hardware breakpoint, up to 4) records the flip, the thread, rdi rsi rdx rcx r8, 8 bytes at each REG[+REG2]+OFF and
+// the frame-pointer chain. "wADDR" (an absolute address) watches the 8 bytes there for writes instead: the record has the
+// writing instruction's successor (pc) and the value written. "ADDR:...@REG+OFF" also watches REG+OFF for writes from the
+// next flip on, as of the first hit where the 8 bytes there are not 0 (one such watch per window, in the slot after the last).
+struct CmdProbe {
+	uint64_t addr  = 0;
+	bool     write = false;
+	int      arm_reg = -1;
+	int64_t  arm_off = 0;
+	uint32_t nmem = 0;
+	int      reg[8] {};
+	int      reg2[8] {-1, -1, -1, -1, -1, -1, -1, -1};
+	int64_t  off[8] {};
+};
+struct CmdProbeRecord {
+	uint64_t flip;
+	uint64_t frame; // g_frames_reserved
+	uint32_t tid;
+	uint32_t probe;
+	uint64_t regs[10]; // rdi rsi rdx rcx r8 rax r12 r13 r14 r15
+	uint64_t mem[8];
+	uint64_t ret[6];
+	uint64_t pc;
+	uint64_t value; // a write watch: the watched 8 bytes after the write
+};
+constexpr uint32_t    kCmdProbeRecords = 1u << 18;
+CmdProbe              g_cp[16];
+uint32_t              g_cp_n       = 0;
+std::atomic<bool>     g_cp_on {false};
+CmdProbeRecord*       g_cp_records = nullptr;
+std::atomic<uint32_t> g_cp_next {0};
+
+int CmdProbeReg(const char* name) {
+	static const char* const names[] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r12", "r13", "r14", "r15"};
+	static const int         regs[]  = {REG_RAX, REG_RBX, REG_RCX, REG_RDX, REG_RSI, REG_RDI, REG_RBP, REG_RSP, REG_R8, REG_R9, REG_R12, REG_R13, REG_R14, REG_R15};
+	for (size_t i = 0; i < sizeof(regs) / sizeof(regs[0]); i++) {
+		if (std::strncmp(name, names[i], std::strlen(names[i])) == 0) {
+			return regs[i];
+		}
+	}
+	return -1;
+}
+
+uint64_t CmdProbeRead(uint64_t a) {
+	uint64_t v = 0;
+	iovec    local {&v, 8};
+	iovec    remote {reinterpret_cast<void*>(a), 8};
+	return ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0) == 8 ? v : 0xdeaddeaddeaddeadull;
+}
+
+std::vector<int>      g_cp_fds;
+std::atomic<uint64_t> g_cp_arm_addr {0}; // "@REG+OFF": the address to watch, 1 once armed
+uint32_t              g_cp_armed_slots = 0; // flip thread: the slots it added
+
+// Hardware execution breakpoints (perf, sigtrap) on every thread there is now: the program's code stays as it is. `only`:
+// just that slot.
+void CmdProbeSet(bool on, int only = -1) {
+	if (!on) {
+		for (const int fd: g_cp_fds) {
+			::close(fd);
+		}
+		g_cp_fds.clear();
+		g_cp_arm_addr.store(0);
+		return;
+	}
+	std::vector<int> tids;
+	if (DIR* d = ::opendir("/proc/self/task"); d != nullptr) {
+		while (const dirent* e = ::readdir(d)) {
+			if (e->d_name[0] != '.') {
+				tids.push_back(std::atoi(e->d_name));
+			}
+		}
+		::closedir(d);
+	}
+	uint32_t failed = 0;
+	for (uint32_t i = 0; i < g_cp_n && i < 4; i++) {
+		if (only >= 0 && i != static_cast<uint32_t>(only)) {
+			continue;
+		}
+		for (const int tid: tids) {
+			perf_event_attr a {};
+			a.type           = PERF_TYPE_BREAKPOINT;
+			a.size           = sizeof(a);
+			a.bp_type        = g_cp[i].write ? HW_BREAKPOINT_W : HW_BREAKPOINT_X;
+			a.bp_addr        = g_cp[i].addr;
+			a.bp_len         = g_cp[i].write ? HW_BREAKPOINT_LEN_8 : sizeof(long);
+			a.sample_period  = 1;
+			a.exclude_kernel = 1;
+			a.exclude_hv     = 1;
+			a.sigtrap        = 1;
+			a.remove_on_exec = 1;
+			a.sig_data       = i;
+			const int fd = static_cast<int>(::syscall(SYS_perf_event_open, &a, tid, -1, -1, PERF_FLAG_FD_CLOEXEC));
+			if (fd >= 0) {
+				g_cp_fds.push_back(fd);
+			} else {
+				failed++;
+			}
+		}
+	}
+	std::fprintf(stderr, "native shadow: code probes: %zu breakpoints on %zu threads, %u failed (%s)\n", g_cp_fds.size(), tids.size(),
+	             failed, failed != 0 ? std::strerror(errno) : "-");
+}
+
+// From CmdTrapStep: a breakpoint of ours. True when handled.
+bool CmdProbeTrap(siginfo_t* info, ucontext_t* uc) {
+	// TRAP_PERF (6) with the event's sig_data in si_perf_data, the word after si_addr (older glibc names neither).
+	if (info == nullptr || info->si_code != 6) {
+		return false;
+	}
+	uint64_t perf_data = 0;
+	std::memcpy(&perf_data, reinterpret_cast<const uint8_t*>(info) + 24, 8);
+	auto&          g = uc->uc_mcontext.gregs;
+	const uint32_t i = static_cast<uint32_t>(perf_data);
+	if (i >= g_cp_n || g_cp_records == nullptr || !g_cp_on.load(std::memory_order_acquire)) {
+		return true;
+	}
+	const uint32_t idx = g_cp_next.fetch_add(1, std::memory_order_relaxed);
+	if (idx >= kCmdProbeRecords) {
+		return true;
+	}
+	CmdProbeRecord& r = g_cp_records[idx];
+	r.flip            = g_ct_flip.load(std::memory_order_relaxed);
+	r.frame           = g_frames_reserved.load(std::memory_order_relaxed);
+	r.tid             = static_cast<uint32_t>(::syscall(SYS_gettid));
+	r.probe           = i;
+	r.regs[0]         = g[REG_RDI];
+	r.regs[1]         = g[REG_RSI];
+	r.regs[2]         = g[REG_RDX];
+	r.regs[3]         = g[REG_RCX];
+	r.regs[4]         = g[REG_R8];
+	r.regs[5]         = g[REG_RAX];
+	r.regs[6]         = g[REG_R12];
+	r.regs[7]         = g[REG_R13];
+	r.regs[8]         = g[REG_R14];
+	r.regs[9]         = g[REG_R15];
+	r.pc              = static_cast<uint64_t>(g[REG_RIP]);
+	r.value           = g_cp[i].write ? *reinterpret_cast<const volatile uint64_t*>(g_cp[i].addr) : 0;
+	if (g_cp[i].arm_reg >= 0 && g_cp_arm_addr.load(std::memory_order_relaxed) == 0) {
+		const uint64_t a = static_cast<uint64_t>(g[g_cp[i].arm_reg]) + g_cp[i].arm_off;
+		if (*reinterpret_cast<const volatile uint64_t*>(a) != 0) {
+			uint64_t none = 0;
+			g_cp_arm_addr.compare_exchange_strong(none, a);
+		}
+	}
+	for (uint32_t k = 0; k < 8; k++) {
+		// Read in place: guest memory backed by GPU buffers is not readable with process_vm_readv. The probe names
+		// fields of objects the probed code itself uses.
+		const uint64_t base2 = k < g_cp[i].nmem && g_cp[i].reg2[k] >= 0 ? static_cast<uint64_t>(g[g_cp[i].reg2[k]]) : 0;
+		r.mem[k] = k < g_cp[i].nmem ? *reinterpret_cast<const volatile uint64_t*>(static_cast<uint64_t>(g[g_cp[i].reg[k]]) + base2 + g_cp[i].off[k]) : 0;
+	}
+	uint64_t fp = static_cast<uint64_t>(g[REG_RBP]);
+	for (uint32_t k = 0; k < 6; k++) {
+		r.ret[k]          = fp != 0 ? CmdProbeRead(fp + 8) : 0;
+		const uint64_t up = fp != 0 ? CmdProbeRead(fp) : 0;
+		fp                = up > fp ? up : 0;
+	}
+	return true;
+}
+
+void CmdProbeParse(uint64_t base) {
+	const char* v = std::getenv("KYTY_CMD_PROBE");
+	for (const char* p = v; p != nullptr && *p != '\0' && g_cp_n < 16;) {
+		char*     end = nullptr;
+		CmdProbe& c   = g_cp[g_cp_n];
+		c.write       = *p == 'w';
+		if (c.write) {
+			p++;
+		}
+		c.addr = (c.write ? 0 : base) + std::strtoull(p, &end, 16);
+		if (end == p) {
+			break;
+		}
+		p = end;
+		if (*p == ':') {
+			p++;
+			while (*p != '\0' && *p != '/' && *p != '@' && c.nmem < 8) {
+				const int r = CmdProbeReg(p);
+				while (*p != '\0' && *p != '+' && *p != '-' && *p != ',' && *p != '/' && *p != '@') {
+					p++;
+				}
+				int r2 = -1; // "REG+REG2+OFF"
+				if (*p == '+' && p[1] == 'r') {
+					p++;
+					r2 = CmdProbeReg(p);
+					while (*p != '\0' && *p != '+' && *p != '-' && *p != ',' && *p != '/' && *p != '@') {
+						p++;
+					}
+				}
+				const int64_t o = (*p == '+' || *p == '-') ? std::strtoll(p, &end, 16) : 0;
+				if (*p == '+' || *p == '-') {
+					p = end;
+				}
+				if (r >= 0) {
+					c.reg[c.nmem]   = r;
+					c.reg2[c.nmem]  = r2;
+					c.off[c.nmem++] = o;
+				}
+				if (*p == ',') {
+					p++;
+				}
+			}
+		}
+		if (*p == '@') {
+			p++;
+			c.arm_reg = CmdProbeReg(p);
+			while (*p != '\0' && *p != '+' && *p != '-' && *p != '/') {
+				p++;
+			}
+			if (*p == '+' || *p == '-') {
+				c.arm_off = std::strtoll(p, &end, 16);
+				p         = end;
+			}
+		}
+		g_cp_n++;
+		if (*p == '/') {
+			p++;
+		}
+	}
+}
+
+void CmdTrapStep(int sig, siginfo_t* info, void* native_context) {
+	auto* uc = static_cast<ucontext_t*>(native_context);
+	if (t_ct_npages == 0 && CmdProbeTrap(info, uc)) {
+		return;
+	}
+	if (t_ct_npages == 0) {
+		if ((g_ct_prev_trap.sa_flags & SA_SIGINFO) != 0 && g_ct_prev_trap.sa_sigaction != nullptr) {
+			g_ct_prev_trap.sa_sigaction(sig, info, native_context);
+		} else if (g_ct_prev_trap.sa_handler != SIG_DFL && g_ct_prev_trap.sa_handler != SIG_IGN && g_ct_prev_trap.sa_handler != nullptr) {
+			g_ct_prev_trap.sa_handler(sig);
+		}
+		return;
+	}
+	uc->uc_mcontext.gregs[REG_EFL] &= ~0x100ll;
+	// What the write left: up to 8 dwords from its address, within its page.
+	const uint64_t a    = t_ct_vaddr & ~3ull;
+	const uint64_t end  = (a & ~0xfffull) + 0x1000;
+	uint32_t       v[8] = {};
+	const uint32_t nv   = static_cast<uint32_t>(std::min<uint64_t>(8, (end - a) / 4));
+	std::memcpy(v, reinterpret_cast<const void*>(a), nv * 4);
+	bool match = false;
+	for (uint32_t i = 0; i < nv; i++) {
+		match = match || (v[i] >= g_ct_lo && v[i] < g_ct_hi);
+	}
+	// A SET_SH_REG_INDIRECT around the write (6 dwords before it to 10 after) whose table sets PGM_LO_PS (SH 0x08).
+	uint64_t pkt = 0, table = 0;
+	uint32_t ps  = 0;
+	{
+		uint32_t       win[16] = {};
+		const uint64_t from    = a - 24;
+		iovec          local {win, sizeof(win)};
+		iovec          remote {reinterpret_cast<void*>(from), sizeof(win)};
+		if (::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(sizeof(win))) {
+			for (uint32_t i = 0; i + 4 < 16 && ps == 0; i++) {
+				if ((win[i] & 0xffffff00u) != 0xC0036300u || win[i + 2] > 0xffffu) {
+					continue;
+				}
+				const uint64_t t   = (win[i + 1] & ~3ull) | (static_cast<uint64_t>(win[i + 2]) << 32u);
+				const uint32_t num = std::min<uint32_t>(win[i + 4] & 0x3fffu, 64u);
+				uint32_t       pairs[128];
+				iovec          l2 {pairs, num * 8ull};
+				iovec          r2 {reinterpret_cast<void*>(t), num * 8ull};
+				if (num == 0 || ::process_vm_readv(::getpid(), &l2, 1, &r2, 1, 0) != static_cast<ssize_t>(num * 8ull)) {
+					continue;
+				}
+				for (uint32_t k = 0; k < num; k++) {
+					if (pairs[2 * k] == 0x08u) {
+						ps    = pairs[2 * k + 1];
+						table = t;
+						pkt   = from + i * 4ull;
+						break;
+					}
+				}
+			}
+		}
+	}
+	match = match || ps != 0;
+	if (match && g_ct_records != nullptr) {
+		const uint32_t idx = g_ct_next.fetch_add(1, std::memory_order_relaxed);
+		if (idx < kCmdTrapRecords) {
+			CmdTrapRecord& r = g_ct_records[idx];
+			r.flip           = g_ct_flip.load(std::memory_order_relaxed);
+			r.frame          = g_frames_reserved.load(std::memory_order_relaxed);
+			r.pc             = t_ct_pc;
+			r.vaddr          = t_ct_vaddr;
+			std::memcpy(r.value, v, sizeof(v));
+			r.pkt   = pkt;
+			r.table = table;
+			r.ps    = ps;
+			r.tid  = static_cast<uint32_t>(::syscall(SYS_gettid));
+			r.nret = 0;
+			const uint64_t clo = g_ct_code_lo.load(std::memory_order_relaxed);
+			const uint64_t chi = g_ct_code_hi.load(std::memory_order_relaxed);
+			uint64_t       buf[64];
+			for (uint64_t off = 0; off < 32768 && r.nret < 32; off += sizeof(buf)) {
+				iovec local {buf, sizeof(buf)};
+				iovec remote {reinterpret_cast<void*>(t_ct_rsp + off), sizeof(buf)};
+				const ssize_t got = ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0);
+				if (got <= 0) {
+					break;
+				}
+				for (size_t i = 0; i < static_cast<size_t>(got) / 8 && r.nret < 32; i++) {
+					if (buf[i] >= clo && buf[i] < chi) {
+						r.ret[r.nret++] = buf[i];
+					}
+				}
+				if (got != static_cast<ssize_t>(sizeof(buf))) {
+					break;
+				}
+			}
+		}
+	}
+	if (g_ct_armed.load(std::memory_order_acquire)) {
+		for (uint32_t i = 0; i < t_ct_npages; i++) {
+			::mprotect(reinterpret_cast<void*>(t_ct_page[i]), 0x1000, PROT_READ);
+		}
+	}
+	t_ct_npages = 0;
+}
+
+void CmdTrapProtect(int prot) {
+	const uint32_t n = g_ct_pages_n.load();
+	for (uint32_t i = 0; i < n;) {
+		uint32_t j = i + 1;
+		while (j < n && g_ct_pages[j] == g_ct_pages[j - 1] + 0x1000) {
+			j++;
+		}
+		::mprotect(reinterpret_cast<void*>(g_ct_pages[i]), (j - i) * 0x1000ull, prot);
+		i = j;
+	}
+}
+
+// At every flip (the flip thread): arms a demanded window, closes one that has run its flips.
+void CmdTrapOnFlip(uint64_t n) {
+	g_ct_flip.store(n, std::memory_order_relaxed);
+	if (!g_ct_on) {
+		return;
+	}
+	// A probe's "@REG+OFF" found its address: a write watch on it in the next slot, from now to the window's end.
+	if (const uint64_t a = g_cp_arm_addr.load(); a > 1 && g_cp_on.load() && g_cp_n < 4) {
+		g_cp[g_cp_n] = CmdProbe {a, true};
+		g_cp_n++;
+		g_cp_armed_slots++;
+		CmdProbeSet(true, static_cast<int>(g_cp_n - 1));
+		g_cp_arm_addr.store(1);
+		std::fprintf(stderr, "native shadow: write watch on 0x%llx from flip %llu\n", static_cast<unsigned long long>(a),
+		             static_cast<unsigned long long>(n));
+	}
+	if (g_ct_flips_left > 0) {
+		if (--g_ct_flips_left > 0) {
+			return;
+		}
+		g_ct_armed.store(false, std::memory_order_release);
+		CmdTrapProtect(PROT_READ | PROT_WRITE);
+		if (g_cp_on.exchange(false)) {
+			CmdProbeSet(false);
+		}
+		while (g_cp_n > 0 && g_cp[g_cp_n - 1].write && g_cp[g_cp_n - 1].arm_reg < 0 && g_cp_armed_slots > 0) {
+			g_cp_n--;
+			g_cp_armed_slots--;
+		}
+		const char* dir = std::getenv("KYTY_NATIVE_GPU_DUMP_DIR");
+		char        path[512];
+		std::snprintf(path, sizeof(path), "%s/cmdtrap_%llu.txt", dir != nullptr && dir[0] != '\0' ? dir : ".",
+		              static_cast<unsigned long long>(g_ct_arm_flip));
+		const uint32_t count = std::min(g_ct_next.load(), kCmdTrapRecords);
+		if (std::FILE* f = std::fopen(path, "w"); f != nullptr) {
+			std::fprintf(f, "# armed at flip %llu, closed at %llu, %u pages, %llu write faults, %u records; code 0x%llx-0x%llx\n",
+			             static_cast<unsigned long long>(g_ct_arm_flip), static_cast<unsigned long long>(n), g_ct_pages_n.load(),
+			             static_cast<unsigned long long>(g_ct_faults.load()), count,
+			             static_cast<unsigned long long>(g_ct_code_lo.load()), static_cast<unsigned long long>(g_ct_code_hi.load()));
+			std::fprintf(f, "# flip/frame tid pc vaddr v0..v7 ps pkt table | returns (frame: flips reserved before, flip_N.txt)\n");
+			for (uint32_t i = 0; i < count; i++) {
+				const CmdTrapRecord& r = g_ct_records[i];
+				std::fprintf(f, "%llu/%llu %u %llx %llx", static_cast<unsigned long long>(r.flip), static_cast<unsigned long long>(r.frame), r.tid,
+				             static_cast<unsigned long long>(r.pc),
+				             static_cast<unsigned long long>(r.vaddr));
+				for (uint32_t k = 0; k < 8; k++) {
+					std::fprintf(f, " %08x", r.value[k]);
+				}
+				std::fprintf(f, " %08x %llx %llx |", r.ps, static_cast<unsigned long long>(r.pkt), static_cast<unsigned long long>(r.table));
+				for (uint32_t k = 0; k < r.nret && k < 32; k++) {
+					std::fprintf(f, " %llx", static_cast<unsigned long long>(r.ret[k]));
+				}
+				std::fprintf(f, "\n");
+			}
+			const uint32_t pn = std::min(g_cp_next.load(), kCmdProbeRecords);
+			std::fprintf(f, "# probes: P flip/frame tid probe rdi rsi rdx rcx r8 rax r12 r13 r14 r15 | mem0..7 | rbp chain returns | pc value (%u records)\n", pn);
+			for (uint32_t i = 0; i < pn; i++) {
+				const CmdProbeRecord& r = g_cp_records[i];
+				std::fprintf(f, "P %llu/%llu %u %u", static_cast<unsigned long long>(r.flip), static_cast<unsigned long long>(r.frame), r.tid, r.probe);
+				for (uint64_t x: r.regs) {
+					std::fprintf(f, " %llx", static_cast<unsigned long long>(x));
+				}
+				std::fprintf(f, " |");
+				for (uint32_t k = 0; k < g_cp[r.probe].nmem; k++) {
+					std::fprintf(f, " %llx", static_cast<unsigned long long>(r.mem[k]));
+				}
+				std::fprintf(f, " |");
+				for (uint64_t x: r.ret) {
+					std::fprintf(f, " %llx", static_cast<unsigned long long>(x));
+				}
+				std::fprintf(f, " | %llx %llx\n", static_cast<unsigned long long>(r.pc), static_cast<unsigned long long>(r.value));
+			}
+			std::fclose(f);
+		}
+		std::fprintf(stderr, "native shadow: write trap closed at flip %llu: %llu write faults, %u records -> %s\n",
+		             static_cast<unsigned long long>(n), static_cast<unsigned long long>(g_ct_faults.load()), count, path);
+		return;
+	}
+	const uint32_t want = g_ct_demand.exchange(0);
+	if (want == 0 || g_ct_pages_n.load() != 0) {
+		return;
+	}
+	if (const char* r = std::getenv("KYTY_CMD_TRAP_RANGE"); r != nullptr) {
+		char* end = nullptr;
+		g_ct_lo   = static_cast<uint32_t>(std::strtoul(r, &end, 0));
+		g_ct_hi   = *end == ':' ? static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 0)) : g_ct_lo + 1;
+	}
+	std::vector<uint64_t> pages;
+	if (!g_ct_hle) {
+		std::lock_guard<std::mutex> lock(g_ct_seen_mutex);
+		for (const auto& [page, last]: g_ct_seen) {
+			if (last + 240 >= n) {
+				pages.push_back(page);
+			}
+		}
+	}
+	std::sort(pages.begin(), pages.end());
+	auto* arr = new uint64_t[pages.size() + 1];
+	std::copy(pages.begin(), pages.end(), arr);
+	if (g_ct_records == nullptr) {
+		g_ct_records = new CmdTrapRecord[kCmdTrapRecords];
+	}
+	g_ct_next.store(0);
+	g_cp_next.store(0);
+	g_ct_pages   = arr;
+	g_ct_pages_n.store(static_cast<uint32_t>(pages.size()), std::memory_order_release);
+	static const bool installed = [] {
+		struct sigaction sa {};
+		sa.sa_sigaction = CmdTrapStep;
+		sa.sa_flags     = SA_SIGINFO | SA_ONSTACK;
+		sigemptyset(&sa.sa_mask);
+		return ::sigaction(SIGTRAP, &sa, &g_ct_prev_trap) == 0;
+	}();
+	if (!installed) {
+		return;
+	}
+	g_ct_arm_flip   = n;
+	g_ct_flips_left = want;
+	g_ct_armed.store(true, std::memory_order_release);
+	CmdTrapProtect(PROT_READ);
+	if (static bool parsed = false; !parsed) {
+		parsed = true;
+		CmdProbeParse(g_ct_code_lo.load());
+		g_cp_records = new CmdProbeRecord[kCmdProbeRecords];
+	}
+	if (g_cp_n > 0) {
+		CmdProbeSet(true);
+		g_cp_on.store(true, std::memory_order_release);
+		std::fprintf(stderr, "native shadow: %u code probes set\n", g_cp_n);
+	}
+	std::fprintf(stderr, "native shadow: write trap (%s) armed at flip %llu for %u flips over %zu pages of command memory\n",
+	             g_ct_hle ? "libSceAgc setters" : "pages", static_cast<unsigned long long>(n), want, pages.size());
+}
+
+} // namespace
+
+bool CmdTrapOn() {
+	return g_ct_on && !g_ct_hle;
+}
+
+void CmdTrapDemand(uint32_t flips) {
+	g_ct_demand.store(flips);
+}
+
+void CmdTrapSetCode(uint64_t lo, uint64_t hi) {
+	g_ct_code_lo.store(lo);
+	g_ct_code_hi.store(hi);
+	WwatchSetCode(lo, hi);
+}
+
+void CmdTrapNote(uint64_t va, uint64_t bytes) {
+	if (!CmdTrapOn() || bytes == 0) {
+		return;
+	}
+	const uint64_t flip = g_ct_flip.load(std::memory_order_relaxed);
+	std::lock_guard<std::mutex> lock(g_ct_seen_mutex);
+	for (uint64_t p = va & ~0xfffull; p < va + bytes; p += 0x1000) {
+		g_ct_seen[p] = flip;
+	}
+}
+
+bool CmdTrapHleArmed() {
+	return g_ct_hle && g_ct_armed.load(std::memory_order_relaxed);
+}
+
+void CmdTrapHleRecord(uint32_t ps, uint32_t kind, uint64_t table, const uint32_t* first, uint32_t first_n) {
+	static std::atomic<uint32_t> misses {0};
+	if (!CmdTrapHleArmed() || g_ct_records == nullptr || (ps == 0 && misses.fetch_add(1) >= 4000)) {
+		return;
+	}
+	const uint32_t idx = g_ct_next.fetch_add(1, std::memory_order_relaxed);
+	if (idx >= kCmdTrapRecords) {
+		return;
+	}
+	CmdTrapRecord& r = g_ct_records[idx];
+	r.flip           = g_ct_flip.load(std::memory_order_relaxed);
+	r.frame          = g_frames_reserved.load(std::memory_order_relaxed);
+	r.pc             = kind;
+	r.vaddr          = table;
+	std::memset(r.value, 0, sizeof(r.value));
+	std::memcpy(r.value, first, std::min<uint32_t>(first_n, 8) * 4);
+	r.tid   = static_cast<uint32_t>(::syscall(SYS_gettid));
+	r.pkt   = 0;
+	r.table = table;
+	r.ps    = ps;
+	r.nret  = 0;
+	const uint64_t clo = g_ct_code_lo.load(std::memory_order_relaxed);
+	const uint64_t chi = g_ct_code_hi.load(std::memory_order_relaxed);
+	// The program's frames by their frame pointers: the first return into the program on the stack is the setter's
+	// caller; the guest frame pointer a host frame saved below it starts a chain of (saved rbp, return) pairs.
+	const auto            sp = reinterpret_cast<uint64_t>(__builtin_frame_address(0));
+	std::vector<uint64_t> buf(16384);
+	iovec                 local {buf.data(), buf.size() * 8};
+	iovec                 remote {reinterpret_cast<void*>(sp), buf.size() * 8};
+	const ssize_t         got = ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0);
+	const size_t          n   = got > 0 ? static_cast<size_t>(got) / 8 : 0;
+	size_t                top = n;
+	for (size_t i = 0; i < n; i++) {
+		if (buf[i] >= clo && buf[i] < chi) {
+			top = i;
+			break;
+		}
+	}
+	if (top == n) {
+		return;
+	}
+	r.ret[r.nret++] = buf[top];
+	const uint64_t s  = sp + top * 8;
+	const uint64_t hi = sp + n * 8;
+	auto at           = [&](uint64_t a) -> uint64_t { return a >= sp && a + 8 <= hi ? buf[(a - sp) / 8] : 0; };
+	auto in_code      = [&](uint64_t v) { return v >= clo && v < chi; };
+	uint64_t best     = 0;
+	for (size_t i = 0; i < top; i++) {
+		const uint64_t v = buf[i];
+		if (v > s && v < hi && (v & 7) == 0 && in_code(at(v + 8)) && (best == 0 || v < best)) {
+			best = v;
+		}
+	}
+	for (uint64_t fp = best; fp != 0 && r.nret < 32;) {
+		const uint64_t ret = at(fp + 8);
+		if (!in_code(ret)) {
+			break;
+		}
+		r.ret[r.nret++]   = ret;
+		const uint64_t up = at(fp);
+		if (up <= fp) {
+			break;
+		}
+		fp = up;
+	}
+}
+
+bool CmdTrapFault(uint64_t vaddr, uint64_t pc, bool write, void* native_context) {
+	const uint64_t page = vaddr & ~0xfffull;
+	if (!CmdTrapPage(page)) {
+		return false;
+	}
+	::mprotect(reinterpret_cast<void*>(page), 0x1000, PROT_READ | PROT_WRITE);
+	if (!write || native_context == nullptr || !g_ct_armed.load(std::memory_order_acquire)) {
+		return true;
+	}
+	g_ct_faults.fetch_add(1, std::memory_order_relaxed);
+	auto* uc = static_cast<ucontext_t*>(native_context);
+	if (t_ct_npages == 0) {
+		t_ct_vaddr = vaddr;
+		t_ct_pc    = pc;
+		t_ct_rsp   = static_cast<uint64_t>(uc->uc_mcontext.gregs[REG_RSP]);
+	}
+	if (t_ct_npages < 4) {
+		t_ct_page[t_ct_npages++] = page;
+	}
+	uc->uc_mcontext.gregs[REG_EFL] |= 0x100ll;
+	return true;
+}
+
 bool PrimaryRendering() {
 	static const bool primary = EnvOn("KYTY_NATIVE_GPU_PRIMARY");
 	// KYTY_NATIVE_GPU_NULL=1: nothing renders at all, natively or through Vulkan, while the game and
@@ -5572,10 +12761,23 @@ void DumpRenderTargets(const char* dir, unsigned long long flip,
 } // namespace
 
 void ShadowOnFlip(uint64_t address, uint64_t size, uint32_t width, uint32_t height,
-                  uint32_t bytes_per_pixel, uint32_t pixel_format, uint32_t tile_mode,
+                  uint32_t bytes_per_pixel, uint32_t pixel_format, uint32_t tile_mode, uint32_t flip_ctx,
                   const std::function<uint32_t(uint64_t, uint64_t)>& download_region) {
+	NativePassCapture::NoteFlip(6); // (every displayed flip, whatever path requested it)
 	static std::atomic<uint64_t> flips {0};
 	const uint64_t               n    = flips.fetch_add(1, std::memory_order_relaxed);
+	SubmitTrace::Instance().Flip();
+	// KYTY_COUNT_HLE with KYTY_COUNT_HLE_EVERY=N (diagnostics): the counted HLE calls of every N flips.
+	if (static const uint64_t every = [] {
+		    const char* v = std::getenv("KYTY_COUNT_HLE_EVERY");
+		    return v != nullptr ? std::strtoull(v, nullptr, 0) : 0ull;
+	    }();
+	    every != 0 && Libs::CountHleList() != nullptr && n % every == 0) {
+		std::fprintf(stderr, "flip %llu %llu ms: ", static_cast<unsigned long long>(n),
+		             static_cast<unsigned long long>(Loader::Timer::GetTimeMs()));
+		Libs::DumpHleCounts(stderr, 1.0, 400);
+	}
+	CmdTrapOnFlip(n);
 	if (address != 0 && size != 0 && Shadow::Instance().Active()) {
 		Shadow::Instance().KeepResident(address, size);
 	}
@@ -5585,11 +12787,11 @@ void ShadowOnFlip(uint64_t address, uint64_t size, uint32_t width, uint32_t heig
 	// KYTY_NATIVE_GPU_CTL=1: "dump N" on the control socket dumps the next N flips, render targets
 	// included (see ControlSocket).
 	static const bool on_demand   = EnvOn("KYTY_NATIVE_GPU_CTL");
-	static uint32_t   demand_left = 0;
+	std::atomic<uint32_t>& demand_left = DumpsLeft(); // read by DirectPresentWanted
 	if (on_demand && demand_left == 0) {
 		if (const uint32_t count = DemandedDumps().exchange(0); count != 0) {
 			demand_left = std::min(count, 120u);
-			std::fprintf(stderr, "native shadow: on-demand dump of %u flips from flip %llu\n", demand_left,
+			std::fprintf(stderr, "native shadow: on-demand dump of %u flips from flip %llu\n", demand_left.load(),
 			             static_cast<unsigned long long>(n));
 		}
 	}
@@ -5598,9 +12800,10 @@ void ShadowOnFlip(uint64_t address, uint64_t size, uint32_t width, uint32_t heig
 	if ((list == nullptr && !on_demand) || address == 0 || size == 0 || !Shadow::Instance().Active()) {
 		return;
 	}
+	auto take_draws = [flip_ctx]() { return Shadow::Instance().TakeFlipDraws(flip_ctx); };
 	if (!wanted) {
 		(void)Shadow::Instance().TakeFrameTargets(); // keep only the dumped frame's targets
-		(void)Shadow::Instance().TakeFrameDraws();
+		(void)take_draws();
 		return;
 	}
 	if (demand_left > 0) {
@@ -5624,7 +12827,8 @@ void ShadowOnFlip(uint64_t address, uint64_t size, uint32_t width, uint32_t heig
 			WriteFile(path, reinterpret_cast<const void*>(address), size);
 		}
 		DumpRenderTargets(dir, flip, download_region);
-	} else if (PrimaryRendering() && (EnvOn("KYTY_NATIVE_GPU_DUMP_RTS") || on_demand)) {
+	} else if (const char* rts = std::getenv("KYTY_NATIVE_GPU_DUMP_RTS");
+	           PrimaryRendering() && (rts != nullptr ? rts[0] != '0' : on_demand)) { // =0: the presented surface alone
 		DumpRenderTargets(dir, flip, nullptr);
 	}
 	// KYTY_NATIVE_GPU_DUMP_RANGES=0xADDR:0xSIZE[,...]: guest ranges saved next to the flip, e.g. a
@@ -5645,7 +12849,7 @@ void ShadowOnFlip(uint64_t address, uint64_t size, uint32_t width, uint32_t heig
 		}
 	}
 	// Every draw and dispatch of the frame, with the arguments of indirect ones as the GPU left them.
-	if (const auto draws = Shadow::Instance().TakeFrameDraws(); !draws.empty()) {
+	if (const auto draws = take_draws(); !draws.empty()) {
 		std::snprintf(path, sizeof(path), "%s/flip_%llu.draws.txt", dir, flip);
 		if (std::FILE* f = std::fopen(path, "w"); f != nullptr) {
 			std::fprintf(f, "# q buf idx op count inst ps gs cb0 zbase ud_hash gs_hash indirect args\n");
@@ -5680,14 +12884,84 @@ void ShadowOnFlip(uint64_t address, uint64_t size, uint32_t width, uint32_t heig
 			}
 			std::fclose(f);
 		}
+		// KYTY_NATIVE_GPU_DUMP_UD=1 (diagnostics): each draw's and dispatch's first 16 user-data registers, the code of
+		// each shader, and 64 bytes at each user-data pair that looks like a GPU address, once per shader and user data.
+		if (const char* ud = std::getenv("KYTY_NATIVE_GPU_DUMP_UD"); ud != nullptr && ud[0] == '1') {
+			std::snprintf(path, sizeof(path), "%s/flip_%llu.ud.txt", dir, flip);
+			if (std::FILE* f = std::fopen(path, "w"); f != nullptr) {
+				auto hex = [&](uint64_t addr, uint64_t bytes) {
+					std::vector<uint32_t> v(bytes / 4);
+					const uint64_t        got = Shadow::Instance().ReadGuest(addr, v.data(), bytes);
+					std::fprintf(f, "  mem 0x%llx %llu:", static_cast<unsigned long long>(addr),
+					             static_cast<unsigned long long>(got));
+					for (uint64_t i = 0; i < got / 4; i++) {
+						std::fprintf(f, " %08x", v[i]);
+					}
+					std::fprintf(f, "\n");
+				};
+				std::vector<uint64_t> shaders;
+				std::vector<std::pair<uint64_t, uint32_t>> seen;
+				for (const auto& fd: draws) {
+					const auto& d = fd.draw;
+					std::fprintf(f, "%s %u %u 0x%02x ps 0x%llx ud", fd.acb ? "acb" : "dcb", fd.buffer, d.index, d.op,
+					             static_cast<unsigned long long>(d.ps));
+					for (uint32_t i = 0; i < 16; i++) {
+						std::fprintf(f, " %08x", d.ud[i]);
+					}
+					std::fprintf(f, "\n");
+					if (std::find(shaders.begin(), shaders.end(), d.ps) == shaders.end() && d.ps != 0) {
+						shaders.push_back(d.ps);
+						hex(d.ps, 2048);
+					}
+					// KYTY_NATIVE_GPU_DUMP_UD_PS=ADDR: for that shader, 0x600 bytes at each user-data address and at each
+					// address found in them (two levels).
+					static const uint64_t deep_ps = [] {
+						const char* v = std::getenv("KYTY_NATIVE_GPU_DUMP_UD_PS");
+						return v != nullptr ? std::strtoull(v, nullptr, 0) : 0ull;
+					}();
+					if (deep_ps != 0 && d.ps == deep_ps) {
+						for (uint32_t i = 0; i + 1 < 16; i += 2) {
+							const uint64_t a = (static_cast<uint64_t>(d.ud[i + 1]) << 32u) | d.ud[i];
+							if (a < 0x1000000000ull || a >= 0x11000000000ull || (a & 3u) != 0) {
+								continue;
+							}
+							std::vector<uint64_t> t(0x600 / 8);
+							const uint64_t        got = Shadow::Instance().ReadGuest(a, t.data(), 0x600);
+							hex(a, 0x600);
+							for (uint64_t k = 0; k < got / 8; k++) {
+								const uint64_t b = t[k] & 0xffffffffffffull;
+								if (b >= 0x1000000000ull && b < 0x11000000000ull && (b & 3u) == 0 && (t[k] >> 48u) == 0) {
+									std::fprintf(f, "  at 0x%llx+0x%llx\n", static_cast<unsigned long long>(a),
+									             static_cast<unsigned long long>(k * 8));
+									hex(b, 0x600);
+								}
+							}
+						}
+					}
+					const std::pair<uint64_t, uint32_t> key {d.ps, d.ud_hash};
+					if (std::find(seen.begin(), seen.end(), key) != seen.end()) {
+						continue;
+					}
+					seen.push_back(key);
+					for (uint32_t i = 0; i + 1 < 16; i++) {
+						const uint32_t hi = d.ud[i + 1] & 0xffffu;
+						if (hi != 0 && hi < 0x100u && (d.ud[i + 1] >> 16u) == 0 && (d.ud[i] & 3u) == 0) {
+							hex((static_cast<uint64_t>(hi) << 32u) | d.ud[i], 64);
+						}
+					}
+				}
+				std::fclose(f);
+			}
+		}
 	}
 	std::snprintf(path, sizeof(path), "%s/flip_%llu.txt", dir, flip);
 	if (std::FILE* f = std::fopen(path, "w"); f != nullptr) {
 		std::fprintf(f,
 		             "address 0x%llx\nsize %llu\nwidth %u\nheight %u\nbytes_per_pixel %u\n"
-		             "pixel_format %u\ntile_mode 0x%x\nvulkan_images %u\n",
+		             "pixel_format %u\ntile_mode 0x%x\nvulkan_images %u\nctx 0x%x\nframe %llu\n",
 		             static_cast<unsigned long long>(address), static_cast<unsigned long long>(size),
-		             width, height, bytes_per_pixel, pixel_format, tile_mode, vulkan_images);
+		             width, height, bytes_per_pixel, pixel_format, tile_mode, vulkan_images, flip_ctx,
+		             static_cast<unsigned long long>(g_frame_of_ctx[flip_ctx & 0xffu].load(std::memory_order_relaxed)));
 		std::fclose(f);
 	}
 	std::fprintf(stderr, "native shadow: dumped flip %llu (%ux%u) native%s to %s\n", flip, width,

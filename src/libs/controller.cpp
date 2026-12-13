@@ -13,24 +13,38 @@
 #include "common/threads.h"
 #include "kernel/pthread.h"
 #include "libs/dualSenseHaptics.h"
+#include "libs/steamGripHaptics.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "libs/padData.h"
+#include "libs/padProfiles.h"
+#include "libs/padPorts.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <memory>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
 #include <vector>
 
 namespace Libs::Controller {
 
 LIB_NAME("Pad", "Pad");
 
-constexpr int PAD_HANDLE = 1;
-static_assert(PAD_HANDLE + Config::MAX_PLAYERS <= PAD_HANDLE_VR_LEFT);
+constexpr int PAD_PORT_TYPE_STANDARD = 0;
+constexpr int PAD_PORT_TYPE_SPECIAL  = 2;
+
+constexpr int PAD_HANDLE         = 1;
+constexpr int PAD_HANDLE_SPECIAL = PAD_HANDLE + Config::MAX_PLAYERS;
+static_assert(PAD_HANDLE_SPECIAL + Config::MAX_PLAYERS <= PAD_HANDLE_VR_LEFT);
 
 constexpr uint32_t RUMBLE_DURATION_MS = 0xffff;
 constexpr uint32_t RELEASE_FLUSH_MS   = 50;
@@ -108,11 +122,13 @@ struct ControllerState {
 
 class GameController {
 public:
-	explicit GameController(int player): m_player(player) {}
+	GameController(int player, int type): m_player(player), m_type(type) {}
 
 	KYTY_CLASS_NO_COPY(GameController);
 
-	[[nodiscard]] int Handle() const { return PAD_HANDLE + m_player; }
+	[[nodiscard]] int Handle() const {
+		return (m_type == PAD_PORT_TYPE_SPECIAL ? PAD_HANDLE_SPECIAL : PAD_HANDLE) + m_player;
+	}
 
 	int InitPort();
 	int OpenPort(int user_id, int type, int index);
@@ -120,11 +136,15 @@ public:
 	int ClosePort(int handle);
 	int CheckPortHandle(int handle);
 
-	void SetDevices(int active_id);
+	// carry_output: a switch between two devices keeps the game's light bar, trigger effect and vibration for the
+	// player and sends them to the new device (KYTY_PAD_FOLLOW and the menu's Controllers page only).
+	void SetDevices(int active_id, bool carry_output = false);
+	// Whether the game has this port open (scePadOpen without scePadClose).
+	bool PortOpen();
 	void Button(int id, uint32_t button, bool down);
 	void Axis(int id, Axis axis, int value);
 	void RightStick(int id, int x, int y);
-	void TouchPad(int id, int finger, bool down, float x, float y);
+	void TouchPad(int id, int finger, bool down, float x, float y, bool click);
 	void Motion(int id, Sensor sensor, const float* data, uint64_t time_us);
 	void SetMotionSensorState(bool enable);
 	void ResetOrientation();
@@ -149,6 +169,7 @@ private:
 	[[nodiscard]] bool PadOpenArgsAreValid(int user_id, int type, int index) const;
 
 	const int m_player;
+	const int m_type;
 
 	void AddState();
 	// Emulated tilt: the right stick drives pitch and roll instead of the stick axes.
@@ -179,7 +200,11 @@ private:
 	uint8_t          m_next_touch_id = 1;
 	// The game's last requests, re-sent when their intensity setting changes.
 	std::array<uint8_t, 2> m_vibration {};
-	uint64_t               m_vibration_until = 0;
+	uint64_t               m_vibration_until   = 0;
+	bool                   m_vibration_nonzero = false;
+	bool                   m_motors_on         = false; // the last SDL rumble sent to the pad was not zero
+	std::array<uint8_t, 3> m_last_lightbar {};
+	bool                   m_lightbar_valid    = false;
 	PadTriggerEffectParam  m_trigger_effect {};
 	PadTriggerEffectStateInformation m_trigger_state {};
 	// Setting changes share the output lock; audio only needs an atomic scale snapshot.
@@ -187,6 +212,42 @@ private:
 };
 
 static std::array<std::unique_ptr<GameController>, Config::MAX_PLAYERS> g_players;
+// Each player's special port (wheels, guitars, ...); no host device feeds it.
+static std::array<std::unique_ptr<GameController>, Config::MAX_PLAYERS> g_special_ports;
+
+// KYTY_PAD_RECORD=<file>: every input event a player takes (buttons, axes, the right stick, the touch pad; not motion)
+// goes to the file as a line "<process time, us> <player> B <button> <down> | A <axis> <value> | R <x> <y> |
+// T <finger> <down> <x> <y>", and what the title sends back: "V <large> <small>" for a vibration request, "E <trigger,
+// 0 left> <mode> <data 0..9>" for a trigger effect request as the game sent it (positions and strengths in its 0-9
+// zones) and "S <left> <right>" when a trigger effect state changes (replay skips these). KYTY_PAD_REPLAY=<file> feeds
+// such a file back from PadInit on, each event at its
+// process time plus KYTY_PAD_REPLAY_SHIFT_MS, as host input next to the real pads: a run driven as it was recorded.
+// While KYTY_PAD_REPLAY plays, only its events reach the players: a connected pad's own events (an idle stick
+// reports its jitter hundreds of times a second) would overwrite the replayed axes and buttons.
+static std::atomic<bool> g_pad_replay_live {false};
+
+static void PadRecord(int player, const char* format, ...) {
+	static std::mutex  mutex;
+	static std::FILE*  file = [] {
+		const char* path = std::getenv("KYTY_PAD_RECORD");
+		std::FILE*  f    = path != nullptr && path[0] != '\0' ? std::fopen(path, "w") : nullptr;
+		if (f != nullptr) {
+			std::fprintf(stderr, "pad: recording input to %s\n", path);
+		}
+		return f;
+	}();
+	if (file == nullptr) {
+		return;
+	}
+	std::lock_guard<std::mutex> lock(mutex);
+	std::fprintf(file, "%llu %d ", static_cast<unsigned long long>(LibKernel::KernelGetProcessTime()), player);
+	va_list args;
+	va_start(args, format);
+	std::vfprintf(file, format, args);
+	va_end(args);
+	std::fputc('\n', file);
+	std::fflush(file);
+}
 
 // Maps host gamepads to players; the keyboard follows the configured keyboard player.
 static Common::Mutex g_router_mutex;
@@ -194,8 +255,80 @@ static std::vector<std::pair<int, int>> g_pad_players;
 
 static uint32_t g_keyboard_player = 0;
 
-static void RefreshPlayers();
+// Pads that have sent a button press (see ClaimPlayerOneIfSilent). Caller holds g_router_mutex.
+static std::set<int> g_pads_heard;
+
+// KYTY_PAD_FOLLOW: player 1 follows the controller in use, as Steam does. Unset, 0 or off: pads keep the player
+// they got when they connected (before this switch, the only behaviour).
+//   connect: when player 1's pad disconnects, the spare pad pressed last (else the one connected last) takes player 1.
+//   input:   as connect; also a button press on a spare pad takes player 1 once player 1's pad has had no button
+//            press for KYTY_PAD_FOLLOW_IDLE_MS (default 2000).
+// A spare pad is one waiting for a player or on a player whose pad port the game has not opened, so in local co-op
+// no one's pad is taken. A pad put on a player from the menu's Controllers page stays there until it disconnects.
+// Only button presses count as use (a resting stick jitters). State: one entry per connected pad, removed when
+// it disconnects. Caller holds g_router_mutex for everything below.
+enum class PadFollow { Off, Connect, Input };
+
+static PadFollow PadFollowMode() {
+	static const PadFollow mode = [] {
+		const char*       v = std::getenv("KYTY_PAD_FOLLOW");
+		const std::string s = v != nullptr ? v : "";
+		const PadFollow   m = s == "connect" ? PadFollow::Connect : s == "input" ? PadFollow::Input : PadFollow::Off;
+		if (m == PadFollow::Off && !s.empty() && s != "0" && s != "off") {
+			std::fprintf(stderr, "pad: KYTY_PAD_FOLLOW=%s not known (connect, input): off\n", s.c_str());
+		} else if (m != PadFollow::Off) {
+			std::fprintf(stderr, "pad: KYTY_PAD_FOLLOW=%s: player 1 follows the controller in use\n", s.c_str());
+		}
+		return m;
+	}();
+	return mode;
+}
+
+static uint64_t PadFollowIdleMs() {
+	static const uint64_t ms = [] {
+		const char* v = std::getenv("KYTY_PAD_FOLLOW_IDLE_MS");
+		return v != nullptr && v[0] != '\0' ? std::strtoull(v, nullptr, 0) : 2000ULL;
+	}();
+	return ms;
+}
+
+static std::vector<std::pair<int, uint64_t>> g_pads_pressed; // pad -> SDL ticks of its last button press
+static std::vector<int>                      g_pads_pinned;  // pads put on a player from the menu
+
+static uint64_t PadPressedMs(int id) {
+	for (const auto& [pad, ms]: g_pads_pressed) {
+		if (pad == id) {
+			return ms;
+		}
+	}
+	return 0;
+}
+
+static bool PadIsPinned(int id) {
+	return std::find(g_pads_pinned.begin(), g_pads_pinned.end(), id) != g_pads_pinned.end();
+}
+
+// Every structure keyed by a pad drops it when it disconnects: SDL gives a reconnected pad a new id.
+static void PadForget(int id) {
+	g_pads_heard.erase(id);
+	std::erase_if(g_pads_pressed, [id](const auto& p) { return p.first == id; });
+	std::erase(g_pads_pinned, id);
+}
+
+static std::atomic<uint64_t> g_router_revision {0};
+
+static void RefreshPlayers(bool carry_output = false);
+// Caller holds g_router_mutex.
+static void PublishPadPorts();
 static void StopHostPad(SDL_Gamepad* pad);
+
+// A mono LED cannot show the colour, and on Switch pads each write waits for the pad's reply.
+static void SetHostPadLED(SDL_Gamepad* pad, uint8_t r, uint8_t g, uint8_t b) {
+	if (!SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad),
+	                            SDL_PROP_GAMEPAD_CAP_MONO_LED_BOOLEAN, false)) {
+		(void)SDL_SetGamepadLED(pad, r, g, b);
+	}
+}
 
 static int KeyboardPlayer() {
 	return g_keyboard_player == 0 ? 0 : static_cast<int>(g_keyboard_player) - 1;
@@ -215,8 +348,11 @@ static GameController* PlayerForDevice(int id) {
 }
 
 static GameController* PlayerForHandle(int handle) {
-	if (handle >= PAD_HANDLE && handle < PAD_HANDLE + Config::MAX_PLAYERS) {
+	if (handle >= PAD_HANDLE && handle < PAD_HANDLE_SPECIAL) {
 		return g_players[handle - PAD_HANDLE].get();
+	}
+	if (handle >= PAD_HANDLE_SPECIAL && handle < PAD_HANDLE_SPECIAL + Config::MAX_PLAYERS) {
+		return g_special_ports[handle - PAD_HANDLE_SPECIAL].get();
 	}
 	// The Sense controller ports belong to the initial user.
 	return PadVrHand(handle) >= 0 ? g_players[0].get() : nullptr;
@@ -321,6 +457,34 @@ float GetSettingScale(Setting setting) {
 	return g_players[0] != nullptr ? g_players[0]->GetSettingScale(setting) : 1.0f;
 }
 
+float GetPadSettingScale(Setting setting, int pad_id) {
+	if (pad_id >= 0) {
+		const auto strength = setting == Setting::SpeakerVolume        ? PadProfiles::Strength::SpeakerVolume
+		                      : setting == Setting::VibrationIntensity ? PadProfiles::Strength::Vibration
+		                                                               : PadProfiles::Strength::TriggerEffects;
+		if (const int percent = PadProfiles::StrengthPercent(pad_id, strength); percent >= 0) {
+			return static_cast<float>(percent) / 100.0f;
+		}
+		// A Steam Controller without a vibration line: half the global setting, the menu's 100% (padProfiles.h).
+		if (setting == Setting::VibrationIntensity && PadProfiles::PadKind(pad_id) == "steam") {
+			return GetSettingScale(setting) / static_cast<float>(PadProfiles::kSteamVibrationShown);
+		}
+	}
+	return GetSettingScale(setting);
+}
+
+void TrackpadClickFeedback(int pad_id, bool right, bool down) {
+	if (pad_id < 0 || PadProfiles::PadKind(pad_id) != "steam") {
+		return;
+	}
+	const int percent = PadProfiles::StrengthPercent(pad_id, PadProfiles::Strength::TrackpadClick);
+	if (percent == 0) {
+		return;
+	}
+	const double gain_db = 20.0 * std::log10((percent < 0 ? 100 : percent) / 100.0) - (down ? 0.0 : 6.0);
+	(void)SteamGrip::Tick(pad_id, right ? 2 : 1, static_cast<int>(std::lround(gain_db)));
+}
+
 void GameController::CycleSetting(Setting setting) {
 	Common::LockGuard lock(m_mutex);
 	auto&             step = m_setting_steps[static_cast<size_t>(setting)];
@@ -353,6 +517,8 @@ static uint8_t Scale(uint8_t value, float scale) {
 	return static_cast<uint8_t>(std::max(1L, std::lround(value * scale)));
 }
 
+constexpr uint8_t DUALSENSE_TRIGGER_OFF = 0x05;
+
 static bool trigger_effect_zones(uint8_t* effect, const uint8_t* strengths, float scale,
                                  uint8_t type, uint8_t frequency = 0) {
 	uint16_t active = 0;
@@ -368,7 +534,7 @@ static bool trigger_effect_zones(uint8_t* effect, const uint8_t* strengths, floa
 		}
 	}
 
-	effect[0] = active != 0 && (type != 0x26 || frequency != 0) ? type : 0x05;
+	effect[0] = active != 0 && (type != 0x26 || frequency != 0) ? type : DUALSENSE_TRIGGER_OFF;
 	effect[1] = static_cast<uint8_t>(active);
 	effect[2] = static_cast<uint8_t>(active >> 8u);
 	effect[3] = static_cast<uint8_t>(packed);
@@ -382,7 +548,7 @@ static bool trigger_effect_zones(uint8_t* effect, const uint8_t* strengths, floa
 static bool trigger_effect_to_dualsense(const PadTriggerEffectCommand& command, uint8_t* effect,
                                         float scale) {
 	std::memset(effect, 0, 11);
-	effect[0] = 0x05;
+	effect[0] = DUALSENSE_TRIGGER_OFF;
 
 	uint8_t strengths[10] = {};
 	switch (command.mode) {
@@ -453,14 +619,23 @@ enum TriggerState : int32_t {
 	TRIGGER_STATE_VIBRATION_ACTIVE  = 7,
 };
 
+constexpr int TRIGGER_PRESSED_MIN = 8;
+
 static int32_t TriggerEffectState(const PadTriggerEffectCommand& command, int value,
                                   int32_t previous) {
+	uint8_t effect[11];
+	(void)trigger_effect_to_dualsense(command, effect, 1.0f);
+	if (effect[0] == DUALSENSE_TRIGGER_OFF) {
+		return TRIGGER_STATE_OFF;
+	}
 	// Trigger positions use nonuniform travel ranges, with endpoints at 0 and 255.
 	const int pos = value == 0 ? 0 : value == 255 ? 9 : 1 + value / 32;
 	switch (command.mode) {
 		case 1: // feedback: resistance from position data[0], strength data[1]
-			return command.data[1] != 0 && pos >= command.data[0] ? TRIGGER_STATE_FEEDBACK_ACTIVE
-			                                                      : TRIGGER_STATE_FEEDBACK_STANDBY;
+			// A trigger at rest pushes against nothing, even when the zone starts at position 0.
+			return value >= TRIGGER_PRESSED_MIN && pos >= command.data[0]
+			           ? TRIGGER_STATE_FEEDBACK_ACTIVE
+			           : TRIGGER_STATE_FEEDBACK_STANDBY;
 		case 2: // weapon: resistance from data[0], released at data[1]
 			if (value < command.data[0] * 32) {
 				return TRIGGER_STATE_WEAPON_STANDBY;
@@ -470,9 +645,8 @@ static int32_t TriggerEffectState(const PadTriggerEffectCommand& command, int va
 			           ? TRIGGER_STATE_WEAPON_FIRED
 			           : TRIGGER_STATE_WEAPON_PULLING;
 		case 3: // vibration from position data[0], amplitude data[1], frequency data[2]
-			return command.data[1] != 0 && command.data[2] != 0 && pos >= command.data[0]
-			           ? TRIGGER_STATE_VIBRATION_ACTIVE
-			           : TRIGGER_STATE_VIBRATION_STANDBY;
+			return pos >= command.data[0] ? TRIGGER_STATE_VIBRATION_ACTIVE
+			                              : TRIGGER_STATE_VIBRATION_STANDBY;
 		case 4: // multiple-position feedback: strength per position
 			return command.data[pos] != 0 ? TRIGGER_STATE_FEEDBACK_ACTIVE
 			                              : TRIGGER_STATE_FEEDBACK_STANDBY;
@@ -480,9 +654,8 @@ static int32_t TriggerEffectState(const PadTriggerEffectCommand& command, int va
 			return pos >= command.data[0] && pos < command.data[1] ? TRIGGER_STATE_FEEDBACK_ACTIVE
 			                                                       : TRIGGER_STATE_FEEDBACK_STANDBY;
 		case 6: // multiple-position vibration: frequency data[0], amplitude per position
-			return command.data[0] != 0 && command.data[1 + pos] != 0
-			           ? TRIGGER_STATE_VIBRATION_ACTIVE
-			           : TRIGGER_STATE_VIBRATION_STANDBY;
+			return command.data[1 + pos] != 0 ? TRIGGER_STATE_VIBRATION_ACTIVE
+			                                  : TRIGGER_STATE_VIBRATION_STANDBY;
 		default: return TRIGGER_STATE_OFF;
 	}
 }
@@ -491,7 +664,8 @@ void Initialize() {
 	EXIT_IF(g_players[0] != nullptr);
 
 	for (int i = 0; i < Config::MAX_PLAYERS; i++) {
-		g_players[i] = std::make_unique<GameController>(i);
+		g_players[i]       = std::make_unique<GameController>(i, PAD_PORT_TYPE_STANDARD);
+		g_special_ports[i] = std::make_unique<GameController>(i, PAD_PORT_TYPE_SPECIAL);
 	}
 	g_keyboard_player = Config::GetKeyboardPlayer();
 	RefreshPlayers();
@@ -499,9 +673,8 @@ void Initialize() {
 
 void Shutdown() {
 	EmergencyShutdown();
-	for (auto& player: g_players) {
-		player.reset();
-	}
+	g_players       = {};
+	g_special_ports = {};
 }
 
 void EmergencyShutdown() {
@@ -521,6 +694,8 @@ void EmergencyShutdown() {
 		}
 	}
 	g_pad_players.clear();
+	g_pads_pressed.clear();
+	g_pads_pinned.clear();
 	for (const auto& player: g_players) {
 		if (player != nullptr) {
 			player->SetDevices(-1);
@@ -528,16 +703,23 @@ void EmergencyShutdown() {
 	}
 }
 
-void GameController::SetDevices(int active_id) {
+void GameController::SetDevices(int active_id, bool carry_output) {
 	Common::LockGuard lock(m_mutex);
 	if (m_active_id == active_id) {
 		return;
 	}
+	const bool carry           = carry_output && m_active_id != -1 && active_id != -1;
+	const auto vibration       = m_vibration;
+	const auto vibration_until = m_vibration_until;
+	const bool vibration_on    = m_vibration_nonzero;
+	const auto lightbar        = m_last_lightbar;
+	const bool lightbar_valid  = m_lightbar_valid;
+	const auto trigger_effect  = m_trigger_effect;
 	if (active_id != HOST_INPUT_CONTROLLER_ID && active_id != -1) {
 		if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(active_id));
 		    pad != nullptr) {
 			if (const auto& color = Config::GetControllerColor()) {
-				(void)SDL_SetGamepadLED(pad, (*color)[0], (*color)[1], (*color)[2]);
+				SetHostPadLED(pad, (*color)[0], (*color)[1], (*color)[2]);
 			}
 			for (auto sensor: {SDL_SENSOR_ACCEL, SDL_SENSOR_GYRO}) {
 				if (SDL_GamepadHasSensor(pad, sensor) &&
@@ -565,8 +747,36 @@ void GameController::SetDevices(int active_id) {
 	m_next_touch_id = 1;
 	m_vibration          = {};
 	m_vibration_until    = 0;
+	m_vibration_nonzero  = false;
+	m_motors_on          = false;
+	m_lightbar_valid     = false;
 	m_trigger_effect     = {};
 	m_trigger_state      = {};
+
+	// The game set these for its player, not for a pad, and may never set them again.
+	if (carry) {
+		if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(active_id));
+		    pad != nullptr && lightbar_valid) {
+			SetHostPadLED(pad, lightbar[0], lightbar[1], lightbar[2]);
+			m_last_lightbar  = lightbar;
+			m_lightbar_valid = true;
+		}
+		m_trigger_effect = trigger_effect;
+		if (m_trigger_effect.trigger_mask != 0) {
+			(void)SendTriggerEffect(m_trigger_effect);
+		}
+		m_vibration         = vibration;
+		m_vibration_until   = vibration_until;
+		m_vibration_nonzero = vibration_on;
+		if (m_vibration_nonzero) {
+			ApplyVibration();
+		}
+	}
+}
+
+bool GameController::PortOpen() {
+	Common::LockGuard lock(m_mutex);
+	return m_port_state == PortState::Open;
 }
 
 // Input that changes no button or touch contact updates the newest unread sample, so a burst of
@@ -595,11 +805,15 @@ void GameController::AddState() {
 }
 
 void GameController::Button(int id, uint32_t button, bool down) {
+	if (id != HOST_INPUT_CONTROLLER_ID && g_pad_replay_live) {
+		return;
+	}
 	Common::LockGuard lock(m_mutex);
 
 	// Keyboard events are routed to the configured player's port.
 	if (m_active_id == id || id == HOST_INPUT_CONTROLLER_ID) {
 		m_state.time = LibKernel::KernelGetProcessTime();
+		PadRecord(m_player, "B 0x%x %d", button, down ? 1 : 0);
 
 		m_state.buttons = down ? m_state.buttons | button : m_state.buttons & ~button;
 
@@ -608,6 +822,9 @@ void GameController::Button(int id, uint32_t button, bool down) {
 }
 
 void GameController::Axis(int id, Controller::Axis axis, int value) {
+	if (id != HOST_INPUT_CONTROLLER_ID && g_pad_replay_live) {
+		return;
+	}
 	Common::LockGuard lock(m_mutex);
 
 	if (m_active_id == id || id == HOST_INPUT_CONTROLLER_ID) {
@@ -616,6 +833,7 @@ void GameController::Axis(int id, Controller::Axis axis, int value) {
 		int axis_id = static_cast<int>(axis);
 
 		EXIT_IF(axis_id < 0 || axis_id >= static_cast<int>(Controller::Axis::AxisMax));
+		PadRecord(m_player, "A %d %d", axis_id, value);
 
 		if (m_gyro_emulation && (axis == Controller::Axis::RightX || axis == Controller::Axis::RightY)) {
 			m_emulated_stick[axis == Controller::Axis::RightY ? 1 : 0] = value;
@@ -641,10 +859,14 @@ void GameController::Axis(int id, Controller::Axis axis, int value) {
 }
 
 void GameController::RightStick(int id, int x, int y) {
+	if (id != HOST_INPUT_CONTROLLER_ID && g_pad_replay_live) {
+		return;
+	}
 	Common::LockGuard lock(m_mutex);
 
 	if (m_active_id == id || id == HOST_INPUT_CONTROLLER_ID) {
 		m_state.time = LibKernel::KernelGetProcessTime();
+		PadRecord(m_player, "R %d %d", x, y);
 		if (m_gyro_emulation) {
 			m_emulated_stick = {x, y};
 			UpdateEmulatedTilt();
@@ -656,7 +878,10 @@ void GameController::RightStick(int id, int x, int y) {
 	}
 }
 
-void GameController::TouchPad(int id, int finger, bool down, float x, float y) {
+void GameController::TouchPad(int id, int finger, bool down, float x, float y, bool click) {
+	if (id != HOST_INPUT_CONTROLLER_ID && g_pad_replay_live) {
+		return;
+	}
 	if (finger < 0 || finger >= 2) {
 		return;
 	}
@@ -665,6 +890,7 @@ void GameController::TouchPad(int id, int finger, bool down, float x, float y) {
 	if (m_active_id == id || id == HOST_INPUT_CONTROLLER_ID) {
 		auto& touch  = m_state.touch[finger];
 		m_state.time = LibKernel::KernelGetProcessTime();
+		PadRecord(m_player, "T %d %d %.4f %.4f", finger, down ? 1 : 0, x, y);
 		if (down && !touch.down) {
 			touch.id        = m_next_touch_id;
 			m_next_touch_id = m_next_touch_id == 127 ? 1 : m_next_touch_id + 1;
@@ -672,7 +898,7 @@ void GameController::TouchPad(int id, int finger, bool down, float x, float y) {
 		touch.down = down;
 		touch.x    = static_cast<uint16_t>(std::clamp(x, 0.0f, 1.0f) * 1920.0f);
 		touch.y    = static_cast<uint16_t>(std::clamp(y, 0.0f, 1.0f) * 943.0f);
-		if (id == HOST_INPUT_CONTROLLER_ID) {
+		if (id == HOST_INPUT_CONTROLLER_ID && click) {
 			m_state.buttons = down ? m_state.buttons | PAD_BUTTON_TOUCH_PAD
 			                       : m_state.buttons & ~PAD_BUTTON_TOUCH_PAD;
 		}
@@ -886,18 +1112,27 @@ static void StopHostPad(SDL_Gamepad* pad) {
 	if (SDL_GetGamepadType(pad) == SDL_GAMEPAD_TYPE_PS5) {
 		DualSenseEffects effect {};
 		effect.enable_bits     = 0x0c;
-		effect.right_trigger[0] = 0x05;
-		effect.left_trigger[0]  = 0x05;
+		effect.right_trigger[0] = DUALSENSE_TRIGGER_OFF;
+		effect.left_trigger[0]  = DUALSENSE_TRIGGER_OFF;
 		(void)SDL_SendGamepadEffect(pad, &effect, sizeof(effect));
 	}
 	(void)SDL_RumbleGamepad(pad, 0, 0, 0);
-	(void)SDL_SetGamepadLED(pad, 0, 0, 0);
+	SetHostPadLED(pad, 0, 0, 0);
 }
 
 void GameController::SetVibration(uint8_t large_motor, uint8_t small_motor) {
 	Common::LockGuard lock(m_mutex);
-	m_vibration       = {large_motor, small_motor};
-	m_vibration_until = SDL_GetTicks() + RUMBLE_DURATION_MS;
+	if (large_motor == 0 && small_motor == 0 && !m_vibration_nonzero) {
+		m_vibration       = {0, 0};
+		m_vibration_until = 0;
+		return;
+	}
+	if (m_vibration[0] != large_motor || m_vibration[1] != small_motor) {
+		PadRecord(m_player, "V %d %d", static_cast<int>(large_motor), static_cast<int>(small_motor));
+	}
+	m_vibration         = {large_motor, small_motor};
+	m_vibration_until   = (large_motor != 0 || small_motor != 0) ? (SDL_GetTicks() + RUMBLE_DURATION_MS) : 0;
+	m_vibration_nonzero = (large_motor != 0 || small_motor != 0);
 	ApplyVibration();
 }
 
@@ -905,9 +1140,21 @@ void GameController::ApplyVibration() {
 	const auto now = SDL_GetTicks();
 	const auto duration =
 	    m_vibration_until > now ? static_cast<uint32_t>(m_vibration_until - now) : 0;
-	const auto scale       = duration != 0 ? GetSettingScale(Setting::VibrationIntensity) : 0.0f;
+	const auto scale       = duration != 0 ? GetPadSettingScale(Setting::VibrationIntensity, m_active_id) : 0.0f;
 	const auto large_motor = Scale(m_vibration[0], scale);
 	const auto small_motor = Scale(m_vibration[1], scale);
+	// A Steam Controller (2026) whose grips play this player's haptics: its rumble would fight them meanwhile. A rumble
+	// already running is stopped, though: SDL repeats a Steam Controller's last rumble every 40 ms until its duration
+	// (65 s here) ends, so a stop dropped here kept the motors going after the game had stopped them (in its menus).
+	if (m_active_id != HOST_INPUT_CONTROLLER_ID && SteamGrip::Busy(m_active_id)) {
+		if (m_motors_on) {
+			if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(m_active_id)); pad != nullptr) {
+				(void)SDL_RumbleGamepad(pad, 0, 0, 0);
+			}
+			m_motors_on = false;
+		}
+		return;
+	}
 	// The DualSense haptics backend drives a single pad, so only player 1 uses it.
 	if (m_player == 0 &&
 	    DualSenseHaptics::SetVibration(m_active_id, large_motor, small_motor, duration)) {
@@ -927,6 +1174,8 @@ void GameController::ApplyVibration() {
 	const auto small = static_cast<uint16_t>(small_motor * 0x101U);
 	if (!SDL_RumbleGamepad(pad, large, small, duration)) {
 		LOGF("\t rumble failed: %s\n", SDL_GetError());
+	} else {
+		m_motors_on = large != 0 || small != 0;
 	}
 }
 
@@ -942,14 +1191,27 @@ void GameController::SetLightBar(uint8_t r, uint8_t g, uint8_t b) {
 		g = (*color)[1];
 		b = (*color)[2];
 	}
+	const std::array<uint8_t, 3> rgb {r, g, b};
+	if (m_lightbar_valid && m_last_lightbar == rgb) {
+		return;
+	}
 	if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(m_active_id));
 	    pad != nullptr) {
-		(void)SDL_SetGamepadLED(pad, r, g, b);
+		SetHostPadLED(pad, r, g, b);
+		m_last_lightbar  = rgb;
+		m_lightbar_valid = true;
 	}
 }
 
 bool GameController::SetTriggerEffect(const PadTriggerEffectParam& param) {
 	Common::LockGuard lock(m_mutex);
+	for (int i = 0; i < 2; i++) {
+		if ((param.trigger_mask & (1u << i)) != 0) {
+			const auto& c = param.command[i];
+			PadRecord(m_player, "E %d %u %u %u %u %u %u %u %u %u %u %u", i, c.mode, c.data[0], c.data[1], c.data[2],
+			          c.data[3], c.data[4], c.data[5], c.data[6], c.data[7], c.data[8], c.data[9]);
+		}
+	}
 	if (!SendTriggerEffect(param)) {
 		return false;
 	}
@@ -971,10 +1233,14 @@ void GameController::GetTriggerEffectState(PadTriggerEffectStateInformation* inf
 void GameController::UpdateTriggerEffectState() {
 	// Track every input event so a weapon remains fired even when the game polls after release
 	// starts.
+	const auto before = m_trigger_state;
 	for (int i = 0; i < 2; i++) {
 		m_trigger_state.state[i] = TriggerEffectState(
 		    m_trigger_effect.command[i], m_state.axes[static_cast<int>(Axis::TriggerLeft) + i],
 		    m_trigger_state.state[i]);
+	}
+	if (before.state[0] != m_trigger_state.state[0] || before.state[1] != m_trigger_state.state[1]) {
+		PadRecord(m_player, "S %d %d", m_trigger_state.state[0], m_trigger_state.state[1]);
 	}
 }
 
@@ -984,7 +1250,7 @@ bool GameController::SendTriggerEffect(const PadTriggerEffectParam& param) {
 	}
 
 	DualSenseEffects effect {};
-	const auto       scale = GetSettingScale(Setting::TriggerEffectIntensity);
+	const auto       scale = GetPadSettingScale(Setting::TriggerEffectIntensity, m_active_id);
 	if ((param.trigger_mask & 0x01u) != 0) {
 		effect.enable_bits |= 0x08;
 		if (!trigger_effect_to_dualsense(param.command[0], effect.left_trigger, scale)) {
@@ -1064,7 +1330,8 @@ int GameController::ReadStates(ControllerState* states, int states_num, bool* fl
 
 // Keep every opened pad, including those waiting for a free player slot.
 // Caller holds g_router_mutex.
-static void RefreshPlayers() {
+static void RefreshPlayers(bool carry_output) {
+	g_router_revision.fetch_add(1, std::memory_order_acq_rel);
 	std::array<bool, Config::MAX_PLAYERS> taken {};
 	const int keyboard = KeyboardPlayer();
 	if (g_keyboard_player != 0) {
@@ -1110,8 +1377,82 @@ static void RefreshPlayers() {
 		}
 	}
 	for (int player = 0; player < Config::MAX_PLAYERS; player++) {
-		g_players[player]->SetDevices(active[player]);
+		g_players[player]->SetDevices(active[player], carry_output);
 	}
+	PublishPadPorts();
+}
+
+// The keyboard has player 1 to itself (keyboard player setting 1): no pad can take it.
+static bool KeyboardOwnsPlayerOne() {
+	return g_keyboard_player == 1;
+}
+
+// A pad waiting for a player, or on a player whose pad port the game has not opened.
+static bool PlayerIsSpare(int player) {
+	return player < 0 || player >= Config::MAX_PLAYERS || !g_players[player]->PortOpen();
+}
+
+// KYTY_PAD_FOLLOW, after player 1's pad disconnected: the spare pad pressed last, else the one connected last, takes
+// player 1. True when one did.
+static bool PadFollowPromote(int gone) {
+	if (PadFollowMode() == PadFollow::Off || KeyboardOwnsPlayerOne()) {
+		return false;
+	}
+	std::pair<int, int>* best    = nullptr;
+	uint64_t             best_ms = 0;
+	for (auto& pad: g_pad_players) { // connection order: on equal times the one connected last wins
+		if (PadIsPinned(pad.first) || !PlayerIsSpare(pad.second)) {
+			continue;
+		}
+		const uint64_t ms = PadPressedMs(pad.first);
+		if (best == nullptr || ms >= best_ms) {
+			best    = &pad;
+			best_ms = ms;
+		}
+	}
+	if (best == nullptr) {
+		return false;
+	}
+	std::fprintf(stderr, "pad: controller %d takes player 1 from player %d (player 1's controller %d disconnected)\n",
+	             best->first, best->second + 1, gone);
+	best->second = 0;
+	return true;
+}
+
+// KYTY_PAD_FOLLOW=input: a button press on a spare pad takes player 1 when player 1's pad has been idle.
+static void PadFollowPress(int id) {
+	if (id == HOST_INPUT_CONTROLLER_ID || PadFollowMode() == PadFollow::Off) {
+		return;
+	}
+	auto self = std::find_if(g_pad_players.begin(), g_pad_players.end(), [id](const auto& p) { return p.first == id; });
+	if (self == g_pad_players.end()) {
+		return;
+	}
+	const uint64_t now = SDL_GetTicks();
+	if (auto it = std::find_if(g_pads_pressed.begin(), g_pads_pressed.end(), [id](const auto& p) { return p.first == id; });
+	    it != g_pads_pressed.end()) {
+		it->second = now;
+	} else {
+		g_pads_pressed.emplace_back(id, now); // removed in PadForget: at most one entry per connected pad
+	}
+	if (PadFollowMode() != PadFollow::Input || self->second == 0 || PadIsPinned(id) || KeyboardOwnsPlayerOne() ||
+	    !PlayerIsSpare(self->second)) {
+		return;
+	}
+	auto first = std::find_if(g_pad_players.begin(), g_pad_players.end(), [](const auto& p) { return p.second == 0; });
+	if (first != g_pad_players.end()) {
+		const uint64_t last = PadPressedMs(first->first);
+		if (PadIsPinned(first->first) || (last != 0 && now - last < PadFollowIdleMs())) {
+			return;
+		}
+		std::fprintf(stderr, "pad: controller %d takes player 1 from controller %d (idle %llu ms)\n", id, first->first,
+		             static_cast<unsigned long long>(last != 0 ? now - last : now));
+		std::swap(self->second, first->second);
+	} else {
+		std::fprintf(stderr, "pad: controller %d takes player 1 (no controller had it)\n", id);
+		self->second = 0;
+	}
+	RefreshPlayers(true);
 }
 
 void Connect(int id) {
@@ -1121,13 +1462,21 @@ void Connect(int id) {
 		return;
 	}
 	g_pad_players.emplace_back(id, -1);
+	if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
+		PadProfiles::NotePad(id, SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad), SDL_GetGamepadType(pad));
+	}
 	RefreshPlayers();
 }
 
 void Disconnect(int id) {
 	Common::LockGuard lock(g_router_mutex);
+	const bool had_player_one = std::any_of(g_pad_players.begin(), g_pad_players.end(),
+	                                        [id](const auto& pad) { return pad.first == id && pad.second == 0; });
 	std::erase_if(g_pad_players, [id](const auto& pad) { return pad.first == id; });
-	RefreshPlayers();
+	PadForget(id);
+	PadProfiles::ForgetPad(id);
+	SteamGrip::Forget(id);
+	RefreshPlayers(had_player_one && PadFollowPromote(id));
 }
 
 void CycleKeyboardPlayer() {
@@ -1144,16 +1493,16 @@ void CycleKeyboardPlayer() {
 // Pads that have sent a button press. A pad that never does (Steam Input's virtual pad while Kyty is
 // not a Steam game, a second pad left on the table) must not keep player 1: the first pad whose button
 // goes down while player 1's pad has stayed silent takes player 1 over. Caller holds g_router_mutex.
-static std::set<int> g_pads_heard;
-
+// (g_pads_heard is declared with the router state; a pad leaves it when it disconnects.)
 static void ClaimPlayerOneIfSilent(int id) {
 	if (id == HOST_INPUT_CONTROLLER_ID || !g_pads_heard.insert(id).second) {
 		return;
 	}
 	auto self  = std::find_if(g_pad_players.begin(), g_pad_players.end(), [id](const auto& p) { return p.first == id; });
 	auto first = std::find_if(g_pad_players.begin(), g_pad_players.end(), [](const auto& p) { return p.second == 0; });
+	// A pad put on player 1 from the menu stays (its presses there went to the menu, not here).
 	if (self == g_pad_players.end() || self->second == 0 || first == g_pad_players.end() ||
-	    g_pads_heard.count(first->first) != 0) {
+	    g_pads_heard.count(first->first) != 0 || PadIsPinned(first->first)) {
 		return;
 	}
 	std::swap(self->second, first->second);
@@ -1165,6 +1514,7 @@ void SetButton(int id, uint32_t button, bool down) {
 	Common::LockGuard lock(g_router_mutex);
 	if (down) {
 		ClaimPlayerOneIfSilent(id);
+		PadFollowPress(id);
 	}
 	if (auto* player = PlayerForDevice(id)) {
 		player->Button(id, button, down);
@@ -1185,11 +1535,45 @@ void SetRightStick(int id, int x, int y) {
 	}
 }
 
-void SetTouchPad(int id, int finger, bool down, float x, float y) {
+void SetTouchPad(int id, int finger, bool down, float x, float y, bool click) {
 	Common::LockGuard lock(g_router_mutex);
 	if (auto* player = PlayerForDevice(id)) {
-		player->TouchPad(id, finger, down, x, y);
+		player->TouchPad(id, finger, down, x, y, click);
 	}
+}
+
+// KYTY_PAD_TRACKPADS, for a pad with two trackpads (Steam Controller (2026), Steam Deck). split (default): the left
+// trackpad is the left half of the DualSense touch pad (finger 0), the right one the right half (finger 1), and a click
+// of either clicks the touch pad, so a title that tells left from right clicks gets both. single: the left trackpad is
+// the whole touch pad and the right one does nothing (before this switch).
+bool SplitTrackpads(int touchpads) {
+	static const bool split = [] {
+		const char*       v = std::getenv("KYTY_PAD_TRACKPADS");
+		const std::string s = v != nullptr ? v : "";
+		if (s == "single") {
+			std::fprintf(stderr, "pad: KYTY_PAD_TRACKPADS=single: the left trackpad is the whole touch pad\n");
+			return false;
+		}
+		if (!s.empty() && s != "split") {
+			std::fprintf(stderr, "pad: KYTY_PAD_TRACKPADS=%s not known (split, single): split\n", s.c_str());
+		}
+		return true;
+	}();
+	return split && touchpads >= 2;
+}
+
+void SetGamepadTouchPad(int id, int touchpads, int touchpad, int finger, bool down, float x, float y) {
+	if (!SplitTrackpads(touchpads)) {
+		if (touchpad == 0) {
+			SetTouchPad(id, finger, down, x, y);
+		}
+		return;
+	}
+	// One finger per trackpad.
+	if (touchpad > 1 || finger != 0) {
+		return;
+	}
+	SetTouchPad(id, touchpad, down, (static_cast<float>(touchpad) + std::clamp(x, 0.0f, 1.0f)) * 0.5f, y);
 }
 
 void SetSensor(int id, Sensor sensor, const float* data, uint64_t time_us) {
@@ -1218,6 +1602,29 @@ int GetActiveControllerId() {
 	return g_players[0] != nullptr ? g_players[0]->GetActiveControllerId() : -1;
 }
 
+int GetActiveControllerIdForUser(int user_id) {
+	const int player = Config::GetPlayerFromUserId(user_id);
+	if (player <= 0 || player >= Config::MAX_PLAYERS || g_players[player] == nullptr) {
+		return GetActiveControllerId();
+	}
+	return g_players[player]->GetActiveControllerId();
+}
+
+// The DualSense haptics backend drives a single pad (player 1's), so the pad-speaker and vibration ports
+// answer for that pad: a DualShock 4 must not be advertised as having them (padPorts.h).
+// Caller holds g_router_mutex.
+static void PublishPadPorts() {
+	const int id = g_players[0] != nullptr ? g_players[0]->GetActiveControllerId() : -1;
+	bool      dualsense = false;
+	if (id >= 0 && id != HOST_INPUT_CONTROLLER_ID) {
+		SDL_LockJoysticks();
+		auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id));
+		dualsense = pad != nullptr && SDL_GetGamepadType(pad) == SDL_GAMEPAD_TYPE_PS5;
+		SDL_UnlockJoysticks();
+	}
+	SetActiveControllerHasDualSensePorts(dualsense);
+}
+
 bool IsPlayerConnected(int player) {
 	if (player < 0 || player >= Config::MAX_PLAYERS || g_players[player] == nullptr) {
 		return false;
@@ -1225,9 +1632,72 @@ bool IsPlayerConnected(int player) {
 	return g_players[player]->GetActiveControllerId() != -1;
 }
 
+int PadList(PadEntry* out, int max) {
+	Common::LockGuard lock(g_router_mutex);
+	if (out == nullptr) {
+		return static_cast<int>(g_pad_players.size()); // the count alone: no SDL call
+	}
+	int n = 0;
+	for (const auto& [id, player]: g_pad_players) {
+		if (n >= max) {
+			break;
+		}
+		PadEntry& e = out[n++];
+		e           = {};
+		e.id        = id;
+		e.player    = player;
+		e.pinned    = PadIsPinned(id);
+		e.battery   = -1;
+		if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
+			const char* name = SDL_GetGamepadName(pad);
+			std::snprintf(e.name, sizeof(e.name), "%s", name != nullptr ? name : "Controller");
+			e.wireless  = SDL_GetGamepadConnectionState(pad) == SDL_JOYSTICK_CONNECTION_WIRELESS;
+			int percent = -1;
+			(void)SDL_GetGamepadPowerInfo(pad, &percent);
+			e.battery = percent;
+		} else {
+			std::snprintf(e.name, sizeof(e.name), "Controller %d", id);
+		}
+	}
+	return n;
+}
+
+bool PadAssign(int id, int player) {
+	Common::LockGuard lock(g_router_mutex);
+	if (player < 0 || player >= Config::MAX_PLAYERS || (g_keyboard_player != 0 && player == KeyboardPlayer())) {
+		return false;
+	}
+	auto self = std::find_if(g_pad_players.begin(), g_pad_players.end(), [id](const auto& p) { return p.first == id; });
+	if (self == g_pad_players.end()) {
+		return false;
+	}
+	if (self->second != player) {
+		for (auto& other: g_pad_players) {
+			if (other.first != id && other.second == player) {
+				other.second = self->second; // a swap; -1 (waiting) when this pad had no player
+			}
+		}
+		self->second = player;
+	}
+	if (!PadIsPinned(id)) {
+		g_pads_pinned.push_back(id); // removed in PadForget: at most one entry per connected pad
+	}
+	std::fprintf(stderr, "pad: controller %d put on player %d from the menu\n", id, player + 1);
+	RefreshPlayers(true);
+	return true;
+}
+
+int KeyboardPlayerSetting() {
+	Common::LockGuard lock(g_router_mutex);
+	return static_cast<int>(g_keyboard_player);
+}
+
+uint64_t PadRouterRevision() {
+	return g_router_revision.load(std::memory_order_acquire);
+}
+
 bool GameController::PadOpenArgsAreValid(int user_id, int type, int index) const {
-	// The host keyboard and gamepads of a player feed one standard port for that player's user.
-	return user_id == Config::GetPlayerUserId(m_player) && type == 0 && index == 0;
+	return user_id == Config::GetPlayerUserId(m_player) && type == m_type && index == 0;
 }
 
 int GameController::InitPort() {
@@ -1300,12 +1770,88 @@ bool PadInitialized() {
 	return g_players[0] != nullptr && g_players[0]->CheckPortHandle(0) != PAD_ERROR_NOT_INITIALIZED;
 }
 
+// KYTY_PAD_RECORD's file played back (see PadRecord), once, on a thread of its own.
+static void PadReplayStart() {
+	static std::once_flag once;
+	std::call_once(once, [] {
+		const char* path = std::getenv("KYTY_PAD_REPLAY");
+		if (path == nullptr || path[0] == '\0') {
+			return;
+		}
+		const char*   shift_env = std::getenv("KYTY_PAD_REPLAY_SHIFT_MS");
+		const int64_t shift_us  = shift_env != nullptr ? std::strtoll(shift_env, nullptr, 0) * 1000 : 0;
+		std::thread([path = std::string(path), shift_us] {
+			std::ifstream in(path);
+			if (!in) {
+				std::fprintf(stderr, "pad: replay file %s not readable\n", path.c_str());
+				return;
+			}
+			std::fprintf(stderr, "pad: replaying input from %s (shift %lld ms); connected pads are ignored until it ends\n", path.c_str(), static_cast<long long>(shift_us / 1000));
+			g_pad_replay_live = true;
+			std::string line;
+			uint32_t    events = 0;
+			while (std::getline(in, line)) {
+				std::istringstream ls(line);
+				long long          t      = 0;
+				int                player = 0;
+				std::string        op;
+				if (!(ls >> t >> player >> op) || player < 0 || player >= static_cast<int>(g_players.size()) || g_players[player] == nullptr) {
+					continue;
+				}
+				const int64_t at = t + shift_us;
+				for (int64_t now = static_cast<int64_t>(LibKernel::KernelGetProcessTime()); now < at;
+				     now         = static_cast<int64_t>(LibKernel::KernelGetProcessTime())) {
+					std::this_thread::sleep_for(std::chrono::microseconds(std::min<int64_t>(at - now, 5000)));
+				}
+				auto& pad = *g_players[player];
+				if (op == "B") {
+					std::string button;
+					int         down = 0;
+					if (ls >> button >> down) {
+						pad.Button(HOST_INPUT_CONTROLLER_ID, static_cast<uint32_t>(std::strtoul(button.c_str(), nullptr, 0)), down != 0);
+					}
+				} else if (op == "A") {
+					int axis = 0;
+					int value = 0;
+					if ((ls >> axis >> value) && axis >= 0 && axis < static_cast<int>(Axis::AxisMax)) {
+						pad.Axis(HOST_INPUT_CONTROLLER_ID, static_cast<Axis>(axis), value);
+					}
+				} else if (op == "R") {
+					int x = 0;
+					int y = 0;
+					if (ls >> x >> y) {
+						pad.RightStick(HOST_INPUT_CONTROLLER_ID, x, y);
+					}
+				} else if (op == "T") {
+					int   finger = 0;
+					int   down   = 0;
+					float x      = 0.0f;
+					float y      = 0.0f;
+					if (ls >> finger >> down >> x >> y) {
+						pad.TouchPad(HOST_INPUT_CONTROLLER_ID, finger, down != 0, x, y, true);
+					}
+				}
+				events++;
+			}
+			g_pad_replay_live = false;
+			std::fprintf(stderr, "pad: replay done, %u events\n", events);
+		}).detach();
+	});
+}
+
 int KYTY_SYSV_ABI PadInit() {
 	PRINT_NAME();
-	for (const auto& player: g_players) {
-		(void)player->InitPort();
+	for (int i = 0; i < Config::MAX_PLAYERS; i++) {
+		(void)g_players[i]->InitPort();
+		(void)g_special_ports[i]->InitPort();
 	}
+	PadReplayStart();
 	return OK;
+}
+
+// Unsupported port types reach the standard port, which rejects them.
+static GameController* PortForType(int player, int type) {
+	return (type == PAD_PORT_TYPE_SPECIAL ? g_special_ports : g_players)[player].get();
 }
 
 int KYTY_SYSV_ABI PadOpen(int user_id, int type, int index, const void* param) {
@@ -1321,7 +1867,21 @@ int KYTY_SYSV_ABI PadOpen(int user_id, int type, int index, const void* param) {
 		return PadVrPort(user_id, hand, index, true);
 	}
 	const int player = Config::GetPlayerFromUserId(user_id);
-	return player >= 0 ? g_players[player]->OpenPort(user_id, type, index) : PAD_ERROR_INVALID_ARG;
+	return player >= 0 ? PortForType(player, type)->OpenPort(user_id, type, index)
+	                   : PAD_ERROR_INVALID_ARG;
+}
+
+// Opens the port of a third-party controller chosen by vendor and product; none is ever connected.
+int KYTY_SYSV_ABI PadOpenExt(int user_id, int type, int index, const void* param) {
+	PRINT_NAME();
+
+	LOGF("\t user_id = %d\n"
+	     "\t type    = %d\n"
+	     "\t index   = %d\n"
+	     "\t param   = 0x%016" PRIx64 "\n",
+	     user_id, type, index, reinterpret_cast<uint64_t>(param));
+
+	return PAD_ERROR_DEVICE_NOT_CONNECTED;
 }
 
 int KYTY_SYSV_ABI PadGetHandle(int user_id, int type, int index) {
@@ -1336,7 +1896,7 @@ int KYTY_SYSV_ABI PadGetHandle(int user_id, int type, int index) {
 		return PadVrPort(user_id, hand, index, false);
 	}
 	const int player = Config::GetPlayerFromUserId(user_id);
-	return player >= 0 ? g_players[player]->GetPortHandle(user_id, type, index)
+	return player >= 0 ? PortForType(player, type)->GetPortHandle(user_id, type, index)
 	                   : PAD_ERROR_NO_HANDLE;
 }
 

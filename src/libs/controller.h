@@ -18,11 +18,12 @@ struct Lifecycle {
 
 constexpr int HOST_INPUT_CONTROLLER_ID = -1000;
 
-constexpr int PAD_ERROR_INVALID_ARG     = -2137915391; /* 0x80920001 */
-constexpr int PAD_ERROR_INVALID_HANDLE  = -2137915389; /* 0x80920003 */
-constexpr int PAD_ERROR_ALREADY_OPENED  = -2137915388; /* 0x80920004 */
-constexpr int PAD_ERROR_NOT_INITIALIZED = -2137915387; /* 0x80920005 */
-constexpr int PAD_ERROR_NO_HANDLE       = -2137915384; /* 0x80920008 */
+constexpr int PAD_ERROR_INVALID_ARG          = -2137915391; /* 0x80920001 */
+constexpr int PAD_ERROR_INVALID_HANDLE       = -2137915389; /* 0x80920003 */
+constexpr int PAD_ERROR_ALREADY_OPENED       = -2137915388; /* 0x80920004 */
+constexpr int PAD_ERROR_NOT_INITIALIZED      = -2137915387; /* 0x80920005 */
+constexpr int PAD_ERROR_DEVICE_NOT_CONNECTED = -2137915385; /* 0x80920007 */
+constexpr int PAD_ERROR_NO_HANDLE            = -2137915384; /* 0x80920008 */
 
 constexpr uint32_t PAD_BUTTON_L3        = 0x00000002;
 constexpr uint32_t PAD_BUTTON_R3        = 0x00000004;
@@ -61,6 +62,12 @@ struct PadLightBarParam;
 struct PadTriggerEffectParam;
 struct PadTriggerEffectStateInformation;
 
+// A host trigger's travel (0..32767) as the pad's own byte: the top 8 of its 15 bits, so a value a pad reported as a
+// byte comes back as that byte, and a pad whose full pull stops one short of 32767 still reaches 255.
+inline int controller_get_trigger(int value) {
+	return value <= 0 ? 0 : value >= 32767 ? 255 : value >> 7;
+}
+
 inline int controller_get_axis(int min, int max, int value) {
 	int v = (255 * (value - min)) / (max - min);
 	if (v < 0) {
@@ -79,18 +86,52 @@ void CycleKeyboardPlayer();
 void SetButton(int id, uint32_t button, bool down);
 void SetAxis(int id, Axis axis, int value);
 void SetRightStick(int id, int x, int y);
-void SetTouchPad(int id, int finger, bool down, float x, float y);
+// A host input controller touch also presses the touch pad button unless click is false.
+void SetTouchPad(int id, int finger, bool down, float x, float y, bool click = true);
+// A touch on touchpad `touchpad` (SDL numbering) of a pad with `touchpads` touchpads, as the game's touch pad sees
+// it (KYTY_PAD_TRACKPADS).
+void SetGamepadTouchPad(int id, int touchpads, int touchpad, int finger, bool down, float x, float y);
+// Whether a pad with `touchpads` touchpads has its two trackpads split over the touch pad (both click it).
+bool SplitTrackpads(int touchpads);
 void SetSensor(int id, Sensor sensor, const float* data, uint64_t time_us);
 void ToggleGyroEmulation(int id);
 void ResetInputState();
 int  GetActiveControllerId();
+// The active pad of the player a PS5 user id belongs to; player 1's for an id no player has (-1 when none).
+int  GetActiveControllerIdForUser(int user_id);
 // True when the player has a keyboard or gamepad assigned.
 bool IsPlayerConnected(int player);
+
+// The Home menu's Controllers page. A connected host gamepad and the player it feeds (-1: waiting for a free player).
+struct PadEntry {
+	int  id;      // SDL joystick instance id
+	int  player;  // 0-based, -1 when none
+	bool pinned;  // put there from the menu; KYTY_PAD_FOLLOW leaves it alone until it disconnects
+	bool wireless;
+	int  battery; // percent, -1 when unknown
+	char name[48];
+};
+// Fills at most `max` entries in connection order; returns how many. With `out` null: the number of pads.
+int PadList(PadEntry* out, int max);
+// Puts pad `id` on `player` (0-based), swapping with the pad that has it; the pad stays there (pinned) until it
+// disconnects. False when the pad is unknown or the player is the keyboard's own.
+bool PadAssign(int id, int player);
+// 0: keyboard shared with player 1; 1-4: the keyboard's own player.
+int KeyboardPlayerSetting();
+// Changes whenever a pad connects, disconnects or changes player.
+uint64_t PadRouterRevision();
 
 enum class Setting { SpeakerVolume, VibrationIntensity, TriggerEffectIntensity };
 
 void  CycleSetting(Setting setting);
 float GetSettingScale(Setting setting);
+// The scale for pad `pad_id`: its controller profile's strength when it has one (libs/padProfiles.h), else the global
+// setting above.
+float GetPadSettingScale(Setting setting, int pad_id);
+
+// A trackpad of pad `pad_id` was clicked (down) or let go: on a Steam Controller (2026) a haptic tick on that side,
+// as strong as the pad's profile says (trackpad_click, default 100 %, 0 off); a release ticks 6 dB softer.
+void TrackpadClickFeedback(int pad_id, bool right, bool down);
 
 int  PadCheckHandle(int handle);
 bool PadInitialized();
@@ -121,6 +162,7 @@ int KYTY_SYSV_ABI PadVrControllerSetTriggerEffects(int left_handle, int right_ha
 
 int KYTY_SYSV_ABI PadInit();
 int KYTY_SYSV_ABI PadOpen(int user_id, int type, int index, const void* param);
+int KYTY_SYSV_ABI PadOpenExt(int user_id, int type, int index, const void* param);
 int KYTY_SYSV_ABI PadGetHandle(int user_id, int type, int index);
 int KYTY_SYSV_ABI PadClose(int handle);
 int KYTY_SYSV_ABI PadSetMotionSensorState(int handle, bool enable);

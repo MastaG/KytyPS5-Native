@@ -1,5 +1,7 @@
+#include "common/liveFlags.h"
 #include "common/abi.h"
 #include "common/logging/log.h"
+#include "kernel/pthread.h"
 #include "libs/controller.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
@@ -76,6 +78,7 @@ PadDeviceClassGetExtendedInformation(int handle, PadDeviceClassExtendedInformati
 	}
 
 	std::memset(info, 0, sizeof(*info));
+	Common::Live::StatOnce("pad:devclassext", "[pad-api] scePadDeviceClassGetExtendedInformation: answered all zero");
 
 	return OK;
 }
@@ -124,21 +127,9 @@ static int KYTY_SYSV_ABI PadSetTiltCorrectionState(int handle, bool enabled) {
 }
 
 // PPSA02385
-static int KYTY_SYSV_ABI PadOpenExtStub(int user_id, int type, int index, const void* param) {
-	PRINT_NAME();
-
-	LOGF("\t user_id = %d\n"
-	     "\t type    = %d\n"
-	     "\t index   = %d\n"
-	     "\t param   = 0x%016" PRIx64 "\n",
-	     user_id, type, index, reinterpret_cast<uint64_t>(param));
-
-	return OK;
-}
-
-// PPSA02385
 static int KYTY_SYSV_ABI PadGetExtControllerInformationStub(int handle, void* info) {
 	PRINT_NAME();
+	Common::Live::StatOnce("pad:extinfo", "[pad-api] scePadGetExtControllerInformation: a stub, the title's buffer is left as it was");
 
 	LOGF("\t handle = %d\n"
 	     "\t info   = 0x%016" PRIx64 "\n",
@@ -167,7 +158,7 @@ LIB_DEFINE(InitPad_1) {
 
 	LIB_FUNC("hv1luiJrqQM", Controller::PadInit);
 	LIB_FUNC("xk0AcarP3V4", Controller::PadOpen);
-	LIB_FUNC("WFIiSfXGUq8", PadOpenExtStub);
+	LIB_FUNC("WFIiSfXGUq8", Controller::PadOpenExt);
 	LIB_FUNC("u1GRHp+oWoY", Controller::PadGetHandle);
 	LIB_FUNC("AcslpN1jHR8", PadDeviceClassGetExtendedInformation);
 	LIB_FUNC("IHPqcbc0zCA", PadDeviceClassParseData);
@@ -180,7 +171,7 @@ LIB_DEFINE(InitPad_1) {
 	LIB_FUNC("hGbf2QTBmqc", PadGetExtControllerInformationStub);
 	LIB_FUNC("2JgFB2n9oUM", Controller::PadSetTriggerEffect);
 	LIB_FUNC("YndgXqQVV7c", Controller::PadReadState);
-	LIB_FUNC("q1cHNfGycLI", Controller::PadRead);
+	LIB_FUNC("q1cHNfGycLI", ::Libs::LibKernel::OnHostStack<&Controller::PadRead>::Call);
 	LIB_FUNC("yFVnOdGxvZY", Controller::PadSetVibration);
 	LIB_FUNC("W2G-yoyMF5U", PadSetVibrationMode);
 	LIB_FUNC("Yq0zOH7YNOM", PadSetVibrationTriggerEffectWeakWhileEmbeddedMicInUse);

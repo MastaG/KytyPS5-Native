@@ -6,11 +6,13 @@
 #include "common/emulatorConfig.h"
 #include "common/logging/log.h"
 #include "libs/controller.h"
+#include "libs/padProfiles.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <string>
@@ -31,6 +33,9 @@ struct ControlInfo {
 	Controller::Setting setting {};
 	bool                gyro          = false;
 	bool                touchpad_mode = false;
+	// Direction of a touch pad swipe along x and y.
+	float swipe_x = 0.0f;
+	float swipe_y = 0.0f;
 };
 
 static constexpr std::array CONTROL_INFO = {
@@ -67,6 +72,10 @@ static constexpr std::array CONTROL_INFO = {
                  .setting = Controller::Setting::TriggerEffectIntensity},
     ControlInfo {.name = "GyroToggle", .gyro = true},
     ControlInfo {.name = "TouchPadMode", .touchpad_mode = true},
+    ControlInfo {.name = "TouchPadSwipeUp", .swipe_y = -1.0f},
+    ControlInfo {.name = "TouchPadSwipeDown", .swipe_y = 1.0f},
+    ControlInfo {.name = "TouchPadSwipeLeft", .swipe_x = -1.0f},
+    ControlInfo {.name = "TouchPadSwipeRight", .swipe_x = 1.0f},
 };
 
 constexpr std::size_t INVALID_CONTROL = CONTROL_INFO.size();
@@ -146,17 +155,6 @@ MouseJoystickState g_mouse;
 SDL_Window*        g_mouse_window   = nullptr;
 uint64_t           g_cursor_hide_at = 0;
 
-struct MouseTouchPadState {
-	bool     enabled        = false;
-	bool     cursor_visible = true;
-	bool     drawing        = false;
-	bool     position_valid = false;
-	float    x              = 0.5f;
-	float    y              = 0.5f;
-	uint64_t revision       = 0;
-	uint64_t gesture        = 0;
-};
-
 struct GamepadTouchPadState {
 	bool     enabled   = false;
 	bool     drawing   = false;
@@ -173,10 +171,17 @@ constexpr int   GAMEPAD_TOUCHPAD_POLL_MS = 8;
 constexpr int   GAMEPAD_TOUCHPAD_DEADZONE = 18;
 constexpr float GAMEPAD_TOUCHPAD_SPEED    = 0.8f;
 
-MouseTouchPadState   g_mouse_touchpad;
-GamepadTouchPadState g_gamepad_touchpad;
-std::mutex           g_touchpad_mutex;
+HostInputTouchPadVisualState                 g_mouse_touchpad;
+GamepadTouchPadState                         g_gamepad_touchpad;
+std::mutex                                   g_touchpad_mutex;
 std::unordered_map<int, std::array<bool, 2>> g_pad_trigger_pressed;
+
+constexpr float TOUCHPAD_SWIPE_MS      = 200.0f;
+constexpr int   TOUCHPAD_SWIPE_POLL_MS = 8;
+
+// The control of the touch pad swipe in progress and its start time.
+std::size_t g_swipe_control  = INVALID_CONTROL;
+uint64_t    g_swipe_start_ms = 0;
 
 std::size_t ControlFromName(std::string_view name) {
 	const auto info = std::find_if(CONTROL_INFO.begin(), CONTROL_INFO.end(),
@@ -296,13 +301,13 @@ public:
 		return binding != m_bindings.begin() + m_size ? binding->control : INVALID_CONTROL;
 	}
 
-private:
 	static std::size_t SourceFromName(std::string_view name) {
 		const auto item = std::find_if(PAD_SOURCES.begin(), PAD_SOURCES.end(),
 		                               [name](const auto& s) { return s.name == name; });
 		return static_cast<std::size_t>(std::distance(PAD_SOURCES.begin(), item));
 	}
 
+private:
 	void AssignPad(std::size_t control, std::size_t source) {
 		for (auto& existing: m_pad_controls) {
 			if (existing == control) {
@@ -322,7 +327,8 @@ private:
 			EXIT("Invalid input mapping: %s\n", original.c_str());
 		}
 		const auto& info = CONTROL_INFO[control];
-		if (info.button == 0 && !info.gyro && info.axis != Controller::Axis::AxisMax) {
+		if ((info.button == 0 && !info.gyro && info.axis != Controller::Axis::AxisMax) ||
+		    info.swipe_x != 0.0f || info.swipe_y != 0.0f) {
 			EXIT("Invalid input mapping: %s\n", original.c_str());
 		}
 		m_custom_pad = true;
@@ -358,15 +364,131 @@ const InputMap& GetInputMap() {
 	return map;
 }
 
-void SetButton(uint32_t button, bool down) {
+// Controller profiles (libs/padProfiles.h): a pad's kind can map a source to another control, over the keymap's Pad:
+// entries for that pad only. Targets are keymap control names, "Disabled", or L2 / R2 with @<0-255>: a button sends
+// that value while held, an analog trigger is scaled to 0..value (Saros on a Steam Controller (2026), whose triggers
+// have no resistance to stop a soft pull at: LeftTrigger=L2@128, LeftPaddle1=L2). L2 and R2 of a pad with a mapping
+// are the largest value any of its sources gives. Per connected pad: its resolved mapping and, with a mapping, each
+// source's trigger value; both are removed when the pad disconnects or a profile changes.
+struct PadBind {
+	bool        set     = false;           // the profile maps this source
+	std::size_t control = INVALID_CONTROL; // INVALID_CONTROL when set: the source does nothing
+	uint8_t     value   = 255;
+};
+
+struct PadMap {
+	bool                                    any = false;
+	std::array<PadBind, PAD_SOURCES.size()> binds {};
+};
+
+// "Cross", "L2@128", "Disabled". False for anything else (and for a value on a control that is not L2 / R2).
+bool ParsePadTarget(std::string_view target, PadBind* bind) {
+	if (target == "Disabled") {
+		*bind = {true, INVALID_CONTROL, 255};
+		return true;
+	}
+	int value = 255;
+	if (const auto at = target.find('@'); at != std::string_view::npos) {
+		const auto digits = target.substr(at + 1);
+		if (digits.empty() || digits.size() > 3 ||
+		    !std::all_of(digits.begin(), digits.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+			return false;
+		}
+		value  = std::atoi(std::string(digits).c_str());
+		target = target.substr(0, at);
+		if (value > 255) {
+			return false;
+		}
+	}
+	const auto control = ControlFromName(target);
+	if (control == INVALID_CONTROL) {
+		return false;
+	}
+	const auto& info    = CONTROL_INFO[control];
+	const bool  trigger = info.button == Controller::PAD_BUTTON_L2 || info.button == Controller::PAD_BUTTON_R2;
+	if ((info.button == 0 && !info.gyro && info.axis != Controller::Axis::AxisMax) || info.swipe_x != 0.0f ||
+	    info.swipe_y != 0.0f || (value != 255 && !trigger)) {
+		return false;
+	}
+	*bind = {true, control, static_cast<uint8_t>(value)};
+	return true;
+}
+
+std::unordered_map<int, PadMap> g_pad_maps;
+// Per connected pad with a mapping: the value each source gives L2 [0] and R2 [1].
+std::unordered_map<int, std::array<std::array<uint8_t, PAD_SOURCES.size()>, 2>> g_pad_trigger_values;
+uint64_t g_pad_maps_revision = 0;
+
+void ForgetPadMaps() {
+	g_pad_maps.clear();
+	g_pad_trigger_values.clear();
+	g_pad_trigger_pressed.clear();
+}
+
+// Null when the pad has no mapping (the keymap alone).
+const PadMap* PadMapFor(int id) {
+	if (id == Controller::HOST_INPUT_CONTROLLER_ID) {
+		return nullptr;
+	}
+	if (const auto revision = Controller::PadProfiles::Revision(); revision != g_pad_maps_revision) {
+		// A profile changed (in the menu, which holds the pads' input meanwhile): nothing stays held from the old one.
+		if (g_pad_maps_revision != 0 && !g_pad_trigger_values.empty()) {
+			Controller::ResetInputState();
+		}
+		ForgetPadMaps();
+		g_pad_maps_revision = revision;
+	}
+	auto it = g_pad_maps.find(id);
+	if (it == g_pad_maps.end()) {
+		PadMap map;
+		if (Controller::PadProfiles::PadKind(id).empty()) {
+			auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id));
+			if (pad == nullptr) {
+				return nullptr;
+			}
+			Controller::PadProfiles::NotePad(id, SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad),
+			                                 SDL_GetGamepadType(pad));
+		}
+		if (Controller::PadProfiles::HasMapping(id)) {
+			for (std::size_t source = 0; source < PAD_SOURCES.size(); source++) {
+				const auto target = Controller::PadProfiles::Target(id, PAD_SOURCES[source].name);
+				if (target.empty()) {
+					continue;
+				}
+				if (ParsePadTarget(target, &map.binds[source])) {
+					map.any = true;
+				} else {
+					std::fprintf(stderr, "pad: controller %d: mapping %.*s=%s ignored\n", id,
+					             static_cast<int>(PAD_SOURCES[source].name.size()), PAD_SOURCES[source].name.data(),
+					             target.c_str());
+				}
+			}
+		}
+		it = g_pad_maps.emplace(id, map).first;
+	}
+	return it->second.any ? &it->second : nullptr;
+}
+
+// L2 (left) or R2 as one source drives it. A pad with a mapping gets the largest value of all its sources.
+void SetPadTrigger(int id, bool left, std::size_t source, int value) {
+	const auto axis = left ? Controller::Axis::TriggerLeft : Controller::Axis::TriggerRight;
+	value           = std::clamp(value, 0, 255);
+	if (PadMapFor(id) == nullptr || source >= PAD_SOURCES.size()) {
+		Controller::SetAxis(id, axis, value);
+		return;
+	}
+	auto& values   = g_pad_trigger_values[id][left ? 0 : 1];
+	values[source] = static_cast<uint8_t>(value);
+	Controller::SetAxis(id, axis, *std::max_element(values.begin(), values.end()));
+}
+
+void SetButton(uint32_t button, bool down, int id = Controller::HOST_INPUT_CONTROLLER_ID) {
 	if (button == Controller::PAD_BUTTON_L2) {
-		Controller::SetAxis(Controller::HOST_INPUT_CONTROLLER_ID, Controller::Axis::TriggerLeft,
-		                    down ? 255 : 0);
+		Controller::SetAxis(id, Controller::Axis::TriggerLeft, down ? 255 : 0);
 	} else if (button == Controller::PAD_BUTTON_R2) {
-		Controller::SetAxis(Controller::HOST_INPUT_CONTROLLER_ID, Controller::Axis::TriggerRight,
-		                    down ? 255 : 0);
+		Controller::SetAxis(id, Controller::Axis::TriggerRight, down ? 255 : 0);
 	} else if (button != 0) {
-		Controller::SetButton(Controller::HOST_INPUT_CONTROLLER_ID, button, down);
+		Controller::SetButton(id, button, down);
 	}
 }
 
@@ -376,6 +498,24 @@ void SetTouchPad(float x, bool down) {
 
 void SetSwipeTouchPad(bool down, float x, float y) {
 	Controller::SetTouchPad(Controller::HOST_INPUT_CONTROLLER_ID, 1, down, x, y);
+}
+
+// Moves the swipe finger across 60% of the pad without clicking it, then lifts it.
+int PollTouchPadSwipe(uint64_t now_ms) {
+	if (g_swipe_control == INVALID_CONTROL) {
+		return -1;
+	}
+	const auto& info     = CONTROL_INFO[g_swipe_control];
+	const float progress = static_cast<float>(now_ms - g_swipe_start_ms) / TOUCHPAD_SWIPE_MS;
+	const float offset   = 0.6f * progress - 0.3f;
+	const bool  down     = progress <= 1.0f;
+	Controller::SetTouchPad(Controller::HOST_INPUT_CONTROLLER_ID, 1, down,
+	                        0.5f + info.swipe_x * offset, 0.5f + info.swipe_y * offset, false);
+	if (down) {
+		return TOUCHPAD_SWIPE_POLL_MS;
+	}
+	g_swipe_control = INVALID_CONTROL;
+	return -1;
 }
 
 void RecordMouseTouchPadPosition(float x, float y) {
@@ -407,40 +547,25 @@ bool TouchPadModeActive() {
 	return g_mouse_touchpad.enabled || g_gamepad_touchpad.enabled;
 }
 
-uint32_t DefaultKeyboardButton(int key_code) {
-	switch (NormalizeKey(static_cast<SDL_Keycode>(key_code))) {
-		case SDLK_UP: return Controller::PAD_BUTTON_UP;
-		case SDLK_LEFT: return Controller::PAD_BUTTON_LEFT;
-		case SDLK_DOWN: return Controller::PAD_BUTTON_DOWN;
-		case SDLK_RIGHT: return Controller::PAD_BUTTON_RIGHT;
-		case SDLK_J: return Controller::PAD_BUTTON_CROSS;
-		case SDLK_I: return Controller::PAD_BUTTON_TRIANGLE;
-		case SDLK_K: return Controller::PAD_BUTTON_SQUARE;
-		case SDLK_L: return Controller::PAD_BUTTON_CIRCLE;
-		case SDLK_Q: return Controller::PAD_BUTTON_L1;
-		case SDLK_E: return Controller::PAD_BUTTON_R1;
-		case SDLK_Z: return Controller::PAD_BUTTON_L2;
-		case SDLK_C: return Controller::PAD_BUTTON_R2;
-		case SDLK_LSHIFT: return Controller::PAD_BUTTON_L3;
-		case SDLK_LCTRL: return Controller::PAD_BUTTON_R3;
-		case SDLK_RETURN:
-		case SDLK_RETURN2: return Controller::PAD_BUTTON_OPTIONS;
-		default: return 0;
-	}
-}
-
-struct StickKeys {
-	bool left  = false;
-	bool right = false;
-	bool up    = false;
-	bool down  = false;
+struct AxisKeys {
+	bool negative = false;
+	bool positive = false;
 };
 
-void SetStickAxis(Controller::Axis axis, bool negative, bool positive) {
+// Held stick keys of the LeftX, LeftY, RightX and RightY axes.
+std::array<AxisKeys, 4> g_axis_keys;
+
+void SetStickKey(Controller::Axis axis, bool positive, bool down) {
+	auto& keys = g_axis_keys[static_cast<std::size_t>(axis)];
+	if (positive) {
+		keys.positive = down;
+	} else {
+		keys.negative = down;
+	}
 	int value = 128;
-	if (negative && !positive) {
+	if (keys.negative && !keys.positive) {
 		value = 0;
-	} else if (positive && !negative) {
+	} else if (keys.positive && !keys.negative) {
 		value = 255;
 	}
 	Controller::SetAxis(Controller::HOST_INPUT_CONTROLLER_ID, axis, value);
@@ -478,31 +603,26 @@ void SetControl(std::size_t control, bool down) {
 		}
 		return;
 	}
+	if (info.swipe_x != 0.0f || info.swipe_y != 0.0f) {
+		if (down) {
+			// A new swipe starts a new touch.
+			if (g_swipe_control != INVALID_CONTROL) {
+				Controller::SetTouchPad(Controller::HOST_INPUT_CONTROLLER_ID, 1, false, 0.5f, 0.5f,
+				                        false);
+			}
+			g_swipe_control  = control;
+			g_swipe_start_ms = SDL_GetTicks();
+		}
+		return;
+	}
 	if (info.axis == Controller::Axis::AxisMax) {
 		CycleSettingOnPress(info.setting, down);
 		return;
 	}
-
-	struct AxisKeys {
-		bool negative = false;
-		bool positive = false;
-	};
-	static std::array<AxisKeys, 4> axes;
-
-	const auto axis = static_cast<std::size_t>(info.axis);
-	EXIT_IF(axis >= axes.size());
-	if (info.positive) {
-		axes[axis].positive = down;
-	} else {
-		axes[axis].negative = down;
-	}
-	SetStickAxis(info.axis, axes[axis].negative, axes[axis].positive);
+	SetStickKey(info.axis, info.positive, down);
 }
 
 void DefaultKeyboardInput(int key_code, bool down) {
-	static StickKeys left;
-	static StickKeys right;
-
 	switch (NormalizeKey(static_cast<SDL_Keycode>(key_code))) {
 		case SDLK_BACKSPACE: SetTouchPad(0.25f, down); return;
 		case SDLK_F6:
@@ -514,39 +634,31 @@ void DefaultKeyboardInput(int key_code, bool down) {
 		case SDLK_1: CycleSettingOnPress(Controller::Setting::SpeakerVolume, down); return;
 		case SDLK_2: CycleSettingOnPress(Controller::Setting::VibrationIntensity, down); return;
 		case SDLK_3: CycleSettingOnPress(Controller::Setting::TriggerEffectIntensity, down); return;
-		case SDLK_A:
-			left.left = down;
-			SetStickAxis(Controller::Axis::LeftX, left.left, left.right);
-			return;
-		case SDLK_D:
-			left.right = down;
-			SetStickAxis(Controller::Axis::LeftX, left.left, left.right);
-			return;
-		case SDLK_W:
-			left.up = down;
-			SetStickAxis(Controller::Axis::LeftY, left.up, left.down);
-			return;
-		case SDLK_S:
-			left.down = down;
-			SetStickAxis(Controller::Axis::LeftY, left.up, left.down);
-			return;
-		case SDLK_F:
-			right.left = down;
-			SetStickAxis(Controller::Axis::RightX, right.left, right.right);
-			return;
-		case SDLK_H:
-			right.right = down;
-			SetStickAxis(Controller::Axis::RightX, right.left, right.right);
-			return;
-		case SDLK_T:
-			right.up = down;
-			SetStickAxis(Controller::Axis::RightY, right.up, right.down);
-			return;
-		case SDLK_G:
-			right.down = down;
-			SetStickAxis(Controller::Axis::RightY, right.up, right.down);
-			return;
-		default: SetButton(DefaultKeyboardButton(key_code), down); return;
+		case SDLK_A: SetStickKey(Controller::Axis::LeftX, false, down); return;
+		case SDLK_D: SetStickKey(Controller::Axis::LeftX, true, down); return;
+		case SDLK_W: SetStickKey(Controller::Axis::LeftY, false, down); return;
+		case SDLK_S: SetStickKey(Controller::Axis::LeftY, true, down); return;
+		case SDLK_F: SetStickKey(Controller::Axis::RightX, false, down); return;
+		case SDLK_H: SetStickKey(Controller::Axis::RightX, true, down); return;
+		case SDLK_T: SetStickKey(Controller::Axis::RightY, false, down); return;
+		case SDLK_G: SetStickKey(Controller::Axis::RightY, true, down); return;
+		case SDLK_UP: SetButton(Controller::PAD_BUTTON_UP, down); return;
+		case SDLK_LEFT: SetButton(Controller::PAD_BUTTON_LEFT, down); return;
+		case SDLK_DOWN: SetButton(Controller::PAD_BUTTON_DOWN, down); return;
+		case SDLK_RIGHT: SetButton(Controller::PAD_BUTTON_RIGHT, down); return;
+		case SDLK_J: SetButton(Controller::PAD_BUTTON_CROSS, down); return;
+		case SDLK_I: SetButton(Controller::PAD_BUTTON_TRIANGLE, down); return;
+		case SDLK_K: SetButton(Controller::PAD_BUTTON_SQUARE, down); return;
+		case SDLK_L: SetButton(Controller::PAD_BUTTON_CIRCLE, down); return;
+		case SDLK_Q: SetButton(Controller::PAD_BUTTON_L1, down); return;
+		case SDLK_E: SetButton(Controller::PAD_BUTTON_R1, down); return;
+		case SDLK_Z: SetButton(Controller::PAD_BUTTON_L2, down); return;
+		case SDLK_C: SetButton(Controller::PAD_BUTTON_R2, down); return;
+		case SDLK_LSHIFT: SetButton(Controller::PAD_BUTTON_L3, down); return;
+		case SDLK_LCTRL: SetButton(Controller::PAD_BUTTON_R3, down); return;
+		case SDLK_RETURN:
+		case SDLK_RETURN2: SetButton(Controller::PAD_BUTTON_OPTIONS, down); return;
+		default: return;
 	}
 }
 
@@ -624,12 +736,14 @@ std::array<int, 2> GamepadLeftStick(int id) {
 	return {value(SDL_GAMEPAD_AXIS_LEFTX), value(SDL_GAMEPAD_AXIS_LEFTY)};
 }
 
-void ApplyPadControl(int id, std::size_t control, std::size_t source, bool down) {
+void ApplyPadControl(int id, std::size_t control, std::size_t source, bool down, uint8_t value = 255) {
 	if (control == INVALID_CONTROL) {
 		return;
 	}
 	const auto& info = CONTROL_INFO[control];
-	if (info.gyro) {
+	if (info.button == Controller::PAD_BUTTON_L2 || info.button == Controller::PAD_BUTTON_R2) {
+		SetPadTrigger(id, info.button == Controller::PAD_BUTTON_L2, source, down ? value : 0);
+	} else if (info.gyro) {
 		if (down) {
 			Controller::ToggleGyroEmulation(id);
 		}
@@ -641,16 +755,12 @@ void ApplyPadControl(int id, std::size_t control, std::size_t source, bool down)
 		return;
 	} else if (info.button == Controller::PAD_BUTTON_TOUCH_PAD) {
 		// Real touchpads report their own finger position; other inputs emulate a click.
-		if (source != PAD_SOURCES.size() && PAD_SOURCES[source].button != SDL_GAMEPAD_BUTTON_TOUCHPAD) {
-			Controller::SetTouchPad(id, 0, down, info.touch_x != 0.0f ? info.touch_x : 0.5f, 0.5f);
+		if (PAD_SOURCES[source].button != SDL_GAMEPAD_BUTTON_TOUCHPAD) {
+			Controller::SetTouchPad(id, 0, down, info.touch_x, 0.5f);
 		}
 		Controller::SetButton(id, Controller::PAD_BUTTON_TOUCH_PAD, down);
-	} else if (info.button == Controller::PAD_BUTTON_L2) {
-		Controller::SetAxis(id, Controller::Axis::TriggerLeft, down ? 255 : 0);
-	} else if (info.button == Controller::PAD_BUTTON_R2) {
-		Controller::SetAxis(id, Controller::Axis::TriggerRight, down ? 255 : 0);
 	} else if (info.button != 0) {
-		Controller::SetButton(id, info.button, down);
+		SetButton(info.button, down, id);
 	} else if (info.axis == Controller::Axis::AxisMax) {
 		CycleSettingOnPress(info.setting, down);
 	}
@@ -709,22 +819,28 @@ int PollGamepadTouchPad(uint64_t now_ms) {
 } // namespace
 
 void HostInputPadButton(int id, int button, bool down) {
-	const auto  source = InputMap::SourceFromButton(button);
-	const auto& map    = GetInputMap();
-	ApplyPadControl(id, map.PadControl(source), source, down);
+	const auto source = InputMap::SourceFromButton(button);
+	if (const auto* map = PadMapFor(id); map != nullptr && source < PAD_SOURCES.size() && map->binds[source].set) {
+		ApplyPadControl(id, map->binds[source].control, source, down, map->binds[source].value);
+		return;
+	}
+	ApplyPadControl(id, GetInputMap().PadControl(source), source, down);
 }
 
 void HostInputPadTrigger(int id, bool left, int value) {
-	const auto  source     = left ? LEFT_TRIGGER_SOURCE : RIGHT_TRIGGER_SOURCE;
-	const auto  control    = GetInputMap().PadControl(source);
+	const auto source  = left ? LEFT_TRIGGER_SOURCE : RIGHT_TRIGGER_SOURCE;
+	auto       control = GetInputMap().PadControl(source);
+	int        scale   = 255;
+	if (const auto* map = PadMapFor(id); map != nullptr && map->binds[source].set) {
+		control = map->binds[source].control;
+		scale   = map->binds[source].value;
+	}
 	if (control == INVALID_CONTROL) {
 		return;
 	}
 	const auto& info = CONTROL_INFO[control];
-	if (info.button == Controller::PAD_BUTTON_L2) {
-		Controller::SetAxis(id, Controller::Axis::TriggerLeft, value);
-	} else if (info.button == Controller::PAD_BUTTON_R2) {
-		Controller::SetAxis(id, Controller::Axis::TriggerRight, value);
+	if (info.button == Controller::PAD_BUTTON_L2 || info.button == Controller::PAD_BUTTON_R2) {
+		SetPadTrigger(id, info.button == Controller::PAD_BUTTON_L2, source, value * scale / 255);
 	} else {
 		auto& state = g_pad_trigger_pressed[id][left ? 0 : 1];
 		const bool down = state ? value > 32 : value > 96;
@@ -737,7 +853,15 @@ void HostInputPadTrigger(int id, bool left, int value) {
 
 void HostInputDisconnectGamepad(int id) {
 	g_pad_trigger_pressed.erase(id);
+	g_pad_maps.erase(id);
+	g_pad_trigger_values.erase(id);
 	HostInputDisconnectGamepadTouchPad(id);
+}
+
+// A new mapping sends no releases for what the old one held; this clears every pad's input.
+void HostInputRemapGamepad(int id) {
+	Controller::ResetInputState();
+	HostInputDisconnectGamepad(id);
 }
 
 void HostInputInit(SDL_Window* window) {
@@ -749,7 +873,7 @@ void HostInputInit(SDL_Window* window) {
 }
 
 void HostInputShutdown() {
-	g_pad_trigger_pressed.clear();
+	ForgetPadMaps();
 	HostInputSetTouchPadMode(false);
 	int gamepad_touch_id = -1;
 	{
@@ -842,7 +966,6 @@ void HostInputSetTouchPadMode(bool enabled) {
 	{
 		std::scoped_lock lock(g_touchpad_mutex);
 		g_mouse_touchpad.enabled        = enabled;
-		g_mouse_touchpad.cursor_visible = true;
 		g_mouse_touchpad.drawing        = false;
 		g_mouse_touchpad.position_valid = false;
 		g_mouse_touchpad.gesture++;
@@ -976,27 +1099,15 @@ void HostInputDisconnectGamepadTouchPad(int id) {
 }
 
 HostInputTouchPadVisualState GetHostInputTouchPadVisualState() {
-	std::scoped_lock             lock(g_touchpad_mutex);
-	HostInputTouchPadVisualState state {};
+	std::scoped_lock lock(g_touchpad_mutex);
+	auto             state = g_mouse_touchpad;
 	if (g_gamepad_touchpad.enabled) {
 		state.enabled        = true;
-		state.cursor_visible = true;
 		state.drawing        = g_gamepad_touchpad.drawing;
 		state.x              = g_gamepad_touchpad.x;
 		state.y              = g_gamepad_touchpad.y;
-		state.revision       = g_mouse_touchpad.revision;
-		state.gesture        = g_mouse_touchpad.gesture;
 		state.position_valid = true;
-		return state;
 	}
-	state.enabled        = g_mouse_touchpad.enabled;
-	state.cursor_visible = g_mouse_touchpad.cursor_visible;
-	state.drawing        = g_mouse_touchpad.drawing;
-	state.x              = g_mouse_touchpad.x;
-	state.y              = g_mouse_touchpad.y;
-	state.revision       = g_mouse_touchpad.revision;
-	state.gesture        = g_mouse_touchpad.gesture;
-	state.position_valid = g_mouse_touchpad.position_valid;
 	return state;
 }
 
@@ -1037,6 +1148,9 @@ bool HostInputWaitEvent(SDL_Event* event, int max_wait_ms) {
 	}
 	if (const int touch_timeout = PollGamepadTouchPad(SDL_GetTicks()); touch_timeout >= 0) {
 		timeout = timeout < 0 ? touch_timeout : std::min(timeout, touch_timeout);
+	}
+	if (const int swipe_timeout = PollTouchPadSwipe(SDL_GetTicks()); swipe_timeout >= 0) {
+		timeout = timeout < 0 ? swipe_timeout : std::min(timeout, swipe_timeout);
 	}
 	timeout              = timeout < 0 ? max_wait_ms : std::min(timeout, max_wait_ms);
 	const bool has_event = SDL_WaitEventTimeout(event, timeout);

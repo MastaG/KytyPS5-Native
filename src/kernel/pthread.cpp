@@ -3,8 +3,10 @@
 
 #include "common/assert.h"
 #include "common/common.h"
-#include "common/dateTime.h"
+#include "common/deviceThread.h"
+#include "common/processLimits.h"
 #include "common/emulatorConfig.h"
+#include "common/fpEnv.h"
 #include "common/hostException.h"
 #include "common/logging/log.h"
 #include "common/singleton.h"
@@ -15,27 +17,27 @@
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "loader/runtimeLinker.h"
-#include "loader/timer.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <thread>
+#include <string>
 #include <utility>
 #include <vector>
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 #if defined(_M_X64) || defined(__x86_64__)
 #include <intrin.h>
 #endif
@@ -53,8 +55,15 @@
 #include <fmt/format.h>
 #include <pthread_time.h>
 #elif !defined(__APPLE__)
+#include <dirent.h>
+#include <sched.h>
+#include <set>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#if !defined(__APPLE__)
+#include <asm/prctl.h>
+#endif
 #endif
 
 #if KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS
@@ -63,6 +72,20 @@
 
 #if KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS && (defined(_M_X64) || defined(__x86_64__))
 #include <x86intrin.h>
+#endif
+
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && defined(__x86_64__)
+#define KYTY_TSC_GPU_LOCK_SUPPORTED 1
+#include <cinttypes>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <drm/amdgpu_drm.h>
+#include <drm/drm.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#else
+#define KYTY_TSC_GPU_LOCK_SUPPORTED 0
 #endif
 
 #ifdef pthread_attr_getguardsize
@@ -94,7 +117,10 @@ constexpr size_t   PTHREAD_STACK_INITIAL   = 0x200000;
 constexpr size_t   PTHREAD_STACK_EXTRA     = 0x100000;
 constexpr uint64_t PTHREAD_STACK_TOP       = 0x7efff8000ull;
 constexpr uint64_t PTHREAD_STACK_BOTTOM    = 0x0000040000ull;
-constexpr uint32_t SIGNAL_APC_POLL_MICROS  = 10000;
+// A guest wait's slice between looks for pending guest signals (Common::GuestWaitSliceMicros), read at first use.
+inline uint32_t SignalApcPollMicros() {
+	return Common::GuestWaitSliceMicros();
+}
 
 static constexpr KernelClockid KERNEL_CLOCK_REALTIME          = 0;
 static constexpr KernelClockid KERNEL_CLOCK_VIRTUAL           = 1;
@@ -133,52 +159,173 @@ static uint64_t GetHostThreadId() {
 }
 #endif
 
-static uint64_t KernelReadTscNative() {
+static constexpr uint64_t NANOS_PER_SEC = 1000000000;
+
+static uint64_t KernelHostTsc() {
 #if defined(_M_X64) || defined(__x86_64__)
 	return __rdtsc();
 #else
-	return Common::Timer::QueryPerformanceCounter();
+	return Common::SteadyNs();
 #endif
 }
 
-static uint64_t KernelGetTscFrequencyNative() {
+#if KYTY_TSC_GPU_LOCK_SUPPORTED
+// On the PS5 the CPU's TSC and the GPU's clock (what s_memrealtime and the timestamps of RELEASE_MEM/COPY_DATA read)
+// count one reference: the TSC makes 16 ticks per GPU tick, from the same zero. Games compute GPU-side deadlines from
+// the TSC: Marvel's Wolverine writes a target time for a one-group compute shader that spins on s_memrealtime until it
+// (at most one flip interval). On an AMD APU the GPU's clock is the hardware counter, also locked to the TSC: on the
+// BC-250 exactly 32 TSC ticks per GPU tick from the same zero. The wall-clock calibration of the TSC gave 3194.03 MHz
+// instead (the reference runs 0.19 % under its 100 MHz), so every TSC -> GPU time conversion ran ahead by 0.19 % of the
+// uptime (5.4 s after 48 min) and Wolverine's pacer waited its full limit each frame (15 fps in Fidelity, 30-40 in
+// Performance). The TSC rate is therefore measured against the GPU's clock (amdgpu's TIMESTAMP query reads the counter
+// s_memrealtime reads): sceKernelGetTscFrequency, the process time and Kyty's 100 MHz reference clock then count the
+// GPU's time. KYTY_TSC_GPU_LOCK=0: the wall-clock rate, as before.
+namespace {
+
+struct GpuClockSample {
+	uint64_t tsc    = 0; // the middle of the read
+	uint64_t gpu    = 0;
+	uint64_t window = 0; // TSC ticks the read took
+};
+
+bool ReadGpuClock(int fd, uint64_t* value) {
+	drm_amdgpu_info request {};
+	request.return_pointer = reinterpret_cast<uintptr_t>(value);
+	request.return_size    = sizeof(*value);
+	request.query          = AMDGPU_INFO_TIMESTAMP;
+	return ::ioctl(fd, DRM_IOCTL_AMDGPU_INFO, &request) == 0;
+}
+
+// The tightest of a few (TSC, GPU clock, TSC) reads.
+bool SampleGpuClock(int fd, GpuClockSample* out) {
+	bool got = false;
+	for (int i = 0; i < 16; i++) {
+		uint64_t       gpu    = 0;
+		const uint64_t before = __rdtsc();
+		if (!ReadGpuClock(fd, &gpu)) {
+			return false;
+		}
+		const uint64_t after = __rdtsc();
+		if (!got || after - before < out->window) {
+			*out = {before + (after - before) / 2, gpu, after - before};
+			got  = true;
+		}
+	}
+	return got;
+}
+
+// TSC ticks per second of the GPU's clock, or 0 (no amdgpu device, KYTY_TSC_GPU_LOCK=0, or a reading that makes no sense).
+uint64_t TscFrequencyFromGpuClock(uint64_t wall_frequency) {
+	if (const char* v = std::getenv("KYTY_TSC_GPU_LOCK"); v != nullptr && v[0] == '0') {
+		return 0;
+	}
+	const int fd = ::open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+	if (fd < 0) {
+		return 0;
+	}
+	drm_amdgpu_info_device dev {};
+	drm_amdgpu_info        request {};
+	request.return_pointer = reinterpret_cast<uintptr_t>(&dev);
+	request.return_size    = sizeof(dev);
+	request.query          = AMDGPU_INFO_DEV_INFO;
+	GpuClockSample a;
+	GpuClockSample b;
+	bool           ok = ::ioctl(fd, DRM_IOCTL_AMDGPU_INFO, &request) == 0 && dev.gpu_counter_freq != 0 && SampleGpuClock(fd, &a);
+	if (ok) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		ok = SampleGpuClock(fd, &b);
+	}
+	::close(fd);
+	if (!ok || b.gpu <= a.gpu || b.tsc <= a.tsc) {
+		return 0;
+	}
+	const long double gpu_hz = static_cast<long double>(dev.gpu_counter_freq) * 1000.0L; // gpu_counter_freq is in kHz
+	long double       ratio  = static_cast<long double>(b.tsc - a.tsc) / static_cast<long double>(b.gpu - a.gpu);
+	// One reference clock: the TSC is a whole multiple of it (32 on the BC-250). 100 ms of reads are good to about 1e-5.
+	const long double whole = std::round(ratio);
+	const bool        exact = whole >= 1.0L && std::fabs(ratio - whole) < whole * 1e-4L;
+	if (exact) {
+		ratio = whole;
+	}
+	const auto frequency = static_cast<uint64_t>(ratio * gpu_hz + 0.5L);
+	// The GPU's reference keeps within a percent of the wall clock (spread spectrum takes it down by a fraction of one).
+	if (wall_frequency != 0 && std::fabs(static_cast<long double>(frequency) - static_cast<long double>(wall_frequency)) >
+	                               static_cast<long double>(wall_frequency) * 0.01L) {
+		std::fprintf(stderr, "kernel: TSC not locked to the GPU clock: %" PRIu64 " Hz by it, %" PRIu64 " Hz by the wall clock\n",
+		             frequency, wall_frequency);
+		return 0;
+	}
+	// Where the GPU's clock stands against TSC / ratio. The guest reads the TSC directly (RDTSC), so a difference here
+	// stays in every deadline it computes for the GPU.
+	const long double zero_us = (static_cast<long double>(b.gpu) - static_cast<long double>(b.tsc) / ratio) / gpu_hz * 1e6L;
+	std::fprintf(stderr,
+	             "kernel: TSC locked to the GPU clock: %.6Lf TSC ticks per GPU tick%s, %" PRIu64 " Hz (wall clock %" PRIu64
+	             " Hz); GPU clock - TSC = %.1Lf us\n",
+	             ratio, exact ? " (whole)" : "", frequency, wall_frequency, zero_us);
+	if (std::fabs(zero_us) > 1000.0L) {
+		std::fprintf(stderr, "kernel: the GPU clock does not start with the TSC: GPU deadlines the guest computes from the TSC are "
+		                     "off by %.1Lf ms\n",
+		             zero_us / 1000.0L);
+	}
+	return frequency;
+}
+
+} // namespace
+#endif
+
+static uint64_t KernelHostTscFrequency() {
 	static const uint64_t frequency = [] {
 #if defined(_M_X64) || defined(__x86_64__)
-		const auto host_frequency = Common::Timer::QueryPerformanceFrequency();
-		if (host_frequency == 0) {
-			return uint64_t {1000000000};
-		}
-
-		KernelReadTscNative();
+		KernelHostTsc();
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
-		KernelReadTscNative();
+		KernelHostTsc();
 
-		const auto host_start = Common::Timer::QueryPerformanceCounter();
-		const auto tsc_start  = KernelReadTscNative();
+		const auto host_start = Common::SteadyNs();
+		const auto tsc_start  = KernelHostTsc();
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
-		const auto host_end = Common::Timer::QueryPerformanceCounter();
-		const auto tsc_end  = KernelReadTscNative();
+		const auto host_end = Common::SteadyNs();
+		const auto tsc_end  = KernelHostTsc();
 
-		const auto host_delta = host_end - host_start;
-		const auto tsc_delta  = tsc_end - tsc_start;
-		if (host_delta == 0 || tsc_delta == 0) {
-			return host_frequency;
-		}
-
-		auto freq = static_cast<uint64_t>(
-		    (static_cast<long double>(tsc_delta) * static_cast<long double>(host_frequency)) /
-		    static_cast<long double>(host_delta));
+		const auto freq = static_cast<uint64_t>(static_cast<long double>(tsc_end - tsc_start) *
+		                                        static_cast<long double>(NANOS_PER_SEC) /
+		                                        static_cast<long double>(host_end - host_start));
 		static constexpr uint64_t ROUND_TO = 100000;
-		const auto                mod      = freq % ROUND_TO;
-		freq = (mod >= ROUND_TO / 2 ? freq - mod + ROUND_TO : freq - mod);
-
-		return freq != 0 ? freq : host_frequency;
+		const uint64_t            wall     = (freq + ROUND_TO / 2) / ROUND_TO * ROUND_TO;
+#if KYTY_TSC_GPU_LOCK_SUPPORTED
+		if (const uint64_t locked = TscFrequencyFromGpuClock(wall); locked != 0) {
+			return locked;
+		}
+#endif
+		return wall;
 #else
-		return Common::Timer::QueryPerformanceFrequency();
+		return NANOS_PER_SEC;
 #endif
 	}();
 
 	return frequency;
+}
+
+// The console counter runs at 1.6 GHz and some games hardcode that rate instead of calling
+// sceKernelGetTscFrequency(); --guest-tsc presents it on every host and the loader rewrites guest
+// RDTSC/RDTSCP to the same product.
+static constexpr uint64_t GUEST_TSC_FREQUENCY = 1600000000;
+
+uint64_t KernelGuestTscMultiplier() {
+	static const uint64_t multiplier =
+	    ((GUEST_TSC_FREQUENCY << 32u) + KernelHostTscFrequency() / 2) / KernelHostTscFrequency();
+	return multiplier;
+}
+
+static uint64_t KernelReadTscNative() {
+	if (!Config::GuestTscEnabled()) {
+		return KernelHostTsc();
+	}
+	return static_cast<uint64_t>(
+	    (static_cast<unsigned __int128>(KernelHostTsc()) * KernelGuestTscMultiplier()) >> 32u);
+}
+
+static uint64_t KernelGetTscFrequencyNative() {
+	return Config::GuestTscEnabled() ? GUEST_TSC_FREQUENCY : KernelHostTscFrequency();
 }
 
 static uint64_t KernelGetInitialTsc() {
@@ -193,14 +340,8 @@ static uint64_t KernelGetElapsedTsc() {
 }
 
 static uint64_t KernelGetProcessTimeUsNative() {
-	const auto frequency = KernelGetTscFrequencyNative();
-	if (frequency == 0) {
-		return static_cast<uint64_t>(Loader::Timer::GetTimeMs() * 1000.0);
-	}
-
-	const auto elapsed = KernelGetElapsedTsc();
-	return static_cast<uint64_t>((static_cast<long double>(elapsed) * 1000000.0L) /
-	                             static_cast<long double>(frequency));
+	return static_cast<uint64_t>((static_cast<long double>(KernelGetElapsedTsc()) * 1000000.0L) /
+	                             static_cast<long double>(KernelGetTscFrequencyNative()));
 }
 
 static void KernelUsToTimespec(uint64_t us, KernelTimespec* tp) {
@@ -243,20 +384,6 @@ static bool KernelRealtimeToTimespec(bool precise, KernelTimespec* tp) {
 	return true;
 }
 
-static bool KernelMonotonicToTimespec(KernelTimespec* tp) {
-	EXIT_IF(tp == nullptr);
-
-	const auto frequency = Common::Timer::QueryPerformanceFrequency();
-	if (frequency == 0) {
-		return false;
-	}
-
-	const auto counter = Common::Timer::QueryPerformanceCounter();
-	tp->tv_sec         = static_cast<int64_t>(counter / frequency);
-	tp->tv_nsec        = static_cast<int64_t>(((counter % frequency) * 1000000000ull) / frequency);
-	return true;
-}
-
 static bool KernelClockGettimeSpecial(KernelClockid clock_id, KernelTimespec* tp, int* error) {
 	EXIT_IF(tp == nullptr);
 	EXIT_IF(error == nullptr);
@@ -296,11 +423,12 @@ static bool KernelClockGettimeSpecial(KernelClockid clock_id, KernelTimespec* tp
 		case KERNEL_CLOCK_EXT_NETWORK:
 		case KERNEL_CLOCK_EXT_DEBUG_NETWORK:
 		case KERNEL_CLOCK_EXT_AD_NETWORK:
-		case KERNEL_CLOCK_EXT_RAW_NETWORK:
-			if (!KernelMonotonicToTimespec(tp)) {
-				*error = KERNEL_ERROR_EFAULT;
-			}
+		case KERNEL_CLOCK_EXT_RAW_NETWORK: {
+			const auto ns = Common::SteadyNs();
+			tp->tv_sec    = static_cast<int64_t>(ns / NANOS_PER_SEC);
+			tp->tv_nsec   = static_cast<int64_t>(ns % NANOS_PER_SEC);
 			return true;
+		}
 		case KERNEL_CLOCK_THREAD_CPUTIME_ID:
 			if (!GetThreadTimes(GetCurrentThread(), &create_time, &exit_time, &kernel_time,
 			                    &user_time)) {
@@ -349,12 +477,15 @@ struct PthreadMutexPrivate {
 		std::condition_variable cv;
 		Waiter*                 previous = nullptr;
 		Waiter*                 next     = nullptr;
+		bool                    starving = false;   // waited past the starvation limit: unlocks hand off to it
 	};
 	uint8_t                 reserved[256];
 	std::string             name;
 	std::mutex              m;
-	Pthread                 owner     = nullptr;
-	uint32_t                count     = 0;
+	std::atomic<Pthread>    owner     = nullptr;
+	uint32_t                count     = 0;       // touched only by the owner
+	std::atomic<uint32_t>   waiters   = 0;       // threads queued in NativeMutexLock (changed under `m`)
+	std::atomic<uint32_t>   starving  = 0;       // of those, the ones past the starvation limit (changed under `m`)
 	int                     type      = 1;
 	int                     pprotocol = PTHREAD_PRIO_NONE;
 	Waiter*                 first_waiter = nullptr;
@@ -379,6 +510,7 @@ struct PthreadAttrPrivate {
 	size_t         stack_map_size;
 	int            policy;
 	int            guest_priority;
+	bool           affinity_set; // the title set the mask (the default, all CPUs, is not applied to host threads)
 	int            inherit_sched;
 	int            solosched;
 	bool           detached;
@@ -392,17 +524,21 @@ struct PthreadGuestData {
 
 static_assert(sizeof(PthreadGuestData) == 4096);
 
+// Exiting: guest signal handlers would run on freed TLS. Exited: the exit cleanup is done.
+enum class PthreadState : uint8_t { Retired, Running, Exiting, Exited };
+
 struct PthreadPrivate {
 	PthreadGuestData      guest;
 	std::string           name;
 	pthread_t             p;
+	std::mutex            native_mutex;
+	std::mutex            join_mutex;
 	PthreadAttr           attr;
 	pthread_entry_func_t  entry;
 	void*                 arg;
 	int                   unique_id;
 	std::atomic_bool      detached;
-	std::atomic_bool      almost_done;
-	std::atomic_bool      free;
+	std::atomic<PthreadState> state {PthreadState::Retired};
 	uint64_t              host_thread_id;
 	uintptr_t             guest_host_rbx;
 	uintptr_t             guest_host_rsp;
@@ -410,10 +546,40 @@ struct PthreadPrivate {
 	uint64_t              cond_sequence = 0;
 	std::condition_variable cond_cv;
 	std::atomic<uint64_t> pending_signal_mask {0};
+	std::atomic<int>      rt_boost {0}; // the priority of a waiter on a mutex with inheritance
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	uintptr_t guest_host_gs8;
 	uintptr_t guest_host_gs10;
 #endif
+};
+
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
+using NativeLockSignalBlock = Common::HostException::GuestSignalDispatchBlock;
+#else
+struct NativeLockSignalBlock {
+	void End() {}
+};
+#endif
+
+// A thread's native_mutex, held with the guest dispatch signal blocked on the holding thread. native_mutex is not
+// recursive, and a guest handler that ran on the holder could take it again: a raise on the same target thread
+// (PthreadKillHost), or a set-priority or cancel of it, locks it from the frame the signal interrupted and never
+// returns; the target then cannot leave CleanupThread, and a join of it waits forever. Blocked first and unblocked
+// after the unlock: a guest signal raised meanwhile is handled once the mutex is free.
+class NativeLock {
+public:
+	explicit NativeLock(Pthread thread): m_lock(thread->native_mutex) {}
+
+	void Unlock() {
+		m_lock.unlock();
+		m_block.End();
+	}
+
+	KYTY_CLASS_NO_COPY(NativeLock)
+
+private:
+	NativeLockSignalBlock        m_block; // first: constructed before the lock is taken, destroyed after it is released
+	std::unique_lock<std::mutex> m_lock;
 };
 
 static PthreadAttrPrivate* GetPthreadAttrValue(const PthreadAttr* attr, const char* func_name) {
@@ -508,7 +674,23 @@ void PthreadWakeForSignal(Pthread thread) {
 	}
 }
 
-void KernelDispatchPendingSignalForCurrentThread();
+void KernelPollPendingSignalsForCurrentThread();
+
+// FIFO and round robin, the only policies a title can set, with their priorities: a smaller number is
+// more important.
+constexpr int GUEST_SCHED_FIFO       = 1;
+constexpr int GUEST_SCHED_RR         = 3;
+constexpr int GUEST_PRIORITY_MIN     = 256;
+constexpr int GUEST_PRIORITY_MAX     = 767;
+constexpr int GUEST_DEFAULT_PRIORITY = 700;
+
+static bool IsGuestPolicy(int policy) {
+	return policy == GUEST_SCHED_FIFO || policy == GUEST_SCHED_RR;
+}
+
+static bool IsGuestPriority(int priority) {
+	return priority >= GUEST_PRIORITY_MIN && priority <= GUEST_PRIORITY_MAX;
+}
 
 static void SchedulerBackoffOnce() {
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
@@ -520,33 +702,41 @@ static void SchedulerBackoffOnce() {
 #endif
 }
 
-static void SleepMicroWithSignalPoll(uint64_t microseconds) {
-	if (microseconds == 0) {
-		KernelDispatchPendingSignalForCurrentThread();
-		return;
-	}
-
-	while (microseconds > 0) {
-		const auto step = std::min<uint64_t>(microseconds, SIGNAL_APC_POLL_MICROS);
-		Common::Thread::SleepMicro(step);
-		microseconds -= step;
-		KernelDispatchPendingSignalForCurrentThread();
-	}
-}
-
+// A sleep is one absolute deadline, as on the PS5, whatever number of slices the signal polls cut it in.
 static void SleepNanoWithSignalPoll(uint64_t nanoseconds) {
 	if (nanoseconds == 0) {
-		KernelDispatchPendingSignalForCurrentThread();
+		KernelPollPendingSignalsForCurrentThread();
 		return;
 	}
 
-	constexpr uint64_t poll_nanos = static_cast<uint64_t>(SIGNAL_APC_POLL_MICROS) * 1000ull;
+	const uint64_t poll_nanos = static_cast<uint64_t>(SignalApcPollMicros()) * 1000ull;
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+	constexpr uint64_t NANOS_PER_SEC = 1000000000ull;
+
+	const auto now = [] {
+		timespec ts {};
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		return static_cast<uint64_t>(ts.tv_sec) * NANOS_PER_SEC + static_cast<uint64_t>(ts.tv_nsec);
+	};
+	const uint64_t deadline = now() + nanoseconds;
+	for (uint64_t current = now(); current < deadline; current = now()) {
+		const uint64_t target = std::min(deadline, current + poll_nanos);
+		const timespec until  = {.tv_sec = static_cast<time_t>(target / NANOS_PER_SEC), .tv_nsec = static_cast<long>(target % NANOS_PER_SEC)};
+		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, nullptr);
+		KernelPollPendingSignalsForCurrentThread();
+	}
+#else
 	while (nanoseconds > 0) {
 		const auto step = std::min<uint64_t>(nanoseconds, poll_nanos);
 		Common::Thread::SleepNano(step);
 		nanoseconds -= step;
-		KernelDispatchPendingSignalForCurrentThread();
+		KernelPollPendingSignalsForCurrentThread();
 	}
+#endif
+}
+
+static void SleepMicroWithSignalPoll(uint64_t microseconds) {
+	SleepNanoWithSignalPoll(microseconds * 1000ull);
 }
 
 struct PthreadStaticObject {
@@ -560,7 +750,7 @@ struct PthreadStaticObject {
 class PthreadStaticObjects {
 public:
 	PthreadStaticObjects() { EXIT_NOT_IMPLEMENTED(!Common::Thread::IsMainThread()); }
-	virtual ~PthreadStaticObjects() { KYTY_NOT_IMPLEMENTED; }
+	virtual ~PthreadStaticObjects() { EXIT_NOT_IMPLEMENTED(true); }
 
 	KYTY_CLASS_NO_COPY(PthreadStaticObjects);
 
@@ -590,23 +780,26 @@ static thread_local std::unique_ptr<PthreadSpecificValue[]> g_pthread_specific;
 class PthreadPool {
 public:
 	PthreadPool() { EXIT_NOT_IMPLEMENTED(!Common::Thread::IsMainThread()); }
-	virtual ~PthreadPool() { KYTY_NOT_IMPLEMENTED; }
+	virtual ~PthreadPool() { EXIT_NOT_IMPLEMENTED(true); }
 
 	KYTY_CLASS_NO_COPY(PthreadPool);
 
 	Pthread Create();
+	void    Retire(Pthread thread);
 
 	void FreeDetachedThreads();
 
 private:
 	std::vector<Pthread> m_threads;
+	std::deque<Pthread>  m_retired;
+	size_t               m_reusable = 0;
 	Common::Mutex        m_mutex;
 };
 
 class PThreadContext {
 public:
 	PThreadContext() { EXIT_NOT_IMPLEMENTED(!Common::Thread::IsMainThread()); }
-	virtual ~PThreadContext() { KYTY_NOT_IMPLEMENTED; }
+	virtual ~PThreadContext() { EXIT_NOT_IMPLEMENTED(true); }
 
 	KYTY_CLASS_NO_COPY(PThreadContext);
 
@@ -818,6 +1011,37 @@ bool TestGuestStackOwnerLifecycle(uint64_t* first_address, uint64_t* second_addr
 }
 #endif
 
+thread_local bool g_on_host_stack = false; // PthreadCallOnHostStack is running on this thread
+
+void PthreadCallOnHostStack(void (*fn)(void*), void* arg) {
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && (defined(__x86_64__) || defined(_M_X64))
+	const uintptr_t host = g_pthread_self != nullptr ? g_pthread_self->guest_host_rsp : 0;
+	if (host == 0 || g_on_host_stack) {
+		fn(arg);
+		return;
+	}
+	// Below what RunOnGuestStack keeps on the host stack, 16-byte aligned for the call. rbx keeps the guest
+	// stack pointer across it (fn preserves rbx).
+	const uintptr_t top = (host - 4096u) & ~static_cast<uintptr_t>(0x0f);
+	if (static std::atomic_flag logged = ATOMIC_FLAG_INIT; !logged.test_and_set()) {
+		std::fprintf(stderr, "pthread: system calls of guest threads run on their host stacks (first one at rsp 0x%llx)\n",
+		             static_cast<unsigned long long>(top));
+	}
+	g_on_host_stack = true;
+	asm volatile("movq %%rsp, %%rbx\n\t"
+	             "movq %[top], %%rsp\n\t"
+	             "callq *%[fn]\n\t"
+	             "movq %%rbx, %%rsp\n\t"
+	             : "+D"(arg)
+	             : [top] "r"(top), [fn] "r"(fn)
+	             : "cc", "memory", "rax", "rbx", "rcx", "rdx", "rsi", "r8", "r9", "r10", "r11", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4",
+	               "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+	g_on_host_stack = false;
+#else
+	fn(arg);
+#endif
+}
+
 static KYTY_SYSV_ABI void* RunOnGuestStack(void* arg, pthread_entry_func_t func, void* stack_top) {
 #if defined(__x86_64__) || defined(_M_X64)
 	void*      ret = nullptr;
@@ -1002,6 +1226,10 @@ void PthreadDeleteStaticObjects(Loader::Program* program) {
 	pthread_static_objects->DeleteObjects(program);
 }
 
+static bool GuestRtOn();
+static void GuestRtRegister(Pthread thread);
+static void ApplyGuestAffinity(pthread_t p, KernelCpumask mask);
+
 void PthreadInitSelfForMainThread() {
 	EXIT_IF(g_pthread_self != nullptr);
 
@@ -1019,9 +1247,8 @@ void PthreadInitSelfForMainThread() {
 	g_pthread_self->name            = "MainThread";
 	g_pthread_self->guest.thread_id = ++g_pthread_thread_id;
 	g_pthread_self->unique_id       = Common::Thread::GetThreadIdUnique();
-	g_pthread_self->free            = false;
+	g_pthread_self->state           = PthreadState::Running;
 	g_pthread_self->detached        = false;
-	g_pthread_self->almost_done     = false;
 	g_pthread_self->entry           = nullptr;
 	g_pthread_self->arg             = nullptr;
 
@@ -1033,6 +1260,10 @@ void PthreadInitSelfForMainThread() {
 #endif
 	g_pthread_self->host_thread_id = os_thread_id;
 	g_pthread_main                 = g_pthread_self;
+	GuestRtRegister(g_pthread_self);
+	if (GuestRtOn()) {
+		ApplyGuestAffinity(pthread_self(), g_pthread_self->attr->affinity);
+	}
 
 	LOGF("\tPthread main self: id = %d, os_thread_id = %" PRIu64 ", stack_addr = 0x%016" PRIx64
 	     ", stack_size = %" PRIu64 "\n",
@@ -1084,7 +1315,9 @@ void Initialize() {
 
 	g_pthread_context->SetPthreadStaticObjects(new PthreadStaticObjects);
 	g_pthread_context->SetPthreadPool(new PthreadPool);
-	Common::CondVar::SetWaitPollCallback(KernelDispatchPendingSignalForCurrentThread);
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	Common::CondVar::SetWaitPollCallback(KernelPollPendingSignalsForCurrentThread);
+#endif
 
 	PthreadMutexattr  default_mutexattr  = nullptr;
 	PthreadRwlockattr default_rwlockattr = nullptr;
@@ -1103,8 +1336,7 @@ void Initialize() {
 
 	PRINT_NAME_ENABLE(true);
 
-	Common::Thread thread(FreeDetachedThreads, nullptr);
-	thread.Detach();
+	std::thread(FreeDetachedThreads, nullptr).detach();
 }
 
 static int PthreadAttrCopy(PthreadAttr* dst, const PthreadAttr* src) {
@@ -1135,11 +1367,14 @@ static int PthreadAttrCopy(PthreadAttr* dst, const PthreadAttr* src) {
 	result = (result == 0 ? PthreadAttrGetstacksize(src, &stack_size) : result);
 
 	result = (result == 0 ? PthreadAttrSetaffinity(dst, mask) : result);
+	if (result == 0) {
+		(*dst)->affinity_set = (*src)->affinity_set;
+	}
 	result = (result == 0 ? PthreadAttrSetdetachstate(dst, state) : result);
 	result = (result == 0 ? PthreadAttrSetguardsize(dst, guard_size) : result);
 	result = (result == 0 ? PthreadAttrSetinheritsched(dst, inherit_sched) : result);
-	result = (result == 0 ? PthreadAttrSetschedparam(dst, &param) : result);
 	result = (result == 0 ? PthreadAttrSetschedpolicy(dst, policy) : result);
+	result = (result == 0 ? PthreadAttrSetschedparam(dst, &param) : result);
 	result = (result == 0 ? PthreadAttrSetsolosched(dst, solosched) : result);
 	if (stack_addr != nullptr) {
 		result = (result == 0 ? PthreadAttrSetstackaddr(dst, stack_addr) : result);
@@ -1148,6 +1383,425 @@ static int PthreadAttrCopy(PthreadAttr* dst, const PthreadAttr* src) {
 		result = (result == 0 ? PthreadAttrSetstacksize(dst, stack_size) : result);
 	}
 	return result;
+}
+
+// KYTY_LOG_THREADS=1: each guest thread's name, PS5 priority (256 highest .. 767 lowest), policy and CPU mask when it is
+// created and when the title changes them, to compare with how the host schedules it.
+static bool LogThreads() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_LOG_THREADS");
+		return v != nullptr && v[0] == '1';
+	}();
+	return on;
+}
+
+// With KYTY_THREAD_RT=1 guest threads get the classes the PS5 gives them, where every game thread is real
+// time: FIFO or round robin, a smaller priority number first, FIFO not sliced, with the CPU masks that only
+// work together with those priorities. A title's levels are ranked into the host's: 699 and 700 stay apart
+// as a linear map of 512 levels into 98 would not keep them. Guest threads keep to the 13 CPUs a title
+// sees and every other thread of the process to the remaining ones, as the PS5 keeps its last 3 CPUs for
+// the system: a spinning job worker cannot starve the threads that serve it, and a host thread started
+// from a guest call neither stays real time nor keeps the guest's mask.
+//
+// The masks name the PS5's CPUs, so all of this needs host CPUs 0-15. With fewer, or with holes (the BC-250 resumed
+// from S3 has CPUs 0-5,8-13), masks for missing CPUs would fold onto the few that are left, and strict levels on a shared
+// CPU let a spinning thread starve one of lower level for good: when that one holds the process's mmap_lock, every page
+// fault of every other thread waits behind it. There it stays off with a message, and KYTY_THREAD_LAYOUT still splits
+// the CPUs the process has: the first ones for the title's threads, anywhere on them, the last 3 for Kyty's.
+//
+// It needs RLIMIT_RTPRIO of at least 98 or CAP_SYS_NICE, and is left off with a message otherwise (threads then keep the
+// layout without the priorities, unless KYTY_THREAD_LAYOUT=0). Round
+// robin slices 4 ms on the PS5 and 100 ms by default here: kernel.sched_rr_timeslice_ms=4 (root).
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+
+#ifndef SCHED_RESET_ON_FORK
+#define SCHED_RESET_ON_FORK 0x40000000
+#endif
+
+constexpr int      GUEST_RT_HOST_LEVELS = 98;
+constexpr uint64_t GUEST_RT_TITLE_CPUS  = 13;
+
+struct GuestRtState {
+	std::mutex           m;
+	std::set<int>        levels; // every priority the title has used, kept so that ranks stay consistent
+	std::vector<Pthread> threads;
+	uint64_t             guest_mask = 0;
+	cpu_set_t            host_cpus {};
+	bool                 priorities  = false; // KYTY_THREAD_RT: the PS5's priorities as real-time levels
+	bool                 title_masks = false; // the title's own masks, on the PS5's CPUs only
+};
+
+// The CPUs the process may run on, as found at its start.
+struct HostCpus {
+	cpu_set_t set {};
+	int       count = 0;
+	int       last  = -1;    // the highest of them
+	bool      ps5   = false; // CPUs 0-15 all there, so guest CPU n can be host CPU n
+	char      list[160] {};  // as "0-5,8-13"
+};
+
+static const HostCpus& GetHostCpus() {
+	static const HostCpus cpus = [] {
+		HostCpus h;
+		if (sched_getaffinity(0, sizeof(h.set), &h.set) != 0) {
+			CPU_ZERO(&h.set);
+			std::snprintf(h.list, sizeof(h.list), "unknown (%s)", std::strerror(errno));
+			return h;
+		}
+		std::vector<int> v;
+		for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
+			if (CPU_ISSET(cpu, &h.set)) {
+				v.push_back(cpu);
+			}
+		}
+		h.count = static_cast<int>(v.size());
+		h.last  = v.empty() ? -1 : v.back();
+		h.ps5   = true;
+		for (int cpu = 0; cpu < 16; cpu++) {
+			h.ps5 = h.ps5 && CPU_ISSET(cpu, &h.set);
+		}
+		std::string s;
+		for (size_t i = 0; i < v.size();) {
+			size_t j = i;
+			while (j + 1 < v.size() && v[j + 1] == v[j] + 1) {
+				j++;
+			}
+			s += (s.empty() ? "" : ",") + std::to_string(v[i]) + (j > i ? "-" + std::to_string(v[j]) : "");
+			i = j + 1;
+		}
+		std::snprintf(h.list, sizeof(h.list), "%s", s.c_str());
+		return h;
+	}();
+	return cpus;
+}
+
+// KYTY_THREAD_LAYOUT: the PS5's CPU layout without real-time priorities. By default (=1) Kyty's own threads keep to CPUs
+// 13-15, as the PS5 keeps them for the system, and each title thread to its own mask; =host: the title's threads on
+// 0-12 wherever the host puts them; =0: neither, threads wherever the host puts them.
+static int GuestLayoutMode() {
+	static const int mode = [] {
+		const char* v = std::getenv("KYTY_THREAD_LAYOUT");
+		return v == nullptr || std::strcmp(v, "1") == 0 ? 1 : std::strcmp(v, "host") == 0 ? 2 : 0;
+	}();
+	return mode;
+}
+
+static GuestRtState g_guest_rt;
+
+// Kyty's threads named in KYTY_GUEST_CPU_THREADS (Common::Thread::GuestCpuThreadNames: the audio devices by default)
+// run on the guest CPUs instead (GuestRtDeviceMask): on the console that work is done by its own hardware, not on the
+// CPUs it keeps.
+static bool OnGuestCpus(uint64_t tid) {
+	static const std::vector<std::string> names = [] {
+		std::vector<std::string> v;
+		if (const char* e = Common::Thread::GuestCpuThreadNames(); e != nullptr) {
+			std::string s(e);
+			for (size_t i = 0; i <= s.size();) {
+				const size_t j = std::min(s.find(',', i), s.size());
+				if (j > i) {
+					v.push_back(s.substr(i, j - i));
+				}
+				i = j + 1;
+			}
+		}
+		return v;
+	}();
+	if (names.empty()) {
+		return false;
+	}
+	char path[64];
+	std::snprintf(path, sizeof(path), "/proc/self/task/%llu/comm", static_cast<unsigned long long>(tid));
+	char  comm[32] = {};
+	FILE* f        = std::fopen(path, "r");
+	if (f == nullptr) {
+		return false;
+	}
+	const bool got = std::fgets(comm, sizeof(comm), f) != nullptr;
+	std::fclose(f);
+	if (!got) {
+		return false;
+	}
+	comm[std::strcspn(comm, "\n")] = 0;
+	return std::find(names.begin(), names.end(), comm) != names.end();
+}
+
+// The guest CPUs left to the audio devices: all but those the title gives a single thread of its own. On the console
+// that work runs in its audio hardware, so such a thread has its CPU to itself (a title's main thread on CPU 12 for one);
+// here a device's real-time wakeups would take the time it cannot get on any other CPU. A device that runs real time
+// stays on the CPU it last ran on as long as only normal threads run there, so it is kept off rather than balanced off.
+// When that leaves fewer than 4 CPUs (a title pinning a worker to each), the devices keep all the guest CPUs.
+static uint64_t GuestRtDeviceMask() {
+	uint64_t owned = 0;
+	if (g_guest_rt.title_masks) {
+		for (auto* thread: g_guest_rt.threads) {
+			const uint64_t mask = thread->attr->affinity & g_guest_rt.guest_mask;
+			if (std::popcount(mask) == 1) {
+				owned |= mask;
+			}
+		}
+	}
+	const uint64_t devices = g_guest_rt.guest_mask & ~owned;
+	return std::popcount(devices) >= 4 ? devices : g_guest_rt.guest_mask;
+}
+
+// AvPlayer's video decoder threads at idle priority (libs/avPlayerVideo.h: FFmpeg's "av:" threads it put at
+// SCHED_IDLE) go where the devices go, the guest CPUs no title thread has to itself, not on Kyty's own (under sched_ext
+// idle priority is only a low weight, not "spare time only"). FFmpeg threads at normal priority (other decoders,
+// KYTY_AVPLAYER_THREAD_PRIO=normal) stay on Kyty's CPUs.
+static bool IdleDecoderThread(uint64_t tid) {
+	const int policy = sched_getscheduler(static_cast<pid_t>(tid));
+	if (policy < 0 || (policy & ~SCHED_RESET_ON_FORK) != SCHED_IDLE) {
+		return false;
+	}
+	char path[64];
+	std::snprintf(path, sizeof(path), "/proc/self/task/%llu/comm", static_cast<unsigned long long>(tid));
+	char name[32] = {};
+	if (FILE* f = std::fopen(path, "r"); f != nullptr) {
+		const bool ok = std::fgets(name, sizeof(name), f) != nullptr;
+		std::fclose(f);
+		if (!ok) {
+			return false;
+		}
+	}
+	return std::strncmp(name, "av:", 3) == 0;
+}
+
+static void GuestRtKeepHostThreadsOff() {
+	sched_setaffinity(0, sizeof(g_guest_rt.host_cpus), &g_guest_rt.host_cpus);
+	pthread_setname_np(pthread_self(), "kyty-rt-host");
+	for (;;) {
+		{
+			// Held over the scan: a thread is either seen as a guest's here or sets its own mask after it.
+			std::lock_guard lock(g_guest_rt.m);
+			const uint64_t device_mask = GuestRtDeviceMask();
+			cpu_set_t      guest_cpus;
+			CPU_ZERO(&guest_cpus);
+			for (int cpu = 0; cpu < 64; cpu++) {
+				if ((device_mask >> cpu) & 1u) {
+					CPU_SET(cpu, &guest_cpus);
+				}
+			}
+			if (DIR* dir = opendir("/proc/self/task"); dir != nullptr) {
+				while (const auto* entry = readdir(dir)) {
+					const auto tid = static_cast<uint64_t>(std::strtoull(entry->d_name, nullptr, 10));
+					if (tid == 0 || std::any_of(g_guest_rt.threads.begin(), g_guest_rt.threads.end(),
+					                            [&](Pthread t) { return t->host_thread_id == tid; })) {
+						continue;
+					}
+					if (OnGuestCpus(tid) || IdleDecoderThread(tid)) {
+						sched_setaffinity(static_cast<pid_t>(tid), sizeof(guest_cpus), &guest_cpus);
+					} else {
+						sched_setaffinity(static_cast<pid_t>(tid), sizeof(g_guest_rt.host_cpus), &g_guest_rt.host_cpus);
+					}
+				}
+				closedir(dir);
+			}
+		}
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+	}
+}
+
+static bool GuestRtOn() {
+	static const bool on = [] {
+		const char* v  = std::getenv("KYTY_THREAD_RT");
+		// Opt-in: with the host's real-time throttling off, a title's job workers spinning at real time on their own
+		// CPUs left the kernel's workers none (page-table updates waited 50+ ms, stutters, then the whole machine hung).
+		bool        rt = v != nullptr && v[0] == '1';
+		if (!rt && GuestLayoutMode() == 0) {
+			return false;
+		}
+		const auto& host = GetHostCpus();
+		if (host.count < 4 || host.last >= 64) {
+			std::fprintf(stderr, "KYTY_THREAD_RT/LAYOUT: left off with CPUs %s\n", host.list);
+			return false;
+		}
+		if (rt && !host.ps5) {
+			std::fprintf(stderr, "KYTY_THREAD_RT: left off with CPUs %s, the PS5's levels need its masks on CPUs 0-15\n",
+			             host.list);
+			if (GuestLayoutMode() == 0) {
+				return false;
+			}
+			rt = false;
+		}
+
+		// A worker that spins on a CPU of its own must not get SIGXCPU: with a real-time limit that cannot be lifted
+		// (logged there), no real-time priorities.
+		if (rt && !Common::Process::LiftCpuLimits()) {
+			if (GuestLayoutMode() == 0) {
+				return false;
+			}
+		} else if (rt) {
+			sched_param probe {};
+			probe.sched_priority = GUEST_RT_HOST_LEVELS;
+			if (sched_setscheduler(0, SCHED_FIFO | SCHED_RESET_ON_FORK, &probe) != 0) {
+				std::fprintf(stderr, "KYTY_THREAD_RT: no real time for this process: %s (RLIMIT_RTPRIO %d or CAP_SYS_NICE)\n",
+				             std::strerror(errno), GUEST_RT_HOST_LEVELS);
+				if (GuestLayoutMode() == 0) {
+					return false;
+				}
+			} else {
+				g_guest_rt.priorities = true;
+				probe.sched_priority  = 0;
+				sched_setscheduler(0, SCHED_OTHER | SCHED_RESET_ON_FORK, &probe);
+			}
+		}
+
+		const auto guest_cpus = std::min<uint64_t>(GUEST_RT_TITLE_CPUS, static_cast<uint64_t>(host.count) - 3);
+		g_guest_rt.guest_mask = 0;
+		CPU_ZERO(&g_guest_rt.host_cpus);
+		uint64_t taken = 0;
+		for (int cpu = 0; cpu <= host.last; cpu++) {
+			if (!CPU_ISSET(cpu, &host.set)) {
+				continue;
+			}
+			if (taken++ < guest_cpus) {
+				g_guest_rt.guest_mask |= uint64_t {1} << static_cast<uint64_t>(cpu);
+			} else {
+				CPU_SET(cpu, &g_guest_rt.host_cpus);
+			}
+		}
+		g_guest_rt.title_masks = host.ps5 && GuestLayoutMode() != 2;
+		std::fprintf(stderr, "KYTY_THREAD_RT/LAYOUT: guest CPUs 0x%llx of %s, Kyty threads on the rest, %s, %s\n",
+		             static_cast<unsigned long long>(g_guest_rt.guest_mask), host.list,
+		             g_guest_rt.priorities ? "real-time priorities" : "no real-time priorities",
+		             g_guest_rt.title_masks ? "title threads on their own masks" : "title threads anywhere on the guest CPUs");
+		std::thread(GuestRtKeepHostThreadsOff).detach();
+		return true;
+	}();
+	return on;
+}
+
+static void GuestRtApply(Pthread thread) {
+	if (!g_guest_rt.priorities) {
+		return; // KYTY_THREAD_LAYOUT alone: the CPUs, not the priorities
+	}
+	const int  boost    = thread->rt_boost.load(std::memory_order_relaxed);
+	const int  priority = boost != 0 ? boost : thread->attr->guest_priority;
+	const auto index    = static_cast<int>(std::distance(g_guest_rt.levels.begin(), g_guest_rt.levels.lower_bound(priority)));
+	const auto count    = static_cast<int>(g_guest_rt.levels.size());
+
+	sched_param param {};
+	param.sched_priority = count <= GUEST_RT_HOST_LEVELS ? count - index
+	                                                     : GUEST_RT_HOST_LEVELS - index * (GUEST_RT_HOST_LEVELS - 1) / (count - 1);
+	const int policy     = (thread->attr->policy == GUEST_SCHED_RR ? SCHED_RR : SCHED_FIFO) | SCHED_RESET_ON_FORK;
+	if (sched_setscheduler(static_cast<pid_t>(thread->host_thread_id), policy, &param) != 0 && LogThreads()) {
+		std::fprintf(stderr, "thread: \"%s\" level %d: %s\n", thread->name.c_str(), param.sched_priority, std::strerror(errno));
+	}
+}
+
+// With the state's lock held.
+static void GuestRtUseLevel(int priority) {
+	if (g_guest_rt.levels.insert(priority).second) {
+		for (auto* thread: g_guest_rt.threads) {
+			GuestRtApply(thread);
+		}
+	}
+}
+
+static void GuestRtRegister(Pthread thread) {
+	if (!GuestRtOn()) {
+		return;
+	}
+	std::lock_guard lock(g_guest_rt.m);
+	g_guest_rt.threads.push_back(thread);
+	GuestRtUseLevel(thread->attr->guest_priority);
+	GuestRtApply(thread);
+}
+
+static void GuestRtUnregister(Pthread thread) {
+	if (!GuestRtOn()) {
+		return;
+	}
+	std::lock_guard lock(g_guest_rt.m);
+	std::erase(g_guest_rt.threads, thread);
+	thread->rt_boost.store(0, std::memory_order_relaxed);
+}
+
+static void GuestRtPriorityChanged(Pthread thread) {
+	if (!GuestRtOn()) {
+		return;
+	}
+	std::lock_guard lock(g_guest_rt.m);
+	if (std::find(g_guest_rt.threads.begin(), g_guest_rt.threads.end(), thread) != g_guest_rt.threads.end()) {
+		GuestRtUseLevel(thread->attr->guest_priority);
+		GuestRtApply(thread);
+	}
+}
+
+// The owner of a mutex with inheritance runs at its most important waiter's priority until it lets go.
+static void GuestRtBoost(Pthread owner, int priority) {
+	if (!GuestRtOn()) {
+		return;
+	}
+	std::lock_guard lock(g_guest_rt.m);
+	const int current = owner->rt_boost.load(std::memory_order_relaxed);
+	if (priority < (current != 0 ? current : owner->attr->guest_priority) &&
+	    std::find(g_guest_rt.threads.begin(), g_guest_rt.threads.end(), owner) != g_guest_rt.threads.end()) {
+		owner->rt_boost.store(priority, std::memory_order_relaxed);
+		GuestRtUseLevel(priority);
+		GuestRtApply(owner);
+	}
+}
+
+static void GuestRtEndBoost(Pthread thread) {
+	if (thread->rt_boost.load(std::memory_order_relaxed) == 0) {
+		return;
+	}
+	std::lock_guard lock(g_guest_rt.m);
+	thread->rt_boost.store(0, std::memory_order_relaxed);
+	GuestRtApply(thread);
+}
+
+#else
+
+static bool GuestRtOn() {
+	return false;
+}
+static void GuestRtRegister(Pthread /*thread*/) {}
+static void GuestRtUnregister(Pthread /*thread*/) {}
+static void GuestRtPriorityChanged(Pthread /*thread*/) {}
+static void GuestRtBoost(Pthread /*owner*/, int /*priority*/) {}
+static void GuestRtEndBoost(Pthread /*thread*/) {}
+
+#endif
+
+// The title's CPU masks, applied as the PS5 kernel applies them, with KYTY_THREAD_AFFINITY=1 (off by default: without the
+// PS5's strict priorities the masks alone cost Demon's Souls 19 -> 26.5 ms a frame on 3.11, its HighGraphics thread,
+// priority 699, then sharing CPUs 9 and 11 with job workers of priority 700 that spin, where the PS5 runs it first). The BC-250 with its CPU unlocked has the PS5's 16 logical CPUs in the same SMT pairs, so
+// guest CPU n is host CPU n: a title's job workers, pinned one per CPU (Demon's Souls: "BPE JobWorkerThread CPU0..12",
+// masks 1 << n), each keep a CPU of their own, and a worker that spins does not take the time of the one that records
+// and submits the frame, which on 3.11 got about half a CPU and doubled the submission's wall time. CPUs 13-15, which
+// the PS5 keeps for the system, stay for Kyty's own threads. Bits past the host's CPUs are left out; a mask with none
+// left is not applied. Without host CPUs 0-15 (the BC-250 resumed from S3) the title's masks are not applied at all.
+static void ApplyGuestAffinity(pthread_t p, KernelCpumask mask) {
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_THREAD_AFFINITY");
+		return v != nullptr && v[0] == '1';
+	}();
+	if (GuestRtOn()) {
+		const auto usable = mask & g_guest_rt.guest_mask;
+		mask              = usable != 0 && g_guest_rt.title_masks ? usable : g_guest_rt.guest_mask;
+	} else if (!on || mask == 0 || !GetHostCpus().ps5) {
+		return;
+	}
+	const auto& host = GetHostCpus();
+	cpu_set_t   set;
+	CPU_ZERO(&set);
+	int n = 0;
+	for (int i = 0; i < 64 && i < CPU_SETSIZE; i++) {
+		if (((mask >> static_cast<uint64_t>(i)) & 1u) != 0 && CPU_ISSET(i, &host.set)) {
+			CPU_SET(i, &set);
+			n++;
+		}
+	}
+	if (n != 0) {
+		pthread_setaffinity_np(p, sizeof(set), &set);
+	}
+#else
+	(void)p;
+	(void)mask;
+#endif
 }
 
 static void PthreadAttrDbgPrint(const PthreadAttr* src) {
@@ -1265,15 +1919,62 @@ static void NativeMutexRemoveWaiter(PthreadMutexPrivate* mutex,
 	}
 }
 
+// Guest mutexes let a thread take a free mutex at once (as the PS5's do), instead of handing it on unlock to the
+// first waiter: a handoff to a sleeping thread leaves the mutex owned while the host wakes that thread (tens of
+// microseconds), and every other thread queues behind it. A job system whose threads take a queue mutex for a few
+// nanoseconds hundreds of thousands of times a second then spends its time asleep in that convoy. Now an unlock
+// frees the mutex and wakes the first waiter, which takes it if nobody got there first and otherwise waits again;
+// a contended lock spins briefly before it queues. A waiter that keeps losing to threads that take the mutex again
+// and again (a job loop) would starve, so one that has waited past the starvation limit gets the old handoff: the
+// next unlock gives the mutex straight to the first waiter while any waiter is starving (as Go's sync.Mutex does).
+// KYTY_GUEST_MUTEX_SPIN=N: tries before a contended lock sleeps (default 256, 0 sleeps at once).
+// KYTY_GUEST_MUTEX_STARVE_US=N: the starvation limit (default 1000 us).
+static int GuestMutexSpin() {
+	static const int spin = [] {
+		const char* v = std::getenv("KYTY_GUEST_MUTEX_SPIN");
+		return v != nullptr && v[0] != '\0' ? std::max(0, std::atoi(v)) : 256;
+	}();
+	return spin;
+}
+
+static std::chrono::microseconds GuestMutexStarveLimit() {
+	static const auto limit = [] {
+		const char* v = std::getenv("KYTY_GUEST_MUTEX_STARVE_US");
+		return std::chrono::microseconds(v != nullptr && v[0] != '\0' ? std::max(0, std::atoi(v)) : 1000);
+	}();
+	return limit;
+}
+
+static inline void GuestMutexPause() {
+#if defined(__x86_64__) || defined(__i386__)
+	__builtin_ia32_pause();
+#endif
+}
+
+static bool NativeMutexTryTake(PthreadMutexPrivate* mutex, Pthread self) {
+	Pthread expected = nullptr;
+	if (mutex->owner.compare_exchange_strong(expected, self, std::memory_order_acquire,
+	                                         std::memory_order_relaxed)) {
+		mutex->count = 1;
+		return true;
+	}
+	return false;
+}
+
+// The first queued waiter, woken when the mutex is free (`m` held).
+static void NativeMutexWakeFirst(PthreadMutexPrivate* mutex) {
+	if (mutex->first_waiter != nullptr && mutex->owner.load(std::memory_order_seq_cst) == nullptr) {
+		mutex->first_waiter->cv.notify_one();
+	}
+}
+
 static int NativeMutexLock(PthreadMutexPrivate* mutex, KernelUseconds* timeout_us) {
 	EXIT_IF(mutex == nullptr);
 
 	auto* self = g_pthread_self;
 	EXIT_NOT_IMPLEMENTED(self == nullptr);
 
-	std::unique_lock lock(mutex->m);
-
-	if (mutex->owner == self) {
+	if (mutex->owner.load(std::memory_order_relaxed) == self) {
 		if (mutex->type == 2) {
 			if (mutex->count == UINT32_MAX) {
 				return EAGAIN;
@@ -1284,14 +1985,20 @@ static int NativeMutexLock(PthreadMutexPrivate* mutex, KernelUseconds* timeout_u
 		return EDEADLK;
 	}
 
-	if (mutex->owner == nullptr) {
-		mutex->owner = self;
-		mutex->count = 1;
+	if (NativeMutexTryTake(mutex, self)) {
 		return OK;
 	}
 	if (timeout_us != nullptr && *timeout_us == 0) {
 		return ETIMEDOUT;
 	}
+	for (int i = GuestMutexSpin(); i > 0; i--) {
+		GuestMutexPause();
+		if (mutex->owner.load(std::memory_order_relaxed) == nullptr && NativeMutexTryTake(mutex, self)) {
+			return OK;
+		}
+	}
+
+	std::unique_lock lock(mutex->m);
 
 	// Guest mutex waits are not cancellation points, unlike the host condition wait.
 	int previous_cancel_state = 0;
@@ -1305,25 +2012,54 @@ static int NativeMutexLock(PthreadMutexPrivate* mutex, KernelUseconds* timeout_u
 		mutex->first_waiter = &waiter;
 	}
 	mutex->last_waiter = &waiter;
+	// Seen by an unlock that frees the mutex after this (it then wakes the first waiter), or this thread sees the
+	// mutex free in the take below.
+	mutex->waiters.fetch_add(1, std::memory_order_seq_cst);
 	const auto deadline = timeout_us != nullptr
 	                          ? std::chrono::steady_clock::now() +
 	                                std::chrono::microseconds(*timeout_us)
 	                          : std::chrono::steady_clock::time_point::max();
-	int result = OK;
-	while (mutex->owner != self) {
+	Pthread    boosted  = nullptr;
+	int        result   = OK;
+	const auto enqueued = std::chrono::steady_clock::now();
+	for (;;) {
+		if (mutex->owner.load(std::memory_order_acquire) == self) {
+			break; // handed off by an unlock (this thread was starving)
+		}
+		if (NativeMutexTryTake(mutex, self)) {
+			break;
+		}
+		if (mutex->pprotocol == PTHREAD_PRIO_INHERIT) {
+			if (Pthread owner = mutex->owner.load(std::memory_order_relaxed); owner != nullptr && owner != boosted) {
+				GuestRtBoost(owner, self->attr->guest_priority);
+				boosted = owner;
+			}
+		}
 		const auto now = std::chrono::steady_clock::now();
 		if (now >= deadline) {
-			NativeMutexRemoveWaiter(mutex, &waiter);
 			result = ETIMEDOUT;
 			break;
 		}
+		if (!waiter.starving && now - enqueued >= GuestMutexStarveLimit()) {
+			waiter.starving = true;
+			mutex->starving.fetch_add(1, std::memory_order_seq_cst);
+		}
 		waiter.cv.wait_until(lock, std::min(deadline, now +
-		    std::chrono::microseconds(SIGNAL_APC_POLL_MICROS)));
-		if (mutex->owner != self) {
+		    std::chrono::microseconds(SignalApcPollMicros())));
+		if (mutex->owner.load(std::memory_order_relaxed) != nullptr) {
 			lock.unlock();
-			KernelDispatchPendingSignalForCurrentThread();
+			KernelPollPendingSignalsForCurrentThread();
 			lock.lock();
 		}
+	}
+	NativeMutexRemoveWaiter(mutex, &waiter);
+	mutex->waiters.fetch_sub(1, std::memory_order_seq_cst);
+	if (waiter.starving) {
+		mutex->starving.fetch_sub(1, std::memory_order_seq_cst);
+	}
+	if (result != OK) {
+		// A wake meant for this thread passes on to the next waiter.
+		NativeMutexWakeFirst(mutex);
 	}
 	lock.unlock();
 	pthread_setcancelstate(previous_cancel_state, nullptr);
@@ -1336,9 +2072,7 @@ static int NativeMutexTrylock(PthreadMutexPrivate* mutex) {
 	auto* self = g_pthread_self;
 	EXIT_NOT_IMPLEMENTED(self == nullptr);
 
-	std::unique_lock lock(mutex->m);
-
-	if (mutex->owner == self) {
+	if (mutex->owner.load(std::memory_order_relaxed) == self) {
 		if (mutex->type == 2) {
 			if (mutex->count == UINT32_MAX) {
 				return EAGAIN;
@@ -1349,13 +2083,7 @@ static int NativeMutexTrylock(PthreadMutexPrivate* mutex) {
 		return EBUSY;
 	}
 
-	if (mutex->owner != nullptr) {
-		return EBUSY;
-	}
-
-	mutex->owner = self;
-	mutex->count = 1;
-	return OK;
+	return NativeMutexTryTake(mutex, self) ? OK : EBUSY;
 }
 
 static int NativeMutexUnlock(PthreadMutexPrivate* mutex, uint32_t* recurse = nullptr) {
@@ -1364,9 +2092,7 @@ static int NativeMutexUnlock(PthreadMutexPrivate* mutex, uint32_t* recurse = nul
 	auto* self = g_pthread_self;
 	EXIT_NOT_IMPLEMENTED(self == nullptr);
 
-	std::unique_lock lock(mutex->m);
-
-	if (mutex->owner != self) {
+	if (mutex->owner.load(std::memory_order_relaxed) != self) {
 		return EPERM;
 	}
 
@@ -1380,16 +2106,24 @@ static int NativeMutexUnlock(PthreadMutexPrivate* mutex, uint32_t* recurse = nul
 		return OK;
 	}
 
-	if (auto* waiter = mutex->first_waiter) {
-		NativeMutexRemoveWaiter(mutex, waiter);
-		// Transfer ownership in FIFO order before waking the selected waiter.
-		mutex->owner = waiter->thread;
-		mutex->count = 1;
-		waiter->cv.notify_one();
-	} else {
-		mutex->owner = nullptr;
-		mutex->count = 0;
+	if (mutex->starving.load(std::memory_order_seq_cst) != 0) {
+		std::lock_guard lock(mutex->m);
+		if (auto* waiter = mutex->first_waiter; waiter != nullptr && mutex->starving.load(std::memory_order_relaxed) != 0) {
+			// Handoff: the mutex goes to the first waiter without ever being free, so nobody can take it first.
+			mutex->count = 1;
+			mutex->owner.store(waiter->thread, std::memory_order_seq_cst);
+			waiter->cv.notify_one();
+			GuestRtEndBoost(self);
+			return OK;
+		}
 	}
+	mutex->count = 0;
+	mutex->owner.store(nullptr, std::memory_order_seq_cst);
+	if (mutex->waiters.load(std::memory_order_seq_cst) != 0) {
+		std::lock_guard lock(mutex->m);
+		NativeMutexWakeFirst(mutex);
+	}
+	GuestRtEndBoost(self);
 
 	return OK;
 }
@@ -1526,30 +2260,33 @@ void PthreadStaticObjects::DeleteObjects(Loader::Program* program) {
 Pthread PthreadPool::Create() {
 	Common::LockGuard lock(m_mutex);
 
-	for (auto* p: m_threads) {
-		if (p->free) {
-			p->free = false;
-			return p;
-		}
+	// Collect retired pthread descriptors in batches, as in shadPS4.
+	constexpr size_t gc_threshold = 5;
+	if (m_reusable == 0 && m_retired.size() >= gc_threshold) {
+		m_reusable = m_retired.size();
+	}
+	if (m_reusable != 0) {
+		auto* thread = m_retired.front();
+		m_retired.pop_front();
+		--m_reusable;
+		return thread;
 	}
 
-	auto* ret = new PthreadPrivate {};
+	auto* thread = new PthreadPrivate {};
+	m_threads.push_back(thread);
+	return thread;
+}
 
-	ret->free        = false;
-	ret->detached    = false;
-	ret->almost_done = false;
-	ret->attr        = nullptr;
-
-	m_threads.push_back(ret);
-
-	return ret;
+void PthreadPool::Retire(Pthread thread) {
+	Common::LockGuard lock(m_mutex);
+	m_retired.push_back(thread);
 }
 
 void PthreadPool::FreeDetachedThreads() {
 	Common::LockGuard lock(m_mutex);
 
 	for (auto* p: m_threads) {
-		if (p->detached && p->almost_done && !p->free) {
+		if (p->state == PthreadState::Exited && p->detached) {
 			PthreadJoin(p, nullptr);
 		}
 	}
@@ -1773,6 +2510,7 @@ int KYTY_SYSV_ABI PthreadMutexLock(PthreadMutex* mutex) {
 	}
 
 	EXIT_NOT_IMPLEMENTED(*mutex == nullptr);
+	long_wait.SetWaitObject(mutex);
 
 	int result = NativeMutexLock(*mutex, nullptr);
 
@@ -1828,7 +2566,8 @@ int KYTY_SYSV_ABI PthreadMutexTimedlock(PthreadMutex* mutex, KernelUseconds usec
 
 	EXIT_NOT_IMPLEMENTED(*mutex == nullptr);
 
-	int result = NativeMutexLock(*mutex, &usec);
+	LongWait long_wait("mutex_lock", mutex, __builtin_return_address(0), usec);
+	int      result = NativeMutexLock(*mutex, &usec);
 
 	switch (result) {
 		case 0: return OK;
@@ -1890,8 +2629,8 @@ int KYTY_SYSV_ABI PthreadAttrInit(PthreadAttr* attr) {
 	param.sched_priority = 700;
 
 	result = (result == 0 ? PthreadAttrSetinheritsched(attr, 4) : result);
-	result = (result == 0 ? PthreadAttrSetschedparam(attr, &param) : result);
 	result = (result == 0 ? PthreadAttrSetschedpolicy(attr, 1) : result);
+	result = (result == 0 ? PthreadAttrSetschedparam(attr, &param) : result);
 	result = (result == 0 ? PthreadAttrSetdetachstate(attr, 0) : result);
 	result = (result == 0 ? PthreadAttrSetstacksize(attr, PTHREAD_STACK_DEFAULT) : result);
 
@@ -1991,12 +2730,6 @@ int KYTY_SYSV_ABI PthreadAttrGetinheritsched(const PthreadAttr* attr, int* inher
 	}
 
 	*inherit_sched = (*attr)->inherit_sched;
-
-	switch (*inherit_sched) {
-		case 0:
-		case 4: break;
-		default: EXIT("unknown inherit_sched: %d\n", *inherit_sched);
-	}
 
 	return OK;
 }
@@ -2099,7 +2832,8 @@ int KYTY_SYSV_ABI PthreadAttrSetaffinity(PthreadAttr* attr, KernelCpumask mask) 
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	attr_value->affinity = mask;
+	attr_value->affinity     = mask;
+	attr_value->affinity_set = true;
 
 	return OK;
 }
@@ -2151,10 +2885,9 @@ int KYTY_SYSV_ABI PthreadAttrSetinheritsched(PthreadAttr* attr, int inherit_sche
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	int pinherit_sched = PTHREAD_INHERIT_SCHED;
 	switch (inherit_sched) {
-		case 0: pinherit_sched = PTHREAD_EXPLICIT_SCHED; break;
-		case 4: pinherit_sched = PTHREAD_INHERIT_SCHED; break;
+		case 0:
+		case 4: break;
 		default: EXIT("unknown inherit_sched: %d\n", inherit_sched);
 	}
 
@@ -2162,7 +2895,6 @@ int KYTY_SYSV_ABI PthreadAttrSetinheritsched(PthreadAttr* attr, int inherit_sche
 	// behavior, and some guest attr flows can leave the native attr in a shape that crashes inside
 	// winpthreads.
 	attr_value->inherit_sched = inherit_sched;
-	(void)pinherit_sched;
 
 	return OK;
 }
@@ -2171,8 +2903,11 @@ int KYTY_SYSV_ABI PthreadAttrSetschedparam(PthreadAttr* attr, const KernelSchedP
 	// PRINT_NAME();
 
 	auto* attr_value = GetPthreadAttrValue(attr, "PthreadAttrSetschedparam");
-	if (param == nullptr || attr_value == nullptr) {
+	if (attr_value == nullptr) {
 		return KERNEL_ERROR_EINVAL;
+	}
+	if (param == nullptr || !IsGuestPriority(param->sched_priority)) {
+		return KERNEL_ERROR_ENOTSUP;
 	}
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
@@ -2202,6 +2937,10 @@ int KYTY_SYSV_ABI PthreadAttrSetschedpolicy(PthreadAttr* attr, int policy) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
+	if (!IsGuestPolicy(policy)) {
+		return KERNEL_ERROR_ENOTSUP;
+	}
+
 	// winpthreads supports only SCHED_OTHER policy
 	int ppolicy = SCHED_OTHER;
 
@@ -2209,10 +2948,14 @@ int KYTY_SYSV_ABI PthreadAttrSetschedpolicy(PthreadAttr* attr, int policy) {
 
 	int result = pthread_attr_setschedpolicy(&attr_value->p, ppolicy);
 
-	if (result == 0) {
-		return OK;
+	if (result != 0) {
+		return KERNEL_ERROR_EINVAL;
 	}
-	return KERNEL_ERROR_EINVAL;
+
+	// A policy comes with its default priority.
+	KernelSchedParam param {};
+	param.sched_priority = GUEST_DEFAULT_PRIORITY;
+	return PthreadAttrSetschedparam(attr, &param);
 }
 
 int KYTY_SYSV_ABI PthreadAttrSetsolosched(PthreadAttr* attr, int solosched) {
@@ -2281,7 +3024,10 @@ int KYTY_SYSV_ABI PthreadRwlockDestroy(PthreadRwlock* rwlock) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
+	// SCE_PTHREAD_RWLOCK_INITIALIZER has no allocated resources until first use.
+	if (*rwlock == nullptr) {
+		return OK;
+	}
 
 	{
 		std::lock_guard lock((*rwlock)->m);
@@ -2421,17 +3167,17 @@ static int RwlockLockCooperative(PthreadRwlock rwlock, bool write, KernelUsecond
 				}
 
 				const auto remaining = deadline - now;
-				const auto poll = (remaining < std::chrono::microseconds(SIGNAL_APC_POLL_MICROS)
+				const auto poll = (remaining < std::chrono::microseconds(SignalApcPollMicros())
 				                       ? remaining
 				                       : std::chrono::steady_clock::duration(
-				                             std::chrono::microseconds(SIGNAL_APC_POLL_MICROS)));
+				                             std::chrono::microseconds(SignalApcPollMicros())));
 				rwlock->cv.wait_for(lock, poll);
 			} else {
-				rwlock->cv.wait_for(lock, std::chrono::microseconds(SIGNAL_APC_POLL_MICROS));
+				rwlock->cv.wait_for(lock, std::chrono::microseconds(SignalApcPollMicros()));
 			}
 		}
 
-		KernelDispatchPendingSignalForCurrentThread();
+		KernelPollPendingSignalsForCurrentThread();
 	}
 }
 
@@ -2449,6 +3195,7 @@ int KYTY_SYSV_ABI PthreadRwlockRdlock(PthreadRwlock* rwlock) {
 
 	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
 
+	LongWait long_wait("rwlock_rd", rwlock, __builtin_return_address(0));
 	return RwlockLockCooperative(*rwlock, false, nullptr);
 }
 
@@ -2466,6 +3213,7 @@ int KYTY_SYSV_ABI PthreadRwlockTimedrdlock(PthreadRwlock* rwlock, KernelUseconds
 
 	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
 
+	LongWait long_wait("rwlock_rd", rwlock, __builtin_return_address(0), usec);
 	return RwlockLockCooperative(*rwlock, false, &usec);
 }
 
@@ -2483,6 +3231,7 @@ int KYTY_SYSV_ABI PthreadRwlockTimedwrlock(PthreadRwlock* rwlock, KernelUseconds
 
 	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
 
+	LongWait long_wait("rwlock_wr", rwlock, __builtin_return_address(0), usec);
 	return RwlockLockCooperative(*rwlock, true, &usec);
 }
 
@@ -2600,6 +3349,7 @@ int KYTY_SYSV_ABI PthreadRwlockWrlock(PthreadRwlock* rwlock) {
 
 	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
 
+	LongWait long_wait("rwlock_wr", rwlock, __builtin_return_address(0));
 	return RwlockLockCooperative(*rwlock, true, nullptr);
 }
 
@@ -2916,15 +3666,15 @@ int KYTY_SYSV_ABI PthreadCondTimedwait(PthreadCond* cond, PthreadMutex* mutex,
 			}
 
 			const auto remaining = deadline - now;
-			const auto poll      = (remaining < std::chrono::microseconds(SIGNAL_APC_POLL_MICROS)
+			const auto poll      = (remaining < std::chrono::microseconds(SignalApcPollMicros())
 			                            ? remaining
 			                            : std::chrono::steady_clock::duration(
-			                                  std::chrono::microseconds(SIGNAL_APC_POLL_MICROS)));
+			                                  std::chrono::microseconds(SignalApcPollMicros())));
 			thread->cond_cv.wait_for(cond_lock, poll);
 
 			if (!ready()) {
 				cond_lock.unlock();
-				KernelDispatchPendingSignalForCurrentThread();
+				KernelPollPendingSignalsForCurrentThread();
 				cond_lock.lock();
 			}
 		}
@@ -2934,7 +3684,12 @@ int KYTY_SYSV_ABI PthreadCondTimedwait(PthreadCond* cond, PthreadMutex* mutex,
 	CondRemoveWaiter(cond_value, thread);
 	cond_lock.unlock();
 
-	int lock_result = NativeMutexLockRecurse(mutex_value, recurse);
+	int lock_result = 0;
+	{
+		// Signaled or timed out: a wait to re-take the mutex now, recorded as one.
+		LongWait relock("mutex_lock", mutex, __builtin_return_address(0));
+		lock_result = NativeMutexLockRecurse(mutex_value, recurse);
+	}
 	if (result == OK) {
 		result = lock_result;
 	}
@@ -3002,15 +3757,15 @@ int KYTY_SYSV_ABI PthreadCondTimedwaitAbs(PthreadCond* cond, PthreadMutex* mutex
 		}
 
 		const auto remaining = deadline - now;
-		const auto poll      = (remaining < std::chrono::microseconds(SIGNAL_APC_POLL_MICROS)
+		const auto poll      = (remaining < std::chrono::microseconds(SignalApcPollMicros())
 		                            ? remaining
 		                            : std::chrono::steady_clock::duration(
-		                                  std::chrono::microseconds(SIGNAL_APC_POLL_MICROS)));
+		                                  std::chrono::microseconds(SignalApcPollMicros())));
 		thread->cond_cv.wait_for(cond_lock, poll);
 
 		if (!ready()) {
 			cond_lock.unlock();
-			KernelDispatchPendingSignalForCurrentThread();
+			KernelPollPendingSignalsForCurrentThread();
 			cond_lock.lock();
 		}
 	}
@@ -3019,7 +3774,12 @@ int KYTY_SYSV_ABI PthreadCondTimedwaitAbs(PthreadCond* cond, PthreadMutex* mutex
 	CondRemoveWaiter(cond_value, thread);
 	cond_lock.unlock();
 
-	int lock_result = NativeMutexLockRecurse(mutex_value, recurse);
+	int lock_result = 0;
+	{
+		// Signaled or timed out: a wait to re-take the mutex now, recorded as one.
+		LongWait relock("mutex_lock", mutex, __builtin_return_address(0));
+		lock_result = NativeMutexLockRecurse(mutex_value, recurse);
+	}
 	if (result == OK) {
 		result = lock_result;
 	}
@@ -3073,17 +3833,21 @@ int KYTY_SYSV_ABI PthreadCondWait(PthreadCond* cond, PthreadMutex* mutex) {
 	auto ready = [thread, thread_sequence] { return thread->cond_sequence != thread_sequence; };
 
 	while (!ready()) {
-		thread->cond_cv.wait_for(cond_lock, std::chrono::microseconds(SIGNAL_APC_POLL_MICROS));
+		thread->cond_cv.wait_for(cond_lock, std::chrono::microseconds(SignalApcPollMicros()));
 		if (!ready()) {
 			cond_lock.unlock();
-			KernelDispatchPendingSignalForCurrentThread();
+			KernelPollPendingSignalsForCurrentThread();
 			cond_lock.lock();
 		}
 	}
 	CondRemoveWaiter(cond_value, thread);
 	cond_lock.unlock();
 
-	result = NativeMutexLockRecurse(mutex_value, recurse);
+	{
+		// Signaled: a wait to re-take the mutex now, recorded as one (KYTY_LONG_WAITS, the W watch's wait table).
+		LongWait relock("mutex_lock", mutex, __builtin_return_address(0));
+		result = NativeMutexLockRecurse(mutex_value, recurse);
+	}
 
 	switch (result) {
 		case 0: return OK;
@@ -3118,7 +3882,11 @@ uint64_t PthreadGetHostThreadId(Pthread thread) {
 #if KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS
 // Raise a host signal on another guest thread.
 bool PthreadKillHost(Pthread thread, int host_signal) {
-	if (thread == nullptr || thread->free) {
+	if (thread == nullptr) {
+		return false;
+	}
+	NativeLock lock(thread);
+	if (thread->state != PthreadState::Running) {
 		return false;
 	}
 
@@ -3149,7 +3917,7 @@ bool PthreadHasAnyPendingSignal(Pthread thread) {
 }
 
 bool PthreadTakePendingSignal(Pthread thread, int signum) {
-	if (thread == nullptr || signum < 0 || signum >= 64) {
+	if (thread == nullptr || thread->state != PthreadState::Running || signum < 0 || signum >= 64) {
 		return false;
 	}
 
@@ -3175,24 +3943,10 @@ bool PthreadGetGuestStack(Pthread thread, uint64_t* stack_addr, uint64_t* stack_
 }
 
 int PthreadGetPriorityForKernel(Pthread thread) {
-	if (thread == nullptr) {
-		return 700;
+	if (thread == nullptr || thread->attr == nullptr) {
+		return GUEST_DEFAULT_PRIORITY;
 	}
-
-	sched_param param {};
-	int         pol = 0;
-
-	if (pthread_getschedparam(thread->p, &pol, &param) != 0) {
-		return 700;
-	}
-
-	if (param.sched_priority <= -2) {
-		return 767;
-	}
-	if (param.sched_priority >= +2) {
-		return 256;
-	}
-	return 700;
+	return thread->attr->guest_priority;
 }
 
 int PthreadGetCurrentPriorityForKernel() {
@@ -3212,18 +3966,30 @@ static void CleanupThread(void* arg) {
 
 	DestructPthreadSpecific();
 
+	// Guest signal handlers stop here: they would run on freed TLS (as KytyPS5's thread exit).
+	// Set under native_mutex so kill, cancel and set-priority do not reach an exiting thread.
+	{
+		NativeLock lock(thread);
+		thread->state = PthreadState::Exiting;
+	}
 	auto* rt = Common::Singleton<Loader::RuntimeLinker>::Instance();
 	rt->DeleteTlss(thread->unique_id);
 
-	thread->almost_done = true;
+	GuestRtUnregister(thread);
+	thread->state = PthreadState::Exited;
 }
 
 static void* RunThread(void* arg) {
+	Common::WriteFpEnv(Common::GuestFpEnv);
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
 	if (!Common::HostException::InitializeThreadSignalStack()) {
 		EXIT("Failed to initialize the thread signal stack\n");
 	}
+#if !defined(__APPLE__)
+	// A new thread inherits its creator's gs base, the creator's TCB: the thread's own is set at its first read.
+	syscall(SYS_arch_prctl, ARCH_SET_GS, 0ull);
+#endif
 #endif
 
 	auto* thread = static_cast<Pthread>(arg);
@@ -3243,6 +4009,9 @@ static void* RunThread(void* arg) {
 #endif
 	thread->host_thread_id = os_thread_id;
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
+	// A thread created inside a guest signal handler starts with the dispatch signal blocked; its waits no
+	// longer poll for pending signals, so it must take the host signal (nmzik, KytyPS5 db7035c3).
+	Common::HostException::SetGuestSignalDispatchBlocked(false);
 	if (!thread->name.empty()) {
 #if defined(__APPLE__)
 		pthread_setname_np(thread->name.substr(0, 63).c_str());
@@ -3251,6 +4020,15 @@ static void* RunThread(void* arg) {
 #endif
 	}
 #endif
+	GuestRtRegister(thread);
+	if (thread->attr->affinity_set || GuestRtOn()) {
+		ApplyGuestAffinity(pthread_self(), thread->attr->affinity);
+	}
+	if (LogThreads()) {
+		std::fprintf(stderr, "thread: run \"%s\" (guest %d) host tid %llu priority %d mask 0x%llx%s\n", thread->name.c_str(),
+		             thread->guest.thread_id, static_cast<unsigned long long>(os_thread_id), thread->attr->guest_priority,
+		             static_cast<unsigned long long>(thread->attr->affinity), thread->attr->affinity_set ? "" : " (default, not applied)");
+	}
 
 	LOGF("\tPthread run begin: %s, id = %d, os_thread_id = %" PRIu64 ", entry = 0x%016" PRIx64
 	     ", arg = 0x%016" PRIx64 ", stack_addr = 0x%016" PRIx64 ", stack_size = %" PRIu64 "\n",
@@ -3293,7 +4071,8 @@ int KYTY_SYSV_ABI PthreadCreate(Pthread* thread, const PthreadAttr* attr,
 	PRINT_NAME_ENABLE(false);
 
 	auto* created_thread = pthread_pool->Create();
-	*thread              = created_thread;
+	NativeLock native_lock(created_thread);
+	*thread = created_thread;
 
 	if (created_thread->attr != nullptr) {
 		PthreadAttrDestroy(&created_thread->attr);
@@ -3303,9 +4082,13 @@ int KYTY_SYSV_ABI PthreadCreate(Pthread* thread, const PthreadAttr* attr,
 
 	int result = PthreadAttrCopy(&created_thread->attr, attr);
 
-	if (result == 0) {
-		EXIT_IF(created_thread->free);
+	// Inheriting takes the creator's class and priority, not the attribute's (the default attribute inherits).
+	if (constexpr int INHERIT_SCHED = 4; result == 0 && created_thread->attr->inherit_sched == INHERIT_SCHED && g_pthread_self != nullptr) {
+		created_thread->attr->policy         = g_pthread_self->attr->policy;
+		created_thread->attr->guest_priority = g_pthread_self->attr->guest_priority;
+	}
 
+	if (result == 0) {
 		if (created_thread->attr->stack_addr == nullptr) {
 			created_thread->attr->stack_size += PTHREAD_STACK_EXTRA;
 		}
@@ -3318,9 +4101,10 @@ int KYTY_SYSV_ABI PthreadCreate(Pthread* thread, const PthreadAttr* attr,
 		created_thread->entry           = entry;
 		created_thread->arg             = arg;
 		created_thread->guest.thread_id = ++g_pthread_thread_id;
-		created_thread->almost_done     = false;
+		created_thread->pending_signal_mask.store(0, std::memory_order_relaxed);
 		created_thread->detached        = created_thread->attr->detached;
 		created_thread->unique_id       = -1;
+		created_thread->state           = PthreadState::Running;
 
 		result =
 		    pthread_create(&created_thread->p, &created_thread->attr->p, RunThread, created_thread);
@@ -3330,14 +4114,21 @@ int KYTY_SYSV_ABI PthreadCreate(Pthread* thread, const PthreadAttr* attr,
 		}
 	}
 
-	if (result != 0) {
-		created_thread->free = true;
-	}
-
 	LOGF("\tthread create: %s, id = %d, %d\n", created_thread->name.c_str(),
 	     created_thread->unique_id, result);
+	if (LogThreads() && result == 0) {
+		std::fprintf(stderr, "thread: create \"%s\" (guest %d) priority %d policy %d mask 0x%llx inherit %d\n",
+		             created_thread->name.c_str(), created_thread->guest.thread_id, created_thread->attr->guest_priority,
+		             created_thread->attr->policy, static_cast<unsigned long long>(created_thread->attr->affinity),
+		             created_thread->attr->inherit_sched);
+	}
 
 	PthreadAttrDbgPrint(&created_thread->attr);
+	if (result != 0) {
+		created_thread->state = PthreadState::Retired;
+		native_lock.Unlock();
+		pthread_pool->Retire(created_thread);
+	}
 
 	PRINT_NAME_ENABLE(true);
 
@@ -3371,12 +4162,24 @@ int KYTY_SYSV_ABI PthreadDetach(Pthread thread) {
 
 int KYTY_SYSV_ABI PthreadJoin(Pthread thread, void** value) {
 	PRINT_NAME();
+	LongWait long_wait("join", thread, __builtin_return_address(0));
 
 	if (thread == nullptr) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	int result = pthread_join(thread->p, value);
+	std::unique_lock joining(thread->join_mutex, std::try_to_lock);
+	if (!joining.owns_lock()) {
+		return KERNEL_ERROR_EOPNOTSUPP;
+	}
+	NativeLock native_lock(thread);
+	if (thread->state == PthreadState::Retired) {
+		return KERNEL_ERROR_ESRCH;
+	}
+	const auto native_thread = thread->p;
+	native_lock.Unlock();
+
+	int result = pthread_join(native_thread, value);
 
 	if (PRINT_NAME_ENABLED) {
 		LOGF("\tthread join: %s, %d\n", thread->name.c_str(), result);
@@ -3384,9 +4187,10 @@ int KYTY_SYSV_ABI PthreadJoin(Pthread thread, void** value) {
 
 	if (result == 0) {
 		FreeGuestStack(thread->attr);
-
-		thread->almost_done = false;
-		thread->free        = true;
+		thread->pending_signal_mask.store(0, std::memory_order_relaxed); // signals the exiting thread did not take
+		thread->state = PthreadState::Retired;
+		joining.unlock();
+		g_pthread_context->GetPthreadPool()->Retire(thread);
 	}
 
 	switch (result) {
@@ -3405,8 +4209,8 @@ int KYTY_SYSV_ABI PthreadCancel(Pthread thread) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	// A joined thread's native handle is gone; the guest may still hold its handle.
-	if (thread->free) {
+	NativeLock lock(thread);
+	if (thread->state != PthreadState::Running) {
 		return KERNEL_ERROR_ESRCH;
 	}
 
@@ -3429,6 +4233,13 @@ int KYTY_SYSV_ABI PthreadSetaffinity(Pthread thread, KernelCpumask mask) {
 	}
 
 	auto result = PthreadAttrSetaffinity(&thread->attr, mask);
+	if (result == OK && thread->state != PthreadState::Retired && thread->host_thread_id != 0) {
+		ApplyGuestAffinity(thread->p, mask);
+	}
+	if (LogThreads()) {
+		std::fprintf(stderr, "thread: \"%s\" (guest %d) mask 0x%llx\n", thread->name.c_str(), thread->guest.thread_id,
+		             static_cast<unsigned long long>(mask));
+	}
 
 	return result;
 }
@@ -3513,7 +4324,7 @@ int KYTY_SYSV_ABI PthreadGetprio(Pthread thread, int* prio) {
 
 	EXIT_NOT_IMPLEMENTED(prio == nullptr);
 
-	if (thread->free) {
+	if (thread->state == PthreadState::Retired) {
 		return KERNEL_ERROR_ESRCH;
 	}
 
@@ -3529,9 +4340,13 @@ int KYTY_SYSV_ABI PthreadSetprio(Pthread thread, int prio) {
 		return KERNEL_ERROR_ESRCH;
 	}
 
-	// A joined thread's native handle is gone; the guest may still hold its handle.
-	if (thread->free) {
+	NativeLock lock(thread);
+	if (thread->state != PthreadState::Running) {
 		return KERNEL_ERROR_ESRCH;
+	}
+
+	if (!IsGuestPriority(prio)) {
+		return KERNEL_ERROR_EINVAL;
 	}
 
 	sched_param param {};
@@ -3558,8 +4373,26 @@ int KYTY_SYSV_ABI PthreadSetprio(Pthread thread, int prio) {
 #endif
 
 	thread->attr->guest_priority = prio;
+	GuestRtPriorityChanged(thread);
 	LOGF("\t PthreadSetprio: %d, %d\n", thread->unique_id, prio);
+	if (LogThreads()) {
+		std::fprintf(stderr, "thread: \"%s\" (guest %d) priority %d\n", thread->name.c_str(), thread->guest.thread_id, prio);
+	}
 	return OK;
+}
+
+int KYTY_SYSV_ABI PthreadSetschedparam(Pthread thread, int policy, const KernelSchedParam* param) {
+	PRINT_NAME();
+
+	if (thread == nullptr || param == nullptr || !IsGuestPolicy(policy)) {
+		return KERNEL_ERROR_EINVAL;
+	}
+	if (thread->state == PthreadState::Retired) {
+		return KERNEL_ERROR_ESRCH;
+	}
+
+	thread->attr->policy = policy;
+	return PthreadSetprio(thread, param->sched_priority);
 }
 
 void KYTY_SYSV_ABI PthreadTestcancel() {
@@ -3653,7 +4486,25 @@ int KYTY_SYSV_ABI PthreadRename(Pthread thread, const char* name) {
 		return OK;
 	}
 
+	if (LogThreads()) {
+		std::fprintf(stderr, "thread: \"%s\" (guest %d) renamed \"%s\", priority %d mask 0x%llx\n", thread->name.c_str(),
+		             thread->guest.thread_id, name, thread->attr->guest_priority, static_cast<unsigned long long>(thread->attr->affinity));
+	}
 	thread->name = std::string(name);
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+	// Titles often name their threads after creating them; give the host thread the new name too,
+	// so host tools (top -H, perf) can tell them apart. /proc/self/task/<tid>/comm works for any
+	// thread of this process.
+	if (thread->host_thread_id != 0) {
+		char path[64];
+		std::snprintf(path, sizeof(path), "/proc/self/task/%llu/comm",
+		              static_cast<unsigned long long>(thread->host_thread_id));
+		if (std::FILE* f = std::fopen(path, "w"); f != nullptr) {
+			std::fputs(thread->name.substr(0, 15).c_str(), f);
+			std::fclose(f);
+		}
+	}
+#endif
 
 	return OK;
 }
@@ -3680,8 +4531,7 @@ int KYTY_SYSV_ABI KernelClockGetres(KernelClockid clock_id, KernelTimespec* tp) 
 		const auto frequency = KernelGetTscFrequencyNative();
 		tp->tv_sec           = 0;
 		tp->tv_nsec          = static_cast<int64_t>(
-		    frequency != 0 ? std::max<uint64_t>((1000000000 + (frequency >> 1)) / frequency, 1)
-		                   : 1);
+		    std::max<uint64_t>((NANOS_PER_SEC + (frequency >> 1)) / frequency, 1));
 		return OK;
 	}
 
@@ -3861,14 +4711,7 @@ uint64_t KYTY_SYSV_ABI KernelReadTsc() {
 }
 
 uint64_t KYTY_SYSV_ABI KernelGetProcessTime() {
-	const auto frequency = KernelGetTscFrequencyNative();
-	if (frequency == 0) {
-		return static_cast<uint64_t>(Loader::Timer::GetTimeMs() * 1000.0);
-	}
-
-	const auto elapsed = KernelGetElapsedTsc();
-	return static_cast<uint64_t>((static_cast<long double>(elapsed) * 1000000.0L) /
-	                             static_cast<long double>(frequency));
+	return KernelGetProcessTimeUsNative();
 }
 
 uint64_t KYTY_SYSV_ABI KernelGetProcessTimeCounter() {
@@ -3996,6 +4839,60 @@ void* KYTY_SYSV_ABI PthreadGetspecific(PthreadKey key) {
 	return nullptr;
 }
 
+bool WaitStateMutexOwner(const void* guest_mutex, WaitStateMutex* out) {
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
+	// Through /proc/self/mem: guest memory backed by GPU buffers (TTM mappings, VM_PFNMAP | VM_IO) is read through the
+	// driver's access hook there, while process_vm_readv cannot pin those pages and fails (as the W watch found).
+	static const int mem_fd = ::open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
+	auto read = [](const void* addr, void* out, size_t size) {
+		return mem_fd >= 0 && ::pread(mem_fd, out, size, static_cast<off_t>(reinterpret_cast<uintptr_t>(addr))) == static_cast<ssize_t>(size);
+	};
+	PthreadMutexPrivate* mutex = nullptr;
+	if (guest_mutex == nullptr || !read(guest_mutex, &mutex, sizeof(mutex)) || reinterpret_cast<uintptr_t>(mutex) < 0x10000u) {
+		return false;
+	}
+	Pthread                       owner = nullptr;
+	uint32_t                      n     = 0;
+	PthreadMutexPrivate::Waiter*  w     = nullptr;
+	// Addresses of the fields only; every read goes through /proc/self/mem.
+	if (!read(&mutex->owner, &owner, sizeof(owner)) || !read(&mutex->count, &n, sizeof(n)) ||
+	    !read(&mutex->first_waiter, &w, sizeof(w))) {
+		return false;
+	}
+	uint64_t tid = 0;
+	bool     freed = false, exiting = false;
+	// A pool entry is reused after its thread is joined: state Retired (was `free`) / Exited (was `almost_done`) say
+	// the owner exited (lock abandoned); a reused entry cannot be told apart here (its tid is a live thread's).
+	static_assert(sizeof(std::atomic<PthreadState>) == sizeof(PthreadState));
+	PthreadState state = PthreadState::Running;
+	if (owner != nullptr && (!read(&owner->host_thread_id, &tid, sizeof(tid)) || !read(&owner->state, &state, sizeof(state)))) {
+		return false;
+	}
+	if (owner != nullptr) {
+		freed   = state == PthreadState::Retired;
+		exiting = state == PthreadState::Exited;
+	}
+	uint32_t queued = 0;
+	while (w != nullptr && queued < 64) {
+		queued++;
+		if (!read(&w->next, &w, sizeof(w))) {
+			break;
+		}
+	}
+	out->owner_tid     = tid;
+	out->owner         = owner;
+	out->count         = n;
+	out->waiters       = queued;
+	out->owner_free    = freed;
+	out->owner_exiting = exiting;
+	return true;
+#else
+	(void)guest_mutex;
+	(void)out;
+	return false;
+#endif
+}
+
 } // namespace LibKernel
 
 namespace Posix {
@@ -4038,10 +4935,10 @@ int KYTY_SYSV_ABI pthread_once(void* once_control, void(KYTY_SYSV_ABI* init_rout
 					once->state = PTHREAD_ONCE_WAIT;
 					while (once->state == PTHREAD_ONCE_WAIT) {
 						g_pthread_once_cv.wait_for(
-						    lock, std::chrono::microseconds(LibKernel::SIGNAL_APC_POLL_MICROS));
+						    lock, std::chrono::microseconds(LibKernel::SignalApcPollMicros()));
 						if (once->state == PTHREAD_ONCE_WAIT) {
 							lock.unlock();
-							LibKernel::KernelDispatchPendingSignalForCurrentThread();
+							LibKernel::KernelPollPendingSignalsForCurrentThread();
 							lock.lock();
 						}
 					}
@@ -4110,6 +5007,30 @@ int KYTY_SYSV_ABI pthread_setcancelstate(int state, int* old_state) {
 	return POSIX_PTHREAD_CALL(LibKernel::PthreadSetcancelstate(state, old_state));
 }
 
+// Cancel type this guest thread set through the Posix export (2dEhvvjlq30, registered only with
+// KYTY_POSIX_SETCANCELTYPE=1): 0 deferred (the POSIX default), 2 asynchronous. Only recorded and reported back:
+// the host thread stays PTHREAD_CANCEL_DEFERRED, so PthreadCancel never interrupts HLE code asynchronously (for
+// example while it holds the malloc lock or another lock that a cancel would never release). The libkernel export
+// (sCJd99Phct0, PthreadSetcanceltype) still sets the host type, as before the port; this record does not see it.
+static thread_local int g_guest_cancel_type = 0;
+
+int KYTY_SYSV_ABI pthread_setcanceltype(int type, int* old_type) {
+	PRINT_NAME();
+
+	if (type != 0 && type != 2) {
+		return POSIX_EINVAL;
+	}
+
+	if (old_type != nullptr) {
+		*old_type = g_guest_cancel_type;
+	}
+	g_guest_cancel_type = type;
+
+	LOGF("\tguest cancel type: %d (host thread stays deferred)\n", type);
+
+	return 0;
+}
+
 int KYTY_SYSV_ABI pthread_setprio(LibKernel::Pthread thread, int prio) {
 	PRINT_NAME();
 
@@ -4134,14 +5055,7 @@ int KYTY_SYSV_ABI pthread_setschedparam(LibKernel::Pthread thread, int policy,
                                         const LibKernel::KernelSchedParam* param) {
 	PRINT_NAME();
 
-	if (thread == nullptr || param == nullptr) {
-		return POSIX_EINVAL;
-	}
-
-	int result = LibKernel::PthreadAttrSetschedpolicy(&thread->attr, policy);
-	result = (result == OK ? LibKernel::PthreadAttrSetschedparam(&thread->attr, param) : result);
-
-	return (result == OK ? 0 : LibKernel::KernelToPosix(result));
+	return POSIX_PTHREAD_CALL(LibKernel::PthreadSetschedparam(thread, policy, param));
 }
 
 void KYTY_SYSV_ABI pthread_yield() {
@@ -4150,12 +5064,13 @@ void KYTY_SYSV_ABI pthread_yield() {
 	LibKernel::PthreadYield();
 }
 
+// The numeric bounds of the priorities, which run from 256 (highest) to 767 (lowest).
 int KYTY_SYSV_ABI sched_get_priority_max(int policy) {
 	PRINT_NAME();
 
 	LOGF("\t policy = %d\n", policy);
 
-	return 256;
+	return 767;
 }
 
 int KYTY_SYSV_ABI sched_get_priority_min(int policy) {
@@ -4163,7 +5078,7 @@ int KYTY_SYSV_ABI sched_get_priority_min(int policy) {
 
 	LOGF("\t policy = %d\n", policy);
 
-	return 767;
+	return 256;
 }
 
 int KYTY_SYSV_ABI pthread_join(LibKernel::Pthread thread, void** value) {
@@ -4256,6 +5171,12 @@ int KYTY_SYSV_ABI pthread_attr_setinheritsched(LibKernel::PthreadAttr* attr, int
 	return POSIX_PTHREAD_CALL(LibKernel::PthreadAttrSetinheritsched(attr, inherit_sched));
 }
 
+int KYTY_SYSV_ABI pthread_attr_setsolosched_np(LibKernel::PthreadAttr* attr, int solosched) {
+	// PRINT_NAME();
+
+	return POSIX_PTHREAD_CALL(LibKernel::PthreadAttrSetsolosched(attr, solosched));
+}
+
 int KYTY_SYSV_ABI pthread_attr_setschedparam(LibKernel::PthreadAttr*            attr,
                                              const LibKernel::KernelSchedParam* param) {
 	// PRINT_NAME();
@@ -4289,6 +5210,12 @@ int KYTY_SYSV_ABI pthread_cond_signal(LibKernel::PthreadCond* cond) {
 	// PRINT_NAME();
 
 	return POSIX_PTHREAD_CALL(LibKernel::PthreadCondSignal(cond));
+}
+
+int KYTY_SYSV_ABI pthread_cond_destroy(LibKernel::PthreadCond* cond) {
+	PRINT_NAME();
+
+	return POSIX_PTHREAD_CALL(LibKernel::PthreadCondDestroy(cond));
 }
 
 int KYTY_SYSV_ABI pthread_cond_init(LibKernel::PthreadCond*           cond,
@@ -4398,6 +5325,26 @@ int KYTY_SYSV_ABI pthread_rwlock_wrlock(LibKernel::PthreadRwlock* rwlock) {
 	// Hot path for some PS5 titles; per-call name logging can dominate runtime.
 
 	return POSIX_PTHREAD_CALL(LibKernel::PthreadRwlockWrlock(rwlock));
+}
+
+int KYTY_SYSV_ABI pthread_rwlock_tryrdlock(LibKernel::PthreadRwlock* rwlock) {
+	return POSIX_PTHREAD_CALL(LibKernel::PthreadRwlockTryrdlock(rwlock));
+}
+
+int KYTY_SYSV_ABI pthread_rwlock_trywrlock(LibKernel::PthreadRwlock* rwlock) {
+	return POSIX_PTHREAD_CALL(LibKernel::PthreadRwlockTrywrlock(rwlock));
+}
+
+int KYTY_SYSV_ABI pthread_rwlockattr_init(LibKernel::PthreadRwlockattr* attr) {
+	PRINT_NAME();
+
+	return POSIX_PTHREAD_CALL(LibKernel::PthreadRwlockattrInit(attr));
+}
+
+int KYTY_SYSV_ABI pthread_rwlockattr_destroy(LibKernel::PthreadRwlockattr* attr) {
+	PRINT_NAME();
+
+	return POSIX_PTHREAD_CALL(LibKernel::PthreadRwlockattrDestroy(attr));
 }
 
 int KYTY_SYSV_ABI pthread_rwlock_destroy(LibKernel::PthreadRwlock* rwlock) {

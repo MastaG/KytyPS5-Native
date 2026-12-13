@@ -1,0 +1,45 @@
+#!/bin/bash
+# HelixSR's Vulkan kernels (helixsr-setup.sh --vulkan): the compiler its setup runs for each SPIR-V kernel, put in place
+# of the native Linux DXC 1.9.2609 by kytyps5-setup-helix-dlss.sh. Arguments as for dxc.
+#
+# It runs that DXC (KYTY_DXC_VK_REAL) as it is. Its five largest kernels (k5n, k5nx, k5nxf, u8, u9, each in four builds:
+# 20 of HelixSR 3.4.1's 245) make it crash (SIGSEGV in its embedded SPIRV-Tools, AggressiveDCE, during legalization):
+# their IDs pass SPIRV-Tools' default limit (0x3FFFFF) in the middle of the passes, though the finished kernels use
+# about 60,000. HelixSR then leaves them out, and its Vulkan path runs without them (about 1 ms a frame slower on a
+# BC-250 at 4K). For a crash, the kernel is compiled again by the same DXC without legalization (-fcgl), then legalized
+# and optimized by spirv-opt (--legalize-hlsl, then -O, as DXC does) with the ID limit raised and the IDs compacted
+# after the passes, and checked with spirv-val. Output that does not validate is not written: the kernel stays out,
+# as before. spirv-opt and spirv-val: KYTY_SPIRV_DIR (the AppImage's hlx/spirv), else the system's (spirv-tools).
+# One line per such kernel goes to KYTY_DXC_VK_LOG.
+DXC=${KYTY_DXC_VK_REAL:?the DXC to run}
+LOG=${KYTY_DXC_VK_LOG:-/dev/null}
+"$DXC" "$@"
+rc=$?
+[ $rc -lt 128 ] && exit $rc
+if [ -n "${KYTY_SPIRV_DIR:-}" ] && [ -x "$KYTY_SPIRV_DIR/spirv-opt" ]; then
+	opt_tool=$KYTY_SPIRV_DIR/spirv-opt val_tool=$KYTY_SPIRV_DIR/spirv-val
+	export LD_LIBRARY_PATH=$KYTY_SPIRV_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+else
+	opt_tool=$(command -v spirv-opt) val_tool=$(command -v spirv-val)
+fi
+out= prev= lds=0 args=()
+tmp=$(mktemp --suffix=.spv) || exit $rc
+trap 'rm -f "$tmp" "$tmp.opt" "$tmp.err"' EXIT
+for a in "$@"; do
+	if [ "$prev" = -Fo ]; then out=$a; args+=("$tmp"); else args+=("$a"); fi
+	[ "$a" = PX_LDS_W32=1 ] && lds=1
+	prev=$a
+done
+name=$(basename "${out:-unknown}" .spv)
+note() { echo "$(date +%T) $name (PX_LDS_W32 $lds): DXC exit $rc; $*" >> "$LOG"; }
+[ -n "$out" ] || { note "no -Fo, left out"; exit $rc; }
+[ -n "$opt_tool" ] && [ -n "$val_tool" ] || { note "no spirv-opt/spirv-val, left out"; exit $rc; }
+t0=$SECONDS
+"$DXC" -fcgl "${args[@]}" > /dev/null 2> "$tmp.err" || { note "DXC -fcgl failed: $(grep -m1 error "$tmp.err")"; exit $rc; }
+"$opt_tool" --skip-validation --max-id-bound=1073741823 --target-env=vulkan1.2 --legalize-hlsl --compact-ids -O \
+	--compact-ids "$tmp" -o "$tmp.opt" 2> "$tmp.err" || { note "spirv-opt failed: $(sort -u "$tmp.err" | head -c 200)"; exit $rc; }
+"$val_tool" --target-env vulkan1.2 --scalar-block-layout "$tmp.opt" 2> "$tmp.err" ||
+	{ note "spirv-val failed: $(head -c 200 "$tmp.err")"; exit $rc; }
+mv -f "$tmp.opt" "$out" || exit $rc
+note "built with spirv-opt ($("$opt_tool" --version 2>&1 | head -1 | cut -d' ' -f1-2)) in $((SECONDS - t0)) s, $(stat -c %s "$out") bytes"
+exit 0

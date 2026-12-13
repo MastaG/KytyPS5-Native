@@ -1,0 +1,3 @@
+scheduling policy: was 5, now 0 (0 = SCHED_OTHER)
+stale-control (no flush at all), 500 x (unmap, replace, rw->ro) = 1500 checks: 1500 stale accesses seen by the other CPU, 0 other errors
+control ok: the check detects a missing flush

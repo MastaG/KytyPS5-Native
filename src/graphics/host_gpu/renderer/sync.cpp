@@ -65,8 +65,19 @@ uint64_t PrepareVideoOutFlip(CommandBuffer& buffer, int handle, int index, int f
 			     "\n",
 			     result, handle, index, flip_mode, flip_arg);
 		}
-		video_out.WaitForSubmitSlot(handle);
+		// On the GPU thread, which alone prepares CPU flips: a port full of them cannot drain here.
+		video_out.WaitForSubmitSlot(handle, true);
 	}
+}
+
+// How the last InterruptEventTriggerFunc on this thread took its trigger (W watch records): 0 new, 1 queued behind a
+// pending event, 2 merged into the newest pending one; -1 none since the last take.
+thread_local int t_interrupt_merge = -1;
+
+int TakeInterruptMerge() {
+	const int m       = t_interrupt_merge;
+	t_interrupt_merge = -1;
+	return m;
 }
 
 static void InterruptEventResetFunc(LibKernel::EventQueue::KernelEqueueEvent* event) {
@@ -84,18 +95,20 @@ static void InterruptEventTriggerFunc(LibKernel::EventQueue::KernelEqueueEvent* 
 	triggered_event.fflags++;
 	triggered_event.data = reinterpret_cast<intptr_t>(trigger_data);
 	if (event->triggered) {
-		// A knote coalesces triggers. While the newest undelivered one carries the same data, count
-		// this one there: a guest that waits less often than the GPU interrupts (one EOP per command
-		// buffer) would otherwise queue entries without bound.
+		// Repeats coalesce: a trigger with the newest undelivered data bumps its count, or a
+		// guest that waits less often than the GPU interrupts would queue without bound.
 		auto& newest = event->pending_events.empty() ? event->event : event->pending_events.back();
 		if (newest.data == triggered_event.data) {
 			newest.fflags++;
+			t_interrupt_merge = 2;
 			return;
 		}
 		event->pending_events.push_back(triggered_event);
+		t_interrupt_merge = 1;
 	} else {
-		event->event     = triggered_event;
-		event->triggered = true;
+		event->event      = triggered_event;
+		event->triggered  = true;
+		t_interrupt_merge = 0;
 	}
 }
 

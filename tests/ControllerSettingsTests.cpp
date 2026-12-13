@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -27,6 +29,7 @@ bool                               haptics_handles_rumble = false;
 std::array<Rumble, 6>               pad_rumble {};
 std::vector<int>                    closed_pads;
 std::array<std::array<Uint8, 3>, 6> pad_colors {};
+std::array<bool, 6>                 mono_led {};
 } // namespace
 
 namespace Fake {
@@ -66,6 +69,22 @@ void CloseGamepad(SDL_Gamepad* pad) {
 	closed_pads.push_back(static_cast<int>(reinterpret_cast<uintptr_t>(pad)));
 }
 void Delay(Uint32) {}
+const char* GetGamepadName(SDL_Gamepad*) {
+	return "Fake pad";
+}
+SDL_JoystickConnectionState GetGamepadConnectionState(SDL_Gamepad* pad) {
+	return reinterpret_cast<uintptr_t>(pad) == 2 ? SDL_JOYSTICK_CONNECTION_WIRELESS : SDL_JOYSTICK_CONNECTION_WIRED;
+}
+SDL_PowerState GetGamepadPowerInfo(SDL_Gamepad*, int* percent) {
+	*percent = 50;
+	return SDL_POWERSTATE_ON_BATTERY;
+}
+SDL_PropertiesID GetGamepadProperties(SDL_Gamepad* pad) {
+	return static_cast<SDL_PropertiesID>(reinterpret_cast<uintptr_t>(pad));
+}
+bool GetBooleanProperty(SDL_PropertiesID pad, const char* name, bool) {
+	return std::strcmp(name, SDL_PROP_GAMEPAD_CAP_MONO_LED_BOOLEAN) == 0 && mono_led[pad];
+}
 } // namespace Fake
 
 #define SDL_GetTicks                Fake::GetTicks
@@ -78,7 +97,13 @@ void Delay(Uint32) {}
 #define SDL_SetGamepadSensorEnabled Fake::SetGamepadSensorEnabled
 #define SDL_CloseGamepad            Fake::CloseGamepad
 #define SDL_Delay                   Fake::Delay
+#define SDL_GetGamepadProperties    Fake::GetGamepadProperties
+#define SDL_GetBooleanProperty      Fake::GetBooleanProperty
+#define SDL_GetGamepadName          Fake::GetGamepadName
+#define SDL_GetGamepadConnectionState Fake::GetGamepadConnectionState
+#define SDL_GetGamepadPowerInfo     Fake::GetGamepadPowerInfo
 #include "libs/controller.cpp"
+#include "libs/padProfiles.cpp"
 #undef SDL_GetTicks
 #undef SDL_GetGamepadFromID
 #undef SDL_GetGamepadType
@@ -89,6 +114,11 @@ void Delay(Uint32) {}
 #undef SDL_SetGamepadSensorEnabled
 #undef SDL_CloseGamepad
 #undef SDL_Delay
+#undef SDL_GetGamepadProperties
+#undef SDL_GetBooleanProperty
+#undef SDL_GetGamepadName
+#undef SDL_GetGamepadConnectionState
+#undef SDL_GetGamepadPowerInfo
 
 namespace Libs::Controller {
 // No virtual headset in these tests (padVr.cpp is not linked here).
@@ -105,6 +135,21 @@ bool SetVibration(int, uint8_t large_motor, uint8_t small_motor, uint32_t durati
 }
 void Shutdown() {}
 } // namespace Libs::Controller::DualSenseHaptics
+
+// No Steam Controller (2026) grips here (steamGripHaptics.cpp is not linked).
+struct GripTick {
+	int controller, side, gain_db;
+};
+std::vector<GripTick> grip_ticks;
+bool grip_busy = false;
+namespace Libs::Controller::SteamGrip {
+bool Busy(int) { return grip_busy; }
+void Forget(int) {}
+bool Tick(int controller, int side, int gain_db) {
+	grip_ticks.push_back({controller, side, gain_db});
+	return true;
+}
+} // namespace Libs::Controller::SteamGrip
 
 namespace Libs::LibKernel {
 uint64_t KYTY_SYSV_ABI KernelGetProcessTime() {
@@ -207,6 +252,25 @@ void TestPadPortOwnership() {
 	Check(PadOpen(user, 0, 0, nullptr) == handle && PadReadState(handle, &data) == 0,
 	      "a closed port could not reopen");
 	Shutdown();
+}
+
+void TestSpecialPortWithoutDevice() {
+	Controller controller;
+	const int user = Config::GetUserId();
+	Check(PadOpenExt(user, 2, 0, nullptr) == PAD_ERROR_DEVICE_NOT_CONNECTED,
+	      "a third-party controller port opened without a device");
+	const int special = PadOpen(user, 2, 0, nullptr);
+	Check(special > 1 && PadGetHandle(user, 2, 0) == special,
+	      "the special port did not open its own handle");
+	SetButton(1, PAD_BUTTON_CROSS, true);
+	PadData data {};
+	Check(PadReadState(special, &data) == OK && !data.connected && data.buttons == 0,
+	      "host input reached the special port");
+	Check(PadReadState(1, &data) == OK && data.connected && data.buttons == PAD_BUTTON_CROSS,
+	      "the special port took the standard pad");
+	Check(PadClose(special) == OK && PadGetHandle(user, 2, 0) == PAD_ERROR_NO_HANDLE &&
+	          PadGetHandle(user, 0, 0) == 1,
+	      "closing the special port changed the standard one");
 }
 
 void TestSettingCycles() {
@@ -317,6 +381,25 @@ void TestVibrationLifetime() {
 	      "explicitly stopped vibration was resurrected");
 }
 
+// While a Steam Controller's grips play haptics its rumble changes are held, but a running rumble is stopped.
+void TestGripsBusyStopsRumble() {
+	Controller controller;
+	SetRumble(200, 100);
+	Check(rumble.back().large != 0, "rumble did not start");
+	grip_busy = true;
+	now += 100;
+	SetRumble(150, 100);
+	Check(rumble.back().large == 0 && rumble.back().small == 0, "busy grips did not stop the running rumble");
+	const auto calls = rumble.size();
+	SetRumble(0, 0);
+	SetRumble(120, 0);
+	Check(rumble.size() == calls, "busy grips let a rumble change through");
+	grip_busy = false;
+	now += 100;
+	SetRumble(0, 0);
+	Check(rumble.back().large == 0 && rumble.back().small == 0, "a stop did not reach idle grips' motors");
+}
+
 void TestMaskedTriggersAndValidation() {
 	Controller            controller;
 	PadTriggerEffectParam param {};
@@ -412,6 +495,18 @@ void TestIndependentOutputsAndPadSwitch() {
 		Check(request.large == 0 && request.small == 0,
 		      "released controller retained a cached vibration");
 	}
+}
+
+void TestMonoLedPadGetsNoLightBar() {
+	Controller             controller;
+	const PadLightBarParam first {10, 20, 30, 0};
+	const PadLightBarParam second {40, 50, 60, 0};
+	Check(PadSetLightBar(1, &first) == 0 && pad_colors[1] == std::array<Uint8, 3> {10, 20, 30},
+	      "a pad without an LED capability did not receive the light bar");
+	mono_led[1] = true;
+	Check(PadSetLightBar(1, &second) == 0 && pad_colors[1] == std::array<Uint8, 3> {10, 20, 30},
+	      "a mono-LED pad received the light bar");
+	mono_led[1] = false;
 }
 
 void TestPlayerUserIds() {
@@ -534,6 +629,19 @@ void TestDedicatedKeyboardOutputs() {
 	Config::Load(Config::ConfigOptions {});
 }
 
+void TestTriggerTravel() {
+	Check(controller_get_trigger(0) == 0 && controller_get_trigger(-5) == 0 && controller_get_trigger(127) == 0,
+	      "a trigger at rest is not zero");
+	Check(controller_get_trigger(128) == 1, "the first step of trigger travel is lost");
+	Check(controller_get_trigger(32766) == 255 && controller_get_trigger(32767) == 255 &&
+	          controller_get_trigger(40000) == 255,
+	      "a full pull does not reach 255");
+	for (int byte = 0; byte <= 255; byte++) {
+		// A pad's byte widened to 15 bits comes back as the same byte.
+		Check(controller_get_trigger((byte * 257) / 2) == byte, "a trigger byte changes on the way through");
+	}
+}
+
 void TestTriggerEffectState() {
 	Controller                       controller;
 	PadTriggerEffectStateInformation info {{-1, -1}};
@@ -612,11 +720,23 @@ void TestTriggerEffectState() {
 	check_state(2, 5, "keyboard trigger travel did not activate feedback");
 	param.command[0].data[0] = 0;
 	set_effect();
-	SetAxis(1, Axis::TriggerLeft, 0);
-	check_state(2, 5, "feedback at position 0 was suppressed by a dead zone");
+	SetAxis(1, Axis::TriggerLeft, 8);
+	check_state(2, 5, "pressed feedback at position 0 was suppressed");
 	param.command[0].data[1] = 0;
 	set_effect();
-	check_state(1, 5, "zero-strength feedback reported active");
+	check_state(0, 5, "zero-strength feedback reported an effect state");
+
+	param.command[0]         = {};
+	param.command[0].mode    = 1;
+	param.command[0].data[0] = 0;
+	param.command[0].data[1] = 8;
+	set_effect();
+	SetAxis(1, Axis::TriggerLeft, 0);
+	check_state(1, 5, "feedback from position 0 reported active at rest");
+	SetAxis(1, Axis::TriggerLeft, 7);
+	check_state(1, 5, "feedback from position 0 reported active below the press threshold");
+	SetAxis(1, Axis::TriggerLeft, 8);
+	check_state(2, 5, "feedback from position 0 did not activate when pressed");
 
 	param.command[0]         = {};
 	param.command[0].mode    = 4;
@@ -664,7 +784,7 @@ void TestTriggerEffectState() {
 	check_state(7, 5, "vibration at position 0 was suppressed");
 	param.command[0].data[2] = 0;
 	set_effect();
-	check_state(6, 5, "zero-frequency vibration reported active");
+	check_state(0, 5, "zero-frequency vibration reported an effect state");
 
 	param.command[0]          = {};
 	param.command[0].mode     = 6;
@@ -677,16 +797,21 @@ void TestTriggerEffectState() {
 	check_state(7, 5, "multi-position vibration did not activate at position 9");
 	param.command[0].data[0] = 0;
 	set_effect();
-	check_state(6, 5, "zero-frequency multi-position vibration reported active");
+	check_state(0, 5, "zero-frequency multi-position vibration reported an effect state");
 
 	ResetInputState();
-	check_state(6, 3, "input reset retained a fired weapon");
+	check_state(0, 3, "input reset retained a fired weapon");
 	param.command[0].mode = 0;
 	set_effect();
 	check_state(0, 3, "off mode retained an effect state");
 	Connect(2);
 	Disconnect(1);
 	check_state(0, 0, "switching controllers retained effect states");
+	param.trigger_mask       = 3;
+	param.command[0].mode    = 4;
+	param.command[1].data[2] = 0;
+	set_effect();
+	check_state(0, 0, "forceless multi-position feedback and weapon reported effect states");
 }
 
 void TestUnreadPressSurvivesStickBurst() {
@@ -710,22 +835,324 @@ void TestUnreadPressSurvivesStickBurst() {
 	      "a stick move after a read did not add a sample");
 }
 
+void TestTouchWithoutClick() {
+	Controller controller;
+	PadData    data {};
+	SetTouchPad(HOST_INPUT_CONTROLLER_ID, 1, true, 0.2f, 0.5f, false);
+	Check(PadReadState(1, &data) == 0 && data.touch_data.touch_num == 1 && data.buttons == 0,
+	      "a touch without a click pressed the touch pad button");
+	SetTouchPad(HOST_INPUT_CONTROLLER_ID, 0, true, 0.25f, 0.5f);
+	Check(PadReadState(1, &data) == 0 && data.buttons == PAD_BUTTON_TOUCH_PAD,
+	      "a host input touch did not press the touch pad button");
+}
+
+// KYTY_PAD_TRACKPADS unset (split): each of two trackpads is its half of the touch pad, one finger each; a pad with one
+// touch pad (DualSense) is unchanged.
+// A trackpad click on a Steam Controller (2026) ticks its side, as strong as the profile says; other pads do not.
+void TestTrackpadClickFeedback() {
+	namespace Profiles = Libs::Controller::PadProfiles;
+	const std::string dir = "/tmp/controller_settings_profiles." + std::to_string(getpid());
+	setenv("KYTY_PAD_PROFILES", dir.c_str(), 1);
+	Profiles::ResetForTests();
+	grip_ticks.clear();
+	Profiles::NotePad(41, 0x28de, 0x1304, SDL_GAMEPAD_TYPE_STANDARD);
+	Profiles::NotePad(42, 0x054c, 0x0ce6, SDL_GAMEPAD_TYPE_PS5);
+	TrackpadClickFeedback(41, false, true);
+	TrackpadClickFeedback(41, true, false);
+	TrackpadClickFeedback(42, false, true);
+	Check(grip_ticks.size() == 2 && grip_ticks[0].controller == 41 && grip_ticks[0].side == 1 &&
+	          grip_ticks[0].gain_db == 0 && grip_ticks[1].side == 2 && grip_ticks[1].gain_db == -6,
+	      "a click did not tick its side at 0 dB (release -6 dB), or a DualSense ticked");
+	grip_ticks.clear();
+	Profiles::SetStrengthPercent(41, Profiles::Strength::TrackpadClick, 50);
+	TrackpadClickFeedback(41, false, true);
+	Profiles::SetStrengthPercent(41, Profiles::Strength::TrackpadClick, 0);
+	TrackpadClickFeedback(41, false, true);
+	Check(grip_ticks.size() == 1 && grip_ticks[0].gain_db == -6, "the profile's click strength was not applied");
+	Profiles::ResetForTests();
+	unsetenv("KYTY_PAD_PROFILES");
+	std::string rm = "rm -rf " + dir;
+	(void)std::system(rm.c_str());
+}
+
+// Per-game strengths and switches: "<title>.<key>=" lines win over the line for every game, which wins over the global
+// setting; each layer is set on its own; other games' lines and unknown lines are kept on rewrite.
+void TestPerGameStrengths() {
+	namespace Profiles = Libs::Controller::PadProfiles;
+	using S            = Profiles::Strength;
+	using O            = Profiles::Option;
+	const std::string dir = "/tmp/controller_settings_pergame." + std::to_string(getpid());
+	(void)std::system(("mkdir -p " + dir).c_str());
+	const std::string file = dir + "/steam";
+	{
+		FILE* f = std::fopen(file.c_str(), "w");
+		Check(f != nullptr, "cannot write the test profile");
+		std::fputs("vibration=50\nspeaker_volume=12\ngrip_speaker=0\nPPSA07631.vibration=30\n"
+		           "PPSA07631.grip_speaker=1\nPPSA07631.trigger_effects=abc\nPPSA99999.vibration=80\n"
+		           "PPSA99999.map.South=Circle\nPPSA99999.receiver_mono=1\n",
+		           f);
+		std::fclose(f);
+	}
+	const auto read_file = [&] {
+		std::string s = "\n";
+		FILE*       f = std::fopen(file.c_str(), "r");
+		Check(f != nullptr, "the profile was not written");
+		for (int c; (c = std::fgetc(f)) != EOF;) {
+			s += static_cast<char>(c);
+		}
+		std::fclose(f);
+		return s;
+	};
+	const auto has = [&](const std::string& s, const char* line) {
+		return s.find(std::string("\n") + line + "\n") != std::string::npos;
+	};
+	setenv("KYTY_PAD_PROFILES", dir.c_str(), 1);
+	setenv("KYTY_MENU_SETTINGS", "/nonexistent/menu/PPSA07631", 1);
+	Profiles::ResetForTests();
+	Profiles::NotePad(41, 0x28de, 0x1302, SDL_GAMEPAD_TYPE_STANDARD);
+	Check(Profiles::StrengthPercent(41, S::Vibration) == 30 && Profiles::StrengthPercentIn(41, S::Vibration, true) == 30 &&
+	          Profiles::StrengthPercentIn(41, S::Vibration, false) == 50,
+	      "this game's vibration line did not win over the line for every game");
+	Check(GetPadSettingScale(Setting::VibrationIntensity, 41) == 0.30f, "the pad's scale did not use this game's line");
+	Check(Profiles::StrengthPercent(41, S::SpeakerVolume) == 12, "a key without a game line lost the line for every game");
+	Check(Profiles::StrengthPercent(41, S::TriggerEffects) == -1, "an invalid game line was not ignored");
+	Check(Profiles::OptionValue(41, O::GripSpeaker) == 1 && Profiles::OptionValueIn(41, O::GripSpeaker, false) == 0,
+	      "this game's switch did not win over the line for every game");
+	Check(Profiles::OptionValue(41, O::ReceiverMono) == -1, "another game's switch applied to this game");
+	// Each layer on its own (the menu's "Applies to" scope); the plain setter is the line for every game.
+	Profiles::SetStrengthPercentIn(41, S::Vibration, true, 40);
+	Profiles::SetStrengthPercent(41, S::SpeakerVolume, 25);
+	Check(Profiles::StrengthPercent(41, S::Vibration) == 40 &&
+	          Profiles::StrengthPercentIn(41, S::Vibration, false) == 50 &&
+	          Profiles::StrengthPercentIn(41, S::SpeakerVolume, true) == -1 &&
+	          Profiles::StrengthPercent(41, S::SpeakerVolume) == 25,
+	      "a setter changed the wrong layer");
+	Profiles::SetStrengthPercentIn(41, S::Vibration, true, -1);
+	Check(Profiles::StrengthPercent(41, S::Vibration) == 50 && Profiles::StrengthPercentIn(41, S::Vibration, true) == -1,
+	      "removing this game's line did not hand back to the line for every game");
+	Profiles::SetStrengthPercentIn(41, S::TrackpadClick, true, 999);
+	Profiles::SetOptionValueIn(41, O::GripSpeaker, true, 0);
+	Check(Profiles::StrengthPercent(41, S::TrackpadClick) == 200 && Profiles::OptionValueIn(41, O::GripSpeaker, true) == 0,
+	      "a game line was not set or not bounded");
+	auto s = read_file();
+	Check(has(s, "vibration=50") && has(s, "speaker_volume=25") && has(s, "grip_speaker=0") &&
+	          has(s, "PPSA07631.trackpad_click=200") && has(s, "PPSA07631.grip_speaker=0") &&
+	          s.find("PPSA07631.vibration") == std::string::npos && s.find("PPSA07631.trigger_effects") == std::string::npos,
+	      "the rewritten file does not hold this game's lines as set");
+	Check(has(s, "PPSA99999.vibration=80") && has(s, "PPSA99999.map.South=Circle") && has(s, "PPSA99999.receiver_mono=1"),
+	      "another game's lines were not kept");
+	// Read back.
+	Profiles::ResetForTests();
+	Profiles::NotePad(41, 0x28de, 0x1302, SDL_GAMEPAD_TYPE_STANDARD);
+	Check(Profiles::StrengthPercent(41, S::TrackpadClick) == 200 && Profiles::StrengthPercent(41, S::Vibration) == 50 &&
+	          Profiles::OptionValue(41, O::GripSpeaker) == 0,
+	      "the saved game lines did not read back");
+	// No title: game lines do not apply, cannot be set, and are kept.
+	unsetenv("KYTY_MENU_SETTINGS");
+	Profiles::ResetForTests();
+	Profiles::NotePad(41, 0x28de, 0x1302, SDL_GAMEPAD_TYPE_STANDARD);
+	Check(Profiles::StrengthPercent(41, S::TrackpadClick) == -1 && Profiles::OptionValue(41, O::GripSpeaker) == 0,
+	      "a game's line applied without a title");
+	Profiles::SetStrengthPercentIn(41, S::Vibration, true, 70);
+	Check(Profiles::StrengthPercentIn(41, S::Vibration, true) == -1, "a game line was set without a title");
+	Profiles::SetStrengthPercent(41, S::SpeakerVolume, 42);
+	s = read_file();
+	Check(has(s, "speaker_volume=42") && has(s, "PPSA07631.trackpad_click=200") && has(s, "PPSA99999.vibration=80"),
+	      "game lines were lost when the file was rewritten without a title");
+	// A Steam Controller's vibration line of 50 (shown as 100%) plays as before; without a line it plays at half the
+	// global setting (also shown as 100%). Other kinds and strengths keep the global setting.
+	Check(GetPadSettingScale(Setting::VibrationIntensity, 41) == 0.5f, "a steam vibration line of 50 changed");
+	Profiles::SetStrengthPercent(41, S::Vibration, -1);
+	Profiles::NotePad(42, 0x054c, 0x0ce6, SDL_GAMEPAD_TYPE_PS5);
+	Check(Profiles::StrengthPercent(41, S::Vibration) == -1 &&
+	          GetPadSettingScale(Setting::VibrationIntensity, 41) == GetSettingScale(Setting::VibrationIntensity) * 0.5f &&
+	          GetPadSettingScale(Setting::VibrationIntensity, 42) == GetSettingScale(Setting::VibrationIntensity) &&
+	          GetPadSettingScale(Setting::TriggerEffectIntensity, 41) ==
+	              GetSettingScale(Setting::TriggerEffectIntensity),
+	      "a steam pad without a vibration line did not play at half the global setting, or another kind changed");
+	Profiles::ResetForTests();
+	unsetenv("KYTY_PAD_PROFILES");
+	(void)std::system(("rm -rf " + dir).c_str());
+}
+
+void TestSplitTrackpads() {
+	Controller controller;
+	PadData    data {};
+	Check(SplitTrackpads(2) && !SplitTrackpads(1), "two trackpads are not split by default");
+	SetGamepadTouchPad(1, 2, 0, 0, true, 1.0f, 0.5f);
+	SetGamepadTouchPad(1, 2, 1, 0, true, 0.5f, 0.5f);
+	Check(PadReadState(1, &data) == 0 && data.touch_data.touch_num == 2 && data.touch_data.touch[0].x == 960 &&
+	          data.touch_data.touch[1].x == 1440 && data.buttons == 0,
+	      "the trackpads did not land on their halves of the touch pad");
+	SetGamepadTouchPad(1, 2, 0, 0, false, 1.0f, 0.5f);
+	SetGamepadTouchPad(1, 2, 1, 1, true, 0.1f, 0.5f);
+	Check(PadReadState(1, &data) == 0 && data.touch_data.touch_num == 1 && data.touch_data.touch[0].x == 1440,
+	      "a lifted trackpad stayed down or a trackpad took a second finger");
+	SetGamepadTouchPad(1, 2, 1, 0, false, 0.5f, 0.5f);
+	SetGamepadTouchPad(1, 1, 0, 1, true, 0.5f, 0.5f);
+	Check(PadReadState(1, &data) == 0 && data.touch_data.touch_num == 1 && data.touch_data.touch[0].x == 960,
+	      "a DualSense touch was moved by the trackpad split");
+}
+
 } // namespace
 
+#ifdef KYTY_PAD_FOLLOW_TESTS
+// pad_follow_tests: this file built again with KYTY_PAD_FOLLOW=input (read once per process).
+namespace {
+void Press(int id, uint32_t button) {
+	SetButton(id, button, true);
+	SetButton(id, button, false);
+}
+
+// connect: player 1's pad goes, the spare pad takes player 1 with the game's light bar.
+void TestFollowOnDisconnect() {
+	Controller controller; // player 1's port open, pad 1 connected
+	Connect(2);            // player 2, whose port the game never opened: spare
+	const PadLightBarParam blue {0, 0, 255, 0};
+	Check(PadSetLightBar(1, &blue) == OK, "light bar request failed");
+	Press(1, PAD_BUTTON_CROSS);
+	Disconnect(1);
+	Check(GetActiveControllerId() == 2, "the spare pad did not take player 1 when player 1's pad disconnected");
+	Check(pad_colors[2] == std::array<Uint8, 3> {0, 0, 255}, "the game's light bar did not move to the new pad");
+	EmergencyShutdown();
+}
+
+// input: a press on the spare pad takes player 1 only after player 1's pad was idle, and the press reaches player 1.
+void TestFollowOnInput() {
+	Controller controller;
+	Connect(2);
+	now = 1000;
+	Press(1, PAD_BUTTON_CROSS);
+	now = 1500;
+	Press(2, PAD_BUTTON_CIRCLE);
+	Check(GetActiveControllerId() == 1, "the spare pad took player 1 while player 1's pad was in use");
+	now = 4000;
+	SetButton(2, PAD_BUTTON_SQUARE, true);
+	Check(GetActiveControllerId() == 2, "the spare pad did not take player 1 from an idle pad");
+	PadData data {};
+	Check(PadReadState(1, &data) == OK && (data.buttons & PAD_BUTTON_SQUARE) != 0,
+	      "the press that took player 1 did not reach player 1");
+	SetButton(2, PAD_BUTTON_SQUARE, false);
+	now = 9000;
+	Press(1, PAD_BUTTON_CROSS); // pad 1 is now on player 2, spare: it takes player 1 back
+	Check(GetActiveControllerId() == 1, "the old pad could not take player 1 back after idle");
+	EmergencyShutdown();
+}
+
+// Local co-op: player 2's port is open, so neither rule moves player 2's pad.
+void TestFollowLeavesCoopAlone() {
+	Controller controller;
+	Check(PadOpen(Config::GetPlayerUserId(1), 0, 0, nullptr) == 2, "player 2's port did not open");
+	Connect(2);
+	now = 1000;
+	Press(1, PAD_BUTTON_CROSS);
+	now = 10000;
+	Press(2, PAD_BUTTON_CROSS);
+	Check(GetActiveControllerId() == 1, "player 2's pad took player 1 in local co-op");
+	Disconnect(1);
+	Check(GetActiveControllerId() == HOST_INPUT_CONTROLLER_ID, "player 2's pad was moved to player 1 in local co-op");
+	EmergencyShutdown();
+}
+
+// Controllers page: a pad put on player 1 stays there; the list shows the pads.
+void TestMenuAssignmentPins() {
+	Controller controller;
+	Connect(2);
+	PadEntry list[8];
+	const int n = PadList(list, 8);
+	Check(n == 2 && list[0].id == 1 && list[0].player == 0 && list[1].id == 2 && list[1].player == 1 &&
+	          list[1].wireless && !list[0].wireless && list[0].battery == 50 && PadList(nullptr, 0) == 2,
+	      "the pad list did not show both pads with their players");
+	const uint64_t revision = PadRouterRevision();
+	Check(PadAssign(2, 0) && GetActiveControllerId() == 2 && PadRouterRevision() != revision,
+	      "the menu could not put pad 2 on player 1");
+	Check(PadList(list, 8) == 2 && list[1].pinned && list[0].player == 1, "the swap or the pin did not show");
+	now = 20000;
+	Press(1, PAD_BUTTON_CROSS);
+	Check(GetActiveControllerId() == 2, "a press took player 1 from a pad set in the menu");
+	Check(!PadAssign(7, 0) && !PadAssign(1, Config::MAX_PLAYERS), "an unknown pad or player was accepted");
+	Disconnect(2); // the pinned pad goes: the connect rule applies again
+	Check(GetActiveControllerId() == 1, "player 1 was not refilled after the pinned pad disconnected");
+	EmergencyShutdown();
+}
+} // namespace
+
+// KYTY_PAD_TRACKPADS=single (this binary sets it): the left trackpad is the whole touch pad, the right one does nothing.
+static void TestSingleTrackpad() {
+	Controller controller;
+	PadData    data {};
+	Check(!SplitTrackpads(2), "KYTY_PAD_TRACKPADS=single still split the trackpads");
+	SetGamepadTouchPad(1, 2, 0, 0, true, 1.0f, 0.5f);
+	SetGamepadTouchPad(1, 2, 1, 0, true, 0.5f, 0.5f);
+	Check(PadReadState(1, &data) == 0 && data.touch_data.touch_num == 1 && data.touch_data.touch[0].x == 1920,
+	      "single: the left trackpad is not the whole touch pad, or the right one touched it");
+}
+
+// KYTY_PAD_RECORD (this binary sets it): a trigger effect request is recorded as an "E" line, raw.
+static void TestTriggerEffectRecorded(const char* path) {
+	Controller            controller;
+	PadTriggerEffectParam param {};
+	param.trigger_mask       = 0x01;
+	param.command[0].mode    = 2; // weapon: start, end, strength
+	param.command[0].data[0] = 3;
+	param.command[0].data[1] = 6;
+	param.command[0].data[2] = 7;
+	Check(PadSetTriggerEffect(1, &param) == OK, "trigger request failed");
+	std::FILE* f = std::fopen(path, "r");
+	Check(f != nullptr, "the pad record file was not written");
+	char line[256];
+	bool found = false;
+	while (f != nullptr && std::fgets(line, sizeof(line), f) != nullptr) {
+		found |= std::strstr(line, " E 0 2 3 6 7 0 0 0 0 0 0 0") != nullptr;
+	}
+	if (f != nullptr) {
+		std::fclose(f);
+	}
+	Check(found, "a trigger effect request was not recorded as an E line");
+}
+
+int main() {
+	const std::string record = "/tmp/pad_follow_tests_record." + std::to_string(getpid());
+	setenv("KYTY_PAD_RECORD", record.c_str(), 1);
+	setenv("KYTY_PAD_FOLLOW", "input", 1);
+	setenv("KYTY_PAD_TRACKPADS", "single", 1);
+	setenv("KYTY_PAD_FOLLOW_IDLE_MS", "2000", 1);
+	Config::Initialize();
+	TestSingleTrackpad();
+	TestFollowOnDisconnect();
+	TestFollowOnInput();
+	TestFollowLeavesCoopAlone();
+	TestMenuAssignmentPins();
+	TestTriggerEffectRecorded(record.c_str());
+	std::remove(record.c_str());
+	Config::Shutdown();
+	std::puts("pad_follow_tests: ok");
+	return 0;
+}
+#else
 int main() {
 	Config::Initialize();
 	TestPlayerUserIds();
 	TestPadPortOwnership();
+	TestSpecialPortWithoutDevice();
 	TestSettingCycles();
 	TestGlobalControllerLevels();
 	// Each following test initializes another controller and requires strong defaults.
 	TestVibrationLifetime();
 	TestMaskedTriggersAndValidation();
 	TestIndependentOutputsAndPadSwitch();
+	TestMonoLedPadGetsNoLightBar();
+	TestTriggerTravel();
 	TestTriggerEffectState();
 	TestUnreadPressSurvivesStickBurst();
+	TestTouchWithoutClick();
+	TestSplitTrackpads();
+	TestTrackpadClickFeedback();
+	TestPerGameStrengths();
+	TestGripsBusyStopsRumble();
 	TestMultiplayerRouting();
 	TestDedicatedKeyboardOutputs();
 	Config::Shutdown();
 	return 0;
 }
+#endif // KYTY_PAD_FOLLOW_TESTS

@@ -1,0 +1,306 @@
+scheduling policy: was 5, now 0 (0 = SCHED_OTHER)
+ammwin uapi 1, caps 0x1 (ipi flush yes, noflush no), max_ops 4096, flush_ceiling 33 pages, block 16 MiB
+== self-test, flush mode zap ==
+  ok    open /dev/ammwin
+  ok    MAP without a pool: ENXIO (errno 6)
+  ok    pool size 0: EINVAL
+  ok    pool size not page aligned: EINVAL
+  ok    pool above 8 GiB: EINVAL
+  ok    pool of 40 MiB + 8 KiB created
+  ok    second pool: EBUSY
+  ok    batch without a window: ENXIO (errno 6)
+  ok    MAP_PRIVATE window: EINVAL
+  ok    window at file offset 4096: EINVAL
+  ok    window above 32 GiB: EINVAL
+  ok    window of 256 MiB at 0x80000000000
+  ok    the window is one line of /proc/self/maps
+  ok    second window on the same file: EBUSY
+  ok    INFO reports window and pool
+  ok    read of an address with no piece: SIGSEGV, si_code 1 (SEGV_MAPERR)
+  ok    write to an address with no piece: SIGSEGV, si_code 1
+  ok    MAP 256 KiB rw: ops_done 1 installed 64 flushes 0
+  ok    fresh pool pages read as zero
+  ok    read and write of all 64 pages: 0 page faults
+  ok    alias: the same pool pages at a second address
+  ok    alias shows the data written through the first address
+  ok    a write through the alias is visible at the first address
+  ok    UNMAP: cleared 64 flushes 1
+  ok    read after UNMAP: SIGSEGV, si_code 1
+  ok    last byte of the unmapped piece: SIGSEGV
+  ok    the alias is still mapped
+  ok    UNMAP of nothing: cleared 64 flushes 1 (zap mode counts the range and the zap call)
+  ok    marker piece mapped
+  ok    MAP over a mapped range (replace): installed 64 replaced 64 flushes 1
+  ok    the replaced range shows the new pool pages
+  ok    the same MAP again: no zap (flushes 0)
+  ok    MAP read-only
+  ok    read of the read-only piece
+  ok    write to the read-only piece: SIGSEGV, si_code 1
+  ok    the page was not written
+  ok    ro -> rw by MAP over it
+  ok    write works after ro -> rw
+  ok    rw -> ro by MAP over it: flushes 1
+  ok    write faults after rw -> ro (this CPU had a writable TLB entry)
+  ok    MAP with PROT_NONE
+  ok    read of the PROT_NONE piece: SIGSEGV
+  ok    piece across a pool block boundary
+  ok    the second block's pages are the ones behind the crossing piece
+  ok    and the first block's too
+  ok    first page of the window, last page of the pool
+  ok    last page of the window
+  ok    range past the window end: ERANGE
+  ok    first op below the window: ENXIO
+  ok    range past the pool end: ERANGE
+  ok    pool offset at the pool end: ERANGE
+  ok    a bad second op: ERANGE, fail_index 1, and the first op was not applied
+  ok    19 malformed ops rejected with the documented errno, nothing applied
+  ok    nr_ops 0: EINVAL
+  ok    nr_ops 4097: EINVAL
+  ok    unknown flags: EINVAL
+  ok    ops pointer NULL: EFAULT
+  ok    ops pointer into unmapped memory: EFAULT
+  ok    argument pointer NULL: EFAULT
+  ok    unknown ioctl: ENOTTY
+  ok    noflush mode without the module parameter: EOPNOTSUPP
+  ok    none of the rejected calls mapped anything
+  ok    2048 MAPs in one call: ops_done 2048 installed 8192 flushes 0
+  ok    each piece keeps its own data, the gaps fault, 0 page faults
+  ok    pool offset of op 1 holds op 1's data
+  ok    2048 UNMAPs in one call: cleared 8192 flushes 2048 flush_cpus 0 (machine: TLB irq +0, CAL irq +0)
+  ok    all of them fault afterwards
+  ok    4096 ops in one call (map then unmap): installed 8192 cleared 8192 flushes 2048
+  ok    nothing is left mapped
+  ok    piece A mapped again
+  ok    partial munmap of the window refused (errno 22)
+  ok    partial mprotect refused (errno 13)
+  ok    mprotect of the whole window refused (errno 13)
+  ok    mremap (move) refused (errno 22)
+  ok    mremap (grow) refused (errno 14)
+  ok    madvise(MADV_DONTNEED) refused (errno 22)
+  ok    still one VMA, piece A intact
+  ok    /proc/self/mem reads a mapped piece (vm_ops->access): 8 bytes
+  ok    /proc/self/mem writes it: 2 bytes
+  ok    /proc/self/mem on an address with no piece fails (errno 5)
+  ok    rw piece in a PROT_READ window: EACCES
+  ok    ro piece in a PROT_READ window works, a write faults
+  ok    a batch on file 1 aimed at file 2's window: ENXIO
+  ok    fork: the child has no window (touch faults, batch gives ENXIO); status 0x0
+  ok    after the child's exit the parent's pieces are intact and batches work
+  ok    cross-CPU check, 500 x (unmap, replace, rw->ro): 0 stale accesses from the other CPU, 0 other errors
+  ok    4 mapping threads + 2 probing threads, 0.7 s: 25988 rounds, 1454654 probes, 0 ioctl errors (last errno 0), 0 data errors, 2 EBUSY
+  ok    shared region unmapped in one op of 32 MiB
+  ok    STATS: calls 81499 ops 674093 installed 5789709 cleared 2258800 replaced 5044936 zap_calls 526040 ipi_rounds 0 (full 0) ipi_cpus 0 pool 40968 KiB in 3 blocks
+  ok    only this mode's flush path ran
+  ok    munmap of the whole window with pieces mapped
+  ok    the window is gone
+  ok    INFO: no window
+  ok    a new window on the same file, other address and size
+  ok    the pool kept its data across the window change
+  ok    close(fd) with the window and a piece still mapped
+  ok    the piece stays usable after close (the VMA holds the file)
+  ok    munmap: last reference, the pool is freed
+  ok    a process that exits with 64 MiB of pieces mapped: status 0x0
+  ok    a process killed while it runs batches: status 0x9
+== self-test, flush mode ipi-op ==
+  ok    open /dev/ammwin
+  ok    MAP without a pool: ENXIO (errno 6)
+  ok    pool size 0: EINVAL
+  ok    pool size not page aligned: EINVAL
+  ok    pool above 8 GiB: EINVAL
+  ok    pool of 40 MiB + 8 KiB created
+  ok    second pool: EBUSY
+  ok    batch without a window: ENXIO (errno 6)
+  ok    MAP_PRIVATE window: EINVAL
+  ok    window at file offset 4096: EINVAL
+  ok    window above 32 GiB: EINVAL
+  ok    window of 256 MiB at 0x80000000000
+  ok    the window is one line of /proc/self/maps
+  ok    second window on the same file: EBUSY
+  ok    INFO reports window and pool
+  ok    read of an address with no piece: SIGSEGV, si_code 1 (SEGV_MAPERR)
+  ok    write to an address with no piece: SIGSEGV, si_code 1
+  ok    MAP 256 KiB rw: ops_done 1 installed 64 flushes 0
+  ok    fresh pool pages read as zero
+  ok    read and write of all 64 pages: 0 page faults
+  ok    alias: the same pool pages at a second address
+  ok    alias shows the data written through the first address
+  ok    a write through the alias is visible at the first address
+  ok    UNMAP: cleared 64 flushes 1
+  ok    read after UNMAP: SIGSEGV, si_code 1
+  ok    last byte of the unmapped piece: SIGSEGV
+  ok    the alias is still mapped
+  ok    UNMAP of nothing: cleared 0 flushes 0
+  ok    marker piece mapped
+  ok    MAP over a mapped range (replace): installed 64 replaced 64 flushes 1
+  ok    the replaced range shows the new pool pages
+  ok    the same MAP again: replaced 0 flushes 0
+  ok    MAP read-only
+  ok    read of the read-only piece
+  ok    write to the read-only piece: SIGSEGV, si_code 1
+  ok    the page was not written
+  ok    ro -> rw by MAP over it
+  ok    write works after ro -> rw
+  ok    rw -> ro by MAP over it: flushes 1
+  ok    write faults after rw -> ro (this CPU had a writable TLB entry)
+  ok    MAP with PROT_NONE
+  ok    read of the PROT_NONE piece: SIGSEGV
+  ok    piece across a pool block boundary
+  ok    the second block's pages are the ones behind the crossing piece
+  ok    and the first block's too
+  ok    first page of the window, last page of the pool
+  ok    last page of the window
+  ok    range past the window end: ERANGE
+  ok    first op below the window: ENXIO
+  ok    range past the pool end: ERANGE
+  ok    pool offset at the pool end: ERANGE
+  ok    a bad second op: ERANGE, fail_index 1, and the first op was not applied
+  ok    19 malformed ops rejected with the documented errno, nothing applied
+  ok    nr_ops 0: EINVAL
+  ok    nr_ops 4097: EINVAL
+  ok    unknown flags: EINVAL
+  ok    ops pointer NULL: EFAULT
+  ok    ops pointer into unmapped memory: EFAULT
+  ok    argument pointer NULL: EFAULT
+  ok    unknown ioctl: ENOTTY
+  ok    noflush mode without the module parameter: EOPNOTSUPP
+  ok    none of the rejected calls mapped anything
+  ok    2048 MAPs in one call: ops_done 2048 installed 8192 flushes 0
+  ok    each piece keeps its own data, the gaps fault, 0 page faults
+  ok    pool offset of op 1 holds op 1's data
+  ok    2048 UNMAPs in one call: cleared 8192 flushes 2048 flush_cpus 2048 (machine: TLB irq +0, CAL irq +0)
+  ok    all of them fault afterwards
+  ok    4096 ops in one call (map then unmap): installed 8192 cleared 8192 flushes 2048
+  ok    nothing is left mapped
+  ok    piece A mapped again
+  ok    partial munmap of the window refused (errno 22)
+  ok    partial mprotect refused (errno 13)
+  ok    mprotect of the whole window refused (errno 13)
+  ok    mremap (move) refused (errno 22)
+  ok    mremap (grow) refused (errno 14)
+  ok    madvise(MADV_DONTNEED) refused (errno 22)
+  ok    still one VMA, piece A intact
+  ok    /proc/self/mem reads a mapped piece (vm_ops->access): 8 bytes
+  ok    /proc/self/mem writes it: 2 bytes
+  ok    /proc/self/mem on an address with no piece fails (errno 5)
+  ok    rw piece in a PROT_READ window: EACCES
+  ok    ro piece in a PROT_READ window works, a write faults
+  ok    a batch on file 1 aimed at file 2's window: ENXIO
+  ok    fork: the child has no window (touch faults, batch gives ENXIO); status 0x0
+  ok    after the child's exit the parent's pieces are intact and batches work
+  ok    cross-CPU check, 500 x (unmap, replace, rw->ro): 0 stale accesses from the other CPU, 0 other errors
+  ok    4 mapping threads + 2 probing threads, 0.7 s: 15312 rounds, 1534383 probes, 0 ioctl errors (last errno 0), 0 data errors, 0 EBUSY
+  ok    shared region unmapped in one op of 32 MiB
+  ok    STATS: calls 49471 ops 401806 installed 3415045 cleared 1080891 replaced 2333309 zap_calls 0 ipi_rounds 305977 (full 6) ipi_cpus 3788088 pool 40968 KiB in 3 blocks
+  ok    only this mode's flush path ran
+  ok    munmap of the whole window with pieces mapped
+  ok    the window is gone
+  ok    INFO: no window
+  ok    a new window on the same file, other address and size
+  ok    the pool kept its data across the window change
+  ok    close(fd) with the window and a piece still mapped
+  ok    the piece stays usable after close (the VMA holds the file)
+  ok    munmap: last reference, the pool is freed
+  ok    a process that exits with 64 MiB of pieces mapped: status 0x0
+  ok    a process killed while it runs batches: status 0x9
+== self-test, flush mode ipi-batch ==
+  ok    open /dev/ammwin
+  ok    MAP without a pool: ENXIO (errno 6)
+  ok    pool size 0: EINVAL
+  ok    pool size not page aligned: EINVAL
+  ok    pool above 8 GiB: EINVAL
+  ok    pool of 40 MiB + 8 KiB created
+  ok    second pool: EBUSY
+  ok    batch without a window: ENXIO (errno 6)
+  ok    MAP_PRIVATE window: EINVAL
+  ok    window at file offset 4096: EINVAL
+  ok    window above 32 GiB: EINVAL
+  ok    window of 256 MiB at 0x80000000000
+  ok    the window is one line of /proc/self/maps
+  ok    second window on the same file: EBUSY
+  ok    INFO reports window and pool
+  ok    read of an address with no piece: SIGSEGV, si_code 1 (SEGV_MAPERR)
+  ok    write to an address with no piece: SIGSEGV, si_code 1
+  ok    MAP 256 KiB rw: ops_done 1 installed 64 flushes 0
+  ok    fresh pool pages read as zero
+  ok    read and write of all 64 pages: 0 page faults
+  ok    alias: the same pool pages at a second address
+  ok    alias shows the data written through the first address
+  ok    a write through the alias is visible at the first address
+  ok    UNMAP: cleared 64 flushes 1
+  ok    read after UNMAP: SIGSEGV, si_code 1
+  ok    last byte of the unmapped piece: SIGSEGV
+  ok    the alias is still mapped
+  ok    UNMAP of nothing: cleared 0 flushes 0
+  ok    marker piece mapped
+  ok    MAP over a mapped range (replace): installed 64 replaced 64 flushes 1
+  ok    the replaced range shows the new pool pages
+  ok    the same MAP again: replaced 0 flushes 0
+  ok    MAP read-only
+  ok    read of the read-only piece
+  ok    write to the read-only piece: SIGSEGV, si_code 1
+  ok    the page was not written
+  ok    ro -> rw by MAP over it
+  ok    write works after ro -> rw
+  ok    rw -> ro by MAP over it: flushes 1
+  ok    write faults after rw -> ro (this CPU had a writable TLB entry)
+  ok    MAP with PROT_NONE
+  ok    read of the PROT_NONE piece: SIGSEGV
+  ok    piece across a pool block boundary
+  ok    the second block's pages are the ones behind the crossing piece
+  ok    and the first block's too
+  ok    first page of the window, last page of the pool
+  ok    last page of the window
+  ok    range past the window end: ERANGE
+  ok    first op below the window: ENXIO
+  ok    range past the pool end: ERANGE
+  ok    pool offset at the pool end: ERANGE
+  ok    a bad second op: ERANGE, fail_index 1, and the first op was not applied
+  ok    19 malformed ops rejected with the documented errno, nothing applied
+  ok    nr_ops 0: EINVAL
+  ok    nr_ops 4097: EINVAL
+  ok    unknown flags: EINVAL
+  ok    ops pointer NULL: EFAULT
+  ok    ops pointer into unmapped memory: EFAULT
+  ok    argument pointer NULL: EFAULT
+  ok    unknown ioctl: ENOTTY
+  ok    noflush mode without the module parameter: EOPNOTSUPP
+  ok    none of the rejected calls mapped anything
+  ok    2048 MAPs in one call: ops_done 2048 installed 8192 flushes 0
+  ok    each piece keeps its own data, the gaps fault, 0 page faults
+  ok    pool offset of op 1 holds op 1's data
+  ok    2048 UNMAPs in one call: cleared 8192 flushes 1 flush_cpus 1 (machine: TLB irq +0, CAL irq +0)
+  ok    all of them fault afterwards
+  ok    4096 ops in one call (map then unmap): installed 8192 cleared 8192 flushes 1
+  ok    nothing is left mapped
+  ok    piece A mapped again
+  ok    partial munmap of the window refused (errno 22)
+  ok    partial mprotect refused (errno 13)
+  ok    mprotect of the whole window refused (errno 13)
+  ok    mremap (move) refused (errno 22)
+  ok    mremap (grow) refused (errno 14)
+  ok    madvise(MADV_DONTNEED) refused (errno 22)
+  ok    still one VMA, piece A intact
+  ok    /proc/self/mem reads a mapped piece (vm_ops->access): 8 bytes
+  ok    /proc/self/mem writes it: 2 bytes
+  ok    /proc/self/mem on an address with no piece fails (errno 5)
+  ok    rw piece in a PROT_READ window: EACCES
+  ok    ro piece in a PROT_READ window works, a write faults
+  ok    a batch on file 1 aimed at file 2's window: ENXIO
+  ok    fork: the child has no window (touch faults, batch gives ENXIO); status 0x0
+  ok    after the child's exit the parent's pieces are intact and batches work
+  ok    cross-CPU check, 500 x (unmap, replace, rw->ro): 0 stale accesses from the other CPU, 0 other errors
+  ok    4 mapping threads + 2 probing threads, 0.7 s: 72074 rounds, 1642092 probes, 0 ioctl errors (last errno 0), 0 data errors, 0 EBUSY
+  ok    shared region unmapped in one op of 32 MiB
+  ok    STATS: calls 219757 ops 1847382 installed 16001749 cleared 4986662 replaced 11012035 zap_calls 0 ipi_rounds 146421 (full 123409) ipi_cpus 1785242 pool 40968 KiB in 3 blocks
+  ok    only this mode's flush path ran
+  ok    munmap of the whole window with pieces mapped
+  ok    the window is gone
+  ok    INFO: no window
+  ok    a new window on the same file, other address and size
+  ok    the pool kept its data across the window change
+  ok    close(fd) with the window and a piece still mapped
+  ok    the piece stays usable after close (the VMA holds the file)
+  ok    munmap: last reference, the pool is freed
+  ok    a process that exits with 64 MiB of pieces mapped: status 0x0
+  ok    a process killed while it runs batches: status 0x9
+self-test: 300 passed, 0 failed

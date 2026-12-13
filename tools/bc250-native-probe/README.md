@@ -95,25 +95,124 @@ Run one at a time with `--danger CASE`, only with the owner's approval.
 | Case | What it does |
 |---|---|
 | `vmfault` | one wave64 stores 256 bytes to the unmapped VA `0x900000000`, then a normal store checks the GPU |
+| `vmfault-read` | one wave64 loads a dword at the unmapped VA `0` (a null descriptor's base) and stores it, then a normal store checks the GPU |
 | `long` | one valid wave64 spins 12 s, publishing elapsed GPU time |
+| `sqkill` | a wave that never ends on its own (`SQKILL_SHADER=long`, spinning 30 s, killed after `SQKILL_AFTER_MS`; or `readfault`, halted by a page fault at VA `0`, killed as soon as the fault query shows it), killed through the kyty-lodhw helper's op 17 (SQ_CMD KILL for the probe's own VMID) on `SQKILL_RING=compute` or `gfx`; passes when the job's fence signals within 0.5 s with no amdgpu reset |
 | `dot2c` | `v_dot2c_f32_f16` (gfx10.3 encoding) with known inputs |
 | `dot2x` | same opcode as raw words with several accumulators/inputs, plus a control store |
 | `gds` | GDS/GWS/OA allocation, then 64 lanes of GDS `ds_add_rtn_u32` |
 | `crossqueue` | `WAIT_REG_MEM` on compute ring 1 released by `WRITE_DATA` on ring 0 |
-| `uconfig` | **took the board down**, see below; do not rerun as is |
+| `uconfig` | **took the board down**, see below; do not rerun as is (`uconfig-w` is the next attempt) |
+| `waitflush` | a gfx `WAIT_REG_MEM_64` (LRU) on cached GTT memory: the CP does not see a CPU store to the word it already polls until a job on a compute ring invalidates GL2 (`ACQUIRE_MEM`). `WAITFLUSH_MS`, `WAITFLUSH_NOFLUSH=1`. Run without `--awake`: its wave would hold compute ring 0. |
+| `regforms` | the register forms libSceAgc can write, one per process: `REGFORM=dmapreop` (`ATOMIC_MEM` ADD_RTN, then `DMA_DATA` with SAS from the CP's pre-op register), `copypreop` (`COPY_DATA` SRC_SEL 6), `atomicrtn` (the atomic alone, `REGFORM_CMD`), `wruc`, `wrcx`, `wrsh` (`WRITE_DATA` DST_SEL 0 to UCONFIG, context, SH). `REGFORM_RING=compute`, `REGFORM_ENGINE=pfp`, `REGFORM_SRC`. All pass on the gfx ring. **`dmapreop` on a compute ring took the whole board down**, no kernel line: do not rerun; `atomicrtn` and `copypreop` pass there. |
+| `uconfig-w` | one `SET_UCONFIG_REG` (libSceAgc's DCB header 0xC0017904) on the gfx ring per process, then a `WRITE_DATA` marker: `UCW_REG=<dword offset>,<value>[,<value after>]` (offset from 0xC000 or the full address; the third value is written after the marker, with a second marker). `UCW_RING=compute` runs it on a compute ring. No register reads on any ring; GRBM_GFX_INDEX refused. Run with `--awake 3` |
 | `clock` | GPU clock reads on the gfx ring: `COPY_DATA` SRC_SEL 9, `RELEASE_MEM` DATA_SEL 3 (two events) |
 | `tag342` | libSceAgc's internal-data tags (`SET_UCONFIG_REG` of 0x342) on the gfx and a compute ring |
 | `condib` | libSceAgc's conditional branch (`COND_INDIRECT_BUFFER`, 14 dwords) on the gfx ring: then, else and none taken, with and without VALID (`PROBE_CONDIB_VALID=0`) in the sizes |
 | `atomicmem` | libSceAgc's `ATOMIC_MEM` around a context push or pop (atomic 0x67, command 2) on the gfx ring: the flags swap, a `WRITE_DATA` after it lands |
+| `atomicops` | every no-return integer `ATOMIC_MEM` TC_OP the translator passes with `KYTY_NATIVE_GPU_ATOMIC_OPS=1` (SWAP, CMPSWAP, ADD, SUB, SMIN, UMIN, SMAX, UMAX, AND, OR, XOR, INC, DEC; 32 then 64 bits) in libSceAgc's form, one op per job on a word with a known old value, its neighbours checked, a `WRITE_DATA` marker after it; `ATOMIC_OP=<hex>[,..]`, `ATOMIC_CMD=0\|1\|2` (default 2; 1 only runs CMPSWAP), `ATOMIC_ENGINE=0\|1` (default 1 as libSceAgc's DCB form). `ATOMIC_RING=compute`: compute ring 1 with the shader-type bit, default ops 67,6f,70 (the translated `MEM_SEMAPHORE`'s), ENGINE 0 and COMMAND 2 only (the MEC has a full `ATOMIC_MEM` handler, stock and Sony gen2); one op per run, last; 2.11: 67, 6f and 70 right, so the translator sends an ACB's to MEC as written, but COMMAND 1, which has not run there (`KYTY_NATIVE_GPU_ACB_ATOMICS=0`: all on the CPU, as before). 2.11: all 26 ops right with engine 0 and 1 (COMMAND 2). `ATOMIC_CMD=1` loops until the **returned** old value equals CMP (Sony's and the stock ME's code, 13.60): the no-return 0x48 never ends it (gfx ring stopped, amdgpu reset it, board fine), the returning 0x08 and 0x28 finish at once. For the translated `MEM_SEMAPHORE` (`KYTY_NATIVE_GPU_MEM_SEMAPHORE_POLICY`): `ATOMIC_POLICY=0..3` sets the op's CACHE_POLICY (LRU, STREAM, NOA, BYPASS), `ATOMIC_MEM_NC=1` puts the word in cached GTT with the default MTYPE (NC) instead of UC; with either, each op is followed by a fence without cache action and a wait for the CPU's go, and the CPU prints whether it reads the result right after the fence (before the end-of-job write-back). Suggested: `ATOMIC_OP=6f,67,70 ATOMIC_ENGINE=0 ATOMIC_MEM_NC=1 ATOMIC_POLICY=3`, then 0 |
+| `copydata` | `COPY_DATA` as libSceAgc writes it, one job per step with a marker after it: `mem` (SRC_SEL 2 to DST_SEL 2, 32 bits), `mem64`, `memobs` (SRC_SEL 1 to DST_SEL 5, Mesa's selects), `imm`, `imm64`, `clock` (SRC_SEL 9 twice, non-zero and ordered); `COPYDATA_STEP=<list>\|all`, `COPYDATA_RING=gfx\|compute` (compute ring 1; a stopped MEC can take the board down, so one compute step per run, last), `COPYDATA_DST=2\|5` (or `1` on gfx) for the immediate and clock steps, `COPYDATA_ENGINE=0\|1` (gfx: 1 is the PFP, as libSceAgc's DCB form may set it). Never a register select. `clock` runs only with `--awake` (`COPYDATA_CLOCK_IDLE=1` overrides). 2.11: every step right on gfx (engines 0 and 1, DST_SEL 2 and 5) and on compute ring 1 |
+| `memsem` | `MEM_SEMAPHORE` 0x39 (libSceAgc's form, mailbox 0) on the gfx ring. `MEMSEM_STEP=signal` (default): two signals, then a wait in a second job; the 64-bit counter reads 2, then 1 (`MEMSEM_SIGNAL_TYPE=1`: 1, then 0). `MEMSEM_STEP=waitfirst`: a wait on 0 must block 1 s, then finish within 100 ms of the CPU writing 1 (else a compute-ring `WRITE_DATA` writes it through GL2). **May stop the gfx ring** (an illegal opcode or an endless wait: amdgpu resets it after its lockup timeout); run `signal` first, check dmesg. 2.11: the first `signal` took the **whole board** down at once (no kernel line, power cycle); the case now needs `MEMSEM_I_KNOW=1`. Never run it again without a reason |
+| `dmanowhere` | `DMA_DATA` from memory to no destination (`DST_SEL` 2), a cache prefetch, with and without `CP_SYNC`, on compute ring 0 and gfx, with a memory copy after it |
 | `mecforms` | libSceAgc's ACB packets without the shader-type bit on the compute ring: store dispatch, `EVENT_WRITE` + `ACQUIRE_MEM`, `DMA_DATA`, `WAIT_REG_MEM_64`, `RELEASE_MEM` |
-| `waitforms` | the guest's `WAIT_REG_MEM` / `WAIT_REG_MEM_64` forms (ME and PFP, EQUAL and GREATER_EQUAL, met and released by the CPU) on the gfx ring |
+| `mecplain` | the ACB packets the translator gave the shader-type bit before, as the title writes them, on compute ring 1, one per run with `MECPLAIN_STEP` (required): `wd` `WRITE_DATA` DST_SEL 5 without WR_CONFIRM (`MECPLAIN_CONFIRM=1`), ENGINE_SEL `MECPLAIN_ENGINE` 0..2; `cd` `COPY_DATA` memory to memory, ENGINE_SEL 0..1; `wait`, `wait64` ENGINE_SEL PFP met at once; `waitrel`, `wait64rel` the same released by the CPU after 50 ms (`MECPLAIN_FUNC=3\|5`); `condexec` over a `WRITE_DATA` (`MECPLAIN_WORD`, default 0); `atomic` `ATOMIC_MEM` SWAP_64 COMMAND 2; `sh` `SET_SH_REG` + `DISPATCH_DIRECT` of the store shader. `MECPLAIN_BIT=1` sets the bit (control). A marker after each. Never `SET_BASE` (no MEC handler), never an IB or chain on MEC. 2.11: every step right (also the bit-set wait form), so the translator passes these with the title's plain header (`KYTY_NATIVE_GPU_ACB_PLAIN` replaces the list) |
+| `condexec` | `COND_EXEC` on an abort word (gfx ring, compute ring 1): word 1 and 0, an IB2 call guarded, EXEC_COUNT 20000 and 70000, the word cleared while an ME wait (with and without `PFP_SYNC_ME`) or a PFP wait ahead of it waits; one step per run with `CONDEXEC_STEP` |
+| `semtrans` | what the translator sends for a title's `MEM_SEMAPHORE`, in one gfx job on an NC counter: the signal's `ATOMIC_MEM` on the ME (ADD_64 or, `SEMTRANS_TYPE=1`, SWAP_64 to 1; COMMAND 2, BYPASS), the wait's `WAIT_REG_MEM_64` for != 0 on the PFP (BYPASS), its SUB_64, a marker; `SEMTRANS_START=<n>`. 2.11: types 0 and 1 and a counter at 5 come back as the PS5's semaphore leaves them, no stop |
+| `condexec2` | a title's `COND_EXEC` (AgcDcbCondExec's form) whose EXEC_COUNT covers a `WRITE_DATA` and a store dispatch, on the gfx ring, with the word 1 (both run) and 0 (neither runs), a `WRITE_DATA` after the range landing either way; `CONDEXEC2_WORD=1\|0` runs one. 2.11: as expected with 1 and 0 |
+| `exitguard` | Kyty's exit guard: `COND_EXEC` over an `INDIRECT_BUFFER` chain to an empty IB; `GUARD_STEP` 0-3 on the gfx ring. **Steps 4-5 (compute ring) took the board down; do not run them** |
+| `waitforms` | the guest's `WAIT_REG_MEM` / `WAIT_REG_MEM_64` forms (ME and PFP, EQUAL and GREATER_EQUAL, met and released by the CPU) on the gfx ring; `WAITFORMS_STEP=<n>` runs one. Steps 10-23: LESS, LESS_EQUAL and GREATER, 32 and 64 bits, ME and PFP, met at once (values below 2^31, so a signed compare is met too); 22 and 23 are met only when the CP compares all 64 bits. 2.11: 0-9 pass |
+| `cpdma-tail` | a `DMA_DATA` of `CPDMA_MIB` MiB (default 32, at most 63) between two UC GTT buffers (`CPDMA_DST=nc`: a cached destination) as a gfx job's last packet, `CPDMA_REPEATS` (default 20) per mode of `CPDMA_MODE` (default `sync,label,fence`): `sync` with CP_SYNC (control), `label` followed by a bottom-of-pipe `RELEASE_MEM` label the CPU spins on, `fence` with nothing after it and the CPU polling the job's fence. Prints how often the destination's last dword is not there yet when the CPU sees the label or fence, and how much later it lands. Run `CPDMA_MIB=1` first, with `--awake 5`: BC5 saw the next IB hang after an unsynced DMA |
 | `regindex-sh`, `-shc`, `-ctx`, `-uc` | 0x63 / 0x9F / 0x64 (AMD's `LOAD_*_REG_INDEX`) with one pair, read back with `COPY_DATA`; `shc` loads a compute register from a graphics-type header |
 | `regindex-uc342`, `-sh-nr`, `-ctx-nr` | the same packets without register reads, a `WRITE_DATA` after them as the proof |
 | `labelvis` | a `RELEASE_MEM` label without cache write-back seen by the CPU, then a `WAIT_REG_MEM` on a dword the CPU writes, per MTYPE (`LABELVIS_KIND=nc\|uc\|cc\|wc\|default`, one per run; `LABELVIS_DST=1` sends the label to L2, `LABELVIS_EVENT` sets the event dword) |
+| `shadow` | CP register shadowing: `CONTEXT_CONTROL` shadow enables and `LOAD_*_REG` addresses, then 16 registers written by SET, by register table, by SET in an IB2 and by register table in an IB2; where each value lands in the shadow buffer (`SHADOW_CLASSES`, `SHADOW_LOAD=0`) |
+| `shadow-restore` | `shadow`, then the SH registers loaded back from the shadow in later jobs and read: with every load on, and twice with amdgpu's load enables (a second DRM context's job in between) |
+| `shadow-pushpop` | libSceAgc's context push and pop (`CONTEXT_CONTROL` + `CLEAR_STATE` CMD 1 / 2) inside a set-up shadow: markers in the shadow before each step, the same `CONTEXT_CONTROL`s without `CLEAR_STATE`, and an SH register changed between a push and a pop and read back |
+| `multiinst` | libSceAgc's `DRAW_INDEX_MULTI_INST` (0x3A, header `0xC0073A00`) on the gfx ring, the probe's only draw: one triangle (32-bit indices {2, 0, 1}) through a legacy wave64 VS (`multiinst.s`) with rasterization killed, the VS logging each invocation's (InstanceID, VertexID); object-id table {0x100, 0x200, ...}, never read back. `MULTIINST_MODE` (default `plain,sony`), one job each: `plain` `NUM_INSTANCES` N + `DRAW_INDEX_2` (the control), `sony` `NUM_INSTANCES` N + 0x3A with NOT_EOP (what the translator will send), `stale` `NUM_INSTANCES` N + 2 + 0x3A (no prologue), `chunk` 0x3A without NOT_EOP, N 10 (the stock ME's chunks of 8); `MULTIINST_N` (default 3), `MULTIINST_PAYLOAD` (`VGT_DRAW_PAYLOAD_CNTL`, gfx10.1's OBJECT_ID_INST_EN is 4). `plain` and `sony` pass with N x 3 invocations, each (instance 0..N-1, vertex) once; markers after the draw and after a `VS_PARTIAL_FLUSH`. **May stop the gfx ring**: run `stale` and `chunk` alone, last. Not run yet. 2.11: `plain` 9 of 9; with UNROLLED_INST (`sony`, `chunk`, `MULTIINST_PAYLOAD=4` alike) the first draw runs 1 instance and every later one 9: 3 + 27 (N - 1) invocations for N = 1..5; `MULTIINST_INIT=0x20` (no UNROLLED_INST) took the **whole board** down; 1-2 indices draw no triangle (0) |
+| `prt-map` | P-0, no GPU work: a fresh VM gets Kyty's PRT net windows (`[64 KiB, 1 TiB)`, `[8 TiB, +512 GiB)`) by REPLACE PRT; ioctl and page-table update times, VRAM and fdinfo before and after, against 8192 PRT pages of 4 KiB; then 2000 always-valid binds of 16-64 KiB into the low window and back to PRT, without and with the pre-split |
+| `prt-split` | P-6a, no GPU work, no CS: a 64 KiB buffer bound in the middle of a 1 GiB PRT mapping without and with a PRT pre-split; prints the addresses to decode with umr and holds the VM (`PRT_HOLD_SEC`, default 120) |
+| `prt-read-compute` | P-1: global, flat, scalar, buffer (raw V#) and image (linear 1D T#) loads of PRT in a 1 GiB entry, a 2 MiB one, a 4 KiB page, the rest of a 1 GiB mapping a buffer was bound into (pre-split; `PRT_PRESPLIT=0` without), and the buffer; all 0 with no fault (`PRT_LOADS` picks the loads) |
+| `prt-write-compute` | P-2: `global_store`, `buffer_store` and `global_atomic_add` with return into PRT, a load back (0); then a pattern buffer replaces the PRT there and must read intact |
+| `prt-kfd-tlb` | P-5: a wave on a KFD queue logs reads of X while the render node switches X buffer / PRT and bumps an epoch after each page-table update: stale reads and their duration with no flush, a KFD map ioctl flush, or `PRT_TLB_FLUSH_CMD` (a shell command, e.g. the kyty-lodhw op-14 flush) |
+| `prt-replace-race` | P-7: four wave64 groups read 64 KiB round after round while the CPU switches it always-valid buffer / PRT `PRT_RACE_SWITCHES` times (default 10000, 4 s at most): a fault is the REPLACE window (compute ring only) |
+| `prt-cp-compute` | P-3, compute ring, one job a step (`PRT_CP_STEPS`, default `copy,dma,write,release,wait,indirect`): `COPY_DATA` and `DMA_DATA` from PRT (0), `WRITE_DATA` and `RELEASE_MEM` into it, `WAIT_REG_MEM == 0` on it, `DISPATCH_INDIRECT` with its arguments in it (0 groups); a marker after each |
+| `prt-gfx-copy`, `-dma`, `-write`, `-wait`, `-dispatch` | P-4, **gfx ring, one step per run, last**: the same packets, and `dispatch` a compute wave loading PRT from the gfx ring. Draws (CB, DB, index and vertex fetch, texture sampling on PRT) are not covered: the probe has no draw harness |
 
 `--awake SEC` keeps one wave spinning on the compute ring while the case runs, so the graphics block
 never idles into GFXOFF. Cases that stop the ring now `_exit` at once instead of freeing buffers
 (which waits on the stopped ring).
+
+`shadow`, `shadow-restore` and `shadow-pushpop` check whether the CP shadows register writes into memory itself, as PAL
+and Mesa use it for mid command buffer preemption and the PS5's CP for libSceAgc's context push and pop. The first job
+turns shadowing on (`CONTEXT_CONTROL` 0x81018002 / 0x81018002), points the CP at a zeroed buffer S with `LOAD_UCONFIG_REG`,
+`LOAD_CONTEXT_REG` and `LOAD_SH_REG` (Mesa's layout: SH space at +0, context at +0x1000, UCONFIG at +0x9000; one range per
+test register), writes 16 harmless context, SH and UCONFIG registers by SET, by a one-pair 0x9F / 0x63 / 0x64 table as
+libSceAgc writes them, by a SET in an IB2 and by such a table in an IB2 (as direct runs execute titles' tables), and turns shadowing off again (as every job of the three does before it
+ends). The case then prints where each value landed in S against `S + region + (register - space start)`, what the
+LOADs left in the SH registers (the CPU's sentinels in S: loaded) and anything else the CP wrote. SH registers are read
+back with `COPY_DATA`; context and UCONFIG registers never are (those reads stop the ring). `SHADOW_CLASSES=ctx,sh,cs,uc`
+picks the shadow enables; `SHADOW_REGS=w14` runs the SH registers Kyty SETs instead of LOADing (RSRC3/RSRC4 of PS, VS, GS, HS,
+`COMPUTE_STATIC_THREAD_MGMT_SE0..3`, `COMPUTE_PGM_RSRC3`) in place of the 16, puts back what they held at each job's end, and
+reads the compute SH ones only with `SHADOW_READ_CS=1` (one such read from the gfx ring stopped it on 28.10); `SHADOW_LOAD=0` adds LOADs from a second region set 1 MiB in with loading off (does such a
+LOAD still move the address?). `shadow-restore` then clobbers the SH registers and loads them back from S in a second
+job, then twice more with the load enables left as amdgpu set them (on only after another context ran on the ring): right
+after our own job and after a second DRM context's job. `shadow-pushpop` writes markers into S before libSceAgc's push
+(`CONTEXT_CONTROL` 0 / 0x80018001, `CLEAR_STATE` 1), before its pop (0 / 0x80018003, `CLEAR_STATE` 2) and before a plain
+`CLEAR_STATE`, and copies S out after each step and after a SET between them; then the two `CONTEXT_CONTROL`s alone; then
+an SH register set with shadowing on, a push that also turns gfx SH shadowing off (0x80008001), a new value, the pop,
+the register read back, and the same without `CLEAR_STATE`. Whether a pop restores context registers takes a draw and
+is not checked. Run each alone, e.g. `./bc250-native-probe --danger shadow --awake 5`; a microcode that writes the
+shadow somewhere else may fault the ring.
+
+### PRT cases (for Kyty's `KYTY_NATIVE_GPU_PRT_NET`, not run yet)
+
+`GEM_VA` with `AMDGPU_VM_PAGE_PRT` and no buffer maps a range whose gfx10 page-table entries have PRT set and VALID
+clear: a client that honours it reads zeros and drops writes, one that does not faults as at an unmapped address
+(never worse than today's unmapped VA). Kyty's PRT net maps the guest's GPU windows that way so a stray GPU access reads
+zeros instead of halting the ring; these cases check each client before the net's default goes on. Run them one at a
+time in this order, with `dmesg | tail` and a ping after each and `bc250-power cycle` at hand; stop at the first that
+misbehaves:
+
+```sh
+./bc250-native-probe --danger prt-map
+./bc250-native-probe --danger prt-split          # then umr in a second shell while it holds (PRT_HOLD_SEC=120)
+./bc250-native-probe --danger prt-read-compute
+./bc250-native-probe --danger prt-write-compute
+./bc250-native-probe --danger prt-kfd-tlb        # PRT_TLB_FLUSH_CMD='...' for the op-14 flush in step 4
+./bc250-native-probe --danger prt-replace-race
+./bc250-native-probe --danger prt-cp-compute
+./bc250-native-probe --danger prt-gfx-copy --awake 5     # gfx ring: one per run, last, each may take the board down
+./bc250-native-probe --danger prt-gfx-write --awake 5
+./bc250-native-probe --danger prt-gfx-wait --awake 5
+./bc250-native-probe --danger prt-gfx-dma --awake 5
+./bc250-native-probe --danger prt-gfx-dispatch --awake 5
+```
+
+`prt-split` creates no CS, so its VM has no VMID; umr has to walk it from its page directory (the held process's
+pasid is printed). Without the pre-split, the rest of the 2 MiB and of the 1 GiB around the buffer should read as
+PTE 0 until a CS or a PRT op rewrites them; with it, as PRT.
+
+### Register shadowing results (2026-10-31, stock amdgpu, kernel 7.2)
+
+- `shadow`: the CP shadows every one of the 16 writes at `S + region + (register - space start)`, Mesa's layout, for
+  SET, for the 0x9F / 0x63 / 0x64 tables, for a SET in an IB2 and for the tables in an IB2. `SQ_THREAD_TRACE_USERDATA_2`,
+  on PAL's never-shadowed list, is shadowed too. The LOADs loaded the CPU's sentinels into the SH registers; nothing
+  written with shadowing off reached S, and the CP wrote nothing else into S.
+- `SHADOW_CLASSES=sh` / `=cs`: the class follows the packet's shader type, not the register. A compute register written
+  by a graphics-type 0x63 (as libSceAgc's DCB dispatches) is shadowed under gfx SH (bit 16) and not under CS SH (bit
+  24); SETs with the compute-type header are shadowed under CS SH only. The place in S is the register's either way.
+- `SHADOW_LOAD=0`: LOADs with loading off neither load nor move the shadow address (the writes still land in the first
+  region set). The CP takes a class's address only from a LOAD that loads.
+- `shadow-restore`: a later job with every load on loads all 6 SH registers back with the values the CP shadowed; so
+  does one with amdgpu's load enables after another DRM context's job. One with amdgpu's load enables right after our
+  own job leaves no trace at all, neither its register reads nor its marker, though its fence signals (twice in two
+  runs; not understood). A preamble sets its load enables itself.
+- `shadow-pushpop`: the push, the pop and a plain `CLEAR_STATE` leave S untouched (every marker survives). Context
+  shadowing goes off at the push and on again at the pop, and the two `CONTEXT_CONTROL`s alone do the same, so it is
+  their shadow enables, not `CLEAR_STATE`. The pop does not load an SH register back from S: it keeps the value set
+  between push and pop, as without `CLEAR_STATE`. Through the shadow, libSceAgc's push and pop save and restore nothing
+  on this microcode; whether the CP keeps context registers of its own between them takes a draw to see. A translator
+  can do it with the shadow itself: copy the context region at a push, load it back at a pop.
 
 ### Direct-execution probes (2026-10-27, two gfx rings, `sched_policy=2`)
 
@@ -154,6 +253,25 @@ never idles into GFXOFF. Cases that stop the ring now `_exit` at once instead of
 For the backend this means a single bad guest address costs a ~10 s freeze of that queue, not
 the machine: every guest range must be mapped before submission, and the fault query plus the
 devcoredump are the debugging path.
+
+### `vmfault` and `vmfault-read` with and without retry (2026-10-31)
+
+- The same for the store and the load, with `amdgpu.noretry=1` (retry off) and with the default `-1`
+  (retry on for GC 10.1): one fault (client TCP; the load: `RW=0`, status `0x00701030`), the wave does
+  not retire, the job times out after ~10 s and only its compute queue is reset.
+- So `noretry` does not change what a fault costs: the faulting wave halts either way. On the gfx ring
+  it is the whole board: Demon's Souls froze it right after this same fault (a TCP read of VA 0 from a
+  gfx VMID). Every address a guest shader can reach has to be mapped.
+
+### `sqkill` result (2026-11-02)
+
+- Op 17 ends the probe's waves at once on both rings, with no queue reset and a clean context afterwards:
+  spinning wave on compute 1.4 ms, on gfx 1.5 ms after the kill; a wave halted by a page fault at VA 0 on
+  compute 0.7 ms, on gfx 1.2 ms after the fault query showed it (the fault itself is seen 4-5 ms after the
+  submit). The follow-up store on the same context passed each time.
+- So the halted wave above is not the end of the board: SQ_CMD KILL for the VMID retires it, the draw or
+  dispatch behind it finishes and the job ends. gfx10's amdgpu has no soft recovery (gfx9's
+  `gfx_v9_0_ring_soft_recovery` is this write), so nothing but the helper does it on the BC-250.
 
 ### `long` result
 
@@ -309,3 +427,20 @@ the attributes (`AMDKFD_IOC_SVM + (n * 8 << _IOC_SIZESHIFT)`, as libhsakmt does)
 distrobox enter bc250-mesa-dev -- make svm_probe && ./svm_probe
 ```
 
+
+### `condexec`, `exitguard`, `kfd_probe condexec|stopwait` (2026-10-31, stock amdgpu 7.2.7)
+
+For Kyty's exit (Pm4Translator::SetExitGuard): how to stop a title's GPU work where it stands.
+
+- `COND_EXEC` runs in a user IB on the gfx ring, on amdgpu's compute ring and on a KFD queue; it skips
+  an IB2 call. EXEC_COUNT 20005 skips right, 70005 does not (the field is narrower).
+- The PFP decides a `COND_EXEC` before an ME `WAIT_REG_MEM` ahead of it is released: the word cleared
+  while the ME waits comes too late, the guarded write still lands. With `PFP_SYNC_ME` after the wait,
+  or with a PFP wait, it is skipped.
+- The gfx guard (`COND_EXEC` over a chain to 8 filler NOPs) leaves the IB and the job ends, also when
+  the word is set while an ME (+`PFP_SYNC_ME`) or PFP wait waits.
+- The same chain on amdgpu's compute ring (MEC) froze the whole board at once, with nothing in the
+  kernel log. On MEC only `COND_EXEC` with a count.
+- `kfd_probe stopwait destroy`: `DESTROY_QUEUE` of a KFD queue waiting on a label nobody writes takes
+  0.8 ms and the queue never runs again; `stopwait exit`: the process exits with the queue waiting, KFD
+  tears it down, the next process's queue works.

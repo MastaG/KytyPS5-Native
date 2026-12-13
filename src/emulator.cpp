@@ -11,6 +11,7 @@
 #include "common/subsystems.h"
 #include "common/systemInfo.h"
 #include "common/threads.h"
+#include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/window.h"
 #include "kernel/fileSystem.h"
@@ -25,8 +26,8 @@
 #include "loader/additionalContent.h"
 #include "loader/runtimeLinker.h"
 #include "loader/systemContent.h"
-#include "loader/timer.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <thread>
@@ -105,7 +106,6 @@ static void Init(const Config::ConfigOptions& cfg, const std::filesystem::path& 
 	}
 
 	// Initialization order is explicit; destruction is automatic and reversed.
-	subsystems.Initialize<Loader::Timer::Lifecycle>();
 	subsystems.Initialize<Libs::LibKernel::PthreadLifecycle>();
 	subsystems.Initialize<Profiler::Lifecycle>();
 	subsystems.Initialize<Libs::Network::Lifecycle>();
@@ -134,15 +134,18 @@ static void LoadElf(const std::filesystem::path& elf, bool dbg_print_reloc = fal
 }
 
 static void Execute(const std::filesystem::path& game_patch) {
-	auto           patch_path = game_patch;
-	Common::Thread guest_thread(
-	    [](void* param) {
-		    auto* rt = Common::Singleton<Loader::RuntimeLinker>::Instance();
-		    rt->Execute(*static_cast<const std::filesystem::path*>(param));
-	    },
-	    &patch_path);
+	std::thread([game_patch] {
+		Common::Singleton<Loader::RuntimeLinker>::Instance()->Execute(game_patch);
+	}).detach();
 	Libs::Graphics::WindowRun();
-	std::quick_exit(0);
+	// 0, or after Restart game in the in-game menu the launch wrapper's restart status (it starts the game again).
+	const int status = Libs::Graphics::GameExitStatus();
+	if (status != 0) {
+		Log::WriteToConsoleAndLog(
+		    fmt::format("Restart game: exit status {}, the launch wrapper starts the game again\n", status));
+		std::fflush(nullptr);
+	}
+	std::quick_exit(status);
 }
 
 void Run(const RunOptions& options) {
@@ -179,8 +182,16 @@ void Run(const RunOptions& options) {
 	ok = at_quick_exit(Common::Subsystems::EmergencyShutdownActive);
 	EXIT_NOT_IMPLEMENTED(ok != 0);
 
-	Libs::LibKernel::FileSystem::Mount(options.app0_dir, "/app0");
+	// /hostapp mounts the same folder writable.
+	Libs::LibKernel::FileSystem::Mount(options.app0_dir, "/app0", true);
 	Libs::LibKernel::FileSystem::Mount(options.app0_dir, "/hostapp");
+
+	// Homebrew installed under data/homebrew/<title> can read shared assets from /data.
+	const auto homebrew = options.app0_dir.parent_path();
+	const auto data = homebrew.parent_path();
+	if (homebrew.filename() == "homebrew" && data.filename() == "data") {
+		Libs::LibKernel::FileSystem::Mount(data, "/data", true);
+	}
 
 	MountSandboxDirs();
 

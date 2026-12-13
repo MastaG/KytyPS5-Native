@@ -14,6 +14,14 @@ struct Lifecycle {
 	static constexpr auto        shutdown   = Libs::Audio::Shutdown;
 };
 
+// Channels of the host's default playback device (2, 6, 8...), 0 when it can't be read. Cached;
+// `refresh` asks the device again (only while no stream is open).
+int DetectedOutputChannels(bool refresh = false);
+
+// What the guest is told its speakers can take: 8 (7.1 PCM) for a 5.1 or larger device, which SDL
+// folds down to the device's layout; 1 or 2 otherwise. 2 when the device can't be read.
+int ReportedOutputChannels();
+
 namespace AudioOut {
 
 struct AudioOutOutputParam;
@@ -131,6 +139,18 @@ struct AjmDecAt9ConfigDataInfo {
 	uint32_t superframe_size;
 };
 
+struct AjmDecMp3ParseFrameInfo {
+	size_t   frame_size;
+	uint32_t num_channels;
+	uint32_t samples_per_channel;
+	uint32_t bitrate;
+	uint32_t sample_rate;
+	uint32_t encoder_delay;
+	uint32_t num_frames;
+	uint32_t total_samples;
+	uint32_t ofl_type;
+};
+
 int KYTY_SYSV_ABI AjmInitialize(int64_t reserved, uint32_t* context);
 int KYTY_SYSV_ABI AjmModuleRegister(uint32_t context, uint32_t codec, int64_t reserved);
 int KYTY_SYSV_ABI AjmModuleUnregister(uint32_t context, uint32_t codec);
@@ -191,6 +211,8 @@ int KYTY_SYSV_ABI AjmBatchJobRunSplit(AjmBatchInfo* info, uint32_t instance, uin
                                       void* sideband_output, size_t sideband_output_size);
 int KYTY_SYSV_ABI AjmDecAt9ParseConfigData(const void*              config_data,
                                            AjmDecAt9ConfigDataInfo* config_info);
+int KYTY_SYSV_ABI AjmDecMp3ParseFrame(const void* bitstream, size_t size, int parse_ofl,
+                                      AjmDecMp3ParseFrameInfo* frame_info);
 const char* KYTY_SYSV_ABI AjmStrError(int error);
 
 } // namespace Ajm

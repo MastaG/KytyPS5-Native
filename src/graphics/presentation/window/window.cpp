@@ -35,6 +35,11 @@
 #include <vector>
 #include <vulkan/vk_platform.h>
 
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+#endif
+
 #include "stb_image.h"
 
 // IWYU pragma: no_include <intrin.h>
@@ -75,7 +80,7 @@ static bool ControllerAxisIsTrigger(int axis_id) {
 
 static int ControllerAxisValueFromSdl(int axis_id, int axis_value) {
 	return ControllerAxisIsTrigger(axis_id)
-	           ? Controller::controller_get_axis(0, SDL_JOYSTICK_AXIS_MAX, axis_value)
+	           ? Controller::controller_get_trigger(axis_value)
 	           : Controller::controller_get_axis(SDL_JOYSTICK_AXIS_MIN, SDL_JOYSTICK_AXIS_MAX,
 	                                             axis_value);
 }
@@ -134,16 +139,53 @@ struct EventController {
 namespace {
 
 std::unique_ptr<WindowContext> g_window;
+Common::Mutex                  g_luminance_mutex;
+DisplayLuminance               g_luminance;
 
 } // namespace
 
-constexpr const char* KYTY_SDL_WINDOW_CAPTION = "Game";
-
-static void SetPause(WindowLoopState& game, bool flag) {
-	LOGF("Pause: %s\n", flag ? "true" : "false");
-
-	game.paused.store(flag, std::memory_order_release);
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+// A factory caches output descriptions, so each query creates a new one.
+static bool GetOutputDesc(HMONITOR monitor, DXGI_OUTPUT_DESC1* desc) {
+	Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+	Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+	Microsoft::WRL::ComPtr<IDXGIOutput>   output;
+	Microsoft::WRL::ComPtr<IDXGIOutput6>  output6;
+	if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+		return false;
+	}
+	for (UINT a = 0; factory->EnumAdapters1(a, &adapter) == S_OK; a++) {
+		for (UINT o = 0; adapter->EnumOutputs(o, &output) == S_OK; o++) {
+			if (SUCCEEDED(output.As(&output6)) && SUCCEEDED(output6->GetDesc1(desc)) &&
+			    desc->Monitor == monitor) {
+				return true;
+			}
+		}
+	}
+	return false;
 }
+
+// The DXGI values include the monitor's calibration profile when one exists.
+static void RefreshDisplayLuminance(SDL_Window* window) {
+	auto* hwnd = static_cast<HWND>(SDL_GetPointerProperty(
+	    SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+
+	DXGI_OUTPUT_DESC1 desc {};
+	DisplayLuminance  luminance;
+	if (GetOutputDesc(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &desc) &&
+	    desc.MaxLuminance > 0.0f && desc.MaxFullFrameLuminance > 0.0f) {
+		luminance = {desc.MaxFullFrameLuminance, desc.MaxLuminance, desc.MinLuminance};
+	}
+	LOGF("Display luminance: max full frame = %g, max = %g, min = %g nits\n",
+	     luminance.max_full_frame, luminance.max, luminance.min);
+	Common::LockGuard lock(g_luminance_mutex);
+	g_luminance = luminance;
+}
+#else
+static void RefreshDisplayLuminance(SDL_Window* /*window*/) {}
+#endif
+
+constexpr const char* KYTY_SDL_WINDOW_CAPTION = "Game";
 
 static void GameEventQuit(WindowLoopState& game) {
 	LOGF("Event: quit\n");
@@ -278,7 +320,10 @@ static void GameEventFinger([[maybe_unused]] const EventFinger& f) {
 }
 
 static void GameEventController([[maybe_unused]] const EventController& f) {
-	EXIT_NOT_IMPLEMENTED(f.remapped);
+	if (f.remapped) {
+		HostInputRemapGamepad(f.id);
+		return;
+	}
 
 #ifdef KYTY_DBG_INPUT
 	if (f.added || f.removed) {
@@ -337,26 +382,6 @@ static void GameEventController([[maybe_unused]] const EventController& f) {
 
 static void GameEventLowMemory() {
 	LOGF("Event: low_memory\n");
-}
-
-static void GameEventWillEnterBackground(WindowLoopState& game) {
-	LOGF("Event: will_enter_background\n");
-
-	SetPause(game, true);
-}
-
-static void GameEventDidEnterBackground() {
-	LOGF("Event: did_enter_background\n");
-}
-
-static void GameEventWillEnterForeground() {
-	LOGF("Event: will_enter_foreground\n");
-}
-
-static void GameEventDidEnterForeground(WindowLoopState& game) {
-	LOGF("Event: did_enter_foreground\n");
-
-	SetPause(game, false);
 }
 
 void WindowContext::Resize(int new_width, int new_height) {
@@ -426,6 +451,8 @@ void WindowContext::ProcessWindowEvent(const SDL_WindowEvent& event) {
 		case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
 			LOGF("Window %" PRIu32 " closed\n", window_event.windowID);
 			break;
+		case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+		case SDL_EVENT_WINDOW_HDR_STATE_CHANGED: RefreshDisplayLuminance(window); break;
 		default:
 			LOGF("Window %" PRIu32 " got unknown event %" PRIu32 "\n", window_event.windowID,
 			     static_cast<uint32_t>(window_event.type));
@@ -518,14 +545,6 @@ void WindowContext::ProcessEvent(double time_s) {
 		case SDL_EVENT_TERMINATING: GameEventTerminate(game); break;
 
 		case SDL_EVENT_LOW_MEMORY: GameEventLowMemory(); break;
-
-		case SDL_EVENT_WILL_ENTER_BACKGROUND: GameEventWillEnterBackground(game); break;
-
-		case SDL_EVENT_DID_ENTER_BACKGROUND: GameEventDidEnterBackground(); break;
-
-		case SDL_EVENT_WILL_ENTER_FOREGROUND: GameEventWillEnterForeground(); break;
-
-		case SDL_EVENT_DID_ENTER_FOREGROUND: GameEventDidEnterForeground(game); break;
 
 		case SDL_EVENT_KEY_DOWN:
 		case SDL_EVENT_KEY_UP: {
@@ -678,6 +697,24 @@ void WindowContext::ProcessEvent(double time_s) {
 
 			c.id                = event->gbutton.which;
 			c.button            = event->gbutton.button;
+			// Split trackpads (KYTY_PAD_TRACKPADS): the right trackpad's click (misc2 on a Steam Controller (2026) and a
+			// Steam Deck) clicks the touch pad as the left one's does; the click lasts while either is down.
+			if (c.button == SDL_GAMEPAD_BUTTON_TOUCHPAD || c.button == SDL_GAMEPAD_BUTTON_MISC2) {
+				auto* pad = SDL_GetGamepadFromID(c.id);
+				// Its trackpads have no click of their own: a haptic tick on the clicked side (left: touchpad, right: misc2).
+				if (pad != nullptr && SDL_GetNumGamepadTouchpads(pad) == 2) {
+					Controller::TrackpadClickFeedback(static_cast<int>(c.id), c.button == SDL_GAMEPAD_BUTTON_MISC2,
+					                                  event->gbutton.down);
+				}
+				if (pad != nullptr && Controller::SplitTrackpads(SDL_GetNumGamepadTouchpads(pad))) {
+					const auto other = c.button == SDL_GAMEPAD_BUTTON_TOUCHPAD ? SDL_GAMEPAD_BUTTON_MISC2
+					                                                            : SDL_GAMEPAD_BUTTON_TOUCHPAD;
+					if (!event->gbutton.down && SDL_GetGamepadButton(pad, other)) {
+						break;
+					}
+					c.button = SDL_GAMEPAD_BUTTON_TOUCHPAD;
+				}
+			}
 			c.axis_id           = SDL_GAMEPAD_AXIS_INVALID;
 			c.axis_value        = 0;
 			c.down              = event->gbutton.down;
@@ -698,12 +735,15 @@ void WindowContext::ProcessEvent(double time_s) {
 		case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
 		case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
 		case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
-			if (event->gtouchpad.touchpad == 0) {
-				Controller::SetTouchPad(event->gtouchpad.which, event->gtouchpad.finger,
-				                        event->gtouchpad.type != SDL_EVENT_GAMEPAD_TOUCHPAD_UP,
-				                        event->gtouchpad.x, event->gtouchpad.y);
-			}
+		{
+			auto*     pad       = SDL_GetGamepadFromID(event->gtouchpad.which);
+			const int touchpads = pad != nullptr ? SDL_GetNumGamepadTouchpads(pad) : 1;
+			Controller::SetGamepadTouchPad(event->gtouchpad.which, touchpads, event->gtouchpad.touchpad,
+			                               event->gtouchpad.finger,
+			                               event->gtouchpad.type != SDL_EVENT_GAMEPAD_TOUCHPAD_UP,
+			                               event->gtouchpad.x, event->gtouchpad.y);
 			break;
+		}
 
 		case SDL_EVENT_GAMEPAD_SENSOR_UPDATE: {
 			const auto& sensor = event->gsensor;
@@ -747,25 +787,15 @@ void WindowContext::ProcessEvent(double time_s) {
 
 void WindowContext::Run() {
 	Common::Timer timer;
-	timer.Start();
 
 	loop.event     = {};
 	loop.need_exit = false;
-	loop.paused.store(false, std::memory_order_release);
 
 	constexpr uint64_t title_interval_ms = 1000;
 	auto               title_time        = SDL_GetTicks();
 	auto               title_frames      = loop.presented_frames.load(std::memory_order_relaxed);
 
 	while (!loop.need_exit) {
-		if (loop.paused.load(std::memory_order_acquire)) {
-			if (!timer.IsPaused()) {
-				timer.Pause();
-			}
-		} else if (timer.IsPaused()) {
-			timer.Resume();
-		}
-
 		// Refresh the title on the main thread without making presentation wait for it.
 		const auto now     = SDL_GetTicks();
 		const auto elapsed = now - title_time;
@@ -798,6 +828,17 @@ static void WindowCreate(WindowContext& context) {
 	// RenderDoc can hide Wayland Vulkan surface support; prefer X11 for captures.
 	if (Config::RenderDocEnabled()) {
 		SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
+	}
+	// SDL3's Linux libudev HIDAPI monitor subscribes to every udev subsystem unfiltered, so an
+	// unrelated flapping USB device (e.g., a USB Wi-Fi dongle) triggers full HIDAPI/libusb
+	// re-enumeration while holding SDL_LockJoysticks() (stalling guest pad calls for ~1 s).
+	// Using /dev hidraw* inotify (HIDAPI_UDEV=0) + native hidraw (HIDAPI_LIBUSB=0) preserves
+	// instant USB/Bluetooth gamepad hotplug while ignoring non-HID USB churn.
+	if (std::getenv("SDL_HIDAPI_UDEV") == nullptr) {
+		SDL_SetHint(SDL_HINT_HIDAPI_UDEV, "0");
+	}
+	if (std::getenv("SDL_HIDAPI_LIBUSB") == nullptr) {
+		SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, "0");
 	}
 #endif
 	if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
@@ -838,6 +879,7 @@ static void WindowCreate(WindowContext& context) {
 		EXIT("%s\n", SDL_GetError());
 	}
 
+	RefreshDisplayLuminance(context.window);
 	SDL_SetWindowPosition(context.window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 	MarkGamescopeWindow(context.window);
 	HostInputInit(context.window);
@@ -884,6 +926,11 @@ void WindowShutdown() {
 		Controller::EmergencyShutdown();
 		g_window.reset();
 	}
+}
+
+DisplayLuminance WindowGetDisplayLuminance() {
+	Common::LockGuard lock(g_luminance_mutex);
+	return g_luminance;
 }
 
 static int WindowIconRead(void* user, char* data, int size) {
@@ -973,13 +1020,7 @@ void WindowContext::UpdateTitle(uint64_t frame_num, double current_fps) {
 	    Loader::SystemContentParamSfoGetString("APP_VER", app_ver, sizeof(app_ver));
 	static const std::string processor_name = Common::GetSystemInfo().ProcessorName;
 
-#if KYTY_BUILD == KYTY_BUILD_DEBUG
-	static constexpr auto build_type = "Debug";
-#elif KYTY_BUILD == KYTY_BUILD_RELEASE
-	static constexpr auto build_type = "Release";
-#else
-	static constexpr auto build_type = "Unknown";
-#endif
+	static constexpr auto build_type = KYTY_BUILD == KYTY_BUILD_DEBUG ? "Debug" : "Release";
 
 	const auto* device_name = graphic_ctx.GetPhysicalDeviceProperties().deviceName.data();
 	auto text = fmt::format(

@@ -5,6 +5,7 @@
 #include "common/archive.h"
 #include "common/file.h"
 #include "ArchiveTestFixture.h"
+#include "FileTimeTestUtil.h"
 #include "common/logging/log.h"
 #include "common/singleton.h"
 #include "common/subsystems.h"
@@ -30,9 +31,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -50,6 +53,10 @@ namespace Libs::LibKernelApr {
 void InitLibKernel_1_Apr(Loader::SymbolDatabase *symbols);
 }
 
+namespace Libs::LibKernel {
+void KernelDispatchPendingSignalForCurrentThread();
+}
+
 namespace Libs {
 void InitLibKernel_1(Loader::SymbolDatabase *symbols);
 void InitSysmodule_1(Loader::SymbolDatabase *symbols);
@@ -59,6 +66,10 @@ void InitAppContent_1(Loader::SymbolDatabase *symbols);
 
 namespace Libs::LibAmpr {
 void InitAmpr_1(Loader::SymbolDatabase *symbols);
+}
+
+namespace Libs::LibAudioPropagation {
+void InitAudio_1_AudioPropagation(Loader::SymbolDatabase *symbols);
 }
 
 namespace Libs::LibNet {
@@ -71,6 +82,10 @@ void InitNet_1_NpWebApi2(Loader::SymbolDatabase *symbols);
 
 namespace Libs::LibNpCommerce {
 void InitNet_1_NpCommerce(Loader::SymbolDatabase *symbols);
+}
+
+namespace Libs::LibNpAuth {
+void InitNet_1_NpAuth(Loader::SymbolDatabase *symbols);
 }
 
 namespace Libs::LibNpEntitlementAccess {
@@ -97,6 +112,49 @@ void WaitForMutexTest(Predicate ready) {
   }
 }
 
+struct SignalExports {
+  int(KYTY_SYSV_ABI *install)(int, void *);
+  int(KYTY_SYSV_ABI *remove)(int);
+  int(KYTY_SYSV_ABI *raise)(Libs::LibKernel::Pthread, int);
+};
+
+SignalExports ResolveSignalExports() {
+  Loader::SymbolDatabase symbols;
+  Libs::InitLibKernel_1(&symbols);
+  auto find = [&](const char *nid) {
+    const auto *symbol = symbols.FindByNid(nid, Loader::SymbolType::Func);
+    Check(symbol != nullptr, "signal exports resolve");
+    return symbol->vaddr;
+  };
+  return {reinterpret_cast<decltype(SignalExports::install)>(find("WkwEd3N7w0Y")),
+          reinterpret_cast<decltype(SignalExports::remove)>(find("Qhv5ARAoOEc")),
+          reinterpret_cast<decltype(SignalExports::raise)>(find("il03nluKfMk"))};
+}
+
+// Waits until a guest thread's host thread sleeps in a blocking call.
+void WaitUntilSleeping(Libs::LibKernel::Pthread thread) {
+  const auto path = "/proc/self/task/" +
+                    std::to_string(Libs::LibKernel::PthreadGetHostThreadId(thread)) + "/stat";
+  WaitForMutexTest([&] {
+    std::ifstream stat(path);
+    std::string line;
+    std::getline(stat, line);
+    const auto state = line.rfind(") ");
+    return state != std::string::npos && line[state + 2] == 'S';
+  });
+}
+
+void TestStaticRwlockDestroy() {
+  using namespace Libs::LibKernel;
+  PthreadRwlock rwlock = nullptr;
+  Check(PthreadRwlockDestroy(nullptr) == KERNEL_ERROR_EINVAL &&
+            PthreadRwlockDestroy(&rwlock) == OK && rwlock == nullptr,
+        "destroy an untouched static rwlock without allocating it");
+  Check(PthreadRwlockRdlock(&rwlock) == OK && PthreadRwlockUnlock(&rwlock) == OK &&
+            PthreadRwlockDestroy(&rwlock) == OK,
+        "static rwlock remains usable after destroying its untouched initializer");
+}
+
 struct MutexWaiter {
   Libs::LibKernel::PthreadMutex *mutex;
   Libs::LibKernel::KernelUseconds timeout = 0;
@@ -104,7 +162,7 @@ struct MutexWaiter {
   Libs::LibKernel::Pthread thread = nullptr;
   std::vector<uint8_t> stack = std::vector<uint8_t>(1024 * 1024);
   std::atomic<unsigned> parked{0}, resume{0};
-  std::atomic<bool> acquired{false}, release{false}, finished{false};
+  std::atomic<bool> locking{false}, acquired{false}, release{false}, finished{false};
   int result = 0;
 };
 
@@ -120,6 +178,7 @@ void *KYTY_SYSV_ABI RunMutexWaiter(void *arg) {
   using namespace Libs::LibKernel;
   auto &waiter = *static_cast<MutexWaiter *>(arg);
   current_mutex_waiter = &waiter;
+  waiter.locking = true;
   waiter.result = waiter.timeout == 0 ? PthreadMutexLock(waiter.mutex)
                                       : PthreadMutexTimedlock(waiter.mutex, waiter.timeout);
   if (waiter.result == OK) {
@@ -135,7 +194,15 @@ void *KYTY_SYSV_ABI RunMutexWaiter(void *arg) {
   return nullptr;
 }
 
-void QueueMutexWaiter(MutexWaiter &waiter) {
+// Parks a waiter that sleeps in the contended lock, after it enqueued itself.
+void ParkInLockWait(const SignalExports &signals, MutexWaiter &waiter) {
+  WaitUntilSleeping(waiter.thread);
+  const auto ticket = waiter.parked.load() + 1;
+  Check(signals.raise(waiter.thread, 30) == OK, "raise a signal on the mutex waiter");
+  WaitForMutexTest([&] { return waiter.parked.load() == ticket; });
+}
+
+void QueueMutexWaiter(const SignalExports &signals, MutexWaiter &waiter) {
   using namespace Libs::LibKernel;
   PthreadAttr attr = nullptr;
   Check(PthreadAttrInit(&attr) == OK &&
@@ -143,10 +210,9 @@ void QueueMutexWaiter(MutexWaiter &waiter) {
             PthreadCreate(&waiter.thread, &attr, RunMutexWaiter, &waiter, "MutexTest") == OK &&
             PthreadAttrDestroy(&attr) == OK,
         "create guest mutex waiter");
-  // Pending guest signals are dispatched inside the contended lock, after enqueueing.
-  // Holding that callback proves queue order without letting the waiter acquire.
-  PthreadQueuePendingSignal(waiter.thread, 30);
-  WaitForMutexTest([&] { return waiter.parked.load() == 1; });
+  WaitForMutexTest([&] { return waiter.locking.load(); });
+  // Holding the handler proves queue order without letting the waiter acquire.
+  ParkInLockWait(signals, waiter);
 }
 
 void TestMutexHandoff() {
@@ -154,14 +220,9 @@ void TestMutexHandoff() {
   Common::Singleton<Loader::RuntimeLinker>::Instance();
   Initialize();
   PthreadInitSelfForMainThread();
-  Loader::SymbolDatabase symbols;
-  Libs::InitLibKernel_1(&symbols);
-  const auto *install_symbol = symbols.FindByNid("WkwEd3N7w0Y", Loader::SymbolType::Func);
-  const auto *remove_symbol = symbols.FindByNid("Qhv5ARAoOEc", Loader::SymbolType::Func);
-  Check(install_symbol != nullptr && remove_symbol != nullptr, "mutex signal exports resolve");
-  const auto install = reinterpret_cast<int(KYTY_SYSV_ABI *)(int, void *)>(install_symbol->vaddr);
-  const auto remove = reinterpret_cast<int(KYTY_SYSV_ABI *)(int)>(remove_symbol->vaddr);
-  Check(install(30, reinterpret_cast<void *>(ParkMutexWaiter)) == OK, "install mutex test signal");
+  const auto signals = ResolveSignalExports();
+  Check(signals.install(30, reinterpret_cast<void *>(ParkMutexWaiter)) == OK,
+        "install mutex test signal");
 
   PthreadMutexattr attr = nullptr;
   Check(PthreadMutexattrInit(&attr) == OK && PthreadMutexattrSettype(&attr, 2) == OK,
@@ -172,9 +233,10 @@ void TestMutexHandoff() {
               PthreadMutexLock(&mutex) == OK && PthreadMutexLock(&mutex) == OK,
           "lock recursive mutex twice");
     std::array<MutexWaiter, 3> waiters{{{&mutex}, {&mutex}, {&mutex}}};
-    waiters[timed].timeout = 5000;
+    // Long enough for the timed waiter to park before it expires.
+    waiters[timed].timeout = 200000;
     for (auto &waiter : waiters) {
-      QueueMutexWaiter(waiter);
+      QueueMutexWaiter(signals, waiter);
     }
     waiters[timed].resume = 1;
     Check(PthreadJoin(waiters[timed].thread, nullptr) == OK &&
@@ -183,20 +245,22 @@ void TestMutexHandoff() {
     Check(PthreadMutexUnlock(&mutex) == OK && PthreadMutexTrylock(&mutex) == OK &&
               PthreadMutexUnlock(&mutex) == OK,
           "partial recursive unlock retains ownership");
-    Check(PthreadMutexUnlock(&mutex) == OK &&
-              PthreadMutexTrylock(&mutex) == KERNEL_ERROR_EBUSY,
-          "unlock reserves ownership before queued waiter runs");
+    // The last unlock frees the mutex and wakes the first waiter; a thread that gets there first takes it, also
+    // while waiters queue. These waiters are parked in the signal handler and not starving, so there is no handoff.
+    Check(PthreadMutexUnlock(&mutex) == OK && PthreadMutexTrylock(&mutex) == OK &&
+              PthreadMutexUnlock(&mutex) == OK,
+          "unlock frees the mutex while non-starving waiters queue");
     for (auto &waiter : waiters) {
       if (&waiter == &waiters[timed]) {
         continue;
       }
       waiter.resume = 1;
       WaitForMutexTest([&] { return waiter.acquired.load(); });
-      Check(PthreadMutexTrylock(&mutex) == KERNEL_ERROR_EBUSY, "FIFO waiter owns mutex");
+      Check(PthreadMutexTrylock(&mutex) == KERNEL_ERROR_EBUSY, "resumed waiter owns the mutex");
       waiter.release = true;
       WaitForMutexTest([&] { return waiter.finished.load(); });
       Check(PthreadJoin(waiter.thread, nullptr) == OK && waiter.result == OK,
-            "FIFO waiter completes");
+            "resumed waiter completes");
     }
     Check(PthreadMutexLock(&mutex) == OK && PthreadMutexUnlock(&mutex) == OK &&
               PthreadMutexDestroy(&mutex) == OK,
@@ -211,14 +275,15 @@ void TestMutexHandoff() {
         "nonrecursive self timed lock reports deadlock");
   MutexWaiter waiter{&mutex};
   waiter.cancel = true;
-  QueueMutexWaiter(waiter);
+  QueueMutexWaiter(signals, waiter);
   Check(PthreadCancel(waiter.thread) == OK, "cancel queued mutex waiter");
-  PthreadQueuePendingSignal(waiter.thread, 30);
   waiter.resume = 1;
-  WaitForMutexTest([&] { return waiter.parked.load() == 2; });
-  Check(PthreadMutexUnlock(&mutex) == OK &&
-            PthreadMutexTrylock(&mutex) == KERNEL_ERROR_EBUSY,
-        "canceled waiter retains its queue position");
+  ParkInLockWait(signals, waiter);
+  // Cancellation is deferred, so the canceled waiter stays queued. It is not starving, so the unlock frees the
+  // mutex and the main thread can take it and give it back; the waiter takes it once it runs again (checked below).
+  Check(PthreadMutexUnlock(&mutex) == OK && PthreadMutexTrylock(&mutex) == OK &&
+            PthreadMutexUnlock(&mutex) == OK,
+        "canceled waiter stays queued while the freed mutex can be taken");
   waiter.release = true;
   waiter.resume = 2;
   void *result = nullptr;
@@ -226,8 +291,173 @@ void TestMutexHandoff() {
             result == reinterpret_cast<void *>(-1) && waiter.acquired && waiter.finished,
         "mutex lock defers cancellation until explicit cancellation point");
   Check(PthreadMutexLock(&mutex) == OK && PthreadMutexUnlock(&mutex) == OK &&
-            PthreadMutexDestroy(&mutex) == OK && remove(30) == OK,
+            PthreadMutexDestroy(&mutex) == OK && signals.remove(30) == OK,
         "mutex remains usable after waiter cancellation");
+}
+
+std::atomic<int> dispatched_signals{0}, sleepers_started{0};
+std::atomic<bool> release_signal{false}, stop_sleepers{false};
+std::atomic<Libs::LibKernel::Pthread> handler_child{nullptr};
+
+void KYTY_SYSV_ABI CountDispatchedSignal(int, void *) { dispatched_signals++; }
+
+void TestPendingSignalDispatch() {
+  using namespace Libs::LibKernel;
+  Loader::SymbolDatabase symbols;
+  Libs::InitLibKernel_1(&symbols);
+  const auto *install_symbol = symbols.FindByNid("WkwEd3N7w0Y", Loader::SymbolType::Func);
+  const auto *remove_symbol = symbols.FindByNid("Qhv5ARAoOEc", Loader::SymbolType::Func);
+  Check(install_symbol != nullptr && remove_symbol != nullptr, "signal handler exports resolve");
+  const auto install = reinterpret_cast<int(KYTY_SYSV_ABI *)(int, void *)>(install_symbol->vaddr);
+  const auto remove = reinterpret_cast<int(KYTY_SYSV_ABI *)(int)>(remove_symbol->vaddr);
+  Check(install(30, reinterpret_cast<void *>(CountDispatchedSignal)) == OK,
+        "install signal handler");
+
+  PthreadQueuePendingSignal(PthreadSelf(), 30);
+  const auto start = std::chrono::steady_clock::now();
+  for (int call = 0; call < 1000000; ++call) {
+    KernelDispatchPendingSignalForCurrentThread();
+  }
+  Check(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(50) &&
+            dispatched_signals == 1,
+        "a pending signal dispatches once and idle dispatches skip the signal scan");
+  Check(remove(30) == OK, "remove signal handler");
+}
+
+// Sleeps in guest waits until released.
+void KYTY_SYSV_ABI HoldSignal(int, void *) {
+  dispatched_signals++;
+  while (!release_signal) {
+    Libs::LibKernel::KernelUsleep(1000);
+  }
+}
+
+// Raises again on a thread whose HoldSignal runs and checks the raise waits for it to return.
+void CheckRaiseWaitsForHeldHandler(const SignalExports &signals, Libs::LibKernel::Pthread thread) {
+  WaitForMutexTest([] { return dispatched_signals.load() == 1; });
+  Check(signals.raise(thread, 30) == OK, "raise a signal during its handler");
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  Check(dispatched_signals.load() == 1, "a raise during the handler waits until it returns");
+  release_signal = true;
+  WaitForMutexTest([] { return dispatched_signals.load() == 2; });
+}
+
+void *KYTY_SYSV_ABI SleepUntilStopped(void *) {
+  sleepers_started++;
+  while (!stop_sleepers) {
+    Libs::LibKernel::KernelUsleep(1000);
+  }
+  return nullptr;
+}
+
+// A guest thread with a stack of its own (the test does not set up the guest address space).
+Libs::LibKernel::PthreadAttr AttrWithOwnStack() {
+  using namespace Libs::LibKernel;
+  static std::vector<std::vector<uint8_t>> stacks;
+  stacks.emplace_back(1024 * 1024);
+  PthreadAttr attr = nullptr;
+  Check(PthreadAttrInit(&attr) == OK &&
+            PthreadAttrSetstack(&attr, stacks.back().data(), stacks.back().size()) == OK,
+        "thread attributes with a stack");
+  return attr;
+}
+
+Libs::LibKernel::Pthread StartSleeper() {
+  Libs::LibKernel::Pthread sleeper = nullptr;
+  const auto started = sleepers_started.load();
+  auto attr = AttrWithOwnStack();
+  Check(Libs::LibKernel::PthreadCreate(&sleeper, &attr, SleepUntilStopped, nullptr,
+                                       "Sleeper") == OK &&
+            Libs::LibKernel::PthreadAttrDestroy(&attr) == OK,
+        "create a sleeping guest thread");
+  WaitForMutexTest([&] { return sleepers_started.load() > started; });
+  return sleeper;
+}
+
+void KYTY_SYSV_ABI CreateSleeperInHandler(int, void *) { handler_child = StartSleeper(); }
+
+void TestSignalWaitsForRunningHandler() {
+  using namespace Libs::LibKernel;
+  const auto signals = ResolveSignalExports();
+  Check(signals.install(30, reinterpret_cast<void *>(HoldSignal)) == OK,
+        "install holding signal handler");
+  auto *sleeper = StartSleeper();
+  Check(signals.raise(sleeper, 30) == OK, "raise a signal on a sleeping thread");
+  CheckRaiseWaitsForHeldHandler(signals, sleeper);
+  stop_sleepers = true;
+  Check(PthreadJoin(sleeper, nullptr) == OK && signals.remove(30) == OK,
+        "stop the signaled thread");
+}
+
+void *KYTY_SYSV_ABI RaiseOnSelf(void *arg) {
+  const auto &signals = *static_cast<const SignalExports *>(arg);
+  Check(signals.raise(Libs::LibKernel::PthreadSelf(), 30) == OK,
+        "raise a signal on the current thread");
+  return nullptr;
+}
+
+void TestSelfRaiseHoldsOtherRaises() {
+  using namespace Libs::LibKernel;
+  auto signals = ResolveSignalExports();
+  dispatched_signals = 0;
+  release_signal = false;
+  Check(signals.install(30, reinterpret_cast<void *>(HoldSignal)) == OK,
+        "install holding signal handler");
+  Pthread raiser = nullptr;
+  auto raiser_attr = AttrWithOwnStack();
+  Check(PthreadCreate(&raiser, &raiser_attr, RaiseOnSelf, &signals, "SelfRaiser") == OK &&
+            PthreadAttrDestroy(&raiser_attr) == OK,
+        "create a self-raising thread");
+  CheckRaiseWaitsForHeldHandler(signals, raiser);
+  Check(PthreadJoin(raiser, nullptr) == OK && signals.remove(30) == OK,
+        "stop the self-raising thread");
+}
+
+void TestThreadCreatedInHandlerTakesSignals() {
+  using namespace Libs::LibKernel;
+  const auto signals = ResolveSignalExports();
+  dispatched_signals = 0;
+  stop_sleepers = false;
+  Check(signals.install(30, reinterpret_cast<void *>(CreateSleeperInHandler)) == OK,
+        "install thread-creating signal handler");
+  auto *parent = StartSleeper();
+  Check(signals.raise(parent, 30) == OK, "raise a signal that creates a thread");
+  WaitForMutexTest([] { return handler_child.load() != nullptr; });
+  Check(signals.remove(30) == OK &&
+            signals.install(30, reinterpret_cast<void *>(CountDispatchedSignal)) == OK,
+        "install counting signal handler");
+  // The child starts with the dispatch signal its creator blocked inside the handler.
+  Check(signals.raise(handler_child, 30) == OK, "raise a signal on the child");
+  WaitForMutexTest([] { return dispatched_signals.load() == 1; });
+  stop_sleepers = true;
+  Check(PthreadJoin(parent, nullptr) == OK && PthreadJoin(handler_child, nullptr) == OK &&
+            signals.remove(30) == OK,
+        "stop the parent and child threads");
+}
+
+void *KYTY_SYSV_ABI ReturnFromGuestThread(void *) { return nullptr; }
+
+void TestExitedThreadLifetime() {
+  using namespace Libs::LibKernel;
+  Pthread exiting = nullptr;
+  auto exiting_attr = AttrWithOwnStack();
+  Check(PthreadCreate(&exiting, &exiting_attr, ReturnFromGuestThread, nullptr, "Exiting") == OK,
+        "create exiting guest thread");
+  WaitForMutexTest([&] {
+    PthreadQueuePendingSignal(exiting, 30);
+    return !PthreadTakePendingSignal(exiting, 30);
+  });
+  Check(PthreadJoin(exiting, nullptr) == OK && !PthreadHasPendingSignal(exiting, 30),
+        "joining clears signals the exiting thread did not take");
+
+  stop_sleepers = false;
+  auto *successor = StartSleeper();
+  const auto canceled = PthreadCancel(exiting);
+  stop_sleepers = true;
+  void *result = nullptr;
+  Check(PthreadJoin(successor, &result) == OK && result == nullptr &&
+            canceled == KERNEL_ERROR_ESRCH,
+        "canceling a joined thread leaves its successor running");
 }
 
 class TempDirectory {
@@ -323,6 +553,22 @@ void CheckSaveRename(const std::filesystem::path &root,
         "renamed save contents");
 }
 
+void TestPosixRename(const std::filesystem::path &root) {
+  Loader::SymbolDatabase symbols;
+  Libs::InitLibKernel_1(&symbols);
+  const auto* symbol = symbols.Find(
+      {"NN01qLRhiqU", "Posix", 1, "libkernel", 1, 1, Loader::SymbolType::Func});
+  Check(symbol != nullptr, "POSIX rename export resolves");
+  const auto rename =
+      reinterpret_cast<int (KYTY_SYSV_ABI *)(const char*, const char*)>(symbol->vaddr);
+  Check(rename("/savedata0/SDATA000.DAT", "/savedata0/POSIX000.DAT") == 0 &&
+            std::filesystem::exists(root / "POSIX000.DAT"),
+        "POSIX rename moves a save file");
+  Check(rename("/savedata0/SDATA000.DAT", "/savedata0/POSIX001.DAT") == -1 &&
+            *Libs::Posix::GetErrorAddr() == Libs::Posix::POSIX_ENOENT,
+        "POSIX rename of a missing file reports ENOENT");
+}
+
 void TestRandomDevices() {
   namespace Net = Libs::Network::Net;
   for (const auto* path : {"/dev/urandom", "/dev/random"}) {
@@ -376,6 +622,17 @@ void TestFileDescriptorFlags() {
           "O_CLOEXEC sets the descriptor flag on open");
     Check(FileSystem::KernelClose(cloexec_fd) == OK, "close flagged entropy source");
   }
+}
+
+void TestAudioPropagationSourceDestroyExport() {
+  Loader::SymbolDatabase symbols;
+  Libs::LibAudioPropagation::InitAudio_1_AudioPropagation(&symbols);
+  const auto* symbol = symbols.Find(
+      {"wkseM3LWPuc", "AudioPropagation", 1, "AudioPropagation", 1, 0, Loader::SymbolType::Func});
+  Check(symbol != nullptr, "AudioPropagation source destroy export resolves");
+  const auto destroy =
+      reinterpret_cast<int32_t (KYTY_SYSV_ABI *)(uint64_t)>(symbol->vaddr);
+  Check(destroy(1) == 0, "AudioPropagation source destroy accepts a source handle");
 }
 
 void TestSysmoduleReferences() {
@@ -573,17 +830,16 @@ void TestAddContent(const std::filesystem::path& root) {
   Check(mount(0, &info[3].label, &point) == OK &&
             !std::string_view(point.data).ends_with('/'),
         "mount owned add-on without trailing slash");
+  MountPoint repeated {};
+  Check(mount(0, &info[3].label, &repeated) == static_cast<int>(0x80d90003u),
+        "duplicate mount reports BUSY");
   const std::string mounted_file = std::string(point.data) + "/payload.txt";
   const int fd = FileSystem::KernelOpen(mounted_file.c_str(), 0, 0);
   std::array<char, 11> payload {};
   Check(fd >= 3 && FileSystem::KernelRead(fd, payload.data(), payload.size()) == payload.size() &&
             std::string_view(payload.data(), payload.size()) == "DLC payload" &&
             FileSystem::KernelClose(fd) == OK,
-        "guest reads files from the selected title's add-on");
-  MountPoint repeated {};
-  Check(mount(0, &info[3].label, &repeated) == OK &&
-            std::strcmp(repeated.data, point.data) == 0,
-        "duplicate mount returns the same mount point");
+        "guest reads the original mount after a rejected duplicate mount");
   Check(unmount(&point) == OK && FileSystem::GetRealFilename(mounted_file).empty() &&
             unmount(&point) == static_cast<int>(0x80d90004u),
         "unmount removes mapping and repeated unmount reports NOT_MOUNTED");
@@ -670,6 +926,30 @@ void TestSaveOpenVisibility() {
   Check(FileSystem::KernelStat(Path, &stat) == OK && stat.st_size == 0,
         "save truncation is visible before close");
   Check(FileSystem::KernelClose(truncated) == OK, "close truncated save file");
+  Check(FileSystem::KernelUnlink("/savedata0") == Libs::LibKernel::KERNEL_ERROR_EPERM,
+        "unlink refuses a directory");
+  Check(FileSystem::KernelMkdir(Path, 0777) == Libs::LibKernel::KERNEL_ERROR_EEXIST &&
+            FileSystem::KernelMkdir("/savedata0", 0777) == Libs::LibKernel::KERNEL_ERROR_EEXIST,
+        "mkdir reports an existing file or directory");
+}
+
+bool HasTestWriteTime(const FileSystem::FileStat &stat) {
+  return stat.st_mtim.tv_sec == 1700000000 && stat.st_mtim.tv_nsec == 123456700 &&
+         stat.st_birthtim.tv_sec == 1700000000 && stat.st_birthtim.tv_nsec == 123456700 &&
+         stat.st_atim.tv_sec > 1700000000;
+}
+
+void TestStatTimes() {
+  constexpr char Path[] = "/savedata0/stat-times.dat";
+  const int fd = FileSystem::KernelOpen(Path, 0x602, 0777);
+  Check(fd >= 3, "create stat time fixture");
+  SetUnixWriteTime(FileSystem::GetRealFilename(Path), 1700000000123456700);
+  FileSystem::FileStat by_path {};
+  FileSystem::FileStat by_fd {};
+  Check(FileSystem::KernelStat(Path, &by_path) == OK && FileSystem::KernelFstat(fd, &by_fd) == OK &&
+            HasTestWriteTime(by_path) && HasTestWriteTime(by_fd),
+        "stat and fstat report exact host file times");
+  Check(FileSystem::KernelClose(fd) == OK, "close stat time fixture");
 }
 
 void TestFsync() {
@@ -679,18 +959,31 @@ void TestFsync() {
       {"juWbTNM+8hw", "Posix", 1, "libkernel", 1, 1, Loader::SymbolType::Func});
   Check(symbol != nullptr, "POSIX fsync export resolves");
   const auto fsync = reinterpret_cast<int (KYTY_SYSV_ABI *)(int)>(symbol->vaddr);
+  const auto* data_sync = symbols.Find(
+      {"30Rh4ixbKy4", "libkernel", 1, "libkernel", 1, 1, Loader::SymbolType::Func});
+  Check(data_sync != nullptr, "sceKernelFdatasync export resolves");
+  const auto fdatasync = reinterpret_cast<int (KYTY_SYSV_ABI *)(int)>(data_sync->vaddr);
   Check(fsync(std::numeric_limits<int>::min()) == -1 &&
             *Libs::Posix::GetErrorAddr() == Libs::Posix::POSIX_EBADF,
         "invalid fsync descriptor reports POSIX EBADF");
 
   constexpr char Path[] = "/savedata0/fsync.dat";
   const int fd = FileSystem::KernelOpen(Path, 0x602, 0777);
-  Check(fd >= 3 && FileSystem::KernelWrite(fd, "save", 4) == 4 && fsync(fd) == OK &&
-            FileSystem::KernelLseek(fd, 0, 1) == 4,
-        "fsync flushes a writable file without changing its offset");
+  Check(fd >= 3 && FileSystem::KernelWrite(fd, "save", 4) == 4 &&
+            fdatasync(fd) == OK && fsync(fd) == OK && FileSystem::KernelLseek(fd, 0, 1) == 4,
+        "both sync calls flush a writable file without changing its offset");
   Check(FileSystem::KernelClose(fd) == OK && fsync(fd) == -1 &&
             *Libs::Posix::GetErrorAddr() == Libs::Posix::POSIX_EBADF,
         "closed fsync descriptor reports POSIX EBADF");
+  Check(fdatasync(fd) == Libs::LibKernel::KERNEL_ERROR_EBADF,
+        "closed fdatasync descriptor reports the kernel error");
+
+  for (const auto& [path, flags] : {std::pair {"/savedata0", 0x00020000}, std::pair {Path, 0},
+                                    std::pair {"/dev/urandom", 0x2}}) {
+    const int descriptor = FileSystem::KernelOpen(path, flags, 0);
+    Check(descriptor >= 3 && fsync(descriptor) == OK && FileSystem::KernelClose(descriptor) == OK,
+          "fsync succeeds on a directory, a read-only file and a writable device");
+  }
 }
 
 void TestSaveTruncate() {
@@ -1104,6 +1397,8 @@ void CheckUnmappedPaths(const std::filesystem::path &root) {
   fixture.Close();
 
   FileSystem::FileStat stat {};
+  Check(FileSystem::KernelStat("/", &stat) == OK && (stat.st_mode & 0170000u) == 0040000u,
+        "the guest root is a directory without a mount");
   Check(FileSystem::GetRealFilename(host_path).empty() &&
             FileSystem::KernelOpen(host_path.c_str(), 0, 0) ==
                 Libs::LibKernel::KERNEL_ERROR_ENOENT &&
@@ -1133,6 +1428,60 @@ void CheckUnmappedPaths(const std::filesystem::path &root) {
             std::filesystem::exists(host_file) &&
             !std::filesystem::exists(root / "unmapped-create"),
         "rename to an unmapped destination preserves the source");
+  FileSystem::Umount("/app0");
+}
+
+// A folder mounted read-only at /app0 rejects mutations; /hostapp of the same folder stays writable.
+void CheckReadOnlyAppFolder(const std::filesystem::path &root) {
+  constexpr int ReadOnly = Libs::LibKernel::KERNEL_ERROR_EROFS;
+  const auto folder = root / "app0-folder";
+  std::filesystem::create_directories(folder / "dir");
+  Common::File fixture;
+  Check(fixture.Create(folder / "data.bin"), "create /app0 folder fixture");
+  fixture.Close();
+  FileSystem::Mount(folder, "/app0", true);
+  FileSystem::Mount(folder, "/hostapp");
+
+  for (const int flags : {1, 2, 0x0400}) {
+    Check(FileSystem::KernelOpen("/app0/data.bin", flags, 0777) == ReadOnly &&
+              FileSystem::KernelOpen("/app0/new.bin", flags, 0777) ==
+                  Libs::LibKernel::KERNEL_ERROR_ENOENT,
+          "/app0 rejects write and truncate opens after the existence check");
+  }
+  Check(FileSystem::KernelOpen("/app0/new.bin", 0x0200, 0777) == ReadOnly &&
+            FileSystem::KernelOpen("/app0/data.bin", 0x0601, 0777) == ReadOnly &&
+            FileSystem::KernelOpen("/app0/data.bin", 0x0a01, 0777) ==
+                Libs::LibKernel::KERNEL_ERROR_EEXIST &&
+            FileSystem::KernelOpen("/app0/dir", 0x0a00, 0777) == Libs::LibKernel::KERNEL_ERROR_EEXIST,
+        "/app0 rejects creating files after the exclusive check");
+  Check(FileSystem::KernelTruncate("/app0/data.bin", 0) == ReadOnly &&
+            FileSystem::KernelTruncate("/app0/new.bin", 0) == Libs::LibKernel::KERNEL_ERROR_ENOENT &&
+            FileSystem::KernelTruncate("/app0/dir", 0) == Libs::LibKernel::KERNEL_ERROR_EISDIR &&
+            FileSystem::KernelUnlink("/app0/data.bin") == ReadOnly &&
+            FileSystem::KernelMkdir("/app0/dir", 0777) == Libs::LibKernel::KERNEL_ERROR_EEXIST &&
+            FileSystem::KernelMkdir("/app0/new-dir", 0777) == ReadOnly &&
+            FileSystem::KernelRmdir("/app0/dir") == ReadOnly &&
+            FileSystem::KernelRename("/app0/data.bin", "/hostapp/renamed.bin") == ReadOnly &&
+            FileSystem::KernelRename("/hostapp/data.bin", "/app0/renamed.bin") == ReadOnly,
+        "/app0 rejects path mutations");
+  Check(std::filesystem::exists(folder / "data.bin") && std::filesystem::exists(folder / "dir") &&
+            !std::filesystem::exists(folder / "new.bin") &&
+            !std::filesystem::exists(folder / "new-dir") &&
+            !std::filesystem::exists(folder / "renamed.bin"),
+        "/app0 mutations leave the host folder unchanged");
+
+  const int read = FileSystem::KernelOpen("/app0/data.bin", 0, 0);
+  const int create_existing = FileSystem::KernelOpen("/app0/data.bin", 0x0200, 0777);
+  const int create_directory = FileSystem::KernelOpen("/app0/dir", 0x0200, 0777);
+  Check(read >= 3 && create_existing >= 3 && create_directory >= 3 &&
+            FileSystem::KernelClose(read) == OK && FileSystem::KernelClose(create_existing) == OK &&
+            FileSystem::KernelClose(create_directory) == OK,
+        "/app0 opens existing files and directories for reading, also with O_CREAT");
+  const int write = FileSystem::KernelOpen("/hostapp/written.bin", 0x0601, 0666);
+  Check(write >= 3 && FileSystem::KernelClose(write) == OK &&
+            std::filesystem::exists(folder / "written.bin"),
+        "the folder stays writable through another mount");
+  FileSystem::Umount("/hostapp");
   FileSystem::Umount("/app0");
 }
 
@@ -1237,11 +1586,17 @@ void CheckArchiveMount(const std::filesystem::path &root) {
   Check(entries_seen == expected_entries.size(), "guest enumerates every archive directory entry");
   Check(FileSystem::KernelClose(directory) == OK, "close archive directory");
 
-  for (const int flags : {1, 2, 0x0200, 0x0400}) {
+  for (const int flags : {1, 2, 0x0400}) {
     Check(FileSystem::KernelOpen(GuestMember, flags, 0777) ==
               Libs::LibKernel::KERNEL_ERROR_EROFS,
-          "archive rejects write, create and truncate open flags");
+          "archive rejects write and truncate open flags");
   }
+  const int existing = FileSystem::KernelOpen(GuestMember, 0x0200, 0777);
+  Check(existing >= 3 && FileSystem::KernelClose(existing) == OK &&
+            FileSystem::KernelOpen("/app0/new.bin", 0x0200, 0777) ==
+                Libs::LibKernel::KERNEL_ERROR_EROFS &&
+            FileSystem::KernelMkdir("/app0/assets", 0777) == Libs::LibKernel::KERNEL_ERROR_EEXIST,
+        "archive opens members with O_CREAT and rejects creating new ones");
   Check(FileSystem::KernelUnlink(GuestMember) == Libs::LibKernel::KERNEL_ERROR_EROFS &&
             FileSystem::KernelMkdir("/app0/new-dir", 0777) == Libs::LibKernel::KERNEL_ERROR_EROFS &&
             FileSystem::KernelRmdir("/app0/assets") == Libs::LibKernel::KERNEL_ERROR_EROFS &&
@@ -1308,8 +1663,8 @@ void CheckUnicodeLogPath(const std::filesystem::path &root) {
   Config::Load(options);
   Log::Initialize();
   constexpr std::string_view Payload = "Unicode log path\n";
-  Log::Write(Payload);
-  Log::Shutdown();
+  Log::Write({}, Payload);
+  Log::Flush();
 
   Common::File result(options.printf_output_file, Common::File::Mode::Read);
   Check(!result.IsInvalid(), "open Unicode log file");
@@ -1340,11 +1695,15 @@ void CheckDirectoryStream(const std::filesystem::path &root) {
         "directory SEEK_END uses padded stream size");
   FileSystem::FileStat stat{};
   Check(FileSystem::KernelFstat(fd, &stat) == OK && stat.st_size == end &&
-            stat.st_blksize == 512,
+            stat.st_blksize == 0x10000,
         "directory stat agrees with seek and enumeration");
   Check(FileSystem::KernelStat("/app0/", &stat) == OK && stat.st_size == end &&
-            stat.st_blocks == end / 512,
+            stat.st_blocks == end / 512 && stat.st_blksize == 0x10000,
         "path and descriptor directory stat agree");
+  std::vector<char> whole(stat.st_blksize);
+  Check(FileSystem::KernelLseek(fd, 0, 0) == 0 &&
+            FileSystem::KernelGetdents(fd, whole.data(), whole.size()) == end,
+        "one getdents of st_blksize bytes reads the whole directory");
   Check(FileSystem::KernelLseek(fd, 0, 0) == 0,
         "rewind directory for asset read");
   std::vector<char> raw(static_cast<size_t>(end));
@@ -1356,6 +1715,8 @@ void CheckDirectoryStream(const std::filesystem::path &root) {
 
   std::array<char, 512> block{};
   int64_t base = -1;
+  std::set<uint32_t> filenos;
+  size_t entries = 0;
   for (int64_t offset = 0; offset < end; offset += block.size()) {
     Check(FileSystem::KernelGetdirentries(fd, block.data(), block.size(),
                                           &base) == block.size() &&
@@ -1371,9 +1732,15 @@ void CheckDirectoryStream(const std::filesystem::path &root) {
       Check(length >= 9 + name_length && length <= block.size() - pos &&
                 block[pos + 8 + name_length] == '\0',
             "directory entries remain complete within every block");
+      uint32_t fileno = 0;
+      std::memcpy(&fileno, block.data() + pos, sizeof(fileno));
+      filenos.insert(fileno);
+      entries++;
       pos += length;
     }
   }
+  Check(entries > 2 && filenos.size() == entries,
+        "directory entries carry distinct file numbers");
   Check(FileSystem::KernelGetdirentries(fd, block.data(), block.size(),
                                         &base) == 0 &&
             base == end,
@@ -1432,6 +1799,12 @@ void CheckAmprOrdering(Loader::SymbolDatabase &symbols, uint32_t file_id) {
     Check(symbol != nullptr, "AMPR command and submission exports resolve");
     return symbol->vaddr;
   };
+  using GetFileStat = int (KYTY_SYSV_ABI *)(uint32_t, FileSystem::FileStat *);
+  FileSystem::FileStat stat {};
+  Check(reinterpret_cast<GetFileStat>(find("ApkYaHb8Sek"))(file_id, &stat) == OK &&
+            (stat.st_mode & 0170000u) == 0100000u && stat.st_size == 3 && stat.st_blocks == 1 &&
+            HasTestWriteTime(stat),
+        "APR file stat reports a regular file with its size and host times");
   using Unary = void (KYTY_SYSV_ABI *)(void *);
   using AprConstructor = void (KYTY_SYSV_ABI *)(void *, void *, void *);
   using SetBuffer = int (KYTY_SYSV_ABI *)(void *, void *, uint32_t);
@@ -1772,6 +2145,14 @@ void CheckAprPaths(const std::filesystem::path &root) {
               stat.st_size == static_cast<int64_t>(sizes[i]) && size == sizes[i],
           "APR re-resolution preserves each file's ID, host path and cached size");
   }
+  const char *directory_path[] = {"perf-audit"};
+  uint64_t directory_size = 0, cached_size = 1;
+  Check(resolve("/app0/", directory_path, 1, ids, &directory_size, &error_index) == OK &&
+            directory_size == 0x10000 &&
+            reinterpret_cast<Size>(size_symbol->vaddr)(ids[0], &cached_size) == OK &&
+            cached_size == 0 &&
+            reinterpret_cast<Size>(size_symbol->vaddr)(0xfffffffeu, &cached_size) != OK,
+        "APR resolves a directory and reports sizes only for known IDs");
 
   // PATH_MAX includes NUL; all components remain below NAME_MAX (255).
   std::string longest = "/app0/";
@@ -1796,6 +2177,7 @@ void CheckAprPaths(const std::filesystem::path &root) {
   Check(resolve(unterminated.data(), paths, 1, ids, sizes, &error_index) == -1 &&
             *Libs::Posix::GetErrorAddr() == Libs::Posix::POSIX_ENAMETOOLONG,
         "APR rejects an unterminated prefix");
+  SetUnixWriteTime(root / collision_paths[0], 1700000000123456700);
   CheckAmprOrdering(symbols, collision_ids[0]);
   FileSystem::Umount("/app0");
 }
@@ -2082,6 +2464,256 @@ void TestNetCtlHostIpv4() {
 }
 #endif
 
+template <int Mode>
+void KYTY_SYSV_ABI RecordNpState(int user_id, uint32_t state, void* arg) {
+  auto& event = *static_cast<std::array<int, 3>*>(arg);
+  ++event[0];
+  event[1] = user_id;
+  event[2] = static_cast<int>(state);
+}
+
+void TestNpEmulation() {
+  using namespace Libs::Network::NpManager;
+  using namespace Libs::Network::NetCtl;
+  constexpr int SignedOut = static_cast<int>(0x80550006u);
+  constexpr int NetworkUnavailable = static_cast<int>(0x8055a02au);
+  constexpr int Aborted = static_cast<int>(0x80550012u);
+  struct AsyncParameters {
+    size_t size = sizeof(AsyncParameters);
+    uint64_t affinity = 0;
+    int priority = 0;
+    uint8_t padding[4] {};
+  } async_parameters;
+  struct PremiumParameters {
+    size_t size = sizeof(PremiumParameters);
+    int user_id = 0;
+    uint8_t padding[4] {};
+    uint64_t features = 1;
+    uint8_t reserved[32] {};
+  } premium_parameters;
+  struct PremiumResult {
+    bool authorized = true;
+    uint8_t reserved[32] {};
+  } premium_result;
+
+  const auto create_request = [&] (bool async) {
+    const int request = async
+        ? NpCreateAsyncRequest(reinterpret_cast<const NpCreateAsyncRequestParameter*>(
+              &async_parameters))
+        : NpCreateRequest();
+    Check(request > 0, "create NP request");
+    return request;
+  };
+  const auto check_request = [&] (bool async, int expected, auto operation) {
+    const int request = create_request(async);
+    Check(operation(request) == (async ? OK : expected),
+          "NP call separates asynchronous submission from its execution result");
+    if (async) {
+      int result = 123;
+      Check(NpPollAsync(request, &result) == OK && result == expected,
+            "NP polling reports the completed operation result");
+    }
+    Check(NpDeleteRequest(request) == OK, "release completed NP request");
+  };
+
+  Config::ConfigOptions options;
+  options.printf_direction = Config::LogDirection::Silent;
+  Check(!options.network_connected && !options.psn_emulation_enabled,
+        "host networking and PSN emulation both require explicit opt-in");
+  static std::array<std::array<int, 3>, 4> events {};
+  const std::array<NpStateCallbackA, 4> callbacks {
+      RecordNpState<0>, RecordNpState<1>, RecordNpState<2>, RecordNpState<3>};
+  int mode = 0;
+  for (bool network : {false, true}) {
+    int previous_network_state = -1;
+    for (bool emulate : {false, true}) {
+      options.network_connected = network;
+      options.psn_emulation_enabled = emulate;
+      Config::Load(options);
+      Check(Config::IsNetworkConnected() == network && Config::PsnEmulationEnabled() == emulate,
+            "loading PSN emulation does not change the independent network option");
+      Check(NetCtlInit() == OK, "initialize network state for NP mode");
+      int network_state = -1;
+      Check(NetCtlGetState(&network_state) == OK && (network || network_state == 0),
+            "PSN emulation cannot connect disabled host networking");
+      Check(previous_network_state == -1 || previous_network_state == network_state,
+            "PSN emulation does not change host network connectivity");
+      previous_network_state = network_state;
+      const bool connected = network_state == 3;
+
+      Check(NpRegisterStateCallbackA(callbacks[mode], &events[mode]) > 0 &&
+                NpCheckCallback() == OK && events[mode][0] == 1 &&
+                events[mode][1] == Config::GetUserId() &&
+                events[mode][2] == (emulate ? 2 : 1),
+            "initial NP callback matches the selected emulated sign-in state");
+      ++mode;
+      for (int player = 0; player < Config::MAX_PLAYERS; ++player) {
+        const int user_id = Config::GetPlayerUserId(player);
+        const bool signed_in = emulate && player == 0;
+        const int identity_result = signed_in ? OK : SignedOut;
+        const int online_result = !signed_in ? SignedOut : connected ? OK : NetworkUnavailable;
+        uint32_t state = 99;
+        bool signed_up = false;
+        Check(NpGetState(user_id, &state) == OK && state == (signed_in ? 2u : 1u) &&
+                  NpHasSignedUp(user_id, &signed_up) == OK && signed_up == signed_in,
+              "only the primary emulated user has a persistent signed-in account");
+        Check(NpGetNpReachabilityState(user_id, &state) == OK &&
+                  state == (signed_in && connected ? 2u : 0u),
+              "NP reachability requires both the emulated account and host connectivity");
+
+        uint64_t account_id = 0;
+        std::array<char, 20> online_id {};
+        std::array<char, 36> np_id {};
+        std::array<char, 4> country {};
+        Check(NpGetAccountIdA(user_id, &account_id) == identity_result &&
+                  NpGetOnlineId(user_id, reinterpret_cast<NpOnlineId*>(online_id.data())) ==
+                      identity_result &&
+                  NpGetNpId(user_id, reinterpret_cast<NpId*>(np_id.data())) == identity_result &&
+                  NpGetAccountCountryA(user_id, country.data()) == identity_result,
+              "NP identity and account-country getters agree on primary and guest sign-in");
+        if (signed_in) {
+          Check(account_id != 0 && online_id[0] != 0 && online_id[16] == 0 &&
+                    std::strcmp(online_id.data(), np_id.data()) == 0 &&
+                    country[0] != 0 && country[1] != 0 && country[2] == 0,
+                "emulated account identity and country remain usable while disconnected");
+        }
+
+        for (bool async : {false, true}) {
+          check_request(async, online_result, [&] (int request) {
+            return NpCheckNpReachability(request, user_id);
+          });
+          uint8_t age = 0;
+          check_request(async, identity_result, [&] (int request) {
+            return NpGetAccountAge(request, user_id, &age);
+          });
+          std::array<char, 48> language {};
+          check_request(async, identity_result, [&] (int request) {
+            return NpGetAccountLanguage2(request, user_id, language.data());
+          });
+          Check(!signed_in || (age > 0 && language[0] != 0 && language[35] == 0),
+                "signed-in account metadata is available independently of host networking");
+          premium_parameters.user_id = user_id;
+          premium_result.authorized = true;
+          check_request(async, online_result, [&] (int request) {
+            return NpCheckPremium(request,
+                reinterpret_cast<const NpCheckPremiumParameter*>(&premium_parameters),
+                reinterpret_cast<NpCheckPremiumResult*>(&premium_result));
+          });
+          Check(!premium_result.authorized, "PSN emulation does not grant premium eligibility");
+          if (player == 0) {
+            check_request(async, online_result, [&] (int request) {
+              return NpCheckNpAvailability(request, "Kyty", nullptr);
+            });
+          }
+        }
+      }
+      const int aborted = create_request(true);
+      int result = 123;
+      Check(NpAbortRequest(aborted) == OK &&
+                NpCheckNpReachability(aborted, Config::GetUserId()) == Aborted &&
+                NpPollAsync(aborted, &result) == OK && result == Aborted &&
+                NpDeleteRequest(aborted) == OK,
+            "NP emulation does not turn an aborted request into a successful one");
+      NetCtlTerm();
+    }
+  }
+  Config::Load(Config::ConfigOptions {});
+}
+
+void TestNpAuthEmulation() {
+  Loader::SymbolDatabase symbols;
+  Libs::LibNpAuth::InitNet_1_NpAuth(&symbols);
+  const auto resolve = [&] (const char* nid) {
+    const auto* symbol = symbols.FindByNid(nid, Loader::SymbolType::Func);
+    Check(symbol != nullptr, "resolve NP authentication exports");
+    return symbol->vaddr;
+  };
+  const auto create = reinterpret_cast<int(KYTY_SYSV_ABI*)()>(resolve("6bwFkosYRQg"));
+  const auto create_async = reinterpret_cast<int(KYTY_SYSV_ABI*)(const void*)>(
+      resolve("N+mr7GjTvr8"));
+  const auto destroy = reinterpret_cast<int(KYTY_SYSV_ABI*)(int)>(resolve("H8wG9Bk-nPc"));
+  const auto poll = reinterpret_cast<int(KYTY_SYSV_ABI*)(int, int*)>(resolve("gjSyfzSsDcE"));
+  const auto get_code = reinterpret_cast<int(KYTY_SYSV_ABI*)(int, const void*, void*, int*)>(
+      resolve("KI4dHLlTNl0"));
+  const auto get_token = reinterpret_cast<int(KYTY_SYSV_ABI*)(int, const void*, void*)>(
+      resolve("RdsFVsgSpZY"));
+  constexpr int InvalidArgument = static_cast<int>(0x80550301u);
+  constexpr int InvalidSize = static_cast<int>(0x80550302u);
+  constexpr int ServiceUnavailable = static_cast<int>(0x80550401u);
+  constexpr int SignedOut = static_cast<int>(0x80550006u);
+  struct AuthorizationCodeParameters {
+    size_t size = sizeof(AuthorizationCodeParameters);
+    int user_id = 0;
+    uint8_t padding[4] {};
+    const void* client_id = "test-client";
+    const char* scope = "test-scope";
+  } code_parameters;
+  struct IdTokenParameters {
+    size_t size = sizeof(IdTokenParameters);
+    int user_id = 0;
+    uint8_t padding[4] {};
+    const void* client_id = "test-client";
+    const void* client_secret = "test-secret";
+    const char* scope = "test-scope";
+  } token_parameters;
+  std::array<uint8_t, 136> code {};
+  std::array<uint8_t, 4104> token {};
+  const std::array<uint64_t, 3> async_parameters {24, 0, 0};
+  int issuer = 0;
+  const int invalid_request = create();
+  code_parameters.size = 0;
+  token_parameters.size = 0;
+  Check(invalid_request > 0 &&
+            get_code(invalid_request, nullptr, code.data(), &issuer) == InvalidArgument &&
+            get_token(invalid_request, nullptr, token.data()) == InvalidArgument &&
+            get_code(invalid_request, &code_parameters, code.data(), &issuer) == InvalidSize &&
+            get_token(invalid_request, &token_parameters, token.data()) == InvalidSize &&
+            destroy(invalid_request) == OK,
+        "NP authentication rejects missing and undersized user parameters");
+  code_parameters.size = sizeof(code_parameters);
+  token_parameters.size = sizeof(token_parameters);
+
+  Config::ConfigOptions options;
+  options.printf_direction = Config::LogDirection::Silent;
+  for (bool network : {false, true}) {
+    for (bool emulate : {false, true}) {
+      options.network_connected = network;
+      options.psn_emulation_enabled = emulate;
+      Config::Load(options);
+      for (int player = 0; player < Config::MAX_PLAYERS; ++player) {
+        code_parameters.user_id = Config::GetPlayerUserId(player);
+        token_parameters.user_id = code_parameters.user_id;
+        const int expected = emulate && player == 0 ? ServiceUnavailable : SignedOut;
+        for (bool async : {false, true}) {
+          for (bool id_token : {false, true}) {
+            const int request = async ? create_async(async_parameters.data()) : create();
+            Check(request > 0, "create NP authentication request");
+            code.fill(0xff);
+            token.fill(0xff);
+            issuer = -1;
+            const int result = id_token
+                ? get_token(request, &token_parameters, token.data())
+                : get_code(request, &code_parameters, code.data(), &issuer);
+            Check(result == (async ? OK : expected),
+                  "NP authentication distinguishes an unavailable service from sign-out");
+            if (async) {
+              int completion = 123;
+              Check(poll(request, &completion) == OK && completion == expected,
+                    "asynchronous NP authentication delivers the actual failure");
+            }
+            const auto zero = [] (uint8_t value) { return value == 0; };
+            Check(id_token ? std::all_of(token.begin(), token.end(), zero)
+                           : std::all_of(code.begin(), code.end(), zero) && issuer == 0,
+                  "PSN emulation does not fabricate authorization codes or ID tokens");
+            Check(destroy(request) == OK, "release NP authentication request");
+          }
+        }
+      }
+    }
+  }
+  Config::Load(Config::ConfigOptions {});
+}
+
 void CheckEtherAddressFormatting() {
   Loader::SymbolDatabase symbols;
   Libs::LibNet::InitNet_1_Net(&symbols);
@@ -2112,6 +2744,81 @@ void CheckEtherAddressFormatting() {
             format(nullptr, text.data(), text.size()) == Libs::Network::NET_ERROR_EINVAL &&
             format(&address, nullptr, text.size()) == Libs::Network::NET_ERROR_EINVAL,
         "Ethernet formatting rejects invalid arguments without writing output");
+}
+
+void CheckSocketPeerName() {
+  namespace Net = Libs::Network::Net;
+  Loader::SymbolDatabase symbols;
+  Libs::LibNet::InitNet_1_Net(&symbols);
+  Libs::InitLibKernel_1(&symbols);
+  const auto *posix_symbol = symbols.Find(
+      {"TXFFFiNldU8", "Posix", 1, "libkernel", 1, 1, Loader::SymbolType::Func});
+  const auto *net_symbol = symbols.Find(
+      {"TCkRD0DWNLg", "Net", 1, "Net", 1, 1, Loader::SymbolType::Func});
+  const auto *errno_symbol = symbols.Find(
+      {"HQOwnfMGipQ", "Net", 1, "Net", 1, 1, Loader::SymbolType::Func});
+  Check(posix_symbol && net_symbol && errno_symbol,
+        "POSIX and Net getpeername exports resolve");
+  using Getpeername = int(KYTY_SYSV_ABI *)(int, void *, uint32_t *);
+  using Errno = int *(KYTY_SYSV_ABI *)();
+  const auto posix_getpeername =
+      reinterpret_cast<Getpeername>(posix_symbol->vaddr);
+  const auto net_getpeername = reinterpret_cast<Getpeername>(net_symbol->vaddr);
+  auto *net_errno = reinterpret_cast<Errno>(errno_symbol->vaddr)();
+  const auto [reader, writer] = CreateTcpPair();
+  std::array<uint8_t, 16> reader_name{}, writer_name{}, peer{};
+  uint32_t reader_name_size = 16, writer_name_size = 16, peer_size = 16;
+  Check(Net::Getsockname(reader, reader_name.data(), &reader_name_size) == 0 &&
+            Net::Getsockname(writer, writer_name.data(), &writer_name_size) ==
+                0,
+        "get both ends of the getpeername pair");
+  // 007 First Light checks a loopback pair this way: the accepted end's peer
+  // is the connecting end's own address.
+  Check(posix_getpeername(reader, peer.data(), &peer_size) == 0 &&
+            peer_size == writer_name_size && peer == writer_name,
+        "POSIX getpeername returns the connecting end's address");
+  peer = {};
+  peer_size = 16;
+  Check(net_getpeername(writer, peer.data(), &peer_size) == 0 &&
+            peer_size == reader_name_size && peer == reader_name,
+        "Net getpeername returns the accepted end's address");
+  // FreeBSD truncates the address to the caller's buffer and writes back the
+  // truncated length, not the full 16 bytes.
+  const auto check_truncated = [&](Getpeername call, int fd,
+                                   const std::array<uint8_t, 16> &expected,
+                                   const char *partial_message,
+                                   const char *empty_message) {
+    const auto untouched = [](uint8_t value) { return value == 0xab; };
+    std::array<uint8_t, 16> small;
+    small.fill(0xab);
+    uint32_t small_size = 8;
+    Check(call(fd, small.data(), &small_size) == 0 && small_size == 8 &&
+              std::equal(small.begin(), small.begin() + 8, expected.begin()) &&
+              std::all_of(small.begin() + 8, small.end(), untouched),
+          partial_message);
+    small.fill(0xab);
+    small_size = 0;
+    Check(call(fd, small.data(), &small_size) == 0 && small_size == 0 &&
+              std::all_of(small.begin(), small.end(), untouched),
+          empty_message);
+  };
+  check_truncated(posix_getpeername, reader, writer_name,
+                  "POSIX getpeername truncates to a smaller buffer",
+                  "POSIX getpeername copies nothing for a zero capacity");
+  check_truncated(net_getpeername, writer, reader_name,
+                  "Net getpeername truncates to a smaller buffer",
+                  "Net getpeername copies nothing for a zero capacity");
+  const int unconnected = Net::Socket(2, 1, 0);
+  uint32_t size = 16;
+  Check(unconnected >= 0 &&
+            posix_getpeername(unconnected, peer.data(), &size) == -1 &&
+            *Libs::Posix::GetErrorAddr() == Libs::Posix::POSIX_ENOTCONN &&
+            net_getpeername(unconnected, peer.data(), &size) < 0 &&
+            *net_errno == Libs::Posix::POSIX_ENOTCONN,
+        "getpeername reports ENOTCONN for a socket without a peer");
+  Check(Net::SocketClose(unconnected) == 0 && Net::SocketClose(reader) == 0 &&
+            Net::SocketClose(writer) == 0,
+        "close getpeername sockets");
 }
 
 void CheckSocketWakeup() {
@@ -2458,7 +3165,24 @@ int main(int argc, char** argv) {
   Config::Load(options);
   subsystems.Initialize<Log::Lifecycle>();
 
+  if (argc == 2 && std::string_view(argv[1]) == "--network-only") {
+#if defined(__linux__)
+    TestNetCtlHostIpv4();
+#endif
+    CheckSocketPeerName();
+    TestNpEmulation();
+    TestNpAuthEmulation();
+    subsystems.Destroy();
+    std::printf("KernelFileSystemTests: network cases passed\n");
+    return 0;
+  }
+
   TestMutexHandoff();
+  TestStaticRwlockDestroy();
+  TestSignalWaitsForRunningHandler();
+  TestSelfRaiseHoldsOtherRaises();
+  TestThreadCreatedInHandlerTakesSignals();
+  TestExitedThreadLifetime();
   if (argc == 2 && std::string_view(argv[1]) == "--mutex-only") {
     subsystems.Destroy();
     std::printf("KernelFileSystemTests: mutex cases passed\n");
@@ -2478,6 +3202,7 @@ int main(int argc, char** argv) {
   CheckOpenFileCoherence(temporary.Path());
   FileSystem::Initialize();
   TestSysmoduleReferences();
+  TestAudioPropagationSourceDestroyExport();
   TestSystemServiceEntitlementEvents();
   TestAddContent(temporary.Path());
   TestRandomDevices();
@@ -2485,24 +3210,30 @@ int main(int argc, char** argv) {
   CheckMountRoot(temporary.Path());
   CheckUnmappedPaths(temporary.Path());
   CheckArchiveMount(temporary.Path());
+  CheckReadOnlyAppFolder(temporary.Path());
   CheckUnicodePaths(temporary.Path());
   CheckUnicodeLogPath(temporary.Path());
   CheckDirectoryStream(temporary.Path());
   CheckAprPaths(temporary.Path());
   FileSystem::Mount(temporary.Path(), "/savedata0");
   TestSaveOpenVisibility();
+  TestStatTimes();
   TestFsync();
   TestSaveTruncate();
   TestSaveWritev();
   TestAioBatches();
   CheckSaveRename(temporary.Path(), "first-save");
   CheckSaveRename(temporary.Path(), "replacement-save");
+  TestPosixRename(temporary.Path());
   CheckSocketWakeup();
+  CheckSocketPeerName();
   FileSystem::Shutdown();
   CheckEtherAddressFormatting();
 #if defined(__linux__)
   TestNetCtlHostIpv4();
 #endif
+  TestNpEmulation();
+  TestNpAuthEmulation();
   TestNpWebApi2Memory();
   TestNpCommerceDialog();
   graphics.reset();

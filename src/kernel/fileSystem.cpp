@@ -3,11 +3,9 @@
 #include "common/archive.h"
 #include "common/assert.h"
 #include "common/common.h"
-#include "common/dateTime.h"
 #include "common/debugCounters.h"
 #include "common/emulatorConfig.h"
 #include "common/file.h"
-#include "common/hash.h"
 #include "common/logging/log.h"
 #include "common/stringUtils.h"
 #include "common/threads.h"
@@ -18,12 +16,16 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <climits>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <random>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -45,6 +47,7 @@ public:
 		std::filesystem::path dir;
 		std::string           point;
 		std::shared_ptr<Common::ArchiveReader> archive;
+		bool                                   read_only;
 	};
 
 	MountPoints() { EXIT_NOT_IMPLEMENTED(!Common::Thread::IsMainThread()); }
@@ -52,10 +55,12 @@ public:
 
 	KYTY_CLASS_NO_COPY(MountPoints);
 
-	void Mount(const std::filesystem::path& folder, const std::string& point);
+	void Mount(const std::filesystem::path& folder, const std::string& point, bool read_only);
 	void Umount(const std::string& folder_or_point);
 
-	[[nodiscard]] std::filesystem::path ResolvePath(const std::string& mounted_name);
+	[[nodiscard]] std::filesystem::path ResolvePath(const std::string& mounted_name,
+	                                                bool*              read_only = nullptr);
+	[[nodiscard]] bool                  IsMountPoint(const std::string& point);
 
 private:
 	std::vector<MountPair> m_mount_pairs;
@@ -113,9 +118,25 @@ static void FillRandomBuffer(void* buf, size_t nbytes) {
 	}
 }
 
-static void SecToTimespec(KernelTimespec* ts, double sec) {
-	ts->tv_sec  = static_cast<int64_t>(sec);
-	ts->tv_nsec = static_cast<int64_t>((sec - static_cast<double>(ts->tv_sec)) * 1000000000.0);
+// Without times (directories, devices) the current time is reported.
+static void SetStatTimes(FileStat* stat, std::optional<Common::File::Times> times) {
+	if (!times) {
+		const int64_t now =
+		    std::chrono::nanoseconds(std::chrono::system_clock::now().time_since_epoch()).count();
+		times = {now, now};
+	}
+	constexpr int64_t NANOS_PER_SEC = 1000000000;
+	stat->st_atim     = {times->access_ns / NANOS_PER_SEC, times->access_ns % NANOS_PER_SEC};
+	stat->st_mtim     = {times->write_ns / NANOS_PER_SEC, times->write_ns % NANOS_PER_SEC};
+	stat->st_ctim     = stat->st_atim;
+	stat->st_birthtim = stat->st_mtim;
+}
+
+// Directories report a 64 KiB st_blksize; games size one whole-directory getdents from it.
+static void SetStatSize(FileStat* stat, uint64_t size, bool directory) {
+	stat->st_size    = static_cast<int64_t>(size);
+	stat->st_blksize = directory ? 0x10000 : 512;
+	stat->st_blocks  = static_cast<int64_t>((size + 511) / 512);
 }
 
 static uint64_t AlignDown(uint64_t value, uint64_t alignment) {
@@ -144,7 +165,7 @@ static std::vector<uint8_t> PackDirents(const std::vector<Common::File::DirEntry
 			dirents.resize(offset + DIR_BLOCK_SIZE);
 		}
 		*reinterpret_cast<uint32_t*>(dirents.data() + offset) =
-		    Common::hash(name.data(), static_cast<uint32_t>(name.size()));
+		    static_cast<uint32_t>(std::hash<std::string_view> {}(name));
 		*reinterpret_cast<uint16_t*>(dirents.data() + offset + 4) = static_cast<uint16_t>(reclen);
 		dirents[offset + 6]                                       = entry.is_file ? 8 : 4;
 		dirents[offset + 7] = static_cast<uint8_t>(name.size());
@@ -255,7 +276,8 @@ void FileDescriptors::CloseAll() {
 	}
 }
 
-void MountPoints::Mount(const std::filesystem::path& folder, const std::string& point) {
+void MountPoints::Mount(const std::filesystem::path& folder, const std::string& point,
+                        bool read_only) {
 	Common::LockGuard lock(m_mutex);
 
 	auto point_str  = Common::FixDirectorySlash(point);
@@ -266,6 +288,7 @@ void MountPoints::Mount(const std::filesystem::path& folder, const std::string& 
 	p.dir   = folder;
 	p.point = point_str;
 	p.archive = Common::OpenArchive(folder);
+	p.read_only = read_only || Common::IsArchivePath(folder);
 
 	m_mount_pairs.push_back(std::move(p));
 }
@@ -283,6 +306,22 @@ void MountPoints::Umount(const std::string& folder_or_point) {
 	if (it != m_mount_pairs.end()) {
 		m_mount_pairs.erase(it);
 	}
+}
+
+// Guests join mount points and names with extra slashes (e.g. "/addcont0//file").
+static std::string NormalizeGuestPath(const std::string& mounted_name) {
+	std::string normalized = Common::FixFilenameSlash(mounted_name);
+	normalized.erase(std::unique(normalized.begin(), normalized.end(),
+	                             [](char a, char b) { return a == '/' && b == '/'; }),
+	                 normalized.end());
+	return normalized;
+}
+
+bool MountPoints::IsMountPoint(const std::string& point) {
+	Common::LockGuard lock(m_mutex);
+
+	return std::ranges::any_of(m_mount_pairs,
+	                           [&point](const MountPair& p) { return p.point == point; });
 }
 
 #if KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS
@@ -336,14 +375,10 @@ static bool HasWindowsForbiddenFilenameCharacter(const std::string& relative_pat
 }
 #endif
 
-std::filesystem::path MountPoints::ResolvePath(const std::string& mounted_name) {
+std::filesystem::path MountPoints::ResolvePath(const std::string& mounted_name, bool* read_only) {
 	Common::LockGuard lock(m_mutex);
 
-	// Guests join mount points and names with extra slashes (e.g. "/addcont0//file").
-	std::string normalized = Common::FixFilenameSlash(mounted_name);
-	normalized.erase(std::unique(normalized.begin(), normalized.end(),
-	                             [](char a, char b) { return a == '/' && b == '/'; }),
-	                 normalized.end());
+	const std::string normalized = NormalizeGuestPath(mounted_name);
 
 	// Match the entire guest path so a mount root works with or without a trailing slash.
 	const auto mounted_path = Common::FixDirectorySlash(normalized);
@@ -352,6 +387,9 @@ std::filesystem::path MountPoints::ResolvePath(const std::string& mounted_name) 
 	    [&mounted_path](const MountPair& p) { return mounted_path.starts_with(p.point); });
 	if (it != m_mount_pairs.end()) {
 		const auto& p = *it;
+		if (read_only != nullptr) {
+			*read_only = p.read_only;
+		}
 		auto rel_path = Common::RemoveFirst(normalized, p.point.size());
 		while (rel_path.starts_with('/')) {
 			rel_path = Common::RemoveFirst(rel_path, 1);
@@ -395,9 +433,9 @@ void Shutdown() {
 	g_mount_points = nullptr;
 }
 
-void Mount(const std::filesystem::path& folder, const std::string& point) {
+void Mount(const std::filesystem::path& folder, const std::string& point, bool read_only) {
 
-	g_mount_points->Mount(folder, point);
+	g_mount_points->Mount(folder, point, read_only);
 }
 
 void Umount(const std::string& folder_or_point) {
@@ -408,6 +446,39 @@ void Umount(const std::string& folder_or_point) {
 std::filesystem::path GetRealFilename(const std::string& mounted_file_name) {
 
 	return g_mount_points->ResolvePath(mounted_file_name);
+}
+
+bool LogOpenEnabled() {
+	static const bool enabled = [] {
+		const char* v = std::getenv("KYTY_LOG_OPEN");
+		return v != nullptr && v[0] == '1';
+	}();
+	return enabled;
+}
+
+void LogOpen(const char* what, const char* guest_path, const char* fmt, ...) {
+	if (!LogOpenEnabled()) {
+		return;
+	}
+	char    tail[512] {};
+	va_list args;
+	va_start(args, fmt);
+	std::vsnprintf(tail, sizeof(tail), fmt, args);
+	va_end(args);
+	std::fprintf(stderr, "%s %llu ms: %s%s%s\n", what,
+	             static_cast<unsigned long long>(Loader::Timer::GetTimeMs()),
+	             guest_path != nullptr ? guest_path : "(null)", tail[0] != '\0' ? " " : "", tail);
+}
+
+// ENOENT under KYTY_LOG_OPEN=1: no mount point covers the path, or the host file is missing.
+static void LogMissing(const char* what, const char* guest_path,
+                       const std::filesystem::path& real_name) {
+	if (real_name.empty()) {
+		LogOpen(what, guest_path, "-> ENOENT (no mount point)");
+	} else {
+		LogOpen(what, guest_path, "-> ENOENT (missing on host: %s)",
+		        Common::PathToString(real_name).c_str());
+	}
 }
 
 bool IsOpenDescriptor(int d) {
@@ -424,6 +495,9 @@ int KYTY_SYSV_ABI KernelOpen(const char* path, int flags, uint16_t mode) {
 	}
 
 	auto flags_u = static_cast<uint32_t>(flags);
+
+	// KYTY_LOG_OPEN=1 (diagnostics): every file the title opens, with the time.
+	LogOpen("open", path, "flags 0x%x", flags_u);
 
 	LOGF("\t path = %s\n"
 	     "\t flags = %08" PRIx32 "\n"
@@ -481,13 +555,32 @@ int KYTY_SYSV_ABI KernelOpen(const char* path, int flags, uint16_t mode) {
 		return descriptor;
 	}
 
-	file->real_name = g_mount_points->ResolvePath(file->name);
+	bool read_only  = false;
+	file->real_name = g_mount_points->ResolvePath(file->name, &read_only);
 	if (file->real_name.empty()) {
+		LogMissing("open", path, file->real_name);
 		g_files->DeleteDescriptor(descriptor);
 		return KERNEL_ERROR_ENOENT;
 	}
-	if (Common::IsArchivePath(file->real_name) &&
-	    (rw_mode != Common::File::Mode::Read || trunc || creat)) {
+
+	const auto info = Common::File::GetInfo(file->real_name);
+	const bool dir_exist = info && !info->is_file;
+	const bool file_exist = info && info->is_file;
+
+	// A missing path opened without O_CREAT is ENOENT
+	if (!creat && !dir_exist && !file_exist) {
+		LogMissing("open", path, file->real_name);
+		g_files->DeleteDescriptor(descriptor);
+		return KERNEL_ERROR_ENOENT;
+	}
+
+	if (excl && creat && info) {
+		g_files->DeleteDescriptor(descriptor);
+		return KERNEL_ERROR_EEXIST;
+	}
+
+	// Only O_CREAT of a missing path writes.
+	if (read_only && (rw_mode != Common::File::Mode::Read || trunc || !info)) {
 		g_files->DeleteDescriptor(descriptor);
 		return KERNEL_ERROR_EROFS;
 	}
@@ -497,24 +590,13 @@ int KYTY_SYSV_ABI KernelOpen(const char* path, int flags, uint16_t mode) {
 		return KERNEL_ERROR_EACCES;
 	}
 
-	const auto info = Common::File::GetInfo(file->real_name);
-	const bool dir_exist = info && !info->is_file;
-	const bool file_exist = info && info->is_file;
-
-	// A missing path opened without O_CREAT is ENOENT
-	if (!creat && !dir_exist && !file_exist) {
-		g_files->DeleteDescriptor(descriptor);
-		return KERNEL_ERROR_ENOENT;
-	}
-
 	if (directory || dir_exist) {
 		if (!dir_exist) {
 			g_files->DeleteDescriptor(descriptor);
 			return KERNEL_ERROR_ENOTDIR;
 		}
 
-		EXIT_NOT_IMPLEMENTED(!directory && rw_mode != Common::File::Mode::Read);
-		EXIT_NOT_IMPLEMENTED(!directory && (trunc || creat));
+		EXIT_NOT_IMPLEMENTED(rw_mode != Common::File::Mode::Read);
 
 		const auto entries = Common::File::GetDirEntries(file->real_name);
 		file->dirents      = PackDirents(entries);
@@ -530,11 +612,6 @@ int KYTY_SYSV_ABI KernelOpen(const char* path, int flags, uint16_t mode) {
 		}
 	} else {
 		bool result = false;
-
-		if (excl && creat && file_exist) {
-			g_files->DeleteDescriptor(descriptor);
-			return KERNEL_ERROR_EEXIST;
-		}
 
 		if (creat && (!file_exist || trunc)) {
 			Common::File::CreateDirectories(file->real_name.parent_path());
@@ -1127,8 +1204,23 @@ int KYTY_SYSV_ABI KernelStat(const char* path, FileStat* sb) {
 
 	LOGF("\t KernelStat: %s\n", path);
 
-	auto real_file_name = g_mount_points->ResolvePath(path);
+	// The guest root holds only mount points and has no host directory.
+	if (std::strcmp(path, "/") == 0) {
+		*sb = {.st_mode = 0040777u};
+		return OK;
+	}
 
+	const auto real_name = g_mount_points->ResolvePath(path);
+	const int  result    = StatHostPath(real_name, sb);
+	if (result == KERNEL_ERROR_ENOENT) {
+		LogMissing("stat", path, real_name);
+	} else {
+		LogOpen("stat", path, "-> %s", result == OK ? "ok" : "error");
+	}
+	return result;
+}
+
+int StatHostPath(const std::filesystem::path& real_file_name, FileStat* sb) {
 	const auto info = Common::File::GetInfo(real_file_name);
 	if (!info) {
 		LOGF("\t file not found\n");
@@ -1139,28 +1231,11 @@ int KYTY_SYSV_ABI KernelStat(const char* path, FileStat* sb) {
 
 	FileStat stat {};
 	stat.st_mode = 0000777u | (is_dir ? 0040000u : 0100000u);
-
-	auto at = Common::DateTime::FromSystemUTC();
-	auto wt = at;
-
-	if (is_dir) {
-		stat.st_size =
-		    static_cast<int64_t>(PackDirents(Common::File::GetDirEntries(real_file_name)).size());
-		stat.st_blksize = 512;
-		stat.st_blocks  = stat.st_size / 512;
-	} else {
-		stat.st_size    = static_cast<int64_t>(info->size);
-		stat.st_blksize = 512;
-		stat.st_blocks  = (stat.st_size + 511) / 512;
-
-		Common::File::GetLastAccessAndWriteTimeUTC(real_file_name, &at, &wt);
-	}
-
-	SecToTimespec(&stat.st_atim, at.ToUnix());
-	SecToTimespec(&stat.st_mtim, wt.ToUnix());
-	stat.st_ctim     = stat.st_atim;
-	stat.st_birthtim = stat.st_mtim;
-	*sb              = stat;
+	const uint64_t size =
+	    is_dir ? PackDirents(Common::File::GetDirEntries(real_file_name)).size() : info->size;
+	SetStatSize(&stat, size, is_dir);
+	SetStatTimes(&stat, is_dir ? std::nullopt : Common::File::GetTimes(real_file_name));
+	*sb = stat;
 
 	return OK;
 }
@@ -1189,20 +1264,17 @@ int KYTY_SYSV_ABI KernelFstat(int d, FileStat* sb) {
 	FileStat stat {};
 	stat.st_mode = 0000777u | (file->directory ? 0040000u : 0100000u);
 
-	auto at = Common::DateTime::FromSystemUTC();
-	auto wt = at;
+	std::optional<Common::File::Times> times;
 
 	if (file->special != SpecialFile::None) {
-		stat.st_mode    = 0020644u;
-		stat.st_size    = 0;
-		stat.st_blksize = 512;
-		stat.st_blocks  = 0;
+		stat.st_mode = 0020644u;
+		SetStatSize(&stat, 0, false);
 	} else if (!file->directory) {
 		file->mutex.Lock();
 
 		bool is_invalid = file->f.IsInvalid();
 		auto size       = file->f.Size();
-		file->f.GetLastAccessAndWriteTimeUTC(&at, &wt);
+		times           = file->f.GetTimes();
 
 		file->mutex.Unlock();
 
@@ -1211,20 +1283,13 @@ int KYTY_SYSV_ABI KernelFstat(int d, FileStat* sb) {
 			return KERNEL_ERROR_EIO;
 		}
 
-		stat.st_size    = static_cast<int64_t>(size);
-		stat.st_blksize = 512;
-		stat.st_blocks  = (stat.st_size + 511) / 512;
+		SetStatSize(&stat, size, false);
 	} else {
-		stat.st_size    = static_cast<int64_t>(file->dirents.size());
-		stat.st_blksize = 512;
-		stat.st_blocks  = stat.st_size / 512;
+		SetStatSize(&stat, file->dirents.size(), true);
 	}
 
-	SecToTimespec(&stat.st_atim, at.ToUnix());
-	SecToTimespec(&stat.st_mtim, wt.ToUnix());
-	stat.st_ctim     = stat.st_atim;
-	stat.st_birthtim = stat.st_mtim;
-	*sb              = stat;
+	SetStatTimes(&stat, times);
+	*sb = stat;
 
 	return OK;
 }
@@ -1251,12 +1316,17 @@ int KYTY_SYSV_ABI KernelTruncate(const char* path, int64_t length) {
 	if (IsRandomDevice(path)) {
 		return OK;
 	}
-	const auto real_name = g_mount_points->ResolvePath(path);
+	bool       read_only = false;
+	const auto real_name = g_mount_points->ResolvePath(path, &read_only);
 	if (real_name.empty()) {
 		return KERNEL_ERROR_ENOENT;
 	}
-	if (Common::IsArchivePath(real_name)) {
-		return KERNEL_ERROR_EROFS;
+	if (read_only) {
+		const auto info = Common::File::GetInfo(real_name);
+		if (!info) {
+			return KERNEL_ERROR_ENOENT;
+		}
+		return info->is_file ? KERNEL_ERROR_EROFS : KERNEL_ERROR_EISDIR;
 	}
 
 	std::error_code error;
@@ -1343,8 +1413,13 @@ int KYTY_SYSV_ABI KernelFsync(int d) {
 		return KERNEL_ERROR_EBADF;
 	}
 
+	// Directories, devices and read-only descriptors have no written data to flush
+	if (!file->writable || file->special != SpecialFile::None) {
+		return OK;
+	}
+
 	Common::LockGuard lock(file->mutex);
-	if (file->f.IsInvalid() || !file->f.Flush()) {
+	if (!file->f.Flush()) {
 		return KERNEL_ERROR_EIO;
 	}
 
@@ -1359,20 +1434,19 @@ int KYTY_SYSV_ABI KernelUnlink(const char* path) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	auto real_file_name = g_mount_points->ResolvePath(path);
-	if (Common::IsArchivePath(real_file_name)) {
+	bool read_only      = false;
+	auto real_file_name = g_mount_points->ResolvePath(path, &read_only);
+	if (read_only) {
 		return KERNEL_ERROR_EROFS;
 	}
 
-	bool is_dir  = Common::File::IsDirectoryExisting(real_file_name);
-	bool is_file = Common::File::IsFileExisting(real_file_name);
-
-	if (is_dir) {
-		return KERNEL_ERROR_EPERM;
+	const auto info = Common::File::GetInfo(real_file_name);
+	if (!info) {
+		return KERNEL_ERROR_ENOENT;
 	}
 
-	if (!is_file) {
-		return KERNEL_ERROR_ENOENT;
+	if (!info->is_file) {
+		return KERNEL_ERROR_EPERM;
 	}
 
 	auto* open_file = g_files->GetFile(real_file_name);
@@ -1398,9 +1472,11 @@ int KYTY_SYSV_ABI KernelRename(const char* from, const char* to) {
 
 	auto from_path = std::string(from);
 	auto to_path   = std::string(to);
-	auto real_from = g_mount_points->ResolvePath(from_path);
-	auto real_to   = g_mount_points->ResolvePath(to_path);
-	if (Common::IsArchivePath(real_from) || Common::IsArchivePath(real_to)) {
+	bool from_read_only = false;
+	bool to_read_only   = false;
+	auto real_from      = g_mount_points->ResolvePath(from_path, &from_read_only);
+	auto real_to        = g_mount_points->ResolvePath(to_path, &to_read_only);
+	if (from_read_only || to_read_only) {
 		return KERNEL_ERROR_EROFS;
 	}
 
@@ -1483,52 +1559,75 @@ int KYTY_SYSV_ABI KernelMkdir(const char* path, uint16_t mode) {
 	     "\t mode = %04" PRIx16 "\n",
 	     path, mode);
 
-	auto real_name = g_mount_points->ResolvePath(std::string(path));
+	bool read_only = false;
+	auto real_name = g_mount_points->ResolvePath(std::string(path), &read_only);
 	if (real_name.empty()) {
 		return KERNEL_ERROR_ENOENT;
 	}
-	if (Common::IsArchivePath(real_name)) {
+
+	if (Common::File::GetInfo(real_name)) {
+		return KERNEL_ERROR_EEXIST;
+	}
+	if (read_only) {
 		return KERNEL_ERROR_EROFS;
 	}
 
-	if (Common::File::IsDirectoryExisting(real_name)) {
-		return KERNEL_ERROR_EEXIST;
-	}
-
-	if (!Common::File::CreateDirectory(real_name)) {
-		return KERNEL_ERROR_EIO;
-	}
-
-	if (!Common::File::IsDirectoryExisting(real_name)) {
-		return KERNEL_ERROR_ENOENT;
-	}
-
-	return OK;
+	return Common::File::CreateDirectory(real_name) ? OK : KERNEL_ERROR_EIO;
 }
 
 int KYTY_SYSV_ABI KernelRmdir(const char* path) {
 	PRINT_NAME();
 
 	if (path == nullptr) {
-		return KERNEL_ERROR_EINVAL;
+		return KERNEL_ERROR_EFAULT;
+	}
+
+	if (std::strlen(path) > 255) {
+		return KERNEL_ERROR_ENAMETOOLONG;
 	}
 
 	LOGF("\t path = %s\n", path);
 
-	auto real_name = g_mount_points->ResolvePath(std::string(path));
-	if (Common::IsArchivePath(real_name)) {
+	const auto directory = Common::FixDirectorySlash(NormalizeGuestPath(path));
+	if (directory.ends_with("/./") || directory.ends_with("/../")) {
+		return KERNEL_ERROR_EINVAL;
+	}
+
+	if (g_mount_points->IsMountPoint(directory)) {
+		return KERNEL_ERROR_EBUSY;
+	}
+
+	bool       read_only = false;
+	const auto real_name = g_mount_points->ResolvePath(path, &read_only);
+	if (read_only) {
 		return KERNEL_ERROR_EROFS;
 	}
 
-	if (!Common::File::IsDirectoryExisting(real_name)) {
+	const auto info = Common::File::GetInfo(real_name);
+	if (!info) {
 		return KERNEL_ERROR_ENOENT;
 	}
 
-	if (!Common::File::DeleteDirectory(real_name)) {
-		return KERNEL_ERROR_EIO;
+	if (info->is_file) {
+		return KERNEL_ERROR_ENOTDIR;
+	}
+
+	std::error_code error;
+	if (!std::filesystem::remove(real_name, error)) {
+		return error == std::errc::directory_not_empty ? KERNEL_ERROR_ENOTEMPTY : KERNEL_ERROR_EIO;
 	}
 
 	return OK;
+}
+
+// KYTY_REACHABILITY_DIR_SLASH=1, read once: an existing directory path ending in '/' is reported
+// as unreachable (KytyPS5#2729, for PPSA02019). Unset: every existing path is reachable, as before.
+static bool ReachabilityDirSlashOn() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_REACHABILITY_DIR_SLASH");
+		return v != nullptr && v[0] == '1';
+	}();
+	return on;
 }
 
 int KYTY_SYSV_ABI KernelCheckReachability(const char* path) {
@@ -1552,11 +1651,17 @@ int KYTY_SYSV_ABI KernelCheckReachability(const char* path) {
 
 	auto real_name = g_mount_points->ResolvePath(mounted_path);
 
-	if (Common::File::IsFileExisting(real_name) || Common::File::IsDirectoryExisting(real_name)) {
-		return OK;
+	const auto info = Common::File::GetInfo(real_name);
+	// PPSA02019 enumerates /download0/PlayerImages/ with a directory iterator whose FindFirst only
+	// opens the directory when this call returns nonzero for the trailing-slash path, and its
+	// caller ignores a failed FindFirst. Returning OK leaves the iterator handle uninitialised and
+	// the game crashes in FindNext. Unverified against hardware: a directory path with a trailing
+	// slash is reported as unreachable, only with KYTY_REACHABILITY_DIR_SLASH=1.
+	if (ReachabilityDirSlashOn() && info && !info->is_file && mounted_path.size() > 1 &&
+	    mounted_path.back() == '/') {
+		return KERNEL_ERROR_ENOENT;
 	}
-
-	return KERNEL_ERROR_ENOENT;
+	return info ? OK : KERNEL_ERROR_ENOENT;
 }
 
 } // namespace Libs::LibKernel::FileSystem

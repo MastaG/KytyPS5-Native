@@ -1,19 +1,24 @@
 #ifndef EMULATOR_SRC_GRAPHICS_NATIVE_GPU_NATIVEPM4_H_
 #define EMULATOR_SRC_GRAPHICS_NATIVE_GPU_NATIVEPM4_H_
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <string>
 #include <bit>
 #include <bitset>
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <unordered_set>
 #include <memory>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -80,16 +85,38 @@ public:
 	};
 
 	uint32_t& operator[](uint32_t off) {
-		if (off >= kDense) {
-			m_count += m_overflow.count(off) == 0 ? 1 : 0;
-			return m_overflow[off];
+		if (off < kDense && Has(off)) {
+			return m_values[off];
 		}
-		if (!Has(off)) {
-			m_present[off / 64] |= 1ull << (off % 64);
-			m_values[off] = 0;
-			m_count++;
+		return Add(off);
+	}
+	// (*this)[off] = value, inlined at the call (KYTY_NATIVE_GPU_TRANSLATE_FAST's register loops: operator[] stays a
+	// call there, one per register a table loads).
+	[[gnu::always_inline]] void SetDense(uint32_t off, uint32_t value) { // off < kDense
+		uint64_t&      word = m_present[off / 64];
+		const uint64_t bit  = 1ull << (off % 64);
+		m_count += (word & bit) == 0 ? 1u : 0u;
+		word |= bit;
+		m_values[off] = value;
+	}
+	[[gnu::always_inline]] void Set(uint32_t off, uint32_t value) {
+		if (off < kDense) {
+			SetDense(off, value);
+		} else {
+			Add(off) = value;
 		}
-		return m_values[off];
+	}
+	// SetDense of `n` registers from `first` (first + n <= kDense), a word of presence bits at a time.
+	void SetDenseRange(uint32_t first, const uint32_t* values, uint32_t n) {
+		std::copy_n(values, n, m_values.begin() + first);
+		for (uint32_t off = first, end = first + n; off < end;) {
+			const uint32_t w    = off / 64;
+			const uint32_t to   = std::min(end, (w + 1) * 64);
+			const uint64_t bits = (~0ull >> (64 - (to - off))) << (off % 64);
+			m_count += static_cast<size_t>(std::popcount(bits & ~m_present[w]));
+			m_present[w] |= bits;
+			off = to;
+		}
 	}
 	// nullptr when the register was never written.
 	[[nodiscard]] const uint32_t* Find(uint32_t off) const {
@@ -111,16 +138,143 @@ public:
 		m_count = 0;
 	}
 	[[nodiscard]] size_t   size() const { return m_count; }
+	// The registers held among offsets [64 * word, 64 * word + 64), a bit each.
+	[[nodiscard]] uint64_t PresentBits(uint32_t word) const { return m_present[word]; }
+	// The registers held at offsets kDense and up, in offset order.
+	[[nodiscard]] const std::map<uint32_t, uint32_t>& Overflow() const { return m_overflow; }
 	[[nodiscard]] Iterator begin() const { return {this, 0, m_overflow.begin()}; }
 	[[nodiscard]] Iterator end() const { return {this, kDense, m_overflow.end()}; }
 
-private:
+protected:
 	[[nodiscard]] bool Has(uint32_t off) const { return ((m_present[off / 64] >> (off % 64)) & 1u) != 0; }
+	// operator[] for a register not held yet (kept out of line, so the common case inlines).
+	[[gnu::noinline]] uint32_t& Add(uint32_t off) {
+		if (off >= kDense) {
+			m_count += m_overflow.count(off) == 0 ? 1 : 0;
+			return m_overflow[off];
+		}
+		m_present[off / 64] |= 1ull << (off % 64);
+		m_values[off] = 0;
+		m_count++;
+		return m_values[off];
+	}
 
 	std::array<uint32_t, kDense>      m_values {};
 	std::array<uint64_t, kDense / 64> m_present {};
 	std::map<uint32_t, uint32_t>      m_overflow;
 	size_t                            m_count = 0;
+};
+
+// A RegFile that knows which of its blocks of kBlock dense registers (one cache line of values) were handed out for
+// writing since it was last synced with its partner, so the two can be kept equal by copying those blocks only
+// (SyncFrom). KYTY_NATIVE_GPU_TRANSLATE_FAST: the translator's committed register files and its working copies of
+// them are such pairs; every other RegFile, Translate's own copies with the switch off included, is a plain one.
+// A copy, an assignment or a clear counts as a change of everything.
+class TrackedRegFile: public RegFile {
+public:
+	static constexpr uint32_t kBlock = kDense / 64;
+
+	TrackedRegFile() = default;
+	TrackedRegFile(const TrackedRegFile& o): RegFile(o) {}
+	TrackedRegFile& operator=(const TrackedRegFile& o) {
+		RegFile::operator=(o);
+		MarkAll();
+		return *this;
+	}
+	TrackedRegFile& operator=(const RegFile& o) {
+		RegFile::operator=(o);
+		MarkAll();
+		return *this;
+	}
+	TrackedRegFile& operator=(RegFile&& o) noexcept {
+		RegFile::operator=(std::move(o));
+		MarkAll();
+		return *this;
+	}
+
+	uint32_t& operator[](uint32_t off) {
+		Mark(off);
+		return RegFile::operator[](off);
+	}
+	[[gnu::always_inline]] void SetDense(uint32_t off, uint32_t value) {
+		m_dirty[off / kBlock] = 1;
+		RegFile::SetDense(off, value);
+	}
+	[[gnu::always_inline]] void Set(uint32_t off, uint32_t value) {
+		Mark(off);
+		RegFile::Set(off, value);
+	}
+	void SetDenseRange(uint32_t first, const uint32_t* values, uint32_t n) {
+		for (uint32_t b = first / kBlock; b <= (first + n - 1) / kBlock; b++) {
+			m_dirty[b] = 1;
+		}
+		RegFile::SetDenseRange(first, values, n);
+	}
+	void emplace(uint32_t off, uint32_t value) {
+		if (count(off) == 0) {
+			(*this)[off] = value;
+		}
+	}
+	void clear() {
+		RegFile::clear();
+		MarkAll();
+	}
+
+	// Makes this file what `src` is by copying only the blocks either of the two changed since they were last synced
+	// with each other, and leaves both clean. Only for two files synced with each other alone.
+	TrackedRegFile& SyncFrom(TrackedRegFile& src) {
+		uint64_t blocks = 0;
+		for (uint32_t b = 0; b < kDense / kBlock; b++) {
+			blocks |= static_cast<uint64_t>((m_dirty[b] | src.m_dirty[b]) != 0 ? 1u : 0u) << b;
+		}
+		if (blocks == ~0ull) {
+			m_values  = src.m_values;
+			m_present = src.m_present;
+		} else {
+			for (uint64_t b = blocks; b != 0; b &= b - 1) {
+				const uint32_t first = static_cast<uint32_t>(std::countr_zero(b)) * kBlock;
+				std::copy_n(src.m_values.begin() + first, kBlock, m_values.begin() + first);
+			}
+			constexpr uint32_t kBlocksPerWord = 64 / kBlock;
+			constexpr uint64_t kWordBlocks    = (1ull << kBlocksPerWord) - 1u;
+			for (uint32_t w = 0; w < kDense / 64; w++) {
+				if (((blocks >> (w * kBlocksPerWord)) & kWordBlocks) != 0) {
+					m_present[w] = src.m_present[w];
+				}
+			}
+		}
+		if (m_overflow_dirty || src.m_overflow_dirty) {
+			m_overflow = src.m_overflow;
+		}
+		m_count = src.m_count;
+		m_dirty.fill(0);
+		src.m_dirty.fill(0);
+		m_overflow_dirty     = false;
+		src.m_overflow_dirty = false;
+		return *this;
+	}
+
+private:
+	void Mark(uint32_t off) {
+		if (off < kDense) {
+			m_dirty[off / kBlock] = 1;
+		} else {
+			m_overflow_dirty = true;
+		}
+	}
+	void MarkAll() {
+		m_dirty.fill(1);
+		m_overflow_dirty = true;
+	}
+
+	// uint16_t, not uint8_t: a char store may alias anything, and the compiler would reload whatever the caller's loop
+	// keeps in registers after every write.
+	std::array<uint16_t, kDense / kBlock> m_dirty = [] {
+		std::array<uint16_t, kDense / kBlock> all {};
+		all.fill(1);
+		return all;
+	}();
+	bool m_overflow_dirty = true;
 };
 
 struct Pm4TranslateStats {
@@ -162,8 +316,8 @@ struct Pm4TranslateStats {
 	uint32_t dispatches        = 0; // IT_DISPATCH_DIRECT / IT_DISPATCH_INDIRECT
 	uint32_t num_instances     = 0; // IT_NUM_INSTANCES passed through
 	uint32_t index_state       = 0; // IT_INDEX_BASE / IT_INDEX_BUFFER_SIZE passed through
+	uint32_t multi_inst        = 0; // IT_DRAW_INDEX_MULTI_INST (0x3A) taken: drawn, or its state alone (no indices)
 	uint32_t draws_skipped     = 0; // draws left out (SetSkippedPixelShaders)
-	uint32_t fmask_fixed       = 0; // CB_COLORn_FMASK set to the target base (was 0) before a draw
 	uint32_t lod_stats_dropped = 0; // GET_LOD_STATS packets left out
 	uint32_t lod_stats_issued  = 0; // GET_LOD_STATS packets run on the GPU (SetLodStats)
 	uint32_t dma_gds_dst       = 0; // DMA_DATA writing GDS (counter resets)
@@ -173,6 +327,10 @@ struct Pm4TranslateStats {
 	uint32_t gds_releases      = 0; // RELEASE_MEM markers that send GDS data, run natively
 	uint32_t packets_skipped   = 0; // packets left out (SetSkippedOpcodes)
 	uint32_t set_base          = 0; // IT_SET_BASE passed through (indirect argument base)
+	uint32_t set_base_typed    = 0; // SET_BASE put before a multi indirect draw, and with KYTY_NATIVE_GPU_TYPED_BASES
+	                                // (SetTypedBases) before a single indirect draw or dispatch (Pm4CpDrawState::dispatch_base)
+	uint32_t set_base_proven = 0; // typed SET_BASEs proven redundant within the stream (SetTypedBaseElision)
+	uint32_t set_base_elided = 0; // of those, left out (only with SetTypedBaseElision(true))
 	uint32_t pfp_sync_me       = 0; // IT_PFP_SYNC_ME passed through
 	uint32_t acquire_mem       = 0; // IT_ACQUIRE_MEM
 	uint32_t event_write       = 0; // IT_EVENT_WRITE
@@ -193,17 +351,274 @@ struct Pm4TranslateStats {
 	uint32_t interrupts_gpu    = 0; // and those the GPU raises where they run (SetGuestInterruptsOnGpu)
 	uint32_t waits_native      = 0; // native labels: guest waits passed through (an earlier GPU write satisfies them)
 	uint32_t label_wb_stripped = 0; // label releases whose added write-backs a wait of the same buffer took off
+	uint32_t label_wb_late     = 0; // releases left as written whose wait did not take the write-backs off: sent behind it
 	uint32_t waits_split       = 0; // native labels: guest waits the IB is cut at (no known writer yet)
 	uint32_t dma_data          = 0; // IT_DMA_DATA memory/immediate -> memory passed through
+	uint32_t cp_dma_idle       = 0; // zero-byte DMA_DATA with CP_SYNC before a job end after a DMA without one
 	uint32_t waits_dropped     = 0; // WAIT_REG_MEM(_64) on memory, dropped in shadow mode
+	uint32_t waits_flip        = 0; // WaitUntilSafeForRendering's WAIT_REG_MEM_64, left to Kyty's CP (its padding NOP)
+	uint32_t atomics_cpu       = 0; // native labels: ATOMIC_MEM the tracker performs on the CPU (TrackerPoint::Kind::Atomic)
+	uint32_t atomics_mec       = 0; // ATOMIC_MEM a compute ring runs as written (the title's or a MEM_SEMAPHORE's)
 	uint32_t waits_unmet       = 0; // of those, condition not yet true when the DCB was translated
 	uint32_t pfp_syncs_emitted = 0; // PFP_SYNC_ME emitted in place of dropped PFP waits
+	uint32_t eos_nodata_fixed  = 0; // gfx CS_DONE/PS_DONE (EVENT_INDEX 6) releases without data given a scratch store
+	                                // (KYTY_NATIVE_GPU_EOS_NODATA)
 	uint32_t clear_state       = 0; // IT_CLEAR_STATE
 	uint32_t context_checks    = 0; // libSceAgc's COND_EXEC + RELEASE_MEM around a context push/pop, left out
+	uint32_t cond_execs        = 0; // a title's COND_EXEC passed on with its count recomputed (SetCondExec)
+	uint32_t cond_state_ranges = 0; // of those, ranges that write registers (the GPU decides; see SetCondState)
+	uint32_t cond_state_regs   = 0; // context registers such ranges left to the GPU (RegWriter::Gpu)
+	uint32_t cond_state_unloadable = 0; // of those, registers a LOAD from S does not restore (set from the copy)
 	uint32_t uconfig_skipped   = 0; // non-whitelisted UCONFIG writes dropped for board safety
 	uint32_t preamble_cx       = 0; // context registers emitted in the IB preamble
 	uint32_t preamble_sh       = 0; // SH registers emitted in the IB preamble
 	uint32_t preamble_uc       = 0; // UCONFIG registers emitted in the IB preamble
+	// CP register shadowing (Pm4Translator::SetCpShadow): preambles that turn it on, the dwords of their
+	// LOAD_*_REG packets and the registers those load, and the classes that had no key to load (an anchor).
+	uint32_t cp_shadow_preambles = 0;
+	uint32_t cp_shadow_gated     = 0; // of those, with amdgpu's load enables (SetCpShadowGatedLoads)
+	uint32_t cp_shadow_load_dw   = 0;
+	uint32_t cp_shadow_load_regs = 0;
+	uint32_t cp_shadow_anchors   = 0;
+	// Context pushes and pops done on the GPU through S (SetCpShadowPushPop): DMA_DATA of S's context region to
+	// the save area and back, then a LOAD_CONTEXT_REG.
+	uint32_t cp_shadow_pushes = 0;
+	uint32_t cp_shadow_pops   = 0;
+	// Load mode: display-DCC fixes done on the GPU from S (the copy's CB_COLORn_INFO came from a verbatim table, so
+	// the GPU may hold another value than the copy).
+	uint32_t cp_shadow_dcc_gpu   = 0;
+	uint32_t cp_shadow_dcc_back  = 0; // and the DCC given back on the GPU (EmitCpShadowDccRestore)
+	uint32_t display_copies      = 0; // video-out buffers copied to their plain buffers at a flip (SetDisplayCopies)
+	// GPU waits run with shadowing off around them (SetCpShadowWaitOff): 6 dwords each, plus PFP_SYNC_ME where
+	// nothing else gave the ME wait one.
+	uint32_t cp_shadow_wait_wraps = 0;
+};
+
+// KYTY_NATIVE_GPU_AUDIT (Pm4Translator::SetAudit): the title's sync packets field by field, from its own dwords (not
+// what the IB got), for the backend's run totals. T is uint32_t in a result, uint64_t in the backend's sums.
+enum class AuditSync : uint8_t { Wait, Wait64, Release, ReleaseMarker, WriteData, Acquire, Count };
+template <typename T>
+struct SyncAuditT {
+	static constexpr size_t kForms = static_cast<size_t>(AuditSync::Count);
+	std::array<T, kForms>                packets {};
+	std::array<std::array<T, 4>, kForms> policy {};      // CACHE_POLICY [26:25] (ACQUIRE_MEM has none: 0)
+	std::array<std::array<T, 4>, kForms> engine {};      // ENGINE_SEL: waits [9:8], WRITE_DATA [31:30], ACQUIRE_MEM bit 31
+	std::array<T, kForms>                odd {};         // packets with a bit set outside the fields the layout names
+	std::array<T, kForms>                policy_lost {}; // CACHE_POLICY not 0, and the GPU runs a packet of the translator's
+	std::array<std::array<T, 8>, 2>      wait_function {};  // [64-bit]
+	std::array<std::array<T, 4>, 2>      wait_mem_space {};
+	std::array<std::array<T, 4>, 2>      wait_operation {};
+	std::array<std::array<T, 64>, 2>     release_event {};  // [Kyty's NOP marker] EVENT_TYPE
+	std::array<std::array<T, 13>, 2>     release_gcr {};    // GCR_CNTL bit i (event dword bit 12 + i)
+	std::array<std::array<T, 4>, 2>      release_dst_sel {};
+	std::array<std::array<T, 8>, 2>      release_int_sel {};
+	std::array<std::array<T, 8>, 2>      release_data_sel {};
+	std::array<T, 16>                    write_dst_sel {};
+	T                                    write_confirm = 0;
+	T                                    write_markers = 0; // libSceAgc's debug-marker strings, not in the WRITE_DATA counts
+	std::array<T, 19>                    acquire_gcr {};    // GCR_CNTL (body dword 6) bit i
+	// NOPs with header bits 7:2 set, by that value: Kyty's old marker NOPs. libSceAgc writes none (its NOPs are fillers
+	// and padding with bits 7:2 clear, as the PS5's CP skips any NOP), so 0 says every NOP may run in place.
+	std::array<T, 64>                    marker_nops {};
+	std::array<uint32_t, kForms>         odd_bits {};       // those bits, ORed (a release's event dword)
+	std::array<uint32_t, 2>              release_select_odd {}; // and a release's select dword
+
+	template <typename U>
+	void Add(const SyncAuditT<U>& o) {
+		Sum(packets, o.packets);
+		Sum(policy, o.policy);
+		Sum(engine, o.engine);
+		Sum(odd, o.odd);
+		Sum(policy_lost, o.policy_lost);
+		Sum(wait_function, o.wait_function);
+		Sum(wait_mem_space, o.wait_mem_space);
+		Sum(wait_operation, o.wait_operation);
+		Sum(release_event, o.release_event);
+		Sum(release_gcr, o.release_gcr);
+		Sum(release_dst_sel, o.release_dst_sel);
+		Sum(release_int_sel, o.release_int_sel);
+		Sum(release_data_sel, o.release_data_sel);
+		Sum(write_dst_sel, o.write_dst_sel);
+		Sum(write_confirm, o.write_confirm);
+		Sum(write_markers, o.write_markers);
+		Sum(acquire_gcr, o.acquire_gcr);
+		Sum(marker_nops, o.marker_nops);
+		for (size_t i = 0; i < kForms; i++) {
+			odd_bits[i] |= o.odd_bits[i];
+		}
+		release_select_odd[0] |= o.release_select_odd[0];
+		release_select_odd[1] |= o.release_select_odd[1];
+	}
+
+private:
+	template <typename A, typename B>
+	static void Sum(A& to, const B& from) {
+		if constexpr (std::is_arithmetic_v<A>) {
+			to += from;
+		} else {
+			for (size_t i = 0; i < to.size(); i++) {
+				Sum(to[i], from[i]);
+			}
+		}
+	}
+};
+using Pm4SyncAudit = SyncAuditT<uint32_t>;
+
+// Why a buffer was refused (SetAudit: Pm4TranslateResult::refusals); the backend's own refusals after a translation
+// (the packet check, GDS shaders) follow the translator's.
+enum class RefuseWhy : uint8_t {
+	Collected, // the end of the walk, refusing for the packets collected on the way (each recorded where it was)
+	NotType3,
+	Truncated,
+	Unknown,
+	GraphicsOnMec,
+	UconfigOnMec,
+	ShortBody,
+	ReleaseDataSel,
+	ReleaseGds,
+	RegisterWait,
+	DmaForm,
+	WriteDataRegister,
+	WriteDataOnMec, // DST_SEL 1, which no MEC microcode runs (stock or the PS5's)
+	ContextControlOnMec,
+	CondExecForm,
+	AtomicForm,
+	CopyDataForm,  // COPY_DATA from or to registers, GDS, perf counters or atomic results, of the constant engine, a 64-bit
+	               // copy off an 8-byte address; or memory to memory the GPU cannot write
+	SemaphoreForm, // MEM_SEMAPHORE not in libSceAgc's form, on MEC, or on memory the GPU cannot reach
+	InPlace,
+	Validate,
+	ValidateResume,
+	GdsShader,
+	GdsShaderLearn,
+	Count
+};
+const char* RefuseWhyName(RefuseWhy why);
+// The first packet of one opcode and reason that refused a buffer, and how many of them did.
+struct Pm4Refusal {
+	uint32_t                op    = 0; // 0x100: not a type-3 header
+	RefuseWhy               why   = RefuseWhy::Unknown;
+	uint32_t                count = 0;
+	uint32_t                dw    = 0; // the first one's dword offset
+	uint32_t                last  = 0; // the latest one's (a packet refusing for each of its entries counts once)
+	uint32_t                nd    = 0;
+	std::array<uint32_t, 5> d {};      // its header and leading body dwords
+};
+
+// CP register shadowing (Pm4Translator::SetCpShadow, KYTY_NATIVE_GPU_CP_SHADOW). With the CONTEXT_CONTROL
+// shadow enables on, the CP writes every register write it runs (SETs, 0x9F/0x63/0x64 tables, in IB2s too)
+// into a shadow buffer S as well, at the class's base, set by the job's last LOAD_*_REG that loads, plus the
+// register's offset in its space (probe shadow): SH registers at S + 0, context at S + 0x1000, UCONFIG at
+// S + 0x9000 (Mesa's layout). The values below are dword offsets in S.
+constexpr uint32_t kCpShadowShDw      = 0;
+constexpr uint32_t kCpShadowContextDw = 0x400;
+constexpr uint32_t kCpShadowUconfigDw = 0x2400;
+// What the translator writes and compares: offsets below 0x400 of every class.
+constexpr uint32_t kCpShadowDwords = 0x2800;
+// Where a 16-bit register offset of any class can reach (S + 0x9000 + 4 * 0xffff < S + 0x49000).
+constexpr uint64_t kCpShadowBytes = 0x49000;
+// The save area P of a pushed context (SetCpShadowPushPop) right after S: S's context region, 0x000-0x3FF.
+constexpr uint64_t kCpShadowSaveOffset = kCpShadowBytes;
+constexpr uint32_t kCpShadowSaveBytes  = 0x1000;
+// After P, the register tables of the GPU-side display-DCC fix (Pm4Translator::SetCpShadow, load mode), per MRT
+// slot n at kCpShadowDccFixOffset + 16 * n: {CB_COLORn_INFO, the CP's INFO without DCC} and {CB_COLORn_INFO, the
+// CP's INFO as it was}. The offsets are seeded once (CpShadowFixTables), the values copied from S by the GPU.
+constexpr uint64_t kCpShadowDccFixOffset = kCpShadowSaveOffset + kCpShadowSaveBytes;
+constexpr uint32_t kCpShadowFixBytes     = 0x80;
+// The display-DCC fix's ATOMIC_MEM: TC_OP_ATOMIC_AND_32, COMMAND 2 as libSceAgc's, which clears DCC_ENABLE in the copied
+// INFO, with ENGINE_SEL the ME, after the ME's copy (libSceAgc's form sets bit 30, the PFP, which runs ahead of the ME:
+// the AND came before the copy). Probes atomicand, atomicand-order.
+constexpr uint32_t kCpShadowDccAnd = (2u << 8u) | 0x55u;
+std::array<uint32_t, kCpShadowFixBytes / 4u> CpShadowFixTables();
+// What the backend reserves for S, P and the fix tables, and the packet check guards.
+constexpr uint64_t kCpShadowReserveBytes = kCpShadowDccFixOffset + kCpShadowFixBytes;
+// The push's and the pop's DMA_DATA: the micro engine, CP_SYNC (the ME waits for the copy), source and
+// destination through L2 (SRC_SEL/DST_SEL 3, as Mesa's CP DMA on GFX9 and up); RAW_WAIT, 4 KiB.
+constexpr uint32_t kCpShadowDmaControl = (1u << 31u) | (3u << 29u) | (3u << 20u);
+constexpr uint32_t kCpShadowDmaCommand = (1u << 30u) | kCpShadowSaveBytes;
+constexpr uint32_t kCpShadowDmaWordCommand = (1u << 30u) | 4u; // one register, for the display-DCC fix
+// CONTEXT_CONTROL load and shadow enables of a shadowing job: update (bit 31), context (1), UCONFIG (15),
+// gfx SH (16) and CS SH (24); no global config, no CE RAM.
+constexpr uint32_t kCpShadowEnables = 0x81018002u;
+// Register classes (SetCpShadow's `load_classes`): context, graphics SH (below 0x200), compute SH (0x200 up)
+// and UCONFIG.
+constexpr uint32_t kCpShadowContext = 1u;
+constexpr uint32_t kCpShadowGfxSh   = 2u;
+constexpr uint32_t kCpShadowCsSh    = 4u;
+constexpr uint32_t kCpShadowUconfig = 8u;
+constexpr uint32_t kCpShadowClasses = 15u;
+
+// Off: the preambles replay the CPU copy, as before. Record: every preamble turns shadowing on and LOADs
+// the keys from S, so the CP has a base for every class and keeps S current, then replays the copy as
+// before; what the GPU draws stays the same. Load: the keys come from S, and only what S cannot restore is
+// SET from the copy.
+enum class CpShadowMode { Off, Record, Load };
+
+// Shadowing and loading off: CONTEXT_CONTROL 0x80000000 / 0x80000000 and five filler NOPs, 8 dwords. Every gfx
+// job ends with it, whether CP shadowing is on or not: the enables are ring-global, amdgpu's CONTEXT_CONTROL
+// before each job leaves them alone, and another process's SETs would be shadowed at our address in its own
+// VM (a gfx VM fault that freezes the board). The empty stream trampoline and the exit guards' stub are it.
+constexpr std::array<uint32_t, 8> kCpShadowOff = {0xc0012800u, 0x80000000u, 0x80000000u, 0xffff1000u,
+                                                  0xffff1000u, 0xffff1000u, 0xffff1000u, 0xffff1000u};
+void EmitCpShadowOff(std::vector<uint32_t>& ib);
+// Shadowing off around a GPU wait in a shadowing job (Pm4Translator::SetCpShadowWaitOff), and back on with the job's
+// enables. The load control is left alone (dw1 bit 31 clear: not updated), so a LOAD later in the same job (a pop, a
+// gated preamble) still loads; kCpShadowOff would turn the loads off too. The enables live in the CP's own state:
+// amdgpu's per-queue reset (CP_VMID_RESET and the MQD restore) keeps them, and the ring test and the other contexts'
+// re-emitted jobs that follow would be shadowed into S's address in VMID 0 and in their own VMs (a CPG VM fault, a
+// second timeout, a MODE1 reset the BC-250 does not come back from; GT7, 31.10). A job that hangs never reaches its
+// own end, but the CP sits at a wait in nearly every hang, so with shadowing off there the reset is survivable, as it
+// is with CP shadowing off altogether. On the PS5 the kernel owns the queue and its state; nothing of the title's
+// stays armed across a reset there.
+constexpr std::array<uint32_t, 3> kCpShadowWaitOff = {0xc0012800u, 0x00000000u, 0x80000000u};
+constexpr std::array<uint32_t, 3> kCpShadowWaitOn  = {0xc0012800u, 0x00000000u, kCpShadowEnables};
+// True when the last packet of `ib` before trailing fillers is that CONTEXT_CONTROL, or an INDIRECT_BUFFER chain
+// that is not an exit guard's (a streamed DCB's head and parts chain on, and their last part ends with it).
+bool CpShadowTailOk(std::span<const uint32_t> ib);
+// The shadow buffer the packet check lets LOAD_*_REG name, and with it the shadowing CONTEXT_CONTROL (0: none).
+void SetCpShadowValidation(uint64_t va);
+// Whether the packet check lets MEM_SEMAPHORE (0x39) through: only for KYTY_NATIVE_GPU_MEM_SEMAPHORE=asis, the research
+// pass-through. The stock CP turns it into a hardware semaphore request that took the whole board down (2.11).
+void SetMemSemaphoreValidation(bool asis);
+
+// A piece of a gfx ring's batch as CP shadowing sees it (Shadow::AppendBatch).
+struct CpShadowPiece {
+	bool                      own  = false; // the shadowing translator made it (Pm4TranslateResult::cp_shadow)
+	bool                      head = false; // it starts with a shadow preamble (Pm4Segment::cp_shadow_head)
+	std::span<const uint32_t> resume;       // own without a head: what restores where it starts (cp_shadow_resume)
+};
+
+// Assembles one gfx ring's batch while CP shadowing is on. A piece another translator made must not run with
+// our shadowing on (its SETs would land in S); a piece of ours without a preamble (a streamed chunk) carries
+// on from the piece before it, which holds only inside a job of ours whose shadowing is on, so after a foreign
+// piece it gets its resume. At the front of a batch that depends on how the batch is flushed: a CS of its own
+// starts with shadowing off and no bases, a stream part carries on from the stream's previous part.
+class CpShadowBatch {
+public:
+	// Appends `ib` to `batch`, with shadowing off before a foreign piece and the resume before a piece of ours
+	// without a head that follows one; at the batch front the resume is kept for the flush.
+	void Append(std::vector<uint32_t>& batch, std::span<const uint32_t> ib, const CpShadowPiece& piece);
+	// The dwords Append and the flush may add for `piece` besides its own, and for what is kept so far.
+	[[nodiscard]] size_t Extra(const CpShadowPiece& piece) const;
+	// What goes in front of the batch when it is flushed: as a CS of its own (`stream_part` false), or as the next
+	// part of a stream whose shadowing is `stream_on` where the part begins.
+	[[nodiscard]] std::span<const uint32_t> Front(bool stream_part, bool stream_on) const;
+	// Whether shadowing is on at the end of the batch, `start_on` if it holds no piece.
+	[[nodiscard]] bool EndOn(bool start_on) const { return m_any ? m_on : start_on; }
+	[[nodiscard]] bool Empty() const { return !m_any; }
+	void               Reset();
+	// The batch already holds pieces appended before shadowing was on: they leave it off.
+	void               HoldsForeign() {
+		m_any = true;
+		m_on  = false;
+	}
+	uint64_t           guards  = 0; // shadowing turned off before a foreign piece
+	uint64_t           resumes = 0; // resumes put in front of a piece of ours inside the batch
+
+private:
+	bool                  m_any = false;
+	bool                  m_on  = false;
+	std::vector<uint32_t> m_front; // the front piece's resume, until the flush
 };
 
 // A guest memory range the GPU may touch while running a translated DCB, for the backend's lazy
@@ -262,6 +677,7 @@ struct DrawRecord {
 	uint64_t indirect  = 0;
 	uint32_t ud_hash   = 0; // FNV of the PS (or compute) user data
 	uint32_t gs_hash   = 0; // FNV of the GS user data
+	uint32_t ud[16] {};     // the first PS (or compute) user-data registers
 };
 
 // A draw or dispatch whose resources point into the range given to SetFindRange: directly from a
@@ -293,6 +709,11 @@ struct WaitCond {
 	uint32_t function = 3;
 	bool     wide     = false; // WAIT_REG_MEM_64
 	bool     pfp      = false; // ENGINE_SEL = PFP
+	// What the label held when the wait was translated: `seen` (unmasked), `unmet` when that did not meet the wait, and
+	// `own` when a GPU write earlier in the same buffer meets it. A frame replay puts `seen` back before each pass.
+	uint64_t seen     = 0;
+	bool     unmet    = false;
+	bool     own      = false;
 
 	[[nodiscard]] bool Met(uint64_t value) const;
 };
@@ -316,6 +737,12 @@ struct LabelWrite {
 	// low one, so a 32-bit write there decides it (ASTRO BOT waits on 64-bit labels with mask
 	// 0xffffffff and writes them as two 32-bit halves).
 	int Covers(uint64_t a, bool wide_wait, uint64_t* out, uint64_t wait_mask = ~0ull) const;
+
+	// A MEM_SEMAPHORE signal's increment (Pm4Translator::SetMemSemaphore): the 64-bit counter's value is not known when
+	// translating, but it is at least 1 once the write has landed, so the semaphore's own wait (!= 0 on all 64 bits) is
+	// met by it (SignalMeets) where Covers can only say unknown.
+	bool nonzero = false;
+	[[nodiscard]] bool SignalMeets(const WaitCond& w) const;
 };
 
 struct TrackerPoint {
@@ -328,6 +755,12 @@ struct TrackerPoint {
 		LodStats,  // fill `size` bytes at `addr` like Kyty's GET_LOD_STATS
 		Wake,      // the GPU has written the label at `addr`: wake a guest sleeping on it, store nothing
 		Flip,      // AgcDcbSetFlip: request the flip `data` holds (handle, index, mode, arg low, arg high)
+		Atomic,    // ATOMIC_MEM at `addr` on the CPU: `data` holds its control dword (TC_OP), source low and high
+		           // (libSceAgc's workload swap 0x67 and AND 0x75, where the GPU may not run it)
+		FlipMark,  // WaitUntilSafeForRendering's padding, whose wait Kyty's CP does from the CPU tail: note which EOP
+		           // flips have released by the time the GPU gets here, for the padding copy whose token is `ctx`
+		           // (SetWaitFlipMarks)
+		UpscalerBoundary, // experimental native upscaler: the inserted pack has run (NativeUpscaler::GpuComplete, `addr` = id)
 	};
 	Kind                  kind     = Kind::End;
 	uint32_t              dw       = 0; // the point's 32-bit sequence value in the IB (patched before submission)
@@ -357,7 +790,52 @@ struct Pm4Segment {
 	uint32_t                  wait_len    = 0;
 	std::vector<TrackerPoint> points;
 	std::vector<LabelWrite>   writes;
+	// The guest waits this segment gives the GPU, in order (the held wait not among them): what a stop
+	// has to release, and only while the segment has not finished (SetExitGuard).
+	std::vector<WaitCond>     gpu_waits;
+	// Compute rings: the EXEC_COUNT dwords of the segment's exit guards, as IB offsets (the backend
+	// needs none of them; tests read them).
+	std::vector<uint32_t>     guards;
+	// CP shadowing: the segment starts with a shadow preamble (its exit guard aside), so it restores its
+	// state wherever it runs. A streamed chunk's first segment has none.
+	bool                      cp_shadow_head = false;
+	// SetAudit: the guest waits the segment runs as GPU waits or barriers, in order (the held wait not among them),
+	// for the backend's measurements; nothing in the IB depends on it.
+	struct AuditWait {
+		WaitCond wait;
+		uint32_t next_point = 0;     // the first point after it, an index in `points`
+		bool     barrier    = false; // LabelOracle::Plan::Met: a barrier (else the wait itself)
+		bool     local      = false; // a write earlier in the buffer decided it
+		bool     met        = false; // memory met it when it was translated
+	};
+	std::vector<AuditWait>    audit_waits;
 };
+
+// Kyty's bookkeeping in body[0] of the padding NOPs (R_ZERO) that end libSceAgc's SetFlip and
+// WaitUntilSafeForRendering, whose bodies the PS5 leaves unwritten (Pm4::KYTY_FLIP_PAD_MAGIC and
+// Pm4::KYTY_WAIT_FLIP_PAD_MAGIC in pm4.h).
+constexpr uint32_t kFlipPadMagic     = 0x4b46504bu; // "KPFK": the flip's padding, informational only
+constexpr uint32_t kWaitFlipPadMagic = 0x4b46574bu; // "KWFK": handle, index, flip watermark for Kyty's CP
+// WaitUntilSafeForRendering's padding body (after the header): [0] kWaitFlipPadMagic, [1] handle, [2] index, [3..4]
+// the flip watermark when it was recorded, [5..6] the EOP flip order its wait sees (VideoOutDriver::EopFlipOrder;
+// both 0xffffffff until set), and in the copy the translator puts in the CPU tail [7] the token of its FlipMark point.
+constexpr uint32_t kWaitFlipPadEopMark = 5;
+constexpr uint32_t kWaitFlipPadToken   = 7;
+
+// WaitUntilSafeForRendering as libSceAgc writes it: when the packet at `at` is a WAIT_REG_MEM_64 followed by
+// libSceAgc's end marker and the padding NOP with kWaitFlipPadMagic, the dwords from `at` to the end of that padding
+// (a cut between them would leave the wait without its padding); else 0.
+uint32_t WaitFlipGroupDw(std::span<const uint32_t> dcb, size_t at);
+
+// Sets the EOP flip order (body[kWaitFlipPadEopMark..+1]) of every WaitUntilSafeForRendering padding in `tail` that has
+// none yet, to `mark(token)` (token: body[kWaitFlipPadToken], 0 when the padding is shorter). Returns how many.
+uint32_t SetWaitFlipMarks(std::span<uint32_t> tail, const std::function<uint64_t(uint32_t token)>& mark);
+
+// Appends to `out` every RELEASE_MEM in `dcb` that raises an interrupt with a kernel context id (bit 27: SetFlip's,
+// from sceVideoOutSubmitEopFlip), as written. For a part of a buffer that does not run: Kyty's command processor
+// still writes the flip's label and raises its interrupt, so the flip reserved when SetFlip was recorded is shown.
+// Returns how many.
+uint32_t AppendKernelReleases(std::span<const uint32_t> dcb, std::vector<uint32_t>* out);
 
 // Rewrites `len` dwords at `ib[dw]` as one-dword filler NOPs.
 void NopOut(std::span<uint32_t> ib, uint32_t dw, uint32_t len);
@@ -367,16 +845,21 @@ void NopOut(std::span<uint32_t> ib, uint32_t dw, uint32_t len);
 std::vector<std::pair<size_t, size_t>> SplitIbAtPackets(std::span<const uint32_t> ib, size_t max_dw);
 
 // Which ring an IB is about to be submitted to. Compute allows the same RELEASE_MEM / WAIT_REG_MEM
-// bodies as the gfx ring, with the shader-type bit set, and rejects graphics-only packets (a draw or
-// PFP_SYNC_ME on MEC is an illegal opcode).
+// bodies as the gfx ring, with the shader-type bit set or, for the opcodes MEC runs so (KYTY_NATIVE_GPU_ACB_PLAIN),
+// the title's plain header, and rejects graphics-only packets (a draw or PFP_SYNC_ME has no handler in MEC's
+// microcode, stock or the PS5's).
 enum class NativeIbKind { Gfx, Compute };
 
-// The native-labels packet check: true when every packet of `ib` is one the translator has run on the
-// board before (in particular RELEASE_MEM and WAIT_REG_MEM only in the barrier's forms, NOPs only as
-// fillers, GET_LOD_STATS only with `lod_stats`), so an "Illegal opcode in command stream" cannot come
-// from a form never tried. On failure `bad_dw` is the offending packet.
+// The packet check before an IB goes to the GPU. By default a blacklist: the packets that take the board down here,
+// each from a probe or a run (anything on MEC it cannot run, a chain on MEC, CP shadowing's buffer or enables touched
+// outside the translator's forms, kernel and queue-management packets, register-space reads and writes, an IB at VA
+// 0); everything else runs as the title wrote it, as on the PS5. SetNativeIbValidation(true) (or
+// KYTY_NATIVE_GPU_VALIDATE_STRICT=1) checks the other way round: only packets in forms the translator has run on the
+// board before (RELEASE_MEM and WAIT_REG_MEM in the barrier's forms, NOPs as fillers, GET_LOD_STATS only with
+// `lod_stats`, ...). On failure `bad_dw` is the offending packet.
 bool ValidateNativeIb(std::span<const uint32_t> ib, bool lod_stats, uint32_t* bad_dw = nullptr,
                       NativeIbKind kind = NativeIbKind::Gfx);
+void SetNativeIbValidation(bool strict);
 
 // How a held guest wait may leave the CPU (KYTY_NATIVE_GPU_ACB_RINGS). The GPU is only given the
 // wait once a writer that satisfies it is guaranteed to run:
@@ -394,10 +877,14 @@ bool ValidateNativeIb(std::span<const uint32_t> ib, bool lod_stats, uint32_t* ba
 // the label's previous writer says nothing about this use (ASTRO BOT cycles three label sets; a
 // compute wait given to the GPU on the strength of the last frame's gfx writer deadlocked against a
 // gfx wait on that compute ring's later write).
+// `shared_ring`: the waiter's ring runs more than one guest queue (the AGR queue in queue 0's gfx ring).
+// A wait there on another ring's write stays held until that write lands, then becomes a barrier: the
+// writer may itself wait for the other guest queue's work queued behind this waiter, which on the PS5
+// runs on a ring of its own.
 enum class RingWaitRelease { Hold, GpuWait, Barrier };
 
 RingWaitRelease PlanRingWait(int cover, bool value_satisfies, bool gpu_write, bool same_ring, bool writer_submitted,
-                             bool label_in_memory, bool native_wait, bool gfx_writer = false);
+                             bool label_in_memory, bool native_wait, bool gfx_writer = false, bool shared_ring = false);
 
 // Guest compute queues are 0x20 + n (7 pipes x 8 queues). `available_rings` is the
 // AMDGPU_INFO_HW_IP_INFO bitmask. Returns one of its set bits; queues spread across the rings the
@@ -410,10 +897,15 @@ uint32_t ComputeRingForQueue(uint32_t guest_queue, uint32_t available_rings);
 // Without them the GE writes tess factors at GPU address 0, faults, and the gfx ring hangs.
 void SetTessellationRings(uint64_t tf_ring_base, uint32_t tf_ring_bytes, uint32_t hs_offchip_param);
 
-// The native GPU waits put into IBs most recently (EmitNativeWait), for draining the rings when the
-// process is told to stop: a ring stuck on a WAIT_REG_MEM whose writer will never be submitted cannot be
-// preempted by amdgpu, and with GPU recovery off that hangs the board.
-std::vector<WaitCond> RecentGpuWaits();
+// The longest stretch a compute exit guard's COND_EXEC skips (probe condexec: 20005 dwords skip,
+// 70005 do not).
+constexpr uint32_t kExitGuardMaxSkip = 20000;
+
+// An ATOMIC_MEM's no-return TC_OP (control dword bits 6:0, COMMAND in 11:8) on the CPU, atomically, as the tracker runs it
+// where the GPU does not (TrackerPoint::Kind::Atomic): 64-bit with bit 5 set; `src` the source data, `cmp` the compare
+// value of a compare-swap. False for an op it does not know, or a looping compare-swap whose compare never held.
+bool CpuAtomicMem(void* addr, uint32_t control, uint64_t src, uint64_t cmp);
+
 // A value that satisfies `w`, given the label's `current` value (only the masked bits change).
 uint64_t SatisfyingValue(const WaitCond& w, uint64_t current);
 
@@ -433,8 +925,56 @@ struct SourcePiece {
 };
 // `pieces`, when given, gets where each stretch of `out` came from; `marks`, where in `out` each buffer the
 // top level calls or chains to begins and ends (the title's own segments of the command buffer).
+// KYTY_CMD_TRAP (nativeShadow.cpp, diagnostics): the command memory FlattenIndirectBuffers reads.
+bool CmdTrapOn();
+void CmdTrapNote(uint64_t va, uint64_t bytes);
+// The W write watch (nativeShadow.h, nativeWwatch.cpp).
+bool WwatchOn();
+bool WwatchArmed();
+void WwatchArm(uint64_t x);
+void WwatchGpuWrite(uint64_t addr, uint64_t bytes, uint64_t value, bool compute, bool gpu);
 bool FlattenIndirectBuffers(std::span<const uint32_t> in, std::vector<uint32_t>* out, std::string* why = nullptr,
                             std::vector<SourcePiece>* pieces = nullptr, std::vector<uint32_t>* marks = nullptr);
+// KYTY_NATIVE_GPU_STALE_CHECK=MS (diagnostics): FlattenIndirectBuffers keeps what it took from guest memory and reads it
+// again MS ms later through `reader` (bytes copied), logging what the title changed in between.
+using StaleCheckReader = uint64_t (*)(uint64_t va, void* dst, uint64_t bytes);
+void SetStaleCheckReader(StaleCheckReader reader);
+bool StaleCheckOn();
+// Where the CP would stop in a graphics buffer: at a REWIND of its top level the title has not set valid yet
+// (`next` == nullptr: the buffer runs up to `at`, the rest from `at` on once the REWIND is valid), or at an
+// INDIRECT_BUFFER of its top level to a buffer that stops so (`next`, `next_size`: its target, which runs after
+// `at`; `call`: the CP comes back after it to the dwords behind the packet, else it was a chain and does not).
+// False when it runs through, or when the stop is inside a COND_EXEC's range (inlining then waits for it).
+struct RewindStop {
+	uint32_t        at        = 0;
+	const uint32_t* next      = nullptr;
+	uint32_t        next_size = 0;
+	bool            call      = false;
+	// A stop in a buffer the top one chains to: the buffer runs, chains included, up to `deep` (SetFlattenStop), and
+	// the rest is `deep_size` dwords from `deep`, which start with the REWIND (or the call that reaches one).
+	const uint32_t* deep      = nullptr;
+	uint32_t        deep_size = 0;
+};
+bool FindRewindStop(std::span<const uint32_t> in, RewindStop* out);
+// The calling thread's inlining ends where the top level's chain reaches `at` (RewindStop::deep); nullptr: no stop.
+void SetFlattenStop(const uint32_t* at);
+// A line in `f` for each always-taken AgcCbBranch (COND_INDIRECT_BUFFER) FlattenIndirectBuffers inlines as a call, once
+// per branch, target and tail: where the target ends (a chain back to the parent's tail, elsewhere, none) and what the
+// parent runs after it. nullptr: KYTY_NATIVE_GPU_LOG_BRANCHES=1 decides (to stderr; off by default). Logging only.
+void SetFlattenBranchLog(std::FILE* f);
+
+// The inlining's waits for a REWIND's valid bit (WaitRewindValid): how many, their time and the longest, in us.
+extern std::atomic<uint64_t> g_flatten_rewind_waits, g_flatten_rewind_us, g_flatten_rewind_max_us;
+extern std::atomic<double>   g_flatten_rewind_seen; // CLOCK_MONOTONIC s when the last waited-on REWIND was seen valid
+// Invoked once before WaitRewindValid sleeps on an invalid REWIND (so the backend can release an open gfx stream).
+using BeforeRewindWaitFn = void (*)();
+void SetBeforeRewindWait(BeforeRewindWaitFn fn);
+// Cuts a flattened graphics buffer into [begin, end) chunks at packet boundaries, never splitting inside
+// COND_EXEC ranges, WaitFlipGroupDw sequences, or active SET_PREDICATION ranges.
+// When `guest_marks` is true, cuts at `marks` once a chunk reaches `guest_min_dw`, or when `max_guest_dw`
+// is non-zero and a single segment reaches `max_guest_dw`. Otherwise cuts every `fixed_dw` dwords.
+void SplitDcbChunks(std::span<const uint32_t> whole, std::span<const uint32_t> marks, bool guest_marks, uint32_t guest_min_dw,
+                    uint32_t fixed_dw, uint32_t max_guest_dw, std::vector<std::pair<uint32_t, uint32_t>>* chunks);
 
 // What the backend knows about labels beyond the buffer being translated.
 class LabelOracle {
@@ -539,6 +1079,9 @@ struct Pm4TranslateResult {
 	std::vector<DrawRecord>       draw_log;       // SetDrawLog: every draw and dispatch
 	std::vector<FindHit>          find_hits;      // references into the SetFindRange range
 	std::vector<LodBankScan>      lod_scans;      // SetLodBankScan: one per GET_LOD_STATS packet
+	std::vector<uint32_t>         display_copies; // SetDisplayCopies: the flips (their interrupt contexts) with a copy pass
+	// SetDrawLog: the flips this buffer raises (kernel interrupt contexts, bit 27) and draw_log's size at each.
+	std::vector<std::pair<uint32_t, uint32_t>> flip_marks;
 	struct UnmetWait {
 		uint64_t addr;
 		uint64_t ref;
@@ -557,6 +1100,17 @@ struct Pm4TranslateResult {
 	// copied out of the guest buffer.
 	std::vector<Pm4Segment> segments;
 	std::vector<uint32_t>   cpu_tail;
+	// CP shadowing: translated with shadow preambles. With SetNoPreamble the first segment has none, and this
+	// is the one it would have had (the state where the buffer starts): the backend puts it in front when the
+	// segment does not carry on from the piece before it in the same job.
+	bool                    cp_shadow = false;
+	std::vector<uint32_t>   cp_shadow_resume;
+	// SetInjectWait / SetInjectShader: this buffer carries the injected wait or shader (once per arming).
+	bool                    injected = false;
+	// SetAudit: the guest's sync packets field by field, and what refused the buffer (each opcode and reason once, at
+	// most 8), up to where the walk stopped.
+	Pm4SyncAudit            sync;
+	std::vector<Pm4Refusal> refusals;
 };
 
 // Translates guest DCBs into self-contained IBs, keeping a CPU shadow of every register the guest
@@ -570,7 +1124,11 @@ struct Pm4CpDrawState {
 	uint64_t index_base    = 0;           // INDEX_BASE
 	uint32_t index_size    = 0xffffffffu; // INDEX_BUFFER_SIZE
 	bool     index_set     = false;       // the title has sent INDEX_BASE or INDEX_BUFFER_SIZE
-	uint64_t draw_base     = 0;           // SET_BASE, BASE_INDEX 1 (indirect draw/dispatch arguments)
+	uint64_t draw_base     = 0;           // SET_BASE, BASE_INDEX 1, graphics shader type (indirect draw arguments)
+	// The CP keeps a second base for DISPATCH_INDIRECT on the gfx ring: a SET_BASE with the compute
+	// shader type sets it and leaves the draw base alone.
+	uint64_t dispatch_base = 0;     // SET_BASE, BASE_INDEX 1, compute shader type
+	bool     dispatch_set  = false; // the title has sent one
 };
 
 class Pm4Translator {
@@ -587,6 +1145,38 @@ public:
 	// shadow is left untouched past the point of failure (the caller skips this DCB natively). The
 	// shadow persists across calls.
 	Pm4TranslateResult Translate(std::span<const uint32_t> dcb);
+	// KYTY_NATIVE_GPU_TRANSLATE_FAST=1: Translate works on persistent copies of the register files that are kept in
+	// step with the committed ones block by block (RegFile::SyncFrom) instead of copying every file in and out per call,
+	// and takes a few cheaper forms of the same per-packet work. Same IB, same results and same translator state
+	// (tests/NativeGpuPm4TranslatorTests.cpp translates with both and compares). Off by default; the setter is for
+	// those tests and the bench.
+	static bool TranslateFastDefault();
+	// For tests: what translators constructed from now on take (0 or 1), or the environment's again (-1).
+	static void OverrideTranslateFastDefault(int on);
+	void        SetTranslateFast(bool on) { m_fast = on; }
+	// KYTY_NATIVE_GPU_TRANSLATE_SPLIT=1: a helper thread of the translator's own takes the work the walk does not need
+	// for its own decisions: it prefetches the buffer's register tables, records the guest memory the buffer references
+	// (handed over in a queue as the walk finds it), and sorts and lists those references while the walk's thread builds
+	// the IB. Same results and state as without it (the tests compare). The thread is made on the first such call from
+	// the translating thread, so it starts on that thread's CPUs (Kyty's under KYTY_THREAD_LAYOUT), and sleeps after a
+	// short spin between calls. Off by default; the setter is for tests and the bench.
+	static bool TranslateSplitDefault();
+	static void OverrideTranslateSplitDefault(int on); // for tests, as OverrideTranslateFastDefault
+	void        SetTranslateSplit(bool on) { m_split = on; }
+	// KYTY_NATIVE_GPU_REGISTER_ONCE=1 (dmorazasanchez's, his 0.1.3 snapshot 08b86013): a SET_CONTEXT_REG or SET_SH_REG
+	// whose range holds no register PatchContext / PatchSh can change with the current switches (no-DCC, target mask,
+	// PS5 register overrides, depth experiment, CU clamp) is proven unchanged once per packet instead of per register;
+	// such a packet is not compared with memcmp afterwards, and on the copied path (no direct runs, gfx ring, outside a
+	// COND_EXEC range) consecutive ones are appended to the IB in one copy. Same IB, results and state as without it
+	// (tests/NativeGpuPm4TranslatorTests.cpp compares). Off by default; the setter is for the tests.
+	static bool RegisterOnceDefault();
+	static void OverrideRegisterOnceDefault(int on); // for tests, as OverrideTranslateFastDefault
+	static uint64_t RegisterOnceJoined(); // packets appended to an open coalesced copy so far, all translators (tests)
+	void        SetRegisterOnce(bool on) { m_register_once = on; }
+	// A hash of every piece of state a Translate call leaves for later calls and for the backend (the register copies,
+	// their writers and S's valid bits, the push state, the CP draw state, the display-DCC bookkeeping, sequence
+	// numbers): two translators fed the same calls must agree on it.
+	[[nodiscard]] uint64_t StateDigest() const;
 
 	// Drops the shadowed state (e.g. after a context reset forces a fresh context).
 	void ResetShadow();
@@ -619,18 +1209,87 @@ public:
 
 	// Experiment: render targets without DCC compression (CB_COLORn_INFO.DCC_ENABLE cleared).
 	void SetNoDcc(bool no_dcc) { m_no_dcc = no_dcc; }
+	// A packet that would refuse the buffer is left out and logged once instead (fail-only forms stay refusals).
+	void SetDropRefused(bool on) { m_drop_refused = on; }
 	// COMPUTE_STATIC_THREAD_MGMT_SE0..3 are ANDed with `masks` (0 for a word: left alone). KFD queues
 	// with KYTY_NATIVE_GPU_KFD_CU_CLAMP: the kernel sizes a queue's wave save area by the CUs it found
 	// at init (24 on the BC-250), and waves on the CUs enabled after it would overflow it.
 	void SetComputeCuClamp(const std::array<uint32_t, 4>& masks) { m_cu_clamp = masks; }
+	// KYTY_NATIVE_GPU_LOG_CU_REGS=1: each distinct value a title writes to COMPUTE_RESOURCE_LIMITS (0x215) or
+	// COMPUTE_STATIC_THREAD_MGMT_SE0..3 (0x216-0x21a) is printed once (at most 64 lines), with the translator's name.
+	void NoteCuReg(uint32_t offset, uint32_t value) const {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_LOG_CU_REGS");
+			return v != nullptr && v[0] != '\0' && v[0] != '0';
+		}();
+		if (!on) {
+			return;
+		}
+		static std::mutex                         m;
+		static std::set<std::pair<uint32_t, uint32_t>> seen;
+		std::lock_guard                           lock(m);
+		if (seen.size() < 64 && seen.insert({offset, value}).second) {
+			std::fprintf(stderr, "native cu regs: %s writes SH 0x%03x = 0x%08x\n", m_cu_clamp_name, offset, value);
+		}
+	}
+	void SetCuClampName(const char* name) { m_cu_clamp_name = name; }
 	[[nodiscard]] uint32_t PatchSh(uint32_t offset, uint32_t value) const {
 		static constexpr uint32_t kSe[4] = {0x216, 0x217, 0x219, 0x21a};
+		if (offset < 0x215u || offset > kSe[3]) {
+			return value; // every other SH register: one compare per write
+		}
+		NoteCuReg(offset, value);
+		if (offset == 0x215u) {
+			return value; // COMPUTE_RESOURCE_LIMITS: only noted
+		}
 		for (uint32_t i = 0; i < 4; i++) {
 			if (offset == kSe[i] && m_cu_clamp[i] != 0) {
-				return value & m_cu_clamp[i];
+				// A mask naming only CUs outside the clamp would leave none: the clamp's own CUs then (a dispatch with
+				// no CU never finishes).
+				const uint32_t v = value & m_cu_clamp[i];
+				return v != 0 || value == 0 ? v : m_cu_clamp[i];
 			}
 		}
 		return value;
+	}
+	// A registered video-out buffer the presenter takes from a plain copy. The PS5's display engine scans the buffer
+	// out as the title left it, DCC and all; Kyty's presenter copies plain memory. So right before a flip of the
+	// buffer (the RELEASE_MEM that raises the flip's kernel interrupt context, in a DCB or an ACB), the queue runs a
+	// compute pass of the translator's own that loads every texel through a descriptor of the buffer (the texture
+	// unit decodes its DCC) and stores it through a descriptor of the plain buffer. The two descriptors, 8 dwords
+	// each, are at `table`; the source's DCC dwords come with the pass, from the registers the title last drew the
+	// buffer with (its CB_COLORn_DCC_BASE, DCC_CONTROL and ATTRIB3: the metadata a title registers with video-out may
+	// be another, for the display). The title's own memory is only read.
+	struct DisplayCopy {
+		uint64_t label     = 0; // the buffer's flip label
+		uint64_t source    = 0; // the video-out buffer
+		uint64_t size      = 0; // and its size, the plain buffer's too
+		uint64_t meta_size = 0; // of its DCC metadata; 0: the buffer is drawn without DCC, none is read
+		uint64_t plain     = 0; // the plain buffer
+		uint64_t table     = 0; // the two descriptors
+		uint32_t width     = 0;
+		uint32_t height    = 0;
+		// How the title last drew the buffer with DCC: the metadata's address and the source descriptor's dwords 6
+		// and 7. All 0 until it does.
+		uint64_t dcc       = 0;
+		uint32_t dcc6      = 0;
+		uint32_t dcc7      = 0;
+	};
+	// The registered copies, asked for at the start of each translation (they are registered on another thread):
+	// up to `max` of them into `out`.
+	using DisplayCopiesFn = size_t (*)(DisplayCopy* out, size_t max);
+	// The title has drawn the buffer at `source` with DCC, as DisplayCopy's last three fields say.
+	using DisplayDccFn = void (*)(uint64_t source, uint64_t dcc, uint32_t dcc6, uint32_t dcc7);
+	// The flip label of the video-out buffer a flip's kernel interrupt context was reserved for
+	// (sceVideoOutSubmitEopFlip), 0 when not known: a title may write the flip's RELEASE_MEM itself, into a label of
+	// its own.
+	using DisplayFlipSourceFn = uint64_t (*)(uint32_t ctx);
+	// `code_va`: the pass's code (displayCopy.s), 256-byte aligned; 0 leaves the copies out.
+	void SetDisplayCopies(uint64_t code_va, DisplayCopiesFn copies, DisplayDccFn dcc, DisplayFlipSourceFn flip_source) {
+		m_display_copy_shader = code_va;
+		m_display_copies_fn   = copies;
+		m_display_dcc_fn      = dcc;
+		m_display_flip_source = flip_source;
 	}
 	// The registered video-out buffers: color targets there are drawn without DCC (DCC_ENABLE cleared
 	// before each draw, the guest's value back once the slot points elsewhere). The PS5 display engine
@@ -648,19 +1307,27 @@ public:
 	// Context register overrides the PS5 kernel applies through the CP's RCIU CAM (see PatchContext).
 	void SetPs5RegOverrides(bool on) { m_ps5_reg_overrides = on; }
 
-	// Experiment: targets without DCC lose CB_COLORn_INFO.FAST_CLEAR (no CMASK fast clear).
-	// CMASK fast clear off on targets without DCC in the MRT slots of `slots` (bit n = slot n).
-	void SetNoCmaskClear(bool on, uint32_t slots = 0xffu) {
-		m_no_cmask_clear       = on;
-		m_no_cmask_clear_slots = slots;
-	}
-
 	// Experiment: CB_TARGET_MASK is ANDed with `mask`, e.g. 0xf keeps only MRT0 writable.
 	void SetTargetMask(uint32_t mask) { m_target_mask = mask; }
 
 	// Guest WAIT_REG_MEMs become a full GPU barrier on a fence of ours at `va` (4 bytes in a buffer
 	// that every submission maps); 0 drops them as before.
 	void SetFenceAddress(uint64_t va) { m_fence_va = va; }
+	[[nodiscard]] uint64_t FenceAddress() const { return m_fence_va; }
+	// Exit guards: how a stop ends a title's GPU work where it stands, as the PS5 kernel stops a title's
+	// queues, instead of running it on with made-up inputs. Each segment starts with a guard, and each
+	// guest wait it gives the GPU is followed by one; a stop sets the words, then releases the waits.
+	// On the gfx ring a guard is COND_EXEC on `abort_va` (0 while the title runs) over an INDIRECT_BUFFER
+	// that chains to `stub_va`, 8 filler NOPs: the IB ends there and the CP returns to the ring. The PFP
+	// decides a COND_EXEC before an ME wait ahead of it is released (probe condexec), so an ME wait gets
+	// PFP_SYNC_ME before its guard. A chain on MEC took the board down (probe exitguard), so on a compute
+	// ring a guard is COND_EXEC on `run_va` (1 while the title runs) skipping to the next guard or the
+	// segment's end, with one at least every few thousand dwords. 0: none.
+	void SetExitGuard(uint64_t abort_va, uint64_t run_va, uint64_t stub_va) {
+		m_exit_abort_va = abort_va;
+		m_exit_run_va   = run_va;
+		m_exit_stub_va  = stub_va;
+	}
 
 	// Native labels: label writes run on the GPU (or at tracker points that write `tracker_va`),
 	// waits pass through, become barriers or cut the IB as `oracle` decides; Kyty's command processor
@@ -684,6 +1351,9 @@ public:
 	// own fences raise theirs with 0. SetGuestInterruptsCtx0: those too (a patched amdgpu with
 	// bc250_gfx_eop_events=2 logs an id-0 interrupt raised inside an IB, where amdgpu's fences are not).
 	void SetGuestInterruptsOnGpu(bool on) { m_guest_irq = on; }
+	// A title's interrupt raised by the tracker fires before the GPU work after its release (on by default; off: at the
+	// next GPU wait or the segment's end, sharing that store).
+	void SetInterruptsAtRelease(bool on) { m_irq_at_release = on; }
 	void SetGuestInterruptsCtx0(bool on) { m_guest_irq_ctx0 = on; }
 	// With native labels: a DCB's flip (AgcDcbSetFlip) is requested as soon as the GPU passes it, a
 	// tracker point (woken by the EOP interrupt), as the PS5 kernel queues a title's flip from the
@@ -704,6 +1374,8 @@ public:
 	// ring: the guest DISPATCH_INDIRECT is kept, and RELEASE_MEM / WAIT_REG_MEM carry the compute
 	// shader bit. Graphics-only packets are refused.
 	void SetComputeRing(bool compute_ring) { m_compute_ring = compute_ring; }
+	// Shader registers persist across buffers on the same guest compute queue.
+	void SelectComputeQueue(uint32_t queue);
 
 	// Direct execution (KYTY_NATIVE_GPU_DIRECT_RUNS): a stretch of at least `min_dw` dwords the
 	// translator passes on as written runs from the guest's buffer as an IB2 (INDIRECT_BUFFER) instead
@@ -713,15 +1385,18 @@ public:
 	void SetDirectRuns(uint32_t min_dw) { m_direct_min_dw = min_dw; }
 	void SetSource(std::vector<SourcePiece> source) { m_source = std::move(source); }
 
-	// GPU timing (KYTY_NATIVE_GPU_FLIP_TRACE): each gfx buffer is bracketed by GPU clocks (the micro
-	// engine at its start, end of pipe at its end) in `span_va`, each GPU wait by two micro-engine
-	// clocks in `wait_va`; each is a ring of `pairs` 16-byte (begin, end) pairs, used in order.
-	// GpuTimesNext says how many pairs of each ring were handed out so far. 0 turns it off.
-	void SetGpuTimes(uint64_t span_va, uint64_t wait_va, uint32_t pairs) {
-		m_time_span_va = span_va;
-		m_time_wait_va = wait_va;
+	// GPU timing (KYTY_NATIVE_GPU_FLIP_TRACE): each buffer is bracketed by GPU clocks (the micro engine,
+	// or MEC on a compute ring, at its start, end of pipe at its end) in `span_va`, each GPU wait by two
+	// clocks of the engine in `wait_va`; each is a ring of `pairs` 16-byte (begin, end) pairs, used in
+	// order. GpuTimesNext says how many pairs of each ring were handed out so far. 0 turns it off.
+	// `after_va` (0: none): a third ring, indexed as the waits, of (right after the wait, past Kyty's packets behind it).
+	void SetGpuTimes(uint64_t span_va, uint64_t wait_va, uint32_t pairs, uint64_t after_va = 0) {
+		m_time_span_va  = span_va;
+		m_time_wait_va  = wait_va;
+		m_time_after_va = after_va;
 		m_time_pairs   = pairs;
 		m_time_wait_info.assign(pairs, {});
+		m_time_span_info.assign(pairs, {});
 	}
 	[[nodiscard]] uint64_t GpuSpansNext() const { return m_time_spans; }
 	[[nodiscard]] uint64_t GpuWaitsNext() const { return m_time_waits; }
@@ -732,11 +1407,27 @@ public:
 		uint64_t ref   = 0;
 		uint32_t draws = 0;
 		bool     met   = false;
+		// The pass the wait closes: draws and dispatches since the DCB's previous timed wait, and the targets bound.
+		uint32_t draws_since = 0, dispatches_since = 0;
+		uint32_t cb_w = 0, cb_h = 0, cb_format = 0, cb_mask = 0;
+		uint32_t db_w = 0, db_h = 0, z_format = 0;
+		// The last dispatch before the wait: its shader, threads a group, groups (0: not read), and the compute state.
+		uint64_t cs = 0;
+		uint32_t cs_threads[3] = {}, cs_groups[3] = {};
+		uint32_t cs_limits = 0, cs_se[4] = {}, cs_rsrc1 = 0, cs_rsrc2 = 0, cs_initiator = 0;
+		bool     cs_indirect = false;
 	};
 	[[nodiscard]] const GpuWaitInfo& GpuWait(uint64_t i) const { return m_time_wait_info[i % m_time_pairs]; }
+	// The timed GPU waits inside the `i`th timed buffer: wait pairs [waits_from, waits_to).
+	struct GpuSpanInfo {
+		uint64_t waits_from = 0;
+		uint64_t waits_to   = 0;
+	};
+	[[nodiscard]] const GpuSpanInfo& GpuSpan(uint64_t i) const { return m_time_span_info[i % m_time_pairs]; }
 
-	// Lets DMA_DATA read or write GDS: only when every submission owns a GDS partition
-	// (NativeSubmitter::HasGds), otherwise such packets are refused.
+	// Lets DMA_DATA read or write GDS and RELEASE_MEM write GDS data: when every submission owns a GDS partition
+	// (NativeSubmitter::HasGds, 48 KiB in every mode unless KYTY_NATIVE_GPU_GDS=0), as the PS5's jobs do; without one
+	// such packets are refused.
 	void SetGdsAvailable(bool available) { m_gds = available; }
 
 	// Draws whose pixel shader (SPI_SHADER_PGM_LO/HI_PS) is in `shaders` are left out of the IB, for
@@ -745,6 +1436,43 @@ public:
 
 	// Packets of these opcodes are left out of the IB (bisecting a hang down to a packet type).
 	void SetSkippedOpcodes(std::set<uint32_t> ops) { m_skip_ops = std::move(ops); }
+
+	// Test only (KYTY_NATIVE_GPU_FORCE_REFUSE=<op,op>): packets of these opcodes refuse the buffer as unknown ones do,
+	// so the safety net (the buffer handed to Kyty's command processor) can be exercised without a broken title.
+	void SetForcedRefusals(std::set<uint32_t> ops) { m_force_refuse = std::move(ops); }
+
+	// libSceAgc's packets the translator once refused, each behind a switch (off: refused, the buffer goes to Kyty's
+	// command processor). The backend turns on what the board's probes have run, MEM_SEMAPHORE in its translated form
+	// only (as written it took the board down); a bare Pm4Translator has them off. Native labels only.
+	// COPY_DATA (KYTY_NATIVE_GPU_COPY_DATA, KYTY_NATIVE_GPU_MEC_COPY_DATA): memory, immediate or GPU clock to memory, as
+	// written where the GPU may write the destination.
+	void SetCopyData(bool gfx, bool mec) {
+		m_copy_data     = gfx;
+		m_mec_copy_data = mec;
+	}
+	// ATOMIC_MEM (KYTY_NATIVE_GPU_ATOMIC_OPS): every integer TC_OP, returning or not, not only libSceAgc's swap and AND.
+	void SetAtomicOps(bool on) { m_atomic_ops = on; }
+	// MEM_SEMAPHORE (KYTY_NATIVE_GPU_MEM_SEMAPHORE): Translate turns a signal into our barrier and an ATOMIC_MEM add or
+	// swap, a wait into a WAIT_REG_MEM_64 for != 0 and an ATOMIC_MEM subtract, through the translator's own wait and
+	// atomic paths; AsIs passes the title's 0x39 on as written (research only: it took the board down on 2.11).
+	enum class MemSemaphore : uint8_t { Refuse, Translate, AsIs };
+	void SetMemSemaphore(MemSemaphore mode) { m_mem_semaphore = mode; }
+	// COND_EXEC in any form (KYTY_NATIVE_GPU_COND_EXEC) on the gfx ring and on MEC (KYTY_NATIVE_GPU_ACB_COND_EXEC=0
+	// refuses it there), its EXEC_COUNT recomputed over the translated dwords; libSceAgc's two context-check forms are
+	// taken either way.
+	void SetCondExec(bool on) { m_cond_exec = on; }
+	// Register writes inside a title's COND_EXEC range on the gfx ring (KYTY_NATIVE_GPU_COND_STATE=0 refuses them, as
+	// before). libSceAgc's own cond_exec puts the flag in the command buffer and lets a shader write it (SDK 11 psfx
+	// sample), so the CPU cannot know the branch when it translates: the range goes to the GPU as written (count
+	// recomputed) and the GPU takes or skips it. The copy follows the taken branch; every context register the range
+	// wrote or changed is then RegWriter::Gpu (the GPU may hold another value), so nothing is skipped as unchanged on it
+	// and a preamble or pop LOADs it from S, which holds what the GPU really ran. Only with CP shadowing in load mode,
+	// where S is the GPU's own record: elsewhere such a range still refuses the buffer.
+	void SetCondState(bool on) { m_cond_state = on; }
+	// DRAW_INDEX_MULTI_INST, 0x3A (KYTY_NATIVE_GPU_MULTI_INST), libSceAgc's AgcDcbDrawIndexMultiInstanced: NUM_INSTANCES
+	// with the packet's count and the packet as written with NOT_EOP set, which the stock CP then runs as the PS5's does.
+	// Off: NUM_INSTANCES and one DRAW_INDEX_2, without the object ids.
+	void SetMultiInst(bool on) { m_multi_inst = on; }
 
 	// Compact references (default off): instead of every GpuRef, only the 16 MiB buckets they touch
 	// (ref_buckets); refs then keeps just the index buffers. What residency needs, without sorting a
@@ -760,8 +1488,43 @@ public:
 	void SetPreambleFromStart(bool on) { m_preamble_from_start = on; }
 	// No preamble at all: the buffer continues the previous one within the same IB (a streamed chunk).
 	void SetNoPreamble(bool on) { m_no_preamble = on; }
+	// KYTY_NATIVE_GPU_LABEL_AHEAD for this translator's buffers (tests): 1 leaves a label release whose added
+	// write-backs a wait just ahead in the same buffer would take off again as the title wrote it, 0 gives it the
+	// write-backs and strips them in the copy; -1, the default, reads the variable.
+	void SetLabelAhead(int on) { m_label_ahead = on; }
 	// Run GET_LOD_STATS on the GPU instead of leaving it out (the hardware texture LOD statistics).
 	void SetLodStats(bool on) { m_lod_stats = on; }
+	// Load mode: the shadow preamble's LOADs load only when amdgpu turns the loads on, after another context's job on the
+	// ring (EmitShadowPreamble). ForceCpShadowLoad: the next preamble loads anyway (a job of ours on the same context
+	// left other state in the CP, as an AGR buffer on the gfx ring does).
+	void SetCpShadowGatedLoads(bool on) { m_cp_shadow_gated = on; }
+	void ForceCpShadowLoad() { m_cp_shadow_force_load = true; }
+	// KYTY_NATIVE_GPU_SHADOW_WAIT_OFF (on unless 0): in load mode every GPU wait of the gfx ring runs between
+	// kCpShadowWaitOff and kCpShadowWaitOn, the ME's with PFP_SYNC_ME before the "on" (the PFP must not turn shadowing
+	// back on while the ME still waits): guest waits, held segments' barrier and wait, and barriers on our fence. Between
+	// the two only waits, barriers, PFP_SYNC_ME, the exit guard and clock copies, never a SET or a LOAD. `record` puts it
+	// in record mode as well (shadowing is on there too; off by default so record mode keeps its bytes for A/B).
+	void SetCpShadowWaitOff(bool on, bool record = false) {
+		m_cp_shadow_wait_off    = on;
+		m_cp_shadow_wait_record = record;
+	}
+	[[nodiscard]] bool CpShadowWaitWrap() const {
+		return m_cp_shadow_wait_off && (CpShadow() == CpShadowMode::Load || (m_cp_shadow_wait_record && CpShadow() == CpShadowMode::Record));
+	}
+	// KYTY_NATIVE_GPU_INJECT_HANG (hang tests): the next buffer translated with native labels starts its body, after the
+	// preamble, with a wait on the dword at `va` for 1 that nobody writes; 0 disarms. As a guest wait the GPU gets: the
+	// wrap above, an exit guard after it, and in the segment's gpu_waits, so a stop releases it. `bare`: none of that,
+	// an unknown stuck point no stop can release; refused while CP shadowing is on (a shadowed hang without the wrap is
+	// the known-fatal case). Cleared once a buffer carries it (Pm4TranslateResult::injected).
+	void SetInjectWait(uint64_t va, bool bare = false) {
+		m_inject_wait_va   = va;
+		m_inject_wait_bare = bare;
+	}
+	[[nodiscard]] bool InjectWaitArmed() const { return m_inject_wait_va != 0; }
+	// KYTY_NATIVE_GPU_INJECT_HANG=fault|spin: the next buffer translated with native labels starts its body with one
+	// wave64 of the shader at `code_va` (256-byte aligned, 8 VGPRs, no user data), as a title's own broken shader would
+	// run: nothing but the wave kill (the watchdog's L2) ends it. Cleared once a buffer carries it, as the wait.
+	void SetInjectShader(uint64_t code_va) { m_inject_shader_va = code_va; }
 	// Collect the LOD statistics banks of the T#s each draw and dispatch reaches. Graphics draws
 	// scan every stage's user-data SGPRs (PS, VS, GS, ES, HS, LS) and USER_DATA_ADDR; dispatches
 	// scan COMPUTE_USER_DATA_0..15. Descriptor tables those pointers name are read two levels deep
@@ -783,25 +1546,43 @@ public:
 		m_lod_stages.clear();
 		return out;
 	}
+	// What was seen since the last take, keeping the record of what has been read: the window has not ended.
+	LodBankScan TakeLodSeen() {
+		LodBankScan out = std::move(m_lod_cur);
+		m_lod_cur       = {};
+		return out;
+	}
+	// A new window: what was read counts again.
+	void ForgetLodSeen() {
+		m_lod_tables.clear();
+		m_lod_stages.clear();
+	}
 	// PFP_SYNC_ME before indirect draws and dispatches (on by default).
 	void SetPfpSyncIndirect(bool on) { m_pfp_sync_indirect = on; }
-	// Guest WAIT_REG_MEM / WAIT_REG_MEM_64 on the gfx ring as written: the BC-250's CP runs both, 64-bit
-	// compares, PFP waits and any compare function (probe waitforms). Off: our form (EQUAL on ME, a 64-bit
-	// wait as 32-bit ones, a PFP wait as ME and PFP_SYNC_ME, other functions held on the CPU). Off by
-	// default for now: My First GT stuttered more with it.
+	// KYTY_NATIVE_GPU_TYPED_BASES for this translator's buffers (tests): 1 puts each indirect draw's and gfx-ring
+	// dispatch's own SET_BASE back right before it, 0 runs the title's as written; -1, the default, reads the variable.
+	void SetTypedBases(int on) { m_typed_bases = on; }
+	// KYTY_NATIVE_GPU_TYPED_BASE_ELISION=1: leave out a typed SET_BASE the emitted stream proves the CP already holds
+	// (Translate's set_typed_base). Off: the proof is still counted (set_base_proven), nothing is left out.
+	void SetTypedBaseElision(bool on) { m_typed_base_elision = on; }
+	// A zero-byte DMA_DATA with CP_SYNC before a job ends after a DMA_DATA without CP_SYNC (on by default).
+	void SetCpDmaIdle(bool on) { m_cp_dma_idle = on; }
+	// Guest WAIT_REG_MEM / WAIT_REG_MEM_64 on the gfx ring as written, CACHE_POLICY and poll interval included: the
+	// BC-250's CP runs both, 64-bit compares and PFP waits as the PS5's (probe waitforms, 2.11: functions 1..6). The
+	// backend turns it on (KYTY_NATIVE_GPU_WAITS_VERBATIM=0 leaves it off). Off: EmitNativeWait's form (the title's
+	// function, width and engine for 1..6; a barrier or a hold on the CPU for ALWAYS).
 	void SetWaitsVerbatim(bool on) { m_waits_verbatim = on; }
 	// DMA_DATA to or from GDS with CP_SYNC, and a CS_PARTIAL_FLUSH before a copy out of GDS, so the
 	// append counters are final and copied before an indirect dispatch reads them (experiment).
 	void SetGdsDmaSync(bool on) { m_gds_dma_sync = on; }
-	// Every guest ACQUIRE_MEM becomes a full-range writeback and invalidate of all cache levels
-	// (GL2, GLM metadata, GLK, GLV, GL1, GLI), preceded on the gfx ring by CB/DB metadata flushes
-	// (experiment: the PS5 ME's ACQUIRE_MEM handler is several times longer than AMD's).
-	void SetAcquireFull(bool on) { m_acquire_full = on; }
 	// WRITE_DATA to memory in the native IB as well (Kyty still performs it): 0 none (default), 1 the
 	// ones carrying more than one dword (data, not a label), 2 all.
 	void SetWriteDataNative(uint32_t mode) { m_write_data_native = mode; }
 	// How much memory a user-data value that may be an image base (address >> 8) makes resident.
 	void SetGuessSpan(uint64_t bytes) { m_guess_span = bytes != 0 ? bytes : 1; }
+	// KYTY_NATIVE_GPU_AUDIT: the result also records the guest's sync packets (Pm4TranslateResult::sync), what refused
+	// the buffer (refusals) and each segment's GPU waits (Pm4Segment::audit_waits). The IB is the same.
+	void SetAudit(bool on) { m_audit = on; }
 
 	// Diagnostics: report every draw/dispatch whose resources reach [addr, addr + size) in
 	// Pm4TranslateResult::find_hits (user data, then tables two levels deep). 0 size: off.
@@ -817,65 +1598,176 @@ public:
 	// experiment writing other UCONFIG registers froze the whole board (see the probe README).
 	static bool UconfigAllowed(uint32_t normalized_offset);
 
+	// CP register shadowing (KYTY_NATIVE_GPU_CP_SHADOW) into the shadow buffer at `va` (kCpShadow* layout). Every
+	// preamble becomes a shadow preamble: shadowing and loading off, CLEAR_STATE, PFP_SYNC_ME, the enables on,
+	// then LOAD_*_REG of all four classes from S over the copy's keys (a class with none LOADs one anchor
+	// register, so no class runs with shadowing on and no base), then SETs. Record: the copy's replay as before.
+	// Load: only what S cannot restore (VGT_PRIMITIVE_TYPE/INDEX_TYPE, STATIC_THREAD_MGMT, SH 0x280,
+	// PA_SC_SHADER_CONTROL, offsets from 0x400) and the classes left out of `load_classes`, which are replayed;
+	// a buffer's first segment then restores the state where the buffer starts, as a chunk's does. `rearm`: a
+	// CONTEXT_CONTROL with the enables right after a title's CLEAR_STATE 0, in case the clear turns them off.
+	// The keys, and every decision made on the CPU, stay the copy's. A compute ring ignores it (MEC's microcode, stock or
+	// the PS5's, has no CONTEXT_CONTROL and no LOAD_*_REG).
+	void SetCpShadow(uint64_t va, CpShadowMode mode, uint32_t load_classes = kCpShadowClasses, bool rearm = false) {
+		m_cp_shadow_va      = va;
+		m_cp_shadow_mode    = va != 0 ? mode : CpShadowMode::Off;
+		m_cp_shadow_classes = load_classes & kCpShadowClasses;
+		m_cp_shadow_rearm   = rearm;
+	}
+	[[nodiscard]] CpShadowMode CpShadow() const { return m_compute_ring ? CpShadowMode::Off : m_cp_shadow_mode; }
+	// libSceAgc's context push and pop (CLEAR_STATE CMD 1/2/3) on the GPU through S, in load mode with the context
+	// class LOADed (KYTY_NATIVE_GPU_CP_SHADOW_PUSHPOP, on unless 0). The first push of a window copies S's context
+	// region to the save area P (shadowing stays on: S, and every preamble inside the window, follow the inner
+	// state); a push while one is pushed does nothing, as the PS5's first pushed state is the one a pop restores.
+	// The pop copies P back, LOADs the context from S and SETs what S does not restore, with no CPU diff, so a
+	// value a late table set before the push comes back. The pop LOADs every context register S has a value for
+	// (the seed and every register written since), or all of 0x000-0x3FF with `whole_range`
+	// (KYTY_NATIVE_GPU_CP_SHADOW_POP_RANGE=all): a register never written since the seed is 0 in S, not amdgpu's
+	// clear state. Without it (and in record mode) the push and pop stay on the CPU.
+	void SetCpShadowPushPop(bool gpu, bool whole_range = false) {
+		m_cp_shadow_pushpop = gpu;
+		m_cp_shadow_pop_all = whole_range;
+	}
+	[[nodiscard]] bool CpShadowGpuPushPop() const {
+		return CpShadow() == CpShadowMode::Load && m_cp_shadow_pushpop && (m_cp_shadow_classes & kCpShadowContext) != 0;
+	}
+	// S as the CP would hold it for the copy: every key below 0x400 at its place, with the values the IB writes
+	// (PatchContext/PatchSh applied); `save` (kCpShadowSaveBytes / 4 dwords, when given) the context a pop
+	// restores (the pushed one, or the current one when none is). Seeds S and P once, before any shadowing job
+	// runs; from then on every context register of the seed counts as having its value in S.
+	void WriteCpShadowImage(std::span<uint32_t> s, std::span<uint32_t> save = {});
+	// The copy's keys against S as the GPU left it (an idle gfx ring), by who last wrote each register: a
+	// verbatim table (the GPU read it later than the translator: a late table), a SET form or an insert (a
+	// write the CP did not shadow, or a buffer that never ran), nothing since the seed (a table the translator
+	// read with other offsets). Then S outside the keys. Each difference is a line in `report` (when given).
+	struct CpShadowCheck {
+		uint32_t keys       = 0;
+		uint32_t equal      = 0;
+		uint32_t late       = 0;
+		uint32_t unshadowed = 0;
+		uint32_t unseen     = 0;
+		uint32_t outside    = 0; // non-zero outside the keys, the preamble's own writes not counted
+	};
+	CpShadowCheck CompareCpShadow(std::span<const uint32_t> s, std::FILE* report) const;
+	// Who last wrote a register the copy holds (CompareCpShadow; the copy's offsets below 0x400).
+	// Gpu: the GPU-side display-DCC fix (load mode) changed it on the GPU, from values the copy may not hold.
+	enum class RegWriter : uint8_t { Seed = 0, Set, Table, Expanded, Insert, Gpu };
+
 private:
+	template <bool kFast, bool kSplit>
+	Pm4TranslateResult TranslateImpl(std::span<const uint32_t> dcb);
 	void     EmitPreamble(std::vector<uint32_t>& ib, Pm4TranslateStats& stats, const RegFile& cx, const RegFile& sh,
 	                      const RegFile& uc, const Pm4CpDrawState& cp) const;
+	void     EmitShadowPreamble(std::vector<uint32_t>& ib, Pm4TranslateStats& stats, const RegFile& cx, const RegFile& sh,
+	                            const RegFile& uc, const Pm4CpDrawState& cp) const;
+	// The preamble's tess rings, PIXEL_PIPE_STAT_CONTROL and CP draw state.
+	void     EmitPreambleState(std::vector<uint32_t>& ib, const RegFile& uc, const Pm4CpDrawState& cp) const;
+	// SETs of the copy: every key of the classes in `replay`, the keys S cannot restore of the others.
+	void     EmitRegisterSets(std::vector<uint32_t>& ib, Pm4TranslateStats& stats, const RegFile& cx, const RegFile& sh,
+	                          const RegFile& uc, uint32_t replay) const;
+	// SetCpShadowPushPop: the push's copy of S's context region to P, and the pop back to `target` from `current`
+	// over the context registers `valid` in S.
+	void     EmitCpShadowPush(std::vector<uint32_t>& ib) const;
+	// The display-DCC fix on the GPU for MRT slot `slot` (its INFO the copy took from a verbatim table): the CP's
+	// CB_COLORn_INFO from S into both of the slot's tables, DCC_ENABLE cleared in the first by an ATOMIC_MEM AND, which
+	// then sets the register; EmitCpShadowDccRestore sets it from the second, the INFO the CP had.
+	void     EmitCpShadowDccOff(std::vector<uint32_t>& ib, uint32_t slot) const;
+	void     EmitCpShadowDccRestore(std::vector<uint32_t>& ib, uint32_t slot) const;
+	void     EmitCpShadowPop(std::vector<uint32_t>& ib, const RegFile& target, const RegFile& current,
+	                         const std::bitset<RegFile::kDense>& valid) const;
 	uint32_t PatchContext(uint32_t offset, uint32_t value) const; // applies the depth experiment
 
-	RegFile                      m_cx; // context registers (SET_CONTEXT_REG space)
+	TrackedRegFile               m_cx; // context registers (SET_CONTEXT_REG space)
 	RegFile                      m_cx_defaults; // what a context clear restores (the seeded defaults)
-	RegFile                      m_saved_cx;    // context pushed by an Agc context-state push
+	TrackedRegFile               m_saved_cx;    // context pushed by an Agc context-state push
 	bool                         m_cx_pushed = false;
-	RegFile                      m_sh; // SH registers (SET_SH_REG space)
-	RegFile                      m_uc; // whitelisted UCONFIG registers
+	// A push a title's COND_EXEC range left open: pushed only where the CP ran that range, so where its flag was set
+	// (the translator's push_cond, 0 when the push state is the same either way).
+	uint64_t                     m_push_cond = 0;
+	TrackedRegFile               m_sh; // SH registers (SET_SH_REG space)
+	std::optional<uint32_t>       m_active_compute_queue;
+	std::map<uint32_t, RegFile>   m_compute_shadows;
+	TrackedRegFile               m_uc; // whitelisted UCONFIG registers
 	Pm4CpDrawState               m_cp; // CP draw state where the next DCB starts
 	bool                         m_gds = false;
 	DepthDebugMode               m_depth_mode = DepthDebugMode::None;
 	bool                         m_no_dcc     = false;
+	bool                         m_drop_refused = false;
+	std::set<uint32_t>           m_dropped_seen;
 	std::array<uint32_t, 4>      m_cu_clamp {};
+	const char*                  m_cu_clamp_name = "translator";
 	std::vector<std::pair<uint64_t, uint64_t>> m_display_ranges; // AddDisplayRange
+	uint64_t                     m_display_copy_shader = 0;       // SetDisplayCopies
+	DisplayCopiesFn              m_display_copies_fn   = nullptr;
+	DisplayDccFn                 m_display_dcc_fn      = nullptr;
+	DisplayFlipSourceFn          m_display_flip_source = nullptr;
 	uint32_t                     m_display_dcc_off = 0;           // MRT slots drawn with DCC cleared
+	uint32_t                     m_display_dcc_gpu = 0;           // MRT slots whose CP INFO lost DCC on the GPU (EmitCpShadowDccOff)
+	uint32_t                     m_saved_display_dcc_gpu = 0;     // m_display_dcc_gpu at the GPU push
 	std::array<uint32_t, 8>      m_display_dcc_info {};           // their guest CB_COLORn_INFO
 	bool                         m_ps5_reg_overrides = false;
 	uint32_t                     m_target_mask = 0xffffffffu;
-	bool                         m_no_cmask_clear = false;
-	uint32_t                     m_no_cmask_clear_slots = 0xffu;
 	bool                         m_compute_queue  = false;
 	bool                         m_compute_ring   = false;
 	bool                         m_preamble_from_start = false; // SetPreambleFromStart
 	bool                         m_no_preamble         = false; // SetNoPreamble
+	int                          m_label_ahead         = -1;    // SetLabelAhead
 	Pm4Translator(const Pm4Translator&) = default; // Clone
 	uint32_t                     m_direct_min_dw  = 0;
 	uint64_t                     m_time_span_va   = 0;
 	uint64_t                     m_time_wait_va   = 0;
+	uint64_t                     m_time_after_va  = 0;
 	uint32_t                     m_time_pairs     = 0;
 	uint64_t                     m_time_spans     = 0;
 	uint64_t                     m_time_waits     = 0;
 	std::vector<GpuWaitInfo>     m_time_wait_info;
+	std::vector<GpuSpanInfo>     m_time_span_info;
 	std::vector<SourcePiece>     m_source;
 	uint64_t                     m_fence_va       = 0;
+	uint64_t                     m_exit_abort_va  = 0; // SetExitGuard
+	uint64_t                     m_exit_run_va    = 0;
+	uint64_t                     m_exit_stub_va   = 0;
 	LabelOracle*                 m_labels         = nullptr;
 	uint64_t                     m_tracker_va     = 0;
 	bool                         m_native_waits   = true;
 	bool                         m_cpu_timestamps = false;
 	bool                         m_tracker_writes = false;
 	bool                         m_guest_irq      = false;
+	bool                         m_irq_at_release = true;
 	bool                         m_guest_irq_ctx0 = false;
 	bool                         m_eop_flips      = false;
 	uint32_t                     m_fence_seq      = 0;
 	std::set<uint64_t>           m_skip_ps;
 	std::set<uint32_t>           m_skip_ops;
+	std::set<uint32_t>           m_force_refuse;
+	bool                         m_copy_data     = false;
+	bool                         m_mec_copy_data = false;
+	bool                         m_atomic_ops    = false;
+	MemSemaphore                 m_mem_semaphore = MemSemaphore::Refuse;
+	bool                         m_cond_exec     = false;
+	bool                         m_cond_state    = true; // SetCondState
+	bool                         m_multi_inst    = false;
 	std::set<uint64_t>           m_inspect; // KYTY_NATIVE_GPU_INSPECT_PS: pixel or compute shaders
 	bool                         m_compact_refs = false;
 	uint64_t                     m_guess_span   = 32ull << 20u;
 	bool                         m_lod_stats    = false;
+	bool                         m_cp_shadow_gated      = false;
+	bool                         m_cp_shadow_force_load = false;
+	bool                         m_cp_shadow_wait_off    = true;  // SetCpShadowWaitOff
+	bool                         m_cp_shadow_wait_record = false;
+	uint64_t                     m_inject_wait_va        = 0;     // SetInjectWait
+	bool                         m_inject_wait_bare      = false;
+	uint64_t                     m_inject_shader_va      = 0;     // SetInjectShader
 	bool                         m_pfp_sync_indirect = false;
+	int                          m_typed_bases       = -1; // SetTypedBases
+	bool                         m_typed_base_elision = false; // SetTypedBaseElision
+	bool                         m_cp_dma_idle       = true;
 	bool                         m_waits_verbatim    = false;
 	bool                         m_gds_dma_sync      = false;
-	bool                         m_acquire_full      = false;
 	uint32_t                     m_write_data_native = 0;
 	bool                         m_collect_refs      = true;
 	bool                         m_draw_log          = false;
+	bool                         m_audit             = false; // SetAudit
 	bool                         m_lod_scan          = false;
 	uint32_t                     m_lod_scan_dwords   = 1024;
 	LodGuestReadFn               m_lod_read          = nullptr;
@@ -884,8 +1776,50 @@ private:
 	std::unordered_set<uint64_t> m_lod_tables;       // tables already read for m_lod_cur
 	std::unordered_set<uint64_t> m_lod_stages;       // user-data blocks already scanned for m_lod_cur (hashes)
 	std::vector<uint64_t>        m_bucket_bits;      // compact refs: one bit per 16 MiB bucket below 1 TiB
+	size_t                       m_bucket_lo = 0;    // the words of m_bucket_bits the last translation set: [lo, hi)
+	size_t                       m_bucket_hi = 0;
 	uint64_t                     m_find_lo    = 0;
 	uint64_t                     m_find_hi    = 0;
+	uint64_t                     m_cp_shadow_va      = 0; // SetCpShadow
+	CpShadowMode                 m_cp_shadow_mode    = CpShadowMode::Off;
+	uint32_t                     m_cp_shadow_classes = kCpShadowClasses;
+	bool                         m_cp_shadow_rearm   = false;
+	// RegWriter of each register of m_cx, m_sh and m_uc below 0x400 (committed with them).
+	std::array<uint8_t, RegFile::kDense> m_writer_cx {};
+	std::array<uint8_t, RegFile::kDense> m_writer_sh {};
+	std::array<uint8_t, RegFile::kDense> m_writer_uc {};
+	bool                                 m_cp_shadow_pushpop = false; // SetCpShadowPushPop
+	bool                                 m_cp_shadow_pop_all = false;
+	std::array<uint8_t, RegFile::kDense> m_saved_writer_cx {}; // m_writer_cx at the GPU push
+	// Context registers S has a value for: the seed's, and every one written since (committed with the copy).
+	std::bitset<RegFile::kDense>         m_cp_valid_cx;
+	std::bitset<RegFile::kDense>         m_saved_valid_cx; // m_cp_valid_cx at the GPU push
+	bool                                 m_fast = TranslateFastDefault(); // SetTranslateFast
+	bool                                 m_register_once = RegisterOnceDefault(); // SetRegisterOnce
+	// KYTY_NATIVE_GPU_TRANSLATE_FAST: Translate's working copies of m_cx, m_saved_cx, m_sh and m_uc. Each is synced
+	// from its committed file when a call starts (a refused call's changes are undone there) and the committed file
+	// from it when the call succeeds; only these two pairs ever sync with each other.
+	TrackedRegFile                       m_tx_cx, m_tx_saved_cx, m_tx_sh, m_tx_uc;
+	// Scratch Translate writes before it reads it within the same call, kept here so a call does not construct it
+	// (tens of KiB zeroed per call before): the registers and writers where a title's COND_EXEC range began, and the
+	// display copies SetDisplayCopies' callback fills.
+	struct CondSnapshot {
+		RegFile                              cx, sh, uc;
+		std::array<uint8_t, RegFile::kDense> wcx {}, wsh {}, wuc {};
+	};
+	CondSnapshot                         m_cond_snap;
+	std::array<DisplayCopy, 32>          m_display_copy_buf;
+	bool                                 m_split = TranslateSplitDefault(); // SetTranslateSplit
+	// KYTY_NATIVE_GPU_TRANSLATE_SPLIT's helper thread, made on first use. A copy of the translator (Clone) makes its own.
+	struct SplitHelper;
+	struct SplitHandle {
+		SplitHandle();
+		SplitHandle(const SplitHandle& other);
+		SplitHandle& operator=(const SplitHandle&) = delete;
+		~SplitHandle();
+		std::unique_ptr<SplitHelper> helper;
+	};
+	SplitHandle                          m_split_helper;
 };
 
 } // namespace Libs::Graphics::NativeGpu

@@ -320,6 +320,7 @@ constexpr int VIDEO_OUT_ERROR_INVALID_OPTION                   = -2144796646; /*
 constexpr int VIDEO_OUT_ERROR_PORT_UNSUPPORTED_FUNCTION        = -2144796645; /* 0x8029001B */
 constexpr int VIDEO_OUT_ERROR_UNSUPPORTED_OPERATION            = -2144796644; /* 0x8029001C */
 constexpr int VIDEO_OUT_ERROR_INVALID_CATEGORY                 = -2144796643; /* 0x8029001D */
+constexpr int VIDEO_OUT_ERROR_TIMED_OUT                        = -2144796639; /* 0x80290021 */
 constexpr int VIDEO_OUT_ERROR_FATAL                            = -2144796417; /* 0x802900FF */
 constexpr int VIDEO_OUT_ERROR_UNKNOWN                          = -2144796418; /* 0x802900FE */
 constexpr int VIDEO_OUT_ERROR_ENOMEM                           = -2144792564; /* 0x8029100C */
@@ -378,6 +379,7 @@ constexpr int SYSTEM_SERVICE_ERROR_INVALID_URI_LEN                 = -2136932345
 constexpr int SYSTEM_SERVICE_ERROR_INVALID_URI_SCHEME              = -2136932344; /* 0x80A10008 */
 constexpr int SYSTEM_SERVICE_ERROR_NO_APP_INFO                     = -2136932343; /* 0x80A10009 */
 constexpr int SYSTEM_SERVICE_ERROR_NOT_FLAG_IN_PARAM_SFO           = -2136932342; /* 0x80A1000A */
+constexpr int SYSTEM_SERVICE_ERROR_REMOTEPLAY_PARAMETER            = -2132606973; /* 0x80E30003 */
 
 } // namespace SystemService
 
