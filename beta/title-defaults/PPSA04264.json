@@ -1,0 +1,11 @@
+{
+  "env": {
+    "KYTY_NATIVE_GPU_GFX_GPU_WAITS": "0",
+    "KYTY_NATIVE_GPU_SAMPLE_ADJUST_EXPERIMENT": "1",
+    "KYTY_NATIVE_GPU_SHADER_ARENA_MIB": "128"
+  },
+  "env_stock_kernel": {
+    "KYTY_NATIVE_GPU_CHUNK_DW": "16384",
+    "KYTY_NATIVE_GPU_CHUNK_STREAM": "0"
+  }
+}
