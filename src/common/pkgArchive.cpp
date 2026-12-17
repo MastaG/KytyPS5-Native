@@ -247,6 +247,16 @@ uint64_t AlignUp8(uint64_t v) {
 	return (v + 7ULL) & ~7ULL;
 }
 
+std::string LowerAscii(std::string_view s) {
+	std::string out(s);
+	for (char& c : out) {
+		if (c >= 'A' && c <= 'Z') {
+			c = static_cast<char>(c - 'A' + 'a');
+		}
+	}
+	return out;
+}
+
 struct NodeRef {
 	bool     is_file = false;
 	uint64_t size    = 0;
@@ -288,6 +298,7 @@ struct PkgArchive::Impl {
 	std::vector<Dinode> inner_dinodes;
 
 	std::unordered_map<std::string, NodeRef> nodes;
+	std::unordered_map<std::string, std::string> lower_paths;
 	std::vector<StoredFile> files;
 
 	struct CacheEntry {
@@ -912,10 +923,12 @@ struct PkgArchive::Impl {
 			const std::string parent = path.substr(0, pos);
 			if (!nodes.contains(parent)) {
 				nodes[parent] = NodeRef {false, 0, 0};
+				lower_paths[LowerAscii(parent)] = parent;
 			}
 			pos++;
 		}
 		nodes[path] = NodeRef {is_file, size, id};
+		lower_paths[LowerAscii(path)] = path;
 	}
 
 	bool ReadInnerDirBlock(uint32_t inode_idx, uint32_t block_index, std::vector<uint8_t>* out) {
@@ -1367,13 +1380,26 @@ std::optional<PkgArchive::Entry> PkgArchive::Find(std::string_view member) const
 	}
 	auto it = m_impl->nodes.find(key);
 	if (it == m_impl->nodes.end()) {
-		return {};
+		const auto actual = m_impl->lower_paths.find(LowerAscii(key));
+		if (actual == m_impl->lower_paths.end()) {
+			return {};
+		}
+		it = m_impl->nodes.find(actual->second);
+		if (it == m_impl->nodes.end()) {
+			return {};
+		}
 	}
 	return Entry {it->second.id, it->second.size, it->second.is_file};
 }
 
 std::vector<PkgArchive::DirEntry> PkgArchive::List(std::string_view member) const {
-	const std::string prefix = NormalizePath(member);
+	std::string prefix = NormalizePath(member);
+	if (!prefix.empty()) {
+		const auto actual = m_impl->lower_paths.find(LowerAscii(prefix));
+		if (actual != m_impl->lower_paths.end()) {
+			prefix = actual->second;
+		}
+	}
 	std::vector<DirEntry> out;
 	for (const auto& [path, node] : m_impl->nodes) {
 		if (prefix.empty()) {
