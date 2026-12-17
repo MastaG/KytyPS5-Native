@@ -198,6 +198,41 @@ option(KYTY_BUILD_LAUNCHER "Build Qt launcher" ON)
 
 config_compiler_and_linker()
 
+# PS5 PKG/FPKG direct reader: headerless PFS/NAPS Kraken blocks are decoded by the MIT
+# oozextract decoder, wrapped by 3rdparty/kyty_kraken/wrapper.
+find_program(KYTY_CARGO_EXECUTABLE NAMES cargo HINTS "$ENV{HOME}/.cargo/bin" "$ENV{CARGO_HOME}/bin")
+if(NOT KYTY_CARGO_EXECUTABLE)
+	message(FATAL_ERROR "cargo is required to build the PKG archive reader (3rdparty/kyty_kraken)")
+endif()
+set(KYTY_KRAKEN_SOURCE_DIR "${KYTY_THIRD_PARTY_DIR}/kyty_kraken")
+set(KYTY_KRAKEN_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/kyty_kraken")
+set(KYTY_KRAKEN_LIB "${KYTY_KRAKEN_TARGET_DIR}/release/libkyty_kraken.a")
+file(GLOB_RECURSE KYTY_KRAKEN_SOURCES CONFIGURE_DEPENDS
+	"${KYTY_KRAKEN_SOURCE_DIR}/oozextract/src/*.rs"
+	"${KYTY_KRAKEN_SOURCE_DIR}/wrapper/src/*.rs"
+)
+add_custom_command(
+	OUTPUT "${KYTY_KRAKEN_LIB}"
+	COMMAND "${CMAKE_COMMAND}" -E make_directory "${KYTY_KRAKEN_TARGET_DIR}"
+	COMMAND "${KYTY_CARGO_EXECUTABLE}" build --release
+		--manifest-path "${KYTY_KRAKEN_SOURCE_DIR}/wrapper/Cargo.toml"
+		--target-dir "${KYTY_KRAKEN_TARGET_DIR}"
+	COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+		"${KYTY_KRAKEN_TARGET_DIR}/release/libkyty_kraken.a" "${KYTY_KRAKEN_LIB}.tmp"
+	COMMAND "${CMAKE_COMMAND}" -E rename "${KYTY_KRAKEN_LIB}.tmp" "${KYTY_KRAKEN_LIB}"
+	DEPENDS ${KYTY_KRAKEN_SOURCES}
+	COMMENT "Building kyty_kraken (oozextract)"
+	VERBATIM
+)
+add_custom_target(kyty_kraken_build DEPENDS "${KYTY_KRAKEN_LIB}")
+add_library(kyty_kraken_lib STATIC IMPORTED GLOBAL)
+set_target_properties(kyty_kraken_lib PROPERTIES IMPORTED_LOCATION "${KYTY_KRAKEN_LIB}")
+add_dependencies(kyty_kraken_lib kyty_kraken_build)
+if(LINUX)
+	find_package(Threads REQUIRED)
+	target_link_libraries(kyty_kraken_lib INTERFACE ${CMAKE_DL_LIBS} Threads::Threads m)
+endif()
+
 add_subdirectory("${KYTY_THIRD_PARTY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/3rdparty")
 add_subdirectory("${KYTY_SOURCE_DIR}/common" "${CMAKE_CURRENT_BINARY_DIR}/common")
 

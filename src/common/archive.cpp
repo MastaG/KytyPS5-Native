@@ -3,6 +3,7 @@
 #include <atomic>
 
 #include "common/stringUtils.h"
+#include "common/pkgArchive.h"
 
 #include <algorithm>
 #include <condition_variable>
@@ -116,12 +117,47 @@ std::shared_ptr<ArchiveReader> OpenZArchive(const std::filesystem::path& path) {
 	return reader ? std::make_shared<ZArchiveReaderBackend>(std::move(reader)) : nullptr;
 }
 
+class PkgArchiveReaderBackend final: public ArchiveReader {
+public:
+	explicit PkgArchiveReaderBackend(std::unique_ptr<PkgArchive> reader)
+	    : m_reader(std::move(reader)) {}
+
+	std::optional<Entry> Find(std::string_view member) override {
+		const auto entry = m_reader->Find(member);
+		if (!entry) {
+			return {};
+		}
+		return Entry {entry->id, entry->size, entry->is_file};
+	}
+
+	std::vector<File::DirEntry> List(std::string_view member) override {
+		std::vector<File::DirEntry> result;
+		for (const auto& entry: m_reader->List(member)) {
+			result.push_back({entry.name, entry.is_file});
+		}
+		return result;
+	}
+
+	uint64_t Read(uint64_t id, uint64_t offset, uint32_t size, void* data) override {
+		return m_reader->Read(id, offset, size, data);
+	}
+
+private:
+	std::unique_ptr<PkgArchive> m_reader;
+};
+
+std::shared_ptr<ArchiveReader> OpenPkgArchive(const std::filesystem::path& path) {
+	auto reader = PkgArchive::Open(path);
+	return reader ? std::make_shared<PkgArchiveReaderBackend>(std::move(reader)) : nullptr;
+}
+
 struct ArchiveFormat {
 	std::string_view extension;
 	std::shared_ptr<ArchiveReader> (*open)(const std::filesystem::path&);
 };
 
-constexpr ArchiveFormat Formats[] = {{".zar", OpenZArchive}};
+constexpr ArchiveFormat Formats[] = {
+    {".zar", OpenZArchive}, {".pkg", OpenPkgArchive}, {".fpkg", OpenPkgArchive}};
 using NativeView                  = std::basic_string_view<std::filesystem::path::value_type>;
 
 const ArchiveFormat* FindFormat(NativeView path) {
