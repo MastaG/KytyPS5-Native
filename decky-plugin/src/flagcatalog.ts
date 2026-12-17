@@ -217,7 +217,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "present_tiled_import",
           },
           {
-            ...f("KYTY_PRESENT_DCC_IMPORT", "DCC import of display buffers", "On, plain copies freed", "Native mode (on by default since 2026-12-17): a compressed (DCC) display buffer is shown straight from the game's buffer and its metadata, and the translator leaves out its copy into a plain buffer. Needs the BC-250 test RADV with the DCC import patch (VK_DRIVER_FILES and RADV_BC250_KYTY_DCC_IMPORT=1 in the env file); with another driver it does nothing and carves nothing. Buffers with 64-byte DCC blocks are read directly; other layouts are decompressed by the driver first (patch 0009). In the title measured: presenter 0.8 -> 0.15 ms a flip, picture identical to the copy, ~80 MiB given back by freeing the plain copies", [
+            ...f("KYTY_PRESENT_DCC_IMPORT", "DCC import of display buffers", "On, plain copies freed", "Native mode (on by default since 2026-12-17): a compressed (DCC) display buffer is shown straight from the game's buffer and its metadata, and the translator leaves out its copy into a plain buffer. Needs the BC-250 repository's Mesa (patches 0008/0009) with RADV_BC250_KYTY_DCC_IMPORT=1, which the launcher sets by default (=0 in the env file turns the driver side off); with another driver it does nothing and carves nothing. Buffers with 64-byte DCC blocks are read directly; other layouts are decompressed by the driver first (patch 0009). In the title measured: presenter 0.8 -> 0.15 ms a flip, picture identical to the copy, ~80 MiB given back by freeing the plain copies", [
               ["0", "Off"],
               ["1", "On, plain copies kept"],
               ["2", "Control: import, copy kept"],

@@ -1202,6 +1202,11 @@ for f in FALLBACKS:  # a notice each, after the shell's (KYTY_NOTICE_TITLE / _TE
 print('\n'.join(out))
 PY
 ) && eval "$SETUP"
+# The BC-250 RADV's display-buffer DCC import (Mesa patches 0008/0009 in linux-cachyos-bc250): the driver offers the
+# PS5's DCC layouts as read-only import modifiers, which Kyty's DCC import (KYTY_PRESENT_DCC_IMPORT, on by default)
+# needs. On by default for Kyty's process only, for wider testing (2026-12-17); after the env file, env-default and the
+# title defaults, so RADV_BC250_KYTY_DCC_IMPORT=0 in any of them turns it off. Stock RADV ignores the variable.
+export RADV_BC250_KYTY_DCC_IMPORT=${RADV_BC250_KYTY_DCC_IMPORT:-1}
 # HLX DLSS, once per PC, before the game: HelixSR's own setup builds its network here from NVIDIA's DLSS DLL (its
 # files are never shipped). Unattended, behind a full-screen progress window (kyty_emulator --progress-screen; under
 # gamescope in front like the videos), so nobody looks at a black screen. A failure (no network, ...) is shown for a
