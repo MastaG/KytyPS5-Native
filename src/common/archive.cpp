@@ -3,7 +3,9 @@
 #include <atomic>
 
 #include "common/stringUtils.h"
+#ifdef KYTY_ENABLE_PKG
 #include "common/pkgArchive.h"
+#endif
 
 #include <algorithm>
 #include <condition_variable>
@@ -117,6 +119,7 @@ std::shared_ptr<ArchiveReader> OpenZArchive(const std::filesystem::path& path) {
 	return reader ? std::make_shared<ZArchiveReaderBackend>(std::move(reader)) : nullptr;
 }
 
+#ifdef KYTY_ENABLE_PKG
 class PkgArchiveReaderBackend final: public ArchiveReader {
 public:
 	explicit PkgArchiveReaderBackend(std::unique_ptr<PkgArchive> reader)
@@ -151,13 +154,20 @@ std::shared_ptr<ArchiveReader> OpenPkgArchive(const std::filesystem::path& path)
 	return reader ? std::make_shared<PkgArchiveReaderBackend>(std::move(reader)) : nullptr;
 }
 
+#endif
+
 struct ArchiveFormat {
 	std::string_view extension;
 	std::shared_ptr<ArchiveReader> (*open)(const std::filesystem::path&);
 };
 
 constexpr ArchiveFormat Formats[] = {
-    {".zar", OpenZArchive}, {".pkg", OpenPkgArchive}, {".fpkg", OpenPkgArchive}};
+    {".zar", OpenZArchive},
+#ifdef KYTY_ENABLE_PKG
+    {".pkg", OpenPkgArchive},
+    {".fpkg", OpenPkgArchive},
+#endif
+};
 using NativeView                  = std::basic_string_view<std::filesystem::path::value_type>;
 
 const ArchiveFormat* FindFormat(NativeView path) {

@@ -51,8 +51,40 @@ T LoadBe(const uint8_t* p) {
 	return static_cast<T>(v);
 }
 
+bool SeekStart(FILE* f, uint64_t offset) {
+#if defined(_WIN32)
+	return _fseeki64(f, static_cast<__int64>(offset), SEEK_SET) == 0;
+#else
+	return fseeko(f, static_cast<off_t>(offset), SEEK_SET) == 0;
+#endif
+}
+
+bool SeekEnd(FILE* f) {
+#if defined(_WIN32)
+	return _fseeki64(f, 0, SEEK_END) == 0;
+#else
+	return fseeko(f, 0, SEEK_END) == 0;
+#endif
+}
+
+int64_t Tell(FILE* f) {
+#if defined(_WIN32)
+	return _ftelli64(f);
+#else
+	return static_cast<int64_t>(ftello(f));
+#endif
+}
+
+FILE* OpenFileRead(const std::filesystem::path& path) {
+#if defined(_WIN32)
+	return _wfopen(path.c_str(), L"rb");
+#else
+	return std::fopen(path.c_str(), "rb");
+#endif
+}
+
 bool ReadAll(FILE* f, uint64_t offset, void* dst, size_t size) {
-	if (fseeko(f, static_cast<off_t>(offset), SEEK_SET) != 0) {
+	if (!SeekStart(f, offset)) {
 		return false;
 	}
 	return size == 0 || std::fread(dst, 1, size, f) == size;
@@ -772,26 +804,25 @@ struct PkgArchive::Impl {
 		cbi.resize(num_cbi);
 		for (uint32_t i = 0; i < num_cbi; i++) {
 			const uint8_t* raw = blob.data() + cpos + static_cast<uint64_t>(i) * 9;
-			const uint64_t lo  = LoadLe<uint64_t>(raw);
-			const uint64_t hi  = raw[8];
-			const unsigned __int128 v = static_cast<unsigned __int128>(lo) |
-			                            (static_cast<unsigned __int128>(hi) << 64);
+			const uint64_t lo = LoadLe<uint64_t>(raw);
+			const uint64_t hi = raw[8]; // bits 64..71
 			auto& c = cbi[i];
-			c.is_run = ((v >> 18) & 1) != 0;
+			c.is_run = ((lo >> 18) & 1) != 0;
 			if (!c.is_run) {
-				c.coff_mod     = static_cast<uint32_t>(v & 0x3FFFF);
-				c.is_terminal  = ((v >> 19) & 1) != 0;
-				c.uoff_start   = static_cast<uint32_t>((v >> 20) & 0x3FFFF);
-				c.clen_even_m1 = static_cast<uint32_t>((v >> 38) & 0x1FFFF);
-				c.even         = static_cast<uint8_t>((v >> 55) & 7);
-				c.odd          = static_cast<uint8_t>((v >> 58) & 7);
-				c.kde          = static_cast<uint8_t>((v >> 61) & 63);
-				c.shuffle      = static_cast<uint8_t>((v >> 68) & 15);
+				c.coff_mod     = static_cast<uint32_t>(lo & 0x3FFFF);
+				c.is_terminal  = ((lo >> 19) & 1) != 0;
+				c.uoff_start   = static_cast<uint32_t>((lo >> 20) & 0x3FFFF);
+				c.clen_even_m1 = static_cast<uint32_t>((lo >> 38) & 0x1FFFF);
+				c.even         = static_cast<uint8_t>((lo >> 55) & 7);
+				c.odd          = static_cast<uint8_t>((lo >> 58) & 7);
+				c.kde = static_cast<uint8_t>(((lo >> 61) & 7) | ((hi & 7) << 3));
+				c.shuffle = static_cast<uint8_t>((hi >> 4) & 15);
 			} else {
-				c.coff_end_mod    = static_cast<uint32_t>(v & 0x3FFFF);
-				c.tweak_idx       = static_cast<uint32_t>((v >> 20) & 0x0FFFFFFF);
-				c.key_table_idx   = static_cast<uint8_t>((v >> 48) & 3);
-				c.coff_start_256k = static_cast<uint32_t>((v >> 50) & 0x3FFFFF);
+				c.coff_end_mod  = static_cast<uint32_t>(lo & 0x3FFFF);
+				c.tweak_idx     = static_cast<uint32_t>((lo >> 20) & 0x0FFFFFFF);
+				c.key_table_idx = static_cast<uint8_t>((lo >> 48) & 3);
+				c.coff_start_256k =
+				    static_cast<uint32_t>(((lo >> 50) & 0x3FFF) | ((hi & 0xFF) << 14));
 			}
 		}
 		return BuildSpans();
@@ -1292,7 +1323,7 @@ PkgArchive::~PkgArchive() = default;
 
 std::unique_ptr<PkgArchive> PkgArchive::Open(const std::filesystem::path& path) {
 	auto impl = std::make_unique<Impl>();
-	impl->file = std::fopen(path.string().c_str(), "rb");
+	impl->file = OpenFileRead(path);
 	if (impl->file == nullptr) {
 		return {};
 	}
@@ -1302,10 +1333,14 @@ std::unique_ptr<PkgArchive> PkgArchive::Open(const std::filesystem::path& path) 
 		}
 		return {};
 	};
-	if (fseeko(impl->file, 0, SEEK_END) != 0) {
+	if (!SeekEnd(impl->file)) {
 		return fail("seek end");
 	}
-	const uint64_t file_size = static_cast<uint64_t>(ftello(impl->file));
+	const int64_t size_signed = Tell(impl->file);
+	if (size_signed < 0) {
+		return fail("tell end");
+	}
+	const uint64_t file_size = static_cast<uint64_t>(size_signed);
 	uint8_t        fih[0x100];
 	if (!ReadAll(impl->file, 0, fih, sizeof(fih))) {
 		return fail("FIH header");
