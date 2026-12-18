@@ -2,18 +2,30 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <functional>
+#include <future>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 extern "C" int kyty_kraken_decode_pfs_block(const uint8_t* payload, size_t payload_len,
                                             size_t uncompressed_len, int flags,
@@ -35,6 +47,91 @@ bool DebugEnabled() {
 	return on;
 }
 
+struct PkgStats {
+	std::atomic<uint64_t> read_calls {0};
+	std::atomic<uint64_t> read_bytes {0};
+	std::atomic<uint64_t> cache_hits {0};
+	std::atomic<uint64_t> cache_misses {0};
+	std::atomic<uint64_t> spans_decoded {0};
+	std::atomic<uint64_t> decoded_bytes {0};
+	std::atomic<uint64_t> decode_ns {0};
+	std::atomic<uint64_t> wait_ns {0};
+	std::atomic<uint64_t> outer_reads {0};
+	std::atomic<uint64_t> outer_bytes {0};
+	std::atomic<int64_t>  last_print_ms {0};
+};
+
+PkgStats& Stats() {
+	static PkgStats* s = new PkgStats();
+	return *s;
+}
+
+void PrintStats(const char* where) {
+	const auto& s = Stats();
+	const double decode_ms = static_cast<double>(s.decode_ns.load(std::memory_order_relaxed)) / 1.0e6;
+	const double wait_ms   = static_cast<double>(s.wait_ns.load(std::memory_order_relaxed)) / 1.0e6;
+	std::fprintf(stderr,
+	             "[pkg-stats] %s read_calls=%llu read_bytes=%llu cache_hits=%llu "
+	             "cache_misses=%llu spans_decoded=%llu decoded_bytes=%llu decode_ms=%.1f "
+	             "wait_ms=%.1f outer_reads=%llu outer_bytes=%llu\n",
+	             where,
+	             static_cast<unsigned long long>(s.read_calls.load(std::memory_order_relaxed)),
+	             static_cast<unsigned long long>(s.read_bytes.load(std::memory_order_relaxed)),
+	             static_cast<unsigned long long>(s.cache_hits.load(std::memory_order_relaxed)),
+	             static_cast<unsigned long long>(s.cache_misses.load(std::memory_order_relaxed)),
+	             static_cast<unsigned long long>(s.spans_decoded.load(std::memory_order_relaxed)),
+	             static_cast<unsigned long long>(s.decoded_bytes.load(std::memory_order_relaxed)),
+	             decode_ms, wait_ms,
+	             static_cast<unsigned long long>(s.outer_reads.load(std::memory_order_relaxed)),
+	             static_cast<unsigned long long>(s.outer_bytes.load(std::memory_order_relaxed)));
+	std::fflush(stderr);
+}
+
+bool StatsEnabled() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_PKG_STATS");
+		const bool  e = v != nullptr && v[0] == '1';
+		if (e) {
+			std::atexit([] { PrintStats("exit"); });
+		}
+		return e;
+	}();
+	return on;
+}
+
+void StatsMaybePrint() {
+	if (!StatsEnabled()) {
+		return;
+	}
+	const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+	                        std::chrono::steady_clock::now().time_since_epoch())
+	                        .count();
+	auto&    s    = Stats();
+	int64_t  last = s.last_print_ms.load(std::memory_order_relaxed);
+	if (now_ms - last < 5000) {
+		return;
+	}
+	if (s.last_print_ms.compare_exchange_strong(last, now_ms)) {
+		PrintStats("periodic");
+	}
+}
+
+size_t ParseCacheCapacity() {
+	// KYTY_PKG_CACHE_MB: decoded span cache in MiB (default 256, 16..4096).
+	long mb = 256;
+	if (const char* v = std::getenv("KYTY_PKG_CACHE_MB"); v != nullptr && *v != '\0') {
+		char* end = nullptr;
+		errno     = 0;
+		const long parsed = std::strtol(v, &end, 10);
+		if (errno == 0 && end != v && *end == '\0' && parsed >= 16 && parsed <= 4096) {
+			mb = parsed;
+		} else if (DebugEnabled()) {
+			std::fprintf(stderr, "[pkg] invalid KYTY_PKG_CACHE_MB='%s', using %ld\n", v, mb);
+		}
+	}
+	return std::max<size_t>(1, static_cast<size_t>(mb) * 1024ULL * 1024ULL / 0x40000ULL);
+}
+
 template <typename T>
 T LoadLe(const uint8_t* p) {
 	T v {};
@@ -51,44 +148,88 @@ T LoadBe(const uint8_t* p) {
 	return static_cast<T>(v);
 }
 
-bool SeekStart(FILE* f, uint64_t offset) {
+struct FileIo {
 #if defined(_WIN32)
-	return _fseeki64(f, static_cast<__int64>(offset), SEEK_SET) == 0;
+	FILE*      f = nullptr;
+	std::mutex m;
 #else
-	return fseeko(f, static_cast<off_t>(offset), SEEK_SET) == 0;
+	int fd = -1;
 #endif
-}
 
-bool SeekEnd(FILE* f) {
+	~FileIo() {
 #if defined(_WIN32)
-	return _fseeki64(f, 0, SEEK_END) == 0;
+		if (f != nullptr) {
+			std::fclose(f);
+		}
 #else
-	return fseeko(f, 0, SEEK_END) == 0;
+		if (fd >= 0) {
+			::close(fd);
+		}
 #endif
-}
-
-int64_t Tell(FILE* f) {
-#if defined(_WIN32)
-	return _ftelli64(f);
-#else
-	return static_cast<int64_t>(ftello(f));
-#endif
-}
-
-FILE* OpenFileRead(const std::filesystem::path& path) {
-#if defined(_WIN32)
-	return _wfopen(path.c_str(), L"rb");
-#else
-	return std::fopen(path.c_str(), "rb");
-#endif
-}
-
-bool ReadAll(FILE* f, uint64_t offset, void* dst, size_t size) {
-	if (!SeekStart(f, offset)) {
-		return false;
 	}
-	return size == 0 || std::fread(dst, 1, size, f) == size;
-}
+
+	bool Open(const std::filesystem::path& path) {
+#if defined(_WIN32)
+		f = _wfopen(path.c_str(), L"rb");
+		return f != nullptr;
+#else
+		fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+		return fd >= 0;
+#endif
+	}
+
+	bool Size(int64_t* out) {
+#if defined(_WIN32)
+		std::lock_guard lock(m);
+		if (_fseeki64(f, 0, SEEK_END) != 0) {
+			return false;
+		}
+		*out = _ftelli64(f);
+		return *out >= 0;
+#else
+		struct stat st {};
+		if (::fstat(fd, &st) != 0) {
+			return false;
+		}
+		*out = static_cast<int64_t>(st.st_size);
+		return *out >= 0;
+#endif
+	}
+
+	bool Read(uint64_t offset, void* dst, size_t size) {
+#if defined(_WIN32)
+		std::lock_guard lock(m);
+		if (_fseeki64(f, static_cast<__int64>(offset), SEEK_SET) != 0) {
+			return false;
+		}
+		auto* p = static_cast<uint8_t*>(dst);
+		while (size > 0) {
+			const size_t got = std::fread(p, 1, size, f);
+			if (got == 0) {
+				return false;
+			}
+			p += got;
+			size -= got;
+		}
+		return true;
+#else
+		auto* p = static_cast<uint8_t*>(dst);
+		while (size > 0) {
+			ssize_t got;
+			do {
+				got = ::pread(fd, p, size, static_cast<off_t>(offset));
+			} while (got < 0 && errno == EINTR);
+			if (got <= 0) {
+				return false;
+			}
+			p += got;
+			offset += static_cast<uint64_t>(got);
+			size -= static_cast<size_t>(got);
+		}
+		return true;
+#endif
+	}
+};
 
 std::string NormalizePath(std::string_view member) {
 	std::string out;
@@ -308,8 +449,7 @@ struct StoredFile {
 } // namespace
 
 struct PkgArchive::Impl {
-	FILE*      file = nullptr;
-	std::mutex mutex;
+	FileIo io;
 
 	uint64_t   outer_pfs_off = 0;
 	PfsHeader  outer_hdr;
@@ -334,21 +474,26 @@ struct PkgArchive::Impl {
 	std::vector<StoredFile> files;
 
 	struct CacheEntry {
-		uint32_t             index = 0;
-		std::vector<uint8_t> data;
+		uint32_t                                       index = 0;
+		std::shared_ptr<const std::vector<uint8_t>>    data;
 	};
-	std::list<CacheEntry> cache_lru;
+	struct Inflight {
+		std::promise<std::shared_ptr<const std::vector<uint8_t>>> promise;
+		std::shared_future<std::shared_ptr<const std::vector<uint8_t>>> future;
+		Inflight(): future(promise.get_future().share()) {}
+	};
+	std::mutex                                                     cache_mutex;
+	std::list<CacheEntry>                                          cache_lru;
 	std::unordered_map<uint32_t, std::list<CacheEntry>::iterator> cache_map;
-	static constexpr size_t kCacheSpans = 96;
-
-	~Impl() {
-		if (file != nullptr) {
-			std::fclose(file);
-		}
-	}
+	std::unordered_map<uint32_t, std::shared_ptr<Inflight>>        inflight;
+	size_t                                                         cache_capacity = ParseCacheCapacity();
 
 	bool ReadAt(uint64_t offset, void* dst, size_t size) {
-		return ReadAll(file, offset, dst, size);
+		if (StatsEnabled()) {
+			Stats().outer_reads.fetch_add(1, std::memory_order_relaxed);
+			Stats().outer_bytes.fetch_add(size, std::memory_order_relaxed);
+		}
+		return io.Read(offset, dst, size);
 	}
 
 	// ---- outer PFS ----
@@ -879,6 +1024,88 @@ struct PkgArchive::Impl {
 		return true;
 	}
 
+	std::shared_ptr<const std::vector<uint8_t>> GetSpan(const NapsSpan& span) {
+		const bool stats = StatsEnabled();
+		std::shared_ptr<Inflight> inf;
+		bool leader = false;
+		{
+			std::lock_guard lock(cache_mutex);
+			auto it = cache_map.find(span.index);
+			if (it != cache_map.end()) {
+				cache_lru.splice(cache_lru.begin(), cache_lru, it->second);
+				auto data = cache_lru.front().data;
+				if (stats) {
+					Stats().cache_hits.fetch_add(1, std::memory_order_relaxed);
+				}
+				return data;
+			}
+			if (stats) {
+				Stats().cache_misses.fetch_add(1, std::memory_order_relaxed);
+			}
+			auto iit = inflight.find(span.index);
+			if (iit != inflight.end()) {
+				inf = iit->second;
+			} else {
+				inf = std::make_shared<Inflight>();
+				inflight.emplace(span.index, inf);
+				leader = true;
+			}
+		}
+
+		if (!leader) {
+			const auto t0 = std::chrono::steady_clock::now();
+			auto       data = inf->future.get();
+			if (stats) {
+				const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+				                    std::chrono::steady_clock::now() - t0)
+				                    .count();
+				Stats().wait_ns.fetch_add(static_cast<uint64_t>(ns), std::memory_order_relaxed);
+			}
+			return data;
+		}
+
+		auto data = std::make_shared<std::vector<uint8_t>>();
+		bool ok   = false;
+		{
+			const auto t0 = std::chrono::steady_clock::now();
+			std::vector<uint8_t> stored(span.compressed_length);
+			if (ReadOuterFile(pfs_image_file, span.compressed_offset, stored.data(),
+			                  stored.size())) {
+				ok = DecodeSpan(span, stored.data(), data.get());
+			}
+			if (stats) {
+				const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+				                    std::chrono::steady_clock::now() - t0)
+				                    .count();
+				Stats().decode_ns.fetch_add(static_cast<uint64_t>(ns), std::memory_order_relaxed);
+				Stats().spans_decoded.fetch_add(1, std::memory_order_relaxed);
+				if (ok) {
+					Stats().decoded_bytes.fetch_add(data->size(), std::memory_order_relaxed);
+				}
+			}
+		}
+
+		std::shared_ptr<const std::vector<uint8_t>> result;
+		if (ok) {
+			result = data;
+			std::lock_guard lock(cache_mutex);
+			if (!cache_map.contains(span.index)) {
+				cache_lru.push_front(CacheEntry {span.index, result});
+				cache_map[span.index] = cache_lru.begin();
+				while (cache_lru.size() > cache_capacity) {
+					cache_map.erase(cache_lru.back().index);
+					cache_lru.pop_back();
+				}
+			}
+		}
+		inf->promise.set_value(result);
+		{
+			std::lock_guard lock(cache_mutex);
+			inflight.erase(span.index);
+		}
+		return result;
+	}
+
 	bool ReadInner(uint64_t offset, uint32_t size, void* dst) {
 		if (size == 0) {
 			return true;
@@ -905,33 +1132,13 @@ struct PkgArchive::Impl {
 			if (offset < span.uncompressed_offset) {
 				return false;
 			}
-			const uint8_t* data = nullptr;
-			auto           it   = cache_map.find(span.index);
-			if (it != cache_map.end()) {
-				cache_lru.splice(cache_lru.begin(), cache_lru, it->second);
-				data = cache_lru.front().data.data();
-			} else {
-				std::vector<uint8_t> stored(span.compressed_length);
-				if (!ReadOuterFile(pfs_image_file, span.compressed_offset, stored.data(),
-				                   stored.size())) {
-					return false;
-				}
-				CacheEntry ce;
-				ce.index = span.index;
-				if (!DecodeSpan(span, stored.data(), &ce.data)) {
-					return false;
-				}
-				cache_lru.push_front(std::move(ce));
-				cache_map[span.index] = cache_lru.begin();
-				while (cache_lru.size() > kCacheSpans) {
-					cache_map.erase(cache_lru.back().index);
-					cache_lru.pop_back();
-				}
-				data = cache_lru.front().data.data();
+			auto data = GetSpan(span);
+			if (!data) {
+				return false;
 			}
 			const uint32_t in_span = static_cast<uint32_t>(offset - span.uncompressed_offset);
 			const uint32_t take = std::min<uint32_t>(size, span.uncompressed_length - in_span);
-			std::memcpy(out, data + in_span, take);
+			std::memcpy(out, data->data() + in_span, take);
 			out += take;
 			offset += take;
 			size -= take;
@@ -1152,30 +1359,39 @@ struct PkgArchive::Impl {
 			             static_cast<long long>(h.inode_block_start));
 		}
 		const size_t dsize = DinodeSize(inner_kind);
-		const uint64_t inode_table_off =
-		    static_cast<uint64_t>(h.inode_block_start) * inner_block_size;
-		const uint64_t inode_bytes = static_cast<uint64_t>(h.dinode_count) * dsize;
-		std::vector<uint8_t> inode_buf(static_cast<size_t>(inode_bytes));
-		bool ok = inode_table_off + inode_bytes <= total_uncompressed &&
-		          ReadInner(inode_table_off, static_cast<uint32_t>(inode_buf.size()),
-		                    inode_buf.data());
-		if (!ok) {
-			// Fall back to the inode table right after the superblock (relative layout).
-			const uint64_t alt = inner_sb_offset + inner_block_size;
-			if (DebugEnabled()) {
-				std::fprintf(stderr, "[pkg] inner inode table at 0x%llx failed, trying 0x%llx\n",
-				             static_cast<unsigned long long>(inode_table_off),
-				             static_cast<unsigned long long>(alt));
-			}
-			ok = alt + inode_bytes <= total_uncompressed &&
-			     ReadInner(alt, static_cast<uint32_t>(inode_buf.size()), inode_buf.data());
-		}
-		if (!ok) {
+		const uint32_t per_block = inner_block_size / static_cast<uint32_t>(dsize);
+		if (per_block == 0) {
 			return false;
 		}
+		const uint64_t inode_table_off =
+		    static_cast<uint64_t>(h.inode_block_start) * inner_block_size;
+		const uint64_t needed_blocks =
+		    (static_cast<uint64_t>(h.dinode_count) + per_block - 1) / per_block;
+		const uint64_t table_blocks =
+		    h.dinode_block_count > 0 ? static_cast<uint64_t>(h.dinode_block_count)
+		                             : needed_blocks;
+		if (inode_table_off + table_blocks * inner_block_size > total_uncompressed) {
+			return false;
+		}
+		// Inode table blocks are packed one block at a time: per_block inodes per
+		// inner_block_size block (the tail of each block is padding). Only the single
+		// block case happened to look contiguous.
 		inner_dinodes.resize(static_cast<size_t>(h.dinode_count));
-		for (size_t i = 0; i < inner_dinodes.size(); i++) {
-			inner_dinodes[i] = ParseDinode(inode_buf.data() + i * dsize, inner_kind);
+		std::vector<uint8_t> inode_buf(inner_block_size);
+		size_t               parsed = 0;
+		for (uint64_t b = 0; b < table_blocks && parsed < inner_dinodes.size(); b++) {
+			const uint64_t off = inode_table_off + b * inner_block_size;
+			if (!ReadInner(off, inner_block_size, inode_buf.data())) {
+				return false;
+			}
+			for (uint32_t j = 0; j < per_block && parsed < inner_dinodes.size(); j++) {
+				inner_dinodes[parsed++] =
+				    ParseDinode(inode_buf.data() + static_cast<size_t>(j) * dsize,
+				                inner_kind);
+			}
+		}
+		if (parsed != inner_dinodes.size()) {
+			return false;
 		}
 		// Root inode may contain a "uroot" directory; expose that as the archive root.
 		std::vector<Child> root_children;
@@ -1323,8 +1539,7 @@ PkgArchive::~PkgArchive() = default;
 
 std::unique_ptr<PkgArchive> PkgArchive::Open(const std::filesystem::path& path) {
 	auto impl = std::make_unique<Impl>();
-	impl->file = OpenFileRead(path);
-	if (impl->file == nullptr) {
+	if (!impl->io.Open(path)) {
 		return {};
 	}
 	auto fail = [&](const char* why) -> std::unique_ptr<PkgArchive> {
@@ -1333,16 +1548,16 @@ std::unique_ptr<PkgArchive> PkgArchive::Open(const std::filesystem::path& path) 
 		}
 		return {};
 	};
-	if (!SeekEnd(impl->file)) {
-		return fail("seek end");
+	int64_t size_signed = 0;
+	if (!impl->io.Size(&size_signed)) {
+		return fail("size");
 	}
-	const int64_t size_signed = Tell(impl->file);
 	if (size_signed < 0) {
-		return fail("tell end");
+		return fail("size");
 	}
 	const uint64_t file_size = static_cast<uint64_t>(size_signed);
 	uint8_t        fih[0x100];
-	if (!ReadAll(impl->file, 0, fih, sizeof(fih))) {
+	if (!impl->ReadAt(0, fih, sizeof(fih))) {
 		return fail("FIH header");
 	}
 	if (fih[0] != 0x7F || fih[1] != 'F' || fih[2] != 'I' || fih[3] != 'H') {
@@ -1362,7 +1577,7 @@ std::unique_ptr<PkgArchive> PkgArchive::Open(const std::filesystem::path& path) 
 	}
 	auto read_outer_sb = [&](uint64_t abs, PfsHeader* h) -> bool {
 		uint8_t buf[0x400];
-		if (abs + sizeof(buf) > file_size || !ReadAll(impl->file, abs, buf, sizeof(buf))) {
+		if (abs + sizeof(buf) > file_size || !impl->ReadAt(abs, buf, sizeof(buf))) {
 			return false;
 		}
 		return ParsePfsHeader(buf, h);
@@ -1404,6 +1619,11 @@ std::unique_ptr<PkgArchive> PkgArchive::Open(const std::filesystem::path& path) 
 		if (DebugEnabled()) {
 			std::fprintf(stderr, "[pkg] warning: CNT metadata not parsed\n");
 		}
+	}
+	if (DebugEnabled()) {
+		std::fprintf(stderr, "[pkg] decoded span cache: %zu spans (%zu MiB)\n",
+		             impl->cache_capacity,
+		             static_cast<size_t>(impl->cache_capacity * 0x40000ULL / (1024ULL * 1024ULL)));
 	}
 	return std::unique_ptr<PkgArchive>(new PkgArchive(std::move(impl)));
 }
@@ -1458,28 +1678,28 @@ std::vector<PkgArchive::DirEntry> PkgArchive::List(std::string_view member) cons
 }
 
 uint64_t PkgArchive::Read(uint64_t id, uint64_t offset, uint32_t size, void* data) {
-	std::lock_guard lock(m_impl->mutex);
-	if (id == 0 || id > m_impl->files.size() || data == nullptr || size == 0) {
-		return 0;
-	}
-	const auto& sf = m_impl->files[static_cast<size_t>(id - 1)];
-	if (offset >= sf.size) {
-		return 0;
-	}
-	const uint32_t take = static_cast<uint32_t>(std::min<uint64_t>(size, sf.size - offset));
-	if (sf.kind == StoredFile::Kind::Inner) {
-		if (sf.compressed) {
-			return 0;
+	const bool stats = StatsEnabled();
+	uint64_t   result = 0;
+	if (id != 0 && id <= m_impl->files.size() && data != nullptr && size != 0) {
+		const auto& sf = m_impl->files[static_cast<size_t>(id - 1)];
+		if (offset < sf.size) {
+			const uint32_t take =
+			    static_cast<uint32_t>(std::min<uint64_t>(size, sf.size - offset));
+			if (sf.kind == StoredFile::Kind::Inner) {
+				if (!sf.compressed && m_impl->ReadInner(sf.offset + offset, take, data)) {
+					result = take;
+				}
+			} else if (m_impl->ReadAt(sf.offset + offset, data, take)) {
+				result = take;
+			}
 		}
-		if (!m_impl->ReadInner(sf.offset + offset, take, data)) {
-			return 0;
-		}
-		return take;
 	}
-	if (!m_impl->ReadAt(sf.offset + offset, data, take)) {
-		return 0;
+	if (stats) {
+		Stats().read_calls.fetch_add(1, std::memory_order_relaxed);
+		Stats().read_bytes.fetch_add(result, std::memory_order_relaxed);
+		StatsMaybePrint();
 	}
-	return take;
+	return result;
 }
 
 } // namespace Common
