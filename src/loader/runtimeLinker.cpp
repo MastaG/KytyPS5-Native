@@ -37,7 +37,7 @@
 #include "loader/renderModeTable.h"
 #include "loader/renderStepTable.h"
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__) && defined(__x86_64__)
-#include "loader/pssrUnlockInstall.h" // KYTY_PSSR_BASE: PSSR on the base console (GTA VI 01.002.001)
+#include "loader/pssrUnlockInstall.h" // KYTY_PSSR_BASE: PSSR on the base console (PPSA38500 01.002.001)
 #endif
 #include "loader/symbolDatabase.h"
 #include "loader/x64InstructionEmulator.h"
@@ -2006,7 +2006,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	}
 	// PPSA38500 graphics settings: off unless KYTY_GRAPHICS_SETTINGS names a file (loader/graphicsSettings.h).
 	GraphicsSettings::Initialize(m_programs.empty() ? nullptr : m_programs.front());
-	// KYTY_PAD_GLYPHS (off by default; GTA VI 01.002.001 only, checks its bytes): the controller-glyph switch's prompt
+	// KYTY_PAD_GLYPHS (off by default; PPSA38500 01.002.001 only, checks its bytes): the controller-glyph switch's prompt
 	// archive, signature skip and platform tag, after the user's game patches and before the game runs
 	if (!m_programs.empty()) {
 		PadGlyphs::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);

@@ -573,7 +573,7 @@ if os.path.isfile(lut): export('KYTY_POSTFX_LUT', lut)
 try: version = json.loads(sys.argv[1]).get('contentVersion', '')
 except ValueError: version = ''
 # Image source PSSR (the menu's and Decky's row, KYTY_IMAGE_SOURCE=pssr): the PSSR route for a title that has one
-# (loader/pssrUnlock.h: GTA VI PPSA38500 01.002.001). Kyty checks the rest at start (pssrUnlockInstall.h) and logs why
+# (loader/pssrUnlock.h: PPSA38500 01.002.001). Kyty checks the rest at start (pssrUnlockInstall.h) and logs why
 # it refuses. An env file's KYTY_PSSR_BASE wins.
 # Another region's ID of a title Kyty's features are keyed by (beta/image-options.json "region_of"; the Decky tests check
 # this copy): gaps.md G17. Each feature checks the version and the executable's bytes itself.

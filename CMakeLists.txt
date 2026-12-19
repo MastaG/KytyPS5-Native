@@ -1151,7 +1151,7 @@ add_custom_target(kyty_touch_cursors
 add_dependencies(kyty_emulator kyty_touch_cursors)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets/cursors" DESTINATION assets)
 
-# KYTY_PAD_GLYPHS: GTA VI's Settings controller pictures (loader/padGlyphs.h; assets/pad-glyphs/README.md)
+# KYTY_PAD_GLYPHS: PPSA38500's Settings controller pictures (loader/padGlyphs.h; assets/pad-glyphs/README.md)
 add_custom_target(kyty_pad_glyph_pictures
 	COMMAND ${CMAKE_COMMAND} -E copy_directory
 		"${CMAKE_CURRENT_SOURCE_DIR}/assets/pad-glyphs"

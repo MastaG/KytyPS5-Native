@@ -7,7 +7,7 @@
 # the game's own, as before), the game's own, fsr3 from the menu file, and fsr3 in HDR from title-defaults and from the
 # env file (the player's choice, kept).
 # Ghost of Yotei (PPSA26344, built-in profile): the menu's default preset is the one this start runs with (gaps.md G14).
-# GTA VI (PPSA38500's test copy) with FSR 3.1: the Render resolution line picks the startup preset (gaps.md G39).
+# PPSA38500's test copy with FSR 3.1: the Render resolution line picks the startup preset (gaps.md G39).
 # Usage: bash tools/kytyps5-native/tests/kyty-upscaler-test.sh [kytyps5-run.sh]   (default: the one beside tests/)
 # Needs bash, python3, flock. Works in a temp dir; systemctl, systemd-run and xprop are stubs. Exit status 0 when every
 # check passed.
@@ -147,7 +147,7 @@ check "menu default balanced" '[ "$(envv KYTY_MENU_RENDER_DEFAULT)" = balanced ]
 rm -rf "$T"
 ID=TEST00001
 
-echo "== GTA VI test copy, FSR 3.1: the Render resolution line picks the preset (G39)"
+echo "== PPSA38500 test copy, FSR 3.1: the Render resolution line picks the preset (G39)"
 ID=PPSA38500
 rr_case() { # <name> <expected preset> <env lines...>: title-defaults fsr3 (preset performance)
 	local name=$1 want=$2

@@ -64,8 +64,8 @@ LIVE_SCALE_SYNC_MARK = b"KYTY_LIVE_RENDER_SCALE_SYNC=0"
 # names them.
 STREAM_GUARDS_MARK = b"KYTY_NATIVE_GPU_STREAM_GUARDS"
 ZAR_DONTNEED_MARK = b"KYTY_ZAR_DONTNEED"
-# A kyty_emulator with GTA VI's TAA-route inputs (KYTY_GTA_TEMPORAL) names the switch.
-GTA_TEMPORAL_MARK = b"KYTY_GTA_TEMPORAL"
+# A kyty_emulator with PPSA38500's TAA-route inputs (KYTY_PPSA38500_TEMPORAL) names the switch.
+PPSA38500_TEMPORAL_MARK = b"KYTY_PPSA38500_TEMPORAL"
 FG_FLOW_DIRECT_MARK = b"KYTY_FRAMEGEN_FLOW_DIRECT"
 # A kyty_emulator that handles PSSR packets on the native GPU path (KYTY_NATIVE_PSSR) names the switch.
 NATIVE_PSSR_MARK = b"KYTY_NATIVE_PSSR"
@@ -141,7 +141,7 @@ PRESENT_DCC_IMPORT_MARK = b"the presenter's driver does not offer the DCC import
 STOP_SKIP_KFD_MARK = b"stop: KFD queues left to process exit"
 MENU_LEGACY_MARK = b"game menu: KYTY_MENU_LEGACY=1: "
 # A kyty_emulator with the controller-glyph switch (KYTY_PAD_GLYPHS, loader/padGlyphs.h) names it in a log line. It acts
-# only for a title with a recipe there (GtaVi01002001 in padGlyphs.cpp); the row is shown only for those titles.
+# only for a title with a recipe there (Ppsa38500V01002001 in padGlyphs.cpp); the row is shown only for those titles.
 PAD_GLYPHS_MARK = b"KYTY_PAD_GLYPHS="
 PAD_GLYPHS_TITLES = ("PPSA38500",)
 RENDER_RES_TIER_RESIZE_MARK = b"render fixed tier: tier 3 resized to"
@@ -313,7 +313,7 @@ FLAG_TITLES = {
     "pad_glyphs": PAD_GLYPHS_TITLES,  # KYTY_PAD_GLYPHS: titles with a recipe
     "live_render_scale": (GFX_TITLE,),  # KYTY_LIVE_RENDER_SCALE (loader/liveRenderScale.h)
     "live_render_scale_sync": (GFX_TITLE,),
-    "gta_temporal": (GFX_TITLE,),  # KYTY_GTA_TEMPORAL
+    "ppsa38500_temporal": (GFX_TITLE,),  # KYTY_PPSA38500_TEMPORAL
     "pssr_base": (GFX_TITLE,),  # KYTY_PSSR_BASE (loader/pssrUnlock.h)
     "pssr_hlx": (GFX_TITLE,),  # KYTY_NATIVE_PSSR=hlx-hdr: titles with a PSSR recipe
     "pssr_live": (GFX_TITLE,),  # KYTY_PSSR_LIVE: acts only with KYTY_PSSR_BASE
@@ -733,7 +733,7 @@ MAKO_FILES = dict(_mako.FILES)  # repository path: (file name, size, SHA-256)
 # HLX DLSS's set-up (gaps.md G65): HelixSR's own setup (by Lonewolf) builds HLX DLSS's network on this PC from NVIDIA's
 # DLSS DLL, which it downloads from NVIDIA under NVIDIA's licence; the built files are never shipped. The run script
 # does it before a game when they are missing; this plugin's Setup tab does it after its dialog, with no game running
-# (during GTA VI it took the game from 31 to 27 fps and the box to 65 MB free for 25+ minutes; Kyty's menu greys HLX
+# (during PPSA38500 it took the game from 31 to 27 fps and the box to 65 MB free for 25+ minutes; Kyty's menu greys HLX
 # DLSS until it is built and names this tab). kytyps5-setup-helix-dlss.sh (next to kyty_emulator, or the package's)
 # runs as the user at nice 19 in a session of its own, its progress in HLX_DLSS_STATUS ("title=", "state=", "percent=",
 # "text=" lines) and its pid next to it (the run script starts no second one beside it).
@@ -2152,7 +2152,7 @@ def _flags(tid):
                      "live_render_scale_sync": _binary_has(_emulator(), LIVE_SCALE_SYNC_MARK),
                      "stream_guards": _binary_has(_emulator(), STREAM_GUARDS_MARK),
                      "zar_dontneed": _binary_has(_emulator(), ZAR_DONTNEED_MARK),
-                     "gta_temporal": _binary_has(_emulator(), GTA_TEMPORAL_MARK),
+                     "ppsa38500_temporal": _binary_has(_emulator(), PPSA38500_TEMPORAL_MARK),
                      "fg_flow_direct": _binary_has(_emulator(), FG_FLOW_DIRECT_MARK),
                      "amm_winmap": _binary_has(_emulator(), AMM_WINMAP_MARK),
                      "dmem_winmap": _binary_has(_emulator(), DMEM_WINMAP_MARK),

@@ -749,19 +749,19 @@
   "titles": [
     {
       "title": "PPSA38500",
-      "name": "GTA VI",
+      "name": "PPSA38500",
       "budget_mib": null
     },
     {
       "title": "PPSA01547",
       "region_of": "PPSA38500",
-      "name": "GTA VI",
+      "name": "PPSA38500",
       "budget_mib": null
     },
     {
       "title": "PPSA29660",
       "region_of": "PPSA38500",
-      "name": "GTA VI",
+      "name": "PPSA38500",
       "budget_mib": null
     },
     {
@@ -830,7 +830,7 @@
       "ms": 4.4,
       "mib": null,
       "n": 2,
-      "source": "ISSUES.md 2026-12-11 13:47 GTA VI D2 series"
+      "source": "ISSUES.md 2026-12-11 13:47 PPSA38500 D2 series"
     },
     {
       "row": "upscaler",

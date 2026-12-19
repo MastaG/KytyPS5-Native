@@ -1,7 +1,7 @@
 #pragma once
-// GTA VI (PPSA38500 01.002.001) TAA route (on by default; KYTY_GTA_TEMPORAL=0 off): the checks and conversions for the temporal inputs the
+// PPSA38500 01.002.001 TAA route (on by default; KYTY_PPSA38500_TEMPORAL=0 off): the checks and conversions for the temporal inputs the
 // composite route hands to HLX / FSR 3.1 (nativeUpscaler.cpp). Ported from dmorazasanchez's KytyPS5-Native-beta
-// (68c0ce0f5 "validate GTA temporal guides on the base path", a195117ee "validate GTA reactive mask and extract live
+// (68c0ce0f5 "validate the temporal guides on the base path", a195117ee "validate the reactive mask and extract live
 // camera planes"); his PSSR route, crop capture and helper changes are not part of this port.
 // Header-only and pure (no GPU, no guest memory), unit-tested in tests/NativeGpuTemporalInputsTests.cpp.
 
@@ -18,7 +18,7 @@ namespace NativeUpscaler::Temporal {
 constexpr uint32_t kHdr = 1, kInverted = 8, kInfinite = 16, kAutoExposure = 32, kDynamic = 64, kPerceptual = 256;
 
 // The display-referred composite scene (gamma-encoded SDR): no HDR, no auto exposure, and for FidelityFX FSR 4 the
-// perceptual-colour flag. GTA VI's calibrated 0x79 becomes 0x158 for FSR 4 and 0x58 for the other backends.
+// perceptual-colour flag. PPSA38500's calibrated 0x79 becomes 0x158 for FSR 4 and 0x58 for the other backends.
 inline uint32_t DisplayFlags(uint32_t flags, bool fsr) {
 	return (flags & ~(kHdr | kAutoExposure | kPerceptual)) | (fsr ? kPerceptual : 0u);
 }
@@ -40,7 +40,7 @@ inline bool SingleView(const Texture& t, uint32_t w, uint32_t h) {
 // 3840x2160, the title's 4K output: the ultra_quality preset renders 2944x1656; David's port capped it at 2560x1440, the
 // base-PS5 maximum), four distinct images, depth read from R and motion from RG. The composite route's own region checks
 // still refuse a size HLX's regions do not hold.
-inline bool GtaViews(const Texture& c, const Texture& d, const Texture& m, const Texture& o, uint32_t w, uint32_t h) {
+inline bool Ppsa38500Views(const Texture& c, const Texture& d, const Texture& m, const Texture& o, uint32_t w, uint32_t h) {
 	if (w < 32 || h < 18 || w > 3840 || h > 2160) return false;
 	const Texture*     views[]   = {&c, &d, &m, &o};
 	constexpr uint32_t formats[] = {71, 22, 29, 71};
@@ -54,10 +54,10 @@ inline bool GtaViews(const Texture& c, const Texture& d, const Texture& m, const
 	return d.DstSelX() == 4 && m.DstSelX() == 4 && m.DstSelY() == 5;
 }
 
-// GTA VI's per-frame R8 reactive/particle mask (TAA table [2, 336]); David verified it from captured planes: 0 on opaque
+// PPSA38500's per-frame R8 reactive/particle mask (TAA table [2, 336]); David verified it from captured planes: 0 on opaque
 // geometry, (0..0.9] on moving particles and leaves without motion vectors. R8 at the render size, read from R, distinct
 // from the other four images.
-inline bool GtaMaskView(const Texture& mask, const Texture& c, const Texture& d, const Texture& m, const Texture& o, uint32_t w,
+inline bool Ppsa38500MaskView(const Texture& mask, const Texture& c, const Texture& d, const Texture& m, const Texture& o, uint32_t w,
                         uint32_t h) {
 	if (!SingleView(mask, w, h) || mask.Width5() + 1u != w || mask.Height5() + 1u != h || static_cast<uint32_t>(mask.Format()) != 1u ||
 	    mask.DstSelX() != 4)
@@ -73,7 +73,7 @@ struct CameraPlanes {
 	bool  infinite   = true;
 };
 
-// Near/far planes and vertical FOV from a right-handed reversed-Z perspective projection, column-major (GTA VI TAA
+// Near/far planes and vertical FOV from a right-handed reversed-Z perspective projection, column-major (PPSA38500 TAA
 // constant block [2, 656, 0], dwords 16..31, the block the calibrated jitter is read from):
 //   m00 = proj[0] = cot(fovY/2) / aspect, m11 = proj[5] = cot(fovY/2),
 //   m22 = proj[10] = near / (far - near) (0 if infinite), m23 = proj[11] = -1,

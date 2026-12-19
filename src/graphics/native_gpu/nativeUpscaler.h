@@ -153,7 +153,7 @@ bool SkipFsr3Dispatch(uint64_t packet);
 // Extension; graphics/guest_gpu/pssr.h). KYTY_NATIVE_PSSR (upscaler/pssrBridge.h): unset, nothing but a first-packet
 // log line; probe, a bounded log line per packet kind; linear, also a boundary (no gate) that writes a spatial upscale of
 // the colour into the output through the title's T#s when the packet passes the linear checks; hlx-hdr, a gated HLX
-// boundary for packets that pass HlxContract (GTA VI in Pro mode), the spatial write otherwise. `barrier`: the translator
+// boundary for packets that pass HlxContract (PPSA38500 in Pro mode), the spatial write otherwise. `barrier`: the translator
 // can emit its full barrier (fence). True when *out holds work to emit.
 bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool compute_ring, bool cond_exec, bool barrier,
                 Boundary* out);
@@ -240,7 +240,7 @@ struct FgFrame {
 // a HUD-less composite in the profile, its buffer allocated).
 bool FgHudlessWanted();
 bool FgHudlessShaderMatch(uint64_t shader);
-// (diagnostic, MAKO FG on GTA VI's PSSR route) logs the first full-screen draws into a video-out buffer: shader hash and CB format.
+// (diagnostic, MAKO FG on PPSA38500's PSSR route) logs the first full-screen draws into a video-out buffer: shader hash and CB format.
 void FgPssrDisplayDraw(uint64_t shader, uint64_t target, uint32_t format);
 // (KYTY_PSSR_FG_LIVE_FOV, PSSR route) A gfx-ring compute dispatch: its shader and descriptor table (user data 2-3).
 void PssrObserveDispatch(uint64_t shader, uint64_t table);

@@ -3,8 +3,8 @@
 // The installer for loader/pssrUnlock.h (KYTY_PSSR_BASE=1). Included once, by runtimeLinker.cpp; runs before guest
 // entry. Every check comes before the first write, and a refused install changes nothing and does not stop the launch
 // (one "[pssr-base] not installed: <reason>" line; the title then runs as without the switch). Only a failed instruction
-// cache flush after the writes began stops it. Method and GTA VI data: David (dmorazasanchez), beta d1deec7bd,
-// 1c53e545a, e3c55e44e, bf81e0d2a (gtaPssrInstall.h).
+// cache flush after the writes began stops it. Method and PPSA38500 data: David (dmorazasanchez), beta d1deec7bd,
+// 1c53e545a, e3c55e44e, bf81e0d2a (his PSSR install header).
 
 #include "common/virtualMemory.h"
 #include "graphics/native_gpu/imagePipeline.h"
@@ -34,7 +34,7 @@ inline Renderer ReadRenderer(uintptr_t base, const Title& t) {
 	        u32(t.post_w),     u32(t.post_h),  u32(t.display_w), u32(t.display_h), u32(t.pool)};
 }
 
-// KYTY_PSSR_BASE_FREE (on by default since 2026-12-18; acts only on the KYTY_PSSR_BASE path, GTA VI 01.002.001): unset,
+// KYTY_PSSR_BASE_FREE (on by default since 2026-12-18; acts only on the KYTY_PSSR_BASE path, PPSA38500 01.002.001): unset,
 // empty or 1: on; any other value, 0 included: off. See CheckStage.
 inline bool FreeWanted() {
 	static const bool on = [] {

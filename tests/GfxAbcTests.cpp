@@ -1,4 +1,4 @@
-// Tests for loader/gfxAbc (ABC edits of GTA VI's UI movies for the controller-glyph switch). No game data: a small
+// Tests for loader/gfxAbc (ABC edits of PPSA38500's UI movies for the controller-glyph switch). No game data: a small
 // ABC block with the same shapes as the game's (an icon class defined by its own script, an InputIconV2 class whose
 // static loadAssets calls initPlatformPackagePath) is built here, edited and read back.
 //

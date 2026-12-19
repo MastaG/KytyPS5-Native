@@ -77,8 +77,8 @@ using Libs::Graphics::ShaderTextureResource;
 namespace Prospero = Libs::Graphics::Prospero;
 bool CalibratedHlxFlags(uint32_t* flags); // (taa_static_v1 calibration; defined with it)
 bool CompositeRouteWanted();               // (the startup-preset composite route; defined with TakeComposite's helpers)
-bool GtaTemporalWanted();                  // (KYTY_GTA_TEMPORAL; defined with TakeComposite's helpers)
-bool PssrSession();                        // (KYTY_NATIVE_PSSR=hlx-hdr in Pro mode on GTA VI; defined with PssrPacket)
+bool Ppsa38500TemporalWanted();                  // (KYTY_PPSA38500_TEMPORAL; defined with TakeComposite's helpers)
+bool PssrSession();                        // (KYTY_NATIVE_PSSR=hlx-hdr in Pro mode on PPSA38500; defined with PssrPacket)
 bool PssrMakoFg();                         // (KYTY_FRAMEGEN=mako on that route; defined with PssrSession)
 bool PssrFrameGen();                       // (PssrMakoFg or FSR 3 FG on that route; defined with PssrSession)
 void FgWhenSlow(int fg, const std::atomic<int>& frames); // (KYTY_FRAMEGEN=auto; defined before OnVerified)
@@ -143,7 +143,7 @@ struct Snapshot {
 	bool                       keep_taa = false; // title constant flag requires keeping TAA this frame (e.g. auxiliary masks)
 	bool                       compute_ring   = false; // the boundary is on a compute ring (KYTY_HLX_EARLY_RELEASE: not released early)
 	bool                       released_early = false; // KYTY_HLX_EARLY_RELEASE: its rest went to the GPU at the helper's note
-	// KYTY_GTA_TEMPORAL: the TAA invocation's index, whether the early copies hold its depth/motion, and the live camera
+	// KYTY_PPSA38500_TEMPORAL: the TAA invocation's index, whether the early copies hold its depth/motion, and the live camera
 	uint64_t                   source_id    = 0;
 	bool                       early_guides = false, live_camera = false;
 	Temporal::CameraPlanes     camera {};
@@ -376,7 +376,7 @@ bool StartupSized() {
 std::atomic<bool> g_title_hdr {false};
 std::atomic<int>  g_composite_seen {-1}; // -1 none matched yet, 0 SDR, 1 HDR
 std::atomic<int>  g_layout_hdr {-1};     // the variant HLX's flags were sent for
-std::atomic<uint32_t> g_layout_flags {0}; // the creation flags the running helper got (KYTY_GTA_TEMPORAL's camera convention)
+std::atomic<uint32_t> g_layout_flags {0}; // the creation flags the running helper got (KYTY_PPSA38500_TEMPORAL's camera convention)
 bool CompositeHdr() {
 	if (Prof().taa_composite_hash_hdr == 0) return false;
 	const int seen = g_composite_seen.load(std::memory_order_relaxed);
@@ -477,7 +477,7 @@ constexpr uint64_t kPssrTmTableBytes    = 192;
 constexpr uint64_t kControlSize  = 0x27000;
 static_assert(kPssrTables + kPssrTableCount * 128u <= kCodePssrPack && kPssrPackTables + kSlots * 128u <= kCodePssrTmUnpackA0 &&
               kPssrExposureSamples + kSlots * 16u <= kPssrTmTables && kPssrTmTables + kSlots * kPssrTmTableBytes <= kControlSize);
-// (KYTY_GTA_TEMPORAL) The early reactive-mask copy: one 64-byte table per slot, after the composite tables.
+// (KYTY_PPSA38500_TEMPORAL) The early reactive-mask copy: one 64-byte table per slot, after the composite tables.
 constexpr uint64_t kEarlyMaskTables = 0x1F000;
 static_assert(kCompositeWideTables + kSlots * kCompositeWideBytes <= kEarlyMaskTables && kEarlyMaskTables + kSlots * 64u <= kControlSize);
 // (2026-11-28) Early guides: the TAA pass's depth/motion copies into HLX's regions, two 64-byte tables per slot.
@@ -937,9 +937,9 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 	if (Prof().taa && Prof().taa_hlx_flags != 0) l.flags = Prof().taa_hlx_flags; // (the TAA title's depth / HDR conventions)
 	CalibratedHlxFlags(&l.flags); // (a calibrated static TAA: its measured depth convention)
 	g_layout_hdr.store(CompositeHdr() ? 1 : 0);
-	if (GtaTemporalWanted() && CompositeLdr() && CompositeRouteWanted()) {
-		// (KYTY_GTA_TEMPORAL) The display-referred scene is gamma-encoded; FidelityFX's LDR default is linear. FSR 4 (HLX FSR 4
-		// and Full) gets the perceptual-colour flag: GTA VI's calibrated 0x79 becomes 0x158. DLSS (its LDR mode expects
+	if (Ppsa38500TemporalWanted() && CompositeLdr() && CompositeRouteWanted()) {
+		// (KYTY_PPSA38500_TEMPORAL) The display-referred scene is gamma-encoded; FidelityFX's LDR default is linear. FSR 4 (HLX FSR 4
+		// and Full) gets the perceptual-colour flag: PPSA38500's calibrated 0x79 becomes 0x158. DLSS (its LDR mode expects
 		// encoded colour already) and FSR 3.1.4 (Kyty) get 0x58, as without the switch. (David's 68c0ce0f5.)
 		const auto backend = static_cast<UpscalerKind>(g_upscaler.load());
 		l.flags = Temporal::DisplayFlags(l.flags, backend == UpscalerKind::Hlx || backend == UpscalerKind::HlxFull);
@@ -1116,10 +1116,10 @@ bool InitDevice(const Snapshot& s) {
 	g_fit_out_extent.store(false); // (set below only when this layout's output took the target's extent)
 	for (unsigned i = 0; i < kResCount; i++) {
 		// A TAA title supplies no reactive / composition masks: HLX gets its own, cleared every frame (clear1.s).
-		// (KYTY_GTA_TEMPORAL: the reactive region keeps this layout when the title's own mask is present; the TAA pass copies
+		// (KYTY_PPSA38500_TEMPORAL: the reactive region keeps this layout when the title's own mask is present; the TAA pass copies
 		// that mask into it, a frame without one gets the clear.)
 		const bool mask = GetMode() == Mode::Hlx && Prof().taa && (i == kReactive || i == kComposition) &&
-		                  (!s.res[i].present || (i == kReactive && GtaTemporalWanted()));
+		                  (!s.res[i].present || (i == kReactive && Ppsa38500TemporalWanted()));
 		// (KYTY_NATIVE_PSSR=hlx-hdr: a PSSR packet's images are copied through their own T#s, which convert any 2D view.)
 		const bool pssr = s.stage == kPssrStage;
 		if (i == kExposure || (!mask && (!s.res[i].present || (!pssr && !Plain2D(s.res[i].t)))) ||
@@ -2076,7 +2076,7 @@ void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std:
 	f.far_plane  = s.Field<float>(0x720);
 	f.fov_y      = s.Field<float>(0x724);
 	if (s.stage == kPssrStage && s.pssr_range[0] > 0.0f && s.pssr_range[1] > s.pssr_range[0]) {
-		// (PSSR route) The packet's depth_range: GTA VI's projection near and far planes (David's 1c53e545a matched them
+		// (PSSR route) The packet's depth_range: PPSA38500's projection near and far planes (David's 1c53e545a matched them
 		// against the scene's projection matrix). The FOV stays the profile's: the packet carries none.
 		f.near_plane = s.pssr_range[0];
 		f.far_plane  = s.pssr_range[1];
@@ -4717,8 +4717,8 @@ bool                       g_consumer_out_valid = false;
 std::map<uint64_t, bool>   g_consumer_shaders; // under g_taa_mutex
 double                    g_composite_time = 0;
 uint64_t                  g_early_guides    = 0; // the TAA invocation whose depth/motion HLX's regions hold, under g_mutex
-uint64_t                  g_early_mask      = 0; // (KYTY_GTA_TEMPORAL) the TAA invocation whose mask HLX's reactive region holds, under g_mutex
-Temporal::History         g_temporal_history;    // (KYTY_GTA_TEMPORAL) the last frame handed to the upscaler, under g_mutex
+uint64_t                  g_early_mask      = 0; // (KYTY_PPSA38500_TEMPORAL) the TAA invocation whose mask HLX's reactive region holds, under g_mutex
+Temporal::History         g_temporal_history;    // (KYTY_PPSA38500_TEMPORAL) the last frame handed to the upscaler, under g_mutex
 uint64_t                  g_temporal_frames = 0, g_temporal_resets = 0; // (its log line), under g_mutex
 // KYTY_HLX_EARLY_GUIDES=0: the composite copies depth and motion itself, as before (the title has reused them by then).
 bool EarlyGuidesWanted() {
@@ -4805,15 +4805,15 @@ bool DespeckleWanted() {
 bool CompositeRouteWanted() {
 	return StartupSized() && Prof().taa_composite_hash != 0 && g_level.load() > 0 && GetMode() == Mode::Hlx && !PssrSession();
 }
-// GTA VI's TAA-route inputs (on by default; GTA VI PPSA38500 01.002.001 only, its TAA shader be611ec637b50b49 on the
-// composite route; KYTY_GTA_TEMPORAL=0 turns them off): from dmorazasanchez's fork (68c0ce0f5, a195117ee, db9e8a254). The
+// PPSA38500's TAA-route inputs (on by default; PPSA38500 01.002.001 only, its TAA shader be611ec637b50b49 on the
+// composite route; KYTY_PPSA38500_TEMPORAL=0 turns them off): from dmorazasanchez's fork (68c0ce0f5, a195117ee, db9e8a254). The
 // title's R8 reactive mask at [2, 336] as the upscaler's reactive input; near/far/FOV from the title's live projection
 // matrix; creation flags 0x158 for FSR 4 on the SDR composite (perceptual colour on the display-referred scene); stricter
 // input checks (exact views, jitter and motion scale, same-frame guides, history restart on a gap). Off: the cleared
 // reactive mask and the fixed camera values as before.
-bool GtaTemporalWanted() {
+bool Ppsa38500TemporalWanted() {
 	static const bool env = [] {
-		const char* e = std::getenv("KYTY_GTA_TEMPORAL");
+		const char* e = std::getenv("KYTY_PPSA38500_TEMPORAL");
 		return e == nullptr || std::strcmp(e, "0") != 0;
 	}();
 	if (!env) return false;
@@ -5841,8 +5841,8 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 			uint32_t two[2] {};
 			if (TryRead(table + g_cal.jitter_path.offs[0], two, 8) == 8) {
 				const uint64_t block = ((static_cast<uint64_t>(two[0]) | (static_cast<uint64_t>(two[1]) << 32u)) & 0xffffffffffffull) + g_cal.jitter_path.offs[1];
-				// (KYTY_GTA_TEMPORAL: the whole projection matrix the jitter sits in, dwords 16..31, for the live camera planes)
-				const bool     proj = GtaTemporalWanted() && jlo >= 16u && jhi <= 31u;
+				// (KYTY_PPSA38500_TEMPORAL: the whole projection matrix the jitter sits in, dwords 16..31, for the live camera planes)
+				const bool     proj = Ppsa38500TemporalWanted() && jlo >= 16u && jhi <= 31u;
 				const uint32_t blo  = proj ? 16u : jlo, bhi = proj ? 31u : jhi;
 				prefetch.Add(block + blo * 4u, (bhi - blo + 1u) * 4u);
 			}
@@ -5886,8 +5886,8 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 	}
 	const TitleProfile::Path*  paths[4] = {&P.taa_color, &P.taa_depth, &P.taa_motion, &OutputPath(P)};
 	const unsigned             slot[4]  = {kColor, kDepth, kMotion, kOutput};
-	// KYTY_GTA_TEMPORAL (David's 68c0ce0f5): the stricter input checks below, only on the composite route's GTA VI TAA.
-	const bool strict = P.taa_composite_table && GtaTemporalWanted() && GetMode() == Mode::Hlx && !Calibrating();
+	// KYTY_PPSA38500_TEMPORAL (David's 68c0ce0f5): the stricter input checks below, only on the composite route's PPSA38500 TAA.
+	const bool strict = P.taa_composite_table && Ppsa38500TemporalWanted() && GetMode() == Mode::Hlx && !Calibrating();
 	bool       reused_inputs = false;
 	s.source_id = taa_index;
 	for (unsigned k = 0; k < 4; k++) {
@@ -5943,7 +5943,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 		s.res[kOutput].handle = g_consumer_out_at;
 	}
 	if (strict) {
-		// (KYTY_GTA_TEMPORAL, David's 08b86013e/a195117ee) GTA VI's per-frame R8 reactive/particle mask at [2, 336] as the
+		// (KYTY_PPSA38500_TEMPORAL, David's 08b86013e/a195117ee) PPSA38500's per-frame R8 reactive/particle mask at [2, 336] as the
 		// upscaler's reactive input, this frame's only (a previous frame's mask is never reused): the early-guide copy
 		// below moves it into HLX's reactive region. Without a valid one the region is cleared, as without the switch.
 		TitleProfile::Path path;
@@ -5953,7 +5953,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 		uint64_t       at   = 0;
 		const uint32_t mw = s.res[kColor].t.Width5() + 1u, mh = s.res[kColor].t.Height5() + 1u;
 		if (ReadPath(ud, ud_have, path, mask.t.fields, 32, &at) &&
-		    Temporal::GtaMaskView(mask.t, s.res[kColor].t, s.res[kDepth].t, s.res[kMotion].t, s.res[kOutput].t, mw, mh)) {
+		    Temporal::Ppsa38500MaskView(mask.t, s.res[kColor].t, s.res[kDepth].t, s.res[kMotion].t, s.res[kOutput].t, mw, mh)) {
 			mask.handle  = at;
 			mask.present = true;
 		} else {
@@ -6020,7 +6020,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 		bool  have_j = ReadCalFloat(ud, ud_have, g_cal.jitter_buffer, g_cal.jitter_path, g_cal.jitter_dword, &j[0]) &&
 		              ReadCalFloat(ud, ud_have, g_cal.jitter_buffer, g_cal.jitter_path, g_cal.jitter_dword_y, &j[1]);
 		if (P.taa_composite_table) have_j = JitterRecordOrPredict(taa_index, have_j, j);
-		if (strict && !have_j) return; // (KYTY_GTA_TEMPORAL) the title's TAA runs; never a zero jitter phase
+		if (strict && !have_j) return; // (KYTY_PPSA38500_TEMPORAL) the title's TAA runs; never a zero jitter phase
 		if (have_j) {
 			const float ux = g_cal.jitter_units == Cal::JitterUnits::Uv ? static_cast<float>(rw)
 			                 : g_cal.jitter_units == Cal::JitterUnits::Ndc ? 0.5f * static_cast<float>(rw) : 1.0f;
@@ -6050,10 +6050,10 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 		}
 	}
 	if (strict) {
-		// (KYTY_GTA_TEMPORAL, David's 68c0ce0f5) Exactly the four images the route expects and a usable jitter / motion scale,
+		// (KYTY_PPSA38500_TEMPORAL, David's 68c0ce0f5) Exactly the four images the route expects and a usable jitter / motion scale,
 		// or the title's TAA runs this frame.
 		if (!calibrated || !Temporal::ValidOffsets(jx, jy, mvx, mvy) ||
-		    !Temporal::GtaViews(s.res[kColor].t, s.res[kDepth].t, s.res[kMotion].t, s.res[kOutput].t, rw, rh)) {
+		    !Temporal::Ppsa38500Views(s.res[kColor].t, s.res[kDepth].t, s.res[kMotion].t, s.res[kOutput].t, rw, rh)) {
 			static std::atomic<unsigned> told {0};
 			if (told.fetch_add(1) < 3) LogJson("{\"event\":\"temporal_reject\",\"source\":%llu,\"why\":\"inputs\"}", static_cast<unsigned long long>(taa_index));
 			return;
@@ -6084,7 +6084,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 	SetField<float>(s, 0x714, 1.0f);   // pre-exposure
 	SetField<uint8_t>(s, 0x718, dt == 0 || dt > 0.5 ? 1 : 0); // a first frame or a pause: new history
 	float cam_near = P.taa_near, cam_far = P.taa_far, cam_fov = P.taa_fov;
-	if (s.live_camera) { // (KYTY_GTA_TEMPORAL) in the convention of the flags the helper got (or will get: the calibrated ones)
+	if (s.live_camera) { // (KYTY_PPSA38500_TEMPORAL) in the convention of the flags the helper got (or will get: the calibrated ones)
 		uint32_t cam_flags = g_layout_flags.load(std::memory_order_acquire);
 		if (cam_flags == 0) CalibratedHlxFlags(&cam_flags);
 		Temporal::ApplyCameraPlanes(s.camera, cam_flags, &cam_near, &cam_far, &cam_fov);
@@ -6400,8 +6400,8 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 			}
 			return false;
 		}
-		if (GtaTemporalWanted()) {
-			// (KYTY_GTA_TEMPORAL, David's 68c0ce0f5) Only with same-frame guide copies on the graphics ring, into regions whose
+		if (Ppsa38500TemporalWanted()) {
+			// (KYTY_PPSA38500_TEMPORAL, David's 68c0ce0f5) Only with same-frame guide copies on the graphics ring, into regions whose
 			// formats are this frame's: otherwise the title's TAA runs.
 			if (compute_ring || !EarlyGuidesWanted() || !s->res[kDepth].present || !s->res[kMotion].present) return false;
 			for (unsigned i: {kColor, kDepth, kMotion}) {
@@ -6433,10 +6433,10 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 				EmitDispatch(early, code, et, g_dev.region[i], std::min(w, g_dev.region[i].w), std::min(h, g_dev.region[i].h), compute_ring);
 			}
 			g_early_guides = s->id;
-			// (KYTY_GTA_TEMPORAL) The title's reactive mask, read and checked in TaaCapture, into HLX's reactive region now:
+			// (KYTY_PPSA38500_TEMPORAL) The title's reactive mask, read and checked in TaaCapture, into HLX's reactive region now:
 			// by the composite the title has reused its memory too. Its own table per slot (kEarlyMaskTables).
 			const auto& mr = g_dev.region[kReactive];
-			if (GtaTemporalWanted() && s->res[kReactive].present && mr.bytes != 0 && mr.format == 1u && w <= mr.w && h <= mr.h) {
+			if (Ppsa38500TemporalWanted() && s->res[kReactive].present && mr.bytes != 0 && mr.format == 1u && w <= mr.w && h <= mr.h) {
 				const uint64_t et = kEarlyMaskTables + slot * 64u;
 				WriteCopyTable(et, s->res[kReactive].t, g_dev.hlx[kReactive]);
 				EmitDispatch(early, kCodeCopy1, et, mr, w, h, compute_ring);
@@ -6619,9 +6619,9 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		g_last_output = (s->dims[kOutput][0] << 16u) | (s->dims[kOutput][1] & 0xffffu);
 		for (unsigned i: {kColor, kDepth, kMotion, kReactive, kComposition}) {
 			const uint64_t t = kTables + (slot * kTablesPerSlot + table++) * 64u;
-			if (!pssr && (i == kDepth || i == kMotion || (i == kReactive && GtaTemporalWanted() && s->res[i].present)) &&
+			if (!pssr && (i == kDepth || i == kMotion || (i == kReactive && Ppsa38500TemporalWanted() && s->res[i].present)) &&
 			    s->res[i].t.Base40() == g_dev.hlx[i].Base40())
-				continue; // (early guides; KYTY_GTA_TEMPORAL: and the early mask copy)
+				continue; // (early guides; KYTY_PPSA38500_TEMPORAL: and the early mask copy)
 			if (synthetic_mask(i)) { // cleared at the colour's extent
 				WriteCopyTable(t, g_dev.hlx[i], g_dev.hlx[i]);
 				EmitDispatch(out->before, kCodeClear1, t, g_dev.region[i], s->dims[kColor][0], s->dims[kColor][1], compute_ring);
@@ -6792,7 +6792,7 @@ PssrBridge::Mode PssrMode() {
 	}();
 	return m;
 }
-// GTA VI PPSA38500 01.002.001 with its verified TAA profile (the title HlxContract and the helper layout were checked on).
+// PPSA38500 01.002.001 with its verified TAA profile (the title HlxContract and the helper layout were checked on).
 bool PssrTitle() {
 	static const bool matches = [] {
 		std::string id, version;
@@ -6803,7 +6803,7 @@ bool PssrTitle() {
 	}();
 	return matches;
 }
-// KYTY_NATIVE_PSSR=hlx-hdr on GTA VI, in Pro mode or on the base-console PSSR path (KYTY_PSSR_BASE, installed by the
+// KYTY_NATIVE_PSSR=hlx-hdr on PPSA38500, in Pro mode or on the base-console PSSR path (KYTY_PSSR_BASE, installed by the
 // loader before guest entry): the PSSR packets are the upscaler route; the TAA and composite routes stay off for the
 // session (decided before any TAA work can be armed). This switch never turns Pro mode on (--trinity does).
 bool PssrSession() {
@@ -6821,7 +6821,7 @@ bool PssrMakoFg() {
 }
 // FSR 3 FG on the PSSR route (KYTY_FRAMEGEN=fsr3, fsr3_dynamic, or auto once it starts): the same guides and
 // HUD-less frame as PssrMakoFg, its camera planes from the packet's depth_range (FgEmit). After David's 8b5f492d9
-// (KYTY_PSSR_FRAMEGEN on his gtaPssrInstall.h route, fixed 2x only).
+// (KYTY_PSSR_FRAMEGEN on his PSSR install route, fixed 2x only).
 bool PssrFrameGen() {
 	const int m = g_framegen.load(std::memory_order_relaxed);
 	return PssrMakoFg() || ((m == static_cast<int>(FrameGenMode::Fsr3) || m == static_cast<int>(FrameGenMode::Fsr3Dynamic)) && PssrSession());
@@ -6829,7 +6829,7 @@ bool PssrFrameGen() {
 // (KYTY_FRAMEGEN=auto on the PSSR route) Packets handed to the upscaler: the real frames FgWhenSlow counts there (the
 // TAA self-check that starts it on the TAA route never runs on this route).
 std::atomic<int> g_pssr_frames {0};
-// KYTY_PSSR_CB_SIL=1 (default off; David's c4afec49e has it on for GTA VI): the route's colour copy repairs GTA VI's
+// KYTY_PSSR_CB_SIL=1 (default off; David's c4afec49e has it on for PPSA38500): the route's colour copy repairs PPSA38500's
 // 960x1080 checkerboard direct-sun shadows where a horizontal {2k, 2k+1} pair straddles a depth silhouette (pssr_pack.s
 // bit 0). Where the pair's partner lies on a much farther surface (reversed Z: under half the centre's depth), the
 // three same-surface neighbours (above, below, the other side) agree on depth within 5 % and the centre is more than
@@ -6865,7 +6865,7 @@ struct PssrState {
 PssrState g_pssr;
 // KYTY_PSSR_FG_LIVE_FOV (on by default since 2026-12-18; unset, empty or 1: on; any other value, 0 included: off, and
 // the log says so once): FSR 3 FG on the PSSR route takes its vertical FOV from the scene's live projection instead of
-// the profile's placeholder (GTA VI has none: 1.0 rad), when that projection matches the packet
+// the profile's placeholder (PPSA38500 has none: 1.0 rad), when that projection matches the packet
 // (PssrBridge::MatchProjection: depth_range = its near/far, the packet's jitter = its offsets); a frame without a match
 // keeps the placeholder. After David's 1c53e545a / 8b5f492d9 (ObservePssrPass). Read once.
 bool PssrLiveFovWanted() {
@@ -6881,7 +6881,7 @@ bool PssrLiveFovWanted() {
 	const int m = g_framegen.load(std::memory_order_relaxed);
 	return v && (m == static_cast<int>(FrameGenMode::Fsr3) || m == static_cast<int>(FrameGenMode::Fsr3Dynamic)) && PssrSession();
 }
-// GTA VI 01.002.001, PSSR route: the scene compute pass whose descriptor table (user data 2-3) holds at +0xd0 a pointer
+// PPSA38500 01.002.001, PSSR route: the scene compute pass whose descriptor table (user data 2-3) holds at +0xd0 a pointer
 // to a constant block with this frame's projection at dwords 16..31 (David's capture, 1c53e545a).
 constexpr uint64_t kPssrSceneCsHash = 0x9de67a7435960e6aull;
 // A descriptor's shape for the log: no address (only whether it is present), nothing read from guest memory.
@@ -7090,7 +7090,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 			t      = kPssrTables + (g_pssr.table++ % kPssrTableCount) * 128u;
 			reason = "requested";
 		} else {
-			reason = "session"; // (hlx-hdr outside a GTA VI Pro-mode session: nothing is written)
+			reason = "session"; // (hlx-hdr outside a PPSA38500 Pro-mode session: nothing is written)
 		}
 		if (t != 0) {
 			const auto     color = PssrBridge::Tex(r.input), output = PssrBridge::Tex(r.output);
@@ -7296,8 +7296,8 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 			frame.res[kMotion].handle = 0;
 			frame.early_guides        = true;
 		}
-		if (GtaTemporalWanted()) {
-			// (KYTY_GTA_TEMPORAL) This frame's mask copy, or none (the reactive region is cleared); and no frame whose depth
+		if (Ppsa38500TemporalWanted()) {
+			// (KYTY_PPSA38500_TEMPORAL) This frame's mask copy, or none (the reactive region is cleared); and no frame whose depth
 			// and motion are not this frame's copies.
 			if (g_early_mask != 0 && g_early_mask == g_composite_taa->id && frame.res[kReactive].present) {
 				frame.res[kReactive].t      = g_dev.hlx[kReactive];
@@ -7327,8 +7327,8 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 		const double now = MonoSec(), elapsed = g_composite_time == 0 ? 0 : now - g_composite_time;
 		SetField<float>(frame, 0x710, elapsed > 0.001 && elapsed < 0.1 ? static_cast<float>(elapsed * 1000) : 16.6667f);
 		SetField<uint8_t>(frame, 0x718, elapsed == 0 || elapsed > 0.1 ? 1 : 0);
-		if (GtaTemporalWanted()) {
-			// (KYTY_GTA_TEMPORAL, David's 68c0ce0f5) History also restarts when the TAA invocation is not the one after the last
+		if (Ppsa38500TemporalWanted()) {
+			// (KYTY_PPSA38500_TEMPORAL, David's 68c0ce0f5) History also restarts when the TAA invocation is not the one after the last
 			// frame handed over, or the render level or size changed.
 			temporal_next = {frame.source_id, static_cast<uint64_t>(g_level.load() + 1), width, height, now};
 			const bool reset = g_temporal_history.Reset(temporal_next, elapsed == 0 || elapsed > 0.1);
@@ -7351,7 +7351,7 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 				}
 			}
 			if (++g_temporal_frames == 1 || g_temporal_frames % 1800 == 0) {
-				LogJson("{\"event\":\"gta_temporal\",\"frames\":%llu,\"resets\":%llu,\"mask\":%d,\"live_camera\":%d,\"near\":%.6g,\"far\":%.6g,"
+				LogJson("{\"event\":\"ppsa38500_temporal\",\"frames\":%llu,\"resets\":%llu,\"mask\":%d,\"live_camera\":%d,\"near\":%.6g,\"far\":%.6g,"
 				        "\"fov\":%.6g,\"flags\":\"0x%x\"}",
 				        static_cast<unsigned long long>(g_temporal_frames), static_cast<unsigned long long>(g_temporal_resets),
 				        frame.res[kReactive].present ? 1 : 0, frame.live_camera ? 1 : 0, frame.Field<float>(0x71c), frame.Field<float>(0x720),
@@ -7362,7 +7362,7 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 		g_pending.push_back(std::make_shared<Snapshot>(frame));
 	}
 	if (!TakeBoundary(packet, ps, false, out)) return false;
-	if (GtaTemporalWanted()) {
+	if (Ppsa38500TemporalWanted()) {
 		std::lock_guard lock(g_mutex);
 		g_temporal_history = temporal_next; // (handed over: the next frame's reset compares with this one)
 	}
@@ -7685,7 +7685,7 @@ bool FgNoteDisplayWrite(uint64_t target) {
 	return true;
 }
 // (frame generation on the PSSR route, diagnostic) The first 8 distinct shaders that draw a full-screen triangle into a registered
-// video-out buffer, with the target's CB format: which final pass the HUD-less frame can come from (on GTA VI the
+// video-out buffer, with the target's CB format: which final pass the HUD-less frame can come from (on PPSA38500 the
 // profile's own composite hashes match it, FgHudlessShaderMatch: 0x8331313a188faafa in SDR, 0x7012ebb0c0343d64 in
 // HDR). Ends after 8 lines; at most 64 shader addresses looked at.
 void FgPssrDisplayDraw(uint64_t ps, uint64_t target, uint32_t format) {
