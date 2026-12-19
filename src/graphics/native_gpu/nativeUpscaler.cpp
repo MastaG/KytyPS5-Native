@@ -7723,8 +7723,15 @@ bool PassthroughHookDisplay(uint64_t base) {
 	return false;
 }
 bool PassthroughHookPacket(uint64_t packet) {
+	// As TakeBoundary and SkipFsr3Dispatch find them: a snapshot's packet, the invocation's other FSR3 jobs, the TAA
+	// output consumer's packet.
 	std::lock_guard guard(g_mutex);
-	return std::any_of(g_pending.begin(), g_pending.end(), [&](const auto& s) { return s->packet == packet; });
+	if (g_consumer_taa != nullptr && g_consumer_taa->packet == packet) {
+		return true;
+	}
+	return std::any_of(g_pending.begin(), g_pending.end(), [&](const auto& s) {
+		return s->packet == packet || s->job_packets[0] == packet || s->job_packets[1] == packet || s->job_packets[2] == packet;
+	});
 }
 thread_local bool t_fg_display_recorded = false; // FgDisplayRecorded
 bool FgDisplayRecorded() {
