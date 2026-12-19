@@ -4472,6 +4472,94 @@ void TestAutomaticMemoryResidentPackingAndDemotion() {
 	std::printf("[host]    %-48s ok\n", test);
 }
 
+// (superkeka's 6068915c8, TestAutomaticMemoryLowestResidentFit) Thousands of maps and unmaps in any order, with blocks
+// becoming resident or leaving: each map lands on the lowest address where it fits inside one resident block, as a
+// walk over all the free pages finds it. Run with the legacy walk and with the per-block index (KYTY_AMM_FAST_RESERVE=1,
+// MastaG's b70344c49, this tree's form of his free-run cache).
+void TestAutomaticMemoryLowestResidentFitMode(int fast_reserve) {
+	using namespace Libs::LibKernel::Memory;
+	const char*        test   = fast_reserve == 0 ? "AutomaticMemoryLowestResidentFit(legacy)" : "AutomaticMemoryLowestResidentFit(index)";
+	constexpr uint64_t block  = 0x200000;
+	constexpr uint64_t unit   = 0x10000;
+	constexpr uint32_t blocks = 12;
+	constexpr uint32_t per    = block / unit;
+	constexpr uint64_t base   = kExtendedMemoryBase + 0x28000000;
+	const auto         end    = static_cast<int64_t>(KernelGetDirectMemorySize());
+	int64_t            phys   = -1;
+	TestSetAutomaticFastReserve(fast_reserve);
+	CheckOk(test, AllocateDirectMemory(0, end, block * blocks, block, 0, &phys, true), "allocate the pool");
+	const auto      phys_u   = static_cast<uint64_t>(phys);
+	static uint64_t s_first  = 0;
+	static uint64_t s_mask   = 0;
+	s_first                  = phys_u / block;
+	s_mask                   = 0xb5bull; // some blocks in the middle are not resident
+	TestSetAutomaticResidencyHook(block, [](uint64_t idx) {
+		return idx >= s_first && idx - s_first < blocks && ((s_mask >> (idx - s_first)) & 1ull) != 0;
+	});
+	struct Live {
+		uint64_t vaddr, size, offset;
+	};
+	std::vector<bool> used(size_t {blocks} * per, false);
+	std::vector<Live> live;
+	uint64_t          seed = 0x9e3779b97f4a7c15ull;
+	auto              next = [&](uint64_t below) {
+		seed ^= seed << 13u;
+		seed ^= seed >> 7u;
+		seed ^= seed << 17u;
+		return seed % below;
+	};
+	uint64_t placed = 0;
+	for (uint32_t step = 0; step < 6000; step++) {
+		if (step % 500 == 499) {
+			s_mask ^= 1ull << next(blocks); // a block becomes resident, or leaves
+		}
+		const uint64_t units  = next(8) == 0 ? 1 + next(per) : 1 + next(4);
+		int64_t        expect = -1;
+		for (uint32_t b = 0; b < blocks && expect < 0; b++) {
+			uint32_t run = 0;
+			for (uint32_t u = 0; u < per && ((s_mask >> b) & 1ull) != 0 && expect < 0; u++) {
+				run = used[size_t {b} * per + u] ? 0 : run + 1;
+				if (run == units) {
+					expect = static_cast<int64_t>(b * per + u + 1 - units);
+				}
+			}
+		}
+		if (expect >= 0 && next(100) < 60) {
+			const uint64_t vaddr = base + uint64_t {step} * block;
+			CheckOk(test, MapAutomaticMemory(vaddr, units * unit, SceKernelMtypeC, SceKernelProtCpuRw), "map");
+			const uint64_t offset = Query(test, vaddr).offset;
+			Check(test, offset == phys_u + static_cast<uint64_t>(expect) * unit, "a map missed the lowest place in a resident block");
+			for (uint64_t u = 0; u < units; u++) {
+				used[static_cast<size_t>(expect) + u] = true;
+			}
+			live.push_back({vaddr, units * unit, offset});
+			placed++;
+		} else if (!live.empty()) {
+			const size_t at = next(live.size());
+			const Live   l  = live[at];
+			live[at]        = live.back();
+			live.pop_back();
+			CheckOk(test, UnmapAmmMemory(l.vaddr, l.size), "unmap");
+			for (uint64_t u = 0; u < l.size / unit; u++) {
+				used[(l.offset - phys_u) / unit + u] = false;
+			}
+		}
+	}
+	Check(test, placed > 2000, "too few maps to tell");
+	for (const auto& l: live) {
+		CheckOk(test, UnmapAmmMemory(l.vaddr, l.size), "last unmaps");
+	}
+	TestSetAutomaticResidencyHook(0, nullptr);
+	CheckOk(test, KernelCheckedReleaseDirectMemory(phys, block * blocks), "release the pool");
+	TestSetAutomaticFastReserve(-1);
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+void TestAutomaticMemoryLowestResidentFit() {
+	TestAutomaticMemoryLowestResidentFitMode(0);
+	TestAutomaticMemoryLowestResidentFitMode(1);
+}
+
 // KYTY_AMM_FAST_RESERVE: the per-block index must pick exactly what the legacy walk picks, across random
 // reserves, restores, maps, unmaps, releases, residency flips and demotion scans (block sizes 1 MiB and 2 MiB).
 void TestAutomaticFastReserveIndex() {
@@ -6867,6 +6955,7 @@ int main(int argc, char** argv) {
 		RunTest(TestAutomaticMemoryFragmentedMap);
 		RunTest(TestAutomaticMemoryBestFit);
 		RunTest(TestAutomaticMemoryResidentPackingAndDemotion);
+		RunTest(TestAutomaticMemoryLowestResidentFit);
 		RunTest(TestAutomaticFastReserveIndex);
 		RunTest(TestFragmentedMemoryPoolBacking);
 		RunTest(TestMemoryPoolMiddleDecommitAndReuse);
@@ -7041,6 +7130,7 @@ int main(int argc, char** argv) {
 	RunTest(TestAutomaticMemoryFragmentedMap);
 	RunTest(TestAutomaticMemoryBestFit);
 	RunTest(TestAutomaticMemoryResidentPackingAndDemotion);
+	RunTest(TestAutomaticMemoryLowestResidentFit);
 	RunTest(TestAutomaticFastReserveIndex);
 	RunTest(TestMemoryPoolReserveInsideReservation);
 	RunTest(TestMemoryPoolAlignmentContracts);

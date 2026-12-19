@@ -4253,6 +4253,12 @@ void TestSetAutomaticResidencyHook(uint64_t block_size, bool (*is_resident)(uint
 	g_test_automatic_block_resident = is_resident;
 }
 
+void TestSetAutomaticFastReserve(int mode) {
+	std::lock_guard lock(g_memory_operation_mutex);
+	std::lock_guard state(g_memory_state_mutex);
+	g_physical_memory->m_test_fast_reserve = mode;
+}
+
 void TestCollectDemotableAutomaticBlocks(uint64_t now_ms, uint64_t cooldown_ms, size_t keep_spare,
                                          size_t max_demote, std::vector<uint64_t>* out_blocks) {
 	std::lock_guard lock(g_memory_operation_mutex);
