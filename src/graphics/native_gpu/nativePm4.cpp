@@ -1455,6 +1455,44 @@ static bool MecGuestWaitOk(uint32_t control) {
 	return AcbWaitsVerbatim() && GuestWaitControlOk(control);
 }
 
+const char* AcbAsWrittenWhy(std::span<const uint32_t> acb, uint32_t* bad_dw) {
+	for (size_t dw = 0; dw < acb.size();) {
+		*bad_dw          = static_cast<uint32_t>(dw);
+		const uint32_t h = acb[dw];
+		if ((h >> 30u) != 3u) {
+			return "a packet header that is not type 3";
+		}
+		const size_t size = PacketSizeDw(h);
+		if (dw + size > acb.size()) {
+			return "a packet past the buffer's end";
+		}
+		const uint32_t  op = (h >> 8u) & 0xffu;
+		const uint32_t* b  = acb.data() + dw + 1;
+		const size_t    n  = size - 1;
+		if (op == IT_NOP && ((h >> 2u) & 0x3fu) != 0) {
+			return "a marker NOP (header bits 7:2), which Kyty's command processor acts on";
+		}
+		if (op != IT_NOP) {
+			if (!MecPlainOp(op)) {
+				thread_local char why[64];
+				std::snprintf(why, sizeof(why), "an opcode MEC does not run as written: 0x%02x", op);
+				return why;
+			}
+			if (op == IT_RELEASE_MEM && (n < 7 || ((b[1] >> 24u) & 7u) != 0)) {
+				return "a release that raises an interrupt";
+			}
+			if (op == IT_ATOMIC_MEM && (n != 8 || ((b[0] >> 8u) & 0xfu) == 1u)) {
+				return "an ATOMIC_MEM form MEC has not run";
+			}
+			if ((op == IT_WAIT_REG_MEM || op == IT_WAIT_REG_MEM_64) && (n < 1 || !MecGuestWaitOk(b[0]))) {
+				return "a wait in a form not passed on";
+			}
+		}
+		dw += size;
+	}
+	return nullptr;
+}
+
 // A title's COND_EXEC in an ACB goes to MEC (SetCondExec; see the translator's COND_EXEC case).
 // KYTY_NATIVE_GPU_ACB_COND_EXEC=0 refuses it there, as before.
 static bool AcbCondExec() {
@@ -1827,8 +1865,9 @@ bool ValidateNativeIbStrict(std::span<const uint32_t> ib, bool lod_stats, uint32
 		const uint32_t* b = ib.data() + dw + 1;
 		switch ((header >> 8u) & 0xffu) {
 			case IT_NOP:
-				// A title's NOP on the gfx ring (AgcCbNop) is skipped by the CP; its length is checked above.
-				if (header != kFiller && compute) {
+				// A title's NOP on the gfx ring (AgcCbNop) is skipped by the CP; its length is checked above. On a compute ring
+				// fillers and guest IB stand-ins (the submitter cuts the job at those).
+				if (header != kFiller && compute && !(header == kGuestIbNopHeader && dw + 1 < ib.size() && ib[dw + 1] == kGuestIbTag)) {
 					return bad();
 				}
 				break;
@@ -2484,6 +2523,10 @@ int FlattenInto(std::span<const uint32_t> in, std::vector<uint32_t>* out, int de
 	return changed;
 }
 } // namespace
+
+bool WaitForRewindValid(const uint32_t* control) {
+	return WaitRewindValid(control);
+}
 
 void SetFlattenBranchLog(std::FILE* f) {
 	std::lock_guard<std::mutex> lock(g_branch_log_mutex);
@@ -4068,7 +4111,8 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	m_direct_writes.clear();
 	m_direct_waits.clear();
 	m_direct_regs.clear();
-	const bool passthrough = !spans.empty();
+	const bool ring_ib_spans = std::exchange(m_ring_ib_spans, false);
+	const bool passthrough   = !spans.empty();
 	// By packet: each span takes its own packets' writes, and a buffer can hold thousands of both.
 	const auto by_packet = [](const DirectWrite& a, const DirectWrite& b) { return a.va < b.va; };
 	if (!std::is_sorted(dwrites.begin(), dwrites.end(), by_packet)) {
@@ -6205,7 +6249,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
             };
             auto mark = [&](uint32_t off) {
                 if (!shadow_load) {
-                    ok = false;
+                    // A compute buffer as written: the copy keeps what the packets write, as it does for a range in a
+                    // segment, and the next head SETs it.
+                    ok = ok && ring_ib_spans;
                     return;
                 }
                 writer(w, off, RegWriter::Gpu);
@@ -6936,7 +6982,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		while (span_next < spans.size() && spans[span_next].dw == at) {
 			const DirectSpan& sp = spans[span_next++];
 			absorb_at            = at;
-			if (m_compute_ring) {
+			if (m_compute_ring && !ring_ib_spans) {
 				return DirectRefusal::Ring;
 			}
 			if (sp.guest_dw == 0 || sp.wait_first + sp.wait_count > dwaits.size()) {
@@ -6970,8 +7016,13 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				}
 				for (uint64_t done = from; done < to;) {
 					const auto take = static_cast<uint32_t>(std::min<uint64_t>((to - done) / 4u, kGuestIbMaxDw));
-					body.insert(body.end(), {Pkt3(IT_INDIRECT_BUFFER, 3, false), static_cast<uint32_t>(done), static_cast<uint32_t>(done >> 32u),
-					                         take | (1u << 23u) | (3u << 28u)}); // IB_SIZE, VALID, CACHE_POLICY
+					if (m_compute_ring) {
+						// An IB of the queue's own ring (the submitter cuts the job at it), VMID and cache policy the ring's.
+						body.insert(body.end(), {kGuestIbNopHeader, kGuestIbTag, static_cast<uint32_t>(done), static_cast<uint32_t>(done >> 32u), take});
+					} else {
+						body.insert(body.end(), {Pkt3(IT_INDIRECT_BUFFER, 3, false), static_cast<uint32_t>(done), static_cast<uint32_t>(done >> 32u),
+						                         take | (1u << 23u) | (3u << 28u)}); // IB_SIZE, VALID, CACHE_POLICY
+					}
 					done += 4ull * take;
 					stats.passthrough_spans++;
 				}

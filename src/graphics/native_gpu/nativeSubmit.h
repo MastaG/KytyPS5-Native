@@ -466,6 +466,11 @@ public:
 	// the CS ioctl; it only waits for the submission that last used the slot it is about to reuse.
 	void SetAsync(bool async) { m_async = async; }
 	[[nodiscard]] bool Async() const { return m_async; }
+	// Compute jobs may hold guest IB stand-ins (kGuestIbTag): Submit cuts a KFD queue's job at them.
+	void SetGuestIbs(bool on) { m_guest_ibs = on; }
+	// Jobs cut so, and their IBs (guest and own), since the start.
+	[[nodiscard]] uint64_t GuestIbJobs() const { return m_kfd_guest_ib_jobs; }
+	[[nodiscard]] uint64_t GuestIbIbs() const { return m_kfd_guest_ib_ibs; }
 
 	// Streamed DCB (Shadow's stream mode): copies `ib` into a free slot (one whose submission has finished;
 	// none is waited for, since the submission still running may be the one whose CP waits for this very
@@ -865,6 +870,16 @@ public:
 		// the CP does with the one buffer (an INDIRECT_BUFFER packet holds at most 2^20 dwords, so a
 		// long IB could not be one anyway).
 		EnsureKfdQueue(target);
+		// A compute job with stretches of guest memory in it (kGuestIbTag, KYTY_NATIVE_GPU_PASSTHROUGH_ACB): cut there, each
+		// stretch an IB of the queue's ring.
+		if (m_guest_ibs && m_async && target.ip_type == AMDGPU_HW_IP_COMPUTE) {
+			if (KfdQueue* q = Queue(target); q != nullptr) {
+				std::vector<IbRun> runs;
+				if (CutAtGuestIbs(ib, &runs)) {
+					return SubmitKfdRuns(q, ib, runs, timeout_sec, target);
+				}
+			}
+		}
 		// Every gfx job ends with CP register shadowing off (kCpShadowOff), or chains on to a part that does.
 		if (target.ip_type == AMDGPU_HW_IP_GFX && !CpShadowTailOk(ib)) {
 			if (m_tail_refused++ < 4) {
@@ -939,64 +954,8 @@ public:
 			// ioctl waits for every fence of the VM, a CS job waiting on the GPU for this very
 			// submission among them, and under HWS it rebuilds the runlist, which preempts every KFD
 			// queue, and a busy one did not preempt on the BC-250.
-			static const int flush_env = [] {
-				const char* v = std::getenv("KYTY_NATIVE_GPU_KFD_TLB_FLUSH");
-				return v == nullptr || v[0] == '\0' ? -1 : (v[0] == '1' ? 1 : 0);
-			}();
-			const bool flush = flush_env == 1 || (flush_env == -1 && m_kfd_tlb_flush);
-			// The page-table updates the title's mapping calls left (KYTY_NATIVE_GPU_VA_DEFER) land before the queue
-			// runs anything, and before the TLB flush below, which must not run ahead of them.
-			// KYTY_NATIVE_GPU_KFD_FLUSH_ON_MAP: mapping changes made while nothing was queued left their flush to this
-			// submission; while it is under way they flush themselves (KfdBusy).
-			struct Submitting {
-				const bool on;
-				explicit Submitting(bool o): on(o) {
-					if (on) {
-						KfdBusy::submitting.fetch_add(1);
-					}
-				}
-				~Submitting() {
-					if (on) {
-						KfdBusy::submitting.fetch_sub(1);
-					}
-				}
-			} submitting(GemBacking::KfdFlushOnMap());
-			if (submitting.on) {
-				m_gem->PayOwedFlush();
-			}
-			m_gem->WaitVaDeferred(m_va_upto != nullptr ? m_va_upto->load(std::memory_order_acquire) : ~0ull);
-			m_gem->RefreshVaCompletion();
-			// KYTY_NATIVE_GPU_RELEASE_ACKED=1 (from dev c955d5b0): with no new mapping change to flush, buffers retired by
-			// changes an earlier flush acknowledged are freed here. Off by default: with the kyty-lodhw helper flush the
-			// acknowledged flush may have run before the page-table update landed, so a KFD wave could still reach a freed
-			// buffer through a stale TLB entry. Off, retired buffers are freed only after a flush following a newer change.
-			static const bool release_acked = [] {
-				const char* v = std::getenv("KYTY_NATIVE_GPU_RELEASE_ACKED");
-				return v != nullptr && v[0] == '1';
-			}();
-            if (const uint64_t changes = m_gem->VaChanges(); flush && m_kfd_va_changes.Needs(changes)) {
-				const double tf = NowSec();
-				// A flush after a mapping change has invalidated the KFD VMIDs for these changes already.
-				const bool   by_map = submitting.on && m_gem->KfdFlushedChanges() >= changes;
-				const bool   ok     = by_map || (m_kfd_tlb_flush ? m_kfd_tlb_flush() : m_gem->FlushKfdTlb());
-                m_kfd_va_changes.Acknowledge(changes,ok);
-                if (ok) {
-                    m_kfd_flushed_changes = changes;
-                }
-                if (ok && !m_gem->HasDelayedVaCompletion()) {
-                    m_gem->ReleaseRetired(changes);
-                }
-				if (!by_map && (m_kfd_tlb_flushes++ < 8 || !ok)) {
-					std::fprintf(stderr, "NativeSubmitter: KFD TLB flush after GEM_VA changes %s, %.1f ms\n", ok ? "done" : "FAILED",
-					             (NowSec() - tf) * 1e3);
-				}
-			} else if (release_acked && flush && m_gem->HasRetired() && m_kfd_flushed_changes != 0 &&
-			           !m_gem->HasDelayedVaCompletion()) {
-				// (#61) Buffers retired by changes an earlier flush covered, which ReleaseRetired could not free then
-				// (m_lock busy): freed at the next submission even when no new mapping changes came in.
-				// Only with KYTY_NATIVE_GPU_RELEASE_ACKED=1 (release_acked above; etisare's dev), for the stale-TLB reason given there.
-				m_gem->ReleaseRetired(m_kfd_flushed_changes);
-			}
+			KfdSubmitting submitting(GemBacking::KfdFlushOnMap());
+			KfdSyncVaLocked(submitting.on);
 			const double t0 = NowSec();
 			uint64_t     seq = 0;
 			// A part per slot, one IB each, under one sequence (GT7's ACBs while it loads reach past a slot).
@@ -1627,6 +1586,8 @@ private:
 	uint32_t    m_trace_submits = 0; // KYTY_NATIVE_GPU_KFD_TRACE
 	uint32_t    m_tail_refused  = 0; // gfx IBs refused by the CpShadowTailOk check
 	uint32_t    m_kfd_multi_ib  = 0; // KFD submissions of more than one IB, logged
+	bool        m_guest_ibs     = false; // SetGuestIbs
+	uint64_t    m_kfd_guest_ib_jobs = 0, m_kfd_guest_ib_ibs = 0;
 	struct SlotUse {
 		uint64_t   seq   = 0;
 		uint64_t   order = 0; // when it was last submitted
@@ -1959,6 +1920,203 @@ private:
 		}();
 		return on;
 	}
+	// A KFD submission's VA work before its queue runs anything (Submit's KFD path, SubmitKfdRuns).
+	struct KfdSubmitting {
+		const bool on;
+		explicit KfdSubmitting(bool o): on(o) {
+			if (on) {
+				KfdBusy::submitting.fetch_add(1);
+			}
+		}
+		~KfdSubmitting() {
+			if (on) {
+				KfdBusy::submitting.fetch_sub(1);
+			}
+		}
+	};
+	void KfdSyncVaLocked(bool submitting_on) {
+		static const int flush_env = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_KFD_TLB_FLUSH");
+			return v == nullptr || v[0] == '\0' ? -1 : (v[0] == '1' ? 1 : 0);
+		}();
+		const bool flush = flush_env == 1 || (flush_env == -1 && m_kfd_tlb_flush);
+		// The page-table updates the title's mapping calls left (KYTY_NATIVE_GPU_VA_DEFER) land before the queue
+		// runs anything, and before the TLB flush below, which must not run ahead of them.
+		// KYTY_NATIVE_GPU_KFD_FLUSH_ON_MAP: mapping changes made while nothing was queued left their flush to this
+		// submission; while it is under way they flush themselves (KfdBusy).
+		if (submitting_on) {
+			m_gem->PayOwedFlush();
+		}
+		m_gem->WaitVaDeferred(m_va_upto != nullptr ? m_va_upto->load(std::memory_order_acquire) : ~0ull);
+		m_gem->RefreshVaCompletion();
+		// KYTY_NATIVE_GPU_RELEASE_ACKED=1 (from dev c955d5b0): with no new mapping change to flush, buffers retired by
+		// changes an earlier flush acknowledged are freed here. Off by default: with the kyty-lodhw helper flush the
+		// acknowledged flush may have run before the page-table update landed, so a KFD wave could still reach a freed
+		// buffer through a stale TLB entry. Off, retired buffers are freed only after a flush following a newer change.
+		static const bool release_acked = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_RELEASE_ACKED");
+			return v != nullptr && v[0] == '1';
+		}();
+            if (const uint64_t changes = m_gem->VaChanges(); flush && m_kfd_va_changes.Needs(changes)) {
+			const double tf = NowSec();
+			// A flush after a mapping change has invalidated the KFD VMIDs for these changes already.
+			const bool   by_map = submitting_on && m_gem->KfdFlushedChanges() >= changes;
+			const bool   ok     = by_map || (m_kfd_tlb_flush ? m_kfd_tlb_flush() : m_gem->FlushKfdTlb());
+                m_kfd_va_changes.Acknowledge(changes,ok);
+                if (ok) {
+                    m_kfd_flushed_changes = changes;
+                }
+                if (ok && !m_gem->HasDelayedVaCompletion()) {
+                    m_gem->ReleaseRetired(changes);
+                }
+			if (!by_map && (m_kfd_tlb_flushes++ < 8 || !ok)) {
+				std::fprintf(stderr, "NativeSubmitter: KFD TLB flush after GEM_VA changes %s, %.1f ms\n", ok ? "done" : "FAILED",
+				             (NowSec() - tf) * 1e3);
+			}
+		} else if (release_acked && flush && m_gem->HasRetired() && m_kfd_flushed_changes != 0 &&
+		           !m_gem->HasDelayedVaCompletion()) {
+			// (#61) Buffers retired by changes an earlier flush covered, which ReleaseRetired could not free then
+			// (m_lock busy): freed at the next submission even when no new mapping changes came in.
+			// Only with KYTY_NATIVE_GPU_RELEASE_ACKED=1 (release_acked above; etisare's dev), for the stale-TLB reason given there.
+			m_gem->ReleaseRetired(m_kfd_flushed_changes);
+		}
+	}
+
+	// A compute job cut at its guest IB stand-ins (superkeka's, aab8ba46a): dwords [at, at + len) of the job, or `len`
+	// dwords of guest memory at va.
+	struct IbRun {
+		bool     guest = false;
+		size_t   at    = 0;
+		uint32_t len   = 0;
+		uint64_t va    = 0;
+	};
+	// False when the job holds none. Runs of the job's own that hold only filler NOPs are left out.
+	static bool CutAtGuestIbs(std::span<const uint32_t> ib, std::vector<IbRun>* runs) {
+		size_t from = 0;
+		bool   any  = false;
+		auto   own  = [&](size_t to) {
+			for (size_t i = from; i < to; i++) {
+				if (ib[i] != 0xffff1000u) {
+					runs->push_back({false, from, static_cast<uint32_t>(to - from), 0});
+					break;
+				}
+			}
+		};
+		for (size_t dw = 0; dw < ib.size();) {
+			const uint32_t h   = ib[dw];
+			uint64_t       va  = 0;
+			uint32_t       len = 0;
+			if (GuestIbAt(ib, dw, &va, &len)) {
+				own(dw);
+				runs->push_back({true, 0, len, va});
+				any  = true;
+				dw  += kGuestIbNopDw;
+				from = dw;
+				continue;
+			}
+			dw += (h >> 30u) == 3u && (h & 0x3fffff00u) != 0x3fff1000u ? ((h >> 16u) & 0x3fffu) + 2u : 1u;
+		}
+		if (any) {
+			own(ib.size());
+		}
+		return any;
+	}
+	// Submit's KFD path for a job cut at guest IBs (superkeka's SubmitKfdRuns): the job's own runs packed into slots
+	// (each IB 8-dword aligned and padded), the guest's IBs between them, all on the queue's ring in order under one
+	// sequence (several when there are more IBs than one submission holds; the slots wait for the last).
+	Result SubmitKfdRuns(KfdQueue* q, std::span<const uint32_t> ib, const std::vector<IbRun>& runs, double timeout_sec,
+	                     RingTarget target) {
+		Result                                     res;
+		constexpr size_t                           kSlotDw = kSlotSize / 4;
+		std::vector<std::pair<uint64_t, uint32_t>> ibs;
+		std::vector<uint32_t>                      used;
+		std::bitset<kSlots>                        taken;
+		uint32_t                                   slot = kSlots;
+		size_t                                     off  = 0;
+		auto take = [&]() {
+			slot = PickSlot(target, taken);
+			if (m_slot[slot].seq != 0) {
+				if (!WaitSeq(m_slot[slot].seq, 0.0, m_slot[slot].target) && m_before_block) {
+					m_before_block();
+				}
+				slot = WaitAnySlot(slot, taken, timeout_sec);
+				if (slot == kSlots) {
+					return false;
+				}
+				m_slot[slot].seq = 0;
+			}
+			taken.set(slot);
+			used.push_back(slot);
+			off = 0;
+			return true;
+		};
+		for (const IbRun& run: runs) {
+			if (run.guest) {
+				ibs.emplace_back(run.va, run.len);
+				continue;
+			}
+			const std::span<const uint32_t>        own = ib.subspan(run.at, run.len);
+			std::vector<std::pair<size_t, size_t>> pieces;
+			if (own.size() + 8 <= kSlotDw) {
+				pieces.emplace_back(0, own.size());
+			} else {
+				pieces = SplitIbAtPackets(own, kSlotDw - 8);
+			}
+			if (pieces.empty()) {
+				res.err = -E2BIG;
+				return res;
+			}
+			for (const auto& [at, len]: pieces) {
+				const size_t padded = (len + 7u) & ~size_t {7};
+				if (slot == kSlots || off + padded > kSlotDw) {
+					if (used.size() == kSlots || !take()) {
+						res.timed_out = true;
+						return res;
+					}
+				}
+				auto* dst = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(m_ib_cpu) + slot * kSlotSize) + off;
+				std::memcpy(dst, own.data() + at, len * 4);
+				for (size_t i = len; i < padded; i++) {
+					dst[i] = 0xffff1000u;
+				}
+				ibs.emplace_back(m_ib_kfd_va + slot * kSlotSize + off * 4, static_cast<uint32_t>(padded));
+				off += padded;
+			}
+		}
+		__sync_synchronize();
+		KfdSubmitting submitting(GemBacking::KfdFlushOnMap());
+		KfdSyncVaLocked(submitting.on);
+		const double     t0            = NowSec();
+		uint64_t         seq           = 0;
+		constexpr size_t kIbsPerSubmit = 512; // well inside the ring with the ACQUIRE_MEM and the fence
+		for (size_t i = 0; i < ibs.size(); i += kIbsPerSubmit) {
+			const size_t n = std::min(kIbsPerSubmit, ibs.size() - i);
+			if (!q->Submit(std::span<const std::pair<uint64_t, uint32_t>>(ibs.data() + i, n), timeout_sec, &seq)) {
+				res.timed_out = true;
+				return res;
+			}
+		}
+		m_kfd_guest_ib_jobs++;
+		m_kfd_guest_ib_ibs += ibs.size();
+		if (m_kfd_guest_ib_logged++ < 4) {
+			std::fprintf(stderr, "NativeSubmitter: %zu dwords to KFD queue %u as %zu IBs, guest memory among them (sequence %llu)\n",
+			             ib.size(), target.ring, ibs.size(), static_cast<unsigned long long>(seq));
+		}
+		for (const uint32_t s: used) {
+			m_slot[s].seq      = seq;
+			m_slot[s].target   = target;
+			m_slot[s].order    = ++m_slot_order;
+			m_slot[s].stream_n = 0;
+		}
+		res.submitted  = true;
+		res.completed  = true;
+		res.seq        = seq;
+		res.cs_seconds = NowSec() - t0;
+		res.seconds    = res.cs_seconds;
+		return res;
+	}
+	uint32_t m_kfd_guest_ib_logged = 0;
+
 	uint32_t PickSlot(RingTarget target, const std::bitset<kSlots>& taken = {}) {
 		if (PickCursorOn()) {
 			return PickSlotCursor(target, taken);

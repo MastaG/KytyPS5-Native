@@ -911,7 +911,7 @@ enum class DirectRefusal : uint8_t {
 	Uconfig,    // a UCONFIG write in a span, with DirectForms::span_uconfig off
 	Held,       // a span in a held segment, with DirectForms::held_spans off
 	AfterWait,  // (ours) a cut wait another ring releases: its quiet point (superkeka's TrackerPoint Passed) is not ported
-	Ring,       // (ours) spans on a compute ring: superkeka's ring IBs (SetRingIbSpans) are not ported
+	Ring,       // (ours) spans on a compute ring without SetRingIbSpans
 };
 const char* DirectRefusalName(DirectRefusal why);
 // What the spans of a buffer may hold (SetDirectForms).
@@ -1063,6 +1063,30 @@ struct RewindStop {
 	uint32_t        deep_size = 0;
 };
 bool FindRewindStop(std::span<const uint32_t> in, RewindStop* out);
+// Waits until the title sets the REWIND's valid bit (`control`: its state dword), as the CP does; false when it did not
+// within KYTY_NATIVE_GPU_REWIND_WAIT_MS. (superkeka's, aab8ba46a)
+bool WaitForRewindValid(const uint32_t* control);
+
+// A stretch of guest memory a compute queue runs as an IB of its own ring (SetRingIbSpans; superkeka's, aab8ba46a): MEC
+// takes no IB from inside an IB, so the translator leaves this NOP in its place (header, kGuestIbTag, the address's two
+// dwords, the dwords) and the submitter cuts the job there, the stretch an IB between the two halves. A CP that meets
+// the NOP skips it.
+constexpr uint32_t kGuestIbTag       = 0x4249594bu;
+constexpr uint32_t kGuestIbNopDw     = 5;
+constexpr uint32_t kGuestIbNopHeader = (3u << 30u) | ((kGuestIbNopDw - 2u) << 16u) | (0x10u << 8u);
+inline bool GuestIbAt(std::span<const uint32_t> ib, size_t dw, uint64_t* va, uint32_t* len) {
+	if (ib[dw] != kGuestIbNopHeader || dw + kGuestIbNopDw > ib.size() || ib[dw + 1] != kGuestIbTag) {
+		return false;
+	}
+	*va  = static_cast<uint64_t>(ib[dw + 2]) | (static_cast<uint64_t>(ib[dw + 3]) << 32u);
+	*len = ib[dw + 4];
+	return true;
+}
+// Why a compute buffer cannot go to a compute queue as written, packet by packet (nullptr: it can): a packet that is
+// not type 3 or runs past the end, a marker NOP, an opcode MEC does not run as written (KYTY_NATIVE_GPU_ACB_PLAIN), a
+// release that raises an interrupt, an ATOMIC_MEM in a form MEC has not run, a wait in a form the translator would not
+// pass on. `bad_dw`: the packet. (superkeka's, aab8ba46a)
+const char* AcbAsWrittenWhy(std::span<const uint32_t> acb, uint32_t* bad_dw);
 // The calling thread's inlining ends where the top level's chain reaches `at` (RewindStop::deep); nullptr: no stop.
 void SetFlattenStop(const uint32_t* at);
 // A line in `f` for each always-taken AgcCbBranch (COND_INDIRECT_BUFFER) FlattenIndirectBuffers inlines as a call, once
@@ -1505,6 +1529,9 @@ public:
 	// ring: the guest DISPATCH_INDIRECT is kept, and RELEASE_MEM / WAIT_REG_MEM carry the compute
 	// shader bit. Graphics-only packets are refused.
 	void SetComputeRing(bool compute_ring) { m_compute_ring = compute_ring; }
+	// A compute ring whose queue runs IBs from its own ring (a KFD queue): SetDirectSpans works there too, each span a
+	// guest IB stand-in (kGuestIbTag) the submitter makes an IB of the ring. For the next buffer only, as SetDirectSpans.
+	void SetRingIbSpans(bool on) { m_ring_ib_spans = on; }
 	// Shader registers persist across buffers on the same guest compute queue.
 	void SelectComputeQueue(uint32_t queue);
 
@@ -1871,6 +1898,7 @@ private:
 	uint32_t                     m_target_mask = 0xffffffffu;
 	bool                         m_compute_queue  = false;
 	bool                         m_compute_ring   = false;
+	bool                         m_ring_ib_spans  = false; // SetRingIbSpans
 	bool                         m_preamble_from_start = false; // SetPreambleFromStart
 	bool                         m_no_preamble         = false; // SetNoPreamble
 	int                          m_label_ahead         = -1;    // SetLabelAhead

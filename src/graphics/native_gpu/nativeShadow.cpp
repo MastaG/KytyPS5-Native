@@ -1767,6 +1767,212 @@ public:
 		}();
 		return mode;
 	}
+	// KYTY_NATIVE_GPU_PASSTHROUGH_ACB (G69 stage 3; off by default): compute buffers as written on their KFD queues.
+	static bool AcbPassthroughWanted() {
+		static const bool on = EnvOn("KYTY_NATIVE_GPU_PASSTHROUGH_ACB");
+		return on;
+	}
+	// An ACB to its KFD queue as the title wrote it (superkeka's AcbPassthroughLocked, KytyPS5-Native aab8ba46a): the
+	// scan's segments become IBs of the queue's ring between the translator's packets (SetRingIbSpans), which walks no
+	// packet of them; their SH writes go into its copy, their GPU writes give wake points. The plan's cuts (a release with an
+	// interrupt, a wait on a word the CPU writes, a marker NOP, a dispatch a hook acts on) are the translator's stream.
+	// Every segment's packets are ones MEC runs as written (AcbAsWrittenWhy). False, with the reason counted, when it
+	// cannot run so: the buffer goes whole through the translator, as without the switch.
+	// Not ported: his other-ring GPU words (m_gpu_words, the scan's gpu_elsewhere): a wait on another ring's label stays
+	// unproven and the buffer goes whole.
+	bool AcbPassthroughLocked(std::span<const uint32_t> guest, Pm4Translator& tr) {
+#if KYTY_GEM_BACKING_SUPPORTED
+		const auto t0     = std::chrono::steady_clock::now();
+		auto       refuse = [&](const std::string& why) {
+            m_acb_pt.scan_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            m_acb_pt.refused++;
+            std::string key = why.substr(0, why.find(" at 0x"));
+            if (m_acb_pt.why.size() < 32 || m_acb_pt.why.count(key) != 0) {
+                m_acb_pt.why[key]++;
+            }
+            if (m_acb_pt.why_logged < 16) {
+                m_acb_pt.why_logged++;
+                std::fprintf(stderr, "native shadow: ACB passthrough: acb %llu goes whole: %s\n", static_cast<unsigned long long>(m_acbs - 1),
+                             why.c_str());
+            }
+            return false;
+		};
+		if (!m_kfd_queues || !m_acb_rings || m_acb_cu_clamp || m_label_oracle == nullptr || m_gem == nullptr || !m_submitter->Async()) {
+			return refuse("the session runs no ACB as written (KFD queues, compute rings, labels, CU clamp)");
+		}
+		if (GfxSlot(m_acb_slot) || !m_submitter->OnKfdQueue(m_acb_slot - 1)) {
+			return refuse("its ring is not a KFD queue");
+		}
+		if (!m_gem->MapComplete()) {
+			return refuse("guest memory is not all resident (MapComplete)");
+		}
+		if (!m_submitter->HasGds()) {
+			return refuse("no GDS partition");
+		}
+		static const std::bitset<1024> keep_none;
+		static const std::bitset<1024> keep_all = std::bitset<1024>().set();
+		SafeForms::Options opt;
+		opt.ring     = SafeForms::Ring::Acb;
+		opt.plan     = true;
+		opt.acb_plan = true;
+		opt.keep_ctx = &keep_none;
+		opt.keep_sh  = &keep_all;
+		opt.read     = [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); };
+		// What the buffer calls is read in place through the backing's alias, the last view kept (superkeka's GuestViewAt).
+		struct Last {
+			const uint8_t* base = nullptr;
+			uint64_t       lo = 0, hi = 0;
+		} last;
+		opt.view = [this, &last](uint64_t va, uint64_t dwords) -> const uint32_t* {
+			if (last.base == nullptr || va < last.lo || va >= last.hi) {
+				last.base = m_gem->GuestViewRange(va, &last.lo, &last.hi);
+				if (last.base == nullptr) {
+					return nullptr;
+				}
+			}
+			return 4ull * dwords <= last.hi - va ? reinterpret_cast<const uint32_t*>(last.base + (va - last.lo)) : nullptr;
+		};
+		// (ours) A dispatch our upscaler or frame-generation hooks act on is cut, as in a graphics buffer.
+		ScanShadow::HookFn hook = PassthroughHookFn(NativeUpscaler::PassthroughHookMask() &
+		                                            (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookPacket));
+		if (hook) {
+			opt.hook_cut  = &hook;
+			opt.hook_regs = &m_acb_pt_hook_regs;
+		}
+		SafeForms::BufferResult& scan = m_acb_pt_scan;
+		SafeForms::ScanBuffer(reinterpret_cast<uint64_t>(guest.data()), static_cast<uint32_t>(guest.size()), opt, &scan);
+		// A REWIND the title has not set valid: MEC waits there until it does; the plan is made again once it has.
+		for (uint32_t again = 0; again < 64 && scan.plan.refuse == SafeForms::Refuse::None && scan.plan.partial && !scan.plan.items.empty() &&
+		                         scan.plan.items.back().kind == SafeForms::Item::GateRewind;
+		     again++) {
+			if (!WaitForRewindValid(reinterpret_cast<const uint32_t*>(scan.plan.items.back().addr))) {
+				return refuse("a REWIND the title did not set valid");
+			}
+			m_acb_pt.rewind_waits++;
+			last = {}; // the title ran meanwhile
+			SafeForms::ScanBuffer(reinterpret_cast<uint64_t>(guest.data()), static_cast<uint32_t>(guest.size()), opt, &scan);
+		}
+		if (!SafeForms::AcbDirect(scan, 2)) {
+			const char* form = "a form";
+			for (const SafeForms::Finding& f: scan.findings) {
+				switch (f.form) {
+					case SafeForms::kWaitGpuSame:
+					case SafeForms::kWaitGpuOther:
+					case SafeForms::kSdkBarrier:
+					case SafeForms::kWaitCpu:
+					case SafeForms::kWaitGpuUnproven:
+					case SafeForms::kRewind:
+					case SafeForms::kIndirectAcb:
+					case SafeForms::kIntRelease:
+					case SafeForms::kMemSemaphore:
+					case SafeForms::kUconfigMarkerAcb:
+					case SafeForms::kDispatchTunnelAcb:
+					case SafeForms::kDmaPreopAcb: continue;
+					default: break;
+				}
+				if (SafeForms::Info(f.form).strict) {
+					form = SafeForms::Info(f.form).name;
+					break;
+				}
+			}
+			return refuse(std::string("the scan: ") + form);
+		}
+		if (scan.plan.refuse != SafeForms::Refuse::None) {
+			char why[200];
+			std::snprintf(why, sizeof(why), "the plan: %s%s%s at 0x%llx", SafeForms::RefuseName(scan.plan.refuse),
+			              scan.plan.refuse == SafeForms::Refuse::Form ? " " : "",
+			              scan.plan.refuse == SafeForms::Refuse::Form ? SafeForms::RefusedForm(scan.plan).c_str() : "",
+			              static_cast<unsigned long long>(scan.plan.refuse_va));
+			return refuse(why);
+		}
+		PassthroughLayout::Guest g;
+		g.read       = [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); };
+		g.gpu_mapped = [this](uint64_t va) { return m_gem->IsGpuMapped(va); };
+		m_acb_stream.clear();
+		if (const char* bad = m_acb_pt_layout.Lay(scan.plan, 0, g, &m_acb_stream, true); bad != nullptr) {
+			return refuse(bad);
+		}
+		for (const DirectSpan& sp: m_acb_pt_layout.spans) {
+			uint32_t bad_dw = 0;
+			if (const char* why = AcbAsWrittenWhy(std::span<const uint32_t>(reinterpret_cast<const uint32_t*>(sp.va), sp.guest_dw), &bad_dw);
+			    why != nullptr) {
+				char line[160];
+				std::snprintf(line, sizeof(line), "%s at 0x%llx", why, static_cast<unsigned long long>(sp.va + 4ull * bad_dw));
+				return refuse(line);
+			}
+		}
+		// A cut wait another ring releases: the translator has no form for it yet (DirectRefusal::AfterWait).
+		for (const DirectWait& w: m_acb_pt_layout.waits) {
+			if (w.cut && w.after) {
+				return refuse("a cut wait another ring releases");
+			}
+		}
+		if (m_acb_pt_layout.spans.empty()) {
+			return refuse("no segment");
+		}
+		if (m_acb_stream.empty()) {
+			m_acb_stream.insert(m_acb_stream.end(), {0xc0001000u, 0u}); // a NOP for the walk; the spans go before it
+		}
+		std::vector<DirectWrite> writes;
+		writes.reserve(scan.gpu_writes.size());
+		for (const SafeForms::GpuWrite& gw: scan.gpu_writes) {
+			writes.push_back({gw.lo, gw.hi, gw.va, gw.block});
+		}
+		m_acb_pt.waits += m_acb_pt_layout.waits.size();
+		tr.SetRingIbSpans(true);
+		tr.SetDirectSpans(std::move(m_acb_pt_layout.spans), std::move(writes), std::move(m_acb_pt_layout.waits),
+		                  std::move(m_acb_pt_layout.regs));
+		m_acb_pt.scan_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		return true;
+#else
+		(void)guest;
+		(void)tr;
+		return false;
+#endif
+	}
+	// Per 10 s: what the ACB passthrough took and why the rest went whole.
+	void AcbPassthroughWindowLocked() {
+		const double now = NowSecShadow();
+		if (m_acb_pt_start == 0.0) {
+			m_acb_pt_start = now;
+		}
+		if (now - m_acb_pt_start < 10.0) {
+			return;
+		}
+		auto&       w = m_acb_pt;
+		std::string why;
+		for (const auto& [k, n]: w.why) {
+			why += " '" + k + "'=" + std::to_string(n);
+		}
+		std::fprintf(stderr,
+		             "native shadow: ACB passthrough %.1fs: taken=%llu stream_kdw=%.1f span_kdw=%.1f ibs=%llu waits=%llu rewind_waits=%llu "
+		             "scan_ms=%.1f guest_ib_jobs=%llu | whole: refused=%llu translator_refused=%llu%s\n",
+		             now - m_acb_pt_start, static_cast<unsigned long long>(w.taken), static_cast<double>(w.stream_dw) / 1e3,
+		             static_cast<double>(w.span_dw) / 1e3, static_cast<unsigned long long>(w.ibs), static_cast<unsigned long long>(w.waits),
+		             static_cast<unsigned long long>(w.rewind_waits), w.scan_ms,
+		             static_cast<unsigned long long>(m_submitter != nullptr ? m_submitter->GuestIbJobs() : 0),
+		             static_cast<unsigned long long>(w.refused), static_cast<unsigned long long>(w.translator_refused), why.c_str());
+		const uint32_t logged = w.why_logged, rlogged = w.refused_logged;
+		w                     = {};
+		w.why_logged          = logged;
+		w.refused_logged      = rlogged;
+		m_acb_pt_start        = now;
+	}
+	struct AcbPassthroughWindow {
+		uint64_t taken = 0, stream_dw = 0, span_dw = 0, ibs = 0, waits = 0, rewind_waits = 0, refused = 0, translator_refused = 0;
+		double   scan_ms = 0.0;
+		std::map<std::string, uint64_t> why; // bounded: 32 reasons
+		uint32_t why_logged = 0, refused_logged = 0;
+	};
+	AcbPassthroughWindow    m_acb_pt;
+	double                  m_acb_pt_start = 0.0;
+	SafeForms::BufferResult m_acb_pt_scan;
+	SafeForms::HookRegs     m_acb_pt_hook_regs;
+	PassthroughLayout       m_acb_pt_layout;
+	std::vector<uint32_t>   m_acb_stream; // reused buffer to buffer (bounded by the largest plan's cuts)
+	uint32_t                m_acb_slot     = 0; // UseAcbTracker's slot: the ring of the ACB Submit gets next
+	bool                    m_acb_cu_clamp = false; // the ACB translator clamps the CU masks
+
 	// The worker (TranslateChunks): the layout of the guest buffer at `guest` cut at `stop`, when the scan just laid it
 	// out: its stream in `stream`, its spans kept for the next Submit of the gfx translator (PassthroughDrop drops them
 	// if that never comes).
@@ -1888,6 +2094,34 @@ public:
 	std::atomic<uint64_t>    m_pt_gate_checked {0};
 	std::atomic<uint64_t>    m_pt_gate_changed {0};
 	std::atomic<bool>        m_pt_gate_refuse {false};
+	// The predicate for SafeForms::Options::hook_cut from NativeUpscaler::PassthroughHookMask(); empty when no hook acts.
+	static ScanShadow::HookFn PassthroughHookFn(uint32_t mask) {
+		ScanShadow::HookFn hook;
+		if ((mask & (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookDisplay | NativeUpscaler::kPtHookPacket)) != 0) {
+			// Frame generation's display note: the walk cuts the first draw into each display buffer per boundary.
+			auto DisplayBits = [](const SafeForms::HookQuery& q) -> uint32_t { return NativeUpscaler::PassthroughHookDisplayBits(q.cb); };
+			auto DisplayMask = [mask, DisplayBits](const SafeForms::HookQuery& q) -> uint32_t {
+				return (mask & NativeUpscaler::kPtHookDisplay) != 0 ? DisplayBits(q) << SafeForms::kHookDisplayShift : 0u;
+			};
+			hook = [mask, DisplayMask, DisplayBits](const SafeForms::HookQuery& q) -> uint32_t {
+				if ((mask & NativeUpscaler::kPtHookShader) != 0) {
+					if (const uint32_t c = NativeUpscaler::PassthroughHookShader(q.shader); c == NativeUpscaler::kPtShaderCut) {
+						return SafeForms::kHookCut;
+					} else if (c == NativeUpscaler::kPtShaderHl) {
+						// The HUD-less composite: its first draw per boundary and its first into each display buffer.
+						return SafeForms::kHookOnceC | (q.dispatch ? 0u : DisplayMask(q) | (DisplayBits(q) << SafeForms::kHookDisplayHlShift));
+					} else if (c == NativeUpscaler::kPtShaderOnce || c == NativeUpscaler::kPtShaderOnceB) {
+						return (c == NativeUpscaler::kPtShaderOnce ? SafeForms::kHookOnce : SafeForms::kHookOnceB) | (q.dispatch ? 0u : DisplayMask(q));
+					}
+				}
+				if ((mask & NativeUpscaler::kPtHookPacket) != 0 && q.dispatch && NativeUpscaler::PassthroughHookPacket(q.va)) {
+					return SafeForms::kHookCut;
+				}
+				return q.dispatch ? 0u : DisplayMask(q);
+			};
+		}
+		return hook;
+	}
 	void ScanShadowNote(std::span<const uint32_t> buf, bool acb, bool agr) {
 		if (!ScanShadowOn()) {
 			return;
@@ -1921,31 +2155,7 @@ public:
 		// (ours, sk-native-poc) The draws and dispatches the upscaler and frame-generation hooks act on are cut, so the
 		// passthrough's translator sees them (NativeUpscaler::PassthroughHook*). Asked per graphics buffer: a setting
 		// changed in the menu takes effect at the next one.
-		ScanShadow::HookFn hook;
-		if (const uint32_t mask = acb ? 0u : NativeUpscaler::PassthroughHookMask();
-		    (mask & (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookDisplay | NativeUpscaler::kPtHookPacket)) != 0) {
-			// Frame generation's display note: the walk cuts the first draw into each display buffer per boundary.
-			auto DisplayBits = [](const SafeForms::HookQuery& q) -> uint32_t { return NativeUpscaler::PassthroughHookDisplayBits(q.cb); };
-			auto DisplayMask = [mask, DisplayBits](const SafeForms::HookQuery& q) -> uint32_t {
-				return (mask & NativeUpscaler::kPtHookDisplay) != 0 ? DisplayBits(q) << SafeForms::kHookDisplayShift : 0u;
-			};
-			hook = [mask, DisplayMask, DisplayBits](const SafeForms::HookQuery& q) -> uint32_t {
-				if ((mask & NativeUpscaler::kPtHookShader) != 0) {
-					if (const uint32_t c = NativeUpscaler::PassthroughHookShader(q.shader); c == NativeUpscaler::kPtShaderCut) {
-						return SafeForms::kHookCut;
-					} else if (c == NativeUpscaler::kPtShaderHl) {
-						// The HUD-less composite: its first draw per boundary and its first into each display buffer.
-						return SafeForms::kHookOnceC | (q.dispatch ? 0u : DisplayMask(q) | (DisplayBits(q) << SafeForms::kHookDisplayHlShift));
-					} else if (c == NativeUpscaler::kPtShaderOnce || c == NativeUpscaler::kPtShaderOnceB) {
-						return (c == NativeUpscaler::kPtShaderOnce ? SafeForms::kHookOnce : SafeForms::kHookOnceB) | (q.dispatch ? 0u : DisplayMask(q));
-					}
-				}
-				if ((mask & NativeUpscaler::kPtHookPacket) != 0 && q.dispatch && NativeUpscaler::PassthroughHookPacket(q.va)) {
-					return SafeForms::kHookCut;
-				}
-				return q.dispatch ? 0u : DisplayMask(q);
-			};
-		}
+		ScanShadow::HookFn hook = PassthroughHookFn(acb ? 0u : NativeUpscaler::PassthroughHookMask());
 		m_scan_shadow.Scan(buf, acb, agr, [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); },
 		                   acb ? 0u : reinterpret_cast<uint64_t>(t_scan_shadow_stop),
 		                   [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); }, view, hook ? &hook : nullptr);
@@ -2087,12 +2297,19 @@ public:
 		std::string              flat_why;
 		std::vector<SourcePiece> pieces;
 		const bool               direct = m_direct_min_dw != 0 && !acb;
+		// KYTY_NATIVE_GPU_PASSTHROUGH_ACB=1 (G69 stage 3): an ACB its scan lays out goes as the stream of its cuts, its
+		// segments as IBs of its KFD queue's ring (AcbPassthroughLocked). Not on the ACB thread (TranslateAcb).
+		const std::span<const uint32_t> acb_whole = dcb;
+		const bool acb_pt = acb && pre == nullptr && source == nullptr && AcbPassthroughWanted() && AcbPassthroughLocked(dcb, tr);
+		if (acb_pt) {
+			dcb = m_acb_stream;
+		}
 		if (pre != nullptr) {
 			flat     = std::move(pre->flat);
 			flat_why = std::move(pre->flat_why);
 		}
 		const bool not_inlined = pre != nullptr ? !flat_why.empty()
-		                                        : source == nullptr && !FlattenIndirectBuffers(dcb, &flat, &flat_why, direct ? &pieces : nullptr) &&
+		                                        : source == nullptr && !acb_pt && !FlattenIndirectBuffers(dcb, &flat, &flat_why, direct ? &pieces : nullptr) &&
 		                                              !flat_why.empty();
 		if (not_inlined && m_flatten_failed++ < 8) {
 			std::fprintf(stderr, "native shadow: %s %llu not inlined: %s\n", kind, static_cast<unsigned long long>(frame),
@@ -2152,6 +2369,29 @@ public:
 			tr.SetDirectSpans(std::move(m_pt_spans), std::move(m_pt_writes), std::move(m_pt_waits), std::move(m_pt_regs));
 		}
 		Pm4TranslateResult result      = pre != nullptr ? std::move(pre->result) : tr.Translate(dcb);
+		if (acb_pt) {
+			if (result.direct_refused != DirectRefusal::None) {
+				// The translator could not lay the spans out: the buffer goes whole, as without the switch.
+				m_acb_pt.translator_refused++;
+				if (m_acb_pt.refused_logged++ < 8) {
+					std::fprintf(stderr, "native shadow: ACB passthrough: acb %llu: the translator refused the spans: %s at dword %u of the stream\n",
+					             static_cast<unsigned long long>(frame), DirectRefusalName(result.direct_refused), result.direct_refused_dw);
+				}
+				flat.clear();
+				flat_why.clear();
+				(void)FlattenIndirectBuffers(acb_whole, &flat, &flat_why);
+				dcb    = flat.empty() ? acb_whole : std::span<const uint32_t>(flat);
+				result = tr.Translate(dcb);
+			} else if (result.ok) {
+				m_acb_pt.taken++;
+				m_acb_pt.stream_dw += dcb.size();
+				m_acb_pt.span_dw += result.stats.passthrough_dw;
+				m_acb_pt.ibs += result.stats.passthrough_spans;
+			}
+		}
+		if (acb && AcbPassthroughWanted()) {
+			AcbPassthroughWindowLocked();
+		}
 		if (pt) {
 			if (result.direct_refused != DirectRefusal::None) {
 				m_pt_win.refused_n++;
@@ -4524,6 +4764,11 @@ public:
 		if (m_acb_rings) {
 			// MEC packet forms. The gfx translator is unchanged.
 			m_acb_translator.SetComputeRing(true);
+			if (AcbPassthroughWanted()) {
+				m_submitter->SetGuestIbs(true);
+				std::fprintf(stderr, "native shadow: ACB passthrough on (KYTY_NATIVE_GPU_PASSTHROUGH_ACB): compute buffers the scan lays out "
+				                     "run as written, their segments as IBs of their KFD queue's ring\n");
+			}
 		}
 		// KYTY_NATIVE_GPU_FLIP_TRACE=gpu: the trace also takes GPU clocks around every gfx buffer and GPU
 		// wait. A clock read on an idle gfx ring stopped it (probe clock): this hung ASTRO BOT in a light
@@ -4789,6 +5034,7 @@ public:
 		if (m_label_oracle == nullptr || m_submitter == nullptr || slot >= kTrackerSlots) {
 			return;
 		}
+		m_acb_slot = slot;
 		m_acb_translator.SelectComputeQueue(guest_queue);
 		const uint64_t va = m_submitter->ScratchVa() + kTrackerOffset + static_cast<uint64_t>(slot) * kTrackerStride;
 		m_acb_translator.SetNativeLabels(AcbThreadOn() ? m_acb_oracle : m_label_oracle, va);
@@ -6617,6 +6863,7 @@ private:
 			const uint32_t sh   = (1u << n) - 1u;
 			const uint32_t word = sh | (sh << 16u);
 			m_acb_translator.SetComputeCuClamp({word, word, 0u, 0u});
+			m_acb_cu_clamp = true;
 			std::fprintf(stderr, "native shadow: ACBs capped to %u CUs per shader array (KYTY_NATIVE_GPU_ACB_CUS_PER_SH), mask 0x%08x\n",
 			             n, word);
 		} else if (!clamp) {
@@ -6625,6 +6872,7 @@ private:
 		} else {
 			const auto masks = m_submitter->InitCuMasks();
 			m_acb_translator.SetComputeCuClamp(masks);
+			m_acb_cu_clamp = true;
 			std::fprintf(stderr, "native shadow: ACB CU masks clamped to amdgpu's init CUs 0x%08x 0x%08x 0x%08x 0x%08x\n", masks[0],
 			             masks[1], masks[2], masks[3]);
 		}
