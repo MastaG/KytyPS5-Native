@@ -424,6 +424,10 @@ struct Options {
 	// SPI_SHADER_PGM_RSRC3_GS): a graphics buffer's SET_SH_REG / SET_SH_REG_INDEX that covers one is cut, so the
 	// translator's walk rewrites it (Pm4Translator::PatchSh) instead of the CP running it as written. Null: none.
 	const std::bitset<1024>* cut_sh = nullptr;
+	// (ours, G69) A UCONFIG table holding one of libSceAgc's reset defaults (Pm4Translator's UconfigResetDefault) is not
+	// run as written but cut (Item::Table), so the translator expands it into SETs: the CP running such a table as one
+	// packet hung Wolverine (KYTY_NATIVE_GPU_TABLES_RESET_EXPAND, 2026-12-19).
+	bool uc_reset_cut = false;
 	// (ours, sk-native-poc) Plan::regs keeps one write per register in a segment, the last: the copy is set from them at
 	// the segment's end, where that is its state. Off: every write, in order (the CP draw state is always one).
 	bool kept_last = false;

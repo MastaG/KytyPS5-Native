@@ -107,6 +107,12 @@ public:
 		opt.keep_sh       = &FeatureSh();
 		opt.stop_va       = stop_va;
 		opt.cut_sh        = m_cut_sh.any() && !acb ? &m_cut_sh : nullptr;
+		// The translator's Wolverine fix (KYTY_NATIVE_GPU_TABLES_RESET_EXPAND, default on) also for a table in a segment.
+		static const bool reset_expand = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_TABLES_RESET_EXPAND");
+			return v == nullptr || v[0] != '0';
+		}();
+		opt.uc_reset_cut  = reset_expand && !acb;
 		// (superkeka aab8ba46a, PassthroughLocked; KYTY_NATIVE_GPU_PASSTHROUGH_SLOT_PUSHED) The push/pop slot as the
 		// graphics buffer before left it: a pop of a push in the buffer before is then planned, not refused.
 		if (!acb && !agr && SlotPushedOn()) {

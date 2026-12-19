@@ -1470,8 +1470,16 @@ private:
 			if (!PlainPair(op, t[i])) {
 				return false;
 			}
+			if (m_opt.uc_reset_cut && op == kSetUcRegIndirect && UcResetDefault(t[i])) {
+				return false; // (ours) Options::uc_reset_cut
+			}
 		}
 		return true;
+	}
+	// (ours) The registers of libSceAgc's UCONFIG reset defaults, as Pm4Translator's UconfigResetDefault (nativePm4.cpp).
+	static bool UcResetDefault(uint32_t off) {
+		return (off >= 0x35u && off <= 0x3Cu) || (off >= 0x2BBu && off <= 0x2BFu) || (off >= 0x2C4u && off <= 0x2D3u) ||
+		       (off >= 0x2E4u && off <= 0x2EBu) || (off >= 0x41Du && off <= 0x41Fu);
 	}
 	// A table pair's first dword the CP takes as the register it names: no selector in the high bits, not the list's
 	// sentinel nor a NOP offset.
