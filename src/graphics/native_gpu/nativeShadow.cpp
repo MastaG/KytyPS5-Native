@@ -8880,6 +8880,9 @@ private:
 			if (n >= 2 && n <= 16) {
 				const uint32_t cus = static_cast<uint32_t>(n & ~1L);
 				m_translator.SetGeometryCuMask(cus >= 16 ? 0xffffu : (1u << cus) - 1u);
+				// On the native path the title's RSRC3_GS writes are cut out of their segments, so the mask reaches them
+				// too (before: a write inside a segment ran as written and the mask was lost).
+				m_scan_shadow.CutSh(Pm4Translator::kShRsrc3Gs);
 				std::fprintf(stderr, "native shadow: geometry waves on %u CUs per shader array (KYTY_NATIVE_GPU_GS_CUS_PER_SH), CU_EN mask 0x%04x\n",
 				             cus, m_translator.GeometryCuMask());
 			}

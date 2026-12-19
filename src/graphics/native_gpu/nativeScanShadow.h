@@ -106,6 +106,7 @@ public:
 		opt.keep_ctx      = &PassthroughKeepContext();
 		opt.keep_sh       = &FeatureSh();
 		opt.stop_va       = stop_va;
+		opt.cut_sh        = m_cut_sh.any() && !acb ? &m_cut_sh : nullptr;
 		// (superkeka aab8ba46a, PassthroughLocked; KYTY_NATIVE_GPU_PASSTHROUGH_SLOT_PUSHED) The push/pop slot as the
 		// graphics buffer before left it: a pop of a push in the buffer before is then planned, not refused.
 		if (!acb && !agr && SlotPushedOn()) {
@@ -230,6 +231,14 @@ public:
 			return b;
 		}();
 		return on;
+	}
+	// (ours) An SH register whose writes by the title are cut for the translator's rewrite (Options::cut_sh). Set once,
+	// before the first scan.
+	void CutSh(uint32_t reg) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (reg < m_cut_sh.size()) {
+			m_cut_sh.set(reg);
+		}
 	}
 	static bool SlotPushedOn() {
 		static const bool on = NativePathPart("KYTY_NATIVE_GPU_PASSTHROUGH_SLOT_PUSHED");
@@ -966,6 +975,7 @@ private:
 	SafeForms::BufferScan                                     m_parts;
 	uint64_t                                                  m_part_top  = 0; // the graphics buffer whose scan is open in parts
 	uint64_t                                                  m_part_stop = 0;
+	std::bitset<1024>                                         m_cut_sh; // CutSh
 	bool                                                      m_slot_pushed = false; // Plan::slot_pushed of the last graphics buffer
 	bool                                                      m_part_open = false;
 	uint64_t                                                  m_part_end  = 0;

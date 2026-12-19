@@ -420,6 +420,10 @@ struct Options {
 	// (ours, sk-native-poc) Kyty NOPs our features act on become Item::Feature cuts (now: R_PSSR). Off: they stay in
 	// their segment (a plain NOP to the CP), as before.
 	bool kyty_features = false;
+	// (ours, G69) SH registers (offsets from 0x2c00) a fix of ours rewrites in the title's writes (the geometry CU mask on
+	// SPI_SHADER_PGM_RSRC3_GS): a graphics buffer's SET_SH_REG / SET_SH_REG_INDEX that covers one is cut, so the
+	// translator's walk rewrites it (Pm4Translator::PatchSh) instead of the CP running it as written. Null: none.
+	const std::bitset<1024>* cut_sh = nullptr;
 	// (ours, sk-native-poc) Plan::regs keeps one write per register in a segment, the last: the copy is set from them at
 	// the segment's end, where that is its state. Off: every write, in order (the CP draw state is always one).
 	bool kept_last = false;

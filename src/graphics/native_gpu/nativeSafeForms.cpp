@@ -2287,6 +2287,16 @@ private:
 		if (op == kNop && Acb() && ((h >> 2u) & 0x3fu) != 0u) {
 			Stronger(&a, Act::Cut, Item::Packet); // a marker NOP: the passthrough acts on it, MEC never sees it
 		}
+		// (ours) A title's write of an SH register a fix of ours rewrites (Options::cut_sh).
+		if (m_opt.cut_sh != nullptr && !Acb() && (op == kSetShReg || op == kSetShRegIndex) && n >= 2u) {
+			const uint32_t first = b[0] & 0xffffu;
+			for (uint32_t r = first; r < first + (n - 1u) && r < 1024u; r++) {
+				if (m_opt.cut_sh->test(r)) {
+					Stronger(&a, Act::Cut, Item::Packet);
+					break;
+				}
+			}
+		}
 		// (ours) A NOP one of our features acts on: its own cut, on either ring (over a marker NOP's Packet cut).
 		if (op == kNop && m_opt.kyty_features && ((h >> 2u) & 0x3fu) == kKytyNopPssr && a.act <= Act::Cut) {
 			a.act    = Act::Cut;
