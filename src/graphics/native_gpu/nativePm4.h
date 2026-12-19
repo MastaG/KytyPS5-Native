@@ -319,6 +319,7 @@ struct Pm4TranslateStats {
 	uint32_t passthrough_spans        = 0;
 	uint32_t passthrough_dw           = 0;
 	uint32_t passthrough_waits        = 0;
+	uint32_t passthrough_after_waits  = 0; // of them, waits another ring's work releases (with a Passed point)
 	uint32_t passthrough_waits_inline = 0;
 	uint32_t passthrough_writes       = 0;
 	uint32_t passthrough_gates        = 0;
@@ -730,6 +731,10 @@ struct WaitCond {
 	uint64_t seen     = 0;
 	bool     unmet    = false;
 	bool     own      = false;
+	// (superkeka aab8ba46a) A direct span's wait on another ring's GPU work: `point` is the quiet point right after it in
+	// its segment (TrackerPoint::Kind::Passed; -1: none), `passed` that point's number once the segment is on its ring.
+	int32_t  point    = -1;
+	uint64_t passed   = 0;
 
 	[[nodiscard]] bool Met(uint64_t value) const;
 };
@@ -776,6 +781,8 @@ struct TrackerPoint {
 		FlipMark,  // WaitUntilSafeForRendering's padding, whose wait Kyty's CP does from the CPU tail: note which EOP
 		           // flips have released by the time the GPU gets here, for the padding copy whose token is `ctx`
 		           // (SetWaitFlipMarks)
+		Passed,    // (superkeka aab8ba46a) the GPU is past a direct span's wait on another ring's work (WaitCond::point): no
+		           // store, nothing woken
 		UpscalerBoundary, // experimental native upscaler: the inserted pack has run (NativeUpscaler::GpuComplete, `addr` = id)
 		UpscalerOutput,   // KYTY_NATIVE_PSSR=hlx-hdr: the unpack after the gate (the last GPU read of HLX's output) has run
 		                  // (NativeUpscaler::OutputComplete, `addr` = id)

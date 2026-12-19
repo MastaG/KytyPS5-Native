@@ -1,5 +1,6 @@
 #include "common/liveFlags.h"
 #include "graphics/native_gpu/nativePm4.h"
+#include "graphics/native_gpu/nativePathParts.h"
 #include "graphics/native_gpu/nativeScanFeatures.h" // KYTY_NATIVE_GPU_SCAN_SHADOW feature count
 #include "graphics/native_gpu/nativePassCapture.h"
 #include "graphics/native_gpu/nativeShadow.h"
@@ -6167,7 +6168,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		    m_fence_seq != cond.fence_seq) {
 			return false;
 		}
-		const auto wake = [](const TrackerPoint& p) { return p.kind == TrackerPoint::Kind::Wake; };
+		const auto wake = [](const TrackerPoint& p) { return p.kind == TrackerPoint::Kind::Wake || p.kind == TrackerPoint::Kind::Passed; };
 		return std::all_of(segs.back().points.begin() + static_cast<std::ptrdiff_t>(cond.seg_points), segs.back().points.end(), wake) &&
 		       std::all_of(queued_points.begin(), queued_points.end(), wake);
 	};
@@ -6180,7 +6181,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			left |= segs.size() == cond.segs && segs.back().points.size() < cond.seg_points ? 2u : 0u;
 			left |= r.cpu_tail.size() != cond.tail ? 4u : 0u;
 			left |= m_fence_seq != cond.fence_seq ? 8u : 0u;
-			const auto wake = [](const TrackerPoint& p) { return p.kind == TrackerPoint::Kind::Wake; };
+			const auto wake = [](const TrackerPoint& p) { return p.kind == TrackerPoint::Kind::Wake || p.kind == TrackerPoint::Kind::Passed; };
 			if (segs.size() == cond.segs && segs.back().points.size() >= cond.seg_points &&
 			    (!std::all_of(segs.back().points.begin() + static_cast<std::ptrdiff_t>(cond.seg_points), segs.back().points.end(), wake) ||
 			     !std::all_of(queued_points.begin(), queued_points.end(), wake))) {
@@ -7076,7 +7077,10 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					stats.passthrough_waits_inline++;
 					continue;
 				}
-				if (dwt.after) {
+				// KYTY_NATIVE_GPU_PASSTHROUGH_AFTER_WAIT (superkeka aab8ba46a): off, a wait another ring releases refuses the
+				// buffer, as before the port.
+				static const bool after_on = NativePathPart("KYTY_NATIVE_GPU_PASSTHROUGH_AFTER_WAIT");
+				if (dwt.after && !after_on) {
 					return DirectRefusal::AfterWait;
 				}
 				call(from, dwt.va);
@@ -7095,6 +7099,17 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				guard_after_wait(!dwt.w.pfp);
 				if (wait_wrap) {
 					wait_on(!dwt.w.pfp && !gfx_guards);
+				}
+				if (dwt.after) {
+					// (superkeka aab8ba46a) Another ring's work releases it: a quiet point right after it tells the CPU the
+					// GPU is past it (the after-the-fact check, and the stop's release).
+					TrackerPoint passed;
+					passed.kind = TrackerPoint::Kind::Passed;
+					passed.addr = dwt.w.addr;
+					tracker_point(std::move(passed));
+					flush_points();
+					segs.back().gpu_waits.back().point = static_cast<int32_t>(segs.back().points.size() - 1u);
+					stats.passthrough_after_waits++;
 				}
 				stats.passthrough_waits++;
 				from = dwt.va + 4ull * dwt.dw;

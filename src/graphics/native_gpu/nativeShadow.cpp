@@ -2012,6 +2012,67 @@ public:
 	// `later`: a part after a buffer's first (PassthroughParts). The parts before it run already, so "the buffer goes
 	// whole" is no longer an answer: a part with no span (only packets of the stream) is taken as it is.
 	const char* PassthroughTakeWhy() const { return m_pt_take_why; }
+	// KYTY_NATIVE_GPU_PASSTHROUGH_AFTER_WAIT (superkeka aab8ba46a): a graphics buffer's cut wait that another ring's GPU
+	// work releases runs as written, with a quiet point after it (TrackerPoint::Kind::Passed). Off: such a buffer goes to
+	// the translator whole (a later part: dropped). Compute buffers with such a wait are still refused.
+	static bool AfterWaitOn() {
+		static const bool on = NativePathPart("KYTY_NATIVE_GPU_PASSTHROUGH_AFTER_WAIT");
+		return on;
+	}
+	// A direct span's wait on another ring's GPU work, just given to `slot`'s ring with its quiet point (WaitCond::passed).
+	void NoteAfterWait(uint32_t slot, const WaitCond& w) {
+		std::lock_guard<std::mutex> lock(m_after_mutex);
+		if (m_after_waits.size() < 4096) {
+			m_after_waits.push_back(AfterWait {slot, w, 0});
+		}
+	}
+	// The after-the-fact check, on each wake of the tracker: a wait whose quiet point the GPU has not passed while its word
+	// already meets it is read again at the next wake; met at two wakes in a row, the GPU may poll a GL2 line that missed
+	// the write, and a job of Kyty's on an amdgpu compute ring writes GL2 back and drops it. (His job runs in a VM of its
+	// own, CreateFlushVm; ours in the title's, from the stop's scratch dwords: not ported, gaps.md G69.)
+	void AfterWaitCheck() {
+#if KYTY_GEM_BACKING_SUPPORTED
+		if (m_stopping.load(std::memory_order_acquire) || m_gem == nullptr || m_submitter == nullptr) {
+			return;
+		}
+		bool flush = false;
+		{
+			std::lock_guard<std::mutex> lock(m_after_mutex);
+			if (m_after_waits.empty()) {
+				return;
+			}
+			std::erase_if(m_after_waits, [this](const AfterWait& a) { return Reached(a.w.passed, a.slot); });
+			for (AfterWait& a: m_after_waits) {
+				uint64_t cur = 0;
+				if (m_gem->ReadGuest(a.w.addr, &cur, a.w.wide ? 8 : 4) == 0 || !a.w.Met(cur)) {
+					a.met = 0;
+					continue;
+				}
+				if (++a.met >= 2) {
+					m_after_checks.fetch_add(1, std::memory_order_relaxed);
+					a.met = 0;
+					flush = true;
+				}
+			}
+		}
+		if (flush && m_submitter->InvalidateGl2(kStopFlushOffset)) {
+			const uint64_t n = m_after_flushes.fetch_add(1, std::memory_order_relaxed);
+			if (n < 8) {
+				std::fprintf(stderr, "native shadow: a wait on another ring's work was met in memory but not passed: GL2 dropped (%llu)\n",
+				             static_cast<unsigned long long>(n + 1));
+			}
+		}
+#endif
+	}
+	struct AfterWait {
+		uint32_t slot = 0;
+		WaitCond w;
+		uint32_t met = 0; // wakes in a row its word met it
+	};
+	std::mutex             m_after_mutex;
+	std::vector<AfterWait> m_after_waits;
+	std::atomic<uint64_t>  m_after_checks {0};  // met waits the GPU was not past on a wake
+	std::atomic<uint64_t>  m_after_flushes {0}; // and GL2 flushes asked for
 	const char* m_pt_take_why = "";
 	bool PassthroughTake(std::span<const uint32_t> guest, const uint32_t* stop, std::vector<uint32_t>* stream,
 	                     std::vector<SourcePiece>* sources, bool later = false) {
@@ -2036,7 +2097,7 @@ public:
 		m_pt_take_why = "a cut wait another ring releases";
 		// A cut wait another ring releases: the translator has no form for it yet (DirectRefusal::AfterWait); whole.
 		for (const DirectWait& w: m_pt_waits) {
-			if (w.cut && w.after) {
+			if (w.cut && w.after && !AfterWaitOn()) {
 				m_pt_win.after_waits++;
 				return false;
 			}
@@ -6401,7 +6462,7 @@ public:
 				}
 				for (const WaitCond& w: e.waits) {
 					uint64_t cur = 0;
-					if (!read_word(w, &cur) || w.Met(cur)) {
+					if ((w.passed != 0 && Reached(w.passed, e.slot)) || !read_word(w, &cur) || w.Met(cur)) {
 						continue;
 					}
 					if (shown++ < 32) {
@@ -6477,7 +6538,7 @@ public:
 				}
 				for (const WaitCond& w: e.waits) {
 					uint64_t cur = 0;
-					if (!read_word(w, &cur) || w.Met(cur)) {
+					if ((w.passed != 0 && Reached(w.passed, e.slot)) || !read_word(w, &cur) || w.Met(cur)) {
 						continue;
 					}
 					const uint64_t v = SatisfyingValue(w, cur);
@@ -12456,6 +12517,7 @@ private:
 		const uint32_t     slot = SlotOf(queue);
 		const uint64_t     slot_prev = m_slot_seq[slot]; // the ring's point before this piece (KYTY_NATIVE_GPU_AUDIT)
 		std::vector<Entry> entries;
+		std::vector<uint64_t> point_seq(p.seg.points.size(), 0); // for WaitCond::point
 		uint32_t           packet  = ~0u;
 		const bool         relayed = Shadow::Instance().IrqEvent() != 0 && Shadow::Instance().IrqRelayed(slot);
 		m_relay.clear();
@@ -12482,6 +12544,7 @@ private:
 				}
 			}
 			const bool last = &point == &p.seg.points.back();
+			point_seq[static_cast<size_t>(&point - p.seg.points.data())] = m_seq;
 			entries.push_back(Entry {m_seq, queue, slot, std::move(point), last ? p.done : nullptr});
 		}
 		if (p.ib.empty()) {
@@ -12572,6 +12635,12 @@ private:
 					waits.push_back(p.seg.wait);
 				}
 				waits.insert(waits.end(), p.seg.gpu_waits.begin(), p.seg.gpu_waits.end());
+				for (WaitCond& w: waits) {
+					if (w.point >= 0 && static_cast<size_t>(w.point) < point_seq.size()) {
+						w.passed = point_seq[static_cast<size_t>(w.point)];
+						Shadow::Instance().NoteAfterWait(slot, w);
+					}
+				}
 				if (Shadow::StopWritersOn() && (!waits.empty() || !p.seg.writes.empty())) {
 					Shadow::Instance().NoteExitWrites(slot, queue, m_slot_seq[slot], p.seg.writes, waits);
 				}
@@ -12651,6 +12720,7 @@ private:
 				m_cv.notify_one();
 				continue;
 			}
+			Shadow::Instance().AfterWaitCheck();
 			const double now = NowSecShadow();
 			stuck_since      = stuck_since == 0.0 ? now : stuck_since;
 			if (now - stuck_since > m_timeout) {
@@ -12805,6 +12875,7 @@ private:
 				break;
 			}
 			case TrackerPoint::Kind::Wake: WakeAddress(p.addr); break;
+			case TrackerPoint::Kind::Passed: break; // read by Reached (WaitCond::passed)
 			case TrackerPoint::Kind::FlipMark:
 				// The GPU has reached a WaitUntilSafeForRendering: the EOP flips released so far are the ones its wait
 				// sees (Finish puts this into the padding's copy in the CPU tail).
