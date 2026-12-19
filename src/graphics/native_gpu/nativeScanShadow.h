@@ -106,6 +106,11 @@ public:
 		opt.keep_ctx      = &PassthroughKeepContext();
 		opt.keep_sh       = &FeatureSh();
 		opt.stop_va       = stop_va;
+		// (superkeka aab8ba46a, PassthroughLocked; KYTY_NATIVE_GPU_PASSTHROUGH_SLOT_PUSHED) The push/pop slot as the
+		// graphics buffer before left it: a pop of a push in the buffer before is then planned, not refused.
+		if (!acb && !agr && SlotPushedOn()) {
+			opt.slot_pushed = m_slot_pushed;
+		}
 		// The copy's writes, the last only (user, "dedupe them"); KYTY_NATIVE_GPU_KEPT_ALL=1: every write, as before.
 		opt.kept_last           = !KeptAll();
 		m_layout.last_at_point  = !KeptAll();
@@ -226,6 +231,10 @@ public:
 		}();
 		return on;
 	}
+	static bool SlotPushedOn() {
+		static const bool on = NativePathPart("KYTY_NATIVE_GPU_PASSTHROUGH_SLOT_PUSHED");
+		return on;
+	}
 	// Whether the buffer Scan or Next planned last goes on in another part.
 	bool PartOpen() {
 		std::lock_guard<std::mutex> lock(m_mutex);
@@ -246,6 +255,9 @@ private:
 		RingStats&             s    = m_win[ring];
 		const SafeForms::Plan& p    = m_res.plan;
 
+		if (!acb && !agr && !m_part_open) {
+			m_slot_pushed = m_res.plan.slot_pushed;
+		}
 		if (m_cur_track && !acb) {
 			m_pend_writes.insert(m_pend_writes.end(), m_res.gpu_writes.begin(), m_res.gpu_writes.end());
 			if (!m_part_open) {
@@ -954,6 +966,7 @@ private:
 	SafeForms::BufferScan                                     m_parts;
 	uint64_t                                                  m_part_top  = 0; // the graphics buffer whose scan is open in parts
 	uint64_t                                                  m_part_stop = 0;
+	bool                                                      m_slot_pushed = false; // Plan::slot_pushed of the last graphics buffer
 	bool                                                      m_part_open = false;
 	uint64_t                                                  m_part_end  = 0;
 	HookFn                                                    m_part_hook;
