@@ -4826,6 +4826,18 @@ void SetProgramMemoryProtection(uint64_t vaddr, uint64_t size, VirtualMemory::Mo
 #endif
 }
 
+uint32_t MakeRuntimeMemoryGpuResident(uint64_t vaddr, uint64_t size) {
+#if KYTY_GEM_BACKING_SUPPORTED
+	if (auto* gem = GetGemBacking(); gem != nullptr && vaddr != 0 && size != 0) {
+		return gem->PromoteGuestRange(vaddr, size);
+	}
+#else
+	(void)vaddr;
+	(void)size;
+#endif
+	return 0;
+}
+
 uint64_t AllocateRuntimeMemory(uint64_t search_addr, uint64_t size, VirtualMemory::Mode mode,
                                const char* name, bool fixed) {
 	return AllocateGuestRuntimeMemory(search_addr, size, mode, name, VirtualRangeType::Runtime,

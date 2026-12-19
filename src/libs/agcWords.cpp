@@ -1679,6 +1679,21 @@ static AgcStateSlot* agc_current_slot() {
 
 static void* agc_state_alloc(uint64_t bytes, const char* name) {
 	const uint64_t addr = LibKernel::Memory::AllocateRuntimeMemory(0, bytes, Common::VirtualMemory::Mode::ReadWrite, name);
+	// (ours) The GPU reads and writes these (the reset tables through LOAD_*_REG_INDEX, the ACB blob and the suspend
+	// point as command buffers, the push/pop flags through COND_EXEC and WRITE_DATA), and no guest mapping call made
+	// them resident: the CP loaded the shared dummy buffer instead of the UCONFIG reset table, which hung Wolverine
+	// (ISSUES.md, 2026-12-20). KYTY_AGC_WORDS_STATE_RESIDENT=0 leaves it out (the control).
+	static const bool resident = [] {
+		const char* v = std::getenv("KYTY_AGC_WORDS_STATE_RESIDENT");
+		return v == nullptr || v[0] != '0';
+	}();
+	if (addr != 0 && resident) {
+		const uint32_t blocks = LibKernel::Memory::MakeRuntimeMemoryGpuResident(addr, bytes);
+		if (static std::atomic<uint32_t> told {0}; told.fetch_add(1, std::memory_order_relaxed) < 8) {
+			std::fprintf(stderr, "agc words: %s at 0x%llx (%llu bytes) made resident for the GPU: %u block(s) new\n", name,
+			             static_cast<unsigned long long>(addr), static_cast<unsigned long long>(bytes), blocks);
+		}
+	}
 	return reinterpret_cast<void*>(addr);
 }
 
