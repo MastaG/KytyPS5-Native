@@ -221,6 +221,8 @@ public:
 	}
 
 	[[nodiscard]] uint64_t ScratchVa() const { return m_ib_va + kIbSize - kScratchSize; }
+	[[nodiscard]] static constexpr uint64_t IbSizeForDump() { return kIbSize; }
+	[[nodiscard]] static constexpr uint64_t ScratchSizeForDump() { return kScratchSize; }
 	// The display copy's code and descriptors (Pm4Translator::SetDisplayCopies): the 4 KiB right below the scratch
 	// area, in what S leaves of the gap. Like the rest of the IB buffer it is CPU-mapped, executable for the GPU and
 	// in every CS's BO list.

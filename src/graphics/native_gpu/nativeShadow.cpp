@@ -5388,6 +5388,43 @@ public:
 			std::fprintf(stderr, "  %.4f %c n=%u 0x%llx 0x%llx\n", e.t, e.what, e.n, static_cast<unsigned long long>(e.a),
 			             static_cast<unsigned long long>(e.b));
 		}
+		// Where the chain stood (G69 parts hang, 2026-12-19): the trampolines from the chunk the CP entered on, and the
+		// head and tail of the chunks published through them (if a later chunk took the same slot, it shows that one).
+		const uint32_t done_n = *reinterpret_cast<const volatile uint32_t*>(sc + kStreamDoneOffset);
+		// The dry word: the last chunk whose tail the CP reached (it writes n just before waiting for chunk n).
+		std::fprintf(stderr, "  dry word %u (the CP reached the wait for that chunk), last head seq %llu, tracker %llu\n",
+		             *reinterpret_cast<const volatile uint32_t*>(sc + kStreamDryOffset), static_cast<unsigned long long>(m_stream_head_seq),
+		             static_cast<unsigned long long>(TrackerValue(0)));
+		const uint64_t sva    = m_submitter->ScratchVa();
+		auto           cpu_at = [&](uint64_t va, size_t dw) -> const volatile uint32_t* {
+            const uint64_t lo = sva + NativeSubmitter::ScratchSizeForDump() - NativeSubmitter::IbSizeForDump();
+            if (va < lo || va + dw * 4 > sva) {
+                return nullptr;
+            }
+            return reinterpret_cast<const volatile uint32_t*>(sc - (sva - va));
+		};
+		for (uint32_t k = done_n; k != done_n + 4u && static_cast<int32_t>(k - (m_stream_pending.load() + 1u)) <= 0; k++) {
+			const auto* tr = reinterpret_cast<const volatile uint32_t*>(sc + StreamTrampOffset(k));
+			std::fprintf(stderr, "  trampoline %u: %08x %08x %08x %08x %08x %08x %08x %08x\n", k, tr[0], tr[1], tr[2], tr[3], tr[4], tr[5], tr[6],
+			             tr[7]);
+			for (size_t j = n; j-- > 0;) {
+				const StreamEvent& e = m_stream_journal[(m_stream_journal_at - n + j) % m_stream_journal.size()];
+				if (e.what != 'P' || e.n != k || e.a == 0) {
+					continue;
+				}
+				const size_t len = static_cast<size_t>(e.b);
+				if (const auto* c = cpu_at(e.a, len); c != nullptr && len >= 8) {
+					std::fprintf(stderr, "   chunk %u head: %08x %08x %08x %08x %08x %08x %08x %08x\n", k, c[0], c[1], c[2], c[3], c[4], c[5],
+					             c[6], c[7]);
+					std::fprintf(stderr, "   chunk %u tail:", k);
+					for (size_t i = len >= 20 ? len - 20 : 0; i < len; i++) {
+						std::fprintf(stderr, " %08x", c[i]);
+					}
+					std::fprintf(stderr, "\n");
+				}
+				break;
+			}
+		}
 	}
 	void StreamBegin() {
 		std::lock_guard<std::mutex> lock(m_mutex);
