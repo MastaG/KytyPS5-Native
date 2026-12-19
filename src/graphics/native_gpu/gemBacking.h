@@ -1671,6 +1671,7 @@ private:
 				bytes += w.gpu_ops[k].size;
 			}
 			m_va_point                                     = point;
+			m_va_point_pub.store(point, std::memory_order_release);
 			m_va_recent[m_va_point % m_va_recent.size()] = {m_va_point, AMDGPU_VA_OP_REPLACE, 1u, bytes};
 		}
 		if (r != 0) {
@@ -3927,6 +3928,56 @@ public:
 	// rule: a mapping is there for GPU work submitted after the call returned; `upto` is the latest deferred point when
 	// those buffers were submitted). Most have landed long before. False on a timeout (50 ms: the update waits for
 	// CS jobs, one of which may wait for this very submission).
+	// (superkeka's 6068915c8, AMM waits at events) The timeline point of the latest page-table update the kernel took,
+	// without the backing lock; 0 without the timeline.
+	[[nodiscard]] uint64_t VaIssuedPoint() const { return m_va_syncobj != 0 ? m_va_point_pub.load(std::memory_order_acquire) : 0; }
+	// Whether a wait (or a flush after a mapping change) has seen the updates up to `point` in the page tables.
+	[[nodiscard]] bool VaLanded(uint64_t point) const {
+		return point == 0 || m_va_syncobj == 0 || point <= m_va_landed.load(std::memory_order_acquire);
+	}
+	// The updates up to `point` are in the page tables when this returns true: at once when a wait saw them already
+	// (VaLanded), else after a query or a wait of up to 50 ms on the timeline. Never takes the backing lock. For the
+	// points where the title can see what an AMM map made (KYTY_AMM_WAIT_AT_EVENTS, libAmpr). False on a timeout.
+	bool WaitVaLanded(uint64_t point) const {
+		if (VaLanded(point)) {
+			return true;
+		}
+		const uint32_t handle    = m_va_syncobj;
+		uint64_t       now_point = 0;
+		struct drm_syncobj_timeline_array q {};
+		q.handles       = reinterpret_cast<uintptr_t>(&handle);
+		q.points        = reinterpret_cast<uintptr_t>(&now_point);
+		q.count_handles = 1;
+		if (Ioctl(DRM_IOCTL_SYNCOBJ_QUERY, &q) == 0 && now_point >= point) {
+			NoteVaLanded(now_point);
+			return true;
+		}
+		struct timespec now {};
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		const int64_t start = static_cast<int64_t>(now.tv_sec) * 1000000000 + now.tv_nsec;
+		struct drm_syncobj_timeline_wait w {};
+		w.handles       = reinterpret_cast<uintptr_t>(&handle);
+		w.points        = reinterpret_cast<uintptr_t>(&point);
+		w.timeout_nsec  = start + 50000000;
+		w.count_handles = 1;
+		w.flags         = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL | DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT;
+		const int r     = Ioctl(DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, &w);
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		const int64_t ns = static_cast<int64_t>(now.tv_sec) * 1000000000 + now.tv_nsec - start;
+		m_va_event_wait_ns.fetch_add(static_cast<uint64_t>(ns > 0 ? ns : 0), std::memory_order_relaxed);
+		m_va_event_wait_n.fetch_add(1, std::memory_order_relaxed);
+		if (r != 0) {
+			if (m_va_event_timeouts.fetch_add(1, std::memory_order_relaxed) < 8) {
+				std::fprintf(stderr, "GemBacking: an AMM event's wait for page-table update %llu timed out after %.1f ms (%d)\n",
+				             static_cast<unsigned long long>(point), static_cast<double>(ns) / 1e6, r);
+			}
+			ReportVaStats();
+			return false;
+		}
+		NoteVaLanded(point);
+		ReportVaStats();
+		return true;
+	}
 	bool WaitVaDeferred(uint64_t upto = ~0ull) const {
 		const uint64_t point = std::min(m_va_deferred.load(std::memory_order_acquire), upto);
 		if (point == 0 || m_va_syncobj == 0 || m_va_landed.load(std::memory_order_acquire) >= point) {
@@ -3995,6 +4046,11 @@ public:
 		             static_cast<double>(max_us) / 1e3, static_cast<unsigned long long>(deferred), static_cast<unsigned long long>(kn),
 		             static_cast<double>(kns) / 1e6, static_cast<unsigned long long>(kslow),
 		             static_cast<unsigned long long>(m_va_kfd_timeouts.load()));
+		if (const uint64_t en = m_va_event_wait_n.exchange(0); en != 0) {
+			std::fprintf(stderr, "GemBacking: AMM events waited for page-table updates %llu times in %.1f s (%.1f ms, %llu timeouts so far)\n",
+			             static_cast<unsigned long long>(en), secs, static_cast<double>(m_va_event_wait_ns.exchange(0)) / 1e6,
+			             static_cast<unsigned long long>(m_va_event_timeouts.load()));
+		}
 		if (PresplitExactWanted()) {
 			std::fprintf(stderr, "GemBacking: PRT pre-splits in %.1f s: %llu done, %llu skipped (whole PRT pieces at this replacement); %llu, %llu so far\n",
 			             secs, static_cast<unsigned long long>(m_presplit_win_done.exchange(0)),
@@ -4256,6 +4312,7 @@ private:
         }
         if(r==0 && v.vm_timeline_point) {
             m_va_point=v.vm_timeline_point;
+            m_va_point_pub.store(m_va_point, std::memory_order_release);
             m_va_recent[m_va_point % m_va_recent.size()] = {m_va_point, op, handle == m_dummy.handle ? 2u : handle != 0 ? 1u : 0u, size};
         }
         if (r != 0) {
@@ -6013,6 +6070,9 @@ private:
     mutable uint64_t m_va_point=0; // latest accepted VaOp, under backing lock
     mutable uint64_t m_va_next_point=0; // unique request sequence (including failures)
 	mutable std::atomic<uint64_t> m_va_issued {0}; // VaIssued: m_va_point for readers without the backing lock
+	mutable std::atomic<uint64_t> m_va_point_pub {0}; // m_va_point as stored, for readers without the backing lock
+	// WaitVaLanded (KYTY_AMM_WAIT_AT_EVENTS): waits that needed the timeline, their time, and the ones that timed out.
+	mutable std::atomic<uint64_t> m_va_event_wait_n {0}, m_va_event_wait_ns {0}, m_va_event_timeouts {0};
 	// (bc250) Live VM flush (LiveVmFlush): -1 the kernel has none, 0 not tried, 1 it answered; and its statistics.
 	mutable std::atomic<int>      m_live_flush {0};
 	mutable std::atomic<uint64_t> m_lf_calls {0}, m_lf_waited {0}, m_lf_credited {0}, m_lf_timeouts {0}, m_lf_failed {0};

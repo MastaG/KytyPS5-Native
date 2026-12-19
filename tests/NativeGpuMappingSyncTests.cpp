@@ -262,21 +262,74 @@ static void PendingIndexCases() {
   ::munmap(reservation, 0x8000);
 }
 
-int main() {
-  // KYTY_GEM_PENDING_INDEX cases first, in a child (no threads exist yet).
+// (superkeka's 6068915c8, AMM waits at events) With KYTY_NATIVE_GPU_VA_DEFER
+// (its default) a bind returns without waiting; VaIssuedPoint() gives the
+// point its update reaches, and WaitVaLanded() waits for it once, without the
+// backing lock: a landed point needs no ioctl. In a child: the parent turns
+// VA_DEFER off, and the switch is read once per process.
+static void WaitAtEventsCases() {
+  using Libs::Graphics::NativeGpu::GemBackingMappingTest;
+  auto g = GemBackingMappingTest::Make();
+  void *reservation = ::mmap(nullptr, 0x8000, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  Check(reservation != MAP_FAILED, "events: reserve host views");
+  const auto base = reinterpret_cast<uint64_t>(reservation);
+  Check(g->VaIssuedPoint() == 0 && g->VaLanded(0), "events: nothing issued yet");
+  fence_calls = 0;
+  Check(g->MapView(base, 0x2000, 0, PROT_READ | PROT_WRITE) &&
+            g->BindView(base, 0x2000, 0) &&
+            g->MapView(base + 0x2000, 0x2000, 0x2000, PROT_READ | PROT_WRITE) &&
+            g->BindView(base + 0x2000, 0x2000, 0x2000),
+        "events: two binds");
+  const uint64_t point = g->VaIssuedPoint();
+  Check(point != 0 && point == GemBackingMappingTest::VaPoint(*g) &&
+            fence_calls == 0 && !g->VaLanded(point),
+        "events: the binds left their updates (VA_DEFER), not landed yet");
+  Check(g->IsGpuWritable(base) && g->IsGpuWritable(base + 0x2000),
+        "events: published as bound");
+  Check(g->WaitVaLanded(point - 1) && fence_calls == 1 && g->VaLanded(point - 1) &&
+            !g->VaLanded(point),
+        "events: a wait for an earlier point");
+  Check(g->WaitVaLanded(point) && fence_calls == 2 && g->VaLanded(point),
+        "events: one wait lands them");
+  Check(g->WaitVaLanded(point) && g->WaitVaLanded(point - 1) && fence_calls == 2,
+        "events: a landed point needs no ioctl");
+  g.reset();
+  ::munmap(reservation, 0x8000);
+}
+
+static void RunInChild(void (*cases)(), const char *const *env, const char *name) {
+  std::fflush(stdout);
+  std::fflush(stderr);
   if (const pid_t child = ::fork(); child == 0) {
-    ::setenv("KYTY_NATIVE_GPU_VA_DEFER", "0", 1);
-    ::setenv("KYTY_AMM_VA_BATCH", "1", 1);
-    ::setenv("KYTY_GEM_PENDING_INDEX", "1", 1);
-    PendingIndexCases();
-    std::puts("NativeGpuMappingSyncTests: KYTY_GEM_PENDING_INDEX=1 cases passed");
+    for (const char *const *e = env; *e != nullptr; e += 2) {
+      ::setenv(e[0], e[1], 1);
+    }
+    cases();
+    std::printf("NativeGpuMappingSyncTests: %s cases passed\n", name);
     std::fflush(stdout);
     ::_exit(0);
   } else {
     int status = 0;
-    Check(child > 0 && ::waitpid(child, &status, 0) == child && WIFEXITED(status) &&
-              WEXITSTATUS(status) == 0,
-          "KYTY_GEM_PENDING_INDEX=1 cases (child process)");
+    const bool ok = child > 0 && ::waitpid(child, &status, 0) == child &&
+                    WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (!ok) {
+      std::fprintf(stderr, "NativeGpuMappingSyncTests: %s cases (child process) failed\n", name);
+      std::abort();
+    }
+  }
+}
+
+int main() {
+  // Cases that need other switches first, each in a child (no threads exist yet).
+  {
+    static const char *const env[] = {nullptr};
+    RunInChild(WaitAtEventsCases, env, "AMM waits at events (VA_DEFER on)");
+  }
+  {
+    static const char *const env[] = {"KYTY_NATIVE_GPU_VA_DEFER", "0", "KYTY_AMM_VA_BATCH", "1",
+                                      "KYTY_GEM_PENDING_INDEX", "1", nullptr};
+    RunInChild(PendingIndexCases, env, "KYTY_GEM_PENDING_INDEX=1");
   }
   // The fence waits these cases count are the mapping calls' own (deferred to the KFD submissions by default).
   ::setenv("KYTY_NATIVE_GPU_VA_DEFER", "0", 1);
