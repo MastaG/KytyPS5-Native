@@ -7653,9 +7653,32 @@ uint32_t PassthroughHookMask() {
 		m |= kPtHookPacket;
 	}
 	if (DepthTargetWanted()) {
-		m |= kPtHookNoCut;
+		m |= kPtHookDepth; // (was kPtHookNoCut, the buffer whole: the scan observes it now)
 	}
 	return m;
+}
+void PassthroughDepthNote(bool dispatch, uint64_t shader, const uint32_t* ctx, const uint32_t* sh) {
+	if (!DepthTargetWanted()) {
+		return;
+	}
+	if (dispatch) {
+		// TaaCapture's depth donor: a dispatch's user data (COMPUTE_USER_DATA_0..15; all taken as set).
+		if (sh != nullptr && !PssrSession()) {
+			DepthDonorScan(shader, sh + 0x240u, 0xffffu);
+		}
+		return;
+	}
+	if (ctx == nullptr) {
+		return;
+	}
+	// As the translator's draw note (nativePm4.cpp): Z enabled and written, a format, a base.
+	const uint32_t zinfo = ctx[0x010u], dctl = ctx[0x200u], size = ctx[0x007u];
+	if ((zinfo & 3u) != 0 && (dctl & 6u) == 6u) {
+		const uint64_t zb = (static_cast<uint64_t>(ctx[0x014u]) << 8u) | (static_cast<uint64_t>(ctx[0x01Cu] & 0xffu) << 40u);
+		if (zb != 0) {
+			NoteDepthTarget(zb, (size & 0x3fffu) + 1u, ((size >> 16u) & 0x3fffu) + 1u, zinfo);
+		}
+	}
 }
 namespace {
 std::atomic<uint32_t> g_pt_shader_gen {1}; // PassthroughHookShader: bumped when its shared map is cleared
@@ -8164,6 +8187,7 @@ void FgRelease(int) {}
 uint32_t PassthroughHookMask() {
 	return 0;
 }
+void PassthroughDepthNote(bool, uint64_t, const uint32_t*, const uint32_t*) {}
 uint32_t PassthroughHookShader(uint64_t) {
 	return 0;
 }

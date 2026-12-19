@@ -425,6 +425,11 @@ private:
 				b.set(0x3B8u + i);
 			}
 			b.set(0x1E0u);
+			// The depth target (NativeUpscaler::PassthroughDepthNote): DB_DEPTH_SIZE_XY, DB_Z_INFO, Z write base and
+			// its bits 47:40, DB_DEPTH_CONTROL.
+			for (const uint32_t off: {0x007u, 0x010u, 0x014u, 0x01Cu, 0x200u}) {
+				b.set(off);
+			}
 			return b;
 		}();
 		return bits;

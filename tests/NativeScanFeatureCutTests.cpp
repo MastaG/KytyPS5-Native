@@ -605,6 +605,38 @@ void TestHookAcb() {
 	Check(f0 == 0 && o == o0, "compute hook: without the hook nothing is a Feature; the TUNNEL dispatch is cut as before either way");
 }
 
+// G69 stage 5a (ours): an observing hook (the depth-target note) sees each draw whose depth target changed, though it
+// names nothing: the draw-signature skip keeps the depth registers.
+void TestHookObserveDepth() {
+	std::bitset<1024> sh, cx;
+	sh.set(0x008u);
+	sh.set(0x009u);
+	for (const uint32_t off: {0x007u, 0x010u, 0x014u, 0x01Cu, 0x200u}) {
+		cx.set(off);
+	}
+	std::vector<uint32_t> seen;
+	const std::function<uint32_t(const SF::HookQuery&)> hook = [&seen](const SF::HookQuery& q) -> uint32_t {
+		if (!q.dispatch && q.regs != nullptr) {
+			seen.push_back(q.regs->ctx[0x014u]);
+		}
+		return 0u;
+	};
+	Scan         s(true);
+	SF::HookRegs regs;
+	s.opt.keep_ctx  = &cx;
+	s.opt.keep_sh   = &sh;
+	s.opt.hook_cut  = &hook;
+	s.opt.hook_regs = &regs;
+	const auto& p = s.Run(Cat({SetSh(0x008u, {0x777777u, 0u}), SetCtx(0x014u, {0xA000u}), Draw(), Draw(), SetCtx(0x014u, {0xB000u}), Draw(), Draw()}));
+	bool cut = false;
+	for (const SF::PlanItem& i: p.items) {
+		cut = cut || i.kind == SF::Item::Feature;
+	}
+	Check(!cut, "observe: no cut");
+	Check(seen.size() == 2 && seen[0] == 0xA000u && seen[1] == 0xB000u,
+	      "observe: asked at the first draw on each depth target (same PS and targets otherwise skipped)");
+}
+
 int main() {
 	TestLayout();
 	TestOff();
@@ -619,6 +651,7 @@ int main() {
 	TestHookOnce();
 	TestHookHl();
 	TestHookAcb();
+	TestHookObserveDepth();
 	if (g_failures != 0) {
 		std::fprintf(stderr, "NativeScanFeatureCutTests: %d of %d checks failed\n", g_failures, g_checks);
 		return 1;

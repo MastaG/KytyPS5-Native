@@ -1834,7 +1834,7 @@ public:
 		};
 		// (ours) A dispatch our upscaler or frame-generation hooks act on is cut, as in a graphics buffer.
 		ScanShadow::HookFn hook = PassthroughHookFn(NativeUpscaler::PassthroughHookMask() &
-		                                            (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookPacket));
+		                                            (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookPacket | NativeUpscaler::kPtHookDepth));
 		if (hook) {
 			opt.hook_cut  = &hook;
 			opt.hook_regs = &m_acb_pt_hook_regs;
@@ -2097,13 +2097,18 @@ public:
 	// The predicate for SafeForms::Options::hook_cut from NativeUpscaler::PassthroughHookMask(); empty when no hook acts.
 	static ScanShadow::HookFn PassthroughHookFn(uint32_t mask) {
 		ScanShadow::HookFn hook;
-		if ((mask & (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookDisplay | NativeUpscaler::kPtHookPacket)) != 0) {
+		if ((mask & (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookDisplay | NativeUpscaler::kPtHookPacket |
+		             NativeUpscaler::kPtHookDepth)) != 0) {
 			// Frame generation's display note: the walk cuts the first draw into each display buffer per boundary.
 			auto DisplayBits = [](const SafeForms::HookQuery& q) -> uint32_t { return NativeUpscaler::PassthroughHookDisplayBits(q.cb); };
 			auto DisplayMask = [mask, DisplayBits](const SafeForms::HookQuery& q) -> uint32_t {
 				return (mask & NativeUpscaler::kPtHookDisplay) != 0 ? DisplayBits(q) << SafeForms::kHookDisplayShift : 0u;
 			};
 			hook = [mask, DisplayMask, DisplayBits](const SafeForms::HookQuery& q) -> uint32_t {
+				// (ours) The depth-target route only observes: no cut (the draw-signature skip keeps the depth registers).
+				if ((mask & NativeUpscaler::kPtHookDepth) != 0 && q.regs != nullptr) {
+					NativeUpscaler::PassthroughDepthNote(q.dispatch, q.shader, q.regs->ctx.data(), q.regs->sh.data());
+				}
 				if ((mask & NativeUpscaler::kPtHookShader) != 0) {
 					if (const uint32_t c = NativeUpscaler::PassthroughHookShader(q.shader); c == NativeUpscaler::kPtShaderCut) {
 						return SafeForms::kHookCut;

@@ -1953,7 +1953,7 @@ private:
 		// A draw with the PS address and colour targets of the last draw the predicate named nothing for: nothing
 		// again (a draw's answer depends on those alone; a dispatch's also on its packet address).
 		const bool dispatch = op == kDispatchDirect || op == kDispatchIndirect;
-		std::array<uint32_t, 18> sig {};
+		std::array<uint32_t, 23> sig {};
 		if (!dispatch && m_opt.hook_regs != nullptr) {
 			const HookRegs* r = m_opt.hook_regs;
 			sig[0]            = r->sh[0x008u];
@@ -1962,6 +1962,13 @@ private:
 				sig[2 + i]  = r->ctx[0x318u + 0xFu * i];
 				sig[10 + i] = r->ctx[0x390u + i];
 			}
+			// The depth target (an observing hook notes each new one): DB_DEPTH_SIZE_XY, DB_Z_INFO, the Z write base
+			// and its bits 47:40, DB_DEPTH_CONTROL.
+			sig[18] = r->ctx[0x007u];
+			sig[19] = r->ctx[0x010u];
+			sig[20] = r->ctx[0x014u];
+			sig[21] = r->ctx[0x01Cu];
+			sig[22] = r->ctx[0x200u];
 			if (m_hook_none && sig == m_hook_sig) {
 				m_hook_va  = va;
 				m_hook_res = false;
@@ -1972,6 +1979,7 @@ private:
 		q.va       = va;
 		q.op       = op;
 		q.dispatch = op == kDispatchDirect || op == kDispatchIndirect;
+		q.regs     = m_opt.hook_regs;
 		if (const HookRegs* r = m_opt.hook_regs; r != nullptr) {
 			q.shader = q.dispatch ? Addr40(r->sh[0x20Cu], r->sh[0x20Du]) : Addr40(r->sh[0x008u], r->sh[0x009u]);
 			for (uint32_t i = 0; i < 8; i++) {
@@ -2460,7 +2468,7 @@ private:
 	uint64_t                     m_hook_va  = 0; // HookHere: the packet last asked about, and the answer
 	bool                         m_hook_res = false;
 	HookRegs                     m_hook_local; // HookHere's epoch when Options::hook_regs is unset
-	std::array<uint32_t, 18>     m_hook_sig {}; // HookHere: the last draw's PS address and colour targets
+	std::array<uint32_t, 23> m_hook_sig {}; // HookHere: the last draw's PS address and colour targets
 	bool                         m_hook_none = false; // ... and that the predicate named nothing for it
 	std::array<uint32_t, 256>    m_reg_key {}; // KeepLast: (space << 16 | reg) + 1 per slot
 	std::array<uint32_t, 256>    m_reg_at {};  // ... and where in Plan::regs its write is

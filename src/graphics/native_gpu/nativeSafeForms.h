@@ -377,6 +377,9 @@ struct HookQuery {
 	bool     dispatch = false;
 	uint64_t shader   = 0;
 	uint64_t cb[8] {};
+	// The kept registers as the walk has them at this packet (Options::hook_regs; null without it), for hooks that
+	// only observe (the depth-target note).
+	const HookRegs* regs = nullptr;
 };
 
 struct Options {

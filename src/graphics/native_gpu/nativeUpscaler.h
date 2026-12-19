@@ -317,8 +317,13 @@ void FgRelease(int set);
 // cuts them (nativeScanShadow.h) and the translator walks them in the stream. A superset of what the hooks match:
 // a cut too many costs a stream item, one too few loses the hook. PassthroughHookMask: what to ask now (kPtHookNoCut:
 // a hook acts on draws no cut stands for, such as every depth-writing draw; the buffer goes whole to the translator).
-enum : uint32_t { kPtHookShader = 1u, kPtHookDisplay = 2u, kPtHookPacket = 4u, kPtHookNoCut = 8u };
+// kPtHookDepth: the depth-target route (a TAA that reads no depth): the scan notes every depth-writing draw's depth
+// target and every dispatch's user data (PassthroughDepthNote) instead of the translator, with no cut.
+enum : uint32_t { kPtHookShader = 1u, kPtHookDisplay = 2u, kPtHookPacket = 4u, kPtHookNoCut = 8u, kPtHookDepth = 16u };
 uint32_t PassthroughHookMask();
+// The scan, at a draw (`dispatch` false: the context registers `ctx`, 1024) or a dispatch (`shader` its CS, `sh` the
+// SH registers, 1024) of a buffer that runs as written: what NoteDepthTarget and TaaCapture's depth donor take there.
+void PassthroughDepthNote(bool dispatch, uint64_t shader, const uint32_t* ctx, const uint32_t* sh);
 // A shader (PS or CS address) whose code hash the title profile names anywhere, or the PSSR route's scene pass:
 // kPtShaderCut, or kPtShaderOnce where the hooks act on its first draw per boundary only (the HDR UI blend, keep-TAA).
 // (kPtShaderOnce: the HDR UI blend; kPtShaderOnceB: keep-TAA; each its own first draw.)
