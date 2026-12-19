@@ -3,6 +3,9 @@
 // kernel settings are used.
 #include "graphics/native_gpu/gemBacking.h"
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <cerrno>
 #include <cstdlib>
 #include <chrono>
@@ -18,6 +21,10 @@ using Libs::Graphics::NativeGpu::GemBacking;
 static std::promise<void> fence_entered, release_fence;
 static auto fence_release = release_fence.get_future();
 static std::atomic<bool> block_fence{false};
+// A second blocked wait (txjc's #66 cases, in the KYTY_GEM_PENDING_INDEX child).
+static std::promise<void> fence_entered2, release_fence2;
+static auto fence_release2 = release_fence2.get_future();
+static std::atomic<bool> block_fence2{false};
 static std::atomic<unsigned> fence_calls{0};
 static std::atomic<uint64_t> fence_point{0}; // the point the last wait asked for
 static std::atomic<int> vm_flush_errno{0};
@@ -37,6 +44,9 @@ extern "C" int __wrap_ioctl(int, unsigned long request, ...) {
     if (block_fence.exchange(false)) {
       fence_entered.set_value();
       fence_release.wait();
+    } else if (block_fence2.exchange(false)) {
+      fence_entered2.set_value();
+      fence_release2.wait();
     }
   } else if (request == DRM_IOCTL_AMDGPU_GEM_USERPTR) {
     static std::atomic<uint32_t> handle{100};
@@ -109,6 +119,11 @@ static void Check(bool ok, const char *message) {
 namespace Libs::Graphics::NativeGpu {
 struct GemBackingMappingTest {
   static uint64_t VaPoint(const GemBacking &g) { return g.m_va_point; }
+  static bool HasPending(const GemBacking &g) {
+    std::lock_guard<TimedMutex> lock(g.m_lock);
+    return g.m_has_pending || !g.m_pending_direct.empty() ||
+           !g.m_pending_external.empty();
+  }
   static bool PromoteBlock(GemBacking &g, uint64_t index,
                            bool exportable = false) {
     std::lock_guard<TimedMutex> lock(g.m_lock);
@@ -150,7 +165,119 @@ struct GemBackingMappingTest {
 };
 } // namespace Libs::Graphics::NativeGpu
 
+// KYTY_GEM_PENDING_INDEX=1 (txjc's #66, 63a114cdb, ported): run in a child
+// process, since the switch is read once per process and the parent's cases
+// check the default. Binds whose page-table update is waited for wait without
+// the backing lock and publish their ranges only after it; an unbind meanwhile
+// clips them; in a DeferVaSync scope they wait once at its end.
+static void PendingIndexCases() {
+  using Libs::Graphics::NativeGpu::GemBackingMappingTest;
+  auto gem = GemBackingMappingTest::Make();
+  void *reservation = ::mmap(nullptr, 0x8000, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  Check(reservation != MAP_FAILED, "pending: reserve host views");
+  const auto base = reinterpret_cast<uint64_t>(reservation);
+
+  // A concurrent unbind while BindView waits for its update: m_lock is free
+  // during the wait, and the wait's end does not bring the unbound hole back.
+  Check(gem->MapView(base, 0x4000, 0, PROT_READ | PROT_WRITE),
+        "pending: MapView");
+  block_fence2 = true;
+  auto writer = std::async(std::launch::async,
+                           [&] { return gem->BindView(base, 0x4000, 0); });
+  Check(fence_entered2.get_future().wait_for(2s) == std::future_status::ready,
+        "pending: the bind reached its wait");
+  Check(!gem->IsGpuMapped(base),
+        "pending: the bind is not published before its update landed");
+  auto unbinder = std::async(std::launch::async, [&] {
+    return gem->UnbindView(base + 0x1000, 0x2000);
+  });
+  Check(unbinder.wait_for(2s) == std::future_status::ready && unbinder.get(),
+        "pending: an unbind does not wait behind the bind's wait");
+  release_fence2.set_value();
+  Check(writer.get(), "pending: the bind completes");
+  Check(gem->IsGpuWritable(base) && !gem->IsGpuMapped(base + 0x1000) &&
+            !gem->IsGpuMapped(base + 0x2000) &&
+            gem->IsGpuWritable(base + 0x3000),
+        "pending: the unbound hole stays unbound after the wait");
+  Check(!GemBackingMappingTest::HasPending(*gem),
+        "pending: nothing left pending after one wait");
+  uint64_t lo = 0, hi = 0;
+  Check(gem->GpuWritableRange(base + 0x3000, &lo, &hi) && lo == base + 0x3000 &&
+            hi == base + 0x4000,
+        "pending: the clipped tail is published as its own range");
+
+  // In a DeferVaSync scope four BindViews wait once, at the scope's end; an
+  // unbind and a CPU-only remap inside the scope clip the pending binds.
+  Check(gem->UnbindView(base, 0x8000), "pending: reset before the scope");
+  unsigned before = fence_calls;
+  {
+    GemBacking::DeferVaSync defer(gem.get());
+    for (uint64_t off = 0; off < 0x8000; off += 0x2000) {
+      Check(gem->MapView(base + off, 0x2000, off, PROT_READ | PROT_WRITE),
+            "pending: MapView in the scope");
+      Check(gem->BindView(base + off, 0x2000, off),
+            "pending: BindView in the scope");
+    }
+    Check(fence_calls == before, "pending: no wait inside the scope");
+    Check(!gem->IsGpuWritable(base) && !gem->IsGpuWritable(base + 0x6000),
+          "pending: the scope's binds are not published before its end");
+    Check(gem->UnbindView(base + 0x1000, 0x1000),
+          "pending: unbind inside the scope");
+    Check(gem->MapView(base + 0x2000, 0x2000, 0x2000, PROT_READ | PROT_WRITE),
+          "pending: CPU-only remap inside the scope");
+  }
+  Check(fence_calls == before + 1,
+        "pending: four binds in a scope make one wait");
+  Check(gem->IsGpuWritable(base) && !gem->IsGpuMapped(base + 0x1000),
+        "pending: surviving head published, unbound hole clipped");
+  Check(gem->IsGpuMapped(base + 0x2000) && !gem->IsGpuWritable(base + 0x2000),
+        "pending: the CPU-only remap is not overwritten by the older bind");
+  Check(gem->IsGpuWritable(base + 0x4000) && gem->IsGpuWritable(base + 0x6000),
+        "pending: the other binds are published at the scope's end");
+  Check(!GemBackingMappingTest::HasPending(*gem),
+        "pending: nothing left pending after the scope");
+
+  // BindExternal (which never defers to the KFD submissions) the same way.
+  before = fence_calls;
+  {
+    GemBacking::DeferVaSync defer(gem.get());
+    Check(gem->BindExternal(base, 0x2000, true), "pending: BindExternal 1");
+    Check(gem->BindExternal(base + 0x4000, 0x2000, false),
+          "pending: BindExternal 2");
+    Check(fence_calls == before, "pending: BindExternal does not wait in a scope");
+  }
+  Check(fence_calls == before + 1, "pending: two BindExternals make one wait");
+  Check(gem->UnbindView(base, 0x8000), "pending: drop the direct views");
+  Check(gem->IsGpuWritable(base) && gem->IsGpuMapped(base + 0x4000) &&
+            !gem->IsGpuWritable(base + 0x4000),
+        "pending: BindExternals published with their protection");
+  // Outside a scope a BindExternal waits on its own, after the lock.
+  before = fence_calls;
+  Check(gem->BindExternal(base + 0x2000, 0x1000, true) &&
+            fence_calls == before + 1 && gem->IsGpuWritable(base + 0x2000) &&
+            !GemBackingMappingTest::HasPending(*gem),
+        "pending: a BindExternal outside a scope waits once and publishes");
+  gem.reset();
+  ::munmap(reservation, 0x8000);
+}
+
 int main() {
+  // KYTY_GEM_PENDING_INDEX cases first, in a child (no threads exist yet).
+  if (const pid_t child = ::fork(); child == 0) {
+    ::setenv("KYTY_NATIVE_GPU_VA_DEFER", "0", 1);
+    ::setenv("KYTY_AMM_VA_BATCH", "1", 1);
+    ::setenv("KYTY_GEM_PENDING_INDEX", "1", 1);
+    PendingIndexCases();
+    std::puts("NativeGpuMappingSyncTests: KYTY_GEM_PENDING_INDEX=1 cases passed");
+    std::fflush(stdout);
+    ::_exit(0);
+  } else {
+    int status = 0;
+    Check(child > 0 && ::waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+              WEXITSTATUS(status) == 0,
+          "KYTY_GEM_PENDING_INDEX=1 cases (child process)");
+  }
   // The fence waits these cases count are the mapping calls' own (deferred to the KFD submissions by default).
   ::setenv("KYTY_NATIVE_GPU_VA_DEFER", "0", 1);
   // The DeferVaSync case below needs the batching on; it is off by default on this line (KYTY_AMM_VA_BATCH=1 opts in).
