@@ -119,8 +119,16 @@ public:
 		// packet on bytes the GPU work of an earlier graphics buffer wrote, when the GPU has not finished that buffer: the CPU
 		// read what the GPU will write over (GL2 write-back), so the plan must not run it as written. Each scan is numbered;
 		// its GPU writes are noted at the buffer's end (its last part); Finished(mark) drops what finished buffers wrote.
-		m_cur_track = !acb && GpuWroteOn();
-		if (m_cur_track) {
+		// (ours, G69) A compute or AGR buffer scanned between two parts of a graphics buffer (the worker translates compute
+		// buffers ahead there) leaves that buffer's open scan as it is: its part state, its top and stop, its write tracking.
+		// Before, it closed the scan, Next then failed and the rest of the graphics buffer was dropped (GTA VI: a frame's
+		// label writes never ran and the compute queues waited for good, 2026-12-19). superkeka's has a scan object of its
+		// own for the graphics buffer (m_dcb_scan).
+		const bool keep_part = m_part_open && (acb || agr);
+		if (!keep_part) {
+			m_cur_track = !acb && GpuWroteOn();
+		}
+		if (m_cur_track && !keep_part) {
 			const uint64_t finished = m_finished.load(std::memory_order_acquire);
 			m_cur_mark              = ++m_mark;
 			m_written.DropFinished(finished);
@@ -130,6 +138,10 @@ public:
 		s.stops += stop_va != 0 ? 1u : 0u;
 		m_scan_top  = va;
 		m_scan_stop = stop_va;
+		if (!keep_part) {
+			m_part_top  = va;
+			m_part_stop = stop_va;
+		}
 		// The buffer itself is read in place; what it calls goes through `read`.
 		opt.view = [va, end, &guest_view](uint64_t a, uint64_t dwords) -> const uint32_t* {
 			if (a >= va && a + 4ull * dwords <= end) {
@@ -138,9 +150,11 @@ public:
 			return guest_view ? guest_view(a, dwords) : nullptr;
 		};
 		const auto t0 = std::chrono::steady_clock::now();
-		m_part_open = false;
-		m_part_fn   = {};
-		if (part && !acb) {
+		if (!keep_part) {
+			m_part_open = false;
+			m_part_fn   = {};
+		}
+		if (part && !acb && !keep_part) {
 			// (ours) Streamed parts: the walk stops at an IB's entry or exit whenever `part` says the CP has run dry, and Next
 			// goes on. What the walk calls through outlives this call: the hook and the view are kept here.
 			if (opt.hook_cut != nullptr) {
@@ -187,7 +201,7 @@ public:
 		if (!m_part_open) {
 			m_part_fn = {};
 		}
-		AfterScanLocked(false, false, m_scan_top, m_part_end, read, m_scan_stop, gpu_mapped, m_part_view, ms);
+		AfterScanLocked(false, false, m_part_top, m_part_end, read, m_part_stop, gpu_mapped, m_part_view, ms);
 		*more = m_part_open;
 		return true;
 	}
@@ -936,6 +950,8 @@ private:
 	std::atomic<uint64_t>                                     m_finished {0};
 	// (ours) Streamed parts (Scan's `part`, Next): the open scan and what its walk calls through.
 	SafeForms::BufferScan                                     m_parts;
+	uint64_t                                                  m_part_top  = 0; // the graphics buffer whose scan is open in parts
+	uint64_t                                                  m_part_stop = 0;
 	bool                                                      m_part_open = false;
 	uint64_t                                                  m_part_end  = 0;
 	HookFn                                                    m_part_hook;
