@@ -1398,7 +1398,7 @@ class DumpFormat(unittest.TestCase):
 class ParamFacts(unittest.TestCase):
     def test_facts(self):
         param = {
-            "contentId": "EP1004-PPSA38500_00-GRANDTHEFTAUTO00",
+            "contentId": "EP1004-PPSA38500_00-TITLEID000000000",
             "localizedParameters": {"defaultLanguage": "en-US", "en-US": {"titleName": "X"}, "fr-FR": {"titleName": "X"}},
             "ageLevel": {"default": 21, "US": 17},
             "pubtools": {"creationDate": "2026-11-14 03:57:48"},
@@ -1406,7 +1406,7 @@ class ParamFacts(unittest.TestCase):
         }
         self.assertEqual(
             main._param_facts(param),
-            {"content_id": "EP1004-PPSA38500_00-GRANDTHEFTAUTO00", "languages": 2, "age": "21", "created": "2026-11-14", "system": "9.50"},
+            {"content_id": "EP1004-PPSA38500_00-TITLEID000000000", "languages": 2, "age": "21", "created": "2026-11-14", "system": "9.50"},
         )
 
     def test_missing_or_odd(self):
