@@ -33,6 +33,7 @@
 // sets back) through g_scan_site_sink, matched by address. The `pssr cut:` part of the features line counts both sides.
 
 #include "graphics/native_gpu/nativePassthrough.h"
+#include "graphics/native_gpu/nativePathParts.h"
 #include "graphics/native_gpu/nativeSafeForms.h"
 #include "graphics/native_gpu/nativeScanFeatures.h"
 
@@ -216,7 +217,8 @@ public:
 	static bool GpuWroteOn() {
 		static const bool on = [] {
 			const char* v = std::getenv("KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WROTE");
-			const bool  b = v != nullptr && std::strcmp(v, "1") == 0;
+			(void)v;
+			const bool  b = NativePathPart("KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WROTE");
 			if (b) {
 				std::fprintf(stderr, "scan shadow: KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WROTE: segments on bytes unfinished GPU work wrote are refused\n");
 			}
