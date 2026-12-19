@@ -947,7 +947,7 @@ public:
 		if (ok) {
 			EraseViewsUnlocked(vaddr, size);
 			SetViewUnlocked(vaddr, View {size, offset, false});
-			m_mapping_index.Replace(GpuMappingIndex::Kind::Direct, {vaddr, vaddr + size, false});
+			m_mapping_index.Replace(GpuMappingIndex::Kind::Direct, {vaddr, vaddr + size, false, 0, offset});
 		}
 		if (win && !WinBatchHere()) {
 			WinCpuLock cpu(*this);
@@ -1849,14 +1849,14 @@ public:
         if (VmUnlockedWaitWanted() && m_va_syncobj && va_sync.on && m_va_point!=va_sync.start) {
             const uint64_t point=m_va_point;
             va_sync.on=false; // destructor does not read shared state after unlock
-            if(ok) m_mapping_index.Replace(GpuMappingIndex::Kind::Direct,{vaddr,vaddr+size,true,point});
+            if(ok) m_mapping_index.Replace(GpuMappingIndex::Kind::Direct,{vaddr,vaddr+size,true,point,offset});
             lock.unlock();
             WaitVaPointUnlocked(point,vaddr,size);
             return ok;
         }
         va_sync.Finish();
         if (ok) {
-            m_mapping_index.Replace(GpuMappingIndex::Kind::Direct, {vaddr, vaddr + size, true, VmCompletionWanted() && m_va_syncobj ? m_va_point : 0});
+            m_mapping_index.Replace(GpuMappingIndex::Kind::Direct, {vaddr, vaddr + size, true, VmCompletionWanted() && m_va_syncobj ? m_va_point : 0, offset});
 		}
 		return ok;
 	}
@@ -2466,6 +2466,13 @@ public:
 	// the alias, which is always readable whatever the guest's own protection. Returns the bytes
 	// copied, 0 when `vaddr` is not backed.
 	uint64_t ReadGuest(uint64_t vaddr, void* dst, uint64_t size) const {
+		if (uint64_t lo = 0, hi = 0; LockfreeRead()) {
+			if (const uint8_t* p = LockfreeView(vaddr, &lo, &hi); p != nullptr) {
+				const uint64_t n = std::min(size, hi - vaddr);
+				std::memcpy(dst, p + (vaddr - lo), n);
+				return n;
+			}
+		}
 		GemLockSite gem_lock_site(__func__);
 		std::lock_guard<TimedMutex> lock(m_lock);
 		auto it = FindViewUnlocked(vaddr);
@@ -2483,6 +2490,11 @@ public:
 	// after the lock is dropped: it shows the memory as it is now (a view unmapped meanwhile shows what its backing holds
 	// then, as a copy taken a moment later would). For readers that look up once per view and read in place (the scan).
 	[[nodiscard]] const uint8_t* GuestViewRange(uint64_t vaddr, uint64_t* lo, uint64_t* hi) const {
+		if (LockfreeRead()) {
+			if (const uint8_t* p = LockfreeView(vaddr, lo, hi); p != nullptr) {
+				return p;
+			}
+		}
 		GemLockSite gem_lock_site(__func__);
 		std::lock_guard<TimedMutex> lock(m_lock);
 		auto it = FindViewUnlocked(vaddr);
@@ -2497,6 +2509,13 @@ public:
 	// ReadGuest without waiting: 0 when the lock is held elsewhere. For the PM4 translator, which must never wait on
 	// this lock (its holder may be waiting on GPU work the translator still owes). Returns the bytes copied.
 	uint64_t TryReadGuest(uint64_t vaddr, void* dst, uint64_t size) const {
+		if (uint64_t lo = 0, hi = 0; LockfreeRead()) {
+			if (const uint8_t* p = LockfreeView(vaddr, &lo, &hi); p != nullptr) {
+				const uint64_t n = std::min(size, hi - vaddr);
+				std::memcpy(dst, p + (vaddr - lo), n);
+				return n;
+			}
+		}
 		GemLockSite gem_lock_site(__func__);
 		std::unique_lock<TimedMutex> lock(m_lock, std::try_to_lock);
 		if (!lock.owns_lock()) {
@@ -2533,6 +2552,12 @@ public:
 	// keeps the memory mapped; a promotion meanwhile write-protects the alias too, so a write then fails with EFAULT.
 	uint8_t* AliasSpan(uint64_t vaddr, uint64_t size, uint64_t* n) const {
 		*n = 0;
+		if (uint64_t lo = 0, hi = 0; LockfreeRead()) {
+			if (const uint8_t* p = LockfreeView(vaddr, &lo, &hi); p != nullptr) {
+				*n = std::min(size, hi - vaddr);
+				return const_cast<uint8_t*>(p) + (vaddr - lo);
+			}
+		}
 		GemLockSite gem_lock_site(__func__);
 		std::lock_guard<TimedMutex> lock(m_lock);
 		auto it = FindViewUnlocked(vaddr);
@@ -4804,6 +4829,34 @@ private:
 		}
 		*backing = b;
 		return true;
+	}
+
+	// KYTY_GEM_LOCKFREE_READ=1 (off by default; superkeka's 6068915c8, readers part): ReadGuest, TryReadGuest,
+	// GuestViewRange and AliasSpan find the view in the mapping index (its own short mutex) instead of under m_lock, so
+	// they never queue behind a mapping call, a promotion or a window flush. A view the index has not published yet
+	// (BindView's page-table wait) or an address in none falls back to the locked lookup, as before. The alias stays
+	// mapped for the backing's life; the bytes read are those of the view as the index had it a moment before (as
+	// GuestViewRange's readers always saw them after the lock was dropped).
+	static bool LockfreeRead() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_GEM_LOCKFREE_READ");
+			const bool  r = v != nullptr && v[0] == '1';
+			if (r) {
+				std::fprintf(stderr, "GemBacking: KYTY_GEM_LOCKFREE_READ=1: guest reads look views up without the backing lock\n");
+			}
+			return r;
+		}();
+		return on;
+	}
+	// The alias bytes of the published view holding `vaddr`, its guest range in [*lo, *hi); nullptr when none.
+	[[nodiscard]] const uint8_t* LockfreeView(uint64_t vaddr, uint64_t* lo, uint64_t* hi) const {
+		const auto a = m_mapping_index.LookupDirect(vaddr);
+		if (!a.backed || m_alias == nullptr || a.backing + (a.end - a.begin) > m_size) {
+			return nullptr;
+		}
+		*lo = a.begin;
+		*hi = a.end;
+		return m_alias + a.backing;
 	}
 
 	[[nodiscard]] std::map<uint64_t, View>::const_iterator FindViewUnlocked(uint64_t vaddr) const {
