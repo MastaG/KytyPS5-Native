@@ -6969,7 +6969,14 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		return fail(0x100u, at, RefuseWhy::Unknown);
 	};
 	size_t span_next = 0;
-	if (passthrough && !m_compute_ring && m_direct_forms.acquire) {
+	// (superkeka aab8ba46a) Once per buffer: a later part of a DCB handed over in parts runs in the same job, behind GPU
+	// writes of the parts before it, and gets no drop of its own. KYTY_NATIVE_GPU_PARTS_DROP_EVERY=1 (read once): every
+	// part drops, as before this port (the control for it).
+	static const bool drop_every = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_PARTS_DROP_EVERY");
+		return v != nullptr && v[0] == '1';
+	}();
+	if (passthrough && !m_compute_ring && m_direct_forms.acquire && (!m_buffer_goes_on || drop_every)) {
 		// The GL2 lines of the title's memory (its tables and descriptors, written by its CPU since the last buffer) go
 		// before the spans read them: GL2 is not coherent with CPU writes here. amdgpu's own invalidate in front of every
 		// IB is per job, and pieces of several buffers share a job; this one is per buffer, global as amdgpu's.

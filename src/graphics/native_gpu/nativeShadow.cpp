@@ -4428,6 +4428,10 @@ public:
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_translator.SetNoPreamble(on);
 	}
+	void SetBufferGoesOn(bool on) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_translator.SetBufferGoesOn(on);
+	}
 	void NoteGuestDcb() {
 		const double now = NowSecShadow();
 		m_trace_guest_dcb.store(now, std::memory_order_relaxed);
@@ -11602,11 +11606,13 @@ private:
 			const bool continues = (k > 0 || cont) && Shadow::Instance().StreamContActive();
 			Shadow::Instance().SetPreambleFromStart(true);
 			Shadow::Instance().SetNoPreamble(continues);
+			Shadow::Instance().SetBufferGoesOn(k > 0 || cont);
 			Pm4TranslateResult r;
 			*submitted    = true;
 			const bool ok = Shadow::Instance().Submit(flat, false, &r, &source, false);
 			Shadow::Instance().SetPreambleFromStart(false);
 			Shadow::Instance().SetNoPreamble(false);
+			Shadow::Instance().SetBufferGoesOn(false);
 			const bool more = Shadow::Instance().ScanShadowPartOpen();
 			bool       drop = !ok || r.segments.empty();
 			if (Shadow::StopWritersOn()) {

@@ -1671,6 +1671,9 @@ public:
 	void SetPreambleFromStart(bool on) { m_preamble_from_start = on; }
 	// No preamble at all: the buffer continues the previous one within the same IB (a streamed chunk).
 	void SetNoPreamble(bool on) { m_no_preamble = on; }
+	// (superkeka aab8ba46a, SetBufferGoesOn) The next buffer is the rest of the one before (a DCB handed over in parts):
+	// what is done once per buffer is done (the passthrough's GL2 drop).
+	void SetBufferGoesOn(bool on) { m_buffer_goes_on = on; }
 	// KYTY_NATIVE_GPU_LABEL_AHEAD for this translator's buffers (tests): 1 leaves a label release whose added
 	// write-backs a wait just ahead in the same buffer would take off again as the title wrote it, 0 gives it the
 	// write-backs and strips them in the copy; -1, the default, reads the variable.
@@ -1902,6 +1905,7 @@ private:
 	bool                         m_ring_ib_spans  = false; // SetRingIbSpans
 	bool                         m_preamble_from_start = false; // SetPreambleFromStart
 	bool                         m_no_preamble         = false; // SetNoPreamble
+	bool                         m_buffer_goes_on      = false; // SetBufferGoesOn
 	int                          m_label_ahead         = -1;    // SetLabelAhead
 	Pm4Translator(const Pm4Translator&) = default; // Clone
 	uint32_t                     m_direct_min_dw  = 0;
