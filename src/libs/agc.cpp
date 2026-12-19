@@ -4072,6 +4072,9 @@ int KYTY_SYSV_ABI AgcRewindPatchSetRewindState(uint32_t* cmd, uint8_t state) {
 	}
 
 	cmd[1] = (cmd[1] & 0x7fffffffu) | (static_cast<uint32_t>(state) << 31u);
+	if (state != 0) {
+		NativeGpu::ShadowRewindSet(cmd);
+	}
 	return OK;
 }
 

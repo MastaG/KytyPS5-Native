@@ -106,6 +106,10 @@ std::atomic<uint64_t> g_held_wait_us {0};
 // long they sat queued before the worker took them (behind the ACBs translated first).
 std::atomic<uint64_t> g_dcb_jobs {0};
 std::atomic<uint64_t> g_rewind_stops {0}, g_rewind_stop_us {0}, g_rewind_stop_max_us {0}; // m_rewind_rest: stop to seen valid
+// (superkeka aab8ba46a) ShadowRewindSet: the REWIND the worker waits for (LabelPipeline::m_rewind_rest), and the title's
+// calls that set it valid. KYTY_NATIVE_GPU_REWIND_WAKE.
+std::atomic<const uint32_t*> g_rewind_waited {nullptr};
+std::atomic<uint64_t>        g_rewind_hle_wakes {0};
 std::atomic<uint64_t> g_rewind_deep_stops {0}; // RewindStop::deep splits
 // Lock-free hint from presentation (ShadowYieldGfxRing) and slice counters for FLIP_STATS.
 std::atomic<uint64_t> g_gfx_yield_seq {0};
@@ -11089,6 +11093,7 @@ private:
 				m_rewind_rest->avail = picked;
 				round.push_back(std::move(*m_rewind_rest));
 				m_rewind_rest.reset();
+				g_rewind_waited.store(nullptr, std::memory_order_release);
 				{
 					const auto us = static_cast<uint64_t>((picked - g_rewind_stop_t0) * 1e6);
 					g_rewind_stops.fetch_add(1, std::memory_order_relaxed);
@@ -11157,6 +11162,7 @@ private:
 							rest.continues = RewindStreamOn();
 							job.keep_open  = RewindStreamOn();
 							m_rewind_rest  = std::move(rest);
+							g_rewind_waited.store(m_rewind_rest->buffer, std::memory_order_release);
 							g_rewind_stop_t0 = NowSecShadow();
 						}
 						if (stop.deep == nullptr) {
@@ -13385,6 +13391,14 @@ void ShadowSetTessellationRings(uint64_t tf_ring_base, uint32_t tf_ring_bytes, u
 
 void ShadowYieldGfxRing() {
 	g_gfx_yield_seq.fetch_add(1, std::memory_order_release);
+}
+
+void ShadowRewindSet(const uint32_t* cmd) {
+	static const bool on = NativePathPart("KYTY_NATIVE_GPU_REWIND_WAKE");
+	if (on && cmd == g_rewind_waited.load(std::memory_order_acquire)) {
+		g_rewind_hle_wakes.fetch_add(1, std::memory_order_relaxed);
+		LabelPipeline::Instance().WakeHeld(); // sets m_wake and notifies the worker, as his WakeForRewind
+	}
 }
 
 void ShadowNoteDcbSubmit() {

@@ -252,6 +252,8 @@ void ShadowSetTessellationRings(uint64_t tf_ring_base, uint32_t tf_ring_bytes, u
 void ShadowFlipStats(double present_seconds);
 // KYTY_NATIVE_GPU_FLIP_TRACE: the title has just submitted a DCB (agc), before the pipeline takes it.
 void ShadowNoteDcbSubmit();
+// The title set a REWIND valid (AgcRewindPatchSetRewindState): the worker waiting for it looks at once.
+void ShadowRewindSet(const uint32_t* cmd);
 // Lock-free hint from presentation (FlipQueue::Prepare / Presenter::Present) that a short Vulkan
 // present CS is about to be queued on gfx_0.0.0: lets an open native stream end cleanly at the
 // next chunk boundary instead of trapping the present copy behind the rest of the frame.
