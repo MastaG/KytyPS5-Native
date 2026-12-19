@@ -310,7 +310,6 @@ struct Pm4TranslateStats {
 	uint32_t loaded_sh_regs    = 0; // offset/value pairs expanded from 0x63
 	uint32_t loaded_uc_regs    = 0; // offset/value pairs expanded from 0x64
 	uint32_t loads_verbatim    = 0; // 0x63/0x64/0x9F run by the CP as written (their pairs counted above too)
-	uint32_t loads_reset_expanded = 0; // 0x64 tables that would run as written but hold libSceAgc's reset defaults
 	uint32_t direct_ib2        = 0; // SetDirectRuns: INDIRECT_BUFFER calls into the guest's buffer
 	uint32_t direct_dw         = 0; // ... and the dwords they run in place
 	// SetDirectSpans (superkeka's passthrough): the IB2 calls into the title's spans, the dwords they run, the span
