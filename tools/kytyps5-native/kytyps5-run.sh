@@ -25,8 +25,9 @@
 # forever (Ghost of Yotei stays on a black loading screen without its two).
 # <game folder>/addcont: a folder of add-on packages (each with its sce_sys/param.json), passed as
 # --addcont-dir, the way the launcher's add-ons folder setting does. A .zar cannot hold one the emulator
-# sees: --addcont-dir=<folder> names it (kytyps5-steam-sync writes the addcont folder of a folder named
-# as the .zar without .zar, beside it).
+# sees: the addcont folder of a folder named as the .zar without .zar (or .lz4.zar), beside it, is passed
+# the same way (PPSA26344-app0/addcont next to PPSA26344-app0.lz4.zar), whoever made the shortcut;
+# --addcont-dir=<folder> names any other (kytyps5-steam-sync writes it for the folder beside the .zar too).
 # ~/.config/KytyPS5-Native/present-mode/<title id> holds the game's present mode while it is not Kyty's
 # default (Mailbox): the word Fifo or Immediate on its first line. The plugin's game page writes it.
 # ~/.config/KytyPS5-Native/vblank/<title id> and ~/.config/KytyPS5-Native/vblank-default hold the refresh
@@ -155,8 +156,16 @@ if [ -f "$CONFIG/addcont/$TITLE" ]; then
 	done < "$CONFIG/addcont/$TITLE"
 fi
 [ -d "$GAME/addcont" ] && ADDCONT_ARGS+=(--addcont-dir "$GAME/addcont")
+if [ -f "$GAME" ] && [ "${GAME%.zar}" != "$GAME" ]; then
+	stem=${GAME%.zar}
+	stem=${stem%.lz4}
+	[ -d "$stem/addcont" ] && ADDCONT_DIRS=("$stem/addcont" "${ADDCONT_DIRS[@]}")
+fi
+declare -A addcont_seen=()
 for dir in "${ADDCONT_DIRS[@]}"; do
-	[ -d "$dir" ] && ADDCONT_ARGS+=(--addcont-dir "$dir")
+	key=$(realpath -m "$dir")
+	[ -d "$dir" ] && [ -z "${addcont_seen[$key]:-}" ] && ADDCONT_ARGS+=(--addcont-dir "$dir")
+	addcont_seen[$key]=1
 done
 # Shipped PS Patch System files (patches/ next to this script, or /usr/share/kytyps5-native/patches from the package):
 # a game without a patch file of its own gets the one naming its title id, copied to $CONFIG/patches/<title id>.xml with
