@@ -1946,6 +1946,24 @@ private:
 		if (va == m_hook_va) {
 			return m_hook_res;
 		}
+		// A draw with the PS address and colour targets of the last draw the predicate named nothing for: nothing
+		// again (a draw's answer depends on those alone; a dispatch's also on its packet address).
+		const bool dispatch = op == kDispatchDirect || op == kDispatchIndirect;
+		std::array<uint32_t, 18> sig {};
+		if (!dispatch && m_opt.hook_regs != nullptr) {
+			const HookRegs* r = m_opt.hook_regs;
+			sig[0]            = r->sh[0x008u];
+			sig[1]            = r->sh[0x009u];
+			for (uint32_t i = 0; i < 8; i++) {
+				sig[2 + i]  = r->ctx[0x318u + 0xFu * i];
+				sig[10 + i] = r->ctx[0x390u + i];
+			}
+			if (m_hook_none && sig == m_hook_sig) {
+				m_hook_va  = va;
+				m_hook_res = false;
+				return false;
+			}
+		}
 		HookQuery q;
 		q.va       = va;
 		q.op       = op;
@@ -1960,6 +1978,10 @@ private:
 		const uint32_t a = (*m_opt.hook_cut)(q);
 		HookRegs&      e = m_opt.hook_regs != nullptr ? *m_opt.hook_regs : m_hook_local;
 		m_hook_res       = (a & kHookCut) != 0;
+		if (!dispatch && m_opt.hook_regs != nullptr) {
+			m_hook_none = a == 0;
+			m_hook_sig  = sig;
+		}
 		if (m_hook_res) {
 			EpochReset(); // a boundary may emit new guides: once-per-boundary hooks act again
 			return true;
@@ -2434,6 +2456,8 @@ private:
 	uint64_t                     m_hook_va  = 0; // HookHere: the packet last asked about, and the answer
 	bool                         m_hook_res = false;
 	HookRegs                     m_hook_local; // HookHere's epoch when Options::hook_regs is unset
+	std::array<uint32_t, 18>     m_hook_sig {}; // HookHere: the last draw's PS address and colour targets
+	bool                         m_hook_none = false; // ... and that the predicate named nothing for it
 	std::array<uint32_t, 256>    m_reg_key {}; // KeepLast: (space << 16 | reg) + 1 per slot
 	std::array<uint32_t, 256>    m_reg_at {};  // ... and where in Plan::regs its write is
 	PlanWait                     m_pkt_wait {};
