@@ -2478,6 +2478,22 @@ public:
 		return n;
 	}
 
+	// The view holding `vaddr` (superkeka's GuestViewRange, 6068915c8): its guest range [*lo, *hi) and where its first
+	// byte is in the alias; nullptr when none. The alias stays mapped for the backing's life, so the pointer can be read
+	// after the lock is dropped: it shows the memory as it is now (a view unmapped meanwhile shows what its backing holds
+	// then, as a copy taken a moment later would). For readers that look up once per view and read in place (the scan).
+	[[nodiscard]] const uint8_t* GuestViewRange(uint64_t vaddr, uint64_t* lo, uint64_t* hi) const {
+		GemLockSite gem_lock_site(__func__);
+		std::lock_guard<TimedMutex> lock(m_lock);
+		auto it = FindViewUnlocked(vaddr);
+		if (it == m_views.end()) {
+			return nullptr;
+		}
+		*lo = it->first;
+		*hi = it->first + it->second.size;
+		return m_alias + it->second.offset;
+	}
+
 	// ReadGuest without waiting: 0 when the lock is held elsewhere. For the PM4 translator, which must never wait on
 	// this lock (its holder may be waiting on GPU work the translator still owes). Returns the bytes copied.
 	uint64_t TryReadGuest(uint64_t vaddr, void* dst, uint64_t size) const {

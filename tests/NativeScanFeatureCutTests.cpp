@@ -7,6 +7,7 @@
 #include "graphics/native_gpu/nativePassthrough.h"
 #include "graphics/native_gpu/nativeSafeForms.h"
 #include "graphics/native_gpu/nativeScanFeatures.h"
+#include "graphics/native_gpu/nativeScanShadow.h"
 
 #include <bitset>
 #include <cstdio>
@@ -241,6 +242,63 @@ void TestLayout() {
 	Check(lay.Lay(s.res.plan, 0, guest, &stream) != nullptr, "layout: a segment the GPU VM does not map refuses it");
 }
 
+// Stage 4.4 (G69): the scan shadow reads what a buffer calls in place (ScanShadow::ViewFn, superkeka's guest view)
+// and lays it out the same as through copies.
+void TestScanShadowView() {
+	const std::vector<uint32_t> ib   = Cat({SetSh(0x244u, {0x77u}), Pssr(), Draw()});
+	const uint64_t              ibva = reinterpret_cast<uint64_t>(ib.data());
+	const std::vector<uint32_t> top  = Cat({Draw(), Ib(ibva, static_cast<uint32_t>(ib.size())), Draw()});
+	auto in_ib = [&](uint64_t a, uint64_t bytes) { return a >= ibva && a + bytes <= ibva + 4ull * ib.size(); };
+	uint32_t copies = 0, views = 0;
+	const NG::ScanShadow::ReadFn copy = [&](uint64_t a, void* dst, size_t bytes) -> size_t {
+		copies++;
+		if (!in_ib(a, bytes)) {
+			return 0;
+		}
+		std::memcpy(dst, reinterpret_cast<const void*>(a), bytes);
+		return bytes;
+	};
+	const NG::ScanShadow::ReadFn none = [&](uint64_t, void*, size_t) -> size_t {
+		copies++;
+		return 0;
+	};
+	const NG::ScanShadow::ViewFn view = [&](uint64_t a, uint64_t dwords) -> const uint32_t* {
+		views++;
+		return in_ib(a, 4ull * dwords) ? reinterpret_cast<const uint32_t*>(a) : nullptr;
+	};
+	const NG::ScanShadow::MappedFn mapped = [](uint64_t) { return true; };
+	struct Out {
+		bool                         ok = false;
+		std::vector<uint32_t>        stream;
+		std::vector<NG::DirectSpan>  spans;
+		std::vector<NG::DirectWait>  waits;
+		std::vector<NG::DirectReg>   regs;
+		std::vector<NG::DirectWrite> writes;
+	};
+	auto run = [&](const NG::ScanShadow::ReadFn& read, const NG::ScanShadow::ViewFn& v) {
+		NG::ScanShadow sh;
+		Out            o;
+		sh.Scan(top, false, false, read, 0, mapped, v);
+		o.ok = sh.TakeLayout(reinterpret_cast<uint64_t>(top.data()), 0, &o.stream, &o.spans, &o.waits, &o.regs, &o.writes);
+		return o;
+	};
+	copies           = 0;
+	const Out by_copy = run(copy, {});
+	Check(by_copy.ok && by_copy.stream == Pssr() && copies != 0, "scan view: through copies, the called buffer's PSSR cut is in the stream");
+	copies = 0;
+	views  = 0;
+	const Out by_view = run(none, view);
+	Check(by_view.ok && views != 0 && copies == 0, "scan view: in place, nothing is copied");
+	bool same = by_view.stream == by_copy.stream && by_view.spans.size() == by_copy.spans.size() && by_view.regs.size() == by_copy.regs.size();
+	for (size_t k = 0; same && k < by_copy.spans.size(); k++) {
+		same = by_view.spans[k].va == by_copy.spans[k].va && by_view.spans[k].guest_dw == by_copy.spans[k].guest_dw &&
+		       by_view.spans[k].dw == by_copy.spans[k].dw;
+	}
+	Check(same, "scan view: the same stream, spans and kept registers as through copies");
+	const Out unread = run(none, {});
+	Check(!unread.ok || unread.stream != by_copy.stream, "scan view: without view or copies the called buffer is not seen");
+}
+
 } // namespace
 
 int main() {
@@ -251,6 +309,7 @@ int main() {
 	TestInCalledBuffer();
 	TestCondExec();
 	TestAcb();
+	TestScanShadowView();
 	if (g_failures != 0) {
 		std::fprintf(stderr, "NativeScanFeatureCutTests: %d of %d checks failed\n", g_failures, g_checks);
 		return 1;

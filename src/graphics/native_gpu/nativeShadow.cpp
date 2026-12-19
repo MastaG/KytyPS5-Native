@@ -1878,9 +1878,35 @@ public:
 		if (!ScanShadowOn()) {
 			return;
 		}
+		// KYTY_NATIVE_GPU_SCAN_VIEW (default on; 0: off): what the buffer calls is read in place through the backing's
+		// alias, one locked lookup per view, the last view kept for this buffer only (superkeka's GuestViewAt).
+		static const bool in_place = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_SCAN_VIEW");
+			return v == nullptr || std::strcmp(v, "0") != 0;
+		}();
+		ScanShadow::ViewFn view;
+#if KYTY_GEM_BACKING_SUPPORTED
+		struct Last {
+			const uint8_t* base = nullptr;
+			uint64_t       lo = 0, hi = 0;
+		} last;
+		if (in_place && m_gem != nullptr) {
+			view = [this, &last](uint64_t va, uint64_t dwords) -> const uint32_t* {
+				if (last.base == nullptr || va < last.lo || va >= last.hi) {
+					last.base = m_gem->GuestViewRange(va, &last.lo, &last.hi);
+					if (last.base == nullptr) {
+						return nullptr;
+					}
+				}
+				return 4ull * dwords <= last.hi - va ? reinterpret_cast<const uint32_t*>(last.base + (va - last.lo)) : nullptr;
+			};
+		}
+#else
+		(void)in_place;
+#endif
 		m_scan_shadow.Scan(buf, acb, agr, [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); },
 		                   acb ? 0u : reinterpret_cast<uint64_t>(t_scan_shadow_stop),
-		                   [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); });
+		                   [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); }, view);
 	}
 	ScanShadow m_scan_shadow;
 

@@ -68,12 +68,16 @@ class ScanShadow {
 public:
 	using ReadFn = std::function<size_t(uint64_t va, void* dst, size_t bytes)>;
 	using MappedFn = std::function<bool(uint64_t va)>;
+	// Guest memory in place: `dwords` dwords at va, nullptr when they are not in one view (then `read` copies them).
+	using ViewFn = std::function<const uint32_t*(uint64_t va, uint64_t dwords)>;
 
 	// The buffer `buf` (a pointer into guest memory: its address is its guest address) on a DCB (acb false) or ACB
 	// ring; agr: the AGR queue's. `read` reads guest memory (IB targets, tables).
 	// stop_va: the job ends at this packet down its chain (Options::stop_va); 0: at the buffer's end.
 	// gpu_mapped: whether the GPU VM maps va (the layout's check that a segment can run as an IB2); unset: no layout.
-	void Scan(std::span<const uint32_t> buf, bool acb, bool agr, const ReadFn& read, uint64_t stop_va = 0, const MappedFn& gpu_mapped = {}) {
+	// guest_view: what the buffer calls, read in place (superkeka's guest view); unset: through `read`.
+	void Scan(std::span<const uint32_t> buf, bool acb, bool agr, const ReadFn& read, uint64_t stop_va = 0, const MappedFn& gpu_mapped = {},
+	          const ViewFn& guest_view = {}) {
 		if (buf.empty()) {
 			return;
 		}
@@ -101,8 +105,11 @@ public:
 		m_scan_top  = va;
 		m_scan_stop = stop_va;
 		// The buffer itself is read in place; what it calls goes through `read`.
-		opt.view = [va, end](uint64_t a, uint64_t dwords) -> const uint32_t* {
-			return a >= va && a + 4ull * dwords <= end ? reinterpret_cast<const uint32_t*>(a) : nullptr;
+		opt.view = [va, end, &guest_view](uint64_t a, uint64_t dwords) -> const uint32_t* {
+			if (a >= va && a + 4ull * dwords <= end) {
+				return reinterpret_cast<const uint32_t*>(a);
+			}
+			return guest_view ? guest_view(a, dwords) : nullptr;
 		};
 		const auto t0 = std::chrono::steady_clock::now();
 		SafeForms::ScanBuffer(va, static_cast<uint32_t>(buf.size()), opt, &m_res);
@@ -161,7 +168,7 @@ public:
 			}
 		}
 		if (!acb && p.refuse == SafeForms::Refuse::None && gpu_mapped) {
-			m_take_ok   = LayLocked(s, va, end, read, stop_va, gpu_mapped) && !agr;
+			m_take_ok   = LayLocked(s, va, end, read, stop_va, gpu_mapped, guest_view) && !agr;
 			m_take_va   = va;
 			m_take_stop = stop_va;
 		}
@@ -352,12 +359,19 @@ private:
 	}
 
 	// The plan in m_res as superkeka's passthrough would lay it out for the translator (counts only).
-	bool LayLocked(RingStats& s, uint64_t va, uint64_t end, const ReadFn& read, uint64_t stop_va, const MappedFn& gpu_mapped) {
+	bool LayLocked(RingStats& s, uint64_t va, uint64_t end, const ReadFn& read, uint64_t stop_va, const MappedFn& gpu_mapped,
+	               const ViewFn& guest_view) {
 		PassthroughLayout::Guest guest;
 		guest.read = [&](uint64_t a, void* dst, size_t bytes) -> size_t {
 			if (a >= va && a + bytes <= end) {
 				std::memcpy(dst, reinterpret_cast<const void*>(a), bytes);
 				return bytes;
+			}
+			if (guest_view && bytes % 4u == 0) {
+				if (const uint32_t* in_place = guest_view(a, bytes / 4u); in_place != nullptr) {
+					std::memcpy(dst, in_place, bytes);
+					return bytes;
+				}
 			}
 			return read(a, dst, bytes);
 		};
