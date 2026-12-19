@@ -2064,19 +2064,31 @@ public:
 	void NoteAfterWait(uint32_t slot, const WaitCond& w) {
 		std::lock_guard<std::mutex> lock(m_after_mutex);
 		if (m_after_waits.size() < 4096) {
-			m_after_waits.push_back(AfterWait {slot, w, 0});
+			m_after_waits.push_back(AfterWait {slot, w, 0.0, 0});
 		}
 	}
 	// The after-the-fact check, on each wake of the tracker: a wait whose quiet point the GPU has not passed while its word
-	// already meets it is read again at the next wake; met at two wakes in a row, the GPU may poll a GL2 line that missed
-	// the write, and a job of Kyty's on an amdgpu compute ring writes GL2 back and drops it. (His job runs in a VM of its
+	// already meets it is read again at the next wakes; met for kAfterFlushMs (KYTY_NATIVE_GPU_AFTER_WAIT_FLUSH_MS, 30; 0: never)
+	// with its ring's tracker standing still all that time, the GPU may poll a GL2 line that missed the write, and a job of
+	// Kyty's on an amdgpu compute ring writes GL2 back and drops it. Not "met at two wakes in a row", as it was: wakes come
+	// microseconds apart and a queue that has simply not reached the wait yet looked stuck (PPSA03671: 49 drops for 67
+	// waits, each one while the title's queues hand a word between them, and the gfx CP then sat in a partial flush behind
+	// waves that never ended; without the drop 5223 such waits passed on their own). (His job runs in a VM of its
 	// own, CreateFlushVm; ours in the title's, from the stop's scratch dwords: not ported, gaps.md G69.)
 	void AfterWaitCheck() {
 #if KYTY_GEM_BACKING_SUPPORTED
 		if (m_stopping.load(std::memory_order_acquire) || m_gem == nullptr || m_submitter == nullptr) {
 			return;
 		}
-		bool flush = false;
+		static const double flush_after = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_AFTER_WAIT_FLUSH_MS");
+			return (v != nullptr && v[0] != 0 ? std::strtod(v, nullptr) : 30.0) * 1e-3;
+		}();
+		if (flush_after <= 0.0) {
+			return;
+		}
+		bool         flush = false;
+		const double now   = NowSecShadow();
 		{
 			std::lock_guard<std::mutex> lock(m_after_mutex);
 			if (m_after_waits.empty()) {
@@ -2085,14 +2097,18 @@ public:
 			std::erase_if(m_after_waits, [this](const AfterWait& a) { return Reached(a.w.passed, a.slot); });
 			for (AfterWait& a: m_after_waits) {
 				uint64_t cur = 0;
-				if (m_gem->ReadGuest(a.w.addr, &cur, a.w.wide ? 8 : 4) == 0 || !a.w.Met(cur)) {
-					a.met = 0;
+				const uint32_t at = TrackerValue(a.slot);
+				if (m_gem->ReadGuest(a.w.addr, &cur, a.w.wide ? 8 : 4) == 0 || !a.w.Met(cur) || (a.since != 0.0 && at != a.tracker)) {
+					a.since = 0.0;
 					continue;
 				}
-				if (++a.met >= 2) {
+				if (a.since == 0.0) {
+					a.since   = now;
+					a.tracker = at;
+				} else if (now - a.since >= flush_after) {
 					m_after_checks.fetch_add(1, std::memory_order_relaxed);
-					a.met = 0;
-					flush = true;
+					a.since = 0.0;
+					flush   = true;
 				}
 			}
 		}
@@ -2108,7 +2124,8 @@ public:
 	struct AfterWait {
 		uint32_t slot = 0;
 		WaitCond w;
-		uint32_t met = 0; // wakes in a row its word met it
+		double   since   = 0.0; // when its word was first seen to meet it (0: not met at the last wake)
+		uint32_t tracker = 0;   // its ring's tracker then
 	};
 	std::mutex             m_after_mutex;
 	std::vector<AfterWait> m_after_waits;
