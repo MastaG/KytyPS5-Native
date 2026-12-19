@@ -1770,14 +1770,20 @@ public:
 	// The worker (TranslateChunks): the layout of the guest buffer at `guest` cut at `stop`, when the scan just laid it
 	// out: its stream in `stream`, its spans kept for the next Submit of the gfx translator (PassthroughDrop drops them
 	// if that never comes).
-	bool PassthroughTake(std::span<const uint32_t> guest, const uint32_t* stop, std::vector<uint32_t>* stream) {
+	bool PassthroughTake(std::span<const uint32_t> guest, const uint32_t* stop, std::vector<uint32_t>* stream,
+	                     std::vector<SourcePiece>* sources) {
 		std::lock_guard<std::mutex> lock(m_mutex);
 		if (!m_pt_on) {
 			return false;
 		}
 		m_pt_pending = false;
+		// (ours) A hook acts on draws no cut stands for (a TAA's depth target): the buffer goes whole.
+		if ((NativeUpscaler::PassthroughHookMask() & NativeUpscaler::kPtHookNoCut) != 0) {
+			m_pt_win.hook_whole++;
+			return false;
+		}
 		if (!m_scan_shadow.TakeLayout(reinterpret_cast<uint64_t>(guest.data()), reinterpret_cast<uint64_t>(stop), stream, &m_pt_spans,
-		                              &m_pt_waits, &m_pt_regs, &m_pt_writes)) {
+		                              &m_pt_waits, &m_pt_regs, &m_pt_writes, &m_pt_sources)) {
 			m_pt_win.not_laid++;
 			return false;
 		}
@@ -1794,6 +1800,11 @@ public:
 		}
 		if (stream->empty()) {
 			stream->insert(stream->end(), {0xc0001000u, 0u}); // a NOP for the walk; the spans go before it
+		}
+		// Where the stream's dwords come from, for the hooks that find packets by guest address.
+		sources->clear();
+		for (const PassthroughLayout::Source& s: m_pt_sources) {
+			sources->push_back(SourcePiece {s.dw, s.len, s.va});
 		}
 		m_pt_pending = true;
 		return true;
@@ -1845,13 +1856,15 @@ public:
 		}
 		std::fprintf(stderr,
 		             "native shadow: passthrough %.1fs: buffers=%llu stream_kdw=%.1f span_kdw=%.1f ib2=%llu waits=%llu inline=%llu gates=%llu "
-		             "gate_spans=%llu wakes=%llu | whole: not_laid=%llu no_spans=%llu after_wait=%llu refused=%llu%s | gate checks=%llu changed=%llu\n",
+		             "gate_spans=%llu wakes=%llu | whole: not_laid=%llu no_spans=%llu after_wait=%llu hook_no_cut=%llu refused=%llu%s | gate checks=%llu "
+		             "changed=%llu\n",
 		             now - m_pt_win_start, static_cast<unsigned long long>(w.buffers), static_cast<double>(w.stream_dw) / 1e3,
 		             static_cast<double>(w.span_dw) / 1e3, static_cast<unsigned long long>(w.ib2), static_cast<unsigned long long>(w.waits),
 		             static_cast<unsigned long long>(w.inline_waits), static_cast<unsigned long long>(w.gates),
 		             static_cast<unsigned long long>(w.gate_spans), static_cast<unsigned long long>(w.wakes),
 		             static_cast<unsigned long long>(w.not_laid), static_cast<unsigned long long>(w.no_spans),
-		             static_cast<unsigned long long>(w.after_waits), static_cast<unsigned long long>(w.refused_n), why.c_str(),
+		             static_cast<unsigned long long>(w.after_waits), static_cast<unsigned long long>(w.hook_whole),
+		             static_cast<unsigned long long>(w.refused_n), why.c_str(),
 		             static_cast<unsigned long long>(m_pt_gate_checked.load(std::memory_order_relaxed)),
 		             static_cast<unsigned long long>(m_pt_gate_changed.load(std::memory_order_relaxed)));
 		m_pt_win       = {};
@@ -1859,9 +1872,10 @@ public:
 	}
 	struct PassthroughWindow {
 		uint64_t buffers = 0, stream_dw = 0, span_dw = 0, ib2 = 0, waits = 0, inline_waits = 0, gates = 0, gate_spans = 0, wakes = 0;
-		uint64_t not_laid = 0, no_spans = 0, after_waits = 0, refused_n = 0;
+		uint64_t not_laid = 0, no_spans = 0, after_waits = 0, refused_n = 0, hook_whole = 0;
 		std::array<uint64_t, 16> refused {};
 	};
+	std::vector<PassthroughLayout::Source> m_pt_sources;
 	bool                     m_pt_on      = false; // the passthrough takes buffers (PassthroughMode 2, session on)
 	bool                     m_pt_pending = false; // PassthroughTake's spans wait for the next gfx Submit
 	std::vector<DirectSpan>  m_pt_spans;
@@ -1904,9 +1918,43 @@ public:
 #else
 		(void)in_place;
 #endif
+		// (ours, sk-native-poc) The draws and dispatches the upscaler and frame-generation hooks act on are cut, so the
+		// passthrough's translator sees them (NativeUpscaler::PassthroughHook*). Asked per graphics buffer: a setting
+		// changed in the menu takes effect at the next one.
+		ScanShadow::HookFn hook;
+		if (const uint32_t mask = acb ? 0u : NativeUpscaler::PassthroughHookMask();
+		    (mask & (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookDisplay | NativeUpscaler::kPtHookPacket)) != 0) {
+			// Frame generation's display note: the walk cuts the first draw into each display buffer per boundary.
+			auto DisplayBits = [](const SafeForms::HookQuery& q) -> uint32_t {
+				uint32_t disp = 0;
+				for (uint32_t i = 0; i < 8; i++) {
+					disp |= NativeUpscaler::PassthroughHookDisplay(q.cb[i]) ? 1u << i : 0u;
+				}
+				return disp;
+			};
+			auto DisplayMask = [mask, DisplayBits](const SafeForms::HookQuery& q) -> uint32_t {
+				return (mask & NativeUpscaler::kPtHookDisplay) != 0 ? DisplayBits(q) << SafeForms::kHookDisplayShift : 0u;
+			};
+			hook = [mask, DisplayMask, DisplayBits](const SafeForms::HookQuery& q) -> uint32_t {
+				if ((mask & NativeUpscaler::kPtHookShader) != 0) {
+					if (const uint32_t c = NativeUpscaler::PassthroughHookShader(q.shader); c == NativeUpscaler::kPtShaderCut) {
+						return SafeForms::kHookCut;
+					} else if (c == NativeUpscaler::kPtShaderHl) {
+						// The HUD-less composite: its first draw per boundary and its first into each display buffer.
+						return SafeForms::kHookOnceC | (q.dispatch ? 0u : DisplayMask(q) | (DisplayBits(q) << SafeForms::kHookDisplayHlShift));
+					} else if (c == NativeUpscaler::kPtShaderOnce || c == NativeUpscaler::kPtShaderOnceB) {
+						return (c == NativeUpscaler::kPtShaderOnce ? SafeForms::kHookOnce : SafeForms::kHookOnceB) | (q.dispatch ? 0u : DisplayMask(q));
+					}
+				}
+				if ((mask & NativeUpscaler::kPtHookPacket) != 0 && q.dispatch && NativeUpscaler::PassthroughHookPacket(q.va)) {
+					return SafeForms::kHookCut;
+				}
+				return q.dispatch ? 0u : DisplayMask(q);
+			};
+		}
 		m_scan_shadow.Scan(buf, acb, agr, [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); },
 		                   acb ? 0u : reinterpret_cast<uint64_t>(t_scan_shadow_stop),
-		                   [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); }, view);
+		                   [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); }, view, hook ? &hook : nullptr);
 	}
 	ScanShadow m_scan_shadow;
 
@@ -10192,6 +10240,7 @@ private:
 	uint32_t                                   m_chunk_refused = 0;
 	std::vector<uint32_t>                      m_chunk_flat;
 	std::vector<uint32_t>                      m_pt_stream; // KYTY_NATIVE_GPU_PASSTHROUGH: the stream of the DCB being taken
+	std::vector<SourcePiece>                   m_pt_source; // ... and where its dwords come from
 	uint32_t                                   m_chunk_flat_idle = 0; // see the bound in TranslateChunks
 	std::vector<SourcePiece>                   m_chunk_source;
 	std::vector<uint32_t>                      m_chunk_marks;
@@ -10960,7 +11009,7 @@ private:
 			prep = TakePrep(job.prep, job.buffer, job.size_dw);
 		}
 		// KYTY_NATIVE_GPU_PASSTHROUGH=1: the scan above laid the buffer out: its stream goes as one piece, nothing inlined.
-		const bool pt = !agr && Shadow::Instance().PassthroughTake(whole, job.flatten_stop, &m_pt_stream);
+		const bool pt = !agr && Shadow::Instance().PassthroughTake(whole, job.flatten_stop, &m_pt_stream, &m_pt_source);
 		struct PtDrop {
 			bool on;
 			~PtDrop() {
@@ -10975,6 +11024,7 @@ private:
 			}
 			flattened = true;
 			flat.assign(m_pt_stream.begin(), m_pt_stream.end());
+			source.assign(m_pt_source.begin(), m_pt_source.end()); // the stream's guest addresses (hooks keyed by packet)
 		} else if (prep != nullptr && !prep->stop_found) {
 			flattened = prep->flattened;
 			flat      = std::move(prep->flat);

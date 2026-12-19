@@ -7637,6 +7637,101 @@ void FgAddDisplayBuffer(uint64_t addr, uint64_t size) {
 bool FgWatchDisplay() {
 	return g_disp_any.load(std::memory_order_relaxed) && g_fg.state.load(std::memory_order_relaxed) == 2;
 }
+// ---- KYTY_NATIVE_GPU_PASSTHROUGH: the draws and dispatches the hooks above act on (nativeUpscaler.h) ----
+uint32_t PassthroughHookMask() {
+	const TitleProfile& P = Prof();
+	uint32_t            m = 0;
+	if (P.taa_hash != 0 || P.taa_consumer_hash != 0 || P.taa_out_consumer_hash != 0 || !P.taa_consumer_hashes.empty() ||
+	    P.taa_composite_hash != 0 || P.taa_composite_hash_hdr != 0 || !P.taa_keep_taa_hashes.empty() || !P.taa_keep_taa_hashes_hdr.empty() ||
+	    P.taa_hl_hash != 0 || !P.taa_hl_hashes.empty() || !P.taa_hl_hashes_hdr.empty() || !P.taa_hl_hashes_hdr_ui.empty() || PssrLiveFovWanted()) {
+		m |= kPtHookShader;
+	}
+	if (FgWatchDisplay()) {
+		m |= kPtHookDisplay; // (FgPssrDisplayDraw is diagnostic: eight log lines, no cuts for it)
+	}
+	if (Enabled()) {
+		m |= kPtHookPacket;
+	}
+	if (DepthTargetWanted()) {
+		m |= kPtHookNoCut;
+	}
+	return m;
+}
+uint32_t PassthroughHookShader(uint64_t addr) {
+	if (addr == 0) {
+		return kPtShaderNone;
+	}
+	static std::mutex                             m;
+	static std::unordered_map<uint64_t, uint32_t> seen; // address -> kPtShader* (cleared at 4096)
+	std::lock_guard                               lock(m);
+	if (auto it = seen.find(addr); it != seen.end()) {
+		return it->second;
+	}
+	const uint64_t h = CodeHash64(addr);
+	if (h == 0) {
+		return kPtShaderNone; // (unreadable now, as for the hooks: asked again at its next draw)
+	}
+	const TitleProfile& P  = Prof();
+	auto                in = [h](const std::vector<uint64_t>& v) { return std::find(v.begin(), v.end(), h) != v.end(); };
+	// Boundaries, TAA routes and composites: every draw. The HDR UI blend (FgHdrUiSnapshot: the frame's first UI blend
+	// only) and keep-TAA notes (a hold renewed by any use): the first draw per boundary.
+	const bool cut = h == P.taa_hash || h == P.taa_consumer_hash || h == P.taa_out_consumer_hash || h == P.taa_composite_hash ||
+	                 h == P.taa_composite_hash_hdr || h == kPssrSceneCsHash || in(P.taa_consumer_hashes);
+	// The HUD-less composite (FgHudlessShaderMatch's lists): its hooks act once per boundary.
+	const bool     hl = h == P.taa_hl_hash || in(P.taa_hl_hashes) || in(P.taa_hl_hashes_hdr);
+	const uint32_t c = cut                           ? kPtShaderCut
+	                   : hl                          ? kPtShaderHl
+	                   : in(P.taa_hl_hashes_hdr_ui) ? kPtShaderOnce
+	                   : (in(P.taa_keep_taa_hashes) || in(P.taa_keep_taa_hashes_hdr)) ? kPtShaderOnceB
+	                                                                                  : kPtShaderNone;
+	if (seen.size() >= 4096) {
+		seen.clear();
+	}
+	seen.emplace(addr, c);
+	// The first 32 shaders the passthrough cuts for, with the profile entry that named them (a cut too many costs a
+	// stream item at every draw of the shader: this says which entry to look at).
+	if (static unsigned told = 0; c != kPtShaderNone && told < 32) {
+		told++;
+		const char* why = h == P.taa_hash                 ? "taa_hash"
+		                  : h == P.taa_consumer_hash      ? "taa_consumer_hash"
+		                  : h == P.taa_out_consumer_hash  ? "taa_out_consumer_hash"
+		                  : h == P.taa_composite_hash     ? "taa_composite_hash"
+		                  : h == P.taa_composite_hash_hdr ? "taa_composite_hash_hdr"
+		                  : h == P.taa_hl_hash            ? "taa_hl_hash"
+		                  : h == kPssrSceneCsHash         ? "pssr_scene_cs"
+		                  : in(P.taa_consumer_hashes)     ? "taa_consumer_hashes"
+		                  : in(P.taa_hl_hashes)           ? "taa_hl_hashes"
+		                  : in(P.taa_hl_hashes_hdr)       ? "taa_hl_hashes_hdr"
+		                  : in(P.taa_hl_hashes_hdr_ui)    ? "taa_hl_hashes_hdr_ui"
+		                                                  : "keep_taa";
+		LogJson("{\"event\":\"passthrough_hook_shader\",\"shader\":\"0x%llx\",\"hash\":\"0x%016llx\",\"entry\":\"%s\",\"cut\":\"%s\"}",
+		        static_cast<unsigned long long>(addr), static_cast<unsigned long long>(h), why,
+		        c == kPtShaderCut ? "every" : (c == kPtShaderHl ? "first, and first into each display" : "first"));
+	}
+	return c;
+}
+bool PassthroughHookDisplay(uint64_t base) {
+	if (base == 0) {
+		return false;
+	}
+	for (unsigned i = 0; i < g_disp_addr.size(); i++) {
+		const uint64_t a = g_disp_addr[i].load(std::memory_order_acquire);
+		if (a != 0 && base >= a && base < a + g_disp_size[i].load(std::memory_order_acquire)) {
+			return true;
+		}
+	}
+	return false;
+}
+bool PassthroughHookPacket(uint64_t packet) {
+	std::lock_guard guard(g_mutex);
+	return std::any_of(g_pending.begin(), g_pending.end(), [&](const auto& s) { return s->packet == packet; });
+}
+thread_local bool t_fg_display_recorded = false; // FgDisplayRecorded
+bool FgDisplayRecorded() {
+	const bool r          = t_fg_display_recorded;
+	t_fg_display_recorded = false;
+	return r;
+}
 bool FgNoteDisplayWrite(uint64_t target) {
 	const uint64_t id = g_fg_translated.load(std::memory_order_acquire);
 	if (target == 0 || g_fg.state.load(std::memory_order_relaxed) != 2) {
@@ -7677,6 +7772,7 @@ bool FgNoteDisplayWrite(uint64_t target) {
 	if (r->n > 0 && r->ids[(r->n - 1) % 4] == id) {
 		return true; // the same frame's further draws (its UI)
 	}
+	t_fg_display_recorded = true;
 	r->ids[r->n % 4] = id;
 	r->n++;
 	return true;
@@ -8020,5 +8116,20 @@ bool FgTake(uint64_t, FgFrame*, uint64_t) {
 	return false;
 }
 void FgRelease(int) {}
+uint32_t PassthroughHookMask() {
+	return 0;
+}
+uint32_t PassthroughHookShader(uint64_t) {
+	return 0;
+}
+bool PassthroughHookDisplay(uint64_t) {
+	return false;
+}
+bool PassthroughHookPacket(uint64_t) {
+	return false;
+}
+bool FgDisplayRecorded() {
+	return false;
+}
 } // namespace NativeUpscaler
 #endif

@@ -19,14 +19,14 @@ enum ScanFeature : uint32_t {
 	kScanFeatPssr      = 1u << 3u, // the PSSR route (PssrPacket)
 	kScanFeatFgHudless = 1u << 4u, // frame generation's HUD-less draw, replay or display copy
 	kScanFeatFgHdr     = 1u << 5u, // frame generation's HDR UI snapshot, blend replay or HDR replay
-	kScanFeatCount     = 6u,
+	kScanFeatFgDisplay = 1u << 6u, // frame generation: a draw into a display buffer (FgNoteDisplayWrite)
+	kScanFeatCount     = 7u,
 };
 
 inline thread_local uint32_t t_scan_feature_hits = 0;
-
-inline void ScanShadowFeature(uint32_t bit) {
-	t_scan_feature_hits |= bit;
-}
+// The guest address of the packet the translator is at (set only while a scan shadow is on, 0 else), and its ring.
+inline thread_local uint64_t t_scan_feature_va   = 0;
+inline thread_local bool     t_scan_feature_ring = false;
 
 // The compute SH registers (dword offsets from 0x2c00) the upscaler boundary's dispatches write and the translator sets
 // back to the title's values after them: NativeUpscaler::kTouchedSh (nativePm4.cpp checks the two lists are equal).
@@ -37,8 +37,9 @@ inline constexpr uint32_t kScanFeatShCount = sizeof(kScanFeatSh) / sizeof(kScanF
 // Where a PSSR route boundary went in (the R_PSSR NOP's guest address) and the title's values of kScanFeatSh the
 // translator restored after it (bit i of `known`: it had a value for kScanFeatSh[i]).
 struct ScanFeatureSite {
-	uint64_t va    = 0;
-	uint32_t known = 0;
+	uint64_t va      = 0;
+	uint32_t feature = kScanFeatPssr; // the kScanFeat bit (PSSR: with its SH values; others: the site only)
+	uint32_t known   = 0;
 	uint32_t sh[kScanFeatShCount] {};
 };
 // Set by the scan shadow while it runs (KYTY_NATIVE_GPU_SCAN_SHADOW=1); unset: the translator's call does nothing. The
@@ -62,6 +63,20 @@ inline void ScanShadowFeatureSite(uint64_t va, bool compute_ring, Find find) {
 		}
 	}
 	sink(s, compute_ring);
+}
+
+// A hook acted at the packet the translator is at: marked for the buffer's feature count, and (but the PSSR route,
+// which sends its site with its values) its site to the scan shadow, which checks the scan cut there.
+inline void ScanShadowFeature(uint32_t bit) {
+	t_scan_feature_hits |= bit;
+	if (bit != kScanFeatPssr && t_scan_feature_va != 0) {
+		if (const ScanSiteSink sink = g_scan_site_sink.load(std::memory_order_acquire); sink != nullptr) {
+			ScanFeatureSite s;
+			s.va      = t_scan_feature_va;
+			s.feature = bit;
+			sink(s, t_scan_feature_ring);
+		}
+	}
 }
 
 } // namespace Libs::Graphics::NativeGpu

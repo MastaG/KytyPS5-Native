@@ -43,11 +43,15 @@ const char* PassthroughLayout::Lay(const SafeForms::Plan& plan, uint64_t stop, c
 	waits.clear();
 	regs.clear();
 	m_ranges.clear();
+	sources.clear();
 	size_t     w = 0, k = 0;
 	uint64_t   skip_to = 0; // a WaitUntilSafe's group ends here: the segment after it starts here
 	uint64_t   group_from = 0; // and the part the segment holds starts here
 	auto copy = [&](uint64_t va, uint32_t dw) {
 		const size_t at = stream->size();
+		if (dw != 0) {
+			sources.push_back({static_cast<uint32_t>(at), dw, va});
+		}
 		stream->resize(at + dw);
 		return dw == 0 || guest.read(va, stream->data() + at, 4ull * dw) == 4ull * dw;
 	};
@@ -119,6 +123,7 @@ const char* PassthroughLayout::Lay(const SafeForms::Plan& plan, uint64_t stop, c
 					return "a cut could not be read";
 				}
 				features++;
+				hooks += it.op != 0x10u ? 1u : 0u; // (a draw or dispatch, not a Kyty NOP)
 				break;
 			case SafeForms::Item::Context:
 				if (!it.cond && it.ctx == SafeForms::kSlotEmpty && (it.detail & 0xfu) == 2u) {

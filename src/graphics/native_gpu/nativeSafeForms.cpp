@@ -23,6 +23,7 @@ constexpr uint32_t kDrawIndexIndirect = 0x25;
 constexpr uint32_t kDrawIndex2        = 0x27;
 constexpr uint32_t kDrawIndirectMulti = 0x2C;
 constexpr uint32_t kDrawIndexAuto     = 0x2D;
+constexpr uint32_t kDrawIndexOffset2  = 0x35;
 constexpr uint32_t kWriteData         = 0x37;
 constexpr uint32_t kDrawIdxIndMulti   = 0x38;
 constexpr uint32_t kMemSemaphoreOp    = 0x39;
@@ -899,7 +900,10 @@ private:
 				m_res.dwords += k.len;
 				continue;
 			}
-			if (k.plain || (PlanOpen() && !m_cond_active && RunsAsWritten(k.op, w[k.pos], b, k.len - 1u, k.table))) {
+			// (ours) Options::hook_cut: a draw or dispatch no hook acts on runs as written; one it acts on is cut (Single).
+			const bool hook_op = m_opt.hook_cut != nullptr && !Acb() && HookOp(k.op);
+			if (k.plain || (PlanOpen() && !m_cond_active &&
+			                (hook_op ? !HookHere(f.va + 4ull * k.pos, k.op) : RunsAsWritten(k.op, w[k.pos], b, k.len - 1u, k.table)))) {
 				if (run == run_end) {
 					run = k.pos;
 				}
@@ -933,11 +937,11 @@ private:
 			case kSetShReg: return !AnyKept(false, b[0] & 0xffffu, n - 1u);
 			case kSetContextReg: return !Acb() && !AnyKept(true, b[0] & 0xffffu, n - 1u);
 			case kDispatchDirect:
-			case kDispatchIndirect: return !Acb() || (b[n - 1u] & kDispatchTunnel) == 0u;
+			case kDispatchIndirect: return (!Acb() && m_opt.hook_cut == nullptr) || (Acb() && (b[n - 1u] & kDispatchTunnel) == 0u);
 			case kDrawIndirect:
 			case kDrawIndexIndirect:
 			case kDrawIndex2:
-			case kDrawIndexAuto: return !Acb();
+			case kDrawIndexAuto: return !Acb() && m_opt.hook_cut == nullptr; // (ours) Options::hook_cut asks for each
 			case kAcquireMem: return true;
 			default: return false;
 		}
@@ -984,6 +988,7 @@ private:
 				for (uint32_t i = 0; found != 0 && i < dw; i += 2) {
 					if (const uint32_t reg = table[i] & 0xffffu; keep[std::min(reg, 1024u)] != 0) {
 						m_run_regs.push_back({0, reg, table[i + 1], ctx ? PlanReg::kContext : PlanReg::kSh});
+						Track(ctx, reg, table[i + 1]);
 					}
 				}
 				return true;
@@ -1904,7 +1909,90 @@ private:
 		m_plan->waits.push_back({va, Addr(b[1], b[2]) & ~3ull, wide ? Addr(b[3], b[4]) : b[3], wide ? Addr(b[5], b[6]) : b[4], b[0], wide, kind});
 	}
 
+	// (ours) Options::hook_regs: a kept context or SH register's value as the walk has it.
+	void Track(bool ctx, uint32_t reg, uint32_t value) const {
+		if (m_opt.hook_regs != nullptr && reg < 1024u) {
+			(ctx ? m_opt.hook_regs->ctx : m_opt.hook_regs->sh)[reg] = value;
+		}
+	}
+	// (ours) The draws and dispatches Options::hook_cut is asked about.
+	static bool HookOp(uint32_t op) {
+		switch (op) {
+			case kDispatchDirect:
+			case kDispatchIndirect:
+			case kDrawIndirect:
+			case kDrawIndexIndirect:
+			case kDrawIndex2:
+			case kDrawIndexAuto:
+			case kDrawIndexOffset2: return true;
+			default: return false;
+		}
+	}
+	static constexpr uint64_t Addr40(uint32_t lo, uint32_t hi) {
+		return (static_cast<uint64_t>(lo) << 8u) | (static_cast<uint64_t>(hi & 0xffu) << 40u);
+	}
+	// (ours) A new boundary epoch for HookHere's once-per-boundary cuts.
+	void EpochReset() {
+		HookRegs& e = m_opt.hook_regs != nullptr ? *m_opt.hook_regs : m_hook_local;
+		e.once_done = 0;
+		e.disp_n    = 0;
+		e.hl_n      = 0;
+	}
+	// (ours) Whether a hook acts on the draw or dispatch at va: Options::hook_cut, asked once per packet.
+	bool HookHere(uint64_t va, uint32_t op) {
+		if (m_opt.hook_cut == nullptr || Acb() || !HookOp(op)) {
+			return false;
+		}
+		if (va == m_hook_va) {
+			return m_hook_res;
+		}
+		HookQuery q;
+		q.va       = va;
+		q.op       = op;
+		q.dispatch = op == kDispatchDirect || op == kDispatchIndirect;
+		if (const HookRegs* r = m_opt.hook_regs; r != nullptr) {
+			q.shader = q.dispatch ? Addr40(r->sh[0x20Cu], r->sh[0x20Du]) : Addr40(r->sh[0x008u], r->sh[0x009u]);
+			for (uint32_t i = 0; i < 8; i++) {
+				q.cb[i] = Addr40(r->ctx[0x318u + 0xFu * i], r->ctx[0x390u + i]);
+			}
+		}
+		m_hook_va        = va;
+		const uint32_t a = (*m_opt.hook_cut)(q);
+		HookRegs&      e = m_opt.hook_regs != nullptr ? *m_opt.hook_regs : m_hook_local;
+		m_hook_res       = (a & kHookCut) != 0;
+		if (m_hook_res) {
+			EpochReset(); // a boundary may emit new guides: once-per-boundary hooks act again
+			return true;
+		}
+		if (const uint32_t once = a & (kHookOnce | kHookOnceB | kHookOnceC); (once & ~e.once_done) != 0) {
+			e.once_done |= once;
+			m_hook_res = true;
+		}
+		// The first draw into each display buffer since the boundary, per list.
+		auto first_into = [&](uint32_t disp, std::array<uint64_t, 8>& seen_list, uint32_t& n) {
+			for (uint32_t i = 0; i < 8; i++) {
+				if (((disp >> i) & 1u) == 0) {
+					continue;
+				}
+				bool seen = false;
+				for (uint32_t k = 0; k < n && !seen; k++) {
+					seen = seen_list[k] == q.cb[i];
+				}
+				if (!seen && n < seen_list.size()) {
+					seen_list[n++] = q.cb[i];
+					m_hook_res     = true;
+				}
+			}
+		};
+		first_into((a >> kHookDisplayShift) & 0xffu, e.disp_seen, e.disp_n);
+		first_into((a >> kHookDisplayHlShift) & 0xffu, e.hl_seen, e.hl_n);
+		return m_hook_res;
+	}
+
 	void Keep(PlanReg::Space space, uint32_t reg, uint32_t value) {
+		if (space == PlanReg::kContext || space == PlanReg::kSh) {
+			Track(space == PlanReg::kContext, reg, value);
+		}
 		PlanReg r;
 		r.space = space;
 		r.reg   = reg;
@@ -1931,6 +2019,7 @@ private:
 		for (uint32_t i = 1; i < n; i++) {
 			if (const uint32_t reg = reg0 + (i - 1u); Kept(ctx ? m_opt.keep_ctx : m_opt.keep_sh, reg)) {
 				out->push_back({0, reg, b[i], ctx ? PlanReg::kContext : PlanReg::kSh});
+				Track(ctx, reg, b[i]);
 			}
 		}
 	}
@@ -2162,6 +2251,12 @@ private:
 		}
 		// (ours) A NOP one of our features acts on: its own cut, on either ring (over a marker NOP's Packet cut).
 		if (op == kNop && m_opt.kyty_features && ((h >> 2u) & 0x3fu) == kKytyNopPssr && a.act <= Act::Cut) {
+			a.act    = Act::Cut;
+			a.kind   = Item::Feature;
+			EpochReset(); // (HookHere: the PSSR route's boundary emits new guides)
+		}
+		// (ours) A draw or dispatch one of our hooks acts on (Options::hook_cut): into the stream, for the translator.
+		if (a.act == Act::AsIs && HookHere(va, op)) {
 			a.act  = Act::Cut;
 			a.kind = Item::Feature;
 		}
@@ -2336,6 +2431,9 @@ private:
 	std::vector<PlanReg>&        m_pkt_regs;   // the packet's (PlanKeep)
 	std::vector<PlanReg>&        m_run_regs;   // ... of the packets Step takes together (RunsAsWritten)
 	std::array<uint32_t, 8>      m_draw_at {}; // Attach: where in Plan::regs each draw state's last write is
+	uint64_t                     m_hook_va  = 0; // HookHere: the packet last asked about, and the answer
+	bool                         m_hook_res = false;
+	HookRegs                     m_hook_local; // HookHere's epoch when Options::hook_regs is unset
 	std::array<uint32_t, 256>    m_reg_key {}; // KeepLast: (space << 16 | reg) + 1 per slot
 	std::array<uint32_t, 256>    m_reg_at {};  // ... and where in Plan::regs its write is
 	PlanWait                     m_pkt_wait {};

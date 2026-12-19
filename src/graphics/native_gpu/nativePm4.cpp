@@ -5352,6 +5352,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		// composite also gets the HUD-less frame saved ahead of it (FgHudlessDraw).
 		if (!m_compute_ring && NativeUpscaler::FgWatchDisplay()) {
 			bool display = false;
+			(void)NativeUpscaler::FgDisplayRecorded(); // (a note of another hook's, before this draw)
 			for (uint32_t i = 0; i < 8; i++) {
 				const uint32_t step = i * kCbColorStride;
 				const uint64_t base = (static_cast<uint64_t>(reg(cx, kCbColor0Base + step)) << 8u) |
@@ -5359,6 +5360,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				if (base != 0 && ((reg(cx, kCbColor0Info + step) >> 2u) & 0x1fu) != 0) {
 					display = NativeUpscaler::FgNoteDisplayWrite(base) || display;
 				}
+			}
+			if (NativeUpscaler::FgDisplayRecorded()) {
+				ScanShadowFeature(kScanFeatFgDisplay); // (recorded a frame here: a draw the passthrough has to cut)
 			}
 			if (display && hudless_hook) {
 				hudless_hook();
@@ -7272,6 +7276,13 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					break;
 				default: break;
 			}
+		}
+		// KYTY_NATIVE_GPU_SCAN_SHADOW: the packet's guest address, for the sites of the hooks acting on it
+		// (nativeScanFeatures.h).
+		if (g_scan_site_sink.load(std::memory_order_relaxed) != nullptr) {
+			uint32_t left       = 0;
+			t_scan_feature_va   = source_va(static_cast<uint32_t>(dw), &left);
+			t_scan_feature_ring = m_compute_ring;
 		}
 		switch (op) {
 			case IT_RELEASE_MEM: // libSceAgc's, as agc.cpp writes it: the same body as Kyty's NOP marker

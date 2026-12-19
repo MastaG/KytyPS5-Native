@@ -12,6 +12,7 @@
 #include <bitset>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <vector>
 
@@ -394,6 +395,180 @@ void TestKeptLast() {
 	}
 }
 
+
+// G69 stage 5 (ours): the draws and dispatches our upscaler and frame-generation hooks act on (Options::hook_cut) are
+// Feature cuts, found by the shader address and colour targets the walk tracks from the kept writes and the ring state
+// (Options::hook_regs); the others run as written. Batched and one by one alike. The layout says where the stream's
+// dwords come from, so the translator's hooks find a cut draw by its guest address.
+void TestHookCut() {
+	std::bitset<1024> sh, cx;
+	sh.set(0x008u);
+	sh.set(0x009u);
+	sh.set(0x20Cu);
+	sh.set(0x20Du);
+	for (uint32_t i = 0; i < 8; i++) {
+		cx.set(0x318u + 0xFu * i);
+		cx.set(0x390u + i);
+	}
+	const std::function<uint32_t(const SF::HookQuery&)> hook = [](const SF::HookQuery& q) -> uint32_t {
+		if (q.shader == 0x12345600ull || q.shader == 0xABCDEF00ull) {
+			return SF::kHookCut;
+		}
+		return !q.dispatch && q.cb[0] == 0x500000ull ? 1u << SF::kHookDisplayShift : 0u; // CB_COLOR0 in a display buffer
+	};
+	const auto top = Cat({SetSh(0x008u, {0x777777u, 0u}), Draw(), SetSh(0x008u, {0x123456u, 0u}), Draw(), Draw(), SetSh(0x20Cu, {0xABCDEFu, 0u}),
+	                      Dispatch(), SetSh(0x20Cu, {0x1u, 0u}), Dispatch(), SetCtx(0x318u, {0x5000u}), SetSh(0x008u, {0x777777u, 0u}), Draw(), Draw(), Pssr(), Draw()});
+	auto features = [](const SF::Plan& p, std::vector<uint8_t>* ops) {
+		uint32_t n = 0;
+		for (const SF::PlanItem& i: p.items) {
+			if (i.kind == SF::Item::Feature) {
+				n++;
+				ops->push_back(i.op);
+			}
+		}
+		return n;
+	};
+	std::vector<SF::Item> batched_kinds;
+	for (const bool one_by_one: {false, true}) {
+		Scan            s(true);
+		SF::HookRegs    regs;
+		s.opt.keep_ctx   = &cx;
+		s.opt.keep_sh    = &sh;
+		s.opt.hook_cut   = &hook;
+		s.opt.hook_regs  = &regs;
+		s.opt.one_by_one = one_by_one;
+		const SF::Plan&      p = s.Run(top);
+		std::vector<uint8_t> ops;
+		Check(features(p, &ops) == 6, "hook cut: the draws with the hooked PS, the hooked dispatch, the first draw into the display "
+		                              "and the first after the PSSR cut are cut, with the PSSR NOP");
+		Check(ops == std::vector<uint8_t>({0x2D, 0x2D, 0x15, 0x2D, 0x10, 0x2D}), "hook cut: in walk order; the second draw into the display is not cut");
+		Check(regs.sh[0x008u] == 0x777777u && regs.sh[0x20Cu] == 0x1u && regs.ctx[0x318u] == 0x5000u, "hook cut: the ring state as the buffer leaves it");
+		if (!one_by_one) {
+			batched_kinds = s.Kinds();
+		} else {
+			Check(s.Kinds() == batched_kinds, "hook cut: one by one, the same plan as batched");
+		}
+		// The next buffer: the colour target is still the display, and the boundary the same: no cut. After a new
+		// boundary (the epoch HookRegs carries, cleared as a kHookCut would) its first draw is cut.
+		{
+			SF::HookRegs same = regs;
+			Scan         s3(true);
+			s3.opt.keep_ctx  = &cx;
+			s3.opt.keep_sh   = &sh;
+			s3.opt.hook_cut  = &hook;
+			s3.opt.hook_regs = &same;
+			std::vector<uint8_t> ops3;
+			Check(features(s3.Run(Draw()), &ops3) == 0, "hook cut: the same boundary's next buffer cuts no second draw into the display");
+		}
+		regs.disp_n = 0;
+		Scan s2(true);
+		s2.opt.keep_ctx  = &cx;
+		s2.opt.keep_sh   = &sh;
+		s2.opt.hook_cut  = &hook;
+		s2.opt.hook_regs = &regs;
+		std::vector<uint8_t> ops2;
+		Check(features(s2.Run(Draw()), &ops2) == 1, "hook cut: the ring state carries into the next buffer");
+		// The layout: the cuts in the stream, each with its guest address.
+		NG::PassthroughLayout        lay;
+		NG::PassthroughLayout::Guest guest;
+		guest.read       = [&](uint64_t va, void* dst, size_t bytes) { return s.opt.read(va, dst, bytes); };
+		guest.gpu_mapped = [](uint64_t) { return true; };
+		std::vector<uint32_t> stream;
+		Check(lay.Lay(p, 0, guest, &stream) == nullptr && lay.hooks == 5, "hook cut: laid out, five hook cuts in the stream");
+		bool mapped = true;
+		for (const SF::PlanItem& i: p.items) {
+			if (i.kind != SF::Item::Feature || i.op == 0x10u) {
+				continue;
+			}
+			bool found = false;
+			for (const auto& src: lay.sources) {
+				found = found || (src.va == i.va && src.len == i.dw && src.dw + src.len <= stream.size() &&
+				                  std::memcmp(stream.data() + src.dw, s.mem[kTop].data() + (i.va - kTop) / 4u, 4ull * src.len) == 0);
+			}
+			mapped = mapped && found;
+		}
+		Check(mapped, "hook cut: each cut's stream dwords are mapped to its guest address");
+	}
+	{
+		Scan s(true);
+		s.opt.keep_ctx = &cx;
+		s.opt.keep_sh  = &sh;
+		std::vector<uint8_t> ops;
+		Check(features(s.Run(top), &ops) == 1 && ops == std::vector<uint8_t>({0x10}), "hook cut off: no draw or dispatch is cut (the PSSR NOP is)");
+	}
+}
+
+
+// G69 stage 5 (ours): kHookOnce cuts the first such draw since the last kHookCut or PSSR NOP, each kHookOnce class on
+// its own; the state is the ring's (HookRegs), so a later buffer of the same boundary cuts none.
+void TestHookOnce() {
+	std::bitset<1024> sh, cx;
+	sh.set(0x008u);
+	sh.set(0x009u);
+	const std::function<uint32_t(const SF::HookQuery&)> hook = [](const SF::HookQuery& q) -> uint32_t {
+		return q.shader == 0x11111100ull ? SF::kHookOnce : q.shader == 0x22222200ull ? SF::kHookOnceB : q.shader == 0x33333300ull ? SF::kHookCut : 0u;
+	};
+	auto run = [&](SF::HookRegs& regs, const std::vector<uint32_t>& buf) {
+		Scan s(true);
+		s.opt.keep_ctx  = &cx;
+		s.opt.keep_sh   = &sh;
+		s.opt.hook_cut  = &hook;
+		s.opt.hook_regs = &regs;
+		std::vector<uint8_t> ops;
+		for (const SF::PlanItem& i: s.Run(buf).items) {
+			if (i.kind == SF::Item::Feature) {
+				ops.push_back(i.op);
+			}
+		}
+		return ops;
+	};
+	SF::HookRegs regs;
+	const auto   a = run(regs, Cat({SetSh(0x008u, {0x111111u, 0u}), Draw(), Draw(), SetSh(0x008u, {0x222222u, 0u}), Draw(), Draw(),
+	                                SetSh(0x008u, {0x111111u, 0u}), Draw()}));
+	Check(a.size() == 2, "hook once: the first draw of each class is cut, the rest run as written");
+	const auto b = run(regs, Cat({Draw(), SetSh(0x008u, {0x333333u, 0u}), Draw(), SetSh(0x008u, {0x111111u, 0u}), Draw(), Draw()}));
+	Check(b.size() == 2, "hook once: none again in a later buffer of the same boundary; after a kHookCut the first is cut again");
+	const auto c = run(regs, Cat({Pssr(), Draw(), Draw()}));
+	Check(c == std::vector<uint8_t>({0x10, 0x2D}), "hook once: a PSSR NOP starts a new boundary too");
+}
+
+
+// G69 stage 5 (ours): a class cut at its first draw per boundary (kHookOnceC) and at its first draw into each display
+// buffer, tracked apart from the plain display note (kHookDisplayHlShift): a UI draw into the display first does not
+// hide the composite's draw into it.
+void TestHookHl() {
+	std::bitset<1024> sh, cx;
+	sh.set(0x008u);
+	sh.set(0x009u);
+	cx.set(0x318u);
+	cx.set(0x390u);
+	const std::function<uint32_t(const SF::HookQuery&)> hook = [](const SF::HookQuery& q) -> uint32_t {
+		const uint32_t disp = q.cb[0] == 0x500000ull ? 1u : 0u;
+		if (q.shader == 0x44444400ull) {
+			return SF::kHookOnceC | (disp << SF::kHookDisplayShift) | (disp << SF::kHookDisplayHlShift);
+		}
+		return disp << SF::kHookDisplayShift;
+	};
+	Scan         s(true);
+	SF::HookRegs regs;
+	s.opt.keep_ctx  = &cx;
+	s.opt.keep_sh   = &sh;
+	s.opt.hook_cut  = &hook;
+	s.opt.hook_regs = &regs;
+	const auto buf = Cat({SetCtx(0x318u, {0x6000u}), SetSh(0x008u, {0x444444u, 0u}), Draw(), Draw(), SetCtx(0x318u, {0x5000u}),
+	                      SetSh(0x008u, {0x555555u, 0u}), Draw(), Draw(), SetSh(0x008u, {0x444444u, 0u}), Draw(), Draw()});
+	std::vector<uint32_t> at;
+	uint32_t              n = 0;
+	for (const SF::PlanItem& i: s.Run(buf).items) {
+		if (i.op == 0x2D) {
+			at.push_back(i.kind == SF::Item::Feature ? 1u : 0u);
+		}
+		n += i.kind == SF::Item::Feature ? 1u : 0u;
+	}
+	Check(n == 3, "hook hl: three cuts: the class's first draw, the first UI draw into the display, the class's first into it");
+	(void)at;
+}
+
 } // namespace
 
 int main() {
@@ -406,6 +581,9 @@ int main() {
 	TestAcb();
 	TestScanShadowView();
 	TestKeptLast();
+	TestHookCut();
+	TestHookOnce();
+	TestHookHl();
 	if (g_failures != 0) {
 		std::fprintf(stderr, "NativeScanFeatureCutTests: %d of %d checks failed\n", g_failures, g_checks);
 		return 1;

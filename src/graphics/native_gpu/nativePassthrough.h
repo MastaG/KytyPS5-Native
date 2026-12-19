@@ -45,6 +45,15 @@ public:
 	uint64_t                stop_valid = 0; // plans ended at `stop` whose REWIND the scan saw valid
 	std::array<uint64_t, 4> gate_items {};  // CPU-wait gates, 0x8E, REWINDs valid at the scan, REWIND gates
 	uint64_t                features = 0;   // (ours) Item::Feature cuts copied into the stream
+	uint64_t                hooks    = 0;   // (ours) ... of them draws and dispatches (Options::hook_cut)
+	// (ours) Where the stream's dwords come from: [dw, dw + len) of the stream are the guest's dwords from va (the
+	// translator's hooks find packets by their guest address).
+	struct Source {
+		uint32_t dw  = 0;
+		uint32_t len = 0;
+		uint64_t va  = 0;
+	};
+	std::vector<Source> sources;
 	// (ours, sk-native-poc) Over the spans before one stream dword, an SH, UCONFIG or draw-state register keeps only its
 	// last write (the translator's copy is read at the stream dword, not between them). Context keeps one write per span:
 	// the translator checks display DCC per span. Off: the plan's writes as they are.

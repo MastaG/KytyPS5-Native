@@ -44,6 +44,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <cstdint>
 #include <cstdio>
@@ -70,6 +71,8 @@ public:
 	using MappedFn = std::function<bool(uint64_t va)>;
 	// Guest memory in place: `dwords` dwords at va, nullptr when they are not in one view (then `read` copies them).
 	using ViewFn = std::function<const uint32_t*(uint64_t va, uint64_t dwords)>;
+	// (ours) Whether our hooks act on a draw or dispatch (SafeForms::Options::hook_cut).
+	using HookFn = std::function<uint32_t(const SafeForms::HookQuery&)>;
 
 	// The buffer `buf` (a pointer into guest memory: its address is its guest address) on a DCB (acb false) or ACB
 	// ring; agr: the AGR queue's. `read` reads guest memory (IB targets, tables).
@@ -77,7 +80,7 @@ public:
 	// gpu_mapped: whether the GPU VM maps va (the layout's check that a segment can run as an IB2); unset: no layout.
 	// guest_view: what the buffer calls, read in place (superkeka's guest view); unset: through `read`.
 	void Scan(std::span<const uint32_t> buf, bool acb, bool agr, const ReadFn& read, uint64_t stop_va = 0, const MappedFn& gpu_mapped = {},
-	          const ViewFn& guest_view = {}) {
+	          const ViewFn& guest_view = {}, const HookFn* hook = nullptr) {
 		if (buf.empty()) {
 			return;
 		}
@@ -104,6 +107,13 @@ public:
 		// The copy's writes, the last only (user, "dedupe them"); KYTY_NATIVE_GPU_KEPT_ALL=1: every write, as before.
 		opt.kept_last           = !KeptAll();
 		m_layout.last_at_point  = !KeptAll();
+		// (ours) Draws and dispatches our hooks act on are cut; the copy then keeps the registers the hooks read.
+		if (hook != nullptr && *hook && !acb) {
+			opt.hook_cut  = hook;
+			opt.hook_regs = &m_hook_regs[ring];
+			opt.keep_ctx  = &HookKeepContext();
+			opt.keep_sh   = &HookKeepSh();
+		}
 		s.stops += stop_va != 0 ? 1u : 0u;
 		m_scan_top  = va;
 		m_scan_stop = stop_va;
@@ -179,6 +189,7 @@ public:
 		s.runs += runs ? 1u : 0u;
 		t_scan_shadow_pending = {true, ring, m_res.dwords, runs};
 		NoteCutsLocked(ring);
+		NoteHookCutsLocked(s);
 		t_scan_feature_hits = 0;
 		// The first buffer with each strict form, per ring: where it is.
 		for (const SafeForms::Finding& f: m_res.findings) {
@@ -218,7 +229,7 @@ private:
 		// PassthroughLayout::Lay of the graphics plans: laid out, refused (by reason, kLayWhy slots), the stream the
 		// translator would walk, the guest dwords the spans call, spans, their waits (cut ones) and kept registers.
 		uint64_t lay_ok = 0, lay_refused = 0, lay_stream_dw = 0, lay_span_dw = 0, lay_spans = 0, lay_waits = 0, lay_waits_cut = 0;
-		uint64_t lay_regs = 0, lay_features = 0;
+		uint64_t lay_regs = 0, lay_features = 0, lay_hooks = 0;
 		double   lay_ms   = 0.0;
 		// The kept register writes (user, "count them"): by kind (kKept*), the last write of each register in its span
 		// and at its stream point (the spans the translator emits before one stream dword), and per register
@@ -231,6 +242,9 @@ private:
 		std::array<uint64_t, kScanFeatShCount> sh_unknown_reg {}, sh_differ_reg {};
 		uint64_t gate_items[4] {};
 		std::array<uint64_t, kScanFeatCount>                              feat {};
+		// (ours) The hook cuts (draws, dispatches) and the translator's hook sites at a cut and with none, per feature.
+		uint64_t                             hook_draws = 0, hook_dispatches = 0;
+		std::array<uint64_t, kScanFeatCount> hook_at_cut {}, hook_missed {};
 	};
 
 
@@ -299,12 +313,26 @@ private:
 					ops += b;
 				}
 			}
-			static constexpr const char* kFeatName[kScanFeatCount] = {"taa", "taa_skip", "composite", "pssr", "fg_hudless", "fg_hdr"};
+			static constexpr const char* kFeatName[kScanFeatCount] = {"taa", "taa_skip", "composite", "pssr", "fg_hudless", "fg_hdr", "fg_display"};
 			std::string                  feat;
 			for (uint32_t b = 0; b < kScanFeatCount; b++) {
 				if (s.feat[b] != 0) {
 					feat += std::string(" ") + kFeatName[b] + "=" + std::to_string(s.feat[b]);
 				}
+			}
+			if (s.hook_draws != 0 || s.hook_dispatches != 0) {
+				std::string at, missed;
+				for (uint32_t b = 0; b < kScanFeatCount; b++) {
+					if (s.hook_at_cut[b] != 0) {
+						at += std::string(" ") + kFeatName[b] + "=" + std::to_string(s.hook_at_cut[b]);
+					}
+					if (s.hook_missed[b] != 0) {
+						missed += std::string(" ") + kFeatName[b] + "=" + std::to_string(s.hook_missed[b]);
+					}
+				}
+				std::fprintf(stderr, "scan shadow: %s %.1fs hook cuts: draws=%llu dispatches=%llu | hooks at a cut:%s | hooks with none:%s\n",
+				             ring == 1 ? "ACB" : "DCB", secs, static_cast<unsigned long long>(s.hook_draws),
+				             static_cast<unsigned long long>(s.hook_dispatches), at.c_str(), missed.c_str());
 			}
 			std::string regs;
 			for (uint32_t k = 0; k < kScanFeatShCount; k++) {
@@ -361,12 +389,12 @@ private:
 				}
 				std::fprintf(stderr,
 				             "scan shadow: DCB %.1fs layout: ok=%llu refused=%llu stream_kdw=%.1f span_kdw=%.1f spans=%llu waits=%llu (cut %llu) "
-				             "regs=%llu features=%llu lay_ms/s=%.2f gates(cpu,lod,rewind_valid,rewind_gate)=%llu,%llu,%llu,%llu | why:%s\n",
+				             "regs=%llu features=%llu (hooks %llu) lay_ms/s=%.2f gates(cpu,lod,rewind_valid,rewind_gate)=%llu,%llu,%llu,%llu | why:%s\n",
 				             secs, static_cast<unsigned long long>(s.lay_ok), static_cast<unsigned long long>(s.lay_refused),
 				             static_cast<double>(s.lay_stream_dw) / 1e3, static_cast<double>(s.lay_span_dw) / 1e3,
 				             static_cast<unsigned long long>(s.lay_spans), static_cast<unsigned long long>(s.lay_waits),
 				             static_cast<unsigned long long>(s.lay_waits_cut), static_cast<unsigned long long>(s.lay_regs),
-				             static_cast<unsigned long long>(s.lay_features), s.lay_ms / secs, static_cast<unsigned long long>(s.gate_items[0]),
+				             static_cast<unsigned long long>(s.lay_features), static_cast<unsigned long long>(s.lay_hooks), s.lay_ms / secs, static_cast<unsigned long long>(s.gate_items[0]),
 				             static_cast<unsigned long long>(s.gate_items[1]), static_cast<unsigned long long>(s.gate_items[2]),
 				             static_cast<unsigned long long>(s.gate_items[3]), why.c_str());
 			}
@@ -381,6 +409,42 @@ private:
 		}
 		m_win       = {};
 		m_win_start = now;
+	}
+
+	// (ours) With hook cuts: the registers the translator's draw and dispatch hooks read, kept as well (PS and CS address
+	// and user data; the colour targets' base, view, info, attributes; CB_BLEND0_CONTROL).
+	static const std::bitset<1024>& HookKeepContext() {
+		static const std::bitset<1024> bits = [] {
+			std::bitset<1024> b = PassthroughKeepContext();
+			for (uint32_t i = 0; i < 8; i++) {
+				for (const uint32_t off: {0x318u, 0x31Bu, 0x31Cu, 0x31Du}) {
+					b.set(off + 0xFu * i);
+				}
+				b.set(0x390u + i);
+				b.set(0x3B0u + i);
+				b.set(0x3B8u + i);
+			}
+			b.set(0x1E0u);
+			return b;
+		}();
+		return bits;
+	}
+	static const std::bitset<1024>& HookKeepSh() {
+		static const std::bitset<1024> bits = [] {
+			std::bitset<1024> b = FeatureSh();
+			b.set(0x008u);
+			b.set(0x009u);
+			for (uint32_t i = 0; i < 32; i++) {
+				b.set(0x00Cu + i);
+			}
+			b.set(0x20Cu);
+			b.set(0x20Du);
+			for (uint32_t i = 0; i < 16; i++) {
+				b.set(0x240u + i);
+			}
+			return b;
+		}();
+		return bits;
 	}
 
 	// PassthroughKeepSh plus the PSSR cut's registers (kScanFeatSh).
@@ -489,6 +553,7 @@ private:
 		const auto  t0     = std::chrono::steady_clock::now();
 		const auto  gates0 = m_layout.gate_items;
 		const auto  feat0  = m_layout.features;
+		const auto  hooks0 = m_layout.hooks;
 		const char* why    = m_layout.Lay(m_res.plan, stop_va, guest, &m_stream);
 		s.lay_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 		if (why != nullptr) {
@@ -523,6 +588,7 @@ private:
 		s.kept_plan += m_res.plan.regs.size();
 		CountKeptLocked(s);
 		s.lay_features += m_layout.features - feat0;
+		s.lay_hooks += m_layout.hooks - hooks0;
 		for (size_t g = 0; g < 4; g++) {
 			s.gate_items[g] += m_layout.gate_items[g] - gates0[g];
 		}
@@ -533,7 +599,8 @@ public:
 	// KYTY_NATIVE_GPU_PASSTHROUGH=1: the layout of the last graphics buffer scanned, when it is the one at `va` cut at
 	// `stop_va` and it laid out (not an AGR buffer): its stream and spans, and the GPU writes of its packets. Once.
 	bool TakeLayout(uint64_t va, uint64_t stop_va, std::vector<uint32_t>* stream, std::vector<DirectSpan>* spans,
-	                std::vector<DirectWait>* waits, std::vector<DirectReg>* regs, std::vector<DirectWrite>* writes) {
+	                std::vector<DirectWait>* waits, std::vector<DirectReg>* regs, std::vector<DirectWrite>* writes,
+	                std::vector<PassthroughLayout::Source>* sources = nullptr) {
 		std::lock_guard<std::mutex> lock(m_mutex);
 		if (!m_take_ok || m_take_va != va || m_take_stop != stop_va) {
 			return false;
@@ -543,6 +610,9 @@ public:
 		*spans = m_layout.spans;
 		*waits = m_layout.waits;
 		*regs  = m_layout.regs;
+		if (sources != nullptr) {
+			*sources = m_layout.sources;
+		}
 		writes->clear();
 		writes->reserve(m_res.gpu_writes.size());
 		for (const SafeForms::GpuWrite& w: m_res.gpu_writes) {
@@ -586,7 +656,7 @@ private:
 			for (; r < p.regs.size() && p.regs[r].item < item; r++) {
 				st.Set(p.regs[r]);
 			}
-			if (p.items[item].kind == SafeForms::Item::Feature) {
+			if (p.items[item].kind == SafeForms::Item::Feature && p.items[item].op == 0x10u) { // the PSSR NOP (not a hook's draw)
 				AddCutLocked(ring, p.items[item].va, st);
 			}
 		}
@@ -641,6 +711,10 @@ private:
 	}
 
 	void SiteLocked(const ScanFeatureSite& t, int t_ring) {
+		if (t.feature != kScanFeatPssr) {
+			HookSiteLocked(t, t_ring);
+			return;
+		}
 		Cut* c = nullptr;
 		for (uint32_t i = 1; i <= kCutTable && c == nullptr; i++) { // newest first
 			Cut& e = m_cuts[(m_cut_next - i) % kCutTable];
@@ -688,6 +762,43 @@ private:
 			}
 		}
 	}
+
+	// (ours) The hook cuts: their addresses (this set and the one before it, at most 2 x kHookCuts), for the sites the
+	// translator reports.
+	static constexpr size_t kHookCuts = 65536;
+	void NoteHookCutsLocked(RingStats& s) {
+		for (const SafeForms::PlanItem& i: m_res.plan.items) {
+			if (i.kind != SafeForms::Item::Feature || i.op == 0x10u) {
+				continue;
+			}
+			(i.op == 0x15u || i.op == 0x16u ? s.hook_dispatches : s.hook_draws)++;
+			if (m_hook_vas.size() >= kHookCuts) {
+				m_hook_vas.swap(m_hook_vas_old);
+				m_hook_vas.clear();
+			}
+			m_hook_vas.insert(i.va);
+		}
+	}
+	void HookSiteLocked(const ScanFeatureSite& t, int ring) {
+		uint32_t b = 0;
+		while (b + 1 < kScanFeatCount && (t.feature >> b) != 1u) {
+			b++;
+		}
+		RingStats& s = m_win[ring];
+		if (m_hook_vas.count(t.va) != 0 || m_hook_vas_old.count(t.va) != 0) {
+			s.hook_at_cut[b]++;
+			return;
+		}
+		s.hook_missed[b]++;
+		if (m_hook_missed_logged < 8) {
+			m_hook_missed_logged++;
+			std::fprintf(stderr, "scan shadow: hook cut: a %s hook (feature bit %u) acted at 0x%llx with no cut there\n", ring == 1 ? "ACB" : "DCB",
+			             b, static_cast<unsigned long long>(t.va));
+		}
+	}
+	std::array<SafeForms::HookRegs, 2> m_hook_regs {};
+	std::unordered_set<uint64_t>       m_hook_vas, m_hook_vas_old;
+	uint32_t                           m_hook_missed_logged = 0;
 
 	std::array<ShState, 2>    m_sh {};
 	std::array<Cut, kCutTable> m_cuts {};

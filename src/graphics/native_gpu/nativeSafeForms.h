@@ -349,6 +349,36 @@ std::string RefusedForm(const Plan& p);
 constexpr uint32_t kUconfigUnnamed = 0xa2u;
 uint32_t ReplaceUnnamedUconfig(uint32_t* pairs, uint32_t count);
 
+// (ours, sk-native-poc) The values of the context and SH registers the copy keeps (Options::keep_ctx, keep_sh) as the
+// walk has them, ring state carried from buffer to buffer (Options::hook_regs). Offsets from their bases.
+struct HookRegs {
+	std::array<uint32_t, 1024> ctx {};
+	std::array<uint32_t, 1024> sh {};
+	// Since the last kHookCut or PSSR NOP: a kHookOnce draw cut, and the display buffers a draw was cut into.
+	uint32_t                once_done = 0; // kHookOnce* bits
+	uint32_t                disp_n    = 0;
+	std::array<uint64_t, 8> disp_seen {};
+	uint32_t                hl_n      = 0; // the same for kHookDisplayHlShift
+	std::array<uint64_t, 8> hl_seen {};
+};
+// (ours) A draw or dispatch of a graphics buffer, for Options::hook_cut: its address and opcode, the shader (PS for a
+// draw, CS for a dispatch) and the colour targets' bases from HookRegs (0: unknown or none).
+constexpr uint32_t kHookCut          = 1u;
+constexpr uint32_t kHookOnce         = 2u; // cut the first such draw since the last kHookCut or PSSR NOP (per kHookOnce* bit)
+constexpr uint32_t kHookOnceB        = 4u; // ... a second such class
+constexpr uint32_t kHookOnceC        = 8u; // ... a third
+// Bits kHookDisplayHlShift + i: CB_COLORi in a display buffer, for a class whose first draw into each display buffer
+// per boundary is cut, apart from the plain display note (kHookDisplayShift).
+constexpr uint32_t kHookDisplayHlShift = 16u;
+constexpr uint32_t kHookDisplayShift = 8u;
+struct HookQuery {
+	uint64_t va       = 0;
+	uint32_t op       = 0;
+	bool     dispatch = false;
+	uint64_t shader   = 0;
+	uint64_t cb[8] {};
+};
+
 struct Options {
 	Ring ring = Ring::Dcb;
 	// ScanBuffer also builds BufferResult::plan (graphics buffers). Off: the scan is as before, the plan stays empty.
@@ -390,6 +420,15 @@ struct Options {
 	// (ours, sk-native-poc) Plan::regs keeps one write per register in a segment, the last: the copy is set from them at
 	// the segment's end, where that is its state. Off: every write, in order (the CP draw state is always one).
 	bool kept_last = false;
+	// (ours, sk-native-poc) A draw or dispatch of a graphics buffer the predicate names becomes an Item::Feature cut, so
+	// the translator walks it in the stream and its hooks act on it (frame generation's HUD-less and HDR passes, the
+	// upscalers' TAA and composite routes). hook_regs: the ring's register values before the buffer, read for the
+	// predicate and left as the buffer leaves them (the registers kept, so keep_ctx / keep_sh must hold the ones the
+	// predicate reads: SH 0x008/0x009 and 0x20C/0x20D, CB_COLORn_BASE and BASE_EXT). Unset: no such cuts.
+	// The predicate's answer: kHookCut, or the colour targets (bit i: CB_COLORi) that lie in a display buffer, shifted by
+	// kHookDisplayShift: of those, the walk cuts the first draw into each display buffer since the last other feature cut.
+	const std::function<uint32_t(const HookQuery&)>* hook_cut  = nullptr;
+	HookRegs*                                    hook_regs = nullptr;
 	uint32_t max_depth  = 8;         // IB and COND_IB nesting
 	uint64_t max_dwords = 1u << 26u; // dwords walked in all, before the walk gives up (kIndirectUnreadable)
 };

@@ -313,5 +313,23 @@ bool FgNoteDisplayWrite(uint64_t target); // (true: `target` is in a display buf
 // else FgFlipBoundary(index).
 uint64_t FgFlipGuides(uint64_t buffer, int index);
 void FgRelease(int set);
+// KYTY_NATIVE_GPU_PASSTHROUGH (sk-native-poc): which draws and dispatches the translator's hooks act on, so the scan
+// cuts them (nativeScanShadow.h) and the translator walks them in the stream. A superset of what the hooks match:
+// a cut too many costs a stream item, one too few loses the hook. PassthroughHookMask: what to ask now (kPtHookNoCut:
+// a hook acts on draws no cut stands for, such as every depth-writing draw; the buffer goes whole to the translator).
+enum : uint32_t { kPtHookShader = 1u, kPtHookDisplay = 2u, kPtHookPacket = 4u, kPtHookNoCut = 8u };
+uint32_t PassthroughHookMask();
+// A shader (PS or CS address) whose code hash the title profile names anywhere, or the PSSR route's scene pass:
+// kPtShaderCut, or kPtShaderOnce where the hooks act on its first draw per boundary only (the HDR UI blend, keep-TAA).
+// (kPtShaderOnce: the HDR UI blend; kPtShaderOnceB: keep-TAA; each its own first draw.)
+// (kPtShaderHl: the HUD-less composite, whose hooks act at its first draw per boundary and its first into a display.)
+enum : uint32_t { kPtShaderNone = 0u, kPtShaderCut = 1u, kPtShaderOnce = 2u, kPtShaderOnceB = 3u, kPtShaderHl = 4u };
+uint32_t PassthroughHookShader(uint64_t addr);
+// A colour target in a registered display buffer.
+bool PassthroughHookDisplay(uint64_t base);
+// Whether FgNoteDisplayWrite recorded a frame for a display buffer on this thread since the last call (clears it).
+bool FgDisplayRecorded();
+// A dispatch packet a boundary waits for (host-captured FSR3, TakeBoundary / SkipFsr3Dispatch by packet).
+bool PassthroughHookPacket(uint64_t packet);
 
 } // namespace NativeUpscaler
