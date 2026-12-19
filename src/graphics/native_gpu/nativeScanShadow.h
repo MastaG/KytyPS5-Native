@@ -1,0 +1,553 @@
+#ifndef EMULATOR_SRC_GRAPHICS_NATIVE_GPU_NATIVESCANSHADOW_H_
+#define EMULATOR_SRC_GRAPHICS_NATIVE_GPU_NATIVESCANSHADOW_H_
+
+// KYTY_NATIVE_GPU_SCAN_SHADOW=1 (default off): superkeka's safe-forms scan (nativeSafeForms.h, from his 8bdeda063
+// "native_gpu: command buffers run as written") walks every command buffer the translator gets, beside it. Nothing it
+// finds changes what runs: the translator's output goes to the GPU as before. What it reports is what his direct path
+// would do with the same buffers on this build: run them from guest memory (as written, with cuts), or refuse them (his
+// path stops the game then, exit 71), and why.
+//
+// One line per 10 s, per ring (DCB, ACB): buffers scanned, how many his path would run, the plan's dwords as written
+// and cut, the cuts by kind, refusals by reason, the strict-dangerous forms by buffer count, scan time (total ms per
+// second and the slowest buffer). The first 16 refusals and the first buffer with each strict form are logged with
+// the address. Everything is bounded: fixed arrays, no per-buffer storage kept beyond the reused scan result.
+//
+// Known differences from his path, so the numbers are read right:
+// - Guest memory is read through Shadow::ReadGuest (a copy per IB target and table): his scan reads through the
+//   backing's guest alias (GuestViewRange, from his 6068915c8, not in our tree). The scan time here is an upper bound.
+// - Our libSceAgc HLE writes the packets of before his 77c6e3d54: forms its words cause (0x342 tags, push/pop pieces,
+//   ResetQueue) are counted like the title's (Options::hle unset). Those are a to-do of the 77c6e3d54 port, not of
+//   the title.
+// - No GPU-written-bytes tracking (Options::gpu_wrote unset: Refuse::GpuWrote never shows), no streamed parts, no
+//   stop_va from a submit of its own (a LabelPipeline job passes its RewindStop::deep). keep_sh holds only the PSSR cut's registers (kScanFeatSh), keep_ctx none.
+// - ACBs: "would run" is AcbDirect(stage 2) with no plan refusal; his path also needs KFD queues per ring.
+// - AGR buffers are counted on their own: his path refuses them all.
+//
+// Features (nativeScanFeatures.h): the buffers in which the translator's upscaler / frame-generation hooks put work
+// in or took it out, their share of the dwords, and how many of them his path would otherwise run. A buffer's marks
+// are what the hooks set on this thread between its scan and the next scan here (the translator runs a buffer
+// after its scan, on the same thread); the last buffer before a quiet spell is counted at the next scan.
+//
+// PSSR cut (ours, Options::kyty_features): the scan's Feature cuts go into a table of the last kCutTable cuts of both
+// rings; the translator's PSSR hook sends each boundary it puts in (address, its values of the registers the boundary
+// sets back) through g_scan_site_sink, matched by address. The `pssr cut:` part of the features line counts both sides.
+
+#include "graphics/native_gpu/nativePassthrough.h"
+#include "graphics/native_gpu/nativeSafeForms.h"
+#include "graphics/native_gpu/nativeScanFeatures.h"
+
+#include <algorithm>
+#include <array>
+#include <bitset>
+#include <iterator>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <unordered_map>
+#include <vector>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <mutex>
+#include <span>
+#include <string>
+
+namespace Libs::Graphics::NativeGpu {
+
+// The buffer ScanShadow::Scan scanned last on this thread, whose feature marks are still coming (the translator runs
+// it now).
+struct ScanShadowPending {
+	bool     on   = false;
+	int      ring = 0;
+	uint64_t dw   = 0;
+	bool     runs = false;
+};
+inline thread_local ScanShadowPending t_scan_shadow_pending {};
+
+class ScanShadow {
+public:
+	using ReadFn = std::function<size_t(uint64_t va, void* dst, size_t bytes)>;
+	using MappedFn = std::function<bool(uint64_t va)>;
+
+	// The buffer `buf` (a pointer into guest memory: its address is its guest address) on a DCB (acb false) or ACB
+	// ring; agr: the AGR queue's. `read` reads guest memory (IB targets, tables).
+	// stop_va: the job ends at this packet down its chain (Options::stop_va); 0: at the buffer's end.
+	// gpu_mapped: whether the GPU VM maps va (the layout's check that a segment can run as an IB2); unset: no layout.
+	void Scan(std::span<const uint32_t> buf, bool acb, bool agr, const ReadFn& read, uint64_t stop_va = 0, const MappedFn& gpu_mapped = {}) {
+		if (buf.empty()) {
+			return;
+		}
+		std::lock_guard<std::mutex> lock(m_mutex);
+		s_self = this;
+		g_scan_site_sink.store(&SiteSink, std::memory_order_release);
+		FlushFeaturesLocked();
+		const int       ring = acb ? 1 : 0;
+		RingStats&      s    = m_win[ring];
+		const uint64_t  va   = reinterpret_cast<uint64_t>(buf.data());
+		const uint64_t  end  = va + 4ull * buf.size();
+		SafeForms::Options opt;
+		opt.ring     = acb ? SafeForms::Ring::Acb : SafeForms::Ring::Dcb;
+		opt.plan     = true;
+		opt.acb_plan = acb;
+		opt.read     = read;
+		// The feature cuts (ours) and the SH registers they need the title's values of.
+		opt.kyty_features = true;
+		// The registers his direct path's heads SET from the translator's copy (PassthroughKeep*), plus the PSSR cut's.
+		opt.keep_ctx      = &PassthroughKeepContext();
+		opt.keep_sh       = &FeatureSh();
+		opt.stop_va       = stop_va;
+		s.stops += stop_va != 0 ? 1u : 0u;
+		m_scan_top  = va;
+		m_scan_stop = stop_va;
+		// The buffer itself is read in place; what it calls goes through `read`.
+		opt.view = [va, end](uint64_t a, uint64_t dwords) -> const uint32_t* {
+			return a >= va && a + 4ull * dwords <= end ? reinterpret_cast<const uint32_t*>(a) : nullptr;
+		};
+		const auto t0 = std::chrono::steady_clock::now();
+		SafeForms::ScanBuffer(va, static_cast<uint32_t>(buf.size()), opt, &m_res);
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		const SafeForms::Plan& p = m_res.plan;
+
+		s.buffers++;
+		s.agr += agr ? 1u : 0u;
+		s.dwords += m_res.dwords;
+		s.targets += m_res.targets;
+		s.segment_dw += p.segment_dw;
+		s.cut_dw += p.cut_dw;
+		s.scan_ms += ms;
+		s.scan_max_ms = std::max(s.scan_max_ms, ms);
+		for (size_t k = 0; k < p.counts.size(); k++) {
+			s.items[k] += p.counts[k];
+		}
+		for (const SafeForms::PlanItem& i: p.items) {
+			if (i.kind == SafeForms::Item::Packet) {
+				s.packet_ops[i.op]++;
+			} else if (SafeForms::IsFlip(i)) {
+				s.flips++;
+			}
+		}
+		bool strict = false;
+		for (uint32_t f = 0; f < SafeForms::kFormCount; f++) {
+			if (m_res.counts[f] != 0 && SafeForms::Info(static_cast<SafeForms::Form>(f)).strict) {
+				s.strict_forms[f]++;
+				strict = true;
+			}
+		}
+		s.strict_buffers += strict ? 1u : 0u;
+		bool runs = false;
+		if (p.refuse != SafeForms::Refuse::None) {
+			s.refused[static_cast<size_t>(p.refuse)]++;
+			if (p.refuse == SafeForms::Refuse::Form && p.form < SafeForms::kFormCount) {
+				s.refused_forms[p.form]++;
+			}
+			if (m_refusals_logged < 16) {
+				m_refusals_logged++;
+				std::fprintf(stderr, "scan shadow: %s %llu%s would be refused: %s%s%s at 0x%llx (op 0x%02x)\n", acb ? "ACB" : "DCB",
+				             static_cast<unsigned long long>(m_total_buffers[ring]), agr ? " (AGR)" : "", SafeForms::RefuseName(p.refuse),
+				             p.refuse == SafeForms::Refuse::Form ? " " : "",
+				             p.refuse == SafeForms::Refuse::Form ? SafeForms::RefusedForm(p).c_str() : "",
+				             static_cast<unsigned long long>(p.refuse_va), p.refuse_op);
+			}
+		} else if (acb) {
+			runs = SafeForms::AcbDirect(m_res, 2);
+		} else {
+			runs = p.Direct(4);
+			if (!runs) {
+				const SafeForms::Item later = p.FirstLater(4);
+				if (later < SafeForms::Item::Count) {
+					s.later[static_cast<size_t>(later)]++;
+				}
+			}
+		}
+		if (!acb && p.refuse == SafeForms::Refuse::None && gpu_mapped) {
+			LayLocked(s, va, end, read, stop_va, gpu_mapped);
+		}
+		runs = runs && !agr;
+		s.runs += runs ? 1u : 0u;
+		t_scan_shadow_pending = {true, ring, m_res.dwords, runs};
+		NoteCutsLocked(ring);
+		t_scan_feature_hits = 0;
+		// The first buffer with each strict form, per ring: where it is.
+		for (const SafeForms::Finding& f: m_res.findings) {
+			if (f.form < SafeForms::kFormCount && SafeForms::Info(f.form).strict && !m_form_logged[ring][f.form]) {
+				m_form_logged[ring][f.form] = true;
+				std::fprintf(stderr, "scan shadow: %s %llu: first %s at 0x%llx (op 0x%02x, addr 0x%llx, detail 0x%x)%s\n", acb ? "ACB" : "DCB",
+				             static_cast<unsigned long long>(m_total_buffers[ring]), SafeForms::Info(f.form).name,
+				             static_cast<unsigned long long>(f.va), f.op, static_cast<unsigned long long>(f.addr), f.detail,
+				             f.va >= va && f.va < end ? "" : " (in a called buffer)");
+			}
+		}
+		m_total_buffers[ring]++;
+		ReportLocked();
+	}
+
+private:
+	struct RingStats {
+		uint64_t buffers = 0, agr = 0, runs = 0, strict_buffers = 0, flips = 0;
+		uint64_t dwords = 0, targets = 0, segment_dw = 0, cut_dw = 0;
+		double   scan_ms = 0.0, scan_max_ms = 0.0;
+		std::array<uint64_t, static_cast<size_t>(SafeForms::Item::Count)> items {};
+		std::array<uint64_t, static_cast<size_t>(SafeForms::Item::Count)> later {}; // DCB: the first item stage 4 lacks
+		std::array<uint64_t, 8>                                           refused {};
+		std::array<uint64_t, SafeForms::kFormCount>                       refused_forms {};
+		std::array<uint64_t, SafeForms::kFormCount>                       strict_forms {};
+		std::array<uint64_t, 256>                                         packet_ops {};
+		uint64_t feat_buffers = 0, feat_dw = 0, feat_would_run = 0;
+		// The PSSR cut against the translator's boundary, by address over the last kCutTable cuts of both rings (counted on
+		// the cut's ring; translator_only and site_again on the translator's): match, of those on the other ring's
+		// translator (cross_ring); translator only; scan only (a cut no boundary came for before it left the table);
+		// rescanned (the same address cut again before a boundary came: one buffer scanned twice); site_again (a boundary
+		// at a cut matched already: one NOP translated twice). The SH values at matches: equal, different, unknown to
+		// the scan, also per register.
+		uint64_t cut_match = 0, cut_cross_ring = 0, cut_translator_only = 0, cut_scan_only = 0, cut_rescanned = 0, cut_site_again = 0;
+		uint64_t sh_equal = 0, sh_differ = 0, sh_scan_unknown = 0;
+		uint64_t stops = 0; // scans that ended at the job's stop (stop_va)
+		// PassthroughLayout::Lay of the graphics plans: laid out, refused (by reason, kLayWhy slots), the stream the
+		// translator would walk, the guest dwords the spans call, spans, their waits (cut ones) and kept registers.
+		uint64_t lay_ok = 0, lay_refused = 0, lay_stream_dw = 0, lay_span_dw = 0, lay_spans = 0, lay_waits = 0, lay_waits_cut = 0;
+		uint64_t lay_regs = 0, lay_features = 0;
+		double   lay_ms   = 0.0;
+		std::array<uint64_t, 8> lay_why {};
+		std::array<uint64_t, kScanFeatShCount> sh_unknown_reg {}, sh_differ_reg {};
+		uint64_t gate_items[4] {};
+		std::array<uint64_t, kScanFeatCount>                              feat {};
+	};
+
+
+	void FlushFeaturesLocked() {
+		if (!t_scan_shadow_pending.on) {
+			return;
+		}
+		const uint32_t hits = t_scan_feature_hits;
+		t_scan_shadow_pending.on        = false;
+		t_scan_feature_hits = 0;
+		if (hits == 0) {
+			return;
+		}
+		RingStats& s = m_win[t_scan_shadow_pending.ring];
+		s.feat_buffers++;
+		s.feat_dw += t_scan_shadow_pending.dw;
+		s.feat_would_run += t_scan_shadow_pending.runs ? 1u : 0u;
+		for (uint32_t b = 0; b < kScanFeatCount; b++) {
+			if ((hits & (1u << b)) != 0) {
+				s.feat[b]++;
+			}
+		}
+	}
+
+	void ReportLocked() {
+		const auto now = std::chrono::steady_clock::now();
+		if (m_win_start.time_since_epoch().count() == 0) {
+			m_win_start = now;
+			return;
+		}
+		const double secs = std::chrono::duration<double>(now - m_win_start).count();
+		if (secs < 10.0) {
+			return;
+		}
+		for (int ring = 0; ring < 2; ring++) {
+			const RingStats& s = m_win[ring];
+			if (s.buffers == 0) {
+				continue;
+			}
+			std::string items, refused, forms, later, ops;
+			for (size_t k = 0; k < s.items.size(); k++) {
+				if (s.items[k] != 0) {
+					items += std::string(" ") + SafeForms::ItemName(static_cast<SafeForms::Item>(k)) + "=" + std::to_string(s.items[k]);
+				}
+				if (s.later[k] != 0) {
+					later += std::string(" ") + SafeForms::ItemName(static_cast<SafeForms::Item>(k)) + "=" + std::to_string(s.later[k]);
+				}
+			}
+			for (size_t r = 1; r < s.refused.size(); r++) {
+				if (s.refused[r] != 0) {
+					refused += std::string(" ") + SafeForms::RefuseName(static_cast<SafeForms::Refuse>(r)) + "=" + std::to_string(s.refused[r]);
+				}
+			}
+			for (uint32_t f = 0; f < SafeForms::kFormCount; f++) {
+				if (s.strict_forms[f] != 0 || s.refused_forms[f] != 0) {
+					forms += std::string(" ") + SafeForms::Info(static_cast<SafeForms::Form>(f)).name + "=" + std::to_string(s.strict_forms[f]);
+					if (s.refused_forms[f] != 0) {
+						forms += "/refused " + std::to_string(s.refused_forms[f]);
+					}
+				}
+			}
+			for (uint32_t op = 0; op < 256; op++) {
+				if (s.packet_ops[op] != 0) {
+					char b[32];
+					std::snprintf(b, sizeof(b), " 0x%02x=%llu", op, static_cast<unsigned long long>(s.packet_ops[op]));
+					ops += b;
+				}
+			}
+			static constexpr const char* kFeatName[kScanFeatCount] = {"taa", "taa_skip", "composite", "pssr", "fg_hudless", "fg_hdr"};
+			std::string                  feat;
+			for (uint32_t b = 0; b < kScanFeatCount; b++) {
+				if (s.feat[b] != 0) {
+					feat += std::string(" ") + kFeatName[b] + "=" + std::to_string(s.feat[b]);
+				}
+			}
+			std::string regs;
+			for (uint32_t k = 0; k < kScanFeatShCount; k++) {
+				if (s.sh_unknown_reg[k] != 0 || s.sh_differ_reg[k] != 0) {
+					char b[64];
+					std::snprintf(b, sizeof(b), " 0x%03x=%llu/%llu", kScanFeatSh[k], static_cast<unsigned long long>(s.sh_unknown_reg[k]),
+					              static_cast<unsigned long long>(s.sh_differ_reg[k]));
+					regs += b;
+				}
+			}
+			std::fprintf(stderr, "scan shadow: %s %.1fs features: stops=%llu buffers=%llu kdw=%.1f (of %.1f) would_run=%llu |%s | pssr cut: match=%llu "
+			             "cross_ring=%llu translator_only=%llu scan_only=%llu rescanned=%llu site_again=%llu sh_equal=%llu sh_differ=%llu "
+			             "sh_scan_unknown=%llu | sh unknown/differ:%s\n",
+			             ring == 1 ? "ACB" : "DCB", secs, static_cast<unsigned long long>(s.stops), static_cast<unsigned long long>(s.feat_buffers),
+			             static_cast<double>(s.feat_dw) / 1e3, static_cast<double>(s.dwords) / 1e3, static_cast<unsigned long long>(s.feat_would_run),
+			             feat.c_str(), static_cast<unsigned long long>(s.cut_match), static_cast<unsigned long long>(s.cut_cross_ring),
+			             static_cast<unsigned long long>(s.cut_translator_only), static_cast<unsigned long long>(s.cut_scan_only),
+			             static_cast<unsigned long long>(s.cut_rescanned), static_cast<unsigned long long>(s.cut_site_again),
+			             static_cast<unsigned long long>(s.sh_equal), static_cast<unsigned long long>(s.sh_differ),
+			             static_cast<unsigned long long>(s.sh_scan_unknown), regs.c_str());
+			if (ring == 0) {
+				std::string why;
+				for (size_t k = 0; k < m_lay_why_names.size(); k++) {
+					if (s.lay_why[k] != 0) {
+						why += std::string(" '") + m_lay_why_names[k] + "'=" + std::to_string(s.lay_why[k]);
+					}
+				}
+				std::fprintf(stderr,
+				             "scan shadow: DCB %.1fs layout: ok=%llu refused=%llu stream_kdw=%.1f span_kdw=%.1f spans=%llu waits=%llu (cut %llu) "
+				             "regs=%llu features=%llu lay_ms/s=%.2f gates(cpu,lod,rewind_valid,rewind_gate)=%llu,%llu,%llu,%llu | why:%s\n",
+				             secs, static_cast<unsigned long long>(s.lay_ok), static_cast<unsigned long long>(s.lay_refused),
+				             static_cast<double>(s.lay_stream_dw) / 1e3, static_cast<double>(s.lay_span_dw) / 1e3,
+				             static_cast<unsigned long long>(s.lay_spans), static_cast<unsigned long long>(s.lay_waits),
+				             static_cast<unsigned long long>(s.lay_waits_cut), static_cast<unsigned long long>(s.lay_regs),
+				             static_cast<unsigned long long>(s.lay_features), s.lay_ms / secs, static_cast<unsigned long long>(s.gate_items[0]),
+				             static_cast<unsigned long long>(s.gate_items[1]), static_cast<unsigned long long>(s.gate_items[2]),
+				             static_cast<unsigned long long>(s.gate_items[3]), why.c_str());
+			}
+			std::fprintf(stderr,
+			             "scan shadow: %s %.1fs buffers=%llu agr=%llu would_run=%llu strict=%llu flips=%llu kdw=%.1f targets=%llu as_written_kdw=%.1f "
+			             "cut_kdw=%.1f scan_ms/s=%.2f scan_max_ms=%.3f | items:%s | refused:%s | dcb_not_stage4:%s | forms (buffers):%s | packet_ops:%s\n",
+			             ring == 1 ? "ACB" : "DCB", secs, static_cast<unsigned long long>(s.buffers), static_cast<unsigned long long>(s.agr),
+			             static_cast<unsigned long long>(s.runs), static_cast<unsigned long long>(s.strict_buffers),
+			             static_cast<unsigned long long>(s.flips), static_cast<double>(s.dwords) / 1e3, static_cast<unsigned long long>(s.targets),
+			             static_cast<double>(s.segment_dw) / 1e3, static_cast<double>(s.cut_dw) / 1e3, s.scan_ms / secs, s.scan_max_ms,
+			             items.c_str(), refused.c_str(), later.c_str(), forms.c_str(), ops.c_str());
+		}
+		m_win       = {};
+		m_win_start = now;
+	}
+
+	// PassthroughKeepSh plus the PSSR cut's registers (kScanFeatSh).
+	static const std::bitset<1024>& FeatureSh() {
+		static const std::bitset<1024> bits = [] {
+			std::bitset<1024> b = PassthroughKeepSh();
+			for (const uint32_t off: kScanFeatSh) {
+				b.set(off);
+			}
+			return b;
+		}();
+		return bits;
+	}
+
+	// The plan in m_res as superkeka's passthrough would lay it out for the translator (counts only).
+	void LayLocked(RingStats& s, uint64_t va, uint64_t end, const ReadFn& read, uint64_t stop_va, const MappedFn& gpu_mapped) {
+		PassthroughLayout::Guest guest;
+		guest.read = [&](uint64_t a, void* dst, size_t bytes) -> size_t {
+			if (a >= va && a + bytes <= end) {
+				std::memcpy(dst, reinterpret_cast<const void*>(a), bytes);
+				return bytes;
+			}
+			return read(a, dst, bytes);
+		};
+		guest.gpu_mapped = gpu_mapped;
+		const auto  t0     = std::chrono::steady_clock::now();
+		const auto  gates0 = m_layout.gate_items;
+		const auto  feat0  = m_layout.features;
+		const char* why    = m_layout.Lay(m_res.plan, stop_va, guest, &m_stream);
+		s.lay_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		if (why != nullptr) {
+			s.lay_refused++;
+			size_t k = 0;
+			while (k < m_lay_why_names.size() && m_lay_why_names[k] != why && m_lay_why_names[k] != nullptr) {
+				k++;
+			}
+			if (k == m_lay_why_names.size()) {
+				k--; // (the last slot takes any further reason)
+			} else if (m_lay_why_names[k] == nullptr) {
+				m_lay_why_names[k] = why;
+			}
+			s.lay_why[k]++;
+			if (m_lay_logged < 8) {
+				m_lay_logged++;
+				std::fprintf(stderr, "scan shadow: DCB 0x%llx: the passthrough would not lay it out: %s\n", static_cast<unsigned long long>(va), why);
+			}
+			return;
+		}
+		s.lay_ok++;
+		s.lay_stream_dw += m_stream.size();
+		s.lay_spans += m_layout.spans.size();
+		for (const DirectSpan& sp: m_layout.spans) {
+			s.lay_span_dw += sp.guest_dw;
+		}
+		s.lay_waits += m_layout.waits.size();
+		for (const DirectWait& w: m_layout.waits) {
+			s.lay_waits_cut += w.cut ? 1u : 0u;
+		}
+		s.lay_regs += m_layout.regs.size();
+		s.lay_features += m_layout.features - feat0;
+		for (size_t g = 0; g < 4; g++) {
+			s.gate_items[g] += m_layout.gate_items[g] - gates0[g];
+		}
+	}
+	PassthroughLayout                     m_layout;
+	std::vector<uint32_t>                 m_stream; // reused buffer to buffer (bounded by the largest plan's cuts)
+	std::array<const char*, 8>            m_lay_why_names {};
+	uint32_t                              m_lay_logged = 0;
+
+	// The SH values of kScanFeatSh as the ring's buffers left them, scan order (bit i of known: a value for kScanFeatSh[i]).
+	struct ShState {
+		uint32_t known = 0;
+		uint32_t v[kScanFeatShCount] {};
+		void     Set(const SafeForms::PlanReg& w) {
+            if (w.space != SafeForms::PlanReg::kSh) {
+                return;
+            }
+            for (uint32_t i = 0; i < kScanFeatShCount; i++) {
+                if (kScanFeatSh[i] == w.reg) {
+                    v[i] = w.value;
+                    known |= 1u << i;
+                }
+            }
+		}
+	};
+	// The plan's Feature cuts into the cut table, with the SH values known at each: the ring's state before the buffer,
+	// then the plan's SH writes of the items before the cut. Then the ring's state takes all of the buffer's writes.
+	void NoteCutsLocked(int ring) {
+		ShState&               st = m_sh[ring];
+		const SafeForms::Plan& p  = m_res.plan;
+		size_t                 r  = 0;
+		for (uint32_t item = 0; item < p.items.size(); item++) {
+			for (; r < p.regs.size() && p.regs[r].item < item; r++) {
+				st.Set(p.regs[r]);
+			}
+			if (p.items[item].kind == SafeForms::Item::Feature) {
+				AddCutLocked(ring, p.items[item].va, st);
+			}
+		}
+		for (; r < p.regs.size(); r++) {
+			st.Set(p.regs[r]);
+		}
+	}
+
+	struct Cut {
+		uint64_t va      = 0;
+		int      ring    = 0;
+		bool     live    = false;
+		bool     matched = false;
+		uint32_t known   = 0;
+		uint32_t sh[kScanFeatShCount] {};
+		uint64_t top = 0, stop = 0; // the scan's top buffer and stop_va
+	};
+	static constexpr uint32_t kCutTable = 64; // about 1 s of GTA VI's cuts
+
+	void AddCutLocked(int ring, uint64_t va, const ShState& st) {
+		for (Cut& c: m_cuts) {
+			if (c.live && !c.matched && c.va == va) {
+				m_win[c.ring].cut_rescanned++;
+				c.live = false;
+				if (m_rescan_logged < 8) {
+					m_rescan_logged++;
+					std::fprintf(stderr, "scan shadow: pssr cut at 0x%llx cut again: first by a scan of 0x%llx (stop 0x%llx), now of 0x%llx (stop 0x%llx)\n",
+					             static_cast<unsigned long long>(va), static_cast<unsigned long long>(c.top), static_cast<unsigned long long>(c.stop),
+					             static_cast<unsigned long long>(m_scan_top), static_cast<unsigned long long>(m_scan_stop));
+				}
+			}
+		}
+		Cut& c = m_cuts[m_cut_next++ % kCutTable];
+		if (c.live && !c.matched) {
+			m_win[c.ring].cut_scan_only++;
+		}
+		c.va      = va;
+		c.ring    = ring;
+		c.live    = true;
+		c.matched = false;
+		c.known   = st.known;
+		c.top     = m_scan_top;
+		c.stop    = m_scan_stop;
+		std::copy(std::begin(st.v), std::end(st.v), std::begin(c.sh));
+	}
+
+	static void SiteSink(const ScanFeatureSite& site, bool compute_ring) {
+		if (ScanShadow* self = s_self; self != nullptr) {
+			std::lock_guard<std::mutex> lock(self->m_mutex);
+			self->SiteLocked(site, compute_ring ? 1 : 0);
+		}
+	}
+
+	void SiteLocked(const ScanFeatureSite& t, int t_ring) {
+		Cut* c = nullptr;
+		for (uint32_t i = 1; i <= kCutTable && c == nullptr; i++) { // newest first
+			Cut& e = m_cuts[(m_cut_next - i) % kCutTable];
+			if (e.live && e.va == t.va) {
+				c = &e;
+			}
+		}
+		if (c == nullptr) {
+			m_win[t_ring].cut_translator_only++;
+			if (m_cut_logged < 8) {
+				m_cut_logged++;
+				const Cut& last = m_cuts[(m_cut_next - 1) % kCutTable];
+				std::fprintf(stderr, "scan shadow: pssr cut: the %s translator's boundary at 0x%llx has no cut in the scan (newest cut 0x%llx, %s)\n",
+				             t_ring == 1 ? "ACB" : "DCB", static_cast<unsigned long long>(t.va), static_cast<unsigned long long>(last.va),
+				             last.ring == 1 ? "ACB" : "DCB");
+			}
+			return;
+		}
+		if (c->matched) {
+			m_win[t_ring].cut_site_again++;
+			return;
+		}
+		c->matched    = true;
+		RingStats& s  = m_win[c->ring];
+		s.cut_match++;
+		s.cut_cross_ring += t_ring != c->ring ? 1u : 0u;
+		for (uint32_t k = 0; k < kScanFeatShCount; k++) {
+			const bool tk = (t.known >> k) & 1u, ck = (c->known >> k) & 1u;
+			if (!tk) {
+				continue;
+			}
+			if (!ck) {
+				s.sh_scan_unknown++;
+				s.sh_unknown_reg[k]++;
+			} else if (c->sh[k] == t.sh[k]) {
+				s.sh_equal++;
+			} else {
+				s.sh_differ++;
+				s.sh_differ_reg[k]++;
+				if (m_sh_logged < 8) {
+					m_sh_logged++;
+					std::fprintf(stderr, "scan shadow: pssr cut at 0x%llx: SH 0x%03x is 0x%08x in the scan, 0x%08x in the translator\n",
+					             static_cast<unsigned long long>(c->va), kScanFeatSh[k], c->sh[k], t.sh[k]);
+				}
+			}
+		}
+	}
+
+	std::array<ShState, 2>    m_sh {};
+	std::array<Cut, kCutTable> m_cuts {};
+	uint32_t                  m_cut_next = 0;
+	uint32_t                  m_cut_logged = 0, m_sh_logged = 0, m_rescan_logged = 0;
+	uint64_t                  m_scan_top = 0, m_scan_stop = 0; // the scan in progress (under m_mutex)
+	static inline ScanShadow* s_self = nullptr; // (one Shadow, one ScanShadow)
+
+	std::mutex                                                m_mutex;
+	SafeForms::BufferResult                                   m_res; // storage reused buffer to buffer
+	std::array<RingStats, 2>                                  m_win {};
+	std::array<uint64_t, 2>                                   m_total_buffers {};
+	std::array<std::array<bool, SafeForms::kFormCount>, 2>    m_form_logged {};
+	uint32_t                                                  m_refusals_logged = 0;
+	std::chrono::steady_clock::time_point                     m_win_start {};
+};
+
+} // namespace Libs::Graphics::NativeGpu
+
+#endif /* EMULATOR_SRC_GRAPHICS_NATIVE_GPU_NATIVESCANSHADOW_H_ */

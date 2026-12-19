@@ -829,6 +829,45 @@ constexpr uint32_t kWaitFlipPadToken   = 7;
 // (a cut between them would leave the wait without its padding); else 0.
 uint32_t WaitFlipGroupDw(std::span<const uint32_t> dcb, size_t at);
 
+// ---- superkeka's direct path (8bdeda063 "native_gpu: command buffers run as written"), sk-native-poc ----
+// A segment of SafeForms::Plan the CP runs as IB2s straight from the title's memory,
+// `guest_dw` dwords at guest VA `va`. It goes before dword `dw` of the stream the translator walks, which holds only
+// the plan's cuts. Its waits are DirectWaits [wait_first, + wait_count), the writes the copy keeps DirectRegs
+// [reg_first, + reg_count), both from the plan: the translator does not read the segment's packets.
+struct DirectSpan {
+	uint32_t dw         = 0;
+	uint32_t guest_dw   = 0;
+	uint64_t va         = 0;
+	uint32_t wait_first = 0;
+	uint32_t wait_count = 0;
+	uint32_t reg_first  = 0;
+	uint32_t reg_count  = 0;
+};
+// A memory wait in a span: the packet (`dw` dwords at `va`) and its condition. `cut`: the span is cut there and the wait
+// runs from the passthrough, in the wait wrap with an exit guard after it (else it runs inside the IB2, as written). `after`:
+// another ring's GPU work releases it; a quiet tracker point follows its guard.
+struct DirectWait {
+	uint64_t va    = 0;
+	uint32_t dw    = 0;
+	bool     cut   = true;
+	bool     after = false;
+	WaitCond w;
+};
+// A register (context, SH, UCONFIG) or CP draw state write of a span the copy keeps (SafeForms::PlanReg).
+struct DirectReg {
+	uint8_t  space = 0; // SafeForms::PlanReg::Space
+	uint32_t reg   = 0;
+	uint32_t value = 0;
+};
+// Registers whose write is a command (VGT_DRAW_INITIATOR, COMPUTE_DISPATCH_INITIATOR, ...) or that the kernel owns
+// (COMPUTE_VMID, ...): `context` the context class, else SH (compute SH from 0x200). A direct session's head never
+// LOADs them.
+bool CpShadowNeverLoaded(bool context, uint32_t off);
+// What a head SETs from the copy instead of LOADing from the CP shadow (a direct session keeps these of its spans'
+// writes): context and SH registers below 0x400, never one CpShadowNeverLoaded names.
+bool HeadSetsContext(uint32_t off);
+bool HeadSetsSh(uint32_t off);
+
 // Sets the EOP flip order (body[kWaitFlipPadEopMark..+1]) of every WaitUntilSafeForRendering padding in `tail` that has
 // none yet, to `mark(token)` (token: body[kWaitFlipPadToken], 0 when the padding is shorter). Returns how many.
 uint32_t SetWaitFlipMarks(std::span<uint32_t> tail, const std::function<uint64_t(uint32_t token)>& mark);

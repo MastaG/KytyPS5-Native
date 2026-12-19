@@ -1,5 +1,6 @@
 #include "common/liveFlags.h"
 #include "graphics/native_gpu/nativePm4.h"
+#include "graphics/native_gpu/nativeScanFeatures.h" // KYTY_NATIVE_GPU_SCAN_SHADOW feature count
 #include "graphics/native_gpu/nativePassCapture.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/nativeTimestampLog.h"
@@ -1194,6 +1195,24 @@ void EmitCpShadowLoad(std::vector<uint32_t>& ib, Pm4TranslateStats& stats, uint3
 }
 
 } // namespace
+
+// (superkeka 8bdeda063, sk-native-poc) Registers whose write is a command or that the kernel owns (the gaps of the CP
+// shadow's state lists that are named registers): a direct session's head never LOADs them, not even for a key of the
+// copy.
+bool HeadSetsContext(uint32_t off) {
+	return off < RegFile::kDense && !CpShadowLoadsContext(off) && !CpShadowNeverLoaded(true, off);
+}
+bool HeadSetsSh(uint32_t off) {
+	return off < RegFile::kDense && !CpShadowLoadsSh(off) && !CpShadowNeverLoaded(false, off) && off != kShNop;
+}
+bool CpShadowNeverLoaded(bool context, uint32_t off) {
+	if (context) {
+		return (off >= 0x1f9u && off <= 0x1feu) || (off >= 0x29du && off <= 0x29fu) || off == 0x2a2u || off == 0x2a4u ||
+		       (off >= 0x2e7u && off <= 0x2f4u);
+	}
+	return (off >= 0x200u && off <= 0x203u) || (off >= 0x20eu && off <= 0x211u) || off == 0x214u || (off >= 0x21bu && off <= 0x21du) ||
+	       (off >= 0x21fu && off <= 0x221u) || (off >= 0x22bu && off <= 0x22eu) || off == 0x27eu || off == 0x27fu;
+}
 
 // nativeShadow.h: the presenter shows video-out buffers of every DCC layout through the import, decompressing the ones
 // the texture unit does not read. Off until the presenter's device says so; the translators then keep DCC on them.
@@ -5437,6 +5456,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		if (!NativeUpscaler::FgHudlessDraw(ps, ud, have, ins)) {
 			return;
 		}
+		ScanShadowFeature(kScanFeatFgHudless);
 		body.insert(body.end(), ins.begin(), ins.end());
 		body.push_back(Pkt3(IT_EVENT_WRITE, 1, m_compute_ring));
 		body.push_back((4u << 8u) | 7u); // CS_PARTIAL_FLUSH
@@ -7290,6 +7310,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					NativeUpscaler::Boundary pssr;
 					if (NativeUpscaler::PssrPacket(source_va(static_cast<uint32_t>(dw), &left), bptr, body_count, m_compute_ring,
 					                               cond.active, labels && m_fence_va != 0, &pssr)) {
+						ScanShadowFeature(kScanFeatPssr);
+						static_assert(std::size(NativeUpscaler::kTouchedSh) == kScanFeatShCount);
+						ScanShadowFeatureSite(source_va(static_cast<uint32_t>(dw), &left), m_compute_ring, [&](uint32_t off) { return sh.Find(off); });
 						// The colour may come from draws: their colour/depth metadata leaves the CB/DB caches before the
 						// texture unit reads it (as for a display copy), then the boundary's full barriers.
 						body.push_back(Pkt3(IT_EVENT_WRITE, 1, false));
@@ -8474,7 +8497,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
                     const uint64_t packet=source_va(static_cast<uint32_t>(dw), &left);
                     NativeUpscaler::TaaCapture(packet,raster_ps,ud,have,false);
                     NativeUpscaler::Boundary consumer;
-                    if (NativeUpscaler::TakeBoundary(packet,raster_ps,false,&consumer)) emit_upscaler_boundary(consumer);
+                    if (NativeUpscaler::TakeBoundary(packet,raster_ps,false,&consumer)) { ScanShadowFeature(kScanFeatTaa); emit_upscaler_boundary(consumer); }
                 }
 				if (!skipped && labels && !cond.active && body_count >= 1 && bptr[0] == 3 && NativeUpscaler::TaaRasterShaderMatch(raster_ps)) {
 					uint32_t ud[32] {}, have = 0;
@@ -8487,6 +8510,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					uint32_t left = 0;
 					if (NativeUpscaler::TakeRasterBoundary(source_va(static_cast<uint32_t>(dw), &left), ps, ud, have, target(0), target(1),
 					    ((a2 >> 14u) & 0x3fffu) + 1u, (a2 & 0x3fffu) + 1u, &raster)) {
+						ScanShadowFeature(kScanFeatTaa);
 						emit_upscaler_boundary(raster);
 						skipped = raster.skip_dispatch;
 					}
@@ -8507,6 +8531,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					uint32_t left = 0;
 					NativeUpscaler::Boundary composite;
 					if (NativeUpscaler::TakeComposite(source_va(static_cast<uint32_t>(dw), &left), ps, ud, have, &composite, &composite_ud)) {
+						ScanShadowFeature(kScanFeatComposite);
 						for (uint32_t i = 0; i < 8; ++i) {
 							const uint64_t base = (static_cast<uint64_t>(reg(cx, kCbColor0Base + i * kCbColorStride)) << 8u) |
 							                      (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt + i) & 0xffu) << 40u);
@@ -8548,6 +8573,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 							replay.clear();
 							const uint64_t base = (static_cast<uint64_t>(reg(cx, kCbColor0Base)) << 8u) | (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt) & 0xffu) << 40u);
 							if (NativeUpscaler::FgHudlessReplayCopy(base, w, h, tile, replay)) {
+								ScanShadowFeature(kScanFeatFgHudless);
 								body.insert(body.end(), replay.begin(), replay.end());
 								emit_barrier_raw(true);
 								for (const uint32_t off: NativeUpscaler::kTouchedSh) {
@@ -8573,6 +8599,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					std::vector<uint32_t> hdr_ins;
 					if (reg(cx, kCbColor0View) == 0 &&
 					    NativeUpscaler::FgHdrUiSnapshot(raster_ps, cb0, cw, ch, (info >> 2u) & 0x1fu, (info & kCbDccEnable) != 0, hdr_ins)) {
+						ScanShadowFeature(kScanFeatFgHdr);
 						emit_barrier_raw(true); // the scene's colour writes visible to the copy's image reads
 						body.insert(body.end(), hdr_ins.begin(), hdr_ins.end());
 						body.push_back(Pkt3(IT_EVENT_WRITE, 1, m_compute_ring));
@@ -8593,6 +8620,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 						uint64_t              snap_cb = 0;
 						if ((info & ((1u << 13u) | (1u << 14u) | kCbDccEnable)) == 0 &&
 						    NativeUpscaler::FgHdrUiBlendReplay(ud, have, blend, &snap_cb) && snap_cb != 0) {
+							ScanShadowFeature(kScanFeatFgHdr);
 							const uint32_t base_reg = reg(cx, kCbColor0Base), ext_reg = reg(cx, kCbColor0BaseExt);
 							body.insert(body.end(), blend.begin(), blend.end());
 							EmitSet(body, IT_SET_CONTEXT_REG, kCbColor0Base, PatchContext(kCbColor0Base, static_cast<uint32_t>(snap_cb >> 8u)), false);
@@ -8624,12 +8652,14 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 								std::fprintf(stderr, "[native upscaler] {\"event\":\"hdr_ui_skipped\",\"why\":\"HDR composite blends\"}\n");
 							}
 						} else if (NativeUpscaler::FgNoteDisplayWrite(target.base) && NativeUpscaler::FgHdrReplayDraw(raster_ps, ud, have, hdr_ins)) {
+							ScanShadowFeature(kScanFeatFgHdr);
 							emit_barrier_raw(true); // the snapshot's colour writes (the blend replay) visible to the composite's reads
 							body.insert(body.end(), hdr_ins.begin(), hdr_ins.end());
 							body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size);
 							for (uint32_t i = 0; i < 2; ++i) EmitSet(body, IT_SET_SH_REG, 0x00Cu + i, PatchSh(0x00Cu + i, ud[i]), false);
 							std::vector<uint32_t> copy;
 							if (NativeUpscaler::FgHudlessDisplayCopy(target, copy)) {
+								ScanShadowFeature(kScanFeatFgHudless);
 								emit_barrier_raw(true); // the replay's colour writes visible to the copy's image reads
 								body.insert(body.end(), copy.begin(), copy.end());
 								body.push_back(Pkt3(IT_EVENT_WRITE, 1, m_compute_ring));
@@ -8678,6 +8708,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 						             target.order, target.dcc ? 1u : 0u);
 					}
 					if (display && NativeUpscaler::FgHudlessDisplayCopy(target, copy)) {
+						ScanShadowFeature(kScanFeatFgHudless);
 						emit_barrier_raw(true); // the composite's colour writes visible to the copy's image reads
 						body.insert(body.end(), copy.begin(), copy.end());
 						body.push_back(Pkt3(IT_EVENT_WRITE, 1, m_compute_ring));
@@ -8844,6 +8875,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					// The title's other FSR3 jobs of an invocation HLX replaces: dropped (a packet that emits nothing
 					// ends the direct run before it). Their register writes stay; the boundary below still comes.
 					if (!m_compute_ring && NativeUpscaler::SkipFsr3Dispatch(source_va(static_cast<uint32_t>(dw), &left))) {
+						ScanShadowFeature(kScanFeatTaaSkip);
 						stats.dispatches++;
 						break;
 					}
@@ -8851,6 +8883,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
                         source_va(static_cast<uint32_t>(dw), &left),
                         (static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u),
                         m_compute_ring, &upscaler);
+					if (upscaler_hit) {
+						ScanShadowFeature(kScanFeatTaa);
+					}
 				}
 #endif
 				cap_grid[0] = body_count >= 1 ? bptr[0] : 0;

@@ -8,6 +8,7 @@
 #include "graphics/native_gpu/nativeBlackbox.h"
 #include "graphics/native_gpu/nativeJobsAhead.h"
 #include "graphics/native_gpu/nativePm4.h"
+#include "graphics/native_gpu/nativeScanShadow.h" // KYTY_NATIVE_GPU_SCAN_SHADOW (superkeka's scan beside the translator)
 #include "graphics/native_gpu/nativeStreamFlush.h"
 #include "graphics/native_gpu/nativeSubmit.h" // KYTY_GEM_BACKING_SUPPORTED + NativeSubmitter
 #include "graphics/native_gpu/nativeWatch.h"
@@ -111,6 +112,13 @@ std::atomic<uint64_t> g_gfx_yield_seq {0};
 // inlining on the worker, which holds no Shadow lock. Submit inlines with Shadow::m_mutex held, and the prep thread
 // (KYTY_NATIVE_GPU_PREP_THREAD) runs beside the worker's stream: neither ends it.
 thread_local bool t_rewind_release = false;
+// KYTY_NATIVE_GPU_SCAN_SHADOW: LabelPipeline::TranslateChunks scanned this job's buffer already, so the Submit of its
+// fallback (same thread, same job) does not scan it again. Cleared where LabelPipeline::Translate starts and ends a job.
+thread_local bool t_scan_shadow_done = false;
+// KYTY_NATIVE_GPU_SCAN_SHADOW: where the job LabelPipeline::Translate runs on this thread ends down its chain
+// (Job::flatten_stop, RewindStop::deep): the scan stops there (Options::stop_va), as the job's flattening does. nullptr:
+// the buffer's own end.
+thread_local const uint32_t* t_scan_shadow_stop = nullptr;
 struct RewindReleaseScope {
 	RewindReleaseScope() { t_rewind_release = true; }
 	~RewindReleaseScope() { t_rewind_release = false; }
@@ -1738,6 +1746,22 @@ public:
 		return out;
 	}
 
+	// KYTY_NATIVE_GPU_SCAN_SHADOW=1 (read once; off by default): superkeka's safe-forms scan (nativeScanShadow.h)
+	// walks the buffer as his direct path would, and counts what that path would do with it. Changes nothing that runs.
+	static bool ScanShadowOn() {
+		static const bool on = EnvOn("KYTY_NATIVE_GPU_SCAN_SHADOW");
+		return on;
+	}
+	void ScanShadowNote(std::span<const uint32_t> buf, bool acb, bool agr) {
+		if (!ScanShadowOn()) {
+			return;
+		}
+		m_scan_shadow.Scan(buf, acb, agr, [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); },
+		                   acb ? 0u : reinterpret_cast<uint64_t>(t_scan_shadow_stop),
+		                   [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); });
+	}
+	ScanShadow m_scan_shadow;
+
 	// Reads guest memory through the backing (clipped to the view holding `addr`); 0 when unavailable.
 	uint64_t ReadGuest(uint64_t addr, void* dst, uint64_t size) {
 #if KYTY_GEM_BACKING_SUPPORTED
@@ -1825,6 +1849,11 @@ public:
 		}
 		if (!m_enabled || m_disabled || (acb && m_acb_mode == AcbMode::Off)) {
 			return false;
+		}
+		// KYTY_NATIVE_GPU_SCAN_SHADOW: the buffer as the title submitted it (a chunk of TranslateChunks has `source`: its
+		// whole buffer was scanned there).
+		if (source == nullptr && !t_scan_shadow_done) {
+			ScanShadowNote(dcb, acb, agr);
 		}
 
 		if (pre == nullptr) {
@@ -10352,6 +10381,16 @@ private:
 			~TsScope() { NativeTimestampLog::SetCurrent(0); }
 		} ts_scope;
 		NativeTimestampLog::SetCurrent(job.tslog);
+		struct ScanShadowScope {
+			explicit ScanShadowScope(const uint32_t* stop) {
+				t_scan_shadow_done = false;
+				t_scan_shadow_stop = stop;
+			}
+			~ScanShadowScope() {
+				t_scan_shadow_done = false;
+				t_scan_shadow_stop = nullptr;
+			}
+		} scan_shadow_scope {job.flatten_stop};
 		t_trace_enqueued = job.enqueued;
 		t_trace_picked   = picked;
 		t_trace_started  = NowSecShadow();
@@ -10713,6 +10752,10 @@ private:
 		source.clear();
 		marks.clear();
 		std::span<const uint32_t> whole(job.buffer, job.size_dw);
+		if (!t_scan_shadow_done) { // KYTY_NATIVE_GPU_SCAN_SHADOW: the guest buffer, once per job
+			Shadow::Instance().ScanShadowNote(whole, false, agr);
+			t_scan_shadow_done = Shadow::ScanShadowOn();
+		}
 		std::string               why;
 		bool        flattened = false;
 		Prep*       prep      = nullptr;
