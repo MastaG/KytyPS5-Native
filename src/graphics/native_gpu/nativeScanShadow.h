@@ -41,6 +41,7 @@
 #include <bitset>
 #include <iterator>
 #include <chrono>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
@@ -80,7 +81,7 @@ public:
 	// gpu_mapped: whether the GPU VM maps va (the layout's check that a segment can run as an IB2); unset: no layout.
 	// guest_view: what the buffer calls, read in place (superkeka's guest view); unset: through `read`.
 	void Scan(std::span<const uint32_t> buf, bool acb, bool agr, const ReadFn& read, uint64_t stop_va = 0, const MappedFn& gpu_mapped = {},
-	          const ViewFn& guest_view = {}, const HookFn* hook = nullptr) {
+	          const ViewFn& guest_view = {}, const HookFn* hook = nullptr, std::function<bool()> part = {}) {
 		if (buf.empty()) {
 			return;
 		}
@@ -125,9 +126,78 @@ public:
 			return guest_view ? guest_view(a, dwords) : nullptr;
 		};
 		const auto t0 = std::chrono::steady_clock::now();
-		SafeForms::ScanBuffer(va, static_cast<uint32_t>(buf.size()), opt, &m_res);
+		m_part_open = false;
+		m_part_fn   = {};
+		if (part && !acb) {
+			// (ours) Streamed parts: the walk stops at an IB's entry or exit whenever `part` says the CP has run dry, and Next
+			// goes on. What the walk calls through outlives this call: the hook and the view are kept here.
+			if (opt.hook_cut != nullptr) {
+				m_part_hook  = *opt.hook_cut;
+				opt.hook_cut = &m_part_hook;
+			}
+			m_part_view = guest_view;
+			m_part_end  = end;
+			opt.view    = [va, end, this](uint64_t a, uint64_t dwords) -> const uint32_t* {
+                if (a >= va && a + 4ull * dwords <= end) {
+                    return reinterpret_cast<const uint32_t*>(a);
+                }
+                return m_part_view ? m_part_view(a, dwords) : nullptr;
+			};
+			m_part_fn   = std::move(part);
+			opt.part    = [this] { return m_part_fn && m_part_fn(); };
+			m_part_open = m_parts.Begin(va, static_cast<uint32_t>(buf.size()), std::move(opt));
+			m_res       = m_parts.Result();
+			if (!m_part_open) {
+				m_part_fn = {};
+			}
+		} else {
+			SafeForms::ScanBuffer(va, static_cast<uint32_t>(buf.size()), opt, &m_res);
+		}
 		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-		const SafeForms::Plan& p = m_res.plan;
+		AfterScanLocked(acb, agr, va, end, read, stop_va, gpu_mapped, guest_view, ms);
+	}
+
+	// (ours, sk-native-poc) KYTY_NATIVE_GPU_PASSTHROUGH_PARTS: the next part of the graphics buffer Scan began with `part`
+	// (superkeka's streamed DCBs): planned and laid out as the first was, for TakeLayout. False when no part is open; `more`:
+	// another part follows this one.
+	bool Next(bool* more, const ReadFn& read, const MappedFn& gpu_mapped) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		*more = false;
+		if (!m_part_open) {
+			return false;
+		}
+		m_take_ok = false;
+		FlushFeaturesLocked();
+		const auto t0 = std::chrono::steady_clock::now();
+		m_part_open   = m_parts.Next();
+		m_res         = m_parts.Result();
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		if (!m_part_open) {
+			m_part_fn = {};
+		}
+		AfterScanLocked(false, false, m_scan_top, m_part_end, read, m_scan_stop, gpu_mapped, m_part_view, ms);
+		*more = m_part_open;
+		return true;
+	}
+	// Whether the buffer Scan or Next planned last goes on in another part.
+	bool PartOpen() {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		return m_part_open;
+	}
+	// The rest of an open buffer is not taken in parts (its first part went whole, or a part was refused).
+	void PartAbandon() {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_part_open = false;
+		m_part_fn   = {};
+	}
+
+private:
+	// What Scan and Next note of a buffer (or part) the scan just planned, in m_res.
+	void AfterScanLocked(bool acb, bool agr, uint64_t va, uint64_t end, const ReadFn& read, uint64_t stop_va, const MappedFn& gpu_mapped,
+	                     const ViewFn& guest_view, double ms) {
+		const int              ring = acb ? 1 : 0;
+		RingStats&             s    = m_win[ring];
+		const SafeForms::Plan& p    = m_res.plan;
 
 		s.buffers++;
 		s.agr += agr ? 1u : 0u;
@@ -814,6 +884,13 @@ private:
 
 	std::mutex                                                m_mutex;
 	SafeForms::BufferResult                                   m_res; // storage reused buffer to buffer
+	// (ours) Streamed parts (Scan's `part`, Next): the open scan and what its walk calls through.
+	SafeForms::BufferScan                                     m_parts;
+	bool                                                      m_part_open = false;
+	uint64_t                                                  m_part_end  = 0;
+	HookFn                                                    m_part_hook;
+	ViewFn                                                    m_part_view;
+	std::function<bool()>                                     m_part_fn;
 	std::array<RingStats, 2>                                  m_win {};
 	std::array<uint64_t, 2>                                   m_total_buffers {};
 	std::array<std::array<bool, SafeForms::kFormCount>, 2>    m_form_logged {};

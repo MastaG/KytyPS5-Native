@@ -115,6 +115,10 @@ thread_local bool t_rewind_release = false;
 // KYTY_NATIVE_GPU_SCAN_SHADOW: LabelPipeline::TranslateChunks scanned this job's buffer already, so the Submit of its
 // fallback (same thread, same job) does not scan it again. Cleared where LabelPipeline::Translate starts and ends a job.
 thread_local bool t_scan_shadow_done = false;
+// KYTY_NATIVE_GPU_PASSTHROUGH_PARTS: buffers scanned with parts on, the scan's asks, asks behind queued pieces, dry answers.
+std::atomic<uint64_t> g_pt_parts_jobs {0}, g_pt_parts_asks {0}, g_pt_parts_queued {0}, g_pt_parts_dry {0};
+// The queue rule between parts: pumps that left another guest graphics queue's pending work, and of those on the same ring.
+std::atomic<uint64_t> g_pt_parts_kept {0}, g_pt_parts_kept_same_ring {0};
 // KYTY_NATIVE_GPU_SCAN_SHADOW: where the job LabelPipeline::Translate runs on this thread ends down its chain
 // (Job::flatten_stop, RewindStop::deep): the scan stops there (Options::stop_va), as the job's flattening does. nullptr:
 // the buffer's own end.
@@ -2062,12 +2066,19 @@ public:
 		}
 		std::fprintf(stderr,
 		             "native shadow: passthrough %.1fs: buffers=%llu stream_kdw=%.1f span_kdw=%.1f ib2=%llu waits=%llu inline=%llu gates=%llu "
-		             "gate_spans=%llu wakes=%llu | whole: not_laid=%llu no_spans=%llu after_wait=%llu hook_no_cut=%llu refused=%llu%s | gate checks=%llu "
-		             "changed=%llu\n",
+		             "gate_spans=%llu wakes=%llu parts=%llu parts_dropped=%llu (jobs=%llu asks=%llu queued=%llu dry=%llu kept=%llu kept_same_ring=%llu) | whole: not_laid=%llu no_spans=%llu after_wait=%llu hook_no_cut=%llu "
+		             "refused=%llu%s | gate checks=%llu changed=%llu\n",
 		             now - m_pt_win_start, static_cast<unsigned long long>(w.buffers), static_cast<double>(w.stream_dw) / 1e3,
 		             static_cast<double>(w.span_dw) / 1e3, static_cast<unsigned long long>(w.ib2), static_cast<unsigned long long>(w.waits),
 		             static_cast<unsigned long long>(w.inline_waits), static_cast<unsigned long long>(w.gates),
 		             static_cast<unsigned long long>(w.gate_spans), static_cast<unsigned long long>(w.wakes),
+		             static_cast<unsigned long long>(w.parts), static_cast<unsigned long long>(w.parts_dropped),
+		             static_cast<unsigned long long>(g_pt_parts_jobs.exchange(0, std::memory_order_relaxed)),
+		             static_cast<unsigned long long>(g_pt_parts_asks.exchange(0, std::memory_order_relaxed)),
+		             static_cast<unsigned long long>(g_pt_parts_queued.exchange(0, std::memory_order_relaxed)),
+		             static_cast<unsigned long long>(g_pt_parts_dry.exchange(0, std::memory_order_relaxed)),
+		             static_cast<unsigned long long>(g_pt_parts_kept.exchange(0, std::memory_order_relaxed)),
+		             static_cast<unsigned long long>(g_pt_parts_kept_same_ring.exchange(0, std::memory_order_relaxed)),
 		             static_cast<unsigned long long>(w.not_laid), static_cast<unsigned long long>(w.no_spans),
 		             static_cast<unsigned long long>(w.after_waits), static_cast<unsigned long long>(w.hook_whole),
 		             static_cast<unsigned long long>(w.refused_n), why.c_str(),
@@ -2079,6 +2090,7 @@ public:
 	struct PassthroughWindow {
 		uint64_t buffers = 0, stream_dw = 0, span_dw = 0, ib2 = 0, waits = 0, inline_waits = 0, gates = 0, gate_spans = 0, wakes = 0;
 		uint64_t not_laid = 0, no_spans = 0, after_waits = 0, refused_n = 0, hook_whole = 0;
+		uint64_t parts = 0, parts_dropped = 0; // KYTY_NATIVE_GPU_PASSTHROUGH_PARTS: parts after a buffer's first; buffers cut short
 		std::array<uint64_t, 16> refused {};
 	};
 	std::vector<PassthroughLayout::Source> m_pt_sources;
@@ -2184,7 +2196,7 @@ public:
 		}
 		return hook;
 	}
-	void ScanShadowNote(std::span<const uint32_t> buf, bool acb, bool agr) {
+	void ScanShadowNote(std::span<const uint32_t> buf, bool acb, bool agr, std::function<bool()> part = {}) {
 		if (!ScanShadowOn()) {
 			return;
 		}
@@ -2196,12 +2208,13 @@ public:
 		}();
 		ScanShadow::ViewFn view;
 #if KYTY_GEM_BACKING_SUPPORTED
-		struct Last {
-			const uint8_t* base = nullptr;
-			uint64_t       lo = 0, hi = 0;
-		} last;
+		// A buffer taken in parts (`part`) is walked again after this call (ScanShadowNext): its last view lives here.
+		ScanViewLast  local;
+		ScanViewLast* lp = part ? &m_scan_part_last : &local;
+		*lp              = {};
 		if (in_place && m_gem != nullptr) {
-			view = [this, &last](uint64_t va, uint64_t dwords) -> const uint32_t* {
+			view = [this, lp](uint64_t va, uint64_t dwords) -> const uint32_t* {
+				ScanViewLast& last = *lp;
 				if (last.base == nullptr || va < last.lo || va >= last.hi) {
 					last.base = m_gem->GuestViewRange(va, &last.lo, &last.hi);
 					if (last.base == nullptr) {
@@ -2221,8 +2234,52 @@ public:
 		    PassthroughHookFn(acb ? 0u : NativeUpscaler::PassthroughHookMask() | (PassthroughDisplayDccWanted() ? kPtHookDisplayDcc : 0u));
 		m_scan_shadow.Scan(buf, acb, agr, [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); },
 		                   acb ? 0u : reinterpret_cast<uint64_t>(t_scan_shadow_stop),
-		                   [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); }, view, hook ? &hook : nullptr);
+		                   [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); }, view, hook ? &hook : nullptr,
+		                   std::move(part));
 	}
+	// (ours) KYTY_NATIVE_GPU_PASSTHROUGH_PARTS: the next part of the graphics buffer ScanShadowNote began in parts; false: none.
+	bool ScanShadowNext(bool* more) {
+		return m_scan_shadow.Next(
+		    more, [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); },
+		    [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); });
+	}
+	bool ScanShadowPartOpen() { return m_scan_shadow.PartOpen(); }
+	void ScanShadowPartAbandon() { m_scan_shadow.PartAbandon(); }
+	// KYTY_NATIVE_GPU_PASSTHROUGH_PARTS=1 (G69, superkeka's streamed DCBs; default off): a graphics buffer the passthrough
+	// takes goes to the CP in parts while the scan reads on: whenever the CP has run out of the stream, the part planned so
+	// far is laid out, translated and handed over (Worker::PassthroughParts). Needs the chunk stream (CHUNK_STREAM not 0).
+	// 1: buffers of their own; 2: also jobs that carry on or keep open a REWIND stream (GTA VI hung with 2, 2026-12-19).
+	static int PassthroughPartsLevel() {
+		static const int level = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_PASSTHROUGH_PARTS");
+			return v == nullptr ? 0 : std::atoi(v);
+		}();
+		return level;
+	}
+	static bool PassthroughPartsOn() {
+		static const bool on = [] {
+			const bool v = PassthroughPartsLevel() > 0;
+			if (v) {
+				std::fprintf(stderr, "native shadow: KYTY_NATIVE_GPU_PASSTHROUGH_PARTS: graphics buffers as written go in parts while the scan reads on\n");
+			}
+			return v;
+		}();
+		return on;
+	}
+	bool PassthroughTakesBuffers() {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		return m_pt_on;
+	}
+	void NotePassthroughPart(bool later, bool dropped) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_pt_win.parts += later ? 1u : 0u;
+		m_pt_win.parts_dropped += dropped ? 1u : 0u;
+	}
+	struct ScanViewLast {
+		const uint8_t* base = nullptr;
+		uint64_t       lo = 0, hi = 0;
+	};
+	ScanViewLast m_scan_part_last; // the worker's buffer in parts (ScanShadowNote)
 	ScanShadow m_scan_shadow;
 
 	// Reads guest memory through the backing (clipped to the view holding `addr`); 0 when unavailable.
@@ -5320,7 +5377,7 @@ public:
 		}
 		const auto* sc = m_submitter->ScratchCpu();
 		std::fprintf(stderr, "native shadow: stream journal (state %d, pending %u, counter %u; CP saw counter %u, entered chunk %u):\n",
-		             static_cast<int>(m_stream), m_stream_pending, m_stream_counter,
+		             static_cast<int>(m_stream.load()), m_stream_pending.load(), m_stream_counter,
 		             *reinterpret_cast<const volatile uint32_t*>(sc + kStreamFlagOffset),
 		             *reinterpret_cast<const volatile uint32_t*>(sc + kStreamDoneOffset));
 		const size_t n = std::min<size_t>(m_stream_journal_at, m_stream_journal.size());
@@ -5332,13 +5389,14 @@ public:
 	}
 	void StreamBegin() {
 		std::lock_guard<std::mutex> lock(m_mutex);
-		NoteStream('B', m_stream_counter, static_cast<uint64_t>(m_stream), m_stream_hold ? 1 : 0);
+		NoteStream('B', m_stream_counter, static_cast<uint64_t>(m_stream.load()), m_stream_hold ? 1 : 0);
 		if (m_submitter == nullptr || !m_submitter->Async() || m_stream_hold) {
 			return;
 		}
 		if (!m_stream_ready) {
 			*reinterpret_cast<volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamFlagOffset) = 0;
 			*reinterpret_cast<volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamDoneOffset) = 0;
+			*reinterpret_cast<volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamDryOffset)  = 0;
 			__sync_synchronize();
 			m_stream_counter = 0;
 			m_stream_ready   = true;
@@ -5416,6 +5474,17 @@ public:
 	bool StreamContActive() {
 		std::lock_guard<std::mutex> lock(m_mutex);
 		return m_stream == StreamState::Cont;
+	}
+	// (superkeka's StreamDryLocked) The CP has nothing of the stream left to run: it waits for the next chunk, or the head
+	// has not gone out yet. Without the lock: the passthrough scan asks it at IB edges (ScanShadow's lock held).
+	bool StreamDryNow() const {
+		const StreamState s = m_stream.load(std::memory_order_acquire);
+		if (s == StreamState::Head) {
+			return true;
+		}
+		return s == StreamState::Cont && m_submitter != nullptr &&
+		       *reinterpret_cast<const volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamDryOffset) ==
+		           m_stream_pending.load(std::memory_order_acquire);
 	}
 	bool CpShadowLoadActive() const {
 		return m_cp_shadow_load.load(std::memory_order_acquire);
@@ -7282,6 +7351,13 @@ private:
 		if (m_stream_wait_off) {
 			ib.insert(ib.end(), kCpShadowWaitOff.begin(), kCpShadowWaitOff.end());
 		}
+		// (superkeka's streamed DCBs) The CP is through with the part and waits for chunk n (StreamDryNow).
+		const uint64_t dry = m_submitter->ScratchVa() + kStreamDryOffset;
+		ib.push_back(StatPkt3(0x37, 4));                     // WRITE_DATA
+		ib.push_back((5u << 8u) | (1u << 30u));              // memory, PFP
+		ib.push_back(static_cast<uint32_t>(dry));
+		ib.push_back(static_cast<uint32_t>(dry >> 32u));
+		ib.push_back(n);
 		ib.push_back(StatPkt3(0x3c, 6));                     // WAIT_REG_MEM
 		ib.push_back(5u | (1u << 4u) | (1u << 8u));          // greater or equal, memory, PFP
 		ib.push_back(static_cast<uint32_t>(flag));
@@ -7580,7 +7656,7 @@ private:
 				m_stream_in_fence_breaks++;
 				if (m_stream_in_fence_breaks <= 2 || m_stream_in_fence_breaks % 3000 == 0) {
 					std::fprintf(stderr, "native shadow: stream chain ended at chunk %u for the HLX helper's fence (KYTY_HLX_EARLY_RELEASE, %llu so far)\n",
-					             m_stream_pending, static_cast<unsigned long long>(m_stream_in_fence_breaks));
+					             m_stream_pending.load(), static_cast<unsigned long long>(m_stream_in_fence_breaks));
 				}
 				SubmitBufferLocked(batch, 0);
 				return;
@@ -7601,7 +7677,7 @@ private:
 				if (m_va_stream_breaks++ < 4 || m_va_stream_breaks % 1000 == 0) {
 					std::fprintf(stderr, "native shadow: stream chain ended at chunk %u for a page-table update the title's mapping left "
 					                     "for later (%llu so far)\n",
-					             m_stream_pending, static_cast<unsigned long long>(m_va_stream_breaks));
+					             m_stream_pending.load(), static_cast<unsigned long long>(m_va_stream_breaks));
 				}
 				if (!ReheadLocked(batch)) {
 					SubmitBufferLocked(batch, 0);
@@ -7615,7 +7691,7 @@ private:
 				if (m_stream_age_breaks++ < 4) {
 					std::fprintf(stderr, "native shadow: stream head older than %.0f ms (KYTY_NATIVE_GPU_STREAM_MAX_MS): chain ended at chunk %u, "
 					                     "the rest goes as CSs\n",
-					             m_stream_max_s * 1e3, m_stream_pending);
+					             m_stream_max_s * 1e3, m_stream_pending.load());
 				}
 				if (!ReheadLocked(batch)) {
 					SubmitBufferLocked(batch, 0);
@@ -7692,7 +7768,7 @@ private:
 		if (m_inject == InjectKind::Stream && !m_inject_done && m_frames >= m_inject_dcb) {
 			m_inject_done = true;
 			std::fprintf(stderr, "native inject: stream at dcb %llu: chunk %u published 3.5 s late\n", static_cast<unsigned long long>(m_frames),
-			             m_stream_pending);
+			             m_stream_pending.load());
 			std::fflush(stderr);
 			struct timespec nap = {3, 500000000};
 			nanosleep(&nap, nullptr);
@@ -9338,12 +9414,12 @@ private:
 	std::set<uint64_t> m_cpu_label_pages;
 	std::vector<uint32_t> m_batch;
 	enum class StreamState { Off, Head, Cont };
-	StreamState m_stream            = StreamState::Off;
+	std::atomic<StreamState> m_stream {StreamState::Off}; // atomic: StreamDryNow reads it without the lock
 	bool        m_stream_final      = false;
 	bool        m_stream_hold       = false;  // KeepResident waits for an idle GPU: no new stream until it is done
 	bool        m_stream_ready      = false;  // the counter in the scratch page has been zeroed
 	uint32_t    m_stream_counter    = 0;      // the last value the CP has been or will be told to wait for
-	uint32_t    m_stream_pending    = 0;      // the trampoline the CP waits for now
+	std::atomic<uint32_t> m_stream_pending {0}; // the trampoline the CP waits for now (StreamDryNow reads it without the lock)
 	uint64_t    m_stream_head_seq   = 0;
 	uint64_t    m_stream_handles_gen = 0;
 	uint64_t    m_stream_chunks     = 0;
@@ -9616,6 +9692,7 @@ private:
 	static constexpr uint32_t kStreamDoneOffset  = 2052; // the last chunk the CP has entered
 	static constexpr uint32_t kStreamTrampOffset = 2112;
 	static constexpr uint32_t kStreamTramps      = 60;
+	static constexpr uint32_t kStreamDryOffset   = 2104; // (superkeka's) the chunk the CP waits for: it has run dry
 	// Exit guards (Pm4Translator::SetExitGuard): the gfx ring's abort word (0 while the title runs), the
 	// compute rings' run word (1), and the empty IB a gfx guard chains to, past the trampolines.
 	static constexpr uint32_t kExitAbortOffset = 2056;
@@ -11267,6 +11344,91 @@ private:
 	// COND_EXEC's range. False (nothing done) when the first chunk is refused, or when the buffer cannot be
 	// inlined yet: it then goes the usual way. docs/native-gpu-streamed-dcbs.md.
 	// `submitted`: set once a chunk went to Submit (a false return then translates the buffer a second time).
+	// The stream of a DCB of its own: another DCB's chain still open ends first (its last pieces go into it), with a flip's
+	// passes between the two (FlipsAhead), as TranslateChunks does for its chunks.
+	void BeginOwnStream() {
+		if (Shadow::Instance().StreamActive()) {
+			PumpAndFlush();
+			if (!m_flip_ahead.empty() && Shadow::Instance().StreamActive()) {
+				Shadow::Instance().StreamFinal();
+				Shadow::Instance().FlushBatch();
+				m_batch++;
+				m_last_cs.store(Shadow::Instance().TakeLastSeq(), std::memory_order_release);
+				FlipsAhead();
+			}
+		}
+		Shadow::Instance().StreamBegin();
+	}
+
+	// (ours, G69) KYTY_NATIVE_GPU_PASSTHROUGH_PARTS: a passthrough DCB whose scan stops whenever the CP has run dry
+	// (superkeka's streamed DCBs). Each part's layout (`flat`, `source`) is translated and handed over as the stream's next
+	// chunk; the compute buffers go meanwhile; then the scan goes on. The parts after the first carry on in the same IB:
+	// no preamble. A part that cannot be laid out or translated once earlier ones run: the rest of the buffer is dropped
+	// and counted (parts_dropped), as a refused chunk is.
+	bool PassthroughParts(Job& job, std::shared_ptr<Done>& done, std::deque<Piece>& queue, bool* submitted, std::vector<uint32_t>& flat,
+	                      std::vector<SourcePiece>& source, bool cont) {
+		const std::span<const uint32_t> whole(job.buffer, job.size_dw);
+		struct StreamEnd {
+			bool     on;
+			int64_t& parts_queue;
+			~StreamEnd() {
+				parts_queue = -1;
+				if (on) {
+					Shadow::Instance().StreamFinal();
+				}
+			}
+		} stream_end {!job.keep_open, m_parts_queue};
+		m_parts_queue = job.queue;
+		for (uint32_t k = 0;; k++) {
+			const bool continues = (k > 0 || cont) && Shadow::Instance().StreamContActive();
+			Shadow::Instance().SetPreambleFromStart(true);
+			Shadow::Instance().SetNoPreamble(continues);
+			Pm4TranslateResult r;
+			*submitted    = true;
+			const bool ok = Shadow::Instance().Submit(flat, false, &r, &source, false);
+			Shadow::Instance().SetPreambleFromStart(false);
+			Shadow::Instance().SetNoPreamble(false);
+			const bool more = Shadow::Instance().ScanShadowPartOpen();
+			bool       drop = !ok || r.segments.empty();
+			if (drop && k == 0) {
+				Shadow::Instance().ScanShadowPartAbandon();
+				return false;
+			}
+			if (!drop) {
+				done->tail.insert(done->tail.end(), r.cpu_tail.begin(), r.cpu_tail.end());
+				PushPieces(r, more ? nullptr : done, queue);
+				Shadow::Instance().NotePassthroughPart(k > 0, false);
+				if (!more) {
+					break;
+				}
+				TranslateComputeAhead(job.queue);
+				PumpAndFlush(); // this part runs while the next is scanned
+				if (!Shadow::Instance().StreamActive()) {
+					Shadow::Instance().StreamBegin(); // the stream broke (a slot, a buffer created since): the next part heads one
+				}
+				bool next_more = false;
+				drop = !Shadow::Instance().ScanShadowNext(&next_more) ||
+				       !Shadow::Instance().PassthroughTake(whole, job.flatten_stop, &m_pt_stream, &m_pt_source);
+				if (!drop) {
+					flat.assign(m_pt_stream.begin(), m_pt_stream.end());
+					source.assign(m_pt_source.begin(), m_pt_source.end());
+					continue;
+				}
+			}
+			Shadow::Instance().ScanShadowPartAbandon();
+			Shadow::Instance().NotePassthroughPart(false, true);
+			if (m_parts_dropped_logged++ < 8) {
+				std::fprintf(stderr, "native shadow: passthrough part %u of a DCB not laid out or refused; the rest of it is dropped\n", k + 1);
+			}
+			queue.push_back(Piece {{}, {}, std::move(done)});
+			return true;
+		}
+		m_chunks++;
+		return true;
+	}
+	uint32_t m_parts_dropped_logged = 0;
+	int64_t  m_parts_queue          = -1; // PassthroughParts: the queue whose DCB is between parts (Pump leaves other gfx queues)
+
 	bool TranslateChunks(Job& job, std::shared_ptr<Done>& done, std::deque<Piece>& queue, bool* submitted) {
 		// The AGR queue's buffers are cut the same way, each chunk a piece of its own with its preamble (its translator
 		// restores where a buffer starts): the stream is queue 0's.
@@ -11308,8 +11470,36 @@ private:
 		source.clear();
 		marks.clear();
 		std::span<const uint32_t> whole(job.buffer, job.size_dw);
+		// (ours, G69) KYTY_NATIVE_GPU_PASSTHROUGH_PARTS: superkeka's streamed DCBs. The stream begins before the scan, so the
+		// scan sees whether the CP has run dry (a head not yet out counts as dry) and hands over what it planned so far.
+		// A job that carries on a DCB cut at a REWIND (KYTY_NATIVE_GPU_REWIND_STREAM) goes on in its open stream; one that
+		// leaves its stream open (keep_open) does not end it after its last part.
+		// KYTY_NATIVE_GPU_PASSTHROUGH_PARTS=1 leaves those jobs whole (as without the switch); =2 takes them too.
+		const bool pt_parts = !t_scan_shadow_done && stream && Shadow::PassthroughPartsOn() && Shadow::ScanShadowOn() &&
+		                      ((!job.continues && !job.keep_open) || Shadow::PassthroughPartsLevel() >= 2) &&
+		                      Shadow::Instance().PassthroughTakesBuffers();
+		const bool pt_cont  = pt_parts && job.continues && Shadow::Instance().StreamActive();
+		if (pt_parts && !pt_cont) {
+			BeginOwnStream();
+		}
 		if (!t_scan_shadow_done) { // KYTY_NATIVE_GPU_SCAN_SHADOW: the guest buffer, once per job
-			Shadow::Instance().ScanShadowNote(whole, false, agr);
+			// Not behind a piece held on the CPU: nothing would reach the part (superkeka's SetPassthroughParts(queue.empty())).
+			std::function<bool()> part;
+			if (pt_parts) {
+				g_pt_parts_jobs.fetch_add(1, std::memory_order_relaxed);
+				part = [&queue] {
+					g_pt_parts_asks.fetch_add(1, std::memory_order_relaxed);
+					// Pieces only waiting for the round's flush go with the part (PumpAndFlush); a held one would keep it back.
+					if (std::any_of(queue.begin(), queue.end(), [](const Piece& p) { return p.seg.held; })) {
+						g_pt_parts_queued.fetch_add(1, std::memory_order_relaxed);
+						return false;
+					}
+					const bool dry = Shadow::Instance().StreamDryNow();
+					g_pt_parts_dry.fetch_add(dry ? 1u : 0u, std::memory_order_relaxed);
+					return dry;
+				};
+			}
+			Shadow::Instance().ScanShadowNote(whole, false, agr, std::move(part));
 			t_scan_shadow_done = Shadow::ScanShadowOn();
 		}
 		std::string               why;
@@ -11329,6 +11519,14 @@ private:
 				}
 			}
 		} pt_drop {pt};
+		if (pt_parts && !pt) {
+			// Not taken: nothing of it ran. The rest is not scanned in parts, and an empty head of our own ends (an ordinary CS
+			// follows); a stream it carries on or keeps open stays as it was.
+			Shadow::Instance().ScanShadowPartAbandon();
+			if (!pt_cont && !job.keep_open) {
+				Shadow::Instance().StreamFinal();
+			}
+		}
 		if (pt) {
 			if (prep != nullptr) {
 				prep->buffer = nullptr; // used up
@@ -11336,6 +11534,9 @@ private:
 			flattened = true;
 			flat.assign(m_pt_stream.begin(), m_pt_stream.end());
 			source.assign(m_pt_source.begin(), m_pt_source.end()); // the stream's guest addresses (hooks keyed by packet)
+			if (pt_parts) {
+				return PassthroughParts(job, done, queue, submitted, flat, source, pt_cont);
+			}
 		} else if (prep != nullptr && !prep->stop_found) {
 			flattened = prep->flattened;
 			flat      = std::move(prep->flat);
@@ -11784,6 +11985,19 @@ private:
 		for (bool progress = true; progress;) {
 			progress = false;
 			for (auto& [queue, pieces]: m_pending) {
+				// (ours) Between the parts of a DCB handed over in parts (PassthroughParts): not another guest graphics queue's
+				// work. The PS5 runs a command buffer whole on its ring; a buffer of the other queue between two parts wrote a
+				// label the first one's GPU wait then never saw (GTA VI hang 2026-12-19, hypothesis).
+				if (m_parts_queue >= 0 && queue != static_cast<uint32_t>(m_parts_queue) && !IsGuestComputeQueue(queue)) {
+					// How often the rule kept back work that was there (whether it acts at all), and that work's ring.
+					if (!pieces.empty()) {
+						g_pt_parts_kept.fetch_add(1, std::memory_order_relaxed);
+						if (SlotOf(queue) == SlotOf(static_cast<uint32_t>(m_parts_queue))) {
+							g_pt_parts_kept_same_ring.fetch_add(1, std::memory_order_relaxed);
+						}
+					}
+					continue;
+				}
 				while (!pieces.empty()) {
 					const Release how = Ready(queue, pieces.front());
 					if (how == Release::No) {
