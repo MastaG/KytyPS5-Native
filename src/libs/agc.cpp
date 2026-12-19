@@ -1,5 +1,6 @@
 #include "libs/agc.h"
 #include "libs/agcDiff.h"
+#include "libs/agcWords.h"
 #include "graphics/native_gpu/nativePassCapture.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 
@@ -52,6 +53,24 @@
 namespace Libs::Graphics {
 
 static RenderContext* g_renderer = nullptr;
+
+RenderContext*& AgcRendererSlot() {
+	return g_renderer;
+}
+
+// KYTY_AGC_WORDS=1: the libSceAgc builders of libs/agcWords.cpp (superkeka's 77c6e3d54, the words and state
+// tables as libSceAgc writes them) take the guest's calls in place of this file's. Off by default.
+bool AgcWords::On() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_AGC_WORDS");
+		const bool  r = v != nullptr && v[0] == '1';
+		if (r) {
+			std::fprintf(stderr, "agc: KYTY_AGC_WORDS=1: libSceAgc builders from libs/agcWords.cpp (superkeka 77c6e3d54)\n");
+		}
+		return r;
+	}();
+	return on;
+}
 
 namespace Gen5Driver {
 
@@ -273,6 +292,9 @@ static RegisterDefaults* get_public_register_defaults(uint32_t ver) {
 }
 
 std::vector<std::pair<uint32_t, uint32_t>> AgcContextRegisterDefaults() {
+	if (AgcWords::On()) {
+		return AgcWords::Gen5::AgcContextRegisterDefaults();
+	}
 	// Table 0 of the public defaults holds the context registers (offsets 0x000..0x3ff); the same
 	// register can appear in several state templates, and the first value is taken.
 	const CompactRegisterDefaults&             defaults = g_agc_public_reg_defaults_v11;
@@ -291,10 +313,22 @@ std::vector<std::pair<uint32_t, uint32_t>> AgcContextRegisterDefaults() {
 static std::atomic<uint32_t> g_register_defaults_version {UINT32_MAX};
 
 uint32_t AgcRegisterDefaultsVersion() {
+	if (AgcWords::On()) {
+		return AgcWords::Gen5::AgcRegisterDefaultsVersion();
+	}
 	return g_register_defaults_version.load();
 }
 
 AgcStartState AgcStartStateDefaults(uint32_t ver) {
+	if (AgcWords::On()) {
+		auto words = AgcWords::Gen5::AgcStartStateDefaults(ver);
+		AgcStartState s;
+		s.context = std::move(words.context);
+		s.sh      = std::move(words.sh);
+		s.uconfig = std::move(words.uconfig);
+		s.version = words.version;
+		return s;
+	}
 	const auto                         index     = normalize_register_defaults_version(ver);
 	const CompactRegisterDefaults*     blobs[]   = {g_agc_public_reg_defaults_by_version[index],
 	                                                g_agc_internal_reg_defaults_by_version[index]};
@@ -4319,6 +4353,9 @@ static uint32_t wait_reg_mem64_control(uint8_t compare_function, uint8_t op, uin
 }
 
 bool AgcIsInternalDataPacket(uint32_t cmd_id, const uint32_t* payload) {
+	if (AgcWords::On()) {
+		return AgcWords::Gen5::AgcIsInternalDataPacket(cmd_id, payload);
+	}
 	if (payload == nullptr || ((cmd_id >> 8u) & 0xffu) != Pm4::IT_SET_UCONFIG_REG || payload[0] != Pm4::SQ_THREAD_TRACE_USERDATA_2) {
 		return false;
 	}
@@ -5997,6 +6034,7 @@ int Initialize() {
 	std::memcpy(reinterpret_cast<void*>(base), descriptor.data(), sizeof(descriptor));
 	// The active-workload masks (WorkloadDmemOffset) start zeroed with the region.
 	Gen5::workload_streams_init();
+	AgcWords::Gen5::workload_streams_init(); // KYTY_AGC_WORDS's copy keeps its own table
 	g_driver_dmem.physical_offset = physical_offset;
 	return OK;
 }
@@ -6096,7 +6134,8 @@ int KYTY_SYSV_ABI AgcDriverSubmitMultiDcbs(uint32_t* const* dcb_gpu_addrs,
 	AgcTrace("\t count = %" PRIu32 "\n", count);
 
 	if (count == 0) {
-		return OK;
+		// libSceAgcDriver answers an empty submission with 0x8a6d0109 (77c6e3d54), with KYTY_AGC_WORDS=1.
+		return AgcWords::On() ? static_cast<int>(0x8a6d0109u) : OK;
 	}
 	if (dcb_gpu_addrs == nullptr || dcb_sizes_in_dwords == nullptr) {
 		return LibKernel::KERNEL_ERROR_EINVAL;
@@ -6158,7 +6197,8 @@ int KYTY_SYSV_ABI AgcDriverAgrSubmitMultiDcbs(uint32_t* const* dcb_gpu_addrs,
 	AgcTrace("\t count = %" PRIu32 "\n", count);
 
 	if (count == 0) {
-		return OK;
+		// libSceAgcDriver answers an empty submission with 0x8a6d0109 (77c6e3d54), with KYTY_AGC_WORDS=1.
+		return AgcWords::On() ? static_cast<int>(0x8a6d0109u) : OK;
 	}
 	if (dcb_gpu_addrs == nullptr || dcb_sizes_in_dwords == nullptr) {
 		return LibKernel::KERNEL_ERROR_EINVAL;
@@ -6252,7 +6292,8 @@ int KYTY_SYSV_ABI AgcDriverSubmitMultiCommandBuffers(void*            queue_cont
 	         reinterpret_cast<uint64_t>(queue_context), count);
 
 	if (count == 0) {
-		return OK;
+		// libSceAgcDriver answers an empty submission with 0x8a6d0109 (77c6e3d54), with KYTY_AGC_WORDS=1.
+		return AgcWords::On() ? static_cast<int>(0x8a6d0109u) : OK;
 	}
 	if (queue_context == nullptr || command_buffers == nullptr || sizes_in_dwords == nullptr) {
 		return LibKernel::KERNEL_ERROR_EINVAL;
@@ -6293,7 +6334,8 @@ int KYTY_SYSV_ABI AgcDriverSubmitMultiAcbs(uint32_t queue, uint32_t* const* acbs
 	         queue, count);
 
 	if (count == 0) {
-		return OK;
+		// libSceAgcDriver answers an empty submission with 0x8a6d0109 (77c6e3d54), with KYTY_AGC_WORDS=1.
+		return AgcWords::On() ? static_cast<int>(0x8a6d0109u) : OK;
 	}
 	if (acbs == nullptr || sizes_in_dwords == nullptr) {
 		return LibKernel::KERNEL_ERROR_EINVAL;
@@ -6333,7 +6375,8 @@ int KYTY_SYSV_ABI AgcDriverGetEqEventType(const LibKernel::EventQueue::KernelEve
 		return 0;
 	}
 
-	if (AgcEventDataPacked()) {
+	// KYTY_AGC_WORDS=1: as libSceAgcDriver reads it, the whole of the event's data (superkeka's 77c6e3d54).
+	if (AgcEventDataPacked() || AgcWords::On()) {
 		return static_cast<int>(ev->data);
 	}
 
@@ -6351,7 +6394,7 @@ uint32_t KYTY_SYSV_ABI AgcDriverGetEqContextId(const LibKernel::EventQueue::Kern
 		return 0;
 	}
 
-	if (AgcEventDataPacked()) {
+	if (AgcEventDataPacked() || AgcWords::On()) {
 		return static_cast<uint32_t>(ev->data >> 16u);
 	}
 
