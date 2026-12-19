@@ -1811,8 +1811,36 @@ public:
 	// interrupt, a wait on a word the CPU writes, a marker NOP, a dispatch a hook acts on) are the translator's stream.
 	// Every segment's packets are ones MEC runs as written (AcbAsWrittenWhy). False, with the reason counted, when it
 	// cannot run so: the buffer goes whole through the translator, as without the switch.
-	// Not ported: his other-ring GPU words (m_gpu_words, the scan's gpu_elsewhere): a wait on another ring's label stays
-	// unproven and the buffer goes whole.
+	// KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WORDS (superkeka aab8ba46a, m_gpu_words / the scan's gpu_elsewhere): the scan takes
+	// a wait on a word some other buffer's GPU work writes as released by another ring (an AfterWait: it runs on the GPU
+	// with a quiet point after it, needs KYTY_NATIVE_GPU_PASSTHROUGH_AFTER_WAIT) instead of as a wait on a CPU store.
+	static bool GpuWordsOn() {
+		static const bool on = NativePathPart("KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WORDS") && AfterWaitOn();
+		return on;
+	}
+	// Dwords some GPU work writes: a buffer's labels and small writes, as its segments record them. Bounded: at the bound
+	// the set is emptied (the waits then read as CPU waits again, as without the switch, until the words are seen again).
+	static constexpr size_t      kGpuWordsMax = 1u << 18u;
+	std::unordered_set<uint64_t> m_gpu_words;
+	void NoteGpuWordLocked(uint64_t a) {
+		if (m_gpu_words.size() >= kGpuWordsMax) {
+			m_gpu_words.clear();
+		}
+		m_gpu_words.insert(a);
+	}
+	void NoteGpuWordsLocked(const Pm4TranslateResult& r) {
+		for (const Pm4Segment& seg: r.segments) {
+			for (const LabelWrite& w: seg.writes) {
+				if (!w.gpu || w.span_dw > 2u) {
+					continue;
+				}
+				NoteGpuWordLocked(w.addr & ~3ull);
+				if (w.wide || w.span_dw == 2u) {
+					NoteGpuWordLocked((w.addr & ~3ull) + 4u);
+				}
+			}
+		}
+	}
 	bool AcbPassthroughLocked(std::span<const uint32_t> guest, Pm4Translator& tr) {
 #if KYTY_GEM_BACKING_SUPPORTED
 		const auto t0     = std::chrono::steady_clock::now();
@@ -1865,6 +1893,9 @@ public:
 			}
 			return 4ull * dwords <= last.hi - va ? reinterpret_cast<const uint32_t*>(last.base + (va - last.lo)) : nullptr;
 		};
+		if (GpuWordsOn()) {
+			opt.gpu_elsewhere = [this](uint64_t addr) { return m_gpu_words.count(addr & ~3ull) != 0; };
+		}
 		// (ours) A dispatch our upscaler or frame-generation hooks act on is cut, as in a graphics buffer.
 		ScanShadow::HookFn hook = PassthroughHookFn(NativeUpscaler::PassthroughHookMask() &
 		                                            (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookPacket | NativeUpscaler::kPtHookDepth));
@@ -1936,7 +1967,7 @@ public:
 		}
 		// A cut wait another ring releases: the translator has no form for it yet (DirectRefusal::AfterWait).
 		for (const DirectWait& w: m_acb_pt_layout.waits) {
-			if (w.cut && w.after) {
+			if (w.cut && w.after && !GpuWordsOn()) {
 				return refuse("a cut wait another ring releases");
 			}
 		}
@@ -1950,8 +1981,16 @@ public:
 		writes.reserve(scan.gpu_writes.size());
 		for (const SafeForms::GpuWrite& gw: scan.gpu_writes) {
 			writes.push_back({gw.lo, gw.hi, gw.va, gw.block});
+			if (GpuWordsOn() && gw.hi - gw.lo <= 8u) {
+				for (uint64_t a = gw.lo & ~3ull; a < gw.hi; a += 4) {
+					NoteGpuWordLocked(a);
+				}
+			}
 		}
 		m_acb_pt.waits += m_acb_pt_layout.waits.size();
+		for (const DirectWait& d: m_acb_pt_layout.waits) {
+			m_acb_pt.after += d.after ? 1u : 0u;
+		}
 		tr.SetRingIbSpans(true);
 		tr.SetDirectSpans(std::move(m_acb_pt_layout.spans), std::move(writes), std::move(m_acb_pt_layout.waits),
 		                  std::move(m_acb_pt_layout.regs));
@@ -1978,10 +2017,11 @@ public:
 			why += " '" + k + "'=" + std::to_string(n);
 		}
 		std::fprintf(stderr,
-		             "native shadow: ACB passthrough %.1fs: taken=%llu stream_kdw=%.1f span_kdw=%.1f ibs=%llu waits=%llu rewind_waits=%llu "
+		             "native shadow: ACB passthrough %.1fs: taken=%llu stream_kdw=%.1f span_kdw=%.1f ibs=%llu waits=%llu (other ring %llu, GL2 drops after a met wait so far %llu) rewind_waits=%llu "
 		             "scan_ms=%.1f guest_ib_jobs=%llu | whole: refused=%llu translator_refused=%llu%s\n",
 		             now - m_acb_pt_start, static_cast<unsigned long long>(w.taken), static_cast<double>(w.stream_dw) / 1e3,
 		             static_cast<double>(w.span_dw) / 1e3, static_cast<unsigned long long>(w.ibs), static_cast<unsigned long long>(w.waits),
+		             static_cast<unsigned long long>(w.after), static_cast<unsigned long long>(m_after_flushes.load(std::memory_order_relaxed)),
 		             static_cast<unsigned long long>(w.rewind_waits), w.scan_ms,
 		             static_cast<unsigned long long>(m_submitter != nullptr ? m_submitter->GuestIbJobs() : 0),
 		             static_cast<unsigned long long>(w.refused), static_cast<unsigned long long>(w.translator_refused), why.c_str());
@@ -1992,7 +2032,7 @@ public:
 		m_acb_pt_start        = now;
 	}
 	struct AcbPassthroughWindow {
-		uint64_t taken = 0, stream_dw = 0, span_dw = 0, ibs = 0, waits = 0, rewind_waits = 0, refused = 0, translator_refused = 0;
+		uint64_t taken = 0, stream_dw = 0, span_dw = 0, ibs = 0, waits = 0, after = 0, rewind_waits = 0, refused = 0, translator_refused = 0;
 		double   scan_ms = 0.0;
 		std::map<std::string, uint64_t> why; // bounded: 32 reasons
 		uint32_t why_logged = 0, refused_logged = 0;
@@ -2610,6 +2650,9 @@ public:
 				m_acb_pt.span_dw += result.stats.passthrough_dw;
 				m_acb_pt.ibs += result.stats.passthrough_spans;
 			}
+		}
+		if (result.ok && GpuWordsOn()) {
+			NoteGpuWordsLocked(result);
 		}
 		if (acb && AcbPassthroughWanted()) {
 			AcbPassthroughWindowLocked();
