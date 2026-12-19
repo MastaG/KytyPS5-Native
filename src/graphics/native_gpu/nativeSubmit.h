@@ -222,6 +222,58 @@ public:
 
 	[[nodiscard]] uint64_t ScratchVa() const { return m_ib_va + kIbSize - kScratchSize; }
 	[[nodiscard]] static constexpr uint64_t IbSizeForDump() { return kIbSize; }
+	struct GfxCsLog {
+		uint64_t                                    seq      = 0;
+		bool                                        in_fence = false;
+		uint32_t                                    n        = 0;
+		std::array<std::pair<uint64_t, uint32_t>, 4> ib {};
+	};
+	std::array<GfxCsLog, 8> m_cs_log {};
+	size_t                  m_cs_log_at = 0;
+	// The last gfx CSs: sequence, IBs (va, dwords), and for each IB its packet headers and last 12 dwords (G69 parts hang).
+	void DumpGfxCsLog() const {
+		const size_t n = std::min<size_t>(m_cs_log_at, m_cs_log.size());
+		for (size_t j = m_cs_log_at - n; j < m_cs_log_at; j++) {
+			const GfxCsLog& l = m_cs_log[j % m_cs_log.size()];
+			std::fprintf(stderr, "  gfx CS seq %llu%s, %u IBs\n", static_cast<unsigned long long>(l.seq), l.in_fence ? " (in-fence)" : "", l.n);
+			for (uint32_t k = 0; k < l.n; k++) {
+				const uint64_t va = l.ib[k].first;
+				const uint32_t dw = l.ib[k].second;
+				if (va < m_ib_va || va + uint64_t {dw} * 4 > m_ib_va + kIbSize) {
+					std::fprintf(stderr, "   IB %llx %u dw (outside the IB buffer)\n", static_cast<unsigned long long>(va), dw);
+					continue;
+				}
+				const auto* c = reinterpret_cast<const volatile uint32_t*>(static_cast<const uint8_t*>(m_ib_cpu) + (va - m_ib_va));
+				std::fprintf(stderr, "   IB %llx %u dw:", static_cast<unsigned long long>(va), dw);
+				for (uint32_t i = 0; i < dw;) {
+					const uint32_t h = c[i];
+					if ((h >> 30u) == 3u) {
+						const uint32_t op = (h >> 8u) & 0xffu, cnt = ((h >> 16u) & 0x3fffu) + 2u;
+						if (op == 0x10u && cnt > 2u) {
+							std::fprintf(stderr, " [%x]NOP/%u", i, cnt);
+						}
+						if (op != 0x10u) {
+							std::fprintf(stderr, " [%x]%02x", i, op);
+							if ((op == 0x3fu || op == 0x33u) && i + 3 < dw) {
+								std::fprintf(stderr, "{%x%08x sz=%x%s}", c[i + 2] & 0xffffu, c[i + 1], c[i + 3] & 0xfffffu,
+								             (c[i + 3] & (1u << 20u)) != 0 ? " CHAIN" : "");
+							} else if ((op == 0x22u || op == 0x3cu) && i + 4 < dw) {
+								std::fprintf(stderr, "{%08x %08x %08x %08x}", c[i + 1], c[i + 2], c[i + 3], c[i + 4]);
+							}
+						}
+						i += cnt;
+					} else {
+						i += (h >> 30u) == 0u ? ((h >> 16u) & 0x3fffu) + 2u : 1u;
+					}
+				}
+				std::fprintf(stderr, "\n    last dwords:");
+				for (uint32_t i = dw > 32u ? dw - 32u : 0u; i < dw; i++) {
+					std::fprintf(stderr, " %08x", c[i]);
+				}
+				std::fprintf(stderr, "\n");
+			}
+		}
+	}
 	[[nodiscard]] static constexpr uint64_t ScratchSizeForDump() { return kScratchSize; }
 	// The display copy's code and descriptors (Pm4Translator::SetDisplayCopies): the 4 KiB right below the scratch
 	// area, in what S leaves of the gap. Like the rest of the IB buffer it is CPU-mapped, executable for the GPU and
@@ -1085,6 +1137,15 @@ public:
 		}
 		res.submitted      = true;
 		const uint64_t seq = cs.out.handle;
+		if (target.ip_type == AMDGPU_HW_IP_GFX) { // the last gfx CSs and their IBs (DumpGfxCsLog, the stop's journal)
+			GfxCsLog& l = m_cs_log[m_cs_log_at++ % m_cs_log.size()];
+			l.seq       = seq;
+			l.in_fence  = in_fence;
+			l.n         = static_cast<uint32_t>(std::min<size_t>(parts.size(), l.ib.size()));
+			for (uint32_t k = 0; k < l.n; k++) {
+				l.ib[k] = {ib_infos[k].va_start, ib_infos[k].ib_bytes / 4u};
+			}
+		}
 		if (m_async) {
 			for (const uint32_t used: slots) {
 				m_slot[used].seq      = seq;

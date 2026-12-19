@@ -29,6 +29,7 @@
 #include <atomic>
 #include <bitset>
 #include <cerrno>
+#include <cstdarg>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -1694,6 +1695,30 @@ void DisplayDescriptor(uint32_t* t, const NativeDisplaySurface& s, uint64_t base
 // Shadow-mode state, built lazily on the first DCB so it sees the final env and the created GEM
 // backing. One instance for the process; submit_dcb is driven from the guest graphics thread, but
 // a mutex keeps it safe if that ever changes.
+// G69 diagnostic: why the label pipeline let a held wait run as a GPU wait (LabelPipeline::Ready), printed for the waits
+// a stop releases. Bounded: the last 256 decisions; written by the worker, read racily at a stop.
+struct NativeWaitNote {
+	uint64_t addr = 0, ref = 0, writer_batch = 0, batch = 0, writer_landed = 0, writer_tracker = 0, value = 0;
+	uint32_t queue = 0, writer_slot = 0, path = 0;
+	int      cover = 0;
+	bool     gpu = false, same = false, submitted = false, satisfies = false, has_writer = false, met_now = false;
+};
+// G69 diagnostic (KYTY_NATIVE_GPU_STOP_WRITERS=1): what the worker did with the last graphics jobs and their parts, as
+// text lines in a ring of 256, printed at the stop.
+struct PtJournal {
+	std::array<std::array<char, 220>, 256> line {};
+	std::atomic<uint32_t>                  at {0};
+	void Note(const char* fmt, ...) __attribute__((format(printf, 2, 3))) {
+		const uint32_t i = at.fetch_add(1, std::memory_order_relaxed) & 255u;
+		va_list        ap;
+		va_start(ap, fmt);
+		std::vsnprintf(line[i].data(), line[i].size(), fmt, ap);
+		va_end(ap);
+	}
+};
+inline PtJournal g_pt_journal;
+inline std::array<NativeWaitNote, 256> g_nw_notes {};
+inline std::atomic<uint32_t>           g_nw_at {0};
 class Shadow {
 public:
 	static Shadow& Instance() {
@@ -5391,6 +5416,7 @@ public:
 		// Where the chain stood (G69 parts hang, 2026-12-19): the trampolines from the chunk the CP entered on, and the
 		// head and tail of the chunks published through them (if a later chunk took the same slot, it shows that one).
 		const uint32_t done_n = *reinterpret_cast<const volatile uint32_t*>(sc + kStreamDoneOffset);
+		m_submitter->DumpGfxCsLog();
 		// The dry word: the last chunk whose tail the CP reached (it writes n just before waiting for chunk n).
 		std::fprintf(stderr, "  dry word %u (the CP reached the wait for that chunk), last head seq %llu, tracker %llu\n",
 		             *reinterpret_cast<const volatile uint32_t*>(sc + kStreamDryOffset), static_cast<unsigned long long>(m_stream_head_seq),
@@ -5413,6 +5439,42 @@ public:
 					continue;
 				}
 				const size_t len = static_cast<size_t>(e.b);
+				if (const auto* c = cpu_at(e.a, len); c != nullptr && k <= done_n + 3) {
+					// The chunk the CP entered but whose tail it never reached (dry word): every packet header, and what
+					// the ones that move the CP (IB calls/chains, COND_EXEC, REWIND, PREDICATE) carry.
+					std::fprintf(stderr, "   chunk %u packets (%zu dwords):", k, len);
+					for (size_t i = 0; i < len;) {
+						const uint32_t h = c[i];
+						const uint32_t type = h >> 30u;
+						if (type == 3u) {
+							const uint32_t op = (h >> 8u) & 0xffu, cnt = ((h >> 16u) & 0x3fffu) + 2u;
+							if (op == 0x10u && cnt == 2u) { // NOP filler
+								i += 1;
+								continue;
+							}
+							std::fprintf(stderr, " [%zx]%02x/%u", i, op, cnt - 1);
+							if ((op == 0x3fu || op == 0x33u) && i + 3 < len) {
+								std::fprintf(stderr, "{%08x%08x sz=%x%s}", c[i + 2] & 0xffffu, c[i + 1], c[i + 3] & 0xfffffu,
+								             (c[i + 3] & (1u << 20u)) != 0 ? " CHAIN" : "");
+							} else if ((op == 0x22u || op == 0x59u || op == 0x20u) && i + 4 < len) {
+								std::fprintf(stderr, "{%08x %08x %08x %08x}", c[i + 1], c[i + 2], c[i + 3], c[i + 4]);
+							} else if (op == 0x49u && i + 6 < len) { // RELEASE_MEM: address, data
+								std::fprintf(stderr, "{%x%08x=%x ev%x}", c[i + 4] & 0xffffu, c[i + 3], c[i + 5], c[i + 1] & 0x3fu);
+							} else if (op == 0x3cu && i + 4 < len) { // WAIT_REG_MEM: address, ref
+								std::fprintf(stderr, "{%x%08x>=%x f%x}", c[i + 3] & 0xffffu, c[i + 2], c[i + 4], c[i + 1] & 7u);
+							} else if (op == 0x37u && i + 4 < len) { // WRITE_DATA: address, first word
+								std::fprintf(stderr, "{%x%08x=%x}", c[i + 3] & 0xffffu, c[i + 2], c[i + 4]);
+							}
+							i += cnt;
+						} else if (type == 2u) {
+							i += 1;
+						} else {
+							std::fprintf(stderr, " [%zx]type%u:%08x", i, type, h);
+							i += type == 0u ? ((h >> 16u) & 0x3fffu) + 2u : 1u;
+						}
+					}
+					std::fprintf(stderr, "\n");
+				}
 				if (const auto* c = cpu_at(e.a, len); c != nullptr && len >= 8) {
 					std::fprintf(stderr, "   chunk %u head: %08x %08x %08x %08x %08x %08x %08x %08x\n", k, c[0], c[1], c[2], c[3], c[4], c[5],
 					             c[6], c[7]);
@@ -6171,6 +6233,32 @@ public:
 		m_exit_waits.push_back(ExitWaits {slot, end_seq, std::move(waits)});
 	}
 
+	static bool StopWritersOn() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_STOP_WRITERS");
+			return v != nullptr && v[0] == '1';
+		}();
+		return on;
+	}
+	void NoteExitWrites(uint32_t slot, uint32_t queue, uint64_t end_seq, const std::vector<LabelWrite>& writes, std::vector<WaitCond> waits) {
+		std::lock_guard<std::mutex> lock(m_exit_mutex);
+		// The last 512, finished ones too: whether a write the stall misses was handed over at all.
+		while (m_exit_writes.size() >= 512) {
+			m_exit_writes.pop_front();
+		}
+		ExitWrites e {slot, queue, end_seq, {}, std::move(waits)};
+		for (const LabelWrite& w: writes) {
+			if (e.writes.size() >= 16) {
+				break;
+			}
+			// The title's job labels only (GTA VI: 0x1004278000..0x100427a000), or the list fills with its data writes.
+			if (w.span_dw == 0 && w.addr >= 0x1004278000ull && w.addr < 0x100427a000ull) {
+				e.writes.emplace_back(w.addr, w.known ? w.value : ~0ull);
+			}
+		}
+		m_exit_writes.push_back(std::move(e));
+	}
+
 	enum class StopMode { Exit, Watch };
 	// Stops the title's GPU work where it stands, as the PS5 kernel stops a title's queues when it ends,
 	// and returns once the rings have left it behind (or after 2 s). Nothing more is submitted; the exit
@@ -6285,6 +6373,66 @@ public:
 			}
 			m_gem->WriteGuest(w.addr, &v, w.wide ? 8 : 4);
 		};
+		{
+			// G69 diagnostic: every unmet wait of a segment the GPU has not finished, KFD queues included (they are not
+			// released below), with the slot's tracker: which queue waits on what at the stop.
+			uint32_t shown = 0;
+			for (const ExitWaits& e: pending) {
+				if (Reached(e.end_seq, e.slot)) {
+					continue;
+				}
+				for (const WaitCond& w: e.waits) {
+					uint64_t cur = 0;
+					if (!read_word(w, &cur) || w.Met(cur)) {
+						continue;
+					}
+					if (shown++ < 32) {
+						std::fprintf(stderr, "native shadow: stop: unmet: slot %u%s (segment ends at %llu, tracker %u) waits on 0x%llx (%s, func %u, ref 0x%llx, mask 0x%llx): holds 0x%llx\n",
+						             e.slot, on_kfd(e.slot) ? " (KFD)" : GfxSlot(e.slot) ? " (gfx)" : " (compute ring)",
+						             static_cast<unsigned long long>(e.end_seq), TrackerValue(e.slot), static_cast<unsigned long long>(w.addr),
+						             w.wide ? "64-bit" : "32-bit", w.function, static_cast<unsigned long long>(w.ref),
+						             static_cast<unsigned long long>(w.mask), static_cast<unsigned long long>(cur));
+					}
+				}
+			}
+			std::fprintf(stderr, "native shadow: stop: %u unmet waits in unfinished segments\n", shown);
+			if (StopWritersOn()) {
+				std::vector<ExitWrites> ew;
+				{
+					std::lock_guard<std::mutex> l(m_exit_mutex);
+					ew.assign(m_exit_writes.begin(), m_exit_writes.end());
+				}
+				uint32_t lines = 0;
+				for (const ExitWrites& e: ew) {
+					const bool fin = Reached(e.end_seq, e.slot);
+					if ((e.waits.empty() && e.writes.empty()) || lines >= 300) {
+						continue;
+					}
+					lines++;
+					std::string s;
+					char        b[64];
+					for (const WaitCond& w: e.waits) {
+						uint64_t cur = 0;
+						const bool met = read_word(w, &cur) && w.Met(cur);
+						std::snprintf(b, sizeof(b), " wait %llx>=%llx%s", static_cast<unsigned long long>(w.addr), static_cast<unsigned long long>(w.ref),
+						              met ? "(met)" : "(UNMET)");
+						s += b;
+					}
+					for (const auto& [addr, value]: e.writes) {
+						std::snprintf(b, sizeof(b), " write %llx<-%llx", static_cast<unsigned long long>(addr), static_cast<unsigned long long>(value));
+						s += b;
+					}
+					std::fprintf(stderr, "native shadow: stop: %s: slot %u%s queue 0x%x ends at %llu (tracker %u):%s\n", fin ? "finished" : "unfinished", e.slot,
+					             on_kfd(e.slot) ? " (KFD)" : GfxSlot(e.slot) ? " (gfx)" : " (compute ring)", e.queue,
+					             static_cast<unsigned long long>(e.end_seq), TrackerValue(e.slot), s.c_str());
+				}
+				std::fprintf(stderr, "native shadow: stop: %u unfinished segments listed of %zu kept\n", lines, ew.size());
+				const uint32_t jn = g_pt_journal.at.load(std::memory_order_relaxed);
+				for (uint32_t k = jn > 256 ? jn - 256 : 0; k < jn; k++) {
+					std::fprintf(stderr, "native shadow: stop: job %u: %s\n", k, g_pt_journal.line[k & 255u].data());
+				}
+			}
+		}
 		uint32_t released  = 0;
 		uint32_t gl2_flush = 0;
 		uint32_t flushed_at = 0; // the count of releases the last invalidate has covered
@@ -6320,6 +6468,23 @@ public:
 						std::fprintf(stderr, "native shadow: stop: ring slot %u waits on 0x%llx (%s, func %u, ref 0x%llx): held 0x%llx, released\n",
 						             e.slot, static_cast<unsigned long long>(w.addr), w.wide ? "64-bit" : "32-bit", w.function,
 						             static_cast<unsigned long long>(w.ref), static_cast<unsigned long long>(cur));
+					}
+					{
+						const uint32_t at = g_nw_at.load(std::memory_order_relaxed);
+						for (uint32_t k = 0; k < g_nw_notes.size() && k < at; k++) {
+							const NativeWaitNote& n = g_nw_notes[(at - 1 - k) % g_nw_notes.size()];
+							if (n.addr != w.addr || n.ref != w.ref) {
+								continue;
+							}
+							std::fprintf(stderr, "native shadow: stop:   made a GPU wait by path %u (queue %u): writer %s slot %u batch %llu (now %llu, "
+							             "submitted %d) landed-at %llu tracker %llu, value 0x%llx cover %d gpu %d same %d satisfies %d met-at-decision %d\n",
+							             n.path, n.queue, n.has_writer ? "pending" : "none", n.writer_slot,
+							             static_cast<unsigned long long>(n.writer_batch), static_cast<unsigned long long>(n.batch), n.submitted ? 1 : 0,
+							             static_cast<unsigned long long>(n.writer_landed), static_cast<unsigned long long>(n.writer_tracker),
+							             static_cast<unsigned long long>(n.value), n.cover, n.gpu ? 1 : 0, n.same ? 1 : 0, n.satisfies ? 1 : 0,
+							             n.met_now ? 1 : 0);
+							break;
+						}
 					}
 					slots_done.insert(e.slot);
 					break;
@@ -6831,6 +6996,7 @@ public:
 		m_watch_sqkill        = !EnvIs("KYTY_NATIVE_GPU_WATCH_SQKILL", "0");
 		m_watch_sqkill_kfd    = EnvIs("KYTY_NATIVE_GPU_WATCH_SQKILL_KFD", "1");
 		m_watch_hook          = EnvIs("KYTY_NATIVE_GPU_WATCH_HOOK", "1");
+		(void)WwatchOn(); // KYTY_NATIVE_GPU_WWATCH=1: start the watch thread now (and KYTY_NATIVE_GPU_WWATCH_ADDR)
 		BlackboxStartup(m_watch_hook); // KYTY_BLACKBOX / KYTY_BLACKBOX_COREFILTER; off: two getenv once
 		m_watch_exit_code     = static_cast<int>(ms("KYTY_NATIVE_GPU_WATCH_EXIT_CODE", 70.0));
 		m_stream_max_s        = ms("KYTY_NATIVE_GPU_STREAM_MAX_MS", WatchConfig::DefaultStreamMaxMs(m_watch_cfg.t_gfx_ms)) * 1e-3;
@@ -9752,6 +9918,16 @@ private:
 	};
 	std::mutex            m_exit_mutex;
 	std::deque<ExitWaits> m_exit_waits;
+	// G69 diagnostic (KYTY_NATIVE_GPU_STOP_WRITERS=1): the label writes of the segments handed to the GPU, for the stop's
+	// list of who writes what. Bounded as m_exit_waits (swept of finished segments, at most 8192 kept).
+	struct ExitWrites {
+		uint32_t                                   slot    = 0;
+		uint32_t                                   queue   = 0;
+		uint64_t                                   end_seq = 0;
+		std::vector<std::pair<uint64_t, uint64_t>> writes; // address, value (at most 16)
+		std::vector<WaitCond>                      waits;
+	};
+	std::deque<ExitWrites> m_exit_writes;
 	std::mutex            m_stop_mutex;
 	bool                  m_stopped = false;
 	std::atomic<bool>     m_stopping {false}; // nothing more is submitted, whoever holds m_mutex
@@ -11433,6 +11609,16 @@ private:
 			Shadow::Instance().SetNoPreamble(false);
 			const bool more = Shadow::Instance().ScanShadowPartOpen();
 			bool       drop = !ok || r.segments.empty();
+			if (Shadow::StopWritersOn()) {
+				size_t nw = 0, ng = 0, nh = 0;
+				for (const auto& s: r.segments) {
+					nw += s.writes.size();
+					ng += s.gpu_waits.size();
+					nh += s.held ? 1u : 0u;
+				}
+				g_pt_journal.Note("  part k=%u ok=%d segs=%zu (writes %zu, gpu waits %zu, held %zu) flat=%zu ib=%zu more=%d continues=%d cont=%d", k, ok ? 1 : 0,
+				                  r.segments.size(), nw, ng, nh, flat.size(), r.ib.size(), more ? 1 : 0, continues ? 1 : 0, cont ? 1 : 0);
+			}
 			if (drop && k == 0) {
 				Shadow::Instance().ScanShadowPartAbandon();
 				return false;
@@ -11452,6 +11638,9 @@ private:
 				bool next_more = false;
 				drop = !Shadow::Instance().ScanShadowNext(&next_more) ||
 				       !Shadow::Instance().PassthroughTake(whole, job.flatten_stop, &m_pt_stream, &m_pt_source);
+				if (Shadow::StopWritersOn()) {
+					g_pt_journal.Note("  next: drop=%d next_more=%d stream=%zu", drop ? 1 : 0, next_more ? 1 : 0, m_pt_stream.size());
+				}
 				if (!drop) {
 					flat.assign(m_pt_stream.begin(), m_pt_stream.end());
 					source.assign(m_pt_source.begin(), m_pt_source.end());
@@ -11562,6 +11751,12 @@ private:
 				}
 			}
 		} pt_drop {pt};
+		if (Shadow::StopWritersOn() && !agr) {
+			g_pt_journal.Note("job queue 0x%x buffer %p dw %u continues=%d keep_open=%d stop=%p: pt_parts=%d pt_cont=%d pt=%d stream_active=%d", job.queue,
+			                  static_cast<const void*>(job.buffer), job.size_dw, job.continues ? 1 : 0, job.keep_open ? 1 : 0,
+			                  static_cast<const void*>(job.flatten_stop), pt_parts ? 1 : 0, pt_cont ? 1 : 0, pt ? 1 : 0,
+			                  Shadow::Instance().StreamActive() ? 1 : 0);
+		}
 		if (pt_parts && !pt) {
 			// Not taken: nothing of it ran. The rest is not scanned in parts, and an empty head of our own ends (an ordinary CS
 			// follows); a stream it carries on or keeps open stays as it was.
@@ -11879,9 +12074,22 @@ private:
 		// no pending write about to replace it, is a barrier: the GPU never waits for a writer that
 		// will not be submitted.
 		const bool native = p.seg.wait_len != 0 && m_native_waits;
+		const RingWrite* nw_w = PendingRingWrite(wait.addr);
+		auto note = [&](uint32_t path) {
+			NativeWaitNote n;
+			n.addr = wait.addr; n.ref = wait.ref; n.queue = queue; n.path = path; n.cover = cover; n.gpu = gpu; n.same = same;
+			n.submitted = submitted; n.satisfies = satisfies; n.batch = m_batch; n.met_now = wait.Met(ReadLabel(wait));
+			if (nw_w != nullptr) {
+				n.has_writer = true; n.writer_slot = nw_w->slot; n.writer_batch = nw_w->batch; n.writer_landed = nw_w->landed;
+				n.writer_tracker = Shadow::Instance().TrackerValue(nw_w->slot);
+				(void)nw_w->write.Covers(wait.addr, wait.wide, &n.value, wait.mask);
+			}
+			g_nw_notes[g_nw_at.fetch_add(1, std::memory_order_relaxed) % g_nw_notes.size()] = n;
+		};
 		// A compute queue of its own (KFD) just waits, as on PS5: whatever writes the label later, on
 		// whichever queue, nothing can be stuck behind this one.
 		if (native && (!Shadow::GfxSlot(slot) || !m_gfx_shared) && Shadow::Instance().KfdQueuesOn()) {
+			note(1);
 			return Release::Native;
 		}
 		// With independent queues the wait reads memory as on PS5: a label that already holds a
@@ -11892,10 +12100,11 @@ private:
 		// satisfying one could be queued behind the waiter.
 		const bool shared = Ring0Shared(slot);
 		if (native && Shadow::Instance().KfdQueuesOn() && wait.Met(ReadLabel(wait)) && !(shared && same)) {
+			note(2);
 			return Release::Native;
 		}
 		switch (PlanRingWait(cover, satisfies, gpu, same, submitted, wait.Met(ReadLabel(wait)), native, gfx_writer, shared)) {
-			case RingWaitRelease::GpuWait: return Release::Native;
+			case RingWaitRelease::GpuWait: note(3); return Release::Native;
 			case RingWaitRelease::Barrier: return Release::Observed;
 			case RingWaitRelease::Hold:
 				m_last_hold_reason = cover == 0 ? 4 : cover != 1 ? 3 : !gpu ? 2 : !satisfies ? 1 : !native ? 5 : 0;
@@ -12335,6 +12544,9 @@ private:
 					waits.push_back(p.seg.wait);
 				}
 				waits.insert(waits.end(), p.seg.gpu_waits.begin(), p.seg.gpu_waits.end());
+				if (Shadow::StopWritersOn() && (!waits.empty() || !p.seg.writes.empty())) {
+					Shadow::Instance().NoteExitWrites(slot, queue, m_slot_seq[slot], p.seg.writes, waits);
+				}
 				if (!waits.empty() && !p.seg.points.empty()) {
 					Shadow::Instance().NoteExitWaits(slot, m_slot_seq[slot], std::move(waits));
 				}
