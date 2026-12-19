@@ -2005,13 +2005,19 @@ public:
 	// The worker (TranslateChunks): the layout of the guest buffer at `guest` cut at `stop`, when the scan just laid it
 	// out: its stream in `stream`, its spans kept for the next Submit of the gfx translator (PassthroughDrop drops them
 	// if that never comes).
+	// `later`: a part after a buffer's first (PassthroughParts). The parts before it run already, so "the buffer goes
+	// whole" is no longer an answer: a part with no span (only packets of the stream) is taken as it is.
+	const char* PassthroughTakeWhy() const { return m_pt_take_why; }
+	const char* m_pt_take_why = "";
 	bool PassthroughTake(std::span<const uint32_t> guest, const uint32_t* stop, std::vector<uint32_t>* stream,
-	                     std::vector<SourcePiece>* sources) {
+	                     std::vector<SourcePiece>* sources, bool later = false) {
 		std::lock_guard<std::mutex> lock(m_mutex);
+		m_pt_take_why = "the passthrough is off";
 		if (!m_pt_on) {
 			return false;
 		}
 		m_pt_pending = false;
+		m_pt_take_why = "a hook acts on draws no cut stands for";
 		// (ours) A hook acts on draws no cut stands for (a TAA's depth target): the buffer goes whole.
 		if ((NativeUpscaler::PassthroughHookMask() & NativeUpscaler::kPtHookNoCut) != 0) {
 			m_pt_win.hook_whole++;
@@ -2020,8 +2026,10 @@ public:
 		if (!m_scan_shadow.TakeLayout(reinterpret_cast<uint64_t>(guest.data()), reinterpret_cast<uint64_t>(stop), stream, &m_pt_spans,
 		                              &m_pt_waits, &m_pt_regs, &m_pt_writes, &m_pt_sources)) {
 			m_pt_win.not_laid++;
+			m_pt_take_why = "not laid out";
 			return false;
 		}
+		m_pt_take_why = "a cut wait another ring releases";
 		// A cut wait another ring releases: the translator has no form for it yet (DirectRefusal::AfterWait); whole.
 		for (const DirectWait& w: m_pt_waits) {
 			if (w.cut && w.after) {
@@ -2029,10 +2037,12 @@ public:
 				return false;
 			}
 		}
-		if (m_pt_spans.empty()) {
+		m_pt_take_why = "no spans";
+		if (m_pt_spans.empty() && !later) {
 			m_pt_win.no_spans++;
 			return false;
 		}
+		m_pt_take_why = "";
 		if (stream->empty()) {
 			stream->insert(stream->end(), {0xc0001000u, 0u}); // a NOP for the walk; the spans go before it
 		}
@@ -11642,8 +11652,14 @@ private:
 					Shadow::Instance().StreamBegin(); // the stream broke (a slot, a buffer created since): the next part heads one
 				}
 				bool next_more = false;
-				drop = !Shadow::Instance().ScanShadowNext(&next_more) ||
-				       !Shadow::Instance().PassthroughTake(whole, job.flatten_stop, &m_pt_stream, &m_pt_source);
+				const bool next_ok = Shadow::Instance().ScanShadowNext(&next_more);
+				const bool take_ok = next_ok && Shadow::Instance().PassthroughTake(whole, job.flatten_stop, &m_pt_stream, &m_pt_source, true);
+				drop               = !take_ok;
+				if (drop && m_parts_dropped_logged < 8) {
+					std::fprintf(stderr, "native shadow: passthrough part %u of a DCB: %s (queue 0x%x, buffer %p, %u dwords, continues=%d keep_open=%d)\n",
+					             k + 1, !next_ok ? "the scan was no longer open" : Shadow::Instance().PassthroughTakeWhy(), job.queue,
+					             static_cast<const void*>(job.buffer), job.size_dw, job.continues ? 1 : 0, job.keep_open ? 1 : 0);
+				}
 				if (Shadow::StopWritersOn()) {
 					g_pt_journal.Note("  next: drop=%d next_more=%d stream=%zu", drop ? 1 : 0, next_more ? 1 : 0, m_pt_stream.size());
 				}
