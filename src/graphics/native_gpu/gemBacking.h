@@ -4785,9 +4785,43 @@ private:
 	// replacing whatever was there. A dma-buf maps from any page offset; an always-valid buffer is
 	// mapped whole elsewhere, the piece moved to `dst` (one mremap, atomic for other threads) and the
 	// rest unmapped. Safe on the mover thread.
+	// KYTY_GEM_MAPBO_PREFIX=1 (off by default; superkeka's 6068915c8): an always-valid buffer is mapped only up to the
+	// piece's end (DRM maps a buffer from its start, not necessarily whole), straight at `dst` when the piece starts it,
+	// and only the bytes before the piece are unmapped again: one mmap and no munmap for a piece at the buffer's start,
+	// instead of mapping, and then unmapping, all of a 16 MiB block for every view. Read once, logged once when on.
+	static bool MapBoPrefixOn() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_GEM_MAPBO_PREFIX");
+			const bool  r = v != nullptr && v[0] == '1';
+			if (r) {
+				std::fprintf(stderr, "GemBacking: KYTY_GEM_MAPBO_PREFIX=1: CPU views of always-valid buffers map up to the piece's end only\n");
+			}
+			return r;
+		}();
+		return on;
+	}
 	bool MapBoPiece(const Bo& bo, uint64_t bo_size, uint64_t inner, uint64_t len, int prot, void* dst) const {
 		if (bo.dmabuf_fd >= 0) {
 			return ::mmap(dst, len, prot, MAP_SHARED | MAP_FIXED, bo.dmabuf_fd, static_cast<off_t>(inner)) == dst;
+		}
+		if (MapBoPrefixOn()) {
+			if (inner + len > bo_size || inner + len < inner) {
+				return false;
+			}
+			if (inner == 0) {
+				return ::mmap(dst, len, prot, MAP_SHARED | MAP_FIXED, m_drm_fd, static_cast<off_t>(bo.mmap_offset)) == dst;
+			}
+			auto* prefix =
+			    static_cast<uint8_t*>(::mmap(nullptr, inner + len, prot, MAP_SHARED, m_drm_fd, static_cast<off_t>(bo.mmap_offset)));
+			if (prefix == MAP_FAILED) {
+				return false;
+			}
+			const bool moved = ::mremap(prefix + inner, len, len, MREMAP_MAYMOVE | MREMAP_FIXED, dst) == dst;
+			::munmap(prefix, inner);
+			if (!moved) {
+				::munmap(prefix + inner, len);
+			}
+			return moved;
 		}
 		auto* whole =
 		    static_cast<uint8_t*>(::mmap(nullptr, bo_size, prot, MAP_SHARED, m_drm_fd, static_cast<off_t>(bo.mmap_offset)));

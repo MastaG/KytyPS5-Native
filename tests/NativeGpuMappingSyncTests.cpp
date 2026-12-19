@@ -8,6 +8,7 @@
 
 #include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <chrono>
 #include <cstdarg>
 #include <future>
@@ -367,6 +368,33 @@ static void DmabufCacheCases() {
   ::munmap(reservation, 0x8000);
 }
 
+// KYTY_GEM_MAPBO_PREFIX=1 (superkeka's 6068915c8): views of an always-valid
+// block's buffer map only up to the piece's end; they still reach the right
+// bytes of the buffer, at its start and inside it.
+static void MapBoPrefixCases() {
+  using Libs::Graphics::NativeGpu::GemBackingMappingTest;
+  auto g = GemBackingMappingTest::Make();
+  void *reservation = ::mmap(nullptr, 0x8000, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  Check(reservation != MAP_FAILED, "mapbo: reserve host views");
+  const auto base = reinterpret_cast<uint64_t>(reservation);
+  Check(g->MapView(base, 0x2000, 0x3000, PROT_READ | PROT_WRITE) &&
+            g->MapView(base + 0x2000, 0x2000, 0, PROT_READ | PROT_WRITE),
+        "mapbo: two views, one inside the block and one at its start");
+  Check(GemBacking::AlwaysValidWanted() && GemBackingMappingTest::PromoteBlock(*g, 0, false),
+        "mapbo: block on its always-valid buffer");
+  const uint64_t a = 0x5052454649584131ull, b = 0x5052454649584232ull;
+  std::memcpy(reinterpret_cast<void *>(base + 0x1ff8), &a, sizeof(a));
+  std::memcpy(reinterpret_cast<void *>(base + 0x2000), &b, sizeof(b));
+  uint64_t ra = 0, rb = 0;
+  Check(::pread(g->DrmFd(), &ra, sizeof(ra), 0x3000 + 0x1ff8) == sizeof(ra) && ra == a,
+        "mapbo: a view inside the buffer writes its bytes");
+  Check(::pread(g->DrmFd(), &rb, sizeof(rb), 0) == sizeof(rb) && rb == b,
+        "mapbo: a view at the buffer's start writes its bytes");
+  g.reset();
+  ::munmap(reservation, 0x8000);
+}
+
 static void RunInChild(void (*cases)(), const char *const *env, const char *name) {
   std::fflush(stdout);
   std::fflush(stderr);
@@ -398,6 +426,10 @@ int main() {
   {
     static const char *const env[] = {"KYTY_GEM_DMABUF_CACHE", "1", nullptr};
     RunInChild(DmabufCacheCases, env, "KYTY_GEM_DMABUF_CACHE=1");
+  }
+  {
+    static const char *const env[] = {"KYTY_GEM_MAPBO_PREFIX", "1", nullptr};
+    RunInChild(MapBoPrefixCases, env, "KYTY_GEM_MAPBO_PREFIX=1");
   }
   {
     static const char *const env[] = {"KYTY_NATIVE_GPU_VA_DEFER", "0", "KYTY_AMM_VA_BATCH", "1",
