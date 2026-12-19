@@ -217,6 +217,12 @@ private:
 		uint64_t lay_ok = 0, lay_refused = 0, lay_stream_dw = 0, lay_span_dw = 0, lay_spans = 0, lay_waits = 0, lay_waits_cut = 0;
 		uint64_t lay_regs = 0, lay_features = 0;
 		double   lay_ms   = 0.0;
+		// The kept register writes (user, "count them"): by kind (kKept*), the last write of each register in its span
+		// and at its stream point (the spans the translator emits before one stream dword), and per register
+		// (space << 16 | offset; cleared each window, at most 4 x 65536 keys).
+		std::array<uint64_t, 8>                kept_kind {};
+		uint64_t                               kept_last_span = 0, kept_last_point = 0;
+		std::unordered_map<uint32_t, uint64_t> kept_reg;
 		std::array<uint64_t, 8> lay_why {};
 		std::array<uint64_t, kScanFeatShCount> sh_unknown_reg {}, sh_differ_reg {};
 		uint64_t gate_items[4] {};
@@ -322,6 +328,32 @@ private:
 						why += std::string(" '") + m_lay_why_names[k] + "'=" + std::to_string(s.lay_why[k]);
 					}
 				}
+				{
+					std::string kinds;
+					for (uint32_t k = 0; k < 8; k++) {
+						if (s.kept_kind[k] != 0) {
+							kinds += " " + std::string(KeptKindName(k)) + "=" + std::to_string(s.kept_kind[k]);
+						}
+					}
+					std::vector<std::pair<uint64_t, uint32_t>> top;
+					top.reserve(s.kept_reg.size());
+					for (const auto& [key, n]: s.kept_reg) {
+						top.emplace_back(n, key);
+					}
+					const size_t shown = std::min<size_t>(top.size(), 16);
+					std::partial_sort(top.begin(), top.begin() + static_cast<std::ptrdiff_t>(shown), top.end(), std::greater<>());
+					std::string most;
+					static const char* const space[] = {"c", "sh", "uc", "draw"};
+					for (size_t k = 0; k < shown; k++) {
+						char b[48];
+						std::snprintf(b, sizeof(b), " %s:0x%03x=%llu", (top[k].second >> 16u) < 4 ? space[top[k].second >> 16u] : "?",
+						              top[k].second & 0xffffu, static_cast<unsigned long long>(top[k].first));
+						most += b;
+					}
+					std::fprintf(stderr, "scan shadow: DCB %.1fs kept: writes=%llu last_in_span=%llu last_at_point=%llu registers=%zu |%s | most:%s\n",
+					             secs, static_cast<unsigned long long>(s.lay_regs), static_cast<unsigned long long>(s.kept_last_span),
+					             static_cast<unsigned long long>(s.kept_last_point), s.kept_reg.size(), kinds.c_str(), most.c_str());
+				}
 				std::fprintf(stderr,
 				             "scan shadow: DCB %.1fs layout: ok=%llu refused=%llu stream_kdw=%.1f span_kdw=%.1f spans=%llu waits=%llu (cut %llu) "
 				             "regs=%llu features=%llu lay_ms/s=%.2f gates(cpu,lod,rewind_valid,rewind_gate)=%llu,%llu,%llu,%llu | why:%s\n",
@@ -357,6 +389,72 @@ private:
 		}();
 		return bits;
 	}
+
+	// What the kept register writes are (the layout line's `kept:`): context the direct session's head SETs or LOADs,
+	// SH it SETs, the feature cut reads, or it LOADs, UCONFIG, CP draw state.
+	enum : uint32_t { kKeptCtxSet, kKeptCtxLoad, kKeptShSet, kKeptShFeat, kKeptShLoad, kKeptUconfig, kKeptDraw, kKeptOther };
+	static const char* KeptKindName(uint32_t k) {
+		static const char* const names[] = {"ctx_set", "ctx_load", "sh_set", "sh_feature", "sh_load", "uconfig", "draw", "other"};
+		return k < 8 ? names[k] : "?";
+	}
+	void CountKeptLocked(RingStats& s) {
+		const auto& regs = m_layout.regs;
+		for (const DirectReg& r: regs) {
+			uint32_t k = kKeptOther;
+			switch (r.space) {
+				case SafeForms::PlanReg::kContext: k = HeadSetsContext(r.reg) ? kKeptCtxSet : kKeptCtxLoad; break;
+				case SafeForms::PlanReg::kSh:
+					k = HeadSetsSh(r.reg) ? kKeptShSet : (r.reg < 1024 && FeatureOnlySh()[r.reg]) ? kKeptShFeat : kKeptShLoad;
+					break;
+				case SafeForms::PlanReg::kUconfig: k = kKeptUconfig; break;
+				case SafeForms::PlanReg::kDraw: k = kKeptDraw; break;
+				default: break;
+			}
+			s.kept_kind[k]++;
+			if (s.kept_reg.size() < 4u * 65536u || s.kept_reg.count((uint32_t {r.space} << 16u) | (r.reg & 0xffffu)) != 0) {
+				s.kept_reg[(uint32_t {r.space} << 16u) | (r.reg & 0xffffu)]++;
+			}
+		}
+		// The last write of each register: in its span, and over the spans at one stream dword.
+		auto unique = [this](size_t first, size_t count) {
+			m_kept_keys.clear();
+			for (size_t i = first; i < first + count && i < m_layout.regs.size(); i++) {
+				m_kept_keys.push_back((uint32_t {m_layout.regs[i].space} << 16u) | (m_layout.regs[i].reg & 0xffffu));
+			}
+			std::sort(m_kept_keys.begin(), m_kept_keys.end());
+			return static_cast<uint64_t>(std::unique(m_kept_keys.begin(), m_kept_keys.end()) - m_kept_keys.begin());
+		};
+		const auto& spans = m_layout.spans;
+		for (size_t i = 0; i < spans.size();) {
+			s.kept_last_span += unique(spans[i].reg_first, spans[i].reg_count);
+			size_t j     = i + 1;
+			size_t first = spans[i].reg_first, last = first + spans[i].reg_count;
+			while (j < spans.size() && spans[j].dw == spans[i].dw) {
+				s.kept_last_span += unique(spans[j].reg_first, spans[j].reg_count);
+				last = spans[j].reg_first + spans[j].reg_count;
+				j++;
+			}
+			s.kept_last_point += unique(first, last - first);
+			i = j;
+		}
+		if (m_kept_keys.capacity() > (1u << 20u)) {
+			std::vector<uint32_t>().swap(m_kept_keys);
+		}
+	}
+	// The SH registers only the feature cut keeps (FeatureSh without what a head SETs).
+	static const std::bitset<1024>& FeatureOnlySh() {
+		static const std::bitset<1024> bits = [] {
+			std::bitset<1024> b;
+			for (const uint32_t off: kScanFeatSh) {
+				if (off < 1024) {
+					b.set(off);
+				}
+			}
+			return b;
+		}();
+		return bits;
+	}
+	std::vector<uint32_t> m_kept_keys; // CountKeptLocked's scratch (freed past 4 MiB)
 
 	// The plan in m_res as superkeka's passthrough would lay it out for the translator (counts only).
 	bool LayLocked(RingStats& s, uint64_t va, uint64_t end, const ReadFn& read, uint64_t stop_va, const MappedFn& gpu_mapped,
@@ -410,6 +508,7 @@ private:
 			s.lay_waits_cut += w.cut ? 1u : 0u;
 		}
 		s.lay_regs += m_layout.regs.size();
+		CountKeptLocked(s);
 		s.lay_features += m_layout.features - feat0;
 		for (size_t g = 0; g < 4; g++) {
 			s.gate_items[g] += m_layout.gate_items[g] - gates0[g];
