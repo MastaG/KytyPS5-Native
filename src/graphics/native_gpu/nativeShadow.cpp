@@ -2095,10 +2095,64 @@ public:
 	std::atomic<uint64_t>    m_pt_gate_changed {0};
 	std::atomic<bool>        m_pt_gate_refuse {false};
 	// The predicate for SafeForms::Options::hook_cut from NativeUpscaler::PassthroughHookMask(); empty when no hook acts.
+	// (ours, sk-native-poc) A draw with DCC on into a video-out buffer (PassthroughDisplayDccDraw): cut, so the
+	// translator's fix_display_dcc sees it as on the whole buffer (learns how the plain copy reads the buffer's DCC, or
+	// draws it without DCC). Without the cut the presenter's copy read compressed pixels as plain (GT7, 2026-12-19).
+	static constexpr uint32_t kPtHookDisplayDcc = 1u << 8u;
+	// Whether a video-out buffer may be drawn with DCC that the translator has to see: one drawn without DCC
+	// (AddDisplayRange) or presented from its plain copy with metadata.
+	bool PassthroughDisplayDccWanted() {
+		if (m_pt_disp_n.load(std::memory_order_acquire) != 0) {
+			return true;
+		}
+		std::array<Pm4Translator::DisplayCopy, kDisplayCopySlots> c {};
+		const size_t n = ListDisplayCopies(c.data(), c.size());
+		return std::any_of(c.begin(), c.begin() + static_cast<std::ptrdiff_t>(n), [](const auto& d) { return d.meta_size != 0; });
+	}
+	// The draw's colour targets with DCC on, against the video-out buffers (copies and ranges).
+	bool PassthroughDisplayDccDraw(const SafeForms::HookRegs& r) {
+		uint32_t on = 0;
+		for (uint32_t i = 0; i < 8; i++) {
+			if ((r.ctx[0x31Cu + 0xFu * i] & (1u << 28u)) != 0) { // CB_COLORn_INFO.DCC_ENABLE
+				on |= 1u << i;
+			}
+		}
+		if (on == 0) {
+			return false;
+		}
+		std::array<Pm4Translator::DisplayCopy, kDisplayCopySlots> c {};
+		const size_t n     = ListDisplayCopies(c.data(), c.size());
+		const uint32_t nr  = std::min<uint32_t>(m_pt_disp_n.load(std::memory_order_acquire), static_cast<uint32_t>(m_pt_disp_addr.size()));
+		for (uint32_t i = 0; i < 8; i++) {
+			if (((on >> i) & 1u) == 0) {
+				continue;
+			}
+			const uint64_t a = (static_cast<uint64_t>(r.ctx[0x318u + 0xFu * i]) << 8u) | (static_cast<uint64_t>(r.ctx[0x390u + i] & 0xffu) << 40u);
+			if (a == 0) {
+				continue;
+			}
+			for (size_t k = 0; k < n; k++) {
+				if (a >= c[k].source && a < c[k].source + std::max<uint64_t>(c[k].size, 1)) {
+					return true;
+				}
+			}
+			for (uint32_t k = 0; k < nr; k++) {
+				const uint64_t lo = m_pt_disp_addr[k].load(std::memory_order_acquire);
+				if (a >= lo && a < lo + m_pt_disp_size[k].load(std::memory_order_acquire)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+	std::array<std::atomic<uint64_t>, 16> m_pt_disp_addr {};
+	std::array<std::atomic<uint64_t>, 16> m_pt_disp_size {};
+	std::atomic<uint32_t>                 m_pt_disp_n {0};
+
 	static ScanShadow::HookFn PassthroughHookFn(uint32_t mask) {
 		ScanShadow::HookFn hook;
 		if ((mask & (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookDisplay | NativeUpscaler::kPtHookPacket |
-		             NativeUpscaler::kPtHookDepth)) != 0) {
+		             NativeUpscaler::kPtHookDepth | kPtHookDisplayDcc)) != 0) {
 			// Frame generation's display note: the walk cuts the first draw into each display buffer per boundary.
 			auto DisplayBits = [](const SafeForms::HookQuery& q) -> uint32_t { return NativeUpscaler::PassthroughHookDisplayBits(q.cb); };
 			auto DisplayMask = [mask, DisplayBits](const SafeForms::HookQuery& q) -> uint32_t {
@@ -2108,6 +2162,9 @@ public:
 				// (ours) The depth-target route only observes: no cut (the draw-signature skip keeps the depth registers).
 				if ((mask & NativeUpscaler::kPtHookDepth) != 0 && q.regs != nullptr) {
 					NativeUpscaler::PassthroughDepthNote(q.dispatch, q.shader, q.regs->ctx.data(), q.regs->sh.data());
+				}
+				if ((mask & kPtHookDisplayDcc) != 0 && !q.dispatch && q.regs != nullptr && Shadow::Instance().PassthroughDisplayDccDraw(*q.regs)) {
+					return SafeForms::kHookCut;
 				}
 				if ((mask & NativeUpscaler::kPtHookShader) != 0) {
 					if (const uint32_t c = NativeUpscaler::PassthroughHookShader(q.shader); c == NativeUpscaler::kPtShaderCut) {
@@ -2160,7 +2217,8 @@ public:
 		// (ours, sk-native-poc) The draws and dispatches the upscaler and frame-generation hooks act on are cut, so the
 		// passthrough's translator sees them (NativeUpscaler::PassthroughHook*). Asked per graphics buffer: a setting
 		// changed in the menu takes effect at the next one.
-		ScanShadow::HookFn hook = PassthroughHookFn(acb ? 0u : NativeUpscaler::PassthroughHookMask());
+		ScanShadow::HookFn hook =
+		    PassthroughHookFn(acb ? 0u : NativeUpscaler::PassthroughHookMask() | (PassthroughDisplayDccWanted() ? kPtHookDisplayDcc : 0u));
 		m_scan_shadow.Scan(buf, acb, agr, [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); },
 		                   acb ? 0u : reinterpret_cast<uint64_t>(t_scan_shadow_stop),
 		                   [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); }, view, hook ? &hook : nullptr);
@@ -3103,6 +3161,12 @@ public:
 		}
 		if (!m_translator.AddDisplayRange(addr, size)) {
 			return;
+		}
+		// (ours) For the passthrough's DCC cut (PassthroughDisplayDccDraw), read without the lock; 16 kept.
+		if (const uint32_t k = m_pt_disp_n.load(std::memory_order_relaxed); k < m_pt_disp_addr.size()) {
+			m_pt_disp_size[k].store(size, std::memory_order_relaxed);
+			m_pt_disp_addr[k].store(addr, std::memory_order_relaxed);
+			m_pt_disp_n.store(k + 1u, std::memory_order_release);
 		}
 		std::fprintf(stderr, "native shadow: video-out buffer 0x%llx (%llu MiB) drawn without DCC\n", static_cast<unsigned long long>(addr),
 		             static_cast<unsigned long long>(size >> 20u));
