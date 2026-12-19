@@ -75,16 +75,18 @@ private:
 		return value;
 	}
 
-	// The waiters ReleaseMet released but has not woken yet (KYTY_EVENT_FLAG_WAKE_UNLOCKED): their futex words, for the
-	// caller to wake once it left m_mutex.
+	// The waiters ReleaseMet released but has not woken yet (KYTY_EVENT_FLAG_WAKE_UNLOCKED, Set only, with
+	// KYTY_WAIT_WAKE_AFTER_LOCK unset): their futex words, for the caller to wake once it left m_mutex. Past MAX the
+	// waiters go to `wakes`, which then wakes them under the lock.
 	struct LateWakes {
 		static constexpr size_t MAX = 16;
 		uint32_t*               words[MAX];
 		size_t                  num = 0;
 	};
 
-	void ReleaseMet(uint64_t set_bits, LateWakes* late = nullptr);
-	void ReleaseAll(Result result);
+	// Both release through `wakes` (waitSlot.h), declared by the caller before it took m_mutex.
+	void ReleaseMet(uint64_t set_bits, WaitWakes* wakes, LateWakes* late = nullptr);
+	void ReleaseAll(Result result, WaitWakes* wakes);
 	void RemoveWaiter(Waiter* waiter);
 
 	// m_bits changes only in single atomic steps, each the whole of one call's effect, so that a Set that found no
@@ -134,7 +136,7 @@ bool DecodeEventFlagWaitMode(uint32_t wait_mode, EventFlagWaitMode* mode) {
 
 // Under m_mutex: Set's `set_bits` (none for a holder that only settles a Set made without the lock) and the waiters
 // they release, in order, each one's clear mode applied before the next is looked at, stored in one step.
-void KernelEventFlagPrivate::ReleaseMet(uint64_t set_bits, LateWakes* late) {
+void KernelEventFlagPrivate::ReleaseMet(uint64_t set_bits, WaitWakes* wakes, LateWakes* late) {
 	uint64_t old = m_bits.load();
 	for (;;) {
 		uint64_t value = old | set_bits;
@@ -178,13 +180,13 @@ void KernelEventFlagPrivate::ReleaseMet(uint64_t set_bits, LateWakes* late) {
 			continue;
 		}
 #endif
-		w->slot.Release();
+		wakes->Release(&w->slot);
 	}
 	m_releasing.clear();
 }
 
 // Under m_mutex: every waiter leaves with `result` and the bits (a cancel, a delete).
-void KernelEventFlagPrivate::ReleaseAll(Result result) {
+void KernelEventFlagPrivate::ReleaseAll(Result result, WaitWakes* wakes) {
 	const uint64_t bits = m_bits.load();
 	auto           waiters = std::move(m_waiters);
 	m_waiters.clear();
@@ -192,7 +194,7 @@ void KernelEventFlagPrivate::ReleaseAll(Result result) {
 	for (auto* w: waiters) {
 		w->result      = result;
 		w->result_bits = bits;
-		w->slot.Release();
+		wakes->Release(&w->slot);
 	}
 }
 
@@ -203,9 +205,10 @@ void KernelEventFlagPrivate::RemoveWaiter(Waiter* waiter) {
 
 KernelEventFlagPrivate::~KernelEventFlagPrivate() {
 	{
+		WaitWakes       wakes;
 		std::lock_guard lock(m_mutex);
-		ReleaseMet(0);
-		ReleaseAll(Result::Deleted);
+		ReleaseMet(0, &wakes);
+		ReleaseAll(Result::Deleted, &wakes);
 	}
 	while (m_inside.load(std::memory_order_acquire) > 0) {
 		Common::Thread::SleepMicro(10);
@@ -258,6 +261,7 @@ KernelEventFlagPrivate::Result KernelEventFlagPrivate::Wait(uint64_t bits, WaitM
 	Waiter waiter {bits, wait_mode, clear_mode};
 
 	{
+		WaitWakes       wakes;
 		std::lock_guard lock(m_mutex);
 
 		if (m_single_thread && !m_waiters.empty()) {
@@ -265,7 +269,7 @@ KernelEventFlagPrivate::Result KernelEventFlagPrivate::Wait(uint64_t bits, WaitM
 		}
 
 		m_num_waiters.fetch_add(1);
-		ReleaseMet(0);
+		ReleaseMet(0, &wakes);
 
 		// Met already: the bits are taken with the clear mode applied, in one step.
 		uint64_t value = m_bits.load();
@@ -293,9 +297,10 @@ KernelEventFlagPrivate::Result KernelEventFlagPrivate::Wait(uint64_t bits, WaitM
 	}
 
 	if (!WaitForRelease(&waiter.slot, infinitely, micros, start)) {
+		WaitWakes       wakes;
 		std::lock_guard lock(m_mutex);
 		// A Set may have released it since, or stored bits that do.
-		ReleaseMet(0);
+		ReleaseMet(0, &wakes);
 		if (!waiter.slot.Released()) {
 			RemoveWaiter(&waiter);
 			waiter.result      = Result::TimedOut;
@@ -330,40 +335,48 @@ void KernelEventFlagPrivate::Set(uint64_t bits) {
 	// KYTY_EVENT_FLAG_WAKE_UNLOCKED=1 (live, common/liveFlags.h; off by default): the released waiters are woken after
 	// m_mutex is left, not under it. The lock is held for no system call then, so another Set or Wait on this flag
 	// waits less for it (a dense-city profile of a title had 1.4% of all CPU in futex wakes inside Set, 2026-12-10).
-	static const Common::Live::Int wake_unlocked("KYTY_EVENT_FLAG_WAKE_UNLOCKED", 0);
-	if (wake_unlocked.Get() > 0) {
-		LateWakes late;
-		{
-			std::lock_guard lock(m_mutex);
-			ReleaseMet(bits, &late);
+	// KYTY_WAIT_WAKE_AFTER_LOCK=1 (waitSlot.h) does this for every call that releases waiters, without the limit of 16,
+	// and when it is set this flag is not looked at.
+	if (!WaitWakeAfterLock()) {
+		static const Common::Live::Int wake_unlocked("KYTY_EVENT_FLAG_WAKE_UNLOCKED", 0);
+		if (wake_unlocked.Get() > 0) {
+			LateWakes late;
+			{
+				WaitWakes       wakes;
+				std::lock_guard lock(m_mutex);
+				ReleaseMet(bits, &wakes, &late);
+			}
+			for (size_t i = 0; i < late.num; i++) {
+				WaitSlot::Wake(late.words[i]);
+			}
+			return;
 		}
-		for (size_t i = 0; i < late.num; i++) {
-			WaitSlot::Wake(late.words[i]);
-		}
-		return;
 	}
 #endif
 
+	WaitWakes       wakes;
 	std::lock_guard lock(m_mutex);
-	ReleaseMet(bits);
+	ReleaseMet(bits, &wakes);
 }
 
 void KernelEventFlagPrivate::Clear(uint64_t bits) {
+	WaitWakes       wakes;
 	std::lock_guard lock(m_mutex);
-	ReleaseMet(0);
+	ReleaseMet(0, &wakes);
 	m_bits.fetch_and(bits);
 }
 
 void KernelEventFlagPrivate::Cancel(uint64_t bits, int* num_waiting_threads) {
+	WaitWakes       wakes;
 	std::lock_guard lock(m_mutex);
-	ReleaseMet(0);
+	ReleaseMet(0, &wakes);
 
 	if (num_waiting_threads != nullptr) {
 		*num_waiting_threads = static_cast<int>(m_waiters.size());
 	}
 
 	m_bits.store(bits);
-	ReleaseAll(Result::Canceled);
+	ReleaseAll(Result::Canceled, &wakes);
 }
 
 int KYTY_SYSV_ABI KernelCreateEventFlag(KernelEventFlag* ef, const char* name, uint32_t attr,
