@@ -1217,6 +1217,29 @@ const char* DirectRefusalName(DirectRefusal why) {
 	return "?";
 }
 
+// superkeka's (aab8ba46a): the SH registers that are state, which a direct session's head LOADs whether or not the
+// copy holds them: Mesa's gfx10 shadowed ranges (ac_shadowed_regs.c) and the stages' RSRC3/RSRC4. Never the
+// registers whose write is a command or that the kernel owns (COMPUTE_DISPATCH_INITIATOR, COMPUTE_VMID, ...).
+bool CpShadowStateSh(uint32_t off) {
+	static constexpr std::pair<uint32_t, uint32_t> kRanges[] = {
+	    {0x001u, 0x002u}, {0x006u, 0x02cu}, {0x030u, 0x036u}, {0x041u, 0x042u}, {0x045u, 0x06cu}, {0x070u, 0x076u},
+	    {0x080u, 0x084u}, {0x087u, 0x0acu}, {0x0b2u, 0x0b6u}, {0x0c8u, 0x0cau}, {0x100u, 0x104u}, {0x107u, 0x12cu},
+	    {0x132u, 0x136u}, {0x148u, 0x14au}, {0x204u, 0x20au}, {0x20bu, 0x20eu}, {0x212u, 0x214u}, {0x215u, 0x216u},
+	    {0x218u, 0x219u}, {0x21eu, 0x21fu}, {0x224u, 0x229u}, {0x22au, 0x22bu}, {0x240u, 0x250u}, {0x27du, 0x27eu}};
+	return std::any_of(std::begin(kRanges), std::end(kRanges), [&](const auto& r) { return off >= r.first && off < r.second; });
+}
+// The context registers a direct session's head LOADs without a key in the copy: amdgpu's clear state.
+bool CpShadowStateContext(uint32_t off) {
+	return InClearState(off);
+}
+// What a direct session's head LOADs of the copy's keys: ours without the registers whose write is a command.
+static bool DirectHeadLoadsContext(uint32_t off) {
+	return CpShadowLoadsContext(off) && !CpShadowNeverLoaded(true, off);
+}
+static bool DirectHeadLoadsSh(uint32_t off) {
+	return CpShadowLoadsSh(off) && !CpShadowNeverLoaded(false, off);
+}
+
 bool HeadSetsSh(uint32_t off) {
 	return off < RegFile::kDense && !CpShadowLoadsSh(off) && !CpShadowNeverLoaded(false, off) && off != kShNop;
 }
@@ -2030,7 +2053,7 @@ bool ValidateNativeIbStrict(std::span<const uint32_t> ib, bool lod_stats, uint32
 				const bool on_s   = g_cp_shadow_va.load(std::memory_order_relaxed) != 0;
 				// The shadow preamble's enables, with every load on or (gated, and after a wait) the load control left as
 				// amdgpu or the job set it.
-				const bool shadow = on_s && (b[0] == kCpShadowEnables || b[0] == 0u) && b[1] == kCpShadowEnables;
+				const bool shadow = on_s && (b[1] == kCpShadowEnables || b[1] == kCpShadowEnablesDirect) && (b[0] == b[1] || b[0] == 0u);
 				const bool wait   = on_s && b[0] == kCpShadowWaitOff[1] && b[1] == kCpShadowWaitOff[2];
 				if (compute || header != Pkt3(IT_CONTEXT_CONTROL, 2, false) || (!off && !shadow && !wait)) {
 					return bad();
@@ -3210,7 +3233,7 @@ void Pm4Translator::EmitShadowPreamble(std::vector<uint32_t>& ib, Pm4TranslateSt
 		ib.push_back(0u);
 		ib.push_back(Pkt3(IT_CONTEXT_CONTROL, 2, false));
 		ib.push_back(0u);
-		ib.push_back(kCpShadowEnables);
+		ib.push_back(CpShadowEnablesNow());
 		stats.cp_shadow_gated++;
 	} else {
 		ib.push_back(Pkt3(IT_CONTEXT_CONTROL, 2, false));
@@ -3221,26 +3244,40 @@ void Pm4Translator::EmitShadowPreamble(std::vector<uint32_t>& ib, Pm4TranslateSt
 		ib.push_back(Pkt3(IT_PFP_SYNC_ME, 1, false));
 		ib.push_back(0u);
 		ib.push_back(Pkt3(IT_CONTEXT_CONTROL, 2, false));
-		ib.push_back(kCpShadowEnables);
-		ib.push_back(kCpShadowEnables);
+		ib.push_back(CpShadowEnablesNow());
+		ib.push_back(CpShadowEnablesNow());
 	}
 	const uint64_t s = m_cp_shadow_va;
 	// The probe's order: UCONFIG, context, graphics SH, compute SH (the compute header, into the SH region).
 	// Anchors: GE_INDX_OFFSET, PA_SC_WINDOW_OFFSET, SPI_SHADER_USER_DATA_PS_0, COMPUTE_USER_DATA_0.
-	EmitCpShadowLoad(ib, stats, IT_LOAD_UCONFIG_REG, false, s + 4ull * kCpShadowUconfigDw, uc, 0, RegFile::kDense,
-	                 PredicateBits<CpShadowLoadsUconfig>(), 0x24Au);
-	EmitCpShadowLoad(ib, stats, IT_LOAD_CONTEXT_REG, false, s + 4ull * kCpShadowContextDw, cx, 0, RegFile::kDense,
-	                 PredicateBits<CpShadowLoadsContext>(), 0x080u, gated ? &PredicateBits<InClearState>() : nullptr);
-	EmitCpShadowLoad(ib, stats, IT_LOAD_SH_REG, false, s + 4ull * kCpShadowShDw, sh, 0, kShComputeBase, PredicateBits<CpShadowLoadsSh>(),
-	                 0x00Cu);
-	EmitCpShadowLoad(ib, stats, IT_LOAD_SH_REG, true, s + 4ull * kCpShadowShDw, sh, kShComputeBase, RegFile::kDense,
-	                 PredicateBits<CpShadowLoadsSh>(), 0x240u);
+	if (m_direct_session) {
+		// superkeka's direct session: no UCONFIG LOAD (UCONFIG is not shadowed there), and the state registers of the
+		// other classes whether the copy holds them or not (the spans set what they set, and S follows the CP).
+		EmitCpShadowLoad(ib, stats, IT_LOAD_CONTEXT_REG, false, s + 4ull * kCpShadowContextDw, cx, 0, RegFile::kDense,
+		                 PredicateBits<DirectHeadLoadsContext>(), 0x080u, &PredicateBits<CpShadowStateContext>());
+		EmitCpShadowLoad(ib, stats, IT_LOAD_SH_REG, false, s + 4ull * kCpShadowShDw, sh, 0, kShComputeBase, PredicateBits<DirectHeadLoadsSh>(),
+		                 0x00Cu, &PredicateBits<CpShadowStateSh>());
+		EmitCpShadowLoad(ib, stats, IT_LOAD_SH_REG, true, s + 4ull * kCpShadowShDw, sh, kShComputeBase, RegFile::kDense,
+		                 PredicateBits<DirectHeadLoadsSh>(), 0x240u, &PredicateBits<CpShadowStateSh>());
+	} else {
+		EmitCpShadowLoad(ib, stats, IT_LOAD_UCONFIG_REG, false, s + 4ull * kCpShadowUconfigDw, uc, 0, RegFile::kDense,
+		                 PredicateBits<CpShadowLoadsUconfig>(), 0x24Au);
+		EmitCpShadowLoad(ib, stats, IT_LOAD_CONTEXT_REG, false, s + 4ull * kCpShadowContextDw, cx, 0, RegFile::kDense,
+		                 PredicateBits<CpShadowLoadsContext>(), 0x080u, gated ? &PredicateBits<InClearState>() : nullptr);
+		EmitCpShadowLoad(ib, stats, IT_LOAD_SH_REG, false, s + 4ull * kCpShadowShDw, sh, 0, kShComputeBase, PredicateBits<CpShadowLoadsSh>(),
+		                 0x00Cu);
+		EmitCpShadowLoad(ib, stats, IT_LOAD_SH_REG, true, s + 4ull * kCpShadowShDw, sh, kShComputeBase, RegFile::kDense,
+		                 PredicateBits<CpShadowLoadsSh>(), 0x240u);
+	}
 	stats.cp_shadow_preambles++;
 	EmitPreambleState(ib, uc, cp);
 	// Record: the copy's replay as without shadowing (now shadowed into S as well). Load: what S does not restore,
-	// and the classes left out of the LOAD set.
-	EmitRegisterSets(ib, stats, cx, sh, uc,
-	                 m_cp_shadow_mode == CpShadowMode::Record ? kCpShadowClasses : (~m_cp_shadow_classes & kCpShadowClasses));
+	// and the classes left out of the LOAD set; in a direct session UCONFIG among them, whole.
+	uint32_t replay = m_cp_shadow_mode == CpShadowMode::Record ? kCpShadowClasses : (~m_cp_shadow_classes & kCpShadowClasses);
+	if (m_direct_session) {
+		replay |= kCpShadowUconfig;
+	}
+	EmitRegisterSets(ib, stats, cx, sh, uc, replay);
 }
 
 std::array<uint32_t, kCpShadowFixBytes / 4u> CpShadowFixTables() {
@@ -3309,8 +3346,8 @@ void Pm4Translator::EmitCpShadowPop(std::vector<uint32_t>& ib, const RegFile& ta
 	ib.push_back(Pkt3(IT_PFP_SYNC_ME, 1, false));
 	ib.push_back(0u);
 	ib.push_back(Pkt3(IT_CONTEXT_CONTROL, 2, false));
-	ib.push_back(kCpShadowEnables);
-	ib.push_back(kCpShadowEnables);
+	ib.push_back(CpShadowEnablesNow());
+	ib.push_back(CpShadowEnablesNow());
 	const size_t at = ib.size();
 	ib.push_back(0u); // the header, once the length is known
 	ib.push_back(static_cast<uint32_t>(cx));
@@ -4982,6 +5019,18 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	auto gpu_pop = [&]() {
 		// P holds S as it was at the push: the registers it had a value for then are LOADed. One first written
 		// inside the window has no pushed value in P; it gets the CPU pop's 0 when the copy holds it.
+		// A direct session (superkeka's): the spans set registers the copy does not hold, and S has every state register
+		// as the CP had it at the push. The pop LOADs all of them back, as the CP's own pop restores the whole context.
+		if (m_direct_session) {
+			static const std::bitset<RegFile::kDense> state = [] {
+				std::bitset<RegFile::kDense> b;
+				for (uint32_t off = 0; off < RegFile::kDense; off++) {
+					b[off] = CpShadowStateContext(off);
+				}
+				return b;
+			}();
+			saved_vcx |= state;
+		}
 		EmitCpShadowPop(body, saved_cx, cx, saved_vcx);
 		for (const auto& [off, value]: cx) {
 			if (off < RegFile::kDense && !saved_vcx.test(off) && CpShadowLoadsContext(off) && saved_cx.count(off) == 0 &&
@@ -5435,7 +5484,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			body.push_back((3u << 30u) | (IT_PFP_SYNC_ME << 8u));
 			body.push_back(0);
 		}
-		body.insert(body.end(), kCpShadowWaitOn.begin(), kCpShadowWaitOn.end());
+		body.insert(body.end(), CpShadowWaitOnNow().begin(), CpShadowWaitOnNow().end());
 	};
 	auto emit_barrier_raw = [&](bool pfp) {
 		if (m_fence_va != 0) {
@@ -6677,6 +6726,12 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			NoteOnce(49, "video-out buffer's copy pass left out: the presenter reads it through its DCC import");
 			return;
 		}
+		// superkeka's: a direct session's copy does not hold the compute registers the title's spans set: the CP shadow
+		// does. The pass then runs with shadowing off (S keeps the title's values) and LOADs them back from S after it.
+		const bool from_s = m_direct_session && !m_compute_ring && m_cp_shadow_mode == CpShadowMode::Load && m_cp_shadow_va != 0;
+		if (from_s) {
+			body.insert(body.end(), kCpShadowWaitOff.begin(), kCpShadowWaitOff.end());
+		}
 		auto set = [&](uint32_t off, std::initializer_list<uint32_t> v) {
 			body.push_back(Pkt3(IT_SET_SH_REG, 1u + static_cast<uint32_t>(v.size()), true));
 			body.push_back(off);
@@ -6698,10 +6753,19 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			body.push_back(0x7u | (4u << 8u));
 		}
 		// The title's compute registers again, those it has written.
-		for (const uint32_t off:
-		     {0x20Cu, 0x20Du, 0x212u, 0x213u, 0x204u, 0x205u, 0x206u, 0x207u, 0x208u, 0x209u, 0x240u, 0x241u, 0x242u, 0x243u}) {
-			if (sh.count(off) != 0) {
-				EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, reg(sh, off)), true);
+		if (from_s) {
+			const uint64_t base = m_cp_shadow_va + 4ull * kCpShadowShDw;
+			body.insert(body.end(), {Pkt3(IT_CONTEXT_CONTROL, 2, false), CpShadowEnablesNow(), CpShadowEnablesNow()});
+			body.insert(body.end(), {Pkt3(IT_LOAD_SH_REG, 10, true), static_cast<uint32_t>(base), static_cast<uint32_t>(base >> 32u), 0x204u, 6u,
+			                         0x20Cu, 2u, 0x212u, 2u, 0x240u, 4u});
+			stats.cp_shadow_load_regs += 14u;
+			stats.cp_shadow_load_dw += 11u;
+		} else {
+			for (const uint32_t off:
+			     {0x20Cu, 0x20Du, 0x212u, 0x213u, 0x204u, 0x205u, 0x206u, 0x207u, 0x208u, 0x209u, 0x240u, 0x241u, 0x242u, 0x243u}) {
+				if (sh.count(off) != 0) {
+					EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, reg(sh, off)), true);
+				}
 			}
 		}
 		add_ref(copy->source, copy->size, false);
@@ -9415,8 +9479,8 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				// whether the enables do is not probed. KYTY_NATIVE_GPU_CP_SHADOW_REARM=1 turns them on again here.
 				if (cp_shadow && m_cp_shadow_rearm) {
 					body.push_back(Pkt3(IT_CONTEXT_CONTROL, 2, false));
-					body.push_back(kCpShadowEnables);
-					body.push_back(kCpShadowEnables);
+					body.push_back(CpShadowEnablesNow());
+					body.push_back(CpShadowEnablesNow());
 				}
 				// The clear sets the context to amdgpu's clear state, which S does not hold: only the defaults'
 				// SETs below give S its values again.

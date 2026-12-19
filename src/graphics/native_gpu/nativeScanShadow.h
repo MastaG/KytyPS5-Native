@@ -78,6 +78,7 @@ public:
 			return;
 		}
 		std::lock_guard<std::mutex> lock(m_mutex);
+		m_take_ok = false;
 		s_self = this;
 		g_scan_site_sink.store(&SiteSink, std::memory_order_release);
 		FlushFeaturesLocked();
@@ -160,7 +161,9 @@ public:
 			}
 		}
 		if (!acb && p.refuse == SafeForms::Refuse::None && gpu_mapped) {
-			LayLocked(s, va, end, read, stop_va, gpu_mapped);
+			m_take_ok   = LayLocked(s, va, end, read, stop_va, gpu_mapped) && !agr;
+			m_take_va   = va;
+			m_take_stop = stop_va;
 		}
 		runs = runs && !agr;
 		s.runs += runs ? 1u : 0u;
@@ -349,7 +352,7 @@ private:
 	}
 
 	// The plan in m_res as superkeka's passthrough would lay it out for the translator (counts only).
-	void LayLocked(RingStats& s, uint64_t va, uint64_t end, const ReadFn& read, uint64_t stop_va, const MappedFn& gpu_mapped) {
+	bool LayLocked(RingStats& s, uint64_t va, uint64_t end, const ReadFn& read, uint64_t stop_va, const MappedFn& gpu_mapped) {
 		PassthroughLayout::Guest guest;
 		guest.read = [&](uint64_t a, void* dst, size_t bytes) -> size_t {
 			if (a >= va && a + bytes <= end) {
@@ -380,7 +383,7 @@ private:
 				m_lay_logged++;
 				std::fprintf(stderr, "scan shadow: DCB 0x%llx: the passthrough would not lay it out: %s\n", static_cast<unsigned long long>(va), why);
 			}
-			return;
+			return false;
 		}
 		s.lay_ok++;
 		s.lay_stream_dw += m_stream.size();
@@ -397,7 +400,35 @@ private:
 		for (size_t g = 0; g < 4; g++) {
 			s.gate_items[g] += m_layout.gate_items[g] - gates0[g];
 		}
+		return true;
 	}
+
+public:
+	// KYTY_NATIVE_GPU_PASSTHROUGH=1: the layout of the last graphics buffer scanned, when it is the one at `va` cut at
+	// `stop_va` and it laid out (not an AGR buffer): its stream and spans, and the GPU writes of its packets. Once.
+	bool TakeLayout(uint64_t va, uint64_t stop_va, std::vector<uint32_t>* stream, std::vector<DirectSpan>* spans,
+	                std::vector<DirectWait>* waits, std::vector<DirectReg>* regs, std::vector<DirectWrite>* writes) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (!m_take_ok || m_take_va != va || m_take_stop != stop_va) {
+			return false;
+		}
+		m_take_ok = false;
+		stream->assign(m_stream.begin(), m_stream.end());
+		*spans = m_layout.spans;
+		*waits = m_layout.waits;
+		*regs  = m_layout.regs;
+		writes->clear();
+		writes->reserve(m_res.gpu_writes.size());
+		for (const SafeForms::GpuWrite& w: m_res.gpu_writes) {
+			writes->push_back({w.lo, w.hi, w.va, w.block});
+		}
+		return true;
+	}
+
+private:
+	bool     m_take_ok   = false; // TakeLayout: m_stream and m_layout hold the last DCB's layout
+	uint64_t m_take_va   = 0;
+	uint64_t m_take_stop = 0;
 	PassthroughLayout                     m_layout;
 	std::vector<uint32_t>                 m_stream; // reused buffer to buffer (bounded by the largest plan's cuts)
 	std::array<const char*, 8>            m_lay_why_names {};

@@ -1749,9 +1749,131 @@ public:
 	// KYTY_NATIVE_GPU_SCAN_SHADOW=1 (read once; off by default): superkeka's safe-forms scan (nativeScanShadow.h)
 	// walks the buffer as his direct path would, and counts what that path would do with it. Changes nothing that runs.
 	static bool ScanShadowOn() {
-		static const bool on = EnvOn("KYTY_NATIVE_GPU_SCAN_SHADOW");
+		static const bool on = EnvOn("KYTY_NATIVE_GPU_SCAN_SHADOW") || PassthroughMode() == 2;
 		return on;
 	}
+	// KYTY_NATIVE_GPU_PASSTHROUGH (G69 stage 4.3, superkeka's direct path; off by default): 0 off; "session" (1) his
+	// direct-session heads only, every buffer through the translator; "1" (2) the session, and each graphics DCB the scan
+	// lays out goes as the passthrough: the stream of its cuts with its segments as IB2s from the title's memory. A buffer
+	// the scan or the layout cannot take, or the translator refuses the spans of, goes whole through the translator.
+	// Needs CP shadowing in load mode with the context and SH classes (the primary default).
+	static int PassthroughMode() {
+		static const int mode = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_PASSTHROUGH");
+			if (v == nullptr || v[0] == '\0' || std::strcmp(v, "0") == 0) {
+				return 0;
+			}
+			return std::strcmp(v, "session") == 0 ? 1 : 2;
+		}();
+		return mode;
+	}
+	// The worker (TranslateChunks): the layout of the guest buffer at `guest` cut at `stop`, when the scan just laid it
+	// out: its stream in `stream`, its spans kept for the next Submit of the gfx translator (PassthroughDrop drops them
+	// if that never comes).
+	bool PassthroughTake(std::span<const uint32_t> guest, const uint32_t* stop, std::vector<uint32_t>* stream) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (!m_pt_on) {
+			return false;
+		}
+		m_pt_pending = false;
+		if (!m_scan_shadow.TakeLayout(reinterpret_cast<uint64_t>(guest.data()), reinterpret_cast<uint64_t>(stop), stream, &m_pt_spans,
+		                              &m_pt_waits, &m_pt_regs, &m_pt_writes)) {
+			m_pt_win.not_laid++;
+			return false;
+		}
+		// A cut wait another ring releases: the translator has no form for it yet (DirectRefusal::AfterWait); whole.
+		for (const DirectWait& w: m_pt_waits) {
+			if (w.cut && w.after) {
+				m_pt_win.after_waits++;
+				return false;
+			}
+		}
+		if (m_pt_spans.empty()) {
+			m_pt_win.no_spans++;
+			return false;
+		}
+		if (stream->empty()) {
+			stream->insert(stream->end(), {0xc0001000u, 0u}); // a NOP for the walk; the spans go before it
+		}
+		m_pt_pending = true;
+		return true;
+	}
+	void PassthroughDrop() {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_pt_pending = false;
+	}
+	// A held segment of a passthrough buffer, about to go to its ring now that its gate has opened (superkeka's
+	// CheckGateSpans): the stretches of the title's memory it calls are hashed again (Pm4Segment::span_checks). A changed
+	// one is not run: its calls in `ib` become NOPs, and from then on a buffer with spans behind a gate is refused.
+	void CheckGateSpans(std::vector<uint32_t>& ib, const Pm4Segment& seg) {
+		for (const Pm4Segment::SpanCheck& c: seg.span_checks) {
+			m_pt_gate_checked.fetch_add(1, std::memory_order_relaxed);
+			if (SpanHash(reinterpret_cast<const uint32_t*>(c.va), c.dw) == c.hash) {
+				continue;
+			}
+			uint32_t nops = 0;
+			for (size_t k = 0; k + 3 < ib.size(); k++) {
+				const uint64_t at = static_cast<uint64_t>(ib[k + 1]) | (static_cast<uint64_t>(ib[k + 2]) << 32u);
+				if (ib[k] == 0xc0023f00u && (ib[k + 3] & (1u << 23u)) != 0 && at >= c.va && at < c.va + 4ull * c.dw) {
+					ib[k] = 0xc0021000u; // NOP over the call's three dwords
+					nops++;
+				}
+			}
+			const uint64_t n = m_pt_gate_changed.fetch_add(1, std::memory_order_relaxed);
+			m_pt_gate_refuse.store(true, std::memory_order_release);
+			if (n < 8) {
+				std::fprintf(stderr, "native shadow: passthrough: %u dwords at 0x%llx changed behind a gate since the scan: %u calls not run\n",
+				             c.dw, static_cast<unsigned long long>(c.va), nops);
+			}
+		}
+	}
+	// Per 10 s: what the passthrough took and why the rest went whole.
+	void PassthroughWindowLocked() {
+		const double now = NowSecShadow();
+		if (m_pt_win_start == 0.0) {
+			m_pt_win_start = now;
+		}
+		if (now - m_pt_win_start < 10.0) {
+			return;
+		}
+		const auto& w = m_pt_win;
+		std::string why;
+		for (size_t k = 0; k < w.refused.size(); k++) {
+			if (w.refused[k] != 0) {
+				why += " '" + std::string(DirectRefusalName(static_cast<DirectRefusal>(k))) + "'=" + std::to_string(w.refused[k]);
+			}
+		}
+		std::fprintf(stderr,
+		             "native shadow: passthrough %.1fs: buffers=%llu stream_kdw=%.1f span_kdw=%.1f ib2=%llu waits=%llu inline=%llu gates=%llu "
+		             "gate_spans=%llu wakes=%llu | whole: not_laid=%llu no_spans=%llu after_wait=%llu refused=%llu%s | gate checks=%llu changed=%llu\n",
+		             now - m_pt_win_start, static_cast<unsigned long long>(w.buffers), static_cast<double>(w.stream_dw) / 1e3,
+		             static_cast<double>(w.span_dw) / 1e3, static_cast<unsigned long long>(w.ib2), static_cast<unsigned long long>(w.waits),
+		             static_cast<unsigned long long>(w.inline_waits), static_cast<unsigned long long>(w.gates),
+		             static_cast<unsigned long long>(w.gate_spans), static_cast<unsigned long long>(w.wakes),
+		             static_cast<unsigned long long>(w.not_laid), static_cast<unsigned long long>(w.no_spans),
+		             static_cast<unsigned long long>(w.after_waits), static_cast<unsigned long long>(w.refused_n), why.c_str(),
+		             static_cast<unsigned long long>(m_pt_gate_checked.load(std::memory_order_relaxed)),
+		             static_cast<unsigned long long>(m_pt_gate_changed.load(std::memory_order_relaxed)));
+		m_pt_win       = {};
+		m_pt_win_start = now;
+	}
+	struct PassthroughWindow {
+		uint64_t buffers = 0, stream_dw = 0, span_dw = 0, ib2 = 0, waits = 0, inline_waits = 0, gates = 0, gate_spans = 0, wakes = 0;
+		uint64_t not_laid = 0, no_spans = 0, after_waits = 0, refused_n = 0;
+		std::array<uint64_t, 16> refused {};
+	};
+	bool                     m_pt_on      = false; // the passthrough takes buffers (PassthroughMode 2, session on)
+	bool                     m_pt_pending = false; // PassthroughTake's spans wait for the next gfx Submit
+	std::vector<DirectSpan>  m_pt_spans;
+	std::vector<DirectWait>  m_pt_waits;
+	std::vector<DirectReg>   m_pt_regs;
+	std::vector<DirectWrite> m_pt_writes;
+	PassthroughWindow        m_pt_win;
+	double                   m_pt_win_start = 0.0;
+	uint32_t                 m_pt_refused_logged = 0;
+	std::atomic<uint64_t>    m_pt_gate_checked {0};
+	std::atomic<uint64_t>    m_pt_gate_changed {0};
+	std::atomic<bool>        m_pt_gate_refuse {false};
 	void ScanShadowNote(std::span<const uint32_t> buf, bool acb, bool agr) {
 		if (!ScanShadowOn()) {
 			return;
@@ -1950,7 +2072,41 @@ public:
 		}
 		const double       t_core      = NowSecShadow();
 		const uint64_t     spans_from  = m_translator.GpuSpansNext();
+		// KYTY_NATIVE_GPU_PASSTHROUGH=1: `dcb` is the stream PassthroughTake made; its spans go with it.
+		const bool pt = m_pt_pending && !acb && !agr && pre == nullptr && &tr == &m_translator;
+		if (pt) {
+			m_pt_pending = false;
+			if (m_pt_gate_refuse.load(std::memory_order_acquire)) {
+				DirectForms forms;
+				forms.held_spans = false;
+				tr.SetDirectForms(forms);
+			}
+			tr.SetDirectSpans(std::move(m_pt_spans), std::move(m_pt_writes), std::move(m_pt_waits), std::move(m_pt_regs));
+		}
 		Pm4TranslateResult result      = pre != nullptr ? std::move(pre->result) : tr.Translate(dcb);
+		if (pt) {
+			if (result.direct_refused != DirectRefusal::None) {
+				m_pt_win.refused_n++;
+				m_pt_win.refused[std::min<size_t>(static_cast<size_t>(result.direct_refused), m_pt_win.refused.size() - 1)]++;
+				if (m_pt_refused_logged++ < 8) {
+					std::fprintf(stderr, "native shadow: passthrough: frame %llu: the translator refused the spans: %s at dword %u of the stream\n",
+					             static_cast<unsigned long long>(frame), DirectRefusalName(result.direct_refused), result.direct_refused_dw);
+				}
+			} else if (result.ok) {
+				m_pt_win.buffers++;
+				m_pt_win.stream_dw += dcb.size();
+				m_pt_win.span_dw += result.stats.passthrough_dw;
+				m_pt_win.ib2 += result.stats.passthrough_spans;
+				m_pt_win.waits += result.stats.passthrough_waits;
+				m_pt_win.inline_waits += result.stats.passthrough_waits_inline;
+				m_pt_win.gates += result.stats.passthrough_gates;
+				m_pt_win.gate_spans += result.stats.passthrough_gate_spans;
+				m_pt_win.wakes += result.stats.passthrough_writes;
+			}
+		}
+		if (m_pt_on && !acb) {
+			PassthroughWindowLocked();
+		}
 		if (m_trace_gpu && pre == nullptr) {
 			NoteWork(t_core, NowSecShadow(), 0);
 		}
@@ -7106,7 +7262,7 @@ private:
 		// The previous part turned shadowing off for its wait on this chunk: on again, as the part ended (outside the
 		// fallback's copy below, whose CS starts from scratch with its resume).
 		if (m_stream_wait_off) {
-			ib.insert(ib.end(), kCpShadowWaitOn.begin(), kCpShadowWaitOn.end());
+			ib.insert(ib.end(), m_translator.CpShadowWaitOnNow().begin(), m_translator.CpShadowWaitOnNow().end());
 		}
 		// CP shadowing: a chunk of ours without a preamble at the part's front carries on from the stream, unless
 		// what ended the previous part (another translator's piece) left shadowing off.
@@ -7827,6 +7983,19 @@ private:
 		SetCpShadowValidation(va);
 		m_translator.SetCpShadow(va, want, classes, rearm);
 		m_translator.SetCpShadowPushPop(pushpop, pop_all);
+		if (PassthroughMode() != 0) {
+			constexpr uint32_t kNeed = kCpShadowContext | kCpShadowGfxSh | kCpShadowCsSh;
+			if (want != CpShadowMode::Load || (classes & kNeed) != kNeed) {
+				std::fprintf(stderr, "native shadow: passthrough stays off: it needs CP shadowing in load mode with the context and SH classes\n");
+			} else {
+				m_translator.SetDirectSession(true);
+				m_pt_on = PassthroughMode() == 2;
+				std::fprintf(stderr, "native shadow: passthrough (superkeka's direct session): UCONFIG not shadowed, heads LOAD every state "
+				                     "register from S; %s (KYTY_NATIVE_GPU_PASSTHROUGH)\n",
+				             m_pt_on ? "graphics DCBs the scan lays out run their segments from the title's memory"
+				                     : "every buffer still goes through the translator (=session)");
+			}
+		}
 		m_cp_shadow         = want;
 		m_cp_shadow_decided = true;
 		m_cp_stream_on      = false;
@@ -9996,6 +10165,7 @@ private:
 	uint64_t                                   m_chunks        = 0;
 	uint32_t                                   m_chunk_refused = 0;
 	std::vector<uint32_t>                      m_chunk_flat;
+	std::vector<uint32_t>                      m_pt_stream; // KYTY_NATIVE_GPU_PASSTHROUGH: the stream of the DCB being taken
 	uint32_t                                   m_chunk_flat_idle = 0; // see the bound in TranslateChunks
 	std::vector<SourcePiece>                   m_chunk_source;
 	std::vector<uint32_t>                      m_chunk_marks;
@@ -10763,7 +10933,23 @@ private:
 			RewindReleaseScope release; // TakePrep may inline here too, when the prep thread has not got to it
 			prep = TakePrep(job.prep, job.buffer, job.size_dw);
 		}
-		if (prep != nullptr && !prep->stop_found) {
+		// KYTY_NATIVE_GPU_PASSTHROUGH=1: the scan above laid the buffer out: its stream goes as one piece, nothing inlined.
+		const bool pt = !agr && Shadow::Instance().PassthroughTake(whole, job.flatten_stop, &m_pt_stream);
+		struct PtDrop {
+			bool on;
+			~PtDrop() {
+				if (on) {
+					Shadow::Instance().PassthroughDrop();
+				}
+			}
+		} pt_drop {pt};
+		if (pt) {
+			if (prep != nullptr) {
+				prep->buffer = nullptr; // used up
+			}
+			flattened = true;
+			flat.assign(m_pt_stream.begin(), m_pt_stream.end());
+		} else if (prep != nullptr && !prep->stop_found) {
 			flattened = prep->flattened;
 			flat      = std::move(prep->flat);
 			source    = std::move(prep->source);
@@ -10834,6 +11020,10 @@ private:
 				}
 			}
 			chunks.emplace_back(begin, static_cast<uint32_t>(whole.size()));
+		}
+		if (pt) {
+			chunks.clear(); // the spans belong to the whole stream: one Translate
+			chunks.emplace_back(0u, static_cast<uint32_t>(whole.size()));
 		}
 		static const bool compare = EnvOn("KYTY_NATIVE_GPU_CHUNK_COMPARE");
 		static bool       compared = false;
@@ -11370,6 +11560,9 @@ private:
 
 	void Emit(uint32_t queue, Piece& p, Release how) {
 		if (p.seg.held) {
+			if (!p.seg.span_checks.empty()) {
+				Shadow::Instance().CheckGateSpans(p.ib, p.seg);
+			}
 			m_held--;
 			if (how == Release::Native) {
 				NopOut(p.ib, p.seg.barrier_dw, p.seg.barrier_len); // the write ahead in the ring satisfies the wait

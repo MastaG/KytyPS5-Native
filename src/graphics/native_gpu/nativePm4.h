@@ -550,6 +550,10 @@ constexpr uint32_t kCpShadowDmaWordCommand = (1u << 30u) | 4u; // one register, 
 // CONTEXT_CONTROL load and shadow enables of a shadowing job: update (bit 31), context (1), UCONFIG (15),
 // gfx SH (16) and CS SH (24); no global config, no CE RAM.
 constexpr uint32_t kCpShadowEnables = 0x81018002u;
+// superkeka's (aab8ba46a): the same without UCONFIG (bit 15) for a direct session (Pm4Translator::SetDirectSession): the
+// title's spans set UCONFIG themselves, and S's UCONFIG region would then hold values no job of ours put there. UCONFIG
+// comes from the CPU copy instead, SET in every head (the allowed list).
+constexpr uint32_t kCpShadowEnablesDirect = 0x81010002u;
 // Register classes (SetCpShadow's `load_classes`): context, graphics SH (below 0x200), compute SH (0x200 up)
 // and UCONFIG.
 constexpr uint32_t kCpShadowContext = 1u;
@@ -582,6 +586,7 @@ void EmitCpShadowOff(std::vector<uint32_t>& ib);
 // stays armed across a reset there.
 constexpr std::array<uint32_t, 3> kCpShadowWaitOff = {0xc0012800u, 0x00000000u, 0x80000000u};
 constexpr std::array<uint32_t, 3> kCpShadowWaitOn  = {0xc0012800u, 0x00000000u, kCpShadowEnables};
+constexpr std::array<uint32_t, 3> kCpShadowWaitOnDirect = {0xc0012800u, 0x00000000u, kCpShadowEnablesDirect};
 // True when the last packet of `ib` before trailing fillers is that CONTEXT_CONTROL, or an INDIRECT_BUFFER chain
 // that is not an exit guard's (a streamed DCB's head and parts chain on, and their last part ends with it).
 bool CpShadowTailOk(std::span<const uint32_t> ib);
@@ -924,6 +929,10 @@ bool CpShadowNeverLoaded(bool context, uint32_t off);
 // writes): context and SH registers below 0x400, never one CpShadowNeverLoaded names.
 bool HeadSetsContext(uint32_t off);
 bool HeadSetsSh(uint32_t off);
+// superkeka's: the state registers a direct session's head LOADs whether or not the copy holds them (Mesa's gfx10
+// shadowed SH ranges; amdgpu's clear state for the context), never one whose write is a command.
+bool CpShadowStateContext(uint32_t off);
+bool CpShadowStateSh(uint32_t off);
 
 // Sets the EOP flip order (body[kWaitFlipPadEopMark..+1]) of every WaitUntilSafeForRendering padding in `tail` that has
 // none yet, to `mark(token)` (token: body[kWaitFlipPadToken], 0 when the padding is shorter). Returns how many.
@@ -1520,6 +1529,16 @@ public:
 		m_direct_regs   = std::move(regs);
 	}
 	void SetDirectForms(const DirectForms& forms) { m_direct_forms = forms; }
+	// superkeka's direct session, for every buffer from the first on, the ones that go whole through the translator
+	// included: UCONFIG is never shadowed (kCpShadowEnablesDirect) and comes from the copy, SET in every head; the heads
+	// LOAD every state register of the context and SH classes from S, not only the copy's keys (the spans set registers
+	// the copy holds at another value or not at all), and never a register whose write is a command.
+	void SetDirectSession(bool on) { m_direct_session = on; }
+	[[nodiscard]] bool DirectSession() const { return m_direct_session; }
+	[[nodiscard]] uint32_t CpShadowEnablesNow() const { return m_direct_session ? kCpShadowEnablesDirect : kCpShadowEnables; }
+	[[nodiscard]] const std::array<uint32_t, 3>& CpShadowWaitOnNow() const {
+		return m_direct_session ? kCpShadowWaitOnDirect : kCpShadowWaitOn;
+	}
 
 	// GPU timing (KYTY_NATIVE_GPU_FLIP_TRACE): each buffer is bracketed by GPU clocks (the micro engine,
 	// or MEC on a compute ring, at its start, end of pipe at its end) in `span_va`, each GPU wait by two
@@ -1871,6 +1890,7 @@ private:
 	std::vector<DirectWait>      m_direct_waits;
 	std::vector<DirectReg>       m_direct_regs;
 	DirectForms                  m_direct_forms;
+	bool                         m_direct_session = false; // SetDirectSession
 	uint64_t                     m_fence_va       = 0;
 	uint64_t                     m_exit_abort_va  = 0; // SetExitGuard
 	uint64_t                     m_exit_run_va    = 0;

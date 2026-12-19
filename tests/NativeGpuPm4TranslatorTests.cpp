@@ -8569,6 +8569,82 @@ void TestPassthroughSpans() {
 	}
 }
 
+// Stage 4.3 (G69): superkeka's direct session (SetDirectSession) in our translator. Off: the head LOADs UCONFIG from S
+// and turns shadowing on with UCONFIG; on: no UCONFIG LOAD, the enables without UCONFIG, UCONFIG SET from the copy,
+// the context and SH state LOADed whether or not the copy holds them, and a wait's wrap turns shadowing on again without
+// UCONFIG.
+void TestDirectSession() {
+	using Libs::Graphics::NativeGpu::kCpShadowEnables;
+	using Libs::Graphics::NativeGpu::kCpShadowEnablesDirect;
+	using Libs::Graphics::NativeGpu::kCpShadowWaitOnDirect;
+	constexpr uint32_t kLoadUconfig = 0x5Eu, kLoadContext = 0x61u;
+	auto head = [&](bool direct, uint32_t* load_ctx_regs) {
+		Pm4Translator t;
+		TestOracle    o;
+		o.plan = LabelOracle::Plan::Native;
+		t.SetNativeLabels(&o, kTrackerVa);
+		t.SetCpShadow(kTestShadowVa, CpShadowMode::Load);
+		t.SetCpShadowWaitOff(true);
+		t.SetDirectSession(direct);
+		Start(t, {{0x10u, 1u}}, {}, {});
+		std::vector<uint32_t> draw;
+		Append(draw, IT_SET_UCONFIG_REG_INDEX, {0x242u | (1u << 28u), 4u}, false);
+		Append(draw, IT_DRAW_INDEX_AUTO, {3u, 0u}, false);
+		alignas(8) static uint32_t word[2] = {1u, 0u};
+		const uint64_t             w       = reinterpret_cast<uint64_t>(word);
+		Append(draw, 0x3Cu, {0x13u, static_cast<uint32_t>(w), static_cast<uint32_t>(w >> 32u), 1u, 0xffffffffu, 4u}, false);
+		t.Translate(draw); // the UCONFIG write reaches the copy
+		std::vector<uint32_t> next;
+		Append(next, IT_DRAW_INDEX_AUTO, {3u, 0u}, false);
+		Append(next, 0x3Cu, {0x13u, static_cast<uint32_t>(w), static_cast<uint32_t>(w >> 32u), 1u, 0xffffffffu, 4u}, false);
+		t.ForceCpShadowLoad();
+		auto r = t.Translate(next);
+		if (load_ctx_regs != nullptr) {
+			*load_ctx_regs = 0;
+			for (const auto& p: Decode(r.ib)) {
+				if (p.op == kLoadContext) {
+					for (size_t i = 2; i + 1 < p.body.size(); i += 2) {
+						*load_ctx_regs += p.body[i + 1];
+					}
+				}
+			}
+		}
+		return r;
+	};
+	uint32_t   off_regs = 0, on_regs = 0;
+	const auto off      = head(false, &off_regs);
+	const auto on       = head(true, &on_regs);
+	const auto po = Decode(off.ib), pn = Decode(on.ib);
+	auto enables = [](const std::vector<Packet>& pk, uint32_t want) {
+		bool any = false;
+		for (const auto& p: pk) {
+			if (p.op == IT_CONTEXT_CONTROL && p.body.size() == 2 && p.body[1] == want) {
+				any = true;
+			}
+		}
+		return any;
+	};
+	Check(off.ok && Count(po, kLoadUconfig) == 1 && enables(po, kCpShadowEnables) && !enables(po, kCpShadowEnablesDirect),
+	      "direct session off: the head LOADs UCONFIG and turns shadowing on with it");
+	Check(on.ok && Count(pn, kLoadUconfig) == 0 && enables(pn, kCpShadowEnablesDirect) && !enables(pn, kCpShadowEnables),
+	      "direct session: no UCONFIG LOAD, the enables without UCONFIG");
+	bool prim = false;
+	for (const auto& p: pn) {
+		prim = prim || ((p.op == IT_SET_UCONFIG_REG_INDEX || p.op == IT_SET_UCONFIG_REG) && p.body.size() >= 2 && (p.body[0] & 0xffffu) == 0x242u &&
+		                p.body[1] == 4u);
+	}
+	Check(prim, "direct session: UCONFIG SET in the head from the copy");
+	Check(on_regs > off_regs, "direct session: the head LOADs the context state the copy does not hold");
+	bool wait_on = false;
+	for (size_t k = 0; k + 3 <= on.ib.size() && !wait_on; k++) {
+		wait_on = std::equal(kCpShadowWaitOnDirect.begin(), kCpShadowWaitOnDirect.end(), on.ib.begin() + static_cast<std::ptrdiff_t>(k));
+	}
+	Check(wait_on, "direct session: a wait's wrap turns shadowing on again without UCONFIG");
+	SetCpShadowValidation(kTestShadowVa);
+	Check(ValidateNativeIb(on.ib, false, nullptr, NativeIbKind::Gfx), "direct session: the IB passes the gfx packet check");
+	SetCpShadowValidation(0);
+}
+
 int main() {
 	if (std::getenv("S8_TEST_CAPTURE")) {
 		Pm4Translator t; TestOracle o;
@@ -8740,4 +8816,5 @@ void RunAllCases() {
 	TestBeforeRewindWaitHook();
 	TestCpShadowSlicedStream();
 	TestPassthroughSpans();
+	TestDirectSession();
 }
