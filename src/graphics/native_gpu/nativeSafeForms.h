@@ -446,6 +446,9 @@ struct BufferResult {
 	std::vector<GpuWrite>               gpu_writes; // in walk order
 	uint64_t                            dwords  = 0; // walked
 	uint32_t                            targets = 0; // IB and chain targets entered
+	// (ours, G69) The walk met a DMA_DATA without CP_SYNC: the copy can still be landing when a release or the job's
+	// fence after it fires (Pm4Translator's cp_dma_idle; a segment run as written hides the packet from its walk).
+	bool                                dma_unsynced = false;
 	Plan                                plan;        // Options::plan
 
 	bool Has(Form f) const { return counts[f] != 0; }

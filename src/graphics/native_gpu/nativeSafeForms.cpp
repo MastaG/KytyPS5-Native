@@ -1227,6 +1227,7 @@ private:
 				break;
 			case kDmaData:
 				if (n >= 6) {
+					m_res.dma_unsynced = m_res.dma_unsynced || (b[0] >> 31u) == 0u;
 					const uint32_t cmd = b[5];
 					if ((cmd & (3u << 26u)) != 0u) {
 						if (DmaAtomicResult(b[0], b[1], b[2], cmd)) {
@@ -2762,6 +2763,7 @@ void BufferResult::Clear() {
 	findings.clear();
 	counts = {};
 	gpu_writes.clear();
+	dma_unsynced = false;
 	dwords  = 0;
 	targets = 0;
 	plan.Clear();

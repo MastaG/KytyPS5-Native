@@ -1563,6 +1563,10 @@ public:
 		m_direct_waits  = std::move(waits);
 		m_direct_regs   = std::move(regs);
 	}
+	// (ours, G69) The next buffer's spans hold a DMA_DATA without CP_SYNC (the scan's BufferResult::dma_unsynced): the
+	// segment's end after a span then waits for the copies, as the walk does for one it sees (cp_dma_idle;
+	// KYTY_NATIVE_GPU_CP_DMA_IDLE=0 leaves it out there and here). For the next buffer only.
+	void SetDirectDmaUnsynced(bool on) { m_direct_dma_unsynced = on; }
 	void SetDirectForms(const DirectForms& forms) { m_direct_forms = forms; }
 	// superkeka's direct session, for every buffer from the first on, the ones that go whole through the translator
 	// included: UCONFIG is never shadowed (kCpShadowEnablesDirect) and comes from the copy, SET in every head; the heads
@@ -1926,6 +1930,7 @@ private:
 	std::vector<GpuSpanInfo>     m_time_span_info;
 	std::vector<SourcePiece>     m_source;
 	std::vector<DirectSpan>      m_direct_spans;  // SetDirectSpans, for the next buffer
+	bool                         m_direct_dma_unsynced = false; // SetDirectDmaUnsynced
 	std::vector<DirectWrite>     m_direct_writes;
 	std::vector<DirectWait>      m_direct_waits;
 	std::vector<DirectReg>       m_direct_regs;

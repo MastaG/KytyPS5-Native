@@ -1992,6 +1992,7 @@ public:
 			m_acb_pt.after += d.after ? 1u : 0u;
 		}
 		tr.SetRingIbSpans(true);
+		tr.SetDirectDmaUnsynced(scan.dma_unsynced);
 		tr.SetDirectSpans(std::move(m_acb_pt_layout.spans), std::move(writes), std::move(m_acb_pt_layout.waits),
 		                  std::move(m_acb_pt_layout.regs));
 		m_acb_pt.scan_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -2114,6 +2115,7 @@ public:
 	std::atomic<uint64_t>  m_after_checks {0};  // met waits the GPU was not past on a wake
 	std::atomic<uint64_t>  m_after_flushes {0}; // and GL2 flushes asked for
 	const char* m_pt_take_why = "";
+	bool        m_pt_dma_unsynced = false; // the layout PassthroughTake took last (BufferResult::dma_unsynced)
 	bool PassthroughTake(std::span<const uint32_t> guest, const uint32_t* stop, std::vector<uint32_t>* stream,
 	                     std::vector<SourcePiece>* sources, bool later = false) {
 		std::lock_guard<std::mutex> lock(m_mutex);
@@ -2134,6 +2136,7 @@ public:
 			m_pt_take_why = "not laid out";
 			return false;
 		}
+		m_pt_dma_unsynced = m_scan_shadow.TakenDmaUnsynced();
 		m_pt_take_why = "a cut wait another ring releases";
 		// A cut wait another ring releases: the translator has no form for it yet (DirectRefusal::AfterWait); whole.
 		for (const DirectWait& w: m_pt_waits) {
@@ -2629,6 +2632,7 @@ public:
 				tr.SetDirectForms(forms);
 			}
 			tr.SetDirectSpans(std::move(m_pt_spans), std::move(m_pt_writes), std::move(m_pt_waits), std::move(m_pt_regs));
+			tr.SetDirectDmaUnsynced(m_pt_dma_unsynced);
 		}
 		Pm4TranslateResult result      = pre != nullptr ? std::move(pre->result) : tr.Translate(dcb);
 		if (acb_pt) {

@@ -232,6 +232,11 @@ public:
 		}();
 		return on;
 	}
+	// Whether the buffer or part TakeLayout gave last holds a DMA_DATA without CP_SYNC (BufferResult::dma_unsynced).
+	bool TakenDmaUnsynced() {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		return m_take_dma_unsynced;
+	}
 	// (ours) An SH register whose writes by the title are cut for the translator's rewrite (Options::cut_sh). Set once,
 	// before the first scan.
 	void CutSh(uint32_t reg) {
@@ -766,6 +771,7 @@ public:
 		if (sources != nullptr) {
 			*sources = m_layout.sources;
 		}
+		m_take_dma_unsynced = m_res.dma_unsynced;
 		writes->clear();
 		writes->reserve(m_res.gpu_writes.size());
 		for (const SafeForms::GpuWrite& w: m_res.gpu_writes) {
@@ -976,6 +982,7 @@ private:
 	uint64_t                                                  m_part_top  = 0; // the graphics buffer whose scan is open in parts
 	uint64_t                                                  m_part_stop = 0;
 	std::bitset<1024>                                         m_cut_sh; // CutSh
+	bool                                                      m_take_dma_unsynced = false;
 	bool                                                      m_slot_pushed = false; // Plan::slot_pushed of the last graphics buffer
 	bool                                                      m_part_open = false;
 	uint64_t                                                  m_part_end  = 0;

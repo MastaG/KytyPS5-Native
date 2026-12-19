@@ -4109,6 +4109,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	const std::vector<DirectWait> dwaits  = std::move(m_direct_waits);
 	const std::vector<DirectReg>  dregs   = std::move(m_direct_regs);
 	m_direct_spans.clear();
+	const bool direct_dma_unsynced = std::exchange(m_direct_dma_unsynced, false);
 	m_direct_writes.clear();
 	m_direct_waits.clear();
 	m_direct_regs.clear();
@@ -7120,6 +7121,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			}
 			add_ref(sp.va, 4ull * sp.guest_dw, false);
 			seg_effects = true;
+			cp_dma_busy = cp_dma_busy || direct_dma_unsynced; // a DMA_DATA without CP_SYNC may be in the span
 			stats.passthrough_dw += sp.guest_dw;
 		}
 		return DirectRefusal::None;
