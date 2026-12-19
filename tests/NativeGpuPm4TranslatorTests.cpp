@@ -324,6 +324,39 @@ void TestIndirectTablesVerbatim() {
 	      "a compute table under a graphics-type header runs as written on the gfx ring");
 }
 
+// A UCONFIG table holding libSceAgc's reset defaults (UconfigResetDefault: 0x35-0x3c, 0x2bb-0x2bf, ...) is expanded into
+// SETs even when every pair would pass unchanged: run as one packet by the CP it hung Wolverine with superkeka's builders
+// (KYTY_AGC_WORDS=1). The same table without them still runs as written.
+void TestIndirectUconfigResetTableExpanded() {
+	Pm4Translator         t;
+	std::vector<uint32_t> reset_pairs = {0x25Bu, 0x8040u, 0x35u, 0u, 0x38u, 2u};
+	std::vector<uint32_t> dcb;
+	AppendIndirect(dcb, IT_SET_UCONFIG_REG_INDIRECT, reset_pairs, 0x80000000u);
+	auto r = t.Translate(dcb);
+	Check(r.ok && r.stats.loads_verbatim == 0 && r.stats.loads_reset_expanded == 1,
+	      "a UCONFIG table with reset defaults is not run as written");
+	Check(std::search(r.ib.begin(), r.ib.end(), dcb.begin(), dcb.end()) == r.ib.end(), "the table packet is not in the IB");
+	uint32_t found = 0;
+	for (const auto& p: Decode(r.ib)) {
+		if (p.op == IT_SET_UCONFIG_REG && p.body.size() == 2) {
+			found |= (p.body[0] == 0x25Bu && p.body[1] == 0x8040u) ? 1u : 0u;
+			found |= (p.body[0] == 0x35u && p.body[1] == 0u) ? 2u : 0u;
+			found |= (p.body[0] == 0x38u && p.body[1] == 2u) ? 4u : 0u;
+		}
+	}
+	Check(found == 7u, "every pair of the reset table is written as a SET");
+	uint32_t bad = 0;
+	Check(ValidateNativeIb(r.ib, false, &bad, NativeIbKind::Gfx), "the expanded IB passes the check");
+
+	Pm4Translator         t2;
+	std::vector<uint32_t> plain_pairs = {0x25Bu, 0x8040u, 0x24Au, 0u};
+	std::vector<uint32_t> plain;
+	AppendIndirect(plain, IT_SET_UCONFIG_REG_INDIRECT, plain_pairs, 0x80000000u);
+	auto r2 = t2.Translate(plain);
+	Check(r2.ok && r2.stats.loads_verbatim == 1 && r2.stats.loads_reset_expanded == 0,
+	      "a UCONFIG table without reset defaults still runs as written");
+}
+
 void TestIndirectShComputeBit() {
 	Pm4Translator t;
 	std::vector<uint32_t> pairs = {0x20Cu, 0xdeadu, 0x20Du, 0x0012u}; // COMPUTE_PGM_LO/HI
@@ -8695,6 +8728,7 @@ void RunAllCases() {
 	TestUconfigWhitelist();
 	TestUconfigProbed();
 	TestIndirectTablesVerbatim();
+	TestIndirectUconfigResetTableExpanded();
 	TestAgcTagsVerbatim();
 	TestUconfigIndexPassthrough();
 	TestUconfigIndexedRegisters();

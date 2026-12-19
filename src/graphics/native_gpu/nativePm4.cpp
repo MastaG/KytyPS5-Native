@@ -7946,6 +7946,16 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				// One walk over the pairs: the shadow copy takes them as the CP would load them, and whether the CP may run
 				// the packet as written is decided on the way (a table is read once, often from another core's cache). A table
 				// that has to be expanded gets its SETs, and its writers, from a second walk over what is now cached.
+				// libSceAgc's UCONFIG reset defaults (the registers of UconfigResetDefault, which AgcDcbResetQueue's ops 4 and 0x800
+				// load) are expanded into SETs, never run as written: those registers were probed one SET at a time only (probe
+				// uconfig-w), and the CP running such a table as one packet hung Wolverine with superkeka's builders
+				// (KYTY_AGC_WORDS=1, whose table has no 0xa2 pair and so passes every check here: GPU hang in 9 of 9 runs,
+				// none in 12 with the table expanded; 2026-12-19). Our own copy's table is expanded anyway (its 0xa2 pair is
+				// not allowed). KYTY_NATIVE_GPU_TABLES_RESET_EXPAND=0 lets such a table go as written again.
+				static const bool tables_reset_expand = [] {
+					const char* v = std::getenv("KYTY_NATIVE_GPU_TABLES_RESET_EXPAND");
+					return v == nullptr || v[0] != '0';
+				}();
 				bool verbatim = tables_verbatim && !m_compute_ring && bptr[2] == 0x80000000u && (bptr[0] & 3u) == 0;
 				if (op == IT_SET_CONTEXT_REG_INDIRECT) {
 					uint32_t loaded = 0;
@@ -8020,12 +8030,16 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					}
 					stats.loaded_sh_regs += loaded;
 				} else {
+					uint32_t reset_reg = 0; // the table's first reset-default register, 0 for none
 					for (uint32_t i = 0; i < num; i++) {
 						const uint32_t raw   = pairs[2 * i];
 						const uint32_t value = pairs[2 * i + 1];
 						const uint32_t off   = Normalize(raw);
 						verbatim = verbatim && raw == off && off != kUcNop && (tables_prim || (off != 0x242u && off != 0x243u)) &&
 						           uc_allowed(off);
+						if (reset_reg == 0 && raw == off && UconfigResetDefault(off)) {
+							reset_reg = off;
+						}
 						if (raw == kSentinelOffset || off == kUcNop) {
 							continue;
 						}
@@ -8049,6 +8063,16 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 						uc[off] = value;
 						writer(wuc, off, RegWriter::Table);
 						stats.loaded_uc_regs++;
+					}
+					if (verbatim && reset_reg != 0 && tables_reset_expand) {
+						verbatim = false;
+						stats.loads_reset_expanded++;
+						if (static std::atomic<uint32_t> told {0}; told.fetch_add(1, std::memory_order_relaxed) == 0) {
+							std::fprintf(stderr,
+							             "native shadow: a UCONFIG table with libSceAgc's reset defaults (0x%03x, %u pairs) is expanded "
+							             "into SETs instead of run as written (KYTY_NATIVE_GPU_TABLES_RESET_EXPAND=0 runs it as written)\n",
+							             reset_reg, num);
+						}
 					}
 				}
 				if (verbatim) {
