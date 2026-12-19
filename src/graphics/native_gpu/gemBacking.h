@@ -2231,7 +2231,40 @@ public:
 		uint64_t bo_offset; // where the piece starts in it
 		uint64_t len;
 	};
+	// KYTY_GEM_DMABUF_CACHE=1 (off by default; superkeka's 6068915c8, github.com/superkeka/KytyPS5-Native): every flip
+	// asks for its display buffer, and a mapping call holds m_lock through its ioctls, so the last 16 answers are kept by
+	// backing range, found through the mapping index without m_lock. An answer holds while no buffer was closed and no
+	// carve made (m_dmabuf_gen; his clears at a carve only, this tree also demotes and moves blocks to exportable
+	// buffers, which close the old dma-buf). Read once, logged once when on.
+	static bool DmabufCacheOn() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_GEM_DMABUF_CACHE");
+			const bool  r = v != nullptr && v[0] == '1';
+			if (r) {
+				std::fprintf(stderr, "GemBacking: KYTY_GEM_DMABUF_CACHE=1: display buffers' dma-buf pieces kept (16 answers)\n");
+			}
+			return r;
+		}();
+		return on;
+	}
 	bool DmabufPieces(uint64_t vaddr, uint64_t size, std::vector<DmabufPiece>& out) const {
+		bool     one_range = false;
+		uint64_t start     = 0;
+		if (DmabufCacheOn() && size != 0) {
+			const auto a = m_mapping_index.LookupDirect(vaddr);
+			one_range    = a.backed && size <= a.end - vaddr;
+			start        = a.backing + (vaddr - a.begin);
+			if (one_range) {
+				std::lock_guard<std::mutex> known(m_dmabuf_known_mutex);
+				const uint64_t              gen = m_dmabuf_gen.load(std::memory_order_acquire);
+				for (const auto& k: m_dmabuf_known) {
+					if (k.gen == gen && k.start == start && k.size == size) {
+						out = k.pieces;
+						return true;
+					}
+				}
+			}
+		}
 		GemLockSite gem_lock_site(__func__);
 		std::lock_guard<TimedMutex> lock(m_lock);
 		out.clear();
@@ -2257,7 +2290,19 @@ public:
 				return true;
 			});
 		});
-		return ok && covered == size;
+		if (!ok || covered != size) {
+			return false;
+		}
+		if (uint64_t b = 0; one_range && ResolveContiguousUnlocked(vaddr, size, &b) && b == start) {
+			std::lock_guard<std::mutex> known(m_dmabuf_known_mutex);
+			const uint64_t              gen = m_dmabuf_gen.load(std::memory_order_acquire);
+			std::erase_if(m_dmabuf_known, [&](const DmabufKnown& k) { return k.gen != gen || (k.start == start && k.size == size); });
+			if (m_dmabuf_known.size() >= kDmabufKnownMax) {
+				m_dmabuf_known.erase(m_dmabuf_known.begin()); // the oldest
+			}
+			m_dmabuf_known.push_back({start, size, gen, out});
+		}
+		return true;
 	}
 
 	// Makes the blocks behind guest addresses [vaddr, vaddr + size) resident, through whichever views
@@ -3501,6 +3546,7 @@ public:
 			m_carves.erase(it);
 		}
 		m_carves[b] = Carve {bo, size, true, gtt};
+		m_dmabuf_gen.fetch_add(1, std::memory_order_release); // KYTY_GEM_DMABUF_CACHE: the bytes now lie in the carve
 		m_handles_gen.fetch_add(1, std::memory_order_release);
 		m_listed_handles_gen.fetch_add(1, std::memory_order_release);
 		(gtt ? m_carved_gtt_bytes : m_carved_bytes) += size;
@@ -4782,6 +4828,7 @@ private:
 	}
 	void CloseBo(Bo& bo) const {
 		if (bo.dmabuf_fd >= 0) {
+			m_dmabuf_gen.fetch_add(1, std::memory_order_release); // KYTY_GEM_DMABUF_CACHE: a kept answer may hold this fd
 			::close(bo.dmabuf_fd);
 		}
 		if (bo.handle != 0) {
@@ -6149,6 +6196,17 @@ private:
 	std::map<uint64_t, uint64_t>  m_garlic;    // backing ranges of GPU-only types (KYTY_NATIVE_GPU_GARLIC): start -> end
 	std::atomic<uint64_t>         m_garlic_blocks {0};
 	mutable GpuMappingIndex       m_mapping_index; // read-only queries never acquire m_lock
+	// KYTY_GEM_DMABUF_CACHE: DmabufPieces' last answers by backing range, valid while m_dmabuf_gen is theirs.
+	struct DmabufKnown {
+		uint64_t                 start; // in the backing
+		uint64_t                 size;
+		uint64_t                 gen;
+		std::vector<DmabufPiece> pieces;
+	};
+	static constexpr size_t          kDmabufKnownMax = 16;
+	mutable std::mutex               m_dmabuf_known_mutex; // after m_lock; short, never across a GPU operation
+	mutable std::vector<DmabufKnown> m_dmabuf_known;
+	mutable std::atomic<uint64_t>    m_dmabuf_gen {0};     // a dma-buf closed or a carve made
 	// KYTY_GEM_PENDING_INDEX: binds whose page-table update is still waited for (PendingFinishUnlocked); under m_lock.
 	mutable PendingMap            m_pending_direct;
 	mutable PendingMap            m_pending_external;

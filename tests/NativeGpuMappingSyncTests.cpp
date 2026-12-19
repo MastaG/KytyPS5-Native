@@ -12,6 +12,7 @@
 #include <cstdarg>
 #include <future>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -119,6 +120,19 @@ static void Check(bool ok, const char *message) {
 namespace Libs::Graphics::NativeGpu {
 struct GemBackingMappingTest {
   static uint64_t VaPoint(const GemBacking &g) { return g.m_va_point; }
+  // Holds the backing lock on another thread until the returned promise is set.
+  static std::thread HoldLock(GemBacking &g, std::promise<void> &held,
+                              std::shared_future<void> release) {
+    return std::thread([&g, &held, release] {
+      std::lock_guard<TimedMutex> lock(g.m_lock);
+      held.set_value();
+      release.wait();
+    });
+  }
+  static size_t DmabufKnown(const GemBacking &g) {
+    std::lock_guard<std::mutex> lock(g.m_dmabuf_known_mutex);
+    return g.m_dmabuf_known.size();
+  }
   static bool HasPending(const GemBacking &g) {
     std::lock_guard<TimedMutex> lock(g.m_lock);
     return g.m_has_pending || !g.m_pending_direct.empty() ||
@@ -298,6 +312,61 @@ static void WaitAtEventsCases() {
   ::munmap(reservation, 0x8000);
 }
 
+// KYTY_GEM_DMABUF_CACHE=1 (superkeka's 6068915c8): a display buffer's dma-buf
+// pieces asked again come without the backing lock, until a buffer is closed;
+// at most 16 answers are kept.
+static void DmabufCacheCases() {
+  using Libs::Graphics::NativeGpu::GemBackingMappingTest;
+  auto g = GemBackingMappingTest::Make();
+  void *reservation = ::mmap(nullptr, 0x8000, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  Check(reservation != MAP_FAILED, "dmabuf: reserve host views");
+  const auto base = reinterpret_cast<uint64_t>(reservation);
+  Check(g->MapView(base, 0x8000, 0, PROT_READ | PROT_WRITE), "dmabuf: MapView");
+  Check(GemBackingMappingTest::PromoteBlock(*g, 0, true),
+        "dmabuf: block on an exportable buffer");
+  std::vector<GemBacking::DmabufPiece> first, again;
+  Check(g->DmabufPieces(base + 0x1000, 0x2000, first) && first.size() == 1 &&
+            first[0].fd >= 0 && first[0].bo_offset == 0x1000 && first[0].len == 0x2000,
+        "dmabuf: pieces of a resident range");
+  auto ask_while_locked = [&](uint64_t at, uint64_t size,
+                              std::vector<GemBacking::DmabufPiece> &out) {
+    std::promise<void> held, release;
+    std::shared_future<void> released = release.get_future().share();
+    std::thread holder = GemBackingMappingTest::HoldLock(*g, held, released);
+    held.get_future().wait();
+    auto asked = std::async(std::launch::async,
+                            [&] { return g->DmabufPieces(at, size, out); });
+    const bool without_lock = asked.wait_for(500ms) == std::future_status::ready;
+    release.set_value();
+    holder.join();
+    Check(asked.get(), "dmabuf: the pieces are found");
+    return without_lock;
+  };
+  Check(ask_while_locked(base + 0x1000, 0x2000, again) && again.size() == 1 &&
+            again[0].fd == first[0].fd && again[0].bo_offset == first[0].bo_offset &&
+            again[0].len == first[0].len,
+        "dmabuf: asked again, the same pieces come without the backing lock");
+  // Every answer is kept by backing range; no more than 16 of them.
+  for (uint64_t at = 0; at < 0x8000; at += 0x1000) {
+    for (uint64_t len = 0x1000; at + len <= 0x8000; len += 0x1000) {
+      std::vector<GemBacking::DmabufPiece> p;
+      Check(g->DmabufPieces(base + at, len, p), "dmabuf: many ranges");
+    }
+  }
+  Check(GemBackingMappingTest::DmabufKnown(*g) == 16, "dmabuf: 16 answers kept");
+  // A buffer closed (here: the block demoted) ends every kept answer.
+  Check(GemBackingMappingTest::DemoteBlock(*g, 0), "dmabuf: block demoted");
+  std::vector<GemBacking::DmabufPiece> after;
+  Check(!g->DmabufPieces(base + 0x1000, 0x2000, after),
+        "dmabuf: no pieces once the block is not resident");
+  Check(GemBackingMappingTest::PromoteBlock(*g, 0, true), "dmabuf: promoted again");
+  Check(!ask_while_locked(base + 0x1000, 0x2000, after) && after.size() == 1,
+        "dmabuf: after a buffer closed the answer is looked up under the lock again");
+  g.reset();
+  ::munmap(reservation, 0x8000);
+}
+
 static void RunInChild(void (*cases)(), const char *const *env, const char *name) {
   std::fflush(stdout);
   std::fflush(stderr);
@@ -325,6 +394,10 @@ int main() {
   {
     static const char *const env[] = {nullptr};
     RunInChild(WaitAtEventsCases, env, "AMM waits at events (VA_DEFER on)");
+  }
+  {
+    static const char *const env[] = {"KYTY_GEM_DMABUF_CACHE", "1", nullptr};
+    RunInChild(DmabufCacheCases, env, "KYTY_GEM_DMABUF_CACHE=1");
   }
   {
     static const char *const env[] = {"KYTY_NATIVE_GPU_VA_DEFER", "0", "KYTY_AMM_VA_BATCH", "1",
