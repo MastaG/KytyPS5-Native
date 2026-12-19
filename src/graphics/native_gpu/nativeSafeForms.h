@@ -387,6 +387,9 @@ struct Options {
 	// (ours, sk-native-poc) Kyty NOPs our features act on become Item::Feature cuts (now: R_PSSR). Off: they stay in
 	// their segment (a plain NOP to the CP), as before.
 	bool kyty_features = false;
+	// (ours, sk-native-poc) Plan::regs keeps one write per register in a segment, the last: the copy is set from them at
+	// the segment's end, where that is its state. Off: every write, in order (the CP draw state is always one).
+	bool kept_last = false;
 	uint32_t max_depth  = 8;         // IB and COND_IB nesting
 	uint64_t max_dwords = 1u << 26u; // dwords walked in all, before the walk gives up (kIndirectUnreadable)
 };

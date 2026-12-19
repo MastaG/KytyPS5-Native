@@ -1635,6 +1635,32 @@ private:
 
 	// The register writes and the wait of the packet just placed go with the segment it extends or opens (Plan::regs,
 	// Plan::segment_waits).
+	// Options::kept_last: the write of `r`'s register already in this segment (item) takes r's value; true when there was
+	// one. Else it notes where r will go. A small open table (256 slots, 8 probes; a slot of an earlier segment is free):
+	// past that, writes are kept as they come.
+	bool KeepLast(const PlanReg& r, uint32_t item) {
+		const uint32_t key = ((static_cast<uint32_t>(r.space) << 16u) | (r.reg & 0xffffu)) + 1u;
+		uint32_t       h   = (key * 0x9E3779B1u) >> 24u;
+		auto&          regs = m_plan->regs;
+		for (uint32_t probe = 0; probe < 8; probe++, h = (h + 1u) & 255u) {
+			const uint32_t at   = m_reg_at[h];
+			// A slot holds a write of this segment only if that write is still of the slot's register (a scan before may
+			// have left the slot).
+			const bool live = m_reg_key[h] != 0 && at < regs.size() && regs[at].item == item &&
+			                  ((static_cast<uint32_t>(regs[at].space) << 16u) | (regs[at].reg & 0xffffu)) + 1u == m_reg_key[h];
+			if (live && m_reg_key[h] == key) {
+				regs[at].value = r.value;
+				return true;
+			}
+			if (!live) {
+				m_reg_key[h] = key;
+				m_reg_at[h]  = static_cast<uint32_t>(regs.size());
+				return false;
+			}
+		}
+		return false;
+	}
+
 	void Attach(std::vector<PlanReg>* regs, bool wait) {
 		const auto item = static_cast<uint32_t>(m_plan->items.size() - 1u);
 		for (PlanReg& r: *regs) {
@@ -1647,6 +1673,8 @@ private:
 					continue;
 				}
 				at = static_cast<uint32_t>(m_plan->regs.size());
+			} else if (m_opt.kept_last && KeepLast(r, item)) {
+				continue;
 			}
 			m_plan->regs.push_back(r);
 		}
@@ -2308,6 +2336,8 @@ private:
 	std::vector<PlanReg>&        m_pkt_regs;   // the packet's (PlanKeep)
 	std::vector<PlanReg>&        m_run_regs;   // ... of the packets Step takes together (RunsAsWritten)
 	std::array<uint32_t, 8>      m_draw_at {}; // Attach: where in Plan::regs each draw state's last write is
+	std::array<uint32_t, 256>    m_reg_key {}; // KeepLast: (space << 16 | reg) + 1 per slot
+	std::array<uint32_t, 256>    m_reg_at {};  // ... and where in Plan::regs its write is
 	PlanWait                     m_pkt_wait {};
 	bool                         m_pkt_wait_set = false;
 	std::vector<uint32_t>&       m_table;              // TableWords' copy, when the table is not in a view

@@ -201,7 +201,51 @@ const char* PassthroughLayout::Lay(const SafeForms::Plan& plan, uint64_t stop, c
 	if (skip_to != 0) {
 		return "a WaitUntilSafe group past the plan's segments";
 	}
+	if (last_at_point) {
+		DedupeAtPoints();
+	}
 	return nullptr;
+}
+
+void PassthroughLayout::DedupeAtPoints() {
+	m_regs_out.clear();
+	m_regs_out.reserve(regs.size());
+	auto key = [](const DirectReg& r) { return (static_cast<uint32_t>(r.space) << 16u) | (r.reg & 0xffffu); };
+	for (size_t i = 0; i < spans.size();) {
+		size_t j = i + 1;
+		while (j < spans.size() && spans[j].dw == spans[i].dw) {
+			j++;
+		}
+		// The last index of each non-context register over the group, sorted by key.
+		m_last.clear();
+		for (size_t s = i; s < j; s++) {
+			for (uint32_t k = spans[s].reg_first; k < spans[s].reg_first + spans[s].reg_count && k < regs.size(); k++) {
+				if (regs[k].space != SafeForms::PlanReg::kContext) {
+					m_last.emplace_back(key(regs[k]), k);
+				}
+			}
+		}
+		std::stable_sort(m_last.begin(), m_last.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+		auto is_last = [&](const DirectReg& r, uint32_t k) {
+			auto it = std::upper_bound(m_last.begin(), m_last.end(), key(r), [](uint32_t v, const auto& e) { return v < e.first; });
+			return it != m_last.begin() && std::prev(it)->first == key(r) && std::prev(it)->second == k;
+		};
+		for (size_t s = i; s < j; s++) {
+			const uint32_t first = static_cast<uint32_t>(m_regs_out.size());
+			for (uint32_t k = spans[s].reg_first; k < spans[s].reg_first + spans[s].reg_count && k < regs.size(); k++) {
+				if (regs[k].space == SafeForms::PlanReg::kContext || is_last(regs[k], k)) {
+					m_regs_out.push_back(regs[k]);
+				}
+			}
+			spans[s].reg_first = first;
+			spans[s].reg_count = static_cast<uint32_t>(m_regs_out.size()) - first;
+		}
+		i = j;
+	}
+	regs.swap(m_regs_out);
+	if (m_regs_out.capacity() > (1u << 20u)) {
+		std::vector<DirectReg>().swap(m_regs_out);
+	}
 }
 
 } // namespace Libs::Graphics::NativeGpu

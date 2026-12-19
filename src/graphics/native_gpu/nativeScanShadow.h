@@ -101,6 +101,9 @@ public:
 		opt.keep_ctx      = &PassthroughKeepContext();
 		opt.keep_sh       = &FeatureSh();
 		opt.stop_va       = stop_va;
+		// The copy's writes, the last only (user, "dedupe them"); KYTY_NATIVE_GPU_KEPT_ALL=1: every write, as before.
+		opt.kept_last           = !KeptAll();
+		m_layout.last_at_point  = !KeptAll();
 		s.stops += stop_va != 0 ? 1u : 0u;
 		m_scan_top  = va;
 		m_scan_stop = stop_va;
@@ -222,6 +225,7 @@ private:
 		// (space << 16 | offset; cleared each window, at most 4 x 65536 keys).
 		std::array<uint64_t, 8>                kept_kind {};
 		uint64_t                               kept_last_span = 0, kept_last_point = 0;
+		uint64_t                               kept_plan = 0; // the scan's writes (Plan::regs) before the layout's
 		std::unordered_map<uint32_t, uint64_t> kept_reg;
 		std::array<uint64_t, 8> lay_why {};
 		std::array<uint64_t, kScanFeatShCount> sh_unknown_reg {}, sh_differ_reg {};
@@ -350,8 +354,9 @@ private:
 						              top[k].second & 0xffffu, static_cast<unsigned long long>(top[k].first));
 						most += b;
 					}
-					std::fprintf(stderr, "scan shadow: DCB %.1fs kept: writes=%llu last_in_span=%llu last_at_point=%llu registers=%zu |%s | most:%s\n",
-					             secs, static_cast<unsigned long long>(s.lay_regs), static_cast<unsigned long long>(s.kept_last_span),
+					std::fprintf(stderr, "scan shadow: DCB %.1fs kept: %s writes=%llu (scan %llu) last_in_span=%llu last_at_point=%llu registers=%zu |%s | most:%s\n",
+					             secs, KeptAll() ? "all" : "last", static_cast<unsigned long long>(s.lay_regs),
+					             static_cast<unsigned long long>(s.kept_plan), static_cast<unsigned long long>(s.kept_last_span),
 					             static_cast<unsigned long long>(s.kept_last_point), s.kept_reg.size(), kinds.c_str(), most.c_str());
 				}
 				std::fprintf(stderr,
@@ -442,6 +447,13 @@ private:
 		}
 	}
 	// The SH registers only the feature cut keeps (FeatureSh without what a head SETs).
+	static bool KeptAll() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_KEPT_ALL");
+			return v != nullptr && v[0] == '1';
+		}();
+		return on;
+	}
 	static const std::bitset<1024>& FeatureOnlySh() {
 		static const std::bitset<1024> bits = [] {
 			std::bitset<1024> b;
@@ -508,6 +520,7 @@ private:
 			s.lay_waits_cut += w.cut ? 1u : 0u;
 		}
 		s.lay_regs += m_layout.regs.size();
+		s.kept_plan += m_res.plan.regs.size();
 		CountKeptLocked(s);
 		s.lay_features += m_layout.features - feat0;
 		for (size_t g = 0; g < 4; g++) {

@@ -299,6 +299,101 @@ void TestScanShadowView() {
 	Check(!unread.ok || unread.stream != by_copy.stream, "scan view: without view or copies the called buffer is not seen");
 }
 
+// G69 (user, "dedupe them"): the copy's kept writes, the last only. A segment keeps one write per register, the last
+// (Options::kept_last); over the spans at one stream dword an SH register keeps its last write only, a context register
+// one per span (PassthroughLayout::last_at_point). The copy the translator holds at the stream dword is the same.
+std::vector<uint32_t> SetCtx(uint32_t off, std::initializer_list<uint32_t> values) {
+	std::vector<uint32_t> v {Pkt3(0x69, 1u + static_cast<uint32_t>(values.size())), off};
+	v.insert(v.end(), values);
+	return v;
+}
+void TestKeptLast() {
+	uint32_t ctx = 0;
+	while (ctx < 1024 && !NG::PassthroughKeepContext()[ctx]) {
+		ctx++;
+	}
+	Check(ctx < 1024, "kept last: a context register the passthrough keeps");
+	auto writes = [](const SF::Plan& p, uint8_t space, uint32_t reg, uint32_t* last) {
+		uint32_t n = 0;
+		for (const SF::PlanReg& r: p.regs) {
+			if (r.space == space && r.reg == reg) {
+				n++;
+				*last = r.value;
+			}
+		}
+		return n;
+	};
+	const auto top = Cat({SetSh(0x244u, {1u}), Dispatch(), SetSh(0x244u, {2u}), Dispatch(), SetCtx(ctx, {5u}), Draw(), SetCtx(ctx, {6u}), Draw()});
+	{
+		Scan s(true);
+		s.opt.keep_ctx = &NG::PassthroughKeepContext();
+		s.Run(top);
+		uint32_t v = 0;
+		Check(writes(s.res.plan, SF::PlanReg::kSh, 0x244u, &v) == 2 && v == 2u, "kept last off: every SH write, in order");
+	}
+	{
+		Scan s(true);
+		s.opt.keep_ctx  = &NG::PassthroughKeepContext();
+		s.opt.kept_last = true;
+		s.Run(top);
+		uint32_t v = 0, c = 0;
+		Check(writes(s.res.plan, SF::PlanReg::kSh, 0x244u, &v) == 1 && v == 2u, "kept last: one SH write in the segment, the last value");
+		Check(writes(s.res.plan, SF::PlanReg::kContext, ctx, &c) == 1 && c == 6u, "kept last: one context write in the segment, the last value");
+	}
+	// Spans at one stream dword: a segment, a called buffer's, the segment after the call (no cut between them).
+	{
+		Scan s(true);
+		s.opt.keep_ctx  = &NG::PassthroughKeepContext();
+		s.opt.kept_last = true;
+		const auto ib   = Cat({SetSh(0x244u, {2u}), SetCtx(ctx, {7u}), Draw()});
+		s.mem[kIb]      = ib;
+		s.Run(Cat({SetSh(0x244u, {1u}), SetCtx(ctx, {8u}), Draw(), Ib(kIb, static_cast<uint32_t>(ib.size())), SetSh(0x244u, {3u}), Draw()}));
+		NG::PassthroughLayout        lay;
+		NG::PassthroughLayout::Guest guest;
+		guest.read       = [&](uint64_t va, void* dst, size_t bytes) { return s.opt.read(va, dst, bytes); };
+		guest.gpu_mapped = [](uint64_t) { return true; };
+		std::vector<uint32_t> stream;
+		Check(lay.Lay(s.res.plan, 0, guest, &stream) == nullptr && lay.spans.size() >= 2, "kept at point: laid out in spans");
+		bool one_point = true;
+		for (const auto& sp: lay.spans) {
+			one_point = one_point && sp.dw == lay.spans[0].dw;
+		}
+		Check(one_point, "kept at point: the spans are at one stream dword");
+		auto count = [&](uint8_t space, uint32_t reg, uint32_t* last, uint32_t* spans_with) {
+			uint32_t n = 0;
+			*spans_with = 0;
+			for (const auto& sp: lay.spans) {
+				bool in = false;
+				for (uint32_t k = sp.reg_first; k < sp.reg_first + sp.reg_count; k++) {
+					if (lay.regs[k].space == space && lay.regs[k].reg == reg) {
+						n++;
+						*last = lay.regs[k].value;
+						in    = true;
+					}
+				}
+				*spans_with += in ? 1u : 0u;
+			}
+			return n;
+		};
+		uint32_t sh_last = 0, sh_spans = 0, cx_last = 0, cx_spans = 0;
+		const uint32_t sh_n = count(SF::PlanReg::kSh, 0x244u, &sh_last, &sh_spans);
+		const uint32_t cx_n = count(SF::PlanReg::kContext, ctx, &cx_last, &cx_spans);
+		lay.last_at_point = true;
+		Check(lay.Lay(s.res.plan, 0, guest, &stream) == nullptr, "kept at point: laid out again");
+		uint32_t sh_last2 = 0, sh_spans2 = 0, cx_last2 = 0, cx_spans2 = 0;
+		Check(sh_n == 3 && count(SF::PlanReg::kSh, 0x244u, &sh_last2, &sh_spans2) == 1 && sh_last2 == 3u && sh_last == 3u,
+		      "kept at point: the SH register once at the stream dword, its last value");
+		Check(cx_n == 2 && count(SF::PlanReg::kContext, ctx, &cx_last2, &cx_spans2) == 2 && cx_spans2 == cx_spans && cx_last2 == cx_last,
+		      "kept at point: the context register once per span, as before");
+		bool tail = false;
+		const auto& last_span = lay.spans.back();
+		for (uint32_t k = last_span.reg_first; k < last_span.reg_first + last_span.reg_count; k++) {
+			tail = tail || (lay.regs[k].space == SF::PlanReg::kSh && lay.regs[k].reg == 0x244u);
+		}
+		Check(tail, "kept at point: the SH write stays with the last span that wrote it");
+	}
+}
+
 } // namespace
 
 int main() {
@@ -310,6 +405,7 @@ int main() {
 	TestCondExec();
 	TestAcb();
 	TestScanShadowView();
+	TestKeptLast();
 	if (g_failures != 0) {
 		std::fprintf(stderr, "NativeScanFeatureCutTests: %d of %d checks failed\n", g_failures, g_checks);
 		return 1;

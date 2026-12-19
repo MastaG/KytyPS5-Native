@@ -45,8 +45,15 @@ public:
 	uint64_t                stop_valid = 0; // plans ended at `stop` whose REWIND the scan saw valid
 	std::array<uint64_t, 4> gate_items {};  // CPU-wait gates, 0x8E, REWINDs valid at the scan, REWIND gates
 	uint64_t                features = 0;   // (ours) Item::Feature cuts copied into the stream
+	// (ours, sk-native-poc) Over the spans before one stream dword, an SH, UCONFIG or draw-state register keeps only its
+	// last write (the translator's copy is read at the stream dword, not between them). Context keeps one write per span:
+	// the translator checks display DCC per span. Off: the plan's writes as they are.
+	bool last_at_point = false;
 
 private:
+	void                DedupeAtPoints();
+	std::vector<DirectReg>               m_regs_out; // DedupeAtPoints' scratch
+	std::vector<std::pair<uint32_t, uint32_t>> m_last; // ... (register key, its last index in the group)
 	std::vector<size_t> m_ranges; // where the open COND_EXEC ranges begin in the stream
 };
 
