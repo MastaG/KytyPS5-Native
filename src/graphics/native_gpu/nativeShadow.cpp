@@ -11665,6 +11665,10 @@ private:
 	// chunk; the compute buffers go meanwhile; then the scan goes on. The parts after the first carry on in the same IB:
 	// no preamble. A part that cannot be laid out or translated once earlier ones run: the rest of the buffer is dropped
 	// and counted (parts_dropped), as a refused chunk is.
+	static bool FrameStreamOn() {
+		static const bool on = NativePathPart("KYTY_NATIVE_GPU_PASSTHROUGH_FRAME_STREAM");
+		return on;
+	}
 	bool PassthroughParts(Job& job, std::shared_ptr<Done>& done, std::deque<Piece>& queue, bool* submitted, std::vector<uint32_t>& flat,
 	                      std::vector<SourcePiece>& source, bool cont) {
 		const std::span<const uint32_t> whole(job.buffer, job.size_dw);
@@ -11683,7 +11687,7 @@ private:
 			const bool continues = (k > 0 || cont) && Shadow::Instance().StreamContActive();
 			Shadow::Instance().SetPreambleFromStart(true);
 			Shadow::Instance().SetNoPreamble(continues);
-			Shadow::Instance().SetBufferGoesOn(k > 0 || cont);
+			Shadow::Instance().SetBufferGoesOn(k > 0 || (cont && job.continues)); // once per buffer, also in a frame's stream
 			Pm4TranslateResult r;
 			*submitted    = true;
 			const bool ok = Shadow::Instance().Submit(flat, false, &r, &source, false);
@@ -11711,6 +11715,13 @@ private:
 				PushPieces(r, more ? nullptr : done, queue);
 				Shadow::Instance().NotePassthroughPart(k > 0, false);
 				if (!more) {
+					if (FrameStreamOn() && !job.keep_open) {
+						// (superkeka's EndDirectStream) To the CP now; the stream ends only where the buffer's tail flips or a
+						// flip's release is on the GPU, so the flip's own passes run right behind it.
+						PumpAndFlush();
+						stream_end.on = TailFlips(done->tail) || !m_flip_ahead.empty();
+						m_frame_stream_kept += stream_end.on ? 0u : 1u;
+					}
 					break;
 				}
 				TranslateComputeAhead(job.queue);
@@ -11748,6 +11759,7 @@ private:
 		return true;
 	}
 	uint32_t m_parts_dropped_logged = 0;
+	uint64_t m_frame_stream_kept    = 0; // buffers that left the stream open for the next one (FRAME_STREAM)
 	int64_t  m_parts_queue          = -1; // PassthroughParts: the queue whose DCB is between parts (Pump leaves other gfx queues)
 
 	bool TranslateChunks(Job& job, std::shared_ptr<Done>& done, std::deque<Piece>& queue, bool* submitted) {
@@ -11799,7 +11811,12 @@ private:
 		const bool pt_parts = !t_scan_shadow_done && stream && Shadow::PassthroughPartsOn() && Shadow::ScanShadowOn() &&
 		                      ((!job.continues && !job.keep_open) || Shadow::PassthroughPartsLevel() >= 2) &&
 		                      Shadow::Instance().PassthroughTakesBuffers();
-		const bool pt_cont  = pt_parts && job.continues && Shadow::Instance().StreamActive();
+		// KYTY_NATIVE_GPU_PASSTHROUGH_FRAME_STREAM (superkeka aab8ba46a: a direct DCB carries on in its frame's gfx stream):
+		// a buffer goes on in the stream the buffer before left open, one head for the buffers of a round up to the one
+		// whose tail flips. His stream also stays open while the worker idles; ours ends at the round's end as before.
+		const bool pt_frame = pt_parts && FrameStreamOn() && !job.continues && Shadow::Instance().StreamActive() &&
+		                      !Shadow::Instance().StreamFinalPending();
+		const bool pt_cont  = pt_parts && (job.continues || pt_frame) && Shadow::Instance().StreamActive();
 		if (pt_parts && !pt_cont) {
 			BeginOwnStream();
 		}
@@ -11852,6 +11869,15 @@ private:
 			Shadow::Instance().ScanShadowPartAbandon();
 			if (!pt_cont && !job.keep_open) {
 				Shadow::Instance().StreamFinal();
+			}
+			if (pt_frame && Shadow::Instance().StreamActive()) {
+				// The frame's stream ends before a buffer the translator takes whole, as BeginOwnStream ends one.
+				PumpAndFlush();
+				Shadow::Instance().StreamFinal();
+				Shadow::Instance().FlushBatch();
+				m_batch++;
+				m_last_cs.store(Shadow::Instance().TakeLastSeq(), std::memory_order_release);
+				FlipsAhead();
 			}
 		}
 		if (pt) {
