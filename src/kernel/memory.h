@@ -283,6 +283,8 @@ uint64_t TestFlexibleMappingCount();
 uint64_t TestBackingBytesZeroed();
 bool     TestGuestFreeRangeBounds();
 void     TestSetAutomaticResidencyHook(uint64_t block_size, bool (*is_resident)(uint64_t));
+// KYTY_AMM_FAST_RESERVE for the process's pool: -1 the switch decides, 0 the legacy walk, 1 the index, 2 both compared.
+void     TestSetAutomaticFastReserve(int mode);
 void     TestCollectDemotableAutomaticBlocks(uint64_t now_ms, uint64_t cooldown_ms,
                                              size_t keep_spare, size_t max_demote,
                                              std::vector<uint64_t>* out_blocks);
