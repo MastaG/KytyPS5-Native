@@ -1202,6 +1202,21 @@ void EmitCpShadowLoad(std::vector<uint32_t>& ib, Pm4TranslateStats& stats, uint3
 bool HeadSetsContext(uint32_t off) {
 	return off < RegFile::kDense && !CpShadowLoadsContext(off) && !CpShadowNeverLoaded(true, off);
 }
+const char* DirectRefusalName(DirectRefusal why) {
+	switch (why) {
+		case DirectRefusal::None: return "none";
+		case DirectRefusal::Span: return "span";
+		case DirectRefusal::Packet: return "packet";
+		case DirectRefusal::Unwritable: return "unwritable";
+		case DirectRefusal::DisplayDcc: return "display dcc";
+		case DirectRefusal::Uconfig: return "uconfig";
+		case DirectRefusal::Held: return "held";
+		case DirectRefusal::AfterWait: return "after wait";
+		case DirectRefusal::Ring: return "ring";
+	}
+	return "?";
+}
+
 bool HeadSetsSh(uint32_t off) {
 	return off < RegFile::kDense && !CpShadowLoadsSh(off) && !CpShadowNeverLoaded(false, off) && off != kShNop;
 }
@@ -4007,6 +4022,21 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	Pm4TranslateResult             r;
 	const std::vector<SourcePiece> source = std::move(m_source); // SetSource is for this buffer only
 	m_source.clear();
+	// SetDirectSpans, for this buffer only as well: superkeka's passthrough.
+	const std::vector<DirectSpan> spans   = std::move(m_direct_spans);
+	std::vector<DirectWrite>      dwrites = std::move(m_direct_writes);
+	const std::vector<DirectWait> dwaits  = std::move(m_direct_waits);
+	const std::vector<DirectReg>  dregs   = std::move(m_direct_regs);
+	m_direct_spans.clear();
+	m_direct_writes.clear();
+	m_direct_waits.clear();
+	m_direct_regs.clear();
+	const bool passthrough = !spans.empty();
+	// By packet: each span takes its own packets' writes, and a buffer can hold thousands of both.
+	const auto by_packet = [](const DirectWrite& a, const DirectWrite& b) { return a.va < b.va; };
+	if (!std::is_sorted(dwrites.begin(), dwrites.end(), by_packet)) {
+		std::stable_sort(dwrites.begin(), dwrites.end(), by_packet);
+	}
 
 	// KYTY_NATIVE_GPU_TABLE_PREFETCH=0 turns the table prefetch off (PrefetchTables); with the split the helper does it.
 	static const bool table_prefetch = [] {
@@ -5750,9 +5780,21 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// A held segment has begun (split_at_wait) and no title packet has reached the GPU in it since (SetCondExec: a
 	// COND_EXEC there gets PFP_SYNC_ME first).
 	bool held_open = false;
+	// SetDirectSpans: a gate in a buffer with spans. What the spans before it wrote goes to memory before the CPU looks
+	// at the word (write-back, no invalidation: the title's labels in its own memory keep their policy); after it, GL2
+	// drops what the CPU may have written since (gate_inv, before the next span's call). superkeka's.
+	bool                          gate_inv = false;
+	const std::array<uint32_t, 8> kDropGl2 = {Pkt3(IT_ACQUIRE_MEM, 7, false), 0u, 0xffffffffu, 0x00ffffffu, 0u, 0u, 0x0000000au,
+	                                          1u | (1u << 4u) | (1u << 5u) | (1u << 7u) | (1u << 8u) | (1u << 9u) | (1u << 14u) | (1u << 15u)};
 	// Cuts the IB at a guest wait nobody known satisfies yet: the rest starts held, with its own
 	// preamble, a barrier block and the guest wait (the backend NOPs one of the two).
 	auto split_at_wait = [&](const WaitCond& w) {
+		if (passthrough) {
+			body.insert(body.end(), {Pkt3(IT_ACQUIRE_MEM, 7, false), 0u, 0xffffffffu, 0x00ffffffu, 0u, 0u, 0x0000000au,
+			                         (1u << 4u) | (1u << 15u)}); // GLM_WB, GL2_WB
+			gate_inv = true;
+			stats.passthrough_gates++;
+		}
 		close_segment(false);
 		segs.emplace_back();
 		seg_body.push_back(static_cast<uint32_t>(body.size()));
@@ -5927,7 +5969,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	};
 	std::vector<DirectRun>         direct_runs;
 	DirectRun                      direct_cur;
-	const bool direct_base = m_direct_min_dw != 0 && !m_compute_ring && !source.empty();
+	const bool direct_base = m_direct_min_dw != 0 && !m_compute_ring && !source.empty() && !passthrough;
 	bool       direct      = direct_base; // off inside a title's COND_EXEC range (SetCondExec): its count is over our dwords
 	// The GPU VA of buffer dword `at`, and how many dwords from there sit contiguously; 0 when unknown.
 	auto source_va = [&](uint32_t at, uint32_t* left) -> uint64_t {
@@ -6682,7 +6724,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		const char* v = std::getenv("KYTY_NATIVE_GPU_WATCH_ADDR");
 		return v == nullptr || std::strtoull(v, nullptr, 0) == 0;
 	}();
-	const bool sh_loop = fast && watch_off && !m_compute_ring && !cs_guards && m_skip_ops.empty() && m_force_refuse.empty();
+	const bool sh_loop = fast && watch_off && !m_compute_ring && !cs_guards && m_skip_ops.empty() && m_force_refuse.empty() && !passthrough;
 	// KYTY_NATIVE_GPU_REGISTER_ONCE (SetRegisterOnce; dmorazasanchez's, his 0.1.3 snapshot 08b86013): whether a
 	// SET_CONTEXT_REG / SET_SH_REG range holds no register PatchContext / PatchSh would change with this translator's
 	// switches, decided once per packet. Such a packet goes as written: no per-register patch call, no memcmp after it
@@ -6713,7 +6755,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// whether the packet at `at` joins the open copy; any other packet flushes it first, so body_before is right for it.
 	uint32_t copy_start = 0, copy_len = 0;
 	uint64_t copy_joined = 0; // packets that joined an open copy (RegisterOnceJoined, for the tests)
-	auto     coalesce_ok = [&]() { return register_once && !direct && !m_compute_ring && !cs_guards && !cond.active && labels_ahead.empty(); };
+	auto     coalesce_ok = [&]() { return register_once && !direct && !m_compute_ring && !cs_guards && !cond.active && labels_ahead.empty() && !passthrough; };
 	auto     flush_copy  = [&]() {
         if (copy_len != 0) {
             body.insert(body.end(), dcb.begin() + copy_start, dcb.begin() + copy_start + copy_len);
@@ -6736,6 +6778,210 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			return sh_identity(n >= 1 ? dcb[at + 1] : 0u, n >= 1 ? n - 1 : 0u);
 		}
 		return false;
+	};
+	// SetDirectSpans (superkeka's passthrough): what a span the CP runs as written leaves behind, from the plan (the span's
+	// packets are not read): the writes the copy keeps, the CP draw state, and its waits. A cut wait runs from the stream
+	// (as written), inside the wait wrap and with an exit guard after it, as every GPU wait of a shadowing job does.
+	uint32_t   absorb_at = 0;
+	// A color target in a video-out buffer with DCC: the walk draws it without (fix_display_dcc); a span has no such
+	// step. Asked when a span binds one (its CB_COLORn registers are among the kept writes).
+	const auto display_dcc = [&](uint32_t slots) {
+		for (uint32_t i = 0; i < 8; i++) {
+			const uint32_t step = i * kCbColorStride;
+			if ((slots & (1u << i)) == 0 || (reg(cx, kCbColor0Info + step) & kCbDccEnable) == 0) {
+				continue;
+			}
+			const uint64_t addr = (static_cast<uint64_t>(reg(cx, kCbColor0Base + step)) << 8u) |
+			                      (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt + i) & 0xffu) << 40u);
+			if (addr != 0 && std::any_of(m_display_ranges.begin(), m_display_ranges.end(),
+			                             [&](const auto& d) { return addr >= d.first && addr < d.first + d.second; })) {
+				return true;
+			}
+		}
+		return false;
+	};
+	// Ours: writer() and mark_cx() keep fix_display_dcc's state (the title's own INFO again) as for a written packet.
+	const auto keep_span = [&](const DirectSpan& sp) -> DirectRefusal {
+		uint32_t dcc_slots = 0;
+		for (uint32_t i = sp.reg_first; i < sp.reg_first + sp.reg_count && i < dregs.size(); i++) {
+			const DirectReg& k = dregs[i];
+			switch (k.space) {
+				case 0: { // context
+					uint32_t&  slot    = cx[k.reg];
+					const bool changed = slot != k.value;
+					slot               = k.value;
+					mark_cx(k.reg, changed);
+					writer(wcx, k.reg, RegWriter::Set);
+					dcc_slots |= DccFixSlots(k.reg);
+					break;
+				}
+				case 1: // SH
+					sh[k.reg] = k.value;
+					mark_sh(k.reg, k.value);
+					writer(wsh, k.reg, RegWriter::Set);
+					break;
+				case 2: // UCONFIG (the scan's allowed list)
+					if (!m_direct_forms.span_uconfig) {
+						return DirectRefusal::Uconfig;
+					}
+					if (uc_allowed(k.reg)) {
+						uc[k.reg] = k.value;
+						writer(wuc, k.reg, RegWriter::Set);
+					}
+					break;
+				default: // the CP draw state EmitPreambleState puts back in every head
+					switch (k.reg) {
+						case 0: cp.num_instances = k.value; break;
+						case 1: cp.index_base = (cp.index_base & ~0xffffffffull) | k.value, cp.index_set = true; break;
+						case 2: cp.index_base = (cp.index_base & 0xffffffffull) | (static_cast<uint64_t>(k.value) << 32u), cp.index_set = true; break;
+						case 3: cp.index_size = k.value, cp.index_set = true; break;
+						case 4: cp.draw_base = (cp.draw_base & ~0xffffffffull) | k.value; break;
+						case 5: cp.draw_base = (cp.draw_base & 0xffffffffull) | (static_cast<uint64_t>(k.value) << 32u); break;
+						case 6: cp.dispatch_base = (cp.dispatch_base & ~0xffffffffull) | k.value, cp.dispatch_set = true; break;
+						case 7: cp.dispatch_base = (cp.dispatch_base & 0xffffffffull) | (static_cast<uint64_t>(k.value) << 32u), cp.dispatch_set = true; break;
+						default: break;
+					}
+					break;
+			}
+		}
+		if (dcc_slots != 0 && !m_display_ranges.empty() && display_dcc(dcc_slots)) {
+			return DirectRefusal::DisplayDcc;
+		}
+		return DirectRefusal::None;
+	};
+	auto refuse_direct = [&](DirectRefusal why, uint32_t at) {
+		r.direct_refused    = why;
+		r.direct_refused_dw = at;
+		return fail(0x100u, at, RefuseWhy::Unknown);
+	};
+	size_t span_next = 0;
+	if (passthrough && !m_compute_ring && m_direct_forms.acquire) {
+		// The GL2 lines of the title's memory (its tables and descriptors, written by its CPU since the last buffer) go
+		// before the spans read them: GL2 is not coherent with CPU writes here. amdgpu's own invalidate in front of every
+		// IB is per job, and pieces of several buffers share a job; this one is per buffer, global as amdgpu's.
+		body.insert(body.end(), kDropGl2.begin(), kDropGl2.end());
+		seg_effects = true;
+	}
+	// The spans that go before dword `at` of the stream, in order: IB2s with CACHE_POLICY 3 (BYPASS: the CP fetches what
+	// the CPU wrote), VMID 0 (the job's), not chains: the CP comes back to the stream after each.
+	const auto run_spans = [&](uint32_t at) -> DirectRefusal {
+		while (span_next < spans.size() && spans[span_next].dw == at) {
+			const DirectSpan& sp = spans[span_next++];
+			absorb_at            = at;
+			if (m_compute_ring) {
+				return DirectRefusal::Ring;
+			}
+			if (sp.guest_dw == 0 || sp.wait_first + sp.wait_count > dwaits.size()) {
+				return DirectRefusal::Span;
+			}
+			if (const DirectRefusal why = keep_span(sp); why != DirectRefusal::None) {
+				return why;
+			}
+			if (segs.back().held && !m_direct_forms.held_spans) {
+				return DirectRefusal::Held;
+			}
+			if (irq_pending) {
+				flush_points(); // a title's interrupt fires where its release ran, before the GPU work after it
+			}
+			end_run();
+			end_cut_run();
+			const uint64_t end_va = sp.va + 4ull * sp.guest_dw;
+			// Guest bytes [from, to) of the span as IB2s.
+			const auto call = [&](uint64_t from, uint64_t to) {
+				if (to <= from) {
+					return;
+				}
+				if (gate_inv) {
+					body.insert(body.end(), kDropGl2.begin(), kDropGl2.end());
+					gate_inv = false;
+				}
+				if (segs.back().held) {
+					const auto n = static_cast<uint32_t>((to - from) / 4u);
+					segs.back().span_checks.push_back({from, n, SpanHash(reinterpret_cast<const uint32_t*>(from), n)});
+					stats.passthrough_gate_spans++;
+				}
+				for (uint64_t done = from; done < to;) {
+					const auto take = static_cast<uint32_t>(std::min<uint64_t>((to - done) / 4u, kGuestIbMaxDw));
+					body.insert(body.end(), {Pkt3(IT_INDIRECT_BUFFER, 3, false), static_cast<uint32_t>(done), static_cast<uint32_t>(done >> 32u),
+					                         take | (1u << 23u) | (3u << 28u)}); // IB_SIZE, VALID, CACHE_POLICY
+					done += 4ull * take;
+					stats.passthrough_spans++;
+				}
+			};
+			// The GPU writes of the packets in [from, to): memory the GPU may write (else the write lands in the dummy,
+			// and a guest waiting on it never sees it), and a guest sleeping on a label is woken once the GPU is past them
+			// (mirror_store's wake). The oracle learns of them as unknown GPU writes.
+			const auto writes = [&](uint64_t from, uint64_t to) -> bool {
+				for (auto it = std::lower_bound(dwrites.begin(), dwrites.end(), DirectWrite {0, 0, from}, by_packet);
+				     it != dwrites.end() && it->va < to; ++it) {
+					const DirectWrite& w = *it;
+					if (w.hi <= w.lo) {
+						continue;
+					}
+					const uint64_t bytes = w.hi - w.lo;
+					if (!label_gpu(w.lo, bytes)) {
+						return false;
+					}
+					note_gpu_written(w.lo, w.hi);
+					if (bytes <= 8u || w.block) {
+						LabelWrite write {w.lo, 0, false, true, bytes == 8u};
+						write.span_dw = w.block ? static_cast<uint32_t>(bytes / 4u) : 0u;
+						note_write(write);
+						TrackerPoint wake;
+						wake.kind = TrackerPoint::Kind::Wake;
+						wake.addr = w.lo;
+						tracker_point(std::move(wake));
+						stats.passthrough_writes++;
+					}
+				}
+				return true;
+			};
+			uint64_t from = sp.va;
+			for (uint32_t i = sp.wait_first; i < sp.wait_first + sp.wait_count; i++) {
+				const DirectWait& dwt = dwaits[i];
+				if (dwt.va < from || dwt.va + 4ull * dwt.dw > end_va) {
+					return DirectRefusal::Span;
+				}
+				// The CP polls the label: it has to be the guest's word, resident (label_gpu adds it), not the dummy.
+				if (!label_gpu(dwt.w.addr, dwt.w.wide ? 8u : 4u)) {
+					return DirectRefusal::Unwritable;
+				}
+				if (!dwt.cut) {
+					stats.passthrough_waits_inline++;
+					continue;
+				}
+				if (dwt.after) {
+					return DirectRefusal::AfterWait;
+				}
+				call(from, dwt.va);
+				if (!writes(from, dwt.va)) {
+					return DirectRefusal::Unwritable;
+				}
+				// The wait as the walk runs a native one: the points so far stored first, the wrap, the title's packet
+				// as written, the exit guard, the wrap's end; a stop releases it.
+				flush_points();
+				if (wait_wrap) {
+					wait_off();
+				}
+				const auto* packet = reinterpret_cast<const uint32_t*>(dwt.va);
+				body.insert(body.end(), packet, packet + dwt.dw);
+				segs.back().gpu_waits.push_back(dwt.w);
+				guard_after_wait(!dwt.w.pfp);
+				if (wait_wrap) {
+					wait_on(!dwt.w.pfp && !gfx_guards);
+				}
+				stats.passthrough_waits++;
+				from = dwt.va + 4ull * dwt.dw;
+			}
+			call(from, end_va);
+			if (!writes(from, end_va)) {
+				return DirectRefusal::Unwritable;
+			}
+			add_ref(sp.va, 4ull * sp.guest_dw, false);
+			seg_effects = true;
+			stats.passthrough_dw += sp.guest_dw;
+		}
+		return DirectRefusal::None;
 	};
 	while (dw < dcb.size()) {
 		if (copy_len != 0 && !copy_continues(dw)) {
@@ -6819,6 +7065,12 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		if (cond.active && (!cond_clean() || (dw >= cond.end && (dw != cond.end || !cond_close())))) {
 			cond_detail(!cond_clean() ? kCondLeftStream : dw != cond.end ? kCondEndsInPacket : cond.why, dw);
 			return fail(IT_COND_EXEC, cond.dw, RefuseWhy::CondExecForm);
+		}
+		// A range that ends here ends before the spans that come next.
+		if (passthrough) {
+			if (const DirectRefusal why = run_spans(dw); why != DirectRefusal::None) {
+				return refuse_direct(why, absorb_at);
+			}
 		}
 		// A compute ring's guards skip a few thousand dwords at most: one more before the next packet.
 		if (cs_guards && body.size() - guard_from > 3000u) {
@@ -8454,7 +8706,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				if (body_count < 3) { stats.lod_stats_dropped++; break; }
 				// BU_SIZE == 0 is the per-frame disable: no buffer the streamer reads, so it must not
 				// close the window (those samples belong to the next real report).
-				if (m_lod_scan && body_count >= 3 && bptr[0] != 0) {
+				if (m_lod_scan && !passthrough && body_count >= 3 && bptr[0] != 0) { // with spans: their draws are not seen
 					LodBankScan scan = TakeLodScan();
 					scan.addr        = (static_cast<uint64_t>(bptr[1]) & ~0x3full) | (static_cast<uint64_t>(bptr[2]) << 32u);
 					r.lod_scans.push_back(std::move(scan));
@@ -9083,6 +9335,12 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 						body.push_back(0);
 						stats.pfp_syncs_emitted++;
 					}
+					// GL2 invalidated after a gate, for the spans behind it, goes before the range, not inside, where the CP may
+					// skip it.
+					if (gate_inv) {
+						body.insert(body.end(), kDropGl2.begin(), kDropGl2.end());
+						gate_inv = false;
+					}
 					// A compute ring's guard right before it (one there already does): should the range hold guards of
 					// ours, this one skips the whole range (cond_close).
 					if (cs_guards && (body_guards.empty() || body_guards.back() + 1u != body.size())) {
@@ -9294,6 +9552,15 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	if (cond.active && (!cond_clean() || dw != cond.end || !cond_close())) {
 		cond_detail(!cond_clean() ? kCondLeftStream : dw != cond.end ? kCondPastBuffer : cond.why, dw);
 		return fail(IT_COND_EXEC, cond.dw, RefuseWhy::CondExecForm); // the range runs past the buffer
+	}
+	if (passthrough) {
+		// late_write_backs above is for the stream's last packets; the spans after them come next, then their own.
+		if (const DirectRefusal why = run_spans(static_cast<uint32_t>(dcb.size())); why != DirectRefusal::None) {
+			return refuse_direct(why, absorb_at);
+		}
+		if (span_next != spans.size()) {
+			return refuse_direct(DirectRefusal::Span, static_cast<uint32_t>(dcb.size()));
+		}
 	}
 	end_run();
 	end_cut_run();

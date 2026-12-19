@@ -312,6 +312,16 @@ struct Pm4TranslateStats {
 	uint32_t loads_verbatim    = 0; // 0x63/0x64/0x9F run by the CP as written (their pairs counted above too)
 	uint32_t direct_ib2        = 0; // SetDirectRuns: INDIRECT_BUFFER calls into the guest's buffer
 	uint32_t direct_dw         = 0; // ... and the dwords they run in place
+	// SetDirectSpans (superkeka's passthrough): the IB2 calls into the title's spans, the dwords they run, the span
+	// waits run from the stream (cut) and inside the IB2s, the GPU writes noted, the gates (waits held on the CPU in a
+	// buffer with spans) and the spans called after one.
+	uint32_t passthrough_spans        = 0;
+	uint32_t passthrough_dw           = 0;
+	uint32_t passthrough_waits        = 0;
+	uint32_t passthrough_waits_inline = 0;
+	uint32_t passthrough_writes       = 0;
+	uint32_t passthrough_gates        = 0;
+	uint32_t passthrough_gate_spans   = 0;
 	uint32_t draws             = 0; // IT_DRAW_INDEX_2
 	uint32_t dispatches        = 0; // IT_DISPATCH_DIRECT / IT_DISPATCH_INDIRECT
 	uint32_t num_instances     = 0; // IT_NUM_INSTANCES passed through
@@ -811,7 +821,25 @@ struct Pm4Segment {
 		bool     met        = false; // memory met it when it was translated
 	};
 	std::vector<AuditWait>    audit_waits;
+	// SetDirectSpans (superkeka's passthrough): the spans this held segment calls, hashed when they were translated. The
+	// CPU may write there until the gate opens: the backend hashes them again then, and a stretch that changed must not
+	// run (its calls become NOPs).
+	struct SpanCheck {
+		uint64_t va   = 0;
+		uint32_t dw   = 0;
+		uint64_t hash = 0;
+	};
+	std::vector<SpanCheck>    span_checks;
 };
+
+// FNV-1a over `dw` dwords at `p` (Pm4Segment::SpanCheck).
+inline uint64_t SpanHash(const uint32_t* p, uint32_t dw) {
+	uint64_t h = 0xcbf29ce484222325ull;
+	for (uint32_t i = 0; i < dw; i++) {
+		h = (h ^ p[i]) * 0x100000001b3ull;
+	}
+	return h;
+}
 
 // Kyty's bookkeeping in body[0] of the padding NOPs (R_ZERO) that end libSceAgc's SetFlip and
 // WaitUntilSafeForRendering, whose bodies the PS5 leaves unwritten (Pm4::KYTY_FLIP_PAD_MAGIC and
@@ -859,6 +887,35 @@ struct DirectReg {
 	uint32_t reg   = 0;
 	uint32_t value = 0;
 };
+// A GPU write of a span's packet at `va` (SafeForms' writes): bytes [lo, hi). `block`: a WRITE_DATA of more than two
+// dwords, one write with one wake at `lo`.
+struct DirectWrite {
+	uint64_t lo    = 0;
+	uint64_t hi    = 0;
+	uint64_t va    = 0;
+	bool     block = false;
+};
+// Why a buffer cannot run from its spans (Pm4TranslateResult::direct_refused). superkeka's title then stops; ours goes
+// to the whole-buffer translator.
+enum class DirectRefusal : uint8_t {
+	None,
+	Span,       // a span does not start at a packet the walk reaches, or runs past the buffer
+	Packet,     // a packet that cannot run inside a span (a Kyty marker, a push/pop, an interrupt, an IB)
+	Unwritable, // the GPU writes memory it cannot write here
+	DisplayDcc, // a draw into a video-out buffer with DCC, which needs a cut (fix_display_dcc)
+	Uconfig,    // a UCONFIG write in a span, with DirectForms::span_uconfig off
+	Held,       // a span in a held segment, with DirectForms::held_spans off
+	AfterWait,  // (ours) a cut wait another ring releases: its quiet point (superkeka's TrackerPoint Passed) is not ported
+	Ring,       // (ours) spans on a compute ring: superkeka's ring IBs (SetRingIbSpans) are not ported
+};
+const char* DirectRefusalName(DirectRefusal why);
+// What the spans of a buffer may hold (SetDirectForms).
+struct DirectForms {
+	bool acquire      = true; // a global ACQUIRE_MEM before each buffer's spans
+	bool span_uconfig = true; // a span may write UCONFIG (else the buffer is refused)
+	bool held_spans   = true; // a held segment may call spans (else the buffer is refused)
+};
+constexpr uint32_t kGuestIbMaxDw = 0xfffffu; // an INDIRECT_BUFFER's IB_SIZE
 // Registers whose write is a command (VGT_DRAW_INITIATOR, COMPUTE_DISPATCH_INITIATOR, ...) or that the kernel owns
 // (COMPUTE_VMID, ...): `context` the context class, else SH (compute SH from 0x200). A direct session's head never
 // LOADs them.
@@ -1107,6 +1164,8 @@ struct Pm4TranslateResult {
 	bool                  ok         = true;  // false when an unknown packet forced a refusal
 	uint32_t              unknown_op = 0;     // the opcode that could not be translated
 	uint32_t              unknown_dw = 0;     // its dword offset in the DCB
+	DirectRefusal         direct_refused    = DirectRefusal::None; // SetDirectSpans: why the spans could not run
+	uint32_t              direct_refused_dw = 0;                   // ... at this stream dword
 	std::set<uint32_t>    unknown_ops;        // every untranslatable opcode in the DCB
 	std::vector<uint32_t> unknown_detail;     // leading body dwords of a refused known packet
 	std::vector<uint32_t> ib;                 // the self-contained IB (empty when !ok)
@@ -1447,6 +1506,20 @@ public:
 	// before it (amdgpu's AMDGPU_IB_FLAG_EMIT_MEM_SYNC).
 	void SetDirectRuns(uint32_t min_dw) { m_direct_min_dw = min_dw; }
 	void SetSource(std::vector<SourcePiece> source) { m_source = std::move(source); }
+	// superkeka's passthrough (aab8ba46a, Pm4Forwarder::SetDirectSpans), gfx ring: the next buffer's `spans` (in plan
+	// order) run as IB2s from the title's memory, CACHE_POLICY 3 (the CPU wrote them, GL2 does not see it). The buffer
+	// Translate gets holds only the plan's cuts, translated as always; the spans go in between. Nothing of a span is
+	// read but a cut wait's packet: its `waits` and the writes the copy keeps (`regs`) are the plan's, its GPU `writes`
+	// give wake points. For one buffer. A buffer whose spans cannot run is refused (ok false, direct_refused) and
+	// leaves the translator as it was. Nothing calls it on the box yet (stage 4.3).
+	void SetDirectSpans(std::vector<DirectSpan> spans, std::vector<DirectWrite> writes, std::vector<DirectWait> waits,
+	                    std::vector<DirectReg> regs) {
+		m_direct_spans  = std::move(spans);
+		m_direct_writes = std::move(writes);
+		m_direct_waits  = std::move(waits);
+		m_direct_regs   = std::move(regs);
+	}
+	void SetDirectForms(const DirectForms& forms) { m_direct_forms = forms; }
 
 	// GPU timing (KYTY_NATIVE_GPU_FLIP_TRACE): each buffer is bracketed by GPU clocks (the micro engine,
 	// or MEC on a compute ring, at its start, end of pipe at its end) in `span_va`, each GPU wait by two
@@ -1793,6 +1866,11 @@ private:
 	std::vector<GpuWaitInfo>     m_time_wait_info;
 	std::vector<GpuSpanInfo>     m_time_span_info;
 	std::vector<SourcePiece>     m_source;
+	std::vector<DirectSpan>      m_direct_spans;  // SetDirectSpans, for the next buffer
+	std::vector<DirectWrite>     m_direct_writes;
+	std::vector<DirectWait>      m_direct_waits;
+	std::vector<DirectReg>       m_direct_regs;
+	DirectForms                  m_direct_forms;
 	uint64_t                     m_fence_va       = 0;
 	uint64_t                     m_exit_abort_va  = 0; // SetExitGuard
 	uint64_t                     m_exit_run_va    = 0;
