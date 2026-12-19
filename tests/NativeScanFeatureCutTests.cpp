@@ -571,6 +571,40 @@ void TestHookHl() {
 
 } // namespace
 
+// G69 stage 5 (ours): a compute buffer's dispatches are asked too (the ACB passthrough): a hooked one is a Feature cut,
+// the others run as written, a TUNNEL dispatch the hook leaves is still not as written.
+void TestHookAcb() {
+	std::bitset<1024> all;
+	all.set();
+	const std::function<uint32_t(const SF::HookQuery&)> hook = [](const SF::HookQuery& q) -> uint32_t {
+		return q.dispatch && q.shader == 0xABCDEF00ull ? SF::kHookCut : 0u;
+	};
+	const std::vector<uint32_t> tunnel {Pkt3(0x15, 4), 1, 1, 1, 1u | (1u << 13u)};
+	const auto top = Cat({SetSh(0x20Cu, {0xABCDEFu, 0u}), Dispatch(), SetSh(0x20Cu, {0x1u, 0u}), Dispatch(), tunnel});
+	auto count = [&](bool with_hook, uint32_t* features, uint32_t* others) {
+		Scan         s(true, SF::Ring::Acb);
+		SF::HookRegs regs;
+		s.opt.keep_sh = &all;
+		if (with_hook) {
+			s.opt.hook_cut  = &hook;
+			s.opt.hook_regs = &regs;
+		}
+		*features = *others = 0;
+		for (const SF::PlanItem& i: s.Run(top).items) {
+			if (i.kind == SF::Item::Feature) {
+				(*features)++;
+			} else if (i.kind != SF::Item::Segment) {
+				(*others)++;
+			}
+		}
+	};
+	uint32_t f = 0, o = 0, f0 = 0, o0 = 0;
+	count(true, &f, &o);
+	count(false, &f0, &o0);
+	Check(f == 1, "compute hook: the hooked dispatch is a Feature cut");
+	Check(f0 == 0 && o == o0, "compute hook: without the hook nothing is a Feature; the TUNNEL dispatch is cut as before either way");
+}
+
 int main() {
 	TestLayout();
 	TestOff();
@@ -584,6 +618,7 @@ int main() {
 	TestHookCut();
 	TestHookOnce();
 	TestHookHl();
+	TestHookAcb();
 	if (g_failures != 0) {
 		std::fprintf(stderr, "NativeScanFeatureCutTests: %d of %d checks failed\n", g_failures, g_checks);
 		return 1;

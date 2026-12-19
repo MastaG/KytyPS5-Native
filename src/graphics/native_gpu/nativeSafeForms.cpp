@@ -901,9 +901,11 @@ private:
 				continue;
 			}
 			// (ours) Options::hook_cut: a draw or dispatch no hook acts on runs as written; one it acts on is cut (Single).
-			const bool hook_op = m_opt.hook_cut != nullptr && !Acb() && HookOp(k.op);
+			// On a compute ring only dispatches are asked, and one the hook leaves must still run as written (TUNNEL).
+			const bool hook_op = m_opt.hook_cut != nullptr && HookOp(k.op) && (!Acb() || IsDispatch(k.op));
 			if (k.plain || (PlanOpen() && !m_cond_active &&
-			                (hook_op ? !HookHere(f.va + 4ull * k.pos, k.op) : RunsAsWritten(k.op, w[k.pos], b, k.len - 1u, k.table)))) {
+			                (hook_op ? !HookHere(f.va + 4ull * k.pos, k.op) && (!Acb() || RunsAsWritten(k.op, w[k.pos], b, k.len - 1u, k.table))
+			                         : RunsAsWritten(k.op, w[k.pos], b, k.len - 1u, k.table)))) {
 				if (run == run_end) {
 					run = k.pos;
 				}
@@ -937,7 +939,8 @@ private:
 			case kSetShReg: return !AnyKept(false, b[0] & 0xffffu, n - 1u);
 			case kSetContextReg: return !Acb() && !AnyKept(true, b[0] & 0xffffu, n - 1u);
 			case kDispatchDirect:
-			case kDispatchIndirect: return (!Acb() && m_opt.hook_cut == nullptr) || (Acb() && (b[n - 1u] & kDispatchTunnel) == 0u);
+			case kDispatchIndirect:
+				return m_opt.hook_cut == nullptr && (!Acb() || (b[n - 1u] & kDispatchTunnel) == 0u); // (ours) hook_cut asks for each
 			case kDrawIndirect:
 			case kDrawIndexIndirect:
 			case kDrawIndex2:
@@ -1928,6 +1931,7 @@ private:
 			default: return false;
 		}
 	}
+	static bool IsDispatch(uint32_t op) { return op == kDispatchDirect || op == kDispatchIndirect; }
 	static constexpr uint64_t Addr40(uint32_t lo, uint32_t hi) {
 		return (static_cast<uint64_t>(lo) << 8u) | (static_cast<uint64_t>(hi & 0xffu) << 40u);
 	}
@@ -1940,7 +1944,7 @@ private:
 	}
 	// (ours) Whether a hook acts on the draw or dispatch at va: Options::hook_cut, asked once per packet.
 	bool HookHere(uint64_t va, uint32_t op) {
-		if (m_opt.hook_cut == nullptr || Acb() || !HookOp(op)) {
+		if (m_opt.hook_cut == nullptr || !HookOp(op) || (Acb() && !IsDispatch(op))) {
 			return false;
 		}
 		if (va == m_hook_va) {
