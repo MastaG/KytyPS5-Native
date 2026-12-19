@@ -1925,13 +1925,7 @@ public:
 		if (const uint32_t mask = acb ? 0u : NativeUpscaler::PassthroughHookMask();
 		    (mask & (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookDisplay | NativeUpscaler::kPtHookPacket)) != 0) {
 			// Frame generation's display note: the walk cuts the first draw into each display buffer per boundary.
-			auto DisplayBits = [](const SafeForms::HookQuery& q) -> uint32_t {
-				uint32_t disp = 0;
-				for (uint32_t i = 0; i < 8; i++) {
-					disp |= NativeUpscaler::PassthroughHookDisplay(q.cb[i]) ? 1u << i : 0u;
-				}
-				return disp;
-			};
+			auto DisplayBits = [](const SafeForms::HookQuery& q) -> uint32_t { return NativeUpscaler::PassthroughHookDisplayBits(q.cb); };
 			auto DisplayMask = [mask, DisplayBits](const SafeForms::HookQuery& q) -> uint32_t {
 				return (mask & NativeUpscaler::kPtHookDisplay) != 0 ? DisplayBits(q) << SafeForms::kHookDisplayShift : 0u;
 			};

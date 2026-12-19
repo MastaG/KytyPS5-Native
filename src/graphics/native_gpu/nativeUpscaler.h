@@ -327,6 +327,8 @@ enum : uint32_t { kPtShaderNone = 0u, kPtShaderCut = 1u, kPtShaderOnce = 2u, kPt
 uint32_t PassthroughHookShader(uint64_t addr);
 // A colour target in a registered display buffer.
 bool PassthroughHookDisplay(uint64_t base);
+// The same for the eight colour targets of a draw at once (bit i: cb[i]), reading the display table once.
+uint32_t PassthroughHookDisplayBits(const uint64_t* cb);
 // Whether FgNoteDisplayWrite recorded a frame for a display buffer on this thread since the last call (clears it).
 bool FgDisplayRecorded();
 // A dispatch packet a boundary waits for (host-captured FSR3, TakeBoundary / SkipFsr3Dispatch by packet).

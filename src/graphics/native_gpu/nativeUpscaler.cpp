@@ -7657,14 +7657,30 @@ uint32_t PassthroughHookMask() {
 	}
 	return m;
 }
+namespace {
+std::atomic<uint32_t> g_pt_shader_gen {1}; // PassthroughHookShader: bumped when its shared map is cleared
+} // namespace
 uint32_t PassthroughHookShader(uint64_t addr) {
 	if (addr == 0) {
 		return kPtShaderNone;
+	}
+	// A per-thread cache in front of the shared map (direct-mapped, 64 entries; invalid once the map is cleared).
+	struct Entry {
+		uint64_t addr = 0;
+		uint32_t cls  = 0;
+		uint32_t gen  = 0;
+	};
+	thread_local std::array<Entry, 64> cache {};
+	Entry&                             e   = cache[(addr >> 8u) & 63u];
+	const uint32_t                     gen = g_pt_shader_gen.load(std::memory_order_acquire);
+	if (e.addr == addr && e.gen == gen) {
+		return e.cls;
 	}
 	static std::mutex                             m;
 	static std::unordered_map<uint64_t, uint32_t> seen; // address -> kPtShader* (cleared at 4096)
 	std::lock_guard                               lock(m);
 	if (auto it = seen.find(addr); it != seen.end()) {
+		e = {addr, it->second, gen};
 		return it->second;
 	}
 	const uint64_t h = CodeHash64(addr);
@@ -7686,8 +7702,10 @@ uint32_t PassthroughHookShader(uint64_t addr) {
 	                                                                                  : kPtShaderNone;
 	if (seen.size() >= 4096) {
 		seen.clear();
+		g_pt_shader_gen.fetch_add(1, std::memory_order_acq_rel);
 	}
 	seen.emplace(addr, c);
+	e = {addr, c, g_pt_shader_gen.load(std::memory_order_acquire)};
 	// The first 32 shaders the passthrough cuts for, with the profile entry that named them (a cut too many costs a
 	// stream item at every draw of the shader: this says which entry to look at).
 	if (static unsigned told = 0; c != kPtShaderNone && told < 32) {
@@ -7721,6 +7739,26 @@ bool PassthroughHookDisplay(uint64_t base) {
 		}
 	}
 	return false;
+}
+uint32_t PassthroughHookDisplayBits(const uint64_t* cb) {
+	uint64_t lo[16], hi[16];
+	unsigned n = 0;
+	for (unsigned i = 0; i < g_disp_addr.size(); i++) {
+		if (const uint64_t a = g_disp_addr[i].load(std::memory_order_acquire); a != 0) {
+			lo[n]   = a;
+			hi[n++] = a + g_disp_size[i].load(std::memory_order_acquire);
+		}
+	}
+	uint32_t bits = 0;
+	for (uint32_t c = 0; c < 8 && n != 0; c++) {
+		for (unsigned k = 0; k < n && cb[c] != 0; k++) {
+			if (cb[c] >= lo[k] && cb[c] < hi[k]) {
+				bits |= 1u << c;
+				break;
+			}
+		}
+	}
+	return bits;
 }
 bool PassthroughHookPacket(uint64_t packet) {
 	// As TakeBoundary and SkipFsr3Dispatch find them: a snapshot's packet, the invocation's other FSR3 jobs, the TAA
@@ -8131,6 +8169,9 @@ uint32_t PassthroughHookShader(uint64_t) {
 }
 bool PassthroughHookDisplay(uint64_t) {
 	return false;
+}
+uint32_t PassthroughHookDisplayBits(const uint64_t*) {
+	return 0;
 }
 bool PassthroughHookPacket(uint64_t) {
 	return false;
