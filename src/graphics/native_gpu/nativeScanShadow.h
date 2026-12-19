@@ -115,6 +115,18 @@ public:
 			opt.keep_ctx  = &HookKeepContext();
 			opt.keep_sh   = &HookKeepSh();
 		}
+		// (superkeka's, from aab8ba46a PassthroughLocked; KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WROTE=1) Refuse::GpuWrote: a segment's
+		// packet on bytes the GPU work of an earlier graphics buffer wrote, when the GPU has not finished that buffer: the CPU
+		// read what the GPU will write over (GL2 write-back), so the plan must not run it as written. Each scan is numbered;
+		// its GPU writes are noted at the buffer's end (its last part); Finished(mark) drops what finished buffers wrote.
+		m_cur_track = !acb && GpuWroteOn();
+		if (m_cur_track) {
+			const uint64_t finished = m_finished.load(std::memory_order_acquire);
+			m_cur_mark              = ++m_mark;
+			m_written.DropFinished(finished);
+			m_pend_writes.clear();
+			opt.gpu_wrote = [this, finished](uint64_t lo, uint64_t hi) { return m_written.First(lo, hi, finished); };
+		}
 		s.stops += stop_va != 0 ? 1u : 0u;
 		m_scan_top  = va;
 		m_scan_stop = stop_va;
@@ -179,6 +191,25 @@ public:
 		*more = m_part_open;
 		return true;
 	}
+	// KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WROTE: the number of the graphics buffer scanned last (once; 0: none since), and the
+	// GPU having finished the buffer of a number (its writes are in memory: later CPU stores stay).
+	uint64_t TakeMark() { return m_mark_last.exchange(0, std::memory_order_acq_rel); }
+	void     Finished(uint64_t mark) {
+		uint64_t prev = m_finished.load(std::memory_order_relaxed);
+		while (mark > prev && !m_finished.compare_exchange_weak(prev, mark, std::memory_order_acq_rel)) {
+		}
+	}
+	static bool GpuWroteOn() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WROTE");
+			const bool  b = v != nullptr && std::strcmp(v, "1") == 0;
+			if (b) {
+				std::fprintf(stderr, "scan shadow: KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WROTE: segments on bytes unfinished GPU work wrote are refused\n");
+			}
+			return b;
+		}();
+		return on;
+	}
 	// Whether the buffer Scan or Next planned last goes on in another part.
 	bool PartOpen() {
 		std::lock_guard<std::mutex> lock(m_mutex);
@@ -199,6 +230,16 @@ private:
 		RingStats&             s    = m_win[ring];
 		const SafeForms::Plan& p    = m_res.plan;
 
+		if (m_cur_track && !acb) {
+			m_pend_writes.insert(m_pend_writes.end(), m_res.gpu_writes.begin(), m_res.gpu_writes.end());
+			if (!m_part_open) {
+				for (const SafeForms::GpuWrite& w: m_pend_writes) {
+					m_written.Note(w.lo, w.hi, m_cur_mark, m_total_buffers[ring], w.va);
+				}
+				m_pend_writes.clear();
+				m_mark_last.store(m_cur_mark, std::memory_order_release);
+			}
+		}
 		s.buffers++;
 		s.agr += agr ? 1u : 0u;
 		s.dwords += m_res.dwords;
@@ -884,6 +925,15 @@ private:
 
 	std::mutex                                                m_mutex;
 	SafeForms::BufferResult                                   m_res; // storage reused buffer to buffer
+	// KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WROTE (GpuWroteOn): the bytes graphics buffers' GPU work wrote, by scan number; bounded
+	// by the buffers the GPU has not finished (DropFinished at each scan).
+	SafeForms::GpuWrittenBytes                                m_written;
+	std::vector<SafeForms::GpuWrite>                          m_pend_writes; // the open buffer's parts so far
+	uint64_t                                                  m_mark     = 0;
+	uint64_t                                                  m_cur_mark = 0;
+	bool                                                      m_cur_track = false;
+	std::atomic<uint64_t>                                     m_mark_last {0};
+	std::atomic<uint64_t>                                     m_finished {0};
 	// (ours) Streamed parts (Scan's `part`, Next): the open scan and what its walk calls through.
 	SafeForms::BufferScan                                     m_parts;
 	bool                                                      m_part_open = false;

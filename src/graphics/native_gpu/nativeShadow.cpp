@@ -2244,6 +2244,8 @@ public:
 		    [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); });
 	}
 	bool ScanShadowPartOpen() { return m_scan_shadow.PartOpen(); }
+	uint64_t ScanShadowTakeMark() { return m_scan_shadow.TakeMark(); }
+	void     ScanShadowFinished(uint64_t mark) { m_scan_shadow.Finished(mark); }
 	void ScanShadowPartAbandon() { m_scan_shadow.PartAbandon(); }
 	// KYTY_NATIVE_GPU_PASSTHROUGH_PARTS=1 (G69, superkeka's streamed DCBs; default off): a graphics buffer the passthrough
 	// takes goes to the CP in parts while the scan reads on: whenever the CP has run out of the stream, the part planned so
@@ -10589,6 +10591,7 @@ private:
 		int                   joins    = 1;     // the queues it is in: Finish runs it once the last one reaches it
 		uint64_t              trace    = 0;     // SubmitTrace's id
 		uint64_t              tslog    = 0;     // KYTY_NATIVE_GPU_TS_LOG's buffer id (diagnostic)
+		uint64_t              scan_mark = 0;    // KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WROTE: its scan's number (ScanShadow::TakeMark)
 	};
 	// KYTY_NATIVE_GPU_CHUNK_DW=N: graphics buffers longer than N dwords go to the GPU in chunks of about N
 	// (TranslateChunks) instead of at the title's segments.
@@ -11087,8 +11090,11 @@ private:
 		// The size that matters is the inlined one: a title's DCB is often a few dwords of INDIRECT_BUFFER
 		// calls (GT7: 25 dwords standing for ~100K).
 		bool chunk_submitted = false; // TranslateChunks gave Submit the buffer (KYTY_NATIVE_GPU_AUDIT counted it there)
+		// The scan's number goes on the Done before the buffer's pieces can finish (they are pumped after Translate).
+		Done* const scan_done = done.get();
 		if (job.buffer != nullptr && m_native && (job.queue == 0 || job.queue == kGuestAgrQueue) && (m_chunk_dw != 0 || m_chunk_guest) &&
 		    TranslateChunks(job, done, queue, &chunk_submitted)) {
+			scan_done->scan_mark = Shadow::Instance().ScanShadowTakeMark();
 			return;
 		}
 		const bool translatable = job.buffer != nullptr && m_native;
@@ -12633,6 +12639,10 @@ private:
 			return;
 		}
 		NativeTimestampLog::BufferDone(done.tslog); // KYTY_NATIVE_GPU_TS_LOG (diagnostic): the GPU has passed its end
+		// (superkeka's) The buffer's last tracker release wrote GL2 back: its GPU writes are in memory.
+		if (done.scan_mark != 0) {
+			Shadow::Instance().ScanShadowFinished(done.scan_mark);
+		}
 		SubmitTrace::Instance().Done(done.trace);
 		const double start = NowSecShadow();
 		if (done.whole) {
