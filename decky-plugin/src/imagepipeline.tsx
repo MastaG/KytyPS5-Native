@@ -65,7 +65,9 @@ export function ImagePipelineSection(props: {
     // Output's 4K is a 2160 line (the option value ""): over a title default's output it must be written (G41)
     const isOut = row.menu_key === "KYTY_UPSCALE_OUTPUT";
     const raw = info.values[row.menu_key];
-    const value = raw === undefined ? "default" : isOut && raw === "2160" ? "" : raw;
+    // Image source without a line: the plan's (PSSR where a Kyty upscaler implies it, a title with a route and no profile)
+    const implied = raw === undefined && row.menu_key === "KYTY_IMAGE_SOURCE" && pr?.selected === "pssr" ? "pssr" : undefined;
+    const value = implied ?? (raw === undefined ? "default" : isOut && raw === "2160" ? "" : raw);
     const selected = row.options.find((o) => o.value === value);
     // An option whose value is "" is the default (no line), except Output's 4K; else "Default" leaves the line out.
     const mapped = row.options.map((o) => {

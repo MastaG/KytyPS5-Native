@@ -1524,7 +1524,9 @@ void V2StepImage(IP::RowKey k, int step) {
 		default: {
 			std::scoped_lock lock(g_next_mutex);
 			switch (k) {
-				case IP::RowKey::Source: toggle(g_next.source, "pssr", "standard", im.want.source == IP::Source::Pssr); break;
+				case IP::RowKey::Source: // (the plan's: PSSR also where a Kyty upscaler implies it, ImagePipeline::Resolve)
+					toggle(g_next.source, "pssr", "standard", im.plan.Row(IP::RowKey::Source).selected == 1);
+					break;
 				case IP::RowKey::Output: {
 					const int at  = IP::OptionIndex(k, g_next.output);
 					g_next.output = IP::OptionValue(k, cyc(at, IP::OptionCount(k)));
@@ -2554,7 +2556,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		}
 		push(std::move(r));
 	}
-	if (shown(RowKey::Source)) push(cat_row(RowKey::Source, im.want.source == IP::Source::Pssr ? 1 : 0));
+	if (shown(RowKey::Source)) push(cat_row(RowKey::Source, im.plan.Row(RowKey::Source).selected)); // (the plan's: implied PSSR too)
 	{
 		V2Row r  = cat_row(RowKey::Sharpen, im.now.sharpen < 0 ? 0 : 1 + std::min(im.now.sharpen, 10));
 		r.repeat = true;
