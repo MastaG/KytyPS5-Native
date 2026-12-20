@@ -17,13 +17,17 @@
 // camera turns around a figure, the strip beside it got the wrong surface's motion and one warp landed on the figure,
 // a dark copy of its edge in the generated frame; user report 2026-12-20.)
 //   1 clear: the scratch planes 8..11 (uint) to 0.
-//   2 splat: each pixel q of B goes to round(q + (1 - t) m) (plane 8) and to round(q + m), its place in A (plane 9),
-//     with atomicMax of its nearness (the depth as a monotonic uint, larger = nearer): the nearer surface wins.
+//   2 splat: each pixel q of B goes to the 2x2 pixels around q + (1 - t) m (plane 8; a 2x2 footprint, so a surface
+//     that turns or stretches leaves fewer cracks) and to round(q + m), its place in A (plane 9), with atomicMax of its
+//     nearness (the depth as a monotonic uint, larger = nearer): the nearer surface wins.
 //   3 resolve: the winner at t writes its motion (plane 10, half2) and its class (plane 11): 2 when a nearer surface
 //     wins its place in A (hidden in A: only frame B shows it), else 1 (both).
-//   4 flow: pixels no surface of B reached are hidden in B (or outside it). A one-pixel crack (most of the 3x3 reached)
-//     takes the farthest reached neighbour's motion and class; a wider hole takes the motion of the farthest surface found
-//     on 8 rays out to 128 pixels (the background behind the moving figure) and class 3 (only frame A shows it). Then
+//   4 flow: a pixel no surface of B reached is a hole. Its border is the first reached pixel on each of 8 rays (out to
+//     128 pixels). If the border holds both a near and a far surface (nearness ratio above 1.25: a figure against the
+//     background), the hole is background hidden in B: the farthest border surface's motion, class 3 (only frame A
+//     shows it). Otherwise it is a crack inside one surface (a head turning spreads its pixels apart): the closest
+//     border pixel's motion and class. (A crack wider than one pixel was taken for a hole before, and the fill then
+//     copied the background from A into the hair: light streaks.) Then
 //     F0, F1 as above, and the class into plane 9 (0 none found, 1 both, 2 B only, 3 A only).
 //   5 weights: the 3x3 share of A-only and B-only pixels around each pixel (half2 in plane 8), so a lone classed pixel
 //     falls below one half and the boundary makoFill.comp draws from the bilinear weights is smooth, not 4-px blocks.
@@ -103,24 +107,31 @@ void main() {
 	}
 	const vec2  m   = Motion(p);
 	const uint  key = Key(Depth(p));
-	const ivec2 pt  = ivec2(floor(vec2(p) + (1.0 - pc.t) * m + 0.5));
 	const ivec2 pa  = ivec2(floor(vec2(p) + m + 0.5));
+	const vec2  pos = vec2(p) + (1.0 - pc.t) * m;
+	const ivec2 p00 = ivec2(floor(pos));
 	if (pc.pass == 2u) {
-		if (Inside(pt)) atomicMax(f[KT + uint(pt.y) * uint(pc.size.x) + uint(pt.x)], key);
+		for (int k = 0; k < 4; k++) {
+			const ivec2 q = p00 + ivec2(k & 1, k >> 1);
+			if (Inside(q)) atomicMax(f[KT + uint(q.y) * uint(pc.size.x) + uint(q.x)], key);
+		}
 		if (Inside(pa)) atomicMax(f[KA + uint(pa.y) * uint(pc.size.x) + uint(pa.x)], key);
 		return;
 	}
 	if (pc.pass == 3u) {
-		if (!Inside(pt)) return;
-		const uint j = uint(pt.y) * uint(pc.size.x) + uint(pt.x);
-		if (f[KT + j] != key) return;
 		uint cls = 1u;
 		if (Inside(pa)) {
 			const float na = Near(f[KA + uint(pa.y) * uint(pc.size.x) + uint(pa.x)]);
 			if (na > Near(key) * 1.02 + 1e-6) cls = 2u; // a nearer surface covers this one's place in A
 		}
-		f[MT + j] = packHalf2x16(m);
-		f[CL + j] = cls;
+		for (int k = 0; k < 4; k++) {
+			const ivec2 q = p00 + ivec2(k & 1, k >> 1);
+			if (!Inside(q)) continue;
+			const uint j = uint(q.y) * uint(pc.size.x) + uint(q.x);
+			if (f[KT + j] != key) continue;
+			f[MT + j] = packHalf2x16(m);
+			f[CL + j] = cls;
+		}
 		return;
 	}
 	if (pc.pass == 5u) {
@@ -143,44 +154,37 @@ void main() {
 		mt  = unpackHalf2x16(f[MT + i]);
 		cls = f[CL + i];
 	} else {
-		int   reached = 0;
-		float far_n   = 3.0e38;
-		uint  far_j   = 0xffffffffu;
-		for (int dy = -1; dy <= 1; dy++) {
-			for (int dx = -1; dx <= 1; dx++) {
-				const ivec2 q = p + ivec2(dx, dy);
-				if ((dx == 0 && dy == 0) || !Inside(q)) continue;
+		const ivec2 dir[8] = ivec2[8](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1), ivec2(1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1, -1));
+		const int   steps[14] = int[14](1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128);
+		float far_n = 3.0e38, near_n = 0.0;
+		uint  far_j = 0xffffffffu, close_j = 0xffffffffu;
+		int   close_s = 1000;
+		for (int r = 0; r < 8; r++) {
+			for (int n = 0; n < 14; n++) {
+				const ivec2 q = p + dir[r] * steps[n];
+				if (!Inside(q)) break;
 				const uint j = uint(q.y) * uint(pc.size.x) + uint(q.x);
 				const uint k = f[KT + j];
 				if (k == 0u) continue;
-				reached++;
-				if (Near(k) < far_n) {
-					far_n = Near(k);
+				const float nk = Near(k); // the first reached pixel on this ray: part of the hole's border
+				if (nk < far_n) {
+					far_n = nk;
 					far_j = j;
 				}
+				near_n = max(near_n, nk);
+				if (steps[n] < close_s) {
+					close_s = steps[n];
+					close_j = j;
+				}
+				break;
 			}
 		}
-		if (reached >= 5 && far_j != 0xffffffffu) {
+		if (far_j != 0xffffffffu && near_n > far_n * 1.25 + 1e-6) {
 			mt  = unpackHalf2x16(f[MT + far_j]);
-			cls = f[CL + far_j];
-		} else {
-			const ivec2 dir[8] = ivec2[8](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1), ivec2(1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1, -1));
-			far_n = 3.0e38;
-			far_j = 0xffffffffu;
-			for (int r = 0; r < 8; r++) {
-				for (int s = 2; s <= 128; s *= 2) {
-					const ivec2 q = p + dir[r] * s;
-					if (!Inside(q)) break;
-					const uint j = uint(q.y) * uint(pc.size.x) + uint(q.x);
-					const uint k = f[KT + j];
-					if (k != 0u && Near(k) < far_n) {
-						far_n = Near(k);
-						far_j = j;
-					}
-				}
-			}
-			if (far_j != 0xffffffffu) mt = unpackHalf2x16(f[MT + far_j]);
 			cls = 3u;
+		} else if (close_j != 0xffffffffu) {
+			mt  = unpackHalf2x16(f[MT + close_j]);
+			cls = f[CL + close_j];
 		}
 	}
 	f[KA + i] = cls; // the final class goes to plane 9 (pass 4 reads planes 8, 10 and 11 only)
