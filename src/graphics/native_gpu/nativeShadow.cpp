@@ -1802,7 +1802,10 @@ public:
 	static int PassthroughMode() {
 		static const int mode = [] {
 			const char* v = std::getenv("KYTY_NATIVE_GPU_PASSTHROUGH");
-			if (v == nullptr || v[0] == '\0' || std::strcmp(v, "0") == 0) {
+			if (v == nullptr || v[0] == '\0') {
+				return NativePathAll() ? 2 : 0; // KYTY_NATIVE_PATH=1 turns the passthrough itself on, not only its parts
+			}
+			if (std::strcmp(v, "0") == 0) {
 				return 0;
 			}
 			return std::strcmp(v, "session") == 0 ? 1 : 2;
@@ -1811,7 +1814,7 @@ public:
 	}
 	// KYTY_NATIVE_GPU_PASSTHROUGH_ACB (G69 stage 3; off by default): compute buffers as written on their KFD queues.
 	static bool AcbPassthroughWanted() {
-		static const bool on = EnvOn("KYTY_NATIVE_GPU_PASSTHROUGH_ACB");
+		static const bool on = NativePathPart("KYTY_NATIVE_GPU_PASSTHROUGH_ACB");
 		return on;
 	}
 	// An ACB to its KFD queue as the title wrote it (superkeka's AcbPassthroughLocked, KytyPS5-Native aab8ba46a): the
@@ -2636,7 +2639,7 @@ public:
 	static int PassthroughPartsLevel() {
 		static const int level = [] {
 			const char* v = std::getenv("KYTY_NATIVE_GPU_PASSTHROUGH_PARTS");
-			return v == nullptr ? 0 : std::atoi(v);
+			return v == nullptr || v[0] == '\0' ? (NativePathAll() ? 1 : 0) : std::atoi(v);
 		}();
 		return level;
 	}
