@@ -547,7 +547,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "mako_fg",
           },
           {
-            ...f("KYTY_MAKO_FG_HUD_MASK", "MAKO FG HUD mask", "On", "With MAKO FG runtime Kyty: finds the HUD by comparing each frame with the title's HUD-less frame, and keeps it in place in the generated frames instead of moving it with the scene (fixed HUD text no longer looks doubled). Needs a title profile with a HUD-less frame. No measurable fps cost, about 0.4 ms GPU per frame (n=3, one title)", [
+            ...f("KYTY_MAKO_FG_HUD_MASK", "MAKO FG HUD mask", "On", "With MAKO FG runtime Kyty: interpolates the title's HUD-less frames and puts the newest real frame's HUD back on top, so the HUD neither looks doubled nor leaves pieces in the moving scene (off: the HUD moves with the scene). Needs a title profile with a HUD-less frame. Not measured yet", [
               ["0", "Off"],
             ]),
             needs: "mako_fg",

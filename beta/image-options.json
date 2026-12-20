@@ -423,7 +423,7 @@
       "label": "MAKO FG HUD mask",
       "group": "advanced",
       "menu_key": "KYTY_MAKO_FG_HUD_MASK",
-      "description": "With Kyty's runtime: keeps the HUD in place in generated frames, found by comparing each frame with the game's HUD-less frame (fixed HUD text no longer looks doubled). Needs a profile with a HUD-less frame. No measurable fps cost, +0.4 ms to ready (n=3, one title).",
+      "description": "With Kyty's runtime: MAKO FG interpolates the game's HUD-less frames and puts the newest real frame's HUD back on top, so the HUD neither looks doubled nor leaves pieces in the moving scene. Needs a profile with a HUD-less frame. Not measured yet.",
       "options": [
         {
           "key": "on",
