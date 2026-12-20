@@ -179,6 +179,9 @@ body = once(body, """	auto* cmd = buf->AllocateDW(AGC_WAIT_UNTIL_SAFE_PACKET_SIZ
 	return cmd;
 }""", "WaitUntilSafe pad body")
 
+# (ours, as huntyh's fix in libs/agc.cpp, MastaG PR 67) no base added to a PGM that already holds the code's address.
+body = once(body, '\t\tconst auto addr          = base + shader_offset;\n',
+            '\t\t// (ours, as huntyh\'s fix in libs/agc.cpp, MastaG PR 67) PGM_LO/HI that already hold this code\'s address get no\n\t\t// base added again: GT7\'s car wash creates such shaders, and the sum put them at twice their address, where\n\t\t// nothing is mapped. Other non-zero offsets are logged (64 lines with the case above).\n\t\tstatic std::atomic<uint32_t> offset_logs {0};\n\t\tif (shader_offset == base) {\n\t\t\tif (offset_logs.fetch_add(1, std::memory_order_relaxed) < 64) {\n\t\t\t\tstd::fprintf(stderr, "agc words: CreateShader: header already relocated to 0x%llx (type %u); address kept\\n",\n\t\t\t\t             static_cast<unsigned long long>(base), static_cast<unsigned>(type));\n\t\t\t}\n\t\t\treturn OK;\n\t\t}\n\t\tif (shader_offset != 0 && offset_logs.fetch_add(1, std::memory_order_relaxed) < 64) {\n\t\t\tstd::fprintf(stderr, "agc words: CreateShader: PGM offset 0x%llx on code 0x%llx (type %u)\\n",\n\t\t\t             static_cast<unsigned long long>(shader_offset), static_cast<unsigned long long>(base),\n\t\t\t             static_cast<unsigned>(type));\n\t\t}\n\t\tconst auto addr          = base + shader_offset;\n', "doubled shader base")
 body = once(body, "static void workload_streams_init() {", "void workload_streams_init() {", "workload init")
 
 pad_helper = """

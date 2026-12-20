@@ -618,6 +618,22 @@ static int patch_program_address_register(ShaderRegister* regs, uint32_t num_reg
 
 		const auto shader_offset = (static_cast<uint64_t>(regs[lo_index].value) << 8u) |
 		                           ((static_cast<uint64_t>(regs[hi_index].value) & 0xffu) << 40u);
+		// (ours, as huntyh's fix in libs/agc.cpp, MastaG PR 67) PGM_LO/HI that already hold this code's address get no
+		// base added again: GT7's car wash creates such shaders, and the sum put them at twice their address, where
+		// nothing is mapped. Other non-zero offsets are logged (64 lines with the case above).
+		static std::atomic<uint32_t> offset_logs {0};
+		if (shader_offset == base) {
+			if (offset_logs.fetch_add(1, std::memory_order_relaxed) < 64) {
+				std::fprintf(stderr, "agc words: CreateShader: header already relocated to 0x%llx (type %u); address kept\n",
+				             static_cast<unsigned long long>(base), static_cast<unsigned>(type));
+			}
+			return OK;
+		}
+		if (shader_offset != 0 && offset_logs.fetch_add(1, std::memory_order_relaxed) < 64) {
+			std::fprintf(stderr, "agc words: CreateShader: PGM offset 0x%llx on code 0x%llx (type %u)\n",
+			             static_cast<unsigned long long>(shader_offset), static_cast<unsigned long long>(base),
+			             static_cast<unsigned>(type));
+		}
 		const auto addr          = base + shader_offset;
 
 		regs[lo_index].value = static_cast<uint32_t>((addr >> 8u) & 0xffffffffu);
