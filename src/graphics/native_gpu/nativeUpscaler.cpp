@@ -26,6 +26,7 @@
 #include "loader/pssrUnlock.h"
 
 #include <dirent.h>
+#include <limits>
 #include <fcntl.h>
 #include <linux/hw_breakpoint.h>
 #include <linux/perf_event.h>
@@ -6982,7 +6983,7 @@ const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs:
 			        PssrDescribe(r.exposure).c_str());
 		}
 	}
-	s->pssr_flags = PssrBridge::HlxFlags(r, false, tonemap);
+	s->pssr_flags = PssrBridge::HlxFlags(r, false, tonemap) | (PssrBridge::InfiniteFar(e) ? Temporal::kInfinite : 0u);
 	s->pssr_pack  = PssrBridge::PackMode(PssrCbSilWanted(), tonemap);
 	if (tonemap) s->pssr_exposure = PssrBridge::Tex(r.exposure);
 	static std::atomic<int> told_pack {-1}; // (the mode in the log: at the first packet and when it changes)
@@ -7012,6 +7013,11 @@ const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs:
 	// reversed order of the inverted-depth flag.
 	SetField<float>(*s, 0x71c, Prof().taa_far);
 	SetField<float>(*s, 0x720, Prof().taa_near);
+	if (PssrBridge::InfiniteFar(e) && (r.flags & Libs::Graphics::Pssr::kReverseDepth) != 0) {
+		// (FidelityFX's inverted infinite depth: camera near FLT_MAX, far the near plane; the title's own units)
+		SetField<float>(*s, 0x71c, std::numeric_limits<float>::max());
+		SetField<float>(*s, 0x720, e.depth_range[0]);
+	}
 	if ((e.present & Libs::Graphics::Pssr::kHasDepthRange) != 0 && (r.flags & Libs::Graphics::Pssr::kReverseDepth) != 0 &&
 	    Libs::Graphics::Pssr::Finite2(e.depth_range)) {
 		s->pssr_range[0] = e.depth_range[0]; // (frame generation only; the upscaler keeps the profile's planes)

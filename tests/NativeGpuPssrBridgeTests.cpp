@@ -473,7 +473,9 @@ void TestBaseViews() {
 	Check(!MatchProjection(p.r, p.e, proj, &camera), "jitter sign mismatch");
 	proj[8] *= -1;
 	const auto base = [&] { return Assess(true, p.r, &p.e, false, false, true, {}, true); };
-	Check(!base().LinearReady(), "the RGBA16F render-target output is refused without a session");
+	// (2026-12-20: the spatial write stores through the output's descriptor: any uncompressed colour output takes it on
+	// the base path; before, a refused output stayed unwritten, a black scene)
+	Check(base().LinearReady(), "the RGBA16F render-target output takes the spatial write");
 	static const U::Session session {0, U::Find("PPSA38500", "01.002.001"), 1920, 1080, 12800 * U::kMiB, nullptr};
 	U::g_active.store(&session);
 	Check(base().TemporalReady() && HlxContract(p.r, p.e, base()), "the title's mfsr2 views with a session");
@@ -498,11 +500,13 @@ void TestBaseViews() {
 	p.r.output[6] |= 1u << 21u;
 	Check(!base().LinearReady(), "compressed output");
 	p.r.output[6]   = 0;
+	// (the title's mfsr2 views, BaseMfsr2: what the route's HLX input takes; the spatial write needs none of them since
+	// 2026-12-20, it stores through the output's own descriptor)
 	p.e.dispatch_id = 0;
-	Check(!base().LinearReady(), "no dispatch serial");
+	Check(!BaseMfsr2(p.r, p.e) && base().LinearReady(), "no dispatch serial: not the title's views, the spatial write still");
 	p.e.dispatch_id = 3;
 	p.r.exposure[0] = p.r.motion[0];
-	Check(!base().LinearReady(), "exposure aliases motion");
+	Check(!BaseMfsr2(p.r, p.e), "exposure aliases motion");
 	U::g_active.store(nullptr);
 	// The reversible exposure curve (David's e7bc2feec/c4afec49e; KYTY_PSSR_TONEMAP_BRIDGE uses it, TestPerceptualBridge)
 	for (float c: {0.0f, 0.01f, 0.5f, 1.0f, 8.0f, 100.0f}) {
