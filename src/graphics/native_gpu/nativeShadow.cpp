@@ -2180,6 +2180,7 @@ public:
 	std::atomic<uint64_t>  m_after_checks {0};  // met waits the GPU was not past on a wake
 	std::atomic<uint64_t>  m_after_flushes {0}; // and GL2 flushes asked for
 	const char* m_pt_take_why = "";
+	uint32_t    m_pt_state_logged = 0; // PassthroughTake's state refusals logged (4 at most)
 	bool        m_pt_dma_unsynced = false; // the layout PassthroughTake took last (BufferResult::dma_unsynced)
 	bool PassthroughTake(std::span<const uint32_t> guest, const uint32_t* stop, std::vector<uint32_t>* stream,
 	                     std::vector<SourcePiece>* sources, bool later = false) {
@@ -2189,6 +2190,20 @@ public:
 			return false;
 		}
 		m_pt_pending = false;
+		// superkeka's PassthroughStateWhyLocked, which the port had for compute buffers only: the CP fetches every segment
+		// and what it reads through the title's VM, so all of it has to be there (the translator's per-job references,
+		// MakeResident, do not see a segment's packets), and a GDS shader in a segment needs the partition. Whole until then.
+		if (const char* why = m_gem == nullptr || !m_gem->MapComplete() ? "guest memory is not all resident (MapComplete)"
+		                      : !m_submitter->HasGds()                   ? "no GDS partition"
+		                                                                 : nullptr;
+		    why != nullptr) {
+			m_pt_take_why = why;
+			if (m_pt_state_logged < 4) {
+				m_pt_state_logged++;
+				std::fprintf(stderr, "native shadow: passthrough: a graphics buffer goes whole: %s\n", why);
+			}
+			return false;
+		}
 		m_pt_take_why = "a hook acts on draws no cut stands for";
 		// (ours) A hook acts on draws no cut stands for (a TAA's depth target): the buffer goes whole.
 		if ((NativeUpscaler::PassthroughHookMask() & NativeUpscaler::kPtHookNoCut) != 0) {
