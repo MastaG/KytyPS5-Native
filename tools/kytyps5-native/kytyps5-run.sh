@@ -608,7 +608,7 @@ def executable():  # the game's eboot.bin (read once, only when needed)
     if not _exe:
         data = b''
         try:
-            if game.endswith('.zar'):
+            if game.endswith(('.zar', '.pkg', '.fpkg')):
                 data = subprocess.run([E['EMU'], '--zar-cat', game, 'eboot.bin'], capture_output=True, timeout=120).stdout
             else:
                 with open(os.path.join(game, 'eboot.bin'), 'rb') as f: data = f.read()

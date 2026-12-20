@@ -62,7 +62,7 @@ rename it, run `--add-shortcuts` (and `--install-desktop`) again.
 | **A GPU clock governor** | recommended | [cyan-skillfish-governor](https://github.com/filippor/cyan-skillfish-governor) (`cyan-skillfish-governor-smu` in the BC-250 repository; on SteamOS through [bc250-steamos](https://github.com/keyboardspecialist/bc250-steamos)). Without one the GPU stays near 1500 MHz. |
 | **`python3`, `xprop`, systemd** | yes | The game runner and `--add-shortcuts` are scripts. `xprop` (`xorg-xprop`, `x11-utils`) is needed for games started from Steam. Pillow (`python-pillow`) converts a game's `.dds` pictures for Steam. SteamOS, CachyOS and Bazzite have them. |
 | **FUSE** | for the AppImage | SteamOS, CachyOS and Bazzite have it. Without it: `./KytyPS5-Native-x86_64.AppImage --appimage-extract` and run `squashfs-root/AppRun` instead. |
-| **Your games** | yes | Decrypted dumps: a folder with `eboot.bin` and `sce_sys/param.json`, or a ZArchive (`.zar`) of one. No firmware or keys are needed. |
+| **Your games** | yes | Decrypted dumps: a folder with `eboot.bin` and `sce_sys/param.json`, a ZArchive (`.zar`), or a plaintext debug/fake PS5 package (`.pkg`/`.fpkg`). No firmware or keys are needed. |
 
 Also good to know:
 
@@ -122,6 +122,10 @@ Leave out `amdgpu.bc250_cc_write_mode=3` on a kernel without the BC-250 patch, o
   mouse cursor is hidden (`KYTYPS5_HIDE_CURSOR=0` in the env file keeps it).
 - **`.zar` games read faster as KYL4** (LZ4 blocks instead of zstd, about 12% bigger, thanks to Cralant):
   `--kyl4conv <in.zar> <out.zar>` converts one; Kyty reads both kinds.
+- **`.pkg` / `.fpkg` games** are read directly, without extracting. Only plaintext debug/fake packages are
+  supported (`\x7FFIH` signed byte `0x00` and the `PPRPLAIN-NOAUTH!` outer PFS seed); retail or encrypted
+  packages need console keys. The reader needs Rust's `cargo` at build time (`-DKYTY_ENABLE_PKG=OFF`
+  disables it; if cargo is missing, CMake disables the reader automatically).
 
 Everything the AppImage can do: `--help`.
 
@@ -219,7 +223,7 @@ setting, cheat list and upscaler this fork uses is already inside the package.
 
 The only things you provide:
 
-- **Your games** (PS5 games you own, as extracted folders or `.zar` archives).
+- **Your games** (PS5 games you own, as extracted folders, `.zar` archives, or plaintext debug/fake `.pkg`/`.fpkg` packages).
 - **Optionally, your Lossless Scaling** (from Steam), only if you want Lossless Scaling frame generation. Everything
   else, including HLX FSR 4 upscaling and native FSR 3.1.4 frame generation, works without it.
 
@@ -348,6 +352,9 @@ In the launcher: **Settings → Game folders → Add**, and pick the folder that
 
 - **Extracted games:** a folder with `eboot.bin` and `sce_sys/param.json`.
 - **`.zar` archives:** played directly, without extracting.
+- **`.pkg` / `.fpkg` debug packages:** played directly, without extracting. Only plaintext/no-auth debug
+  packages (`\x7FFIH` signed byte `0x00`, `PPRPLAIN-NOAUTH!` outer PFS seed) are supported; retail or encrypted
+  packages are not. Building `.pkg` support needs `cargo` (`-DKYTY_ENABLE_PKG=OFF` disables it).
 - **Updates and DLC:** keep them merged into the game (the usual patched dumps). For Ghost of Yōtei, the
   Complete Edition's add-on licences are registered automatically.
 
@@ -674,6 +681,10 @@ cmake --build _Build/linux-no-qt --target kyty_emulator --parallel
 ```
 
 The helper `kyty-lodhw` is built with the emulator.
+
+The `.pkg`/`.fpkg` archive reader is enabled by default and builds its `kyty_kraken` helper from
+`3rdparty/kyty_kraken/wrapper` with Rust's `cargo`. Without `cargo`, CMake disables the reader and the build
+continues without `.pkg`/`.fpkg` support; pass `-DKYTY_ENABLE_PKG=OFF` to disable it explicitly.
 
 ## Native backend
 
