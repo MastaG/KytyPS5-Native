@@ -501,12 +501,19 @@ public:
 				auto&          s     = DeferredVa();
 				const uint64_t point = s.point;
 				const bool     defer = s.defer_all;
+				const bool     stale = s.stale;
 				s.depth              = 0;
 				s.point              = 0;
 				s.gem                = nullptr;
+				s.stale              = false;
 				m_owner              = false;
 				if (point != 0) {
 					m_gem->SettleVa(point, defer, false); // (after the backing lock: the batch's calls released it)
+					// KYTY_GEM_PENDING_INDEX: the scope's binds go to the mapping index now that their updates landed.
+					if (stale) {
+						m_gem->MarkVaStale();
+					}
+					m_gem->PublishPendingMappings(point);
 				}
 			} else if (m_nested) {
 				DeferredVa().depth--;
@@ -911,7 +918,7 @@ public:
 		size_t touch_count = 0;
 		GemLockSite gem_lock_site(__func__);
 		std::unique_lock<TimedMutex> lock(m_lock);
-		m_mapping_index.Erase(GpuMappingIndex::Kind::Direct, vaddr, vaddr + size);
+		EraseMappingIndexUnlocked(GpuMappingIndex::Kind::Direct, vaddr, vaddr + size);
 		// KYTY_AMM_WINMAP: pieces inside a window with its CPU side are queued window ops (no pretouch: the kernel writes
 		// their page tables at the batch).
 		const bool win = Win() != nullptr && Win()->CpuTouches(vaddr, size);
@@ -947,7 +954,7 @@ public:
 		if (ok) {
 			EraseViewsUnlocked(vaddr, size);
 			SetViewUnlocked(vaddr, View {size, offset, false});
-			m_mapping_index.Replace(GpuMappingIndex::Kind::Direct, {vaddr, vaddr + size, false});
+			ReplaceMappingIndexUnlocked(GpuMappingIndex::Kind::Direct, {vaddr, vaddr + size, false, 0, offset});
 		}
 		if (win && !WinBatchHere()) {
 			WinCpuLock cpu(*this);
@@ -1664,6 +1671,7 @@ private:
 				bytes += w.gpu_ops[k].size;
 			}
 			m_va_point                                     = point;
+			m_va_point_pub.store(point, std::memory_order_release);
 			m_va_recent[m_va_point % m_va_recent.size()] = {m_va_point, AMDGPU_VA_OP_REPLACE, 1u, bytes};
 		}
 		if (r != 0) {
@@ -1799,7 +1807,8 @@ public:
 		}
 		GemLockSite gem_lock_site(__func__);
 		std::unique_lock<TimedMutex> lock(m_lock);
-		m_mapping_index.Erase(GpuMappingIndex::Kind::Direct, vaddr, vaddr + size);
+		EraseMappingIndexUnlocked(GpuMappingIndex::Kind::Direct, vaddr, vaddr + size);
+		const uint64_t changes0 = VaChanges(); // KYTY_GEM_PENDING_INDEX (PendingFinishUnlocked)
         const bool strict=StrictPrtFence(vaddr,size);
         VaSync va_sync(*this, !InPrtApertureUnlocked(vaddr,size));
         const auto presplit_start=m_va_point;
@@ -1849,14 +1858,24 @@ public:
         if (VmUnlockedWaitWanted() && m_va_syncobj && va_sync.on && m_va_point!=va_sync.start) {
             const uint64_t point=m_va_point;
             va_sync.on=false; // destructor does not read shared state after unlock
-            if(ok) m_mapping_index.Replace(GpuMappingIndex::Kind::Direct,{vaddr,vaddr+size,true,point});
+            if(ok) ReplaceMappingIndexUnlocked(GpuMappingIndex::Kind::Direct,{vaddr,vaddr+size,true,point,offset});
             lock.unlock();
             WaitVaPointUnlocked(point,vaddr,size);
             return ok;
         }
+		// KYTY_GEM_PENDING_INDEX: published once the update landed, the wait without m_lock (or at the scope's end).
+		if (PendingIndexOn()) {
+			std::vector<GpuMappingIndex::Range> ranges;
+			if (ok) {
+				ranges.push_back({vaddr, vaddr + size, true, 0, offset});
+			}
+			if (PendingFinishUnlocked(va_sync, lock, GpuMappingIndex::Kind::Direct, ranges, changes0)) {
+				return ok;
+			}
+		}
         va_sync.Finish();
         if (ok) {
-            m_mapping_index.Replace(GpuMappingIndex::Kind::Direct, {vaddr, vaddr + size, true, VmCompletionWanted() && m_va_syncobj ? m_va_point : 0});
+            ReplaceMappingIndexUnlocked(GpuMappingIndex::Kind::Direct, {vaddr, vaddr + size, true, VmCompletionWanted() && m_va_syncobj ? m_va_point : 0, offset});
 		}
 		return ok;
 	}
@@ -2212,7 +2231,40 @@ public:
 		uint64_t bo_offset; // where the piece starts in it
 		uint64_t len;
 	};
+	// KYTY_GEM_DMABUF_CACHE=1 (off by default; superkeka's 6068915c8, github.com/superkeka/KytyPS5-Native): every flip
+	// asks for its display buffer, and a mapping call holds m_lock through its ioctls, so the last 16 answers are kept by
+	// backing range, found through the mapping index without m_lock. An answer holds while no buffer was closed and no
+	// carve made (m_dmabuf_gen; his clears at a carve only, this tree also demotes and moves blocks to exportable
+	// buffers, which close the old dma-buf). Read once, logged once when on.
+	static bool DmabufCacheOn() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_GEM_DMABUF_CACHE");
+			const bool  r = v != nullptr && v[0] == '1';
+			if (r) {
+				std::fprintf(stderr, "GemBacking: KYTY_GEM_DMABUF_CACHE=1: display buffers' dma-buf pieces kept (16 answers)\n");
+			}
+			return r;
+		}();
+		return on;
+	}
 	bool DmabufPieces(uint64_t vaddr, uint64_t size, std::vector<DmabufPiece>& out) const {
+		bool     one_range = false;
+		uint64_t start     = 0;
+		if (DmabufCacheOn() && size != 0) {
+			const auto a = m_mapping_index.LookupDirect(vaddr);
+			one_range    = a.backed && size <= a.end - vaddr;
+			start        = a.backing + (vaddr - a.begin);
+			if (one_range) {
+				std::lock_guard<std::mutex> known(m_dmabuf_known_mutex);
+				const uint64_t              gen = m_dmabuf_gen.load(std::memory_order_acquire);
+				for (const auto& k: m_dmabuf_known) {
+					if (k.gen == gen && k.start == start && k.size == size) {
+						out = k.pieces;
+						return true;
+					}
+				}
+			}
+		}
 		GemLockSite gem_lock_site(__func__);
 		std::lock_guard<TimedMutex> lock(m_lock);
 		out.clear();
@@ -2238,7 +2290,19 @@ public:
 				return true;
 			});
 		});
-		return ok && covered == size;
+		if (!ok || covered != size) {
+			return false;
+		}
+		if (uint64_t b = 0; one_range && ResolveContiguousUnlocked(vaddr, size, &b) && b == start) {
+			std::lock_guard<std::mutex> known(m_dmabuf_known_mutex);
+			const uint64_t              gen = m_dmabuf_gen.load(std::memory_order_acquire);
+			std::erase_if(m_dmabuf_known, [&](const DmabufKnown& k) { return k.gen != gen || (k.start == start && k.size == size); });
+			if (m_dmabuf_known.size() >= kDmabufKnownMax) {
+				m_dmabuf_known.erase(m_dmabuf_known.begin()); // the oldest
+			}
+			m_dmabuf_known.push_back({start, size, gen, out});
+		}
+		return true;
 	}
 
 	// Makes the blocks behind guest addresses [vaddr, vaddr + size) resident, through whichever views
@@ -2466,6 +2530,13 @@ public:
 	// the alias, which is always readable whatever the guest's own protection. Returns the bytes
 	// copied, 0 when `vaddr` is not backed.
 	uint64_t ReadGuest(uint64_t vaddr, void* dst, uint64_t size) const {
+		if (uint64_t lo = 0, hi = 0; LockfreeRead()) {
+			if (const uint8_t* p = LockfreeView(vaddr, &lo, &hi); p != nullptr) {
+				const uint64_t n = std::min(size, hi - vaddr);
+				std::memcpy(dst, p + (vaddr - lo), n);
+				return n;
+			}
+		}
 		GemLockSite gem_lock_site(__func__);
 		std::lock_guard<TimedMutex> lock(m_lock);
 		auto it = FindViewUnlocked(vaddr);
@@ -2478,9 +2549,37 @@ public:
 		return n;
 	}
 
+	// The view holding `vaddr` (superkeka's GuestViewRange, 6068915c8): its guest range [*lo, *hi) and where its first
+	// byte is in the alias; nullptr when none. The alias stays mapped for the backing's life, so the pointer can be read
+	// after the lock is dropped: it shows the memory as it is now (a view unmapped meanwhile shows what its backing holds
+	// then, as a copy taken a moment later would). For readers that look up once per view and read in place (the scan).
+	[[nodiscard]] const uint8_t* GuestViewRange(uint64_t vaddr, uint64_t* lo, uint64_t* hi) const {
+		if (LockfreeRead()) {
+			if (const uint8_t* p = LockfreeView(vaddr, lo, hi); p != nullptr) {
+				return p;
+			}
+		}
+		GemLockSite gem_lock_site(__func__);
+		std::lock_guard<TimedMutex> lock(m_lock);
+		auto it = FindViewUnlocked(vaddr);
+		if (it == m_views.end()) {
+			return nullptr;
+		}
+		*lo = it->first;
+		*hi = it->first + it->second.size;
+		return m_alias + it->second.offset;
+	}
+
 	// ReadGuest without waiting: 0 when the lock is held elsewhere. For the PM4 translator, which must never wait on
 	// this lock (its holder may be waiting on GPU work the translator still owes). Returns the bytes copied.
 	uint64_t TryReadGuest(uint64_t vaddr, void* dst, uint64_t size) const {
+		if (uint64_t lo = 0, hi = 0; LockfreeRead()) {
+			if (const uint8_t* p = LockfreeView(vaddr, &lo, &hi); p != nullptr) {
+				const uint64_t n = std::min(size, hi - vaddr);
+				std::memcpy(dst, p + (vaddr - lo), n);
+				return n;
+			}
+		}
 		GemLockSite gem_lock_site(__func__);
 		std::unique_lock<TimedMutex> lock(m_lock, std::try_to_lock);
 		if (!lock.owns_lock()) {
@@ -2517,6 +2616,12 @@ public:
 	// keeps the memory mapped; a promotion meanwhile write-protects the alias too, so a write then fails with EFAULT.
 	uint8_t* AliasSpan(uint64_t vaddr, uint64_t size, uint64_t* n) const {
 		*n = 0;
+		if (uint64_t lo = 0, hi = 0; LockfreeRead()) {
+			if (const uint8_t* p = LockfreeView(vaddr, &lo, &hi); p != nullptr) {
+				*n = std::min(size, hi - vaddr);
+				return const_cast<uint8_t*>(p) + (vaddr - lo);
+			}
+		}
 		GemLockSite gem_lock_site(__func__);
 		std::lock_guard<TimedMutex> lock(m_lock);
 		auto it = FindViewUnlocked(vaddr);
@@ -2656,6 +2761,7 @@ public:
 		GemLockSite gem_lock_site(__func__);
 		std::unique_lock<TimedMutex> lock(m_lock);
 		VaSync                      va_sync(*this);
+		const uint64_t              changes0 = VaChanges(); // KYTY_GEM_PENDING_INDEX (PendingFinishUnlocked)
 		std::vector<GpuMappingIndex::Range> pending;
 		ClearExternalRangeUnlocked(vaddr, size, pending);
 		// A single guest range can hold sub-ranges the guest reprotected to execute-only or no-access
@@ -2679,14 +2785,18 @@ public:
         if (VmUnlockedWaitWanted() && m_va_syncobj && va_sync.on && m_va_point!=va_sync.start) {
             const uint64_t point=m_va_point;
             va_sync.on=false;
-            for(const auto& range:pending) m_mapping_index.Replace(GpuMappingIndex::Kind::External,range);
+            for(const auto& range:pending) ReplaceMappingIndexUnlocked(GpuMappingIndex::Kind::External,range);
             lock.unlock();
             WaitVaPointUnlocked(point,vaddr,size);
             return any;
         }
+		// KYTY_GEM_PENDING_INDEX: published once the update landed, the wait without m_lock (or at the scope's end).
+		if (PendingIndexOn() && PendingFinishUnlocked(va_sync, lock, GpuMappingIndex::Kind::External, pending, changes0)) {
+			return any;
+		}
         va_sync.Finish();
         for (const auto& range: pending) {
-			m_mapping_index.Replace(GpuMappingIndex::Kind::External, range);
+			ReplaceMappingIndexUnlocked(GpuMappingIndex::Kind::External, range);
 		}
 		return any;
 	}
@@ -2728,7 +2838,7 @@ public:
 			MarkVaStale(); // a KFD queue may hold the PRT translations (zeros) of the hole
 		}
 		va_sync.Finish();
-		m_mapping_index.Replace(GpuMappingIndex::Kind::External, {vaddr, vaddr + size, false});
+		ReplaceMappingIndexUnlocked(GpuMappingIndex::Kind::External, {vaddr, vaddr + size, false});
 		m_own.push_back(bo);
 		return true;
 	}
@@ -2747,7 +2857,7 @@ public:
 		ClearExternalRangeUnlocked(vaddr, size, pending);
 		MapNetHolesUnlocked(vaddr, size, false); // CloseExternal left the net's holes PRT
 		for (const auto& range: pending) {
-			m_mapping_index.Replace(GpuMappingIndex::Kind::External, range);
+			ReplaceMappingIndexUnlocked(GpuMappingIndex::Kind::External, range);
 		}
 		return true;
 	}
@@ -3436,6 +3546,7 @@ public:
 			m_carves.erase(it);
 		}
 		m_carves[b] = Carve {bo, size, true, gtt};
+		m_dmabuf_gen.fetch_add(1, std::memory_order_release); // KYTY_GEM_DMABUF_CACHE: the bytes now lie in the carve
 		m_handles_gen.fetch_add(1, std::memory_order_release);
 		m_listed_handles_gen.fetch_add(1, std::memory_order_release);
 		(gtt ? m_carved_gtt_bytes : m_carved_bytes) += size;
@@ -3863,6 +3974,56 @@ public:
 	// rule: a mapping is there for GPU work submitted after the call returned; `upto` is the latest deferred point when
 	// those buffers were submitted). Most have landed long before. False on a timeout (50 ms: the update waits for
 	// CS jobs, one of which may wait for this very submission).
+	// (superkeka's 6068915c8, AMM waits at events) The timeline point of the latest page-table update the kernel took,
+	// without the backing lock; 0 without the timeline.
+	[[nodiscard]] uint64_t VaIssuedPoint() const { return m_va_syncobj != 0 ? m_va_point_pub.load(std::memory_order_acquire) : 0; }
+	// Whether a wait (or a flush after a mapping change) has seen the updates up to `point` in the page tables.
+	[[nodiscard]] bool VaLanded(uint64_t point) const {
+		return point == 0 || m_va_syncobj == 0 || point <= m_va_landed.load(std::memory_order_acquire);
+	}
+	// The updates up to `point` are in the page tables when this returns true: at once when a wait saw them already
+	// (VaLanded), else after a query or a wait of up to 50 ms on the timeline. Never takes the backing lock. For the
+	// points where the title can see what an AMM map made (KYTY_AMM_WAIT_AT_EVENTS, libAmpr). False on a timeout.
+	bool WaitVaLanded(uint64_t point) const {
+		if (VaLanded(point)) {
+			return true;
+		}
+		const uint32_t handle    = m_va_syncobj;
+		uint64_t       now_point = 0;
+		struct drm_syncobj_timeline_array q {};
+		q.handles       = reinterpret_cast<uintptr_t>(&handle);
+		q.points        = reinterpret_cast<uintptr_t>(&now_point);
+		q.count_handles = 1;
+		if (Ioctl(DRM_IOCTL_SYNCOBJ_QUERY, &q) == 0 && now_point >= point) {
+			NoteVaLanded(now_point);
+			return true;
+		}
+		struct timespec now {};
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		const int64_t start = static_cast<int64_t>(now.tv_sec) * 1000000000 + now.tv_nsec;
+		struct drm_syncobj_timeline_wait w {};
+		w.handles       = reinterpret_cast<uintptr_t>(&handle);
+		w.points        = reinterpret_cast<uintptr_t>(&point);
+		w.timeout_nsec  = start + 50000000;
+		w.count_handles = 1;
+		w.flags         = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL | DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT;
+		const int r     = Ioctl(DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, &w);
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		const int64_t ns = static_cast<int64_t>(now.tv_sec) * 1000000000 + now.tv_nsec - start;
+		m_va_event_wait_ns.fetch_add(static_cast<uint64_t>(ns > 0 ? ns : 0), std::memory_order_relaxed);
+		m_va_event_wait_n.fetch_add(1, std::memory_order_relaxed);
+		if (r != 0) {
+			if (m_va_event_timeouts.fetch_add(1, std::memory_order_relaxed) < 8) {
+				std::fprintf(stderr, "GemBacking: an AMM event's wait for page-table update %llu timed out after %.1f ms (%d)\n",
+				             static_cast<unsigned long long>(point), static_cast<double>(ns) / 1e6, r);
+			}
+			ReportVaStats();
+			return false;
+		}
+		NoteVaLanded(point);
+		ReportVaStats();
+		return true;
+	}
 	bool WaitVaDeferred(uint64_t upto = ~0ull) const {
 		const uint64_t point = std::min(m_va_deferred.load(std::memory_order_acquire), upto);
 		if (point == 0 || m_va_syncobj == 0 || m_va_landed.load(std::memory_order_acquire) >= point) {
@@ -3931,6 +4092,11 @@ public:
 		             static_cast<double>(max_us) / 1e3, static_cast<unsigned long long>(deferred), static_cast<unsigned long long>(kn),
 		             static_cast<double>(kns) / 1e6, static_cast<unsigned long long>(kslow),
 		             static_cast<unsigned long long>(m_va_kfd_timeouts.load()));
+		if (const uint64_t en = m_va_event_wait_n.exchange(0); en != 0) {
+			std::fprintf(stderr, "GemBacking: AMM events waited for page-table updates %llu times in %.1f s (%.1f ms, %llu timeouts so far)\n",
+			             static_cast<unsigned long long>(en), secs, static_cast<double>(m_va_event_wait_ns.exchange(0)) / 1e6,
+			             static_cast<unsigned long long>(m_va_event_timeouts.load()));
+		}
 		if (PresplitExactWanted()) {
 			std::fprintf(stderr, "GemBacking: PRT pre-splits in %.1f s: %llu done, %llu skipped (whole PRT pieces at this replacement); %llu, %llu so far\n",
 			             secs, static_cast<unsigned long long>(m_presplit_win_done.exchange(0)),
@@ -4031,6 +4197,7 @@ private:
 		uint64_t          point     = 0;
 		uint32_t          depth     = 0;
 		bool              defer_all = true;
+		bool              stale     = false; // KYTY_GEM_PENDING_INDEX: a joined bind made a translation stale
 	};
 	static DeferredVaState& DeferredVa() {
 		thread_local DeferredVaState state {};
@@ -4056,7 +4223,8 @@ private:
 		bool              defer = false;
 		explicit VaSync(const GemBacking& b, bool wait = true): g(b), start(b.m_va_point), on(wait) {}
 		~VaSync() { Finish(true); }
-		void Finish(bool at_end = false) {
+		// KYTY_AMM_WINMAP: the call's queued window GPU ops go to the kernel now, or to the WinScope's end.
+		void FlushWin() {
 			if (on && g.Win() != nullptr && g.WinGpuQueuedUnlocked()) {
 				if (WinBatchHere()) {
 					auto& t     = WinThread();
@@ -4066,6 +4234,9 @@ private:
 					g.WinFlushGpuUnlocked();
 				}
 			}
+		}
+		void Finish(bool at_end = false) {
+			FlushWin();
 			if (on && g.m_va_point != start) {
 				const uint64_t point = g.m_va_point;
 				auto&          d     = DeferredVa();
@@ -4187,6 +4358,7 @@ private:
         }
         if(r==0 && v.vm_timeline_point) {
             m_va_point=v.vm_timeline_point;
+            m_va_point_pub.store(m_va_point, std::memory_order_release);
             m_va_recent[m_va_point % m_va_recent.size()] = {m_va_point, op, handle == m_dummy.handle ? 2u : handle != 0 ? 1u : 0u, size};
         }
         if (r != 0) {
@@ -4613,9 +4785,43 @@ private:
 	// replacing whatever was there. A dma-buf maps from any page offset; an always-valid buffer is
 	// mapped whole elsewhere, the piece moved to `dst` (one mremap, atomic for other threads) and the
 	// rest unmapped. Safe on the mover thread.
+	// KYTY_GEM_MAPBO_PREFIX=1 (off by default; superkeka's 6068915c8): an always-valid buffer is mapped only up to the
+	// piece's end (DRM maps a buffer from its start, not necessarily whole), straight at `dst` when the piece starts it,
+	// and only the bytes before the piece are unmapped again: one mmap and no munmap for a piece at the buffer's start,
+	// instead of mapping, and then unmapping, all of a 16 MiB block for every view. Read once, logged once when on.
+	static bool MapBoPrefixOn() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_GEM_MAPBO_PREFIX");
+			const bool  r = v != nullptr && v[0] == '1';
+			if (r) {
+				std::fprintf(stderr, "GemBacking: KYTY_GEM_MAPBO_PREFIX=1: CPU views of always-valid buffers map up to the piece's end only\n");
+			}
+			return r;
+		}();
+		return on;
+	}
 	bool MapBoPiece(const Bo& bo, uint64_t bo_size, uint64_t inner, uint64_t len, int prot, void* dst) const {
 		if (bo.dmabuf_fd >= 0) {
 			return ::mmap(dst, len, prot, MAP_SHARED | MAP_FIXED, bo.dmabuf_fd, static_cast<off_t>(inner)) == dst;
+		}
+		if (MapBoPrefixOn()) {
+			if (inner + len > bo_size || inner + len < inner) {
+				return false;
+			}
+			if (inner == 0) {
+				return ::mmap(dst, len, prot, MAP_SHARED | MAP_FIXED, m_drm_fd, static_cast<off_t>(bo.mmap_offset)) == dst;
+			}
+			auto* prefix =
+			    static_cast<uint8_t*>(::mmap(nullptr, inner + len, prot, MAP_SHARED, m_drm_fd, static_cast<off_t>(bo.mmap_offset)));
+			if (prefix == MAP_FAILED) {
+				return false;
+			}
+			const bool moved = ::mremap(prefix + inner, len, len, MREMAP_MAYMOVE | MREMAP_FIXED, dst) == dst;
+			::munmap(prefix, inner);
+			if (!moved) {
+				::munmap(prefix + inner, len);
+			}
+			return moved;
 		}
 		auto* whole =
 		    static_cast<uint8_t*>(::mmap(nullptr, bo_size, prot, MAP_SHARED, m_drm_fd, static_cast<off_t>(bo.mmap_offset)));
@@ -4656,6 +4862,7 @@ private:
 	}
 	void CloseBo(Bo& bo) const {
 		if (bo.dmabuf_fd >= 0) {
+			m_dmabuf_gen.fetch_add(1, std::memory_order_release); // KYTY_GEM_DMABUF_CACHE: a kept answer may hold this fd
 			::close(bo.dmabuf_fd);
 		}
 		if (bo.handle != 0) {
@@ -4790,6 +4997,168 @@ private:
 		return true;
 	}
 
+	// KYTY_GEM_LOCKFREE_READ=1 (off by default; superkeka's 6068915c8, readers part): ReadGuest, TryReadGuest,
+	// GuestViewRange and AliasSpan find the view in the mapping index (its own short mutex) instead of under m_lock, so
+	// they never queue behind a mapping call, a promotion or a window flush. A view the index has not published yet
+	// (BindView's page-table wait) or an address in none falls back to the locked lookup, as before. The alias stays
+	// mapped for the backing's life; the bytes read are those of the view as the index had it a moment before (as
+	// GuestViewRange's readers always saw them after the lock was dropped).
+	static bool LockfreeRead() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_GEM_LOCKFREE_READ");
+			const bool  r = v != nullptr && v[0] == '1';
+			if (r) {
+				std::fprintf(stderr, "GemBacking: KYTY_GEM_LOCKFREE_READ=1: guest reads look views up without the backing lock\n");
+			}
+			return r;
+		}();
+		return on;
+	}
+	// The alias bytes of the published view holding `vaddr`, its guest range in [*lo, *hi); nullptr when none.
+	[[nodiscard]] const uint8_t* LockfreeView(uint64_t vaddr, uint64_t* lo, uint64_t* hi) const {
+		const auto a = m_mapping_index.LookupDirect(vaddr);
+		if (!a.backed || m_alias == nullptr || a.backing + (a.end - a.begin) > m_size) {
+			return nullptr;
+		}
+		*lo = a.begin;
+		*hi = a.end;
+		return m_alias + a.backing;
+	}
+
+	// KYTY_GEM_PENDING_INDEX=1 (off by default; txjc's #66, 63a114cdb, in superkeka/KytyPS5-Native): a BindView or
+	// BindExternal whose page-table update is waited for (VA_DEFER=0, a carve, an external range, which never defers)
+	// waits without m_lock, and inside a DeferVaSync scope leaves the wait to the scope's end (one wait for the scope's
+	// binds, as for the calls that settle when they leave). Its ranges reach the mapping index only once the update
+	// landed: until then they wait in m_pending_*, and every Erase or Replace of the index meanwhile clips them, so a
+	// bind whose wait ends after an unbind of part of its range cannot bring the unbound part back. A call left to the
+	// KFD submissions (VA_DEFER) publishes at once, as before. Not with the VM completion experiments, which wait
+	// unlocked their own way. Read once.
+	static bool PendingIndexOn() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_GEM_PENDING_INDEX");
+			const bool  r = v != nullptr && v[0] == '1' && !VmCompletionWanted();
+			if (r) {
+				std::fprintf(stderr, "GemBacking: KYTY_GEM_PENDING_INDEX=1: binds wait for their page-table update without the backing "
+				                     "lock and publish their ranges after it\n");
+			}
+			return r;
+		}();
+		return on;
+	}
+	struct PendingMapping {
+		GpuMappingIndex::Range range {};
+		uint64_t               point = 0; // the page-table update it waits for
+	};
+	using PendingMap = std::map<uint64_t, PendingMapping>; // begin -> range; disjoint per kind
+	PendingMap& PendingForUnlocked(GpuMappingIndex::Kind kind) const {
+		return kind == GpuMappingIndex::Kind::Direct ? m_pending_direct : m_pending_external;
+	}
+	// Under m_lock: clips the pending ranges of `kind` to outside [begin, end); a clipped Direct tail keeps its backing.
+	void ErasePendingUnlocked(GpuMappingIndex::Kind kind, uint64_t begin, uint64_t end) const {
+		auto& pending = PendingForUnlocked(kind);
+		if (pending.empty() || begin >= end) {
+			return;
+		}
+		auto it = pending.upper_bound(begin);
+		if (it != pending.begin()) {
+			--it;
+		}
+		while (it != pending.end() && it->first < end) {
+			const PendingMapping old = it->second;
+			if (old.range.end <= begin) {
+				++it;
+				continue;
+			}
+			it = pending.erase(it);
+			if (old.range.begin < begin) {
+				auto head = old;
+				head.range.end = begin;
+				pending.emplace(head.range.begin, head);
+			}
+			if (old.range.end > end) {
+				auto tail = old;
+				tail.range.begin   = end;
+				tail.range.backing = old.range.backing + (end - old.range.begin);
+				pending.emplace(end, tail);
+			}
+		}
+		m_has_pending = !m_pending_direct.empty() || !m_pending_external.empty();
+	}
+	// Under m_lock: every change of the mapping index goes through these two, so pending ranges are clipped by it.
+	void EraseMappingIndexUnlocked(GpuMappingIndex::Kind kind, uint64_t begin, uint64_t end) const {
+		if (m_has_pending) {
+			ErasePendingUnlocked(kind, begin, end);
+		}
+		m_mapping_index.Erase(kind, begin, end);
+	}
+	void ReplaceMappingIndexUnlocked(GpuMappingIndex::Kind kind, const GpuMappingIndex::Range& range) const {
+		if (m_has_pending) {
+			ErasePendingUnlocked(kind, range.begin, range.end);
+		}
+		m_mapping_index.Replace(kind, range);
+	}
+	void QueuePendingMappingUnlocked(GpuMappingIndex::Kind kind, const GpuMappingIndex::Range& range, uint64_t point) const {
+		if (range.begin >= range.end) {
+			return;
+		}
+		ErasePendingUnlocked(kind, range.begin, range.end);
+		PendingForUnlocked(kind).emplace(range.begin, PendingMapping {range, point});
+		m_has_pending = true;
+	}
+	// After the wait for `point`: the pending ranges waiting for it or an earlier update go to the index (updates land in
+	// order). Takes m_lock. The table holds only the ranges of calls whose wait is under way (or of a DeferVaSync scope's
+	// binds, at most its 64 maps' pieces): each publishes its own before it returns.
+	void PublishPendingMappings(uint64_t point) const {
+		GemLockSite                 gem_lock_site(__func__);
+		std::lock_guard<TimedMutex> lock(m_lock);
+		if (!m_has_pending) {
+			return;
+		}
+		for (auto* pending: {&m_pending_direct, &m_pending_external}) {
+			const auto kind = pending == &m_pending_direct ? GpuMappingIndex::Kind::Direct : GpuMappingIndex::Kind::External;
+			for (auto it = pending->begin(); it != pending->end();) {
+				if (it->second.point <= point) {
+					m_mapping_index.Replace(kind, it->second.range);
+					it = pending->erase(it);
+				} else {
+					++it;
+				}
+			}
+		}
+		m_has_pending = !m_pending_direct.empty() || !m_pending_external.empty();
+	}
+	// The end of BindView / BindExternal with KYTY_GEM_PENDING_INDEX, under m_lock: when the call's update is waited for
+	// (not left to the KFD submissions), its `ranges` wait for it in m_pending_*, and the wait runs without m_lock, or at
+	// the DeferVaSync scope's end. True when it took over the end (VaSync is done; the lock may be released); false: the
+	// caller ends as without the switch. A call that made a translation stale (MarkVaStale since `changes0`) marks it
+	// again once the update landed: a KFD submission that flushed meanwhile may have flushed before it.
+	bool PendingFinishUnlocked(VaSync& va_sync, std::unique_lock<TimedMutex>& lock, GpuMappingIndex::Kind kind,
+	                           const std::vector<GpuMappingIndex::Range>& ranges, uint64_t changes0) const {
+		va_sync.FlushWin();
+		if (!va_sync.on || m_va_syncobj == 0 || m_va_point == va_sync.start || (va_sync.defer && VaDeferWanted())) {
+			return false;
+		}
+		const uint64_t point = m_va_point;
+		const bool     stale = VaChanges() != changes0;
+		for (const auto& r: ranges) {
+			QueuePendingMappingUnlocked(kind, r, point);
+		}
+		va_sync.on = false;
+		if (auto& d = DeferredVa(); d.depth != 0 && d.gem == this) {
+			d.point     = std::max(d.point, point);
+			d.defer_all = d.defer_all && va_sync.defer;
+			d.stale     = d.stale || stale;
+			return true; // published at the scope's end (DeferVaSync::Flush)
+		}
+		lock.unlock();
+		SettleVa(point, va_sync.defer, false);
+		if (stale) {
+			MarkVaStale();
+		}
+		PublishPendingMappings(point);
+		return true;
+	}
+
 	[[nodiscard]] std::map<uint64_t, View>::const_iterator FindViewUnlocked(uint64_t vaddr) const {
 		auto it = m_views.upper_bound(vaddr);
 		if (it == m_views.begin()) {
@@ -4819,7 +5188,7 @@ private:
 
 	// Forgets views in [vaddr, vaddr + size), keeping the parts of straddling views outside it.
 	void EraseViewsUnlocked(uint64_t vaddr, uint64_t size) {
-		m_mapping_index.Erase(GpuMappingIndex::Kind::Direct, vaddr, vaddr + size);
+		EraseMappingIndexUnlocked(GpuMappingIndex::Kind::Direct, vaddr, vaddr + size);
 		const uint64_t                            end = vaddr + size;
 		std::vector<std::pair<uint64_t, View>>    keep;
 		auto                                      it = m_views.upper_bound(vaddr);
@@ -5700,7 +6069,7 @@ private:
 			if (it->second.end > vaddr) {
 				// CloseExternal frees the entire old buffer, including any surviving tails.
 				// Invalidate it before that operation; publish re-registered tails with the caller.
-				m_mapping_index.Erase(GpuMappingIndex::Kind::External, it->first, it->second.end);
+				EraseMappingIndexUnlocked(GpuMappingIndex::Kind::External, it->first, it->second.end);
 				const bool was_listed = it->second.handle != 0;
 				overlapping.emplace_back(it->first, it->second);
 				it = m_external.erase(it);
@@ -5782,6 +6151,9 @@ private:
     mutable uint64_t m_va_point=0; // latest accepted VaOp, under backing lock
     mutable uint64_t m_va_next_point=0; // unique request sequence (including failures)
 	mutable std::atomic<uint64_t> m_va_issued {0}; // VaIssued: m_va_point for readers without the backing lock
+	mutable std::atomic<uint64_t> m_va_point_pub {0}; // m_va_point as stored, for readers without the backing lock
+	// WaitVaLanded (KYTY_AMM_WAIT_AT_EVENTS): waits that needed the timeline, their time, and the ones that timed out.
+	mutable std::atomic<uint64_t> m_va_event_wait_n {0}, m_va_event_wait_ns {0}, m_va_event_timeouts {0};
 	// (bc250) Live VM flush (LiveVmFlush): -1 the kernel has none, 0 not tried, 1 it answered; and its statistics.
 	mutable std::atomic<int>      m_live_flush {0};
 	mutable std::atomic<uint64_t> m_lf_calls {0}, m_lf_waited {0}, m_lf_credited {0}, m_lf_timeouts {0}, m_lf_failed {0};
@@ -5858,7 +6230,22 @@ private:
 	std::map<uint64_t, uint64_t>  m_garlic;    // backing ranges of GPU-only types (KYTY_NATIVE_GPU_GARLIC): start -> end
 	std::atomic<uint64_t>         m_garlic_blocks {0};
 	mutable GpuMappingIndex       m_mapping_index; // read-only queries never acquire m_lock
-	std::vector<Bo>               m_own;       // BindOwnBuffer's buffers, kept for the process's life
+	// KYTY_GEM_DMABUF_CACHE: DmabufPieces' last answers by backing range, valid while m_dmabuf_gen is theirs.
+	struct DmabufKnown {
+		uint64_t                 start; // in the backing
+		uint64_t                 size;
+		uint64_t                 gen;
+		std::vector<DmabufPiece> pieces;
+	};
+	static constexpr size_t          kDmabufKnownMax = 16;
+	mutable std::mutex               m_dmabuf_known_mutex; // after m_lock; short, never across a GPU operation
+	mutable std::vector<DmabufKnown> m_dmabuf_known;
+	mutable std::atomic<uint64_t>    m_dmabuf_gen {0};     // a dma-buf closed or a carve made
+	// KYTY_GEM_PENDING_INDEX: binds whose page-table update is still waited for (PendingFinishUnlocked); under m_lock.
+	mutable PendingMap            m_pending_direct;
+	mutable PendingMap            m_pending_external;
+	mutable bool                  m_has_pending = false;
+	std::vector<Bo>               m_own;     // BindOwnBuffer's buffers, kept for the process's life
 	Bo                            m_dummy;     // GPU target of every non-resident block
 	uint8_t*                      m_dummy_cpu = nullptr;
 	static inline std::atomic<uint32_t> s_promoting {0}; // blocks being moved right now

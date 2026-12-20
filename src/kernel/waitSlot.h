@@ -9,7 +9,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
 #include <linux/futex.h>
@@ -44,7 +46,7 @@ public:
 	~WaitSlot() { std::lock_guard<std::mutex> lock(m_mutex); }
 #endif
 
-	// The releaser, under the object's lock, after it wrote the waiter's result.
+	// The releaser, under the object's lock, after it wrote the waiter's result (callers go through WaitWakes::Release).
 	void Release() {
 #ifdef KYTY_WAIT_SLOT_FUTEX
 		// A spinning waiter needs no wake. The waiter may return and its stack be reused before the wake: a futex wake
@@ -131,6 +133,83 @@ private:
 #ifndef KYTY_WAIT_SLOT_FUTEX
 	std::mutex              m_mutex;
 	std::condition_variable m_cv;
+#endif
+};
+
+// KYTY_WAIT_WAKE_AFTER_LOCK=1, read once (superkeka, KytyPS5-Native a57cce471 "kernel: wake waiters after the lock"):
+// every event flag and semaphore call that releases waiters wakes them after it left the object's lock, not under it
+// (WaitWakes). Woken under the lock, a waiter that comes straight back to wait again queues on the lock its releaser
+// still holds, for long when it took the releaser's CPU. Unset: each waiter is woken under the lock, as before. Linux
+// only (futex slots); elsewhere the slot's own mutex and condition variable wake it under the lock either way.
+inline bool WaitWakeAfterLock() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_WAIT_WAKE_AFTER_LOCK");
+		const bool  b = v != nullptr && v[0] == '1' && v[1] == '\0';
+		if (b) {
+#ifdef KYTY_WAIT_SLOT_FUTEX
+			std::fprintf(stderr, "kernel: KYTY_WAIT_WAKE_AFTER_LOCK: event flag and semaphore waiters are woken after the object's lock\n");
+#else
+			std::fprintf(stderr, "kernel: KYTY_WAIT_WAKE_AFTER_LOCK: no effect on this platform (no futex wait slots)\n");
+#endif
+		}
+		return b;
+	}();
+	return on;
+}
+
+// The waiters one call releases under an object's lock. Declared before the lock, so destroyed after it is left: with
+// KYTY_WAIT_WAKE_AFTER_LOCK=1 Release only marks the slot released and the destructor wakes the sleepers; unset,
+// Release is WaitSlot::Release, waking under the lock, and the destructor has nothing to do. Every release of a WaitSlot
+// goes through one of these (or the event flag's KYTY_EVENT_FLAG_WAKE_UNLOCKED list): a caller that marked a slot
+// released and never woke it would leave its waiter asleep until its sleep slice ends.
+// Bound: one word per released waiter that was asleep, at most the object's waiters (each a guest thread); the first 16
+// in place, the rest in m_more, freed with this.
+class WaitWakes {
+public:
+	WaitWakes(): m_after_lock(WaitWakeAfterLock()) {}
+	~WaitWakes() {
+#ifdef KYTY_WAIT_SLOT_FUTEX
+		// The waiters may have returned and their stacks been reused: see WaitSlot::Release.
+		for (size_t i = 0; i < m_count; i++) {
+			WaitSlot::Wake(m_words[i]);
+		}
+		for (uint32_t* word: m_more) {
+			WaitSlot::Wake(word);
+		}
+#endif
+	}
+	WaitWakes(const WaitWakes&)            = delete;
+	WaitWakes& operator=(const WaitWakes&) = delete;
+
+	// Under the object's lock, after the waiter's result is written; the slot is not touched after this.
+	void Release(WaitSlot* slot) {
+#ifdef KYTY_WAIT_SLOT_FUTEX
+		if (m_after_lock) {
+			uint32_t* word = slot->ReleaseNoWake();
+			if (word == nullptr) {
+				return;
+			}
+			if (m_count < IN_PLACE) {
+				m_words[m_count++] = word;
+			} else {
+				m_more.push_back(word);
+			}
+			return;
+		}
+#else
+		(void)m_after_lock;
+#endif
+		slot->Release();
+	}
+
+private:
+	bool m_after_lock;
+#ifdef KYTY_WAIT_SLOT_FUTEX
+	static constexpr size_t IN_PLACE = 16;
+
+	size_t                 m_count = 0;
+	uint32_t*              m_words[IN_PLACE];
+	std::vector<uint32_t*> m_more;
 #endif
 };
 

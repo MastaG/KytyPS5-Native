@@ -1739,7 +1739,80 @@ struct Submission {
 	uint64_t            seq    = 0;     // the submit order across the AMM and APR queues (QueueOrder)
 	double              held   = 0;     // when the order between the queues first held a command of it
 	bool                warned = false;
+	// KYTY_AMM_WAIT_AT_EVENTS: at its end, the maps made by then are in the GPU's page tables (`landed`); a worker waits
+	// for them without the engine lock (`landing`, with `busy`).
+	bool landed  = false;
+	bool landing = false;
 };
+
+// KYTY_AMM_WAIT_AT_EVENTS=1 (off by default; superkeka's 6068915c8, github.com/superkeka/KytyPS5-Native): the
+// page-table updates of the title's AMM maps land some 100 us after the map call. Where nothing waits for them
+// (KYTY_NATIVE_GPU_VA_DEFER, on: only KFD submissions wait, and a CS job only for the updates issued before it), GPU
+// work submitted before a map can see its range only once they land, and nothing tells the title when that is. With
+// this switch what may follow a map waits for the maps made by then: a read before its bytes go into the pages, and
+// whatever the title can see (an address written, a kernel event, the end of a submission), so GPU work waiting on
+// such a label or event runs on the new page tables, as on the PS5. The maps themselves wait as before (VA_DEFER,
+// KYTY_AMM_VA_BATCH, carves, the KFD flush on map). Read once, logged once when on.
+static bool AmmWaitAtEvents() {
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_AMM_WAIT_AT_EVENTS");
+		const bool  r = v != nullptr && v[0] == '1';
+		if (r) {
+			std::fprintf(stderr, "AMPR: KYTY_AMM_WAIT_AT_EVENTS=1: address writes, kernel events, reads and the end of a "
+			                     "submission wait for the page-table updates of the AMM maps before them\n");
+		}
+		return r;
+	}();
+	return on;
+#else
+	return false;
+#endif
+}
+
+// KYTY_AMM_WAIT_AT_EVENTS: the GemBacking timeline point after the latest map an engine ran (0: none, or the switch off).
+static std::atomic<uint64_t> g_maps_made {0};
+
+// After a map command ran: the point its page-table updates (and every one before them) reach.
+static void NoteMapsMade() {
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
+	if (!AmmWaitAtEvents()) {
+		return;
+	}
+	if (const auto* gem = LibKernel::Memory::GetGemBacking(); gem != nullptr) {
+		const uint64_t point = gem->VaIssuedPoint();
+		for (uint64_t cur = g_maps_made.load(std::memory_order_relaxed);
+		     cur < point && !g_maps_made.compare_exchange_weak(cur, point, std::memory_order_release, std::memory_order_relaxed);) {
+		}
+	}
+#endif
+}
+
+static bool MapsLanded(uint64_t maps) {
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
+	const auto* gem = maps != 0 ? LibKernel::Memory::GetGemBacking() : nullptr;
+	return gem == nullptr || gem->VaLanded(maps);
+#else
+	(void)maps;
+	return true;
+#endif
+}
+
+// Without the engine lock: the updates up to `maps` are in the page tables (or 50 ms passed).
+static void WaitMapsLanded(uint64_t maps) {
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
+	if (const auto* gem = maps != 0 ? LibKernel::Memory::GetGemBacking() : nullptr; gem != nullptr) {
+		(void)gem->WaitVaLanded(maps);
+	}
+#else
+	(void)maps;
+#endif
+}
+
+// KYTY_AMM_WAIT_AT_EVENTS: whether the end of `s` must first wait for the maps made so far.
+static bool EndWaitsForMaps(const Submission& s) {
+	return AmmWaitAtEvents() && !s.landed && !MapsLanded(g_maps_made.load(std::memory_order_acquire));
+}
 
 // KYTY_APR_LOOKAHEAD (the APR engine; unset: 2, for every title): 0, a submission issues its reads up to its next command
 // that is not a read, and the next submission starts once it has completed. 1: reads are also issued past write*OnCompletion commands
@@ -1946,6 +2019,7 @@ private:
 		uint64_t    offset;
 		uint64_t    size;
 		double      queued;
+		uint64_t    maps = 0; // KYTY_AMM_WAIT_AT_EVENTS: g_maps_made as the read was issued
 	};
 
 	struct Timing {
@@ -2061,6 +2135,11 @@ private:
 	static bool IsRead(const Submission& s, size_t index) {
 		return std::holds_alternative<CommandBufferState::ReadFileCommand>(s.commands[index].data);
 	}
+	// The command at the cursor of `s` is a map (not its end, or its end's wait for maps: KYTY_AMM_WAIT_AT_EVENTS).
+	static bool AtMap(const Submission& s) {
+		return !s.landing && s.cursor < s.commands.size() &&
+		       std::holds_alternative<CommandBufferState::AmmMapCommand>(s.commands[s.cursor].data);
+	}
 	static const CommandBufferState::ReadFileCommand& Read(const Submission& s, size_t index) {
 		return std::get<CommandBufferState::ReadFileCommand>(s.commands[index].data);
 	}
@@ -2171,7 +2250,7 @@ private:
 			const double queued = !LogStreamingTiming() ? 0.0 : NowSeconds();
 			for (uint64_t at = 0; at < r.size;) {
 				const uint64_t next = std::min(r.size, (r.file_offset + at) / kPiece * kPiece + kPiece - r.file_offset);
-				pieces.push_back({&s, s.cursor, at, next - at, queued});
+				pieces.push_back({&s, s.cursor, at, next - at, queued, g_maps_made.load(std::memory_order_acquire)});
 				state.pieces_left++;
 				at = next;
 			}
@@ -2206,6 +2285,11 @@ private:
 			if (!s.in_flight.empty()) {
                 DiagStage(s, 2);
 				return nullptr; // a barrier, the end or a failure waits for the reads before it
+			}
+			if ((s.error_index != kNone || s.cursor == s.commands.size()) && EndWaitsForMaps(s)) {
+				s.busy    = true;
+				s.landing = true;
+				return &s; // KYTY_AMM_WAIT_AT_EVENTS: Run waits for the maps without the lock
 			}
 			if (s.error_index != kNone) {
 				Complete(s, s.error, static_cast<uint32_t>(s.commands[s.error_index].record_offset));
@@ -2359,7 +2443,7 @@ private:
 			const double queued = !LogStreamingTiming() ? 0.0 : NowSeconds();
 			for (uint64_t at = 0; at < r.size;) {
 				const uint64_t next = std::min(r.size, (r.file_offset + at) / kPiece * kPiece + kPiece - r.file_offset);
-				pieces.push_back({&s, i, at, next - at, queued});
+				pieces.push_back({&s, i, at, next - at, queued, g_maps_made.load(std::memory_order_acquire)});
 				state.pieces_left++;
 				at = next;
 			}
@@ -2409,11 +2493,21 @@ private:
 					DiagStage(s, 2);
 					return nullptr; // reads already issued finish first
 				}
+				if (EndWaitsForMaps(s)) {
+					s.busy    = true;
+					s.landing = true;
+					return &s; // KYTY_AMM_WAIT_AT_EVENTS: Run waits for the maps without the lock
+				}
 				Complete(s, s.error, static_cast<uint32_t>(s.commands[s.error_index].record_offset));
 				q.pop_front();
 				continue;
 			}
 			if (s.cursor == s.commands.size()) {
+				if (EndWaitsForMaps(s)) {
+					s.busy    = true;
+					s.landing = true;
+					return &s;
+				}
 				Complete(s, OK, 0); // every read was done for the cursor to pass it
 				q.pop_front();
 				continue;
@@ -2500,24 +2594,34 @@ private:
 			}
 			// (bc250) An open VA batch closes before anything but its submission's next map command runs, and before
 			// the worker sleeps: its TLB flush is never left owed.
-			if (m_va_batch_sub != nullptr &&
-			    (barrier != m_va_batch_sub ||
-			     !std::holds_alternative<CommandBufferState::AmmMapCommand>(barrier->commands[barrier->cursor].data))) {
+			if (m_va_batch_sub != nullptr && (barrier != m_va_batch_sub || !AtMap(*barrier))) {
 				m_va_batch_sub = nullptr;
 				lock.unlock();
 				LibKernel::Memory::GpuVaBatchEnd();
 				lock.lock();
 			}
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
-			if (m_va_defer_sub != nullptr &&
-			    (barrier != m_va_defer_sub ||
-			     !std::holds_alternative<CommandBufferState::AmmMapCommand>(barrier->commands[barrier->cursor].data))) {
+			if (m_va_defer_sub != nullptr && (barrier != m_va_defer_sub || !AtMap(*barrier))) {
 				m_va_defer_sub = nullptr;
 				lock.unlock();
 				m_va_defer.reset();
 				lock.lock();
 			}
 #endif
+			if (barrier != nullptr && barrier->landing) {
+				// KYTY_AMM_WAIT_AT_EVENTS: the end of the submission waits for the maps made so far, without the lock.
+				if (std::any_of(m_pieces.begin(), m_pieces.end(), [](const auto& pieces) { return !pieces.empty(); })) {
+					Wake(); // the reads queued meanwhile go to the other workers
+				}
+				HandPoll();
+				lock.unlock();
+				WaitMapsLanded(g_maps_made.load(std::memory_order_acquire));
+				lock.lock();
+				barrier->landing = false;
+				barrier->busy    = false;
+				barrier->landed  = true;
+				continue;
+			}
 			if (barrier != nullptr) {
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
 				// KYTY_AMM_VA_BATCH (dev c955d5b0; its default: GemBacking::VaBatchSyncWanted): up to 64 consecutive map commands of the submission
@@ -2574,6 +2678,7 @@ private:
 						}
 						va_batch_open = more && LibKernel::Memory::GpuVaBatchOpen();
 					}
+					NoteMapsMade(); // after the WinScope: its window ops went to the kernel at its end
 					lock.lock();
 					if (profile_map) {
 						for (size_t k = 0; k < ran; k++) {
@@ -2622,6 +2727,11 @@ private:
 					m_va_defer_n = 0;
 				}
 #endif
+				// KYTY_AMM_WAIT_AT_EVENTS: what the title can see waits for the maps made before it.
+				if (AmmWaitAtEvents() && (std::holds_alternative<CommandBufferState::WriteAddressCommand>(command.data) ||
+				                          std::holds_alternative<CommandBufferState::KernelEventCommand>(command.data))) {
+					WaitMapsLanded(g_maps_made.load(std::memory_order_acquire));
+				}
 				const int result = ExecuteCommand(command);
 				if (va_batch && (!va_batch_more || result != OK)) {
 					LibKernel::Memory::GpuVaBatchEnd();
@@ -2633,6 +2743,9 @@ private:
 					m_va_defer.reset();
 				}
 #endif
+				if (std::holds_alternative<CommandBufferState::AmmMapCommand>(command.data)) {
+					NoteMapsMade();
+				}
 				const bool va_batch_open = va_batch && va_batch_more && result == OK && LibKernel::Memory::GpuVaBatchOpen();
 				const double ended = profile_map ? NowSeconds() : 0.0;
 				LogCommand(command, result, barrier->priority);
@@ -2702,6 +2815,9 @@ private:
 			const bool profile_read = LogStreamingTiming();
 			HandPoll();
 			lock.unlock();
+			if (piece.maps != 0) {
+				WaitMapsLanded(piece.maps); // KYTY_AMM_WAIT_AT_EVENTS: the maps made before the read was issued
+			}
 			const double started = profile_read ? NowSeconds() : 0.0;
 			uint64_t  bytes_read = 0;
 			const int result     = host_file != nullptr

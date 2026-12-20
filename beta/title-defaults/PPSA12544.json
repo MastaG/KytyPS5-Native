@@ -4,5 +4,8 @@
       2160,
       1080
     ]
+  },
+  "env": {
+    "KYTY_PRESENT_DCC_IMPORT": "0"
   }
 }

@@ -94,6 +94,56 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_pm4_translator_tests)
 endif()
 
+# Safe-forms scan (nativeSafeForms.h, superkeka 8bdeda063): which PM4 the stock CP runs as written. Synthetic packets,
+# CPU only; nativePm4.cpp is linked for the UCONFIG list the module mirrors (here Pm4Translator::UconfigAllowed).
+# sk-native-poc: the scan runs beside the translator only (KYTY_NATIVE_GPU_SCAN_SHADOW).
+add_executable(native_gpu_safe_forms_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeGpuSafeFormsTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeSafeForms.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
+	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
+)
+target_include_directories(native_gpu_safe_forms_tests PRIVATE ${inc_headers})
+target_link_libraries(native_gpu_safe_forms_tests PRIVATE Threads::Threads)
+
+if(BUILD_TESTING)
+	add_test(NAME native_gpu_safe_forms COMMAND $<TARGET_FILE:native_gpu_safe_forms_tests>)
+	add_dependencies(kyty_tests native_gpu_safe_forms_tests)
+endif()
+
+# What our CPU work on a title's frame costs, on its recorded buffers (nativeRecord.h; superkeka's, aab8ba46a). Not a
+# ctest: the recordings are the titles' data and stay on the machine that made them.
+if(LINUX)
+	add_executable(native_gpu_frame_replay EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/NativeGpuFrameReplay.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePassthrough.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeSafeForms.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+		"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
+		"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
+	)
+	target_include_directories(native_gpu_frame_replay PRIVATE ${inc_headers})
+	target_link_libraries(native_gpu_frame_replay PRIVATE Threads::Threads)
+endif()
+
+# sk-native-poc: the first feature cut (R_PSSR, Options::kyty_features) in the scan. CPU only.
+add_executable(native_scan_feature_cut_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeScanFeatureCutTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePassthrough.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeSafeForms.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
+	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
+)
+target_include_directories(native_scan_feature_cut_tests PRIVATE ${inc_headers})
+target_link_libraries(native_scan_feature_cut_tests PRIVATE Threads::Threads)
+
+if(BUILD_TESTING)
+	add_test(NAME native_scan_feature_cut COMMAND $<TARGET_FILE:native_scan_feature_cut_tests>)
+	add_dependencies(kyty_tests native_scan_feature_cut_tests)
+endif()
+
 # The translator's cost on a synthetic flip (tests/NativeGpuPm4TranslateBench.cpp): a benchmark, built on request only.
 # --compare checks KYTY_NATIVE_GPU_TRANSLATE_FAST against the switched-off translator on the same buffers.
 add_executable(native_gpu_pm4_translate_bench EXCLUDE_FROM_ALL
