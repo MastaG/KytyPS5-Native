@@ -872,8 +872,9 @@ if isinstance(defaults, dict):
     # streamed; e.g. fixed-size chunks for a title whose compute waits behind whole graphics buffers there.
     if stock_kernel:
         for k, v in (defaults.get('env_stock_kernel') or {}).items(): export(k, v)
-    # PPSA26344's profile is built into Kyty (nativeUpscaler.cpp Profiles::BuiltinYotei), with no file to find.
-    if E.get('KYTY_UPSCALER_PROFILE') or title == 'PPSA26344':
+    # PPSA26344's profile is built into Kyty (nativeUpscaler.cpp Profiles::BuiltinYotei), with no file to find. A title
+    # with a PSSR route (PSSR_ROUTES above) runs Kyty's upscalers on it without a profile: the helper is set up there too.
+    if E.get('KYTY_UPSCALER_PROFILE') or title == 'PPSA26344' or _route is not None:
         up = defaults.get('upscaler', '')
         hlx_ok = hlx_setup()  # also when the game starts with its own: the menu can switch to HLX during play
         # (not set up: the menu greys HLX with the reason, catalog missing:hlx_helper / missing:helixsr / missing:proton)
