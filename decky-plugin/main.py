@@ -574,10 +574,23 @@ def _image_plan(tid):
             except OSError:
                 return 0.0
         stale = max(mtime(os.path.join(MENU_DIR, tid)), mtime(os.path.join(ENV_DIR, tid))) > mtime(os.path.join(PLAN_DIR, tid + ".json"))
-    return {"plan": plan, "values": values, "env_sets": {k: env[k] for k in IMAGE_KEYS if k in env}, "stale": stale}
+    return {"plan": plan, "values": values, "env_sets": {k: env[k] for k in IMAGE_KEYS if k in env and _env_pinned(env, k)},
+            "env_starts": {k: env[k] for k in IMAGE_KEYS if k in env and not _env_pinned(env, k) and k not in menu},
+            "stale": stale}
 # ~/.config/KytyPS5-Native/env/<title id>: the game's own variables (NAME=VALUE lines, # comments), read
 # last by the launch wrapper, so they win over everything above.
 ENV_DIR = os.path.join(CONFIG_DIR, "env")
+# The menu file and the env file (the launch wrapper, 2026-12-20): for a name the menu file may hold, its line wins over
+# the env file's, which is then only what the game starts with while the menu file has no line. KYTYPS5_PIN=<names,
+# comma-separated, or all> in the env file keeps the env file's value of those names ("env_sets": the rows say so);
+# "env_starts": the env file's unpinned values of names the menu file does not hold.
+ENV_NOTE_KEYS = ("KYTY_UPSCALER", "KYTY_FLIP_RATE", "KYTY_UPSCALE_PRESET", "KYTY_UPSCALE_OUTPUT", "KYTY_UPSCALER_SHARPNESS",
+                 "KYTY_RENDER_RESOLUTION", "KYTY_HLX_DESPECKLE")
+
+
+def _env_pinned(env, key):
+    pins = {x.strip() for x in env.get("KYTYPS5_PIN", "").split(",") if x.strip()}
+    return "all" in pins or key in pins
 # ~/.config/KytyPS5-Native/hdr/<title id>: "on" or "off", this game's HDR over the switch for all games
 # (SDR_FLAG). Read by launch wrappers from this change on; an older one uses the switch for all games.
 HDR_DIR = os.path.join(CONFIG_DIR, "hdr")
@@ -2314,8 +2327,8 @@ def _upscaler_default(defaults, plan=None):
 
 def _launch_settings(tid, version):
     """The game page's view of the upscaler and the flip rate cap: the choice in the menu file ("default"
-    when there is none), what the game starts with without one, and any of them its env file sets (which
-    wins over the menu file)."""
+    when there is none), what the game starts with without one, and any of them its env file pins (KYTYPS5_PIN:
+    those win over the menu file) or only starts with."""
     menu = _keys_read(os.path.join(MENU_DIR, tid))
     env = _keys_read(os.path.join(ENV_DIR, tid))
     defaults = _title_defaults(tid)
@@ -2342,8 +2355,8 @@ def _launch_settings(tid, version):
         "flip_rate": menu.get("KYTY_FLIP_RATE") if menu.get("KYTY_FLIP_RATE") in FLIP_RATES else "default",
         "flip_rate_default": flip_default if flip_default in FLIP_RATES else "title",
         "refresh_hz": int(hz),
-        "env_sets": {k: env[k] for k in ("KYTY_UPSCALER", "KYTY_FLIP_RATE", "KYTY_UPSCALE_PRESET", "KYTY_UPSCALE_OUTPUT",
-                                         "KYTY_UPSCALER_SHARPNESS", "KYTY_RENDER_RESOLUTION", "KYTY_HLX_DESPECKLE") if k in env},
+        "env_sets": {k: env[k] for k in ENV_NOTE_KEYS if k in env and _env_pinned(env, k)},
+        "env_starts": {k: env[k] for k in ENV_NOTE_KEYS if k in env and not _env_pinned(env, k) and k not in menu},
         # The render size of a game whose profile has render presets: the player's choice in the menu file
         # ("default": none, the game's own size with its own TAA; title-defaults' preset with HLX). The wrapper
         # reads it from the menu file since 2026-12-10 (6ff5cffff); an older one ignores it there.

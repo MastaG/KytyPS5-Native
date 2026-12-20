@@ -93,9 +93,19 @@ class Launch(unittest.TestCase):
         self.assertEqual((s["flip_rate_default"], s["refresh_hz"]), ("1", 120))
         self.assertFalse(main._launch_settings("PPSA00001", "01.000.000")["upscaler_supported"])
         self.put("menu/PPSA00001", "KYTY_UPSCALER=game\nKYTY_FRAMEGEN=off\nKYTY_FLIP_RATE=title\n")
+        # An env file line of a name the menu file holds: the menu file wins, nothing to say.
         self.put("env/PPSA00001", "KYTY_FLIP_RATE=0 # mine\n")
         s = main._launch_settings("PPSA00001", "01.002.001")
-        self.assertEqual((s["upscaler"], s["flip_rate"], s["env_sets"]), ("game", "title", {"KYTY_FLIP_RATE": "0"}))
+        self.assertEqual((s["upscaler"], s["flip_rate"], s["env_sets"], s["env_starts"]), ("game", "title", {}, {}))
+        # Pinned (KYTYPS5_PIN): the env file's value wins and the row says so.
+        self.put("env/PPSA00001", "KYTY_FLIP_RATE=0 # mine\nKYTYPS5_PIN=KYTY_FLIP_RATE\n")
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertEqual((s["flip_rate"], s["env_sets"], s["env_starts"]), ("title", {"KYTY_FLIP_RATE": "0"}, {}))
+        # Not pinned and no menu line: what the game starts with.
+        self.put("menu/PPSA00001", "KYTY_UPSCALER=game\n")
+        self.put("env/PPSA00001", "KYTY_FLIP_RATE=0\n")
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertEqual((s["env_sets"], s["env_starts"]), ({}, {"KYTY_FLIP_RATE": "0"}))
 
     def test_postfx(self):
         lut = os.path.join(self.root, "lut")
@@ -336,7 +346,7 @@ class Launch(unittest.TestCase):
             self.assertFalse(asyncio.run(p.set_image_option("PPSA00001", "KYTY_HLX_DESPECKLE", bad))["ok"], bad)
         self.put("menu/PPSA00001", "KYTY_HLX_DESPECKLE=7\n")
         self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["despeckle"], "default")
-        self.put("env/PPSA00001", "KYTY_HLX_DESPECKLE=0\n")
+        self.put("env/PPSA00001", "KYTY_HLX_DESPECKLE=0\nKYTYPS5_PIN=all\n")
         self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["env_sets"], {"KYTY_HLX_DESPECKLE": "0"})
 
     def test_hlx_fsr4_full(self):
@@ -560,7 +570,7 @@ class Launch(unittest.TestCase):
         self.put("menu/PPSA26344", "KYTY_RENDER_RESOLUTION=fixed:999\n")
         self.assertEqual(main._launch_settings("PPSA26344", "02.002.000")["rr"], "default")
         # The env file's line wins: shown as such.
-        self.put("env/PPSA26344", "KYTY_RENDER_RESOLUTION=fixed:1080\n")
+        self.put("env/PPSA26344", "KYTY_RENDER_RESOLUTION=fixed:1080\nKYTYPS5_PIN=KYTY_RENDER_RESOLUTION\n")
         self.assertEqual(main._launch_settings("PPSA26344", "02.002.000")["env_sets"], {"KYTY_RENDER_RESOLUTION": "fixed:1080"})
         # Wolverine 01.001.005: the "step" backend, only with a Kyty that has it; its table's heights, upper limits;
         # its heights are valid values; KYTY_RENDER_STEP_TABLE=0 in the env file turns it off; another version: none.

@@ -715,7 +715,7 @@ void StepRenderResolution(UpscalingItem item, int step) {
 	RrApply(v, to);
 }
 
-// HLX DLSS backend (next start): KYTY_HLX_BACKEND in the menu file, read by the run script (the game's env file wins
+// HLX DLSS backend (next start): KYTY_HLX_BACKEND in the menu file, read by the run script (a value the game's env file pins wins
 // over it). Offered when the helper has the Vulkan route: the run script's KYTY_MENU_HLX_VULKAN is 1, or "built" when
 // HelixSR's Vulkan kernels are built already. No line until the player picks a value.
 bool HlxBackendOffered() {
@@ -844,7 +844,7 @@ V2Image V2ImageNow() {
 	im.disp.hdr           = PresentationHdr(); // (the presenter's swapchain: HDR10 or SDR; G38)
 	im.disp.refresh_hz    = static_cast<int>(VideoOut::VideoOutVblankHz()); // (the title's vblank rate: "cap 30"; G22)
 	auto& n               = im.now;
-	n.env_set             = IP::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")); // (greyed: the env file wins; G21)
+	n.env_set             = IP::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")); // (greyed: pinned in the env file, KYTYPS5_PIN; G21)
 	// A row the env file sets shows the env file's value (G62); the menu file's line stays as it is.
 	const auto env_row    = [&](IP::RowKey k, const char* key) { return IP::EnvRowValue(n.env_set, k, std::getenv(key)); };
 	n.render              = RrShownChoice(v).c;
@@ -942,7 +942,7 @@ std::string UpscalingNote(UpscalingItem item) {
 	}
 	if (item == UpItemHlxBackend) {
 		const char* v = std::getenv("KYTY_MENU_HLX_VULKAN");
-		return std::string("For HLX DLSS, from the next start (the game's env file wins over this row). D3D12 is the default and the "
+		return std::string("For HLX DLSS, from the next start (a value pinned in the game's env file wins over this row). D3D12 is the default and the "
 		                   "faster one (HLX DLSS 4.4 ms a frame against 5.4 ms on Vulkan, measured at 4K). ") +
 		       (v != nullptr && std::string(v) == "built" ? "HelixSR's Vulkan kernels are built already."
 		                                                  : "The first start with Vulkan builds HelixSR's Vulkan kernels before the game "
@@ -1325,7 +1325,7 @@ bool g_flip_rate_title = [] {
 }();
 
 // The Controller prompts row (Controllers tab; loader/padGlyphs.h): once it changed the choice, the menu file gets a
-// KYTY_PAD_GLYPHS line (the run script passes it at the next start; the title's env file wins over it).
+// KYTY_PAD_GLYPHS line (the run script passes it at the next start; a value the title's env file pins wins over it).
 std::atomic<bool> g_pad_prompts_set {false};
 
 // The run script passes KYTY_MENU_SETTINGS (~/.config/KytyPS5-Native/menu/<title id>): the upscaler, frame
