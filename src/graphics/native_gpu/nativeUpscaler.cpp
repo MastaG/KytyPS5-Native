@@ -1081,6 +1081,20 @@ bool EnsureControl() {
 	return true;
 }
 
+// A PSSR packet's render-size regions: the packet's size; on a base-console entry whose title sets its own render size
+// frame by frame (loader/pssrUnlock.h DynamicInputs, PPSA07631), at least the largest size its dynamic resolution allows
+// now, so the size can change without a new layout (as the TAA route lays out for dynamic resolution).
+void PssrRegionSize(const Snapshot& s, uint32_t* w, uint32_t* h) {
+	*w = s.Field<uint32_t>(0x6f8);
+	*h = s.Field<uint32_t>(0x6fc);
+	if (Loader::PssrUnlock::DynamicInputs()) {
+		uint32_t mw = 0, mh = 0;
+		Loader::PssrUnlock::MaxRender(&mw, &mh);
+		*w = std::max(*w, mw);
+		*h = std::max(*h, mh);
+	}
+}
+
 bool InitDevice(const Snapshot& s) {
 	if (g_dev.ok) {
 		return true;
@@ -1134,10 +1148,7 @@ bool InitDevice(const Snapshot& s) {
 				r.w = level.first;
 				r.h = level.second;
 			}
-			if (pssr) { // the packet's render size (the clear runs over it)
-				r.w = s.Field<uint32_t>(0x6f8);
-				r.h = s.Field<uint32_t>(0x6fc);
-			}
+			if (pssr) PssrRegionSize(s, &r.w, &r.h); // the packet's render size (the clear runs over it)
 			full_bytes(r.w, r.h, 1);
 			if (fit && !fixed && !pssr) fit_size(r, s.res[kColor].t.Width5() + 1u, s.res[kColor].t.Height5() + 1u, need_in); // (the colour's extent)
 			r.format = 1; // 8_UNORM
@@ -1158,8 +1169,11 @@ bool InitDevice(const Snapshot& s) {
 		if (pssr) {
 			// The packet's render size for the inputs, its context's output size for the output; none of the presets, output
 			// settings or KYTY_UPSCALER_FIT below. The helper's fixed formats; the copies convert through the title's T#s.
-			r.w      = i == kOutput ? out_w : s.Field<uint32_t>(0x6f8);
-			r.h      = i == kOutput ? out_h : s.Field<uint32_t>(0x6fc);
+			PssrRegionSize(s, &r.w, &r.h);
+			if (i == kOutput) {
+				r.w = out_w;
+				r.h = out_h;
+			}
 			r.format = i == kDepth ? 22u : i == kMotion ? 29u : 71u;
 			r.bpp    = BytesPerElement(r.format);
 			full_bytes(r.w, r.h, r.bpp);
@@ -6847,9 +6861,11 @@ bool PssrTitle() {
 // KYTY_NATIVE_PSSR=hlx-hdr on PPSA38500, in Pro mode or on the base-console PSSR path (KYTY_PSSR_BASE, installed by the
 // loader before guest entry): the PSSR packets are the upscaler route; the TAA and composite routes stay off for the
 // session (decided before any TAA work can be armed). This switch never turns Pro mode on (--trinity does).
+// (2026-12-20: a base-console session is the loader's own approval of the executable, PPSA07631 included, which has no
+// TAA profile; Pro mode stays PPSA38500 with its verified profile.)
 bool PssrSession() {
 	return PssrMode() == PssrBridge::Mode::HlxHdr &&
-	       (Loader::SystemContentIsTrinityMode() || Loader::PssrUnlock::Enabled()) && PssrTitle();
+	       (Loader::PssrUnlock::Enabled() || (Loader::SystemContentIsTrinityMode() && PssrTitle()));
 }
 // MAKO FG on the PSSR route: KYTY_FRAMEGEN=mako with Kyty's own runtime (KYTY_MAKO_FG_RUNTIME=kyty), the only frame
 // generation this route takes (the loader refuses the others, pssrUnlockInstall.h). Its guides are the PSSR packet's
@@ -7018,8 +7034,12 @@ const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs:
 	SetField<float>(*s, 0x72c, 1.0f);
 	if (!DeviceReady(*s)) return "starting";
 	// A helper laid out for another size or other flags goes; the next one is laid out for these packets.
-	if (g_hlx < 0 || g_layout_flags.load() != s->pssr_flags || g_dev.region[kColor].w != r.width ||
-	    g_dev.region[kColor].h != r.height || g_dev.region[kOutput].w != e.context_width || g_dev.region[kOutput].h != e.context_height) {
+	// (DynamicInputs: the regions hold any size up to theirs; a larger one lays out again, at the new largest size)
+	const bool dyn       = Loader::PssrUnlock::DynamicInputs();
+	const bool size_fits = dyn ? r.width <= g_dev.region[kColor].w && r.height <= g_dev.region[kColor].h
+	                           : g_dev.region[kColor].w == r.width && g_dev.region[kColor].h == r.height;
+	if (g_hlx < 0 || g_layout_flags.load() != s->pssr_flags || !size_fits ||
+	    g_dev.region[kOutput].w != e.context_width || g_dev.region[kOutput].h != e.context_height) {
 		g_hlx_retire.store(true);
 		g_hlx_reset.store(true);
 		return "layout";
@@ -7071,7 +7091,12 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 	Pssr::Extension        e {};
 	bool                   has_ext = false;
 	const bool             parsed  = Pssr::ParsePacket(body, count, &r, &e, &has_ext);
-	const PssrBridge::Verdict v    = PssrBridge::Assess(parsed, r, has_ext ? &e : nullptr, compute_ring, cond_exec, barrier, {},
+	PssrBridge::Limits lim;
+	if (Loader::PssrUnlock::DynamicInputs()) { // (the title's own dynamic resolution: up to the output, PssrRegionSize)
+		lim.max_render_w = lim.max_output_w;
+		lim.max_render_h = lim.max_output_h;
+	}
+	const PssrBridge::Verdict v    = PssrBridge::Assess(parsed, r, has_ext ? &e : nullptr, compute_ring, cond_exec, barrier, lim,
 	                                                         Loader::PssrUnlock::Enabled());
 	const bool                temporal = mode == PssrBridge::Mode::HlxHdr;
 	std::lock_guard lock(g_pssr.m);

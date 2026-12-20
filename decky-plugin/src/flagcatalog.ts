@@ -431,7 +431,7 @@ export const FLAG_TABS: FlagTab[] = [
         title: "PSSR (the PS5 Pro upscaler)",
         flags: [
           {
-            ...f("KYTY_PSSR_BASE", "PSSR inputs without Pro mode", "Off", "Experimental, version 01.002.001 only: the game takes its PS5 Pro PSSR path while keeping its PS5 graphics settings, and its own PSSR inputs (colour, depth, motion vectors, jitter) go to the upscaler chosen in the Upscaler row (HLX FSR 4, HLX DLSS, FSR 3.1.4 (Kyty)). No Pro mode and no extra memory. The render size comes from the preset (Performance 1080p, Quality 1440p, ...) or the Render resolution row, 720p to 1440p. Needs that upscaler at start, frame generation off, FSR 3 (fixed, not dynamic) or MAKO FG with its Kyty runtime and no output size; otherwise the game runs as without this row (the log says why). Render resolution changes apply during play while \"PSSR: live render size\" is on (the default). From David's fork", [
+            ...f("KYTY_PSSR_BASE", "PSSR inputs without Pro mode", "Off", "Experimental, on the game versions Kyty knows this path for (another version: the log says so and the game runs as without this row): the game takes its PS5 Pro PSSR path while keeping its PS5 graphics settings, and its own PSSR inputs (colour, depth, motion vectors, jitter) go to the upscaler chosen in the Upscaler row (HLX FSR 4, HLX DLSS, FSR 3.1.4 (Kyty)). No Pro mode and no extra memory. The render size: where the game has its own dynamic resolution, that, within the bounds the Render resolution rows set; otherwise the preset or the Render resolution row. Needs that upscaler at start, frame generation off, FSR 3 (fixed, not dynamic) or MAKO FG with its Kyty runtime and no output size; otherwise the game runs as without this row (the log says why). From David's fork", [
               ["1", "On"],
               ["0", "Off"],
             ]),
@@ -450,7 +450,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "pssr_live",
           },
           {
-            ...f("KYTY_PSSR_BASE_FREE", "PSSR: give back its unused memory", "On", "On by default since 2026-12-18, acts only with \"PSSR inputs without Pro mode\" (version 01.002.001): the game reserves about 310 MiB for the PS5 Pro's PSSR library; Kyty's PSSR does not use it, so that memory goes back to the system (the log's [pssr-base] lines say how much: 272 MiB on a 1080p run). Off: the memory stays taken", [
+            ...f("KYTY_PSSR_BASE_FREE", "PSSR: give back its unused memory", "On", "On by default since 2026-12-18, acts only with \"PSSR inputs without Pro mode\": the game reserves about 310 MiB for the PS5 Pro's PSSR library; Kyty's PSSR does not use it, so that memory goes back to the system (the log's [pssr-base] lines say how much). Off: the memory stays taken", [
               ["0", "Off"],
             ]),
             needs: "pssr_base_free",

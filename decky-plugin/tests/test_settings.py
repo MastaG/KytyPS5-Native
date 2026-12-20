@@ -1099,7 +1099,13 @@ class FlagTextTest(unittest.TestCase):
         for name in ("KYTY_PPSA38500_TEMPORAL", "KYTY_LIVE_RENDER_SCALE", "KYTY_PSSR_BASE", "KYTY_PAD_GLYPHS"):
             for tid in ("PPSA38500", "PPSA01547", "PPSA29660"):
                 self.assertIn(name, rows(tid))
-            self.assertNotIn(name, rows("PPSA07631"))
+            if name != "KYTY_PSSR_BASE":
+                self.assertNotIn(name, rows("PPSA07631"))
+        # (the base-console PSSR path has a PPSA07631 01.005.002 entry since 2026-12-20; its live render size does not)
+        self.assertIn("KYTY_PSSR_BASE", rows("PPSA07631"))
+        self.assertIn("KYTY_PSSR_BASE_FREE", rows("PPSA07631"))
+        self.assertNotIn("KYTY_PSSR_LIVE", rows("PPSA07631"))
+        self.assertNotIn("KYTY_PSSR_BASE", rows("PPSA01342"))
         self.assertIn("KYTY_RENDER_DRS_BOUNDS", rows("PPSA07631"))
         self.assertNotIn("KYTY_RENDER_DRS_BOUNDS", rows("PPSA38500"))
         self.assertIn("KYTY_RENDER_MODE_TABLE", rows("PPSA01342"))

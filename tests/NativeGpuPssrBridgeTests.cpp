@@ -264,7 +264,7 @@ void TestPssrUnlock() {
 	namespace U = Loader::PssrUnlock;
 	const U::Title* t = U::Find("PPSA38500", "01.002.001");
 	Check(t != nullptr && U::Find("PPSA38500", "01.002.000") == nullptr && U::Find("PPSA07631", "01.002.001") == nullptr,
-	      "one entry: PPSA38500 01.002.001 only");
+	      "PPSA38500 01.002.001 only (PPSA07631 01.005.002 has its own entry)");
 	Check(t->site_count == 22 && t->shared_blocks == 123 && t->context_blocks == 32, "David's 22 sites and block counts");
 	// cmp byte [rip+disp], 1 at an RVA whose operand is the SoC byte
 	uint8_t       cmp[7]  = {0x80, 0x3d, 0, 0, 0, 0, 1};
@@ -324,6 +324,121 @@ void TestPssrUnlock() {
 	Check(!U::Contiguous(blocks, 2, 2, 12000 * U::kMiB), "past the direct memory");
 	Check(U::Contiguous(blocks, 2, 2, 12800 * U::kMiB), "inside a larger direct memory");
 	Check(!U::Enabled() && U::SharedBlocks() == 0 && !U::OutputIs(3840, 2160), "nothing active without the installer");
+}
+
+// loader/pssrUnlock.h's second kind of entry (PPSA07631 01.005.002, 2026-12-20): one byte patch at the PSSR plugin's
+// start, the title's own dynamic resolution, the library's blocks one by one.
+void TestPssrUnlockSaros() {
+	namespace U = Loader::PssrUnlock;
+	const U::Title* t = U::Find("PPSA07631", "01.005.002");
+	Check(t != nullptr && U::Find("PPSA07631", "01.005.001") == nullptr, "PPSA07631 01.005.002 only");
+	Check(t->site_count == 0 && t->patch_count == 1 && t->title_render_size && t->blocks_apart && t->scale_site == 0,
+	      "patches, no compare sites or scale load");
+	Check(t->shared_blocks == 123 && t->context_blocks == 32 && t->output_w == 3840 && t->output_h == 2160, "blocks and output");
+	const auto& pt = t->patches[0];
+	Check(pt.rva == 0xc68a53 && pt.len == 5, "the call at the plugin's start");
+	const uint8_t call[8] = {0xe8, 0xcc, 0x05, 0x00, 0x00, 0x84, 0xc0, 0x75}; // call 0xc69024; test al, al; jne
+	Check(U::PatchMatches(call, pt), "the shipped call matches");
+	const uint8_t mov[5] = {0xb0, 0x01, 0x0f, 0x1f, 0x00}; // mov al, 1; nop dword [rax]
+	Check(std::memcmp(pt.to, mov, 5) == 0 && !U::PatchMatches(mov, pt), "the patch's bytes; an already patched site does not match");
+	uint8_t other[8];
+	std::memcpy(other, call, 8);
+	other[1] = 0xcd;
+	Check(!U::PatchMatches(other, pt), "a call elsewhere does not match");
+	U::Title::Patch empty {};
+	Check(!U::PatchMatches(call, empty), "a zero-length patch never matches");
+	// No renderer state: any state is ready (each dispatch's size is checked by the bridge)
+	Check(U::Ready(*t, U::Renderer {}, 0) && U::Ready(*t, U::Renderer {1, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 1080), "no renderer state");
+	// The dynamic resolution's sizes: 41.666 % .. 60 % of 4K, any floor or Fixed the rows allow, 16:9 within a pixel
+	Check(U::RenderSizeOk(*t, 1600, 900) && U::RenderSizeOk(*t, 2304, 1296) && U::RenderSizeOk(*t, 1744, 981) &&
+	          U::RenderSizeOk(*t, 640, 360) && U::RenderSizeOk(*t, 3840, 2160),
+	      "360p..2160p at 16:9");
+	Check(U::RenderSizeOk(*t, 1745, 981) && !U::RenderSizeOk(*t, 1750, 981) && !U::RenderSizeOk(*t, 600, 338), "aspect, range");
+	// Blocks one by one
+	struct Block {
+		uint64_t offset, size;
+	} b[] = {{10 * U::kBlock, U::kBlock}, {3 * U::kBlock, U::kBlock}, {7 * U::kBlock, U::kBlock}};
+	Check(U::Apart(b, 3, 3, 12000 * U::kMiB), "three blocks anywhere, in any order");
+	Check(!U::Apart(b, 3, 2, 12000 * U::kMiB) && !U::Apart(b, 2, 3, 12000 * U::kMiB), "another count");
+	const uint64_t shared[] = {7 * U::kBlock};
+	Check(!U::Apart(b, 3, 3, 12000 * U::kMiB, shared, 1), "a block the shared resources hold");
+	b[2].offset = 3 * U::kBlock;
+	Check(!U::Apart(b, 3, 3, 12000 * U::kMiB), "the same block twice");
+	b[2].offset = 7 * U::kBlock + 4096;
+	Check(!U::Apart(b, 3, 3, 12000 * U::kMiB), "a misaligned block");
+	b[2].offset = 12000 * U::kMiB - U::kBlock;
+	Check(U::Apart(b, 3, 3, 12000 * U::kMiB), "the last block of the direct memory");
+	b[2].offset = 12000 * U::kMiB;
+	Check(!U::Apart(b, 3, 3, 12000 * U::kMiB), "past the direct memory");
+	b[2]        = {7 * U::kBlock, U::kBlock / 2};
+	Check(!U::Apart(b, 3, 3, 12000 * U::kMiB), "a half block");
+	Check(!U::Apart(static_cast<const Block*>(nullptr), 0, 0, 12000 * U::kMiB), "no blocks");
+
+	// A session: the inputs may be larger images than the frame's size (the dynamic resolution's buffers are at its
+	// largest size); the frame's size moves within the range without a new session.
+	Check(!U::DynamicInputs() && !U::OwnsScale() && !U::BlocksApart(), "nothing active without the installer");
+	static uint32_t max_w = 2304, max_h = 1296;
+	static const U::Session saros {0, t, 0, 0, 12000 * U::kMiB, nullptr, nullptr, [](uint32_t* w, uint32_t* h) {
+		                               *w = max_w;
+		                               *h = max_h;
+	                               }};
+	U::g_active.store(&saros);
+	uint32_t mw = 0, mh = 0;
+	U::MaxRender(&mw, &mh);
+	Check(U::DynamicInputs() && !U::OwnsScale() && U::BlocksApart() && mw == 2304 && mh == 1296, "the session's kind and range");
+	max_w = 5000;
+	max_h = 2400;
+	U::MaxRender(&mw, &mh);
+	Check(mw == 3840 && mh == 2160, "the range is kept within the output");
+	max_w = 2304;
+	max_h = 1296;
+	Check(U::SetLiveHeight(1080) == 0 && U::g_scale == 0.5f, "no live scale: the title's own resolution");
+	Packet p = Ppsa38500At1080(); // (the PSSR library's contract: the same formats on every title)
+	p.e.dispatch_id = p.e.context_generation = 1;
+	p.r.width  = 1600;
+	p.r.height = 900;
+	SetTexture(p.r.output, 3840, 2160, kRgba16f, 0x100000000ull, 27);
+	SetTexture(p.r.input, 2304, 1296, kRgba16f, 0x200000000ull, 27);
+	SetTexture(p.r.depth, 2304, 1296, kR32f, 0x300000000ull, 24);
+	SetTexture(p.r.motion, 2304, 1296, kRg16f, 0x400000000ull, 27);
+	SetTexture(p.r.exposure, 1, 1, 77, 0x500000000ull);
+	p.r.depth[6] = p.r.motion[6] = 1u << 21u;
+	p.r.depth[3]  = (p.r.depth[3] & ~4095u) | 516;
+	p.r.motion[3] = (p.r.motion[3] & ~4095u) | 556;
+	const auto assess = [&] { return Assess(true, p.r, &p.e, false, false, true, {}, true); };
+	Check(BaseMfsr2(p.r, p.e) && assess().LinearReady(), "a 1600x900 frame in 2304x1296 images");
+	p.r.width  = 2304;
+	p.r.height = 1296;
+	Check(BaseMfsr2(p.r, p.e), "the frame at the images' size");
+	p.r.width  = 2320;
+	p.r.height = 1305;
+	Check(!BaseMfsr2(p.r, p.e), "a frame larger than its images");
+	p.r.width  = 1600;
+	p.r.height = 900;
+	SetTexture(p.r.output, 2304, 1296, kRgba16f, 0x100000000ull, 27);
+	Check(!BaseMfsr2(p.r, p.e), "the output stays exactly the context's 4K");
+	SetTexture(p.r.output, 3840, 2160, kRgba16f, 0x100000000ull, 27);
+	static const U::Session gta {0, U::Find("PPSA38500", "01.002.001"), 1920, 1080, 12800 * U::kMiB, nullptr};
+	U::g_active.store(&gta);
+	Check(!U::DynamicInputs() && U::OwnsScale() && !BaseMfsr2(p.r, p.e), "the other kind of entry keeps exact sizes");
+	U::g_active.store(nullptr);
+	// The packet as Saros sends it (run ip-sp-pf4-192540): libPsml's standard output (11_11_10, standard tiling), an
+	// R11G11B10F colour, an infinite far plane (issues kNonFiniteDepthRange).
+	Packet q = Ppsa38500At1080();
+	q.e.dispatch_id = q.e.context_generation = 1;
+	SetTexture(q.r.output, 3840, 2160, kR11g11b10f, 0x100000000ull, 1);
+	SetTexture(q.r.input, 1920, 1080, kR11g11b10f, 0x200000000ull, 27);
+	q.e.present |= Libs::Graphics::Pssr::kHasDepthRange;
+	q.e.depth_range[0] = 10.0f;
+	q.e.depth_range[1] = INFINITY;
+	q.e.issues |= Libs::Graphics::Pssr::kNonFiniteDepthRange;
+	const auto qv = Assess(true, q.r, &q.e, false, false, true, {}, true);
+	Check(qv.LinearReady(), "the standard output takes the spatial write on the base path");
+	Check(InfiniteFar(q.e), "an infinite far plane");
+	q.e.depth_range[1] = NAN;
+	Check(!InfiniteFar(q.e) && !HlxContract(q.r, q.e, qv), "a NaN far plane is no infinite one");
+	q.e.depth_range[1] = 10000.0f;
+	Check(!InfiniteFar(q.e), "a finite far plane");
 }
 
 // The base-console path's views (David's ff960df01 / 1c53e545a test, with the session's render range).
@@ -472,6 +587,7 @@ int main() {
 	TestHlxContract();
 	TestModeAndLogGate();
 	TestPssrUnlock();
+	TestPssrUnlockSaros();
 	TestBaseViews();
 	TestPackSwitches();
 	TestPerceptualBridge();

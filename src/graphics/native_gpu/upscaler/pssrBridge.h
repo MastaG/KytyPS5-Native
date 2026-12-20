@@ -127,7 +127,11 @@ inline bool BaseMfsr2(const Pssr::Request& r, const Pssr::Extension& e) {
 		const auto& t = *views[i];
 		const uint32_t w = i == 4 ? 1 : i == 3 ? 3840 : r.width;
 		const uint32_t h = i == 4 ? 1 : i == 3 ? 2160 : r.height;
-		if (!Temporal::SingleView(t, w, h) || t.Width5() + 1 != w || t.Height5() + 1 != h ||
+		// (an entry whose title sets its own render size frame by frame, PPSA07631: the inputs may be larger images than
+		// the frame's size, up to the output; the frame's rectangle starts at 0, 0)
+		const bool larger = i < 3 && Loader::PssrUnlock::DynamicInputs() && t.Width5() + 1 >= w && t.Height5() + 1 >= h &&
+		                    t.Width5() + 1 <= 3840 && t.Height5() + 1 <= 2160;
+		if (!Temporal::SingleView(t, w, h) || (!larger && (t.Width5() + 1 != w || t.Height5() + 1 != h)) ||
 		    uint32_t(t.Format()) != formats[i]) return false;
 		for (unsigned j = 0; j < i; ++j) if (t.Base40() == views[j]->Base40()) return false;
 	}
