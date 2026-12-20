@@ -6390,6 +6390,37 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 				LogJson("{\"event\":\"rr_composite_follow\",\"from\":%d,\"to\":%d,\"render\":[%u,%u]}", cur, seen, w, h);
 			}
 		}
+		// A live render size (the Render resolution row changed with the title running, a startup render preset plan):
+		// followed too, once the title has rendered 30 frames in a row at a size of the grid that is not above the
+		// upscaler's target. The helper restarts at that size, meanwhile the title keeps its TAA. Before 2026-12-20 the
+		// route waited for the preset's size without end and without a word (gaps.md G80).
+		// KYTY_UPSCALER_LIVE_FOLLOW=0 turns it off. Bounded: one restart per change that held for 30 frames.
+		else if (static const bool follow = [] {
+			         const char* v = std::getenv("KYTY_UPSCALER_LIVE_FOLLOW");
+			         return v == nullptr || !(v[0] == '0' && v[1] == '\0');
+		         }();
+		         follow && Prof().taa_startup_presets && RuntimeVerified()) {
+			static int      cand = -1;
+			static unsigned held = 0;
+			const int       seen = LevelOfSize(static_cast<int>(w), static_cast<int>(h));
+			const int       cur  = g_level.load();
+			const int       top  = (2160 - TargetHeight(static_cast<UpscalerKind>(g_upscaler.load()), g_output_h.load())) / 72;
+			if (seen > 0 && seen >= top && seen != cur && w == o.Width5() + 1u && h == o.Height5() + 1u) {
+				held = seen == cand ? held + 1u : 1u;
+				cand = seen;
+				if (held >= 30u) {
+					g_level  = seen;
+					g_preset = PresetOfLevel(seen);
+					if (g_dev.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0) g_hlx_retire.store(true);
+					LogJson("{\"event\":\"composite_follow_live\",\"from\":%d,\"to\":%d,\"render\":[%u,%u]}", cur, seen, w, h);
+					cand = -1;
+					held = 0;
+				}
+			} else {
+				cand = -1;
+				held = 0;
+			}
+		}
 		const auto level = LevelSize(g_level.load());
 		if (w != o.Width5() + 1u || h != o.Height5() + 1u || w != level.first || h != level.second || !RuntimeVerified() ||
 		    !g_hlx_healthy.load() || g_hlx_retire.load() || !DeviceReady(*s)) {
@@ -6397,6 +6428,16 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 			if (RuntimeVerified() && (w != level.first || h != level.second) && told.fetch_add(1) < 3) {
 				LogJson("{\"event\":\"composite_route_waits\",\"why\":\"render size is not the preset's\",\"render\":[%u,%u],\"preset\":[%u,%u]}", w, h,
 				        level.first, level.second);
+			}
+			// Said on screen once it has lasted two seconds' worth of frames (a followed change restarts within one).
+			static unsigned waited = 0;
+			if (RuntimeVerified() && (w != level.first || h != level.second)) {
+				if (++waited == 120u) {
+					ImagePipeline::ReportFallback("upscaler", UpscalerName(static_cast<UpscalerKind>(g_upscaler.load())), "the game's TAA",
+					                              "the game renders " + std::to_string(w) + "x" + std::to_string(h) + ", a size the upscaler cannot take");
+				}
+			} else {
+				waited = 0;
 			}
 			return false;
 		}
