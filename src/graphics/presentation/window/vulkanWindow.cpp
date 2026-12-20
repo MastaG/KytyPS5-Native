@@ -431,7 +431,8 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 		}
 	}
 	// KYTY_FRAMEGEN=mako (makoFrameGen.h): the timeline semaphore shared with mako-fg-host. Not asked for otherwise.
-	if (Libs::Graphics::MakoFrameGen::Selected() && graphics.dma_buf_import_enabled) {
+	// KYTY_FLIP_AHEAD_FENCE (nativeShadow.h): the title's job fence, imported as a semaphore for a flip queued ahead.
+	if ((Libs::Graphics::MakoFrameGen::Selected() && graphics.dma_buf_import_enabled) || Libs::Graphics::NativeGpu::FlipAheadFenceOn()) {
 		graphics.external_semaphore_fd_enabled = add(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
 	}
 #endif

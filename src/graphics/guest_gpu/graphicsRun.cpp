@@ -33,6 +33,7 @@
 #include <mutex>
 #include <semaphore>
 #include <thread>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -1347,12 +1348,92 @@ void CommandProcessor::EopFlipRequest(uint64_t request_id) {
 	GetScheduler().Flush();
 }
 
+// KYTY_FLIP_AHEAD_FENCE (nativeShadow.h): the title's job fence as a semaphore the flip's passes wait on. GPU thread
+// only. A semaphore is destroyed once the submission that waited on it has run; at most 16 are kept (the oldest is
+// waited for).
+namespace {
+struct FlipFenceWaits {
+	struct Used {
+		vk::Semaphore semaphore;
+		uint64_t      tick;
+	};
+	std::deque<Used> used;
+	uint64_t         missing = 0;
+};
+FlipFenceWaits g_flip_fence_waits;
+
+vk::Semaphore ImportFlipFence(GraphicContext& graphics, int fd, const char** why) {
+	if (fd < 0) {
+		*why = "the title's job has no fence";
+		return nullptr;
+	}
+	static const auto import_fd = reinterpret_cast<PFN_vkImportSemaphoreFdKHR>(
+	    graphics.external_semaphore_fd_enabled ? VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr(static_cast<VkDevice>(graphics.device), "vkImportSemaphoreFdKHR") : nullptr);
+	if (import_fd == nullptr) {
+		::close(fd);
+		*why = "the device has no VK_KHR_external_semaphore_fd";
+		return nullptr;
+	}
+	vk::SemaphoreCreateInfo create_info {};
+	vk::Semaphore           semaphore = nullptr;
+	if (graphics.device.createSemaphore(&create_info, nullptr, &semaphore) != vk::Result::eSuccess) {
+		::close(fd);
+		*why = "no semaphore";
+		return nullptr;
+	}
+	VkImportSemaphoreFdInfoKHR info {};
+	info.sType      = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR;
+	info.semaphore  = static_cast<VkSemaphore>(semaphore);
+	info.flags      = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT;
+	info.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+	info.fd         = fd;
+	if (import_fd(static_cast<VkDevice>(graphics.device), &info) != VK_SUCCESS) { // (the fd stays ours on failure)
+		::close(fd);
+		graphics.device.destroySemaphore(semaphore, nullptr);
+		*why = "the fence could not be imported";
+		return nullptr;
+	}
+	return semaphore;
+}
+} // namespace
+
 void CommandProcessor::EopFlipAhead(uint32_t ctx) {
 	auto& video_out = m_renderer.GetVideoOut();
-	if (video_out.PrepareFlipAhead(ctx, CurrentBuffer())) {
-		GetScheduler().Flush();
-		video_out.DrawFlipAhead();
+	if (!NativeGpu::FlipAheadFenceOn()) {
+		if (video_out.PrepareFlipAhead(ctx, CurrentBuffer())) {
+			GetScheduler().Flush();
+			video_out.DrawFlipAhead();
+		}
+		return;
 	}
+	auto& graphics = m_renderer.GetGraphics();
+	auto& waits    = g_flip_fence_waits;
+	while (!waits.used.empty() && (waits.used.size() >= 16 || GetScheduler().IsFree(waits.used.front().tick))) {
+		GetScheduler().Wait(waits.used.front().tick);
+		graphics.device.destroySemaphore(waits.used.front().semaphore, nullptr);
+		waits.used.pop_front();
+	}
+	const char*         why       = "";
+	const vk::Semaphore semaphore = ImportFlipFence(graphics, NativeGpu::ShadowTakeFlipFence(ctx), &why);
+	if (semaphore == nullptr) {
+		// Not queued ahead: the flip's frame is taken at its interrupt, as with KYTY_FLIP_AHEAD=0.
+		if (waits.missing++ == 0 || waits.missing % 10000 == 0) {
+			std::fprintf(stderr, "flip ahead: %s: the flip's frame is taken at its interrupt (%llu so far)\n", why,
+			             static_cast<unsigned long long>(waits.missing));
+		}
+		return;
+	}
+	if (!video_out.PrepareFlipAhead(ctx, CurrentBuffer())) {
+		graphics.device.destroySemaphore(semaphore, nullptr);
+		return;
+	}
+	// The copy's submission waits for the title's job; the swapchain image's pass follows it on the same queue.
+	SubmitInfo submit;
+	submit.AddWait(semaphore, 0);
+	const uint64_t tick = GetScheduler().CurrentTick();
+	GetScheduler().Flush(submit);
+	waits.used.push_back({semaphore, tick});
+	video_out.DrawFlipAhead();
 }
 
 void CommandProcessor::PrepareCpuFlip(uint64_t request_id) {
