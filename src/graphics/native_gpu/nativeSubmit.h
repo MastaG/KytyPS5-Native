@@ -11,6 +11,7 @@
 
 #if KYTY_GEM_BACKING_SUPPORTED
 
+#include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
 #include <sys/mman.h>
@@ -162,6 +163,10 @@ public:
 	}
 
 	~NativeSubmitter() {
+		if (m_flush_fd >= 0) {
+			::close(m_flush_fd); // frees its context and buffer
+			m_flush_fd = -1;
+		}
 		delete m_kfd_relay;
 		m_kfd_relay = nullptr;
 		for (KfdQueue*& q: m_kfd_queue) {
@@ -743,10 +748,146 @@ public:
 
 	// A stop (Shadow::StopGpu): destroys every KFD queue, the relay included, so the title's compute work
 	// stops where it stands, as the PS5 kernel stops a title's queues. Returns how many KFD destroyed.
+	// KYTY_NATIVE_GPU_FLUSH_VM (a part of KYTY_NATIVE_PATH; superkeka's CreateFlushVm and InvalidateGl2, aab8ba46a): the
+	// GL2 flush job runs in a VM of its own. In the title's VM it shares the VMID reserved for the gfx ring: after any
+	// change to the page tables amdgpu holds the next job on that VMID until every job running on it is done, the gfx
+	// job stuck in the very wait the flush is for among them. Called once by Shadow; without it InvalidateGl2 runs
+	// its job in the title's VM from the scratch area, as before.
+	void CreateFlushVm() {
+		if (m_flush_fd >= 0) {
+			return;
+		}
+		constexpr uint64_t                       kBytes = 4096;
+		static constexpr std::array<uint32_t, 8> kIb    = {(3u << 30u) | (6u << 16u) | (0x58u << 8u) | 2u, // ACQUIRE_MEM, compute
+		                                                   0u,
+		                                                   0xffffffffu,
+		                                                   0xffffffu,
+		                                                   0u,
+		                                                   0u,
+		                                                   0xau,
+		                                                   0x8000u | 0x4000u | 0x200u | 0x100u}; // GL2_WB, GL2_INV, GL1_INV, GLV_INV
+		const std::string self = "/proc/self/fd/" + std::to_string(m_drm_fd); // opened anew: a DRM file and a VM of its own
+		const int         fd   = ::open(self.c_str(), O_RDWR | O_CLOEXEC);
+		auto              fail = [fd](const char* what) {
+			std::fprintf(stderr, "NativeSubmitter: no VM for the GL2 flushes: %s: %s\n", what, std::strerror(errno));
+			if (fd >= 0) {
+				::close(fd);
+			}
+		};
+		if (fd < 0) {
+			return fail("open");
+		}
+		union drm_amdgpu_ctx ctx;
+		std::memset(&ctx, 0, sizeof(ctx));
+		ctx.in.op = AMDGPU_CTX_OP_ALLOC_CTX;
+		if (Ioctl(fd, DRM_IOCTL_AMDGPU_CTX, &ctx) != 0) {
+			return fail("context");
+		}
+		union drm_amdgpu_gem_create c;
+		std::memset(&c, 0, sizeof(c));
+		c.in.bo_size      = kBytes;
+		c.in.alignment    = kBytes;
+		c.in.domains      = AMDGPU_GEM_DOMAIN_GTT;
+		c.in.domain_flags = AMDGPU_GEM_CREATE_CPU_GTT_USWC | AMDGPU_GEM_CREATE_UNCACHED;
+		if (Ioctl(fd, DRM_IOCTL_AMDGPU_GEM_CREATE, &c) != 0) {
+			return fail("buffer");
+		}
+		const uint32_t           handle = c.out.handle;
+		union drm_amdgpu_gem_mmap m;
+		std::memset(&m, 0, sizeof(m));
+		m.in.handle = handle;
+		if (Ioctl(fd, DRM_IOCTL_AMDGPU_GEM_MMAP, &m) != 0) {
+			return fail("buffer offset");
+		}
+		void* p = ::mmap(nullptr, kBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, static_cast<off_t>(m.out.addr_ptr));
+		if (p == MAP_FAILED) {
+			return fail("mmap");
+		}
+		std::memcpy(p, kIb.data(), sizeof(kIb));
+		__sync_synchronize();
+		::munmap(p, kBytes);
+		struct drm_amdgpu_gem_va v;
+		std::memset(&v, 0, sizeof(v));
+		v.handle     = handle;
+		v.operation  = AMDGPU_VA_OP_MAP;
+		v.flags      = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_EXECUTABLE;
+		v.va_address = kIbVa;
+		v.map_size   = kBytes;
+		if (Ioctl(fd, DRM_IOCTL_AMDGPU_GEM_VA, &v) != 0) {
+			return fail("map");
+		}
+		m_flush_fd     = fd; // closing it frees the context and the buffer
+		m_flush_ctx    = ctx.out.alloc.ctx_id;
+		m_flush_handle = handle;
+		// One job now, waited for: a VM that cannot run it is not used (the job then runs in the title's VM, as before).
+		if (!InvalidateGl2Own(1.0)) {
+			std::fprintf(stderr, "NativeSubmitter: no VM for the GL2 flushes: its first job did not run: %s\n", std::strerror(errno));
+			::close(m_flush_fd);
+			m_flush_fd = -1;
+			return;
+		}
+		std::fprintf(stderr, "NativeSubmitter: the GL2 flush job runs in a VM of its own (KYTY_NATIVE_GPU_FLUSH_VM); its first job ran\n");
+	}
+	bool InvalidateGl2Own(double timeout_sec = 0.0) {
+		if (m_flush_fd < 0) {
+			return false;
+		}
+		drm_amdgpu_cs_chunk_ib info;
+		std::memset(&info, 0, sizeof(info));
+		info.va_start    = kIbVa;
+		info.ib_bytes    = 8 * 4u;
+		info.ip_type     = AMDGPU_HW_IP_COMPUTE;
+		info.ip_instance = 0;
+		info.ring        = 0;
+		drm_amdgpu_bo_list_entry entry;
+		std::memset(&entry, 0, sizeof(entry));
+		entry.bo_handle = m_flush_handle;
+		struct drm_amdgpu_bo_list_in list;
+		std::memset(&list, 0, sizeof(list));
+		list.operation    = ~0u;
+		list.list_handle  = ~0u;
+		list.bo_number    = 1;
+		list.bo_info_size = sizeof(entry);
+		list.bo_info_ptr  = reinterpret_cast<uintptr_t>(&entry);
+		std::array<drm_amdgpu_cs_chunk, 2> chunks;
+		std::memset(chunks.data(), 0, sizeof(chunks));
+		chunks[0].chunk_id   = AMDGPU_CHUNK_ID_IB;
+		chunks[0].length_dw  = sizeof(info) / 4;
+		chunks[0].chunk_data = reinterpret_cast<uintptr_t>(&info);
+		chunks[1].chunk_id   = AMDGPU_CHUNK_ID_BO_HANDLES;
+		chunks[1].length_dw  = sizeof(list) / 4;
+		chunks[1].chunk_data = reinterpret_cast<uintptr_t>(&list);
+		const std::array<uint64_t, 2> chunk_ptrs = {reinterpret_cast<uintptr_t>(&chunks[0]), reinterpret_cast<uintptr_t>(&chunks[1])};
+		union drm_amdgpu_cs cs;
+		std::memset(&cs, 0, sizeof(cs));
+		cs.in.ctx_id     = m_flush_ctx;
+		cs.in.num_chunks = 2;
+		cs.in.chunks     = reinterpret_cast<uintptr_t>(chunk_ptrs.data());
+		if (Ioctl(m_flush_fd, DRM_IOCTL_AMDGPU_CS, &cs) != 0) {
+			return false;
+		}
+		if (timeout_sec <= 0.0) {
+			return true;
+		}
+		union drm_amdgpu_wait_cs w;
+		std::memset(&w, 0, sizeof(w));
+		struct timespec ts;
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		w.in.handle  = cs.out.handle;
+		w.in.timeout = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec) +
+		               static_cast<uint64_t>(timeout_sec * 1e9);
+		w.in.ip_type = AMDGPU_HW_IP_COMPUTE;
+		w.in.ring    = 0;
+		w.in.ctx_id  = m_flush_ctx;
+		return Ioctl(m_flush_fd, DRM_IOCTL_AMDGPU_WAIT_CS, &w) == 0 && w.out.status == 0;
+	}
 	// Makes GL2 drop its lines, from a job on a compute ring of amdgpu's: a wait polling cached memory keeps reading the line
 	// it holds, so a CPU store reaches it only after this. No fence is waited for. `offset` is where in the scratch area the
 	// caller keeps 8 dwords, 32-byte aligned, for the IB.
 	bool InvalidateGl2(uint32_t offset) {
+		if (m_flush_fd >= 0) {
+			return InvalidateGl2Own(); // KYTY_NATIVE_GPU_FLUSH_VM
+		}
 		static constexpr std::array<uint32_t, 8> kIb = {(3u << 30u) | (6u << 16u) | (0x58u << 8u) | 2u, // ACQUIRE_MEM, compute
 		                                                0u,
 		                                                0xffffffffu,
@@ -1613,6 +1754,9 @@ private:
 
 	int      m_drm_fd    = -1;
 	uint32_t m_ctx       = 0;
+	int      m_flush_fd     = -1; // CreateFlushVm: a DRM file of its own for the GL2 flush job
+	uint32_t m_flush_ctx    = 0;
+	uint32_t m_flush_handle = 0;
 	uint32_t m_in_syncobj     = 0; // SetGfxInFence: the syncobj the fence is imported into (one, reused)
 	uint32_t m_in_fence_rings = 0; // gfx rings whose next CS still has to wait for it (bit per ring)
 	uint64_t m_in_fences_set  = 0;

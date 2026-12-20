@@ -2108,8 +2108,8 @@ public:
 	// the word is demoted, so its next waits are held on the CPU. Under the gfx watchdog's 1500 ms. Not "met at two wakes in a row", as it was: wakes come
 	// microseconds apart and a queue that has simply not reached the wait yet looked stuck (PPSA03671: 49 drops for 67
 	// waits, each one while the title's queues hand a word between them, and the gfx CP then sat in a partial flush behind
-	// waves that never ended; without the drop 5223 such waits passed on their own). (His job runs in a VM of its
-	// own, CreateFlushVm; ours in the title's, from the stop's scratch dwords: not ported, gaps.md G69.)
+	// waves that never ended; without the drop 5223 such waits passed on their own). (With KYTY_NATIVE_GPU_FLUSH_VM the job runs
+	// in a VM of its own, as his: NativeSubmitter::CreateFlushVm.)
 	void AfterWaitCheck() {
 #if KYTY_GEM_BACKING_SUPPORTED
 		if (m_stopping.load(std::memory_order_acquire) || m_gem == nullptr || m_submitter == nullptr) {
@@ -9137,6 +9137,9 @@ private:
 		if (m_submitter == nullptr) {
 			std::fprintf(stderr, "native shadow: submitter init failed; staying off.\n");
 			return;
+		}
+		if (NativePathPart("KYTY_NATIVE_GPU_FLUSH_VM")) {
+			m_submitter->CreateFlushVm();
 		}
 		// A submission that would wait for a slot while a streamed DCB's CP waits for its next chunk ends
 		// the chain first: the next chunk comes only after this very submission (Stray: a compute IB took a
