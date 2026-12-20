@@ -144,6 +144,7 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Command stream",
         flags: [
+          f("KYTY_NATIVE_PATH", "Run command buffers as written", "Off", "The game's command buffers run on the GPU from the game's own memory; only the packets Kyty must change go through the translator (superkeka's native path). Turns on all of its parts. Tried on two games; a game that hangs or stalls with it on runs with it off"),
           f("KYTY_NATIVE_GPU_TYPED_BASES", "Keep indirect draw bases", "On", "Indirect draws keep the game's bases; off gives superkeka's form"),
           f("KYTY_NATIVE_GPU_TYPED_BASE_ELISION", "Leave out repeated draw bases", "Off", "A base the GPU provably holds already is not set again. Acts only with \"Keep indirect draw bases\" on. Not measured"),
           f("KYTY_NATIVE_GPU_PACK_RESTORE", "Pack restored registers", "Off", "Adjacent restored registers go out in one packet: same values, fewer dwords. Not measured"),
