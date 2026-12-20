@@ -131,7 +131,7 @@ public:
 		// its GPU writes are noted at the buffer's end (its last part); Finished(mark) drops what finished buffers wrote.
 		// (ours, G69) A compute or AGR buffer scanned between two parts of a graphics buffer (the worker translates compute
 		// buffers ahead there) leaves that buffer's open scan as it is: its part state, its top and stop, its write tracking.
-		// Before, it closed the scan, Next then failed and the rest of the graphics buffer was dropped (GTA VI: a frame's
+		// Before, it closed the scan, Next then failed and the rest of the graphics buffer was dropped (PPSA38500: a frame's
 		// label writes never ran and the compute queues waited for good, 2026-12-19). superkeka's has a scan object of its
 		// own for the graphics buffer (m_dcb_scan).
 		const bool keep_part = m_part_open && (acb || agr);
@@ -861,7 +861,7 @@ private:
 		uint32_t sh[kScanFeatShCount] {};
 		uint64_t top = 0, stop = 0; // the scan's top buffer and stop_va
 	};
-	static constexpr uint32_t kCutTable = 64; // about 1 s of GTA VI's cuts
+	static constexpr uint32_t kCutTable = 64; // about 1 s of PPSA38500's cuts
 
 	void AddCutLocked(int ring, uint64_t va, const ShState& st) {
 		for (Cut& c: m_cuts) {

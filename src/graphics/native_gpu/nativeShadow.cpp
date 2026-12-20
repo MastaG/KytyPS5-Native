@@ -2632,7 +2632,7 @@ public:
 	// KYTY_NATIVE_GPU_PASSTHROUGH_PARTS=1 (G69, superkeka's streamed DCBs; default off): a graphics buffer the passthrough
 	// takes goes to the CP in parts while the scan reads on: whenever the CP has run out of the stream, the part planned so
 	// far is laid out, translated and handed over (Worker::PassthroughParts). Needs the chunk stream (CHUNK_STREAM not 0).
-	// 1: buffers of their own; 2: also jobs that carry on or keep open a REWIND stream (GTA VI hung with 2, 2026-12-19).
+	// 1: buffers of their own; 2: also jobs that carry on or keep open a REWIND stream (PPSA38500 hung with 2, 2026-12-19).
 	static int PassthroughPartsLevel() {
 		static const int level = [] {
 			const char* v = std::getenv("KYTY_NATIVE_GPU_PASSTHROUGH_PARTS");
@@ -6627,7 +6627,7 @@ public:
 			if (e.writes.size() >= 16) {
 				break;
 			}
-			// The title's job labels only (GTA VI: 0x1004278000..0x100427a000), or the list fills with its data writes.
+			// The title's job labels only (PPSA38500: 0x1004278000..0x100427a000), or the list fills with its data writes.
 			if (w.span_dw == 0 && w.addr >= 0x1004278000ull && w.addr < 0x100427a000ull) {
 				e.writes.emplace_back(w.addr, w.known ? w.value : ~0ull);
 			}
@@ -12673,7 +12673,7 @@ private:
 			for (auto& [queue, pieces]: m_pending) {
 				// (ours) Between the parts of a DCB handed over in parts (PassthroughParts): not another guest graphics queue's
 				// work. The PS5 runs a command buffer whole on its ring; a buffer of the other queue between two parts wrote a
-				// label the first one's GPU wait then never saw (GTA VI hang 2026-12-19, hypothesis).
+				// label the first one's GPU wait then never saw (PPSA38500 hang 2026-12-19, hypothesis).
 				if (m_parts_queue >= 0 && queue != static_cast<uint32_t>(m_parts_queue) && !IsGuestComputeQueue(queue)) {
 					// How often the rule kept back work that was there (whether it acts at all), and that work's ring.
 					if (!pieces.empty()) {
