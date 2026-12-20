@@ -1133,7 +1133,9 @@ bool InitDevice(const Snapshot& s) {
 		// A TAA title supplies no reactive / composition masks: HLX gets its own, cleared every frame (clear1.s).
 		// (KYTY_PPSA38500_TEMPORAL: the reactive region keeps this layout when the title's own mask is present; the TAA pass copies
 		// that mask into it, a frame without one gets the clear.)
-		const bool mask = GetMode() == Mode::Hlx && Prof().taa && (i == kReactive || i == kComposition) &&
+		// (the PSSR route: the packet has no masks either, also on a title without a TAA profile, PPSA07631; the helper
+		// takes no 0x0 region: run ip-sp-f4-195442 ended its layout there)
+		const bool mask = GetMode() == Mode::Hlx && (Prof().taa || s.stage == kPssrStage) && (i == kReactive || i == kComposition) &&
 		                  (!s.res[i].present || (i == kReactive && Ppsa38500TemporalWanted()));
 		// (KYTY_NATIVE_PSSR=hlx-hdr: a PSSR packet's images are copied through their own T#s, which convert any 2D view.)
 		const bool pssr = s.stage == kPssrStage;
@@ -6372,12 +6374,15 @@ bool SkipFsr3Dispatch(uint64_t packet) {
 }
 
 bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary* out) {
-	if (!Enabled()) {
+	// (a PSSR route's packet also on a title without an upscaler profile, PPSA07631: its boundary needs no profile; run
+	// ip-sp-f4-195828 had every frame dropped here, reason "pack")
+	const bool profiled = Enabled();
+	if (!profiled && !Loader::PssrUnlock::Enabled()) {
 		return false;
 	}
 	std::lock_guard guard(g_mutex);
 	auto it = std::find_if(g_pending.begin(), g_pending.end(), [&](auto& s) { return s->packet == packet && s->shader == shader; });
-	if (it == g_pending.end()) {
+	if (it == g_pending.end() || (!profiled && (*it)->stage != kPssrStage)) {
 		return false;
 	}
 	auto s = *it;
@@ -6634,7 +6639,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 	if (mode == Mode::Hlx) {
 		// The title's inputs straight into HLX's textures, HLX's output straight into the title's output.
 		auto synthetic_mask = [&](unsigned i) {
-			return (i == kReactive || i == kComposition) && !s->res[i].present && Prof().taa && g_dev.region[i].bytes != 0;
+			return (i == kReactive || i == kComposition) && !s->res[i].present && (Prof().taa || pssr) && g_dev.region[i].bytes != 0;
 		};
 		// KYTY_UPSCALER_FIT: a region that fails on its extent alone asks for a grow (after a few such invocations).
 		auto extent_misfit = [&](unsigned i, bool output) {
