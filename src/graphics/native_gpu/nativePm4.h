@@ -1094,6 +1094,9 @@ inline bool GuestIbAt(std::span<const uint32_t> ib, size_t dw, uint64_t* va, uin
 // release that raises an interrupt, an ATOMIC_MEM in a form MEC has not run, a wait in a form the translator would not
 // pass on. `bad_dw`: the packet. (superkeka's, aab8ba46a)
 const char* AcbAsWrittenWhy(std::span<const uint32_t> acb, uint32_t* bad_dw);
+// A GPU frame pacer's compute shader (spins on the clock), and KYTY_NATIVE_GPU_SPIN_PACER=skip: its dispatch is left out.
+bool SpinPacerShader(uint64_t va);
+bool SpinPacerSkipOn();
 // The calling thread's inlining ends where the top level's chain reaches `at` (RewindStop::deep); nullptr: no stop.
 void SetFlattenStop(const uint32_t* at);
 // A line in `f` for each always-taken AgcCbBranch (COND_INDIRECT_BUFFER) FlattenIndirectBuffers inlines as a call, once

@@ -610,6 +610,13 @@ void EmitClockEop(std::vector<uint32_t>& ib, uint64_t addr, bool compute) {
 // (register 0xc343, DST_SEL 0, micro engine; the thread-trace user data registers 0xc340..0xc347).
 // A GPU frame pacer: a compute shader that spins on s_memrealtime (read at least twice, a backward s_branch) in
 // its first 256 dwords. Marvel's Wolverine's holds each frame up to one flip interval (2026-11-15).
+bool SpinPacerSkip() {
+	static const bool skip = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_SPIN_PACER");
+		return v != nullptr && std::strcmp(v, "skip") == 0;
+	}();
+	return skip;
+}
 bool IsSpinPacerShader(uint64_t va) {
 	static std::mutex                         mutex;
 	static std::unordered_map<uint64_t, bool> known;
@@ -670,6 +677,13 @@ bool NativeWaitControlOk(uint32_t control, uint32_t poll) {
 }
 
 } // namespace
+
+bool SpinPacerShader(uint64_t va) {
+	return IsSpinPacerShader(va);
+}
+bool SpinPacerSkipOn() {
+	return SpinPacerSkip();
+}
 
 const char* RefuseWhyName(RefuseWhy why) {
 	static const char* const kNames[static_cast<size_t>(RefuseWhy::Count)] = {
@@ -9311,11 +9325,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				}
 				// KYTY_NATIVE_GPU_SPIN_PACER=skip: a one-group dispatch of a spin pacer (IsSpinPacerShader) is left
 				// out; the frame goes on at the GPU's own pace and its flips at the vblanks.
-				if (static const bool skip_pacer = [] {
-					    const char* v = std::getenv("KYTY_NATIVE_GPU_SPIN_PACER");
-					    return v != nullptr && std::strcmp(v, "skip") == 0;
-				    }();
-				    skip_pacer && !m_compute_ring && !cond.active && body_count >= 3 && bptr[0] == 1u && bptr[1] == 1u && bptr[2] == 1u &&
+				if (SpinPacerSkip() && !m_compute_ring && !cond.active && body_count >= 3 && bptr[0] == 1u && bptr[1] == 1u && bptr[2] == 1u &&
 				    IsSpinPacerShader((static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u))) {
 					NoteOnce(44, "spin pacer: a GPU frame pacer's dispatch left out (KYTY_NATIVE_GPU_SPIN_PACER=skip)");
 					stats.dispatches++;

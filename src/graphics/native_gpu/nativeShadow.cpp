@@ -2410,6 +2410,9 @@ public:
 	// translator's fix_display_dcc sees it as on the whole buffer (learns how the plain copy reads the buffer's DCC, or
 	// draws it without DCC). Without the cut the presenter's copy read compressed pixels as plain (GT7, 2026-12-19).
 	static constexpr uint32_t kPtHookDisplayDcc = 1u << 8u;
+	// KYTY_NATIVE_GPU_SPIN_PACER=skip: a frame pacer's dispatch in a graphics buffer is cut, so that the translator, which
+	// leaves it out, sees it (inside a segment it ran as written and the skip was lost).
+	static constexpr uint32_t kPtHookSpinPacer = 1u << 9u;
 	// Whether a video-out buffer may be drawn with DCC that the translator has to see: one drawn without DCC
 	// (AddDisplayRange) or presented from its plain copy with metadata.
 	bool PassthroughDisplayDccWanted() {
@@ -2463,7 +2466,7 @@ public:
 	static ScanShadow::HookFn PassthroughHookFn(uint32_t mask) {
 		ScanShadow::HookFn hook;
 		if ((mask & (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookDisplay | NativeUpscaler::kPtHookPacket |
-		             NativeUpscaler::kPtHookDepth | kPtHookDisplayDcc)) != 0) {
+		             NativeUpscaler::kPtHookDepth | kPtHookDisplayDcc | kPtHookSpinPacer)) != 0) {
 			// Frame generation's display note: the walk cuts the first draw into each display buffer per boundary.
 			auto DisplayBits = [](const SafeForms::HookQuery& q) -> uint32_t { return NativeUpscaler::PassthroughHookDisplayBits(q.cb); };
 			auto DisplayMask = [mask, DisplayBits](const SafeForms::HookQuery& q) -> uint32_t {
@@ -2488,6 +2491,9 @@ public:
 					}
 				}
 				if ((mask & NativeUpscaler::kPtHookPacket) != 0 && q.dispatch && NativeUpscaler::PassthroughHookPacket(q.va)) {
+					return SafeForms::kHookCut;
+				}
+				if ((mask & kPtHookSpinPacer) != 0 && q.dispatch && q.shader != 0 && SpinPacerShader(q.shader)) {
 					return SafeForms::kHookCut;
 				}
 				return q.dispatch ? 0u : DisplayMask(q);
@@ -2575,7 +2581,8 @@ public:
 		// passthrough's translator sees them (NativeUpscaler::PassthroughHook*). Asked per graphics buffer: a setting
 		// changed in the menu takes effect at the next one.
 		ScanShadow::HookFn hook =
-		    PassthroughHookFn(acb ? 0u : NativeUpscaler::PassthroughHookMask() | (PassthroughDisplayDccWanted() ? kPtHookDisplayDcc : 0u));
+		    PassthroughHookFn(acb ? 0u : NativeUpscaler::PassthroughHookMask() | (PassthroughDisplayDccWanted() ? kPtHookDisplayDcc : 0u) |
+		                               (SpinPacerSkipOn() ? kPtHookSpinPacer : 0u));
 		ScanShadow::ReadFn read = [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); };
 		const bool         rec  = !acb && !agr && RecordBegin(false, buf, 0);
 		if (rec) {
