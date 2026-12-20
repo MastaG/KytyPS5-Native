@@ -301,6 +301,8 @@ private:
 		s.buffers++;
 		s.agr += agr ? 1u : 0u;
 		s.dwords += m_res.dwords;
+		s.wd_unconfirmed += m_res.wd_unconfirmed;
+		s.wd_ce += m_res.wd_ce;
 		s.targets += m_res.targets;
 		s.segment_dw += p.segment_dw;
 		s.cut_dw += p.cut_dw;
@@ -377,7 +379,7 @@ private:
 private:
 	struct RingStats {
 		uint64_t buffers = 0, agr = 0, runs = 0, strict_buffers = 0, flips = 0;
-		uint64_t dwords = 0, targets = 0, segment_dw = 0, cut_dw = 0;
+		uint64_t dwords = 0, targets = 0, segment_dw = 0, cut_dw = 0, wd_unconfirmed = 0, wd_ce = 0;
 		double   scan_ms = 0.0, scan_max_ms = 0.0;
 		std::array<uint64_t, static_cast<size_t>(SafeForms::Item::Count)> items {};
 		std::array<uint64_t, static_cast<size_t>(SafeForms::Item::Count)> later {}; // DCB: the first item stage 4 lacks
@@ -569,12 +571,12 @@ private:
 			}
 			std::fprintf(stderr,
 			             "scan shadow: %s %.1fs buffers=%llu agr=%llu would_run=%llu strict=%llu flips=%llu kdw=%.1f targets=%llu as_written_kdw=%.1f "
-			             "cut_kdw=%.1f scan_ms/s=%.2f scan_max_ms=%.3f | items:%s | refused:%s | dcb_not_stage4:%s | forms (buffers):%s | packet_ops:%s\n",
+			             "cut_kdw=%.1f scan_ms/s=%.2f scan_max_ms=%.3f write_data(no confirm,CE)=%llu,%llu | items:%s | refused:%s | dcb_not_stage4:%s | forms (buffers):%s | packet_ops:%s\n",
 			             ring == 1 ? "ACB" : "DCB", secs, static_cast<unsigned long long>(s.buffers), static_cast<unsigned long long>(s.agr),
 			             static_cast<unsigned long long>(s.runs), static_cast<unsigned long long>(s.strict_buffers),
 			             static_cast<unsigned long long>(s.flips), static_cast<double>(s.dwords) / 1e3, static_cast<unsigned long long>(s.targets),
 			             static_cast<double>(s.segment_dw) / 1e3, static_cast<double>(s.cut_dw) / 1e3, s.scan_ms / secs, s.scan_max_ms,
-			             items.c_str(), refused.c_str(), later.c_str(), forms.c_str(), ops.c_str());
+			             static_cast<unsigned long long>(s.wd_unconfirmed), static_cast<unsigned long long>(s.wd_ce), items.c_str(), refused.c_str(), later.c_str(), forms.c_str(), ops.c_str());
 		}
 		m_win       = {};
 		m_win_start = now;

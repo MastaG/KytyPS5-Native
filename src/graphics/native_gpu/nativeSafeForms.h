@@ -465,6 +465,11 @@ struct BufferResult {
 	// (ours, G69) The walk met a DMA_DATA without CP_SYNC: the copy can still be landing when a release or the job's
 	// fence after it fires (Pm4Translator's cp_dma_idle; a segment run as written hides the packet from its walk).
 	bool                                dma_unsynced = false;
+	// (ours, G69) Memory WRITE_DATAs the walk met that the translator's walk would rewrite: without WR_CONFIRM (it sets
+	// the bit on the gfx ring) and with ENGINE_SEL the constant engine (it makes them the micro engine's). In a segment
+	// they run as the title wrote them, as on the PS5; counted so a title that has them is known.
+	uint32_t                            wd_unconfirmed = 0;
+	uint32_t                            wd_ce          = 0;
 	Plan                                plan;        // Options::plan
 
 	bool Has(Form f) const { return counts[f] != 0; }

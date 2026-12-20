@@ -1165,6 +1165,8 @@ private:
 					const uint32_t dst = (b[0] >> 8u) & 0xfu;
 					const uint32_t cnt = n - 3u;
 					if (dst == 1u || dst == 2u || dst == 5u) {
+						m_res.wd_unconfirmed += (b[0] & (1u << 20u)) == 0u ? 1u : 0u;
+						m_res.wd_ce += (b[0] >> 30u) == 2u ? 1u : 0u;
 						WriteDwords(Addr(b[1], b[2]) & ~3ull, b + 3, cnt, ((b[0] >> 16u) & 1u) != 0, va + 16u);
 					} else if (dst == 0u) {
 						// A register write (probe regforms ran one in each space on the gfx ring; the forwarder refuses it on MEC).
@@ -2782,6 +2784,8 @@ void BufferResult::Clear() {
 	counts = {};
 	gpu_writes.clear();
 	dma_unsynced = false;
+	wd_unconfirmed = 0;
+	wd_ce          = 0;
 	dwords  = 0;
 	targets = 0;
 	plan.Clear();
