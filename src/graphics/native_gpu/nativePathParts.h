@@ -5,13 +5,13 @@
 
 namespace Libs::Graphics::NativeGpu {
 
-// The switches of the native path's parts (G69; user, 2026-12-19): KYTY_NATIVE_PATH=1 turns every part on that has no
-// value of its own; a part's own switch set to 0 turns that part off, set to anything else turns it on. KYTY_NATIVE_PATH
-// is off while the parts are tried; it becomes default on with the commit that says what was measured.
+// The switches of the native path's parts (G69; user, 2026-12-19): KYTY_NATIVE_PATH turns every part on that has no
+// value of its own; a part's own switch set to 0 turns that part off, set to anything else turns it on. On unless
+// KYTY_NATIVE_PATH=0 (since 2026-12-20; the commit that turned it on says what was measured and what was not).
 inline bool NativePathAll() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_NATIVE_PATH");
-		return v != nullptr && v[0] != '\0' && v[0] != '0';
+		return v == nullptr || v[0] == '\0' || v[0] != '0';
 	}();
 	return on;
 }

@@ -8677,6 +8677,9 @@ int main() {
 
 	// The cases count the packets a DCB turns into; the preamble's start values (PIXEL_PIPE_STAT_CONTROL,
 	// the CP draw state) are board settings with their own switches, left out here.
+	// The cases here are of the translator with each native-path part as its own switch says (the refusals of a part that
+	// is off among them), so the master switch, on by default, is off for them.
+	setenv("KYTY_NATIVE_PATH", "0", 0);
 	setenv("KYTY_NATIVE_GPU_PIXEL_PIPE_STAT", "0", 0);
 	// The cases check the translator's forms with the strict packet check; TestValidateBlacklist the default one.
 	Libs::Graphics::NativeGpu::SetNativeIbValidation(true);
