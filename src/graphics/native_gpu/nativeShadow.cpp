@@ -1872,6 +1872,7 @@ public:
 		auto       refuse = [&](const std::string& why) {
             m_acb_pt.scan_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             m_acb_pt.refused++;
+            NoteWholeLocked("compute buffer", why.c_str());
             std::string key = why.substr(0, why.find(" at 0x"));
             if (m_acb_pt.why.size() < 32 || m_acb_pt.why.count(key) != 0) {
                 m_acb_pt.why[key]++;
@@ -2086,6 +2087,33 @@ public:
 	// `later`: a part after a buffer's first (PassthroughParts). The parts before it run already, so "the buffer goes
 	// whole" is no longer an answer: a part with no span (only packets of the stream) is taken as it is.
 	const char* PassthroughTakeWhy() const { return m_pt_take_why; }
+	// A buffer the native path was asked to run goes to the whole-buffer translator instead (the translator as fallback):
+	// counted, and its first 16 reasons logged, so a run shows what the native path alone would not have run.
+	// KYTY_NATIVE_GPU_WHOLE_FALLBACK=0 (default: the fallback is on): no fallback; the title's GPU work is stopped and the
+	// process ends with exit 71 and the reason, as superkeka's release does (StopUnsupported). The stop is made by the
+	// submitting thread, outside this lock (WholeFallbackCheck). Buffers of the AGR queue are not counted: the native
+	// path does not take them.
+	void NoteWholeLocked(const char* kind, const char* why) {
+		static const bool stop = EnvIs("KYTY_NATIVE_GPU_WHOLE_FALLBACK", "0");
+		const uint64_t    n    = m_whole_n.fetch_add(1, std::memory_order_relaxed);
+		if (n < 16 || stop) {
+			std::fprintf(stderr, "native shadow: %s: %s %llu not run natively: %s\n", stop ? "STOP (KYTY_NATIVE_GPU_WHOLE_FALLBACK=0)" : "whole-buffer fallback",
+			             kind, static_cast<unsigned long long>(n), why);
+		}
+		if (stop) {
+			m_whole_stop.store(true, std::memory_order_release);
+		}
+	}
+	void WholeFallbackCheck() {
+		if (m_whole_stop.load(std::memory_order_acquire)) {
+			std::fflush(stderr);
+			ShadowStopGpu("a buffer the native path does not run (KYTY_NATIVE_GPU_WHOLE_FALLBACK=0)");
+			::_exit(71);
+		}
+	}
+	[[nodiscard]] uint64_t WholeFallbacks() const { return m_whole_n.load(std::memory_order_relaxed); }
+	std::atomic<uint64_t> m_whole_n {0};
+	std::atomic<bool>     m_whole_stop {false};
 	// KYTY_NATIVE_GPU_PASSTHROUGH_AFTER_WAIT (superkeka aab8ba46a): a graphics buffer's cut wait that another ring's GPU
 	// work releases runs as written, with a quiet point after it (TrackerPoint::Kind::Passed). Off: such a buffer goes to
 	// the translator whole (a later part: dropped). Compute buffers with such a wait are still refused.
@@ -2184,6 +2212,10 @@ public:
 	bool        m_pt_dma_unsynced = false; // the layout PassthroughTake took last (BufferResult::dma_unsynced)
 	bool PassthroughTake(std::span<const uint32_t> guest, const uint32_t* stop, std::vector<uint32_t>* stream,
 	                     std::vector<SourcePiece>* sources, bool later = false) {
+		struct WholeCheckTake { // (declared before the lock: runs after it is released)
+			Shadow* s;
+			~WholeCheckTake() { s->WholeFallbackCheck(); }
+		} whole_check_take {this};
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_pt_take_why = "the passthrough is off";
 		if (!m_pt_on) {
@@ -2202,18 +2234,21 @@ public:
 				m_pt_state_logged++;
 				std::fprintf(stderr, "native shadow: passthrough: a graphics buffer goes whole: %s\n", why);
 			}
+			NoteWholeLocked(later ? "a later part of a graphics buffer" : "graphics buffer", m_pt_take_why);
 			return false;
 		}
 		m_pt_take_why = "a hook acts on draws no cut stands for";
 		// (ours) A hook acts on draws no cut stands for (a TAA's depth target): the buffer goes whole.
 		if ((NativeUpscaler::PassthroughHookMask() & NativeUpscaler::kPtHookNoCut) != 0) {
 			m_pt_win.hook_whole++;
+			NoteWholeLocked(later ? "a later part of a graphics buffer" : "graphics buffer", m_pt_take_why);
 			return false;
 		}
 		if (!m_scan_shadow.TakeLayout(reinterpret_cast<uint64_t>(guest.data()), reinterpret_cast<uint64_t>(stop), stream, &m_pt_spans,
 		                              &m_pt_waits, &m_pt_regs, &m_pt_writes, &m_pt_sources)) {
 			m_pt_win.not_laid++;
 			m_pt_take_why = "not laid out";
+			NoteWholeLocked(later ? "a later part of a graphics buffer" : "graphics buffer", m_pt_take_why);
 			return false;
 		}
 		m_pt_dma_unsynced = m_scan_shadow.TakenDmaUnsynced();
@@ -2226,12 +2261,14 @@ public:
 		for (const DirectWait& w: m_pt_waits) {
 			if (w.cut && w.after && !AfterWaitOn()) {
 				m_pt_win.after_waits++;
-				return false;
+				NoteWholeLocked(later ? "a later part of a graphics buffer" : "graphics buffer", m_pt_take_why);
+			return false;
 			}
 		}
 		m_pt_take_why = "no spans";
 		if (m_pt_spans.empty() && !later) {
 			m_pt_win.no_spans++;
+			NoteWholeLocked(later ? "a later part of a graphics buffer" : "graphics buffer", m_pt_take_why);
 			return false;
 		}
 		m_pt_take_why = "";
@@ -2577,6 +2614,10 @@ public:
 		}
 		const double                t_enter = NowSecShadow();
 		const auto                  work_submit = TimeWork(5);
+		struct WholeCheck { // (declared before the lock: runs after it is released)
+			Shadow* s;
+			~WholeCheck() { s->WholeFallbackCheck(); }
+		} whole_check {this};
 		std::lock_guard<std::mutex> lock(m_mutex);
 		const double                t_locked = NowSecShadow();
 		NoteWork(t_enter, t_locked, 6);
@@ -2723,6 +2764,7 @@ public:
 			if (result.direct_refused != DirectRefusal::None) {
 				// The translator could not lay the spans out: the buffer goes whole, as without the switch.
 				m_acb_pt.translator_refused++;
+				NoteWholeLocked("compute buffer", DirectRefusalName(result.direct_refused));
 				if (m_acb_pt.refused_logged++ < 8) {
 					std::fprintf(stderr, "native shadow: ACB passthrough: acb %llu: the translator refused the spans: %s at dword %u of the stream\n",
 					             static_cast<unsigned long long>(frame), DirectRefusalName(result.direct_refused), result.direct_refused_dw);
@@ -2748,6 +2790,7 @@ public:
 		if (pt) {
 			if (result.direct_refused != DirectRefusal::None) {
 				m_pt_win.refused_n++;
+				NoteWholeLocked("graphics buffer", DirectRefusalName(result.direct_refused));
 				m_pt_win.refused[std::min<size_t>(static_cast<size_t>(result.direct_refused), m_pt_win.refused.size() - 1)]++;
 				if (m_pt_refused_logged++ < 8) {
 					std::fprintf(stderr, "native shadow: passthrough: frame %llu: the translator refused the spans: %s at dword %u of the stream\n",
