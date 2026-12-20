@@ -9328,7 +9328,13 @@ private:
 		// Part A of hang survival (Pm4Translator::SetCpShadowWaitOff): GPU waits with CP shadowing off in load mode;
 		// KYTY_NATIVE_GPU_SHADOW_WAIT_OFF=0 leaves them as before, =all wraps them in record mode as well.
 		m_translator.SetCpShadowWaitOff(!EnvIs("KYTY_NATIVE_GPU_SHADOW_WAIT_OFF", "0"), EnvIs("KYTY_NATIVE_GPU_SHADOW_WAIT_OFF", "all"));
-
+		// KYTY_NATIVE_GPU_PASSTHROUGH_WAIT_WRAP=1 (ours, off; not a part of KYTY_NATIVE_PATH while its cost is not known):
+		// on the native path a graphics buffer's wait that its own GPU work releases is cut out of its segment, so it gets
+		// the shadowing-off wrap and the exit guard as in a translated buffer. In a segment it runs as the title wrote it.
+		if (EnvOn("KYTY_NATIVE_GPU_PASSTHROUGH_WAIT_WRAP")) {
+			m_scan_shadow.CutInlineWaits(true);
+			std::fprintf(stderr, "native shadow: waits inside native segments are cut and wrapped (KYTY_NATIVE_GPU_PASSTHROUGH_WAIT_WRAP)\n");
+		}
 		ParseInject();
 		InitWatch();
 		m_enabled = true;

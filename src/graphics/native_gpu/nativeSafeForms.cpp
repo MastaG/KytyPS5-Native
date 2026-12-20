@@ -2335,6 +2335,11 @@ private:
 						Stronger(&a, Act::Gate, Item::GateWait);
 					}
 				}
+				// (ours) Options::cut_inline_waits: a memory wait that would run inside its segment (released by this
+				// buffer's own GPU work: a label wait, an SDK barrier) is cut for the translator's wrap.
+				if (m_opt.cut_inline_waits && !Acb() && a.act == Act::AsIs && ((b[0] >> 4u) & 3u) != 0u && (b[0] & 7u) != 0u) {
+					Stronger(&a, Act::Cut, Item::Packet);
+				}
 				if (a.act != Act::Refuse && n >= 6) {
 					a.item.addr = Addr(b[1], b[2]) & ~3ull;
 					if (a.kind == Item::AfterWait || a.kind == Item::GateWait) {

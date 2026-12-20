@@ -108,6 +108,7 @@ public:
 		opt.stop_va       = stop_va;
 		opt.cut_sh        = m_cut_sh.any() && !acb ? &m_cut_sh : nullptr;
 		opt.cut_ctx       = m_cut_ctx.any() && !acb ? &m_cut_ctx : nullptr;
+		opt.cut_inline_waits = m_cut_inline_waits && !acb;
 		// (superkeka aab8ba46a, PassthroughLocked; KYTY_NATIVE_GPU_PASSTHROUGH_SLOT_PUSHED) The push/pop slot as the
 		// graphics buffer before left it: a pop of a push in the buffer before is then planned, not refused.
 		if (!acb && !agr && SlotPushedOn()) {
@@ -254,6 +255,11 @@ public:
 		if (reg < m_cut_ctx.size()) {
 			m_cut_ctx.set(reg);
 		}
+	}
+	// (ours) Options::cut_inline_waits. Set once, before the first scan.
+	void CutInlineWaits(bool on) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_cut_inline_waits = on;
 	}
 	static bool SlotPushedOn() {
 		static const bool on = NativePathPart("KYTY_NATIVE_GPU_PASSTHROUGH_SLOT_PUSHED");
@@ -993,6 +999,7 @@ private:
 	uint64_t                                                  m_part_stop = 0;
 	std::bitset<1024>                                         m_cut_sh; // CutSh
 	std::bitset<1024>                                         m_cut_ctx; // CutCtx
+	bool                                                      m_cut_inline_waits = false; // CutInlineWaits
 	bool                                                      m_take_dma_unsynced = false;
 	bool                                                      m_slot_pushed = false; // Plan::slot_pushed of the last graphics buffer
 	bool                                                      m_part_open = false;

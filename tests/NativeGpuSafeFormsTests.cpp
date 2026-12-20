@@ -1812,6 +1812,24 @@ void TestCutContext() {
 	      "the SET covering 0x310 is cut, the ones before and after it are not");
 }
 
+// Options::cut_inline_waits: a wait the same buffer's GPU write releases is cut out of its segment in a graphics
+// buffer; without the option it stays inside.
+void TestCutInlineWaits() {
+	static const std::bitset<1024> none;
+	const std::vector<uint32_t>    buf = Cat({WriteData(kLabel, 1), Wait(kLabel, 3, 1), {Pkt3(0x69, 2), 0x311u, 1u}});
+	Scan s;
+	s.opt.plan     = true;
+	s.opt.keep_ctx = &none;
+	s.opt.keep_sh  = &none;
+	s.Run(buf);
+	Check(s.res.plan.refuse == SF::Refuse::None && s.res.plan.Count(SF::Item::Packet) == 0 && s.res.plan.Count(SF::Item::Segment) == 1,
+	      "a wait its own buffer releases runs inside the segment");
+	s.opt.cut_inline_waits = true;
+	s.Run(buf);
+	Check(s.res.plan.refuse == SF::Refuse::None && s.res.plan.Count(SF::Item::Packet) == 1 && s.res.plan.Count(SF::Item::Segment) == 2,
+	      "with cut_inline_waits it is cut, with a segment on each side");
+}
+
 // Options::gpu_elsewhere gets the wait's condition, and GpuReleasedWords answers it from the values GPU work wrote.
 void TestGpuReleasedWords() {
 	SF::GpuReleasedWords w(8);
@@ -1854,6 +1872,7 @@ void TestGpuReleasedWords() {
 int main() {
 	TestGpuReleasedWords();
 	TestCutContext();
+	TestCutInlineWaits();
 	TestInfo();
 	TestUconfigList();
 	TestOpcodes();
