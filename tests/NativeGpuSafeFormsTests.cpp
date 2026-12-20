@@ -1810,6 +1810,19 @@ void TestCutContext() {
 	s.Run(buf);
 	Check(s.res.plan.refuse == SF::Refuse::None && s.res.plan.Count(SF::Item::Packet) == 1 && s.res.plan.Count(SF::Item::Segment) == 2,
 	      "the SET covering 0x310 is cut, the ones before and after it are not");
+	// Options::cut_sh, the same for an SH register (the geometry CU mask's RSRC3_GS, 0x087).
+	static const std::bitset<1024> cut_sh  = std::bitset<1024>().set(0x087u);
+	const std::vector<uint32_t>    sh      = Cat({{Pkt3(0x76, 2), 0x086u, 1u}, {Pkt3(0x76, 2), 0x087u, 0xffffu}, {Pkt3(0x76, 2), 0x088u, 1u}});
+	Scan                           g;
+	g.opt.plan     = true;
+	g.opt.keep_ctx = &none;
+	g.opt.keep_sh  = &none;
+	g.Run(sh);
+	Check(g.res.plan.refuse == SF::Refuse::None && g.res.plan.Count(SF::Item::Packet) == 0, "without cut_sh every SH SET stays in its segment");
+	g.opt.cut_sh = &cut_sh;
+	g.Run(sh);
+	Check(g.res.plan.refuse == SF::Refuse::None && g.res.plan.Count(SF::Item::Packet) == 1 && g.res.plan.Count(SF::Item::Segment) == 2,
+	      "the SH SET of 0x087 is cut");
 }
 
 // Options::cut_inline_waits: a wait the same buffer's GPU write releases is cut out of its segment in a graphics

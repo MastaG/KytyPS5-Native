@@ -934,10 +934,29 @@ private:
 	}
 
 	// Most packets: register writes of which the copy keeps nothing, draws and dispatches.
+	// (ours) Whether a graphics buffer's SET of `n - 1` registers from b[0] covers one a fix of ours rewrites
+	// (Options::cut_sh, cut_ctx): then it is neither Plain nor RunsAsWritten, and Packet cuts it.
+	bool CutSet(bool ctx, const uint32_t* b, uint32_t n) const {
+		const std::bitset<1024>* bits = ctx ? m_opt.cut_ctx : m_opt.cut_sh;
+		if (bits == nullptr || Acb() || n < 2u) {
+			return false;
+		}
+		const uint32_t first = b[0] & 0xffffu;
+		for (uint32_t r = first; r < first + (n - 1u) && r < 1024u; r++) {
+			if (bits->test(r)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	bool CutPair(bool ctx, uint32_t raw) const {
+		const std::bitset<1024>* bits = ctx ? m_opt.cut_ctx : m_opt.cut_sh;
+		return bits != nullptr && !Acb() && (raw & 0xffffu) < 1024u && bits->test(raw & 0xffffu);
+	}
 	bool Plain(uint32_t op, const uint32_t* b, uint32_t n) const {
 		switch (op) {
-			case kSetShReg: return !AnyKept(false, b[0] & 0xffffu, n - 1u);
-			case kSetContextReg: return !Acb() && !AnyKept(true, b[0] & 0xffffu, n - 1u);
+			case kSetShReg: return !AnyKept(false, b[0] & 0xffffu, n - 1u) && !CutSet(false, b, n);
+			case kSetContextReg: return !Acb() && !AnyKept(true, b[0] & 0xffffu, n - 1u) && !CutSet(true, b, n);
 			case kDispatchDirect:
 			case kDispatchIndirect:
 				return m_opt.hook_cut == nullptr && (!Acb() || (b[n - 1u] & kDispatchTunnel) == 0u); // (ours) hook_cut asks for each
@@ -955,6 +974,9 @@ private:
 	// keeps of it goes into m_run_regs. `table`: Step's. The same answers as Packet and PlanPacket give one by one.
 	bool RunsAsWritten(uint32_t op, uint32_t h, const uint32_t* b, uint32_t n, const uint32_t* table) {
 		if (op == kSetShReg) {
+			if (CutSet(false, b, n)) {
+				return false;
+			}
 			KeepSet(false, b, n, &m_run_regs);
 			return true;
 		}
@@ -962,7 +984,12 @@ private:
 			return false;
 		}
 		switch (op) {
-			case kSetContextReg: KeepSet(true, b, n, &m_run_regs); return true;
+			case kSetContextReg:
+				if (CutSet(true, b, n)) {
+					return false;
+				}
+				KeepSet(true, b, n, &m_run_regs);
+				return true;
 			case kEventWrite: return ((b[0] >> 8u) & 0xfu) != 6u;
 			case kNumInstances:
 			case kIndexBase:
@@ -984,6 +1011,9 @@ private:
 				for (uint32_t i = 0; i < dw; i += 2) {
 					high |= table[i];
 					found |= keep[std::min(table[i] & 0xffffu, 1024u)];
+					if (CutPair(ctx, table[i])) {
+						return false; // (ours) the translator loads it and rewrites the pair
+					}
 				}
 				if ((high & 0x70000000u) != 0 || (found & kNopOffset) != 0) {
 					return false; // not all of it PlainPair
@@ -1475,8 +1505,8 @@ private:
 			if (!PlainPair(op, t[i])) {
 				return false;
 			}
-			if (m_opt.cut_ctx != nullptr && op == kSetCtxRegIndirect && t[i] < 1024u && m_opt.cut_ctx->test(t[i])) {
-				return false; // (ours) Options::cut_ctx: the translator loads it and rewrites the pair
+			if ((op == kSetCtxRegIndirect || op == kSetShRegIndirect) && CutPair(op == kSetCtxRegIndirect, t[i])) {
+				return false; // (ours) Options::cut_sh, cut_ctx: the translator loads it and rewrites the pair
 			}
 		}
 		return true;
@@ -2149,7 +2179,7 @@ private:
 				for (size_t i = 0; i + 1 < t.size(); i += 2) {
 					const uint32_t raw = t[i];
 					const uint32_t reg = raw & 0xffffu;
-					plain              = plain && PlainPair(op, raw) && !(ctx && m_opt.cut_ctx != nullptr && raw < 1024u && m_opt.cut_ctx->test(raw));
+					plain              = plain && PlainPair(op, raw) && !CutPair(ctx, raw);
 					if (raw != 0xffffffffu && Kept(ctx ? m_opt.keep_ctx : m_opt.keep_sh, reg)) {
 						Keep(ctx ? PlanReg::kContext : PlanReg::kSh, reg, t[i + 1]);
 					}
