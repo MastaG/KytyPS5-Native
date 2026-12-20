@@ -1385,6 +1385,7 @@ void TestDisplayCopy() {
 	constexpr uint32_t kCtx    = 0x08000005u; // a flip's interrupt context: bit 27, the request's low byte
 	static uint64_t    noted[2] = {};
 	static uint32_t    words[3] = {};
+	static bool        no_import = false; // DisplayCopy::no_import of the copy below
 	const auto copies = [](Pm4Translator::DisplayCopy* out, size_t max) -> size_t {
 		Check(max >= 1, "room for the copies");
 		Pm4Translator::DisplayCopy c;
@@ -1396,6 +1397,7 @@ void TestDisplayCopy() {
 		c.table     = kTable;
 		c.width     = 3840;
 		c.height    = 2160;
+		c.no_import = no_import;
 		out[0]      = c;
 		return 1;
 	};
@@ -1467,9 +1469,12 @@ void TestDisplayCopy() {
 		      "and are told to the other translators, with the DCC_CONTROL");
 		Check(HasRef(r.refs, kDcc, 160ull << 10u, false), "the metadata is referenced");
 	}
-	// A layout the texture unit does not read (256B blocks, not independent: Hollow Knight: Silksong's 0x48): with no
-	// import that decompresses it, the buffer is drawn without DCC and its copy reads it plain; with one, DCC stays.
-	for (const bool decompress: {false, true}) {
+	// A layout the texture unit does not read (256B blocks, not independent: PPSA12544's 0x48): with no import that
+	// decompresses it, or one the presenter cannot make for this buffer (its carve refused: no_import), the buffer is drawn
+	// without DCC and its copy reads it plain; with one it can make, DCC stays.
+	for (const int arm: {0, 1, 2}) {
+		const bool decompress = arm != 0;
+		no_import             = arm == 2;
 		Libs::Graphics::NativeGpu::SetDisplayDccDecompressImport(decompress);
 		noted[0] = noted[1] = 0;
 		Pm4Translator t;
@@ -1494,8 +1499,9 @@ void TestDisplayCopy() {
 				info = p.body[1];
 			}
 		}
-		if (!decompress) {
-			Check(r.ok && info == 0x00008028u, "an unreadable DCC layout without a decompressing import: drawn without DCC");
+		if (!decompress || no_import) {
+			Check(r.ok && info == 0x00008028u, no_import ? "an unreadable DCC layout the presenter cannot import: drawn without DCC"
+			                                             : "an unreadable DCC layout without a decompressing import: drawn without DCC");
 			Check(ud != nullptr && ud->body[3] == 0u && ud->body[4] == 0u && noted[0] == 0,
 			      "and its copy reads it plain (no DCC learned)");
 		} else {
@@ -1504,6 +1510,7 @@ void TestDisplayCopy() {
 		}
 	}
 	Libs::Graphics::NativeGpu::SetDisplayDccDecompressImport(false);
+	no_import = false;
 	{
 		Pm4Translator t;
 		t.SetComputeRing(true);

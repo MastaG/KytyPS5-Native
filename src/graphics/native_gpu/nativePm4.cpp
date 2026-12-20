@@ -5264,8 +5264,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	const std::span<DisplayCopy> display_copies(
 	    display_copy_list.data(), display_listed ? m_display_copies_fn(display_copy_list.data(), display_copy_list.size()) : 0);
 	auto fix_display_dcc = [&]() {
-		// MRT slots drawing a copied buffer with a DCC layout the texture unit does not read and no import decompresses:
-		// drawn without DCC, as the display ranges below (DisplayDccTextureReadable, DisplayDccDecompressImport).
+		// MRT slots drawing a copied buffer with a DCC layout the texture unit does not read and no import decompresses
+		// (the driver has none, or the presenter cannot import this buffer: DisplayCopy::no_import): drawn without DCC, as
+		// the display ranges below (DisplayDccTextureReadable, DisplayDccDecompressImport).
 		uint32_t strip = 0;
 		// SetDisplayCopies: how the title draws a copied buffer with DCC. The copy's pass reads the buffer the same way:
 		// the metadata at CB_COLORn_DCC_BASE, block sizes of DCC_CONTROL, pipe alignment of ATTRIB3.
@@ -5288,14 +5289,19 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			}
 			const uint32_t attrib3 = reg(cx, kCbColor0Attrib3 + i);
 			const uint32_t control = reg(cx, kCbColor0Info + 2u + step); // CB_COLORn_DCC_CONTROL
-			if (!DisplayDccTextureReadable(control) && !(DisplayDccImportable(control) && DisplayDccDecompressImport())) {
+			const bool no_import = std::any_of(display_copies.begin(), display_copies.end(),
+			                                   [&](const DisplayCopy& c) { return is_copy(c) && c.no_import; });
+			if (!DisplayDccTextureReadable(control) &&
+			    (no_import || !(DisplayDccImportable(control) && DisplayDccDecompressImport()))) {
 				strip |= 1u << i;
-				if (!m_strip_said) {
-					m_strip_said = true;
+				bool& said = no_import ? m_strip_no_import_said : m_strip_said;
+				if (!said) {
+					said = true;
 					std::fprintf(stderr,
 					             "native shadow: video-out buffer 0x%llx is drawn with a DCC layout the texture unit does not read "
-					             "(DCC_CONTROL %08x) and no import decompresses it: drawn without DCC\n",
-					             static_cast<unsigned long long>(addr), control);
+					             "(DCC_CONTROL %08x) and %s: drawn without DCC\n",
+					             static_cast<unsigned long long>(addr), control,
+					             no_import ? "the presenter cannot import it" : "no import decompresses it");
 				}
 				continue;
 			}

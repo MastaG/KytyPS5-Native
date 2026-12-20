@@ -3677,6 +3677,7 @@ public:
 		slot.control.store(ctl, std::memory_order_relaxed);
 		slot.imported.store(false, std::memory_order_relaxed);
 		slot.imported_flips.store(0, std::memory_order_relaxed);
+		slot.no_import.store(false, std::memory_order_relaxed);
 		slot.plain.store(s.plain, std::memory_order_relaxed);
 		slot.label.store(s.label, std::memory_order_relaxed);
 		InstallDisplayCopyLocked(index);
@@ -3788,6 +3789,7 @@ public:
 					c.control            = slot.control.load(std::memory_order_relaxed);
 				}
 				c.skip      = c.dcc != 0 && slot.imported.load(std::memory_order_acquire);
+				c.no_import = c.meta_size != 0 && slot.no_import.load(std::memory_order_acquire);
 				if (slot.seq.load(std::memory_order_acquire) == seq) {
 					if (installed) {
 						out[n++] = c;
@@ -3860,6 +3862,31 @@ public:
 			}
 		}
 		return false;
+	}
+
+	// ShadowDisplayNoImport. A layout the texture unit does not read loses what was learned of it, so the copy pass reads
+	// the buffer plain from now on (fix_display_dcc draws it without DCC and learns no more); a readable one keeps it.
+	void DisplayNoImport(uint64_t addr, const char* why) {
+		for (auto& slot: m_display_copies) {
+			const uint64_t source = slot.source.load(std::memory_order_acquire);
+			if (source == 0 || (source != addr && slot.plain.load(std::memory_order_relaxed) != addr) ||
+			    slot.no_import.exchange(true, std::memory_order_acq_rel)) {
+				continue;
+			}
+			const uint32_t control  = slot.control.load(std::memory_order_relaxed);
+			const bool     readable = control != 0 && DisplayDccTextureReadable(control);
+			if (!readable) {
+				slot.dcc.store(0, std::memory_order_relaxed);
+				slot.dcc67.store(0, std::memory_order_relaxed);
+				slot.control.store(0, std::memory_order_release);
+			}
+			if (slot.imported.exchange(false, std::memory_order_acq_rel)) {
+				RestorePlain(slot.plain.load(std::memory_order_relaxed), why);
+			}
+			std::fprintf(stderr, "native shadow: video-out buffer 0x%llx cannot be shown through its DCC import (%s): %s\n",
+			             static_cast<unsigned long long>(source), why,
+			             readable ? "its copy pass reads its DCC" : "a DCC layout the texture unit does not read is drawn without DCC");
+		}
 	}
 
 	// ShadowDisplayImported: true when the state changed.
@@ -10499,6 +10526,8 @@ private:
 		// cleared when the dcc changes, at registration and when an import fails.
 		std::atomic<bool>     imported {false};
 		std::atomic<uint32_t> imported_flips {0}; // flips shown through the import since `imported` was set
+		// ShadowDisplayNoImport: the presenter cannot import this registration; cleared at registration.
+		std::atomic<bool>     no_import {false};
 	};
 	// KYTY_PRESENT_DCC_IMPORT=3: plain buffers given back (address, size), under m_release_mutex.
 	std::mutex                                    m_release_mutex;
@@ -13642,6 +13671,12 @@ bool ShadowDisplayImported(uint64_t plain, uint64_t dcc, bool ok) {
 	return DisplayCopyMode() == 2 && Shadow::Instance().DisplayImported(plain, dcc, ok);
 }
 
+void ShadowDisplayNoImport(uint64_t addr, const char* why) {
+	if (DisplayCopyMode() == 2 && addr != 0) {
+		Shadow::Instance().DisplayNoImport(addr, why);
+	}
+}
+
 bool ShadowDisplayPlain(uint64_t label, uint32_t ctx, uint64_t* plain) {
 	return DisplayCopyMode() != 0 && Shadow::Instance().DisplayPlain(label, ctx, plain);
 }
@@ -13753,14 +13788,54 @@ bool DccCompareCarveWanted() {
 // carve-out (512 MiB on the BC-250) stays free for what must live there; the cost is system RAM: the block buffers
 // under a carve stay, so a carved display buffer is held twice (4 x 32 MiB at 4K). Direct presentation's carves
 // stay in VRAM (scan-out).
+// Unset: on when amdgpu.bc250_dynamic_uma=1 (MastaG's kernel 0045) with a VRAM carve-out of 1 GiB or less: the kernel
+// then creates every userspace VRAM buffer that is not contiguous in GTT, so a VRAM carve comes back GTT-only and is
+// refused (CreateScanoutBo), and no import is made. "0": VRAM carves whatever the kernel does.
+static bool DynamicUmaMovesVram(uint64_t* vram_mib) {
+	char buf[16] {};
+	if (std::FILE* f = std::fopen("/sys/module/amdgpu/parameters/bc250_dynamic_uma", "r"); f != nullptr) {
+		const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+		std::fclose(f);
+		buf[n] = '\0';
+	}
+	if (buf[0] != '1' && buf[0] != 'Y') {
+		return false;
+	}
+	*vram_mib = 0;
+	for (int card = 0; card < 8; card++) { // the kernel's own test: real VRAM of 1 GiB or less
+		char path[96];
+		std::snprintf(path, sizeof(path), "/sys/class/drm/card%d/device/mem_info_vram_total", card);
+		if (std::FILE* f = std::fopen(path, "r"); f != nullptr) {
+			unsigned long long bytes = 0;
+			const bool         read  = std::fscanf(f, "%llu", &bytes) == 1;
+			std::fclose(f);
+			if (read && bytes != 0) {
+				*vram_mib = bytes >> 20u;
+				return bytes <= (1ull << 30u);
+			}
+		}
+	}
+	return true; // not found: the module parameter decides
+}
+
 static bool ImportCarveGtt() {
 	static const bool on = [] {
-		const char* v  = std::getenv("KYTY_PRESENT_IMPORT_GTT");
-		const bool  ok = v != nullptr && v[0] == '1' && v[1] == '\0';
-		if (ok) {
+		const char* v = std::getenv("KYTY_PRESENT_IMPORT_GTT");
+		if (v != nullptr && v[0] == '1' && v[1] == '\0') {
 			std::fprintf(stderr, "presenter: KYTY_PRESENT_IMPORT_GTT=1: import carves are made in GTT\n");
+			return true;
 		}
-		return ok;
+		if (v != nullptr && v[0] == '0' && v[1] == '\0') {
+			return false;
+		}
+		uint64_t vram_mib = 0;
+		if (DynamicUmaMovesVram(&vram_mib)) {
+			std::fprintf(stderr, "presenter: amdgpu.bc250_dynamic_uma=1 (VRAM %llu MiB): the kernel makes Kyty's VRAM buffers in GTT, "
+			                     "so the import carves are made in GTT (KYTY_PRESENT_IMPORT_GTT=0: VRAM)\n",
+			             static_cast<unsigned long long>(vram_mib));
+			return true;
+		}
+		return false;
 	}();
 	return on;
 }

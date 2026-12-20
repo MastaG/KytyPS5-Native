@@ -1881,12 +1881,14 @@ private:
 				             static_cast<int>(format), static_cast<unsigned long long>(d.source), d.control);
 			}
 			Once(11, "the driver does not offer the modifier for this DCC layout");
+			NativeGpu::ShadowDisplayNoImport(d.source, "the driver does not offer its DCC layout's modifier");
 			return nullptr;
 		}
 		std::vector<NativeGpu::NativeDmabufPiece> px;
 		std::vector<NativeGpu::NativeDmabufPiece> md;
 		if (!NativeGpu::ShadowDmabufPieces(d.source, d.size, px) || px.size() != 1 || px[0].len < d.size) {
 			Once(4, "the title's pixels are not one dma-buf piece");
+			NativeGpu::ShadowDisplayNoImport(d.source, "its pixels are not one dma-buf piece");
 			return nullptr;
 		}
 		if (d.dcc_size == 0 || !NativeGpu::ShadowDmabufPieces(d.dcc, d.dcc_size, md) || md.size() != 1 || md[0].len < d.dcc_size) {
@@ -1900,7 +1902,14 @@ private:
 				const bool     ok   = NativeGpu::ShadowCarveForTiledImport(d.dcc, size);
 				std::fprintf(stderr, "presenter: KYTY_PRESENT_DCC_COMPARE: learned metadata 0x%llx (+0x%llx, %zu pieces) %s\n",
 				             static_cast<unsigned long long>(d.dcc), static_cast<unsigned long long>(size), md.size(),
-				             ok ? "carved into one VRAM buffer" : "not carved");
+				             ok ? "carved into one buffer" : "not carved");
+				if (!ok) {
+					NativeGpu::ShadowDisplayNoImport(d.source, "its metadata could not be carved");
+				}
+			} else if (d.dcc_size == 0 || std::find(m_meta_carves.begin(), m_meta_carves.end(), d.dcc) != m_meta_carves.end() ||
+			           m_meta_carves.size() >= kMax) {
+				// Carved before (or no room to): still not one piece, it will not become one.
+				NativeGpu::ShadowDisplayNoImport(d.source, "its metadata is not one dma-buf piece");
 			}
 			Once(5, "the learned metadata is not one dma-buf piece");
 			return nullptr;
@@ -1922,7 +1931,10 @@ private:
 		}
 		m_last_raw = nullptr;
 		Entry e {sp.st_ino, px[0].bo_offset, sm.st_ino, md[0].bo_offset, d.width, d.height, format, mod};
-		if (!Import(ctx, px[0], md[0], sp.st_ino == sm.st_ino, e)) return nullptr;
+		if (!Import(ctx, px[0], md[0], sp.st_ino == sm.st_ino, e)) {
+			NativeGpu::ShadowDisplayNoImport(d.source, "the Vulkan import failed");
+			return nullptr;
+		}
 		if (m_entries.size() >= kMax) {
 			auto lru = std::min_element(m_entries.begin(), m_entries.end(),
 			                            [](const Entry& x, const Entry& y) { return x.last_use < y.last_use; });

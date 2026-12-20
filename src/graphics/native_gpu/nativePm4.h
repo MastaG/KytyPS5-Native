@@ -1441,6 +1441,10 @@ public:
 		// KYTY_PRESENT_DCC_IMPORT=1: the presenter shows this buffer through its DCC import (with this dcc): the
 		// pass is left out, the caches are still flushed before the flip.
 		bool     skip      = false;
+		// The presenter cannot show this buffer through its import (ShadowDisplayNoImport: its carve was refused, the
+		// driver does not offer its modifier, the import failed): a DCC layout the texture unit does not read is then drawn
+		// without DCC, as when no import decompresses it.
+		bool     no_import = false;
 	};
 	// The registered copies, asked for at the start of each translation (they are registered on another thread):
 	// up to `max` of them into `out`.
@@ -1913,6 +1917,7 @@ private:
 	uint32_t                     m_saved_display_dcc_gpu = 0;     // m_display_dcc_gpu at the GPU push
 	std::array<uint32_t, 8>      m_display_dcc_info {};           // their guest CB_COLORn_INFO
 	bool                         m_strip_said = false;            // fix_display_dcc's strip of an unreadable layout logged
+	bool                         m_strip_no_import_said = false;  // and its strip of a buffer the presenter cannot import
 	bool                         m_ps5_reg_overrides = false;
 	uint32_t                     m_target_mask = 0xffffffffu;
 	bool                         m_compute_queue  = false;
