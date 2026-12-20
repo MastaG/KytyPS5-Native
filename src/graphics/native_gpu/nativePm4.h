@@ -1382,6 +1382,8 @@ public:
 	// SPI_SHADER_PGM_RSRC3_GS (SH 0x087): its CU_EN (bits 15:0) names the CUs of each shader array that geometry
 	// waves (gfx10's NGG primitive shaders run as GS) may launch on.
 	static constexpr uint32_t kShRsrc3Gs = 0x087u;
+	// PA_SC_SHADER_CONTROL (context 0x310): SetPs5RegOverrides sets its LOAD_COLLISION_WAVEID in each write.
+	static constexpr uint32_t kCtxPaScShaderControl = 0x310u;
 	// KYTY_NATIVE_GPU_GS_CUS_PER_SH (nativeShadow, SetGeometryCuMask): RSRC3_GS's CU_EN is ANDed with `mask` (bits 15:0;
 	// 0: left alone), so geometry waves launch on those CUs only; pixel, hull and compute waves keep every CU. A CU_EN
 	// that would be left empty gets `mask` instead (a stage with no CU never finishes).

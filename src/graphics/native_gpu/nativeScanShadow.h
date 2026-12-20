@@ -107,6 +107,7 @@ public:
 		opt.keep_sh       = &FeatureSh();
 		opt.stop_va       = stop_va;
 		opt.cut_sh        = m_cut_sh.any() && !acb ? &m_cut_sh : nullptr;
+		opt.cut_ctx       = m_cut_ctx.any() && !acb ? &m_cut_ctx : nullptr;
 		// (superkeka aab8ba46a, PassthroughLocked; KYTY_NATIVE_GPU_PASSTHROUGH_SLOT_PUSHED) The push/pop slot as the
 		// graphics buffer before left it: a pop of a push in the buffer before is then planned, not refused.
 		if (!acb && !agr && SlotPushedOn()) {
@@ -245,6 +246,13 @@ public:
 		std::lock_guard<std::mutex> lock(m_mutex);
 		if (reg < m_cut_sh.size()) {
 			m_cut_sh.set(reg);
+		}
+	}
+	// (ours) The same for a context register (Options::cut_ctx).
+	void CutCtx(uint32_t reg) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (reg < m_cut_ctx.size()) {
+			m_cut_ctx.set(reg);
 		}
 	}
 	static bool SlotPushedOn() {
@@ -984,6 +992,7 @@ private:
 	uint64_t                                                  m_part_top  = 0; // the graphics buffer whose scan is open in parts
 	uint64_t                                                  m_part_stop = 0;
 	std::bitset<1024>                                         m_cut_sh; // CutSh
+	std::bitset<1024>                                         m_cut_ctx; // CutCtx
 	bool                                                      m_take_dma_unsynced = false;
 	bool                                                      m_slot_pushed = false; // Plan::slot_pushed of the last graphics buffer
 	bool                                                      m_part_open = false;

@@ -9248,6 +9248,10 @@ private:
 				std::fprintf(stderr, "native shadow: RCIU CAM entry 19 programmed as on the PS5 (PA_SC_SHADER_CONTROL.LOAD_COLLISION_WAVEID)\n");
 			} else {
 				m_translator.SetPs5RegOverrides(true);
+				// On the native path the title's PA_SC_SHADER_CONTROL writes are cut out of their segments (and a context
+				// table holding one is the translator's to load), so the bit reaches them too: a write inside a segment
+				// ran as written and lost it.
+				m_scan_shadow.CutCtx(Pm4Translator::kCtxPaScShaderControl);
 				std::fprintf(stderr,
 				             "native shadow: PS5 register overrides in the translator (PA_SC_SHADER_CONTROL.LOAD_COLLISION_WAVEID; "
 				             "RCIU CAM through kyty-lodhw: %s)\n",
@@ -9324,6 +9328,7 @@ private:
 		// Part A of hang survival (Pm4Translator::SetCpShadowWaitOff): GPU waits with CP shadowing off in load mode;
 		// KYTY_NATIVE_GPU_SHADOW_WAIT_OFF=0 leaves them as before, =all wraps them in record mode as well.
 		m_translator.SetCpShadowWaitOff(!EnvIs("KYTY_NATIVE_GPU_SHADOW_WAIT_OFF", "0"), EnvIs("KYTY_NATIVE_GPU_SHADOW_WAIT_OFF", "all"));
+
 		ParseInject();
 		InitWatch();
 		m_enabled = true;

@@ -1470,6 +1470,9 @@ private:
 			if (!PlainPair(op, t[i])) {
 				return false;
 			}
+			if (m_opt.cut_ctx != nullptr && op == kSetCtxRegIndirect && t[i] < 1024u && m_opt.cut_ctx->test(t[i])) {
+				return false; // (ours) Options::cut_ctx: the translator loads it and rewrites the pair
+			}
 		}
 		return true;
 	}
@@ -2141,7 +2144,7 @@ private:
 				for (size_t i = 0; i + 1 < t.size(); i += 2) {
 					const uint32_t raw = t[i];
 					const uint32_t reg = raw & 0xffffu;
-					plain              = plain && PlainPair(op, raw);
+					plain              = plain && PlainPair(op, raw) && !(ctx && m_opt.cut_ctx != nullptr && raw < 1024u && m_opt.cut_ctx->test(raw));
 					if (raw != 0xffffffffu && Kept(ctx ? m_opt.keep_ctx : m_opt.keep_sh, reg)) {
 						Keep(ctx ? PlanReg::kContext : PlanReg::kSh, reg, t[i + 1]);
 					}
@@ -2293,6 +2296,16 @@ private:
 			const uint32_t first = b[0] & 0xffffu;
 			for (uint32_t r = first; r < first + (n - 1u) && r < 1024u; r++) {
 				if (m_opt.cut_sh->test(r)) {
+					Stronger(&a, Act::Cut, Item::Packet);
+					break;
+				}
+			}
+		}
+		// (ours) And of a context register (Options::cut_ctx).
+		if (m_opt.cut_ctx != nullptr && !Acb() && op == kSetContextReg && n >= 2u) {
+			const uint32_t first = b[0] & 0xffffu;
+			for (uint32_t r = first; r < first + (n - 1u) && r < 1024u; r++) {
+				if (m_opt.cut_ctx->test(r)) {
 					Stronger(&a, Act::Cut, Item::Packet);
 					break;
 				}

@@ -1795,6 +1795,23 @@ void TestGpuWrittenBytes() {
 
 } // namespace
 
+// Options::cut_ctx: a graphics buffer's SET_CONTEXT_REG covering the register is cut (the translator rewrites it), one
+// that does not stays in its segment; a compute buffer's is left alone.
+void TestCutContext() {
+	static const std::bitset<1024> none, cut = std::bitset<1024>().set(0x310u);
+	const std::vector<uint32_t>    buf = Cat({{Pkt3(0x69, 2), 0x30Fu, 1u}, {Pkt3(0x69, 3), 0x30Fu, 1u, 5u}, {Pkt3(0x69, 2), 0x311u, 1u}});
+	Scan s;
+	s.opt.plan     = true;
+	s.opt.keep_ctx = &none;
+	s.opt.keep_sh  = &none;
+	s.Run(buf);
+	Check(s.res.plan.refuse == SF::Refuse::None && s.res.plan.Count(SF::Item::Packet) == 0, "without cut_ctx every SET stays in its segment");
+	s.opt.cut_ctx = &cut;
+	s.Run(buf);
+	Check(s.res.plan.refuse == SF::Refuse::None && s.res.plan.Count(SF::Item::Packet) == 1 && s.res.plan.Count(SF::Item::Segment) == 2,
+	      "the SET covering 0x310 is cut, the ones before and after it are not");
+}
+
 // Options::gpu_elsewhere gets the wait's condition, and GpuReleasedWords answers it from the values GPU work wrote.
 void TestGpuReleasedWords() {
 	SF::GpuReleasedWords w(8);
@@ -1836,6 +1853,7 @@ void TestGpuReleasedWords() {
 
 int main() {
 	TestGpuReleasedWords();
+	TestCutContext();
 	TestInfo();
 	TestUconfigList();
 	TestOpcodes();

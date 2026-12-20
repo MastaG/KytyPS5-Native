@@ -431,6 +431,10 @@ struct Options {
 	// SPI_SHADER_PGM_RSRC3_GS): a graphics buffer's SET_SH_REG / SET_SH_REG_INDEX that covers one is cut, so the
 	// translator's walk rewrites it (Pm4Translator::PatchSh) instead of the CP running it as written. Null: none.
 	const std::bitset<1024>* cut_sh = nullptr;
+	// (ours) The same for context registers (offset from 0xA000): a graphics buffer's SET_CONTEXT_REG that covers one is
+	// cut, and a 0x9F table holding one is the translator's to load (Item::Table). For PA_SC_SHADER_CONTROL when the
+	// PS5's register override has to be put into each write (no kyty-lodhw helper programs the CP's CAM). Null: none.
+	const std::bitset<1024>* cut_ctx = nullptr;
 	// (ours, sk-native-poc) Plan::regs keeps one write per register in a segment, the last: the copy is set from them at
 	// the segment's end, where that is its state. Off: every write, in order (the CP draw state is always one).
 	bool kept_last = false;
