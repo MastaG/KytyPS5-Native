@@ -29,6 +29,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -2723,6 +2724,190 @@ void Presenter::Impl::Present() {
 	Common::DebugCounters::Add(Common::DebugCounters::Counter::DroppedPresents);
 }
 
+// KYTY_PRESENT_SIG=<file> (diagnostic, default off): a signature of every frame the presenter draws for the first time,
+// to tell from the shown pictures whether frames come in order (a steady camera turn shifts each one the same way; a
+// frame from earlier shifts back). Per frame 8 pixel rows are copied to a host buffer behind the frame's own copy and
+// reduced to 64 sums each once the GPU is done; one CSV line: n, seconds, frame serial, width, height, format, 512 sums.
+// Bounded: 8 host buffers of 8 rows, reused; a frame whose buffer is still being read is left out (counted).
+class PresentSig {
+public:
+	static PresentSig& Get() {
+		static PresentSig s;
+		return s;
+	}
+	void Record(GraphicContext& ctx, CommandScheduler& scheduler, vk::CommandBuffer cmd, Presenter::Frame* f) {
+		if (m_file == nullptr || f == nullptr || f->blank || !f->image.image || f->serial == m_last_serial) {
+			return;
+		}
+		m_last_serial        = f->serial;
+		const uint32_t w     = f->image.extent.width;
+		const uint32_t h     = f->image.extent.height;
+		const uint32_t bpp   = f->image.format == vk::Format::eR16G16B16A16Sfloat ? 8u : 4u;
+		const uint64_t bytes = static_cast<uint64_t>(kRows) * w * bpp;
+		Slot&          s     = m_slots[m_next++ % m_slots.size()];
+		if (w < kBins || h < kRows || s.busy.load(std::memory_order_acquire)) {
+			m_left_out++;
+			return;
+		}
+		if (s.bytes < bytes) {
+			if (s.buffer) ctx.device.destroyBuffer(s.buffer);
+			if (s.memory) ctx.device.freeMemory(s.memory);
+			s.buffer = nullptr;
+			s.memory = nullptr;
+			s.bytes  = 0;
+			if (!Make(ctx, bytes, s)) {
+				std::fprintf(stderr, "presenter: KYTY_PRESENT_SIG: no host buffer; off\n");
+				std::fclose(m_file);
+				m_file = nullptr;
+				return;
+			}
+		}
+		f->Transit(cmd, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
+		std::array<vk::BufferImageCopy, kRows> regions {};
+		for (uint32_t i = 0; i < kRows; i++) {
+			regions[i].bufferOffset     = static_cast<uint64_t>(i) * w * bpp;
+			regions[i].imageSubresource = vk::ImageSubresourceLayers {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+			regions[i].imageOffset      = vk::Offset3D {0, static_cast<int32_t>(static_cast<uint64_t>(h) * (2u * i + 1u) / (2u * kRows)), 0};
+			regions[i].imageExtent      = vk::Extent3D {w, 1, 1};
+		}
+		cmd.copyImageToBuffer(f->image.image, vk::ImageLayout::eTransferSrcOptimal, s.buffer, kRows, regions.data());
+		vk::MemoryBarrier2 host {};
+		host.srcStageMask  = vk::PipelineStageFlagBits2::eTransfer;
+		host.srcAccessMask = vk::AccessFlagBits2::eTransferWrite;
+		host.dstStageMask  = vk::PipelineStageFlagBits2::eHost;
+		host.dstAccessMask = vk::AccessFlagBits2::eHostRead;
+		vk::DependencyInfo to_host {};
+		to_host.memoryBarrierCount = 1;
+		to_host.pMemoryBarriers    = &host;
+		cmd.pipelineBarrier2(to_host);
+		s.busy.store(true, std::memory_order_release);
+		const auto     device = ctx.device;
+		const uint64_t n      = ++m_n;
+		const double   t      = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+		const auto     format = f->image.format;
+		const uint64_t serial = f->serial;
+		m_pending.push_back(Pending {&s, 0, false, n, t, serial, w, h, bpp, format});
+		(void)device;
+		(void)scheduler;
+	}
+	// After the submission that holds Record's copy (its tick): frames whose submission the GPU has finished are written.
+	void Submitted(GraphicContext& ctx, CommandScheduler& scheduler, uint64_t tick) {
+		if (m_file == nullptr) {
+			return;
+		}
+		for (auto& p: m_pending) {
+			if (!p.has_tick) {
+				p.tick     = tick;
+				p.has_tick = true;
+			}
+		}
+		while (!m_pending.empty() && scheduler.IsFree(m_pending.front().tick)) {
+			const Pending p = m_pending.front();
+			m_pending.pop_front();
+			Write(ctx.device, *p.slot, p.n, p.t, p.serial, p.w, p.h, p.bpp, p.format);
+		}
+	}
+
+private:
+	static constexpr uint32_t kRows = 8, kBins = 64;
+	struct Slot {
+		vk::Buffer        buffer = nullptr;
+		vk::DeviceMemory  memory = nullptr;
+		uint64_t          bytes  = 0;
+		bool              coherent = false;
+		std::atomic<bool> busy {false};
+	};
+	struct Pending {
+		Slot*      slot;
+		uint64_t   tick;
+		bool       has_tick;
+		uint64_t   n;
+		double     t;
+		uint64_t   serial;
+		uint32_t   w, h, bpp;
+		vk::Format format;
+	};
+	std::deque<Pending> m_pending;
+	PresentSig() {
+		if (const char* path = std::getenv("KYTY_PRESENT_SIG"); path != nullptr && path[0] != '\0') {
+			m_file = std::fopen(path, "w");
+			std::fprintf(stderr, "presenter: KYTY_PRESENT_SIG: %s%s\n", path, m_file != nullptr ? "" : " (cannot open; off)");
+		}
+	}
+	static bool Make(GraphicContext& ctx, uint64_t bytes, Slot& s) {
+		vk::BufferCreateInfo bi {};
+		bi.size            = bytes;
+		bi.usage           = vk::BufferUsageFlagBits::eTransferDst;
+		bi.sharingMode     = vk::SharingMode::eExclusive;
+		const auto created = ctx.device.createBuffer(bi);
+		if (created.result != vk::Result::eSuccess) return false;
+		s.buffer        = created.value;
+		const auto  req = ctx.device.getBufferMemoryRequirements(s.buffer);
+		const auto& mp  = ctx.physical_device_memory_properties;
+		uint32_t    type = UINT32_MAX;
+		const vk::MemoryPropertyFlags want[2] = {vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCached,
+		                                         vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent};
+		for (int pass = 0; pass < 2 && type == UINT32_MAX; pass++) {
+			for (uint32_t i = 0; i < mp.memoryTypeCount; i++) {
+				if ((req.memoryTypeBits & (1u << i)) != 0 && (mp.memoryTypes[i].propertyFlags & want[pass]) == want[pass]) {
+					type = i;
+					break;
+				}
+			}
+		}
+		if (type == UINT32_MAX) return false;
+		vk::MemoryAllocateInfo allocate {};
+		allocate.allocationSize  = req.size;
+		allocate.memoryTypeIndex = type;
+		const auto allocated     = ctx.device.allocateMemory(allocate);
+		if (allocated.result != vk::Result::eSuccess) return false;
+		s.memory   = allocated.value;
+		s.coherent = (mp.memoryTypes[type].propertyFlags & vk::MemoryPropertyFlagBits::eHostCoherent) ? true : false;
+		s.bytes    = bytes;
+		return ctx.device.bindBufferMemory(s.buffer, s.memory, 0) == vk::Result::eSuccess;
+	}
+	void Write(vk::Device device, Slot& s, uint64_t n, double t, uint64_t serial, uint32_t w, uint32_t h, uint32_t bpp, vk::Format format) {
+		const auto m = device.mapMemory(s.memory, 0, VK_WHOLE_SIZE);
+		if (m.result == vk::Result::eSuccess && m_file != nullptr) {
+			if (!s.coherent) {
+				vk::MappedMemoryRange range {};
+				range.memory = s.memory;
+				range.size   = VK_WHOLE_SIZE;
+				(void)device.invalidateMappedMemoryRanges(1, &range);
+			}
+			const bool ten = format == vk::Format::eA2B10G10R10UnormPack32 || format == vk::Format::eA2R10G10B10UnormPack32;
+			std::fprintf(m_file, "%llu,%.6f,%llu,%u,%u,%d", static_cast<unsigned long long>(n), t, static_cast<unsigned long long>(serial), w, h,
+			             static_cast<int>(format));
+			const auto* p = static_cast<const uint8_t*>(m.value);
+			for (uint32_t r = 0; r < kRows; r++) {
+				const uint8_t* row = p + static_cast<uint64_t>(r) * w * bpp;
+				for (uint32_t b = 0; b < kBins; b++) {
+					uint64_t sum = 0;
+					for (uint32_t x = w * b / kBins, end = w * (b + 1u) / kBins; x < end; x++) {
+						if (bpp == 8u) {
+							uint16_t c[3];
+							std::memcpy(c, row + 8ull * x, sizeof(c));
+							sum += (c[0] & 0x7fffu) + (c[1] & 0x7fffu) + (c[2] & 0x7fffu);
+						} else {
+							uint32_t v;
+							std::memcpy(&v, row + 4ull * x, sizeof(v));
+							sum += ten ? (v & 0x3ffu) + ((v >> 10u) & 0x3ffu) + ((v >> 20u) & 0x3ffu) : (v & 0xffu) + ((v >> 8u) & 0xffu) + ((v >> 16u) & 0xffu);
+						}
+					}
+					std::fprintf(m_file, ",%llu", static_cast<unsigned long long>(sum));
+				}
+			}
+			std::fprintf(m_file, "\n");
+			if ((n & 63u) == 0) std::fflush(m_file);
+			device.unmapMemory(s.memory);
+		}
+		s.busy.store(false, std::memory_order_release);
+	}
+	std::FILE*          m_file = nullptr;
+	std::array<Slot, 8> m_slots {};
+	uint64_t            m_next = 0, m_n = 0, m_left_out = 0, m_last_serial = ~0ull;
+};
+
 uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
 	// present_mutex owns the prepared frames and this scheduler. Only queue submission
 	// is shared with rendering, and it has its own queue_mutex.
@@ -2734,10 +2919,13 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
 		return overlay_wanted && swapchain.PrepareSystemOverlay();
 	}();
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 1);
+	PresentSig::Get().Record(window.graphic_ctx, present_scheduler, command.Handle(), main); // (diagnostic, KYTY_PRESENT_SIG)
 	swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 2);
 	NativeGpu::ShadowYieldGfxRing();
-	return swapchain.Submit(present_scheduler, again);
+	const uint64_t tick = swapchain.Submit(present_scheduler, again);
+	PresentSig::Get().Submitted(window.graphic_ctx, present_scheduler, tick);
+	return tick;
 }
 
 // The swapchain image of a flip that is not shown yet, drawn when the flip's frame was copied: the pass is then
