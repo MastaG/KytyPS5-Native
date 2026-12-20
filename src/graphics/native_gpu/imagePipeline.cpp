@@ -373,7 +373,7 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 			const bool hlx = u == Upscaler::Fsr4Lite || u == Upscaler::Fsr4Full || u == Upscaler::Dlss;
 			if (hlx && !caps.hlx_missing.empty()) Off(o, caps.hlx_missing); // (the run script's hlx_setup: G47 A1)
 			if (u == Upscaler::Fsr4Full && !caps.hlx_full) Off(o, "missing:hlx_full"); // (UpscalerAvailable)
-			// HLX DLSS is built on each PC (kytyps5-setup-helix-dlss.sh): not during play, where it took GTA VI from 31 to
+			// HLX DLSS is built on each PC (kytyps5-setup-helix-dlss.sh): not during play, where it took PPSA38500 from 31 to
 			// 27 fps and the box to 65 MB free for 25+ minutes (gaps.md G65), but before a game: the Decky plugin's Setup
 			// tab, --setup-helix-dlss, or the run script at the next start.
 			if (u == Upscaler::Dlss && !caps.hlx_dlss) Off(o, "missing:hlx_dlss");
@@ -432,10 +432,12 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		auto& mk        = Opt(r, RowKey::FrameGen, "mako");
 		auto& md        = Opt(r, RowKey::FrameGen, "mako_dynamic");
 		off.when        = When::Apply;
-		// MAKO FG starts only when chosen at start (KYTY_FRAMEGEN=mako); the menu then switches it and Off only.
-		f3.when  = caps.mako_at_start ? When::NextStart : When::Apply;
+		// FSR 3 and MAKO FG switch during play both ways (gaps.md G67): the presenter frees one before it builds the other
+		// (swapchain.cpp TryFrameGen). MAKO FG's own program (KYTY_MAKO_FG_HOST) shares a semaphore the device asks for at
+		// start only: with it, MAKO from the next start unless it was chosen at start.
+		f3.when  = When::Apply;
 		dyn.when = f3.when;
-		mk.when  = caps.mako_at_start ? When::Apply : When::NextStart;
+		mk.when  = caps.mako_at_start || caps.mako_live ? When::Apply : When::NextStart;
 		md.when  = mk.when;
 		if (!fsr3) Off(f3, "no_hook");
 		if (!fsr3) Off(dyn, "no_hook");

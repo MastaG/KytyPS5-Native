@@ -52,7 +52,7 @@ bool Shown(const Plan& p, RowKey k) {
 }
 
 // ---- the titles of the design's capability matrix, as Kyty finds them at start ----
-TitleCaps Gta() {
+TitleCaps Ppsa38500() {
 	TitleCaps c;
 	c.title_id        = "PPSA38500";
 	c.backend         = Backend::Live;
@@ -200,8 +200,8 @@ void CatalogMatchesJson() {
 	CHECK(Eq(OptionLabel(RowKey::Despeckle, 2), "Specks and glints"));
 }
 
-void GtaBlock() {
-	const TitleCaps c = Gta();
+void Ppsa38500Block() {
+	const TitleCaps c = Ppsa38500();
 	CHECK(c.pssr_path); // pssrUnlock.h knows this executable
 	ImageSettings s;
 	s.render   = {RR::Kind::Scale, 75};
@@ -281,12 +281,20 @@ void GtaBlock() {
 	CHECK(Ok(p, RowKey::FrameGen, "fsr3"));
 	CHECK(Why(p, RowKey::FrameGen, "mako") == "missing:mako_package");
 	CHECK(ReasonText("missing:mako_package") == "Needs MAKO FG's model: the MAKO FG model row gets it (in-game Graphics tab, or the Decky plugin's Setup tab)");
-	// MAKO FG chosen at start: it switches live; FSR 3 then from the next start.
+	// G67: FSR 3 always switches during play; MAKO FG when chosen at start or with Kyty's MAKO runtime and a profile,
+	// else from the next start (its own program needs a device semaphore asked for at start).
 	TitleCaps cs     = c;
-	cs.mako_at_start = true;
 	cs.mako_package  = true;
 	p                = R(cs, s);
-	CHECK(O(p, RowKey::FrameGen, "mako").when == When::Apply && O(p, RowKey::FrameGen, "fsr3").when == When::NextStart);
+	CHECK(O(p, RowKey::FrameGen, "mako").when == When::NextStart && O(p, RowKey::FrameGen, "fsr3").when == When::Apply);
+	cs.mako_live = true;
+	p            = R(cs, s);
+	CHECK(O(p, RowKey::FrameGen, "mako").when == When::Apply && O(p, RowKey::FrameGen, "fsr3").when == When::Apply &&
+	      O(p, RowKey::FrameGen, "fsr3_dynamic").when == When::Apply);
+	cs.mako_live     = false;
+	cs.mako_at_start = true;
+	p                = R(cs, s);
+	CHECK(O(p, RowKey::FrameGen, "mako").when == When::Apply && O(p, RowKey::FrameGen, "fsr3").when == When::Apply);
 	// A row the env file sets is greyed with that reason.
 	s.env_set = 1u << static_cast<unsigned>(RowKey::Upscaler);
 	p         = R(c, s);
@@ -421,7 +429,7 @@ void MemoryBlock() {
 	CHECK(UpscalerMiB(Upscaler::Dlss, 2160, 1440, true) == 545);     // render above the output: the output's row
 	CHECK(UpscalerMiB(Upscaler::Game, 1080, 2160, true) == -1);
 	// A known budget greys what does not fit, with the MiB over it; unknown budgets never do.
-	const TitleCaps c = Gta();
+	const TitleCaps c = Ppsa38500();
 	ImageSettings   s;
 	s.render_h = 1080;
 	s.fit      = true;
@@ -482,18 +490,18 @@ std::string Get(const MenuLines& l, const char* key) {
 }
 
 void MigrationBlock() {
-	// The GTA VI menu file of 2026-12-18: the render size is set, so the preset only goes; CAS 50 with the game's
+	// The PPSA38500 menu file of 2026-12-18: the render size is set, so the preset only goes; CAS 50 with the game's
 	// upscaler becomes Sharpening 5.
-	MenuLines gta = {{"KYTY_UPSCALER", "game"},          {"KYTY_FRAMEGEN", "off"},        {"KYTY_FLIP_RATE", "0"},
+	MenuLines menu = {{"KYTY_UPSCALER", "game"},          {"KYTY_FRAMEGEN", "off"},        {"KYTY_FLIP_RATE", "0"},
 	                 {"KYTY_UPSCALE_PRESET", "quality"}, {"KYTY_HLX_BACKEND", "d3d12"},   {"KYTY_RENDER_RESOLUTION", "scale:50"},
 	                 {"KYTY_POSTFX_SHARPEN", "50"}};
-	CHECK(MigrateMenu(&gta, 1440));
-	CHECK(Get(gta, "KYTY_RENDER_RESOLUTION") == "scale:50");
-	CHECK(Get(gta, "KYTY_SHARPEN") == "5");
-	CHECK(Get(gta, "KYTY_UPSCALE_PRESET") == "<none>" && Get(gta, "KYTY_POSTFX_SHARPEN") == "<none>");
-	CHECK(Get(gta, "KYTY_UPSCALER") == "game" && Get(gta, "KYTY_FLIP_RATE") == "0" && Get(gta, "KYTY_HLX_BACKEND") == "d3d12");
-	CHECK(gta.size() == 6);
-	CHECK(!MigrateMenu(&gta, 1440)); // once
+	CHECK(MigrateMenu(&menu, 1440));
+	CHECK(Get(menu, "KYTY_RENDER_RESOLUTION") == "scale:50");
+	CHECK(Get(menu, "KYTY_SHARPEN") == "5");
+	CHECK(Get(menu, "KYTY_UPSCALE_PRESET") == "<none>" && Get(menu, "KYTY_POSTFX_SHARPEN") == "<none>");
+	CHECK(Get(menu, "KYTY_UPSCALER") == "game" && Get(menu, "KYTY_FLIP_RATE") == "0" && Get(menu, "KYTY_HLX_BACKEND") == "d3d12");
+	CHECK(menu.size() == 6);
+	CHECK(!MigrateMenu(&menu, 1440)); // once
 	// Both sharpenings with a Kyty upscaler: the upscaler's.
 	MenuLines both = {{"KYTY_UPSCALER", "fsr3"}, {"KYTY_UPSCALER_SHARPNESS", "0.3"}, {"KYTY_POSTFX_SHARPEN", "80"}};
 	CHECK(MigrateMenu(&both, 1440) && Get(both, "KYTY_SHARPEN") == "3" && Get(both, "KYTY_UPSCALER_SHARPNESS") == "<none>");
@@ -569,7 +577,7 @@ void SharpenTargetAndHdrBlock() {
 	CHECK(std::string(SharpenTarget(0, false)) == "off");
 	CHECK(std::string(SharpenTarget(5, true)) == "upscaler");
 	CHECK(std::string(SharpenTarget(5, false)) == "cas");
-	// The user's GTA VI file after migration: KYTY_SHARPEN=5 with the game's own upscaler goes to CAS 50.
+	// The user's PPSA38500 file after migration: KYTY_SHARPEN=5 with the game's own upscaler goes to CAS 50.
 	CHECK(StartSharpen("5", "game", nullptr, nullptr) == 5 && std::string(SharpenTarget(5, false)) == "cas");
 	TitleCaps c;
 	c.title_id = "PPSA38500";
@@ -912,7 +920,7 @@ int main() {
 	DynamicFgBlock();
 	MakoDynamicBlock();
 	GreyBeforehandBlock();
-	GtaBlock();
+	Ppsa38500Block();
 	DesBlock();
 	YoteiBlock();
 	WolverineBlock();

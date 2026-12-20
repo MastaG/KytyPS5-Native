@@ -234,9 +234,9 @@ inline constexpr const char* kFrameGenMakoSource = "ISSUES.md 2026-12-17 MAKO FG
 inline constexpr int         kPssrMiB           = 310;
 inline constexpr const char* kPssrSource        = "ISSUES.md 2026-12-18 00:58 TAA vs PSSR comparison: MemAvailable about 280 MiB lower (n=2); the PSSR library's blocks 246 + 64 MiB";
 inline constexpr Title kTitles[] = {
-    {"PPSA38500", "GTA VI", -1, ""},
-    {"PPSA01547", "GTA VI", -1, "PPSA38500"},
-    {"PPSA29660", "GTA VI", -1, "PPSA38500"},
+    {"PPSA38500", "PPSA38500", -1, ""},
+    {"PPSA01547", "PPSA38500", -1, "PPSA38500"},
+    {"PPSA29660", "PPSA38500", -1, "PPSA38500"},
     {"PPSA01341", "Demon's Souls", -1, ""},
     {"PPSA01342", "Demon's Souls", -1, "PPSA01341"},
     {"PPSA26344", "Ghost of Yotei", -1, ""},
@@ -261,7 +261,7 @@ inline constexpr const char* CanonicalTitle(const char* id) {
 inline constexpr Cost kCosts[] = {
     {"upscaler", "hlx_fsr4", "PPSA38500", "2560x1440 -> 3840x2160", 5.02, -1, 3, "ISSUES.md 2026-12-12 12:51 HLX FSR 4 tier series"},
     {"upscaler", "hlx_fsr4_full", "PPSA38500", "2560x1440 -> 3840x2160", 8.8, -1, 3, "ISSUES.md 2026-12-12 12:51 HLX FSR 4 Full first runs"},
-    {"upscaler", "hlx_dlss_e", "PPSA38500", "2560x1440 -> 3840x2160, D3D12", 4.4, -1, 2, "ISSUES.md 2026-12-11 13:47 GTA VI D2 series"},
+    {"upscaler", "hlx_dlss_e", "PPSA38500", "2560x1440 -> 3840x2160, D3D12", 4.4, -1, 2, "ISSUES.md 2026-12-11 13:47 PPSA38500 D2 series"},
     {"upscaler", "fsr3", "PPSA03671", "1664x936 -> 2560x1440", 1.65, -1, 1, "ISSUES.md 2026-12-12 08:48 FSR 3.1 (Kyty) on Wolverine"},
     {"upscaler", "hlx_fsr4", "PPSA03671", "-> 2560x1440", 2.9, -1, 1, "ISSUES.md 2026-12-12 08:52 Wolverine HLX control"},
     {"upscaler", "fsr3", "PPSA01341", "1920x1080 -> 2560x1440, composite route", 1.63, -1, 6, "ISSUES.md 2026-12-13 03:32 Demon's Souls composite-route series"},

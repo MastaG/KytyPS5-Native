@@ -1,6 +1,6 @@
 // PSSR packets on the BC-250 native path (upscaler/pssrBridge.h): which packets the GPU-side spatial upscale may take
 // (KYTY_NATIVE_PSSR=linear), the opt-in HLX HDR contract, and the probe's bounded
-// log policy. Pure, so it runs everywhere. The reference packet is the one GTA VI 01.002.001's PS5 Pro path would
+// log policy. Pure, so it runs everywhere. The reference packet is the one PPSA38500 01.002.001's PS5 Pro path would
 // send at a 1080p render size (its static stores: output 4K, colour/depth/motion slots filled, no particle mask,
 // flags 1) with the image formats libPsml requires (11_11_10 float output, standard 256B).
 #include "graphics/native_gpu/upscaler/pssrBridge.h"
@@ -39,7 +39,7 @@ struct Packet {
 	Pssr::Request   r {};
 	Pssr::Extension e {};
 };
-Packet Gta1080() {
+Packet Ppsa38500At1080() {
 	Packet p;
 	SetTexture(p.r.output, 3840, 2160, kR11g11b10f, 0x100000000ull);
 	SetTexture(p.r.input, 2560, 1440, kRgba16f, 0x200000000ull, 27);
@@ -63,9 +63,9 @@ Packet Gta1080() {
 Verdict AssessGpu(const Packet& p, bool ext = true) { return Assess(true, p.r, ext ? &p.e : nullptr, false, false, true); }
 
 void TestReference() {
-	const Packet p = Gta1080();
+	const Packet p = Ppsa38500At1080();
 	const Verdict v = AssessGpu(p);
-	Check(v.linear == 0, "the GTA VI reference packet passes the linear checks");
+	Check(v.linear == 0, "the PPSA38500 reference packet passes the linear checks");
 	Check(v.temporal == 0, "and has every input a temporal bridge needs");
 	Check(v.LinearReady() && v.TemporalReady(), "ready either way");
 	Check(AssessGpu(p, false).temporal == kNoExtension, "a version 1 packet: only the extension is unknown");
@@ -82,7 +82,7 @@ void TestLinearRefusals() {
 		Check((v.linear & bit) != 0, what);
 		Check(!v.LinearReady() && !v.TemporalReady(), what);
 	};
-	const Packet base = Gta1080();
+	const Packet base = Ppsa38500At1080();
 	refused(base, kComputeRing, "compute ring", true);
 	refused(base, kInCondExec, "inside COND_EXEC", false, true);
 	refused(base, kNoBarrier, "no fence for the barrier", false, false, false);
@@ -129,7 +129,7 @@ void TestLinearRefusals() {
 	SetTexture(p.r.input, 2944, 1656, kRgba16f, 0x200000000ull, 27);
 	p.r.width  = 2944;
 	p.r.height = 1656;
-	refused(p, kRenderTooLarge, "1656p render: above the GTA VI memory cap");
+	refused(p, kRenderTooLarge, "1656p render: above the PPSA38500 memory cap");
 	p = base;
 	SetTexture(p.r.output, 7680, 4320, kR11g11b10f, 0x100000000ull);
 	refused(p, kOutputTooLarge, "8K output");
@@ -144,7 +144,7 @@ void TestLinearRefusals() {
 }
 
 void TestTemporalReport() {
-	const Packet base = Gta1080();
+	const Packet base = Ppsa38500At1080();
 	const auto only = [](const Packet& p, uint32_t bits, const char* what) {
 		const Verdict v = AssessGpu(p);
 		Check(v.linear == 0, what); // the spatial path is unaffected
@@ -186,7 +186,7 @@ void TestTemporalReport() {
 void TestHlxContract() {
 	namespace T = NativeUpscaler::Temporal;
 	auto usable = [](const Packet& p) { return HlxContract(p.r, p.e, AssessGpu(p)); };
-	Packet p = Gta1080();
+	Packet p = Ppsa38500At1080();
 	Check(ParseMode("hlx-hdr") == Mode::HlxHdr, "explicit HDR choice");
 	Check(usable(p) && HlxFlags(p.r) == 0x49, "HDR, inverted, dynamic, finite, no implicit auto exposure");
 	p.r.flags |= Pssr::kReset | Pssr::kAutoExposure;
@@ -197,35 +197,35 @@ void TestHlxContract() {
 	Check(usable(p), "signed scale and limiting jitter");
 	p.r.jitter[0] = NAN;
 	Check(!usable(p), "invalid phase");
-	p = Gta1080();
+	p = Ppsa38500At1080();
 	p.r.pre_exposure = 0;
 	Check(!usable(p), "not a pre-exposure");
-	p = Gta1080();
+	p = Ppsa38500At1080();
 	p.e.motion_offset[1] = 0.1f;
 	Check(!usable(p), "no motion bias mapping");
-	p = Gta1080();
+	p = Ppsa38500At1080();
 	p.e.context_width = 1920;
 	Check(!usable(p), "owner size mismatch");
-	p = Gta1080();
+	p = Ppsa38500At1080();
 	p.e.source = 1;
 	Check(!usable(p), "wrong library");
-	p = Gta1080();
+	p = Ppsa38500At1080();
 	p.r.motion[0] = p.r.output[0];
 	Check(!usable(p), "motion aliases output");
-	p = Gta1080();
+	p = Ppsa38500At1080();
 	p.r.depth[3] ^= 1;
 	Check(!usable(p), "depth X swizzle");
-	p = Gta1080();
+	p = Ppsa38500At1080();
 	p.e.present |= Pssr::kHasParticleMask;
 	Check(!usable(p), "unknown optional mask semantics");
-	p = Gta1080();
+	p = Ppsa38500At1080();
 	SetTexture(p.r.depth, 1920, 1080, static_cast<uint32_t>(Gpu::BufferFormat::k16UNorm), 0x300000000ull);
 	SetTexture(p.r.motion, 1920, 1080, static_cast<uint32_t>(Gpu::BufferFormat::k32_32Float), 0x400000000ull);
 	Check(usable(p), "convert through original typed views");
 	Check(T::DisplayFlags(0x79, true) == 0x158 && T::DisplayFlags(0x179, false) == 0x58,
 	      "SDR drops HDR and auto exposure, perceptual for FSR only");
-	p = Gta1080();
-	auto views = [&] { return T::GtaViews(Tex(p.r.input), Tex(p.r.depth), Tex(p.r.motion), Tex(p.r.output), 2560, 1440); };
+	p = Ppsa38500At1080();
+	auto views = [&] { return T::Ppsa38500Views(Tex(p.r.input), Tex(p.r.depth), Tex(p.r.motion), Tex(p.r.output), 2560, 1440); };
 	Check(!views(), "TAA does not write R11");
 	SetTexture(p.r.output, 2560, 1440, kRgba16f, 0x100000000ull);
 	Check(views(), "native TAA views");
@@ -250,7 +250,7 @@ void TestModeAndLogGate() {
 	Check(g.Take(42) == false, "901st: not logged");
 	Check(g.Take(43) == true, "a new kind is logged at once");
 	Check(g.Take(43) == false, "and not again");
-	const Packet p = Gta1080();
+	const Packet p = Ppsa38500At1080();
 	Packet q = p;
 	q.r.flags |= Pssr::kReset;
 	Check(Kind(p.r, &p.e, AssessGpu(p)) == Kind(q.r, &q.e, AssessGpu(q)), "a reset does not make a new kind");
@@ -264,7 +264,7 @@ void TestPssrUnlock() {
 	namespace U = Loader::PssrUnlock;
 	const U::Title* t = U::Find("PPSA38500", "01.002.001");
 	Check(t != nullptr && U::Find("PPSA38500", "01.002.000") == nullptr && U::Find("PPSA07631", "01.002.001") == nullptr,
-	      "one entry: GTA VI 01.002.001 only");
+	      "one entry: PPSA38500 01.002.001 only");
 	Check(t->site_count == 22 && t->shared_blocks == 123 && t->context_blocks == 32, "David's 22 sites and block counts");
 	// cmp byte [rip+disp], 1 at an RVA whose operand is the SoC byte
 	uint8_t       cmp[7]  = {0x80, 0x3d, 0, 0, 0, 0, 1};
@@ -329,7 +329,7 @@ void TestPssrUnlock() {
 // The base-console path's views (David's ff960df01 / 1c53e545a test, with the session's render range).
 void TestBaseViews() {
 	namespace U = Loader::PssrUnlock;
-	Packet p = Gta1080();
+	Packet p = Ppsa38500At1080();
 	p.e.dispatch_id = p.e.context_generation = 1;
 	SetTexture(p.r.output, 3840, 2160, kRgba16f, 0x100000000ull, 27);
 	SetTexture(p.r.input, 1920, 1080, kRgba16f, 0x200000000ull, 27);
@@ -410,7 +410,7 @@ void TestPackSwitches() {
 // KYTY_PSSR_TONEMAP_BRIDGE: the flags, the curve and its inverse (David's c4afec49e TestPerceptualBridge), the exposure
 // image it takes and the history reset.
 void TestPerceptualBridge() {
-	const Packet p = Gta1080();
+	const Packet p = Ppsa38500At1080();
 	namespace T    = NativeUpscaler::Temporal;
 	Check(HlxFlags(p.r, false, false) == (T::kDynamic | T::kHdr | T::kInverted), "default HDR flags unchanged");
 	Check(HlxFlags(p.r, true, false) == (T::kDynamic | T::kHdr | T::kInverted | T::kAutoExposure), "auto-exposure flag preserved");
@@ -436,7 +436,7 @@ void TestPerceptualBridge() {
 	      "the brightest colour stays below 1 and comes back finite");
 
 	// The exposure image: the base console's 1x1 RGBA32F (BaseMfsr2), R32F and RG32F; nothing else.
-	Packet q = Gta1080();
+	Packet q = Ppsa38500At1080();
 	Check(!BridgeExposure(q.r), "no exposure image (the Pro-mode reference packet): no bridge");
 	SetTexture(q.r.exposure, 1, 1, 77, 0x500000000ull);
 	Check(BridgeExposure(q.r), "1x1 RGBA32F");

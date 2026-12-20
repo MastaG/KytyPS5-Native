@@ -8,7 +8,7 @@
 // output size (1.25 bytes a pixel), all replaced on a size or format change and freed with the generator; at most
 // kRing descriptor sets and three guide sets held.
 //
-// KYTY_MAKO_FG_HUD_MASK (on by default since 2026-12-18, 0 turns it off; GTA VI: no measurable fps cost, n=3; needs a title profile with a HUD-less frame, e.g. GTA VI): the mask is made
+// KYTY_MAKO_FG_HUD_MASK (on by default since 2026-12-18, 0 turns it off; PPSA38500: no measurable fps cost, n=3; needs a title profile with a HUD-less frame, e.g. PPSA38500): the mask is made
 // from the difference between the real frame and the title's HUD-less frame (makoHud.comp), and the flow's planes 0..3
 // hold zero motion, so the compositor keeps the HUD in place and does not drag it into the moving scene. Thresholds on
 // the per-channel difference (encoded values): KYTY_MAKO_FG_HUD_DIFF=<lo>,<hi>,<bit> (default 0.02,0.10,0.03). Two
@@ -1131,7 +1131,7 @@ private:
 	uint64_t m_last_tick = 0, m_generated = 0, m_missed = 0;
 };
 
-// Kyty's runtime is MAKO FG's default since 2026-12-18 (GTA VI: 46.70 against 46.53 fps with the program, whose 327-356 MB
+// Kyty's runtime is MAKO FG's default since 2026-12-18 (PPSA38500: 46.70 against 46.53 fps with the program, whose 327-356 MB
 // RSS it saves; n=3+3): KYTY_MAKO_FG_RUNTIME=kyty, or the variable unset and no KYTY_MAKO_FG_HOST. KYTY_MAKO_FG_RUNTIME=host
 // (any other value) or a KYTY_MAKO_FG_HOST without the variable: the program. Without the model files Kyty's runtime fails
 // at its start with the line naming both ways (KYTY_MAKO_FG_PACKAGE, the Decky Setup tab) and MAKO FG stays off: no

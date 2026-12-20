@@ -12,7 +12,7 @@
 //              (scale4_a0: the existing 5-tap bicubic, through the title's own T#s, behind full barriers)
 //   hlx-hdr    experimental: the packet's inputs to the HLX helper (HLX FSR 4, DLSS, FSR 3.1.4 (Kyty), whichever upscaler
 //              the settings choose) when HlxContract holds: mfsr2, a 4K context, reversed depth, no inputs whose meaning
-//              is unknown, the colour taken as linear HDR. GTA VI PPSA38500 01.002.001, in Pro mode (--trinity; this
+//              is unknown, the colour taken as linear HDR. PPSA38500 01.002.001, in Pro mode (--trinity; this
 //              switch never turns Pro mode on) or on the base console's PSSR path (KYTY_PSSR_BASE=1,
 //              loader/pssrUnlock.h, which implies hlx-hdr). A packet that fails the contract, a helper that is starting,
 //              failed or out of memory, and a frame the helper does not finish get the spatial write instead.
@@ -89,7 +89,7 @@ enum TemporalRefusal : uint32_t {
 };
 
 struct Limits {
-	uint32_t max_render_w = 2560, max_render_h = 1440; // GTA VI's render-target pool (gta-live-render-scope)
+	uint32_t max_render_w = 2560, max_render_h = 1440; // PPSA38500's render-target pool (live render scope notes)
 	uint32_t max_output_w = 3840, max_output_h = 2160;
 };
 
@@ -230,7 +230,7 @@ inline bool HlxContract(const Pssr::Request& r, const Pssr::Extension& e, const 
 }
 
 // The opt-in switches of the hlx-hdr route's colour copy (pssr_pack.s, after David's c4afec49e, where they default on
-// for GTA VI; off here until measured on the BC-250): "1" turns one on; unset, empty or any other value leaves it off.
+// for PPSA38500; off here until measured on the BC-250): "1" turns one on; unset, empty or any other value leaves it off.
 inline bool SwitchOn(const char* v) { return v != nullptr && std::strcmp(v, "1") == 0; }
 // pssr_pack.s's mode bits (its user SGPR s4): bit 0 the depth-gated checkerboard silhouette repair (KYTY_PSSR_CB_SIL),
 // bit 1 the perceptual exposure compression of the tonemap bridge (KYTY_PSSR_TONEMAP_BRIDGE). 0: the plain copy4.

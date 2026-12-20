@@ -23,6 +23,7 @@
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/videoOut.h"
 #include "graphics/presentation/window/makoFrameGen.h"
+#include "graphics/presentation/window/makoRuntime.h"
 #include "common/emulatorConfig.h"
 #include "libs/controller.h"
 #include "libs/padProfiles.h"
@@ -439,7 +440,7 @@ struct RrView {
 // height on the rows came out scaled twice (the box, 2026-12-12: "PS5 renders 960p", Fixed 720p rendered 1200p). Read
 // only while no change is being applied (Scale() is the one asked for, RenderSize() the one in use); the last good
 // value is kept meanwhile.
-int GtaOutputHeight() {
+int Ppsa38500OutputHeight() {
 	namespace Live = Loader::LiveRenderScale;
 	static std::atomic<int> last {0};
 	const auto  r = Live::RenderSize();
@@ -455,7 +456,7 @@ RrView RrViewNow() {
 	v.backend = RrWhich();
 	v.live    = RrLive(v.backend);
 	if (v.backend == RrBackend::Live) {
-		v.output_h = v.target_h = GtaOutputHeight();
+		v.output_h = v.target_h = Ppsa38500OutputHeight();
 		const char* patch = std::getenv("KYTY_RENDER_PRESET_PATCH"); // (a Kyty upscaler's startup preset: G61)
 		v.game     = RR::BaseScale(Live::GameScale(), Live::Ps5Scale(), patch != nullptr && *patch != '\0');
 		v.max      = Live::MaxScale();
@@ -827,6 +828,7 @@ V2Image V2ImageNow() {
 	c.hudless             = FgHasHudless();
 	c.mako_package        = MakoPackage();
 	c.mako_at_start       = MakoFrameGen::Selected();
+	c.mako_live           = MakoFrameGen::LocalSelected() && c.profile; // (SetFrameGen's rule: G67)
 #ifdef KYTY_MAKO_DYNAMIC
 	c.mako_dynamic        = true; // (this build runs MAKO FG at the dynamic cadence: nativeUpscaler.h)
 #endif
@@ -2693,7 +2695,7 @@ void V2GameRows(V2Page& p) {
 }
 
 // Controller prompts (KYTY_PAD_GLYPHS, loader/padGlyphs.h; auto by default): the button pictures the game shows. Only for
-// a title with a recipe (GTA VI 01.002.001). Live when the run started with them on; otherwise at the next start.
+// a title with a recipe (PPSA38500 01.002.001). Live when the run started with them on; otherwise at the next start.
 struct PadPromptChoice {
 	const char* value;
 	const char* label;

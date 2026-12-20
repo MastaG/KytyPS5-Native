@@ -3103,17 +3103,17 @@ static void CountFgPresent(bool generated) {
 static double SteadySec();
 
 // KYTY_MAKO_FG_DRAW_AHEAD (read once, on by default since 2026-12-18, 0 turns it off; MAKO FG's paced 2x only;
-// GTA VI: refreshes at the 8.33 ms minimum 36.9 -> 28.4 %, fps 47.39 against 47.62, n=3+3): the real frame's presenter pass
+// PPSA38500: refreshes at the 8.33 ms minimum 36.9 -> 28.4 %, fps 47.39 against 47.62, n=3+3): the real frame's presenter pass
 // (its swapchain image: the frame, the overlay layer, the system overlay) is drawn and submitted right after the
 // generated frame is presented, queued behind the generated frame's own work, and at its time Present() only hands
 // the image over (Shows). Without it the pass is submitted at that time and runs behind whatever the title queued
-// since: in GTA VI the real frame reached the display 4.3 ms after Kyty presented it, against 2.4 ms from done for
+// since: in PPSA38500 the real frame reached the display 4.3 ms after Kyty presented it, against 2.4 ms from done for
 // the generated frame (p50, n=1), and was then held the 8.33 ms minimum in 69 % of intervals. Skipped (the pass is
 // drawn at its time as before) when no image can be had without waiting, for an animating system overlay, a direct
 // flip, an HDR or size change. Uses the images drawn ahead outside frame generation (at most kAheadImages).
 // KYTY_MAKO_FG_PACE_LEAD (read once, on by default since 2026-12-18, 0 turns it off; MAKO FG's paced 2x only; n=1): the real frame is asked for early by
 // how late its Present() returned behind its time so far (smoothed, 0..2 ms; mako_lead), so it goes to the display at
-// its time. Without it the present thread wakes at the time and then presents: in GTA VI Kyty's present returned
+// its time. Without it the present thread wakes at the time and then presents: in PPSA38500 Kyty's present returned
 // 0.6-0.8 ms after the time (p50, 2026-12-18), and the real frame reached the display about 1 ms past midway.
 static bool MakoPaceLead() {
 	static const bool on = [] {

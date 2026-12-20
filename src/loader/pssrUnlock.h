@@ -8,8 +8,8 @@
 // HLX.
 //
 // The executables are data (kTitles); one installer (pssrUnlockInstall.h) checks and applies any of them, and refuses
-// with a logged reason instead of stopping the launch. The GTA VI entry and the method are David's (dmorazasanchez):
-// beta d1deec7bd, 1c53e545a, e3c55e44e (gtaPssr.h, gtaPssrInstall.h): the 22 compare sites, the scale load that resumes
+// with a logged reason instead of stopping the launch. The PPSA38500 entry and the method are David's (dmorazasanchez):
+// beta d1deec7bd, 1c53e545a, e3c55e44e (his PSSR unlock headers): the 22 compare sites, the scale load that resumes
 // the title's own multiply, the renderer and memory checks. Changed here: the render size comes from the player's
 // render choice (preset or Render resolution, 720p..1440p) instead of a fixed 1080p; the memory check uses the title's
 // direct-memory size instead of requiring exactly 12800 MiB; the sites are checked by their bytes against the file
@@ -54,19 +54,19 @@ struct Title {
 	uint32_t min_render_h, max_render_h, default_render_h;
 };
 
-// GTA VI PPSA38500 01.002.001 (David's measurements, beta gtaPssr.h at 856cb568a).
-constexpr uint32_t kGtaSites[] = {
+// PPSA38500 01.002.001 (David's measurements, beta PSSR unlock header at 856cb568a).
+constexpr uint32_t kPpsa38500Sites[] = {
     0x62e5ef3, 0x62e5f8b, 0x62e6768, 0x62e6c96, // support, init, release, dispatch
     0x2993530, 0x2afc165, 0x64b09ca, 0x64b103e, // mode getter, sizes, reset, startup
     0xf3445,   0xf3488,   0xf6e22,   0xf6e71,   0xf7012, 0xf7053, 0xfb9c7,
     0x356283,  0x14960f0, 0x14997a4, 0x3858248, 0x385829c, 0x38583da, 0x642b77a};
 // The scale load and the code it resumes, the other mode-5 methods (18 bytes each, as David checks them), and a SoC
 // compare that stays (0x3e0fb69: its 7 bytes only; the ultra_quality render preset's budget patch starts at 0x3e0fb75).
-constexpr Title::Span kGtaIntact[] = {{0x62e6bc5, 18}, {0x62e6c07, 18}, {0x62e6c18, 18}, {0x62e6c22, 18},
+constexpr Title::Span kPpsa38500Intact[] = {{0x62e6bc5, 18}, {0x62e6c07, 18}, {0x62e6c18, 18}, {0x62e6c22, 18},
                                       {0x62e6a16, 18}, {0x8530d97, 18}, {0x64b13a0, 18}, {0x3e0fb69, 7}};
 constexpr Title    kTitles[]    = {
-    {"PPSA38500", "01.002.001", 0x8f692dc, 0xe7c54e8, 0xe0e7650, kGtaSites, std::size(kGtaSites), kGtaIntact,
-     std::size(kGtaIntact), 0x62e6bc5, 0x62e6c07, 123, 32, 3840, 2160, 0xb3d212c, 0xb3d2130, 0xd6fabb0, 0xd6fabb4,
+    {"PPSA38500", "01.002.001", 0x8f692dc, 0xe7c54e8, 0xe0e7650, kPpsa38500Sites, std::size(kPpsa38500Sites), kPpsa38500Intact,
+     std::size(kPpsa38500Intact), 0x62e6bc5, 0x62e6c07, 123, 32, 3840, 2160, 0xb3d212c, 0xb3d2130, 0xd6fabb0, 0xd6fabb4,
      0xd6ff360, 0xd6ff364, 0xc042d18, 0xcd74850, 0xe3d1f20, 0x10, 5, 0x2d80, 720, 1440, 1080},
 };
 
