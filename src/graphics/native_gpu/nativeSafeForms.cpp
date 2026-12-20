@@ -1152,10 +1152,13 @@ private:
 						Add(va, kRegisterDest, op, n >= 5 ? Addr(b[3], b[4]) : 0, b[0]);
 					} else if ((dst == 1u || dst == 2u || dst == 5u) && n >= 5) {
 						const bool wide = ((b[0] >> 16u) & 1u) != 0;
+						// (ours) A 64-bit copy's address holds bits 31:3 only (DST_64B_ADDR_LO): the CP writes the 8 bytes at
+						// the address rounded down to 8, so that is where the write is noted (superkeka's notes it at & ~3).
+						const uint64_t at = Addr(b[3], b[4]) & (wide ? ~7ull : ~3ull);
 						if (src == 5u) {
-							WriteDwords(Addr(b[3], b[4]) & ~3ull, b + 1, wide ? 2u : 1u, false);
+							WriteDwords(at, b + 1, wide ? 2u : 1u, false);
 						} else {
-							Write(Addr(b[3], b[4]) & ~3ull, wide ? 8u : 4u, false, 0);
+							Write(at, wide ? 8u : 4u, false, 0);
 						}
 					}
 				}
