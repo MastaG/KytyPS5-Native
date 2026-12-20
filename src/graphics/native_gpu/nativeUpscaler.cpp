@@ -86,6 +86,7 @@ void FgWhenSlow(int fg, const std::atomic<int>& frames); // (KYTY_FRAMEGEN=auto;
 int  DespeckleMode();                      // (the composite route's colour copy; defined with TakeComposite's helpers)
 void DespeckleStore(int mode);
 int  TargetHeight(UpscalerKind u, int output_h); // (the composite route's HLX output)
+bool PssrTonemapBridgeWanted();                   // (KYTY_PSSR_TONEMAP_BRIDGE; defined with the PSSR route)
 thread_local bool       t_blocking_reads = false; // a thread that may wait for GemBacking's lock (never the translator)
 thread_local bool       t_no_retry       = false; // one attempt only (the calibration snapshot's size-halving reads on the translator)
 
@@ -1176,6 +1177,24 @@ bool InitDevice(const Snapshot& s) {
 			if (i == kOutput) {
 				r.w = out_w;
 				r.h = out_h;
+				// Upscale to 1800p / 1440p (KYTY_UPSCALE_OUTPUT): HLX makes that size at the output's aspect, scale4_a0 takes
+				// it into the title's output image (the write-back's scaled path). Not below the largest render size (HLX
+				// does not downscale) and not with the tonemap bridge (its unpack writes at the output's size): 4K then,
+				// logged once.
+				const int  oh       = g_output_h.load();
+				const bool tm       = PssrTonemapBridgeWanted();
+				const auto in_h     = g_dev.region[kColor].h;
+				if ((oh == 1800 || oh == 1440) && static_cast<uint32_t>(oh) < out_h && out_h != 0) {
+					if (!tm && in_h <= static_cast<uint32_t>(oh)) {
+						r.w = static_cast<uint32_t>(static_cast<uint64_t>(out_w) * static_cast<uint32_t>(oh) / out_h);
+						r.h = static_cast<uint32_t>(oh);
+						LogJson("{\"event\":\"pssr_upscale_to\",\"size\":[%u,%u],\"render_max\":[%u,%u]}", r.w, r.h,
+						        g_dev.region[kColor].w, in_h);
+					} else {
+						LogJson("{\"event\":\"hlx_output_kept\",\"route\":\"pssr\",\"why\":\"%s\",\"render_max_h\":%u,\"output_h\":%d}",
+						        tm ? "tonemap bridge" : "render above output", in_h, oh);
+					}
+				}
 			}
 			r.format = i == kDepth ? 22u : i == kMotion ? 29u : 71u;
 			r.bpp    = BytesPerElement(r.format);
@@ -6665,8 +6684,10 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 			return guides_only();
 		}
 		FitFitted();
-		if (scaled ? !(s->res[kOutput].present && Plain2D(s->res[kOutput].t) && out_r.bytes != 0 && out_r.format == 71 &&
-		               static_cast<uint32_t>(s->res[kOutput].t.Format()) == 71 && out_r.w < s->dims[kOutput][0] &&
+		// (the PSSR route: the title's output in any 2D view and colour format, PssrBridge::Assess; scale4_a0 stores through
+		// its own descriptor, PPSA07631's 11_11_10 among them)
+		if (scaled ? !(s->res[kOutput].present && (pssr || Plain2D(s->res[kOutput].t)) && out_r.bytes != 0 && out_r.format == 71 &&
+		               (pssr || static_cast<uint32_t>(s->res[kOutput].t.Format()) == 71) && out_r.w < s->dims[kOutput][0] &&
 		               out_r.h < s->dims[kOutput][1] && table + 7 <= kTablesPerSlot)
 		           : !fits(kOutput)) {
 			return guides_only();
@@ -6964,8 +6985,8 @@ constexpr uint64_t kPssrShaderKey = ~0ull;
 // else why not (the caller writes the spatial output instead).
 const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs::Graphics::Pssr::Request& r,
                          const Libs::Graphics::Pssr::Extension& e, bool* reset_out, Temporal::History* next_out) {
-	if (GetMode() != Mode::Hlx || (g_framegen.load() != static_cast<int>(FrameGenMode::Off) && !PssrFrameGen()) || g_output_h.load() != 0)
-		return "settings";
+	if (GetMode() != Mode::Hlx || (g_framegen.load() != static_cast<int>(FrameGenMode::Off) && !PssrFrameGen()))
+		return "settings"; // (an output height: InitDevice lays HLX's output out at it, scale4_a0 stretches it)
 	g_pssr_reverse_depth.store((r.flags & Libs::Graphics::Pssr::kReverseDepth) != 0, std::memory_order_relaxed);
 	if (!g_hlx_healthy.load() || g_hlx_retire.load() || g_dev.state.load() < 0) return "unavailable";
 	if (g_dev.state.load() == 0) { // (the helper starts only with room for it)

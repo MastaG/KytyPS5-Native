@@ -106,10 +106,10 @@ inline constexpr Option kOptions_framegen[] = {
     {"mako_dynamic", "mako_dynamic", "MAKO FG (dynamic 60)", "Generates only the frames the game misses for a steady 60, at the time each refresh shows: none at 60 fps, 15 a second at 45, one per real frame at 30, two at 20. Less generated picture near 60 than 2x, but less even pacing. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial; its model files come from your own MAKO FG package. Kyty's runtime only."},
 };
 inline constexpr Option kOptions_output[] = {
-    {"game", "", "4K (PS5)", "The 4K output a PS5 reports."},
-    {"1800", "1800", "3200 x 1800", "The Kyty upscaler outputs 1800p."},
-    {"1440", "1440", "2560 x 1440", "The Kyty upscaler outputs 1440p."},
-    {"1080", "1080", "1920 x 1080", "The game is told of a 1080p output (its own upscaler)."},
+    {"game", "", "4K (as on PS5)", "The 4K image a PS5 makes."},
+    {"1800", "1800", "1800p", "The Kyty upscaler makes a 3200 x 1800 image."},
+    {"1440", "1440", "1440p", "The Kyty upscaler makes a 2560 x 1440 image."},
+    {"1080", "1080", "1080p (game's upscaler)", "The game is told of a 1080p screen and upscales to it with its own upscaler."},
 };
 inline constexpr Option kOptions_fps_cap[] = {
     {"game", "title", "Game", "The rate the game asks for."},
@@ -154,7 +154,7 @@ inline constexpr Row kRows[] = {
     {"sharpen", "Sharpening", nullptr, "graphics", "KYTY_SHARPEN", "One sharpening for the picture: the upscaler's own with a Kyty upscaler (RCAS in FSR 3.1.4, the helper's in HLX), AMD CAS otherwise. Never both.", kOptions_sharpen, 12},
     {"despeckle", "Despeckle", nullptr, "graphics", "KYTY_HLX_DESPECKLE", "Cleans the game's picture before the upscaler on the composite route.", kOptions_despeckle, 3},
     {"framegen", "Frame generation", nullptr, "graphics", "KYTY_FRAMEGEN", "One generated frame between two real ones: the screen shows twice the game's frame rate.", kOptions_framegen, 5},
-    {"output", "Output", nullptr, "display", "KYTY_UPSCALE_OUTPUT", "How big the upscaled image is before Kyty shows it; the screen shows it scaled.", kOptions_output, 4},
+    {"output", "Upscale to", nullptr, "graphics", "KYTY_UPSCALE_OUTPUT", "The size the upscaler produces. Smaller is faster and uses less memory; the screen scales it to fit.", kOptions_output, 4},
     {"fps_cap", "Frame rate cap", nullptr, "display", "KYTY_FLIP_RATE", "How often the game may show a new frame. A game whose timing follows its frames can run too fast without its own cap.", kOptions_fps_cap, 4},
     {"hlx_backend", "HLX DLSS backend", nullptr, "advanced", "KYTY_HLX_BACKEND", "The graphics API the HLX helper runs DLSS on. D3D12 measured faster (4.4 against 5.4 ms at 4K, one title).", kOptions_hlx_backend, 2},
     {"fit", "Upscaler memory fit", nullptr, "advanced", "KYTY_UPSCALER_FIT", "Sizes the upscaler's shared textures and context to the render and output sizes instead of 4K.", kOptions_fit, 2},

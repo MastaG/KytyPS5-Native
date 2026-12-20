@@ -1056,7 +1056,8 @@ rc = (((load(shipped) or {}).get('runtime') or {}).get('resolution_controller') 
 hlx_comp = bool(taa.get('startup_render_presets') and (taa.get('upscale_composite') or {}).get('shader_hash'))
 hlx_out = title == 'PPSA26344' or (E.get('KYTY_UPSCALER_PROFILE') and (hlx_comp or (isinstance(rc, dict)
                                    and rc.get('kind') == 'level_table_override' and not taa.get('startup_render_presets'))))
-export('KYTY_MENU_OUTPUT_HLX', '1800,1440' if hlx_out else '', force=True)
+# (a title with a PSSR route: the route's HLX output takes 1800 / 1440, nativeUpscaler.cpp InitDevice)
+export('KYTY_MENU_OUTPUT_HLX', '1800,1440' if hlx_out or _route is not None else '', force=True)
 # The menu's HLX DLSS backend row (next start) needs a helper with the Vulkan route: 1, or "built" when HelixSR's
 # Vulkan kernels are built already (helixsr_setup.json beside the DLL, as helix_dlss_first_start checks below).
 try:
@@ -1076,9 +1077,9 @@ if out_h == '1080' and not hlx_run:
         export('KYTY_VIDEO_OUT_RESOLUTION', '1080', force=True)
         print('kytyps5-run: output 1080p (the player\'s, the game\'s own upscaler)', file=sys.stderr)
     elif '1080' not in out_game:
-        fallback('output', '1920 x 1080', '4K (PS5)', 'the 1080p output is not checked for this game')
+        fallback('output', "1080p (game's upscaler)", '4K (as on PS5)', 'the 1080p output is not checked for this game')
 elif out_h == '1080':
-    fallback('output', '1920 x 1080', '4K (PS5)', 'Kyty\'s upscalers have no 1080p output yet')
+    fallback('output', "1080p (game's upscaler)", '4K (as on PS5)', 'Kyty\'s upscalers have no 1080p output yet')
 # E1: HDR asked for and not given (the shell part above)
 if E.get('HDR_FB'): fallback('hdr', 'HDR', 'SDR', E['HDR_FB'])
 export('KYTY_FALLBACKS', ';'.join(FALLBACKS), force=True)  # (also empty: no stale list from the caller's environment)

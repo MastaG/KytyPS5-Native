@@ -322,9 +322,9 @@ std::string RenderChoiceName(const std::string& p) {
 
 std::string OutputChoiceName(const std::string& h) {
 	if (h.empty()) return "4K (as on PS5)";
-	if (h == "1800") return "3200 x 1800";
-	if (h == "1440") return "2560 x 1440";
-	if (h == "1080") return "1920 x 1080";
+	if (h == "1800") return "1800p";
+	if (h == "1440") return "1440p";
+	if (h == "1080") return "1080p (game's upscaler)";
 	return h;
 }
 
@@ -2585,9 +2585,11 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		V2MakoModelRow(p, push);
 	}
 
+	// (Upscale to: the size the upscaler produces, beside the upscaler's rows)
+	if (shown(RowKey::Output)) push(cat_row(RowKey::Output, std::max(IP::OptionIndex(RowKey::Output, NextStartChoice().output), 0)));
+
 	// -- Display --
 	heading("display");
-	if (shown(RowKey::Output)) push(cat_row(RowKey::Output, std::max(IP::OptionIndex(RowKey::Output, NextStartChoice().output), 0)));
 	{
 		V2Row r = cat_row(RowKey::FpsCap, im.now.fps_cap < 0 ? 0 : 1 + std::min(im.now.fps_cap, 2));
 		r.reset = [] {

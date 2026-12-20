@@ -221,13 +221,14 @@ void Ppsa38500Block() {
 	CHECK(Ok(p, RowKey::Output, "1800") && Ok(p, RowKey::Output, "1440"));
 	CHECK(Why(p, RowKey::Output, "1080") == "needs:upscaler=game");
 	CHECK(ReasonText(Why(p, RowKey::Output, "1080")) == "Needs Upscaler Game's own");
-	// PSSR chosen: the output sizes greyed naming the source row; the game's upscaler too; render next start. FSR 3 FG
+	// PSSR chosen: the game's upscaler greyed naming the source row; render next start; the route takes 1800 / 1440
+	// (2026-12-20: HLX's output at that size, stretched into the title's output). FSR 3 FG
 	// (fixed 2x) goes with it since 574b4c013 (pssr-fsr3fg).
 	s.source = Source::Pssr;
 	p        = R(c, s);
 	CHECK(Ok(p, RowKey::FrameGen, "fsr3"));
 	CHECK(ReasonText("not_with:source=pssr") == "Not with Image source PSSR (as on PS5 Pro)");
-	CHECK(Why(p, RowKey::Output, "1440") == "not_with:source=pssr");
+	CHECK(Ok(p, RowKey::Output, "1440") && Ok(p, RowKey::Output, "1800"));
 	CHECK(Why(p, RowKey::Upscaler, "game") == "not_with:source=pssr");
 	CHECK(Ok(p, RowKey::FrameGen, "off"));
 	CHECK(p.Row(RowKey::Render).when == When::NextStart); // pssrUnlockInstall.h: the scale is written before guest entry
@@ -267,7 +268,11 @@ void Ppsa38500Block() {
 	s.framegen = FrameGen::Off;
 	s.output   = 1440;
 	p          = R(c, s);
-	CHECK(Why(p, RowKey::Source, "pssr") == "needs:output=game");
+	CHECK(Ok(p, RowKey::Source, "pssr")); // (Upscale to 1440p: the route's HLX output)
+	s.output = 1080;
+	CHECK(Why(R(c, s), RowKey::Source, "pssr") == "needs:output=game"); // (the game's own upscaler at 1080p)
+	s.output = 1440;
+	p        = R(c, s);
 	CHECK(p.output_h == 1440);
 	// The game's upscaler: no Image source (makes no sense), no despeckle; 1080 output ok; 1800/1440 greyed.
 	s        = ImageSettings {};
@@ -809,7 +814,7 @@ void GreyBeforehandBlock() {
 	t.backend  = Backend::Table;
 	t.output_h = 1080;
 	p          = Resolve(t, ImageSettings {}, DisplayState {}, MemBudget {});
-	CHECK(!p.Row(RowKey::Render).options[1].ok && ReasonText(p.Row(RowKey::Render).options[1].reason) == "Needs Output 4K (PS5)");
+	CHECK(!p.Row(RowKey::Render).options[1].ok && ReasonText(p.Row(RowKey::Render).options[1].reason) == "Needs Upscale to 4K (as on PS5)");
 	CHECK(!p.Row(RowKey::Render).options[2].ok && p.Row(RowKey::Render).options[0].ok);
 	t.output_h = 2160;
 	p          = Resolve(t, ImageSettings {}, DisplayState {}, MemBudget {});
@@ -929,7 +934,7 @@ void FallbackRevert() {
 	      FallbackRow("present_mode") == RowKey::Count && FallbackRow("hlx_backend") == RowKey::HlxBackend);
 	using V = std::pair<bool, std::string>;
 	CHECK(FallbackRunningValue(fb("source", "Standard")) == V(true, "standard"));
-	CHECK(FallbackRunningValue(fb("output", "4K (PS5)")) == V(true, ""));
+	CHECK(FallbackRunningValue(fb("output", "4K (as on PS5)")) == V(true, ""));
 	CHECK(FallbackRunningValue(fb("hlx_backend", "D3D12")) == V(true, "d3d12"));
 	CHECK(FallbackRunningValue(fb("framegen", "Off")) == V(true, "off"));
 	CHECK(FallbackRunningValue(fb("framegen_cadence", "FSR 3.1.4 FG (dynamic)")) == V(true, "fsr3_dynamic"));

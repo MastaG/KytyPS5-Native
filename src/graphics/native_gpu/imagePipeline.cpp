@@ -463,7 +463,7 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 	}
 
 	// -- Output: 1800 / 1440 with a Kyty upscaler where the title takes them; 1080 with the game's own where checked
-	//    (run script KYTY_MENU_OUTPUT_HLX / _GAME, nativeUpscaler.cpp TargetHeight); none on the PSSR route --
+	//    (run script KYTY_MENU_OUTPUT_HLX / _GAME, nativeUpscaler.cpp TargetHeight; on the PSSR route its HLX output) --
 	{
 		auto& r    = p.Row(RowKey::Output);
 		r.when     = When::NextStart;
@@ -475,7 +475,6 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 			// HLX keeps 4K for an output below the render size (nativeUpscaler.cpp TargetHeight: hlx_output_kept; G47 B8)
 			if (kyty && s.render_h > h) Off(o, "below_render");
 			if (!kyty) Off(o, Code("not_with", RowKey::Upscaler, "game"));
-			if (pssr && caps.pssr_path && kyty) Off(o, Code("not_with", RowKey::Source, "pssr"));
 			if (kyty) memory(o, adds(s.upscaler, h, s.framegen, s.source));
 		}
 		auto& o1080 = Opt(r, RowKey::Output, "1080");

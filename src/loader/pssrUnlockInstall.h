@@ -184,7 +184,12 @@ inline bool Install(Program* p) {
 	                                                   std::strcmp(fg, "auto") != 0 && !((std::strcmp(fg, "mako") == 0 || std::strcmp(fg, "mako_dynamic") == 0) && mako_kyty)) {
 		return refuse("frame generation is on and neither FSR 3 nor MAKO FG in Kyty's runtime (the ones ported to this route): ", fg);
 	}
-	if (const char* o = std::getenv("KYTY_UPSCALE_OUTPUT"); o != nullptr && *o != '\0') return refuse("an output size is set: ", o);
+	// (1800 / 1440 / 2160: the size HLX makes, stretched into the title's output, nativeUpscaler.cpp InitDevice; 1080 is
+	// the game's own upscaler told of a 1080p screen, which leaves nothing for the route)
+	if (const char* o = std::getenv("KYTY_UPSCALE_OUTPUT");
+	    o != nullptr && *o != '\0' && std::strcmp(o, "1800") != 0 && std::strcmp(o, "1440") != 0 && std::strcmp(o, "2160") != 0) {
+		return refuse("an output size is set: ", o);
+	}
 	if (const char* m = std::getenv("KYTY_NATIVE_PSSR"); m != nullptr && *m != '\0' && std::strcmp(m, "hlx-hdr") != 0 &&
 	                                                     std::strcmp(m, "linear") != 0 && std::strcmp(m, "probe") != 0) {
 		return refuse("KYTY_NATIVE_PSSR is neither hlx-hdr, linear nor probe: ", m);
