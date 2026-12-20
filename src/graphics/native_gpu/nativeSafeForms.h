@@ -19,6 +19,8 @@
 //            not yet submitted: the scan cannot see that it will run).
 // The writer of a word is what the walk saw: nothing proves the CPU does not write it as well.
 
+#include <unordered_set>
+#include <unordered_map>
 #include <array>
 #include <bitset>
 #include <cstddef>
@@ -169,6 +171,8 @@ struct GpuWrite {
 	uint64_t lo, hi;
 	uint64_t va    = 0;
 	bool     block = false; // a WRITE_DATA of more than two dwords: one write, however long (titles build their data with it)
+	bool     known = false; // not a block: every dword of [lo, hi) gets `value` (false: a timestamp, a copy, a counter)
+	uint32_t value = 0;
 };
 
 // ---- The plan of a graphics buffer run from guest memory ----
@@ -403,8 +407,11 @@ struct Options {
 	std::function<const uint32_t*(uint64_t va, uint64_t dwords)> view;
 	// True when the dword at va is libSceAgc's (only for Finding::title; nothing else depends on it).
 	std::function<bool(uint64_t va)> hle;
-	// True when GPU work outside this buffer writes the 4 bytes at addr (kWaitGpuOther); unset: nobody does.
-	std::function<bool(uint64_t addr)> gpu_elsewhere;
+	// True when GPU work outside this buffer releases this wait: writes its word with a value that meets it
+	// (kWaitGpuOther; GpuReleasedWords::Releases). Unset: nobody does. A word some GPU work writes is not enough: a wait
+	// whose releasing value comes from a CPU store has to stay a wait on the CPU, which sees its own store at once, while
+	// the CP may poll a GL2 line that missed it.
+	std::function<bool(uint64_t addr, bool wide, uint32_t function, uint64_t ref, uint64_t mask)> gpu_elsewhere;
 	// The UCONFIG registers a graphics buffer may set as written (register offset from 0xC000). Unset: DefaultUconfigAllowed.
 	std::function<bool(uint32_t reg)> uconfig_allowed;
 	// The plan also records (Plan::regs, Plan::segment_waits) the context and SH registers set here (offsets from 0x400
@@ -582,6 +589,33 @@ private:
 std::vector<Finding> ClassifyPacket(std::span<const uint32_t> packet, uint64_t va, const Options& opt);
 
 std::string Describe(const Finding& f);
+
+// The dwords GPU work wrote with a value known when its buffer was scanned, for Options::gpu_elsewhere: the two values
+// seen last for each. A wait is the GPU's to run (as written, with no check after it) only when one of them meets it.
+// A word whose wait the GPU then did not pass although memory met it is demoted (Demote): a CPU store released it, and
+// its waits are the CPU's from then on. Bounded: at `max` words the values are forgotten (waits read as CPU waits until
+// the writes are seen again); the demoted words are kept apart, at most kDemotedMax, emptied when full.
+class GpuReleasedWords {
+public:
+	explicit GpuReleasedWords(size_t max = 1u << 18u): m_max(max) {}
+	// The dword at `addr` (4-byte aligned) written by the GPU; `known` false: with a value not known here (kept as written).
+	void Note(uint64_t addr, bool known, uint32_t value);
+	void Demote(uint64_t addr, bool wide);
+	[[nodiscard]] bool   Releases(uint64_t addr, bool wide, uint32_t function, uint64_t ref, uint64_t mask) const;
+	[[nodiscard]] size_t Size() const { return m_words.size(); }
+	[[nodiscard]] size_t Demoted() const { return m_demoted.size(); }
+
+	static constexpr size_t kDemotedMax = 4096;
+
+private:
+	struct Word {
+		uint32_t v[2] = {};
+		uint8_t  n    = 0;
+	};
+	size_t                                 m_max;
+	std::unordered_map<uint64_t, Word>     m_words;
+	std::unordered_set<uint64_t>           m_demoted;
+};
 
 // The bytes GPU work of earlier buffers wrote (BufferResult::gpu_writes), for Options::gpu_wrote: each byte with its
 // latest write, the scan that found it numbered by the caller (`mark`, from 1, growing), its frame and packet.

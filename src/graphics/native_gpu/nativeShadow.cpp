@@ -1812,31 +1812,56 @@ public:
 	// Every segment's packets are ones MEC runs as written (AcbAsWrittenWhy). False, with the reason counted, when it
 	// cannot run so: the buffer goes whole through the translator, as without the switch.
 	// KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WORDS (superkeka aab8ba46a, m_gpu_words / the scan's gpu_elsewhere): the scan takes
-	// a wait on a word some other buffer's GPU work writes as released by another ring (an AfterWait: it runs on the GPU
+	// a wait that some other buffer's GPU work releases as released by another ring (an AfterWait: it runs on the GPU
 	// with a quiet point after it, needs KYTY_NATIVE_GPU_PASSTHROUGH_AFTER_WAIT) instead of as a wait on a CPU store.
+	// (ours) "Releases": a GPU write of a value that meets the wait was seen for its word (SafeForms::GpuReleasedWords).
+	// His set held every dword any GPU work wrote, whatever the value, and a check after the fact dropped GL2 for the
+	// waits a CPU store released after all (AfterWaitCheck); that drop hung PPSA03671 in the middle of its queues'
+	// hand-overs. Now such a wait is not given to the GPU in the first place, and a word found out later is demoted.
 	static bool GpuWordsOn() {
 		static const bool on = NativePathPart("KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WORDS") && AfterWaitOn();
 		return on;
 	}
-	// Dwords some GPU work writes: a buffer's labels and small writes, as its segments record them. Bounded: at the bound
-	// the set is emptied (the waits then read as CPU waits again, as without the switch, until the words are seen again).
-	static constexpr size_t      kGpuWordsMax = 1u << 18u;
-	std::unordered_set<uint64_t> m_gpu_words;
-	void NoteGpuWordLocked(uint64_t a) {
-		if (m_gpu_words.size() >= kGpuWordsMax) {
-			m_gpu_words.clear();
+	// Its own lock: the scan asks under m_mutex, the tracker thread demotes (AfterWaitCheck).
+	mutable std::mutex          m_gpu_words_mutex;
+	SafeForms::GpuReleasedWords m_gpu_words;
+	// A buffer's GPU writes of at most two dwords that the CP runs as written: the scan's, of the packets inside the
+	// layout's spans (a cut packet is the translator's, which says below whether the GPU or the tracker performs it).
+	void NoteGpuWordsLocked(const std::vector<SafeForms::GpuWrite>& writes, const std::vector<DirectSpan>& spans) {
+		std::lock_guard<std::mutex> lock(m_gpu_words_mutex);
+		const DirectSpan*           in = nullptr;
+		for (const SafeForms::GpuWrite& gw: writes) {
+			if (gw.block || gw.hi - gw.lo > 8u) {
+				continue;
+			}
+			if (in == nullptr || gw.va < in->va || gw.va >= in->va + 4ull * in->guest_dw) {
+				in = nullptr;
+				for (const DirectSpan& sp: spans) {
+					if (gw.va >= sp.va && gw.va < sp.va + 4ull * sp.guest_dw) {
+						in = &sp;
+						break;
+					}
+				}
+				if (in == nullptr) {
+					continue;
+				}
+			}
+			for (uint64_t a = gw.lo & ~3ull; a < gw.hi; a += 4) {
+				m_gpu_words.Note(a, gw.known, gw.value);
+			}
 		}
-		m_gpu_words.insert(a);
 	}
+	// And the writes the translator emitted for the buffer's cut packets: the GPU's only (LabelWrite::gpu).
 	void NoteGpuWordsLocked(const Pm4TranslateResult& r) {
+		std::lock_guard<std::mutex> lock(m_gpu_words_mutex);
 		for (const Pm4Segment& seg: r.segments) {
 			for (const LabelWrite& w: seg.writes) {
 				if (!w.gpu || w.span_dw > 2u) {
 					continue;
 				}
-				NoteGpuWordLocked(w.addr & ~3ull);
+				m_gpu_words.Note(w.addr & ~3ull, w.known, static_cast<uint32_t>(w.value));
 				if (w.wide || w.span_dw == 2u) {
-					NoteGpuWordLocked((w.addr & ~3ull) + 4u);
+					m_gpu_words.Note((w.addr & ~3ull) + 4u, w.known && w.wide, static_cast<uint32_t>(w.value >> 32u));
 				}
 			}
 		}
@@ -1894,7 +1919,10 @@ public:
 			return 4ull * dwords <= last.hi - va ? reinterpret_cast<const uint32_t*>(last.base + (va - last.lo)) : nullptr;
 		};
 		if (GpuWordsOn()) {
-			opt.gpu_elsewhere = [this](uint64_t addr) { return m_gpu_words.count(addr & ~3ull) != 0; };
+			opt.gpu_elsewhere = [this](uint64_t addr, bool wide, uint32_t function, uint64_t ref, uint64_t mask) {
+				std::lock_guard<std::mutex> lock(m_gpu_words_mutex);
+				return m_gpu_words.Releases(addr, wide, function, ref, mask);
+			};
 		}
 		// (ours) A dispatch our upscaler or frame-generation hooks act on is cut, as in a graphics buffer.
 		ScanShadow::HookFn hook = PassthroughHookFn(NativeUpscaler::PassthroughHookMask() &
@@ -1981,11 +2009,9 @@ public:
 		writes.reserve(scan.gpu_writes.size());
 		for (const SafeForms::GpuWrite& gw: scan.gpu_writes) {
 			writes.push_back({gw.lo, gw.hi, gw.va, gw.block});
-			if (GpuWordsOn() && gw.hi - gw.lo <= 8u) {
-				for (uint64_t a = gw.lo & ~3ull; a < gw.hi; a += 4) {
-					NoteGpuWordLocked(a);
-				}
-			}
+		}
+		if (GpuWordsOn()) {
+			NoteGpuWordsLocked(scan.gpu_writes, m_acb_pt_layout.spans);
 		}
 		m_acb_pt.waits += m_acb_pt_layout.waits.size();
 		for (const DirectWait& d: m_acb_pt_layout.waits) {
@@ -2017,12 +2043,19 @@ public:
 		for (const auto& [k, n]: w.why) {
 			why += " '" + k + "'=" + std::to_string(n);
 		}
+		size_t gpu_words = 0, gpu_demoted = 0;
+		{
+			std::lock_guard<std::mutex> lock(m_gpu_words_mutex);
+			gpu_words   = m_gpu_words.Size();
+			gpu_demoted = m_gpu_words.Demoted();
+		}
 		std::fprintf(stderr,
-		             "native shadow: ACB passthrough %.1fs: taken=%llu stream_kdw=%.1f span_kdw=%.1f ibs=%llu waits=%llu (other ring %llu, GL2 drops after a met wait so far %llu) rewind_waits=%llu "
+		             "native shadow: ACB passthrough %.1fs: taken=%llu stream_kdw=%.1f span_kdw=%.1f ibs=%llu waits=%llu (other ring %llu, stuck ones so far %llu, GPU-released words %zu, demoted %zu) rewind_waits=%llu "
 		             "scan_ms=%.1f guest_ib_jobs=%llu | whole: refused=%llu translator_refused=%llu%s\n",
 		             now - m_acb_pt_start, static_cast<unsigned long long>(w.taken), static_cast<double>(w.stream_dw) / 1e3,
 		             static_cast<double>(w.span_dw) / 1e3, static_cast<unsigned long long>(w.ibs), static_cast<unsigned long long>(w.waits),
 		             static_cast<unsigned long long>(w.after), static_cast<unsigned long long>(m_after_flushes.load(std::memory_order_relaxed)),
+		             gpu_words, gpu_demoted,
 		             static_cast<unsigned long long>(w.rewind_waits), w.scan_ms,
 		             static_cast<unsigned long long>(m_submitter != nullptr ? m_submitter->GuestIbJobs() : 0),
 		             static_cast<unsigned long long>(w.refused), static_cast<unsigned long long>(w.translator_refused), why.c_str());
@@ -2067,10 +2100,12 @@ public:
 			m_after_waits.push_back(AfterWait {slot, w, 0.0, 0});
 		}
 	}
-	// The after-the-fact check, on each wake of the tracker: a wait whose quiet point the GPU has not passed while its word
-	// already meets it is read again at the next wakes; met for kAfterFlushMs (KYTY_NATIVE_GPU_AFTER_WAIT_FLUSH_MS, 30; 0: never)
-	// with its ring's tracker standing still all that time, the GPU may poll a GL2 line that missed the write, and a job of
-	// Kyty's on an amdgpu compute ring writes GL2 back and drops it. Not "met at two wakes in a row", as it was: wakes come
+	// The last resort for a wait given to the GPU that a CPU store released after all (the scan gives it only the waits a
+	// GPU write releases, GpuWordsOn; this is for the word that changed hands). On each wake of the tracker: a wait whose
+	// quiet point the GPU has not passed while its word already meets it is read again at the next wakes; met for
+	// KYTY_NATIVE_GPU_AFTER_WAIT_FLUSH_MS (500; 0: never) with its ring's tracker standing still all that time, the GPU
+	// polls a GL2 line that missed the store: a job of Kyty's on an amdgpu compute ring writes GL2 back and drops it, and
+	// the word is demoted, so its next waits are held on the CPU. Under the gfx watchdog's 1500 ms. Not "met at two wakes in a row", as it was: wakes come
 	// microseconds apart and a queue that has simply not reached the wait yet looked stuck (PPSA03671: 49 drops for 67
 	// waits, each one while the title's queues hand a word between them, and the gfx CP then sat in a partial flush behind
 	// waves that never ended; without the drop 5223 such waits passed on their own). (His job runs in a VM of its
@@ -2082,13 +2117,14 @@ public:
 		}
 		static const double flush_after = [] {
 			const char* v = std::getenv("KYTY_NATIVE_GPU_AFTER_WAIT_FLUSH_MS");
-			return (v != nullptr && v[0] != 0 ? std::strtod(v, nullptr) : 30.0) * 1e-3;
+			return (v != nullptr && v[0] != 0 ? std::strtod(v, nullptr) : 500.0) * 1e-3;
 		}();
 		if (flush_after <= 0.0) {
 			return;
 		}
 		bool         flush = false;
 		const double now   = NowSecShadow();
+		AfterWait    stuck;
 		{
 			std::lock_guard<std::mutex> lock(m_after_mutex);
 			if (m_after_waits.empty()) {
@@ -2107,16 +2143,28 @@ public:
 					a.tracker = at;
 				} else if (now - a.since >= flush_after) {
 					m_after_checks.fetch_add(1, std::memory_order_relaxed);
+					stuck   = a;
 					a.since = 0.0;
 					flush   = true;
 				}
 			}
 		}
-		if (flush && m_submitter->InvalidateGl2(kStopFlushOffset)) {
-			const uint64_t n = m_after_flushes.fetch_add(1, std::memory_order_relaxed);
-			if (n < 8) {
-				std::fprintf(stderr, "native shadow: a wait on another ring's work was met in memory but not passed: GL2 dropped (%llu)\n",
-				             static_cast<unsigned long long>(n + 1));
+		if (flush) {
+			size_t demoted = 0;
+			{
+				std::lock_guard<std::mutex> lock(m_gpu_words_mutex);
+				m_gpu_words.Demote(stuck.w.addr, stuck.w.wide);
+				demoted = m_gpu_words.Demoted();
+			}
+			const bool     dropped = m_submitter->InvalidateGl2(kStopFlushOffset);
+			const uint64_t n       = m_after_flushes.fetch_add(1, std::memory_order_relaxed);
+			if (n < 16 || (n & (n - 1)) == 0) {
+				std::fprintf(stderr,
+				             "native shadow: a wait given to the GPU (slot %u, 0x%llx, func %u, ref 0x%llx) was met in memory for %.0f ms and "
+				             "not passed: a CPU store released it. GL2 %s (%llu); the word's waits are the CPU's from now on (%zu words demoted)\n",
+				             stuck.slot, static_cast<unsigned long long>(stuck.w.addr), stuck.w.function,
+				             static_cast<unsigned long long>(stuck.w.ref), (now - stuck.since) * 1e3, dropped ? "dropped" : "NOT dropped",
+				             static_cast<unsigned long long>(n + 1), demoted);
 			}
 		}
 #endif
@@ -2154,6 +2202,10 @@ public:
 			return false;
 		}
 		m_pt_dma_unsynced = m_scan_shadow.TakenDmaUnsynced();
+		if (GpuWordsOn()) {
+			// A graphics buffer's releases are what a compute buffer's wait is released by, as often as the other way round.
+			NoteGpuWordsLocked(m_scan_shadow.TakenGpuWrites(), m_pt_spans);
+		}
 		m_pt_take_why = "a cut wait another ring releases";
 		// A cut wait another ring releases: the translator has no form for it yet (DirectRefusal::AfterWait); whole.
 		for (const DirectWait& w: m_pt_waits) {

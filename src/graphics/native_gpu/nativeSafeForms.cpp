@@ -516,7 +516,7 @@ private:
 		if (bytes == 0) {
 			return;
 		}
-		m_res.gpu_writes.push_back({lo, lo + bytes, m_packet_va, data != 0});
+		m_res.gpu_writes.push_back({lo, lo + bytes, m_packet_va, data != 0, known && data == 0, value});
 		const auto idx = static_cast<uint32_t>(m_cells.size());
 		m_cells.push_back({lo, lo + bytes, known, value, data});
 		// Latest's index: a write of one or two whole dwords by its dwords, a longer one by its pages, and the longest
@@ -600,7 +600,7 @@ private:
 		const int lo = Latest(addr, &lo_v);
 		const int hi = wide ? Latest(addr + 4, &hi_v) : 2;
 		if (lo == 0 && (!wide || hi == 0)) {
-			const bool elsewhere = m_opt.gpu_elsewhere && (m_opt.gpu_elsewhere(addr) || (wide && m_opt.gpu_elsewhere(addr + 4)));
+			const bool elsewhere = m_opt.gpu_elsewhere && m_opt.gpu_elsewhere(addr, wide, function, ref, mask);
 			return elsewhere ? kWaitGpuOther : kWaitCpu;
 		}
 		if (lo != 2 || hi != 2) {
@@ -2899,6 +2899,61 @@ std::string Describe(const Finding& f) {
 	              static_cast<unsigned long long>(f.addr),
 	              f.detail);
 	return line;
+}
+
+void GpuReleasedWords::Note(uint64_t addr, bool known, uint32_t value) {
+	if (m_words.size() >= m_max && m_words.find(addr) == m_words.end()) {
+		m_words.clear();
+	}
+	Word& w = m_words[addr];
+	if (!known || (w.n > 0 && w.v[0] == value)) {
+		return;
+	}
+	if (w.n > 1 && w.v[1] == value) {
+		std::swap(w.v[0], w.v[1]);
+		return;
+	}
+	w.v[1] = w.v[0];
+	w.v[0] = value;
+	w.n    = static_cast<uint8_t>(std::min<uint32_t>(w.n + 1u, 2u));
+}
+
+void GpuReleasedWords::Demote(uint64_t addr, bool wide) {
+	if (m_demoted.size() >= kDemotedMax) {
+		m_demoted.clear();
+	}
+	m_demoted.insert(addr & ~3ull);
+	if (wide) {
+		m_demoted.insert((addr & ~3ull) + 4u);
+	}
+}
+
+bool GpuReleasedWords::Releases(uint64_t addr, bool wide, uint32_t function, uint64_t ref, uint64_t mask) const {
+	const uint64_t a = addr & ~3ull;
+	if (!m_demoted.empty() && (m_demoted.count(a) != 0 || (wide && m_demoted.count(a + 4u) != 0))) {
+		return false;
+	}
+	const auto lo = m_words.find(a);
+	if (lo == m_words.end() || lo->second.n == 0) {
+		return false;
+	}
+	Word hi; // a 32-bit wait, or a 64-bit one whose mask leaves the high dword out: 0 above
+	hi.n = 1;
+	if (wide && (mask >> 32u) != 0) {
+		const auto it = m_words.find(a + 4u);
+		if (it == m_words.end() || it->second.n == 0) {
+			return false;
+		}
+		hi = it->second;
+	}
+	for (uint32_t i = 0; i < lo->second.n; i++) {
+		for (uint32_t j = 0; j < hi.n; j++) {
+			if (Compare(Addr(lo->second.v[i], hi.v[j]) & mask, ref, function)) {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 void GpuWrittenBytes::Note(uint64_t lo, uint64_t hi, uint64_t mark, uint64_t frame, uint64_t packet) {

@@ -233,6 +233,8 @@ public:
 		return on;
 	}
 	// Whether the buffer or part TakeLayout gave last holds a DMA_DATA without CP_SYNC (BufferResult::dma_unsynced).
+	// The GPU writes of the buffer TakeLayout took last, with their values (Shadow's GpuReleasedWords).
+	[[nodiscard]] const std::vector<SafeForms::GpuWrite>& TakenGpuWrites() const { return m_res.gpu_writes; }
 	bool TakenDmaUnsynced() {
 		std::lock_guard<std::mutex> lock(m_mutex);
 		return m_take_dma_unsynced;
