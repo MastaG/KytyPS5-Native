@@ -179,7 +179,18 @@ body = once(body, """	auto* cmd = buf->AllocateDW(AGC_WAIT_UNTIL_SAFE_PACKET_SIZ
 	return cmd;
 }""", "WaitUntilSafe pad body")
 
+# (ours, as huntyh's fix in libs/agc.cpp, MastaG PR 67) no base added to a PGM that already holds the code's address.
+body = once(body, '\t\tconst auto addr          = base + shader_offset;\n',
+            '\t\t// (ours, as huntyh\'s fix in libs/agc.cpp, MastaG PR 67) PGM_LO/HI that already hold this code\'s address get no\n\t\t// base added again: GT7\'s car wash creates such shaders, and the sum put them at twice their address, where\n\t\t// nothing is mapped. Other non-zero offsets are logged (64 lines with the case above).\n\t\tstatic std::atomic<uint32_t> offset_logs {0};\n\t\tif (shader_offset == base) {\n\t\t\tif (offset_logs.fetch_add(1, std::memory_order_relaxed) < 64) {\n\t\t\t\tstd::fprintf(stderr, "agc words: CreateShader: header already relocated to 0x%llx (type %u); address kept\\n",\n\t\t\t\t             static_cast<unsigned long long>(base), static_cast<unsigned>(type));\n\t\t\t}\n\t\t\treturn OK;\n\t\t}\n\t\tif (shader_offset != 0 && offset_logs.fetch_add(1, std::memory_order_relaxed) < 64) {\n\t\t\tstd::fprintf(stderr, "agc words: CreateShader: PGM offset 0x%llx on code 0x%llx (type %u)\\n",\n\t\t\t             static_cast<unsigned long long>(shader_offset), static_cast<unsigned long long>(base),\n\t\t\t             static_cast<unsigned>(type));\n\t\t}\n\t\tconst auto addr          = base + shader_offset;\n', "doubled shader base")
 body = once(body, "static void workload_streams_init() {", "void workload_streams_init() {", "workload init")
+# (ours) The state tables the GPU reads are made resident (KYTY_AGC_WORDS_STATE_RESIDENT, default on).
+RESIDENT = '\t// (ours) The GPU reads and writes these (the reset tables through LOAD_*_REG_INDEX, the ACB blob and the suspend\n\t// point as command buffers, the push/pop flags through COND_EXEC and WRITE_DATA), and no guest mapping call made\n\t// them resident: the CP loaded the shared dummy buffer instead of the UCONFIG reset table, which hung Wolverine\n\t// (ISSUES.md, 2026-12-20). KYTY_AGC_WORDS_STATE_RESIDENT=0 leaves it out (the control).\n\tstatic const bool resident = [] {\n\t\tconst char* v = std::getenv("KYTY_AGC_WORDS_STATE_RESIDENT");\n\t\treturn v == nullptr || v[0] != \'0\';\n\t}();\n\tif (addr != 0 && resident) {\n\t\tconst uint32_t blocks = LibKernel::Memory::MakeRuntimeMemoryGpuResident(addr, bytes);\n\t\tif (static std::atomic<uint32_t> told {0}; told.fetch_add(1, std::memory_order_relaxed) < 8) {\n\t\t\tstd::fprintf(stderr, "agc words: %s at 0x%llx (%llu bytes) made resident for the GPU: %u block(s) new\\n", name,\n\t\t\t             static_cast<unsigned long long>(addr), static_cast<unsigned long long>(bytes), blocks);\n\t\t}\n\t}\n'
+A0 = '\tconst uint64_t addr = LibKernel::Memory::AllocateRuntimeMemory(0, bytes, Common::VirtualMemory::Mode::ReadWrite, name);\n'
+body = once(body, A0 + "\treturn reinterpret_cast<void*>(addr);\n", A0 + RESIDENT + "\treturn reinterpret_cast<void*>(addr);\n",
+            "state tables resident")
+# (ours) A rewind patch that is set reaches the shadow (ShadowRewindSet).
+R0 = '\tcmd[1] = (cmd[1] & 0x7fffffffu) | (static_cast<uint32_t>(state) << 31u);\n'
+body = once(body, R0 + "\treturn OK;\n", R0 + '\tif (state != 0) {\n\t\tNativeGpu::ShadowRewindSet(cmd);\n\t}\n' + "\treturn OK;\n", "rewind set")
 
 pad_helper = """
 // Kyty's bookkeeping in the body of the padding NOP that ends a `total`-dword SetFlip or WaitUntilSafeForRendering

@@ -88,6 +88,23 @@ bool FlipAheadEnabled() {
 	static const Common::Live::Int on("KYTY_FLIP_AHEAD", 0);
 	return on.Get() != 0;
 }
+bool FlipAheadFenceOn() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_FLIP_AHEAD_FENCE");
+		return v == nullptr || !(v[0] == '0' && v[1] == '\0');
+	}();
+	return on;
+}
+// The fence of each flip queued ahead, by the low byte of its context (as g_frame_of_ctx): fd + 1, 0: none.
+static std::array<std::atomic<int>, 256> g_flip_fence {};
+static void PutFlipFence(uint32_t ctx, int fd) {
+	if (const int old = g_flip_fence[ctx & 0xffu].exchange(fd + 1, std::memory_order_acq_rel); old > 0) {
+		::close(old - 1);
+	}
+}
+int ShadowTakeFlipFence(uint32_t ctx) {
+	return g_flip_fence[ctx & 0xffu].exchange(0, std::memory_order_acq_rel) - 1;
+}
 
 namespace {
 
@@ -3491,6 +3508,7 @@ public:
 			return false;
 		}
 		m_last_seq = r.seq;
+		m_gfx0_seq = r.seq;
 		if (m_submitter->Async()) {
 			WatchNoteGfxJob(0, r.seq);
 		}
@@ -6447,6 +6465,19 @@ public:
 		std::lock_guard<std::mutex> lock(m_mutex);
 		return std::exchange(m_last_seq, 0);
 	}
+	// KYTY_FLIP_AHEAD_FENCE: the fence of the last job submitted to the first graphics ring, as a sync file (-1: none).
+	// Jobs of one context run in the order submitted, so it covers every graphics job before it.
+	int ExportGfxFence() {
+#if KYTY_GEM_BACKING_SUPPORTED
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (m_submitter == nullptr || m_gfx0_seq == 0) {
+			return -1;
+		}
+		return m_submitter->ExportFenceSyncFile(m_gfx0_seq, NativeSubmitter::RingTarget {});
+#else
+		return -1;
+#endif
+	}
 
 	// Waits for an async submission; false on a timeout or a fence error (a GPU failure, OnGpuFailureLocked).
 	bool WaitSubmission(uint64_t seq) {
@@ -8497,6 +8528,9 @@ private:
 		}
 		m_cs_ms_total += r.cs_seconds * 1e3;
 		m_last_seq = r.seq;
+		if (target.ip_type == AMDGPU_HW_IP_GFX && target.ring == 0) {
+			m_gfx0_seq = r.seq;
+		}
 		m_gfx_jobs += target.ip_type == AMDGPU_HW_IP_GFX ? 1u : 0u;
 		if (slot < kTrackerSlots) {
 			m_slot_fence[slot] = SlotFence {r.seq, target.ip_type, target.ring};
@@ -10404,6 +10438,7 @@ private:
 	std::atomic<bool>     m_inject_armed {false};
 	bool                  m_inject_done  = false; // the stream kind's delay has happened
 	// Per-ring batches and the last fence on each (KYTY_NATIVE_GPU_ACB_RINGS). Slot 0 is gfx.
+	uint64_t m_gfx0_seq = 0; // the last job on the first graphics ring (ExportGfxFence)
 	struct SlotFence {
 		uint64_t seq     = 0;
 		uint32_t ip_type = 0;
@@ -11964,13 +11999,24 @@ private:
 		}
 		if (const auto& ahead = HostCallbacks().flip_ahead; ahead && FlipAheadOn()) {
 			const bool stats = FlipAheadStatsOn();
+			// KYTY_FLIP_AHEAD_FENCE: the host's passes wait for the job that ends in the release. A fence the host did
+			// not take (its call timed out, or it took the flip at its interrupt) is closed here or by the next flip.
+			const auto fenced = [&ahead](uint32_t ctx) {
+				if (!FlipAheadFenceOn()) {
+					return ahead(ctx);
+				}
+				PutFlipFence(ctx, Shadow::Instance().ExportGfxFence());
+				const bool ok = ahead(ctx);
+				PutFlipFence(ctx, -1);
+				return ok;
+			};
 			for (const uint32_t ctx: m_flip_ahead) {
 				if (!stats) {
-					(void)ahead(ctx);
+					(void)fenced(ctx);
 					continue;
 				}
 				const auto t0 = std::chrono::steady_clock::now();
-				const bool ok = ahead(ctx);
+				const bool ok = fenced(ctx);
 				const auto t1 = std::chrono::steady_clock::now();
 				const auto us = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
 				g_fa_n.fetch_add(1, std::memory_order_relaxed);

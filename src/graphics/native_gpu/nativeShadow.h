@@ -80,6 +80,15 @@ void ShadowSetFlipAheadHost(std::function<bool(uint32_t ctx)> ahead);
 // the pipeline's worker (above) instead of at the flip's interrupt. The one switch for nativeShadow.cpp and
 // videoOut.cpp, so the worker never collects flips the video-out side would not take, or the other way round.
 bool FlipAheadEnabled();
+// KYTY_FLIP_AHEAD_FENCE (read once; on unless "0"): the passes of a flip queued ahead wait on the GPU for the title's
+// graphics job that ends in the flip's release. Without it nothing orders the two: the kernel holds a job back until the
+// ring is empty when it needs a page-table flush first, and the presenter's job, submitted later, then runs before the
+// frame is rendered and shows the buffer's previous picture (PPSA38500, 2026-12-20: every second frame two frames old).
+// A flip with no fence to wait on is not queued ahead: its frame is taken at its interrupt.
+bool FlipAheadFenceOn();
+// From the GPU thread, in the flip-ahead call of the EOP flip `ctx`: the fence the pipeline's worker left for it, a sync
+// file the caller owns (-1: none).
+int ShadowTakeFlipFence(uint32_t ctx);
 
 // Guest memory rendered natively, as pieces of exported GPU buffers (dma-buf fd, buffer size, offset,
 // length), so Kyty's presenter can copy a surface on the GPU instead of reading it on the CPU. False
