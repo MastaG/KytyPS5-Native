@@ -314,11 +314,11 @@ FLAG_TITLES = {
     "live_render_scale": (GFX_TITLE,),  # KYTY_LIVE_RENDER_SCALE (loader/liveRenderScale.h)
     "live_render_scale_sync": (GFX_TITLE,),
     "ppsa38500_temporal": (GFX_TITLE,),  # KYTY_PPSA38500_TEMPORAL
-    "pssr_base": (GFX_TITLE,),  # KYTY_PSSR_BASE (loader/pssrUnlock.h)
+    "pssr_base": (GFX_TITLE, RENDER_RES_BOUNDS[0]),  # KYTY_PSSR_BASE (loader/pssrUnlock.h kTitles)
     "pssr_hlx": (GFX_TITLE,),  # KYTY_NATIVE_PSSR=hlx-hdr: titles with a PSSR recipe
     "pssr_live": (GFX_TITLE,),  # KYTY_PSSR_LIVE: acts only with KYTY_PSSR_BASE
     "pssr_live_fov": (GFX_TITLE,),  # KYTY_PSSR_FG_LIVE_FOV: acts only with KYTY_PSSR_BASE
-    "pssr_base_free": (GFX_TITLE,),  # KYTY_PSSR_BASE_FREE: acts only with KYTY_PSSR_BASE
+    "pssr_base_free": (GFX_TITLE, RENDER_RES_BOUNDS[0]),  # KYTY_PSSR_BASE_FREE: acts only with KYTY_PSSR_BASE
     "pssr_cb_sil": (GFX_TITLE,),  # KYTY_PSSR_CB_SIL: its PSSR route (pssr_pack.s)
     "pssr_tonemap_bridge": (GFX_TITLE,),  # KYTY_PSSR_TONEMAP_BRIDGE: its PSSR route
     "rr_mode": tuple(t for t, _ in RENDER_RES_MODE),  # KYTY_RENDER_MODE_TABLE (loader/renderModeTable.cpp)

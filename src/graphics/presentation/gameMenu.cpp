@@ -12,6 +12,7 @@
 #include "loader/gamePatch.h"
 #include "loader/graphicsSettings.h"
 #include "loader/padGlyphs.h"
+#include "loader/pssrUnlock.h"
 #include "loader/liveRenderScale.h"
 #include "loader/renderResolution.h"
 #include "loader/renderDrsBounds.h"
@@ -321,9 +322,9 @@ std::string RenderChoiceName(const std::string& p) {
 
 std::string OutputChoiceName(const std::string& h) {
 	if (h.empty()) return "4K (as on PS5)";
-	if (h == "1800") return "3200 x 1800";
-	if (h == "1440") return "2560 x 1440";
-	if (h == "1080") return "1920 x 1080";
+	if (h == "1800") return "1800p";
+	if (h == "1440") return "1440p";
+	if (h == "1080") return "1080p (game's upscaler)";
 	return h;
 }
 
@@ -822,7 +823,7 @@ V2Image V2ImageNow() {
 		auto& o = h == 1080 ? c.outputs_game : c.outputs_kyty;
 		if (std::find(o.begin(), o.end(), h) == o.end()) o.push_back(h);
 	}
-	c.pssr_path           = std::string(IP::Catalog::CanonicalTitle(t.id.c_str())) == "PPSA38500" && t.version == "01.002.001"; // (pssrUnlock.h)
+	c.pssr_path           = Loader::PssrUnlock::Find(IP::Catalog::CanonicalTitle(t.id.c_str()), t.version.c_str()) != nullptr; // (pssrUnlock.h)
 	c.pssr_live           = Loader::LiveRenderScale::Pssr();
 	c.fg_guides           = c.profile; // (the menu offers FSR 3 on every title with a profile)
 	c.hudless             = FgHasHudless();
@@ -1351,7 +1352,10 @@ void SaveMenuChoiceNow() {
 	// rows' choice. Other
 	// lines are kept as they are; so are the upscaler, frame generation and flip rate lines of a title without an
 	// upscaler profile, whose page has no rows for them.
-	const bool             supported = TitleSupported();
+	// (a title with a PSSR route and no upscaler profile, PPSA07631: its Upscaler row is saved too; the route takes it)
+	const auto&            running   = RunningTitle();
+	const bool             supported = TitleSupported() ||
+	                       Loader::PssrUnlock::Find(IP::Catalog::CanonicalTitle(running.id.c_str()), running.version.c_str()) != nullptr;
 	NextStart              next      = NextStartChoice();
 	// Menu V2: a next-start choice the image pipeline greys (another row blocks it, a missing package) is not written:
 	// the line keeps its default (ImagePipeline::Resolve, the rows' reasons).
@@ -1520,7 +1524,9 @@ void V2StepImage(IP::RowKey k, int step) {
 		default: {
 			std::scoped_lock lock(g_next_mutex);
 			switch (k) {
-				case IP::RowKey::Source: toggle(g_next.source, "pssr", "standard", im.want.source == IP::Source::Pssr); break;
+				case IP::RowKey::Source: // (the plan's: PSSR also where a Kyty upscaler implies it, ImagePipeline::Resolve)
+					toggle(g_next.source, "pssr", "standard", im.plan.Row(IP::RowKey::Source).selected == 1);
+					break;
 				case IP::RowKey::Output: {
 					const int at  = IP::OptionIndex(k, g_next.output);
 					g_next.output = IP::OptionValue(k, cyc(at, IP::OptionCount(k)));
@@ -2550,7 +2556,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		}
 		push(std::move(r));
 	}
-	if (shown(RowKey::Source)) push(cat_row(RowKey::Source, im.want.source == IP::Source::Pssr ? 1 : 0));
+	if (shown(RowKey::Source)) push(cat_row(RowKey::Source, im.plan.Row(RowKey::Source).selected)); // (the plan's: implied PSSR too)
 	{
 		V2Row r  = cat_row(RowKey::Sharpen, im.now.sharpen < 0 ? 0 : 1 + std::min(im.now.sharpen, 10));
 		r.repeat = true;
@@ -2579,9 +2585,11 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		V2MakoModelRow(p, push);
 	}
 
+	// (Upscale to: the size the upscaler produces, beside the upscaler's rows)
+	if (shown(RowKey::Output)) push(cat_row(RowKey::Output, std::max(IP::OptionIndex(RowKey::Output, NextStartChoice().output), 0)));
+
 	// -- Display --
 	heading("display");
-	if (shown(RowKey::Output)) push(cat_row(RowKey::Output, std::max(IP::OptionIndex(RowKey::Output, NextStartChoice().output), 0)));
 	{
 		V2Row r = cat_row(RowKey::FpsCap, im.now.fps_cap < 0 ? 0 : 1 + std::min(im.now.fps_cap, 2));
 		r.reset = [] {

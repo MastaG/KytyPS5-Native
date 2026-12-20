@@ -26,6 +26,7 @@
 #include "loader/pssrUnlock.h"
 
 #include <dirent.h>
+#include <limits>
 #include <fcntl.h>
 #include <linux/hw_breakpoint.h>
 #include <linux/perf_event.h>
@@ -85,6 +86,7 @@ void FgWhenSlow(int fg, const std::atomic<int>& frames); // (KYTY_FRAMEGEN=auto;
 int  DespeckleMode();                      // (the composite route's colour copy; defined with TakeComposite's helpers)
 void DespeckleStore(int mode);
 int  TargetHeight(UpscalerKind u, int output_h); // (the composite route's HLX output)
+bool PssrTonemapBridgeWanted();                   // (KYTY_PSSR_TONEMAP_BRIDGE; defined with the PSSR route)
 thread_local bool       t_blocking_reads = false; // a thread that may wait for GemBacking's lock (never the translator)
 thread_local bool       t_no_retry       = false; // one attempt only (the calibration snapshot's size-halving reads on the translator)
 
@@ -1081,6 +1083,20 @@ bool EnsureControl() {
 	return true;
 }
 
+// A PSSR packet's render-size regions: the packet's size; on a base-console entry whose title sets its own render size
+// frame by frame (loader/pssrUnlock.h DynamicInputs, PPSA07631), at least the largest size its dynamic resolution allows
+// now, so the size can change without a new layout (as the TAA route lays out for dynamic resolution).
+void PssrRegionSize(const Snapshot& s, uint32_t* w, uint32_t* h) {
+	*w = s.Field<uint32_t>(0x6f8);
+	*h = s.Field<uint32_t>(0x6fc);
+	if (Loader::PssrUnlock::DynamicInputs()) {
+		uint32_t mw = 0, mh = 0;
+		Loader::PssrUnlock::MaxRender(&mw, &mh);
+		*w = std::max(*w, mw);
+		*h = std::max(*h, mh);
+	}
+}
+
 bool InitDevice(const Snapshot& s) {
 	if (g_dev.ok) {
 		return true;
@@ -1118,7 +1134,9 @@ bool InitDevice(const Snapshot& s) {
 		// A TAA title supplies no reactive / composition masks: HLX gets its own, cleared every frame (clear1.s).
 		// (KYTY_PPSA38500_TEMPORAL: the reactive region keeps this layout when the title's own mask is present; the TAA pass copies
 		// that mask into it, a frame without one gets the clear.)
-		const bool mask = GetMode() == Mode::Hlx && Prof().taa && (i == kReactive || i == kComposition) &&
+		// (the PSSR route: the packet has no masks either, also on a title without a TAA profile, PPSA07631; the helper
+		// takes no 0x0 region: run ip-sp-f4-195442 ended its layout there)
+		const bool mask = GetMode() == Mode::Hlx && (Prof().taa || s.stage == kPssrStage) && (i == kReactive || i == kComposition) &&
 		                  (!s.res[i].present || (i == kReactive && Ppsa38500TemporalWanted()));
 		// (KYTY_NATIVE_PSSR=hlx-hdr: a PSSR packet's images are copied through their own T#s, which convert any 2D view.)
 		const bool pssr = s.stage == kPssrStage;
@@ -1134,10 +1152,7 @@ bool InitDevice(const Snapshot& s) {
 				r.w = level.first;
 				r.h = level.second;
 			}
-			if (pssr) { // the packet's render size (the clear runs over it)
-				r.w = s.Field<uint32_t>(0x6f8);
-				r.h = s.Field<uint32_t>(0x6fc);
-			}
+			if (pssr) PssrRegionSize(s, &r.w, &r.h); // the packet's render size (the clear runs over it)
 			full_bytes(r.w, r.h, 1);
 			if (fit && !fixed && !pssr) fit_size(r, s.res[kColor].t.Width5() + 1u, s.res[kColor].t.Height5() + 1u, need_in); // (the colour's extent)
 			r.format = 1; // 8_UNORM
@@ -1158,8 +1173,29 @@ bool InitDevice(const Snapshot& s) {
 		if (pssr) {
 			// The packet's render size for the inputs, its context's output size for the output; none of the presets, output
 			// settings or KYTY_UPSCALER_FIT below. The helper's fixed formats; the copies convert through the title's T#s.
-			r.w      = i == kOutput ? out_w : s.Field<uint32_t>(0x6f8);
-			r.h      = i == kOutput ? out_h : s.Field<uint32_t>(0x6fc);
+			PssrRegionSize(s, &r.w, &r.h);
+			if (i == kOutput) {
+				r.w = out_w;
+				r.h = out_h;
+				// Upscale to 1800p / 1440p (KYTY_UPSCALE_OUTPUT): HLX makes that size at the output's aspect, scale4_a0 takes
+				// it into the title's output image (the write-back's scaled path). Not below the largest render size (HLX
+				// does not downscale) and not with the tonemap bridge (its unpack writes at the output's size): 4K then,
+				// logged once.
+				const int  oh       = g_output_h.load();
+				const bool tm       = PssrTonemapBridgeWanted();
+				const auto in_h     = g_dev.region[kColor].h;
+				if ((oh == 1800 || oh == 1440) && static_cast<uint32_t>(oh) < out_h && out_h != 0) {
+					if (!tm && in_h <= static_cast<uint32_t>(oh)) {
+						r.w = static_cast<uint32_t>(static_cast<uint64_t>(out_w) * static_cast<uint32_t>(oh) / out_h);
+						r.h = static_cast<uint32_t>(oh);
+						LogJson("{\"event\":\"pssr_upscale_to\",\"size\":[%u,%u],\"render_max\":[%u,%u]}", r.w, r.h,
+						        g_dev.region[kColor].w, in_h);
+					} else {
+						LogJson("{\"event\":\"hlx_output_kept\",\"route\":\"pssr\",\"why\":\"%s\",\"render_max_h\":%u,\"output_h\":%d}",
+						        tm ? "tonemap bridge" : "render above output", in_h, oh);
+					}
+				}
+			}
 			r.format = i == kDepth ? 22u : i == kMotion ? 29u : 71u;
 			r.bpp    = BytesPerElement(r.format);
 			full_bytes(r.w, r.h, r.bpp);
@@ -6357,12 +6393,15 @@ bool SkipFsr3Dispatch(uint64_t packet) {
 }
 
 bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary* out) {
-	if (!Enabled()) {
+	// (a PSSR route's packet also on a title without an upscaler profile, PPSA07631: its boundary needs no profile; run
+	// ip-sp-f4-195828 had every frame dropped here, reason "pack")
+	const bool profiled = Enabled();
+	if (!profiled && !Loader::PssrUnlock::Enabled()) {
 		return false;
 	}
 	std::lock_guard guard(g_mutex);
 	auto it = std::find_if(g_pending.begin(), g_pending.end(), [&](auto& s) { return s->packet == packet && s->shader == shader; });
-	if (it == g_pending.end()) {
+	if (it == g_pending.end() || (!profiled && (*it)->stage != kPssrStage)) {
 		return false;
 	}
 	auto s = *it;
@@ -6619,7 +6658,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 	if (mode == Mode::Hlx) {
 		// The title's inputs straight into HLX's textures, HLX's output straight into the title's output.
 		auto synthetic_mask = [&](unsigned i) {
-			return (i == kReactive || i == kComposition) && !s->res[i].present && Prof().taa && g_dev.region[i].bytes != 0;
+			return (i == kReactive || i == kComposition) && !s->res[i].present && (Prof().taa || pssr) && g_dev.region[i].bytes != 0;
 		};
 		// KYTY_UPSCALER_FIT: a region that fails on its extent alone asks for a grow (after a few such invocations).
 		auto extent_misfit = [&](unsigned i, bool output) {
@@ -6645,8 +6684,10 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 			return guides_only();
 		}
 		FitFitted();
-		if (scaled ? !(s->res[kOutput].present && Plain2D(s->res[kOutput].t) && out_r.bytes != 0 && out_r.format == 71 &&
-		               static_cast<uint32_t>(s->res[kOutput].t.Format()) == 71 && out_r.w < s->dims[kOutput][0] &&
+		// (the PSSR route: the title's output in any 2D view and colour format, PssrBridge::Assess; scale4_a0 stores through
+		// its own descriptor, PPSA07631's 11_11_10 among them)
+		if (scaled ? !(s->res[kOutput].present && (pssr || Plain2D(s->res[kOutput].t)) && out_r.bytes != 0 && out_r.format == 71 &&
+		               (pssr || static_cast<uint32_t>(s->res[kOutput].t.Format()) == 71) && out_r.w < s->dims[kOutput][0] &&
 		               out_r.h < s->dims[kOutput][1] && table + 7 <= kTablesPerSlot)
 		           : !fits(kOutput)) {
 			return guides_only();
@@ -6847,9 +6888,11 @@ bool PssrTitle() {
 // KYTY_NATIVE_PSSR=hlx-hdr on PPSA38500, in Pro mode or on the base-console PSSR path (KYTY_PSSR_BASE, installed by the
 // loader before guest entry): the PSSR packets are the upscaler route; the TAA and composite routes stay off for the
 // session (decided before any TAA work can be armed). This switch never turns Pro mode on (--trinity does).
+// (2026-12-20: a base-console session is the loader's own approval of the executable, PPSA07631 included, which has no
+// TAA profile; Pro mode stays PPSA38500 with its verified profile.)
 bool PssrSession() {
 	return PssrMode() == PssrBridge::Mode::HlxHdr &&
-	       (Loader::SystemContentIsTrinityMode() || Loader::PssrUnlock::Enabled()) && PssrTitle();
+	       (Loader::PssrUnlock::Enabled() || (Loader::SystemContentIsTrinityMode() && PssrTitle()));
 }
 // MAKO FG on the PSSR route: KYTY_FRAMEGEN=mako with Kyty's own runtime (KYTY_MAKO_FG_RUNTIME=kyty), the only frame
 // generation this route takes (the loader refuses the others, pssrUnlockInstall.h). Its guides are the PSSR packet's
@@ -6942,8 +6985,8 @@ constexpr uint64_t kPssrShaderKey = ~0ull;
 // else why not (the caller writes the spatial output instead).
 const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs::Graphics::Pssr::Request& r,
                          const Libs::Graphics::Pssr::Extension& e, bool* reset_out, Temporal::History* next_out) {
-	if (GetMode() != Mode::Hlx || (g_framegen.load() != static_cast<int>(FrameGenMode::Off) && !PssrFrameGen()) || g_output_h.load() != 0)
-		return "settings";
+	if (GetMode() != Mode::Hlx || (g_framegen.load() != static_cast<int>(FrameGenMode::Off) && !PssrFrameGen()))
+		return "settings"; // (an output height: InitDevice lays HLX's output out at it, scale4_a0 stretches it)
 	g_pssr_reverse_depth.store((r.flags & Libs::Graphics::Pssr::kReverseDepth) != 0, std::memory_order_relaxed);
 	if (!g_hlx_healthy.load() || g_hlx_retire.load() || g_dev.state.load() < 0) return "unavailable";
 	if (g_dev.state.load() == 0) { // (the helper starts only with room for it)
@@ -6966,7 +7009,7 @@ const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs:
 			        PssrDescribe(r.exposure).c_str());
 		}
 	}
-	s->pssr_flags = PssrBridge::HlxFlags(r, false, tonemap);
+	s->pssr_flags = PssrBridge::HlxFlags(r, false, tonemap) | (PssrBridge::InfiniteFar(e) ? Temporal::kInfinite : 0u);
 	s->pssr_pack  = PssrBridge::PackMode(PssrCbSilWanted(), tonemap);
 	if (tonemap) s->pssr_exposure = PssrBridge::Tex(r.exposure);
 	static std::atomic<int> told_pack {-1}; // (the mode in the log: at the first packet and when it changes)
@@ -6996,6 +7039,11 @@ const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs:
 	// reversed order of the inverted-depth flag.
 	SetField<float>(*s, 0x71c, Prof().taa_far);
 	SetField<float>(*s, 0x720, Prof().taa_near);
+	if (PssrBridge::InfiniteFar(e) && (r.flags & Libs::Graphics::Pssr::kReverseDepth) != 0) {
+		// (FidelityFX's inverted infinite depth: camera near FLT_MAX, far the near plane; the title's own units)
+		SetField<float>(*s, 0x71c, std::numeric_limits<float>::max());
+		SetField<float>(*s, 0x720, e.depth_range[0]);
+	}
 	if ((e.present & Libs::Graphics::Pssr::kHasDepthRange) != 0 && (r.flags & Libs::Graphics::Pssr::kReverseDepth) != 0 &&
 	    Libs::Graphics::Pssr::Finite2(e.depth_range)) {
 		s->pssr_range[0] = e.depth_range[0]; // (frame generation only; the upscaler keeps the profile's planes)
@@ -7018,8 +7066,12 @@ const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs:
 	SetField<float>(*s, 0x72c, 1.0f);
 	if (!DeviceReady(*s)) return "starting";
 	// A helper laid out for another size or other flags goes; the next one is laid out for these packets.
-	if (g_hlx < 0 || g_layout_flags.load() != s->pssr_flags || g_dev.region[kColor].w != r.width ||
-	    g_dev.region[kColor].h != r.height || g_dev.region[kOutput].w != e.context_width || g_dev.region[kOutput].h != e.context_height) {
+	// (DynamicInputs: the regions hold any size up to theirs; a larger one lays out again, at the new largest size)
+	const bool dyn       = Loader::PssrUnlock::DynamicInputs();
+	const bool size_fits = dyn ? r.width <= g_dev.region[kColor].w && r.height <= g_dev.region[kColor].h
+	                           : g_dev.region[kColor].w == r.width && g_dev.region[kColor].h == r.height;
+	if (g_hlx < 0 || g_layout_flags.load() != s->pssr_flags || !size_fits ||
+	    g_dev.region[kOutput].w != e.context_width || g_dev.region[kOutput].h != e.context_height) {
 		g_hlx_retire.store(true);
 		g_hlx_reset.store(true);
 		return "layout";
@@ -7071,7 +7123,12 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 	Pssr::Extension        e {};
 	bool                   has_ext = false;
 	const bool             parsed  = Pssr::ParsePacket(body, count, &r, &e, &has_ext);
-	const PssrBridge::Verdict v    = PssrBridge::Assess(parsed, r, has_ext ? &e : nullptr, compute_ring, cond_exec, barrier, {},
+	PssrBridge::Limits lim;
+	if (Loader::PssrUnlock::DynamicInputs()) { // (the title's own dynamic resolution: up to the output, PssrRegionSize)
+		lim.max_render_w = lim.max_output_w;
+		lim.max_render_h = lim.max_output_h;
+	}
+	const PssrBridge::Verdict v    = PssrBridge::Assess(parsed, r, has_ext ? &e : nullptr, compute_ring, cond_exec, barrier, lim,
 	                                                         Loader::PssrUnlock::Enabled());
 	const bool                temporal = mode == PssrBridge::Mode::HlxHdr;
 	std::lock_guard lock(g_pssr.m);

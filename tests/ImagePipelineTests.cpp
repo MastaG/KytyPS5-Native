@@ -221,13 +221,14 @@ void Ppsa38500Block() {
 	CHECK(Ok(p, RowKey::Output, "1800") && Ok(p, RowKey::Output, "1440"));
 	CHECK(Why(p, RowKey::Output, "1080") == "needs:upscaler=game");
 	CHECK(ReasonText(Why(p, RowKey::Output, "1080")) == "Needs Upscaler Game's own");
-	// PSSR chosen: the output sizes greyed naming the source row; the game's upscaler too; render next start. FSR 3 FG
+	// PSSR chosen: the game's upscaler greyed naming the source row; render next start; the route takes 1800 / 1440
+	// (2026-12-20: HLX's output at that size, stretched into the title's output). FSR 3 FG
 	// (fixed 2x) goes with it since 574b4c013 (pssr-fsr3fg).
 	s.source = Source::Pssr;
 	p        = R(c, s);
 	CHECK(Ok(p, RowKey::FrameGen, "fsr3"));
 	CHECK(ReasonText("not_with:source=pssr") == "Not with Image source PSSR (as on PS5 Pro)");
-	CHECK(Why(p, RowKey::Output, "1440") == "not_with:source=pssr");
+	CHECK(Ok(p, RowKey::Output, "1440") && Ok(p, RowKey::Output, "1800"));
 	CHECK(Why(p, RowKey::Upscaler, "game") == "not_with:source=pssr");
 	CHECK(Ok(p, RowKey::FrameGen, "off"));
 	CHECK(p.Row(RowKey::Render).when == When::NextStart); // pssrUnlockInstall.h: the scale is written before guest entry
@@ -267,7 +268,11 @@ void Ppsa38500Block() {
 	s.framegen = FrameGen::Off;
 	s.output   = 1440;
 	p          = R(c, s);
-	CHECK(Why(p, RowKey::Source, "pssr") == "needs:output=game");
+	CHECK(Ok(p, RowKey::Source, "pssr")); // (Upscale to 1440p: the route's HLX output)
+	s.output = 1080;
+	CHECK(Why(R(c, s), RowKey::Source, "pssr") == "needs:output=game"); // (the game's own upscaler at 1080p)
+	s.output = 1440;
+	p        = R(c, s);
 	CHECK(p.output_h == 1440);
 	// The game's upscaler: no Image source (makes no sense), no despeckle; 1080 output ok; 1800/1440 greyed.
 	s        = ImageSettings {};
@@ -741,6 +746,30 @@ void FallbackBlock() {
 	CHECK(pl.find("\xc2\xb7 PSSR") == std::string::npos && pl.find("asked PSSR (as on PS5 Pro), running Standard: an output size is set") != std::string::npos);
 }
 
+// A title with a PSSR route and no upscaler profile (PPSA07631 01.005.002, 2026-12-20): Kyty's upscalers run only on the
+// route, so the Upscaler row shows, a Kyty upscaler means Image source PSSR (Standard greyed), the sizes of Upscale to
+// run on the route, all from the next start.
+void PssrOnlyTitle() {
+	using namespace ImagePipeline;
+	TitleCaps c;
+	c.title_id     = "PPSA07631";
+	c.profile      = false;
+	c.pssr_path    = Loader::PssrUnlock::Find("PPSA07631", "01.005.002") != nullptr;
+	c.outputs_kyty = {1800, 1440}; // (the run script's KYTY_MENU_OUTPUT_HLX for a title with a route)
+	CHECK(c.pssr_path);
+	ImageSettings s;
+	Plan p = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(p.Row(RowKey::Upscaler).visible && p.Row(RowKey::Upscaler).when == When::NextStart);
+	CHECK(!p.Row(RowKey::Source).visible); // (the game's own upscaler: no source to choose)
+	s.upscaler = Upscaler::Fsr4Lite;
+	p          = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(p.Row(RowKey::Source).visible && p.Row(RowKey::Source).selected == 1);
+	CHECK(Why(p, RowKey::Source, "standard") == "no_hook" && Ok(p, RowKey::Source, "pssr"));
+	CHECK(Why(p, RowKey::Upscaler, "game") == "not_with:source=pssr");
+	CHECK(Ok(p, RowKey::Output, "1440") && p.source_mib == Catalog::kPssrMiB);
+	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 PSSR") != std::string::npos);
+}
+
 // G47 commit 3: what the start cannot run is greyed beforehand with its reason (A1, A2, B8, B9).
 void GreyBeforehandBlock() {
 	using namespace ImagePipeline;
@@ -785,7 +814,7 @@ void GreyBeforehandBlock() {
 	t.backend  = Backend::Table;
 	t.output_h = 1080;
 	p          = Resolve(t, ImageSettings {}, DisplayState {}, MemBudget {});
-	CHECK(!p.Row(RowKey::Render).options[1].ok && ReasonText(p.Row(RowKey::Render).options[1].reason) == "Needs Output 4K (PS5)");
+	CHECK(!p.Row(RowKey::Render).options[1].ok && ReasonText(p.Row(RowKey::Render).options[1].reason) == "Needs Upscale to 4K (as on PS5)");
 	CHECK(!p.Row(RowKey::Render).options[2].ok && p.Row(RowKey::Render).options[0].ok);
 	t.output_h = 2160;
 	p          = Resolve(t, ImageSettings {}, DisplayState {}, MemBudget {});
@@ -905,7 +934,7 @@ void FallbackRevert() {
 	      FallbackRow("present_mode") == RowKey::Count && FallbackRow("hlx_backend") == RowKey::HlxBackend);
 	using V = std::pair<bool, std::string>;
 	CHECK(FallbackRunningValue(fb("source", "Standard")) == V(true, "standard"));
-	CHECK(FallbackRunningValue(fb("output", "4K (PS5)")) == V(true, ""));
+	CHECK(FallbackRunningValue(fb("output", "4K (as on PS5)")) == V(true, ""));
 	CHECK(FallbackRunningValue(fb("hlx_backend", "D3D12")) == V(true, "d3d12"));
 	CHECK(FallbackRunningValue(fb("framegen", "Off")) == V(true, "off"));
 	CHECK(FallbackRunningValue(fb("framegen_cadence", "FSR 3.1.4 FG (dynamic)")) == V(true, "fsr3_dynamic"));
@@ -919,6 +948,7 @@ int main() {
 	CatalogMatchesJson();
 	DynamicFgBlock();
 	MakoDynamicBlock();
+	PssrOnlyTitle();
 	GreyBeforehandBlock();
 	Ppsa38500Block();
 	DesBlock();

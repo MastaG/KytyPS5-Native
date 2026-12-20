@@ -282,6 +282,12 @@ void LiveRenderScaleSetup(const Program* program) {
 	// method at each reset); the TAA scaler's setter is not used there. KYTY_PSSR_LIVE (on by default since 2026-12-18;
 	// unset, empty or 1: on; any other value, 0 included: off): the requests change that load's scale and ask for the
 	// same reset.
+	// (an entry whose title sets its own render size, PPSA07631: its dynamic resolution and the Render resolution rows'
+	// backend own the size; no live scale here)
+	if (PssrUnlock::Enabled() && !PssrUnlock::OwnsScale()) {
+		::printf("live render scale: off, the base-console PSSR path uses the title's own dynamic resolution\n");
+		return;
+	}
 	const bool pssr = PssrUnlock::Enabled();
 	if (pssr) {
 		const char* pl = std::getenv("KYTY_PSSR_LIVE");

@@ -127,7 +127,11 @@ inline bool BaseMfsr2(const Pssr::Request& r, const Pssr::Extension& e) {
 		const auto& t = *views[i];
 		const uint32_t w = i == 4 ? 1 : i == 3 ? 3840 : r.width;
 		const uint32_t h = i == 4 ? 1 : i == 3 ? 2160 : r.height;
-		if (!Temporal::SingleView(t, w, h) || t.Width5() + 1 != w || t.Height5() + 1 != h ||
+		// (an entry whose title sets its own render size frame by frame, PPSA07631: the inputs may be larger images than
+		// the frame's size, up to the output; the frame's rectangle starts at 0, 0)
+		const bool larger = i < 3 && Loader::PssrUnlock::DynamicInputs() && t.Width5() + 1 >= w && t.Height5() + 1 >= h &&
+		                    t.Width5() + 1 <= 3840 && t.Height5() + 1 <= 2160;
+		if (!Temporal::SingleView(t, w, h) || (!larger && (t.Width5() + 1 != w || t.Height5() + 1 != h)) ||
 		    uint32_t(t.Format()) != formats[i]) return false;
 		for (unsigned j = 0; j < i; ++j) if (t.Base40() == views[j]->Base40()) return false;
 	}
@@ -165,8 +169,13 @@ inline Verdict Assess(bool parsed, const Pssr::Request& r, const Pssr::Extension
 		v.linear |= kOutputNot2D;
 	}
 	const bool captured = base && ext && BaseMfsr2(r, *ext);
-	if (base ? !captured : out.Format() != Gpu::BufferFormat::k11_11_10Float) v.linear |= kOutputFormat;
-	if (!captured && out.TileMode() != Gpu::TileMode::kStandard256B) v.linear |= kOutputTiling;
+	// (the base-console path: scale4_a0 stores through the output's own descriptor, so any uncompressed colour format in
+	// any tiling takes the spatial write; libPsml's standard 11_11_10 output (PPSA07631) among them. A refused output is
+	// written by nothing: the title's HUD over a black scene.)
+	if (base ? !captured && !Pssr::IsColorFormat(out.Format()) : out.Format() != Gpu::BufferFormat::k11_11_10Float) {
+		v.linear |= kOutputFormat;
+	}
+	if (!base && out.TileMode() != Gpu::TileMode::kStandard256B) v.linear |= kOutputTiling;
 	if (out.MetaCompress()) v.linear |= kOutputCompressed;
 	if (!RgbInOrder(out)) v.linear |= kOutputSwizzle;
 	// (scale4_a0 normalises by the image's level-0 size: a selected mip is refused)
@@ -203,6 +212,13 @@ inline Verdict Assess(bool parsed, const Pssr::Request& r, const Pssr::Extension
 	return v;
 }
 
+// An infinite far plane (Unreal's reversed Z, PPSA07631: depth_range {10, +inf}): the library flags it
+// kNonFiniteDepthRange; FidelityFX takes it as FFX_UPSCALE_ENABLE_DEPTH_INFINITE (Temporal::kInfinite).
+inline bool InfiniteFar(const Pssr::Extension& e) {
+	return (e.present & Pssr::kHasDepthRange) != 0 && std::isfinite(e.depth_range[0]) && e.depth_range[0] > 0.0f &&
+	       std::isinf(e.depth_range[1]) && e.depth_range[1] > 0.0f;
+}
+
 // hlx-hdr is an explicit opt-in to the Request contract (linear HDR,
 // render-pixel jitter and motion to the previous frame). A floating-point
 // format or the undocumented color_space byte alone cannot establish that.
@@ -210,11 +226,12 @@ inline Verdict Assess(bool parsed, const Pssr::Request& r, const Pssr::Extension
 // each original T# into the helper's fixed RGBA16F/R32F/RG16F formats.
 inline bool HlxContract(const Pssr::Request& r, const Pssr::Extension& e, const Verdict& v) {
 	if (!v.TemporalReady() || !r.context || e.source != static_cast<uint32_t>(Pssr::Source::Mfsr2) ||
-	    e.context_width != 3840 || e.context_height != 2160 || e.issues || r.width < 32 || r.height < 18 ||
+	    e.context_width != 3840 || e.context_height != 2160 ||
+	    (e.issues & ~(InfiniteFar(e) ? uint32_t(Pssr::kNonFiniteDepthRange) : 0u)) || r.width < 32 || r.height < 18 ||
 	    (r.flags & Pssr::kReverseDepth) == 0 || (r.flags & ~(Pssr::kReverseDepth | Pssr::kAutoExposure | Pssr::kReset)) ||
 	    e.title_flags != (r.flags & (Pssr::kReverseDepth | Pssr::kAutoExposure)) ||
 	    (e.present & ~(Pssr::kHasColorSpace | Pssr::kHasDepthRange)) || e.encoding || e.motion_offset[0] || e.motion_offset[1] ||
-	    e.particle_bits || e.motion_gamma || e.sharpness || !Pssr::Finite2(e.depth_range) ||
+	    e.particle_bits || e.motion_gamma || e.sharpness || !(Pssr::Finite2(e.depth_range) || InfiniteFar(e)) ||
 	    !Tex(e.particle_mask).IsNull() || !Tex(e.previous_depth).IsNull() ||
 	    !Temporal::ValidOffsets(r.jitter[0], r.jitter[1], r.motion_scale[0], r.motion_scale[1]) ||
 	    !std::isfinite(r.pre_exposure) || r.pre_exposure <= 0) return false;

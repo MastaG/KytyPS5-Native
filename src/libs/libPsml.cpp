@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -638,6 +639,9 @@ struct Context {
 namespace Base = Loader::PssrUnlock;
 uint32_t dispatch_serial = 0;
 uint64_t shared_start = 0;
+// blocks_apart entries (PPSA07631): the shared blocks' offsets, so a context's blocks can be checked against them
+uint64_t g_shared_offsets[SHARED_BLOCK_COUNT] {};
+uint64_t g_shared_offset_count = 0;
 bool    g_initialized = false;
 bool    g_shared      = false;
 Context g_contexts[4] {};
@@ -769,7 +773,18 @@ int KYTY_SYSV_ABI CreateSharedResources(void** out, const SharedParameters* para
 	if (params->reserved != 0 || params->memory.block_count != SHARED_BLOCK_COUNT) {
 		return INVALID_PARAMETER;
 	}
-	if (Base::Enabled()) {
+	if (Base::Enabled() && Base::BlocksApart()) {
+		const auto& mem = params->memory;
+		uint64_t    offsets[SHARED_BLOCK_COUNT] {};
+		const bool  apart = Base::Apart(mem.blocks, mem.block_count, Base::SharedBlocks(), Base::DirectTotal());
+		for (uint64_t i = 0; apart && i < mem.block_count; ++i) offsets[i] = mem.blocks[i].offset;
+		if (!apart || !Base::TakeBlocks(Base::Stage::Shared, offsets, mem.block_count) || !Base::Check(Base::Stage::Shared)) {
+			std::fprintf(stderr, "[pssr-base] refused shared allocation\n");
+			return INVALID_SHARED_RESOURCES;
+		}
+		std::memcpy(g_shared_offsets, offsets, sizeof(offsets));
+		g_shared_offset_count = mem.block_count;
+	} else if (Base::Enabled()) {
 		const auto& mem = params->memory;
 		if (!Base::Contiguous(mem.blocks, mem.block_count, Base::SharedBlocks(), Base::DirectTotal()) ||
 		    !Base::Check(Base::Stage::Shared, mem.blocks[0].offset, mem.block_count * MEMORY_BLOCK_SIZE)) {
@@ -792,7 +807,8 @@ int KYTY_SYSV_ABI ReleaseSharedResources(void* resources) {
 		if (!g_shared || resources != &g_shared || std::ranges::any_of(g_contexts, &Context::used)) return INVALID_SHARED_RESOURCES;
 		Base::Check(Base::Stage::ReleaseShared);
 	}
-	g_shared = false;
+	g_shared              = false;
+	g_shared_offset_count = 0;
 	return OK;
 }
 
@@ -823,7 +839,16 @@ int KYTY_SYSV_ABI CreateContext(Context** out, const ContextParameters* params) 
 	if (params->block_count != ContextBlockCount(*params)) {
 		return INVALID_PARAMETER;
 	}
-	if (Base::Enabled()) {
+	if (Base::Enabled() && Base::BlocksApart()) {
+		if (!Base::Apart(params->blocks, params->block_count, Base::ContextBlocks(), Base::DirectTotal(), g_shared_offsets,
+		                 g_shared_offset_count) ||
+		    std::ranges::any_of(g_contexts, &Context::used)) return INVALID_PARAMETER;
+		std::vector<uint64_t> offsets(params->block_count);
+		for (uint64_t i = 0; i < params->block_count; ++i) offsets[i] = params->blocks[i].offset;
+		if (!Base::TakeBlocks(Base::Stage::Context, offsets.data(), offsets.size()) || !Base::Check(Base::Stage::Context)) {
+			return INVALID_PARAMETER;
+		}
+	} else if (Base::Enabled()) {
 		if (!Base::Contiguous(params->blocks, params->block_count, Base::ContextBlocks(), Base::DirectTotal()) ||
 		    std::ranges::any_of(g_contexts, &Context::used)) return INVALID_PARAMETER;
 		const auto start = params->blocks[0].offset;

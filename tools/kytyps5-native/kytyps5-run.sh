@@ -594,7 +594,12 @@ except ValueError: version = ''
 # Another region's ID of a title Kyty's features are keyed by (beta/image-options.json "region_of"; the Decky tests check
 # this copy): gaps.md G17. Each feature checks the version and the executable's bytes itself.
 REGION_OF = {'PPSA01547': 'PPSA38500', 'PPSA29660': 'PPSA38500', 'PPSA01342': 'PPSA01341'}
-if E.get('KYTY_IMAGE_SOURCE') == 'pssr' and REGION_OF.get(title, title) == 'PPSA38500' and version == '01.002.001':
+# The titles and versions with a route (pssrUnlock.h's table). True: no upscaler profile, so a Kyty upscaler runs only on
+# the route and implies it (ImagePipeline: the Source row shows PSSR, Standard greyed).
+PSSR_ROUTES = {('PPSA38500', '01.002.001'): False, ('PPSA07631', '01.005.002'): True}
+_route = PSSR_ROUTES.get((REGION_OF.get(title, title), version))
+_kyty_up = E.get('KYTY_UPSCALER', '') in ('hlx_fsr4', 'hlx_fsr4_full', 'hlx_dlss_e', 'fsr3')
+if _route is not None and (E.get('KYTY_IMAGE_SOURCE') == 'pssr' or (_route and _kyty_up)):
     export('KYTY_PSSR_BASE', '1')
 elif E.get('KYTY_IMAGE_SOURCE') == 'pssr':
     fallback('source', 'PSSR (as on PS5 Pro)', 'Standard', 'Kyty has no PSSR route for this game or version (%s %s)' % (title, version or '?'))
@@ -876,8 +881,9 @@ if isinstance(defaults, dict):
     # streamed; e.g. fixed-size chunks for a title whose compute waits behind whole graphics buffers there.
     if stock_kernel:
         for k, v in (defaults.get('env_stock_kernel') or {}).items(): export(k, v)
-    # PPSA26344's profile is built into Kyty (nativeUpscaler.cpp Profiles::BuiltinYotei), with no file to find.
-    if E.get('KYTY_UPSCALER_PROFILE') or title == 'PPSA26344':
+    # PPSA26344's profile is built into Kyty (nativeUpscaler.cpp Profiles::BuiltinYotei), with no file to find. A title
+    # with a PSSR route (PSSR_ROUTES above) runs Kyty's upscalers on it without a profile: the helper is set up there too.
+    if E.get('KYTY_UPSCALER_PROFILE') or title == 'PPSA26344' or _route is not None:
         up = defaults.get('upscaler', '')
         hlx_ok = hlx_setup()  # also when the game starts with its own: the menu can switch to HLX during play
         # (not set up: the menu greys HLX with the reason, catalog missing:hlx_helper / missing:helixsr / missing:proton)
@@ -1059,7 +1065,8 @@ rc = (((load(shipped) or {}).get('runtime') or {}).get('resolution_controller') 
 hlx_comp = bool(taa.get('startup_render_presets') and (taa.get('upscale_composite') or {}).get('shader_hash'))
 hlx_out = title == 'PPSA26344' or (E.get('KYTY_UPSCALER_PROFILE') and (hlx_comp or (isinstance(rc, dict)
                                    and rc.get('kind') == 'level_table_override' and not taa.get('startup_render_presets'))))
-export('KYTY_MENU_OUTPUT_HLX', '1800,1440' if hlx_out else '', force=True)
+# (a title with a PSSR route: the route's HLX output takes 1800 / 1440, nativeUpscaler.cpp InitDevice)
+export('KYTY_MENU_OUTPUT_HLX', '1800,1440' if hlx_out or _route is not None else '', force=True)
 # The menu's HLX DLSS backend row (next start) needs a helper with the Vulkan route: 1, or "built" when HelixSR's
 # Vulkan kernels are built already (helixsr_setup.json beside the DLL, as helix_dlss_first_start checks below).
 try:
@@ -1079,9 +1086,9 @@ if out_h == '1080' and not hlx_run:
         export('KYTY_VIDEO_OUT_RESOLUTION', '1080', force=True)
         print('kytyps5-run: output 1080p (the player\'s, the game\'s own upscaler)', file=sys.stderr)
     elif '1080' not in out_game:
-        fallback('output', '1920 x 1080', '4K (PS5)', 'the 1080p output is not checked for this game')
+        fallback('output', "1080p (game's upscaler)", '4K (as on PS5)', 'the 1080p output is not checked for this game')
 elif out_h == '1080':
-    fallback('output', '1920 x 1080', '4K (PS5)', 'Kyty\'s upscalers have no 1080p output yet')
+    fallback('output', "1080p (game's upscaler)", '4K (as on PS5)', 'Kyty\'s upscalers have no 1080p output yet')
 # E1: HDR asked for and not given (the shell part above)
 if E.get('HDR_FB'): fallback('hdr', 'HDR', 'SDR', E['HDR_FB'])
 export('KYTY_FALLBACKS', ';'.join(FALLBACKS), force=True)  # (also empty: no stale list from the caller's environment)
