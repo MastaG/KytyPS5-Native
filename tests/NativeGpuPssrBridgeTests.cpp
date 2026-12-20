@@ -418,8 +418,8 @@ void TestPssrUnlockSaros() {
 	SetTexture(p.r.output, 2304, 1296, kRgba16f, 0x100000000ull, 27);
 	Check(!BaseMfsr2(p.r, p.e), "the output stays exactly the context's 4K");
 	SetTexture(p.r.output, 3840, 2160, kRgba16f, 0x100000000ull, 27);
-	static const U::Session gta {0, U::Find("PPSA38500", "01.002.001"), 1920, 1080, 12800 * U::kMiB, nullptr};
-	U::g_active.store(&gta);
+	static const U::Session ppsa38500 {0, U::Find("PPSA38500", "01.002.001"), 1920, 1080, 12800 * U::kMiB, nullptr};
+	U::g_active.store(&ppsa38500);
 	Check(!U::DynamicInputs() && U::OwnsScale() && !BaseMfsr2(p.r, p.e), "the other kind of entry keeps exact sizes");
 	U::g_active.store(nullptr);
 	// The packet as Saros sends it (run ip-sp-pf4-192540): libPsml's standard output (11_11_10, standard tiling), an
