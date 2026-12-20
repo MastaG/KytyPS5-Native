@@ -517,7 +517,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "mako_fg",
           },
           {
-            ...f("KYTY_MAKO_FG_GUIDE_LINES", "MAKO FG motion detail", "720 lines", "MAKO FG builds its motion field from the game's depth and motion vectors, reduced by a whole number to at most this many lines (default 720: a 1080p render gives 960x540). More lines: finer motion edges, more memory and GPU time (1080p render at 1080 lines: about 160 MB more for the guides and the motion field, about 105 MB with the calibration planes trimmed). Not measured yet", [
+            ...f("KYTY_MAKO_FG_GUIDE_LINES", "MAKO FG motion detail", "720 lines", "MAKO FG builds its motion field from the game's depth and motion vectors, reduced by a whole number to at most this many lines (default 720: a 1080p render gives 960x540). More lines: finer motion edges, more memory and GPU time. Measured at 1080 against 720 lines (1080p render, held-out frames during camera pans, n=3 each, one title): generated frames 0.1-0.3 dB closer to the real ones, about 0.3 fps slower, about 100 MiB more for the guides and 74 MB more for the motion field", [
               ["1080", "1080 lines"],
               ["1440", "1440 lines"],
             ]),

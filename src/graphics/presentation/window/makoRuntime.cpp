@@ -32,6 +32,7 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/window/makoCopy.spv.h"
+#include "graphics/presentation/window/makoFill.spv.h"
 #include "graphics/presentation/window/makoFlow.spv.h"
 #include "graphics/presentation/window/makoHud.spv.h"
 
@@ -193,6 +194,17 @@ struct History {
 
 } // namespace
 
+// makoFlow.comp's push constants.
+struct FlowPc {
+	uint32_t mv_offset, mv_pitch, depth_offset, depth_pitch;
+	int32_t  size[2];
+	float    mv_scale[2];
+	float    t;
+	uint32_t inverted;
+	uint32_t zero_static;
+	uint32_t pass; // 1..5 (RecordFlow sets it)
+};
+
 class Local {
 public:
 	Local(GraphicContext& g, CommandScheduler& s): m_g(g), m_s(s) { Init(); }
@@ -331,11 +343,8 @@ public:
 				const FlowPc pc {static_cast<uint32_t>(f.motion.offset / 4), f.motion.pitch, static_cast<uint32_t>(f.depth.offset / 4), f.depth.pitch,
 				      {static_cast<int32_t>(f.motion.width), static_cast<int32_t>(f.motion.height)},
 				      {f.mv_scale[0] * (ho == 2 ? 2.0f : 1.0f), f.mv_scale[1] * (ho == 2 ? 2.0f : 1.0f)}, 0.5f,
-				      (NativeUpscaler::FgDepthFlags() & 1u) != 0 ? 1u : 0u, hud_now ? 1u : 0u};
-				cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_flow_pipeline);
-				cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_flow_layout, 0, 1, &slot.flow, 0, nullptr);
-				cmd.pushConstants(m_flow_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), &pc);
-				cmd.dispatch((f.motion.width + 7) / 8, (f.motion.height + 7) / 8, 1);
+				      (NativeUpscaler::FgDepthFlags() & 1u) != 0 ? 1u : 0u, hud_now ? 1u : 0u, 0u};
+				RecordFlow(cmd, slot.flow, pc);
 				m_flow_pc    = pc;
 				m_flow_t     = pc.t;
 				m_flow_pc_ok = dyn;
@@ -390,10 +399,7 @@ public:
 			m_g.device.updateDescriptorSets(fw, {});
 			FlowPc pc = m_flow_pc;
 			pc.t      = t;
-			cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_flow_pipeline);
-			cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_flow_layout, 0, 1, &slot.flow, 0, nullptr);
-			cmd.pushConstants(m_flow_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), &pc);
-			cmd.dispatch((static_cast<uint32_t>(pc.size[0]) + 7) / 8, (static_cast<uint32_t>(pc.size[1]) + 7) / 8, 1);
+			RecordFlow(cmd, slot.flow, pc);
 			Barrier(cmd);
 			m_flow_t = t;
 			m_retimed++;
@@ -435,6 +441,38 @@ public:
 		cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_transport_layout, 0, 1, &slot.transport, 0, nullptr);
 		cmd.pushConstants(m_transport_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), &pc);
 		cmd.dispatch((m_extent.width + 7) / 8, (m_extent.height + 7) / 8, 1);
+		{ // occlusion: the pixels only one real frame shows, from that frame alone (makoFill.comp)
+			Barrier(cmd);
+			std::array<vk::WriteDescriptorSet, 5> fw {};
+			for (uint32_t i = 0; i < 5; i++) {
+				fw[i].dstSet          = slot.fill;
+				fw[i].dstBinding      = i;
+				fw[i].descriptorCount = 1;
+			}
+			fw[0].descriptorType = vk::DescriptorType::eStorageImage;
+			fw[0].pImageInfo     = &out;
+			fw[1].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+			fw[1].pImageInfo     = &a;
+			fw[2].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+			fw[2].pImageInfo     = &b;
+			fw[3].descriptorType = vk::DescriptorType::eStorageBuffer;
+			fw[3].pBufferInfo    = &flow;
+			fw[4].descriptorType = vk::DescriptorType::eStorageBuffer;
+			fw[4].pBufferInfo    = &mask;
+			m_g.device.updateDescriptorSets(fw, {});
+			struct {
+				int32_t  frame[2], fsize[2];
+				uint32_t cstep, mask_w4, use_mask;
+			} fpc {{static_cast<int32_t>(m_extent.width), static_cast<int32_t>(m_extent.height)},
+			       {static_cast<int32_t>(m_flow_w), static_cast<int32_t>(m_flow_h)},
+			       m_flow_w * m_flow_h,
+			       (m_extent.width + 3) / 4,
+			       Hud().on ? 1u : 0u};
+			cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_fill_pipeline);
+			cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_fill_layout, 0, 1, &slot.fill, 0, nullptr);
+			cmd.pushConstants(m_fill_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(fpc), &fpc);
+			cmd.dispatch((m_extent.width + 7) / 8, (m_extent.height + 7) / 8, 1);
+		}
 		DumpRecord(cmd, output);
 	}
 
@@ -464,7 +502,7 @@ public:
 
 private:
 	struct Slot_ {
-		vk::DescriptorSet copy = nullptr, flow = nullptr, transport = nullptr, hud = nullptr;
+		vk::DescriptorSet copy = nullptr, flow = nullptr, transport = nullptr, hud = nullptr, fill = nullptr;
 		uint64_t          tick = 0;
 	};
 
@@ -699,6 +737,19 @@ private:
 		                    vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eTransfer, {}, mb, {}, {});
 	}
 
+	// The flow (makoFlow.comp): its five passes, with a barrier between.
+	void RecordFlow(vk::CommandBuffer cmd, vk::DescriptorSet set, FlowPc pc) {
+		cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_flow_pipeline);
+		cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_flow_layout, 0, 1, &set, 0, nullptr);
+		const uint32_t gx = (static_cast<uint32_t>(pc.size[0]) + 7) / 8, gy = (static_cast<uint32_t>(pc.size[1]) + 7) / 8;
+		for (uint32_t pass = 1; pass <= 5; pass++) {
+			if (pass > 1) Barrier(cmd);
+			pc.pass = pass;
+			cmd.pushConstants(m_flow_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), &pc);
+			cmd.dispatch(gx, gy, 1);
+		}
+	}
+
 	Slot_& Slot() {
 		const uint32_t i = m_next++ % kRing;
 		auto&          s = m_slots[i];
@@ -834,35 +885,40 @@ private:
 		m_sampler = smp.value;
 		using T   = vk::DescriptorType;
 		m_copy_layout      = MakeLayout({T::eCombinedImageSampler, T::eStorageImage}, 12, &m_copy_set_layout);
-		m_flow_layout      = MakeLayout({T::eStorageBuffer, T::eStorageBuffer}, 44, &m_flow_set_layout);
+		m_flow_layout      = MakeLayout({T::eStorageBuffer, T::eStorageBuffer}, sizeof(FlowPc), &m_flow_set_layout);
+		m_fill_layout = MakeLayout({T::eStorageImage, T::eCombinedImageSampler, T::eCombinedImageSampler, T::eStorageBuffer, T::eStorageBuffer}, 28,
+		                           &m_fill_set_layout);
 		m_transport_layout = MakeLayout({T::eStorageImage, T::eStorageBuffer, T::eCombinedImageSampler, T::eCombinedImageSampler,
 		                                 T::eStorageBuffer, T::eStorageBuffer, T::eStorageBuffer},
 		                                36, &m_transport_set_layout);
 		m_hud_layout = MakeLayout({T::eCombinedImageSampler, T::eStorageBuffer, T::eStorageBuffer, T::eStorageBuffer, T::eStorageBuffer}, 48,
 		                          &m_hud_set_layout);
-		if (!m_copy_layout || !m_flow_layout || !m_transport_layout || !m_hud_layout) return Fail("pipeline layouts");
+		if (!m_copy_layout || !m_flow_layout || !m_transport_layout || !m_hud_layout || !m_fill_layout) return Fail("pipeline layouts");
 		m_copy_pipeline = MakePipeline(kMakoCopySpv, sizeof(kMakoCopySpv), m_copy_layout);
 		m_flow_pipeline = MakePipeline(kMakoFlowSpv, sizeof(kMakoFlowSpv), m_flow_layout);
 		m_hud_pipeline  = MakePipeline(kMakoHudSpv, sizeof(kMakoHudSpv), m_hud_layout);
+		m_fill_pipeline = MakePipeline(kMakoFillSpv, sizeof(kMakoFillSpv), m_fill_layout);
 		m_transport_sdr = MakePipeline(sdr.data(), sdr.size() * 4, m_transport_layout);
 		m_transport_hdr = MakePipeline(hdr.data(), hdr.size() * 4, m_transport_layout);
-		if (!m_copy_pipeline || !m_flow_pipeline || !m_transport_sdr || !m_transport_hdr || !m_hud_pipeline) return Fail("pipelines");
+		if (!m_copy_pipeline || !m_flow_pipeline || !m_transport_sdr || !m_transport_hdr || !m_hud_pipeline || !m_fill_pipeline) return Fail("pipelines");
 
-		std::array<vk::DescriptorPoolSize, 3> sizes {{{T::eCombinedImageSampler, kRing * 4},
-		                                              {T::eStorageImage, kRing * 2},
-		                                              {T::eStorageBuffer, kRing * 10}}};
+
+		std::array<vk::DescriptorPoolSize, 3> sizes {{{T::eCombinedImageSampler, kRing * 6},
+		                                              {T::eStorageImage, kRing * 3},
+		                                              {T::eStorageBuffer, kRing * 12}}};
 		vk::DescriptorPoolCreateInfo pi {};
-		pi.maxSets       = kRing * 4;
+		pi.maxSets       = kRing * 5;
 		pi.poolSizeCount = static_cast<uint32_t>(sizes.size());
 		pi.pPoolSizes    = sizes.data();
 		const auto pool  = m_g.device.createDescriptorPool(pi);
 		if (pool.result != vk::Result::eSuccess) return Fail("descriptor pool");
 		m_pool = pool.value;
 		for (auto& s: m_slots) {
-			std::array<vk::DescriptorSetLayout, 4> l {m_copy_set_layout, m_flow_set_layout, m_transport_set_layout, m_hud_set_layout};
+			std::array<vk::DescriptorSetLayout, 5> l {m_copy_set_layout, m_flow_set_layout, m_transport_set_layout, m_hud_set_layout,
+			                                          m_fill_set_layout};
 			vk::DescriptorSetAllocateInfo          ai {};
 			ai.descriptorPool     = m_pool;
-			ai.descriptorSetCount = 4;
+			ai.descriptorSetCount = 5;
 			ai.pSetLayouts        = l.data();
 			auto sets             = m_g.device.allocateDescriptorSets(ai);
 			if (sets.result != vk::Result::eSuccess) return Fail("descriptor sets");
@@ -870,6 +926,7 @@ private:
 			s.flow      = sets.value[1];
 			s.transport = sets.value[2];
 			s.hud       = sets.value[3];
+			s.fill      = sets.value[4];
 		}
 		if (!MakeBuffer(m_weights, 212 * 4, vk::BufferUsageFlagBits::eStorageBuffer, true) || m_weights.mapped == nullptr) {
 			return Fail("weights buffer");
@@ -952,7 +1009,7 @@ private:
 	}
 
 	bool EnsureFlow(uint32_t w, uint32_t h) {
-		const vk::DeviceSize need = vk::DeviceSize(w) * h * 8 * 4;
+		const vk::DeviceSize need = vk::DeviceSize(w) * h * 12 * 4; // the 8 planes MAKO FG reads and makoFlow.comp's scratch planes 8..11
 		if (m_flow.buffer && m_flow.size >= need) return true;
 		if (m_last_tick != 0) m_s.Wait(m_last_tick);
 		FreeBuffer(m_flow);
@@ -1065,13 +1122,13 @@ private:
 		FreeBuffer(m_weights);
 		FreeBuffer(m_params);
 		FreeGuides();
-		for (auto p: {m_copy_pipeline, m_flow_pipeline, m_transport_sdr, m_transport_hdr, m_hud_pipeline}) {
+		for (auto p: {m_copy_pipeline, m_flow_pipeline, m_transport_sdr, m_transport_hdr, m_hud_pipeline, m_fill_pipeline}) {
 			if (p) m_g.device.destroyPipeline(p);
 		}
-		for (auto l: {m_copy_layout, m_flow_layout, m_transport_layout, m_hud_layout}) {
+		for (auto l: {m_copy_layout, m_flow_layout, m_transport_layout, m_hud_layout, m_fill_layout}) {
 			if (l) m_g.device.destroyPipelineLayout(l);
 		}
-		for (auto l: {m_copy_set_layout, m_flow_set_layout, m_transport_set_layout, m_hud_set_layout}) {
+		for (auto l: {m_copy_set_layout, m_flow_set_layout, m_transport_set_layout, m_hud_set_layout, m_fill_set_layout}) {
 			if (l) m_g.device.destroyDescriptorSetLayout(l);
 		}
 		if (m_pool) m_g.device.destroyDescriptorPool(m_pool);
@@ -1085,6 +1142,9 @@ private:
 	vk::DescriptorSetLayout m_copy_set_layout = nullptr, m_flow_set_layout = nullptr, m_transport_set_layout = nullptr;
 	vk::PipelineLayout      m_copy_layout = nullptr, m_flow_layout = nullptr, m_transport_layout = nullptr;
 	vk::Pipeline            m_copy_pipeline = nullptr, m_flow_pipeline = nullptr, m_transport_sdr = nullptr, m_transport_hdr = nullptr;
+	vk::DescriptorSetLayout m_fill_set_layout = nullptr;
+	vk::PipelineLayout      m_fill_layout     = nullptr;
+	vk::Pipeline            m_fill_pipeline   = nullptr;
 	vk::DescriptorSetLayout m_hud_set_layout = nullptr;
 	vk::PipelineLayout      m_hud_layout     = nullptr;
 	vk::Pipeline            m_hud_pipeline   = nullptr;
@@ -1114,14 +1174,6 @@ private:
 	std::deque<std::pair<int, uint64_t>> m_held;
 	// The dynamic cadence: the pair's guide set (kept until the next input) and its flow pass's constants, re-run for
 	// another t (m_retimed counts those).
-	struct FlowPc {
-		uint32_t mv_offset, mv_pitch, depth_offset, depth_pitch;
-		int32_t  size[2];
-		float    mv_scale[2];
-		float    t;
-		uint32_t inverted;
-		uint32_t zero_static;
-	};
 	bool     m_dyn = false, m_flow_pc_ok = false;
 	int      m_pair_set = -1;
 	FlowPc   m_flow_pc {};
