@@ -750,6 +750,9 @@ IP::FrameGen IpFrameGen(NativeUpscaler::FrameGenMode m) {
 #ifdef KYTY_MAKO_DYNAMIC
 	if (m == FrameGenMode::MakoDynamic) return IP::FrameGen::MakoDynamic;
 #endif
+#ifdef KYTY_LSFG
+	if (m == FrameGenMode::Lsfg) return IP::FrameGen::Lsfg;
+#endif
 	return m == FrameGenMode::Off ? IP::FrameGen::Off : m == FrameGenMode::Mako ? IP::FrameGen::Mako : m == FrameGenMode::Fsr3Dynamic ? IP::FrameGen::Fsr3Dynamic : IP::FrameGen::Fsr3;
 }
 NativeUpscaler::FrameGenMode ModeOf(IP::FrameGen f) {
@@ -758,6 +761,11 @@ NativeUpscaler::FrameGenMode ModeOf(IP::FrameGen f) {
 	if (f == IP::FrameGen::MakoDynamic) return FrameGenMode::MakoDynamic;
 #else
 	if (f == IP::FrameGen::MakoDynamic) return FrameGenMode::Mako; // (not reached: greyed, missing:mako_dynamic)
+#endif
+#ifdef KYTY_LSFG
+	if (f == IP::FrameGen::Lsfg) return FrameGenMode::Lsfg;
+#else
+	if (f == IP::FrameGen::Lsfg) return FrameGenMode::Off; // (not reached: greyed, missing:lsfg)
 #endif
 	return f == IP::FrameGen::Off ? FrameGenMode::Off : f == IP::FrameGen::Mako ? FrameGenMode::Mako : f == IP::FrameGen::Fsr3Dynamic ? FrameGenMode::Fsr3Dynamic : FrameGenMode::Fsr3;
 }
@@ -831,6 +839,11 @@ V2Image V2ImageNow() {
 	c.mako_live           = MakoFrameGen::LocalSelected() && c.profile; // (SetFrameGen's rule: G67)
 #ifdef KYTY_MAKO_DYNAMIC
 	c.mako_dynamic        = true; // (this build runs MAKO FG at the dynamic cadence: nativeUpscaler.h)
+#endif
+#ifdef KYTY_LSFG
+	c.lsfg_missing        = MakoFrameGen::LsfgMissing(); // (empty: libkyty-lsfg.so and Lossless.dll are on this PC)
+#else
+	c.lsfg_missing        = "missing:lsfg_build";
 #endif
 	c.fg_dynamic_only     = FgDynamicOnly();
 	c.hlx_full            = UpscalerAvailable(UpscalerKind::HlxFull);
@@ -1346,6 +1359,9 @@ void SaveMenuChoiceNow() {
 #ifdef KYTY_MAKO_DYNAMIC
 	                  : fg == FrameGenMode::MakoDynamic ? "mako_dynamic"
 #endif
+#ifdef KYTY_LSFG
+	                  : fg == FrameGenMode::Lsfg        ? "lsfg"
+#endif
 	                                                    : "fsr3";
 	// The render (KYTY_UPSCALE_PRESET, KYTY_RENDER_RESOLUTION) and output (KYTY_UPSCALE_OUTPUT) lines come from the
 	// rows' choice. Other
@@ -1577,10 +1593,19 @@ void StepUpscaling(UpscalingItem item, int step) {
 		// Off -> 2x -> dynamic 60 -> Off (dynamic: offered since the user's decision of 2026-12-18, gaps.md G37)
 		const Staged       st   = StagedNow();
 		const FrameGenMode from = MenuV2() && st.fg ? st.framegen : FrameGen();
-		// (KYTY_FRAMEGEN=mako at start: Off <-> MAKO FG instead.)
-		const int n = static_cast<int>(FrameGenMode::Fsr3Dynamic) + 1;
+		// (KYTY_FRAMEGEN=mako at start: Off <-> MAKO FG instead.) LSFG (2x) follows dynamic 60 where it can run here
+		// (libkyty-lsfg.so and Lossless.dll found).
+		FrameGenMode cycle[] = {FrameGenMode::Off, FrameGenMode::Fsr3, FrameGenMode::Fsr3Dynamic, FrameGenMode::Lsfg};
+		int          n       = 3;
+#ifdef KYTY_LSFG
+		if (MakoFrameGen::LsfgMissing()[0] == '\0') n = 4;
+#endif
+		int at = 0;
+		for (int i = 0; i < n; i++) {
+			if (cycle[i] == from) at = i;
+		}
 		const auto to = MakoFrameGen::Selected() ? (from == FrameGenMode::Off ? (MakoFrameGen::DynamicSelected() ? FrameGenMode::MakoDynamic : FrameGenMode::Mako) : FrameGenMode::Off)
-		                                         : static_cast<FrameGenMode>((static_cast<int>(from) + (step < 0 ? n - 1 : 1)) % n);
+		                                         : cycle[(at + (step < 0 ? n - 1 : 1)) % n];
 		if (MenuV2()) { // staged until Apply
 			{
 				std::scoped_lock lock(g_stage_mutex);
@@ -4913,6 +4938,8 @@ void DrawGameMenu(vk::Extent2D extent) {
                 ImGui::TextWrapped("Frame generation: interpolated frames (MAKO FG by Eugenio Segala) only for the refreshes the game misses; none at 60 FPS.");
             } else if (FrameGen() == FrameGenMode::Mako) {
                 ImGui::TextWrapped("Frame generation: one interpolated frame between real frames (MAKO FG by Eugenio Segala, its own program); the game runs at half the refresh rate.");
+            } else if (FrameGen() == FrameGenMode::Lsfg) {
+                ImGui::TextWrapped("Frame generation: one interpolated frame between real frames (LSFG, Lossless Scaling's model from your own Lossless.dll); the game runs at half the refresh rate.");
             }
             if (level > 15) {
                 ImGui::TextWrapped("Below 1920 x 1080 (the game's lowest built-in level) is experimental.");

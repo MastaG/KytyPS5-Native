@@ -1316,11 +1316,44 @@ void StartControlSocket() {
 					              "ok the next whole frame runs %u more times with the title stopped, %u times at the title's pace and %u "
 					              "times as its buffers came (see the log)\n",
 					              count, paced, ready);
+				} else if (char fgname[32]; std::sscanf(line.c_str(), "framegen %31s", fgname) == 1) {
+					// Live, like the menu's Frame generation row, without saving the menu file. For lsfg, then key=value
+					// settings: perf=0|1 flow=0.25-1 fp16=0|1 hudless=0|1 (the HUD-less feed); unnamed ones go back to
+					// their defaults.
+					using NativeUpscaler::FrameGenMode;
+					const std::string n = fgname;
+					const int         m = n == "off"            ? static_cast<int>(FrameGenMode::Off)
+					                      : n == "fsr3"         ? static_cast<int>(FrameGenMode::Fsr3)
+					                      : n == "fsr3_dynamic" ? static_cast<int>(FrameGenMode::Fsr3Dynamic)
+					                      : n == "mako"         ? static_cast<int>(FrameGenMode::Mako)
+					                      : n == "mako_dynamic" ? static_cast<int>(FrameGenMode::MakoDynamic)
+					                      : n == "lsfg"         ? static_cast<int>(FrameGenMode::Lsfg)
+					                                            : -1;
+					if (m == static_cast<int>(FrameGenMode::Lsfg)) {
+						std::string perf, flow, fp16, hudless;
+						for (size_t at = line.find(' ', 9); at != std::string::npos; at = line.find(' ', at + 1)) {
+							const std::string tok = line.substr(at + 1, line.find(' ', at + 1) - at - 1);
+							const size_t      eq  = tok.find('=');
+							if (eq == std::string::npos) continue;
+							const std::string k = tok.substr(0, eq), v = tok.substr(eq + 1);
+							if (k == "perf") perf = v;
+							else if (k == "flow") flow = v;
+							else if (k == "fp16") fp16 = v;
+							else if (k == "hudless") hudless = v;
+						}
+						NativeUpscaler::SetFgOption("KYTY_FRAMEGEN_LSFG_PERF", perf);
+						NativeUpscaler::SetFgOption("KYTY_FRAMEGEN_LSFG_FLOW", flow);
+						NativeUpscaler::SetFgOption("KYTY_FRAMEGEN_FP16", fp16);
+						NativeUpscaler::SetFgOption("KYTY_FRAMEGEN_LSFG_HUDLESS", hudless);
+					}
+					if (m >= 0) NativeUpscaler::SetFrameGen(static_cast<FrameGenMode>(m));
+					std::snprintf(reply, sizeof(reply), m >= 0 ? "ok frame generation %s\n" : "unknown mode %s (off fsr3 fsr3_dynamic mako mako_dynamic lsfg)\n",
+					              m >= 0 ? NativeUpscaler::FrameGenName(static_cast<FrameGenMode>(m)) : fgname);
 				} else if (line == "cpshadow") {
 					DemandedCpShadowCheck().store(true);
 					std::snprintf(reply, sizeof(reply), "ok comparing the CP shadow with the CPU copy when the gfx ring is next idle (cpshadow_N.txt)\n");
 				} else {
-					std::snprintf(reply, sizeof(reply), "unknown command; try: dump [N], crumbs N, cpshadow, freeze [N] [nolabels] [paced[=M]] [ready[=M]], pad play FILE [ELAPSED], ping\n");
+					std::snprintf(reply, sizeof(reply), "unknown command; try: dump [N], crumbs N, cpshadow, freeze [N] [nolabels] [paced[=M]] [ready[=M]], pad play FILE [ELAPSED], ping, framegen MODE\n");
 				}
 				::send(c, reply, std::strlen(reply), MSG_NOSIGNAL);
 				line.clear();

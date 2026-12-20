@@ -187,12 +187,20 @@ uint64_t RefDoneAddr(uint64_t id, bool compute);
 // the vblanks the title misses (60 real frames: none; 45: 15; 30: one per real frame; 20: two).
 // Mako: MAKO FG by Eugenio Segala in its own program (presentation/window/makoFrameGen.h), 2x as Fsr3, for any title
 // (no profile or guides needed); only with KYTY_FRAMEGEN=mako at start, and the menu then offers Off and it alone.
-enum class FrameGenMode : int { Off = 0, Fsr3 = 1, Fsr3Dynamic = 2, Mako = 3, MakoDynamic = 4, Count };
+// Lsfg: Lossless Scaling's LSFG model (the user's own Lossless.dll, as lsfg-vk runs it) through libkyty-lsfg.so, 2x as
+// Mako and on MAKO FG's presenter path (makoFrameGen.h: the same shared images, timeline and pacing), from the colour
+// alone; the guides only carry the title's HUD-less frame (FgExternalHudless).
+enum class FrameGenMode : int { Off = 0, Fsr3 = 1, Fsr3Dynamic = 2, Mako = 3, MakoDynamic = 4, Lsfg = 5, Count };
 // MAKO FG, fixed 2x (mako) or the dynamic cadence (mako_dynamic: the presenter's DynamicTick drives it, gaps.md G52).
 // (Defined with MakoDynamic: the menu offers mako_dynamic only in a build that runs it, gameMenu.cpp.)
 #define KYTY_MAKO_DYNAMIC 1
 constexpr bool IsMako(FrameGenMode m) {
 	return m == FrameGenMode::Mako || m == FrameGenMode::MakoDynamic;
+}
+// (Defined with Lsfg: the menu offers LSFG only in a build that runs it.)
+#define KYTY_LSFG 1
+constexpr bool IsLsfg(FrameGenMode m) {
+	return m == FrameGenMode::Lsfg;
 }
 // The title may run two frames ahead of the flip that shows one (with HLX's gate, further), and dynamic mode holds a
 // set from its flip until the generator has read it: 4 recycled a set still waiting for its flip every other frame.
@@ -207,6 +215,14 @@ bool         FgHasHudless();
 // depth flags (Demon's Souls: inverted, infinite).
 uint32_t     FgDepthFlags();
 void         SetFrameGen(FrameGenMode m);
+// LSFG's settings (KYTY_FRAMEGEN_LSFG_PERF, KYTY_FRAMEGEN_LSFG_FLOW, ...): set live by the debug control socket (an
+// empty value: the default), else from the environment. A change bumps the revision; LSFG's context is re-opened.
+void         SetFgOption(const std::string& name, const std::string& value);
+std::string  FgOption(const char* name);
+uint32_t     FgOptionsRevision();
+// LSFG: interpolate the HUD-less frames and put the UI back from the real frame (titles whose profile names their UI
+// composite). KYTY_FRAMEGEN_LSFG_HUDLESS (live: ctl "framegen lsfg hudless=0|1"): 0 off, else on (the default).
+bool         FgExternalHudless();
 const char*  FrameGenName(FrameGenMode m);
 // Why frame generation is off (not enough free memory to start, or it stopped itself), else empty.
 std::string  FrameGenStatus();

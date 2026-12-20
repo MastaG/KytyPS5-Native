@@ -185,6 +185,7 @@ FrameGen FrameGenOf(const std::string& value) {
 	if (value == "fsr3" || value == "auto") return FrameGen::Fsr3;
 	if (value == "mako") return FrameGen::Mako;
 	if (value == "mako_dynamic") return FrameGen::MakoDynamic;
+	if (value == "lsfg") return FrameGen::Lsfg;
 	return FrameGen::Off;
 }
 int SharpenOf(const std::string& value) {
@@ -313,6 +314,7 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		}
 		a.framegen = fg == FrameGen::Fsr3 || fg == FrameGen::Fsr3Dynamic                                 ? C::kFrameGenFsr3MiB
 		             : fg == FrameGen::Mako || fg == FrameGen::MakoDynamic ? C::kFrameGenMakoMiB // (dynamic: the same history and guides)
+		             : fg == FrameGen::Lsfg                                ? C::kFrameGenLsfgMiB
 		                                                                   : 0;
 		a.source   = src == Source::Pssr && caps.pssr_path && u != Upscaler::Game ? C::kPssrMiB : 0;
 		return a;
@@ -398,6 +400,7 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		// pssrUnlockInstall.h: frame generation off, FSR 3 (fixed, dynamic or automatic), or MAKO FG with Kyty's
 		// runtime; no output size.
 		if ((s.framegen == FrameGen::Mako || s.framegen == FrameGen::MakoDynamic) && !s.mako_kyty) Off(o, Code("needs", RowKey::FrameGen, "off"));
+		if (s.framegen == FrameGen::Lsfg) Off(o, Code("needs", RowKey::FrameGen, "off"));
 		if (s.output != 0) Off(o, Code("needs", RowKey::Output, "game"));
 		if (!caps.pssr_path) Off(o, "no_hook");
 		memory(o, adds(s.upscaler, s.output, s.framegen, Source::Pssr));
@@ -419,11 +422,12 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		r.selected = std::clamp(s.despeckle, 0, 2);
 	}
 
-	// -- Frame generation: FSR 3 needs the profile's guides; MAKO FG needs its package, any title (makoFrameGen.h) --
+	// -- Frame generation: FSR 3 needs the profile's guides; MAKO FG needs its package, any title (makoFrameGen.h); LSFG
+	//    needs libkyty-lsfg.so and the user's Lossless.dll, any title, during play --
 	{
 		auto&      r    = p.Row(RowKey::FrameGen);
 		const bool fsr3 = caps.profile && caps.fg_guides;
-		r.visible       = fsr3 || caps.mako_package || s.framegen != FrameGen::Off;
+		r.visible       = fsr3 || caps.mako_package || caps.lsfg_missing.empty() || s.framegen != FrameGen::Off;
 		r.when          = When::Apply;
 		r.selected      = static_cast<int>(s.framegen);
 		auto& off       = Opt(r, RowKey::FrameGen, "off");
@@ -431,6 +435,7 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		auto& dyn       = Opt(r, RowKey::FrameGen, "fsr3_dynamic");
 		auto& mk        = Opt(r, RowKey::FrameGen, "mako");
 		auto& md        = Opt(r, RowKey::FrameGen, "mako_dynamic");
+		auto& lf        = Opt(r, RowKey::FrameGen, "lsfg");
 		off.when        = When::Apply;
 		// FSR 3 and MAKO FG switch during play both ways (gaps.md G67): the presenter frees one before it builds the other
 		// (swapchain.cpp TryFrameGen). MAKO FG's own program (KYTY_MAKO_FG_HOST) shares a semaphore the device asks for at
@@ -439,6 +444,7 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		dyn.when = f3.when;
 		mk.when  = caps.mako_at_start || caps.mako_live ? When::Apply : When::NextStart;
 		md.when  = mk.when;
+		lf.when  = When::Apply; // (its own device and library: nothing asked for at start but the timeline semaphore, always)
 		if (!fsr3) Off(f3, "no_hook");
 		if (!fsr3) Off(dyn, "no_hook");
 		// A profile that takes the dynamic mode only runs 2x as dynamic (nativeUpscaler.cpp SetFrameGen; G37, G47 C9)
@@ -451,11 +457,14 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		if (!caps.mako_package) Off(md, "missing:mako_package");
 		if (!fsr3) Off(md, "no_hook");
 		if (!s.mako_kyty) Off(md, Code("needs", RowKey::MakoRuntime, "kyty"));
+		if (!caps.lsfg_missing.empty()) Off(lf, caps.lsfg_missing);
+		if (pssr && caps.pssr_path && kyty) Off(lf, Code("not_with", RowKey::Source, "pssr")); // (pssrUnlockInstall.h)
 		memory(f3, adds(s.upscaler, s.output, FrameGen::Fsr3, s.source));
 		memory(dyn, adds(s.upscaler, s.output, FrameGen::Fsr3Dynamic, s.source));
 		if (fsr3 && caps.profile_untested && f3.ok) f3.note = "untested"; // (the profile's guides, as the upscalers)
 		memory(mk, adds(s.upscaler, s.output, FrameGen::Mako, s.source));
 		memory(md, adds(s.upscaler, s.output, FrameGen::MakoDynamic, s.source));
+		memory(lf, adds(s.upscaler, s.output, FrameGen::Lsfg, s.source));
 	}
 
 	// -- Output: 1800 / 1440 with a Kyty upscaler where the title takes them; 1080 with the game's own where checked

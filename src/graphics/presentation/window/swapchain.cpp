@@ -587,6 +587,7 @@ struct Presenter::Impl {
 	// here for the next VideoOut tick (PresentPendingReal), one vblank later.
 	bool TryFrameGen(Frame& real);
 	bool TryMakoFrameGen(Frame& real);
+	const char* FgTag() const;
 	void EnsureView(Frame& frame);
 	bool PresentPendingReal();
 	// Dynamic frame generation (FrameGen::Dynamic): real frames are queued as they arrive, on vblank ticks; each tick
@@ -2888,6 +2889,7 @@ bool Presenter::Impl::EnqueueDynamic(Frame& real) {
 	}
 	if (mk) {
 		fg.reset();
+		if (mako != nullptr && mako->IsLsfg()) mako.reset(); // (LSFG runs 2x only)
 		if (mako == nullptr) {
 			mako = std::make_unique<MakoFrameGen::Generator>(window.graphic_ctx, present_scheduler);
 			if (!mako->CanDynamic()) {
@@ -3118,6 +3120,13 @@ static double SteadySec();
 static bool MakoPaceLead() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_MAKO_FG_PACE_LEAD");
+		// The LSFG backend's generated frame is ready before the next flip (a synchronous pass on its own timeline), so
+		// asking the real frame early only moves the wait into it: PPSA38500 at the 30 cap measured p95 35.1 ms and
+		// 1% low 27.0 fps with this off, against p95 54-58 ms and 16-17 fps with it on. Default off for LSFG; the
+		// variable still overrides either way.
+		if ((v == nullptr || *v == '\0') && FrameGen::Lsfg()) {
+			return false;
+		}
 		const bool  b = v == nullptr || *v == '\0' || v[0] == '1';
 		if (b && MakoFrameGen::Selected()) {
 			std::fprintf(stderr, "[MAKO FG] pacing: real frame asked for early by its measured lateness (KYTY_MAKO_FG_PACE_LEAD; 0 turns it off)\n");
@@ -3130,6 +3139,11 @@ static bool MakoPaceLead() {
 static bool MakoDrawAhead() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_MAKO_FG_DRAW_AHEAD");
+		// Same for the real frame drawn ahead: with LSFG the pass has nothing to hide behind (the generated frame is
+		// already done), and holding the real image a frame early costs a slot when it misses. Off by default for LSFG.
+		if ((v == nullptr || *v == '\0') && FrameGen::Lsfg()) {
+			return false;
+		}
 		const bool  b = v == nullptr || *v == '\0' || v[0] == '1';
 		if (b && MakoFrameGen::Selected()) {
 			std::fprintf(stderr, "[MAKO FG] pacing: real frame's swapchain image drawn ahead (KYTY_MAKO_FG_DRAW_AHEAD; 0 turns it off)\n");
@@ -3231,8 +3245,8 @@ bool Presenter::Impl::PresentPendingReal() {
 		(on_time ? paced : early)++;
 		if ((paced + early) % 1200 == 0) {
 			std::fprintf(stderr,
-			             "[MAKO FG] pacing: %llu real frames at their time, %llu early (the next flip came first); interval %.1f ms, "
-			             "generated frame done %.1f ms after its flip (smoothed); lead %.2f ms\n",
+			             "%s pacing: %llu real frames at their time, %llu early (the next flip came first); interval %.1f ms, "
+			             "generated frame done %.1f ms after its flip (smoothed); lead %.2f ms\n", FgTag(),
 			             static_cast<unsigned long long>(paced), static_cast<unsigned long long>(early), mako_interval * 1000.0,
 			             mako_latency * 1000.0, lead * 1000.0);
 		}
@@ -3253,17 +3267,24 @@ bool Presenter::Impl::PresentPendingReal() {
 }
 
 // Called with present_mutex held and `real` this flip's main-bus frame (owned: busy).
+// The frame generation's tag on this path's log lines: MAKO FG's, or LSFG's (the same 2x path).
+const char* Presenter::Impl::FgTag() const {
+	return mako != nullptr && mako->IsLsfg() ? "[LSFG]" : "[MAKO FG]";
+}
+
 bool Presenter::Impl::TryFrameGen(Frame& real) {
-	if (!FrameGen::Active() || FrameGen::Mako()) {
+	// MAKO FG and LSFG take TryMakoFrameGen's path (makoFrameGen.h): one Generator, made for the one chosen.
+	const bool external = FrameGen::Mako() || FrameGen::Lsfg();
+	if (!FrameGen::Active() || external) {
 		fg.reset(); // off or paused: its FidelityFX contexts and images go (about 200 MB; RAM is scarce here)
 	}
-	if (!FrameGen::Active() || !FrameGen::Mako()) {
+	if (!FrameGen::Active() || !external || (mako != nullptr && mako->IsLsfg() != FrameGen::Lsfg())) {
 		mako.reset(); // (its program ends and the shared images go: about 3 frames' worth)
 	}
 	if (!FrameGen::Active()) {
 		return false;
 	}
-	if (FrameGen::Mako()) {
+	if (external) {
 		return TryMakoFrameGen(real);
 	}
 	if (fg == nullptr) {
@@ -3367,13 +3388,18 @@ bool Presenter::Impl::TryMakoFrameGen(Frame& real) {
 		MakoPaceLog('F', now);
 	}
 	if (mako == nullptr) {
-		mako = std::make_unique<MakoFrameGen::Generator>(window.graphic_ctx, present_scheduler);
+		mako = std::make_unique<MakoFrameGen::Generator>(window.graphic_ctx, present_scheduler,
+		                                                 FrameGen::Lsfg() ? MakoFrameGen::Backend::Lsfg : MakoFrameGen::Backend::Mako);
 	}
 	if (mako->Failed()) {
-		static bool told = false; // (inventory C6/C7: MAKO off for the session; its reason is in the log above)
-		if (!told) {
-			told = true;
-			ImagePipeline::ReportFallback("framegen", "MAKO FG (2x)", "Off", "MAKO FG did not start (its program or model: see the log)");
+		static bool told = false, told_lsfg = false; // (inventory C6/C7: off for the session; its reason is in the log above)
+		if (mako->IsLsfg() ? !told_lsfg : !told) {
+			(mako->IsLsfg() ? told_lsfg : told) = true;
+			if (mako->IsLsfg()) {
+				ImagePipeline::ReportFallback("framegen", "LSFG (2x)", "Off", "LSFG did not start or stopped (libkyty-lsfg.so or Lossless.dll: see the log)");
+			} else {
+				ImagePipeline::ReportFallback("framegen", "MAKO FG (2x)", "Off", "MAKO FG did not start (its program or model: see the log)");
+			}
 		}
 		return false;
 	}
