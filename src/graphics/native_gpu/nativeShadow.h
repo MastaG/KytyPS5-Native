@@ -187,6 +187,13 @@ void SetDccDecompressDriverOffered(bool offered);
 // KYTY_PRESENT_DCC_IMPORT: the presenter showed the buffer whose plain copy is `plain` through its DCC import with
 // metadata `dcc` (ok), or could not (!ok, the copy pass comes back). True when that changed the buffer's state.
 bool ShadowDisplayImported(uint64_t plain, uint64_t dcc, bool ok);
+// The presenter cannot show the video-out buffer at `addr` (the buffer or its plain copy) through its DCC import, for
+// as long as it stays registered: its carve was refused at registration (amdgpu.bc250_dynamic_uma turns VRAM requests
+// into GTT ones, see ImportCarveGtt), the driver does not offer its layout's modifier, its pixels or metadata are not
+// one dma-buf piece, or the import failed. A DCC layout the texture unit does not read is then drawn without DCC
+// (fix_display_dcc) and its copy reads it plain; a readable one keeps its DCC, which the copy pass reads. Said once
+// per buffer, with `why`.
+void ShadowDisplayNoImport(uint64_t addr, const char* why);
 // KYTY_PRESENT_DCC_IMPORT=3 (with the conditions of DccCompareCarveWanted): as =1, and a plain buffer's RAM is given
 // back (GemBacking::DemoteGuestRange, data dropped) once every flip of it has gone through the import for
 // kReleaseAfter flips; an import that fails later brings it back (zeros) before the copy pass comes back.
@@ -252,6 +259,8 @@ void ShadowSetTessellationRings(uint64_t tf_ring_base, uint32_t tf_ring_bytes, u
 void ShadowFlipStats(double present_seconds);
 // KYTY_NATIVE_GPU_FLIP_TRACE: the title has just submitted a DCB (agc), before the pipeline takes it.
 void ShadowNoteDcbSubmit();
+// The title set a REWIND valid (AgcRewindPatchSetRewindState): the worker waiting for it looks at once.
+void ShadowRewindSet(const uint32_t* cmd);
 // Lock-free hint from presentation (FlipQueue::Prepare / Presenter::Present) that a short Vulkan
 // present CS is about to be queued on gfx_0.0.0: lets an open native stream end cleanly at the
 // next chunk boundary instead of trapping the present copy behind the rest of the frame.

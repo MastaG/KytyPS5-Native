@@ -10,6 +10,7 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/presentation/videoOut.h"
 #include "libs/agc.h"
+#include "libs/agcWords.h"
 
 #include <algorithm>
 #include <array>
@@ -60,12 +61,16 @@ bool CpStrictRegs() {
 }
 
 bool CpSkipResetTableRegister(const char* space, const void* table, uint32_t offset, uint32_t value) {
-	if (CpStrictRegs() || !Gen5::AgcIsResetTable(table)) {
+	// KYTY_AGC_WORDS=1: libs/agcWords.cpp's default tables, known by the register (superkeka's 77c6e3d54).
+	const bool skip = AgcWords::On() ? AgcWords::Gen5::AgcIsDefaultTableRegister(space[0] == 'c' ? 0 : space[0] == 's' ? 1 : 2, offset)
+	                                 : Gen5::AgcIsResetTable(table);
+	if (CpStrictRegs() || !skip) {
 		return false;
 	}
 	static std::bitset<0x8000> logged;
 	static std::atomic_flag    lock = ATOMIC_FLAG_INIT;
-	const uint32_t             key  = (space[0] == 'u' ? 0x4000u : 0u) | (offset & 0x3fffu);
+	const uint32_t             key  = AgcWords::On() ? (space[0] == 'u' ? 0x4000u : space[0] == 'c' ? 0x2000u : 0u) | (offset & 0x1fffu)
+	                                                 : (space[0] == 'u' ? 0x4000u : 0u) | (offset & 0x3fffu);
 	while (lock.test_and_set(std::memory_order_acquire)) {
 	}
 	const bool first = !logged.test(key);
@@ -1255,7 +1260,7 @@ KYTY_CP_OP_PARSER(CpOpIndirectCxRegs) {
 				}
 				continue;
 			}
-			if (defaults) {
+			if (defaults || (AgcWords::On() && CpSkipResetTableRegister("cx", indirect_buffer, cmd_offset, value))) {
 				continue;
 			}
 			EXIT("unknown cx reg at %05" PRIx32 ": 0x%" PRIx32 "\n", num_dw - dw, cmd_offset);

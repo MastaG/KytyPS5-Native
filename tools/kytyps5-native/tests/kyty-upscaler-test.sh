@@ -111,6 +111,27 @@ check "player's preset patch" 'patch_is balanced'
 check "title-defaults output" '[ "$(envv KYTY_UPSCALE_OUTPUT)" = 1440 ]'
 rm -rf "$T"
 
+echo "== the menu file's choice wins over the env file's line"
+setup game 0
+printf 'KYTY_UPSCALER=game\nKYTY_FLIP_RATE=1\n' >> "$C/env/$ID"
+printf 'KYTY_UPSCALER=fsr3\n' > "$C/menu/$ID"
+run
+check "upscaler fsr3 (menu)" '[ "$(envv KYTY_UPSCALER)" = fsr3 ]'
+check "flip rate 1 (env file, no menu line)" '[ "$(envv KYTY_FLIP_RATE)" = 1 ]'
+check "no row greyed" '[ -z "$(envv KYTY_ENV_FILE_KEYS)" ]'
+check "said in the log" 'grep -q "KYTY_UPSCALER=fsr3 from the menu file" "$T/share/KytyPS5-Native/logs/$ID.log"'
+rm -rf "$T"
+
+echo "== KYTYPS5_PIN keeps the env file's value, the row is greyed"
+setup game 0
+printf 'KYTY_UPSCALER=game\nKYTYPS5_PIN=KYTY_UPSCALER\n' >> "$C/env/$ID"
+printf 'KYTY_UPSCALER=fsr3\nKYTY_FLIP_RATE=0\n' > "$C/menu/$ID"
+run
+check "upscaler game (pinned)" '[ "$(envv KYTY_UPSCALER)" = game ]'
+check "flip rate 0 (menu, not pinned)" '[ "$(envv KYTY_FLIP_RATE)" = 0 ]'
+check "greyed row named" '[ "$(envv KYTY_ENV_FILE_KEYS)" = KYTY_UPSCALER ]'
+rm -rf "$T"
+
 echo "== HDR, profile without an HDR composite: title-defaults fsr3 keeps the game's own TAA"
 setup fsr3 1
 run

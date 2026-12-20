@@ -536,7 +536,7 @@ def load(path):
         with open(path, encoding='utf-8') as f: return json.load(f)
     except (OSError, ValueError): return None
 # The in-game menu's last choice of upscaler, FSR 3.1.4 sharpening, frame generation and flip rate cap (Kyty writes $CONFIG/menu/<title id> when they are
-# switched there): it wins over title-defaults; the env file wins over it. KYTY_UPSCALE_PRESET (render resolution) and
+# switched there): it wins over title-defaults and over the env file's line for the same name (below). KYTY_UPSCALE_PRESET (render resolution) and
 # KYTY_UPSCALE_OUTPUT (output resolution) lines there are the player's choices, from the menu's rows for the next start
 # or the Decky plugin; no line = the game's own size (as on a PS5). KYTY_HLX_BACKEND (d3d12 or vulkan): the menu's HLX
 # DLSS backend row (no line: D3D12, the default). KYTY_RENDER_RESOLUTION (game, scale:<N>, fixed:<H>): the menu's and
@@ -552,14 +552,19 @@ user_output = E.get('KYTY_UPSCALE_OUTPUT', '')  # the env file's output resoluti
 menu = os.path.join(config, 'menu', title)
 export('KYTY_MENU_SETTINGS', menu, force=True)
 menu_set = set()  # the keys taken from the menu file
-# The image pipeline rows' keys (beta/image-options.json menu_key; a Decky test compares them) that the env file (or the
-# launcher) sets before the menu file is read: those win over the menu file at every start, so the Home menu greys their
-# rows with "Set by the env file" (gaps.md G21). Names only.
+# The menu and the env file (2026-12-20): for a name the menu file may hold, its line wins over the env file's, which is
+# then only the value a game starts with until the player picks one in the menu or the plugin. KYTYPS5_PIN=<names,
+# comma-separated, or all> (the env file, for a test series or a setting the menu must not change) keeps the env file's
+# value of those names: the menu file's line is not taken and the Home menu greys the row with "Set by the env file"
+# (gaps.md G21). KYTY_ENV_FILE_KEYS: the pinned image pipeline rows' keys (beta/image-options.json menu_key; a Decky
+# test compares them) that are set. Names only.
+PINNED = {x.strip() for x in E.get('KYTYPS5_PIN', '').split(',') if x.strip()}
+def pinned(k): return 'all' in PINNED or k in PINNED
 IMAGE_ROW_KEYS = ('KYTY_RENDER_RESOLUTION', 'KYTY_UPSCALER', 'KYTY_IMAGE_SOURCE', 'KYTY_SHARPEN', 'KYTY_HLX_DESPECKLE',
                   'KYTY_FRAMEGEN', 'KYTY_UPSCALE_OUTPUT', 'KYTY_FLIP_RATE', 'KYTY_HLX_BACKEND', 'KYTY_UPSCALER_FIT',
                   'KYTY_MAKO_FG_RUNTIME', 'KYTY_MAKO_FG_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK', 'KYTY_MAKO_FG_PACE_LEAD',
                   'KYTYPS5_TRINITY')
-export('KYTY_ENV_FILE_KEYS', ','.join(k for k in IMAGE_ROW_KEYS if E.get(k)), force=True)
+export('KYTY_ENV_FILE_KEYS', ','.join(k for k in IMAGE_ROW_KEYS if E.get(k) and pinned(k)), force=True)
 try:
     with open(menu, encoding='utf-8') as f:
         for line in f:
@@ -569,8 +574,10 @@ try:
                      'KYTY_UPSCALER_FIT', 'KYTY_HLX_DESPECKLE', 'KYTY_PAD_GLYPHS', 'KYTY_SHARPEN', 'KYTY_IMAGE_SOURCE',
                      'KYTY_MAKO_FG_RUNTIME', 'KYTY_MAKO_FG_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK', 'KYTY_MAKO_FG_PACE_LEAD')
                     or k.startswith('KYTY_POSTFX_')) \
-                    and v and not E.get(k):
-                export(k, v)
+                    and v and not (E.get(k) and pinned(k)):
+                if E.get(k) and E[k] != v:
+                    print("kytyps5-run: %s=%s from the menu file; the env file's %s is not pinned (KYTYPS5_PIN)" % (k, v, E[k]), file=sys.stderr)
+                export(k, v, force=True)
                 menu_set.add(k)
                 if k == 'KYTY_UPSCALER': user_upscaler = v
                 if k == 'KYTY_UPSCALE_PRESET': user_preset = v

@@ -12,7 +12,7 @@
 
 namespace SF = Libs::Graphics::NativeGpu::SafeForms;
 
-// nativePm4.cpp is linked only for Pm4Forwarder::UconfigAllowed (the list the module mirrors; ours is Pm4Translator).
+// nativePm4.cpp is linked only for Pm4Forwarder::UconfigAllowed (the list the module mirrors).
 
 namespace {
 
@@ -144,7 +144,7 @@ void TestInfo() {
 }
 
 void TestUconfigList() {
-	using Pm4Forwarder = Libs::Graphics::NativeGpu::Pm4Translator; // ours: the translator holds the list
+	using Pm4Forwarder = Libs::Graphics::NativeGpu::Pm4Translator; // sk-native-poc: our translator holds the list
 	for (uint32_t reg = 0; reg < 0x4000u; reg++) {
 		if (SF::DefaultUconfigAllowed(reg) != Pm4Forwarder::UconfigAllowed(reg)) {
 			std::fprintf(stderr, "UCONFIG 0x%x: module %d, forwarder %d\n", reg, SF::DefaultUconfigAllowed(reg), Pm4Forwarder::UconfigAllowed(reg));
@@ -265,7 +265,7 @@ void TestWaits() {
 	}
 	{
 		Scan s;
-		s.opt.gpu_elsewhere = [](uint64_t a) { return a == kLabel; };
+		s.opt.gpu_elsewhere = [](uint64_t a, bool, uint32_t, uint64_t, uint64_t) { return a == kLabel; };
 		s.Run(Wait(kLabel, 3, 1));
 		Check(s.Only(SF::kWaitGpuOther) && s.res.Dangerous(SF::Rule::Relaxed) && !s.res.Dangerous(SF::Rule::AnyGpu),
 		      "another ring's GPU writer: safe only under any GPU");
@@ -689,7 +689,7 @@ void TestTagStandIns() {
 		a.opt.plan     = true;
 		a.opt.keep_ctx = &none;
 		a.opt.keep_sh  = &all;
-		a.opt.gpu_elsewhere = [](uint64_t addr) { return addr == kLabel; };
+		a.opt.gpu_elsewhere = [](uint64_t addr, bool, uint32_t, uint64_t, uint64_t) { return addr == kLabel; };
 		const std::vector<uint32_t> buf = Cat({{Pkt3(0x76, 2), 0x240u, 7u}, Wait(kLabel, 3, 1), WriteData(kLabel + 8, 1), Wait(kLabel + 8, 3, 1),
 		                                       {Pkt3(0x15, 4), 1, 1, 1, 0x41u}});
 		a.Run(buf);
@@ -925,7 +925,7 @@ void TestPlanCondExec() {
 		std::bitset<1024> all;
 		all.set();
 		s.opt.keep_ctx = s.opt.keep_sh = &all;
-		s.opt.gpu_elsewhere            = [](uint64_t a) { return a == kLabel; };
+		s.opt.gpu_elsewhere            = [](uint64_t a, bool, uint32_t, uint64_t, uint64_t) { return a == kLabel; };
 		const auto sh = [](uint32_t v) { return std::vector<uint32_t> {Pkt3(0x76, 2), 0x10, v}; };
 		s.Run(Cat({sh(1), CondExec(Cat({sh(2), Wait(kLabel, 3, 1), sh(3), CondExec(sh(4)), CondExec(Cat({cond, rel})), sh(5)})), sh(6)}));
 		Check(s.Kinds() == std::vector<K> {K::Segment, K::CondBegin, K::Segment, K::AfterWait, K::Segment, K::Interrupt, K::Segment, K::CondEnd, K::Segment},
@@ -961,7 +961,7 @@ void TestPlanCondExec() {
 		all.set();
 		s.opt.keep_ctx = s.opt.keep_sh = &all;
 		s.opt.acb_plan                 = true;
-		s.opt.gpu_elsewhere            = [](uint64_t a) { return a == kLabel; };
+		s.opt.gpu_elsewhere            = [](uint64_t a, bool, uint32_t, uint64_t, uint64_t) { return a == kLabel; };
 		const std::vector<uint32_t> cs = {Pkt3(0x15, 4), 1, 1, 1, 1};
 		s.mem.blocks[kIb]              = cs;
 		const auto range               = Cat({cs, Wait(kLabel, 3, 1), Ib(kIb, 5), CondExec(cs)});
@@ -1074,7 +1074,7 @@ void TestPlanWaits() {
 	}
 	{
 		PlanScan s;
-		s.opt.gpu_elsewhere = [](uint64_t a) { return a == kLabel; };
+		s.opt.gpu_elsewhere = [](uint64_t a, bool, uint32_t, uint64_t, uint64_t) { return a == kLabel; };
 		const auto top      = Cat({Draw(), Wait(kLabel, 3, 1), Draw()});
 		s.Run(top);
 		Check(s.Kinds() == std::vector<K> {K::Segment, K::AfterWait, K::Segment} && s.P().items[0].dw == 10 && s.P().items[1].dw == 0,
@@ -1427,7 +1427,7 @@ void TestPlanKeep() {
 		PlanScan s;
 		s.opt.keep_ctx      = &ctx;
 		s.opt.keep_sh       = &sh;
-		s.opt.gpu_elsewhere = [](uint64_t a) { return a == kLabel; };
+		s.opt.gpu_elsewhere = [](uint64_t a, bool, uint32_t, uint64_t, uint64_t) { return a == kLabel; };
 		s.Run(Cat({Draw(), Wait(kLabel, 3, 1), Draw()}));
 		Check(s.P().segment_waits.size() == 1 && s.P().segment_waits[0].kind == K::AfterWait && s.P().segment_waits[0].item == 0 &&
 		          s.P().segment_waits[0].va == kTop + 12u,
@@ -1795,7 +1795,97 @@ void TestGpuWrittenBytes() {
 
 } // namespace
 
+// Options::cut_ctx: a graphics buffer's SET_CONTEXT_REG covering the register is cut (the translator rewrites it), one
+// that does not stays in its segment; a compute buffer's is left alone.
+void TestCutContext() {
+	static const std::bitset<1024> none, cut = std::bitset<1024>().set(0x310u);
+	const std::vector<uint32_t>    buf = Cat({{Pkt3(0x69, 2), 0x30Fu, 1u}, {Pkt3(0x69, 3), 0x30Fu, 1u, 5u}, {Pkt3(0x69, 2), 0x311u, 1u}});
+	Scan s;
+	s.opt.plan     = true;
+	s.opt.keep_ctx = &none;
+	s.opt.keep_sh  = &none;
+	s.Run(buf);
+	Check(s.res.plan.refuse == SF::Refuse::None && s.res.plan.Count(SF::Item::Packet) == 0, "without cut_ctx every SET stays in its segment");
+	s.opt.cut_ctx = &cut;
+	s.Run(buf);
+	Check(s.res.plan.refuse == SF::Refuse::None && s.res.plan.Count(SF::Item::Packet) == 1 && s.res.plan.Count(SF::Item::Segment) == 2,
+	      "the SET covering 0x310 is cut, the ones before and after it are not");
+	// Options::cut_sh, the same for an SH register (the geometry CU mask's RSRC3_GS, 0x087).
+	static const std::bitset<1024> cut_sh  = std::bitset<1024>().set(0x087u);
+	const std::vector<uint32_t>    sh      = Cat({{Pkt3(0x76, 2), 0x086u, 1u}, {Pkt3(0x76, 2), 0x087u, 0xffffu}, {Pkt3(0x76, 2), 0x088u, 1u}});
+	Scan                           g;
+	g.opt.plan     = true;
+	g.opt.keep_ctx = &none;
+	g.opt.keep_sh  = &none;
+	g.Run(sh);
+	Check(g.res.plan.refuse == SF::Refuse::None && g.res.plan.Count(SF::Item::Packet) == 0, "without cut_sh every SH SET stays in its segment");
+	g.opt.cut_sh = &cut_sh;
+	g.Run(sh);
+	Check(g.res.plan.refuse == SF::Refuse::None && g.res.plan.Count(SF::Item::Packet) == 1 && g.res.plan.Count(SF::Item::Segment) == 2,
+	      "the SH SET of 0x087 is cut");
+}
+
+// Options::cut_inline_waits: a wait the same buffer's GPU write releases is cut out of its segment in a graphics
+// buffer; without the option it stays inside.
+void TestCutInlineWaits() {
+	static const std::bitset<1024> none;
+	const std::vector<uint32_t>    buf = Cat({WriteData(kLabel, 1), Wait(kLabel, 3, 1), {Pkt3(0x69, 2), 0x311u, 1u}});
+	Scan s;
+	s.opt.plan     = true;
+	s.opt.keep_ctx = &none;
+	s.opt.keep_sh  = &none;
+	s.Run(buf);
+	Check(s.res.plan.refuse == SF::Refuse::None && s.res.plan.Count(SF::Item::Packet) == 0 && s.res.plan.Count(SF::Item::Segment) == 1,
+	      "a wait its own buffer releases runs inside the segment");
+	s.opt.cut_inline_waits = true;
+	s.Run(buf);
+	Check(s.res.plan.refuse == SF::Refuse::None && s.res.plan.Count(SF::Item::Packet) == 1 && s.res.plan.Count(SF::Item::Segment) == 2,
+	      "with cut_inline_waits it is cut, with a segment on each side");
+}
+
+// Options::gpu_elsewhere gets the wait's condition, and GpuReleasedWords answers it from the values GPU work wrote.
+void TestGpuReleasedWords() {
+	SF::GpuReleasedWords w(8);
+	const uint64_t       a = 0x12004b53c8ull;
+	Check(!w.Releases(a, false, 3, 0, ~0ull), "a word no GPU work wrote is nobody's to release");
+	w.Note(a, false, 0);
+	Check(!w.Releases(a, false, 3, 0, ~0ull), "a GPU write of an unknown value releases nothing");
+	w.Note(a, true, 0);
+	Check(w.Releases(a, false, 3, 0, ~0ull), "a GPU write of 0 releases a wait for 0");
+	Check(!w.Releases(a, false, 3, 1, ~0ull), "and not a wait for 1");
+	Check(w.Releases(a, false, 4, 1, ~0ull), "but a wait for anything else than 1");
+	Check(w.Releases(a, true, 3, 0, 0xffffffffull), "a 64-bit wait whose mask leaves the high dword out needs the low one only");
+	Check(!w.Releases(a, true, 3, 0, ~0ull), "a 64-bit wait needs both dwords written");
+	w.Note(a + 4, true, 0);
+	Check(w.Releases(a, true, 3, 0, ~0ull), "both dwords 0: the 64-bit wait for 0 is released");
+	w.Note(a, true, 7);
+	Check(w.Releases(a, true, 3, 0, ~0ull) && w.Releases(a, false, 3, 7, ~0ull), "the two values seen last both count");
+	w.Note(a, true, 9);
+	Check(!w.Releases(a, false, 3, 0, ~0ull) && w.Releases(a, false, 3, 9, ~0ull), "the third value pushes the oldest out");
+	w.Note(a, true, 0);
+	w.Demote(a, true);
+	Check(!w.Releases(a, true, 3, 0, ~0ull) && !w.Releases(a + 4, false, 3, 0, ~0ull) && w.Demoted() == 2,
+	      "a demoted word's waits are the CPU's, both dwords of a 64-bit one");
+	for (uint64_t i = 1; i <= 8; i++) {
+		w.Note(a + 0x1000u * i, true, 0);
+	}
+	Check(w.Size() <= 8 && w.Demoted() == 2, "bounded: the values are forgotten at the bound, the demoted words kept");
+	{
+		Scan s;
+		s.opt.gpu_elsewhere = [](uint64_t, bool wide, uint32_t function, uint64_t ref, uint64_t) { return !wide && function == 3 && ref == 1; };
+		s.Run(Wait(kLabel, 3, 1));
+		Check(s.Only(SF::kWaitGpuOther), "the scan asks with the wait's condition: released");
+		Scan c;
+		c.opt.gpu_elsewhere = [](uint64_t, bool, uint32_t, uint64_t ref, uint64_t) { return ref == 2; };
+		c.Run(Wait(kLabel, 3, 1));
+		Check(c.Only(SF::kWaitCpu), "not released by a GPU write: a wait on a CPU store");
+	}
+}
+
 int main() {
+	TestGpuReleasedWords();
+	TestCutContext();
+	TestCutInlineWaits();
 	TestInfo();
 	TestUconfigList();
 	TestOpcodes();

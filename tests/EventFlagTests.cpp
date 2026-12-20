@@ -72,6 +72,89 @@ void TestEachWaiterItsOwnBit() {
 	EventFlag::KernelDeleteEventFlag(ef);
 }
 
+// One Set releases forty waiters, more than its list of wakes holds in place, round after round (superkeka,
+// KytyPS5-Native a57cce471).
+void TestOneSetReleasesMany() {
+	constexpr int            waiters = 40, rounds = 200;
+	auto                     go = Make(0), done = Make(0);
+	std::atomic<int>         left {0};
+	std::vector<std::thread> threads;
+	for (int i = 0; i < waiters; i++) {
+		threads.emplace_back([&] {
+			for (int r = 0; r < rounds; r++) {
+				Check(EventFlag::KernelWaitEventFlag(go, 1ull << (r % 2), kOr, nullptr, nullptr) == OK, "gang wait");
+				if (left.fetch_sub(1) == 1) {
+					EventFlag::KernelSetEventFlag(done, 1);
+				}
+			}
+		});
+	}
+	for (int r = 0; r < rounds; r++) {
+		left = waiters;
+		EventFlag::KernelClearEventFlag(go, 0);
+		EventFlag::KernelSetEventFlag(go, 1ull << (r % 2));
+		uint32_t micros = 5'000'000;
+		Check(EventFlag::KernelWaitEventFlag(done, 1, kOr | kClearBits, nullptr, &micros) == OK, "every waiter is released");
+	}
+	for (auto& t: threads) {
+		t.join();
+	}
+	EventFlag::KernelDeleteEventFlag(go);
+	EventFlag::KernelDeleteEventFlag(done);
+}
+
+// A Cancel, then a Delete, each releases forty waiters at once (ReleaseAll, more wakes than are held in place).
+void TestCancelAndDeleteReleaseMany() {
+	constexpr int            waiters = 40;
+	auto                     ef      = Make(0);
+	std::atomic<int>         canceled {0};
+	std::atomic<int>         started {0};
+	std::vector<std::thread> threads;
+	for (int i = 0; i < waiters; i++) {
+		threads.emplace_back([&] {
+			started++;
+			if (EventFlag::KernelWaitEventFlag(ef, 1, kOr, nullptr, nullptr) == KERNEL_ERROR_ECANCELED) {
+				canceled++;
+			}
+		});
+	}
+	while (started.load() < waiters) {
+		std::this_thread::yield();
+	}
+	Settle();
+	Settle();
+	Settle();
+	int waiting = 0;
+	Check(EventFlag::KernelCancelEventFlag(ef, 0, &waiting) == OK && waiting == waiters, "cancel counts forty waiters");
+	for (auto& t: threads) {
+		t.join();
+	}
+	threads.clear();
+	Check(canceled.load() == waiters, "cancel releases forty waiters");
+
+	std::atomic<int> deleted {0};
+	started = 0;
+	for (int i = 0; i < waiters; i++) {
+		threads.emplace_back([&] {
+			started++;
+			if (EventFlag::KernelWaitEventFlag(ef, 1, kOr, nullptr, nullptr) == KERNEL_ERROR_EACCES) {
+				deleted++;
+			}
+		});
+	}
+	while (started.load() < waiters) {
+		std::this_thread::yield();
+	}
+	Settle();
+	Settle();
+	Settle();
+	EventFlag::KernelDeleteEventFlag(ef);
+	for (auto& t: threads) {
+		t.join();
+	}
+	Check(deleted.load() == waiters, "delete releases forty waiters");
+}
+
 // Two threads wait for one bit that clears on release: one Set releases one of them, the next Set the other.
 void TestClearOnReleaseHandsOff() {
 	auto             ef = Make(0);
@@ -325,6 +408,8 @@ void TestNoBitLostOrDoubled() {
 int main(int argc, char** argv) {
 	TestOthersBitsDoNotWake();
 	TestEachWaiterItsOwnBit();
+	TestOneSetReleasesMany();
+	TestCancelAndDeleteReleaseMany();
 	TestClearOnReleaseHandsOff();
 	TestAndWaitsForAll();
 	TestTimeoutAndCancel();
@@ -333,11 +418,19 @@ int main(int argc, char** argv) {
 	TestPingPong();
 	TestForkJoin();
 	TestNoBitLostOrDoubled();
-	// Once more with the released waiters woken outside the flag's lock (the switch is read at its first use).
-	if (std::getenv("KYTY_EVENT_FLAG_WAKE_UNLOCKED") == nullptr && argc > 0) {
-		std::printf("EventFlagTests: passed, again with KYTY_EVENT_FLAG_WAKE_UNLOCKED=1\n");
+	// Once more with the released waiters woken outside the flag's lock by Set (KYTY_EVENT_FLAG_WAKE_UNLOCKED), then
+	// by every call that releases them (KYTY_WAIT_WAKE_AFTER_LOCK, the first without the second). Each switch is
+	// read at its first use, so each run is a fresh image.
+	if (argc > 0 && std::getenv("KYTY_WAIT_WAKE_AFTER_LOCK") == nullptr) {
+		if (std::getenv("KYTY_EVENT_FLAG_WAKE_UNLOCKED") == nullptr) {
+			std::printf("EventFlagTests: passed, again with KYTY_EVENT_FLAG_WAKE_UNLOCKED=1\n");
+			setenv("KYTY_EVENT_FLAG_WAKE_UNLOCKED", "1", 1);
+		} else {
+			std::printf("EventFlagTests: passed, again with KYTY_WAIT_WAKE_AFTER_LOCK=1\n");
+			unsetenv("KYTY_EVENT_FLAG_WAKE_UNLOCKED");
+			setenv("KYTY_WAIT_WAKE_AFTER_LOCK", "1", 1);
+		}
 		std::fflush(stdout);
-		setenv("KYTY_EVENT_FLAG_WAKE_UNLOCKED", "1", 1);
 		execv("/proc/self/exe", argv);
 		std::perror("execv");
 		return 1;

@@ -21,6 +21,9 @@ public:
 		uint64_t end;
 		bool     writable;
         uint64_t wait_point = 0;
+		// (superkeka's 6068915c8) Direct only: where `begin` lies in the backing (GemBacking's view offset), so a
+		// reader can find the alias bytes without GemBacking's lock (LookupDirect).
+		uint64_t backing = 0;
 	};
 	struct Answer {
 		uint64_t begin    = 0;
@@ -30,6 +33,7 @@ public:
 		bool     writable = false;
         bool ready = false; // no outstanding tracked fence; independent of permissions
         uint64_t wait_point = 0;
+		uint64_t backing    = 0; // LookupDirect: the backing offset of `begin`
 	};
 
 	void Replace(Kind kind, Range range) {
@@ -62,6 +66,24 @@ public:
 		}
 		if (const auto* r = Find(m_external, address)) {
 			return {r->begin, r->end, false, true, r->writable, Ready(r->wait_point), r->wait_point};
+		}
+		return {};
+	}
+
+	// A view of the backing holding `address` (Kind::Direct only), with the backing offset of its start: `backed` false
+	// when none is published. The answer is the index's at this moment; the caller reads the alias after the lock is
+	// dropped, as GemBacking::GuestViewRange's callers always did.
+	[[nodiscard]] Answer LookupDirect(uint64_t address) const {
+		std::lock_guard lock(m_mutex);
+		if (const auto* r = Find(m_direct, address)) {
+			Answer a;
+			a.begin   = r->begin;
+			a.end     = r->end;
+			a.backed  = true;
+			a.mapped  = true;
+			a.writable = r->writable;
+			a.backing = r->backing;
+			return a;
 		}
 		return {};
 	}
@@ -102,10 +124,10 @@ private:
 			it      = ranges.erase(it);
 			changed = true;
 			if (old.begin < begin) {
-				ranges.emplace(old.begin, Range {old.begin, begin, old.writable,old.wait_point});
+				ranges.emplace(old.begin, Range {old.begin, begin, old.writable,old.wait_point, old.backing});
 			}
 			if (old.end > end) {
-				ranges.emplace(end, Range {end, old.end, old.writable,old.wait_point});
+				ranges.emplace(end, Range {end, old.end, old.writable,old.wait_point, old.backing + (end - old.begin)});
 			}
 		}
 		return changed;

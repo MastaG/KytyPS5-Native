@@ -19,6 +19,8 @@
 //            not yet submitted: the scan cannot see that it will run).
 // The writer of a word is what the walk saw: nothing proves the CPU does not write it as well.
 
+#include <unordered_set>
+#include <unordered_map>
 #include <array>
 #include <bitset>
 #include <cstddef>
@@ -169,6 +171,8 @@ struct GpuWrite {
 	uint64_t lo, hi;
 	uint64_t va    = 0;
 	bool     block = false; // a WRITE_DATA of more than two dwords: one write, however long (titles build their data with it)
+	bool     known = false; // not a block: every dword of [lo, hi) gets `value` (false: a timestamp, a copy, a counter)
+	uint32_t value = 0;
 };
 
 // ---- The plan of a graphics buffer run from guest memory ----
@@ -207,8 +211,13 @@ enum class Item : uint8_t {
 	// A point (dw = 0): the segment before it ends with a wait another ring's GPU work releases; the passthrough puts
 	// PFP_SYNC_ME, the exit guard and a quiet tracker point after it.
 	AfterWait,
+	// (ours, sk-native-poc; Options::kyty_features) A Kyty NOP one of our features acts on, replaced by that feature's own
+	// dwords (dw = the NOP, standing in for what the feature puts there). R_PSSR (kKytyNopPssr): the PSSR route.
+	Feature,
 	Count
 };
+// Kyty's NOP type (header bits 7:2) of a PSSR dispatch (Pm4::R_PSSR; libScePssr's HLE writes it).
+constexpr uint32_t kKytyNopPssr = 0x1Bu;
 
 // The stage of the direct path that first lays out the item: 2, 3 or 4.
 uint32_t ItemStage(Item k);
@@ -344,6 +353,39 @@ std::string RefusedForm(const Plan& p);
 constexpr uint32_t kUconfigUnnamed = 0xa2u;
 uint32_t ReplaceUnnamedUconfig(uint32_t* pairs, uint32_t count);
 
+// (ours, sk-native-poc) The values of the context and SH registers the copy keeps (Options::keep_ctx, keep_sh) as the
+// walk has them, ring state carried from buffer to buffer (Options::hook_regs). Offsets from their bases.
+struct HookRegs {
+	std::array<uint32_t, 1024> ctx {};
+	std::array<uint32_t, 1024> sh {};
+	// Since the last kHookCut or PSSR NOP: a kHookOnce draw cut, and the display buffers a draw was cut into.
+	uint32_t                once_done = 0; // kHookOnce* bits
+	uint32_t                disp_n    = 0;
+	std::array<uint64_t, 8> disp_seen {};
+	uint32_t                hl_n      = 0; // the same for kHookDisplayHlShift
+	std::array<uint64_t, 8> hl_seen {};
+};
+// (ours) A draw or dispatch of a graphics buffer, for Options::hook_cut: its address and opcode, the shader (PS for a
+// draw, CS for a dispatch) and the colour targets' bases from HookRegs (0: unknown or none).
+constexpr uint32_t kHookCut          = 1u;
+constexpr uint32_t kHookOnce         = 2u; // cut the first such draw since the last kHookCut or PSSR NOP (per kHookOnce* bit)
+constexpr uint32_t kHookOnceB        = 4u; // ... a second such class
+constexpr uint32_t kHookOnceC        = 8u; // ... a third
+// Bits kHookDisplayHlShift + i: CB_COLORi in a display buffer, for a class whose first draw into each display buffer
+// per boundary is cut, apart from the plain display note (kHookDisplayShift).
+constexpr uint32_t kHookDisplayHlShift = 16u;
+constexpr uint32_t kHookDisplayShift = 8u;
+struct HookQuery {
+	uint64_t va       = 0;
+	uint32_t op       = 0;
+	bool     dispatch = false;
+	uint64_t shader   = 0;
+	uint64_t cb[8] {};
+	// The kept registers as the walk has them at this packet (Options::hook_regs; null without it), for hooks that
+	// only observe (the depth-target note).
+	const HookRegs* regs = nullptr;
+};
+
 struct Options {
 	Ring ring = Ring::Dcb;
 	// ScanBuffer also builds BufferResult::plan (graphics buffers). Off: the scan is as before, the plan stays empty.
@@ -365,8 +407,11 @@ struct Options {
 	std::function<const uint32_t*(uint64_t va, uint64_t dwords)> view;
 	// True when the dword at va is libSceAgc's (only for Finding::title; nothing else depends on it).
 	std::function<bool(uint64_t va)> hle;
-	// True when GPU work outside this buffer writes the 4 bytes at addr (kWaitGpuOther); unset: nobody does.
-	std::function<bool(uint64_t addr)> gpu_elsewhere;
+	// True when GPU work outside this buffer releases this wait: writes its word with a value that meets it
+	// (kWaitGpuOther; GpuReleasedWords::Releases). Unset: nobody does. A word some GPU work writes is not enough: a wait
+	// whose releasing value comes from a CPU store has to stay a wait on the CPU, which sees its own store at once, while
+	// the CP may poll a GL2 line that missed it.
+	std::function<bool(uint64_t addr, bool wide, uint32_t function, uint64_t ref, uint64_t mask)> gpu_elsewhere;
 	// The UCONFIG registers a graphics buffer may set as written (register offset from 0xC000). Unset: DefaultUconfigAllowed.
 	std::function<bool(uint32_t reg)> uconfig_allowed;
 	// The plan also records (Plan::regs, Plan::segment_waits) the context and SH registers set here (offsets from 0x400
@@ -379,6 +424,34 @@ struct Options {
 	// BufferScan: asked where the CP enters or leaves an IB or a chain, whether what is planned so far goes to the GPU now,
 	// ahead of the rest. Unset: the buffer is planned whole.
 	std::function<bool()> part;
+	// (ours, sk-native-poc) Kyty NOPs our features act on become Item::Feature cuts (now: R_PSSR). Off: they stay in
+	// their segment (a plain NOP to the CP), as before.
+	bool kyty_features = false;
+	// (ours, G69) SH registers (offsets from 0x2c00) a fix of ours rewrites in the title's writes (the geometry CU mask on
+	// SPI_SHADER_PGM_RSRC3_GS): a graphics buffer's SET_SH_REG / SET_SH_REG_INDEX that covers one is cut, so the
+	// translator's walk rewrites it (Pm4Translator::PatchSh) instead of the CP running it as written. Null: none.
+	const std::bitset<1024>* cut_sh = nullptr;
+	// (ours) The same for context registers (offset from 0xA000): a graphics buffer's SET_CONTEXT_REG that covers one is
+	// cut, and a 0x9F table holding one is the translator's to load (Item::Table). For PA_SC_SHADER_CONTROL when the
+	// PS5's register override has to be put into each write (no kyty-lodhw helper programs the CP's CAM). Null: none.
+	const std::bitset<1024>* cut_ctx = nullptr;
+	// (ours) A graphics buffer's memory wait that GPU work earlier in the same buffer releases (kWaitGpuSame) is cut
+	// instead of run inside its segment: the translator's walk then gives it what every GPU wait of a shadowing job
+	// gets, CP shadowing off around it and an exit guard after it, so a job that hangs there can be stopped and
+	// leaves the CP outside a shadow region for amdgpu's reset. Costs a span per wait.
+	bool cut_inline_waits = false;
+	// (ours, sk-native-poc) Plan::regs keeps one write per register in a segment, the last: the copy is set from them at
+	// the segment's end, where that is its state. Off: every write, in order (the CP draw state is always one).
+	bool kept_last = false;
+	// (ours, sk-native-poc) A draw or dispatch of a graphics buffer the predicate names becomes an Item::Feature cut, so
+	// the translator walks it in the stream and its hooks act on it (frame generation's HUD-less and HDR passes, the
+	// upscalers' TAA and composite routes). hook_regs: the ring's register values before the buffer, read for the
+	// predicate and left as the buffer leaves them (the registers kept, so keep_ctx / keep_sh must hold the ones the
+	// predicate reads: SH 0x008/0x009 and 0x20C/0x20D, CB_COLORn_BASE and BASE_EXT). Unset: no such cuts.
+	// The predicate's answer: kHookCut, or the colour targets (bit i: CB_COLORi) that lie in a display buffer, shifted by
+	// kHookDisplayShift: of those, the walk cuts the first draw into each display buffer since the last other feature cut.
+	const std::function<uint32_t(const HookQuery&)>* hook_cut  = nullptr;
+	HookRegs*                                    hook_regs = nullptr;
 	uint32_t max_depth  = 8;         // IB and COND_IB nesting
 	uint64_t max_dwords = 1u << 26u; // dwords walked in all, before the walk gives up (kIndirectUnreadable)
 };
@@ -389,6 +462,14 @@ struct BufferResult {
 	std::vector<GpuWrite>               gpu_writes; // in walk order
 	uint64_t                            dwords  = 0; // walked
 	uint32_t                            targets = 0; // IB and chain targets entered
+	// (ours, G69) The walk met a DMA_DATA without CP_SYNC: the copy can still be landing when a release or the job's
+	// fence after it fires (Pm4Translator's cp_dma_idle; a segment run as written hides the packet from its walk).
+	bool                                dma_unsynced = false;
+	// (ours, G69) Memory WRITE_DATAs the walk met that the translator's walk would rewrite: without WR_CONFIRM (it sets
+	// the bit on the gfx ring) and with ENGINE_SEL the constant engine (it makes them the micro engine's). In a segment
+	// they run as the title wrote them, as on the PS5; counted so a title that has them is known.
+	uint32_t                            wd_unconfirmed = 0;
+	uint32_t                            wd_ce          = 0;
 	Plan                                plan;        // Options::plan
 
 	bool Has(Form f) const { return counts[f] != 0; }
@@ -522,6 +603,33 @@ private:
 std::vector<Finding> ClassifyPacket(std::span<const uint32_t> packet, uint64_t va, const Options& opt);
 
 std::string Describe(const Finding& f);
+
+// The dwords GPU work wrote with a value known when its buffer was scanned, for Options::gpu_elsewhere: the two values
+// seen last for each. A wait is the GPU's to run (as written, with no check after it) only when one of them meets it.
+// A word whose wait the GPU then did not pass although memory met it is demoted (Demote): a CPU store released it, and
+// its waits are the CPU's from then on. Bounded: at `max` words the values are forgotten (waits read as CPU waits until
+// the writes are seen again); the demoted words are kept apart, at most kDemotedMax, emptied when full.
+class GpuReleasedWords {
+public:
+	explicit GpuReleasedWords(size_t max = 1u << 18u): m_max(max) {}
+	// The dword at `addr` (4-byte aligned) written by the GPU; `known` false: with a value not known here (kept as written).
+	void Note(uint64_t addr, bool known, uint32_t value);
+	void Demote(uint64_t addr, bool wide);
+	[[nodiscard]] bool   Releases(uint64_t addr, bool wide, uint32_t function, uint64_t ref, uint64_t mask) const;
+	[[nodiscard]] size_t Size() const { return m_words.size(); }
+	[[nodiscard]] size_t Demoted() const { return m_demoted.size(); }
+
+	static constexpr size_t kDemotedMax = 4096;
+
+private:
+	struct Word {
+		uint32_t v[2] = {};
+		uint8_t  n    = 0;
+	};
+	size_t                                 m_max;
+	std::unordered_map<uint64_t, Word>     m_words;
+	std::unordered_set<uint64_t>           m_demoted;
+};
 
 // The bytes GPU work of earlier buffers wrote (BufferResult::gpu_writes), for Options::gpu_wrote: each byte with its
 // latest write, the scan that found it numbered by the caller (`mark`, from 1, growing), its frame and packet.

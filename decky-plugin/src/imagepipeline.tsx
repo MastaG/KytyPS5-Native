@@ -9,7 +9,7 @@ import { getImagePlan, ImagePlanInfo, MAKO_LICENSE_URL, PlanOption, PlanRow, Res
 // show and which options are greyed, with the reason naming the row that blocks them, come from the plan file Kyty
 // writes for the game (~/.local/state/KytyPS5-Native/plan/<title id>.json); without it every row shows and the page
 // asks to start the game once. Changes go to the game's menu file for its next start (the Home menu changes the same
-// lines; the last change wins); the game's env file wins over both.
+// lines; the last change wins); a value the game's env file pins (KYTYPS5_PIN) wins over both.
 
 type CatRow = (typeof catalog.rows)[number];
 const reasonText = (code: string): string => {
@@ -77,6 +77,7 @@ export function ImagePipelineSection(props: {
     });
     const opts = mapped.some((o) => o.data === "default") ? mapped : [{ data: "default", label: "Default" }, ...mapped];
     const env = info.env_sets[row.menu_key];
+    const start = info.env_starts?.[row.menu_key];
     const po = pr?.options.find((x) => x.value === (selected?.value ?? ""));
     const description =
       (pr?.reason ? reasonText(pr.reason) + ". " : "") +
@@ -84,7 +85,8 @@ export function ImagePipelineSection(props: {
       row.description +
       (selected ? " " + selected.description : "") +
       (po ? " " + whenText(po.when) + "." : pr ? " " + whenText(pr.when) + "." : " " + whenText("next_start") + ".") +
-      (env !== undefined ? ` The game's env file sets ${row.menu_key}=${env}, which wins over this.` : "");
+      (env !== undefined ? ` The game's env file pins ${row.menu_key}=${env} (KYTYPS5_PIN), which wins over this.`
+        : start !== undefined ? ` The game's env file starts with ${row.menu_key}=${start} until a choice is made here.` : "");
     return (
       <DropdownItem
         key={row.key}

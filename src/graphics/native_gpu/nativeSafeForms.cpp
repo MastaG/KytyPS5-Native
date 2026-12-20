@@ -23,6 +23,7 @@ constexpr uint32_t kDrawIndexIndirect = 0x25;
 constexpr uint32_t kDrawIndex2        = 0x27;
 constexpr uint32_t kDrawIndirectMulti = 0x2C;
 constexpr uint32_t kDrawIndexAuto     = 0x2D;
+constexpr uint32_t kDrawIndexOffset2  = 0x35;
 constexpr uint32_t kWriteData         = 0x37;
 constexpr uint32_t kDrawIdxIndMulti   = 0x38;
 constexpr uint32_t kMemSemaphoreOp    = 0x39;
@@ -515,7 +516,7 @@ private:
 		if (bytes == 0) {
 			return;
 		}
-		m_res.gpu_writes.push_back({lo, lo + bytes, m_packet_va, data != 0});
+		m_res.gpu_writes.push_back({lo, lo + bytes, m_packet_va, data != 0, known && data == 0, value});
 		const auto idx = static_cast<uint32_t>(m_cells.size());
 		m_cells.push_back({lo, lo + bytes, known, value, data});
 		// Latest's index: a write of one or two whole dwords by its dwords, a longer one by its pages, and the longest
@@ -599,7 +600,7 @@ private:
 		const int lo = Latest(addr, &lo_v);
 		const int hi = wide ? Latest(addr + 4, &hi_v) : 2;
 		if (lo == 0 && (!wide || hi == 0)) {
-			const bool elsewhere = m_opt.gpu_elsewhere && (m_opt.gpu_elsewhere(addr) || (wide && m_opt.gpu_elsewhere(addr + 4)));
+			const bool elsewhere = m_opt.gpu_elsewhere && m_opt.gpu_elsewhere(addr, wide, function, ref, mask);
 			return elsewhere ? kWaitGpuOther : kWaitCpu;
 		}
 		if (lo != 2 || hi != 2) {
@@ -899,7 +900,12 @@ private:
 				m_res.dwords += k.len;
 				continue;
 			}
-			if (k.plain || (PlanOpen() && !m_cond_active && RunsAsWritten(k.op, w[k.pos], b, k.len - 1u, k.table))) {
+			// (ours) Options::hook_cut: a draw or dispatch no hook acts on runs as written; one it acts on is cut (Single).
+			// On a compute ring only dispatches are asked, and one the hook leaves must still run as written (TUNNEL).
+			const bool hook_op = m_opt.hook_cut != nullptr && HookOp(k.op) && (!Acb() || IsDispatch(k.op));
+			if (k.plain || (PlanOpen() && !m_cond_active &&
+			                (hook_op ? !HookHere(f.va + 4ull * k.pos, k.op) && (!Acb() || RunsAsWritten(k.op, w[k.pos], b, k.len - 1u, k.table))
+			                         : RunsAsWritten(k.op, w[k.pos], b, k.len - 1u, k.table)))) {
 				if (run == run_end) {
 					run = k.pos;
 				}
@@ -928,16 +934,36 @@ private:
 	}
 
 	// Most packets: register writes of which the copy keeps nothing, draws and dispatches.
+	// (ours) Whether a graphics buffer's SET of `n - 1` registers from b[0] covers one a fix of ours rewrites
+	// (Options::cut_sh, cut_ctx): then it is neither Plain nor RunsAsWritten, and Packet cuts it.
+	bool CutSet(bool ctx, const uint32_t* b, uint32_t n) const {
+		const std::bitset<1024>* bits = ctx ? m_opt.cut_ctx : m_opt.cut_sh;
+		if (bits == nullptr || Acb() || n < 2u) {
+			return false;
+		}
+		const uint32_t first = b[0] & 0xffffu;
+		for (uint32_t r = first; r < first + (n - 1u) && r < 1024u; r++) {
+			if (bits->test(r)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	bool CutPair(bool ctx, uint32_t raw) const {
+		const std::bitset<1024>* bits = ctx ? m_opt.cut_ctx : m_opt.cut_sh;
+		return bits != nullptr && !Acb() && (raw & 0xffffu) < 1024u && bits->test(raw & 0xffffu);
+	}
 	bool Plain(uint32_t op, const uint32_t* b, uint32_t n) const {
 		switch (op) {
-			case kSetShReg: return !AnyKept(false, b[0] & 0xffffu, n - 1u);
-			case kSetContextReg: return !Acb() && !AnyKept(true, b[0] & 0xffffu, n - 1u);
+			case kSetShReg: return !AnyKept(false, b[0] & 0xffffu, n - 1u) && !CutSet(false, b, n);
+			case kSetContextReg: return !Acb() && !AnyKept(true, b[0] & 0xffffu, n - 1u) && !CutSet(true, b, n);
 			case kDispatchDirect:
-			case kDispatchIndirect: return !Acb() || (b[n - 1u] & kDispatchTunnel) == 0u;
+			case kDispatchIndirect:
+				return m_opt.hook_cut == nullptr && (!Acb() || (b[n - 1u] & kDispatchTunnel) == 0u); // (ours) hook_cut asks for each
 			case kDrawIndirect:
 			case kDrawIndexIndirect:
 			case kDrawIndex2:
-			case kDrawIndexAuto: return !Acb();
+			case kDrawIndexAuto: return !Acb() && m_opt.hook_cut == nullptr; // (ours) Options::hook_cut asks for each
 			case kAcquireMem: return true;
 			default: return false;
 		}
@@ -948,6 +974,9 @@ private:
 	// keeps of it goes into m_run_regs. `table`: Step's. The same answers as Packet and PlanPacket give one by one.
 	bool RunsAsWritten(uint32_t op, uint32_t h, const uint32_t* b, uint32_t n, const uint32_t* table) {
 		if (op == kSetShReg) {
+			if (CutSet(false, b, n)) {
+				return false;
+			}
 			KeepSet(false, b, n, &m_run_regs);
 			return true;
 		}
@@ -955,7 +984,12 @@ private:
 			return false;
 		}
 		switch (op) {
-			case kSetContextReg: KeepSet(true, b, n, &m_run_regs); return true;
+			case kSetContextReg:
+				if (CutSet(true, b, n)) {
+					return false;
+				}
+				KeepSet(true, b, n, &m_run_regs);
+				return true;
 			case kEventWrite: return ((b[0] >> 8u) & 0xfu) != 6u;
 			case kNumInstances:
 			case kIndexBase:
@@ -977,6 +1011,9 @@ private:
 				for (uint32_t i = 0; i < dw; i += 2) {
 					high |= table[i];
 					found |= keep[std::min(table[i] & 0xffffu, 1024u)];
+					if (CutPair(ctx, table[i])) {
+						return false; // (ours) the translator loads it and rewrites the pair
+					}
 				}
 				if ((high & 0x70000000u) != 0 || (found & kNopOffset) != 0) {
 					return false; // not all of it PlainPair
@@ -984,6 +1021,7 @@ private:
 				for (uint32_t i = 0; found != 0 && i < dw; i += 2) {
 					if (const uint32_t reg = table[i] & 0xffffu; keep[std::min(reg, 1024u)] != 0) {
 						m_run_regs.push_back({0, reg, table[i + 1], ctx ? PlanReg::kContext : PlanReg::kSh});
+						Track(ctx, reg, table[i + 1]);
 					}
 				}
 				return true;
@@ -1144,10 +1182,13 @@ private:
 						Add(va, kRegisterDest, op, n >= 5 ? Addr(b[3], b[4]) : 0, b[0]);
 					} else if ((dst == 1u || dst == 2u || dst == 5u) && n >= 5) {
 						const bool wide = ((b[0] >> 16u) & 1u) != 0;
+						// (ours) A 64-bit copy's address holds bits 31:3 only (DST_64B_ADDR_LO): the CP writes the 8 bytes at
+						// the address rounded down to 8, so that is where the write is noted (superkeka's notes it at & ~3).
+						const uint64_t at = Addr(b[3], b[4]) & (wide ? ~7ull : ~3ull);
 						if (src == 5u) {
-							WriteDwords(Addr(b[3], b[4]) & ~3ull, b + 1, wide ? 2u : 1u, false);
+							WriteDwords(at, b + 1, wide ? 2u : 1u, false);
 						} else {
-							Write(Addr(b[3], b[4]) & ~3ull, wide ? 8u : 4u, false, 0);
+							Write(at, wide ? 8u : 4u, false, 0);
 						}
 					}
 				}
@@ -1157,6 +1198,8 @@ private:
 					const uint32_t dst = (b[0] >> 8u) & 0xfu;
 					const uint32_t cnt = n - 3u;
 					if (dst == 1u || dst == 2u || dst == 5u) {
+						m_res.wd_unconfirmed += (b[0] & (1u << 20u)) == 0u ? 1u : 0u;
+						m_res.wd_ce += (b[0] >> 30u) == 2u ? 1u : 0u;
 						WriteDwords(Addr(b[1], b[2]) & ~3ull, b + 3, cnt, ((b[0] >> 16u) & 1u) != 0, va + 16u);
 					} else if (dst == 0u) {
 						// A register write (probe regforms ran one in each space on the gfx ring; the forwarder refuses it on MEC).
@@ -1219,6 +1262,7 @@ private:
 				break;
 			case kDmaData:
 				if (n >= 6) {
+					m_res.dma_unsynced = m_res.dma_unsynced || (b[0] >> 31u) == 0u;
 					const uint32_t cmd = b[5];
 					if ((cmd & (3u << 26u)) != 0u) {
 						if (DmaAtomicResult(b[0], b[1], b[2], cmd)) {
@@ -1461,6 +1505,9 @@ private:
 			if (!PlainPair(op, t[i])) {
 				return false;
 			}
+			if ((op == kSetCtxRegIndirect || op == kSetShRegIndirect) && CutPair(op == kSetCtxRegIndirect, t[i])) {
+				return false; // (ours) Options::cut_sh, cut_ctx: the translator loads it and rewrites the pair
+			}
 		}
 		return true;
 	}
@@ -1635,6 +1682,32 @@ private:
 
 	// The register writes and the wait of the packet just placed go with the segment it extends or opens (Plan::regs,
 	// Plan::segment_waits).
+	// Options::kept_last: the write of `r`'s register already in this segment (item) takes r's value; true when there was
+	// one. Else it notes where r will go. A small open table (256 slots, 8 probes; a slot of an earlier segment is free):
+	// past that, writes are kept as they come.
+	bool KeepLast(const PlanReg& r, uint32_t item) {
+		const uint32_t key = ((static_cast<uint32_t>(r.space) << 16u) | (r.reg & 0xffffu)) + 1u;
+		uint32_t       h   = (key * 0x9E3779B1u) >> 24u;
+		auto&          regs = m_plan->regs;
+		for (uint32_t probe = 0; probe < 8; probe++, h = (h + 1u) & 255u) {
+			const uint32_t at   = m_reg_at[h];
+			// A slot holds a write of this segment only if that write is still of the slot's register (a scan before may
+			// have left the slot).
+			const bool live = m_reg_key[h] != 0 && at < regs.size() && regs[at].item == item &&
+			                  ((static_cast<uint32_t>(regs[at].space) << 16u) | (regs[at].reg & 0xffffu)) + 1u == m_reg_key[h];
+			if (live && m_reg_key[h] == key) {
+				regs[at].value = r.value;
+				return true;
+			}
+			if (!live) {
+				m_reg_key[h] = key;
+				m_reg_at[h]  = static_cast<uint32_t>(regs.size());
+				return false;
+			}
+		}
+		return false;
+	}
+
 	void Attach(std::vector<PlanReg>* regs, bool wait) {
 		const auto item = static_cast<uint32_t>(m_plan->items.size() - 1u);
 		for (PlanReg& r: *regs) {
@@ -1647,6 +1720,8 @@ private:
 					continue;
 				}
 				at = static_cast<uint32_t>(m_plan->regs.size());
+			} else if (m_opt.kept_last && KeepLast(r, item)) {
+				continue;
 			}
 			m_plan->regs.push_back(r);
 		}
@@ -1876,7 +1951,125 @@ private:
 		m_plan->waits.push_back({va, Addr(b[1], b[2]) & ~3ull, wide ? Addr(b[3], b[4]) : b[3], wide ? Addr(b[5], b[6]) : b[4], b[0], wide, kind});
 	}
 
+	// (ours) Options::hook_regs: a kept context or SH register's value as the walk has it.
+	void Track(bool ctx, uint32_t reg, uint32_t value) const {
+		if (m_opt.hook_regs != nullptr && reg < 1024u) {
+			(ctx ? m_opt.hook_regs->ctx : m_opt.hook_regs->sh)[reg] = value;
+		}
+	}
+	// (ours) The draws and dispatches Options::hook_cut is asked about.
+	static bool HookOp(uint32_t op) {
+		switch (op) {
+			case kDispatchDirect:
+			case kDispatchIndirect:
+			case kDrawIndirect:
+			case kDrawIndexIndirect:
+			case kDrawIndex2:
+			case kDrawIndexAuto:
+			case kDrawIndexOffset2: return true;
+			default: return false;
+		}
+	}
+	static bool IsDispatch(uint32_t op) { return op == kDispatchDirect || op == kDispatchIndirect; }
+	static constexpr uint64_t Addr40(uint32_t lo, uint32_t hi) {
+		return (static_cast<uint64_t>(lo) << 8u) | (static_cast<uint64_t>(hi & 0xffu) << 40u);
+	}
+	// (ours) A new boundary epoch for HookHere's once-per-boundary cuts.
+	void EpochReset() {
+		HookRegs& e = m_opt.hook_regs != nullptr ? *m_opt.hook_regs : m_hook_local;
+		e.once_done = 0;
+		e.disp_n    = 0;
+		e.hl_n      = 0;
+	}
+	// (ours) Whether a hook acts on the draw or dispatch at va: Options::hook_cut, asked once per packet.
+	bool HookHere(uint64_t va, uint32_t op) {
+		if (m_opt.hook_cut == nullptr || !HookOp(op) || (Acb() && !IsDispatch(op))) {
+			return false;
+		}
+		if (va == m_hook_va) {
+			return m_hook_res;
+		}
+		// A draw with the PS address and colour targets of the last draw the predicate named nothing for: nothing
+		// again (a draw's answer depends on those alone; a dispatch's also on its packet address).
+		const bool dispatch = op == kDispatchDirect || op == kDispatchIndirect;
+		std::array<uint32_t, 31> sig {};
+		if (!dispatch && m_opt.hook_regs != nullptr) {
+			const HookRegs* r = m_opt.hook_regs;
+			sig[0]            = r->sh[0x008u];
+			sig[1]            = r->sh[0x009u];
+			for (uint32_t i = 0; i < 8; i++) {
+				sig[2 + i]  = r->ctx[0x318u + 0xFu * i];
+				sig[10 + i] = r->ctx[0x390u + i];
+			}
+			// The depth target (an observing hook notes each new one): DB_DEPTH_SIZE_XY, DB_Z_INFO, the Z write base
+			// and its bits 47:40, DB_DEPTH_CONTROL.
+			sig[18] = r->ctx[0x007u];
+			sig[19] = r->ctx[0x010u];
+			sig[20] = r->ctx[0x014u];
+			sig[21] = r->ctx[0x01Cu];
+			sig[22] = r->ctx[0x200u];
+			// CB_COLORn_INFO: DCC on or off decides the video-out DCC cut.
+			for (uint32_t i = 0; i < 8; i++) {
+				sig[23 + i] = r->ctx[0x31Cu + 0xFu * i];
+			}
+			if (m_hook_none && sig == m_hook_sig) {
+				m_hook_va  = va;
+				m_hook_res = false;
+				return false;
+			}
+		}
+		HookQuery q;
+		q.va       = va;
+		q.op       = op;
+		q.dispatch = op == kDispatchDirect || op == kDispatchIndirect;
+		q.regs     = m_opt.hook_regs;
+		if (const HookRegs* r = m_opt.hook_regs; r != nullptr) {
+			q.shader = q.dispatch ? Addr40(r->sh[0x20Cu], r->sh[0x20Du]) : Addr40(r->sh[0x008u], r->sh[0x009u]);
+			for (uint32_t i = 0; i < 8; i++) {
+				q.cb[i] = Addr40(r->ctx[0x318u + 0xFu * i], r->ctx[0x390u + i]);
+			}
+		}
+		m_hook_va        = va;
+		const uint32_t a = (*m_opt.hook_cut)(q);
+		HookRegs&      e = m_opt.hook_regs != nullptr ? *m_opt.hook_regs : m_hook_local;
+		m_hook_res       = (a & kHookCut) != 0;
+		if (!dispatch && m_opt.hook_regs != nullptr) {
+			m_hook_none = a == 0;
+			m_hook_sig  = sig;
+		}
+		if (m_hook_res) {
+			EpochReset(); // a boundary may emit new guides: once-per-boundary hooks act again
+			return true;
+		}
+		if (const uint32_t once = a & (kHookOnce | kHookOnceB | kHookOnceC); (once & ~e.once_done) != 0) {
+			e.once_done |= once;
+			m_hook_res = true;
+		}
+		// The first draw into each display buffer since the boundary, per list.
+		auto first_into = [&](uint32_t disp, std::array<uint64_t, 8>& seen_list, uint32_t& n) {
+			for (uint32_t i = 0; i < 8; i++) {
+				if (((disp >> i) & 1u) == 0) {
+					continue;
+				}
+				bool seen = false;
+				for (uint32_t k = 0; k < n && !seen; k++) {
+					seen = seen_list[k] == q.cb[i];
+				}
+				if (!seen && n < seen_list.size()) {
+					seen_list[n++] = q.cb[i];
+					m_hook_res     = true;
+				}
+			}
+		};
+		first_into((a >> kHookDisplayShift) & 0xffu, e.disp_seen, e.disp_n);
+		first_into((a >> kHookDisplayHlShift) & 0xffu, e.hl_seen, e.hl_n);
+		return m_hook_res;
+	}
+
 	void Keep(PlanReg::Space space, uint32_t reg, uint32_t value) {
+		if (space == PlanReg::kContext || space == PlanReg::kSh) {
+			Track(space == PlanReg::kContext, reg, value);
+		}
 		PlanReg r;
 		r.space = space;
 		r.reg   = reg;
@@ -1903,6 +2096,7 @@ private:
 		for (uint32_t i = 1; i < n; i++) {
 			if (const uint32_t reg = reg0 + (i - 1u); Kept(ctx ? m_opt.keep_ctx : m_opt.keep_sh, reg)) {
 				out->push_back({0, reg, b[i], ctx ? PlanReg::kContext : PlanReg::kSh});
+				Track(ctx, reg, b[i]);
 			}
 		}
 	}
@@ -1985,7 +2179,7 @@ private:
 				for (size_t i = 0; i + 1 < t.size(); i += 2) {
 					const uint32_t raw = t[i];
 					const uint32_t reg = raw & 0xffffu;
-					plain              = plain && PlainPair(op, raw);
+					plain              = plain && PlainPair(op, raw) && !CutPair(ctx, raw);
 					if (raw != 0xffffffffu && Kept(ctx ? m_opt.keep_ctx : m_opt.keep_sh, reg)) {
 						Keep(ctx ? PlanReg::kContext : PlanReg::kSh, reg, t[i + 1]);
 					}
@@ -2132,6 +2326,37 @@ private:
 		if (op == kNop && Acb() && ((h >> 2u) & 0x3fu) != 0u) {
 			Stronger(&a, Act::Cut, Item::Packet); // a marker NOP: the passthrough acts on it, MEC never sees it
 		}
+		// (ours) A title's write of an SH register a fix of ours rewrites (Options::cut_sh).
+		if (m_opt.cut_sh != nullptr && !Acb() && (op == kSetShReg || op == kSetShRegIndex) && n >= 2u) {
+			const uint32_t first = b[0] & 0xffffu;
+			for (uint32_t r = first; r < first + (n - 1u) && r < 1024u; r++) {
+				if (m_opt.cut_sh->test(r)) {
+					Stronger(&a, Act::Cut, Item::Packet);
+					break;
+				}
+			}
+		}
+		// (ours) And of a context register (Options::cut_ctx).
+		if (m_opt.cut_ctx != nullptr && !Acb() && op == kSetContextReg && n >= 2u) {
+			const uint32_t first = b[0] & 0xffffu;
+			for (uint32_t r = first; r < first + (n - 1u) && r < 1024u; r++) {
+				if (m_opt.cut_ctx->test(r)) {
+					Stronger(&a, Act::Cut, Item::Packet);
+					break;
+				}
+			}
+		}
+		// (ours) A NOP one of our features acts on: its own cut, on either ring (over a marker NOP's Packet cut).
+		if (op == kNop && m_opt.kyty_features && ((h >> 2u) & 0x3fu) == kKytyNopPssr && a.act <= Act::Cut) {
+			a.act    = Act::Cut;
+			a.kind   = Item::Feature;
+			EpochReset(); // (HookHere: the PSSR route's boundary emits new guides)
+		}
+		// (ours) A draw or dispatch one of our hooks acts on (Options::hook_cut): into the stream, for the translator.
+		if (a.act == Act::AsIs && HookHere(va, op)) {
+			a.act  = Act::Cut;
+			a.kind = Item::Feature;
+		}
 		switch (op) {
 			case kWaitRegMem:
 			case kWaitRegMem64:
@@ -2144,6 +2369,11 @@ private:
 					} else if (m_wait_writer != kWaitGpuSame) {
 						Stronger(&a, Act::Gate, Item::GateWait);
 					}
+				}
+				// (ours) Options::cut_inline_waits: a memory wait that would run inside its segment (released by this
+				// buffer's own GPU work: a label wait, an SDK barrier) is cut for the translator's wrap.
+				if (m_opt.cut_inline_waits && !Acb() && a.act == Act::AsIs && ((b[0] >> 4u) & 3u) != 0u && (b[0] & 7u) != 0u) {
+					Stronger(&a, Act::Cut, Item::Packet);
 				}
 				if (a.act != Act::Refuse && n >= 6) {
 					a.item.addr = Addr(b[1], b[2]) & ~3ull;
@@ -2303,6 +2533,13 @@ private:
 	std::vector<PlanReg>&        m_pkt_regs;   // the packet's (PlanKeep)
 	std::vector<PlanReg>&        m_run_regs;   // ... of the packets Step takes together (RunsAsWritten)
 	std::array<uint32_t, 8>      m_draw_at {}; // Attach: where in Plan::regs each draw state's last write is
+	uint64_t                     m_hook_va  = 0; // HookHere: the packet last asked about, and the answer
+	bool                         m_hook_res = false;
+	HookRegs                     m_hook_local; // HookHere's epoch when Options::hook_regs is unset
+	std::array<uint32_t, 31> m_hook_sig {}; // HookHere: the last draw's PS address and colour targets
+	bool                         m_hook_none = false; // ... and that the predicate named nothing for it
+	std::array<uint32_t, 256>    m_reg_key {}; // KeepLast: (space << 16 | reg) + 1 per slot
+	std::array<uint32_t, 256>    m_reg_at {};  // ... and where in Plan::regs its write is
 	PlanWait                     m_pkt_wait {};
 	bool                         m_pkt_wait_set = false;
 	std::vector<uint32_t>&       m_table;              // TableWords' copy, when the table is not in a view
@@ -2579,6 +2816,9 @@ void BufferResult::Clear() {
 	findings.clear();
 	counts = {};
 	gpu_writes.clear();
+	dma_unsynced = false;
+	wd_unconfirmed = 0;
+	wd_ce          = 0;
 	dwords  = 0;
 	targets = 0;
 	plan.Clear();
@@ -2602,6 +2842,7 @@ uint32_t ItemStage(Item k) {
 		case Item::Rewind:
 		case Item::GateRewind:
 		case Item::Count: return 4;
+		case Item::Feature: return 5; // (ours) needs the feature's cut in the forwarder
 	}
 	return 4;
 }
@@ -2623,6 +2864,7 @@ const char* ItemName(Item k) {
 		case Item::Rewind: return "REWIND";
 		case Item::GateRewind: return "gate: REWIND";
 		case Item::AfterWait: return "after a GPU wait";
+		case Item::Feature: return "feature (ours)";
 		case Item::Count: break;
 	}
 	return "?";
@@ -2712,6 +2954,61 @@ std::string Describe(const Finding& f) {
 	              static_cast<unsigned long long>(f.addr),
 	              f.detail);
 	return line;
+}
+
+void GpuReleasedWords::Note(uint64_t addr, bool known, uint32_t value) {
+	if (m_words.size() >= m_max && m_words.find(addr) == m_words.end()) {
+		m_words.clear();
+	}
+	Word& w = m_words[addr];
+	if (!known || (w.n > 0 && w.v[0] == value)) {
+		return;
+	}
+	if (w.n > 1 && w.v[1] == value) {
+		std::swap(w.v[0], w.v[1]);
+		return;
+	}
+	w.v[1] = w.v[0];
+	w.v[0] = value;
+	w.n    = static_cast<uint8_t>(std::min<uint32_t>(w.n + 1u, 2u));
+}
+
+void GpuReleasedWords::Demote(uint64_t addr, bool wide) {
+	if (m_demoted.size() >= kDemotedMax) {
+		m_demoted.clear();
+	}
+	m_demoted.insert(addr & ~3ull);
+	if (wide) {
+		m_demoted.insert((addr & ~3ull) + 4u);
+	}
+}
+
+bool GpuReleasedWords::Releases(uint64_t addr, bool wide, uint32_t function, uint64_t ref, uint64_t mask) const {
+	const uint64_t a = addr & ~3ull;
+	if (!m_demoted.empty() && (m_demoted.count(a) != 0 || (wide && m_demoted.count(a + 4u) != 0))) {
+		return false;
+	}
+	const auto lo = m_words.find(a);
+	if (lo == m_words.end() || lo->second.n == 0) {
+		return false;
+	}
+	Word hi; // a 32-bit wait, or a 64-bit one whose mask leaves the high dword out: 0 above
+	hi.n = 1;
+	if (wide && (mask >> 32u) != 0) {
+		const auto it = m_words.find(a + 4u);
+		if (it == m_words.end() || it->second.n == 0) {
+			return false;
+		}
+		hi = it->second;
+	}
+	for (uint32_t i = 0; i < lo->second.n; i++) {
+		for (uint32_t j = 0; j < hi.n; j++) {
+			if (Compare(Addr(lo->second.v[i], hi.v[j]) & mask, ref, function)) {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 void GpuWrittenBytes::Note(uint64_t lo, uint64_t hi, uint64_t mark, uint64_t frame, uint64_t packet) {
