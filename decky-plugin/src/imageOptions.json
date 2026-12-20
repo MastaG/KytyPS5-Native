@@ -398,6 +398,27 @@
       ]
     },
     {
+      "key": "mako_motion",
+      "label": "MAKO FG motion",
+      "group": "advanced",
+      "menu_key": "KYTY_MAKO_FG_MOTION",
+      "description": "Where Kyty's MAKO FG runtime takes the motion it blends along. Game (default): the game's own motion vectors. Optical flow: motion measured between the two frames (AMD FidelityFX optical flow, the pass FSR 3 frame generation runs), which also follows what moves only in the picture, such as a vehicle's shadow. Kyty's runtime only.",
+      "options": [
+        {
+          "key": "game",
+          "value": "game",
+          "label": "Game (default)",
+          "description": "The game's motion vectors."
+        },
+        {
+          "key": "flow",
+          "value": "flow",
+          "label": "Optical flow",
+          "description": "One title, standing, 120 s, n=1 per arm: 32.40 real fps against 32.33 with the game's motion vectors (31.62 with FSR 3 frame generation); a vehicle's shadow and rear wheel ghost far less (by eye, one drive)."
+        }
+      ]
+    },
+    {
       "key": "mako_draw_ahead",
       "label": "MAKO FG real frame drawn ahead",
       "group": "advanced",

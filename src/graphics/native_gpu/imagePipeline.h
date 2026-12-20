@@ -44,6 +44,7 @@ enum class RowKey : uint8_t {
 	HlxBackend,
 	Fit,
 	MakoRuntime,
+	MakoMotion,
 	MakoDrawAhead,
 	MakoHudMask,
 	MakoPaceLead,
@@ -103,6 +104,7 @@ struct ImageSettings {
 	bool                     hlx_vulkan = false;
 	bool                     fit        = false; // KYTY_UPSCALER_FIT
 	bool                     mako_kyty       = true; // KYTY_MAKO_FG_RUNTIME (kyty by default; host with KYTY_MAKO_FG_HOST)
+	bool                     mako_flow       = false; // KYTY_MAKO_FG_MOTION=flow (optical flow; game by default)
 	bool                     mako_draw_ahead = true; // KYTY_MAKO_FG_DRAW_AHEAD, _HUD_MASK, _PACE_LEAD (on by default)
 	bool                     mako_hud_mask   = true;
 	bool                     mako_pace_lead  = true;

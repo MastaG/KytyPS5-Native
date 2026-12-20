@@ -178,8 +178,8 @@ void CatalogMatchesJson() {
 	CHECK(j["preset_heights"].size() == std::size(C::kPresetHeights));
 	// The resolver's rows are the catalog's, in its order; every option value of the upscaler row is one the engine reads.
 	const char* names[] = {"render", "render_value", "lowest", "upscaler", "source", "sharpen", "despeckle", "framegen",
-	                       "output", "fps_cap", "hlx_backend", "fit", "mako_runtime", "mako_draw_ahead", "mako_hud_mask", "mako_pace_lead",
-	                       "pro_mode"};
+	                       "output", "fps_cap", "hlx_backend", "fit", "mako_runtime", "mako_motion", "mako_draw_ahead", "mako_hud_mask",
+	                       "mako_pace_lead", "pro_mode"};
 	CHECK(std::size(names) == static_cast<size_t>(kRowCount));
 	for (int k = 0; k < kRowCount; k++) CHECK(std::strcmp(RowName(static_cast<RowKey>(k)), names[k]) == 0);
 	for (int u = 0; u < static_cast<int>(Upscaler::Count); u++) {
@@ -246,12 +246,17 @@ void Ppsa38500Block() {
 	CHECK(Ok(p, RowKey::FrameGen, "mako"));
 	CHECK(Shown(p, RowKey::MakoRuntime) && Shown(p, RowKey::MakoHudMask) && Shown(p, RowKey::MakoDrawAhead) && Shown(p, RowKey::MakoPaceLead));
 	CHECK(p.Row(RowKey::MakoRuntime).selected == 0); // Kyty by default
+	CHECK(Shown(p, RowKey::MakoMotion) && p.Row(RowKey::MakoMotion).selected == 0 && Ok(p, RowKey::MakoMotion, "flow")); // game by default
+	s.mako_flow = true;
+	CHECK(R(cm, s).Row(RowKey::MakoMotion).selected == 1);
+	s.mako_flow = false;
 	CHECK(Why(p, RowKey::MakoRuntime, "host") == "not_with:source=pssr");
 	CHECK(Ok(p, RowKey::Source, "pssr"));
 	s.mako_kyty = false;
 	p           = R(cm, s);
 	CHECK(Why(p, RowKey::Source, "pssr") == "needs:framegen=off");
 	CHECK(Why(p, RowKey::MakoHudMask, "1") == "needs:mako_runtime=kyty");
+	CHECK(Why(p, RowKey::MakoMotion, "flow") == "needs:mako_runtime=kyty"); // (MAKO FG's program measures its own)
 	// FSR 3 FG goes with PSSR (HLX FSR 4 and FSR 3.1), at any cadence (fixed, dynamic, automatic); an output size
 	// blocks PSSR.
 	s           = ImageSettings {};

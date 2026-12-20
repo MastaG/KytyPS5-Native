@@ -525,6 +525,9 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		if (!(caps.profile && caps.fg_guides)) Off(Opt(rt, RowKey::MakoRuntime, "kyty"), "no_hook");
 		if (pssr && caps.pssr_path && kyty) Off(Opt(rt, RowKey::MakoRuntime, "host"), Code("not_with", RowKey::Source, "pssr"));
 		if (dyn) Off(Opt(rt, RowKey::MakoRuntime, "host"), Code("not_with", RowKey::FrameGen, "mako_dynamic"));
+		// The motion row is Kyty's runtime's (makoRuntime.cpp RecordOf): MAKO FG's program measures its own.
+		auto& mo = row(RowKey::MakoMotion, !s.mako_flow);
+		if (!s.mako_kyty) Off(Opt(mo, RowKey::MakoMotion, "flow"), Code("needs", RowKey::MakoRuntime, "kyty"));
 		row(RowKey::MakoDrawAhead, s.mako_draw_ahead).visible = mako && !dyn;
 		auto& hud = row(RowKey::MakoHudMask, s.mako_hud_mask);
 		if (!s.mako_kyty) Off(Opt(hud, RowKey::MakoHudMask, "1"), Code("needs", RowKey::MakoRuntime, "kyty"));

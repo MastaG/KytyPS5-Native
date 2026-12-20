@@ -499,6 +499,7 @@ IMAGE_KEYS = {
     "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
     "KYTY_UPSCALER_FIT": ("0", "1"),
     "KYTY_MAKO_FG_RUNTIME": ("kyty", "host"),
+    "KYTY_MAKO_FG_MOTION": ("game", "flow"),
     "KYTY_MAKO_FG_DRAW_AHEAD": ("1", "0"),
     "KYTY_MAKO_FG_HUD_MASK": ("1", "0"),
     "KYTY_MAKO_FG_PACE_LEAD": ("1", "0"),

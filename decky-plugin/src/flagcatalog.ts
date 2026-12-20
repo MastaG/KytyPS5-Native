@@ -547,6 +547,13 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "mako_fg",
           },
           {
+            ...f("KYTY_MAKO_FG_MOTION", "MAKO FG motion", "Game", "Where Kyty's MAKO FG runtime takes the motion it blends along. Game: the title's own motion vectors. Optical flow: motion measured between the two frames (AMD FidelityFX optical flow, the pass FSR 3 frame generation runs), on the HUD-less frame where the title has one; it also follows what moves only in the picture (a vehicle's shadow on the road, dust), as MAKO FG's own program does. The title's depth still decides which surface is in front. Kyty's runtime only (not MAKO FG's program). Applies at the next start. One title, standing, 120 s, n=1 per arm: 32.40 real fps against 32.33 with the game's motion vectors (31.62 with FSR 3 frame generation); a vehicle's shadow and rear wheel ghost far less (by eye, one drive).", [
+              ["game", "Game"],
+              ["flow", "Optical flow"],
+            ]),
+            needs: "mako_fg",
+          },
+          {
             ...f("KYTY_MAKO_FG_HUD_MASK", "MAKO FG HUD mask", "On", "With MAKO FG runtime Kyty: interpolates the title's HUD-less frames and puts the newest real frame's HUD back on top, so the HUD neither looks doubled nor leaves pieces in the moving scene (off: the HUD moves with the scene). Needs a title profile with a HUD-less frame. Not measured yet", [
               ["0", "Off"],
             ]),

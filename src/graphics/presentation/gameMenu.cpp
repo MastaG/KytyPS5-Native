@@ -203,9 +203,10 @@ struct NextStart {
 	std::string source;     // KYTY_IMAGE_SOURCE: standard | pssr
 	std::string framegen;   // KYTY_FRAMEGEN for the next start (MAKO FG chosen without it at start, or FSR 3 with it)
 	std::string fit;        // KYTY_UPSCALER_FIT: 0 | 1
-	std::string mako[4];    // KYTY_MAKO_FG_RUNTIME, _DRAW_AHEAD, _HUD_MASK, _PACE_LEAD
+	std::string mako[5];    // KYTY_MAKO_FG_RUNTIME, _DRAW_AHEAD, _HUD_MASK, _PACE_LEAD, _MOTION
 };
-constexpr const char* kMakoKeys[4] = {"KYTY_MAKO_FG_RUNTIME", "KYTY_MAKO_FG_DRAW_AHEAD", "KYTY_MAKO_FG_HUD_MASK", "KYTY_MAKO_FG_PACE_LEAD"};
+constexpr const char* kMakoKeys[5] = {"KYTY_MAKO_FG_RUNTIME", "KYTY_MAKO_FG_DRAW_AHEAD", "KYTY_MAKO_FG_HUD_MASK", "KYTY_MAKO_FG_PACE_LEAD",
+                                      "KYTY_MAKO_FG_MOTION"};
 std::mutex g_next_mutex;
 NextStart  g_next;
 NextStart  g_next0; // the menu file's choices as this start read them (menu V2's restart count)
@@ -235,7 +236,7 @@ NextStart NextStartChoice() {
 				if (l.rfind("KYTY_RENDER_RESOLUTION=", 0) == 0) g_next.render = l.substr(23);
 				if (l.rfind("KYTY_IMAGE_SOURCE=", 0) == 0) g_next.source = l.substr(18);
 				if (l.rfind("KYTY_UPSCALER_FIT=", 0) == 0) g_next.fit = l.substr(18);
-				for (int i = 0; i < 4; i++) {
+				for (int i = 0; i < 5; i++) {
 					const std::string k = std::string(kMakoKeys[i]) + "=";
 					if (l.rfind(k, 0) == 0) g_next.mako[i] = l.substr(k.size());
 				}
@@ -790,6 +791,11 @@ bool MakoOn(const NextStart& n, int i) {
 		if (e != nullptr && e[0] != '\0') return std::strcmp(e, "kyty") == 0;
 		return std::getenv("KYTY_MAKO_FG_HOST") == nullptr;
 	}
+	if (i == 4) { // the motion: game | flow (true: optical flow)
+		if (!n.mako[4].empty()) return n.mako[4] == "flow";
+		const char* e = std::getenv(kMakoKeys[4]);
+		return e != nullptr && std::strcmp(e, "flow") == 0;
+	}
 	if (!n.mako[i].empty()) return n.mako[i] != "0";
 	const char* e = std::getenv(kMakoKeys[i]);
 	return e == nullptr || e[0] == '\0' || e[0] == '1';
@@ -883,6 +889,7 @@ V2Image V2ImageNow() {
 	n.mako_draw_ahead = MakoOn(next, 1);
 	n.mako_hud_mask   = MakoOn(next, 2);
 	n.mako_pace_lead  = MakoOn(next, 3);
+	n.mako_flow       = MakoOn(next, 4);
 	im.want           = n;
 	if (st.rr) {
 		im.want.render   = st.render;
@@ -1374,6 +1381,7 @@ void SaveMenuChoiceNow() {
 		if (blocked(IP::RowKey::FrameGen, next.framegen)) next.framegen.clear();
 		if (blocked(IP::RowKey::MakoRuntime, next.mako[0])) next.mako[0].clear();
 		if (blocked(IP::RowKey::MakoHudMask, next.mako[2])) next.mako[2].clear();
+		if (blocked(IP::RowKey::MakoMotion, next.mako[4])) next.mako[4].clear();
 		static std::mutex  said_mutex;
 		static std::string last_said;
 		bool               news = false;
@@ -1405,7 +1413,7 @@ void SaveMenuChoiceNow() {
 			if (!supported && MenuV2() && key == "KYTY_FRAMEGEN" && !next.framegen.empty()) continue; // (written below)
 			if (key == "KYTY_SHARPEN" || key == "KYTY_UPSCALER_SHARPNESS") continue; // (the Sharpening row's line, below)
 			if (MenuV2() && (key == "KYTY_IMAGE_SOURCE" || key == "KYTY_UPSCALER_FIT" || key == kMakoKeys[0] || key == kMakoKeys[1] ||
-			                 key == kMakoKeys[2] || key == kMakoKeys[3])) {
+			                 key == kMakoKeys[2] || key == kMakoKeys[3] || key == kMakoKeys[4])) {
 				continue; // (the next-start rows' lines, below, from NextStartChoice)
 			}
 			if (key.rfind("KYTY_POSTFX_", 0) == 0 && key != "KYTY_POSTFX_LUT") continue; // (PostFx::SaveLines writes them)
@@ -1458,7 +1466,7 @@ void SaveMenuChoiceNow() {
 		if (MenuV2()) {
 			if (!next.source.empty()) std::fprintf(f, "KYTY_IMAGE_SOURCE=%s\n", next.source.c_str());
 			if (!next.fit.empty()) std::fprintf(f, "KYTY_UPSCALER_FIT=%s\n", next.fit.c_str());
-			for (int i = 0; i < 4; i++) {
+			for (int i = 0; i < 5; i++) {
 				if (!next.mako[i].empty()) std::fprintf(f, "%s=%s\n", kMakoKeys[i], next.mako[i].c_str());
 			}
 		}
@@ -1537,6 +1545,7 @@ void V2StepImage(IP::RowKey k, int step) {
 				case IP::RowKey::MakoDrawAhead: toggle(g_next.mako[1], "1", "0", im.want.mako_draw_ahead); break;
 				case IP::RowKey::MakoHudMask: toggle(g_next.mako[2], "1", "0", im.want.mako_hud_mask); break;
 				case IP::RowKey::MakoPaceLead: toggle(g_next.mako[3], "1", "0", im.want.mako_pace_lead); break;
+				case IP::RowKey::MakoMotion: toggle(g_next.mako[4], "flow", "game", im.want.mako_flow); break;
 				default: break;
 			}
 			break;
@@ -2161,7 +2170,7 @@ int NextStartChanges() {
 	int c = static_cast<int>(n.preset != z.preset) + static_cast<int>(n.output != z.output) +
 	        static_cast<int>(n.hlx_backend != z.hlx_backend) + static_cast<int>(n.source != z.source) +
 	        static_cast<int>(n.framegen != z.framegen) + static_cast<int>(n.fit != z.fit);
-	for (int i = 0; i < 4; i++) c += static_cast<int>(n.mako[i] != z.mako[i]);
+	for (int i = 0; i < 5; i++) c += static_cast<int>(n.mako[i] != z.mako[i]);
 	if (const RrBackend b = RrWhich(); n.render != z.render && b != RrBackend::None && !RrLive(b)) {
 		c++;
 	}
@@ -2602,8 +2611,8 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 
 	// -- Advanced --
 	bool advanced = false;
-	for (const RowKey k: {RowKey::HlxBackend, RowKey::Fit, RowKey::MakoRuntime, RowKey::MakoDrawAhead, RowKey::MakoHudMask, RowKey::MakoPaceLead,
-	                      RowKey::ProMode}) {
+	for (const RowKey k: {RowKey::HlxBackend, RowKey::Fit, RowKey::MakoRuntime, RowKey::MakoMotion, RowKey::MakoDrawAhead, RowKey::MakoHudMask,
+	                      RowKey::MakoPaceLead, RowKey::ProMode}) {
 		if (!shown(k)) continue;
 		if (!advanced) heading("advanced");
 		advanced = true;
@@ -2615,6 +2624,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		}
 		const int sel = k == RowKey::Fit           ? (im.want.fit ? 1 : 0)
 		                : k == RowKey::MakoRuntime   ? (im.want.mako_kyty ? 0 : 1)
+		                : k == RowKey::MakoMotion    ? (im.want.mako_flow ? 1 : 0)
 		                : k == RowKey::MakoDrawAhead ? (im.want.mako_draw_ahead ? 0 : 1)
 		                : k == RowKey::MakoHudMask   ? (im.want.mako_hud_mask ? 0 : 1)
 		                : k == RowKey::ProMode       ? (im.want.pro_mode ? 1 : 0)
