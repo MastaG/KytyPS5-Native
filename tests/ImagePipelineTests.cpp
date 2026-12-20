@@ -741,6 +741,30 @@ void FallbackBlock() {
 	CHECK(pl.find("\xc2\xb7 PSSR") == std::string::npos && pl.find("asked PSSR (as on PS5 Pro), running Standard: an output size is set") != std::string::npos);
 }
 
+// A title with a PSSR route and no upscaler profile (PPSA07631 01.005.002, 2026-12-20): Kyty's upscalers run only on the
+// route, so the Upscaler row shows, a Kyty upscaler means Image source PSSR (Standard greyed), the sizes of Upscale to
+// run on the route, all from the next start.
+void PssrOnlyTitle() {
+	using namespace ImagePipeline;
+	TitleCaps c;
+	c.title_id     = "PPSA07631";
+	c.profile      = false;
+	c.pssr_path    = Loader::PssrUnlock::Find("PPSA07631", "01.005.002") != nullptr;
+	c.outputs_kyty = {1800, 1440}; // (the run script's KYTY_MENU_OUTPUT_HLX for a title with a route)
+	CHECK(c.pssr_path);
+	ImageSettings s;
+	Plan p = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(p.Row(RowKey::Upscaler).visible && p.Row(RowKey::Upscaler).when == When::NextStart);
+	CHECK(!p.Row(RowKey::Source).visible); // (the game's own upscaler: no source to choose)
+	s.upscaler = Upscaler::Fsr4Lite;
+	p          = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(p.Row(RowKey::Source).visible && p.Row(RowKey::Source).selected == 1);
+	CHECK(Why(p, RowKey::Source, "standard") == "no_hook" && Ok(p, RowKey::Source, "pssr"));
+	CHECK(Why(p, RowKey::Upscaler, "game") == "not_with:source=pssr");
+	CHECK(Ok(p, RowKey::Output, "1440") && p.source_mib == Catalog::kPssrMiB);
+	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 PSSR") != std::string::npos);
+}
+
 // G47 commit 3: what the start cannot run is greyed beforehand with its reason (A1, A2, B8, B9).
 void GreyBeforehandBlock() {
 	using namespace ImagePipeline;
@@ -919,6 +943,7 @@ int main() {
 	CatalogMatchesJson();
 	DynamicFgBlock();
 	MakoDynamicBlock();
+	PssrOnlyTitle();
 	GreyBeforehandBlock();
 	Ppsa38500Block();
 	DesBlock();

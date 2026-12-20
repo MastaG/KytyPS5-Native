@@ -585,7 +585,12 @@ except ValueError: version = ''
 # Another region's ID of a title Kyty's features are keyed by (beta/image-options.json "region_of"; the Decky tests check
 # this copy): gaps.md G17. Each feature checks the version and the executable's bytes itself.
 REGION_OF = {'PPSA01547': 'PPSA38500', 'PPSA29660': 'PPSA38500', 'PPSA01342': 'PPSA01341'}
-if E.get('KYTY_IMAGE_SOURCE') == 'pssr' and REGION_OF.get(title, title) == 'PPSA38500' and version == '01.002.001':
+# The titles and versions with a route (pssrUnlock.h's table). True: no upscaler profile, so a Kyty upscaler runs only on
+# the route and implies it (ImagePipeline: the Source row shows PSSR, Standard greyed).
+PSSR_ROUTES = {('PPSA38500', '01.002.001'): False, ('PPSA07631', '01.005.002'): True}
+_route = PSSR_ROUTES.get((REGION_OF.get(title, title), version))
+_kyty_up = E.get('KYTY_UPSCALER', '') in ('hlx_fsr4', 'hlx_fsr4_full', 'hlx_dlss_e', 'fsr3')
+if _route is not None and (E.get('KYTY_IMAGE_SOURCE') == 'pssr' or (_route and _kyty_up)):
     export('KYTY_PSSR_BASE', '1')
 elif E.get('KYTY_IMAGE_SOURCE') == 'pssr':
     fallback('source', 'PSSR (as on PS5 Pro)', 'Standard', 'Kyty has no PSSR route for this game or version (%s %s)' % (title, version or '?'))

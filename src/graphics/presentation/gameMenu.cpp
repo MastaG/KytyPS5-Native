@@ -12,6 +12,7 @@
 #include "loader/gamePatch.h"
 #include "loader/graphicsSettings.h"
 #include "loader/padGlyphs.h"
+#include "loader/pssrUnlock.h"
 #include "loader/liveRenderScale.h"
 #include "loader/renderResolution.h"
 #include "loader/renderDrsBounds.h"
@@ -822,7 +823,7 @@ V2Image V2ImageNow() {
 		auto& o = h == 1080 ? c.outputs_game : c.outputs_kyty;
 		if (std::find(o.begin(), o.end(), h) == o.end()) o.push_back(h);
 	}
-	c.pssr_path           = std::string(IP::Catalog::CanonicalTitle(t.id.c_str())) == "PPSA38500" && t.version == "01.002.001"; // (pssrUnlock.h)
+	c.pssr_path           = Loader::PssrUnlock::Find(IP::Catalog::CanonicalTitle(t.id.c_str()), t.version.c_str()) != nullptr; // (pssrUnlock.h)
 	c.pssr_live           = Loader::LiveRenderScale::Pssr();
 	c.fg_guides           = c.profile; // (the menu offers FSR 3 on every title with a profile)
 	c.hudless             = FgHasHudless();
@@ -1351,7 +1352,10 @@ void SaveMenuChoiceNow() {
 	// rows' choice. Other
 	// lines are kept as they are; so are the upscaler, frame generation and flip rate lines of a title without an
 	// upscaler profile, whose page has no rows for them.
-	const bool             supported = TitleSupported();
+	// (a title with a PSSR route and no upscaler profile, PPSA07631: its Upscaler row is saved too; the route takes it)
+	const auto&            running   = RunningTitle();
+	const bool             supported = TitleSupported() ||
+	                       Loader::PssrUnlock::Find(IP::Catalog::CanonicalTitle(running.id.c_str()), running.version.c_str()) != nullptr;
 	NextStart              next      = NextStartChoice();
 	// Menu V2: a next-start choice the image pipeline greys (another row blocks it, a missing package) is not written:
 	// the line keeps its default (ImagePipeline::Resolve, the rows' reasons).
