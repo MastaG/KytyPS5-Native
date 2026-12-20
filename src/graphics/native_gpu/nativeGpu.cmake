@@ -112,6 +112,21 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_safe_forms_tests)
 endif()
 
+# What our CPU work on a title's frame costs, on its recorded buffers (nativeRecord.h; superkeka's, aab8ba46a). Not a
+# ctest: the recordings are the titles' data and stay on the machine that made them.
+if(LINUX)
+	add_executable(native_gpu_frame_replay EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/NativeGpuFrameReplay.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePassthrough.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeSafeForms.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+		"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
+		"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
+	)
+	target_include_directories(native_gpu_frame_replay PRIVATE ${inc_headers})
+	target_link_libraries(native_gpu_frame_replay PRIVATE Threads::Threads)
+endif()
+
 # sk-native-poc: the first feature cut (R_PSSR, Options::kyty_features) in the scan. CPU only.
 add_executable(native_scan_feature_cut_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeScanFeatureCutTests.cpp"

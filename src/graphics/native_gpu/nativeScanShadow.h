@@ -113,6 +113,7 @@ public:
 		// graphics buffer before left it: a pop of a push in the buffer before is then planned, not refused.
 		if (!acb && !agr && SlotPushedOn()) {
 			opt.slot_pushed = m_slot_pushed;
+			m_rec_pushed    = !acb ? m_slot_pushed : m_rec_pushed;
 		}
 		// The copy's writes, the last only (user, "dedupe them"); KYTY_NATIVE_GPU_KEPT_ALL=1: every write, as before.
 		opt.kept_last           = !KeptAll();
@@ -140,6 +141,7 @@ public:
 		if (m_cur_track && !keep_part) {
 			const uint64_t finished = m_finished.load(std::memory_order_acquire);
 			m_cur_mark              = ++m_mark;
+			m_cur_finished          = finished;
 			m_written.DropFinished(finished);
 			m_pend_writes.clear();
 			opt.gpu_wrote = [this, finished](uint64_t lo, uint64_t hi) { return m_written.First(lo, hi, finished); };
@@ -217,6 +219,14 @@ public:
 	// KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WROTE: the number of the graphics buffer scanned last (once; 0: none since), and the
 	// GPU having finished the buffer of a number (its writes are in memory: later CPU stores stay).
 	uint64_t TakeMark() { return m_mark_last.exchange(0, std::memory_order_acq_rel); }
+	// (ours) For BufferRecorder, by the thread that scanned, right after Scan or Next: the graphics buffer's plan so far, its
+	// number, the last one the GPU had finished when it began, and Options::slot_pushed as it was scanned.
+	struct Recorded {
+		const SafeForms::Plan* plan;
+		uint64_t               mark, finished;
+		bool                   pushed;
+	};
+	[[nodiscard]] Recorded ForRecord() const { return {&m_res.plan, m_cur_track ? m_cur_mark : 0u, m_cur_track ? m_cur_finished : 0u, m_rec_pushed}; }
 	void     Finished(uint64_t mark) {
 		uint64_t prev = m_finished.load(std::memory_order_relaxed);
 		while (mark > prev && !m_finished.compare_exchange_weak(prev, mark, std::memory_order_acq_rel)) {
@@ -991,6 +1001,8 @@ private:
 	SafeForms::GpuWrittenBytes                                m_written;
 	std::vector<SafeForms::GpuWrite>                          m_pend_writes; // the open buffer's parts so far
 	uint64_t                                                  m_mark     = 0;
+	uint64_t                                                  m_cur_finished = 0;
+	bool                                                      m_rec_pushed   = false;
 	uint64_t                                                  m_cur_mark = 0;
 	bool                                                      m_cur_track = false;
 	std::atomic<uint64_t>                                     m_mark_last {0};

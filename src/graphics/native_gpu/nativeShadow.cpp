@@ -8,6 +8,7 @@
 #include "graphics/native_gpu/nativeBlackbox.h"
 #include "graphics/native_gpu/nativeJobsAhead.h"
 #include "graphics/native_gpu/nativePm4.h"
+#include "graphics/native_gpu/nativeRecord.h"
 #include "graphics/native_gpu/nativeScanShadow.h" // KYTY_NATIVE_GPU_SCAN_SHADOW (superkeka's scan beside the translator)
 #include "graphics/native_gpu/nativeStreamFlush.h"
 #include "graphics/native_gpu/nativeSubmit.h" // KYTY_GEM_BACKING_SUPPORTED + NativeSubmitter
@@ -1156,6 +1157,8 @@ void RunAtTopClock() {
 // KYTY_NATIVE_GPU_CTL=1: a debugging control socket, /tmp/kyty-ctl.sock (KYTY_NATIVE_GPU_CTL_SOCK
 // overrides it). One command per line, one reply line each:
 //   dump [N]  dump the next N flips (default 8) into KYTY_NATIVE_GPU_DUMP_DIR, render targets included
+//   record [N]  the buffers of the next N flips (default 30) with the guest memory their scans read, into
+//             KYTY_NATIVE_GPU_DUMP_DIR/buffers.rec (BufferRecorder; read by native_gpu_frame_replay)
 //   ping      "pong"
 //   pad play FILE [ELAPSED]  replay a gamepad recording as player 1 (PlayPadRecording)
 std::atomic<uint32_t>& DemandedDumps() {
@@ -1272,7 +1275,7 @@ void StartControlSocket() {
 		std::fprintf(stderr, "native shadow: control socket %s failed: %s\n", path, std::strerror(errno));
 		return;
 	}
-	std::fprintf(stderr, "native shadow: control socket %s (dump [N], crumbs N, cpshadow, ping)\n", path);
+	std::fprintf(stderr, "native shadow: control socket %s (dump [N], record [N], crumbs N, cpshadow, ping)\n", path);
 	std::thread([fd] {
 		for (;;) {
 			const int c = ::accept4(fd, nullptr, nullptr, SOCK_CLOEXEC);
@@ -1307,6 +1310,12 @@ void StartControlSocket() {
 					count = count != 0 ? count : 8u;
 					DemandedDumps().store(count);
 					std::snprintf(reply, sizeof(reply), "ok dumping the next %u flips\n", count);
+				} else if (line == "record" || std::sscanf(line.c_str(), "record %u", &count) == 1) {
+					// superkeka's (aab8ba46a): the buffers of N flips with the memory their scan read, for native_gpu_frame_replay.
+					const char* dir = std::getenv("KYTY_NATIVE_GPU_DUMP_DIR");
+					count           = count != 0 ? count : 30u;
+					BufferRecorder::Instance().Start(count, std::string(dir != nullptr ? dir : ".") + "/buffers.rec");
+					std::snprintf(reply, sizeof(reply), "ok recording the buffers of %u flips\n", count);
 				} else if (std::sscanf(line.c_str(), "wtrap %u", &count) == 1) {
 					CmdTrapDemand(count);
 					std::snprintf(reply, sizeof(reply), "ok trapping command writes for %u flips (KYTY_CMD_TRAP=1)\n", count);
@@ -1925,6 +1934,28 @@ public:
 				return m_gpu_words.Releases(addr, wide, function, ref, mask);
 			};
 		}
+		const bool rec = RecordBegin(true, guest, 1);
+		if (rec) {
+			opt.read = [read = std::move(opt.read)](uint64_t va, void* dst, size_t bytes) {
+				const size_t got = read(va, dst, bytes);
+				BufferRecorder::Instance().Touch(true, va, got);
+				return got;
+			};
+			opt.view = [view = std::move(opt.view)](uint64_t va, uint64_t dwords) {
+				const uint32_t* p = view(va, dwords);
+				BufferRecorder::Instance().Touch(true, va, p != nullptr ? 4ull * dwords : 0u);
+				return p;
+			};
+			if (opt.gpu_elsewhere) {
+				opt.gpu_elsewhere = [known = std::move(opt.gpu_elsewhere)](uint64_t addr, bool wide, uint32_t function, uint64_t ref, uint64_t mask) {
+					const bool yes = known(addr, wide, function, ref, mask);
+					if (yes) {
+						BufferRecorder::Instance().Known(true, addr);
+					}
+					return yes;
+				};
+			}
+		}
 		// (ours) A dispatch our upscaler or frame-generation hooks act on is cut, as in a graphics buffer.
 		ScanShadow::HookFn hook = PassthroughHookFn(NativeUpscaler::PassthroughHookMask() &
 		                                            (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookPacket | NativeUpscaler::kPtHookDepth));
@@ -1944,6 +1975,10 @@ public:
 			m_acb_pt.rewind_waits++;
 			last = {}; // the title ran meanwhile
 			SafeForms::ScanBuffer(reinterpret_cast<uint64_t>(guest.data()), static_cast<uint32_t>(guest.size()), opt, &scan);
+		}
+		if (rec) {
+			BufferRecorder::Instance().Planned(true, scan.plan, [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); });
+			m_record_planned[1] = true;
 		}
 		if (!SafeForms::AcbDirect(scan, 2)) {
 			const char* form = "a form";
@@ -2460,6 +2495,51 @@ public:
 		}
 		return hook;
 	}
+	// (ours; superkeka's BufferRecorder, aab8ba46a) A buffer's record. Ours scans a graphics buffer before Submit (the
+	// worker's ScanShadowNote), so its record opens at the scan and is written when the next buffer of its ring is
+	// scanned: the PlanWait answers of its translation are in by then. A buffer refused before its plan is not written.
+	bool RecordBegin(bool acb, std::span<const uint32_t> buf, uint32_t slot) {
+		BufferRecorder& r = BufferRecorder::Instance();
+		const size_t    k = acb ? 1 : 0;
+		if (m_recording[k].exchange(false, std::memory_order_acq_rel) && m_record_planned[k]) {
+			r.Done(acb, m_record_b[k]);
+		}
+		m_record_planned[k] = false;
+		if (!r.On()) {
+			return false;
+		}
+		r.Begin(acb);
+		r.Touch(acb, reinterpret_cast<uint64_t>(buf.data()), 4ull * buf.size());
+		RecordBuffer& b = m_record_b[k];
+		b               = {};
+		b.frame         = r.Frame();
+		b.va            = reinterpret_cast<uint64_t>(buf.data());
+		b.dwords        = static_cast<uint32_t>(buf.size());
+		b.slot          = slot;
+		m_recording[k].store(true, std::memory_order_release);
+		return true;
+	}
+	void RecordPlannedGraphics() {
+		const ScanShadow::Recorded s = m_scan_shadow.ForRecord();
+		RecordBuffer&                b = m_record_b[0];
+		b.mark                         = s.mark;
+		b.finished                     = s.finished;
+		b.pushed                       = s.pushed ? 1u : 0u;
+		BufferRecorder::Instance().Planned(false, *s.plan, [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); });
+		m_record_planned[0] = true;
+	}
+	std::array<std::atomic<bool>, 2> m_recording {};      // the open graphics and compute buffer go to BufferRecorder
+	std::array<bool, 2>              m_record_planned {}; // and has a plan
+	std::array<RecordBuffer, 2>      m_record_b {};
+
+public:
+	// LabelOracle::PlanWait answered for the buffer being translated (the worker's LabelPipeline).
+	void RecordAnswer(bool compute, LabelOracle::Plan plan) {
+		if (m_recording[compute ? 1 : 0].load(std::memory_order_acquire)) {
+			BufferRecorder::Instance().Answer(compute, plan);
+		}
+	}
+
 	void ScanShadowNote(std::span<const uint32_t> buf, bool acb, bool agr, std::function<bool()> part = {}) {
 		if (!ScanShadowOn()) {
 			return;
@@ -2496,16 +2576,47 @@ public:
 		// changed in the menu takes effect at the next one.
 		ScanShadow::HookFn hook =
 		    PassthroughHookFn(acb ? 0u : NativeUpscaler::PassthroughHookMask() | (PassthroughDisplayDccWanted() ? kPtHookDisplayDcc : 0u));
-		m_scan_shadow.Scan(buf, acb, agr, [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); },
-		                   acb ? 0u : reinterpret_cast<uint64_t>(t_scan_shadow_stop),
+		ScanShadow::ReadFn read = [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); };
+		const bool         rec  = !acb && !agr && RecordBegin(false, buf, 0);
+		if (rec) {
+			m_record_b[0].stop = reinterpret_cast<uint64_t>(t_scan_shadow_stop);
+			read               = [this](uint64_t va, void* dst, size_t bytes) {
+                const size_t got = static_cast<size_t>(ReadGuest(va, dst, bytes));
+                BufferRecorder::Instance().Touch(false, va, got);
+                return got;
+			};
+			if (view) {
+				view = [inner = std::move(view)](uint64_t va, uint64_t dwords) {
+					const uint32_t* p = inner(va, dwords);
+					BufferRecorder::Instance().Touch(false, va, p != nullptr ? 4ull * dwords : 0u);
+					return p;
+				};
+			}
+		}
+		m_scan_shadow.Scan(buf, acb, agr, read, acb ? 0u : reinterpret_cast<uint64_t>(t_scan_shadow_stop),
 		                   [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); }, view, hook ? &hook : nullptr,
 		                   std::move(part));
+		if (rec) {
+			RecordPlannedGraphics();
+		}
 	}
 	// (ours) KYTY_NATIVE_GPU_PASSTHROUGH_PARTS: the next part of the graphics buffer ScanShadowNote began in parts; false: none.
 	bool ScanShadowNext(bool* more) {
-		return m_scan_shadow.Next(
-		    more, [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); },
+		const bool rec = m_recording[0].load(std::memory_order_acquire);
+		const bool got = m_scan_shadow.Next(
+		    more,
+		    [this, rec](uint64_t va, void* dst, size_t bytes) {
+			    const size_t n = static_cast<size_t>(ReadGuest(va, dst, bytes));
+			    if (rec) {
+				    BufferRecorder::Instance().Touch(false, va, n);
+			    }
+			    return n;
+		    },
 		    [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); });
+		if (rec && got) {
+			RecordPlannedGraphics();
+		}
+		return got;
 	}
 	bool ScanShadowPartOpen() { return m_scan_shadow.PartOpen(); }
 	uint64_t ScanShadowTakeMark() { return m_scan_shadow.TakeMark(); }
@@ -10915,6 +11026,11 @@ public:
 	// pieces of the same queue still held come before it, then writes ahead in the ring that have not
 	// landed yet, then guest memory.
 	Plan PlanWait(const WaitCond& wait) override {
+		const Plan plan = PlanWaitNow(wait);
+		Shadow::Instance().RecordAnswer(!Shadow::GfxSlot(SlotOf(m_translating)), plan); // BufferRecorder
+		return plan;
+	}
+	Plan PlanWaitNow(const WaitCond& wait) {
 		// A guest compute queue has a hardware queue of its own (KFD): its wait is what the title wrote,
 		// run by the GPU as on PS5, and holds up nothing but that queue. So does a guest graphics queue
 		// while each has a gfx ring of its own (two with the BC-250's patched amdgpu, as on the PS5).
@@ -13776,6 +13892,7 @@ static void FrameTimesRecord() {
 
 void ShadowFlipStats(double present_seconds) {
 	FrameTimesRecord();
+	BufferRecorder::Instance().Flip();
 	static const bool on = EnvOn("KYTY_NATIVE_GPU_FLIP_STATS");
 	if (AuditOn()) {
 		g_audit_flip.fetch_add(1, std::memory_order_relaxed); // every flip, for KYTY_NATIVE_GPU_AUDIT's records
