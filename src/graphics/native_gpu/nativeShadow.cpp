@@ -5076,7 +5076,12 @@ public:
                     }
                 }
 			} else if (m_kfd_queues && !EnvIs("KYTY_NATIVE_GPU_STOCK_IRQ", "0") && m_submitter->CreateKfdRelay()) {
-				m_irq_event = m_irq_stock.Stock(m_gem->KfdFd());
+				// (Teo / txjc, 63a114cdb, PR #66) With the GPU id, the DRM file and a VA the event brings its own 32 KiB signal
+				// page, which Linux 7.3+ needs (the kernel-allocated page is gone: CREATE_EVENT fails with ENOMEM); the
+				// kernel's page on a kernel that takes neither. KYTY_NATIVE_GPU_KFD_USER_SIGNAL_PAGE=0: the kernel's only.
+				const bool own_page = !EnvIs("KYTY_NATIVE_GPU_KFD_USER_SIGNAL_PAGE", "0");
+				m_irq_event = m_irq_stock.Stock(m_gem->KfdFd(), own_page ? m_gem->KfdGpuId() : 0u, own_page ? m_gem->DrmFd() : -1,
+				                                own_page ? NativeSubmitter::kKfdSignalPageVa : 0ull);
 				m_irq_relay = m_irq_event != 0;
 			}
 			// A title's interrupts with context ids reach it through the EOP log (patched amdgpu), raised
