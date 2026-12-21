@@ -6,6 +6,7 @@
 #include "common/common.h"
 #include "common/debugCounters.h"
 #include "common/emulatorConfig.h"
+#include "common/liveFlags.h"
 #include "common/logging/log.h"
 #include "common/profiler.h"
 #include "common/stringUtils.h"
@@ -2290,8 +2291,9 @@ void FlipQueue::VrrWait(uint64_t serial, double until) {
 // KYTY_PACE_GRACE_V2=<ms> (off by default, at most 5 ms): at fixed refresh, when no flip is ready at a vblank but the
 // title has shown a flip at each of the last eight, wait up to <ms> for the one request still recording instead of
 // repeating the previous frame for a whole refresh. GT7 at 60 Hz: 2.5 ms halved the intervals over 30 ms (#47).
+// Live: KYTY_PACE_GRACE_V2_US=<us> in the live file overrides it while the title runs (0 = off), for A/B in one session.
 static int PaceGraceV2Us() {
-	static const int us = [] {
+	static const int start_us = [] {
 		const char* value = std::getenv("KYTY_PACE_GRACE_V2");
 		if (value == nullptr) {
 			return 0;
@@ -2299,14 +2301,17 @@ static int PaceGraceV2Us() {
 		const double ms = std::strtod(value, nullptr);
 		return ms > 0.0 ? static_cast<int>(std::min(ms, 5.0) * 1000.0) : 0;
 	}();
-	return us;
+	static const Common::Live::Int live("KYTY_PACE_GRACE_V2_US", start_us);
+	const int us = live.Get();
+	return us > 0 ? std::min(us, 5000) : 0;
 }
 
 bool FlipQueue::Flip(bool vrr, double now) {
 	KYTY_PROFILER_BLOCK("FlipQueue::Flip");
 
-	const int  grace_us = vrr ? 0 : PaceGraceV2Us();
-	const bool grace    = grace_us > 0;
+	const int  grace_setting = PaceGraceV2Us();
+	const int  grace_us      = vrr ? 0 : grace_setting;
+	const bool grace         = grace_us > 0;
 	m_mutex.Lock();
 	const double checked = grace ? FlipLogMs() : 0.0;
 	uint64_t     group   = ShowableGroupLocked();
@@ -2320,9 +2325,11 @@ bool FlipQueue::Flip(bool vrr, double now) {
 			return m_requests.size() == 1 && m_cpu_requests.empty() && !m_requests.front().direct &&
 			       m_requests.front().state == RequestState::Recording;
 		};
-		// Eight flips shown at consecutive fixed ticks: 8 refreshes of 16.67 ms plus 6 ms of slack.
-		const double oldest = m_grace_shown[m_grace_next];
-		if (oldest > 0.0 && checked >= oldest && checked - oldest <= 8.0 * 16.67 + 6.0 && eligible()) {
+		// Eight flips shown at consecutive fixed ticks: 8 refreshes of the output's period (16.67 ms at 60 Hz, 20 ms at
+		// 50 Hz, 8.34 ms at 120 Hz) plus 6 ms of slack.
+		const double period_ms = 1000.0 / static_cast<double>(std::max<uint32_t>(TitleVblankHzNow(), 1u));
+		const double oldest    = m_grace_shown[m_grace_next];
+		if (oldest > 0.0 && checked >= oldest && checked - oldest <= 8.0 * period_ms + 6.0 && eligible()) {
 			const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(grace_us);
 			m_grace_waiting     = true;
 			do {
@@ -2337,7 +2344,7 @@ bool FlipQueue::Flip(bool vrr, double now) {
 			m_grace_waiting = false;
 		}
 	}
-	if (PaceGraceV2Us() > 0 && (vrr || group == 0)) {
+	if (grace_setting > 0 && (vrr || group == 0)) {
 		m_grace_shown.fill(0.0);
 	}
 	if (group == 0) {
