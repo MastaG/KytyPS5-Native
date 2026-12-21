@@ -23,6 +23,8 @@
 #include "graphics/presentation/window/hostInput.h"
 #include "graphics/presentation/window/windowInternal.h"
 #include "kytyGitVersion.h"
+#include "common/liveFlags.h"
+#include "graphics/presentation/menuPause.h"
 #include "libs/controller.h"
 #include "loader/systemContent.h"
 
@@ -566,6 +568,19 @@ void WindowContext::ProcessEvent(double time_s) {
 	const bool menu_took = ProcessGameMenuInput(*event);
 	if (const int sync = TakeGameMenuPadSync(); sync != 0) {
 		SyncPadsForMenu(sync == 1, time_s);
+	}
+	// Graphics::MenuPause on: the title is also told its controller was taken while the menu is up, as a console does
+	// while its own menu is up; with the status flag (libSystemService) this is what a title pauses on. Compared on
+	// every input event, so the menu's own row takes effect with the press that changes it.
+	{
+		static bool marked = false;
+		if (const bool want = MenuPause::On() && GameMenuOpen(); want != marked) {
+			marked = want;
+			Controller::SetPadIntercepted(want);
+			// One line per change (the player's doing, so few): shows in live.log when the title was told.
+			Common::Live::Stat(want ? "[menu] pause with the Home menu: menu open, pad samples marked intercepted"
+			                        : "[menu] pause with the Home menu: pad samples no longer marked");
+		}
 	}
 	if (menu_took) {
 		return;

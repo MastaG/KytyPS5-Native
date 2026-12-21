@@ -186,6 +186,14 @@ export const FLAG_TABS: FlagTab[] = [
         ],
       },
       {
+        title: "HDR calibration",
+        flags: [
+          f("KYTY_HDR_PEAK_NITS", "Display peak brightness (nits)", "981", "What a game is told when it asks for the console's HDR adjustment: the brightest small highlight your display shows. Games that ask fit their HDR picture to it; a value above what the display can do loses detail in highlights. Read at game start. Not used in SDR. Not tried in games yet", nums("400", "500", "600", "700", "800", "981", "1000", "1200", "1500", "2000", "4000")),
+          f("KYTY_HDR_FRAME_NITS", "Display full-screen brightness (nits)", "637", "The brightest level your display holds over the whole screen; never above the peak (a higher value is not used, and the peak is answered instead when the peak is lower than this default)", nums("200", "300", "400", "500", "637", "800", "1000")),
+          f("KYTY_HDR_MIN_NITS", "Display darkest level (nits)", "0.125", "The darkest level above black your display shows; 0 for an OLED", nums("0", "0.005", "0.05", "0.125", "0.3")),
+        ],
+      },
+      {
         title: "Presentation",
         flags: [
           f("KYTY_FLIP_AHEAD", "Flip ahead", "Off", "A flip's copy is queued right behind its frame. Effect not measured"),
@@ -228,6 +236,7 @@ export const FLAG_TABS: FlagTab[] = [
             ]),
             needs: "vrr_anchor",
           },
+          f("KYTY_MENU_PAUSE", "Pause in menu", "Off", "While the Home menu is open the game is told the system's menu covers it, as on a console. A game that checks this pauses itself and goes on when the menu closes; one that does not check keeps running. Online games usually keep running by design. The Home menu has the same choice (Settings, Console), where it takes effect at once and is kept per game; this switch is the setting for every game"),
           {
             ...f("KYTY_MENU_LEGACY", "Home menu: old menu", "Off", "The old Home menu instead of the new one. The new menu is a side panel with tabs (L1 / R1) and PS5 button icons; Left / Right change values, Cross opens and runs rows; the upscaler, frame generation and a live render resolution are applied together with Square, then kept or undone after 15 s; Triangle held resets a row; Exit and Restart ask in a small card; after a change that needs a restart the menu offers one. Temporary: the old menu goes once the new one is checked"),
             needs: "menu_legacy",
@@ -313,6 +322,7 @@ export const FLAG_TABS: FlagTab[] = [
         flags: [
           f("KYTY_AUDIO2_PUSH_WAIT_SLOT", "Wait for a free audio slot", "Off", "A synchronous AudioOut2 push returns only once a queue entry is free"),
           f("KYTY_ACM_ASYNC", "Audio codec on its own thread", "Off", "ACM batch jobs run on a thread of their own"),
+          f("KYTY_AUDIO_HEADPHONES", "Headphones", "Off", "Diagnostic: the game is told its sound plays on headphones, as on a console with a headset on the controller. A game with a headphone mix may switch to it; the sound still goes to the same output. For hearing whether a game's mix changes. The Home menu has the same choice (Settings, Console), where it takes effect at once in a game that keeps checking and is kept per game; this switch is the setting for every game"),
         ],
       },
       {
@@ -394,6 +404,12 @@ export const FLAG_TABS: FlagTab[] = [
         flags: [
           f("KYTY_DATA_MOUNT", "Writable /data for the game", "Off", "Gives the game a writable /data folder of its own (_Data/<title id>, also as /SYSTEM_ROOT/data), for a game or patch that keeps data there; without it such a store shows a loading error"),
           f("KYTY_NET_OFFLINE_ISOLATE", "Isolate offline games", "Off", "While the network is set as not connected, the game cannot reach outside the PC"),
+        ],
+      },
+      {
+        title: "Console settings",
+        flags: [
+          f("KYTY_SYSPARAM_HOST", "Date and time settings from this system", "Off", "The time zone, daylight saving, date format and 12 or 24-hour clock a game asks the console for are this system's (its time zone; the formats of its locale, from the session or locale.conf). Off: UTC+3 without daylight saving, day/month/year and 24-hour, wherever the system is. The clock itself follows this system either way. Not tried in games yet"),
         ],
       },
     ],

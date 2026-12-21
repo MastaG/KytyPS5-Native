@@ -36,8 +36,14 @@
 # ~/.config/KytyPS5-Native/audio/<title id> and ~/.config/KytyPS5-Native/audio-default hold the audio
 # output's channels (KYTY_AUDIO_CHANNELS): 2, 6 or 8, or auto for what the device reports. The game's
 # file wins over the global one. The plugin writes them.
+# ~/.config/KytyPS5-Native/language/<title id> and ~/.config/KytyPS5-Native/language-default hold the console
+# language a game runs in, as its code (ja-JP, en-US, ... uk-UA: Kyty's console languages). The game's file wins over
+# the global one, and both over Steam's language (--console-language in the shortcut). The plugin writes them.
 # ~/.config/KytyPS5-Native/hdr/<title id> holds on or off: the game's HDR, over the plugin's switch for all
 # games ($CONFIG/sdr). The plugin's game page writes it.
+# ~/.config/KytyPS5-Native/user-name holds the PS5 user name games see (its first line, 1 to 16 bytes); without it,
+# ~/.config/KytyPS5-Native/user-name-steam (an empty file) takes the Steam name of the account last signed in.
+# Neither: Kyty's own name, "Kyty". The plugin's "PS5 user name" row writes them.
 # Saves: ~/.local/share/KytyPS5-Native/data. Log: ~/.local/share/KytyPS5-Native/logs/<title id>.log
 # Restart game (the in-game Home menu): Kyty exits with RESTART_STATUS (given to it as KYTY_RESTART_EXIT_CODE; without
 # that variable the menu has no Restart row) and this script execs itself again, in the same process (same PID, process
@@ -222,6 +228,26 @@ done
 case $audio_channels in
 2 | 6 | 8) export KYTY_AUDIO_CHANNELS=$audio_channels ;;
 esac
+# The console language (--console-language, a number in Kyty's list, src/common/localization.cpp): the game's own
+# file, else the one for every game, else Steam's language from the shortcut's launch options (LANGUAGE_ARGS above).
+# A file holds the language's code. A word that is no console language is not used, the log says so, and the next
+# source decides.
+CONSOLE_LOCALES=(ja-JP en-US fr-FR es-ES de-DE it-IT nl-NL pt-PT ru-RU ko-KR zh-Hant zh-Hans fi-FI sv-SE da-DK no-NO
+	pl-PL pt-BR en-GB tr-TR es-419 ar-AE fr-CA cs-CZ hu-HU el-GR ro-RO th-TH vi-VN id-ID uk-UA)
+for f in "$CONFIG/language/$TITLE" "$CONFIG/language-default"; do
+	[ -f "$f" ] || continue
+	language_word=$(head -1 "$f" | tr -d '[:space:]')
+	language_number=
+	for i in "${!CONSOLE_LOCALES[@]}"; do
+		[ "${CONSOLE_LOCALES[$i]}" = "$language_word" ] && language_number=$i
+	done
+	if [ -n "$language_number" ]; then
+		LANGUAGE_ARGS="--console-language $language_number"
+		echo "console language: $language_word ($language_number) from $f" >> "$LOG"
+		break
+	fi
+	echo "console language: $f holds '$language_word', not a console language: not used" >> "$LOG"
+done
 # Games run on the gamescope Xwayland Steam gives them, the base layer is set on the root one (:0).
 # Kyty reads gamescope's state (VRR, refresh rate) on the root one too.
 export DISPLAY=${DISPLAY:-:1}
@@ -480,6 +506,68 @@ if [ "$hdr_want" = 1 ] && [ "$hdr_display" = 1 ]; then
 		HDR_FB="Steam gave no gamescope Wayland socket"
 	fi
 fi
+# The PS5 user name (--user-name): what a game shows as the player and may write into its saves' descriptions.
+# $CONFIG/user-name: the name on its first line. Without that file, $CONFIG/user-name-steam (empty; the plugin's
+# "PS5 user name" row) takes the Steam name of the account last signed in (Steam's config/loginusers.vdf). Control
+# characters are dropped and a name longer than Kyty's 16 bytes is cut on a whole character. No file, or no usable
+# name: no argument, so Kyty's own "Kyty", as before. The log gets where the name came from and its length, not the name.
+USER_ARGS=()
+if [ -s "$CONFIG/user-name" ] || [ -e "$CONFIG/user-name-steam" ]; then
+	user_name=$(CONFIG=$CONFIG python3 -I - 2>>"$LOG" <<'PY'
+import os, re, sys, unicodedata
+config, home = os.environ["CONFIG"], os.environ.get("HOME", "")
+
+
+def clean(text):
+    """Without control characters and outer blanks, at most 16 bytes of UTF-8 ending on a whole character."""
+    text = "".join(c for c in text if unicodedata.category(c)[0] != "C").strip()
+    return text.encode()[:16].decode("utf-8", "ignore").strip(), len(text.encode())
+
+
+def steam_name():
+    for base in (".local/share/Steam", ".steam/steam"):
+        try:
+            with open(os.path.join(home, base, "config/loginusers.vdf"), encoding="utf-8", errors="replace") as f:
+                text = f.read(1 << 20)
+        except OSError:
+            continue
+        users = []
+        for block in re.findall(r'"\d+"\s*\{([^{}]*)\}', text):
+            keys = {k.lower(): re.sub(r"\\(.)", r"\1", v) for k, v in re.findall(r'"((?:[^"\\]|\\.)*)"\s+"((?:[^"\\]|\\.)*)"', block)}
+            if keys.get("personaname"):
+                users.append((keys.get("mostrecent") == "1", keys["personaname"]))
+        if users:
+            return sorted(users, key=lambda u: not u[0])[0][1]
+    return None
+
+
+source, raw = "the user-name file", None
+try:
+    with open(os.path.join(config, "user-name"), encoding="utf-8", errors="replace") as f:
+        raw = f.readline()
+except OSError:
+    pass
+if raw is None or not clean(raw)[0]:
+    raw = None
+    if os.path.lexists(os.path.join(config, "user-name-steam")):
+        source, raw = "the Steam name", steam_name()
+        if raw is None:
+            print("user name: asked for the Steam name, none found in Steam's loginusers.vdf: Kyty's own", file=sys.stderr)
+            sys.exit(0)
+if raw is None:
+    print("user name: the user-name file holds no usable name: Kyty's own", file=sys.stderr)
+    sys.exit(0)
+name, full = clean(raw)
+if not name:
+    print(f"user name: {source} holds no usable name: Kyty's own", file=sys.stderr)
+    sys.exit(0)
+cut = f", cut from {full} bytes" if full > len(name.encode()) else ""
+print(f"user name: from {source}, {len(name.encode())} bytes{cut}", file=sys.stderr)
+sys.stdout.write(name)
+PY
+	)
+	[ -n "$user_name" ] && USER_ARGS=(--user-name "$user_name")
+fi
 # A game with a tested upscaler profile (title-profiles/*.json naming its title id, or one of its other regions' in
 # the profile's "title_ids", and its version; the one made from this very executable first) runs with it: Kyty hooks
 # the game's TAA or FSR3 there and checks the live bindings before it replaces anything. The profile is copied to the
@@ -562,7 +650,8 @@ try:
             k, _, v = line.strip().partition('=')
             if (k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT',
                      'KYTY_UPSCALER_SHARPNESS', 'KYTY_HLX_BACKEND', 'KYTY_RENDER_RESOLUTION',
-                     'KYTY_UPSCALER_FIT', 'KYTY_HLX_DESPECKLE', 'KYTY_PAD_GLYPHS', 'KYTY_SHARPEN', 'KYTY_IMAGE_SOURCE',
+                     'KYTY_UPSCALER_FIT', 'KYTY_HLX_DESPECKLE', 'KYTY_PAD_GLYPHS', 'KYTY_SHARPEN', 'KYTY_IMAGE_SOURCE', 'KYTY_MENU_PAUSE',
+                     'KYTY_AUDIO_HEADPHONES',
                      'KYTY_MAKO_FG_RUNTIME', 'KYTY_MAKO_FG_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK', 'KYTY_MAKO_FG_PACE_LEAD')
                     or k.startswith('KYTY_POSTFX_')) \
                     and v and not (E.get(k) and pinned(k)):
@@ -1248,7 +1337,7 @@ oom_adj() {
 		SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_RESTART_EXIT_CODE=$RESTART_STATUS \
 			KYTY_GAMESCOPE_APPID=$GAME_APPID "$EMU" --game "$GAME" \
 			--screen-width "${SCREEN%x*}" --screen-height "${SCREEN#*x}" --fullscreen --no-splash --skip-notice-screen $HDR_ARGS $LANGUAGE_ARGS \
-			"${ADDCONT_ARGS[@]}" "${PATCH_ARGS[@]}" "${PRESENT_ARGS[@]}" "${VBLANK_ARGS[@]}" "${EXTRA_ARGS[@]}"
+			"${ADDCONT_ARGS[@]}" "${PATCH_ARGS[@]}" "${PRESENT_ARGS[@]}" "${VBLANK_ARGS[@]}" "${USER_ARGS[@]}" "${EXTRA_ARGS[@]}"
 	}
 	# The mouse cursor hides after 2 s without mouse activity and a mouse brings it back; the controller's touch pad
 	# moves no cursor, since kyty-lodhw holds it while the game runs. KYTYPS5_HIDE_CURSOR=0 (the env file) keeps it shown.

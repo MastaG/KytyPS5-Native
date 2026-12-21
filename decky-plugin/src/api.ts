@@ -45,12 +45,17 @@ export interface State {
   games: Game[];
   gone: Record<string, { appid: number; own?: boolean }>;
   hdr: boolean;
+  // The PS5 user name games see: mode kyty | steam | custom; custom is the name typed into the user-name file (in use
+  // or set aside, "" when none); steam is the Steam name as it would be passed ("" when none is found).
+  user_name: { mode: string; custom: string; steam: string };
   // The other Decky plugins: `keep` is on when one is left running while a game plays (the others are turned off).
   plugins: { name: string; keep: boolean }[];
   // The refresh rate Kyty gives every game, in Hz: "60" (its default), "90" or "120".
   vblank: string;
   // The audio output's channels for every game: "auto" (what the device reports), "2", "6" or "8".
   audio: string;
+  // The console language for every game: "steam" (Steam's language, through the shortcut) or one of Kyty's codes.
+  language: string;
   kernel: { items: KernelItem[]; method: "files" | "rpm-ostree" | "limine" | "unsupported"; ours: boolean; reboot: boolean; all_ok: boolean };
   game_running: boolean;
 }
@@ -99,6 +104,8 @@ export interface GameInfo {
   vblank: string;
   // The game's own audio channels: "global" (the setting for every game), "auto", "2", "6" or "8".
   audio: string;
+  // The game's own console language: "global" (the setting for every game) or one of Kyty's codes.
+  language: string;
   // The in-game menu's file (menu/<title id>): "default" when it holds none, else game | hlx_fsr4 | hlx_dlss_e |
   // fsr3 | hlx_fsr4_full.
   upscaler: string;
@@ -269,6 +276,7 @@ export const pcSetup = callable<[], Result>("pc_setup");
 export const pcUndo = callable<[], Result>("pc_undo");
 export const setGamesDir = callable<[path: string], void>("set_games_dir");
 export const setHdr = callable<[on: boolean], Result>("set_hdr");
+export const setUserName = callable<[mode: string, name?: string], Result & { name?: string }>("set_user_name");
 export const setPluginKeep = callable<[name: string, keep: boolean], Result>("set_plugin_keep");
 const setArtVersion = callable<[version: number], void>("set_art_version");
 export const getGame = callable<[titleId: string], GameInfo | null>("get_game");
@@ -338,6 +346,8 @@ export const setGameHdr = callable<[titleId: string, mode: string], Result>("set
 export const setVblankDefault = callable<[rate: string], Result>("set_vblank_default");
 export const setAudio = callable<[titleId: string, mode: string], Result>("set_audio");
 export const setAudioDefault = callable<[mode: string], Result>("set_audio_default");
+export const setLanguage = callable<[titleId: string, code: string], Result>("set_language");
+export const setLanguageDefault = callable<[code: string], Result>("set_language_default");
 export const getPatches = callable<[titleId: string, again: boolean], Patches>("get_patches");
 // With no name and `on` false: all of them off.
 export interface Flags {

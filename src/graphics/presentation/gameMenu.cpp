@@ -1,4 +1,6 @@
 #include "graphics/presentation/gameMenu.h"
+#include "common/liveFlags.h"
+#include "graphics/presentation/menuPause.h"
 
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/imageOptionsCatalog.h"
@@ -11,6 +13,7 @@
 #include "graphics/presentation/exitVideo.h"
 #include "loader/gamePatch.h"
 #include "loader/graphicsSettings.h"
+#include "libs/audioHeadphones.h"
 #include "loader/padGlyphs.h"
 #include "loader/pssrUnlock.h"
 #include "loader/liveRenderScale.h"
@@ -1328,6 +1331,11 @@ bool g_flip_rate_title = [] {
 // The Controller prompts row (Controllers tab; loader/padGlyphs.h): once it changed the choice, the menu file gets a
 // KYTY_PAD_GLYPHS line (the run script passes it at the next start; a value the title's env file pins wins over it).
 std::atomic<bool> g_pad_prompts_set {false};
+// The same for the Console tab's "Pause in menu" row (graphics/presentation/menuPause.h): a
+// KYTY_MENU_PAUSE line once the row changed it.
+std::atomic<bool> g_menu_pause_set {false};
+// And for its "Headphones" row (libs/audioHeadphones.h): a KYTY_AUDIO_HEADPHONES line.
+std::atomic<bool> g_headphones_set {false};
 
 // The run script passes KYTY_MENU_SETTINGS (~/.config/KytyPS5-Native/menu/<title id>): the upscaler, frame
 // generation and flip rate cap chosen on the Upscaling page are written there, and the next start uses them.
@@ -1412,6 +1420,8 @@ void SaveMenuChoiceNow() {
 			// (the former "Audio reflections" row's lines: AudioPropagation is always on now)
 			if (key == "KYTY_AUDIO_PROPAGATION" || key == "KYTY_AUDIO_PROPAGATION_GAIN") continue;
 			if (key == "KYTY_PAD_GLYPHS" && g_pad_prompts_set.load()) continue;
+			if (key == "KYTY_MENU_PAUSE" && g_menu_pause_set.load()) continue;
+			if (key == "KYTY_AUDIO_HEADPHONES" && g_headphones_set.load()) continue;
 			kept.push_back(l);
 		}
 		std::fclose(old);
@@ -1468,6 +1478,8 @@ void SaveMenuChoiceNow() {
 		if (g_pad_prompts_set.load()) {
 			std::fprintf(f, "KYTY_PAD_GLYPHS=%s\n", Loader::PadGlyphs::ChoiceValue(Loader::PadGlyphs::CurrentChoice()));
 		}
+		if (g_menu_pause_set.load()) std::fprintf(f, "KYTY_MENU_PAUSE=%d\n", MenuPause::On() ? 1 : 0);
+		if (g_headphones_set.load()) std::fprintf(f, "KYTY_AUDIO_HEADPHONES=%d\n", Libs::Audio::Headphones::On() ? 1 : 0);
 		if (std::fclose(f) == 0) {
 			std::rename(tmp.c_str(), path);
 		}
@@ -2180,8 +2192,8 @@ int NextStartChanges() {
 // StepPadRow, ...): only how the menu is laid out and walked through is new. Values do not wrap: a side whose step
 // would wrap has no arrow and Left / Right there do nothing. Main: Resume, Settings, Restart game, Exit game; Settings:
 // the tabs (L1 / R1), each a list; a pad's page and its mapping page stay under the Controllers tab.
-enum class V2Tab : int { Graphics, Picture, Game, Controllers, Patches, System, Count }; // (the overlay mode: a Main page row)
-constexpr const char* kV2TabNames[] = {"Graphics", "Picture", "Game", "Controllers", "Patches", "System"};
+enum class V2Tab : int { Graphics, Picture, Game, Controllers, Console, Patches, System, Count }; // (the overlay mode: a Main page row)
+constexpr const char* kV2TabNames[] = {"Graphics", "Picture", "Game", "Controllers", "Console", "Patches", "System"};
 static_assert(std::size(kV2TabNames) == static_cast<size_t>(V2Tab::Count));
 
 struct V2Row {
@@ -2271,8 +2283,9 @@ std::vector<V2Tab> V2Tabs() {
 	t.push_back(V2Tab::Picture);
 	if (Loader::GraphicsSettings::Snapshot().active) t.push_back(V2Tab::Game);
 	t.push_back(V2Tab::Controllers);
+	t.push_back(V2Tab::Console); // (what the game is told about the console: pause with this menu, headphones)
 	t.push_back(V2Tab::Patches);
-	if (DeckyBundle::Available()) t.push_back(V2Tab::System);
+	if (DeckyBundle::Available()) t.push_back(V2Tab::System); // (Kyty's own upkeep: the Decky plugin it ships)
 	return t;
 }
 
@@ -3081,6 +3094,54 @@ void V2DeckyAsk(int what) {
 	SetState(s);
 }
 
+void SetMenuPauseRow(bool on) {
+	if (MenuPause::On() == on) return;
+	MenuPause::Set(on); // (the window marks the pad samples on this same input event)
+	g_menu_pause_set.store(true);
+	SaveMenuChoice();
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void SetHeadphonesRow(bool on) {
+	if (Libs::Audio::Headphones::On() == on) return;
+	Libs::Audio::Headphones::Set(on);
+	Common::Live::Stat(on ? "[audio-api] headphones row: main-output ports now answer output 0x40 (headphones)"
+	                      : "[audio-api] headphones row: main-output ports now answer output 1 again");
+	g_headphones_set.store(true);
+	SaveMenuChoice();
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+
+void V2ConsoleRows(V2Page& p) {
+	const bool on = MenuPause::On();
+	V2Row      r;
+	r.label     = "Pause in menu";
+	r.value     = on ? "On" : "Off";
+	r.can_left  = on;
+	r.can_right = !on;
+	r.desc      = "While this menu is open the game is told the console's menu covers it, as on a PS5. A game that checks "
+	              "this pauses itself. Kept for this game.";
+	r.step      = [on](int d) { SetMenuPauseRow(d > 0 ? true : d < 0 ? false : !on); };
+	r.activate  = [on] { SetMenuPauseRow(!on); };
+	r.reset     = [] { SetMenuPauseRow(false); };
+	p.rows.push_back(std::move(r));
+	{
+		const bool hp = Libs::Audio::Headphones::On();
+		V2Row      h;
+		h.label     = "Headphones";
+		h.value     = hp ? "On" : "Off";
+		h.can_left  = hp;
+		h.can_right = !hp;
+		h.desc      = "The game is told its sound plays on headphones. A game with a headphone mix may switch to it; the "
+		              "output stays the same. Kept for this game.";
+		h.step      = [hp](int d) { SetHeadphonesRow(d > 0 ? true : d < 0 ? false : !hp); };
+		h.activate  = [hp] { SetHeadphonesRow(!hp); };
+		h.reset     = [] { SetHeadphonesRow(false); };
+		p.rows.push_back(std::move(h));
+	}
+}
+
 void V2SystemRows(V2Page& p) {
 	namespace DB     = DeckyBundle;
 	const DB::Status s = DB::Get();
@@ -3223,6 +3284,7 @@ V2Page V2Build(const MenuState& state) {
 				case V2Tab::Picture: V2PictureRows(p); break;
 				case V2Tab::Game: V2GameRows(p); break;
 				case V2Tab::Controllers: V2ControllerRows(p, state); break;
+				case V2Tab::Console: V2ConsoleRows(p); break;
 				case V2Tab::System: V2SystemRows(p); break;
 				default: V2PatchRows(p); break;
 			}

@@ -1,4 +1,5 @@
 #include "libs/audio.h"
+#include "libs/audioHeadphones.h"
 #include "libs/audio_internal.h"
 #include "libs/errno.h"
 #include "libs/padPorts.h"
@@ -790,9 +791,28 @@ void TestPadPortsFollowTheActivePad() {
 		return state.output;
 	};
 
+	// The main output's answer: 1, or 0x40 (headphones) when this run has KYTY_AUDIO_HEADPHONES=1.
+	const char*    headphones = std::getenv("KYTY_AUDIO_HEADPHONES");
+	const uint16_t main_out   = headphones != nullptr && headphones[0] == '1' && headphones[1] == '\0' ? 0x40 : 1;
+	const auto     main_port  = CreatePort(context, make(0));
+	Check(output(main_port) == main_out, "the main port did not report the main output (or headphones with the switch)");
+	// The Home menu's row changes the answer while running; each change counts as a reroute, setting the same value does not.
+	const bool     was_on   = main_out == 0x40;
+	const uint16_t reroutes = state.reroute_counter;
+	Libs::Audio::Headphones::Set(!was_on);
+	Check(output(main_port) == (was_on ? 1 : 0x40), "the main port did not follow the headphones switch while running");
+	Check(state.reroute_counter == static_cast<uint16_t>(reroutes + 1), "a headphones change did not raise the reroute counter");
+	Libs::Audio::Headphones::Set(!was_on);
+	Check(output(main_port) == (was_on ? 1 : 0x40) && state.reroute_counter == static_cast<uint16_t>(reroutes + 1),
+	      "setting the same headphones value counted as a reroute");
+	Libs::Audio::Headphones::Set(was_on);
+	Check(output(main_port) == main_out && state.reroute_counter == static_cast<uint16_t>(reroutes + 2),
+	      "the main port did not go back with the headphones switch");
+	AudioOut2::AudioOut2PortDestroy(main_port);
+
 	// No pad, or a DualShock 4: the main output.
 	Libs::Controller::SetActiveControllerPadPorts(false, false);
-	Check(output(speaker_port) == 1 && output(vibration_port) == 1, "a pad port claimed a controller without one");
+	Check(output(speaker_port) == main_out && output(vibration_port) == main_out, "a pad port claimed a controller without one");
 
 	// A DualSense has both ports.
 	Libs::Controller::SetActiveControllerPadPorts(true, true);
@@ -801,7 +821,7 @@ void TestPadPortsFollowTheActivePad() {
 
 	// An Xbox/XInput pad has no pad speaker, but its rumble motors take the vibration port.
 	Libs::Controller::SetActiveControllerPadPorts(false, true);
-	Check(output(speaker_port) == 1, "an Xbox pad claimed a pad speaker it does not have");
+	Check(output(speaker_port) == main_out, "an Xbox pad claimed a pad speaker it does not have");
 	Check(output(vibration_port) == 4, "an Xbox pad did not report its vibration port");
 
 	Libs::Controller::SetActiveControllerPadPorts(false, false);

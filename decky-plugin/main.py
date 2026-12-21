@@ -19,6 +19,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.request
 import zipfile
 
@@ -158,6 +159,13 @@ UPDATE_FLAG = os.path.join(CONFIG_DIR, "update-available")
 # Present while games run in SDR (the HDR toggle off). Absent, as by default, the launch wrapper passes
 # --hdr when gamescope outputs HDR (Steam's display setting).
 SDR_FLAG = os.path.join(CONFIG_DIR, "sdr")
+# The PS5 user name games see (the launch wrapper's --user-name): USER_NAME_FILE holds a name typed in the row (its first
+# line); without it USER_NAME_STEAM (empty) takes the Steam name. Neither: Kyty's own name. USER_NAME_OFF is the
+# hand-typed file set aside while another choice is made, so the row never deletes it.
+USER_NAME_FILE = os.path.join(CONFIG_DIR, "user-name")
+USER_NAME_STEAM = os.path.join(CONFIG_DIR, "user-name-steam")
+USER_NAME_OFF = os.path.join(CONFIG_DIR, "user-name.off")
+USER_NAME_MODES = ("kyty", "steam", "custom")
 # Before HDR became the default, the toggle turned it on with this flag; it is removed when the toggle
 # is used and does nothing any more.
 OLD_HDR_FLAG = os.path.join(CONFIG_DIR, "hdr")
@@ -267,6 +275,10 @@ FLAG_WRAPPER_OWN = {"KYTY_UPSCALER", "KYTY_UPSCALE_PRESET", "KYTY_UPSCALE_OUTPUT
                     "KYTY_FLIP_RATE", "KYTY_NATIVE_RT", "KYTY_MENU_SETTINGS", "KYTY_RENDER_PRESET_PATCH",
                     "KYTY_RENDER_RESOLUTION", "KYTYPS5_TRINITY"}
 AUDIO_DIR = os.path.join(CONFIG_DIR, "audio")
+# The console language a game runs in, by its code (one of TROPHY_LOCALES, Kyty's console languages): the game's own
+# file, and the one for every game. Without either the wrapper takes Steam's language from the shortcut.
+LANGUAGE_DIR = os.path.join(CONFIG_DIR, "language")
+LANGUAGE_DEFAULT = os.path.join(CONFIG_DIR, "language-default")
 # The in-game menu's choices, ~/.config/KytyPS5-Native/menu/<title id>: KYTY_UPSCALER, KYTY_FRAMEGEN and
 # KYTY_FLIP_RATE lines Kyty writes when they are switched on its Upscaling page; the launch wrapper reads
 # them at the next start, over the game's title-defaults and under its env file. The game page sets the
@@ -1840,6 +1852,85 @@ def _audio_read(path):
     return word if word in AUDIO_MODES else None
 
 
+def _user_name_clean(text):
+    """As the launch wrapper: no control characters or outer blanks, at most 16 bytes on a whole character."""
+    text = "".join(c for c in text if unicodedata.category(c)[0] != "C").strip()
+    return text.encode()[:16].decode("utf-8", "ignore").strip()
+
+
+def _steam_persona(home=None):
+    """The Steam name of the account last signed in (config/loginusers.vdf), as the launch wrapper reads it; None."""
+    for base in (".local/share/Steam", ".steam/steam"):
+        try:
+            with open(os.path.join(home or HOME, base, "config/loginusers.vdf"), encoding="utf-8", errors="replace") as f:
+                text = f.read(1 << 20)
+        except OSError:
+            continue
+        users = []
+        for block in re.findall(r'"\d+"\s*\{([^{}]*)\}', text):
+            keys = {k.lower(): re.sub(r"\\(.)", r"\1", v)
+                    for k, v in re.findall(r'"((?:[^"\\]|\\.)*)"\s+"((?:[^"\\]|\\.)*)"', block)}
+            if keys.get("personaname"):
+                users.append((keys.get("mostrecent") == "1", keys["personaname"]))
+        if users:
+            return sorted(users, key=lambda u: not u[0])[0][1]
+    return None
+
+
+def _user_name_line(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return _user_name_clean(f.readline())
+    except OSError:
+        return ""
+
+
+def _user_name_state():
+    """What the row shows: the choice in force, the hand-typed name (in use or set aside) and the Steam name."""
+    custom = _user_name_line(USER_NAME_FILE)
+    mode = "custom" if custom else "steam" if os.path.lexists(USER_NAME_STEAM) else "kyty"
+    return {"mode": mode, "custom": custom or _user_name_line(USER_NAME_OFF), "steam": _user_name_clean(_steam_persona() or "")}
+
+
+def _user_name_write(name):
+    """The typed name becomes the user-name file (first line). Returns the name as kept: cleaned, at most 16 bytes."""
+    kept = _user_name_clean(name)
+    if not kept:
+        raise OSError("no usable name: it is empty after control characters and blanks are removed")
+    _mkdir_user(CONFIG_DIR)
+    # Root writes in the user's folder: a link or anything else at that name is removed first, never written through.
+    for path in (USER_NAME_FILE, USER_NAME_OFF):
+        if os.path.lexists(path):
+            os.remove(path)
+    fd = os.open(USER_NAME_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(kept + "\n")
+    os.lchown(USER_NAME_FILE, *_ids())
+    return kept
+
+
+def _user_name_set(mode, name=None):
+    """kyty, steam: the typed name is set aside, not deleted; custom: it comes back, or `name` replaces it."""
+    if mode == "custom":
+        if name is not None:
+            return _user_name_write(name)
+        if not _user_name_line(USER_NAME_FILE):
+            if not _user_name_line(USER_NAME_OFF):
+                raise OSError("no name entered yet")
+            os.replace(USER_NAME_OFF, USER_NAME_FILE)
+        return _user_name_line(USER_NAME_FILE)
+    if os.path.lexists(USER_NAME_FILE):
+        os.replace(USER_NAME_FILE, USER_NAME_OFF)
+    if mode == "steam":
+        _mkdir_user(CONFIG_DIR)
+        # Root writes in the user's folder: never through a link put there.
+        os.close(os.open(USER_NAME_STEAM, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644))
+        os.lchown(USER_NAME_STEAM, *_ids())
+    elif os.path.lexists(USER_NAME_STEAM):
+        os.remove(USER_NAME_STEAM)
+    return ""
+
+
 def _audio_write(path, mode):
     """The file the wrapper reads; none when mode is None."""
     if mode is None:
@@ -3082,9 +3173,11 @@ class Plugin:
             "games": games,
             "gone": {k: v for k, v in known.items() if k not in {g["title_id"] for g in games} and v.get("appid")},
             "hdr": not os.path.exists(SDR_FLAG),
+            "user_name": _user_name_state(),
             "plugins": _plugins_state(),
             "vblank": _vblank_read(VBLANK_DEFAULT) or "screen",
             "audio": _audio_read(AUDIO_DEFAULT) or "auto",
+            "language": _word_read(LANGUAGE_DEFAULT, TROPHY_LOCALES) or "steam",
             "ps5_apu": _ps5_apu(),
             "kernel": _kernel_status(),
             "game_running": _game_running(),
@@ -3521,6 +3614,7 @@ class Plugin:
             "present_mode": _present_mode(title_id),
             "vblank": _vblank_read(os.path.join(VBLANK_DIR, title_id)) or "global",
             "audio": _audio_read(os.path.join(AUDIO_DIR, title_id)) or "global",
+            "language": _word_read(os.path.join(LANGUAGE_DIR, title_id), TROPHY_LOCALES) or "global",
             **_launch_settings(title_id, param.get("contentVersion") or ""),
             "facts": _param_facts(param),
             "format": _dump_format(g["path"]),
@@ -3738,6 +3832,28 @@ class Plugin:
             await asyncio.to_thread(_vblank_write, VBLANK_DEFAULT, None if rate == "screen" else rate)
         except OSError as e:
             decky.logger.exception("refresh rate default file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_language(self, title_id, code):
+        """This game's console language: one of Kyty's, or "global" for the setting for every game."""
+        if code not in TROPHY_LOCALES + ("global",) or not title_id or os.path.basename(title_id) != title_id or title_id in (".", ".."):
+            return {"ok": False, "log": "not a console language of a game"}
+        try:
+            await asyncio.to_thread(_audio_write, os.path.join(LANGUAGE_DIR, title_id), None if code == "global" else code)
+        except OSError as e:
+            decky.logger.exception("language file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_language_default(self, code):
+        """The console language for every game: one of Kyty's, or "steam" for Steam's language."""
+        if code not in TROPHY_LOCALES + ("steam",):
+            return {"ok": False, "log": "not a console language"}
+        try:
+            await asyncio.to_thread(_audio_write, LANGUAGE_DEFAULT, None if code == "steam" else code)
+        except OSError as e:
+            decky.logger.exception("language default file")
             return {"ok": False, "log": str(e)}
         return {"ok": True}
 
@@ -4090,6 +4206,18 @@ class Plugin:
         except OSError as e:
             decky.logger.error("hdr: %s", e)
             return {"ok": False, "log": str(e)}
+
+    async def set_user_name(self, mode, name=None):
+        """The PS5 user name games see: Kyty's own, the Steam name, or a typed one (`name`; without it the one
+        typed before). `name` in the answer is the typed name as kept, which is shorter when it was cut."""
+        if mode not in USER_NAME_MODES or not (name is None or (mode == "custom" and isinstance(name, str) and len(name) <= 256)):
+            return {"ok": False, "log": "not a user name choice"}
+        try:
+            kept = await asyncio.to_thread(_user_name_set, mode, name)
+        except OSError as e:
+            decky.logger.error("user name: %s", e)
+            return {"ok": False, "log": str(e)}
+        return {"ok": True, "name": kept}
 
     async def set_plugin_keep(self, name, keep):
         """Leave this plugin on while a game runs (keep), or turn it off with the others."""

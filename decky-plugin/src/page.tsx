@@ -10,6 +10,7 @@ import {
   Field,
   Focusable,
   Tabs,
+  TextField,
   ToggleField,
   useParams,
 } from "@decky/ui";
@@ -24,7 +25,9 @@ import {
   setAudioDefault,
   setGamesDir,
   setHdr,
+  setLanguageDefault,
   setPluginKeep,
+  setUserName,
   setVblankDefault,
   toast,
   usePlugin,
@@ -33,6 +36,7 @@ import { openControllers, openFlags, openGame, openSteamPage } from "./routes";
 import { PcRows } from "./pc";
 import { Action, SetupRows } from "./setup";
 import { setTrophiesInSteam, showTrophies } from "./trophies";
+import { CONSOLE_LANGUAGES } from "./languages";
 
 // Under Steam's header, by the size Steam sets for it. A page that scrolls by itself also ends above
 // Steam's footer (the button hints): a row under it could not be scrolled into view. Tabs leave that
@@ -180,6 +184,9 @@ const AUDIO_MODES: [string, string][] = [
 
 // The settings for every game; a game's own page can set some of them for that game.
 function SettingsTab({ view, state }: { view: PluginView; state: State }) {
+  // The PS5 user name row: Custom picked with no name saved yet, and the text being typed (null: the saved one).
+  const [nameEntry, setNameEntry] = useState(false);
+  const [nameText, setNameText] = useState<string | null>(null);
   const { busy, run } = view;
   return (
     <Scroll>
@@ -229,6 +236,88 @@ function SettingsTab({ view, state }: { view: PluginView; state: State }) {
           onChange={(option) =>
             run("Audio", async () => {
               const r = await setAudioDefault(option.data);
+              if (!r.ok) toast(r.log || "failed");
+            })
+          }
+        />
+      </DialogControlsSection>
+      <DialogControlsSection>
+        <DialogControlsSectionHeader>Console</DialogControlsSectionHeader>
+        <DropdownItem
+          label="PS5 user name"
+          description={
+            "The player name games see: some show it or write it into their saves' descriptions. At most 16 bytes; a " +
+            "longer name is cut. Applies from the next game start"
+          }
+          rgOptions={[
+            { data: "kyty", label: "Kyty" },
+            { data: "steam", label: state.user_name.steam ? `Steam name (${state.user_name.steam})` : "Steam name (none found)" },
+            { data: "custom", label: state.user_name.custom ? `Custom (${state.user_name.custom})` : "Custom" },
+          ]}
+          selectedOption={nameEntry ? "custom" : state.user_name.mode}
+          disabled={!!busy}
+          onChange={(option) => {
+            // Custom with no name entered yet: nothing to switch to until one is saved in the field below.
+            setNameEntry(option.data === "custom" && !state.user_name.custom);
+            if (option.data === "custom" && !state.user_name.custom) return;
+            run("PS5 user name", async () => {
+              const r = await setUserName(option.data);
+              if (!r.ok) toast(r.log || "failed");
+            });
+          }}
+        />
+        {(nameEntry || state.user_name.mode === "custom") && (
+          <Field
+            label="Custom name"
+            description={
+              nameEntry
+                ? "Not in use yet: enter a name and save it. Until then games see " +
+                  (state.user_name.mode === "steam" ? "the Steam name" : "Kyty")
+                : undefined
+            }
+            childrenContainerWidth="max"
+          >
+            <Focusable style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+              <TextField
+                value={nameText ?? state.user_name.custom}
+                disabled={!!busy}
+                onChange={(e) => setNameText(e.currentTarget.value)}
+              />
+              <DialogButton
+                style={{ minWidth: "90px", width: "auto" }}
+                disabled={!!busy || !(nameText ?? "").trim() || (nameText ?? "").trim() === state.user_name.custom}
+                onClick={() =>
+                  run("PS5 user name", async () => {
+                    const typed = (nameText ?? "").trim();
+                    const r = await setUserName("custom", typed);
+                    if (!r.ok) {
+                      toast(r.log || "failed");
+                      return;
+                    }
+                    setNameEntry(false);
+                    setNameText(null);
+                    if (r.name !== typed) toast(`Name cut to 16 bytes: ${r.name}`);
+                  })
+                }
+              >
+                Save
+              </DialogButton>
+            </Focusable>
+          </Field>
+        )}
+        <DropdownItem
+          label="Console language"
+          description={
+            "The language games are told the console is set to, for every game (a game's page can set its own). " +
+            "Steam's language is the default. A game uses it only if it has that language. " +
+            "Applies from the next game start"
+          }
+          rgOptions={[{ data: "steam", label: "Steam's language" }, ...CONSOLE_LANGUAGES.map(([data, label]) => ({ data, label }))]}
+          selectedOption={state.language}
+          disabled={!!busy}
+          onChange={(option) =>
+            run("Console language", async () => {
+              const r = await setLanguageDefault(option.data);
               if (!r.ok) toast(r.log || "failed");
             })
           }
