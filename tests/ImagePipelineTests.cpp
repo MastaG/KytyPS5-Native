@@ -252,6 +252,15 @@ void Ppsa38500Block() {
 	CHECK(R(cm, s).Row(RowKey::MakoMotion).selected == 1);
 	s.mako_flow = true;
 	CHECK(Why(p, RowKey::MakoRuntime, "host") == "not_with:source=pssr");
+	{ // MAKO FG's own program is offered only when it is on this PC (KYTY_MAKO_FG_HOST, or the Decky download)
+		ImageSettings t = s;
+		t.source        = Source::Standard;
+		CHECK(Why(R(cm, t), RowKey::MakoRuntime, "host") == "missing:mako_program");
+		TitleCaps ch   = cm;
+		ch.mako_program = true;
+		CHECK(Ok(R(ch, t), RowKey::MakoRuntime, "host"));
+		CHECK(ReasonText("missing:mako_program").find("Setup tab") != std::string::npos);
+	}
 	CHECK(Ok(p, RowKey::Source, "pssr"));
 	s.mako_kyty = false;
 	p           = R(cm, s);

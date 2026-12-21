@@ -773,7 +773,7 @@ bool MakoPackage() {
 		};
 		return set("KYTY_MAKO_FG_PACKAGE") || set("KYTY_MAKO_FG_HOST");
 	}();
-	return named || MakoModel::Installed();
+	return named || MakoModel::Installed() || !MakoModel::HostPath().empty(); // (the downloaded program brings its model)
 }
 std::vector<int> EnvHeights(const char* name) {
 	std::vector<int> out;
@@ -834,6 +834,7 @@ V2Image V2ImageNow() {
 	c.fg_guides           = c.profile; // (the menu offers FSR 3 on every title with a profile)
 	c.hudless             = FgHasHudless();
 	c.mako_package        = MakoPackage();
+	c.mako_program        = !MakoModel::HostPath().empty();
 	c.mako_at_start       = MakoFrameGen::Selected();
 	c.mako_live           = MakoFrameGen::LocalSelected() && c.profile; // (SetFrameGen's rule: G67)
 #ifdef KYTY_MAKO_DYNAMIC

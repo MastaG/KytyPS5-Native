@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 extern char** environ;
@@ -147,6 +148,19 @@ bool Available() {
 
 std::string Dir() {
 	return (Share() / "mako-fg" / "model").string();
+}
+
+std::string HostPath() {
+	if (const char* h = std::getenv("KYTY_MAKO_FG_HOST"); h != nullptr && h[0] != '\0') return h;
+	const std::string p = (Share() / "mako-fg" / "program" / "mako-fg-host").string();
+	return ::access(p.c_str(), X_OK) == 0 ? p : std::string();
+}
+
+std::string HostPackage() {
+	if (const char* p = std::getenv("KYTY_MAKO_FG_PACKAGE"); p != nullptr && p[0] != '\0') return p;
+	if (const char* h = std::getenv("KYTY_MAKO_FG_HOST"); h != nullptr && h[0] != '\0') return {};
+	const fs::path d = Share() / "mako-fg" / "program";
+	return ::access((d / "mako-fg-host").c_str(), X_OK) == 0 ? (d / "model").string() : std::string();
 }
 
 bool Installed() {

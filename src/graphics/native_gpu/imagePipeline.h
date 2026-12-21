@@ -76,6 +76,7 @@ struct TitleCaps {
 	bool             fg_guides       = false;     // the profile gives depth and motion (FSR 3 frame generation, MAKO FG in Kyty)
 	bool             hudless         = false;     // the profile gives a HUD-less frame (MAKO FG's HUD mask)
 	bool             mako_package    = false;     // the MAKO FG program or model package is on this PC
+	bool             mako_program    = false;     // MAKO FG's own program is on this PC (KYTY_MAKO_FG_HOST, or downloaded)
 	bool             mako_at_start   = false;     // KYTY_FRAMEGEN=mako at start (MAKO FG's own program can run only then)
 	bool             mako_live       = false;     // MAKO FG can start during play: Kyty's MAKO runtime and a title profile (G67)
 	bool             mako_dynamic    = false;     // this Kyty runs MAKO FG at the dynamic cadence (KYTY_MAKO_DYNAMIC; gaps.md G52)

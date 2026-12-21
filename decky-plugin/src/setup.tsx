@@ -16,6 +16,9 @@ import {
   State,
   installKyty,
   installMakoModel,
+  installMakoProgram,
+  makoProgramStatus,
+  removeMakoProgram,
   latestRelease,
   makoModelStatus,
   pretty,
@@ -216,6 +219,7 @@ export function SetupRows({ view, state }: { view: PluginView; state: State }) {
       {release?.error && <Field label="No connection to GitHub" description={release.error} focusable />}
       <HlxDlssRow />
       <MakoModelRow view={view} />
+      <MakoProgramRow view={view} />
     </>
   );
 }
@@ -292,6 +296,63 @@ function HlxDlssRow() {
       disabled={!d.available || d.game_running}
       onClick={start}
     />
+  );
+}
+
+// MAKO FG's own program (mako-fg-host): not part of KytyPS5-Native. Binary only, by the same author; the release's
+// terms allow using and passing it on unmodified, free of charge, for non-commercial purposes, to run MAKO FG models.
+// Downloaded only when asked, after those terms are shown and accepted; Remove deletes it.
+function MakoProgramRow({ view }: { view: PluginView }) {
+  const { busy, run } = view;
+  const [m, setM] = useState<MakoModel | null>(null);
+  useEffect(() => {
+    makoProgramStatus().then(setM, () => setM(null));
+  }, [busy]);
+  if (!m) return null;
+  const host = m.source.replace(/^https:\/\//, "");
+  const mb = (m.size / (1024 * 1024)).toFixed(1);
+  const download = () =>
+    confirm(
+      "MAKO FG program",
+      `MAKO FG ${m.version} by Eugenio Segala: its own program (mako-fg-host), the model files it reads, its licence and ` +
+        `third-party notices (${mb} MB), from ${host} (commit ${m.commit.slice(0, 9)}), each checked before it is used. ` +
+        `It is not part of KytyPS5-Native. The program is published in binary form only; its terms allow using it ` +
+        `unmodified, free of charge and for non-commercial purposes only, to run MAKO FG models. The model is licensed ` +
+        `under Creative Commons Attribution-NonCommercial 4.0: non-commercial use only, with credit to the author. ` +
+        `Kyty starts it as a separate program when "MAKO FG runtime" is set to MAKO FG's program. ` +
+        `Saved in ${m.path}; Remove deletes it. Accept these terms and download?`,
+      "Accept and download",
+      () =>
+        run("MAKO FG program", async () => {
+          const r = await installMakoProgram();
+          toast(r.ok ? `MAKO FG ${m.version} program downloaded` : r.log || "failed");
+        }),
+    );
+  const remove = () =>
+    confirm("MAKO FG program", `Delete MAKO FG's program from ${m.path}? "MAKO FG runtime: MAKO FG's program" stops working until it is downloaded again.`, "Delete", () =>
+      run("MAKO FG program", async () => {
+        const r = await removeMakoProgram();
+        toast(r.ok ? "MAKO FG program removed" : r.log || "failed");
+      }),
+    );
+  return (
+    <>
+    <Action
+      label="MAKO FG program"
+      description={
+        !m.installed
+          ? "Optional: MAKO FG's own program, for \"MAKO FG runtime: MAKO FG's program\". Not part of KytyPS5-Native: by Eugenio Segala, binary only, non-commercial use, downloaded only if you accept its terms"
+          : m.ok
+            ? `MAKO FG ${m.version} program by Eugenio Segala, non-commercial use`
+            : "The files differ from the ones downloaded: download again"
+      }
+      button={busy === "MAKO FG program" ? "Working..." : m.installed && m.ok ? "Remove" : "Download..."}
+      disabled={!!busy}
+      onClick={m.installed && m.ok ? remove : download}
+    />
+    <Action label="MAKO FG program terms" description="The release's LICENSE: the program's and the model's terms" button="Open terms"
+      onClick={() => Navigation.NavigateToExternalWeb(m.license_url)} />
+    </>
   );
 }
 

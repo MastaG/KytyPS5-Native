@@ -178,6 +178,7 @@ inline constexpr Text kReasons[] = {
     {"sdr_only", "SDR only"},
     {"untested", "Not checked on this game yet"},
     {"missing:mako_package", "Needs MAKO FG's model: the MAKO FG model row gets it (in-game Graphics tab, or the Decky plugin's Setup tab)"},
+    {"missing:mako_program", "Needs MAKO FG's own program: the Decky plugin's Setup tab downloads it (MAKO FG program), or KYTY_MAKO_FG_HOST names it"},
     {"missing:mako_dynamic", "Not in this Kyty build"},
     {"missing:hlx_full", "Not in this HelixSR release"},
     {"missing:hlx_dlss", "Not built on this PC yet: build it with no game running, in the Decky plugin's Setup tab or with --setup-helix-dlss"},

@@ -70,6 +70,14 @@ inline float Fraction(const Status& s) {
 // $XDG_DATA_HOME (else ~/.local/share), then KytyPS5-Native/mako-fg/model: where makoRuntime.cpp reads it.
 [[nodiscard]] std::string Dir();
 
+// MAKO FG's own program (mako-fg-host; the Decky plugin's Setup tab downloads it into KytyPS5-Native/mako-fg/program
+// with its model files, after its terms are accepted): KYTY_MAKO_FG_HOST if set, else that folder's mako-fg-host if it
+// can be run, else "". Looked up on every call (a download can end while a game runs).
+[[nodiscard]] std::string HostPath();
+// The model directory for that program: KYTY_MAKO_FG_PACKAGE if set; "model" next to the downloaded program when
+// HostPath() is the downloaded one; else "" (the program's own).
+[[nodiscard]] std::string HostPackage();
+
 // The helper's status, read at most every 0.25 s while it runs.
 [[nodiscard]] Status Get();
 

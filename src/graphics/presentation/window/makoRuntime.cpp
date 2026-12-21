@@ -1146,6 +1146,13 @@ private:
 		}
 		std::vector<uint8_t> spv, wb;
 		std::string          why;
+		// No downloaded model, but MAKO FG's downloaded program (the Decky plugin's Setup tab): its model folder holds the
+		// same two files.
+		if (const std::string m = "/mako-fg/model"; EnvL("KYTY_MAKO_FG_PACKAGE") == nullptr && EnvL("KYTY_MAKO_FG_HOST") == nullptr &&
+		    dir.size() > m.size() && dir.compare(dir.size() - m.size(), m.size(), m) == 0 && ::access((dir + "/weights.bin").c_str(), R_OK) != 0) {
+			const std::string alt = dir.substr(0, dir.size() - m.size()) + "/mako-fg/program/model";
+			if (::access((alt + "/weights.bin").c_str(), R_OK) == 0) dir = alt;
+		}
 		if (!ReadFile(dir + "/transport.spv", &spv) || spv.size() % 4 != 0 || !ReadFile(dir + "/weights.bin", &wb)) {
 			Fail(("cannot read transport.spv and weights.bin in " + dir + " (set KYTY_MAKO_FG_PACKAGE, or download MAKO FG's model on the Decky plugin's Setup tab)").c_str());
 			return;
