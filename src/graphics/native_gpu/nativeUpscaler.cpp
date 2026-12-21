@@ -1835,7 +1835,7 @@ bool FgWanted() {
 	       (IsMako(static_cast<FrameGenMode>(m)) || !Calibrating());
 }
 // The guide planes: for frame generation, or for the calibration (which reads them itself). MAKO FG's program reads
-// none; Kyty's MAKO FG runtime (KYTY_MAKO_FG_RUNTIME=kyty) reads the depth and motion vectors.
+// none; Kyty's MAKO FG runtime (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h) reads the depth and motion vectors.
 bool FgGuidesWanted() {
 	return (FgWanted() && (!IsMako(static_cast<FrameGenMode>(g_framegen.load(std::memory_order_relaxed))) ||
 	                       Libs::Graphics::MakoFrameGen::LocalSelected())) ||

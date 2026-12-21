@@ -1,4 +1,4 @@
-// Kyty's own MAKO FG runtime (KYTY_MAKO_FG_RUNTIME=kyty). See makoRuntime.h for what comes from MAKO FG and what from
+// Kyty's own MAKO FG runtime (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h). See makoRuntime.h for what comes from MAKO FG and what from
 // Kyty. Per real frame, in the presenter's submissions on Kyty's queue:
 //  RecordInput:  copy the real frame into history image B (A is the previous one); turn this frame's guides (motion
 //                vectors, depth) into the flow tensor (makoFlow.comp).
@@ -26,7 +26,19 @@
 // guides at twice their motion scale (the motion over N..N+2 taken as twice N+1..N+2's: constant motion assumed).
 // Written: a (N), b (N+2), gen (the estimate of N+1) and ref (the real N+1); no flow or mask. N+1 gets no generated
 // frame and the estimate is shown in its place: a visible step per sample, for measuring only.
+//
+// KYTY_MAKO_FG_MOTION (read once): where the flow tensor's motion comes from. game: the title's motion
+// vectors. flow (default since 2026-12-21, in a build with the FidelityFX SDK): optical flow measured between the previous and this frame (FidelityFX optical flow by AMD, MIT, the
+// pass FSR 3 frame generation runs; Kyty's own call of it, not MAKO FG code), on the frame MAKO FG interpolates (the
+// HUD-less frame where the title has one), at half the frame size: one vector per 8x8 block of that size. The title's
+// motion vectors miss what moves only on screen (a vehicle's shadow on the road moves with the vehicle, the road's
+// vectors say it stays; dust, reflections); optical flow follows the picture, as MAKO FG's own program does, and its
+// blend was trained on optical flow. The title's depth still orders the surfaces (makoFlow.comp). Not with
+// KYTY_MAKO_FG_HOLDOUT (that needs the title's motion over two frames). Bounded: one optical-flow context, a half-size
+// copy of the frame, the vector image (about 0.06 bytes per output pixel) and its copy behind the flow tensor; freed
+// with the targets. Cost and picture: see ISSUES.md (PPSA38500 first).
 #include "graphics/presentation/window/makoRuntime.h"
+#include "graphics/presentation/window/makoVariant.h"
 
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
@@ -50,7 +62,17 @@
 #include <string>
 #include <vector>
 
+// Optical-flow motion (KYTY_MAKO_FG_MOTION=flow) needs the FidelityFX SDK, which only the BC-250 build links
+// (CMake KYTY_NATIVE_UPSCALER); without it the switch says so and the title's motion vectors run.
+#if defined(__linux__) && defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER)
+#define KYTY_MAKO_OF 1
+#include <FidelityFX/host/backends/vk/ffx_vk.h>
+#include <FidelityFX/host/ffx_opticalflow.h>
+#endif
+
 #if defined(__linux__)
+#include <memory>
+
 #include <unistd.h>
 #endif
 
@@ -206,9 +228,41 @@ struct FlowPc {
 	uint32_t inverted;
 	uint32_t zero_static;
 	uint32_t pass; // 1..5 (RecordFlow sets it)
+	// KYTY_MAKO_FG_MOTION=flow: the optical-flow vectors behind the tensor's 12 planes (of_on 0: the title's motion).
+	int32_t  of_size[2];  // vector grid (blocks)
+	float    of_scale[2]; // grid / flow-tensor size
+	float    of_px[2];    // flow-tensor pixels per optical-flow input pixel
+	uint32_t of_offset;   // in 4-byte words
+	uint32_t of_on;
 };
 
+// The variant (makoVariant.h, read once): flow: optical flow; game: the title's motion vectors. A build without the
+// FidelityFX SDK runs the title's motion unless flow is asked for by name (then RecordOf says it cannot).
+bool OpticalFlowAsked() {
+	static const bool asked = MakoVariant::FlowNamed();
+	return asked || MakoVariant::Epoch().load(std::memory_order_relaxed) != 0; // (or chosen on the variant row during play)
+}
+// Read when a runtime is made (Local::m_of_on): a change of the variant makes a new one.
+bool OpticalFlowMotion() {
+#if defined(KYTY_MAKO_OF)
+	return MakoVariant::Current() == MakoVariant::Kind::Flow;
+#else
+	return MakoVariant::Current() == MakoVariant::Kind::Flow && OpticalFlowAsked();
+#endif
+}
+
+#if defined(KYTY_MAKO_OF)
+// A Kyty image as a FidelityFX resource in the state it is in (read: SHADER_READ_ONLY_OPTIMAL; written: GENERAL).
+FfxResource OfResource(vk::Image image, const VkImageCreateInfo& info, const wchar_t* name, bool written) {
+	const auto d = ffxGetImageResourceDescriptionVK(static_cast<VkImage>(image), info, written ? FFX_RESOURCE_USAGE_UAV : FFX_RESOURCE_USAGE_READ_ONLY);
+	return ffxGetResourceVK(static_cast<VkImage>(image), d, name, written ? FFX_RESOURCE_STATE_UNORDERED_ACCESS : FFX_RESOURCE_STATE_COMPUTE_READ);
+}
+#endif
+
 class Local {
+	// The motion this runtime was made for (the variant then; a switch during play makes a new runtime).
+	const bool m_of_on = OpticalFlowMotion();
+
 public:
 	Local(GraphicContext& g, CommandScheduler& s): m_g(g), m_s(s) { Init(); }
 	~Local() { Destroy(); }
@@ -218,6 +272,7 @@ public:
 	void Reset() {
 		m_prev_valid  = false;
 		m_state_valid = false;
+		m_of.have_prev = false;
 	}
 
 	// `dyn` (the dynamic cadence): the guides come in `given` (consumed; null: none) instead of FgTake, and the pair's
@@ -343,14 +398,13 @@ public:
 				w[1].dstBinding      = 1;
 				w[1].pBufferInfo     = &fi;
 				m_g.device.updateDescriptorSets(w, {});
-				const FlowPc pc {static_cast<uint32_t>(f.motion.offset / 4), f.motion.pitch, static_cast<uint32_t>(f.depth.offset / 4), f.depth.pitch,
+				FlowPc pc {static_cast<uint32_t>(f.motion.offset / 4), f.motion.pitch, static_cast<uint32_t>(f.depth.offset / 4), f.depth.pitch,
 				      {static_cast<int32_t>(f.motion.width), static_cast<int32_t>(f.motion.height)},
 				      {f.mv_scale[0] * (ho == 2 ? 2.0f : 1.0f), f.mv_scale[1] * (ho == 2 ? 2.0f : 1.0f)}, 0.5f,
 				      (NativeUpscaler::FgDepthFlags() & 1u) != 0 ? 1u : 0u, hud_now ? 1u : 0u, 0u};
-				RecordFlow(cmd, slot.flow, pc);
-				m_flow_pc    = pc;
-				m_flow_t     = pc.t;
-				m_flow_pc_ok = dyn;
+				// KYTY_MAKO_FG_MOTION=flow: the flow pass runs after the frame MAKO FG interpolates is in image b (below).
+				const bool of_motion = m_of_on && !m_of.failed && ho == 0;
+				if (!of_motion) RecordFlow(cmd, slot.flow, pc);
 				m_flow_w  = f.motion.width;
 				m_flow_h  = f.motion.height;
 				m_flow_ok = true;
@@ -395,6 +449,13 @@ public:
 						m_hud_missed++;
 					}
 				}
+				if (of_motion) {
+					if (!RecordOf(cmd, b, &pc)) pc.of_on = 0; // the title's motion: the first frame, or RecordOf said why
+					RecordFlow(cmd, slot.flow, pc);
+				}
+				m_flow_pc    = pc;
+				m_flow_t     = pc.t;
+				m_flow_pc_ok = dyn;
 			}
 			m_pending_set = f.set; // released once this submission is done
 		} else {
@@ -412,9 +473,13 @@ public:
 		m_generated++;
 		if (m_generated == 1 || m_generated % 3600 == 0) {
 			std::fprintf(stderr,
-			             "[MAKO FG] Kyty's runtime: %llu frames generated (flow %ux%u from the title's motion vectors; %llu real frames "
+			             "[MAKO FG] Kyty's runtime: %llu frames generated (flow %ux%u, motion: %s; %llu real frames "
 			             "without guides; HUD-less frames interpolated on %llu frames, %llu without one; %llu flows re-timed for the dynamic cadence)\n",
-			             static_cast<unsigned long long>(m_generated), m_flow_w, m_flow_h, static_cast<unsigned long long>(m_missed),
+			             static_cast<unsigned long long>(m_generated), m_flow_w, m_flow_h,
+			             !m_of_on ? "the title's motion vectors"
+			             : m_of.failed        ? "the title's motion vectors (FSR 3 optical flow failed, see above)"
+			                                  : "FSR 3 optical flow",
+			             static_cast<unsigned long long>(m_missed),
 			             static_cast<unsigned long long>(m_hud_frames), static_cast<unsigned long long>(m_hud_missed),
 			             static_cast<unsigned long long>(m_retimed));
 		}
@@ -816,6 +881,174 @@ private:
 		}
 	}
 
+	// KYTY_MAKO_FG_MOTION=flow ------------------------------------------------------------------------------------
+	// Optical flow runs at half the frame size; one vector per 8x8 block of that size.
+	vk::Extent2D OfExtent() const { return {std::max(m_extent.width / 2, 1u), std::max(m_extent.height / 2, 1u)}; }
+	vk::Extent2D OfGrid() const {
+		const vk::Extent2D e = OfExtent();
+		return {(e.width + 7) / 8, (e.height + 7) / 8};
+	}
+
+	bool OfFail(const char* why) {
+		std::fprintf(stderr, "[MAKO FG] motion: FSR 3 optical flow %s, running the title's motion vectors: %s\n",
+		             OpticalFlowAsked() ? "asked for (KYTY_MAKO_FG_VARIANT=flow)" : "is the default (KYTY_MAKO_FG_VARIANT=game turns it off)", why);
+		m_of.failed = true;
+		return false;
+	}
+
+#if defined(KYTY_MAKO_OF)
+	bool OfImage(VulkanImage& img, VkImageCreateInfo* info, vk::Format format, vk::Extent2D e, vk::ImageUsageFlags usage) {
+		vk::ImageCreateInfo ci {};
+		ci.imageType     = vk::ImageType::e2D;
+		ci.extent        = vk::Extent3D {e.width, e.height, 1};
+		ci.mipLevels     = 1;
+		ci.arrayLayers   = 1;
+		ci.format        = format;
+		ci.tiling        = vk::ImageTiling::eOptimal;
+		ci.initialLayout = vk::ImageLayout::eUndefined;
+		ci.usage         = usage;
+		ci.sharingMode   = vk::SharingMode::eExclusive;
+		ci.samples       = vk::SampleCountFlagBits::e1;
+		*info            = static_cast<const VkImageCreateInfo&>(ci);
+		return m_g.CreateImage(ci, img);
+	}
+
+	// The optical-flow context and its images for this frame size and format (needs m_extent; the GPU idle on them).
+	bool EnsureOf() {
+		auto& o = m_of;
+		if (o.failed) return false;
+		const vk::Extent2D e = OfExtent();
+		if (o.created && o.extent == e && o.format == m_format) return true;
+		if (m_last_tick != 0) m_s.Wait(m_last_tick);
+		DestroyOf();
+		if (!o.scratch) {
+			o.dc.vkDevice         = static_cast<VkDevice>(m_g.device);
+			o.dc.vkPhysicalDevice = static_cast<VkPhysicalDevice>(m_g.physical_device);
+			o.dc.vkDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
+			const size_t size     = (ffxGetScratchMemorySizeVK(o.dc.vkPhysicalDevice, 1) + 63u) & ~size_t {63};
+			o.scratch.reset(static_cast<uint8_t*>(std::aligned_alloc(64, size)));
+			if (!o.scratch) return OfFail("no memory for the FidelityFX backend");
+			std::memset(o.scratch.get(), 0, size);
+			if (ffxGetInterfaceVK(&o.backend, ffxGetDeviceVK(&o.dc), o.scratch.get(), size, 1) != FFX_OK) {
+				o.scratch.reset();
+				return OfFail("the FidelityFX Vulkan backend did not start");
+			}
+		}
+		FfxOpticalflowContextDescription cd {};
+		cd.backendInterface = o.backend;
+		cd.resolution       = {e.width, e.height};
+		if (ffxOpticalflowContextCreate(&o.ctx, &cd) != FFX_OK) return OfFail("the optical-flow context could not be created");
+		o.created            = true;
+		o.grid               = OfGrid();
+		const auto rw        = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc |
+		                       vk::ImageUsageFlagBits::eTransferDst;
+		if (!OfImage(o.color, &o.color_info, m_format, e, vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst) ||
+		    !OfImage(o.vec, &o.vec_info, vk::Format::eR16G16Sint, o.grid, rw) || !OfImage(o.scd, &o.scd_info, vk::Format::eR32Uint, {3, 1}, rw)) {
+			DestroyOf();
+			return OfFail("its images could not be created");
+		}
+		o.extent    = e;
+		o.format    = m_format;
+		o.have_prev = false;
+		o.layout_ok = false;
+		std::fprintf(stderr,
+		             "[MAKO FG] motion: FSR 3 optical flow (KYTY_MAKO_FG_VARIANT=flow, the default; FidelityFX optical flow, AMD, MIT) at %ux%u, %ux%u vectors, "
+		             "on the frame MAKO FG interpolates; the title's depth orders surfaces\n",
+		             e.width, e.height, o.grid.width, o.grid.height);
+		return true;
+	}
+
+	void DestroyOf() {
+		auto& o = m_of;
+		if (o.created) ffxOpticalflowContextDestroy(&o.ctx);
+		o.created = false;
+		for (auto* i: {&o.color, &o.vec, &o.scd}) {
+			if (i->image) m_g.DeleteImage(*i);
+		}
+		o.extent = {};
+	}
+
+	static void FullBarrier(vk::CommandBuffer cmd) {
+		vk::MemoryBarrier mb {};
+		mb.srcAccessMask = vk::AccessFlagBits::eMemoryWrite;
+		mb.dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite;
+		cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, mb, {}, {});
+	}
+
+	// Optical flow from the previous frame to history image b (the frame MAKO FG interpolates), its vectors copied
+	// behind the flow tensor's planes, and the flow pass's constants pointed at them. False: the title's motion.
+	bool RecordOf(vk::CommandBuffer cmd, uint32_t b, FlowPc* pc) {
+		if (!EnsureOf()) return false;
+		auto& o = m_of;
+		FullBarrier(cmd); // image b: written by the copy or the HUD-less pass
+		std::array<vk::ImageMemoryBarrier, 3> ib {};
+		uint32_t                              n = 0;
+		auto layout = [&](vk::Image image, vk::ImageLayout from, vk::ImageLayout to) {
+			ib[n].srcAccessMask       = vk::AccessFlagBits::eMemoryWrite;
+			ib[n].dstAccessMask       = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite;
+			ib[n].oldLayout           = from;
+			ib[n].newLayout           = to;
+			ib[n].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			ib[n].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			ib[n].image               = image;
+			ib[n].subresourceRange    = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+			n++;
+		};
+		layout(o.color.image, o.layout_ok ? vk::ImageLayout::eShaderReadOnlyOptimal : vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal);
+		if (!o.layout_ok) {
+			layout(o.vec.image, vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral);
+			layout(o.scd.image, vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral);
+		}
+		cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, {}, {},
+		                    vk::ArrayProxy<const vk::ImageMemoryBarrier>(n, ib.data()));
+		vk::ImageBlit r {};
+		r.srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+		r.srcOffsets[1]  = vk::Offset3D {static_cast<int32_t>(m_extent.width), static_cast<int32_t>(m_extent.height), 1};
+		r.dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+		r.dstOffsets[1]  = vk::Offset3D {static_cast<int32_t>(o.extent.width), static_cast<int32_t>(o.extent.height), 1};
+		cmd.blitImage(m_hist[b].image.image, vk::ImageLayout::eGeneral, o.color.image, vk::ImageLayout::eTransferDstOptimal, r, vk::Filter::eLinear);
+		n = 0;
+		layout(o.color.image, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal);
+		cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, {}, {},
+		                    vk::ArrayProxy<const vk::ImageMemoryBarrier>(n, ib.data()));
+		o.layout_ok = true;
+		const bool                        hdr = m_format == vk::Format::eA2B10G10R10UnormPack32;
+		FfxOpticalflowDispatchDescription d {};
+		d.commandList                = ffxGetCommandListVK(static_cast<VkCommandBuffer>(cmd));
+		d.color                      = OfResource(o.color.image, o.color_info, L"KytyMakoOfColor", false);
+		d.opticalFlowVector          = OfResource(o.vec.image, o.vec_info, L"KytyMakoOfVectors", true);
+		d.opticalFlowSCD             = OfResource(o.scd.image, o.scd_info, L"KytyMakoOfScd", true);
+		d.reset                      = !o.have_prev;
+		d.backbufferTransferFunction = hdr ? FFX_BACKBUFFER_TRANSFER_FUNCTION_PQ : FFX_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
+		d.minMaxLuminance            = {0.0f, hdr ? 1000.0f : 1.0f}; // (as FSR 3 frame generation: HDR10 peak 1000 nits)
+		if (ffxOpticalflowContextDispatch(&o.ctx, &d) != FFX_OK) return OfFail("the optical-flow dispatch failed");
+		const bool first = !o.have_prev;
+		o.have_prev      = true;
+		o.frames++;
+		if (first) return false; // no previous frame yet: this pair keeps the title's motion
+		FullBarrier(cmd);
+		const uint32_t      words = static_cast<uint32_t>(pc->size[0]) * static_cast<uint32_t>(pc->size[1]) * 12u;
+		vk::BufferImageCopy c {};
+		c.bufferOffset     = vk::DeviceSize(words) * 4;
+		c.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+		c.imageExtent      = vk::Extent3D {o.grid.width, o.grid.height, 1};
+		cmd.copyImageToBuffer(o.vec.image, vk::ImageLayout::eGeneral, m_flow.buffer, c);
+		FullBarrier(cmd);
+		pc->of_size[0]  = static_cast<int32_t>(o.grid.width);
+		pc->of_size[1]  = static_cast<int32_t>(o.grid.height);
+		pc->of_scale[0] = static_cast<float>(o.grid.width) / static_cast<float>(pc->size[0]);
+		pc->of_scale[1] = static_cast<float>(o.grid.height) / static_cast<float>(pc->size[1]);
+		pc->of_px[0]    = static_cast<float>(pc->size[0]) / static_cast<float>(o.extent.width);
+		pc->of_px[1]    = static_cast<float>(pc->size[1]) / static_cast<float>(o.extent.height);
+		pc->of_offset   = words;
+		pc->of_on       = 1;
+		return true;
+	}
+#else
+	void DestroyOf() {}
+	bool RecordOf(vk::CommandBuffer /*cmd*/, uint32_t /*b*/, FlowPc* /*pc*/) { return OfFail("this build has no FidelityFX SDK (KYTY_NATIVE_UPSCALER off)"); }
+#endif
+
 	Slot_& Slot() {
 		const uint32_t i = m_next++ % kRing;
 		auto&          s = m_slots[i];
@@ -911,6 +1144,13 @@ private:
 		}
 		std::vector<uint8_t> spv, wb;
 		std::string          why;
+		// No downloaded model, but MAKO FG's downloaded program (the Decky plugin's Setup tab): its model folder holds the
+		// same two files.
+		if (const std::string m = "/mako-fg/model"; EnvL("KYTY_MAKO_FG_PACKAGE") == nullptr && EnvL("KYTY_MAKO_FG_HOST") == nullptr &&
+		    dir.size() > m.size() && dir.compare(dir.size() - m.size(), m.size(), m) == 0 && ::access((dir + "/weights.bin").c_str(), R_OK) != 0) {
+			const std::string alt = dir.substr(0, dir.size() - m.size()) + "/mako-fg/program/model";
+			if (::access((alt + "/weights.bin").c_str(), R_OK) == 0) dir = alt;
+		}
 		if (!ReadFile(dir + "/transport.spv", &spv) || spv.size() % 4 != 0 || !ReadFile(dir + "/weights.bin", &wb)) {
 			Fail(("cannot read transport.spv and weights.bin in " + dir + " (set KYTY_MAKO_FG_PACKAGE, or download MAKO FG's model on the Decky plugin's Setup tab)").c_str());
 			return;
@@ -933,11 +1173,12 @@ private:
 			return;
 		}
 		std::fprintf(stderr,
-		             "[MAKO FG] Kyty's runtime (KYTY_MAKO_FG_RUNTIME=kyty): MAKO FG by Eugenio Segala, CC BY-NC 4.0 "
+		             "[MAKO FG] Kyty's runtime (MAKO FG variant: Kyty): MAKO FG by Eugenio Segala, CC BY-NC 4.0 "
 		             "(https://creativecommons.org/licenses/by-nc/4.0/); transport.spv (%zu bytes, fnv %08x) and weights.bin (211 "
-		             "weights, fnv %08x) from %s. Changed: transport.spv's output image format for HDR10. Motion: the title's "
-		             "motion vectors (Kyty); HUD: %s; no camera-motion model\n",
+		             "weights, fnv %08x) from %s. Changed: transport.spv's output image format for HDR10. Motion: %s; HUD: %s; "
+		             "no camera-motion model\n",
 		             spv.size(), Fnv(spv), Fnv(wb), dir.c_str(),
+		             m_of_on ? "FSR 3 optical flow between the frames (KYTY_MAKO_FG_VARIANT=flow, the default)" : "the title's motion vectors (KYTY_MAKO_FG_VARIANT=game, or no optical flow in this build)",
 		             HudlessSource() ? "the title's HUD-less frames are interpolated and the newest real frame's HUD is put back"
 		             : Hud().on      ? "none (the title's profile names no HUD-less frame)"
 		                             : "off (KYTY_MAKO_FG_HUD_MASK=0)");
@@ -1090,11 +1331,13 @@ private:
 	}
 
 	bool EnsureFlow(uint32_t w, uint32_t h) {
-		const vk::DeviceSize need = vk::DeviceSize(w) * h * 12 * 4; // the 8 planes MAKO FG reads and makoFlow.comp's scratch planes 8..11
+		// the 8 planes MAKO FG reads and makoFlow.comp's scratch planes 8..11, then (KYTY_MAKO_FG_MOTION=flow) the optical-flow vectors
+		const vk::Extent2D   og   = OfGrid();
+		const vk::DeviceSize need = (vk::DeviceSize(w) * h * 12 + (m_of_on ? vk::DeviceSize(og.width) * og.height : 0)) * 4;
 		if (m_flow.buffer && m_flow.size >= need) return true;
 		if (m_last_tick != 0) m_s.Wait(m_last_tick);
 		FreeBuffer(m_flow);
-		if (!MakeBuffer(m_flow, need, vk::BufferUsageFlagBits::eStorageBuffer, false)) {
+		if (!MakeBuffer(m_flow, need, vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst, false)) {
 			Fail("flow buffer");
 			return false;
 		}
@@ -1199,6 +1442,7 @@ private:
 		if (m_pending_set >= 0) NativeUpscaler::FgRelease(m_pending_set);
 		if (m_pair_set >= 0) NativeUpscaler::FgRelease(m_pair_set);
 		FreeTargets();
+		DestroyOf();
 		FreeBuffer(m_flow);
 		FreeBuffer(m_weights);
 		FreeBuffer(m_params);
@@ -1268,6 +1512,27 @@ private:
 	uint64_t m_retimed  = 0;
 
 	uint64_t m_last_tick = 0, m_generated = 0, m_missed = 0;
+
+	// KYTY_MAKO_FG_MOTION=flow: a FidelityFX backend with one optical-flow context, the half-size copy of the frame it
+	// reads, its vector image and its scene-change image (EnsureOf, DestroyOf).
+#if defined(KYTY_MAKO_OF)
+	struct Of {
+		VkDeviceContext                                dc {};
+		std::unique_ptr<uint8_t, decltype(&std::free)> scratch {nullptr, &std::free};
+		FfxInterface                                   backend {};
+		alignas(64) FfxOpticalflowContext              ctx {};
+		bool                                           created = false, failed = false, have_prev = false, layout_ok = false;
+		vk::Extent2D                                   extent {}, grid {};
+		vk::Format                                     format = vk::Format::eUndefined;
+		VulkanImage                                    color, vec, scd;
+		VkImageCreateInfo                              color_info {}, vec_info {}, scd_info {};
+		uint64_t                                       frames = 0;
+	} m_of;
+#else
+	struct Of {
+		bool failed = false, have_prev = false;
+	} m_of;
+#endif
 };
 
 // Kyty's runtime is MAKO FG's default since 2026-12-18 (PPSA38500: 46.70 against 46.53 fps with the program, whose 327-356 MB
@@ -1276,11 +1541,7 @@ private:
 // at its start with the line naming both ways (KYTY_MAKO_FG_PACKAGE, the Decky Setup tab) and MAKO FG stays off: no
 // fallback to the program.
 bool LocalSelected() {
-	static const bool on = [] {
-		const char* v = EnvL("KYTY_MAKO_FG_RUNTIME");
-		if (v == nullptr || *v == '\0') return EnvL("KYTY_MAKO_FG_HOST") == nullptr;
-		return std::strcmp(v, "kyty") == 0;
-	}();
+	const bool on = MakoVariant::Current() != MakoVariant::Kind::Program; // (makoVariant.h; the variant row changes it during play)
 	return on;
 }
 

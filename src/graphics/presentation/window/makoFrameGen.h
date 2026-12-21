@@ -8,7 +8,8 @@
 // works for titles without a frame-generation profile. 2x as FSR 3's 2x (frameGen.h): the generated frame at the
 // flip's vblank, the real one at the next.
 //
-// Switches (read once): KYTY_FRAMEGEN=mako (off by default); KYTY_MAKO_FG_HOST=<path of mako-fg-host> (required);
+// Switches (read once): KYTY_FRAMEGEN=mako (off by default); KYTY_MAKO_FG_HOST=<path of mako-fg-host> (else the
+// program the Decky plugin's Setup tab downloads into KytyPS5-Native/mako-fg/program, makoModel.h HostPath);
 // KYTY_MAKO_FG_PACKAGE=<model directory> (optional, else the program's own); KYTY_MAKO_FG_MODE=quality | balanced
 // (default) | performance | extra-performance (how often motion is searched: every 1st, 2nd, 3rd, 4th pair);
 // KYTY_MAKO_FG_FLOW=25..100 (motion-analysis resolution in %, default 80 up to 1440 lines and less above, as MAKO).
