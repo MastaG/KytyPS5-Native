@@ -15,6 +15,7 @@
 #include "graphics/presentation/exitVideo.h"
 #include "loader/gamePatch.h"
 #include "loader/graphicsSettings.h"
+#include "graphics/presentation/menuEveryGame.h"
 #include "libs/audioHeadphones.h"
 #include "libs/hdrCalibrationStore.h"
 #include "loader/padGlyphs.h"
@@ -1335,11 +1336,8 @@ bool g_flip_rate_title = [] {
 // The Controller prompts row (Controllers tab; loader/padGlyphs.h): once it changed the choice, the menu file gets a
 // KYTY_PAD_GLYPHS line (the run script passes it at the next start; a value the title's env file pins wins over it).
 std::atomic<bool> g_pad_prompts_set {false};
-// The same for the Console tab's "Pause in menu" row (graphics/presentation/menuPause.h): a
-// KYTY_MENU_PAUSE line once the row changed it.
-std::atomic<bool> g_menu_pause_set {false};
-// And for its "Headphones" row (libs/audioHeadphones.h): a KYTY_AUDIO_HEADPHONES line.
-std::atomic<bool> g_headphones_set {false};
+// (The Console tab's "Pause in menu" and "Headphones" rows are for every game: menuEveryGame.h keeps them in
+// env-default, not in this file. A line of theirs left here by an earlier build is dropped at the next save.)
 
 // The run script passes KYTY_MENU_SETTINGS (~/.config/KytyPS5-Native/menu/<title id>): the upscaler, frame
 // generation and flip rate cap chosen on the Upscaling page are written there, and the next start uses them.
@@ -1424,8 +1422,7 @@ void SaveMenuChoiceNow() {
 			// (the former "Audio reflections" row's lines: AudioPropagation is always on now)
 			if (key == "KYTY_AUDIO_PROPAGATION" || key == "KYTY_AUDIO_PROPAGATION_GAIN") continue;
 			if (key == "KYTY_PAD_GLYPHS" && g_pad_prompts_set.load()) continue;
-			if (key == "KYTY_MENU_PAUSE" && g_menu_pause_set.load()) continue;
-			if (key == "KYTY_AUDIO_HEADPHONES" && g_headphones_set.load()) continue;
+			if (key == "KYTY_MENU_PAUSE" || key == "KYTY_AUDIO_HEADPHONES") continue; // (every game: env-default)
 			kept.push_back(l);
 		}
 		std::fclose(old);
@@ -1482,8 +1479,6 @@ void SaveMenuChoiceNow() {
 		if (g_pad_prompts_set.load()) {
 			std::fprintf(f, "KYTY_PAD_GLYPHS=%s\n", Loader::PadGlyphs::ChoiceValue(Loader::PadGlyphs::CurrentChoice()));
 		}
-		if (g_menu_pause_set.load()) std::fprintf(f, "KYTY_MENU_PAUSE=%d\n", MenuPause::On() ? 1 : 0);
-		if (g_headphones_set.load()) std::fprintf(f, "KYTY_AUDIO_HEADPHONES=%d\n", Libs::Audio::Headphones::On() ? 1 : 0);
 		if (std::fclose(f) == 0) {
 			std::rename(tmp.c_str(), path);
 		}
@@ -3101,8 +3096,9 @@ void V2DeckyAsk(int what) {
 void SetMenuPauseRow(bool on) {
 	if (MenuPause::On() == on) return;
 	MenuPause::Set(on); // (the window marks the pad samples on this same input event)
-	g_menu_pause_set.store(true);
-	SaveMenuChoice();
+	if (!MenuEveryGame::Set(MenuEveryGame::FileFor(std::getenv("KYTY_MENU_SETTINGS")), "KYTY_MENU_PAUSE", on)) {
+		Common::Live::Stat("[menu] pause row: env-default could not be written; the choice holds for this run only");
+	}
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
@@ -3111,8 +3107,9 @@ void SetHeadphonesRow(bool on) {
 	Libs::Audio::Headphones::Set(on);
 	Common::Live::Stat(on ? "[audio-api] headphones row: main-output ports now answer output 0x40 (headphones)"
 	                      : "[audio-api] headphones row: main-output ports now answer output 1 again");
-	g_headphones_set.store(true);
-	SaveMenuChoice();
+	if (!MenuEveryGame::Set(MenuEveryGame::FileFor(std::getenv("KYTY_MENU_SETTINGS")), "KYTY_AUDIO_HEADPHONES", on)) {
+		Common::Live::Stat("[menu] headphones row: env-default could not be written; the choice holds for this run only");
+	}
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
@@ -3242,35 +3239,25 @@ void V2HdrPattern(const ImVec2& display, int row) {
 	raw({c.x - u, c.y - u}, {c.x + u, c.y + u}, level);
 }
 
+// The Console tab mixes rows kept for this game with rows for every game: a heading over each group says which.
 void V2ConsoleRows(V2Page& p) {
-	const bool on = MenuPause::On();
-	V2Row      r;
-	r.label     = "Pause in menu";
-	r.value     = on ? "On" : "Off";
-	r.can_left  = on;
-	r.can_right = !on;
-	r.desc      = "While this menu is open the game is told the console's menu covers it, as on a PS5. A game that checks "
-	              "this pauses itself. Kept for this game.";
-	r.step      = [on](int d) { SetMenuPauseRow(d > 0 ? true : d < 0 ? false : !on); };
-	r.activate  = [on] { SetMenuPauseRow(!on); };
-	r.reset     = [] { SetMenuPauseRow(false); };
-	p.rows.push_back(std::move(r));
-	{
-		const bool hp = Libs::Audio::Headphones::On();
-		V2Row      h;
-		h.label     = "Headphones";
-		h.value     = hp ? "On" : "Off";
-		h.can_left  = hp;
-		h.can_right = !hp;
-		h.desc      = "The game is told its sound plays on headphones. A game with a headphone mix may switch to it; the "
-		              "output stays the same. Kept for this game.";
-		h.step      = [hp](int d) { SetHeadphonesRow(d > 0 ? true : d < 0 ? false : !hp); };
-		h.activate  = [hp] { SetHeadphonesRow(!hp); };
-		h.reset     = [] { SetHeadphonesRow(false); };
+	const auto heading = [&p](const char* label) {
+		V2Row h;
+		h.label   = label;
+		h.heading = true;
 		p.rows.push_back(std::move(h));
-	}
+	};
+	// A row for every game that this game's own env file sets (the run script's KYTY_EVERY_GAME_OVERRIDDEN): greyed.
+	const auto overridden = [](V2Row& r, const char* name) {
+		if (!MenuEveryGame::Overridden(std::getenv("KYTY_EVERY_GAME_OVERRIDDEN"), name)) return;
+		r.enabled   = false;
+		r.can_left  = false;
+		r.can_right = false;
+		r.desc      = "Set for this game in the Decky plugin, which wins here.";
+	};
 	// Language: the console language this game runs in (menuLanguage.h). The game reads it once: next start.
 	if (const auto file = MenuLanguage::FileFor(std::getenv("KYTY_MENU_SETTINGS")); !file.empty()) {
+		heading("This game");
 		const int n       = static_cast<int>(MenuLanguage::kLanguages.size());
 		const int chosen  = MenuLanguage::Read(file); // -1: Default
 		const int running = static_cast<int>(Config::GetConsoleLanguage());
@@ -3288,10 +3275,39 @@ void V2ConsoleRows(V2Page& p) {
 		l.can_right = chosen < n - 1;
 		l.repeat    = true;
 		l.next      = chosen >= 0 && chosen != running;
-		l.desc      = "The console language the game is told. Running now: " + now + ". Kept for this game.";
+		l.desc      = "The console language the game is told. Running now: " + now + ".";
 		l.step      = [set, chosen, n](int d) { set(std::clamp(chosen + (d < 0 ? -1 : 1), -1, n - 1)); };
 		l.reset     = [set] { set(-1); };
 		p.rows.push_back(std::move(l));
+	}
+	heading("All games");
+	const bool on = MenuPause::On();
+	V2Row      r;
+	r.label     = "Pause in menu";
+	r.value     = on ? "On" : "Off";
+	r.can_left  = on;
+	r.can_right = !on;
+	r.desc      = "While this menu is open the game is told the console's menu covers it, as on a PS5. A game that checks "
+	              "this pauses itself.";
+	r.step      = [on](int d) { SetMenuPauseRow(d > 0 ? true : d < 0 ? false : !on); };
+	r.activate  = [on] { SetMenuPauseRow(!on); };
+	r.reset     = [] { SetMenuPauseRow(false); };
+	overridden(r, "KYTY_MENU_PAUSE");
+	p.rows.push_back(std::move(r));
+	{
+		const bool hp = Libs::Audio::Headphones::On();
+		V2Row      h;
+		h.label     = "Headphones";
+		h.value     = hp ? "On" : "Off";
+		h.can_left  = hp;
+		h.can_right = !hp;
+		h.desc      = "The game is told its sound plays on headphones. A game with a headphone mix may switch to it; the "
+		              "output stays the same.";
+		h.step      = [hp](int d) { SetHeadphonesRow(d > 0 ? true : d < 0 ? false : !hp); };
+		h.activate  = [hp] { SetHeadphonesRow(!hp); };
+		h.reset     = [] { SetHeadphonesRow(false); };
+		overridden(h, "KYTY_AUDIO_HEADPHONES");
+		p.rows.push_back(std::move(h));
 	}
 	// User name: Kyty's own, the Steam name, or the name typed in the Decky plugin (menuUserName.h). Every game; the
 	// run script reads the choice at start.
@@ -3313,8 +3329,8 @@ void V2ConsoleRows(V2Page& p) {
 		u.can_left  = at > 0;
 		u.can_right = at < last;
 		u.next      = s.mode != at_start;
-		u.desc      = "The PS5 user name games are told. Running now: " + Config::GetUserName() + ". For every game" +
-		              (s.custom.empty() ? "; a name of your own is typed in the Decky plugin." : ".");
+		u.desc      = "The PS5 user name games are told. Running now: " + Config::GetUserName() + "." +
+		              (s.custom.empty() ? " A name of your own is typed in the Decky plugin." : "");
 		u.step      = [set, at, last](int d) { set(std::clamp(at + (d < 0 ? -1 : 1), 0, last)); };
 		u.reset     = [set] { set(0); };
 		p.rows.push_back(std::move(u));
@@ -3322,14 +3338,12 @@ void V2ConsoleRows(V2Page& p) {
 	{
 		const HdrCal::Luminance now = HdrCal::Store::Current();
 		const bool              hdr = PresentationHdr();
-		char                    value[48];
-		std::snprintf(value, sizeof(value), "%.0f / %.0f nits", static_cast<double>(now.peak), static_cast<double>(now.frame));
 		V2Row a;
 		a.label    = "Adjust HDR";
-		a.value    = now.set ? value : "Default";
+		a.value    = now.set ? "Adjusted" : "Default"; // (the numbers are on the page, each with its label)
 		a.submenu  = true;
 		a.enabled  = hdr;
-		a.desc     = hdr ? "Tells games how bright and how dark this display goes, as the console's HDR adjustment does. For every game."
+		a.desc     = hdr ? "Tells games how bright and how dark this display goes, as the console's HDR adjustment does."
 		                 : "The picture is SDR now. Adjust HDR needs HDR output.";
 		a.activate = [] { V2OpenHdrAdjust(); };
 		p.rows.push_back(std::move(a));
@@ -3410,6 +3424,16 @@ void V2SystemRows(V2Page& p) {
 		case DB::Job::Stopped: p.warn.emplace_back("The plugin installer stopped before it finished (~/.local/share/KytyPS5-Native/decky-install.log)."); break;
 		case DB::Job::None: break;
 	}
+}
+
+// The focused row of a page: the selected one, or the next row below it that can take the focus when that is a group
+// heading (a tab whose first row is one). -1: no rows.
+int V2FocusRow(const V2Page& p, int selected) {
+	const int n = static_cast<int>(p.rows.size());
+	if (n <= 0) return -1;
+	int at = std::clamp(selected, 0, n - 1);
+	for (int i = 0; i < n && p.rows[static_cast<size_t>(at)].heading; i++) at = (at + 1) % n;
+	return at;
 }
 
 V2Page V2Build(const MenuState& state) {
@@ -3720,7 +3744,7 @@ bool V2Navigate(int up_down, int left_right, bool accept, bool back, bool repeat
 		return true;
 	}
 	if (n == 0) return true;
-	const int sel = std::clamp(state.selected, 0, n - 1);
+	const int sel = V2FocusRow(p, state.selected);
 	if (p.grid > 0) { // the picker: arrows move in the grid (a new press wraps in its row / column, a held one stops)
 		const int cols = p.grid, rows = (n + cols - 1) / cols, row = sel / cols, col = sel % cols;
 		int       to   = sel;
@@ -4011,7 +4035,7 @@ void DrawGameMenuV2(vk::Extent2D extent, const MenuState& state) {
 
 	const V2Page p   = V2Build(state);
 	const int    n   = static_cast<int>(p.rows.size());
-	const int    sel = n > 0 ? std::clamp(state.selected, 0, n - 1) : -1;
+	const int    sel = V2FocusRow(p, state.selected);
 	if (state.page == Page::HdrAdjust) V2HdrPattern(display, sel);
 
 	// The button picker: a card over a dim, the title and scope, then the choices as a grid of cells; the focused cell

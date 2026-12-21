@@ -8,7 +8,7 @@
 // system UI covers it (libSystemService) and that its controller was taken (window.cpp marks the pad samples), as a
 // console does while its own menu is up. A title that checks either pauses itself; nothing is frozen by Kyty.
 // Off unless KYTY_MENU_PAUSE=1 at start; the Home menu's row (Console tab) changes it while the game runs and keeps the
-// choice in the menu file for the next start. Header only: the libs and the window read it without a link dependency.
+// choice for every game (menuEveryGame.h). Header only: the libs and the window read it without a link dependency.
 namespace Libs::Graphics::MenuPause {
 
 inline std::atomic<int> g_on {-1}; // -1: the environment not read yet

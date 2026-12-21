@@ -650,8 +650,7 @@ try:
             k, _, v = line.strip().partition('=')
             if (k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT',
                      'KYTY_UPSCALER_SHARPNESS', 'KYTY_HLX_BACKEND', 'KYTY_RENDER_RESOLUTION',
-                     'KYTY_UPSCALER_FIT', 'KYTY_HLX_DESPECKLE', 'KYTY_PAD_GLYPHS', 'KYTY_SHARPEN', 'KYTY_IMAGE_SOURCE', 'KYTY_MENU_PAUSE',
-                     'KYTY_AUDIO_HEADPHONES',
+                     'KYTY_UPSCALER_FIT', 'KYTY_HLX_DESPECKLE', 'KYTY_PAD_GLYPHS', 'KYTY_SHARPEN', 'KYTY_IMAGE_SOURCE',
                      'KYTY_MAKO_FG_RUNTIME', 'KYTY_MAKO_FG_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK', 'KYTY_MAKO_FG_PACE_LEAD')
                     or k.startswith('KYTY_POSTFX_')) \
                     and v and not (E.get(k) and pinned(k)):
@@ -993,6 +992,9 @@ if isinstance(defaults, dict):
 # this script decides itself (upscaler, frame generation, flip rate, ray tracing, profiles) are not taken from it.
 OWN = {'KYTY_UPSCALER', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT', 'KYTY_UPSCALER_PROFILE', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE',
        'KYTY_NATIVE_RT', 'KYTY_MENU_SETTINGS', 'KYTY_RENDER_PRESET_PATCH', 'KYTY_RENDER_RESOLUTION', 'KYTYPS5_TRINITY'}
+# The Home menu's rows for every game (Console tab: Pause in menu, Headphones) write env-default too. A value this game
+# already has here (its env file) wins: Kyty is told which, and greys those rows.
+export('KYTY_EVERY_GAME_OVERRIDDEN', ','.join(k for k in ('KYTY_MENU_PAUSE', 'KYTY_AUDIO_HEADPHONES') if E.get(k)), force=True)
 try:
     with open(os.path.join(config, 'env-default'), encoding='utf-8', errors='replace') as f:
         for line in f.read(1 << 20).splitlines():
