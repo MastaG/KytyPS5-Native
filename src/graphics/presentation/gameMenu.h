@@ -49,6 +49,10 @@ struct RunningTitleInfo {
 // Present thread, every overlay frame (also when nothing draws): the menu file's move to the image pipeline's keys
 // once at start (ImagePipeline::MigrateMenu); the plan file for the Decky plugin (every 5 s when it changed).
 void                   GameMenuTick() noexcept;
+// On unless KYTY_FALLBACK_TICK=0: GameMenuTick also from a present with no overlay and from a direct flip, four
+// times a second at most, so a fallback's notice, the upscaler row's fallback (NativeUpscaler::FallbackTick) and the
+// plan file do not wait for an overlay to show (gaps.md G95). Any thread; a tick that finds another running is skipped.
+void                   GameMenuIdleTick() noexcept;
 // Present thread, inside the ImGui frame: a PNG decoded and shrunk to px x px (area average), registered with ImGui
 // as a user texture; null when it cannot be decoded. Shared by the menu's trophy list and the trophy popup.
 [[nodiscard]] std::unique_ptr<ImTextureData> DecodeMenuIcon(const std::vector<std::byte>& png, int px);

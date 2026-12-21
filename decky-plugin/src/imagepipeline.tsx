@@ -156,7 +156,9 @@ export function ImagePipelineSection(props: {
         )}
         {/* What ran in place of what was asked at the game's last start (G47: never a silent fallback) */}
         {(plan?.fallbacks || []).map((f, i) => (
-          <Field key={`fb${i}`} label="Not running as chosen" description={f.text} focusable />
+          <Field key={`fb${i}`} label={`${catalog.rows.find((x) => x.key === f.row)?.label || f.row} changed`}
+            description={f.asked && f.running && f.running !== "paused"
+              ? `${f.asked} isn't running. Using ${f.running} instead${f.why ? `: ${f.why}` : ""}.` : f.text} focusable />
         ))}
         {plan && info.stale ? (
           <Field label="Changed since the game last ran" description="The status and greyed options above are from that start; the next start checks the new choices." focusable />

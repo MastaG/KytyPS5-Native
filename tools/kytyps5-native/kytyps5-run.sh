@@ -892,6 +892,10 @@ if isinstance(defaults, dict):
         # under the game's TAA).
         if kyty_upscaler(E.get('KYTY_UPSCALER', 'game')):
             if defaults.get('upscale_preset'): export('KYTY_UPSCALE_PRESET', defaults['upscale_preset'])
+            # The PSSR route's own output ("upscale_output_pssr"; PPSA38500: 1440p, HLX's cost at 4K is the larger part of
+            # its frame there). Without a player's line only: the menu's and Decky's 4K is the line 2160.
+            if E.get('KYTY_PSSR_BASE') == '1' and defaults.get('upscale_output_pssr'):
+                export('KYTY_UPSCALE_OUTPUT', str(defaults['upscale_output_pssr']).split('x')[-1])
             if defaults.get('upscale_output'): export('KYTY_UPSCALE_OUTPUT', str(defaults['upscale_output']).split('x')[-1])
         if defaults.get('framegen'): export('KYTY_FRAMEGEN', defaults['framegen'])
         if E.get('KYTY_FRAMEGEN', 'off') != 'off':
@@ -1087,7 +1091,8 @@ if E.get('HDR_FB'): fallback('hdr', 'HDR', 'SDR', E['HDR_FB'])
 export('KYTY_FALLBACKS', ';'.join(FALLBACKS), force=True)  # (also empty: no stale list from the caller's environment)
 for f in FALLBACKS:  # a notice each, after the shell's (KYTY_NOTICE_TITLE / _TEXT: a line each)
     row, asked, running, why = f.split('|')
-    for k, v in (('KYTY_NOTICE_TITLE', 'Not running as chosen'), ('KYTY_NOTICE_TEXT', 'asked %s, running %s: %s' % (asked, running, why))):
+    label = {'upscaler': 'Upscaler', 'framegen': 'Frame generation', 'output': 'Output', 'hdr': 'HDR', 'render': 'Render resolution'}.get(row, row.replace('_', ' ').capitalize())
+    for k, v in (('KYTY_NOTICE_TITLE', label + ' changed'), ('KYTY_NOTICE_TEXT', "%s isn't running. Using %s instead: %s." % (asked, running, why))):
         export(k, (E[k] + '\n' if E.get(k) else '') + v, force=True)
 print('\n'.join(out))
 PY

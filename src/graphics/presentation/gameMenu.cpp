@@ -3488,9 +3488,9 @@ V2Page V2Build(const MenuState& state) {
 		case Page::FallbackAsk: {
 			const IP::Fallback& f = g_fb_shown.f;
 			const IP::RowKey    k = IP::FallbackRow(f.row);
-			p.title = "Not running as chosen";
-			p.header.push_back((k == IP::RowKey::Count ? f.row : std::string(IP::RowLabel(k))) + ": you chose " + f.asked + ".");
-			p.header.push_back("Running " + f.running + (f.why.empty() ? std::string(".") : ": " + f.why + "."));
+			p.title = (k == IP::RowKey::Count ? f.row : std::string(IP::RowLabel(k))) + " changed";
+			p.header.push_back(f.asked + " isn't running.");
+			p.header.push_back("Using " + f.running + " instead" + (f.why.empty() ? std::string(".") : ": " + f.why + "."));
 			for (const auto& l: g_fb_shown.lines) p.header.push_back(l);
 			p.prompts   = {{V2Icon::Cross, "OK"}};
 			p.on_accept = [] {
@@ -4698,7 +4698,27 @@ void PlanFileTick() {
 	}
 }
 
+void GameMenuIdleTick() noexcept {
+	static const bool on = [] {
+		const char* e   = std::getenv("KYTY_FALLBACK_TICK");
+		const bool  off = e != nullptr && std::strcmp(e, "0") == 0;
+		if (off) {
+			std::fprintf(stderr, "game menu: KYTY_FALLBACK_TICK=0: fallbacks are ticked only while an overlay shows\n");
+		}
+		return !off;
+	}();
+	if (!on) return;
+	static std::atomic<uint64_t> last {0};
+	const uint64_t               now = SDL_GetTicksNS();
+	uint64_t                     l   = last.load(std::memory_order_relaxed);
+	if (now - l < 250000000ull || !last.compare_exchange_strong(l, now)) return;
+	GameMenuTick();
+}
+
 void GameMenuTick() noexcept {
+	static std::mutex            tick_mutex; // (the present thread, and GameMenuIdleTick from a direct flip)
+	const std::unique_lock<std::mutex> tick(tick_mutex, std::try_to_lock);
+	if (!tick.owns_lock()) return;
 	static std::once_flag migrated;
 	std::call_once(migrated, [] { MigrateMenuFile(); });
 	NativeUpscaler::FallbackTick();

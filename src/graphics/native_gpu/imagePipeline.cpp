@@ -390,20 +390,22 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		}
 	}
 
-	// -- Image source: a PSSR path, and a Kyty upscaler to run on it (dependency: hidden otherwise) --
+	// -- Image source: a PSSR path (hidden without one). The route feeds a Kyty upscaler: with the game's own the row
+	//    stays, on Standard, with PSSR greyed and the reason (the owner's choice, 2026-12-21: shown, not hidden) --
 	{
 		auto& r    = p.Row(RowKey::Source);
-		r.visible  = caps.pssr_path && kyty;
+		r.visible  = caps.pssr_path;
 		r.when     = When::NextStart;
-		r.selected = pssr ? 1 : 0;
+		r.selected = pssr && kyty ? 1 : 0;
 		for (auto& o: r.options) o.when = When::NextStart;
-		if (pssr_only) Off(r.options[0], "no_hook"); // (Standard: no upscaler profile, nothing else to feed the upscaler)
+		if (pssr_only && kyty) Off(r.options[0], "no_hook"); // (Standard: no upscaler profile, nothing else to feed the upscaler)
 		auto& o = Opt(r, RowKey::Source, "pssr");
 		// pssrUnlockInstall.h: frame generation off, FSR 3 (fixed, dynamic or automatic), or MAKO FG with Kyty's
 		// runtime; no output size.
 		if ((s.framegen == FrameGen::Mako || s.framegen == FrameGen::MakoDynamic) && !s.mako_kyty) Off(o, Code("needs", RowKey::FrameGen, "off"));
 		if (s.output == 1080) Off(o, Code("needs", RowKey::Output, "game")); // (1800 / 1440: the route's HLX output)
 		if (!caps.pssr_path) Off(o, "no_hook");
+		if (!kyty) Off(o, Code("not_with", RowKey::Upscaler, "game"));
 		memory(o, adds(s.upscaler, s.output, s.framegen, Source::Pssr));
 	}
 
