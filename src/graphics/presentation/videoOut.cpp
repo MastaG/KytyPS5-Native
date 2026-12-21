@@ -434,6 +434,12 @@ private:
 	Common::Mutex        m_mutex;
 	Common::CondVar      m_submit_slot_cond_var;
 	Common::CondVar      m_done_cond_var;
+	// KYTY_PACE_GRACE_V2: Flip waits on this for the one request still recording; Complete signals it.
+	Common::CondVar      m_grace_cond_var;
+	bool                 m_grace_waiting = false;
+	// When the last eight fixed-refresh flips were shown (FlipLogMs), oldest at m_grace_next; 0 = not a run.
+	std::array<double, 8> m_grace_shown {};
+	size_t               m_grace_next = 0;
 	std::list<Request>   m_requests;
 	std::list<Request>   m_cpu_requests;
 	std::list<Request>   m_cancelled_requests;
@@ -2013,6 +2019,9 @@ void FlipQueue::Complete(uint64_t request_id) {
 	if (request != m_requests.end()) {
 		request->state      = RequestState::Ready;
 		request->ready_time = DirectNow();
+		if (m_grace_waiting) {
+			m_grace_cond_var.SignalAll();
+		}
 		VrrChangedLocked();
 		m_mutex.Unlock();
 		return;
@@ -2278,11 +2287,59 @@ void FlipQueue::VrrWait(uint64_t serial, double until) {
 	m_vrr_waiting = false;
 }
 
+// KYTY_PACE_GRACE_V2=<ms> (off by default, at most 5 ms): at fixed refresh, when no flip is ready at a vblank but the
+// title has shown a flip at each of the last eight, wait up to <ms> for the one request still recording instead of
+// repeating the previous frame for a whole refresh. GT7 at 60 Hz: 2.5 ms halved the intervals over 30 ms (#47).
+static int PaceGraceV2Us() {
+	static const int us = [] {
+		const char* value = std::getenv("KYTY_PACE_GRACE_V2");
+		if (value == nullptr) {
+			return 0;
+		}
+		const double ms = std::strtod(value, nullptr);
+		return ms > 0.0 ? static_cast<int>(std::min(ms, 5.0) * 1000.0) : 0;
+	}();
+	return us;
+}
+
 bool FlipQueue::Flip(bool vrr, double now) {
 	KYTY_PROFILER_BLOCK("FlipQueue::Flip");
 
+	const int  grace_us = vrr ? 0 : PaceGraceV2Us();
+	const bool grace    = grace_us > 0;
 	m_mutex.Lock();
-	const uint64_t group = ShowableGroupLocked();
+	const double checked = grace ? FlipLogMs() : 0.0;
+	uint64_t     group   = ShowableGroupLocked();
+	if (grace && group == 0) {
+		// Only the request the title is recording right now (or a lone non-direct CPU reservation) can be waited for;
+		// anything else that is not ready would not become ready within a fraction of a refresh.
+		auto eligible = [this] {
+			if (m_requests.empty()) {
+				return m_cpu_requests.size() <= 1 && (m_cpu_requests.empty() || !m_cpu_requests.front().direct);
+			}
+			return m_requests.size() == 1 && m_cpu_requests.empty() && !m_requests.front().direct &&
+			       m_requests.front().state == RequestState::Recording;
+		};
+		// Eight flips shown at consecutive fixed ticks: 8 refreshes of 16.67 ms plus 6 ms of slack.
+		const double oldest = m_grace_shown[m_grace_next];
+		if (oldest > 0.0 && checked >= oldest && checked - oldest <= 8.0 * 16.67 + 6.0 && eligible()) {
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(grace_us);
+			m_grace_waiting     = true;
+			do {
+				const auto left =
+				    std::chrono::duration_cast<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now()).count();
+				if (left <= 0) {
+					break;
+				}
+				(void)m_grace_cond_var.WaitFor(&m_mutex, static_cast<uint32_t>(left));
+				group = ShowableGroupLocked();
+			} while (group == 0 && eligible());
+			m_grace_waiting = false;
+		}
+	}
+	if (PaceGraceV2Us() > 0 && (vrr || group == 0)) {
+		m_grace_shown.fill(0.0);
+	}
 	if (group == 0) {
 		m_mutex.Unlock();
 		return false;
@@ -2386,6 +2443,14 @@ bool FlipQueue::Flip(bool vrr, double now) {
 		TriggerVideoOutEvents(*r.cfg, VideoOutEventKind::Flip, reinterpret_cast<void*>(r.flip_arg));
 		r.cfg->vblank_cond.SignalAll();
 		it = m_requests.erase(it);
+	}
+	if (grace) {
+		if (due) {
+			m_grace_shown[m_grace_next] = checked;
+			m_grace_next = (m_grace_next + 1) % m_grace_shown.size();
+		} else {
+			m_grace_shown.fill(0.0);
+		}
 	}
 	SignalDoneLocked();
 	m_submit_slot_cond_var.SignalAll();
