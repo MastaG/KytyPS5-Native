@@ -1,4 +1,7 @@
 #include "libs/hdrCalibration.h"
+#include "libs/hdrCalibrationStore.h"
+
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -82,6 +85,56 @@ TEST(HdrCalibration, FullFrameNeverAboveThePeak) {
 	// Full frame alone is judged against the default peak.
 	EXPECT_EQ(Hdr::Resolve(nullptr, "900", nullptr).frame, 900.0f);
 	EXPECT_EQ(Hdr::Resolve(nullptr, "990", nullptr).frame, 637.318970f);
+}
+
+TEST(HdrCalibrationStore, FileIsAboveTheMenuFolder) {
+	EXPECT_EQ(Hdr::Store::FileFor("/c/KytyPS5-Native/menu/PPSA00001"), std::filesystem::path("/c/KytyPS5-Native/hdr-calibration"));
+	EXPECT_TRUE(Hdr::Store::FileFor(nullptr).empty());
+	EXPECT_TRUE(Hdr::Store::FileFor("/c/KytyPS5-Native/other/PPSA00001").empty());
+}
+
+TEST(HdrCalibrationStore, SavesLoadsAndRemoves) {
+	const auto root = std::filesystem::temp_directory_path() / ("kyty-hdrstore-" + std::to_string(::getpid()));
+	std::filesystem::remove_all(root);
+	std::filesystem::create_directories(root / "menu");
+	const auto file = Hdr::Store::FileFor((root / "menu" / "PPSA00001").c_str());
+	EXPECT_FALSE(Hdr::Store::Load(file).set);
+	Hdr::Luminance l;
+	l.peak  = 1500.0f;
+	l.frame = 800.0f;
+	l.min   = 0.01f;
+	ASSERT_TRUE(Hdr::Store::Save(file, l));
+	const auto back = Hdr::Store::Load(file);
+	EXPECT_TRUE(back.set);
+	EXPECT_NEAR(back.peak, 1500.0f, 0.01f);
+	EXPECT_NEAR(back.frame, 800.0f, 0.01f);
+	EXPECT_NEAR(back.min, 0.01f, 0.0001f);
+	{
+		std::FILE* f = std::fopen(file.c_str(), "w");
+		std::fputs("peak=50\nframe=abc\n", f); // below the limit, not a number: not used
+		std::fclose(f);
+	}
+	std::string notes;
+	const auto  bad = Hdr::Store::Load(file, &notes);
+	EXPECT_FALSE(bad.set);
+	EXPECT_FALSE(notes.empty());
+	EXPECT_NEAR(bad.peak, 981.146f, 0.01f);
+	ASSERT_TRUE(Hdr::Store::Remove(file));
+	EXPECT_FALSE(Hdr::Store::Load(file).set);
+	std::filesystem::remove_all(root);
+}
+
+TEST(HdrCalibrationStore, LiveValuesOnlyAfterAChange) {
+	Hdr::Luminance l;
+	uint32_t       generation = 99;
+	EXPECT_FALSE(Hdr::Store::Live(&l, &generation));
+	EXPECT_EQ(generation, 0u);
+	Hdr::Luminance set;
+	set.peak = 1200.0f;
+	Hdr::Store::SetLive(set);
+	EXPECT_TRUE(Hdr::Store::Live(&l, &generation));
+	EXPECT_EQ(generation, 1u);
+	EXPECT_NEAR(l.peak, 1200.0f, 0.01f);
 }
 
 int main(int argc, char** argv) {

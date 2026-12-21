@@ -16,6 +16,7 @@
 #include "loader/gamePatch.h"
 #include "loader/graphicsSettings.h"
 #include "libs/audioHeadphones.h"
+#include "libs/hdrCalibrationStore.h"
 #include "loader/padGlyphs.h"
 #include "loader/pssrUnlock.h"
 #include "loader/liveRenderScale.h"
@@ -76,7 +77,8 @@ enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Picture, Controller
                             PadPick,                   // menu V2: the button picker of a mapping row (V2PickRows)
                             DeckyAsk,                  // menu V2: install / restore the Decky plugin, now or after the game
                             MakoAsk,                   // menu V2: MAKO FG's model: its licence, then the download (V2MakoAsk)
-                            FallbackAsk };             // menu V2: a lasting fallback, set back to what runs (FallbackNoticeTick)
+                            FallbackAsk,
+                            HdrAdjust };               // menu V2: the Adjust HDR page (V2HdrRows)             // menu V2: a lasting fallback, set back to what runs (FallbackNoticeTick)
 
 enum MainItem : int {
 	ItemResume,
@@ -3115,6 +3117,131 @@ void SetHeadphonesRow(bool on) {
 }
 
 
+// The Adjust HDR page (Console tab; BC250 gaps.md G86): the console's three adjustment screens. Each of the first three
+// rows shows a test pattern at exact PQ codes (DrawGameMenuV2, V2HdrPattern) and steps the level of its symbol; the
+// player lowers it until the symbol can barely be seen. Save keeps the three values for every game
+// (libs/hdrCalibrationStore.h) and answers them to this game from its next call.
+namespace HdrCal = Libs::SystemService::HdrCalibration;
+struct HdrAdjustState {
+	int peak = 0x2ff, frame = 0x2cf, min = 0; // 10-bit PQ codes
+};
+HdrAdjustState g_hdr_adjust;
+constexpr int  kHdrCodeLow = 520 /* 100 nits */, kHdrMinHigh = 153 /* 1 nit */;
+
+void V2OpenHdrAdjust() {
+	const HdrCal::Luminance now = HdrCal::Store::Current();
+	g_hdr_adjust.peak  = std::clamp(static_cast<int>(HdrCal::PqCodeOfNits(now.peak)), kHdrCodeLow, 1023);
+	g_hdr_adjust.frame = std::clamp(static_cast<int>(HdrCal::PqCodeOfNits(now.frame)), kHdrCodeLow, g_hdr_adjust.peak);
+	g_hdr_adjust.min   = std::clamp(static_cast<int>(HdrCal::PqCodeOfNits(now.min)), 0, kHdrMinHigh);
+	MenuState s;
+	s.page = Page::HdrAdjust;
+	s.tab  = static_cast<int>(V2Tab::Console);
+	SetState(s);
+}
+
+void V2HdrRows(V2Page& p) {
+	p.title = "Adjust HDR";
+	const bool hdr    = PresentationHdr();
+	const bool pinned = HdrCal::Store::PinnedBySettings();
+	if (!hdr) p.warn.emplace_back("The picture is SDR now: the patterns need HDR output.");
+	if (pinned) p.warn.emplace_back("KYTY_HDR_*_NITS is set in the settings and wins over what is saved here.");
+	const auto bump = [] { g_revision.fetch_add(1, std::memory_order_acq_rel); };
+	const auto nits = [](int code, const char* fmt) {
+		char text[32];
+		std::snprintf(text, sizeof(text), fmt, HdrCal::NitsOfPqCode(static_cast<unsigned>(code)));
+		return std::string(text);
+	};
+	struct Level {
+		const char* label;
+		int*        code;
+		int         low, high, step;
+		const char* fmt;
+		const char* desc;
+	};
+	const Level levels[] = {
+	    {"Peak brightness", &g_hdr_adjust.peak, kHdrCodeLow, 1023, 4, "%.0f nits",
+	     "Lower it until the symbol in the bright box can barely be seen, then one step back up."},
+	    {"Full-screen brightness", &g_hdr_adjust.frame, kHdrCodeLow, 1023, 4, "%.0f nits",
+	     "The same with the whole screen bright: until the symbol can barely be seen."},
+	    {"Black level", &g_hdr_adjust.min, 0, kHdrMinHigh, 2, "%.3f nits", "Lower it until the symbol on black can barely be seen."},
+	};
+	for (const Level& l: levels) {
+		V2Row r;
+		r.label     = l.label;
+		r.value     = nits(*l.code, l.fmt);
+		r.can_left  = hdr && *l.code > l.low;
+		r.can_right = hdr && *l.code < l.high;
+		r.repeat    = true;
+		r.enabled   = hdr;
+		r.desc      = hdr ? l.desc : "The picture is SDR now: the patterns need HDR output.";
+		r.step      = [l, bump](int d) {
+			*l.code = std::clamp(*l.code + (d < 0 ? -l.step : l.step), l.low, l.high);
+			bump();
+		};
+		p.rows.push_back(std::move(r));
+	}
+	const auto done = [](const HdrCal::Luminance& l, const char* what) {
+		HdrCal::Store::SetLive(l);
+		char line[200];
+		std::snprintf(line, sizeof(line), "[hdr] Adjust HDR page: %s: peak %.2f, full frame %.2f, minimum %.4f nits", what,
+		              static_cast<double>(l.peak), static_cast<double>(l.frame), static_cast<double>(l.min));
+		Common::Live::Stat(line);
+		SetState(V2SettingsState(static_cast<int>(V2Tab::Console)));
+	};
+	V2Row save;
+	save.label    = "Save";
+	save.enabled  = hdr;
+	save.desc     = hdr ? "Kept for every game. A game that asks only at its start uses it from the next start."
+	                    : "The picture is SDR now: the patterns need HDR output.";
+	save.activate = [done] {
+		HdrCal::Luminance l;
+		l.peak  = static_cast<float>(HdrCal::NitsOfPqCode(static_cast<unsigned>(g_hdr_adjust.peak)));
+		l.frame = static_cast<float>(HdrCal::NitsOfPqCode(static_cast<unsigned>(std::min(g_hdr_adjust.frame, g_hdr_adjust.peak))));
+		l.min   = static_cast<float>(HdrCal::NitsOfPqCode(static_cast<unsigned>(g_hdr_adjust.min)));
+		l.set   = true;
+		if (!HdrCal::Store::Save(HdrCal::Store::FileFor(std::getenv("KYTY_MENU_SETTINGS")), l)) {
+			Common::Live::Stat("[hdr] Adjust HDR page: the file could not be written; the values hold for this run only");
+		}
+		done(l, "saved");
+	};
+	p.rows.push_back(std::move(save));
+	V2Row def;
+	def.label    = "Back to the default";
+	def.desc     = "Removes what was saved: games are told an unadjusted console again (981 / 637 / 0.125 nits).";
+	def.activate = [done] {
+		HdrCal::Store::Remove(HdrCal::Store::FileFor(std::getenv("KYTY_MENU_SETTINGS")));
+		done(HdrCal::Luminance {}, "back to the default");
+	};
+	p.rows.push_back(std::move(def));
+}
+
+// The page's test pattern for its focused row, on the background list (under the panel): everything at exact PQ codes
+// through the overlay shader's raw path (gpu_video_out_overlay.frag). Peak: a bright box (10000 nits; the display
+// shows its brightest) on black, the symbol inside at the row's level. Full screen: the same with the whole screen
+// bright. Black level: the symbol on black. The panel covers the left part, so the pattern sits in the right half.
+void V2HdrPattern(const ImVec2& display, int row) {
+	if (row < 0 || row > 2 || !PresentationHdr()) return;
+	auto*      bg  = ImGui::GetBackgroundDrawList();
+	const auto raw = [bg](ImVec2 a, ImVec2 b, int code) {
+		bg->PrimReserve(6, 4);
+		bg->PrimRectUV(a, b, {8.0f, 8.0f}, {8.0f, 8.0f}, IM_COL32(code >> 2, code & 3, 0, 255));
+	};
+	const int    level = row == 0 ? g_hdr_adjust.peak : row == 1 ? g_hdr_adjust.frame : g_hdr_adjust.min;
+	const ImVec2 c(display.x * 0.74f, display.y * 0.5f);
+	const float  u = display.y * 0.045f; // the symbol's unit
+	raw({0.0f, 0.0f}, display, row == 1 ? 1023 : 0);
+	if (row == 0) {
+		const float half = std::sqrt(display.x * display.y * 0.10f) * 0.5f; // a box of a tenth of the screen
+		raw({c.x - half, c.y - half}, {c.x + half, c.y + half}, 1023);
+	}
+	// The symbol: a square frame with a square in its middle.
+	raw({c.x - 3.0f * u, c.y - 3.0f * u}, {c.x + 3.0f * u, c.y - 2.0f * u}, level);
+	raw({c.x - 3.0f * u, c.y + 2.0f * u}, {c.x + 3.0f * u, c.y + 3.0f * u}, level);
+	raw({c.x - 3.0f * u, c.y - 2.0f * u}, {c.x - 2.0f * u, c.y + 2.0f * u}, level);
+	raw({c.x + 2.0f * u, c.y - 2.0f * u}, {c.x + 3.0f * u, c.y + 2.0f * u}, level);
+	raw({c.x - u, c.y - u}, {c.x + u, c.y + u}, level);
+}
+
 void V2ConsoleRows(V2Page& p) {
 	const bool on = MenuPause::On();
 	V2Row      r;
@@ -3191,6 +3318,21 @@ void V2ConsoleRows(V2Page& p) {
 		u.step      = [set, at, last](int d) { set(std::clamp(at + (d < 0 ? -1 : 1), 0, last)); };
 		u.reset     = [set] { set(0); };
 		p.rows.push_back(std::move(u));
+	}
+	{
+		const HdrCal::Luminance now = HdrCal::Store::Current();
+		const bool              hdr = PresentationHdr();
+		char                    value[48];
+		std::snprintf(value, sizeof(value), "%.0f / %.0f nits", static_cast<double>(now.peak), static_cast<double>(now.frame));
+		V2Row a;
+		a.label    = "Adjust HDR";
+		a.value    = now.set ? value : "Default";
+		a.submenu  = true;
+		a.enabled  = hdr;
+		a.desc     = hdr ? "Tells games how bright and how dark this display goes, as the console's HDR adjustment does. For every game."
+		                 : "The picture is SDR now. Adjust HDR needs HDR output.";
+		a.activate = [] { V2OpenHdrAdjust(); };
+		p.rows.push_back(std::move(a));
 	}
 }
 
@@ -3379,6 +3521,7 @@ V2Page V2Build(const MenuState& state) {
 			break;
 		}
 		case Page::Trophies: V2TrophyRows(p); break;
+		case Page::HdrAdjust: V2HdrRows(p); break;
 		case Page::DeckyAsk: {
 			namespace DB     = DeckyBundle;
 			const DB::Status s = DB::Get();
@@ -3517,6 +3660,7 @@ void V2Back(const MenuState& state) {
 		}
 		case Page::AskRestart: SetState(g_ask_then); break; // Later
 		case Page::Trophies: SetState(V2MainState(V2Main::Trophies)); break;
+		case Page::HdrAdjust: SetState(V2SettingsState(static_cast<int>(V2Tab::Console))); break;
 		case Page::Pad: {
 			const PadRows rows = ReadPadRows();
 			MenuState     s    = V2SettingsState(state.tab);
@@ -3868,6 +4012,7 @@ void DrawGameMenuV2(vk::Extent2D extent, const MenuState& state) {
 	const V2Page p   = V2Build(state);
 	const int    n   = static_cast<int>(p.rows.size());
 	const int    sel = n > 0 ? std::clamp(state.selected, 0, n - 1) : -1;
+	if (state.page == Page::HdrAdjust) V2HdrPattern(display, sel);
 
 	// The button picker: a card over a dim, the title and scope, then the choices as a grid of cells; the focused cell
 	// outlined, the current choice in the value colour with a bar under it.

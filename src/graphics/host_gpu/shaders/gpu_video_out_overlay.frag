@@ -29,6 +29,13 @@ layout(location = 0) in struct { vec4 Color; vec2 UV; } In;
 
 void main() {
 	vec4 sampled = In.Color * texture(sampler2D(image, image_sampler), In.UV);
+	// A test pattern of the Adjust HDR page (gameMenu.cpp, V2HdrRaw): texture coordinates far outside the atlas mark a
+	// grey at an exact 10-bit PQ code, red carrying its upper 8 bits and green its lower 2. No colour conversion.
+	if (In.UV.x > 4.0) {
+		float code = floor(In.Color.r * 255.0 + 0.5) * 4.0 + floor(In.Color.g * 255.0 + 0.5);
+		color = vec4(vec3(code / 1023.0), 1.0);
+		return;
+	}
 	color = vec4(SdrToHdr10(sampled.rgb, false), sampled.a);
 }
 #else
