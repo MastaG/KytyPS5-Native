@@ -199,6 +199,23 @@ check "logged" 'grep -q "render preset quality from the Render resolution choice
 rm -rf "$T"
 ID=TEST00001
 
+echo "== PPSA38500's PSSR route: title-defaults' output for the route (upscale_output_pssr); the player's line wins"
+ID=PPSA38500
+pssr_out_case() { # <name> <expected KYTY_UPSCALE_OUTPUT> <menu file>
+	setup fsr3 0
+	printf '{"titleId": "%s", "contentVersion": "01.002.001"}\n' "$ID" > "$T/game/sce_sys/param.json"
+	printf '{"upscaler": "fsr3", "upscale_output_pssr": "2560x1440"}\n' > "$T/bin/title-defaults/$ID.json"
+	printf '%b' "$3" > "$C/menu/$ID"
+	run
+	check "$1" '[ "$(envv KYTY_UPSCALE_OUTPUT)" = "'"$2"'" ]'
+	rm -rf "$T"
+}
+pssr_out_case "PSSR route, no line: 1440" 1440 'KYTY_IMAGE_SOURCE=pssr\n'
+pssr_out_case "PSSR route, the player's 4K line stays" 2160 'KYTY_IMAGE_SOURCE=pssr\nKYTY_UPSCALE_OUTPUT=2160\n'
+pssr_out_case "PSSR route, the player's 1800 line stays" 1800 'KYTY_IMAGE_SOURCE=pssr\nKYTY_UPSCALE_OUTPUT=1800\n'
+pssr_out_case "Standard route: no output set" "" 'KYTY_IMAGE_SOURCE=standard\n'
+ID=TEST00001
+
 echo "== a profile not checked on this title ID (game.untested_title_ids): the menu marks it; others unmarked"
 setup fsr3 0
 run

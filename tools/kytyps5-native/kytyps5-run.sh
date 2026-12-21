@@ -890,6 +890,10 @@ if isinstance(defaults, dict):
         # under the game's TAA).
         if kyty_upscaler(E.get('KYTY_UPSCALER', 'game')):
             if defaults.get('upscale_preset'): export('KYTY_UPSCALE_PRESET', defaults['upscale_preset'])
+            # The PSSR route's own output ("upscale_output_pssr"; PPSA38500: 1440p, HLX's cost at 4K is the larger part of
+            # its frame there). Without a player's line only: the menu's and Decky's 4K is the line 2160.
+            if E.get('KYTY_PSSR_BASE') == '1' and defaults.get('upscale_output_pssr'):
+                export('KYTY_UPSCALE_OUTPUT', str(defaults['upscale_output_pssr']).split('x')[-1])
             if defaults.get('upscale_output'): export('KYTY_UPSCALE_OUTPUT', str(defaults['upscale_output']).split('x')[-1])
         if defaults.get('framegen'): export('KYTY_FRAMEGEN', defaults['framegen'])
         if E.get('KYTY_FRAMEGEN', 'off') != 'off':
