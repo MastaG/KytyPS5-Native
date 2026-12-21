@@ -274,10 +274,14 @@ void Ppsa38500Block() {
 	s.output = 1440;
 	p        = R(c, s);
 	CHECK(p.output_h == 1440);
-	// The game's upscaler: no Image source (makes no sense), no despeckle; 1080 output ok; 1800/1440 greyed.
+	// The game's upscaler: Image source shown on Standard with PSSR greyed; no despeckle; 1080 output ok; 1800/1440 greyed.
 	s        = ImageSettings {};
 	p        = R(c, s);
-	CHECK(!Shown(p, RowKey::Source));
+	CHECK(Shown(p, RowKey::Source) && p.Row(RowKey::Source).selected == 0);
+	CHECK(Ok(p, RowKey::Source, "standard") && Why(p, RowKey::Source, "pssr") == "not_with:upscaler=game");
+	s.source = Source::Pssr; // (a line left from a Kyty upscaler: still Standard with the game's own)
+	CHECK(R(c, s).Row(RowKey::Source).selected == 0);
+	s.source = Source::Standard;
 	CHECK(!Shown(p, RowKey::Despeckle));
 	CHECK(Ok(p, RowKey::Output, "1080"));
 	CHECK(Why(p, RowKey::Output, "1800") == "not_with:upscaler=game");
@@ -760,7 +764,8 @@ void PssrOnlyTitle() {
 	ImageSettings s;
 	Plan p = Resolve(c, s, DisplayState {}, MemBudget {});
 	CHECK(p.Row(RowKey::Upscaler).visible && p.Row(RowKey::Upscaler).when == When::NextStart);
-	CHECK(!p.Row(RowKey::Source).visible); // (the game's own upscaler: no source to choose)
+	CHECK(p.Row(RowKey::Source).visible && p.Row(RowKey::Source).selected == 0); // (the game's own upscaler: Standard,
+	CHECK(Ok(p, RowKey::Source, "standard") && Why(p, RowKey::Source, "pssr") == "not_with:upscaler=game"); // PSSR greyed)
 	s.upscaler = Upscaler::Fsr4Lite;
 	p          = Resolve(c, s, DisplayState {}, MemBudget {});
 	CHECK(p.Row(RowKey::Source).visible && p.Row(RowKey::Source).selected == 1);
