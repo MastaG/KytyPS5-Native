@@ -4696,6 +4696,31 @@ bool PackRestoreOn() {
 	return e != nullptr && std::strcmp(e, "1") == 0;
 }
 
+// The tessellation ring registers are written behind VS_PARTIAL_FLUSH + VGT_FLUSH, and only once the title set rings.
+void TestTessellationRingFlush() {
+	std::vector<uint32_t> dcb;
+	Append(dcb, IT_DRAW_INDEX_AUTO, {3u, 0u}, false);
+	auto events = [&](bool rings) {
+		Libs::Graphics::NativeGpu::SetTessellationRings(rings ? 0x1200130100ull : 0ull, rings ? 0x3fff8u : 0u, 0x1ffu);
+		Pm4Translator t;
+		Start(t, {}, {}, {});
+		auto r = t.Translate(dcb);
+		Check(r.ok, "tessellation ring preamble translates");
+		std::vector<uint32_t> seen;
+		for (auto& p: Decode(r.ib)) {
+			if (p.op == 0x46u && (p.body[0] == 0x40fu || p.body[0] == 0x24u)) {
+				seen.push_back(p.body[0]);
+			}
+			if (p.op == IT_SET_UCONFIG_REG && p.body[0] == 0x24eu) {
+				seen.push_back(0x24eu);
+			}
+		}
+		return seen;
+	};
+	Check(events(true) == std::vector<uint32_t>({0x40fu, 0x24u, 0x24eu}), "the VGT is flushed right before the tessellation rings");
+	Check(events(false).empty(), "no rings, no flush");
+}
+
 void TestGraphicsRestoreRuns() {
 	Pm4Translator t;
 	Start(t, {{0x10u, 11u}, {0x11u, 12u}, {0x13u, 13u}}, {{0x1feu, 21u}, {0x1ffu, 22u}, {0x200u, 23u}, {0x201u, 24u}},
@@ -8804,6 +8829,7 @@ void RunAllCases() {
 	TestCpShadowResume();
 	TestCpShadowClearState();
 	TestCpShadowComputeRing();
+	TestTessellationRingFlush();
 	TestGraphicsRestoreRuns();
 	TestComputeRestoreRuns();
 	TestCpShadowClasses();
