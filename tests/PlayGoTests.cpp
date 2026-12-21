@@ -72,17 +72,19 @@ private:
 	Loader::SymbolDatabase m_symbols;
 };
 
-TEST_F(PlayGo, PackageWithoutChunkMetadataHasOnlyChunkZeroInstalled) {
-	ASSERT_EQ(OpenAndCountChunks(false), 1u);
+// A dump without sce_sys/playgo-chunk.dat: all of the game is on disk, so the title is given the default number of
+// chunks and every chunk id it names is installed (KYTY_PLAYGO_UNKNOWN_IDS, default 1, is read once per process, so
+// its 0 setting is not covered here).
+TEST_F(PlayGo, GameWithoutChunkListHasEveryChunkInstalled) {
+	ASSERT_EQ(OpenAndCountChunks(false), 1000u);
 
 	const auto get_locus =
 	    Find<int(KYTY_SYSV_ABI*)(int, const uint16_t*, uint32_t, int8_t*)>("uWIYLFkkwqk");
-	const uint16_t chunk_zero = 0;
-	int8_t         locus      = 0;
-	EXPECT_EQ(get_locus(1, &chunk_zero, 1, &locus), 0);
-	EXPECT_EQ(locus, PLAYGO_LOCUS_LOCAL_FAST);
-	const uint16_t chunk_one = 1;
-	EXPECT_EQ(get_locus(1, &chunk_one, 1, &locus), PLAYGO_ERROR_BAD_CHUNK_ID);
+	for (const uint16_t chunk: {uint16_t {0}, uint16_t {1}, uint16_t {999}, uint16_t {53248}}) {
+		int8_t locus = 0;
+		EXPECT_EQ(get_locus(1, &chunk, 1, &locus), 0) << "chunk " << chunk;
+		EXPECT_EQ(locus, PLAYGO_LOCUS_LOCAL_FAST) << "chunk " << chunk;
+	}
 }
 
 TEST_F(PlayGo, PlayGoHackReportsDefaultChunksWithoutMetadata) {
