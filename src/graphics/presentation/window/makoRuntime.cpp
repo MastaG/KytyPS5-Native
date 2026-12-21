@@ -11,7 +11,8 @@
 // KYTY_MAKO_FG_HUD_MASK (on by default since 2026-12-18, 0 turns it off; PPSA38500: no measurable fps cost, n=3; needs a title profile with a HUD-less frame, e.g. PPSA38500): the mask is made
 // from the difference between the real frame and the title's HUD-less frame (makoHud.comp), and the flow's planes 0..3
 // hold zero motion, so the compositor keeps the HUD in place and does not drag it into the moving scene. Thresholds on
-// the per-channel difference (encoded values): KYTY_MAKO_FG_HUD_DIFF=<lo>,<hi>,<bit> (default 0.02,0.10,0.03). Two
+// the per-channel difference (encoded values): KYTY_MAKO_FG_HUD_DIFF=<lo>,<hi>,<bit> (default 0.02,0.10,0.03; the paste of a
+// title with a HUD-less frame: 1.5 and 3 steps of the format unless this is given). Two
 // state buffers at the frame size (1.1 bytes a pixel each), with the other targets.
 //
 // KYTY_MAKO_FG_DUMP=<dir> (diagnostic, off by default): at the seconds in KYTY_MAKO_FG_DUMP_AT (default 90; comma list)
@@ -114,6 +115,13 @@ uint32_t Fnv(const std::vector<uint8_t>& b) {
 struct HudCfg {
 	bool  on = false;
 	float lo = 0.02f, hi = 0.10f, bit = 0.03f;
+	bool  custom = false; // KYTY_MAKO_FG_HUD_DIFF given: its lo and hi also for the paste
+	// The paste (makoHudPaste.comp) of a title with a HUD-less frame: a pixel is HUD where the real frame differs from
+	// its HUD-less frame by more than 1.5 steps of the format (fully from 3). The HUD-less frame is that frame before
+	// the UI, so anything larger is UI: a faint or see-through element included. (0.02 to 0.10 before: an element
+	// under 2 % of the range was left out, one under 10 % mixed with the interpolated scene.)
+	float PasteLo(bool ten_bit) const { return custom ? lo : 1.5f / (ten_bit ? 1023.0f : 255.0f); }
+	float PasteHi(bool ten_bit) const { return custom ? hi : 3.0f / (ten_bit ? 1023.0f : 255.0f); }
 };
 const HudCfg& Hud() {
 	static const HudCfg c = [] {
@@ -126,6 +134,7 @@ const HudCfg& Hud() {
 				h.lo  = a;
 				h.hi  = b;
 				h.bit = c2;
+				h.custom = true;
 			}
 		}
 		return h;
@@ -359,7 +368,8 @@ public:
 			}
 		}
 		// This frame's guides into the flow tensor.
-		m_final_ok = false;
+		const bool paste_was_own = m_final_ok && m_paste_hl == m_cur; // image 2 and its HUD-less frame: the frame before's
+		m_final_ok               = false;
 		NativeUpscaler::FgFrame f {};
 		bool took = false;
 		if (dyn) {
@@ -444,6 +454,7 @@ public:
 						cmd.pushConstants(m_hl_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(hpc), &hpc);
 						cmd.dispatch((m_extent.width + 7) / 8, (m_extent.height + 7) / 8, 1);
 						m_final_ok = true;
+						m_paste_hl = b;
 						m_hud_frames++;
 					} else {
 						m_hud_missed++;
@@ -461,6 +472,13 @@ public:
 		} else {
 			m_missed++;
 		}
+		if (!m_final_ok && paste_was_own && m_hist[2].view && ho == 0) {
+			// This frame came without its HUD-less frame (or without guides): image b holds it with its HUD, and image 2
+			// and image a still hold the frame before and its HUD-less frame. The paste uses that pair once, so the
+			// generated frame gets the frame before's HUD in place of a half-blended one. (Never a pair of two frames.)
+			m_final_ok = true; // (m_paste_hl stays the frame before's image: not this frame's, so only once)
+			m_hud_stale++;
+		}
 		if (ho == 2 && !m_flow_ok) m_dump.ho_stage = 0; // no guides for N+2: this sample is dropped (the buffer is reused)
 		m_schedule   = m_prev_valid && m_flow_ok && ho != 1;
 		m_prev_valid = true;
@@ -474,14 +492,15 @@ public:
 		if (m_generated == 1 || m_generated % 3600 == 0) {
 			std::fprintf(stderr,
 			             "[MAKO FG] Kyty's runtime: %llu frames generated (flow %ux%u, motion: %s; %llu real frames "
-			             "without guides; HUD-less frames interpolated on %llu frames, %llu without one; %llu flows re-timed for the dynamic cadence)\n",
+			             "without guides; HUD-less frames interpolated on %llu frames, %llu without one (%llu of those with the frame before's "
+			             "HUD); %llu flows re-timed for the dynamic cadence)\n",
 			             static_cast<unsigned long long>(m_generated), m_flow_w, m_flow_h,
 			             !m_of_on ? "the title's motion vectors"
 			             : m_of.failed        ? "the title's motion vectors (FSR 3 optical flow failed, see above)"
 			                                  : "FSR 3 optical flow",
 			             static_cast<unsigned long long>(m_missed),
 			             static_cast<unsigned long long>(m_hud_frames), static_cast<unsigned long long>(m_hud_missed),
-			             static_cast<unsigned long long>(m_retimed));
+			             static_cast<unsigned long long>(m_hud_stale), static_cast<unsigned long long>(m_retimed));
 		}
 		return true;
 	}
@@ -591,14 +610,17 @@ public:
 				pw[i].descriptorCount = 1;
 				pw[i].descriptorType  = i == 0 ? vk::DescriptorType::eStorageImage : vk::DescriptorType::eCombinedImageSampler;
 			}
+			vk::DescriptorImageInfo hl {m_sampler, m_hist[m_paste_hl].view, vk::ImageLayout::eGeneral}; // (image 2's own HUD-less frame)
 			pw[0].pImageInfo = &out;
 			pw[1].pImageInfo = &real;
-			pw[2].pImageInfo = &b;
+			pw[2].pImageInfo = &hl;
 			m_g.device.updateDescriptorSets(pw, {});
 			struct {
 				int32_t size[2];
 				float   lo, hi;
-			} ppc {{static_cast<int32_t>(m_extent.width), static_cast<int32_t>(m_extent.height)}, Hud().lo, Hud().hi};
+			} ppc {{static_cast<int32_t>(m_extent.width), static_cast<int32_t>(m_extent.height)},
+			       Hud().PasteLo(m_format == vk::Format::eA2B10G10R10UnormPack32),
+			       Hud().PasteHi(m_format == vk::Format::eA2B10G10R10UnormPack32)};
 			cmd.bindPipeline(vk::PipelineBindPoint::eCompute, output.format == vk::Format::eA2B10G10R10UnormPack32 ? m_paste_hdr : m_paste_sdr);
 			cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_paste_layout, 0, 1, &slot.paste, 0, nullptr);
 			cmd.pushConstants(m_paste_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(ppc), &ppc);
@@ -1481,7 +1503,8 @@ private:
 	std::array<Buffer, 2>   m_state {};
 	uint32_t                m_state_cur   = 0;
 	bool                    m_state_valid = false;
-	uint64_t                m_hud_frames = 0, m_hud_missed = 0;
+	uint64_t                m_hud_frames = 0, m_hud_missed = 0, m_hud_stale = 0;
+	uint32_t                m_paste_hl = 0; // the history image holding image 2's HUD-less frame (m_final_ok)
 	vk::DescriptorPool      m_pool = nullptr;
 	std::array<Slot_, kRing> m_slots {};
 	uint32_t                m_next = 0;
