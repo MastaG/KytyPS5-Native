@@ -660,6 +660,10 @@ target_include_directories(controller_settings_tests PRIVATE ${inc_headers})
 
 # The same tests' controller with KYTY_PAD_FOLLOW=input (player 1 follows the controller in use).
 # KYTY_HDR_*_NITS limits and the PQ code conversion.
+add_executable(menu_language_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/MenuLanguageTests.cpp")
+target_link_libraries(menu_language_tests kyty_test_gtest)
+target_include_directories(menu_language_tests PRIVATE ${inc_headers})
+
 add_executable(hdr_calibration_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HdrCalibrationTests.cpp")
 target_link_libraries(hdr_calibration_tests kyty_test_gtest)
 target_include_directories(hdr_calibration_tests PRIVATE ${inc_headers})
@@ -930,6 +934,7 @@ if(BUILD_TESTING)
 	add_test(NAME render_resolution COMMAND $<TARGET_FILE:render_resolution_tests>)
 	add_test(NAME image_pipeline COMMAND $<TARGET_FILE:image_pipeline_tests>)
 	add_test(NAME pad_follow COMMAND $<TARGET_FILE:pad_follow_tests>)
+	add_test(NAME menu_language COMMAND $<TARGET_FILE:menu_language_tests>)
 	add_test(NAME hdr_calibration COMMAND $<TARGET_FILE:hdr_calibration_tests>)
 	add_test(NAME host_input COMMAND $<TARGET_FILE:host_input_tests>)
 	add_test(NAME save_data_memory COMMAND $<TARGET_FILE:save_data_memory_tests>)
@@ -1077,6 +1082,7 @@ if(BUILD_TESTING)
 		render_resolution_tests
 		image_pipeline_tests
 		pad_follow_tests
+		menu_language_tests
 		hdr_calibration_tests
 		host_input_tests
 		save_data_memory_tests

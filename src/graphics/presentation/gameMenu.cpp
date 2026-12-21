@@ -1,5 +1,6 @@
 #include "graphics/presentation/gameMenu.h"
 #include "common/liveFlags.h"
+#include "graphics/presentation/menuLanguage.h"
 #include "graphics/presentation/menuPause.h"
 
 #include "graphics/native_gpu/nativeShadow.h"
@@ -3139,6 +3140,30 @@ void V2ConsoleRows(V2Page& p) {
 		h.activate  = [hp] { SetHeadphonesRow(!hp); };
 		h.reset     = [] { SetHeadphonesRow(false); };
 		p.rows.push_back(std::move(h));
+	}
+	// Language: the console language this game runs in (menuLanguage.h). The game reads it once: next start.
+	if (const auto file = MenuLanguage::FileFor(std::getenv("KYTY_MENU_SETTINGS")); !file.empty()) {
+		const int n       = static_cast<int>(MenuLanguage::kLanguages.size());
+		const int chosen  = MenuLanguage::Read(file); // -1: Default
+		const int running = static_cast<int>(Config::GetConsoleLanguage());
+		const std::string now = running >= 0 && running < n ? std::string(MenuLanguage::kLanguages[static_cast<size_t>(running)].name) : "?";
+		auto set = [file](int index) {
+			if (!MenuLanguage::Write(file, index)) {
+				Common::Live::Stat("[menu] language row: the language file could not be written");
+			}
+			g_revision.fetch_add(1, std::memory_order_acq_rel);
+		};
+		V2Row l;
+		l.label     = "Language";
+		l.value     = chosen < 0 ? "Default" : std::string(MenuLanguage::kLanguages[static_cast<size_t>(chosen)].name);
+		l.can_left  = chosen >= 0;
+		l.can_right = chosen < n - 1;
+		l.repeat    = true;
+		l.next      = chosen >= 0 && chosen != running;
+		l.desc      = "The console language the game is told. Running now: " + now + ". Kept for this game.";
+		l.step      = [set, chosen, n](int d) { set(std::clamp(chosen + (d < 0 ? -1 : 1), -1, n - 1)); };
+		l.reset     = [set] { set(-1); };
+		p.rows.push_back(std::move(l));
 	}
 }
 
