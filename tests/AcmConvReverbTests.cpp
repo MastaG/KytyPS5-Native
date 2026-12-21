@@ -314,8 +314,15 @@ void EvictionKeepsConvolutionExact() {
 			Check(Acm::AcmConvReverbSharedInput(nullptr, 1, &input, 1, filters, &gain, outputs) == 0, "eviction AcmConvReverbSharedInput");
 			Acm::AcmBatchId batch = 0;
 			Check(Acm::AcmBatchStartBuffers(1, 0, nullptr, nullptr, &batch) == 0, "eviction AcmBatchStartBuffers");
+			const auto wait_from = std::chrono::steady_clock::now();
 			Check(Acm::AcmBatchWait(1, batch, 0) == 0, "eviction AcmBatchWait");
-			Check(std::fabs(played[0] - 0.5f) < 1e-4f, "eviction impulse response mismatch");
+			if (!(std::fabs(played[0] - 0.5f) < 1e-4f)) {
+				// (what went wrong: 0 after a wait of 100 ms is a job that had not run when the wait gave up)
+				std::fprintf(stderr, "eviction: pass %d, reverb %u: %g where 0.5 is expected, after a wait of %.1f ms\n", pass, n,
+				             static_cast<double>(played[0]),
+				             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wait_from).count());
+				Check(false, "eviction impulse response mismatch");
+			}
 		}
 	}
 	std::printf("eviction: %u reverbs, twice, exact\n", reverbs);
