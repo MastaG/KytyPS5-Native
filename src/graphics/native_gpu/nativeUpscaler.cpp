@@ -378,6 +378,9 @@ bool StartupSized() {
 std::atomic<bool> g_title_hdr {false};
 std::atomic<int>  g_composite_seen {-1}; // -1 none matched yet, 0 SDR, 1 HDR
 std::atomic<int>  g_layout_hdr {-1};     // the variant HLX's flags were sent for
+// The PSSR context's output size the running helper was laid out for. Its own output image is smaller with Upscale to
+// 1800p / 1440p, so QueuePssrHlx compares the packets with this, not with the helper's output region.
+std::atomic<uint32_t> g_pssr_layout_out_w {0}, g_pssr_layout_out_h {0};
 std::atomic<uint32_t> g_layout_flags {0}; // the creation flags the running helper got (KYTY_PPSA38500_TEMPORAL's camera convention)
 bool CompositeHdr() {
 	if (Prof().taa_composite_hash_hdr == 0) return false;
@@ -1177,6 +1180,8 @@ bool InitDevice(const Snapshot& s) {
 			if (i == kOutput) {
 				r.w = out_w;
 				r.h = out_h;
+				g_pssr_layout_out_w.store(out_w);
+				g_pssr_layout_out_h.store(out_h);
 				// Upscale to 1800p / 1440p (KYTY_UPSCALE_OUTPUT): HLX makes that size at the output's aspect, scale4_a0 takes
 				// it into the title's output image (the write-back's scaled path). Not below the largest render size (HLX
 				// does not downscale) and not with the tonemap bridge (its unpack writes at the output's size): 4K then,
@@ -7071,7 +7076,7 @@ const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs:
 	const bool size_fits = dyn ? r.width <= g_dev.region[kColor].w && r.height <= g_dev.region[kColor].h
 	                           : g_dev.region[kColor].w == r.width && g_dev.region[kColor].h == r.height;
 	if (g_hlx < 0 || g_layout_flags.load() != s->pssr_flags || !size_fits ||
-	    g_dev.region[kOutput].w != e.context_width || g_dev.region[kOutput].h != e.context_height) {
+	    g_pssr_layout_out_w.load() != e.context_width || g_pssr_layout_out_h.load() != e.context_height) {
 		g_hlx_retire.store(true);
 		g_hlx_reset.store(true);
 		return "layout";
