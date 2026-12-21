@@ -41,6 +41,9 @@ constexpr uint32_t PAD_BUTTON_CIRCLE    = 0x00002000;
 constexpr uint32_t PAD_BUTTON_CROSS     = 0x00004000;
 constexpr uint32_t PAD_BUTTON_SQUARE    = 0x00008000;
 constexpr uint32_t PAD_BUTTON_TOUCH_PAD = 0x00100000;
+// Not a button: the system has taken the controller for its own UI. A title that tests it (PPSA21564 does: the sign of
+// the newest sample's buttons word) drops sticks and triggers and treats the pad as taken away. See SetPadIntercepted.
+constexpr uint32_t PAD_BUTTON_INTERCEPTED = 0x80000000;
 
 enum class Axis {
 	LeftX        = 0,
@@ -96,6 +99,9 @@ bool SplitTrackpads(int touchpads);
 void SetSensor(int id, Sensor sensor, const float* data, uint64_t time_us);
 void ToggleGyroEmulation(int id);
 void ResetInputState();
+// While on, every pad sample a title reads carries PAD_BUTTON_INTERCEPTED. Set by the Home menu when it opens and
+// closes with KYTY_MENU_PAUSE=1 (BC250 gaps.md G93); off otherwise.
+void SetPadIntercepted(bool on);
 int  GetActiveControllerId();
 // The active pad of the player a PS5 user id belongs to; player 1's for an id no player has (-1 when none).
 int  GetActiveControllerIdForUser(int user_id);

@@ -29,6 +29,7 @@ import {
   setAddon,
   setAudio,
   setGameHdr,
+  setLanguage,
   setNativeRt,
   setPatch,
   setPresentMode,
@@ -41,6 +42,7 @@ import { ControllersTab } from "./gamepads";
 import { GraphicsTab } from "./graphics";
 import { PictureTab } from "./picture";
 import { openFlags } from "./routes";
+import { CONSOLE_LANGUAGES } from "./languages";
 
 // PPSA38500's render presets by size (quality is its PS5 size); other titles' by name.
 const PPSA38500_PRESETS: Record<string, string> = {
@@ -710,6 +712,14 @@ function SettingsTab(props: {
       setGame(await getGame(game.title_id));
     }
   };
+  const changeLanguage = async (code: string) => {
+    setGame((g) => g && { ...g, language: code });
+    const r = await setLanguage(game.title_id, code);
+    if (!r.ok) {
+      toast(r.log || "failed", game.name);
+      setGame(await getGame(game.title_id));
+    }
+  };
   // The Graphics tab: the image pipeline's rows (imagepipeline.tsx; the Home menu's Graphics tab), with the Render
   // resolution rows first.
   if (props.part === "graphics")
@@ -737,6 +747,17 @@ function SettingsTab(props: {
         rgOptions={AUDIO_MODES.map(([data, label]) => ({ data, label }))}
         selectedOption={game.audio}
         onChange={(option) => changeAudio(option.data)}
+      />
+      <DropdownItem
+        label="Console language"
+        description={
+          "The language this game is told the console is set to. The global setting is Steam's language unless " +
+          "one is chosen for every game. The game uses it only if it has that language. " +
+          "Applies from the game's next start"
+        }
+        rgOptions={[{ data: "global", label: "Global setting" }, ...CONSOLE_LANGUAGES.map(([data, label]) => ({ data, label }))]}
+        selectedOption={game.language}
+        onChange={(option) => changeLanguage(option.data)}
       />
       <DropdownItem
         label="Present mode"

@@ -1,10 +1,12 @@
 #include "common/assert.h"
 #include "common/common.h"
+#include "common/askCount.h"
 #include "common/liveFlags.h"
 #include "common/logging/log.h"
 #include "common/threads.h"
 #include "kernel/pthread.h"
 #include "libs/audio.h"
+#include "libs/audioHeadphones.h"
 #include "libs/audio_internal.h"
 #include "libs/padPorts.h"
 #include "libs/errno.h"
@@ -1006,6 +1008,8 @@ int KYTY_SYSV_ABI AudioOut2PortSetAttributes(AudioOut2PortHandle       port,
 }
 int KYTY_SYSV_ABI AudioOut2PortGetState(AudioOut2PortHandle port, AudioOut2PortState* state) {
 	PRINT_NAME();
+	static std::atomic<uint64_t> asks {0};
+	Common::Live::CountAsk(asks, "audio port state (sceAudioOut2PortGetState)");
 
 	EXIT_NOT_IMPLEMENTED(state == nullptr);
 
@@ -1046,11 +1050,19 @@ int KYTY_SYSV_ABI AudioOut2PortGetState(AudioOut2PortHandle port, AudioOut2PortS
 		}
 	}
 	g_audioout2_state_mutex.Unlock();
+	// The headphones switch (libs/audioHeadphones.h): a main-output port answers 0x40, and counts the changes made
+	// while running as reroutes.
+	if (state->output == 1) {
+		state->reroute_counter = Libs::Audio::Headphones::Changes();
+		if (Libs::Audio::Headphones::On()) {
+			state->output = 0x40;
+		}
+	}
 
 	// What the title is told, once per port type (live.log).
 	{
-		char key[40], line[128];
-		std::snprintf(key, sizeof(key), "port2state:%d", port_type);
+		char key[48], line[128];
+		std::snprintf(key, sizeof(key), "port2state:%d:%x", port_type, static_cast<unsigned>(state->output));
 		std::snprintf(line, sizeof(line), "[audio-api] AudioOut2 port state of type 0x%x: output 0x%x, %u channels", port_type,
 		              static_cast<unsigned>(state->output), static_cast<unsigned>(state->num_channels));
 		Common::Live::StatOnce(key, line);
@@ -1228,6 +1240,10 @@ int KYTY_SYSV_ABI AudioOut2GetSpeakerArrayAmbisonicsCoefficients(AudioOut2Speake
 
 int KYTY_SYSV_ABI AudioOut2GetSpeakerInfo(AudioOut2SpeakerInfo* info, uint32_t flags) {
 	EXIT_NOT_IMPLEMENTED(info == nullptr);
+	static std::atomic<uint64_t> asks {0};
+	Common::Live::CountAsk(asks, "speaker set-up (sceAudioOut2GetSpeakerInfo)");
+	// The call is not logged per call (titles poll it); that a title asks at all, once (live.log).
+	Common::Live::StatOnce("audio2-speakerinfo", "[audio-api] AudioOut2GetSpeakerInfo asked: type 0, flags 0, speakers of the output device");
 	std::memset(info, 0, sizeof(AudioOut2SpeakerInfo));
 	info->type  = 0;
 	info->flags = 0;
