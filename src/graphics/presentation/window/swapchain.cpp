@@ -1,4 +1,6 @@
+#include "libs/hdrCalibrationStore.h"
 #include "common/assert.h"
+#include "common/liveFlags.h"
 #include "common/common.h"
 #include "common/debugCounters.h"
 #include "common/emulatorConfig.h"
@@ -833,6 +835,31 @@ void Swapchain::Create() {
 	                     "vkCreateSwapchainKHR");
 	EXIT_IF(m_handle == nullptr);
 	LOGF("Vulkan presentation: %s\n", m_hdr_active ? "HDR10 (PQ)" : "SDR");
+	// KYTY_HDR_METADATA=1 (libs/hdrCalibrationStore.h): the calibration a game is answered goes on the HDR10 swapchain
+	// as HDR metadata. BT.2020 primaries, D65 white. Set once per swapchain: a later Adjust HDR result is carried by
+	// the next swapchain.
+	if (m_hdr_active && Libs::SystemService::HdrCalibration::Store::MetadataWanted()) {
+		if (VULKAN_HPP_DEFAULT_DISPATCHER.vkSetHdrMetadataEXT == nullptr) {
+			Common::Live::Stat("[hdr] HDR metadata asked (KYTY_HDR_METADATA=1), not set: the device has no VK_EXT_hdr_metadata");
+		} else {
+			const auto          l = Libs::SystemService::HdrCalibration::Store::Current();
+			vk::HdrMetadataEXT  md {};
+			md.sType                     = vk::StructureType::eHdrMetadataEXT;
+			md.displayPrimaryRed         = vk::XYColorEXT {0.708f, 0.292f};
+			md.displayPrimaryGreen       = vk::XYColorEXT {0.170f, 0.797f};
+			md.displayPrimaryBlue        = vk::XYColorEXT {0.131f, 0.046f};
+			md.whitePoint                = vk::XYColorEXT {0.3127f, 0.3290f};
+			md.maxLuminance              = l.peak;
+			md.minLuminance              = l.min;
+			md.maxContentLightLevel      = l.peak;
+			md.maxFrameAverageLightLevel = l.frame;
+			graphics.device.setHdrMetadataEXT(1, &m_handle, &md);
+			char line[200];
+			std::snprintf(line, sizeof(line), "[hdr] HDR metadata set on the swapchain (KYTY_HDR_METADATA=1): mastering %.0f / %.4f nits, content peak %.0f, frame average %.0f",
+			              static_cast<double>(l.peak), static_cast<double>(l.min), static_cast<double>(l.peak), static_cast<double>(l.frame));
+			Common::Live::Stat(line);
+		}
+	}
 
 	m_images = EnumerateVulkan<vk::Image>(
 	    "vkGetSwapchainImagesKHR", [&](uint32_t* count, vk::Image* images) {

@@ -191,6 +191,7 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_HDR_PEAK_NITS", "Display peak brightness (nits)", "981", "What a game is told when it asks for the console's HDR adjustment: the brightest small highlight your display shows. Games that ask fit their HDR picture to it; a value above what the display can do loses detail in highlights. Read at game start. Not used in SDR. Not tried in games yet", nums("400", "500", "600", "700", "800", "981", "1000", "1200", "1500", "2000", "4000")),
           f("KYTY_HDR_FRAME_NITS", "Display full-screen brightness (nits)", "637", "The brightest level your display holds over the whole screen; never above the peak (a higher value is not used, and the peak is answered instead when the peak is lower than this default)", nums("200", "300", "400", "500", "637", "800", "1000")),
           f("KYTY_HDR_MIN_NITS", "Display darkest level (nits)", "0.125", "The darkest level above black your display shows; 0 for an OLED", nums("0", "0.005", "0.05", "0.125", "0.3")),
+          f("KYTY_HDR_METADATA", "Send the HDR calibration to the display", "Off", "With HDR output, the picture carries the calibration (peak, minimum, frame average) as HDR metadata, which gamescope passes to the display in place of its own default. gamescope does not change the picture with it; whether the display does is up to the display. Not measured on a display yet"),
         ],
       },
       {

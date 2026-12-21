@@ -109,6 +109,17 @@ inline void SetLive(const Luminance& l) noexcept {
 	return Load(FileFor(std::getenv("KYTY_MENU_SETTINGS")));
 }
 
+// KYTY_HDR_METADATA=1 (off unless set; read once): the HDR10 swapchain carries the calibration as HDR metadata
+// (mastering peak and minimum, content peak and frame average), which gamescope forwards to the display in place of
+// its own default. gamescope changes no pixel with it; what the display does with it is the display's business.
+[[nodiscard]] inline bool MetadataWanted() noexcept {
+	static const bool wanted = [] {
+		const char* v = std::getenv("KYTY_HDR_METADATA");
+		return v != nullptr && v[0] == '1' && v[1] == '\0';
+	}();
+	return wanted;
+}
+
 } // namespace Libs::SystemService::HdrCalibration::Store
 
 #endif /* LIBS_HDRCALIBRATIONSTORE_H_ */
