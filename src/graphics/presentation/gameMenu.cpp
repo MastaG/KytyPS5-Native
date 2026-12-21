@@ -2,6 +2,7 @@
 #include "common/liveFlags.h"
 #include "graphics/presentation/menuLanguage.h"
 #include "graphics/presentation/menuPause.h"
+#include "graphics/presentation/menuUserName.h"
 
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/imageOptionsCatalog.h"
@@ -3164,6 +3165,32 @@ void V2ConsoleRows(V2Page& p) {
 		l.step      = [set, chosen, n](int d) { set(std::clamp(chosen + (d < 0 ? -1 : 1), -1, n - 1)); };
 		l.reset     = [set] { set(-1); };
 		p.rows.push_back(std::move(l));
+	}
+	// User name: Kyty's own, the Steam name, or the name typed in the Decky plugin (menuUserName.h). Every game; the
+	// run script reads the choice at start.
+	if (const auto folder = MenuUserName::FolderFor(std::getenv("KYTY_MENU_SETTINGS")); !folder.empty()) {
+		using Mode = MenuUserName::Mode;
+		const MenuUserName::State s = MenuUserName::Read(folder);
+		static const Mode         at_start = s.mode; // (the first time the tab is built: what this run started with)
+		const int  at   = static_cast<int>(s.mode);
+		const int  last = s.custom.empty() ? 1 : 2; // (Custom only once a name was typed)
+		auto       set  = [folder](int to) {
+			if (!MenuUserName::Set(folder, static_cast<Mode>(to))) {
+				Common::Live::Stat("[menu] user name row: the user name files could not be changed");
+			}
+			g_revision.fetch_add(1, std::memory_order_acq_rel);
+		};
+		V2Row u;
+		u.label     = "User name";
+		u.value     = s.mode == Mode::Custom ? s.custom : s.mode == Mode::Steam ? "Steam name" : "Kyty";
+		u.can_left  = at > 0;
+		u.can_right = at < last;
+		u.next      = s.mode != at_start;
+		u.desc      = "The PS5 user name games are told. Running now: " + Config::GetUserName() + ". For every game" +
+		              (s.custom.empty() ? "; a name of your own is typed in the Decky plugin." : ".");
+		u.step      = [set, at, last](int d) { set(std::clamp(at + (d < 0 ? -1 : 1), 0, last)); };
+		u.reset     = [set] { set(0); };
+		p.rows.push_back(std::move(u));
 	}
 }
 
