@@ -4526,8 +4526,12 @@ void PlanFileTick() {
 
 void GameMenuIdleTick() noexcept {
 	static const bool on = [] {
-		const char* e = std::getenv("KYTY_FALLBACK_TICK");
-		return e != nullptr && e[0] == '1';
+		const char* e   = std::getenv("KYTY_FALLBACK_TICK");
+		const bool  off = e != nullptr && std::strcmp(e, "0") == 0;
+		if (off) {
+			std::fprintf(stderr, "game menu: KYTY_FALLBACK_TICK=0: fallbacks are ticked only while an overlay shows\n");
+		}
+		return !off;
 	}();
 	if (!on) return;
 	static std::atomic<uint64_t> last {0};

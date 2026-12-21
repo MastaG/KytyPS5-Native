@@ -49,7 +49,7 @@ struct RunningTitleInfo {
 // Present thread, every overlay frame (also when nothing draws): the menu file's move to the image pipeline's keys
 // once at start (ImagePipeline::MigrateMenu); the plan file for the Decky plugin (every 5 s when it changed).
 void                   GameMenuTick() noexcept;
-// KYTY_FALLBACK_TICK=1 (off by default): GameMenuTick also from a present with no overlay and from a direct flip, four
+// On unless KYTY_FALLBACK_TICK=0: GameMenuTick also from a present with no overlay and from a direct flip, four
 // times a second at most, so a fallback's notice, the upscaler row's fallback (NativeUpscaler::FallbackTick) and the
 // plan file do not wait for an overlay to show (gaps.md G95). Any thread; a tick that finds another running is skipped.
 void                   GameMenuIdleTick() noexcept;

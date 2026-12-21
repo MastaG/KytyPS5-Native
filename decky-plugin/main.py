@@ -140,6 +140,8 @@ MAKO_FG_MARK = b"[MAKO FG] context "
 PRESENT_DCC_IMPORT_MARK = b"the presenter's driver does not offer the DCC import modifier"
 STOP_SKIP_KFD_MARK = b"stop: KFD queues left to process exit"
 MENU_LEGACY_MARK = b"game menu: KYTY_MENU_LEGACY=1: "
+# Builds where fallbacks are ticked without an overlay unless KYTY_FALLBACK_TICK=0 (gameMenu.cpp GameMenuIdleTick).
+FALLBACK_TICK_MARK = b"game menu: KYTY_FALLBACK_TICK=0: "
 # A kyty_emulator with the controller-glyph switch (KYTY_PAD_GLYPHS, loader/padGlyphs.h) names it in a log line. It acts
 # only for a title with a recipe there (Ppsa38500V01002001 in padGlyphs.cpp); the row is shown only for those titles.
 PAD_GLYPHS_MARK = b"KYTY_PAD_GLYPHS="
@@ -2181,6 +2183,7 @@ def _flags(tid):
                      "present_import_gtt": _binary_has(_emulator(), PRESENT_IMPORT_GTT_MARK),
                      "stop_skip_kfd": _binary_has(_emulator(), STOP_SKIP_KFD_MARK),
                      "menu_legacy": _binary_has(_emulator(), MENU_LEGACY_MARK),
+                     "fallback_tick": _binary_has(_emulator(), FALLBACK_TICK_MARK),
                      "hlx_skip_guard": _wrapper_has(HLX_SKIP_WRAPPER_MARK),
                      "hlx_skip_retry": _wrapper_has(HLX_SKIP_RETRY_MARK),
                      "oom_adj": _wrapper_has(OOM_ADJ_WRAPPER_MARK),
