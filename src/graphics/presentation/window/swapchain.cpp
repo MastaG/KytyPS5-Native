@@ -13,6 +13,7 @@
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/native_gpu/imagePipeline.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/openxrHeadset.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/presenter.h"
@@ -2619,6 +2620,7 @@ void Presenter::Impl::Present() {
 	using Common::DebugCounters::ScopedTimer;
 	ScopedTimer present_time(Counter::PresentNs);
 
+	GameMenuIdleTick(); // (KYTY_FALLBACK_TICK: before the overlay state, which a notice it opens changes)
 	const auto overlay_visual = GetSystemOverlayVisualState();
 	direct_streak.store(0, std::memory_order_relaxed);
 	// Keep black/blank flips in the current color space; only real main-bus frames switch it.
@@ -3674,6 +3676,7 @@ DirectPresenter* Presenter::Direct() const noexcept {
 }
 
 void Presenter::OnDirectShown() noexcept {
+	GameMenuIdleTick();
 	m_impl->direct_streak.fetch_add(1, std::memory_order_relaxed);
 }
 

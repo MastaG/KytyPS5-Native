@@ -4524,7 +4524,23 @@ void PlanFileTick() {
 	}
 }
 
+void GameMenuIdleTick() noexcept {
+	static const bool on = [] {
+		const char* e = std::getenv("KYTY_FALLBACK_TICK");
+		return e != nullptr && e[0] == '1';
+	}();
+	if (!on) return;
+	static std::atomic<uint64_t> last {0};
+	const uint64_t               now = SDL_GetTicksNS();
+	uint64_t                     l   = last.load(std::memory_order_relaxed);
+	if (now - l < 250000000ull || !last.compare_exchange_strong(l, now)) return;
+	GameMenuTick();
+}
+
 void GameMenuTick() noexcept {
+	static std::mutex            tick_mutex; // (the present thread, and GameMenuIdleTick from a direct flip)
+	const std::unique_lock<std::mutex> tick(tick_mutex, std::try_to_lock);
+	if (!tick.owns_lock()) return;
 	static std::once_flag migrated;
 	std::call_once(migrated, [] { MigrateMenuFile(); });
 	NativeUpscaler::FallbackTick();
