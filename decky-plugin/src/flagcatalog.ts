@@ -409,7 +409,7 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Console settings",
         flags: [
-          f("KYTY_SYSPARAM_HOST", "Date and time settings from this system", "Off", "The time zone, daylight saving, date format and 12 or 24-hour clock a game asks the console for are this system's (its time zone; the formats of its locale, from the session or locale.conf). Off: UTC+3 without daylight saving, day/month/year and 24-hour, wherever the system is. The clock itself follows this system either way. Not tried in games yet"),
+          f("KYTY_SYSPARAM_HOST", "Date and time settings from this system", "On", "The time zone, daylight saving, date format and 12 or 24-hour clock a game asks the console for are this system's (its time zone; the formats of its locale, from the session or locale.conf). Off: UTC+3 without daylight saving, day/month/year and 24-hour, wherever the system is. The clock itself follows this system either way"),
         ],
       },
     ],

@@ -112,9 +112,9 @@ struct SystemServiceHdrToneMapLuminance {
 	float min_tone_map_luminance;
 };
 
-// KYTY_SYSPARAM_HOST=1 (read once): the date format, time format, time zone and daylight saving a title asks the
-// console for come from the host (libs/systemParams.h) instead of the fixed DD/MM/YYYY, 24-hour, UTC+3, no daylight
-// saving. The formats are read once, from the locale of LC_ALL / LC_TIME / LANG in the environment and in
+// The date format, time format, time zone and daylight saving a title asks the console for come from the host
+// (libs/systemParams.h). KYTY_SYSPARAM_HOST=0 (read once) turns that off: the fixed DD/MM/YYYY, 24-hour, UTC+3, no
+// daylight saving of before. The formats are read once, from the locale of LC_ALL / LC_TIME / LANG in the environment and in
 // ~/.config/locale.conf and /etc/locale.conf (HostParams::TimeLocaleOf; none, C or POSIX: the fixed ones stay); the
 // zone on every call, so a daylight-saving change during a session is followed.
 struct HostFormats {
@@ -138,7 +138,7 @@ static const HostFormats& HostFormatsOnce() {
 	static const HostFormats formats = [] {
 		HostFormats f;
 		const char* v = std::getenv("KYTY_SYSPARAM_HOST");
-		f.on          = v != nullptr && v[0] == '1' && v[1] == '\0';
+		f.on          = !(v != nullptr && v[0] == '0' && v[1] == '\0');
 		if (!f.on) {
 			return f;
 		}
@@ -188,7 +188,7 @@ static const HostFormats& HostFormatsOnce() {
 		const auto zone = HostZoneNow();
 		char       line[256];
 		std::snprintf(line, sizeof(line),
-		              "[sysparam] console settings from the host (KYTY_SYSPARAM_HOST=1): time zone %+d min, daylight saving %d, date "
+		              "[sysparam] console settings from the host (KYTY_SYSPARAM_HOST=0 turns it off): time zone %+d min, daylight saving %d, date "
 		              "format %d, time format %d (locale %s, date '%s', time '%s')",
 		              zone.minutes, zone.summertime, f.date_format, f.time_format, name.c_str(), d_fmt.c_str(), t_fmt.c_str());
 		Common::Live::StatOnce("sysparam-host", line);

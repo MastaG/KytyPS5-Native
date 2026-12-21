@@ -1,7 +1,7 @@
 #ifndef EMULATOR_LIBS_SYSTEMPARAMS_H_
 #define EMULATOR_LIBS_SYSTEMPARAMS_H_
 
-// The console settings sceSystemServiceParamGetInt answers from the host when KYTY_SYSPARAM_HOST=1: date format,
+// The console settings sceSystemServiceParamGetInt answers from the host (KYTY_SYSPARAM_HOST=0 turns it off): date format,
 // time format, time zone and daylight saving. Without the switch they are the fixed answers of before (DD/MM/YYYY,
 // 24-hour, UTC+3, no daylight saving), whatever the host's zone: the clock (sceRtcGetCurrentClockLocalTime) follows
 // the host already, so the two disagree wherever the host is not at UTC+3.
