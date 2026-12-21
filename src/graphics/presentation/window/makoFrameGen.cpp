@@ -387,7 +387,7 @@ struct Generator::Impl {
 		// KYTY_MAKO_FG_HOST, else the program the Decky plugin's Setup tab downloaded (makoModel.h).
 		const std::string host_path = MakoModel::HostPath();
 		if (host_path.empty()) {
-			Off("no mako-fg-host: KYTY_MAKO_FG_HOST is not set and MAKO FG's program is not downloaded (the MAKO FG program row: in-game Graphics tab, or the Decky plugin's Setup tab)");
+			Off("no mako-fg-host: KYTY_MAKO_FG_HOST is not set and MAKO FG's program is not downloaded (choosing Original MAKO FG program on the MAKO FG variant row offers the download; or the Decky plugin's Setup tab)");
 			return false;
 		}
 		const char* host = host_path.c_str();

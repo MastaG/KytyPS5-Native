@@ -43,8 +43,7 @@ enum class RowKey : uint8_t {
 	FpsCap,
 	HlxBackend,
 	Fit,
-	MakoRuntime,
-	MakoMotion,
+	MakoVariant,
 	MakoDrawAhead,
 	MakoHudMask,
 	MakoPaceLead,
@@ -104,8 +103,9 @@ struct ImageSettings {
 	int                      fps_cap   = -1;  // -1 the game's, 0 every refresh, 1 every 2nd, 2 every 3rd
 	bool                     hlx_vulkan = false;
 	bool                     fit        = false; // KYTY_UPSCALER_FIT
-	bool                     mako_kyty       = true; // KYTY_MAKO_FG_RUNTIME (kyty by default; host with KYTY_MAKO_FG_HOST)
-	bool                     mako_flow       = true;  // KYTY_MAKO_FG_MOTION (optical flow by default; game: the title's motion vectors)
+	// The MAKO FG variant row (makoVariant.h): flow = kyty && flow, game = kyty && !flow, program = !kyty.
+	bool                     mako_kyty       = true; // Kyty's runtime (false: MAKO FG's own program)
+	bool                     mako_flow       = true;  // with Kyty's runtime: FSR 3 optical flow (false: the title's motion vectors)
 	bool                     mako_draw_ahead = true; // KYTY_MAKO_FG_DRAW_AHEAD, _HUD_MASK, _PACE_LEAD (on by default)
 	bool                     mako_hud_mask   = true;
 	bool                     mako_pace_lead  = true;

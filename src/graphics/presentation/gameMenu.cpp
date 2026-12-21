@@ -24,6 +24,7 @@
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/videoOut.h"
 #include "graphics/presentation/window/makoFrameGen.h"
+#include "graphics/presentation/window/makoVariant.h"
 #include "graphics/presentation/window/makoRuntime.h"
 #include "common/emulatorConfig.h"
 #include "libs/controller.h"
@@ -204,10 +205,9 @@ struct NextStart {
 	std::string source;     // KYTY_IMAGE_SOURCE: standard | pssr
 	std::string framegen;   // KYTY_FRAMEGEN for the next start (MAKO FG chosen without it at start, or FSR 3 with it)
 	std::string fit;        // KYTY_UPSCALER_FIT: 0 | 1
-	std::string mako[5];    // KYTY_MAKO_FG_RUNTIME, _DRAW_AHEAD, _HUD_MASK, _PACE_LEAD, _MOTION
+	std::string mako[4];    // KYTY_MAKO_FG_VARIANT, _DRAW_AHEAD, _HUD_MASK, _PACE_LEAD
 };
-constexpr const char* kMakoKeys[5] = {"KYTY_MAKO_FG_RUNTIME", "KYTY_MAKO_FG_DRAW_AHEAD", "KYTY_MAKO_FG_HUD_MASK", "KYTY_MAKO_FG_PACE_LEAD",
-                                      "KYTY_MAKO_FG_MOTION"};
+constexpr const char* kMakoKeys[4] = {"KYTY_MAKO_FG_VARIANT", "KYTY_MAKO_FG_DRAW_AHEAD", "KYTY_MAKO_FG_HUD_MASK", "KYTY_MAKO_FG_PACE_LEAD"};
 std::mutex g_next_mutex;
 NextStart  g_next;
 NextStart  g_next0; // the menu file's choices as this start read them (menu V2's restart count)
@@ -237,10 +237,13 @@ NextStart NextStartChoice() {
 				if (l.rfind("KYTY_RENDER_RESOLUTION=", 0) == 0) g_next.render = l.substr(23);
 				if (l.rfind("KYTY_IMAGE_SOURCE=", 0) == 0) g_next.source = l.substr(18);
 				if (l.rfind("KYTY_UPSCALER_FIT=", 0) == 0) g_next.fit = l.substr(18);
-				for (int i = 0; i < 5; i++) {
+				for (int i = 0; i < 4; i++) {
 					const std::string k = std::string(kMakoKeys[i]) + "=";
 					if (l.rfind(k, 0) == 0) g_next.mako[i] = l.substr(k.size());
 				}
+				// (a menu file from before the variant row: its runtime line; the next save writes the variant instead)
+				if (l == "KYTY_MAKO_FG_MOTION=game" && g_next.mako[0].empty()) g_next.mako[0] = "game";
+				if (l == "KYTY_MAKO_FG_RUNTIME=host" && (g_next.mako[0].empty() || g_next.mako[0] == "game")) g_next.mako[0] = "program";
 			}
 			std::fclose(f);
 		}
@@ -784,19 +787,10 @@ std::vector<int> EnvHeights(const char* name) {
 	return out;
 }
 // A MAKO FG Advanced row's value: the menu file's next-start line, else this start's environment, else the default.
+MakoVariant::Kind MakoKind(const NextStart& n) { // the variant row: the menu file's line, else this start's (makoVariant.h)
+	return n.mako[0].empty() ? MakoVariant::FromEnv() : MakoVariant::From(n.mako[0].c_str(), nullptr, nullptr, false);
+}
 bool MakoOn(const NextStart& n, int i) {
-	if (i == 0) { // the runtime: kyty | host
-		const std::string& v = n.mako[0];
-		if (!v.empty()) return v == "kyty";
-		const char* e = std::getenv(kMakoKeys[0]);
-		if (e != nullptr && e[0] != '\0') return std::strcmp(e, "kyty") == 0;
-		return std::getenv("KYTY_MAKO_FG_HOST") == nullptr;
-	}
-	if (i == 4) { // the motion: flow | game (true: optical flow, the default)
-		if (!n.mako[4].empty()) return n.mako[4] != "game";
-		const char* e = std::getenv(kMakoKeys[4]);
-		return e == nullptr || e[0] == '\0' || std::strcmp(e, "flow") == 0;
-	}
 	if (!n.mako[i].empty()) return n.mako[i] != "0";
 	const char* e = std::getenv(kMakoKeys[i]);
 	return e == nullptr || e[0] == '\0' || e[0] == '1';
@@ -887,11 +881,11 @@ V2Image V2ImageNow() {
 		const char* f = std::getenv("KYTY_UPSCALER_FIT");
 		n.fit         = f != nullptr && f[0] == '1';
 	}
-	n.mako_kyty       = MakoOn(next, 0);
+	n.mako_kyty       = MakoKind(next) != MakoVariant::Kind::Program;
 	n.mako_draw_ahead = MakoOn(next, 1);
 	n.mako_hud_mask   = MakoOn(next, 2);
 	n.mako_pace_lead  = MakoOn(next, 3);
-	n.mako_flow       = MakoOn(next, 4);
+	n.mako_flow       = MakoKind(next) != MakoVariant::Kind::Game;
 	im.want           = n;
 	if (st.rr) {
 		im.want.render   = st.render;
@@ -1381,7 +1375,7 @@ void SaveMenuChoiceNow() {
 		if (blocked(IP::RowKey::Output, next.output)) next.output.clear();
 		if (blocked(IP::RowKey::Source, next.source)) next.source.clear();
 		if (blocked(IP::RowKey::FrameGen, next.framegen)) next.framegen.clear();
-		if (blocked(IP::RowKey::MakoRuntime, next.mako[0])) next.mako[0].clear();
+		if (blocked(IP::RowKey::MakoVariant, next.mako[0])) next.mako[0].clear();
 		if (blocked(IP::RowKey::MakoHudMask, next.mako[2])) next.mako[2].clear();
 		static std::mutex  said_mutex;
 		static std::string last_said;
@@ -1414,7 +1408,7 @@ void SaveMenuChoiceNow() {
 			if (!supported && MenuV2() && key == "KYTY_FRAMEGEN" && !next.framegen.empty()) continue; // (written below)
 			if (key == "KYTY_SHARPEN" || key == "KYTY_UPSCALER_SHARPNESS") continue; // (the Sharpening row's line, below)
 			if (MenuV2() && (key == "KYTY_IMAGE_SOURCE" || key == "KYTY_UPSCALER_FIT" || key == kMakoKeys[0] || key == kMakoKeys[1] ||
-			                 key == kMakoKeys[2] || key == kMakoKeys[3] || key == kMakoKeys[4])) {
+			                 key == kMakoKeys[2] || key == kMakoKeys[3] || key == "KYTY_MAKO_FG_RUNTIME" || key == "KYTY_MAKO_FG_MOTION")) {
 				continue; // (the next-start rows' lines, below, from NextStartChoice)
 			}
 			if (key.rfind("KYTY_POSTFX_", 0) == 0 && key != "KYTY_POSTFX_LUT") continue; // (PostFx::SaveLines writes them)
@@ -1467,7 +1461,7 @@ void SaveMenuChoiceNow() {
 		if (MenuV2()) {
 			if (!next.source.empty()) std::fprintf(f, "KYTY_IMAGE_SOURCE=%s\n", next.source.c_str());
 			if (!next.fit.empty()) std::fprintf(f, "KYTY_UPSCALER_FIT=%s\n", next.fit.c_str());
-			for (int i = 0; i < 5; i++) {
+			for (int i = 0; i < 4; i++) {
 				if (!next.mako[i].empty()) std::fprintf(f, "%s=%s\n", kMakoKeys[i], next.mako[i].c_str());
 			}
 		}
@@ -1496,12 +1490,57 @@ void SaveMenuChoice() {
 // Menu V2, the Graphics tab: Left / Right on an image pipeline row. Options step in the catalog's order and may land
 // on a greyed one (shown with its reason); Apply leaves a greyed staged choice out (ApplyStaged), and a greyed
 // next-start choice is not written (SaveMenuChoiceNow).
+// What the user chose when a download was offered: made the choice once the files are there (menu thread only).
+std::string g_after_model;   // the Frame generation value (mako, mako_dynamic); "" none
+bool        g_after_program = false; // the variant row's Original MAKO FG program
+// A dialog the user closed without accepting: the option is then stepped onto as any other greyed one (no dialog on
+// every step past it); Cross on the row opens the dialog again (V2Download).
+bool g_declined_model   = false;
+bool g_declined_program = false;
+void V2MakoAsk();
+void V2MakoProgramAsk();
+
+// The Frame generation row's choice: staged (Square applies) where it can change now, else the next start's.
+void V2SetFrameGen(const V2Image& im, int to) {
+	using namespace NativeUpscaler;
+	const IP::RowKey k    = IP::RowKey::FrameGen;
+	const bool       next = V2Opt(im.plan, k, to).when == IP::When::NextStart;
+	{
+		std::scoped_lock lock(g_next_mutex);
+		g_next.framegen = next ? IP::OptionValue(k, to) : "";
+	}
+	std::scoped_lock lock(g_stage_mutex);
+	g_staged.fg       = !next && ModeOf(static_cast<IP::FrameGen>(to)) != FrameGen();
+	g_staged.framegen = ModeOf(static_cast<IP::FrameGen>(to));
+}
+
 void V2StepImage(IP::RowKey k, int step) {
 	using namespace NativeUpscaler;
 	const auto cyc = [step](int at, int n) { return n <= 0 ? 0 : ((at < 0 ? 0 : at) + (step < 0 ? n - 1 : 1)) % n; };
 	const auto toggle = [](std::string& v, const char* a, const char* b, bool now_a) { v = now_a ? b : a; }; // (a -> b -> a)
 	const V2Image im = V2ImageNow();
 	NextStartChoice(); // (loaded before a change)
+	// A choice whose files are not on this PC: its licence dialog first; the choice is made once the download is done
+	// (V2AfterDownloads). Without the helper the option is chosen greyed, as any other blocked one.
+	if (MakoModel::Available() && MakoModel::Get(MakoModel::What::Model).job != MakoModel::Job::Running &&
+	    MakoModel::Get(MakoModel::What::Program).job != MakoModel::Job::Running) {
+		if (k == IP::RowKey::FrameGen && !g_declined_model) {
+			const int to = cyc(static_cast<int>(im.want.framegen), IP::OptionCount(k));
+			if (V2Opt(im.plan, k, to).reason == "missing:mako_package") {
+				g_after_model = IP::OptionValue(k, to);
+				V2MakoAsk();
+				return;
+			}
+		}
+		if (k == IP::RowKey::MakoVariant && !g_declined_program) {
+			const int to = cyc(!im.want.mako_kyty ? 2 : im.want.mako_flow ? 0 : 1, 3);
+			if (V2Opt(im.plan, k, to).reason == "missing:mako_program") {
+				g_after_program = true;
+				V2MakoProgramAsk();
+				return;
+			}
+		}
+	}
 	switch (k) {
 		case IP::RowKey::Upscaler: {
 			const auto kind = KindOf(static_cast<IP::Upscaler>(cyc(static_cast<int>(im.want.upscaler), IP::OptionCount(k))));
@@ -1510,18 +1549,7 @@ void V2StepImage(IP::RowKey k, int step) {
 			g_staged.upscaler = kind;
 			break;
 		}
-		case IP::RowKey::FrameGen: {
-			const int  to   = cyc(static_cast<int>(im.want.framegen), IP::OptionCount(k));
-			const bool next = V2Opt(im.plan, k, to).when == IP::When::NextStart;
-			{
-				std::scoped_lock lock(g_next_mutex);
-				g_next.framegen = next ? IP::OptionValue(k, to) : "";
-			}
-			std::scoped_lock lock(g_stage_mutex);
-			g_staged.fg       = !next && ModeOf(static_cast<IP::FrameGen>(to)) != FrameGen();
-			g_staged.framegen = ModeOf(static_cast<IP::FrameGen>(to));
-			break;
-		}
+		case IP::RowKey::FrameGen: V2SetFrameGen(im, cyc(static_cast<int>(im.want.framegen), IP::OptionCount(k))); break;
 		case IP::RowKey::Sharpen: SetSharpen(std::clamp(Sharpen() + (step < 0 ? -1 : 1), -1, 10)); break;
 		case IP::RowKey::Despeckle: SetDespeckle(cyc(Despeckle(), 3)); break;
 		case IP::RowKey::FpsCap: {
@@ -1542,11 +1570,10 @@ void V2StepImage(IP::RowKey k, int step) {
 					break;
 				}
 				case IP::RowKey::Fit: toggle(g_next.fit, "1", "0", im.want.fit); break;
-				case IP::RowKey::MakoRuntime: toggle(g_next.mako[0], "kyty", "host", im.want.mako_kyty); break;
+				case IP::RowKey::MakoVariant: g_next.mako[0] = IP::OptionValue(k, cyc(!im.want.mako_kyty ? 2 : im.want.mako_flow ? 0 : 1, 3)); break;
 				case IP::RowKey::MakoDrawAhead: toggle(g_next.mako[1], "1", "0", im.want.mako_draw_ahead); break;
 				case IP::RowKey::MakoHudMask: toggle(g_next.mako[2], "1", "0", im.want.mako_hud_mask); break;
 				case IP::RowKey::MakoPaceLead: toggle(g_next.mako[3], "1", "0", im.want.mako_pace_lead); break;
-				case IP::RowKey::MakoMotion: toggle(g_next.mako[4], "flow", "game", im.want.mako_flow); break;
 				default: break;
 			}
 			break;
@@ -2171,7 +2198,7 @@ int NextStartChanges() {
 	int c = static_cast<int>(n.preset != z.preset) + static_cast<int>(n.output != z.output) +
 	        static_cast<int>(n.hlx_backend != z.hlx_backend) + static_cast<int>(n.source != z.source) +
 	        static_cast<int>(n.framegen != z.framegen) + static_cast<int>(n.fit != z.fit);
-	for (int i = 0; i < 5; i++) c += static_cast<int>(n.mako[i] != z.mako[i]);
+	for (int i = 0; i < 4; i++) c += static_cast<int>(n.mako[i] != z.mako[i]);
 	if (const RrBackend b = RrWhich(); n.render != z.render && b != RrBackend::None && !RrLive(b)) {
 		c++;
 	}
@@ -2388,82 +2415,80 @@ void V2MakoProgramAsk() {
 	SetState(s);
 }
 
-// The Graphics tab's MAKO FG program row, under the MAKO FG runtime row, while MAKO FG's own program is not on this PC
-// (its option is greyed: missing:mako_program) or its download runs. As the model row: "Get…" opens the terms dialog,
-// then the progress bar, Cross cancels; a failure is an amber line, a download finished in this session a status line.
-void V2MakoProgramRow(V2Page& p, const std::function<void(V2Row)>& push) {
+// A MAKO FG download on the row its choice is made on (Frame generation: the model; MAKO FG variant: the program).
+// While it runs the row is its progress bar and Cross cancels it (nothing changes then); a failure is an amber line, a
+// download finished in this session a status line. The dialogs: V2MakoAsk, V2MakoProgramAsk (from V2StepImage).
+// `missing`: the row's chosen option is the one whose files are not here (`value`: the Frame generation value).
+void V2Download(V2Page& p, V2Row& r, MakoModel::What what, bool missing, const std::string& value) {
 	namespace MM = MakoModel;
 	if (!MM::Available()) return;
-	const MM::Status s       = MM::Get(MM::What::Program);
-	const bool       running = s.job == MM::Job::Running;
-	if (!running && !MM::HostPath().empty()) {
-		if (s.job == MM::Job::Done && s.here) {
-			p.status.push_back("MAKO FG program, " + s.time + ": " + s.text + ". MAKO FG runtime: MAKO FG's program can be selected.");
-		}
-		return;
-	}
-	const std::string who = std::string("MAKO FG ") + MM::kProgramVersion + " by Eugenio Segala";
-	V2Row             r;
-	r.label = "MAKO FG program";
-	if (running) {
+	const bool        program = what == MM::What::Program;
+	const std::string name    = program ? "MAKO FG program" : "MAKO FG model";
+	const MM::Status  s       = MM::Get(what);
+	if (s.job == MM::Job::Running) {
 		const float f = MM::Fraction(s);
 		r.value       = "Downloading " + std::to_string(static_cast<int>(f * 100.0f)) + " %";
 		r.detail      = s.file.empty() || s.file == "-" ? std::string("connecting") : s.file;
 		r.bar         = f;
-		r.desc        = who + ", from " + MM::kSource + ". Cross: cancel (nothing changes).";
+		r.desc        = std::string("MAKO FG ") + (program ? MM::kProgramVersion : MM::kVersion) + " by Eugenio Segala, from " + MM::kSource +
+		                ". Cross: cancel (nothing changes).";
+		r.step        = nullptr;
+		r.reset       = nullptr;
 		r.activate    = [] { MakoModel::Cancel(); };
-	} else {
-		r.value    = "Get\xe2\x80\xa6";
-		r.desc     = "Optional: MAKO FG's own program (mako-fg-host) for \"MAKO FG runtime: MAKO FG's program\": " + who + " (binary only, non-commercial use, " +
-		             std::to_string(MM::kProgramBytes / (1024 * 1024)) + " MB). Not part of KytyPS5-Native: downloaded only if you accept its terms.";
-		r.activate = [] { V2MakoProgramAsk(); };
-		if (MM::Get(MM::What::Model).job == MM::Job::Running) { // (one download at a time)
-			r.greyed   = true;
-			r.activate = nullptr;
-			r.desc     = "After the MAKO FG model download. " + r.desc;
+		return;
+	}
+	if (s.job == MM::Job::Done && s.here) p.status.push_back(name + ", " + s.time + ": " + s.text + ".");
+	if (s.job == MM::Job::Failed) p.warn.push_back(name + ", " + s.time + ": " + s.text);
+	if (s.job == MM::Job::Stopped) p.warn.push_back("The " + name + " download stopped before it finished (~/.local/share/KytyPS5-Native/mako-model.log).");
+	if (missing && MM::Get(program ? MM::What::Model : MM::What::Program).job != MM::Job::Running) {
+		r.desc = std::string("Not downloaded yet. Cross: see the ") + (program ? "terms" : "licence") + " and download. " + r.desc;
+		if (program) {
+			r.activate = [] {
+				g_after_program = true;
+				V2MakoProgramAsk();
+			};
+		} else {
+			r.activate = [value] {
+				g_after_model = value;
+				V2MakoAsk();
+			};
 		}
 	}
-	push(std::move(r));
-	if (s.job == MM::Job::Failed) p.warn.push_back("MAKO FG program, " + s.time + ": " + s.text);
-	if (s.job == MM::Job::Stopped) p.warn.emplace_back("The MAKO FG program download stopped before it finished (~/.local/share/KytyPS5-Native/mako-model.log).");
 }
 
-// The Graphics tab's MAKO FG model row, under Frame generation, while MAKO FG is greyed for want of its model (gaps.md
-// G63) or the download runs: "Get…" opens the licence dialog; then the download's progress bar, Cross cancels it. A
-// failure is an amber line; a download finished in this session a status line.
-void V2MakoModelRow(V2Page& p, const std::function<void(V2Row)>& push) {
+// A download the user accepted has ended: with its files there, the choice it was offered for is made (as a step onto
+// it); otherwise it is dropped (the row's amber line says what happened).
+void V2AfterDownloads() {
 	namespace MM = MakoModel;
-	if (!MM::Available()) return;
-	const MM::Status s       = MM::Get();
-	const bool       running = s.job == MM::Job::Running;
-	if (!running && MakoPackage()) {
-		if (s.job == MM::Job::Done && s.here) p.status.push_back("MAKO FG model, " + s.time + ": " + s.text + ". MAKO FG can be selected.");
-		return;
+	if (g_after_program && MM::Get(MM::What::Program).job != MM::Job::Running) {
+		g_after_program = false;
+		if (!MM::HostPath().empty()) {
+			NextStartChoice();
+			{
+				std::scoped_lock lock(g_next_mutex);
+				g_next.mako[0] = "program";
+			}
+			SaveMenuChoice();
+			g_revision.fetch_add(1, std::memory_order_acq_rel);
+		}
 	}
-	const std::string who = std::string("MAKO FG ") + MM::kVersion + " by Eugenio Segala";
-	V2Row             r;
-	r.label = "MAKO FG model";
-	if (running) {
-		const float f = MM::Fraction(s);
-		r.value       = "Downloading " + std::to_string(static_cast<int>(f * 100.0f)) + " %";
-		r.detail      = s.file.empty() || s.file == "-" ? std::string("connecting") : s.file;
-		r.bar         = f;
-		r.desc        = who + ", from " + MM::kSource + ". Cross: cancel (nothing changes).";
-		r.activate    = [] { MakoModel::Cancel(); };
-	} else {
-		r.value    = "Get\xe2\x80\xa6";
-		r.desc     = "MAKO frame generation needs its model: " + who + " (CC BY-NC 4.0, " + std::to_string(MM::kBytes / 1024) +
-		          " KB). Not part of KytyPS5-Native: downloaded only if you accept its licence.";
-		r.activate = [] { V2MakoAsk(); };
+	if (!g_after_model.empty() && MM::Get(MM::What::Model).job != MM::Job::Running) {
+		const std::string value = std::move(g_after_model);
+		g_after_model.clear();
+		const int to = IP::OptionIndex(IP::RowKey::FrameGen, value);
+		if (MakoPackage() && to >= 0) {
+			NextStartChoice();
+			V2SetFrameGen(V2ImageNow(), to);
+			SaveMenuChoice();
+			g_revision.fetch_add(1, std::memory_order_acq_rel);
+		}
 	}
-	push(std::move(r));
-	if (s.job == MM::Job::Failed) p.warn.push_back("MAKO FG model, " + s.time + ": " + s.text);
-	if (s.job == MM::Job::Stopped) p.warn.emplace_back("The MAKO FG model download stopped before it finished (~/.local/share/KytyPS5-Native/mako-model.log).");
 }
 
 void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	using namespace NativeUpscaler;
 	using IP::RowKey;
+	V2AfterDownloads();
 	const Staged    st          = StagedNow();
 	const V2Image   im          = V2ImageNow();
 	const bool      restart_row = RestartExitCode() != 0;
@@ -2640,8 +2665,9 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 			r.desc = std::string("Now: ") + IP::OptionLabel(RowKey::FrameGen, static_cast<int>(im.now.framegen)) + ". " + kIconSquare +
 			         " applies. " + r.desc;
 		}
+		V2Download(p, r, MakoModel::What::Model, V2Opt(im.plan, RowKey::FrameGen, static_cast<int>(im.want.framegen)).reason == "missing:mako_package",
+		           IP::OptionValue(RowKey::FrameGen, static_cast<int>(im.want.framegen)));
 		push(std::move(r));
-		V2MakoModelRow(p, push);
 	}
 
 	// (Upscale to: the size the upscaler produces, beside the upscaler's rows)
@@ -2661,8 +2687,8 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 
 	// -- Advanced --
 	bool advanced = false;
-	for (const RowKey k: {RowKey::HlxBackend, RowKey::Fit, RowKey::MakoRuntime, RowKey::MakoMotion, RowKey::MakoDrawAhead, RowKey::MakoHudMask,
-	                      RowKey::MakoPaceLead, RowKey::ProMode}) {
+	for (const RowKey k: {RowKey::HlxBackend, RowKey::Fit, RowKey::MakoVariant, RowKey::MakoDrawAhead, RowKey::MakoHudMask, RowKey::MakoPaceLead,
+	                      RowKey::ProMode}) {
 		if (!shown(k)) continue;
 		if (!advanced) heading("advanced");
 		advanced = true;
@@ -2673,14 +2699,14 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 			continue;
 		}
 		const int sel = k == RowKey::Fit           ? (im.want.fit ? 1 : 0)
-		                : k == RowKey::MakoRuntime   ? (im.want.mako_kyty ? 0 : 1)
-		                : k == RowKey::MakoMotion    ? (im.want.mako_flow ? 0 : 1)
+		                : k == RowKey::MakoVariant   ? (!im.want.mako_kyty ? 2 : im.want.mako_flow ? 0 : 1)
 		                : k == RowKey::MakoDrawAhead ? (im.want.mako_draw_ahead ? 0 : 1)
 		                : k == RowKey::MakoHudMask   ? (im.want.mako_hud_mask ? 0 : 1)
 		                : k == RowKey::ProMode       ? (im.want.pro_mode ? 1 : 0)
 		                                             : (im.want.mako_pace_lead ? 0 : 1);
-		push(cat_row(k, sel));
-		if (k == RowKey::MakoRuntime) V2MakoProgramRow(p, push);
+		V2Row r = cat_row(k, sel);
+		if (k == RowKey::MakoVariant) V2Download(p, r, MakoModel::What::Program, V2Opt(im.plan, k, sel).reason == "missing:mako_program", "");
+		push(std::move(r));
 	}
 
 	// What runs now (the engine's own lines), the render size's status, the amber notes.
@@ -3392,7 +3418,7 @@ V2Page V2Build(const MenuState& state) {
 			p.header.push_back(std::string("From ") + MM::kSource + " at a fixed commit; each file is checked (SHA-256) before it is used.");
 			p.header.emplace_back("Not part of KytyPS5-Native. The program is published in binary form only; its terms allow using it unmodified, free of charge and for non-commercial purposes only, to run MAKO FG models.");
 			p.header.emplace_back("The model: Creative Commons Attribution-NonCommercial 4.0 (creativecommons.org/licenses/by-nc/4.0): non-commercial use only, with credit to the author. The full terms are the LICENSE file saved with it.");
-			p.header.push_back("Kyty starts it as a separate program when MAKO FG runtime is MAKO FG's program. Saved in " + dir + ". The Decky plugin's Setup tab can remove it.");
+			p.header.push_back("Kyty starts it as a separate program when MAKO FG variant is Original MAKO FG program. Saved in " + dir + ". The Decky plugin's Setup tab can remove it.");
 			p.prompts   = {{V2Icon::Cross, "Accept and download"}, {V2Icon::Circle, "Cancel"}};
 			p.on_accept = [] {
 				if (SDL_GetTicksNS() - g_confirm_since < kConfirmGuardNs) {
@@ -3506,8 +3532,16 @@ void V2Back(const MenuState& state) {
 		}
 		case Page::PadPick: SetState({Page::PadMapping, state.ret, state.pad, state.all_games, state.tab}); break;
 		case Page::DeckyAsk: SetState(V2SettingsState(static_cast<int>(V2Tab::System))); break;
-		case Page::MakoAsk:
-		case Page::MakoProgramAsk: SetState(V2SettingsState(static_cast<int>(V2Tab::Graphics))); break;
+		case Page::MakoAsk: // (closed without accepting: the choice it was offered for is dropped)
+			g_after_model.clear();
+			g_declined_model = true;
+			SetState(V2SettingsState(static_cast<int>(V2Tab::Graphics)));
+			break;
+		case Page::MakoProgramAsk:
+			g_after_program    = false;
+			g_declined_program = true;
+			SetState(V2SettingsState(static_cast<int>(V2Tab::Graphics)));
+			break;
 		case Page::FallbackAsk: SetState(g_fb_back); break;
 		case Page::ConfirmExit: SetState(V2MainState(V2Main::Exit)); break;
 		case Page::ConfirmRestart: SetState(V2MainState(V2Main::Restart)); break;

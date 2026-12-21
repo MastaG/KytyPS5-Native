@@ -1,4 +1,4 @@
-// Kyty's own MAKO FG runtime (KYTY_MAKO_FG_RUNTIME=kyty). See makoRuntime.h for what comes from MAKO FG and what from
+// Kyty's own MAKO FG runtime (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h). See makoRuntime.h for what comes from MAKO FG and what from
 // Kyty. Per real frame, in the presenter's submissions on Kyty's queue:
 //  RecordInput:  copy the real frame into history image B (A is the previous one); turn this frame's guides (motion
 //                vectors, depth) into the flow tensor (makoFlow.comp).
@@ -38,6 +38,7 @@
 // copy of the frame, the vector image (about 0.06 bytes per output pixel) and its copy behind the flow tensor; freed
 // with the targets. Cost and picture: see ISSUES.md (PPSA38500 first).
 #include "graphics/presentation/window/makoRuntime.h"
+#include "graphics/presentation/window/makoVariant.h"
 
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
@@ -235,23 +236,19 @@ struct FlowPc {
 	uint32_t of_on;
 };
 
-// KYTY_MAKO_FG_MOTION (read once): flow, or not set in a build that has optical flow: optical flow; game or anything
-// else: the title's motion vectors. A build without the FidelityFX SDK runs the title's motion unless flow is asked
-// for by name (then RecordOf says it cannot).
+// The variant (makoVariant.h, read once): flow: optical flow; game: the title's motion vectors. A build without the
+// FidelityFX SDK runs the title's motion unless flow is asked for by name (then RecordOf says it cannot).
 bool OpticalFlowAsked() {
-	static const bool asked = [] {
-		const char* v = std::getenv("KYTY_MAKO_FG_MOTION");
-		return v != nullptr && std::strcmp(v, "flow") == 0;
-	}();
+	static const bool asked = MakoVariant::FlowNamed();
 	return asked;
 }
 bool OpticalFlowMotion() {
 	static const bool on = [] {
-		const char* v = std::getenv("KYTY_MAKO_FG_MOTION");
 #if defined(KYTY_MAKO_OF)
-		if (v == nullptr || v[0] == '\0') return true;
+		return MakoVariant::FromEnv() == MakoVariant::Kind::Flow;
+#else
+		return MakoVariant::FlowNamed();
 #endif
-		return v != nullptr && std::strcmp(v, "flow") == 0;
 	}();
 	return on;
 }
@@ -893,7 +890,7 @@ private:
 
 	bool OfFail(const char* why) {
 		std::fprintf(stderr, "[MAKO FG] motion: FSR 3 optical flow %s, running the title's motion vectors: %s\n",
-		             OpticalFlowAsked() ? "asked for (KYTY_MAKO_FG_MOTION=flow)" : "is the default (KYTY_MAKO_FG_MOTION=game turns it off)", why);
+		             OpticalFlowAsked() ? "asked for (KYTY_MAKO_FG_VARIANT=flow)" : "is the default (KYTY_MAKO_FG_VARIANT=game turns it off)", why);
 		m_of.failed = true;
 		return false;
 	}
@@ -954,7 +951,7 @@ private:
 		o.have_prev = false;
 		o.layout_ok = false;
 		std::fprintf(stderr,
-		             "[MAKO FG] motion: FSR 3 optical flow (KYTY_MAKO_FG_MOTION; game turns it off; FidelityFX optical flow, AMD, MIT) at %ux%u, %ux%u vectors, "
+		             "[MAKO FG] motion: FSR 3 optical flow (KYTY_MAKO_FG_VARIANT=flow, the default; FidelityFX optical flow, AMD, MIT) at %ux%u, %ux%u vectors, "
 		             "on the frame MAKO FG interpolates; the title's depth orders surfaces\n",
 		             e.width, e.height, o.grid.width, o.grid.height);
 		return true;
@@ -1180,7 +1177,7 @@ private:
 		             "weights, fnv %08x) from %s. Changed: transport.spv's output image format for HDR10. Motion: %s; HUD: %s; "
 		             "no camera-motion model\n",
 		             spv.size(), Fnv(spv), Fnv(wb), dir.c_str(),
-		             OpticalFlowMotion() ? "FSR 3 optical flow between the frames (KYTY_MAKO_FG_MOTION; game turns it off)" : "the title's motion vectors (KYTY_MAKO_FG_MOTION=game, or no optical flow in this build)",
+		             OpticalFlowMotion() ? "FSR 3 optical flow between the frames (KYTY_MAKO_FG_VARIANT=flow, the default)" : "the title's motion vectors (KYTY_MAKO_FG_VARIANT=game, or no optical flow in this build)",
 		             HudlessSource() ? "the title's HUD-less frames are interpolated and the newest real frame's HUD is put back"
 		             : Hud().on      ? "none (the title's profile names no HUD-less frame)"
 		                             : "off (KYTY_MAKO_FG_HUD_MASK=0)");
@@ -1543,11 +1540,7 @@ private:
 // at its start with the line naming both ways (KYTY_MAKO_FG_PACKAGE, the Decky Setup tab) and MAKO FG stays off: no
 // fallback to the program.
 bool LocalSelected() {
-	static const bool on = [] {
-		const char* v = EnvL("KYTY_MAKO_FG_RUNTIME");
-		if (v == nullptr || *v == '\0') return EnvL("KYTY_MAKO_FG_HOST") == nullptr;
-		return std::strcmp(v, "kyty") == 0;
-	}();
+	static const bool on = MakoVariant::FromEnv() != MakoVariant::Kind::Program; // (makoVariant.h: KYTY_MAKO_FG_VARIANT, else the older two)
 	return on;
 }
 
