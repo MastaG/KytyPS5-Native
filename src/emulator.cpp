@@ -1,6 +1,7 @@
 #include "emulator.h"
 
 #include "common/abi.h"
+#include "common/archive.h"
 #include "common/assert.h"
 #include "common/emulatorConfig.h"
 #include "common/file.h"
@@ -101,6 +102,53 @@ static void MountSandboxDirs() {
 	}
 }
 
+// KYTY_APP0_OVERLAY=1 (off by default): files in the folder <TITLE_ID>.overlay beside the game's folder or archive
+// are used at /app0 in place of the game's files of the same path, and files only there are added (FileSystem::
+// MountOverlay: scanned once, at most OverlayMaxEntries entries, read-only). The game itself stays as dumped: a
+// patched eboot.bin or module lies beside an archive made straight from the package instead of in a repacked one. The
+// loader takes eboot.bin and the modules through /app0, so it gets the overlay's too. Every file used is logged.
+// Not covered: /hostapp; the emulator's own reads of the game folder that do not go through /app0 (sce_sys/param.json
+// and the splash pictures, read before anything is mounted); hiding a file the game has.
+static void MountAppOverlay(const std::filesystem::path& app0_dir, const std::string& title_id) {
+	if (const char* v = std::getenv("KYTY_APP0_OVERLAY"); v == nullptr || v[0] != '1') {
+		return;
+	}
+	static constexpr auto tag = "App overlay (KYTY_APP0_OVERLAY=1)";
+	if (title_id.empty()) {
+		Log::WriteToConsoleAndLog(fmt::format("{}: not used: the game has no title ID\n", tag));
+		return;
+	}
+	std::error_code ec;
+	auto game = std::filesystem::absolute(
+	                    Common::IsArchivePath(app0_dir) ? Common::GetArchiveHostPath(app0_dir) : app0_dir, ec)
+	                .lexically_normal();
+	if (!game.has_filename()) {
+		game = game.parent_path(); // a folder given with a trailing slash
+	}
+	const auto dir    = game.parent_path() / (title_id + ".overlay");
+	const auto text   = Common::PathToString(dir);
+	const auto result = Libs::LibKernel::FileSystem::MountOverlay(dir, "/app0");
+	if (!result.applied) {
+		Log::WriteToConsoleAndLog(fmt::format("{}: {}: not used: {}\n", tag, text, result.error));
+		return;
+	}
+	Log::WriteToConsoleAndLog(fmt::format("{}: {}: {} file{}\n", tag, text, result.files.size(),
+	                                      result.files.size() == 1 ? "" : "s"));
+	bool sce_sys = false;
+	for (const auto& f: result.files) {
+		Log::WriteToConsoleAndLog(
+		    fmt::format("  {} /app0/{} ({} bytes)\n", f.replaces ? "replaces" : "adds    ", f.path, f.size));
+		sce_sys = sce_sys || (f.path.size() > 8 && Common::EqualNoCase(f.path.substr(0, 8), "sce_sys/"));
+	}
+	for (const auto& s: result.skipped) {
+		Log::WriteToConsoleAndLog(fmt::format("  left out {}\n", s));
+	}
+	if (sce_sys) {
+		Log::WriteToConsoleAndLog("  note: the files under sce_sys reach the game only; the emulator's own reads of "
+		                          "sce_sys (param.json, splash pictures) use the game's copy\n");
+	}
+}
+
 static void Init(const Config::ConfigOptions& cfg, const std::filesystem::path& param_json,
                  Common::Subsystems& subsystems) {
 	EXIT_IF(!Common::Thread::IsMainThread());
@@ -196,6 +244,7 @@ void Run(const RunOptions& options) {
 	// /hostapp mounts the same folder writable.
 	Libs::LibKernel::FileSystem::Mount(options.app0_dir, "/app0", true);
 	Libs::LibKernel::FileSystem::Mount(options.app0_dir, "/hostapp");
+	MountAppOverlay(options.app0_dir, title_id);
 
 	// Homebrew installed under data/homebrew/<title> can read shared assets from /data.
 	const auto homebrew = options.app0_dir.parent_path();
