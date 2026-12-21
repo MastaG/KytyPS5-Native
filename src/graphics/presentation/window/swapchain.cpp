@@ -13,6 +13,7 @@
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/native_gpu/imagePipeline.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/openxrHeadset.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/presenter.h"
@@ -24,6 +25,7 @@
 #include "graphics/presentation/window/postFxPass.h"
 #include "graphics/presentation/window/windowInternal.h"
 #include "graphics/presentation/window/makoFrameGen.h"
+#include "graphics/presentation/window/makoVariant.h"
 
 #include <algorithm>
 #include <array>
@@ -599,6 +601,7 @@ struct Presenter::Impl {
 		uint64_t                tick  = 0;
 		bool                    guides_ok = false;
 		NativeUpscaler::FgFrame guides {};
+		double                  time = 0; // its content time in ticks, a fraction (DynSmooth: EnqueueDynamic)
 	};
 	bool EnqueueDynamic(Frame& real);
 	bool DynamicTick();
@@ -676,10 +679,17 @@ struct Presenter::Impl {
 	std::atomic_bool      hdr_ever {false};
 	std::unique_ptr<FrameGen::Generator> fg;
 	std::unique_ptr<MakoFrameGen::Generator> mako; // KYTY_FRAMEGEN=mako (one at a time with fg)
+	uint32_t                                 mako_epoch     = 0;     // MakoVariant::Epoch() `mako` was made at
+	bool                                     mako_fail_told = false; // its failure was reported (once per generator)
 	Frame*                               fg_real = nullptr;
 	std::deque<FgReal>                   fg_reals;            // dynamic: arrived real frames, the newest last
 	std::deque<uint64_t>                 fg_gaps;             // their recent arrival gaps, in ticks
 	uint64_t                             fg_tick   = 0;       // DynamicTick count
+	// The dynamic cadence's content clock (DynSmooth): when the last tick was and how long a tick is, the real frames'
+	// interval and last arrival in ticks, the latency each recent frame needed, and the latency in use (ticks).
+	double             dyn_tick_t = 0, dyn_period = 0, dyn_interval = 0, dyn_prev_raw = 0, dyn_latency = 1.0;
+	std::deque<double> dyn_need;
+	double             dyn_shown = 0; // the content time on screen (the pacing log's C line)
 	const Frame*                         fg_pair_a = nullptr; // the pair the generator holds (last Advance)
 	const Frame*                         fg_pair_b = nullptr;
 	bool                                 fg_was_dynamic = false;
@@ -2619,6 +2629,7 @@ void Presenter::Impl::Present() {
 	using Common::DebugCounters::ScopedTimer;
 	ScopedTimer present_time(Counter::PresentNs);
 
+	GameMenuIdleTick(); // (KYTY_FALLBACK_TICK: before the overlay state, which a notice it opens changes)
 	const auto overlay_visual = GetSystemOverlayVisualState();
 	direct_streak.store(0, std::memory_order_relaxed);
 	// Keep black/blank flips in the current color space; only real main-bus frames switch it.
@@ -3056,6 +3067,8 @@ void Presenter::Impl::FlushDynamic() {
 	for (auto& r: fg_reals) queued.push_back(r.frame);
 	fg_reals.clear();
 	fg_gaps.clear();
+	dyn_need.clear();
+	dyn_interval = 0;
 	fg_pair_a = fg_pair_b = nullptr;
 	Frame* previously_shown = layers[0].frame;
 	const bool replaced = newest != previously_shown;
@@ -3063,6 +3076,30 @@ void Presenter::Impl::FlushDynamic() {
 	for (Frame* f: queued) {
 		if (!replaced || f != previously_shown) Unref(f); // that queued layer was already released by ShowFrame
 	}
+}
+
+static double SteadySec();
+static void   MakoPaceLog(char kind, double value, int extra);
+
+// KYTY_FRAMEGEN_DYNAMIC_CLOCK=tick|smooth (read once; unset: smooth): how the dynamic cadence (FSR 3 and MAKO FG) decides what
+// each vblank shows.
+//  tick    a real frame's content time is the whole tick it arrived at, and the vblank shows the time (gap - 1) ticks
+//          back, gap being the largest of the last 8 arrival gaps. A title a little under half the refresh rate
+//          (PPSA38500: about 29 real frames a second on 60 ticks) arrives 2, 2, ... 2, 3 ticks apart: every 3 moves
+//          the shown time one tick back (one vblank repeats its content) and, 8 frames later, one tick forward (one
+//          vblank skips a tick of content): two hitches per slow frame.
+//  smooth  a real frame's content time is where in the tick it arrived (a fraction), smoothed by the frames' own
+//          interval, and the vblank shows a time a fixed latency back: the largest (arrival tick - time of the frame
+//          before - 1) of the last 16 frames, raised at once and lowered by 0.02 tick per tick. Content then moves
+//          one tick per tick, and the generated frame's place between its two real frames is whatever that asks for.
+static bool DynSmooth() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_FRAMEGEN_DYNAMIC_CLOCK");
+		const bool  b = v == nullptr || std::strcmp(v, "tick") != 0;
+		if (!b) std::fprintf(stderr, "[frame generation] dynamic: the whole-tick content clock (KYTY_FRAMEGEN_DYNAMIC_CLOCK=tick; unset: smooth)\n");
+		return b;
+	}();
+	return on;
 }
 
 // A flip's real frame in dynamic mode (`real` owned: busy). False: not this mode or not such a frame.
@@ -3088,11 +3125,21 @@ bool Presenter::Impl::EnqueueDynamic(Frame& real) {
 	}
 	if (mk) {
 		fg.reset();
+		// The variant row changed what runs (makoVariant.h): the generator is freed here and made anew below.
+		if (const uint32_t e = MakoVariant::Epoch().load(std::memory_order_relaxed); e != mako_epoch) {
+			if (mako != nullptr) {
+				std::fprintf(stderr, "[MAKO FG] variant changed to %s during play: a new generator\n", MakoVariant::Value(MakoVariant::Current()));
+				mako.reset();
+			}
+			if (mako_fail_told) ImagePipeline::ClearFallback("framegen"); // (the new one gets its own try)
+			mako_fail_told = false;
+			mako_epoch     = e;
+		}
 		if (mako == nullptr) {
 			mako = std::make_unique<MakoFrameGen::Generator>(window.graphic_ctx, present_scheduler);
 			if (!mako->CanDynamic()) {
 				std::fprintf(stderr, "[MAKO FG] the dynamic cadence (KYTY_FRAMEGEN=mako_dynamic) needs Kyty's runtime "
-				                     "(KYTY_MAKO_FG_RUNTIME=kyty): MAKO FG's program generates nothing at it\n");
+				                     "(MAKO FG variant: a Kyty one): MAKO FG's program generates nothing at it\n");
 			}
 		}
 	} else {
@@ -3102,6 +3149,22 @@ bool Presenter::Impl::EnqueueDynamic(Frame& real) {
 		}
 	}
 	FgReal r {&real, fg_tick + 1, false, {}};
+	{ // its content time: where in the running tick it arrived, smoothed by the frames' interval (DynSmooth)
+		const double raw  = dyn_period > 0 && dyn_tick_t > 0 ? static_cast<double>(fg_tick) + std::clamp((SteadySec() - dyn_tick_t) / dyn_period, 0.0, 1.0)
+		                                                     : static_cast<double>(fg_tick + 1);
+		const double step = raw - dyn_prev_raw;
+		if (fg_reals.empty() || step <= 0 || step > 6.0) { // the first one, or after a pause: no interval yet
+			r.time       = raw;
+			dyn_interval = 0;
+		} else {
+			dyn_interval      = dyn_interval <= 0 ? step : dyn_interval + 0.1 * (step - dyn_interval);
+			const double pred = fg_reals.back().time + dyn_interval;
+			r.time            = std::max(fg_reals.back().time + 0.25, pred + 0.25 * (raw - pred));
+			dyn_need.push_back(static_cast<double>(r.tick) - fg_reals.back().time - 1.0);
+			while (dyn_need.size() > 16) dyn_need.pop_front();
+		}
+		dyn_prev_raw = raw;
+	}
 	g_dyn.arrived++;
 	g_dyn.untagged += real.fg_boundary == 0 ? 1 : 0;
 	r.guides_ok = mk ? !mako->Failed() && mako->TakeGuides(&r.guides, real.fg_boundary) : fg->TakeGuides(&r.guides, real.fg_boundary);
@@ -3123,6 +3186,18 @@ bool Presenter::Impl::EnqueueDynamic(Frame& real) {
 bool Presenter::Impl::DynamicTick() {
 	fg_tick++;
 	g_dyn.ticks++;
+	const double tick_now = SteadySec();
+	if (dyn_tick_t > 0) {
+		if (const double dt = tick_now - dyn_tick_t; dt > 0.002 && dt < 0.1) dyn_period = dyn_period <= 0 ? dt : dyn_period + 0.05 * (dt - dyn_period);
+	}
+	dyn_tick_t = tick_now;
+	// The pacing log (KYTY_MAKO_FG_PACE_LOG), per tick: T <t>, then C <content time in ticks> <0 real, 1 generated, 2
+	// nothing new>: even motion is C rising by 1 per tick.
+	const auto showed = [&](double content, int kind) {
+		if (kind != 2) dyn_shown = content;
+		MakoPaceLog('T', tick_now, -1);
+		MakoPaceLog('C', dyn_shown, kind);
+	};
 	if (fg_reals.empty()) {
 		return false;
 	}
@@ -3133,11 +3208,19 @@ bool Presenter::Impl::DynamicTick() {
 	uint64_t gap = 1;
 	for (const uint64_t g: fg_gaps) gap = std::max(gap, g);
 	gap                 = std::min<uint64_t>(gap, 4);
-	const uint64_t tau  = fg_tick - (gap - 1); // the content time this vblank shows, in ticks
+	double     tau    = static_cast<double>(fg_tick - (gap - 1)); // the content time this vblank shows, in ticks
+	const bool smooth = DynSmooth();
+	if (smooth) {
+		double want = 1.0;
+		for (const double d: dyn_need) want = std::max(want, d);
+		dyn_latency += std::clamp(std::min(want, 4.0) - dyn_latency, -0.02, 0.5);
+		tau = static_cast<double>(fg_tick) - dyn_latency;
+	}
+	const auto when = [smooth](const FgReal& r) { return smooth ? r.time : static_cast<double>(r.tick); };
 	// A: the newest real frame at or before tau; B: the one after it.
 	size_t a = 0;
 	for (size_t i = 0; i < fg_reals.size(); i++) {
-		if (fg_reals[i].tick <= tau) a = i;
+		if (when(fg_reals[i]) <= tau) a = i;
 	}
 	while (a > 0) { // older frames can no longer be shown
 		FgReal old = fg_reals.front();
@@ -3208,8 +3291,9 @@ bool Presenter::Impl::DynamicTick() {
 		fg_pair_b    = ready ? B->frame : nullptr;
 	}
 	// What this vblank shows: the real frame at tau, a generated one between A and B, or the nearer real one.
-	const bool  between = B != nullptr && tau > A.tick;
-	const float phase   = between ? static_cast<float>(tau - A.tick) / static_cast<float>(B->tick - A.tick) : 0.0f;
+	const double ta      = when(A), tb = B != nullptr ? when(*B) : ta;
+	const bool   between = B != nullptr && tau > ta && tb > ta;
+	const float  phase   = between ? static_cast<float>(std::min(1.0, (tau - ta) / (tb - ta))) : 0.0f;
 	const bool  wanted  = between && phase > 0.08f && phase < 0.92f; // (near a real frame: that frame)
 	if (between) {
 		g_dyn.between++;
@@ -3258,6 +3342,7 @@ bool Presenter::Impl::DynamicTick() {
 		}
 	}
 	if (shown) {
+		showed(A.time + static_cast<double>(phase) * (B->time - A.time), 1); // (in arrival time, whichever clock chose it)
 		ShowFrame(generated);
 		CountFgPresent(true);
 		return true;
@@ -3268,8 +3353,10 @@ bool Presenter::Impl::DynamicTick() {
 	}
 	Frame* real = !between || phase < 0.5f ? A.frame : B->frame;
 	if (layers[0].frame == real) {
+		showed(0, 2);
 		return false;
 	}
+	showed(real == A.frame ? A.time : B->time, 0);
 	ShowFrame(real);
 	CountFgPresent(false);
 	return true;
@@ -3380,8 +3467,9 @@ void Presenter::Impl::DrawRealAhead(Frame& real) {
 //  W <ms>  the real frame's wait from D
 //  Q <t>   the present thread took the real frame (before Present())
 //  R <t>   the real frame presented (Present() returned), followed by 1 on time or 0 early
+//  T <t>, C <ticks> <kind>   the dynamic cadence, per tick: its time, then the content time shown (DynamicTick)
 // At most 400000 lines; flushed every 256.
-static void MakoPaceLog(char kind, double value, int extra = -1) {
+static void MakoPaceLog(char kind, double value, int extra) {
 	static FILE* const file = [] {
 		const char* path = std::getenv("KYTY_MAKO_FG_PACE_LOG");
 		return path != nullptr && path[0] != '\0' ? std::fopen(path, "w") : nullptr;
@@ -3426,7 +3514,7 @@ bool Presenter::Impl::PresentPendingReal() {
 		static uint64_t paced = 0, early = 0;
 		const double    lead    = MakoPaceLead() ? mako_lead : 0.0;
 		const bool      on_time = fg_gen_ready != 0 && SteadySec() >= fg_gen_ready + fg_real_wait - lead - 0.0005;
-		MakoPaceLog('Q', SteadySec());
+		MakoPaceLog('Q', SteadySec(), -1);
 		pace_on_time            = on_time ? 1 : 0;
 		(on_time ? paced : early)++;
 		if ((paced + early) % 1200 == 0) {
@@ -3564,15 +3652,25 @@ bool Presenter::Impl::TryMakoFrameGen(Frame& real) {
 		if (mako_interval == 0) mako_latency = 0;
 		mako_last_real = now;
 		fg_flip_t      = now;
-		MakoPaceLog('F', now);
+		MakoPaceLog('F', now, -1);
+	}
+	// The variant row changed what runs (makoVariant.h): the generator is freed here and made anew below.
+	if (const uint32_t e = MakoVariant::Epoch().load(std::memory_order_relaxed); e != mako_epoch) {
+		if (mako != nullptr) {
+			std::fprintf(stderr, "[MAKO FG] variant changed to %s during play: a new generator\n", MakoVariant::Value(MakoVariant::Current()));
+			mako.reset();
+		}
+		if (mako_fail_told) ImagePipeline::ClearFallback("framegen"); // (the new one gets its own try)
+		mako_fail_told = false;
+		mako_epoch     = e;
 	}
 	if (mako == nullptr) {
 		mako = std::make_unique<MakoFrameGen::Generator>(window.graphic_ctx, present_scheduler);
 	}
 	if (mako->Failed()) {
-		static bool told = false; // (inventory C6/C7: MAKO off for the session; its reason is in the log above)
-		if (!told) {
-			told = true;
+		// (inventory C6/C7: MAKO off until the variant or the setting changes; its reason is in the log above)
+		if (!mako_fail_told) {
+			mako_fail_told = true;
 			ImagePipeline::ReportFallback("framegen", "MAKO FG (2x)", "Off", "MAKO FG did not start (its program or model: see the log)");
 		}
 		return false;
@@ -3621,7 +3719,7 @@ bool Presenter::Impl::TryMakoFrameGen(Frame& real) {
 	}
 	main = {generated, 0, false};
 	Present();
-	MakoPaceLog('G', SteadySec());
+	MakoPaceLog('G', SteadySec(), -1);
 	CountFgPresent(true);
 	fg_real = &real;
 	// Paced: half an interval from the generated frame's completion (mode 2 sets the midpoint once it is done, in
@@ -3663,8 +3761,8 @@ double Presenter::PendingFrameIn(double min_frame) {
 		if (latency > 0 && latency < 0.1) {
 			impl.mako_latency = impl.mako_latency == 0 ? latency : 0.9 * impl.mako_latency + 0.1 * latency;
 		}
-		MakoPaceLog('D', now);
-		MakoPaceLog('W', impl.fg_real_wait * 1000.0);
+		MakoPaceLog('D', now, -1);
+		MakoPaceLog('W', impl.fg_real_wait * 1000.0, -1);
 	}
 	return impl.fg_gen_ready + impl.fg_real_wait - (MakoPaceLead() ? impl.mako_lead : 0.0) - now;
 }
@@ -3674,6 +3772,7 @@ DirectPresenter* Presenter::Direct() const noexcept {
 }
 
 void Presenter::OnDirectShown() noexcept {
+	GameMenuIdleTick();
 	m_impl->direct_streak.fetch_add(1, std::memory_order_relaxed);
 }
 

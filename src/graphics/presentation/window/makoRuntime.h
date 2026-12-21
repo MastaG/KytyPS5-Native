@@ -1,4 +1,4 @@
-// Kyty frame generation: Kyty's own MAKO FG runtime (KYTY_MAKO_FG_RUNTIME=kyty, read once; the default
+// Kyty frame generation: Kyty's own MAKO FG runtime (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h, read once; the default
 // since 2026-12-18 unless KYTY_MAKO_FG_HOST is set or KYTY_MAKO_FG_RUNTIME=host), in place of
 // the mako-fg-host program, behind the same Generator interface (makoFrameGen.h).
 //

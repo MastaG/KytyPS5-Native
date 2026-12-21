@@ -378,6 +378,13 @@ bool StartupSized() {
 std::atomic<bool> g_title_hdr {false};
 std::atomic<int>  g_composite_seen {-1}; // -1 none matched yet, 0 SDR, 1 HDR
 std::atomic<int>  g_layout_hdr {-1};     // the variant HLX's flags were sent for
+// The PSSR context's output size the running helper was laid out for. Its own output image is smaller with Upscale to
+// 1800p / 1440p, so QueuePssrHlx compares the packets with this, not with the helper's output region.
+std::atomic<uint32_t> g_pssr_layout_out_w {0}, g_pssr_layout_out_h {0};
+// (the PSSR route's spatial frames in a row: FallbackTick's notice) the time the run of them began (ms, 0: HLX runs)
+// and the last reason.
+std::atomic<int64_t>     g_pssr_spatial_since_ms {0};
+std::atomic<const char*> g_pssr_spatial_reason {nullptr};
 std::atomic<uint32_t> g_layout_flags {0}; // the creation flags the running helper got (KYTY_PPSA38500_TEMPORAL's camera convention)
 bool CompositeHdr() {
 	if (Prof().taa_composite_hash_hdr == 0) return false;
@@ -1177,6 +1184,8 @@ bool InitDevice(const Snapshot& s) {
 			if (i == kOutput) {
 				r.w = out_w;
 				r.h = out_h;
+				g_pssr_layout_out_w.store(out_w);
+				g_pssr_layout_out_h.store(out_h);
 				// Upscale to 1800p / 1440p (KYTY_UPSCALE_OUTPUT): HLX makes that size at the output's aspect, scale4_a0 takes
 				// it into the title's output image (the write-back's scaled path). Not below the largest render size (HLX
 				// does not downscale) and not with the tonemap bridge (its unpack writes at the output's size): 4K then,
@@ -1835,7 +1844,7 @@ bool FgWanted() {
 	       (IsMako(static_cast<FrameGenMode>(m)) || !Calibrating());
 }
 // The guide planes: for frame generation, or for the calibration (which reads them itself). MAKO FG's program reads
-// none; Kyty's MAKO FG runtime (KYTY_MAKO_FG_RUNTIME=kyty) reads the depth and motion vectors.
+// none; Kyty's MAKO FG runtime (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h) reads the depth and motion vectors.
 bool FgGuidesWanted() {
 	return (FgWanted() && (!IsMako(static_cast<FrameGenMode>(g_framegen.load(std::memory_order_relaxed))) ||
 	                       Libs::Graphics::MakoFrameGen::LocalSelected())) ||
@@ -4175,6 +4184,24 @@ std::string Status() {
 	return line;
 }
 
+// The PSSR route with a Kyty upscaler asked and no HLX frame for a while: why its spatial path (scale4_a0) writes the
+// frames instead, else nullptr. 5 s of them in a row (30 s while the helper starts: its first start compiles shaders).
+const char* PssrSpatialWhy() {
+	const int64_t since = g_pssr_spatial_since_ms.load();
+	const char*   r     = g_pssr_spatial_reason.load();
+	if (since == 0 || r == nullptr) return nullptr;
+	const double  held     = MonoSec() - static_cast<double>(since) / 1e3;
+	const bool    starting = std::strcmp(r, "starting") == 0;
+	if (held < (starting ? 30.0 : 5.0)) return nullptr;
+	if (starting) return "the HLX helper is still starting";
+	if (std::strcmp(r, "memory") == 0) return "not enough free memory for the HLX helper";
+	if (std::strcmp(r, "contract") == 0) return "the game's PSSR inputs are outside what HLX takes";
+	if (std::strcmp(r, "settings") == 0) return "the frame generation chosen does not run on the PSSR route";
+	if (std::strcmp(r, "layout") == 0) return "the HLX helper is set up again and again for the game's sizes";
+	if (std::strcmp(r, "unavailable") == 0) return "the HLX helper stopped or is being replaced";
+	return "the frames could not be handed to the HLX helper"; // (busy, pack)
+}
+
 // The upscaler row's fallback (gaps.md G47): what runs when it is not the upscaler asked for, from the same state
 // Status() reads, into ImagePipeline's store (the menu's status line, notice and plan file); cleared when it runs as
 // asked. The Sharpening row follows what runs (inventory F1): with the title's own upscaler running in place of Kyty's,
@@ -4184,14 +4211,19 @@ void FallbackTick() {
 	static Clock::time_point last {};
 	static bool              cas_stand_in = false;
 	const auto               now = Clock::now();
-	if (now - last < std::chrono::milliseconds(500) || !TitleSupported()) return;
+	const bool pssr_route = Loader::PssrUnlock::Enabled(); // (a title with the route and no upscaler profile: its notice only)
+	if (now - last < std::chrono::milliseconds(500) || (!TitleSupported() && !pssr_route)) return;
 	last                 = now;
 	const auto  up       = static_cast<UpscalerKind>(g_upscaler.load());
 	const char* asked    = g_full_missing.load() ? UpscalerName(UpscalerKind::HlxFull) : UpscalerName(up);
 	const char* game     = UpscalerName(UpscalerKind::Game);
 	std::string running, why;
 	if (up != UpscalerKind::Game) {
-		if (!RuntimeVerified() && g_fail_written.load()) {
+		if (const char* w = pssr_route ? PssrSpatialWhy() : nullptr; w != nullptr) {
+			running = "Kyty's spatial upscale (bicubic)", why = w;
+		} else if (!TitleSupported()) {
+			// (the PSSR route alone: none of the profile's checks below)
+		} else if (!RuntimeVerified() && g_fail_written.load()) {
 			std::lock_guard lock(g_check_mutex);
 			running = game, why = "the live inputs did not match the profile (" + g_check_reason + ")";
 		} else if (!RuntimeVerified()) {
@@ -7071,7 +7103,7 @@ const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs:
 	const bool size_fits = dyn ? r.width <= g_dev.region[kColor].w && r.height <= g_dev.region[kColor].h
 	                           : g_dev.region[kColor].w == r.width && g_dev.region[kColor].h == r.height;
 	if (g_hlx < 0 || g_layout_flags.load() != s->pssr_flags || !size_fits ||
-	    g_dev.region[kOutput].w != e.context_width || g_dev.region[kOutput].h != e.context_height) {
+	    g_pssr_layout_out_w.load() != e.context_width || g_pssr_layout_out_h.load() != e.context_height) {
 		g_hlx_retire.store(true);
 		g_hlx_reset.store(true);
 		return "layout";
@@ -7197,6 +7229,24 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 			EmitDispatch(out->before, kCodeScale4A0, t, Region {}, ow, oh, compute_ring, 64);
 			g_pssr.linear++;
 			linear = true;
+		}
+		// (FallbackTick: HLX asked and the spatial path writing frame after frame is said, with the reason)
+		// Reported from here, the frame thread (as frame generation reports its own): FallbackTick runs from the
+		// overlay's frame only, so not during direct flips with no overlay showing (gaps.md G95).
+		static bool told = false; // (this thread only)
+		if (hlx) {
+			g_pssr_spatial_since_ms.store(0);
+			if (told) ImagePipeline::ClearFallback("upscaler");
+			told = false;
+		} else if (linear && std::strcmp(reason, "requested") != 0) {
+			g_pssr_spatial_reason.store(reason);
+			int64_t none = 0;
+			g_pssr_spatial_since_ms.compare_exchange_strong(none, std::max<int64_t>(1, static_cast<int64_t>(MonoSec() * 1e3)));
+			if (const char* w = PssrSpatialWhy(); w != nullptr) { // (the same text again: no line, ReportFallback)
+				ImagePipeline::ReportFallback("upscaler", UpscalerName(static_cast<UpscalerKind>(g_upscaler.load())),
+				                              "Kyty's spatial upscale (bicubic)", w);
+				told = true;
+			}
 		}
 	}
 	if (!hlx && !linear) {

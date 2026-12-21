@@ -13,6 +13,7 @@
 // rule). If the program ends or stops answering, the timeline is signalled from here so no presenter submission
 // waits for it, and frame generation stays off.
 #include "graphics/presentation/window/makoFrameGen.h"
+#include "graphics/presentation/makoModel.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/window/makoRuntime.h"
 
@@ -383,11 +384,13 @@ struct Generator::Impl {
 
 	bool Start() {
 		started = true;
-		const char* host = Env("KYTY_MAKO_FG_HOST");
-		if (host == nullptr) {
-			Off("KYTY_MAKO_FG_HOST is not set (the path of mako-fg-host from MAKO FG's release)");
+		// KYTY_MAKO_FG_HOST, else the program the Decky plugin's Setup tab downloaded (makoModel.h).
+		const std::string host_path = MakoModel::HostPath();
+		if (host_path.empty()) {
+			Off("no mako-fg-host: KYTY_MAKO_FG_HOST is not set and MAKO FG's program is not downloaded (choosing Original MAKO FG program on the MAKO FG variant row offers the download; or the Decky plugin's Setup tab)");
 			return false;
 		}
+		const char* host = host_path.c_str();
 		if (!g.external_semaphore_fd_enabled) {
 			Off("the device has no VK_KHR_external_semaphore_fd");
 			return false;
@@ -401,7 +404,8 @@ struct Generator::Impl {
 			return false;
 		}
 		if (!Spawn(host)) return false;
-		std::fprintf(stderr, "MAKO FG: KYTY_MAKO_FG_HOST=%s, %s, GPU %d, motion period %d\n", host, label.c_str(), device,
+		std::fprintf(stderr, "MAKO FG: program %s (%s), %s, GPU %d, motion period %d\n", host,
+		             Env("KYTY_MAKO_FG_HOST") != nullptr ? "KYTY_MAKO_FG_HOST" : "the downloaded one", label.c_str(), device,
 		             MotionPeriod());
 		return true;
 	}
@@ -424,7 +428,7 @@ struct Generator::Impl {
 		for (auto& v: vars) envp.push_back(v.data());
 		envp.push_back(nullptr);
 		std::string              program(host);
-		std::string              package = Env("KYTY_MAKO_FG_PACKAGE") != nullptr ? Env("KYTY_MAKO_FG_PACKAGE") : "";
+		std::string              package = MakoModel::HostPackage(); // (KYTY_MAKO_FG_PACKAGE, or the downloaded program's)
 		std::vector<char*>       argv {program.data()};
 		if (!package.empty()) argv.push_back(package.data());
 		argv.push_back(nullptr);

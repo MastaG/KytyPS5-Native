@@ -187,6 +187,13 @@ int GetActiveControllerId() {
 float GetSettingScale(Setting) {
 	return 1.0f;
 }
+// The per-pad forms audio.cpp asks for a pad port (controller profiles): one pad, full strength.
+int GetActiveControllerIdForUser(int) {
+	return 0;
+}
+float GetPadSettingScale(Setting, int) {
+	return 1.0f;
+}
 
 namespace DualSenseHaptics {
 Stream* Open(uint32_t, bool) {
@@ -579,18 +586,21 @@ void TestChannelGains() {
 	f.audio.AudioOutOutputs(&output, 1, false);
 	CheckOutputSamples<int16_t>({10000, -5000}, "integer channel gains changed original PCM");
 
-	const std::array surround_pcm {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 10.0f, 11.0f, 12.0f};
-	for (const auto format: {Audio::Format::Float8Ch, Audio::Format::Float12Ch}) {
-		const auto surround = f.audio.AudioOutOpen(0, 1, 48000, format);
-		output = {surround, surround_pcm.data(), surround_pcm.data()};
-		f.audio.AudioOutOutputs(&output, 1, false);
-		if (format == Audio::Format::Float8Ch) {
-			CheckOutputSamples({1.0f, 4.0f, 9.0f, 16.0f, 49.0f, 64.0f, 25.0f, 36.0f},
-			                   "channel reordering used destination channel gains");
-		} else {
-			CheckOutputSamples({82.0f, 104.0f, 9.0f, 16.0f, 170.0f, 208.0f, 25.0f, 36.0f},
-			                   "height downmix lost per-channel gains");
-		}
+	// A stereo device (the fake one's default): an 8 channel port is folded down here, fronts whole, centre and
+	// surrounds 3 dB down, no LFE. The 8 channel layouts are in TestSurroundGainsOnASurroundDevice.
+	const std::array<float, 8> fold_pcm {0.1f, 0.2f, 0.3f, 0.9f, 0.05f, 0.06f, 0.07f, 0.08f};
+	const auto                 folded = f.audio.AudioOutOpen(0, 1, 48000, Audio::Format::Float8Ch);
+	output = {folded, fold_pcm.data(), nullptr};
+	f.audio.AudioOutOutputs(&output, 1, false);
+	{
+		const double k   = 0.70710678118654752;
+		const auto&  out = streams.back()->pcm;
+		float        got[2] {};
+		Check(out.size() == sizeof(got), "8 channel port on a stereo device was not queued as stereo");
+		std::memcpy(got, out.data(), sizeof(got));
+		const auto near = [](double x, double y) { return x - y < 1e-6 && y - x < 1e-6; };
+		Check(near(got[0], 0.1 + k * (0.3 + 0.05 + 0.07)) && near(got[1], 0.2 + k * (0.3 + 0.06 + 0.08)),
+		      "stereo fold-down is not fronts whole, centre and surrounds 3 dB down, no LFE");
 	}
 	pad_connected = true;
 	const auto speaker = f.Open(2, 4);
@@ -599,6 +609,29 @@ void TestChannelGains() {
 	f.audio.AudioOutOutputs(&output, 1, false);
 	Check(queued_pad_gains != nullptr && queued_pad_gains[0] == gains[0] && queued_pad_gains[1] == gains[1],
 	      "connected controller did not receive channel gains");
+}
+void TestSurroundGainsOnASurroundDevice() {
+	// A 7.1 device takes the port's 8 channels as they are; a stereo one gets the fold-down (TestChannelGains).
+	device_channels = 8;
+	Check(Libs::Audio::DetectedOutputChannels(true) == 8, "7.1 device not detected");
+	{
+		Fixture f;
+		const std::array surround_pcm {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 10.0f, 11.0f, 12.0f};
+		for (const auto format: {Audio::Format::Float8Ch, Audio::Format::Float12Ch}) {
+			const auto surround = f.audio.AudioOutOpen(0, 1, 48000, format);
+			Audio::OutputParam output {surround, surround_pcm.data(), surround_pcm.data()};
+			f.audio.AudioOutOutputs(&output, 1, false);
+			if (format == Audio::Format::Float8Ch) {
+				CheckOutputSamples({1.0f, 4.0f, 9.0f, 16.0f, 49.0f, 64.0f, 25.0f, 36.0f},
+				                   "channel reordering used destination channel gains");
+			} else {
+				CheckOutputSamples({82.0f, 104.0f, 9.0f, 16.0f, 170.0f, 208.0f, 25.0f, 36.0f},
+				                   "height downmix lost per-channel gains");
+			}
+		}
+	}
+	device_channels = 2;
+	Check(Libs::Audio::DetectedOutputChannels(true) == 2, "stereo device not detected once the ports closed");
 }
 void TestHostChannelsAreHeldFromBeforeTheFirstStream() {
 	device_channels = 6;
@@ -631,6 +664,7 @@ int main() {
 	TestInvalidBatchSize();
 	TestZeroOutputFrequency();
 	TestChannelGains();
+	TestSurroundGainsOnASurroundDevice();
 	TestHostChannelsAreHeldFromBeforeTheFirstStream();
 	Check(streams.empty(), "output stream leaked");
 	std::puts("AudioOutTimingTests: all cases passed");

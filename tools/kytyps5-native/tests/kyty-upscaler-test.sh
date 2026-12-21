@@ -70,7 +70,7 @@ run
 check "upscaler game" '[ "$(envv KYTY_UPSCALER)" = game ]'
 check "no preset, no output, no patch" '[ -z "$(envv KYTY_UPSCALE_PRESET)$(envv KYTY_UPSCALE_OUTPUT)$(envv KYTY_RENDER_PRESET_PATCH)" ]'
 check "fallback reported (G47)" '[ "$(envv KYTY_FALLBACKS)" = "upscaler|HLX FSR 4.1.2 Lite|Game'"'"'s own|no HLX helper (hlx/hlx_server.exe.so)" ]'
-check "fallback notice" 'grep -q "^KYTY_NOTICE_TEXT=.*asked HLX FSR 4.1.2 Lite, running Game.s own: no HLX helper" "$T/emu-env"'
+check "fallback notice" 'grep -q "^KYTY_NOTICE_TEXT=.*HLX FSR 4.1.2 Lite isn.t running. Using Game.s own instead: no HLX helper" "$T/emu-env"'
 check "fallback logged" 'grep -rq "upscaler: asked HLX FSR 4.1.2 Lite, running Game.s own" "$T/out" "$T/share" 2> /dev/null'
 check "the menu greys HLX: KYTY_HLX_MISSING" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ]'
 rm -rf "$T"
@@ -197,6 +197,23 @@ run
 check "player's preset flag" '[ "$(envv KYTY_RENDER_PRESET_PLAYER)" = 1 ]'
 check "logged" 'grep -q "render preset quality from the Render resolution choice game" "$T/out" "$T/share/KytyPS5-Native/logs/$ID.log" 2> /dev/null'
 rm -rf "$T"
+ID=TEST00001
+
+echo "== PPSA38500's PSSR route: title-defaults' output for the route (upscale_output_pssr); the player's line wins"
+ID=PPSA38500
+pssr_out_case() { # <name> <expected KYTY_UPSCALE_OUTPUT> <menu file>
+	setup fsr3 0
+	printf '{"titleId": "%s", "contentVersion": "01.002.001"}\n' "$ID" > "$T/game/sce_sys/param.json"
+	printf '{"upscaler": "fsr3", "upscale_output_pssr": "2560x1440"}\n' > "$T/bin/title-defaults/$ID.json"
+	printf '%b' "$3" > "$C/menu/$ID"
+	run
+	check "$1" '[ "$(envv KYTY_UPSCALE_OUTPUT)" = "'"$2"'" ]'
+	rm -rf "$T"
+}
+pssr_out_case "PSSR route, no line: 1440" 1440 'KYTY_IMAGE_SOURCE=pssr\n'
+pssr_out_case "PSSR route, the player's 4K line stays" 2160 'KYTY_IMAGE_SOURCE=pssr\nKYTY_UPSCALE_OUTPUT=2160\n'
+pssr_out_case "PSSR route, the player's 1800 line stays" 1800 'KYTY_IMAGE_SOURCE=pssr\nKYTY_UPSCALE_OUTPUT=1800\n'
+pssr_out_case "Standard route: no output set" "" 'KYTY_IMAGE_SOURCE=standard\n'
 ID=TEST00001
 
 echo "== a profile not checked on this title ID (game.untested_title_ids): the menu marks it; others unmarked"

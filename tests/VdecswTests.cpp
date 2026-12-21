@@ -339,13 +339,25 @@ void TestCombinedDecode() {
 	GuardedMemory pixels(10240);
 	Decoder::Output output{};
 	uint32_t frames = 0;
-	for (uint32_t packet = 0; packet < 6; ++packet) {
-		CHECK(Decoder::Decode(decoder, BackendInput(packet), {pixels.data, pixels.size}, &output) == Decoder::Result::Ok);
-		if (output.valid) CheckBackendPicture(output, frames++, pixels);
+	const auto decode_all = [&] {
+		frames = 0;
+		for (uint32_t packet = 0; packet < 6; ++packet) {
+			CHECK(Decoder::Decode(decoder, BackendInput(packet), {pixels.data, pixels.size}, &output) == Decoder::Result::Ok);
+			if (output.valid) CheckBackendPicture(output, frames++, pixels);
+		}
+		// FFmpeg still holds delayed B pictures.
+		CHECK(frames < 6);
+	};
+	decode_all();
+	// Flush ends the stream: each call hands out one held frame, in order.
+	while (frames < 6) {
 		CHECK(Decoder::Flush(decoder, {pixels.data, pixels.size}, &output) == Decoder::Result::Ok);
-		CHECK(!output.valid); // Legacy Flush is receive-only; the next AU remains acceptable.
+		CheckBackendPicture(output, frames++, pixels);
 	}
-	CHECK(frames == 4);
+	CHECK(Decoder::Flush(decoder, {pixels.data, pixels.size}, &output) == Decoder::Result::Ok);
+	CHECK(!output.valid);
+	// Decoding resumes after the last frame is out; Finalize followed by Flush drains the same way.
+	decode_all();
 	CHECK(Decoder::Finalize(decoder) == Decoder::Result::Ok);
 	while (frames < 6) {
 		CHECK(Decoder::Flush(decoder, {pixels.data, pixels.size}, &output) == Decoder::Result::Ok);

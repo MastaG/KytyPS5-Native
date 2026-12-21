@@ -547,7 +547,8 @@ def load(path):
 # KYTY_PAD_GLYPHS (0, auto, ps, xbox, steam, switch): the menu's Controller prompts row; no line: auto (the default).
 # The image pipeline's rows (beta/image-options.json): KYTY_SHARPEN (game, off, 1..10; Kyty moves the former
 # KYTY_UPSCALER_SHARPNESS / KYTY_POSTFX_SHARPEN lines to it at the first start), KYTY_IMAGE_SOURCE (standard, pssr: below),
-# and the MAKO FG rows under Advanced (KYTY_MAKO_FG_RUNTIME, _DRAW_AHEAD, _HUD_MASK, _PACE_LEAD).
+# and the MAKO FG rows under Advanced (KYTY_MAKO_FG_VARIANT, _DRAW_AHEAD, _HUD_MASK, _PACE_LEAD; a menu file from before
+# the variant row may still hold KYTY_MAKO_FG_RUNTIME / _MOTION lines, taken until Kyty rewrites the file).
 user_output = E.get('KYTY_UPSCALE_OUTPUT', '')  # the env file's output resolution (title-defaults' is not the player's)
 menu = os.path.join(config, 'menu', title)
 export('KYTY_MENU_SETTINGS', menu, force=True)
@@ -562,7 +563,7 @@ PINNED = {x.strip() for x in E.get('KYTYPS5_PIN', '').split(',') if x.strip()}
 def pinned(k): return 'all' in PINNED or k in PINNED
 IMAGE_ROW_KEYS = ('KYTY_RENDER_RESOLUTION', 'KYTY_UPSCALER', 'KYTY_IMAGE_SOURCE', 'KYTY_SHARPEN', 'KYTY_HLX_DESPECKLE',
                   'KYTY_FRAMEGEN', 'KYTY_UPSCALE_OUTPUT', 'KYTY_FLIP_RATE', 'KYTY_HLX_BACKEND', 'KYTY_UPSCALER_FIT',
-                  'KYTY_MAKO_FG_RUNTIME', 'KYTY_MAKO_FG_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK', 'KYTY_MAKO_FG_PACE_LEAD',
+                  'KYTY_MAKO_FG_VARIANT', 'KYTY_MAKO_FG_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK', 'KYTY_MAKO_FG_PACE_LEAD',
                   'KYTYPS5_TRINITY')
 export('KYTY_ENV_FILE_KEYS', ','.join(k for k in IMAGE_ROW_KEYS if E.get(k) and pinned(k)), force=True)
 try:
@@ -572,7 +573,8 @@ try:
             if (k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT',
                      'KYTY_UPSCALER_SHARPNESS', 'KYTY_HLX_BACKEND', 'KYTY_RENDER_RESOLUTION',
                      'KYTY_UPSCALER_FIT', 'KYTY_HLX_DESPECKLE', 'KYTY_PAD_GLYPHS', 'KYTY_SHARPEN', 'KYTY_IMAGE_SOURCE',
-                     'KYTY_MAKO_FG_RUNTIME', 'KYTY_MAKO_FG_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK', 'KYTY_MAKO_FG_PACE_LEAD')
+                     'KYTY_MAKO_FG_VARIANT', 'KYTY_MAKO_FG_RUNTIME', 'KYTY_MAKO_FG_MOTION', 'KYTY_MAKO_FG_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK',
+                     'KYTY_MAKO_FG_PACE_LEAD')
                     or k.startswith('KYTY_POSTFX_')) \
                     and v and not (E.get(k) and pinned(k)):
                 if E.get(k) and E[k] != v:
@@ -899,6 +901,10 @@ if isinstance(defaults, dict):
         # under the game's TAA).
         if kyty_upscaler(E.get('KYTY_UPSCALER', 'game')):
             if defaults.get('upscale_preset'): export('KYTY_UPSCALE_PRESET', defaults['upscale_preset'])
+            # The PSSR route's own output ("upscale_output_pssr"; PPSA38500: 1440p, HLX's cost at 4K is the larger part of
+            # its frame there). Without a player's line only: the menu's and Decky's 4K is the line 2160.
+            if E.get('KYTY_PSSR_BASE') == '1' and defaults.get('upscale_output_pssr'):
+                export('KYTY_UPSCALE_OUTPUT', str(defaults['upscale_output_pssr']).split('x')[-1])
             if defaults.get('upscale_output'): export('KYTY_UPSCALE_OUTPUT', str(defaults['upscale_output']).split('x')[-1])
         if defaults.get('framegen'): export('KYTY_FRAMEGEN', defaults['framegen'])
         if E.get('KYTY_FRAMEGEN', 'off') != 'off':
@@ -1094,7 +1100,8 @@ if E.get('HDR_FB'): fallback('hdr', 'HDR', 'SDR', E['HDR_FB'])
 export('KYTY_FALLBACKS', ';'.join(FALLBACKS), force=True)  # (also empty: no stale list from the caller's environment)
 for f in FALLBACKS:  # a notice each, after the shell's (KYTY_NOTICE_TITLE / _TEXT: a line each)
     row, asked, running, why = f.split('|')
-    for k, v in (('KYTY_NOTICE_TITLE', 'Not running as chosen'), ('KYTY_NOTICE_TEXT', 'asked %s, running %s: %s' % (asked, running, why))):
+    label = {'upscaler': 'Upscaler', 'framegen': 'Frame generation', 'output': 'Output', 'hdr': 'HDR', 'render': 'Render resolution'}.get(row, row.replace('_', ' ').capitalize())
+    for k, v in (('KYTY_NOTICE_TITLE', label + ' changed'), ('KYTY_NOTICE_TEXT', "%s isn't running. Using %s instead: %s." % (asked, running, why))):
         export(k, (E[k] + '\n' if E.get(k) else '') + v, force=True)
 print('\n'.join(out))
 PY
