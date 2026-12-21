@@ -130,8 +130,8 @@ inline constexpr Option kOptions_mako_runtime[] = {
     {"host", "host", "MAKO FG's program", "mako-fg-host from MAKO FG's release (KYTY_MAKO_FG_HOST)."},
 };
 inline constexpr Option kOptions_mako_motion[] = {
-    {"game", "game", "Game (default)", "The game's motion vectors."},
-    {"flow", "flow", "Optical flow", "One title, standing, 120 s, n=1 per arm: 32.40 real fps against 32.33 with the game's motion vectors (31.62 with FSR 3 frame generation); a vehicle's shadow and rear wheel ghost far less (by eye, one drive)."},
+    {"flow", "flow", "FSR 3 optical flow (default)", "One title, standing, 120 s, n=1 per arm: 32.40 real fps against 32.33 with the game's motion vectors (31.62 with FSR 3 frame generation); a vehicle's shadow and rear wheel ghost far less (by eye, one drive)."},
+    {"game", "game", "Game", "The game's motion vectors."},
 };
 inline constexpr Option kOptions_mako_draw_ahead[] = {
     {"on", "1", "On", "Default."},
@@ -163,7 +163,7 @@ inline constexpr Row kRows[] = {
     {"hlx_backend", "HLX DLSS backend", nullptr, "advanced", "KYTY_HLX_BACKEND", "The graphics API the HLX helper runs DLSS on. D3D12 measured faster (4.4 against 5.4 ms at 4K, one title).", kOptions_hlx_backend, 2},
     {"fit", "Upscaler memory fit", nullptr, "advanced", "KYTY_UPSCALER_FIT", "Sizes the upscaler's shared textures and context to the render and output sizes instead of 4K.", kOptions_fit, 2},
     {"mako_runtime", "MAKO FG runtime", nullptr, "advanced", "KYTY_MAKO_FG_RUNTIME", "Who runs MAKO FG's frame blend. Kyty (default): Kyty itself, from MAKO FG's model files, with the game's own motion vectors. MAKO FG's program: the mako-fg-host program (the default only when KYTY_MAKO_FG_HOST is set).", kOptions_mako_runtime, 2},
-    {"mako_motion", "MAKO FG motion", nullptr, "advanced", "KYTY_MAKO_FG_MOTION", "Where Kyty's MAKO FG runtime takes the motion it blends along. Game (default): the game's own motion vectors. Optical flow: motion measured between the two frames (AMD FidelityFX optical flow, the pass FSR 3 frame generation runs), which also follows what moves only in the picture, such as a vehicle's shadow. Kyty's runtime only.", kOptions_mako_motion, 2},
+    {"mako_motion", "MAKO FG motion", nullptr, "advanced", "KYTY_MAKO_FG_MOTION", "Where Kyty's MAKO FG runtime takes the motion it blends along. FSR 3 optical flow (default): motion measured between the two frames (AMD FidelityFX optical flow, the pass FSR 3 frame generation runs), which also follows what moves only in the picture, such as a vehicle's shadow. Game: the game's own motion vectors. Kyty's runtime only.", kOptions_mako_motion, 2},
     {"mako_draw_ahead", "MAKO FG real frame drawn ahead", nullptr, "advanced", "KYTY_MAKO_FG_DRAW_AHEAD", "The real frame's screen image is drawn right after the generated frame, so at its time it only has to be handed over. Refreshes at the shortest 8.33 ms 36.9 -> 28.4 %, fps 47.39 against 47.62 (n=3+3, one title).", kOptions_mako_draw_ahead, 2},
     {"mako_hud_mask", "MAKO FG HUD mask", nullptr, "advanced", "KYTY_MAKO_FG_HUD_MASK", "With Kyty's runtime: MAKO FG interpolates the game's HUD-less frames and puts the newest real frame's HUD back on top, so the HUD neither looks doubled nor leaves pieces in the moving scene. Needs a profile with a HUD-less frame. Not measured yet.", kOptions_mako_hud_mask, 2},
     {"mako_pace_lead", "MAKO FG pacing lead", nullptr, "advanced", "KYTY_MAKO_FG_PACE_LEAD", "The real frame is handed over early by how late it has been so far (up to 2 ms), so it reaches the screen at its time. With draw-ahead: even 9-12.5 ms refreshes 57.3 -> 61.7 % (n=1, one title).", kOptions_mako_pace_lead, 2},

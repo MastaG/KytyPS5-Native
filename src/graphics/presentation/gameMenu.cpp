@@ -791,10 +791,10 @@ bool MakoOn(const NextStart& n, int i) {
 		if (e != nullptr && e[0] != '\0') return std::strcmp(e, "kyty") == 0;
 		return std::getenv("KYTY_MAKO_FG_HOST") == nullptr;
 	}
-	if (i == 4) { // the motion: game | flow (true: optical flow)
-		if (!n.mako[4].empty()) return n.mako[4] == "flow";
+	if (i == 4) { // the motion: flow | game (true: optical flow, the default)
+		if (!n.mako[4].empty()) return n.mako[4] != "game";
 		const char* e = std::getenv(kMakoKeys[4]);
-		return e != nullptr && std::strcmp(e, "flow") == 0;
+		return e == nullptr || e[0] == '\0' || std::strcmp(e, "flow") == 0;
 	}
 	if (!n.mako[i].empty()) return n.mako[i] != "0";
 	const char* e = std::getenv(kMakoKeys[i]);
@@ -1381,7 +1381,6 @@ void SaveMenuChoiceNow() {
 		if (blocked(IP::RowKey::FrameGen, next.framegen)) next.framegen.clear();
 		if (blocked(IP::RowKey::MakoRuntime, next.mako[0])) next.mako[0].clear();
 		if (blocked(IP::RowKey::MakoHudMask, next.mako[2])) next.mako[2].clear();
-		if (blocked(IP::RowKey::MakoMotion, next.mako[4])) next.mako[4].clear();
 		static std::mutex  said_mutex;
 		static std::string last_said;
 		bool               news = false;
@@ -2624,7 +2623,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		}
 		const int sel = k == RowKey::Fit           ? (im.want.fit ? 1 : 0)
 		                : k == RowKey::MakoRuntime   ? (im.want.mako_kyty ? 0 : 1)
-		                : k == RowKey::MakoMotion    ? (im.want.mako_flow ? 1 : 0)
+		                : k == RowKey::MakoMotion    ? (im.want.mako_flow ? 0 : 1)
 		                : k == RowKey::MakoDrawAhead ? (im.want.mako_draw_ahead ? 0 : 1)
 		                : k == RowKey::MakoHudMask   ? (im.want.mako_hud_mask ? 0 : 1)
 		                : k == RowKey::ProMode       ? (im.want.pro_mode ? 1 : 0)

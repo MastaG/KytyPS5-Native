@@ -27,8 +27,8 @@
 // Written: a (N), b (N+2), gen (the estimate of N+1) and ref (the real N+1); no flow or mask. N+1 gets no generated
 // frame and the estimate is shown in its place: a visible step per sample, for measuring only.
 //
-// KYTY_MAKO_FG_MOTION (read once): where the flow tensor's motion comes from. game (default): the title's motion
-// vectors. flow: optical flow measured between the previous and this frame (FidelityFX optical flow by AMD, MIT, the
+// KYTY_MAKO_FG_MOTION (read once): where the flow tensor's motion comes from. game: the title's motion
+// vectors. flow (default since 2026-12-21, in a build with the FidelityFX SDK): optical flow measured between the previous and this frame (FidelityFX optical flow by AMD, MIT, the
 // pass FSR 3 frame generation runs; Kyty's own call of it, not MAKO FG code), on the frame MAKO FG interpolates (the
 // HUD-less frame where the title has one), at half the frame size: one vector per 8x8 block of that size. The title's
 // motion vectors miss what moves only on screen (a vehicle's shadow on the road moves with the vehicle, the road's
@@ -235,10 +235,22 @@ struct FlowPc {
 	uint32_t of_on;
 };
 
-// KYTY_MAKO_FG_MOTION=flow (read once; anything else: the title's motion vectors).
+// KYTY_MAKO_FG_MOTION (read once): flow, or not set in a build that has optical flow: optical flow; game or anything
+// else: the title's motion vectors. A build without the FidelityFX SDK runs the title's motion unless flow is asked
+// for by name (then RecordOf says it cannot).
+bool OpticalFlowAsked() {
+	static const bool asked = [] {
+		const char* v = std::getenv("KYTY_MAKO_FG_MOTION");
+		return v != nullptr && std::strcmp(v, "flow") == 0;
+	}();
+	return asked;
+}
 bool OpticalFlowMotion() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_MAKO_FG_MOTION");
+#if defined(KYTY_MAKO_OF)
+		if (v == nullptr || v[0] == '\0') return true;
+#endif
 		return v != nullptr && std::strcmp(v, "flow") == 0;
 	}();
 	return on;
@@ -467,8 +479,8 @@ public:
 			             "without guides; HUD-less frames interpolated on %llu frames, %llu without one; %llu flows re-timed for the dynamic cadence)\n",
 			             static_cast<unsigned long long>(m_generated), m_flow_w, m_flow_h,
 			             !OpticalFlowMotion() ? "the title's motion vectors"
-			             : m_of.failed        ? "the title's motion vectors (optical flow failed, see above)"
-			                                  : "optical flow",
+			             : m_of.failed        ? "the title's motion vectors (FSR 3 optical flow failed, see above)"
+			                                  : "FSR 3 optical flow",
 			             static_cast<unsigned long long>(m_missed),
 			             static_cast<unsigned long long>(m_hud_frames), static_cast<unsigned long long>(m_hud_missed),
 			             static_cast<unsigned long long>(m_retimed));
@@ -880,7 +892,8 @@ private:
 	}
 
 	bool OfFail(const char* why) {
-		std::fprintf(stderr, "[MAKO FG] motion: optical flow asked for (KYTY_MAKO_FG_MOTION=flow), running the title's motion vectors: %s\n", why);
+		std::fprintf(stderr, "[MAKO FG] motion: FSR 3 optical flow %s, running the title's motion vectors: %s\n",
+		             OpticalFlowAsked() ? "asked for (KYTY_MAKO_FG_MOTION=flow)" : "is the default (KYTY_MAKO_FG_MOTION=game turns it off)", why);
 		m_of.failed = true;
 		return false;
 	}
@@ -941,7 +954,7 @@ private:
 		o.have_prev = false;
 		o.layout_ok = false;
 		std::fprintf(stderr,
-		             "[MAKO FG] motion: optical flow (KYTY_MAKO_FG_MOTION=flow; FidelityFX optical flow, AMD, MIT) at %ux%u, %ux%u vectors, "
+		             "[MAKO FG] motion: FSR 3 optical flow (KYTY_MAKO_FG_MOTION; game turns it off; FidelityFX optical flow, AMD, MIT) at %ux%u, %ux%u vectors, "
 		             "on the frame MAKO FG interpolates; the title's depth orders surfaces\n",
 		             e.width, e.height, o.grid.width, o.grid.height);
 		return true;
@@ -1160,7 +1173,7 @@ private:
 		             "weights, fnv %08x) from %s. Changed: transport.spv's output image format for HDR10. Motion: %s; HUD: %s; "
 		             "no camera-motion model\n",
 		             spv.size(), Fnv(spv), Fnv(wb), dir.c_str(),
-		             OpticalFlowMotion() ? "optical flow between the frames (KYTY_MAKO_FG_MOTION=flow)" : "the title's motion vectors (Kyty)",
+		             OpticalFlowMotion() ? "FSR 3 optical flow between the frames (KYTY_MAKO_FG_MOTION; game turns it off)" : "the title's motion vectors (KYTY_MAKO_FG_MOTION=game, or no optical flow in this build)",
 		             HudlessSource() ? "the title's HUD-less frames are interpolated and the newest real frame's HUD is put back"
 		             : Hud().on      ? "none (the title's profile names no HUD-less frame)"
 		                             : "off (KYTY_MAKO_FG_HUD_MASK=0)");

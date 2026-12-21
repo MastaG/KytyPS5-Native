@@ -246,17 +246,18 @@ void Ppsa38500Block() {
 	CHECK(Ok(p, RowKey::FrameGen, "mako"));
 	CHECK(Shown(p, RowKey::MakoRuntime) && Shown(p, RowKey::MakoHudMask) && Shown(p, RowKey::MakoDrawAhead) && Shown(p, RowKey::MakoPaceLead));
 	CHECK(p.Row(RowKey::MakoRuntime).selected == 0); // Kyty by default
-	CHECK(Shown(p, RowKey::MakoMotion) && p.Row(RowKey::MakoMotion).selected == 0 && Ok(p, RowKey::MakoMotion, "flow")); // game by default
-	s.mako_flow = true;
-	CHECK(R(cm, s).Row(RowKey::MakoMotion).selected == 1);
+	CHECK(Shown(p, RowKey::MakoMotion) && p.Row(RowKey::MakoMotion).selected == 0); // optical flow by default
+	CHECK(std::strcmp(OptionValue(RowKey::MakoMotion, 0), "flow") == 0 && Ok(p, RowKey::MakoMotion, "game"));
 	s.mako_flow = false;
+	CHECK(R(cm, s).Row(RowKey::MakoMotion).selected == 1);
+	s.mako_flow = true;
 	CHECK(Why(p, RowKey::MakoRuntime, "host") == "not_with:source=pssr");
 	CHECK(Ok(p, RowKey::Source, "pssr"));
 	s.mako_kyty = false;
 	p           = R(cm, s);
 	CHECK(Why(p, RowKey::Source, "pssr") == "needs:framegen=off");
 	CHECK(Why(p, RowKey::MakoHudMask, "1") == "needs:mako_runtime=kyty");
-	CHECK(Why(p, RowKey::MakoMotion, "flow") == "needs:mako_runtime=kyty"); // (MAKO FG's program measures its own)
+	CHECK(!Shown(p, RowKey::MakoMotion)); // (MAKO FG's program measures its own motion)
 	// FSR 3 FG goes with PSSR (HLX FSR 4 and FSR 3.1), at any cadence (fixed, dynamic, automatic); an output size
 	// blocks PSSR.
 	s           = ImageSettings {};
