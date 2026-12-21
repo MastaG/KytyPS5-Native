@@ -70,7 +70,7 @@ run
 check "upscaler game" '[ "$(envv KYTY_UPSCALER)" = game ]'
 check "no preset, no output, no patch" '[ -z "$(envv KYTY_UPSCALE_PRESET)$(envv KYTY_UPSCALE_OUTPUT)$(envv KYTY_RENDER_PRESET_PATCH)" ]'
 check "fallback reported (G47)" '[ "$(envv KYTY_FALLBACKS)" = "upscaler|HLX FSR 4.1.2 Lite|Game'"'"'s own|no HLX helper (hlx/hlx_server.exe.so)" ]'
-check "fallback notice" 'grep -q "^KYTY_NOTICE_TEXT=.*asked HLX FSR 4.1.2 Lite, running Game.s own: no HLX helper" "$T/emu-env"'
+check "fallback notice" 'grep -q "^KYTY_NOTICE_TEXT=.*HLX FSR 4.1.2 Lite isn.t running. Using Game.s own instead: no HLX helper" "$T/emu-env"'
 check "fallback logged" 'grep -rq "upscaler: asked HLX FSR 4.1.2 Lite, running Game.s own" "$T/out" "$T/share" 2> /dev/null'
 check "the menu greys HLX: KYTY_HLX_MISSING" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ]'
 rm -rf "$T"

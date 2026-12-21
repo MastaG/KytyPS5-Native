@@ -3323,9 +3323,9 @@ V2Page V2Build(const MenuState& state) {
 		case Page::FallbackAsk: {
 			const IP::Fallback& f = g_fb_shown.f;
 			const IP::RowKey    k = IP::FallbackRow(f.row);
-			p.title = "Not running as chosen";
-			p.header.push_back((k == IP::RowKey::Count ? f.row : std::string(IP::RowLabel(k))) + ": you chose " + f.asked + ".");
-			p.header.push_back("Running " + f.running + (f.why.empty() ? std::string(".") : ": " + f.why + "."));
+			p.title = (k == IP::RowKey::Count ? f.row : std::string(IP::RowLabel(k))) + " changed";
+			p.header.push_back(f.asked + " isn't running.");
+			p.header.push_back("Using " + f.running + " instead" + (f.why.empty() ? std::string(".") : ": " + f.why + "."));
 			for (const auto& l: g_fb_shown.lines) p.header.push_back(l);
 			p.prompts   = {{V2Icon::Cross, "OK"}};
 			p.on_accept = [] {
