@@ -373,13 +373,18 @@ struct Staged {
 	NativeUpscaler::UpscalerKind upscaler {};
 	NativeUpscaler::FrameGenMode framegen {};
 	RR::Choice                   render {};
-	[[nodiscard]] int Count() const { return static_cast<int>(up) + static_cast<int>(fg) + static_cast<int>(rr); }
+	bool                         mv = false; // the MAKO FG variant row (V2SetVariant)
+	MakoVariant::Kind            variant {};
+	[[nodiscard]] int Count() const { return static_cast<int>(up) + static_cast<int>(fg) + static_cast<int>(rr) + static_cast<int>(mv); }
 };
 struct KeepState { // what Revert puts back
 	bool                         active = false;
 	bool                         up = false, fg = false, rr = false;
 	NativeUpscaler::UpscalerKind upscaler {};
 	NativeUpscaler::FrameGenMode framegen {};
+	bool                         mv = false;
+	MakoVariant::Kind            variant {};   // the variant that ran before the Apply
+	std::string                  variant_line; // g_next.mako[0] before it
 	std::string                  render_line; // g_next.render before the Apply
 	RR::Choice                   render {};   // the choice the rows showed before it
 	unsigned                     user_set = 0; // g_user_set before it
@@ -788,7 +793,7 @@ std::vector<int> EnvHeights(const char* name) {
 }
 // A MAKO FG Advanced row's value: the menu file's next-start line, else this start's environment, else the default.
 MakoVariant::Kind MakoKind(const NextStart& n) { // the variant row: the menu file's line, else this start's (makoVariant.h)
-	return n.mako[0].empty() ? MakoVariant::FromEnv() : MakoVariant::From(n.mako[0].c_str(), nullptr, nullptr, false);
+	return n.mako[0].empty() ? MakoVariant::Current() : MakoVariant::From(n.mako[0].c_str(), nullptr, nullptr, false);
 }
 bool MakoOn(const NextStart& n, int i) {
 	if (!n.mako[i].empty()) return n.mako[i] != "0";
@@ -892,6 +897,10 @@ V2Image V2ImageNow() {
 		im.want.render_h = RrHeight(v, st.render);
 	}
 	if (st.up) im.want.upscaler = IpUpscaler(st.upscaler);
+	if (st.mv) {
+		im.want.mako_kyty = st.variant != MakoVariant::Kind::Program;
+		im.want.mako_flow = st.variant != MakoVariant::Kind::Game;
+	}
 	if (st.fg) {
 		im.want.framegen = IpFrameGen(st.framegen);
 	} else if (!next.framegen.empty()) {
@@ -1514,6 +1523,21 @@ void V2SetFrameGen(const V2Image& im, int to) {
 	g_staged.framegen = ModeOf(static_cast<IP::FrameGen>(to));
 }
 
+// The MAKO FG variant row's choice: staged (Square applies; the presenter then makes a new generator) where it can
+// change during play, else the next start's. Until a staged choice is applied the menu file keeps what runs.
+void V2SetVariant(const V2Image& im, int to) {
+	const IP::RowKey k    = IP::RowKey::MakoVariant;
+	const auto       kind = MakoVariant::From(IP::OptionValue(k, to), nullptr, nullptr, false);
+	const bool       next = V2Opt(im.plan, k, to).when == IP::When::NextStart;
+	{
+		std::scoped_lock lock(g_next_mutex);
+		g_next.mako[0] = MakoVariant::Value(next ? kind : MakoVariant::Current());
+	}
+	std::scoped_lock lock(g_stage_mutex);
+	g_staged.mv      = !next && kind != MakoVariant::Current();
+	g_staged.variant = kind;
+}
+
 void V2StepImage(IP::RowKey k, int step) {
 	using namespace NativeUpscaler;
 	const auto cyc = [step](int at, int n) { return n <= 0 ? 0 : ((at < 0 ? 0 : at) + (step < 0 ? n - 1 : 1)) % n; };
@@ -1550,6 +1574,7 @@ void V2StepImage(IP::RowKey k, int step) {
 			break;
 		}
 		case IP::RowKey::FrameGen: V2SetFrameGen(im, cyc(static_cast<int>(im.want.framegen), IP::OptionCount(k))); break;
+		case IP::RowKey::MakoVariant: V2SetVariant(im, cyc(!im.want.mako_kyty ? 2 : im.want.mako_flow ? 0 : 1, 3)); break;
 		case IP::RowKey::Sharpen: SetSharpen(std::clamp(Sharpen() + (step < 0 ? -1 : 1), -1, 10)); break;
 		case IP::RowKey::Despeckle: SetDespeckle(cyc(Despeckle(), 3)); break;
 		case IP::RowKey::FpsCap: {
@@ -1570,7 +1595,6 @@ void V2StepImage(IP::RowKey k, int step) {
 					break;
 				}
 				case IP::RowKey::Fit: toggle(g_next.fit, "1", "0", im.want.fit); break;
-				case IP::RowKey::MakoVariant: g_next.mako[0] = IP::OptionValue(k, cyc(!im.want.mako_kyty ? 2 : im.want.mako_flow ? 0 : 1, 3)); break;
 				case IP::RowKey::MakoDrawAhead: toggle(g_next.mako[1], "1", "0", im.want.mako_draw_ahead); break;
 				case IP::RowKey::MakoHudMask: toggle(g_next.mako[2], "1", "0", im.want.mako_hud_mask); break;
 				case IP::RowKey::MakoPaceLead: toggle(g_next.mako[3], "1", "0", im.want.mako_pace_lead); break;
@@ -2052,6 +2076,16 @@ void ApplyStaged(MenuState after) {
 			st.fg = false;
 		}
 	}
+	if (MenuV2() && st.mv) { // (a greyed variant: not applied, and said on screen)
+		const auto im = V2ImageNow();
+		const int  i  = st.variant == MakoVariant::Kind::Program ? 2 : st.variant == MakoVariant::Kind::Game ? 1 : 0;
+		if (const auto& o = V2Opt(im.plan, IP::RowKey::MakoVariant, i); !o.ok) {
+			std::fprintf(stderr, "game menu: %s %s left out: %s\n", IP::RowName(IP::RowKey::MakoVariant), IP::OptionValue(IP::RowKey::MakoVariant, i), o.reason.c_str());
+			NotifySystemMessage("Not applied", std::string(IP::RowLabel(IP::RowKey::MakoVariant)) + " " + IP::OptionLabel(IP::RowKey::MakoVariant, i) + ": " +
+			                                       IP::ReasonText(o.reason));
+			st.mv = false;
+		}
+	}
 	if (st.Count() == 0) {
 		SetState(after);
 		return;
@@ -2075,6 +2109,18 @@ void ApplyStaged(MenuState after) {
 		k.framegen = FrameGen();
 		SetFrameGen(st.framegen);
 		g_user_set.fetch_or(kUserFrameGen);
+	}
+	if (st.mv) { // the presenter frees the running generator and makes the new one at its next frame (makoVariant.h)
+		k.mv      = true;
+		k.variant = MakoVariant::Current();
+		{
+			NextStartChoice(); // loaded before the change
+			std::scoped_lock lock(g_next_mutex);
+			k.variant_line = g_next.mako[0];
+			g_next.mako[0] = MakoVariant::Value(st.variant);
+		}
+		MakoVariant::SetCurrent(st.variant);
+		std::fprintf(stderr, "game menu: MAKO FG variant %s applied\n", MakoVariant::Value(st.variant));
 	}
 	if (st.rr) {
 		const RrView v = RrViewNow();
@@ -2102,8 +2148,8 @@ void ApplyStaged(MenuState after) {
 		g_keep_timer = SDL_AddTimer(1000, KeepTick, nullptr);
 	}
 	g_plan_dirty.store(true); // (the plan file: at the next overlay frame)
-	std::fprintf(stderr, "game menu: applied%s%s%s; keep or revert within %llu s\n", st.up ? " upscaler" : "",
-	             st.fg ? " frame-generation" : "", st.rr ? " render-resolution" : "", static_cast<unsigned long long>(kKeepSeconds));
+	std::fprintf(stderr, "game menu: applied%s%s%s%s; keep or revert within %llu s\n", st.up ? " upscaler" : "", st.fg ? " frame-generation" : "",
+	             st.rr ? " render-resolution" : "", st.mv ? " mako-variant" : "", static_cast<unsigned long long>(kKeepSeconds));
 	SetState({Page::ConfirmKeep, KeepKeep});
 }
 
@@ -2128,6 +2174,13 @@ void KeepResolve(bool keep) {
 		}
 		if (k.fg) {
 			SetFrameGen(k.framegen);
+		}
+		if (k.mv) {
+			{
+				std::scoped_lock lock(g_next_mutex);
+				g_next.mako[0] = k.variant_line;
+			}
+			MakoVariant::SetCurrent(k.variant);
 		}
 		if (k.rr) {
 			{
@@ -2464,10 +2517,7 @@ void V2AfterDownloads() {
 		g_after_program = false;
 		if (!MM::HostPath().empty()) {
 			NextStartChoice();
-			{
-				std::scoped_lock lock(g_next_mutex);
-				g_next.mako[0] = "program";
-			}
+			V2SetVariant(V2ImageNow(), 2); // (staged where it can start during play)
 			SaveMenuChoice();
 			g_revision.fetch_add(1, std::memory_order_acq_rel);
 		}
@@ -2705,6 +2755,12 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		                : k == RowKey::ProMode       ? (im.want.pro_mode ? 1 : 0)
 		                                             : (im.want.mako_pace_lead ? 0 : 1);
 		V2Row r = cat_row(k, sel);
+		if (k == RowKey::MakoVariant && st.mv) {
+			const auto now = MakoVariant::Current();
+			r.staged       = true;
+			r.desc = std::string("Now: ") + IP::OptionLabel(k, now == MakoVariant::Kind::Program ? 2 : now == MakoVariant::Kind::Game ? 1 : 0) + ". " + kIconSquare +
+			         " applies. " + r.desc;
+		}
 		if (k == RowKey::MakoVariant) V2Download(p, r, MakoModel::What::Program, V2Opt(im.plan, k, sel).reason == "missing:mako_program", "");
 		push(std::move(r));
 	}

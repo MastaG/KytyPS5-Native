@@ -533,6 +533,12 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		if (pssr && caps.pssr_path && kyty) Off(prog, Code("not_with", RowKey::Source, "pssr"));
 		if (dyn) Off(prog, Code("not_with", RowKey::FrameGen, "mako_dynamic"));
 		if (!caps.mako_program) Off(prog, "missing:mako_program");
+		// During play (the presenter makes a new generator: makoVariant.h). The program shares a semaphore the device asks
+		// for at start only (vulkanWindow.cpp): during play where MAKO FG was chosen at start, else from the next start.
+		va.when                                  = When::Apply;
+		Opt(va, RowKey::MakoVariant, "flow").when = When::Apply;
+		Opt(va, RowKey::MakoVariant, "game").when = When::Apply;
+		prog.when                                = caps.mako_at_start ? When::Apply : When::NextStart;
 		row(RowKey::MakoDrawAhead, s.mako_draw_ahead).visible = mako && !dyn;
 		auto& hud = row(RowKey::MakoHudMask, s.mako_hud_mask);
 		if (!s.mako_kyty) Off(Opt(hud, RowKey::MakoHudMask, "1"), "not_with_mako_program");

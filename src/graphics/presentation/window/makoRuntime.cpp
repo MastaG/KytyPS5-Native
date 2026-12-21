@@ -240,17 +240,15 @@ struct FlowPc {
 // FidelityFX SDK runs the title's motion unless flow is asked for by name (then RecordOf says it cannot).
 bool OpticalFlowAsked() {
 	static const bool asked = MakoVariant::FlowNamed();
-	return asked;
+	return asked || MakoVariant::Epoch().load(std::memory_order_relaxed) != 0; // (or chosen on the variant row during play)
 }
+// Read when a runtime is made (Local::m_of_on): a change of the variant makes a new one.
 bool OpticalFlowMotion() {
-	static const bool on = [] {
 #if defined(KYTY_MAKO_OF)
-		return MakoVariant::FromEnv() == MakoVariant::Kind::Flow;
+	return MakoVariant::Current() == MakoVariant::Kind::Flow;
 #else
-		return MakoVariant::FlowNamed();
+	return MakoVariant::Current() == MakoVariant::Kind::Flow && OpticalFlowAsked();
 #endif
-	}();
-	return on;
 }
 
 #if defined(KYTY_MAKO_OF)
@@ -262,6 +260,9 @@ FfxResource OfResource(vk::Image image, const VkImageCreateInfo& info, const wch
 #endif
 
 class Local {
+	// The motion this runtime was made for (the variant then; a switch during play makes a new runtime).
+	const bool m_of_on = OpticalFlowMotion();
+
 public:
 	Local(GraphicContext& g, CommandScheduler& s): m_g(g), m_s(s) { Init(); }
 	~Local() { Destroy(); }
@@ -402,7 +403,7 @@ public:
 				      {f.mv_scale[0] * (ho == 2 ? 2.0f : 1.0f), f.mv_scale[1] * (ho == 2 ? 2.0f : 1.0f)}, 0.5f,
 				      (NativeUpscaler::FgDepthFlags() & 1u) != 0 ? 1u : 0u, hud_now ? 1u : 0u, 0u};
 				// KYTY_MAKO_FG_MOTION=flow: the flow pass runs after the frame MAKO FG interpolates is in image b (below).
-				const bool of_motion = OpticalFlowMotion() && !m_of.failed && ho == 0;
+				const bool of_motion = m_of_on && !m_of.failed && ho == 0;
 				if (!of_motion) RecordFlow(cmd, slot.flow, pc);
 				m_flow_w  = f.motion.width;
 				m_flow_h  = f.motion.height;
@@ -475,7 +476,7 @@ public:
 			             "[MAKO FG] Kyty's runtime: %llu frames generated (flow %ux%u, motion: %s; %llu real frames "
 			             "without guides; HUD-less frames interpolated on %llu frames, %llu without one; %llu flows re-timed for the dynamic cadence)\n",
 			             static_cast<unsigned long long>(m_generated), m_flow_w, m_flow_h,
-			             !OpticalFlowMotion() ? "the title's motion vectors"
+			             !m_of_on ? "the title's motion vectors"
 			             : m_of.failed        ? "the title's motion vectors (FSR 3 optical flow failed, see above)"
 			                                  : "FSR 3 optical flow",
 			             static_cast<unsigned long long>(m_missed),
@@ -1172,12 +1173,12 @@ private:
 			return;
 		}
 		std::fprintf(stderr,
-		             "[MAKO FG] Kyty's runtime (KYTY_MAKO_FG_RUNTIME=kyty): MAKO FG by Eugenio Segala, CC BY-NC 4.0 "
+		             "[MAKO FG] Kyty's runtime (MAKO FG variant: Kyty): MAKO FG by Eugenio Segala, CC BY-NC 4.0 "
 		             "(https://creativecommons.org/licenses/by-nc/4.0/); transport.spv (%zu bytes, fnv %08x) and weights.bin (211 "
 		             "weights, fnv %08x) from %s. Changed: transport.spv's output image format for HDR10. Motion: %s; HUD: %s; "
 		             "no camera-motion model\n",
 		             spv.size(), Fnv(spv), Fnv(wb), dir.c_str(),
-		             OpticalFlowMotion() ? "FSR 3 optical flow between the frames (KYTY_MAKO_FG_VARIANT=flow, the default)" : "the title's motion vectors (KYTY_MAKO_FG_VARIANT=game, or no optical flow in this build)",
+		             m_of_on ? "FSR 3 optical flow between the frames (KYTY_MAKO_FG_VARIANT=flow, the default)" : "the title's motion vectors (KYTY_MAKO_FG_VARIANT=game, or no optical flow in this build)",
 		             HudlessSource() ? "the title's HUD-less frames are interpolated and the newest real frame's HUD is put back"
 		             : Hud().on      ? "none (the title's profile names no HUD-less frame)"
 		                             : "off (KYTY_MAKO_FG_HUD_MASK=0)");
@@ -1332,7 +1333,7 @@ private:
 	bool EnsureFlow(uint32_t w, uint32_t h) {
 		// the 8 planes MAKO FG reads and makoFlow.comp's scratch planes 8..11, then (KYTY_MAKO_FG_MOTION=flow) the optical-flow vectors
 		const vk::Extent2D   og   = OfGrid();
-		const vk::DeviceSize need = (vk::DeviceSize(w) * h * 12 + (OpticalFlowMotion() ? vk::DeviceSize(og.width) * og.height : 0)) * 4;
+		const vk::DeviceSize need = (vk::DeviceSize(w) * h * 12 + (m_of_on ? vk::DeviceSize(og.width) * og.height : 0)) * 4;
 		if (m_flow.buffer && m_flow.size >= need) return true;
 		if (m_last_tick != 0) m_s.Wait(m_last_tick);
 		FreeBuffer(m_flow);
@@ -1540,7 +1541,7 @@ private:
 // at its start with the line naming both ways (KYTY_MAKO_FG_PACKAGE, the Decky Setup tab) and MAKO FG stays off: no
 // fallback to the program.
 bool LocalSelected() {
-	static const bool on = MakoVariant::FromEnv() != MakoVariant::Kind::Program; // (makoVariant.h: KYTY_MAKO_FG_VARIANT, else the older two)
+	const bool on = MakoVariant::Current() != MakoVariant::Kind::Program; // (makoVariant.h; the variant row changes it during play)
 	return on;
 }
 

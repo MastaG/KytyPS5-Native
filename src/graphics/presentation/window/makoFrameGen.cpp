@@ -405,7 +405,7 @@ struct Generator::Impl {
 		}
 		if (!Spawn(host)) return false;
 		std::fprintf(stderr, "MAKO FG: program %s (%s), %s, GPU %d, motion period %d\n", host,
-		             Env("KYTY_MAKO_FG_HOST") != nullptr ? "KYTY_MAKO_FG_HOST" : "downloaded on the Decky plugin's Setup tab", label.c_str(), device,
+		             Env("KYTY_MAKO_FG_HOST") != nullptr ? "KYTY_MAKO_FG_HOST" : "the downloaded one", label.c_str(), device,
 		             MotionPeriod());
 		return true;
 	}

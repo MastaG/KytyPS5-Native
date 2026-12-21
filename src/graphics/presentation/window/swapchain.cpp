@@ -24,6 +24,7 @@
 #include "graphics/presentation/window/postFxPass.h"
 #include "graphics/presentation/window/windowInternal.h"
 #include "graphics/presentation/window/makoFrameGen.h"
+#include "graphics/presentation/window/makoVariant.h"
 
 #include <algorithm>
 #include <array>
@@ -676,6 +677,8 @@ struct Presenter::Impl {
 	std::atomic_bool      hdr_ever {false};
 	std::unique_ptr<FrameGen::Generator> fg;
 	std::unique_ptr<MakoFrameGen::Generator> mako; // KYTY_FRAMEGEN=mako (one at a time with fg)
+	uint32_t                                 mako_epoch     = 0;     // MakoVariant::Epoch() `mako` was made at
+	bool                                     mako_fail_told = false; // its failure was reported (once per generator)
 	Frame*                               fg_real = nullptr;
 	std::deque<FgReal>                   fg_reals;            // dynamic: arrived real frames, the newest last
 	std::deque<uint64_t>                 fg_gaps;             // their recent arrival gaps, in ticks
@@ -3088,11 +3091,21 @@ bool Presenter::Impl::EnqueueDynamic(Frame& real) {
 	}
 	if (mk) {
 		fg.reset();
+		// The variant row changed what runs (makoVariant.h): the generator is freed here and made anew below.
+		if (const uint32_t e = MakoVariant::Epoch().load(std::memory_order_relaxed); e != mako_epoch) {
+			if (mako != nullptr) {
+				std::fprintf(stderr, "[MAKO FG] variant changed to %s during play: a new generator\n", MakoVariant::Value(MakoVariant::Current()));
+				mako.reset();
+			}
+			if (mako_fail_told) ImagePipeline::ClearFallback("framegen"); // (the new one gets its own try)
+			mako_fail_told = false;
+			mako_epoch     = e;
+		}
 		if (mako == nullptr) {
 			mako = std::make_unique<MakoFrameGen::Generator>(window.graphic_ctx, present_scheduler);
 			if (!mako->CanDynamic()) {
 				std::fprintf(stderr, "[MAKO FG] the dynamic cadence (KYTY_FRAMEGEN=mako_dynamic) needs Kyty's runtime "
-				                     "(KYTY_MAKO_FG_RUNTIME=kyty): MAKO FG's program generates nothing at it\n");
+				                     "(MAKO FG variant: a Kyty one): MAKO FG's program generates nothing at it\n");
 			}
 		}
 	} else {
@@ -3566,13 +3579,23 @@ bool Presenter::Impl::TryMakoFrameGen(Frame& real) {
 		fg_flip_t      = now;
 		MakoPaceLog('F', now);
 	}
+	// The variant row changed what runs (makoVariant.h): the generator is freed here and made anew below.
+	if (const uint32_t e = MakoVariant::Epoch().load(std::memory_order_relaxed); e != mako_epoch) {
+		if (mako != nullptr) {
+			std::fprintf(stderr, "[MAKO FG] variant changed to %s during play: a new generator\n", MakoVariant::Value(MakoVariant::Current()));
+			mako.reset();
+		}
+		if (mako_fail_told) ImagePipeline::ClearFallback("framegen"); // (the new one gets its own try)
+		mako_fail_told = false;
+		mako_epoch     = e;
+	}
 	if (mako == nullptr) {
 		mako = std::make_unique<MakoFrameGen::Generator>(window.graphic_ctx, present_scheduler);
 	}
 	if (mako->Failed()) {
-		static bool told = false; // (inventory C6/C7: MAKO off for the session; its reason is in the log above)
-		if (!told) {
-			told = true;
+		// (inventory C6/C7: MAKO off until the variant or the setting changes; its reason is in the log above)
+		if (!mako_fail_told) {
+			mako_fail_told = true;
 			ImagePipeline::ReportFallback("framegen", "MAKO FG (2x)", "Off", "MAKO FG did not start (its program or model: see the log)");
 		}
 		return false;

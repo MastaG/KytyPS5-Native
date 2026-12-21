@@ -261,6 +261,11 @@ void Ppsa38500Block() {
 		TitleCaps ch   = cm;
 		ch.mako_program = true;
 		CHECK(Ok(R(ch, t), RowKey::MakoVariant, "program"));
+		// The Kyty variants change during play; the program where MAKO FG was chosen at start (its device semaphore)
+		CHECK(R(ch, t).Row(RowKey::MakoVariant).options[0].when == When::Apply && R(ch, t).Row(RowKey::MakoVariant).options[1].when == When::Apply);
+		CHECK(R(ch, t).Row(RowKey::MakoVariant).options[2].when == When::NextStart);
+		ch.mako_at_start = true;
+		CHECK(R(ch, t).Row(RowKey::MakoVariant).options[2].when == When::Apply);
 		CHECK(ReasonText("missing:mako_program").find("choose it to see the terms and download") != std::string::npos);
 	}
 	CHECK(Ok(p, RowKey::Source, "pssr"));
@@ -936,6 +941,15 @@ static void test_mako_variant() {
 	CHECK(MV::From(nullptr, nullptr, nullptr, true) == K::Program); // KYTY_MAKO_FG_HOST alone: the program, as before
 	CHECK(MV::From(nullptr, "kyty", nullptr, true) == K::Flow && MV::From(nullptr, nullptr, "flow", false) == K::Flow);
 	CHECK(std::strcmp(MV::Value(K::Program), "program") == 0 && std::strcmp(MV::Value(K::Flow), "flow") == 0);
+	// What runs now: a change counts the epoch up once (the presenter then makes a new generator), no change does not
+	const K        now = MV::Current();
+	const uint32_t e0  = MV::Epoch().load();
+	MV::SetCurrent(now);
+	CHECK(MV::Epoch().load() == e0);
+	MV::SetCurrent(now == K::Game ? K::Flow : K::Game);
+	CHECK(MV::Epoch().load() == e0 + 1 && MV::Current() != now);
+	MV::SetCurrent(now);
+	CHECK(MV::Epoch().load() == e0 + 2 && MV::Current() == now);
 }
 
 // The Graphics tab's MAKO FG model row reads kytyps5_mako.py's status file (graphics/presentation/makoModel.h).
