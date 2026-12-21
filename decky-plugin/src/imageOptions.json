@@ -538,7 +538,7 @@
     },
     {
       "code": "missing:mako_program",
-      "text": "Needs MAKO FG's own program: the Decky plugin's Setup tab downloads it (MAKO FG program), or KYTY_MAKO_FG_HOST names it"
+      "text": "Needs MAKO FG's own program: the MAKO FG program row gets it (in-game Graphics tab, or the Decky plugin's Setup tab)"
     },
     {
       "code": "missing:mako_dynamic",

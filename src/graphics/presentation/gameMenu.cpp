@@ -71,6 +71,7 @@ enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Picture, Controller
                             PadPick,                   // menu V2: the button picker of a mapping row (V2PickRows)
                             DeckyAsk,                  // menu V2: install / restore the Decky plugin, now or after the game
                             MakoAsk,                   // menu V2: MAKO FG's model: its licence, then the download (V2MakoAsk)
+                            MakoProgramAsk,            // menu V2: MAKO FG's own program: its terms, then the download
                             FallbackAsk };             // menu V2: a lasting fallback, set back to what runs (FallbackNoticeTick)
 
 enum MainItem : int {
@@ -2378,6 +2379,55 @@ void V2MakoAsk() {
 	SetState(s);
 }
 
+// MAKO FG's own program: its terms dialog (Cross: accept and download, Circle: cancel). Nothing is downloaded before that.
+void V2MakoProgramAsk() {
+	MenuState s;
+	s.page          = Page::MakoProgramAsk;
+	s.tab           = static_cast<int>(V2Tab::Graphics);
+	g_confirm_since = SDL_GetTicksNS();
+	SetState(s);
+}
+
+// The Graphics tab's MAKO FG program row, under the MAKO FG runtime row, while MAKO FG's own program is not on this PC
+// (its option is greyed: missing:mako_program) or its download runs. As the model row: "Get…" opens the terms dialog,
+// then the progress bar, Cross cancels; a failure is an amber line, a download finished in this session a status line.
+void V2MakoProgramRow(V2Page& p, const std::function<void(V2Row)>& push) {
+	namespace MM = MakoModel;
+	if (!MM::Available()) return;
+	const MM::Status s       = MM::Get(MM::What::Program);
+	const bool       running = s.job == MM::Job::Running;
+	if (!running && !MM::HostPath().empty()) {
+		if (s.job == MM::Job::Done && s.here) {
+			p.status.push_back("MAKO FG program, " + s.time + ": " + s.text + ". MAKO FG runtime: MAKO FG's program can be selected.");
+		}
+		return;
+	}
+	const std::string who = std::string("MAKO FG ") + MM::kProgramVersion + " by Eugenio Segala";
+	V2Row             r;
+	r.label = "MAKO FG program";
+	if (running) {
+		const float f = MM::Fraction(s);
+		r.value       = "Downloading " + std::to_string(static_cast<int>(f * 100.0f)) + " %";
+		r.detail      = s.file.empty() || s.file == "-" ? std::string("connecting") : s.file;
+		r.bar         = f;
+		r.desc        = who + ", from " + MM::kSource + ". Cross: cancel (nothing changes).";
+		r.activate    = [] { MakoModel::Cancel(); };
+	} else {
+		r.value    = "Get\xe2\x80\xa6";
+		r.desc     = "Optional: MAKO FG's own program (mako-fg-host) for \"MAKO FG runtime: MAKO FG's program\": " + who + " (binary only, non-commercial use, " +
+		             std::to_string(MM::kProgramBytes / (1024 * 1024)) + " MB). Not part of KytyPS5-Native: downloaded only if you accept its terms.";
+		r.activate = [] { V2MakoProgramAsk(); };
+		if (MM::Get(MM::What::Model).job == MM::Job::Running) { // (one download at a time)
+			r.greyed   = true;
+			r.activate = nullptr;
+			r.desc     = "After the MAKO FG model download. " + r.desc;
+		}
+	}
+	push(std::move(r));
+	if (s.job == MM::Job::Failed) p.warn.push_back("MAKO FG program, " + s.time + ": " + s.text);
+	if (s.job == MM::Job::Stopped) p.warn.emplace_back("The MAKO FG program download stopped before it finished (~/.local/share/KytyPS5-Native/mako-model.log).");
+}
+
 // The Graphics tab's MAKO FG model row, under Frame generation, while MAKO FG is greyed for want of its model (gaps.md
 // G63) or the download runs: "Get…" opens the licence dialog; then the download's progress bar, Cross cancels it. A
 // failure is an amber line; a download finished in this session a status line.
@@ -2630,6 +2680,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		                : k == RowKey::ProMode       ? (im.want.pro_mode ? 1 : 0)
 		                                             : (im.want.mako_pace_lead ? 0 : 1);
 		push(cat_row(k, sel));
+		if (k == RowKey::MakoRuntime) V2MakoProgramRow(p, push);
 	}
 
 	// What runs now (the engine's own lines), the render size's status, the amber notes.
@@ -3330,6 +3381,28 @@ V2Page V2Build(const MenuState& state) {
 			};
 			break;
 		}
+		case Page::MakoProgramAsk: {
+			namespace MM      = MakoModel;
+			std::string dir   = MM::ProgramFolder();
+			const char* home  = std::getenv("HOME");
+			if (home != nullptr && home[0] == '/' && dir.rfind(home, 0) == 0) dir = "~" + dir.substr(std::strlen(home));
+			p.title = "Download MAKO FG's program?";
+			p.header.push_back(std::string("MAKO FG ") + MM::kProgramVersion + " by Eugenio Segala: its own program (mako-fg-host), the model files it reads, its licence and third-party notices (" +
+			                   std::to_string(MM::kProgramBytes / (1024 * 1024)) + " MB).");
+			p.header.push_back(std::string("From ") + MM::kSource + " at a fixed commit; each file is checked (SHA-256) before it is used.");
+			p.header.emplace_back("Not part of KytyPS5-Native. The program is published in binary form only; its terms allow using it unmodified, free of charge and for non-commercial purposes only, to run MAKO FG models.");
+			p.header.emplace_back("The model: Creative Commons Attribution-NonCommercial 4.0 (creativecommons.org/licenses/by-nc/4.0): non-commercial use only, with credit to the author. The full terms are the LICENSE file saved with it.");
+			p.header.push_back("Kyty starts it as a separate program when MAKO FG runtime is MAKO FG's program. Saved in " + dir + ". The Decky plugin's Setup tab can remove it.");
+			p.prompts   = {{V2Icon::Cross, "Accept and download"}, {V2Icon::Circle, "Cancel"}};
+			p.on_accept = [] {
+				if (SDL_GetTicksNS() - g_confirm_since < kConfirmGuardNs) {
+					return; // (the press that opened it, repeated)
+				}
+				MakoModel::Start(MakoModel::What::Program);
+				SetState(V2SettingsState(static_cast<int>(V2Tab::Graphics)));
+			};
+			break;
+		}
 		case Page::FallbackAsk: {
 			const IP::Fallback& f = g_fb_shown.f;
 			const IP::RowKey    k = IP::FallbackRow(f.row);
@@ -3433,7 +3506,8 @@ void V2Back(const MenuState& state) {
 		}
 		case Page::PadPick: SetState({Page::PadMapping, state.ret, state.pad, state.all_games, state.tab}); break;
 		case Page::DeckyAsk: SetState(V2SettingsState(static_cast<int>(V2Tab::System))); break;
-		case Page::MakoAsk: SetState(V2SettingsState(static_cast<int>(V2Tab::Graphics))); break;
+		case Page::MakoAsk:
+		case Page::MakoProgramAsk: SetState(V2SettingsState(static_cast<int>(V2Tab::Graphics))); break;
 		case Page::FallbackAsk: SetState(g_fb_back); break;
 		case Page::ConfirmExit: SetState(V2MainState(V2Main::Exit)); break;
 		case Page::ConfirmRestart: SetState(V2MainState(V2Main::Restart)); break;

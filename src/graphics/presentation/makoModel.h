@@ -16,6 +16,13 @@ namespace Libs::Graphics::MakoModel {
 constexpr const char* kVersion = "V1.33";
 constexpr const char* kSource  = "huggingface.co/eugeniosegala/MAKO-FG";
 constexpr int         kBytes   = 77056; // transport.spv, weights.bin, LICENSE
+// MAKO FG's own program (kytyps5_mako.py PROGRAM_VERSION / PROGRAM_FILES): mako-fg-host, its four model files, LICENSE,
+// THIRD_PARTY_NOTICES and RUNTIME.json.
+constexpr const char* kProgramVersion = "V1.34";
+constexpr int         kProgramBytes   = 24061764;
+
+// What a download is of: the model Kyty's runtime reads, or MAKO FG's own program. One runs at a time.
+enum class What : uint8_t { Model, Program };
 
 enum class Job : uint8_t {
 	None,
@@ -78,11 +85,14 @@ inline float Fraction(const Status& s) {
 // HostPath() is the downloaded one; else "" (the program's own).
 [[nodiscard]] std::string HostPackage();
 
-// The helper's status, read at most every 0.25 s while it runs.
-[[nodiscard]] Status Get();
+// The folder the program is downloaded into: KytyPS5-Native/mako-fg/program.
+[[nodiscard]] std::string ProgramFolder();
+
+// The helper's status for that download, read at most every 0.25 s while it runs.
+[[nodiscard]] Status Get(What what = What::Model);
 
 // Starts the download (the licence was accepted in the menu). False: not available, or one runs already.
-bool Start();
+bool Start(What what = What::Model);
 
 // Stops a running download (SIGTERM; the helper removes its half-done folder, the model already there stays).
 bool Cancel();

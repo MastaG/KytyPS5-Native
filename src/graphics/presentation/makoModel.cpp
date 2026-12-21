@@ -43,7 +43,9 @@ fs::path Share() {
 }
 
 fs::path Helper() { return ProgramDir() / "decky" / "KytyPS5-Native" / "kytyps5_mako.py"; }
-fs::path ResultFile() { return Share() / "mako-model.result"; }
+fs::path ResultFile(What w = What::Model) { return Share() / (w == What::Program ? "mako-program.result" : "mako-model.result"); }
+const char* Name(What w) { return w == What::Program ? "program" : "model"; }
+int         Ix(What w) { return w == What::Program ? 1 : 0; }
 fs::path LogFile() { return Share() / "mako-model.log"; }
 
 std::optional<std::string> ReadLine(const fs::path& p) {
@@ -60,31 +62,32 @@ uint64_t NowNs() {
 }
 
 std::mutex            g_mutex;
-Status                g_status;
-uint64_t              g_read_ns = 0;
+Status                g_status[2];
+uint64_t              g_read_ns[2] {};
 std::atomic<pid_t>    g_pid {0}; // the helper while it runs (0: none)
+std::atomic<int>      g_what {0}; // which download it is (Ix)
 std::atomic<uint64_t> g_revision {0};
 std::atomic<int>      g_installed {-1}; // -1: check again
-std::atomic<bool>     g_started {false}; // a download was started from this Kyty
+std::atomic<bool>     g_started[2] {}; // a download of that kind was started from this Kyty
 
 void Changed() {
 	{
 		std::scoped_lock lock(g_mutex);
-		g_read_ns = 0;
+		g_read_ns[0] = g_read_ns[1] = 0;
 	}
 	g_installed.store(-1);
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
-Status Read() {
-	const fs::path result = ResultFile();
+Status Read(What w) {
+	const fs::path result = ResultFile(w);
 	const auto     line   = ReadLine(result);
 	if (!line) return {};
 	Status      s = ParseLine(*line);
-	s.here        = g_started.load();
+	s.here        = g_started[Ix(w)].load();
 	struct stat st {};
 	const bool  have = ::stat(result.c_str(), &st) == 0;
-	if (s.job == Job::Running && g_pid.load() == 0) {
+	if (s.job == Job::Running && (g_pid.load() == 0 || g_what.load() != Ix(w))) {
 		s.job = Job::Stopped; // (a helper of an earlier start, or one that ended without a result)
 	}
 	if (s.job == Job::Done || s.job == Job::Failed || s.job == Job::Stopped) {
@@ -99,11 +102,11 @@ Status Read() {
 
 // While the helper runs: the status file every 0.1 s, the menu drawn again when it changes; then once more after it
 // ended (its last line). 5 minutes at most.
-void Watch(pid_t pid) {
-	std::thread([pid] {
-		const fs::path result = ResultFile();
+void Watch(pid_t pid, What w) {
+	std::thread([pid, w] {
+		const fs::path result = ResultFile(w);
 		std::string    last   = ReadLine(result).value_or("");
-		for (int i = 0; i < 3000; i++) {
+		for (int i = 0; i < 3000; i++) { // (the program is 24 MB: minutes on a slow line)
 			std::this_thread::sleep_for(std::chrono::milliseconds(100));
 			int        st   = 0;
 			const bool gone = ::waitpid(pid, &st, WNOHANG) == pid;
@@ -114,11 +117,11 @@ void Watch(pid_t pid) {
 				Changed();
 			}
 			if (gone) {
-				std::fprintf(stderr, "game menu: MAKO FG model download ended: %s\n", now.c_str());
+				std::fprintf(stderr, "game menu: MAKO FG %s download ended: %s\n", Name(w), now.c_str());
 				return;
 			}
 		}
-		std::fprintf(stderr, "game menu: MAKO FG model download still running after 5 minutes; the menu stops following it\n");
+		std::fprintf(stderr, "game menu: MAKO FG %s download still running after 5 minutes; the menu stops following it\n", Name(w));
 	}).detach();
 }
 
@@ -150,6 +153,10 @@ std::string Dir() {
 	return (Share() / "mako-fg" / "model").string();
 }
 
+std::string ProgramFolder() {
+	return (Share() / "mako-fg" / "program").string();
+}
+
 std::string HostPath() {
 	if (const char* h = std::getenv("KYTY_MAKO_FG_HOST"); h != nullptr && h[0] != '\0') return h;
 	const std::string p = (Share() / "mako-fg" / "program" / "mako-fg-host").string();
@@ -174,55 +181,57 @@ bool Installed() {
 	return v == 1;
 }
 
-Status Get() {
+Status Get(What w) {
+	const int i = Ix(w);
 	{
 		std::scoped_lock lock(g_mutex);
-		if (g_read_ns != 0 && NowNs() - g_read_ns < 250000000ull) return g_status;
+		if (g_read_ns[i] != 0 && NowNs() - g_read_ns[i] < 250000000ull) return g_status[i];
 	}
-	Status s = Read(); // (outside the lock: a file read)
+	Status s = Read(w); // (outside the lock: a file read)
 	std::scoped_lock lock(g_mutex);
-	g_status  = s;
-	g_read_ns = NowNs();
+	g_status[i]  = s;
+	g_read_ns[i] = NowNs();
 	return s;
 }
 
-bool Start() {
+bool Start(What w) {
 	if (!Available() || g_pid.load() != 0) return false;
 	const fs::path share = Share();
 	std::error_code ec;
 	fs::create_directories(share, ec);
 	const fs::path log = LogFile();
 	if (fs::file_size(log, ec) > 256u * 1024u && !ec) fs::remove(log, ec);
-	WriteLine(ResultFile(), "running 0 " + std::to_string(kBytes) + " -");
+	WriteLine(ResultFile(w), "running 0 " + std::to_string(w == What::Program ? kProgramBytes : kBytes) + " -");
 	// The game's preloads and library path are not the system Python's.
 	static const char* kScript =
 	    "unset LD_LIBRARY_PATH LD_PRELOAD PYTHONHOME PYTHONPATH\n"
-	    "exec python3 \"$1\" install --dir \"$2\" --status \"$3\" --accepted-in \"KytyPS5-Native's in-game menu\" </dev/null >>\"$4\" 2>&1\n";
+	    "exec python3 \"$1\" install --what \"$5\" --dir \"$2\" --status \"$3\" --accepted-in \"KytyPS5-Native's in-game menu\" </dev/null >>\"$4\" 2>&1\n";
 	const std::string helper = Helper().string();
-	const std::string dir    = Dir();
-	const std::string result = ResultFile().string();
+	const std::string dir    = w == What::Program ? ProgramFolder() : Dir();
+	const std::string result = ResultFile(w).string();
 	const std::string log_s  = log.string();
 	std::vector<char*> argv  = {const_cast<char*>("sh"), const_cast<char*>("-c"), const_cast<char*>(kScript), const_cast<char*>("sh"),
 	                            const_cast<char*>(helper.c_str()), const_cast<char*>(dir.c_str()), const_cast<char*>(result.c_str()),
-	                            const_cast<char*>(log_s.c_str()), nullptr};
+	                            const_cast<char*>(log_s.c_str()), const_cast<char*>(Name(w)), nullptr};
 	pid_t pid = 0;
 	if (posix_spawn(&pid, "/bin/sh", nullptr, nullptr, argv.data(), environ) != 0) {
-		WriteLine(ResultFile(), "error could not start kytyps5_mako.py");
+		WriteLine(ResultFile(w), "error could not start kytyps5_mako.py");
 		Changed();
 		return false;
 	}
+	g_what.store(Ix(w));
 	g_pid.store(pid);
-	g_started.store(true);
-	std::fprintf(stderr, "game menu: MAKO FG model download started (licence accepted in the menu; %s into %s)\n", helper.c_str(), dir.c_str());
+	g_started[Ix(w)].store(true);
+	std::fprintf(stderr, "game menu: MAKO FG %s download started (licence accepted in the menu; %s into %s)\n", Name(w), helper.c_str(), dir.c_str());
 	Changed();
-	Watch(pid);
+	Watch(pid, w);
 	return true;
 }
 
 bool Cancel() {
 	const pid_t pid = g_pid.load();
 	if (pid <= 0) return false;
-	std::fprintf(stderr, "game menu: MAKO FG model download cancelled\n");
+	std::fprintf(stderr, "game menu: MAKO FG download cancelled\n");
 	return ::kill(pid, SIGTERM) == 0; // (sh exec'd python3: the same pid)
 }
 

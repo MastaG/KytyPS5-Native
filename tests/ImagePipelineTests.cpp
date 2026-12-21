@@ -939,6 +939,9 @@ void MakoStatusLines() {
 	CHECK(s.job == MM::Job::Failed && s.text == "cancelled: nothing changed");
 	CHECK(MM::ParseLine("").job == MM::Job::None && MM::ParseLine("what 1 2").job == MM::Job::None);
 	CHECK(MM::kBytes == 74224 + 914 + 1918);
+	CHECK(MM::kProgramBytes == 23808648 + 61528 + 1348 + 1918 + 914 + 74224 + 53432 + 59752);
+	s = MM::ParseLine("running 12000000 24061764 mako-fg-host");
+	CHECK(s.job == MM::Job::Running && s.file == "mako-fg-host" && MM::Fraction(s) > 0.49f && MM::Fraction(s) < 0.51f);
 }
 
 // G66: which fallbacks get the dialog, and the value their row is set back to.
