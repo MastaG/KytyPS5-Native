@@ -2632,7 +2632,17 @@ private:
 		// on the title's CPUs a busy title then cannot leave the streaming behind.
 		if (m_engine == Engine::Apr) {
 			if (const char* v = std::getenv("KYTY_APR_DEVICE_PRIO"); v != nullptr && std::atoi(v) > 0) {
-				(void)Common::Thread::RunAsDevice("KYTY_APR_DEVICE_PRIO", std::clamp(std::atoi(v), 1, 9)); // below the audio devices' 10
+				const bool ok = Common::Thread::RunAsDevice("KYTY_APR_DEVICE_PRIO", std::clamp(std::atoi(v), 1, 9)); // below the audio devices' 10
+				// What the thread really got: policy, level and CPUs, once per thread; a refusal says so,
+				// and the thread goes on as an ordinary one.
+				sched_param sp {};
+				int         pol = -1;
+				pthread_getschedparam(pthread_self(), &pol, &sp);
+				cpu_set_t cs;
+				CPU_ZERO(&cs);
+				sched_getaffinity(0, sizeof(cs), &cs);
+				std::fprintf(stderr, "apr device: %s %s, policy %d level %d, %d CPUs\n", m_engine == Engine::Apr ? "kyty-apr" : "kyty-amm",
+				             ok ? "real-time" : "REFUSED (ordinary thread)", pol, sp.sched_priority, CPU_COUNT(&cs));
 			}
 		}
 #endif
