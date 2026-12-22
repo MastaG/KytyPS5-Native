@@ -11649,7 +11649,8 @@ private:
 						}
 					}
 				}
-				if (job.buffer != nullptr && job.queue == 0 && !job.continues && PartsUs() != 0 && Shadow::Instance().PassthroughTakesBuffers()) {
+				if (job.buffer != nullptr && job.queue == 0 && !job.continues && PartsUs() != 0 && !PartsDcbFirst() &&
+				    Shadow::Instance().PassthroughTakesBuffers()) {
 					// KYTY_NATIVE_GPU_PARTS_US: the compute buffers behind this graphics buffer do not wait for its scan, and
 					// what the round has ready goes to the GPU first (superkeka's order in his Work, with a flush).
 					TranslateComputeAhead(0);
@@ -12136,6 +12137,21 @@ private:
 		}();
 		return told ? static_cast<uint32_t>(std::min(v, 100000)) : 0u;
 	}
+	// KYTY_NATIVE_GPU_PARTS_DCB_FIRST=1 (#47; live, asked per graphics buffer; off by default; only with KYTY_NATIVE_GPU_PARTS_US):
+	// the graphics buffer's first part goes before the compute buffers that wait behind it: nothing is translated ahead of its
+	// scan, its first part holds N us of scan instead of what comes before its first IB, and each part goes to the CP before
+	// the compute buffers behind it are translated, not after. Off: the DCB starts later by all of that.
+	static bool PartsDcbFirst() {
+		static const Common::Live::Int on("KYTY_NATIVE_GPU_PARTS_DCB_FIRST", 0);
+		if (on.Get() == 0) {
+			return false;
+		}
+		static const bool told = [] {
+			std::fprintf(stderr, "native shadow: KYTY_NATIVE_GPU_PARTS_DCB_FIRST: a graphics buffer's parts go before the compute buffers behind it\n");
+			return true;
+		}();
+		return told;
+	}
 	// A compute buffer TranslateComputeAhead would take now.
 	bool ComputeWaiting() {
 		// -1: the first job that decides is one of Kyty's own submissions (nothing behind it may pass), 1: a compute buffer.
@@ -12222,6 +12238,9 @@ private:
 						m_frame_stream_kept += stream_end.on ? 0u : 1u;
 					}
 					break;
+				}
+				if (PartsUs() != 0 && PartsDcbFirst()) {
+					PumpAndFlush();
 				}
 				TranslateComputeAhead(job.queue);
 				PumpAndFlush(); // this part runs while the next is scanned
@@ -12325,7 +12344,7 @@ private:
 			std::function<bool()> part;
 			if (pt_parts) {
 				g_pt_parts_jobs.fetch_add(1, std::memory_order_relaxed);
-				m_part_handed = 0.0;
+				m_part_handed = PartsUs() != 0 && PartsDcbFirst() ? NowSecShadow() : 0.0;
 				part = [this, &queue, apart = PartsUs() * 1e-6] {
 					g_pt_parts_asks.fetch_add(1, std::memory_order_relaxed);
 					// Pieces only waiting for the round's flush go with the part (PumpAndFlush); a held one would keep it back.
