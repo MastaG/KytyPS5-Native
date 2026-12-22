@@ -4873,7 +4873,12 @@ bool DespeckleWanted() {
 bool CompositeRouteWanted() {
 	return StartupSized() && Prof().taa_composite_hash != 0 && g_level.load() > 0 && GetMode() == Mode::Hlx && !PssrSession();
 }
-// PPSA38500's TAA-route inputs (on by default; PPSA38500 01.002.001 only, its TAA shader be611ec637b50b49 on the
+// The versions of PPSA38500 the TAA and PSSR routes below are for (01.003.001 added 2026-12-22). The profile's TAA shader
+// hash is checked beside it, so a version that draws with other shaders still gets nothing.
+bool Ppsa38500RouteVersion(const std::string& version) {
+	return version == "01.002.001" || version == "01.003.001";
+}
+// PPSA38500's TAA-route inputs (on by default; PPSA38500 01.002.001 and 01.003.001, its TAA shader be611ec637b50b49 on the
 // composite route; KYTY_PPSA38500_TEMPORAL=0 turns them off): from dmorazasanchez's fork (68c0ce0f5, a195117ee, db9e8a254). The
 // title's R8 reactive mask at [2, 336] as the upscaler's reactive input; near/far/FOV from the title's live projection
 // matrix; creation flags 0x158 for FSR 4 on the SDR composite (perceptual colour on the display-referred scene); stricter
@@ -4889,7 +4894,7 @@ bool Ppsa38500TemporalWanted() {
 		std::string id, version;
 		return Loader::SystemContentParamSfoGetString("TITLE_ID", &id) && // (its other regions' IDs too: G17)
 		       std::strcmp(ImagePipeline::Catalog::CanonicalTitle(id.c_str()), "PPSA38500") == 0 &&
-		       Loader::SystemContentParamSfoGetString("APP_VER", &version) && version == "01.002.001";
+		       Loader::SystemContentParamSfoGetString("APP_VER", &version) && Ppsa38500RouteVersion(version);
 	}();
 	return title && Prof().taa_composite_table && Prof().taa_hash == 0xbe611ec637b50b49ull && !PssrSession();
 }
@@ -6906,14 +6911,15 @@ PssrBridge::Mode PssrMode() {
 	}();
 	return m;
 }
-// PPSA38500 01.002.001 with its verified TAA profile (the title HlxContract and the helper layout were checked on).
+// PPSA38500 01.002.001 or 01.003.001 with its verified TAA profile (the title HlxContract and the helper layout were
+// checked on 01.002.001).
 bool PssrTitle() {
 	static const bool matches = [] {
 		std::string id, version;
 		return Prof().taa_composite_table && Prof().taa_hash == 0xbe611ec637b50b49ull &&
 		       Loader::SystemContentParamSfoGetString("TITLE_ID", &id) && // (its other regions' IDs too: G17)
 		       std::strcmp(ImagePipeline::Catalog::CanonicalTitle(id.c_str()), "PPSA38500") == 0 &&
-		       Loader::SystemContentParamSfoGetString("APP_VER", &version) && version == "01.002.001";
+		       Loader::SystemContentParamSfoGetString("APP_VER", &version) && Ppsa38500RouteVersion(version);
 	}();
 	return matches;
 }

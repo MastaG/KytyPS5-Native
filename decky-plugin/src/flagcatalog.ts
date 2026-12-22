@@ -467,7 +467,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "pssr_live_fov",
           },
           {
-            ...f("KYTY_PSSR_LIVE", "PSSR: live render size", "On", "On by default since 2026-12-18, acts only with \"PSSR inputs without Pro mode\" (version 01.002.001): the Render resolution rows change the render size while the game runs (720p to 1440p), through the same reset the game uses without PSSR; the upscaler restarts for the new size (a few seconds of a plain upscale). Off: the render size is set at start", [
+            ...f("KYTY_PSSR_LIVE", "PSSR: live render size", "On", "On by default since 2026-12-18, acts only with \"PSSR inputs without Pro mode\" (versions 01.002.001 and 01.003.001): the Render resolution rows change the render size while the game runs (720p to 1440p), through the same reset the game uses without PSSR; the upscaler restarts for the new size (a few seconds of a plain upscale). Off: the render size is set at start", [
               ["0", "Off"],
             ]),
             needs: "pssr_live",
