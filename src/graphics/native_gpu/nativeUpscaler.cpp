@@ -601,6 +601,7 @@ uint64_t          g_early_released = 0, g_early_checked = 0, g_early_suspect = 0
 // vkd3d pools and the networks keep it), a switch to the title's FSR3 or an HLX failure stops it: it never holds
 // two networks, and nothing when HLX is not in use.
 Common::ChildLauncher::Child g_hlx_child; // the helper's process, when this Kyty started it
+std::atomic<int>      g_hlx_kind {0};             // the upscaler (UpscalerKind) the helper was started for; the choice may be another by now
 std::vector<uint64_t> g_hlx_imports;              // KFD handles of the imported shared textures
 // KYTY_HLX_DEFER_FREE=1: a stopped helper's imports wait here until the GPU has passed the last boundary (and composite
 // draw) that reads them; the translator's RELEASE_MEM writes kRefDone. Bounded: at most kDeferredMax sets, each at most
@@ -821,7 +822,7 @@ static bool HlxNotSetUp() {
 	if (std::getenv("KYTY_HLX_SOCKET") != nullptr) return false; // (a helper somebody else has started)
 	return std::getenv("KYTY_HLX_HOME") == nullptr || std::getenv("KYTY_HLX_PROTON") == nullptr;
 }
-std::string SpawnHlxServer() {
+std::string SpawnHlxServer(UpscalerKind up) {
 	const char* home   = std::getenv("KYTY_HLX_HOME");
 	const char* proton = std::getenv("KYTY_HLX_PROTON");
 	if (HlxNotSetUp()) {
@@ -834,7 +835,6 @@ std::string SpawnHlxServer() {
 	const std::string sock = std::string(run != nullptr ? run : "/tmp") + "/kyty-hlx-" + std::to_string(getpid()) + ".sock";
 	// HLX FSR 4 Full: the same helper and FidelityFX calls, its own DLL (a switch between the two restarts the helper,
 	// as between any two networks: ApplySettings, Decide).
-	const auto        up   = static_cast<UpscalerKind>(g_upscaler.load());
 	const bool        full = up == UpscalerKind::HlxFull;
 	std::string       dll  = "Z:" + h + (full ? "/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll" : "/dlls/hlx/amd_fidelityfx_upscaler_dx12.dll");
 	for (char& c: dll) {
@@ -899,7 +899,9 @@ constexpr double kConnectLimitSec = 40.0;
 bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 	g_server_state = 1;
 	const double t_start    = MonoSec();
-	const bool   in_process = g_upscaler.load() == static_cast<int>(UpscalerKind::Fsr3); // (once: the choice may change during the start)
+	const auto   kind       = static_cast<UpscalerKind>(g_upscaler.load()); // (once: the choice may change during the start)
+	const bool   in_process = kind == UpscalerKind::Fsr3;
+	g_hlx_kind.store(static_cast<int>(kind));
 	int s          = -1;
 	auto cleanup   = [&]() {
 		if (s >= 0) {
@@ -945,7 +947,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 		const bool  ours = path == nullptr;
 		g_hlx_spawn_time.store(0); // (SpawnHlxServer sets it for its own)
 		if (ours) {
-			spawned = SpawnHlxServer();
+			spawned = SpawnHlxServer(kind);
 			if (spawned.empty()) {
 				return false;
 			}
@@ -986,8 +988,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 		// (KYTY_PPSA38500_TEMPORAL) The display-referred scene is gamma-encoded; FidelityFX's LDR default is linear. FSR 4 (HLX FSR 4
 		// and Full) gets the perceptual-colour flag: PPSA38500's calibrated 0x79 becomes 0x158. DLSS (its LDR mode expects
 		// encoded colour already) and FSR 3.1.4 (Kyty) get 0x58, as without the switch. (David's 68c0ce0f5.)
-		const auto backend = static_cast<UpscalerKind>(g_upscaler.load());
-		l.flags = Temporal::DisplayFlags(l.flags, backend == UpscalerKind::Hlx || backend == UpscalerKind::HlxFull);
+		l.flags = Temporal::DisplayFlags(l.flags, kind == UpscalerKind::Hlx || kind == UpscalerKind::HlxFull);
 	} else if (CompositeLdr() && CompositeRouteWanted()) {
 		l.flags &= ~(0x1u | 0x20u); // (display-referred scene: no HDR, no auto exposure)
 	}
@@ -1078,7 +1079,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 	LogJson("{\"event\":\"hlx_connected\",\"process\":\"%s\",\"flags\":\"0x%x\",\"runs\":\"%s\",\"connect_ms\":%.0f,\"layout_ms\":%.0f,\"import_ms\":%.0f}", comm, l.flags,
 	        g_hlx_runs.load() == Wire::kRunsVulkan ? "vulkan" : g_hlx_runs.load() == Wire::kRunsD3d12 ? "d3d12" : "unknown", (t_connected - t_start) * 1e3,
 	        (t_replied - t_connected) * 1e3, (MonoSec() - t_replied) * 1e3);
-	if (g_upscaler.load() == static_cast<int>(UpscalerKind::Hlx) && g_hlx_spawned_full.load() != 1) {
+	if (kind == UpscalerKind::Hlx) {
 		HlxTierStart(); // (HLX FSR 4 only: Full, DLSS and FSR 3.1 have no tiers)
 	}
 	g_hlx_last_release.store(MonoSec()); // (a stop before the first frame waits its second too: early copies may be queued)
@@ -3004,7 +3005,7 @@ void Worker() {
 			s.p[0x718] = 1u;
 		}
 		f.reset        = s.Field<uint8_t>(0x718);
-		const int up   = g_upscaler.load();
+		const int up   = g_hlx_kind.load(); // (not the choice: a frame let in before a change still goes to the old helper)
 		f.backend      = up == static_cast<int>(UpscalerKind::HlxDlss) ? Wire::kBackendHlxDlss
 		                 : up == static_cast<int>(UpscalerKind::Fsr3)  ? Wire::kBackendFsr3
 		                                                               : Wire::kBackendHlxFsr4;
