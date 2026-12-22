@@ -55,7 +55,7 @@ struct Settings {
 	UpscalerKind upscaler = UpscalerKind::Game;
 	Preset       preset   = Preset::Dynamic;
 	int          level    = -1; // -1: the title's own dynamic resolution
-	int          output_h = 0;  // HLX's output resolution: 1800 (3200x1800), 1440 (2560x1440) or 1080 (1920x1080, with a render plan made for it); 0 the title's (4K)
+	int          output_h = 0;  // HLX's output resolution: 1800 (3200x1800) or 1440 (2560x1440); 0 the title's (4K)
 	// FSR 3.1.4 (Kyty)'s RCAS sharpening in tenths: 0 off, 1..10 = 0.1..1.0; -1 what the title passes its own upscaler (a
 	// TAA title: none). Per game (the menu file), live.
 	int          sharpness = -1;

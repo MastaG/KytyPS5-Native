@@ -41,14 +41,6 @@ rename it, run `--add-shortcuts` (and `--install-desktop`) again.
 
 ## Requirements
 
-**Supported setup: CachyOS with the [linux-cachyos-bc250](https://github.com/MastaG/linux-cachyos-bc250) kernel and the
-BC-250 repository's Mesa.** This fork's native GPU path, its title defaults and its fixes are developed and tested on
-exactly that kernel and Mesa, so it is the only setup we can reproduce problems on. Bug reports from other systems,
-kernels or Mesa builds (SteamOS, Bazzite, a stock CachyOS kernel, ...) are closed: we cannot help diagnose them.
-Pull requests that fix a problem on another system are welcome. On those systems, use
-[Superkeka's KytyPS5-Native](https://github.com/superkeka/KytyPS5-Native). The notes for other systems further down are
-kept for reference only.
-
 `--doctor` checks all of this and changes nothing:
 
 ```sh
@@ -58,7 +50,7 @@ kept for reference only.
 | What | Needed | Why |
 | --- | --- | --- |
 | **AMD BC-250** | yes | The build targets the BC-250's PS5 APU (GPU `1002:13fe`) and its Zen 2 CPU (x86-64-v3). Ordinary PC GPUs do not work. |
-| **The [linux-cachyos-bc250](https://github.com/MastaG/linux-cachyos-bc250) kernel** | yes (supported setup) | It carries Valve's explicit sync (`AMDGPU_VM_EXPLICIT_SYNC`, patches 0030/0031) together with the BC-250 amdgpu patches: the 40 CU unlock, KFD end-of-pipe events and TLB flushes, deferred TLB flushes (0032), partial unmaps that keep the rest of a mapping mapped (0033: fixes GPU page faults on 7.4-rc5, and Kyty then skips its PRT pre-splits), several pages mapped per CPU fault on GPU memory (0034), fast bulk unmaps (0035), page-table updates a running GPU job sees without ending it (0036, which the streaming title defaults use) and opt-in 2 MiB CPU mappings of GPU memory (0037, `amdgpu.bc250_huge_fault=1`). Without explicit sync every change to the game's GPU memory map waits for all of the game's GPU work, and games that stream their assets stutter. The game's log says `this kernel takes no AMDGPU_VM_EXPLICIT_SYNC` when it is missing. |
+| **A kernel with Valve's explicit sync** (`AMDGPU_VM_EXPLICIT_SYNC`) | highly recommended | SteamOS's kernel, or CachyOS with the [linux-cachyos-bc250](https://github.com/MastaG/linux-cachyos-bc250) kernels, which carry it (patches 0030/0031) together with the BC-250 amdgpu patches: the 40 CU unlock, KFD end-of-pipe events and TLB flushes, deferred TLB flushes (0032), partial unmaps that keep the rest of a mapping mapped (0033: fixes GPU page faults on 7.4-rc5, and Kyty then skips its PRT pre-splits), several pages mapped per CPU fault on GPU memory (0034), fast bulk unmaps (0035), page-table updates a running GPU job sees without ending it (0036, which the streaming title defaults use) and opt-in 2 MiB CPU mappings of GPU memory (0037, `amdgpu.bc250_huge_fault=1`). Without explicit sync every change to the game's GPU memory map waits for all of the game's GPU work, and games that stream their assets stutter. The game's log says `this kernel takes no AMDGPU_VM_EXPLICIT_SYNC` when it is missing. |
 | **VRAM 512 MB** in the BIOS | yes, for large games | The rest of the 16 GB is RAM: large games use 12-14 GB of it. Modded P3.00 "Chipset Menu" BIOS: *Chipset → GFX Configuration → UMA Frame Buffer Size → 512M*. Stock BIOS, without flashing: `sudo ./bc250memcfg UMA_SIZE 512` with [bc250_memcfg](https://github.com/fanoush/bc250_memcfg). `cat /sys/class/drm/card*/device/mem_info_vram_total` then shows 536870912. |
 | **`ttm.pages_limit=3670016`** | yes | 14 GiB of GTT. Without it games over 8 GiB of memory stall while loading. |
 | **`amdgpu.sched_policy=2 amdgpu.vm_update_mode=0 amdgpu.cwsr_enable=0`** | yes | Lets Kyty run the game's async compute on KFD queues. Without them games heavy on async compute stop on a black screen or are unplayable. They apply to every program on the board. |
@@ -66,11 +58,11 @@ kept for reference only.
 | **Member of the group `render`** | yes | `/dev/kfd` and the GPU helper's socket belong to it. `--install-helper` adds you. Log out and back in afterwards. |
 | **The GPU helper `kyty-lodhw`** | recommended | A small service running as root: [below](#the-gpu-helper-kyty-lodhw). `--install-helper` installs it. |
 | **zswap's shrinker off** | recommended, with zswap | With it on, zswap writes cold pages to the swap device in the background, and the emulator's threads wait on the disk for them while a game streams. `--install-helper` turns it off (`/etc/tmpfiles.d/kytyps5-zswap.conf`, now and at every boot; `--install-helper --remove` takes it away). |
-| **The BC-250 repository's Mesa** (RADV) | yes (supported setup) | Vulkan for presentation and fallback, with the BC-250 patches Kyty uses (DCC import of display buffers, FSR 4, DirectMesh). |
+| **Mesa RADV** | yes | Vulkan for presentation and fallback: the distribution's, or linux-cachyos-bc250's `mesa-git`. |
 | **A GPU clock governor** | recommended | [cyan-skillfish-governor](https://github.com/filippor/cyan-skillfish-governor) (`cyan-skillfish-governor-smu` in the BC-250 repository; on SteamOS through [bc250-steamos](https://github.com/keyboardspecialist/bc250-steamos)). Without one the GPU stays near 1500 MHz. |
 | **`python3`, `xprop`, systemd** | yes | The game runner and `--add-shortcuts` are scripts. `xprop` (`xorg-xprop`, `x11-utils`) is needed for games started from Steam. Pillow (`python-pillow`) converts a game's `.dds` pictures for Steam. SteamOS, CachyOS and Bazzite have them. |
 | **FUSE** | for the AppImage | SteamOS, CachyOS and Bazzite have it. Without it: `./KytyPS5-Native-x86_64.AppImage --appimage-extract` and run `squashfs-root/AppRun` instead. |
-| **Your games** | yes | Decrypted dumps: a folder with `eboot.bin` and `sce_sys/param.json`, a ZArchive (`.zar`), or a plaintext debug/fake PS5 package (`.pkg`/`.fpkg`). No firmware or keys are needed. |
+| **Your games** | yes | Decrypted dumps: a folder with `eboot.bin` and `sce_sys/param.json`, or a ZArchive (`.zar`) of one. No firmware or keys are needed. |
 
 Also good to know:
 
@@ -130,10 +122,6 @@ Leave out `amdgpu.bc250_cc_write_mode=3` on a kernel without the BC-250 patch, o
   mouse cursor is hidden (`KYTYPS5_HIDE_CURSOR=0` in the env file keeps it).
 - **`.zar` games read faster as KYL4** (LZ4 blocks instead of zstd, about 12% bigger, thanks to Cralant):
   `--kyl4conv <in.zar> <out.zar>` converts one; Kyty reads both kinds.
-- **`.pkg` / `.fpkg` games** are read directly, without extracting. Only plaintext debug/fake packages are
-  supported (`\x7FFIH` signed byte `0x00` and the `PPRPLAIN-NOAUTH!` outer PFS seed); retail or encrypted
-  packages need console keys. The reader needs Rust's `cargo` at build time (`-DKYTY_ENABLE_PKG=OFF`
-  disables it; if cargo is missing, CMake disables the reader automatically).
 
 Everything the AppImage can do: `--help`.
 
@@ -225,14 +213,13 @@ emulator's own fallbacks. With Secure Boot (kernel lockdown) it cannot reach the
 # KytyPS5-Native BC-250 — plug-and-play beta
 
 A ready-to-play package of this community **GitHub fork of [Superkeka's KytyPS5-Native](https://github.com/superkeka/KytyPS5-Native)** (not a separate emulator, not an official Sony project) for the
-**AMD BC-250** on **CachyOS** with the [linux-cachyos-bc250](https://github.com/MastaG/linux-cachyos-bc250) kernel and
-the BC-250 repository's Mesa. That is the only supported setup: on **SteamOS**, **Bazzite** or another system, use
-[Superkeka's KytyPS5-Native](https://github.com/superkeka/KytyPS5-Native) instead. Download one file, prepare your system once, add **your own games**, and play. Every fix, per-game
+**AMD BC-250** on **SteamOS** and **CachyOS** (Bazzite and other Arch/Fedora systems are supported by the setup but
+less tested). Download one file, prepare your system once, add **your own games**, and play. Every fix, per-game
 setting, cheat list and upscaler this fork uses is already inside the package.
 
 The only things you provide:
 
-- **Your games** (PS5 games you own, as extracted folders, `.zar` archives, or plaintext debug/fake `.pkg`/`.fpkg` packages).
+- **Your games** (PS5 games you own, as extracted folders or `.zar` archives).
 - **Optionally, your Lossless Scaling** (from Steam), only if you want Lossless Scaling frame generation. Everything
   else, including HLX FSR 4 upscaling and native FSR 3.1.4 frame generation, works without it.
 
@@ -272,7 +259,7 @@ installer, if you use it).
 | --- | --- |
 | Hardware | AMD BC-250 (GPU `1002:13fe`). Ordinary PC GPUs are not supported. |
 | BIOS | **512 MB UMA / VRAM.** On the modded P3.00 "Chipset Menu" BIOS: *Chipset → GFX Configuration → UMA Frame Buffer Size → 512M*. On the stock BIOS, set it without flashing with [bc250_memcfg](https://github.com/fanoush/bc250_memcfg): `sudo ./bc250memcfg UMA_SIZE 512`. More VRAM takes RAM that games need. |
-| System | CachyOS with the linux-cachyos-bc250 kernel and the BC-250 repository's Mesa (the supported setup; SteamOS, Bazzite and others: [Superkeka's KytyPS5-Native](https://github.com/superkeka/KytyPS5-Native)). |
+| System | SteamOS 3.9 (tested: 3.9.5), CachyOS (tested), or another x86-64 Linux with glibc 2.38+, a working amdgpu/Mesa (RADV) stack and systemd. |
 | GPU driver | **The patched BC-250 amdgpu with its compute units unlocked: 36 or more active** (40 on most boards, 36 or 38 on some; the stock driver leaves 24, about 60% of the GPU). See [Patched amdgpu](#required-patched-amdgpu-all-compute-units). `--doctor` checks it. |
 | RAM | 16 GB (the BC-250's). Large games use about 13–14 GB of it; see [Memory](#memory-why-the-session-matters). |
 | Disk | About 2.5 GB for KytyPS5, plus your games. |
@@ -361,9 +348,6 @@ In the launcher: **Settings → Game folders → Add**, and pick the folder that
 
 - **Extracted games:** a folder with `eboot.bin` and `sce_sys/param.json`.
 - **`.zar` archives:** played directly, without extracting.
-- **`.pkg` / `.fpkg` debug packages:** played directly, without extracting. Only plaintext/no-auth debug
-  packages (`\x7FFIH` signed byte `0x00`, `PPRPLAIN-NOAUTH!` outer PFS seed) are supported; retail or encrypted
-  packages are not. Building `.pkg` support needs `cargo` (`-DKYTY_ENABLE_PKG=OFF` disables it).
 - **Updates and DLC:** keep them merged into the game (the usual patched dumps). For Ghost of Yōtei, the
   Complete Edition's add-on licences are registered automatically.
 
@@ -690,10 +674,6 @@ cmake --build _Build/linux-no-qt --target kyty_emulator --parallel
 ```
 
 The helper `kyty-lodhw` is built with the emulator.
-
-The `.pkg`/`.fpkg` archive reader is enabled by default and builds its `kyty_kraken` helper from
-`3rdparty/kyty_kraken/wrapper` with Rust's `cargo`. Without `cargo`, CMake disables the reader and the build
-continues without `.pkg`/`.fpkg` support; pass `-DKYTY_ENABLE_PKG=OFF` to disable it explicitly.
 
 ## Native backend
 

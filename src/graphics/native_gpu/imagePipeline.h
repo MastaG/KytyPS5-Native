@@ -68,7 +68,7 @@ struct TitleCaps {
 	bool             profile             = false; // an upscaler profile for this executable (the upscaler rows)
 	bool             profile_untested    = false; // that profile was not checked on this title ID (run script KYTY_MENU_PROFILE_UNTESTED)
 	bool             despeckle_route     = false; // the composite route's scene clean-up applies (NativeUpscaler::DespeckleApplies)
-	std::vector<int> outputs_kyty;                // output heights a Kyty upscaler takes here (1800, 1440, 1080)
+	std::vector<int> outputs_kyty;                // output heights a Kyty upscaler takes here (1800, 1440)
 	std::vector<int> outputs_game;                // output heights checked with the game's own upscaler (1080)
 	bool             output_live        = false;  // the Upscale to row applies while the game runs (the engine's own target)
 	int              output_now         = 0;      // output_live: the size the engine writes at now; it goes on under a size not taken here

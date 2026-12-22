@@ -1,6 +1,5 @@
 #pragma once
 
-#include "common/soundStats.h"
 #include "common/logging/log.h"
 #include "libs/ajm/decoder.h"
 #include "libs/ajm/ffmpeg_decoder_common.h"
@@ -154,7 +153,6 @@ public:
 	}
 
 	void Reset() override {
-		av_frame_free(&m_silent);
 		if (m_codec_context != nullptr) {
 			avcodec_flush_buffers(m_codec_context);
 		}
@@ -263,24 +261,7 @@ public:
 	}
 
 private:
-	// The stream's first frame, silenced: it stands for the next ones (KYTY_SOUND_BYPASS).
-	void KeepSilent(const AVFrame* like) {
-		m_silent = av_frame_alloc();
-		if (m_silent == nullptr) {
-			return;
-		}
-		m_silent->format      = like->format;
-		m_silent->nb_samples  = like->nb_samples;
-		m_silent->sample_rate = like->sample_rate;
-		if (av_channel_layout_copy(&m_silent->ch_layout, &like->ch_layout) < 0 || av_frame_get_buffer(m_silent, 0) < 0) {
-			av_frame_free(&m_silent);
-			return;
-		}
-		std::memset(m_silent->data[0], 0, static_cast<size_t>(m_silent->linesize[0]));
-	}
-
 	void Release() {
-		av_frame_free(&m_silent);
 		if (m_parser != nullptr) {
 			av_parser_close(m_parser);
 			m_parser = nullptr;
@@ -368,9 +349,6 @@ private:
 			return true;
 		}
 
-		if (Common::Sound::Bypass() && m_silent != nullptr) {
-			return WriteFrame(m_silent, output, output_size, output_offset, gapless, result);
-		}
 		if (m_packet == nullptr) {
 			m_packet = av_packet_alloc();
 		}
@@ -410,9 +388,6 @@ private:
 				return false;
 			}
 
-			if (Common::Sound::Bypass() && m_silent == nullptr) {
-				KeepSilent(converted);
-			}
 			const bool ok =
 			    WriteFrame(converted, output, output_size, output_offset, gapless, result);
 			if (!ok) {
@@ -427,7 +402,6 @@ private:
 	AVCodecContext*       m_codec_context = nullptr;
 	AVPacket*             m_packet        = nullptr;
 	AVFrame*              m_frame         = nullptr;
-	AVFrame*              m_silent        = nullptr;
 	AjmFfmpegConverter    m_converter;
 	AVCodecParserContext* m_parser        = nullptr;
 	bool                  m_have_header   = false;

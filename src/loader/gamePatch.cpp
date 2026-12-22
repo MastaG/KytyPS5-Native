@@ -3,7 +3,6 @@
 #include "common/assert.h"
 #include "common/stringUtils.h"
 #include "common/virtualMemory.h"
-#include "graphics/native_gpu/imageOptionsCatalog.h"
 #include "kernel/memory.h"
 #include "loader/elf.h"
 #include "loader/runtimeLinker.h"
@@ -407,13 +406,6 @@ bool LoadPlan(const std::filesystem::path& path, Plan* plan, std::string* error)
 	return true;
 }
 
-// A plan made for one region's copy also fits the others the catalog names (PPSA01547 and PPSA29660: PPSA38500's shipped
-// render presets), at the same version. Every write still checks the original bytes first, so another executable refuses it.
-bool SameTitle(const std::string& running, const std::string& plan) {
-	using ImagePipeline::Catalog::CanonicalTitle;
-	return Common::EqualNoCase(running, plan) || Common::EqualNoCase(CanonicalTitle(running.c_str()), CanonicalTitle(plan.c_str()));
-}
-
 bool ValidateGame(const Plan& plan, const Program* main_program, std::string* error) {
 	if (main_program == nullptr || main_program->base_vaddr == 0) {
 		return Fail(error, "main executable is not loaded");
@@ -431,7 +423,7 @@ bool ValidateGame(const Plan& plan, const Program* main_program, std::string* er
 	if (!SystemContentParamSfoGetString("TITLE_ID", &title_id) ||
 	    !SystemContentParamSfoGetString("APP_VER", &version) ||
 	    !Common::EqualNoCase(main_program->file_name.filename().string(), plan.process) ||
-	    !SameTitle(title_id, plan.title_id) || version != plan.version) {
+	    !Common::EqualNoCase(title_id, plan.title_id) || version != plan.version) {
 		return Fail(error, "cheat file does not match the loaded game");
 	}
 	return true;

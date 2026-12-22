@@ -25,13 +25,6 @@
 #include <mutex>
 #include <vector>
 
-#include <dirent.h>
-#include <sched.h>
-#include <chrono>
-#include <cstdio>
-#include <cstring>
-#include <thread>
-
 namespace Libs::Audio {
 
 namespace {
@@ -95,59 +88,6 @@ static void ReleaseHolder() {
 		g_holder = 0;
 		SDL_QuitSubSystem(SDL_INIT_AUDIO);
 	}
-}
-
-// KYTY_AUDIO_LINK_RT=<1-98> (off by default): SDL's threads between the title's mixer and the sound server (SDLAudioP*,
-// SDLAudio*, PulseMainloop) run SCHED_FIFO at that priority. Both ends are real-time already (the title's audio threads,
-// the server's data loops); these two ran at normal priority on the title's CPUs, where its real-time workers pass first:
-// under load the device was fed late and played 256-frame blocks of silence (PPSA38500 bench, 21/12). They use well
-// under 1 % of a core. Raised a second and five seconds after a stream opens (SDL names its threads as they start).
-static void RaiseAudioLink() {
-	static const int prio = [] {
-		const char* v = std::getenv("KYTY_AUDIO_LINK_RT");
-		return v != nullptr ? std::clamp(std::atoi(v), 0, 98) : 0;
-	}();
-	if (prio == 0) {
-		return;
-	}
-	std::thread([] {
-		for (const int wait_ms: {1000, 4000}) {
-			std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
-			DIR* dir = opendir("/proc/self/task");
-			if (dir == nullptr) {
-				return;
-			}
-			int raised = 0, refused = 0;
-			while (const dirent* e = readdir(dir)) {
-				const int tid = std::atoi(e->d_name);
-				if (tid <= 0) {
-					continue;
-				}
-				char  path[64];
-				char  name[32] = {};
-				std::snprintf(path, sizeof(path), "/proc/self/task/%d/comm", tid);
-				if (FILE* f = std::fopen(path, "r"); f != nullptr) {
-					if (std::fgets(name, sizeof(name), f) == nullptr) {
-						name[0] = '\0';
-					}
-					std::fclose(f);
-				}
-				if (std::strncmp(name, "SDLAudio", 8) != 0 && std::strncmp(name, "PulseMainloop", 13) != 0) {
-					continue;
-				}
-				if (sched_getscheduler(tid) == SCHED_FIFO) {
-					continue;
-				}
-				sched_param sp {};
-				sp.sched_priority = prio;
-				(sched_setscheduler(tid, SCHED_FIFO, &sp) == 0 ? raised : refused)++;
-			}
-			closedir(dir);
-			if (raised + refused != 0) {
-				std::fprintf(stderr, "AudioOut: audio link threads real-time (KYTY_AUDIO_LINK_RT=%d): %d raised, %d refused\n", prio, raised, refused);
-			}
-		}
-	}).detach();
 }
 
 static void EnsureHolder(int freq) {
@@ -458,7 +398,6 @@ bool Audio::OpenSdlDevice(PortOut* port) {
 		CloseSdlDevice(port);
 		return false;
 	}
-	RaiseAudioLink();
 
 	int           device_frames = 0;
 	SDL_AudioSpec device_spec {};

@@ -257,13 +257,6 @@ class Launch(unittest.TestCase):
         self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["outputs_hlx"], [])
         self.put("kyty/kytyps5-run.sh", six + "export('KYTY_MENU_OUTPUT_HLX', '1800,1440')\nhlx_comp = bool(x)\n")
         self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["outputs_hlx"], ["1800", "1440"])
-        # 1080 (#73) only with a wrapper that makes a render plan for it, and only for the PPSA38500 profile's titles.
-        self.put("kyty/kytyps5-run.sh", six + "export('KYTY_MENU_OUTPUT_HLX', '1800,1440')\nhlx_comp = bool(x)\ncan_1080 = bool(x)\n")
-        self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["outputs_hlx"], ["1800", "1440"])
-        g38 = json.loads(json.dumps(gp))
-        g38["game"] = {"title_id": "PPSA38500", "title_ids": ["PPSA38500", "PPSA01547"], "version": "01.002.001"}
-        self.put("kyty/title-profiles/PPSA38500-01.json", g38)
-        self.assertEqual(main._launch_settings("PPSA01547", "01.002.001")["outputs_hlx"], ["1800", "1440", "1080"])
         self.put("kyty/kytyps5-run.sh", six + "export('KYTY_MENU_OUTPUT_HLX', '1800,1440')\n")
         # A profile with neither render patches nor a mapped table (Wolverine): no HLX output sizes.
         q = {"schema": "kyty-upscaler-profile", "game": {"title_id": "PPSA00003", "version": "01.000.000"},

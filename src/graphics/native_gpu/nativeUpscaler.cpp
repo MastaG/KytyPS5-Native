@@ -171,7 +171,7 @@ enum class Mode { Off, Probe, Roundtrip, Passthrough, Hlx };
 std::atomic<int> g_upscaler {0};   // UpscalerKind, set by the settings (menu, file, KYTY_NATIVE_UPSCALER=hlx)
 std::atomic<int> g_level {-1};     // -1 dynamic, else a level of the 128x72 grid (LevelSize; 16+ below the title's table)
 std::atomic<int> g_preset {0};     // Preset
-std::atomic<int> g_output_h {0};   // HLX output height (1080, 1440, 1800); 0 the title's own output
+std::atomic<int> g_output_h {0};   // HLX output height (1440, 1800); 0 the title's own output
 std::atomic<bool> g_output_kept_told {false}; // hlx_output_kept logged (once a run)
 std::atomic<bool> g_full_missing {false};     // HLX FSR 4 Full asked for at start, its DLL missing: Lite runs (FallbackTick)
 std::atomic<uint32_t> g_hlx_runs {0};         // the helper's backend from its layout reply (Wire::Runs; 0 unknown: G50)
@@ -370,12 +370,6 @@ int RrCompositeLevel() {
 // The render size is fixed for this start: a startup render preset plan, or the render mode table's (above).
 bool StartupSized() {
 	return Prof().taa_startup_presets || RrCompositeLevel() > 0;
-}
-
-// The output height a Kyty upscaler takes for KYTY_UPSCALE_OUTPUT=<h>, 0 for the title's own (4K). 1080 only with a startup
-// render plan made for a 1080p output (kytyps5-run.sh, #73): the other plans and tables render at 1080p or more there.
-int HlxOutputHeight(int h) {
-	return h == 1800 || h == 1440 || (h == 1080 && Prof().taa_startup_presets && Prof().taa_preset_reference_height == 1080) ? h : 0;
 }
 
 // The title's final composite pass: the SDR one (upscale_composite) or its HDR one (upscale_composite.hdr). Which one
@@ -1243,7 +1237,7 @@ bool InitDevice(const Snapshot& s) {
 			r.h = target.second;
 		}
 		// The composite route: the TAA's output is render-sized, so the target above never applies. HLX's output there is
-		// the composite's scene, whose bicubic stretch takes it to the display: KYTY_UPSCALE_OUTPUT 1080 / 1440 / 1800 sizes it
+		// the composite's scene, whose bicubic stretch takes it to the display: KYTY_UPSCALE_OUTPUT 1440 / 1800 sizes it
 		// (HLX 1080p -> 1440p, the title's composite -> 4K), at the display's aspect ratio. An output equal to the render
 		// height (PPSA38500 quality 2560x1440 at output 1440) is HLX at 1:1 (anti-aliasing only); an output below the render
 		// height is not applied (HLX does not downscale): HLX keeps the 4K output then, and the log says so once.
@@ -3408,8 +3402,9 @@ void LoadSettings() {
 	}
 	// The Sharpening row (KYTY_SHARPEN, else the former KYTY_UPSCALER_SHARPNESS: PostFx::SharpenStep) goes to the
 	// upscaler in use (ApplySharpen, at the end).
-	if (const char* o = std::getenv("KYTY_UPSCALE_OUTPUT")) { // 2160 (or native) | 1800 | 1440 | 1080: HLX's output resolution
-		g_output_h = HlxOutputHeight(std::atoi(o));
+	if (const char* o = std::getenv("KYTY_UPSCALE_OUTPUT")) { // 2160 (or native) | 1800 | 1440: HLX's output resolution
+		const int h = std::atoi(o);
+		g_output_h  = h == 1800 || h == 1440 ? h : 0;
 	}
 	if (EnvMode() == Mode::Hlx) g_upscaler = static_cast<int>(UpscalerKind::Hlx);
 	if (const char* p = std::getenv("KYTY_UPSCALE_PRESET")) {
@@ -3624,7 +3619,7 @@ namespace {
 // The output height presets are relative to: HLX's chosen output resolution, else the title's (4K) output.
 // The title's FSR3 always outputs at the title's resolution.
 int TargetHeight(UpscalerKind u, int output_h) {
-	return u != UpscalerKind::Game && (output_h == 1800 || output_h == 1440 || output_h == 1080) ? output_h : 2160;
+	return u != UpscalerKind::Game && (output_h == 1800 || output_h == 1440) ? output_h : 2160;
 }
 // The grid level (128x72 steps from 3840x2160: the title's own table, then the same steps below it) nearest to
 // each preset's ratio at `target_h` (nearest in log scale), never above the target. At 4K: DLAA 0 (3840x2160),
@@ -3956,7 +3951,7 @@ void ApplySettings(const Settings& in) {
 		g_up_note.clear();
 	}
 	if (static_cast<int>(in.upscaler) != g_upscaler.load()) g_full_missing = false; // (another choice: Full is no longer the one asked)
-	const int output_h = HlxOutputHeight(in.output_h);
+	const int output_h = in.output_h == 1800 || in.output_h == 1440 ? in.output_h : 0;
 	int       level    = in.preset == Preset::Custom ? in.level : PresetLevelFor(in.preset, TargetHeight(in.upscaler, output_h));
 	if (const int l = RrCompositeLevel(); l > 0) level = l; // (the render mode table's size holds until the next start)
 	if (static_cast<int>(in.upscaler) != g_upscaler.load() && g_dev.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0) {

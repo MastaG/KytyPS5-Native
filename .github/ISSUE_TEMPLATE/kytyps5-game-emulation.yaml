@@ -82,30 +82,15 @@ body:
     validations:
       required: true
 
-  - type: checkboxes
-    id: supported-setup
+  - type: dropdown
+    id: os
     attributes:
-      label: Supported setup
-      description: This fork supports only CachyOS with the linux-cachyos-bc250 kernel and the BC-250 repository's Mesa, the setup it is developed and tested on. Reports from other systems, kernels or Mesa builds are closed, since we cannot help diagnose them; pull requests that fix a problem there are welcome. On SteamOS, Bazzite or another system, please use Superkeka's KytyPS5-Native (https://github.com/superkeka/KytyPS5-Native).
+      label: OS
       options:
-        - label: I run CachyOS with the linux-cachyos-bc250 kernel and the BC-250 repository's Mesa.
-          required: true
-
-  - type: input
-    id: kernel
-    attributes:
-      label: Kernel
-      description: The output of `uname -r`.
-      placeholder: "Example: 7.4.0-1.530-cachyos-bc250"
-    validations:
-      required: true
-
-  - type: input
-    id: mesa
-    attributes:
-      label: Mesa
-      description: The output of `pacman -Q vulkan-radeon`.
-      placeholder: "Example: vulkan-radeon 26.3.2-2.528"
+        - SteamOS
+        - Bazzite
+        - CachyOS
+        - Other (say in Extra notes)
     validations:
       required: true
 

@@ -1,6 +1,5 @@
 #include "common/assert.h"
 #include "common/deviceThread.h"
-#include "common/soundStats.h"
 #include "common/common.h"
 #include "common/logging/log.h"
 #include "common/threads.h"
@@ -31,9 +30,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
-#include <chrono>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
@@ -210,46 +207,7 @@ int KYTY_SYSV_ABI AjmDecMp3ParseFrame(const void* bitstream, size_t size, int pa
 	return OK;
 }
 
-// KYTY_SOUND_STUDY=1 (measurement): what the decoders' time goes to, every 10 s on stderr. "seen": decodes whose decoder had
-// taken in exactly the same bytes since its reset as an earlier decode had (same output, could come from a table); "ahead":
-// decodes whose input already stood, unchanged, behind the bytes of the instance's previous decode, inside the buffer the
-// title gave then (could have been made ahead); margins: from the batch's end to the title's wait for it.
-struct AjmStudy {
-	std::mutex                   mutex;
-	std::unordered_set<uint64_t> chains;
-	uint64_t decodes = 0, ns = 0, bytes_in = 0, bytes_out = 0, seen = 0, seen_ns = 0, seen_bytes_out = 0, ahead = 0, ahead_ns = 0, max_ns = 0;
-	uint64_t per_codec[32] {}, per_codec_ns[32] {};
-	uint64_t waits = 0, late = 0, margin[6] {}; // margins: < 0, < 1 ms, < 2, < 5, < 10, more
-	uint64_t report_ns = 0;
-};
-static bool AjmStudyOn() {
-	static const bool on = [] {
-		const char* v = std::getenv("KYTY_SOUND_STUDY");
-		return v != nullptr && v[0] == '1';
-	}();
-	return on;
-}
-static AjmStudy& AjmGetStudy() {
-	static auto* study = new AjmStudy;
-	return *study;
-}
-static uint64_t AjmStudyHash(uint64_t h, const void* data, size_t size) {
-	const auto* p = static_cast<const uint8_t*>(data);
-	for (; size >= 8; size -= 8, p += 8) {
-		uint64_t w;
-		std::memcpy(&w, p, 8);
-		h = (h ^ w) * 0x9e3779b97f4a7c15ull;
-		h ^= h >> 32u;
-	}
-	uint64_t w = size;
-	std::memcpy(reinterpret_cast<uint8_t*>(&w) + 1, p, std::min<size_t>(size, 7));
-	h = (h ^ w) * 0x9e3779b97f4a7c15ull;
-	return h ^ (h >> 29u);
-}
-
 struct AjmInstanceState {
-	uint64_t             study_chain = 0;        // (AjmStudy) the bytes taken in since the reset
-	std::vector<uint8_t> study_rest;             // (AjmStudy) the input the previous decode left
 	uint32_t                    context = 0;
 	uint32_t                    codec   = 0;
 	uint64_t                    flags   = 0;
@@ -528,7 +486,7 @@ static bool AjmIsValid(const AjmInstanceState* state) {
 	return state != nullptr && state->decoder != nullptr;
 }
 
-static AjmDecodeResult AjmDecodeInstanceRaw(uint32_t instance, AjmInstanceState* state, const void* input,
+static AjmDecodeResult AjmDecodeInstance(uint32_t instance, AjmInstanceState* state, const void* input,
                                          size_t input_size, void* output, size_t output_size,
                                          bool multiple_frames) {
 	if (!AjmIsValid(state)) {
@@ -544,68 +502,8 @@ static AjmDecodeResult AjmDecodeInstanceRaw(uint32_t instance, AjmInstanceState*
 		return resampled;
 	}
 	auto decode_result = state->decoder->Decode(input, input_size, output, output_size, multiple_frames,
-	                                            &state->gapless);
+	                              &state->gapless);
 	AjmLogDecodeFailure(instance, decode_result, input, input_size, output_size);
-	return decode_result;
-}
-
-static AjmDecodeResult AjmDecodeInstance(uint32_t instance, AjmInstanceState* state, const void* input,
-                                         size_t input_size, void* output, size_t output_size,
-                                         bool multiple_frames) {
-	const auto t0            = AjmStudyOn() && AjmIsValid(state) ? Common::Sound::NowNs() : 0;
-	auto       decode_result = AjmDecodeInstanceRaw(instance, state, input, input_size, output, output_size, multiple_frames);
-	if (t0 != 0 && input != nullptr) {
-		const auto  ns       = Common::Sound::NowNs() - t0;
-		const auto  consumed = std::min<size_t>(decode_result.input_consumed, input_size);
-		const auto* bytes    = static_cast<const uint8_t*>(input);
-		const bool  ahead    = consumed != 0 && state->study_rest.size() >= consumed &&
-		                   std::memcmp(state->study_rest.data(), bytes, consumed) == 0;
-		state->study_rest.assign(bytes + consumed, bytes + input_size);
-		state->study_chain = AjmStudyHash(state->study_chain + state->codec + 1, bytes, consumed);
-		auto&           st = AjmGetStudy();
-		std::lock_guard lock(st.mutex);
-		const bool      seen = consumed != 0 && !st.chains.insert(state->study_chain).second;
-		st.decodes++;
-		st.ns += ns;
-		st.max_ns = std::max<uint64_t>(st.max_ns, ns);
-		st.bytes_in += consumed;
-		st.bytes_out += decode_result.output_written;
-		st.per_codec[state->codec & 31u]++;
-		st.per_codec_ns[state->codec & 31u] += ns;
-		if (seen) {
-			st.seen++;
-			st.seen_ns += ns;
-			st.seen_bytes_out += decode_result.output_written;
-		}
-		if (ahead) {
-			st.ahead++;
-			st.ahead_ns += ns;
-		}
-		if (st.report_ns == 0) {
-			st.report_ns = t0;
-		}
-		if (t0 - st.report_ns > 10000000000ull) {
-			std::fprintf(stderr, "[ajm] study: %llu decodes %.1f ms (max %.2f) in %llu out %llu; seen %llu %.1f ms %llu bytes; ahead %llu %.1f ms; "
-			             "waits %llu late %llu margins %llu %llu %llu %llu %llu; chains %zu; codecs",
-			             (unsigned long long)st.decodes, st.ns / 1e6, st.max_ns / 1e6, (unsigned long long)st.bytes_in,
-			             (unsigned long long)st.bytes_out, (unsigned long long)st.seen, st.seen_ns / 1e6, (unsigned long long)st.seen_bytes_out,
-			             (unsigned long long)st.ahead, st.ahead_ns / 1e6, (unsigned long long)st.waits, (unsigned long long)st.late,
-			             (unsigned long long)st.margin[1], (unsigned long long)st.margin[2], (unsigned long long)st.margin[3],
-			             (unsigned long long)st.margin[4], (unsigned long long)st.margin[5], st.chains.size());
-			for (int c = 0; c < 32; c++) {
-				if (st.per_codec[c] != 0) {
-					std::fprintf(stderr, " %d:%llu/%.1fms", c, (unsigned long long)st.per_codec[c], st.per_codec_ns[c] / 1e6);
-				}
-			}
-			std::fprintf(stderr, "\n");
-			st.decodes = st.ns = st.max_ns = st.bytes_in = st.bytes_out = st.seen = st.seen_ns = st.seen_bytes_out = st.ahead = st.ahead_ns = 0;
-			st.waits = st.late = 0;
-			std::memset(st.margin, 0, sizeof(st.margin));
-			std::memset(st.per_codec, 0, sizeof(st.per_codec));
-			std::memset(st.per_codec_ns, 0, sizeof(st.per_codec_ns));
-			st.report_ns = t0;
-		}
-	}
 	return decode_result;
 }
 
@@ -667,8 +565,6 @@ static AjmDecodeResult AjmInitializeInstance(AjmInstanceState* state, const void
 	}
 
 	state->gapless.Reset();
-	state->study_chain = 0;
-	state->study_rest.clear();
 	return state->decoder->Initialize(codec_parameters, codec_parameters_size);
 }
 
@@ -719,8 +615,6 @@ static AjmDecodeResult AjmControlInstance(AjmInstanceState* state, uint64_t flag
 	}
 	if ((flags & AJM_FLAG_CONTROL_RESET) != 0) {
 		state->gapless.Reset();
-		state->study_chain = 0;
-		state->study_rest.clear();
 		decoder->Reset();
 		result = decoder->MakeResult();
 	}
@@ -799,23 +693,14 @@ struct AjmJob {
 
 struct AjmBatchState {
 	std::atomic_uint32_t    pending {0};
-	std::atomic_uint64_t    done_ns {0}; // (AjmStudy)
 	std::mutex              mutex;
 	std::condition_variable done_cv;
 
 	void Finish() {
-		if (AjmStudyOn()) {
-			done_ns.store(Common::Sound::NowNs(), std::memory_order_release);
-		}
 		if (pending.fetch_sub(1, std::memory_order_acq_rel) == 1) {
 			std::scoped_lock lock(mutex);
 			done_cv.notify_all();
 		}
-	}
-
-	bool WaitFor(int us) {
-		std::unique_lock lock(mutex);
-		return done_cv.wait_for(lock, std::chrono::microseconds(us), [this] { return pending.load(std::memory_order_acquire) == 0; });
 	}
 
 	void Wait() {
@@ -851,86 +736,15 @@ static AjmQueue& AjmGetQueue() {
 	return *queue;
 }
 
-// KYTY_AJM_YIELD=<priority> (1-9; needs KYTY_AUDIO_RT): the title first. A worker takes its chain as a device (FIFO 10), then
-// decodes at that lower real-time priority, under the title's threads, and is raised again as soon as the title waits for a
-// batch, or when its chain is older than KYTY_AJM_YIELD_US (2000) at the next batch's start. Only the decoding runs low: the
-// locks shared with the title's threads are taken at the device's priority, so a lowered worker never holds one.
-struct AjmYieldWorker {
-	std::atomic_uint64_t low_since {0}; // 0: not lowered
-	pthread_t            thread {};
-};
-static const int g_ajm_yield = [] {
-	const char* v = std::getenv("KYTY_AJM_YIELD");
-	return v != nullptr ? std::clamp(std::atoi(v), 0, 9) : 0;
-}();
-static const uint64_t g_ajm_yield_ns = [] {
-	const char* v = std::getenv("KYTY_AJM_YIELD_US");
-	return static_cast<uint64_t>(v != nullptr ? std::max(std::atoi(v), 0) : 2000) * 1000u;
-}();
-static AjmYieldWorker       g_ajm_yield_workers[16];
-static std::atomic_int      g_ajm_yield_count {0};
-static std::atomic_int      g_ajm_waiters {0}; // the title's threads now waiting for a batch
-static std::atomic_uint64_t g_ajm_yield_chains {0}, g_ajm_yield_raised_wait {0}, g_ajm_yield_raised_late {0};
-static thread_local AjmYieldWorker* t_ajm_worker = nullptr;
-
-static bool AjmSetPriority(pthread_t thread, int priority) {
-	sched_param param {};
-	param.sched_priority = priority;
-	return pthread_setschedparam(thread, SCHED_FIFO, &param) == 0;
-}
-// Raises the lowered workers: all of them (older_than 0), or those lowered for that long. The workers never exit.
-static void AjmRaise(uint64_t older_than, std::atomic_uint64_t& counter) {
-	const int count = std::min(g_ajm_yield_count.load(std::memory_order_acquire), 16);
-	for (int i = 0; i < count; i++) {
-		auto& w     = g_ajm_yield_workers[i];
-		const auto since = w.low_since.load(std::memory_order_seq_cst);
-		const auto now   = Common::Sound::NowNs();
-		if (since != 0 && (older_than == 0 || (now > since && now - since > older_than))) { // (stays marked: a raise that crosses the lowering is made again)
-			AjmSetPriority(w.thread, 10);
-			counter.fetch_add(1, std::memory_order_relaxed);
-		}
-	}
-}
-static void AjmYieldBegin() {
-	if (t_ajm_worker == nullptr || g_ajm_waiters.load(std::memory_order_seq_cst) != 0) {
-		return;
-	}
-	g_ajm_yield_chains.fetch_add(1, std::memory_order_relaxed);
-	t_ajm_worker->low_since.store(Common::Sound::NowNs(), std::memory_order_seq_cst); // before: a raiser must see it lowered
-	AjmSetPriority(pthread_self(), g_ajm_yield);
-	if (g_ajm_waiters.load(std::memory_order_seq_cst) != 0) { // a wait began meanwhile and may have missed this worker
-		t_ajm_worker->low_since.store(0, std::memory_order_seq_cst);
-		AjmSetPriority(pthread_self(), 10);
-	}
-}
-static void AjmYieldEnd() {
-	if (t_ajm_worker != nullptr) {
-		t_ajm_worker->low_since.store(0, std::memory_order_seq_cst);
-		AjmSetPriority(pthread_self(), 10);
-		static std::atomic_uint64_t report {0};
-		const auto                  now  = Common::Sound::NowNs();
-		auto                        last = report.load(std::memory_order_relaxed);
-		if (now - last > 10000000000ull && report.compare_exchange_strong(last, now)) {
-			std::fprintf(stderr, "[ajm] yield: %llu chains lowered, raised %llu for a wait, %llu for their age\n",
-			             (unsigned long long)g_ajm_yield_chains.exchange(0), (unsigned long long)g_ajm_yield_raised_wait.exchange(0),
-			             (unsigned long long)g_ajm_yield_raised_late.exchange(0));
-		}
-	}
-}
-
 static void AjmRunChain(AjmChain& chain) {
 	auto& state = *chain.state;
 	{
 		std::unique_lock lock(state.order_mutex);
 		state.order_cv.wait(lock, [&] { return state.serving == chain.ticket; });
 	}
-	const auto t0 = Common::Sound::NowNs();
-	AjmYieldBegin();
 	for (auto& job: chain.jobs) {
 		job.run(&state);
 	}
-	AjmYieldEnd();
-	Common::Sound::g_decode_ns.fetch_add(Common::Sound::NowNs() - t0, std::memory_order_relaxed);
 	{
 		std::scoped_lock lock(state.order_mutex);
 		state.serving++;
@@ -945,16 +759,7 @@ static void AjmWorkerMain() {
 #endif
 	// Chains come in bursts; at a low P-state a worker would decode up to twice as slowly.
 	Common::Thread::RunAtTopClock("KYTY_UCLAMP");
-	if (Common::Thread::RunAsDevice("KYTY_AUDIO_RT") && g_ajm_yield != 0) {
-		static std::mutex register_mutex;
-		std::lock_guard   lock(register_mutex);
-		const int         i = g_ajm_yield_count.load(std::memory_order_relaxed);
-		if (i < 16) {
-			g_ajm_yield_workers[i].thread = pthread_self();
-			t_ajm_worker                  = &g_ajm_yield_workers[i];
-			g_ajm_yield_count.store(i + 1, std::memory_order_release);
-		}
-	}
+	Common::Thread::RunAsDevice("KYTY_AUDIO_RT");
 	auto& queue = AjmGetQueue();
 	for (;;) {
 		AjmChain chain;
@@ -985,9 +790,6 @@ static int AjmWorkerCountLocked(AjmQueue& queue) {
 // Tickets are taken and chains queued under one lock, so the queue never holds a chain ahead of an
 // earlier chain of the same instance and a worker never waits on a chain queued behind it.
 static void AjmSubmit(std::vector<AjmChain>& chains) {
-	if (g_ajm_yield != 0) {
-		AjmRaise(std::max<uint64_t>(g_ajm_yield_ns, 1), g_ajm_yield_raised_late);
-	}
 	auto& queue    = AjmGetQueue();
 	bool  run_here = false;
 	int   wakes    = 0;
@@ -1266,32 +1068,9 @@ int KYTY_SYSV_ABI AjmBatchWait(uint32_t context, uint32_t batch, uint32_t timeou
 			g_ajm_batches.erase(it);
 		}
 	}
-	if (state != nullptr && AjmStudyOn()) {
-		const bool      late   = state->pending.load(std::memory_order_acquire) != 0;
-		const auto      margin = late ? 0 : Common::Sound::NowNs() - state->done_ns.load(std::memory_order_acquire);
-		auto&           st     = AjmGetStudy();
-		std::lock_guard lock(st.mutex);
-		st.waits++;
-		st.late += late ? 1u : 0u;
-		if (!late) {
-			st.margin[margin < 1000000 ? 1 : margin < 2000000 ? 2 : margin < 5000000 ? 3 : margin < 10000000 ? 4 : 5]++;
-		}
-	}
 	if (state != nullptr && state->pending.load(std::memory_order_acquire) != 0) {
 		LibKernel::LongWait long_wait("ajm_batch_wait", state.get(), __builtin_return_address(0), batch);
-		const auto t0 = Common::Sound::NowNs();
-		if (g_ajm_yield != 0) {
-			g_ajm_waiters.fetch_add(1, std::memory_order_seq_cst);
-			do {
-				AjmRaise(0, g_ajm_yield_raised_wait);
-			} while (!state->WaitFor(500));
-			g_ajm_waiters.fetch_sub(1, std::memory_order_seq_cst);
-		} else {
-			state->Wait();
-		}
-		if (Common::Sound::OnMainThread()) {
-			Common::Sound::g_main_wait_ns.fetch_add(Common::Sound::NowNs() - t0, std::memory_order_relaxed);
-		}
+		state->Wait();
 	}
 
 	if (error != nullptr) {
