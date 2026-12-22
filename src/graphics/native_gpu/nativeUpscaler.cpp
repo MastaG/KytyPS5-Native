@@ -884,8 +884,13 @@ std::string SpawnHlxServer() {
 
 void FreeImports(const std::vector<uint64_t>& handles);
 
+// The helper's answer to the layout: it makes its D3D12 or Vulkan device and the shared images first; the network itself is
+// built at the first frame (hlx_first_frame). dmorazasanchez waits 20 or 40 s; hlx_connected says what is normal here.
+constexpr int kLayoutReplyLimitSec = 40;
+
 bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 	g_server_state = 1;
+	const double t_start = MonoSec();
 	int s          = -1;
 	auto cleanup   = [&]() {
 		if (s >= 0) {
@@ -918,12 +923,19 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 		bool ok = false;
 		~Result() { g_server_state = ok ? 2 : -1; }
 	} result;
+	auto failed = [&](const char* why, int err) { // (before the layout reply; that and the import have their own line below)
+		int        st     = 0;
+		const bool exited = g_hlx_pid > 0 && waitpid(g_hlx_pid, &st, WNOHANG) == g_hlx_pid;
+		if (exited) g_hlx_pid = 0; // (reaped here)
+		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"%s\",\"errno\":%d,\"exited\":%d,\"exit_code\":%d,\"signal\":%d,\"ms\":%.0f}", why, err, exited ? 1 : 0,
+		        exited && WIFEXITED(st) ? WEXITSTATUS(st) : -1, exited && WIFSIGNALED(st) ? WTERMSIG(st) : 0, (MonoSec() - t_start) * 1e3);
+		cleanup();
+		return false;
+	};
 	if (g_upscaler.load() == static_cast<int>(UpscalerKind::Fsr3)) {
 		// FSR 3.1.4 (Kyty): the in-process server, the same protocol over a socketpair.
 		s = Fsr3::Start([](const char* line) { LogJson("%s", line); });
-		if (s < 0) {
-			return false;
-		}
+		if (s < 0) return failed("fsr3_start", errno);
 	} else {
 		std::string spawned;
 		const char* path = std::getenv("KYTY_HLX_SOCKET"); // a server started by the launcher
@@ -939,15 +951,16 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 		sockaddr_un addr {};
 		addr.sun_family = AF_UNIX;
 		std::strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
-		bool ok = false;
+		bool ok  = false;
+		int  err = 0;
 		for (int i = 0; i < 400 && !ok; i++) { // the server may still be starting (Wine, vkd3d, HLX context)
 			ok = connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
-			if (!ok) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			if (!ok) {
+				err = errno;
+				std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			}
 		}
-		if (!ok) {
-			cleanup();
-			return false;
-		}
+		if (!ok) return failed("connect_timeout", err);
 	}
 	WireLayout l {};
 	l.magic = kLayoutMagic;
@@ -986,10 +999,8 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 		const auto& r = g_dev.region[kHlxOrder[k]];
 		l.r[k]        = {r.offset, r.w, r.h, r.pitch, r.format, r.bpp, 0};
 	}
-	if (send(s, &l, sizeof(l), MSG_NOSIGNAL) != sizeof(l)) {
-		cleanup();
-		return false;
-	}
+	const double t_connected = MonoSec();
+	if (send(s, &l, sizeof(l), MSG_NOSIGNAL) != sizeof(l)) return failed("layout_send", errno);
 	WireLayoutReply rep {};
 	char            ctl[CMSG_SPACE(sizeof(int) * 6)] {};
 	iovec           io {&rep, sizeof(rep)};
@@ -1000,7 +1011,16 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 	m.msg_controllen = sizeof(ctl);
 	int  fds[6]      = {-1, -1, -1, -1, -1, -1};
 	bool got         = false;
-	const ssize_t rn = recvmsg(s, &m, MSG_CMSG_CLOEXEC);
+	ssize_t      rn    = -1;
+	const double until = t_connected + kLayoutReplyLimitSec;
+	do { // (the time that is left each time: a signal does not start the limit again)
+		const double left = std::max(0.001, until - MonoSec());
+		timeval      wait {static_cast<time_t>(left), static_cast<suseconds_t>((left - std::floor(left)) * 1e6)};
+		setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+		rn = recvmsg(s, &m, MSG_CMSG_CLOEXEC);
+	} while (rn < 0 && errno == EINTR && MonoSec() < until);
+	const int    rn_errno  = rn < 0 ? errno : 0;
+	const double t_replied = MonoSec();
 	if ((rn == static_cast<ssize_t>(sizeof(rep)) || rn == static_cast<ssize_t>(Wire::kLayoutReplyV1)) && rep.status == 0) {
 		// (an older helper's reply ends before runs: unknown, G50)
 		const bool known = rn == static_cast<ssize_t>(sizeof(rep)) && rep.runs_magic == Wire::kRunsMagic;
@@ -1014,6 +1034,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 			got = true;
 		}
 	}
+	const bool fds_ok = got; // (what fails after this is the import)
 	if (got && DeferFreeOn()) ReapDeferredHlx(2.0); // (a stopped helper's imports at these addresses go first)
 	for (unsigned k = 0; k < 6 && got; k++) {
 		const unsigned i = kHlxOrder[k];
@@ -1031,14 +1052,24 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 		if (fd >= 0) close(fd); // KFD holds its own reference
 	}
 	if (!got) {
+		const bool late = rn < 0 && (rn_errno == EAGAIN || rn_errno == EWOULDBLOCK || rn_errno == EINTR);
+		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"%s\",\"errno\":%d,\"status\":%d,\"connect_ms\":%.0f,\"layout_ms\":%.0f,\"limit_ms\":%d}",
+		        late ? "layout_timeout" : rn < 0 ? "layout_recv" : rn == 0 ? "closed" : rep.status != 0 ? "layout_status" : !fds_ok ? "layout_reply" : "import", rn_errno,
+		        static_cast<int>(rep.status), (t_connected - t_start) * 1e3, (t_replied - t_connected) * 1e3, kLayoutReplyLimitSec * 1000);
 		cleanup();
 		return false;
 	}
 	timeval tv {0, 500000}; // a frame the server cannot finish in 0.5 s keeps the title's FSR3 output
 	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 	g_hlx = s;
-	LogJson("{\"event\":\"hlx_connected\",\"flags\":\"0x%x\",\"runs\":\"%s\"}", l.flags,
-	        g_hlx_runs.load() == Wire::kRunsVulkan ? "vulkan" : g_hlx_runs.load() == Wire::kRunsD3d12 ? "d3d12" : "unknown");
+	char comm[32] = ""; // (what the spawned process is by now: Wine's loader or the server itself, gaps.md G135)
+	if (FILE* c = g_hlx_pid > 0 ? std::fopen(("/proc/" + std::to_string(g_hlx_pid) + "/comm").c_str(), "r") : nullptr; c != nullptr) {
+		if (std::fgets(comm, sizeof(comm), c) != nullptr) comm[std::strcspn(comm, "\n\"\\")] = 0;
+		std::fclose(c);
+	}
+	LogJson("{\"event\":\"hlx_connected\",\"process\":\"%s\",\"flags\":\"0x%x\",\"runs\":\"%s\",\"connect_ms\":%.0f,\"layout_ms\":%.0f,\"import_ms\":%.0f}", comm, l.flags,
+	        g_hlx_runs.load() == Wire::kRunsVulkan ? "vulkan" : g_hlx_runs.load() == Wire::kRunsD3d12 ? "d3d12" : "unknown", (t_connected - t_start) * 1e3,
+	        (t_replied - t_connected) * 1e3, (MonoSec() - t_replied) * 1e3);
 	if (g_upscaler.load() == static_cast<int>(UpscalerKind::Hlx) && g_hlx_spawned_full.load() != 1) {
 		HlxTierStart(); // (HLX FSR 4 only: Full, DLSS and FSR 3.1 have no tiers)
 	}
@@ -3246,6 +3277,10 @@ void Worker() {
 			if (ok) {
 				// Ready means a completed frame, not merely a request sent to the helper.
 				g_hlx_backend.store(static_cast<int>(f.backend));
+				if (first) { // (it builds the network and its pipelines while this frame's gate is held)
+					LogJson("{\"event\":\"hlx_first_frame\",\"invocation\":%llu,\"backend\":%d,\"ms\":%.0f}", static_cast<unsigned long long>(s->id),
+					        static_cast<int>(f.backend), rt);
+				}
 				g_last_hlx_ms = d.gpu_ms_hlx;
 				n++;
 				win_n++;
