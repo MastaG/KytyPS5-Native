@@ -380,7 +380,21 @@ list(APPEND check_headers
 )
 
 function(add_kyty_full_emulator_test target source)
-	add_executable(${target} EXCLUDE_FROM_ALL ${source} ${kyty_emulator_src})
+	# The emulator's sources are compiled once for all of these tests (object library kyty_emulator_test_objs), not
+	# once per test: 14 tests each compiled all ~270 files, about 15,500 CPU-seconds of a full test build against
+	# 1,050 for the emulator itself. The tests' compile flags for those files differed only in unused include
+	# directories. A test that needs its own compile definitions inside the emulator's sources passes OWN_OBJECTS and
+	# compiles them itself, as does macOS (configure_macos_guest_address_space adds a definition per target).
+	if ("OWN_OBJECTS" IN_LIST ARGN OR APPLE)
+		add_executable(${target} EXCLUDE_FROM_ALL ${source} ${kyty_emulator_src})
+	else()
+		if (NOT TARGET kyty_emulator_test_objs)
+			add_library(kyty_emulator_test_objs OBJECT EXCLUDE_FROM_ALL ${kyty_emulator_src})
+			target_link_libraries(kyty_emulator_test_objs ${kyty_emulator_link_libraries})
+			target_include_directories(kyty_emulator_test_objs PRIVATE ${inc_headers})
+		endif()
+		add_executable(${target} EXCLUDE_FROM_ALL ${source} $<TARGET_OBJECTS:kyty_emulator_test_objs>)
+	endif()
 	target_link_libraries(${target} ${kyty_emulator_link_libraries})
 	target_include_directories(${target} PRIVATE ${inc_headers})
 	if (WIN32)
@@ -829,7 +843,7 @@ add_kyty_full_emulator_test(agc_reset_table_cp_tests "${KYTY_TESTS_DIR}/AgcReset
 # superkeka 77c6e3d54: the words of the KYTY_AGC_WORDS=1 builders (libs/agcWords.cpp).
 add_kyty_full_emulator_test(agc_hle_words_tests "${KYTY_TESTS_DIR}/AgcHleWordsTests.cpp")
 
-add_kyty_full_emulator_test(virtual_memory_allocation_tests "${KYTY_TESTS_DIR}/VirtualMemoryAllocationTests.cpp")
+add_kyty_full_emulator_test(virtual_memory_allocation_tests "${KYTY_TESTS_DIR}/VirtualMemoryAllocationTests.cpp" OWN_OBJECTS)
 add_library(kyty_test_gtest STATIC EXCLUDE_FROM_ALL
 	"${KYTY_THIRD_PARTY_DIR}/fmt/test/gtest/gmock-gtest-all.cc")
 target_include_directories(kyty_test_gtest PUBLIC "${KYTY_THIRD_PARTY_DIR}/fmt/test/gtest")
