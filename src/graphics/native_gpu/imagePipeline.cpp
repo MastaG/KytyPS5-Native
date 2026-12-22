@@ -298,7 +298,7 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 	const bool pssr_only = caps.pssr_path && !caps.profile;
 	const bool pssr      = s.source == Source::Pssr || (pssr_only && kyty);
 	// The upscaled image: the output row's height with a Kyty upscaler (nativeUpscaler.cpp TargetHeight), else the title's.
-	const auto out_of = [&](Upscaler u, int output) { return u != Upscaler::Game && (output == 1800 || output == 1440) ? output : caps.output_h; };
+	const auto out_of = [&](Upscaler u, int output) { return u != Upscaler::Game && (output == 1800 || output == 1440 || (output == 1080 && !pssr && Has(caps.outputs_kyty, 1080))) ? output : caps.output_h; };
 	p.output_h        = out_of(s.upscaler, s.output);
 
 	// What Kyty adds for a set of choices: the upscaler's footprint, frame generation, the PSSR route.
@@ -464,7 +464,7 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		memory(md, adds(s.upscaler, s.output, FrameGen::MakoDynamic, s.source));
 	}
 
-	// -- Output: 1800 / 1440 with a Kyty upscaler where the title takes them; 1080 with the game's own where checked
+	// -- Output: 1800 / 1440 / 1080 with a Kyty upscaler where the title takes them; 1080 with the game's own where checked
 	//    (run script KYTY_MENU_OUTPUT_HLX / _GAME, nativeUpscaler.cpp TargetHeight; on the PSSR route its HLX output) --
 	{
 		auto& r    = p.Row(RowKey::Output);
@@ -480,8 +480,15 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 			if (kyty) memory(o, adds(s.upscaler, h, s.framegen, s.source));
 		}
 		auto& o1080 = Opt(r, RowKey::Output, "1080");
-		if (kyty) Off(o1080, Code("needs", RowKey::Upscaler, "game"));
-		if (!Has(caps.outputs_game, 1080)) Off(o1080, caps.outputs_kyty.empty() && caps.outputs_game.empty() ? "no_hook" : "untested");
+		if (kyty && Has(caps.outputs_kyty, 1080)) {
+			// HLX's 1920x1080 on the composite route; the run script makes the render size fit it at the next start (Quality:
+			// 1280x720), so the size rendered now does not grey it. Not on the PSSR route.
+			if (pssr) Off(o1080, Code("not_with", RowKey::Source, "pssr"));
+			memory(o1080, adds(s.upscaler, 1080, s.framegen, s.source));
+		} else if (kyty) {
+			Off(o1080, Code("needs", RowKey::Upscaler, "game"));
+		}
+		if (!(kyty && Has(caps.outputs_kyty, 1080)) && !Has(caps.outputs_game, 1080)) Off(o1080, caps.outputs_kyty.empty() && caps.outputs_game.empty() ? "no_hook" : "untested");
 		bool any = s.output != 0;
 		for (size_t i = 1; i < r.options.size(); i++) any = any || r.options[i].ok;
 		r.visible = any || !caps.outputs_kyty.empty() || !caps.outputs_game.empty();

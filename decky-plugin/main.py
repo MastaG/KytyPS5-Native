@@ -496,6 +496,8 @@ RESOLUTION_WRAPPER_MARK = "KYTY_MENU_OUTPUT_HLX"
 # A wrapper that offers HLX output sizes with startup render patches (PPSA38500; Kyty sizes HLX's output on the
 # composite route at or above the render height).
 RESOLUTION_COMPOSITE_MARK = "hlx_comp = bool("
+# A wrapper that makes the render plan for a 1080p HLX output (PPSA38500 and its regions, #73).
+RESOLUTION_1080_MARK = "can_1080 = bool("
 UPSCALE_OUTPUTS = ("1800", "1440", "1080")
 # The image pipeline (beta/image-options.json, bundled into the game page; image-pipeline-design.md): the menu-file keys
 # its rows write and their values (an option's "" value is no line). tests/test_settings.py checks them against the
@@ -2146,6 +2148,8 @@ def _resolution_offer(tid, version, defaults, fixed):
     comp = taa.get("upscale_composite") if isinstance(taa.get("upscale_composite"), dict) else {}
     composite = bool(srp and comp.get("shader_hash")) and _wrapper_has(RESOLUTION_COMPOSITE_MARK)
     hlx = ["1800", "1440"] if tid == "PPSA26344" or (path and (mapped or composite)) else []
+    if hlx and composite and os.path.basename(path).startswith("PPSA38500-") and _wrapper_has(RESOLUTION_1080_MARK):
+        hlx.append("1080")
     game = [str(h) for h in (res.get("output_game") or []) if str(h) == "1080"]
     return presets, hlx, game
 

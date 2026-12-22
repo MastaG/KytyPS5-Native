@@ -109,7 +109,7 @@ inline constexpr Option kOptions_output[] = {
     {"game", "", "4K (as on PS5)", "The 4K image a PS5 makes."},
     {"1800", "1800", "1800p", "The Kyty upscaler makes a 3200 x 1800 image."},
     {"1440", "1440", "1440p", "The Kyty upscaler makes a 2560 x 1440 image."},
-    {"1080", "1080", "1080p (game's upscaler)", "The game is told of a 1080p screen and upscales to it with its own upscaler."},
+    {"1080", "1080", "1080p", "With a Kyty upscaler: a 1920 x 1080 image, and the game renders less for it (Quality: 1280 x 720). With the game's own upscaler: the game is told of a 1080p screen."},
 };
 inline constexpr Option kOptions_fps_cap[] = {
     {"game", "title", "Game", "The rate the game asks for."},

@@ -68,7 +68,7 @@ struct TitleCaps {
 	bool             profile             = false; // an upscaler profile for this executable (the upscaler rows)
 	bool             profile_untested    = false; // that profile was not checked on this title ID (run script KYTY_MENU_PROFILE_UNTESTED)
 	bool             despeckle_route     = false; // the composite route's scene clean-up applies (NativeUpscaler::DespeckleApplies)
-	std::vector<int> outputs_kyty;                // output heights a Kyty upscaler takes here (1800, 1440)
+	std::vector<int> outputs_kyty;                // output heights a Kyty upscaler takes here (1800, 1440, 1080)
 	std::vector<int> outputs_game;                // output heights checked with the game's own upscaler (1080)
 	bool             pssr_path       = false;     // the executable has a PSSR path Kyty opens (loader/pssrUnlock.h)
 	bool             pssr_live       = false;     // and the live render scale runs on it (KYTY_PSSR_LIVE, LiveRenderScale::Pssr)

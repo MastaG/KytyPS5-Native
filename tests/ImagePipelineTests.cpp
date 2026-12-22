@@ -222,6 +222,22 @@ void Ppsa38500Block() {
 	CHECK(Ok(p, RowKey::Output, "1800") && Ok(p, RowKey::Output, "1440"));
 	CHECK(Why(p, RowKey::Output, "1080") == "needs:upscaler=game");
 	CHECK(ReasonText(Why(p, RowKey::Output, "1080")) == "Needs Upscaler Game's own");
+	{ // 1080 with a Kyty upscaler where the run script makes a render plan for it (#73): offered above the size rendered now
+		TitleCaps     c2 = c;
+		ImageSettings s2 = s;
+		c2.outputs_kyty  = {1800, 1440, 1080};
+		c2.outputs_game  = {};
+		s2.render_h      = 1440;
+		CHECK(Ok(R(c2, s2), RowKey::Output, "1080"));
+		s2.output = 1080;
+		CHECK(R(c2, s2).output_h == 1080);
+		CHECK(Why(R(c2, s2), RowKey::Source, "pssr") == "needs:output=game");
+		s2.source = Source::Pssr;
+		CHECK(Why(R(c2, s2), RowKey::Output, "1080") == "not_with:source=pssr");
+		CHECK(R(c2, s2).output_h == 2160);
+		s2          = ImageSettings {}; // the game's own upscaler: still only where checked
+		CHECK(!Ok(R(c2, s2), RowKey::Output, "1080"));
+	}
 	// PSSR chosen: the game's upscaler greyed naming the source row; render next start; the route takes 1800 / 1440
 	// (2026-12-20: HLX's output at that size, stretched into the title's output). FSR 3 FG
 	// (fixed 2x) goes with it since 574b4c013 (pssr-fsr3fg).

@@ -337,7 +337,7 @@ std::string OutputChoiceName(const std::string& h) {
 	if (h.empty()) return "4K (as on PS5)";
 	if (h == "1800") return "1800p";
 	if (h == "1440") return "1440p";
-	if (h == "1080") return "1080p (game's upscaler)";
+	if (h == "1080") return "1080p";
 	return h;
 }
 
@@ -834,7 +834,7 @@ V2Image V2ImageNow() {
 	c.outputs_kyty        = EnvHeights("KYTY_MENU_OUTPUT_HLX");
 	c.outputs_game        = EnvHeights("KYTY_MENU_OUTPUT_GAME");
 	if (const int h = StartOutputHeight(); h > 0) { // the output this start runs at is one the title takes (G41)
-		auto& o = h == 1080 ? c.outputs_game : c.outputs_kyty;
+		auto& o = h == 1080 && std::find(c.outputs_kyty.begin(), c.outputs_kyty.end(), 1080) == c.outputs_kyty.end() ? c.outputs_game : c.outputs_kyty;
 		if (std::find(o.begin(), o.end(), h) == o.end()) o.push_back(h);
 	}
 	c.pssr_path           = Loader::PssrUnlock::Find(IP::Catalog::CanonicalTitle(t.id.c_str()), t.version.c_str()) != nullptr; // (pssrUnlock.h)
