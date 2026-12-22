@@ -96,6 +96,7 @@ void                          SetDespeckle(int mode);
 // names its final composite (PPSA38500).
 bool                          DespeckleApplies(UpscalerKind u);
 bool                          CompositeSdrOnly(); // the profile's composite route has no HDR pass (Kyty's upscalers: SDR only)
+bool                          GameStretches(); // the game's own TAA keeps the render size; its last pass stretches the picture to the output
 bool                          FullAskedMissing(); // HLX FSR 4.1.2 Full asked at start, its DLL missing: Lite runs (G47 A3)
 bool                          FgDynamicOnly();    // the profile takes FSR 3.1.4 FG in the dynamic mode only (G37)
 const char*                   PresetName(Preset p);

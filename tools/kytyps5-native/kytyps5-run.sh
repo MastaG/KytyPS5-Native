@@ -1213,11 +1213,11 @@ if out_h == '1080' and not hlx_run:
         export('KYTY_VIDEO_OUT_RESOLUTION', '1080', force=True)
         print('kytyps5-run: output 1080p (the player\'s, the game\'s own upscaler)', file=sys.stderr)
     elif '1080' not in out_game:
-        fallback('output', "1080p (game's upscaler)", '4K (as on PS5)', '1080p is not tested with this game')
+        fallback('output', "1080p (game's upscaler)", '4K', '1080p is not tested with this game')
 elif out_h == '1080':
-    fallback('output', "1080p (game's upscaler)", '4K (as on PS5)', "it works only with Upscaler: Game's own")
+    fallback('output', "1080p (game's upscaler)", '4K', "it works only with Upscaler: Game's own")
 if eng_prof and not eng_out and not hlx_out and _route is None and hlx_run and E.get('KYTY_UPSCALE_OUTPUT', '') in ('1800', '1440'):
-    fallback('output', E['KYTY_UPSCALE_OUTPUT'] + 'p', '4K (as on PS5)', 'a flag switches it off (Decky, Flags)',
+    fallback('output', E['KYTY_UPSCALE_OUTPUT'] + 'p', '4K', 'a flag switches it off (Decky, Flags)',
              'KYTY_RENDER_DRS_UPSAMPLING or KYTY_RENDER_DRS_BOUNDS is 0')
     export('KYTY_UPSCALE_OUTPUT', '', force=True)
 # E1: HDR asked for and not given (the shell part above)

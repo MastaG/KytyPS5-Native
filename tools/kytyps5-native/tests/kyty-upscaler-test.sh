@@ -123,7 +123,7 @@ run
 check "two fallbacks" '[ "$(envv KYTY_FALLBACKS | tr ";" "\n" | cut -d"|" -f1 | tr "\n" " ")" = "source output " ]'
 check "PSSR to Standard" 'envv KYTY_FALLBACKS | grep -q "source|PSSR (as on PS5 Pro)|Standard|it isn.t available for this version of the game;"'
 check "the title and version in the log" 'grep -q "for this version of the game (no PSSR route for $ID 01.000.000)" "$T/share/KytyPS5-Native/logs/$ID.log"'
-check "1080 to 4K" 'envv KYTY_FALLBACKS | grep -q "output|1080p (game.s upscaler)|4K (as on PS5)|it works only with Upscaler: Game.s own$"'
+check "1080 to 4K" 'envv KYTY_FALLBACKS | grep -q "output|1080p (game.s upscaler)|4K|it works only with Upscaler: Game.s own$"'
 check "notices named as the rows" 'grep -q "Image source changed$" "$T/emu-env" && grep -q "^Upscale to changed$" "$T/emu-env"'
 rm -rf "$T"
 
@@ -351,7 +351,7 @@ if ls "$REPO/beta/title-profiles/"PPSA10112-*.json > /dev/null 2>&1; then
 	for sw in KYTY_RENDER_DRS_UPSAMPLING KYTY_RENDER_DRS_BOUNDS; do
 		setup_eng "$sw=0"
 		check "$sw=0: not offered" '[ -z "$(envv KYTY_MENU_OUTPUT_HLX)" ]'
-		check "$sw=0: 4K, and said so" '[ -z "$(envv KYTY_UPSCALE_OUTPUT)" ] && [[ "$(envv KYTY_FALLBACKS)" = "output|1440p|4K (as on PS5)|a flag switches it off (Decky, Flags)" ]]'
+		check "$sw=0: 4K, and said so" '[ -z "$(envv KYTY_UPSCALE_OUTPUT)" ] && [[ "$(envv KYTY_FALLBACKS)" = "output|1440p|4K|a flag switches it off (Decky, Flags)" ]]'
 		rm -rf "$T"
 	done
 	ID=TEST00001

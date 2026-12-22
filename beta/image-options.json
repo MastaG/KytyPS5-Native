@@ -296,8 +296,8 @@
         {
           "key": "game",
           "value": "",
-          "label": "4K (as on PS5)",
-          "description": "The 4K image a PS5 makes."
+          "label": "4K",
+          "description": "The full 4K picture: the largest and the slowest."
         }
       ]
     },

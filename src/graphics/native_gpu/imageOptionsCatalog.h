@@ -109,7 +109,7 @@ inline constexpr Option kOptions_output[] = {
     {"1080", "1080", "1080p (game's upscaler)", "The game draws for a 1080p screen with its own upscaler."},
     {"1440", "1440", "1440p", "A 2560 x 1440 picture."},
     {"1800", "1800", "1800p", "A 3200 x 1800 picture."},
-    {"game", "", "4K (as on PS5)", "The 4K image a PS5 makes."},
+    {"game", "", "4K", "The full 4K picture: the largest and the slowest."},
 };
 inline constexpr Option kOptions_fps_cap[] = {
     {"game", "title", "Game", "The rate the game asks for."},

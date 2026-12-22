@@ -3958,6 +3958,9 @@ void SetDespeckle(int mode) {
 bool CompositeSdrOnly() {
 	return Prof().taa_composite_hash != 0 && Prof().taa_composite_hash_hdr == 0;
 }
+bool GameStretches() {
+	return Prof().taa_composite_hash != 0;
+}
 bool FullAskedMissing() {
 	return g_full_missing.load();
 }
@@ -8436,6 +8439,9 @@ bool DespeckleApplies(UpscalerKind) {
 	return false;
 }
 bool CompositeSdrOnly() {
+	return false;
+}
+bool GameStretches() {
 	return false;
 }
 bool FullAskedMissing() {

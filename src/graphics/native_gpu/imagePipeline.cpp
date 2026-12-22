@@ -772,7 +772,12 @@ std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSetti
 	const std::string upscaler = up != nullptr                ? UpscalerRunning(*up)
 	                             : caps.profile || pssr_only ? OptionLabel(RowKey::Upscaler, static_cast<int>(s.upscaler))
 	                                                          : OptionLabel(RowKey::Upscaler, static_cast<int>(Upscaler::Game));
-	line += " \xe2\x86\x92 " + upscaler + " \xe2\x86\x92 " + std::to_string(plan.output_h) + "p";
+	const bool own = upscaler == OptionLabel(RowKey::Upscaler, static_cast<int>(Upscaler::Game));
+	if (own && caps.own_stretches) {
+		if (h <= 0 || h < plan.output_h) line += ", stretched to " + std::to_string(plan.output_h) + "p";
+	} else {
+		line += " \xe2\x86\x92 " + upscaler + " \xe2\x86\x92 " + std::to_string(plan.output_h) + "p";
+	}
 	line += " \xc2\xb7 FG ";
 	if (const Fallback* fg = fallback("framegen"); fg != nullptr && FallbackLasting(*fg)) {
 		line += fg->running == "Off" ? std::string("off") : fg->running;

@@ -348,7 +348,7 @@ std::string RenderChoiceName(const std::string& p) {
 }
 
 std::string OutputChoiceName(const std::string& h) {
-	if (h.empty()) return "4K (as on PS5)";
+	if (h.empty()) return "4K";
 	if (h == "1800") return "1800p";
 	if (h == "1440") return "1440p";
 	if (h == "1080") return "1080p (game's upscaler)";
@@ -898,6 +898,7 @@ V2Image V2ImageNow(bool staged = true) {
 	c.hlx_full            = UpscalerAvailable(UpscalerKind::HlxFull);
 	c.hlx_dlss            = HlxDlssBuilt();
 	if (const char* m = std::getenv("KYTY_HLX_MISSING")) c.hlx_missing = m; // (run script: HLX not set up; G47)
+	c.own_stretches       = GameStretches();
 	c.sdr_composite_only  = CompositeSdrOnly();
 	c.hlx_backend_row     = HlxBackendOffered();
 	c.preset_rows         = v.backend == RrBackend::None && RenderChoices().size() > 1; // (the preset patches: G15)

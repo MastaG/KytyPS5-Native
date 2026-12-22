@@ -88,6 +88,7 @@ struct TitleCaps {
 	bool             hlx_full        = true;      // HLX FSR 4.1.2 Full's DLL is in the HelixSR release
 	bool             hlx_dlss        = true;      // HLX DLSS's network is built on this PC (dlls/hlx-dlss/helixsr.dll)
 	std::string      hlx_missing;                 // the run script could not set HLX up: its reason code (KYTY_HLX_MISSING)
+	bool             own_stretches      = false;  // the game's own TAA does not upscale: its last pass stretches the picture (NativeUpscaler::GameStretches)
 	bool             sdr_composite_only = false;  // the profile's composite route has no HDR pass (upscale_composite.hdr)
 	bool             hlx_backend_row = false;     // the HLX helper has its Vulkan route (the HLX DLSS backend row)
 	bool             preset_rows     = false;     // no backend, but render preset patches for the next start (gaps.md G15)
