@@ -2887,6 +2887,7 @@ void TeardownHlx() {
 		d.since   = MonoSec();
 		if (RefsPassed(d)) {
 			FreeImports(d.handles);
+			LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":0,\"evicted\":0,%s}", RefsJson(d).c_str());
 		} else {
 			{
 				std::lock_guard lock(g_deferred_mutex);
