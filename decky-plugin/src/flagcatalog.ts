@@ -244,8 +244,8 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "menu_legacy",
           },
           {
-            ...f("KYTY_FALLBACK_TICK", "Notices while no menu is open", "On", "On by default: when an image option stops running as set (for example the upscaler's helper stops and Kyty's own upscale takes over), the notice comes up and this plugin's Image page is updated within a quarter of a second, also while no menu or overlay is drawn. Off: both wait until a menu or overlay is next shown", [
-              ["0", "Off"],
+            ...f("KYTY_FALLBACK_TICK", "Notices while no menu is open", "Off", "Off by default: when an image option stops running as set (for example the upscaler's helper stops and Kyty's own upscale takes over), the notice and this plugin's Image page wait until a menu or overlay is next shown. On: both follow within a quarter of a second, also while no menu or overlay is drawn, at a cost in frame time (a steady 29 fps dipped to 25 in one title)", [
+              ["1", "On"],
             ]),
             needs: "fallback_tick",
           },

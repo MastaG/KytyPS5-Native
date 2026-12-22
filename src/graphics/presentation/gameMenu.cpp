@@ -4983,12 +4983,14 @@ void PlanFileTick() {
 
 void GameMenuIdleTick() noexcept {
 	static const bool on = [] {
-		const char* e   = std::getenv("KYTY_FALLBACK_TICK");
-		const bool  off = e != nullptr && std::strcmp(e, "0") == 0;
-		if (off) {
-			std::fprintf(stderr, "game menu: KYTY_FALLBACK_TICK=0: fallbacks are ticked only while an overlay shows\n");
+		// Off by default: the tick runs on the present / flip path, and on PPSA01547 it took a steady 29 fps down to
+		// dips of 25 (2026-12-22, no upscaler, so nothing to fall back from). KYTY_FALLBACK_TICK=1 turns it on.
+		const char* e  = std::getenv("KYTY_FALLBACK_TICK");
+		const bool  on = e != nullptr && std::strcmp(e, "1") == 0;
+		if (on) {
+			std::fprintf(stderr, "game menu: KYTY_FALLBACK_TICK=1: fallbacks are ticked without an overlay too\n");
 		}
-		return !off;
+		return on;
 	}();
 	if (!on) return;
 	static std::atomic<uint64_t> last {0};
