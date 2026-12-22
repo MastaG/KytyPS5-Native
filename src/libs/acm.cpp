@@ -1449,6 +1449,26 @@ static void acm_conv_record(void* in, uint32_t count, const void* const ir[], co
 	g_acm_pending.push_back(job);
 }
 
+// KYTY_ACM_BYPASS=2 (test): every convolution runs, then its outputs are silenced. With 1 (no convolution, silence), it tells
+// what the reverb's work costs the title from what the title does with an audible reverb.
+static void acm_conv_run_job(const AcmConvJob& job) {
+	acm_conv_run(job);
+	static const bool mute = [] {
+		const char* v = std::getenv("KYTY_ACM_BYPASS");
+		return v != nullptr && v[0] == '2';
+	}();
+	if (!mute) {
+		return;
+	}
+	for (const auto& output: job.output) {
+		for (uint32_t oc = 0; oc < output.channel_count; oc++) {
+			if (output.samples[oc] != nullptr) {
+				std::memset(output.samples[oc], 0, static_cast<size_t>(job.b) * sizeof(float));
+			}
+		}
+	}
+}
+
 // KYTY_ACM_ASYNC=1: a started batch's jobs run on a thread of their own, as the console's DSP runs them beside the title,
 // and AcmBatchWait waits for them (the title reads the outputs only after its wait). Off: they run when the batch starts.
 static bool acm_async() {
@@ -1483,7 +1503,7 @@ static void acm_async_start(uint32_t batch, std::vector<AcmConvJob>&& jobs) {
 				}
 				const auto t0 = Common::Sound::NowNs();
 				for (const auto& job: work.second) {
-					acm_conv_run(job);
+					acm_conv_run_job(job);
 				}
 				Common::Sound::g_other_conv_ns.fetch_add(Common::Sound::NowNs() - t0, std::memory_order_relaxed);
 				Common::Sound::g_conv_jobs.fetch_add(work.second.size(), std::memory_order_relaxed);
@@ -1549,7 +1569,7 @@ static void acm_conv_flush() {
 	}
 	const auto t0 = Common::Sound::NowNs();
 	for (const auto& job: jobs) {
-		acm_conv_run(job);
+		acm_conv_run_job(job);
 	}
 	(Common::Sound::OnMainThread() ? Common::Sound::g_main_conv_ns : Common::Sound::g_other_conv_ns)
 	    .fetch_add(Common::Sound::NowNs() - t0, std::memory_order_relaxed);

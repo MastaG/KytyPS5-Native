@@ -3,6 +3,7 @@
 #include "common/soundStats.h"
 #include "libs/ajm/decoder.h"
 #include "libs/ajm/ffmpeg_decoder_common.h"
+#include "libs/ajm/sound_memory.h"
 
 #include <algorithm>
 #include <cstring>
@@ -41,13 +42,14 @@ public:
 	    : AjmDecoder(0, 48000, encoding), m_max_channels(max_channels) {}
 
 	~AjmOpusDecoder() override {
-		AjmCodecPool::Put(m_pool_key, &m_context);
+		LeaveContext();
+		av_frame_free(&m_shell);
 		av_packet_free(&m_packet);
 		av_frame_free(&m_frame);
 	}
 
 	AjmDecodeResult Initialize(const void* parameters, size_t parameters_size) override {
-		AjmCodecPool::Put(m_pool_key, &m_context);
+		LeaveContext();
 		Reset();
 		auto result = MakeResult();
 		if (parameters == nullptr || parameters_size < sizeof(AjmDecOpusInitializeParameters)) {
@@ -71,6 +73,7 @@ public:
 		m_context  = AjmCodecPool::Take(m_pool_key);
 		if (m_context != nullptr) {
 			SetFormat(params.channel_num, params.sample_rate, m_sample_encoding);
+			StartPast();
 			return MakeResult();
 		}
 
@@ -96,12 +99,20 @@ public:
 			return result;
 		}
 		SetFormat(params.channel_num, params.sample_rate, m_sample_encoding);
+		StartPast();
 		return MakeResult();
 	}
 
 	void Reset() override {
 		if (m_context != nullptr) {
-			avcodec_flush_buffers(m_context);
+			AVCodecContext* fresh = Parkable() ? AjmCodecPool::Take(m_pool_key) : nullptr;
+			if (fresh != nullptr) {
+				LeaveContext();
+				m_context = fresh;
+			} else {
+				avcodec_flush_buffers(m_context);
+			}
+			StartPast();
 		}
 		m_total_decoded_samples = 0;
 		m_frames_per_packet     = 0;
@@ -238,7 +249,7 @@ private:
 	}
 
 	// The packet, the decoded frame and the converter are kept from packet to packet.
-	const AVFrame* DecodePacket(const uint8_t* data, uint32_t size, AjmDecodeResult* result) {
+	const AVFrame* DecodePacketNow(const uint8_t* data, uint32_t size, AjmDecodeResult* result) {
 		if (m_packet == nullptr) {
 			m_packet = av_packet_alloc();
 		}
@@ -268,6 +279,96 @@ private:
 		av_frame_unref(m_frame);
 		return converted;
 	}
+
+	// The sound memory (AjmSoundMemory). m_past: the packets the title sent since the reset; m_stands: those m_context took;
+	// m_skipped: the ones between, each behind its size.
+	void StartPast() {
+		m_past = m_stands = AjmSoundMemory::Seed(m_pool_key, static_cast<uint32_t>(m_sample_encoding));
+		m_start           = m_past;
+		m_skipped.clear();
+		m_lost = false;
+	}
+	[[nodiscard]] bool Parkable() const {
+		return AjmSoundMemory::Mode() != 0 && m_context != nullptr && !m_lost && !(m_stands == m_start);
+	}
+	void LeaveContext() {
+		if (Parkable()) {
+			AjmSoundMemory::Park(m_stands, m_pool_key, &m_context);
+		} else {
+			AjmCodecPool::Put(m_pool_key, &m_context);
+		}
+	}
+	bool CatchUp(AjmDecodeResult* result) {
+		if (m_skipped.empty()) {
+			return true;
+		}
+		if (auto* context = AjmSoundMemory::Unpark(m_past); context != nullptr) {
+			LeaveContext();
+			m_context = context;
+		} else {
+			const auto t0      = Common::Sound::NowNs();
+			uint64_t   packets = 0;
+			for (size_t at = 0; at < m_skipped.size(); packets++) {
+				uint32_t size = 0;
+				std::memcpy(&size, m_skipped.data() + at, sizeof(size));
+				if (DecodePacketNow(m_skipped.data() + at + sizeof(size), size, result) == nullptr) {
+					return false;
+				}
+				at += sizeof(size) + size;
+			}
+			AjmSoundMemory::Replayed(packets, Common::Sound::NowNs() - t0);
+		}
+		m_skipped.clear();
+		m_stands = m_past;
+		return true;
+	}
+	const AVFrame* DecodePacket(const uint8_t* data, uint32_t size, AjmDecodeResult* result) {
+		const int mode = AjmSoundMemory::Mode();
+		if (mode == 0 || m_lost) {
+			return DecodePacketNow(data, size, result);
+		}
+		const auto next  = AjmSoundMemory::Extend(m_past, data, size);
+		auto       known = AjmSoundMemory::Find(next);
+		if (known != nullptr && mode == 1) {
+			const auto at = m_skipped.size();
+			m_skipped.resize(at + sizeof(size) + size);
+			std::memcpy(m_skipped.data() + at, &size, sizeof(size));
+			std::memcpy(m_skipped.data() + at + sizeof(size), data, size);
+			m_past = next;
+			if (m_shell == nullptr) {
+				m_shell = av_frame_alloc();
+			}
+			if (m_shell != nullptr) {
+				m_known             = std::move(known);
+				m_shell->data[0]    = const_cast<uint8_t*>(m_known->pcm.data()); // (only read)
+				m_shell->nb_samples = m_known->samples;
+				av_channel_layout_default(&m_shell->ch_layout, static_cast<int>(m_channels));
+				return m_shell;
+			}
+			m_lost = true;
+			return nullptr;
+		}
+		const AVFrame* frame = CatchUp(result) ? DecodePacketNow(data, size, result) : nullptr;
+		if (frame == nullptr || frame->ch_layout.nb_channels != static_cast<int>(m_channels)) {
+			m_lost = true; // what the decoder now holds is not worked out: no table until the next reset
+			return frame;
+		}
+		m_past = m_stands = next;
+		const size_t bytes = static_cast<size_t>(frame->nb_samples) * m_channels * AjmBytesPerSample(m_sample_encoding);
+		if (known == nullptr) {
+			AjmSoundMemory::Add(next, frame->data[0], bytes, frame->nb_samples);
+		} else if (known->samples != frame->nb_samples || known->pcm.size() != bytes ||
+		           std::memcmp(known->pcm.data(), frame->data[0], bytes) != 0) {
+			AjmSoundMemory::Differs();
+		}
+		return frame;
+	}
+
+	AjmPast                  m_past, m_stands, m_start;
+	std::vector<uint8_t>     m_skipped;
+	bool                     m_lost  = false;
+	AjmSoundMemory::SoundPtr m_known;           // holds what m_shell shows
+	AVFrame*                 m_shell = nullptr; // (its data belongs to m_known)
 
 	AVCodecContext*    m_context = nullptr;
 	AVPacket*          m_packet  = nullptr;
