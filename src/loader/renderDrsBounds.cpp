@@ -277,6 +277,8 @@ void Tick() {
 			WriteGuest(n.at[0], g_game[0], 8);
 			WriteGuest(n.at[1], g_game[1], 8);
 			g_held = false;
+			g_last.min = g_game[0][0];
+			g_last.max = g_game[1][0];
 			::printf("render drs bounds: released (Game): min %.3f max %.3f %% restored\n", g_game[0][0], g_game[1][0]);
 			std::fflush(stdout);
 		}
@@ -289,7 +291,9 @@ void Tick() {
 	if (n.v[0][0] != mn || n.v[0][1] != mn || n.v[1][0] != mx || n.v[1][1] != mx) {
 		const bool again = g_held;
 		Put(n, mn, mx);
-		g_held = true;
+		g_held     = true;
+		g_last.min = mn; // (with output_h above: State() gives the pair that belongs together)
+		g_last.max = mx;
 		Log(again ? "re-applied" : "set", b, n);
 	}
 }

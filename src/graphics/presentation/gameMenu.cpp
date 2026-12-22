@@ -520,7 +520,7 @@ RrView RrViewNow() {
 		v.scales      = RR::ScaleSteps(static_cast<int>(std::floor(100.0 * 100.0 / i.game_max + 0.5))); // up to the 2160p output
 		v.heights     = RR::FixedHeights(2160);
 		v.ps5_h       = static_cast<int>(std::lround(2160.0 * i.game_max / 100.0)); // PPSA07631 1296, PPSA10112 2160
-		v.now_h       = i.max > 0 ? static_cast<int>(std::lround(2160.0 * i.max / 100.0)) : 0;           // the upper bound now
+		v.now_h       = i.max > 0 ? static_cast<int>(std::lround(i.output_h * i.max / 100.0)) : 0;      // the upper bound now (percent of the upscale target)
 	} else if (v.backend == RrBackend::Tier) {
 		const auto i  = Loader::RenderFixedTier::State();
 		v.unavailable = i.status != 1;
@@ -643,7 +643,7 @@ std::string RrStatus(const RrView& v) {
 		if (!i.ready) return "Waiting for the game's resolution settings";
 		std::string st = RR::StatusLine("", v.ps5_h, true, static_cast<int>(std::lround(2160.0 * i.game_min / 100.0)),
 		                                v.ps5_h, 0);
-		st += " \xc2\xb7 now " + std::to_string(static_cast<int>(std::lround(2160.0 * i.min / 100.0))) + "-" + std::to_string(v.now_h) + "p";
+		st += " \xc2\xb7 now " + std::to_string(static_cast<int>(std::lround(i.output_h * i.min / 100.0))) + "-" + std::to_string(v.now_h) + "p";
 		return i.held ? st + " \xc2\xb7 held" : st;
 	}
 	if (v.backend == RrBackend::Mode) { // at start only: what this start renders

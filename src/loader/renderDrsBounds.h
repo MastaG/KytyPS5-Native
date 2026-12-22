@@ -20,7 +20,7 @@ struct Info {
 	int    status = 0;        // 1 active; -1 Saros of another version (the rows say so); 0 not this game
 	bool   ready  = false;    // the device profile's bounds were seen (the game's values are known)
 	int    opmode = -1;       // r.DynamicRes.OperationMode (2: on regardless of the user setting); -1 not read
-	double min = 0, max = 0;  // the bounds now (game thread's), percent; 0 not read
+	double min = 0, max = 0;  // the bounds now (game thread's), percent of output_h; 0 not read
 	bool   held = false;      // Kyty's bounds are in place
 	int    kind = 0, value = 0, floor_h = 0; // the choice in effect (RenderResolution::Kind, its value, its floor)
 	double game_min = kGameMin, game_max = kGameMax; // the title's own bounds (its device profile's), percent
