@@ -110,8 +110,11 @@ std::pair<uint32_t, uint32_t> OutputSize();           // the title's output (its
 // The upscaler's own output: HLX's output resolution setting with a fixed preset at 4K output (then scaled into
 // the title's output), else OutputSize().
 std::pair<uint32_t, uint32_t> TargetSize();
-std::string                   Status(); // one line for the menu
-void                          FallbackTick(); // the upscaler row's fallback into ImagePipeline's store (window thread)
+// For the menu's header: what the status line and the fallbacks do not say (the upscaler's time, a setting without effect
+// here); up to three sentences, or "".
+std::string                   Status();
+void                          FallbackTick(); // the upscaler row's fallback into ImagePipeline's store: its only reporter
+void                          ClearRefusal(); // the player has been told: forgets a refused upscaler and a missing HLX FSR 4.1.2 Full
 
 bool Enabled();
 // From AgcCbDispatch: `pc` its return address, `frame` its frame address, `packet` the guest command

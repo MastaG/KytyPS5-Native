@@ -407,7 +407,7 @@ struct KeepState { // what Revert puts back
 std::mutex g_stage_mutex;
 Staged     g_staged;
 KeepState  g_keep;
-std::string g_fallback_again; // fallback notices whose key starts so are told again: the player has asked for that upscaler again
+std::vector<std::string> g_fallback_again; // fallback notices whose key starts with one of these are told again: the player has asked for it again
 MenuState  g_leave_back {}, g_leave_to {}; // the leave prompt's Cancel and Apply / Discard (window thread)
 // menu V2: the upscaler and frame generation lines are written only once the player changed them here (or the
 // menu file had them already), so a value from the env file or the title defaults is not pinned in the menu file.
@@ -980,7 +980,7 @@ V2Image V2ImageNow(bool staged = true) {
 	// scaling in place of Kyty's, and an output below the render size, keep 4K (nativeUpscaler.cpp hlx_output_kept).
 	bool stands_in = false;
 	for (const auto& f: im.plan_run.fallbacks) {
-		stands_in = stands_in || (f.row == "upscaler" && (f.running == UpscalerName(UpscalerKind::Game) || f.running == "Kyty's spatial upscale (bicubic)"));
+		stands_in = stands_in || (f.row == "upscaler" && (f.running == UpscalerName(UpscalerKind::Game) || f.running == "Plain scaling (softer)" || f.running == "Off"));
 	}
 	const char* told = std::getenv("KYTY_VIDEO_OUT_RESOLUTION");
 	if (im.run.upscaler == IP::Upscaler::Game && StartOutputHeight() == 1080 && told != nullptr && told[0] != '\0') {
@@ -2196,20 +2196,19 @@ void ApplyStaged(MenuState after) {
 	k.after    = after;
 	k.user_set = g_user_set.load();
 	k.fb_over  = g_fb_over.load();
+	std::vector<std::string> again; // (FallbackNoticeTick's keys: row|asked|running)
 	if (st.up) {
 		auto s     = CurrentSettings();
-		k.up       = true;
 		k.upscaler = s.upscaler;
 		s.upscaler = st.upscaler;
 		ApplySettings(s);
-		g_user_set.fetch_or(kUserUpscaler);
 		// Refused (missing, GPU limit, memory: ApplySettings reported why, G47): nothing to keep or revert for the upscaler
-		if (CurrentSettings().upscaler != st.upscaler) k.up = false;
+		k.up = CurrentSettings().upscaler == st.upscaler;
 		if (k.up) {
+			g_user_set.fetch_or(kUserUpscaler);
 			g_fb_over.fetch_or(FallbackBit(IP::RowKey::Upscaler));
-			std::scoped_lock lock(g_stage_mutex);
-			g_fallback_again = std::string("upscaler|") + UpscalerName(st.upscaler) + "|"; // (FallbackNoticeTick's key: row|asked|running)
 		}
+		again.push_back(std::string("upscaler|") + UpscalerName(st.upscaler) + "|");
 	}
 	if (st.fg) {
 		k.fg       = true;
@@ -2217,6 +2216,7 @@ void ApplyStaged(MenuState after) {
 		SetFrameGen(st.framegen);
 		g_user_set.fetch_or(kUserFrameGen);
 		g_fb_over.fetch_or(FallbackBit(IP::RowKey::FrameGen));
+		again.push_back(std::string("framegen|") + FrameGenName(st.framegen) + "|");
 	}
 	if (st.mv) { // the presenter frees the running generator and makes the new one at its next frame (makoVariant.h)
 		k.mv      = true;
@@ -2244,7 +2244,17 @@ void ApplyStaged(MenuState after) {
 		IP::ClearFallback("render");
 		RrApply(v, st.render);
 	}
+	if (!again.empty()) {
+		std::scoped_lock lock(g_stage_mutex);
+		g_fallback_again = std::move(again);
+	}
 	SaveMenuChoice(); // (written when the menu closes, the revert's values if it reverts)
+	if (!k.up && !k.fg && !k.mv && !k.rr) { // (a refused upscaler alone: FallbackNoticeTick's dialog says why)
+		g_plan_dirty.store(true);
+		std::fprintf(stderr, "game menu: nothing applied, nothing to keep\n");
+		SetState(after);
+		return;
+	}
 	k.deadline_ns = SDL_GetTicksNS() + kKeepSeconds * 1000000000ull;
 	{
 		std::scoped_lock lock(g_stage_mutex);
@@ -2258,7 +2268,7 @@ void ApplyStaged(MenuState after) {
 		g_keep_timer = SDL_AddTimer(1000, KeepTick, nullptr);
 	}
 	g_plan_dirty.store(true); // (the plan file: at the next overlay frame)
-	std::fprintf(stderr, "game menu: applied%s%s%s%s; keep or revert within %llu s\n", st.up ? " upscaler" : "", st.fg ? " frame-generation" : "",
+	std::fprintf(stderr, "game menu: applied%s%s%s%s; keep or revert within %llu s\n", k.up ? " upscaler" : "", st.fg ? " frame-generation" : "",
 	             st.rr ? " render-resolution" : "", st.mv ? " mako-variant" : "", static_cast<unsigned long long>(kKeepSeconds));
 	SetState({Page::ConfirmKeep, KeepKeep});
 }
@@ -2908,13 +2918,9 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		push(std::move(r));
 	}
 
-	// What runs now (the engine's own line; frame generation's state is in the header), the render size's status, the amber note.
-	if (TitleSupported()) {
-		p.status.push_back(Status());
-		if (st.up || st.fg) {
-			p.warn.emplace_back("Applying restarts the upscaler; with frame generation and little free memory that can take the "
-			                    "BC-250 down. Safer: choose before the game starts.");
-		}
+	// What the upscaler does now (the engine's own line; frame generation's state is in the header), the render size's.
+	if (TitleSupported() || Loader::PssrUnlock::Enabled()) {
+		if (const std::string up = Status(); !up.empty()) p.status.push_back(up);
 	}
 	if (const RrView v = RrViewNow(); v.backend != RrBackend::None) {
 		if (const std::string rs = RrStatus(v); !rs.empty()) p.status.push_back(rs);
@@ -3898,8 +3904,7 @@ V2Page V2Build(const MenuState& state) {
 		}
 		case Page::FallbackAsk: {
 			const IP::Fallback& f = g_fb_shown.f;
-			const IP::RowKey    k = IP::FallbackRow(f.row);
-			p.title = (k == IP::RowKey::Count ? f.row : std::string(IP::RowLabel(k))) + " changed";
+			p.title = std::string(IP::RowLabel(IP::FallbackRow(f.row))) + " changed";
 			p.header.push_back(IP::FallbackText(f));
 			for (const auto& l: g_fb_shown.lines) p.header.push_back(l);
 			p.prompts   = {{V2Icon::Cross, "OK"}};
@@ -4994,10 +4999,14 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 	std::vector<std::string> out;
 	if (k == IP::RowKey::Count) return out;
 	if ((IP::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")) & (1u << static_cast<unsigned>(k))) != 0) {
-		out.push_back(name + " is set by the env file: not changed here.");
+		out.push_back(name + " is fixed for this game in its settings file and stays as it is.");
 		return out;
 	}
-	bool done = false;
+	bool       done = false;
+	const auto set  = [](std::string NextStart::*field, const std::string& value) {
+		std::scoped_lock lock(g_next_mutex);
+		g_next.*field = value;
+	};
 	if (k == IP::RowKey::Upscaler) {
 		for (int i = 0; i < static_cast<int>(UpscalerKind::Count); i++) {
 			const auto u = static_cast<UpscalerKind>(i);
@@ -5024,29 +5033,41 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 			std::scoped_lock lock(g_stage_mutex);
 			g_staged.fg = false;
 			g_user_set.fetch_or(kUserFrameGen);
+			done = true;
+		} else if (const auto presets = RenderChoices(); k == IP::RowKey::Render && RrWhich() == RrBackend::None && presets.size() > 1) {
+			// (no backend: the Render row is the preset's, ImagePipeline::TitleCaps::preset_rows)
+			const int  h  = v.second.rfind("fixed:", 0) == 0 ? std::atoi(v.second.c_str() + 6) : 0; // (0: the game's own size)
+			const auto it = std::find_if(presets.begin(), presets.end(), [h](const std::string& p) { return PresetHeightOf(p) == h; });
+			if (h == 0 || it != presets.end()) {
+				set(&NextStart::preset, h == 0 ? std::string() : *it);
+				done = true;
+			}
 		} else {
-			std::scoped_lock lock(g_next_mutex);
-			if (k == IP::RowKey::Source) g_next.source = v.second;
-			if (k == IP::RowKey::Output) g_next.output = v.second;
-			if (k == IP::RowKey::HlxBackend) g_next.hlx_backend = v.second;
-			if (k == IP::RowKey::Render) g_next.render = v.second;
+			if (k == IP::RowKey::Source) set(&NextStart::source, v.second);
+			if (k == IP::RowKey::Output) set(&NextStart::output, v.second);
+			if (k == IP::RowKey::HlxBackend) set(&NextStart::hlx_backend, v.second);
+			if (k == IP::RowKey::Render) set(&NextStart::render, v.second);
+			done = true;
 		}
-		done = true;
 	}
 	if (done) {
 		SaveMenuChoice();
 		out.push_back(name + " is now set to " + f.running + ".");
 		std::fprintf(stderr, "game menu: fallback %s: row set back to what runs (%s)\n", f.row.c_str(), f.running.c_str());
+	} else if (k == IP::RowKey::Upscaler) { // (what runs is not one of the options; with the game's own chosen the reason says what to do)
+		if (const auto u = CurrentSettings().upscaler; u != UpscalerKind::Game) out.push_back(name + " stays set to " + UpscalerName(u) + ".");
 	} else {
-		out.push_back(name + " is left as chosen: what runs is not one of its options.");
+		out.push_back(name + " stays set to " + f.asked + ".");
 	}
+	if (k == IP::RowKey::Upscaler) ClearRefusal(); // (said: the row shows what is chosen again)
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 	return out;
 }
 
 // Fallbacks (G47): the plan file is written again on each report. A lasting one (IP::FallbackLasting) that is still
 // there 2 s later opens a dialog with OK once per run, over the game or the menu page (not over another dialog), and
-// its row is set back to what runs (G66). A pause that ends by itself gets neither: the status line says it.
+// its row is set back to what runs (G66). A pause that ends by itself gets neither: the status line says it. Nor does one
+// without a row in the menu ("hdr", "present_mode"): HDR refused by the display is a short notice.
 void FallbackNoticeTick() {
 	static unsigned seen = 0;
 	if (const unsigned rev = IP::FallbackRevision(); rev != seen) {
@@ -5056,21 +5077,23 @@ void FallbackNoticeTick() {
 	if (!MenuV2()) return;
 	static std::vector<std::string>                      told;    // (bounded: 64)
 	static std::vector<std::pair<std::string, uint64_t>> waiting; // key, first seen
+	const auto key_of = [](const IP::Fallback& f) { return f.row + "|" + f.asked + "|" + f.running; };
+	const auto tell   = [](const std::string& key) {
+		if (told.size() >= 64) told.erase(told.begin());
+		told.push_back(key);
+	};
 	{
-		std::string again;
+		std::vector<std::string> again;
 		{
 			std::scoped_lock lock(g_stage_mutex);
 			again.swap(g_fallback_again);
 		}
 		// (not one the run script reported at the start and still in the list: it would be told again)
-		if (!again.empty()) {
-			const auto& start = StartFallbacks();
-			std::erase_if(told, [&](const std::string& t) {
-				return t.starts_with(again) && std::none_of(start.begin(), start.end(), [&](const auto& f) {
-					return !StartFallbackOver(f) && t == f.row + "|" + f.asked + "|" + f.running;
-				});
-			});
-		}
+		const auto& start = StartFallbacks();
+		std::erase_if(told, [&](const std::string& t) {
+			return std::any_of(again.begin(), again.end(), [&](const std::string& a) { return t.starts_with(a); }) &&
+			       std::none_of(start.begin(), start.end(), [&](const auto& f) { return !StartFallbackOver(f) && t == key_of(f); });
+		});
 	}
 	const uint64_t now = SDL_GetTicksNS();
 	const auto     all = FallbacksNow();
@@ -5078,10 +5101,15 @@ void FallbackNoticeTick() {
 	const IP::Fallback* ready = nullptr;
 	for (const auto& f: all) {
 		if (!IP::FallbackLasting(f)) continue;
-		const std::string key = f.row + "|" + f.asked + "|" + f.running;
+		const std::string key = key_of(f);
 		if (std::find(told.begin(), told.end(), key) != told.end()) continue;
 		auto it = std::find_if(waiting.begin(), waiting.end(), [&](const auto& w) { return w.first == key; });
 		const uint64_t since = it != waiting.end() ? it->second : now;
+		if (IP::FallbackRow(f.row) == IP::RowKey::Count && now - since >= 2000000000ull) {
+			tell(key);
+			if (f.row == "hdr" && f.source == "kyty") NotifySystemMessage("HDR changed", IP::FallbackText(f)); // (the start's: the run script said it)
+			continue;
+		}
 		still.emplace_back(key, since);
 		if (ready == nullptr && now - since >= 2000000000ull) ready = &f;
 	}
@@ -5089,9 +5117,7 @@ void FallbackNoticeTick() {
 	if (ready == nullptr) return;
 	const MenuState st = GetState();
 	if (st.page != Page::Closed && st.page != Page::Main && st.page != Page::Settings) return; // (after the other dialog)
-	const std::string key = ready->row + "|" + ready->asked + "|" + ready->running;
-	if (told.size() >= 64) told.erase(told.begin());
-	told.push_back(key);
+	tell(key_of(*ready));
 	g_fb_shown.f     = *ready;
 	g_fb_shown.lines = FallbackSetBack(*ready);
 	g_fb_back        = st;
