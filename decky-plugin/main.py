@@ -2389,7 +2389,7 @@ def _render_resolution(tid, version, defaults, menu, env):
     tdenv = defaults.get("env") if isinstance(defaults.get("env"), dict) else {}
     live = str(env.get("KYTY_LIVE_RENDER_SCALE", tdenv.get("KYTY_LIVE_RENDER_SCALE", "")))
     key = (_canon(tid), version)  # (a region's copy: the title's rows, G17)
-    backend = ("live" if key == (GFX_TITLE, GFX_VERSION) and live.startswith("menu")
+    backend = ("live" if key[0] == GFX_TITLE and key[1] in GFX_VERSIONS and live.startswith("menu")
                else "table" if key == RENDER_RES_TABLE
                else "step" if key == RENDER_RES_STEP and str(env.get("KYTY_RENDER_STEP_TABLE", "")) != "0"
                else "mode" if key in RENDER_RES_MODE and str(env.get("KYTY_RENDER_MODE_TABLE", "")) != "0"
