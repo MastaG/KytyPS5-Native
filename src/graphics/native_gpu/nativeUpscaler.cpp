@@ -1,4 +1,5 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
+#include "common/childLauncher.h"
 #include "graphics/native_gpu/imageOptionsCatalog.h"
 #include "graphics/native_gpu/imagePipeline.h"
 #include "graphics/presentation/postFx.h" // (the Sharpening row in both branches)
@@ -69,7 +70,6 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
-#include <spawn.h>
 #include <nlohmann/json.hpp>
 
 extern char** environ;
@@ -600,7 +600,7 @@ uint64_t          g_early_released = 0, g_early_checked = 0, g_early_suspect = 0
 // The helper's lifecycle. A switch between HLX networks restarts it (freed memory is not given back inside it:
 // vkd3d pools and the networks keep it), a switch to the title's FSR3 or an HLX failure stops it: it never holds
 // two networks, and nothing when HLX is not in use.
-pid_t                 g_hlx_pid = 0;
+Common::ChildLauncher::Child g_hlx_child; // the helper's process, when this Kyty started it
 std::vector<uint64_t> g_hlx_imports;              // KFD handles of the imported shared textures
 // KYTY_HLX_DEFER_FREE=1: a stopped helper's imports wait here until the GPU has passed the last boundary (and composite
 // draw) that reads them; the translator's RELEASE_MEM writes kRefDone. Bounded: at most kDeferredMax sets, each at most
@@ -857,10 +857,7 @@ std::string SpawnHlxServer() {
 	env.push_back("VKD3D_SHADER_CACHE_PATH=" + h + "/cache/hlx-game/vkd3d");
 	env.push_back("MESA_SHADER_CACHE_DIR=" + h + "/cache/hlx-game/mesa");
 	env.push_back("KYTY_HLX_SOCKET=" + sock);
-	std::vector<char*> envp;
-	for (auto& e: env) envp.push_back(e.data());
-	envp.push_back(nullptr);
-	std::string        exe  = h + "/helper/hlx_server.exe.so";
+	const std::string exe = h + "/helper/hlx_server.exe.so";
 	std::string dlss = "Z:" + h + "/dlls/hlx-dlss/helixsr.dll", ngx = "Z:" + h + "/logs/ngx";
 	for (char& c: dlss) {
 		if (c == '/') c = '\\';
@@ -870,27 +867,23 @@ std::string SpawnHlxServer() {
 	}
 	mkdir((h + "/logs/ngx").c_str(), 0755);
 	env.push_back("KYTY_HLX_NGX_DIR=" + ngx);
-	envp.clear();
-	for (auto& e: env) envp.push_back(e.data());
-	envp.push_back(nullptr);
 	// Through /bin/sh, which marks itself (and so Wine, its server and the helper, which inherit it) as the kernel's
 	// first choice should memory run out: the helper goes, its ~0.5 GB with it, and the title's FSR3 takes over,
 	// instead of the kernel taking something else or evicting GPU buffers under the native rings. (Raising one's own
 	// oom_score_adj needs no privilege.)
-	std::string sh = "/bin/sh", script = "echo 1000 > /proc/self/oom_score_adj; exec \"$0\" \"$@\"", dash_c = "-c";
-	std::vector<char*> argv = {sh.data(), dash_c.data(), script.data(), const_cast<char*>(w.c_str()), exe.data(), dll.data(), dlss.data(), nullptr};
-	const std::string  log  = h + "/logs/hlx_server-" + std::to_string(getpid()) + ".log";
-	posix_spawn_file_actions_t fa;
-	posix_spawn_file_actions_init(&fa);
-	posix_spawn_file_actions_addopen(&fa, 1, log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	posix_spawn_file_actions_adddup2(&fa, 1, 2);
-	pid_t      pid = 0;
+	// Not by this process: a child of it would wait in the GPU driver for the game's work to end (common/childLauncher.h).
+	Common::ChildLauncher::Request start;
+	start.program      = "/bin/sh";
+	start.args         = {"/bin/sh", "-c", "echo 1000 > /proc/self/oom_score_adj; exec \"$0\" \"$@\"", w, exe, dll, dlss};
+	start.env          = std::move(env);
+	start.log          = h + "/logs/hlx_server-" + std::to_string(getpid()) + ".log";
+	start.ends_with_us = true;
+	const std::string& log = start.log;
 	g_hlx_spawn_time.store(static_cast<int64_t>(std::time(nullptr))); // (HlxTierRead: HLX_FSR.log of this load only)
-	const int  r   = posix_spawn(&pid, sh.c_str(), &fa, nullptr, argv.data(), envp.data());
-	posix_spawn_file_actions_destroy(&fa);
-	g_hlx_pid = r == 0 ? pid : 0;
+	const int r   = Common::ChildLauncher::Spawn(start, &g_hlx_child);
+	const int pid = g_hlx_child.pid;
 	g_hlx_spawned_full.store(r == 0 ? (full ? 1 : 0) : -1);
-	LogJson("{\"event\":\"hlx_spawn\",\"status\":%d,\"pid\":%d,\"socket\":\"%s\",\"log\":\"%s\",\"fsr4_dll\":\"%s\"}", r, static_cast<int>(pid), sock.c_str(),
+	LogJson("{\"event\":\"hlx_spawn\",\"status\":%d,\"pid\":%d,\"socket\":\"%s\",\"log\":\"%s\",\"fsr4_dll\":\"%s\"}", r, pid, sock.c_str(),
 	        log.c_str(), full ? "hlx-full" : "hlx");
 	return r == 0 ? sock : std::string();
 }
@@ -900,6 +893,8 @@ void FreeImports(const std::vector<uint64_t>& handles);
 // The helper's answer to the layout: it makes its D3D12 or Vulkan device and the shared images first; the network itself is
 // built at the first frame (hlx_first_frame). dmorazasanchez waits 20 or 40 s; hlx_connected says what is normal here.
 constexpr int kLayoutReplyLimitSec = 40;
+// From the start of the process until it takes the connection: 0.4 s from a shell on the BC-250.
+constexpr double kConnectLimitSec = 40.0;
 
 bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 	g_server_state = 1;
@@ -924,23 +919,17 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 		if (in_process) {
 			Fsr3::Join(5.0);
 		}
-		if (g_hlx_pid > 0) {
-			int status = 0;
-			if (waitpid(g_hlx_pid, &status, WNOHANG) == 0) {
-				kill(g_hlx_pid, SIGKILL);
-				waitpid(g_hlx_pid, &status, 0);
-			}
-			g_hlx_pid = 0;
+		if (!Common::ChildLauncher::Exited(g_hlx_child, 0) && !Common::ChildLauncher::Kill(g_hlx_child, 2000)) {
+			LogJson("{\"event\":\"error\",\"what\":\"the helper does not end after SIGKILL\"}");
 		}
 	};
 	struct Result {
 		bool ok = false;
 		~Result() { g_server_state = ok ? 2 : -1; }
 	} result;
+	int  st     = 0; // the helper's wait status, once it has ended during the start
+	bool exited = false;
 	auto failed = [&](const char* why, int err) { // (before the layout reply; that and the import have their own line below)
-		int        st     = 0;
-		const bool exited = g_hlx_pid > 0 && waitpid(g_hlx_pid, &st, WNOHANG) == g_hlx_pid;
-		if (exited) g_hlx_pid = 0; // (reaped here)
 		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"%s\",\"errno\":%d,\"exited\":%d,\"exit_code\":%d,\"signal\":%d,\"ms\":%.0f}", why, err, exited ? 1 : 0,
 		        exited && WIFEXITED(st) ? WEXITSTATUS(st) : -1, exited && WIFSIGNALED(st) ? WTERMSIG(st) : 0, (MonoSec() - t_start) * 1e3);
 		cleanup();
@@ -953,8 +942,9 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 	} else {
 		std::string spawned;
 		const char* path = std::getenv("KYTY_HLX_SOCKET"); // a server started by the launcher
+		const bool  ours = path == nullptr;
 		g_hlx_spawn_time.store(0); // (SpawnHlxServer sets it for its own)
-		if (path == nullptr) {
+		if (ours) {
 			spawned = SpawnHlxServer();
 			if (spawned.empty()) {
 				return false;
@@ -967,14 +957,18 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 		std::strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
 		bool ok  = false;
 		int  err = 0;
-		for (int i = 0; i < 400 && !ok; i++) { // the server may still be starting (Wine, vkd3d, HLX context)
+		const double until = MonoSec() + kConnectLimitSec;
+		while (!ok && !exited && MonoSec() < until) { // the server may still be starting (Wine, vkd3d, HLX context)
 			ok = connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
-			if (!ok) {
-				err = errno;
-				std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			if (ok) break;
+			err = errno;
+			if (ours) { // (the process is the server itself, hlx_connected's "process": once it has ended nobody will answer)
+				exited = Common::ChildLauncher::Exited(g_hlx_child, 50, &st);
+			} else {
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
 			}
 		}
-		if (!ok) return failed("connect_timeout", err);
+		if (!ok) return failed(exited ? "exited" : "connect_timeout", err);
 	}
 	WireLayout l {};
 	l.magic = kLayoutMagic;
@@ -1077,7 +1071,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 	g_hlx = s;
 	char comm[32] = ""; // (what the spawned process is by now: Wine's loader or the server itself, gaps.md G135)
-	if (FILE* c = g_hlx_pid > 0 ? std::fopen(("/proc/" + std::to_string(g_hlx_pid) + "/comm").c_str(), "r") : nullptr; c != nullptr) {
+	if (FILE* c = g_hlx_child.pid > 0 ? std::fopen(("/proc/" + std::to_string(g_hlx_child.pid) + "/comm").c_str(), "r") : nullptr; c != nullptr) {
 		if (std::fgets(comm, sizeof(comm), c) != nullptr) comm[std::strcspn(comm, "\n\"\\")] = 0;
 		std::fclose(c);
 	}
@@ -2914,19 +2908,8 @@ void TeardownHlx() {
 	// helper never overlaps it.
 	const double t0 = MonoSec();
 	Fsr3::Join(5.0); // (the in-process FSR 3.1 server, when it was the one: its thread releases its device)
-	if (g_hlx_pid > 0) {
-		for (;;) {
-			int        status = 0;
-			const auto r      = waitpid(g_hlx_pid, &status, WNOHANG);
-			if (r == g_hlx_pid || r < 0) break;
-			if (MonoSec() - t0 > 5.0) {
-				kill(g_hlx_pid, SIGKILL);
-				waitpid(g_hlx_pid, &status, 0);
-				break;
-			}
-			std::this_thread::sleep_for(std::chrono::milliseconds(20));
-		}
-		g_hlx_pid = 0;
+	if (!Common::ChildLauncher::Exited(g_hlx_child, 5000) && !Common::ChildLauncher::Kill(g_hlx_child, 2000)) {
+		LogJson("{\"event\":\"error\",\"what\":\"the helper does not end after SIGKILL\"}");
 	}
 	for (bool alive = true; alive && MonoSec() - t0 < 5.0;) { // the server process proper (Wine's loader may differ)
 		alive = false;
