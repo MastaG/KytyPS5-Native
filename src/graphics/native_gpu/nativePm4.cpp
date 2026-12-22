@@ -2336,7 +2336,7 @@ static bool WaitRewindValid(const uint32_t* control) {
 // label, where the worker puts the real jump before it sets the label (Rayman Legends Retold: label at +0xf8, jump at
 // +0x100). The CP reads the jump after the wait; the inlining reads it at submission, when it is still empty (the work
 // is dropped) or a previous frame's. So the inlining waits for the label first, up to KYTY_NATIVE_GPU_CHAIN_WAIT_MS
-// (2000 by default, 0: off). Only for that layout: any other wait may be for the GPU, which this thread must not hold.
+// (off by default; PPSA34056's title defaults set 2000, the value it was tested with). Only for that layout: any other wait may be for the GPU, which this thread must not hold.
 static uint64_t ChainLabelOf(const uint32_t* pk, uint32_t len) {
 	constexpr uint32_t kWaitMem64 = 0x93;
 	if ((pk[0] >> 30u) != 3u || ((pk[0] >> 8u) & 0xffu) != kWaitMem64 || len != 9 || (pk[1] & 0x17u) != 0x13u || pk[4] != 1u || pk[5] != 0u ||
@@ -2349,7 +2349,7 @@ static uint64_t ChainLabelOf(const uint32_t* pk, uint32_t len) {
 static void WaitChainLabel(uint64_t label) {
 	static const int64_t limit_us = [] {
 		const char* v = std::getenv("KYTY_NATIVE_GPU_CHAIN_WAIT_MS");
-		return (v != nullptr && v[0] != '\0' ? std::strtoll(v, nullptr, 10) : 2000) * 1000;
+		return (v != nullptr && v[0] != '\0' ? std::strtoll(v, nullptr, 10) : 0) * 1000;
 	}();
 	const auto* at  = reinterpret_cast<const uint64_t*>(label);
 	auto        set = [at] { return __atomic_load_n(at, __ATOMIC_ACQUIRE) == 1u; };

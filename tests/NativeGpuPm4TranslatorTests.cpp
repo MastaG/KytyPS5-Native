@@ -8759,6 +8759,7 @@ int main() {
 	// The cases check the translator's forms with the strict packet check; TestValidateBlacklist the default one.
 	Libs::Graphics::NativeGpu::SetNativeIbValidation(true);
 	setenv("KYTY_NATIVE_GPU_CP_STATE", "0", 0);
+	setenv("KYTY_NATIVE_GPU_CHAIN_WAIT_MS", "2000", 0); // opt-in in the emulator (PPSA34056's title defaults); the test covers the wait
 	setenv("KYTY_NATIVE_GPU_TESS_FLUSH", "1", 0); // opt-in in the emulator; the test covers the flush
 	TestTranslateFastSame();
 	// Every case eight times: KYTY_NATIVE_GPU_TRANSLATE_FAST, _SPLIT and _REGISTER_ONCE off (the default), then in each
