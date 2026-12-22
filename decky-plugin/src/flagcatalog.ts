@@ -410,7 +410,7 @@ export const FLAG_TABS: FlagTab[] = [
         title: "Network",
         flags: [
           f("KYTY_DATA_MOUNT", "Writable /data for the game", "Off", "Gives the game a writable /data folder of its own (_Data/<title id>, also as /SYSTEM_ROOT/data), for a game or patch that keeps data there; without it such a store shows a loading error"),
-          f("KYTY_APP0_OVERLAY", "Replacement files beside the game", "Off", "Files in a folder named <title id>.overlay beside the game's folder or archive are used in place of the game's own files of the same path, and files only there are added; the game itself stays unchanged. The log lists every file used"),
+          f("KYTY_APP0_OVERLAY", "Replacement files beside the game", "On", "Files in a folder named <title id>.overlay beside the game's folder or archive are used in place of the game's own files of the same path, and files only there are added; the game itself stays unchanged. The log lists every file used. Off: the folder is ignored"),
           f("KYTY_NET_OFFLINE_ISOLATE", "Isolate offline games", "Off", "While the network is set as not connected, the game cannot reach outside the PC"),
         ],
       },

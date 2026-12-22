@@ -22,7 +22,8 @@ struct SystemOverlayVisualState {
 	uint64_t revision;
 };
 
-void                     InitializeSplashScreen(const std::filesystem::path& sce_sys);
+void                     InitializeSplashScreen(const std::filesystem::path& sce_sys,
+                                                const std::filesystem::path& overlay = {});
 void                     HideSplashScreen();
 void                     InitializeSystemOverlayInput(SDL_Window* window);
 void                     ShutdownSystemOverlayInput();

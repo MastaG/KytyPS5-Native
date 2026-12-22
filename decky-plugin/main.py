@@ -1643,11 +1643,27 @@ def _param_facts(param):
     }
 
 
+def _overlaid(path, rel):
+    """A file of a game FOLDER as the game gets it: the one in <title id>.overlay beside the folder when
+    there is one (Kyty's app overlay, KYTY_APP0_OVERLAY), else the folder's own. For an archive Kyty's
+    --zar-cat applies the same rule. The title id is the folder's own param.json's."""
+    own = os.path.join(path, rel)
+    try:
+        with open(os.path.join(path, "sce_sys", "param.json"), "rb") as f:
+            tid = (json.loads(f.read(1 << 20)).get("titleId") or "")
+    except (OSError, ValueError, AttributeError):
+        return own
+    if not re.fullmatch(r"[A-Z0-9]{4,16}", str(tid)):
+        return own
+    over = os.path.join(os.path.dirname(os.path.abspath(path)), tid + ".overlay", rel)
+    return over if os.path.isfile(over) else own
+
+
 def _sce_sys(path, name):
     """A file of the game's sce_sys, from the folder or from inside the archive; None when missing."""
     if not path.endswith(".zar"):
         try:
-            with open(os.path.join(path, "sce_sys", name), "rb") as f:
+            with open(_overlaid(path, os.path.join("sce_sys", name)), "rb") as f:
                 return f.read()
         except OSError:
             return None
@@ -1752,7 +1768,7 @@ def _executable_labels(path):
             stream = pipe.stdout
         else:
             pipe = None
-            stream = open(os.path.join(path, "eboot.bin"), "rb")
+            stream = open(_overlaid(path, "eboot.bin"), "rb")
     except OSError as e:
         decky.logger.error("add-ons of %s: %s", path, e)
         return None
@@ -2807,7 +2823,7 @@ def _patch_read(tid, version, again=False):
 def _icon(path, tid):
     """The shortcut's icon file: the folder's own, or one taken out of the archive."""
     if not path.endswith(".zar"):
-        return os.path.join(path, "sce_sys", "icon0.png")
+        return _overlaid(path, os.path.join("sce_sys", "icon0.png"))
     icon = os.path.join(ART_CACHE, f"{tid}-icon0.png")
     if not os.path.exists(icon):
         data = _sce_sys(path, "icon0.png")
@@ -2978,7 +2994,7 @@ def _ucp_reader(path):
     package is read where needed; one in a .zar comes out whole (Kyty's --zar-cat), is used and dropped,
     not kept in the .zar cache."""
     if not path.endswith(".zar"):
-        ucp = os.path.join(path, "sce_sys", "trophy2", "trophy00.ucp")
+        ucp = _overlaid(path, os.path.join("sce_sys", "trophy2", "trophy00.ucp"))
         try:
             total = os.path.getsize(ucp)
         except OSError:

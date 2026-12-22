@@ -2,6 +2,7 @@
 #include <SDL3/SDL_main.h>
 
 #include "common/emulatorConfig.h"
+#include "common/appOverlay.h"
 #include "common/archive.h"
 #include "common/file.h"
 #include "ArchiveTestFixture.h"
@@ -1615,6 +1616,33 @@ void CheckAppOverlay(const std::filesystem::path &root) {
   Check(!FileSystem::MountOverlay(big, "/nowhere").applied,
         "an overlay needs a mounted point");
   FileSystem::Umount("/app0");
+
+  // The emulator's own reads (common/appOverlay.h): the folder is named by the game's own param.json.
+  const auto zar_root = Common::MakeArchivePath(archive_dir / "game.zar");
+  const auto zar_overlay = archive_dir / "TEST00001.overlay";
+  WriteHostFile(zar_overlay / "sce_sys" / "Icon0.png", "icon");
+  ::unsetenv("KYTY_APP0_OVERLAY");
+  Check(Common::GameTitleId(zar_root) == "TEST00001" && Common::GameTitleId(folder) == "TEST00001" &&
+            Common::GameTitleId(root / "overlay-folder").empty(),
+        "the title ID comes from the game's own param.json");
+  Check(Common::AppOverlaySwitch() == 1 && Common::AppOverlayForGame(zar_root) == zar_overlay &&
+            Common::AppOverlayForGame(folder) == root / "overlay-folder" / "TEST00001.overlay" &&
+            Common::AppOverlayDir(archive_dir / "game.zar", "TEST00001") == zar_overlay &&
+            Common::AppOverlayDir(folder / "", "TEST00001") == root / "overlay-folder" / "TEST00001.overlay",
+        "the overlay folder lies beside the archive or the game folder, on by default");
+  Check(Common::AppOverlayFile(zar_overlay, "eboot.bin") == zar_overlay / "eboot.bin" &&
+            Common::AppOverlayFile(zar_overlay, "SCE_SYS/icon0.png") == zar_overlay / "sce_sys" / "Icon0.png" &&
+            Common::AppOverlayFile(zar_overlay, "sce_sys/param.json").empty() &&
+            Common::AppOverlayFile(zar_overlay, "assets").empty() &&
+            Common::AppOverlayFile(zar_overlay, "../game.zar").empty() &&
+            Common::AppOverlayFile({}, "eboot.bin").empty(),
+        "an overlay file is found with case ignored; folders, missing files and .. are not");
+  ::setenv("KYTY_APP0_OVERLAY", "0", 1);
+  Check(Common::AppOverlaySwitch() == 0 && Common::AppOverlayForGame(zar_root).empty(),
+        "KYTY_APP0_OVERLAY=0 turns the overlay off for the emulator's own reads");
+  ::setenv("KYTY_APP0_OVERLAY", "1", 1);
+  Check(Common::AppOverlaySwitch() == 2, "KYTY_APP0_OVERLAY=1 is on and asked for");
+  ::unsetenv("KYTY_APP0_OVERLAY");
 }
 
 // A folder mounted read-only at /app0 rejects mutations; /hostapp of the same folder stays writable.
