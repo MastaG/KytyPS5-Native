@@ -156,6 +156,7 @@ struct Snapshot {
 	ShaderTextureResource      pssr_exposure {}; // (KYTY_PSSR_TONEMAP_BRIDGE, mode bit kPackTonemap) the packet's 1x1 exposure image
 	std::array<Resource, kResCount> res {};
 	std::array<std::array<uint32_t, 2>, kResCount> dims {}; // this frame's packed extent per resource
+	std::array<uint32_t, 4>    mv_view {}; // (taa.motion_reconstruction) the view constant buffer's V#, read at the TAA's dispatch
 	std::array<uint8_t, 0x730> p {};
 	template <class T>
 	T Field(unsigned o) const {
@@ -483,9 +484,13 @@ constexpr uint64_t kCodePssrTmUnpackA0  = 0x23800; // (up to 0x200 bytes)
 constexpr uint64_t kPssrExposureSamples = 0x23A00;
 constexpr uint64_t kPssrTmTables        = 0x24000;
 constexpr uint64_t kPssrTmTableBytes    = 192;
-constexpr uint64_t kControlSize  = 0x27000;
+// taa.motion_vectors ue4_velocity_depth_v1: mv_ue4.s (up to 0x200 bytes) and its tables, one per slot (motionReconstruct.h)
+constexpr uint64_t kCodeMvUe4 = 0x27000;
+constexpr uint64_t kMvTables  = 0x27200;
+constexpr uint64_t kControlSize  = 0x2A000;
 static_assert(kPssrTables + kPssrTableCount * 128u <= kCodePssrPack && kPssrPackTables + kSlots * 128u <= kCodePssrTmUnpackA0 &&
-              kPssrExposureSamples + kSlots * 16u <= kPssrTmTables && kPssrTmTables + kSlots * kPssrTmTableBytes <= kControlSize);
+              kPssrExposureSamples + kSlots * 16u <= kPssrTmTables && kPssrTmTables + kSlots * kPssrTmTableBytes <= kCodeMvUe4);
+static_assert(kMvTables + kSlots * MotionReconstruct::kTableBytes <= kControlSize);
 // (KYTY_PPSA38500_TEMPORAL) The early reactive-mask copy: one 64-byte table per slot, after the composite tables.
 constexpr uint64_t kEarlyMaskTables = 0x1F000;
 static_assert(kCompositeWideTables + kSlots * kCompositeWideBytes <= kEarlyMaskTables && kEarlyMaskTables + kSlots * 64u <= kControlSize);
@@ -537,9 +542,14 @@ uint32_t BytesPerElement(uint32_t format) {
 		default: return 0; // deliberately narrow: each additional encoding needs its own check
 	}
 }
-bool Plain2D(const ShaderTextureResource& t) {
+// A 2D colour view of the whole first level, whatever its format: for an input a shader of ours loads through the
+// title's own T# and converts (taa.motion_reconstruction's velocity, mv_ue4.s), so no byte copy depends on the format.
+bool Plain2DShape(const ShaderTextureResource& t) {
 	return t.Type() == Prospero::ImageType::kColor2D && t.BaseLevel() == 0 && t.Depth() == 0 && t.BaseArray5() == 0 &&
-	       BytesPerElement(static_cast<uint32_t>(t.Format())) != 0 && t.Width5() + 1u >= 32 && t.Height5() + 1u >= 18;
+	       t.Width5() + 1u >= 32 && t.Height5() + 1u >= 18;
+}
+bool Plain2D(const ShaderTextureResource& t) {
+	return Plain2DShape(t) && BytesPerElement(static_cast<uint32_t>(t.Format())) != 0;
 }
 
 // ---- HLX server (helper/hlx_server.cpp) or the in-process FSR 3.1 server (nativeFsr3.cpp): upscaler/hlxWire.h ----
@@ -1083,6 +1093,8 @@ bool EnsureControl() {
 	std::memcpy(control.cpu + kCodePssrPack, k_upscaler_pssr_pack, sizeof(k_upscaler_pssr_pack));
 	static_assert(sizeof(k_upscaler_pssr_tm_unpack_a0) <= 0x200 && kCodePssrTmUnpackA0 + 0x200 <= kPssrExposureSamples);
 	std::memcpy(control.cpu + kCodePssrTmUnpackA0, k_upscaler_pssr_tm_unpack_a0, sizeof(k_upscaler_pssr_tm_unpack_a0));
+	static_assert(sizeof(k_upscaler_mv_ue4) <= 0x200 && kCodeMvUe4 + 0x200 <= kMvTables);
+	std::memcpy(control.cpu + kCodeMvUe4, k_upscaler_mv_ue4, sizeof(k_upscaler_mv_ue4));
 	*reinterpret_cast<volatile uint32_t*>(control.cpu + kRefDone)      = 0;
 	*reinterpret_cast<volatile uint32_t*>(control.cpu + kRefDone + 4u) = 0;
 	__builtin_ia32_sfence();
@@ -1147,7 +1159,8 @@ bool InitDevice(const Snapshot& s) {
 		                  (!s.res[i].present || (i == kReactive && Ppsa38500TemporalWanted()));
 		// (KYTY_NATIVE_PSSR=hlx-hdr: a PSSR packet's images are copied through their own T#s, which convert any 2D view.)
 		const bool pssr = s.stage == kPssrStage;
-		if (i == kExposure || (!mask && (!s.res[i].present || (!pssr && !Plain2D(s.res[i].t)))) ||
+		const bool mv_src = Prof().taa_mv_reconstruct && i == kMotion; // (its format is the profile's, checked at capture)
+		if (i == kExposure || (!mask && (!s.res[i].present || (!pssr && !(mv_src ? Plain2DShape(s.res[i].t) : Plain2D(s.res[i].t))))) ||
 		    (GetMode() == Mode::Hlx && (i == kDilatedMotion || i == kDilatedDepth))) {
 			continue;
 		}
@@ -1242,6 +1255,8 @@ bool InitDevice(const Snapshot& s) {
 		// Astro stores motion.xy in RGBA16F. The helper needs those two channels only; image_load/store converts
 		// through their real descriptors, avoiding a redundant 32 MiB at maximum resolution.
 		if (Prof().taa_raster && i == kMotion && r.format == 71u) r.format = 29u;
+		// (taa.motion_reconstruction) mv_ue4.s writes the motion field as two 16-bit floats, whatever the velocity's format.
+		if (Prof().taa_mv_reconstruct && i == kMotion) r.format = 29u;
 		r.bpp    = BytesPerElement(r.format);
 		full_bytes(r.w, r.h, r.bpp);
 		// KYTY_UPSCALER_FIT: the title's own target extent where neither a preset nor the output setting sized the region.
@@ -1396,6 +1411,31 @@ void WriteScaleTable(uint64_t table_off, const ShaderTextureResource& src, uint3
 uint64_t CopyCode(uint32_t format) {
 	// (by channels: the texture unit converts each side's encoding; 11_11_10 holds three)
 	return format == 71 || format == 36 ? kCodeCopy4 : format == 29 ? kCodeCopy2 : kCodeCopy1;
+}
+
+// The upscaler's motion input, written into HLX's motion region: a copy of the title's motion image through
+// `copy_table`, or, for a profile with taa.motion_reconstruction, the full motion field mv_ue4.s computes from the
+// title's velocity and depth and the view's ClipToPrevClip (motionReconstruct.h; its own table per slot). Every path
+// that fills the motion region goes through here.
+void EmitMotionInput(std::vector<uint32_t>& ib, const Snapshot& s, uint32_t slot, uint64_t copy_table, uint32_t w, uint32_t h,
+                     bool compute_ring) {
+	const auto& r = g_dev.region[kMotion];
+	if (!Prof().taa_mv_reconstruct) {
+		WriteCopyTable(copy_table, s.res[kMotion].t, g_dev.hlx[kMotion]);
+		EmitDispatch(ib, CopyCode(r.format), copy_table, r, w, h, compute_ring);
+		return;
+	}
+	static std::atomic<bool> noted {false};
+	if (!noted.exchange(true)) {
+		LogJson("{\"event\":\"motion_reconstruct\",\"kind\":\"ue4_velocity_depth_v1\",\"size\":[%u,%u],\"velocity_format\":%u,"
+		        "\"depth_format\":%u,\"matrix_off\":%u,\"scale\":%.6f,\"bias\":%.6f}",
+		        w, h, static_cast<unsigned>(s.res[kMotion].t.Format()), static_cast<unsigned>(s.res[kDepth].t.Format()),
+		        Prof().taa_mv_params.matrix_off, Prof().taa_mv_params.velocity_scale, Prof().taa_mv_params.velocity_bias);
+	}
+	const uint64_t t = kMvTables + static_cast<uint64_t>(slot % kSlots) * MotionReconstruct::kTableBytes;
+	MotionReconstruct::WriteTable(g_dev.control.cpu + t, s.res[kMotion].t.fields, g_dev.hlx[kMotion].fields, s.res[kDepth].t.fields,
+	                              s.mv_view.data(), Prof().taa_mv_params);
+	EmitDispatch(ib, kCodeMvUe4, t, r, w, h, compute_ring, MotionReconstruct::kVgprs);
 }
 
 // ---- Diagnostics: bounded CPU dumps of what pack produced -----------------------------------------
@@ -3966,7 +4006,7 @@ std::string Implausible(const Snapshot& s) {
 	for (unsigned i: kNeed) {
 		if (Prof().taa && (i == kReactive || i == kComposition)) continue; // (a TAA title has none: HLX gets cleared masks)
 		if (!s.res[i].present) return std::string(kNames[i]) + " not supplied";
-		if (!Plain2D(s.res[i].t)) {
+		if (!(Prof().taa_mv_reconstruct && i == kMotion ? Plain2DShape(s.res[i].t) : Plain2D(s.res[i].t))) {
 			char b[160];
 			std::snprintf(b, sizeof(b), "%s is not a plain 2D image in a handled format (format %u)", kNames[i],
 			              static_cast<unsigned>(s.res[i].t.Format()));
@@ -4965,7 +5005,7 @@ bool TaaShaderMatch(uint64_t shader) {
 	if (it == g_taa_shaders.end()) {
 		const uint64_t h = CodeHash64(shader);
 		if (h == 0 && !PatchedUnhashed(shader)) return false; // (unreadable now: asked again at its next dispatch)
-		it = g_taa_shaders.emplace(shader, h != 0 && h == P.taa_hash).first;
+		it = g_taa_shaders.emplace(shader, P.IsTaa(h)).first;
 		// KYTY_NATIVE_UPSCALER_LOG_SHADERS=1: every distinct compute shader the TAA match sees, with its code hash (to
 		// compare a profile's taa.shader_hash with what the title runs).
 		if (static const bool log_shaders = std::getenv("KYTY_NATIVE_UPSCALER_LOG_SHADERS") != nullptr; log_shaders) {
@@ -6028,6 +6068,12 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 			mask = {};
 		}
 	}
+	// (taa.motion_reconstruction) The view buffer's V#, for mv_ue4.s at this boundary: without it the velocity image is
+	// not a motion field, so the title's own TAA runs this frame.
+	if (P.taa_mv_reconstruct && !ReadPath(ud, ud_have, P.taa_mv_view, s.mv_view.data(), 16)) {
+		NoteFailure(false, "TAA motion reconstruction: the view constant buffer could not be read");
+		return;
+	}
 	float    jitter[2] {};
 	uint64_t ja = 0;
 	if (!ResolvePath(ud, ud_have, P.taa_jitter, &ja) || TryRead(ja, jitter, 8) != 8 || !std::isfinite(jitter[0]) || !std::isfinite(jitter[1])) {
@@ -6540,6 +6586,10 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 			unsigned k = 0;
 			for (unsigned i: {kDepth, kMotion}) {
 				const uint64_t et   = kEarlyTables + (slot * 2u + k++) * 64u;
+				if (i == kMotion) {
+					EmitMotionInput(early, *s, slot, et, std::min(w, g_dev.region[i].w), std::min(h, g_dev.region[i].h), compute_ring);
+					continue;
+				}
 				const uint64_t code = i == kDepth && Prof().taa_depth_linear ? kCodeCopy1Rz : CopyCode(g_dev.region[i].format);
 				WriteCopyTable(et, s->res[i].t, g_dev.hlx[i]);
 				EmitDispatch(early, code, et, g_dev.region[i], std::min(w, g_dev.region[i].w), std::min(h, g_dev.region[i].h), compute_ring);
@@ -6643,9 +6693,10 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 			const uint32_t format = i == kDepth ? 22u : i == kMotion ? 29u : 71u;
 			return s->res[i].present && r.bytes != 0 && r.format == format && s->dims[i][0] <= r.w && s->dims[i][1] <= r.h;
 		}
-		return s->res[i].present && Plain2D(t) && r.bytes != 0 && (ignore_extent || (s->dims[i][0] <= r.w && s->dims[i][1] <= r.h)) &&
+		return s->res[i].present && (Prof().taa_mv_reconstruct && i == kMotion ? Plain2DShape(t) : Plain2D(t)) && r.bytes != 0 && (ignore_extent || (s->dims[i][0] <= r.w && s->dims[i][1] <= r.h)) &&
 		       (static_cast<uint32_t>(t.Format()) == r.format ||
 		        (Prof().taa_raster && i == kMotion && static_cast<uint32_t>(t.Format()) == 71u && r.format == 29u) ||
+		        (Prof().taa_mv_reconstruct && i == kMotion && r.format == 29u) || // (EmitMotionInput reconstructs it)
 		        // (a table_bicubic_v1 composite's scene, the open-world title's 2_10_10_10: copy4 converts it into the RGBA16F colour region)
 		        (s->stage == 5 && i == kColor && Prof().taa_composite_table && r.format == 71u &&
 		         static_cast<uint32_t>(t.Format()) == CompositeSceneFormat()));
@@ -6762,6 +6813,10 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 					WriteTableAt(et, s->pssr_exposure, er, g_dev.control.va + ev);
 					EmitDispatch(out->before, kCodePack, et, er, 1, 1, compute_ring);
 				}
+				continue;
+			}
+			if (i == kMotion && !pssr) {
+				EmitMotionInput(out->before, *s, slot, t, s->dims[i][0], s->dims[i][1], compute_ring);
 				continue;
 			}
 			WriteCopyTable(t, s->res[i].t, g_dev.hlx[i]);
@@ -7865,7 +7920,7 @@ uint32_t PassthroughHookShader(uint64_t addr) {
 	auto                in = [h](const std::vector<uint64_t>& v) { return std::find(v.begin(), v.end(), h) != v.end(); };
 	// Boundaries, TAA routes and composites: every draw. The HDR UI blend (FgHdrUiSnapshot: the frame's first UI blend
 	// only) and keep-TAA notes (a hold renewed by any use): the first draw per boundary.
-	const bool cut = h == P.taa_hash || h == P.taa_consumer_hash || h == P.taa_out_consumer_hash || h == P.taa_composite_hash ||
+	const bool cut = P.IsTaa(h) || h == P.taa_consumer_hash || h == P.taa_out_consumer_hash || h == P.taa_composite_hash ||
 	                 h == P.taa_composite_hash_hdr || h == kPssrSceneCsHash || in(P.taa_consumer_hashes);
 	// The HUD-less composite (FgHudlessShaderMatch's lists): its hooks act once per boundary.
 	const bool     hl = h == P.taa_hl_hash || in(P.taa_hl_hashes) || in(P.taa_hl_hashes_hdr);
@@ -7885,6 +7940,7 @@ uint32_t PassthroughHookShader(uint64_t addr) {
 	if (static unsigned told = 0; c != kPtShaderNone && told < 32) {
 		told++;
 		const char* why = h == P.taa_hash                 ? "taa_hash"
+		                  : P.IsTaaUpsampling(h)          ? "taa_upsampling_hashes"
 		                  : h == P.taa_consumer_hash      ? "taa_consumer_hash"
 		                  : h == P.taa_out_consumer_hash  ? "taa_out_consumer_hash"
 		                  : h == P.taa_composite_hash     ? "taa_composite_hash"
