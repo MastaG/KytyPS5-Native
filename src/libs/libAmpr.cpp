@@ -18,6 +18,8 @@
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
 #include "graphics/native_gpu/gemBacking.h"
+#include "common/deviceThread.h"
+#include <pthread.h>
 #endif
 
 #include <algorithm>
@@ -871,8 +873,28 @@ static void LogRefusedAppend(const char* why, uint64_t command_buffer, const Com
 	             header ? ReadCommandBufferUnchecked<uint32_t>(command_buffer + COMMAND_BUFFER_TYPE_OFFSET) : 0u);
 }
 
+// #70: KYTY_AMPR_CMDBUF_OVERFLOW=1 (live, off by default until it has more game tests): a record that no longer fits
+// the title's command buffer is still accepted. Kyty runs the commands from state.commands, not from the guest buffer,
+// so the record is kept there, the header's offset and count still advance, and only the copy into guest memory is
+// skipped (it goes to a scratch buffer instead), so nothing is written past the buffer. Off: refused, as before (a
+// title that checks the result stops on int 0x41). AnyPS5 grows the buffer for the same reason (AnyPS5#11727).
+static bool CommandBufferOverflowOn() {
+	static const Common::Live::Int overflow("KYTY_AMPR_CMDBUF_OVERFLOW", 0);
+	return overflow.Get() != 0;
+}
+
+// Where a record's bytes go: the guest buffer, or (past a full buffer, see above) a scratch buffer nobody reads.
+static void* CommandBufferRecordAddress(const CommandBufferState* state, bool in_guest, uint64_t record_size) {
+	alignas(16) static thread_local uint8_t scratch[64];
+	if (in_guest) {
+		return reinterpret_cast<void*>(state->buffer + state->write_offset);
+	}
+	return record_size <= sizeof(scratch) ? scratch : nullptr;
+}
+
 static bool EnsureCommandBufferRecordSpace(uint64_t command_buffer, CommandBufferState* state,
-                                           uint64_t record_size) {
+                                           uint64_t record_size, bool* in_guest) {
+	*in_guest       = true;
 	const char* why = nullptr;
 	if (state == nullptr || record_size == 0) {
 		why = "no state or empty record";
@@ -881,6 +903,17 @@ static bool EnsureCommandBufferRecordSpace(uint64_t command_buffer, CommandBuffe
 	} else if (state->buffer == 0) {
 		why = "no buffer";
 	} else if (record_size > state->size || state->write_offset > state->size - record_size) {
+		if (CommandBufferOverflowOn() && state->write_offset + record_size <= std::numeric_limits<uint32_t>::max()) {
+			static std::atomic<uint32_t> told {0};
+			if (told.fetch_add(1, std::memory_order_relaxed) == 0) {
+				std::fprintf(stderr,
+				             "ampr: command buffer 0x%llx full (size %llu), keeping records past it outside guest memory "
+				             "(KYTY_AMPR_CMDBUF_OVERFLOW); said once\n",
+				             static_cast<unsigned long long>(command_buffer), static_cast<unsigned long long>(state->size));
+			}
+			*in_guest = false;
+			return true;
+		}
 		why = "full";
 	} else if (!ValidateCommandBufferBacking(state)) {
 		why = "buffer not in guest memory";
@@ -1174,14 +1207,17 @@ static bool AppendReadFileRecord(uint64_t command_buffer, uint8_t opcode, uint32
 	}
 
 	auto& state = it->second;
-	if (!EnsureCommandBufferRecordSpace(command_buffer, &state, record_size)) {
+	bool  in_guest = true;
+	if (!EnsureCommandBufferRecordSpace(command_buffer, &state, record_size, &in_guest)) {
 		return false;
 	}
 
 	const auto record_offset = state.write_offset;
 	const auto record=EncodeAprReadRecord(opcode,file_id,destination,size,file_offset,record_size);
     if(record_size>sizeof(record) || record[0]==0) return false;
-    std::memcpy(reinterpret_cast<void*>(state.buffer+record_offset),record.data(),static_cast<size_t>(record_size));
+    void* record_addr=CommandBufferRecordAddress(&state,in_guest,record_size);
+    if(record_addr==nullptr) return false;
+    std::memcpy(record_addr,record.data(),static_cast<size_t>(record_size));
 	state.commands.push_back({record_offset, CommandBufferState::ReadFileCommand {
 	                                             file_id, destination, size, file_offset}});
 	if (!CommitCommandBufferRecord(command_buffer, &state, record_size)) {
@@ -1210,13 +1246,17 @@ static bool AppendKernelEventRecord(uint64_t command_buffer, uint64_t eq, int32_
 	}
 
 	auto& state = it->second;
-	if (!EnsureCommandBufferRecordSpace(command_buffer, &state, KERNEL_EVENT_RECORD_SIZE)) {
+	bool  in_guest = true;
+	if (!EnsureCommandBufferRecordSpace(command_buffer, &state, KERNEL_EVENT_RECORD_SIZE, &in_guest)) {
 		return false;
 	}
 
 	const auto record_offset = state.write_offset;
-	std::memcpy(reinterpret_cast<void*>(state.buffer + record_offset), record.data(),
-	            sizeof(record));
+	void*      record_addr   = CommandBufferRecordAddress(&state, in_guest, KERNEL_EVENT_RECORD_SIZE);
+	if (record_addr == nullptr) {
+		return false;
+	}
+	std::memcpy(record_addr, record.data(), sizeof(record));
 	state.commands.push_back(
 	    {record_offset, CommandBufferState::KernelEventCommand {eq, id, data}});
 	return CommitCommandBufferRecord(command_buffer, &state, KERNEL_EVENT_RECORD_SIZE);
@@ -1364,11 +1404,15 @@ static bool AppendCommandRecord(uint64_t command_buffer, CommandBufferState::Com
 	}
 
 	auto& state = it->second;
-	if (!EnsureCommandBufferRecordSpace(command_buffer, &state, record_size)) {
+	bool  in_guest = true;
+	if (!EnsureCommandBufferRecordSpace(command_buffer, &state, record_size, &in_guest)) {
 		return false;
 	}
 
-	auto* record_addr    = reinterpret_cast<void*>(state.buffer + state.write_offset);
+	auto* record_addr = CommandBufferRecordAddress(&state, in_guest, record_size);
+	if (record_addr == nullptr) {
+		return false;
+	}
 	std::memset(record_addr, 0, static_cast<size_t>(record_size));
     if(const auto* m=std::get_if<CommandBufferState::AmmMapCommand>(&command)) {
         unsigned kind=3;
@@ -2577,6 +2621,31 @@ private:
 	}
 
 	void Run(const std::stop_token& stop) {
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+		// A name of their own: KYTY_GUEST_CPU_THREADS can then send the archive readers to the title's CPUs
+		// (kernel/pthread.cpp keeps CPU 12, the main thread's, out of that mask) without taking every other unnamed Kyty
+		// thread along. On the BC-250, CPU 13 is CPU 12's SMT twin: with the readers on Kyty's 13-15, the title's main
+		// thread and the PM4 translator lose part of their core (about 22 % of the main thread's throughput, measured on a BC-250).
+		pthread_setname_np(pthread_self(), m_engine == Engine::Apr ? "kyty-apr" : "kyty-amm");
+		// KYTY_APR_DEVICE_PRIO=N (default 0: off): the APR readers run SCHED_FIFO N, as a device beside the title (the
+		// console's storage controller decompresses in hardware), like the audio devices (Common::Thread::RunAsDevice):
+		// on the title's CPUs a busy title then cannot leave the streaming behind.
+		if (m_engine == Engine::Apr) {
+			if (const char* v = std::getenv("KYTY_APR_DEVICE_PRIO"); v != nullptr && std::atoi(v) > 0) {
+				const bool ok = Common::Thread::RunAsDevice("KYTY_APR_DEVICE_PRIO", std::clamp(std::atoi(v), 1, 9)); // below the audio devices' 10
+				// What the thread really got: policy, level and CPUs, once per thread; a refusal says so,
+				// and the thread goes on as an ordinary one.
+				sched_param sp {};
+				int         pol = -1;
+				pthread_getschedparam(pthread_self(), &pol, &sp);
+				cpu_set_t cs;
+				CPU_ZERO(&cs);
+				sched_getaffinity(0, sizeof(cs), &cs);
+				std::fprintf(stderr, "apr device: %s %s, policy %d level %d, %d CPUs\n", m_engine == Engine::Apr ? "kyty-apr" : "kyty-amm",
+				             ok ? "real-time" : "REFUSED (ordinary thread)", pol, sp.sched_priority, CPU_COUNT(&cs));
+			}
+		}
+#endif
         // Only the APR engine's ordinary host-stack workers can use the direct archive route.
         const char* direct = std::getenv("KYTY_APR_HOST_ARCHIVE");
         if (m_engine == Engine::Apr && direct && direct[0]=='1') Common::SetArchiveHostWorker(true);
@@ -2791,12 +2860,18 @@ private:
 				// Off: every waiting worker polls, as before.
 				// KYTY_AMPR_SINGLE_POLLER=1 is the same switch under etisare/dev's name (read once there, live here).
 				static const Common::Live::Int one_poller("KYTY_APR_ONE_POLLER", 0);
+				// KYTY_APR_POLL_US (live, default 100): the poller's period. Every wait it polls for is also
+				// woken by an event (Wake, PokeOther) when this process satisfies it; the poll only catches what the GPU
+				// writes. At 100 us the one poller makes ~10 000 wakeups/s on Kyty's saturated CPUs (500 us cut
+				// overrun time by 18 % on a BC-250, three routes).
+				static const Common::Live::Int poll_us("KYTY_APR_POLL_US", 100);
+				const auto poll = std::chrono::microseconds(std::clamp<int64_t>(poll_us.Get(), 20, 5000));
 				static const Common::Live::Int single_poller("KYTY_AMPR_SINGLE_POLLER", 0);
 				if (waiting && one_poller.Get() == 0 && single_poller.Get() == 0) {
-					m_cv.wait_for(lock, std::chrono::microseconds(100), moved);
+					m_cv.wait_for(lock, poll, moved);
 				} else if (waiting && !m_polling) {
 					m_polling = true;
-					m_cv.wait_for(lock, std::chrono::microseconds(100), moved);
+					m_cv.wait_for(lock, poll, moved);
 					m_polling = false;
 				} else if (waiting) {
 					m_poll_sleepers++;
@@ -2988,13 +3063,17 @@ static bool AdvanceCommandBuffer(uint64_t command_buffer, uint64_t record_size, 
 	}
 
 	auto& state = it->second;
-	if (!EnsureCommandBufferRecordSpace(command_buffer, &state, record_size)) {
+	bool  in_guest = true;
+	if (!EnsureCommandBufferRecordSpace(command_buffer, &state, record_size, &in_guest)) {
 		return false;
 	}
 
-	std::memset(reinterpret_cast<void*>(state.buffer + state.write_offset), 0,
-	            static_cast<size_t>(record_size));
-    if(first_word && record_size>=4) std::memcpy(reinterpret_cast<void*>(state.buffer+state.write_offset),&first_word,4);
+	void* record_addr = CommandBufferRecordAddress(&state, in_guest, record_size);
+	if (record_addr == nullptr) {
+		return false;
+	}
+	std::memset(record_addr, 0, static_cast<size_t>(record_size));
+    if(first_word && record_size>=4) std::memcpy(record_addr,&first_word,4);
 	return CommitCommandBufferRecord(command_buffer, &state, record_size);
 }
 

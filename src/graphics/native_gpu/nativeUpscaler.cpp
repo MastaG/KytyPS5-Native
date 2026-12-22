@@ -21,6 +21,7 @@
 #include "graphics/presentation/window/makoFrameGen.h"
 #include "graphics/presentation/window/makoRuntime.h"
 #include "kernel/memory.h"
+#include "loader/renderDrsBounds.h"
 #include "loader/renderModeTable.h"
 #include "loader/renderResolution.h"
 #include "loader/pssrUnlock.h"
@@ -156,6 +157,7 @@ struct Snapshot {
 	ShaderTextureResource      pssr_exposure {}; // (KYTY_PSSR_TONEMAP_BRIDGE, mode bit kPackTonemap) the packet's 1x1 exposure image
 	std::array<Resource, kResCount> res {};
 	std::array<std::array<uint32_t, 2>, kResCount> dims {}; // this frame's packed extent per resource
+	std::array<uint32_t, 4>    mv_view {}; // (taa.motion_reconstruction) the view constant buffer's V#, read at the TAA's dispatch
 	std::array<uint8_t, 0x730> p {};
 	template <class T>
 	T Field(unsigned o) const {
@@ -169,7 +171,7 @@ enum class Mode { Off, Probe, Roundtrip, Passthrough, Hlx };
 std::atomic<int> g_upscaler {0};   // UpscalerKind, set by the settings (menu, file, KYTY_NATIVE_UPSCALER=hlx)
 std::atomic<int> g_level {-1};     // -1 dynamic, else a level of the 128x72 grid (LevelSize; 16+ below the title's table)
 std::atomic<int> g_preset {0};     // Preset
-std::atomic<int> g_output_h {0};   // HLX output height (1440, 1800); 0 the title's own output
+std::atomic<int> g_output_h {0};   // HLX output height (1080, 1440, 1800); 0 the title's own output
 std::atomic<bool> g_output_kept_told {false}; // hlx_output_kept logged (once a run)
 std::atomic<bool> g_full_missing {false};     // HLX FSR 4 Full asked for at start, its DLL missing: Lite runs (FallbackTick)
 std::atomic<uint32_t> g_hlx_runs {0};         // the helper's backend from its layout reply (Wire::Runs; 0 unknown: G50)
@@ -370,6 +372,12 @@ bool StartupSized() {
 	return Prof().taa_startup_presets || RrCompositeLevel() > 0;
 }
 
+// The output height a Kyty upscaler takes for KYTY_UPSCALE_OUTPUT=<h>, 0 for the title's own (4K). 1080 only with a startup
+// render plan made for a 1080p output (kytyps5-run.sh, #73): the other plans and tables render at 1080p or more there.
+int HlxOutputHeight(int h) {
+	return h == 1800 || h == 1440 || (h == 1080 && Prof().taa_startup_presets && Prof().taa_preset_reference_height == 1080) ? h : 0;
+}
+
 // The title's final composite pass: the SDR one (upscale_composite) or its HDR one (upscale_composite.hdr). Which one
 // runs is the title's choice (its own HDR setting), not only what videoOut told it: the pass that matched decides
 // (g_composite_seen); before any did, what videoOut told the title (NoteTitleHdr). The HDR scene is scene-referred: no
@@ -483,9 +491,13 @@ constexpr uint64_t kCodePssrTmUnpackA0  = 0x23800; // (up to 0x200 bytes)
 constexpr uint64_t kPssrExposureSamples = 0x23A00;
 constexpr uint64_t kPssrTmTables        = 0x24000;
 constexpr uint64_t kPssrTmTableBytes    = 192;
-constexpr uint64_t kControlSize  = 0x27000;
+// taa.motion_vectors ue4_velocity_depth_v1: mv_ue4.s (up to 0x200 bytes) and its tables, one per slot (motionReconstruct.h)
+constexpr uint64_t kCodeMvUe4 = 0x27000;
+constexpr uint64_t kMvTables  = 0x27200;
+constexpr uint64_t kControlSize  = 0x2A000;
 static_assert(kPssrTables + kPssrTableCount * 128u <= kCodePssrPack && kPssrPackTables + kSlots * 128u <= kCodePssrTmUnpackA0 &&
-              kPssrExposureSamples + kSlots * 16u <= kPssrTmTables && kPssrTmTables + kSlots * kPssrTmTableBytes <= kControlSize);
+              kPssrExposureSamples + kSlots * 16u <= kPssrTmTables && kPssrTmTables + kSlots * kPssrTmTableBytes <= kCodeMvUe4);
+static_assert(kMvTables + kSlots * MotionReconstruct::kTableBytes <= kControlSize);
 // (KYTY_PPSA38500_TEMPORAL) The early reactive-mask copy: one 64-byte table per slot, after the composite tables.
 constexpr uint64_t kEarlyMaskTables = 0x1F000;
 static_assert(kCompositeWideTables + kSlots * kCompositeWideBytes <= kEarlyMaskTables && kEarlyMaskTables + kSlots * 64u <= kControlSize);
@@ -537,9 +549,14 @@ uint32_t BytesPerElement(uint32_t format) {
 		default: return 0; // deliberately narrow: each additional encoding needs its own check
 	}
 }
-bool Plain2D(const ShaderTextureResource& t) {
+// A 2D colour view of the whole first level, whatever its format: for an input a shader of ours loads through the
+// title's own T# and converts (taa.motion_reconstruction's velocity, mv_ue4.s), so no byte copy depends on the format.
+bool Plain2DShape(const ShaderTextureResource& t) {
 	return t.Type() == Prospero::ImageType::kColor2D && t.BaseLevel() == 0 && t.Depth() == 0 && t.BaseArray5() == 0 &&
-	       BytesPerElement(static_cast<uint32_t>(t.Format())) != 0 && t.Width5() + 1u >= 32 && t.Height5() + 1u >= 18;
+	       t.Width5() + 1u >= 32 && t.Height5() + 1u >= 18;
+}
+bool Plain2D(const ShaderTextureResource& t) {
+	return Plain2DShape(t) && BytesPerElement(static_cast<uint32_t>(t.Format())) != 0;
 }
 
 // ---- HLX server (helper/hlx_server.cpp) or the in-process FSR 3.1 server (nativeFsr3.cpp): upscaler/hlxWire.h ----
@@ -1083,6 +1100,8 @@ bool EnsureControl() {
 	std::memcpy(control.cpu + kCodePssrPack, k_upscaler_pssr_pack, sizeof(k_upscaler_pssr_pack));
 	static_assert(sizeof(k_upscaler_pssr_tm_unpack_a0) <= 0x200 && kCodePssrTmUnpackA0 + 0x200 <= kPssrExposureSamples);
 	std::memcpy(control.cpu + kCodePssrTmUnpackA0, k_upscaler_pssr_tm_unpack_a0, sizeof(k_upscaler_pssr_tm_unpack_a0));
+	static_assert(sizeof(k_upscaler_mv_ue4) <= 0x200 && kCodeMvUe4 + 0x200 <= kMvTables);
+	std::memcpy(control.cpu + kCodeMvUe4, k_upscaler_mv_ue4, sizeof(k_upscaler_mv_ue4));
 	*reinterpret_cast<volatile uint32_t*>(control.cpu + kRefDone)      = 0;
 	*reinterpret_cast<volatile uint32_t*>(control.cpu + kRefDone + 4u) = 0;
 	__builtin_ia32_sfence();
@@ -1147,7 +1166,8 @@ bool InitDevice(const Snapshot& s) {
 		                  (!s.res[i].present || (i == kReactive && Ppsa38500TemporalWanted()));
 		// (KYTY_NATIVE_PSSR=hlx-hdr: a PSSR packet's images are copied through their own T#s, which convert any 2D view.)
 		const bool pssr = s.stage == kPssrStage;
-		if (i == kExposure || (!mask && (!s.res[i].present || (!pssr && !Plain2D(s.res[i].t)))) ||
+		const bool mv_src = Prof().taa_mv_reconstruct && i == kMotion; // (its format is the profile's, checked at capture)
+		if (i == kExposure || (!mask && (!s.res[i].present || (!pssr && !(mv_src ? Plain2DShape(s.res[i].t) : Plain2D(s.res[i].t))))) ||
 		    (GetMode() == Mode::Hlx && (i == kDilatedMotion || i == kDilatedDepth))) {
 			continue;
 		}
@@ -1223,7 +1243,7 @@ bool InitDevice(const Snapshot& s) {
 			r.h = target.second;
 		}
 		// The composite route: the TAA's output is render-sized, so the target above never applies. HLX's output there is
-		// the composite's scene, whose bicubic stretch takes it to the display: KYTY_UPSCALE_OUTPUT 1440 / 1800 sizes it
+		// the composite's scene, whose bicubic stretch takes it to the display: KYTY_UPSCALE_OUTPUT 1080 / 1440 / 1800 sizes it
 		// (HLX 1080p -> 1440p, the title's composite -> 4K), at the display's aspect ratio. An output equal to the render
 		// height (PPSA38500 quality 2560x1440 at output 1440) is HLX at 1:1 (anti-aliasing only); an output below the render
 		// height is not applied (HLX does not downscale): HLX keeps the 4K output then, and the log says so once.
@@ -1242,6 +1262,8 @@ bool InitDevice(const Snapshot& s) {
 		// Astro stores motion.xy in RGBA16F. The helper needs those two channels only; image_load/store converts
 		// through their real descriptors, avoiding a redundant 32 MiB at maximum resolution.
 		if (Prof().taa_raster && i == kMotion && r.format == 71u) r.format = 29u;
+		// (taa.motion_reconstruction) mv_ue4.s writes the motion field as two 16-bit floats, whatever the velocity's format.
+		if (Prof().taa_mv_reconstruct && i == kMotion) r.format = 29u;
 		r.bpp    = BytesPerElement(r.format);
 		full_bytes(r.w, r.h, r.bpp);
 		// KYTY_UPSCALER_FIT: the title's own target extent where neither a preset nor the output setting sized the region.
@@ -1396,6 +1418,31 @@ void WriteScaleTable(uint64_t table_off, const ShaderTextureResource& src, uint3
 uint64_t CopyCode(uint32_t format) {
 	// (by channels: the texture unit converts each side's encoding; 11_11_10 holds three)
 	return format == 71 || format == 36 ? kCodeCopy4 : format == 29 ? kCodeCopy2 : kCodeCopy1;
+}
+
+// The upscaler's motion input, written into HLX's motion region: a copy of the title's motion image through
+// `copy_table`, or, for a profile with taa.motion_reconstruction, the full motion field mv_ue4.s computes from the
+// title's velocity and depth and the view's ClipToPrevClip (motionReconstruct.h; its own table per slot). Every path
+// that fills the motion region goes through here.
+void EmitMotionInput(std::vector<uint32_t>& ib, const Snapshot& s, uint32_t slot, uint64_t copy_table, uint32_t w, uint32_t h,
+                     bool compute_ring) {
+	const auto& r = g_dev.region[kMotion];
+	if (!Prof().taa_mv_reconstruct) {
+		WriteCopyTable(copy_table, s.res[kMotion].t, g_dev.hlx[kMotion]);
+		EmitDispatch(ib, CopyCode(r.format), copy_table, r, w, h, compute_ring);
+		return;
+	}
+	static std::atomic<bool> noted {false};
+	if (!noted.exchange(true)) {
+		LogJson("{\"event\":\"motion_reconstruct\",\"kind\":\"ue4_velocity_depth_v1\",\"size\":[%u,%u],\"velocity_format\":%u,"
+		        "\"depth_format\":%u,\"matrix_off\":%u,\"scale\":%.6f,\"bias\":%.6f}",
+		        w, h, static_cast<unsigned>(s.res[kMotion].t.Format()), static_cast<unsigned>(s.res[kDepth].t.Format()),
+		        Prof().taa_mv_params.matrix_off, Prof().taa_mv_params.velocity_scale, Prof().taa_mv_params.velocity_bias);
+	}
+	const uint64_t t = kMvTables + static_cast<uint64_t>(slot % kSlots) * MotionReconstruct::kTableBytes;
+	MotionReconstruct::WriteTable(g_dev.control.cpu + t, s.res[kMotion].t.fields, g_dev.hlx[kMotion].fields, s.res[kDepth].t.fields,
+	                              s.mv_view.data(), Prof().taa_mv_params);
+	EmitDispatch(ib, kCodeMvUe4, t, r, w, h, compute_ring, MotionReconstruct::kVgprs);
 }
 
 // ---- Diagnostics: bounded CPU dumps of what pack produced -----------------------------------------
@@ -3361,9 +3408,8 @@ void LoadSettings() {
 	}
 	// The Sharpening row (KYTY_SHARPEN, else the former KYTY_UPSCALER_SHARPNESS: PostFx::SharpenStep) goes to the
 	// upscaler in use (ApplySharpen, at the end).
-	if (const char* o = std::getenv("KYTY_UPSCALE_OUTPUT")) { // 2160 (or native) | 1800 | 1440: HLX's output resolution
-		const int h = std::atoi(o);
-		g_output_h  = h == 1800 || h == 1440 ? h : 0;
+	if (const char* o = std::getenv("KYTY_UPSCALE_OUTPUT")) { // 2160 (or native) | 1800 | 1440 | 1080: HLX's output resolution
+		g_output_h = HlxOutputHeight(std::atoi(o));
 	}
 	if (EnvMode() == Mode::Hlx) g_upscaler = static_cast<int>(UpscalerKind::Hlx);
 	if (const char* p = std::getenv("KYTY_UPSCALE_PRESET")) {
@@ -3578,7 +3624,7 @@ namespace {
 // The output height presets are relative to: HLX's chosen output resolution, else the title's (4K) output.
 // The title's FSR3 always outputs at the title's resolution.
 int TargetHeight(UpscalerKind u, int output_h) {
-	return u != UpscalerKind::Game && (output_h == 1800 || output_h == 1440) ? output_h : 2160;
+	return u != UpscalerKind::Game && (output_h == 1800 || output_h == 1440 || output_h == 1080) ? output_h : 2160;
 }
 // The grid level (128x72 steps from 3840x2160: the title's own table, then the same steps below it) nearest to
 // each preset's ratio at `target_h` (nearest in log scale), never above the target. At 4K: DLAA 0 (3840x2160),
@@ -3910,7 +3956,7 @@ void ApplySettings(const Settings& in) {
 		g_up_note.clear();
 	}
 	if (static_cast<int>(in.upscaler) != g_upscaler.load()) g_full_missing = false; // (another choice: Full is no longer the one asked)
-	const int output_h = in.output_h == 1800 || in.output_h == 1440 ? in.output_h : 0;
+	const int output_h = HlxOutputHeight(in.output_h);
 	int       level    = in.preset == Preset::Custom ? in.level : PresetLevelFor(in.preset, TargetHeight(in.upscaler, output_h));
 	if (const int l = RrCompositeLevel(); l > 0) level = l; // (the render mode table's size holds until the next start)
 	if (static_cast<int>(in.upscaler) != g_upscaler.load() && g_dev.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0) {
@@ -3966,7 +4012,7 @@ std::string Implausible(const Snapshot& s) {
 	for (unsigned i: kNeed) {
 		if (Prof().taa && (i == kReactive || i == kComposition)) continue; // (a TAA title has none: HLX gets cleared masks)
 		if (!s.res[i].present) return std::string(kNames[i]) + " not supplied";
-		if (!Plain2D(s.res[i].t)) {
+		if (!(Prof().taa_mv_reconstruct && i == kMotion ? Plain2DShape(s.res[i].t) : Plain2D(s.res[i].t))) {
 			char b[160];
 			std::snprintf(b, sizeof(b), "%s is not a plain 2D image in a handled format (format %u)", kNames[i],
 			              static_cast<unsigned>(s.res[i].t.Format()));
@@ -4215,6 +4261,9 @@ void FallbackTick() {
 	if (now - last < std::chrono::milliseconds(500) || (!TitleSupported() && !pssr_route)) return;
 	last                 = now;
 	const auto  up       = static_cast<UpscalerKind>(g_upscaler.load());
+	// (taa.upsampling_shader_hashes) the engine's TAA upsampling follows the upscaler asked for: on with Kyty's, so it
+	// writes at the output size; the game's own value with the game's.
+	if (!Prof().taa_upsampling_hashes.empty()) Loader::RenderDrsBounds::WantUpsampling(up != UpscalerKind::Game);
 	const char* asked    = g_full_missing.load() ? UpscalerName(UpscalerKind::HlxFull) : UpscalerName(up);
 	const char* game     = UpscalerName(UpscalerKind::Game);
 	std::string running, why;
@@ -4970,7 +5019,7 @@ bool TaaShaderMatch(uint64_t shader) {
 	if (it == g_taa_shaders.end()) {
 		const uint64_t h = CodeHash64(shader);
 		if (h == 0 && !PatchedUnhashed(shader)) return false; // (unreadable now: asked again at its next dispatch)
-		it = g_taa_shaders.emplace(shader, h != 0 && h == P.taa_hash).first;
+		it = g_taa_shaders.emplace(shader, P.IsTaa(h)).first;
 		// KYTY_NATIVE_UPSCALER_LOG_SHADERS=1: every distinct compute shader the TAA match sees, with its code hash (to
 		// compare a profile's taa.shader_hash with what the title runs).
 		if (static const bool log_shaders = std::getenv("KYTY_NATIVE_UPSCALER_LOG_SHADERS") != nullptr; log_shaders) {
@@ -6033,6 +6082,12 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 			mask = {};
 		}
 	}
+	// (taa.motion_reconstruction) The view buffer's V#, for mv_ue4.s at this boundary: without it the velocity image is
+	// not a motion field, so the title's own TAA runs this frame.
+	if (P.taa_mv_reconstruct && !ReadPath(ud, ud_have, P.taa_mv_view, s.mv_view.data(), 16)) {
+		NoteFailure(false, "TAA motion reconstruction: the view constant buffer could not be read");
+		return;
+	}
 	float    jitter[2] {};
 	uint64_t ja = 0;
 	if (!ResolvePath(ud, ud_have, P.taa_jitter, &ja) || TryRead(ja, jitter, 8) != 8 || !std::isfinite(jitter[0]) || !std::isfinite(jitter[1])) {
@@ -6057,6 +6112,33 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 			*h = static_cast<uint32_t>(v[1] + 0.5f);
 		}
 	};
+	// KYTY_NATIVE_UPSCALER_FIND_SIZE=1 (diagnostic, default off): the start of the TAA's own constant buffer (the table
+	// at user data 12, slot 224: 96 floats) and the part of the view buffer that holds its sizes (slot 240, bytes
+	// 2048..2175), to find a profile's taa.render_size / taa.output_size. Logged for the 3rd TAA invocation and then
+	// every 2000th, six times at most.
+	if (static const bool find_size = std::getenv("KYTY_NATIVE_UPSCALER_FIND_SIZE") != nullptr; find_size) {
+		static std::atomic<uint32_t> calls {0};
+		const uint32_t               n = calls.fetch_add(1);
+		if (n == 3 || (n % 2000 == 0 && n != 0 && n <= 10000)) {
+			const struct { uint32_t slot, from, count; } parts[] = {{224u, 0u, 96u}, {240u, 2048u, 32u}};
+			for (const auto& part : parts) {
+				TitleProfile::Path q;
+				uint64_t           a = 0;
+				float              buf[96] {};
+				q.ud   = 12u;
+				q.offs = {part.slot, part.from};
+				if (!ResolvePath(ud, ud_have, q, &a) || TryRead(a, buf, part.count * 4u) != part.count * 4u) continue;
+				std::string list;
+				for (uint32_t i = 0; i < part.count; i++) {
+					char one[32];
+					std::snprintf(one, sizeof(one), "%s%.6g", i == 0 ? "" : ",", std::isfinite(buf[i]) ? static_cast<double>(buf[i]) : -1.0);
+					list += one;
+				}
+				LogJson("{\"event\":\"find_size\",\"call\":%u,\"slot\":%u,\"from\":%u,\"image\":[%u,%u],\"floats\":[%s]}", n, part.slot, part.from, rw, rh,
+				        list.c_str());
+			}
+		}
+	}
 	size_at(P.taa_render_size, &rw, &rh);
 	size_at(P.taa_output_size, &ow, &oh);
 	// The factor between HLX's output (the input's space) and what the title's TAA writes (exposure): a float in a
@@ -6545,6 +6627,10 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 			unsigned k = 0;
 			for (unsigned i: {kDepth, kMotion}) {
 				const uint64_t et   = kEarlyTables + (slot * 2u + k++) * 64u;
+				if (i == kMotion) {
+					EmitMotionInput(early, *s, slot, et, std::min(w, g_dev.region[i].w), std::min(h, g_dev.region[i].h), compute_ring);
+					continue;
+				}
 				const uint64_t code = i == kDepth && Prof().taa_depth_linear ? kCodeCopy1Rz : CopyCode(g_dev.region[i].format);
 				WriteCopyTable(et, s->res[i].t, g_dev.hlx[i]);
 				EmitDispatch(early, code, et, g_dev.region[i], std::min(w, g_dev.region[i].w), std::min(h, g_dev.region[i].h), compute_ring);
@@ -6648,9 +6734,10 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 			const uint32_t format = i == kDepth ? 22u : i == kMotion ? 29u : 71u;
 			return s->res[i].present && r.bytes != 0 && r.format == format && s->dims[i][0] <= r.w && s->dims[i][1] <= r.h;
 		}
-		return s->res[i].present && Plain2D(t) && r.bytes != 0 && (ignore_extent || (s->dims[i][0] <= r.w && s->dims[i][1] <= r.h)) &&
+		return s->res[i].present && (Prof().taa_mv_reconstruct && i == kMotion ? Plain2DShape(t) : Plain2D(t)) && r.bytes != 0 && (ignore_extent || (s->dims[i][0] <= r.w && s->dims[i][1] <= r.h)) &&
 		       (static_cast<uint32_t>(t.Format()) == r.format ||
 		        (Prof().taa_raster && i == kMotion && static_cast<uint32_t>(t.Format()) == 71u && r.format == 29u) ||
+		        (Prof().taa_mv_reconstruct && i == kMotion && r.format == 29u) || // (EmitMotionInput reconstructs it)
 		        // (a table_bicubic_v1 composite's scene, the open-world title's 2_10_10_10: copy4 converts it into the RGBA16F colour region)
 		        (s->stage == 5 && i == kColor && Prof().taa_composite_table && r.format == 71u &&
 		         static_cast<uint32_t>(t.Format()) == CompositeSceneFormat()));
@@ -6767,6 +6854,10 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 					WriteTableAt(et, s->pssr_exposure, er, g_dev.control.va + ev);
 					EmitDispatch(out->before, kCodePack, et, er, 1, 1, compute_ring);
 				}
+				continue;
+			}
+			if (i == kMotion && !pssr) {
+				EmitMotionInput(out->before, *s, slot, t, s->dims[i][0], s->dims[i][1], compute_ring);
 				continue;
 			}
 			WriteCopyTable(t, s->res[i].t, g_dev.hlx[i]);
@@ -7871,7 +7962,7 @@ uint32_t PassthroughHookShader(uint64_t addr) {
 	auto                in = [h](const std::vector<uint64_t>& v) { return std::find(v.begin(), v.end(), h) != v.end(); };
 	// Boundaries, TAA routes and composites: every draw. The HDR UI blend (FgHdrUiSnapshot: the frame's first UI blend
 	// only) and keep-TAA notes (a hold renewed by any use): the first draw per boundary.
-	const bool cut = h == P.taa_hash || h == P.taa_consumer_hash || h == P.taa_out_consumer_hash || h == P.taa_composite_hash ||
+	const bool cut = P.IsTaa(h) || h == P.taa_consumer_hash || h == P.taa_out_consumer_hash || h == P.taa_composite_hash ||
 	                 h == P.taa_composite_hash_hdr || h == kPssrSceneCsHash || in(P.taa_consumer_hashes);
 	// The HUD-less composite (FgHudlessShaderMatch's lists): its hooks act once per boundary.
 	const bool     hl = h == P.taa_hl_hash || in(P.taa_hl_hashes) || in(P.taa_hl_hashes_hdr);
@@ -7891,6 +7982,7 @@ uint32_t PassthroughHookShader(uint64_t addr) {
 	if (static unsigned told = 0; c != kPtShaderNone && told < 32) {
 		told++;
 		const char* why = h == P.taa_hash                 ? "taa_hash"
+		                  : P.IsTaaUpsampling(h)          ? "taa_upsampling_hashes"
 		                  : h == P.taa_consumer_hash      ? "taa_consumer_hash"
 		                  : h == P.taa_out_consumer_hash  ? "taa_out_consumer_hash"
 		                  : h == P.taa_composite_hash     ? "taa_composite_hash"

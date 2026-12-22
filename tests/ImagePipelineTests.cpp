@@ -222,6 +222,41 @@ void Ppsa38500Block() {
 	CHECK(Ok(p, RowKey::Output, "1800") && Ok(p, RowKey::Output, "1440"));
 	CHECK(Why(p, RowKey::Output, "1080") == "needs:upscaler=game");
 	CHECK(ReasonText(Why(p, RowKey::Output, "1080")) == "Needs Upscaler Game's own");
+	// The Upscale to row runs from the lowest size to the screen's (2026-12-22, as Scale does); next start, and live
+	// where the engine takes the target itself (Capabilities::output_live).
+	CHECK(OptionIndex(RowKey::Output, "1080") == 0 && OptionIndex(RowKey::Output, "1440") == 1 && OptionIndex(RowKey::Output, "1800") == 2 &&
+	      OptionIndex(RowKey::Output, "") == 3);
+	CHECK(p.Row(RowKey::Output).when == When::NextStart && p.Row(RowKey::Output).selected == OptionIndex(RowKey::Output, ""));
+	{
+		TitleCaps live   = c;
+		live.output_live  = true;
+		CHECK(R(live, s).Row(RowKey::Output).when == When::Live && R(live, s).Row(RowKey::Output).options[1].when == When::Live);
+		// The row on the greyed 1080p (not taken here): the engine's 1440 goes on, and the status says so; 4K chosen is 4K.
+		ImageSettings on = s;
+		live.output_now  = 1440;
+		on.output        = 1080;
+		CHECK(!Ok(R(live, on), RowKey::Output, "1080") && R(live, on).output_h == 1440);
+		on.output = 0;
+		CHECK(R(live, on).output_h == 2160);
+		on.output = 1800;
+		CHECK(R(live, on).output_h == 1800);
+	}
+	{ // 1080 with a Kyty upscaler where the run script makes a render plan for it (#73): offered above the size rendered now
+		TitleCaps     c2 = c;
+		ImageSettings s2 = s;
+		c2.outputs_kyty  = {1800, 1440, 1080};
+		c2.outputs_game  = {};
+		s2.render_h      = 1440;
+		CHECK(Ok(R(c2, s2), RowKey::Output, "1080"));
+		s2.output = 1080;
+		CHECK(R(c2, s2).output_h == 1080);
+		CHECK(Why(R(c2, s2), RowKey::Source, "pssr") == "needs:output=game");
+		s2.source = Source::Pssr;
+		CHECK(Why(R(c2, s2), RowKey::Output, "1080") == "not_with:source=pssr");
+		CHECK(R(c2, s2).output_h == 2160);
+		s2          = ImageSettings {}; // the game's own upscaler: still only where checked
+		CHECK(!Ok(R(c2, s2), RowKey::Output, "1080"));
+	}
 	// PSSR chosen: the game's upscaler greyed naming the source row; render next start; the route takes 1800 / 1440
 	// (2026-12-20: HLX's output at that size, stretched into the title's output). FSR 3 FG
 	// (fixed 2x) goes with it since 574b4c013 (pssr-fsr3fg).

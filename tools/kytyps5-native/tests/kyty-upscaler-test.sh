@@ -281,5 +281,66 @@ if [ -f "$REPO/beta/title-defaults/PPSA12544.json" ]; then
 	ID=TEST00001
 fi
 
+echo "== PPSA38500 and a region: a Kyty upscaler's 1080p output with a render plan made for it (#73)"
+if [ -f "$REPO/beta/title-profiles/ppsa38500-render-preset.py" ]; then
+	for ID in PPSA38500 PPSA01547; do
+		setup_1080() { # menu lines
+			setup fsr3 0
+			rm -f "$T/bin/title-profiles/"*.json
+			cp "$REPO/beta/title-profiles/"PPSA38500-01.003.001-* "$REPO/beta/title-profiles/ppsa38500-render-preset.py" "$T/bin/title-profiles/"
+			printf '{"titleId": "%s", "contentVersion": "01.003.001"}\n' "$ID" > "$T/game/sce_sys/param.json"
+			python3 -I - "$T" <<- 'EOF'
+				import glob, json, sys
+				t = sys.argv[1]
+				off = {m["off"] for p in glob.glob(t + "/bin/title-profiles/*-render-*.json") for mod in json.load(open(p))["mods"] for m in mod["memory"]}
+				open(t + "/game/eboot.bin", "wb").write(b"EBOOT" + b"".join(bytes.fromhex(o) for o in sorted(off)))
+			EOF
+			printf "$1" > "$C/menu/$ID"
+			run
+		}
+		plan() { python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("render_preset_reference_height"),d["mods"][0]["name"].split("render ")[1].split(" ")[0])' "$(envv KYTY_RENDER_PRESET_PATCH)"; }
+		setup_1080 'KYTY_UPSCALE_OUTPUT=1080\n'
+		check "$ID 1080 offered" '[ "$(envv KYTY_MENU_OUTPUT_HLX)" = 1800,1440,1080 ]'
+		check "$ID default: quality, 1280x720 for 1080" '[ "$(envv KYTY_UPSCALE_PRESET) $(envv KYTY_UPSCALE_OUTPUT) $(plan)" = "quality 1080 1080 1280x720" ]'
+		check "$ID reference height read" '[ "$(envv KYTY_RENDER_PRESET_SCALED)" = 1 ]'
+		check "$ID no fallback" '[ -z "$(envv KYTY_FALLBACKS)" ]'
+		rm -rf "$T"
+		setup_1080 'KYTY_UPSCALE_OUTPUT=1080\nKYTY_UPSCALE_PRESET=performance\n'
+		check "$ID the player's performance: 1024x576" '[ "$(plan)" = "1080 1024x576" ]'
+		rm -rf "$T"
+		setup_1080 'KYTY_UPSCALE_OUTPUT=1080\nKYTY_RENDER_RESOLUTION=fixed:720\n'
+		check "$ID Render resolution 720: 1280x720" '[ "$(plan)" = "1080 1280x720" ]'
+		rm -rf "$T"
+		setup_1080 'KYTY_UPSCALE_OUTPUT=2160\n'
+		check "$ID 4K unchanged: the shipped performance plan" '[ "$(basename "$(envv KYTY_RENDER_PRESET_PATCH)")" = PPSA38500-01.003.001-render-performance.json ] && [ -z "$(envv KYTY_RENDER_PRESET_SCALED)" ]'
+		rm -rf "$T"
+	done
+	ID=TEST00001
+fi
+
+echo "== PPSA10112 with its shipped profile: the engine takes the upscale target, unless its switch is off"
+if ls "$REPO/beta/title-profiles/"PPSA10112-*.json > /dev/null 2>&1; then
+	ID=PPSA10112
+	setup_eng() { # env lines...
+		setup fsr3 0 "$@"
+		rm -f "$T/bin/title-profiles/"*.json
+		cp "$REPO/beta/title-profiles/"PPSA10112-*.json "$T/bin/title-profiles/"
+		printf '{"titleId": "%s", "contentVersion": "01.000.001"}\n' "$ID" > "$T/game/sce_sys/param.json"
+		printf 'KYTY_UPSCALE_OUTPUT=1440\n' > "$C/menu/$ID"
+		run
+	}
+	setup_eng
+	check "1800 and 1440 offered" '[ "$(envv KYTY_MENU_OUTPUT_HLX)" = 1800,1440 ]'
+	check "the player's 1440 passed on" '[ "$(envv KYTY_UPSCALE_OUTPUT)" = 1440 ] && [ -z "$(envv KYTY_FALLBACKS)" ]'
+	rm -rf "$T"
+	for sw in KYTY_RENDER_DRS_UPSAMPLING KYTY_RENDER_DRS_BOUNDS; do
+		setup_eng "$sw=0"
+		check "$sw=0: not offered" '[ -z "$(envv KYTY_MENU_OUTPUT_HLX)" ]'
+		check "$sw=0: 4K, and said so" '[ -z "$(envv KYTY_UPSCALE_OUTPUT)" ] && [[ "$(envv KYTY_FALLBACKS)" = "output|1440p|4K (as on PS5)|"* ]]'
+		rm -rf "$T"
+	done
+	ID=TEST00001
+fi
+
 echo "fails: $FAILS"
 [ "$FAILS" = 0 ]

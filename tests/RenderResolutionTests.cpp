@@ -236,6 +236,29 @@ int main() {
 		CHECK(near(f720f.max, 33.333) && near(f720f.min, 33.333)); // a floor above the upper bound: capped
 		const auto gf = BoundsFor(static_cast<int>(Kind::Game), 0, false, 720);
 		CHECK(near(gf.max, 60) && near(gf.min, 33.333)); // Game's upper bound with a floor
+		// Another title's own bounds (PPSA10112: 60 .. 100): Scale is of its maximum, the game's floor its minimum.
+		const auto t67 = BoundsFor(static_cast<int>(Kind::Scale), 67, false, 0, 60.0, 100.0);
+		CHECK(near(t67.max, 67) && near(t67.min, 60));
+		const auto t50 = BoundsFor(static_cast<int>(Kind::Scale), 50, false, 0, 60.0, 100.0);
+		CHECK(near(t50.max, 50) && near(t50.min, 50)); // the game's floor capped at the upper bound
+		const auto t150 = BoundsFor(static_cast<int>(Kind::Scale), 150, false, 0, 60.0, 100.0);
+		CHECK(near(t150.max, 100) && near(t150.min, 60)); // never above the output
+		const auto t1440 = BoundsFor(static_cast<int>(Kind::Fixed), 1440, false, 1080, 60.0, 100.0);
+		CHECK(near(t1440.max, 66.667) && near(t1440.min, 50));
+		const auto tg = BoundsFor(static_cast<int>(Kind::Game), 0, false, 0, 60.0, 100.0);
+		CHECK(tg.max == 0 && tg.min == 0); // Game without a floor: none, the game's own
+		// The TAA step writing at 1440p (the Upscale to row): the same render heights as percentages of 1440p.
+		using Loader::RenderDrsBounds::BoundsAtOutput;
+		const auto o67 = BoundsAtOutput(t67, 60.0, 100.0, 1440); // 1296p .. 1447p -> 90 % .. 100 % (never above the target)
+		CHECK(near(o67.max, 100) && near(o67.min, 90));
+		const auto o50 = BoundsAtOutput(t50, 60.0, 100.0, 1440); // 1080p -> 75 %
+		CHECK(near(o50.max, 75) && near(o50.min, 75));
+		const auto og = BoundsAtOutput(tg, 60.0, 100.0, 1440); // Game: the game's 1296p .. 2160p -> 90 % .. 100 %
+		CHECK(near(og.max, 100) && near(og.min, 90));
+		const auto o18 = BoundsAtOutput(BoundsFor(static_cast<int>(Kind::Fixed), 1080, false, 720, 60.0, 100.0), 60.0, 100.0, 1800);
+		CHECK(near(o18.max, 60) && near(o18.min, 40)); // 720p .. 1080p of 1800p
+		const auto o4k = BoundsAtOutput(t67, 60.0, 100.0, 2160);
+		CHECK(near(o4k.max, 67) && near(o4k.min, 60)); // the 2160p output: unchanged
 		const auto df = BoundsFor(static_cast<int>(Kind::Default), 0, true, 720);
 		CHECK(near(df.max, 60) && near(df.min, 60)); // (the lock)
 		const auto g = BoundsFor(static_cast<int>(Kind::Game), 0, false);

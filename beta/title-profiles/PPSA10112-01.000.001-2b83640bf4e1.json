@@ -1,0 +1,112 @@
+{
+ "schema": "kyty-upscaler-profile",
+ "schema_version": 2,
+ "scanned_at": "2026-12-18T17:45:00+02:00",
+ "game_executed": true,
+ "gpu_used": true,
+ "game": {
+  "title_id": "PPSA10112",
+  "version": "01.000.001",
+  "name": "SILENT HILL: The Short Message",
+  "sha256": "2b83640bf4e1bd49ae6098c1cb586b95d80eaa989aeebe2fdfbd8fb0e6b767af",
+  "executable_bytes": "0x8d6446d",
+  "location": {
+   "member": "eboot.bin"
+  },
+  "attribute3": "0x0"
+ },
+ "capabilities": {
+  "upscaler": {
+   "state": "available",
+   "route": "taa:taa_paths_v1",
+   "upscalers": [
+    "hlx_fsr4",
+    "hlx_dlss_e"
+   ],
+   "reason": "the game's own TAA pass (Unreal Engine 4) was found for this executable; Kyty rebuilds its motion vectors from velocity and depth and re-checks its live inputs before replacing it"
+  },
+  "frame_generation": {
+   "state": "unavailable",
+   "reason": "frame generation's guides read the game's velocity image, which holds motion for moving objects only; the reconstructed motion is not fed to them yet"
+  },
+  "render_presets": {
+   "state": "unavailable",
+   "reason": "the render size is set by the Render resolution rows (the engine's dynamic resolution bounds, loader/renderDrsBounds), not by upscaler presets"
+  }
+ },
+ "runtime": {
+  "adapter": "taa_paths_v1",
+  "taa": {
+   "shader_hash": "9c85f2e377385df2",
+   "upsampling_shader_hashes": [
+    "f74efc6cdb3979f4",
+    "013d8d05498e5a89"
+   ],
+   "color": [
+    12,
+    0
+   ],
+   "depth": [
+    12,
+    32
+   ],
+   "motion": [
+    12,
+    64
+   ],
+   "output": [
+    12,
+    160
+   ],
+   "render_size": [
+    12,
+    240,
+    2080
+   ],
+   "jitter": {
+    "path": [
+     12,
+     240,
+     480
+    ],
+    "units": "uv",
+    "sign": [
+     0.5,
+     -0.5
+    ]
+   },
+   "motion_vectors": "ue4_velocity_depth_v1",
+   "motion_reconstruction": {
+    "view": [
+     12,
+     240
+    ],
+    "clip_to_prev_clip": 1952,
+    "velocity_scale": 4.008016,
+    "velocity_bias": -2.003975
+   },
+   "formats": {
+    "color": 71,
+    "depth": 22,
+    "motion": 65,
+    "output": 71
+   },
+   "camera": {
+    "near": 10.0,
+    "far": 100000.0,
+    "fov": 1.1505
+   },
+   "hlx_flags": 121,
+   "evidence": {
+    "capture": "2026-12-18 16:57 and 17:22 (pass capture with descriptor paths, deployed ed720b0b): compute 9c85f2e377385df2, 8x8 threads, grid 480x270, table at ud 12/13",
+    "inputs": "+0 RGBA16F 4K image_load (colour); +32 R32F view of the depth surface, 3x3 gather (reversed Z, nearest = max); +64 RG32F velocity sampled at the nearest-depth texel; +96 stencil plane (responsive bits, not used); +128 RGBA16F history (5 samples, ping-pong with the output); +160 RGBA16F image_store (output); udinline 0 1x1 eye adaptation (HDR weighting only, the output is not exposure-scaled)",
+    "jitter": "view constant buffer (V# at table +240) +480/+484: ViewToClip row 2 [jx, jy, 0, 1] in NDC, a new pair every frame. NDC -> UV: x * 0.5, y * -0.5. Not +0: TranslatedWorldToClip row 0 equals that row only while the camera has its default orientation (the content notice); 2026-12-22 the title menu and gameplay read -0.84 .. -0.99 there (a 1600-1900 px shift), and a live read of the buffer showed the logged true pairs at +480",
+    "motion_vectors": "ISA ~100-124: if velocity.x > 0, v * 4.00802 - 2.00398 (DecodeVelocityFromTexture), else screen - (ClipToPrevClip (view buffer +0x7a0) * [screen, depth, 1]).xy / w; NDC, current minus previous",
+    "camera": "near/far are not read from the title (infinite reversed Z; near 10 is UE4's default, a guess); fov from the projection's y scale 1.7778 at 16:9 (90 degrees horizontal)",
+    "render_size": "view constant buffer +2080: ViewSizeAndInvSize, the size the engine drew this frame inside the colour image (dynamic resolution moves it; the image keeps the size of the upper bound). 2026-12-22 14:4x, side build 157ce497 (KYTY_NATIVE_UPSCALER_FIND_SIZE), title menu, bounds 60-100 %: 3840x2160, then 3443x1937 and 3438x1934 while the colour image stayed 3840x2160; the TAA's own buffer (+224) holds the same pair at +176",
+    "upsampling": "2026-12-22 03:12 (pass capture with descriptor paths, side build 3bf3e0ae, passthrough off, r.TemporalAA.Upsampling written to 1, render 2576x1448): compute f74efc6cdb3979f4, 8x8 threads, grid 480x270, table at ud 12: +0 RGBA16F 2576x1448, +32 R32F depth, +64 RG32F velocity, +96 stencil, +128 / +160 RGBA16F 3840x2160 (history and output, swapped every frame), constant buffers at +224 / +240: the paths of shader_hash, the output at the 4K size; 03:5x-04:1x: one capture per ratio range of the engine's permutation choice, the same table layout in each (hashes in upsampling_shader_hashes, in the order 50-71 %, 71-100 %, below 50 % where found)"
+   }
+  }
+ },
+ "note": "Hand-written from captures (no scanner output for this title). Not yet checked with an upscaler running: verification run pending."
+}

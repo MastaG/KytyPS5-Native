@@ -298,7 +298,11 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 	const bool pssr_only = caps.pssr_path && !caps.profile;
 	const bool pssr      = s.source == Source::Pssr || (pssr_only && kyty);
 	// The upscaled image: the output row's height with a Kyty upscaler (nativeUpscaler.cpp TargetHeight), else the title's.
-	const auto out_of = [&](Upscaler u, int output) { return u != Upscaler::Game && (output == 1800 || output == 1440) ? output : caps.output_h; };
+	// (a size the title does not take: nothing changes, so the title's, or the one the engine writes at now where the row is live)
+	const auto out_of = [&](Upscaler u, int output) {
+		if (u != Upscaler::Game && (output == 1800 || output == 1440 || (output == 1080 && !pssr && Has(caps.outputs_kyty, 1080)))) return output;
+		return u != Upscaler::Game && output == 1080 && caps.output_live && caps.output_now > 0 ? caps.output_now : caps.output_h;
+	};
 	p.output_h        = out_of(s.upscaler, s.output);
 
 	// What Kyty adds for a set of choices: the upscaler's footprint, frame generation, the PSSR route.
@@ -464,26 +468,38 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		memory(md, adds(s.upscaler, s.output, FrameGen::MakoDynamic, s.source));
 	}
 
-	// -- Output: 1800 / 1440 with a Kyty upscaler where the title takes them; 1080 with the game's own where checked
+	// -- Output: 1800 / 1440 / 1080 with a Kyty upscaler where the title takes them; 1080 with the game's own where checked
 	//    (run script KYTY_MENU_OUTPUT_HLX / _GAME, nativeUpscaler.cpp TargetHeight; on the PSSR route its HLX output) --
 	{
 		auto& r    = p.Row(RowKey::Output);
-		r.when     = When::NextStart;
-		r.selected = std::max(OptionIndex(RowKey::Output, s.output == 0 ? "" : std::to_string(s.output)), 0);
-		for (auto& o: r.options) o.when = When::NextStart;
+		// (the options run from the lowest to the screen's size, like Scale; "" is the last. Live where the engine
+		//  takes the target itself, loader/renderDrsBounds.)
+		const int  none = OptionIndex(RowKey::Output, "");
+		const When when = caps.output_live ? When::Live : When::NextStart;
+		r.when          = when;
+		r.selected      = OptionIndex(RowKey::Output, s.output == 0 ? "" : std::to_string(s.output));
+		if (r.selected < 0) r.selected = std::max(none, 0);
+		for (auto& o: r.options) o.when = when;
 		for (const int h: {1800, 1440}) {
 			auto& o = Opt(r, RowKey::Output, std::to_string(h).c_str());
 			if (!Has(caps.outputs_kyty, h)) Off(o, "no_hook");
 			// HLX keeps 4K for an output below the render size (nativeUpscaler.cpp TargetHeight: hlx_output_kept; G47 B8)
-			if (kyty && s.render_h > h) Off(o, "below_render");
+			if (kyty && s.render_h > h && !caps.output_caps_render) Off(o, "below_render");
 			if (!kyty) Off(o, Code("not_with", RowKey::Upscaler, "game"));
 			if (kyty) memory(o, adds(s.upscaler, h, s.framegen, s.source));
 		}
 		auto& o1080 = Opt(r, RowKey::Output, "1080");
-		if (kyty) Off(o1080, Code("needs", RowKey::Upscaler, "game"));
-		if (!Has(caps.outputs_game, 1080)) Off(o1080, caps.outputs_kyty.empty() && caps.outputs_game.empty() ? "no_hook" : "untested");
+		if (kyty && Has(caps.outputs_kyty, 1080)) {
+			// HLX's 1920x1080 on the composite route; the run script makes the render size fit it at the next start (Quality:
+			// 1280x720), so the size rendered now does not grey it. Not on the PSSR route.
+			if (pssr) Off(o1080, Code("not_with", RowKey::Source, "pssr"));
+			memory(o1080, adds(s.upscaler, 1080, s.framegen, s.source));
+		} else if (kyty) {
+			Off(o1080, Code("needs", RowKey::Upscaler, "game"));
+		}
+		if (!(kyty && Has(caps.outputs_kyty, 1080)) && !Has(caps.outputs_game, 1080)) Off(o1080, caps.outputs_kyty.empty() && caps.outputs_game.empty() ? "no_hook" : "untested");
 		bool any = s.output != 0;
-		for (size_t i = 1; i < r.options.size(); i++) any = any || r.options[i].ok;
+		for (size_t i = 0; i < r.options.size(); i++) any = any || (static_cast<int>(i) != none && r.options[i].ok);
 		r.visible = any || !caps.outputs_kyty.empty() || !caps.outputs_game.empty();
 	}
 
