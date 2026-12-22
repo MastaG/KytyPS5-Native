@@ -112,7 +112,7 @@ Switches are environment variables (env file `~/.config/KytyPS5-Native/env/<titl
 | Change | Notes |
 |---|---|
 | PS Patch System XML files: `--game-patch <file>.xml`; patch numbers kept as written | |
-| `kytyps5-run.sh` installs shipped PS Patch System files on first start (bc250-emulators ships deFIATer's pack, and ZiZc3's VI-Patch v1.7 for version 01.002.001); a local copy in the package's `patches/` wins | |
+| `kytyps5-run.sh` installs shipped PS Patch System files on first start (bc250-emulators ships deFIATer's pack, and ZiZc3's VI-Patch v1.9.5 for versions 01.002.001 and 01.002.002 with a port to 01.003.001 for all three title IDs, `beta/patches/`; Freecam is left out, it gives a black picture in Kyty; and `beta/patches/*.xml`); a local copy in the package's `patches/` wins | |
 | Patch files kept here (`beta/patches`): a line may name the bytes it replaces (`Expect`), a patch a variable that turns it off (`Switch`), and the menu shows its `Note` | `<title id>.xml.enabled` beside a file: on from the start. The variable at 0 wins over the menu, which then says so. When the player's own file or the Decky plugin's is used in its place, its patches are listed as "Not applied" |
 | Game menu: the patch list fits the screen (smaller rows, the window follows the selection, a scroll bar) | |
 | `--addcont-dir=` in the launch options; a missing `.zar`'s folder is found | |
