@@ -1359,7 +1359,8 @@ private:
 	}
 
 	// Go: an item of the plan runs something, and a buffer the walk is in has packets left. Not behind a gate: what is
-	// held on the CPU is checked again as the gate opens, with all that follows it in the buffer.
+	// held on the CPU is checked again as the gate opens, with all that follows it in the buffer. (ours) A gate the GPU
+	// runs (Options::gate_runs) holds nothing.
 	bool PartHolds() const {
 		return !m_gated && std::any_of(m_stack.begin(), m_stack.end(), [](const Frame& f) { return f.pos < f.w.size(); }) &&
 		       std::any_of(m_plan->items.rbegin(), m_plan->items.rend(),
@@ -1566,7 +1567,7 @@ private:
 
 	void Cut(const PlanItem& c) {
 		auto& items = m_plan->items;
-		m_gated     = m_gated || c.kind == Item::GateWait || c.kind == Item::GateLod;
+		m_gated     = m_gated || (c.kind == Item::GateWait && c.ctx != kGateRuns) || c.kind == Item::GateLod;
 		// CONTEXT_CONTROL and the CLEAR_STATE push or pop right after it are one cut (libSceAgc writes them as a pair).
 		if (c.kind == Item::Context && c.op == kClearState && !c.cond && !items.empty()) {
 			PlanItem& last = items.back();
@@ -2379,6 +2380,17 @@ private:
 					a.item.addr = Addr(b[1], b[2]) & ~3ull;
 					if (a.kind == Item::AfterWait || a.kind == Item::GateWait) {
 						PlanWaitNote(va, b, op == kWaitRegMem64, a.kind);
+					}
+					// (ours) Options::gate_runs. Not a word this buffer's GPU work wrote (kWaitGpuUnproven): the translator may
+					// hold that one on the CPU.
+					if (m_opt.part && m_opt.gate_runs && a.act == Act::Gate && a.kind == Item::GateWait) {
+						bool cpu = m_wait_writer == kWaitCpu;
+						for (size_t i = found; i < m_res.findings.size() && !cpu; i++) {
+							cpu = m_res.findings[i].form == kWaitCpu;
+						}
+						if (cpu && m_opt.gate_runs(b[0], a.item.addr, op == kWaitRegMem64)) {
+							a.item.ctx = kGateRuns;
+						}
 					}
 				}
 				break;

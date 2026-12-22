@@ -2567,7 +2567,8 @@ public:
 		}
 	}
 
-	void ScanShadowNote(std::span<const uint32_t> buf, bool acb, bool agr, std::function<bool()> part = {}) {
+	void ScanShadowNote(std::span<const uint32_t> buf, bool acb, bool agr, std::function<bool()> part = {},
+	                    std::function<bool(uint32_t, uint64_t, bool)> gate_runs = {}) {
 		if (!ScanShadowOn()) {
 			return;
 		}
@@ -2623,7 +2624,7 @@ public:
 		}
 		m_scan_shadow.Scan(buf, acb, agr, read, acb ? 0u : reinterpret_cast<uint64_t>(t_scan_shadow_stop),
 		                   [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); }, view, hook ? &hook : nullptr,
-		                   std::move(part));
+		                   std::move(part), std::move(gate_runs));
 		if (rec) {
 			RecordPlannedGraphics();
 		}
@@ -12081,6 +12082,29 @@ private:
 		static const bool on = NativePathPart("KYTY_NATIVE_GPU_PASSTHROUGH_FRAME_STREAM");
 		return on;
 	}
+	// KYTY_NATIVE_GPU_PARTS_PAST_GATES=1 (#47; live, asked per graphics buffer; off by default): a buffer taken in parts goes
+	// on in parts behind a wait the scan calls a CPU gate when the translator gives that wait to the GPU, as it does with
+	// every wait while each guest queue has a hardware queue of its own. Off: the first such wait ends the parts, and the
+	// rest of the buffer is scanned and handed over whole (Gran Turismo 7: 43 of them a DCB, 5/6 of it behind the first).
+	static bool PartsPastGates() {
+		static const Common::Live::Int on("KYTY_NATIVE_GPU_PARTS_PAST_GATES", 0);
+		if (on.Get() == 0) {
+			return false;
+		}
+		static const bool told = [] {
+			std::fprintf(stderr, "native shadow: KYTY_NATIVE_GPU_PARTS_PAST_GATES: the parts of a graphics buffer go on behind waits the GPU runs\n");
+			return true;
+		}();
+		return told;
+	}
+	// Whether the translator gives this memory wait of a queue-0 graphics buffer to the GPU whatever memory holds: PlanWaitNow
+	// answers Native, and neither the packet's form nor its address makes the translator hold it on the CPU after all.
+	bool GateRunsOnGpu(uint32_t control, uint64_t addr, bool wide) {
+		(void)SlotOf(0); // decides m_gfx_shared at the first buffer
+		const uint32_t function = control & 7u;
+		return AllWaitsOnGpu() && !m_gfx_shared && m_native_waits && ((control >> 4u) & 3u) == 1u && function >= 3u && function <= 5u && // (NativeWaitFunctionOk's narrower set)
+		       addr != 0 && GpuWritable(addr) && GpuWritable(addr + (wide ? 7u : 3u));
+	}
 	bool PassthroughParts(Job& job, std::shared_ptr<Done>& done, std::deque<Piece>& queue, bool* submitted, std::vector<uint32_t>& flat,
 	                      std::vector<SourcePiece>& source, bool cont) {
 		const std::span<const uint32_t> whole(job.buffer, job.size_dw);
@@ -12249,7 +12273,11 @@ private:
 					return dry;
 				};
 			}
-			Shadow::Instance().ScanShadowNote(whole, false, agr, std::move(part));
+			std::function<bool(uint32_t, uint64_t, bool)> gate_runs;
+			if (pt_parts && PartsPastGates()) {
+				gate_runs = [this](uint32_t control, uint64_t addr, bool wide) { return GateRunsOnGpu(control, addr, wide); };
+			}
+			Shadow::Instance().ScanShadowNote(whole, false, agr, std::move(part), std::move(gate_runs));
 			t_scan_shadow_done = Shadow::ScanShadowOn();
 		}
 		std::string               why;

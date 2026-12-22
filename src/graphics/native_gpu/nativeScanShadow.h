@@ -82,7 +82,8 @@ public:
 	// gpu_mapped: whether the GPU VM maps va (the layout's check that a segment can run as an IB2); unset: no layout.
 	// guest_view: what the buffer calls, read in place (superkeka's guest view); unset: through `read`.
 	void Scan(std::span<const uint32_t> buf, bool acb, bool agr, const ReadFn& read, uint64_t stop_va = 0, const MappedFn& gpu_mapped = {},
-	          const ViewFn& guest_view = {}, const HookFn* hook = nullptr, std::function<bool()> part = {}) {
+	          const ViewFn& guest_view = {}, const HookFn* hook = nullptr, std::function<bool()> part = {},
+	          std::function<bool(uint32_t, uint64_t, bool)> gate_runs = {}) {
 		if (buf.empty()) {
 			return;
 		}
@@ -182,6 +183,7 @@ public:
 			};
 			m_part_fn   = std::move(part);
 			opt.part    = [this] { return m_part_fn && m_part_fn(); };
+			opt.gate_runs = std::move(gate_runs); // KYTY_NATIVE_GPU_PARTS_PAST_GATES
 			m_part_open = m_parts.Begin(va, static_cast<uint32_t>(buf.size()), std::move(opt));
 			m_res       = m_parts.Result();
 			if (!m_part_open) {

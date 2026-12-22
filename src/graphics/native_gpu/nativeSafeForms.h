@@ -229,12 +229,14 @@ struct PlanItem {
 	uint32_t dw        = 0; // dwords it puts into the stream (see Item)
 	uint32_t packet_dw = 0; // the packet(s) it stands for in guest memory (a segment: dw)
 	uint32_t detail    = 0; // the packet's first body dword (a wait's or IB's control, RELEASE_MEM's dword 2, CLEAR_STATE's command)
-	uint32_t ctx       = 0; // Interrupt: the context id (RELEASE_MEM dword 7); Context: kSlotEmpty for a pop with nothing pushed
+	uint32_t ctx       = 0; // Interrupt: the context id (RELEASE_MEM dword 7); Context: kSlotEmpty for a pop with nothing pushed;
+	                        // GateWait: kGateRuns when Options::gate_runs took it
 	Item     kind      = Item::Segment;
 	uint8_t  op        = 0; // the packet's opcode (the COND_EXEC's range: the packet that made the cut)
 	bool     cond      = false; // the cut is a COND_EXEC with all of its range (the cut packet sits inside it)
 };
 constexpr uint32_t kSlotEmpty = 1u; // PlanItem::ctx of a Context pop: the slot was empty (the pop does nothing then)
+constexpr uint32_t kGateRuns  = 1u; // PlanItem::ctx of a GateWait: the GPU runs the wait (Options::gate_runs)
 
 // A flip: an interrupt whose context id has bit 27 (a kernel context) and category 0.
 constexpr bool IsFlip(const PlanItem& i) {
@@ -424,6 +426,10 @@ struct Options {
 	// BufferScan: asked where the CP enters or leaves an IB or a chain, whether what is planned so far goes to the GPU now,
 	// ahead of the rest. Unset: the buffer is planned whole.
 	std::function<bool()> part;
+	// (ours, #47) Asked with `part` set, for a memory wait whose word no GPU write of this buffer touched (kWaitCpu; its
+	// control dword, address and width): whether the translator gives it to the GPU, whatever memory holds. The buffer may
+	// then still go on in parts behind it: nothing of it is held on the CPU. Unset, or false: no part after the gate.
+	std::function<bool(uint32_t control, uint64_t addr, bool wide)> gate_runs;
 	// (ours, sk-native-poc) Kyty NOPs our features act on become Item::Feature cuts (now: R_PSSR). Off: they stay in
 	// their segment (a plain NOP to the CP), as before.
 	bool kyty_features = false;

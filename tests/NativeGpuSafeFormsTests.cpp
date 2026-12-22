@@ -1305,8 +1305,9 @@ void TestPlanParts() {
 		seed = seed * 1664525u + 1013904223u;
 		return (seed >> 8u) % n;
 	};
-	uint32_t parts = 0;
-	for (int round = 0; round < 300; round++) {
+	uint32_t parts = 0, behind = 0;
+	for (int round = 0; round < 600; round++) {
+		const bool gates = round >= 300; // Options::gate_runs: the GPU runs every such wait but the ones on kLabel + 12
 		PlanScan   whole;
 		const auto body = [&](uint32_t count, bool calls) {
 			std::vector<uint32_t> w;
@@ -1343,6 +1344,9 @@ void TestPlanParts() {
 
 		SF::Options opt = whole.opt;
 		opt.part        = [&] { return rnd(3) == 0; };
+		if (gates) {
+			opt.gate_runs = [](uint32_t control, uint64_t addr, bool wide) { return (control & 0x17u) == 0x13u && !wide && addr != kLabel + 12u; };
+		}
 		SF::BufferScan scan;
 		std::vector<std::pair<uint64_t, uint32_t>> got_items, want_items; // a segment by its dwords, a cut whole
 		std::vector<std::array<uint32_t, 3>>       got_regs, want_regs;
@@ -1374,7 +1378,10 @@ void TestPlanParts() {
 			Check(scan.Result().plan.refuse == want.refuse, "parts: refused as the whole is");
 			add(scan.Result().plan, scan.Result(), &got_items, &got_regs, &got_waits, &got_forms);
 			for (const SF::PlanItem& i: scan.Result().plan.items) {
-				Check(!more || (i.kind != K::GateWait && i.kind != K::GateLod), "parts: nothing taken behind a gate");
+				const bool runs = gates && i.kind == K::GateWait && i.ctx == SF::kGateRuns;
+				Check(!more || runs || (i.kind != K::GateWait && i.kind != K::GateLod), "parts: nothing taken behind a gate");
+				Check(!runs || i.addr != kLabel + 12u, "parts: a gate the GPU does not run is none it runs");
+				behind += more && runs ? 1u : 0u;
 			}
 			if (!more) {
 				break;
@@ -1387,6 +1394,7 @@ void TestPlanParts() {
 		      "parts: what they plan is what the whole does");
 	}
 	Check(parts > 300, "parts: buffers were taken in parts");
+	Check(behind > 30, "parts: buffers went on in parts behind a gate the GPU runs");
 }
 
 // Options::keep_ctx: the plan keeps the writes the heads set from the copy, and the segments' memory waits, each with
