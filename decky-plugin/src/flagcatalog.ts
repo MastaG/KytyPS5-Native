@@ -96,7 +96,7 @@ export const FLAG_TABS: FlagTab[] = [
             ["2", "Through stubs"],
             ["0", "Off"],
           ]),
-          f("KYTY_NATIVE_GPU_POPS_SLEEP", "Pixel-ordering wait sleep", "0", "Lengthens the sleep in ordered pixel shader wait loops, where waiting waves can starve the ones they wait for and hang the GPU", nums("0", "16", "64", "256")),
+          f("KYTY_NATIVE_GPU_POPS_SLEEP", "Pixel-ordering wait sleep", "64", "The sleep in ordered pixel shader wait loops that have none of their own. Without it waiting waves can starve the ones they wait for and hang the GPU; 0 leaves the loops as the game wrote them", nums("0", "16", "64", "256")),
         ],
       },
       {
