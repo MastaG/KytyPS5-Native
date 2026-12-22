@@ -230,8 +230,9 @@ void Log(const char* what, const Bounds& b, const Now& n) {
 		::printf("render drs bounds: further re-apply lines not logged\n");
 	} else {
 		const double oh = OutH(); // (the percentages count from the upscale target)
-		::printf("render drs bounds: %s: %s, min %.3f max %.3f %% of %.0fp (%.0fp to %.0fx%.0f), opmode %d\n", what, RR::Key(g_choice).c_str(),
-		         b.min, b.max, oh, std::ceil(oh * b.min / 100.0), std::ceil(oh * 16.0 / 9.0 * b.max / 100.0), std::ceil(oh * b.max / 100.0),
+		// (the Decky plugin finds "max %.3f %% (%.0fp to " in the binary: main.py RENDER_RES_FLOOR_MARK)
+		::printf("render drs bounds: %s: %s, min %.3f max %.3f %% (%.0fp to %.0fx%.0f) of %.0fp, opmode %d\n", what, RR::Key(g_choice).c_str(),
+		         b.min, b.max, std::ceil(oh * b.min / 100.0), std::ceil(oh * 16.0 / 9.0 * b.max / 100.0), std::ceil(oh * b.max / 100.0), oh,
 		         n.opmode);
 	}
 	std::fflush(stdout);

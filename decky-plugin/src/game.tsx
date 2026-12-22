@@ -559,7 +559,7 @@ function SettingsTab(props: {
         label: `${h}p${h === game.rr_game_floor ? " (PS5)" : ""}${h === ceiling ? " · the upper limit" : ""}`,
       }));
     if (!floorValues.some((v) => v.data === floor))
-      floorValues.unshift({ data: floor, label: `${floorShown}p · ${floor ? `${floor}p` : "the PS5's 900p"} capped at the upper limit` });
+      floorValues.unshift({ data: floor, label: `${floorShown}p · ${floor ? `${floor}p` : `the PS5's ${game.rr_game_floor}p`} capped at the upper limit` });
     const writeFloor = (f: number) =>
       apply({ rr: kind === "default" && f ? "game" : game.rr, rr_floor: f }, () =>
         setRenderResolution(game.title_id, withFloor(kind === "default" && f ? "game" : game.rr, f)));
@@ -630,7 +630,7 @@ function SettingsTab(props: {
           <DropdownItem
             label="Lowest"
             description={
-              "The smallest size the game's dynamic resolution may drop to in a heavy scene (900p on a PS5). Lower keeps " +
+              `The smallest size the game's dynamic resolution may drop to in a heavy scene (${game.rr_game_floor}p on a PS5). Lower keeps ` +
               "the frame rate up with a softer picture; higher keeps the picture sharper and lets the frame rate drop. " +
               "Never above the upper limit. In the game's Home menu it also changes during play" +
               envNote("KYTY_RENDER_RESOLUTION")

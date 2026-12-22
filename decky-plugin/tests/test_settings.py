@@ -4,6 +4,7 @@
 import asyncio
 import json
 import os
+import re
 import tempfile
 import unittest
 
@@ -630,6 +631,13 @@ class Launch(unittest.TestCase):
         self.assertTrue(main._launch_settings("PPSA10112", "01.000.001")["rr_supported"])
         self.assertEqual(main._launch_settings("PPSA10112", "01.000.002")["rr_backend"], "")  # another version: no rows
         self.assertTrue(main._flags("PPSA10112")["supports"]["rr_bounds"])
+        # The marks of this backend are strings Kyty really has (a log line reworded there takes the rows away here).
+        src = os.path.join(os.path.dirname(os.path.abspath(main.__file__)), "..", "src", "loader", "renderDrsBounds.cpp")
+        if os.path.isfile(src):
+            with open(src, "rb") as f:
+                text = re.sub(rb"//[^\n]*", b"", f.read())  # (the code only: a comment names them too)
+            for mark in [main.RENDER_RES_FLOOR_MARK, main.RR_UPSCALE_TARGET_MARK] + [m for m, _, _ in main.RENDER_RES_BOUNDS_ALL.values()]:
+                self.assertIn(mark, text)
         # Saros's Lowest row: only with a Kyty that takes ",min:" (RENDER_RES_FLOOR_MARK); the value without it in "rr".
         self.assertEqual((s["rr_floor_supported"], s["rr_floor"], s["rr_game_floor"]), (False, 0, 900))
         self.assertEqual(s["rr_floors"], [1296, 1080, 900, 810, 720, 648, 540, 450])
