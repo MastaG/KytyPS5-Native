@@ -1855,10 +1855,26 @@ public:
 	// Its own lock: the scan asks under m_mutex, the tracker thread demotes (AfterWaitCheck).
 	mutable std::mutex          m_gpu_words_mutex;
 	SafeForms::GpuReleasedWords m_gpu_words;
+	// KYTY_NATIVE_GPU_WORDS_TABLE=1 (#47; live; off by default): the released words live in a fixed table that forgets the
+	// oldest of a few when it needs room (GpuReleasedWords::SetTable). Off: a map of 262,144 words, cleared whole when full
+	// on the submitting thread (Gran Turismo 7: every ~15 s, and each time a late frame). Under m_gpu_words_mutex.
+	void GpuWordsFormLocked() {
+		static const Common::Live::Int on("KYTY_NATIVE_GPU_WORDS_TABLE", 0);
+		const bool                     table = on.Get() != 0;
+		m_gpu_words.SetTable(table);
+		if (table) {
+			static const bool told = [] {
+				std::fprintf(stderr, "native shadow: KYTY_NATIVE_GPU_WORDS_TABLE: GPU-released words in a fixed table, never cleared at once\n");
+				return true;
+			}();
+			(void)told;
+		}
+	}
 	// A buffer's GPU writes of at most two dwords that the CP runs as written: the scan's, of the packets inside the
 	// layout's spans (a cut packet is the translator's, which says below whether the GPU or the tracker performs it).
 	void NoteGpuWordsLocked(const std::vector<SafeForms::GpuWrite>& writes, const std::vector<DirectSpan>& spans) {
 		std::lock_guard<std::mutex> lock(m_gpu_words_mutex);
+		GpuWordsFormLocked();
 		const DirectSpan*           in = nullptr;
 		for (const SafeForms::GpuWrite& gw: writes) {
 			if (gw.block || gw.hi - gw.lo > 8u) {
@@ -1884,6 +1900,7 @@ public:
 	// And the writes the translator emitted for the buffer's cut packets: the GPU's only (LabelWrite::gpu).
 	void NoteGpuWordsLocked(const Pm4TranslateResult& r) {
 		std::lock_guard<std::mutex> lock(m_gpu_words_mutex);
+		GpuWordsFormLocked();
 		for (const Pm4Segment& seg: r.segments) {
 			for (const LabelWrite& w: seg.writes) {
 				if (!w.gpu || w.span_dw > 2u) {
