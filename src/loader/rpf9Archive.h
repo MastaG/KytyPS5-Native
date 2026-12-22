@@ -32,6 +32,8 @@ struct EbootLayout {
 
 // PPSA38500 01.002.001 (ViceViewerVI's addresses; the root key id and loader address match the user's eboot read).
 EbootLayout Ppsa38500V010020001();
+// PPSA38500 01.003.001: the same tables (equal bytes) found again in that executable by their contents and references.
+EbootLayout Ppsa38500V010030001();
 
 // Reads `size` bytes at executable virtual address `va`; false when unmapped.
 using EbootReader = std::function<bool(uint64_t va, void* dst, size_t size)>;

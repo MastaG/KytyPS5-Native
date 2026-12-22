@@ -111,6 +111,10 @@ EbootLayout Ppsa38500V010020001() {
 	return {0x9ED4620, 0x9B33D80, 0x9B34D80, 0x9AC0A80, 0x10000005};
 }
 
+EbootLayout Ppsa38500V010030001() {
+	return {0x9E30430, 0x9A924E0, 0x9A934E0, 0x9A1F210, 0x10000005};
+}
+
 bool Keys::Load(const EbootLayout& layout, const EbootReader& read, uint64_t image_base, std::string* error) {
 	m_keys.clear();
 	if (!read(layout.dec_bytes, m_tables.b, sizeof(m_tables.b)) || !read(layout.dec_words, m_tables.t, sizeof(m_tables.t)) ||

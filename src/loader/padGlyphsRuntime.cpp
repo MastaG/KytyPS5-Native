@@ -1,8 +1,10 @@
+#include "common/file.h"
 #include "common/virtualMemory.h"
 #include "graphics/native_gpu/imageOptionsCatalog.h"
 #include "kernel/fileSystem.h"
 #include "loader/padGlyphs.h"
 #include "loader/renderGuestMemory.h"
+#include "loader/systemContent.h"
 
 #include <algorithm>
 #include <array>
@@ -97,6 +99,19 @@ bool ReadFile(const std::filesystem::path& p, std::string* out, size_t max) {
 	return static_cast<bool>(f.read(out->data(), static_cast<std::streamsize>(n)));
 }
 
+// `out->size()` bytes at `offset` of one of the game's files, which is a host file or a member of the game's archive
+// (Common::File reads both); `file_size` gets the file's size.
+bool ReadGameFile(const std::filesystem::path& host, uint64_t offset, std::vector<uint8_t>* out, uint64_t* file_size = nullptr) {
+	Common::File f;
+	if (!f.Open(host, Common::File::Mode::Read)) return false;
+	const uint64_t size = f.Size();
+	if (file_size != nullptr) *file_size = size;
+	if (out->size() > 0xffffffffull || offset > size || out->size() > size - offset || !f.Seek(offset)) return false;
+	uint32_t got = 0;
+	f.Read(out->data(), static_cast<uint32_t>(out->size()), &got);
+	return got == out->size();
+}
+
 // writes the three letters of `pad` into both names (each checked to hold a tag first)
 bool WriteTags(Pad pad) {
 	const Recipe& r = *g_recipe;
@@ -136,15 +151,11 @@ std::string LoadPictures(const Recipe& r) {
 	const auto&     p    = r.picture;
 	const auto      host = Libs::LibKernel::FileSystem::GetRealFilename(p.path);
 	std::error_code ec;
-	const auto      size = std::filesystem::file_size(host, ec);
+	uint64_t        size = 0;
 	std::vector<uint8_t> head(p.head.size());
-	{
-		std::ifstream f(host, std::ios::binary);
-		if (ec || !f || !f.read(reinterpret_cast<char*>(head.data()), static_cast<std::streamsize>(head.size())))
-			return std::string("cannot read ") + p.path;
-	}
+	if (!ReadGameFile(host, 0, &head, &size)) return std::string("cannot read ") + p.path;
 	std::string why;
-	if (!CheckPicture(r, head.data(), head.size(), ec ? 0 : size, &why)) return why;
+	if (!CheckPicture(r, head.data(), head.size(), size, &why)) return why;
 	const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
 	if (ec) return "cannot find Kyty's folder";
 	const auto dir = exe.parent_path() / "assets" / "pad-glyphs" / r.title;
@@ -181,7 +192,9 @@ void Setup(uint64_t base, uint64_t size) {
 		return;
 	}
 	const auto t0 = std::chrono::steady_clock::now();
-	const Recipe& r = Ppsa38500V01002001();
+	std::string app_ver;
+	(void)SystemContentParamSfoGetString("APP_VER", &app_ver);
+	const Recipe& r = RecipeFor(app_ver.c_str());
 	if (std::strcmp(ImagePipeline::Catalog::CanonicalTitle(TitleOfMenu().c_str()), r.title) != 0) { // (other regions too: G17)
 		if (env != nullptr && *env != '\0') Say("no recipe for this title: off"); // (the default auto: silent)
 		return;
@@ -203,12 +216,7 @@ void Setup(uint64_t base, uint64_t size) {
 	// inputs and their key
 	const auto container = Libs::LibKernel::FileSystem::GetRealFilename(r.container);
 	std::vector<uint8_t> nested(r.nested_size);
-	{
-		std::ifstream f(container, std::ios::binary);
-		f.seekg(static_cast<std::streamoff>(r.nested_offset));
-		if (!f || !f.read(reinterpret_cast<char*>(nested.data()), static_cast<std::streamsize>(nested.size())))
-			return Unavailable(std::string("cannot read the prompt archive from ") + r.container);
-	}
+	if (!ReadGameFile(container, r.nested_offset, &nested)) return Unavailable(std::string("cannot read the prompt archive from ") + r.container);
 	uint64_t key = Fnv(kWriter, sizeof(kWriter));
 	key          = Fnv(nested.data(), nested.size(), key);
 	std::map<std::string, std::string> glyphs;

@@ -76,52 +76,131 @@ bool Read(uint64_t addr, T* out) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// PPSA38500 PPSA38500 01.002.001 (eboot sha256 f32c890c...), RVAs in the main executable. From David's fork.
+// PPSA38500 01.002.001 and 01.003.001, RVAs in the main executable. The 01.002.001 ones are from David's fork.
 // ---------------------------------------------------------------------------------------------------------------------
 
 constexpr const char* kTitleId = "PPSA38500";
-constexpr const char* kVersion = "01.002.001";
 
-constexpr uint64_t kRvaSettingsMgrPtr     = 0xe76f510;
-constexpr uint64_t kRvaLodScale           = 0xd796908;
-constexpr uint64_t kRvaTexLodScaleBlock   = 0xc38ce00; // float[13]
-constexpr uint64_t kRvaSmallCullThreshold = 0xa97b700;
-constexpr uint64_t kRvaMaxTexUpgrades     = 0xa97b6fc;
-constexpr uint64_t kRvaVehicleLodBias     = 0xb03b7d0;
-constexpr uint64_t kRvaLodFadeDistBlock   = 0xc684298; // float[7]
-constexpr uint64_t kRvaLightCutoffDist    = 0xb536620; // float, followed by the light shadow cutoff (float)
-constexpr uint64_t kRvaSoftShadowFilter   = 0xbe86d14;
-constexpr uint64_t kRvaWorldHeightCount   = 0xbe87758; // float, followed by the distance (float)
-constexpr uint64_t kRvaShadowParticle     = 0xbe85dec;
-constexpr uint64_t kRvaShadowAlphaTinted  = 0xbe85ddd;
-constexpr uint64_t kRvaReflectionMapSize  = 0xbed22b8;
-constexpr uint64_t kRvaReflectionTreeClip = 0xa921c5c;
-constexpr uint64_t kRvaVolRaymarch        = 0xbe44d68;
-constexpr uint64_t kRvaVolLighting        = 0xbe44d6c;
-constexpr uint64_t kRvaTreeTessellation   = 0xc08bb1d;
-constexpr uint64_t kRvaTerrainQuality     = 0xbe8472c;
-constexpr uint64_t kRvaTessellationScale  = 0xa91d250;
-constexpr uint64_t kRvaPedFurLodDist      = 0xc036ce0;
-constexpr uint64_t kRvaDecalQuality       = 0xd3fb78c;
-constexpr uint64_t kRvaAmbientLighting    = 0xd0b548c;
-constexpr uint64_t kRvaBvhQuality         = 0xa919914;
-constexpr uint64_t kRvaRtDynamicShadows   = 0xbe77800;
-constexpr uint64_t kRvaMotionBlur         = 0xc62c3ec;
-constexpr uint64_t kRvaMotionBlurScale    = 0xc62c3f4;
-constexpr uint64_t kRvaShadowTexelSize    = 0xbe86b80; // float[4], 1024.0 / map size
+// Globals of the game, as RVAs: one set per executable version (Builds() below picks the set).
+struct Rvas {
+	uint64_t SettingsMgrPtr;
+	uint64_t LodScale;
+	uint64_t TexLodScaleBlock; // float[13]
+	uint64_t SmallCullThreshold;
+	uint64_t MaxTexUpgrades;
+	uint64_t VehicleLodBias;
+	uint64_t LodFadeDistBlock; // float[7]
+	uint64_t LightCutoffDist; // float, followed by the light shadow cutoff (float)
+	uint64_t SoftShadowFilter;
+	uint64_t WorldHeightCount; // float, followed by the distance (float)
+	uint64_t ShadowParticle;
+	uint64_t ShadowAlphaTinted;
+	uint64_t ReflectionMapSize;
+	uint64_t ReflectionTreeClip;
+	uint64_t VolRaymarch;
+	uint64_t VolLighting;
+	uint64_t TreeTessellation;
+	uint64_t TerrainQuality;
+	uint64_t TessellationScale;
+	uint64_t PedFurLodDist;
+	uint64_t DecalQuality;
+	uint64_t AmbientLighting;
+	uint64_t BvhQuality;
+	uint64_t RtDynamicShadows;
+	uint64_t MotionBlur;
+	uint64_t MotionBlurScale;
+	uint64_t ShadowTexelSize; // float[4], 1024.0 / map size
+	// The sharpening chain, read from the eboot on 2026-12-11 (not in David's notes). The post pass at 0x384c3d7 runs only
+	// when byte 0xbf0e53f == 1 and float 0xbf0e544 > 0 (and, when byte 0xbf0e541 == 1, byte 0xbf0e388 == 1 too).
+	// 0xbf0e53f is copied from the settings object (byte +0x15c) at 0x29932e6, called from ApplySettings (0x3f73e2c).
+	// 0xbf0e544 is copied from the settings manager (0xe76f510 -> [+8] -> vcall +0x50 -> float +0x2a4) at 0x628fb35.
+	// 0xbf0e548 is a tunable (hash 0xf14ac935, 0x38e93a3); 0x62b7a18 computes 544 * 548 + (54c ? 550 : 0).
+	uint64_t SharpenEnabled; // u8
+	uint64_t SharpenGateB; // u8
+	uint64_t SharpenStrength; // f32
+	uint64_t SharpenMultiplier; // f32 (David's "intensity")
+	uint64_t SharpenAddFlag; // u8
+	uint64_t SharpenAdd; // f32
+	uint64_t SharpenGateC; // u8
+};
 
-// The sharpening chain, read from the eboot on 2026-12-11 (not in David's notes). The post pass at 0x384c3d7 runs only
-// when byte 0xbf0e53f == 1 and float 0xbf0e544 > 0 (and, when byte 0xbf0e541 == 1, byte 0xbf0e388 == 1 too).
-// 0xbf0e53f is copied from the settings object (byte +0x15c) at 0x29932e6, called from ApplySettings (0x3f73e2c).
-// 0xbf0e544 is copied from the settings manager (0xe76f510 -> [+8] -> vcall +0x50 -> float +0x2a4) at 0x628fb35.
-// 0xbf0e548 is a tunable (hash 0xf14ac935, 0x38e93a3); 0x62b7a18 computes 544 * 548 + (54c ? 550 : 0).
-constexpr uint64_t kRvaSharpenEnabled    = 0xbf0e53f; // u8
-constexpr uint64_t kRvaSharpenGateB      = 0xbf0e541; // u8
-constexpr uint64_t kRvaSharpenStrength   = 0xbf0e544; // f32
-constexpr uint64_t kRvaSharpenMultiplier = 0xbf0e548; // f32 (David's "intensity")
-constexpr uint64_t kRvaSharpenAddFlag    = 0xbf0e54c; // u8
-constexpr uint64_t kRvaSharpenAdd        = 0xbf0e550; // f32
-constexpr uint64_t kRvaSharpenGateC      = 0xbf0e388; // u8
+// 01.002.001 (eboot sha256 f32c890c...): David's addresses, unchanged.
+constexpr Rvas kRvas01002001 = {
+    .SettingsMgrPtr     = 0xe76f510,
+    .LodScale           = 0xd796908,
+    .TexLodScaleBlock   = 0xc38ce00,
+    .SmallCullThreshold = 0xa97b700,
+    .MaxTexUpgrades     = 0xa97b6fc,
+    .VehicleLodBias     = 0xb03b7d0,
+    .LodFadeDistBlock   = 0xc684298,
+    .LightCutoffDist    = 0xb536620,
+    .SoftShadowFilter   = 0xbe86d14,
+    .WorldHeightCount   = 0xbe87758,
+    .ShadowParticle     = 0xbe85dec,
+    .ShadowAlphaTinted  = 0xbe85ddd,
+    .ReflectionMapSize  = 0xbed22b8,
+    .ReflectionTreeClip = 0xa921c5c,
+    .VolRaymarch        = 0xbe44d68,
+    .VolLighting        = 0xbe44d6c,
+    .TreeTessellation   = 0xc08bb1d,
+    .TerrainQuality     = 0xbe8472c,
+    .TessellationScale  = 0xa91d250,
+    .PedFurLodDist      = 0xc036ce0,
+    .DecalQuality       = 0xd3fb78c,
+    .AmbientLighting    = 0xd0b548c,
+    .BvhQuality         = 0xa919914,
+    .RtDynamicShadows   = 0xbe77800,
+    .MotionBlur         = 0xc62c3ec,
+    .MotionBlurScale    = 0xc62c3f4,
+    .ShadowTexelSize    = 0xbe86b80,
+    .SharpenEnabled     = 0xbf0e53f,
+    .SharpenGateB       = 0xbf0e541,
+    .SharpenStrength    = 0xbf0e544,
+    .SharpenMultiplier  = 0xbf0e548,
+    .SharpenAddFlag     = 0xbf0e54c,
+    .SharpenAdd         = 0xbf0e550,
+    .SharpenGateC       = 0xbf0e388,
+};
+
+// 01.003.001 (eboot sha256 a8a89fac...): each found from the 01.002.001 one by the code that refers to it (the
+// instructions around every RIP-relative reference, displacements aside, located in this executable; all references
+// agreed). 2026-12-22.
+constexpr Rvas kRvas01003001 = {
+    .SettingsMgrPtr     = 0xe68bc40,
+    .LodScale           = 0xd6b2348,
+    .TexLodScaleBlock   = 0xc2f0c20,
+    .SmallCullThreshold = 0xa8d2170,
+    .MaxTexUpgrades     = 0xa8d216c,
+    .VehicleLodBias     = 0xaf961e0,
+    .LodFadeDistBlock   = 0xc59ea58,
+    .LightCutoffDist    = 0xb4932e0,
+    .SoftShadowFilter   = 0xbde3ab4,
+    .WorldHeightCount   = 0xbde44f8,
+    .ShadowParticle     = 0xbde2b8c,
+    .ShadowAlphaTinted  = 0xbde2b7d,
+    .ReflectionMapSize  = 0xbe2f058,
+    .ReflectionTreeClip = 0xa87dedc,
+    .VolRaymarch        = 0xbda1b18,
+    .VolLighting        = 0xbda1b1c,
+    .TreeTessellation   = 0xbfe8eed,
+    .TerrainQuality     = 0xbde14cc,
+    .TessellationScale  = 0xa8794d0,
+    .PedFurLodDist      = 0xbf93c40,
+    .DecalQuality       = 0xd3170cc,
+    .AmbientLighting    = 0xcfd0dcc,
+    .BvhQuality         = 0xa875ba4,
+    .RtDynamicShadows   = 0xbdd45a0,
+    .MotionBlur         = 0xc546a5c,
+    .MotionBlurScale    = 0xc546a64,
+    .ShadowTexelSize    = 0xbde3920,
+    .SharpenEnabled     = 0xbe6b3bf,
+    .SharpenGateB       = 0xbe6b3c1,
+    .SharpenStrength    = 0xbe6b3c4,
+    .SharpenMultiplier  = 0xbe6b3c8,
+    .SharpenAddFlag     = 0xbe6b3cc,
+    .SharpenAdd         = 0xbe6b3d0,
+    .SharpenGateC       = 0xbe6b208,
+};
 
 struct ByteSig {
 	uint64_t             rva = 0;
@@ -134,14 +213,94 @@ struct CodePatch {
 	std::vector<uint8_t> patched;
 };
 
-const std::vector<ByteSig>& Fingerprints() {
-	static const std::vector<ByteSig> sigs = {
-	    {0x3f73dba, {0x4c, 0x8d, 0xa3, 0x18, 0x0c, 0x00, 0x00}},
-	    {0x3f73f47, {0xc5, 0xfa, 0x10, 0x83, 0xe8, 0x0c, 0x00, 0x00}},
-	    {0x623a070, {0xc5, 0xfa, 0x10, 0x05, 0x90, 0xc8, 0x55, 0x07}},
-	    {0x036e922, {0x48, 0x8d, 0x0d, 0xd7, 0xe4, 0x01, 0x0c}},
+// What differs between the executable versions: the globals, the fingerprints checked before anything is read or
+// written, and the code sites of the restart settings (the same instructions in each version; the LOD lock's 13 loads
+// differ in their displacements, so each version has its own expected and re-pointed bytes).
+struct Build {
+	const char*            version;
+	const Rvas*            rva;
+	std::vector<ByteSig>   fingerprints;
+	uint64_t               shadow_map, reflection_map, hair_sim, bvh_quality, rt_lod_light;
+	std::vector<CodePatch> lod_lock; // re-pointed to 32 bytes of 1.0f (01.002.001: 0x9c7ef48, 01.003.001: 0x9bdd768)
+};
+
+const std::vector<Build>& Builds() {
+	static const std::vector<Build> builds = {
+	    {"01.002.001",
+	     &kRvas01002001,
+	     {
+	         {0x3f73dba, {0x4c, 0x8d, 0xa3, 0x18, 0x0c, 0x00, 0x00}},
+	         {0x3f73f47, {0xc5, 0xfa, 0x10, 0x83, 0xe8, 0x0c, 0x00, 0x00}},
+	         {0x623a070, {0xc5, 0xfa, 0x10, 0x05, 0x90, 0xc8, 0x55, 0x07}},
+	         {0x036e922, {0x48, 0x8d, 0x0d, 0xd7, 0xe4, 0x01, 0x0c}},
+	     },
+	     0x3f74417, 0x3f73f1f, 0x3f7446d, 0x3f7444f, 0x2f2e07d,
+	     {
+	         {0x623a11b, {0xc5, 0xfa, 0x10, 0x2d, 0x29, 0x09, 0x56, 0x07}, {0xc5, 0xfa, 0x10, 0x2d, 0x25, 0x4e, 0xa4, 0x03}},
+	         {0x623a24b, {0xc5, 0xfa, 0x10, 0x05, 0x59, 0x08, 0x56, 0x07}, {0xc5, 0xfa, 0x10, 0x05, 0xf5, 0x4c, 0xa4, 0x03}},
+	         {0x623a25c, {0xc5, 0xf8, 0x10, 0x05, 0xec, 0x07, 0x56, 0x07}, {0xc5, 0xf8, 0x10, 0x05, 0xe4, 0x4c, 0xa4, 0x03}},
+	         {0x623a264, {0xc5, 0xf8, 0xc6, 0x05, 0xef, 0x07, 0x56, 0x07, 0x48}, {0xc5, 0xf8, 0xc6, 0x05, 0xdb, 0x4c, 0xa4, 0x03, 0x48}},
+	         {0x623a289, {0xc5, 0xf8, 0x10, 0x05, 0xd3, 0x07, 0x56, 0x07}, {0xc5, 0xf8, 0x10, 0x05, 0xb7, 0x4c, 0xa4, 0x03}},
+	         {0x623a291, {0xc4, 0xe3, 0x79, 0x21, 0x05, 0xb9, 0x07, 0x56, 0x07, 0x10}, {0xc4, 0xe3, 0x79, 0x21, 0x05, 0xad, 0x4c, 0xa4, 0x03, 0x10}},
+	         {0x623a2b7, {0xc5, 0xfa, 0x10, 0x05, 0xa9, 0x07, 0x56, 0x07}, {0xc5, 0xfa, 0x10, 0x05, 0x89, 0x4c, 0xa4, 0x03}},
+	         {0x623a2d6, {0xc5, 0xfb, 0x10, 0x0d, 0xc6, 0x07, 0x56, 0x07}, {0xc5, 0xfb, 0x10, 0x0d, 0x6a, 0x4c, 0xa4, 0x03}},
+	         {0x623a2e7, {0xc5, 0xf8, 0x10, 0x05, 0x9d, 0x07, 0x56, 0x07}, {0xc5, 0xf8, 0x10, 0x05, 0x59, 0x4c, 0xa4, 0x03}},
+	         {0x623a306, {0xc5, 0xf9, 0x10, 0x0d, 0xa2, 0x07, 0x56, 0x07}, {0xc5, 0xf9, 0x10, 0x0d, 0x3a, 0x4c, 0xa4, 0x03}},
+	         {0x623a337, {0xc5, 0xfc, 0x10, 0x05, 0x2d, 0x07, 0x56, 0x07}, {0xc5, 0xfc, 0x10, 0x05, 0x09, 0x4c, 0xa4, 0x03}},
+	         {0x623a359, {0xc5, 0xf8, 0x10, 0x05, 0x2f, 0x07, 0x56, 0x07}, {0xc5, 0xf8, 0x10, 0x05, 0xe7, 0x4b, 0xa4, 0x03}},
+	         {0x623a367, {0xc5, 0xfa, 0x10, 0x05, 0x31, 0x07, 0x56, 0x07}, {0xc5, 0xfa, 0x10, 0x05, 0xd9, 0x4b, 0xa4, 0x03}},
+	     }},
+	    // The fourth fingerprint's function moved and uses other registers in this version (the same load of the texture
+	    // LOD block's address).
+	    {"01.003.001",
+	     &kRvas01003001,
+	     {
+	         {0x3d1dc6d, {0x4c, 0x8d, 0xa3, 0x18, 0x0c, 0x00, 0x00}},
+	         {0x3d1ddfa, {0xc5, 0xfa, 0x10, 0x83, 0xe8, 0x0c, 0x00, 0x00}},
+	         {0x614764d, {0xc5, 0xfa, 0x10, 0x05, 0xf3, 0xac, 0x56, 0x07}},
+	         {0x1654873, {0x48, 0x8d, 0x0d, 0xa6, 0xc3, 0xc9, 0x0a}},
+	     },
+	     0x3d1e2d8, 0x3d1ddd2, 0x3d1e32e, 0x3d1e310, 0x2eaba7d,
+	     {
+	         {0x61476f8, {0xc5, 0xfa, 0x10, 0x2d, 0xc0, 0xed, 0x56, 0x07}, {0xc5, 0xfa, 0x10, 0x2d, 0x68, 0x60, 0xa9, 0x03}},
+	         {0x6147828, {0xc5, 0xfa, 0x10, 0x05, 0xf0, 0xec, 0x56, 0x07}, {0xc5, 0xfa, 0x10, 0x05, 0x38, 0x5f, 0xa9, 0x03}},
+	         {0x6147839, {0xc5, 0xf8, 0x10, 0x05, 0x83, 0xec, 0x56, 0x07}, {0xc5, 0xf8, 0x10, 0x05, 0x27, 0x5f, 0xa9, 0x03}},
+	         {0x6147841, {0xc5, 0xf8, 0xc6, 0x05, 0x86, 0xec, 0x56, 0x07, 0x48}, {0xc5, 0xf8, 0xc6, 0x05, 0x1e, 0x5f, 0xa9, 0x03, 0x48}},
+	         {0x6147866, {0xc5, 0xf8, 0x10, 0x05, 0x6a, 0xec, 0x56, 0x07}, {0xc5, 0xf8, 0x10, 0x05, 0xfa, 0x5e, 0xa9, 0x03}},
+	         {0x614786e, {0xc4, 0xe3, 0x79, 0x21, 0x05, 0x50, 0xec, 0x56, 0x07, 0x10}, {0xc4, 0xe3, 0x79, 0x21, 0x05, 0xf0, 0x5e, 0xa9, 0x03, 0x10}},
+	         {0x6147894, {0xc5, 0xfa, 0x10, 0x05, 0x40, 0xec, 0x56, 0x07}, {0xc5, 0xfa, 0x10, 0x05, 0xcc, 0x5e, 0xa9, 0x03}},
+	         {0x61478b3, {0xc5, 0xfb, 0x10, 0x0d, 0x5d, 0xec, 0x56, 0x07}, {0xc5, 0xfb, 0x10, 0x0d, 0xad, 0x5e, 0xa9, 0x03}},
+	         {0x61478c4, {0xc5, 0xf8, 0x10, 0x05, 0x34, 0xec, 0x56, 0x07}, {0xc5, 0xf8, 0x10, 0x05, 0x9c, 0x5e, 0xa9, 0x03}},
+	         {0x61478e3, {0xc5, 0xf9, 0x10, 0x0d, 0x39, 0xec, 0x56, 0x07}, {0xc5, 0xf9, 0x10, 0x0d, 0x7d, 0x5e, 0xa9, 0x03}},
+	         {0x6147914, {0xc5, 0xfc, 0x10, 0x05, 0xc4, 0xeb, 0x56, 0x07}, {0xc5, 0xfc, 0x10, 0x05, 0x4c, 0x5e, 0xa9, 0x03}},
+	         {0x6147936, {0xc5, 0xf8, 0x10, 0x05, 0xc6, 0xeb, 0x56, 0x07}, {0xc5, 0xf8, 0x10, 0x05, 0x2a, 0x5e, 0xa9, 0x03}},
+	         {0x6147944, {0xc5, 0xfa, 0x10, 0x05, 0xc8, 0xeb, 0x56, 0x07}, {0xc5, 0xfa, 0x10, 0x05, 0x1c, 0x5e, 0xa9, 0x03}},
+	     }},
 	};
-	return sigs;
+	return builds;
+}
+
+const Build* g_build = nullptr; // the running executable's, set in Initialize before anything else here is used
+
+const Rvas& R() {
+	return *g_build->rva;
+}
+
+const Build* FindBuild(const std::string& version) {
+	for (const auto& b: Builds()) {
+		if (version == b.version) {
+			return &b;
+		}
+	}
+	return nullptr;
+}
+
+std::string KnownVersions() {
+	std::string s;
+	for (const auto& b: Builds()) {
+		s += (s.empty() ? "" : ", ") + std::string(b.version);
+	}
+	return s;
 }
 
 enum class Key : uint8_t {
@@ -193,7 +352,7 @@ struct Def {
 	double                   max_value;
 	double                   step;
 	const char*              unit;
-	uint64_t                 rva; // live settings: the span written; restart settings: 0 (read back elsewhere)
+	uint64_t Rvas::*         rva; // live settings: the span written; restart settings: none (read back elsewhere)
 	Mem                      mem;
 };
 
@@ -211,91 +370,91 @@ const std::vector<std::string> kTiers = {"Low", "Medium", "High", "Ultra"};
 const std::vector<Def>& Catalog() {
 	static const std::vector<Def> defs = {
 	    {Key::LodScale, "lod_scale", kLod, "Geometry LOD scale", "World geometry LOD switch distance (0xd796908).",
-	     ControlKind::FloatSlider, ApplyMode::Live, {}, 0.50, 1.50, 0.05, "x", kRvaLodScale, Mem::F32},
+	     ControlKind::FloatSlider, ApplyMode::Live, {}, 0.50, 1.50, 0.05, "x", &Rvas::LodScale, Mem::F32},
 	    {Key::SmallCull, "small_cull_threshold", kLod, "Small object cull threshold",
 	     "Screen-size cull threshold for small objects (0xa97b700); higher culls sooner.", ControlKind::FloatSlider,
-	     ApplyMode::Live, {}, 0.50, 3.00, 0.10, "x", kRvaSmallCullThreshold, Mem::F32},
+	     ApplyMode::Live, {}, 0.50, 3.00, 0.10, "x", &Rvas::SmallCullThreshold, Mem::F32},
 	    {Key::VehicleLodBias, "vehicle_lod_bias", kLod, "Vehicle LOD bias", "Vehicle mesh LOD bias (0xb03b7d0).",
-	     ControlKind::FloatSlider, ApplyMode::Live, {}, -1.00, 2.00, 0.10, "", kRvaVehicleLodBias, Mem::F32},
+	     ControlKind::FloatSlider, ApplyMode::Live, {}, -1.00, 2.00, 0.10, "", &Rvas::VehicleLodBias, Mem::F32},
 	    {Key::LodFade, "lod_fade_distance", kLod, "LOD fade distance",
 	     "Scales the 7 LOD fade bands (0xc684298) from the game's values; shown as the first band.",
-	     ControlKind::FloatSlider, ApplyMode::Live, {}, 5.0, 40.0, 2.5, "m", kRvaLodFadeDistBlock, Mem::F32x7},
+	     ControlKind::FloatSlider, ApplyMode::Live, {}, 5.0, 40.0, 2.5, "m", &Rvas::LodFadeDistBlock, Mem::F32x7},
 	    {Key::LightCutoff, "light_cutoff_distance", kLod, "Local light draw distance",
 	     "Local light and light shadow cutoff (0xb536620/624; the shadow cutoff is set 1 m further).",
-	     ControlKind::FloatSlider, ApplyMode::Live, {}, 200.0, 1500.0, 50.0, "m", kRvaLightCutoffDist, Mem::F32x2},
+	     ControlKind::FloatSlider, ApplyMode::Live, {}, 200.0, 1500.0, 50.0, "m", &Rvas::LightCutoffDist, Mem::F32x2},
 	    {Key::LodLock, "lod_lock", kLod, "Lock timecycle LOD multipliers (1.0x)",
 	     "13 loads of area/timecycle LOD multipliers read a 1.0f constant (0x9c7ef48) instead (David's fork, from "
 	     "'Issue #20').",
-	     ControlKind::Toggle, ApplyMode::Restart, {}, 0, 1, 1, "", 0, Mem::None},
+	     ControlKind::Toggle, ApplyMode::Restart, {}, 0, 1, 1, "", nullptr, Mem::None},
 	    {Key::TexLodScale, "tex_lod_scale", kTex, "Texture LOD distance scale",
 	     "Scales the 13 texture LOD bands (0xc38ce00) from the game's values.", ControlKind::FloatSlider, ApplyMode::Live,
-	     {}, 0.50, 1.50, 0.10, "x", kRvaTexLodScaleBlock, Mem::F32x13},
+	     {}, 0.50, 1.50, 0.10, "x", &Rvas::TexLodScaleBlock, Mem::F32x13},
 	    {Key::MaxTexUpgrades, "max_tex_upgrades", kTex, "Max texture upgrades per frame",
 	     "Streaming mip upgrades per frame (0xa97b6fc).", ControlKind::IntSlider, ApplyMode::Live, {}, 1.0, 16.0, 1.0, "",
-	     kRvaMaxTexUpgrades, Mem::I32},
+	     &Rvas::MaxTexUpgrades, Mem::I32},
 	    {Key::ShadowMap, "directional_shadow_map", kShadow, "Directional shadow map size",
 	     "DirectionalShadowQuality tier set in ApplySettings (code patch 0x3f74417); more GPU memory at higher sizes.",
-	     ControlKind::Selector, ApplyMode::Restart, {"1280", "1536", "2048", "4096"}, 0, 3, 1, "", 0, Mem::None},
+	     ControlKind::Selector, ApplyMode::Restart, {"1280", "1536", "2048", "4096"}, 0, 3, 1, "", nullptr, Mem::None},
 	    {Key::SoftShadowFilter, "soft_shadow_filter", kShadow, "Soft shadow filter",
 	     "Soft shadow filter kernel (0xbe86d14: 2, 7, 11, 12).", ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1,
-	     "", kRvaSoftShadowFilter, Mem::I32},
+	     "", &Rvas::SoftShadowFilter, Mem::I32},
 	    {Key::WorldHeightShadows, "world_height_shadows", kShadow, "World height shadows",
 	     "Cascade count 1..8 and distance 50..400 m together (0xbe87758/75c).", ControlKind::FloatSlider, ApplyMode::Live,
-	     {}, 0.0, 1.0, 0.25, "", kRvaWorldHeightCount, Mem::F32x2},
+	     {}, 0.0, 1.0, 0.25, "", &Rvas::WorldHeightCount, Mem::F32x2},
 	    {Key::ShadowParticle, "shadow_particle", kShadow, "Particle shadows", "Particles cast shadows (0xbe85dec).",
-	     ControlKind::Toggle, ApplyMode::Live, {}, 0, 1, 1, "", kRvaShadowParticle, Mem::U8},
+	     ControlKind::Toggle, ApplyMode::Live, {}, 0, 1, 1, "", &Rvas::ShadowParticle, Mem::U8},
 	    {Key::ShadowAlphaTinted, "shadow_alpha_tinted", kShadow, "Alpha-tinted shadows",
 	     "Alpha-tinted shadow rendering (0xbe85ddd).", ControlKind::Toggle, ApplyMode::Live, {}, 0, 1, 1, "",
-	     kRvaShadowAlphaTinted, Mem::U8},
+	     &Rvas::ShadowAlphaTinted, Mem::U8},
 	    {Key::ReflectionMap, "reflection_map_size", kRefl, "Environment reflection map",
 	     "Reflection cubemap size set in ApplySettings (code patch 0x3f73f1f).", ControlKind::Selector, ApplyMode::Restart,
-	     {"128", "256"}, 0, 1, 1, "", 0, Mem::None},
+	     {"128", "256"}, 0, 1, 1, "", nullptr, Mem::None},
 	    {Key::ReflectionTreeClip, "reflection_tree_clip", kRefl, "Reflection tree clip distance",
 	     "Trees beyond this are clipped in reflections (0xa921c5c).", ControlKind::FloatSlider, ApplyMode::Live, {}, 0.5,
-	     10.0, 0.5, "m", kRvaReflectionTreeClip, Mem::F32},
+	     10.0, 0.5, "m", &Rvas::ReflectionTreeClip, Mem::F32},
 	    {Key::VolRaymarch, "volumetrics_raymarch", kRefl, "Volumetrics raymarch quality",
 	     "Volumetric fog and cloud raymarch tier (0xbe44d68).", ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1,
-	     "", kRvaVolRaymarch, Mem::I32},
+	     "", &Rvas::VolRaymarch, Mem::I32},
 	    {Key::VolLighting, "volumetrics_lighting", kRefl, "Volumetrics lighting quality",
 	     "Volumetric lighting tier (0xbe44d6c).", ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1, "",
-	     kRvaVolLighting, Mem::I32},
+	     &Rvas::VolLighting, Mem::I32},
 	    {Key::TreeTessellation, "tree_tessellation", kVeg, "Tree tessellation", "Tree trunk/branch tessellation (0xc08bb1d).",
-	     ControlKind::Toggle, ApplyMode::Live, {}, 0, 1, 1, "", kRvaTreeTessellation, Mem::U8},
+	     ControlKind::Toggle, ApplyMode::Live, {}, 0, 1, 1, "", &Rvas::TreeTessellation, Mem::U8},
 	    {Key::TerrainQuality, "terrain_quality", kVeg, "Terrain quality", "Terrain detail tier (0xbe8472c).",
-	     ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1, "", kRvaTerrainQuality, Mem::I32},
+	     ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1, "", &Rvas::TerrainQuality, Mem::I32},
 	    {Key::TessellationScale, "tessellation_scale", kVeg, "Tessellation scale", "Tessellation factor scale (0xa91d250).",
-	     ControlKind::FloatSlider, ApplyMode::Live, {}, 0.0, 1.5, 0.25, "x", kRvaTessellationScale, Mem::F32},
+	     ControlKind::FloatSlider, ApplyMode::Live, {}, 0.0, 1.5, 0.25, "x", &Rvas::TessellationScale, Mem::F32},
 	    {Key::PedFurLod, "ped_fur_lod_dist", kVeg, "Character fur/hair LOD distance",
 	     "Distance at which character fur/hair simplifies (0xc036ce0).", ControlKind::FloatSlider, ApplyMode::Live, {},
-	     5.0, 40.0, 2.5, "m", kRvaPedFurLodDist, Mem::F32},
+	     5.0, 40.0, 2.5, "m", &Rvas::PedFurLodDist, Mem::F32},
 	    {Key::HairSim, "hair_sim_quality", kVeg, "Hair simulation quality",
 	     "HairSimulationQuality tier set in ApplySettings (code patch 0x3f7446d).", ControlKind::Selector,
-	     ApplyMode::Restart, kTiers, 0, 3, 1, "", 0, Mem::None},
+	     ApplyMode::Restart, kTiers, 0, 3, 1, "", nullptr, Mem::None},
 	    {Key::DecalQuality, "decal_quality", kVeg, "Decal quality", "Surface decal tier (0xd3fb78c).",
-	     ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1, "", kRvaDecalQuality, Mem::I32},
+	     ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1, "", &Rvas::DecalQuality, Mem::I32},
 	    {Key::AmbientLighting, "ambient_lighting_quality", kVeg, "Ambient lighting quality",
 	     "Ambient lighting tier (0xd0b548c).", ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1, "",
-	     kRvaAmbientLighting, Mem::I32},
+	     &Rvas::AmbientLighting, Mem::I32},
 	    {Key::BvhQuality, "bvh_quality", kRt, "RT BVH geometry quality",
 	     "Ray tracing BVH quality tier set in ApplySettings (code patch 0x3f7444f).", ControlKind::Selector,
-	     ApplyMode::Restart, kTiers, 0, 3, 1, "", 0, Mem::None},
+	     ApplyMode::Restart, kTiers, 0, 3, 1, "", nullptr, Mem::None},
 	    {Key::RtDynamicShadows, "rt_dynamic_shadows", kRt, "RT dynamic shadows", "Ray traced dynamic shadows (0xbe77800).",
-	     ControlKind::Toggle, ApplyMode::Live, {}, 0, 1, 1, "", kRvaRtDynamicShadows, Mem::U8},
+	     ControlKind::Toggle, ApplyMode::Live, {}, 0, 1, 1, "", &Rvas::RtDynamicShadows, Mem::U8},
 	    {Key::RtLodLightShadows, "rt_lod_light_shadows", kRt, "RT LOD light shadows",
 	     "Ray traced shadows on distant LOD lights (code patch 0x2f2e07d).", ControlKind::Toggle, ApplyMode::Restart, {},
-	     0, 1, 1, "", 0, Mem::None},
+	     0, 1, 1, "", nullptr, Mem::None},
 	    {Key::MotionBlur, "motion_blur", kPost, "Motion blur", "Motion blur on/off (0xc62c3ec).", ControlKind::Toggle,
-	     ApplyMode::Live, {}, 0, 1, 1, "", kRvaMotionBlur, Mem::U8},
+	     ApplyMode::Live, {}, 0, 1, 1, "", &Rvas::MotionBlur, Mem::U8},
 	    {Key::MotionBlurScale, "motion_blur_scale", kPost, "Motion blur strength", "Motion blur scale (0xc62c3f4).",
-	     ControlKind::FloatSlider, ApplyMode::Live, {}, 0.0, 1.5, 0.10, "x", kRvaMotionBlurScale, Mem::F32},
+	     ControlKind::FloatSlider, ApplyMode::Live, {}, 0.0, 1.5, 0.10, "x", &Rvas::MotionBlurScale, Mem::F32},
 	    {Key::SharpenEnabled, "sharpen_enabled", kPost, "In-game sharpening",
 	     "The game's sharpening pass on/off (0xbf0e53f). The game copies it from its settings in ApplySettings, which "
 	     "can undo this; the pass also needs the strength (0xbf0e544) above 0.",
-	     ControlKind::Toggle, ApplyMode::Live, {}, 0, 1, 1, "", kRvaSharpenEnabled, Mem::U8},
+	     ControlKind::Toggle, ApplyMode::Live, {}, 0, 1, 1, "", &Rvas::SharpenEnabled, Mem::U8},
 	    {Key::SharpenMultiplier, "sharpen_intensity", kPost, "Sharpening multiplier",
 	     "Tunable 0xbf0e548 (David: 'intensity'). The game uses strength (0xbf0e544) x this, so it does nothing while the "
 	     "strength is 0.",
-	     ControlKind::FloatSlider, ApplyMode::Live, {}, 0.0, 1.0, 0.05, "", kRvaSharpenMultiplier, Mem::F32},
+	     ControlKind::FloatSlider, ApplyMode::Live, {}, 0.0, 1.0, 0.05, "", &Rvas::SharpenMultiplier, Mem::F32},
 	};
 	return defs;
 }
@@ -570,7 +729,7 @@ bool ReadRestartEffective(const EngineState& s, Key key, double* out) {
 	int32_t i = 0;
 	switch (key) {
 		case Key::ShadowMap: {
-			if (!Read(s.base + kRvaShadowTexelSize, &f) || !(f > 0.01f)) {
+			if (!Read(s.base + R().ShadowTexelSize, &f) || !(f > 0.01f)) {
 				return false;
 			}
 			const int sz = static_cast<int>(std::llround(1024.0 / f));
@@ -578,13 +737,13 @@ bool ReadRestartEffective(const EngineState& s, Key key, double* out) {
 			return true;
 		}
 		case Key::ReflectionMap:
-			if (!Read(s.base + kRvaReflectionMapSize, &i) || i <= 0) {
+			if (!Read(s.base + R().ReflectionMapSize, &i) || i <= 0) {
 				return false;
 			}
 			*out = i >= 200 ? 1.0 : 0.0;
 			return true;
 		case Key::BvhQuality:
-			if (!Read(s.base + kRvaBvhQuality, &i)) {
+			if (!Read(s.base + R().BvhQuality, &i)) {
 				return false;
 			}
 			*out = std::clamp(i, 0, 3);
@@ -636,7 +795,7 @@ Json ConfigJson(const EngineState& s) {
 			case ControlKind::FloatSlider: values[st.def->id] = std::round(st.desired * 1000.0) / 1000.0; break;
 		}
 	}
-	return Json {{"schema", "kyty-graphics-settings-v1"}, {"title_id", kTitleId}, {"version", kVersion}, {"values", values}};
+	return Json {{"schema", "kyty-graphics-settings-v1"}, {"title_id", kTitleId}, {"version", g_build != nullptr ? g_build->version : ""}, {"values", values}};
 }
 
 void WriteStatus(const EngineState& s) {
@@ -666,7 +825,7 @@ void WriteStatus(const EngineState& s) {
 		}
 		items[st.def->id] = std::move(item);
 	}
-	Json doc {{"schema", "kyty-graphics-status-v1"}, {"title_id", kTitleId}, {"version", kVersion}, {"flip", s.flip},
+	Json doc {{"schema", "kyty-graphics-status-v1"}, {"title_id", kTitleId}, {"version", g_build != nullptr ? g_build->version : ""}, {"flip", s.flip},
 	          {"settings", std::move(items)}};
 	if (s.sharpen.known) {
 		doc["sharpen_chain"] = Json {{"enabled_0xbf0e53f", s.sharpen.enabled},     {"gate_0xbf0e541", s.sharpen.gate_b},
@@ -694,7 +853,7 @@ bool LoadConfig(const std::filesystem::path& path, EngineState& s, std::string* 
 		return false;
 	}
 	if (doc.contains("version") && doc["version"].is_string() && !doc["version"].get<std::string>().empty() &&
-	    doc["version"].get<std::string>() != kVersion) {
+	    FindBuild(doc["version"].get<std::string>()) == nullptr) { // (the values are the same in every version known here)
 		*why = path.string() + " is for version " + doc["version"].get<std::string>();
 		return false;
 	}
@@ -730,7 +889,7 @@ bool InsideModule(const EngineState& s, uint64_t rva, size_t size) {
 }
 
 bool VerifyFingerprints(const EngineState& s) {
-	for (const auto& sig: Fingerprints()) {
+	for (const auto& sig: g_build->fingerprints) {
 		std::vector<uint8_t> actual(sig.bytes.size());
 		if (!InsideModule(s, sig.rva, actual.size()) || !ReadMem(s.base + sig.rva, actual.data(), actual.size()) ||
 		    actual != sig.bytes) {
@@ -765,40 +924,24 @@ std::vector<CodePatch> RestartPatches(Key key, double value) {
 		case Key::ShadowMap: {
 			// mov eax, [rbx+0xc64] -> mov eax, tier; nop. Menu 0..3 = 1280, 1536, 2048, 4096 = tiers 1, 0, 2, 3.
 			static constexpr uint8_t kTier[4] = {1, 0, 2, 3};
-			return {{0x3f74417, {0x8b, 0x83, 0x64, 0x0c, 0x00, 0x00}, {0xb8, kTier[tier], 0x00, 0x00, 0x00, 0x90}}};
+			return {{g_build->shadow_map, {0x8b, 0x83, 0x64, 0x0c, 0x00, 0x00}, {0xb8, kTier[tier], 0x00, 0x00, 0x00, 0x90}}};
 		}
 		case Key::ReflectionMap: // setg cl -> mov cl, 0/1; nop (128 / 256)
-			return {{0x3f73f1f, {0x0f, 0x9f, 0xc1}, {0xb1, on, 0x90}}};
+			return {{g_build->reflection_map, {0x0f, 0x9f, 0xc1}, {0xb1, on, 0x90}}};
 		case Key::HairSim: // mov eax, [rbx+0xce4] -> mov eax, tier; nop
-			return {{0x3f7446d, {0x8b, 0x83, 0xe4, 0x0c, 0x00, 0x00},
+			return {{g_build->hair_sim, {0x8b, 0x83, 0xe4, 0x0c, 0x00, 0x00},
 			         {0xb8, static_cast<uint8_t>(tier), 0x00, 0x00, 0x00, 0x90}}};
 		case Key::BvhQuality: // mov eax, [rbx+0xcbc] -> mov eax, tier; nop
-			return {{0x3f7444f, {0x8b, 0x83, 0xbc, 0x0c, 0x00, 0x00},
+			return {{g_build->bvh_quality, {0x8b, 0x83, 0xbc, 0x0c, 0x00, 0x00},
 			         {0xb8, static_cast<uint8_t>(tier), 0x00, 0x00, 0x00, 0x90}}};
 		case Key::RtLodLightShadows: // mov cl, [rbx+0x13c] -> mov cl, 0/1; nop x4
-			return {{0x2f2e07d, {0x8a, 0x8b, 0x3c, 0x01, 0x00, 0x00}, {0xb1, on, 0x90, 0x90, 0x90, 0x90}}};
+			return {{g_build->rt_lod_light, {0x8a, 0x8b, 0x3c, 0x01, 0x00, 0x00}, {0xb1, on, 0x90, 0x90, 0x90, 0x90}}};
 		case Key::LodLock:
 			if (on == 0) {
 				return {}; // off = the game's own code
 			}
-			// 13 RIP-relative loads of the timecycle LOD multipliers re-pointed to 32 bytes of 1.0f at 0x9c7ef48.
-			return {
-			    {0x623a11b, {0xc5, 0xfa, 0x10, 0x2d, 0x29, 0x09, 0x56, 0x07}, {0xc5, 0xfa, 0x10, 0x2d, 0x25, 0x4e, 0xa4, 0x03}},
-			    {0x623a24b, {0xc5, 0xfa, 0x10, 0x05, 0x59, 0x08, 0x56, 0x07}, {0xc5, 0xfa, 0x10, 0x05, 0xf5, 0x4c, 0xa4, 0x03}},
-			    {0x623a25c, {0xc5, 0xf8, 0x10, 0x05, 0xec, 0x07, 0x56, 0x07}, {0xc5, 0xf8, 0x10, 0x05, 0xe4, 0x4c, 0xa4, 0x03}},
-			    {0x623a264, {0xc5, 0xf8, 0xc6, 0x05, 0xef, 0x07, 0x56, 0x07, 0x48},
-			     {0xc5, 0xf8, 0xc6, 0x05, 0xdb, 0x4c, 0xa4, 0x03, 0x48}},
-			    {0x623a289, {0xc5, 0xf8, 0x10, 0x05, 0xd3, 0x07, 0x56, 0x07}, {0xc5, 0xf8, 0x10, 0x05, 0xb7, 0x4c, 0xa4, 0x03}},
-			    {0x623a291, {0xc4, 0xe3, 0x79, 0x21, 0x05, 0xb9, 0x07, 0x56, 0x07, 0x10},
-			     {0xc4, 0xe3, 0x79, 0x21, 0x05, 0xad, 0x4c, 0xa4, 0x03, 0x10}},
-			    {0x623a2b7, {0xc5, 0xfa, 0x10, 0x05, 0xa9, 0x07, 0x56, 0x07}, {0xc5, 0xfa, 0x10, 0x05, 0x89, 0x4c, 0xa4, 0x03}},
-			    {0x623a2d6, {0xc5, 0xfb, 0x10, 0x0d, 0xc6, 0x07, 0x56, 0x07}, {0xc5, 0xfb, 0x10, 0x0d, 0x6a, 0x4c, 0xa4, 0x03}},
-			    {0x623a2e7, {0xc5, 0xf8, 0x10, 0x05, 0x9d, 0x07, 0x56, 0x07}, {0xc5, 0xf8, 0x10, 0x05, 0x59, 0x4c, 0xa4, 0x03}},
-			    {0x623a306, {0xc5, 0xf9, 0x10, 0x0d, 0xa2, 0x07, 0x56, 0x07}, {0xc5, 0xf9, 0x10, 0x0d, 0x3a, 0x4c, 0xa4, 0x03}},
-			    {0x623a337, {0xc5, 0xfc, 0x10, 0x05, 0x2d, 0x07, 0x56, 0x07}, {0xc5, 0xfc, 0x10, 0x05, 0x09, 0x4c, 0xa4, 0x03}},
-			    {0x623a359, {0xc5, 0xf8, 0x10, 0x05, 0x2f, 0x07, 0x56, 0x07}, {0xc5, 0xf8, 0x10, 0x05, 0xe7, 0x4b, 0xa4, 0x03}},
-			    {0x623a367, {0xc5, 0xfa, 0x10, 0x05, 0x31, 0x07, 0x56, 0x07}, {0xc5, 0xfa, 0x10, 0x05, 0xd9, 0x4b, 0xa4, 0x03}},
-			};
+			// 13 RIP-relative loads of the timecycle LOD multipliers re-pointed to 32 bytes of 1.0f (Builds()).
+			return g_build->lod_lock;
 		default: return {};
 	}
 }
@@ -841,14 +984,14 @@ bool TryCapture(EngineState& s) {
 	const uint64_t b   = s.base;
 	float          lod = 0.0f, tex0 = 0.0f, fade0 = 0.0f, light = 0.0f;
 	uint64_t       mgr = 0;
-	if (!Read(b + kRvaLodScale, &lod) || !Read(b + kRvaTexLodScaleBlock, &tex0) || !Read(b + kRvaSettingsMgrPtr, &mgr) ||
-	    !Read(b + kRvaLodFadeDistBlock, &fade0) || !Read(b + kRvaLightCutoffDist, &light)) {
+	if (!Read(b + R().LodScale, &lod) || !Read(b + R().TexLodScaleBlock, &tex0) || !Read(b + R().SettingsMgrPtr, &mgr) ||
+	    !Read(b + R().LodFadeDistBlock, &fade0) || !Read(b + R().LightCutoffDist, &light)) {
 		return false;
 	}
 	if (mgr == 0 || lod < 0.05f || lod > 10.0f || tex0 < 0.05f || tex0 > 10.0f || fade0 < 0.5f || light < 10.0f) {
 		return false;
 	}
-	return ReadMem(b + kRvaTexLodScaleBlock, s.tex_ref.data(), sizeof(s.tex_ref));
+	return ReadMem(b + R().TexLodScaleBlock, s.tex_ref.data(), sizeof(s.tex_ref));
 }
 
 void Readback(EngineState& s, bool capture) {
@@ -858,7 +1001,7 @@ void Readback(EngineState& s, bool capture) {
 		bool       ok = false;
 		if (d.mode == ApplyMode::Live) {
 			std::vector<uint8_t> cur(MemSize(d.mem));
-			if (ReadMem(s.base + d.rva, cur.data(), cur.size())) {
+			if (ReadMem(s.base + R().*d.rva, cur.data(), cur.size())) {
 				std::array<float, 13> ref = s.tex_ref;
 				if (d.key == Key::TexLodScale && st.written) {
 					std::memcpy(ref.data(), st.before.data(), sizeof(ref));
@@ -892,10 +1035,10 @@ void Readback(EngineState& s, bool capture) {
 void SampleSharpen(EngineState& s, const char* when) {
 	SharpenChain c;
 	const uint64_t b = s.base;
-	c.known = Read(b + kRvaSharpenEnabled, &c.enabled) && Read(b + kRvaSharpenGateB, &c.gate_b) &&
-	          Read(b + kRvaSharpenGateC, &c.gate_c) && Read(b + kRvaSharpenStrength, &c.strength) &&
-	          Read(b + kRvaSharpenMultiplier, &c.multiplier) && Read(b + kRvaSharpenAddFlag, &c.add_flag) &&
-	          Read(b + kRvaSharpenAdd, &c.add);
+	c.known = Read(b + R().SharpenEnabled, &c.enabled) && Read(b + R().SharpenGateB, &c.gate_b) &&
+	          Read(b + R().SharpenGateC, &c.gate_c) && Read(b + R().SharpenStrength, &c.strength) &&
+	          Read(b + R().SharpenMultiplier, &c.multiplier) && Read(b + R().SharpenAddFlag, &c.add_flag) &&
+	          Read(b + R().SharpenAdd, &c.add);
 	if (!c.known || c == s.sharpen) {
 		return;
 	}
@@ -926,7 +1069,7 @@ bool CommitLive(EngineState& s) {
 		}
 		const size_t         n = MemSize(st.def->mem);
 		std::vector<uint8_t> cur(n);
-		if (!IsGuestRangeAccessible(s.base + st.def->rva, n, true) || !ReadMem(s.base + st.def->rva, cur.data(), n)) {
+		if (!IsGuestRangeAccessible(s.base + R().*st.def->rva, n, true) || !ReadMem(s.base + R().*st.def->rva, cur.data(), n)) {
 			return false; // stays dirty; retried at the next commit
 		}
 		if (st.has_override) {
@@ -948,7 +1091,7 @@ bool CommitLive(EngineState& s) {
 		}
 	}
 	for (auto& w: plan) {
-		std::memcpy(reinterpret_cast<void*>(s.base + w.st->def->rva), w.bytes.data(), w.bytes.size());
+		std::memcpy(reinterpret_cast<void*>(s.base + R().*w.st->def->rva), w.bytes.data(), w.bytes.size());
 		double old_v = 0.0, new_v = 0.0;
 		const bool shown = Decode(*w.st->def, w.cur, s.tex_ref, &old_v) && Decode(*w.st->def, w.bytes, s.tex_ref, &new_v);
 		::printf("[GraphicsSettings] live (flip %llu): %s %s -> %s%s\n", static_cast<unsigned long long>(s.flip),
@@ -1003,8 +1146,9 @@ void Initialize(Program* main_program) {
 		return;
 	}
 	// (its other regions' IDs too, gaps.md G17: the fingerprints below decide; the settings file stays kTitleId's)
-	if (!Common::EqualNoCase(ImagePipeline::Catalog::CanonicalTitle(title_id.c_str()), kTitleId) || version != kVersion) {
-		g_state.status = "Off: no graphics settings for " + title_id + " " + version + " (PPSA38500 " + kVersion + " only)";
+	g_build = FindBuild(version);
+	if (!Common::EqualNoCase(ImagePipeline::Catalog::CanonicalTitle(title_id.c_str()), kTitleId) || g_build == nullptr) {
+		g_state.status = "Off: no graphics settings for " + title_id + " " + version + " (PPSA38500 " + KnownVersions() + " only)";
 		::printf("[GraphicsSettings] %s\n", g_state.status.c_str());
 		return;
 	}
@@ -1047,7 +1191,7 @@ void Initialize(Program* main_program) {
 	ApplyRestartSettings(g_state);
 	g_state.active         = true;
 	g_state.commit_pending = std::any_of(g_state.settings.begin(), g_state.settings.end(), [](const Setting& st) { return st.dirty; });
-	g_state.status         = std::string(kTitleId) + " " + kVersion;
+	g_state.status         = std::string(kTitleId) + " " + g_build->version;
 	size_t overrides       = 0;
 	for (const auto& st: g_state.settings) {
 		overrides += st.has_override ? 1 : 0;
