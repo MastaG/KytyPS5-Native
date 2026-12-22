@@ -1844,8 +1844,10 @@ void TestCutInlineWaits() {
 }
 
 // Options::gpu_elsewhere gets the wait's condition, and GpuReleasedWords answers it from the values GPU work wrote.
-void TestGpuReleasedWords() {
+// `table`: KYTY_NATIVE_GPU_WORDS_TABLE's form, the same answers.
+void TestGpuReleasedWords(bool table) {
 	SF::GpuReleasedWords w(8);
+	w.SetTable(table);
 	const uint64_t       a = 0x12004b53c8ull;
 	Check(!w.Releases(a, false, 3, 0, ~0ull), "a word no GPU work wrote is nobody's to release");
 	w.Note(a, false, 0);
@@ -1871,6 +1873,23 @@ void TestGpuReleasedWords() {
 	}
 	Check(w.Size() <= 8 && w.Demoted() == 2, "bounded: the values are forgotten at the bound, the demoted words kept");
 	{
+		// Past the bound: the table keeps the words written every round and drops old ones; what either form answers yes to
+		// was written with that value, among the last two.
+		SF::GpuReleasedWords many(4096);
+		many.SetTable(table);
+		uint32_t hot_lost = 0, wrong = 0;
+		for (uint32_t i = 0; i < 40000; i++) {
+			many.Note(0x200000000ull + 64ull * i, true, i);
+			many.Note(0x300000000ull + 4ull * (i % 64u), true, i / 64u);
+			if (i >= 64) {
+				hot_lost += many.Releases(0x300000000ull + 4ull * ((i + 1u) % 64u), false, 3, (i + 1u) / 64u - 1u, ~0ull) ? 0u : 1u;
+			}
+			wrong += many.Releases(0x200000000ull + 64ull * (i / 2u), false, 3, i / 2u + 1u, ~0ull) ? 1u : 0u;
+		}
+		Check(many.Size() <= 4096 && wrong == 0, "bounded, and no answer from another word's value");
+		Check(!table || hot_lost == 0, "table: words written again and again are never forgotten");
+	}
+	{
 		Scan s;
 		s.opt.gpu_elsewhere = [](uint64_t, bool wide, uint32_t function, uint64_t ref, uint64_t) { return !wide && function == 3 && ref == 1; };
 		s.Run(Wait(kLabel, 3, 1));
@@ -1883,7 +1902,8 @@ void TestGpuReleasedWords() {
 }
 
 int main() {
-	TestGpuReleasedWords();
+	TestGpuReleasedWords(false);
+	TestGpuReleasedWords(true);
 	TestCutContext();
 	TestCutInlineWaits();
 	TestInfo();

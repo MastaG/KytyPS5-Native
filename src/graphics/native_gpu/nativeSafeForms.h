@@ -737,11 +737,16 @@ std::string Describe(const Finding& f);
 class GpuReleasedWords {
 public:
 	explicit GpuReleasedWords(size_t max = 1u << 18u): m_max(max) {}
+	// (ours, #47) KYTY_NATIVE_GPU_WORDS_TABLE: the words live in a fixed table of m_max entries (sets of four, by address)
+	// instead of the map. A new word takes the place of the one in its set not written for longest, so no Note ever costs
+	// more than one set. The map forgets all its words at once when full: a quarter of a million nodes freed in one Note,
+	// with the submitting thread waiting. Changing over forgets the words.
+	void SetTable(bool on);
 	// The dword at `addr` (4-byte aligned) written by the GPU; `known` false: with a value not known here (kept as written).
 	void Note(uint64_t addr, bool known, uint32_t value);
 	void Demote(uint64_t addr, bool wide);
 	[[nodiscard]] bool   Releases(uint64_t addr, bool wide, uint32_t function, uint64_t ref, uint64_t mask) const;
-	[[nodiscard]] size_t Size() const { return m_words.size(); }
+	[[nodiscard]] size_t Size() const { return m_table.empty() ? m_words.size() : m_used; }
 	[[nodiscard]] size_t Demoted() const { return m_demoted.size(); }
 
 	static constexpr size_t kDemotedMax = 4096;
@@ -751,7 +756,21 @@ private:
 		uint32_t v[2] = {};
 		uint8_t  n    = 0;
 	};
+	// SetTable: a word and its address (0: a free entry), and when it was noted last.
+	struct Entry {
+		uint64_t addr = 0;
+		Word     w;
+		uint32_t at = 0;
+	};
+	static constexpr size_t kWays = 4;
+	[[nodiscard]] size_t      SetOf(uint64_t a) const;
+	[[nodiscard]] const Word* Find(uint64_t a) const;
+	Word&                     Place(uint64_t a);
+
 	size_t                                 m_max;
+	std::vector<Entry>                     m_table; // empty: the map is in use
+	size_t                                 m_used = 0;
+	uint32_t                               m_tick = 0; // Notes so far (wraps: ages are differences)
 	std::unordered_map<uint64_t, Word>     m_words;
 	std::unordered_set<uint64_t>           m_demoted;
 };
