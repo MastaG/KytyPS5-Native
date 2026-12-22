@@ -4412,6 +4412,7 @@ private:
 			if (point != 0) {
 				const auto& last = m_va_batch.back();
 				m_va_point       = point;
+				m_va_point_pub.store(point, std::memory_order_release); // (VaIssuedPoint: KYTY_AMM_WAIT_AT_EVENTS)
 				m_va_recent[point % m_va_recent.size()] = {point, last.operation,
 				                                           last.handle == m_dummy.handle ? 2u : last.handle != 0 ? 1u : 0u, total,
 				                                           static_cast<uint32_t>(m_va_batch.size())};
