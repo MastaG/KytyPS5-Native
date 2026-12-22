@@ -396,7 +396,8 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 			// HDR with a composite route that has no HDR pass: the title's own composite keeps its scene (G47 A2)
 			if (u != Upscaler::Game && disp.hdr && caps.sdr_composite_only) Off(o, "sdr_only");
 			// The PSSR route serves Kyty's upscalers only (pssrUnlockInstall.h): the game's own leaves nothing to take it.
-			if (u == Upscaler::Game && pssr && caps.pssr_path) Off(o, Code("not_with", RowKey::Source, "pssr"));
+			// (pssr_only: Standard is greyed there; without a Kyty upscaler the next start leaves the route off)
+			if (u == Upscaler::Game && pssr && caps.pssr_path && !pssr_only) Off(o, Code("not_with", RowKey::Source, "pssr"));
 			if (u != Upscaler::Game) memory(o, adds(u, s.output, s.framegen, s.source));
 			// A profile shipped for another region's copy without a check there: usable, marked (gaps.md G18, G29).
 			if (u != Upscaler::Game && caps.profile && caps.profile_untested && o.ok) o.note = "untested";

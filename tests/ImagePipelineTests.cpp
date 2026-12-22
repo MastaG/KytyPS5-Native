@@ -887,7 +887,7 @@ void PssrOnlyTitle() {
 	p          = Resolve(c, s, DisplayState {}, MemBudget {});
 	CHECK(p.Row(RowKey::Source).visible && p.Row(RowKey::Source).selected == 1);
 	CHECK(Why(p, RowKey::Source, "standard") == "no_hook" && Ok(p, RowKey::Source, "pssr"));
-	CHECK(Why(p, RowKey::Upscaler, "game") == "not_with:source=pssr");
+	CHECK(Ok(p, RowKey::Upscaler, "game")); // (Standard is greyed: the game's own is the way back from the route)
 	CHECK(Ok(p, RowKey::Output, "1440") && p.source_mib == Catalog::kPssrMiB);
 	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 PSSR") != std::string::npos);
 }
