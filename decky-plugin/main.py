@@ -306,7 +306,7 @@ POSTFX = {
 # {"schema": "kyty-graphics-settings-v1", "title_id", "version", "values": {id: bool|number}}; a missing id is the
 # game's own value. Kyty writes <file>.status.json while the game runs, for a file the env file names only. A Kyty
 # with the engine holds the schema name.
-GFX_TITLE, GFX_VERSION = "PPSA38500", "01.002.001"
+GFX_TITLE, GFX_VERSIONS = "PPSA38500", ("01.002.001", "01.003.001")  # (graphicsSettings.cpp Builds(), runtimeLinker.cpp kLiveSites)
 # Another region's ID of a title whose Kyty features are keyed by one ID (beta/image-options.json "region_of"; the run
 # script's REGION_OF; tests compare all three): its rows and files are that title's (gaps.md G17). Kyty checks the
 # version and the executable's bytes itself; the plan file then says what works.
@@ -3766,7 +3766,7 @@ class Plugin:
             if doc is None:
                 if os.path.exists(path):
                     return "the settings file is not JSON: " + path
-                doc = {"schema": GFX_SCHEMA, "title_id": GFX_TITLE, "version": GFX_VERSION}
+                doc = {"schema": GFX_SCHEMA, "title_id": GFX_TITLE}  # (no version: the values are the same in each one Kyty knows)
             values = doc.get("values") if isinstance(doc.get("values"), dict) else {}
             if key is None:
                 values = {k: v for k, v in values.items() if k not in GFX_BY_ID}

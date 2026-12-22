@@ -1,7 +1,7 @@
 #ifndef KYTY_LOADER_GRAPHICS_SETTINGS_H_
 #define KYTY_LOADER_GRAPHICS_SETTINGS_H_
 
-// PPSA38500 (PPSA38500 01.002.001) graphics settings: the game's own quality tiers and tunables, read back from its globals
+// PPSA38500 (01.002.001 and 01.003.001, one address table per version) graphics settings: the game's own quality tiers and tunables, read back from its globals
 // and, when the user asks for it, changed through byte-checked code patches at start (restart settings) or writes to its
 // globals at a flip (live settings).
 //
