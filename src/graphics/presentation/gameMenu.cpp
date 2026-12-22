@@ -555,6 +555,17 @@ RrShown RrDefaultChoice(const RrView& v) {
 	RrShown s;
 	s.title_default = true;
 	s.c.kind        = RR::Kind::Game;
+	if (v.backend == RrBackend::Live) { // a Kyty upscaler's startup preset (title-defaults', or the player's own file's)
+		const char* patch  = std::getenv("KYTY_RENDER_PRESET_PATCH");
+		const char* preset = std::getenv("KYTY_UPSCALE_PRESET");
+		const int   h      = patch != nullptr && patch[0] != '\0' && preset != nullptr ? PresetHeightOf(preset) : 0;
+		if (h > 0 && h != v.ps5_h) {
+			const char* player = std::getenv("KYTY_RENDER_PRESET_PLAYER");
+			s.c                = ImagePipeline::PresetChoice(preset, v.ps5_h, v.scales);
+			s.title_default    = player == nullptr || std::strcmp(player, "1") != 0;
+		}
+		return s;
+	}
 	const std::string d = RenderDefault(); // Ghost of Yotei's title-default preset (KYTY_MENU_RENDER_DEFAULT)
 	for (int i = 1; v.backend == RrBackend::Table && i < static_cast<int>(std::size(kPresetKeys)); i++) {
 		if (d == kPresetKeys[i]) {
@@ -630,61 +641,49 @@ std::string RrValueText(const RrView& v, const RrShown& s) {
 	const int h = RrHeight(v, s.c);
 	std::string t;
 	if (h == 0) {
-		t = std::to_string(s.c.value) + " % of the mode's best size";
+		t = std::to_string(s.c.value) + " % of the PS5 size";
 	} else {
 		t = RR::ValueLabel(s.c, h, v.drs, v.ps5_h, v.hlx ? RR::DlssName(h, v.target_h) : nullptr);
 	}
-	if (v.backend == RrBackend::Step && s.c.kind == RR::Kind::Scale && s.c.value > 100) t += " \xc2\xb7 the mode's best: no more";
+	if (v.backend == RrBackend::Step && s.c.kind == RR::Kind::Scale && s.c.value > 100) t += " \xc2\xb7 the most this mode allows";
 	if (v.backend == RrBackend::Tier && s.c.kind == RR::Kind::Fixed && RR::TierNow(s.c.value, v.patched_h) < 0) t += " \xc2\xb7 next start";
-	if (s.title_default) t += " \xc2\xb7 title default";
+	if (s.title_default) t += " \xc2\xb7 this game's default";
 	return "< " + t + " >";
 }
 
 std::string RrStatus(const RrView& v) {
 	namespace Live = Loader::LiveRenderScale;
+	if (v.unavailable) return ""; // (the row says it)
 	if (v.backend == RrBackend::Live) {
 		std::string st = RR::StatusLine("", v.ps5_h, false, 0, 0, static_cast<int>(Live::RenderSize().second));
-		return Live::Busy() ? st + " \xc2\xb7 applying" : st;
+		return Live::Busy() ? st + " \xc2\xb7 changing" : st;
 	}
-	if (v.backend == RrBackend::Tier) { // the tier in use now
-		if (v.unavailable) return "This version of the game is not the one its resolution controls were found in.";
-		const auto i = Loader::RenderFixedTier::State();
-		if (!i.ready) return "Waiting for the game's settings";
-		std::string st = RR::StatusLine("", v.ps5_h, true, 0, 0, v.now_h);
-		if (v.patched_h > 0) st += " \xc2\xb7 tier 3 is " + std::to_string(RR::TierWidth(3, v.patched_h)) + "x" + std::to_string(v.patched_h) + " this start";
-		return i.held ? st + " \xc2\xb7 held" : st;
+	if (v.backend == RrBackend::Tier) {
+		if (!Loader::RenderFixedTier::State().ready) return "Waiting for the game's settings";
+		return RR::StatusLine("", v.ps5_h, true, 0, 0, v.now_h);
 	}
-	if (v.backend == RrBackend::Bounds) { // the engine's bounds now: its heuristic renders inside them
-		if (v.unavailable) return "This version of the game is not the one its resolution controls were found in.";
+	if (v.backend == RrBackend::Bounds) { // (the limits in use: the header and the Lowest row)
 		const auto i = Loader::RenderDrsBounds::State();
 		if (!i.ready) return "Waiting for the game's resolution settings";
-		std::string st = RR::StatusLine("", v.ps5_h, true, static_cast<int>(std::lround(2160.0 * i.game_min / 100.0)),
-		                                v.ps5_h, 0);
-		st += " \xc2\xb7 now " + std::to_string(static_cast<int>(std::lround(i.output_h * i.min / 100.0))) + "-" + std::to_string(v.now_h) + "p";
-		return i.held ? st + " \xc2\xb7 held" : st;
+		return RR::StatusLine("", v.ps5_h, true, static_cast<int>(std::lround(2160.0 * i.game_min / 100.0)), v.ps5_h, 0);
 	}
 	if (v.backend == RrBackend::Mode) { // at start only: what this start renders
-		if (v.unavailable) return "This version of the game is not the one its resolution controls were found in.";
 		const auto i   = Loader::RenderModeTable::State();
 		const bool gt7 = i.game == Loader::RenderModeTable::Game::Gt7;
 		if (i.height == 0) {
-			return gt7 ? "This start: the PS5 size (3840x2160, checkerboard)"
-			           : "This start: the PS5 sizes (Performance 2560x1440, Cinematic 3840x2160)";
+			return gt7 ? "Running now: 3840x2160, as on a PS5"
+			           : "Running now: 2560x1440 in the Performance mode, 3840x2160 in the Cinematic mode, as on a PS5";
 		}
-		return "This start: " + std::to_string(i.width) + "x" + std::to_string(i.height) +
-		       (gt7 ? std::string(" (checkerboard)") :
-		        i.every_mode ? std::string(" in the Performance and Cinematic modes") : std::string(" in the Performance mode (Cinematic 3840x2160)"));
+		return "Running now: " + std::to_string(i.width) + "x" + std::to_string(i.height) +
+		       (gt7 ? "" : i.every_mode ? " in the Performance and Cinematic modes" : " in the Performance mode, 3840x2160 in the Cinematic mode");
 	}
 	if (v.backend == RrBackend::Step) { // the mode's range: the game's DRS moves inside it, a choice holds one step
-		if (v.unavailable) return "This version of the game is not the one its resolution controls were found in.";
 		if (!v.mode_known) return "Waiting for the game's graphics mode";
-		const auto i = Loader::RenderStepTable::State();
-		std::string st = RR::StatusLine("", v.ps5_h, true, RR::StepHeight(RR::StepBottom(v.steps)), v.ps5_h, v.now_h);
-		return i.held ? st + " \xc2\xb7 held" : st;
+		return RR::StatusLine("", v.ps5_h, true, RR::StepHeight(RR::StepBottom(v.steps)), v.ps5_h, v.now_h);
 	}
 	const auto i  = NativeUpscaler::RenderResolutionState();
 	std::string st = RR::StatusLine("", i.mode_best_h, true, i.game_lo_h, i.game_hi_h, i.now_h);
-	if (i.probing) st += std::string(st.empty() ? "" : " \xc2\xb7 ") + "finding the mode's best size";
+	if (i.probing) st += std::string(st.empty() ? "" : " \xc2\xb7 ") + "finding the PS5 size of this mode";
 	return st;
 }
 
@@ -2771,10 +2770,11 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	if (shown(RowKey::Render) && im.caps.preset_rows) { // no backend: the preset patches as Game / Fixed <height> (G15)
 		const std::string cur     = NextStartChoice().preset;
 		const int         h       = PresetHeightOf(cur);
-		std::vector<std::string> presets; // the fixed ones offered, largest first (RenderChoices' order)
+		std::vector<std::string> presets; // the fixed ones offered, smallest first (RenderChoices has the largest first)
 		for (const auto& c: RenderChoices()) {
 			if (PresetHeightOf(c) > 0) presets.push_back(c);
 		}
+		std::reverse(presets.begin(), presets.end());
 		const auto set = [](const std::string& preset) {
 			{
 				NextStartChoice();
@@ -2790,7 +2790,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
             if (d < 0 && h > 0) set("");
             if (d > 0 && h == 0 && !presets.empty()) {
                 const bool q = std::find(presets.begin(), presets.end(), "quality") != presets.end();
-                set(q ? "quality" : presets.front());
+                set(q ? "quality" : presets.back());
             }
 		};
 		m.reset = [set] { set(""); };
@@ -2805,7 +2805,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 			r.next  = true;
 			V2Sides(r, i, static_cast<int>(presets.size()));
 			r.step = [set, presets, i](int d) {
-				const int to = i + (d > 0 ? 1 : -1); // (largest first: right is smaller)
+				const int to = i + (d > 0 ? 1 : -1); // (right is larger)
 				if (to >= 0 && to < static_cast<int>(presets.size())) set(presets[static_cast<size_t>(to)]);
 			};
 			push(std::move(r));
@@ -2827,7 +2827,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 				if (v.unavailable) {
 					r.value   = "Not available";
 					r.enabled = false;
-					r.desc    = IP::ReasonText("no_hook") + ".";
+					r.desc    = IP::ReasonText("other_version") + ".";
 				} else {
 					const int sel = s.c.kind == RR::Kind::Scale ? 1 : s.c.kind == RR::Kind::Fixed ? 2 : 0;
 					r.value       = IP::OptionLabel(RowKey::Render, sel);

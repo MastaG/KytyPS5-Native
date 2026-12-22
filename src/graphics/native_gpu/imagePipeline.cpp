@@ -359,7 +359,7 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		const When when = caps.backend_live && !(pssr && caps.pssr_path && kyty && !caps.pssr_live) ? When::Apply : When::NextStart;
 		r.visible       = shown;
 		r.when          = when;
-		if (caps.backend_unavailable) r.reason = "no_hook";
+		if (caps.backend_unavailable) r.reason = "other_version";
 		const RR::Kind kind = s.render.kind == RR::Kind::Default ? RR::Kind::Game : s.render.kind;
 		r.selected          = kind == RR::Kind::Scale ? 1 : kind == RR::Kind::Fixed ? 2 : 0;
 		for (auto& o: r.options) o.when = when;

@@ -448,7 +448,8 @@ void SarosBlock() {
 	TitleCaps other            = c;
 	other.backend_unavailable = true;
 	p                          = R(other, s);
-	CHECK(p.Row(RowKey::Render).reason == "no_hook" && !Shown(p, RowKey::Lowest));
+	CHECK(p.Row(RowKey::Render).reason == "other_version" && !Shown(p, RowKey::Lowest));
+	CHECK(ReasonText("other_version") == "Not available for this version of the game");
 }
 
 void Gt7AndPlainBlock() {

@@ -3,6 +3,7 @@
 // of the catalog (beta/image-options.json, compiled in as imageOptionsCatalog.h) whether it shows, when a change takes
 // effect, and for every option of it either ok or off with a reason code:
 //   no_hook                   the title has no hook for it
+//   other_version             the hook was found in another version of the game
 //   memory:+<MiB>             Kyty's additions would exceed the title's budget by that much (only where one is known)
 //   needs:<row>=<value>       another row must have that value first
 //   not_with:<row>=<value>    another row's value blocks it

@@ -47,6 +47,7 @@ export function ImagePipelineSection(props: {
   name: string;
   renderRows: ReactNode; // the Render resolution rows (the game page's own, as before)
   toast: (text: string, title: string) => void;
+  written: (key: string) => void; // a row's value was written (the menu key)
 }) {
   const { titleId, name } = props;
   const [info, setInfo] = useState<ImagePlanInfo | null>(null);
@@ -107,7 +108,9 @@ export function ImagePipelineSection(props: {
     if (!r.ok) {
       props.toast(r.log || "failed", name);
       setInfo(before);
+      return;
     }
+    props.written(row.menu_key);
   };
   const item = (row: CatRow) => {
     const pr = planRow(row.key);

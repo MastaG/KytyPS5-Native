@@ -494,6 +494,10 @@
       "text": "Not available for this game"
     },
     {
+      "code": "other_version",
+      "text": "Not available for this version of the game"
+    },
+    {
       "code": "memory",
       "text": "Needs {mib} MiB more than this game leaves"
     },

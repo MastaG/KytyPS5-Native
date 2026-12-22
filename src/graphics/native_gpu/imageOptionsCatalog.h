@@ -167,6 +167,7 @@ inline constexpr Row kRows[] = {
 };
 inline constexpr Text kReasons[] = {
     {"no_hook", "Not available for this game"},
+    {"other_version", "Not available for this version of the game"},
     {"memory", "Needs {mib} MiB more than this game leaves"},
     {"needs", "Needs {row} {value}"},
     {"not_with", "Not with {row} {value}"},
