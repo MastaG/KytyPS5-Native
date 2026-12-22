@@ -6788,6 +6788,10 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			if (const uint64_t ref = NativeUpscaler::RefDoneAddr(mark_id, m_compute_ring); ref != 0) {
 				EmitRelease32(body, ref, static_cast<uint32_t>(mark_id), m_compute_ring);
 			}
+		} else if (upscaler.early_copies != 0) {
+			if (const uint64_t ref = NativeUpscaler::EarlyCopiesDoneAddr(upscaler.early_copies, m_compute_ring); ref != 0) {
+				EmitRelease32(body, ref, static_cast<uint32_t>(upscaler.early_copies), m_compute_ring);
+			}
 		}
 		// The title's own values for every SH register the inserted dispatches wrote.
 		for (const uint32_t off: NativeUpscaler::kTouchedSh) {

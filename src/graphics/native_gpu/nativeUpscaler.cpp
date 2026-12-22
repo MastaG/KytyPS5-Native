@@ -9,6 +9,7 @@
 #include "graphics/native_gpu/nativeShaderPatches.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/upscaler/frameGenGuard.h"
+#include "graphics/native_gpu/upscaler/helperPolicy.h"
 #include "graphics/native_gpu/upscaler/hlxSkipNote.h"
 #include "graphics/native_gpu/upscaler/hlxWire.h"
 #include "graphics/native_gpu/upscaler/pssrBridge.h"
@@ -442,7 +443,8 @@ constexpr uint64_t kTables       = 0x1000; // kSlots * kTablesPerSlot * 64 bytes
 constexpr uint64_t kFlags        = 0x10000; // one dword per slot: 1 = run the unpack
 constexpr uint64_t kFailFlags    = kFlags + 0x100;
 constexpr uint64_t kStamps       = 0x10400; // KYTY_NATIVE_UPSCALER_STALL: two GPU clocks per slot (16 bytes)
-constexpr uint64_t kRefDone      = 0x10800; // KYTY_HLX_DEFER_FREE: per ring (graphics, compute) the last boundary id whose HLX reads ended
+constexpr uint64_t kRefDone      = 0x10800; // KYTY_HLX_DEFER_FREE: per ring (graphics, compute) the last boundary id whose HLX reads ended,
+                                            // then per ring the last TAA invocation whose early copies ended (four dwords)
 constexpr uint64_t kCodeScale4A0 = 0x11000;
 constexpr uint64_t kCodeClear1   = 0x12000; // clear1.s: HLX's reactive / composition masks for titles without them (TAA)
 constexpr uint64_t kCodeCopy4Scale = 0x12100; // copy4_scale.s: HLX output x the TAA's exposure into the title's output
@@ -605,18 +607,19 @@ std::vector<uint64_t> g_hlx_imports;              // KFD handles of the imported
 // kDeferredMaxSec old; past either, or before a new helper imports at the same addresses, the oldest is freed anyway.
 struct DeferredImports {
 	std::vector<uint64_t> handles;
-	uint32_t              ref[2] {}; // the last reader per ring (graphics, compute) when the helper stopped; 0: none
+	uint32_t              ref[4] {}; // the last reader per ring (graphics, compute), then the last early copies per ring, when the helper stopped; 0: none
 	double                since = 0;
 };
 constexpr size_t             kDeferredMax    = 2;
 constexpr double             kDeferredMaxSec = 10.0;
 std::mutex                   g_deferred_mutex;
 std::vector<DeferredImports> g_deferred;
-std::atomic<uint32_t>        g_ref_last[2] {}; // the latest boundary id the translator marked, per ring
+std::atomic<uint32_t>        g_ref_last[4] {}; // the latest boundary id the translator marked, per ring; [2], [3]: the latest early copies
 bool                         DeferFreeOn();
 void                         ReapDeferredHlx(double wait_s);
 std::atomic<int>      g_hlx_backend {-1};         // the network the running helper serves (-1: none yet)
-std::atomic<bool>     g_hlx_retire {false};       // stop the helper once no HLX frame is in flight
+std::atomic<bool>     g_hlx_retire {false};       // stop the helper once no HLX frame is in flight (asked for with RequestHlxStop)
+void                  RequestHlxStop();
 std::atomic<int>      g_hlx_spawned_full {-1};    // the running helper was given HLX FSR 4 Full's DLL (1) or HLX FSR 4's (0)
 std::atomic<double>   g_hlx_last_release {0.0};   // when the last HLX boundary was released (its unpack follows)
 std::atomic<int64_t>  g_hlx_spawn_time {0};       // when SpawnHlxServer started the running helper (time(), 0: not by us)
@@ -721,7 +724,7 @@ void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t ha
 	LogJson("{\"event\":\"upscaler_fit_grow\",\"region\":\"%s\",\"need\":[%u,%u],\"had\":[%u,%u],\"grow\":%d,\"full_layout\":%d,"
 	        "\"available_mib\":%ld}",
 	        output ? "output" : "inputs", w, h, have_w, have_h, grows, g_fit_full.load() ? 1 : 0, MemAvailableMiB());
-	g_hlx_retire.store(true); // TeardownHlx between frames; the next invocation runs InitDevice with the new needs
+	RequestHlxStop(); // TeardownHlx between frames; the next invocation runs InitDevice with the new needs
 }
 
 // Maps one of the server's shared textures (a DMA-BUF of RADV's) into this process's GPU VM through
@@ -1038,6 +1041,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 	if (g_upscaler.load() == static_cast<int>(UpscalerKind::Hlx) && g_hlx_spawned_full.load() != 1) {
 		HlxTierStart(); // (HLX FSR 4 only: Full, DLSS and FSR 3.1 have no tiers)
 	}
+	g_hlx_last_release.store(MonoSec()); // (a stop before the first frame waits its second too: early copies may be queued)
 	result.ok = true;
 	return true;
 }
@@ -2772,11 +2776,21 @@ void FreeImports(const std::vector<uint64_t>& handles) {
 // Has the GPU written (at end of pipe) every ring's last reader id of `d`?
 bool RefsPassed(const DeferredImports& d) {
 	if (g_dev.control.cpu == nullptr) return true;
-	for (unsigned r = 0; r < 2; r++) {
+	for (unsigned r = 0; r < std::size(d.ref); r++) {
 		const uint32_t done = *reinterpret_cast<volatile uint32_t*>(g_dev.control.cpu + kRefDone + r * 4u);
 		if (d.ref[r] != 0 && static_cast<int32_t>(done - d.ref[r]) < 0) return false;
 	}
 	return true;
+}
+// Its marks, wanted and reached: graphics, compute, then the early copies on graphics and on compute.
+std::string RefsJson(const DeferredImports& d) {
+	std::string ref, done;
+	for (unsigned r = 0; r < std::size(d.ref); r++) {
+		const uint32_t v = g_dev.control.cpu != nullptr ? *reinterpret_cast<volatile uint32_t*>(g_dev.control.cpu + kRefDone + r * 4u) : 0u;
+		ref += (r != 0 ? "," : "") + std::to_string(d.ref[r]);
+		done += (r != 0 ? "," : "") + std::to_string(v);
+	}
+	return "\"ref\":[" + ref + "],\"done\":[" + done + "]";
 }
 // Frees the deferred sets the GPU is done with, and those past the bound. wait_s > 0 (a new helper is about to import
 // at the same addresses): waits up to wait_s for the GPU, then frees whatever is left.
@@ -2790,10 +2804,7 @@ void ReapDeferredHlx(double wait_s) {
 			const bool evicted = !passed && (now - it->since > kDeferredMaxSec || (wait_s > 0 && now - t0 >= wait_s));
 			if (passed || evicted) {
 				FreeImports(it->handles);
-				LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":%.0f,\"evicted\":%d,\"ref\":[%u,%u],\"done\":[%u,%u]}",
-				        (now - it->since) * 1e3, evicted ? 1 : 0, it->ref[0], it->ref[1],
-				        g_dev.control.cpu != nullptr ? *reinterpret_cast<volatile uint32_t*>(g_dev.control.cpu + kRefDone) : 0u,
-				        g_dev.control.cpu != nullptr ? *reinterpret_cast<volatile uint32_t*>(g_dev.control.cpu + kRefDone + 4u) : 0u);
+				LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":%.0f,\"evicted\":%d,%s}", (now - it->since) * 1e3, evicted ? 1 : 0, RefsJson(*it).c_str());
 				it = g_deferred.erase(it);
 			} else {
 				++it;
@@ -2820,8 +2831,7 @@ void TeardownHlx() {
 	if (DeferFreeOn() && !g_hlx_imports.empty()) {
 		DeferredImports d;
 		d.handles = g_hlx_imports;
-		d.ref[0]  = g_ref_last[0].load();
-		d.ref[1]  = g_ref_last[1].load();
+		for (unsigned r = 0; r < std::size(d.ref); r++) d.ref[r] = g_ref_last[r].load();
 		d.since   = MonoSec();
 		if (RefsPassed(d)) {
 			FreeImports(d.handles);
@@ -2830,14 +2840,13 @@ void TeardownHlx() {
 				std::lock_guard lock(g_deferred_mutex);
 				while (g_deferred.size() >= kDeferredMax) { // the bound: the oldest goes first
 					FreeImports(g_deferred.front().handles);
-					LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":%.0f,\"evicted\":1,\"ref\":[%u,%u],\"why\":\"full\"}",
-					        (MonoSec() - g_deferred.front().since) * 1e3, g_deferred.front().ref[0], g_deferred.front().ref[1]);
+					LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":%.0f,\"evicted\":1,%s,\"why\":\"full\"}",
+					        (MonoSec() - g_deferred.front().since) * 1e3, RefsJson(g_deferred.front()).c_str());
 					g_deferred.erase(g_deferred.begin());
 				}
 				g_deferred.push_back(d);
 			}
-			LogJson("{\"event\":\"hlx_deferred\",\"handles\":%zu,\"ref\":[%u,%u],\"done\":[%u,%u]}", d.handles.size(), d.ref[0], d.ref[1],
-			        *reinterpret_cast<volatile uint32_t*>(g_dev.control.cpu + kRefDone), *reinterpret_cast<volatile uint32_t*>(g_dev.control.cpu + kRefDone + 4u));
+			LogJson("{\"event\":\"hlx_deferred\",\"handles\":%zu,%s}", d.handles.size(), RefsJson(d).c_str());
 		}
 	} else {
 		FreeImports(g_hlx_imports);
@@ -2883,8 +2892,9 @@ void TeardownHlx() {
 	g_dev.ok = false;
 	g_fit_out_extent.store(false);
 	g_server_state.store(0);
-	g_hlx_retire.store(false);
+	// (the state first: with the request cleared before it, a frame could still be admitted to the helper that is gone)
 	g_dev.state.store(0, std::memory_order_release); // set up again (a new helper) when HLX is wanted next
+	g_hlx_retire.store(false);
 	LogJson("{\"event\":\"hlx_stopped\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", (MonoSec() - t0) * 1e3,
 	        before, MemAvailableMiB());
 }
@@ -2892,9 +2902,15 @@ void TeardownHlx() {
 // unpack (it reads the shared output right after its release) has long run.
 void MaybeRetireHlx() {
 	if (DeferFreeOn()) ReapDeferredHlx(0);
-	if (!g_hlx_retire.load() || g_dev.state.load(std::memory_order_acquire) != 2) {
-		if (g_hlx_retire.load() && g_dev.state.load() != 1) g_hlx_retire.store(false); // nothing running
-		return;
+	switch (HelperPolicy::StopStep(g_hlx_retire.load(), g_dev.state.load(std::memory_order_acquire))) { // (the state once: a start may end meanwhile)
+		case HelperPolicy::Stop::Keep: return;
+		case HelperPolicy::Stop::Clear: {
+			int failed = -1; // (a start that failed after another choice was made: that choice has not been tried)
+			g_dev.state.compare_exchange_strong(failed, 0);
+			g_hlx_retire.store(false);
+			return;
+		}
+		case HelperPolicy::Stop::Check: break;
 	}
 	{
 		std::lock_guard g(g_mutex);
@@ -3268,7 +3284,7 @@ void Worker() {
 				}
 				g_hlx_healthy.store(false); // FSR3 runs again from the next invocation on
 				g_hlx_good.store(0);
-				g_hlx_retire.store(true);  // and the helper's memory goes
+				RequestHlxStop();  // and the helper's memory goes
 			} else if (g_hlx_good.fetch_add(1) + 1 >= 180 && s->stage != kPssrStage) {
 				PoolDemoteAsync(); // FSR3's working memory has been idle for ~3 s
 			}
@@ -3310,6 +3326,13 @@ void Worker() {
 void StartWorker() {
 	static std::once_flag once;
 	std::call_once(once, [] { std::thread(Worker).detach(); });
+}
+// Asks for the running helper to go: MaybeRetireHlx, on the worker, once no frame of it is in flight. The worker is started
+// here too: it otherwise starts with the first frame a route hands over, and a stop asked for before that was never carried
+// out (dmorazasanchez's RequestHlxRetirement; gaps.md G132).
+void RequestHlxStop() {
+	g_hlx_retire.store(true);
+	StartWorker();
 }
 // KYTY_HLX_PRERECORD: the translator has reached a gated boundary (its jobs are in the translated buffer, the GPU has
 // not run them yet): the worker may have the helper record the frame now. The queue holds at most one such hint per
@@ -3954,24 +3977,28 @@ void ApplySettings(const Settings& in) {
 	const int output_h = in.output_h == 1800 || in.output_h == 1440 ? in.output_h : 0;
 	int       level    = in.preset == Preset::Custom ? in.level : PresetLevelFor(in.preset, TargetHeight(in.upscaler, output_h));
 	if (const int l = RrCompositeLevel(); l > 0) level = l; // (the render mode table's size holds until the next start)
-	if (static_cast<int>(in.upscaler) != g_upscaler.load() && g_dev.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0) {
-		g_hlx_retire.store(true); // the running helper goes: another network gets a fresh one, the title's FSR3 none
-	}
-	if (in.upscaler != UpscalerKind::Game && g_dev.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0 &&
-	    (level != g_level.load() || output_h != g_output_h.load())) {
-		g_hlx_retire.store(true); // the helper's textures and network are sized for the render and output sizes
-	}
-	if (in.upscaler != UpscalerKind::Game && static_cast<int>(in.upscaler) != g_upscaler.load()) {
-		g_hlx_healthy.store(true); // a new attempt after a failure
-		int failed = -1;
-		g_dev.state.compare_exchange_strong(failed, 0);
-		g_hlx_reset = true; // the other network starts its own history
-	}
+	// A helper goes, running or still starting, when the choice is no longer the one it was started for: another network gets a
+	// fresh one, the title's FSR3 none, and its textures and network are sized for the render and output sizes. Asked for
+	// before the new choice is stored (no frame of it goes to the old helper) and after (a stop that ended in between has
+	// cleared the first request, and a start may have read the old choice). At worst one restart too many.
+	const bool other   = static_cast<int>(in.upscaler) != g_upscaler.load();
+	const bool changed = other || (in.upscaler != UpscalerKind::Game && (level != g_level.load() || output_h != g_output_h.load()));
+	const auto stop_old = [&] {
+		if (HelperPolicy::StopNeeded(changed, g_dev.state.load(std::memory_order_acquire))) RequestHlxStop();
+	};
+	stop_old();
 	if (level != g_level.load()) g_hlx_reset = true;
 	g_upscaler  = static_cast<int>(in.upscaler);
 	g_preset    = static_cast<int>(in.preset);
 	g_level     = level;
 	g_output_h  = output_h;
+	if (in.upscaler != UpscalerKind::Game && other) { // (after the choice is stored: a start from here on is the new one's)
+		g_hlx_healthy.store(true); // a new attempt after a failure
+		int failed = -1;
+		g_dev.state.compare_exchange_strong(failed, 0);
+		g_hlx_reset = true; // the other network starts its own history
+	}
+	stop_old();
 	// (live: the next frame's) A sharpness other than the one in use is the former menu's FSR 3.1 row (KYTY_MENU_LEGACY).
 	if (in.sharpness != g_sharpness.load()) Libs::Graphics::PostFx::SetSharpenStep(in.sharpness >= 0 && in.sharpness <= 10 ? in.sharpness : -1, false);
 	ApplySharpen();
@@ -6441,7 +6468,7 @@ bool Decide(Snapshot& s) {
 		if (const int up = g_upscaler.load(), full = g_hlx_spawned_full.load();
 		    full >= 0 && (up == static_cast<int>(UpscalerKind::Hlx) || up == static_cast<int>(UpscalerKind::HlxFull)) &&
 		    full != (up == static_cast<int>(UpscalerKind::HlxFull) ? 1 : 0)) {
-			g_hlx_retire.store(true);
+			RequestHlxStop();
 		}
 		const bool hlx_wanted = GetMode() == Mode::Hlx && g_hlx_healthy.load() && !g_hlx_retire.load() && RuntimeVerified();
 		if (!hlx_wanted || !DeviceReady(s)) { // (no helper is started while HLX is not wanted: after a failure, a stop)
@@ -6465,6 +6492,8 @@ bool Decide(Snapshot& s) {
 			PoolPromoteAsync();
 		}
 	}
+	// (under g_mutex) The title's own passes are dropped from here on: a stop waits its second again, for this frame's boundary.
+	if (s.use_hlx == 1) g_hlx_last_release.store(MonoSec());
 	return s.use_hlx == 1;
 }
 } // namespace
@@ -6475,6 +6504,14 @@ uint64_t RefDoneAddr(uint64_t id, bool compute) {
 	uint32_t cur  = last.load();
 	while (static_cast<int32_t>(static_cast<uint32_t>(id) - cur) > 0 && !last.compare_exchange_weak(cur, static_cast<uint32_t>(id))) {}
 	return g_dev.control.va + kRefDone + (compute ? 4u : 0u);
+}
+uint64_t EarlyCopiesDoneAddr(uint64_t id, bool compute) {
+	if (!DeferFreeOn() || g_dev.control.cpu == nullptr || id == 0) return 0;
+	const unsigned slot = compute ? 3u : 2u;
+	auto&          last = g_ref_last[slot];
+	uint32_t       cur  = last.load();
+	while (static_cast<int32_t>(static_cast<uint32_t>(id) - cur) > 0 && !last.compare_exchange_weak(cur, static_cast<uint32_t>(id))) {}
+	return g_dev.control.va + kRefDone + slot * 4u;
 }
 uint64_t StallStampAddr(uint64_t id, unsigned which) {
 	if (!StallWanted() || g_dev.control.cpu == nullptr) return 0;
@@ -6539,7 +6576,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 			if ((seen == rr.first || seen == rr.second) && seen != cur && g_rr_level.compare_exchange_strong(cur, seen)) {
 				g_level  = seen;
 				g_preset = PresetOfLevel(seen);
-				if (g_dev.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0) g_hlx_retire.store(true);
+				if (g_dev.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0) RequestHlxStop();
 				LogJson("{\"event\":\"rr_composite_follow\",\"from\":%d,\"to\":%d,\"render\":[%u,%u]}", cur, seen, w, h);
 			}
 		}
@@ -6564,7 +6601,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 				if (held >= 30u) {
 					g_level  = seen;
 					g_preset = PresetOfLevel(seen);
-					if (g_dev.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0) g_hlx_retire.store(true);
+					if (g_dev.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0) RequestHlxStop();
 					LogJson("{\"event\":\"composite_follow_live\",\"from\":%d,\"to\":%d,\"render\":[%u,%u]}", cur, seen, w, h);
 					cand = -1;
 					held = 0;
@@ -6631,6 +6668,10 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 				EmitDispatch(early, code, et, g_dev.region[i], std::min(w, g_dev.region[i].w), std::min(h, g_dev.region[i].h), compute_ring);
 			}
 			g_early_guides = s->id;
+			// These copies write the helper's images without a gate: its stop counts them (its second starts again; with
+			// KYTY_HLX_DEFER_FREE the translator marks their end).
+			out->early_copies = s->id;
+			g_hlx_last_release.store(MonoSec());
 			// (KYTY_PPSA38500_TEMPORAL) The title's reactive mask, read and checked in TaaCapture, into HLX's reactive region now:
 			// by the composite the title has reused its memory too. Its own table per slot (kEarlyMaskTables).
 			const auto& mr = g_dev.region[kReactive];
@@ -6679,7 +6720,9 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 	const bool calibrating = !pssr && Calibrating();
 	const bool fg      = (pssr ? PssrFrameGen() : RuntimeVerified()) && FgGuidesWanted() && FgReady(*s) && g_dev.control.cpu != nullptr;
 	// (and, for a resolve with two outputs, until the displayed one is known)
-	const bool upscale = pssr ? mode == Mode::Hlx
+	// (a PSSR packet was let in under an earlier lock, QueuePssrHlx: a stop asked for since then has the images)
+	const bool pssr_ok = mode == Mode::Hlx && !g_hlx_retire.load() && g_hlx_healthy.load() && g_dev.state.load(std::memory_order_acquire) == 2;
+	const bool upscale = pssr ? pssr_ok
 	                     : calibrating || !OutputsDecided() || mode == Mode::Off ? false
 	                     : mode == Mode::Hlx                                    ? Decide(*s)
 	                                                                            : (DeviceReady(*s) && ActiveWindow());
@@ -7196,7 +7239,7 @@ const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs:
 	                           : g_dev.region[kColor].w == r.width && g_dev.region[kColor].h == r.height;
 	if (g_hlx < 0 || g_layout_flags.load() != s->pssr_flags || !size_fits ||
 	    g_pssr_layout_out_w.load() != e.context_width || g_pssr_layout_out_h.load() != e.context_height) {
-		g_hlx_retire.store(true);
+		RequestHlxStop();
 		g_hlx_reset.store(true);
 		return "layout";
 	}
@@ -7297,7 +7340,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 						}
 					}
 				} else {
-					reason = "pack";
+					reason = g_hlx_retire.load() || !g_hlx_healthy.load() || g_dev.state.load() != 2 ? "unavailable" : "pack"; // (a stop asked for since it was let in)
 				}
 			}
 			if (id != 0 && !hlx) { // the spatial write in this boundary's slot, held until its retire point
@@ -8276,6 +8319,9 @@ bool TakeComposite(uint64_t, uint64_t, const uint32_t*, uint32_t, Boundary*, uin
 	return false;
 }
 uint64_t RefDoneAddr(uint64_t, bool) {
+	return 0;
+}
+uint64_t EarlyCopiesDoneAddr(uint64_t, bool) {
 	return 0;
 }
 bool SkipFsr3Dispatch(uint64_t) {

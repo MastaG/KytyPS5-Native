@@ -35,6 +35,7 @@ struct Boundary {
 	bool                  skip_dispatch = false; // HLX replaces the title's FSR3: drop the accumulate dispatch itself
 	bool                  reads_later   = false; // (composite route) the title's draw after the boundary reads HLX's output
 	uint64_t              retire_id     = 0;     // (KYTY_NATIVE_PSSR=hlx-hdr) a tracker point after `after`: OutputComplete(id)
+	uint64_t              early_copies  = 0;     // (composite route) no gate, but `before` writes the helper's images: this TAA invocation's copies
 };
 
 // Compute SH registers (dword offsets from 0x2c00) the inserted dispatches write. The translator
@@ -176,6 +177,8 @@ uint64_t StallStampAddr(uint64_t id, unsigned which);
 // boundary whose reads of HLX's shared textures are finished, one dword per ring (`compute`); 0 when off. A call
 // records `id` as that ring's latest reader: the helper's imports are freed only after the GPU has written it.
 uint64_t RefDoneAddr(uint64_t id, bool compute);
+// The same for a boundary without a gate whose copies write the helper's images (Boundary::early_copies).
+uint64_t EarlyCopiesDoneAddr(uint64_t id, bool compute);
 
 // ---- Frame generation guides (FSR 3 frame interpolation in Kyty's presenter, window/frameGen.cpp) ----
 // At each verified FSR3 boundary, with any upscaler, the title's own depth and motion vectors are copied
