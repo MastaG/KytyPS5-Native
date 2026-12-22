@@ -408,7 +408,7 @@ void YoteiBlock() {
 	s.render    = {RR::Kind::Scale, 90};
 	s.render_h  = 0;
 	p           = R(u, s);
-	CHECK(StatusLine(p, u, s, DisplayState {}).rfind("Renders the game's size (Scale 90 % once the mode's best size is known)", 0) == 0);
+	CHECK(StatusLine(p, u, s, DisplayState {}).rfind("Renders the game's size until Scale 90 % is ready", 0) == 0);
 	u.ps5_h    = 2016;
 	s.render_h = 1800;
 	CHECK(StatusLine(R(u, s), u, s, DisplayState {}).rfind("Renders up to 1800p (89 %)", 0) == 0);
@@ -465,7 +465,7 @@ void Gt7AndPlainBlock() {
 	CHECK(StatusLine(p, Plain(), s, DisplayState {false, 120}).find("cap 60") != std::string::npos);
 	s.fps_cap = -1;
 	CHECK(StatusLine(p, Plain(), s, DisplayState {false, 60}) ==
-	      "Renders the game's size \xe2\x86\x92 the game's upscaler \xe2\x86\x92 2160p \xc2\xb7 FG off \xc2\xb7 cap: game");
+	      "Renders the game's size \xe2\x86\x92 Game's own \xe2\x86\x92 2160p \xc2\xb7 FG off \xc2\xb7 cap: game");
 }
 
 void MemoryBlock() {
@@ -774,17 +774,22 @@ void FallbackBlock() {
 	c.profile  = true;
 	Plan p     = Resolve(c, ImageSettings {}, DisplayState {}, MemBudget {});
 	p.fallbacks = m;
-	// The status line does not repeat them; the lines under it do (one text for a fallback everywhere)
-	const std::string line = StatusLine(p, c, ImageSettings {}, DisplayState {});
-	CHECK(line.find("running") == std::string::npos && line.find("the helper stopped") == std::string::npos);
+	// The status line says what runs, the lines under it why (one text for a fallback everywhere)
+	ImageSettings lite;
+	lite.upscaler          = Upscaler::Fsr4Lite;
+	const std::string line = StatusLine(p, c, lite, DisplayState {});
+	CHECK(line == "Renders the game's size \xe2\x86\x92 Game's own \xe2\x86\x92 2160p \xc2\xb7 FG off \xc2\xb7 cap: game");
 	auto lines = FallbackLines(p.fallbacks);
 	CHECK(lines.size() == 2 && lines[0] == "HDR isn't running. Using SDR instead: gamescope is not HDR." &&
 	      lines[1] == "HLX FSR 4.1.2 Lite isn't running. Using Game's own instead: it stopped by itself.");
 	p.fallbacks[1].waits = true;
-	const auto j         = nlohmann::json::parse(PlanJson(p, c, ImageSettings {}, DisplayState {}, 0), nullptr, false);
+	const auto j         = nlohmann::json::parse(PlanJson(p, c, lite, DisplayState {}, 0), nullptr, false);
 	CHECK(!j.is_discarded() && j["fallbacks"].size() == 2 && j["fallbacks"][1]["running"] == "Game's own" && j["status"] == line);
 	CHECK(!j.is_discarded() && j["version"] == 1 && j["fallbacks"][0]["waits"] == false && j["fallbacks"][1]["waits"] == true &&
 	      j["fallbacks"][1]["text"] == "HLX FSR 4.1.2 Lite is waiting: it stopped by itself.");
+	const std::string given = "what ran";
+	const auto        jg    = nlohmann::json::parse(PlanJson(p, c, lite, DisplayState {}, 0, &given), nullptr, false);
+	CHECK(!jg.is_discarded() && jg["status"] == "what ran");
 	ClearFallback("upscaler");
 	p.fallbacks = MergeFallbacks(s, Fallbacks());
 	p.fallbacks.push_back({"a", "1", "2", "", "kyty"});
@@ -822,6 +827,32 @@ void FallbackTextBlock() {
 	const Fallback inputs {"framegen_inputs", "MAKO FG (2x)", "paused", "it can't use the picture of this scene", "kyty", true};
 	CHECK(FallbackLines({pause, inputs, failed}).size() == 1 && FallbackLines({pause, inputs, failed})[0] == FallbackText(failed));
 	CHECK(FallbackLines({pause, inputs}).size() == 2);
+	// The menu's "Now: ...": what runs, nothing while it waits; a failure counts before a pause.
+	CHECK(RunningName({}, RowKey::Upscaler, "HLX FSR 4.1.2 Lite") == "HLX FSR 4.1.2 Lite");
+	CHECK(RunningName({{"upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "why", "kyty"}}, RowKey::Upscaler, "HLX FSR 4.1.2 Lite") == "Game's own");
+	CHECK(RunningName({{"upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "why", "kyty", true}}, RowKey::Upscaler, "HLX FSR 4.1.2 Lite").empty());
+	CHECK(RunningName({{"upscaler", "HLX FSR 4.1.2 Lite", "Off", "why", "kyty"}}, RowKey::Upscaler, "HLX FSR 4.1.2 Lite") == "no upscaler");
+	CHECK(RunningName({pause}, RowKey::FrameGen, "MAKO FG (2x)").empty() && RunningName({pause, failed}, RowKey::FrameGen, "MAKO FG (2x)") == "Off");
+	CHECK(RunningName({failed}, RowKey::Upscaler, "Game's own") == "Game's own");
+	// The status line: the running upscaler's name, the frame generation's state, the running output size.
+	TitleCaps c;
+	c.title_id  = "TEST00001";
+	c.profile   = true;
+	c.fg_guides = true;
+	c.pssr_path = true;
+	ImageSettings s;
+	s.upscaler = Upscaler::Fsr4Lite;
+	s.source   = Source::Pssr;
+	s.framegen = FrameGen::Fsr3;
+	Plan p     = Resolve(c, s, DisplayState {}, MemBudget {});
+	p.output_h = 1080;
+	CHECK(StatusLine(p, c, s, DisplayState {}).find("HLX FSR 4.1.2 Lite \xe2\x86\x92 1080p \xc2\xb7 FG FSR 3.1.4 FG (2x)") != std::string::npos);
+	p.fallbacks = {{"upscaler", "HLX FSR 4.1.2 Lite", "Plain scaling (softer)", "", "kyty", true}, pause};
+	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 PSSR \xe2\x86\x92 Plain scaling (softer) \xe2\x86\x92 1080p \xc2\xb7 FG waiting") != std::string::npos);
+	p.fallbacks.push_back(failed);
+	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 FG off") != std::string::npos);
+	p.fallbacks = {inputs};
+	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 FG waiting") != std::string::npos);
 }
 
 // A title with a PSSR route and no upscaler profile (PPSA07631 01.005.002, 2026-12-20): Kyty's upscalers run only on the

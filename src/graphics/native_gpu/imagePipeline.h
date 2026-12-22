@@ -191,6 +191,8 @@ std::vector<std::string> FallbackLines(const std::vector<Fallback>& all);
 // Whether a fallback lasts: the Home menu shows it in a dialog (OK) and sets its row back to what runs (gaps.md G66).
 // Not: one that waits (Fallback::waits), or a paused frame generation ("paused").
 bool FallbackLasting(const Fallback& f);
+// What runs on row `k`, for the menu's "Now: ...": its lasting fallback's, else `chosen` (the option in use); "" while it waits.
+std::string RunningName(const std::vector<Fallback>& all, RowKey k, const std::string& chosen);
 // The catalog row a fallback's row name belongs to ("framegen_cadence": FrameGen); RowKey::Count when it has none
 // ("hdr", "present_mode": nothing in the menu chooses them).
 RowKey FallbackRow(const std::string& row);
@@ -258,11 +260,14 @@ bool MigrateMenu(MenuLines* lines, int ps5_h);
 int UpscalerMiB(Upscaler u, int render_h, int output_h, bool fit);
 
 // ---- text ----
-// "Renders 1350p (75 %) → HLX FSR 4.1.2 Lite → 2160p · FG off · cap 60"
+// "Renders 1350p (75 %) → HLX FSR 4.1.2 Lite → 2160p · FG off · cap 60": what runs. `s` and `plan` are the running
+// ones; plan.fallbacks replaces the upscaler and the frame generation where another one runs.
 std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp);
 // "Memory ███████░░░ upscaler +450 MiB · 310 MiB left in this game's budget" (`staged`: the staged choice too).
 std::string MemoryLine(const Plan& now, const Plan* staged);
-// The plan as JSON (the plan file, ~/.local/state/KytyPS5-Native/plan/<title>.json; Decky reads it).
-std::string PlanJson(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp, long long written);
+// The plan as JSON (the plan file, ~/.local/state/KytyPS5-Native/plan/<title>.json; Decky reads it). `status`: the status
+// line to write, else StatusLine of the arguments.
+std::string PlanJson(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp, long long written,
+                     const std::string* status = nullptr);
 
 } // namespace ImagePipeline

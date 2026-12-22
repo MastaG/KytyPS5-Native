@@ -683,6 +683,21 @@ std::vector<std::string> FallbackLines(const std::vector<Fallback>& all) {
 bool FallbackLasting(const Fallback& f) {
 	return !f.waits && f.running != "paused";
 }
+namespace {
+std::string UpscalerRunning(const Fallback& f) {
+	return f.running == "Off" ? "no upscaler" : f.running;
+}
+} // namespace
+std::string RunningName(const std::vector<Fallback>& all, RowKey k, const std::string& chosen) {
+	std::string name = chosen;
+	for (const auto& f: all) {
+		if (FallbackRow(f.row) != k) continue;
+		const std::string runs = !FallbackLasting(f) ? std::string() : k == RowKey::Upscaler ? UpscalerRunning(f) : f.running;
+		if (f.row == RowName(k)) return runs; // (a failure counts before a pause, as in StatusLine)
+		if (!name.empty()) name = runs;
+	}
+	return name;
+}
 RowKey FallbackRow(const std::string& row) {
 	if (row == "upscaler") return RowKey::Upscaler;
 	if (row == "framegen" || row == "framegen_cadence" || row == "framegen_inputs" || row == "framegen_pause") return RowKey::FrameGen;
@@ -727,17 +742,30 @@ std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSetti
 	} else if (s.render.kind == RenderResolution::Kind::Scale && caps.backend != Backend::None) {
 		// Scale before its base size is known (Ghost of Yotei: the mode's best size, found by a probe): the game's size
 		// renders until then, and the line says which choice waits (gaps.md G42)
-		line += "the game's size (Scale " + std::to_string(s.render.value) + " % once the mode's best size is known)";
+		line += "the game's size until Scale " + std::to_string(s.render.value) + " % is ready";
 	} else {
 		line += "the game's size";
 	}
+	const auto fallback = [&plan](const char* row) -> const Fallback* {
+		const auto it = std::find_if(plan.fallbacks.begin(), plan.fallbacks.end(), [row](const Fallback& f) { return f.row == row; });
+		return it != plan.fallbacks.end() ? &*it : nullptr;
+	};
 	const bool pssr_only = caps.pssr_path && !caps.profile;
 	const bool kyty      = (caps.profile || pssr_only) && s.upscaler != Upscaler::Game;
-	const bool pssr_refused = std::any_of(plan.fallbacks.begin(), plan.fallbacks.end(), [](const Fallback& f) { return f.row == "source"; });
-	if (kyty && (s.source == Source::Pssr || pssr_only) && caps.pssr_path && !pssr_refused) line += " \xc2\xb7 PSSR"; // (refused: its fallback says so)
-	line += std::string(" \xe2\x86\x92 ") + (caps.profile || pssr_only ? OptionLabel(RowKey::Upscaler, static_cast<int>(s.upscaler)) : "the game's upscaler");
-	line += " \xe2\x86\x92 " + std::to_string(plan.output_h) + "p";
-	line += std::string(" \xc2\xb7 FG ") + (s.framegen == FrameGen::Off ? "off" : OptionLabel(RowKey::FrameGen, static_cast<int>(s.framegen)));
+	if (kyty && (s.source == Source::Pssr || pssr_only) && caps.pssr_path && fallback("source") == nullptr) line += " \xc2\xb7 PSSR"; // (refused: its fallback says so)
+	const Fallback*   up       = fallback("upscaler");
+	const std::string upscaler = up != nullptr                ? UpscalerRunning(*up)
+	                             : caps.profile || pssr_only ? OptionLabel(RowKey::Upscaler, static_cast<int>(s.upscaler))
+	                                                          : OptionLabel(RowKey::Upscaler, static_cast<int>(Upscaler::Game));
+	line += " \xe2\x86\x92 " + upscaler + " \xe2\x86\x92 " + std::to_string(plan.output_h) + "p";
+	line += " \xc2\xb7 FG ";
+	if (const Fallback* fg = fallback("framegen"); fg != nullptr && FallbackLasting(*fg)) {
+		line += fg->running == "Off" ? std::string("off") : fg->running;
+	} else if (fallback("framegen_pause") != nullptr || fallback("framegen_inputs") != nullptr) {
+		line += "waiting";
+	} else {
+		line += s.framegen == FrameGen::Off ? "off" : OptionLabel(RowKey::FrameGen, static_cast<int>(s.framegen));
+	}
 	if (s.fps_cap < 0) {
 		line += " \xc2\xb7 cap: game";
 	} else if (disp.refresh_hz > 0) {
@@ -800,10 +828,11 @@ const char* BackendName(Backend b) {
 }
 } // namespace
 
-std::string PlanJson(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp, long long written) {
+std::string PlanJson(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp, long long written,
+                     const std::string* status) {
 	std::string j = "{\"schema\": \"kyty-image-plan\", \"version\": 1, \"title\": " + Json(caps.title_id) +
 	                ", \"written\": " + std::to_string(written) + ", \"hdr\": " + (disp.hdr ? "true" : "false") +
-	                ", \"backend\": " + Json(BackendName(caps.backend)) + ", \"status\": " + Json(StatusLine(plan, caps, s, disp)) +
+	                ", \"backend\": " + Json(BackendName(caps.backend)) + ", \"status\": " + Json(status != nullptr ? *status : StatusLine(plan, caps, s, disp)) +
 	                ", \"memory\": {\"line\": " + Json(MemoryLine(plan, nullptr)) + ", \"kyty_mib\": " + std::to_string(plan.kyty_mib) +
 	                ", \"upscaler_mib\": " + std::to_string(plan.upscaler_mib) + ", \"framegen_mib\": " + std::to_string(plan.framegen_mib) +
 	                ", \"source_mib\": " + std::to_string(plan.source_mib) + ", \"partial\": " + (plan.mib_partial ? "true" : "false") +
