@@ -11632,6 +11632,12 @@ private:
 						}
 					}
 				}
+				if (job.buffer != nullptr && job.queue == 0 && !job.continues && PartsUs() != 0 && Shadow::Instance().PassthroughTakesBuffers()) {
+					// KYTY_NATIVE_GPU_PARTS_US: the compute buffers behind this graphics buffer do not wait for its scan, and
+					// what the round has ready goes to the GPU first (superkeka's order in his Work, with a flush).
+					TranslateComputeAhead(0);
+					PumpAndFlush();
+				}
 				const bool own_submission = m_acb_thread && job.buffer == nullptr;
 				if (own_submission) {
 					WaitForAcbsBefore(job);
@@ -12097,6 +12103,46 @@ private:
 		}();
 		return told;
 	}
+	// KYTY_NATIVE_GPU_PARTS_US=N (#47; live, asked per graphics buffer; 0, the default: off): when a buffer is taken in parts,
+	// the first part goes as before; a later one N us of scan after the last hand-over, if the CP has run dry or a compute
+	// buffer waits for the worker. Off: only when the CP has run dry, at any distance: while the GPU still runs the frame
+	// before, the whole DCB is one part and the compute buffers wait for all of it.
+	static uint32_t PartsUs() {
+		static const Common::Live::Int us("KYTY_NATIVE_GPU_PARTS_US", 0);
+		const int                      v = us.Get();
+		if (v <= 0) {
+			return 0;
+		}
+		static const bool told = [v] {
+			std::fprintf(stderr, "native shadow: KYTY_NATIVE_GPU_PARTS_US=%d: parts of a graphics buffer at least that far apart, also for a waiting compute buffer\n", v);
+			return true;
+		}();
+		return told ? static_cast<uint32_t>(std::min(v, 100000)) : 0u;
+	}
+	// A compute buffer TranslateComputeAhead would take now.
+	bool ComputeWaiting() {
+		// -1: the first job that decides is one of Kyty's own submissions (nothing behind it may pass), 1: a compute buffer.
+		const auto first = [](const std::deque<Job>& jobs) {
+			for (const Job& j: jobs) {
+				if (j.buffer == nullptr) {
+					return -1;
+				}
+				if (IsGuestComputeQueue(j.queue)) {
+					return 1;
+				}
+			}
+			return 0;
+		};
+		if (m_acb_thread || !m_acb_rings || !AllWaitsOnGpu()) {
+			return false;
+		}
+		if (const int r = first(m_round); r != 0) {
+			return r > 0;
+		}
+		std::lock_guard<std::mutex> lock(m_mutex);
+		return first(m_jobs) > 0;
+	}
+	double m_part_handed = 0.0; // KYTY_NATIVE_GPU_PARTS_US: when the last part of the buffer being scanned went out (0: none yet)
 	// Whether the translator gives this memory wait of a queue-0 graphics buffer to the GPU whatever memory holds: PlanWaitNow
 	// answers Native, and neither the packet's form nor its address makes the translator hold it on the CPU after all.
 	bool GateRunsOnGpu(uint32_t control, uint64_t addr, bool wide) {
@@ -12162,6 +12208,7 @@ private:
 				}
 				TranslateComputeAhead(job.queue);
 				PumpAndFlush(); // this part runs while the next is scanned
+				m_part_handed = NowSecShadow();
 				if (!Shadow::Instance().StreamActive()) {
 					Shadow::Instance().StreamBegin(); // the stream broke (a slot, a buffer created since): the next part heads one
 				}
@@ -12261,16 +12308,20 @@ private:
 			std::function<bool()> part;
 			if (pt_parts) {
 				g_pt_parts_jobs.fetch_add(1, std::memory_order_relaxed);
-				part = [&queue] {
+				m_part_handed = 0.0;
+				part = [this, &queue, apart = PartsUs() * 1e-6] {
 					g_pt_parts_asks.fetch_add(1, std::memory_order_relaxed);
 					// Pieces only waiting for the round's flush go with the part (PumpAndFlush); a held one would keep it back.
 					if (std::any_of(queue.begin(), queue.end(), [](const Piece& p) { return p.seg.held; })) {
 						g_pt_parts_queued.fetch_add(1, std::memory_order_relaxed);
 						return false;
 					}
+					if (apart > 0.0 && m_part_handed != 0.0 && NowSecShadow() - m_part_handed < apart) {
+						return false;
+					}
 					const bool dry = Shadow::Instance().StreamDryNow();
 					g_pt_parts_dry.fetch_add(dry ? 1u : 0u, std::memory_order_relaxed);
-					return dry;
+					return dry || (apart > 0.0 && ComputeWaiting());
 				};
 			}
 			std::function<bool(uint32_t, uint64_t, bool)> gate_runs;
