@@ -1287,11 +1287,14 @@ static std::condition_variable&                                 g_acm_async_cv  
 static std::condition_variable&                                 g_acm_async_done_cv = *new std::condition_variable;
 static std::deque<std::pair<uint32_t, std::vector<AcmConvJob>>>& g_acm_async_queue  = *new std::deque<std::pair<uint32_t, std::vector<AcmConvJob>>>;
 static uint32_t                                                g_acm_async_done = 0; // the last batch the thread finished
-static uint64_t g_acm_async_waits = 0, g_acm_async_blocked = 0, g_acm_async_blocked_ns = 0;
+static uint64_t g_acm_async_waits = 0, g_acm_async_blocked = 0, g_acm_async_blocked_ns = 0, g_acm_async_expired = 0;
 static void acm_async_start(uint32_t batch, std::vector<AcmConvJob>&& jobs) {
 	static const bool started = [] {
 		std::thread([] {
 			pthread_setname_np(pthread_self(), "kyty-acm");
+			// The console's DSP: real time as the audio decoders are, or the title's workers starve it (57 ms for
+			// a 40 us job measured on CPUs 0-11) and the title waits for its reverb.
+			Common::Thread::RunAsDevice("KYTY_AUDIO_RT");
 			for (;;) {
 				std::pair<uint32_t, std::vector<AcmConvJob>> work;
 				{
@@ -1328,7 +1331,9 @@ static void acm_async_wait(uint32_t batch) {
 		const auto done = [&] { return static_cast<int32_t>(g_acm_async_done - batch) >= 0; };
 		if (!done()) {
 			blocked = true;
-			g_acm_async_done_cv.wait_for(lock, std::chrono::milliseconds(100), done);
+			if (!g_acm_async_done_cv.wait_for(lock, std::chrono::milliseconds(100), done)) {
+				g_acm_async_expired++;
+			}
 		}
 		g_acm_async_waits++;
 		if (blocked) {
@@ -1337,9 +1342,10 @@ static void acm_async_wait(uint32_t batch) {
 			    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
 		}
 		if (g_acm_async_waits % 20000 == 0) {
-			std::fprintf(stderr, "[acm] async: %llu waits, %llu blocked (%.1f us each)\n", static_cast<unsigned long long>(g_acm_async_waits),
+			std::fprintf(stderr, "[acm] async: %llu waits, %llu blocked (%.1f us each), %llu expired\n", static_cast<unsigned long long>(g_acm_async_waits),
 			             static_cast<unsigned long long>(g_acm_async_blocked),
-			             g_acm_async_blocked != 0 ? static_cast<double>(g_acm_async_blocked_ns) / 1000.0 / g_acm_async_blocked : 0.0);
+			             g_acm_async_blocked != 0 ? static_cast<double>(g_acm_async_blocked_ns) / 1000.0 / g_acm_async_blocked : 0.0,
+			             static_cast<unsigned long long>(g_acm_async_expired));
 		}
 	}
 }
