@@ -1527,7 +1527,7 @@ class ThisPc(unittest.TestCase):
         main.ZSWAP_CONF = os.path.join(self.root, "zswap.conf")
         self.calls = []
         main._run = lambda *cmd: (self.calls.append(cmd), (0 if cmd[0] in ("usermod", "gpasswd", "sysctl") else 1, ""))[1]
-        self.kernel = {"all_ok": True, "reboot": False, "method": "grub", "ours": False}
+        self.kernel = {"all_ok": True, "reboot": False, "method": "grub", "ours": False, "items": []}
         main._kernel_status = lambda: self.kernel
         self.member = False
         main._in_group = lambda user, group: self.member
