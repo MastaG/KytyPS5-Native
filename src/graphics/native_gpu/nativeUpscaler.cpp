@@ -890,7 +890,8 @@ constexpr int kLayoutReplyLimitSec = 40;
 
 bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 	g_server_state = 1;
-	const double t_start = MonoSec();
+	const double t_start    = MonoSec();
+	const bool   in_process = g_upscaler.load() == static_cast<int>(UpscalerKind::Fsr3); // (once: the choice may change during the start)
 	int s          = -1;
 	auto cleanup   = [&]() {
 		if (s >= 0) {
@@ -907,7 +908,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 		}
 		g_dev.hlx = {};
 		g_hlx_spawned_full.store(-1); // (no helper: Decide compares the DLL of a running one only)
-		if (g_upscaler.load() == static_cast<int>(UpscalerKind::Fsr3)) {
+		if (in_process) {
 			Fsr3::Join(5.0);
 		}
 		if (g_hlx_pid > 0) {
@@ -932,7 +933,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 		cleanup();
 		return false;
 	};
-	if (g_upscaler.load() == static_cast<int>(UpscalerKind::Fsr3)) {
+	if (in_process) {
 		// FSR 3.1.4 (Kyty): the in-process server, the same protocol over a socketpair.
 		s = Fsr3::Start([](const char* line) { LogJson("%s", line); });
 		if (s < 0) return failed("fsr3_start", errno);
@@ -989,7 +990,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 	// HLX pipelining: notes for any of the three switches, early start for its own. A server without them ignores pad.
 	// The in-process FSR 3.1 server gets none of it.
 	// (KYTY_NATIVE_PSSR=hlx-hdr: none of it either; its boundary is released at Done.)
-	const bool pipelining = g_upscaler.load() != static_cast<int>(UpscalerKind::Fsr3) && pssr_flags == 0;
+	const bool pipelining = !in_process && pssr_flags == 0;
 	l.pad = pipelining ? ((HlxPrerecordWanted() || EarlyReleaseWanted() || EarlyStartOn() ? Wire::kLayoutWantSubmitted : 0u) |
 	                      (EarlyStartOn() ? Wire::kLayoutEarlyStart : 0u))
 	                   : 0u;
