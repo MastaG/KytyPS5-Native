@@ -601,7 +601,7 @@ std::vector<Fallback> ParseFallbacks(const char* v) {
 			p = q + 1;
 		}
 		if (n != 3 || f[0].empty() || f[1].empty() || f[2].empty() || f[0].size() > 32 || e.size() > 400) continue; // (exactly 4 fields)
-		out.push_back({f[0], f[1], f[2], f[3], "start"});
+		out.push_back({f[0], f[1], f[2], f[3], "start", false});
 	}
 	return out;
 }
@@ -611,20 +611,21 @@ std::mutex            g_fb_mutex;
 std::vector<Fallback> g_fb;       // (g_fb_mutex) at most kMaxFallbacks
 unsigned              g_fb_rev = 0; // (g_fb_mutex)
 } // namespace
-void ReportFallback(const std::string& row, const std::string& asked, const std::string& running, const std::string& why) {
-	Fallback f {row, asked, running, why, "kyty"};
+void ReportFallback(const std::string& row, const std::string& asked, const std::string& running, const std::string& why, bool waits) {
+	Fallback f {row, asked, running, why, "kyty", waits};
 	{
 		std::scoped_lock lock(g_fb_mutex);
 		auto             it = std::find_if(g_fb.begin(), g_fb.end(), [&](const Fallback& x) { return x.row == row; });
 		if (it != g_fb.end()) {
-			if (it->asked == asked && it->running == running && it->why == why) return; // (no news: no line, no notice)
+			if (it->asked == asked && it->running == running && it->why == why && it->waits == waits) return; // (no news: no line, no notice)
 			g_fb.erase(it);
 		}
 		if (g_fb.size() >= kMaxFallbacks) g_fb.erase(g_fb.begin());
 		g_fb.push_back(f);
 		g_fb_rev++;
 	}
-	std::fprintf(stderr, "[image] fallback %s: %s\n", row.c_str(), FallbackText(f).c_str());
+	std::fprintf(stderr, "[image] fallback %s: asked %s, running %s%s%s%s\n", row.c_str(), asked.c_str(), running.c_str(),
+	             why.empty() ? "" : ": ", why.c_str(), waits ? " (waits)" : "");
 }
 void ClearFallback(const std::string& row) {
 	std::scoped_lock lock(g_fb_mutex);
@@ -654,14 +655,37 @@ std::vector<Fallback> MergeFallbacks(const std::vector<Fallback>& start, const s
 	return out;
 }
 std::string FallbackText(const Fallback& f) {
-	return "asked " + f.asked + ", running " + f.running + (f.why.empty() ? std::string() : ": " + f.why);
+	if (!FallbackLasting(f)) return f.asked + (f.why.empty() ? std::string(" is starting.") : " is waiting: " + f.why + ".");
+	const std::string why = f.why.empty() ? std::string(".") : ": " + f.why + ".";
+	if (f.row == "render" || f.row == "output") { // (a size does not "run")
+		std::string text = f.running + " is used instead of " + f.asked + why;
+		if (text[0] >= 'a' && text[0] <= 'z') text[0] = static_cast<char>(text[0] - 'a' + 'A'); // ("the game's own size")
+		return text;
+	}
+	if (f.running == "Off") return f.asked + " isn't running" + why;
+	return f.asked + " isn't running. Using " + f.running + " instead" + why;
+}
+std::vector<std::string> FallbackLines(const std::vector<Fallback>& all) {
+	const bool               failed = std::any_of(all.begin(), all.end(), [](const Fallback& f) { return f.row == "framegen"; });
+	std::vector<std::string> out;
+	size_t                   more = 0;
+	for (const auto& f: all) {
+		if (failed && (f.row == "framegen_pause" || f.row == "framegen_inputs")) continue;
+		if (out.size() < 2) {
+			out.push_back(FallbackText(f));
+		} else {
+			more++;
+		}
+	}
+	if (more > 0) out.push_back("And " + std::to_string(more) + " more.");
+	return out;
 }
 bool FallbackLasting(const Fallback& f) {
-	return f.running != "paused";
+	return !f.waits && f.running != "paused";
 }
 RowKey FallbackRow(const std::string& row) {
 	if (row == "upscaler") return RowKey::Upscaler;
-	if (row == "framegen" || row == "framegen_cadence" || row == "framegen_inputs") return RowKey::FrameGen;
+	if (row == "framegen" || row == "framegen_cadence" || row == "framegen_inputs" || row == "framegen_pause") return RowKey::FrameGen;
 	if (row == "source") return RowKey::Source;
 	if (row == "render") return RowKey::Render;
 	if (row == "output") return RowKey::Output;
@@ -721,9 +745,6 @@ std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSetti
 	} else { // (the refresh rate not known: the catalog's words)
 		line += std::string(" \xc2\xb7 cap: ") + OptionLabel(RowKey::FpsCap, 1 + std::min(s.fps_cap, 2));
 	}
-	// What does not run as asked (G47): the first two, then a count
-	for (size_t i = 0; i < plan.fallbacks.size() && i < 2; i++) line += " \xc2\xb7 " + FallbackText(plan.fallbacks[i]);
-	if (plan.fallbacks.size() > 2) line += " \xc2\xb7 +" + std::to_string(plan.fallbacks.size() - 2) + " more";
 	return line;
 }
 
@@ -811,7 +832,7 @@ std::string PlanJson(const Plan& plan, const TitleCaps& caps, const ImageSetting
 	for (size_t i = 0; i < plan.fallbacks.size() && i < kMaxFallbacks; i++) {
 		const auto& f = plan.fallbacks[i];
 		j += std::string(i == 0 ? "" : ", ") + "{\"row\": " + Json(f.row) + ", \"asked\": " + Json(f.asked) + ", \"running\": " +
-		     Json(f.running) + ", \"why\": " + Json(f.why) + ", \"source\": " + Json(f.source) + ", \"text\": " + Json(FallbackText(f)) + "}";
+		     Json(f.running) + ", \"why\": " + Json(f.why) + ", \"source\": " + Json(f.source) + ", \"waits\": " + (f.waits ? "true" : "false") + ", \"text\": " + Json(FallbackText(f)) + "}";
 	}
 	return j + "]}\n";
 }

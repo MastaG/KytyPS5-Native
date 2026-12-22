@@ -756,13 +756,17 @@ void FallbackBlock() {
 	ReportFallback("upscaler", "HLX FSR 4.1.2 Full", "HLX FSR 4.1.2 Lite", "not in this HelixSR release");
 	ReportFallback("upscaler", "HLX FSR 4.1.2 Full", "HLX FSR 4.1.2 Lite", "not in this HelixSR release"); // (no news)
 	CHECK(FallbackRevision() == r0 + 1 && Fallbacks().size() == 1 && Fallbacks()[0].source == "kyty");
-	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "the helper stopped"); // replaces the row's
-	CHECK(Fallbacks().size() == 1 && Fallbacks()[0].running == "Game's own");
+	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it stopped by itself"); // replaces the row's
+	CHECK(Fallbacks().size() == 1 && Fallbacks()[0].running == "Game's own" && !Fallbacks()[0].waits);
+	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it stopped by itself", true); // (only `waits` differs: news)
+	CHECK(FallbackRevision() == r0 + 3 && Fallbacks().size() == 1 && Fallbacks()[0].waits && !FallbackLasting(Fallbacks()[0]));
+	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it stopped by itself", true);
+	CHECK(FallbackRevision() == r0 + 3);
 	for (int i = 0; i < 40; i++) ReportFallback("x" + std::to_string(i), "a", "b", "c");
 	CHECK(Fallbacks().size() == kMaxFallbacks);
 	for (int i = 0; i < 40; i++) ClearFallback("x" + std::to_string(i));
 	CHECK(Fallbacks().size() == 0); // (the upscaler one went as the oldest)
-	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "the helper stopped");
+	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it stopped by itself");
 	const auto m = MergeFallbacks(s, Fallbacks());
 	CHECK(m.size() == 2 && m[0].row == "hdr" && m[1].row == "upscaler" && m[1].source == "kyty"); // (Kyty's wins for its row)
 	TitleCaps c;
@@ -770,25 +774,54 @@ void FallbackBlock() {
 	c.profile  = true;
 	Plan p     = Resolve(c, ImageSettings {}, DisplayState {}, MemBudget {});
 	p.fallbacks = m;
+	// The status line does not repeat them; the lines under it do (one text for a fallback everywhere)
 	const std::string line = StatusLine(p, c, ImageSettings {}, DisplayState {});
-	CHECK(line.find("asked HDR, running SDR: gamescope is not HDR") != std::string::npos);
-	CHECK(line.find("asked HLX FSR 4.1.2 Lite, running Game's own: the helper stopped") != std::string::npos);
-	const auto j = nlohmann::json::parse(PlanJson(p, c, ImageSettings {}, DisplayState {}, 0), nullptr, false);
-	CHECK(!j.is_discarded() && j["fallbacks"].size() == 2 && j["fallbacks"][1]["running"] == "Game's own");
+	CHECK(line.find("running") == std::string::npos && line.find("the helper stopped") == std::string::npos);
+	auto lines = FallbackLines(p.fallbacks);
+	CHECK(lines.size() == 2 && lines[0] == "HDR isn't running. Using SDR instead: gamescope is not HDR." &&
+	      lines[1] == "HLX FSR 4.1.2 Lite isn't running. Using Game's own instead: it stopped by itself.");
+	p.fallbacks[1].waits = true;
+	const auto j         = nlohmann::json::parse(PlanJson(p, c, ImageSettings {}, DisplayState {}, 0), nullptr, false);
+	CHECK(!j.is_discarded() && j["fallbacks"].size() == 2 && j["fallbacks"][1]["running"] == "Game's own" && j["status"] == line);
+	CHECK(!j.is_discarded() && j["version"] == 1 && j["fallbacks"][0]["waits"] == false && j["fallbacks"][1]["waits"] == true &&
+	      j["fallbacks"][1]["text"] == "HLX FSR 4.1.2 Lite is waiting: it stopped by itself.");
 	ClearFallback("upscaler");
 	p.fallbacks = MergeFallbacks(s, Fallbacks());
 	p.fallbacks.push_back({"a", "1", "2", "", "kyty"});
-	CHECK(StatusLine(p, c, ImageSettings {}, DisplayState {}).find("+1 more") != std::string::npos);
-	// PSSR refused at start (G47 D2): the status line drops "PSSR" and says what runs
+	lines = FallbackLines(p.fallbacks);
+	CHECK(lines.size() == 3 && lines[2] == "And 1 more." && FallbackLines({}).empty());
+	// PSSR refused at start (G47 D2): the status line drops "PSSR"
 	ImageSettings ps;
 	ps.upscaler = Upscaler::Fsr4Lite;
 	ps.source   = Source::Pssr;
 	c.pssr_path = true;
 	p           = Resolve(c, ps, DisplayState {}, MemBudget {});
 	CHECK(StatusLine(p, c, ps, DisplayState {}).find("PSSR") != std::string::npos);
-	p.fallbacks = ParseFallbacks("source|PSSR (as on PS5 Pro)|Standard|an output size is set: 1440");
-	const std::string pl = StatusLine(p, c, ps, DisplayState {});
-	CHECK(pl.find("\xc2\xb7 PSSR") == std::string::npos && pl.find("asked PSSR (as on PS5 Pro), running Standard: an output size is set") != std::string::npos);
+	p.fallbacks = ParseFallbacks("source|PSSR (as on PS5 Pro)|Standard|Pro console mode is on");
+	CHECK(StatusLine(p, c, ps, DisplayState {}).find("PSSR") == std::string::npos);
+	CHECK(FallbackLines(p.fallbacks)[0] == "PSSR (as on PS5 Pro) isn't running. Using Standard instead: Pro console mode is on.");
+}
+
+// What the player reads of a fallback, and what the status line makes of it.
+void FallbackTextBlock() {
+	using namespace ImagePipeline;
+	CHECK(FallbackText({"upscaler", "A", "B", "why", "kyty"}) == "A isn't running. Using B instead: why.");
+	CHECK(FallbackText({"upscaler", "A", "B", "", "kyty"}) == "A isn't running. Using B instead.");
+	CHECK(FallbackText({"framegen", "MAKO FG (2x)", "Off", "it could not start", "kyty"}) == "MAKO FG (2x) isn't running: it could not start.");
+	CHECK(FallbackText({"framegen", "MAKO FG (2x)", "Off", "", "kyty"}) == "MAKO FG (2x) isn't running.");
+	CHECK(FallbackText({"framegen_pause", "MAKO FG (2x)", "paused", "the upscaler starts first", "kyty", true}) ==
+	      "MAKO FG (2x) is waiting: the upscaler starts first.");
+	CHECK(FallbackText({"upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "", "kyty", true}) == "HLX FSR 4.1.2 Lite is starting.");
+	// A size: "is used", also where the running one is named in words
+	CHECK(FallbackText({"render", "the game's own size", "1440p", "why", "start"}) == "1440p is used instead of the game's own size: why.");
+	CHECK(FallbackText({"render", "1080p", "the game's own size", "", "start"}) == "The game's own size is used instead of 1080p.");
+	CHECK(FallbackText({"output", "1440p", "4K", "why", "start"}) == "4K is used instead of 1440p: why.");
+	// A frame generation that failed is not also listed as waiting.
+	const Fallback failed {"framegen", "MAKO FG (2x)", "Off", "it could not start", "kyty"};
+	const Fallback pause {"framegen_pause", "MAKO FG (2x)", "paused", "the upscaler starts first", "kyty", true};
+	const Fallback inputs {"framegen_inputs", "MAKO FG (2x)", "paused", "it can't use the picture of this scene", "kyty", true};
+	CHECK(FallbackLines({pause, inputs, failed}).size() == 1 && FallbackLines({pause, inputs, failed})[0] == FallbackText(failed));
+	CHECK(FallbackLines({pause, inputs}).size() == 2);
 }
 
 // A title with a PSSR route and no upscaler profile (PPSA07631 01.005.002, 2026-12-20): Kyty's upscalers run only on the
@@ -1001,6 +1034,7 @@ void MakoStatusLines() {
 void FallbackRevert() {
 	const auto fb = [](const char* row, const char* running) { return Fallback {row, "asked", running, "why", "kyty"}; };
 	CHECK(!FallbackLasting(fb("framegen", "paused")) && FallbackLasting(fb("framegen", "Off")) && FallbackLasting(fb("upscaler", "Game's own")));
+	CHECK(FallbackRow("framegen_pause") == RowKey::FrameGen && FallbackRow("framegen_inputs") == RowKey::FrameGen);
 	CHECK(FallbackRow("upscaler") == RowKey::Upscaler && FallbackRow("framegen_cadence") == RowKey::FrameGen && FallbackRow("hdr") == RowKey::Count &&
 	      FallbackRow("present_mode") == RowKey::Count && FallbackRow("hlx_backend") == RowKey::HlxBackend);
 	using V = std::pair<bool, std::string>;
@@ -1035,6 +1069,7 @@ int main() {
 	UntestedBlock();
 	PresetRowsBlock();
 	FallbackBlock();
+	FallbackTextBlock();
 	ProModeBlock();
 	PlanValuesBlock();
 	EnvSetBlock();

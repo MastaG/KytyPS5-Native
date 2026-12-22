@@ -121,6 +121,7 @@ setup fsr3 0 KYTY_IMAGE_SOURCE=pssr KYTY_UPSCALE_OUTPUT=1080
 run
 check "two fallbacks" '[ "$(envv KYTY_FALLBACKS | tr ";" "\n" | cut -d"|" -f1 | tr "\n" " ")" = "source output " ]'
 check "PSSR to Standard" 'envv KYTY_FALLBACKS | grep -q "source|PSSR (as on PS5 Pro)|Standard|Kyty has no PSSR route"'
+check "notices named as the rows" 'grep -q "Image source changed$" "$T/emu-env" && grep -q "^Upscale to changed$" "$T/emu-env"'
 rm -rf "$T"
 
 echo "== Dynamic preset with FSR 3.1 runs Quality, said (G47)"

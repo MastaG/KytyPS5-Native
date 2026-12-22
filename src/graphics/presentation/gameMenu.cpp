@@ -2593,6 +2593,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	const auto      shown       = [&im](RowKey k) { return im.plan.Row(k).visible; };
 	p.header.push_back(IP::MemoryLine(im.plan_now, &im.plan));
 	p.header.push_back(IP::StatusLine(im.plan, im.caps, im.want, im.disp));
+	for (auto& l: IP::FallbackLines(im.plan.fallbacks)) p.header.push_back(std::move(l));
 	// A catalog row showing option `sel`: its label, greyed with its reason, the description pane (reason, the
 	// option's text, its measured cost, when it takes effect).
 	const auto cat_row = [&](RowKey k, int sel) {
@@ -2813,10 +2814,9 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		push(std::move(r));
 	}
 
-	// What runs now (the engine's own lines), the render size's status, the amber notes.
+	// What runs now (the engine's own line; frame generation's state is in the header), the render size's status, the amber note.
 	if (TitleSupported()) {
 		p.status.push_back(Status());
-		if (const std::string fg = FrameGenStatus(); !fg.empty()) p.status.push_back(fg);
 		if (st.up || st.fg) {
 			p.warn.emplace_back("Applying restarts the upscaler; with frame generation and little free memory that can take the "
 			                    "BC-250 down. Safer: choose before the game starts.");
@@ -3806,8 +3806,7 @@ V2Page V2Build(const MenuState& state) {
 			const IP::Fallback& f = g_fb_shown.f;
 			const IP::RowKey    k = IP::FallbackRow(f.row);
 			p.title = (k == IP::RowKey::Count ? f.row : std::string(IP::RowLabel(k))) + " changed";
-			p.header.push_back(f.asked + " isn't running.");
-			p.header.push_back("Using " + f.running + " instead" + (f.why.empty() ? std::string(".") : ": " + f.why + "."));
+			p.header.push_back(IP::FallbackText(f));
 			for (const auto& l: g_fb_shown.lines) p.header.push_back(l);
 			p.prompts   = {{V2Icon::Cross, "OK"}};
 			p.on_accept = [] {

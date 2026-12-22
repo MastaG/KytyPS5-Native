@@ -213,6 +213,8 @@ std::atomic<uint32_t> g_last_render {0}, g_last_output {0}; // (w << 16) | h
 std::atomic<float>    g_last_hlx_ms {0.0f};
 std::mutex            g_up_note_mutex; // a message for the menu's status line (a refused or stopped upscaler)
 std::string           g_up_note;
+// Texts more than one place shows.
+constexpr const char* kWaitsMemory = "the game needs the memory. It starts by itself when there is enough";
 std::atomic<int>      g_server_state {0}; // 0 not started, 1 starting, 2 connected, -1 failed
 const char* ModeName(Mode m) {
 	switch (m) {
@@ -1769,6 +1771,7 @@ constexpr long     kFgGpuMiB       = 260;  // its GPU buffers (FidelityFX, image
 std::atomic<bool>  g_fg_paused {false};
 std::mutex     g_fg_status_mutex;
 std::string    g_fg_status;
+std::atomic<int> g_fg_changes {0}; // SetFrameGen calls: a choice in the menu ends the automatic watch
 long MemAvailableMiB() {
 	FILE* f = std::fopen("/proc/meminfo", "r");
 	if (f == nullptr) return -1;
@@ -1866,16 +1869,18 @@ bool GpuRoomFor(const MemState& m, long need_mib) {
 	return m.gpu < 0 || m.gpu_limit <= 0 || m.gpu + need_mib <= m.gpu_limit - 256;
 }
 void SetFgStatus(const std::string& s) {
-	{
-		std::lock_guard lock(g_fg_status_mutex);
-		if (g_fg_status == s) return;
-		g_fg_status = s;
-	}
-	// A pause (memory, pressure, HLX starting: inventory C1) is a fallback while it lasts (G47)
-	if (s.empty()) {
-		ImagePipeline::ClearFallback("framegen");
+	// The presenter's FgMemoryTick can come here with a wait it read before the menu switched frame generation off. SetFrameGen
+	// stores the mode before its own call, so with the mode read under the lock no wait outlives the switch.
+	std::lock_guard lock(g_fg_status_mutex);
+	const auto      mode  = static_cast<FrameGenMode>(g_framegen.load());
+	const bool      waits = !s.empty() && mode != FrameGenMode::Off;
+	g_fg_status           = waits ? s : std::string();
+	// A pause (memory, pressure, HLX starting: inventory C1) is a fallback while it lasts (G47). Each time: the same reason for
+	// another frame generation is news (ReportFallback drops the rest). A failure has a row of its own, "framegen".
+	if (!waits) {
+		ImagePipeline::ClearFallback("framegen_pause");
 	} else {
-		ImagePipeline::ReportFallback("framegen", FrameGenName(static_cast<FrameGenMode>(g_framegen.load())), "paused", s);
+		ImagePipeline::ReportFallback("framegen_pause", FrameGenName(mode), "paused", s, true);
 	}
 }
 struct FgState {
@@ -1942,10 +1947,12 @@ bool FgWanted() {
 }
 // The guide planes: for frame generation, or for the calibration (which reads them itself). MAKO FG's program reads
 // none; Kyty's MAKO FG runtime (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h) reads the depth and motion vectors.
+bool FgUsesGuides() {
+	return FgWanted() && (!IsMako(static_cast<FrameGenMode>(g_framegen.load(std::memory_order_relaxed))) ||
+	                      Libs::Graphics::MakoFrameGen::LocalSelected());
+}
 bool FgGuidesWanted() {
-	return (FgWanted() && (!IsMako(static_cast<FrameGenMode>(g_framegen.load(std::memory_order_relaxed))) ||
-	                       Libs::Graphics::MakoFrameGen::LocalSelected())) ||
-	       Calibrating();
+	return FgUsesGuides() || Calibrating();
 }
 // KYTY_FRAMEGEN_TRIM_CAL_PLANES=1 (dmorazasanchez, 4ef35f53): the calibration's two luminance planes per guide set only
 // when the guide buffer is made while the calibration still collects (Calibrating()), not for every profile with a
@@ -2011,13 +2018,18 @@ bool FgReady(const Snapshot& s) {
 			h = level.second;
 		}
 		std::thread([w, h, out_w, out_h] {
-			const bool ok = FgInit(w, h, out_w, out_h);
-			g_fg.state.store(ok ? 2 : -1, std::memory_order_release);
-			if (!ok) { // (inventory C2: off for the session, the menu still showed it on)
-				ImagePipeline::ReportFallback("framegen", FrameGenName(static_cast<FrameGenMode>(g_framegen.load())), "Off",
-				                              "its guide buffer could not be set up (see the log)");
-			}
+			g_fg.state.store(FgInit(w, h, out_w, out_h) ? 2 : -1, std::memory_order_release);
 		}).detach();
+	}
+	// Failed (FgInit logs why): off for the session, said once for each choice of frame generation. Not while the calibration
+	// alone wants the guides.
+	if (st == -1 && FgUsesGuides()) {
+		static std::atomic<int> told {-1};
+		const int               m   = g_framegen.load();
+		const int               key = g_fg_changes.load() * 16 + m; // (with the mode: SetFrameGen counts before it stores it)
+		if (told.exchange(key) != key) {
+			ImagePipeline::ReportFallback("framegen", FrameGenName(static_cast<FrameGenMode>(m)), "Off", "it could not start");
+		}
 	}
 	return st == 2;
 }
@@ -3409,7 +3421,6 @@ std::atomic<int>  g_auto_framegen {0};
 // KYTY_FRAMEGEN=auto: FSR 3 2x paces the title at half the refresh rate, so it starts only for a title that stays
 // below kFgAutoBelowFps real frames a second with its upscaler running (a 60 FPS title keeps its own frames).
 std::atomic<bool> g_fg_when_slow {false};
-std::atomic<int>  g_fg_changes {0}; // SetFrameGen calls: a choice in the menu ends the automatic watch
 constexpr double  kFgAutoBelowFps = 50.0;
 
 // The per-game profile of the frontend (SharpEmu bridge) passes KYTY_UPSCALER=game|hlx_fsr4 and
@@ -4382,7 +4393,7 @@ void FallbackTick() {
 	// A frame refused for its jitter has no frame generation guides either, whichever upscaler runs. ("paused": shown, and the row
 	// is not set back.)
 	if (const std::string jitter = JitterWhy(); !jitter.empty() && FgGuidesWanted() && !Calibrating()) {
-		ImagePipeline::ReportFallback("framegen_inputs", FrameGenName(FrameGen()), "paused", jitter);
+		ImagePipeline::ReportFallback("framegen_inputs", FrameGenName(FrameGen()), "paused", jitter, true);
 	} else {
 		ImagePipeline::ClearFallback("framegen_inputs");
 	}
@@ -7847,15 +7858,10 @@ void SetFrameGen(FrameGenMode m) {
 	const MemState ms     = ReadMemState(m != FrameGenMode::Off);
 	const bool     memory = ms.headroom >= 0 && ms.headroom < kFgResumeMiB;
 	const bool     paused = m != FrameGenMode::Off && memory;
+	ImagePipeline::ClearFallback("framegen"); // (a new choice gets its own try; the part that fails says so again)
 	g_fg_paused           = paused;
 	g_framegen            = static_cast<int>(m);
-	if (paused) {
-		char why[256];
-		std::snprintf(why, sizeof(why), "Frame generation waits for memory: %ld MB free or swappable, %ld MB needed.", ms.headroom, kFgResumeMiB);
-		SetFgStatus(why);
-	} else {
-		SetFgStatus("");
-	}
+	SetFgStatus(paused ? kWaitsMemory : "");
 	LogJson("{\"event\":\"framegen\",\"mode\":\"%s\",\"paused\":%d,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gpu_mib\":%ld,"
 	        "\"gpu_limit_mib\":%ld}",
 	        FrameGenName(m), paused ? 1 : 0, ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit);
@@ -7888,15 +7894,7 @@ bool FgMemoryTick() {
 		if (memory) { // at once: its buffers stand between a load spike and the OOM killer
 			low = high = 0;
 			g_fg_paused = true;
-			char why[256];
-			if (stalled >= kFgStallChecks) {
-				std::snprintf(why, sizeof(why), "Frame generation paused: the system is short of memory (%.0f%% of the time waiting). It resumes by itself.",
-				              ms.stall);
-			} else {
-				std::snprintf(why, sizeof(why), "Frame generation paused: %ld MB free or swappable (it resumes by itself above %ld MB).", ms.headroom,
-				              kFgResumeMiB);
-			}
-			SetFgStatus(why);
+			SetFgStatus(kWaitsMemory);
 			LogJson("{\"event\":\"framegen\",\"paused\":1,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld}", ms.available,
 			        ms.swappable, ms.stall, ms.gpu);
 		}
@@ -7910,26 +7908,11 @@ bool FgMemoryTick() {
 			LogJson("{\"event\":\"framegen\",\"paused\":0,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld}",
 			        ms.available, ms.swappable, ms.stall, ms.gpu);
 		} else {
-			char why[256];
-			const char* code = "stabilizing";
-			switch (wait) {
-				case FrameGenGuard::Wait::Upscaler:
-					code = "hlx_starting";
-					std::snprintf(why, sizeof(why), "Frame generation waits for the upscaler's first completed frame.");
-					break;
-				case FrameGenGuard::Wait::Memory:
-					code = "memory";
-					std::snprintf(why, sizeof(why), "Frame generation waits for memory: %ld MB free or swappable, %ld MB needed.", ms.headroom, kFgResumeMiB);
-					break;
-				case FrameGenGuard::Wait::Pressure:
-					code = "memory_pressure";
-					std::snprintf(why, sizeof(why), "Frame generation waits for memory pressure to settle (%.1f%% waiting). It resumes automatically.", ms.stall);
-					break;
-				default:
-					std::snprintf(why, sizeof(why), "Frame generation resumes after memory has stayed available for five seconds.");
-					break;
-			}
-			SetFgStatus(why);
+			const char* code = wait == FrameGenGuard::Wait::Upscaler   ? "hlx_starting"
+			                   : wait == FrameGenGuard::Wait::Memory   ? "memory"
+			                   : wait == FrameGenGuard::Wait::Pressure ? "memory_pressure"
+			                                                           : "stabilizing";
+			SetFgStatus(wait == FrameGenGuard::Wait::Upscaler ? "the upscaler starts first" : kWaitsMemory);
 			if (wait != last_wait) {
 				LogJson("{\"event\":\"framegen\",\"paused\":1,\"why\":\"%s\",\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld,\"gpu_limit_mib\":%ld,\"need_mib\":%ld}",
 				        code, ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit, FgGpuMiB());

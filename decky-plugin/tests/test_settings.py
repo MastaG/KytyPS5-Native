@@ -1239,6 +1239,7 @@ class RegionTest(unittest.TestCase):
         here = os.path.dirname(os.path.abspath(__file__))
         page = open(os.path.join(here, "..", "src", "imagepipeline.tsx"), encoding="utf-8").read()
         self.assertIn("plan?.fallbacks", page)
+        self.assertIn("f.waits !== true", page)  # (what only waited is over when the game is)
         self.assertIn("info.stale", page)
 
     def test_upscaler_default_without_helper(self):

@@ -212,7 +212,7 @@ bool         FgHasHudless();
 uint32_t     FgDepthFlags();
 void         SetFrameGen(FrameGenMode m);
 const char*  FrameGenName(FrameGenMode m);
-// Why frame generation is off (not enough free memory to start, or it stopped itself), else empty.
+// Why frame generation waits (memory, the upscaler starts first), as a fallback's `why`; else empty.
 std::string  FrameGenStatus();
 // The setting is on and not paused for memory: the presenter generates frames.
 bool         FrameGenActive();

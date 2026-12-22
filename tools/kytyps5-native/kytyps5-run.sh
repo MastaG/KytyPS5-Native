@@ -1217,8 +1217,12 @@ if E.get('HDR_FB'): fallback('hdr', 'HDR', 'SDR', E['HDR_FB'])
 export('KYTY_FALLBACKS', ';'.join(FALLBACKS), force=True)  # (also empty: no stale list from the caller's environment)
 for f in FALLBACKS:  # a notice each, after the shell's (KYTY_NOTICE_TITLE / _TEXT: a line each)
     row, asked, running, why = f.split('|')
-    label = {'upscaler': 'Upscaler', 'framegen': 'Frame generation', 'output': 'Output', 'hdr': 'HDR', 'render': 'Render resolution'}.get(row, row.replace('_', ' ').capitalize())
-    for k, v in (('KYTY_NOTICE_TITLE', label + ' changed'), ('KYTY_NOTICE_TEXT', "%s isn't running. Using %s instead: %s." % (asked, running, why))):
+    label = {'upscaler': 'Upscaler', 'framegen': 'Frame generation', 'output': 'Upscale to', 'source': 'Image source', 'hdr': 'HDR',
+             'render': 'Render resolution'}.get(row, row.replace('_', ' ').capitalize())
+    # (imagePipeline.cpp FallbackText: a size does not "run")
+    text = "%s is used instead of %s: %s." % (running[:1].upper() + running[1:], asked, why) if row in ('render', 'output') else \
+           "%s isn't running. Using %s instead: %s." % (asked, running, why)
+    for k, v in (('KYTY_NOTICE_TITLE', label + ' changed'), ('KYTY_NOTICE_TEXT', text)):
         export(k, (E[k] + '\n' if E.get(k) else '') + v, force=True)
 print('\n'.join(out))
 PY

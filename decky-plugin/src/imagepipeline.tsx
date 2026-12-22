@@ -1,7 +1,7 @@
 import { DialogButton, DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field, Navigation } from "@decky/ui";
 import { ReactNode, useEffect, useState } from "react";
 import catalog from "./imageOptions.json"; // (beta/image-options.json, copied by tools/image-options/gen_image_options.py)
-import { getImagePlan, ImagePlanInfo, MAKO_LICENSE_URL, PlanOption, PlanRow, Result, setImageOption } from "./api";
+import { getImagePlan, ImagePlanInfo, MAKO_LICENSE_URL, PlanFallback, PlanOption, PlanRow, Result, setImageOption } from "./api";
 import { askMakoDownload, MakoWhat, makoStatus } from "./setup";
 
 // The game page's image pipeline rows (image-pipeline-design.md section 7): the same rows, groups, labels and
@@ -30,6 +30,17 @@ const reasonText = (code: string): string => {
 const missingOf = (reason: string): MakoWhat | null =>
   reason === "missing:mako_package" ? "model" : reason === "missing:mako_program" ? "program" : null;
 const whenText = (key: string) => catalog.when.find((w) => w.key === key)?.text || "";
+// What the plan's fallbacks call a row that is not in the catalog.
+const FALLBACK_NAMES: Record<string, string> = { hdr: "HDR", present_mode: "Present mode" };
+const fallbackName = (row: string) =>
+  catalog.rows.find((x) => x.key === row)?.label ?? (row.startsWith("framegen_") ? "Frame generation" : FALLBACK_NAMES[row] ?? row);
+const fallbackText = (f: PlanFallback) => {
+  if (!f.asked || !f.running) return f.text;
+  const why = f.why ? `: ${f.why}.` : ".";
+  // (a size does not "run")
+  if (f.row === "render" || f.row === "output") return `${f.running[0].toUpperCase()}${f.running.slice(1)} was used instead of ${f.asked}${why}`;
+  return f.running === "Off" ? `${f.asked} wasn't running${why}` : `${f.asked} wasn't running. Kyty used ${f.running} instead${why}`;
+};
 
 export function ImagePipelineSection(props: {
   titleId: string;
@@ -154,11 +165,9 @@ export function ImagePipelineSection(props: {
         ) : (
           <Field label={reasonText("start_once")} description="Every row is shown until then." focusable />
         )}
-        {/* What ran in place of what was asked at the game's last start (G47: never a silent fallback) */}
-        {(plan?.fallbacks || []).map((f, i) => (
-          <Field key={`fb${i}`} label={`${catalog.rows.find((x) => x.key === f.row)?.label || f.row} changed`}
-            description={f.asked && f.running && f.running !== "paused"
-              ? `${f.asked} isn't running. Using ${f.running} instead${f.why ? `: ${f.why}` : ""}.` : f.text} focusable />
+        {/* What ran in place of what was asked the last time (G47: never a silent fallback). One that only waited is over. */}
+        {(plan?.fallbacks || []).filter((f) => f.waits !== true && f.running !== "paused").map((f, i) => (
+          <Field key={`fb${i}`} label={`${fallbackName(f.row)} changed last time`} description={fallbackText(f)} focusable />
         ))}
         {plan && info.stale ? (
           <Field label="Changed since the game last ran" description="The status and greyed options above are from that start; the next start checks the new choices." focusable />

@@ -144,13 +144,14 @@ struct RowPlan {
 	std::vector<OptionState> options;       // one per catalog option
 	std::vector<Value>       values;        // render_value, lowest
 };
-// A choice that does not run as asked (gaps.md G47; design decision 9, no silent fallbacks): the status line says
-// "asked X, running Y: why", the plan file lists it for Decky, and the menu shows a notice when Kyty reports one.
+// A choice that does not run as asked (gaps.md G47; design decision 9, no silent fallbacks): the status line names what
+// runs, FallbackText says why, the plan file lists it for Decky, and the menu shows a notice when Kyty reports one.
 struct Fallback {
 	std::string row;            // the catalog row key ("upscaler", "render", ...), or "hdr", "present_mode"
 	std::string asked, running; // as the player reads them ("HLX FSR 4.1.2 Full", "Game's own")
-	std::string why;            // the reason, as text
+	std::string why;            // the reason, as text for the player, without a final full stop
 	std::string source;         // "start" (the run script's KYTY_FALLBACKS) or "kyty" (reported at run time)
+	bool        waits = false;  // it ends by itself or at the next start
 };
 constexpr size_t kMaxFallbacks = 16;
 struct Plan {
@@ -174,18 +175,23 @@ std::vector<Fallback> ParseFallbacks(const char* v);
 // Kyty's own at run time (any thread): one per row (a newer report replaces it), at most kMaxFallbacks (the oldest
 // goes), source "kyty"; each report or clear bumps FallbackRevision and writes one stderr line. ClearFallback: the row
 // runs as asked again.
-void                  ReportFallback(const std::string& row, const std::string& asked, const std::string& running, const std::string& why);
+void                  ReportFallback(const std::string& row, const std::string& asked, const std::string& running, const std::string& why,
+                                     bool waits = false);
 void                  ClearFallback(const std::string& row);
 std::vector<Fallback> Fallbacks();
 unsigned              FallbackRevision();
 // The start's and Kyty's, Kyty's winning for a row both name; bounded.
 std::vector<Fallback> MergeFallbacks(const std::vector<Fallback>& start, const std::vector<Fallback>& kyty);
-// One fallback as the status line and the notice say it: "asked X, running Y: why".
+// One fallback as every place on screen says it: "X isn't running. Using Y instead: why.", with nothing running in its
+// place "X isn't running: why.", a size "Y is used instead of X: why.", and one that does not last "X is waiting: why."
+// or "X is starting."
 std::string FallbackText(const Fallback& f);
+// The first two of FallbackText, then "And N more." A frame generation that failed is not also listed as waiting.
+std::vector<std::string> FallbackLines(const std::vector<Fallback>& all);
 // Whether a fallback lasts: the Home menu shows it in a dialog (OK) and sets its row back to what runs (gaps.md G66).
-// Not: a pause that ends by itself (frame generation waiting for memory or the upscaler's first frame: "paused").
+// Not: one that waits (Fallback::waits), or a paused frame generation ("paused").
 bool FallbackLasting(const Fallback& f);
-// The catalog row a fallback's row name sets back ("framegen_cadence": FrameGen); RowKey::Count when it has none
+// The catalog row a fallback's row name belongs to ("framegen_cadence": FrameGen); RowKey::Count when it has none
 // ("hdr", "present_mode": nothing in the menu chooses them).
 RowKey FallbackRow(const std::string& row);
 // The menu-file value of what runs, for the rows whose value follows from the fallback's text alone (Source, Output,

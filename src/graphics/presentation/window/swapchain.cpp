@@ -592,6 +592,17 @@ struct Presenter::Impl {
 	// here for the next VideoOut tick (PresentPendingReal), one vblank later.
 	bool TryFrameGen(Frame& real);
 	bool TryMakoFrameGen(Frame& real);
+	void NewMako() { // a new generator gets its own try
+		mako = std::make_unique<MakoFrameGen::Generator>(window.graphic_ctx, present_scheduler);
+		if (mako_fail_told) ImagePipeline::ClearFallback("framegen");
+		mako_fail_told = false;
+	}
+	// (inventory C6/C7: MAKO FG is off until the variant or the setting changes; makoRuntime / makoFrameGen log the cause)
+	void MakoFailed() {
+		if (mako_fail_told) return;
+		mako_fail_told = true;
+		ImagePipeline::ReportFallback("framegen", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "Off", "it could not start");
+	}
 	void EnsureView(Frame& frame);
 	bool PresentPendingReal();
 	// Dynamic frame generation (FrameGen::Dynamic): real frames are queued as they arrive, on vblank ticks; each tick
@@ -3158,17 +3169,16 @@ bool Presenter::Impl::EnqueueDynamic(Frame& real) {
 				std::fprintf(stderr, "[MAKO FG] variant changed to %s during play: a new generator\n", MakoVariant::Value(MakoVariant::Current()));
 				mako.reset();
 			}
-			if (mako_fail_told) ImagePipeline::ClearFallback("framegen"); // (the new one gets its own try)
-			mako_fail_told = false;
-			mako_epoch     = e;
+			mako_epoch = e;
 		}
 		if (mako == nullptr) {
-			mako = std::make_unique<MakoFrameGen::Generator>(window.graphic_ctx, present_scheduler);
+			NewMako();
 			if (!mako->CanDynamic()) {
 				std::fprintf(stderr, "[MAKO FG] the dynamic cadence (KYTY_FRAMEGEN=mako_dynamic) needs Kyty's runtime "
 				                     "(MAKO FG variant: a Kyty one): MAKO FG's program generates nothing at it\n");
 			}
 		}
+		if (mako->Failed()) MakoFailed();
 	} else {
 		mako.reset();
 		if (fg == nullptr) {
@@ -3687,19 +3697,11 @@ bool Presenter::Impl::TryMakoFrameGen(Frame& real) {
 			std::fprintf(stderr, "[MAKO FG] variant changed to %s during play: a new generator\n", MakoVariant::Value(MakoVariant::Current()));
 			mako.reset();
 		}
-		if (mako_fail_told) ImagePipeline::ClearFallback("framegen"); // (the new one gets its own try)
-		mako_fail_told = false;
-		mako_epoch     = e;
+		mako_epoch = e;
 	}
-	if (mako == nullptr) {
-		mako = std::make_unique<MakoFrameGen::Generator>(window.graphic_ctx, present_scheduler);
-	}
+	if (mako == nullptr) NewMako();
 	if (mako->Failed()) {
-		// (inventory C6/C7: MAKO off until the variant or the setting changes; its reason is in the log above)
-		if (!mako_fail_told) {
-			mako_fail_told = true;
-			ImagePipeline::ReportFallback("framegen", "MAKO FG (2x)", "Off", "MAKO FG did not start (its program or model: see the log)");
-		}
+		MakoFailed();
 		return false;
 	}
 	if (real.blank || !(real.image.usage & vk::ImageUsageFlagBits::eSampled)) {
