@@ -60,6 +60,8 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <thread>
+#include <pthread.h>
 
 // "v<version> · <commit> · built <time>" for the Main page (src/buildTime.cpp, linked into kyty_emulator only). This weak
 // default (empty: no line) is what the test programs, which do not link that file, get.
@@ -4981,16 +4983,72 @@ void PlanFileTick() {
 	}
 }
 
-void GameMenuIdleTick() noexcept {
-	static const bool on = [] {
-		const char* e   = std::getenv("KYTY_FALLBACK_TICK");
-		const bool  off = e != nullptr && std::strcmp(e, "0") == 0;
-		if (off) {
+namespace {
+// KYTY_FALLBACK_TICK: 0 = only from the overlay's frame, 1 (default) = also from presents and direct flips,
+// 2 = from a thread of its own (kyty-menu-tick), nothing on the frame path.
+int IdleTickMode() noexcept {
+	static const int mode = [] {
+		const char* e = std::getenv("KYTY_FALLBACK_TICK");
+		if (e != nullptr && std::strcmp(e, "0") == 0) {
 			std::fprintf(stderr, "game menu: KYTY_FALLBACK_TICK=0: fallbacks are ticked only while an overlay shows\n");
+			return 0;
 		}
-		return !off;
+		if (e != nullptr && std::strcmp(e, "2") == 0) {
+			std::fprintf(stderr, "game menu: KYTY_FALLBACK_TICK=2: fallbacks are ticked from a thread of their own\n");
+			return 2;
+		}
+		return 1;
 	}();
-	if (!on) return;
+	return mode;
+}
+
+// The cost of GameMenuTick (under its mutex): one line per 10 s when a tick took 2 ms or more, or every 10 s with
+// KYTY_FALLBACK_TICK_LOG=1. Parts: the upscaler's fallback check, the notice, the plan file.
+struct TickCost {
+	uint64_t since = 0, sum = 0, max = 0, part_max[3] = {0, 0, 0};
+	unsigned n = 0;
+};
+void TickCostNote(TickCost& c, const uint64_t t[4]) noexcept {
+	static const bool always = [] {
+		const char* e = std::getenv("KYTY_FALLBACK_TICK_LOG");
+		return e != nullptr && e[0] == '1';
+	}();
+	if (c.since == 0) c.since = t[0];
+	const uint64_t all = t[3] - t[0];
+	c.n++;
+	c.sum += all;
+	c.max  = std::max(c.max, all);
+	for (int i = 0; i < 3; i++) c.part_max[i] = std::max(c.part_max[i], t[i + 1] - t[i]);
+	if (t[3] - c.since < 10000000000ull) return;
+	if (always || c.max >= 2000000ull) {
+		const int   mode  = IdleTickMode();
+		const auto  ms    = [](uint64_t ns) { return static_cast<double>(ns) / 1e6; };
+		std::fprintf(stderr,
+		             "game menu: tick: %u in %.1f s, mean %.3f ms, max %.3f ms (fallback check %.3f, notice %.3f, plan file %.3f), %s\n",
+		             c.n, ms(t[3] - c.since) / 1000.0, ms(c.sum) / c.n, ms(c.max), ms(c.part_max[0]), ms(c.part_max[1]),
+		             ms(c.part_max[2]),
+		             mode == 2 ? "own thread" : mode == 1 ? "frame path and overlay frames" : "overlay frames only");
+	}
+	c = {};
+}
+} // namespace
+
+void GameMenuIdleTick() noexcept {
+	const int mode = IdleTickMode();
+	if (mode == 0) return;
+	if (mode == 2) {
+		static std::once_flag started;
+		std::call_once(started, [] {
+			std::thread([] {
+				pthread_setname_np(pthread_self(), "kyty-menu-tick");
+				for (;;) {
+					std::this_thread::sleep_for(std::chrono::milliseconds(250));
+					GameMenuTick();
+				}
+			}).detach(); // (the process ends through quick_exit: emulator.cpp)
+		});
+		return;
+	}
 	static std::atomic<uint64_t> last {0};
 	const uint64_t               now = SDL_GetTicksNS();
 	uint64_t                     l   = last.load(std::memory_order_relaxed);
@@ -4999,14 +5057,21 @@ void GameMenuIdleTick() noexcept {
 }
 
 void GameMenuTick() noexcept {
-	static std::mutex            tick_mutex; // (the present thread, and GameMenuIdleTick from a direct flip)
+	static std::mutex            tick_mutex; // (the present thread, and GameMenuIdleTick from a direct flip or its thread)
 	const std::unique_lock<std::mutex> tick(tick_mutex, std::try_to_lock);
 	if (!tick.owns_lock()) return;
 	static std::once_flag migrated;
 	std::call_once(migrated, [] { MigrateMenuFile(); });
+	static TickCost cost; // (tick_mutex)
+	uint64_t        t[4];
+	t[0] = SDL_GetTicksNS();
 	NativeUpscaler::FallbackTick();
+	t[1] = SDL_GetTicksNS();
 	FallbackNoticeTick();
+	t[2] = SDL_GetTicksNS();
 	PlanFileTick();
+	t[3] = SDL_GetTicksNS();
+	TickCostNote(cost, t);
 }
 
 bool GameMenuWantsFrame() noexcept {
