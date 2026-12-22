@@ -324,19 +324,29 @@ std::string TitleOfMenu() {
 void Setup(uint64_t base, uint64_t size) {
 	const char* off = std::getenv("KYTY_RENDER_DRS_BOUNDS");
 	if (base == 0 || (off != nullptr && std::strcmp(off, "0") == 0)) return;
+	// The executable's bytes decide which row it is; the menu file's title ID only says whose version is not known.
+	const auto matches = [&]([[maybe_unused]] const Title& k) {
+#if defined(__linux__)
+		return k.mode_obj + 0x18 <= size && k.max_obj + 0x18 <= size && k.min_obj + 0x18 <= size && k.site[0] + 8 <= size &&
+		       k.site[1] + 8 <= size && k.upsample_obj + 0x18 <= size && k.secondary_obj + 0x18 <= size &&
+		       std::memcmp(reinterpret_cast<const void*>(base + k.site[0]), k.site_bytes[0], 8) == 0 &&
+		       std::memcmp(reinterpret_cast<const void*>(base + k.site[1]), k.site_bytes[1], 8) == 0;
+#else
+		return false;
+#endif
+	};
 	const std::string menu = TitleOfMenu();
 	const Title*      t    = nullptr;
+	bool              ok   = false;
 	for (const auto& k: kTitles) {
+		if (matches(k)) {
+			t  = &k;
+			ok = true;
+			break;
+		}
 		if (menu == k.id) t = &k;
 	}
 	if (t == nullptr) return;
-	bool ok = t->mode_obj + 0x18 <= size && t->max_obj + 0x18 <= size && t->min_obj + 0x18 <= size && t->site[0] + 8 <= size &&
-	          t->site[1] + 8 <= size && t->upsample_obj + 0x18 <= size && t->secondary_obj + 0x18 <= size;
-#if !defined(__linux__)
-	ok = false;
-#endif
-	ok = ok && std::memcmp(reinterpret_cast<const void*>(base + t->site[0]), t->site_bytes[0], 8) == 0 &&
-	     std::memcmp(reinterpret_cast<const void*>(base + t->site[1]), t->site_bytes[1], 8) == 0;
 	if (!ok) {
 		std::scoped_lock lock(g_mutex);
 		g_t      = t;
