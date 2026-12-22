@@ -29,6 +29,14 @@ inline bool ValidOffsets(float x, float y, float mx, float my) {
 	       std::isfinite(my) && mx != 0 && my != 0;
 }
 
+// A TAA jitter is a fraction of a render pixel; far beyond that, the profile's path reads something else (gaps.md G109). A guard
+// against the wrong value, not a proof of the right one: the bound is above every value recorded on a correct profile (at most
+// 0.50, and one frame of 1.11 that is not explained; a wrong path gave up to 1914). False for NaN.
+constexpr float kJitterMaxPixels = 2.0f;
+inline bool JitterPlausible(float x, float y) {
+	return std::fabs(x) <= kJitterMaxPixels && std::fabs(y) <= kJitterMaxPixels;
+}
+
 using Texture = Libs::Graphics::ShaderTextureResource;
 // One 2D colour image, mip 0 only, no array slices, at least w x h.
 inline bool SingleView(const Texture& t, uint32_t w, uint32_t h) {

@@ -4073,6 +4073,16 @@ std::mutex            g_check_mutex;
 std::string           g_check_reason; // the last rejection or mismatch
 std::array<uint32_t, kResCount> g_check_formats {};
 uint32_t              g_check_render = 0, g_check_output = 0;
+// (gaps.md G109, Temporal::JitterPlausible) TAA frames in a row refused for their jitter; kJitterRefusedShown of them are said on
+// screen. One text for a run of refusals, its first value: a text that changes with every frame is news to the notice each time.
+constexpr unsigned    kJitterRefusedShown = 120;
+std::atomic<unsigned> g_jitter_refused {0};
+std::string           g_jitter_why; // under g_check_mutex
+std::string JitterWhy() {
+	if (g_jitter_refused.load(std::memory_order_relaxed) < kJitterRefusedShown) return {};
+	std::lock_guard lock(g_check_mutex);
+	return g_jitter_why;
+}
 
 bool RuntimeVerified() {
 	return g_runtime_verified.load(std::memory_order_acquire);
@@ -4288,6 +4298,8 @@ std::string Status() {
 		std::snprintf(line, sizeof(line), "%s could not start (see %s); %s is running", hlx,
 		              static_cast<UpscalerKind>(g_upscaler.load()) == UpscalerKind::Fsr3 ? "the emulator log, fsr3_error" : "logs/hlx_server-*.log",
 		              UpscalerName(UpscalerKind::Game));
+	} else if (const std::string jitter = JitterWhy(); !jitter.empty()) {
+		std::snprintf(line, sizeof(line), "%s is not used: %s. %s is running", hlx, jitter.c_str(), UpscalerName(UpscalerKind::Game));
 	} else if (Calibrating()) {
 		std::snprintf(line, sizeof(line), "%s: measuring this game's TAA (first run only, about a minute of play): game TAA meanwhile", hlx);
 	} else if (g_dev.state.load() != 2) {
@@ -4354,6 +4366,8 @@ void FallbackTick() {
 			running = game, why = "it stopped after an error";
 		} else if (g_server_state.load() == -1 || g_dev.state.load() == -1) {
 			running = game, why = "it could not start";
+		} else if (const std::string jitter = JitterWhy(); !jitter.empty()) {
+			running = game, why = jitter;
 		} else if (Calibrating()) {
 			running = game, why = "measuring this game's TAA (first run only, about a minute)";
 		} else if (const std::string tier = up == UpscalerKind::Hlx ? HlxTierNote() : std::string(); !tier.empty()) {
@@ -4364,6 +4378,13 @@ void FallbackTick() {
 		} else if (g_full_missing.load()) {
 			running = UpscalerName(UpscalerKind::Hlx), why = "HLX FSR 4.1.2 Full is not in this HelixSR release";
 		}
+	}
+	// A frame refused for its jitter has no frame generation guides either, whichever upscaler runs. ("paused": shown, and the row
+	// is not set back.)
+	if (const std::string jitter = JitterWhy(); !jitter.empty() && FgGuidesWanted() && !Calibrating()) {
+		ImagePipeline::ReportFallback("framegen_inputs", FrameGenName(FrameGen()), "paused", jitter);
+	} else {
+		ImagePipeline::ClearFallback("framegen_inputs");
 	}
 	// The HLX DLSS backend row (G50): Vulkan asked, the helper says it serves on D3D12 (an older helper says nothing:
 	// unknown, not reported). The helper reads KYTYPS5_HLX_BACKEND, else KYTY_HLX_BACKEND (hlx_vulkan.cpp).
@@ -6275,6 +6296,27 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 			scale = e;
 		}
 	}
+	if (!Temporal::JitterPlausible(jx, jy)) {
+		std::string why;
+		{
+			std::lock_guard lock(g_check_mutex);
+			if (g_jitter_refused.load(std::memory_order_relaxed) == 0) {
+				char b[128];
+				std::snprintf(b, sizeof(b), "the jitter read is %.4g, %.4g pixels, more than %.0f", static_cast<double>(jx), static_cast<double>(jy),
+				              static_cast<double>(Temporal::kJitterMaxPixels));
+				g_jitter_why = b;
+			}
+			why = g_jitter_why;
+			g_jitter_refused.fetch_add(1, std::memory_order_relaxed);
+		}
+		{
+			std::lock_guard lock(g_mutex);
+			g_composite_armed = 0; // (every pass of this frame reads this jitter: an earlier frame's arm must not lend it its inputs)
+		}
+		NoteFailure(false, std::move(why)); // (takes g_check_mutex itself)
+		return;                             // the title's own TAA runs this frame
+	}
+	g_jitter_refused.store(0, std::memory_order_relaxed);
 	if (strict) {
 		// (KYTY_PPSA38500_TEMPORAL, David's 68c0ce0f5) Exactly the four images the route expects and a usable jitter / motion scale,
 		// or the title's TAA runs this frame.

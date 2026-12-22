@@ -661,7 +661,7 @@ bool FallbackLasting(const Fallback& f) {
 }
 RowKey FallbackRow(const std::string& row) {
 	if (row == "upscaler") return RowKey::Upscaler;
-	if (row == "framegen" || row == "framegen_cadence") return RowKey::FrameGen;
+	if (row == "framegen" || row == "framegen_cadence" || row == "framegen_inputs") return RowKey::FrameGen;
 	if (row == "source") return RowKey::Source;
 	if (row == "render") return RowKey::Render;
 	if (row == "output") return RowKey::Output;
