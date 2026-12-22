@@ -220,8 +220,11 @@ struct Build {
 	const char*            version;
 	const Rvas*            rva;
 	std::vector<ByteSig>   fingerprints;
-	uint64_t               shadow_map, reflection_map, hair_sim, bvh_quality, rt_lod_light;
-	std::vector<CodePatch> lod_lock; // re-pointed to 32 bytes of 1.0f (01.002.001: 0x9c7ef48, 01.003.001: 0x9bdd768)
+	uint64_t               shadow_map, reflection_map, hair_sim, bvh_quality; // code patches: the tiers ApplySettings sets
+	uint64_t               rt_lod_light;                                      // code patch
+	// The loads of area/timecycle LOD multipliers (David's fork, from 'Issue #20'), re-pointed to 32 bytes of 1.0f
+	// (01.002.001: 0x9c7ef48, 01.003.001: 0x9bdd768)
+	std::vector<CodePatch> lod_lock;
 };
 
 const std::vector<Build>& Builds() {
@@ -369,91 +372,89 @@ const std::vector<std::string> kTiers = {"Low", "Medium", "High", "Ultra"};
 // David's catalogue (descriptions shortened), in his order. Ranges are his; none was measured here.
 const std::vector<Def>& Catalog() {
 	static const std::vector<Def> defs = {
-	    {Key::LodScale, "lod_scale", kLod, "Geometry LOD scale", "World geometry LOD switch distance (0xd796908).",
+	    {Key::LodScale, "lod_scale", kLod, "Geometry LOD scale", "World geometry LOD switch distance.",
 	     ControlKind::FloatSlider, ApplyMode::Live, {}, 0.50, 1.50, 0.05, "x", &Rvas::LodScale, Mem::F32},
 	    {Key::SmallCull, "small_cull_threshold", kLod, "Small object cull threshold",
-	     "Screen-size cull threshold for small objects (0xa97b700); higher culls sooner.", ControlKind::FloatSlider,
+	     "Screen-size cull threshold for small objects; higher culls sooner.", ControlKind::FloatSlider,
 	     ApplyMode::Live, {}, 0.50, 3.00, 0.10, "x", &Rvas::SmallCullThreshold, Mem::F32},
-	    {Key::VehicleLodBias, "vehicle_lod_bias", kLod, "Vehicle LOD bias", "Vehicle mesh LOD bias (0xb03b7d0).",
+	    {Key::VehicleLodBias, "vehicle_lod_bias", kLod, "Vehicle LOD bias", "Vehicle mesh LOD bias.",
 	     ControlKind::FloatSlider, ApplyMode::Live, {}, -1.00, 2.00, 0.10, "", &Rvas::VehicleLodBias, Mem::F32},
 	    {Key::LodFade, "lod_fade_distance", kLod, "LOD fade distance",
-	     "Scales the 7 LOD fade bands (0xc684298) from the game's values; shown as the first band.",
+	     "Scales the 7 LOD fade bands from the game's values; shown as the first band.",
 	     ControlKind::FloatSlider, ApplyMode::Live, {}, 5.0, 40.0, 2.5, "m", &Rvas::LodFadeDistBlock, Mem::F32x7},
 	    {Key::LightCutoff, "light_cutoff_distance", kLod, "Local light draw distance",
-	     "Local light and light shadow cutoff (0xb536620/624; the shadow cutoff is set 1 m further).",
+	     "Local light and light shadow cutoff.",
 	     ControlKind::FloatSlider, ApplyMode::Live, {}, 200.0, 1500.0, 50.0, "m", &Rvas::LightCutoffDist, Mem::F32x2},
 	    {Key::LodLock, "lod_lock", kLod, "Lock timecycle LOD multipliers (1.0x)",
-	     "13 loads of area/timecycle LOD multipliers read a 1.0f constant (0x9c7ef48) instead (David's fork, from "
-	     "'Issue #20').",
+	     "Area and timecycle LOD multipliers read 1.0 instead.",
 	     ControlKind::Toggle, ApplyMode::Restart, {}, 0, 1, 1, "", nullptr, Mem::None},
 	    {Key::TexLodScale, "tex_lod_scale", kTex, "Texture LOD distance scale",
-	     "Scales the 13 texture LOD bands (0xc38ce00) from the game's values.", ControlKind::FloatSlider, ApplyMode::Live,
+	     "Scales the 13 texture LOD bands from the game's values.", ControlKind::FloatSlider, ApplyMode::Live,
 	     {}, 0.50, 1.50, 0.10, "x", &Rvas::TexLodScaleBlock, Mem::F32x13},
 	    {Key::MaxTexUpgrades, "max_tex_upgrades", kTex, "Max texture upgrades per frame",
-	     "Streaming mip upgrades per frame (0xa97b6fc).", ControlKind::IntSlider, ApplyMode::Live, {}, 1.0, 16.0, 1.0, "",
+	     "Streaming mip upgrades per frame.", ControlKind::IntSlider, ApplyMode::Live, {}, 1.0, 16.0, 1.0, "",
 	     &Rvas::MaxTexUpgrades, Mem::I32},
 	    {Key::ShadowMap, "directional_shadow_map", kShadow, "Directional shadow map size",
-	     "DirectionalShadowQuality tier set in ApplySettings (code patch 0x3f74417); more GPU memory at higher sizes.",
+	     "More GPU memory at higher sizes.",
 	     ControlKind::Selector, ApplyMode::Restart, {"1280", "1536", "2048", "4096"}, 0, 3, 1, "", nullptr, Mem::None},
 	    {Key::SoftShadowFilter, "soft_shadow_filter", kShadow, "Soft shadow filter",
-	     "Soft shadow filter kernel (0xbe86d14: 2, 7, 11, 12).", ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1,
+	     "Soft shadow filter kernel.", ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1,
 	     "", &Rvas::SoftShadowFilter, Mem::I32},
 	    {Key::WorldHeightShadows, "world_height_shadows", kShadow, "World height shadows",
-	     "Cascade count 1..8 and distance 50..400 m together (0xbe87758/75c).", ControlKind::FloatSlider, ApplyMode::Live,
+	     "Cascade count 1-8 and distance 50-400 m together.", ControlKind::FloatSlider, ApplyMode::Live,
 	     {}, 0.0, 1.0, 0.25, "", &Rvas::WorldHeightCount, Mem::F32x2},
-	    {Key::ShadowParticle, "shadow_particle", kShadow, "Particle shadows", "Particles cast shadows (0xbe85dec).",
+	    {Key::ShadowParticle, "shadow_particle", kShadow, "Particle shadows", "Particles cast shadows.",
 	     ControlKind::Toggle, ApplyMode::Live, {}, 0, 1, 1, "", &Rvas::ShadowParticle, Mem::U8},
 	    {Key::ShadowAlphaTinted, "shadow_alpha_tinted", kShadow, "Alpha-tinted shadows",
-	     "Alpha-tinted shadow rendering (0xbe85ddd).", ControlKind::Toggle, ApplyMode::Live, {}, 0, 1, 1, "",
+	     "Alpha-tinted shadow rendering.", ControlKind::Toggle, ApplyMode::Live, {}, 0, 1, 1, "",
 	     &Rvas::ShadowAlphaTinted, Mem::U8},
 	    {Key::ReflectionMap, "reflection_map_size", kRefl, "Environment reflection map",
-	     "Reflection cubemap size set in ApplySettings (code patch 0x3f73f1f).", ControlKind::Selector, ApplyMode::Restart,
+	     "Reflection cubemap size.", ControlKind::Selector, ApplyMode::Restart,
 	     {"128", "256"}, 0, 1, 1, "", nullptr, Mem::None},
 	    {Key::ReflectionTreeClip, "reflection_tree_clip", kRefl, "Reflection tree clip distance",
-	     "Trees beyond this are clipped in reflections (0xa921c5c).", ControlKind::FloatSlider, ApplyMode::Live, {}, 0.5,
+	     "Trees beyond this are clipped in reflections.", ControlKind::FloatSlider, ApplyMode::Live, {}, 0.5,
 	     10.0, 0.5, "m", &Rvas::ReflectionTreeClip, Mem::F32},
 	    {Key::VolRaymarch, "volumetrics_raymarch", kRefl, "Volumetrics raymarch quality",
-	     "Volumetric fog and cloud raymarch tier (0xbe44d68).", ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1,
+	     "Volumetric fog and cloud raymarch tier.", ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1,
 	     "", &Rvas::VolRaymarch, Mem::I32},
 	    {Key::VolLighting, "volumetrics_lighting", kRefl, "Volumetrics lighting quality",
-	     "Volumetric lighting tier (0xbe44d6c).", ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1, "",
+	     "Volumetric lighting tier.", ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1, "",
 	     &Rvas::VolLighting, Mem::I32},
-	    {Key::TreeTessellation, "tree_tessellation", kVeg, "Tree tessellation", "Tree trunk/branch tessellation (0xc08bb1d).",
+	    {Key::TreeTessellation, "tree_tessellation", kVeg, "Tree tessellation", "Tree trunk and branch tessellation.",
 	     ControlKind::Toggle, ApplyMode::Live, {}, 0, 1, 1, "", &Rvas::TreeTessellation, Mem::U8},
-	    {Key::TerrainQuality, "terrain_quality", kVeg, "Terrain quality", "Terrain detail tier (0xbe8472c).",
+	    {Key::TerrainQuality, "terrain_quality", kVeg, "Terrain quality", "Terrain detail tier.",
 	     ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1, "", &Rvas::TerrainQuality, Mem::I32},
-	    {Key::TessellationScale, "tessellation_scale", kVeg, "Tessellation scale", "Tessellation factor scale (0xa91d250).",
+	    {Key::TessellationScale, "tessellation_scale", kVeg, "Tessellation scale", "Tessellation factor scale.",
 	     ControlKind::FloatSlider, ApplyMode::Live, {}, 0.0, 1.5, 0.25, "x", &Rvas::TessellationScale, Mem::F32},
 	    {Key::PedFurLod, "ped_fur_lod_dist", kVeg, "Character fur/hair LOD distance",
-	     "Distance at which character fur/hair simplifies (0xc036ce0).", ControlKind::FloatSlider, ApplyMode::Live, {},
+	     "Distance at which character fur and hair simplify.", ControlKind::FloatSlider, ApplyMode::Live, {},
 	     5.0, 40.0, 2.5, "m", &Rvas::PedFurLodDist, Mem::F32},
 	    {Key::HairSim, "hair_sim_quality", kVeg, "Hair simulation quality",
-	     "HairSimulationQuality tier set in ApplySettings (code patch 0x3f7446d).", ControlKind::Selector,
+	     "Hair simulation tier.", ControlKind::Selector,
 	     ApplyMode::Restart, kTiers, 0, 3, 1, "", nullptr, Mem::None},
-	    {Key::DecalQuality, "decal_quality", kVeg, "Decal quality", "Surface decal tier (0xd3fb78c).",
+	    {Key::DecalQuality, "decal_quality", kVeg, "Decal quality", "Surface decal tier.",
 	     ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1, "", &Rvas::DecalQuality, Mem::I32},
 	    {Key::AmbientLighting, "ambient_lighting_quality", kVeg, "Ambient lighting quality",
-	     "Ambient lighting tier (0xd0b548c).", ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1, "",
+	     "Ambient lighting tier.", ControlKind::Selector, ApplyMode::Live, kTiers, 0, 3, 1, "",
 	     &Rvas::AmbientLighting, Mem::I32},
 	    {Key::BvhQuality, "bvh_quality", kRt, "RT BVH geometry quality",
-	     "Ray tracing BVH quality tier set in ApplySettings (code patch 0x3f7444f).", ControlKind::Selector,
+	     "Ray tracing BVH quality tier.", ControlKind::Selector,
 	     ApplyMode::Restart, kTiers, 0, 3, 1, "", nullptr, Mem::None},
-	    {Key::RtDynamicShadows, "rt_dynamic_shadows", kRt, "RT dynamic shadows", "Ray traced dynamic shadows (0xbe77800).",
+	    {Key::RtDynamicShadows, "rt_dynamic_shadows", kRt, "RT dynamic shadows", "Ray traced dynamic shadows.",
 	     ControlKind::Toggle, ApplyMode::Live, {}, 0, 1, 1, "", &Rvas::RtDynamicShadows, Mem::U8},
 	    {Key::RtLodLightShadows, "rt_lod_light_shadows", kRt, "RT LOD light shadows",
-	     "Ray traced shadows on distant LOD lights (code patch 0x2f2e07d).", ControlKind::Toggle, ApplyMode::Restart, {},
+	     "Ray traced shadows on distant LOD lights.", ControlKind::Toggle, ApplyMode::Restart, {},
 	     0, 1, 1, "", nullptr, Mem::None},
-	    {Key::MotionBlur, "motion_blur", kPost, "Motion blur", "Motion blur on/off (0xc62c3ec).", ControlKind::Toggle,
+	    {Key::MotionBlur, "motion_blur", kPost, "Motion blur", "Motion blur on or off.", ControlKind::Toggle,
 	     ApplyMode::Live, {}, 0, 1, 1, "", &Rvas::MotionBlur, Mem::U8},
-	    {Key::MotionBlurScale, "motion_blur_scale", kPost, "Motion blur strength", "Motion blur scale (0xc62c3f4).",
+	    {Key::MotionBlurScale, "motion_blur_scale", kPost, "Motion blur strength", "Motion blur scale.",
 	     ControlKind::FloatSlider, ApplyMode::Live, {}, 0.0, 1.5, 0.10, "x", &Rvas::MotionBlurScale, Mem::F32},
 	    {Key::SharpenEnabled, "sharpen_enabled", kPost, "In-game sharpening",
-	     "The game's sharpening pass on/off (0xbf0e53f). The game copies it from its settings in ApplySettings, which "
-	     "can undo this; the pass also needs the strength (0xbf0e544) above 0.",
+	     "The game's sharpening pass; the game can undo this when it applies its settings, and the pass also needs its "
+	     "strength above 0.",
 	     ControlKind::Toggle, ApplyMode::Live, {}, 0, 1, 1, "", &Rvas::SharpenEnabled, Mem::U8},
 	    {Key::SharpenMultiplier, "sharpen_intensity", kPost, "Sharpening multiplier",
-	     "Tunable 0xbf0e548 (David: 'intensity'). The game uses strength (0xbf0e544) x this, so it does nothing while the "
-	     "strength is 0.",
+	     "Multiplies the game's sharpening strength, so it does nothing while that is 0.",
 	     ControlKind::FloatSlider, ApplyMode::Live, {}, 0.0, 1.0, 0.05, "", &Rvas::SharpenMultiplier, Mem::F32},
 	};
 	return defs;
@@ -600,6 +601,19 @@ double Clamp(const Def& d, double v) {
 		v = std::clamp(d.min_value + std::round((v - d.min_value) / d.step) * d.step, d.min_value, d.max_value);
 	}
 	return v;
+}
+
+// The message of a live change, at the start of EngineState::last_action.
+constexpr const char* kApplying = "Applying.";
+constexpr const char* kApplied  = "Applied.";
+constexpr const char* kNotYet   = "Not applied yet: the game is busy. Kyty tries again.";
+bool ReplaceStart(std::string* text, const char* from, const char* to) {
+	const size_t n = std::strlen(from);
+	if (text->compare(0, n, from) != 0) {
+		return false;
+	}
+	text->replace(0, n, to);
+	return true;
 }
 
 std::string Format(const Def& d, double v) {
@@ -1242,8 +1256,11 @@ void OnFrameBoundary() {
 		s.commit_pending = false;
 		if (CommitLive(s)) {
 			s.verify_at_flip = flip + 12; // read back after the game has run a few frames on our values
+			if (!ReplaceStart(&s.last_action, kApplying, kApplied)) ReplaceStart(&s.last_action, kNotYet, kApplied);
 		} else {
-			s.last_action = "Live change deferred: the game's memory was not writable.";
+			if (ReplaceStart(&s.last_action, kApplying, kNotYet)) {
+				::printf("[GraphicsSettings] live: not written, the game's memory was not writable; tried again at the next frames\n");
+			}
 			s.commit_pending = true;
 		}
 		changed = true;
@@ -1338,8 +1355,7 @@ bool StageStep(const std::string& id, int delta) {
 	if (st->original_known && ValuesEqual(d, st->staged, st->original)) {
 		st->staged_has = false;
 	}
-	s.last_action = std::string("Staged ") + d.label + " = " + (st->staged_has ? Format(d, st->staged) : "default") +
-	                " (Apply to use it)";
+	s.last_action = std::string(d.label) + ": " + (st->staged_has ? Format(d, st->staged) : "game's own") + ". Not applied yet.";
 	Bump();
 	return true;
 }
@@ -1384,10 +1400,10 @@ bool ApplyStaged(std::string* message) {
 	const auto [live, restart] = CommitStagedLocked(s);
 	std::string msg;
 	if (live > 0) {
-		msg = "Applying " + std::to_string(live) + " live setting(s) at the next frame.";
+		msg = kApplying; // (OnFrameBoundary writes it and says how that went)
 	}
 	if (restart > 0) {
-		msg += (msg.empty() ? "" : " ") + std::to_string(restart) + " restart setting(s): Save, then restart the game.";
+		msg += std::string(msg.empty() ? "" : " ") + "Some changes need Save and a restart.";
 	}
 	s.last_action = msg.empty() ? "Nothing to apply." : msg;
 	if (message != nullptr) {
@@ -1409,9 +1425,10 @@ bool SaveConfig(std::string* message) {
 	(void)CommitStagedLocked(s);
 	const bool ok = WriteJsonAtomic(s.config_path, ConfigJson(s));
 	const bool restart = std::any_of(s.settings.begin(), s.settings.end(), [](const Setting& st) { return PendingRestart(st); });
-	s.last_action = !ok        ? "Could not write " + s.config_path.string()
-	                : restart  ? "Saved. Restart the game for the restart settings."
-	                           : "Saved to " + s.config_path.filename().string() + ".";
+	if (!ok) ::printf("[GraphicsSettings] could not write %s\n", s.config_path.string().c_str());
+	s.last_action = !ok       ? "Could not save."
+	                : restart ? "Saved. Choices marked \xe2\x86\xbb take effect when the game restarts."
+	                          : "Saved.";
 	if (message != nullptr) {
 		*message = s.last_action;
 	}
@@ -1433,8 +1450,7 @@ bool RestoreGameValues(std::string* message) {
 	}
 	(void)CommitStagedLocked(s);
 	const bool restart = std::any_of(s.settings.begin(), s.settings.end(), [](const Setting& st) { return PendingRestart(st); });
-	s.last_action      = std::string("Live settings go back to the game's values (where the game has not changed them since).") +
-	                (restart ? " Restart settings: Save, then restart the game." : " Save to keep this for the next start.");
+	s.last_action      = std::string("Back to the game's own values.") + (restart ? " Save, then restart the game for the rest." : " Save to keep this.");
 	if (message != nullptr) {
 		*message = s.last_action;
 	}

@@ -3787,9 +3787,11 @@ class Plugin:
         def work():
             path, on = _gfx_path(title_id)
             if not on:
-                return "the graphics settings are off for this game (KYTY_GRAPHICS_SETTINGS=0 in its env file)"
+                decky.logger.info("graphics settings of %s: KYTY_GRAPHICS_SETTINGS=0 in its env file", title_id)
+                return "Switched off in this game's settings file"
             if not _in_config(path):
-                return "the env file names a settings file outside ~/.config/KytyPS5-Native: change it there"
+                decky.logger.info("graphics settings of %s: its env file names %s, outside %s", title_id, path, CONFIG_DIR)
+                return "These settings are kept in another file. Change them there"
             doc = _json_read(path)
             if doc is None:
                 if os.path.exists(path):

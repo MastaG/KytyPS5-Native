@@ -2656,7 +2656,7 @@ void V2Download(V2Page& p, V2Row& r, MakoModel::What what, bool missing, const s
 	}
 	if (s.job == MM::Job::Done && s.here) p.status.push_back(name + ", " + s.time + ": " + s.text + ".");
 	if (s.job == MM::Job::Failed) p.warn.push_back(name + ", " + s.time + ": " + s.text);
-	if (s.job == MM::Job::Stopped) p.warn.push_back("The " + name + " download stopped before it finished (~/.local/share/KytyPS5-Native/mako-model.log).");
+	if (s.job == MM::Job::Stopped) p.warn.push_back("The " + name + " download stopped before it finished. Choose it again to retry.");
 	if (missing && MM::Get(program ? MM::What::Model : MM::What::Program).job != MM::Job::Running) {
 		r.desc = std::string("Cross: see the ") + (program ? "terms" : "licence") + " and download. " + r.desc;
 		if (program) {
@@ -3024,17 +3024,15 @@ void V2GameRows(V2Page& p) {
 		r.next      = v.apply_mode != Gfx::ApplyMode::Live;
 		r.can_left  = true;
 		r.can_right = true;
-		char line[192];
-		std::snprintf(line, sizeof(line), "default: %s  ·  now: %s%s%s", v.original_known ? v.formatted_original.c_str() : "?",
-		              v.formatted_effective.c_str(), v.pending_restart ? "  ·  restart" : "", v.overwritten_by_game ? "  ·  game changed" : "");
-		r.detail = line;
-		r.desc   = v.description + (v.apply_mode == Gfx::ApplyMode::Live ? " Live: takes effect with Apply." : " At start: Save, then a restart.");
+		r.detail    = (v.original_known ? "game's own: " + v.formatted_original + " \xc2\xb7 " : std::string()) + "now: " + v.formatted_effective +
+		              (v.pending_restart ? " \xc2\xb7 after a restart" : "") + (v.overwritten_by_game ? " \xc2\xb7 the game set it back" : "");
+		r.desc      = v.description + (v.apply_mode == Gfx::ApplyMode::Live ? " Choose Apply below to use it." : " Choose Save below to keep it.");
 		r.step   = [i](int d) { ActivateGraphics(i, d); };
 		p.rows.push_back(std::move(r));
 	}
-	static constexpr const char* kActions[GfxActionCount] = {"Apply (live settings now)", "Save to the settings file", "Give all back to the game"};
-	static constexpr const char* kDescs[GfxActionCount]   = {"The live settings take effect now.", "Written to the game's settings file; 'at start' settings need a restart.",
-                                                           "Every setting back to the game's default."};
+	static constexpr const char* kActions[GfxActionCount] = {"Apply", "Save", "Back to the game's own settings"};
+	static constexpr const char* kDescs[GfxActionCount]   = {"Applies the changes that work during play.", "Keeps your choices for this game.",
+	                                                         "Every setting as the game has it. Save keeps that."};
 	for (int a = 0; a < static_cast<int>(GfxActionCount); a++) {
 		V2Row r;
 		r.label    = kActions[a];
@@ -3077,7 +3075,7 @@ void V2PadPromptsRow(V2Page& p) {
 	r.reset = [] { StepPadPrompts(0); };
 	if (info.status == -1) {
 		r.enabled = false;
-		r.desc    = "Not available: " + info.message;
+		r.desc    = info.message + ".";
 	} else {
 		r.next = Loader::PadGlyphs::NeedsRestart();
 		r.desc = "The button pictures in the game's prompts and menus. Auto (the default) follows player 1's controller: "
@@ -3252,8 +3250,7 @@ void V2MappingRows(V2Page& p, const MenuState& state) {
 	for (const int m: MappingRows(state.pad)) {
 		if (m == kBackRow) continue;
 		V2Row r;
-		r.desc = "Cross: pick from every choice; Left / Right: the next one. Default: the input settings' mapping. L2 / R2 at a "
-		         "percentage: a button gives that pull, a trigger is scaled to it. Saved at once.";
+		r.desc = "Cross: choose from a list. Left / Right: the next one. L2 / R2 with a percentage: pulled that far. Saved at once.";
 		if (m == kScopeRow) {
 			r.label     = "Applies to";
 			r.value     = title ? "This game (" + Profiles::Title() + ")" : std::string("All games");
@@ -3332,7 +3329,7 @@ void V2PatchRows(V2Page& p) {
 		             : c.live               ? (c.enabled ? "On (live)" : "Off (live)")
 		                                    : (c.applied ? "On" : "Off");
 		r.next     = c.applied != c.enabled;
-		r.desc     = !message.empty() ? message : std::string("Live: a safe one-byte patch. Code hooks need the game restarted.");
+		r.desc     = !message.empty() ? message : std::string("Patches marked live change at once. The others need a restart.");
 		r.activate = [i] { SetCheatMessage(Loader::GamePatch::ToggleCheat(i).message); };
 		p.rows.push_back(std::move(r));
 	}
@@ -3345,9 +3342,7 @@ void V2OverlayRows(V2Page& p) {
 	r.value     = MonitoringLabel(mode);
 	r.can_left  = mode > 0;
 	r.can_right = mode < 4;
-	r.desc      = "FPS; Bar: one line with CPU, GPU, RAM and the time; Compact: also the game, a frame-time graph and "
-	              "the GPU's clock and temperature; Full: every core, clocks, temperatures, memory. Shift+F2: the emulator's "
-	              "developer counters.";
+	r.desc      = "Bar: one line with CPU, GPU, memory and the time. Compact: also a frame-time graph. Full: everything.";
 	r.step      = [](int d) { StepMonitoring(d); };
 	r.reset     = [] { SetPerformanceOverlayMode(0); g_revision.fetch_add(1, std::memory_order_acq_rel); };
 	p.rows.push_back(std::move(r));
@@ -3470,7 +3465,7 @@ void V2HdrRows(V2Page& p) {
 	const bool hdr    = PresentationHdr();
 	const bool pinned = HdrCal::Store::PinnedBySettings();
 	if (!hdr) p.warn.emplace_back("The picture is SDR now: the patterns need HDR output.");
-	if (pinned) p.warn.emplace_back("KYTY_HDR_*_NITS is set in the settings and wins over what is saved here.");
+	if (pinned) p.warn.emplace_back("HDR values set in Decky (Flags, GPU) are used instead of what you save here.");
 	const auto bump = [] { g_revision.fetch_add(1, std::memory_order_acq_rel); };
 	const auto nits = [](int code, const char* fmt) {
 		char text[32];
@@ -3533,7 +3528,7 @@ void V2HdrRows(V2Page& p) {
 	p.rows.push_back(std::move(save));
 	V2Row def;
 	def.label    = "Back to the default";
-	def.desc     = "Removes what was saved: games are told an unadjusted console again (981 / 637 / 0.125 nits).";
+	def.desc     = "Removes what was saved. Games get the console's standard values again.";
 	def.activate = [done] {
 		HdrCal::Store::Remove(HdrCal::Store::FileFor(std::getenv("KYTY_MENU_SETTINGS")));
 		done(HdrCal::Luminance {}, "back to the default");
@@ -3582,7 +3577,7 @@ void V2ConsoleRows(V2Page& p) {
 		r.enabled   = false;
 		r.can_left  = false;
 		r.can_right = false;
-		r.desc      = "Set for this game in the Decky plugin, which wins here.";
+		r.desc      = "Set for this game in Decky, Flags. Change it there.";
 	};
 	// Language: the console language this game runs in (menuLanguage.h). The game reads it once: next start.
 	if (const auto file = MenuLanguage::FileFor(std::getenv("KYTY_MENU_SETTINGS")); !file.empty()) {
@@ -3694,7 +3689,7 @@ void V2SystemRows(V2Page& p) {
 		case DB::State::NoDecky:
 			r.value   = "No Decky";
 			r.enabled = false;
-			r.desc    = "Decky Loader is not installed (~/homebrew). Once it is, the plugin Kyty ships can be installed here.";
+			r.desc    = "Decky Loader is not installed. Once it is, the plugin Kyty ships can be installed here.";
 			break;
 		case DB::State::NotInstalled:
 			r.value = "Install";
@@ -3750,7 +3745,7 @@ void V2SystemRows(V2Page& p) {
 		case DB::Job::Running: p.status.push_back(s.job_what == "restore" ? "Restoring the previous plugin\xe2\x80\xa6" : "Installing the plugin\xe2\x80\xa6"); break;
 		case DB::Job::Done: p.status.push_back("Decky plugin, " + s.job_time + ": " + s.job_text); break;
 		case DB::Job::Failed: p.warn.push_back("Decky plugin, " + s.job_time + ": " + s.job_text); break;
-		case DB::Job::Stopped: p.warn.emplace_back("The plugin installer stopped before it finished (~/.local/share/KytyPS5-Native/decky-install.log)."); break;
+		case DB::Job::Stopped: p.warn.emplace_back("The plugin installer stopped before it finished. Cross on Decky plugin tries again."); break;
 		case DB::Job::None: break;
 	}
 }
