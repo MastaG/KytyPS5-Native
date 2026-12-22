@@ -2907,7 +2907,7 @@ void MaybeRetireHlx() {
 		case HelperPolicy::Stop::Keep: return;
 		case HelperPolicy::Stop::Clear: {
 			int failed = -1; // (a start that failed after another choice was made: that choice has not been tried)
-			g_dev.state.compare_exchange_strong(failed, 0);
+			if (g_dev.state.compare_exchange_strong(failed, 0)) g_server_state.store(0); // (the status and the notice read both)
 			g_hlx_retire.store(false);
 			return;
 		}
@@ -3996,7 +3996,7 @@ void ApplySettings(const Settings& in) {
 	if (in.upscaler != UpscalerKind::Game && other) { // (after the choice is stored: a start from here on is the new one's)
 		g_hlx_healthy.store(true); // a new attempt after a failure
 		int failed = -1;
-		g_dev.state.compare_exchange_strong(failed, 0);
+		if (g_dev.state.compare_exchange_strong(failed, 0)) g_server_state.store(0); // (the status and the notice read both)
 		g_hlx_reset = true; // the other network starts its own history
 	}
 	stop_old();
