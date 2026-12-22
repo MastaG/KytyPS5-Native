@@ -2518,11 +2518,12 @@ def _launch_settings(tid, version):
         "preset_versions": preset_versions,
         **_resolution_settings(tid, version, defaults, menu, env, preset_versions),
         **_render_resolution(tid, version, defaults, menu, env),
-        # Post-processing (Picture tab): the menu file's KYTY_POSTFX_* lines, the env file's (which win), and
-        # whether the game has a LUT file.
+        # Post-processing (Picture tab): the menu file's KYTY_POSTFX_* lines, the env file's pinned ones (which win), its
+        # unpinned ones without a menu line (what the game starts with), and whether the game has a LUT file.
         "postfx_supported": _wrapper_has(POSTFX_MARKER),
         "postfx": {k: v for k, v in menu.items() if k in POSTFX},
-        "postfx_env": {k: v for k, v in env.items() if k.startswith("KYTY_POSTFX_")},
+        "postfx_env": {k: v for k, v in env.items() if k.startswith("KYTY_POSTFX_") and _env_pinned(env, k)},
+        "postfx_starts": {k: v for k, v in env.items() if k.startswith("KYTY_POSTFX_") and not _env_pinned(env, k) and k not in menu},
         "postfx_lut": os.path.isfile(os.path.join(LUT_DIR, tid + ".cube")),
         # PPSA38500 graphics settings: offered for that title with a Kyty that has the engine.
         "graphics_supported": _canon(tid) == GFX_TITLE and _binary_has(_emulator(), GFX_SCHEMA.encode()),
@@ -3817,8 +3818,9 @@ class Plugin:
     async def set_postfx(self, title_id, key, value):
         """One post-processing value of a game in its menu file (KYTY_POSTFX_*, an integer in its range); None or
         the neutral value removes the line (the stage is off), except the LUT mix, kept whenever the game has a LUT
-        file. key None: every KYTY_POSTFX_ line goes (Reset). Refused while a game runs: the game's Home menu
-        rewrites the file, and the wrapper reads it at the start."""
+        file, and a neutral value over the env file's unpinned one, which would apply without a line. key None: every
+        KYTY_POSTFX_ line goes (Reset). Refused while a game runs: the game's Home menu rewrites the file, and the
+        wrapper reads it at the start."""
         if not _title_ok(title_id) or (key is not None and key not in POSTFX):
             return {"ok": False, "log": "not a post-processing setting of a game"}
         if key is not None and value is not None:
@@ -3835,8 +3837,9 @@ class Plugin:
                 for k in [k for k in _keys_read(path) if k.startswith("KYTY_POSTFX_")]:
                     _keys_write(path, k, None)
                 return
-            neutral = POSTFX[key][3]
-            off = value is None or (value == neutral and key != "KYTY_POSTFX_LUT_MIX")
+            env = _keys_read(os.path.join(ENV_DIR, title_id))
+            line = key == "KYTY_POSTFX_LUT_MIX" or (bool(env.get(key)) and not _env_pinned(env, key))
+            off = value is None or (value == POSTFX[key][3] and not line)
             _keys_write(path, key, None if off else str(value))
         try:
             await asyncio.to_thread(work)

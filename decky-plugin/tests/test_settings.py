@@ -134,11 +134,23 @@ class Launch(unittest.TestCase):
         open(os.path.join(lut, "PPSA00001.cube"), "w").close()
         self.assertTrue(ok("KYTY_POSTFX_LUT_MIX", 100))  # written whenever there is a LUT file
         s = main._launch_settings("PPSA00001", "01.002.001")
-        self.assertEqual((s["postfx_supported"], s["postfx"], s["postfx_env"], s["postfx_lut"]),
+        self.assertEqual((s["postfx_supported"], s["postfx"], s["postfx_env"], s["postfx_starts"], s["postfx_lut"]),
                          (True, {"KYTY_POSTFX_SHARPEN": "40", "KYTY_POSTFX_VIBRANCE": "-30", "KYTY_POSTFX_LUT_MIX": "100"},
-                          {"KYTY_POSTFX_GAMMA": "120"}, True))
+                          {}, {"KYTY_POSTFX_GAMMA": "120"}, True))
         self.assertTrue(ok("KYTY_POSTFX_SHARPEN", 0))  # back to neutral: line removed
         self.assertNotIn("KYTY_POSTFX_SHARPEN", main._keys_read(menu))
+        # Neutral over the env file's unpinned value: a line, else that value would apply at the next start.
+        self.assertTrue(ok("KYTY_POSTFX_GAMMA", 100))
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertEqual((s["postfx"]["KYTY_POSTFX_GAMMA"], s["postfx_env"], s["postfx_starts"]), ("100", {}, {}))
+        self.assertTrue(ok("KYTY_POSTFX_GAMMA", None))
+        self.assertNotIn("KYTY_POSTFX_GAMMA", main._keys_read(menu))
+        # Pinned (KYTYPS5_PIN): the env file's value wins, a neutral one leaves no line.
+        self.put("env/PPSA00001", "KYTY_POSTFX_GAMMA=120\nKYTYPS5_PIN=KYTY_POSTFX_GAMMA\n")
+        self.assertTrue(ok("KYTY_POSTFX_GAMMA", 100))
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertNotIn("KYTY_POSTFX_GAMMA", s["postfx"])
+        self.assertEqual((s["postfx_env"], s["postfx_starts"]), ({"KYTY_POSTFX_GAMMA": "120"}, {}))
         main._game_running = lambda: True
         self.assertFalse(ok("KYTY_POSTFX_SHARPEN", 50))
         main._game_running = lambda: False

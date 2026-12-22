@@ -1507,6 +1507,7 @@ void SaveMenuChoiceNow() {
 	}
 	std::vector<std::string> kept;
 	bool had_upscaler = false, had_framegen = false; // (menu V2: such a line is kept up to date, not dropped)
+	std::array<bool, static_cast<size_t>(PostFx::Value::Count)> had_neutral {}; // a post-processing line with the neutral value
 	if (FILE* old = std::fopen(path, "r")) {
 		char line[256];
 		while (std::fgets(line, sizeof(line), old) != nullptr) {
@@ -1524,7 +1525,13 @@ void SaveMenuChoiceNow() {
 			                 key == kMakoKeys[2] || key == kMakoKeys[3] || key == "KYTY_MAKO_FG_RUNTIME" || key == "KYTY_MAKO_FG_MOTION")) {
 				continue; // (the next-start rows' lines, below, from NextStartChoice)
 			}
-			if (key.rfind("KYTY_POSTFX_", 0) == 0 && key != "KYTY_POSTFX_LUT") continue; // (PostFx::SaveLines writes them)
+			if (key.rfind("KYTY_POSTFX_", 0) == 0 && key != "KYTY_POSTFX_LUT") { // (PostFx::SaveLines writes them)
+				for (int i = PicDeband; i <= PicBrightness; i++) {
+					const auto v = static_cast<PostFx::Value>(i);
+					if (key == PostFx::EnvName(v) && std::atoi(l.c_str() + key.size() + 1) == PostFx::RangeOf(v).neutral) had_neutral[static_cast<size_t>(i)] = true;
+				}
+				continue;
+			}
 			// (the former "Audio reflections" row's lines: AudioPropagation is always on now)
 			if (key == "KYTY_AUDIO_PROPAGATION" || key == "KYTY_AUDIO_PROPAGATION_GAIN") continue;
 			if (key == "KYTY_PAD_GLYPHS" && g_pad_prompts_set.load()) continue;
@@ -1584,6 +1591,15 @@ void SaveMenuChoiceNow() {
 		// The Sharpening row (every title; ImagePipeline: the upscaler's own or CAS). Without the line: Game.
 		if (const int sh = NativeUpscaler::Sharpen(); sh >= 0) std::fprintf(f, "KYTY_SHARPEN=%s\n", ImagePipeline::SharpenValue(sh).c_str());
 		std::fputs(PostFx::SaveLines().c_str(), f);
+		// A neutral value over another one of the start's (the game's settings file) needs a line, or that one comes back.
+		for (int i = PicDeband; i <= PicBrightness; i++) {
+			const auto  v = static_cast<PostFx::Value>(i);
+			const int   g = PostFx::RangeOf(v).neutral;
+			const char* e = std::getenv(PostFx::EnvName(v));
+			if (PostFx::Get(v) == g && (had_neutral[static_cast<size_t>(i)] || (e != nullptr && e[0] != '\0' && std::atoi(e) != g))) {
+				std::fprintf(f, "%s=%d\n", PostFx::EnvName(v), g);
+			}
+		}
 		if (g_pad_prompts_set.load()) {
 			std::fprintf(f, "KYTY_PAD_GLYPHS=%s\n", Loader::PadGlyphs::ChoiceValue(Loader::PadGlyphs::CurrentChoice()));
 		}
@@ -2982,6 +2998,12 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 void V2PictureRows(V2Page& p) {
 	using PostFx::Value;
 	static constexpr const char* kLabels[] = {"Sharpening (CAS)", "Debanding", "Saturation", "Vibrance", "Contrast", "Gamma", "Brightness", "Colour LUT"};
+	static constexpr const char* kDescs[]  = {"", "Smooths colour bands in gradients.", "100% leaves colours as they are.",
+	                                          "Saturates the dull colours more than the strong ones; 0 leaves them.", "100% leaves the picture as it is.",
+	                                          "1.00 leaves the picture as it is.", "100% leaves the picture as it is.",
+	                                          "How strongly this game's colour file is applied."};
+	static_assert(std::size(kLabels) == std::size(kDescs));
+	p.header.emplace_back("Changes show at once and are kept for this game.");
 	for (int i = PicDeband; i <= PicLut; i++) { // (CAS: the Graphics tab's one Sharpening row)
 		const auto v = static_cast<Value>(i);
 		const auto g = PostFx::RangeOf(v);
@@ -2992,7 +3014,7 @@ void V2PictureRows(V2Page& p) {
 		r.can_left  = x > g.min;
 		r.can_right = x < g.max;
 		r.repeat    = true;
-		r.desc      = "Applied to the game's frame on its way to the screen, at once; kept for this game's next start.";
+		r.desc      = kDescs[i];
 		r.step      = [i](int d) { StepPicture(i, d); };
 		r.reset     = [v, g] {
             PostFx::Set(v, g.neutral);
@@ -3001,9 +3023,7 @@ void V2PictureRows(V2Page& p) {
 		};
 		if (v == Value::LutMix && PostFx::LutPath().empty()) {
 			r.enabled = false;
-			r.desc    = "No colour LUT: a .cube file at ~/.config/KytyPS5-Native/lut/<title id>.cube is read when the game starts.";
-		} else if (v == Value::LutMix) {
-			r.desc = "Colour LUT: " + PostFx::LutPath();
+			r.desc    = "No colour file for this game. Put one at ~/.config/KytyPS5-Native/lut/" + RunningTitle().id + ".cube, then restart the game.";
 		}
 		p.rows.push_back(std::move(r));
 	}

@@ -140,10 +140,12 @@ export interface GameInfo {
   despeckle: string;
   // What the game's own upscaler is, from its upscaler profile: "TAA", "FSR3", or "" (not known).
   upscaler_game_kind: string;
-  // Post-processing: the wrapper reads KYTY_POSTFX_* from the menu file; those lines, the env file's, a LUT file.
+  // Post-processing: the wrapper reads KYTY_POSTFX_* from the menu file; those lines, the env file's pinned ones (which
+  // win), its unpinned ones without a menu line (what the game starts with), a LUT file.
   postfx_supported: boolean;
   postfx: Record<string, string>;
   postfx_env: Record<string, string>;
+  postfx_starts: Record<string, string>;
   postfx_lut: boolean;
   // PPSA38500 graphics settings: that title, with a Kyty that has the engine.
   graphics_supported: boolean;
@@ -325,7 +327,7 @@ export const getGraphics = callable<[titleId: string], Graphics | null>("get_gra
 export const setGraphicsValue = callable<[titleId: string, key: string | null, value: boolean | number | null], Result>(
   "set_graphics_value",
 );
-// key null: every KYTY_POSTFX_ line of the game (Reset); value null or neutral: no line.
+// key null: every KYTY_POSTFX_ line of the game (Reset); value null: no line; a neutral one only over an env file's value.
 export const setPostfx = callable<[titleId: string, key: string | null, value: number | null], Result>("set_postfx");
 // "default": off (no line); "50", "100", "150": on at that level.
 // The image pipeline's rows (imagepipeline.tsx): Kyty's plan file for the game (null before its first start with it),
