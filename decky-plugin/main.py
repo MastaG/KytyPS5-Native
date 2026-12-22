@@ -2131,7 +2131,7 @@ def _profile_path(tid, version):
     return None, None
 
 
-def _resolution_offer(tid, version, defaults, fixed):
+def _resolution_offer(tid, version, defaults, fixed, env):
     """What a title offers for render and output resolution, by the wrapper's rules: (render presets, output
     heights with HLX, output heights with the game's own upscaler)."""
     res = defaults.get("resolution") if isinstance(defaults.get("resolution"), dict) else {}
@@ -2155,8 +2155,10 @@ def _resolution_offer(tid, version, defaults, fixed):
     mapped = rc.get("kind") == "level_table_override" and not srp
     comp = taa.get("upscale_composite") if isinstance(taa.get("upscale_composite"), dict) else {}
     composite = bool(srp and comp.get("shader_hash")) and _wrapper_has(RESOLUTION_COMPOSITE_MARK)
-    # (a profile that names the engine's upsampling TAA shader, with a Kyty that sets the engine's upscale target)
-    engine = bool(taa.get("upsampling_shader_hashes")) and _binary_has(_emulator(), RR_UPSCALE_TARGET_MARK)
+    # (a profile that names the engine's upsampling TAA shader, with a Kyty that sets the engine's upscale target, and
+    # neither of that backend's switches off)
+    engine = (bool(taa.get("upsampling_shader_hashes")) and _binary_has(_emulator(), RR_UPSCALE_TARGET_MARK)
+              and "0" not in (str(env.get("KYTY_RENDER_DRS_UPSAMPLING", "")), str(env.get("KYTY_RENDER_DRS_BOUNDS", ""))))
     hlx = ["1800", "1440"] if tid == "PPSA26344" or (path and (mapped or composite or engine)) else []
     if hlx and composite and os.path.basename(path).startswith("PPSA38500-") and _wrapper_has(RESOLUTION_1080_MARK):
         hlx.append("1080")
@@ -2366,12 +2368,12 @@ def _flags(tid):
     return out
 
 
-def _resolution_settings(tid, version, defaults, menu, preset_versions):
+def _resolution_settings(tid, version, defaults, menu, env, preset_versions):
     """The render resolution row (presets: what the wrapper in use applies for this title; empty: no row) and the
     output resolution row (output_supported, outputs_hlx, outputs_game, output: the menu file's line)."""
     fixed = RENDER_PRESETS if _wrapper_has(RENDER_PRESETS_WRAPPER_MARK) else RENDER_PRESETS_BASE
     if _wrapper_has(RESOLUTION_WRAPPER_MARK):
-        presets, hlx, game = _resolution_offer(tid, version, defaults, fixed)
+        presets, hlx, game = _resolution_offer(tid, version, defaults, fixed, env)
         return {"presets": presets, "preset_supported": bool(presets), "output_supported": True,
                 "outputs_hlx": hlx, "outputs_game": game,
                 "output": menu.get("KYTY_UPSCALE_OUTPUT") if menu.get("KYTY_UPSCALE_OUTPUT") in UPSCALE_OUTPUTS else "default"}
@@ -2520,7 +2522,7 @@ def _launch_settings(tid, version):
         "preset": menu.get("KYTY_UPSCALE_PRESET") if menu.get("KYTY_UPSCALE_PRESET") in RENDER_PRESETS + ("dynamic",) else "default",
         "preset_default": defaults.get("upscale_preset") if defaults.get("upscale_preset") in RENDER_PRESETS + ("dynamic",) else "quality",
         "preset_versions": preset_versions,
-        **_resolution_settings(tid, version, defaults, menu, preset_versions),
+        **_resolution_settings(tid, version, defaults, menu, env, preset_versions),
         **_render_resolution(tid, version, defaults, menu, env),
         # Post-processing (Picture tab): the menu file's KYTY_POSTFX_* lines, the env file's (which win), and
         # whether the game has a LUT file.

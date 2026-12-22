@@ -275,6 +275,20 @@ class Launch(unittest.TestCase):
         q["runtime"]["resolution_controller"] = {"kind": "level_table_override"}
         self.put("kyty/title-profiles/Q-01.json", q)
         self.assertEqual(main._launch_settings("PPSA00003", "01.000.000")["outputs_hlx"], ["1800", "1440"])
+        # A profile that names the engine's upsampling shaders: with a Kyty that sets the engine's upscale target, and only
+        # while that backend's switches are on.
+        del q["runtime"]["resolution_controller"]
+        q["runtime"]["taa"] = {"upsampling_shader_hashes": ["0123456789abcdef"]}
+        self.put("kyty/title-profiles/Q-01.json", q)
+        self.assertEqual(main._launch_settings("PPSA00003", "01.000.000")["outputs_hlx"], [])
+        has, main._binary_has = main._binary_has, lambda path, mark: mark == main.RR_UPSCALE_TARGET_MARK
+        self.addCleanup(setattr, main, "_binary_has", has)
+        self.assertEqual(main._launch_settings("PPSA00003", "01.000.000")["outputs_hlx"], ["1800", "1440"])
+        for switch in ("KYTY_RENDER_DRS_UPSAMPLING", "KYTY_RENDER_DRS_BOUNDS"):
+            self.put("env/PPSA00003", switch + "=0\n")
+            self.assertEqual(main._launch_settings("PPSA00003", "01.000.000")["outputs_hlx"], [], switch)
+        os.remove(os.path.join(main.ENV_DIR, "PPSA00003"))
+        main._binary_has = has
         # title-defaults' "resolution" wins; output_game keeps 1080 only.
         self.put("kyty/title-defaults/PPSA00001.json", {"resolution": {"presets": ["quality", "performance", "native"],
                                                                        "output_game": [2160, 1080]}})
