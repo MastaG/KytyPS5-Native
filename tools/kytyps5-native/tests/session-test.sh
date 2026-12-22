@@ -232,7 +232,7 @@ for plan in 0 139 overlay term killed restart; do
 		check "detached HDR launch uses Steam's gamescope socket without an environment file" 'grep -q "^gamescope-7 1 .* --hdr " "$T/hdr"'
 	fi
 	check "user unit, swap limit and no steam-launcher stop" '
-		grep -q "^systemd-run --user .*--unit=kytyps5-TEST00001 -p MemorySwapMax=0 " "$T/calls" &&
+		grep -q "^systemd-run --user .*--unit=kytyps5-TEST00001 -p MemorySwapMax=0 -p OOMPolicy=continue " "$T/calls" &&
 		! grep -q "mask\|stop steam-launcher" "$T/calls"'
 	check "one guarded shutdown and one mangoapp stop" '
 		[ "$(grep -c "^shutdown" "$T/calls")" = 1 ] && grep -q "^guard " "$T/calls" &&
