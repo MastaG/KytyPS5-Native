@@ -1503,6 +1503,11 @@ void Dump(const Snapshot& s, unsigned which) {
 	if (r.bytes == 0 || r.w == 0 || r.h == 0) {
 		return;
 	}
+	if (g_dev.staging.cpu == nullptr) { // (a Kyty upscaler: the inputs go into images shared with the helper, no staging buffer)
+		static std::atomic<bool> told {false};
+		if (!told.exchange(true)) LogJson("{\"event\":\"dump_refused\",\"why\":\"no staging buffer with this upscaler\"}");
+		return;
+	}
 	// Copied out first (tens of ms), then analysed on a thread of its own: the GPU waits on this boundary's gate
 	// until the Worker releases it, and statistics plus a PFM over 4K images take seconds (Demon's Souls stopped on
 	// the watchdog while a dump held its gate).
