@@ -1090,10 +1090,12 @@ if shipped and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset
     gen = os.path.join(os.path.dirname(shipped), 'ppsa38500-render-preset.py')
     if E.get('KYTY_RENDER_PRESET_SCALED') == '1' and hlx_run and out_req in ('1800', '1440') and os.path.isfile(gen) \
             and os.path.basename(shipped).startswith('PPSA38500-'):
-        dest = os.path.join(config, 'render-presets', 'PPSA38500-render-%s-%sp.json' % (preset, out_req))
+        # (one plan per executable version: the generator knows each version's addresses; 01.002.001 keeps its file name)
+        vtag = '' if version == '01.002.001' else version + '-'
+        dest = os.path.join(config, 'render-presets', 'PPSA38500-%srender-%s-%sp.json' % (vtag, preset, out_req))
         try:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            sizes = subprocess.run([sys.executable, '-I', gen, preset, out_req, dest], capture_output=True, text=True,
+            sizes = subprocess.run([sys.executable, '-I', gen, preset, out_req, dest, '--version=' + version], capture_output=True, text=True,
                                    timeout=30, check=True).stdout.split()
             rw, rh = (int(v) for v in sizes[0].split('x'))
             if rw * rh <= 2560 * 1440 and rh <= 1440:
