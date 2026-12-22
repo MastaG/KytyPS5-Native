@@ -17,6 +17,7 @@
 #include "graphics/native_gpu/shaderScan.h"
 
 #include "common/deviceThread.h"
+#include "common/soundStats.h"
 #include "common/threads.h"
 #include "kernel/memory.h"
 #include "kernel/syncOnAddress.h"
@@ -4794,10 +4795,11 @@ public:
 			                "acb_waits,gfx_run_ms,gfx_title_wait_ms,gfx_after_wait_ms,"
 			                "idle_game_ms,idle_queue_ms,idle_translate_ms,idle_post_ms,idle_pump_ms,idle_flush_ms,idle_kernel_ms,clock_bad,"
 			                "idle_round_ms,idle_chunks_ms,idle_own_ms,idle_wait_xlate_ms,idle_wait_ioctl_ms,idle_wait_lock_ms,"
-			                "idle_wait_flatten_ms,idle_wait_pump_ms,idle_wait_submit_ms,idle_wait_job_ms,idle_wait_sleep_ms,idle_wait_other_ms\n");
+			                "idle_wait_flatten_ms,idle_wait_pump_ms,idle_wait_submit_ms,idle_wait_job_ms,idle_wait_sleep_ms,idle_wait_other_ms,"
+			                "snd_main_conv_ms,snd_other_conv_ms,snd_main_wait_ms,snd_decode_ms,snd_conv_jobs\n");
 		} else {
 			std::fprintf(f, "%llu,%.3f,%.2f,%.2f,%.2f,%.2f,%.2f,%llu,%.1f,%llu,%.1f,%llu,%llu,%llu,%.2f,%u,%.2f,%u,%.2f,%.2f,%llu,%ld,%ld,%ld,%ld,%.2f,%llu,%.2f,%.2f,%.2f,%.2f,"
-			             "%.2f,%u,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%.2f,%.2f,%.3f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f\n",
+			             "%.2f,%u,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%.2f,%.2f,%.3f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f",
 			             static_cast<unsigned long long>(flip), now, (now - prev.t) * 1e3, cur.translate_ms - prev.translate_ms,
 			             (cur.busy_s - prev.busy_s) * 1e3, (cur.gpu_s - prev.gpu_s) * 1e3, present_s * 1e3,
 			             static_cast<unsigned long long>(cur.dcbs - prev.dcbs), (cur.dcb_dw - prev.dcb_dw) / 1e3,
@@ -4812,6 +4814,15 @@ public:
 			             acb_spans, acb_run_ms, acb_beside, acb_in_waits, acb_alone, acb_wait_ms, acb_waits, gfx_run_ms,
 			             title_wait_us * 1e-3, after_us * 1e-3, gap[0], gap[1], gap[2], gap[3], gap[4], gap[5], gap[6], clock_bad,
 			             gx[0], gx[1], gx[2], gwk[0], gwk[1], gwk[2], gwk[3], gwk[4], gwk[5], gwk[6], gwk[7], gwk[8]);
+			// the title's sound since the last flip
+			static uint64_t snd_prev[5] {};
+			const uint64_t  snd[5] {Common::Sound::g_main_conv_ns.load(std::memory_order_relaxed), Common::Sound::g_other_conv_ns.load(std::memory_order_relaxed),
+			                        Common::Sound::g_main_wait_ns.load(std::memory_order_relaxed), Common::Sound::g_decode_ns.load(std::memory_order_relaxed),
+			                        Common::Sound::g_conv_jobs.load(std::memory_order_relaxed)};
+			std::fprintf(f, ",%.3f,%.3f,%.3f,%.3f,%llu\n", static_cast<double>(snd[0] - snd_prev[0]) / 1e6, static_cast<double>(snd[1] - snd_prev[1]) / 1e6,
+			             static_cast<double>(snd[2] - snd_prev[2]) / 1e6, static_cast<double>(snd[3] - snd_prev[3]) / 1e6,
+			             static_cast<unsigned long long>(snd[4] - snd_prev[4]));
+			std::copy(std::begin(snd), std::end(snd), std::begin(snd_prev));
 			if ((flip & 63u) == 0) {
 				std::fflush(f);
 			}

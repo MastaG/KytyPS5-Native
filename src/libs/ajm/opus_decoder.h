@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/soundStats.h"
 #include "libs/ajm/decoder.h"
 #include "libs/ajm/ffmpeg_decoder_common.h"
 
@@ -164,17 +165,20 @@ public:
 				break;
 			}
 
-			const AVFrame* frame = DecodePacket(data, packet_size, &result);
-			if (frame == nullptr) {
+			const bool     silent = Common::Sound::Bypass(); // everything the title reads is worked out from the packet's head
+			const AVFrame* frame  = silent ? nullptr : DecodePacket(data, packet_size, &result);
+			if (!silent && frame == nullptr) {
 				break;
 			}
-			if (frame->nb_samples != static_cast<int>(samples) ||
-			    frame->ch_layout.nb_channels != static_cast<int>(m_channels)) {
+			if (!silent && (frame->nb_samples != static_cast<int>(samples) ||
+			                frame->ch_layout.nb_channels != static_cast<int>(m_channels))) {
 				result.result          = AJM_RESULT_CODEC_ERROR | AJM_RESULT_INVALID_DATA;
 				result.internal_result = 0x1043;
 				break;
 			}
-			if (output_bytes != 0) {
+			if (output_bytes != 0 && silent) {
+				std::memset(static_cast<uint8_t*>(output) + result.output_written, 0, output_bytes);
+			} else if (output_bytes != 0) {
 				std::memcpy(static_cast<uint8_t*>(output) + result.output_written,
 				            frame->data[0] + skip * sample_bytes, output_bytes);
 			}

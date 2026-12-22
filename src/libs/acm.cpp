@@ -2,6 +2,7 @@
 
 #include "common/assert.h"
 #include "common/deviceThread.h"
+#include "common/soundStats.h"
 #include "common/threads.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
@@ -973,7 +974,7 @@ static void acm_conv_run(const AcmConvJob& job) {
 		// output is silent, to see what the reverb's CPU time costs the title's frames.
 		static const bool bypass = [] {
 			const char* v = std::getenv("KYTY_ACM_BYPASS");
-			return v != nullptr && v[0] == '1';
+			return (v != nullptr && v[0] == '1') || Common::Sound::Bypass();
 		}();
 		if (bypass) {
 			for (uint32_t o = 0; o < count; o++) {
@@ -1303,9 +1304,12 @@ static void acm_async_start(uint32_t batch, std::vector<AcmConvJob>&& jobs) {
 					work = std::move(g_acm_async_queue.front());
 					g_acm_async_queue.pop_front();
 				}
+				const auto t0 = Common::Sound::NowNs();
 				for (const auto& job: work.second) {
 					acm_conv_run(job);
 				}
+				Common::Sound::g_other_conv_ns.fetch_add(Common::Sound::NowNs() - t0, std::memory_order_relaxed);
+				Common::Sound::g_conv_jobs.fetch_add(work.second.size(), std::memory_order_relaxed);
 				{
 					std::lock_guard lock(g_acm_async_mutex);
 					g_acm_async_done = work.first;
@@ -1324,7 +1328,8 @@ static void acm_async_start(uint32_t batch, std::vector<AcmConvJob>&& jobs) {
 }
 // Until the thread has finished `batch` and everything started before it (batch ids grow by one; at most 100 ms).
 static void acm_async_wait(uint32_t batch) {
-	const auto t0 = std::chrono::steady_clock::now();
+	const auto t0      = std::chrono::steady_clock::now();
+	const bool on_main = Common::Sound::OnMainThread();
 	bool       blocked = false;
 	{
 		std::unique_lock lock(g_acm_async_mutex);
@@ -1336,6 +1341,10 @@ static void acm_async_wait(uint32_t batch) {
 			}
 		}
 		g_acm_async_waits++;
+		if (blocked && on_main) {
+			Common::Sound::g_main_wait_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+			                                            std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+		}
 		if (blocked) {
 			g_acm_async_blocked++;
 			g_acm_async_blocked_ns += static_cast<uint64_t>(
@@ -1357,9 +1366,16 @@ static void acm_conv_flush() {
 		std::lock_guard lock(g_acm_pending_mutex);
 		jobs.swap(g_acm_pending);
 	}
+	if (jobs.empty()) {
+		return;
+	}
+	const auto t0 = Common::Sound::NowNs();
 	for (const auto& job: jobs) {
 		acm_conv_run(job);
 	}
+	(Common::Sound::OnMainThread() ? Common::Sound::g_main_conv_ns : Common::Sound::g_other_conv_ns)
+	    .fetch_add(Common::Sound::NowNs() - t0, std::memory_order_relaxed);
+	Common::Sound::g_conv_jobs.fetch_add(jobs.size(), std::memory_order_relaxed);
 }
 
 int KYTY_SYSV_ABI AcmContextCreate(AcmContextId* context) {

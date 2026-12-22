@@ -1,5 +1,6 @@
 #include "common/assert.h"
 #include "common/deviceThread.h"
+#include "common/soundStats.h"
 #include "common/common.h"
 #include "common/logging/log.h"
 #include "common/threads.h"
@@ -742,9 +743,11 @@ static void AjmRunChain(AjmChain& chain) {
 		std::unique_lock lock(state.order_mutex);
 		state.order_cv.wait(lock, [&] { return state.serving == chain.ticket; });
 	}
+	const auto t0 = Common::Sound::NowNs();
 	for (auto& job: chain.jobs) {
 		job.run(&state);
 	}
+	Common::Sound::g_decode_ns.fetch_add(Common::Sound::NowNs() - t0, std::memory_order_relaxed);
 	{
 		std::scoped_lock lock(state.order_mutex);
 		state.serving++;
@@ -1070,7 +1073,11 @@ int KYTY_SYSV_ABI AjmBatchWait(uint32_t context, uint32_t batch, uint32_t timeou
 	}
 	if (state != nullptr && state->pending.load(std::memory_order_acquire) != 0) {
 		LibKernel::LongWait long_wait("ajm_batch_wait", state.get(), __builtin_return_address(0), batch);
+		const auto t0 = Common::Sound::NowNs();
 		state->Wait();
+		if (Common::Sound::OnMainThread()) {
+			Common::Sound::g_main_wait_ns.fetch_add(Common::Sound::NowNs() - t0, std::memory_order_relaxed);
+		}
 	}
 
 	if (error != nullptr) {
