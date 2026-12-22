@@ -132,6 +132,39 @@ const Recipe& Ppsa38500V01002001() {
 	return r;
 }
 
+const Recipe& Ppsa38500V01003001() {
+	// The same places found again in the 01.003.001 executable (instruction windows and references; the signature
+	// skip's 6 bytes, both names and the cipher tables are equal). data_concat.rpf: the prompt archive starts 48 bytes
+	// later and has the same size; platform.ttpf has the same size and header.
+	static const Recipe r {
+	    "PPSA38500",
+	    "01.003.001",
+	    "/app0/data_concat.rpf",
+	    921366912,
+	    3145856,
+	    "/app0/data/data/ui/scaleform/scaleform_platform_ps5.rpf",
+	    3,
+	    {4, 5, 6},
+	    Rpf9::Ppsa38500V010030001(),
+	    {0xc1ec65, {0x0f, 0x84, 0xdc, 0x00, 0x00, 0x00}, {0xe9, 0xdd, 0x00, 0x00, 0x00, 0x90}},
+	    0x9bc7ce5,
+	    0x369fb52,
+	    0x9bb098d,
+	    0x3785b6c,
+	    // Settings picture: ETPF header (8 KiB, two texture descriptors: 64x64 and 1024x512 BC7), then the 1024x512
+	    // picture in 64 KiB tiles; the rest of the file stays the game's (as in Cralant's Steam Controller file).
+	    {"/app0/data/ttdb/ui/platform.ttpf", 790528, 8192, 524288,
+	     {0x45, 0x54, 0x50, 0x46, 0x70, 0x02, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00,
+	      0x3f, 0xc0, 0x0f, 0x10, 0x10, 0x03, 0x20, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	      0xff, 0xc3, 0x7f, 0x00, 0x11, 0x03, 0x20, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
+	};
+	return r;
+}
+
+const Recipe& RecipeFor(const char* version) {
+	return version != nullptr && std::strcmp(version, Ppsa38500V01003001().version) == 0 ? Ppsa38500V01003001() : Ppsa38500V01002001();
+}
+
 bool CheckPicture(const Recipe& r, const uint8_t* head, size_t head_size, uint64_t file_size, std::string* why) {
 	const auto& p = r.picture;
 	if (file_size != p.file_size) return Fail(why, "picture file size differs");

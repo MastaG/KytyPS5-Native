@@ -2,7 +2,7 @@
 #define KYTY_LOADER_PAD_GLYPHS_H_
 
 // Controller glyphs that follow the pad in use (design-pad-glyphs.md; KYTY_PAD_GLYPHS, off by default). For PPSA38500
-// 01.002.001 (PPSA38500), at start:
+// 01.002.001 and 01.003.001 (PPSA38500; one recipe per version, RecipeFor), at start:
 //  - the executable is checked byte for byte at every place this touches (another version: nothing is done);
 //  - the game's prompt archive (scaleform_platform_ps5.rpf, nested in the user's data_concat.rpf) gets its table
 //    decrypted with the user's own executable (loader/rpf9Archive.h), its icon movie three more icon sets drawn from
@@ -71,6 +71,10 @@ struct Recipe {
 	} picture;
 };
 const Recipe& Ppsa38500V01002001();
+const Recipe& Ppsa38500V01003001();
+// The recipe for the executable's version (APP_VER). Any other version gets 01.002.001's, which CheckExecutable then
+// refuses by its bytes, with the message it always had.
+const Recipe& RecipeFor(const char* version);
 
 using Reader = std::function<bool(uint64_t rva, void* dst, size_t size)>;
 

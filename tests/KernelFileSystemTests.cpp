@@ -2,6 +2,7 @@
 #include <SDL3/SDL_main.h>
 
 #include "common/emulatorConfig.h"
+#include "common/appOverlay.h"
 #include "common/archive.h"
 #include "common/file.h"
 #include "ArchiveTestFixture.h"
@@ -1448,6 +1449,200 @@ void CheckUnmappedPaths(const std::filesystem::path &root) {
             !std::filesystem::exists(root / "unmapped-create"),
         "rename to an unmapped destination preserves the source");
   FileSystem::Umount("/app0");
+}
+
+std::string ReadGuestFile(const std::string &path) {
+  const int fd = FileSystem::KernelOpen(path.c_str(), 0, 0);
+  if (fd < 3) {
+    return "<open failed>";
+  }
+  std::string text(4096, '\0');
+  const auto got = FileSystem::KernelRead(fd, text.data(), text.size());
+  FileSystem::KernelClose(fd);
+  text.resize(got > 0 ? static_cast<size_t>(got) : 0);
+  return text;
+}
+
+// The names in a guest directory, without the "." and ".." a host folder lists.
+std::vector<std::string> ListGuestDirectory(const std::string &path, bool *dots = nullptr) {
+  std::vector<std::string> names;
+  const int fd = FileSystem::KernelOpen(path.c_str(), 0, 0);
+  if (fd < 3) {
+    return names;
+  }
+  const auto end = FileSystem::KernelLseek(fd, 0, 2);
+  std::vector<char> raw(end > 0 ? static_cast<size_t>(end) : 0);
+  if (!raw.empty() && FileSystem::KernelLseek(fd, 0, 0) == 0 &&
+      FileSystem::KernelRead(fd, raw.data(), raw.size()) == end) {
+    for (size_t offset = 0; offset + 8 <= raw.size();) {
+      uint16_t reclen = 0;
+      std::memcpy(&reclen, raw.data() + offset + 4, sizeof(reclen));
+      if (reclen == 0) {
+        break;
+      }
+      std::string name(raw.data() + offset + 8, static_cast<uint8_t>(raw[offset + 7]));
+      if (name == "." || name == "..") {
+        if (dots != nullptr) {
+          *dots = true;
+        }
+      } else {
+        names.push_back(std::move(name));
+      }
+      offset += reclen;
+    }
+  }
+  FileSystem::KernelClose(fd);
+  return names;
+}
+
+void WriteHostFile(const std::filesystem::path &path, std::string_view text) {
+  std::filesystem::create_directories(path.parent_path());
+  std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+}
+
+// FileSystem::MountOverlay on one game (an archive root or a folder with the archive fixture's layout).
+void CheckOverlayOn(const std::filesystem::path &game, const std::filesystem::path &overlay,
+                    const std::vector<uint8_t> &payload, const std::string &eboot_name) {
+  constexpr int Missing = Libs::LibKernel::KERNEL_ERROR_ENOENT;
+  const auto count = [](const std::vector<std::string> &names, std::string_view name) {
+    return std::count_if(names.begin(), names.end(), [&](const std::string &n) {
+      return Common::EqualNoCase(n, std::string(name));
+    });
+  };
+  WriteHostFile(overlay / eboot_name, "patched eboot");
+  WriteHostFile(overlay / "assets" / "extra.bin", "extra");
+  WriteHostFile(overlay / "newdir" / "n.bin", "new");
+  WriteHostFile(overlay / ArchiveTests::LongFilename / "x.bin", "under a file");
+
+  FileSystem::Mount(game, "/app0", true);
+  FileSystem::FileStat plain_root{}, stat{};
+  Check(FileSystem::KernelStat("/app0/", &plain_root) == OK, "stat the game's root");
+  Check(ReadGuestFile("/app0/eboot.bin") == ArchiveTests::Eboot, "read the game's eboot.bin");
+  Check(FileSystem::KernelOpen("/app0/assets/extra.bin", 0, 0) == Missing &&
+            ListGuestDirectory("/app0/assets") == std::vector<std::string>{"subdir"} &&
+            count(ListGuestDirectory("/app0"), "newdir") == 0,
+        "without an overlay the mount is the game alone");
+  const auto none = FileSystem::MountOverlay(overlay.parent_path() / "absent.overlay", "/app0");
+  Check(!none.applied && !none.error.empty() && none.files.empty() &&
+            ReadGuestFile("/app0/eboot.bin") == ArchiveTests::Eboot,
+        "a missing overlay folder is reported and changes nothing");
+
+  const auto result = FileSystem::MountOverlay(overlay, "/app0");
+  Check(result.applied && result.error.empty() && result.files.size() == 3 &&
+            result.skipped.size() == 1,
+        "the overlay reports its three files and the one entry it left out");
+  Check(result.files.size() == 3 && result.files[0].path == "assets/extra.bin" &&
+            !result.files[0].replaces && result.files[0].size == 5 &&
+            result.files[1].path == eboot_name && result.files[1].replaces &&
+            result.files[1].size == 13 && result.files[2].path == "newdir/n.bin" &&
+            !result.files[2].replaces,
+        "the report says which files replace and which are added");
+
+  Check(FileSystem::GetRealFilename("/app0/EBOOT.BIN") == overlay / eboot_name &&
+            ReadGuestFile("/app0/eboot.bin") == "patched eboot" &&
+            FileSystem::KernelStat("/app0/eboot.bin", &stat) == OK && stat.st_size == 13,
+        "an overlaid file resolves to the overlay and reads its bytes");
+  const auto data = ReadGuestFile("/app0/assets/subdir/data.bin");
+  Check(data.size() == 4096 && std::equal(data.begin(), data.end(), payload.begin(),
+                                          [](char a, uint8_t b) { return static_cast<uint8_t>(a) == b; }),
+        "a file the overlay does not have reads the game's bytes");
+  const auto assets = ListGuestDirectory("/app0/assets");
+  Check(ReadGuestFile("/app0/assets/extra.bin") == "extra" && assets.size() == 2 &&
+            count(assets, "extra.bin") == 1 && count(assets, "subdir") == 1,
+        "a file only in the overlay is listed once and readable");
+  const auto root = ListGuestDirectory("/app0");
+  Check(count(root, "eboot.bin") == 1 && count(root, "newdir") == 1 &&
+            count(root, "assets") == 1 && count(root, ArchiveTests::LongFilename) == 1,
+        "the root lists a replaced file once and the overlay's new folder");
+  bool game_dots = false, overlay_dots = false;
+  Check(FileSystem::KernelStat("/app0/newdir", &stat) == OK && (stat.st_mode & 0040000u) != 0 &&
+            ListGuestDirectory("/app0/newdir", &overlay_dots) == std::vector<std::string>{"n.bin"} &&
+            ReadGuestFile("/app0/newdir/n.bin") == "new",
+        "a folder only in the overlay is a directory with its file");
+  Check(ListGuestDirectory("/app0/assets", &game_dots).size() == 2 && game_dots == overlay_dots,
+        "a folder only in the overlay lists . and .. exactly when the game's folders do");
+  Check(FileSystem::KernelStat("/app0/", &stat) == OK && stat.st_size >= plain_root.st_size,
+        "the root's size counts the merged listing");
+  Check(ReadGuestFile("/app0/" + ArchiveTests::LongFilename) == ArchiveTests::Eboot &&
+            FileSystem::KernelOpen(("/app0/" + ArchiveTests::LongFilename + "/x.bin").c_str(), 0, 0) < 0,
+        "an overlay folder named as a file of the game is left out");
+  Check(FileSystem::KernelOpen("/app0/eboot.bin", 1, 0777) ==
+                Libs::LibKernel::KERNEL_ERROR_EROFS &&
+            FileSystem::KernelOpen("/app0/newdir/n.bin", 2, 0777) ==
+                Libs::LibKernel::KERNEL_ERROR_EROFS &&
+            ReadGuestFile("/app0/newdir/n.bin") == "new",
+        "overlay files are read-only to the guest");
+
+  FileSystem::Mount(game, "/app0", true);
+  Check(ReadGuestFile("/app0/eboot.bin") == ArchiveTests::Eboot &&
+            FileSystem::KernelOpen("/app0/assets/extra.bin", 0, 0) == Missing,
+        "mounting the point again drops the overlay");
+  FileSystem::Umount("/app0");
+}
+
+// KYTY_APP0_OVERLAY's mount: an archive and a folder dump, and the bound on the table.
+void CheckAppOverlay(const std::filesystem::path &root) {
+  std::vector<uint8_t> payload(2 * 64 * 1024 + 33);
+  for (size_t i = 0; i < payload.size(); ++i) {
+    payload[i] = static_cast<uint8_t>(i * 29 + 5);
+  }
+  const auto archive_dir = root / "overlay-archive";
+  std::filesystem::create_directories(archive_dir);
+  Check(ArchiveTests::CreateArchive(archive_dir / "game.zar", payload),
+        "create the archive for the overlay");
+  CheckOverlayOn(Common::MakeArchivePath(archive_dir / "game.zar"),
+                 archive_dir / "TEST00001.overlay", payload, "eboot.bin");
+
+  const auto folder = root / "overlay-folder" / "TEST00001";
+  WriteHostFile(folder / "eboot.bin", ArchiveTests::Eboot);
+  WriteHostFile(folder / "sce_sys" / "param.json", ArchiveTests::Param);
+  WriteHostFile(folder / ArchiveTests::LongFilename, ArchiveTests::Eboot);
+  WriteHostFile(folder / "assets" / "subdir" / "data.bin",
+                std::string_view(reinterpret_cast<const char *>(payload.data()), payload.size()));
+  // The overlay spells the name in another case: still the game's eboot.bin.
+  CheckOverlayOn(folder, root / "overlay-folder" / "TEST00001.overlay", payload, "Eboot.bin");
+
+  const auto big = root / "overlay-folder" / "big.overlay";
+  for (size_t i = 0; i <= FileSystem::OverlayMaxEntries; ++i) {
+    WriteHostFile(big / ("f" + std::to_string(i)), "x");
+  }
+  WriteHostFile(big / "eboot.bin", "patched eboot");
+  FileSystem::Mount(folder, "/app0", true);
+  const auto refused = FileSystem::MountOverlay(big, "/app0");
+  Check(!refused.applied && !refused.error.empty() && refused.files.empty() &&
+            ReadGuestFile("/app0/eboot.bin") == ArchiveTests::Eboot &&
+            FileSystem::KernelOpen("/app0/f0", 0, 0) == Libs::LibKernel::KERNEL_ERROR_ENOENT,
+        "an overlay over the bound is refused whole");
+  Check(!FileSystem::MountOverlay(big, "/nowhere").applied,
+        "an overlay needs a mounted point");
+  FileSystem::Umount("/app0");
+
+  // The emulator's own reads (common/appOverlay.h): the folder is named by the game's own param.json.
+  const auto zar_root = Common::MakeArchivePath(archive_dir / "game.zar");
+  const auto zar_overlay = archive_dir / "TEST00001.overlay";
+  WriteHostFile(zar_overlay / "sce_sys" / "Icon0.png", "icon");
+  ::unsetenv("KYTY_APP0_OVERLAY");
+  Check(Common::GameTitleId(zar_root) == "TEST00001" && Common::GameTitleId(folder) == "TEST00001" &&
+            Common::GameTitleId(root / "overlay-folder").empty(),
+        "the title ID comes from the game's own param.json");
+  Check(Common::AppOverlaySwitch() == 1 && Common::AppOverlayForGame(zar_root) == zar_overlay &&
+            Common::AppOverlayForGame(folder) == root / "overlay-folder" / "TEST00001.overlay" &&
+            Common::AppOverlayDir(archive_dir / "game.zar", "TEST00001") == zar_overlay &&
+            Common::AppOverlayDir(folder / "", "TEST00001") == root / "overlay-folder" / "TEST00001.overlay",
+        "the overlay folder lies beside the archive or the game folder, on by default");
+  Check(Common::AppOverlayFile(zar_overlay, "eboot.bin") == zar_overlay / "eboot.bin" &&
+            Common::AppOverlayFile(zar_overlay, "SCE_SYS/icon0.png") == zar_overlay / "sce_sys" / "Icon0.png" &&
+            Common::AppOverlayFile(zar_overlay, "sce_sys/param.json").empty() &&
+            Common::AppOverlayFile(zar_overlay, "assets").empty() &&
+            Common::AppOverlayFile(zar_overlay, "../game.zar").empty() &&
+            Common::AppOverlayFile({}, "eboot.bin").empty(),
+        "an overlay file is found with case ignored; folders, missing files and .. are not");
+  ::setenv("KYTY_APP0_OVERLAY", "0", 1);
+  Check(Common::AppOverlaySwitch() == 0 && Common::AppOverlayForGame(zar_root).empty(),
+        "KYTY_APP0_OVERLAY=0 turns the overlay off for the emulator's own reads");
+  ::setenv("KYTY_APP0_OVERLAY", "1", 1);
+  Check(Common::AppOverlaySwitch() == 2, "KYTY_APP0_OVERLAY=1 is on and asked for");
+  ::unsetenv("KYTY_APP0_OVERLAY");
 }
 
 // A folder mounted read-only at /app0 rejects mutations; /hostapp of the same folder stays writable.
@@ -3231,6 +3426,7 @@ int main(int argc, char** argv) {
   CheckMountRoot(temporary.Path());
   CheckUnmappedPaths(temporary.Path());
   CheckArchiveMount(temporary.Path());
+  CheckAppOverlay(temporary.Path());
   CheckReadOnlyAppFolder(temporary.Path());
   CheckUnicodePaths(temporary.Path());
   CheckUnicodeLogPath(temporary.Path());

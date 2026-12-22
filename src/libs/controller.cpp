@@ -226,6 +226,7 @@ static std::array<std::unique_ptr<GameController>, Config::MAX_PLAYERS> g_specia
 // While KYTY_PAD_REPLAY plays, only its events reach the players: a connected pad's own events (an idle stick
 // reports its jitter hundreds of times a second) would overwrite the replayed axes and buttons.
 static std::atomic<bool> g_pad_replay_live {false};
+static std::atomic<bool> g_pad_intercepted {false};
 
 static void PadRecord(int player, const char* format, ...) {
 	static std::mutex  mutex;
@@ -410,7 +411,7 @@ static void pad_fill_data(PadData* data, const ControllerState& state, bool conn
 
 	std::memset(data, 0, sizeof(*data));
 
-	data->buttons           = state.buttons;
+	data->buttons           = state.buttons | (g_pad_intercepted.load(std::memory_order_relaxed) ? PAD_BUTTON_INTERCEPTED : 0u);
 	data->left_stick_x      = state.axes[static_cast<int>(Axis::LeftX)];
 	data->left_stick_y      = state.axes[static_cast<int>(Axis::LeftY)];
 	data->right_stick_x     = state.axes[static_cast<int>(Axis::RightX)];
@@ -1589,6 +1590,10 @@ void ToggleGyroEmulation(int id) {
 	if (auto* player = PlayerForDevice(id)) {
 		player->ToggleGyroEmulation(id);
 	}
+}
+
+void SetPadIntercepted(bool on) {
+	g_pad_intercepted.store(on, std::memory_order_relaxed);
 }
 
 void ResetInputState() {

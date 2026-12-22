@@ -468,6 +468,11 @@ add_executable(memory_budget_tests EXCLUDE_FROM_ALL
 target_link_libraries(memory_budget_tests kyty_test_gtest)
 target_include_directories(memory_budget_tests PRIVATE ${inc_headers})
 
+# KYTY_SYSPARAM_HOST: the console's date/time settings from the host's locale and zone.
+add_executable(system_params_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/SystemParamsTests.cpp")
+target_link_libraries(system_params_tests kyty_test_gtest)
+target_include_directories(system_params_tests PRIVATE ${inc_headers})
+
 # KYTY_MALLOC_MMAP_THRESHOLD parsing.
 add_executable(malloc_tuning_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/MallocTuningTests.cpp")
 target_link_libraries(malloc_tuning_tests kyty_test_gtest)
@@ -705,6 +710,23 @@ target_link_libraries(controller_settings_tests common fmt::fmt SDL3::SDL3-stati
 target_include_directories(controller_settings_tests PRIVATE ${inc_headers})
 
 # The same tests' controller with KYTY_PAD_FOLLOW=input (player 1 follows the controller in use).
+# KYTY_HDR_*_NITS limits and the PQ code conversion.
+add_executable(menu_user_name_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/MenuUserNameTests.cpp")
+target_link_libraries(menu_user_name_tests kyty_test_gtest)
+target_include_directories(menu_user_name_tests PRIVATE ${inc_headers})
+
+add_executable(menu_every_game_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/MenuEveryGameTests.cpp")
+target_link_libraries(menu_every_game_tests kyty_test_gtest)
+target_include_directories(menu_every_game_tests PRIVATE ${inc_headers})
+
+add_executable(menu_language_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/MenuLanguageTests.cpp")
+target_link_libraries(menu_language_tests kyty_test_gtest)
+target_include_directories(menu_language_tests PRIVATE ${inc_headers})
+
+add_executable(hdr_calibration_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HdrCalibrationTests.cpp")
+target_link_libraries(hdr_calibration_tests kyty_test_gtest)
+target_include_directories(hdr_calibration_tests PRIVATE ${inc_headers})
+
 add_executable(pad_follow_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/ControllerSettingsTests.cpp"
 )
@@ -929,6 +951,7 @@ if(BUILD_TESTING)
 	add_test(NAME memory_tracker COMMAND $<TARGET_FILE:memory_tracker_tests>)
 	add_test(NAME memory_budget COMMAND $<TARGET_FILE:memory_budget_tests>)
 	add_test(NAME malloc_tuning COMMAND $<TARGET_FILE:malloc_tuning_tests>)
+	add_test(NAME system_params COMMAND $<TARGET_FILE:system_params_tests>)
 	add_test(NAME avplayer_nv12 COMMAND $<TARGET_FILE:avplayer_nv12_tests>)
 	add_test(NAME page_manager COMMAND $<TARGET_FILE:page_manager_tests>)
 	add_test(NAME build_flags COMMAND $<TARGET_FILE:build_flags_tests>)
@@ -973,6 +996,10 @@ if(BUILD_TESTING)
 	add_test(NAME render_resolution COMMAND $<TARGET_FILE:render_resolution_tests>)
 	add_test(NAME image_pipeline COMMAND $<TARGET_FILE:image_pipeline_tests>)
 	add_test(NAME pad_follow COMMAND $<TARGET_FILE:pad_follow_tests>)
+	add_test(NAME menu_user_name COMMAND $<TARGET_FILE:menu_user_name_tests>)
+	add_test(NAME menu_language COMMAND $<TARGET_FILE:menu_language_tests>)
+	add_test(NAME menu_every_game COMMAND $<TARGET_FILE:menu_every_game_tests>)
+	add_test(NAME hdr_calibration COMMAND $<TARGET_FILE:hdr_calibration_tests>)
 	add_test(NAME host_input COMMAND $<TARGET_FILE:host_input_tests>)
 	add_test(NAME save_data_memory COMMAND $<TARGET_FILE:save_data_memory_tests>)
 	if(TARGET save_data_transaction_tests)
@@ -1082,6 +1109,7 @@ if(BUILD_TESTING)
 		memory_tracker_tests
 		memory_budget_tests
 		malloc_tuning_tests
+		system_params_tests
 		avplayer_nv12_tests
 		page_manager_tests
 		build_flags_tests
@@ -1118,6 +1146,10 @@ if(BUILD_TESTING)
 		render_resolution_tests
 		image_pipeline_tests
 		pad_follow_tests
+		menu_user_name_tests
+		menu_language_tests
+		menu_every_game_tests
+		hdr_calibration_tests
 		host_input_tests
 		save_data_memory_tests
 		png_enc_tests

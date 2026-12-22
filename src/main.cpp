@@ -1,4 +1,5 @@
 #include "common/additionalContent.h"
+#include "common/appOverlay.h"
 #include "common/archive.h"
 #include "common/common.h"
 #include "common/file.h"
@@ -490,14 +491,33 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 }
 
 // `kyty_emulator --zar-cat <zar> <file>`: writes a file from a ZArchive to stdout. The Decky plugin and
-// the launch wrapper read a packed game's sce_sys (param.json, icon0.png, pic0.png) with it.
+// the launch wrapper read a packed game's sce_sys (param.json, icon0.png, pic0.png) and eboot.bin with it.
+// The file is the one the game would get: the app overlay's (common/appOverlay.h) when the archive has one with
+// this file, said on stderr; KYTY_APP0_OVERLAY=0 reads the archive alone.
 static int ZarCat(const char* archive, const char* member) {
+	std::vector<char> buf(1u << 20u);
+	const auto        over =
+	    Common::AppOverlayFile(Common::AppOverlayForGame(Common::MakeArchivePath(Common::PathFromUtf8(archive))), member);
+	if (Common::File host; !over.empty() && host.Open(over, Common::File::Mode::Read)) {
+		std::fprintf(stderr, "zar-cat: %s from the app overlay %s\n", member, Common::PathToString(over).c_str());
+		for (;;) {
+			uint32_t got = 0;
+			host.Read(buf.data(), static_cast<uint32_t>(buf.size()), &got);
+			if (got == 0) {
+				host.Close();
+				return 0;
+			}
+			if (std::fwrite(buf.data(), 1, got, stdout) != got) {
+				host.Close();
+				return 1;
+			}
+		}
+	}
 	auto file = Common::OpenArchiveFile(Common::MakeArchivePath(archive, member));
 	if (file == nullptr) {
 		std::fprintf(stderr, "%s: no %s\n", archive, member);
 		return 1;
 	}
-	std::vector<char> buf(1u << 20u);
 	for (;;) {
 		uint32_t got = 0;
 		file->Read(buf.data(), static_cast<uint32_t>(buf.size()), &got);
@@ -516,7 +536,9 @@ static int ListActivities(const char* game) {
 	if (!File::IsDirectoryExisting(path)) {
 		root = Common::IsSupportedArchive(path) ? Common::MakeArchivePath(path) : path.parent_path();
 	}
-	for (const auto& id: Common::Trophies::LoadActivityIds(root / Common::Trophies::UdsPackagePath(0))) {
+	const auto uds_rel = Common::Trophies::UdsPackagePath(0);
+	const auto over    = Common::AppOverlayFile(Common::AppOverlayForGame(root), Common::PathToGenericString(uds_rel));
+	for (const auto& id: Common::Trophies::LoadActivityIds(over.empty() ? root / uds_rel : over)) {
 		if (IsValidActivityId(id)) {
 			std::puts(id.c_str());
 		}

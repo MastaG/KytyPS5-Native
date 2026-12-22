@@ -1,4 +1,8 @@
 #include "graphics/presentation/gameMenu.h"
+#include "common/liveFlags.h"
+#include "graphics/presentation/menuLanguage.h"
+#include "graphics/presentation/menuPause.h"
+#include "graphics/presentation/menuUserName.h"
 
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/imageOptionsCatalog.h"
@@ -11,6 +15,9 @@
 #include "graphics/presentation/exitVideo.h"
 #include "loader/gamePatch.h"
 #include "loader/graphicsSettings.h"
+#include "graphics/presentation/menuEveryGame.h"
+#include "libs/audioHeadphones.h"
+#include "libs/hdrCalibrationStore.h"
 #include "loader/padGlyphs.h"
 #include "loader/pssrUnlock.h"
 #include "loader/liveRenderScale.h"
@@ -73,7 +80,8 @@ enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Picture, Controller
                             DeckyAsk,                  // menu V2: install / restore the Decky plugin, now or after the game
                             MakoAsk,                   // menu V2: MAKO FG's model: its licence, then the download (V2MakoAsk)
                             MakoProgramAsk,            // menu V2: MAKO FG's own program: its terms, then the download
-                            FallbackAsk };             // menu V2: a lasting fallback, set back to what runs (FallbackNoticeTick)
+                            FallbackAsk,               // menu V2: a lasting fallback, set back to what runs (FallbackNoticeTick)
+                            HdrAdjust };               // menu V2: the Adjust HDR page (V2HdrRows)
 
 enum MainItem : int {
 	ItemResume,
@@ -1340,6 +1348,8 @@ bool g_flip_rate_title = [] {
 // The Controller prompts row (Controllers tab; loader/padGlyphs.h): once it changed the choice, the menu file gets a
 // KYTY_PAD_GLYPHS line (the run script passes it at the next start; a value the title's env file pins wins over it).
 std::atomic<bool> g_pad_prompts_set {false};
+// (The Console tab's "Pause in menu" and "Headphones" rows are for every game: menuEveryGame.h keeps them in
+// env-default, not in this file. A line of theirs left here by an earlier build is dropped at the next save.)
 
 // The run script passes KYTY_MENU_SETTINGS (~/.config/KytyPS5-Native/menu/<title id>): the upscaler, frame
 // generation and flip rate cap chosen on the Upscaling page are written there, and the next start uses them.
@@ -1424,6 +1434,7 @@ void SaveMenuChoiceNow() {
 			// (the former "Audio reflections" row's lines: AudioPropagation is always on now)
 			if (key == "KYTY_AUDIO_PROPAGATION" || key == "KYTY_AUDIO_PROPAGATION_GAIN") continue;
 			if (key == "KYTY_PAD_GLYPHS" && g_pad_prompts_set.load()) continue;
+			if (key == "KYTY_MENU_PAUSE" || key == "KYTY_AUDIO_HEADPHONES") continue; // (every game: env-default)
 			kept.push_back(l);
 		}
 		std::fclose(old);
@@ -2270,8 +2281,8 @@ int NextStartChanges() {
 // StepPadRow, ...): only how the menu is laid out and walked through is new. Values do not wrap: a side whose step
 // would wrap has no arrow and Left / Right there do nothing. Main: Resume, Settings, Restart game, Exit game; Settings:
 // the tabs (L1 / R1), each a list; a pad's page and its mapping page stay under the Controllers tab.
-enum class V2Tab : int { Graphics, Picture, Game, Controllers, Patches, System, Count }; // (the overlay mode: a Main page row)
-constexpr const char* kV2TabNames[] = {"Graphics", "Picture", "Game", "Controllers", "Patches", "System"};
+enum class V2Tab : int { Graphics, Picture, Game, Controllers, Console, Patches, System, Count }; // (the overlay mode: a Main page row)
+constexpr const char* kV2TabNames[] = {"Graphics", "Picture", "Game", "Controllers", "Console", "Patches", "System"};
 static_assert(std::size(kV2TabNames) == static_cast<size_t>(V2Tab::Count));
 
 struct V2Row {
@@ -2361,8 +2372,9 @@ std::vector<V2Tab> V2Tabs() {
 	t.push_back(V2Tab::Picture);
 	if (Loader::GraphicsSettings::Snapshot().active) t.push_back(V2Tab::Game);
 	t.push_back(V2Tab::Controllers);
+	t.push_back(V2Tab::Console); // (what the game is told about the console: pause with this menu, headphones)
 	t.push_back(V2Tab::Patches);
-	if (DeckyBundle::Available()) t.push_back(V2Tab::System);
+	if (DeckyBundle::Available()) t.push_back(V2Tab::System); // (Kyty's own upkeep: the Decky plugin it ships)
 	return t;
 }
 
@@ -3224,6 +3236,263 @@ void V2DeckyAsk(int what) {
 	SetState(s);
 }
 
+void SetMenuPauseRow(bool on) {
+	if (MenuPause::On() == on) return;
+	MenuPause::Set(on); // (the window marks the pad samples on this same input event)
+	if (!MenuEveryGame::Set(MenuEveryGame::FileFor(std::getenv("KYTY_MENU_SETTINGS")), "KYTY_MENU_PAUSE", on)) {
+		Common::Live::Stat("[menu] pause row: env-default could not be written; the choice holds for this run only");
+	}
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void SetHeadphonesRow(bool on) {
+	if (Libs::Audio::Headphones::On() == on) return;
+	Libs::Audio::Headphones::Set(on);
+	Common::Live::Stat(on ? "[audio-api] headphones row: main-output ports now answer output 0x40 (headphones)"
+	                      : "[audio-api] headphones row: main-output ports now answer output 1 again");
+	if (!MenuEveryGame::Set(MenuEveryGame::FileFor(std::getenv("KYTY_MENU_SETTINGS")), "KYTY_AUDIO_HEADPHONES", on)) {
+		Common::Live::Stat("[menu] headphones row: env-default could not be written; the choice holds for this run only");
+	}
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+
+// The Adjust HDR page (Console tab; BC250 gaps.md G86): the console's three adjustment screens. Each of the first three
+// rows shows a test pattern at exact PQ codes (DrawGameMenuV2, V2HdrPattern) and steps the level of its symbol; the
+// player lowers it until the symbol can barely be seen. Save keeps the three values for every game
+// (libs/hdrCalibrationStore.h) and answers them to this game from its next call.
+namespace HdrCal = Libs::SystemService::HdrCalibration;
+struct HdrAdjustState {
+	int peak = 0x2ff, frame = 0x2cf, min = 0; // 10-bit PQ codes
+};
+HdrAdjustState g_hdr_adjust;
+constexpr int  kHdrCodeLow = 520 /* 100 nits */, kHdrMinHigh = 153 /* 1 nit */;
+
+void V2OpenHdrAdjust() {
+	const HdrCal::Luminance now = HdrCal::Store::Current();
+	g_hdr_adjust.peak  = std::clamp(static_cast<int>(HdrCal::PqCodeOfNits(now.peak)), kHdrCodeLow, 1023);
+	g_hdr_adjust.frame = std::clamp(static_cast<int>(HdrCal::PqCodeOfNits(now.frame)), kHdrCodeLow, g_hdr_adjust.peak);
+	g_hdr_adjust.min   = std::clamp(static_cast<int>(HdrCal::PqCodeOfNits(now.min)), 0, kHdrMinHigh);
+	MenuState s;
+	s.page = Page::HdrAdjust;
+	s.tab  = static_cast<int>(V2Tab::Console);
+	SetState(s);
+}
+
+void V2HdrRows(V2Page& p) {
+	p.title = "Adjust HDR";
+	const bool hdr    = PresentationHdr();
+	const bool pinned = HdrCal::Store::PinnedBySettings();
+	if (!hdr) p.warn.emplace_back("The picture is SDR now: the patterns need HDR output.");
+	if (pinned) p.warn.emplace_back("KYTY_HDR_*_NITS is set in the settings and wins over what is saved here.");
+	const auto bump = [] { g_revision.fetch_add(1, std::memory_order_acq_rel); };
+	const auto nits = [](int code, const char* fmt) {
+		char text[32];
+		std::snprintf(text, sizeof(text), fmt, HdrCal::NitsOfPqCode(static_cast<unsigned>(code)));
+		return std::string(text);
+	};
+	struct Level {
+		const char* label;
+		int*        code;
+		int         low, high, step;
+		const char* fmt;
+		const char* desc;
+	};
+	const Level levels[] = {
+	    {"Peak brightness", &g_hdr_adjust.peak, kHdrCodeLow, 1023, 4, "%.0f nits",
+	     "Lower it until the symbol in the bright box can barely be seen, then one step back up."},
+	    {"Full-screen brightness", &g_hdr_adjust.frame, kHdrCodeLow, 1023, 4, "%.0f nits",
+	     "The same with the whole screen bright: until the symbol can barely be seen."},
+	    {"Black level", &g_hdr_adjust.min, 0, kHdrMinHigh, 2, "%.3f nits", "Lower it until the symbol on black can barely be seen."},
+	};
+	for (const Level& l: levels) {
+		V2Row r;
+		r.label     = l.label;
+		r.value     = nits(*l.code, l.fmt);
+		r.can_left  = hdr && *l.code > l.low;
+		r.can_right = hdr && *l.code < l.high;
+		r.repeat    = true;
+		r.enabled   = hdr;
+		r.desc      = hdr ? l.desc : "The picture is SDR now: the patterns need HDR output.";
+		r.step      = [l, bump](int d) {
+			*l.code = std::clamp(*l.code + (d < 0 ? -l.step : l.step), l.low, l.high);
+			bump();
+		};
+		p.rows.push_back(std::move(r));
+	}
+	const auto done = [](const HdrCal::Luminance& l, const char* what) {
+		HdrCal::Store::SetLive(l);
+		char line[200];
+		std::snprintf(line, sizeof(line), "[hdr] Adjust HDR page: %s: peak %.2f, full frame %.2f, minimum %.4f nits", what,
+		              static_cast<double>(l.peak), static_cast<double>(l.frame), static_cast<double>(l.min));
+		Common::Live::Stat(line);
+		SetState(V2SettingsState(static_cast<int>(V2Tab::Console)));
+	};
+	V2Row save;
+	save.label    = "Save";
+	save.enabled  = hdr;
+	save.desc     = hdr ? "Kept for every game. A game that asks only at its start uses it from the next start."
+	                    : "The picture is SDR now: the patterns need HDR output.";
+	save.activate = [done] {
+		HdrCal::Luminance l;
+		l.peak  = static_cast<float>(HdrCal::NitsOfPqCode(static_cast<unsigned>(g_hdr_adjust.peak)));
+		l.frame = static_cast<float>(HdrCal::NitsOfPqCode(static_cast<unsigned>(std::min(g_hdr_adjust.frame, g_hdr_adjust.peak))));
+		l.min   = static_cast<float>(HdrCal::NitsOfPqCode(static_cast<unsigned>(g_hdr_adjust.min)));
+		l.set   = true;
+		if (!HdrCal::Store::Save(HdrCal::Store::FileFor(std::getenv("KYTY_MENU_SETTINGS")), l)) {
+			Common::Live::Stat("[hdr] Adjust HDR page: the file could not be written; the values hold for this run only");
+		}
+		done(l, "saved");
+	};
+	p.rows.push_back(std::move(save));
+	V2Row def;
+	def.label    = "Back to the default";
+	def.desc     = "Removes what was saved: games are told an unadjusted console again (981 / 637 / 0.125 nits).";
+	def.activate = [done] {
+		HdrCal::Store::Remove(HdrCal::Store::FileFor(std::getenv("KYTY_MENU_SETTINGS")));
+		done(HdrCal::Luminance {}, "back to the default");
+	};
+	p.rows.push_back(std::move(def));
+}
+
+// The page's test pattern for its focused row, on the background list (under the panel): everything at exact PQ codes
+// through the overlay shader's raw path (gpu_video_out_overlay.frag). Peak: a bright box (10000 nits; the display
+// shows its brightest) on black, the symbol inside at the row's level. Full screen: the same with the whole screen
+// bright. Black level: the symbol on black. The panel covers the left part, so the pattern sits in the right half.
+void V2HdrPattern(const ImVec2& display, int row) {
+	if (row < 0 || row > 2 || !PresentationHdr()) return;
+	auto*      bg  = ImGui::GetBackgroundDrawList();
+	const auto raw = [bg](ImVec2 a, ImVec2 b, int code) {
+		bg->PrimReserve(6, 4);
+		bg->PrimRectUV(a, b, {8.0f, 8.0f}, {8.0f, 8.0f}, IM_COL32(code >> 2, code & 3, 0, 255));
+	};
+	const int    level = row == 0 ? g_hdr_adjust.peak : row == 1 ? g_hdr_adjust.frame : g_hdr_adjust.min;
+	const ImVec2 c(display.x * 0.74f, display.y * 0.5f);
+	const float  u = display.y * 0.045f; // the symbol's unit
+	raw({0.0f, 0.0f}, display, row == 1 ? 1023 : 0);
+	if (row == 0) {
+		const float half = std::sqrt(display.x * display.y * 0.10f) * 0.5f; // a box of a tenth of the screen
+		raw({c.x - half, c.y - half}, {c.x + half, c.y + half}, 1023);
+	}
+	// The symbol: a square frame with a square in its middle.
+	raw({c.x - 3.0f * u, c.y - 3.0f * u}, {c.x + 3.0f * u, c.y - 2.0f * u}, level);
+	raw({c.x - 3.0f * u, c.y + 2.0f * u}, {c.x + 3.0f * u, c.y + 3.0f * u}, level);
+	raw({c.x - 3.0f * u, c.y - 2.0f * u}, {c.x - 2.0f * u, c.y + 2.0f * u}, level);
+	raw({c.x + 2.0f * u, c.y - 2.0f * u}, {c.x + 3.0f * u, c.y + 2.0f * u}, level);
+	raw({c.x - u, c.y - u}, {c.x + u, c.y + u}, level);
+}
+
+// The Console tab mixes rows kept for this game with rows for every game: a heading over each group says which.
+void V2ConsoleRows(V2Page& p) {
+	const auto heading = [&p](const char* label) {
+		V2Row h;
+		h.label   = label;
+		h.heading = true;
+		p.rows.push_back(std::move(h));
+	};
+	// A row for every game that this game's own env file sets (the run script's KYTY_EVERY_GAME_OVERRIDDEN): greyed.
+	const auto overridden = [](V2Row& r, const char* name) {
+		if (!MenuEveryGame::Overridden(std::getenv("KYTY_EVERY_GAME_OVERRIDDEN"), name)) return;
+		r.enabled   = false;
+		r.can_left  = false;
+		r.can_right = false;
+		r.desc      = "Set for this game in the Decky plugin, which wins here.";
+	};
+	// Language: the console language this game runs in (menuLanguage.h). The game reads it once: next start.
+	if (const auto file = MenuLanguage::FileFor(std::getenv("KYTY_MENU_SETTINGS")); !file.empty()) {
+		heading("This game");
+		const int n       = static_cast<int>(MenuLanguage::kLanguages.size());
+		const int chosen  = MenuLanguage::Read(file); // -1: Default
+		const int running = static_cast<int>(Config::GetConsoleLanguage());
+		const std::string now = running >= 0 && running < n ? std::string(MenuLanguage::kLanguages[static_cast<size_t>(running)].name) : "?";
+		auto set = [file](int index) {
+			if (!MenuLanguage::Write(file, index)) {
+				Common::Live::Stat("[menu] language row: the language file could not be written");
+			}
+			g_revision.fetch_add(1, std::memory_order_acq_rel);
+		};
+		V2Row l;
+		l.label     = "Language";
+		l.value     = chosen < 0 ? "Default" : std::string(MenuLanguage::kLanguages[static_cast<size_t>(chosen)].name);
+		l.can_left  = chosen >= 0;
+		l.can_right = chosen < n - 1;
+		l.repeat    = true;
+		l.next      = chosen >= 0 && chosen != running;
+		l.desc      = "The console language the game is told. Running now: " + now + ".";
+		l.step      = [set, chosen, n](int d) { set(std::clamp(chosen + (d < 0 ? -1 : 1), -1, n - 1)); };
+		l.reset     = [set] { set(-1); };
+		p.rows.push_back(std::move(l));
+	}
+	heading("All games");
+	const bool on = MenuPause::On();
+	V2Row      r;
+	r.label     = "Pause in menu";
+	r.value     = on ? "On" : "Off";
+	r.can_left  = on;
+	r.can_right = !on;
+	r.desc      = "While this menu is open the game is told the console's menu covers it, as on a PS5. A game that checks "
+	              "this pauses itself.";
+	r.step      = [on](int d) { SetMenuPauseRow(d > 0 ? true : d < 0 ? false : !on); };
+	r.activate  = [on] { SetMenuPauseRow(!on); };
+	r.reset     = [] { SetMenuPauseRow(false); };
+	overridden(r, "KYTY_MENU_PAUSE");
+	p.rows.push_back(std::move(r));
+	{
+		const bool hp = Libs::Audio::Headphones::On();
+		V2Row      h;
+		h.label     = "Headphones";
+		h.value     = hp ? "On" : "Off";
+		h.can_left  = hp;
+		h.can_right = !hp;
+		h.desc      = "The game is told its sound plays on headphones. A game with a headphone mix may switch to it; the "
+		              "output stays the same.";
+		h.step      = [hp](int d) { SetHeadphonesRow(d > 0 ? true : d < 0 ? false : !hp); };
+		h.activate  = [hp] { SetHeadphonesRow(!hp); };
+		h.reset     = [] { SetHeadphonesRow(false); };
+		overridden(h, "KYTY_AUDIO_HEADPHONES");
+		p.rows.push_back(std::move(h));
+	}
+	// User name: Kyty's own, the Steam name, or the name typed in the Decky plugin (menuUserName.h). Every game; the
+	// run script reads the choice at start.
+	if (const auto folder = MenuUserName::FolderFor(std::getenv("KYTY_MENU_SETTINGS")); !folder.empty()) {
+		using Mode = MenuUserName::Mode;
+		const MenuUserName::State s = MenuUserName::Read(folder);
+		static const Mode         at_start = s.mode; // (the first time the tab is built: what this run started with)
+		const int  at   = static_cast<int>(s.mode);
+		const int  last = s.custom.empty() ? 1 : 2; // (Custom only once a name was typed)
+		auto       set  = [folder](int to) {
+			if (!MenuUserName::Set(folder, static_cast<Mode>(to))) {
+				Common::Live::Stat("[menu] user name row: the user name files could not be changed");
+			}
+			g_revision.fetch_add(1, std::memory_order_acq_rel);
+		};
+		V2Row u;
+		u.label     = "User name";
+		u.value     = s.mode == Mode::Custom ? s.custom : s.mode == Mode::Steam ? "Steam name" : "Kyty";
+		u.can_left  = at > 0;
+		u.can_right = at < last;
+		u.next      = s.mode != at_start;
+		u.desc      = "The PS5 user name games are told. Running now: " + Config::GetUserName() + "." +
+		              (s.custom.empty() ? " A name of your own is typed in the Decky plugin." : "");
+		u.step      = [set, at, last](int d) { set(std::clamp(at + (d < 0 ? -1 : 1), 0, last)); };
+		u.reset     = [set] { set(0); };
+		p.rows.push_back(std::move(u));
+	}
+	{
+		const HdrCal::Luminance now = HdrCal::Store::Current();
+		const bool              hdr = PresentationHdr();
+		V2Row a;
+		a.label    = "Adjust HDR";
+		a.value    = now.set ? "Adjusted" : "Default"; // (the numbers are on the page, each with its label)
+		a.submenu  = true;
+		a.enabled  = hdr;
+		a.desc     = hdr ? "Tells games how bright and how dark this display goes, as the console's HDR adjustment does."
+		                 : "The picture is SDR now. Adjust HDR needs HDR output.";
+		a.activate = [] { V2OpenHdrAdjust(); };
+		p.rows.push_back(std::move(a));
+	}
+}
+
 void V2SystemRows(V2Page& p) {
 	namespace DB     = DeckyBundle;
 	const DB::Status s = DB::Get();
@@ -3300,6 +3569,16 @@ void V2SystemRows(V2Page& p) {
 	}
 }
 
+// The focused row of a page: the selected one, or the next row below it that can take the focus when that is a group
+// heading (a tab whose first row is one). -1: no rows.
+int V2FocusRow(const V2Page& p, int selected) {
+	const int n = static_cast<int>(p.rows.size());
+	if (n <= 0) return -1;
+	int at = std::clamp(selected, 0, n - 1);
+	for (int i = 0; i < n && p.rows[static_cast<size_t>(at)].heading; i++) at = (at + 1) % n;
+	return at;
+}
+
 V2Page V2Build(const MenuState& state) {
 	V2Page p;
 	switch (state.page) {
@@ -3366,6 +3645,7 @@ V2Page V2Build(const MenuState& state) {
 				case V2Tab::Picture: V2PictureRows(p); break;
 				case V2Tab::Game: V2GameRows(p); break;
 				case V2Tab::Controllers: V2ControllerRows(p, state); break;
+				case V2Tab::Console: V2ConsoleRows(p); break;
 				case V2Tab::System: V2SystemRows(p); break;
 				default: V2PatchRows(p); break;
 			}
@@ -3408,6 +3688,7 @@ V2Page V2Build(const MenuState& state) {
 			break;
 		}
 		case Page::Trophies: V2TrophyRows(p); break;
+		case Page::HdrAdjust: V2HdrRows(p); break;
 		case Page::DeckyAsk: {
 			namespace DB     = DeckyBundle;
 			const DB::Status s = DB::Get();
@@ -3568,6 +3849,7 @@ void V2Back(const MenuState& state) {
 		}
 		case Page::AskRestart: SetState(g_ask_then); break; // Later
 		case Page::Trophies: SetState(V2MainState(V2Main::Trophies)); break;
+		case Page::HdrAdjust: SetState(V2SettingsState(static_cast<int>(V2Tab::Console))); break;
 		case Page::Pad: {
 			const PadRows rows = ReadPadRows();
 			MenuState     s    = V2SettingsState(state.tab);
@@ -3636,7 +3918,7 @@ bool V2Navigate(int up_down, int left_right, bool accept, bool back, bool repeat
 		return true;
 	}
 	if (n == 0) return true;
-	const int sel = std::clamp(state.selected, 0, n - 1);
+	const int sel = V2FocusRow(p, state.selected);
 	if (p.grid > 0) { // the picker: arrows move in the grid (a new press wraps in its row / column, a held one stops)
 		const int cols = p.grid, rows = (n + cols - 1) / cols, row = sel / cols, col = sel % cols;
 		int       to   = sel;
@@ -3927,7 +4209,8 @@ void DrawGameMenuV2(vk::Extent2D extent, const MenuState& state) {
 
 	const V2Page p   = V2Build(state);
 	const int    n   = static_cast<int>(p.rows.size());
-	const int    sel = n > 0 ? std::clamp(state.selected, 0, n - 1) : -1;
+	const int    sel = V2FocusRow(p, state.selected);
+	if (state.page == Page::HdrAdjust) V2HdrPattern(display, sel);
 
 	// The button picker: a card over a dim, the title and scope, then the choices as a grid of cells; the focused cell
 	// outlined, the current choice in the value colour with a bar under it.
