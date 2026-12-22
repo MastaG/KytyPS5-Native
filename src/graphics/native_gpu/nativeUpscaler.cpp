@@ -901,6 +901,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 			g_hlx_imports.clear();
 		}
 		g_dev.hlx = {};
+		g_hlx_spawned_full.store(-1); // (no helper: Decide compares the DLL of a running one only)
 		if (g_upscaler.load() == static_cast<int>(UpscalerKind::Fsr3)) {
 			Fsr3::Join(5.0);
 		}
