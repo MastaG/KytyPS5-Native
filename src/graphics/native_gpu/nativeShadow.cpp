@@ -11637,7 +11637,11 @@ private:
 				// the last chunk of each, and each unchunked buffer, waited for the rest (the gfx ring idled ~6 ms a flip in
 				// the house). Costs a flush (a CS or a stream part) per buffer instead of one per round.
 				static const bool flush_each = EnvOn("KYTY_NATIVE_GPU_FLUSH_EACH");
-				if (flush_each && job.buffer != nullptr && !m_round.empty()) {
+				// KYTY_NATIVE_GPU_FLUSH_ACB=1: the same, for the title's compute buffers (ACB) only. In the city a
+				// frame holds 12-18 of them; each waited for the rest of the round before its ring was rung, and the time
+				// the rings idle after a submission grows with them. On KFD queues a flush is a doorbell, not an ioctl.
+				static const bool flush_acb = EnvOn("KYTY_NATIVE_GPU_FLUSH_ACB");
+				if ((flush_each || (flush_acb && IsGuestComputeQueue(job.queue))) && job.buffer != nullptr && !m_round.empty()) {
 					PumpAndFlush();
 				}
 			}

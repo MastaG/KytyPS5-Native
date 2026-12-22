@@ -1722,6 +1722,37 @@ static bool GuestRtOn() {
 				CPU_SET(cpu, &g_guest_rt.host_cpus);
 			}
 		}
+		// KYTY_HOST_CPUS=a-b[,c-d...]: the CPUs Kyty's own threads may use, in place of those left past the
+		// title's (13-15 on the BC-250). "0-11,13-15" lets them overflow onto the title's CPUs when its threads (real
+		// time with KYTY_THREAD_RT=1) leave them idle, and keeps them off CPU 12, the main thread's. CPUs the host does
+		// not give are dropped; none left: unchanged.
+		if (const char* e = std::getenv("KYTY_HOST_CPUS"); e != nullptr && *e != 0) {
+			cpu_set_t set;
+			CPU_ZERO(&set);
+			for (const char* q = e; *q != 0;) {
+				int a = -1, b = -1, n = 0;
+				if (std::sscanf(q, "%d%n", &a, &n) != 1) {
+					break;
+				}
+				q += n;
+				b = a;
+				if (*q == '-' && std::sscanf(q + 1, "%d%n", &b, &n) == 1) {
+					q += 1 + n;
+				}
+				for (int cpu = std::max(a, 0); cpu <= b && cpu < CPU_SETSIZE; cpu++) {
+					if (CPU_ISSET(cpu, &host.set)) {
+						CPU_SET(cpu, &set);
+					}
+				}
+				if (*q == ',') {
+					q++;
+				}
+			}
+			if (CPU_COUNT(&set) > 0) {
+				g_guest_rt.host_cpus = set;
+				std::fprintf(stderr, "kyty layout: Kyty threads on CPUs %s (KYTY_HOST_CPUS)\n", e);
+			}
+		}
 		g_guest_rt.title_masks = host.ps5 && GuestLayoutMode() != 2;
 		std::fprintf(stderr, "KYTY_THREAD_RT/LAYOUT: guest CPUs 0x%llx of %s, Kyty threads on the rest, %s, %s\n",
 		             static_cast<unsigned long long>(g_guest_rt.guest_mask), host.list,
