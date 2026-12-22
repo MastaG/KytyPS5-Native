@@ -35,6 +35,7 @@ struct Boundary {
 	bool                  skip_dispatch = false; // HLX replaces the title's FSR3: drop the accumulate dispatch itself
 	bool                  reads_later   = false; // (composite route) the title's draw after the boundary reads HLX's output
 	uint64_t              retire_id     = 0;     // (KYTY_NATIVE_PSSR=hlx-hdr) a tracker point after `after`: OutputComplete(id)
+	bool                  reads_images  = false; // no gate, but `before` reads the helper's images (guides from the early copies)
 	uint64_t              early_copies  = 0;     // (composite route) no gate, but `before` writes the helper's images: this TAA invocation's copies
 };
 

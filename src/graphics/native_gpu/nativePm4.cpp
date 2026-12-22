@@ -6783,7 +6783,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		}
 		// KYTY_HLX_DEFER_FREE: at end of pipe, the boundary's reads of HLX's textures are done (a composite boundary: only
 		// the previous frame's, its own draw marks it after).
-		if (upscaler.gate != 0) {
+		if (upscaler.gate != 0 || upscaler.reads_images) {
 			const uint64_t mark_id = upscaler.reads_later ? upscaler.id - 1u : upscaler.id;
 			if (const uint64_t ref = NativeUpscaler::RefDoneAddr(mark_id, m_compute_ring); ref != 0) {
 				EmitRelease32(body, ref, static_cast<uint32_t>(mark_id), m_compute_ring);
@@ -9005,8 +9005,10 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 						emit_upscaler_boundary(composite);
 						composite_id   = composite.id;
 						composite_user = NativeUpscaler::CompositeUserData(); // (DeS 0, the open-world title 2)
-						EmitSet(body, IT_SET_SH_REG, 0x00Cu + composite_user, static_cast<uint32_t>(composite_ud), false);
-						EmitSet(body, IT_SET_SH_REG, 0x00Du + composite_user, static_cast<uint32_t>(composite_ud >> 32u), false);
+						if (composite_ud != 0) { // (0: guide copies alone, the draw keeps the title's table)
+							EmitSet(body, IT_SET_SH_REG, 0x00Cu + composite_user, static_cast<uint32_t>(composite_ud), false);
+							EmitSet(body, IT_SET_SH_REG, 0x00Du + composite_user, static_cast<uint32_t>(composite_ud >> 32u), false);
+						}
 					}
 				}
 #endif

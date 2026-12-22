@@ -6859,6 +6859,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		out->after.clear();
 		out->skip_dispatch = false;
 		s->gated           = false;
+		if (s->early_guides) g_hlx_last_release.store(MonoSec()); // (these copies read the helper's images: a stop waits its second again)
 		g_inflight[s->id]  = s;
 		StartWorker();
 		return true;
@@ -7694,6 +7695,17 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 		g_pending.push_back(std::make_shared<Snapshot>(frame));
 	}
 	if (!TakeBoundary(packet, ps, false, out)) return false;
+	if (out->gate == 0) {
+		// Frame generation's guide copies alone (TakeBoundary's guides_only): the helper does not take this frame, so its
+		// output is an earlier one's. The draw keeps the title's own table (*replacement_ud stays 0): this frame's scene,
+		// without the reconstruction.
+		out->reads_images = frame.early_guides;
+		static std::atomic<unsigned> noted {0};
+		if (const unsigned n = noted.fetch_add(1); n < 3 || n % 600 == 0) {
+			LogJson("{\"event\":\"composite_without_job\",\"invocation\":%llu,\"count\":%u}", static_cast<unsigned long long>(frame.id), n + 1);
+		}
+		return true;
+	}
 	if (Ppsa38500TemporalWanted()) {
 		std::lock_guard lock(g_mutex);
 		g_temporal_history = temporal_next; // (handed over: the next frame's reset compares with this one)
