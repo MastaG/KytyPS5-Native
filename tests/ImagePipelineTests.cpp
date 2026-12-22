@@ -1088,8 +1088,8 @@ void FallbackRevert() {
 	CHECK(FallbackRunningValue(fb("framegen", "Off")) == V(true, "off"));
 	CHECK(FallbackRunningValue(fb("framegen_cadence", "FSR 3.1.4 FG (dynamic)")) == V(true, "fsr3_dynamic"));
 	CHECK(FallbackRunningValue(fb("render", "the game's own size")) == V(true, "game"));
-	CHECK(FallbackRunningValue(fb("render", "720p (the ultra_performance preset)")) == V(true, "fixed:720"));
-	CHECK(!FallbackRunningValue(fb("render", "Quality")).first && !FallbackRunningValue(fb("render", "the upscaler's preset size")).first);
+	CHECK(FallbackRunningValue(fb("render", "720p")) == V(true, "fixed:720"));
+	CHECK(!FallbackRunningValue(fb("render", "Quality")).first && !FallbackRunningValue(fb("render", "the upscaler's own size")).first);
 	CHECK(!FallbackRunningValue(fb("upscaler", "Game's own")).first && !FallbackRunningValue(fb("hdr", "SDR")).first);
 }
 

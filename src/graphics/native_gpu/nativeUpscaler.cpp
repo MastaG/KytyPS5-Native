@@ -3554,7 +3554,7 @@ void LoadSettings() {
 	if (Prof().taa_dynamic_framegen_only && g_framegen.load() == static_cast<int>(FrameGenMode::Fsr3)) {
 		g_framegen = static_cast<int>(FrameGenMode::Fsr3Dynamic);
 		ImagePipeline::ReportFallback("framegen_cadence", FrameGenName(FrameGenMode::Fsr3), FrameGenName(FrameGenMode::Fsr3Dynamic),
-		                              "this game's profile takes FSR 3.1.4 FG in the dynamic mode only"); // (G47 C9)
+		                              "this game supports only the dynamic mode"); // (G47 C9)
 	}
 	if (const int l = RrCompositeLevel(); l > 0) { // the render mode table's size, whatever a preset line asked
 		g_level  = l;
@@ -4394,7 +4394,14 @@ void FallbackTick() {
 				std::lock_guard lock(g_hlx_runs_mutex);
 				w = g_hlx_runs_why;
 			}
-			ImagePipeline::ReportFallback("hlx_backend", "Vulkan", "D3D12", w.empty() ? "the helper did not take its Vulkan route" : w);
+			if (w.empty()) w = "the helper did not take its Vulkan route";
+			static std::string logged; // (GameMenuTick: one thread at a time)
+			if (w != logged) {
+				logged = w;
+				LogJson("{\"event\":\"hlx_backend\",\"asked\":\"vulkan\",\"runs\":\"d3d12\",\"why\":%s}",
+				        nlohmann::json(w).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
+			}
+			ImagePipeline::ReportFallback("hlx_backend", "Vulkan", "D3D12", "it did not start on this PC");
 		} else {
 			ImagePipeline::ClearFallback("hlx_backend");
 		}
@@ -7836,7 +7843,7 @@ void SetFrameGen(FrameGenMode m) {
 	if (Prof().taa_dynamic_framegen_only && m == FrameGenMode::Fsr3) {
 		m = FrameGenMode::Fsr3Dynamic;
 		ImagePipeline::ReportFallback("framegen_cadence", FrameGenName(FrameGenMode::Fsr3), FrameGenName(FrameGenMode::Fsr3Dynamic),
-		                              "this game's profile takes FSR 3.1.4 FG in the dynamic mode only"); // (G47 C9)
+		                              "this game supports only the dynamic mode"); // (G47 C9)
 	}
 	g_auto_framegen.store(0); // (the menu's choice replaces a pending automatic start)
 	g_fg_changes.fetch_add(1);

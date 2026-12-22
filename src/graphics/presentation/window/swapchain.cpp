@@ -745,13 +745,21 @@ vk::SurfaceFormatKHR Swapchain::SelectFormat() {
 	m_hdr_supported        = Config::HdrEnabled() && hdr_format != formats.end();
 	m_hdr_active           = m_hdr_requested && IsHdrSupported();
 	if (m_hdr_active) {
+		ImagePipeline::ClearFallback("hdr"); // (an earlier swapchain may have had none)
 		return *hdr_format;
 	}
 	if (Config::HdrEnabled() && !IsHdrSupported()) {
 		LOGF("HDR10 surface unavailable; using SDR output\n");
 	}
 	if (m_hdr_requested && !m_hdr_active) { // (G47 E2: the status line, a notice, the plan file)
-		ImagePipeline::ReportFallback("hdr", "HDR", "SDR", "the display surface offers no HDR10 format");
+		// The run script asks for HDR only on a screen that is in HDR: then the surface is what is missing. Without its --hdr
+		// Kyty can't tell a player's switch from an SDR screen; a reason the script gave at the start knows more and stays.
+		const auto start = ImagePipeline::ParseFallbacks(std::getenv("KYTY_FALLBACKS"));
+		if (Config::HdrEnabled()) {
+			ImagePipeline::ReportFallback("hdr", "HDR", "SDR", "Kyty could not reach Steam's HDR output");
+		} else if (std::none_of(start.begin(), start.end(), [](const auto& f) { return f.row == "hdr"; })) {
+			ImagePipeline::ReportFallback("hdr", "HDR", "SDR", "HDR was off when the game started");
+		}
 	}
 	if (formats.size() == 1 && formats.front().format == vk::Format::eUndefined) {
 		return {vk::Format::eR8G8B8A8Unorm, vk::ColorSpaceKHR::eSrgbNonlinear};
@@ -847,8 +855,8 @@ void Swapchain::Create() {
 	if (std::find(surface.present_modes.begin(), surface.present_modes.end(),
 	              create_info.presentMode) == surface.present_modes.end()) {
 		LOGF("warning: requested present mode is unavailable; falling back to Fifo\n");
-		ImagePipeline::ReportFallback("present_mode", vk::to_string(create_info.presentMode), "Fifo",
-		                              "the display does not offer it"); // (G47 E4)
+		const std::string asked = create_info.presentMode == vk::PresentModeKHR::eMailbox ? "Mailbox" : "Immediate"; // (the Present mode row's names)
+		ImagePipeline::ReportFallback("present_mode", asked, "FIFO", "the screen does not support " + asked);            // (G47 E4)
 		create_info.presentMode = vk::PresentModeKHR::eFifo;
 	}
 	create_info.clipped = VK_TRUE;

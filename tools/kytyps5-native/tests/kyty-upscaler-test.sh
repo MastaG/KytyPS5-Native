@@ -69,9 +69,9 @@ setup hlx_fsr4 0
 run
 check "upscaler game" '[ "$(envv KYTY_UPSCALER)" = game ]'
 check "no preset, no output, no patch" '[ -z "$(envv KYTY_UPSCALE_PRESET)$(envv KYTY_UPSCALE_OUTPUT)$(envv KYTY_RENDER_PRESET_PATCH)" ]'
-check "fallback reported (G47)" '[ "$(envv KYTY_FALLBACKS)" = "upscaler|HLX FSR 4.1.2 Lite|Game'"'"'s own|no HLX helper (hlx/hlx_server.exe.so)" ]'
-check "fallback notice" 'grep -q "^KYTY_NOTICE_TEXT=.*HLX FSR 4.1.2 Lite isn.t running. Using Game.s own instead: no HLX helper" "$T/emu-env"'
-check "fallback logged" 'grep -rq "upscaler: asked HLX FSR 4.1.2 Lite, running Game.s own" "$T/out" "$T/share" 2> /dev/null'
+check "fallback reported (G47)" '[ "$(envv KYTY_FALLBACKS)" = "upscaler|HLX FSR 4.1.2 Lite|Game'"'"'s own|its files are missing on this PC" ]'
+check "fallback notice" 'grep -q "^KYTY_NOTICE_TEXT=.*HLX FSR 4.1.2 Lite isn.t running. Using Game.s own instead: its files are missing on this PC\.$" "$T/emu-env"'
+check "fallback logged, with the cause" 'grep -rq "upscaler: asked HLX FSR 4.1.2 Lite, running Game.s own: its files are missing on this PC (no HLX helper (hlx/hlx_server.exe.so))" "$T/out" "$T/share" 2> /dev/null'
 check "the menu greys HLX: KYTY_HLX_MISSING" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ]'
 rm -rf "$T"
 
@@ -79,7 +79,7 @@ echo "== a profile and no title-defaults file: the HLX set-up runs all the same 
 setup hlx_fsr4 0 KYTY_UPSCALER=hlx_fsr4
 rm -f "$T/bin/title-defaults/$ID.json"
 run
-check "set-up tried, its failure said" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ] && [ "$(envv KYTY_FALLBACKS)" = "upscaler|HLX FSR 4.1.2 Lite|Game'"'"'s own|no HLX helper (hlx/hlx_server.exe.so)" ]'
+check "set-up tried, its failure said" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ] && [ "$(envv KYTY_FALLBACKS)" = "upscaler|HLX FSR 4.1.2 Lite|Game'"'"'s own|its files are missing on this PC" ]'
 rm -rf "$T"
 echo "== a PSSR route, no profile and no title-defaults file: set up too"
 ID=PPSA07631
@@ -102,6 +102,7 @@ setup hlx_fsr4 0 KYTY_UPSCALER=hlx_fsr4
 mkdir -p "$T/hlx/helper"; : > "$T/hlx/helper/hlx_server.exe.so"; printf 'KYTY_HLX_HOME=%s\n' "$T/hlx" >> "$C/env/$ID"
 run
 check "the menu greys HLX: no Proton" '[ "$(envv KYTY_HLX_MISSING)" = missing:proton ] && [ "$(envv KYTY_UPSCALER)" = game ]'
+check "said what to do" 'envv KYTY_FALLBACKS | grep -q "|Proton 11.0 is not installed. Install it from Steam$"'
 rm -rf "$T"
 echo "== neither a profile nor a title-defaults file: nothing set up, nothing said"
 setup game 0
@@ -120,7 +121,9 @@ echo "== PSSR source on a game without a PSSR route, and output 1080 with FSR 3.
 setup fsr3 0 KYTY_IMAGE_SOURCE=pssr KYTY_UPSCALE_OUTPUT=1080
 run
 check "two fallbacks" '[ "$(envv KYTY_FALLBACKS | tr ";" "\n" | cut -d"|" -f1 | tr "\n" " ")" = "source output " ]'
-check "PSSR to Standard" 'envv KYTY_FALLBACKS | grep -q "source|PSSR (as on PS5 Pro)|Standard|Kyty has no PSSR route"'
+check "PSSR to Standard" 'envv KYTY_FALLBACKS | grep -q "source|PSSR (as on PS5 Pro)|Standard|it isn.t available for this version of the game;"'
+check "the title and version in the log" 'grep -q "for this version of the game (no PSSR route for $ID 01.000.000)" "$T/share/KytyPS5-Native/logs/$ID.log"'
+check "1080 to 4K" 'envv KYTY_FALLBACKS | grep -q "output|1080p (game.s upscaler)|4K (as on PS5)|it works only with Upscaler: Game.s own$"'
 check "notices named as the rows" 'grep -q "Image source changed$" "$T/emu-env" && grep -q "^Upscale to changed$" "$T/emu-env"'
 rm -rf "$T"
 
@@ -128,7 +131,8 @@ echo "== Dynamic preset with FSR 3.1 runs Quality, said (G47)"
 setup fsr3 0 KYTY_UPSCALE_PRESET=dynamic
 run
 check "quality patch" 'patch_is quality'
-check "said" 'envv KYTY_FALLBACKS | grep -q "^render|Dynamic (the game.s own)|Quality|FSR 3.1.4 (Kyty) needs a fixed render size"'
+check "said" 'envv KYTY_FALLBACKS | grep -q "^render|the game.s own size|1440p|FSR 3.1.4 (Kyty) needs one fixed size$"'
+check "notice, in words for a size" 'grep -q "1440p is used instead of the game.s own size: FSR 3.1.4 (Kyty) needs one fixed size\.$" "$T/emu-env"'
 rm -rf "$T"
 
 echo "== title-defaults game (unchanged)"
@@ -173,6 +177,15 @@ setup fsr3 1
 run
 check "HDR run" 'grep -q -- "--hdr" "$T/emu-env" 2> /dev/null || grep -q "no HDR composite" "$T/share/KytyPS5-Native/logs/$ID.log" 2> /dev/null'
 check "upscaler game" '[ "$(envv KYTY_UPSCALER)" = game ]'
+check "said" 'envv KYTY_FALLBACKS | grep -q "^upscaler|FSR 3.1.4 (Kyty)|Game.s own|Kyty.s upscalers work only without HDR in this game$"'
+check "the cause in the log" 'grep -q "no HDR composite" "$T/share/KytyPS5-Native/logs/$ID.log"'
+rm -rf "$T"
+
+echo "== HDR on for this game and the screen not in HDR: said what to do"
+setup game 0
+mkdir -p "$C/hdr"; echo on > "$C/hdr/$ID"
+run
+check "said" '[ "$(envv KYTY_FALLBACKS)" = "hdr|HDR|SDR|the screen is not in HDR. Turn HDR on in Steam, Settings, Display" ]'
 rm -rf "$T"
 
 echo "== HDR, the env file's fsr3 (the player's): kept"
@@ -296,6 +309,9 @@ if [ -f "$REPO/beta/title-defaults/PPSA21567.json" ]; then
 	check "marked untested" '[ "$(envv KYTY_MENU_PROFILE_UNTESTED)" = 1 ]'
 	check "title-defaults preset" '[ "$(envv KYTY_UPSCALE_PRESET)" = performance ]'
 	check "patch left out: its original bytes are not in this executable" '[ -z "$(envv KYTY_RENDER_PRESET_PATCH)" ]'
+	check "said" 'envv KYTY_FALLBACKS | grep -q "render|1080p|the game.s own size|this version of the game renders at its own size only"'
+	check "notice starts as a sentence" 'grep -q "The game.s own size is used instead of 1080p: this version of the game renders at its own size only\.$" "$T/emu-env"'
+	check "the patch in the log" 'grep -q "its own size only (.*\.json does not match this executable)" "$T/share/KytyPS5-Native/logs/$ID.log"'
 	check "every preset offered" '[ "$(envv KYTY_MENU_RENDER_PRESETS)" = dlaa,ultra_quality,quality,balanced,performance,ultra_performance ]'
 	rm -rf "$T"
 	ID=TEST00001
@@ -335,7 +351,7 @@ if ls "$REPO/beta/title-profiles/"PPSA10112-*.json > /dev/null 2>&1; then
 	for sw in KYTY_RENDER_DRS_UPSAMPLING KYTY_RENDER_DRS_BOUNDS; do
 		setup_eng "$sw=0"
 		check "$sw=0: not offered" '[ -z "$(envv KYTY_MENU_OUTPUT_HLX)" ]'
-		check "$sw=0: 4K, and said so" '[ -z "$(envv KYTY_UPSCALE_OUTPUT)" ] && [[ "$(envv KYTY_FALLBACKS)" = "output|1440p|4K (as on PS5)|"* ]]'
+		check "$sw=0: 4K, and said so" '[ -z "$(envv KYTY_UPSCALE_OUTPUT)" ] && [[ "$(envv KYTY_FALLBACKS)" = "output|1440p|4K (as on PS5)|a flag switches it off (Decky, Flags)" ]]'
 		rm -rf "$T"
 	done
 	ID=TEST00001
