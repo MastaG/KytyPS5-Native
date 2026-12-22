@@ -1492,7 +1492,11 @@ static void acm_async_start(uint32_t batch, std::vector<AcmConvJob>&& jobs) {
 			pthread_setname_np(pthread_self(), "kyty-acm");
 			// The console's DSP: real time as the audio decoders are, or the title's workers starve it (57 ms for
 			// a 40 us job measured on CPUs 0-11) and the title waits for its reverb.
-			Common::Thread::RunAsDevice("KYTY_AUDIO_RT");
+			// Real-time only with an explicit KYTY_AUDIO_RT=1 (#76; RunAsDevice alone is on unless =0, which would make the
+			// KYTY_ACM_ASYNC worker real-time for everyone who already has that switch set). New behaviour stays opt-in.
+			if (const char* rt = std::getenv("KYTY_AUDIO_RT"); rt != nullptr && std::strcmp(rt, "1") == 0) {
+				Common::Thread::RunAsDevice("KYTY_AUDIO_RT");
+			}
 			for (;;) {
 				std::pair<uint32_t, std::vector<AcmConvJob>> work;
 				{
