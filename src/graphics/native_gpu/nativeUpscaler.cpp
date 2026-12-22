@@ -4312,7 +4312,7 @@ std::string Status() {
 	return line;
 }
 
-// The PSSR route with a Kyty upscaler asked and no HLX frame for a while: why its spatial path (scale4_a0) writes the
+// The PSSR route and no HLX frame for a while, whichever upscaler is chosen: why its spatial path (scale4_a0) writes the
 // frames instead, else nullptr. 5 s of them in a row (30 s while the helper starts: its first start compiles shaders).
 const char* PssrSpatialWhy() {
 	const int64_t since = g_pssr_spatial_since_ms.load();
@@ -4324,6 +4324,7 @@ const char* PssrSpatialWhy() {
 	if (starting) return "the HLX helper is still starting";
 	if (std::strcmp(r, "memory") == 0) return "not enough free memory for the HLX helper";
 	if (std::strcmp(r, "contract") == 0) return "the game's PSSR inputs are outside what HLX takes";
+	if (std::strcmp(r, "own") == 0) return "with PSSR as the image source the game has no upscaler of its own";
 	if (std::strcmp(r, "settings") == 0) return "the frame generation chosen does not run on the PSSR route";
 	if (std::strcmp(r, "layout") == 0) return "the HLX helper is set up again and again for the game's sizes";
 	if (std::strcmp(r, "unavailable") == 0) return "the HLX helper stopped or is being replaced";
@@ -4349,10 +4350,10 @@ void FallbackTick() {
 	const char* asked    = g_full_missing.load() ? UpscalerName(UpscalerKind::HlxFull) : UpscalerName(up);
 	const char* game     = UpscalerName(UpscalerKind::Game);
 	std::string running, why;
-	if (up != UpscalerKind::Game) {
-		if (const char* w = pssr_route ? PssrSpatialWhy() : nullptr; w != nullptr) {
-			running = "Kyty's spatial upscale (bicubic)", why = w;
-		} else if (!TitleSupported()) {
+	if (const char* w = pssr_route ? PssrSpatialWhy() : nullptr; w != nullptr) {
+		running = "Kyty's spatial upscale (bicubic)", why = w; // (as PssrPacket says it: the same words, or the two undo each other)
+	} else if (up != UpscalerKind::Game) {
+		if (!TitleSupported()) {
 			// (the PSSR route alone: none of the profile's checks below)
 		} else if (!RuntimeVerified() && g_fail_written.load()) {
 			std::lock_guard lock(g_check_mutex);
@@ -7243,7 +7244,8 @@ constexpr uint64_t kPssrShaderKey = ~0ull;
 // else why not (the caller writes the spatial output instead).
 const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs::Graphics::Pssr::Request& r,
                          const Libs::Graphics::Pssr::Extension& e, bool* reset_out, Temporal::History* next_out) {
-	if (GetMode() != Mode::Hlx || (g_framegen.load() != static_cast<int>(FrameGenMode::Off) && !PssrFrameGen()))
+	if (GetMode() != Mode::Hlx) return "own"; // (the game's own upscaler chosen)
+	if (g_framegen.load() != static_cast<int>(FrameGenMode::Off) && !PssrFrameGen())
 		return "settings"; // (an output height: InitDevice lays HLX's output out at it, scale4_a0 stretches it)
 	g_pssr_reverse_depth.store((r.flags & Libs::Graphics::Pssr::kReverseDepth) != 0, std::memory_order_relaxed);
 	if (!g_hlx_healthy.load() || g_hlx_retire.load() || g_dev.state.load() < 0) return "unavailable";
