@@ -605,10 +605,6 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "upscaler_fit",
           },
           {
-            ...f("KYTY_HLX_DEFER_FREE", "Free after the GPU is done", "Off", "When HLX FSR 4, HLX DLSS or FSR 3.1.4 (Kyty) stops during play (out of memory, a menu switch), its images are freed only once the GPU has finished every frame that still reads them, instead of after a fixed one-second wait. Without it a frame queued behind a slow one can read freed memory and hang the GPU. At most two stopped sets wait, each at most 10 s"),
-            needs: "hlx_defer_free",
-          },
-          {
             ...f("KYTY_UPSCALER_RR_COMPOSITE", "Upscale at the final composite", "Off", "With an upscaler picked and a lower Render resolution written at start, the upscaler works at the game's final composite and writes the output size. For a game whose TAA writes at its render size, where an upscaler at the TAA upscales nothing. Needs an upscaler profile that names the final composite"),
             needs: "rr_composite",
           },

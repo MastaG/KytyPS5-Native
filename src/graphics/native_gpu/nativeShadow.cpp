@@ -1,3 +1,4 @@
+#include "common/childLauncher.h"
 #include "common/liveFlags.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/nativePassCapture.h"
@@ -6431,8 +6432,17 @@ public:
 	static void RunHangHook() {
 		if (const char* hook = std::getenv("KYTY_NATIVE_GPU_HANG_HOOK"); hook != nullptr && hook[0] != '\0') {
 			std::fprintf(stderr, "native shadow: running the hang hook: %s\n", hook);
-			const int r = std::system(hook);
-			std::fprintf(stderr, "native shadow: hang hook done (%d)\n", r);
+			// Not std::system: its child would wait in the GPU driver for the work of the ring that hangs (common/childLauncher.h).
+			Common::ChildLauncher::Request start;
+			start.program = "/bin/sh";
+			start.args    = {"sh", "-c", hook};
+			start.env     = Common::ChildLauncher::Environment();
+			Common::ChildLauncher::Child child;
+			int                          st = -1;
+			const int                    r  = Common::ChildLauncher::Spawn(start, &child);
+			const bool                   ok = r == 0 && Common::ChildLauncher::Exited(child, 120000, &st);
+			std::fprintf(stderr, "native shadow: hang hook %s (%d)\n", ok ? "done" : r != 0 ? "could not start" : "still runs after 120 s", r != 0 ? r : st);
+			if (r == 0 && !ok) (void)Common::ChildLauncher::Kill(child, 2000);
 		}
 	}
 

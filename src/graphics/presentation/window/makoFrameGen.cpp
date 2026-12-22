@@ -12,6 +12,7 @@
 // Ownership of the shared images passes through VK_QUEUE_FAMILY_EXTERNAL each time, in GENERAL layout (the program's
 // rule). If the program ends or stops answering, the timeline is signalled from here so no presenter submission
 // waits for it, and frame generation stays off.
+#include "common/childLauncher.h"
 #include "graphics/presentation/window/makoFrameGen.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
@@ -40,11 +41,9 @@
 #if defined(__linux__)
 #include <poll.h>
 #include <signal.h>
-#include <spawn.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <sys/wait.h>
 #include <unistd.h>
 extern char** environ; // NOLINT
 #endif
@@ -417,45 +416,35 @@ struct Generator::Impl {
 			return false;
 		}
 		// The program's environment: Kyty's, without preloads or a frame-generation layer of its own.
-		std::vector<std::string> vars {"DISABLE_MAKO=1", "DISABLE_VK_LAYER_VALVE_steam_overlay_1=1",
+		Common::ChildLauncher::Request start;
+		std::vector<std::string>       vars {"DISABLE_MAKO=1", "DISABLE_VK_LAYER_VALVE_steam_overlay_1=1",
 		                               "DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1"};
 		for (char** e = environ; e != nullptr && *e != nullptr; e++) {
 			const std::string v(*e);
 			if (v.rfind("LD_PRELOAD=", 0) == 0 || v.rfind("ENABLE_MAKO=", 0) == 0 || v.rfind("DISABLE_MAKO=", 0) == 0) continue;
 			vars.push_back(v);
 		}
-		std::vector<char*> envp;
-		for (auto& v: vars) envp.push_back(v.data());
-		envp.push_back(nullptr);
-		std::string              program(host);
-		std::string              package = MakoModel::HostPackage(); // (KYTY_MAKO_FG_PACKAGE, or the downloaded program's)
-		std::vector<char*>       argv {program.data()};
-		if (!package.empty()) argv.push_back(package.data());
-		argv.push_back(nullptr);
-		posix_spawn_file_actions_t actions;
-		posix_spawnattr_t          attributes;
-		sigset_t                   none;
-		sigset_t                   all;
-		sigemptyset(&none);
-		sigfillset(&all);
-		posix_spawn_file_actions_init(&actions);
-		posix_spawn_file_actions_adddup2(&actions, sv[1], kHostFd);
-		posix_spawnattr_init(&attributes);
-		posix_spawnattr_setsigmask(&attributes, &none);
-		posix_spawnattr_setsigdefault(&attributes, &all);
-		posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
-		pid_t      pid    = 0;
-		const int  result = posix_spawn(&pid, program.c_str(), &actions, &attributes, argv.data(), envp.data());
-		posix_spawn_file_actions_destroy(&actions);
-		posix_spawnattr_destroy(&attributes);
+		const std::string package = MakoModel::HostPackage(); // (KYTY_MAKO_FG_PACKAGE, or the downloaded program's)
+		start.program = host;
+		start.args    = {host};
+		if (!package.empty()) start.args.push_back(package);
+		start.env   = std::move(vars);
+		start.fd    = sv[1];
+		start.fd_as = kHostFd;
+		Common::ChildLauncher::Child first;
+		const int                    result = Common::ChildLauncher::Spawn(start, &first); // (not by this process: childLauncher.h)
 		close(sv[1]);
 		if (result != 0) {
 			close(sv[0]);
 			Off(std::string("cannot start ") + host + ": " + std::strerror(result));
 			return false;
 		}
-		while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
-		} // (the first process exits at once; the program goes on in the background)
+		if (!Common::ChildLauncher::Exited(first, 10000)) { // (the first process exits at once; the program goes on in the background)
+			(void)Common::ChildLauncher::Kill(first, 2000);
+			close(sv[0]);
+			Off(std::string(host) + " did not go to the background within 10 s");
+			return false;
+		}
 		control = sv[0];
 		ReplyTimeout(control, kSetupSecs);
 		std::string why;
