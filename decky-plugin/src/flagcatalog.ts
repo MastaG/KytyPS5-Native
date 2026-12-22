@@ -96,7 +96,7 @@ export const FLAG_TABS: FlagTab[] = [
             ["2", "Through stubs"],
             ["0", "Off"],
           ]),
-          f("KYTY_NATIVE_GPU_POPS_SLEEP", "Pixel-ordering wait sleep", "0", "Lengthens the sleep in ordered pixel shader wait loops, where waiting waves can starve the ones they wait for and hang the GPU", nums("0", "16", "64", "256")),
+          f("KYTY_NATIVE_GPU_POPS_SLEEP", "Pixel-ordering wait sleep", "64", "The sleep in ordered pixel shader wait loops that have none of their own. Without it waiting waves can starve the ones they wait for and hang the GPU; 0 leaves the loops as the game wrote them", nums("0", "16", "64", "256")),
         ],
       },
       {
@@ -244,9 +244,14 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "menu_legacy",
           },
           {
-            ...f("KYTY_FALLBACK_TICK", "Notices while no menu is open", "Off", "Off by default: when an image option stops running as set (for example the upscaler's helper stops and Kyty's own upscale takes over), the notice and this plugin's Image page wait until a menu or overlay is next shown. On: both follow within a quarter of a second, also while no menu or overlay is drawn, at a cost in frame time (a steady 29 fps dipped to 25 in one title)", [
+            ...f("KYTY_FALLBACK_TICK", "Notices while no menu is open", "Off", "Off by default: when an image option stops running as set (for example the upscaler's helper stops and Kyty's own upscale takes over), the notice and this plugin's Image page wait until a menu or overlay is next shown. On: both follow within a quarter of a second, also while no menu or overlay is drawn; one title dipped with it (a steady 29 fps to 25). Own thread: the same, checked away from the frames", [
               ["1", "On"],
+              ["2", "Own thread"],
             ]),
+            needs: "fallback_tick",
+          },
+          {
+            ...f("KYTY_FALLBACK_TICK_LOG", "Log the cost of the notice check", "Off", "Diagnostic. Off: the log gets a line only when one check took 2 ms or more. On: a line every 10 seconds with how many checks ran, their mean and longest time, and the longest time of each part (fallback check, notice, plan file)"),
             needs: "fallback_tick",
           },
         ],
@@ -646,6 +651,7 @@ export const FLAG_TABS: FlagTab[] = [
           { ...f("KYTY_RENDER_STEP_TABLE", "Resolution step patch", "On", "Off: Render resolution leaves the game's resolution steps as the game has them"), needs: "rr_step" },
           { ...f("KYTY_RENDER_DRS_BOUNDS", "Dynamic resolution bounds", "On", "Off: Render resolution leaves the game's dynamic resolution bounds as the game sets them"), needs: "rr_bounds" },
           { ...f("KYTY_RENDER_DRS_LOCK", "Dynamic resolution: one fixed size", "Off", "Diagnostic: the dynamic resolution minimum is set to the maximum, so the game renders at one size"), needs: "rr_bounds" },
+          { ...f("KYTY_RENDER_DRS_UPSAMPLING", "Upscaler writes at the screen's size", "On", "Off: with a Kyty upscaler the game's anti-aliasing step stays at the render size; the upscaler then only smooths edges and the game stretches the picture to the screen"), needs: "rr_upsampling" },
           { ...f("KYTY_RENDER_FIXED_TIER", "Fixed resolution tier", "On", "Off: Render resolution leaves the game's own Fixed Resolution setting alone"), needs: "rr_tier" },
         ],
       },

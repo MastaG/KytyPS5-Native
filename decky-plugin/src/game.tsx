@@ -559,7 +559,7 @@ function SettingsTab(props: {
         label: `${h}p${h === game.rr_game_floor ? " (PS5)" : ""}${h === ceiling ? " · the upper limit" : ""}`,
       }));
     if (!floorValues.some((v) => v.data === floor))
-      floorValues.unshift({ data: floor, label: `${floorShown}p · ${floor ? `${floor}p` : "the PS5's 900p"} capped at the upper limit` });
+      floorValues.unshift({ data: floor, label: `${floorShown}p · ${floor ? `${floor}p` : `the PS5's ${game.rr_game_floor}p`} capped at the upper limit` });
     const writeFloor = (f: number) =>
       apply({ rr: kind === "default" && f ? "game" : game.rr, rr_floor: f }, () =>
         setRenderResolution(game.title_id, withFloor(kind === "default" && f ? "game" : game.rr, f)));
@@ -584,9 +584,9 @@ function SettingsTab(props: {
               ? "Scale: of the Performance mode's 1440p (the Cinematic mode keeps native 4K). Fixed: that height in the " +
                 "Performance and the Cinematic mode. The output stays 4K. "
               : bounds
-              ? "The game's resolution is dynamic (900p to 1296p on a PS5): Scale and Fixed set the upper limit" +
+              ? `The game's resolution is dynamic (${game.rr_game_floor}p to ${game.rr_ps5}p on a PS5): Scale and Fixed set the upper limit` +
                 (floorRow ? ", Lowest the lower one" : ", Scale moves both limits") +
-                ". Above 1296p the game allocates larger render buffers once. "
+                (game.rr_ps5 < 2160 ? `. Above ${game.rr_ps5}p the game allocates larger render buffers once. ` : ". ")
               : tier
               ? "Game: dynamic resolution as on a PS5 (up to 1368p in a level). Fixed: one render size in every " +
                 "scene (the game's Fixed Resolution setting). 2160, 1872 and 1368p are sizes the game offers; the sizes " +
@@ -630,7 +630,7 @@ function SettingsTab(props: {
           <DropdownItem
             label="Lowest"
             description={
-              "The smallest size the game's dynamic resolution may drop to in a heavy scene (900p on a PS5). Lower keeps " +
+              `The smallest size the game's dynamic resolution may drop to in a heavy scene (${game.rr_game_floor}p on a PS5). Lower keeps ` +
               "the frame rate up with a softer picture; higher keeps the picture sharper and lets the frame rate drop. " +
               "Never above the upper limit. In the game's Home menu it also changes during play" +
               envNote("KYTY_RENDER_RESOLUTION")

@@ -60,6 +60,8 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <thread>
+#include <pthread.h>
 
 // "v<version> · <commit> · built <time>" for the Main page (src/buildTime.cpp, linked into kyty_emulator only). This weak
 // default (empty: no line) is what the test programs, which do not link that file, get.
@@ -305,11 +307,13 @@ std::vector<std::string> RenderChoices() {
 
 // "" first (4K), then the heights the upscaler of the next start offers (the Upscaling page's, kept in the menu file).
 std::vector<std::string> OutputChoices() {
-	std::vector<std::string> out {""};
+	std::vector<std::string> out; // lowest first, the screen's size ("") last, as the catalog's row
 	const bool hlx = NativeUpscaler::TitleSupported() && NativeUpscaler::CurrentSettings().upscaler != NativeUpscaler::UpscalerKind::Game;
-	for (const auto& h: SplitList(std::getenv(hlx ? "KYTY_MENU_OUTPUT_HLX" : "KYTY_MENU_OUTPUT_GAME"))) {
-		if (h == "1800" || h == "1440" || h == "1080") out.push_back(h);
+	const auto offered = SplitList(std::getenv(hlx ? "KYTY_MENU_OUTPUT_HLX" : "KYTY_MENU_OUTPUT_GAME"));
+	for (const char* h: {"1080", "1440", "1800"}) {
+		if (std::find(offered.begin(), offered.end(), h) != offered.end()) out.emplace_back(h);
 	}
+	out.emplace_back("");
 	return out;
 }
 
@@ -513,10 +517,10 @@ RrView RrViewNow() {
 		const auto i  = Loader::RenderDrsBounds::State();
 		v.unavailable = i.status != 1;
 		v.drs         = true;
-		v.scales      = std::vector<int>(std::begin(RR::kScaleSteps), std::end(RR::kScaleSteps));
+		v.scales      = RR::ScaleSteps(static_cast<int>(std::floor(100.0 * 100.0 / i.game_max + 0.5))); // up to the 2160p output
 		v.heights     = RR::FixedHeights(2160);
-		v.ps5_h       = static_cast<int>(std::lround(2160.0 * Loader::RenderDrsBounds::kGameMax / 100.0)); // 1296
-		v.now_h       = i.max > 0 ? static_cast<int>(std::lround(2160.0 * i.max / 100.0)) : 0;           // the upper bound now
+		v.ps5_h       = static_cast<int>(std::lround(2160.0 * i.game_max / 100.0)); // PPSA07631 1296, PPSA10112 2160
+		v.now_h       = i.max > 0 ? static_cast<int>(std::lround(i.output_h * i.max / 100.0)) : 0;      // the upper bound now (percent of the upscale target)
 	} else if (v.backend == RrBackend::Tier) {
 		const auto i  = Loader::RenderFixedTier::State();
 		v.unavailable = i.status != 1;
@@ -568,7 +572,8 @@ int RrHeight(const RrView& v, const RR::Choice& c) {
 	if (v.backend == RrBackend::Mode) return RR::ModeTableHeight(c, v.ps5_h);
 	if (v.backend == RrBackend::Tier) return c.kind == RR::Kind::Fixed ? c.value : 0;
 	if (v.backend == RrBackend::Bounds) {
-		const auto b = Loader::RenderDrsBounds::BoundsFor(static_cast<int>(c.kind), c.value, false);
+		const auto bi = Loader::RenderDrsBounds::State();
+		const auto b  = Loader::RenderDrsBounds::BoundsFor(static_cast<int>(c.kind), c.value, false, 0, bi.game_min, bi.game_max);
 		return b.max > 0 ? static_cast<int>(std::lround(2160.0 * b.max / 100.0)) : 0;
 	}
 	if (v.backend != RrBackend::Table || c.kind == RR::Kind::Game || c.kind == RR::Kind::Default) return 0;
@@ -584,7 +589,7 @@ int RrCeilingHeight(const RrView& v, const RR::Choice& c) {
 	return h > 0 ? h : v.ps5_h;
 }
 int RrGameFloorHeight() {
-	return static_cast<int>(std::lround(2160.0 * Loader::RenderDrsBounds::kGameMin / 100.0)); // 900
+	return static_cast<int>(std::lround(2160.0 * Loader::RenderDrsBounds::State().game_min / 100.0)); // PPSA07631 900, PPSA10112 1296
 }
 std::vector<int> RrFloorHeights(const RrView& v, const RR::Choice& c) {
 	return RR::Upto(RR::kFloorHeights, std::size(RR::kFloorHeights), RrCeilingHeight(v, c));
@@ -636,9 +641,9 @@ std::string RrStatus(const RrView& v) {
 		if (v.unavailable) return "This version of the game is not the one its resolution controls were found in.";
 		const auto i = Loader::RenderDrsBounds::State();
 		if (!i.ready) return "Waiting for the game's resolution settings";
-		std::string st = RR::StatusLine("", v.ps5_h, true, static_cast<int>(std::lround(2160.0 * Loader::RenderDrsBounds::kGameMin / 100.0)),
+		std::string st = RR::StatusLine("", v.ps5_h, true, static_cast<int>(std::lround(2160.0 * i.game_min / 100.0)),
 		                                v.ps5_h, 0);
-		st += " \xc2\xb7 now " + std::to_string(static_cast<int>(std::lround(2160.0 * i.min / 100.0))) + "-" + std::to_string(v.now_h) + "p";
+		st += " \xc2\xb7 now " + std::to_string(static_cast<int>(std::lround(i.output_h * i.min / 100.0))) + "-" + std::to_string(v.now_h) + "p";
 		return i.held ? st + " \xc2\xb7 held" : st;
 	}
 	if (v.backend == RrBackend::Mode) { // at start only: what this start renders
@@ -833,6 +838,10 @@ V2Image V2ImageNow() {
 	c.despeckle_route     = DespeckleApplies(UpscalerKind::Hlx);
 	c.outputs_kyty        = EnvHeights("KYTY_MENU_OUTPUT_HLX");
 	c.outputs_game        = EnvHeights("KYTY_MENU_OUTPUT_GAME");
+	const auto drs        = Loader::RenderDrsBounds::State();
+	c.output_caps_render  = drs.target;
+	c.output_live         = drs.target;
+	c.output_now          = drs.target ? drs.output_h : 0;
 	if (const int h = StartOutputHeight(); h > 0) { // the output this start runs at is one the title takes (G41)
 		auto& o = h == 1080 && std::find(c.outputs_kyty.begin(), c.outputs_kyty.end(), 1080) == c.outputs_kyty.end() ? c.outputs_game : c.outputs_kyty;
 		if (std::find(o.begin(), o.end(), h) == o.end()) o.push_back(h);
@@ -1391,7 +1400,14 @@ void SaveMenuChoiceNow() {
                     IP::ReasonText(V2Opt(im.plan, k, i).reason);
             return true;
 		};
-		if (blocked(IP::RowKey::Output, next.output)) next.output.clear();
+		if (blocked(IP::RowKey::Output, next.output)) {
+			next.output.clear();
+			// (live: the size in use goes on, so it is the one kept)
+			if (const auto drs = Loader::RenderDrsBounds::State(); drs.target) {
+				const std::string now = std::to_string(drs.output_h);
+				if (const int i = IP::OptionIndex(IP::RowKey::Output, now); i >= 0 && V2Opt(im.plan, IP::RowKey::Output, i).ok) next.output = now;
+			}
+		}
 		if (blocked(IP::RowKey::Source, next.source)) next.source.clear();
 		if (blocked(IP::RowKey::FrameGen, next.framegen)) next.framegen.clear();
 		if (blocked(IP::RowKey::MakoVariant, next.mako[0])) next.mako[0].clear();
@@ -1497,7 +1513,18 @@ void SaveMenuChoiceNow() {
 	}
 }
 
+// Menu V2, a title whose engine takes the upscale target itself (loader/renderDrsBounds): the target follows the Upscale to
+// row as the running upscaler's plan has it. A greyed size is only shown, with its reason, and the size in use goes on; it
+// is sent once another row's change makes it valid (each change ends in SaveMenuChoice).
+void V2SendOutput() {
+	if (!MenuV2() || !Loader::RenderDrsBounds::State().target) return;
+	const V2Image im = V2ImageNow();
+	const int     i  = im.plan_now.Row(IP::RowKey::Output).selected;
+	if (V2Opt(im.plan_now, IP::RowKey::Output, i).ok) Loader::RenderDrsBounds::RequestOutput(std::atoi(IP::OptionValue(IP::RowKey::Output, i)));
+}
+
 void SaveMenuChoice() {
+	V2SendOutput();
 	if (MenuV2() && GameMenuOpen()) {
 		g_save_pending.store(true);
 		return;
@@ -1602,7 +1629,9 @@ void V2StepImage(IP::RowKey k, int step) {
 					break;
 				case IP::RowKey::Output: {
 					const int at  = IP::OptionIndex(k, g_next.output);
-					g_next.output = IP::OptionValue(k, cyc(at, IP::OptionCount(k)));
+					const int to  = cyc(at >= 0 ? at : IP::OptionIndex(k, ""), IP::OptionCount(k)); // (an unknown value runs as 4K)
+					g_next.output = IP::OptionValue(k, to);
+					// (a title whose engine takes the target itself: SaveMenuChoice below sends it, V2SendOutput)
 					break;
 				}
 				case IP::RowKey::Fit: toggle(g_next.fit, "1", "0", im.want.fit); break;
@@ -1646,6 +1675,7 @@ void StepUpscaling(UpscalingItem item, int step) {
 			// A value no longer offered (another upscaler, another wrapper) steps to the first or last choice.
 			const int at = it != choices.end() ? static_cast<int>(it - choices.begin()) : (step < 0 ? 0 : n - 1);
 			cur          = choices[static_cast<size_t>((at + (step < 0 ? n - 1 : 1)) % n)];
+			if (item == UpItemOutput && Loader::RenderDrsBounds::State().target) Loader::RenderDrsBounds::RequestOutput(std::atoi(cur.c_str()));
 		}
 		SaveMenuChoice();
 		g_revision.fetch_add(1, std::memory_order_acq_rel);
@@ -2259,7 +2289,8 @@ int NextStartChanges() {
 		std::scoped_lock lock(g_next_mutex);
 		z = g_next0;
 	}
-	int c = static_cast<int>(n.preset != z.preset) + static_cast<int>(n.output != z.output) +
+	// (the Upscale to row is live where the engine takes the target itself)
+	int c = static_cast<int>(n.preset != z.preset) + static_cast<int>(n.output != z.output && !Loader::RenderDrsBounds::State().target) +
 	        static_cast<int>(n.hlx_backend != z.hlx_backend) + static_cast<int>(n.source != z.source) +
 	        static_cast<int>(n.framegen != z.framegen) + static_cast<int>(n.fit != z.fit);
 	for (int i = 0; i < 4; i++) c += static_cast<int>(n.mako[i] != z.mako[i]);
@@ -2733,7 +2764,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	}
 
 	// (Upscale to: the size the upscaler produces, beside the upscaler's rows)
-	if (shown(RowKey::Output)) push(cat_row(RowKey::Output, std::max(IP::OptionIndex(RowKey::Output, NextStartChoice().output), 0)));
+	if (shown(RowKey::Output)) push(cat_row(RowKey::Output, std::max(im.plan.Row(RowKey::Output).selected, 0)));
 
 	// -- Display --
 	heading("display");
@@ -4981,18 +5012,74 @@ void PlanFileTick() {
 	}
 }
 
-void GameMenuIdleTick() noexcept {
-	static const bool on = [] {
-		// Off by default: the tick runs on the present / flip path, and on PPSA01547 it took a steady 29 fps down to
-		// dips of 25 (2026-12-22, no upscaler, so nothing to fall back from). KYTY_FALLBACK_TICK=1 turns it on.
-		const char* e  = std::getenv("KYTY_FALLBACK_TICK");
-		const bool  on = e != nullptr && std::strcmp(e, "1") == 0;
-		if (on) {
+namespace {
+// KYTY_FALLBACK_TICK: 0 (default) = only from the overlay's frame, 1 = also from presents and direct flips, 2 = from a
+// thread of its own. Off by default (owner, 2026-12-22): with it on, PPSA01547 dipped from a steady 29 fps to 25 on one
+// board without an upscaler, and it was gone with 0; the tick's own work was measured too small for that since, so the
+// cause is still open.
+int IdleTickMode() noexcept {
+	static const int mode = [] {
+		const char* e = std::getenv("KYTY_FALLBACK_TICK");
+		if (e != nullptr && std::strcmp(e, "1") == 0) {
 			std::fprintf(stderr, "game menu: KYTY_FALLBACK_TICK=1: fallbacks are ticked without an overlay too\n");
+			return 1;
 		}
-		return on;
+		if (e != nullptr && std::strcmp(e, "2") == 0) {
+			std::fprintf(stderr, "game menu: KYTY_FALLBACK_TICK=2: fallbacks are ticked from a thread of their own\n");
+			return 2;
+		}
+		return 0;
 	}();
-	if (!on) return;
+	return mode;
+}
+
+// The cost of GameMenuTick (under its mutex): one line per 10 s when a tick took 2 ms or more, or every 10 s with
+// KYTY_FALLBACK_TICK_LOG=1. Parts: the upscaler's fallback check, the notice, the plan file.
+struct TickCost {
+	uint64_t since = 0, sum = 0, max = 0, part_max[3] = {0, 0, 0};
+	unsigned n = 0;
+};
+void TickCostNote(TickCost& c, const uint64_t t[4]) noexcept {
+	static const bool always = [] {
+		const char* e = std::getenv("KYTY_FALLBACK_TICK_LOG");
+		return e != nullptr && e[0] == '1';
+	}();
+	if (c.since == 0) c.since = t[0];
+	const uint64_t all = t[3] - t[0];
+	c.n++;
+	c.sum += all;
+	c.max  = std::max(c.max, all);
+	for (int i = 0; i < 3; i++) c.part_max[i] = std::max(c.part_max[i], t[i + 1] - t[i]);
+	if (t[3] - c.since < 10000000000ull) return;
+	if (always || c.max >= 2000000ull) {
+		const int   mode  = IdleTickMode();
+		const auto  ms    = [](uint64_t ns) { return static_cast<double>(ns) / 1e6; };
+		std::fprintf(stderr,
+		             "game menu: tick: %u in %.1f s, mean %.3f ms, max %.3f ms (fallback check %.3f, notice %.3f, plan file %.3f), %s\n",
+		             c.n, ms(t[3] - c.since) / 1000.0, ms(c.sum) / c.n, ms(c.max), ms(c.part_max[0]), ms(c.part_max[1]),
+		             ms(c.part_max[2]),
+		             mode == 2 ? "own thread" : mode == 1 ? "frame path and overlay frames" : "overlay frames only");
+	}
+	c = {};
+}
+} // namespace
+
+void GameMenuIdleTick() noexcept {
+	const int mode = IdleTickMode();
+	if (mode == 0) return;
+	if (mode == 2) {
+		static std::once_flag started;
+		std::call_once(started, [] {
+			std::thread([] {
+				pthread_setname_np(pthread_self(), "kyty-menu-tick");
+				for (;;) {
+					std::this_thread::sleep_for(std::chrono::milliseconds(250));
+					GameMenuTick();
+				}
+			}).detach(); // (the process ends through quick_exit: emulator.cpp)
+		});
+		return;
+	}
 	static std::atomic<uint64_t> last {0};
 	const uint64_t               now = SDL_GetTicksNS();
 	uint64_t                     l   = last.load(std::memory_order_relaxed);
@@ -5001,14 +5088,21 @@ void GameMenuIdleTick() noexcept {
 }
 
 void GameMenuTick() noexcept {
-	static std::mutex            tick_mutex; // (the present thread, and GameMenuIdleTick from a direct flip)
+	static std::mutex            tick_mutex; // (the present thread, and GameMenuIdleTick from a direct flip or its thread)
 	const std::unique_lock<std::mutex> tick(tick_mutex, std::try_to_lock);
 	if (!tick.owns_lock()) return;
 	static std::once_flag migrated;
 	std::call_once(migrated, [] { MigrateMenuFile(); });
+	static TickCost cost; // (tick_mutex)
+	uint64_t        t[4];
+	t[0] = SDL_GetTicksNS();
 	NativeUpscaler::FallbackTick();
+	t[1] = SDL_GetTicksNS();
 	FallbackNoticeTick();
+	t[2] = SDL_GetTicksNS();
 	PlanFileTick();
+	t[3] = SDL_GetTicksNS();
+	TickCostNote(cost, t);
 }
 
 bool GameMenuWantsFrame() noexcept {

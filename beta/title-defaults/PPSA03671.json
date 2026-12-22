@@ -3,7 +3,6 @@
   "upscale_output": "3840x2160",
   "env": {
     "KYTY_AMM_APR_ORDER": "0",
-    "KYTY_NATIVE_GPU_POPS_SLEEP": "64",
     "KYTY_NATIVE_GPU_SPIN_PACER": "skip"
   }
 }

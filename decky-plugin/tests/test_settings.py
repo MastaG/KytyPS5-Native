@@ -4,6 +4,7 @@
 import asyncio
 import json
 import os
+import re
 import tempfile
 import unittest
 
@@ -274,6 +275,20 @@ class Launch(unittest.TestCase):
         q["runtime"]["resolution_controller"] = {"kind": "level_table_override"}
         self.put("kyty/title-profiles/Q-01.json", q)
         self.assertEqual(main._launch_settings("PPSA00003", "01.000.000")["outputs_hlx"], ["1800", "1440"])
+        # A profile that names the engine's upsampling shaders: with a Kyty that sets the engine's upscale target, and only
+        # while that backend's switches are on.
+        del q["runtime"]["resolution_controller"]
+        q["runtime"]["taa"] = {"upsampling_shader_hashes": ["0123456789abcdef"]}
+        self.put("kyty/title-profiles/Q-01.json", q)
+        self.assertEqual(main._launch_settings("PPSA00003", "01.000.000")["outputs_hlx"], [])
+        has, main._binary_has = main._binary_has, lambda path, mark: mark == main.RR_UPSCALE_TARGET_MARK
+        self.addCleanup(setattr, main, "_binary_has", has)
+        self.assertEqual(main._launch_settings("PPSA00003", "01.000.000")["outputs_hlx"], ["1800", "1440"])
+        for switch in ("KYTY_RENDER_DRS_UPSAMPLING", "KYTY_RENDER_DRS_BOUNDS"):
+            self.put("env/PPSA00003", switch + "=0\n")
+            self.assertEqual(main._launch_settings("PPSA00003", "01.000.000")["outputs_hlx"], [], switch)
+        os.remove(os.path.join(main.ENV_DIR, "PPSA00003"))
+        main._binary_has = has
         # title-defaults' "resolution" wins; output_game keeps 1080 only.
         self.put("kyty/title-defaults/PPSA00001.json", {"resolution": {"presets": ["quality", "performance", "native"],
                                                                        "output_game": [2160, 1080]}})
@@ -621,6 +636,22 @@ class Launch(unittest.TestCase):
             f.write(b"\0" + main.RENDER_RES_MARK + b"%s\0" + main.RENDER_RES_BOUNDS_MARK + b", cvars\0" + main.RENDER_RES_TIER_MARK + b", x\0")
         s = main._launch_settings("PPSA07631", "01.005.002")
         self.assertEqual((s["rr_supported"], s["rr_scales"][0], s["rr_ps5"], s["rr_drs"]), (True, 150, 1296, True))
+        # PPSA10112 01.000.001: the same backend with its own bounds (1296p..2160p); only with a Kyty that names it.
+        t = main._launch_settings("PPSA10112", "01.000.001")
+        self.assertEqual((t["rr_backend"], t["rr_supported"], t["rr_ps5"], t["rr_game_floor"], t["rr_scales"][0], t["rr_drs"]),
+                         ("bounds", False, 2160, 1296, 100, True))
+        with open(emu, "ab") as f:
+            f.write(b"\0PPSA10112 01.000.001\0")
+        self.assertTrue(main._launch_settings("PPSA10112", "01.000.001")["rr_supported"])
+        self.assertEqual(main._launch_settings("PPSA10112", "01.000.002")["rr_backend"], "")  # another version: no rows
+        self.assertTrue(main._flags("PPSA10112")["supports"]["rr_bounds"])
+        # The marks of this backend are strings Kyty really has (a log line reworded there takes the rows away here).
+        src = os.path.join(os.path.dirname(os.path.abspath(main.__file__)), "..", "src", "loader", "renderDrsBounds.cpp")
+        if os.path.isfile(src):
+            with open(src, "rb") as f:
+                text = re.sub(rb"//[^\n]*", b"", f.read())  # (the code only: a comment names them too)
+            for mark in [main.RENDER_RES_FLOOR_MARK, main.RR_UPSCALE_TARGET_MARK] + [m for m, _, _ in main.RENDER_RES_BOUNDS_ALL.values()]:
+                self.assertIn(mark, text)
         # Saros's Lowest row: only with a Kyty that takes ",min:" (RENDER_RES_FLOOR_MARK); the value without it in "rr".
         self.assertEqual((s["rr_floor_supported"], s["rr_floor"], s["rr_game_floor"]), (False, 0, 900))
         self.assertEqual(s["rr_floors"], [1296, 1080, 900, 810, 720, 648, 540, 450])
@@ -731,13 +762,13 @@ class Launch(unittest.TestCase):
             self.assertFalse(f["global_supported"])  # no wrapper script in the test's Kyty folder
             self.assertEqual(f["game"], {"KYTY_SYNC_FASTPATH": "1"})
             self.assertEqual(f["title_defaults"], {"KYTY_AMM_APR_ORDER": "0"})
-            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "ppsa38500_temporal": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "upscaler_fit": False, "hlx_defer_free": False, "rr_composite": False, "cinematic_scale": False, "present_direct_detile": False, "vrr_anchor": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "menu_legacy": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": False, "rr_mode": False, "rr_step": False, "rr_bounds": False, "rr_tier": False, "dmem_range_1000000000": False, "dmem_range_8000000000": False})  # no helper or Kyty in the test's folder
+            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "ppsa38500_temporal": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "upscaler_fit": False, "hlx_defer_free": False, "rr_composite": False, "cinematic_scale": False, "present_direct_detile": False, "vrr_anchor": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "menu_legacy": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": False, "rr_mode": False, "rr_step": False, "rr_bounds": False, "rr_upsampling": False, "rr_tier": False, "dmem_range_1000000000": False, "dmem_range_8000000000": False})  # no helper or Kyty in the test's folder
             helper = os.path.join(self.root, "hlx-helper.so")
             with open(helper, "wb") as fh:
                 fh.write(b"\0" * 100 + main.HLX_VULKAN_MARK + b" (HelixSR)\0")
             saved_helper, main.HLX_HELPER = main.HLX_HELPER, helper
             try:
-                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "ppsa38500_temporal": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "upscaler_fit": False, "hlx_defer_free": False, "rr_composite": False, "cinematic_scale": False, "present_direct_detile": False, "vrr_anchor": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "menu_legacy": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": True, "rr_mode": True, "rr_step": True, "rr_bounds": True, "rr_tier": True, "dmem_range_1000000000": True, "dmem_range_8000000000": True})
+                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "ppsa38500_temporal": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "upscaler_fit": False, "hlx_defer_free": False, "rr_composite": False, "cinematic_scale": False, "present_direct_detile": False, "vrr_anchor": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "menu_legacy": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": True, "rr_mode": True, "rr_step": True, "rr_bounds": True, "rr_upsampling": True, "rr_tier": True, "dmem_range_1000000000": True, "dmem_range_8000000000": True})
             finally:
                 main.HLX_HELPER = saved_helper
             emu = os.path.join(self.root, "kyty_emulator")

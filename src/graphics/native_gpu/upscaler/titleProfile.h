@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include "graphics/native_gpu/upscaler/hudlessCopy.h"
+#include "graphics/native_gpu/upscaler/motionReconstruct.h"
 
 #include <nlohmann/json.hpp>
 
@@ -71,6 +72,16 @@ struct TitleProfile {
 	std::vector<uint64_t> taa_consumer_hashes; // explicitly verified alternative consumers
 	bool     taa      = false;
 	uint64_t taa_hash = 0;
+	// taa.upsampling_shader_hashes: the same pass's shaders while the engine's TAA upsampling is on (Unreal Engine 4's
+	// r.TemporalAA.Upsampling: other permutations, other code hashes; the engine picks one by the render size's share of
+	// the output: below 50 %, 50 to 71 %, 71 to 100 %). Their descriptors are on the same paths; only the output image
+	// is larger than the inputs. A profile that names them lets Kyty turn the upsampling on with a Kyty upscaler
+	// (loader/renderDrsBounds WantUpsampling), so the upscaler writes at the output size. At most 8 are read.
+	std::vector<uint64_t> taa_upsampling_hashes;
+	[[nodiscard]] bool IsTaaUpsampling(uint64_t h) const {
+		return h != 0 && std::find(taa_upsampling_hashes.begin(), taa_upsampling_hashes.end(), h) != taa_upsampling_hashes.end();
+	}
+	[[nodiscard]] bool IsTaa(uint64_t h) const { return h != 0 && (h == taa_hash || IsTaaUpsampling(h)); }
 	Path     taa_color, taa_depth, taa_motion, taa_output, taa_keep_flag, taa_jitter; // taa_jitter: last offset = two floats
 	// A resolve that writes two images (static routes: taa.outputs): the displayed one and the next frame's history,
 	// told apart at run time (which one the next invocation reads back); taa.history: the history read's path(s).
@@ -122,6 +133,13 @@ struct TitleProfile {
 	std::vector<uint64_t> taa_keep_taa_hashes_hdr;
 	float    taa_near = 0.1f, taa_far = 10000.0f, taa_fov = 1.0f;
 	bool     taa_depth_linear = false; // "depth_linear": the depth input is view depth (converted to reversed Z at near 0.1)
+	// "motion_vectors": "ue4_velocity_depth_v1" with "motion_reconstruction": {"view": [ud, off...] (the path to the view
+	// constant buffer's V#), "clip_to_prev_clip": its matrix's byte offset there, "velocity_scale", "velocity_bias"}: the
+	// motion input is a UE4 velocity image (moving objects only, encoded); mv_ue4.s writes the full UV motion field into
+	// the upscaler's motion region instead of a copy (motionReconstruct.h). Off unless a profile names it.
+	bool                      taa_mv_reconstruct = false;
+	Path                      taa_mv_view;
+	MotionReconstruct::Params taa_mv_params;
 	uint32_t taa_hlx_flags = 0;     // 0: Kyty's default
 	// Frame generation's HUD-less frame: the title's final composite (pixel shader hash) draws its UI over this scene
 	// (a T# path from the composite's user data); Kyty saves sRGB(scene) there (fg_hudless.s). 0: none.
@@ -265,6 +283,12 @@ inline TitleProfile LoadTaaBlock(TitleProfile p, const Json* r, bool static_rout
 	}
 	const std::string hash = JStr(JGet(t, "shader_hash"));
 	p.taa_hash             = hash.empty() ? 0 : std::strtoull(hash.c_str(), nullptr, 16);
+	if (const Json* uh = JGet(t, "upsampling_shader_hashes"); uh != nullptr && uh->is_array()) {
+		for (const auto& e: *uh) {
+			const uint64_t h = e.is_string() ? std::strtoull(JStr(&e).c_str(), nullptr, 16) : 0;
+			if (h != 0 && p.taa_upsampling_hashes.size() < 8) p.taa_upsampling_hashes.push_back(h);
+		}
+	}
 	const Json* j          = JGet(t, "jitter");
 	const Json* dj         = JGet(t, "depth");
 	p.taa_depth_target     = (static_route || JStr(JGet(t, "depth_source")) == "depth_target") && (dj == nullptr || dj->is_null());
@@ -335,7 +359,18 @@ inline TitleProfile LoadTaaBlock(TitleProfile p, const Json* r, bool static_rout
 		p.taa_jitter_sign[1] = JFloat(&(*sg)[1], 1.0f);
 	}
 	const std::string mv = JStr(JGet(t, "motion_vectors"));
-	ok                   = ok && (mv == "uv_current_minus_previous" || mv == "uv_previous_minus_current" || static_route);
+	if (mv == "ue4_velocity_depth_v1") { // (motionReconstruct.h; the field it writes is UV current minus previous)
+		const Json* mr  = JGet(t, "motion_reconstruction");
+		uint64_t    off = 0;
+		p.taa_mv_reconstruct = mr != nullptr && JPath(JGet(mr, "view"), &p.taa_mv_view) && !p.taa_mv_view.inline_ud &&
+		                       JU64(JGet(mr, "clip_to_prev_clip"), &off) && off < 0x10000u;
+		p.taa_mv_params.matrix_off     = static_cast<uint32_t>(off);
+		p.taa_mv_params.velocity_scale = JFloat(JGet(mr, "velocity_scale"), 0.0f);
+		p.taa_mv_params.velocity_bias  = JFloat(JGet(mr, "velocity_bias"), 0.0f);
+		p.taa_mv_reconstruct           = p.taa_mv_reconstruct && p.taa_mv_params.Valid();
+	}
+	ok                   = ok && (mv == "uv_current_minus_previous" || mv == "uv_previous_minus_current" ||
+	                              (mv == "ue4_velocity_depth_v1" && p.taa_mv_reconstruct) || static_route);
 	p.taa_mv_sign        = mv == "uv_previous_minus_current" ? 1.0f : -1.0f;
 	if (const Json* mirror = JGet(t, "display_mirror_x"); mirror != nullptr && mirror->is_boolean()) {
 		p.taa_display_mirror_x = mirror->get<bool>();

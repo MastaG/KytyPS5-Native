@@ -106,10 +106,10 @@ inline constexpr Option kOptions_framegen[] = {
     {"mako_dynamic", "mako_dynamic", "MAKO FG (dynamic 60)", "Generates only the frames the game misses for a steady 60, at the time each refresh shows: none at 60 fps, 15 a second at 45, one per real frame at 30, two at 20. Less generated picture near 60 than 2x, but less even pacing. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial; its model files come from your own MAKO FG package. Kyty's runtime only."},
 };
 inline constexpr Option kOptions_output[] = {
-    {"game", "", "4K (as on PS5)", "The 4K image a PS5 makes."},
-    {"1800", "1800", "1800p", "The Kyty upscaler makes a 3200 x 1800 image."},
-    {"1440", "1440", "1440p", "The Kyty upscaler makes a 2560 x 1440 image."},
     {"1080", "1080", "1080p", "With a Kyty upscaler: a 1920 x 1080 image, and the game renders less for it (Quality: 1280 x 720). With the game's own upscaler: the game is told of a 1080p screen."},
+    {"1440", "1440", "1440p", "The Kyty upscaler makes a 2560 x 1440 image."},
+    {"1800", "1800", "1800p", "The Kyty upscaler makes a 3200 x 1800 image."},
+    {"game", "", "4K (as on PS5)", "The 4K image a PS5 makes."},
 };
 inline constexpr Option kOptions_fps_cap[] = {
     {"game", "title", "Game", "The rate the game asks for."},
