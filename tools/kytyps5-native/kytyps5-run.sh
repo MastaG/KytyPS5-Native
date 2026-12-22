@@ -750,7 +750,13 @@ def hlx_full_setup(archive, release, dlls):
 hlx_why = []  # (why hlx_setup failed, for the fallback line)
 def hlx_setup():
     if E.get('KYTY_HLX_HOME'):
-        return os.path.isfile(os.path.join(E['KYTY_HLX_HOME'], 'helper/hlx_server.exe.so'))
+        if not os.path.isfile(os.path.join(E['KYTY_HLX_HOME'], 'helper/hlx_server.exe.so')):
+            hlx_why[:] = [('no HLX helper in KYTY_HLX_HOME', 'missing:hlx_helper')]
+            return False
+        if not os.access(os.path.join(E.get('KYTY_HLX_PROTON') or '/nonexistent', 'bin/wine'), os.X_OK):
+            hlx_why[:] = [('KYTY_HLX_HOME is set without a usable KYTY_HLX_PROTON', 'missing:proton')]
+            return False
+        return True
     helper = os.path.join(here, 'hlx')
     # The AppImage's copy next to this script, or the helixsr package's.
     zips = sorted(glob.glob(os.path.join(here, 'helixsr/HelixSR-*.zip'))) or sorted(glob.glob('/usr/share/helixsr/HelixSR-*.zip'))
@@ -962,8 +968,12 @@ if stock_kernel:
 
 defaults = None
 for d in (os.path.join(here, 'title-defaults'), '/usr/share/kytyps5-native/title-defaults'):
-    defaults = load(os.path.join(d, title + '.json'))
+    path = os.path.join(d, title + '.json')
+    defaults = load(path)
+    if defaults is None and os.path.exists(path):
+        print('kytyps5-run: %s is not readable JSON: this title runs without its defaults' % path, file=sys.stderr)
     if defaults is not None: break
+if defaults is None: defaults = {}  # (a title with a profile or a PSSR route and no file: the helper is set up for it below too)
 if isinstance(defaults, dict):
     for k, v in (defaults.get('env') or {}).items(): export(k, v)
     # env_16cpu: only on a host with 16 or more CPUs for Kyty (an 8-core BC-250). A layout that keeps CPUs for Kyty's own

@@ -75,6 +75,41 @@ check "fallback logged" 'grep -rq "upscaler: asked HLX FSR 4.1.2 Lite, running G
 check "the menu greys HLX: KYTY_HLX_MISSING" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ]'
 rm -rf "$T"
 
+echo "== a profile and no title-defaults file: the HLX set-up runs all the same (G107)"
+setup hlx_fsr4 0 KYTY_UPSCALER=hlx_fsr4
+rm -f "$T/bin/title-defaults/$ID.json"
+run
+check "set-up tried, its failure said" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ] && [ "$(envv KYTY_FALLBACKS)" = "upscaler|HLX FSR 4.1.2 Lite|Game'"'"'s own|no HLX helper (hlx/hlx_server.exe.so)" ]'
+rm -rf "$T"
+echo "== a PSSR route, no profile and no title-defaults file: set up too"
+ID=PPSA07631
+setup game 0
+rm -f "$T/bin/title-defaults/$ID.json" "$T/bin/title-profiles/"*.json
+printf '{"titleId": "%s", "contentVersion": "01.005.002"}\n' "$ID" > "$T/game/sce_sys/param.json"
+run
+check "set-up tried" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ]'
+rm -rf "$T"
+ID=TEST00001
+echo "== a title-defaults file that is not JSON: said in the log, the helper set up all the same"
+setup hlx_fsr4 0 KYTY_UPSCALER=hlx_fsr4
+printf '{"upscaler": ' > "$T/bin/title-defaults/$ID.json"
+run
+check "said" 'grep -rq "$ID.json is not readable JSON" "$T/out" "$T/share" 2> /dev/null'
+check "set-up tried" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ]'
+rm -rf "$T"
+echo "== KYTY_HLX_HOME set by hand without a Proton: not offered"
+setup hlx_fsr4 0 KYTY_UPSCALER=hlx_fsr4
+mkdir -p "$T/hlx/helper"; : > "$T/hlx/helper/hlx_server.exe.so"; printf 'KYTY_HLX_HOME=%s\n' "$T/hlx" >> "$C/env/$ID"
+run
+check "the menu greys HLX: no Proton" '[ "$(envv KYTY_HLX_MISSING)" = missing:proton ] && [ "$(envv KYTY_UPSCALER)" = game ]'
+rm -rf "$T"
+echo "== neither a profile nor a title-defaults file: nothing set up, nothing said"
+setup game 0
+rm -f "$T/bin/title-defaults/$ID.json" "$T/bin/title-profiles/"*.json
+run
+check "started, no HLX lines" '[ -s "$T/emu-env" ] && [ -z "$(envv KYTY_HLX_MISSING)$(envv KYTY_FALLBACKS)$(envv KYTY_UPSCALER)" ]'
+rm -rf "$T"
+
 echo "== no fallback: empty list (G47)"
 setup fsr3 0
 run

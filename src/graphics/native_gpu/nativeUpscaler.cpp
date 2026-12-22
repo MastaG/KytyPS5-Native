@@ -816,13 +816,20 @@ static bool HlxFullMissing() {
 	return missing;
 }
 
+// The run script sets the helper up and names both; without them there is no helper to start.
+static bool HlxNotSetUp() {
+	if (std::getenv("KYTY_HLX_SOCKET") != nullptr) return false; // (a helper somebody else has started)
+	return std::getenv("KYTY_HLX_HOME") == nullptr || std::getenv("KYTY_HLX_PROTON") == nullptr;
+}
 std::string SpawnHlxServer() {
 	const char* home   = std::getenv("KYTY_HLX_HOME");
 	const char* proton = std::getenv("KYTY_HLX_PROTON");
-	const std::string h = home != nullptr ? home : "/home/david/kyty-native-upscaling-20261108/experiments/native-upscaling";
-	const std::string w = std::string(proton != nullptr ? proton
-	                                                    : "/home/david/.local/share/Steam/compatibilitytools.d/proton-cachyos-11.0-20261005-slr-x86_64/files") +
-	                      "/bin/wine";
+	if (HlxNotSetUp()) {
+		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"not_set_up\",\"home\":%d,\"proton\":%d}", home != nullptr ? 1 : 0, proton != nullptr ? 1 : 0);
+		return {};
+	}
+	const std::string h = home;
+	const std::string w = std::string(proton) + "/bin/wine";
 	const char*       run  = std::getenv("XDG_RUNTIME_DIR");
 	const std::string sock = std::string(run != nullptr ? run : "/tmp") + "/kyty-hlx-" + std::to_string(getpid()) + ".sock";
 	// HLX FSR 4 Full: the same helper and FidelityFX calls, its own DLL (a switch between the two restarts the helper,
@@ -4299,6 +4306,8 @@ std::string Status() {
 		              "minutes, needs internet). %s is running", hlx, UpscalerName(UpscalerKind::Game));
 	} else if (!g_hlx_healthy.load()) {
 		std::snprintf(line, sizeof(line), "%s stopped after an error; %s is running (%s)", hlx, UpscalerName(UpscalerKind::Game), size);
+	} else if ((g_server_state.load() == -1 || g_dev.state.load() == -1) && static_cast<UpscalerKind>(g_upscaler.load()) != UpscalerKind::Fsr3 && HlxNotSetUp()) {
+		std::snprintf(line, sizeof(line), "%s: the HLX helper is not set up; %s is running", hlx, UpscalerName(UpscalerKind::Game));
 	} else if (g_server_state.load() == -1 || g_dev.state.load() == -1) {
 		std::snprintf(line, sizeof(line), "%s could not start (see %s); %s is running", hlx,
 		              static_cast<UpscalerKind>(g_upscaler.load()) == UpscalerKind::Fsr3 ? "the emulator log, fsr3_error" : "logs/hlx_server-*.log",
@@ -4370,7 +4379,7 @@ void FallbackTick() {
 		} else if (!g_hlx_healthy.load()) {
 			running = game, why = "it stopped after an error";
 		} else if (g_server_state.load() == -1 || g_dev.state.load() == -1) {
-			running = game, why = "it could not start";
+			running = game, why = up != UpscalerKind::Fsr3 && HlxNotSetUp() ? "the HLX helper is not set up" : "it could not start";
 		} else if (const std::string jitter = JitterWhy(); !jitter.empty()) {
 			running = game, why = jitter;
 		} else if (Calibrating()) {
