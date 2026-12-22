@@ -6098,6 +6098,33 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 			*h = static_cast<uint32_t>(v[1] + 0.5f);
 		}
 	};
+	// KYTY_NATIVE_UPSCALER_FIND_SIZE=1 (diagnostic, default off): the start of the TAA's own constant buffer (the table
+	// at user data 12, slot 224: 96 floats) and the part of the view buffer that holds its sizes (slot 240, bytes
+	// 2048..2175), to find a profile's taa.render_size / taa.output_size. Logged for the 3rd TAA invocation and then
+	// every 2000th, six times at most.
+	if (static const bool find_size = std::getenv("KYTY_NATIVE_UPSCALER_FIND_SIZE") != nullptr; find_size) {
+		static std::atomic<uint32_t> calls {0};
+		const uint32_t               n = calls.fetch_add(1);
+		if (n == 3 || (n % 2000 == 0 && n != 0 && n <= 10000)) {
+			const struct { uint32_t slot, from, count; } parts[] = {{224u, 0u, 96u}, {240u, 2048u, 32u}};
+			for (const auto& part : parts) {
+				TitleProfile::Path q;
+				uint64_t           a = 0;
+				float              buf[96] {};
+				q.ud   = 12u;
+				q.offs = {part.slot, part.from};
+				if (!ResolvePath(ud, ud_have, q, &a) || TryRead(a, buf, part.count * 4u) != part.count * 4u) continue;
+				std::string list;
+				for (uint32_t i = 0; i < part.count; i++) {
+					char one[32];
+					std::snprintf(one, sizeof(one), "%s%.6g", i == 0 ? "" : ",", std::isfinite(buf[i]) ? static_cast<double>(buf[i]) : -1.0);
+					list += one;
+				}
+				LogJson("{\"event\":\"find_size\",\"call\":%u,\"slot\":%u,\"from\":%u,\"image\":[%u,%u],\"floats\":[%s]}", n, part.slot, part.from, rw, rh,
+				        list.c_str());
+			}
+		}
+	}
 	size_at(P.taa_render_size, &rw, &rh);
 	size_at(P.taa_output_size, &ow, &oh);
 	// The factor between HLX's output (the input's space) and what the title's TAA writes (exposure): a float in a
