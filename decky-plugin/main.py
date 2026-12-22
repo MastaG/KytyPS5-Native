@@ -148,8 +148,8 @@ MAKO_FG_MARK = b"[MAKO FG] context "
 PRESENT_DCC_IMPORT_MARK = b"the presenter's driver does not offer the DCC import modifier"
 STOP_SKIP_KFD_MARK = b"stop: KFD queues left to process exit"
 MENU_LEGACY_MARK = b"game menu: KYTY_MENU_LEGACY=1: "
-# Builds where KYTY_FALLBACK_TICK=1 / 2 ticks fallbacks without an overlay (off by default; gameMenu.cpp GameMenuIdleTick).
-FALLBACK_TICK_MARK = b"game menu: KYTY_FALLBACK_TICK=1: "
+# Builds where fallbacks are ticked without an overlay unless KYTY_FALLBACK_TICK=0 (gameMenu.cpp GameMenuIdleTick).
+FALLBACK_TICK_MARK = b"game menu: KYTY_FALLBACK_TICK=0: "
 # A kyty_emulator with the controller-glyph switch (KYTY_PAD_GLYPHS, loader/padGlyphs.h) names it in a log line. It acts
 # only for a title with a recipe there (Ppsa38500V01002001 in padGlyphs.cpp); the row is shown only for those titles.
 PAD_GLYPHS_MARK = b"KYTY_PAD_GLYPHS="

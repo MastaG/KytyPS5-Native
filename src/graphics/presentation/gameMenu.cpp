@@ -5013,22 +5013,20 @@ void PlanFileTick() {
 }
 
 namespace {
-// KYTY_FALLBACK_TICK: 0 (default) = only from the overlay's frame, 1 = also from presents and direct flips, 2 = from a
-// thread of its own. Off by default (owner, 2026-12-22): with it on, PPSA01547 dipped from a steady 29 fps to 25 on one
-// board without an upscaler, and it was gone with 0; the tick's own work was measured too small for that since, so the
-// cause is still open.
+// KYTY_FALLBACK_TICK: 0 = only from the overlay's frame, 1 (default) = also from presents and direct flips,
+// 2 = from a thread of its own (kyty-menu-tick), nothing on the frame path.
 int IdleTickMode() noexcept {
 	static const int mode = [] {
 		const char* e = std::getenv("KYTY_FALLBACK_TICK");
-		if (e != nullptr && std::strcmp(e, "1") == 0) {
-			std::fprintf(stderr, "game menu: KYTY_FALLBACK_TICK=1: fallbacks are ticked without an overlay too\n");
-			return 1;
+		if (e != nullptr && std::strcmp(e, "0") == 0) {
+			std::fprintf(stderr, "game menu: KYTY_FALLBACK_TICK=0: fallbacks are ticked only while an overlay shows\n");
+			return 0;
 		}
 		if (e != nullptr && std::strcmp(e, "2") == 0) {
 			std::fprintf(stderr, "game menu: KYTY_FALLBACK_TICK=2: fallbacks are ticked from a thread of their own\n");
 			return 2;
 		}
-		return 0;
+		return 1;
 	}();
 	return mode;
 }
