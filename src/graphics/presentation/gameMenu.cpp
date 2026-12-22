@@ -297,11 +297,13 @@ std::vector<std::string> RenderChoices() {
 
 // "" first (4K), then the heights the upscaler of the next start offers (the Upscaling page's, kept in the menu file).
 std::vector<std::string> OutputChoices() {
-	std::vector<std::string> out {""};
+	std::vector<std::string> out; // lowest first, the screen's size ("") last, as the catalog's row
 	const bool hlx = NativeUpscaler::TitleSupported() && NativeUpscaler::CurrentSettings().upscaler != NativeUpscaler::UpscalerKind::Game;
-	for (const auto& h: SplitList(std::getenv(hlx ? "KYTY_MENU_OUTPUT_HLX" : "KYTY_MENU_OUTPUT_GAME"))) {
-		if (h == "1800" || h == "1440" || h == "1080") out.push_back(h);
+	const auto offered = SplitList(std::getenv(hlx ? "KYTY_MENU_OUTPUT_HLX" : "KYTY_MENU_OUTPUT_GAME"));
+	for (const char* h: {"1080", "1440", "1800"}) {
+		if (std::find(offered.begin(), offered.end(), h) != offered.end()) out.emplace_back(h);
 	}
+	out.emplace_back("");
 	return out;
 }
 
@@ -827,6 +829,7 @@ V2Image V2ImageNow() {
 	c.outputs_kyty        = EnvHeights("KYTY_MENU_OUTPUT_HLX");
 	c.outputs_game        = EnvHeights("KYTY_MENU_OUTPUT_GAME");
 	c.output_caps_render  = Loader::RenderDrsBounds::State().target;
+	c.output_live         = c.output_caps_render;
 	if (const int h = StartOutputHeight(); h > 0) { // the output this start runs at is one the title takes (G41)
 		auto& o = h == 1080 ? c.outputs_game : c.outputs_kyty;
 		if (std::find(o.begin(), o.end(), h) == o.end()) o.push_back(h);
@@ -1594,6 +1597,8 @@ void V2StepImage(IP::RowKey k, int step) {
 				case IP::RowKey::Output: {
 					const int at  = IP::OptionIndex(k, g_next.output);
 					g_next.output = IP::OptionValue(k, cyc(at, IP::OptionCount(k)));
+					// (a title whose engine takes the target itself: now, and the menu file keeps it for the next start)
+					if (Loader::RenderDrsBounds::State().target) Loader::RenderDrsBounds::RequestOutput(std::atoi(g_next.output.c_str()));
 					break;
 				}
 				case IP::RowKey::Fit: toggle(g_next.fit, "1", "0", im.want.fit); break;
@@ -1637,6 +1642,7 @@ void StepUpscaling(UpscalingItem item, int step) {
 			// A value no longer offered (another upscaler, another wrapper) steps to the first or last choice.
 			const int at = it != choices.end() ? static_cast<int>(it - choices.begin()) : (step < 0 ? 0 : n - 1);
 			cur          = choices[static_cast<size_t>((at + (step < 0 ? n - 1 : 1)) % n)];
+			if (item == UpItemOutput && Loader::RenderDrsBounds::State().target) Loader::RenderDrsBounds::RequestOutput(std::atoi(cur.c_str()));
 		}
 		SaveMenuChoice();
 		g_revision.fetch_add(1, std::memory_order_acq_rel);
@@ -2250,7 +2256,8 @@ int NextStartChanges() {
 		std::scoped_lock lock(g_next_mutex);
 		z = g_next0;
 	}
-	int c = static_cast<int>(n.preset != z.preset) + static_cast<int>(n.output != z.output) +
+	// (the Upscale to row is live where the engine takes the target itself)
+	int c = static_cast<int>(n.preset != z.preset) + static_cast<int>(n.output != z.output && !Loader::RenderDrsBounds::State().target) +
 	        static_cast<int>(n.hlx_backend != z.hlx_backend) + static_cast<int>(n.source != z.source) +
 	        static_cast<int>(n.framegen != z.framegen) + static_cast<int>(n.fit != z.fit);
 	for (int i = 0; i < 4; i++) c += static_cast<int>(n.mako[i] != z.mako[i]);

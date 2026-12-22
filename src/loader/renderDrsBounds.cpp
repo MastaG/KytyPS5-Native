@@ -108,7 +108,7 @@ bool                    g_up_want = false; // WantUpsampling
 bool                    g_up_held = false; // written by us, not put back yet
 int32_t                 g_up_game = -1;    // the game's own value, as first read
 int                     g_up_logged = 0;
-int                     g_out_h    = 0;     // the Upscale to row's 1800 / 1440: KYTY_UPSCALE_OUTPUT at the start (0: the 2160p output)
+int                     g_out_h    = 0;     // the Upscale to row's 1800 / 1440: KYTY_UPSCALE_OUTPUT at the start, RequestOutput after (0: the 2160p output)
 bool                    g_sec_held = false; // the secondary percentage written by us, not put back yet
 float                   g_sec_game = -1;    // the game's own value, as first read
 
@@ -398,6 +398,16 @@ void Request(int kind, int value, int floor_h) {
 		if (g_status != 1) return;
 		g_choice = {static_cast<RR::Kind>(kind), value, floor_h};
 		g_wake   = true;
+	}
+	g_cv.notify_one();
+}
+
+void RequestOutput(int height) {
+	{
+		std::scoped_lock lock(g_mutex);
+		if (g_status != 1 || g_t->secondary_obj == 0) return;
+		g_out_h = height == 1800 || height == 1440 ? height : 0;
+		g_wake  = true;
 	}
 	g_cv.notify_one();
 }

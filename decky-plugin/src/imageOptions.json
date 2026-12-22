@@ -276,16 +276,10 @@
       "description": "The size the upscaler produces. Smaller is faster and uses less memory; the screen scales it to fit.",
       "options": [
         {
-          "key": "game",
-          "value": "",
-          "label": "4K (as on PS5)",
-          "description": "The 4K image a PS5 makes."
-        },
-        {
-          "key": "1800",
-          "value": "1800",
-          "label": "1800p",
-          "description": "The Kyty upscaler makes a 3200 x 1800 image."
+          "key": "1080",
+          "value": "1080",
+          "label": "1080p (game's upscaler)",
+          "description": "The game is told of a 1080p screen and upscales to it with its own upscaler."
         },
         {
           "key": "1440",
@@ -294,10 +288,16 @@
           "description": "The Kyty upscaler makes a 2560 x 1440 image."
         },
         {
-          "key": "1080",
-          "value": "1080",
-          "label": "1080p (game's upscaler)",
-          "description": "The game is told of a 1080p screen and upscales to it with its own upscaler."
+          "key": "1800",
+          "value": "1800",
+          "label": "1800p",
+          "description": "The Kyty upscaler makes a 3200 x 1800 image."
+        },
+        {
+          "key": "game",
+          "value": "",
+          "label": "4K (as on PS5)",
+          "description": "The 4K image a PS5 makes."
         }
       ]
     },

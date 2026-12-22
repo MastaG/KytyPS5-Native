@@ -70,6 +70,7 @@ struct TitleCaps {
 	bool             despeckle_route     = false; // the composite route's scene clean-up applies (NativeUpscaler::DespeckleApplies)
 	std::vector<int> outputs_kyty;                // output heights a Kyty upscaler takes here (1800, 1440)
 	std::vector<int> outputs_game;                // output heights checked with the game's own upscaler (1080)
+	bool             output_live        = false;  // the Upscale to row applies while the game runs (the engine's own target)
 	bool             output_caps_render = false;  // the engine keeps the render size at or below the output chosen
 	                                              // (loader/renderDrsBounds' upscale target): never "below_render"
 	bool             pssr_path       = false;     // the executable has a PSSR path Kyty opens (loader/pssrUnlock.h)

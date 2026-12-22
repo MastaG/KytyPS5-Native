@@ -64,6 +64,9 @@ inline Bounds BoundsAtOutput(Bounds b, double game_min, double game_max, int out
 // step writes at: r.SecondaryScreenPercentage.GameViewport (kTitles' secondary_obj) is held at 100 * height / 2160,
 // the engine stretches from there to the screen, and the bounds are converted (BoundsAtOutput).
 void WantUpsampling(bool on);
+// The Upscale to row's height now (1800, 1440; anything else: the 2160p output), for a title with an upscale target
+// (State().target): applied at the next tick, the bounds are converted again.
+void RequestOutput(int height);
 
 inline Bounds BoundsFor(int kind, int value, bool lock, int floor_h = 0, double game_min = kGameMin, double game_max = kGameMax) {
 	constexpr double kOutputH = 2160.0; // UE's percentages are of the output; Kyty reports 3840x2160

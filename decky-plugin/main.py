@@ -492,7 +492,7 @@ RESOLUTION_WRAPPER_MARK = "KYTY_MENU_OUTPUT_HLX"
 # A wrapper that offers HLX output sizes with startup render patches (PPSA38500; Kyty sizes HLX's output on the
 # composite route at or above the render height).
 RESOLUTION_COMPOSITE_MARK = "hlx_comp = bool("
-UPSCALE_OUTPUTS = ("1800", "1440", "1080")
+UPSCALE_OUTPUTS = ("1080", "1440", "1800")
 # The image pipeline (beta/image-options.json, bundled into the game page; image-pipeline-design.md): the menu-file keys
 # its rows write and their values (an option's "" value is no line). tests/test_settings.py checks them against the
 # catalog. Kyty writes what its resolver decided for a game to PLAN_DIR/<title id>.json (graphics/presentation/gameMenu.cpp
@@ -504,7 +504,7 @@ IMAGE_KEYS = {
     "KYTY_SHARPEN": ("game", "off") + tuple(str(i) for i in range(1, 11)),
     "KYTY_HLX_DESPECKLE": ("0", "1", "2"),
     "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "mako", "mako_dynamic"),
-    "KYTY_UPSCALE_OUTPUT": ("", "1800", "1440", "1080"),
+    "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
     "KYTY_FLIP_RATE": ("title", "0", "1", "2"),
     "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
     "KYTY_UPSCALER_FIT": ("0", "1"),

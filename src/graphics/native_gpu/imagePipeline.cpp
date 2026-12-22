@@ -468,9 +468,14 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 	//    (run script KYTY_MENU_OUTPUT_HLX / _GAME, nativeUpscaler.cpp TargetHeight; on the PSSR route its HLX output) --
 	{
 		auto& r    = p.Row(RowKey::Output);
-		r.when     = When::NextStart;
-		r.selected = std::max(OptionIndex(RowKey::Output, s.output == 0 ? "" : std::to_string(s.output)), 0);
-		for (auto& o: r.options) o.when = When::NextStart;
+		// (the options run from the lowest to the screen's size, like Scale; "" is the last. Live where the engine
+		//  takes the target itself, loader/renderDrsBounds.)
+		const int  none = OptionIndex(RowKey::Output, "");
+		const When when = caps.output_live ? When::Live : When::NextStart;
+		r.when          = when;
+		r.selected      = OptionIndex(RowKey::Output, s.output == 0 ? "" : std::to_string(s.output));
+		if (r.selected < 0) r.selected = std::max(none, 0);
+		for (auto& o: r.options) o.when = when;
 		for (const int h: {1800, 1440}) {
 			auto& o = Opt(r, RowKey::Output, std::to_string(h).c_str());
 			if (!Has(caps.outputs_kyty, h)) Off(o, "no_hook");
@@ -483,7 +488,7 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		if (kyty) Off(o1080, Code("needs", RowKey::Upscaler, "game"));
 		if (!Has(caps.outputs_game, 1080)) Off(o1080, caps.outputs_kyty.empty() && caps.outputs_game.empty() ? "no_hook" : "untested");
 		bool any = s.output != 0;
-		for (size_t i = 1; i < r.options.size(); i++) any = any || r.options[i].ok;
+		for (size_t i = 0; i < r.options.size(); i++) any = any || (static_cast<int>(i) != none && r.options[i].ok);
 		r.visible = any || !caps.outputs_kyty.empty() || !caps.outputs_game.empty();
 	}
 

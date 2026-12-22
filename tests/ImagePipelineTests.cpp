@@ -222,6 +222,16 @@ void Ppsa38500Block() {
 	CHECK(Ok(p, RowKey::Output, "1800") && Ok(p, RowKey::Output, "1440"));
 	CHECK(Why(p, RowKey::Output, "1080") == "needs:upscaler=game");
 	CHECK(ReasonText(Why(p, RowKey::Output, "1080")) == "Needs Upscaler Game's own");
+	// The Upscale to row runs from the lowest size to the screen's (2026-12-22, as Scale does); next start, and live
+	// where the engine takes the target itself (Capabilities::output_live).
+	CHECK(OptionIndex(RowKey::Output, "1080") == 0 && OptionIndex(RowKey::Output, "1440") == 1 && OptionIndex(RowKey::Output, "1800") == 2 &&
+	      OptionIndex(RowKey::Output, "") == 3);
+	CHECK(p.Row(RowKey::Output).when == When::NextStart && p.Row(RowKey::Output).selected == OptionIndex(RowKey::Output, ""));
+	{
+		TitleCaps live   = c;
+		live.output_live  = true;
+		CHECK(R(live, s).Row(RowKey::Output).when == When::Live && R(live, s).Row(RowKey::Output).options[1].when == When::Live);
+	}
 	// PSSR chosen: the game's upscaler greyed naming the source row; render next start; the route takes 1800 / 1440
 	// (2026-12-20: HLX's output at that size, stretched into the title's output). FSR 3 FG
 	// (fixed 2x) goes with it since 574b4c013 (pssr-fsr3fg).
