@@ -106,7 +106,14 @@ RENDER_RES_MODE_MARK = b"render mode table: %s, KYTY_RENDER_RESOLUTION="
 # Lowest row: ",min:<height>" after the value ("scale:75,min:540", "game,min:720"), one of RENDER_RES_FLOOR_HEIGHTS;
 # none: the game's 900p (capped at the upper bound). Before that Kyty, Scale scaled both bounds.
 RENDER_RES_BOUNDS = ("PPSA07631", "01.005.002")
-RENDER_RES_BOUNDS_MARK = b"render drs bounds: Saros 01.005.002"
+RENDER_RES_BOUNDS_MARK = b"Saros 01.005.002"  # (the title's label in kTitles; older builds: inside their log line)
+# Every title of that backend (renderDrsBounds.cpp kTitles): the binary's mark, the game's own upper limit and lower
+# limit as heights at the 4K output. PPSA10112 01.000.001: dynamic 1296p..2160p.
+RR_UPSCALE_TARGET_MARK = b"render drs bounds: upscale target"  # renderDrsBounds.cpp: the Upscale to row on its titles
+RENDER_RES_BOUNDS_ALL = {
+    RENDER_RES_BOUNDS: (RENDER_RES_BOUNDS_MARK, 1296, 900),
+    ("PPSA10112", "01.000.001"): (b"PPSA10112 01.000.001", 2160, 1296),
+}
 RENDER_RES_FLOOR_MARK = b"max %.3f %% (%.0fp to "
 RENDER_RES_FLOOR_HEIGHTS = (1296, 1080, 900, 810, 720, 648, 540, 450)
 RENDER_RES_GAME_FLOOR = 900
@@ -327,7 +334,8 @@ FLAG_TITLES = {
     "rr_composite": tuple(t for t, _ in RENDER_RES_MODE),  # KYTY_UPSCALER_RR_COMPOSITE: needs the mode table's size
     "cinematic_scale": ("PPSA01341",),  # KYTY_RENDER_SCALE_CINEMATIC: the mode table's Cinematic stubs
     "rr_step": (RENDER_RES_STEP[0],),  # KYTY_RENDER_STEP_TABLE
-    "rr_bounds": (RENDER_RES_BOUNDS[0],),  # KYTY_RENDER_DRS_BOUNDS, KYTY_RENDER_DRS_LOCK
+    "rr_bounds": tuple(t for t, _ in RENDER_RES_BOUNDS_ALL),  # KYTY_RENDER_DRS_BOUNDS, KYTY_RENDER_DRS_LOCK
+    "rr_upsampling": ("PPSA10112",),  # KYTY_RENDER_DRS_UPSAMPLING (renderDrsBounds.cpp kTitles upsample_obj)
     "rr_tier": (RENDER_RES_TIER[0],),  # KYTY_RENDER_FIXED_TIER
     # KYTY_DMEM_WINMAP_RANGES: the range traced for each title (default-candidates.md, 2026-12-12)
     "dmem_range_1000000000": (RENDER_RES_BOUNDS[0],),
@@ -2038,7 +2046,9 @@ def _resolution_offer(tid, version, defaults, fixed):
     mapped = rc.get("kind") == "level_table_override" and not srp
     comp = taa.get("upscale_composite") if isinstance(taa.get("upscale_composite"), dict) else {}
     composite = bool(srp and comp.get("shader_hash")) and _wrapper_has(RESOLUTION_COMPOSITE_MARK)
-    hlx = ["1800", "1440"] if tid == "PPSA26344" or (path and (mapped or composite)) else []
+    # (a profile that names the engine's upsampling TAA shader, with a Kyty that sets the engine's upscale target)
+    engine = bool(taa.get("upsampling_shader_hashes")) and _binary_has(_emulator(), RR_UPSCALE_TARGET_MARK)
+    hlx = ["1800", "1440"] if tid == "PPSA26344" or (path and (mapped or composite or engine)) else []
     game = [str(h) for h in (res.get("output_game") or []) if str(h) == "1080"]
     return presets, hlx, game
 
@@ -2302,9 +2312,10 @@ def _render_resolution(tid, version, defaults, menu, env):
                else "table" if key == RENDER_RES_TABLE
                else "step" if key == RENDER_RES_STEP and str(env.get("KYTY_RENDER_STEP_TABLE", "")) != "0"
                else "mode" if key in RENDER_RES_MODE and str(env.get("KYTY_RENDER_MODE_TABLE", "")) != "0"
-               else "bounds" if key == RENDER_RES_BOUNDS and str(env.get("KYTY_RENDER_DRS_BOUNDS", "")) != "0"
+               else "bounds" if key in RENDER_RES_BOUNDS_ALL and str(env.get("KYTY_RENDER_DRS_BOUNDS", "")) != "0"
                else "tier" if key == RENDER_RES_TIER and str(env.get("KYTY_RENDER_FIXED_TIER", "")) != "0" else "")
     own_h, max_scale = RENDER_RES_MODE.get(key, (0, 0))
+    bounds_mark, bounds_h, bounds_floor = RENDER_RES_BOUNDS_ALL.get(key, (b"", 0, 0))
     value = menu.get("KYTY_RENDER_RESOLUTION", "")
     p38500 = backend == "live"
     # The preset this start runs with, as the run script exports it (gaps.md G14): the env file's or menu file's line, else
@@ -2319,7 +2330,7 @@ def _render_resolution(tid, version, defaults, menu, env):
         "rr_supported": bool(backend) and _binary_has(_emulator(), RENDER_RES_MARK) and _wrapper_has(RENDER_RES_WRAPPER_MARK)
         and (backend != "step" or _binary_has(_emulator(), RENDER_RES_STEP_MARK))
         and (backend != "mode" or _binary_has(_emulator(), RENDER_RES_MODE_MARK))
-        and (backend != "bounds" or _binary_has(_emulator(), RENDER_RES_BOUNDS_MARK))
+        and (backend != "bounds" or _binary_has(_emulator(), bounds_mark))
         and (backend != "tier" or _binary_has(_emulator(), RENDER_RES_TIER_MARK)),
         "rr": _render_res_split(value)[0] if _render_res_ok(value) else "default",
         # Saros: the Lowest row (a Kyty that takes ",min:"): the floor height in the menu file (0: the game's), the
@@ -2327,13 +2338,14 @@ def _render_resolution(tid, version, defaults, menu, env):
         "rr_floor_supported": backend == "bounds" and _binary_has(_emulator(), RENDER_RES_FLOOR_MARK),
         "rr_floor": _render_res_split(value)[1] if _render_res_ok(value) else 0,
         "rr_floors": list(RENDER_RES_FLOOR_HEIGHTS) if backend == "bounds" else [],
-        "rr_game_floor": RENDER_RES_GAME_FLOOR if backend == "bounds" else 0,
-        "rr_scales": ([p for p in RENDER_RES_SCALES if p <= max_scale] if backend == "mode" else list(RENDER_RES_SCALES)
+        "rr_game_floor": bounds_floor if backend == "bounds" else 0,
+        "rr_scales": ([p for p in RENDER_RES_SCALES if p <= max_scale] if backend == "mode"
+                      else [p for p in RENDER_RES_SCALES if p * bounds_h <= 2160 * 100]  # (up to the 4K output)
                       if backend == "bounds" else [] if backend == "tier" else [p for p in RENDER_RES_SCALES if p <= 100]),
         "rr_heights": (list(RENDER_RES_STEP_OFFERED) if backend == "step"
                        else list(RENDER_RES_TIER_OFFERED if _binary_has(_emulator(), RENDER_RES_TIER_RESIZE_MARK) else RENDER_RES_TIER_HEIGHTS)
                        if backend == "tier" else [h for h in RENDER_RES_HEIGHTS if not p38500 or h <= 1440]),
-        "rr_ps5": 1440 if p38500 else own_h if backend == "mode" else 1296 if backend == "bounds" else 1368 if backend == "tier" else 0,
+        "rr_ps5": 1440 if p38500 else own_h if backend == "mode" else bounds_h if backend == "bounds" else 1368 if backend == "tier" else 0,
         "rr_drs": backend in ("table", "step", "bounds"),
         "rr_default": preset,
         "title_key": _canon(tid),  # the ID the title's rows are keyed by (G17)

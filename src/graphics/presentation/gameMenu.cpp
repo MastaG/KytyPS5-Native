@@ -505,9 +505,9 @@ RrView RrViewNow() {
 		const auto i  = Loader::RenderDrsBounds::State();
 		v.unavailable = i.status != 1;
 		v.drs         = true;
-		v.scales      = std::vector<int>(std::begin(RR::kScaleSteps), std::end(RR::kScaleSteps));
+		v.scales      = RR::ScaleSteps(static_cast<int>(std::floor(100.0 * 100.0 / i.game_max + 0.5))); // up to the 2160p output
 		v.heights     = RR::FixedHeights(2160);
-		v.ps5_h       = static_cast<int>(std::lround(2160.0 * Loader::RenderDrsBounds::kGameMax / 100.0)); // 1296
+		v.ps5_h       = static_cast<int>(std::lround(2160.0 * i.game_max / 100.0)); // PPSA07631 1296, PPSA10112 2160
 		v.now_h       = i.max > 0 ? static_cast<int>(std::lround(2160.0 * i.max / 100.0)) : 0;           // the upper bound now
 	} else if (v.backend == RrBackend::Tier) {
 		const auto i  = Loader::RenderFixedTier::State();
@@ -560,7 +560,8 @@ int RrHeight(const RrView& v, const RR::Choice& c) {
 	if (v.backend == RrBackend::Mode) return RR::ModeTableHeight(c, v.ps5_h);
 	if (v.backend == RrBackend::Tier) return c.kind == RR::Kind::Fixed ? c.value : 0;
 	if (v.backend == RrBackend::Bounds) {
-		const auto b = Loader::RenderDrsBounds::BoundsFor(static_cast<int>(c.kind), c.value, false);
+		const auto bi = Loader::RenderDrsBounds::State();
+		const auto b  = Loader::RenderDrsBounds::BoundsFor(static_cast<int>(c.kind), c.value, false, 0, bi.game_min, bi.game_max);
 		return b.max > 0 ? static_cast<int>(std::lround(2160.0 * b.max / 100.0)) : 0;
 	}
 	if (v.backend != RrBackend::Table || c.kind == RR::Kind::Game || c.kind == RR::Kind::Default) return 0;
@@ -576,7 +577,7 @@ int RrCeilingHeight(const RrView& v, const RR::Choice& c) {
 	return h > 0 ? h : v.ps5_h;
 }
 int RrGameFloorHeight() {
-	return static_cast<int>(std::lround(2160.0 * Loader::RenderDrsBounds::kGameMin / 100.0)); // 900
+	return static_cast<int>(std::lround(2160.0 * Loader::RenderDrsBounds::State().game_min / 100.0)); // PPSA07631 900, PPSA10112 1296
 }
 std::vector<int> RrFloorHeights(const RrView& v, const RR::Choice& c) {
 	return RR::Upto(RR::kFloorHeights, std::size(RR::kFloorHeights), RrCeilingHeight(v, c));
@@ -628,7 +629,7 @@ std::string RrStatus(const RrView& v) {
 		if (v.unavailable) return "This version of the game is not the one its resolution controls were found in.";
 		const auto i = Loader::RenderDrsBounds::State();
 		if (!i.ready) return "Waiting for the game's resolution settings";
-		std::string st = RR::StatusLine("", v.ps5_h, true, static_cast<int>(std::lround(2160.0 * Loader::RenderDrsBounds::kGameMin / 100.0)),
+		std::string st = RR::StatusLine("", v.ps5_h, true, static_cast<int>(std::lround(2160.0 * i.game_min / 100.0)),
 		                                v.ps5_h, 0);
 		st += " \xc2\xb7 now " + std::to_string(static_cast<int>(std::lround(2160.0 * i.min / 100.0))) + "-" + std::to_string(v.now_h) + "p";
 		return i.held ? st + " \xc2\xb7 held" : st;
@@ -825,6 +826,7 @@ V2Image V2ImageNow() {
 	c.despeckle_route     = DespeckleApplies(UpscalerKind::Hlx);
 	c.outputs_kyty        = EnvHeights("KYTY_MENU_OUTPUT_HLX");
 	c.outputs_game        = EnvHeights("KYTY_MENU_OUTPUT_GAME");
+	c.output_caps_render  = Loader::RenderDrsBounds::State().target;
 	if (const int h = StartOutputHeight(); h > 0) { // the output this start runs at is one the title takes (G41)
 		auto& o = h == 1080 ? c.outputs_game : c.outputs_kyty;
 		if (std::find(o.begin(), o.end(), h) == o.end()) o.push_back(h);

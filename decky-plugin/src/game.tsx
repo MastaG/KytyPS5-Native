@@ -582,9 +582,9 @@ function SettingsTab(props: {
               ? "Scale: of the Performance mode's 1440p (the Cinematic mode keeps native 4K). Fixed: that height in the " +
                 "Performance and the Cinematic mode. The output stays 4K. "
               : bounds
-              ? "The game's resolution is dynamic (900p to 1296p on a PS5): Scale and Fixed set the upper limit" +
+              ? `The game's resolution is dynamic (${game.rr_game_floor}p to ${game.rr_ps5}p on a PS5): Scale and Fixed set the upper limit` +
                 (floorRow ? ", Lowest the lower one" : ", Scale moves both limits") +
-                ". Above 1296p the game allocates larger render buffers once. "
+                (game.rr_ps5 < 2160 ? `. Above ${game.rr_ps5}p the game allocates larger render buffers once. ` : ". ")
               : tier
               ? "Game: dynamic resolution as on a PS5 (up to 1368p in a level). Fixed: one render size in every " +
                 "scene (the game's Fixed Resolution setting). 2160, 1872 and 1368p are sizes the game offers; the sizes " +

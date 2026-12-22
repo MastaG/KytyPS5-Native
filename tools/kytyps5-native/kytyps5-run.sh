@@ -1063,7 +1063,8 @@ hlx_comp = bool(taa.get('startup_render_presets') and (taa.get('upscale_composit
 hlx_out = title == 'PPSA26344' or (E.get('KYTY_UPSCALER_PROFILE') and (hlx_comp or (isinstance(rc, dict)
                                    and rc.get('kind') == 'level_table_override' and not taa.get('startup_render_presets'))))
 # (a title with a PSSR route: the route's HLX output takes 1800 / 1440, nativeUpscaler.cpp InitDevice)
-export('KYTY_MENU_OUTPUT_HLX', '1800,1440' if hlx_out or _route is not None else '', force=True)
+# (a profile that names the engine's upsampling TAA shader: the engine's TAA step writes at that size, renderDrsBounds.cpp)
+export('KYTY_MENU_OUTPUT_HLX', '1800,1440' if hlx_out or _route is not None or (E.get('KYTY_UPSCALER_PROFILE') and taa.get('upsampling_shader_hashes')) else '', force=True)
 # The menu's HLX DLSS backend row (next start) needs a helper with the Vulkan route: 1, or "built" when HelixSR's
 # Vulkan kernels are built already (helixsr_setup.json beside the DLL, as helix_dlss_first_start checks below).
 try:

@@ -627,6 +627,7 @@ export const FLAG_TABS: FlagTab[] = [
           { ...f("KYTY_RENDER_STEP_TABLE", "Resolution step patch", "On", "Off: Render resolution leaves the game's resolution steps as the game has them"), needs: "rr_step" },
           { ...f("KYTY_RENDER_DRS_BOUNDS", "Dynamic resolution bounds", "On", "Off: Render resolution leaves the game's dynamic resolution bounds as the game sets them"), needs: "rr_bounds" },
           { ...f("KYTY_RENDER_DRS_LOCK", "Dynamic resolution: one fixed size", "Off", "Diagnostic: the dynamic resolution minimum is set to the maximum, so the game renders at one size"), needs: "rr_bounds" },
+          { ...f("KYTY_RENDER_DRS_UPSAMPLING", "Upscaler writes at the screen's size", "On", "Off: with a Kyty upscaler the game's anti-aliasing step stays at the render size; the upscaler then only smooths edges and the game stretches the picture to the screen"), needs: "rr_upsampling" },
           { ...f("KYTY_RENDER_FIXED_TIER", "Fixed resolution tier", "On", "Off: Render resolution leaves the game's own Fixed Resolution setting alone"), needs: "rr_tier" },
         ],
       },

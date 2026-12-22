@@ -475,7 +475,7 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 			auto& o = Opt(r, RowKey::Output, std::to_string(h).c_str());
 			if (!Has(caps.outputs_kyty, h)) Off(o, "no_hook");
 			// HLX keeps 4K for an output below the render size (nativeUpscaler.cpp TargetHeight: hlx_output_kept; G47 B8)
-			if (kyty && s.render_h > h) Off(o, "below_render");
+			if (kyty && s.render_h > h && !caps.output_caps_render) Off(o, "below_render");
 			if (!kyty) Off(o, Code("not_with", RowKey::Upscaler, "game"));
 			if (kyty) memory(o, adds(s.upscaler, h, s.framegen, s.source));
 		}

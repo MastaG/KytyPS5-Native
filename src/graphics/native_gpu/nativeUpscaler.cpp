@@ -21,6 +21,7 @@
 #include "graphics/presentation/window/makoFrameGen.h"
 #include "graphics/presentation/window/makoRuntime.h"
 #include "kernel/memory.h"
+#include "loader/renderDrsBounds.h"
 #include "loader/renderModeTable.h"
 #include "loader/renderResolution.h"
 #include "loader/pssrUnlock.h"
@@ -4255,6 +4256,9 @@ void FallbackTick() {
 	if (now - last < std::chrono::milliseconds(500) || (!TitleSupported() && !pssr_route)) return;
 	last                 = now;
 	const auto  up       = static_cast<UpscalerKind>(g_upscaler.load());
+	// (taa.upsampling_shader_hashes) the engine's TAA upsampling follows the upscaler asked for: on with Kyty's, so it
+	// writes at the output size; the game's own value with the game's.
+	if (!Prof().taa_upsampling_hashes.empty()) Loader::RenderDrsBounds::WantUpsampling(up != UpscalerKind::Game);
 	const char* asked    = g_full_missing.load() ? UpscalerName(UpscalerKind::HlxFull) : UpscalerName(up);
 	const char* game     = UpscalerName(UpscalerKind::Game);
 	std::string running, why;
