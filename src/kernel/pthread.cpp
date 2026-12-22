@@ -1566,6 +1566,64 @@ static bool IdleDecoderThread(uint64_t tid) {
 	return std::strncmp(name, "av:", 3) == 0;
 }
 
+// KYTY_HOST_CPU_PINS=name:cpus[,name:cpus...] (cpus: "14-15" or "14"): Kyty's threads of that name keep to
+// those CPUs instead of all of Kyty's. On the BC-250 CPU 13, one of Kyty's three, is the SMT twin of CPU 12, the title's
+// main thread's: a heavy Kyty thread there takes half of that core. kyty-gpu-work:14-15 keeps the PM4 translator (about
+// 12 ms of every frame) off it.
+static bool HostPin(uint64_t tid, cpu_set_t* out) {
+	static const std::vector<std::pair<std::string, cpu_set_t>> pins = [] {
+		std::vector<std::pair<std::string, cpu_set_t>> v;
+		const char* e = std::getenv("KYTY_HOST_CPU_PINS");
+		if (e == nullptr) {
+			return v;
+		}
+		std::string s(e);
+		for (size_t i = 0; i <= s.size();) {
+			const size_t j     = std::min(s.find(',', i), s.size());
+			const std::string item = s.substr(i, j - i);
+			const size_t      c    = item.find(':');
+			int               a = -1, b = -1;
+			if (c != std::string::npos && std::sscanf(item.c_str() + c + 1, "%d-%d", &a, &b) >= 1) {
+				b = b < 0 ? a : b;
+				cpu_set_t set;
+				CPU_ZERO(&set);
+				for (int cpu = std::max(a, 0); cpu <= b && cpu < 64; cpu++) {
+					CPU_SET(cpu, &set);
+				}
+				if (CPU_COUNT(&set) > 0) {
+					v.emplace_back(item.substr(0, c), set);
+					std::fprintf(stderr, "kyty layout: %s pinned to CPUs %d-%d (KYTY_HOST_CPU_PINS)\n", item.substr(0, c).c_str(), a, b);
+				}
+			}
+			i = j + 1;
+		}
+		return v;
+	}();
+	if (pins.empty()) {
+		return false;
+	}
+	char path[64];
+	std::snprintf(path, sizeof(path), "/proc/self/task/%llu/comm", static_cast<unsigned long long>(tid));
+	char  comm[32] = {};
+	FILE* f        = std::fopen(path, "r");
+	if (f == nullptr) {
+		return false;
+	}
+	const bool got = std::fgets(comm, sizeof(comm), f) != nullptr;
+	std::fclose(f);
+	if (!got) {
+		return false;
+	}
+	comm[std::strcspn(comm, "\n")] = 0;
+	for (const auto& [name, set]: pins) {
+		if (name == comm) {
+			*out = set;
+			return true;
+		}
+	}
+	return false;
+}
+
 static void GuestRtKeepHostThreadsOff() {
 	sched_setaffinity(0, sizeof(g_guest_rt.host_cpus), &g_guest_rt.host_cpus);
 	pthread_setname_np(pthread_self(), "kyty-rt-host");
@@ -1588,8 +1646,11 @@ static void GuestRtKeepHostThreadsOff() {
 					                            [&](Pthread t) { return t->host_thread_id == tid; })) {
 						continue;
 					}
+					cpu_set_t pinned;
 					if (OnGuestCpus(tid) || IdleDecoderThread(tid)) {
 						sched_setaffinity(static_cast<pid_t>(tid), sizeof(guest_cpus), &guest_cpus);
+					} else if (HostPin(tid, &pinned)) {
+						sched_setaffinity(static_cast<pid_t>(tid), sizeof(pinned), &pinned);
 					} else {
 						sched_setaffinity(static_cast<pid_t>(tid), sizeof(g_guest_rt.host_cpus), &g_guest_rt.host_cpus);
 					}

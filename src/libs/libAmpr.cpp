@@ -18,6 +18,8 @@
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
 #include "graphics/native_gpu/gemBacking.h"
+#include "common/deviceThread.h"
+#include <pthread.h>
 #endif
 
 #include <algorithm>
@@ -2619,6 +2621,21 @@ private:
 	}
 
 	void Run(const std::stop_token& stop) {
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+		// A name of their own: KYTY_GUEST_CPU_THREADS can then send the archive readers to the title's CPUs
+		// (kernel/pthread.cpp keeps CPU 12, the main thread's, out of that mask) without taking every other unnamed Kyty
+		// thread along. On the BC-250, CPU 13 is CPU 12's SMT twin: with the readers on Kyty's 13-15, the title's main
+		// thread and the PM4 translator lose part of their core (about 22 % of the main thread's throughput, measured on a BC-250).
+		pthread_setname_np(pthread_self(), m_engine == Engine::Apr ? "kyty-apr" : "kyty-amm");
+		// KYTY_APR_DEVICE_PRIO=N (default 0: off): the APR readers run SCHED_FIFO N, as a device beside the title (the
+		// console's storage controller decompresses in hardware), like the audio devices (Common::Thread::RunAsDevice):
+		// on the title's CPUs a busy title then cannot leave the streaming behind.
+		if (m_engine == Engine::Apr) {
+			if (const char* v = std::getenv("KYTY_APR_DEVICE_PRIO"); v != nullptr && std::atoi(v) > 0) {
+				(void)Common::Thread::RunAsDevice("KYTY_APR_DEVICE_PRIO", std::clamp(std::atoi(v), 1, 9)); // below the audio devices' 10
+			}
+		}
+#endif
         // Only the APR engine's ordinary host-stack workers can use the direct archive route.
         const char* direct = std::getenv("KYTY_APR_HOST_ARCHIVE");
         if (m_engine == Engine::Apr && direct && direct[0]=='1') Common::SetArchiveHostWorker(true);
@@ -2833,12 +2850,18 @@ private:
 				// Off: every waiting worker polls, as before.
 				// KYTY_AMPR_SINGLE_POLLER=1 is the same switch under etisare/dev's name (read once there, live here).
 				static const Common::Live::Int one_poller("KYTY_APR_ONE_POLLER", 0);
+				// KYTY_APR_POLL_US (live, default 100): the poller's period. Every wait it polls for is also
+				// woken by an event (Wake, PokeOther) when this process satisfies it; the poll only catches what the GPU
+				// writes. At 100 us the one poller makes ~10 000 wakeups/s on Kyty's saturated CPUs (500 us cut
+				// overrun time by 18 % on a BC-250, three routes).
+				static const Common::Live::Int poll_us("KYTY_APR_POLL_US", 100);
+				const auto poll = std::chrono::microseconds(std::clamp<int64_t>(poll_us.Get(), 20, 5000));
 				static const Common::Live::Int single_poller("KYTY_AMPR_SINGLE_POLLER", 0);
 				if (waiting && one_poller.Get() == 0 && single_poller.Get() == 0) {
-					m_cv.wait_for(lock, std::chrono::microseconds(100), moved);
+					m_cv.wait_for(lock, poll, moved);
 				} else if (waiting && !m_polling) {
 					m_polling = true;
-					m_cv.wait_for(lock, std::chrono::microseconds(100), moved);
+					m_cv.wait_for(lock, poll, moved);
 					m_polling = false;
 				} else if (waiting) {
 					m_poll_sleepers++;
