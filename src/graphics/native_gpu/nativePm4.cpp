@@ -3456,10 +3456,10 @@ void Pm4Translator::EmitPreambleState(std::vector<uint32_t>& ib, const RegFile& 
 		const uint64_t tf_base = g_tf_ring_base.load(std::memory_order_relaxed);
 		// These registers need VS_PARTIAL_FLUSH and VGT_FLUSH first, as in radeonsi and RADV: the previous submission's
 		// tessellated draws may still run here, and the flush resets the VGT's pointers (needed even when it is idle).
-		// KYTY_NATIVE_GPU_TESS_FLUSH=0 leaves the two events out.
+		// Opt-in with KYTY_NATIVE_GPU_TESS_FLUSH=1 until the cost of a flush at every job head is measured.
 		static const bool tess_flush = [] {
 			const char* e  = std::getenv("KYTY_NATIVE_GPU_TESS_FLUSH");
-			const bool  on = e == nullptr || e[0] != '0';
+			const bool  on = e != nullptr && e[0] == '1';
 			std::fprintf(stderr, "native shadow: VGT flush before the tessellation rings %s\n", on ? "on" : "off");
 			return on;
 		}();
