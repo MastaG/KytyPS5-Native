@@ -1855,11 +1855,11 @@ public:
 	// Its own lock: the scan asks under m_mutex, the tracker thread demotes (AfterWaitCheck).
 	mutable std::mutex          m_gpu_words_mutex;
 	SafeForms::GpuReleasedWords m_gpu_words;
-	// KYTY_NATIVE_GPU_WORDS_TABLE=1 (#47; live; off by default): the released words live in a fixed table that forgets the
+	// KYTY_NATIVE_GPU_WORDS_TABLE (#47; live; on by default since 2026-12-22, 0 off): the released words live in a fixed table that forgets the
 	// oldest of a few when it needs room (GpuReleasedWords::SetTable). Off: a map of 262,144 words, cleared whole when full
 	// on the submitting thread (Gran Turismo 7: every ~15 s, and each time a late frame). Under m_gpu_words_mutex.
 	void GpuWordsFormLocked() {
-		static const Common::Live::Int on("KYTY_NATIVE_GPU_WORDS_TABLE", 0);
+		static const Common::Live::Int on("KYTY_NATIVE_GPU_WORDS_TABLE", 1);
 		const bool                     table = on.Get() != 0;
 		m_gpu_words.SetTable(table);
 		if (table) {
@@ -12106,12 +12106,12 @@ private:
 		static const bool on = NativePathPart("KYTY_NATIVE_GPU_PASSTHROUGH_FRAME_STREAM");
 		return on;
 	}
-	// KYTY_NATIVE_GPU_PARTS_PAST_GATES=1 (#47; live, asked per graphics buffer; off by default): a buffer taken in parts goes
+	// KYTY_NATIVE_GPU_PARTS_PAST_GATES (#47; live, asked per graphics buffer; on by default since 2026-12-22, 0 off): a buffer taken in parts goes
 	// on in parts behind a wait the scan calls a CPU gate when the translator gives that wait to the GPU, as it does with
 	// every wait while each guest queue has a hardware queue of its own. Off: the first such wait ends the parts, and the
 	// rest of the buffer is scanned and handed over whole (Gran Turismo 7: 43 of them a DCB, 5/6 of it behind the first).
 	static bool PartsPastGates() {
-		static const Common::Live::Int on("KYTY_NATIVE_GPU_PARTS_PAST_GATES", 0);
+		static const Common::Live::Int on("KYTY_NATIVE_GPU_PARTS_PAST_GATES", 1);
 		if (on.Get() == 0) {
 			return false;
 		}
@@ -12121,12 +12121,18 @@ private:
 		}();
 		return told;
 	}
-	// KYTY_NATIVE_GPU_PARTS_US=N (#47; live, asked per graphics buffer; 0, the default: off): when a buffer is taken in parts,
+	// KYTY_NATIVE_GPU_PARTS_US=N (#47; live, asked per graphics buffer; 200 by default since 2026-12-22, 0 off): when a buffer is taken in parts,
 	// the first part goes as before; a later one N us of scan after the last hand-over, if the CP has run dry or a compute
 	// buffer waits for the worker. Off: only when the CP has run dry, at any distance: while the GPU still runs the frame
-	// before, the whole DCB is one part and the compute buffers wait for all of it.
+	// before, the whole DCB is one part and the compute buffers wait for all of it. Always off with
+	// KYTY_NATIVE_GPU_CHUNK_STREAM=0: no parts follow the first hand-over there, and it only cost frames (Gran Turismo 7: 39
+	// late ones a minute against 22 without).
 	static uint32_t PartsUs() {
-		static const Common::Live::Int us("KYTY_NATIVE_GPU_PARTS_US", 0);
+		static const bool stream = !EnvIs("KYTY_NATIVE_GPU_CHUNK_STREAM", "0");
+		if (!stream) {
+			return 0;
+		}
+		static const Common::Live::Int us("KYTY_NATIVE_GPU_PARTS_US", 200);
 		const int                      v = us.Get();
 		if (v <= 0) {
 			return 0;
@@ -12137,12 +12143,12 @@ private:
 		}();
 		return told ? static_cast<uint32_t>(std::min(v, 100000)) : 0u;
 	}
-	// KYTY_NATIVE_GPU_PARTS_DCB_FIRST=1 (#47; live, asked per graphics buffer; off by default; only with KYTY_NATIVE_GPU_PARTS_US):
+	// KYTY_NATIVE_GPU_PARTS_DCB_FIRST (#47; live, asked per graphics buffer; on by default since 2026-12-22, 0 off; only with KYTY_NATIVE_GPU_PARTS_US):
 	// the graphics buffer's first part goes before the compute buffers that wait behind it: nothing is translated ahead of its
 	// scan, its first part holds N us of scan instead of what comes before its first IB, and each part goes to the CP before
 	// the compute buffers behind it are translated, not after. Off: the DCB starts later by all of that.
 	static bool PartsDcbFirst() {
-		static const Common::Live::Int on("KYTY_NATIVE_GPU_PARTS_DCB_FIRST", 0);
+		static const Common::Live::Int on("KYTY_NATIVE_GPU_PARTS_DCB_FIRST", 1);
 		if (on.Get() == 0) {
 			return false;
 		}

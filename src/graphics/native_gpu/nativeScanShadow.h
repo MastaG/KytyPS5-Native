@@ -656,12 +656,12 @@ private:
 		return k < 8 ? names[k] : "?";
 	}
 public:
-	// KYTY_NATIVE_GPU_SCAN_LEAN=1 (#47; live; off by default): the work that only feeds the scan's log lines is left out on
+	// KYTY_NATIVE_GPU_SCAN_LEAN (#47; live; on by default since 2026-12-22, 0 off): the work that only feeds the scan's log lines is left out on
 	// the worker's way to the GPU: the count of the kept register writes (a hash and two sorts over ~12,500 a DCB in Gran
 	// Turismo 7), and the scan of a compute buffer that the ACB passthrough scans itself (Shadow::Submit). The lines then
 	// show no kept registers and no compute buffers. Nothing the plan, the layout or the translator reads changes.
 	static bool Lean() {
-		static const Common::Live::Int on("KYTY_NATIVE_GPU_SCAN_LEAN", 0);
+		static const Common::Live::Int on("KYTY_NATIVE_GPU_SCAN_LEAN", 1);
 		if (on.Get() == 0) {
 			return false;
 		}
