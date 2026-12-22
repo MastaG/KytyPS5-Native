@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""PPSA38500 (01.002.001): startup render-preset patch generator scaled to chosen output resolution.
+"""PPSA38500 (01.002.001, 01.003.001): startup render-preset patch generator scaled to chosen output resolution.
 
-usage: ppsa38500-render-preset.py PRESET OUTPUT_H OUT_FILE [--jitter32]
+usage: ppsa38500-render-preset.py PRESET OUTPUT_H OUT_FILE [--jitter32] [--version=01.003.001]
+       --version: the executable version the plan is for (default 01.002.001). The addresses in this text are
+       01.002.001's; 01.003.001 has the same code elsewhere (VERSIONS below).
        PRESET: dlaa | ultra_quality | quality | balanced | performance | ultra_performance
        OUTPUT_H: 2160 | 1800 | 1440 | 1080
 
@@ -60,6 +62,33 @@ JITTER32_MOD = {
 }
 
 
+# Per executable version: the setter's address and bytes, the three presets that point its load at one of the game's
+# own floats, and the jitter mod. 01.003.001 (2026-12-22): the same instructions, found by the code around them; the
+# floats 0.6667, 0.6 and 0.5 are at 0x9bda204, 0x9a088c4 and 0x9a1735c there.
+VERSIONS = {
+    '01.002.001': {'offset': '62eadc0', 'orig': ORIG_18, 'rodata': STATIC_RODATA, 'jitter32': JITTER32_MOD},
+    '01.003.001': {
+        'offset': '61f98e0',
+        'orig': 'c4e27918051b099e03c5f8138790000000c3',
+        'rodata': {
+            (2560, 1440): 'c4e27918051b099e03c5f8138790000000c3',
+            (2304, 1296): 'c4e2791805dbef8003c5f8138790000000c3',
+            (1920, 1080): 'c4e279180573da8103c5f8138790000000c3',
+        },
+        'jitter32': {
+            'name': JITTER32_MOD['name'],
+            'enabled': True,
+            'memory': [
+                {'offset': '61f6bbf', 'off': 'c4e1fa2cc0', 'on': JITTER32_MOD['memory'][0]['on']},
+                {'offset': '61f9785',
+                 'off': 'eb3c89c9c4e279180d860c9e03c4e1fa2ac1c4e27918c0c4e2719a050b6c8203c4e3790ad00bc5fa5cd2c5fa16c0c4e3790ad80bc5fa5cc3c4e36921c010',
+                 'on': JITTER32_MOD['memory'][1]['on']},
+            ],
+        },
+    },
+}
+
+
 def grid_level_for(preset: str, output_h: int) -> tuple[int, int, int]:
     ratio = RATIOS[preset]
     target_h = output_h if output_h in (1080, 1440, 1800, 2160) else 2160
@@ -90,32 +119,33 @@ def exact_f32_scale(target_w: int, target_h: int) -> float:
     raise ValueError(f'No exact float32 scale for {target_w}x{target_h}')
 
 
-def build_plan(preset: str, output_h: int, jitter32: bool):
+def build_plan(preset: str, output_h: int, jitter32: bool, version: str = '01.002.001'):
+    v = VERSIONS[version]
     out_h = output_h if output_h in (1080, 1440, 1800, 2160) else 2160
     out_w = out_h * 16 // 9
     level, w, h = grid_level_for(preset, out_h)
-    if (w, h) in STATIC_RODATA:
-        on_hex = STATIC_RODATA[(w, h)]
+    if (w, h) in v['rodata']:
+        on_hex = v['rodata'][(w, h)]
     else:
         scale = exact_f32_scale(w, h)
         f32_hex = struct.pack('<f', scale).hex()
         # mov eax, imm32; mov [rdi+0x90], eax; mov [rdi+0x94], eax; ret (18 bytes exact)
         on_hex = 'b8' + f32_hex + '898790000000' + '898794000000' + 'c3'
-    assert len(on_hex) == len(ORIG_18)
+    assert len(on_hex) == len(v['orig'])
     mods = [{
         'name': f'{preset}: render {w}x{h} (level {level}) -> HLX {out_w}x{out_h}',
         'enabled': True,
         'memory': [{
-            'offset': '62eadc0',
-            'off': ORIG_18,
+            'offset': v['offset'],
+            'off': v['orig'],
             'on': on_hex,
         }],
     }]
     if jitter32:
-        mods.append(JITTER32_MOD)
+        mods.append(v['jitter32'])
     plan = {
         'id': 'PPSA38500',
-        'version': '01.002.001',
+        'version': version,
         'process': 'eboot.bin',
         'mods': mods,
         'source_base': '0',
@@ -128,11 +158,12 @@ def build_plan(preset: str, output_h: int, jitter32: bool):
 
 def main():
     jitter32 = '--jitter32' in sys.argv[1:]
-    pos = [a for a in sys.argv[1:] if a != '--jitter32']
-    if len(pos) != 3 or pos[0] not in RATIOS:
+    version = next((a.split('=', 1)[1] for a in sys.argv[1:] if a.startswith('--version=')), '01.002.001')
+    pos = [a for a in sys.argv[1:] if a != '--jitter32' and not a.startswith('--version=')]
+    if len(pos) != 3 or pos[0] not in RATIOS or version not in VERSIONS:
         raise SystemExit(__doc__)
     preset, output_h, out_file = pos[0], int(pos[1]), pos[2]
-    plan, w, h, out_w, out_h = build_plan(preset, output_h, jitter32)
+    plan, w, h, out_w, out_h = build_plan(preset, output_h, jitter32, version)
     with open(out_file, 'w', encoding='utf-8') as f:
         json.dump(plan, f, indent=2)
     print(f'{w}x{h} {out_w}x{out_h}')

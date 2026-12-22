@@ -944,6 +944,17 @@ bool Apply(const std::filesystem::path& plan_path, Program* main_program,
 		// A patch for another version than the game's is left out; "mask" patches find their places themselves.
 		std::string version;
 		(void)SystemContentParamSfoGetString("APP_VER", &version);
+		// A file may hold the same patch once per game version (one <Metadata> per AppVer, the same Name): the copies for
+		// other versions are dropped when this version has its own, so the list shows the patch once. A patch that
+		// exists for other versions only stays listed and is left out below, as before.
+		std::vector<std::string> mine;
+		for (const auto& cheat: plan.cheats) {
+			if (cheat.app_ver == version) mine.push_back(cheat.name);
+		}
+		std::erase_if(plan.cheats, [&](const CheatRecord& cheat) {
+			return !cheat.app_ver.empty() && !Common::EqualNoCase(cheat.app_ver, "mask") && cheat.app_ver != version &&
+			       std::find(mine.begin(), mine.end(), cheat.name) != mine.end();
+		});
 		size_t enabled = 0;
 		for (auto& cheat: plan.cheats) {
 			if (!cheat.app_ver.empty() && !Common::EqualNoCase(cheat.app_ver, "mask") && cheat.app_ver != version) {

@@ -42,6 +42,59 @@ enum class SpecialFile {
 	Random,
 };
 
+// One overlay (MountOverlay in fileSystem.h): built once, never changed afterwards.
+struct Overlay {
+	struct Entry {
+		std::string           key; // path below the mount point: ASCII lower case, '/' between components
+		std::string           rel; // the same path as the overlay folder spells it
+		std::filesystem::path host;
+		bool                  is_file;
+		bool                  only; // the mounted folder or archive has nothing at this path
+	};
+
+	static std::string Key(std::string_view rel) {
+		while (!rel.empty() && rel.front() == '/') {
+			rel.remove_prefix(1);
+		}
+		while (!rel.empty() && rel.back() == '/') {
+			rel.remove_suffix(1);
+		}
+		std::string key(rel);
+		for (auto& c: key) {
+			if (c >= 'A' && c <= 'Z') {
+				c = static_cast<char>(c + ('a' - 'A'));
+			}
+		}
+		return key;
+	}
+
+	[[nodiscard]] const Entry* Find(const std::string& key) const {
+		const auto it = std::lower_bound(entries.begin(), entries.end(), key,
+		                                 [](const Entry& e, const std::string& k) { return e.key < k; });
+		return it != entries.end() && it->key == key ? &*it : nullptr;
+	}
+
+	// Adds the overlay's own names in the directory `key` to a listing of the mounted directory.
+	void AddChildren(const std::string& key, std::vector<Common::File::DirEntry>* list) const {
+		const std::string prefix = key.empty() ? std::string() : key + "/";
+		auto              it     = std::lower_bound(entries.begin(), entries.end(), prefix,
+		                                            [](const Entry& e, const std::string& k) { return e.key < k; });
+		for (; it != entries.end() && it->key.starts_with(prefix); ++it) {
+			const std::string_view name_key = std::string_view(it->key).substr(prefix.size());
+			if (name_key.empty() || name_key.find('/') != std::string_view::npos) {
+				continue;
+			}
+			const bool listed = std::ranges::any_of(
+			    *list, [&](const Common::File::DirEntry& d) { return Key(d.name) == name_key; });
+			if (!listed) {
+				list->push_back({it->rel.substr(it->rel.size() - name_key.size()), it->is_file});
+			}
+		}
+	}
+
+	std::vector<Entry> entries; // sorted by key, keys unique
+};
+
 class MountPoints {
 public:
 	struct MountPair {
@@ -49,6 +102,7 @@ public:
 		std::string           point;
 		std::shared_ptr<Common::ArchiveReader> archive;
 		bool                                   read_only;
+		std::shared_ptr<const Overlay>         overlay;
 	};
 
 	MountPoints() { EXIT_NOT_IMPLEMENTED(!Common::Thread::IsMainThread()); }
@@ -58,6 +112,10 @@ public:
 
 	void Mount(const std::filesystem::path& folder, const std::string& point, bool read_only);
 	void Umount(const std::string& folder_or_point);
+	OverlayResult MountOverlay(const std::filesystem::path& folder, const std::string& point);
+	// The listing of a directory the guest named, with what an overlay of its mount adds.
+	[[nodiscard]] std::vector<Common::File::DirEntry> DirEntries(const std::string&           mounted_name,
+	                                                             const std::filesystem::path& real_name);
 
 	[[nodiscard]] std::filesystem::path ResolvePath(const std::string& mounted_name,
 	                                                bool*              read_only = nullptr);
@@ -404,6 +462,16 @@ std::filesystem::path MountPoints::ResolvePath(const std::string& mounted_name, 
 			rel_path = Common::RemoveFirst(rel_path, 1);
 		}
 
+		if (p.overlay != nullptr) {
+			// A file of the overlay, or a folder only the overlay has; a folder both have stays the mounted one.
+			if (const auto* e = p.overlay->Find(Overlay::Key(rel_path)); e != nullptr && (e->is_file || e->only)) {
+				if (read_only != nullptr) {
+					*read_only = true;
+				}
+				return e->host;
+			}
+		}
+
 		const auto native_rel_path = Common::PathFromUtf8(rel_path);
 		if (Common::IsArchivePath(p.dir)) {
 			return p.dir / native_rel_path;
@@ -421,6 +489,114 @@ std::filesystem::path MountPoints::ResolvePath(const std::string& mounted_name, 
 
 	// Unmounted guest paths must not fall through to the host filesystem.
 	return {};
+}
+
+OverlayResult MountPoints::MountOverlay(const std::filesystem::path& folder, const std::string& point) {
+	Common::LockGuard lock(m_mutex);
+
+	OverlayResult result;
+	const auto    point_str = Common::FixDirectorySlash(point);
+	const auto    pair      = std::find_if(m_mount_pairs.begin(), m_mount_pairs.end(),
+	                                       [&point_str](const MountPair& p) { return p.point == point_str; });
+	if (pair == m_mount_pairs.end()) {
+		result.error = "nothing is mounted at " + point;
+		return result;
+	}
+	std::error_code ec;
+	if (!std::filesystem::is_directory(folder, ec)) {
+		result.error = "no such folder";
+		return result;
+	}
+
+	auto   overlay = std::make_shared<Overlay>();
+	size_t seen    = 0;
+	std::filesystem::recursive_directory_iterator walk(folder, ec);
+	for (const std::filesystem::recursive_directory_iterator end; !ec && walk != end; walk.increment(ec)) {
+		if (++seen > OverlayMaxEntries) {
+			result.error = "more than " + std::to_string(OverlayMaxEntries) + " files and folders";
+			return result;
+		}
+		const auto&     host = walk->path();
+		const auto      rel  = Common::PathToGenericString(host.lexically_relative(folder));
+		std::error_code type_ec;
+		const bool      is_dir  = walk->is_directory(type_ec);
+		const bool      is_file = !is_dir && walk->is_regular_file(type_ec);
+		if (!is_dir && !is_file) {
+			result.skipped.push_back(rel + ": not a file or folder");
+			continue;
+		}
+		if (is_dir && walk->is_symlink(type_ec)) {
+			result.skipped.push_back(rel + ": a link to a folder is not followed");
+			continue;
+		}
+		auto mounted = pair->dir / Common::PathFromUtf8(rel);
+#if KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS
+		if (!Common::IsArchivePath(pair->dir)) {
+			mounted = ResolvePathIgnoringCase(mounted);
+		}
+#endif
+		const auto info = Common::File::GetInfo(mounted);
+		if (info && info->is_file != is_file) {
+			result.skipped.push_back(rel + (is_file ? ": the game has a folder of this name" : ": the game has a file of this name"));
+			if (is_dir) {
+				walk.disable_recursion_pending();
+			}
+			continue;
+		}
+		overlay->entries.push_back({Overlay::Key(rel), rel, host, is_file, !info});
+	}
+	if (ec) {
+		result.error = "cannot read the folder: " + ec.message();
+		return result;
+	}
+
+	auto& entries = overlay->entries;
+	std::sort(entries.begin(), entries.end(), [](const Overlay::Entry& a, const Overlay::Entry& b) {
+		return a.key != b.key ? a.key < b.key : a.rel < b.rel;
+	});
+	// Two names that differ only in case are one name to the guest: the first is kept.
+	for (size_t i = 1; i < entries.size();) {
+		if (entries[i].key == entries[i - 1].key) {
+			result.skipped.push_back(entries[i].rel + ": differs from " + entries[i - 1].rel + " only in case");
+			entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(i));
+		} else {
+			i++;
+		}
+	}
+	for (const auto& e: entries) {
+		if (e.is_file) {
+			result.files.push_back({e.rel, Common::File::Size(e.host), !e.only});
+		}
+	}
+	entries.shrink_to_fit();
+	pair->overlay  = std::move(overlay);
+	result.applied = true;
+	return result;
+}
+
+std::vector<Common::File::DirEntry> MountPoints::DirEntries(const std::string&           mounted_name,
+                                                            const std::filesystem::path& real_name) {
+	Common::LockGuard lock(m_mutex);
+
+	const std::string normalized   = NormalizeGuestPath(mounted_name);
+	const auto        mounted_path = Common::FixDirectorySlash(normalized);
+	const auto        it           = std::find_if(
+	    m_mount_pairs.begin(), m_mount_pairs.end(),
+	    [&mounted_path](const MountPair& p) { return mounted_path.starts_with(p.point); });
+	if (it == m_mount_pairs.end() || it->overlay == nullptr) {
+		return Common::File::GetDirEntries(real_name);
+	}
+	const auto  key = Overlay::Key(Common::RemoveFirst(normalized, std::min(normalized.size(), it->point.size())));
+	const auto* e   = it->overlay->Find(key);
+	// A folder only the overlay has is listed from the table alone, so that what was left out at the scan stays out.
+	const bool only_overlay = e != nullptr && !e->is_file && e->only;
+	auto entries = only_overlay ? std::vector<Common::File::DirEntry>() : Common::File::GetDirEntries(real_name);
+	if (only_overlay && !Common::IsArchivePath(it->dir)) {
+		// As a host folder lists itself; an archive's folders have neither.
+		entries = {{".", false}, {"..", false}};
+	}
+	it->overlay->AddChildren(key, &entries);
+	return entries;
 }
 
 void Initialize() {
@@ -450,6 +626,10 @@ void Mount(const std::filesystem::path& folder, const std::string& point, bool r
 void Umount(const std::string& folder_or_point) {
 
 	g_mount_points->Umount(folder_or_point);
+}
+
+OverlayResult MountOverlay(const std::filesystem::path& folder, const std::string& point) {
+	return g_mount_points->MountOverlay(folder, point);
 }
 
 std::filesystem::path GetRealFilename(const std::string& mounted_file_name) {
@@ -617,7 +797,7 @@ int KYTY_SYSV_ABI KernelOpen(const char* path, int flags, uint16_t mode) {
 			return KERNEL_ERROR_EISDIR;
 		}
 
-		const auto entries = Common::File::GetDirEntries(file->real_name);
+		const auto entries = g_mount_points->DirEntries(file->name, file->real_name);
 		file->dirents      = PackDirents(entries);
 		file->dents_offset = 0;
 		file->directory    = true;
@@ -1230,7 +1410,7 @@ int KYTY_SYSV_ABI KernelStat(const char* path, FileStat* sb) {
 	}
 
 	const auto real_name = g_mount_points->ResolvePath(path);
-	const int  result    = StatHostPath(real_name, sb);
+	const int  result    = StatHostPath(real_name, sb, path);
 	if (result == KERNEL_ERROR_ENOENT) {
 		LogMissing("stat", path, real_name);
 	} else {
@@ -1239,7 +1419,7 @@ int KYTY_SYSV_ABI KernelStat(const char* path, FileStat* sb) {
 	return result;
 }
 
-int StatHostPath(const std::filesystem::path& real_file_name, FileStat* sb) {
+int StatHostPath(const std::filesystem::path& real_file_name, FileStat* sb, const char* guest_path) {
 	const auto info = Common::File::GetInfo(real_file_name);
 	if (!info) {
 		LOGF("\t file not found\n");
@@ -1251,7 +1431,10 @@ int StatHostPath(const std::filesystem::path& real_file_name, FileStat* sb) {
 	FileStat stat {};
 	stat.st_mode = 0000777u | (is_dir ? 0040000u : 0100000u);
 	const uint64_t size =
-	    is_dir ? PackDirents(Common::File::GetDirEntries(real_file_name)).size() : info->size;
+	    !is_dir ? info->size
+	            : PackDirents(guest_path != nullptr ? g_mount_points->DirEntries(guest_path, real_file_name)
+	                                                : Common::File::GetDirEntries(real_file_name))
+	                  .size();
 	SetStatSize(&stat, size, is_dir);
 	SetStatTimes(&stat, is_dir ? std::nullopt : Common::File::GetTimes(real_file_name));
 	*sb = stat;

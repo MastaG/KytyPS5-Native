@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <utility>
 
-// KYTY_LIVE_RENDER_SCALE (runtimeLinker.cpp; "menu" in PPSA38500's title defaults, 0 off; 01.002.001 only): the render scale while the
+// KYTY_LIVE_RENDER_SCALE (runtimeLinker.cpp; "menu" in PPSA38500's title defaults, 0 off; 01.002.001 and 01.003.001): the render scale while the
 // game runs, for the Home menu's "Render resolution" rows (loader/renderResolution.h). Inactive unless the variable was
 // set at start and the executable's bytes matched.
 namespace Loader::LiveRenderScale {

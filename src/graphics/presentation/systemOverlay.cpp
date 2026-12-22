@@ -1,5 +1,6 @@
 #include "graphics/presentation/systemOverlay.h"
 
+#include "common/appOverlay.h"
 #include "common/assert.h"
 #include "common/emulatorConfig.h"
 #include "common/file.h"
@@ -664,13 +665,18 @@ void CheckVulkanResult(VkResult result) {
 
 } // namespace
 
-void InitializeSplashScreen(const std::filesystem::path& sce_sys) {
+void InitializeSplashScreen(const std::filesystem::path& sce_sys, const std::filesystem::path& overlay) {
 	const auto language = Config::GetConsoleLanguage();
+	// overlay: the game's app overlay folder (common/appOverlay.h), whose picture of a name wins over the game's.
+	const auto pick = [&](const std::string& name) {
+		const auto over = Common::AppOverlayFile(overlay, "sce_sys/" + name);
+		return over.empty() ? sce_sys / name : over;
+	};
 	for (size_t i = 0; i < g_splash_paths.size(); ++i) {
 		auto& path = g_splash_paths[i];
-		path       = sce_sys / fmt::format("pic{}_{:02}.dds", i + 1, language);
+		path       = pick(fmt::format("pic{}_{:02}.dds", i + 1, language));
 		if (!Common::File::IsFileExisting(path)) {
-			path = sce_sys / fmt::format("pic{}.dds", i + 1);
+			path = pick(fmt::format("pic{}.dds", i + 1));
 		}
 	}
 	int32_t attribute = 0;

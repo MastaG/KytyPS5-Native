@@ -3454,6 +3454,21 @@ void Pm4Translator::EmitPreambleState(std::vector<uint32_t>& ib, const RegFile& 
 	// The title's tessellation rings (SetTessellationRings), in the *_UMD registers user mode drivers own.
 	if (const uint32_t tf_bytes = g_tf_ring_bytes.load(std::memory_order_acquire); tf_bytes != 0) {
 		const uint64_t tf_base = g_tf_ring_base.load(std::memory_order_relaxed);
+		// These registers need VS_PARTIAL_FLUSH and VGT_FLUSH first, as in radeonsi and RADV: the previous submission's
+		// tessellated draws may still run here, and the flush resets the VGT's pointers (needed even when it is idle).
+		// Opt-in with KYTY_NATIVE_GPU_TESS_FLUSH=1 until the cost of a flush at every job head is measured.
+		static const bool tess_flush = [] {
+			const char* e  = std::getenv("KYTY_NATIVE_GPU_TESS_FLUSH");
+			const bool  on = e != nullptr && e[0] == '1';
+			std::fprintf(stderr, "native shadow: VGT flush before the tessellation rings %s\n", on ? "on" : "off");
+			return on;
+		}();
+		if (tess_flush) {
+			ib.push_back(Pkt3(IT_EVENT_WRITE, 1, false));
+			ib.push_back((4u << 8u) | 0x0fu); // VS_PARTIAL_FLUSH
+			ib.push_back(Pkt3(IT_EVENT_WRITE, 1, false));
+			ib.push_back(0x24u); // VGT_FLUSH
+		}
 		EmitSetUconfig(ib, 0x24e, (tf_bytes / 4u) & 0xffffu);                           // VGT_TF_RING_SIZE_UMD
 		EmitSetUconfig(ib, 0x24f, g_hs_offchip_param.load(std::memory_order_relaxed)); // VGT_HS_OFFCHIP_PARAM_UMD
 		EmitSetUconfig(ib, 0x250, static_cast<uint32_t>(tf_base >> 8u));               // VGT_TF_MEMORY_BASE_UMD

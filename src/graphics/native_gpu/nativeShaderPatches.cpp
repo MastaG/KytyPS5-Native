@@ -104,8 +104,8 @@ void NoteOriginal(uint64_t copy, uint64_t code, const std::vector<uint32_t>& ori
 	if (!g_original_hash.contains(copy)) g_original_hash.emplace(copy, OriginalHash(code, original));
 }
 
-// KYTY_NATIVE_GPU_POPS_SLEEP=<n> (off by default): the wait loop of a primitive-ordered pixel shader sleeps n instead
-// of 0 between two looks at the exiting wave ID.
+// KYTY_NATIVE_GPU_POPS_SLEEP=<n> (64 by default, 0 turns it off): the wait loop of a primitive-ordered pixel shader
+// sleeps n instead of 0 between two looks at the exiting wave ID.
 //   s_setreg_b32 hwreg(POPS_PACKER, 0, 3), ..     b9xx1019
 //   s_add_i32 .., exiting_wave_id               (first look)
 //   ..
@@ -113,13 +113,14 @@ void NoteOriginal(uint64_t copy, uint64_t code, const std::vector<uint32_t>& ori
 //   s_add_i32 .., exiting_wave_id, ..            SOP2 with source 0xef
 // A title's loop sleeps 0, so the waiting waves never leave their SIMD's queue; on the BC-250 a frame was seen to stop
 // with 185 waves in that loop and the older waves they wait for standing on ordinary instructions (Mesa's own loop
-// sleeps 0xffff on this generation "to let overlapped waves run"). The word is changed where the title put the shader
-// (same size, nothing moves), through /proc/self/mem so a read-only page is an error and not a fault. Pixel shaders
-// only. Returns the number of loops changed.
+// sleeps 0xffff on this generation "to let overlapped waves run"). A workaround: which PS5 setting lets a sleep of 0 work
+// there is not known. The word is changed where the title put the shader (same size, nothing moves), through
+// /proc/self/mem so a read-only page is an error and not a fault. Pixel shaders only. Returns the number of loops
+// changed.
 [[maybe_unused]] uint32_t LengthenPopsSleep(Shader* shader) {
 	static const uint32_t sleep = [] {
 		const char* v = std::getenv("KYTY_NATIVE_GPU_POPS_SLEEP");
-		const unsigned long n = v != nullptr ? std::strtoul(v, nullptr, 0) : 0;
+		const unsigned long n = v != nullptr && v[0] != '\0' ? std::strtoul(v, nullptr, 0) : 64;
 		return static_cast<uint32_t>(n > 0xffffu ? 0xffffu : n);
 	}();
 	if (sleep == 0 || shader == nullptr || shader->code == nullptr || (shader->shader_size & 3u) != 0 ||

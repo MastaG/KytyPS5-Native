@@ -15,7 +15,8 @@
 // direct-memory size instead of requiring exactly 12800 MiB; the sites are checked by their bytes against the file
 // instead of a SHA-256 of the whole file (the convention of the other render patches here).
 //
-// Two kinds of entry (2026-12-20, Saros PPSA07631 01.005.002 added; the PPSA38500 entry is unchanged):
+// Two kinds of entry (2026-12-20, Saros PPSA07631 01.005.002 added; the PPSA38500 01.002.001 entry is unchanged;
+// 2026-12-22: PPSA38500 01.003.001 added as an entry of its own):
 // - compare sites + a render-scale load + renderer state (PPSA38500, David's): the title's renderer picks the PSSR path
 //   by its cached SoC byte, and Kyty sets the render size through the replaced scale load;
 // - byte patches + the title's own render size (PPSA07631): Unreal Engine's PSSR plugin (SIE_MFSR) starts only when the
@@ -90,6 +91,17 @@ constexpr uint32_t kPpsa38500Sites[] = {
 // compare that stays (0x3e0fb69: its 7 bytes only; the ultra_quality render preset's budget patch starts at 0x3e0fb75).
 constexpr Title::Span kPpsa38500Intact[] = {{0x62e6bc5, 18}, {0x62e6c07, 18}, {0x62e6c18, 18}, {0x62e6c22, 18},
                                       {0x62e6a16, 18}, {0x8530d97, 18}, {0x64b13a0, 18}, {0x3e0fb69, 7}};
+// PPSA38500 01.003.001 (eboot sha256 a8a89fac...): the same sites and spans, found from 01.002.001's by the surrounding
+// instructions (2026-12-22). The executable holds 25 "cmp byte [soc], 1" in each version; the same 22 are changed and
+// the same 3 stay. The spans are the same instructions (five byte-identical, three with another displacement); the
+// render-memory budget (pool_pages) and the methods' constants are unchanged.
+constexpr uint32_t kPpsa38500V01003Sites[] = {
+    0x61f4a13, 0x61f4aab, 0x61f5288, 0x61f57b6, // support, init, release, dispatch
+    0x287c980, 0x299af75, 0x63c6bea, 0x63c725e, // mode getter, sizes, reset, startup
+    0xf36f5,   0xf3738,   0xf70cc,   0xf711b,   0xf72bc, 0xf72fd, 0xfbc7a,
+    0x7f02cc,  0x7d147a,  0x7d4b91,  0x370f501, 0x370f555, 0x370f6b7, 0x633d30a};
+constexpr Title::Span kPpsa38500V01003Intact[] = {{0x61f56e5, 18}, {0x61f5727, 18}, {0x61f5738, 18}, {0x61f5742, 18},
+                                            {0x61f5536, 18}, {0x84a56d7, 18}, {0x63c75c0, 18}, {0x3c977b9, 7}};
 // PPSA07631 01.005.002 (eboot sha256 6d383b38..., the user's executable, analysed statically 2026-12-20: notes
 // BC250/saros-pssr-route.md). The PS5 platform module's startup (0xc68a30) asks the engine's cached Pro answer
 // (0xc69024: a function-static copy of sceKernelIsTrinityMode()) at 0xc68a53 and returns without PSSR when it is false;
@@ -107,6 +119,9 @@ constexpr Title    kTitles[]    = {
     {"PPSA38500", "01.002.001", 0x8f692dc, 0xe7c54e8, 0xe0e7650, kPpsa38500Sites, std::size(kPpsa38500Sites), kPpsa38500Intact,
      std::size(kPpsa38500Intact), 0x62e6bc5, 0x62e6c07, 123, 32, 3840, 2160, 0xb3d212c, 0xb3d2130, 0xd6fabb0, 0xd6fabb4,
      0xd6ff360, 0xd6ff364, 0xc042d18, 0xcd74850, 0xe3d1f20, 0x10, 5, 0x2d80, 720, 1440, 1080},
+    {"PPSA38500", "01.003.001", 0x8ec92cc, 0xe6e1da8, 0xe003cd0, kPpsa38500V01003Sites, std::size(kPpsa38500V01003Sites),
+     kPpsa38500V01003Intact, std::size(kPpsa38500V01003Intact), 0x61f56e5, 0x61f5727, 123, 32, 3840, 2160, 0xb32ed0c, 0xb32ed10,
+     0xd6164f0, 0xd6164f4, 0xd61aca0, 0xd61aca4, 0xbf9fc78, 0xcc8fff0, 0xe2ee5a0, 0x10, 5, 0x2d80, 720, 1440, 1080},
     // Render heights: whatever the dynamic resolution's bounds allow (360p to 2160p, the rows' range); 1296p (the device
     // profile's 60 % of 2160, the largest size the engine preallocates on a base PS5) when the bounds are not read yet.
     // Shared 123 blocks as libScePsml_mfsr2 asks; a 4K context 32.

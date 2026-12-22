@@ -266,6 +266,19 @@ void TestPssrUnlock() {
 	Check(t != nullptr && U::Find("PPSA38500", "01.002.000") == nullptr && U::Find("PPSA07631", "01.002.001") == nullptr,
 	      "PPSA38500 01.002.001 only (PPSA07631 01.005.002 has its own entry)");
 	Check(t->site_count == 22 && t->shared_blocks == 123 && t->context_blocks == 32, "David's 22 sites and block counts");
+	// 01.003.001 is an entry of its own with the same shape; 01.002.001's values are as before.
+	const U::Title* t3 = U::Find("PPSA38500", "01.003.001");
+	Check(t3 != nullptr && t3 != t && t3->site_count == t->site_count && t3->intact_count == t->intact_count &&
+	          t3->scale_site == t3->intact[0].rva && t3->scale_resume == t3->intact[1].rva &&
+	          t3->scale_resume - t3->scale_site == t->scale_resume - t->scale_site && t3->pool_pages == t->pool_pages &&
+	          t3->support_bit == t->support_bit && t3->mode_value == t->mode_value && t3->render_h == t3->render_w + 4,
+	      "PPSA38500 01.003.001: the same shape at its own addresses");
+	Check(t->text_filesz == 0x8f692dc && t->soc == 0xe0e7650 && t->sites[0] == 0x62e5ef3 && t->sites[21] == 0x642b77a &&
+	          t->scale_site == 0x62e6bc5 && t->scale_resume == 0x62e6c07 && t->pool == 0xe3d1f20,
+	      "PPSA38500 01.002.001: the entry as before");
+	for (size_t i = 0; t3 != nullptr && i < t3->site_count; i++) {
+		Check(t3->sites[i] + 7 < t3->text_filesz && t3->soc < t3->min_mapped, "01.003.001: a site inside the code, the SoC byte inside the image");
+	}
 	// cmp byte [rip+disp], 1 at an RVA whose operand is the SoC byte
 	uint8_t       cmp[7]  = {0x80, 0x3d, 0, 0, 0, 0, 1};
 	const int32_t disp    = static_cast<int32_t>(t->soc) - static_cast<int32_t>(t->sites[0]) - 7;

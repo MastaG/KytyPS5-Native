@@ -26,6 +26,8 @@ struct MemoryParams {
 MemoryParams SystemContentGetMemoryParams();
 
 bool     SystemContentGetIconPath(std::filesystem::path* path);
+// The icon when it does not lie beside the loaded param.json (app overlay); a missing file means no icon.
+void     SystemContentSetIconPath(const std::filesystem::path& path);
 bool     SystemContentGetChunksNum(uint32_t* num);
 
 } // namespace Loader

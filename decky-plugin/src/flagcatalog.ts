@@ -96,7 +96,7 @@ export const FLAG_TABS: FlagTab[] = [
             ["2", "Through stubs"],
             ["0", "Off"],
           ]),
-          f("KYTY_NATIVE_GPU_POPS_SLEEP", "Pixel-ordering wait sleep", "0", "Lengthens the sleep in ordered pixel shader wait loops, where waiting waves can starve the ones they wait for and hang the GPU", nums("0", "16", "64", "256")),
+          f("KYTY_NATIVE_GPU_POPS_SLEEP", "Pixel-ordering wait sleep", "64", "The sleep in ordered pixel shader wait loops that have none of their own. Without it waiting waves can starve the ones they wait for and hang the GPU; 0 leaves the loops as the game wrote them", nums("0", "16", "64", "256")),
         ],
       },
       {
@@ -154,6 +154,7 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_NATIVE_GPU_FLATTEN_BOUND", "Free the idle flatten buffer", "Off", "Frees the kept command-flattening buffer (over 4 MiB) after 1024 command buffers in a row used under a quarter of it. The next large one grows it again. From a code review, not a title seen growing it"),
           f("KYTY_NATIVE_GPU_LABEL_AHEAD", "Run labels as written", "Off", "Labels a wait depends on run in the order written. Risk: the mechanism of an earlier freeze"),
           f("KYTY_NATIVE_GPU_COND_WAITS_NATIVE", "Keep conditional waits on the GPU", "Off", "A game's wait inside a conditional block stays on the GPU instead of cutting the command buffer there, which drops the block with the rest of the buffer (Cralant's PR 42; on by default in his build). Not measured here"),
+          f("KYTY_NATIVE_GPU_TESS_FLUSH", "Flush before the tessellation rings", "Off", "Native mode: Kyty sends the two flush events (VS_PARTIAL_FLUSH, VGT_FLUSH) before it rewrites the tessellation ring registers at the start of each graphics job, as Mesa's drivers do (huntyh's PR 74; on by default in his build). Only acts once a game has set tessellation rings. Its cost at every job start is not measured here; a candidate for rare graphics stalls, not proven"),
           f("KYTY_NATIVE_GPU_STREAM_SLICE", "Slice open streams", "Off", "Long graphics streams are cut at chunk boundaries"),
           f("KYTY_NATIVE_GPU_STREAM_SLICE_DW", "Slice size (dwords)", "20480", "Bound of one slice; acts only with \"Slice open streams\" on; 0 removes this bound", nums("10240", "40960", "0")),
           f("KYTY_NATIVE_GPU_STREAM_SLICE_WORK", "Slice work items", "240", "Draws and dispatches in one slice; acts only with \"Slice open streams\" on; 0 removes this bound", nums("120", "480", "0")),
@@ -186,6 +187,15 @@ export const FLAG_TABS: FlagTab[] = [
         ],
       },
       {
+        title: "HDR calibration",
+        flags: [
+          f("KYTY_HDR_PEAK_NITS", "Display peak brightness (nits)", "981", "What a game is told when it asks for the console's HDR adjustment: the brightest small highlight your display shows. Games that ask fit their HDR picture to it; a value above what the display can do loses detail in highlights. Read at game start. Not used in SDR. Not tried in games yet", nums("400", "500", "600", "700", "800", "981", "1000", "1200", "1500", "2000", "4000")),
+          f("KYTY_HDR_FRAME_NITS", "Display full-screen brightness (nits)", "637", "The brightest level your display holds over the whole screen; never above the peak (a higher value is not used, and the peak is answered instead when the peak is lower than this default)", nums("200", "300", "400", "500", "637", "800", "1000")),
+          f("KYTY_HDR_MIN_NITS", "Display darkest level (nits)", "0.125", "The darkest level above black your display shows; 0 for an OLED", nums("0", "0.005", "0.05", "0.125", "0.3")),
+          f("KYTY_HDR_METADATA", "Send the HDR calibration to the display", "Off", "With HDR output, the picture carries the calibration (peak, minimum, frame average) as HDR metadata, which gamescope passes to the display in place of its own default. gamescope does not change the picture with it; whether the display does is up to the display. Not measured on a display yet"),
+        ],
+      },
+      {
         title: "Presentation",
         flags: [
           f("KYTY_FLIP_AHEAD", "Flip ahead", "Off", "A flip's copy is queued right behind its frame. Effect not measured"),
@@ -208,7 +218,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "present_tiled_import",
           },
           {
-            ...f("KYTY_PRESENT_DCC_IMPORT", "DCC import of display buffers", "On, plain copies freed", "Native mode (on by default since 2026-12-17): a compressed (DCC) display buffer is shown straight from the game's buffer and its metadata, and the translator leaves out its copy into a plain buffer. Needs the BC-250 test RADV with the DCC import patch (VK_DRIVER_FILES and RADV_BC250_KYTY_DCC_IMPORT=1 in the env file); with another driver it does nothing and carves nothing. Buffers with 64-byte DCC blocks are read directly; other layouts are decompressed by the driver first (patch 0009). In the title measured: presenter 0.8 -> 0.15 ms a flip, picture identical to the copy, ~80 MiB given back by freeing the plain copies", [
+            ...f("KYTY_PRESENT_DCC_IMPORT", "DCC import of display buffers", "On, plain copies freed", "Native mode (on by default since 2026-12-17): a compressed (DCC) display buffer is shown straight from the game's buffer and its metadata, and the translator leaves out its copy into a plain buffer. Needs the BC-250 repository's Mesa (patches 0008/0009) with RADV_BC250_KYTY_DCC_IMPORT=1, which the launcher sets by default (=0 in the env file turns the driver side off); with another driver it does nothing and carves nothing. Buffers with 64-byte DCC blocks are read directly; other layouts are decompressed by the driver first (patch 0009). In the title measured: presenter 0.8 -> 0.15 ms a flip, picture identical to the copy, ~80 MiB given back by freeing the plain copies", [
               ["0", "Off"],
               ["1", "On, plain copies kept"],
               ["2", "Control: import, copy kept"],
@@ -228,14 +238,20 @@ export const FLAG_TABS: FlagTab[] = [
             ]),
             needs: "vrr_anchor",
           },
+          f("KYTY_MENU_PAUSE", "Pause in menu", "Off", "While the Home menu is open the game is told the system's menu covers it, as on a console. A game that checks this pauses itself and goes on when the menu closes; one that does not check keeps running. Online games usually keep running by design. The Home menu has the same choice (Settings, Console), where it takes effect at once; both change the same setting for every game, and a value on a game's own page wins for that game"),
           {
             ...f("KYTY_MENU_LEGACY", "Home menu: old menu", "Off", "The old Home menu instead of the new one. The new menu is a side panel with tabs (L1 / R1) and PS5 button icons; Left / Right change values, Cross opens and runs rows; the upscaler, frame generation and a live render resolution are applied together with Square, then kept or undone after 15 s; Triangle held resets a row; Exit and Restart ask in a small card; after a change that needs a restart the menu offers one. Temporary: the old menu goes once the new one is checked"),
             needs: "menu_legacy",
           },
           {
-            ...f("KYTY_FALLBACK_TICK", "Notices while no menu is open", "On", "On by default: when an image option stops running as set (for example the upscaler's helper stops and Kyty's own upscale takes over), the notice comes up and this plugin's Image page is updated within a quarter of a second, also while no menu or overlay is drawn. Off: both wait until a menu or overlay is next shown", [
+            ...f("KYTY_FALLBACK_TICK", "Notices while no menu is open", "On", "On by default: when an image option stops running as set (for example the upscaler's helper stops and Kyty's own upscale takes over), the notice comes up and this plugin's Image page is updated within a quarter of a second, also while no menu or overlay is drawn. Own thread: the same, checked from a thread of its own so that nothing of it runs while a frame is shown (being measured). Off: both wait until a menu or overlay is next shown", [
+              ["2", "Own thread"],
               ["0", "Off"],
             ]),
+            needs: "fallback_tick",
+          },
+          {
+            ...f("KYTY_FALLBACK_TICK_LOG", "Log the cost of the notice check", "Off", "Diagnostic. Off: the log gets a line only when one check took 2 ms or more. On: a line every 10 seconds with how many checks ran, their mean and longest time, and the longest time of each part (fallback check, notice, plan file)"),
             needs: "fallback_tick",
           },
         ],
@@ -319,6 +335,7 @@ export const FLAG_TABS: FlagTab[] = [
         flags: [
           f("KYTY_AUDIO2_PUSH_WAIT_SLOT", "Wait for a free audio slot", "Off", "A synchronous AudioOut2 push returns only once a queue entry is free"),
           f("KYTY_ACM_ASYNC", "Audio codec on its own thread", "Off", "ACM batch jobs run on a thread of their own"),
+          f("KYTY_AUDIO_HEADPHONES", "Headphones", "Off", "Diagnostic: the game is told its sound plays on headphones, as on a console with a headset on the controller. A game with a headphone mix may switch to it; the sound still goes to the same output. For hearing whether a game's mix changes. The Home menu has the same choice (Settings, Console), where it takes effect at once in a game that keeps checking; both change the same setting for every game, and a value on a game's own page wins for that game"),
         ],
       },
       {
@@ -399,7 +416,14 @@ export const FLAG_TABS: FlagTab[] = [
         title: "Network",
         flags: [
           f("KYTY_DATA_MOUNT", "Writable /data for the game", "Off", "Gives the game a writable /data folder of its own (_Data/<title id>, also as /SYSTEM_ROOT/data), for a game or patch that keeps data there; without it such a store shows a loading error"),
+          f("KYTY_APP0_OVERLAY", "Replacement files beside the game", "On", "Files in a folder named <title id>.overlay beside the game's folder or archive are used in place of the game's own files of the same path, and files only there are added; the game itself stays unchanged. The log lists every file used. Off: the folder is ignored"),
           f("KYTY_NET_OFFLINE_ISOLATE", "Isolate offline games", "Off", "While the network is set as not connected, the game cannot reach outside the PC"),
+        ],
+      },
+      {
+        title: "Console settings",
+        flags: [
+          f("KYTY_SYSPARAM_HOST", "Date and time settings from this system", "On", "The time zone, daylight saving, date format and 12 or 24-hour clock a game asks the console for are this system's (its time zone; the formats of its locale, from the session or locale.conf). Off: UTC+3 without daylight saving, day/month/year and 24-hour, wherever the system is. The clock itself follows this system either way"),
         ],
       },
     ],
@@ -450,7 +474,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "pssr_live_fov",
           },
           {
-            ...f("KYTY_PSSR_LIVE", "PSSR: live render size", "On", "On by default since 2026-12-18, acts only with \"PSSR inputs without Pro mode\" (version 01.002.001): the Render resolution rows change the render size while the game runs (720p to 1440p), through the same reset the game uses without PSSR; the upscaler restarts for the new size (a few seconds of a plain upscale). Off: the render size is set at start", [
+            ...f("KYTY_PSSR_LIVE", "PSSR: live render size", "On", "On by default since 2026-12-18, acts only with \"PSSR inputs without Pro mode\" (versions 01.002.001 and 01.003.001): the Render resolution rows change the render size while the game runs (720p to 1440p), through the same reset the game uses without PSSR; the upscaler restarts for the new size (a few seconds of a plain upscale). Off: the render size is set at start", [
               ["0", "Off"],
             ]),
             needs: "pssr_live",

@@ -250,6 +250,12 @@ void TestPadPortOwnership() {
 	SetButton(1, PAD_BUTTON_CROSS, true);
 	Check(PadReadState(handle, &data) == 0 && data.buttons == PAD_BUTTON_CROSS,
 	      "the physical controller did not share the owned port");
+	// The system took the controller (Home menu with KYTY_MENU_PAUSE=1): every sample carries the mark, and loses it after.
+	SetPadIntercepted(true);
+	Check(PadReadState(handle, &data) == 0 && data.buttons == (PAD_BUTTON_CROSS | PAD_BUTTON_INTERCEPTED),
+	      "an intercepted pad did not carry the mark");
+	SetPadIntercepted(false);
+	Check(PadReadState(handle, &data) == 0 && data.buttons == PAD_BUTTON_CROSS, "the intercepted mark stayed after release");
 	Disconnect(1);
 	Check(PadGetHandle(user, 0, 0) == handle && PadOpen(user, 0, 0, nullptr) == already_opened,
 	      "host disconnection released guest port ownership");

@@ -676,6 +676,11 @@ MemoryParams SystemContentGetMemoryParams() {
 	return sc->psf.GetMemoryParams();
 }
 
+void SystemContentSetIconPath(const std::filesystem::path& path) {
+	auto* sc      = Common::Singleton<SystemContent>::Instance();
+	sc->icon_path = Common::File::IsFileExisting(path) ? path : std::filesystem::path {};
+}
+
 bool SystemContentGetIconPath(std::filesystem::path* path) {
     if (path == nullptr) {
         return false;

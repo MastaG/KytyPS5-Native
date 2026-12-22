@@ -41,6 +41,21 @@ void TestPicture() {
 	head[0x20] ^= 1;
 	Check(!PadGlyphs::CheckPicture(r, head.data(), head.size(), r.picture.file_size, &why), "picture: descriptor differs");
 	Check(r.picture.offset + r.picture.size <= r.picture.file_size && r.picture.size == 1024 * 512, "picture: range (1024x512 BC7)");
+
+	// one recipe per executable version; 01.002.001's is as it was, and an unknown version gets it (and is then refused by bytes)
+	const auto& n = PadGlyphs::Ppsa38500V01003001();
+	Check(&PadGlyphs::RecipeFor("01.002.001") == &r && &PadGlyphs::RecipeFor("01.003.001") == &n, "recipe by version");
+	Check(&PadGlyphs::RecipeFor("01.004.000") == &r && &PadGlyphs::RecipeFor("") == &r && &PadGlyphs::RecipeFor(nullptr) == &r,
+	      "unknown version: the 01.002.001 recipe");
+	Check(r.signature_skip.at == 0x8e1285 && r.os_name == 0x9c694e6 && r.os_ref == 0x37a7eb2 && r.icon_name == 0x9c5220f &&
+	          r.icon_ref == 0x3488be5 && r.nested_offset == 921366864 && r.layout.key_table == 0x9ED4620,
+	      "01.002.001 recipe unchanged");
+	Check(n.signature_skip.at == 0xc1ec65 && n.os_name == 0x9bc7ce5 && n.os_ref == 0x369fb52 && n.icon_name == 0x9bb098d &&
+	          n.icon_ref == 0x3785b6c && n.nested_offset == 921366912 && n.layout.key_table == 0x9E30430,
+	      "01.003.001 recipe");
+	Check(n.signature_skip.off == r.signature_skip.off && n.signature_skip.on == r.signature_skip.on && n.nested_size == r.nested_size &&
+	          n.picture.file_size == r.picture.file_size && n.picture.head == r.picture.head && std::strcmp(n.title, r.title) == 0,
+	      "01.003.001: same patch bytes, archive size and picture file");
 }
 
 void TestChoice() {

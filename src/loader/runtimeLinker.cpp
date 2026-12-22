@@ -40,6 +40,7 @@
 #include "loader/pssrUnlockInstall.h" // KYTY_PSSR_BASE: PSSR on the base console (PPSA38500 01.002.001)
 #endif
 #include "loader/symbolDatabase.h"
+#include "loader/systemContent.h"
 #include "loader/x64InstructionEmulator.h"
 
 #include <algorithm>
@@ -116,14 +117,26 @@ alignas(8) volatile uint64_t g_live_scale = 0;
 // The setter's float in this executable as shipped: 2560x1440 at the 4K output, as on a PS5 (title-defaults README).
 constexpr float kLivePs5Scale = 0.6666667f;
 
-constexpr uint64_t kLiveSetter = 0x62eadc0, kLiveFlagFn = 0x852f9a0, kLiveFlag = 0xe3bdd40, kLiveSize = 0xd6fabb0;
+// The addresses above and below are 01.002.001's; each executable version has its own set, taken by APP_VER and then
+// checked by the bytes as before (a version not listed is checked against the first set and refused by its bytes).
+// 01.003.001's were found from 01.002.001's by the surrounding instructions (2026-12-22): the setter, the flag's
+// function and the frame check are the same instructions, displacements aside.
+struct LiveSites {
+	const char* app_ver;
+	uint64_t    setter, flag_fn, flag, size;
+	uint64_t    frame_check; // the flag's compare is at +6, the release at +0xf, the deferred path at +0x23
+};
+constexpr LiveSites kLiveSites[] = {
+    {"01.002.001", 0x62eadc0, 0x852f9a0, 0xe3bdd40, 0xd6fabb0, 0x8bd27a5},
+    {"01.003.001", 0x61f98e0, 0x84a42e0, 0xe2da3c0, 0xd6164f0, 0x8b3e795},
+};
+const LiveSites* g_live_sites = &kLiveSites[0]; // set once in LiveRenderScaleSetup, before the threads start
 // The render loop's (0x8bd0fc0) frame check: "test r14b, 1; jne +0x1d; cmp byte [reset flag], 0; jne +0x14" at
 // RVA 0x8bd27a5, followed by the release of the game thread's next frame (a semaphore signal at 0x8bd27c1) and, when
 // the flag is set, the reset at 0x8bd2966 with that release deferred until after it. The game sets the flag before this
 // check; set from another thread after it, the reset runs while the next frame's workers are already running and
 // they fault on the allocator's per-thread table the reset tears down (pc 0x11f1d06, address 0xff8).
-constexpr uint64_t kLiveFrameCheck = 0x8bd27a5, kLiveFrameCheckFlagCmp = 0x8bd27ab, kLiveFrameRelease = 0x8bd27b4,
-                   kLiveFrameDeferred = 0x8bd27c8;
+constexpr uint64_t kLiveFrameCheckFlagCmp = 6, kLiveFrameRelease = 0xf, kLiveFrameDeferred = 0x23; // from the frame check
 volatile uint8_t* g_live_pending = nullptr; // in the stub's page: a request the render loop turns into the reset flag
 
 std::mutex              g_live_mutex;
@@ -148,13 +161,13 @@ bool LiveInstallFrameCheck(uint64_t base) {
 		::printf("live render scale: KYTY_LIVE_RENDER_SCALE_SYNC=0: the reset flag is set from Kyty's thread\n");
 		return false;
 	}
-	auto*                site       = reinterpret_cast<uint8_t*>(base + kLiveFrameCheck);
+	auto*                site       = reinterpret_cast<uint8_t*>(base + g_live_sites->frame_check);
 	static const uint8_t kHead[8]   = {0x41, 0xf6, 0xc6, 0x01, 0x75, 0x1d, 0x80, 0x3d};
 	static const uint8_t kTail[3]   = {0x00, 0x75, 0x14};
 	int32_t              disp       = 0;
 	std::memcpy(&disp, site + 8, 4);
 	if (std::memcmp(site, kHead, 8) != 0 || std::memcmp(site + 12, kTail, 3) != 0 ||
-	    base + kLiveFrameCheckFlagCmp + 7 + static_cast<int64_t>(disp) != base + kLiveFlag) {
+	    base + g_live_sites->frame_check + kLiveFrameCheckFlagCmp + 7 + static_cast<int64_t>(disp) != base + g_live_sites->flag) {
 		::printf("live render scale: the render loop's frame check is not the expected one; the reset flag is set from "
 		         "Kyty's thread\n");
 		return false;
@@ -166,7 +179,7 @@ bool LiveInstallFrameCheck(uint64_t base) {
 	}
 	auto*          c    = static_cast<uint8_t*>(page);
 	size_t         n    = 0;
-	const uint64_t flag = base + kLiveFlag;
+	const uint64_t flag = base + g_live_sites->flag;
 	const auto     put  = [&](std::initializer_list<uint8_t> b) { for (auto x: b) c[n++] = x; };
 	const auto     u64  = [&](uint64_t x) { std::memcpy(c + n, &x, 8); n += 8; };
 	const auto     rel8 = [&](size_t at) { c[at] = static_cast<uint8_t>(n - (at + 1)); }; // forward jcc rel8 to here
@@ -190,10 +203,10 @@ bool LiveInstallFrameCheck(uint64_t base) {
 	put({0x80, 0x39, 0x00, 0x59});      // cmp byte [rcx], 0; pop rcx (flags kept)
 	put({0x75, 0});                     // jne deferred
 	const size_t j_def2 = n - 1;
-	jabs(base + kLiveFrameRelease); // flag clear: the game releases the next frame as before
+	jabs(base + g_live_sites->frame_check + kLiveFrameRelease); // flag clear: the game releases the next frame as before
 	rel8(j_def1);
 	rel8(j_def2);
-	jabs(base + kLiveFrameDeferred); // deferred: the game resets, then releases
+	jabs(base + g_live_sites->frame_check + kLiveFrameDeferred); // deferred: the game resets, then releases
 	EXIT_IF(n > kPending);
 	g_live_pending = c + kPending;
 	*g_live_pending = 0;
@@ -203,9 +216,9 @@ bool LiveInstallFrameCheck(uint64_t base) {
 	std::memcpy(jmp + 6, &to, 8);
 	jmp[14] = 0xcc;
 	std::memcpy(site, jmp, 15);
-	Common::VirtualMemory::FlushInstructionCache(base + kLiveFrameCheck, 15);
+	Common::VirtualMemory::FlushInstructionCache(base + g_live_sites->frame_check, 15);
 	::printf("live render scale: the render loop's frame check at 0x%llx takes requests (stub 0x%llx)\n",
-	         static_cast<unsigned long long>(base + kLiveFrameCheck), static_cast<unsigned long long>(to));
+	         static_cast<unsigned long long>(base + g_live_sites->frame_check), static_cast<unsigned long long>(to));
 	return true;
 #else
 	(void)base;
@@ -220,8 +233,8 @@ uint64_t LiveScalePair(float s) {
 }
 
 void LiveScaleWorker(uint64_t base) {
-	auto*      flag = reinterpret_cast<volatile uint8_t*>(base + kLiveFlag);
-	auto*      size = reinterpret_cast<volatile uint32_t*>(base + kLiveSize);
+	auto*      flag = reinterpret_cast<volatile uint8_t*>(base + g_live_sites->flag);
+	auto*      size = reinterpret_cast<volatile uint32_t*>(base + g_live_sites->size);
 	const auto wait_clear = [flag] {
 		const auto set = std::chrono::steady_clock::now();
 		while (*flag != 0 && std::chrono::steady_clock::now() - set < std::chrono::seconds(10)) {
@@ -320,21 +333,26 @@ void LiveRenderScaleSetup(const Program* program) {
 		::printf("live render scale: KYTY_LIVE_RENDER_SCALE=%s not understood, off\n", v);
 		return;
 	}
-	const uint64_t base   = program->base_vaddr;
-	auto*          setter = reinterpret_cast<uint8_t*>(base + kLiveSetter);
+	const uint64_t base = program->base_vaddr;
+	if (std::string app_ver; SystemContentParamSfoGetString("APP_VER", &app_ver)) {
+		for (const auto& sites: kLiveSites) {
+			if (app_ver == sites.app_ver) g_live_sites = &sites;
+		}
+	}
+	auto* setter = reinterpret_cast<uint8_t*>(base + g_live_sites->setter);
 	// vbroadcastss xmm0, [rip+disp32]; vmovlps [rdi+0x90], xmm0; ret (any disp32), or mov eax, imm32; mov [rdi+0x90], eax;
 	// mov [rdi+0x94], eax; ret
 	static const uint8_t kLoadHead[5]    = {0xc4, 0xe2, 0x79, 0x18, 0x05};
 	static const uint8_t kLoadTail[9]    = {0xc5, 0xf8, 0x13, 0x87, 0x90, 0x00, 0x00, 0x00, 0xc3};
 	static const uint8_t kPresetTail[13] = {0x89, 0x87, 0x90, 0x00, 0x00, 0x00, 0x89, 0x87, 0x94, 0x00, 0x00, 0x00, 0xc3};
-	const auto*          flag_fn         = reinterpret_cast<const uint8_t*>(base + kLiveFlagFn);
+	const auto*          flag_fn         = reinterpret_cast<const uint8_t*>(base + g_live_sites->flag_fn);
 	int32_t              rel             = 0;
 	std::memcpy(&rel, flag_fn + 2, 4);
 	const bool load      = std::memcmp(setter, kLoadHead, 5) == 0 && std::memcmp(setter + 5 + 4, kLoadTail, 9) == 0;
 	const bool imm       = setter[0] == 0xb8 && std::memcmp(setter + 5, kPresetTail, 13) == 0;
 	const bool setter_ok = load || imm || pssr; // (the setter is not touched on the PSSR path)
 	const bool flag_ok   = flag_fn[0] == 0xc6 && flag_fn[1] == 0x05 && flag_fn[6] == 0x01 && flag_fn[7] == 0xc3 &&
-	                     base + kLiveFlagFn + 7 + static_cast<int64_t>(rel) == base + kLiveFlag;
+	                     base + g_live_sites->flag_fn + 7 + static_cast<int64_t>(rel) == base + g_live_sites->flag;
 	if (!setter_ok || !flag_ok) {
 		::printf("live render scale: this executable is not the one it was found in (setter %d, reset flag %d), off\n",
 		         setter_ok ? 1 : 0, flag_ok ? 1 : 0);
@@ -347,7 +365,7 @@ void LiveRenderScaleSetup(const Program* program) {
 	} else if (menu) { // the scale the setter stores now: the game's own or the render preset's
 		int32_t disp = 0;
 		std::memcpy(&disp, setter + 5, 4);
-		std::memcpy(&s0, load ? reinterpret_cast<const uint8_t*>(base + kLiveSetter + 9 + static_cast<int64_t>(disp)) : setter + 1, 4);
+		std::memcpy(&s0, load ? reinterpret_cast<const uint8_t*>(base + g_live_sites->setter + 9 + static_cast<int64_t>(disp)) : setter + 1, 4);
 		if (!(s0 >= 0.2f && s0 <= 1.0f)) {
 			::printf("live render scale: the game's scale %.7f is outside [0.2, 1], off\n", s0);
 			return;
@@ -396,7 +414,7 @@ void LiveRenderScaleSetup(const Program* program) {
 		const uint8_t store[8] = {0x48, 0x89, 0x87, 0x90, 0x00, 0x00, 0x00, 0xc3}; // mov [rdi+0x90], rax; ret
 		std::memcpy(code + 10, store, 8);
 		std::memcpy(setter, code, 18);
-		Common::VirtualMemory::FlushInstructionCache(base + kLiveSetter, 18);
+		Common::VirtualMemory::FlushInstructionCache(base + g_live_sites->setter, 18);
 	}
 	{
 		std::scoped_lock lock(g_live_mutex);
@@ -407,7 +425,7 @@ void LiveRenderScaleSetup(const Program* program) {
 	}
 	::printf("live render scale: %s at 0x%llx reads 0x%llx, scale %.7f at start%s, %zu step(s)\n",
 	         pssr ? "the PSSR render method (KYTY_PSSR_LIVE)" : "setter",
-	         static_cast<unsigned long long>(pssr ? base + PssrUnlock::Active()->title->scale_site : base + kLiveSetter),
+	         static_cast<unsigned long long>(pssr ? base + PssrUnlock::Active()->title->scale_site : base + g_live_sites->setter),
 	         static_cast<unsigned long long>(where), s0,
 	         menu ? " (the game's; live render scale: menu row on)" : "", steps.size());
 	LiveInstallFrameCheck(base);
@@ -458,7 +476,7 @@ bool Busy() {
 std::pair<uint32_t, uint32_t> RenderSize() {
 	std::scoped_lock lock(g_live_mutex);
 	if (g_live_base == 0) return {0, 0};
-	const auto* size = reinterpret_cast<const volatile uint32_t*>(g_live_base + kLiveSize);
+	const auto* size = reinterpret_cast<const volatile uint32_t*>(g_live_base + g_live_sites->size);
 	return {size[0], size[1]};
 }
 bool Pssr() {
@@ -2028,7 +2046,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	}
 	// PPSA38500 graphics settings: off unless KYTY_GRAPHICS_SETTINGS names a file (loader/graphicsSettings.h).
 	GraphicsSettings::Initialize(m_programs.empty() ? nullptr : m_programs.front());
-	// KYTY_PAD_GLYPHS (off by default; PPSA38500 01.002.001 only, checks its bytes): the controller-glyph switch's prompt
+	// KYTY_PAD_GLYPHS (off by default; PPSA38500 01.002.001 and 01.003.001, checks its bytes): the controller-glyph switch's prompt
 	// archive, signature skip and platform tag, after the user's game patches and before the game runs
 	if (!m_programs.empty()) {
 		PadGlyphs::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
