@@ -2657,7 +2657,7 @@ void V2Download(V2Page& p, V2Row& r, MakoModel::What what, bool missing, const s
 	if (s.job == MM::Job::Failed) p.warn.push_back(name + ", " + s.time + ": " + s.text);
 	if (s.job == MM::Job::Stopped) p.warn.push_back("The " + name + " download stopped before it finished (~/.local/share/KytyPS5-Native/mako-model.log).");
 	if (missing && MM::Get(program ? MM::What::Model : MM::What::Program).job != MM::Job::Running) {
-		r.desc = std::string("Not downloaded yet. Cross: see the ") + (program ? "terms" : "licence") + " and download. " + r.desc;
+		r.desc = std::string("Cross: see the ") + (program ? "terms" : "licence") + " and download. " + r.desc;
 		if (program) {
 			r.activate = [] {
 				g_after_program = true;
@@ -2743,6 +2743,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		}
 		std::string       text = IP::OptionDescription(k, sel);
 		const std::string cost = IP::CostText(k, IP::OptionValue(k, sel), im.caps.title_id, im.plan.output_h, cost_mib(k, sel));
+		if (text.empty()) text = IP::RowDescription(k); // (Sharpening's steps have none of their own)
 		// (frame generation's texts end with a licence line, the only part that may be cut off)
 		if (!cost.empty()) text = k == RowKey::FrameGen ? cost + " " + text : text + " " + cost;
 		r.desc += text;

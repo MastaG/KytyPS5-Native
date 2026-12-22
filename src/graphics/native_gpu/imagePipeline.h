@@ -218,7 +218,7 @@ const char* OptionValue(RowKey k, int i);  // the menu-file value ("" past the e
 const char* OptionLabel(RowKey k, int i);
 const char* OptionDescription(RowKey k, int i);
 int         OptionIndex(RowKey k, const std::string& value); // -1: none
-// A reason code as the hint text ("Needs Frame generation Off", "Needs 120 MiB more than this game leaves").
+// A reason code as the hint text ("Works only with Upscaler: Game's own").
 std::string ReasonText(const std::string& code);
 const char* WhenText(When w);
 const char* WhenKey(When w);

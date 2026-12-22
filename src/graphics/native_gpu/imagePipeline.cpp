@@ -416,7 +416,10 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		auto& o = Opt(r, RowKey::Source, "pssr");
 		// pssrUnlockInstall.h: frame generation off, FSR 3 (fixed, dynamic or automatic), or MAKO FG with Kyty's
 		// runtime; no output size.
-		if ((s.framegen == FrameGen::Mako || s.framegen == FrameGen::MakoDynamic) && !s.mako_kyty) Off(o, Code("needs", RowKey::FrameGen, "off"));
+		// (only MAKO FG's own program is in the way; pssr_only: Kyty's variants need a profile, so frame generation goes)
+		if ((s.framegen == FrameGen::Mako || s.framegen == FrameGen::MakoDynamic) && !s.mako_kyty) {
+			Off(o, pssr_only ? Code("needs", RowKey::FrameGen, "off") : std::string("not_with_mako_program"));
+		}
 		if (s.output == 1080) Off(o, Code("needs", RowKey::Output, "game")); // (1800 / 1440: the route's HLX output)
 		if (!caps.pssr_path) Off(o, "no_hook");
 		if (!kyty) Off(o, Code("not_with", RowKey::Upscaler, "game"));
@@ -464,7 +467,9 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		// A profile that takes the dynamic mode only runs 2x as dynamic (nativeUpscaler.cpp SetFrameGen; G37, G47 C9)
 		if (caps.fg_dynamic_only) Off(f3, "dynamic_only");
 		if (!caps.mako_package) Off(mk, "missing:mako_package");
-		if (pssr && caps.pssr_path && kyty && !s.mako_kyty) Off(mk, Code("not_with", RowKey::Source, "pssr"));
+		if (pssr && caps.pssr_path && kyty && !s.mako_kyty) {
+			Off(mk, pssr_only ? Code("needs", RowKey::Upscaler, "game") : std::string("not_with_mako_program"));
+		}
 		// MAKO FG at the dynamic cadence (gaps.md G52): Kyty's runtime (which reads the profile's motion vectors), in a
 		// build that has it.
 		if (!caps.mako_dynamic) Off(md, "missing:mako_dynamic");
@@ -551,7 +556,7 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 			Off(Opt(va, RowKey::MakoVariant, "game"), "no_hook");
 		}
 		auto& prog = Opt(va, RowKey::MakoVariant, "program");
-		if (pssr && caps.pssr_path && kyty) Off(prog, Code("not_with", RowKey::Source, "pssr"));
+		if (pssr && caps.pssr_path && kyty) Off(prog, pssr_only ? Code("needs", RowKey::Upscaler, "game") : Code("not_with", RowKey::Source, "pssr"));
 		if (dyn) Off(prog, Code("not_with", RowKey::FrameGen, "mako_dynamic"));
 		if (!caps.mako_program) Off(prog, "missing:mako_program");
 		// During play (the presenter makes a new generator: makoVariant.h). The program shares a semaphore the device asks
@@ -567,12 +572,12 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		row(RowKey::MakoPaceLead, s.mako_pace_lead).visible = mako && !dyn;
 	}
 
-	// -- Advanced, Pro console mode (KYTYPS5_TRINITY, the run script's --trinity; next start): shown on every title, greyed
-	//    with its reason until Pro mode starts a game on the native path (gaps.md G28; ISSUES.md "native PSSR"). The env
-	//    file sets it; a menu-file line is not read by the run script. --
+	// -- Advanced, Pro console mode (KYTYPS5_TRINITY, the run script's --trinity; next start): shown once Pro mode
+	//    starts a game on the native path (gaps.md G28), or where the env file sets it; until then a player can do nothing
+	//    with it. A menu-file line is not read by the run script. --
 	{
 		auto& r    = p.Row(RowKey::ProMode);
-		r.visible  = true;
+		r.visible  = caps.pro_mode_ok || (s.env_set & (1u << static_cast<unsigned>(RowKey::ProMode))) != 0;
 		r.when     = When::NextStart;
 		r.selected = s.pro_mode ? 1 : 0;
 		for (auto& o: r.options) o.when = When::NextStart;
