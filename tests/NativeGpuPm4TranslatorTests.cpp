@@ -8507,6 +8507,43 @@ void TestPassthroughSpans() {
 		Check(again.ok && again.stats.passthrough_spans == 0, "passthrough: SetDirectSpans is for one buffer");
 	}
 	{
+		// KYTY_NATIVE_GPU_SPAN_POINTS=1: a label written in a span has its wake on a tracker store before the next span's
+		// call. Off, both writes' wakes share the store at the segment's end.
+		std::vector<uint32_t> two;
+		Append(two, IT_WRITE_DATA, {(5u << 8u) | (1u << 20u), static_cast<uint32_t>(kLabel), static_cast<uint32_t>(kLabel >> 32u), 1u}, false);
+		const uint32_t second = static_cast<uint32_t>(two.size());
+		Append(two, IT_WRITE_DATA, {(5u << 8u) | (1u << 20u), static_cast<uint32_t>(kLabel + 4u), static_cast<uint32_t>(kLabel >> 32u), 1u}, false);
+		const uint64_t                 va = reinterpret_cast<uint64_t>(two.data());
+		const std::vector<uint32_t>    nop = {0xc0001000u, 0u};
+		const std::vector<DirectSpan>  sp  = {{0u, second, va, 0u, 0u, 0u, 0u}, {0u, second, va + 4ull * second, 0u, 0u, 0u, 0u}};
+		const std::vector<DirectWrite> wr  = {{kLabel, kLabel + 4u, va}, {kLabel + 4u, kLabel + 8u, va + 4ull * second}};
+		const char* const              set = std::getenv("KYTY_NATIVE_GPU_SPAN_POINTS");
+		const uint32_t                 n   = set != nullptr ? static_cast<uint32_t>(std::atoi(set)) : 0u;
+		Pm4Translator                  t;
+		TestOracle                     o;
+		shadowing(t, o);
+		t.SetDirectSpans(sp, wr, {}, {});
+		auto r = t.Translate(nop);
+		Check(r.ok && r.stats.passthrough_spans == 2 && r.segments.size() == 1, "passthrough: span points: two spans in one segment");
+		if (r.ok && r.segments.size() == 1) {
+			std::vector<uint32_t> at;
+			for (const auto& p: r.segments[0].points) {
+				if (p.kind == TrackerPoint::Kind::Wake) {
+					at.push_back(p.dw);
+				}
+			}
+			size_t call2 = 0;
+			for (size_t k = 0; k + 3 < r.ib.size(); k++) {
+				call2 = r.ib[k] == 0xc0023f00u && r.ib[k + 1] == static_cast<uint32_t>(va + 4ull * second) ? k : call2;
+			}
+			Check(at.size() == 2 && call2 != 0 && (n == 1u ? at[0] < call2 && call2 < at[1] : at[0] == at[1] && call2 < at[0]),
+			      "passthrough: span points: where the wakes' stores go");
+			SetCpShadowValidation(kTestShadowVa);
+			Check(ValidateNativeIb(r.ib, false, nullptr, NativeIbKind::Gfx), "passthrough: span points: the IB passes the gfx packet check");
+			SetCpShadowValidation(0);
+		}
+	}
+	{
 		// Without CP shadowing the next buffer's preamble SETs the copy: the kept writes reached it.
 		Pm4Translator t;
 		TestOracle    o;

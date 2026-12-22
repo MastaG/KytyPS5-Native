@@ -7089,6 +7089,21 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		return fail(0x100u, at, RefuseWhy::Unknown);
 	};
 	size_t span_next = 0;
+	// KYTY_NATIVE_GPU_SPAN_POINTS=N (#47; live, read per graphics buffer; 0, the default: off): a span's releases run as
+	// written, so nothing after them writes GL2 back for the CPU and wakes a guest sleeping on the label until the next
+	// tracker store: at a cut wait, before the span after an interrupt, or at the segment's end. The translator stores
+	// before every GPU wait (Gran Turismo 7: ~176 a flip against ~39). With N, a store goes behind the Nth span
+	// since the last one put here when points are queued: the same packet flush_points emits elsewhere, between two IB2s.
+	static const Common::Live::Int span_points_live("KYTY_NATIVE_GPU_SPAN_POINTS", 0);
+	const int span_points = passthrough && !m_compute_ring ? span_points_live.Get() : 0;
+	int       spans_since = 0;
+	if (span_points > 0) {
+		static const bool told = [span_points] {
+			std::fprintf(stderr, "native shadow: KYTY_NATIVE_GPU_SPAN_POINTS=%d: a tracker store at least every so many spans of a graphics buffer\n", span_points);
+			return true;
+		}();
+		(void)told;
+	}
 	// (superkeka aab8ba46a) Once per buffer: a later part of a DCB handed over in parts runs in the same job, behind GPU
 	// writes of the parts before it, and gets no drop of its own. KYTY_NATIVE_GPU_PARTS_DROP_EVERY=1 (read once): every
 	// part drops, as before this port (the control for it).
@@ -7241,6 +7256,11 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			seg_effects = true;
 			cp_dma_busy = cp_dma_busy || direct_dma_unsynced; // a DMA_DATA without CP_SYNC may be in the span
 			stats.passthrough_dw += sp.guest_dw;
+			// Not inside a title's COND_EXEC range: the CP may skip it, and the points with it.
+			if (span_points > 0 && ++spans_since >= span_points && !cond.active && !queued_points.empty()) {
+				flush_points();
+				spans_since = 0;
+			}
 		}
 		return DirectRefusal::None;
 	};
