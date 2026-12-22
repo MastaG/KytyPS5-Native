@@ -298,7 +298,11 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 	const bool pssr_only = caps.pssr_path && !caps.profile;
 	const bool pssr      = s.source == Source::Pssr || (pssr_only && kyty);
 	// The upscaled image: the output row's height with a Kyty upscaler (nativeUpscaler.cpp TargetHeight), else the title's.
-	const auto out_of = [&](Upscaler u, int output) { return u != Upscaler::Game && (output == 1800 || output == 1440 || (output == 1080 && !pssr && Has(caps.outputs_kyty, 1080))) ? output : caps.output_h; };
+	// (a size the title does not take: nothing changes, so the title's, or the one the engine writes at now where the row is live)
+	const auto out_of = [&](Upscaler u, int output) {
+		if (u != Upscaler::Game && (output == 1800 || output == 1440 || (output == 1080 && !pssr && Has(caps.outputs_kyty, 1080)))) return output;
+		return u != Upscaler::Game && output == 1080 && caps.output_live && caps.output_now > 0 ? caps.output_now : caps.output_h;
+	};
 	p.output_h        = out_of(s.upscaler, s.output);
 
 	// What Kyty adds for a set of choices: the upscaler's footprint, frame generation, the PSSR route.

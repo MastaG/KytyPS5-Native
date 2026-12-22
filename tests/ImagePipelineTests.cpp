@@ -231,6 +231,15 @@ void Ppsa38500Block() {
 		TitleCaps live   = c;
 		live.output_live  = true;
 		CHECK(R(live, s).Row(RowKey::Output).when == When::Live && R(live, s).Row(RowKey::Output).options[1].when == When::Live);
+		// The row on the greyed 1080p (not taken here): the engine's 1440 goes on, and the status says so; 4K chosen is 4K.
+		ImageSettings on = s;
+		live.output_now  = 1440;
+		on.output        = 1080;
+		CHECK(!Ok(R(live, on), RowKey::Output, "1080") && R(live, on).output_h == 1440);
+		on.output = 0;
+		CHECK(R(live, on).output_h == 2160);
+		on.output = 1800;
+		CHECK(R(live, on).output_h == 1800);
 	}
 	{ // 1080 with a Kyty upscaler where the run script makes a render plan for it (#73): offered above the size rendered now
 		TitleCaps     c2 = c;

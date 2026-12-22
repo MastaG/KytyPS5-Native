@@ -838,8 +838,10 @@ V2Image V2ImageNow() {
 	c.despeckle_route     = DespeckleApplies(UpscalerKind::Hlx);
 	c.outputs_kyty        = EnvHeights("KYTY_MENU_OUTPUT_HLX");
 	c.outputs_game        = EnvHeights("KYTY_MENU_OUTPUT_GAME");
-	c.output_caps_render  = Loader::RenderDrsBounds::State().target;
-	c.output_live         = c.output_caps_render;
+	const auto drs        = Loader::RenderDrsBounds::State();
+	c.output_caps_render  = drs.target;
+	c.output_live         = drs.target;
+	c.output_now          = drs.target ? drs.output_h : 0;
 	if (const int h = StartOutputHeight(); h > 0) { // the output this start runs at is one the title takes (G41)
 		auto& o = h == 1080 && std::find(c.outputs_kyty.begin(), c.outputs_kyty.end(), 1080) == c.outputs_kyty.end() ? c.outputs_game : c.outputs_kyty;
 		if (std::find(o.begin(), o.end(), h) == o.end()) o.push_back(h);
@@ -1398,7 +1400,14 @@ void SaveMenuChoiceNow() {
                     IP::ReasonText(V2Opt(im.plan, k, i).reason);
             return true;
 		};
-		if (blocked(IP::RowKey::Output, next.output)) next.output.clear();
+		if (blocked(IP::RowKey::Output, next.output)) {
+			next.output.clear();
+			// (live: the size in use goes on, so it is the one kept)
+			if (const auto drs = Loader::RenderDrsBounds::State(); drs.target) {
+				const std::string now = std::to_string(drs.output_h);
+				if (const int i = IP::OptionIndex(IP::RowKey::Output, now); i >= 0 && V2Opt(im.plan, IP::RowKey::Output, i).ok) next.output = now;
+			}
+		}
 		if (blocked(IP::RowKey::Source, next.source)) next.source.clear();
 		if (blocked(IP::RowKey::FrameGen, next.framegen)) next.framegen.clear();
 		if (blocked(IP::RowKey::MakoVariant, next.mako[0])) next.mako[0].clear();
@@ -1504,7 +1513,18 @@ void SaveMenuChoiceNow() {
 	}
 }
 
+// Menu V2, a title whose engine takes the upscale target itself (loader/renderDrsBounds): the target follows the Upscale to
+// row as the running upscaler's plan has it. A greyed size is only shown, with its reason, and the size in use goes on; it
+// is sent once another row's change makes it valid (each change ends in SaveMenuChoice).
+void V2SendOutput() {
+	if (!MenuV2() || !Loader::RenderDrsBounds::State().target) return;
+	const V2Image im = V2ImageNow();
+	const int     i  = im.plan_now.Row(IP::RowKey::Output).selected;
+	if (V2Opt(im.plan_now, IP::RowKey::Output, i).ok) Loader::RenderDrsBounds::RequestOutput(std::atoi(IP::OptionValue(IP::RowKey::Output, i)));
+}
+
 void SaveMenuChoice() {
+	V2SendOutput();
 	if (MenuV2() && GameMenuOpen()) {
 		g_save_pending.store(true);
 		return;
@@ -1609,9 +1629,9 @@ void V2StepImage(IP::RowKey k, int step) {
 					break;
 				case IP::RowKey::Output: {
 					const int at  = IP::OptionIndex(k, g_next.output);
-					g_next.output = IP::OptionValue(k, cyc(at, IP::OptionCount(k)));
-					// (a title whose engine takes the target itself: now, and the menu file keeps it for the next start)
-					if (Loader::RenderDrsBounds::State().target) Loader::RenderDrsBounds::RequestOutput(std::atoi(g_next.output.c_str()));
+					const int to  = cyc(at >= 0 ? at : IP::OptionIndex(k, ""), IP::OptionCount(k)); // (an unknown value runs as 4K)
+					g_next.output = IP::OptionValue(k, to);
+					// (a title whose engine takes the target itself: SaveMenuChoice below sends it, V2SendOutput)
 					break;
 				}
 				case IP::RowKey::Fit: toggle(g_next.fit, "1", "0", im.want.fit); break;
@@ -2744,7 +2764,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	}
 
 	// (Upscale to: the size the upscaler produces, beside the upscaler's rows)
-	if (shown(RowKey::Output)) push(cat_row(RowKey::Output, std::max(IP::OptionIndex(RowKey::Output, NextStartChoice().output), 0)));
+	if (shown(RowKey::Output)) push(cat_row(RowKey::Output, std::max(im.plan.Row(RowKey::Output).selected, 0)));
 
 	// -- Display --
 	heading("display");
