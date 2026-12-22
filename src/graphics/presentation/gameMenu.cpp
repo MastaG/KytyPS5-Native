@@ -2559,8 +2559,8 @@ MenuState V2MainState(V2Main which) {
 }
 
 // ---- the Graphics tab: the Upscaling page's rows ----
-// The Graphics tab (image-pipeline-design.md sections 3-7; it replaced the former rows on 2026-12-18): a memory line and
-// a status line at the top, then the Graphics group in frame order (Render resolution, its value, Lowest, Upscaler,
+// The Graphics tab (image-pipeline-design.md sections 3-7; it replaced the former rows on 2026-12-18): a memory line (a
+// title with a known budget), what runs and what does not run as asked at the top, then the Graphics group in frame order (Render resolution, its value, Lowest, Upscaler,
 // Image source, Sharpening, Despeckle, Frame generation), Display (Output, Frame rate cap) and Advanced. Which rows
 // show, when each change takes effect and which options are greyed with what reason come from ImagePipeline::Resolve;
 // labels and descriptions from the catalog (beta/image-options.json). Staged rows (Apply), next-start rows (↻) and the
@@ -2666,11 +2666,22 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	const V2Image   im          = V2ImageNow();
 	const bool      restart_row = RestartExitCode() != 0;
 	const auto      shown       = [&im](RowKey k) { return im.plan.Row(k).visible; };
-	p.header.push_back(IP::MemoryLine(im.plan_now, &im.plan));
+	if (const std::string mem = IP::MemoryLine(im.plan_now, &im.plan); !mem.empty()) p.header.push_back(mem);
 	p.header.push_back(IP::StatusLine(im.plan_run, im.caps, im.run, im.disp));
 	for (auto& l: IP::FallbackLines(im.plan_run.fallbacks)) p.header.push_back(std::move(l));
-	// A catalog row showing option `sel`: its label, greyed with its reason, the description pane (reason, the
-	// option's text, its measured cost, when it takes effect).
+	// Kyty's memory for an option; -1: none, or not measured (Full: the table holds Lite's numbers).
+	const auto cost_mib = [&im](RowKey k, int sel) {
+		if (k == RowKey::Upscaler && sel > 0 && static_cast<IP::Upscaler>(sel) != IP::Upscaler::Fsr4Full) {
+			return IP::UpscalerMiB(static_cast<IP::Upscaler>(sel), im.want.render_h, im.plan.output_h, im.want.fit);
+		}
+		if (k == RowKey::FrameGen && sel > 0) {
+			const auto f = static_cast<IP::FrameGen>(sel);
+			return f == IP::FrameGen::Mako || f == IP::FrameGen::MakoDynamic ? IP::Catalog::kFrameGenMakoMiB : IP::Catalog::kFrameGenFsr3MiB;
+		}
+		return -1;
+	};
+	// A catalog row showing option `sel`: its label, greyed with its reason, the description pane (the reason, the
+	// option's text, what it costs, when it takes effect).
 	const auto cat_row = [&](RowKey k, int sel) {
 		V2Row r;
 		r.label         = IP::RowLabel(k);
@@ -2691,8 +2702,11 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		} else if (!o.note.empty()) {
 			r.desc = IP::ReasonText(o.note) + ". "; // (usable, marked: untested)
 		}
-		r.desc += IP::OptionDescription(k, sel);
-		if (const std::string cost = IP::CostText(k, IP::OptionValue(k, sel), im.caps.title_id); !cost.empty()) r.desc += " " + cost;
+		std::string       text = IP::OptionDescription(k, sel);
+		const std::string cost = IP::CostText(k, IP::OptionValue(k, sel), im.caps.title_id, im.plan.output_h, cost_mib(k, sel));
+		// (frame generation's texts end with a licence line, the only part that may be cut off)
+		if (!cost.empty()) text = k == RowKey::FrameGen ? cost + " " + text : text + " " + cost;
+		r.desc += text;
 		r.desc += std::string(" ") + IP::WhenText(o.when) + ".";
 		return r;
 	};

@@ -147,27 +147,36 @@ const char* WhenText(When w) {
 	return "";
 }
 
-std::string CostText(RowKey k, const char* value, const std::string& title_id) {
-	std::string here, other;
+namespace {
+// The output height a cost was measured at: its case's "... -> 2560x1440"; a case that names none was measured at 4K.
+int CostOutputHeight(const char* what) {
+	const char* to = std::strstr(what, "-> ");
+	const char* x  = to != nullptr ? std::strchr(to, 'x') : nullptr;
+	return x != nullptr ? std::atoi(x + 1) : 2160;
+}
+} // namespace
+std::string CostText(RowKey k, const char* value, const std::string& title_id, int output_h, int mib) {
+	const std::string title = C::CanonicalTitle(title_id.c_str()); // (a region's copy too)
+	double            ms    = -1;
 	for (const auto& c: C::kCosts) {
-		if (std::strcmp(c.row, RowName(k)) != 0 || std::strcmp(c.option, value) != 0) continue;
-		char line[256];
-		std::string what;
-		if (c.ms >= 0) {
-			char b[32];
-			std::snprintf(b, sizeof(b), "%.1f ms", c.ms);
-			what = b;
-		}
-		if (c.mib >= 0) what += (what.empty() ? "+" : ", +") + std::to_string(c.mib) + " MiB";
-		// Another title's cost names no title: the menu is the running game's (gaps.md G43; the catalog's "source" says which).
-		const bool   mine = C::CanonicalTitle(title_id.c_str()) == std::string(c.title); // (a region's copy too)
-		std::snprintf(line, sizeof(line), "%s (%s, n=%d)", what.c_str(), c.what, c.n);
-		std::string& to   = mine ? here : other;
-		if (to.empty()) to = line; // the first entry per title (bounded text)
+		if (title != c.title || std::strcmp(c.row, RowName(k)) != 0 || std::strcmp(c.option, value) != 0) continue;
+		if (c.mib >= 0) mib = c.mib;
+		if (CostOutputHeight(c.what) != output_h) continue; // (the time grows with the output: another size's is not this one's)
+		ms = c.ms;
+		break; // (its case and number of runs stay in the catalog)
 	}
-	if (!here.empty()) return "Measured here: " + here + ".";
-	if (!other.empty()) return "Not measured on this game; on another: " + other + ".";
-	return "";
+	const int mb = mib > 0 ? (mib + 5) / 10 * 10 : 0;
+	char      line[96];
+	if (ms >= 0 && mb > 0) {
+		std::snprintf(line, sizeof(line), "Costs about %.1f ms a frame and %d MB of memory.", ms, mb);
+	} else if (ms >= 0) {
+		std::snprintf(line, sizeof(line), "Costs about %.1f ms a frame.", ms);
+	} else if (mb > 0) {
+		std::snprintf(line, sizeof(line), "Uses about %d MB of memory.", mb);
+	} else {
+		return "";
+	}
+	return line;
 }
 
 // ---- values ----
@@ -777,6 +786,7 @@ std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSetti
 }
 
 std::string MemoryLine(const Plan& now, const Plan* staged) {
+	if (now.budget_mib <= 0) return "";
 	std::string parts;
 	const auto  part = [&parts](const char* what, int mib) {
         if (mib > 0) parts += (parts.empty() ? "" : " \xc2\xb7 ") + std::string(what) + " +" + std::to_string(mib) + " MiB";
@@ -786,17 +796,13 @@ std::string MemoryLine(const Plan& now, const Plan* staged) {
 	part("PSSR", now.source_mib);
 	if (parts.empty()) parts = "Kyty adds nothing";
 	if (now.mib_partial) parts += " (a part not measured)";
-	std::string line = "Memory ";
-	if (now.budget_mib > 0) {
-		constexpr int kCells = 16;
-		const int     used   = std::clamp(static_cast<int>(std::lround(static_cast<double>(now.kyty_mib) * kCells / now.budget_mib)), 0, kCells);
-		for (int i = 0; i < kCells; i++) line += i < used ? "\xe2\x96\x88" : "\xe2\x96\x91"; // full / light shade
-		line += " " + parts + " \xc2\xb7 ";
-		line += now.kyty_mib <= now.budget_mib ? std::to_string(now.budget_mib - now.kyty_mib) + " MiB left in this game's budget"
-		                                       : std::to_string(now.kyty_mib - now.budget_mib) + " MiB over this game's budget";
-	} else {
-		line += parts + " \xc2\xb7 this game's budget is not measured";
-	}
+	std::string   line   = "Memory ";
+	constexpr int kCells = 16;
+	const int     used   = std::clamp(static_cast<int>(std::lround(static_cast<double>(now.kyty_mib) * kCells / now.budget_mib)), 0, kCells);
+	for (int i = 0; i < kCells; i++) line += i < used ? "\xe2\x96\x88" : "\xe2\x96\x91"; // full / light shade
+	line += " " + parts + " \xc2\xb7 ";
+	line += now.kyty_mib <= now.budget_mib ? std::to_string(now.budget_mib - now.kyty_mib) + " MiB left in this game's budget"
+	                                       : std::to_string(now.kyty_mib - now.budget_mib) + " MiB over this game's budget";
 	if (staged != nullptr && staged->kyty_mib != now.kyty_mib) {
 		const int d = staged->kyty_mib - now.kyty_mib;
 		line += " \xc2\xb7 staged " + std::string(d >= 0 ? "+" : "\xe2\x88\x92") + std::to_string(std::abs(d)) + " MiB";

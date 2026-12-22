@@ -493,7 +493,7 @@ void MemoryBlock() {
 	CHECK(Why(p, RowKey::Source, "pssr") == "memory:+260");
 	p = R(c, s, -1);
 	CHECK(Ok(p, RowKey::Upscaler, "hlx_dlss_e") && O(p, RowKey::Upscaler, "hlx_dlss_e").mib == 775);
-	CHECK(MemoryLine(p, nullptr).find("budget is not measured") != std::string::npos);
+	CHECK(MemoryLine(p, nullptr).empty() && MemoryLine(p, &p).empty()); // (no known budget: no line)
 	p = R(c, s, 1000);
 	CHECK(MemoryLine(p, nullptr).find("650 MiB left") != std::string::npos);
 }
@@ -609,15 +609,27 @@ void RegionBlock() {
 	CHECK(std::string(Catalog::CanonicalTitle("PPSA38500")) == "PPSA38500");
 	CHECK(std::string(Catalog::CanonicalTitle("PPSA0154")) == "PPSA0154"); // (a prefix is not a match)
 	CHECK(std::string(Catalog::CanonicalTitle("")) == "");
-	CHECK(CostText(RowKey::Upscaler, "hlx_fsr4", "PPSA29660").rfind("Measured here:", 0) == 0);
-	CHECK(CostText(RowKey::Upscaler, "fsr3", "PPSA01342").rfind("Measured here:", 0) == 0);
-	// Another title's cost names no title (gaps.md G43).
-	const std::string other = CostText(RowKey::Upscaler, "hlx_dlss_e", "PPSA07631");
-	CHECK(other.rfind("Not measured on this game; on another: 4.4 ms (", 0) == 0);
-	for (const auto& t: Catalog::kTitles) {
-		CHECK(other.find(t.name) == std::string::npos);
-		CHECK(other.find(t.title) == std::string::npos);
-	}
+	CHECK(CostText(RowKey::Upscaler, "hlx_fsr4", "PPSA29660", 2160) == "Costs about 5.0 ms a frame.");
+	CHECK(CostText(RowKey::Upscaler, "fsr3", "PPSA01342", 1440) == "Costs about 1.6 ms a frame.");
+}
+
+// An option's cost: this title's time at the planned output size, its memory (its own number, else the caller's), nothing
+// from other titles.
+void CostBlock() {
+	using namespace ImagePipeline;
+	CHECK(CostText(RowKey::Upscaler, "hlx_fsr4", "PPSA38500", 2160, 571) == "Costs about 5.0 ms a frame and 570 MB of memory.");
+	CHECK(CostText(RowKey::FrameGen, "mako", "PPSA38500", 2160, 100) == "Costs about 4.1 ms a frame and 360 MB of memory.");
+	// (measured at 1440p, planned at 4K, and the reverse: no time, the memory stays)
+	CHECK(CostText(RowKey::Upscaler, "fsr3", "PPSA03671", 1440) == "Costs about 1.6 ms a frame."); // (1.65 is just below the half)
+	CHECK(CostText(RowKey::Upscaler, "hlx_fsr4", "PPSA03671", 1440) == "Costs about 2.9 ms a frame."); // (a case without a render size)
+	CHECK(CostText(RowKey::Upscaler, "fsr3", "PPSA03671", 2160).empty() && CostText(RowKey::Upscaler, "hlx_fsr4", "PPSA03671", 2160).empty());
+	CHECK(CostText(RowKey::Upscaler, "fsr3", "PPSA03671", 2160, 334) == "Uses about 330 MB of memory.");
+	CHECK(CostText(RowKey::Upscaler, "hlx_dlss_e", "PPSA38500", 2160) == "Costs about 4.4 ms a frame."); // (text after the size)
+	CHECK(CostText(RowKey::Upscaler, "hlx_dlss_e", "PPSA38500", 1440).empty());
+	CHECK(CostText(RowKey::FrameGen, "mako", "PPSA38500", 1440) == "Uses about 360 MB of memory.");
+	CHECK(CostText(RowKey::Upscaler, "hlx_dlss_e", "PPSA07631", 2160).empty());
+	CHECK(CostText(RowKey::Upscaler, "hlx_dlss_e", "PPSA07631", 2160, 775) == "Uses about 780 MB of memory.");
+	CHECK(CostText(RowKey::Upscaler, "game", "PPSA38500", 2160).empty() && CostText(RowKey::Upscaler, "game", "PPSA38500", 2160, 0).empty());
 }
 
 // The Sharpening step's target, as the log names it (G40), and the plan's HDR flag (G38: the menu fills it).
@@ -786,7 +798,7 @@ void FallbackBlock() {
 	const auto j         = nlohmann::json::parse(PlanJson(p, c, lite, DisplayState {}, 0), nullptr, false);
 	CHECK(!j.is_discarded() && j["fallbacks"].size() == 2 && j["fallbacks"][1]["running"] == "Game's own" && j["status"] == line);
 	CHECK(!j.is_discarded() && j["version"] == 1 && j["fallbacks"][0]["waits"] == false && j["fallbacks"][1]["waits"] == true &&
-	      j["fallbacks"][1]["text"] == "HLX FSR 4.1.2 Lite is waiting: it stopped by itself.");
+	      j["fallbacks"][1]["text"] == "HLX FSR 4.1.2 Lite is waiting: it stopped by itself." && j["memory"]["line"] == "");
 	const std::string given = "what ran";
 	const auto        jg    = nlohmann::json::parse(PlanJson(p, c, lite, DisplayState {}, 0, &given), nullptr, false);
 	CHECK(!jg.is_discarded() && jg["status"] == "what ran");
@@ -1097,6 +1109,7 @@ int main() {
 	ValuesAndEngineBlock();
 	MigrationBlock();
 	RegionBlock();
+	CostBlock();
 	UntestedBlock();
 	PresetRowsBlock();
 	FallbackBlock();

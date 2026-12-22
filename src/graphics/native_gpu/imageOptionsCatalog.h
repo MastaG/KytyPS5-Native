@@ -268,7 +268,7 @@ inline constexpr Cost kCosts[] = {
     {"upscaler", "fsr3", "PPSA03671", "1664x936 -> 2560x1440", 1.65, -1, 1, "ISSUES.md 2026-12-12 08:48 FSR 3.1 (Kyty) on Wolverine"},
     {"upscaler", "hlx_fsr4", "PPSA03671", "-> 2560x1440", 2.9, -1, 1, "ISSUES.md 2026-12-12 08:52 Wolverine HLX control"},
     {"upscaler", "fsr3", "PPSA01341", "1920x1080 -> 2560x1440, composite route", 1.63, -1, 6, "ISSUES.md 2026-12-13 03:32 Demon's Souls composite-route series"},
-    {"source", "pssr", "PPSA38500", "against the standard route, HLX FSR 4", 1.5, 280, 2, "ISSUES.md 2026-12-18 00:58 TAA vs PSSR comparison"},
+    {"source", "pssr", "PPSA38500", "against the standard route, HLX FSR 4", 1.5, -1, 2, "ISSUES.md 2026-12-18 00:58 TAA vs PSSR comparison"},
     {"framegen", "mako", "PPSA38500", "MAKO stage per generated frame", 4.1, 356, 1, "ISSUES.md 2026-12-17 MAKO FG latency and host RSS"},
 };
 

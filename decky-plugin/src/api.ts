@@ -336,7 +336,7 @@ export type PlanRow = { key: string; visible: boolean; when: string; selected: s
 // A choice that did not run as asked (G47): the row, what was asked, what runs, why; "start" from the launch wrapper,
 // "kyty" from the emulator; text is Kyty's own sentence for it; waits: it ended by itself (missing in an older plan file).
 export type PlanFallback = { row: string; asked: string; running: string; why: string; source: string; text: string; waits?: boolean };
-export type ImagePlan = { schema: string; title: string; status: string; memory: { line: string }; rows: PlanRow[]; fallbacks?: PlanFallback[] };
+export type ImagePlan = { schema: string; title: string; status: string; memory: { line: string; budget_mib?: number | null }; rows: PlanRow[]; fallbacks?: PlanFallback[] };
 export type ImagePlanInfo = { plan: ImagePlan | null; values: Record<string, string>; env_sets: Record<string, string>; env_starts?: Record<string, string>; stale?: boolean };
 export const getImagePlan = callable<[titleId: string], ImagePlanInfo>("get_image_plan");
 export const setImageOption = callable<[titleId: string, key: string, value: string], Result>("set_image_option");

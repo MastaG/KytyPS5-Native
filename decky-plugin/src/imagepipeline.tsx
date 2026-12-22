@@ -161,7 +161,7 @@ export function ImagePipelineSection(props: {
       <DialogControlsSection>
         <DialogControlsSectionHeader>{catalog.groups.find((g) => g.key === "graphics")?.label}</DialogControlsSectionHeader>
         {plan ? (
-          <Field label={plan.status} description={plan.memory.line} focusable />
+          <Field label={plan.status} description={(plan.memory.budget_mib ?? 0) > 0 ? plan.memory.line : undefined} focusable />
         ) : (
           <Field label={reasonText("start_once")} description="Every row is shown until then." focusable />
         )}

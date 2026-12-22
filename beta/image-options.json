@@ -882,7 +882,7 @@
       "title": "PPSA38500",
       "case": "against the standard route, HLX FSR 4",
       "ms": 1.5,
-      "mib": 280,
+      "mib": null,
       "n": 2,
       "source": "ISSUES.md 2026-12-18 00:58 TAA vs PSSR comparison"
     },
