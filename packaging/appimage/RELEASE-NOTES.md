@@ -37,5 +37,5 @@ haptics, adaptive triggers or controller speaker). Full instructions:
 Included, as in the [kytyps5-native-git](https://github.com/MastaG/bc250-emulators) package for CachyOS: the HLX
 upscaler helper with the official [HelixSR](https://github.com/lonewolf0622/HelixSR) 3.4.1 release (complete and
 unmodified, as its licence asks; HLX FSR 4 needs Steam's Proton 11.0 installed), the preinstalled PS Patch System
-file ([VI-Patch](https://github.com/ZiZc3/VI-Patch) v1.7, every patch off until you turn it on in the
+file ([VI-Patch](https://github.com/ZiZc3/VI-Patch) v1.9.5 for 01.002.001 and 01.002.002, with a port to 01.003.001; every patch off until you turn it on in the
 in-game menu), the game's own upscaling and FSR 3 frame generation.

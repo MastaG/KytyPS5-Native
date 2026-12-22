@@ -4,7 +4,8 @@
 #                                  NVIDIA's public NGX SDK headers; only their declarations are compiled in)
 #   <out>/helixsr/HelixSR-*.zip    the official HelixSR release, complete and unmodified (its licence allows
 #                                  redistribution only so, free of charge); kytyps5-run unpacks its FSR 4 DLL per user
-#   <out>/patches/<title id>.xml   ZiZc3's VI-Patch v1.7 (its 01.002.001 file), copied per game with every patch off
+#   <out>/patches/<title id>.xml   ZiZc3's VI-Patch v1.9.5 (01.002.001, 01.002.002) with its port to 01.003.001
+#                                  (beta/patches), copied per game with every patch off
 #   <out>/hlx/spirv/               spirv-opt and spirv-val with their two libraries, from Arch's spirv-tools: for
 #                                  HelixSR's Vulkan kernels (kytyps5-dxc-vk), where the system has none
 #   <out>/licenses/                HelixSR's LICENSE and THIRD_PARTY_NOTICES.md, SPIRV-Tools' LICENSE
@@ -35,9 +36,11 @@ fetch "https://github.com/lonewolf0622/HelixSR/releases/download/v$helixsr/Helix
 unpack "$out/helixsr/HelixSR-$helixsr.zip" "HelixSR-$helixsr/LICENSE" "$out/licenses/HelixSR-LICENSE"
 unpack "$out/helixsr/HelixSR-$helixsr.zip" "HelixSR-$helixsr/THIRD_PARTY_NOTICES.md" "$out/licenses/HelixSR-THIRD_PARTY_NOTICES.md"
 
-fetch https://github.com/ZiZc3/VI-Patch/releases/download/v1.7/PPSA38500-XML.zip \
-	497963a48bd79918b68c6e40c096cf1abaeafc447f5956a1c197975a6f18b478 "$work/vi-patch.zip"
-unpack "$work/vi-patch.zip" 01.002.001/PPSA38500.xml "$out/patches/PPSA38500.xml"
+fetch https://github.com/ZiZc3/VI-Patch/releases/download/v1.9.5/PPSA38500-XML.zip \
+	7800d8e89d6d1b92023f719580eb9c8ae842d76f32fed8d4dc4d3ffb15734529 "$work/vi-patch.zip"
+for v in 01.002.001 01.002.002; do unpack "$work/vi-patch.zip" $v/PPSA38500.xml "$work/vi-$v.xml"; done
+python3 "$src/beta/patches/merge.py" "$src/beta/patches/PPSA38500-01.003.001.json" "$out/patches/PPSA38500.xml" \
+	"$work/vi-01.002.001.xml" "$work/vi-01.002.002.xml"
 
 # NVIDIA's NGX SDK headers (DLSS SDK 310.9.x, 2026-10-16), the package's pin.
 ngx=https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/include
