@@ -1408,6 +1408,34 @@ class ImagePipelineTest(unittest.TestCase):
             main._ids = ids
 
 
+
+class KernelConfig(unittest.TestCase):
+    """The recommended amdgpu options: the window map's only on a kernel that has the parameters."""
+    def test_winmap_items(self):
+        real = (main._read, main.os.path.exists, main._kernel_method, main._modprobe_options, main._grub_cmdline, main._load)
+        have, value = set(), {}
+        base = "/sys/module/amdgpu/parameters/"
+        try:
+            main._read = lambda p: value.get(p, "")
+            main.os.path.exists = lambda p: p[len(base):] in have if p.startswith(base) else real[1](p)
+            main._kernel_method = lambda: "grub"
+            main._modprobe_options = lambda: {}
+            main._grub_cmdline = lambda: ""
+            main._load = lambda: {}
+            self.assertEqual([i["key"] for i in main._kernel_status()["items"]], ["gtt", *main.AMDGPU])
+            have.update(main.AMDGPU_WINMAP)
+            value.update({base + k: v for k, v in main.AMDGPU.items()})
+            value["/sys/module/ttm/parameters/pages_limit"] = main.GTT_PAGES
+            st = main._kernel_status()
+            self.assertEqual([i["key"] for i in st["items"] if not i["ok"]], list(main.AMDGPU_WINMAP))
+            self.assertFalse(st["all_ok"])
+            value.update({base + k: v for k, v in main.AMDGPU_WINMAP.items()})
+            self.assertTrue(main._kernel_status()["all_ok"])
+        finally:
+            (main._read, main.os.path.exists, main._kernel_method, main._modprobe_options, main._grub_cmdline, main._load) = real
+        self.assertEqual(main.KARG_NAMES["bc250_winmap_onejob"], "amdgpu.bc250_winmap_onejob")
+
+
 if __name__ == "__main__":
     unittest.main()
 

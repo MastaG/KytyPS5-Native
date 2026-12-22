@@ -62,6 +62,7 @@ kept for reference only.
 | **VRAM 512 MB** in the BIOS | yes, for large games | The rest of the 16 GB is RAM: large games use 12-14 GB of it. Modded P3.00 "Chipset Menu" BIOS: *Chipset → GFX Configuration → UMA Frame Buffer Size → 512M*. Stock BIOS, without flashing: `sudo ./bc250memcfg UMA_SIZE 512` with [bc250_memcfg](https://github.com/fanoush/bc250_memcfg). `cat /sys/class/drm/card*/device/mem_info_vram_total` then shows 536870912. |
 | **`ttm.pages_limit=3670016`** | yes | 14 GiB of GTT. Without it games over 8 GiB of memory stall while loading. |
 | **`amdgpu.sched_policy=2 amdgpu.vm_update_mode=0 amdgpu.cwsr_enable=0`** | yes | Lets Kyty run the game's async compute on KFD queues. Without them games heavy on async compute stop on a black screen or are unplayable. They apply to every program on the board. |
+| **`amdgpu.bc250_winmap=1 amdgpu.bc250_winmap_onejob=1`** | recommended | linux-cachyos-bc250 only, off by default there. Games that stream a lot map and unmap memory all the time; with these the kernel takes whole batches at once (`KYTY_AMM_WINMAP`, on by default in Kyty) and writes their GPU page tables in one job. The log then says `[amm-winmap] on`. The Decky plugin's *Kernel config* sets them too. |
 | **All compute units unlocked** | recommended | 40 on most boards (36 or 38 on some) instead of the fused 24, about 60% of the GPU. Either `amdgpu.bc250_cc_write_mode=3` on linux-cachyos-bc250 (or the module from [`tools/bc250-amdgpu`](tools/bc250-amdgpu/README.md) on SteamOS), or a tool that unlocks them after boot through umr. After a umr unlock the driver still reports the fused count, so `--doctor` only shows the number. |
 | **Member of the group `render`** | yes | `/dev/kfd` and the GPU helper's socket belong to it. `--install-helper` adds you. Log out and back in afterwards. |
 | **The GPU helper `kyty-lodhw`** | recommended | A small service running as root: [below](#the-gpu-helper-kyty-lodhw). `--install-helper` installs it. |
@@ -85,12 +86,12 @@ Also good to know:
 The kernel parameters, in one line:
 
 ```
-ttm.pages_limit=3670016 amdgpu.sched_policy=2 amdgpu.vm_update_mode=0 amdgpu.cwsr_enable=0 amdgpu.bc250_cc_write_mode=3
+ttm.pages_limit=3670016 amdgpu.sched_policy=2 amdgpu.vm_update_mode=0 amdgpu.cwsr_enable=0 amdgpu.bc250_winmap=1 amdgpu.bc250_winmap_onejob=1 amdgpu.bc250_cc_write_mode=3
 ```
 
 - **CachyOS with Limine** (appends inside the quotes of the `KERNEL_CMDLINE[default]+="…"` line):
   ```sh
-  sudo sed -i 's|^\(KERNEL_CMDLINE\[default\]+=".*\)"$|\1 ttm.pages_limit=3670016 amdgpu.sched_policy=2 amdgpu.vm_update_mode=0 amdgpu.cwsr_enable=0 amdgpu.bc250_cc_write_mode=3"|' /etc/default/limine
+  sudo sed -i 's|^\(KERNEL_CMDLINE\[default\]+=".*\)"$|\1 ttm.pages_limit=3670016 amdgpu.sched_policy=2 amdgpu.vm_update_mode=0 amdgpu.cwsr_enable=0 amdgpu.bc250_winmap=1 amdgpu.bc250_winmap_onejob=1 amdgpu.bc250_cc_write_mode=3"|' /etc/default/limine
   sudo limine-mkinitcpio
   ```
 - **GRUB** (Arch, SteamOS): add them to `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub`, then

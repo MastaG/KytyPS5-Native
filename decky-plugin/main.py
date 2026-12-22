@@ -630,6 +630,9 @@ MODPROBE_CONF = "/etc/modprobe.d/kytyps5-native.conf"
 LIMINE_CONF = "/etc/limine-entry-tool.d/kytyps5-native.conf"
 GTT_PAGES = "3670016"
 AMDGPU = {"sched_policy": "2", "vm_update_mode": "0", "cwsr_enable": "0"}
+# The window map (KYTY_AMM_WINMAP, on by default in Kyty) and its page-table batch: off by default in linux-cachyos-bc250,
+# so only asked for on a kernel that has them (_kernel_status looks for the parameter).
+AMDGPU_WINMAP = {"bc250_winmap": "1", "bc250_winmap_onejob": "1"}
 
 
 def _ids():
@@ -1170,7 +1173,7 @@ def _pc_checks():
             f"{release}: not known to have explicit sync; games may stutter while streaming", "hand")
     k = _kernel_status()
     add("kernel_config", "Kernel config", "ok" if k["all_ok"] else "reboot" if k["reboot"] else "warn",
-        "GTT 14 GiB and amdgpu sched_policy=2 vm_update_mode=0 cwsr_enable=0" +
+        "GTT 14 GiB and amdgpu " + " ".join(it["label"].removeprefix("amdgpu ") for it in k["items"] if it["key"] != "gtt") +
         ("" if k["all_ok"] else ": set, reboot to use it" if k["reboot"] else ": off"),
         "" if k["reboot"] else "auto" if k["method"] != "unsupported" else "hand")
     lock = re.search(r"\[(\w+)\]", _read(os.path.join(SYSFS, "kernel/security/lockdown")))
@@ -1404,7 +1407,7 @@ def _kernel_method():
 # The kernel argument for each setting. On rpm-ostree and limine systems all of them are kernel
 # arguments: amdgpu may load from an initramfs built without /etc/modprobe.d (Bazzite's docs say the
 # same).
-KARG_NAMES = {"gtt": "ttm.pages_limit", **{k: f"amdgpu.{k}" for k in AMDGPU}}
+KARG_NAMES = {"gtt": "ttm.pages_limit", **{k: f"amdgpu.{k}" for k in (*AMDGPU, *AMDGPU_WINMAP)}}
 
 
 def _kernel_status():
@@ -1431,7 +1434,8 @@ def _kernel_status():
         "active": gtt_active, "configured": gtt_conf,
     }]
     opts = _modprobe_options()
-    for k, v in AMDGPU.items():
+    winmap = {k: v for k, v in AMDGPU_WINMAP.items() if os.path.exists(f"/sys/module/amdgpu/parameters/{k}")}
+    for k, v in {**AMDGPU, **winmap}.items():
         conf, where = opts.get(k, ("", ""))
         if kargs and KARG_NAMES[k] in kargs:
             conf, where = kargs[KARG_NAMES[k]], "kernel arguments"
