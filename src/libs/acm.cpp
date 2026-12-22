@@ -2,6 +2,7 @@
 
 #include "common/assert.h"
 #include "common/deviceThread.h"
+#include "common/soundStats.h"
 #include "common/threads.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
@@ -399,6 +400,15 @@ static uint64_t acm_block_tag(const float* block, uint32_t block_size) {
 	return (h ^ (h >> 33u)) | 1u;
 }
 
+// The words acm_block_tag reads, asked for ahead: the blocks a job checks are cold, and asked for together their misses overlap.
+static void acm_block_tag_prefetch(const float* block, uint32_t block_size) {
+	const uint32_t stride = block_size / 12u;
+	for (uint32_t i = 0; i < 12u; i++) {
+		__builtin_prefetch(block + static_cast<size_t>(i) * stride);
+	}
+	__builtin_prefetch(block + block_size - 2u);
+}
+
 // The spectrum of [first | second] (each blockSize samples; null: zeros) into slot `index` of `spectra`.
 static void acm_block_spectrum(AcmSpectra* spectra, uint32_t index, const float* first, const float* second, const AcmFftPlan& plan,
                                std::vector<float>* work_re, std::vector<float>* work_im) {
@@ -475,6 +485,7 @@ struct AcmTailFilter {
 struct AcmTailOut {
 	uint64_t           group = ~0ull, seed = 0, epoch = 0;
 	bool               loud = false;
+	bool               ahead = false; // made ahead (KYTY_ACM_AHEAD), not taken yet
 	AcmArray<float>    y; // the group's P samples, normalized, before the gain
 	int64_t            used_ms = 0;
 };
@@ -483,6 +494,7 @@ static std::unordered_map<uintptr_t, AcmTailInput>                        g_acm_
 static std::map<std::pair<uintptr_t, uint32_t>, AcmTailFilter>            g_acm_tail_filters;
 static std::map<std::pair<uintptr_t, uintptr_t>, AcmTailOut>              g_acm_tail_outs;
 
+static void acm_ahead_settle();
 static void acm_tail_push(AcmTailInput& t, const float* x, const AcmFftPlan& big, std::vector<float>* work) {
 	const uint32_t b = t.b, p = kAcmTailFactor * b;
 	float*         dst = t.seg.data() + static_cast<size_t>(t.jobs % kAcmTailFactor) * b;
@@ -521,6 +533,7 @@ static AcmTailInput& acm_tail_input(uintptr_t ring, uint32_t b, uint32_t ring_bl
 	                         current == (t.last_current + ring_blocks - 1) % ring_blocks &&
 	                         available == std::min(t.last_available + 1, ring_blocks);
 	if (!in_step) {
+		acm_ahead_settle();
 		const uint32_t p = kAcmTailFactor * b;
 		t.b              = b;
 		t.ring_blocks    = ring_blocks;
@@ -548,6 +561,7 @@ static AcmTailFilter& acm_tail_filter(uintptr_t taps, uint32_t b, uint32_t block
 	AcmTailFilter& f = g_acm_tail_filters[{taps, blocks}];
 	f.used_ms        = g_acm_job_ms;
 	if (f.b != b || f.blocks != blocks) {
+		acm_ahead_settle();
 		const uint32_t p = kAcmTailFactor * b;
 		f.b              = b;
 		f.blocks         = blocks;
@@ -567,6 +581,7 @@ static void acm_tail_filter_make(AcmTailFilter& f, const unsigned char* tap_base
 		if (f.state[c] != 0) {
 			continue;
 		}
+		acm_ahead_settle();
 		work->assign(2 * p, 0.0f);
 		bool loud = false;
 		for (uint32_t j = 0; j < kAcmTailFactor; j++) {
@@ -590,26 +605,46 @@ static void acm_tail_filter_make(AcmTailFilter& f, const unsigned char* tap_base
 		f.epoch++;
 	}
 }
-// The group's tail samples for one history and one filter (made once per group, again if the filter changed).
-static const AcmTailOut& acm_tail_output(uintptr_t ring, uintptr_t taps, const AcmTailInput& t, const AcmTailFilter& f,
-                                         const AcmFftPlan& big, std::vector<float>* work, std::vector<float>* sum_re,
-                                         std::vector<float>* sum_im, uint64_t* products) {
-	AcmTailOut&    o     = g_acm_tail_outs[{ring, taps}];
-	o.used_ms            = g_acm_job_ms;
-	const uint64_t group = (t.jobs - 1) / kAcmTailFactor;
-	if (o.group == group && o.seed == t.seed && o.epoch == f.epoch) {
-		return o;
+// KYTY_ACM_AHEAD=1: the tail of a group of kAcmTailFactor jobs only needs what the history held when the group
+// before it ended, so a thread of Kyty's own makes it ahead, between two batches, from the copies in these tables (never
+// from the title's memory, which may be gone by then). The title's thread finds it made; when it is not (the thread was
+// late, the filter changed, a new history), it makes it itself as without the option: the sound never waits. =2 (test):
+// the title's thread makes every tail again and compares.
+//
+// The thread computes without g_acm_conv_mutex, into arrays of its own. While it does (g_acm_ahead_busy), whoever holds
+// the mutex must not drop, reshape or remake what it reads: acm_ahead_settle() first. Feeding a history is fine: the
+// segment being written is never one the group reads (AcmTailInput::depth has two to spare).
+static const int g_acm_ahead = [] {
+	const char* v = std::getenv("KYTY_ACM_AHEAD");
+	return v != nullptr ? std::atoi(v) : 0;
+}();
+static std::atomic<bool> g_acm_ahead_busy {false};
+static uint64_t          g_acm_ahead_hits = 0, g_acm_ahead_late = 0, g_acm_ahead_settled = 0, g_acm_ahead_differ = 0; // (under g_acm_conv_mutex)
+static void              acm_ahead_settle() { // (under g_acm_conv_mutex)
+	if (!g_acm_ahead_busy.load(std::memory_order_acquire)) {
+		return;
 	}
+	g_acm_ahead_settled++;
+	for (uint32_t n = 0; g_acm_ahead_busy.load(std::memory_order_acquire); n++) {
+		if (n < 2000) {
+			__builtin_ia32_pause();
+		} else {
+			std::this_thread::sleep_for(std::chrono::microseconds(20));
+		}
+	}
+}
+
+// The tail samples of `group` for one history (which has `segments` full ones) and one filter. False: silence.
+static bool acm_tail_compute(const AcmTailInput& t, uint64_t segments, const AcmTailFilter& f, uint64_t group, const AcmFftPlan& big,
+                             std::vector<float>* work, std::vector<float>* sum_re, std::vector<float>* sum_im, AcmArray<float>* y,
+                             uint64_t* products) {
 	const uint32_t b = t.b, p = kAcmTailFactor * b;
-	o.group = group;
-	o.seed  = t.seed;
-	o.epoch = f.epoch;
 	sum_re->assign(p + 1, 0.0f);
 	sum_im->assign(p + 1, 0.0f);
 	bool loud = false;
 	for (uint32_t m = 0; m < f.chunks && m + 1 <= group; m++) {
 		const uint64_t q = group - 1 - m; // the segment whose [S(q-1) | S(q)] spectrum partition m takes
-		if (t.segments - q > t.depth) {
+		if (segments - q > t.depth) {
 			break; // (cannot happen: depth covers the ring)
 		}
 		const uint32_t slot = static_cast<uint32_t>(q % t.depth);
@@ -629,18 +664,143 @@ static const AcmTailOut& acm_tail_output(uintptr_t ring, uintptr_t taps, const A
 		loud = true;
 		(*products)++;
 	}
-	o.loud = loud;
 	if (!loud) {
-		return o;
+		return false;
 	}
 	work->resize(2 * p);
 	big.Inverse(sum_re->data(), sum_im->data(), work->data());
-	o.y.resize(p);
+	y->resize(p);
 	const float scale = 1.0f / static_cast<float>(2 * p);
 	for (uint32_t i = 0; i < p; i++) {
-		o.y[i] = (*work)[p + i] * scale;
+		(*y)[i] = (*work)[p + i] * scale;
 	}
+	return true;
+}
+// The group's tail samples for one history and one filter (made once per group, again if the filter changed).
+static const AcmTailOut& acm_tail_output(uintptr_t ring, uintptr_t taps, const AcmTailInput& t, const AcmTailFilter& f,
+                                         const AcmFftPlan& big, std::vector<float>* work, std::vector<float>* sum_re,
+                                         std::vector<float>* sum_im, uint64_t* products) {
+	AcmTailOut&    o     = g_acm_tail_outs[{ring, taps}];
+	o.used_ms            = g_acm_job_ms;
+	const uint64_t group = (t.jobs - 1) / kAcmTailFactor;
+	if (o.group == group && o.seed == t.seed && o.epoch == f.epoch) {
+		if (g_acm_ahead != 0 && o.ahead) {
+			o.ahead = false;
+			g_acm_ahead_hits++;
+			if (g_acm_ahead == 2) {
+				static AcmArray<float> again;
+				const bool             loud = acm_tail_compute(t, t.segments, f, group, big, work, sum_re, sum_im, &again, products);
+				if (loud != o.loud || (loud && std::memcmp(again.data(), o.y.data(), again.size() * sizeof(float)) != 0)) {
+					g_acm_ahead_differ++;
+				}
+			}
+		}
+		return o;
+	}
+	g_acm_ahead_late += g_acm_ahead != 0 ? 1u : 0u;
+	o.group = group;
+	o.seed  = t.seed;
+	o.epoch = f.epoch;
+	o.ahead = false;
+	o.loud  = acm_tail_compute(t, t.segments, f, group, big, work, sum_re, sum_im, &o.y, products);
 	return o;
+}
+
+// The tails to make ahead: named by the job that ends a group, taken by the thread once the batch is through.
+struct AcmAheadWork {
+	uintptr_t ring = 0, taps = 0;
+	uint32_t  blocks = 0; // (the filter's key, with taps)
+};
+static std::vector<AcmAheadWork> g_acm_ahead_work; // (under g_acm_conv_mutex)
+static std::mutex&               g_acm_ahead_mutex = *new std::mutex; // (never destroyed: see g_acm_async_mutex)
+static std::condition_variable&  g_acm_ahead_cv    = *new std::condition_variable;
+static bool                      g_acm_ahead_go    = false;
+static void acm_ahead_main() {
+	pthread_setname_np(pthread_self(), "kyty-acm-ahead");
+	Common::Thread::RunAsDevice("KYTY_AUDIO_RT");
+	std::unordered_map<uint32_t, AcmFftPlan> plans; // (a plan has work arrays: its own)
+	std::vector<float>                       work, sum_re, sum_im;
+	AcmArray<float>                          y;
+	for (;;) {
+		{
+			std::unique_lock lock(g_acm_ahead_mutex);
+			g_acm_ahead_cv.wait(lock, [] { return g_acm_ahead_go; });
+			g_acm_ahead_go = false;
+		}
+		for (;;) {
+			const AcmTailInput*  t = nullptr;
+			const AcmTailFilter* f = nullptr;
+			AcmAheadWork         w;
+			uint64_t             group = 0, segments = 0, seed = 0, epoch = 0, products = 0;
+			{
+				std::lock_guard lock(g_acm_conv_mutex);
+				if (g_acm_ahead_work.empty()) {
+					break;
+				}
+				w = g_acm_ahead_work.back();
+				g_acm_ahead_work.pop_back();
+				const auto ti = g_acm_tail_inputs.find(w.ring);
+				const auto fi = g_acm_tail_filters.find({w.taps, w.blocks});
+				const auto oi = g_acm_tail_outs.find({w.ring, w.taps});
+				if (ti == g_acm_tail_inputs.end() || fi == g_acm_tail_filters.end() || oi == g_acm_tail_outs.end() || !ti->second.seeded ||
+				    ti->second.b != fi->second.b || ti->second.jobs % kAcmTailFactor != 0) {
+					continue; // (gone, or its next group has begun: the title's thread made it)
+				}
+				if (oi->second.ahead && oi->second.group == ti->second.jobs / kAcmTailFactor && oi->second.seed == ti->second.seed) {
+					continue; // (named twice)
+				}
+				t        = &ti->second;
+				f        = &fi->second;
+				group    = t->jobs / kAcmTailFactor;
+				segments = t->segments;
+				seed     = t->seed;
+				epoch    = f->epoch;
+				g_acm_ahead_busy.store(true, std::memory_order_release);
+			}
+			const uint32_t n    = 2 * kAcmTailFactor * t->b;
+			const auto     plan = plans.try_emplace(n, n).first;
+			const bool     loud = acm_tail_compute(*t, segments, *f, group, plan->second, &work, &sum_re, &sum_im, &y, &products);
+			g_acm_ahead_busy.store(false, std::memory_order_release);
+			std::lock_guard lock(g_acm_conv_mutex);
+			const auto      oi = g_acm_tail_outs.find({w.ring, w.taps});
+			const auto      ti = g_acm_tail_inputs.find(w.ring);
+			if (oi == g_acm_tail_outs.end() || ti == g_acm_tail_inputs.end() || ti->second.seed != seed ||
+			    ti->second.jobs != group * kAcmTailFactor) {
+				continue; // (too late for the group's first job)
+			}
+			AcmTailOut& o = oi->second;
+			o.group       = group;
+			o.seed        = seed;
+			o.epoch       = epoch;
+			o.loud        = loud;
+			o.ahead       = true;
+			if (loud) {
+				o.y.swap(y);
+			}
+		}
+	}
+}
+// After a batch's jobs (without g_acm_conv_mutex): the thread makes the tails they named.
+static void acm_ahead_start() {
+	if (g_acm_ahead == 0) {
+		return;
+	}
+	{
+		std::lock_guard lock(g_acm_conv_mutex);
+		if (g_acm_ahead_work.empty()) {
+			return;
+		}
+	}
+	static const bool started = [] {
+		std::thread(acm_ahead_main).detach();
+		return true;
+	}();
+	(void)started;
+	{
+		std::lock_guard lock(g_acm_ahead_mutex);
+		g_acm_ahead_go = true;
+	}
+	g_acm_ahead_cv.notify_one();
 }
 
 // The output slots sceAcm_FFT filled: they hold samples (see above). A filter whose first block is not one of them was
@@ -872,6 +1032,7 @@ static void acm_cache_sweep(int64_t now_ms) {
 		return;
 	}
 	g_acm_cache_sweep_ms = now_ms;
+	acm_ahead_settle();
 	constexpr int64_t     least_ms = 2000;
 	static const int64_t  limit_ms = acm_cache_setting("KYTY_ACM_CACHE_IDLE_S", 30, 2) * 1000;
 	static const uint64_t cap      = static_cast<uint64_t>(acm_cache_setting("KYTY_ACM_CACHE_MIB", 256, 1)) << 20u;
@@ -924,6 +1085,8 @@ static void acm_cache_sweep(int64_t now_ms) {
 // Every table emptied (the last context is gone: nothing of the title's is left to convolve).
 static void acm_cache_clear() {
 	std::lock_guard lock(g_acm_conv_mutex);
+	acm_ahead_settle();
+	g_acm_ahead_work.clear();
 	g_acm_cache_dropped += g_acm_histories.size() + g_acm_filters.size() + g_acm_tail_inputs.size() + g_acm_tail_filters.size() +
 	                       g_acm_tail_outs.size() + g_acm_title_filters.size();
 	g_acm_histories.clear();
@@ -973,7 +1136,7 @@ static void acm_conv_run(const AcmConvJob& job) {
 		// output is silent, to see what the reverb's CPU time costs the title's frames.
 		static const bool bypass = [] {
 			const char* v = std::getenv("KYTY_ACM_BYPASS");
-			return v != nullptr && v[0] == '1';
+			return (v != nullptr && v[0] == '1') || Common::Sound::Bypass();
 		}();
 		if (bypass) {
 			for (uint32_t o = 0; o < count; o++) {
@@ -1043,10 +1206,16 @@ static void acm_conv_run(const AcmConvJob& job) {
 				const AcmTailOut* tail_out = nullptr;
 				if (two) {
 					AcmTailFilter& tf = acm_tail_filter(reinterpret_cast<uintptr_t>(tap_base), b, tail_blocks);
+					for (uint32_t k = (kAcmTailFactor & ~7u) + check; k < tail_blocks; k += 8) {
+						if (k >= kAcmTailFactor) {
+							acm_block_tag_prefetch(reinterpret_cast<const float*>(tap_base + static_cast<size_t>(k) * filter_slot), b);
+						}
+					}
 					for (uint32_t k = kAcmTailFactor; k < tail_blocks; k++) {
 						if (tf.tag[k] == 0 || (k & 7u) == check) {
 							const uint64_t tag = acm_block_tag(reinterpret_cast<const float*>(tap_base + static_cast<size_t>(k) * filter_slot), b);
 							if (tf.tag[k] != tag) {
+								acm_ahead_settle(); // (it reads the states)
 								tf.tag[k]                                    = tag;
 								tf.state[(k - kAcmTailFactor) / kAcmTailFactor] = 0;
 							}
@@ -1057,6 +1226,9 @@ static void acm_conv_run(const AcmConvJob& job) {
 					tail_out = &acm_tail_output(reinterpret_cast<uintptr_t>(ring), reinterpret_cast<uintptr_t>(tap_base), *tail_in, tf, *big,
 					                            &work_re, &tail_re, &tail_im, &products);
 					used_blocks += products * kAcmTailFactor;
+					if (g_acm_ahead != 0 && tail_in->jobs % kAcmTailFactor == 0) { // the group ends with this job
+						g_acm_ahead_work.push_back({reinterpret_cast<uintptr_t>(ring), reinterpret_cast<uintptr_t>(tap_base), tail_blocks});
+					}
 				}
 				for (uint32_t k = 0; k < head; k++) {
 					const uint32_t at = (current + k) % blocks;
@@ -1196,6 +1368,12 @@ static void acm_conv_run(const AcmConvJob& job) {
 		             static_cast<unsigned long long>(g_acm_cache_entries), static_cast<double>(g_acm_cache_bytes) / 1048576.0,
 		             static_cast<unsigned long long>(g_acm_cache_dropped));
 		g_acm_conv_jobs = g_acm_conv_ns = g_acm_conv_max_ns = g_acm_conv_blocks = g_acm_conv_loud = 0;
+		if (g_acm_ahead != 0) {
+			std::fprintf(stderr, "[acm] ahead: %llu tails found made, %llu made by the title's thread, %llu waits for the thread, %llu differ\n",
+			             static_cast<unsigned long long>(g_acm_ahead_hits), static_cast<unsigned long long>(g_acm_ahead_late),
+			             static_cast<unsigned long long>(g_acm_ahead_settled), static_cast<unsigned long long>(g_acm_ahead_differ));
+			g_acm_ahead_hits = g_acm_ahead_late = g_acm_ahead_settled = g_acm_ahead_differ = 0;
+		}
 		g_acm_conv_report_ms = now_ms;
 	}
 }
@@ -1271,6 +1449,26 @@ static void acm_conv_record(void* in, uint32_t count, const void* const ir[], co
 	g_acm_pending.push_back(job);
 }
 
+// KYTY_ACM_BYPASS=2 (test): every convolution runs, then its outputs are silenced. With 1 (no convolution, silence), it tells
+// what the reverb's work costs the title from what the title does with an audible reverb.
+static void acm_conv_run_job(const AcmConvJob& job) {
+	acm_conv_run(job);
+	static const bool mute = [] {
+		const char* v = std::getenv("KYTY_ACM_BYPASS");
+		return v != nullptr && v[0] == '2';
+	}();
+	if (!mute) {
+		return;
+	}
+	for (const auto& output: job.output) {
+		for (uint32_t oc = 0; oc < output.channel_count; oc++) {
+			if (output.samples[oc] != nullptr) {
+				std::memset(output.samples[oc], 0, static_cast<size_t>(job.b) * sizeof(float));
+			}
+		}
+	}
+}
+
 // KYTY_ACM_ASYNC=1: a started batch's jobs run on a thread of their own, as the console's DSP runs them beside the title,
 // and AcmBatchWait waits for them (the title reads the outputs only after its wait). Off: they run when the batch starts.
 static bool acm_async() {
@@ -1287,11 +1485,14 @@ static std::condition_variable&                                 g_acm_async_cv  
 static std::condition_variable&                                 g_acm_async_done_cv = *new std::condition_variable;
 static std::deque<std::pair<uint32_t, std::vector<AcmConvJob>>>& g_acm_async_queue  = *new std::deque<std::pair<uint32_t, std::vector<AcmConvJob>>>;
 static uint32_t                                                g_acm_async_done = 0; // the last batch the thread finished
-static uint64_t g_acm_async_waits = 0, g_acm_async_blocked = 0, g_acm_async_blocked_ns = 0;
+static uint64_t g_acm_async_waits = 0, g_acm_async_blocked = 0, g_acm_async_blocked_ns = 0, g_acm_async_expired = 0;
 static void acm_async_start(uint32_t batch, std::vector<AcmConvJob>&& jobs) {
 	static const bool started = [] {
 		std::thread([] {
 			pthread_setname_np(pthread_self(), "kyty-acm");
+			// The console's DSP: real time as the audio decoders are, or the title's workers starve it (57 ms for
+			// a 40 us job measured on CPUs 0-11) and the title waits for its reverb.
+			Common::Thread::RunAsDevice("KYTY_AUDIO_RT");
 			for (;;) {
 				std::pair<uint32_t, std::vector<AcmConvJob>> work;
 				{
@@ -1300,9 +1501,13 @@ static void acm_async_start(uint32_t batch, std::vector<AcmConvJob>&& jobs) {
 					work = std::move(g_acm_async_queue.front());
 					g_acm_async_queue.pop_front();
 				}
+				const auto t0 = Common::Sound::NowNs();
 				for (const auto& job: work.second) {
-					acm_conv_run(job);
+					acm_conv_run_job(job);
 				}
+				Common::Sound::g_other_conv_ns.fetch_add(Common::Sound::NowNs() - t0, std::memory_order_relaxed);
+				Common::Sound::g_conv_jobs.fetch_add(work.second.size(), std::memory_order_relaxed);
+				acm_ahead_start();
 				{
 					std::lock_guard lock(g_acm_async_mutex);
 					g_acm_async_done = work.first;
@@ -1321,25 +1526,33 @@ static void acm_async_start(uint32_t batch, std::vector<AcmConvJob>&& jobs) {
 }
 // Until the thread has finished `batch` and everything started before it (batch ids grow by one; at most 100 ms).
 static void acm_async_wait(uint32_t batch) {
-	const auto t0 = std::chrono::steady_clock::now();
+	const auto t0      = std::chrono::steady_clock::now();
+	const bool on_main = Common::Sound::OnMainThread();
 	bool       blocked = false;
 	{
 		std::unique_lock lock(g_acm_async_mutex);
 		const auto done = [&] { return static_cast<int32_t>(g_acm_async_done - batch) >= 0; };
 		if (!done()) {
 			blocked = true;
-			g_acm_async_done_cv.wait_for(lock, std::chrono::milliseconds(100), done);
+			if (!g_acm_async_done_cv.wait_for(lock, std::chrono::milliseconds(100), done)) {
+				g_acm_async_expired++;
+			}
 		}
 		g_acm_async_waits++;
+		if (blocked && on_main) {
+			Common::Sound::g_main_wait_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+			                                            std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+		}
 		if (blocked) {
 			g_acm_async_blocked++;
 			g_acm_async_blocked_ns += static_cast<uint64_t>(
 			    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
 		}
 		if (g_acm_async_waits % 20000 == 0) {
-			std::fprintf(stderr, "[acm] async: %llu waits, %llu blocked (%.1f us each)\n", static_cast<unsigned long long>(g_acm_async_waits),
+			std::fprintf(stderr, "[acm] async: %llu waits, %llu blocked (%.1f us each), %llu expired\n", static_cast<unsigned long long>(g_acm_async_waits),
 			             static_cast<unsigned long long>(g_acm_async_blocked),
-			             g_acm_async_blocked != 0 ? static_cast<double>(g_acm_async_blocked_ns) / 1000.0 / g_acm_async_blocked : 0.0);
+			             g_acm_async_blocked != 0 ? static_cast<double>(g_acm_async_blocked_ns) / 1000.0 / g_acm_async_blocked : 0.0,
+			             static_cast<unsigned long long>(g_acm_async_expired));
 		}
 	}
 }
@@ -1351,9 +1564,17 @@ static void acm_conv_flush() {
 		std::lock_guard lock(g_acm_pending_mutex);
 		jobs.swap(g_acm_pending);
 	}
-	for (const auto& job: jobs) {
-		acm_conv_run(job);
+	if (jobs.empty()) {
+		return;
 	}
+	const auto t0 = Common::Sound::NowNs();
+	for (const auto& job: jobs) {
+		acm_conv_run_job(job);
+	}
+	(Common::Sound::OnMainThread() ? Common::Sound::g_main_conv_ns : Common::Sound::g_other_conv_ns)
+	    .fetch_add(Common::Sound::NowNs() - t0, std::memory_order_relaxed);
+	Common::Sound::g_conv_jobs.fetch_add(jobs.size(), std::memory_order_relaxed);
+	acm_ahead_start();
 }
 
 int KYTY_SYSV_ABI AcmContextCreate(AcmContextId* context) {

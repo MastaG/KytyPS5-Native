@@ -566,6 +566,60 @@ void BenchParallel() {
 	AjmSetWorkerCount(0);
 }
 
+// The same sounds again, cut short, resumed further than before, forked, and reset: byte for byte the reference, whether the
+// PCM comes from the sound memory (KYTY_SOUND_MEMORY) or not.
+void SoundMemoryMatches() {
+	for (uint32_t channels: {1u, 2u}) {
+		for (const int application: {OPUS_APPLICATION_VOIP, OPUS_APPLICATION_AUDIO}) {
+			const auto encoding = AjmSampleEncoding::Float;
+			const auto a        = EncodeOpus(channels, application, 48000, 960, 120, 100 + channels);
+			auto       fork     = EncodeOpus(channels, application, 48000, 960, 120, 200 + channels);
+			const auto half = SkipPackets(a, 0, 40);
+			std::vector<uint8_t> b(a.begin(), a.begin() + static_cast<std::ptrdiff_t>(half)); // a's start, then another sound
+			b.insert(b.end(), fork.begin(), fork.end());
+			const auto run = [&](uint32_t instance, const std::vector<uint8_t>& stream, int first, int last, std::vector<uint8_t>& pcm) {
+				AjmDecodeOpus(instance, stream, SkipPackets(stream, 0, first), SkipPackets(stream, 0, last), 1, pcm);
+			};
+			const auto expect = [&](const std::vector<uint8_t>& stream, int packets) {
+				std::vector<uint8_t> pcm;
+				ReferenceOpus        reference(channels);
+				reference.Decode(stream, 0, SkipPackets(stream, 0, packets), encoding, pcm);
+				return pcm;
+			};
+			const auto whole_a = expect(a, 120), whole_b = expect(b, 160);
+			// played to 30; again to 70 (resumes the parked decoder); again to 120; two at once; the fork; a reset in the middle
+			for (const int stop: {30, 70, 120, 55}) {
+				const auto           instance = CreateInstance(CODEC_OPUS, channels, encoding);
+				std::vector<uint8_t> pcm;
+				run(instance, a, 0, stop, pcm);
+				AjmInstanceDestroy(1, instance);
+				Check(pcm == expect(a, stop), "sound memory: the same sound again");
+			}
+			const auto           one = CreateInstance(CODEC_OPUS, channels, encoding), two = CreateInstance(CODEC_OPUS, channels, encoding);
+			std::vector<uint8_t> pcm_one, pcm_two;
+			for (int i = 0; i < 120; i++) {
+				run(one, a, i, i + 1, pcm_one);
+				run(two, b, i, i + 1, pcm_two);
+			}
+			run(two, b, 120, 160, pcm_two);
+			Check(pcm_one == whole_a && pcm_two == whole_b, "sound memory: two at once, one leaving the other's path");
+			AjmSidebandResult cleared {};
+			Batch             clear;
+			AjmBatchJobClearContext(&clear.info, one, &cleared);
+			clear.Run();
+			std::vector<uint8_t> again;
+			run(one, b, 0, 160, again);
+			Check(again == whole_b, "sound memory: after a reset");
+			AjmInstanceDestroy(1, one);
+			AjmInstanceDestroy(1, two);
+		}
+	}
+	std::printf("sound memory: mode %d, %llu found, %llu differ\n", AjmSoundMemory::Mode(),
+	            static_cast<unsigned long long>(AjmSoundMemory::HitCount()), static_cast<unsigned long long>(AjmSoundMemory::DifferCount()));
+	Check(AjmSoundMemory::DifferCount() == 0, "sound memory: nothing differs");
+	Check(AjmSoundMemory::Mode() == 0 || AjmSoundMemory::HitCount() > 1000, "sound memory: used");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -584,6 +638,7 @@ int main(int argc, char** argv) {
 		Mp3MatchesPerFrameConversion(kAjmMp3Mono24k, sizeof(kAjmMp3Mono24k), 1, encoding);
 	}
 	ReusedDecodersStartAnew();
+	SoundMemoryMatches();
 	JobsRunWhenTheBatchStarts();
 	ParallelBatchesMatchSequential();
 	InstanceIds();
