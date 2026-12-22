@@ -1,5 +1,7 @@
 #pragma once
 
+#include "graphics/native_gpu/nativeUpscaler.h"
+
 // Rules of the upscaler helper's life that need no GPU and no helper process (nativeUpscaler.cpp calls them).
 // Tests: tests/NativeGpuUpscalerHelperPolicyTests.cpp.
 
@@ -15,6 +17,11 @@ inline Stop StopStep(bool asked, int state) {
 // Whether a change of the choice needs a stop: a helper runs, or one is starting for the old choice.
 inline bool StopNeeded(bool changed, int state) {
 	return changed && (state == 1 || state == 2);
+}
+
+// KYTY_UPSCALER for the helper: hlx_vulkan.cpp takes its Vulkan route for "hlx_dlss_e" only. (FSR 3.1 has no helper process.)
+inline const char* HelperName(UpscalerKind k) {
+	return k == UpscalerKind::HlxDlss ? "hlx_dlss_e" : k == UpscalerKind::HlxFull ? "hlx_fsr4_full" : "hlx_fsr4";
 }
 
 } // namespace NativeUpscaler::HelperPolicy

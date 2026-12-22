@@ -827,15 +827,21 @@ std::string SpawnHlxServer() {
 	const std::string sock = std::string(run != nullptr ? run : "/tmp") + "/kyty-hlx-" + std::to_string(getpid()) + ".sock";
 	// HLX FSR 4 Full: the same helper and FidelityFX calls, its own DLL (a switch between the two restarts the helper,
 	// as between any two networks: ApplySettings, Decide).
-	const bool        full = g_upscaler.load() == static_cast<int>(UpscalerKind::HlxFull);
+	const auto        up   = static_cast<UpscalerKind>(g_upscaler.load());
+	const bool        full = up == UpscalerKind::HlxFull;
 	std::string       dll  = "Z:" + h + (full ? "/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll" : "/dlls/hlx/amd_fidelityfx_upscaler_dx12.dll");
 	for (char& c: dll) {
 		if (c == '/') c = '\\';
 	}
 	std::vector<std::string> env;
 	for (char** e = environ; *e != nullptr; e++) {
-		if (std::strncmp(*e, "WINE", 4) != 0 && std::strncmp(*e, "KYTY_HLX_SOCKET=", 16) != 0) env.emplace_back(*e);
+		if (std::strncmp(*e, "WINE", 4) != 0 && std::strncmp(*e, "KYTY_HLX_SOCKET=", 16) != 0 && std::strncmp(*e, "KYTY_UPSCALER=", 14) != 0) {
+			env.emplace_back(*e);
+		}
 	}
+	// The upscaler this helper is started for: it picks its Vulkan or D3D12 route by it (hlx_vulkan.cpp). Kyty's own variable is
+	// the one the game started with.
+	env.push_back(std::string("KYTY_UPSCALER=") + HelperPolicy::HelperName(up));
 	env.push_back("WINEPREFIX=" + h + "/wine-prefix");
 	env.push_back("WINEDEBUG=-all");
 	// Off: Wine's services and touch keyboard the helper never uses (~40 MB, tools/helper_bench.py). explorer.exe stays:
