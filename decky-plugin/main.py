@@ -572,7 +572,8 @@ def _plan_steps(tid, backend):
 
 def _image_plan(tid):
     """The game page's image pipeline rows: Kyty's plan file for the game (None before its first start with a Kyty that
-    writes one), the menu file's values of the rows' keys and the ones its env file sets (which win)."""
+    writes one), the menu file's values of the rows' keys, the ones its env file pins (which win) or starts with, and what
+    a start without a line uses ("defaults")."""
     plan = None
     try:
         with open(os.path.join(PLAN_DIR, tid + ".json"), encoding="utf-8") as f:
@@ -584,7 +585,8 @@ def _image_plan(tid):
     menu = _keys_read(os.path.join(MENU_DIR, tid))
     env = _keys_read(os.path.join(ENV_DIR, tid))
     values = {k: menu[k] for k in IMAGE_KEYS if k in menu}
-    values["KYTY_SHARPEN"] = _sharpen_start(menu)
+    if any(k in menu for k in ("KYTY_SHARPEN", "KYTY_UPSCALER_SHARPNESS", "KYTY_POSTFX_SHARPEN")):
+        values["KYTY_SHARPEN"] = _sharpen_start(menu)
     # Stale (G47 G5): the menu or env file changed after Kyty last wrote the plan, so its greyed options and its
     # status (with what ran in place of what was asked) are from before the change.
     stale = False
@@ -597,7 +599,51 @@ def _image_plan(tid):
         stale = max(mtime(os.path.join(MENU_DIR, tid)), mtime(os.path.join(ENV_DIR, tid))) > mtime(os.path.join(PLAN_DIR, tid + ".json"))
     return {"plan": plan, "values": values, "env_sets": {k: env[k] for k in IMAGE_KEYS if k in env and _env_pinned(env, k)},
             "env_starts": {k: env[k] for k in IMAGE_KEYS if k in env and not _env_pinned(env, k) and k not in menu},
-            "stale": stale}
+            "defaults": _image_defaults(menu, env, _title_defaults(tid), plan), "stale": stale}
+
+
+# What Kyty starts a row with when nothing sets its key.
+IMAGE_KYTY_DEFAULTS = {
+    "KYTY_UPSCALER": "game", "KYTY_IMAGE_SOURCE": "standard", "KYTY_SHARPEN": "game", "KYTY_HLX_DESPECKLE": "1", "KYTY_FRAMEGEN": "off",
+    "KYTY_UPSCALE_OUTPUT": "", "KYTY_FLIP_RATE": "title", "KYTY_HLX_BACKEND": "d3d12", "KYTY_UPSCALER_FIT": "0",
+    "KYTY_MAKO_FG_VARIANT": "flow", "KYTY_MAKO_FG_DRAW_AHEAD": "1", "KYTY_MAKO_FG_HUD_MASK": "1", "KYTY_MAKO_FG_PACE_LEAD": "1",
+}
+
+
+def _image_defaults(menu, env, defaults, plan):
+    """What a start without a line in the menu file uses for each image row, taken in the launch wrapper's order (as its
+    export(): the first value of a name stays): the env file's unpinned lines, the title defaults, env-default, Kyty's own.
+    The title's output size counts only with one of Kyty's upscalers, its PSSR one only with the PSSR image source: so it
+    depends on what those two rows start with (menu file, else their default)."""
+    out = {}
+
+    def take(key, value):
+        if key in IMAGE_KYTY_DEFAULTS and value not in (None, ""):
+            out.setdefault(key, str(value))
+
+    for k, v in env.items():
+        if not _env_pinned(env, k):
+            take(k, v)
+    for k, v in (defaults.get("env") if isinstance(defaults.get("env"), dict) else {}).items():
+        take(k, v)
+    take("KYTY_UPSCALER", _upscaler_default(defaults, plan))
+    take("KYTY_FRAMEGEN", defaults.get("framegen"))
+    starts = lambda k: (env.get(k) if _env_pinned(env, k) else "") or menu.get(k) or env.get(k) or ""
+    upscaler = starts("KYTY_UPSCALER") or out["KYTY_UPSCALER"]
+    if upscaler == "fsr3" or upscaler.startswith("hlx_"):
+        size = lambda name: str(defaults.get(name) or "").split("x")[-1]
+        if (env.get("KYTY_PSSR_BASE") or ("1" if starts("KYTY_IMAGE_SOURCE") == "pssr" else "")) == "1":
+            take("KYTY_UPSCALE_OUTPUT", size("upscale_output_pssr"))
+        take("KYTY_UPSCALE_OUTPUT", size("upscale_output"))
+    for k, v in _keys_read(ENV_DEFAULT).items():
+        if k not in FLAG_WRAPPER_OWN:
+            take(k, v)
+    out = {**IMAGE_KYTY_DEFAULTS, **out}
+    if out["KYTY_UPSCALE_OUTPUT"] == "2160":
+        out["KYTY_UPSCALE_OUTPUT"] = ""  # (4K, the option's value)
+    return out
+
+
 # ~/.config/KytyPS5-Native/env/<title id>: the game's own variables (NAME=VALUE lines, # comments), read
 # last by the launch wrapper, so they win over everything above.
 ENV_DIR = os.path.join(CONFIG_DIR, "env")
@@ -3850,7 +3896,7 @@ class Plugin:
 
     async def get_image_plan(self, title_id):
         if not _title_ok(title_id):
-            return {"plan": None, "values": {}, "env_sets": {}, "stale": False}
+            return {"plan": None, "values": {}, "env_sets": {}, "defaults": {}, "stale": False}
         return await asyncio.to_thread(_image_plan, title_id)
 
     async def set_image_option(self, title_id, key, value):
@@ -3861,9 +3907,9 @@ class Plugin:
             return {"ok": False, "log": "not an image setting of a game"}
         # (the checks of the former set_upscaler: an upscaler the Kyty or HelixSR in use has)
         if key == "KYTY_UPSCALER" and value == "fsr3" and not await asyncio.to_thread(_binary_has, _emulator(), FSR3_MARK):
-            return {"ok": False, "log": "the Kyty in use has no FSR 3.1.4 (Kyty)"}
+            return {"ok": False, "log": "This Kyty has no FSR 3.1.4: update it in Setup"}
         if key == "KYTY_UPSCALER" and value == "hlx_fsr4_full" and not await asyncio.to_thread(_hlx_full_supported):
-            return {"ok": False, "log": "HLX FSR 4 Full is not in the Kyty or HelixSR release in use"}
+            return {"ok": False, "log": "HLX FSR 4.1.2 Full is not part of the upscaler files on this PC"}
         if key == "KYTY_UPSCALE_OUTPUT" and value == "":
             value = "2160"  # 4K as a line: a title default's output (Demon's Souls 1440) would apply without one (G41)
         try:
@@ -4079,7 +4125,7 @@ class Plugin:
         if not await asyncio.to_thread(_wrapper_has, HLX_SKIP_WRAPPER_MARK):
             return {"ok": False, "log": "the Kyty in use does not know HLX FSR 4's skip list"}
         if await asyncio.to_thread(_game_running):
-            return {"ok": False, "log": "a game is running: HLX reads its skip list when it starts; clear it after the game"}
+            return {"ok": False, "log": "a game is running: do this after the game"}
         try:
             bak = await asyncio.to_thread(_hlx_skip_clear)
         except OSError as e:

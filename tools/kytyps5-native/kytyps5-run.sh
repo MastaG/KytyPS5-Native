@@ -921,7 +921,7 @@ def hlx_skip_guard(home):
         return
     tiers = sorted({t for t, _ in found})
     stale = sorted({t for t, b in found if current is not None and b != current})
-    print('kytyps5-run: HLX FSR 4 skips tier %s (HLX_FSR_skip.txt; d3d12core %s, this one %s)%s: Decky\'s Clear skip list, or deleting '
+    print('kytyps5-run: HLX FSR 4 skips tier %s (HLX_FSR_skip.txt; d3d12core %s, this one %s)%s: Decky\'s "Try the fast version again" (Flags), or deleting '
           'the file, lets it try them again' % (', '.join(map(str, tiers)) or 'none',
                                                  ', '.join(map(str, sorted({b for _, b in found}))) or '?', current if current is not None else '?',
                                                  '; tier %s for another d3d12core.dll (KYTY_HLX_SKIP_GUARD=1 drops those)' % ', '.join(map(str, stale))

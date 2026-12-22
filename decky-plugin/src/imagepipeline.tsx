@@ -6,11 +6,11 @@ import { askMakoDownload, MakoWhat, makoStatus } from "./setup";
 
 // The game page's image pipeline rows (image-pipeline-design.md section 7): the same rows, groups, labels and
 // descriptions as Kyty's Home menu (Graphics tab), from the one catalog (beta/image-options.json; its copy here is
-// bundled). Which rows
-// show and which options are greyed, with the reason naming the row that blocks them, come from the plan file Kyty
-// writes for the game (~/.local/state/KytyPS5-Native/plan/<title id>.json); without it every row shows and the page
-// asks to start the game once. Changes go to the game's menu file for its next start (the Home menu changes the same
-// lines; the last change wins); a value the game's env file pins (KYTYPS5_PIN) wins over both.
+// bundled). Which rows show and which options are greyed, with the reason naming the row that blocks them, come from the
+// plan file Kyty writes for the game (~/.local/state/KytyPS5-Native/plan/<title id>.json); without it every row shows and
+// the page asks to start the game once. Changes go to the game's menu file for its next start, never into a running game
+// (the Home menu changes the same lines; the last change wins); a value the game's env file pins (KYTYPS5_PIN) wins over
+// both, and its row is greyed.
 
 type CatRow = (typeof catalog.rows)[number];
 const reasonText = (code: string): string => {
@@ -29,7 +29,12 @@ const reasonText = (code: string): string => {
 // An option greyed only because its MAKO FG files are not on this PC: choosing it offers the download (setup.tsx).
 const missingOf = (reason: string): MakoWhat | null =>
   reason === "missing:mako_package" ? "model" : reason === "missing:mako_program" ? "program" : null;
-const whenText = (key: string) => catalog.when.find((w) => w.key === key)?.text || "";
+// The option a value of the row's key stands for (Upscale to: the line 2160 is the 4K option's ""), and its label.
+const optionOf = (row: CatRow, value: string) =>
+  row.options.find((o) => o.value === (row.menu_key === "KYTY_UPSCALE_OUTPUT" && value === "2160" ? "" : value));
+const optionLabel = (row: CatRow, value: string) => optionOf(row, value)?.label ?? value;
+// The same for the "Default: ..." entry, where a label's own "(default)" would say it twice.
+const defaultLabel = (row: CatRow, value: string) => optionLabel(row, value).replace(" (default)", "").replace("(default, ", "(");
 // What the plan's fallbacks call a row that is not in the catalog.
 const FALLBACK_NAMES: Record<string, string> = { hdr: "HDR", present_mode: "Present mode" };
 const fallbackName = (row: string) =>
@@ -110,52 +115,59 @@ export function ImagePipelineSection(props: {
       setInfo(before);
       return;
     }
+    setInfo(await getImagePlan(titleId)); // (another row's default can depend on this one)
     props.written(row.menu_key);
   };
   const item = (row: CatRow) => {
     const pr = planRow(row.key);
-    // Output's 4K is a 2160 line (the option value ""): over a title default's output it must be written (G41)
-    const isOut = row.menu_key === "KYTY_UPSCALE_OUTPUT";
-    const raw = info.values[row.menu_key];
-    // Image source without a line: the plan's (PSSR where a Kyty upscaler implies it, a title with a route and no profile)
-    const implied = raw === undefined && row.menu_key === "KYTY_IMAGE_SOURCE" && pr?.selected === "pssr" ? "pssr" : undefined;
-    const value = implied ?? (raw === undefined ? "default" : isOut && raw === "2160" ? "" : raw);
-    const selected = row.options.find((o) => o.value === value);
-    // An option whose value is "" is the default (no line), except Output's 4K; else "Default" leaves the line out.
-    const mapped = row.options.map((o) => {
-      const po = pr?.options.find((x) => x.value === o.value);
-      // A usable option with a note (a profile not checked on this copy) keeps it in its label.
-      const label = po && greyed(po) ? `${o.label} (${po.hint || reasonText(po.reason)})`
-        : po && po.note ? `${o.label} (${po.note_text || reasonText(po.note)})` : o.label;
-      return { data: o.value === "" && !isOut ? "default" : o.value, label };
-    });
-    const opts = mapped.some((o) => o.data === "default") ? mapped : [{ data: "default", label: "Default" }, ...mapped];
     const env = info.env_sets[row.menu_key];
     const start = info.env_starts?.[row.menu_key];
-    const po = pr?.options.find((x) => x.value === (selected?.value ?? ""));
-    const description =
-      (pr?.reason ? reasonText(pr.reason) + ". " : "") +
-      (po?.note ? (po.note_text || reasonText(po.note)) + ". " : "") +
-      row.description +
-      (selected ? " " + selected.description : "") +
-      (po ? " " + whenText(po.when) + "." : pr ? " " + whenText(pr.when) + "." : " " + whenText("next_start") + ".") +
-      (env !== undefined ? ` The game's env file pins ${row.menu_key}=${env} (KYTYPS5_PIN), which wins over this.`
-        : start !== undefined ? ` The game's env file starts with ${row.menu_key}=${start} until a choice is made here.` : "");
+    // What the row holds: the env file's pinned value, else the menu file's, else "default" (no line). Upscale to's 4K is
+    // a 2160 line (the option value ""): over a title default's size it must be written (G41).
+    const raw = env ?? info.values[row.menu_key] ?? "default";
+    const selected = raw === "default" ? undefined : optionOf(row, raw);
+    const value = selected?.value ?? raw;
+    // Without a line: the backend's defaults, but PSSR where a Kyty upscaler runs on nothing else (the plan greys Standard).
+    const def =
+      row.key === "source" && pr?.options.find((o) => o.value === "standard")?.ok === false ? "pssr" : info.defaults[row.menu_key] ?? "";
+    const opts = [
+      { data: "default", label: `Default: ${defaultLabel(row, def)}` },
+      ...row.options.map((o) => {
+        const po = pr?.options.find((x) => x.value === o.value);
+        // The reason is in the toast when it is chosen. A usable option with a note (a profile not checked on this copy)
+        // keeps the note in its label.
+        const label = po && greyed(po) ? `${o.label} (${missingOf(po.reason) ? "not downloaded" : "not available"})`
+          : po && po.note ? `${o.label} (${po.note_text || reasonText(po.note)})` : o.label;
+        return { data: o.value, label };
+      }),
+    ];
+    if (raw !== "default" && !selected) opts.push({ data: raw, label: raw }); // (a value written by hand)
+    const po = pr?.options.find((x) => x.value === (raw === "default" ? optionOf(row, def)?.value : value));
+    // (the pin is said from the env file as it is now, not from the plan's set_by_env)
+    const reason = pr && pr.reason !== "set_by_env" ? pr.reason : "";
+    const description = [
+      reason ? `${reasonText(reason)}.` : po && greyed(po) ? `${po.hint || reasonText(po.reason)}.` : "",
+      po?.note ? `${po.note_text || reasonText(po.note)}.` : "",
+      row.description,
+      selected?.description,
+      env !== undefined ? `Fixed for this game in its settings file: ${optionLabel(row, env)}.`
+        : start !== undefined ? `Until you choose here, the game starts with ${optionLabel(row, start)}.` : "",
+    ].filter(Boolean).join(" ");
     return (
       <DropdownItem
         key={row.key}
         label={row.label}
         description={description}
         rgOptions={opts}
-        selectedOption={value === "" && !isOut ? "default" : value}
-        disabled={!!pr?.reason}
-        onChange={(o) => change(row, o.data === "default" ? "default" : o.data)}
+        selectedOption={value}
+        disabled={!!reason || env !== undefined}
+        onChange={(o) => change(row, o.data)}
       />
     );
   };
   const rows = (group: string) =>
     catalog.rows
-      // (Pro console mode: the game page's PS5 Pro mode row, which writes the env file)
+      // (Pro console mode is not listed here: it is a switch on the Flags page)
       .filter((r) => r.group === group && r.options.length > 0 && r.menu_key !== "KYTY_RENDER_RESOLUTION" && r.menu_key !== "KYTYPS5_TRINITY" && shown(r.key))
       .map(item);
   const advanced = rows("advanced");
@@ -163,17 +175,18 @@ export function ImagePipelineSection(props: {
     <>
       <DialogControlsSection>
         <DialogControlsSectionHeader>{catalog.groups.find((g) => g.key === "graphics")?.label}</DialogControlsSectionHeader>
+        <Field label="Changes take effect the next time you start the game." focusable />
         {plan ? (
-          <Field label={plan.status} description={(plan.memory.budget_mib ?? 0) > 0 ? plan.memory.line : undefined} focusable />
+          <Field label={`Last time: ${plan.status}`} description={(plan.memory.budget_mib ?? 0) > 0 ? plan.memory.line : undefined} focusable />
         ) : (
-          <Field label={reasonText("start_once")} description="Every row is shown until then." focusable />
+          <Field label={reasonText("start_once")} description="Until then every choice is shown, and some may not work." focusable />
         )}
         {/* What ran in place of what was asked the last time (G47: never a silent fallback). One that only waited is over. */}
         {(plan?.fallbacks || []).filter((f) => f.waits !== true && f.running !== "paused").map((f, i) => (
           <Field key={`fb${i}`} label={`${fallbackName(f.row)} changed last time`} description={fallbackText(f)} focusable />
         ))}
         {plan && info.stale ? (
-          <Field label="Changed since the game last ran" description="The status and greyed options above are from that start; the next start checks the new choices." focusable />
+          <Field label="Changed since last time" description="What is greyed here is from the last time the game ran. Start it once to bring this up to date." focusable />
         ) : null}
         {shown("render") ? props.renderRows : null}
         {rows("graphics")}

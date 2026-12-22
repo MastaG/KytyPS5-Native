@@ -794,8 +794,7 @@ function SettingsTab(props: {
           game.hdr_per_game
             ? "HDR10 when Steam's display outputs HDR. Like all games follows the HDR switch on the plugin page's Settings tab. " +
               "Applies from the game's next start"
-            : "This Kyty's launch script only knows the HDR switch for all games (Settings tab); a newer one " +
-              "reads this setting"
+            : "Needs a newer Kyty: update it in Setup. Until then the HDR switch for all games is used"
         }
         disabled={!game.hdr_per_game}
         rgOptions={[
@@ -810,8 +809,8 @@ function SettingsTab(props: {
         <ToggleField
           label="Ray tracing"
           description={
-            "The game's ray-traced effects, which its defaults turn on. Off saves GPU time and memory; " +
-            "written as KYTY_NATIVE_RT=0 in the game's env file. Applies from the game's next start"
+            "The game's ray-traced effects, which its defaults turn on. Off saves GPU time and memory. " +
+            "Applies from the game's next start"
           }
           checked={game.rt}
           onChange={(on) => apply({ rt: on }, () => setNativeRt(game.title_id, on))}

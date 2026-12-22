@@ -331,7 +331,8 @@ export const setGraphicsValue = callable<[titleId: string, key: string | null, v
 export const setPostfx = callable<[titleId: string, key: string | null, value: number | null], Result>("set_postfx");
 // "default": off (no line); "50", "100", "150": on at that level.
 // The image pipeline's rows (imagepipeline.tsx): Kyty's plan file for the game (null before its first start with it),
-// the menu file's values of the rows' keys and the ones the env file sets.
+// the menu file's values of the rows' keys, the ones the env file pins (env_sets) or starts with (env_starts), and what a
+// start without a line in the menu file uses (defaults).
 // note: a code on a usable option (untested: the profile was not checked on this title ID), note_text its words.
 export type PlanOption = { value: string; ok: boolean; reason: string; hint: string; note?: string; note_text?: string; mib: number | null; when: string };
 export type PlanRow = { key: string; visible: boolean; when: string; selected: string | null; reason: string; options: PlanOption[] };
@@ -339,7 +340,7 @@ export type PlanRow = { key: string; visible: boolean; when: string; selected: s
 // "kyty" from the emulator; text is Kyty's own sentence for it; waits: it ended by itself (missing in an older plan file).
 export type PlanFallback = { row: string; asked: string; running: string; why: string; source: string; text: string; waits?: boolean };
 export type ImagePlan = { schema: string; title: string; status: string; memory: { line: string; budget_mib?: number | null }; rows: PlanRow[]; fallbacks?: PlanFallback[] };
-export type ImagePlanInfo = { plan: ImagePlan | null; values: Record<string, string>; env_sets: Record<string, string>; env_starts?: Record<string, string>; stale?: boolean };
+export type ImagePlanInfo = { plan: ImagePlan | null; values: Record<string, string>; env_sets: Record<string, string>; env_starts?: Record<string, string>; defaults: Record<string, string>; stale?: boolean };
 export const getImagePlan = callable<[titleId: string], ImagePlanInfo>("get_image_plan");
 export const setImageOption = callable<[titleId: string, key: string, value: string], Result>("set_image_option");
 export const setUpscalePreset = callable<[titleId: string, preset: string], Result>("set_upscale_preset");
