@@ -32,6 +32,7 @@
 // rings; the translator's PSSR hook sends each boundary it puts in (address, its values of the registers the boundary
 // sets back) through g_scan_site_sink, matched by address. The `pssr cut:` part of the features line counts both sides.
 
+#include "common/liveFlags.h"
 #include "graphics/native_gpu/nativePassthrough.h"
 #include "graphics/native_gpu/nativePathParts.h"
 #include "graphics/native_gpu/nativeSafeForms.h"
@@ -654,6 +655,24 @@ private:
 		static const char* const names[] = {"ctx_set", "ctx_load", "sh_set", "sh_feature", "sh_load", "uconfig", "draw", "other"};
 		return k < 8 ? names[k] : "?";
 	}
+public:
+	// KYTY_NATIVE_GPU_SCAN_LEAN=1 (#47; live; off by default): the work that only feeds the scan's log lines is left out on
+	// the worker's way to the GPU: the count of the kept register writes (a hash and two sorts over ~12,500 a DCB in Gran
+	// Turismo 7), and the scan of a compute buffer that the ACB passthrough scans itself (Shadow::Submit). The lines then
+	// show no kept registers and no compute buffers. Nothing the plan, the layout or the translator reads changes.
+	static bool Lean() {
+		static const Common::Live::Int on("KYTY_NATIVE_GPU_SCAN_LEAN", 0);
+		if (on.Get() == 0) {
+			return false;
+		}
+		static const bool told = [] {
+			std::fprintf(stderr, "scan shadow: KYTY_NATIVE_GPU_SCAN_LEAN: no counts of kept registers, no second scan of compute buffers\n");
+			return true;
+		}();
+		return told;
+	}
+
+private:
 	void CountKeptLocked(RingStats& s) {
 		const auto& regs = m_layout.regs;
 		for (const DirectReg& r: regs) {
@@ -774,7 +793,9 @@ private:
 		}
 		s.lay_regs += m_layout.regs.size();
 		s.kept_plan += m_res.plan.regs.size();
-		CountKeptLocked(s);
+		if (!Lean()) {
+			CountKeptLocked(s);
+		}
 		s.lay_features += m_layout.features - feat0;
 		s.lay_hooks += m_layout.hooks - hooks0;
 		for (size_t g = 0; g < 4; g++) {

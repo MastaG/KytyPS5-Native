@@ -2782,7 +2782,7 @@ public:
 		}
 		// KYTY_NATIVE_GPU_SCAN_SHADOW: the buffer as the title submitted it (a chunk of TranslateChunks has `source`: its
 		// whole buffer was scanned there).
-		if (source == nullptr && !t_scan_shadow_done) {
+		if (source == nullptr && !t_scan_shadow_done && !(acb && pre == nullptr && AcbPassthroughWanted() && ScanShadow::Lean())) {
 			ScanShadowNote(dcb, acb, agr);
 		}
 
