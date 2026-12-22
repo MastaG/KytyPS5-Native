@@ -3641,6 +3641,49 @@ void TestComputeRingForQueue() {
 	Check(ComputeRingForQueue(0x20, 0u) == 0u, "no compute ring reported: ring 0");
 }
 
+// A block a worker thread still fills: label, WAIT_REG_MEM_64 for label == 1, then a chain to the dwords behind the label,
+// where the worker writes the real jump before it sets the label. The inlining waits for it.
+void TestFlattenChainLabel() {
+	std::printf("-- a chain behind a label its worker has not set yet\n");
+	alignas(512) static uint32_t block[128];
+	static uint32_t              late[2]  = {0xc0001000u, 0xaaaau};
+	static uint32_t              stale[2] = {0xc0001000u, 0xdeadu};
+	auto lo = [](const void* p) { return static_cast<uint32_t>(reinterpret_cast<uint64_t>(p)); };
+	auto hi = [](const void* p) { return static_cast<uint32_t>(reinterpret_cast<uint64_t>(p) >> 32u); };
+	uint32_t* const label = block + 62; // +0xf8
+	uint32_t* const jump  = block + 64; // +0x100
+	auto            fill  = [&](uint32_t wait_low, const uint32_t* first) {
+		std::memset(block, 0, sizeof(block));
+		const uint32_t head[] = {0xc0079300u, 0x13u, lo(label), hi(label), wait_low, 0u, 0xffffffffu, 0xffffffffu, 4u,
+		                         0xc0023f00u, lo(jump), hi(jump), 0x0f300004u};
+		std::memcpy(block, head, sizeof(head));
+		const uint32_t call[] = {0xc0023f00u, lo(first), first != nullptr ? hi(first) : 0u, 0x00300002u};
+		std::memcpy(jump, call, sizeof(call));
+	};
+	const std::span<const uint32_t> buf(block, 13);
+	for (const uint32_t* first: {static_cast<const uint32_t*>(nullptr), static_cast<const uint32_t*>(stale)}) {
+		fill(1u, first);
+		std::thread worker([&] {
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			jump[1] = lo(late);
+			jump[2] = hi(late);
+			__atomic_store_n(reinterpret_cast<uint64_t*>(label), 1ull, __ATOMIC_RELEASE);
+		});
+		std::vector<uint32_t> out;
+		std::string           why;
+		const bool            ok = FlattenIndirectBuffers(buf, &out, &why);
+		worker.join();
+		Check(ok && out.size() == 11 && out[9] == 0xc0001000u && out[10] == 0xaaaau,
+		      first == nullptr ? "an empty jump: the worker's one is taken" : "an old jump: the worker's one is taken");
+	}
+	// Another wait before a chain is not held up: the GPU may be what meets it.
+	fill(2u, stale);
+	std::vector<uint32_t> out;
+	const auto            t0 = std::chrono::steady_clock::now();
+	Check(FlattenIndirectBuffers(buf, &out) && out.size() == 11 && out[10] == 0xdeadu, "another wait: inlined as it is");
+	Check(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(500), "another wait: no waiting");
+}
+
 void TestFlattenIndirectBuffers() {
 	auto ib = [](const std::vector<uint32_t>& target, bool chain) {
 		const auto va = reinterpret_cast<uint64_t>(target.data());
@@ -8813,6 +8856,7 @@ void RunAllCases() {
 	TestSplitIbAtPackets();
 	TestExitGuards();
 	TestFlattenIndirectBuffers();
+	TestFlattenChainLabel();
 	TestLodBankScan();
 	TestLodUsageReport();
 	TestLodStatsHandoff();

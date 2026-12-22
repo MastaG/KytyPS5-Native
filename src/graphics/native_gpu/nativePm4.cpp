@@ -2331,6 +2331,58 @@ static bool WaitRewindValid(const uint32_t* control) {
 	return true;
 }
 
+// A title may submit a chain of small blocks while its worker threads still record what each one jumps to. The block
+// holds a 64-bit label, a WAIT_REG_MEM_64 for label == 1 and then an INDIRECT_BUFFER to the dwords right behind the
+// label, where the worker puts the real jump before it sets the label (Rayman Legends Retold: label at +0xf8, jump at
+// +0x100). The CP reads the jump after the wait; the inlining reads it at submission, when it is still empty (the work
+// is dropped) or a previous frame's. So the inlining waits for the label first, up to KYTY_NATIVE_GPU_CHAIN_WAIT_MS
+// (2000 by default, 0: off). Only for that layout: any other wait may be for the GPU, which this thread must not hold.
+static uint64_t ChainLabelOf(const uint32_t* pk, uint32_t len) {
+	constexpr uint32_t kWaitMem64 = 0x93;
+	if ((pk[0] >> 30u) != 3u || ((pk[0] >> 8u) & 0xffu) != kWaitMem64 || len != 9 || (pk[1] & 0x17u) != 0x13u || pk[4] != 1u || pk[5] != 0u ||
+	    pk[6] != 0xffffffffu || pk[7] != 0xffffffffu) {
+		return 0;
+	}
+	return (static_cast<uint64_t>(pk[3] & 0x3ffffu) << 32u) | (pk[2] & ~0x7u);
+}
+
+static void WaitChainLabel(uint64_t label) {
+	static const int64_t limit_us = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_CHAIN_WAIT_MS");
+		return (v != nullptr && v[0] != '\0' ? std::strtoll(v, nullptr, 10) : 2000) * 1000;
+	}();
+	const auto* at  = reinterpret_cast<const uint64_t*>(label);
+	auto        set = [at] { return __atomic_load_n(at, __ATOMIC_ACQUIRE) == 1u; };
+	static std::atomic<uint64_t> seen {0}, waits {0}, timeouts {0}, total_us {0};
+	const uint64_t               n = seen.fetch_add(1, std::memory_order_relaxed) + 1;
+	if (limit_us > 0 && !set()) {
+		if (const auto hook = g_before_rewind_wait.load(std::memory_order_acquire); hook != nullptr) {
+			hook();
+		}
+		const auto start = std::chrono::steady_clock::now();
+		int64_t    us    = 0;
+		while (!set() && us < limit_us) {
+			std::this_thread::sleep_for(std::chrono::microseconds(50));
+			us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+		}
+		const uint64_t w = waits.fetch_add(1, std::memory_order_relaxed) + 1;
+		total_us.fetch_add(static_cast<uint64_t>(us), std::memory_order_relaxed);
+		const bool late = !set();
+		if (late) {
+			timeouts.fetch_add(1, std::memory_order_relaxed);
+		}
+		if (w <= 4 || (late && timeouts.load(std::memory_order_relaxed) <= 8)) {
+			std::fprintf(stderr, "native flatten: chain label 0x%llx %s after %.3f ms\n", static_cast<unsigned long long>(label),
+			             late ? "still not set" : "set", static_cast<double>(us) / 1000.0);
+		}
+	}
+	if (n % 5000 == 0) {
+		std::fprintf(stderr, "native flatten: %llu chain labels, %llu waited for (%.1f ms in all), %llu timed out\n",
+		             static_cast<unsigned long long>(n), static_cast<unsigned long long>(waits.load()),
+		             static_cast<double>(total_us.load()) / 1000.0, static_cast<unsigned long long>(timeouts.load()));
+	}
+}
+
 // 1: inlined something, 0: nothing to inline, -1: cannot.
 int FlattenInto(std::span<const uint32_t> in, std::vector<uint32_t>* out, int depth, std::string* why,
                 std::vector<SourcePiece>* pieces, std::vector<uint32_t>* marks) {
@@ -2347,6 +2399,7 @@ int FlattenInto(std::span<const uint32_t> in, std::vector<uint32_t>* out, int de
 	constexpr size_t   kMaxDwords = 4u << 20u;
 	int                changed    = 0;
 	uint32_t           hops       = 0; // chains taken: a chain replaces the buffer, it does not nest
+	uint64_t           chain_label = 0; // the last wait of WaitChainLabel's form, until the next INDIRECT_BUFFER
 	// A COND_EXEC skips EXEC_COUNT dwords of the buffer it is in, as the CP fetches them. An inlined call inside the
 	// range brings the target's dwords instead of its 4 (or 14), a dropped REWIND takes 2 out, so the count in `out`
 	// moves by as much. A chain inside a range, or a range past the end of a called buffer, has no such count: stop.
@@ -2437,6 +2490,16 @@ int FlattenInto(std::span<const uint32_t> in, std::vector<uint32_t>* out, int de
 			dw += len;
 			run = dw;
 			continue;
+		}
+		if (const uint64_t label = (header >> 30u) == 3u ? ChainLabelOf(&in[dw], len) : 0; label != 0) {
+			chain_label = label;
+		}
+		if ((header >> 30u) == 3u && op == kIndirect && len == 4 && chain_label != 0) {
+			const uint64_t to = (static_cast<uint64_t>(in[dw + 2]) << 32u) | (in[dw + 1] & ~3u);
+			if (to == chain_label + 8u) {
+				WaitChainLabel(chain_label);
+			}
+			chain_label = 0;
 		}
 		if ((header >> 30u) == 3u && op == kIndirect) {
 			// libSceAgc's branch (AgcCbBranch, 14 dwords: COND_INDIRECT_BUFFER) with compare function 0 is
