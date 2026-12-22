@@ -692,7 +692,12 @@ def executable():  # the game's eboot.bin (read once, only when needed)
             if game.endswith('.zar'):
                 data = subprocess.run([E['EMU'], '--zar-cat', game, 'eboot.bin'], capture_output=True, timeout=120).stdout
             else:
-                with open(os.path.join(game, 'eboot.bin'), 'rb') as f: data = f.read()
+                # the app overlay's eboot.bin when the game has one (KYTY_APP0_OVERLAY; --zar-cat does it for a .zar)
+                exe = os.path.join(game, 'eboot.bin')
+                over = os.path.join(os.path.dirname(game.rstrip('/')), title + '.overlay', 'eboot.bin')
+                if (E.get('KYTY_APP0_OVERLAY') or os.environ.get('KYTY_APP0_OVERLAY')) != '0' and os.path.isfile(over):
+                    exe = over
+                with open(exe, 'rb') as f: data = f.read()
         except (OSError, subprocess.SubprocessError): pass
         _exe.append(data)
     return _exe[0]
