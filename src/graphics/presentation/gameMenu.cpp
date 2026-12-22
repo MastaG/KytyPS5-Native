@@ -406,6 +406,7 @@ struct KeepState { // what Revert puts back
 std::mutex g_stage_mutex;
 Staged     g_staged;
 KeepState  g_keep;
+std::string g_fallback_again; // fallback notices whose key starts so are told again: the player has asked for that upscaler again
 MenuState  g_leave_back {}, g_leave_to {}; // the leave prompt's Cancel and Apply / Discard (window thread)
 // menu V2: the upscaler and frame generation lines are written only once the player changed them here (or the
 // menu file had them already), so a value from the env file or the title defaults is not pinned in the menu file.
@@ -2144,6 +2145,10 @@ void ApplyStaged(MenuState after) {
 		g_user_set.fetch_or(kUserUpscaler);
 		// Refused (missing, GPU limit, memory: ApplySettings reported why, G47): nothing to keep or revert for the upscaler
 		if (CurrentSettings().upscaler != st.upscaler) k.up = false;
+		if (k.up) {
+			std::scoped_lock lock(g_stage_mutex);
+			g_fallback_again = std::string("upscaler|") + UpscalerName(st.upscaler) + "|"; // (FallbackNoticeTick's key: row|asked|running)
+		}
 	}
 	if (st.fg) {
 		k.fg       = true;
@@ -4961,6 +4966,19 @@ void FallbackNoticeTick() {
 	static const std::vector<IP::Fallback> start_fb = IP::ParseFallbacks(std::getenv("KYTY_FALLBACKS"));
 	static std::vector<std::string>        told;     // (bounded: 64)
 	static std::vector<std::pair<std::string, uint64_t>> waiting; // key, first seen
+	{
+		std::string again;
+		{
+			std::scoped_lock lock(g_stage_mutex);
+			again.swap(g_fallback_again);
+		}
+		// (not one the run script reported at the start: it stays in the list for the whole run and would be told again)
+		if (!again.empty()) {
+			std::erase_if(told, [&](const std::string& t) {
+				return t.starts_with(again) && std::none_of(start_fb.begin(), start_fb.end(), [&](const auto& f) { return t == f.row + "|" + f.asked + "|" + f.running; });
+			});
+		}
+	}
 	const uint64_t now = SDL_GetTicksNS();
 	const auto     all = IP::MergeFallbacks(start_fb, IP::Fallbacks());
 	std::vector<std::pair<std::string, uint64_t>> still;
