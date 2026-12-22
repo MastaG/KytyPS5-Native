@@ -624,6 +624,15 @@ uint64_t          g_early_released = 0, g_early_checked = 0, g_early_suspect = 0
 // vkd3d pools and the networks keep it), a switch to the title's FSR3 or an HLX failure stops it: it never holds
 // two networks, and nothing when HLX is not in use.
 Common::ChildLauncher::Child g_hlx_child; // the helper's process, when this Kyty started it
+// The kernel ended the helper for lack of memory (it is the first to go: oom_score_adj 1000 in the run script). Told by its status: a
+// SIGKILL, and Kyty's own (ChildLauncher::Kill) takes the status with it. Until the player tries an upscaler again.
+std::atomic<bool>     g_hlx_no_room {false};
+long                  MemAvailableMiB(); // (below)
+void                  NoteHelperEnd(int wait_status) {
+	if (!WIFSIGNALED(wait_status) || WTERMSIG(wait_status) != SIGKILL) return;
+	g_hlx_no_room.store(true);
+	LogJson("{\"event\":\"hlx_killed\",\"available_mib\":%ld}", MemAvailableMiB());
+}
 std::atomic<int>      g_hlx_kind {0};             // the upscaler (UpscalerKind) the helper was started for; the choice may be another by now
 std::vector<uint64_t> g_hlx_imports;              // KFD handles of the imported shared textures
 // KYTY_HLX_DEFER_FREE=1: a stopped helper's imports wait here until the GPU has passed the last boundary (and composite
@@ -736,7 +745,6 @@ void FitRaise(std::atomic<uint32_t>& need, uint32_t w, uint32_t h) {
 void FitFitted() {
 	if (FitOn()) g_fit_misses.store(0, std::memory_order_relaxed);
 }
-long MemAvailableMiB(); // (below)
 // A frame the layout is too small for: `w`x`h` is what the region would need (`output`: the output region).
 void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t have_h) {
 	if (!FitOn() || g_fit_full.load() || g_hlx_retire.load()) return;
@@ -993,6 +1001,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(50));
 			}
 		}
+		if (exited) NoteHelperEnd(st);
 		if (!ok) return failed(exited ? "exited" : "connect_timeout", err);
 	}
 	WireLayout l {};
@@ -2943,7 +2952,9 @@ void TeardownHlx() {
 	// helper never overlaps it.
 	const double t0 = MonoSec();
 	Fsr3::Join(5.0); // (the in-process FSR 3.1 server, when it was the one: its thread releases its device)
-	if (!Common::ChildLauncher::Exited(g_hlx_child, 5000) && !Common::ChildLauncher::Kill(g_hlx_child, 2000)) {
+	if (int st = 0; Common::ChildLauncher::Exited(g_hlx_child, 5000, &st)) {
+		NoteHelperEnd(st);
+	} else if (!Common::ChildLauncher::Kill(g_hlx_child, 2000)) {
 		LogJson("{\"event\":\"error\",\"what\":\"the helper does not end after SIGKILL\"}");
 	}
 	for (bool alive = true; alive && MonoSec() - t0 < 5.0;) { // the server process proper (Wine's loader may differ)
@@ -4048,6 +4059,7 @@ void ApplySettings(const Settings& in) {
 	g_output_h  = output_h;
 	if (in.upscaler != UpscalerKind::Game && other) { // (after the choice is stored: a start from here on is the new one's)
 		g_hlx_healthy.store(true); // a new attempt after a failure
+		g_hlx_no_room.store(false);
 		int failed = -1;
 		if (g_dev.state.compare_exchange_strong(failed, 0)) g_server_state.store(0); // (the status and the notice read both)
 		g_hlx_reset = true; // the other network starts its own history
@@ -4289,9 +4301,9 @@ UpState UpscalerState() {
 		set_up_later = true;
 		gone         = "Kyty sets it up at the next game start (about 5 minutes, needs internet)";
 	} else if (!g_hlx_healthy.load()) {
-		gone = "it stopped by itself";
+		gone = g_hlx_no_room.load() ? "there was not enough memory for it" : "it stopped by itself";
 	} else if (g_server_state.load() == -1 || g_dev.state.load() == -1) {
-		gone = up != UpscalerKind::Fsr3 && HlxNotSetUp() ? "its files are missing" : "it could not start";
+		gone = up != UpscalerKind::Fsr3 && HlxNotSetUp() ? "its files are missing" : g_hlx_no_room.load() ? "there was not enough memory for it" : "it could not start";
 	}
 	if (pssr) {
 		if (!PssrSession()) return st; // (KYTY_NATIVE_PSSR=linear or probe, a diagnostic: no upscaler is meant to run)
@@ -4409,6 +4421,8 @@ void FallbackTick() {
 			ImagePipeline::ClearFallback("hlx_backend");
 		}
 	}
+	// (a helper that ended is being cleared away, 5 s at most: how it ended, the reason to give, is known after that)
+	if (!g_hlx_healthy.load() && g_hlx_retire.load()) return;
 	const UpState st = UpscalerState();
 	std::string   refused, refused_why;
 	{
