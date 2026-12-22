@@ -19,6 +19,11 @@ inline bool StopNeeded(bool changed, int state) {
 	return changed && (state == 1 || state == 2);
 }
 
+// Whether an upscaler's start (or restart) is under way, so that frame generation steps aside: not before one is wanted, not
+// after its start has failed, and until the first frame has come back (backend: the network that has served one, -1 none).
+inline bool Starting(bool wanted, bool healthy, int state, bool stop_asked, int backend) {
+	return wanted && healthy && state != -1 && (state != 2 || stop_asked || backend < 0);
+}
 // KYTY_UPSCALER for the helper: hlx_vulkan.cpp takes its Vulkan route for "hlx_dlss_e" only. (FSR 3.1 has no helper process.)
 inline const char* HelperName(UpscalerKind k) {
 	return k == UpscalerKind::HlxDlss ? "hlx_dlss_e" : k == UpscalerKind::HlxFull ? "hlx_fsr4_full" : "hlx_fsr4";

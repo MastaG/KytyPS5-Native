@@ -1719,6 +1719,12 @@ void PoolPromoteAsync() {
 		for (int i = 0; i < 100 && g_hlx_retire.load(); i++) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
 		}
+		if (GetMode() == Mode::Hlx && g_hlx_healthy.load() && g_dev.state.load() != -1) {
+			// A Kyty upscaler was chosen again meanwhile: FSR3's memory stays out, or it would come back beside the helper that
+			// starts now. (Decide asks for it again should that start fail.)
+			g_pool_state.store(2, std::memory_order_release);
+			return;
+		}
 		auto*    gem      = Libs::LibKernel::Memory::GetGemBacking();
 		uint32_t promoted = 0;
 		if (gem != nullptr) {
@@ -6531,7 +6537,7 @@ bool Decide(Snapshot& s) {
 		}
 		// FSR3's released memory comes back when FSR3 is really wanted (not while a helper restarts for the
 		// other network: the picture holds meanwhile).
-		if (s.use_hlx == 0 && PoolBlocksFsr3() && (GetMode() != Mode::Hlx || !g_hlx_healthy.load())) {
+		if (s.use_hlx == 0 && PoolBlocksFsr3() && (GetMode() != Mode::Hlx || !g_hlx_healthy.load() || g_dev.state.load() == -1)) { // (-1: its start failed)
 			PoolPromoteAsync();
 		}
 	}
@@ -7815,8 +7821,9 @@ bool FgMemoryTick() {
 	if (ms.headroom < 0) return FgWanted();
 	// While HLX starts or changes network (a new helper), frame generation steps aside: its GPU buffers go to the
 	// helper, and it comes back once the helper runs and there is room (the user accepts a pause on a switch).
-	const bool hlx_starting = GetMode() == Mode::Hlx && g_hlx_healthy.load() && (g_dev.state.load() != 2 || g_hlx_retire.load() ||
-	                                                                               g_hlx_backend.load() < 0);
+	// (A start that failed, -1, is over: nothing to step aside for until another is chosen.)
+	const int  dev_state    = g_dev.state.load();
+	const bool hlx_starting = HelperPolicy::Starting(GetMode() == Mode::Hlx, g_hlx_healthy.load(), dev_state, g_hlx_retire.load(), g_hlx_backend.load());
 	if (hlx_starting) g_fg_paused = true;
 	if (!g_fg_paused.load()) {
 		// (Running, its own GPU buffers are already in the total.)
