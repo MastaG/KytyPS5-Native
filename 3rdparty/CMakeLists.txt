@@ -167,8 +167,8 @@ else()
 endif()
 
 # kyl4conv (tools/kyl4conv) turns a zstd .zar into KYL4 with the zstd, LZ4 and SHA-256 code the emulator itself
-# has, and ships next to it; kyl4-ztest reads files from two archives through the reader and compares them. Both
-# are built with the emulator.
+# has, and ships next to it; kyl4-ztest reads files from two archives through the reader and compares them;
+# kyl4pack writes KYL4 from a tar stream. All three are built with the emulator.
 if(KYTY_ZARCHIVE_LZ4 AND UNIX)
 	find_package(Threads REQUIRED)
 	add_executable(kyl4conv "${CMAKE_SOURCE_DIR}/tools/kyl4conv/kyl4conv.cpp")
@@ -178,8 +178,13 @@ if(KYTY_ZARCHIVE_LZ4 AND UNIX)
 	add_executable(kyl4-ztest "${CMAKE_SOURCE_DIR}/tools/kyl4conv/ztest.cpp")
 	target_link_libraries(kyl4-ztest PRIVATE zarchive)
 	target_compile_features(kyl4-ztest PRIVATE cxx_std_20)
-	install(TARGETS kyl4conv DESTINATION .)
-	cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL add_dependencies kyty_emulator kyl4conv kyl4-ztest)
+	# kyl4pack writes a KYL4 archive from a tar stream in one pass (pipe in, pipe out); see tools/kyl4conv/README.md.
+	add_executable(kyl4pack "${CMAKE_SOURCE_DIR}/tools/kyl4conv/kyl4pack.cpp")
+	target_include_directories(kyl4pack PRIVATE "${zarchive_source_SOURCE_DIR}/src")
+	target_link_libraries(kyl4pack PRIVATE zarchive kyty_lz4 Threads::Threads)
+	target_compile_features(kyl4pack PRIVATE cxx_std_20)
+	install(TARGETS kyl4conv kyl4pack DESTINATION .)
+	cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL add_dependencies kyty_emulator kyl4conv kyl4-ztest kyl4pack)
 endif()
 
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
