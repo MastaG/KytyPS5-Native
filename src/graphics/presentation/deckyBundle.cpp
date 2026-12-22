@@ -1,5 +1,7 @@
 #include "graphics/presentation/deckyBundle.h"
 
+#include "common/childLauncher.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -12,15 +14,11 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
-#include <spawn.h>
 #include <sys/file.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
-
-extern char** environ;
 
 namespace Libs::Graphics::DeckyBundle {
 
@@ -339,10 +337,12 @@ bool StartNow(const char* what) {
 	    "systemd-run --user --collect --quiet /bin/sh -c \"$c\" sh \"$@\" 2>/dev/null || setsid -f /bin/sh -c \"$c\" sh \"$@\"\n";
 	const std::string helper = Helper().string();
 	const std::string log_s  = log.string();
-	std::vector<char*> argv  = {const_cast<char*>("sh"), const_cast<char*>("-c"), const_cast<char*>(kScript), const_cast<char*>("sh"),
-	                            const_cast<char*>(helper.c_str()), const_cast<char*>(what), const_cast<char*>(log_s.c_str()), nullptr};
-	pid_t pid = 0;
-	if (posix_spawn(&pid, "/bin/sh", nullptr, nullptr, argv.data(), environ) != 0) {
+	Common::ChildLauncher::Request start; // (not by this process: childLauncher.h)
+	start.program = "/bin/sh";
+	start.args    = {"sh", "-c", kScript, "sh", helper, what, log_s};
+	start.env     = Common::ChildLauncher::Environment();
+	Common::ChildLauncher::Child child;
+	if (Common::ChildLauncher::Spawn(start, &child) != 0) {
 		WriteFile(share / "decky-install.result", "error could not start kytyps5-decky.py\n");
 		Changed();
 		return false;
@@ -352,9 +352,9 @@ bool StartNow(const char* what) {
 		std::scoped_lock lock(g_mutex);
 		g_started_ns = NowNs();
 	}
-	std::thread([pid] {
-		int st = 0;
-		::waitpid(pid, &st, 0); // (the sh returns once the unit runs)
+	std::thread([child]() mutable {
+		while (!Common::ChildLauncher::Exited(child, 60000)) { // (the sh returns once the unit runs)
+		}
 	}).detach();
 	Changed();
 	Watch();
