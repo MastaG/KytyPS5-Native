@@ -91,6 +91,9 @@ namespace {
 bool IsOfFrame(const std::string& name) { // one of a captured frame's images
 	return std::find(std::begin(kNames), std::end(kNames), name) != std::end(kNames);
 }
+bool Binds(const Fsr3::Bound& b, const Resource& r) { // the image that the dispatch description names
+	return b.known && std::memcmp(b.words.data(), r.t.fields, sizeof(r.t.fields)) == 0;
+}
 // KYTY_NATIVE_UPSCALER_FSR3_RESOURCES: where FSR 3's working memory lies, and how large it is.
 void LogImage(uint32_t pass, const Fsr3::Bound& b) {
 	const auto  t = b.Image();
@@ -166,7 +169,7 @@ std::string Frames::Differs(const ReadJob& job, Frame& s) const {
 		}
 		for (unsigned i = 0; i < kSourceCount; i++) {
 			const auto& r = s.res[i];
-			if (r.present && b.name == kNames[i] && (!b.known || std::memcmp(b.words.data(), r.t.fields, sizeof(r.t.fields)) != 0)) {
+			if (r.present && b.name == kNames[i] && !Binds(b, r)) {
 				return "binding " + b.name + " differs from the dispatch description";
 			}
 		}
@@ -185,28 +188,87 @@ void Frames::CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 	if (!job.Known()) return;
 	ReadJob read {.pass = job.Pass(), .packet = packet, .description = job.Description(), .shader = job.Shader(), .begun = {}, .images = {}};
 	read.every = title_.Switches().diagnostics.fsr3_resources || Locked([this] { return NotesWorkingMemory(); });
-	if (read.pass == Fsr3::kPasses[0]) read.begun = ReadDescription(read.description);
+	if (read.pass == Fsr3::kPasses[0]) {
+		idle_.Asked();
+		read.begun = ReadDescription(read.description);
+	}
 	read.images = job.Images(read.every ? [](const std::string&) { return true; } : IsOfFrame);
 	TakeJob(read);
 }
+// ---- Jobs that are not what the profile says ----
+// Before the check has passed such a frame is let go, and the game's FSR 3 runs. Afterwards the game's FSR 3 may have no memory when RECORD gets there
+// (Memory::LentMemory), and its passes must not run then: the frame is kept, as one that nobody takes, and its passes are dropped like any other's. The
+// scene is stretched into its output (Frames::InsertStandIn) where both are known.
+void Frames::TakeRefusedJob(const ReadJob& job, Frame& s) {
+	s.refused = true;
+	if (!job.images) s.res[kOutput].present = false;
+	for (const auto& b: job.images.value_or(std::vector<Fsr3::Bound> {})) {
+		for (unsigned i = 0; i < kSourceCount; i++) {
+			auto& r = s.res[i];
+			if (b.name == kNames[i] && !Binds(b, r)) r.present = false;
+		}
+	}
+	if (!Fsr3::MakesPicture(job.pass)) {
+		if (s.stage + 1 >= s.job_packets.size()) return NoteStray(job.packet); // (more jobs than a frame that is known)
+		s.job_packets[s.stage++] = job.packet;
+		return;
+	}
+	s.stage  = static_cast<uint32_t>(std::size(Fsr3::kPasses));
+	s.id     = ++sequence_;
+	s.packet = job.packet;
+	s.shader = job.shader;
+	Queue(std::make_shared<Frame>(s));
+	calls_.fetch_add(1, std::memory_order_release);
+	building_.erase(job.description); // (what follows, a sharpening pass, is a stray)
+}
+void Frames::NoteStray(uint64_t packet) {
+	if (!DropsPasses() && !upscaler_.GameMemory().Away()) return; // (nobody would ask: SkipDispatch)
+	if (strays_.size() >= 32) strays_.pop_front();
+	strays_.push_back({packet, sequence_});
+	FramesWait();
+}
+// The game writes its commands to the same places again: one that never came is not mistaken for another packet there.
+void Frames::ForgetOldStrays() {
+	std::erase_if(strays_, [this](const Stray& s) { return sequence_ - s.frame > 8; });
+}
+bool Frames::IsStray(uint64_t packet, WrittenNow written) {
+	ForgetOldStrays();
+	const auto it    = std::find_if(strays_.begin(), strays_.end(), [&](const Stray& s) { return s.packet == packet; });
+	const bool found = it != strays_.end();
+	if (found) {
+		if (written) written->strays.push_back(*it);
+		strays_.erase(it);
+	}
+	FramesWait();
+	return found;
+}
+
 // The job of one of a frame's passes. With the last one the frame is complete.
 void Frames::TakeJob(const ReadJob& job) {
 	const QuietLock lock(mutex_);
 	if (job.pass == Fsr3::kPasses[0]) {
 		if (building_.size() >= 32) building_.clear();
-		if (!job.begun) return;
-		building_[job.description] = *job.begun;
+		if (!job.begun && !title_.Verified()) return;
+		Frame unread; // (nothing is known of it but that it is there)
+		unread.params              = job.description;
+		unread.refused             = true;
+		building_[job.description] = job.begun.value_or(unread);
 	}
 	const auto it = building_.find(job.description);
-	if (it == building_.end()) return; // (its first job has not been seen)
+	if (it == building_.end()) { // (its first job has not been seen)
+		if (title_.Verified()) NoteStray(job.packet);
+		return;
+	}
 	Frame& s = it->second;
+	if (s.refused) return TakeRefusedJob(job, s);
 	if (job.images) {
 		NoteWorkingMemory(*job.images, job.every);
 		LogImagesOnce(job.pass, *job.images);
 	}
 	if (std::string why = Differs(job, s); !why.empty()) {
-		building_.erase(it);
 		title_.Mismatched(std::move(why));
+		if (title_.Verified()) return TakeRefusedJob(job, s);
+		building_.erase(it);
 		return;
 	}
 	s.job_packets[s.stage++] = job.packet;

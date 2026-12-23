@@ -37,23 +37,33 @@ bool ExactCopies(const CapturedFrame& s, const Planes& have) {
 	return true;
 }
 
+void Handover::PutBack(const State& state) {
+	s_ = state;
+	taa_kept_.store(state.kept, std::memory_order_relaxed);
+	turn_++;
+}
+
 void Handover::NextRun(bool of_scene) {
-	(of_scene ? scene_ran_ : other_ran_) = true;
+	turn_++;
+	(of_scene ? s_.scene_ran : s_.other_ran) = true;
 	if (!of_scene) return;
-	frames_++;
-	taa_ = nullptr;
+	s_.frames++;
+	s_.taa = nullptr;
 }
 void Handover::PassEnds() {
-	if (other_ran_ && !scene_ran_) frames_++;
-	scene_ran_ = other_ran_ = false;
-	taa_                    = nullptr;
+	turn_++;
+	if (s_.other_ran && !s_.scene_ran) s_.frames++;
+	s_.scene_ran = s_.other_ran = false;
+	s_.taa                    = nullptr;
 }
 
 void Handover::Arm(std::shared_ptr<const CapturedFrame> taa, Copies copies, bool kept) {
-	taa_       = std::move(taa);
-	copies_    = copies;
-	copies_of_ = taa_->id;
+	s_.taa       = std::move(taa);
+	s_.copies    = copies;
+	s_.copies_of = s_.taa->id;
+	s_.kept      = kept;
 	taa_kept_.store(kept, std::memory_order_relaxed);
+	turn_++;
 }
 
 bool Handover::UseCopies(CapturedFrame& s, const UpscalerImages& upscaler, bool strict) const {
@@ -61,13 +71,13 @@ bool Handover::UseCopies(CapturedFrame& s, const UpscalerImages& upscaler, bool 
 		s.res[role].t      = upscaler.image[role];
 		s.res[role].handle = 0;
 	};
-	if (copies_.guides) {
+	if (s_.copies.guides) {
 		use(kDepth);
 		use(kMotion);
 		s.early_guides = true;
 	}
 	if (!strict) return true;
-	if (copies_.mask) {
+	if (s_.copies.mask) {
 		use(kReactive);
 	} else {
 		s.res[kReactive] = {};
@@ -75,18 +85,18 @@ bool Handover::UseCopies(CapturedFrame& s, const UpscalerImages& upscaler, bool 
 	return s.early_guides;
 }
 
-void Handover::ApplyStrict(CapturedFrame& s, const Pass& pass, double now, double elapsed) {
-	next_            = {frames_, static_cast<uint64_t>(pass.level + 1), s.n.render.w, s.n.render.h, now};
-	const bool reset = last_.Reset(next_, elapsed == 0 || elapsed > kPause);
+void Handover::ApplyStrict(CapturedFrame& s, const Pass& pass, double elapsed) {
+	const bool reset = s_.last.Reset(s_.next, elapsed == 0 || elapsed > kPause);
 	s.n.reset        = reset ? 1 : 0;
 	if (pass.display_scene) ApplyCamera(s, pass.upscaler_flags);
-	strict_.frames++;
-	strict_.resets += reset ? 1 : 0;
+	s_.strict.frames++;
+	s_.strict.resets += reset ? 1 : 0;
 }
 
 std::optional<CapturedFrame> Handover::Take(const Pass& pass, const UpscalerImages& upscaler, double now) {
-	if (taa_ == nullptr) return std::nullopt;
-	CapturedFrame s = *std::exchange(taa_, nullptr);
+	if (s_.taa == nullptr) return std::nullopt;
+	turn_++;
+	CapturedFrame s = *std::exchange(s_.taa, nullptr);
 	if (!UseCopies(s, upscaler, pass.strict)) return std::nullopt;
 	if (s.n.render != Gpu::SizeOf(pass.scene)) return std::nullopt;
 	s.stage               = kLastPassStage;
@@ -99,11 +109,16 @@ std::optional<CapturedFrame> Handover::Take(const Pass& pass, const UpscalerImag
 	s.n.output            = {upscaler.plane[kOutput].w, upscaler.plane[kOutput].h};
 	s.n.output_scale      = 1.0f; // (the scene has been exposed)
 	if (TaaKept()) s.n.jitter[0] = s.n.jitter[1] = 0.0f;
-	const double elapsed = time_ == 0 ? 0 : now - time_;
+	const double elapsed = s_.time == 0 ? 0 : now - s_.time;
 	s.n.frame_ms         = elapsed > 0.001 && elapsed < kPause ? static_cast<float>(elapsed * 1000) : 16.6667f;
-	s.n.reset            = elapsed == 0 || elapsed > kPause ? 1 : 0;
-	if (pass.strict) ApplyStrict(s, pass, now, elapsed);
-	time_ = now;
+	s_.next                = {s_.frames, static_cast<uint64_t>(pass.level + 1), s.n.render.w, s.n.render.h, now};
+	if (pass.strict) {
+		ApplyStrict(s, pass, elapsed);
+	} else {
+		const bool missed = s_.gaps.Of(s_.next.source != s_.last.source + 1);
+		s.n.reset         = elapsed == 0 || elapsed > kPause || missed ? 1 : 0;
+	}
+	s_.time = now;
 	return s;
 }
 

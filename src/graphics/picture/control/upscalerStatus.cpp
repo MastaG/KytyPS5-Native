@@ -7,9 +7,7 @@
 namespace Picture::Control {
 
 namespace {
-constexpr double kLastsSeconds = 5.0; // less than this without the upscaler is not worth a word
-
-enum class Lasts { Until, Waits, Starts }; // until another choice; it ends by itself; the same, and it is the first start
+enum class Lasts { Until, Waits, Starts }; // until another choice; it ends by itself; the same, and nothing of the game's upscales meanwhile
 // Fills the answer that was asked of it.
 class Answer {
 public:
@@ -96,7 +94,9 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 	}
 	if (f.jitter_refused || f.images_refused) return answer.Instead(kUnusable, Lasts::Waits);
 	if (f.calibrating()) return answer.Instead(f.calibration_waits ? kWaitsForMemory : kLearnsPicture, Lasts::Waits);
-	return f.runs ? answer.AsStandIn() : answer.Instead("", Lasts::Starts);
+	if (!f.runs) return answer.Instead("", Lasts::Starts);
+	if (f.idle_seconds >= kLastsSeconds) return f.idle_refused ? answer.Instead(kUnusable, Lasts::Waits) : answer.Instead(kNoSceneNow, Lasts::Starts);
+	return answer.AsStandIn();
 }
 } // namespace
 

@@ -79,6 +79,11 @@ AdmissionFacts Frames::Unchecked() const {
 	return {.chosen = true, .checked = true, .run = upscaler_.Session().Now()};
 }
 
+// (While none runs there is no history to spoil: a start begins one, Upscaler::SetUp.)
+void Frames::NoteMissed(Size render, Size output) {
+	if (upscaler_.Session().Running()) missed_.Missed(render, output);
+}
+
 FitRules Frames::RulesFor(const Frame& s) const {
 	const auto& P = title_.Profile();
 	return {.motion_rebuilt   = P.RebuildsMotion(),
@@ -108,6 +113,7 @@ bool Frames::DropsPasses() const {
 bool Frames::Decide(Frame& s) {
 	if (!s.for_upscaler) {
 		AdmissionFacts f = AdmissionNow();
+		if (s.refused) f.checked = false; // (it is not what was checked)
 		if (Admit(f) == Admission::Takes) {
 			f.in_window = s.stage == kLastPassStage || OurTurn(); // (asked at its TAA: LastPassCanTake)
 			f.size_fits = s.n.render.w <= upscaler_.Images().region[kColor].w && s.n.render.h <= upscaler_.Images().region[kColor].h;
@@ -115,7 +121,7 @@ bool Frames::Decide(Frame& s) {
 		const Admission answer = upscaler_.Ask(s, f);
 		if (answer == Admission::TooLarge) upscaler_.TooSmallFor(WholeColour(s, upscaler_.Images().region));
 		s.for_upscaler = answer == Admission::Takes && FitsRunning(s);
-		misfits_.Note(*s.for_upscaler || (answer != Admission::Takes && answer != Admission::TooLarge));
+		misfits_.Note(*s.for_upscaler || (answer != Admission::Takes && answer != Admission::TooLarge && !s.refused));
 		// The game's upscaler gets its memory back when it is really wanted, not while a helper restarts for another network.
 		if (!*s.for_upscaler && upscaler_.GameMemory().Away() && Upscale::GameUpscales(upscaler_.Session().Now(), f.chosen)) upscaler_.GiveGameMemoryBack();
 	}
@@ -185,6 +191,11 @@ OutputWay Frames::OutputOf(const Frame& s, const FrameFit& fit) const {
 // The images to the upscaler, and its picture to the game.
 void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, const FrameFit& fit, FrameTables& at, Boundary* out) {
 	const bool packet = s->stage == kPssrStage;
+	// (after its guides were written: frame generation has missed nothing)
+	if (!packet && s->stage != kLastPassStage && missed_.Taken(s->n.render, s->n.output)) s->n.reset = 1;
+	std::erase(withdrawn_, s->id);
+	if (std::exchange(history_ends_, false)) s->n.reset = 1;
+	idle_.Taken();
 	choices_.OutputIs({s->dims[kOutput][0], s->dims[kOutput][1]});
 	const InputPlan plan = InputsOf(*s);
 	if (plan.filter != SceneFilter::None && Gpu::CopyFor(upscaler_.Images().region[kColor].format) == Gpu::ProgramId::Copy4 && told_.filter()) {
@@ -192,9 +203,17 @@ void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, cons
 		        plan.filter == SceneFilter::Glints ? "glint" : "speck");
 	}
 	EmitInputs(out->before, at, *s, upscaler_.ImagesForCommands(), plan);
-	if (s->stage != kLastPassStage) { // (the last pass reads the upscaler's own image)
+	// Where no pass of the game's writes the output and no picture comes, the frame would show the last one: the scene is scaled instead. That is so for each
+	// frame that waits when the player goes back to the game's own upscaler, and for one that the upscaler fails.
+	const bool alone = packet || choice.drop_pass, plain = alone && (packet || CanStretchScene(*s)); // (a packet's check has looked at its images)
+	if (alone && !plain && told_.no_stand_in()) {
+		LogJson("{\"event\":\"no_stand_in\",\"invocation\":%llu,\"formats\":[%u,%u]}", Ull(s->id), Gpu::FormatOf(s->res[kColor].t), Gpu::FormatOf(s->res[kOutput].t));
+	}
+	if (s->stage == kLastPassStage) { // (its draw reads the upscaler's own image)
+		if (plain) EmitLastPassStandIn(out->after, at, *s);
+	} else {
 		const OutputWay way = OutputOf(*s, fit);
-		EmitOutput(out->after, at, *s, upscaler_.ImagesForCommands(), way, packet || s->raster_history.present);
+		EmitOutput(out->after, at, *s, upscaler_.ImagesForCommands(), way, plain);
 		if (packet) {
 			if (way == OutputWay::Expand) packet_outputs_.Compressed(s->id);
 			out->retire_id = s->id;
@@ -222,7 +241,7 @@ bool Frames::Insert(const FramePtr& s, bool compute_ring, bool reader, Boundary*
 	const bool packet = s->stage == kPssrStage;
 	WriterFacts f;
 	f.way                = packet ? Way::Packet : s->stage == kLastPassStage ? Way::LastPass : Way::InPlace;
-	const auto images    = (packet ? guides_.ForPackets() : title_.Verified()) ? guides_.ImagesFor(s->n.output) : Gpu::LateBuffer::Use {}; // (until the copies are written)
+	const auto images    = (packet ? guides_.ForPackets() : title_.Verified() && !s->refused) ? guides_.ImagesFor(s->n.output) : Gpu::LateBuffer::Use {}; // (until the copies are written)
 	f.guides             = images && page_.Page().Ready();
 	f.takes              = Takes(*s, mode);
 	f.fits               = f.takes; // (looked at below: there are images to compare with only then)
@@ -232,6 +251,7 @@ bool Frames::Insert(const FramePtr& s, bool compute_ring, bool reader, Boundary*
 	WriterChoice choice  = ChooseWriter(f);
 	FrameTables  at {page_.Page(), static_cast<uint32_t>(s->id % kSlots), compute_ring};
 	SetExtents(*s); // (before anything is copied from the frame, for whoever writes it)
+	if (f.way == Way::InPlace && !f.takes) NoteMissed(s->n.render, s->n.output);
 	if (!packet && choice.writer == Writer::PlainScale) return InsertStandIn(s, choice, at, out);
 	if (choice.writer != Writer::Upscaler && !choice.guides) return false;
 
@@ -275,8 +295,20 @@ void Frames::FollowRenderSize(Size render, bool whole) {
 	if (upscaler_.Session().Running()) upscaler_.AskStop();
 	LogJson("{\"event\":\"%s\",\"from\":%d,\"to\":%d,\"render\":[%u,%u]}", event, from, *to, render.w, render.h);
 }
+// The last frame showed the last pass that the running upscaler was not made for (the game has gone from SDR to HDR, or back). This one will too, so the game's
+// TAA stays. When that lasts the upscaler goes; the next start reads the colours anew (Upscaler::CreateFlags).
+bool Frames::OtherLastPass() {
+	if (!other_pass_.LastFrame() || !upscaler_.Session().Running()) return false;
+	if (other_pass_.Lasting()) {
+		other_pass_.Forget();
+		upscaler_.AskStop();
+		LogJson("{\"event\":\"composite_variant_restart\",\"pass\":\"%s\"}", title_.LastPassIsHdr() ? "hdr" : "sdr");
+	}
+	return true;
+}
 // Whether the last pass will be able to give this frame to the upscaler: a TAA that is dropped for nothing shows a jittering scene.
 bool Frames::LastPassCanTake(const Frame& s) {
+	if (OtherLastPass()) return false;
 	const auto& output = s.res[kOutput].t;
 	const Size  render = s.n.render;
 	const bool  whole  = render == Gpu::SizeOf(output); // (the TAA scales nothing itself)
@@ -316,8 +348,9 @@ Composite::Copies Frames::EarlyCopies(const Frame& s, const FrameTables& at, Bou
 }
 // At the TAA. The game's later passes work at the render size, so nothing is upscaled here: the TAA's place is taken by a copy of the scene
 // with its exposure, or the TAA stays when a later pass needs what it writes.
-bool Frames::HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring, Boundary* out) {
-	const Frame& s = *taa;
+bool Frames::HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring, Boundary* out, WrittenNow written) {
+	const Frame&         s = *taa;
+	const LastPassChange change(*this, written);
 	// (the strict rules want exact copies, made in the order of the graphics ring, where the last pass is)
 	const bool  strict = title_.ExactInputs() != nullptr;
 	WriterFacts f;
@@ -342,22 +375,24 @@ bool Frames::HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring
 }
 
 // The frame that waits for this packet and shader.
-Frames::FramePtr Frames::Claim(uint64_t packet, uint64_t shader) {
+Frames::FramePtr Frames::Claim(uint64_t packet, uint64_t shader, WrittenNow written) {
 	const auto it = std::find_if(pending_.begin(), pending_.end(), [&](const auto& s) { return s->packet == packet && s->shader == shader; });
 	if (it == pending_.end()) return nullptr;
 	auto s = *it;
 	pending_.erase(it);
 	FramesWait();
+	s->again = false;
+	if (written) written->frames.push_back({.id = s->for_last_pass ? 0 : s->id, .before = std::make_shared<Frame>(*s)});
 	if (s->job_packets[0] != 0) calls_.fetch_add(1, std::memory_order_release);
 	return s;
 }
-bool Frames::Take(uint64_t packet, uint64_t shader, bool compute_ring, bool reader, Boundary* out) {
+bool Frames::Take(uint64_t packet, uint64_t shader, bool compute_ring, bool reader, Boundary* out, WrittenNow written) {
 	if (!waits_.load(std::memory_order_acquire) || !choices_.Offered()) return false;
 	const QuietLock lock(mutex_);
-	const auto      s = Claim(packet, shader);
+	const auto      s = Claim(packet, shader, written);
 	if (s == nullptr) return false;
 	emulator_.picture_made(*s);
-	if (s->for_last_pass) return HandOver(s, compute_ring, out);
+	if (s->for_last_pass) return HandOver(s, compute_ring, out, written);
 	return Insert(s, compute_ring, reader, out);
 }
 
@@ -366,7 +401,7 @@ uint64_t Frames::StallStampAt(uint64_t id, unsigned which) const {
 	return page_.Page().Va() + Gpu::Get(Gpu::SetId::Stamps).at + (id % kSlots) * 16u + which * 8u;
 }
 
-bool Frames::SkipDispatch(uint64_t packet) {
+bool Frames::SkipDispatch(uint64_t packet, WrittenNow written) {
 	if (!waits_.load(std::memory_order_acquire) || (!DropsPasses() && !upscaler_.GameMemory().Away())) return false;
 	const QuietLock lock(mutex_);
 	const auto drops = [](Frame& s) { return s.passes_dropped = true; };
@@ -381,15 +416,16 @@ bool Frames::SkipDispatch(uint64_t packet) {
 		if (!s->for_upscaler) Decide(*s); // (asks for the memory when the game's upscaler is wanted again)
 		return drops(*s);               // no pass of it may run without
 	}
-	return false;
+	return IsStray(packet, written) && upscaler_.GameMemory().Away();
 }
 
-bool Frames::TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary* out) {
-	return Take(packet, shader, compute_ring, title_.Profile().TaaIsDraw(), out);
+bool Frames::TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary* out, WrittenNow written) {
+	return Take(packet, shader, compute_ring, title_.Profile().TaaIsDraw(), out, written);
 }
 
 // A TAA that is a draw: replaced at the draw itself, once the pass that reads its result has shown how it reads it.
-bool Frames::TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have, uint64_t output, uint64_t history, Size size, Boundary* out) {
+bool Frames::TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have, uint64_t output, uint64_t history, Size size, Boundary* out,
+                                WrittenNow written) {
 	const auto run = upscaler_.Session().Now(); // (a stop is no reason to refuse: frame generation still gets this frame's guides)
 	if (!IsDrawnTaa(ps) || !choices_.Upscales() || !title_.Verified() || !Upscale::IsUp(run) || run.failed != Upscale::FailedAt::None || (have & 0xffffu) != 0xffffu) {
 		return false;
@@ -399,13 +435,25 @@ bool Frames::TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud
 	if (!shown) return false;
 	uint32_t reader_ud[16] {};
 	std::memcpy(reader_ud, shown->result.fields, sizeof(shown->result.fields));
-	TaaDispatch({.packet = packet, .shader = shown->reader, .ud = reader_ud, .have = 0xffu, .compute_ring = false});
-	if (!Take(packet, shown->reader, false, false, out)) return false;
+	TaaDispatch({.packet = packet, .shader = shown->reader, .ud = reader_ud, .have = 0xffu, .compute_ring = false}, written);
+	if (!Take(packet, shown->reader, false, false, out, written)) return false;
 	out->skip_dispatch = out->gate != 0; // (only the upscaler replaces a draw: without a gate the draw runs, over what was put before it)
 	if (out->skip_dispatch && told_.replaced_draws.fetch_add(1) % 600 == 0) {
 		LogJson("{\"event\":\"raster_taa_replaced\",\"invocation\":%llu}", Ull(out->id));
 	}
 	return true;
+}
+
+// ---- Whether the upscaler has anything to do ----
+void Frames::FlipPassed() {
+	if (upscaler_.Session().Running()) {
+		idle_.Flip(MonoSec());
+	} else {
+		idle_.Taken();
+	}
+}
+IdleTime::Answer Frames::Idle() const { // (a comparison leaves it without frames for as long as it says)
+	return title_.Switches().diagnostics.ab_seconds > 0 ? IdleTime::Answer {} : idle_.Now(MonoSec());
 }
 
 // ---- What frame generation is told ----

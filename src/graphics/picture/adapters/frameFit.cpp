@@ -95,7 +95,7 @@ FrameFit::TooSmall WholeColour(const CapturedFrame& s, const Planes& have) {
 bool CanStretchScene(const CapturedFrame& s) {
 	const auto& scene  = s.res[kColor];
 	const auto& output = s.res[kOutput];
-	const auto  taken  = [](const Resource& r) { return r.present && Gpu::Plain2D(r.t) && FormatOf(r.t) == kRgba16f; };
+	const auto  taken  = [](const Resource& r) { return r.present && Gpu::Plain2D(r.t) && Gpu::HasColours(FormatOf(r.t)); };
 	if (!taken(scene) || !taken(output)) return false;
 	const Size whole = SizeOf(scene.t);
 	return s.n.render.w != 0 && s.n.render.h != 0 && s.n.render.w <= whole.w && s.n.render.h <= whole.h;

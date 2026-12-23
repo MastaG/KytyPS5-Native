@@ -5,6 +5,8 @@
 #include "picture/check.h"
 #include "picture/frames.h"
 
+#include <algorithm>
+
 using namespace Picture;
 using namespace Picture::Adapters;
 using namespace PictureTests;
@@ -146,14 +148,36 @@ PICTURE_TEST(OutputWays) {
 	raster.raster_history = {0, Image(3840, 2160, kRgba16f, 0x7000000), true};
 	unsigned used         = 0;
 	did                   = emit(OutputWay::TimesExposure, true, raster, &used);
-	CHECK(did.size() == 3 && did[2].program == ProgramId::Copy4A1 && did[2].only_if == done && p.Address(did[2].table + 32) == 0x7000000);
-	CHECK(did[2].table == SlotTable(9) && used == Gpu::kTablesPerSlot);
+	CHECK(did.size() == 4 && did[3].program == ProgramId::Copy4A1 && did[3].only_if == done && p.Address(did[3].table + 32) == 0x7000000);
+	CHECK(did[3].table == SlotTable(9) && used == Gpu::kTablesPerSlot);
 	did = emit(OutputWay::StretchTimesExposure, true, raster, &used); // the whole of it, not the picture in a corner; without the exposure
-	CHECK(did.size() == 3 && did[2].program == ProgramId::Scale4ExposedA1 && did[2].only_if == done && did[2].size == (Size {3840, 2160}));
-	CHECK(did[2].table == Page::At({SetId::HistoryScale, kSlot}) && p.Address(did[2].table + 32) == 0x7000000);
-	CHECK(p.Float(did[2].table + 80) == 2560.0f / 3840.0f && p.Float(did[2].table + 104) == 1.0f && used == 9);
+	CHECK(did.size() == 4 && did[3].program == ProgramId::Scale4ExposedA1 && did[3].only_if == done && did[3].size == (Size {3840, 2160}));
+	CHECK(did[3].table == Page::At({SetId::HistoryScale, kSlot}) && p.Address(did[3].table + 32) == 0x7000000);
+	CHECK(p.Float(did[3].table + 80) == 2560.0f / 3840.0f && p.Float(did[3].table + 104) == 1.0f && used == 9);
+	// Without a picture the history gets this frame's scene, not exposed either: the game's TAA takes over with the next frame.
+	CHECK(did[1].program == ProgramId::Scale4ExposedA1 && did[1].only_if == failed && did[1].size == (Size {3840, 2160}) && p.Float(did[1].table + 104) == 1.0f);
+	CHECK(did[1].table == Page::At({SetId::HistoryPlain, kSlot}) && p.Address(did[1].table) == s.res[kColor].t.Base40() && p.Address(did[1].table + 32) == 0x7000000);
 	// The scene that stands in gets the exposure too, or the picture would change its brightness for that frame.
 	CHECK(did[0].program == ProgramId::Scale4ExposedA1 && did[0].only_if == failed && p.Float(did[0].table + 104) == 2.0f);
+}
+
+// The last pass draws from the upscaler's own image: without a picture that holds the scene, before anything behind it reads.
+PICTURE_TEST(LastPassStandIn) {
+	Page           p;
+	const Upscaler to({2560, 1440}, {3840, 2160});
+	auto           s  = Frame(kLastPassStage);
+	s.res[kColor].t   = Image(2560, 1440, 50, 0x7000000);
+	s.res[kOutput].t  = to.image[kOutput];
+	Gpu::Words  out;
+	FrameTables at {p.page, kSlot, false, 7}; // (after the guides and the inputs)
+	EmitLastPassStandIn(out, at, s);
+	const auto did = Read(out);
+	CHECK(did.size() == 1 && did[0].program == ProgramId::Scale4A0 && did[0].size == (Size {3840, 2160}) && did[0].table == SlotTable(7));
+	CHECK(did[0].only_if == Page::At({SetId::FailFlags, kSlot}) && p.Word(did[0].only_if) == 1 && at.used <= Gpu::kTablesPerSlot);
+	CHECK(p.Address(did[0].table) == 0x7000000 && p.Address(did[0].table + 32) == to.image[kOutput].Base40());
+	Gpu::Words wait; // the last of what runs under that condition: nothing is waited for when the picture has come
+	Gpu::WaitForWrites(wait, false);
+	CHECK(out.size() == 5 + out[4] && std::equal(wait.begin(), wait.end(), out.end() - static_cast<ptrdiff_t>(wait.size())));
 }
 
 PICTURE_TEST(TestModeCopies) {

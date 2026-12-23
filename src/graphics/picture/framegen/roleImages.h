@@ -95,6 +95,7 @@ public:
 	[[nodiscard]] bool     Has(uint64_t frame) const { return Last() == frame; } // one a frame is enough
 	int                Begin();                   // the next place; nobody finds a picture there before End
 	void               End(int index, uint64_t frame, Size size);
+	void               Withdraw(uint64_t frame); // its commands never went to the GPU: there is none, and it can be written again
 	void               Forget(); // the buffer has gone
 	// PRESENT
 	[[nodiscard]] std::optional<Found> Of(uint64_t frame) const;

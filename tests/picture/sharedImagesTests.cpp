@@ -115,6 +115,12 @@ PICTURE_TEST(ImagesMarks) {
 	CHECK(f.images.Mark(Reader::EarlyGraphics, 5) == f.page.TableVa(Gpu::SetId::RefDone, 2));
 	CHECK(f.images.Mark(Reader::EarlyCompute, 5) == f.page.TableVa(Gpu::SetId::RefDone, 3));
 	CHECK(f.images.Mark(Reader::Graphics, 0) == 0); // no frame
+	f.images.Mark(Reader::Graphics, 6); // its commands are thrown away: a stop waits for frame 5 again, unless a later one has come
+	f.images.Unmark(Reader::Graphics, 6, 5);
+	CHECK(f.images.Latest(Reader::Graphics) == 5 && f.images.Latest(Reader::Compute) == 5);
+	f.images.Mark(Reader::Graphics, 7);
+	f.images.Unmark(Reader::Graphics, 6, 5);
+	CHECK(f.images.Latest(Reader::Graphics) == 7);
 	Fixture off(false);
 	CHECK(off.images.Mark(Reader::Graphics, 5) == 0);
 	Fixture closed(true, false);

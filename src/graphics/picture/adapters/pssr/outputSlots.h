@@ -20,6 +20,11 @@ public:
 	void               Scaled(uint64_t id) { scaled_[At(id)] = id; }
 	void               Compressed(uint64_t id) { compressed_[At(id)] = id; } // the frame's exposure is in SetId::PssrExposure once it has run
 
+	void               Withdraw(uint64_t id) { // its commands never went to the GPU
+		if (scaled_[At(id)] == id) scaled_[At(id)] = 0;
+		if (compressed_[At(id)] == id) compressed_[At(id)] = 0;
+	}
+
 	// The GPU has passed the end of frame `id`, or (`reached` false) it is not known to: the slot then stays taken until it has passed a later
 	// frame. All of them are on the graphics ring, which runs its commands in order: by then those of `id` have run, or never will. True: the
 	// upscaler must start a new history, because the end is not known or because the exposure has jumped since the last compressed frame.

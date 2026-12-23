@@ -92,6 +92,9 @@ void MenuLooks() { // what the player is told, on the menu's page and as notices
 struct Fsr3Game {
 	uint32_t render_w = 2560, render_h = 1440;
 	Texture  images[9]; // (in the order of kNames)
+	std::vector<uint32_t> passes {0, 4, 5, 6};
+	unsigned              differs  = 9;    // the image that is bound with another descriptor than the description's; 9: none
+	bool                  readable = true; // the description
 
 	static constexpr const char* kNames[9]   = {"r_input_color_jittered", "r_input_depth", "r_input_motion_vectors", "r_input_exposure", "r_reactive_mask",
 	                                            "r_transparency_and_composition_mask", "rw_upscaled_output", "rw_dilated_motion_vectors", "rw_dilated_depth"};
@@ -127,7 +130,7 @@ struct Fsr3Game {
 		Poke(frame + p.fsr3->job_slot, job);
 		Poke(frame + p.fsr3->backend_slot, backend);
 		Poke(backend + 0x30, table);
-		Poke(dispatcher + p.fsr3->description_slot, params);
+		description = dispatcher + p.fsr3->description_slot;
 		Poke<uint32_t>(job, 2);
 		Poke(job + 0xa0, pipeline);
 		Poke<uint32_t>(pipeline, 17);
@@ -159,8 +162,9 @@ struct Fsr3Game {
 		const auto& p = Inside::Profile();
 		for (unsigned i = 0; i < 9; i++) {
 			if (i < 7) Poke(Peek<uint64_t>(params + kHandles[i]), images[i]);
-			Poke(table + (i + 1) * 0x54u, images[i]);
+			Poke(table + (i + 1) * 0x54u, i == differs ? Tex(1920, 1080, kRgba16f, kUiVa) : images[i]);
 		}
+		Poke(description, readable ? params : uint64_t {0x1000}); // (nothing is mapped there)
 		Poke(p.render_sizes->now, render_w);
 		Poke(p.render_sizes->now + 4, render_h);
 		Set(0x6e8, kJitter[n % 4][0]);
@@ -180,10 +184,9 @@ struct Fsr3Game {
 		Set(0x720, 0.125f);
 		Set(0x724, 1.0f);
 		Set(0x728, 1.0f);
-		constexpr uint32_t kPasses[4] = {0, 4, 5, 6};
-		for (unsigned j = 0; j < 4; j++) {
+		for (unsigned j = 0; j < passes.size(); j++) {
 			const uint32_t bound = j == 0 || j == 3 ? 2 : 0; // images read, images written
-			Poke(pipeline + 4, kPasses[j]);
+			Poke(pipeline + 4, passes[j]);
 			Poke(job + 0xa8, bound);
 			Poke(job + 0xac, bound);
 			Bind(false, 0, j == 0 ? 1 : 0);
@@ -224,7 +227,7 @@ struct Fsr3Game {
 	}
 
 private:
-	uint64_t host = 0, job = 0, pipeline = 0, params = 0, table = 0, code = 0;
+	uint64_t host = 0, job = 0, pipeline = 0, params = 0, table = 0, code = 0, description = 0;
 };
 
 void Fsr3Accepted() {
@@ -367,6 +370,36 @@ void Fsr3StandIn() {
 	Inside::GameMemoryIsBack();
 	Step(FrameName(65, "the memory is there now, but the last job does not run without the first"), [&] { g.LastJob(65); });
 	g.Play(66, "the game's FSR 3 again, all four jobs");
+}
+// Frames that are not what the profile says, after the check has passed. None of their passes runs while the game's FSR 3 has no memory.
+void Fsr3Refused() {
+	Fsr3Game g;
+	g.Start(508);
+	g.Play(61, "upscaled; the game's FSR 3 has given its memory back");
+	const auto with_sharpening = [&](uint64_t n, const char* what) {
+		g.passes = {0, 4, 5, 7, 8};
+		NextFrame();
+		g.Record(n);
+		Step(FrameName(n, what), [&] {
+			g.Translate(n);
+			g.Skips(n, 4);
+		});
+		g.passes = {0, 4, 5, 6};
+	};
+	with_sharpening(62, "it sharpens, with another pass at the end: all five are dropped, and the scene is stretched");
+	g.differs = 6;
+	g.Play(63, "another image is written than the description says: dropped, and nobody writes");
+	g.differs = 0;
+	g.Play(64, "another image is read than the description says: the same");
+	g.differs  = 9;
+	g.readable = false;
+	g.Play(65, "the description cannot be read: the same");
+	g.readable = true;
+	g.Play(66, "itself again");
+	Choose("the game's own upscaler", UpscalerKind::Game);
+	with_sharpening(67, "sharpening: the memory is asked for");
+	Inside::GameMemoryIsBack();
+	with_sharpening(68, "with its memory the game's FSR 3 runs as it likes");
 }
 void Fsr3Misfit() {
 	Fsr3Game g;
@@ -697,6 +730,33 @@ void TaaRefused() {
 	t.readable = true;
 	t.Play(65, "the TAA is itself again");
 }
+// The upscaler is up, and the game goes on without a frame for it: what the player reads. One frame that it gets ends that.
+void TaaIdle() {
+	TaaPass t(2560, 1440, 3840, 2160);
+	t.Start();
+	uint64_t   n     = 60;
+	const auto plays = [&](int frames, const std::function<void()>& frame) {
+		for (int i = 0; i < frames; i++) {
+			NextFrame();
+			n++;
+			Unrecorded([&] {
+				frame();
+				NU::FgNoteFlip(static_cast<int>(n % 3));
+			});
+		}
+		MenuLooks();
+	};
+	const auto scene = [&] { t.Dispatch(n); };
+	plays(1, scene);
+	const auto depth = t.depth;
+	t.depth          = Tex(2560, 1440, kR16f, kDepthVa);
+	plays(400, scene); // none of them is what the profile says
+	t.depth = depth;
+	plays(1, scene);
+	plays(240, [] {}); // no TAA at all: a menu, for less than five seconds
+	plays(100, [] {});
+	plays(1, scene);
+}
 // The TAA's result goes through a later pass: the upscaler takes that one's place. The depth is view depth.
 void TaaLaterPass() {
 	TaaPass        t(2560, 1440, 3840, 2160);
@@ -822,17 +882,29 @@ void CompositeUnread() {
 	g.taa.readable = g.draw.readable = true;
 	g.Play(64, "read again");
 }
-// The display changes to HDR: the other last pass, with a helper laid out for the first.
+// The display changes to HDR: the other last pass, with a helper that was made for the first one's colours. It gets none of these frames, and starts again.
 void CompositeVariant() {
 	CompositeGame g;
 	g.Start();
 	g.Play(61, "SDR");
+	FirstAnswered();
 	NU::NoteTitleHdr(true);
-	NextFrame();
-	Step(FrameName(62, "TAA"), [&] { g.taa.Dispatch(62); });
 	const auto&   p = Inside::Profile();
 	CompositeDraw hdr(g.taa, p.last_pass->hdr->shader, p.last_pass->hdr->scene_format, 8);
-	Step(FrameName(62, "the HDR composite"), [&] { hdr.Draw(62); });
+	const auto    play = [&](uint64_t n, const char* what) {
+		NextFrame();
+		Step(FrameName(n, "TAA, ") + what, [&] { g.taa.Dispatch(n); });
+		Step(FrameName(n, "the HDR composite, ") + what, [&] { hdr.Draw(n); });
+	};
+	play(62, "the helper does not get it, and the game's scene shows");
+	play(63, "the game's TAA runs again");
+	play(64, "the third in a row");
+	play(65, "it lasts: the helper stops");
+	Advance(1500);
+	Step("the worker looks", [] { Inside::WorkerLooksAtStop(); });
+	play(66, "the helper is asked for again");
+	HelperStarts(); // (its flags are HDR's)
+	play(67, "upscaled in HDR");
 }
 // The last pass has found the upscaler running; before it asks for the frame, a stop is wanted. The worker cannot free the images before the pass is through.
 void CompositeStopsMeanwhile() {
@@ -841,17 +913,14 @@ void CompositeStopsMeanwhile() {
 	Unrecorded([&] { g.Play(61, "the guide buffer is asked for"); });
 	Starts();
 	FirstAnswered();
-	NU::NoteTitleHdr(true);
 	NextFrame();
 	Step(FrameName(62, "TAA"), [&] { g.taa.Dispatch(62); });
-	const auto&   p = Inside::Profile();
-	CompositeDraw hdr(g.taa, p.last_pass->hdr->shader, p.last_pass->hdr->scene_format, 8);
 	g_meanwhile = [] {
 		NU::g_run.upscaler.AskStop();
 		Advance(2000);
 		Line("  meanwhile a stop is asked for; the worker, which looks whether the images are in use, has to wait: %s", YesNo(Inside::WorkerWouldWait()));
 	};
-	Step(FrameName(62, "the last pass, which is held up for 2 s after its first look"), [&] { hdr.Draw(62); });
+	Step(FrameName(62, "the last pass, which is held up for 2 s after its first look"), [&] { g.draw.Draw(62); });
 	if (g_meanwhile) Die("nothing has happened meanwhile");
 	Step("the worker looks", [] { Inside::WorkerLooksAtStop(); });
 }
@@ -1631,6 +1700,101 @@ void PssrOpensLater() {
 	g.Play(2, "the helper's picture is stretched to the game's output");
 }
 
+// ---- A buffer that is translated a second time, or not at all ----
+// The translator throws the first translation away: the second meets the game's frames as the first did, writes the same, and nothing of the first is owed.
+template <class F>
+void Thrown(uint64_t n, F translate) {
+	Step(FrameName(n, "translated, and the translation is refused"), [&] {
+		NU::Translation t;
+		Unrecorded(translate);
+	});
+}
+template <class F>
+void Accepted(uint64_t n, const char* what, F translate) {
+	Step(FrameName(n, what), [&] {
+		NU::Translation t;
+		translate();
+		t.Translated();
+		t.Accept();
+	});
+	Step("the buffer is through", [] { NU::BufferEnds(); });
+}
+template <class F>
+void Dropped(uint64_t n, F translate) {
+	Thrown(n, translate);
+	Step("the buffer is through: Kyty's command processor runs it", [] { NU::BufferEnds(); });
+}
+void AgainFsr3() {
+	Fsr3Game   g;
+	uint64_t   n     = 60;
+	const auto frame = [&] { g.Translate(n); };
+	const auto next  = [&] {
+		NextFrame();
+		g.Record(++n);
+	};
+	g.Start(508);
+	next(), Thrown(n, frame), Accepted(n, "once more", frame);
+	next(), Dropped(n, frame);
+	next(), Accepted(n, "the upscaler has missed one", frame);
+	next(), Accepted(n, "the next one", frame);
+	g.passes           = {0, 4, 5, 7, 8}; // sharpening, which is not in the profile, while the game's FSR 3 has no memory: its last pass is dropped both times
+	const auto refused = [&] { g.Translate(n), g.Skips(n, 4); };
+	next(), Thrown(n, refused), Accepted(n, "refused itself, once more", refused);
+}
+void AgainTaa() {
+	TaaPass    t(2560, 1440, 3840, 2160);
+	uint64_t   n     = 60;
+	const auto frame = [&] { t.Dispatch(n); };
+	const auto next  = [&] { NextFrame(), n++; };
+	t.Start();
+	next(), Accepted(n, "upscaled", frame);
+	next(), Thrown(n, frame);
+	Advance(2); // (the time of its first run counts, and its jitter)
+	Accepted(n, "once more", frame);
+	next(), Dropped(n, frame);
+	next(), Accepted(n, "the upscaler has missed one", frame);
+}
+void AgainComposite() {
+	CompositeGame g;
+	uint64_t      n     = 60;
+	const auto    taa   = [&] { g.taa.Dispatch(n); };
+	const auto    pass  = [&] {
+		g.draw.Draw(n);
+		(void)NU::RefDoneAddr(n, false); // (as the translator does behind the draw)
+	};
+	const auto waits = [] {
+		Step("whom a stop would wait for", [] { Line("  the last pass of frame %u", NU::g_run.upscaler.LatestUse(Picture::Upscale::Reader::Graphics)); });
+	};
+	const auto    both  = [&] { taa(), pass(); };
+	const auto    next  = [&] { NextFrame(), n++; };
+	g.Start();
+	Unrecorded([&] { next(), both(); });
+	Starts(); // (the guide buffer)
+	next(), Accepted(n, "upscaled", both);
+	next(), Thrown(n, both), waits();
+	Advance(2);
+	Accepted(n, "once more, TAA and last pass", both), waits();
+	next(), Accepted(n, "the TAA in a buffer of its own", taa);
+	Thrown(n, pass);
+	Accepted(n, "the last pass once more", pass);
+	next(), Accepted(n, "the TAA", taa);
+	Dropped(n, pass);
+	next(), Accepted(n, "the upscaler has missed one", both);
+}
+void AgainPssr() {
+	PssrGame   g;
+	uint64_t   n     = 1;
+	const auto frame = [&] { g.Send(n); };
+	const auto next  = [&] { NextFrame(), n++; };
+	g.Start();
+	next(), Accepted(n, "upscaled", frame);
+	next(), Thrown(n, frame), Accepted(n, "once more", frame);
+	next(), Dropped(n, frame);
+	next(), Accepted(n, "the upscaler has missed one", frame);
+	Choose("the game's own upscaler", UpscalerKind::Game);
+	next(), Thrown(n, frame), Accepted(n, "plain scaling, once more", frame);
+}
+
 // ---- A stop waits for the frames that use the helper's images ----
 void WorkerLooks(const char* when) {
 	Step(std::string("the worker looks: ") + when, [] {
@@ -1749,6 +1913,7 @@ const std::vector<Case>& Cases() {
 		    {"flips", "which frame a flip shows", own_fsr3, With(o, guides), Flips},
 		    {"fsr3_stand_in", "the game's FSR 3 has no memory", own_fsr3, With(o, chosen), Fsr3StandIn},
 		    {"fsr3_stand_in_guides", "the same with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3StandIn},
+		    {"fsr3_refused", "frames that are not what the profile says, and the game's FSR 3 has no memory", own_fsr3, With(o, With(chosen, guides)), Fsr3Refused},
 		    {"fsr3_misfit", "an image that does not fit is seen at the first job", own_fsr3, With(o, chosen), Fsr3Misfit},
 		    {"fsr3_misfit_guides", "the same with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3MisfitGuides},
 		    {"fsr3_misfit_stand_in", "an image does not fit, and the game's FSR 3 has no memory", own_fsr3, With(o, chosen), Fsr3MisfitStandIn},
@@ -1764,6 +1929,7 @@ const std::vector<Case>& Cases() {
 		    {"taa_guides", "with frame generation", roots, With(r, With(fsr3, guides)), TaaGuides},
 		    {"taa_compute_ring", "on a compute ring", roots, With(r, fsr3), TaaComputeRing},
 		    {"taa_refused", "frames that are not what the profile says", roots, With(r, fsr3), TaaRefused},
+		    {"taa_idle", "the upscaler runs and gets no frames", roots, With(r, fsr3), TaaIdle},
 		    {"taa_later_pass", "the result written by a later pass, view depth", later, With(l, fsr3), TaaLaterPass},
 		    {"taa_calibrating", "a TAA still being measured", table, With(t, With(fsr3, {"KYTY_UPSCALER_CALIBRATION=/nowhere/none.json"})), TaaCalibrating},
 
@@ -1823,6 +1989,10 @@ const std::vector<Case>& Cases() {
 		    {"framegen_unusable", "frames that cannot be read", own_fsr3, With(o, With(chosen, guides)), FramegenUnusable},
 		    {"framegen_need", "what frame generation asks for", table, With(t, With(guides, {"KYTY_FRAMEGEN_WORKING_HEIGHT=1080"})), FramegenNeed},
 
+		    {"again_fsr3", "a refused translation with the game's FSR 3", own_fsr3, With(o, With(chosen, guides)), AgainFsr3},
+		    {"again_taa", "the same with a TAA in place", roots, With(r, fsr3), AgainTaa},
+		    {"again_composite", "the same with the upscaler at the last pass", table, With(planned, With(fsr3, With(guides, {"KYTY_HLX_DEFER_FREE=1"}))), AgainComposite},
+		    {"again_pssr", "the same with PSSR's packets", table, With(packets, fsr3), AgainPssr, true},
 		    {"stop_frame", "a stop waits for a frame in flight", own_fsr3, With(o, chosen), StopWaitsForFrame},
 		    {"stop_reader", "a stop waits until the output has been read", table, With(packets, fsr3), StopWaitsForReader, true},
 		    {"stop_early_copies", "a stop waits for copies without a gate", table, With(planned, fsr3), StopWaitsForEarlyCopies},

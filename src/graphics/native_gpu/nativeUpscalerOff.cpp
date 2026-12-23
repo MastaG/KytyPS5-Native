@@ -12,6 +12,10 @@
 namespace Picture::Run {
 
 // ---- run/record.h: the translator ----
+Translation::Translation() {}
+Translation::~Translation() {}
+void Translation::Translated() {}
+void BufferEnds() {}
 bool Enabled() { return false; }
 bool TaaWanted() { return false; }
 void TaaCapture(uint64_t, uint64_t, const uint32_t*, uint32_t, bool) {}

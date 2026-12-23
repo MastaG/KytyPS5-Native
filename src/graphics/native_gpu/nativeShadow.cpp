@@ -2773,6 +2773,7 @@ public:
 		double                core_ms   = 0.0;
 		bool                  ib_ok     = true; // the packet check
 		uint32_t              bad_dw    = 0;
+		std::optional<NativeUpscaler::Translation> frames; // the upscaler's work in it: taken back when it is not accepted
 	};
 
 	// `acb`: an asynchronous compute buffer. ACBs go through their own translator (their own shadow
@@ -2962,6 +2963,13 @@ public:
 			[[maybe_unused]] static const bool reads = (Picture::LedgerReadsPasses(), true);
 		}
 		Picture::LedgerPart ledger_part(!acb && !agr);
+		// The same for the frames that the upscaler has work in. (The ACB thread's translation brings its own along.)
+		std::optional<NativeUpscaler::Translation> frames_part;
+		if (pre != nullptr && pre->frames) {
+			frames_part.emplace(std::move(*pre->frames));
+		} else {
+			frames_part.emplace();
+		}
 		Pm4TranslateResult result      = pre != nullptr ? std::move(pre->result) : tr.Translate(dcb);
 		if (acb_pt) {
 			if (result.direct_refused != DirectRefusal::None) {
@@ -2976,6 +2984,8 @@ public:
 				flat_why.clear();
 				(void)FlattenIndirectBuffers(acb_whole, &flat, &flat_why);
 				dcb    = flat.empty() ? acb_whole : std::span<const uint32_t>(flat);
+				frames_part.reset(); // (before the second begins: it meets the same frames)
+				frames_part.emplace();
 				result = tr.Translate(dcb);
 			} else if (result.ok) {
 				m_acb_pt.taken++;
@@ -2985,6 +2995,7 @@ public:
 			}
 		}
 		ledger_part.Translated();
+		frames_part->Translated();
 		if (result.ok && GpuWordsOn()) {
 			NoteGpuWordsLocked(result);
 		}
@@ -3450,6 +3461,7 @@ public:
 			}
 			if (!result.segments.empty()) { // (none: the caller gives the buffer to Kyty)
 				ledger_part.Accept();
+				frames_part->Accept();
 			}
 			*out = std::move(result);
 			return true;
@@ -5732,7 +5744,9 @@ public:
 		const std::span<const uint32_t> buffer = out->flat.empty() ? acb : std::span<const uint32_t>(out->flat);
 		const double                    t_core = NowSecShadow();
 		Picture::LedgerPart             ledger_part(false); // (KYTY_FRAME_LEDGER: another ring's)
-		out->result                            = m_acb_translator.Translate(buffer);
+		out->frames.emplace();
+		out->result = m_acb_translator.Translate(buffer);
+		out->frames->Translated();
 		out->before_ms                         = (t_core - t_translate) * 1e3;
 		out->core_ms                           = (NowSecShadow() - t_core) * 1e3;
 		out->lod_left                          = m_acb_translator.TakeLodSeen();
@@ -11768,6 +11782,9 @@ private:
 	}
 
 	void Translate(Job& job, double picked) {
+		struct FramesScope { // (whichever way it goes: chunks, whole, or Kyty's command processor)
+			~FramesScope() { NativeUpscaler::BufferEnds(); }
+		} frames_scope;
 		struct TraceScope {
 			uint64_t outer;
 			~TraceScope() { t_trace_job = outer; }
@@ -12013,6 +12030,8 @@ private:
 			auto&              queue     = m_pending[a.queue];
 			Pm4TranslateResult r;
 			const bool         submitted = a.translated && Shadow::Instance().FinishAcb(std::span<const uint32_t>(a.buffer, a.size_dw), &a.t, &r);
+			a.t.frames.reset(); // (not even looked at, when the native path has ended meanwhile)
+			NativeUpscaler::BufferEnds();
 			if (!submitted || r.segments.empty()) {
 				if (AuditOn()) {
 					g_audit_to_kyty[1][submitted ? 1 : 0].fetch_add(1, std::memory_order_relaxed);

@@ -37,6 +37,7 @@ struct Desk {
 		        .way                = [] { return One()->way; },
 		        .complete           = [](FrameNumbers& n) { n.sharpness = One()->sharpness; },
 		        .inputs_done        = [](const OwedFrame& o, bool reached) { Notes::Add((reached ? "inputs " : "no inputs ") + std::to_string(o.id)); },
+		        .withdrawn          = [](const OwedFrame& o) { Notes::Add("withdrawn " + std::to_string(o.id)); },
 		        .served             = [](const OwedFrame& o, const FrameAnswer& a) { Notes::Add("served " + std::to_string(o.id) + " " + Name(a.end)); },
 		        .wake_held          = [] { One()->Opened(); },
 		        .writer_fence       = [](int) { return dup(One()->fence); },
@@ -518,6 +519,38 @@ PICTURE_TEST(WorkerPrerecords) {
 }
 
 // Nothing is recorded or started ahead for a server that has failed, or for a player who has gone back to the game's own upscaler.
+// The translator throws a frame's commands away: nothing of it is owed, a stop does not wait for it, and the same frame can come again under its number.
+PICTURE_TEST(WorkerWithdraws) {
+	Desk d({.prerecord = true});
+	d.Play(1); // (with a note: this server takes frames ahead)
+	Notes::The().Take();
+	d.Owe(2, [](OwedFrame& o) { o.numbers.render = {1280, 720}; });
+	d.Do(); // the server has recorded its job
+	const auto first = d.f.server->Take<Wire::WireFrame>();
+	CHECK(first.magic == Wire::kPrepMagic && first.id == 2 && first.rw == 1280);
+	CHECK(d.worker.Withdraw(2) != nullptr && d.worker.Find(2) == nullptr && d.worker.ImagesUse() == ImageUse::None && d.worker.Withdraw(2) == nullptr);
+	d.Owe(2, [](OwedFrame& o) { o.numbers.render = {1920, 1080}; }); // (before the worker has got to the first one's end)
+	d.Do();
+	CHECK(Notes::The().Take() == "withdrawn 2" && d.worker.GateWords()[2] != 2);
+	CHECK(d.f.server->Take<Wire::WireGo>().cancel == 1); // the first one's job goes, and the server records the second one's
+	const auto second = d.f.server->Take<Wire::WireFrame>();
+	CHECK(second.magic == Wire::kPrepMagic && second.id == 2 && second.rw == 1920);
+	d.f.server->Done(2);
+	d.worker.InputsDone(2, true);
+	d.Do();
+	const auto go = d.f.server->Take<Wire::WireGo>();
+	CHECK(go.id == 2 && go.cancel == 0 && Notes::The().Take().find("gate 2 picture") != std::string::npos);
+
+	d.Owe(3, [](OwedFrame& o) { o.late_reader = true; }); // a packet's: its slot
+	CHECK(d.worker.SlotRead(3) && d.worker.Withdraw(3) != nullptr && !d.worker.SlotRead(3) && d.worker.ImagesUse() == ImageUse::None);
+	d.Owe(4, [](OwedFrame& o) { o.gated = false; }); // copies of guides alone
+	d.Do();
+	Notes::The().Take();
+	CHECK(d.worker.Withdraw(4) != nullptr);
+	d.Do();
+	CHECK(Notes::The().Take().empty());
+}
+
 PICTURE_TEST(WorkerDoesNothingAheadInVain) {
 	{
 		Desk d({.prerecord = true});

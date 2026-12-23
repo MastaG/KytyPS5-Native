@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,6 +27,7 @@
 #include "graphics/picture/gpu/kfd.h"
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/gameRun.h"
+#include "graphics/picture/run/written.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/sharedImages.h"
 #include "graphics/presentation/postFx.h"
@@ -135,14 +137,34 @@ GameRun& g_run = *new GameRun(kEmulator); // (never freed: gameRun.h)
 
 namespace {
 thread_local bool t_display_recorded = false; // FgDisplayRecorded: the translator asks for it apart
+thread_local std::shared_ptr<Written>* t_written = nullptr; // the Translation under way on this thread
+
+WrittenNow Now() { return WrittenNow(t_written); }
+uint64_t MarkUse(Upscale::Reader reader, uint64_t id) {
+	const uint32_t before = g_run.upscaler.LatestUse(reader);
+	const uint64_t at     = g_run.upscaler.MarkUse(reader, id);
+	if (at == 0 || !Now()) return at;
+	auto& mark = Now()->marks[static_cast<size_t>(reader)];
+	mark       = {.before = mark ? mark->before : before, .after = g_run.upscaler.LatestUse(reader)};
+	return at;
+}
 } // namespace
 
 
 // ---- run/record.h: the translator ----
+Translation::Translation() { t_written = &written_; }
+void Translation::Translated() {
+	if (t_written == &written_) t_written = nullptr;
+}
+Translation::~Translation() {
+	Translated();
+	if (written_ != nullptr) g_run.frames.TakeBack(*written_);
+}
+void BufferEnds() { g_run.frames.BufferEnds(); }
 bool Enabled() { return g_run.choices.Offered(); }
 bool TaaWanted() { return g_run.frames.TaaWanted(); }
 void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t ud_have, bool compute_ring) {
-	g_run.frames.TaaDispatch({.packet = packet, .shader = shader, .ud = ud, .have = ud_have, .compute_ring = compute_ring});
+	g_run.frames.TaaDispatch({.packet = packet, .shader = shader, .ud = ud, .have = ud_have, .compute_ring = compute_ring}, Now());
 }
 void TaaNoteIndirect(uint64_t shader, bool compute_ring) { g_run.frames.TaaIndirect(shader, compute_ring); }
 void NoteKeepTaaShader(uint64_t shader, bool dispatch) { g_run.frames.MayKeepTaa(shader, dispatch); }
@@ -153,27 +175,27 @@ bool TaaRasterShaderMatch(uint64_t shader) { return g_run.frames.IsDrawnTaa(shad
 bool TaaRasterConsumerMatch(uint64_t shader) { return g_run.frames.ReadsDrawnTaa(shader); }
 void TaaRasterCapture(uint64_t shader, const uint32_t* ud, uint32_t have, uint64_t output) { g_run.frames.TaaDraw(shader, ud, have, output); }
 bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have, uint64_t output, uint64_t history, uint32_t w, uint32_t h, Boundary* boundary) {
-	return g_run.frames.TakeRasterBoundary(packet, ps, ud, have, output, history, {w, h}, boundary);
+	return g_run.frames.TakeRasterBoundary(packet, ps, ud, have, output, history, {w, h}, boundary, Now());
 }
-bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary* out) { return g_run.frames.TakeBoundary(packet, shader, compute_ring, out); }
-bool SkipFsr3Dispatch(uint64_t packet) { return g_run.frames.SkipDispatch(packet); }
+bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary* out) { return g_run.frames.TakeBoundary(packet, shader, compute_ring, out, Now()); }
+bool SkipFsr3Dispatch(uint64_t packet) { return g_run.frames.SkipDispatch(packet, Now()); }
 uint32_t CompositeUserData() { return Adapters::Composite::LastPassUserData(g_run.title.Profile()); }
 bool CompositeDrawCount(uint32_t count) {
 	const auto& pass = g_run.title.Profile().last_pass;
 	return pass && std::find(pass->vertex_counts.begin(), pass->vertex_counts.end(), count) != pass->vertex_counts.end();
 }
 bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud_have, Boundary* out, uint64_t* replacement_ud) {
-	return g_run.frames.TakeComposite(packet, ps, ud, ud_have, out, replacement_ud);
+	return g_run.frames.TakeComposite(packet, ps, ud, ud_have, out, replacement_ud, Now());
 }
 bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool compute_ring, bool cond_exec, bool barrier, Boundary* out) {
-	return g_run.frames.TakePacket(packet, body, count, {compute_ring, cond_exec, barrier}, out);
+	return g_run.frames.TakePacket(packet, body, count, {compute_ring, cond_exec, barrier}, out, Now());
 }
 void PssrObserveDispatch(uint64_t shader, uint64_t table) { g_run.frames.PacketDispatch(shader, table); }
 uint64_t RefDoneAddr(uint64_t id, bool compute) {
-	return g_run.upscaler.MarkUse(compute ? Upscale::Reader::Compute : Upscale::Reader::Graphics, id);
+	return MarkUse(compute ? Upscale::Reader::Compute : Upscale::Reader::Graphics, id);
 }
 uint64_t EarlyCopiesDoneAddr(uint64_t id, bool compute) {
-	return g_run.upscaler.MarkUse(compute ? Upscale::Reader::EarlyCompute : Upscale::Reader::EarlyGraphics, id);
+	return MarkUse(compute ? Upscale::Reader::EarlyCompute : Upscale::Reader::EarlyGraphics, id);
 }
 uint64_t StallStampAddr(uint64_t id, unsigned which) { return g_run.frames.StallStampAt(id, which); }
 UpscaleCalls UpscaleCallsBy() { return g_run.frames.CallsBy(); }
@@ -224,7 +246,10 @@ void OutputComplete(uint64_t id, bool reached) { g_run.frames.OutputPassed(id, r
 bool EarlyStartWanted() { return g_run.frames.StartsEarly(); }
 bool BoundaryGated(uint64_t id) { return g_run.frames.Gated(id); }
 void BoundarySubmitted(uint64_t id, int fence_fd) { g_run.frames.Submitted(id, OwnedFd(fence_fd)); }
-void FgNoteFlip(int index) { g_run.flips.FlipPassed(index); }
+void FgNoteFlip(int index) {
+	g_run.flips.FlipPassed(index);
+	g_run.frames.FlipPassed();
+}
 
 // ---- run/present.h: VideoOut and the presenter ----
 FrameGenMode FrameGen() { return g_run.choices.Now().framegen; }

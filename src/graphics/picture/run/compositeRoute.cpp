@@ -6,6 +6,7 @@
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/composite/handover.h"
 #include "graphics/picture/adapters/composite/lastPassDraw.h"
+#include "graphics/picture/adapters/composite/otherPass.h"
 #include "graphics/picture/adapters/taa/adapter.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/settings.h"
@@ -44,27 +45,30 @@ void Frames::NoteStrictFrame(const Frame& s) const {
 	        Ull(counts.frames), Ull(counts.resets), s.res[kReactive].present ? 1 : 0,
 	        s.live_camera ? 1 : 0, s.n.near_plane, s.n.far_plane, s.n.fov_y, upscaler_.Flags());
 }
-bool Frames::TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have, Boundary* out, uint64_t* replacement_ud) {
+bool Frames::TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have, Boundary* out, uint64_t* replacement_ud,
+                           WrittenNow written) {
 	if (!choices_.UpscalesAtLastPass()) return false;
 	const auto pass = last_pass_shaders_.Of(ps, title_.Profile());
 	if (pass == Composite::LastPass::None) return false;
 	NoteLastPass(pass); // (also without an upscaler: its start waits for the first one)
 	// The game's TAA may be on another ring, and the next frame's come while this pass is looked at: it waits until this one is through. So does a stop of
 	// the upscaler, which asks under the lock what is owed before it lets the images go.
-	const QuietLock lock(mutex_);
-	const bool      taken = TakeLastPass({.packet = packet, .shader = ps, .ud = ud, .have = have}, pass, out, replacement_ud);
+	const QuietLock      lock(mutex_);
+	const LastPassChange change(*this, written);
+	const bool           taken = TakeLastPass({.packet = packet, .shader = ps, .ud = ud, .have = have}, pass, out, replacement_ud, written);
 	// What this frame's TAA has handed over ends with this pass, taken or not: the next frame may have no TAA of its own.
 	handover_.PassEnds();
 	return taken;
 }
 // The frame whose TAA was handed on, now with its scene. Nothing: this draw shows the game's own.
-bool Frames::TakeLastPass(const Taa::Pass& draw, Composite::LastPass pass, Boundary* out, uint64_t* replacement_ud) {
+bool Frames::TakeLastPass(const Taa::Pass& draw, Composite::LastPass pass, Boundary* out, uint64_t* replacement_ud, WrittenNow written) {
 	const auto&    title = title_.Profile();
 	const uint32_t at    = Composite::LastPassUserData(title);
 	if (!title_.Verified() || title_.Calibrating() || !upscaler_.Session().Running() || at + 1u >= 16u || ((draw.have >> at) & 3u) != 3u) return false;
-	if (const auto made_for = upscaler_.LastPass(); made_for != Composite::LastPass::None && made_for != pass && told_.variant()) {
-		LogJson("{\"event\":\"composite_variant_changed\",\"pass\":\"%s\"}", LastPassName(pass)); // (the upscaler was made for the other one's colours)
-	}
+	const auto made_for = upscaler_.LastPass();
+	const bool other    = made_for != Composite::LastPass::None && made_for != pass; // the upscaler was told of the other one's colours
+	other_pass_.Drawn(other);
+	if (other && told_.variant()) LogJson("{\"event\":\"composite_variant_changed\",\"pass\":\"%s\"}", LastPassName(pass));
 	const int  level = choices_.Now().level;
 	const auto scene = title_.LastPassScene();
 	const auto in    = last_pass_reader_.Read(draw.ud, draw.have, title, {scene.scene_format, Titles::LevelSize(level)}, handover_.Armed(), MonoSec());
@@ -77,10 +81,12 @@ bool Frames::TakeLastPass(const Taa::Pass& draw, Composite::LastPass pass, Bound
 	if (!frame) return false;
 	const auto s = std::make_shared<Frame>(*frame);
 	s->id        = ++sequence_;
+	if (written) written->frames.push_back({.id = s->id, .before = nullptr});
+	if (other) s->for_upscaler = false; // (frame generation still gets its depth and motion)
 	if (strict) NoteStrictFrame(*s);
 	emulator_.picture_made(*s);
 	if (!Insert(s, false, false, out)) return false;
-	if (strict && out->gate != 0) handover_.HandedOver();
+	if (out->gate != 0) handover_.HandedOver();
 	if (out->gate == 0) {
 		// Guides alone: the upscaler does not take this frame, so its image holds an earlier one. The draw keeps the game's own table.
 		out->reads_images = s->early_guides;

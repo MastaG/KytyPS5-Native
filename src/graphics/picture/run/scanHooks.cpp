@@ -53,6 +53,7 @@ bool Frames::WaitsFor(uint64_t packet) {
 	if (consumer_taa_ != nullptr && consumer_taa_->packet == packet) {
 		return true;
 	}
+	if (std::any_of(strays_.begin(), strays_.end(), [&](const Stray& s) { return s.packet == packet; })) return true;
 	return std::any_of(pending_.begin(), pending_.end(), [&](const auto& s) {
 		return s->packet == packet || s->job_packets[0] == packet || s->job_packets[1] == packet || s->job_packets[2] == packet;
 	});

@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "graphics/picture/gpu/touchedRegisters.h"
@@ -25,6 +26,28 @@ namespace Picture::Run {
 
 // What the translator restores from its own shadow of the title's state after the inserted work.
 using Gpu::kTouchedSh;
+
+// ---- One translation of a command buffer, or of a part of one ----
+// What the functions below do on this thread between its making and Translated counts once Accept says that the commands go to the GPU. Commands can be thrown
+// away instead: refused and translated once more in another way, left to Kyty's own command processor, or dropped with the rest of their buffer. What they did
+// is taken back then, at the end of this object: nobody waits for their frames any more, and those of the game's wait for their passes again. One at a time on
+// a thread, which is where it is made; from Translated on it can go to another. It costs nothing while no frame is met.
+struct Written;
+class Translation {
+public:
+	Translation();
+	~Translation();
+	Translation(Translation&& other) noexcept: written_(std::move(other.written_)) {} // (from Translated on)
+	Translation& operator=(Translation&&) = delete;
+
+	void Translated();
+	void Accept() { written_ = nullptr; }
+
+private:
+	std::shared_ptr<Written> written_;
+};
+// No other translation of this buffer comes: a frame that was taken back and not met again since is over.
+void BufferEnds();
 
 bool Enabled(); // the running game is one that Kyty can upscale (desk.h, TitleSupported)
 

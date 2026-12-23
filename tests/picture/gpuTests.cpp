@@ -293,10 +293,10 @@ PICTURE_TEST(GpuControlMap) {
 	         {SetId::CompositeWide, 0x1A000, 320, 64}, {SetId::EarlyMask, 0x1F000, 64, 64},   {SetId::Pssr, 0x20000, 128, 32},
 	         {SetId::PssrPack, 0x21800, 128, 64},   {SetId::PssrExposure, 0x23A00, 16, 64},   {SetId::PssrTm, 0x24000, 192, 64},
 	         {SetId::Mv, 0x27200, 128, 64},         {SetId::HistoryScale, 0x29200, 128, 64},
-	         {SetId::EarlyMv, 0x2B200, 128, 64}}) {
+	         {SetId::EarlyMv, 0x2B200, 128, 64},     {SetId::HistoryPlain, 0x2D200, 128, 64}}) {
 		CHECK(Get(o.id).at == o.at && Get(o.id).stride == o.stride && Get(o.id).count == o.count);
 	}
-	CHECK(kControlBytes == 0x2E000 && kSlots == 64 && kTablesPerSlot == 10);
+	CHECK(kControlBytes == 0x30000 && kSlots == 64 && kTablesPerSlot == 10);
 }
 
 PICTURE_TEST(GpuControlMapCheck) { // what the static_assert would catch

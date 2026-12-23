@@ -16,6 +16,10 @@ namespace Picture::Adapters::Fsr3 {
 
 // The passes of a frame that are looked at, in their order: prepare_inputs, prepare_reactivity, luma_instability, accumulate.
 inline constexpr uint32_t kPasses[] = {0, 4, 5, 6};
+// Whether the pass writes what the frame shows: accumulate, or accumulate_sharpen, behind which a sharpening pass comes.
+constexpr bool MakesPicture(uint32_t pass) {
+	return pass == 6 || pass == 7;
+}
 
 // An image that a job binds, by the name FidelityFX gives it.
 struct Bound {

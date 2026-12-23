@@ -44,6 +44,7 @@ private:
 	[[nodiscard]] Upscale::Way WayOfFrame() const;
 	void                       Complete(Upscale::FrameNumbers& n);
 	void                       InputsDone(const Upscale::OwedFrame& f, bool reached);
+	void                       Withdrawn(const Upscale::OwedFrame& f);
 	void                       Served(const Upscale::OwedFrame& f, const Upscale::FrameAnswer& a);
 
 	void LogFrame(const Adapters::CapturedFrame& s, uint8_t reset) const;

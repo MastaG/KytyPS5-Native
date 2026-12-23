@@ -80,6 +80,20 @@ void FrameWorker::Owe(std::shared_ptr<OwedFrame> frame) {
 	if (prerecord) Queue({.id = id, .kind = Kind::Recorded, .fence = {}});
 }
 
+std::shared_ptr<const OwedFrame> FrameWorker::Withdraw(uint64_t id) {
+	std::shared_ptr<const OwedFrame> frame;
+	{
+		std::lock_guard lock(owed_mutex_);
+		if (LateReader& r = readers_[SlotOf(id)]; r.id == id) r = {};
+		const auto it = owed_.find(id); // (the worker holds on to a frame in this list only between Submitted and the end of its turn)
+		if (it == owed_.end()) return nullptr;
+		frame = std::move(it->second.frame);
+		owed_.erase(it);
+	}
+	if (frame->gated) Queue({.id = id, .kind = Kind::Withdrawn, .fence = {}, .withdrawn = frame}); // (what the server has recorded for it goes)
+	return frame;
+}
+
 void FrameWorker::InputsDone(uint64_t id, bool reached) {
 	Queue({.id = id, .kind = reached ? Kind::InputsDone : Kind::NotReached, .fence = {}});
 }
@@ -163,6 +177,10 @@ void FrameWorker::Turn(std::chrono::milliseconds wait) {
 			break;
 		case Kind::Submitted:
 			if (link != nullptr) StartEarly(*work, *link);
+			break;
+		case Kind::Withdrawn:
+			if (link != nullptr && link->Prepared(work->id)) link->DropPrepared();
+			hooks_.withdrawn(*work->withdrawn);
 			break;
 	}
 }

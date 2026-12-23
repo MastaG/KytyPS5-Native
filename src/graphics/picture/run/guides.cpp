@@ -120,6 +120,10 @@ void Guides::Emit(Adapters::CapturedFrame& frame, uint32_t slot, unsigned& table
 	                                        .luminance      = title_.Calibrating()};
 	copy_.Emit(frame, needs, slot, table, compute_ring, out);
 }
+void Guides::Withdraw(int set, uint64_t frame) {
+	images_.sets.Drop(set);
+	images_.pictures.Withdraw(frame);
+}
 void Guides::Complete(int set, bool reached) {
 	const bool calibrating = title_.Calibrating(); // (frame generation waits for it: the set is free again when it has been read)
 	if (reached && calibrating) {

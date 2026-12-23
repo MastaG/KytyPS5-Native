@@ -154,11 +154,22 @@ void EmitOutput(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const 
 		} else {
 			EmitPlainScale(plain, at, own, s.res[kColor].t, s.n.render, output, size, plane.pitch);
 		}
+		if (s.raster_history.present) { // (or the game's TAA, which takes over now, would build on the frame before this one)
+			ScaleExposed(plain, at, at.Own(SetId::HistoryPlain), s.res[kColor].t, s.n.render, s.raster_history.t, size, plane.pitch, 1.0f);
+		}
 		*at.page.Table(at.Own(SetId::FailFlags)) = 1u;
 		Gpu::RunIf(out, at.page.TableVa(at.Own(SetId::FailFlags)), plain, at.compute_ring);
 	}
 	*at.page.Table(at.Own(SetId::Flags)) = 0u;
 	Gpu::RunIf(out, at.page.TableVa(at.Own(SetId::Flags)), work, at.compute_ring);
+}
+
+void EmitLastPassStandIn(Gpu::Words& out, FrameTables& at, const CapturedFrame& s) {
+	Gpu::Words work;
+	EmitPlainScale(work, at, at.Take(2), s.res[kColor].t, s.n.render, s.res[kOutput].t, Extent(s, kOutput)); // (tables that EmitOutput takes on the other ways)
+	Gpu::WaitForWrites(work, at.compute_ring);
+	*at.page.Table(at.Own(SetId::FailFlags)) = 1u;
+	Gpu::RunIf(out, at.page.TableVa(at.Own(SetId::FailFlags)), work, at.compute_ring);
 }
 
 } // namespace Picture::Adapters

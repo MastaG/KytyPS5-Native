@@ -52,6 +52,9 @@ public:
 	// Notes frame `id` as the latest of this kind that uses the images, and answers where the GPU writes the id at the end of that work. 0:
 	// nothing to write.
 	uint64_t Mark(Reader reader, uint64_t id);
+	// That work was never given to the GPU: `marked`, if it is still the latest, is no reader; the one before it was `before` (Latest, before Mark).
+	void                   Unmark(Reader reader, uint32_t marked, uint32_t before) { last_[static_cast<size_t>(reader)].compare_exchange_strong(marked, before); }
+	[[nodiscard]] uint32_t Latest(Reader reader) const { return last_[static_cast<size_t>(reader)].load(); }
 
 private:
 	using Marks = std::array<uint32_t, static_cast<size_t>(Reader::Count)>;

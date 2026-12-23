@@ -19,10 +19,13 @@ inline constexpr const char* kNotInTheFiles  = "it is not part of the upscaler f
 inline constexpr const char* kWaitsForMemory = "the game needs the memory. It starts by itself when there is enough";
 inline constexpr const char* kUnusable       = "it can't use the picture of this scene";
 inline constexpr const char* kFirstScene     = "it starts with the game's first 3D scene";
+inline constexpr const char* kNoSceneNow     = "it finds no 3D scene in the game's picture now";
 inline constexpr const char* kLearnsPicture  = "Kyty is learning this game's picture, about a minute of play";
 inline constexpr const char* kNoMemoryNow    = "there is not enough memory for it right now";
 inline constexpr const char* kPacketsUnknown = "Kyty hasn't learned this game's PSSR picture yet";
 inline constexpr const char* kOldProfile     = "its upscaler profile is from an older Kyty";
+
+inline constexpr double kLastsSeconds = 5.0; // less than this without the upscaler is not worth a word
 
 // Why frame generation stands still when the shown pictures have no frame it knows; empty: they have one. A `why` for a Shortfall that waits.
 std::string WhyNoGuides(NoGuides why);
@@ -67,11 +70,13 @@ struct UpscalerFacts {
 	Size refused_size;            // a render size the route before the last pass has refused for a while
 	bool jitter_refused  = false;
 	bool images_refused  = false; // for a while no frame's images have fitted the upscaler's
+	double idle_seconds    = 0;      // for how long the game has shown pictures of which the running upscaler got none (run/idleTime.h)
+	bool   idle_refused    = false;  // and it asks for upscaling all the same
 	bool calibration_waits = false;  // for memory
 	std::function<bool()> calibrating = [] { return false; }; // whether the game's TAA is still being measured; asked only when nothing else is left to say
 };
 struct UpscalerAnswer: Shortfall {
-	bool               starting = false; // it has not run yet
+	bool               starting = false; // it has not run yet, or there is no scene for it now: nothing of the game's upscales in its place
 	[[nodiscard]] bool AsAsked() const { return running.empty(); }
 };
 UpscalerAnswer UpscalerState(const UpscalerFacts& facts);
