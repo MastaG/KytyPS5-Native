@@ -1,8 +1,8 @@
 #pragma once
 // What tests/PictureGoldenTests.cpp runs the upscaler (picture/run/) in: a machine without a GPU, a game or a helper
 // program, in which the same frame always gives the same words.
-//   - all of graphics/picture is linked as it is, but for what needs Vulkan or FidelityFX; the test reaches the run's variables through
-//     run/state.h;
+//   - all of graphics/picture is linked as it is, but for what needs Vulkan or FidelityFX, with native_gpu/nativeUpscaler.cpp; the test reaches
+//     into the run through what is under "Inside the upscaler" below;
 //   - time stands still until a case moves it (Advance), no thread runs (a case runs what it needs of the ones that were started:
 //     HelperStarts), and the helper program is an answer to the layout message. The C library's functions for these are replaced for
 //     the whole program, so that holds for every module and for the C++ library, wherever the code moves;
@@ -81,9 +81,9 @@
 #include "loader/renderModeTable.h"
 #include "loader/systemContent.h"
 
-namespace NativeUpscaler {
-extern Picture::Run::GameRun& g_run; // (nativeUpscaler.cpp)
-} // namespace NativeUpscaler
+namespace Picture::Run {
+extern GameRun& g_run; // (nativeUpscaler.cpp)
+} // namespace Picture::Run
 namespace NU = NativeUpscaler;
 
 namespace Golden {

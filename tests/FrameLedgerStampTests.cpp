@@ -5,8 +5,9 @@
 #include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/nativePassCapture.h"
 #include "graphics/native_gpu/nativePm4.h"
-#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/run/marks.h"
+#include "graphics/picture/run/record.h"
 #include "picture/fakeKfd.h"
 
 #include <array>
@@ -172,7 +173,7 @@ bool WwatchArmed() { return false; }
 void WwatchArm(uint64_t) {}
 void WwatchGpuWrite(uint64_t, uint64_t, uint64_t, bool, bool) {}
 } // namespace Libs::Graphics::NativeGpu
-namespace NativeUpscaler {
+namespace Picture::Run {
 bool Enabled() { return true; }
 bool TaaWanted() { return true; }
 bool     StartsUpscaleCall(uint64_t shader) { return shader == kTaa; }
@@ -231,7 +232,7 @@ bool     FgHdrReplayWanted() { return false; }
 bool     FgHdrUiSnapshot(uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, bool, std::vector<uint32_t>&) { return false; }
 bool     FgHdrUiBlendReplay(const uint32_t*, uint32_t, std::vector<uint32_t>&, uint64_t*) { return false; }
 bool     FgHdrReplayDraw(const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
-} // namespace NativeUpscaler
+} // namespace Picture::Run
 
 void StampTests() {
 	Picture::LogSetSink([](const char*) {});

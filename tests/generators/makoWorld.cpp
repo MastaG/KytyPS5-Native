@@ -4,7 +4,7 @@
 #include "generators/standInProgram.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/render.h"
-#include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/picture/run/present.h"
 #include "picture/check.h"
 
 #include <algorithm>
@@ -172,7 +172,7 @@ void DbgExitIfHandler(char const*, char const*, int) {
 }
 } // namespace Common
 
-namespace NativeUpscaler {
+namespace Picture::Run {
 bool FgHasHudless() {
 	return g_world->has_way;
 }
@@ -201,4 +201,4 @@ bool FgTake(uint64_t after, FgFrame* out, uint64_t /*want*/) {
 void FgRelease(int /*set*/) {
 	g_held--;
 }
-} // namespace NativeUpscaler
+} // namespace Picture::Run

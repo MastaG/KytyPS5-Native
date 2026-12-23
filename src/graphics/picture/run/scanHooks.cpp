@@ -18,7 +18,7 @@ namespace {
 using namespace Adapters; // (the images by role: kColor ... kDilatedDepth)
 } // namespace
 
-// ---- KYTY_NATIVE_GPU_PASSTHROUGH: which draws and dispatches the functions of nativeUpscaler.h act on (picture/adapters/passFilter.h) ----
+// ---- Which draws and dispatches the functions of record.h act on (adapters/passFilter.h) ----
 uint32_t Frames::Hooks() {
 	uint32_t m = 0;
 	if (hooks_shaders_.Get([this] { return !PassRoles(title_.Profile()).Empty(); })) m |= kPtHookShader;

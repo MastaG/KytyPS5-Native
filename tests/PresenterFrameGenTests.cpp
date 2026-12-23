@@ -3,8 +3,8 @@
 // remember what they were asked. What must hold whatever happens is checked at every step; the cases that once went wrong are named below.
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/render.h"
-#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/run/present.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/frameGenPresenter.h"
@@ -124,7 +124,7 @@ void Show() { // the layers reach the display
 		g.shown.push_back(serial);
 	}
 }
-bool GuidesOf(NativeUpscaler::FgFrame* out, uint64_t boundary) {
+bool GuidesOf(Picture::Run::FgFrame* out, uint64_t boundary) {
 	if (boundary == 0 || g.Chance(g.refuse)) return false;
 	out->set = g.next_set++;
 	out->seq = boundary;
@@ -137,7 +137,7 @@ void Read(int set) { // the generator has it, and gives it back
 } // namespace
 
 // ---- The stage and the front ----
-namespace NativeUpscaler {
+namespace Picture::Run {
 FrameGenMode FrameGen() { return g.grant.choice.maker == Maker::None ? FrameGenMode::Off : FrameGenMode::Fsr3; }
 bool         FrameGenRuns() { return g.grant.choice.maker != Maker::None; }
 Grant        FgAllowed() { return g.grant; }
@@ -167,7 +167,7 @@ uint32_t FgDepthFlags() { return 0; }
 int      FgBufferFd(uint64_t*, uint64_t*) { return -1; }
 bool     FgTake(uint64_t, FgFrame*, uint64_t) { return false; }
 void     FgRelease(int set) { CHECK(g.sets.erase(set) == 1); }
-} // namespace NativeUpscaler
+} // namespace Picture::Run
 namespace Libs::Graphics::MakoModel {
 std::string HostPath() { return "/host"; }
 std::string HostPackage() { return "/package"; }
