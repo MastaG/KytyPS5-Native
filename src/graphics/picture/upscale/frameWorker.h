@@ -22,13 +22,14 @@
 
 namespace Picture::Upscale {
 
-struct OwedFrame { // (a caller derives from it what else it wants to find again in the hooks)
+struct OwedFrame {
 	uint64_t     id = 0;
 	FrameNumbers numbers;
 	bool         gated        = true;  // false: nothing is held back; only the end of its commands is waited for
 	bool         compute_ring = false; // the gate is on a compute ring
 	bool         pipelining   = true;
 	bool         late_reader  = false; // the output image is still read behind the gate, until ReaderPassed
+	std::shared_ptr<const void> carried; // the caller's: what it wants to find again in the hooks. Nobody here looks at it
 };
 
 // What a gated frame gets once its inputs are there. Asked for each frame then: the player may have changed the choice since.

@@ -30,10 +30,6 @@ unsigned long long Ull(uint64_t v) {
 	return v;
 }
 
-struct Handed: Upscale::OwedFrame {
-	std::shared_ptr<const CapturedFrame> captured;
-};
-
 // For tools/verify_contract.py --log: decoded from the descriptors the named jobs were verified with.
 void LogResources(const CapturedFrame& s) {
 	std::string list;
@@ -75,10 +71,10 @@ InFlight::InFlight(const Title& title, const Choices& choices, Upscaler& upscale
       dumps_(title.Switches().diagnostics, upscaler) {}
 
 const CapturedFrame& InFlight::Captured(const Upscale::OwedFrame& f) {
-	return *static_cast<const Handed&>(f).captured;
+	return *static_cast<const CapturedFrame*>(f.carried.get()); // (Owe has put it there: the one other place that knows what it is)
 }
 void InFlight::Owe(const std::shared_ptr<const CapturedFrame>& s) {
-	auto f     = std::make_shared<Handed>();
+	auto f     = std::make_shared<Upscale::OwedFrame>();
 	f->id      = s->id;
 	f->numbers = s->n;
 	if (s->gated) { // (only then has the start ended, whose thread writes what the images are; and only then does anybody ask for these sizes)
@@ -90,7 +86,7 @@ void InFlight::Owe(const std::shared_ptr<const CapturedFrame>& s) {
 	f->compute_ring = s->compute_ring;
 	f->pipelining   = s->stage != kPssrStage;
 	f->late_reader  = s->stage == kPssrStage;
-	f->captured     = s;
+	f->carried      = s;
 	worker_.Owe(std::move(f));
 	worker_.Start();
 }
