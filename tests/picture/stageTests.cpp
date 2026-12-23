@@ -495,6 +495,15 @@ PICTURE_TEST(StageOtherLines) { // MAKO FG with KYTY_MAKO_FG_GUIDE_LINES: FSR 3'
 	CHECK(w.Is(State::Running) && w.made.choice == kRuntime && w.images.Layout().plane.h == 1080 && w.kfd.freed == 1);
 }
 
+PICTURE_TEST(StageOfACalibrationWithoutMemory) { // both from the game's start: the player reads one reason, the one that holds
+	World w;
+	w.facts.measuring = true;
+	w.free            = 60;
+	w.Choose(kFsr3);
+	w.Look(20);
+	CHECK(w.Is(State::Waiting, Why::Memory) && w.notices == 1 && w.kfd.created == 0);
+}
+
 PICTURE_TEST(StageCalibrationAndUpscaler) { // the upscaler starts as the calibration ends: it waits for the buffer, which is not lent out for good
 	const auto may_start = [](const World& w) { return Memory::MayTake(Memory::Stage::Upscaler, {.framegen_holds = w.stage.Holds()}); };
 	World      w;
