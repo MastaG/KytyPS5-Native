@@ -18,9 +18,10 @@
 //              Added: the scene's image is copied before the HUD; the HUD's pass is drawn onto the copy with an empty HUD, for its dither;
 //              the last pass is drawn once from the copy and the display copied; the game's own draw then covers it (hdrHud.h).
 //
-// Several can hold at once: the first that has made a frame's picture is the frame's (FrameGen::HudPictures::Has). `hdr` has to see the last
-// pass once before it can work, so the first frame gets the copy of `display`, with the HUD in it. The HUD of such a frame moves with the scene,
-// as it does in a title that has none of these.
+// Several can hold at once: the first that has made a frame's picture is the frame's (FrameGen::HudPictures::Has). In HDR `display` stands beside
+// `hdr` for a game that shows its SDR pass all the same; after the HDR pass the HUD is in the display, and there is nothing to copy
+// (Hudless::ComesBeforeHud). `hdr` has to see the last pass once and to get its memory, so the first two frames have no picture. The HUD of a
+// frame without one moves with the scene, as it does in a title that has none of these ways.
 #pragma once
 #include "graphics/picture/facts/titleProfile.h"
 

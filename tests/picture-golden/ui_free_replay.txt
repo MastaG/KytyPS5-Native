@@ -64,3 +64,4 @@ title PPSA21564 01.019.000
   log: {"event":"hudless_composite","address":"0x2100000400","hash":"0x03e6416939305c8c","main":1,"hdr":0}
   log: {"event":"hudless_replay_inputs","have":65535,"scene_format":71,"ui_format":71}
   log: {"event":"hudless","boundary":61,"slot":0,"size":[3840,2160],"scene":"0x750000000"}
+  log: {"event":"hudless_display","target":"0x750000000","size":[3840,2160],"tile":27,"format":9,"order":1}

@@ -9199,38 +9199,25 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				// `replay` in graphics/picture/adapters/hud/ways.h.
 				// Replay only this profiled full-screen composite, with transparent UI, then draw its real UI below.
 				if (!skipped && labels && !cond.active && body_count >= 1 && (bptr[0] == 3 || bptr[0] == 4) && NativeUpscaler::FgHudlessShaderMatch(raster_ps)) {
-					const uint32_t info = reg(cx, kCbColor0Info), a2 = reg(cx, kCbColor0Attrib2), a3 = reg(cx, kCbColor0Attrib3);
-					const uint32_t w = ((a2 >> 14u) & 0x3fffu) + 1u, h = (a2 & 0x3fffu) + 1u;
-					const uint32_t tile = (a3 >> 14u) & 31u;
-					// The exercised video-out layout: 10_10_10_2, UNORM, standard order, no DCC or MSAA.
-					const bool layout_ok = ((info >> 2u) & 31u) == 9u && ((info >> 8u) & 7u) == 0u && ((info >> 11u) & 3u) == 1u &&
-					    (info & kCbDccEnable) == 0 && tile == 27u && reg(cx, kCbColor0View) == 0;
-					{
-						uint32_t ud[32] {}, have = 0;
-						for (uint32_t i = 0; i < 32; ++i) if (const auto* v = sh.Find(0x00Cu + i)) { ud[i] = *v; have |= 1u << i; }
-						const uint64_t ps = (static_cast<uint64_t>(reg(sh, 0x008u)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x009u) & 0xffu) << 40u);
-						std::vector<uint32_t> replay;
-						uint32_t              hud_register = 0;
-						const bool replay_ok = NativeUpscaler::FgHudlessReplayDraw(ps, ud, have, replay, &hud_register);
-						if (replay_ok && !layout_ok) {
-							static std::atomic<unsigned> rejected {0};
-							if (rejected.fetch_add(1) < 3) std::fprintf(stderr, "[frame generation] replay layout: info=0x%x a3=0x%x view=0x%x size=%ux%u\n", info, a3, reg(cx, kCbColor0View), w, h);
-						}
-						if (replay_ok && layout_ok) {
+					const auto target = Picture::Adapters::Hud::DisplayTargetOf([&](uint32_t off) { return reg(cx, off); });
+					uint32_t   ud[32] {}, have = 0;
+					for (uint32_t i = 0; i < 32; ++i) if (const auto* v = sh.Find(0x00Cu + i)) { ud[i] = *v; have |= 1u << i; }
+					std::vector<uint32_t> replay;
+					uint32_t              hud_register = 0;
+					if (NativeUpscaler::FgHudlessReplayDraw(raster_ps, target, ud, have, replay, &hud_register) &&
+					    NativeUpscaler::FgNoteDisplayWrite(target.base)) { // (only a display buffer is copied)
+						body.insert(body.end(), replay.begin(), replay.end());
+						body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size);
+						for (uint32_t i = hud_register; i < hud_register + 8; ++i) EmitSet(body, IT_SET_SH_REG, 0x00Cu + i, PatchSh(0x00Cu + i, ud[i]), false);
+						emit_barrier_raw(true); // all pixel/CB writes visible to the copy's image reads
+						replay.clear();
+						if (NativeUpscaler::FgHudlessDisplayCopy(target, replay)) {
+							ScanShadowFeature(kScanFeatFgHudless);
 							body.insert(body.end(), replay.begin(), replay.end());
-							body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size);
-							for (uint32_t i = hud_register; i < hud_register + 8; ++i) EmitSet(body, IT_SET_SH_REG, 0x00Cu + i, PatchSh(0x00Cu + i, ud[i]), false);
-							emit_barrier_raw(true); // all pixel/CB writes visible to the copy's image reads
-							replay.clear();
-							const uint64_t base = (static_cast<uint64_t>(reg(cx, kCbColor0Base)) << 8u) | (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt) & 0xffu) << 40u);
-							if (NativeUpscaler::FgHudlessReplayCopy(base, w, h, tile, replay)) {
-								ScanShadowFeature(kScanFeatFgHudless);
-								body.insert(body.end(), replay.begin(), replay.end());
-								emit_barrier_raw(true);
-								for (const uint32_t off: NativeUpscaler::kTouchedSh) {
-									const auto* v = sh.Find(off);
-									EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, v != nullptr ? *v : 0u), true);
-								}
+							emit_barrier_raw(true);
+							for (const uint32_t off: NativeUpscaler::kTouchedSh) {
+								const auto* v = sh.Find(off);
+								EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, v != nullptr ? *v : 0u), true);
 							}
 						}
 					}
@@ -9240,8 +9227,8 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				// `hdr` in graphics/picture/adapters/hud/ways.h: the title's last pass is full screen and does not blend, so its own draw covers
 				// the added one.
 				if (!skipped && !m_compute_ring && labels && !cond.active && body_count >= 1 && bptr[0] == 3 &&
-				    (NativeUpscaler::FgHudlessDisplayWanted() || NativeUpscaler::FgHdrReplayWanted())) {
-					const uint32_t info = reg(cx, kCbColor0Info), a2 = reg(cx, kCbColor0Attrib2), a3 = reg(cx, kCbColor0Attrib3);
+				    NativeUpscaler::FgHdrReplayWanted()) {
+					const uint32_t info = reg(cx, kCbColor0Info), a2 = reg(cx, kCbColor0Attrib2);
 					const uint64_t cb0  = (static_cast<uint64_t>(reg(cx, kCbColor0Base)) << 8u) |
 					                     (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt) & 0xffu) << 40u);
 					const uint32_t cw = ((a2 >> 14u) & 0x3fffu) + 1u, ch = (a2 & 0x3fffu) + 1u;
@@ -9281,16 +9268,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 							for (uint32_t i = 0; i < 2; ++i) EmitSet(body, IT_SET_SH_REG, 0x00Cu + i, PatchSh(0x00Cu + i, ud[i]), false);
 						}
 					} else if (NativeUpscaler::FgHudlessShaderMatch(raster_ps)) {
-						Picture::Adapters::Hud::DisplayTarget target {};
-						target.base    = cb0;
-						target.width   = cw;
-						target.height  = ch;
-						target.tile    = (a3 >> 14u) & 31u;
-						target.format  = (info >> 2u) & 0x1fu;
-						target.order   = (info >> 11u) & 0x3u;
-						target.samples = ((reg(cx, kCbColor0Attrib) >> 12u) & 0x7u) + 1u;
-						target.dcc     = (info & kCbDccEnable) != 0;
-						target.view    = reg(cx, kCbColor0View) != 0;
+						const auto target = Picture::Adapters::Hud::DisplayTargetOf([&](uint32_t off) { return reg(cx, off); });
 						uint32_t ud[16] {}, have = 0;
 						for (uint32_t i = 0; i < 16; ++i) {
 							if (const uint32_t* v = sh.Find(0x00Cu + i); v != nullptr) { ud[i] = *v; have |= 1u << i; }
@@ -9333,19 +9311,8 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				// composite route is not the one drawing it (the game's dynamic resolution): once this draw has run the
 				// target holds this frame's scene without UI, so copy it as the frame generation HUD-less frame.
 				if (!skipped && !m_compute_ring && labels && !cond.active && body_count >= 1 && bptr[0] == 3 &&
-				    NativeUpscaler::FgHudlessDisplayWanted() && NativeUpscaler::FgHudlessShaderMatch(raster_ps)) {
-					const uint32_t info = reg(cx, kCbColor0Info), a2 = reg(cx, kCbColor0Attrib2), a3 = reg(cx, kCbColor0Attrib3);
-					Picture::Adapters::Hud::DisplayTarget target {};
-					target.base    = (static_cast<uint64_t>(reg(cx, kCbColor0Base)) << 8u) |
-					              (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt) & 0xffu) << 40u);
-					target.width   = ((a2 >> 14u) & 0x3fffu) + 1u;
-					target.height  = (a2 & 0x3fffu) + 1u;
-					target.tile    = (a3 >> 14u) & 31u;
-					target.format  = (info >> 2u) & 0x1fu;
-					target.order   = (info >> 11u) & 0x3u;
-					target.samples = ((reg(cx, kCbColor0Attrib) >> 12u) & 0x7u) + 1u;
-					target.dcc     = (info & kCbDccEnable) != 0;
-					target.view    = reg(cx, kCbColor0View) != 0;
+				    NativeUpscaler::FgHudlessDisplayWanted(raster_ps)) {
+					const auto target = Picture::Adapters::Hud::DisplayTargetOf([&](uint32_t off) { return reg(cx, off); });
 					// The copy is only ever of a video-out buffer (a draw into another surface with the composite's code
 					// leaves the HUD-less slots alone). FgNoteDisplayWrite answers that without recording it again.
 					std::vector<uint32_t> copy;

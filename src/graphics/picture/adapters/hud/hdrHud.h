@@ -40,7 +40,7 @@ public:
 		bool     dcc    = false;
 	};
 	// Before a draw of `shader` into `target`: something only at a frame's first HUD pass. When the copy is wanted for the first time its buffer
-	// is made, on a thread of its own, and there is none yet.
+	// is made, on a thread of its own, and there is none yet. A frame that gets no copy has no picture without HUD; the log says why.
 	bool SaveScene(const TitleProfile& title, uint64_t shader, const Target& target, Gpu::Words& out);
 	// Right after a SaveScene that said true, with the registers of the same draw. The colour target for the added draw; 0: do not add it.
 	uint64_t EmptyHud(const TitleProfile& title, const uint32_t* ud, uint32_t have, Gpu::Words& out);
@@ -60,13 +60,14 @@ private:
 		uint64_t     frame = 0;
 		Gpu::Texture from {};
 	};
-	[[nodiscard]] uint64_t CopyVa() const;            // where the copy begins
-	void                   MakeCopy(uint64_t bytes); // soon, on a thread of its own; once
+	[[nodiscard]] uint64_t CopyVa() const;                                                   // where the copy begins
+	const char*            Refuse(const Target& target) const;                               // why no copy can be made of it; null: one can
+	const char*            WaitsFor(const Target& target, const Gpu::LateBuffer::Use& copy); // what is missing for one now; null: nothing
 
 	const Gpu::ControlPage&     page_;
 	const FrameGen::RoleImages& images_;
 	PassFinder                  hud_passes_;
-	Gpu::LateBuffer             buffer_; // the copy, as large as the first target. A larger one later gets no picture without HUD.
+	Gpu::LateBuffer             buffer_; // the copy, with room for the largest picture without HUD: a game's output can grow while it runs
 
 	std::mutex                  mutex_;      // all below but the FirstFews
 	HudTarget                   hud_target_; // of the newest frame that had a HUD pass
@@ -74,7 +75,7 @@ private:
 	Saved                       saved_;      // what is in the copy
 	uint32_t                    saves_ = 0, empties_ = 0, replaces_ = 0; // the tables of each kind are used in turn
 	bool                        empty_written_ = false;                  // SetId::HdrEmptyUi
-	FirstFew                    target_refused_ {2}, saved_log_ {2}, no_hud_ {2}, emptied_ {2}, not_read_ {2}, learned_ {4}, replaced_ {2};
+	FirstFew                    target_refused_ {2}, waits_ {4}, saved_log_ {2}, no_hud_ {2}, emptied_ {2}, not_read_ {2}, learned_ {4}, replaced_ {2};
 };
 
 } // namespace Picture::Adapters::Hud

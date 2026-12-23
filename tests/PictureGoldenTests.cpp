@@ -1020,15 +1020,18 @@ void UiFreeReplay() { // the composite drawn once with an empty UI, then the dis
 		ud.Set(8, ui.fields, 32);
 		std::vector<uint32_t> ib;
 		uint32_t first = 0;
-		ShowCopy("draws it with an empty UI", NU::FgHudlessReplayDraw(ps, ud.r, ud.have, ib, &first), ib);
+		auto     display = Display(Hud::kChannelLayout2101010);
+		display.order    = Hud::kChannelOrderAlternate;
+		ShowCopy("draws it with an empty UI", NU::FgHudlessReplayDraw(ps, display, ud.r, ud.have, ib, &first), ib);
 		if (first != 8) Die("the translator would put other registers back than were set");
 		ib.clear();
-		ShowCopy("copies the display", NU::FgHudlessReplayCopy(kDisplayVa, 3840, 2160, 27, ib), ib);
+		ShowCopy("copies the display", NU::FgHudlessDisplayCopy(display, ib), ib);
 	});
 }
 void UiFreeHdr() { // the UI is blended into the scene before the last pass: a copy from before it, and the last pass drawn over that
 	TaaPass        t(2560, 1440, 2560, 1440);
-	const uint64_t blend = Shader(4, Inside::Profile().framegen.without_hud->hdr_hud_passes.at(0));
+	const auto&    passes = *Inside::Profile().framegen.without_hud;
+	const uint64_t blend = Shader(4, passes.hdr_hud_passes.at(0)), last = Shader(5, passes.hdr_composites.at(0));
 	const Texture  target = Tex(3840, 2160, kR11g11b10f, kSceneVa | 0x300u), ui = Tex(3840, 2160, kRgba16f, kUiVa);
 	NU::NoteTitleHdr(true);
 	UserData       blend_ud, last_ud;
@@ -1050,9 +1053,11 @@ void UiFreeHdr() { // the UI is blended into the scene before the last pass: a c
 			ShowCopy("draws the blend with an empty UI", NU::FgHdrUiBlendReplay(blend_ud.r, blend_ud.have, ib, &base), ib);
 			if (base != 0) Line("  into 0x%llx", static_cast<unsigned long long>(base));
 			ib.clear();
-			ShowCopy("draws the last pass over the copy", NU::FgHdrReplayDraw(last_ud.r, last_ud.have, ib), ib);
-			ib.clear();
-			ShowCopy("copies the display", NU::FgHudlessDisplayCopy(Display(Hud::kChannelLayout2101010), ib), ib);
+			const bool replayed = NU::FgHdrReplayDraw(last_ud.r, last_ud.have, ib);
+			ShowCopy("draws the last pass over the copy", replayed, ib);
+			ib.clear(); // (the translator copies after that draw, or after the game's own)
+			const bool copies = replayed || NU::FgHudlessDisplayWanted(last);
+			ShowCopy("copies the display", copies && NU::FgHudlessDisplayCopy(Display(Hud::kChannelLayout2101010), ib), ib);
 		});
 	};
 	t.Start();
@@ -1278,12 +1283,26 @@ void PssrBase() {
 	g.Start();
 	g.Play(2, "upscaled");
 }
+struct PssrGameWithoutFarPlane: PssrGame {
+	PssrGameWithoutFarPlane() {
+		LetIn().max_render = [](uint32_t* w, uint32_t* h) { *w = 2560, *h = 1440; };
+		e.depth_range[0]   = 10.0f;
+		e.depth_range[1]   = std::numeric_limits<float>::infinity();
+		e.issues           = Libs::Graphics::Pssr::kNonFiniteDepthRange;
+	}
+};
+void PssrGuidesInfinite() {
+	PssrGameWithoutFarPlane g;
+	g.Start();
+	g.Play(2, "the guide buffer is asked for");
+	Starts();
+	g.Play(3, "with guides");
+	const uint32_t depth = NU::FgDepthFlags();
+	Line("  the generators are told that the depth is inverted: %s, without a far plane: %s", YesNo((depth & Picture::Adapters::kDepthInverted) != 0),
+	     YesNo((depth & Picture::Adapters::kDepthInfinite) != 0));
+}
 void PssrBaseDynamic() {
-	LetIn().max_render = [](uint32_t* w, uint32_t* h) { *w = 2560, *h = 1440; };
-	PssrGame g;
-	g.e.depth_range[0] = 10.0f;
-	g.e.depth_range[1] = std::numeric_limits<float>::infinity();
-	g.e.issues         = Libs::Graphics::Pssr::kNonFiniteDepthRange;
+	PssrGameWithoutFarPlane g;
 	g.Start();
 	g.Play(2, "upscaled, no far plane, no profile");
 	g.Render(1600, 900);
@@ -1389,6 +1408,8 @@ const std::vector<Case>& Cases() {
 		    {"pssr_outside", "the route asked for where it does not exist", table, With(packets, fsr3), PssrOutside},
 		    {"pssr_old_profile", "Pro mode with a profile from an older Kyty", table, With(old, With(fsr3, {"KYTY_NATIVE_PSSR=hlx-hdr"})), PssrUnknown, true},
 		    {"pssr_guides", "with frame generation", table, With(packets, With(fsr3, guides)), PssrGuides, true},
+		    {"pssr_guides_infinite", "with frame generation, a camera without a far plane, no profile", engine,
+		     With({"KYTY_NATIVE_PSSR=hlx-hdr"}, With(fsr3, guides)), PssrGuidesInfinite},
 		    {"pssr_bridges", "colour compression and shadow repair", table,
 		     With(packets, With(dlss, {"KYTY_PSSR_TONEMAP_BRIDGE=1", "KYTY_PSSR_CB_SIL=1"})), PssrBridges, true},
 		    {"pssr_base", "the base console's PSSR, the render size set by the loader", table, With(packets, fsr3), PssrBase},

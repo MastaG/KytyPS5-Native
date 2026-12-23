@@ -8,6 +8,7 @@
 #include "picture/guideWorld.h"
 
 #include <array>
+#include <map>
 
 using namespace Picture;
 using namespace Picture::Adapters::Hud;
@@ -71,6 +72,12 @@ TitleProfile SceneTitle() { // PPSA01341
 }
 DisplayTarget Display(uint32_t format = kChannelLayout8888) {
 	return {.base = 0x1055c20000, .width = 3840, .height = 2160, .tile = 27, .format = format, .order = kChannelOrderStandard};
+}
+
+DisplayTarget ReplayDisplay() { // PPSA21564's: blue in the lowest bits
+	DisplayTarget t = Display(kChannelLayout2101010);
+	t.order         = kChannelOrderAlternate;
+	return t;
 }
 
 struct Registers {
@@ -171,6 +178,27 @@ PICTURE_TEST(HudDisplaysThatCanBeCopied) {
 	CHECK(has(why([](auto& t) { t.tile = 0; }), "linear") && has(why([](auto& t) { t.tile = 32; }), "linear"));
 	const auto ten = [](auto& t) { t.format = kChannelLayout2101010; };
 	CHECK(has(why(ten), "2_10_10_10") && why(ten, true).empty() && why([](auto&) {}, true).empty());
+	const auto order = [&](uint32_t to, bool ten_bit) {
+		return why([&](auto& t) { t.order = to, t.format = ten_bit ? kChannelLayout2101010 : kChannelLayout8888; }, true);
+	};
+	CHECK(order(kChannelOrderAlternate, true).empty() && has(order(kChannelOrderAlternate, false), "channel order"));
+	CHECK(has(order(2, true), "channel order") && has(order(3, true), "channel order")); // the reversed ones
+}
+
+PICTURE_TEST(HudDisplayFromRegisters) {
+	std::map<uint32_t, uint32_t> context {{0x318, 0x5a1055c2},
+	                                      {0x390, 0xab00005a},
+	                                      {0x31c, 9u << 2u | 1u << 11u | 1u << 15u},
+	                                      {0x3b0, 2559u << 14u | 1439u},
+	                                      {0x3b8, 27u << 14u | 0x3fffu}};
+	const auto target = [&] { return DisplayTargetOf([&](uint32_t offset) { return context[offset]; }); };
+	const auto t      = target();
+	CHECK(t.base == 0x5a5a1055c200 && t.width == 2560 && t.height == 1440 && t.tile == 27 && t.format == kChannelLayout2101010 && t.order == kChannelOrderAlternate);
+	CHECK(t.samples == 1 && !t.dcc && !t.view);
+	context[0x31b] = 1;
+	context[0x31c] |= 1u << 28u;
+	context[0x31d] = 2u << 12u;
+	CHECK(target().samples == 3 && target().dcc && target().view);
 }
 
 PICTURE_TEST(HudDisplayAsATexture) {
@@ -213,24 +241,39 @@ PICTURE_TEST(HudReplay) {
 	const auto scene = Tiled(3840, 2160, kRgba16f, 0x730000000), hud = Tiled(1, 1, kRgba16f, 0x740000000);
 	Registers  registers;
 	registers.Set(0, scene.fields, 32);
-	CHECK(!world.hudless.EmptyHud(title, registers.ud, registers.have, world.out)); // half of what the pass reads
+	std::memcpy(registers.ud + 8, hud.fields, 32); // left over from another draw
+	CHECK(!world.hudless.EmptyHud(title, ReplayDisplay(), registers.ud, registers.have, world.out)); // half of what the pass reads
+	CHECK(KeepLog::Count("\"have\":255,\"scene_format\":0,\"ui_format\":0}") == 1);
 	registers.Set(8, hud.fields, 32);
-	CHECK(world.hudless.EmptyHud(title, registers.ud, registers.have, world.out));
+	CHECK(world.hudless.EmptyHud(title, ReplayDisplay(), registers.ud, registers.have, world.out));
 	const auto empty = Gpu::LinearTexture(world.page.TableVa(SetId::TransparentUi, 0), 32, 32, kRgba16f);
 	CHECK(world.out.size() == 10 && world.out[1] == 0x014 && std::memcmp(&world.out[2], empty.fields, 32) == 0);
 	world.out.clear();
-	CHECK(!world.hudless.CopyReplay(0x750000000, {3840, 2159}, 27, world.out) && !world.hudless.CopyReplay(0x750000000, {3840, 2160}, 26, world.out));
-	CHECK(!world.hudless.CopyReplay(0, {3840, 2160}, 27, world.out) && world.out.empty());
-	CHECK(world.hudless.CopyReplay(0x750000000, {3840, 2160}, 27, world.out) && world.Look(0, 0, 1, 0));
+	// What the display cannot be copied from is not drawn for either: nothing is added, and the log says why.
+	const auto refuses = [&](auto change) {
+		DisplayTarget t = ReplayDisplay();
+		change(t);
+		return !world.hudless.EmptyHud(title, t, registers.ud, registers.have, world.out) && !world.hudless.CopyDisplay(title, t, world.out) && world.out.empty();
+	};
+	CHECK(refuses([](auto& t) { t.dcc = true; }) && refuses([](auto& t) { t.height = 2161; }) && refuses([](auto& t) { t.tile = 0; }));
+	CHECK(KeepLog::Count("hudless_skipped") == 3 && !world.images.pictures.Has(61));
+	CHECK(world.hudless.CopyDisplay(title, ReplayDisplay(), world.out) && world.Look(0, 0, 1, 0));
 	CHECK((world.Word(SetId::Hudless, 0, 3) & 0xfffu) == 0xf2eu && (world.Word(SetId::Hudless, 0, 1) >> 20u & 511u) == 50); // A2R10G10B10
-	CHECK(!world.hudless.EmptyHud(title, registers.ud, registers.have, world.out) && KeepLog::Count("hudless_replay_wait\",\"boundary\":61,\"last\":61") == 1);
+	CHECK(!world.hudless.EmptyHud(title, ReplayDisplay(), registers.ud, registers.have, world.out) && KeepLog::Count("hudless_replay_wait\",\"boundary\":61,\"last\":61") == 1);
 
+	// The size, the tiling, the format and the order are the display's own.
 	world.FrameWithGuides(62);
+	DisplayTarget other = Display();
+	other.width = 2560, other.height = 1440, other.tile = 9;
+	CHECK(world.hudless.EmptyHud(title, other, registers.ud, registers.have, world.out) && world.hudless.CopyDisplay(title, other, world.out));
+	CHECK(world.Holds(SetId::Hudless, 1, 0, TextureOf(other).fields, 8) && world.Look(1, 0, 1, 1) && (world.images.pictures.Of(62)->size == Size {2560, 1440}));
+
+	world.FrameWithGuides(63);
 	const auto refused = [&](const Gpu::Texture& s, const Gpu::Texture& h) {
 		Registers r;
 		r.Set(0, s.fields, 32);
 		r.Set(8, h.fields, 32);
-		return !world.hudless.EmptyHud(title, r.ud, r.have, world.out);
+		return !world.hudless.EmptyHud(title, ReplayDisplay(), r.ud, r.have, world.out);
 	};
 	CHECK(refused(Tiled(3841, 2160, kRgba16f, 0x730000000), hud) && refused(Tiled(3840, 2161, kRgba16f, 0x730000000), hud));
 	CHECK(refused(scene, {}) && refused(scene, Tiled(1, 1, kRgba16f, 0)) && refused(scene, Tiled(1, 1, 50, 0x740000000)) && refused(Tiled(16, 16, kRgba16f, 0x730000000), hud));
@@ -243,11 +286,11 @@ PICTURE_TEST(HudReplayOfOtherRegisters) { // another game's pass: the HUD before
 	title.framegen.without_hud->hud_register = 4;
 	Registers registers;
 	registers.Set(12, Tiled(3840, 2160, kRgba16f, 0x730000000).fields, 32);
-	CHECK(!world.hudless.EmptyHud(title, registers.ud, registers.have, world.out));
+	CHECK(!world.hudless.EmptyHud(title, ReplayDisplay(), registers.ud, registers.have, world.out));
 	const uint32_t scene_alone = registers.have;
 	registers.Set(4, Tiled(1, 1, kRgba16f, 0x740000000).fields, 32);
-	CHECK(!world.hudless.EmptyHud(title, registers.ud, registers.have & ~scene_alone, world.out));
-	CHECK(world.hudless.EmptyHud(title, registers.ud, registers.have, world.out) && world.out[1] == 0x010);
+	CHECK(!world.hudless.EmptyHud(title, ReplayDisplay(), registers.ud, registers.have & ~scene_alone, world.out));
+	CHECK(world.hudless.EmptyHud(title, ReplayDisplay(), registers.ud, registers.have, world.out) && world.out[1] == 0x010);
 }
 
 PICTURE_TEST(HudDisplay) {
@@ -256,6 +299,11 @@ PICTURE_TEST(HudDisplay) {
 	CHECK(world.hudless.IsComposite(title, Shader(kMain), false) && world.hudless.IsComposite(title, Shader(kOtherSize), true));
 	CHECK(!world.hudless.IsComposite(title, Shader(kHdr), false) && world.hudless.IsComposite(title, Shader(kHdr), true)); // by the output there is now
 	CHECK(!world.hudless.IsComposite(title, Shader(kHudPass), true));
+	// After which passes the display is without the HUD: those in HDR have it in the scene already, unless the title's HUD comes later there too.
+	CHECK(world.hudless.ComesBeforeHud(title, Shader(kMain)) && world.hudless.ComesBeforeHud(title, Shader(kOtherSize)));
+	TitleProfile hud_after = title;
+	hud_after.framegen.without_hud->hdr_hud_passes.clear();
+	CHECK(!world.hudless.ComesBeforeHud(title, Shader(kHdr)) && world.hudless.ComesBeforeHud(hud_after, Shader(kHdr)));
 	CHECK(world.hudless.CopyDisplay(title, Display(), world.out) && world.Look(0, 0, 1, 1));
 	CHECK(world.Holds(SetId::Hudless, 0, 0, TextureOf(Display()).fields, 8));
 	world.FrameWithGuides(62);
@@ -320,12 +368,13 @@ PICTURE_TEST(HudHdrFrames) {
 	HdrFrames world;
 	CHECK(!world.hdr.SaveScene(world.title, Shader(kMain), world.target, world.out));
 	CHECK(!world.Save() && world.Empty() == 0 && world.out.empty()); // nobody knows yet how the last pass reads the scene
+	CHECK(KeepLog::Count("\"hdr_ui_waits\",\"boundary\":61,\"why\":\"the last pass has not shown yet") == 1);
 	CHECK(!world.Replace() && KeepLog::Count("\"hdr_ui_learned\",\"offset\":16,\"base\":\"0x730000300\",\"format\":36") == 1);
 	world.FrameWithGuides(62);
 	const int before = PictureTests::FakeKfd::The().created;
 	CHECK(!world.Save() && Soon([&] { return world.hdr.CopyState() == Gpu::LateBuffer::Phase::Ready; }));
 	CHECK(PictureTests::FakeKfd::The().created == before + 1 && PictureTests::FakeKfd::The().bytes == 3840u * 2304 * 4 + 0x10000);
-	CHECK(world.Empty() == 0 && !world.Replace() && world.out.empty());
+	CHECK(world.Empty() == 0 && !world.Replace() && world.out.empty() && KeepLog::Count("\"boundary\":62,\"why\":\"the memory for the copy is being made") == 1);
 
 	world.FrameWithGuides(63);
 	const uint64_t copy = (PictureTests::FakeKfd::kVa + 0xffff) & ~0xffffull;
@@ -425,22 +474,28 @@ PICTURE_TEST(HudHdrWithoutMemory) {
 	CHECK(!world.Save() && Soon([&] { return world.hdr.CopyState() == Gpu::LateBuffer::Phase::Failed; }));
 	world.FrameWithGuides(63);
 	CHECK(!world.Save() && world.Empty() == 0 && !world.Replace() && KeepLog::Count("\"hdr_ui_snapshot_buffer\",\"bytes\":35454976,\"ok\":0") == 1);
+	CHECK(KeepLog::Count("\"boundary\":63,\"why\":\"there is no memory for the copy") == 1);
 }
 
-PICTURE_TEST(HudHdrLargerTarget) { // the copy is as large as the first target, and is not made again
-	HdrFrames world;
-	const auto small = Tiled(1920, 1080, kR11g11b10f, 0x730000300);
+PICTURE_TEST(HudHdrLargerTarget) { // the game begins at 1080 lines and goes to 2160: the copy has had room for that from the start
+	HdrFrames  world;
 	const auto large = world.scene;
-	std::memcpy(world.last_table + 4, small.fields, 32);
+	std::memcpy(world.last_table + 4, Tiled(1920, 1080, kR11g11b10f, 0x730000300).fields, 32);
 	world.target.size = {1920, 1080};
 	world.Settle();
-	CHECK(world.Save());
+	CHECK(world.Save() && PictureTests::FakeKfd::The().bytes == 3840u * 2304 * 4 + 0x10000);
 	world.FrameWithGuides(64);
 	std::memcpy(world.last_table + 4, large.fields, 32);
 	world.target.size = {3840, 2160};
-	CHECK(!world.Save() && !world.Replace());
+	CHECK(!world.Save() && !world.Replace()); // (the last pass shows how it reads the new image)
 	world.FrameWithGuides(65);
-	CHECK(!world.Save() && world.Empty() == 0);
+	CHECK(world.Save() && world.Empty() != 0 && world.Replace());
+	for (uint64_t frame = 66; frame < 70; frame++) { // larger than any picture without HUD
+		world.FrameWithGuides(frame);
+		world.target.size = frame % 2 == 0 ? Size {3841, 2160} : Size {3840, 2161};
+		CHECK(!world.Save() && !world.Replace());
+	}
+	CHECK(KeepLog::Count("larger than a picture without UI can be\",\"size\":[3841,2160]") == 1 && KeepLog::Count("larger than a picture without UI can be") == 2);
 }
 
 // A mistyped hash in a profile is dropped, never read as another one.

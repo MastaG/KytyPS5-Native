@@ -4,6 +4,8 @@
 #include <bit>
 #include <cmath>
 
+#include <sys/mman.h>
+
 using namespace Picture;
 using namespace Picture::Adapters;
 using Gpu::ProgramId;
@@ -67,7 +69,7 @@ PICTURE_TEST(DepthFlagsBySource) {
 	TitleProfile title;
 	CHECK(DepthFlags(title, {}, {}) == kDepthInverted);
 	title.framegen.depth = {.inverted = false, .infinite_far = true};
-	CHECK(DepthFlags(title, {}, {}) == kDepthInfinite && DepthFlags(title, 0u, {}) == 0 && DepthFlags(title, {}, true) == kDepthInverted);
+	CHECK(DepthFlags(title, {}, {}) == kDepthInfinite && DepthFlags(title, 0u, {}) == 0 && DepthFlags(title, {}, Upscale::kInverted) == kDepthInverted);
 	title.framegen.depth->inverted = true;
 	CHECK(DepthFlags(title, {}, {}) == (kDepthInverted | kDepthInfinite));
 	title.framegen.depth.reset();
@@ -83,7 +85,9 @@ PICTURE_TEST(DepthFlagsBySource) {
 	CHECK(DepthFlags(title, 0u, {}) == 0 && DepthFlags(title, 0x8u, {}) == kDepthInverted); // measured: also when it says "none"
 	taa.view_depth = true;
 	CHECK(DepthFlags(title, 0u, {}) == (kDepthInverted | kDepthInfinite)); // the copy converts it, whatever it was
-	CHECK(DepthFlags(title, 0x18u, false) == 0 && DepthFlags(title, 0u, true) == kDepthInverted);
+	// A packet's own word counts before all of these, also that it has no far plane.
+	CHECK(DepthFlags(title, 0x18u, 0u) == 0 && DepthFlags(title, 0u, Upscale::kHdr | Upscale::kInverted) == kDepthInverted);
+	CHECK(DepthFlags(title, 0u, Upscale::kInverted | Upscale::kInfinite) == (kDepthInverted | kDepthInfinite));
 }
 
 PICTURE_TEST(GuideNumbersAreForTheReducedSize) {
@@ -156,15 +160,16 @@ PICTURE_TEST(GuideCopyOfATitle) {
 	title.framegen.mirrored = title.taa.emplace().view_depth = true;
 	auto       frame = Frame();
 	const auto ends  = [&](uint32_t mirrored, uint32_t inverted, uint32_t linear) {
-		Copy(world, copy, frame, {.title = title, .lines = 720, .depth_inverted = inverted != 0});
+		const auto     c        = Copy(world, copy, frame, {.title = title, .lines = 720, .depth_inverted = inverted != 0});
 		const uint32_t values[] = {2559, mirrored, inverted, linear};
-		return world.Holds(SetId::Slot, 61 * Gpu::kTablesPerSlot, 24, values, 4);
+		const bool     numbers  = world.images.sets.At(c.set).frame.jitter[0] > 0; // (-0.5 as the game gives it)
+		return world.Holds(SetId::Slot, 61 * Gpu::kTablesPerSlot, 24, values, 4) && numbers == (mirrored != 0);
 	};
 	CHECK(ends(1, 0, 1));
 	frame.stage = kLastPassStage;
 	CHECK(ends(0, 1, 1));
-	frame.stage = kPssrStage;
-	CHECK(ends(0, 1, 1));
+	frame.stage = kPssrStage; // the title's TAA has a distance for depth, its packets have not
+	CHECK(ends(1, 1, 0));
 }
 
 PICTURE_TEST(GuideCopyTakesOnlyWhatItKnows) {
@@ -221,7 +226,26 @@ PICTURE_TEST(GuideCopySaysWhyAFewTimes) {
 	no_depth.res[kDepth].present = false;
 	five_times(no_depth);
 	CHECK(KeepLog::Count("\"skipped\":\"inputs\"") == 3);
-	CHECK(KeepLog::Count("\"event\":\"motion_input\"") == 3 && KeepLog::Count("\"nonzero_of_65536\":2,\"first_nonzero\":\"0x00000007\"") == 3);
+	CHECK(KeepLog::Count("\"event\":\"motion_input\"") == 3 && KeepLog::Count("\"read\":65536,\"nonzero\":2,\"first_nonzero\":\"0x00000007\"") == 3);
+}
+
+PICTURE_TEST(GuideCopyLooksAtMotionThatCannotBeRead) {
+	GuideWorld         world;
+	GuideCopy          copy(world.page, world.images);
+	const TitleProfile title;
+	auto               frame = Frame();
+	frame.res[kDepth].present = false;
+	const size_t page  = 4096;
+	auto* const  start = static_cast<uint32_t*>(mmap(nullptr, 4 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	CHECK(start != MAP_FAILED && munmap(start + 2 * page / 4, 2 * page) == 0); // the image ends after two pages
+	start[page / 4] = 9;
+	frame.res[kMotion].t = Tiled(2560, 1440, kRg16f, reinterpret_cast<uint64_t>(start));
+	Copy(world, copy, frame, {.title = title, .lines = 720});
+	CHECK(KeepLog::Count("\"read\":2048,\"nonzero\":1,\"first_nonzero\":\"0x00000009\"") == 1);
+	CHECK(munmap(start, 2 * page) == 0);
+	frame.res[kMotion].t = Tiled(2560, 1440, kRg16f, 0x900000000); // nothing there at all
+	Copy(world, copy, frame, {.title = title, .lines = 720});
+	CHECK(KeepLog::Count("\"read\":0,\"nonzero\":0") == 1);
 }
 
 PICTURE_TEST(LuminanceForACalibration) {

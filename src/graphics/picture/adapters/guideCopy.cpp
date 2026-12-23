@@ -1,9 +1,11 @@
 #include "graphics/picture/adapters/guideCopy.h"
 
 #include "graphics/picture/adapters/calibration/luminance.h"
+#include "graphics/picture/gpu/guestRead.h"
 
 #if defined(__linux__)
 #include <algorithm>
+#include <iterator>
 
 namespace Picture::Adapters {
 namespace {
@@ -14,8 +16,10 @@ using Gpu::ProgramId;
 using Gpu::SetId;
 
 constexpr uint32_t kOutputLines = 720; // the output's luminance is reduced to at most this many, at any render size
-constexpr uint32_t kUpscaleInverted = 0x8, kUpscaleInfinite = 0x10; // FSR's upscaling flags of the depth
 
+uint32_t FromUpscalerFlags(uint32_t flags) {
+	return ((flags & Upscale::kInverted) != 0 ? kDepthInverted : 0) | ((flags & Upscale::kInfinite) != 0 ? kDepthInfinite : 0);
+}
 uint32_t FormatOf(const Resource& r) {
 	return Gpu::FormatOf(r.t);
 }
@@ -32,6 +36,12 @@ bool Readable(const CapturedFrame& frame, const TitleProfile& title) {
 	return FormatOf(depth) == kR32f && (FormatOf(motion) == kRg16f || (title.TaaIsDraw() && FormatOf(motion) == kRgba16f));
 }
 
+// Whether depth and motion are mirrored for frame generation, which works on what the display shows: the title's last pass mirrors the picture,
+// and the frame comes from before it. The images and the numbers go by the same answer.
+bool Mirrored(const CapturedFrame& frame, const TitleProfile& title) {
+	return title.framegen.mirrored && frame.stage != kLastPassStage;
+}
+
 // A plane of the guide buffer as the programs write it.
 std::array<uint32_t, 4> PlaneWords(const FrameGen::RoleImages& images, uint64_t offset, uint32_t format) {
 	const auto& layout = images.Layout();
@@ -42,15 +52,15 @@ void Write(volatile uint32_t* to, const std::array<uint32_t, 4>& words) {
 }
 } // namespace
 
-uint32_t DepthFlags(const TitleProfile& title, std::optional<uint32_t> calibrated, std::optional<bool> packet_inverted) {
-	if (packet_inverted) return *packet_inverted ? kDepthInverted : 0; // (a packet names both planes: a finite range)
+uint32_t DepthFlags(const TitleProfile& title, std::optional<uint32_t> calibrated, std::optional<uint32_t> packet) {
+	if (packet) return FromUpscalerFlags(*packet);
 	if (title.ViewDepth()) return kDepthInverted | kDepthInfinite; // what fg_guides.s turns it into
 	const uint32_t flags = calibrated.value_or(title.taa ? title.taa->creation_flags : 0);
 	if (!calibrated && flags == 0) {
 		const auto depth = title.framegen.depth.value_or(Facts::DepthConvention {});
 		return (depth.inverted ? kDepthInverted : 0) | (depth.infinite_far ? kDepthInfinite : 0);
 	}
-	return ((flags & kUpscaleInverted) != 0 ? kDepthInverted : 0) | ((flags & kUpscaleInfinite) != 0 ? kDepthInfinite : 0);
+	return FromUpscalerFlags(flags);
 }
 
 FrameGen::GuideFrame NumbersOf(const CapturedFrame& frame, const TitleProfile& title, const FrameGen::GuideLayout& layout, int set, uint32_t factor) {
@@ -74,7 +84,7 @@ FrameGen::GuideFrame NumbersOf(const CapturedFrame& frame, const TitleProfile& t
 	f.jitter[1]   = frame.n.jitter[1] * to_y / y;
 	f.mv_scale[0] = frame.n.motion_scale[0] * to_x / x;
 	f.mv_scale[1] = frame.n.motion_scale[1] * to_y / y;
-	if (title.framegen.mirrored && frame.stage != kLastPassStage) { // the planes are mirrored too (Emit)
+	if (Mirrored(frame, title)) {
 		f.mv_scale[0] = -f.mv_scale[0];
 		f.jitter[0]   = -f.jitter[0];
 	}
@@ -115,12 +125,10 @@ void GuideCopy::Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, un
 	Gpu::WriteImages(table, {&frame.res[kDepth].t, &frame.res[kMotion].t});
 	Write(table + 16, PlaneWords(images_, layout.PlaneAt(set, 0), kR32f));
 	Write(table + 20, PlaneWords(images_, layout.PlaneAt(set, 1), kRg16f));
-	// Mirrored where the game's last pass mirrors the picture: frame generation works on what the display shows.
-	const bool mirrored = needs.title.framegen.mirrored && frame.stage != kLastPassStage && frame.stage != kPssrStage;
-	table[24]           = full.w - 1u;
-	table[25]           = mirrored ? 1u : 0u;
-	table[26]           = needs.depth_inverted ? 1u : 0u;
-	table[27]           = needs.title.ViewDepth() ? 1u : 0u;
+	table[24] = full.w - 1u;
+	table[25] = Mirrored(frame, needs.title) ? 1u : 0u;
+	table[26] = needs.depth_inverted ? 1u : 0u;
+	table[27] = needs.title.ViewDepth() && frame.stage != kPssrStage ? 1u : 0u; // (the depth of the title's TAA; a packet's is reversed)
 	Gpu::Dispatch(out, page_, {.program = ProgramId::FgGuides, .table_va = page_.TableVa(SetId::Slot, entry), .w = reduced.w, .h = reduced.h,
 	                           .s4 = layout.pitch, .s5 = factor, .compute_ring = compute_ring});
 
@@ -189,21 +197,23 @@ void GuideCopy::LogUnreadable(const CapturedFrame& frame) {
 		        static_cast<unsigned>(d.t.Type()), static_cast<unsigned>(m.t.Type()));
 	}
 	if (!m.present || !motion_()) return;
-	// What the game has bound as its motion image instead, and whether the start of it holds anything.
-	constexpr uint32_t             kDwords = 65536;
-	const uint64_t                 base    = m.t.Base40();
-	const volatile uint32_t* const p       = reinterpret_cast<const volatile uint32_t*>(base);
-	uint32_t                       nonzero = 0, first = 0;
-	for (uint32_t i = 0; base != 0 && i < kDwords; i++) {
-		const uint32_t v = p[i];
-		if (v != 0 && nonzero++ == 0) first = v;
+	// What the game has bound as its motion image instead, and whether the start of it holds anything. That can be any address: only what can be
+	// read is looked at.
+	constexpr uint32_t kDwords = 65536;
+	const uint64_t     base    = m.t.Base40();
+	uint32_t           words[1024], read = 0, nonzero = 0, first = 0;
+	while (read < kDwords && Gpu::TryRead(base + read * 4ull, words, sizeof(words)) == sizeof(words)) {
+		for (const uint32_t v: words) {
+			if (v != 0 && nonzero++ == 0) first = v;
+		}
+		read += std::size(words);
 	}
 	const auto& t = m.t.fields;
 	LogJson("{\"event\":\"motion_input\",\"invocation\":%llu,\"base\":\"0x%llx\",\"size\":[%u,%u],\"depth_size\":[%u,%u],"
-	        "\"format\":%u,\"tile\":%u,\"dims\":[%u,%u],\"nonzero_of_65536\":%u,\"first_nonzero\":\"0x%08x\","
+	        "\"format\":%u,\"tile\":%u,\"dims\":[%u,%u],\"read\":%u,\"nonzero\":%u,\"first_nonzero\":\"0x%08x\","
 	        "\"fields\":[\"0x%08x\",\"0x%08x\",\"0x%08x\",\"0x%08x\",\"0x%08x\",\"0x%08x\",\"0x%08x\",\"0x%08x\"]}",
 	        static_cast<unsigned long long>(frame.id), static_cast<unsigned long long>(base), m.t.Width5() + 1u, m.t.Height5() + 1u, d.t.Width5() + 1u,
-	        d.t.Height5() + 1u, FormatOf(m), (t[3] >> 20u) & 31u, frame.dims[kMotion][0], frame.dims[kMotion][1], nonzero, first, t[0], t[1], t[2], t[3],
+	        d.t.Height5() + 1u, FormatOf(m), (t[3] >> 20u) & 31u, frame.dims[kMotion][0], frame.dims[kMotion][1], read, nonzero, first, t[0], t[1], t[2], t[3],
 	        t[4], t[5], t[6], t[7]);
 }
 

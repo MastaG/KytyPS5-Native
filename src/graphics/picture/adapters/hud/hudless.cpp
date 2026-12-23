@@ -34,6 +34,10 @@ bool Hudless::IsComposite(const TitleProfile& title, uint64_t shader, bool hdr) 
 	return pass == Pass::Composite || (pass == Pass::HdrComposite && hdr);
 }
 
+bool Hudless::ComesBeforeHud(const TitleProfile& title, uint64_t shader) {
+	return composites_.Of(title, shader) == Pass::Composite || title.framegen.without_hud->hdr_hud_passes.empty();
+}
+
 bool Hudless::CopyScene(const TitleProfile& title, uint64_t shader, const uint32_t* ud, uint32_t have, Gpu::Words& out) {
 	if (composites_.Of(title, shader) != Pass::Composite) return false;
 	const uint64_t frame = images_.sets.Newest();
@@ -48,15 +52,33 @@ bool Hudless::CopyScene(const TitleProfile& title, uint64_t shader, const uint32
 	return Copy(scene, frame, {.mirrored = title.framegen.mirrored}, out);
 }
 
-bool Hudless::EmptyHud(const TitleProfile& title, const uint32_t* ud, uint32_t have, Gpu::Words& out) {
+// Before anything is drawn for a copy, and before the copy.
+bool Hudless::Takes(const TitleProfile& title, const DisplayTarget& target) {
+	const auto&       facts   = *title.framegen.without_hud;
+	const bool        ten_bit = facts.way == Facts::WithoutHud::Way::Replay || !facts.hdr_composites.empty();
+	const Size        room    = images_.Layout().without_hud;
+	const char* const why     = Refuse(target, room, ten_bit);
+	if (why != nullptr && display_refused_()) {
+		LogJson("{\"event\":\"hudless_skipped\",\"why\":\"%s\",\"size\":[%u,%u],\"tile\":%u,\"format\":%u,\"order\":%u,"
+		        "\"samples\":%u,\"dcc\":%u,\"view\":%u,\"capacity\":[%u,%u]}",
+		        why, target.width, target.height, target.tile, target.format, target.order, target.samples, target.dcc ? 1u : 0u, target.view ? 1u : 0u,
+		        room.w, room.h);
+	}
+	return why == nullptr;
+}
+
+bool Hudless::EmptyHud(const TitleProfile& title, const DisplayTarget& target, const uint32_t* ud, uint32_t have, Gpu::Words& out) {
 	const uint32_t scene_at = title.framegen.without_hud->scene.ud, hud_at = title.framegen.without_hud->hud_register;
 	Gpu::Texture scene {}, hud {}; // the pass has both T#s in its registers
 	std::memcpy(scene.fields, ud + scene_at, sizeof(scene.fields));
 	std::memcpy(hud.fields, ud + hud_at, sizeof(hud.fields));
-	if (inputs_()) {
-		LogJson("{\"event\":\"hudless_replay_inputs\",\"have\":%u,\"scene_format\":%u,\"ui_format\":%u}", have, FormatOf(scene), FormatOf(hud));
+	const uint32_t both  = 0xffu << scene_at | 0xffu << hud_at;
+	const bool     known = (have & both) == both;
+	if (inputs_()) { // (0: a register whose value nobody knows)
+		LogJson("{\"event\":\"hudless_replay_inputs\",\"have\":%u,\"scene_format\":%u,\"ui_format\":%u}", have, known ? FormatOf(scene) : 0,
+		        known ? FormatOf(hud) : 0);
 	}
-	if (const uint32_t both = 0xffu << scene_at | 0xffu << hud_at; (have & both) != both) return false;
+	if (!known) return false;
 	const uint64_t frame = images_.sets.Newest();
 	if (!Wants(frame)) {
 		if (waits_()) {
@@ -75,36 +97,13 @@ bool Hudless::EmptyHud(const TitleProfile& title, const uint32_t* ud, uint32_t h
 		}
 		return false;
 	}
+	if (!Takes(title, target)) return false;
 	Gpu::SetPixelUserData(out, hud_at, Gpu::LinearTexture(page_.TableVa(SetId::TransparentUi, 0), 32, 32, kRgba16f).fields);
 	return true;
 }
 
-bool Hudless::CopyReplay(uint64_t display, Size size, uint32_t tile, Gpu::Words& out) {
-	constexpr uint32_t kDisplayTile = 27; // what the display of these titles has; the caller has checked the rest of the target
-	const Size         room         = images_.Layout().without_hud;
-	if (display == 0 || size != room || tile != kDisplayTile) {
-		if (replay_copy_refused_()) {
-			LogJson("{\"event\":\"hudless_replay_copy_reject\",\"size\":[%u,%u],\"tile\":%u,\"capacity\":[%u,%u]}", size.w, size.h, tile, room.w, room.h);
-		}
-		return false;
-	}
-	const DisplayTarget target {
-	    .base = display, .width = size.w, .height = size.h, .tile = tile, .format = kChannelLayout2101010, .order = kChannelOrderAlternate};
-	return Copy(TextureOf(target), images_.sets.Newest(), {.encoded = true}, out);
-}
-
 bool Hudless::CopyDisplay(const TitleProfile& title, const DisplayTarget& target, Gpu::Words& out) {
-	const Size room = images_.Layout().without_hud;
-	if (const char* why = Refuse(target, room, !title.framegen.without_hud->hdr_composites.empty()); why != nullptr) {
-		if (display_refused_()) {
-			LogJson("{\"event\":\"hudless_skipped\",\"why\":\"%s\",\"size\":[%u,%u],\"tile\":%u,\"format\":%u,\"order\":%u,"
-			        "\"samples\":%u,\"dcc\":%u,\"view\":%u,\"capacity\":[%u,%u]}",
-			        why, target.width, target.height, target.tile, target.format, target.order, target.samples, target.dcc ? 1u : 0u,
-			        target.view ? 1u : 0u, room.w, room.h);
-		}
-		return false;
-	}
-	if (!Copy(TextureOf(target), images_.sets.Newest(), {.encoded = true, .eight_bit = !IsTenBit(target)}, out)) return false;
+	if (!Takes(title, target) || !Copy(TextureOf(target), images_.sets.Newest(), {.encoded = true, .eight_bit = !IsTenBit(target)}, out)) return false;
 	if (display_copied_()) {
 		LogJson("{\"event\":\"hudless_display\",\"target\":\"0x%llx\",\"size\":[%u,%u],\"tile\":%u,\"format\":%u,\"order\":%u}",
 		        static_cast<unsigned long long>(target.base), target.width, target.height, target.tile, target.format, target.order);

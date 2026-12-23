@@ -221,11 +221,11 @@ bool FgHudlessWanted(); // now, for any way
 bool FgHudlessShaderMatch(uint64_t shader); // the title's pass that draws the scene into the display, of the output it has now
 // scene: before a draw into a display buffer.
 bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib);
-// replay: before the pass is drawn once with an empty HUD, and after it.
-bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint32_t* first_register); // of the eight it sets
-bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile, std::vector<uint32_t>& ib);
-// display: whether it holds, and the copy after the pass (hdr ends with it too).
-bool FgHudlessDisplayWanted();
+// replay: before the pass is drawn once with an empty HUD. `first_register`: of the eight it sets.
+bool FgHudlessReplayDraw(uint64_t ps, const Picture::Adapters::Hud::DisplayTarget& target, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib,
+                         uint32_t* first_register);
+// display: whether the display is copied after this draw, and the copy (replay and hdr end with it too).
+bool FgHudlessDisplayWanted(uint64_t ps);
 bool FgHudlessDisplayCopy(const Picture::Adapters::Hud::DisplayTarget& target, std::vector<uint32_t>& ib);
 // hdr: whether it holds; before a draw that may be the HUD's, with its first colour target; before the HUD is drawn again, empty, into `cb_base`;
 // before the last pass is drawn once without HUD.
@@ -270,8 +270,8 @@ void FgRelease(int set);
 // KYTY_NATIVE_GPU_PASSTHROUGH: a command buffer runs as the game wrote it and is only scanned, and the scan takes out what the functions above
 // have to see (nativeScanShadow.h, picture/adapters/passFilter.h). PassthroughHookMask says what to look for now: shaders, display buffers,
 // packets that a frame waits for. kPtHookDepth takes nothing out: the scan notes the depth image of every draw that writes one and the user data
-// of every dispatch (PassthroughDepthNote), for a TAA that names no depth. (kPtHookNoCut is never set.)
-enum : uint32_t { kPtHookShader = 1u, kPtHookDisplay = 2u, kPtHookPacket = 4u, kPtHookNoCut = 8u, kPtHookDepth = 16u };
+// of every dispatch (PassthroughDepthNote), for a TAA that names no depth.
+enum : uint32_t { kPtHookShader = 1u, kPtHookDisplay = 2u, kPtHookPacket = 4u, kPtHookDepth = 8u };
 uint32_t PassthroughHookMask();
 // `ctx`: the context registers, for a draw; `shader`, `sh`: the compute shader and the SH registers, for a dispatch.
 void PassthroughDepthNote(bool dispatch, uint64_t shader, const uint32_t* ctx, const uint32_t* sh);

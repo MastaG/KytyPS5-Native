@@ -1780,22 +1780,19 @@ bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<u
 	const HudNow now;
 	return now.ways.scene && g_hudless.CopyScene(Prof(), ps, ud, have, ib);
 }
-bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint32_t* first_register) {
+bool FgHudlessReplayDraw(uint64_t ps, const Hud::DisplayTarget& target, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint32_t* first_register) {
 	const HudNow now;
-	if (!now.ways.replay || !FgHudlessShaderMatch(ps) || !g_hudless.EmptyHud(Prof(), ud, have, ib)) return false;
+	if (!now.ways.replay || !FgHudlessShaderMatch(ps) || !g_hudless.EmptyHud(Prof(), target, ud, have, ib)) return false;
 	*first_register = Prof().framegen.without_hud->hud_register;
 	return true;
 }
-bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile, std::vector<uint32_t>& ib) {
+bool FgHudlessDisplayWanted(uint64_t ps) {
 	const HudNow now;
-	return now.ways.replay && g_hudless.CopyReplay(display, {w, h}, tile, ib);
-}
-bool FgHudlessDisplayWanted() {
-	return HudNow().ways.display;
+	return now.ways.display && FgHudlessShaderMatch(ps) && g_hudless.ComesBeforeHud(Prof(), ps);
 }
 bool FgHudlessDisplayCopy(const Hud::DisplayTarget& target, std::vector<uint32_t>& ib) {
 	const HudNow now;
-	return (now.ways.display || now.ways.hdr) && g_hudless.CopyDisplay(Prof(), target, ib);
+	return (now.ways.replay || now.ways.display || now.ways.hdr) && g_hudless.CopyDisplay(Prof(), target, ib);
 }
 bool FgHdrReplayWanted() {
 	return HudNow().ways.hdr;
@@ -2006,11 +2003,6 @@ bool InsertStandIn(const std::shared_ptr<Snapshot>& s, const WriterChoice& choic
 // Only the copies for frame generation, which are in `out` already: no gate, and the game's pass runs.
 bool InsertGuidesOnly(const std::shared_ptr<Snapshot>& s, Boundary* out) {
 	if (s->fg_set < 0) return false;
-	if (s->stage == kPssrStage) { // (plain scaling follows, with work of its own: this frame has no guides)
-		g_fg.sets.Drop(s->fg_set);
-		s->fg_set = -1;
-		return false;
-	}
 	out->gate     = 0;
 	out->gate_ref = 0;
 	s->gated      = false;
@@ -2086,10 +2078,10 @@ bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool rea
 	f.pass_must_run      = reader || !(Prof().TaaIsDraw() || SkipWanted()); // (the comparison is not offered for a TAA that is a draw)
 	WriterChoice choice  = ChooseWriter(f);
 	FrameTables  at {g_control, static_cast<uint32_t>(s->id % kSlots), compute_ring};
+	SetExtents(*s); // (before anything is copied from the frame, for whoever writes it)
 	if (!packet && choice.writer == Writer::PlainScale) return InsertStandIn(s, choice, at, out);
 	if (choice.writer != Writer::Upscaler && !choice.guides) return false;
 
-	SetExtents(*s);
 	FrameFit fit;
 	if (f.takes && mode == Mode::Hlx) {
 		fit    = CheckFit(*s, g_layout.region, RulesNow(*s));
@@ -2312,7 +2304,7 @@ bool PssrLiveFovWanted() {
 	}();
 	return v && PssrFsr3Fg();
 }
-std::atomic<bool>         g_pssr_reverse_depth {true}; // of the last packet meant for the upscaler (FgDepthFlags)
+std::atomic<uint32_t>     g_pssr_flags {Upscale::kInverted}; // of the last packet meant for the upscaler (FgDepthFlags)
 std::atomic<bool>         g_pssr_ready {false};        // the control buffer is there
 
 // KYTY_FRAMEGEN=auto: with the first real frame the count begins that decides whether the game is slow enough for it.
@@ -2335,7 +2327,6 @@ Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, B
 	using Pssr::Reason;
 	if (GetMode() != Mode::Hlx) return Reason::Own;
 	if (g_choices.Now().framegen != FrameGenMode::Off && !PssrFrameGen()) return Reason::Settings;
-	g_pssr_reverse_depth.store((p.r.flags & Pssr::Packet::kReverseDepth) != 0, std::memory_order_relaxed);
 	if (const Reason closed = PssrClosed(p.r.height); closed != Reason::None) return closed;
 
 	const bool dlss     = g_choices.Now().upscaler == UpscalerKind::HlxDlss;
@@ -2343,6 +2334,7 @@ Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, B
 	const auto s        = std::make_shared<Snapshot>(Pssr::FrameOf(p.r, p.e, {.id = id, .number = p.number, .packet = packet, .compress = compress,
 	                                                                          .shadow_repair = g_switches.pssr.repair_shadows, .near_plane = Prof().camera.near_plane,
 	                                                                          .far_plane = Prof().camera.far_plane, .fov_y = Prof().camera.fov_y}));
+	g_pssr_flags.store(s->pssr_flags, std::memory_order_relaxed);
 	g_pssr.NoteColourWay(p, *s, g_switches.pssr.tonemap && !compress ? (dlss ? "exposure" : "upscaler") : nullptr);
 	const auto step = g_pssr.Follow(p, MonoSec());
 	s->n.reset      = step.reset ? 1 : 0;
@@ -2538,7 +2530,7 @@ uint32_t FgDepthFlags() {
 	uint32_t   flags      = 0;
 	const bool calibrated = CalibratedHlxFlags(&flags);
 	return DepthFlags(Prof(), calibrated ? std::optional(flags) : std::nullopt,
-	                  PssrFrameGen() ? std::optional(g_pssr_reverse_depth.load(std::memory_order_relaxed)) : std::nullopt);
+	                  PssrFrameGen() ? std::optional(g_pssr_flags.load(std::memory_order_relaxed)) : std::nullopt);
 }
 void SetFrameGen(FrameGenMode m) {
 	namespace MF = Picture::Control::Mako; // (Selected: the device has the semaphore its own program needs)
@@ -2982,13 +2974,12 @@ bool FgHudlessShaderMatch(uint64_t) { return false; }
 void FgPssrDisplayDraw(uint64_t, uint64_t, uint32_t) {}
 void PssrObserveDispatch(uint64_t, uint64_t) {}
 void NoteKeepTaaShader(uint64_t, bool) {}
-bool FgHudlessReplayDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&, uint32_t*) { return false; }
-bool FgHudlessReplayCopy(uint64_t, uint32_t, uint32_t, uint32_t, std::vector<uint32_t>&) { return false; }
+bool FgHudlessReplayDraw(uint64_t, const Picture::Adapters::Hud::DisplayTarget&, const uint32_t*, uint32_t, std::vector<uint32_t>&, uint32_t*) { return false; }
 bool FgHdrUiSnapshot(uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, bool, std::vector<uint32_t>&) { return false; }
 bool FgHdrReplayDraw(const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
 bool FgHdrUiBlendReplay(const uint32_t*, uint32_t, std::vector<uint32_t>&, uint64_t*) { return false; }
 bool FgHdrReplayWanted() { return false; }
-bool FgHudlessDisplayWanted() {
+bool FgHudlessDisplayWanted(uint64_t) {
 	return false;
 }
 bool FgHudlessDisplayCopy(const Picture::Adapters::Hud::DisplayTarget&, std::vector<uint32_t>&) {
