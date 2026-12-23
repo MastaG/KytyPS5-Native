@@ -2450,6 +2450,7 @@ void Presenter::Impl::DrawWanted() {
 }
 
 void Presenter::RenderAhead(Frame& frame) {
+	if (FrameGen::Enabled()) return; // (nothing is drawn ahead then: the GPU's thread does not wait for the lock to hear that)
 	Common::LockGuard lock(m_impl->present_mutex);
 	m_impl->RenderAhead(frame);
 }
