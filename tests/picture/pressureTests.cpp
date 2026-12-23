@@ -42,13 +42,15 @@ PICTURE_TEST(PressureSecond) {
 		return 0;
 	};
 	SecondPressure alone;
-	CHECK(until(alone, 64, false) == 0 && until(alone, 63, false) == 12 && until(alone, 31, false) == 1);
+	CHECK(until(alone, 64, false) == 0 && until(alone, 63, false) == 12 && until(alone, 31, false) == 2);
+	for (int i = 0; i < 100; i++) CHECK(!alone.TooMuch(Has(i % 2 == 0 ? 31 : 90), false)); // one look is a dip
+	for (int i = 0; i < 100; i++) CHECK(!alone.TooMuch(Has(300, 95), i % 40 > 20)); // the memory is there: a stall that lasts is no reason, nor a wait for the first
 	SecondPressure p;
 	CHECK(until(p, 50, true, 14) == 0 && until(p, 70, false) == 0); // the first one has gone, and that was enough
 	SecondPressure less;
 	CHECK(until(less, 50, true, 14) == 0 && until(less, 50, false) == 12); // it was not: looked at anew, from the moment it had gone
 	SecondPressure gone;
-	CHECK(until(gone, 20, true, 4) == 0 && until(gone, 20, false) == 1);
+	CHECK(until(gone, 20, true, 4) == 0 && until(gone, 20, false) == 2);
 	SecondPressure stuck;
 	CHECK(until(stuck, 50, true) == 12 + SecondPressure::kForTheFirst); // it does not go
 	SecondPressure dips; // frame generation does not have to go for these (KYTY_FRAMEGEN_MEMORY_GUARD=0: it never does)
