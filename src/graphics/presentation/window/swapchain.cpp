@@ -3310,7 +3310,7 @@ bool Presenter::Impl::EnqueueDynamic(Frame& real) {
 		dyn_prev_raw = raw;
 	}
 	g_dyn.arrived++;
-	g_dyn.untagged += real.fg_boundary == 0 ? 1 : 0;
+	g_dyn.untagged += real.fg_boundary == 0 || real.fg_boundary == Picture::FrameGen::kNoGuides ? 1 : 0;
 	r.guides_ok = mk ? !mako->Failed() && mako->TakeGuides(&r.guides, real.fg_boundary) : fg->TakeGuides(&r.guides, real.fg_boundary);
 	if (!fg_reals.empty()) {
 		fg_gaps.push_back(std::max<uint64_t>(1, r.tick - fg_reals.back().tick));
@@ -3703,10 +3703,10 @@ bool Presenter::Impl::TryFrameGen(Frame& real) {
 	}
 	static uint64_t fg_inputs = 0;
 	if (++fg_inputs <= 3 || fg_inputs % 600 == 0) {
-		std::fprintf(stderr, "[frame generation] input %llu: format=%u hdr=%u blank=%u usage=0x%x guides=%llu\n",
+		std::fprintf(stderr, "[frame generation] input %llu: format=%u hdr=%u blank=%u usage=0x%x guides=%lld\n",
 		             static_cast<unsigned long long>(fg_inputs), static_cast<unsigned>(real.image.format), real.IsHdr() ? 1u : 0u,
 		             real.blank ? 1u : 0u, static_cast<unsigned>(static_cast<VkImageUsageFlags>(real.image.usage)),
-		             static_cast<unsigned long long>(real.fg_boundary));
+		             static_cast<long long>(real.fg_boundary)); // (-1: it has none)
 	}
 	if (real.blank || !(real.image.usage & vk::ImageUsageFlagBits::eSampled)) {
 		fg->Reset();

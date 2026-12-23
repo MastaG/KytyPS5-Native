@@ -1887,17 +1887,19 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 		}
 		// Frame generation: the guides of this flip's frame, copied now or ahead (PrepareAhead). The tag
 		// FgFlipGuides reads was set at the flip's interrupt (TakeEopFlip), which comes before this either way.
-		const uint64_t guides = NativeUpscaler::FgFlipGuides(source_info.data.address, index);
-		m_presenter.SetFrameGuides(*frame, guides);
+		// This is the only place that decides whose they are: both generators take what the frame says.
+		const uint64_t     today = NativeUpscaler::FgFlipGuides(source_info.data.address, index);
+		Picture::FlipFrame ledger;
 		if (Picture::LedgerOn() && main) {
-			const Picture::Shown shown = Picture::LedgerCompare(request_id, registered, guides);
+			ledger = Picture::LedgerCompare(request_id, registered, today);
 			if (Picture::LedgerStampOn()) {
-				Picture::StampNames(request_id, shown);
+				Picture::StampNames(request_id, ledger.shown);
 				if (ahead == nullptr) { // (else PrepareAhead has had it read)
 					m_presenter.ReadStamp(buffer, *frame, request_id, Picture::FrameStamp().Ways());
 				}
 			}
 		}
+		m_presenter.SetFrameGuides(*frame, Picture::LedgerGuides(ledger, today));
 		Graphics::NativeGpu::ShadowFlipStats(
 		    std::chrono::duration<double>(std::chrono::steady_clock::now() - prepare_t0).count());
 		if (headset) {

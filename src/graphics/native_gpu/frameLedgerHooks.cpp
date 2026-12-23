@@ -88,18 +88,21 @@ void LedgerTake(uint32_t ctx, uint64_t request) {
 	const LedgerTime time(LedgerThread::Mark);
 	LedgerShadow().Take(ctx, request, t_ledger_passed);
 }
-Shown LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today) {
-	char  line[1536];
-	Shown shown;
-	bool  told = false;
+FlipFrame LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today) {
+	if (static FirstFew tell {1}; tell()) {
+		LogJson("{\"event\":\"frame_ledger_mode\",\"decides\":%d,\"stamp\":%d}", LedgerDecides() ? 1 : 0, LedgerStampOn() ? 1 : 0);
+	}
+	char      line[2048];
+	FlipFrame answer;
+	bool      told = false;
 	{
 		const LedgerTime time(LedgerThread::Present);
-		told = LedgerShadow().Compare(request, buffer, today, line, sizeof(line), &shown);
+		told = LedgerShadow().Compare(request, buffer, today, line, sizeof(line), &answer);
 	}
 	if (told) LogJson("%s", line);
 	static std::atomic<uint64_t> flips {0};
 	if ((flips.fetch_add(1, std::memory_order_relaxed) + 1) % kEvery == 0) TellCost();
-	return shown;
+	return answer;
 }
 
 } // namespace Picture

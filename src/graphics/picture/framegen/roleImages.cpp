@@ -60,6 +60,7 @@ void GuideSets::Release(int set) {
 }
 
 bool GuideSets::Take(uint64_t after, uint64_t want, GuideFrame* out) {
+	if (want == kNoGuides) return false;
 	std::lock_guard lock(mutex_);
 	Set*            best = nullptr;
 	for (Set& s: sets_) {

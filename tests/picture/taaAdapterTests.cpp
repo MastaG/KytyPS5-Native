@@ -168,7 +168,8 @@ PICTURE_TEST(TaaTellsThatItBegins) { // before anything is read, so whatever com
 	Facts                   f = PathFacts();
 	f.taa_out_consumer_hash   = kConverterHash;
 	Calibrator              calibrator(Calibrator::Options {});
-	const Adapter::Options  options {.began = [](uint64_t packet) { g_began.push_back(packet); }};
+	Adapter::Options        options;
+	options.began = [](uint64_t packet) { g_began.push_back(packet); };
 	Adapter                 taa(f, options, calibrator);
 	const uint64_t          shader = FakeShader(1, kTaaHash);
 	g_began.clear();

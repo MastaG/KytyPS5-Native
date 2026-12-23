@@ -60,7 +60,7 @@ public:
 	// vblank every period instead of one per flip).
 	[[nodiscard]] bool           FrameGenDynamic();
 	void                         ClearLayer(int bus);
-	// Frame generation: the native upscaler boundary whose guides belong to `frame` (NativeUpscaler::FgFlipBoundary).
+	// Frame generation: the native upscaler boundary whose guides belong to `frame` (0: not known; kNoGuides: it has none).
 	void                         SetFrameGuides(Frame& frame, uint64_t boundary);
 	void                         Discard(Frame& frame);
 	// KYTY_FRAME_LEDGER=stamp, GPU thread: small squares of `frame`'s picture (graphics/picture/ledger/stamp.h, the ways `ways`), copied by

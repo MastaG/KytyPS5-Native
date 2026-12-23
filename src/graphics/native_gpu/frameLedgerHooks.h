@@ -2,12 +2,15 @@
 //
 // KYTY_FRAME_LEDGER=1 (off by default, read once): the ledger (graphics/picture/ledger/frameLedger.h) runs beside today's code and its
 // answers are compared (frameLedgerShadow.h). No picture depends on it and the GPU gets the same commands.
+// KYTY_FRAME_LEDGER=2: the ledger decides whose guides a flip has, for every generator (LedgerGuides, asked in VideoOut alone). A flip without a
+// frame has none, and the log says why (flips_get in the frame_ledger line). Today's code is still asked, to log where it differs.
 // KYTY_FRAME_LEDGER=stamp: also each frame's number is written into its picture and read back from the shown one (frameLedgerStamp.h). For a
 // test run only: the blocks are to be seen.
 //
 // Beside nativeUpscaler.cpp and not in graphics/picture/ledger/: it reads the environment and speaks of the translator's threads. A hook is
 // a one-line call behind LedgerOn(), LedgerRecords() or LedgerSees(); with the switch off each is one branch.
 #pragma once
+#include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/ledger/frameLedgerShadow.h"
 
 #include <array>
@@ -21,11 +24,11 @@ namespace Picture {
 
 FrameLedgerShadow& LedgerShadow(); // the running emulator's; only behind LedgerOn()
 
-enum class LedgerMode : uint8_t { Off, Watch, Stamp };
+enum class LedgerMode : uint8_t { Off, Watch, Decide, Stamp };
 inline const LedgerMode g_ledger_mode = [] {
 	const char* const      v = std::getenv("KYTY_FRAME_LEDGER");
 	const std::string_view s = v != nullptr ? v : "";
-	return s == "1" ? LedgerMode::Watch : s == "stamp" ? LedgerMode::Stamp : LedgerMode::Off;
+	return s == "1" ? LedgerMode::Watch : s == "2" ? LedgerMode::Decide : s == "stamp" ? LedgerMode::Stamp : LedgerMode::Off;
 }();
 enum class LedgerRing : uint8_t { None, Graphics, Other };
 inline thread_local LedgerRing t_ledger_ring   = LedgerRing::None; // whose commands this thread translates, to run them
@@ -75,6 +78,7 @@ private:
 };
 
 inline bool LedgerOn() { return g_ledger_mode != LedgerMode::Off; }
+inline bool LedgerDecides() { return g_ledger_mode == LedgerMode::Decide; }
 inline bool LedgerStampOn() { return g_ledger_mode == LedgerMode::Stamp; }
 inline bool LedgerRecords() { return t_ledger_ring == LedgerRing::Graphics; }
 inline bool LedgerSees() { return t_ledger_ring != LedgerRing::None; }
@@ -106,6 +110,12 @@ private:
 // RECORD: the title's own TAA has come (Taa::Adapter::Options::began).
 void  LedgerCallBegan(uint64_t packet);
 void  LedgerTake(uint32_t ctx, uint64_t request);                       // Take, from the thread that raises the flip's interrupt
-Shown LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today); // Compare, and its line to the log; the ledger's answer
+FlipFrame LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today); // Compare, and its line to the log; the ledger's answer
+// Whose guides a flip's picture has, for Presenter::SetFrameGuides: the ledger's answer where it decides, else today's. The ledger never leaves
+// it open (0): what it does not know has no guides. A flip of an output it does not watch comes with an empty answer.
+inline uint64_t LedgerGuides(const FlipFrame& ledger, uint64_t today) {
+	if (!LedgerDecides()) return today;
+	return ledger.id != 0 ? ledger.id : FrameGen::kNoGuides;
+}
 
 } // namespace Picture

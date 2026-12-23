@@ -2841,6 +2841,7 @@ uint64_t FgFlipGuides(uint64_t buffer, int index) {
 }
 bool FgTake(uint64_t after, FgFrame* out, uint64_t want) {
 	if (g_fg.Take(after, want, out)) return true;
+	if (want == Picture::FrameGen::kNoGuides) return false; // (no miss: the flip has none)
 	static Picture::FirstFew misses {12};
 	if (misses()) {
 		LogJson("{\"event\":\"framegen_miss\",\"want\":%llu,\"after\":%llu,\"last_boundary\":%llu,\"sets\":[%s]}", static_cast<unsigned long long>(want),

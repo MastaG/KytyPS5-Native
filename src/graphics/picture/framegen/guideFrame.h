@@ -4,6 +4,9 @@
 
 namespace Picture::FrameGen {
 
+// Asked for in place of a frame's number: this picture has no guides, take none. Not 0, which says that nobody knows and gets the newest ones.
+inline constexpr uint64_t kNoGuides = ~0ull;
+
 struct GuidePlane {
 	uint64_t offset = 0;                       // in the guide buffer
 	uint32_t width = 0, height = 0, pitch = 0; // of this frame; the pitch in elements of 4 bytes

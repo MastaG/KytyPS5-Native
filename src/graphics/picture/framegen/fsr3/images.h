@@ -16,7 +16,7 @@ struct Target {
 	vk::Format          format = vk::Format::eUndefined;
 	vk::Extent2D        extent {};
 	vk::ImageUsageFlags usage {};
-	uint64_t            guides = 0; // a real frame: the boundary whose guides are its own (0: unknown, the newest)
+	uint64_t            guides = 0; // a real frame: the boundary whose guides are its own (0: unknown, the newest; kNoGuides: it has none)
 	bool                linear = false; // normalized linear SDR input to optical flow and interpolation
 };
 

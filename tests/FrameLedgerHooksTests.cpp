@@ -28,7 +28,19 @@ void LedgerCostTests(); // FrameLedgerCostTests.cpp
 int main(int, char** argv) {
 	const char* const      v    = std::getenv("KYTY_FRAME_LEDGER");
 	const std::string_view mode = v != nullptr ? v : "";
-	Check(LedgerOn() == (mode == "1" || mode == "stamp") && LedgerStampOn() == (mode == "stamp"), "off unless asked for");
+	Check(LedgerOn() == (mode == "1" || mode == "2" || mode == "stamp") && LedgerStampOn() == (mode == "stamp"), "off unless asked for");
+	{ // Whose guides a flip has: today's answer, and only with 2 the ledger's, which is never "not known".
+		const FlipFrame frame {.shown = {FrameId {9}}, .id = 7}, unnumbered {.shown = {FrameId {9}}}, none;
+		Check(LedgerDecides() == (mode == "2"), "decides when asked to");
+		if (LedgerDecides()) {
+			Check(LedgerGuides(frame, 5) == 7 && LedgerGuides(frame, 0) == 7, "the ledger's frame");
+			for (const uint64_t today: {0, 5}) {
+				Check(LedgerGuides(unnumbered, today) == FrameGen::kNoGuides && LedgerGuides(none, today) == FrameGen::kNoGuides, "none is not a guess");
+			}
+		} else {
+			Check(LedgerGuides(frame, 5) == 5 && LedgerGuides(none, 5) == 5 && LedgerGuides(frame, 0) == 0, "today's answer as it is");
+		}
+	}
 	{ // The switch: a part of the graphics ring records while it is translated, and only with the switch on.
 		Check(!LedgerSees(), "outside a part");
 		{
@@ -80,7 +92,7 @@ int main(int, char** argv) {
 	LedgerCostTests();
 	std::printf("FrameLedgerHooksTests: ok, KYTY_FRAME_LEDGER=%s\n", v != nullptr ? v : "(unset)");
 	std::fflush(stdout);
-	if (const char* next = v == nullptr ? "0" : mode == "0" ? "1" : mode == "1" ? "stamp" : nullptr; next != nullptr) {
+	if (const char* next = v == nullptr ? "0" : mode == "0" ? "1" : mode == "1" ? "2" : mode == "2" ? "stamp" : nullptr; next != nullptr) {
 		setenv("KYTY_FRAME_LEDGER", next, 1);
 		execv("/proc/self/exe", argv);
 		Check(false, "to run again");

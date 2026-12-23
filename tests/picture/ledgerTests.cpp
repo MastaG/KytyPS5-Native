@@ -115,6 +115,39 @@ PICTURE_TEST(LedgerShadowReasons) { // The ledger has no answer: before any call
 	Check(c.find("\"ledger_none\":{\"no_call\":1,\"not_seen\":1,\"not_finished\":1}") != std::string::npos, "the reasons");
 }
 
+PICTURE_TEST(LedgerAnswersEachFlip) { // Whose guides a flip has, or why none: every flip is counted once, whatever today's code says of it.
+	Beside     b;
+	const auto answer = [&](uint64_t request, uint64_t buffer, uint64_t today, bool passed = true) {
+		FlipFrame f;
+		f.id = 99;
+		b.s->Take(Ctx(request), request, passed);
+		b.line[0] = 0;
+		(void)b.s->Compare(request, buffer, today, b.line, sizeof(b.line), &f);
+		return f;
+	};
+	b.s->Reserve(Ctx(1), 1, A);
+	b.Draw(A), b.s->Flip(Ctx(1)), b.s->End(true);
+	auto f = answer(1, A, 0);
+	Check(Is(f.shown, NoFrame::NoCall) && f.id == 0, "before any call");
+	b.Frame(2, B, 70);
+	f = answer(2, B, 0);
+	Check(std::holds_alternative<FrameId>(f.shown.frame) && f.id == 70, "its frame, though today's code knows none");
+	b.s->Reserve(Ctx(3), 3, B);
+	b.s->Flip(Ctx(3)), b.s->End(true);
+	f = answer(3, B, 70);
+	Check(f.shown.again && f.id == 70, "nothing drawn since: the same frame, which is not taken twice");
+	b.Frame(4, A, 0);
+	f = answer(4, A, 70);
+	Check(std::holds_alternative<FrameId>(f.shown.frame) && f.id == 0 && b.Has("\"none\":\"no guides\""), "a frame that got no boundary");
+	b.Frame(5, B, 72);
+	f = answer(5, B, 72, false);
+	Check(Is(f.shown, NoFrame::NotFinished) && f.id == 0 && b.Has("\"none\":\"not finished\""), "not proved");
+	Check(b.s->Compare(6, A, 72, b.line, sizeof(b.line), &f) && f.id == 0 && b.Has("\"none\":\"writer not seen\""), "from the CPU");
+	const std::string c = b.Counts(6);
+	const char* const get = "\"flips_get\":{\"guides\":1,\"again\":1,\"no_call\":1,\"not_seen\":595,\"not_finished\":1,\"no_guides\":1}";
+	Check(c.find(get) != std::string::npos, c.c_str());
+}
+
 PICTURE_TEST(LedgerPartTwice) { // A part that is refused and translated again: once. A command buffer submitted a second time: not another flip.
 	Beside b;
 	b.s->Reserve(Ctx(1), 1, A);
@@ -153,7 +186,7 @@ PICTURE_TEST(LedgerCallElsewhere) { // A game whose upscale call moves to anothe
 	b.s->Call(false);
 	b.s->Reserve(Ctx(2), 2, B);
 	b.s->Named(6), b.Draw(B), b.s->Flip(Ctx(2)), b.s->End(true);
-	Check(!b.Show(2, B, 6), "no difference, no agreement");
+	Check(b.Show(2, B, 6) && b.Has("\"none\":\"writer not seen\""), "no answer, and why");
 	b.Frame(3, C, 7);
 	Check(!b.Show(3, C, 7), "back on this ring");
 	const std::string c = b.Counts(3);
@@ -190,7 +223,8 @@ PICTURE_TEST(LedgerRunByKyty) { // A buffer that Kyty's own command processor ru
 	b.s->Lost();                                              // ... and run elsewhere
 	b.s->Reserve(Ctx(3), 3, C);
 	b.Draw(C), b.s->Flip(Ctx(3)), b.s->End(true);
-	Check(!b.Show(1, A, 5) && !b.Show(3, C, 6), "the flip before it keeps its frame");
+	Check(!b.Show(1, A, 5), "the flip before it keeps its frame");
+	Check(b.Show(3, C, 6) && b.Has("\"ledger\":0,\"frame\":0,\"again\":0,\"none\":\"writer not seen\""), "what is drawn after it has none, which is told");
 	Check(b.Counts(2).find("\"not_seen\":1,\"not_finished\":0},") != std::string::npos, "not the frame before it");
 }
 

@@ -99,8 +99,8 @@ void LedgerCostTests() {
 		without.push_back(took[0]), more.push_back(took[1] - took[0]);
 		Picture::t_ledger_passed = true;
 		Picture::LedgerTake(ctx, request);
-		const auto shown = Picture::LedgerCompare(request, kDisplay, 0);
-		Check(std::get_if<Picture::FrameId>(&shown.frame) != nullptr && !shown.again, "each flip shows a frame of its own");
+		const auto answer = Picture::LedgerCompare(request, kDisplay, 0);
+		Check(std::get_if<Picture::FrameId>(&answer.shown.frame) != nullptr && !answer.shown.again, "each flip shows a frame of its own");
 	}
 	const auto calls = [&](Picture::LedgerCall c) { return (Picture::LedgerCalls(c) - before[static_cast<size_t>(c)]) / kRounds; };
 	using enum Picture::LedgerCall;

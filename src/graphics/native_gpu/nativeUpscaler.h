@@ -237,7 +237,7 @@ void NoteKeepTaaShader(uint64_t shader, bool dispatch);
 // Presenter thread: the guide buffer once allocated (a new DMA-BUF fd the caller owns), else -1.
 int  FgBufferFd(uint64_t* size, uint64_t* generation);
 // Presenter, at a flip: the set of boundary `want` (the boundary that flip follows, FgFlipBoundary), held until
-// FgRelease; older ones are dropped. `want` 0 (unknown): the newest complete set newer than `after`.
+// FgRelease; older ones are dropped. `want` 0 (unknown): the newest complete set newer than `after`; kNoGuides: none.
 bool FgTake(uint64_t after, FgFrame* out, uint64_t want = 0);
 // The label tracker, at a flip of display buffer `index`, in GPU order: the last boundary before it is that flip's
 // frame's (the title may already be a frame further on the GPU when the presenter shows the flip).
@@ -258,7 +258,7 @@ bool FgWatchDisplay();
 // emitted guides drew that buffer.
 bool FgNoteDisplayWrite(uint64_t target); // (true: `target` is in a display buffer)
 // VideoOut, at a flip of the buffer at `buffer` (index `index`): the guides of the frame whose image it holds,
-// else FgFlipBoundary(index).
+// else FgFlipBoundary(index). (KYTY_FRAME_LEDGER=2: this and FgFlipBoundary only go to the log, the ledger decides.)
 uint64_t FgFlipGuides(uint64_t buffer, int index);
 void FgRelease(int set);
 // KYTY_NATIVE_GPU_PASSTHROUGH: a command buffer runs as the game wrote it and is only scanned, and the scan takes out what the functions above

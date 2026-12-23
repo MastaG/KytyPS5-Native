@@ -2,10 +2,15 @@
 #include "graphics/picture/ledger/frameLedger.h"
 
 
-// The frame ledger beside the running code: it records, answers, and its answer is compared with the one frame generation uses today
-// (NativeUpscaler::FgFlipGuides), which arrives as a number. Nothing reads it for a picture. The native path's draws are observed
+// The frame ledger beside the running code: it records, answers, and its answer is compared with the one of the code before it
+// (NativeUpscaler::FgFlipGuides), which arrives as a number. Which of the two counts is the caller's choice. The native path's draws are observed
 // (SafeForms::TargetWatch), not cut. Who calls it, and behind which switch: native_gpu/frameLedgerHooks.h. Threads as in frameLedger.h.
 namespace Picture {
+
+struct FlipFrame { // the ledger's answer for a flip
+	Shown    shown;
+	uint64_t id = 0; // the number of the shown frame's boundary, which its guides carry; 0: no frame, or one that never got a boundary
+};
 
 class FrameLedgerShadow {
 public:
@@ -65,12 +70,12 @@ public:
 	// MARK: the flip's interrupt. passed: the ring has really passed the flip's packet.
 	void Take(uint32_t ctx, uint64_t request, bool passed);
 
-	// GPU: the flip's picture is taken; `today`: the number the running code chose for it (0: none). True: `line` holds a line for the log. `answer`: the
-	// ledger's, on request.
-	bool Compare(uint64_t request, uint64_t buffer, uint64_t today, char* line, size_t size, Shown* answer = nullptr);
+	// GPU: the flip's picture is taken; `today`: the number the code before the ledger chose for it (0: none). True: `line` holds a line for the
+	// log. `answer`: the ledger's, on request.
+	bool Compare(uint64_t request, uint64_t buffer, uint64_t today, char* line, size_t size, FlipFrame* answer = nullptr);
 
 	static constexpr uint64_t kEvery = 600; // flips between two lines
-	static constexpr uint64_t kTold  = 6;   // differences told one by one
+	static constexpr uint64_t kTold  = 6;   // differences told one by one, of each kind
 	static constexpr size_t   kNotes = 4096; // draws into display buffers in one buffer or part
 	static constexpr size_t   kCalls = 8;    // calls of one part known again by their packet
 
@@ -101,7 +106,15 @@ private:
 		uint64_t unnumbered = 0;         // both answered, but today's code never numbered the ledger's frame
 		uint64_t today_none = 0, neither = 0;
 		uint64_t no_call = 0, not_seen = 0, not_finished = 0; // the ledger alone had no answer
+		// What the ledger says a flip gets, whatever today's code says: each flip is in one of them.
+		uint64_t gets_new = 0, gets_again = 0;                                        // its frame's guides, for the first time or not
+		uint64_t gets_no_call = 0, gets_not_seen = 0, gets_not_finished = 0, gets_unnumbered = 0; // none, and why
 	};
+	enum class Kind : uint8_t { Same, OtherFrame, Unnumbered, NoCall, NotSeen, NotFinished, Count }; // how the answers differ
+	Kind        Judge(const FlipFrame& ledger, uint64_t today);
+	static Kind Why(NoFrame why) {
+		return why == NoFrame::NoCall ? Kind::NoCall : why == NoFrame::NotFinished ? Kind::NotFinished : Kind::NotSeen;
+	}
 
 	void Settle() { // before each event of the ring
 		if (m_off_ring.load(std::memory_order_relaxed) && m_off_ring.exchange(false, std::memory_order_acq_rel)) m_ledger.Lost(), m_epoch++;
@@ -128,7 +141,7 @@ private:
 	std::array<Number, 256> m_numbers {}; // by the frame
 	std::array<Answer, 64>  m_answers {}; // by the request
 	Tally                   m_tally;
-	uint64_t                m_told = 0;
+	std::array<uint64_t, static_cast<size_t>(Kind::Count)> m_told {};
 };
 
 } // namespace Picture
