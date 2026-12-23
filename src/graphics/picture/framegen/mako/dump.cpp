@@ -2,6 +2,7 @@
 
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/framegen/dumpNumber.h"
 
 #include <cstdio>
 
@@ -14,6 +15,12 @@ vk::BufferImageCopy WholeFrame(vk::Extent2D extent, vk::DeviceSize offset) {
 	c.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
 	c.imageExtent      = vk::Extent3D {extent.width, extent.height, 1};
 	return c;
+}
+
+std::string TextFileName(int n) {
+	char name[32];
+	std::snprintf(name, sizeof(name), "mako-%03d.txt", n);
+	return name;
 }
 
 } // namespace
@@ -52,7 +59,7 @@ Dump::Sample Dump::NextFrame(bool can_start) {
 }
 
 bool Dump::Holds(int part) const {
-	return m_settings.holdout ? part != kFlow && part != kMask : part != kReference;
+	return part != (m_settings.holdout ? kFlow : kReference);
 }
 
 // The layout at these sizes, and its buffer. The reference lies first: it is there before the others.
@@ -60,9 +67,8 @@ bool Dump::Reserve(const Shape& shape) {
 	m_shape = shape;
 	for (int part: {kA, kB, kGenerated, kReference}) m_bytes[part] = vk::DeviceSize(shape.extent.width) * shape.extent.height * 4;
 	m_bytes[kFlow]       = vk::DeviceSize(shape.flow_w) * shape.flow_h * 32; // (the 8 planes MAKO FG reads)
-	m_bytes[kMask]       = shape.mask_bytes;
 	vk::DeviceSize total = 0;
-	for (int part: {kReference, kA, kB, kGenerated, kFlow, kMask}) {
+	for (int part: {kReference, kA, kB, kGenerated, kFlow}) {
 		m_offset[part] = total;
 		if (Holds(part)) total += m_bytes[part];
 	}
@@ -85,7 +91,7 @@ bool Dump::RecordKept(vk::CommandBuffer command, vk::Image frame, const Shape& s
 	return true;
 }
 
-void Dump::Record(vk::CommandBuffer command, const Pictures& pictures, const Shape& shape) {
+void Dump::Record(vk::CommandBuffer command, const Pictures& pictures, const Shape& shape, float t) {
 	if (!m_on || m_recorded) return;
 	if (m_settings.holdout) {
 		if (m_sample != Sample::After || !m_buffer.buffer) return; // (the buffer holds N+1 since the last real frame)
@@ -99,16 +105,14 @@ void Dump::Record(vk::CommandBuffer command, const Pictures& pictures, const Sha
 	picture(pictures.a, kA);
 	picture(pictures.b, kB);
 	picture(pictures.generated, kGenerated);
-	if (!m_settings.holdout) {
-		command.copyBuffer(pictures.flow, m_buffer.buffer, vk::BufferCopy {0, m_offset[kFlow], m_bytes[kFlow]});
-		command.copyBuffer(pictures.mask, m_buffer.buffer, vk::BufferCopy {0, m_offset[kMask], m_bytes[kMask]});
-	}
+	if (!m_settings.holdout) command.copyBuffer(pictures.flow, m_buffer.buffer, vk::BufferCopy {0, m_offset[kFlow], m_bytes[kFlow]});
 	vk::MemoryBarrier read {};
 	read.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
 	read.dstAccessMask = vk::AccessFlagBits::eHostRead;
 	command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost, {}, read, {}, {});
 	m_recorded = true;
 	m_tick     = 0;
+	m_t        = t;
 }
 
 void Dump::Submitted(uint64_t tick) {
@@ -124,30 +128,35 @@ void Dump::Write(bool wait) {
 	m_recorded = false;
 	(void)vmaInvalidateAllocation(m_graphics.allocator, m_buffer.allocation, 0, VK_WHOLE_SIZE);
 	WriteFiles();
-	if (--m_left == 0) m_buffer.Destroy(m_graphics);
+	if (--m_left == 0 || !m_on) m_buffer.Destroy(m_graphics);
 }
 
 void Dump::WriteFiles() {
-	static constexpr const char* kName[kParts] {"a", "b", "gen", "flow", "mask", "ref"};
+	static constexpr const char* kName[kParts] {"a", "b", "gen", "flow", "ref"};
 	const auto*                  bytes = static_cast<const uint8_t*>(m_buffer.mapped);
 	const char*                  dir   = m_settings.dir.c_str();
 	char                         path[512];
+	const int                    n = ClaimDumpNumber(m_settings.dir, TextFileName);
+	if (n < 0) {
+		std::fprintf(stderr, "[MAKO FG] dump: cannot write to %s; dump off\n", dir);
+		m_on = false;
+		return;
+	}
 	for (int part = 0; part < kParts; part++) {
 		if (!Holds(part)) continue;
-		std::snprintf(path, sizeof(path), "%s/mako-%03d-%s.raw", dir, m_done, kName[part]);
+		std::snprintf(path, sizeof(path), "%s/mako-%03d-%s.raw", dir, n, kName[part]);
 		if (FILE* f = std::fopen(path, "wb")) {
 			std::fwrite(bytes + m_offset[part], 1, m_bytes[part], f);
 			std::fclose(f);
 		}
 	}
-	std::snprintf(path, sizeof(path), "%s/mako-%03d.txt", dir, m_done);
-	if (FILE* f = std::fopen(path, "w")) {
-		std::fprintf(f, "frame %u %u format %d flow %u %u t 0.5 hud %d holdout %d\n", m_shape.extent.width, m_shape.extent.height,
-		             static_cast<int>(m_shape.format), m_shape.flow_w, m_shape.flow_h, m_hud ? 1 : 0, m_settings.holdout ? 1 : 0);
+	if (FILE* f = std::fopen((m_settings.dir + "/" + TextFileName(n)).c_str(), "w")) {
+		std::fprintf(f, "frame %u %u format %d flow %u %u t %g hud %d holdout %d\n", m_shape.extent.width, m_shape.extent.height,
+		             static_cast<int>(m_shape.format), m_shape.flow_w, m_shape.flow_h, static_cast<double>(m_t), m_hud ? 1 : 0,
+		             m_settings.holdout ? 1 : 0);
 		std::fclose(f);
 	}
-	std::fprintf(stderr, "[MAKO FG] dump %d written to %s\n", m_done, dir);
-	m_done++;
+	std::fprintf(stderr, "[MAKO FG] dump %d written to %s\n", n, dir);
 }
 
 void Dump::Destroy() {

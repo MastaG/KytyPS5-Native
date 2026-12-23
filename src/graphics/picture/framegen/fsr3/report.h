@@ -13,7 +13,6 @@ public:
 	explicit Health(void (*off)(const char* why)): off(off) {}
 
 	void Fail(const char* format, ...) __attribute__((format(printf, 2, 3))); // the cause, without "; off" and a line end
-	void FailSilently() { failed = true; }                                    // told neither in the log nor to the player
 	bool Failed() const { return failed; }
 	void MadeFrame() { made_frame = true; } // one that was shown
 

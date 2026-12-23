@@ -21,8 +21,9 @@ struct Settings {
 	// small copy made every frame: one blit, its barriers and an image (8 MiB at 4K) less. The dynamic cadence always makes the copy: there
 	// the frame is a transfer source while optical flow runs.
 	bool flow_from_frame = true;
-	// The game's motion vectors are checked against the pictures (motionCheck.h).
-	bool motion_check = true;
+	// The game's motion vectors are checked against the pictures (motionCheck.h): at fixed 2x, and at the dynamic cadence, where nobody has
+	// measured or looked at it yet.
+	bool motion_check = true, motion_check_dynamic = false;
 	// The check's small copy of the frame is scaled from optical flow's copy where that is large enough, a quarter of the reads at divisor 2
 	// (dmorazasanchez, 4ef35f53). Two filter steps instead of one, so not the same bits. Never together with flow_from_frame.
 	bool check_from_flow_copy = false;

@@ -47,14 +47,13 @@ FfxResource WriteResource(const Target& frame, const wchar_t* name) {
 }
 
 bool FidelityFx::MakeBackend() {
-	if (scratch) return true;
 	device_context.vkDevice         = static_cast<VkDevice>(g.device);
 	device_context.vkPhysicalDevice = static_cast<VkPhysicalDevice>(g.physical_device);
 	device_context.vkDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
 	const size_t size               = (ffxGetScratchMemorySizeVK(device_context.vkPhysicalDevice, 3) + 63u) & ~size_t {63};
 	scratch.reset(static_cast<uint8_t*>(std::aligned_alloc(64, size)));
 	if (!scratch) {
-		health.FailSilently();
+		health.Fail("no memory for FidelityFX's own %zu KiB", size >> 10u);
 		return false;
 	}
 	std::memset(scratch.get(), 0, size);
@@ -65,6 +64,7 @@ bool FidelityFx::MakeBackend() {
 bool FidelityFx::MakeShared() {
 	auto& b = backend;
 	KYTY_FFX(b.fpCreateBackendContext(&b, FFX_EFFECT_SHAREDRESOURCES, nullptr, &shared));
+	has_shared = true;
 	FfxOpticalflowSharedResourceDescriptions flow_resources {};
 	KYTY_FFX(ffxOpticalflowGetSharedResourceDescriptions(&optical_flow, &flow_resources));
 	KYTY_FFX(b.fpCreateResource(&b, &flow_resources.opticalFlowVector, shared, &flow_vectors));
@@ -77,17 +77,23 @@ bool FidelityFx::MakeShared() {
 	return true;
 }
 
-bool FidelityFx::Make(const Sizes& sizes, uint32_t (*depth_flags)()) {
-	if (!MakeBackend()) return false;
+bool FidelityFx::Make(const Sizes& sizes) {
+	created = MakeBackend() && MakeContexts(sizes) && MakeShared();
+	if (!created) Free();
+	return created;
+}
+
+// (One that fails leaves nothing of its own.)
+bool FidelityFx::MakeContexts(const Sizes& sizes) {
 	FfxOpticalflowContextDescription flow {};
 	flow.backendInterface = backend;
 	flow.resolution       = {sizes.flow.width, sizes.flow.height};
 	KYTY_FFX(ffxOpticalflowContextCreate(&optical_flow, &flow));
+	has_flow = true;
 
-	const uint32_t                          depth = depth_flags();
 	FfxFrameInterpolationContextDescription description {};
-	description.flags = ((depth & 1u) != 0 ? FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INVERTED : 0u) |
-	                    ((depth & 2u) != 0 ? FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INFINITE : 0u) |
+	description.flags = ((sizes.depth & 1u) != 0 ? FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INVERTED : 0u) |
+	                    ((sizes.depth & 2u) != 0 ? FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INFINITE : 0u) |
 	                    (sizes.pq ? FFX_FRAMEINTERPOLATION_ENABLE_HDR_COLOR_INPUT : 0u);
 	description.maxRenderSize                     = {sizes.guides.width, sizes.guides.height};
 	description.displaySize                       = {sizes.frame.width, sizes.frame.height};
@@ -95,24 +101,22 @@ bool FidelityFx::Make(const Sizes& sizes, uint32_t (*depth_flags)()) {
 	description.previousInterpolationSourceFormat = description.backBufferFormat;
 	description.backendInterface                  = backend;
 	KYTY_FFX(ffxFrameInterpolationContextCreate(&interpolation, &description));
-
-	if (!MakeShared()) return false;
-	made_for = sizes;
-	created  = true;
+	has_interpolation = true;
+	made_for          = sizes;
 	return true;
 }
 
 void FidelityFx::Free() {
-	if (!created) return;
 	auto& b = backend;
 	for (auto* r: {&flow_vectors, &scene_change, &dilated_depth, &dilated_motion, &previous_depth}) {
 		if (r->internalIndex) b.fpDestroyResource(&b, *r, shared);
 		*r = {};
 	}
-	b.fpDestroyBackendContext(&b, shared);
-	ffxFrameInterpolationContextDestroy(&interpolation);
-	ffxOpticalflowContextDestroy(&optical_flow);
-	created = false;
+	if (has_shared) b.fpDestroyBackendContext(&b, shared);
+	if (has_interpolation) ffxFrameInterpolationContextDestroy(&interpolation);
+	if (has_flow) ffxOpticalflowContextDestroy(&optical_flow);
+	has_shared = has_interpolation = has_flow = created = false;
+	scratch.reset();
 }
 
 bool FidelityFx::StorePrevious(vk::CommandBuffer command, const FfxResource& pr) {

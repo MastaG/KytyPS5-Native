@@ -1,5 +1,6 @@
 #include "graphics/picture/framegen/fsr3/frameDump.h"
 
+#include "graphics/picture/framegen/dumpNumber.h"
 #include "graphics/picture/framegen/fsr3/report.h"
 
 #include <cstdio>
@@ -70,9 +71,10 @@ double FrameDump::SinceStart() const {
 void FrameDump::Free() {
 	if (buffer) g.device.destroyBuffer(buffer);
 	if (memory) g.device.freeMemory(memory);
-	buffer = nullptr;
-	memory = nullptr;
-	size   = 0;
+	buffer  = nullptr;
+	memory  = nullptr;
+	size    = 0;
+	pending = false;
 }
 
 bool FrameDump::MakeMemory(uint64_t bytes) {
@@ -165,8 +167,13 @@ void FrameDump::Write() {
 	auto pictures = std::make_shared<std::vector<uint8_t>>(layout.FileBytes());
 	std::memcpy(pictures->data(), mapped, pictures->size());
 	g.device.unmapMemory(memory);
-	numbers.n = written++;
+	numbers.n = ClaimDumpNumber(dir, DumpFileName);
 	if (schedule.Written()) Free(); // (memory is scarce: only while dumping)
+	if (numbers.n < 0) {
+		Report("dump: cannot write to %s; dump off\n", dir.c_str());
+		on = false;
+		return;
+	}
 	std::thread([pictures, dir = dir, line = DumpLine(numbers, layout), n = numbers.n] { WriteFiles(dir, n, *pictures, line); }).detach();
 	Report("dump %d: frame seq %llu (flip wanted %llu) at %.1f s\n", numbers.n, static_cast<unsigned long long>(numbers.boundary),
 	       static_cast<unsigned long long>(numbers.wanted_boundary), numbers.seconds);

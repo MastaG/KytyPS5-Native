@@ -42,7 +42,10 @@ public:
 	[[nodiscard]] bool RecordInput(vk::CommandBuffer command, const FrameRef& real, SubmitInfo* submit) override;
 	[[nodiscard]] bool Schedule() override;
 	void               RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) override;
-	void               Submitted(uint64_t tick) override { m_last_tick = std::max(m_last_tick, tick); }
+	void               Submitted(uint64_t tick) override {
+		m_last_tick = std::max(m_last_tick, tick);
+		if (Failed()) FreeAll(); // (the presenter keeps a failed one; the submission may have used what it holds)
+	}
 
 	// The program makes the frame halfway only.
 	[[nodiscard]] bool CanDynamic() const override { return false; }
@@ -58,7 +61,9 @@ private:
 	void Lose(const std::string& why); // the program is gone or hung: no presenter submission may wait for it any longer. Any thread
 	bool Start();
 	bool OpenContext(vk::Extent2D extent, Encoding encoding);
+	bool AskForFrame(); // true: it is coming
 	void CloseContext();
+	void FreeAll(); // the context, and the program ends
 
 	GraphicContext&       m_graphics;
 	CommandScheduler&     m_scheduler;
@@ -154,7 +159,10 @@ bool Program::OpenContext(vk::Extent2D extent, Encoding encoding) {
 		Lose("mako-fg-host stopped responding (open)");
 		return false;
 	}
-	if (reply.failed != 0) return Off("open: " + Protocol::TextOf(reply));
+	if (reply.failed != 0) {
+		m_context.Close(); // (no context, so no GPU work of it to wait for: FreeAll would, on the presenter's thread)
+		return Off("open: " + Protocol::TextOf(reply));
+	}
 	m_context.SetReplyTimeout(kReplySeconds);
 	std::fprintf(stderr, "[MAKO FG] context %ux%u %s, motion period %d, flow %.3f, analysis %ux%u, %.0f MB shared\n", extent.width, extent.height,
 	             encoding == Encoding::Hdr10Pq ? "HDR10 PQ" : "SDR 8-bit", open.period, static_cast<double>(open.flow), reply.first, reply.second,
@@ -178,11 +186,15 @@ void Program::CloseContext() {
 	m_extent = vk::Extent2D {};
 }
 
-Program::~Program() {
+void Program::FreeAll() {
 	m_latency.Stop();
 	if (m_vk.vkDestroyImage != nullptr) CloseContext();
 	m_host.Stop();
 	m_copy.Destroy();
+}
+
+Program::~Program() {
+	FreeAll();
 	std::fprintf(stderr, "[MAKO FG] stopped: %llu frames generated, %llu histories primed\n", static_cast<unsigned long long>(m_generated),
 	             static_cast<unsigned long long>(m_primed));
 }
@@ -209,7 +221,7 @@ bool Program::RecordInput(vk::CommandBuffer command, const FrameRef& real, Submi
 	return true;
 }
 
-bool Program::Schedule() {
+bool Program::AskForFrame() {
 	if (Failed()) return false;
 	Protocol::Reply reply;
 	std::string     why;
@@ -223,15 +235,21 @@ bool Program::Schedule() {
 		m_primed++;
 		return false;
 	}
+	if (!m_timeline.Await(*output)) return false; // (the program has answered and ended since: the frame will not come)
 	m_output = *output;
 	if (m_settings.latency_log) m_latency.Add(input, m_output, m_input_submitted);
-	m_timeline.Awaited(m_output);
 	m_generated++;
 	if (m_generated <= 3 || m_generated % 3600 == 0) {
 		std::fprintf(stderr, "[MAKO FG] %llu frames generated (interval %.1f ms)\n", static_cast<unsigned long long>(m_generated),
 		             static_cast<double>(m_interval) * 1000.0);
 	}
 	return true;
+}
+
+bool Program::Schedule() {
+	if (AskForFrame()) return true;
+	if (Failed()) FreeAll(); // (the presenter submits nothing more for it, so this is the last call that can)
+	return false;
 }
 
 void Program::RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) {

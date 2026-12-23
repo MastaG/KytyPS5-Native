@@ -10,7 +10,7 @@ class ImportedGuides {
 public:
 	ImportedGuides(GraphicContext& graphics, const Front& front, Health& health): g(graphics), front(front), health(health) {}
 
-	[[nodiscard]] bool Ready(); // imports it at first, and again when another has taken its place. False: none, or it cannot be
+	[[nodiscard]] bool Ready(); // imports it at first, and again when another has taken its place. False: none yet, or it cannot be (Health)
 	vk::Buffer         Buffer() const { return buffer; }
 	void               Free(); // once the GPU is idle
 

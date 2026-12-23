@@ -15,7 +15,7 @@ struct Front {
 	void (*release)(int set);
 	int (*buffer_fd)(uint64_t* size, uint64_t* generation);
 
-	uint32_t (*depth_flags)(); // the game's depth: bit 0 inverted, bit 1 infinite far plane
+	uint32_t (*depth_flags)(); // the game's depth: bit 0 inverted, bit 1 infinite far plane. Asked at every frame: it can become known late
 	bool (*has_hudless)();     // whether its frames can come without their HUD
 
 	void (*running)();               // to the player: frame generation works

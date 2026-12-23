@@ -14,6 +14,9 @@ The presenter makes it with `FrameGen::NewGenerator` (`presentation/window/frame
 | `fidelityFx`, `ffxVulkanCalls.cpp` | FidelityFX's contexts and calls; its way to the emulator's Vulkan functions |
 | `workingSize` | generating at a smaller size than the frames have |
 | `frameDump` | frames on disk, to look at |
+| `memoryNeed` | what it will take of the memory, asked before it is made |
 | `images`, `report` | images and barriers; the log line, and how a failure ends the generator |
 
-Without Vulkan, tested in `tests/picture/fsr3*Tests.cpp`: `generatorRules.h`, `motionCheckRules.h`, `heldGuides.h`, `dumpFormat`.
+Without Vulkan, tested in `tests/picture/`: `generatorRules.h`, `motionCheckRules.h`, `heldGuides.h`, `dumpFormat`, `memoryNeed`. The whole
+generator with the real FidelityFX runs in `tests/generators/`, over a Vulkan device that only keeps books: what a failure leaves, what it holds,
+layouts, sizes, what the player is told. A new failure path belongs there.

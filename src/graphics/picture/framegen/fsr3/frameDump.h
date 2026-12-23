@@ -19,7 +19,7 @@ public:
 		const Target&     generated; // GENERAL
 		const OwnedImage& depth;
 		const OwnedImage& motion;
-		vk::Image         without_hud; // null: none
+		vk::Image         without_hud; // of the frame's size; null: none
 	};
 	// When a dump is due: copies the pictures (their layouts stay) and gives true; Write must follow once the command buffer has completed.
 	[[nodiscard]] bool Record(vk::CommandBuffer command, const Pictures& pictures, const Guides& guides, uint64_t frame_id);
@@ -38,7 +38,6 @@ private:
 	DumpSchedule     schedule;
 	bool             on      = false;
 	bool             pending = false; // copied, not yet written
-	int              written = 0;
 	vk::Buffer       buffer  = nullptr;
 	vk::DeviceMemory memory  = nullptr;
 	uint64_t         size    = 0;

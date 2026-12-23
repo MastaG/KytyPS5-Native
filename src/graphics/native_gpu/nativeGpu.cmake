@@ -313,10 +313,12 @@ file(GLOB picture_tests_src CONFIGURE_DEPENDS
 list(APPEND picture_tests_src
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/channel.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/history.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/memoryNeed.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/model.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/protocol.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/dumpFormat.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/connection.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/frameTimes.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/host.cpp"

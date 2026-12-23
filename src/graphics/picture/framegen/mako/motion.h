@@ -14,16 +14,15 @@ struct FlowConstants {
 	float    motion_scale[2];                                        // previous position = current + motion * scale, in guide pixels
 	float    t;                                                      // the generated frame's time between the two real ones
 	uint32_t depth_inverted;
-	uint32_t zero_static; // 1: the planes read under the HUD mask hold no motion. 0 here: the mask is empty
-	uint32_t pass;        // 1..5
+	uint32_t pass; // 1..5
 	// Measured motion, behind the tensor's planes; of_on 0: the title's.
+	uint32_t of_on;
 	int32_t  of_size[2];  // vectors (blocks)
 	float    of_scale[2]; // vectors / flow-tensor size
 	float    of_px[2];    // flow-tensor pixels per pixel it was measured at
 	uint32_t of_offset;   // in 4-byte words
-	uint32_t of_on;
 };
-static_assert(sizeof(FlowConstants) == 80);
+static_assert(sizeof(FlowConstants) == 76);
 constexpr uint32_t kFlowPasses = 5;
 
 // One plane of the guide buffer, 4 bytes a pixel.

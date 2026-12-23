@@ -55,7 +55,9 @@ Settings ParseFsr3Settings(Variable variable) {
 	const char* chain      = variable("KYTY_FRAMEGEN_MV_CHECK_CHAIN");
 	const char* height     = variable("KYTY_FRAMEGEN_WORKING_HEIGHT");
 	s.flow_divisor         = divisor != nullptr && std::strcmp(divisor, "4") == 0 ? 4 : 2;
-	s.motion_check         = OnUnlessZero(variable("KYTY_FRAMEGEN_MV_CHECK"));
+	const char* check      = variable("KYTY_FRAMEGEN_MV_CHECK"); // 0: never; 2: at the dynamic cadence too
+	s.motion_check         = OnUnlessZero(check);
+	s.motion_check_dynamic = check != nullptr && check[0] == '2';
 	s.check_from_flow_copy = chain != nullptr && chain[0] == '1';
 	s.flow_from_frame      = OnUnlessZero(variable("KYTY_FRAMEGEN_FLOW_DIRECT")) && !s.check_from_flow_copy; // (it needs that copy)
 	const int lines        = height != nullptr ? std::atoi(height) : 0;

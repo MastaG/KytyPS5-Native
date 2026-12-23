@@ -15,9 +15,15 @@ void WorkingSize::Free() {
 	for (auto* i: {&current, &previous, &output}) FreeImage(g, *i);
 }
 
+bool WorkingSize::Fit(OwnedImage& image, vk::Format format, vk::Extent2D size, bool storage) {
+	if (FitImage(g, image, format, size, storage)) return true;
+	health.Fail("no memory for the frames at %ux%u", size.width, size.height);
+	return false;
+}
+
 bool WorkingSize::Shrink(vk::CommandBuffer command, const Target& frame, vk::ImageLayout layout, OwnedImage& into, Target* small) {
 	const vk::Extent2D size = ExtentOf(ShrunkSize(SizeOf(frame.extent), height));
-	if (!FitImage(g, into, frame.format, size)) return false;
+	if (!Fit(into, frame.format, size)) return false;
 	if (layout != L::eTransferSrcOptimal) Barrier(command, frame.image, layout, L::eTransferSrcOptimal, kAny, kCopyRead);
 	Barrier(command, into.Get(), into.layout, L::eTransferDstOptimal, kAny, kCopyWrite);
 	Blit(command, frame.image, frame.extent, into.Get(), size);
@@ -38,7 +44,7 @@ bool WorkingSize::ShrinkPrevious(vk::CommandBuffer command, const Target& frame,
 
 bool WorkingSize::Open(vk::CommandBuffer command, const Target& real, const Target& to, Target* small, Target* generated) {
 	const vk::Extent2D size = current.Extent();
-	if (!FitImage(g, output, to.format, size, true)) return false;
+	if (!Fit(output, to.format, size, true)) return false;
 	Barrier(command, current.Get(), current.layout, L::eShaderReadOnlyOptimal, kAny, kShaderRead);
 	Barrier(command, output.Get(), output.layout, L::eGeneral, kAny, kShaderWrite);
 	current.layout = L::eShaderReadOnlyOptimal;

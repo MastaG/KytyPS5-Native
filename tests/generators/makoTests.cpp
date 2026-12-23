@@ -1,0 +1,114 @@
+// Kyty's runtime for MAKO FG with FidelityFX's optical flow, over a device that keeps books (fakeVulkan.h).
+#include "generators/makoWorld.h"
+#include "graphics/picture/framegen/mako/motion.h"
+#include "picture/check.h"
+
+#include <cstdio>
+#include <cstring>
+#include <optional>
+
+using GeneratorTests::MakoWorld;
+namespace Mako = Picture::FrameGen::Mako;
+
+namespace {
+void CheckRules() {
+	for (const auto& b: FakeVulkan::Broken()) std::fprintf(stderr, "%s\n", b.c_str());
+	CHECK(FakeVulkan::Broken().empty());
+}
+// Whether the last flow made was from measured motion, or from the title's motion vectors. None: no flow was made.
+std::optional<bool> Measured() {
+	std::optional<bool> measured;
+	for (const auto& push: FakeVulkan::TakePushes()) {
+		Mako::FlowConstants flow;
+		if (push.constants.size() != sizeof(flow)) continue;
+		std::memcpy(&flow, push.constants.data(), sizeof(flow));
+		measured = flow.of_on != 0;
+	}
+	return measured;
+}
+} // namespace
+
+// The usual way, with and without pictures without HUD (those need a third image): nothing is left behind and every layout is right.
+PICTURE_TEST(MakoRuns) {
+	const auto run = [](bool dynamic, bool hudless, vk::Format format) {
+		{
+			MakoWorld w({}, hudless);
+			w.format        = format;
+			const auto next = [&] { return dynamic ? w.Dynamic(0.3f) : w.Fixed(); };
+			CHECK(!next() && next() && next() && next());
+			w.hud_free = false;
+			CHECK(next() && next());
+			w.Pause();
+			CHECK(!next() && next());
+			w.size = {2560, 1440}, w.hud_free = true;
+			CHECK(!next() && next() && !w.Get().Failed());
+		}
+		CheckRules();
+		CHECK(FakeVulkan::Living() == 0);
+	};
+	for (const auto format: {vk::Format::eA2B10G10R10UnormPack32, vk::Format::eR8G8B8A8Unorm}) {
+		for (const bool hudless: {false, true}) run(false, hudless, format), run(true, hudless, format);
+	}
+}
+
+// Whatever fails at the start leaves nothing when the generator goes. Without optical flow the title's motion does, so not every failure is one.
+// (Up to optical flow's last image: FidelityFX does not check the views it makes at each dispatch.)
+PICTURE_TEST(MakoFailedStartLeavesNothing) {
+	long calls = 0;
+	{
+		MakoWorld w({}, true);
+		CHECK(!w.Fixed() && w.Fixed());
+		calls = FakeVulkan::LastImage();
+	}
+	CHECK(calls > 400);
+	for (long at = 1; at <= calls; at++) {
+		{
+			MakoWorld w({}, true, at);
+			const auto held = [&] { return w.Get().Failed() && FakeVulkan::Living() != 0; };
+			CHECK(!held()); // one that failed holds nothing while the presenter keeps it: when it is made, it gives it no frame ...
+			(void)w.Fixed();
+			CHECK(!held()); // ... and later none after this one
+			(void)w.Fixed();
+		}
+		if (FakeVulkan::Living() != 0) std::fprintf(stderr, "failing call %ld of %ld leaves %s\n", at, calls, FakeVulkan::Inventory().c_str());
+		CHECK(FakeVulkan::Living() == 0);
+		CheckRules();
+	}
+}
+
+// The HUD mask MAKO FG's compositor reads is zeros and stays so: it is cleared when it is made, not at every frame.
+PICTURE_TEST(MakoClearsTheMaskOnce) {
+	MakoWorld w({}, true);
+	CHECK(!w.Fixed());
+	const int fills = FakeVulkan::Fills();
+	CHECK(fills == 2 && w.Fixed() && w.Fixed() && FakeVulkan::Fills() == fills); // (the camera-motion block is the other)
+}
+
+// Motion is measured from the last frame optical flow has seen. MAKO FG moves pictures between two frames that follow each other, so after a
+// frame it did not see the title's own motion has to do for one pair.
+PICTURE_TEST(MakoMeasuresOneStep) {
+	for (const bool dynamic: {false, true}) {
+		MakoWorld  w;
+		const auto next = [&] { return dynamic ? w.Dynamic() : w.Fixed(); };
+		CHECK(!next() && Measured() == false); // the first frame: nothing before it
+		CHECK(next() && Measured() == true);
+		w.has_guides = false;
+		CHECK(!next() && !Measured());
+		w.has_guides = true;
+		CHECK(next() && Measured() == false); // the frame before was not looked at
+		CHECK(next() && Measured() == true);
+	}
+}
+
+// A held-out sample keeps two frames from it: the one kept out, and the one the estimate is made with.
+PICTURE_TEST(MakoMeasuresOneStepAfterASample) {
+	Mako::RuntimeSettings settings;
+	settings.dump = {.dir = MakoWorld::Folder(), .at = {0.0}, .frames = 1, .holdout = true};
+	MakoWorld w(settings);
+	w.size = {640, 360};
+	CHECK(!w.Fixed() && Measured() == false);
+	CHECK(!w.Fixed() && Measured() == false); // kept out
+	CHECK(w.Fixed() && Measured() == false);  // twice the title's motion
+	CHECK(w.Fixed() && Measured() == false);
+	CHECK(w.Fixed() && Measured() == true);
+}

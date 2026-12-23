@@ -5,7 +5,6 @@
 #include "graphics/picture/framegen/mako/shaders/makoCopy.spv.h"
 #include "graphics/picture/framegen/mako/shaders/makoFill.spv.h"
 #include "graphics/picture/framegen/mako/shaders/makoFlow.spv.h"
-#include "graphics/picture/framegen/mako/shaders/makoHud.spv.h"
 #include "graphics/picture/framegen/mako/shaders/makoHudPasteHdr.spv.h"
 #include "graphics/picture/framegen/mako/shaders/makoHudPasteSdr.spv.h"
 #include "graphics/picture/framegen/mako/shaders/makoHudless.spv.h"
@@ -25,9 +24,9 @@ const char* Passes::Create(const Model& model) {
 	if (!MakeLayouts()) return "pipeline layouts";
 	if (!MakePipelines(model)) return "pipelines";
 	vk::DescriptorPoolCreateInfo          info {};
-	std::array<vk::DescriptorPoolSize, 3> sizes {{{vk::DescriptorType::eCombinedImageSampler, kRing * 8},
+	std::array<vk::DescriptorPoolSize, 3> sizes {{{vk::DescriptorType::eCombinedImageSampler, kRing * 7},
 	                                              {vk::DescriptorType::eStorageImage, kRing * 5},
-	                                              {vk::DescriptorType::eStorageBuffer, kRing * 13}}};
+	                                              {vk::DescriptorType::eStorageBuffer, kRing * 8}}};
 	info.maxSets       = kRing * static_cast<uint32_t>(Pass::Count);
 	info.poolSizeCount = static_cast<uint32_t>(sizes.size());
 	info.pPoolSizes    = sizes.data();
@@ -42,9 +41,8 @@ bool Passes::MakeLayouts() {
 	bool           ok = true; // (one that fails does not keep the others from being made; Destroy takes what is there)
 	ok &= MakeLayout(Pass::Copy, {kSampled, kImage}, 12);
 	ok &= MakeLayout(Pass::Flow, {kBuffer, kBuffer}, sizeof(FlowConstants));
-	ok &= MakeLayout(Pass::Fill, {kImage, kSampled, kSampled, kBuffer, kBuffer}, 28);
+	ok &= MakeLayout(Pass::Fill, {kImage, kSampled, kSampled, kBuffer}, 20);
 	ok &= MakeLayout(Pass::Transport, {kImage, kBuffer, kSampled, kSampled, kBuffer, kBuffer, kBuffer}, 36);
-	ok &= MakeLayout(Pass::HudMask, {kSampled, kBuffer, kBuffer, kBuffer, kBuffer}, 48);
 	ok &= MakeLayout(Pass::Hudless, {kBuffer, kImage}, 20);
 	ok &= MakeLayout(Pass::Paste, {kImage, kSampled, kSampled}, 16);
 	return ok;
@@ -77,7 +75,6 @@ bool Passes::MakePipelines(const Model& model) {
 	bool ok = true;
 	ok &= MakePipeline(Program::Copy, Pass::Copy, kMakoCopySpv);
 	ok &= MakePipeline(Program::Flow, Pass::Flow, kMakoFlowSpv);
-	ok &= MakePipeline(Program::HudMask, Pass::HudMask, kMakoHudSpv);
 	ok &= MakePipeline(Program::Fill, Pass::Fill, kMakoFillSpv);
 	ok &= MakePipeline(Program::TransportSdr, Pass::Transport, model.transport_sdr);
 	ok &= MakePipeline(Program::TransportHdr, Pass::Transport, model.transport_hdr);
@@ -157,7 +154,6 @@ Passes::Program Passes::Of(Pass pass, bool hdr) {
 		case Pass::Copy: return Program::Copy;
 		case Pass::Flow: return Program::Flow;
 		case Pass::Transport: return hdr ? Program::TransportHdr : Program::TransportSdr;
-		case Pass::HudMask: return Program::HudMask;
 		case Pass::Fill: return Program::Fill;
 		case Pass::Hudless: return Program::Hudless;
 		case Pass::Paste: return hdr ? Program::PasteHdr : Program::PasteSdr;

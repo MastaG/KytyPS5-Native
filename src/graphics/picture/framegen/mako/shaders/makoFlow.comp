@@ -7,10 +7,9 @@
 //
 // Output: 8 planes of fp32 at the guide size (cstep = w * h), pixels of the guide size, pointing backward from the
 // generated frame at time t: (F0x, F0y, F1x, F1y) into frame A (earlier) and frame B (later), written twice (planes
-// 0..3 and 4..7; with an all-zero mask the compositor reads 4..7). For a point that sits at q in B and moved there from
-// q + m in A: at time t it is at q + (1 - t) m, so F0 = t m and F1 = -(1 - t) m.
-// With the HUD mask (zero_static = 1), planes 0..3 hold zero motion instead: the compositor reads them where the mask
-// says a static overlay is, so the HUD stays in place while the scene under it moves.
+// 0..3 and 4..7: the compositor has a set for what its HUD mask marks and one for the rest; Kyty's mask is all zero).
+// For a point that sits at q in B and moved there from q + m in A: at time t it is at q + (1 - t) m, so F0 = t m and
+// F1 = -(1 - t) m.
 //
 // The motion field at time t, made by moving every pixel of B to where it is at t, in four passes (and a fifth for the fill). (Reading B's motion at
 // the generated pixel instead puts each object's motion where the object is in B, not where it is at time t: when the
@@ -56,13 +55,12 @@ layout(push_constant) uniform Pc {
 	vec2  mv_scale;
 	float t;
 	uint  inverted;     // 1: larger depth is nearer
-	uint  zero_static;  // 1: planes 0..3 zero (the HUD's set)
 	uint  pass;         // 1..5 (above)
+	uint  of_on;        // 1: motion from the optical-flow vectors
 	ivec2 of_size;      // optical-flow vector grid (of_on)
 	vec2  of_scale;     // grid / flow-tensor size
 	vec2  of_px;        // flow-tensor pixels per optical-flow input pixel
 	uint  of_offset;    // in 4-byte words
-	uint  of_on;        // 1: motion from the optical-flow vectors
 } pc;
 
 float Depth(ivec2 p) {
@@ -98,11 +96,10 @@ void WriteFlow(uint i, uint cstep, vec2 m) {
 	const vec2 f0 = pc.t * m;
 	const vec2 f1 = -(1.0 - pc.t) * m;
 	for (uint s = 0u; s < 2u; s++) {
-		const float k = s == 0u && pc.zero_static != 0u ? 0.0 : 1.0;
-		f[(s * 4u + 0u) * cstep + i] = floatBitsToUint(k * f0.x);
-		f[(s * 4u + 1u) * cstep + i] = floatBitsToUint(k * f0.y);
-		f[(s * 4u + 2u) * cstep + i] = floatBitsToUint(k * f1.x);
-		f[(s * 4u + 3u) * cstep + i] = floatBitsToUint(k * f1.y);
+		f[(s * 4u + 0u) * cstep + i] = floatBitsToUint(f0.x);
+		f[(s * 4u + 1u) * cstep + i] = floatBitsToUint(f0.y);
+		f[(s * 4u + 2u) * cstep + i] = floatBitsToUint(f1.x);
+		f[(s * 4u + 3u) * cstep + i] = floatBitsToUint(f1.y);
 	}
 }
 

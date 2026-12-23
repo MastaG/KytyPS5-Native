@@ -112,6 +112,7 @@ typedef struct FfxFrameInterpolationContext_Private {
 
     FfxFrameInterpolationContextDescription     contextDescription;
     FfxUInt32                                   effectContextId;
+    bool kytyPlaced; // kyty: effectContextId is this context's; one that fails after that frees itself
     FfxFrameInterpolationRenderDescription      renderDescription;
     FrameInterpolationConstants                 constants;
     InpaintingPyramidConstants                  inpaintingPyramidContants;

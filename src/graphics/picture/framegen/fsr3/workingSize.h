@@ -2,18 +2,19 @@
 // and the generated one back up.
 #pragma once
 #include "graphics/picture/framegen/fsr3/images.h"
+#include "graphics/picture/framegen/fsr3/report.h"
 
 namespace Picture::FrameGen::Fsr3 {
 
 class WorkingSize {
 public:
-	WorkingSize(GraphicContext& graphics, uint32_t height): g(graphics), height(height) {}
+	WorkingSize(GraphicContext& graphics, uint32_t height, Health& health): g(graphics), height(height), health(health) {}
 
 	bool Takes(const Target& frame) const; // whether this frame is one to scale
 	bool Made() const { return current || previous || output; }
 	void Free(); // once the GPU is idle
 
-	// A real frame's small copy, in the frame's layout. False: no memory.
+	// A real frame's small copy, in the frame's layout. False, here and below: no memory (Health).
 	[[nodiscard]] bool ShrinkCurrent(vk::CommandBuffer command, const Target& real, Target* small);      // TRANSFER_SRC_OPTIMAL
 	[[nodiscard]] bool ShrinkPrevious(vk::CommandBuffer command, const Target& previous, Target* small); // SHADER_READ_ONLY_OPTIMAL
 	// The current small copy to read (SHADER_READ_ONLY_OPTIMAL) and an image to generate into (GENERAL), then that image scaled into `to`
@@ -22,10 +23,12 @@ public:
 	void               Close(vk::CommandBuffer command, const Target& to);
 
 private:
+	bool Fit(OwnedImage& image, vk::Format format, vk::Extent2D size, bool storage = false);
 	bool Shrink(vk::CommandBuffer command, const Target& frame, vk::ImageLayout layout, OwnedImage& into, Target* small);
 
 	GraphicContext& g;
 	const uint32_t  height; // 0: never
+	Health&         health;
 	OwnedImage      current, previous, output;
 };
 

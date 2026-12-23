@@ -128,8 +128,8 @@ Picture::FrameGen::Mako::HudSettings HudSettingsFrom(Environment env) {
 	Picture::FrameGen::Mako::HudSettings s;
 	s.on = OnUnlessNot1(env, "KYTY_MAKO_FG_HUD_MASK");
 	if (const char* v = Set(env, "KYTY_MAKO_FG_HUD_DIFF")) {
-		float lo = 0, hi = 0, bit = 0;
-		if (std::sscanf(v, "%f,%f,%f", &lo, &hi, &bit) == 3 && lo >= 0 && hi > lo && bit > 0) {
+		float lo = 0, hi = 0;
+		if (std::sscanf(v, "%f,%f", &lo, &hi) == 2 && lo >= 0 && hi > lo) {
 			s.custom = true;
 			s.lo     = lo;
 			s.hi     = hi;

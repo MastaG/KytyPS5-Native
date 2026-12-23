@@ -30,7 +30,7 @@ public:
 	const OwnedImage* WithoutHud() const { return has_current ? &without_hud[turn] : nullptr; }
 	const OwnedImage* PreviousWithoutHud() const { return has_previous ? &without_hud[turn ^ 1u] : nullptr; }
 	Target            Source(const Target& real) const; // what is interpolated: the frame without its HUD, else `real`
-	vk::Image         WithoutHudToDump() const;         // at its own size if it had to be scaled; null: none
+	vk::Image         WithoutHudOfSize(vk::Extent2D size) const; // this frame's, for a dump: before it was scaled or after; null: none of that size
 
 private:
 	bool CopyWithoutHud(vk::CommandBuffer command, vk::Buffer buffer, vk::Extent2D size, const NativeUpscaler::FgPlane& plane);
@@ -43,6 +43,8 @@ private:
 	OwnedImage      full;           // the one of the guide buffer before it is scaled to the frame's size
 	unsigned        turn        = 0;
 	bool            has_current = false, has_previous = false;
+	bool            full_current = false; // `full` is this frame's
+	bool            told_no_full = false;
 };
 
 } // namespace Picture::FrameGen::Fsr3

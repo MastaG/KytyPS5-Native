@@ -1417,6 +1417,18 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
     // Set things up if this is the first invocation
     if (!backendContext->refCount) {
 
+        // kyty: a failure from here to the ref count leaves nothing (the SDK kept what it had made, and nobody could free it).
+        const auto kytyFail = [backendContext](FfxErrorCode error) {
+            if (backendContext->uniformBuffer != VK_NULL_HANDLE)
+                backendContext->vkFunctionTable.vkDestroyBuffer(backendContext->device, backendContext->uniformBuffer, VK_NULL_HANDLE);
+            if (backendContext->uniformBufferMemory != VK_NULL_HANDLE)
+                backendContext->vkFunctionTable.vkFreeMemory(backendContext->device, backendContext->uniformBufferMemory, VK_NULL_HANDLE);
+            if (backendContext->descriptorPool != VK_NULL_HANDLE)
+                backendContext->vkFunctionTable.vkDestroyDescriptorPool(backendContext->device, backendContext->descriptorPool, VK_NULL_HANDLE);
+            resetBackendContext(backendContext);
+            return error;
+        };
+
         resetBackendContext(backendContext);
 
         new (&backendContext->uniformBufferMutex) std::mutex();
@@ -1565,7 +1577,7 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
         descriptorPoolCreateInfo.maxSets = backendContext->maxEffectContexts * FFX_MAX_PASS_COUNT * MAX_PIPELINE_USAGE_PER_FRAME * FFX_MAX_QUEUED_FRAMES;
 
         if (backendContext->vkFunctionTable.vkCreateDescriptorPool(backendContext->device, &descriptorPoolCreateInfo, nullptr, &backendContext->descriptorPool) != VK_SUCCESS) {
-            return FFX_ERROR_BACKEND_API_ERROR;
+            return kytyFail(FFX_ERROR_BACKEND_API_ERROR);
         }
 
         // set bindless resource view to base
@@ -1589,7 +1601,7 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
 
             if (backendContext->vkFunctionTable.vkCreateBuffer(backendContext->device, &bufferInfo, NULL, &backendContext->uniformBuffer) != VK_SUCCESS)
             {
-                return FFX_ERROR_BACKEND_API_ERROR;
+                return kytyFail(FFX_ERROR_BACKEND_API_ERROR);
             }
 
             // allocate memory block for all uniform buffers
@@ -1615,7 +1627,7 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
 
                 if (allocInfo.memoryTypeIndex == UINT32_MAX)
                 {
-                    return FFX_ERROR_BACKEND_API_ERROR;
+                    return kytyFail(FFX_ERROR_BACKEND_API_ERROR);
                 }
             }
 
@@ -1627,9 +1639,9 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
                 {
                 case (VK_ERROR_OUT_OF_HOST_MEMORY):
                 case (VK_ERROR_OUT_OF_DEVICE_MEMORY):
-                    return FFX_ERROR_OUT_OF_MEMORY;
+                    return kytyFail(FFX_ERROR_OUT_OF_MEMORY);
                 default:
-                    return FFX_ERROR_BACKEND_API_ERROR;
+                    return kytyFail(FFX_ERROR_BACKEND_API_ERROR);
                 }
             }
 
@@ -1638,13 +1650,13 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
                     backendContext->device, backendContext->uniformBufferMemory, 0, backendContext->uniformBufferSize, 0, &backendContext->uniformBufferMem) !=
                 VK_SUCCESS)
             {
-                return FFX_ERROR_BACKEND_API_ERROR;
+                return kytyFail(FFX_ERROR_BACKEND_API_ERROR);
             }
 
             if (backendContext->vkFunctionTable.vkBindBufferMemory(
                     backendContext->device, backendContext->uniformBuffer, backendContext->uniformBufferMemory, 0) != VK_SUCCESS)
             {
-                return FFX_ERROR_BACKEND_API_ERROR;
+                return kytyFail(FFX_ERROR_BACKEND_API_ERROR);
             }
         }
 
@@ -1652,7 +1664,7 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
         {
             FfxDeviceCapabilities devCaps = {};
             if (GetDeviceCapabilitiesVK(backendInterface, &devCaps) != FFX_OK)
-                return FFX_ERROR_BACKEND_API_ERROR;
+                return kytyFail(FFX_ERROR_BACKEND_API_ERROR);
 
             // Get info for memory used as Breadcrumbs buffer
             VkBufferCreateInfo bufferInfo = {};
@@ -1669,7 +1681,7 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
             if (backendContext->vkFunctionTable.vkCreateBuffer(backendContext->device, &bufferInfo, nullptr, &testBuffer) != VK_SUCCESS) // kyty: no global entry points
             {
                 FFX_ASSERT_FAIL("Cannot create test Breadcrumbs buffer to find memory requirements!");
-                return FFX_ERROR_BACKEND_API_ERROR;
+                return kytyFail(FFX_ERROR_BACKEND_API_ERROR);
             }
 
             uint32_t memoryTypeBits = 0;
@@ -1738,7 +1750,7 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
             if (backendContext->breadcrumbsMemoryIndex == UINT32_MAX)
             {
                 FFX_ASSERT_FAIL("No memory that satisfies requirements requested by Breadcrumbs buffer type!");
-                return FFX_ERROR_BACKEND_API_ERROR;
+                return kytyFail(FFX_ERROR_BACKEND_API_ERROR);
             }
 
             // Will switch to use vkCmdWriteBufferMarkerAMD() to write breadcrumbs into the buffer instead of vkCmdFillBuffer() for ensuring proper ordering of writes
@@ -2530,7 +2542,7 @@ FfxErrorCode CreateResourceVK(
         uploadDesc.initialState = FFX_RESOURCE_STATE_GENERIC_READ;
         uploadDesc.initData = createResourceDescription->initData;
 
-        backendInterface->fpCreateResource(backendInterface, &uploadDesc, effectContextId, &copySrc);
+        FFX_VALIDATE(backendInterface->fpCreateResource(backendInterface, &uploadDesc, effectContextId, &copySrc)); // kyty: checked
 
         // setup the upload job
         FfxGpuJobDescription copyJob  = { FFX_GPU_JOB_COPY, L"Resource Initialization Copy" };
@@ -3370,6 +3382,7 @@ FfxErrorCode CreatePipelineVK(FfxInterface* backendInterface,
     // One root signature (or pipeline layout) per pipeline
     FFX_ASSERT_MESSAGE(effectContext.nextPipelineLayout < (effectContextId * FFX_MAX_PASS_COUNT) + FFX_MAX_PASS_COUNT, "FFXInterface: Vulkan: Ran out of pipeline layouts. Please increase FFX_MAX_PASS_COUNT");
     BackendContext_VK::PipelineLayout* pPipelineLayout = &backendContext->pPipelineLayouts[effectContext.nextPipelineLayout++];
+    outPipeline->rootSignature = reinterpret_cast<FfxRootSignature>(pPipelineLayout); // kyty: from the start, so that one that fails half way is freed with its context
 
     // Start by creating samplers
     FFX_ASSERT(pipelineDescription->samplerCount <= FFX_MAX_SAMPLERS);
@@ -3590,7 +3603,6 @@ FfxErrorCode CreatePipelineVK(FfxInterface* backendInterface,
     }
 
     // set the root signature to pipeline
-    outPipeline->rootSignature = reinterpret_cast<FfxRootSignature>(pPipelineLayout);
 
     // Only set the command signature if this is setup as an indirect workload
     if (pipelineDescription->indirectWorkload)
@@ -3756,6 +3768,7 @@ FfxErrorCode CreatePipelineVK(FfxInterface* backendInterface,
 
     VkPipeline computePipeline = VK_NULL_HANDLE;
     if (backendContext->vkFunctionTable.vkCreateComputePipelines(backendContext->device, nullptr, 1, &pipelineCreateInfo, nullptr, &computePipeline) != VK_SUCCESS) {
+        backendContext->vkFunctionTable.vkDestroyShaderModule(backendContext->device, shaderModule, nullptr); // kyty
         return FFX_ERROR_BACKEND_API_ERROR;
     }
 

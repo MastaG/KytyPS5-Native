@@ -1213,6 +1213,27 @@ if(KYTY_NATIVE_UPSCALER AND LINUX)
 	target_include_directories(native_fsr3_bench PRIVATE ${inc_headers})
 	target_compile_definitions(native_fsr3_bench PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
 	target_link_libraries(native_fsr3_bench PRIVATE kyty_fidelityfx fmt::fmt Threads::Threads ${CMAKE_DL_LIBS})
+
+	# The two frame generators (graphics/picture/framegen/fsr3 and mako) with the real FidelityFX, over a Vulkan device that only keeps books:
+	# what is left behind, what memory is held, layouts and sizes, what is said to the player. No GPU. MAKO FG's program is a stand-in there,
+	# started by tests/generators/standInProgram.cpp in place of common/childLauncher.cpp.
+	file(GLOB picture_generator_tests_src CONFIGURE_DEPENDS
+		"${KYTY_TESTS_DIR}/generators/*.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/*.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/*.cpp")
+	add_executable(picture_generator_tests EXCLUDE_FROM_ALL
+		${picture_generator_tests_src}
+		"${KYTY_TESTS_DIR}/picture/main.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/dumpNumber.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fidelityFxBytes.cpp")
+	target_include_directories(picture_generator_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
+	target_compile_definitions(picture_generator_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
+	target_link_libraries(picture_generator_tests PRIVATE kyty_fidelityfx fmt::fmt Vulkan::Headers Threads::Threads ${CMAKE_DL_LIBS})
+	if(BUILD_TESTING)
+		add_test(NAME picture_generator COMMAND $<TARGET_FILE:picture_generator_tests>)
+		add_dependencies(kyty_tests picture_generator_tests)
+	endif()
 endif()
 # BC-250 fork, release packages: link against the libm of an older distribution (a directory holding its libm.so,
 # e.g. a symlink to SteamOS's libm.so.6) so the binary also runs on that glibc. Only libm's newest symbol versions
