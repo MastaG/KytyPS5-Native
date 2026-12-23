@@ -165,8 +165,8 @@ namespace {
 std::vector<uint64_t> g_began;
 }
 PICTURE_TEST(TaaTellsThatItBegins) { // before anything is read, so whatever comes of the frame
-	Facts                   f = PathFacts();
-	f.taa_out_consumer_hash   = kConverterHash;
+	TitleProfile            f = PathFacts();
+	f.taa->converter          = {kConverterHash, {}};
 	Calibrator              calibrator(Calibrator::Options {});
 	Adapter::Options        options;
 	options.began = [](uint64_t packet) { g_began.push_back(packet); };
@@ -179,7 +179,7 @@ PICTURE_TEST(TaaTellsThatItBegins) { // before anything is read, so whatever com
 	taa.Indirect(shader, false);
 	taa.Indirect(FakeShader(3, 0x123), false);
 	CHECK((g_began == std::vector<uint64_t> {5, 0}));
-	f.taa_raster = true; // a draw: the translator sees it itself
+	f.taa->readers = {kReaderHash}; // a draw: the translator sees it itself
 	Adapter draw(f, options, calibrator);
 	draw.Indirect(shader, false);
 	(void)draw.Recognise({.packet = 8, .shader = shader});
