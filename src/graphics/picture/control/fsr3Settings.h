@@ -4,9 +4,9 @@
 
 namespace Picture::Control {
 
-FrameGen::Fsr3::Settings ReadFsr3Settings(); // from this process's environment
+Picture::FrameGen::Fsr3::Settings ReadFsr3Settings(); // from this process's environment
 
 // The same from any set of variables; `variable` gives null for one that is not set.
-FrameGen::Fsr3::Settings ParseFsr3Settings(const char* (*variable)(const char* name));
+Picture::FrameGen::Fsr3::Settings ParseFsr3Settings(const char* (*variable)(const char* name));
 
 } // namespace Picture::Control

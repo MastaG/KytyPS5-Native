@@ -70,6 +70,7 @@
 #include "graphics/picture/memory/room.h"
 #include "graphics/shader/shaderBindings.h"
 #include "graphics/picture/control/fsr31Settings.h"
+#include "graphics/picture/control/fsr3Settings.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "kernel/memory.h"
 #include "loader/renderDrsBounds.h"
@@ -807,8 +808,10 @@ Guides::Stage::Plan FgPlan(const Guides::Choice& choice, Picture::Size seen) {
 	if (choice.maker == Guides::Maker::None || FgReadsGuides(choice)) p.guides = FgGuideAsk(FgRenderSize(output), output);
 	if (choice.maker == Guides::Maker::None) p.guides->without_hud = {}; // (a calibration looks at the planes alone)
 	p.generator = {.choice = choice, .program = choice.maker == Guides::Maker::Mako && !Picture::Control::Mako::LocalSelected(), .output = output, .without_hud = hud};
+	if (choice.maker == Guides::Maker::Fsr3) p.generator.fsr3 = Control::ReadFsr3Settings(); // (as the presenter will for the generator)
+	if (choice.maker == Guides::Maker::Mako && !p.generator.program) p.generator.mako = Control::Mako::ReadRuntimeSettings();
 	if (hud && Hud::WaysFor(Prof(), {.upscaler_draws = CompositeRouteWanted(), .hdr = CompositeHdr(), .display_copies = true}).hdr) {
-		p.more_mib = static_cast<long>(Hud::CopyBytes(output) >> 20u) + 1; // (HdrHud's copy)
+		p.more = Hud::BufferBytes(output); // (HdrHud's copy)
 	}
 	return p;
 }

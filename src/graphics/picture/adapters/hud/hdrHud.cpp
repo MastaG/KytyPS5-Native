@@ -70,6 +70,9 @@ Gpu::Texture OntoCopy(const Gpu::Texture& scene, uint64_t copy) {
 uint64_t CopyBytes(Size size) {
 	return ((static_cast<uint64_t>(size.w) + 255u) & ~255ull) * ((static_cast<uint64_t>(size.h) + 255u) & ~255ull) * 4u;
 }
+uint64_t BufferBytes(Size size) {
+	return CopyBytes(size) + kAlign;
+}
 
 HdrHud::HdrHud(const Gpu::ControlPage& page, const FrameGen::RoleImages& images): page_(page), images_(images), hud_passes_(HudBlendOf, NoteHudPass) {}
 
@@ -86,8 +89,8 @@ const char* HdrHud::Refuse(const Target& target) const {
 const char* HdrHud::WaitsFor(const Target& target, const Gpu::LateBuffer::Use& copy) {
 	if (!scene_ || scene_->Base40() != target.base || SizeOf(*scene_) != target.size) return "the last pass has not shown yet how it reads this target";
 	// (one that was still being made when the run before ended can be too small for this run's)
-	if (copy) return CopyBytes(target.size) + kAlign <= buffer_.Buffer().Size() ? nullptr : "the copy is smaller than this target";
-	const uint64_t bytes = CopyBytes(images_.Layout().without_hud) + kAlign; // (room to begin at a block)
+	if (copy) return BufferBytes(target.size) <= buffer_.Buffer().Size() ? nullptr : "the copy is smaller than this target";
+	const uint64_t bytes = BufferBytes(images_.Layout().without_hud);
 	buffer_.MakeSoon(bytes, [bytes](bool made) {
 		LogJson("{\"event\":\"hdr_ui_snapshot_buffer\",\"bytes\":%llu,\"ok\":%u}", static_cast<unsigned long long>(bytes), made ? 1u : 0u);
 	});

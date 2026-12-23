@@ -66,7 +66,7 @@ struct World {
 		const auto p = Plan(c, kOutput);
 		auto       g = p.generator;
 		if (p.guides) g.guides = LayOutGuides(*p.guides).plane;
-		return GeneratorMiB(g) + (p.guides ? kGuides : 0);
+		return static_cast<long>((GeneratorBytes(g) + kMiB - 1) / kMiB) + (p.guides ? kGuides : 0);
 	}
 	static constexpr long kGuides = 236; // as on the board: 235 and a bit
 

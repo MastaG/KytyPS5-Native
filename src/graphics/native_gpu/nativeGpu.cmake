@@ -381,13 +381,16 @@ endif()
 # target alone. The modules are linked as they are, a new one without an edit here; systemMemory.cpp is not (the cases say what memory
 # there is), nor are the backends, which need Vulkan or FidelityFX.
 if(LINUX)
-	file(GLOB picture_golden_src CONFIGURE_DEPENDS # (not framegen/'s folders: they need Vulkan)
+	file(GLOB picture_golden_src CONFIGURE_DEPENDS # (not framegen/'s folders: they need Vulkan, but for what is named below)
 		"${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.cpp")
 	list(FILTER picture_golden_src EXCLUDE REGEX "/memory/systemMemory\.cpp$")
 	add_executable(picture_golden_tests EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/PictureGoldenTests.cpp"
 		${picture_golden_src}
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/memoryNeed.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerStamp.cpp"
 		"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"

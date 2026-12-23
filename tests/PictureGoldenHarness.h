@@ -418,8 +418,9 @@ inline void FramegenFacts() {
 }
 inline void FramegenNeed() {
 	const auto p = NU::FgPlan({Picture::FrameGen::Maker::Fsr3}, {});
-	Line("  frame generation asks for: guides %s, a picture without UI %s, a copy for the UI of %ld MiB", YesNo(p.guides.has_value()),
-	     YesNo(p.guides->without_hud != Picture::Size {}), p.more_mib);
+	const auto mib = [](uint64_t bytes) { return static_cast<long>((bytes + Picture::kMiB - 1) / Picture::kMiB); };
+	Line("  frame generation asks for: guides %s, a picture without UI %s, a copy for the UI of %ld MiB; its generator works at %u lines", YesNo(p.guides.has_value()),
+	     YesNo(p.guides->without_hud != Picture::Size {}), mib(p.more), p.generator.fsr3.working_height);
 }
 inline void InputIsRefused(int times) {
 	for (int i = 0; i < times; i++) NU::NoteFailure(false, "refused by the case");

@@ -1487,7 +1487,7 @@ const std::vector<Case>& Cases() {
 
 		    {"framegen_gives_way", "the upscaler takes its memory first", own_fsr3, With(o, With(chosen, guides)), FramegenGivesWay},
 		    {"framegen_unusable", "frames that cannot be read", own_fsr3, With(o, With(chosen, guides)), FramegenUnusable},
-		    {"framegen_need", "what frame generation asks for", table, With(t, guides), FramegenNeed},
+		    {"framegen_need", "what frame generation asks for", table, With(t, With(guides, {"KYTY_FRAMEGEN_WORKING_HEIGHT=1080"})), FramegenNeed},
 
 		    {"stop_frame", "a stop waits for a frame in flight", own_fsr3, With(o, chosen), StopWaitsForFrame},
 		    {"stop_reader", "a stop waits until the output has been read", table, With(packets, fsr3), StopWaitsForReader, true},

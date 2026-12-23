@@ -280,7 +280,7 @@ Stage::Need Stage::NeedOf(const Plan& plan) const {
 		generator.guides  = layout.plane;
 		guides            = MiB(layout.total);
 	}
-	return {.generator = GeneratorMiB(generator) + plan.more_mib, .guides = IsThere(images_.State()) ? 0 : guides, .output = generator.output};
+	return {.generator = MiB(GeneratorBytes(generator) + plan.more), .guides = IsThere(images_.State()) ? 0 : guides, .output = generator.output};
 }
 
 Why Stage::WhyNot(const Seen& seen, const Memory::SystemMemory& now, long need) {

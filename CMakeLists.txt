@@ -217,6 +217,7 @@ file(GLOB kyty_emulator_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/picture/*/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/*.h"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/*.h"
@@ -1197,6 +1198,7 @@ if(KYTY_NATIVE_UPSCALER AND LINUX)
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/*.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/*.h"
 	)
+	list(FILTER kyty_fsr3_generator_src EXCLUDE REGEX "/memoryNeed\\.cpp$") # (in every build: it needs no Vulkan, and framegen/memoryNeed.cpp asks it)
 	file(GLOB kyty_fsr31_upscaler_src CONFIGURE_DEPENDS
 		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/*.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/*.h"

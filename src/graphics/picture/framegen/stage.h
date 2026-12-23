@@ -37,7 +37,7 @@ public:
 	struct Plan { // for a game with this output; it is 0 x 0 as long as no frame has shown it
 		std::optional<GuideAsk> guides; // nothing: this choice reads none. A calibration always does
 		GeneratorAsk            generator; // (its output is the size of the shown frames, once they are known)
-		long                    more_mib = 0; // what other parts allocate for it
+		uint64_t                more = 0; // bytes that other parts allocate for it
 	};
 	struct Hooks { // called on the stage's thread, without a lock; `changed` also on the one that chooses
 		Facts (*facts)()                                  = nullptr;

@@ -28,6 +28,8 @@ namespace Picture::Adapters::Hud {
 Gpu::Texture OntoCopy(const Gpu::Texture& scene, uint64_t copy);
 // The most bytes such an image takes: 4 a pixel, one level, in blocks of up to 64 KiB (128 x 128 pixels).
 uint64_t CopyBytes(Size size);
+// The buffer for one, with room to begin at a block.
+uint64_t BufferBytes(Size size);
 
 class HdrHud {
 public:
