@@ -4,6 +4,7 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/presentation/makoModel.h"
+#include "graphics/presentation/window/frameGenSetting.h"
 
 #include <cstdio>
 
@@ -48,6 +49,9 @@ std::unique_ptr<Picture::FrameGen::Fsr3::Generator> NewFsr3(GraphicContext& grap
 bool Enabled() {
 	return NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off;
 }
+bool Runs() {
+	return NativeUpscaler::FrameGenRuns();
+}
 
 } // namespace Libs::Graphics::FrameGen
 
@@ -55,6 +59,9 @@ bool Enabled() {
 
 namespace Libs::Graphics::FrameGen {
 bool Enabled() {
+	return false;
+}
+bool Runs() {
 	return false;
 }
 static std::unique_ptr<Picture::FrameGen::Fsr3::Generator> NewFsr3(GraphicContext&) {

@@ -3,7 +3,7 @@
 #include "common/assert.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/vulkanCommon.h"
-#include "graphics/presentation/window/frameGen.h"
+#include "graphics/presentation/window/frameGenSetting.h"
 #include "graphics/presentation/window/windowInternal.h"
 
 #include <algorithm>

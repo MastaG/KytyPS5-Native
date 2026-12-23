@@ -1,6 +1,7 @@
 #include "graphics/presentation/window/frameGenPresenter.h"
 
 #include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/presentation/window/frameGenSetting.h"
 
 #include <cstdio>
 

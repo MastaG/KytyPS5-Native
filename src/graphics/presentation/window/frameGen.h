@@ -16,9 +16,6 @@ namespace Libs::Graphics::FrameGen {
 using Picture::FrameGen::Grant;
 using Picture::FrameGen::Maker;
 
-// The in-game setting is on (NativeUpscaler::FrameGen; KYTY_FRAMEGEN), whether it runs or not. Any thread.
-[[nodiscard]] bool Enabled();
-
 // The running generator. There is one at a time: they hold hundreds of MiB, and memory is scarce here. Present thread only.
 class Generators final {
 public:

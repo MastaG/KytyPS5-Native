@@ -24,8 +24,8 @@
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/videoOut.h"
 #include "graphics/presentation/window/directPresent.h"
-#include "graphics/presentation/window/frameGen.h"
 #include "graphics/presentation/window/frameGenPresenter.h"
+#include "graphics/presentation/window/frameGenSetting.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/window/postFxPass.h"
 #include "graphics/presentation/window/presenterFrames.h"
@@ -51,7 +51,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include <vulkan/vk_platform.h>
 
 // IWYU pragma: no_include <intrin.h>
 
