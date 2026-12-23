@@ -103,7 +103,7 @@ bool ReadPath(const uint32_t* ud, uint32_t have, const Path& path, void* dst, si
 
 // What a shader is recognised by: FNV-1a 64 over its first 64 dwords. 0: they cannot be read now.
 uint64_t CodeHash64(uint64_t code);
-// Whether that 0 is for good: a copy Kyty patched whose original could not be read. No profile knows such a shader.
+// Whether `code` is a copy Kyty patched of a shader that could not be read then: its hash stays 0, and there is nothing to ask again.
 bool NeverHashed(uint64_t code);
 
 } // namespace Picture::Gpu

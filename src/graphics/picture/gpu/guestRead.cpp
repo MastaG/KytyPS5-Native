@@ -188,7 +188,6 @@ uint64_t CodeHash64(uint64_t code) {
 	for (uint32_t x: dwords) h = (h ^ x) * 0x100000001b3ull;
 	return h;
 }
-
 bool NeverHashed(uint64_t code) {
 	uint64_t h = 0;
 	return g_backing.patched_hash != nullptr && g_backing.patched_hash(code, &h) && h == 0;

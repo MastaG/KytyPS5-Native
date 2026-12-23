@@ -1,5 +1,7 @@
 #include "graphics/picture/adapters/guideCopy.h"
 
+#include "graphics/picture/adapters/calibration/luminance.h"
+
 #if defined(__linux__)
 #include <algorithm>
 
@@ -134,12 +136,8 @@ FrameGen::LuminancePlanes GuideCopy::EmitLuminance(const CapturedFrame& frame, i
 	if (SizeOf(frame, kColor) != full || result.w > layout.plane.w || result.h > layout.plane.h) return {};
 
 	const auto emit = [&](uint32_t which, const Gpu::Texture& from, uint64_t to, Size size, uint32_t by) {
-		const uint32_t           entry = static_cast<uint32_t>(set) * 2u + which;
-		volatile uint32_t* const table = page_.Table(SetId::Cal, entry);
-		Gpu::WriteImages(table, {&from});
-		Write(table + 8, PlaneWords(images_, to, kR32f));
-		Gpu::Dispatch(out, page_, {.program = ProgramId::CalLuma, .table_va = page_.TableVa(SetId::Cal, entry), .w = size.w, .h = size.h, .s4 = layout.pitch,
-		                           .s5 = by, .compute_ring = compute_ring});
+		const Gpu::LinearPlane plane {.w = layout.plane.w, .h = layout.plane.h, .bpp = 4, .pitch = layout.pitch, .format = kR32f};
+		Calibration::EmitLuminance(out, page_, static_cast<uint32_t>(set) * 2u + which, from, plane, images_.Buffer().Va() + to, size, by, compute_ring);
 	};
 	const FrameGen::LuminancePlanes planes {.in_off  = layout.PlaneAt(set, 2),
 	                                        .out_off = layout.PlaneAt(set, 3),

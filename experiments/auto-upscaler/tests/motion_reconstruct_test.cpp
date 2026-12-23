@@ -5,7 +5,7 @@
 // Build (from the repository root):
 //   clang++ -std=c++20 -fno-exceptions -Isrc -I3rdparty/nlohmann_json/include \
 //       experiments/auto-upscaler/tests/motion_reconstruct_test.cpp -o /tmp/motion_reconstruct_test
-#include "graphics/native_gpu/upscaler/motionReconstruct.h"
+#include "graphics/picture/gpu/motionReconstruct.h"
 #include "graphics/native_gpu/upscaler/titleProfile.h"
 
 #include <cmath>
@@ -16,7 +16,7 @@
 
 using namespace NativeUpscaler;
 using namespace NativeUpscaler::Profiles;
-namespace MR = NativeUpscaler::MotionReconstruct;
+namespace MR = Picture::Gpu::MotionReconstruct;
 
 static int g_fail = 0;
 #define CHECK(c)                                                              \
@@ -251,7 +251,7 @@ static void VelocityCases() {
 }
 
 static void TableCases() {
-	uint8_t  table[MR::kTableBytes + 16];
+	alignas(4) uint8_t  table[MR::kTableBytes + 16];
 	for (auto& b: table) b = 0xee;
 	uint32_t vel[8], mot[8], dep[8], view[4];
 	for (uint32_t i = 0; i < 8; i++) {
@@ -261,26 +261,25 @@ static void TableCases() {
 	}
 	for (uint32_t i = 0; i < 4; i++) view[i] = 0x4000 + i;
 	const MR::Params p = Ue4Params();
-	MR::WriteTable(table, vel, mot, dep, view, p);
+	MR::WriteTable(reinterpret_cast<uint32_t*>(table), vel, mot, dep, view, p);
+	// (mv_ue4.s loads eight dwords each at 0x00, 0x20, 0x40 and 0x60; the last are s[40:43] V#, s44 offset, s45 scale, s46 bias)
 	auto u32 = [&](uint32_t off) {
 		uint32_t v;
 		std::memcpy(&v, table + off, 4);
 		return v;
 	};
-	CHECK(u32(MR::kVelocityOff) == 0x1000 && u32(MR::kVelocityOff + 28) == 0x1007);
-	CHECK(u32(MR::kMotionOff) == 0x2000 && u32(MR::kMotionOff + 28) == 0x2007);
-	CHECK(u32(MR::kDepthOff) == 0x3000 && u32(MR::kDepthOff + 28) == 0x3007);
-	CHECK(u32(MR::kViewOff) == 0x4000 && u32(MR::kViewOff + 12) == 0x4003);
-	CHECK(u32(MR::kMatrixOffOff) == 1952);
+	CHECK(u32(0x00) == 0x1000 && u32(0x1c) == 0x1007);
+	CHECK(u32(0x20) == 0x2000 && u32(0x3c) == 0x2007);
+	CHECK(u32(0x40) == 0x3000 && u32(0x5c) == 0x3007);
+	CHECK(u32(0x60) == 0x4000 && u32(0x6c) == 0x4003);
+	CHECK(u32(0x70) == 1952);
 	float f;
-	std::memcpy(&f, table + MR::kScaleOff, 4);
+	std::memcpy(&f, table + 0x74, 4);
 	NEAR(f, p.velocity_scale, 0);
-	std::memcpy(&f, table + MR::kBiasOff, 4);
+	std::memcpy(&f, table + 0x78, 4);
 	NEAR(f, p.velocity_bias, 0);
-	CHECK(u32(MR::kBiasOff + 4) == 0);
+	CHECK(u32(0x7c) == 0);
 	CHECK(table[MR::kTableBytes] == 0xee); // nothing past the table
-	// (mv_ue4.s reads the table with s_load_dwordx8 at 0x0, 0x20, 0x40, 0x60: s[40:43] V#, s44 offset, s45 scale, s46 bias)
-	CHECK(MR::kViewOff == 0x60 && MR::kMatrixOffOff == 0x70 && MR::kScaleOff == 0x74 && MR::kBiasOff == 0x78);
 	MR::Params bad = p;
 	bad.matrix_off = 0x10000 - 32;
 	CHECK(!bad.Valid());

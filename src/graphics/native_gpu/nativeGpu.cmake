@@ -155,17 +155,6 @@ add_executable(native_gpu_pm4_translate_bench EXCLUDE_FROM_ALL
 target_include_directories(native_gpu_pm4_translate_bench PRIVATE ${inc_headers})
 target_link_libraries(native_gpu_pm4_translate_bench PRIVATE Threads::Threads)
 
-# PPSA38500 TAA-route inputs under KYTY_PPSA38500_TEMPORAL (upscaler/temporalInputs.h): header-only and pure.
-add_executable(native_gpu_temporal_inputs_tests EXCLUDE_FROM_ALL
-	"${KYTY_TESTS_DIR}/NativeGpuTemporalInputsTests.cpp"
-)
-target_include_directories(native_gpu_temporal_inputs_tests PRIVATE ${inc_headers})
-
-if(BUILD_TESTING)
-	add_test(NAME native_gpu_temporal_inputs COMMAND $<TARGET_FILE:native_gpu_temporal_inputs_tests>)
-	add_dependencies(kyty_tests native_gpu_temporal_inputs_tests)
-endif()
-
 # PSSR packets on the native path (upscaler/pssrBridge.h): the linear checks, the temporal report, the probe's log
 # policy. Header-only and pure.
 add_executable(native_gpu_pssr_bridge_tests EXCLUDE_FROM_ALL
@@ -278,7 +267,7 @@ file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*.cpp"
-	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/hud/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.cpp"
 )
 # Of MAKO FG (framegen/mako, a backend) only what needs no Vulkan, and its switches.
 list(APPEND picture_tests_src
@@ -296,6 +285,8 @@ list(APPEND picture_tests_src
 )
 add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
 target_include_directories(picture_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
+target_link_libraries(picture_tests PRIVATE nlohmann_json::nlohmann_json)
+target_compile_definitions(picture_tests PRIVATE KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
 
 if(BUILD_TESTING)
 	add_test(NAME picture COMMAND $<TARGET_FILE:picture_tests>)
@@ -312,24 +303,14 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests picture_rules_tests)
 endif()
 
-# What the measurement of a title's own TAA makes of made-up frames (upscaler/taaCalibration.h): header-only and pure.
-add_executable(native_gpu_taa_calibration_tests EXCLUDE_FROM_ALL
-	"${KYTY_SOURCE_DIR}/graphics/native_gpu/upscaler/taaCalibrationTest.cpp"
-)
-target_include_directories(native_gpu_taa_calibration_tests PRIVATE ${inc_headers})
-
-if(BUILD_TESTING)
-	add_test(NAME native_gpu_taa_calibration COMMAND $<TARGET_FILE:native_gpu_taa_calibration_tests>)
-	add_dependencies(kyty_tests native_gpu_taa_calibration_tests)
-endif()
-
 # The upscaler's commands, tables and decisions for made-up frames of every route, compared word for word with
 # tests/picture-golden. nativeUpscaler.cpp is compiled into the test (no GPU, game or helper program), so its switch is on for this
 # target alone. The modules are linked as they are, a new one without an edit here; systemMemory.cpp alone is not: the cases say what
 # memory there is.
 if(LINUX)
-	file(GLOB picture_golden_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/picture/*/*/*.cpp")
+	file(GLOB picture_golden_src CONFIGURE_DEPENDS # (not framegen/'s folders: they need Vulkan)
+		"${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.cpp")
 	list(FILTER picture_golden_src EXCLUDE REGEX "/memory/systemMemory\.cpp$")
 	add_executable(picture_golden_tests EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/PictureGoldenTests.cpp"

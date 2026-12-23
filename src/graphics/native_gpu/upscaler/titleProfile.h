@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "graphics/picture/facts/codeHash.h"
+#include "graphics/picture/facts/json.h"
 #include "graphics/picture/facts/titleProfile.h"
 
 #include <nlohmann/json.hpp>
@@ -43,47 +44,14 @@ inline TitleProfile BuiltinYotei() {
 	return p;
 }
 
-// Exception-free JSON access (Kyty builds with -fno-exceptions: a throwing nlohmann call would abort).
-using Json = nlohmann::json;
-inline const Json* JGet(const Json* o, const char* key) {
-	if (o == nullptr || !o->is_object()) return nullptr;
-	const auto it = o->find(key);
-	return it == o->end() ? nullptr : &*it;
-}
-inline bool JU64(const Json* v, uint64_t* out) {
-	if (v == nullptr || !v->is_number_integer() || (v->is_number_integer() && !v->is_number_unsigned() && v->get<int64_t>() < 0)) return false;
-	*out = v->get<uint64_t>();
-	return true;
-}
-inline bool JI64(const Json* v, int64_t* out) {
-	if (v == nullptr || !v->is_number_integer()) return false;
-	*out = v->get<int64_t>();
-	return true;
-}
-inline std::string JStr(const Json* v) {
-	return v != nullptr && v->is_string() ? v->get<std::string>() : std::string();
-}
-inline bool JPair(const Json* v, uint64_t* a, uint64_t* b) {
-	return v != nullptr && v->is_array() && v->size() == 2 && JU64(&(*v)[0], a) && JU64(&(*v)[1], b);
-}
-
-inline bool JPath(const Json* v, TitleProfile::Path* out) {
-	if (v == nullptr || !v->is_array() || v->size() < 1 || v->size() > 6) return false;
-	uint64_t x = 0;
-	if (!JU64(&(*v)[0], &x) || x > 30) return false;
-	out->ud = static_cast<uint32_t>(x);
-	out->offs.clear();
-	out->inline_ud = v->size() == 1; // (static discovery: ['udinline', u] -> [u])
-	for (size_t i = 1; i < v->size(); i++) {
-		if (!JU64(&(*v)[i], &x) || x > 0x100000) return false;
-		out->offs.push_back(static_cast<uint32_t>(x));
-	}
-	return true;
-}
-
-inline float JFloat(const Json* v, float def) {
-	return v != nullptr && v->is_number() ? v->get<float>() : def;
-}
+using Picture::Facts::JFloat;
+using Picture::Facts::JGet;
+using Picture::Facts::JI64;
+using Picture::Facts::JPair;
+using Picture::Facts::JPath;
+using Picture::Facts::Json;
+using Picture::Facts::JStr;
+using Picture::Facts::JU64;
 
 // The output height a startup render-preset plan (KYTY_RENDER_PRESET_PATCH) was made for: its
 // "render_preset_reference_height" (1080, 1440, 1800 or 2160), else the " -> HLX <w>x<h>" ending of its first mod's name
