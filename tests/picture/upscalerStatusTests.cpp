@@ -155,6 +155,55 @@ PICTURE_TEST(StatusOfTheInput) {
 	CHECK(Is(f, "Game's own", "without HDR") && g_asked == 0);
 }
 
+// The upscaler could run, and the game shows nothing for it: a menu, or a scene drawn by a pass the profile does not name (G117). Waiting, not failed.
+PICTURE_TEST(StatusWithoutAScene) {
+	for (const bool runs: {true, false}) { // (it can also be that no frame has come to start it)
+		auto f     = Runs();
+		f.runs     = runs;
+		f.no_scene = true;
+		CHECK(Is(f, "Game's own", kNoKnownScene, Lasts::Waits) && UpscalerState(f).between);
+		const auto a = UpscalerState(f);
+		CHECK(FallbackText({"upscaler", a.asked, a.running, a.why, "kyty", a.waits}) == "HLX FSR 4.1.2 Lite is waiting: the game shows no 3D scene it knows right now.");
+		CHECK(BetweenScenes({"upscaler", a.asked, a.running, a.why, "kyty", a.waits}) && !BetweenScenes({"upscaler", a.asked, a.running, kFirstScene, "kyty", true}));
+		// Whatever keeps it from running is said before that, and that it learns the picture.
+		f.calibrating = Learning;
+		CHECK(Is(f, "Game's own", kLearnsPicture, Lasts::Waits) && !UpscalerState(f).between);
+		f.images_refused = true;
+		CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits) && !UpscalerState(f).between);
+		f.frame_failed = true;
+		CHECK(Is(f, "Game's own", "stopped by itself"));
+	}
+}
+
+PICTURE_TEST(StatusNoSceneForAWhile) {
+	NoScene  scenes;
+	uint32_t made  = 10;
+	uint64_t flips = 1000;
+	double   now   = 100;
+	const auto look = [&](bool could = true) { return scenes.Look(could, made, flips, now); };
+	const auto play = [&](double seconds, uint32_t pictures = 0) { now += seconds, flips += static_cast<uint64_t>(seconds * 60), made += pictures; };
+	CHECK(!look());
+	play(4.9);
+	CHECK(!look());
+	play(0.2);
+	CHECK(look());
+	play(0.5, 1); // a scene again
+	CHECK(!look());
+	now += 60; // the game stands still behind a menu
+	CHECK(!look());
+	play(0.5);
+	CHECK(!look());
+	play(0.6);
+	CHECK(look());
+	play(1);
+	CHECK(!look(false)); // another choice, or it is being stopped
+	play(1);
+	CHECK(!look());
+	made = 0; // (the count begins anew with a run)
+	play(5);
+	CHECK(!look());
+}
+
 PICTURE_TEST(StatusOfFactsNobodyFilledIn) { // plain data: every one of them has an answer by itself
 	CHECK(UpscalerState({}).AsAsked());
 	UpscalerFacts f;

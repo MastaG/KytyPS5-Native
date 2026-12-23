@@ -2,6 +2,7 @@
 //
 // Pure: the caller collects the facts, twice a second at most, and gives the answers to the menu.
 #pragma once
+#include "graphics/picture/control/fallbacks.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/ledger/missingGuides.h"
 
@@ -19,6 +20,7 @@ inline constexpr const char* kNotInTheFiles  = "it is not part of the upscaler f
 inline constexpr const char* kWaitsForMemory = "the game needs the memory. It starts by itself when there is enough";
 inline constexpr const char* kUnusable       = "it can't use the picture of this scene";
 inline constexpr const char* kFirstScene     = "it starts with the game's first 3D scene";
+inline constexpr const char* kNoKnownScene   = "the game shows no 3D scene it knows right now";
 inline constexpr const char* kLearnsPicture  = "Kyty is learning this game's picture, about a minute of play";
 inline constexpr const char* kNoMemoryNow    = "there is not enough memory for it right now";
 inline constexpr const char* kPacketsUnknown = "Kyty hasn't learned this game's PSSR picture yet";
@@ -67,14 +69,42 @@ struct UpscalerFacts {
 	Size refused_size;            // a render size the route before the last pass has refused for a while
 	bool jitter_refused  = false;
 	bool images_refused  = false; // for a while no frame's images have fitted the upscaler's
+	bool no_scene        = false; // for a while the game has shown pictures, and none has come to the upscaler (NoScene)
 	bool calibration_waits = false;  // for memory
 	std::function<bool()> calibrating = [] { return false; }; // whether the game's TAA is still being measured; asked only when nothing else is left to say
 };
 struct UpscalerAnswer: Shortfall {
 	bool               starting = false; // it has not run yet
+	bool               between  = false; // it can run, and there is nothing for it at the moment
 	[[nodiscard]] bool AsAsked() const { return running.empty(); }
 };
 UpscalerAnswer UpscalerState(const UpscalerFacts& facts);
+
+// The row's report for `between`. It says what goes on now, and nothing about the run as a whole: the plan file, which is read after the game, leaves it out.
+inline bool BetweenScenes(const Fallback& f) { return f.waits && f.row == "upscaler" && f.why == kNoKnownScene; }
+
+// Whether the game has shown pictures for a while without one for the upscaler, which could take them. That is so in a menu or while a level loads, and also
+// when the game draws its scene with a pass that the title's profile does not name (PPSA10112 has another TAA for each range of render size): Kyty cannot tell
+// these apart, so what the player reads is true of all of them. While the game stands still, as behind Kyty's own menu, no time counts. One thread.
+class NoScene {
+public:
+	static constexpr double   kSeconds = 5;
+	static constexpr uint64_t kFlips   = 60; // (12 pictures a second and more)
+
+	// `could`: the upscaler runs, or may start, and the way to it has been checked. `pictures`: a count that changes with each one it made; `flips`: the game's.
+	bool Look(bool could, uint32_t pictures, uint64_t flips, double now) {
+		if (!could || !since_ || pictures != since_->pictures) since_ = Since {pictures, flips, now};
+		return now - since_->time >= kSeconds && flips - since_->flips >= kFlips;
+	}
+
+private:
+	struct Since {
+		uint32_t pictures = 0;
+		uint64_t flips    = 0;
+		double   time     = 0;
+	};
+	std::optional<Since> since_;
+};
 
 // The upscaler a change of the settings did not take. Held until another one is taken or the player has been told.
 class Refusal { // any thread

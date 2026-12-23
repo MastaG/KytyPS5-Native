@@ -15,6 +15,7 @@
 #include "graphics/picture/control/planFile.h"
 #include "graphics/picture/control/statusLine.h"
 #include "graphics/picture/control/switches.h"
+#include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/upscale/upscalers.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
@@ -1001,7 +1002,9 @@ V2Image V2ImageNow(bool staged = true) {
 		im.run.render_h    = h;
 	}
 	im.plan_run           = IP::Resolve(c, im.run, im.disp, IP::MemBudget {});
-	im.plan_now.fallbacks = im.plan.fallbacks = im.plan_run.fallbacks = FallbacksNow();
+	auto fallbacks        = FallbacksNow();
+	if (!staged) std::erase_if(fallbacks, IP::BetweenScenes); // (the plan file: what this run was like)
+	im.plan_now.fallbacks = im.plan.fallbacks = im.plan_run.fallbacks = std::move(fallbacks);
 	const auto& instead   = im.plan_run.fallbacks;
 	im.run.hlx_vulkan     = IP::HlxVulkanAsked() && std::none_of(instead.begin(), instead.end(), [](const auto& f) { return f.row == "hlx_backend"; });
 	bool stands_in = false;

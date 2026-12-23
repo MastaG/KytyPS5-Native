@@ -9,6 +9,6 @@ GameRun::GameRun(const Emulator& emulator)
       guides(title, choices, page, emulator, [this] { return frames.StageFacts(); }), hud(title, choices, guides, page),
       upscaler(title, choices, guides, page, emulator, [this] { frames.StartWorker(); }),
       frames(title, choices, page, guides, hud, upscaler, emulator, [this] { changes.FirstPacketTaken(); }), flips(guides),
-      changes(title, choices, guides, upscaler, frames, emulator), notices(title, choices, guides, hud, upscaler, frames, changes, emulator) {}
+      changes(title, choices, guides, upscaler, frames, emulator), notices(title, choices, guides, hud, upscaler, frames, flips, changes, emulator) {}
 
 } // namespace Picture::Run

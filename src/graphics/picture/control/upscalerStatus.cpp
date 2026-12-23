@@ -9,7 +9,7 @@ namespace Picture::Control {
 namespace {
 constexpr double kLastsSeconds = 5.0; // less than this without the upscaler is not worth a word
 
-enum class Lasts { Until, Waits, Starts }; // until another choice; it ends by itself; the same, and it is the first start
+enum class Lasts { Until, Waits, Starts, Between }; // until another choice; it ends by itself; the same, and it is the first start; the same, with the next scene
 // Fills the answer that was asked of it.
 class Answer {
 public:
@@ -35,6 +35,7 @@ private:
 		a.why            = std::move(why);
 		a.waits          = lasts != Lasts::Until;
 		a.starting       = lasts == Lasts::Starts;
+		a.between        = lasts == Lasts::Between;
 		return a;
 	}
 
@@ -96,6 +97,7 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 	}
 	if (f.jitter_refused || f.images_refused) return answer.Instead(kUnusable, Lasts::Waits);
 	if (f.calibrating()) return answer.Instead(f.calibration_waits ? kWaitsForMemory : kLearnsPicture, Lasts::Waits);
+	if (f.no_scene) return answer.Instead(kNoKnownScene, Lasts::Between);
 	return f.runs ? answer.AsStandIn() : answer.Instead("", Lasts::Starts);
 }
 } // namespace

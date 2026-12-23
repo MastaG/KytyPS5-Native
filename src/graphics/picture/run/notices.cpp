@@ -17,6 +17,7 @@
 #include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/memory/lentMemory.h"
+#include "graphics/picture/run/flipPairing.h"
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/report.h"
 #include "graphics/picture/run/title.h"
@@ -35,9 +36,9 @@ using Control::UpscalerKind;
 using Control::UpscalerName;
 } // namespace
 
-Notices::Notices(const Title& title, Choices& choices, Guides& guides, const HudPicture& hud, Upscaler& upscaler, Frames& frames, const Changes& changes,
-                 const Emulator& emulator)
-    : title_(title), choices_(choices), guides_(guides), hud_(hud), upscaler_(upscaler), frames_(frames), changes_(changes), emulator_(emulator) {}
+Notices::Notices(const Title& title, Choices& choices, Guides& guides, const HudPicture& hud, Upscaler& upscaler, Frames& frames,
+                 const FlipPairing& flips, const Changes& changes, const Emulator& emulator)
+    : title_(title), choices_(choices), guides_(guides), hud_(hud), upscaler_(upscaler), frames_(frames), flips_(flips), changes_(changes), emulator_(emulator) {}
 
 Control::UpscalerFacts Notices::Facts() {
 	const auto             up    = choices_.Now().upscaler;
@@ -75,10 +76,16 @@ Control::UpscalerFacts Notices::Facts() {
 	f.jitter_refused = frames_.JitterRefused();
 	f.calibration_waits = guides_.Stage().MeasureWaits();
 	f.images_refused = frames_.Misfit();
+	f.no_scene       = without_scene_.load();
 	f.calibrating    = [this] { return title_.Calibrating(); };
 	return f;
 }
 
+void Notices::LookForScenes() {
+	const auto run   = upscaler_.Session().Now();
+	const bool could = choices_.Upscales() && title_.Verified() && (upscaler_.Session().Running() || Upscale::MayStart(run));
+	without_scene_   = no_scene_.Look(could, upscaler_.Session().ServedInARow(), flips_.Flips(), MonoSec());
+}
 // With the title's own upscaler in place of Kyty's, CAS takes the Sharpening row's step; back on Kyty's, its own sharpening.
 void Notices::SharpenWith(bool title_stands_in) {
 	if (title_stands_in) emulator_.set_sharpen_step(emulator_.sharpen_step(), false); // (each time: the row may have changed)
@@ -167,10 +174,11 @@ void Notices::Tick() {
 		// (nor is what runs instead, until the game's own upscaler has its memory back or there was none for it)
 		if (Upscale::StopAhead(run) || (upscaler_.GameMemory().Away() && !upscaler_.GameMemory().Short())) return;
 	}
+	LookForScenes();
 	const auto facts = Facts();
 	const auto state = Control::UpscalerState(facts);
 	Report("upscaler", Control::UpscalerRow(state, changes_.Refused(), facts));
-	SharpenWith(state.running == UpscalerName(UpscalerKind::Game) && !state.starting);
+	SharpenWith(state.running == UpscalerName(UpscalerKind::Game) && !state.starting && !state.between); // (between: the next scene's picture is Kyty's at once)
 }
 
 } // namespace Picture::Run

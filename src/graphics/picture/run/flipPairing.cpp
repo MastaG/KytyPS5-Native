@@ -50,6 +50,7 @@ void FlipPairing::FramePassed(uint64_t frame) {
 	while (frame > last && !passed_.compare_exchange_weak(last, frame, std::memory_order_acq_rel)) {}
 }
 void FlipPairing::FlipPassed(int index) {
+	flips_.fetch_add(1, std::memory_order_relaxed);
 	guides_.Stage().FlipPassed();
 	at_flip_[static_cast<unsigned>(index) % kBuffers].store(Passed(), std::memory_order_release);
 }

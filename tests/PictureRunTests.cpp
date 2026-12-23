@@ -56,6 +56,7 @@ std::mutex            g_memory_mutex; // for both
 std::atomic<long>     g_own_takes {0}; // MiB, of the game's own upscaler, while its memory is there
 std::atomic<bool>     g_own_there {true};
 std::atomic<int>      g_sharpen {-1};
+std::atomic<bool>     g_filter_sharpens {false}; // the filter after the picture, and not the upscaler
 std::atomic<const char*> g_title {"PPSA38500"};
 std::atomic<bool>     g_pssr {false}; // the loader has opened the game's PSSR
 } // namespace
@@ -91,7 +92,7 @@ constexpr Run::Emulator kEmulator {
     .want_upsampling     = [](bool) {},
     .writes_own_target   = [] { return false; },
     .sharpen_step        = [] { return g_sharpen.load(); },
-    .set_sharpen_step    = [](int step, bool) { g_sharpen = step; },
+    .set_sharpen_step    = [](int step, bool upscaler) { g_sharpen = step, g_filter_sharpens = !upscaler; },
     .mako_variant        = [] { return 0u; },
     .wake_held           = [] {},
     .graphics_waits_for  = [](int) { return false; },
@@ -565,6 +566,33 @@ PICTURE_TEST(RunSaysWhatItMakes) {
 	CHECK(run.upscaler.MadeLines() == 1440);
 	run.upscaler.AskStop();
 	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }) && run.upscaler.MadeLines() == 0);
+}
+
+// The upscaler runs, and then the game's pictures come without a frame for it: the player reads that it waits, and nothing once a frame has come again. The
+// Sharpening row stays with the upscaler meanwhile.
+PICTURE_TEST(RunTellsThatNoSceneComes) {
+	auto& run = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}}, "PPSA01341");
+	auto& session = run.upscaler.Session();
+	Proves(run);
+	Starts(run);
+	CHECK(Soon([&] { return session.Running(); }));
+	session.FrameOk();
+	CHECK(RowOfUpscaler(run).empty());
+	const auto shows = [&](double seconds) { // the game does, 60 a second
+		for (int i = 0; i < static_cast<int>(seconds * 10); i++) {
+			for (int k = 0; k < 6; k++) run.flips.FlipPassed(k % 3);
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		}
+	};
+	std::this_thread::sleep_for(std::chrono::milliseconds(5000)); // (it stands still)
+	CHECK(RowOfUpscaler(run).empty());
+	CHECK(!g_filter_sharpens);
+	shows(1.5);
+	CHECK(RowOfUpscaler(run) == std::string("Game's own: ") + Control::kNoKnownScene && !g_filter_sharpens);
+	session.FrameOk();
+	CHECK(RowOfUpscaler(run).empty());
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Off; }));
 }
 
 // PPSA26344's margins (ip-s0-rmbk2-025733): with the upscaler 87 MiB are available, without it and with the game's own memory still lent 247, which is less than the

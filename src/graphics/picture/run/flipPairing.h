@@ -32,6 +32,7 @@ public:
 	void                   FramePassed(uint64_t frame); // in GPU order with the flips
 	void                   FlipPassed(int index);
 	[[nodiscard]] uint64_t Passed() const { return passed_.load(std::memory_order_acquire); } // the newest frame
+	[[nodiscard]] uint64_t Flips() const { return flips_.load(std::memory_order_relaxed); } // of the game, so far. Any thread
 
 	// ---- RECORD ----
 	[[nodiscard]] bool Watching() const { return any_.load(std::memory_order_relaxed) && guides_.Images().Ready(); } // it wants to know of draws
@@ -71,7 +72,7 @@ private:
 
 	Guides& guides_;
 
-	std::atomic<uint64_t>                       passed_ {0};
+	std::atomic<uint64_t>                       passed_ {0}, flips_ {0};
 	std::array<std::atomic<uint64_t>, kBuffers> at_flip_ {}; // by buffer index
 	std::mutex                                  mutex_;      // for holds_ and counts_
 	std::array<Holds, kBuffers>                 holds_ {};

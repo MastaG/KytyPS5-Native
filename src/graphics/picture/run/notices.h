@@ -5,6 +5,7 @@
 // does at a time and the others leave to it.
 #pragma once
 
+#include <atomic>
 #include <mutex>
 #include <string>
 
@@ -12,6 +13,7 @@
 #include "graphics/picture/run/changes.h"
 #include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/emulator.h"
+#include "graphics/picture/run/flipPairing.h"
 #include "graphics/picture/run/frames.h"
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/hudPicture.h"
@@ -22,8 +24,8 @@ namespace Picture::Run {
 
 class Notices {
 public:
-	Notices(const Title& title, Choices& choices, Guides& guides, const HudPicture& hud, Upscaler& upscaler, Frames& frames, const Changes& changes,
-	        const Emulator& emulator);
+	Notices(const Title& title, Choices& choices, Guides& guides, const HudPicture& hud, Upscaler& upscaler, Frames& frames,
+	        const FlipPairing& flips, const Changes& changes, const Emulator& emulator);
 	Notices(const Notices&)            = delete;
 	Notices& operator=(const Notices&) = delete;
 
@@ -41,6 +43,7 @@ private:
 	void                        TellBackend();
 	void                        LogBackend();
 	void                        SharpenWith(bool title_stands_in);
+	void                        LookForScenes();
 
 	const Title&      title_;
 	Choices&          choices_;
@@ -48,6 +51,7 @@ private:
 	const HudPicture& hud_;
 	Upscaler&         upscaler_;
 	Frames&           frames_;
+	const FlipPairing& flips_;
 	const Changes&    changes_;
 	const Emulator&   emulator_;
 
@@ -55,6 +59,8 @@ private:
 	double      last_ = -1;           // when Tick did something
 	bool        title_sharpens_ = false;
 	std::string backend_told_;        // why the last one fell back
+	Control::NoScene no_scene_;
+	std::atomic<bool> without_scene_ {false}; // what it said last: Line asks too
 };
 
 } // namespace Picture::Run
