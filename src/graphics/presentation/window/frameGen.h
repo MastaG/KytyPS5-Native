@@ -18,7 +18,7 @@ namespace Libs::Graphics::FrameGen {
 
 using Picture::FrameGen::Fsr3::Generator;
 using Picture::FrameGen::Fsr3::Target;
-// FSR 3's generator with this process's switches (KYTY_FRAMEGEN_*). One at a time; presenter thread.
+// FSR 3's generator, with this process's switches (KYTY_FRAMEGEN_*) and the running game's guides. One at a time; presenter thread.
 [[nodiscard]] std::unique_ptr<Generator> NewGenerator(GraphicContext& graphics);
 
 } // namespace Libs::Graphics::FrameGen

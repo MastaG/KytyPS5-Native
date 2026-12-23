@@ -8,7 +8,7 @@
 //
 // Its own VkInstance and VkDevice, not the presenter's: a queue of its own (a compute queue by default,
 // KYTY_FSR3_QUEUE=graphics for the universal one) and nothing shared with the presenter's submissions or lifetime.
-// The FidelityFX backend's few instance-level calls go through the presenter's loader (frameGen.cpp's
+// The FidelityFX backend's few instance-level calls go through the presenter's loader (ffxVulkanCalls.cpp's
 // kyty_ffx_vk* routing), which the Vulkan loader's trampolines accept for any instance's physical device.
 #pragma once
 

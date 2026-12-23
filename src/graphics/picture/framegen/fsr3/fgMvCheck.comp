@@ -2,7 +2,7 @@
 // Kyty frame generation: the title's motion vectors checked against the two real frames, at guide size, before
 // FidelityFX reads them. Where a vector claims motion the image does not show, and "did not move" matches clearly
 // better, the vector becomes zero: a character the camera follows whose vectors hold only the camera's motion
-// (Demon's Souls writes no object motion for it), a HUD drawn over a moving scene.
+// (PPSA01341 writes no object motion for it), a HUD drawn over a moving scene.
 //   pass 0: per pixel, 5x5 luma patches: the previous frame at the vector's position against the same position;
 //           "did not move" clearly better: zero (mask 1). Otherwise, where the vector fits poorly and the motion is
 //           slow enough for sharp frames, a local search (+-6 guide pixels around it, coarse then fine, small offsets
@@ -11,7 +11,7 @@
 //   pass 1: zero verdicts spread over their own object (neighbours at the same depth: textureless parts of a
 //           character); flagged vectors become zero; the others take the median of the 3x3 offsets (isolated picks
 //           drop out).
-// Tuned offline on Demon's Souls frame-generation dumps (experiments/auto-upscaler/fg_dump_view.py).
+// Tuned offline on frame-generation dumps of PPSA01341 (experiments/auto-upscaler/fg_dump_view.py).
 // Rebuild the header: glslangValidator -V --target-env vulkan1.2 --vn kFgMvCheckSpv -o fgMvCheck.spv.h fgMvCheck.comp
 layout(local_size_x = 8, local_size_y = 8) in;
 

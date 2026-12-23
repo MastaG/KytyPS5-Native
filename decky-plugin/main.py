@@ -2355,7 +2355,7 @@ def _flags(tid):
         # KYTY_DMEM_WINMAP_RANGES (memoryAddressSpace.inc); KYTY_HLX_SKIP_GUARD (kytyps5-run.sh hlx_skip_guard),
         # KYTY_HLX_SKIP_RETRY (hlx_skip_retry); KYTYPS5_OOM_ADJ (kytyps5-run.sh oom_adj); KYTY_NATIVE_PSSR (nativeUpscaler.cpp),
         # KYTY_PSSR_BASE (loader/pssrUnlockInstall.h), KYTYPS5_TRINITY (kytyps5-run.sh);
-        # KYTY_MAKO_FG_MODE and KYTY_MAKO_FG_FLOW (makoFrameGen.cpp); KYTY_FRAMEGEN_FLOW_DIRECT (frameGen.cpp); KYTY_PAD_GLYPHS (padGlyphs.h,
+        # KYTY_MAKO_FG_MODE and KYTY_MAKO_FG_FLOW (makoFrameGen.cpp); KYTY_FRAMEGEN_FLOW_DIRECT (fsr3Settings.cpp); KYTY_PAD_GLYPHS (padGlyphs.h,
         # per game: only a title with a recipe, so never on the page for every game).
         "supports": {"hlx_vulkan": _binary_has(HLX_HELPER, HLX_VULKAN_MARK),
                      "live_render_scale": _binary_has(_emulator(), LIVE_SCALE_MARK),

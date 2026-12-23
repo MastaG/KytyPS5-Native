@@ -39,7 +39,7 @@
 
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
-// The FidelityFX backend's global calls, routed to the dispatcher as the emulator's frameGen.cpp does.
+// The FidelityFX backend's global calls, routed to the dispatcher as the emulator's ffxVulkanCalls.cpp does.
 extern "C" {
 void kyty_ffx_vkGetPhysicalDeviceFeatures(VkPhysicalDevice d, VkPhysicalDeviceFeatures* f) {
 	VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures(d, f);

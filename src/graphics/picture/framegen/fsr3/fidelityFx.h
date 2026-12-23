@@ -1,0 +1,77 @@
+// AMD FidelityFX's part: optical flow and frame interpolation on one Vulkan backend, and the five images the two share. A call FidelityFX
+// refuses ends the generator (Health) and gives false.
+#pragma once
+#include "graphics/picture/framegen/fsr3/images.h"
+#include "graphics/picture/framegen/fsr3/report.h"
+
+#include <FidelityFX/host/backends/vk/ffx_vk.h>
+#include <FidelityFX/host/ffx_frameinterpolation.h>
+#include <FidelityFX/host/ffx_opticalflow.h>
+
+#include <array>
+#include <cstdlib>
+#include <memory>
+
+namespace Picture::FrameGen::Fsr3 {
+
+// How FidelityFX is told of an image, SHADER_READ_ONLY_OPTIMAL. `lasting`: it lives as long as the contexts, so its view is made once.
+FfxResource ReadResource(const OwnedImage& image, const wchar_t* name, bool lasting);
+FfxResource ReadResource(const Target& frame, const wchar_t* name);
+FfxResource WriteResource(const Target& frame, const wchar_t* name); // GENERAL
+
+// How the frames' colours are encoded: PQ, or SDR, as sRGB or linear.
+struct Encoding {
+	bool pq = false, linear = false;
+};
+
+class FidelityFx {
+public:
+	// `local`: Fallbacks(settings).
+	FidelityFx(GraphicContext& graphics, Health& health, std::array<float, 3> local): g(graphics), health(health), local(local) {}
+
+	struct Sizes {
+		vk::Extent2D frame, guides, flow; // the guides': the largest there will be
+		vk::Format   format = vk::Format::eUndefined;
+		bool         pq     = false;
+	};
+	[[nodiscard]] bool Make(const Sizes& sizes, uint32_t (*depth_flags)()); // the game's depth: Front::depth_flags
+	void               Free();                                             // once the GPU is idle
+	bool               Made() const { return created; }
+
+	// The steps of a frame, in this order. `id` is FidelityFX's number of the pair of frames, one more at each.
+	[[nodiscard]] bool StorePrevious(vk::CommandBuffer command, const FfxResource& previous); // only before a pair made with keep_previous
+	[[nodiscard]] bool Prepare(vk::CommandBuffer command, const Guides& guides, const FfxResource& depth, const FfxResource& motion, uint64_t id);
+	[[nodiscard]] bool Flow(vk::CommandBuffer command, const FfxResource& color, Encoding encoding, bool reset);
+	struct Frame {
+		FfxResource real {}, without_hud {}, output {}; // without_hud: empty if there is none
+		uint64_t    id            = 0;
+		bool        reset         = false;
+		float       phase         = 0;     // where between the two frames; 0: in the middle
+		bool        keep_previous = false; // several frames are made of this pair: StorePrevious moves on, not this call
+	};
+	[[nodiscard]] bool Interpolate(vk::CommandBuffer command, const Guides& guides, const Frame& frame, Encoding encoding);
+
+private:
+	bool MakeBackend();
+	bool MakeShared();
+
+	struct AlignedFree {
+		void operator()(uint8_t* p) const { std::free(p); }
+	};
+
+	GraphicContext&            g;
+	Health&                    health;
+	const std::array<float, 3> local;
+
+	VkDeviceContext                          device_context {};
+	std::unique_ptr<uint8_t, AlignedFree>    scratch; // the backend's own memory
+	FfxInterface                             backend {};
+	alignas(64) FfxOpticalflowContext        optical_flow {};
+	alignas(64) FfxFrameInterpolationContext interpolation {};
+	uint32_t                                 shared = 0; // the context that owns the images below
+	FfxResourceInternal                      flow_vectors {}, scene_change {}, dilated_depth {}, dilated_motion {}, previous_depth {};
+	bool                                     created = false;
+	Sizes                                    made_for;
+};
+
+} // namespace Picture::FrameGen::Fsr3
