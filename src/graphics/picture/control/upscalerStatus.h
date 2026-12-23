@@ -75,6 +75,17 @@ private:
 // that while it starts: the menu sets its row to it.
 std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::optional<Shortfall>& refused, const UpscalerFacts& facts);
 
+// A title without a profile (facts/titleProfile.h) has none of the upscaler's rows, so nothing there can say what is missing. These do.
+inline constexpr const char* kNoProfile      = "there is no upscaler profile for this version of the game";
+inline constexpr const char* kProfileUnusable = "Kyty can't use its upscaler profile";
+inline constexpr const char* kProfileOfOther = "its upscaler profile is for another version of the game";
+struct NotOffered {
+	std::optional<Shortfall> upscaler, framegen; // what the start asked for all the same
+	std::string              status;             // the menu's line
+};
+// `why`: one of the three. `framegen`: what runs; MAKO FG's own program needs no profile.
+NotOffered WithoutProfile(const StartChoices& asked, FrameGenMode framegen, const char* why);
+
 // The menu's lines under the settings: what no row says.
 struct StatusFacts {
 	bool   as_asked       = false; // a Kyty upscaler runs

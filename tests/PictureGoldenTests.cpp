@@ -337,6 +337,20 @@ void TestMode() {
 	g.Play(4, "without a depth it can copy");
 }
 
+void NoProfile() { // the player is told, on the menu's page and once as a notice
+	for (int i = 0; i < 2; i++) {
+		Step("the menu looks", [] {
+			NU::FallbackTick();
+			Line("  the menu's line: %s", NU::Status().c_str());
+			for (const auto& f: Picture::Control::RunningFallbacks().All()) {
+				Line("  %s: %s, runs %s: %s", f.row.c_str(), f.asked.c_str(), f.running.c_str(), f.why.c_str());
+			}
+		});
+		Advance(1000);
+	}
+	Line("  the profile: usable %s, \"%s\"", YesNo(Inside::Profile().usable), Inside::Profile().why.c_str());
+}
+
 // User data whose every pointer leads where nothing is mapped.
 const UserData& Nowhere() {
 	static const UserData ud = [] {
@@ -1367,6 +1381,8 @@ const std::vector<Case>& Cases() {
 		    {"stop_reader", "a stop waits until the output has been read", table, With(packets, fsr3), StopWaitsForReader, true},
 		    {"stop_early_copies", "a stop waits for copies without a gate", table, With(planned, fsr3), StopWaitsForEarlyCopies},
 
+		    {"no_profile", "a title without a profile, with an upscaler and frame generation asked for", own_fsr3, With(fsr3, guides), NoProfile},
+		    {"no_profile_no_title", "the same for a game without a title id", {"", ""}, fsr3, NoProfile},
 		    {"probe", "the inputs copied out", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=probe"}), TestMode},
 		    {"roundtrip", "the output copied out and back", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=roundtrip"}), TestMode},
 		    {"passthrough", "the colour written as the output", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=passthrough"}), TestMode},

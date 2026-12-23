@@ -1488,10 +1488,18 @@ void SharpenWith(bool title_stands_in) {
 	if (!title_stands_in) ApplySharpen();
 	LogJson("{\"event\":\"sharpen\",\"follows\":\"%s\"}", title_stands_in ? "the title's own upscaler (CAS)" : "Kyty's upscaler");
 }
+// Why Kyty has no way into this title. Null: it has one, or the title's own FSR 3 has yet to run and show whether the profile is its.
+const char* NoProfile() {
+	if (!Prof().usable) return Prof().path.empty() ? Control::kNoProfile : Control::kProfileUnusable;
+	return g_title_state.load(std::memory_order_acquire) < 0 ? Control::kProfileOfOther : nullptr;
+}
 } // namespace
 
 std::string Status() {
-	if (!Loader::PssrUnlock::Enabled() && !TitleSupported()) return "";
+	if (!Loader::PssrUnlock::Enabled() && !TitleSupported()) {
+		const char* why = NoProfile();
+		return why != nullptr ? Control::WithoutProfile(g_switches.start, FrameGen(), why).status : "";
+	}
 	const auto now  = g_choices.Now();
 	const auto out  = LastOutput();
 	const bool runs = now.upscaler != UpscalerKind::Game && Control::UpscalerState(UpscalerFactsNow()).AsAsked();
@@ -1507,8 +1515,16 @@ void FallbackTick() {
 	static double last = -1;
 	const double  time = MonoSec();
 	const bool    pssr = Loader::PssrUnlock::Enabled(); // (a title with the route and no upscaler profile: its notice only)
-	if ((last >= 0 && time - last < 0.5) || (!TitleSupported() && !pssr)) return;
+	if (last >= 0 && time - last < 0.5) return;
 	last = time;
+	if (!TitleSupported() && !pssr) {
+		const char* why = NoProfile();
+		if (why == nullptr) return;
+		const auto missing = Control::WithoutProfile(g_switches.start, FrameGen(), why);
+		if (missing.upscaler) Report("upscaler", missing.upscaler);
+		if (missing.framegen) Report("framegen", missing.framegen);
+		return;
+	}
 	if (pssr) EnsureTaaSettings(); // (the upscaler the settings choose, before the first packet)
 	const auto up = g_choices.Now().upscaler;
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.

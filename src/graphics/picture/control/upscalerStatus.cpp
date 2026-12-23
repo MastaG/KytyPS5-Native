@@ -122,6 +122,17 @@ std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::opt
 	return state.AsAsked() ? std::nullopt : std::optional<Shortfall>(state);
 }
 
+NotOffered WithoutProfile(const StartChoices& asked, FrameGenMode framegen, const char* why) {
+	NotOffered         n;
+	const UpscalerKind upscaler = asked.hlx_by_mode ? UpscalerKind::Hlx : asked.automatic ? asked.automatic_upscaler : asked.upscaler.value_or(UpscalerKind::Game);
+	if (upscaler != UpscalerKind::Game) n.upscaler = {UpscalerName(upscaler), UpscalerName(UpscalerKind::Game), why};
+	if (const auto wanted = asked.framegen.value_or(FrameGenMode::Off); wanted != FrameGenMode::Off && framegen == FrameGenMode::Off) {
+		n.framegen = {FrameGenName(wanted), "Off", why};
+	}
+	n.status = std::string("Kyty's upscalers don't work here: ") + why + ".";
+	return n;
+}
+
 std::string StatusText(const StatusFacts& facts) {
 	std::string text;
 	const auto  add = [&text](const char* sentence) { text += (text.empty() ? "" : " ") + std::string(sentence); };

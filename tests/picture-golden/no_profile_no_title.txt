@@ -1,0 +1,20 @@
+no_profile_no_title: the same for a game without a title id
+title  
+  KYTY_UPSCALER=fsr3
+
+[the menu looks]
+  the menu's line: Kyty's upscalers don't work here: there is no upscaler profile for this version of the game.
+  upscaler: FSR 3.1.4 (Kyty), runs Game's own: there is no upscaler profile for this version of the game
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
+  frames waiting:; in flight:; gates open for:
+
+[the menu looks]
+  the menu's line: Kyty's upscalers don't work here: there is no upscaler profile for this version of the game.
+  upscaler: FSR 3.1.4 (Kyty), runs Game's own: there is no upscaler profile for this version of the game
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
+  frames waiting:; in flight:; gates open for:
+  the profile: usable no, "no upscaler profile for this title"

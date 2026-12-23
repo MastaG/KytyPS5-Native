@@ -2991,9 +2991,8 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	}
 
 	// What the upscaler does now (the engine's own line; frame generation's state is in the header), the render size's.
-	if (TitleSupported() || Loader::PssrUnlock::Enabled()) {
-		if (const std::string up = Status(); !up.empty()) p.status.push_back(up);
-	}
+	// Without a profile for the title: that, since the rows are not there then.
+	if (const std::string up = Status(); !up.empty()) p.status.push_back(up);
 	if (const RrView v = RrViewNow(); v.backend != RrBackend::None) {
 		if (const std::string rs = RrStatus(v); !rs.empty()) p.status.push_back(rs);
 	}

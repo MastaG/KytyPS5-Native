@@ -45,6 +45,29 @@ bool Is(const UpscalerFacts& f, const std::string& running, const std::string& w
 }
 } // namespace
 
+PICTURE_TEST(StatusWithoutAProfile) {
+	StartChoices asked;
+	const auto   nothing = WithoutProfile(asked, FrameGenMode::Off, kNoProfile);
+	CHECK(!nothing.upscaler && !nothing.framegen);
+	CHECK(nothing.status == "Kyty's upscalers don't work here: there is no upscaler profile for this version of the game.");
+
+	asked.upscaler  = UpscalerKind::Fsr3;
+	asked.framegen  = FrameGenMode::Fsr3;
+	const auto both = WithoutProfile(asked, FrameGenMode::Off, kProfileOfOther);
+	CHECK(both.upscaler && both.upscaler->asked == UpscalerName(UpscalerKind::Fsr3) && both.upscaler->running == UpscalerName(UpscalerKind::Game));
+	CHECK(both.upscaler->why == kProfileOfOther && !both.upscaler->waits);
+	CHECK(both.framegen && both.framegen->asked == FrameGenName(FrameGenMode::Fsr3) && both.framegen->running == "Off");
+
+	asked.framegen = FrameGenMode::Mako; // its program runs without a profile
+	CHECK(!WithoutProfile(asked, FrameGenMode::Mako, kNoProfile).framegen);
+	asked.upscaler  = UpscalerKind::Game;
+	asked.automatic = true;
+	CHECK(WithoutProfile(asked, FrameGenMode::Mako, kNoProfile).upscaler->asked == UpscalerName(UpscalerKind::Hlx));
+	asked.automatic   = false;
+	asked.hlx_by_mode = true;
+	CHECK(WithoutProfile(asked, FrameGenMode::Mako, kNoProfile).upscaler->asked == UpscalerName(UpscalerKind::Hlx));
+}
+
 PICTURE_TEST(StatusAsAsked) {
 	CHECK(UpscalerState(Runs()).AsAsked() && UpscalerState(Runs()).asked == "HLX FSR 4.1.2 Lite" && UpscalerState(RunsWithPssr()).AsAsked());
 	auto f     = Runs();
