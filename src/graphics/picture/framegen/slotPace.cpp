@@ -64,11 +64,9 @@ SlotPace::Pair SlotPace::Flip(double now, int64_t last) {
 }
 
 void SlotPace::Done(double latency) {
-	if (latency <= 0 || latency > 0.1 || period_ <= 0) return; // (a hang says nothing about the next one)
-	latencies_[done_++ % latencies_.size()] = latency;
-	auto sorted                             = latencies_;
-	std::sort(sorted.begin(), sorted.end());
-	const double usual = sorted[sorted.size() - 2] + kTaken; // (one alone does not count)
+	latency_.Done(latency);
+	if (period_ <= 0) return;
+	const double usual = latency_.Usual() + kTaken;
 	const double until = lead_ > 0 ? lead_ : 0.5 * period_;
 	const auto   slots = [&](double done) { return done <= until ? 0 : static_cast<int>(std::min(std::ceil((done - until) / period_), 2.0)); };
 	if (slots(usual) > late_) late_ = slots(usual);

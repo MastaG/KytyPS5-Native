@@ -28,6 +28,10 @@ public:
 	[[nodiscard]] bool   Empty() const { return m_waiting.empty(); }
 	// Nothing waits any more. The frames go back to the pool, but for `kept`, which the caller has.
 	void Clear(const Frame* kept);
+	// For the dynamic cadence, which shows its pictures itself: a generated one was done so long after its vblank, and how much later than theirs its
+	// pictures go out for it, in seconds.
+	void                 Done(double latency) { m_pace.Done(latency); }
+	[[nodiscard]] double Late() const { return m_pace.Late() * m_pace.Period(); }
 	// The next pair follows no other.
 	void Break() { m_pace.Break(); }
 

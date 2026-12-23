@@ -127,11 +127,6 @@ struct Known {
     {"120 Hz, 31.6 uncapped", "plain"},
     {"120 Hz, 60 mode at 52", "plain"},
     {"120 Hz, 60 mode 45-61", "plain"},
-    // The dynamic cadence hands a real frame over at once and a generated one before it is done: that one misses the refresh.
-    {"120 Hz, 30 fps mode", "FSR 3 dyn"},
-    {"120 Hz, 30 fps mode", "MAKO dyn"},
-    {"120 Hz, 60 mode at 52", "FSR 3 dyn"},
-    {"120 Hz, 60 mode at 52", "MAKO dyn"},
 };
 bool IsKnown(const Row& row, const Way& way) {
 	return std::ranges::any_of(kKnown, [&](const Known& k) { return std::string(row.what) == k.what && std::string(way.name).starts_with(k.way); });

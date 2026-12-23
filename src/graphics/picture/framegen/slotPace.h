@@ -7,6 +7,7 @@
 // one slot, or the next flip comes before the real frame's turn, the generated picture is the one that is not shown: the game never waits for it.
 #pragma once
 #include "graphics/picture/framegen/arrivalClock.h"
+#include "graphics/picture/framegen/gpuLatency.h"
 
 #include <array>
 #include <cstdint>
@@ -29,6 +30,7 @@ public:
 	// The generated picture was done on the GPU so long after its flip. Where that is too late for the slot of the flip, it is shown a slot later, and
 	// everything with it: a picture that is handed over unfinished stands a slot too short.
 	void Done(double latency);
+	[[nodiscard]] int Late() const { return late_; } // so many slots
 	// The next pair follows no other: a pause, or frames shown by themselves.
 	void Break() { follows_ = false; }
 
@@ -48,8 +50,7 @@ private:
 	std::array<double, 16>      needed_ {}; // how much later than its smoothed time each of the last frames came
 	size_t                      frames_ = 0;
 	double                      lag_    = 0; // the pictures' ideal times are so much later, 0 to 1: the most that was needed, given back slowly
-	std::array<double, 32>      latencies_ {};
-	size_t                      done_ = 0;
+	GpuLatency                  latency_;
 	int                         late_ = 0; // slots, for the GPU
 };
 
