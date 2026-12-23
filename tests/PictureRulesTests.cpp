@@ -1,7 +1,7 @@
 // The rules of the picture path's source (docs: src/graphics/picture/README.md), checked on the files themselves:
 //   1. an include of graphics/picture/ points to the file's own or a lower layer;
 //   2. nothing below control/ reads an environment variable;
-//   3. no title id: what a title needs is data;
+//   3. no title id: what a title needs is data (the option catalog, generated from data, may name them);
 //   4. a file has at most 800 lines, a function at most 120.
 // What broke them when they were written is in tests/picture-rules-known.txt, one "<rule> <file> <count>" a line. A count may only go down: more
 // than listed fails, less is said so that the commit that got there writes it into the list.
@@ -22,6 +22,8 @@ namespace fs = std::filesystem;
 constexpr const char* kLayers[] = {"base", "gpu", "memory", "facts", "ledger", "upscale", "framegen", "adapters", "titles", "control"};
 constexpr int         kLevel[]  = {0, 1, 1, 1, 2, 3, 3, 4, 5, 6};
 constexpr int         kFileLines = 800, kFunctionLines = 120;
+// Written from beta/image-options.json by a script: its title ids are that file's data.
+constexpr const char* kGeneratedCatalog = "graphics/picture/control/imageOptionsCatalog.h";
 
 using Found = std::map<std::string, int>; // "<rule> <file>" -> how often (or how many lines)
 
@@ -70,7 +72,7 @@ void Scan(const fs::path& file, const std::string& name, bool ours, Found& found
 		std::smatch        m;
 		if (ours && std::regex_search(l, m, kInclude) && LayerOf(m[1]) > layer) found["include " + name]++;
 		if (layer < 6 && c.find("getenv(") != std::string::npos) found["getenv " + name]++;
-		if (std::regex_search(l.substr(0, l.find("//")), kTitle)) found["title " + name]++; // (strings count, comments do not)
+		if (name != kGeneratedCatalog && std::regex_search(l.substr(0, l.find("//")), kTitle)) found["title " + name]++; // (strings count, comments do not)
 		if (!c.empty() && c[0] != ' ' && c[0] != '\t' && c[0] != '}' && c[0] != '#' && c.back() == '{' && c.find('(') != std::string::npos &&
 		    !c.starts_with("namespace")) {
 			start = i;
@@ -107,8 +109,7 @@ int main(int argc, char** argv) {
 	scan_dir("graphics/picture", true);
 	// What has yet to move there.
 	scan_dir("graphics/native_gpu/upscaler", false);
-	for (const char* f: {"graphics/native_gpu/nativeUpscaler.cpp", "graphics/native_gpu/nativeFsr3.cpp", "graphics/native_gpu/imagePipeline.cpp",
-	                     "graphics/presentation/window/frameGen.cpp"}) {
+	for (const char* f: {"graphics/native_gpu/nativeUpscaler.cpp", "graphics/native_gpu/nativeFsr3.cpp", "graphics/presentation/window/frameGen.cpp"}) {
 		if (fs::exists(src / f)) Scan(src / f, f, false, found);
 	}
 	if (argc > 1 && std::string(argv[1]) == "--list") { // (the list as it would be now)

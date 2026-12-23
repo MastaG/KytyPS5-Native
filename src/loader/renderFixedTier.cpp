@@ -1,6 +1,6 @@
 #include "loader/renderFixedTier.h"
 
-#include "graphics/native_gpu/imagePipeline.h"
+#include "graphics/picture/control/fallbackStore.h"
 #include "loader/renderGuestMemory.h"
 #include "loader/renderResolution.h"
 
@@ -147,8 +147,8 @@ bool ResizeTier3(uint64_t base, uint64_t size, int h) {
 		if (s.rva + off.n > size || std::memcmp(reinterpret_cast<const void*>(base + s.rva), off.b, off.n) != 0) {
 			::printf("render fixed tier: tier 3's size at 0x%llx is not as analysed: not resized\n", static_cast<unsigned long long>(s.rva));
 			std::fflush(stdout);
-			ImagePipeline::ReportFallback("render", std::to_string(h) + "p", "the game's own size",
-			                              "in this version of the game only 1368p, 1872p and 2160p work"); // (G47 B13; the game's own tiers)
+			Picture::Control::ReportFallback("render", std::to_string(h) + "p", "the game's own size",
+			                                 "in this version of the game only 1368p, 1872p and 2160p work"); // (G47 B13; the game's own tiers)
 			return false;
 		}
 	}

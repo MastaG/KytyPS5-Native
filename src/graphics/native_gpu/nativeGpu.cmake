@@ -348,7 +348,6 @@ if(LINUX)
 	add_executable(picture_golden_tests EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/PictureGoldenTests.cpp"
 		${picture_golden_src}
-		"${KYTY_SOURCE_DIR}/graphics/native_gpu/imagePipeline.cpp"
 		"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 	)
 	target_include_directories(picture_golden_tests PRIVATE ${inc_headers})

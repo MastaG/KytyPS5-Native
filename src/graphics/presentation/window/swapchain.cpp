@@ -13,7 +13,8 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
-#include "graphics/native_gpu/imagePipeline.h"
+#include "graphics/picture/control/fallbackStore.h"
+#include "graphics/picture/control/fallbacks.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/openxrHeadset.h"
@@ -606,14 +607,14 @@ struct Presenter::Impl {
 			settings.package = MakoModel::HostPackage();
 			mako             = Mako::MakeProgram(window.graphic_ctx, present_scheduler, std::move(settings));
 		}
-		if (mako_fail_told) ImagePipeline::ClearFallback("framegen");
+		if (mako_fail_told) Picture::Control::ClearFallback("framegen");
 		mako_fail_told = false;
 	}
 	// (inventory C6/C7: MAKO FG is off until the variant or the setting changes; the generator logs the cause)
 	void MakoFailed() {
 		if (mako_fail_told) return;
 		mako_fail_told = true;
-		ImagePipeline::ReportFallback("framegen", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "Off", "it could not start");
+		Picture::Control::ReportFallback("framegen", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "Off", "it could not start");
 	}
 	void EnsureView(Frame& frame);
 	bool PresentPendingReal();
@@ -757,7 +758,7 @@ vk::SurfaceFormatKHR Swapchain::SelectFormat() {
 	m_hdr_supported        = Config::HdrEnabled() && hdr_format != formats.end();
 	m_hdr_active           = m_hdr_requested && IsHdrSupported();
 	if (m_hdr_active) {
-		ImagePipeline::ClearFallback("hdr"); // (an earlier swapchain may have had none)
+		Picture::Control::ClearFallback("hdr"); // (an earlier swapchain may have had none)
 		return *hdr_format;
 	}
 	if (Config::HdrEnabled() && !IsHdrSupported()) {
@@ -766,11 +767,11 @@ vk::SurfaceFormatKHR Swapchain::SelectFormat() {
 	if (m_hdr_requested && !m_hdr_active) { // (G47 E2: the status line, a notice, the plan file)
 		// The run script asks for HDR only on a screen that is in HDR: then the surface is what is missing. Without its --hdr
 		// Kyty can't tell a player's switch from an SDR screen; a reason the script gave at the start knows more and stays.
-		const auto start = ImagePipeline::ParseFallbacks(std::getenv("KYTY_FALLBACKS"));
+		const auto start = Picture::Control::ParseFallbacks(std::getenv("KYTY_FALLBACKS"));
 		if (Config::HdrEnabled()) {
-			ImagePipeline::ReportFallback("hdr", "HDR", "SDR", "Kyty could not reach Steam's HDR output");
+			Picture::Control::ReportFallback("hdr", "HDR", "SDR", "Kyty could not reach Steam's HDR output");
 		} else if (std::none_of(start.begin(), start.end(), [](const auto& f) { return f.row == "hdr"; })) {
-			ImagePipeline::ReportFallback("hdr", "HDR", "SDR", "HDR was off when the game started");
+			Picture::Control::ReportFallback("hdr", "HDR", "SDR", "HDR was off when the game started");
 		}
 	}
 	if (formats.size() == 1 && formats.front().format == vk::Format::eUndefined) {
@@ -868,7 +869,7 @@ void Swapchain::Create() {
 	              create_info.presentMode) == surface.present_modes.end()) {
 		LOGF("warning: requested present mode is unavailable; falling back to Fifo\n");
 		const std::string asked = create_info.presentMode == vk::PresentModeKHR::eMailbox ? "Mailbox" : "Immediate"; // (the Present mode row's names)
-		ImagePipeline::ReportFallback("present_mode", asked, "FIFO", "the screen does not support " + asked);            // (G47 E4)
+		Picture::Control::ReportFallback("present_mode", asked, "FIFO", "the screen does not support " + asked);         // (G47 E4)
 		create_info.presentMode = vk::PresentModeKHR::eFifo;
 	}
 	create_info.clipped = VK_TRUE;

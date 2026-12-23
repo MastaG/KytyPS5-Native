@@ -1,6 +1,5 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "common/childLauncher.h"
-#include "graphics/native_gpu/imageOptionsCatalog.h"
 #include "graphics/native_gpu/imagePipeline.h"
 #include "graphics/presentation/postFx.h" // (the Sharpening row in both branches)
 

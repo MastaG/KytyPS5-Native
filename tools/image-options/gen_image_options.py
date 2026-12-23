@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes src/graphics/native_gpu/imageOptionsCatalog.h and the Decky plugin's copy (decky-plugin/src/imageOptions.json)
+"""Writes src/graphics/picture/control/imageOptionsCatalog.h and the Decky plugin's copy (decky-plugin/src/imageOptions.json)
 from beta/image-options.json (the image pipeline's catalog:
 rows, options, labels, texts, measured costs; image-pipeline-design.md section 5, "One catalog").
 
@@ -12,7 +12,7 @@ import json
 import os
 import sys
 
-HEADER = "src/graphics/native_gpu/imageOptionsCatalog.h"
+HEADER = "src/graphics/picture/control/imageOptionsCatalog.h"
 SOURCE = "beta/image-options.json"
 DECKY = "decky-plugin/src/imageOptions.json"  # the Decky plugin's copy (rollup bundles files under its src only)
 
@@ -49,7 +49,7 @@ def generate(cat):
     w("// tests/ImagePipelineTests.cpp checks it against the JSON.")
     w("#pragma once")
     w("")
-    w("namespace ImagePipeline::Catalog {")
+    w("namespace Picture::Control::Catalog {")
     w("")
     w("struct Group {")
     w("\tconst char* key;")
@@ -172,7 +172,7 @@ def generate(cat):
                                                   num(c.get("ms"), "-1.0"), num(c.get("mib"), "-1"), c["n"], cstr(c["source"])))
     w("};")
     w("")
-    w("} // namespace ImagePipeline::Catalog")
+    w("} // namespace Picture::Control::Catalog")
     return "\n".join(L) + "\n"
 
 

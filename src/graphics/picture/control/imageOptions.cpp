@@ -1,0 +1,323 @@
+#include "graphics/picture/control/imageOptions.h"
+
+#include "graphics/picture/control/imageOptionsCatalog.h"
+#include "graphics/picture/control/optionCosts.h"
+
+#include <algorithm>
+#include <string_view>
+#include <utility>
+
+// One function a row, called by Resolve at the end. A rule that repeats one of the engine's names the place it repeats.
+namespace Picture::Control {
+
+namespace RR = RenderResolution;
+
+namespace {
+
+// What the rules look at: the arguments, and what several rows make of them.
+struct Ask {
+	const TitleCaps&     caps;
+	const ImageSettings& want;
+	const DisplayState&  disp;
+	const MemBudget&     mem;
+	bool                 kyty;      // one of Kyty's upscalers is chosen
+	bool                 pssr_only; // no upscaler profile: Kyty's upscalers run on the game's PSSR path or not at all, so choosing one means PSSR
+	bool                 pssr;      // PSSR is asked for, by the Source row or by pssr_only
+	bool                 on_pssr;   // and it can run: the title has the path, and a Kyty upscaler works on it
+};
+Ask AskOf(const TitleCaps& caps, const ImageSettings& want, const DisplayState& disp, const MemBudget& mem) {
+	const bool kyty      = want.upscaler != Upscaler::Game;
+	const bool pssr_only = caps.pssr_path && !caps.profile;
+	const bool pssr      = want.source == Source::Pssr || (pssr_only && kyty);
+	return {caps, want, disp, mem, kyty, pssr_only, pssr, pssr && caps.pssr_path && kyty};
+}
+
+bool MakoChosen(const Ask& a) {
+	return a.want.framegen == FrameGen::Mako || a.want.framegen == FrameGen::MakoDynamic;
+}
+
+std::string Needs(RowKey row, const char* value) {
+	return std::string("needs:") + RowName(row) + "=" + value;
+}
+std::string NotWith(RowKey row, const char* value) {
+	return std::string("not_with:") + RowName(row) + "=" + value;
+}
+
+// A row with all its options at once; the rules after it change single options.
+RowPlan& SetRow(Plan& p, RowKey k, bool visible, When when, int selected = -1) {
+	auto& r    = p.Row(k);
+	r.visible  = visible;
+	r.when     = when;
+	r.selected = selected;
+	for (auto& o: r.options) o.when = when;
+	return r;
+}
+// An option a rule names, by its menu-file value. One that has left the catalog does not compile, instead of dropping the rule.
+struct Named {
+	RowKey row;
+	size_t index = 0;
+	consteval Named(RowKey k, std::string_view value): row(k) {
+		const auto& options = Catalog::kRows[static_cast<size_t>(k)];
+		while (value != options.options[index].value) index++; // (past the last one: not a constant expression)
+	}
+};
+OptionState& Option(Plan& p, Named o) {
+	return p.Row(o.row).options[o.index];
+}
+void Off(OptionState& o, std::string reason) {
+	if (!o.ok) return; // the first reason found is the one shown
+	o.ok     = false;
+	o.reason = std::move(reason);
+}
+
+// ---- size and memory ----
+// The height of the upscaled picture. A size the title does not take changes nothing: the title's stays, or the one the engine writes at now
+// where the row works during play.
+int OutputHeight(const Ask& a, Upscaler u, int output) {
+	if (u == Upscaler::Game) return a.caps.output_h;
+	if (output == 1800 || output == 1440) return output;
+	return output == 1080 && a.caps.output_live && a.caps.output_now > 0 ? a.caps.output_now : a.caps.output_h;
+}
+
+struct Added { // MiB Kyty adds to the game's memory
+	int  upscaler = 0, framegen = 0, source = 0;
+	bool partial  = false; // a part is not measured
+	[[nodiscard]] int Total() const { return upscaler + framegen + source; }
+};
+int FrameGenMiB(FrameGen f) {
+	switch (f) {
+		case FrameGen::Fsr3:
+		case FrameGen::Fsr3Dynamic: return Catalog::kFrameGenFsr3MiB;
+		case FrameGen::Mako:
+		case FrameGen::MakoDynamic: return Catalog::kFrameGenMakoMiB; // (dynamic keeps the same history and guides)
+		case FrameGen::Off: break;
+	}
+	return 0;
+}
+Added AddedMiB(const Ask& a, Upscaler u, int output, FrameGen fg, Source src) {
+	Added m;
+	if (u != Upscaler::Game && (a.caps.profile || a.pssr_only)) {
+		const int mib = UpscalerMiB(u, a.want.render_h, OutputHeight(a, u, output), a.want.fit);
+		m.upscaler    = std::max(mib, 0);
+		m.partial     = mib < 0;
+	}
+	m.framegen = FrameGenMiB(fg);
+	m.source   = (src == Source::Pssr || a.pssr_only) && a.caps.pssr_path && u != Upscaler::Game ? Catalog::kPssrMiB : 0;
+	return m;
+}
+// Shows what the option adds, and turns it off where that exceeds a known budget.
+void SetMiB(const Ask& a, OptionState& o, const Added& m) {
+	o.mib = m.Total();
+	if (a.mem.budget_mib >= 0 && o.mib > a.mem.budget_mib) Off(o, "memory:+" + std::to_string(o.mib - a.mem.budget_mib));
+}
+void Totals(const Ask& a, Plan& p) {
+	const Added now = AddedMiB(a, a.want.upscaler, a.want.output, a.want.framegen, a.want.source);
+	p.output_h      = OutputHeight(a, a.want.upscaler, a.want.output);
+	p.budget_mib    = a.mem.budget_mib;
+	p.upscaler_mib  = now.upscaler;
+	p.framegen_mib  = now.framegen;
+	p.source_mib    = now.source;
+	p.kyty_mib      = now.Total();
+	p.mib_partial   = now.partial;
+}
+
+// ---- the rows ----
+// Render resolution, its value, and Lowest.
+void RenderRows(const Ask& a, Plan& p) {
+	const auto& caps = a.caps;
+	// Without a backend, preset patches still give Fixed heights from the next start.
+	const bool presets = caps.backend == Backend::None && caps.preset_rows;
+	const bool shown   = caps.backend != Backend::None || presets;
+	// PSSR takes its render size at start (pssrUnlockInstall.h writes the scale before the game runs), unless the live scale works on it.
+	const When     when = caps.backend_live && !(a.on_pssr && !caps.pssr_live) ? When::Apply : When::NextStart;
+	const RR::Kind kind = a.want.render.kind;
+	const int      sel  = kind == RR::Kind::Scale ? 1 : kind == RR::Kind::Fixed ? 2 : 0;
+	auto&          r    = SetRow(p, RowKey::Render, shown, when, sel);
+	if (caps.backend_unavailable) r.reason = "other_version";
+	if (caps.backend == Backend::Tier || presets) Off(Option(p, {RowKey::Render, "scale"}), "no_hook"); // (Fixed only)
+	// The level table is the 4K output's: at another output the game's own choice stays (nativeUpscaler.cpp ApplyLevel).
+	if (caps.backend == Backend::Table && caps.output_h != 2160) {
+		Off(Option(p, {RowKey::Render, "scale"}), Needs(RowKey::Output, "game"));
+		Off(Option(p, {RowKey::Render, "fixed"}), Needs(RowKey::Output, "game"));
+	}
+	SetRow(p, RowKey::RenderValue, shown && !caps.backend_unavailable && sel != 0, when);
+	SetRow(p, RowKey::Lowest, shown && !caps.backend_unavailable && caps.backend == Backend::Bounds, when);
+}
+
+void UpscalerOption(const Ask& a, Upscaler u, OptionState& o) {
+	const auto& caps = a.caps;
+	if (u == Upscaler::Game) {
+		// PSSR feeds Kyty's upscalers only (pssrUnlockInstall.h). With pssr_only the next start simply leaves it off.
+		if (a.pssr && caps.pssr_path && !a.pssr_only) Off(o, NotWith(RowKey::Source, "pssr"));
+		return;
+	}
+	const bool hlx = u == Upscaler::Fsr4Lite || u == Upscaler::Fsr4Full || u == Upscaler::Dlss;
+	if (hlx && !caps.hlx_missing.empty()) Off(o, caps.hlx_missing);
+	if (u == Upscaler::Fsr4Full && !caps.hlx_full) Off(o, "missing:hlx_full");
+	// HLX DLSS is built on each PC, at a start or from Decky and never during play: there it took PPSA38500 from 31 to 27 fps, and the box to
+	// 65 MB of free memory for 25 minutes.
+	if (u == Upscaler::Dlss && !caps.hlx_dlss) Off(o, "missing:hlx_dlss");
+	if (a.disp.hdr && caps.sdr_composite_only) Off(o, "sdr_only");
+	SetMiB(a, o, AddedMiB(a, u, a.want.output, a.want.framegen, a.want.source));
+	if (caps.profile && caps.profile_untested && o.ok) o.note = "untested";
+}
+void UpscalerRow(const Ask& a, Plan& p) {
+	const When when = a.pssr_only ? When::NextStart : When::Apply; // (the PSSR path is opened at start)
+	auto&      r    = SetRow(p, RowKey::Upscaler, a.caps.profile || a.pssr_only, when, static_cast<int>(a.want.upscaler));
+	for (size_t i = 0; i < r.options.size(); i++) UpscalerOption(a, static_cast<Upscaler>(i), r.options[i]);
+}
+
+// With the game's own upscaler the row stays, on Standard, and PSSR says why it is greyed.
+void SourceRow(const Ask& a, Plan& p) {
+	const auto& s = a.want;
+	SetRow(p, RowKey::Source, a.caps.pssr_path, When::NextStart, a.pssr && a.kyty ? 1 : 0);
+	if (a.pssr_only && a.kyty) Off(Option(p, {RowKey::Source, "standard"}), "no_hook");
+	auto& o = Option(p, {RowKey::Source, "pssr"});
+	// Of frame generation only MAKO FG's own program is in the way (pssrUnlockInstall.h). Its other variants need a profile: without one
+	// frame generation has to be off.
+	if (MakoChosen(a) && !s.mako_kyty) {
+		Off(o, a.pssr_only ? Needs(RowKey::FrameGen, "off") : "not_with_mako_program");
+	}
+	if (s.output == 1080) Off(o, Needs(RowKey::Output, "game"));
+	if (!a.caps.pssr_path) Off(o, "no_hook");
+	if (!a.kyty) Off(o, NotWith(RowKey::Upscaler, "game"));
+	SetMiB(a, o, AddedMiB(a, s.upscaler, s.output, s.framegen, Source::Pssr));
+}
+
+// FSR 3 needs the profile's depth and motion; MAKO FG needs its package, and runs its own program on any title.
+void FrameGenRow(const Ask& a, Plan& p) {
+	const auto& caps   = a.caps;
+	const auto& s      = a.want;
+	const bool  guides = caps.profile && caps.fg_guides;
+	const bool  shown  = guides || caps.mako_package || s.framegen != FrameGen::Off;
+	auto&       r      = SetRow(p, RowKey::FrameGen, shown, When::Apply, static_cast<int>(s.framegen));
+	auto&       fsr3   = Option(p, {RowKey::FrameGen, "fsr3"});
+	auto&       fsr3_d = Option(p, {RowKey::FrameGen, "fsr3_dynamic"});
+	auto&       mako   = Option(p, {RowKey::FrameGen, "mako"});
+	auto&       mako_d = Option(p, {RowKey::FrameGen, "mako_dynamic"});
+	// MAKO FG's own program shares a semaphore that the device asks for at start only.
+	mako.when = mako_d.when = caps.mako_at_start || caps.mako_live ? When::Apply : When::NextStart;
+
+	if (!guides) Off(fsr3, "no_hook");
+	if (caps.fg_dynamic_only) Off(fsr3, "dynamic_only"); // (nativeUpscaler.cpp SetFrameGen runs it as dynamic)
+	if (!guides) Off(fsr3_d, "no_hook");
+	if (!caps.mako_package) Off(mako, "missing:mako_package");
+	if (a.on_pssr && !s.mako_kyty) Off(mako, a.pssr_only ? Needs(RowKey::Upscaler, "game") : "not_with_mako_program");
+	if (!caps.mako_dynamic) Off(mako_d, "missing:mako_dynamic");
+	if (!caps.mako_package) Off(mako_d, "missing:mako_package");
+	if (!guides) Off(mako_d, "no_hook");
+	if (!s.mako_kyty) Off(mako_d, "not_with_mako_program");
+	for (const auto fg: {FrameGen::Fsr3, FrameGen::Fsr3Dynamic, FrameGen::Mako, FrameGen::MakoDynamic}) {
+		SetMiB(a, r.options[static_cast<size_t>(fg)], AddedMiB(a, s.upscaler, s.output, fg, s.source));
+	}
+	if (caps.profile_untested && fsr3.ok) fsr3.note = "untested"; // (its guides are the profile's)
+}
+
+// 1800 and 1440 with a Kyty upscaler where the title takes them, 1080 with the game's own where that was checked (nativeUpscaler.cpp TargetHeight).
+void OutputRow(const Ask& a, Plan& p) {
+	const auto& caps     = a.caps;
+	const auto& s        = a.want;
+	const auto  has      = [](const std::vector<int>& list, int h) { return std::find(list.begin(), list.end(), h) != list.end(); };
+	const int   titles   = OptionIndex(RowKey::Output, ""); // the title's own size
+	const int   asked    = OptionIndex(RowKey::Output, s.output == 0 ? "" : std::to_string(s.output));
+	const bool  any_size = !caps.outputs_kyty.empty() || !caps.outputs_game.empty();
+	auto&       r        = SetRow(p, RowKey::Output, false, caps.output_live ? When::Live : When::NextStart, asked >= 0 ? asked : titles);
+	for (const auto& [h, name]: {std::pair {1800, Named {RowKey::Output, "1800"}}, std::pair {1440, Named {RowKey::Output, "1440"}}}) {
+		auto& o = Option(p, name);
+		if (!has(caps.outputs_kyty, h)) Off(o, "no_hook");
+		// HLX keeps 4K for an output below the render size (nativeUpscaler.cpp TargetHeight).
+		if (a.kyty && s.render_h > h && !caps.output_caps_render) Off(o, "below_render");
+		if (!a.kyty) Off(o, NotWith(RowKey::Upscaler, "game"));
+		if (a.kyty) SetMiB(a, o, AddedMiB(a, s.upscaler, h, s.framegen, s.source));
+	}
+	auto& o1080 = Option(p, {RowKey::Output, "1080"});
+	if (a.kyty) Off(o1080, Needs(RowKey::Upscaler, "game"));
+	if (!has(caps.outputs_game, 1080)) Off(o1080, any_size ? "untested" : "no_hook");
+	r.visible = any_size || s.output != 0;
+}
+
+bool SetByEnv(const Ask& a, RowKey k) {
+	return (a.want.env_set & (1u << static_cast<unsigned>(k))) != 0;
+}
+
+// The rows whose options are all open whenever the row shows.
+void OpenRows(const Ask& a, Plan& p) {
+	const auto& caps    = a.caps;
+	const auto& s       = a.want;
+	const bool  mako_2x = s.framegen == FrameGen::Mako; // (drawing ahead and the lead are the pacing of 2x)
+	const struct {
+		RowKey row;
+		bool   visible;
+		When   when;
+		int    selected;
+	} rows[] = {
+	    {RowKey::Sharpen, true, When::Live, 1 + std::clamp(s.sharpen, -1, 10)},
+	    {RowKey::Despeckle, caps.profile && caps.despeckle_route && a.kyty, When::Live, std::clamp(s.despeckle, 0, 2)},
+	    {RowKey::FpsCap, true, When::Live, 1 + std::clamp(s.fps_cap, -1, 2)},
+	    {RowKey::HlxBackend, caps.profile && caps.hlx_backend_row, When::NextStart, s.hlx_vulkan ? 1 : 0},
+	    {RowKey::Fit, caps.profile, When::NextStart, s.fit ? 1 : 0},
+	    {RowKey::MakoDrawAhead, mako_2x, When::NextStart, s.mako_draw_ahead ? 0 : 1},
+	    {RowKey::MakoPaceLead, mako_2x, When::NextStart, s.mako_pace_lead ? 0 : 1},
+	};
+	for (const auto& r: rows) SetRow(p, r.row, r.visible, r.when, r.selected);
+}
+
+// Kyty's runtime on FSR 3 optical flow or on the title's motion vectors, or MAKO FG's own program.
+void MakoVariantRow(const Ask& a, Plan& p) {
+	const auto& caps = a.caps;
+	SetRow(p, RowKey::MakoVariant, MakoChosen(a), When::Apply, !a.want.mako_kyty ? 2 : a.want.mako_flow ? 0 : 1);
+	if (!(caps.profile && caps.fg_guides)) { // (with either, depth decides which surface is in front)
+		Off(Option(p, {RowKey::MakoVariant, "flow"}), "no_hook");
+		Off(Option(p, {RowKey::MakoVariant, "game"}), "no_hook");
+	}
+	auto& program = Option(p, {RowKey::MakoVariant, "program"});
+	program.when  = caps.mako_at_start ? When::Apply : When::NextStart; // (the semaphore, as above)
+	if (a.on_pssr) Off(program, a.pssr_only ? Needs(RowKey::Upscaler, "game") : NotWith(RowKey::Source, "pssr"));
+	if (a.want.framegen == FrameGen::MakoDynamic) Off(program, NotWith(RowKey::FrameGen, "mako_dynamic"));
+	if (!caps.mako_program) Off(program, "missing:mako_program");
+}
+// The mask needs Kyty's runtime and a frame without the HUD.
+void MakoHudMaskRow(const Ask& a, Plan& p) {
+	SetRow(p, RowKey::MakoHudMask, MakoChosen(a), When::NextStart, a.want.mako_hud_mask ? 0 : 1);
+	auto& on = Option(p, {RowKey::MakoHudMask, "1"});
+	if (!a.want.mako_kyty) Off(on, "not_with_mako_program");
+	if (!a.caps.hudless) Off(on, "no_hook");
+}
+
+// Hidden until Pro mode starts a game: before that a player can do nothing with it. An env file that sets it still shows it.
+void ProModeRow(const Ask& a, Plan& p) {
+	const bool env = SetByEnv(a, RowKey::ProMode);
+	auto&      r   = SetRow(p, RowKey::ProMode, a.caps.pro_mode_ok || env, When::NextStart, a.want.pro_mode ? 1 : 0);
+	if (a.caps.pro_mode_ok) return;
+	Off(Option(p, {RowKey::ProMode, "1"}), "pro_unchecked");
+	if (!env) r.reason = "pro_unchecked";
+}
+
+void EnvRows(const Ask& a, Plan& p) {
+	for (int k = 0; k < kRowCount; k++) {
+		auto& r = p.Row(static_cast<RowKey>(k));
+		if (SetByEnv(a, static_cast<RowKey>(k)) && r.reason.empty()) r.reason = "set_by_env";
+	}
+}
+
+} // namespace
+
+Plan Resolve(const TitleCaps& caps, const ImageSettings& want, const DisplayState& disp, const MemBudget& mem) {
+	const Ask a = AskOf(caps, want, disp, mem);
+	Plan      p;
+	for (int k = 0; k < kRowCount; k++) p.rows[static_cast<size_t>(k)].options.resize(static_cast<size_t>(OptionCount(static_cast<RowKey>(k))));
+	Totals(a, p);
+	RenderRows(a, p);
+	UpscalerRow(a, p);
+	SourceRow(a, p);
+	FrameGenRow(a, p);
+	OutputRow(a, p);
+	OpenRows(a, p);
+	MakoVariantRow(a, p);
+	MakoHudMaskRow(a, p);
+	ProModeRow(a, p);
+	EnvRows(a, p); // (last: a row's own reason stays)
+	return p;
+}
+
+} // namespace Picture::Control

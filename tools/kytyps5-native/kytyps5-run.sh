@@ -612,7 +612,7 @@ def export(name, value, force=False):
         E[name] = str(value)
         out.append('export %s=%s' % (name, shlex.quote(str(value))))
 # No silent fallbacks (gaps.md G47, design decision 9): a choice that does not run as asked is logged, shown as a notice
-# once the game is up, and passed to Kyty as KYTY_FALLBACKS ("row|asked|running|why;...", imagePipeline.h
+# once the game is up, and passed to Kyty as KYTY_FALLBACKS ("row|asked|running|why;...", picture/control/fallbacks.h
 # ParseFallbacks), whose menu status line and plan file (Decky) say it. Labels as the catalog's (a Decky test compares).
 # why: for the player, without a final full stop. detail: the technical cause, for the log only.
 UPSCALER_LABEL = {'game': "Game's own", 'fsr3': 'FSR 3.1.4 (Kyty)', 'hlx_fsr4': 'HLX FSR 4.1.2 Lite',
@@ -688,7 +688,7 @@ except ValueError: version = ''
 # this copy): gaps.md G17. Each feature checks the version and the executable's bytes itself.
 REGION_OF = {'PPSA01547': 'PPSA38500', 'PPSA29660': 'PPSA38500', 'PPSA01342': 'PPSA01341'}
 # The titles and versions with a route (pssrUnlock.h's table). True: no upscaler profile, so a Kyty upscaler runs only on
-# the route and implies it (ImagePipeline: the Source row shows PSSR, Standard greyed).
+# the route and implies it (picture/control/imageOptions.cpp: the Source row shows PSSR, Standard greyed).
 PSSR_ROUTES = {('PPSA38500', '01.002.001'): False, ('PPSA38500', '01.003.001'): False, ('PPSA07631', '01.005.002'): True}
 _route = PSSR_ROUTES.get((REGION_OF.get(title, title), version))
 _kyty_up = E.get('KYTY_UPSCALER', '') in ('hlx_fsr4', 'hlx_fsr4_full', 'hlx_dlss_e', 'fsr3')
@@ -1176,7 +1176,7 @@ export('KYTY_MENU_RENDER_DEFAULT', render_default, force=True)
 export('KYTY_MENU_OUTPUT_GAME', ','.join(h for h in out_game if h != '2160'), force=True)
 # A shipped profile lists in game.untested_title_ids the IDs it was not checked on (another region's copy, shipped on
 # its author's word: gaps.md G18, G29). Kyty's own checks of the executable still run; the menu and Decky mark the
-# upscaler and frame generation options "Not checked on this game yet" (imagePipeline.cpp, the `untested` note).
+# upscaler and frame generation options "Not checked on this game yet" (picture/control/imageOptions.cpp, the `untested` note).
 untested = (((load(shipped) or {}).get('game') or {}).get('untested_title_ids') or []) if shipped else []
 export('KYTY_MENU_PROFILE_UNTESTED', '1' if title in untested else '', force=True)
 # HLX output below 4K is offered where the render size comes from a mapped table (Ghost of Yotei), or from startup
@@ -1227,7 +1227,7 @@ for f in FALLBACKS:  # a notice each, after the shell's (KYTY_NOTICE_TITLE / _TE
     row, asked, running, why = f.split('|')
     label = {'upscaler': 'Upscaler', 'framegen': 'Frame generation', 'output': 'Upscale to', 'source': 'Image source', 'hdr': 'HDR',
              'render': 'Render resolution'}.get(row, row.replace('_', ' ').capitalize())
-    # (imagePipeline.cpp FallbackText: a size does not "run")
+    # (picture/control/fallbacks.cpp FallbackText: a size does not "run")
     text = "%s is used instead of %s: %s." % (running[:1].upper() + running[1:], asked, why) if row in ('render', 'output') else \
            "%s isn't running. Using %s instead: %s." % (asked, running, why)
     for k, v in (('KYTY_NOTICE_TITLE', label + ' changed'), ('KYTY_NOTICE_TEXT', text)):

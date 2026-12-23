@@ -24,7 +24,7 @@ Rules, checked by `picture_rules_tests` (what still breaks them is listed in `te
 
 1. An include points to its own or a lower layer.
 2. `getenv` only in `control/`.
-3. No title id in code. What a title needs is data; what several titles need is a feature.
+3. No title id in code (`control/imageOptionsCatalog.h` is generated from data and may hold them). What a title needs is data; what several titles need is a feature.
 4. At most 800 lines a file, 120 a function.
 5. State lives in an object with an owner, not in globals. (Not checked: read for it.)
 6. A decision has a test that needs no GPU, no game and no helper program.

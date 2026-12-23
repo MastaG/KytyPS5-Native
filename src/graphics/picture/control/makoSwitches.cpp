@@ -69,8 +69,8 @@ bool Paced() {
 	return PaceMode() != 0;
 }
 
-FrameGen::Mako::ProgramSettings ProgramSettingsFrom(Environment env) {
-	FrameGen::Mako::ProgramSettings s;
+Picture::FrameGen::Mako::ProgramSettings ProgramSettingsFrom(Environment env) {
+	Picture::FrameGen::Mako::ProgramSettings s;
 	s.host_named = Set(env, "KYTY_MAKO_FG_HOST") != nullptr;
 	if (Is(env, "KYTY_MAKO_FG_MODE", "quality")) s.motion_period = 1;
 	if (Is(env, "KYTY_MAKO_FG_MODE", "performance")) s.motion_period = 3;
@@ -84,8 +84,8 @@ FrameGen::Mako::ProgramSettings ProgramSettingsFrom(Environment env) {
 	return s;
 }
 
-FrameGen::Mako::HudSettings HudSettingsFrom(Environment env) {
-	FrameGen::Mako::HudSettings s;
+Picture::FrameGen::Mako::HudSettings HudSettingsFrom(Environment env) {
+	Picture::FrameGen::Mako::HudSettings s;
 	const char*                 mask = Set(env, "KYTY_MAKO_FG_HUD_MASK");
 	s.on                             = mask == nullptr || mask[0] == '1';
 	if (const char* v = Set(env, "KYTY_MAKO_FG_HUD_DIFF")) {
@@ -99,8 +99,8 @@ FrameGen::Mako::HudSettings HudSettingsFrom(Environment env) {
 	return s;
 }
 
-FrameGen::Mako::DumpSettings DumpSettingsFrom(Environment env) {
-	FrameGen::Mako::DumpSettings s;
+Picture::FrameGen::Mako::DumpSettings DumpSettingsFrom(Environment env) {
+	Picture::FrameGen::Mako::DumpSettings s;
 	if (const char* v = Set(env, "KYTY_MAKO_FG_DUMP")) s.dir = v;
 	if (const char* v = Set(env, "KYTY_MAKO_FG_DUMP_TRIGGER")) s.trigger = v;
 	if (const char* v = Set(env, "KYTY_MAKO_FG_HOLDOUT")) s.holdout = v[0] == '1';
@@ -139,13 +139,13 @@ std::string ModelFolder(Environment env, bool (*readable)(const std::string& pat
 	return !readable(model + "/weights.bin") && readable(program + "/weights.bin") ? program : model;
 }
 
-FrameGen::Mako::ProgramSettings ReadProgramSettings() {
+Picture::FrameGen::Mako::ProgramSettings ReadProgramSettings() {
 	return ProgramSettingsFrom(Process);
 }
 
-FrameGen::Mako::RuntimeSettings ReadRuntimeSettings() {
+Picture::FrameGen::Mako::RuntimeSettings ReadRuntimeSettings() {
 	using namespace Libs::Graphics;
-	FrameGen::Mako::RuntimeSettings s;
+	Picture::FrameGen::Mako::RuntimeSettings s;
 	s.model_dir    = ModelFolder(Process, Readable);
 	s.optical_flow = MakoVariant::Current() == MakoVariant::Kind::Flow;
 	// By name in the environment, or on the variant row during play.

@@ -43,15 +43,15 @@ namespace Picture::Control::Mako {
 [[nodiscard]] bool Paced(); // not 0
 
 // For a generator made now. Whose program it is, MakoModel::HostPath and HostPackage say: the caller fills those two in.
-[[nodiscard]] FrameGen::Mako::ProgramSettings ReadProgramSettings();
-[[nodiscard]] FrameGen::Mako::RuntimeSettings ReadRuntimeSettings();
+[[nodiscard]] Picture::FrameGen::Mako::ProgramSettings ReadProgramSettings();
+[[nodiscard]] Picture::FrameGen::Mako::RuntimeSettings ReadRuntimeSettings();
 
 // The meaning alone, for any environment (as getenv; an empty variable is an unset one).
 using Environment = const char* (*)(const char* name);
 [[nodiscard]] int                              PaceModeFrom(Environment env);
-[[nodiscard]] FrameGen::Mako::ProgramSettings ProgramSettingsFrom(Environment env);
-[[nodiscard]] FrameGen::Mako::HudSettings     HudSettingsFrom(Environment env);
-[[nodiscard]] FrameGen::Mako::DumpSettings    DumpSettingsFrom(Environment env);
+[[nodiscard]] Picture::FrameGen::Mako::ProgramSettings ProgramSettingsFrom(Environment env);
+[[nodiscard]] Picture::FrameGen::Mako::HudSettings     HudSettingsFrom(Environment env);
+[[nodiscard]] Picture::FrameGen::Mako::DumpSettings    DumpSettingsFrom(Environment env);
 // The directory with transport.spv and weights.bin: KYTY_MAKO_FG_PACKAGE, else the model directory beside mako-fg-host, else the folder the
 // Decky plugin downloads MAKO FG's model into when the user accepts its licence ($XDG_DATA_HOME or ~/.local/share, then
 // KytyPS5-Native/mako-fg/model); without a model there, the one in MAKO FG's downloaded program beside it, which holds the same two files.
