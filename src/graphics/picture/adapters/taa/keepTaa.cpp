@@ -23,6 +23,7 @@ KeepTaa::Listing KeepTaa::ListingOf(uint64_t hash) const {
 }
 
 void KeepTaa::LogCandidate(uint64_t shader, uint64_t hash, List list, bool dispatch, const Now& now) {
+	std::lock_guard lock(log_mutex_);
 	if (hash == 0 || log_full_ || logged_.count(hash) != 0) return;
 	if (logged_.size() >= kMostLogged) {
 		log_full_ = true;

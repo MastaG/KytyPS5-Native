@@ -113,7 +113,7 @@ struct TitleProfile {
 	// only run in a title state whose post chain cannot work on the unresolved jittered scene the composite route leaves
 	// (the open-world title's focus view runs a depth-of-field chain on it, its pause and loading screens a blur pyramid).
 	// While one of them runs, the title's TAA keeps running and the composite upscales its resolved result (as
-	// KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1 does for every frame). (adapters/taa/keepTaa.h).
+	// KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1 does for every frame; adapters/taa/keepTaa.h).
 	std::vector<uint64_t> taa_keep_taa_hashes;
 	// upscale_composite "hdr": the title's final pass when it outputs HDR, a shader of its own over another scene
 	// (the open-world title: 72d4117c259f8461 over an 11_11_10 FLOAT scene, scene-referred). Same table layout as the SDR one.

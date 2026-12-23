@@ -52,8 +52,10 @@ private:
 	Gpu::ShaderClasses<Listing> listings_ {4096};
 	std::atomic<double>         until_ {0}; // the game's TAA stays until then
 	std::atomic<unsigned>       told_ {0};
-	std::set<uint64_t>          logged_; // under the lock of listings_
-	bool                        log_full_ = false;
+
+	std::mutex         log_mutex_; // over the rest
+	std::set<uint64_t> logged_;
+	bool               log_full_ = false;
 };
 
 } // namespace Picture::Adapters::Taa

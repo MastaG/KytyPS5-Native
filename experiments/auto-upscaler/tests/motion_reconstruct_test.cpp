@@ -262,25 +262,24 @@ static void TableCases() {
 	for (uint32_t i = 0; i < 4; i++) view[i] = 0x4000 + i;
 	const MR::Params p = Ue4Params();
 	MR::WriteTable(reinterpret_cast<uint32_t*>(table), vel, mot, dep, view, p);
+	// (mv_ue4.s loads eight dwords each at 0x00, 0x20, 0x40 and 0x60; the last are s[40:43] V#, s44 offset, s45 scale, s46 bias)
 	auto u32 = [&](uint32_t off) {
 		uint32_t v;
 		std::memcpy(&v, table + off, 4);
 		return v;
 	};
-	CHECK(u32(0) == 0x1000 && u32(0 + 28) == 0x1007);
-	CHECK(u32(32) == 0x2000 && u32(32 + 28) == 0x2007);
-	CHECK(u32(64) == 0x3000 && u32(64 + 28) == 0x3007);
-	CHECK(u32(96) == 0x4000 && u32(96 + 12) == 0x4003);
-	CHECK(u32(112) == 1952);
+	CHECK(u32(0x00) == 0x1000 && u32(0x1c) == 0x1007);
+	CHECK(u32(0x20) == 0x2000 && u32(0x3c) == 0x2007);
+	CHECK(u32(0x40) == 0x3000 && u32(0x5c) == 0x3007);
+	CHECK(u32(0x60) == 0x4000 && u32(0x6c) == 0x4003);
+	CHECK(u32(0x70) == 1952);
 	float f;
-	std::memcpy(&f, table + 116, 4);
+	std::memcpy(&f, table + 0x74, 4);
 	NEAR(f, p.velocity_scale, 0);
-	std::memcpy(&f, table + 120, 4);
+	std::memcpy(&f, table + 0x78, 4);
 	NEAR(f, p.velocity_bias, 0);
-	CHECK(u32(120 + 4) == 0);
+	CHECK(u32(0x7c) == 0);
 	CHECK(table[MR::kTableBytes] == 0xee); // nothing past the table
-	// (mv_ue4.s reads the table with s_load_dwordx8 at 0x0, 0x20, 0x40, 0x60: s[40:43] V#, s44 offset, s45 scale, s46 bias)
-	CHECK(96 == 0x60 && 112 == 0x70 && 116 == 0x74 && 120 == 0x78);
 	MR::Params bad = p;
 	bad.matrix_off = 0x10000 - 32;
 	CHECK(!bad.Valid());
