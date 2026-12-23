@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <mutex>
 #include <utility>
 
 #include "graphics/picture/adapters/passFilter.h"
@@ -47,7 +48,8 @@ uint32_t Frames::HookOf(uint64_t shader) {
 bool Frames::WaitsFor(uint64_t packet) {
 	// As TakeBoundary and SkipDispatch find them: a snapshot's packet, the invocation's other FSR3 jobs, the TAA
 	// output consumer's packet.
-	const QuietLock lock(mutex_);
+	if (!waits_.load(std::memory_order_acquire)) return false;
+	const std::lock_guard lock(mutex_); // (no line of the log is made here)
 	if (consumer_taa_ != nullptr && consumer_taa_->packet == packet) {
 		return true;
 	}

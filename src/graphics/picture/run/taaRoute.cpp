@@ -95,6 +95,7 @@ Taa::Adapter& Frames::Taa() {
 void Frames::Queue(FramePtr s) {
 	if (pending_.size() >= 32) pending_.pop_front();
 	pending_.push_back(std::move(s));
+	FramesWait();
 }
 // The TAA pass has been seen: this is the game its profile was made for.
 void Frames::FirstTaaRun() {
@@ -124,6 +125,7 @@ void Frames::TakeRun(const Taa::Run& run, Frame s) {
 	auto frame = std::make_shared<Frame>(std::move(s));
 	if (title_.Profile().taa && title_.Profile().taa->converter) {
 		consumer_taa_ = std::move(frame);
+		FramesWait();
 		return;
 	}
 	Queue(std::move(frame));

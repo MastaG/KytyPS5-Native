@@ -12,6 +12,9 @@
 #include "picture/taaGame.h"
 #include "picture/takenLock.h"
 
+#include <iterator>
+#include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -228,12 +231,12 @@ PICTURE_TEST(TaaKeepLogsEachPassOnce) {
 
 // ---- Classes of shaders ----
 PICTURE_TEST(ShaderClassesAskOnce) {
-	Gpu::ShaderClasses<int> classes(3), others(3);
+	Gpu::ShaderClasses<uint16_t> classes(3), others(3);
 	int                     asked = 0;
-	const auto              of    = [&asked](uint64_t, uint64_t hash) { return asked++, static_cast<int>(hash); };
+	const auto              of    = [&asked](uint64_t, uint64_t hash) { return asked++, static_cast<uint16_t>(hash); };
 	const uint64_t          a = FakeShader(1, 11), b = FakeShader(2, 22);
 	CHECK(classes.Of(a, of) == 11 && classes.Of(a, of) == 11 && classes.Of(b, of) == 22 && asked == 2);
-	CHECK(others.Of(a, [](uint64_t, uint64_t) { return 5; }) == 5 && classes.Of(a, of) == 11 && asked == 2); // no mix-up between two objects
+	CHECK(others.Of(a, [](uint64_t, uint64_t) { return uint16_t {5}; }) == 5 && classes.Of(a, of) == 11 && asked == 2); // no mix-up between two objects
 
 	const uint64_t unread = UnreadableShader(3), never = FakeShader(4, 0);
 	CHECK(!classes.Of(unread, of) && asked == 2);
@@ -243,8 +246,8 @@ PICTURE_TEST(ShaderClassesAskOnce) {
 }
 
 PICTURE_TEST(ShaderClassesWaitOnce) { // for a taken lock
-	Gpu::ShaderClasses<int> classes(2);
-	const auto              of = [](uint64_t, uint64_t hash) { return static_cast<int>(hash); };
+	Gpu::ShaderClasses<uint16_t> classes(2);
+	const auto              of = [](uint64_t, uint64_t hash) { return static_cast<uint16_t>(hash); };
 	const uint64_t          a = UnreadableShader(1), b = UnreadableShader(2), c = UnreadableShader(3);
 	const TakenLock         lock;
 	const auto              attempts = [&](uint64_t shader) {
@@ -257,9 +260,9 @@ PICTURE_TEST(ShaderClassesWaitOnce) { // for a taken lock
 }
 
 PICTURE_TEST(ShaderClassesForgetReplacedCode) {
-	Gpu::ShaderClasses<int> classes(100);
+	Gpu::ShaderClasses<uint16_t> classes(100);
 	int                     asked = 0;
-	const auto              of    = [&asked](uint64_t, uint64_t hash) { return asked++, static_cast<int>(hash); };
+	const auto              of    = [&asked](uint64_t, uint64_t hash) { return asked++, static_cast<uint16_t>(hash); };
 	const uint64_t          a = FakeShader(1, 11), b = FakeShader(2, 22);
 	CHECK(classes.Of(a, of) == 11 && classes.Of(b, of) == 22 && asked == 2);
 	FakeShader(1, 33); // the game puts another one there, and says so
@@ -277,4 +280,71 @@ PICTURE_TEST(ShaderClassesForgetReplacedCode) {
 	Gpu::CodeCreated(a);
 	for (uint64_t i = 0; i < 1024; i++) Gpu::CodeCreated(0x10000 + i * 0x100); // more than are kept: all are looked at again
 	CHECK(classes.Of(a, of) == 55 && classes.Of(b, of) == 22 && asked == 6);
+}
+
+// The table is as full as it gets, so that many stand beside the place they belong to: one that goes must not hide them.
+PICTURE_TEST(ShaderClassesForgetOnlyWhatIsReplaced) {
+	Gpu::ShaderClasses<uint16_t> classes(64);
+	int                          asked = 0;
+	const auto                   of    = [&asked](uint64_t, uint64_t hash) { return asked++, static_cast<uint16_t>(hash); };
+	uint64_t                     at[64];
+	for (unsigned i = 0; i < 64; i++) CHECK(classes.Of(at[i] = FakeShader(100 + i, 1000 + i), of) == 1000 + i);
+	for (unsigned round = 1; round < 40; round++) {
+		const unsigned gone[] = {round * 7 % 64, round * 29 % 64, round * 53 % 64};
+		for (const unsigned i: gone) FakeShader(100 + i, 1000 * round + i), Gpu::CodeCreated(at[i]);
+		const int before = asked;
+		for (unsigned i = 0; i < 64; i++) {
+			const uint16_t is = *classes.Of(at[i], [&](uint64_t, uint64_t hash) {
+				CHECK(std::find(std::begin(gone), std::end(gone), i) != std::end(gone));
+				return of(0, hash);
+			});
+			CHECK(is % 1000 == i && *classes.Of(at[i], of) == is);
+		}
+		CHECK(asked - before <= 3 && !classes.Cleared());
+	}
+}
+
+// RECORD asks at every pass: whoever holds the lock, to look at a shader that is new, holds up nobody who asks for one that is known.
+PICTURE_TEST(ShaderClassesKnownNeedNoLock) {
+	Gpu::ShaderClasses<uint16_t> classes(4096);
+	const auto                   of = [](uint64_t, uint64_t hash) { return static_cast<uint16_t>(hash); };
+	uint64_t                     at[300]; // (more than a few answers beside the table would hold)
+	for (unsigned i = 0; i < 300; i++) (void)classes.Of(at[i] = FakeShader(200 + i, 1 + i), of);
+	const uint64_t    slow = FakeShader(600, 7);
+	std::atomic<bool> looks {false}, done {false};
+	std::thread       other([&] {
+        (void)classes.Of(slow, [&](uint64_t, uint64_t) {
+            looks = true;
+            for (int i = 0; i < 5000 && !done; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return uint16_t {7};
+        });
+    });
+	while (!looks) std::this_thread::yield();
+	const auto from = std::chrono::steady_clock::now();
+	for (unsigned i = 0; i < 300; i++) CHECK(classes.Of(at[i], of) == 1 + i);
+	CHECK(std::chrono::steady_clock::now() - from < std::chrono::seconds(4));
+	done = true;
+	other.join();
+}
+
+// While the game makes shaders, on a thread of its own, everybody reads the class of the code he asks for.
+PICTURE_TEST(ShaderClassesReadWhileTheyChange) {
+	Gpu::ShaderClasses<uint16_t> classes(256);
+	const auto                   of = [](uint64_t, uint64_t hash) { return static_cast<uint16_t>(hash); };
+	uint64_t                     at[200];
+	for (unsigned i = 0; i < 200; i++) at[i] = FakeShader(700 + i, 1 + i);
+	std::atomic<bool> stop {false};
+	std::atomic<int>  wrong {0};
+	std::thread       readers[2];
+	for (auto& r: readers) {
+		r = std::thread([&] {
+			while (!stop) {
+				for (unsigned i = 0; i < 200; i++) wrong += classes.Of(at[i], of) == 1 + i ? 0 : 1;
+			}
+		});
+	}
+	for (unsigned n = 0; n < 3000; n++) Gpu::CodeCreated(at[n * 13 % 200]); // (the same code again: each is thrown out and comes back)
+	stop = true;
+	for (auto& r: readers) r.join();
+	CHECK(wrong == 0);
 }

@@ -36,7 +36,7 @@ Title::Title(const Emulator& emulator, std::function<void()> proven)
 	LogSetFile(switches_.log_file.c_str());
 }
 
-const Facts::TitleProfile& Title::Profile() const {
+const Facts::TitleProfile& Title::ReadProfile() const {
 	return profile_.Get([this] { return Titles::ProfileOf(switches_.title.profile, switches_.title.profile_folder, emulator_.title_id()); });
 }
 const Titles::StartPlan& Title::Plan() const {

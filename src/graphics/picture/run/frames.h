@@ -153,6 +153,7 @@ private:
 	void                               InsertTestMode(const FramePtr& s, Control::Mode mode, Adapters::FrameTables& at, Boundary* out);
 	bool                               Insert(const FramePtr& s, bool compute_ring, bool reader, Boundary* out);
 	void                               Queue(FramePtr s);
+	void                               FramesWait() { waits_.store(!pending_.empty() || consumer_taa_ != nullptr, std::memory_order_release); } // after each change
 	FramePtr                           Claim(uint64_t packet, uint64_t shader);
 	bool                               Take(uint64_t packet, uint64_t shader, bool compute_ring, bool reader, Boundary* out);
 	void                               FollowRenderSize(Size render, bool whole);
@@ -212,6 +213,7 @@ private:
 	InFlight                     flight_;
 	Adapters::Fsr3Images         fsr3_images_;           // what is known of its memory, until Upscaler::GameMemory is located
 	FramePtr                     consumer_taa_;          // the last TAA run, until its converter comes
+	std::atomic<bool>            waits_ {false};         // whether one of these two holds a frame: asked at every dispatch, and there is one at a few of them
 	// Of the TAA runs that a last pass will show. A count apart, for frame generation begins anew when the number of a frame does not follow the last one's;
 	// their tables are in sets of their own (FrameTables).
 	uint64_t                     deferred_sequence_ = 0;
