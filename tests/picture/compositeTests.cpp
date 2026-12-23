@@ -1,7 +1,9 @@
 #include "graphics/picture/adapters/composite/handover.h"
 #include "graphics/picture/adapters/composite/lastPassDraw.h"
 #include "graphics/picture/adapters/composite/renderSize.h"
+#include "graphics/picture/gpu/codeCreated.h"
 #include "picture/check.h"
+#include "picture/fakeShaders.h"
 #include "picture/frames.h"
 #include "picture/shaders.h"
 
@@ -130,6 +132,45 @@ PICTURE_TEST(LastPassRead) {
 		d.Dimensions(1920, 1080);
 		CHECK(d.Read(r));
 	}
+}
+
+PICTURE_TEST(LastPassRefusalsAreLogged) {
+	LogLines       log;
+	LastPassReader r;
+	const uint32_t nowhere[16] {};
+	for (const bool with_table: {true, false}) {
+		Draw d(with_table);
+		CHECK(!r.Read(nowhere, 0xffff, d.p, d.expected, false, 1) && log.Count() == 0); // the game's TAA has run: nothing is lost
+		CHECK(!r.Read(nowhere, 0xffff, d.p, d.expected, true, 1) && log.Count() == 1 && log.Any("could not be read"));
+		Gpu::Texture array = d.scene;
+		array.fields[3] |= 0xfu << 28u; // of another type
+		d.Scene(array);
+		CHECK(!Gpu::Plain2D(array) && !d.Read(r) && log.Count() == 2 && log.Any("no plain 2D image"));
+		log.Clear();
+	}
+	Draw d(false);
+	std::memset(d.ud, 0, sizeof(d.ud));
+	for (int i = 0; i < 9; i++) CHECK(!d.Read(r, true));
+	CHECK(log.Count() == 2); // four of a kind in all
+}
+
+PICTURE_TEST(LastPassShadersLogThatTheTableWasFull) {
+	LogLines        log;
+	LastPassShaders passes;
+	const Shaders   shaders({});
+	for (uint64_t i = 1; i <= 4096; i++) Shaders::All()[i << 8u] = i;
+	const auto all = [&](uint64_t from, uint64_t to) {
+		for (uint64_t i = from; i <= to; i++) (void)passes.Of(i << 8u, {});
+	};
+	all(1, 4096);
+	for (uint64_t i = 1; i <= 100; i++) Gpu::CodeCreated(i << 8u); // looked at again: they are no more than before
+	all(1, 100);
+	CHECK(log.Count() == 0);
+	Shaders::All()[4097u << 8u] = 7;
+	all(4097, 4097);
+	CHECK(log.Count() == 1 && log.Has(0, "composite_shader_cache_cleared"));
+	all(1, 4096);
+	CHECK(log.Count() == 1);
 }
 
 PICTURE_TEST(LastPassReadStandsIn) {

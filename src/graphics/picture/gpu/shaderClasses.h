@@ -44,6 +44,7 @@ public:
 			if (hash == 0 && !NeverHashed(shader)) return std::nullopt;
 			if (known_.size() >= limit_) {
 				known_.clear();
+				cleared_ = true;
 				generation_.store(NextGeneration(), std::memory_order_release);
 			}
 			it = known_.emplace(shader, classify(shader, hash)).first;
@@ -51,6 +52,9 @@ public:
 		hit = {shader, generation_.load(std::memory_order_relaxed), created_, it->second};
 		return it->second;
 	}
+
+	// More than `limit` shaders were met. For `classify`: read under the lock.
+	[[nodiscard]] bool Cleared() const { return cleared_; }
 
 private:
 	uint64_t Hash(uint64_t shader) {
@@ -85,6 +89,7 @@ private:
 	std::mutex                mutex_;
 	std::map<uint64_t, Class> known_;
 	std::set<uint64_t>        unread_; // those whose code could not be read when they were last asked for
+	bool                      cleared_ = false;
 	uint32_t                  created_ = 0; // of the codes created, those that known_ has heard of
 };
 

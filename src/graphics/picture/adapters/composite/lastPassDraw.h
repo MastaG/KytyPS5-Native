@@ -25,7 +25,7 @@ public:
 private:
 	static constexpr size_t      kMaxShaders = 4096;
 	Gpu::ShaderClasses<LastPass> passes_ {kMaxShaders};
-	size_t                       met_ = 0; // under the lock of passes_
+	bool                         told_ = false; // that it was cleared; under the lock of passes_
 };
 
 // What the draw reads. There are two kinds. One gets a table that holds the scene's descriptor and a pointer to its constants (`table`). The
@@ -47,7 +47,7 @@ class LastPassReader {
 public:
 	static constexpr double kReuseSeconds = 0.5;
 
-	// Nothing: it cannot be read now, or it is not what the profile says (that is logged). `ud`, `have`: the user data registers, and a bit for
+	// Nothing: it cannot be read now, or it is not what the profile says; the first few times the log says why. `ud`, `have`: the user data registers, and a bit for
 	// each that is known. `needed`: the game's TAA was replaced in this frame, so without the upscaler the raw scene would show; then what the
 	// last frame's draw read stands in for a while, since only its constants change, and those hardly.
 	std::optional<DrawInputs> Read(const uint32_t* ud, uint32_t have, const TitleProfile& profile, const DrawExpected& expected, bool needed, double now);
@@ -55,11 +55,12 @@ public:
 private:
 	bool           ReadTable(const uint32_t* ud, uint32_t have, const TitleProfile& profile, DrawInputs* in) const;
 	std::nullopt_t Refuse(const char* why, float a, float b, Size scene);
+	std::nullopt_t Unread(bool needed); // (not needed, nothing is lost: not logged)
 
 	std::mutex                mutex_;
 	std::optional<DrawInputs> last_;
 	double                    last_time_ = 0;
-	FirstFew                  tell_ {4};
+	FirstFew                  tell_ {4}, tell_unread_ {4};
 };
 
 // Copies of what the draw reads, with `picture` as its scene, for the user data pair that LastPassUserData names: the address. The scene is then

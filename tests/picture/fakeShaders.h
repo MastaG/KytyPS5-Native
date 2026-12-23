@@ -40,6 +40,7 @@ public:
 	~LogLines() { Picture::LogSetSink(nullptr); }
 	LogLines(const LogLines&)            = delete;
 	LogLines& operator=(const LogLines&) = delete;
+	static void          Clear() { Lines().clear(); }
 	[[nodiscard]] size_t Count() const { return Lines().size(); }
 	[[nodiscard]] bool   Has(size_t line, const char* part) const { return line < Count() && Lines()[line].find(part) != std::string::npos; }
 	[[nodiscard]] bool   Any(const char* part) const {

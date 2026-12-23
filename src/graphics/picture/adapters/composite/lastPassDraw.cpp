@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 #include "graphics/picture/gpu/guestRead.h"
 
@@ -37,7 +38,7 @@ bool ReadRoot(const uint32_t* ud, const TitleProfile& profile, DrawInputs* in) {
 
 LastPass LastPassShaders::Of(uint64_t shader, const TitleProfile& profile) {
 	const auto pass = passes_.Of(shader, [&](uint64_t, uint64_t hash) {
-		if (++met_ == kMaxShaders + 1) LogJson("{\"event\":\"composite_shader_cache_cleared\",\"entries\":%zu,\"cap\":%zu}", kMaxShaders, kMaxShaders);
+		if (passes_.Cleared() && !std::exchange(told_, true)) LogJson("{\"event\":\"composite_shader_cache_cleared\",\"entries\":%zu,\"cap\":%zu}", kMaxShaders, kMaxShaders);
 		if (hash == 0 || !profile.last_pass) return LastPass::None;
 		const auto& pass = *profile.last_pass;
 		return hash == pass.sdr.shader ? LastPass::Sdr : pass.hdr && hash == pass.hdr->shader ? LastPass::Hdr : LastPass::None;
@@ -61,6 +62,11 @@ std::nullopt_t LastPassReader::Refuse(const char* why, float a, float b, Size sc
 	return std::nullopt;
 }
 
+std::nullopt_t LastPassReader::Unread(bool needed) {
+	if (needed && tell_unread_()) LogJson("{\"event\":\"composite_rejected\",\"why\":\"what the draw reads could not be read\"}");
+	return std::nullopt;
+}
+
 std::optional<DrawInputs> LastPassReader::Read(const uint32_t* ud, uint32_t have, const TitleProfile& profile, const DrawExpected& expected, bool needed,
                                                double now) {
 	DrawInputs in;
@@ -71,25 +77,25 @@ std::optional<DrawInputs> LastPassReader::Read(const uint32_t* ud, uint32_t have
 			last_      = in;
 			last_time_ = now;
 		} else {
-			if (!needed || !last_ || now - last_time_ > kReuseSeconds) return std::nullopt;
+			if (!needed || !last_ || now - last_time_ > kReuseSeconds) return Unread(needed);
 			in        = *last_;
 			in.reused = true;
 		}
 	} else if (!ReadScene(ud, have, profile, &in)) {
-		return std::nullopt;
+		return Unread(needed);
 	}
-	if (!Gpu::Plain2D(in.scene)) return std::nullopt;
 
-	const Size scene = Gpu::SizeOf(in.scene);
+	const Size scene  = Gpu::SizeOf(in.scene);
 	const auto format = static_cast<uint32_t>(in.scene.Format());
 	const auto f      = [](uint32_t v) { return static_cast<float>(v); };
+	if (!Gpu::Plain2D(in.scene)) return Refuse("scene is no plain 2D image", f(format), f(expected.format), scene);
 	if (format != expected.format) return Refuse("scene format", f(format), f(expected.format), scene);
 	if (scene != expected.render) return Refuse("scene size", f(expected.render.w), f(expected.render.h), scene);
 	if (profile.LastPassHasTable()) { // the descriptor that the table is changed at must be the one the draw samples
 		const uint32_t* in_table = in.table.data() + profile.last_pass->table->scene / 4u;
 		if (std::memcmp(in_table, in.scene.fields, 32) != 0) return Refuse("scene T# moved", 0, 0, scene);
 	} else if (!ReadRoot(ud, profile, &in)) {
-		return std::nullopt;
+		return Unread(needed);
 	}
 	const float w = std::bit_cast<float>(in.constants[0]), h = std::bit_cast<float>(in.constants[1]);
 	if (std::fabs(w - f(scene.w)) > 0.1f || std::fabs(h - f(scene.h)) > 0.1f) return Refuse("source dimensions", w, h, scene);
