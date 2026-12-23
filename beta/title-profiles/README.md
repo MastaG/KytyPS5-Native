@@ -15,8 +15,8 @@ addresses, shader hashes and offsets, and decides nothing. A title without one r
 
 **How one is chosen.** `kytyps5-run.sh` takes the profile whose `game.version` is the game's and whose `game.title_id` or `game.title_ids` has its title
 id; of several the one with the executable's hash. It copies the file into `~/.config/KytyPS5-Native/upscaler-profiles/tested` (again when the shipped
-one is another; the copy it replaces is kept as `.old`) and names the copy in `KYTY_UPSCALER_PROFILE`; Kyty writes its findings beside it. A line in the game's env file wins. Kyty itself reads
-that one file and knows no title.
+one is another; the copy it replaces is kept as `.old`) and names the copy in `KYTY_UPSCALER_PROFILE`; Kyty writes its findings beside it. A line in
+the game's env file wins. Kyty itself reads that one file and knows no title.
 
 **What Kyty checks.** Before anything is replaced: with FSR 3 the `fingerprint`, with a TAA that the pass with the hash runs; then 60 frames whose images
 are what the profile says.
@@ -45,6 +45,19 @@ it also asks that each field has its line below.
 - **rva**: an offset from where the main executable is mapped. **format**: the number in an image descriptor (71 is RGBA16F, 22 R32F, 29 RG16F, 50
   RGB10A2, 36 RG11B10F). Offsets are in bytes, numbers are decimal.
 - Notes for people may stand anywhere: `meaning`, and every name with `note` or `evidence` in it.
+
+## A new title, step by step
+
+1. `python3 -I tools/upscaler-scan/kyty-upscaler-scan scan <game>` writes a file into `~/.config/KytyPS5-Native/upscaler-profiles`. For a game with an
+   FSR 3 that the scanner knows it is complete: go on with step 4.
+2. A game with a TAA of its own: capture the passes of some frames (`KYTY_PASS_CAPTURE`). `tools/upscaler-scan/taa_detect.py` finds the pass that reads
+   its own last output, `isa_paths.py` the paths by which it reads its images.
+3. The least that such a profile needs: `game`, `adapter` `taa_static_v1`, `taa.shader_hash`, `taa.color`, `taa.motion`, `taa.output`, and in
+   `taa.constants` the buffers that may hold the jitter. Kyty measures the rest in about a minute of play and keeps it beside the profile.
+4. Name the file in the game's env file: `KYTY_UPSCALER_PROFILE=<file>`. With `KYTY_NATIVE_UPSCALER_LOG=<file>` the log shows `"event":"profile"` with
+   `"usable":1`, or why not; `profile_fields` when a field was not understood; and `runtime_check` with `"verified":1` after 60 frames that are what the
+   profile says. Only then is anything replaced.
+5. To ship it: the file name from the table above, `schema_version` of this Kyty, no name of the game, and `picture_tests`, which reads every file here.
 
 "Read by" is Kyty (`src/graphics/picture`) unless it says otherwise.
 

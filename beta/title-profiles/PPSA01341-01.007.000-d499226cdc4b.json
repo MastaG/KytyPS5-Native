@@ -8,7 +8,7 @@
   "game": {
     "title_id": "PPSA01341",
     "version": "01.007.000",
-    "name": "Demon's Souls",
+    "name": "",
     "sha256": "d499226cdc4b074eb8ec72ac03ad469bb80f48e580164c08157e6fd0c608c2c5",
     "executable_bytes": "0x2b9a033",
     "location": {
@@ -107,7 +107,7 @@
     {
       "family": "psml",
       "abi": "psml_legacy_r2",
-      "abi_source": "Demon's Souls 1.007 historical dispatch capture (pssrInputContract.h) + Codex static check",
+      "abi_source": "01.007 historical dispatch capture (pssrInputContract.h) + Codex static check",
       "entry": {
         "kind": "import",
         "nid": "94iBp3KvIuI",

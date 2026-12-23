@@ -8,7 +8,7 @@
  "game": {
   "title_id": "PPSA21564",
   "version": "01.019.000",
-  "name": "ASTRO BOT",
+  "name": "",
   "sha256": "869427fee21bcf2631e51e08f86bd07055ca4488d6067cc1bd21288f59e0ad90",
   "executable_bytes": "0xf74d657",
   "attribute3": "0x440014",
@@ -115,7 +115,7 @@
    "modes": [
     "fsr3"
    ],
-   "reason": "Fixed 2x presentation, paired depth and motion from the main TAA, and the Astro elapsed-time fix."
+   "reason": "Fixed 2x presentation, paired depth and motion from the main TAA, and the elapsed-time fix."
   },
   "render_presets": {
    "state": "available",

@@ -52,7 +52,7 @@ public:
 	// How the frame will be used, looked up once for the run.
 	struct Route {
 		const ExactInputs* exact          = nullptr; // not null: only a frame that has all of this is taken
-		uint32_t              creation_flags = 0;       // of the upscaler that runs (upscale/convention.h); 0: none does yet
+		uint32_t           creation_flags = 0;       // of the upscaler that runs (upscale/convention.h); 0: none does yet
 	};
 	struct Captured {
 		std::optional<CapturedFrame> frame; // all but its id
