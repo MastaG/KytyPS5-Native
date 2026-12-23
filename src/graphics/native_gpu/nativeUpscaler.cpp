@@ -218,7 +218,7 @@ TitleProfile LoadProfile() {
 	std::string title_id;
 	Loader::SystemContentParamSfoGetString("TITLE_ID", &title_id);
 	NoteUnselectedProfile(title_id);
-	if (title_id.empty() || title_id == "PPSA26344") return Profiles::BuiltinYotei();
+	if (title_id == "PPSA26344") return Profiles::BuiltinYotei();
 	TitleProfile none;
 	none.title = title_id + " (no profile)";
 	none.why   = "no upscaler profile for this title";
