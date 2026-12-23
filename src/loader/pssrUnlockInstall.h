@@ -179,7 +179,7 @@ inline bool Install(Program* p) {
 		return refuse("the native GPU path is off", "", kSaidFile);
 	}
 	// Frame generation: off, FSR 3 (fsr3, fsr3_dynamic, auto), or MAKO FG with Kyty's runtime (KYTY_MAKO_FG_RUNTIME=kyty, or unset
-	// without KYTY_MAKO_FG_HOST: makoRuntime.cpp LocalSelected), whose guides and HUD-less frame this route provides
+	// without KYTY_MAKO_FG_HOST: makoSwitches.h LocalSelected), whose guides and HUD-less frame this route provides
 	// (nativeUpscaler.cpp PssrFrameGen). MAKO's own program is not ported to it.
 	const bool mako_kyty = Libs::Graphics::MakoVariant::FromEnv() != Libs::Graphics::MakoVariant::Kind::Program; // (makoVariant.h)
 	if (const char* fg = std::getenv("KYTY_FRAMEGEN"); fg != nullptr && *fg != '\0' && std::strcmp(fg, "off") != 0 &&

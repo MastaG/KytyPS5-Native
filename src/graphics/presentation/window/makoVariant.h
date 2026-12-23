@@ -7,9 +7,9 @@
 #include <cstring>
 
 // Which MAKO FG runs (the "MAKO FG variant" row; MAKO FG by Eugenio Segala):
-//   flow     Kyty's runtime (makoRuntime.cpp) on FSR 3 optical flow measured between the frames (the default)
+//   flow     Kyty's runtime (picture/framegen/mako/runtime.cpp) on FSR 3 optical flow measured between the frames (the default)
 //   game     Kyty's runtime on the title's motion vectors
-//   program  MAKO FG's own program, mako-fg-host (makoFrameGen.cpp)
+//   program  MAKO FG's own program, mako-fg-host (picture/framegen/mako/program.cpp)
 // KYTY_MAKO_FG_VARIANT=flow | game | program. Without it the two older switches still decide, so env files and test
 // scripts keep working: KYTY_MAKO_FG_RUNTIME=kyty | host (unset: host when KYTY_MAKO_FG_HOST is set, else kyty) and,
 // with Kyty's runtime, KYTY_MAKO_FG_MOTION=flow | game (unset: flow). Header only: the loader reads it too.

@@ -1,5 +1,5 @@
 #version 450
-// Kyty's own MAKO FG runtime (makoRuntime.cpp): after MAKO FG's compositor has written the
+// Kyty's own MAKO FG runtime (runtime.cpp): after MAKO FG's compositor has written the
 // generated frame, the pixels that only one of the two real frames shows are taken from that frame alone. Kyty's code,
 // GPL-2.
 //

@@ -32,8 +32,7 @@
 #include "graphics/picture/memory/pauseRule.h"
 #include "graphics/picture/memory/room.h"
 #include "graphics/shader/shaderBindings.h"
-#include "graphics/presentation/window/makoFrameGen.h"
-#include "graphics/presentation/window/makoRuntime.h"
+#include "graphics/picture/control/makoSwitches.h"
 #include "kernel/memory.h"
 #include "loader/renderDrsBounds.h"
 #include "loader/renderModeTable.h"
@@ -82,6 +81,8 @@
 #include <thread>
 #include <unordered_map>
 #include <nlohmann/json.hpp>
+
+namespace Libs::Graphics { namespace MakoFrameGen = Picture::Control::Mako; } // (what this file calls it)
 
 namespace NativeUpscaler {
 namespace {

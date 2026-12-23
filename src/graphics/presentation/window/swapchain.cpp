@@ -26,7 +26,9 @@
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/window/postFxPass.h"
 #include "graphics/presentation/window/windowInternal.h"
-#include "graphics/presentation/window/makoFrameGen.h"
+#include "graphics/picture/control/makoSwitches.h"
+#include "graphics/picture/framegen/mako/generator.h"
+#include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/window/makoVariant.h"
 
 #include <algorithm>
@@ -53,6 +55,8 @@
 // IWYU pragma: no_include <intrin.h>
 
 namespace Libs::Graphics {
+
+namespace MakoSwitches = Picture::Control::Mako;
 
 std::atomic<bool> g_presentation_hdr {false}; // (PresentationHdr: the last swapchain made is HDR10)
 
@@ -593,11 +597,19 @@ struct Presenter::Impl {
 	bool TryFrameGen(Frame& real);
 	bool TryMakoFrameGen(Frame& real);
 	void NewMako() { // a new generator gets its own try
-		mako = std::make_unique<MakoFrameGen::Generator>(window.graphic_ctx, present_scheduler);
+		namespace Mako = Picture::FrameGen::Mako;
+		if (MakoSwitches::LocalSelected()) {
+			mako = Mako::MakeRuntime(window.graphic_ctx, present_scheduler, MakoSwitches::ReadRuntimeSettings());
+		} else {
+			auto settings    = MakoSwitches::ReadProgramSettings();
+			settings.host    = MakoModel::HostPath();
+			settings.package = MakoModel::HostPackage();
+			mako             = Mako::MakeProgram(window.graphic_ctx, present_scheduler, std::move(settings));
+		}
 		if (mako_fail_told) ImagePipeline::ClearFallback("framegen");
 		mako_fail_told = false;
 	}
-	// (inventory C6/C7: MAKO FG is off until the variant or the setting changes; makoRuntime / makoFrameGen log the cause)
+	// (inventory C6/C7: MAKO FG is off until the variant or the setting changes; the generator logs the cause)
 	void MakoFailed() {
 		if (mako_fail_told) return;
 		mako_fail_told = true;
@@ -691,7 +703,7 @@ struct Presenter::Impl {
 	std::atomic<uint32_t> direct_streak {0};
 	std::atomic_bool      hdr_ever {false};
 	std::unique_ptr<FrameGen::Generator> fg;
-	std::unique_ptr<MakoFrameGen::Generator> mako; // KYTY_FRAMEGEN=mako (one at a time with fg)
+	std::unique_ptr<Picture::FrameGen::Mako::Generator> mako; // KYTY_FRAMEGEN=mako (one at a time with fg)
 	uint32_t                                 mako_epoch     = 0;     // MakoVariant::Epoch() `mako` was made at
 	bool                                     mako_fail_told = false; // its failure was reported (once per generator)
 	Frame*                               fg_real = nullptr;
@@ -709,7 +721,7 @@ struct Presenter::Impl {
 	// A flip frame generation could not pair (no guides yet, a history reset): shown again at the next tick
 	// all the same, so the title keeps the 2x cadence (half the refresh rate) and stays paired from then on.
 	bool                                 fg_repeat = false;
-	// MAKO FG pacing (MakoFrameGen::Paced): fg_real waits fg_real_wait seconds (0: not paced) from the moment the
+	// MAKO FG pacing (MakoSwitches::Paced): fg_real waits fg_real_wait seconds (0: not paced) from the moment the
 	// generated frame shown ahead of it is done on the GPU (fg_gen_tick free, seen at fg_gen_ready), so both reach the
 	// screen about half a real-frame interval apart; mako_interval is that interval, smoothed.
 	double                               fg_real_wait = 0;
@@ -3451,7 +3463,7 @@ static bool MakoPaceLead() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_MAKO_FG_PACE_LEAD");
 		const bool  b = v == nullptr || *v == '\0' || v[0] == '1';
-		if (b && MakoFrameGen::Selected()) {
+		if (b && MakoSwitches::Selected()) {
 			std::fprintf(stderr, "[MAKO FG] pacing: real frame asked for early by its measured lateness (KYTY_MAKO_FG_PACE_LEAD; 0 turns it off)\n");
 		}
 		return b;
@@ -3463,7 +3475,7 @@ static bool MakoDrawAhead() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_MAKO_FG_DRAW_AHEAD");
 		const bool  b = v == nullptr || *v == '\0' || v[0] == '1';
-		if (b && MakoFrameGen::Selected()) {
+		if (b && MakoSwitches::Selected()) {
 			std::fprintf(stderr, "[MAKO FG] pacing: real frame's swapchain image drawn ahead (KYTY_MAKO_FG_DRAW_AHEAD; 0 turns it off)\n");
 		}
 		return b;
@@ -3681,7 +3693,7 @@ void Presenter::Impl::EnsureView(Frame& frame) {
 	RequireVulkanSuccess(window.graphic_ctx.device.createImageView(&view, nullptr, &frame.view), "create frame image view");
 }
 
-// MAKO FG (makoFrameGen.h): as TryFrameGen, the generated frame now and `real` at the next vblank. Two submissions:
+// MAKO FG (picture/framegen/mako/generator.h): as TryFrameGen, the generated frame now and `real` at the next vblank. Two submissions:
 // the real frame into the program's input (signalling its timeline), then, after the program was asked for the frame
 // between it and the one before, the program's output into a presenter frame (waiting for the program on the GPU).
 static double SteadySec() {
@@ -3729,7 +3741,7 @@ bool Presenter::Impl::TryMakoFrameGen(Frame& real) {
 	}
 	EnsureView(real);
 	EnsureView(*generated);
-	const MakoFrameGen::FrameRef source {real.view, extent, real.IsHdr(), real.IsLinear(), real.image.format, real.fg_boundary};
+	const Picture::FrameGen::Mako::FrameRef source {real.view, extent, real.IsHdr(), real.IsLinear(), real.image.format, real.fg_boundary};
 	auto&                        input = present_scheduler.BeginCommand();
 	real.Transit(input.Handle(), vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	SubmitInfo     in_submit;
@@ -3761,7 +3773,7 @@ bool Presenter::Impl::TryMakoFrameGen(Frame& real) {
 	fg_real = &real;
 	// Paced: half an interval from the generated frame's completion (mode 2 sets the midpoint once it is done, in
 	// PendingFrameIn), at least a 120 Hz refresh, at most 50 ms.
-	fg_real_wait = MakoFrameGen::Paced() && mako_interval > 0 ? std::clamp(mako_interval * 0.5, mako_min_wait, 0.05) : 0;
+	fg_real_wait = MakoSwitches::Paced() && mako_interval > 0 ? std::clamp(mako_interval * 0.5, mako_min_wait, 0.05) : 0;
 	fg_gen_tick  = tick;
 	fg_gen_ready = 0;
 	if (fg_real_wait != 0 && MakoDrawAhead()) {
@@ -3775,7 +3787,7 @@ double Presenter::PendingFrameIn(double min_frame) {
 	auto& impl = *m_impl;
 	if (min_frame > 0) {
 		const double w = std::clamp(min_frame + 0.0001, 0.004, 0.025);
-		if (w != impl.mako_min_wait && MakoFrameGen::Selected()) {
+		if (w != impl.mako_min_wait && MakoSwitches::Selected()) {
 			std::fprintf(stderr, "[MAKO FG] pacing: shortest wait %.2f ms (the display's shortest frame %.2f ms + 0.1)\n", w * 1000.0,
 			             min_frame * 1000.0);
 		}
@@ -3791,7 +3803,7 @@ double Presenter::PendingFrameIn(double min_frame) {
 		}
 		impl.fg_gen_ready = now;
 		const double latency = now - impl.fg_flip_t;
-		if (MakoFrameGen::PaceMode() == 2 && impl.mako_latency > 0 && impl.mako_interval > 0) {
+		if (MakoSwitches::PaceMode() == 2 && impl.mako_latency > 0 && impl.mako_interval > 0) {
 			// Midway to the next generated frame: (interval + its latency - this latency) / 2, at least a 120 Hz refresh.
 			impl.fg_real_wait = std::clamp((impl.mako_interval + impl.mako_latency - latency) * 0.5, impl.mako_min_wait, 0.05);
 		}

@@ -1,5 +1,5 @@
 #version 450
-// Kyty's own MAKO FG runtime (makoRuntime.cpp): the title's HUD-less frame (the frame generation guides' `hudless`
+// Kyty's own MAKO FG runtime (runtime.cpp): the title's HUD-less frame (the frame generation guides' `hudless`
 // plane: the scene before the UI, in the real frame's format) into a history image, so MAKO FG interpolates the scene
 // without the HUD; makoHudPaste.comp puts the newest real frame's HUD back on the generated frame. Kyty's code, GPL-2.
 //

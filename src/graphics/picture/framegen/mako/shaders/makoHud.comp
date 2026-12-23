@@ -1,5 +1,6 @@
 #version 450
-// Kyty's own MAKO FG runtime, HUD mask (makoRuntime.cpp, KYTY_MAKO_FG_HUD_MASK=1). Kyty's code, GPL-2.
+// Kyty's own MAKO FG runtime, HUD mask. Kyty's code, GPL-2. Nothing records it today: the HUD is put back instead
+// (makoHudPaste.comp) and the mask stays empty.
 //
 // Builds the mask MAKO FG's compositor reads (binding 5 of transport) from the real frame and the title's HUD-less
 // frame (the frame generation guides' `hudless` plane, the scene before the UI, in the real frame's format):

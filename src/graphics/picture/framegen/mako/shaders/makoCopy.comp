@@ -1,5 +1,5 @@
 #version 450
-// Kyty frame generation with MAKO FG (makoFrameGen.cpp): copies a frame between the presenter's images and the images
+// Kyty frame generation with MAKO FG (copyPass.cpp): copies a frame between the presenter's images and the images
 // shared with mako-fg-host. Those are created with exactly STORAGE | SAMPLED usage (the program's rule for imported
 // images), so no transfer command can write or read them: a compute pass does both directions.
 //   mode 0: a plain copy (the formats convert through the normalized values: B8G8R8A8 or A2B10G10R10 SDR to R8G8B8A8,
