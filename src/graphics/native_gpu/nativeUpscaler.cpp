@@ -1762,20 +1762,17 @@ bool FgHudlessShaderMatch(uint64_t ps) {
 bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib) {
 	return HudWays().scene && g_hudless.CopyScene(Prof(), ps, ud, have, ib);
 }
-bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint32_t* first_register) {
-	if (!HudWays().replay || !FgHudlessShaderMatch(ps) || !g_hudless.EmptyHud(Prof(), ud, have, ib)) return false;
+bool FgHudlessReplayDraw(uint64_t ps, const Hud::DisplayTarget& target, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint32_t* first_register) {
+	if (!HudWays().replay || !FgHudlessShaderMatch(ps) || !g_hudless.EmptyHud(Prof(), target, ud, have, ib)) return false;
 	*first_register = Prof().framegen.without_hud->hud_register;
 	return true;
-}
-bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile, std::vector<uint32_t>& ib) {
-	return HudWays().replay && g_hudless.CopyReplay(display, {w, h}, tile, ib);
 }
 bool FgHudlessDisplayWanted(uint64_t ps) {
 	return HudWays().display && FgHudlessShaderMatch(ps) && g_hudless.ComesBeforeHud(Prof(), ps);
 }
 bool FgHudlessDisplayCopy(const Hud::DisplayTarget& target, std::vector<uint32_t>& ib) {
 	const Hud::Ways ways = HudWays();
-	return (ways.display || ways.hdr) && g_hudless.CopyDisplay(Prof(), target, ib);
+	return (ways.replay || ways.display || ways.hdr) && g_hudless.CopyDisplay(Prof(), target, ib);
 }
 bool FgHdrReplayWanted() {
 	return HudWays().hdr;
@@ -2986,8 +2983,7 @@ bool FgHudlessShaderMatch(uint64_t) { return false; }
 void FgPssrDisplayDraw(uint64_t, uint64_t, uint32_t) {}
 void PssrObserveDispatch(uint64_t, uint64_t) {}
 void NoteKeepTaaShader(uint64_t, bool) {}
-bool FgHudlessReplayDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&, uint32_t*) { return false; }
-bool FgHudlessReplayCopy(uint64_t, uint32_t, uint32_t, uint32_t, std::vector<uint32_t>&) { return false; }
+bool FgHudlessReplayDraw(uint64_t, const Picture::Adapters::Hud::DisplayTarget&, const uint32_t*, uint32_t, std::vector<uint32_t>&, uint32_t*) { return false; }
 bool FgHdrUiSnapshot(uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, bool, std::vector<uint32_t>&) { return false; }
 bool FgHdrReplayDraw(const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
 bool FgHdrUiBlendReplay(const uint32_t*, uint32_t, std::vector<uint32_t>&, uint64_t*) { return false; }

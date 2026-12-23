@@ -8,6 +8,7 @@
 #include "picture/guideWorld.h"
 
 #include <array>
+#include <map>
 
 using namespace Picture;
 using namespace Picture::Adapters::Hud;
@@ -71,6 +72,12 @@ TitleProfile SceneTitle() { // PPSA01341
 }
 DisplayTarget Display(uint32_t format = kChannelLayout8888) {
 	return {.base = 0x1055c20000, .width = 3840, .height = 2160, .tile = 27, .format = format, .order = kChannelOrderStandard};
+}
+
+DisplayTarget ReplayDisplay() { // PPSA21564's: blue in the lowest bits
+	DisplayTarget t = Display(kChannelLayout2101010);
+	t.order         = kChannelOrderAlternate;
+	return t;
 }
 
 struct Registers {
@@ -171,6 +178,27 @@ PICTURE_TEST(HudDisplaysThatCanBeCopied) {
 	CHECK(has(why([](auto& t) { t.tile = 0; }), "linear") && has(why([](auto& t) { t.tile = 32; }), "linear"));
 	const auto ten = [](auto& t) { t.format = kChannelLayout2101010; };
 	CHECK(has(why(ten), "2_10_10_10") && why(ten, true).empty() && why([](auto&) {}, true).empty());
+	const auto order = [&](uint32_t to, bool ten_bit) {
+		return why([&](auto& t) { t.order = to, t.format = ten_bit ? kChannelLayout2101010 : kChannelLayout8888; }, true);
+	};
+	CHECK(order(kChannelOrderAlternate, true).empty() && has(order(kChannelOrderAlternate, false), "channel order"));
+	CHECK(has(order(2, true), "channel order") && has(order(3, true), "channel order")); // the reversed ones
+}
+
+PICTURE_TEST(HudDisplayFromRegisters) {
+	std::map<uint32_t, uint32_t> context {{0x318, 0x5a1055c2},
+	                                      {0x390, 0xab00005a},
+	                                      {0x31c, 9u << 2u | 1u << 11u | 1u << 15u},
+	                                      {0x3b0, 2559u << 14u | 1439u},
+	                                      {0x3b8, 27u << 14u | 0x3fffu}};
+	const auto target = [&] { return DisplayTargetOf([&](uint32_t offset) { return context[offset]; }); };
+	const auto t      = target();
+	CHECK(t.base == 0x5a5a1055c200 && t.width == 2560 && t.height == 1440 && t.tile == 27 && t.format == kChannelLayout2101010 && t.order == kChannelOrderAlternate);
+	CHECK(t.samples == 1 && !t.dcc && !t.view);
+	context[0x31b] = 1;
+	context[0x31c] |= 1u << 28u;
+	context[0x31d] = 2u << 12u;
+	CHECK(target().samples == 3 && target().dcc && target().view);
 }
 
 PICTURE_TEST(HudDisplayAsATexture) {
@@ -213,24 +241,37 @@ PICTURE_TEST(HudReplay) {
 	const auto scene = Tiled(3840, 2160, kRgba16f, 0x730000000), hud = Tiled(1, 1, kRgba16f, 0x740000000);
 	Registers  registers;
 	registers.Set(0, scene.fields, 32);
-	CHECK(!world.hudless.EmptyHud(title, registers.ud, registers.have, world.out)); // half of what the pass reads
+	CHECK(!world.hudless.EmptyHud(title, ReplayDisplay(), registers.ud, registers.have, world.out)); // half of what the pass reads
 	registers.Set(8, hud.fields, 32);
-	CHECK(world.hudless.EmptyHud(title, registers.ud, registers.have, world.out));
+	CHECK(world.hudless.EmptyHud(title, ReplayDisplay(), registers.ud, registers.have, world.out));
 	const auto empty = Gpu::LinearTexture(world.page.TableVa(SetId::TransparentUi, 0), 32, 32, kRgba16f);
 	CHECK(world.out.size() == 10 && world.out[1] == 0x014 && std::memcmp(&world.out[2], empty.fields, 32) == 0);
 	world.out.clear();
-	CHECK(!world.hudless.CopyReplay(0x750000000, {3840, 2159}, 27, world.out) && !world.hudless.CopyReplay(0x750000000, {3840, 2160}, 26, world.out));
-	CHECK(!world.hudless.CopyReplay(0, {3840, 2160}, 27, world.out) && world.out.empty());
-	CHECK(world.hudless.CopyReplay(0x750000000, {3840, 2160}, 27, world.out) && world.Look(0, 0, 1, 0));
+	// What the display cannot be copied from is not drawn for either: nothing is added, and the log says why.
+	const auto refuses = [&](auto change) {
+		DisplayTarget t = ReplayDisplay();
+		change(t);
+		return !world.hudless.EmptyHud(title, t, registers.ud, registers.have, world.out) && !world.hudless.CopyDisplay(title, t, world.out) && world.out.empty();
+	};
+	CHECK(refuses([](auto& t) { t.dcc = true; }) && refuses([](auto& t) { t.height = 2161; }) && refuses([](auto& t) { t.tile = 0; }));
+	CHECK(KeepLog::Count("hudless_skipped") == 3 && !world.images.pictures.Has(61));
+	CHECK(world.hudless.CopyDisplay(title, ReplayDisplay(), world.out) && world.Look(0, 0, 1, 0));
 	CHECK((world.Word(SetId::Hudless, 0, 3) & 0xfffu) == 0xf2eu && (world.Word(SetId::Hudless, 0, 1) >> 20u & 511u) == 50); // A2R10G10B10
-	CHECK(!world.hudless.EmptyHud(title, registers.ud, registers.have, world.out) && KeepLog::Count("hudless_replay_wait\",\"boundary\":61,\"last\":61") == 1);
+	CHECK(!world.hudless.EmptyHud(title, ReplayDisplay(), registers.ud, registers.have, world.out) && KeepLog::Count("hudless_replay_wait\",\"boundary\":61,\"last\":61") == 1);
 
+	// The size, the tiling, the format and the order are the display's own.
 	world.FrameWithGuides(62);
+	DisplayTarget other = Display();
+	other.width = 2560, other.height = 1440, other.tile = 9;
+	CHECK(world.hudless.EmptyHud(title, other, registers.ud, registers.have, world.out) && world.hudless.CopyDisplay(title, other, world.out));
+	CHECK(world.Holds(SetId::Hudless, 1, 0, TextureOf(other).fields, 8) && world.Look(1, 0, 1, 1) && (world.images.pictures.Of(62)->size == Size {2560, 1440}));
+
+	world.FrameWithGuides(63);
 	const auto refused = [&](const Gpu::Texture& s, const Gpu::Texture& h) {
 		Registers r;
 		r.Set(0, s.fields, 32);
 		r.Set(8, h.fields, 32);
-		return !world.hudless.EmptyHud(title, r.ud, r.have, world.out);
+		return !world.hudless.EmptyHud(title, ReplayDisplay(), r.ud, r.have, world.out);
 	};
 	CHECK(refused(Tiled(3841, 2160, kRgba16f, 0x730000000), hud) && refused(Tiled(3840, 2161, kRgba16f, 0x730000000), hud));
 	CHECK(refused(scene, {}) && refused(scene, Tiled(1, 1, kRgba16f, 0)) && refused(scene, Tiled(1, 1, 50, 0x740000000)) && refused(Tiled(16, 16, kRgba16f, 0x730000000), hud));
@@ -243,11 +284,11 @@ PICTURE_TEST(HudReplayOfOtherRegisters) { // another game's pass: the HUD before
 	title.framegen.without_hud->hud_register = 4;
 	Registers registers;
 	registers.Set(12, Tiled(3840, 2160, kRgba16f, 0x730000000).fields, 32);
-	CHECK(!world.hudless.EmptyHud(title, registers.ud, registers.have, world.out));
+	CHECK(!world.hudless.EmptyHud(title, ReplayDisplay(), registers.ud, registers.have, world.out));
 	const uint32_t scene_alone = registers.have;
 	registers.Set(4, Tiled(1, 1, kRgba16f, 0x740000000).fields, 32);
-	CHECK(!world.hudless.EmptyHud(title, registers.ud, registers.have & ~scene_alone, world.out));
-	CHECK(world.hudless.EmptyHud(title, registers.ud, registers.have, world.out) && world.out[1] == 0x010);
+	CHECK(!world.hudless.EmptyHud(title, ReplayDisplay(), registers.ud, registers.have & ~scene_alone, world.out));
+	CHECK(world.hudless.EmptyHud(title, ReplayDisplay(), registers.ud, registers.have, world.out) && world.out[1] == 0x010);
 }
 
 PICTURE_TEST(HudDisplay) {

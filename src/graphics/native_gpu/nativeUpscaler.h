@@ -214,10 +214,10 @@ bool FgHudlessWanted(); // now, for any way
 bool FgHudlessShaderMatch(uint64_t shader); // the title's pass that draws the scene into the display, of the output it has now
 // scene: before a draw into a display buffer.
 bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib);
-// replay: before the pass is drawn once with an empty HUD, and after it.
-bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint32_t* first_register); // of the eight it sets
-bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile, std::vector<uint32_t>& ib);
-// display: whether the display is copied after this draw, and the copy (hdr ends with it too).
+// replay: before the pass is drawn once with an empty HUD. `first_register`: of the eight it sets.
+bool FgHudlessReplayDraw(uint64_t ps, const Picture::Adapters::Hud::DisplayTarget& target, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib,
+                         uint32_t* first_register);
+// display: whether the display is copied after this draw, and the copy (replay and hdr end with it too).
 bool FgHudlessDisplayWanted(uint64_t ps);
 bool FgHudlessDisplayCopy(const Picture::Adapters::Hud::DisplayTarget& target, std::vector<uint32_t>& ib);
 // hdr: whether it holds; before a draw that may be the HUD's, with its first colour target; before the HUD is drawn again, empty, into `cb_base`;

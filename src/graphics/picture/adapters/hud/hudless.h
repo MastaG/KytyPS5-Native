@@ -29,12 +29,11 @@ public:
 	// scene: before a draw of `shader`, if that is the title's pass.
 	bool CopyScene(const TitleProfile& title, uint64_t shader, const uint32_t* ud, uint32_t have, Gpu::Words& out);
 
-	// replay: the registers for a draw of the title's pass with an empty HUD. The caller adds the draw, puts back the eight registers from the
-	// profile's hud_register on, and adds the copy of the display which that draw has filled.
-	bool EmptyHud(const TitleProfile& title, const uint32_t* ud, uint32_t have, Gpu::Words& out);
-	bool CopyReplay(uint64_t display, Size size, uint32_t tile, Gpu::Words& out);
+	// replay: the registers for a draw of the title's pass into `target` with an empty HUD. The caller adds the draw, puts back the eight
+	// registers from the profile's hud_register on, and adds CopyDisplay: that draw has filled the display.
+	bool EmptyHud(const TitleProfile& title, const DisplayTarget& target, const uint32_t* ud, uint32_t have, Gpu::Words& out);
 
-	// display and hdr: after a draw of the title's pass into `target`.
+	// replay, display and hdr: after a draw of the title's pass into `target`.
 	bool CopyDisplay(const TitleProfile& title, const DisplayTarget& target, Gpu::Words& out);
 
 	// upscaled: `picture` is the upscaler's, of frame `frame`. `encoded`: its colours are what the display shows, not linear light.
@@ -47,12 +46,13 @@ private:
 		bool eight_bit = false; // R8G8B8A8, not A2B10G10R10
 	};
 	[[nodiscard]] bool Wants(uint64_t frame) const { return frame != 0 && !images_.pictures.Has(frame); }
+	bool               Takes(const TitleProfile& title, const DisplayTarget& target);
 	bool               Copy(const Gpu::Texture& from, uint64_t frame, Look look, Gpu::Words& out);
 
 	const Gpu::ControlPage& page_;
 	FrameGen::RoleImages&   images_;
 	PassFinder              composites_;
-	FirstFew copied_ {2}, scene_refused_ {3}, inputs_ {3}, waits_ {3}, replay_refused_ {3}, replay_copy_refused_ {3}, display_refused_ {3}, display_copied_ {2};
+	FirstFew copied_ {2}, scene_refused_ {3}, inputs_ {3}, waits_ {3}, replay_refused_ {3}, display_refused_ {3}, display_copied_ {2};
 };
 
 } // namespace Picture::Adapters::Hud

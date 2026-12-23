@@ -966,10 +966,12 @@ void UiFreeReplay() { // the composite drawn once with an empty UI, then the dis
 		ud.Set(8, ui.fields, 32);
 		std::vector<uint32_t> ib;
 		uint32_t first = 0;
-		ShowCopy("draws it with an empty UI", NU::FgHudlessReplayDraw(ps, ud.r, ud.have, ib, &first), ib);
+		auto     display = Display(Hud::kChannelLayout2101010);
+		display.order    = Hud::kChannelOrderAlternate;
+		ShowCopy("draws it with an empty UI", NU::FgHudlessReplayDraw(ps, display, ud.r, ud.have, ib, &first), ib);
 		if (first != 8) Die("the translator would put other registers back than were set");
 		ib.clear();
-		ShowCopy("copies the display", NU::FgHudlessReplayCopy(kDisplayVa, 3840, 2160, 27, ib), ib);
+		ShowCopy("copies the display", NU::FgHudlessDisplayCopy(display, ib), ib);
 	});
 }
 void UiFreeHdr() { // the UI is blended into the scene before the last pass: a copy from before it, and the last pass drawn over that
