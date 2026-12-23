@@ -91,6 +91,9 @@ private:
 // that while it starts: the menu sets its row to it.
 std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::optional<Shortfall>& refused, const UpscalerFacts& facts);
 
+// Row "hlx_backend": Vulkan was asked for, and the helper says that it serves an upscaler which it could serve so on D3D12.
+std::optional<Shortfall> BackendRow(UpscalerKind upscaler, bool vulkan_asked, bool on_d3d12);
+
 // A title without a profile (facts/titleProfile.h) has none of the upscaler's rows, so nothing there can say what is missing. These do.
 inline constexpr const char* kNoProfile      = "there is no upscaler profile for this version of the game";
 inline constexpr const char* kProfileUnusable = "Kyty can't use its upscaler profile";

@@ -163,6 +163,13 @@ PICTURE_TEST(StatusOfFactsNobodyFilledIn) { // plain data: every one of them has
 	CHECK(Is(f, "Game's own", "", Lasts::Starts)); // (nothing is said to be measured)
 }
 
+PICTURE_TEST(StatusOfTheBackend) { // of the one upscaler that has two
+	const auto row = BackendRow(UpscalerKind::HlxDlss, true, true);
+	CHECK(row && row->asked == "Vulkan" && row->running == "D3D12" && !row->why.empty() && !row->waits);
+	CHECK(!BackendRow(UpscalerKind::HlxDlss, false, true) && !BackendRow(UpscalerKind::HlxDlss, true, false));
+	for (const auto up: {UpscalerKind::Game, UpscalerKind::Fsr3, UpscalerKind::Hlx, UpscalerKind::HlxFull}) CHECK(!BackendRow(up, true, true));
+}
+
 PICTURE_TEST(StatusOfPackets) {
 	const std::string plain = "Plain scaling (softer)";
 	auto              f     = RunsWithPssr();

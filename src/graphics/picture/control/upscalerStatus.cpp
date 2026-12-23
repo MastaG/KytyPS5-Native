@@ -126,6 +126,11 @@ std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::opt
 	return state.AsAsked() ? std::nullopt : std::optional<Shortfall>(state);
 }
 
+std::optional<Shortfall> BackendRow(UpscalerKind upscaler, bool vulkan_asked, bool on_d3d12) {
+	if (!Upscale::Of(upscaler).on_vulkan || !vulkan_asked || !on_d3d12) return std::nullopt;
+	return Shortfall {.asked = "Vulkan", .running = "D3D12", .why = "it did not start on this PC"};
+}
+
 NotOffered WithoutProfile(const StartChoices& asked, FrameGenMode framegen, const char* why) {
 	NotOffered         n;
 	const UpscalerKind upscaler = asked.hlx_by_mode ? UpscalerKind::Hlx : asked.automatic ? asked.automatic_upscaler : asked.upscaler.value_or(UpscalerKind::Game);

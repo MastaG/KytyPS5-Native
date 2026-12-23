@@ -131,12 +131,11 @@ void Notices::TellGuides() {
 	Report("framegen_inputs", !why.empty() ? std::optional<Control::Shortfall>({FrameGenName(choices_.Now().framegen), "paused", why, true}) : std::nullopt);
 	Report("framegen_hud", Control::HudWithTheScene(hud_.CopyRefused()));
 }
-// Vulkan was asked for, for an upscaler that it can serve so, and the helper says it serves on D3D12. A helper that does not say is not reported.
-void Notices::TellBackend() {
-	const bool d3d12 = title_.Switches().helper.vulkan && Upscale::Of(choices_.Now().upscaler).on_vulkan && Upscale::IsUp(upscaler_.Session().Now()) &&
-	                   upscaler_.Session().RunsOn().on == Upscale::Wire::kRunsD3d12;
-	if (d3d12) LogBackend();
-	Report("hlx_backend", d3d12 ? std::optional<Control::Shortfall>({"Vulkan", "D3D12", "it did not start on this PC"}) : std::nullopt);
+void Notices::TellBackend() { // (a helper that does not say what it serves on is not reported)
+	const bool d3d12 = Upscale::IsUp(upscaler_.Session().Now()) && upscaler_.Session().RunsOn().on == Upscale::Wire::kRunsD3d12;
+	const auto row   = Control::BackendRow(choices_.Now().upscaler, title_.Switches().helper.vulkan, d3d12);
+	if (row) LogBackend();
+	Report("hlx_backend", row);
 }
 void Notices::LogBackend() {
 	std::string why = upscaler_.Session().RunsOn().why;
