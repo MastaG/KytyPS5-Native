@@ -6,37 +6,36 @@
 #include <mutex>
 #include <utility>
 
-#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/passFilter.h"
 #include "graphics/picture/base/ownedFd.h"
-#include "graphics/picture/run/state.h"
-#include "graphics/picture/run/taaRoute.h"
+#include "graphics/picture/run/frames.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/upscale/frameWorker.h"
 
-namespace NativeUpscaler {
+namespace Picture::Run {
+
+namespace {
+using namespace Adapters; // (the images by role: kColor ... kDilatedDepth)
+} // namespace
 
 // ---- KYTY_NATIVE_GPU_PASSTHROUGH: which draws and dispatches the functions of nativeUpscaler.h act on (picture/adapters/passFilter.h) ----
-uint32_t PassthroughHookMask() {
-	static const bool by_shader = !PassRoles(g_title.Profile()).Empty();
-	uint32_t          m         = 0;
-	if (by_shader) m |= kPtHookShader;
-	if (g_flips.Watching()) m |= kPtHookDisplay; // (not for LogDisplayPass, eight log lines)
-	if (g_choices.Offered()) m |= kPtHookPacket;
+uint32_t Frames::Hooks() {
+	uint32_t m = 0;
+	if (hooks_shaders_.Get([this] { return !PassRoles(title_.Profile()).Empty(); })) m |= kPtHookShader;
+	if (choices_.Offered()) m |= kPtHookPacket;
 	if (DepthTargetWanted()) m |= kPtHookDepth;
 	return m;
 }
-void PassthroughDepthNote(bool dispatch, uint64_t shader, const uint32_t* ctx, const uint32_t* sh) {
+void Frames::DepthNote(bool dispatch, uint64_t shader, const uint32_t* context, const uint32_t* sh) {
 	if (!DepthTargetWanted()) return;
 	if (dispatch) { // (its user data registers, all taken as set: one of them may name a depth image)
-		if (sh != nullptr && !g_title.PssrSession()) DepthDonorScan(shader, sh + 0x240u, 0xffffu);
-	} else if (ctx != nullptr) {
-		if (const DepthWrite t = DepthWriteOf(ctx); t.base != 0) NoteDepthTarget(t.base, t.w, t.h, t.z_info);
+		if (sh != nullptr && !title_.PssrSession()) Taa().Depth().Dispatched(shader, sh + 0x240u, 0xffffu);
+	} else if (context != nullptr) {
+		if (const DepthWrite t = DepthWriteOf(context); t.base != 0) DepthTarget(t.base, {t.w, t.h}, t.z_info);
 	}
 }
-uint32_t PassthroughHookShader(uint64_t addr) {
-	static PassFilter filter {PassRoles(g_title.Profile())};
-	switch (filter.Of(addr)) {
+uint32_t Frames::HookOf(uint64_t shader) {
+	switch (filter_.Get([this] { return PassFilter(PassRoles(title_.Profile())); }).Of(shader)) {
 		case Cut::No: return kPtShaderNone;
 		case Cut::Every: return kPtShaderCut;
 		case Cut::OnceA: return kPtShaderOnce;
@@ -45,35 +44,29 @@ uint32_t PassthroughHookShader(uint64_t addr) {
 	}
 	return kPtShaderNone;
 }
-bool PassthroughHookPacket(uint64_t packet) {
-	// As TakeBoundary and SkipFsr3Dispatch find them: a snapshot's packet, the invocation's other FSR3 jobs, the TAA
+bool Frames::WaitsFor(uint64_t packet) {
+	// As TakeBoundary and SkipDispatch find them: a snapshot's packet, the invocation's other FSR3 jobs, the TAA
 	// output consumer's packet.
-	std::lock_guard guard(g_mutex);
-	if (g_consumer_taa != nullptr && g_consumer_taa->packet == packet) {
+	std::lock_guard guard(mutex_);
+	if (consumer_taa_ != nullptr && consumer_taa_->packet == packet) {
 		return true;
 	}
-	return std::any_of(g_pending.begin(), g_pending.end(), [&](const auto& s) {
+	return std::any_of(pending_.begin(), pending_.end(), [&](const auto& s) {
 		return s->packet == packet || s->job_packets[0] == packet || s->job_packets[1] == packet || s->job_packets[2] == packet;
 	});
 }
 
-void GpuComplete(uint64_t id, bool reached) {
-	if (reached) g_flips.FramePassed(id);
-	g_worker.InputsDone(id, reached);
+bool Frames::StartsEarly() const {
+	return upscaler_.Pipelining().early_start && upscaler_.Pipelining().prerecord && !title_.PssrSession();
 }
 
-bool EarlyStartWanted() {
-	return g_upscaler.Pipelining().early_start && g_upscaler.Pipelining().prerecord && !g_title.PssrSession();
-}
-
-bool BoundaryGated(uint64_t id) {
-	const auto f = g_worker.Find(id);
+bool Frames::Gated(uint64_t id) const {
+	const auto f = flight_.Worker().Find(id);
 	return f != nullptr && f->gated;
 }
 
-void BoundarySubmitted(uint64_t id, int fence_fd) {
-	Picture::OwnedFd fence(fence_fd);
-	if (EarlyStartWanted()) g_worker.Submitted(id, std::move(fence));
+void Frames::Submitted(uint64_t id, OwnedFd fence) {
+	if (StartsEarly()) flight_.Worker().Submitted(id, std::move(fence));
 }
 
-} // namespace NativeUpscaler
+} // namespace Picture::Run

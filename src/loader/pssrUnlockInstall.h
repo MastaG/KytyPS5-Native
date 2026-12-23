@@ -188,7 +188,7 @@ inline bool Install(Program* p) {
 		return refuse("frame generation is on and neither FSR 3 nor MAKO FG in Kyty's runtime (the ones ported to this route): ", fg,
 		              "it does not work with the Original MAKO FG program");
 	}
-	// (1800 / 1440 / 2160: the size HLX makes, stretched into the title's output, picture/run/upscaler.cpp InitDevice; 1080 is
+	// (1800 / 1440 / 2160: the size HLX makes, stretched into the title's output, picture/run/upscaler.cpp; 1080 is
 	// the game's own upscaler told of a 1080p screen, which leaves nothing for the route)
 	if (const char* o = std::getenv("KYTY_UPSCALE_OUTPUT");
 	    o != nullptr && *o != '\0' && std::strcmp(o, "1800") != 0 && std::strcmp(o, "1440") != 0 && std::strcmp(o, "2160") != 0) {

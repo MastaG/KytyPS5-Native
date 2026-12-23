@@ -63,11 +63,7 @@
 #include "graphics/picture/gpu/lateBuffer.h"
 #include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/memory/systemMemory.h"
-#include "graphics/picture/run/choices.h"
-#include "graphics/picture/run/frames.h"
 #include "graphics/picture/run/state.h"
-#include "graphics/picture/run/title.h"
-#include "graphics/picture/run/workerHooks.h"
 #include "graphics/picture/upscale/frameWorker.h"
 #include "graphics/picture/upscale/fsr31/host.h"
 #include "graphics/picture/upscale/fsr31/server.h"
@@ -291,6 +287,7 @@ using Picture::Gpu::LateBuffer;
 using Picture::Gpu::OwnedBuffer;
 using Picture::Gpu::ProgramId;
 using Picture::Memory::LentMemory;
+using Picture::Run::InFlight;
 using Picture::Upscale::FitPolicy;
 namespace Upscale = Picture::Upscale;
 
@@ -307,6 +304,14 @@ void        MakeRunning(Upscale::Session&);
 Picture::Size OutputOf(const Stage&);
 void        MakeRunning(Stage&, bool framegen);
 HdrHud&     HdrOf(Picture::Run::HudPicture&);
+InFlight&             FlightOf(Picture::Run::Frames&);
+inline Upscale::FrameWorker& WorkerOf(Picture::Run::Frames& f) { return FlightOf(f).Worker(); }
+std::mutex&           MutexOf(Picture::Run::Frames&);
+std::deque<std::shared_ptr<Picture::Adapters::CapturedFrame>>& PendingOf(Picture::Run::Frames&);
+Picture::Adapters::Pssr::OutputSlots&    OutputsOf(Picture::Run::Frames&);
+Picture::Adapters::Composite::Handover& HandoverOf(Picture::Run::Frames&);
+void                  LooksAtStop(InFlight&);
+Upscale::Way          Way(const InFlight&);
 Picture::Run::Upscaler::Layout& LayoutOf(Picture::Run::Upscaler&);
 OwnedBuffer&     StagingOf(Picture::Run::Upscaler&);
 const FitPolicy& FitOf(const Picture::Run::Upscaler&);
@@ -392,6 +397,22 @@ struct OpenUpscaler {
 	friend bool             HistoryBegins(const Picture::Run::Upscaler& u) { return (u.*Begins).load(); }
 };
 template struct OpenUpscaler<&Picture::Run::Upscaler::layout_, &Picture::Run::Upscaler::staging_, &Picture::Run::Upscaler::fit_, &Picture::Run::Upscaler::history_begins_>;
+template <auto Flight, auto Mutex, auto Pending, auto Outputs, auto Handover>
+struct OpenFrames {
+	friend InFlight&   FlightOf(Picture::Run::Frames& f) { return f.*Flight; }
+	friend std::mutex& MutexOf(Picture::Run::Frames& f) { return f.*Mutex; }
+	friend std::deque<std::shared_ptr<Picture::Adapters::CapturedFrame>>& PendingOf(Picture::Run::Frames& f) { return f.*Pending; }
+	friend Picture::Adapters::Pssr::OutputSlots&    OutputsOf(Picture::Run::Frames& f) { return f.*Outputs; }
+	friend Picture::Adapters::Composite::Handover& HandoverOf(Picture::Run::Frames& f) { return f.*Handover; }
+};
+template struct OpenFrames<&Picture::Run::Frames::flight_, &Picture::Run::Frames::mutex_, &Picture::Run::Frames::pending_, &Picture::Run::Frames::packet_outputs_,
+                           &Picture::Run::Frames::handover_>;
+template <auto Between, auto WayNow>
+struct OpenInFlight {
+	friend void         LooksAtStop(InFlight& f) { (f.*Between)(); }
+	friend Upscale::Way Way(const InFlight& f) { return (f.*WayNow)(); }
+};
+template struct OpenInFlight<&InFlight::BetweenFrames, &InFlight::WayOfFrame>;
 template struct OpenTitle<&Picture::Run::Title::last_pass_>;
 template struct OpenLentMemory<&LentMemory::state_>;
 template struct OpenSession<&Upscale::Session::machine_, &Upscale::Session::phase_>;
@@ -409,8 +430,8 @@ inline void                              CalibrationIsRead() { NU::g_title.ReadC
 inline bool                              Verified() { return NU::g_title.Verified(); }
 inline uint64_t                          ReadGuest(uint64_t at) { return Picture::Gpu::At<uint64_t>(at); }
 inline uint64_t                          GateOffset(uint64_t gate) {
-	const uint64_t gates = reinterpret_cast<uint64_t>(&NU::g_gates[0]);
-	if (gate < gates || gate >= gates + sizeof(NU::g_gates)) Die("the gate is not one of the upscaler's gate words");
+	const uint64_t gates = reinterpret_cast<uint64_t>(&WorkerOf(NU::g_frames).GateWords()[0]);
+	if (gate < gates || gate >= gates + sizeof(Upscale::FrameWorker::Gates)) Die("the gate is not one of the upscaler's gate words");
 	return gate - gates;
 }
 
@@ -474,7 +495,7 @@ inline void GuidesAreUp() {
 }
 // What the stage of frame generation is told, by the upscaler's side of the matter.
 inline void FramegenFacts() {
-	const auto f = NU::FgFacts();
+	const auto f = NU::g_frames.StageFacts();
 	Line("  frame generation is told: the upscaler is ahead %s, a calibration runs %s, frames cannot be used %s", YesNo(f.upscaler_ahead), YesNo(f.measuring),
 	     YesNo(f.unusable));
 }
@@ -492,7 +513,7 @@ inline void GuidesGo() {
 	NU::g_guides.Images().Free();
 }
 inline void EndMarkIsLost(uint64_t id) {
-	NU::g_guides.Complete(NU::CapturedOf(*NU::g_worker.Find(id)).fg_set, false);
+	NU::g_guides.Complete(InFlight::Captured(*WorkerOf(NU::g_frames).Find(id)).fg_set, false);
 	Line("  the guide buffer may go: %s", YesNo(NU::g_guides.Images().sets.Idle()));
 }
 inline void UiCopyIsRefused() { MakeFailed(BufferOf(HdrOf(NU::g_hud))); }
@@ -537,13 +558,13 @@ inline void HelperMotionLines(uint32_t h) { LayoutOf(NU::g_upscaler).region[NU::
 // The worker's end of a frame the helper has answered (`ok`) or failed, a millisecond later.
 inline void FrameDone(uint64_t id, bool ok) {
 	Advance(1);
-	const bool owed = TakeAndOpen(NU::g_worker, id, ok, [](const Upscale::OwedFrame& f) {
-		if (const int set = NU::CapturedOf(f).fg_set; set >= 0) NU::g_guides.Complete(set, true);
+	const bool owed = TakeAndOpen(WorkerOf(NU::g_frames), id, ok, [](const Upscale::OwedFrame& f) {
+		if (const int set = InFlight::Captured(f).fg_set; set >= 0) NU::g_guides.Complete(set, true);
 	});
 	if (!owed) Die("frame %llu is not in flight", static_cast<unsigned long long>(id));
 }
 // The worker's look, between two frames, at whether a stop asked for can happen now.
-inline void WorkerLooksAtStop() { NU::BetweenFrames(); }
+inline void WorkerLooksAtStop() { LooksAtStop(FlightOf(NU::g_frames)); }
 inline void HistoryBegun() { (void)NU::g_upscaler.TakeHistoryBegins(); } // (the worker has told the helper)
 inline void ExposureOfFrameIs(uint64_t id, float exposure) { // (the GPU wrote it: pack.s)
 	const auto& set = Picture::Gpu::Get(Picture::Gpu::SetId::PssrExposure);
@@ -572,14 +593,14 @@ inline void HandedOver(const Upscale::OwedFrame& f, const NU::Snapshot& s) {
 			default: return Upscale::Way::None;
 		}
 	}();
-	if (NU::WayOfFrame() != way) Die("frame %llu: not what the mode wants behind its gate", id);
+	if (Way(FlightOf(NU::g_frames)) != way) Die("frame %llu: not what the mode wants behind its gate", id);
 }
 
 // The frame as the helper will be told of it.
 inline void Request(uint64_t id) {
-	const auto owed = NU::g_worker.Find(id);
+	const auto owed = WorkerOf(NU::g_frames).Find(id);
 	if (owed == nullptr) return;
-	const NU::Snapshot& s = NU::CapturedOf(*owed);
+	const NU::Snapshot& s = InFlight::Captured(*owed);
 	HandedOver(*owed, s);
 	const auto&         n = s.n;
 	auto                f = [](float v) { return static_cast<double>(v); };
@@ -624,13 +645,13 @@ inline void State() {
 	std::string waiting, flying, readers, plain, gates;
 	auto        add = [](std::string& to, uint64_t v) { to += " " + std::to_string(v); };
 	{
-		std::lock_guard lock(NU::g_mutex);
-		for (const auto& s: NU::g_pending) add(waiting, s->id);
-		for (uint64_t id = 1; id < 1000; id++) if (NU::g_worker.Find(id) != nullptr) add(flying, id); // (a case has some hundred frames)
-		for (uint64_t v: NU::g_pssr_outputs.ScaledIds()) if (v != 0) add(plain, v);
-		for (uint32_t v: NU::g_gates) if (v != 0) add(gates, v);
+		std::lock_guard lock(MutexOf(NU::g_frames));
+		for (const auto& s: PendingOf(NU::g_frames)) add(waiting, s->id);
+		for (uint64_t id = 1; id < 1000; id++) if (WorkerOf(NU::g_frames).Find(id) != nullptr) add(flying, id); // (a case has some hundred frames)
+		for (uint64_t v: OutputsOf(NU::g_frames).ScaledIds()) if (v != 0) add(plain, v);
+		for (uint32_t v: WorkerOf(NU::g_frames).GateWords()) if (v != 0) add(gates, v);
 		for (uint64_t slot = 0; slot < NU::kSlots; slot++) { // (in the order of the slots)
-			for (uint64_t id = slot; id < 1000; id += NU::kSlots) if (id != 0 && NU::g_worker.Reads(id)) add(readers, id);
+			for (uint64_t id = slot; id < 1000; id += NU::kSlots) if (id != 0 && WorkerOf(NU::g_frames).Reads(id)) add(readers, id);
 		}
 	}
 	Line("  helper %d, stop asked %d, game's FSR 3 memory %d, new history next %d, level %d, output %ux%u", HelperState(), StopAsked() ? 1 : 0, GameMemory(),
@@ -638,15 +659,15 @@ inline void State() {
 	Line("  frames waiting:%s; in flight:%s; gates open for:%s", waiting.c_str(), flying.c_str(), gates.c_str());
 	if (NU::g_title.Profile().last_pass && !NU::g_title.PssrSession()) {
 		Line("  composite: last pass %d, frame without its TAA %llu, early depth and motion of %llu, early mask of %llu, game's TAA kept %d, refused size %ux%u",
-		     static_cast<int>(SeenLastPass(NU::g_title)), static_cast<unsigned long long>(NU::g_handover.ArmedId()), static_cast<unsigned long long>(NU::g_handover.GuidesOf()),
-		     static_cast<unsigned long long>(NU::g_handover.MaskOf()), NU::g_handover.TaaKept() ? 1 : 0, NU::g_render_size.RefusedSize().w,
-		     NU::g_render_size.RefusedSize().h);
+		     static_cast<int>(SeenLastPass(NU::g_title)), static_cast<unsigned long long>(HandoverOf(NU::g_frames).ArmedId()), static_cast<unsigned long long>(HandoverOf(NU::g_frames).GuidesOf()),
+		     static_cast<unsigned long long>(HandoverOf(NU::g_frames).MaskOf()), HandoverOf(NU::g_frames).TaaKept() ? 1 : 0, NU::g_frames.RefusedSize().w,
+		     NU::g_frames.RefusedSize().h);
 	}
 	if (NU::g_title.PssrMode() != Picture::Adapters::Pssr::Mode::Off) {
-		const auto now = NU::g_pssr.Now();
+		const auto now = NU::g_frames.Packets().Now();
 		Line("  PSSR: upscaled %llu, plain %llu, unwritten %llu; plain since %lld ms, last reason %s; unwritten for %lld ms; output still read by:%s, plain by:%s",
-		     static_cast<unsigned long long>(NU::g_pssr.Upscaled().load()), static_cast<unsigned long long>(NU::g_pssr.Plain()),
-		     static_cast<unsigned long long>(NU::g_pssr.Unwritten()), static_cast<long long>(now.plain_since_ms),
+		     static_cast<unsigned long long>(NU::g_frames.Packets().Upscaled().load()), static_cast<unsigned long long>(NU::g_frames.Packets().Plain()),
+		     static_cast<unsigned long long>(NU::g_frames.Packets().Unwritten()), static_cast<long long>(now.plain_since_ms),
 		     now.plain_reason != nullptr ? now.plain_reason : "-", static_cast<long long>(now.unwritten_ms), readers.c_str(), plain.c_str());
 	}
 	if (NU::g_upscaler.Fits()) {

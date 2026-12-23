@@ -13,10 +13,13 @@
 #include "graphics/native_gpu/gemBacking.h"
 #include "graphics/native_gpu/nativeShaderPatches.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/picture/adapters/composite/lastPassDraw.h"
 #include "graphics/picture/adapters/hud/ways.h"
+#include "graphics/picture/base/ownedFd.h"
 #include "graphics/picture/control/frameGenStatus.h"
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/framegen/stageState.h"
+#include "graphics/picture/gpu/codeCreated.h"
 #include "graphics/picture/gpu/guestRead.h"
 #include "graphics/picture/gpu/kfd.h"
 #include "graphics/picture/run/emulator.h"
@@ -24,6 +27,7 @@
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/helperProcess.h"
+#include "graphics/picture/upscale/sharedImages.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/window/makoVariant.h"
 #include "kernel/memory.h"
@@ -127,6 +131,67 @@ constexpr Picture::Run::Emulator kEmulatorHere {
     .stamp_with     = Picture::StampInstall,
 };
 constinit const Picture::Run::Emulator& kEmulator = kEmulatorHere;
+
+// The game's threads and the start
+void PreparePssr() { g_frames.Prepare(); }
+void ShaderCreated(uint64_t code) { Picture::Gpu::CodeCreated(code); }
+void CaptureHost(uint64_t pc, uint64_t frame, uint64_t packet) { g_frames.CaptureHost(pc, frame, packet); }
+
+// The translator
+bool TaaWanted() { return g_frames.TaaWanted(); }
+void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t ud_have, bool compute_ring) {
+	g_frames.TaaDispatch({.packet = packet, .shader = shader, .ud = ud, .have = ud_have, .compute_ring = compute_ring});
+}
+UpscaleCalls UpscaleCallsBy() { return g_frames.CallsBy(); }
+bool StartsUpscaleCall(uint64_t shader) { return g_frames.BeginsCall(shader); }
+uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room) { return g_frames.CallPackets(packets, room); }
+uint32_t UpscaleCallCount() { return g_frames.CallCount(); }
+void TaaNoteIndirect(uint64_t shader, bool compute_ring) { g_frames.TaaIndirect(shader, compute_ring); }
+void TaaRasterCapture(uint64_t shader, const uint32_t* ud, uint32_t have, uint64_t output) { g_frames.TaaDraw(shader, ud, have, output); }
+bool TaaBoundaryBeforeDispatch() { return g_title.Profile().TaaIsDraw(); }
+bool TaaRasterShaderMatch(uint64_t shader) { return g_frames.IsDrawnTaa(shader); }
+bool TaaRasterConsumerMatch(uint64_t shader) { return g_frames.ReadsDrawnTaa(shader); }
+bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have, uint64_t output, uint64_t history, uint32_t w, uint32_t h, Boundary* boundary) {
+	return g_frames.TakeRasterBoundary(packet, ps, ud, have, output, history, {w, h}, boundary);
+}
+bool DepthTargetWanted() { return g_frames.DepthTargetWanted(); }
+void NoteDepthTarget(uint64_t base, uint32_t w, uint32_t h, uint32_t z_info) { g_frames.DepthTarget(base, {w, h}, z_info); }
+bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary* out) { return g_frames.TakeBoundary(packet, shader, compute_ring, out); }
+uint32_t CompositeUserData() { return Picture::Adapters::Composite::LastPassUserData(g_title.Profile()); }
+bool CompositeDrawCount(uint32_t count) {
+	const auto& pass = g_title.Profile().last_pass;
+	return pass && std::find(pass->vertex_counts.begin(), pass->vertex_counts.end(), count) != pass->vertex_counts.end();
+}
+bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud_have, Boundary* out, uint64_t* replacement_ud) {
+	return g_frames.TakeComposite(packet, ps, ud, ud_have, out, replacement_ud);
+}
+bool SkipFsr3Dispatch(uint64_t packet) { return g_frames.SkipDispatch(packet); }
+bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool compute_ring, bool cond_exec, bool barrier, Boundary* out) {
+	return g_frames.TakePacket(packet, body, count, {compute_ring, cond_exec, barrier}, out);
+}
+void PssrObserveDispatch(uint64_t shader, uint64_t table) { g_frames.PacketDispatch(shader, table); }
+void NoteKeepTaaShader(uint64_t shader, bool dispatch) { g_frames.MayKeepTaa(shader, dispatch); }
+uint64_t RefDoneAddr(uint64_t id, bool compute) {
+	return g_upscaler.MarkUse(compute ? Picture::Upscale::Reader::Compute : Picture::Upscale::Reader::Graphics, id);
+}
+uint64_t EarlyCopiesDoneAddr(uint64_t id, bool compute) {
+	return g_upscaler.MarkUse(compute ? Picture::Upscale::Reader::EarlyCompute : Picture::Upscale::Reader::EarlyGraphics, id);
+}
+uint64_t StallStampAddr(uint64_t id, unsigned which) { return g_frames.StallStampAt(id, which); }
+uint32_t PassthroughHookMask() { return g_frames.Hooks() | (g_flips.Watching() ? kPtHookDisplay : 0u); } // (not for LogDisplayPass, eight log lines)
+void PassthroughDepthNote(bool dispatch, uint64_t shader, const uint32_t* ctx, const uint32_t* sh) { g_frames.DepthNote(dispatch, shader, ctx, sh); }
+uint32_t PassthroughHookShader(uint64_t addr) { return g_frames.HookOf(addr); }
+bool PassthroughHookPacket(uint64_t packet) { return g_frames.WaitsFor(packet); }
+
+// The label tracker
+void GpuComplete(uint64_t id, bool reached) {
+	if (reached) g_flips.FramePassed(id);
+	g_frames.InputsPassed(id, reached);
+}
+void OutputComplete(uint64_t id, bool reached) { g_frames.OutputPassed(id, reached); }
+bool EarlyStartWanted() { return g_frames.StartsEarly(); }
+bool BoundaryGated(uint64_t id) { return g_frames.Gated(id); }
+void BoundarySubmitted(uint64_t id, int fence_fd) { g_frames.Submitted(id, Picture::OwnedFd(fence_fd)); }
 
 void ReadTitleFiles() { g_title.ReadFiles(); }
 void NoteTitleHdr(bool hdr) { g_title.ToldHdr(hdr); }

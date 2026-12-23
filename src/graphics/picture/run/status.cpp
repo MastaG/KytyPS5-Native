@@ -7,7 +7,6 @@
 #include <utility>
 
 #include "graphics/native_gpu/nativeUpscaler.h"
-#include "graphics/picture/adapters/composite/renderSize.h"
 #include "graphics/picture/adapters/frameFit.h"
 #include "graphics/picture/adapters/liveCheck.h"
 #include "graphics/picture/adapters/pssr/packetCheck.h"
@@ -22,7 +21,6 @@
 #include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/run/report.h"
 #include "graphics/picture/run/state.h"
-#include "graphics/picture/run/taaRoute.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/helperProcess.h"
@@ -47,26 +45,26 @@ Control::UpscalerFacts UpscalerFactsNow() {
 	f.runs         = Upscale::IsUp(run);
 	f.pssr         = g_title.PssrRoute();
 	if (f.pssr) {
-		const auto now         = g_pssr.Now();
+		const auto now         = g_frames.Packets().Now();
 		f.packets.upscaled     = g_title.PssrSession();
 		f.packets.plain_reason = now.plain_reason;
 		if (now.plain_since_ms != 0) f.packets.plain_seconds = std::max(0.0, MonoSec() - static_cast<double>(now.plain_since_ms) / 1e3);
 		f.packets.unwritten_ms = now.unwritten_ms;
-		f.packets.taken        = g_pssr.Upscaled().load();
+		f.packets.taken        = g_frames.Packets().Upscaled().load();
 		return f;
 	}
 	f.title_supported  = g_choices.Offered();
 	f.own_lent         = g_upscaler.GameMemory().Away();
 	f.own_waits        = g_upscaler.GameMemory().Short() && Upscale::GameUpscales(run, g_choices.Upscales());
-	f.packets_refused  = g_switches.pssr.mode == Pssr::Mode::HlxHdr && !g_title.PssrSession() && g_pssr.Now().unwritten_ms >= 0;
+	f.packets_refused  = g_switches.pssr.mode == Pssr::Mode::HlxHdr && !g_title.PssrSession() && g_frames.Packets().Now().unwritten_ms >= 0;
 	f.old_profile      = g_title.Profile().outdated;
 	f.input_proven     = g_title.Verified();
 	f.input_unreadable = g_title.Check().GaveUp();
 	f.hdr_refused      = g_title.OnlySdrIsKnown() && g_title.WasToldHdr() && g_choices.Upscales();
-	if (g_choices.UpscalesAtLastPass()) f.refused_size = g_render_size.RefusedSize();
-	f.jitter_refused = JitterRefused();
+	if (g_choices.UpscalesAtLastPass()) f.refused_size = g_frames.RefusedSize();
+	f.jitter_refused = g_frames.JitterRefused();
 	f.calibration_waits = g_guides.Stage().MeasureWaits();
-	f.images_refused = g_misfits.Lasting();
+	f.images_refused = g_frames.Misfit();
 	f.calibrating    = [] { return g_title.Calibrating(); };
 	return f;
 }
@@ -144,7 +142,7 @@ void FallbackTick() {
 	if (up == UpscalerKind::Hlx) (void)g_upscaler.TierNote(); // (its log line comes also when no menu is opened)
 	// Without a grant the stage says why (FgFacts). With one: a frame refused for its jitter has no guides either, whichever upscaler runs.
 	const bool        takes = g_guides.Stage().Runs() && g_guides.ReadsGuides(g_guides.Chosen()) && !g_title.Calibrating();
-	const std::string shown = Control::WhyNoGuides(kEmulator.guides_missing(takes)), why = takes && JitterRefused() ? Control::kUnusable : shown;
+	const std::string shown = Control::WhyNoGuides(kEmulator.guides_missing(takes)), why = takes && g_frames.JitterRefused() ? Control::kUnusable : shown;
 	Picture::Run::Report("framegen_inputs", !why.empty() ? std::optional<Control::Shortfall>({FrameGenName(g_choices.Now().framegen), "paused", why, true}) : std::nullopt);
 	Picture::Run::Report("framegen_hud", Control::HudWithTheScene(g_hud.CopyRefused()));
 	const bool d3d12 = BackendFellBack();

@@ -1,4 +1,3 @@
-#include "graphics/picture/run/taaRoute.h"
 
 #include <atomic>
 #include <cstdint>
@@ -8,7 +7,6 @@
 #include <tuple>
 #include <utility>
 
-#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/calibration/calibrator.h"
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/composite/handover.h"
@@ -20,71 +18,18 @@
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/switches.h"
 #include "graphics/picture/facts/titleProfile.h"
-#include "graphics/picture/gpu/codeCreated.h"
 #include "graphics/picture/gpu/image.h"
-#include "graphics/picture/run/state.h"
+#include "graphics/picture/run/frames.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/frame.h"
 
-namespace NativeUpscaler {
+namespace Picture::Run {
 
 namespace {
-// ---- A game's own TAA (picture/adapters/taa) ---------------------------------------------------------------------
-// The adapter finds the pass and reads it; what it found is handed on from here: to the boundary at that very dispatch, to the later pass
-// that converts the TAA's result, or to the last pass of the frame. All under g_mutex.
+using namespace Adapters; // (the images by role: kColor ... kDilatedDepth)
 
-// KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1: the game's TAA always runs, and the upscaler takes its result at the last pass, with no jitter.
-// KYTY_UPSCALER_KEEP_TAA_HASHES=1: only while a pass runs that the profile lists (keep_taa_shader_hashes). KYTY_UPSCALER_KEEP_TAA_LOG=1 logs
-// the passes there are. All for a last pass that reads a table.
-Taa::KeepTaa& KeepTaaHere() {
-	static auto& keep = *[] {
-		const bool table = g_title.Profile().LastPassHasTable();
-		const auto pass  = g_title.Profile().last_pass.value_or(Picture::Facts::LastPass {});
-		return new Taa::KeepTaa({.always     = table && g_switches.taa.keep_always,
-		                         .by_pass    = table && g_switches.taa.keep_by_pass,
-		                         .passes     = pass.keep_taa,
-		                         .hdr_passes = pass.keep_taa_hdr,
-		                         .log        = table && g_switches.diagnostics.log_keep_taa});
-	}();
-	return keep;
-}
-} // namespace
-
-// Asked once a frame, at its TAA; what follows in the frame asks g_handover.
-bool CompositeKeepsTaa() { return KeepTaaHere().NextFrame(); }
-
-bool TaaWanted() {
-	return g_title.Profile().taa && !g_title.PssrSession(); // (KYTY_NATIVE_PSSR=hlx-hdr: the PSSR packets are the route; no TAA work is armed)
-}
-void ShaderCreated(uint64_t code) { Gpu::CodeCreated(code); }
-void TaaNoteIndirect(uint64_t shader, bool compute_ring) {
-	if (g_title.Profile().taa) TheTaa().Indirect(shader, compute_ring);
-}
-UpscaleCalls UpscaleCallsBy() {
-	if (g_title.Profile().taa) return g_title.Profile().TaaIsDraw() || g_title.PssrSession() ? UpscaleCalls::None : UpscaleCalls::ByShader;
-	return g_choices.Offered() ? UpscaleCalls::ByPacket : UpscaleCalls::None;
-}
-bool StartsUpscaleCall(uint64_t shader) { return UpscaleCallsBy() == UpscaleCalls::ByShader && TheTaa().RoleOf(shader) == Taa::Adapter::Role::Taa; }
-uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room) {
-	std::lock_guard guard(g_mutex);
-	uint32_t        n = 0;
-	for (const auto& s: g_pending) {
-		if (n < room && s->job_packets[0] != 0) packets[n++] = s->job_packets[0];
-	}
-	return n;
-}
-
-void NoteKeepTaaShader(uint64_t shader, bool dispatch) {
-	auto& keep = KeepTaaHere();
-	if (!keep.Watching()) return;
-	keep.Saw(shader, dispatch, {.hdr = g_title.LastPassIsHdr(), .hdr_from_pass = g_title.LastPassSeen(), .taa_runs = TheTaa().Runs()});
-}
-
-namespace {
-// ---- The TAA adapter ----
-Taa::Diagnostics::Options TaaDiagnosticsWanted() {
-	const auto&               d = g_switches.diagnostics;
+Taa::Diagnostics::Options DiagnosticsWanted(const Control::Diagnostics& d) {
 	Taa::Diagnostics::Options o {.log_images = d.log_shaders, .images_of = d.table_of, .find_image = d.find_image, .find_size = d.find_size,
 	                             .log_render = d.log_render};
 	if (d.find_size_in) std::tie(o.scan_from, o.scan_to) = *d.find_size_in;
@@ -92,99 +37,138 @@ Taa::Diagnostics::Options TaaDiagnosticsWanted() {
 }
 } // namespace
 
-Taa::Adapter& TheTaa() {
-	static auto& taa = *new Taa::Adapter(g_title.Profile(), {.jitter_measured_at = g_switches.taa.jitter_measured_at,
-	                                              .log_shaders        = g_switches.diagnostics.log_shaders,
-	                                              .diagnostics        = TaaDiagnosticsWanted(),
-	                                              .began              = kEmulator.call_began},
-	                                     g_title.Calibration());
-	return taa;
-}
-bool OutputsDecided() { return TheTaa().OutputKnown(); }
-void DepthDonorScan(uint64_t shader, const uint32_t* ud, uint32_t have) { TheTaa().Depth().Dispatched(shader, ud, have); }
+// ---- A game's own TAA (picture/adapters/taa) ---------------------------------------------------------------------
+// The adapter finds the pass and reads it; what it found is handed on from here: to the boundary at that very dispatch, to the later pass
+// that converts the TAA's result, or to the last pass of the frame. All under mutex_.
 
-namespace {
-// Caller holds g_mutex.
-void QueueForBoundary(std::shared_ptr<Snapshot> s) {
-	if (g_pending.size() >= 32) g_pending.pop_front();
-	g_pending.push_back(std::move(s));
-}
-// The TAA pass has been seen: this is the game its profile was made for.
-void FirstTaaRun() {
-	static std::once_flag once;
-	std::call_once(once, [] {
-		LogJson("{\"event\":\"fingerprint\",\"ok\":1,\"profile\":\"%s\",\"taa_shader\":\"0x%016llx\"}", g_title.Profile().title.c_str(),
-		        static_cast<unsigned long long>(g_title.Profile().taa->shader));
-		g_choices.Load();
-		g_title.RunsCode(Picture::Run::Title::Code::Profiled);
+// KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1: the game's TAA always runs, and the upscaler takes its result at the last pass, with no jitter.
+// KYTY_UPSCALER_KEEP_TAA_HASHES=1: only while a pass runs that the profile lists (keep_taa_shader_hashes). KYTY_UPSCALER_KEEP_TAA_LOG=1 logs
+// the passes there are. All for a last pass that reads a table.
+Taa::KeepTaa& Frames::KeepTaa() {
+	return keep_taa_.Get([this] {
+		const auto& switches = title_.Switches();
+		const bool  table    = title_.Profile().LastPassHasTable();
+		const auto  pass     = title_.Profile().last_pass.value_or(Facts::LastPass {});
+		return Taa::KeepTaa({.always     = table && switches.taa.keep_always,
+		                     .by_pass    = table && switches.taa.keep_by_pass,
+		                     .passes     = pass.keep_taa,
+		                     .hdr_passes = pass.keep_taa_hdr,
+		                     .log        = table && switches.diagnostics.log_keep_taa});
 	});
 }
-Taa::Adapter::Route TaaRoute() {
-	const auto* exact = g_title.ExactInputs();
-	return {.exact          = g_choices.Upscales() && !g_title.Calibrating() ? exact : nullptr,
-	        .creation_flags = g_upscaler.Flags()};
+
+void Frames::TaaIndirect(uint64_t shader, bool compute_ring) {
+	if (title_.Profile().taa) Taa().Indirect(shader, compute_ring);
 }
-void HandOverTaa(const Taa::Run& run, Snapshot s) {
-	std::lock_guard guard(g_mutex);
+UpscaleCalls Frames::CallsBy() {
+	if (title_.Profile().taa) return title_.Profile().TaaIsDraw() || title_.PssrSession() ? UpscaleCalls::None : UpscaleCalls::ByShader;
+	return choices_.Offered() ? UpscaleCalls::ByPacket : UpscaleCalls::None;
+}
+bool Frames::BeginsCall(uint64_t shader) { return CallsBy() == UpscaleCalls::ByShader && Taa().RoleOf(shader) == Taa::Adapter::Role::Taa; }
+uint32_t Frames::CallPackets(uint64_t* packets, uint32_t room) {
+	std::lock_guard guard(mutex_);
+	uint32_t        n = 0;
+	for (const auto& s: pending_) {
+		if (n < room && s->job_packets[0] != 0) packets[n++] = s->job_packets[0];
+	}
+	return n;
+}
+
+void Frames::MayKeepTaa(uint64_t shader, bool dispatch) {
+	auto& keep = KeepTaa();
+	if (!keep.Watching()) return;
+	keep.Saw(shader, dispatch, {.hdr = title_.LastPassIsHdr(), .hdr_from_pass = title_.LastPassSeen(), .taa_runs = Taa().Runs()});
+}
+
+// ---- The TAA adapter ----
+Taa::Adapter& Frames::Taa() {
+	return taa_.Get([this] {
+		const auto&           switches = title_.Switches();
+		Taa::Adapter::Options o {.jitter_measured_at = switches.taa.jitter_measured_at,
+		                         .log_shaders        = switches.diagnostics.log_shaders,
+		                         .diagnostics        = DiagnosticsWanted(switches.diagnostics),
+		                         .began              = emulator_.call_began};
+		return Taa::Adapter(title_.Profile(), o, title_.Calibration());
+	});
+}
+
+void Frames::Queue(FramePtr s) {
+	if (pending_.size() >= 32) pending_.pop_front();
+	pending_.push_back(std::move(s));
+}
+// The TAA pass has been seen: this is the game its profile was made for.
+void Frames::FirstTaaRun() {
+	std::call_once(taa_seen_, [this] {
+		LogJson("{\"event\":\"fingerprint\",\"ok\":1,\"profile\":\"%s\",\"taa_shader\":\"0x%016llx\"}", title_.Profile().title.c_str(),
+		        static_cast<unsigned long long>(title_.Profile().taa->shader));
+		choices_.Load();
+		title_.RunsCode(Title::Code::Profiled);
+	});
+}
+Taa::Adapter::Route Frames::TaaRoute() const {
+	const auto* exact = title_.ExactInputs();
+	return {.exact          = choices_.Upscales() && !title_.Calibrating() ? exact : nullptr,
+	        .creation_flags = upscaler_.Flags()};
+}
+void Frames::TakeRun(const Taa::Run& run, Frame s) {
+	std::lock_guard guard(mutex_);
 	// (with the upscaler only the frames it takes count: the shader can also run for another image)
-	if (!g_choices.Upscales()) g_choices.OutputIs(s.n.output);
+	if (!choices_.Upscales()) choices_.OutputIs(s.n.output);
 	// For the last pass a frame is counted there; its TAA run is no frame of its own to frame generation. While the TAA is measured it is one:
 	// frame generation's guides and every gate go by the ids of one count, which must never fall back.
-	s.for_last_pass = g_choices.UpscalesAtLastPass() && !g_title.Calibrating();
-	s.id            = s.for_last_pass ? ++g_deferred_taa_sequence : ++g_sequence;
-	if (g_title.Calibrating()) g_title.Calibration().AtDispatch(s.id, run.ud.registers.data(), run.ud.have, s.n.render); // (the id its guide set gets)
-	g_title.Complete(s);
-	TheTaa().Taken(run, s);
-	auto frame = std::make_shared<Snapshot>(std::move(s));
-	if (g_title.Profile().taa && g_title.Profile().taa->converter) {
-		g_consumer_taa = std::move(frame);
+	s.for_last_pass = choices_.UpscalesAtLastPass() && !title_.Calibrating();
+	s.id            = s.for_last_pass ? ++deferred_sequence_ : ++sequence_;
+	if (title_.Calibrating()) title_.Calibration().AtDispatch(s.id, run.ud.registers.data(), run.ud.have, s.n.render); // (the id its guide set gets)
+	title_.Complete(s);
+	Taa().Taken(run, s);
+	auto frame = std::make_shared<Frame>(std::move(s));
+	if (title_.Profile().taa && title_.Profile().taa->converter) {
+		consumer_taa_ = std::move(frame);
 		return;
 	}
-	QueueForBoundary(std::move(frame));
+	Queue(std::move(frame));
 }
 // The pass that converts the TAA's result writes `image`: when that is where the last run's result goes, the upscaler takes this pass's place.
-void HandOverConverted(const Taa::Pass& pass, const Resource& image) {
-	std::lock_guard lock(g_mutex);
-	if (g_consumer_taa == nullptr || g_consumer_taa->res[kOutput].t.Base40() != image.t.Base40()) return;
-	auto s    = std::exchange(g_consumer_taa, nullptr);
+void Frames::TakeConverted(const Taa::Pass& pass, const Resource& image) {
+	std::lock_guard lock(mutex_);
+	if (consumer_taa_ == nullptr || consumer_taa_->res[kOutput].t.Base40() != image.t.Base40()) return;
+	auto s    = std::exchange(consumer_taa_, nullptr);
 	s->packet = pass.packet;
 	s->shader = pass.shader;
-	QueueForBoundary(std::move(s));
+	Queue(std::move(s));
 }
 // A run of the TAA, whatever becomes of it: only HandOver gives the last pass something new. A run whose size cannot be read counts as the
 // scene's: at worst one frame shows the scene as the game has it, where another frame's motion would smear it.
-void NoteTaaRun(Picture::Size render) {
-	std::lock_guard lock(g_mutex);
-	g_handover.NextRun(render == Picture::Size {} || render == Titles::LevelSize(g_choices.Now().level));
-}
-} // namespace
-
-bool JitterRefused() { return TheTaa().JitterRefused(); }
-
-bool DepthTargetWanted() {
-	return g_title.Profile().taa && g_title.Profile().taa->images.depth_from_target;
-}
-void NoteDepthTarget(uint64_t base, uint32_t w, uint32_t h, uint32_t zinfo) { TheTaa().Depth().Wrote(base, {w, h}, zinfo); }
-
-bool TaaBoundaryBeforeDispatch() { return g_title.Profile().TaaIsDraw(); }
-bool TaaRasterShaderMatch(uint64_t shader) { return g_title.Profile().TaaIsDraw() && TheTaa().RoleOf(shader) == Taa::Adapter::Role::Taa; }
-bool TaaRasterConsumerMatch(uint64_t shader) { return g_title.Profile().TaaIsDraw() && TheTaa().RoleOf(shader) == Taa::Adapter::Role::Reader; }
-void TaaRasterCapture(uint64_t shader, const uint32_t* ud, uint32_t have, uint64_t output) {
-	if (output != 0 && TaaRasterShaderMatch(shader)) TheTaa().Raster().Drawn(ud, have, output);
+void Frames::NoteRun(Size render) {
+	std::lock_guard lock(mutex_);
+	handover_.NextRun(render == Size {} || render == Titles::LevelSize(choices_.Now().level));
 }
 
-void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t ud_have, bool compute_ring) {
-	if (g_title.PssrSession()) return;
-	const Taa::Pass pass {.packet = packet, .shader = shader, .ud = ud, .have = ud_have, .compute_ring = compute_ring};
-	const auto      found = TheTaa().Recognise(pass);
-	if (found.converted) HandOverConverted(pass, *found.converted);
+// ---- What is only looked at ----
+void Frames::DepthTarget(uint64_t base, Size size, uint32_t z_info) {
+	Taa().Depth().Wrote(base, size, z_info);
+}
+bool Frames::IsDrawnTaa(uint64_t shader) {
+	return title_.Profile().TaaIsDraw() && Taa().RoleOf(shader) == Taa::Adapter::Role::Taa;
+}
+bool Frames::ReadsDrawnTaa(uint64_t shader) {
+	return title_.Profile().TaaIsDraw() && Taa().RoleOf(shader) == Taa::Adapter::Role::Reader;
+}
+void Frames::TaaDraw(uint64_t shader, const uint32_t* ud, uint32_t have, uint64_t output) {
+	if (output != 0 && IsDrawnTaa(shader)) Taa().Raster().Drawn(ud, have, output);
+}
+
+void Frames::TaaDispatch(const Taa::Pass& pass) {
+	if (title_.PssrSession()) return;
+	const auto found = Taa().Recognise(pass);
+	if (found.converted) TakeConverted(pass, *found.converted);
 	const auto& run = found.run;
 	if (!run) return;
 	FirstTaaRun();
-	auto captured = TheTaa().Capture(*run, TaaRoute());
-	NoteTaaRun(captured.render);
-	if (!captured.refused.empty()) g_title.Refused(std::move(captured.refused));
-	if (captured.frame) HandOverTaa(*run, std::move(*captured.frame));
+	auto captured = Taa().Capture(*run, TaaRoute());
+	NoteRun(captured.render);
+	if (!captured.refused.empty()) title_.Refused(std::move(captured.refused));
+	if (captured.frame) TakeRun(*run, std::move(*captured.frame));
 }
 
-} // namespace NativeUpscaler
+} // namespace Picture::Run

@@ -22,6 +22,7 @@ void TaaNoteIndirect(uint64_t, bool) {}
 UpscaleCalls UpscaleCallsBy() { return UpscaleCalls::None; }
 bool     StartsUpscaleCall(uint64_t) { return false; }
 uint32_t UpscaleCallPackets(uint64_t*, uint32_t) { return 0; }
+uint32_t UpscaleCallCount() { return 0; }
 bool TaaRasterConsumerMatch(uint64_t) { return false; }
 void TaaRasterCapture(uint64_t, const uint32_t*, uint32_t, uint64_t) {}
 bool TaaBoundaryBeforeDispatch() { return false; }

@@ -16,7 +16,6 @@
 // KYTY_NATIVE_UPSCALER=probe|roundtrip|passthrough selects the mode; unset: off. No game file, guest
 // shader or guest memory outside the named FSR3 output is written; probe writes only Kyty's staging.
 #pragma once
-#include <atomic>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -113,11 +112,11 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 // KYTY_FRAME_LEDGER, the translator: which dispatch is the first packet of an upscale call the title data names, whatever upscaler is on.
 // ByShader: a title's TAA pass; TaaCapture and TaaNoteIndirect tell the ledger when they meet it, StartsUpscaleCall answers where they are not
 // asked. ByPacket: the first jobs of the FSR 3 invocations not taken yet (UpscaleCallPackets writes at most `room` of them and says how many),
-// asked again only when g_upscale_calls changed. None: no dispatch (a raster TAA is a draw; on the PSSR route the PSSR packets are the calls).
+// asked again only when UpscaleCallCount has changed. None: no dispatch (a raster TAA is a draw; on the PSSR route the PSSR packets are the calls).
 UpscaleCalls UpscaleCallsBy();
 bool     StartsUpscaleCall(uint64_t shader);
 uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room);
-inline std::atomic<uint32_t> g_upscale_calls {0};
+uint32_t UpscaleCallCount();
 // The game has made a shader of the code at `code` (sceAgcCreateShader): what was known of another one at that address is forgotten. Any thread.
 void ShaderCreated(uint64_t code);
 // The translator, at a DISPATCH_INDIRECT while a TAA profile is loaded: counted for the diagnostic (not captured).

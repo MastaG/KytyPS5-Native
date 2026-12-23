@@ -6,7 +6,6 @@
 #include <thread>
 
 #include "graphics/native_gpu/nativeUpscaler.h"
-#include "graphics/picture/adapters/composite/renderSize.h"
 #include "graphics/picture/adapters/liveCheck.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/automaticStart.h"
@@ -55,7 +54,7 @@ void ApplySettings(const Settings& in) {
 	if (to.other_upscaler) { // (not at a render size's change: that comes here too)
 		g_choices.ForgetFullMissing(); // (another choice: Full is no longer the one asked)
 		g_refusal.Forget();
-		g_render_size.EndRefusals();
+		g_frames.EndRefusals();
 	}
 	// A helper goes, running or still starting, when the choice is no longer the one it was started for: another network gets a
 	// fresh one, the title's FSR3 none, and its textures and network are sized for the render and output sizes. Asked for
@@ -141,6 +140,7 @@ void SetDespeckle(int mode) {
 	LogJson("{\"event\":\"settings\",\"despeckle\":%d}", despeckle);
 }
 
+namespace {
 // Frame generation `fg` once the title is slow. `frames` counts its frames (TAA route: those of the check; PSSR route: the packets handed to
 // the upscaler). On a thread of its own: it waits.
 void FrameGenWhenSlow(FrameGenMode fg, const std::atomic<int>& frames) {
@@ -148,6 +148,13 @@ void FrameGenWhenSlow(FrameGenMode fg, const std::atomic<int>& frames) {
 	if (!fps) return;
 	SetFrameGen(fg);
 	LogJson("{\"event\":\"auto\",\"framegen\":\"%s\",\"real_fps\":%.1f}", FrameGenName(fg), *fps);
+}
+} // namespace
+
+// KYTY_FRAMEGEN=auto: with the first real frame the count begins that decides whether the game is slow enough for it.
+void FirstPacketTaken() {
+	if (!g_choices.Automatic().FrameGenWhenSlow()) return;
+	if (const auto fg = g_choices.Automatic().TakeFrameGen(); fg != FrameGenMode::Off) std::thread([fg] { FrameGenWhenSlow(fg, g_frames.Packets().Upscaled()); }).detach();
 }
 void InputProven() {
 	const FrameGenMode fg = g_choices.Automatic().TakeFrameGen(); // (before the upscaler: a choice of the player's from here on stands)

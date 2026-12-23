@@ -4,9 +4,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <thread>
 
-#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/frameCommands.h"
 #include "graphics/picture/adapters/pssr/outputSlots.h"
@@ -15,8 +13,6 @@
 #include "graphics/picture/adapters/pssr/packetRoute.h"
 #include "graphics/picture/adapters/pssr/scenePass.h"
 #include "graphics/picture/adapters/writerChoice.h"
-#include "graphics/picture/control/automaticStart.h"
-#include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/switches.h"
 #include "graphics/picture/gpu/controlLayout.h"
@@ -24,109 +20,98 @@
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/memory/room.h"
 #include "graphics/picture/memory/systemMemory.h"
-#include "graphics/picture/run/desk.h"
 #include "graphics/picture/run/frames.h"
-#include "graphics/picture/run/state.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/frameWorker.h"
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
 
-namespace NativeUpscaler {
+namespace Picture::Run {
 
 namespace {
-using Gpu::kTablesPerSlot;
-
-constexpr uint32_t kPssrTableCount = Gpu::Get(SetId::Pssr).count;
+using namespace Adapters; // (the images by role: kColor ... kDilatedDepth)
+using Control::FrameGenMode;
+using Gpu::kSlots;
+using Gpu::SetId;
 } // namespace
 
-namespace {
 // KYTY_PSSR_FG_LIVE_FOV (on unless it is set to something else than 1): FSR 3's frame generation gets the field of view of the scene, where
 // a pass of the game shows it (Pssr::SceneProjection), instead of the profile's stand-in.
-bool PssrLiveFovWanted() {
-	static const bool v = [] {
-		const bool on = g_switches.pssr.live_fov;
-		if (!on) {
-			LogJson("{\"event\":\"pssr_live_fov\",\"on\":0,\"why\":\"KYTY_PSSR_FG_LIVE_FOV set: off, FSR 3.1.4 FG takes the "
-			        "profile's field of view\"}");
-		}
-		return on;
-	}();
-	return v && g_guides.Fsr3ForPackets();
-}
-
-// KYTY_FRAMEGEN=auto: with the first real frame the count begins that decides whether the game is slow enough for it.
-void WatchPssrFrameRate() {
-	if (g_pssr.Upscaled().load() != 1 || !g_choices.Automatic().FrameGenWhenSlow()) return;
-	if (const auto fg = g_choices.Automatic().TakeFrameGen(); fg != FrameGenMode::Off) std::thread([fg] { FrameGenWhenSlow(fg, g_pssr.Upscaled()); }).detach();
+bool Frames::LiveFovWanted() {
+	const bool on = live_fov_.Get([this] {
+		if (title_.Switches().pssr.live_fov) return true;
+		LogJson("{\"event\":\"pssr_live_fov\",\"on\":0,\"why\":\"KYTY_PSSR_FG_LIVE_FOV set: off, FSR 3.1.4 FG takes the "
+		        "profile's field of view\"}");
+		return false;
+	});
+	return on && guides_.Fsr3ForPackets();
 }
 
 // What stands in the way of any packet now, whatever it holds.
-Pssr::Reason PssrClosed(uint32_t render_h) {
-	const auto run = g_upscaler.Session().Now();
+Pssr::Reason Frames::PacketsClosed(uint32_t render_h) const {
+	const auto run = upscaler_.Session().Now();
 	if (run.failed != Upscale::FailedAt::None || Upscale::StopAhead(run)) return Pssr::Reason::Unavailable;
-	if (!Upscale::MayStart(run) || !g_switches.helper.room_guard) return Pssr::Reason::None; // (it starts only with room for it)
-	const auto up   = g_choices.Now().upscaler;
-	const long need = g_upscaler.NeedMiB(up, static_cast<int>(render_h), Control::TargetLines(g_choices.Now()));
+	if (!Upscale::MayStart(run) || !title_.Switches().helper.room_guard) return Pssr::Reason::None; // (it starts only with room for it)
+	const auto up   = choices_.Now().upscaler;
+	const long need = upscaler_.NeedMiB(up, static_cast<int>(render_h), Control::TargetLines(choices_.Now()));
 	return Memory::Judge(Memory::ReadSystemMemory(true), need, 0) == Memory::Room::Fits ? Pssr::Reason::None : Pssr::Reason::Memory;
 }
-// A packet with a sound contract to the upscaler. None: its work is in `out`. g_mutex is held.
-Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, Boundary* out) {
+// A packet with a sound contract to the upscaler. None: its work is in `out`.
+Pssr::Reason Frames::UpscalePacket(const Pssr::Arrival& p, uint64_t packet, uint64_t id, Boundary* out) {
 	using Pssr::Reason;
-	if (!g_choices.Upscales()) return Reason::Own;
-	if (g_choices.Now().framegen != FrameGenMode::Off && !g_guides.ForPackets()) return Reason::Settings;
-	if (const Reason closed = PssrClosed(p.r.height); closed != Reason::None) return closed;
+	if (!choices_.Upscales()) return Reason::Own;
+	if (choices_.Now().framegen != FrameGenMode::Off && !guides_.ForPackets()) return Reason::Settings;
+	if (const Reason closed = PacketsClosed(p.r.height); closed != Reason::None) return closed;
 
-	const bool dlss     = g_choices.Now().upscaler == UpscalerKind::HlxDlss;
-	const bool compress = g_switches.pssr.tonemap && dlss && Pssr::HasExposureImage(p.r);
-	const auto s        = std::make_shared<Snapshot>(Pssr::FrameOf(p.r, p.e, {.id = id, .number = p.number, .packet = packet, .compress = compress,
-	                                                                          .shadow_repair = g_switches.pssr.repair_shadows, .near_plane = g_title.Profile().camera.near_plane,
-	                                                                          .far_plane = g_title.Profile().camera.far_plane, .fov_y = g_title.Profile().camera.fov_y}));
-	g_guides.PacketFlags(s->pssr_flags);
-	g_pssr.NoteColourWay(p, *s, g_switches.pssr.tonemap && !compress ? (dlss ? "exposure" : "upscaler") : nullptr);
-	const auto step = g_pssr.Follow(p, MonoSec());
+	const auto& camera   = title_.Profile().camera;
+	const bool  dlss     = choices_.Now().upscaler == Control::UpscalerKind::HlxDlss;
+	const bool  compress = title_.Switches().pssr.tonemap && dlss && Pssr::HasExposureImage(p.r);
+	const auto  s        = std::make_shared<Frame>(
+	    Pssr::FrameOf(p.r, p.e, {.id = id, .number = p.number, .packet = packet, .compress = compress, .shadow_repair = title_.Switches().pssr.repair_shadows,
+	                             .near_plane = camera.near_plane, .far_plane = camera.far_plane, .fov_y = camera.fov_y}));
+	guides_.PacketFlags(s->pssr_flags);
+	packets_.NoteColourWay(p, *s, title_.Switches().pssr.tonemap && !compress ? (dlss ? "exposure" : "upscaler") : nullptr);
+	const auto step = packets_.Follow(p, MonoSec());
 	s->n.reset      = step.reset ? 1 : 0;
 	s->n.frame_ms   = step.frame_ms;
-	s->pssr_fov     = g_pssr.FieldOfView(p, PssrLiveFovWanted());
-	if (g_upscaler.Ask(*s, {.chosen = true, .checked = true, .run = g_upscaler.Session().Now()}) != Admission::Takes) return Reason::Starting;
+	s->pssr_fov     = packets_.FieldOfView(p, LiveFovWanted());
+	if (upscaler_.Ask(*s, Unchecked()) != Admission::Takes) return Reason::Starting;
 
-	const auto&         input = g_upscaler.Images().region[kColor];
-	const Pssr::MadeFor made {.render = {input.w, input.h}, .output = g_upscaler.PacketOutput(),
-	                          .flags = g_upscaler.Flags(), .smaller_too = kEmulator.pssr_session().own_render_size};
+	const auto&         input = upscaler_.Images().region[kColor];
+	const Pssr::MadeFor made {.render = {input.w, input.h}, .output = upscaler_.PacketOutput(),
+	                          .flags = upscaler_.Flags(), .smaller_too = emulator_.pssr_session().own_render_size};
 	if (!Pssr::Serves(made, *s)) {
-		g_upscaler.AskStop();
-		g_upscaler.BeginHistory();
+		upscaler_.AskStop();
+		upscaler_.BeginHistory();
 		return Reason::Layout;
 	}
-	if ((g_choices.Offered() || kEmulator.pssr_session().on) && InsertFrame(s, p.compute_ring, false, out)) {
-		g_pssr.HandedOver(step);
+	if ((choices_.Offered() || emulator_.pssr_session().on) && Insert(s, p.compute_ring, false, out)) {
+		packets_.HandedOver(step);
 		return Reason::None;
 	}
-	return g_upscaler.Session().Running() ? Reason::Pack : Reason::Unavailable;
+	return upscaler_.Session().Running() ? Reason::Pack : Reason::Unavailable;
 }
-} // namespace
 
-void PssrObserveDispatch(uint64_t shader, uint64_t table) {
+void Frames::PacketDispatch(uint64_t shader, uint64_t table) {
 	float projection[16] {};
-	static Pssr::SceneProjection scene(g_title.Profile().pssr.scene_pass);
-	if (PssrLiveFovWanted() && scene.Read(shader, table, projection)) g_pssr.ProjectionSeen(projection);
+	auto& scene = scene_projection_.Get([this] { return Pssr::SceneProjection(title_.Profile().pssr.scene_pass); });
+	if (LiveFovWanted() && scene.Read(shader, table, projection)) packets_.ProjectionSeen(projection);
 }
 
-void PreparePssr() {
+void Frames::Prepare() {
 	// (here and not on the translator: an allocation there can wait behind the GPU work it still owes)
-	if (const auto mode = g_title.PssrMode(); mode == Pssr::Mode::Linear || mode == Pssr::Mode::HlxHdr) g_pssr_ready = g_page.Open();
-	if (kEmulator.stamps()) kEmulator.stamp_with(g_page.Open() ? &g_page.Page() : nullptr);
-	g_title.ReadCalibration();
+	if (const auto mode = title_.PssrMode(); mode == Pssr::Mode::Linear || mode == Pssr::Mode::HlxHdr) packets_ready_ = page_.Open();
+	if (emulator_.stamps()) emulator_.stamp_with(page_.Open() ? &page_.Page() : nullptr);
+	title_.ReadCalibration();
 }
 
-bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool compute_ring, bool cond_exec, bool barrier,
-                Boundary* out) {
+bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, const Pssr::Place& place, Boundary* out) {
 	using Pssr::Outcome;
 	using Pssr::Reason;
-	const Pssr::Mode mode = g_title.PssrMode();
-	Pssr::Arrival    p    = Pssr::Read(body, count, {compute_ring, cond_exec, barrier}, kEmulator.pssr_session());
-	g_pssr.Count(p);
+	const Pssr::Mode mode = title_.PssrMode();
+	Pssr::Arrival    p    = Pssr::Read(body, count, place, emulator_.pssr_session());
+	packets_.Count(p);
 	if (mode == Pssr::Mode::Off) {
 		if (p.number == 1) {
 			LogJson("{\"event\":\"pssr_packet\",\"mode\":\"off\",\"seq\":1,\"action\":\"none\",\"note\":\"output not written natively\"}");
@@ -136,45 +121,45 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 	Reason                       reason = p.verdict.LinearReady() ? Reason::Probe : Reason::Unsafe;
 	std::optional<Gpu::TableRef> plain; // plain scaling writes the output, with this table
 	if (p.verdict.LinearReady() && mode != Pssr::Mode::Probe) {
-		if (!g_pssr_ready) {
+		if (!packets_ready_) {
 			reason = Reason::NoControl;
 		} else if (mode == Pssr::Mode::Linear) {
 			reason = Reason::Requested;
-			plain  = {SetId::Pssr, static_cast<uint32_t>(g_pssr.Plain() % kPssrTableCount)}; // (no frame of its own: a ring of tables)
-		} else if (!g_title.PssrSession()) {
+			plain  = {SetId::Pssr, static_cast<uint32_t>(packets_.Plain() % Gpu::Get(SetId::Pssr).count)}; // (no frame of its own: a ring of tables)
+		} else if (!title_.PssrSession()) {
 			reason = Reason::Session;
 		} else {
-			g_choices.Load(); // (the upscaler that the settings choose)
-			std::lock_guard lock(g_mutex);
-			if (const uint64_t id = g_sequence + 1; g_worker.SlotRead(id) || !g_pssr_outputs.Free(id)) {
+			choices_.Load(); // (the upscaler that the settings choose)
+			std::lock_guard lock(mutex_);
+			if (const uint64_t id = sequence_ + 1; flight_.Worker().SlotRead(id) || !packet_outputs_.Free(id)) {
 				reason = Reason::Busy;
 			} else {
-				g_sequence = id;
-				reason     = Pssr::UpscalerContract(p.r, p.e, p.verdict) ? PssrUpscale(p, packet, id, out) : Reason::Contract;
+				sequence_ = id;
+				reason    = Pssr::UpscalerContract(p.r, p.e, p.verdict) ? UpscalePacket(p, packet, id, out) : Reason::Contract;
 				if (reason != Reason::None) {
 					*out           = Boundary {};
 					out->retire_id = id; // (the table is read until then)
-					g_pssr_outputs.Scaled(id);
-					plain = {SetId::Slot, static_cast<uint32_t>(id % kSlots) * kTablesPerSlot};
+					packet_outputs_.Scaled(id);
+					plain = {SetId::Slot, static_cast<uint32_t>(id % kSlots) * Gpu::kTablesPerSlot};
 				}
 			}
 		}
 	}
 	if (plain) {
 		const auto        colour = Pssr::Tex(p.r.input), output = Pssr::Tex(p.r.output);
-		const FrameTables at {g_page.Page(), 0, compute_ring};
+		const FrameTables at {page_.Page(), 0, place.compute_ring};
 		EmitPlainScale(out->before, at, *plain, colour, {p.r.width, p.r.height}, output, Gpu::SizeOf(output));
 	}
 	const Outcome outcome = reason == Reason::None ? Outcome::Upscaled : plain ? Outcome::Plain : Outcome::None;
-	g_pssr.Done(p, outcome, reason, mode, MonoSec());
-	if (outcome == Outcome::Upscaled) WatchPssrFrameRate();
+	packets_.Done(p, outcome, reason, mode, MonoSec());
+	if (outcome == Outcome::Upscaled && packets_.Upscaled().load() == 1) first_packet_();
 	return outcome != Outcome::None;
 }
 
-void OutputComplete(uint64_t id, bool reached) {
-	std::lock_guard lock(g_mutex);
-	if (g_pssr_outputs.Passed(id, reached, g_page.Page())) g_upscaler.BeginHistory();
-	g_worker.ReaderPassed(id, reached);
+void Frames::OutputPassed(uint64_t id, bool reached) {
+	std::lock_guard lock(mutex_);
+	if (packet_outputs_.Passed(id, reached, page_.Page())) upscaler_.BeginHistory();
+	flight_.Worker().ReaderPassed(id, reached);
 }
 
-} // namespace NativeUpscaler
+} // namespace Picture::Run
