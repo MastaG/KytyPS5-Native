@@ -372,14 +372,21 @@ PICTURE_TEST(CalibrationReadsConstants) {
 	for (size_t i = 0; i < 256; i++) table[i] = 1000.0f + static_cast<float>(i);
 	const Pointer to_buffer(buffer), to_descriptors(descriptors), to_table(table);
 	descriptors[4] = to_buffer.lo;
-	descriptors[5] = to_buffer.hi | (16u << 16u); // the bits above the address
-	descriptors[6] = 128;                         // its size
+	descriptors[5] = to_buffer.hi | (16u << 16u) | (3u << 30u); // 16 bytes a record, and the bits above that
+	descriptors[6] = 8;                                         // records
 	const uint32_t           ud[32] = {to_descriptors.lo, to_descriptors.hi, to_table.lo, to_table.hi};
 	const std::vector<Block> blocks = {{true, {0, {16}}}, {false, {2, {0}}}, {true, {6, {0}}}};
 	const auto               read   = ReadConstants(ud, 0xf, blocks, 2048, -1.0f);
 	CHECK(read && read->size() == 3 && (*read)[0].size() == 512 && (*read)[1].size() == 256 && (*read)[2].size() == 512);
 	CHECK((*read)[0][31] == 31 && (*read)[0][32] == -1 && (*read)[1][255] == 1255 && (*read)[2][0] == -1);
 	CHECK(!ReadConstants(ud, 0, blocks, 2048, 0));
+	const auto floats_read = [&](uint32_t stride, uint32_t records) {
+		descriptors[5] = to_buffer.hi | (stride << 16u);
+		descriptors[6] = records;
+		const auto all = ReadConstants(ud, 0xf, blocks, 2048, -1.0f);
+		return std::count_if(all->front().begin(), all->front().end(), [](float v) { return v != -1.0f; });
+	};
+	CHECK(floats_read(0, 128) == 32 && floats_read(4, 32) == 32 && floats_read(16, 128) == 512 && floats_read(16, 0x40000000) == 512);
 
 	float v = 0;
 	CHECK(ReadConstant(ud, 0xf, blocks[0], 700, &v) && v == 700 && ReadConstant(ud, 0xf, blocks[1], 3, &v) && v == 1003);

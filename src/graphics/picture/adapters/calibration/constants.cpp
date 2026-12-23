@@ -8,13 +8,13 @@ namespace {
 constexpr uint64_t kFirst = 0x10000; // no buffer begins below
 
 struct Buffer {
-	uint64_t base = 0;
-	uint32_t size = 0;
+	uint64_t base = 0, size = 0; // bytes
 };
 bool ReadBuffer(const uint32_t* ud, uint32_t have, const Gpu::Path& path, Buffer* out) {
 	uint32_t v[4] {};
 	if (!Gpu::ReadPath(ud, have, path, v, sizeof(v))) return false;
-	*out = {.base = static_cast<uint64_t>(v[0]) | (static_cast<uint64_t>(v[1] & 0xffffu) << 32u), .size = v[2]};
+	const uint32_t stride = v[1] >> 16u & 0x3fffu; // bytes a record; 0: the count is one of bytes
+	*out = {.base = static_cast<uint64_t>(v[0]) | (static_cast<uint64_t>(v[1] & 0xffffu) << 32u), .size = static_cast<uint64_t>(v[2]) * std::max(stride, 1u)};
 	return out->base >= kFirst;
 }
 
@@ -48,7 +48,7 @@ std::optional<Constants> ReadConstants(const uint32_t* ud, uint32_t have, const 
 		if (block.buffer) {
 			Buffer buffer;
 			if (!ReadBuffer(ud, have, block.path, &buffer)) continue;
-			any |= ReadStart(buffer.base, floats.data(), buffer.size >= 16 ? std::min(buffer_bytes, buffer.size) : buffer_bytes, 16);
+			any |= ReadStart(buffer.base, floats.data(), buffer.size >= 16 ? std::min<uint64_t>(buffer_bytes, buffer.size) : buffer_bytes, 16);
 		} else {
 			uint64_t at = 0;
 			if (!Gpu::ResolvePath(ud, have, block.path, &at)) continue;
