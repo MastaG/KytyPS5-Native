@@ -89,6 +89,7 @@ typedef struct FfxFsr3UpscalerContext_Private {
 
     FfxFsr3UpscalerContextDescription   contextDescription;
     FfxUInt32                           effectContextId;
+    bool                                kytyPlaced; // kyty: effectContextId is this context's; one that fails after that frees itself
     Fsr3UpscalerConstants               constants;
     FfxDevice                           device;
     FfxDeviceCapabilities               deviceCapabilities;

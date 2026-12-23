@@ -520,6 +520,7 @@ static FfxErrorCode fsr3upscalerCreate(FfxFsr3UpscalerContext_Private* context, 
     // Create the context.
     FfxErrorCode errorCode = context->contextDescription.backendInterface.fpCreateBackendContext(&context->contextDescription.backendInterface, FFX_EFFECT_FSR3UPSCALER, nullptr, &context->effectContextId);
     FFX_RETURN_ON_ERROR(errorCode == FFX_OK, errorCode);
+    context->kytyPlaced = true;
 
     // call out for device caps.
     errorCode = context->contextDescription.backendInterface.fpGetDeviceCapabilities(&context->contextDescription.backendInterface, &context->deviceCapabilities);
@@ -1208,6 +1209,7 @@ FFX_API FfxErrorCode ffxFsr3UpscalerContextCreate(FfxFsr3UpscalerContext* contex
     // create the context.
     FfxFsr3UpscalerContext_Private* contextPrivate = (FfxFsr3UpscalerContext_Private*)(context);
     const FfxErrorCode errorCode = fsr3upscalerCreate(contextPrivate, contextDescription);
+    if (errorCode != FFX_OK && contextPrivate->kytyPlaced) fsr3upscalerRelease(contextPrivate); // kyty: leaves nothing
 
     return errorCode;
 }
