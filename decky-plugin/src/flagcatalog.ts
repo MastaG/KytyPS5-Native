@@ -199,9 +199,12 @@ export const FLAG_TABS: FlagTab[] = [
         title: "Presentation",
         flags: [
           f("KYTY_FLIP_AHEAD", "Flip ahead", "Off", "A flip's copy is queued right behind its frame. Effect not measured"),
-          f("KYTY_VBLANK_FOLLOW", "Vblank follows the screen", "On", "Without VRR: the game's vblanks keep step with the screen's, 59.94 a second on a TV that has 59.94, as on the console. Off: a timer of its own at 60.00, which repeats or drops a frame every 16 seconds on such a TV. With VRR this does nothing", [
-            ["0", "Off"],
-          ]),
+          {
+            ...f("KYTY_VBLANK_FOLLOW", "Vblank follows the screen", "On", "Without VRR: the game's vblanks keep step with the screen's, 59.94 a second on a TV that has 59.94, as on the console. Off: a timer of its own at 60.00, which repeats or drops a frame every 16 seconds on such a TV. With VRR this does nothing", [
+              ["0", "Off"],
+            ]),
+            needs: "vblank_follow",
+          },
           f("KYTY_VBLANK_LEAD_MS", "Vblank lead (ms)", "6", "Without VRR: how long before the screen's own vblank the game's comes. A frame has to be drawn and taken by Steam's compositor in that time, or it is on screen one refresh later. 0: the game's vblanks do not follow the screen", nums("0", "2", "4", "9", "12")),
           f("KYTY_VBLANK_HIGH_RATE", "120 Hz for every game", "Only games that ask", "A refresh rate of 119 Hz or more set by hand (Refresh rate) reaches every game, as before (with the display's own rate it does nothing); by default only a game that asks for the PS5's 120 Hz mode gets it, the rest 60", [
             ["always", "Every game"],
