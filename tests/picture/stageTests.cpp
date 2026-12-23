@@ -361,7 +361,8 @@ PICTURE_TEST(StageAsksForTheSizeShown) { // a generator's images are as large as
 	w.free = World::NeedOf(kFsr3) - 40;
 	w.Choose(kFsr3);
 	w.Look();
-	CHECK(w.Is(State::Starting) && w.stage.HeldMiB() < World::NeedOf(kFsr3) - 100);
+	CHECK(w.Is(State::Starting) && w.stage.HeldMiB() == World::kGuides); // (no generator has been made yet)
+	CHECK(w.stage.Hold(w.stage.Allowed(kFsr3)) && w.stage.HeldMiB() < World::NeedOf(kFsr3) - 100);
 }
 
 PICTURE_TEST(StageOfLargerFrames) { // the generator would make its images anew, larger ones, without a question
@@ -474,6 +475,18 @@ PICTURE_TEST(StageOtherLines) { // MAKO FG with KYTY_MAKO_FG_GUIDE_LINES: FSR 3'
 	w.Choose(kRuntime);
 	w.Look(3 * kLooksASecond);
 	CHECK(w.Is(State::Running) && w.made.choice == kRuntime && w.images.Layout().plane.h == 1080 && w.kfd.freed == 1);
+}
+
+PICTURE_TEST(StageCalibrationAndUpscaler) { // the upscaler starts as the calibration ends: it waits for the buffer, which is not lent out for good
+	const auto may_start = [](const World& w) { return Memory::MayTake(Memory::Stage::Upscaler, {.framegen_holds = w.stage.Holds()}); };
+	World      w;
+	w.facts = {.upscaler_ahead = true, .measuring = true}; // (ahead as soon as it is chosen; the calibration does not wait for it)
+	w.Look(2);
+	CHECK(w.kfd.created == 1 && w.stage.HeldMiB() == 45 && !may_start(w));
+	w.facts.measuring = false; // the stage has not looked yet
+	CHECK(!may_start(w));
+	w.Look(3);
+	CHECK(may_start(w) && w.kfd.freed == 1 && w.stage.HeldMiB() == 0);
 }
 
 PICTURE_TEST(StageOfARuntimeWhileMeasuring) { // MAKO FG measures its own motion: with a buffer of its own it need not wait for the game's

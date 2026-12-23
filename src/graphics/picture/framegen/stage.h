@@ -57,7 +57,7 @@ public:
 	[[nodiscard]] std::string Trouble() const; // Failed: what the player is told
 	[[nodiscard]] bool        Runs() const { return grant_.load(std::memory_order_acquire) != 0; } // it has leave to; frames are copied for it
 	[[nodiscard]] bool        Holds() const;                                                    // it has memory, or is giving it back
-	[[nodiscard]] long        HeldMiB() const;                                                  // how much, as it was asked for; 0: none
+	[[nodiscard]] long        HeldMiB() const;                                                  // how much there is of it now, as it was asked for
 	[[nodiscard]] bool        MeasureWaits() const { return measure_waits_.load(); }            // a calibration, for memory for its guides
 	// The player's choice; maker None: off. The same one again, while it does not run, is another try.
 	void Choose(const Choice& choice);
@@ -108,10 +108,11 @@ private:
 	bool               Tell(const Seen& seen, Event event, Why why, const Memory::SystemMemory* now, long need);
 	void               Ask(const Facts& facts, const Seen& seen);
 	[[nodiscard]] Why  WhyNot(const Seen& seen, const Memory::SystemMemory& now, long need);
-	struct Need {
-		long all  = 0;
-		long more = 0; // than it has already: the guide buffer can be there
+	struct Need { // MiB, beside what is there already
+		long generator = 0;
+		long guides    = 0;
 		Size output;   // for pictures of this size
+		[[nodiscard]] long All() const { return generator + guides; }
 	};
 	[[nodiscard]] Need NeedOf(const Plan& plan) const;
 	void               Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory& now, const Need& need);
@@ -146,7 +147,7 @@ private:
 	std::atomic<uint64_t> output_ {0};             // of the newest frame that could have guides
 	std::atomic<uint64_t> shown_ {0};              // the size of the frames that the presenter shows
 	std::atomic<uint64_t> flips_ {0};
-	std::atomic<long>     held_mib_ {0};           // all that the last start was for
+	std::atomic<long>     generator_mib_ {0}, guides_mib_ {0}; // what the last ones were asked for
 	std::atomic<bool>     guides_wanted_ {false}, worked_ {false};
 	std::atomic<bool>     measuring_ {false};      // a calibration has the guide buffer
 	std::atomic<bool>     measure_waits_ {false};  // it wants one, and there was no room

@@ -57,10 +57,10 @@ std::string Stage::Trouble() const {
 	return trouble_;
 }
 bool Stage::Holds() const {
-	return MayRun(Now().state) || held_.load() || leaving_.load();
+	return MayRun(Now().state) || held_.load() || leaving_.load() || IsThere(images_.State());
 }
 long Stage::HeldMiB() const {
-	return Holds() ? held_mib_.load() : 0;
+	return (held_.load() ? generator_mib_.load() : 0) + (IsThere(images_.State()) ? guides_mib_.load() : 0);
 }
 
 void Stage::Revoke() {
@@ -256,11 +256,11 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 	if (guard_ && !first && !RuleIsDue()) return;
 	const Need need = NeedOf(plan);
 	const auto now  = hooks_.memory();
-	if (const Why why = WhyNot(seen, now, need.more); why != Why::None) {
+	if (const Why why = WhyNot(seen, now, need.All()); why != Why::None) {
 		// (what it waited for is over but for the last seconds: no other reason for the player to read)
 		const bool nearly = (why == Why::Settling || why == Why::Pressure) && MonoSec() - other_until_ < kNearlySec;
 		if (nearly && !OfMemory(seen.machine.why)) return;
-		(void)Tell(seen, Event::Refuse, why, &now, need.more);
+		(void)Tell(seen, Event::Refuse, why, &now, need.All());
 		return;
 	}
 	Start(seen, plan, now, need);
@@ -275,8 +275,7 @@ Stage::Need Stage::NeedOf(const Plan& plan) const {
 		generator.guides  = layout.plane;
 		guides            = MiB(layout.total);
 	}
-	const long rest = GeneratorMiB(generator) + plan.more_mib;
-	return {.all = rest + guides, .more = IsThere(images_.State()) ? rest : rest + guides, .output = generator.output};
+	return {.generator = GeneratorMiB(generator) + plan.more_mib, .guides = IsThere(images_.State()) ? 0 : guides, .output = generator.output};
 }
 
 Why Stage::WhyNot(const Seen& seen, const Memory::SystemMemory& now, long need) {
@@ -286,12 +285,13 @@ Why Stage::WhyNot(const Seen& seen, const Memory::SystemMemory& now, long need) 
 }
 
 void Stage::Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory& now, const Need& need) {
-	held_mib_.store(need.all);
+	generator_mib_.store(need.generator);
+	if (need.guides != 0) guides_mib_.store(need.guides);
 	{
 		std::lock_guard lock(mutex_);
 		asked_for_ = need.output;
 	}
-	if (!Tell(seen, Event::Grant, Why::None, &now, need.more)) return;
+	if (!Tell(seen, Event::Grant, Why::None, &now, need.All())) return;
 	// From here on it Holds, and an upscaler that starts waits for it. One that asked just before has not seen that, and takes the same memory.
 	if (!Memory::MayTake(Memory::Stage::FrameGen, {.upscaler_ahead = hooks_.facts().upscaler_ahead})) {
 		(void)Tell(seen, Event::TakeBack, Why::Upscaler, nullptr, 0);
@@ -364,6 +364,7 @@ void Stage::Measure(const Facts& facts) {
 void Stage::MakeToMeasure(Size output) {
 	const Plan plan = hooks_.plan({}, output);
 	const long need = MiB(LayOutGuides(*plan.guides).total);
+	guides_mib_.store(need);
 	const auto now  = hooks_.memory();
 	const auto room = guard_ ? Memory::Judge(now, need, 0) : Memory::Room::Fits;
 	const bool fits = room == Memory::Room::Fits, made = fits && hooks_.before_guides() && images_.Make(*plan.guides);
