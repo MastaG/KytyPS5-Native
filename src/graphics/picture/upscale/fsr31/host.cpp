@@ -15,9 +15,9 @@ int Host::Start() {
 	int ends[2] {-1, -1};
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) != 0) return -1;
 	end_    = std::make_shared<End>();
-	thread_ = std::thread([serve = serve_, socket = OwnedFd(ends[1]), end = end_]() mutable {
+	thread_ = std::thread([this, socket = OwnedFd(ends[1]), end = end_]() mutable {
 		pthread_setname_np(pthread_self(), "kyty_fsr3");
-		serve(std::move(socket));
+		serve_(std::move(socket), settings_);
 		LogJson("{\"event\":\"fsr3_stopped\"}");
 		std::lock_guard lock(end->mutex);
 		end->reached = true;

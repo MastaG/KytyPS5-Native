@@ -16,6 +16,7 @@
 // in-process FSR 3.1 server; BENCH_BACKEND=0 (HLX FSR 4, default with a socket) | 1 (HLX DLSS) | 2 (FSR 3.1).
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/control/fsr31Settings.h"
 #include "graphics/picture/upscale/fsr31/host.h"
 #include "graphics/picture/upscale/fsr31/server.h"
 #include "graphics/picture/upscale/wire.h"
@@ -197,7 +198,7 @@ int main(int argc, char** argv) {
 	}
 	VULKAN_HPP_DEFAULT_DISPATCHER.init(instance);
 
-	static auto& server = *new Picture::Upscale::Fsr31::Host(Picture::Upscale::Fsr31::Serve);
+	static auto& server = *new Picture::Upscale::Fsr31::Host(Picture::Upscale::Fsr31::Serve, Picture::Control::ReadFsr31Settings());
 	Picture::LogSetSink([](const char* line) { std::fprintf(stderr, "%s\n", line); });
 	int s = -1;
 	if (hlx_sock != nullptr) { // an HLX helper already listening (it may still be loading: Wine, vkd3d)

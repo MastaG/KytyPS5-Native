@@ -70,7 +70,7 @@ struct Vk {
 	KYTY_FSR3_VK_DEVICE(KYTY_FSR3_DECL)
 #undef KYTY_FSR3_DECL
 
-	bool Create() {
+	bool Create(bool want_graphics) {
 		auto gipa = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr;
 		// (The FidelityFX backend's instance-level calls use the presenter's dispatcher: it must be set up.)
 		if (gipa == nullptr || VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceMemoryProperties == nullptr) {
@@ -110,11 +110,7 @@ struct Vk {
 
 		// The queue: compute-only by default (an amdgpu compute ring, not the graphics ring the title's native stream
 		// is on; the HLX helper measured 1.1-1.3 ms a frame of waiting behind the title on the direct queue,
-		// KYTY_HLX_QUEUE). KYTY_FSR3_QUEUE=graphics: the universal family.
-		static const bool want_graphics = [] {
-			const char* v = std::getenv("KYTY_FSR3_QUEUE");
-			return v != nullptr && std::strcmp(v, "graphics") == 0;
-		}();
+		// KYTY_HLX_QUEUE).
 		uint32_t qn = 0;
 		vkGetPhysicalDeviceQueueFamilyProperties(physical, &qn, nullptr);
 		std::vector<VkQueueFamilyProperties> qf(qn);
@@ -303,7 +299,7 @@ struct AlignedFree {
 // ---- The server: one thread, one connection ------------------------------------------------------------------
 class Server {
 public:
-	explicit Server(OwnedFd socket): m_socket(std::move(socket)) {}
+	Server(OwnedFd socket, const Settings& settings): m_socket(std::move(socket)), m_settings(settings) {}
 	~Server() { Teardown(); }
 	void Run();
 
@@ -314,6 +310,7 @@ private:
 	void Teardown();
 
 	OwnedFd                                m_socket; // (closed after the Teardown)
+	const Settings&                        m_settings;
 	WireLayout                             m_layout {};
 	Vk                                     m_vk;
 	Texture                                m_tex[kRegions];
@@ -347,7 +344,7 @@ bool Server::Layout() {
 	}
 	WireLayoutReply rep {kLayoutMagic, 0, {}};
 	int             fds[kRegions] = {-1, -1, -1, -1, -1, -1};
-	bool            ok            = m_vk.Create();
+	bool            ok            = m_vk.Create(m_settings.graphics_queue);
 	for (uint32_t i = 0; i < kRegions && ok; i++) {
 		ok = CreateTexture(m_vk, m_layout.r[i].format, m_layout.r[i].w, m_layout.r[i].h, &m_tex[i], &fds[i]);
 		rep.size[i] = m_tex[i].size;
@@ -395,8 +392,8 @@ bool Server::Layout() {
 		LogJson("{\"event\":\"fsr3_error\",\"what\":\"command objects\"}");
 		return false;
 	}
-	if (const char* p = std::getenv("KYTY_FSR3_TIMING_CSV"); p != nullptr && p[0] != 0) { // diagnostic: one line a frame
-		m_csv = std::fopen(p, "a");
+	if (!m_settings.timing_csv.empty()) { // diagnostic: one line a frame
+		m_csv = std::fopen(m_settings.timing_csv.c_str(), "a");
 		if (m_csv != nullptr) std::fprintf(m_csv, "id,render_w,render_h,output_w,output_h,reset,sharpen,gpu_ms,cpu_ms\n");
 	}
 	return true;
@@ -630,8 +627,8 @@ void Server::Teardown() {
 
 } // namespace
 
-void Serve(OwnedFd socket) {
-	Server(std::move(socket)).Run();
+void Serve(OwnedFd socket, const Settings& settings) {
+	Server(std::move(socket), settings).Run();
 }
 
 } // namespace Picture::Upscale::Fsr31

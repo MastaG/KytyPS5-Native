@@ -4,8 +4,10 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include "graphics/picture/base/ownedFd.h"
+#include "graphics/picture/upscale/fsr31/settings.h"
 
 namespace Picture::Upscale::Fsr31 {
 
@@ -13,8 +15,8 @@ namespace Picture::Upscale::Fsr31 {
 class Host {
 public:
 	// Serves the connection until Kyty closes its end, and has given everything back when it returns: server.h's Serve (tests: another).
-	using ServeFn = void (*)(OwnedFd socket);
-	explicit Host(ServeFn serve): serve_(serve) {}
+	using ServeFn = void (*)(OwnedFd socket, const Settings& settings);
+	Host(ServeFn serve, Settings settings): serve_(serve), settings_(std::move(settings)) {}
 
 	// Starts a server. Returns Kyty's end of its socket (SOCK_SEQPACKET, closed on exec), or -1: errno says why. Waits up to 5 s for the former
 	// server's end first, so that the two never hold their memory together.
@@ -32,6 +34,7 @@ private:
 	bool JoinHeld(double timeout_s);
 
 	const ServeFn        serve_;
+	const Settings       settings_;
 	std::mutex           mutex_; // for the two below, and held while waiting: who comes second gets the answer of what is then
 	std::thread          thread_;
 	std::shared_ptr<End> end_;

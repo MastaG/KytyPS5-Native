@@ -40,6 +40,7 @@
 #include "graphics/picture/memory/pauseRule.h"
 #include "graphics/picture/memory/room.h"
 #include "graphics/shader/shaderBindings.h"
+#include "graphics/picture/control/fsr31Settings.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "kernel/memory.h"
 #include "loader/renderDrsBounds.h"
@@ -535,7 +536,7 @@ void         FrameInputsDone(const Upscale::OwedFrame& f, bool reached);
 void         FrameServed(const Upscale::OwedFrame& f, const Upscale::FrameAnswer& a);
 // KYTY_HLX_DEFER_FREE: a stopped helper's images stay until the GPU has passed their last reader (RefDoneAddr).
 Upscale::SharedImages& g_images  = *new Upscale::SharedImages(g_control, {Gpu::ImportImage, Gpu::FreeImported}, HlxEnvOn("KYTY_HLX_DEFER_FREE"));
-Upscale::Fsr31::Host&  g_fsr31   = *new Upscale::Fsr31::Host(Upscale::Fsr31::Serve);
+Upscale::Fsr31::Host&  g_fsr31   = *new Upscale::Fsr31::Host(Upscale::Fsr31::Serve, Picture::Control::ReadFsr31Settings());
 Upscale::Session&      g_session = *new Upscale::Session({.paths       = HlxPaths(),
                                                           .tier        = HlxTier(),
                                                           .images      = g_images,

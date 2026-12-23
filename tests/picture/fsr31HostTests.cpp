@@ -24,7 +24,8 @@ bool Soon(Done done) {
 	return done();
 }
 
-void Serve(OwnedFd socket) {
+void Serve(OwnedFd socket, const Upscale::Fsr31::Settings& settings) {
+	CHECK(settings.graphics_queue && settings.timing_csv == "here");
 	const int now = ++g_serving;
 	if (now > g_most) g_most = now;
 	char name[16] {};
@@ -46,7 +47,7 @@ struct Watched {
 		});
 	}
 	~Watched() { LogSetSink(nullptr); }
-	Host host {Serve};
+	Host host {Serve, {.graphics_queue = true, .timing_csv = "here"}};
 };
 } // namespace
 

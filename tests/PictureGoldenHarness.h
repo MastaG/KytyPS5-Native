@@ -194,7 +194,7 @@ void SetSharpenStep(int, bool) {}
 namespace Picture::Upscale::Fsr31 {
 int  Host::Start() { return ::open("/dev/null", O_RDWR | O_CLOEXEC); } // (its end of the socket: send and recvmsg answer)
 bool Host::Join(double) { return true; }
-void Serve(OwnedFd) {}
+void Serve(OwnedFd, const Settings&) {}
 } // namespace Picture::Upscale::Fsr31
 namespace Common::ChildLauncher {
 std::vector<std::string> Environment() { return {}; }
