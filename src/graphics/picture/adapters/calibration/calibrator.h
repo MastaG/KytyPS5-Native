@@ -38,7 +38,8 @@ public:
 	// What was found; null while there is nothing. It never changes afterwards.
 	[[nodiscard]] const Findings* Found() const { return state_.load(std::memory_order_acquire) == State::Found ? &findings_ : nullptr; }
 
-	// While it is measured: a frame at the TAA's dispatch, with its user data, and its picture once the GPU has written it.
+	// While it is measured: a frame at the TAA, with its user data registers (`have`: a bit for each of the 32 that is known; the others are not
+	// read), and its picture once the GPU has written it.
 	void AtDispatch(uint64_t frame, const uint32_t* ud, uint32_t have, Size render);
 	void AddPicture(PictureSample sample); // one thread
 
@@ -46,7 +47,7 @@ private:
 	enum class State { NotRead, Measuring, Found, NotWanted };
 	struct Job {
 		uint64_t                 frame = 0;
-		std::array<uint32_t, 16> ud {};
+		std::array<uint32_t, 32> ud {};
 		uint32_t                 have = 0;
 		Size                     render;
 	};

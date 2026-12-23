@@ -592,32 +592,6 @@
       "text": "From the next start"
     }
   ],
-  "dlss_ratios": [
-    {
-      "ratio": 1.0,
-      "label": "DLAA"
-    },
-    {
-      "ratio": 1.3,
-      "label": "Ultra Quality"
-    },
-    {
-      "ratio": 1.5,
-      "label": "Quality"
-    },
-    {
-      "ratio": 1.7,
-      "label": "Balanced"
-    },
-    {
-      "ratio": 2.0,
-      "label": "Performance"
-    },
-    {
-      "ratio": 3.0,
-      "label": "Ultra Performance"
-    }
-  ],
   "preset_heights": [
     {
       "preset": "dlaa",

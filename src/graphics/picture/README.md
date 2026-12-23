@@ -37,12 +37,15 @@ pass) hold what only those two ways need. `passFilter` tells the scanner which p
 
 Rules, checked by `picture_rules_tests` (what still breaks them is listed in `tests/picture-rules-known.txt`, and that list only shrinks):
 
-1. An include points to its own or a lower layer.
-2. `getenv` only in `control/`.
+1. An include points to its own or a lower layer. What may be had from the rest of the emulator, and by whom, is a short list in the test (`kOutside`).
+2. `getenv` only in the source files of `control/`, not in its headers: their code runs wherever they are included.
 3. No title id in code (`control/imageOptionsCatalog.h` is generated from data and may hold them). What a title needs is data (`beta/title-profiles/README.md` names every field); what several titles need is a feature.
 4. At most 800 lines a file, 120 a function.
-5. State lives in an object with an owner, not in globals. (Not checked: read for it.)
+5. State lives in an object with an owner: no variable at namespace scope. What a function keeps (`static`) the test does not find, so read for it: the one
+   object of its kind, a count that limits or fills lines of the log, or the last number given out, and nothing else.
 6. A decision has a test that needs no GPU, no game and no helper program.
 
 Threads. RECORD translates or scans the game's commands; MARK reports the GPU's end marks; PRESENT shows pictures; each stage has one thread of its own.
-RECORD, MARK and PRESENT never wait, allocate GPU memory, read files or start programs. Nobody calls out of a module while holding its lock.
+RECORD, MARK and PRESENT never wait, allocate GPU memory, read files or start programs. Nobody calls out of a module while holding its lock, or
+does long work under a lock that one of the three takes; a line of the log that is made under such a lock is written after it (`LogLater`). Only the few
+lines of `gpu/`, about errors and reads, are written where they arise.

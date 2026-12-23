@@ -1,6 +1,7 @@
 #include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/picture/base/base.h"
 #include "picture/check.h"
+#include "picture/meanwhile.h"
 
 #include <cerrno>
 #include <filesystem>
@@ -181,6 +182,20 @@ PICTURE_TEST(HelperTierNote) {
 	tier.Started(1500, 400.0);
 	CHECK(tier.Note(400.0).empty()); // the first set: nothing to say, but the log line is written
 	CHECK(g_log.size() == 3 && g_log[2] == "{\"event\":\"hlx_tier\",\"tier\":0,\"set\":\"fast-m-std-k03\",\"skip_list\":[]}");
+}
+
+PICTURE_TEST(HelperTierNoteLockIsFreeForTheLog) { // (lockTests.cpp)
+	const Home  home("tier-lock");
+	HelperPaths p;
+	p.home = home.dir.string();
+	WriteLog(home, std::string(kLoaded) + kTier1, 1000);
+	TierNote                      at_start(p), later(p);
+	const PictureTests::Meanwhile other([&] { (void)at_start.Note(0), (void)later.Note(0); });
+	at_start.Started(1000, 0);
+	CHECK(other.AtOnce(1));
+	later.Started(2000, 0); // (what is there is a former helper's)
+	WriteLog(home, std::string(kLoaded) + kTier1, 2000);
+	CHECK(!later.Note(3.0).empty() && other.AtOnce(2));
 }
 
 // A log that never says it is not read for ever: 10 times, the first at the start.

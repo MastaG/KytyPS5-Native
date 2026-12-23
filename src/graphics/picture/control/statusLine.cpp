@@ -35,7 +35,7 @@ const Fallback* Find(const Plan& plan, const char* row) {
 
 // " · PSSR → HLX FSR 4.1.2 Lite → 2160p", or how the game's own upscaler reaches the output.
 std::string UpscalerText(const Plan& plan, const TitleCaps& caps, const ImageSettings& s) {
-	const bool        pssr_only = caps.pssr_path && !caps.profile;
+	const bool        pssr_only = caps.PssrOnly();
 	const bool        offered   = caps.profile || pssr_only;
 	const std::string games     = OptionLabel(RowKey::Upscaler, static_cast<int>(UpscalerKind::Game));
 	const Fallback*   instead   = Find(plan, "upscaler");

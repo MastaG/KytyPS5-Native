@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "graphics/picture/base/base.h"
 #include "graphics/picture/gpu/shaderClasses.h"
 
 namespace Picture::Adapters::Taa {
@@ -46,7 +47,7 @@ private:
 		List     list = List::None;
 	};
 	[[nodiscard]] Listing ListingOf(uint64_t hash) const;
-	void                  LogCandidate(uint64_t shader, uint64_t hash, List list, bool dispatch, const Now&);
+	void                  LogCandidate(uint64_t shader, uint64_t hash, List list, bool dispatch, const Now&, LogLater& say);
 
 	const Rules                 rules_;
 	Gpu::ShaderClasses<Listing> listings_ {4096};

@@ -353,6 +353,21 @@ PICTURE_TEST(GpuControlPageContents) {
 	CHECK(FakeKfd::The().freed == 0); // the GPU may read it until the process ends
 }
 
+// An entry a set does not have: said, and never another region, where a program or a table that the GPU reads would be written over.
+PICTURE_TEST(GpuControlPageKeepsToTheSet) {
+	const LogCapture log;
+	FakeKfd::Install();
+	ControlPage page;
+	CHECK(page.Open({}) && g_log.empty());
+	for (const Set& s: kSets) {
+		for (const uint32_t i: {s.count, s.count + 1, 0xffffffffu}) {
+			const uint64_t at = page.TableVa(s.id, i) - page.Va();
+			CHECK(at >= s.at && at + s.stride <= s.at + s.count * s.stride);
+		}
+	}
+	CHECK(g_log.find("\"what\":\"control buffer: no such entry\",\"set\":0,\"entry\":640") != std::string::npos);
+}
+
 // The guest's exit() runs static destructors while other threads still translate: what they write must stay an address the GPU can read.
 PICTURE_TEST(GpuKeptBuffersOutliveExit) {
 	FakeKfd::Install();

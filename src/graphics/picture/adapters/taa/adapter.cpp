@@ -28,9 +28,9 @@ Adapter::Adapter(const Facts::TitleProfile& title, const Options& options, Calib
     : title_(title), taa_(title.taa ? *title.taa : kNoTaa), options_(options), calibrator_(calibrator), diagnostics_(options.diagnostics) {}
 
 // ---- Which pass is it ----
-Adapter::Role Adapter::Classify(uint64_t shader, uint64_t hash) const {
+Adapter::Role Adapter::Classify(uint64_t shader, uint64_t hash, LogLater& say) const {
 	const auto log = [&](const char* event) {
-		LogJson("{\"event\":\"%s\",\"address\":\"0x%llx\",\"hash\":\"0x%016llx\"}", event, Llu(shader), Llu(hash));
+		say("{\"event\":\"%s\",\"address\":\"0x%llx\",\"hash\":\"0x%016llx\"}", event, Llu(shader), Llu(hash));
 	};
 	if (options_.log_shaders) log("taa_candidate");
 	if (hash == 0) return Role::Other;
@@ -41,14 +41,15 @@ Adapter::Role Adapter::Classify(uint64_t shader, uint64_t hash) const {
 	const auto& readers = taa_.readers;
 	if (std::find(readers.begin(), readers.end(), hash) != readers.end()) return Role::Reader;
 	if (!taa_.IsDraw() && taa_.converter && hash == taa_.converter->shader) {
-		LogJson("{\"event\":\"taa_output_consumer\",\"address\":\"0x%llx\"}", Llu(shader));
+		say("{\"event\":\"taa_output_consumer\",\"address\":\"0x%llx\"}", Llu(shader));
 		return Role::Converter;
 	}
 	return Role::Other;
 }
 Adapter::Role Adapter::RoleOf(uint64_t shader) {
 	if (shader == 0) return Role::Other;
-	return roles_.Of(shader, [this](uint64_t address, uint64_t hash) { return Classify(address, hash); }).value_or(Role::Other);
+	LogLater say;
+	return roles_.Of(shader, [&](uint64_t address, uint64_t hash) { return Classify(address, hash, say); }).value_or(Role::Other);
 }
 
 // The role is looked up once: a look at code that cannot be read now can cost the thread 1.5 ms.

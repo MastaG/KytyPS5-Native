@@ -66,6 +66,9 @@ struct TitleCaps {
 	bool mako_dynamic    = false; // and runs at the dynamic cadence
 
 	bool pro_mode_ok = false; // PS5 Pro mode starts a game on the native path (none yet)
+
+	// Without an upscaler profile Kyty's upscalers run on the game's PSSR path or not at all.
+	[[nodiscard]] bool PssrOnly() const { return pssr_path && !profile; }
 };
 
 // The player's choices, and what follows from them.

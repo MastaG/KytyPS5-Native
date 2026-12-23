@@ -70,8 +70,10 @@ Settings ParseFsr3Settings(Variable variable) {
 	return s;
 }
 
-Settings ReadFsr3Settings() {
-	return ParseFsr3Settings([](const char* name) -> const char* { return std::getenv(name); });
+const Settings& ReadFsr3Settings() {
+	// (never freed: threads that run on while the process ends still ask)
+	static const Settings& settings = *new Settings(ParseFsr3Settings([](const char* name) -> const char* { return std::getenv(name); }));
+	return settings;
 }
 
 } // namespace Picture::Control

@@ -35,7 +35,7 @@ private:
 	static constexpr size_t kMost = 16; // targets, and descriptors
 
 	Target*                   Find(uint64_t base);
-	void                      LogChoice(Size color, const Target* newest, bool found);
+	void                      LogChoice(Size color, const Target* newest, bool found, LogLater& say);
 	[[nodiscard]] std::string TargetList() const;
 
 	const uint64_t                   id_; // of this object, for what each thread remembers

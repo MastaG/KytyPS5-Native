@@ -680,12 +680,14 @@ set(kyty_image_options_src
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbackStore.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/imageOptions.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/makoVariant.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/menuFile.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionCosts.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionValues.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/planFile.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/statusLine.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/titles/renderSize.cpp"
 )
 add_executable(image_pipeline_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/ImagePipelineTests.cpp" ${kyty_image_options_src})
 target_link_libraries(image_pipeline_tests nlohmann_json::nlohmann_json)

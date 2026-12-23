@@ -27,11 +27,13 @@ void FallbackStore::Report(const std::string& row, const std::string& asked, con
 }
 
 void FallbackStore::Clear(const std::string& row) {
-	std::scoped_lock lock(m_mutex);
-	const auto       it = FindRow(m_all, row);
-	if (it == m_all.end()) return;
-	m_all.erase(it);
-	m_revision++;
+	{
+		std::scoped_lock lock(m_mutex);
+		const auto       it = FindRow(m_all, row);
+		if (it == m_all.end()) return;
+		m_all.erase(it);
+		m_revision++;
+	}
 	std::fprintf(stderr, "[image] fallback %s: runs as asked again\n", row.c_str());
 }
 

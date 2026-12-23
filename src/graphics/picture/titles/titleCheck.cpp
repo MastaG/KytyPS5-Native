@@ -41,10 +41,15 @@ bool IsProfiledTitle(const TitleProfile& title) {
 		same   = same && value == check.value;
 		record = record == 0 ? value : record;
 	}
-	if (title.render_sizes) {
+	if (const auto& at = title.render_sizes) {
 		std::array<Size, kEntries> table {};
-		if (!Gpu::Read(title.render_sizes->sizes, table.data(), sizeof(table))) return Refused("resolution table unreadable");
+		if (!Gpu::Read(at->sizes, table.data(), sizeof(table))) return Refused("resolution table unreadable");
 		same = same && IsLevelTable(table);
+		// The rest is read and written at every frame, straight through pointers. (Eight bytes each: a size, a pointer, two floats; an entry's four.)
+		for (const uint64_t place: {at->held, at->entry, at->sizes_at, at->now, at->scale}) {
+			uint32_t words[2] {};
+			if (!Gpu::Read(place, words, place == at->held || place == at->entry ? 4 : 8)) return Refused("resolution controller unreadable");
+		}
 	}
 	LogJson("{\"event\":\"fingerprint\",\"ok\":%d,\"profile\":\"%s\",\"record\":\"0x%llx\",\"checks\":%zu}", same ? 1 : 0, title.title.c_str(),
 	        static_cast<unsigned long long>(record), title.fingerprint.size());

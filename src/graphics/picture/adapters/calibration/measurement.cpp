@@ -25,22 +25,33 @@ void KeepNewest(std::map<uint64_t, T>& frames) {
 
 void Measurement::AddConstants(uint64_t frame, Size render, std::optional<Constants> constants) {
 	std::lock_guard lock(mutex_);
-	if (!constants) {
-		unread_++;
-		return;
+	if (arrived_.size() >= kKept) arrived_.pop_front();
+	arrived_.push_back({frame, render, std::move(constants)});
+}
+
+void Measurement::TakeArrived() {
+	std::deque<Arrived> arrived;
+	{
+		std::lock_guard lock(mutex_);
+		arrived.swap(arrived_);
 	}
-	constants_[frame] = std::move(*constants);
-	render_           = render;
+	for (Arrived& a: arrived) {
+		if (!a.constants) {
+			unread_++;
+			continue;
+		}
+		constants_[a.frame] = std::move(*a.constants);
+		render_             = a.render;
+	}
 	KeepNewest(constants_);
 }
 
 Measurement::Counts Measurement::Seen() const {
-	std::lock_guard lock(mutex_);
 	return {.constants = constants_.size(), .shifts = shifts_.size()};
 }
 
 std::optional<Findings> Measurement::AddPicture(PictureSample s) {
-	std::lock_guard lock(mutex_);
+	TakeArrived();
 	pictures_++;
 	if (s.input_mean > 1e-6 && s.output_mean > 0.0) {
 		ratios_[s.frame] = s.output_mean / s.input_mean;

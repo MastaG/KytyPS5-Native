@@ -55,8 +55,9 @@ public:
 	explicit WriterSearch(const Outside& outside): m_outside(outside) {}
 
 	// The thread that shows pictures, at each flip of the main output. True: a look is due, and Begin starts it with the display buffers there are.
+	// Neither waits: while a pass is looked at, which may read a shader, Flip lets the look last a flip longer, and Begin leaves it to the next flip.
 	[[nodiscard]] bool Flip(bool writer_seen);
-	void               Begin(std::vector<Surface> surfaces);
+	void               Begin(const std::vector<Surface>& surfaces);
 	// The threads that scan or translate commands, before the two below. One load while nothing is looked for.
 	[[nodiscard]] bool Looks() const { return m_looks.load(std::memory_order_acquire); }
 	void               Look(const Pass& pass);
@@ -84,7 +85,7 @@ private:
 	std::string        Name(const Pass& pass, uint64_t hash) const;
 	std::string        Text(const Hit& hit) const;
 	void               Note(std::string what);
-	void               End();
+	void               End(LogLater& say);
 
 	const Outside     m_outside;
 	std::atomic<bool> m_looks {false};

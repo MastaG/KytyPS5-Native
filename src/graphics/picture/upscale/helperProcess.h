@@ -4,6 +4,7 @@
 // ends when Kyty closes that. One process serves one network, because memory is not given back inside it: another network, another process.
 #pragma once
 #include "common/childLauncher.h"
+#include "graphics/picture/base/base.h"
 #include "graphics/picture/base/ownedFd.h"
 #include "graphics/picture/upscale/sessionState.h"
 
@@ -76,7 +77,7 @@ public:
 	std::string Note(double now);
 
 private:
-	void Read(double now);
+	void Read(double now, LogLater& say);
 
 	std::mutex  mutex_;
 	std::string log_; // empty: there is none

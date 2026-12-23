@@ -75,10 +75,6 @@ def generate(cat):
     w("\tconst char* key;")
     w("\tconst char* text;")
     w("};")
-    w("struct DlssRatio {")
-    w("\tdouble      ratio;")
-    w("\tconst char* label;")
-    w("};")
     w("struct PresetHeight {")
     w("\tconst char* preset;")
     w("\tint         height;")
@@ -128,10 +124,6 @@ def generate(cat):
     w("inline constexpr Text kWhen[] = {")
     for x in cat["when"]:
         w("    {%s, %s}," % (cstr(x["key"]), cstr(x["text"])))
-    w("};")
-    w("inline constexpr DlssRatio kDlssRatios[] = {")
-    for x in cat["dlss_ratios"]:
-        w("    {%s, %s}," % (repr(float(x["ratio"])), cstr(x["label"])))
     w("};")
     w("inline constexpr PresetHeight kPresetHeights[] = {")
     for x in cat["preset_heights"]:

@@ -3,7 +3,6 @@
 #include "graphics/native_gpu/shaderStoresOf.h"
 #include "graphics/picture/gpu/guestRead.h"
 
-#include <utility>
 #include <variant>
 #include <vector>
 
@@ -43,7 +42,7 @@ void LedgerWritersFlip(const FlipFrame& ledger) {
 	if (!LedgerWriters().Flip(why == nullptr || *why != NoFrame::UnseenWriter)) return;
 	std::vector<WriterSearch::Surface> surfaces;
 	for (const auto& [base, bytes]: TheFlipLedger().Surfaces()) surfaces.push_back({base, bytes});
-	LedgerWriters().Begin(std::move(surfaces));
+	LedgerWriters().Begin(surfaces);
 }
 
 } // namespace Picture

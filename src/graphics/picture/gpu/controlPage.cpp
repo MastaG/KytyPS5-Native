@@ -3,15 +3,18 @@
 #if defined(__linux__)
 #include "graphics/picture/base/base.h"
 
-#include <cassert>
 #include <cstring>
 
 namespace Picture::Gpu {
 
 uint32_t ControlPage::Place(SetId set, uint32_t i) {
 	const Set& s = Get(set);
-	assert(i < s.count); // (past the end is another region: a program, or a table the GPU is reading)
-	return s.at + i * s.stride;
+	if (i < s.count) return s.at + i * s.stride;
+	// A mistake of the caller's. Past the end is another region, a program or a table the GPU is reading, and writing there stops the GPU. An
+	// entry of the set's own at worst shows a wrong picture.
+	static FirstFew tell {4};
+	if (tell()) LogJson("{\"event\":\"error\",\"what\":\"control buffer: no such entry\",\"set\":%u,\"entry\":%u}", static_cast<unsigned>(set), i);
+	return s.at + i % s.count * s.stride;
 }
 
 bool ControlPage::Open(const Options& options) {

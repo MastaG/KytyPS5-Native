@@ -10,7 +10,7 @@
 
 namespace Picture::Gpu {
 
-// Where a table lies: in entry `i` of a set, or `offset` bytes further when an entry holds several.
+// Where a table lies: in entry `i` of a set, below its count (Get(set).count), or `offset` bytes further when an entry holds several.
 struct TableRef {
 	SetId    set;
 	uint32_t i = 0, offset = 0;

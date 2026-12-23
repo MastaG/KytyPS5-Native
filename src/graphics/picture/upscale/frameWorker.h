@@ -67,6 +67,7 @@ public:
 	[[nodiscard]] const Gates& GateWords() const { return gates_; }
 
 	// ---- The thread that translates; under the lock Session::StopWhenDrained's question takes ----
+	// With as many waited for as there are slots the oldest is given up, as if its inputs had not been reached: its slot is this frame's now.
 	void Owe(std::shared_ptr<OwedFrame> frame);
 
 	// ---- Any thread ----
@@ -78,13 +79,15 @@ public:
 	void InputsDone(uint64_t id, bool reached);
 	// The game's commands up to the gate are with the kernel, which signals `fence` at their end.
 	void Submitted(uint64_t id, OwnedFd fence);
-	// `reached` false: the reader was given up. What it reads may still be read then: its slot stays taken for good, and a stop leaves the images.
+	// `reached` false: the reader was given up. What it reads may still be read then: its slot stays taken, and a stop leaves the images. Until a
+	// later one is passed: every late reader is on the graphics ring, which runs its commands in order.
 	void ReaderPassed(uint64_t id, bool reached);
 
 private:
 	struct Owed {
 		std::shared_ptr<OwedFrame> frame;
 		bool                       opened = false;
+		bool                       given_up = false; // by Owe, for a newer one's sake: the worker has been told, nobody waits for its inputs
 	};
 	struct LateReader {
 		uint64_t id          = 0; // 0: none
@@ -144,7 +147,7 @@ private:
 	alignas(64) Gates gates_ {};
 
 	mutable std::mutex                  owed_mutex_;
-	std::map<uint64_t, Owed>            owed_;         // in the order in which the server gets them
+	std::map<uint64_t, Owed>            owed_;         // in the order in which the server gets them; kSlots of them, and those given up that the worker has yet to let go
 	std::array<LateReader, Gpu::kSlots> readers_ {};   // by slot
 	uint32_t                            given_up_in_ = 0; // the last run with a frame whose inputs were given up; 0: none
 

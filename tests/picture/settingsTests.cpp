@@ -1,5 +1,6 @@
 #include "graphics/picture/control/automaticStart.h"
 #include "graphics/picture/control/optionRows.h"
+#include "graphics/picture/control/imageOptionsCatalog.h"
 #include "graphics/picture/control/settings.h"
 #include "picture/check.h"
 
@@ -34,6 +35,25 @@ Choices With(UpscalerKind up, Preset preset, int level, int output_h = 0) {
 }
 constexpr ChangeFacts kTable {.sizing = {.table = true}};
 } // namespace
+
+// A preset is a key and a height in the catalog, for the menu, the loader and Decky, and a ratio in the run: they have to be the same size.
+PICTURE_TEST(PresetsOfTheCatalogAndOfTheRun) {
+	int n = 0;
+	for (const auto& p: Catalog::kPresetHeights) {
+		const auto preset = PresetOfKey(p.preset);
+		CHECK(preset && *preset != Preset::Dynamic && *preset != Preset::Custom);
+		CHECK(Titles::LevelSize(Titles::LevelOfPreset(*preset, Titles::kFullLines, {.table = true})).h == static_cast<uint32_t>(p.height));
+		n++;
+	}
+	CHECK(n == 6 && PresetOfKey("dynamic") == Preset::Dynamic && !PresetOfKey("custom") && !PresetOfKey(""));
+	CHECK(PresetOfKey("dlaa") == Preset::Dlaa && PresetOfKey("quality") == Preset::Quality && PresetOfKey("ultra_performance") == Preset::UltraPerformance);
+}
+
+PICTURE_TEST(StartFactsNobodyFilledIn) {
+	const Quiet quiet;
+	const auto  s = StartWith({}, {.upscaler = UpscalerKind::HlxFull}, {});
+	CHECK(s.choices.upscaler == UpscalerKind::HlxFull && !s.full_missing);
+}
 
 PICTURE_TEST(SettingsKeys) {
 	CHECK(UpscalerOfKey("hlx_fsr4") == UpscalerKind::Hlx && UpscalerOfKey("hlx_dlss_e") == UpscalerKind::HlxDlss);

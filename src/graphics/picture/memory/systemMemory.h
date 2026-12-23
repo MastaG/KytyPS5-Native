@@ -23,7 +23,7 @@ struct SystemMemory {
 SystemMemory ReadSystemMemory(bool with_gpu);
 long         AvailableMiB(); // MemAvailable alone, for log lines
 
-// The files' own formats, apart from reading them (tests/PictureMemoryTests.cpp).
+// The files' own formats, apart from reading them (tests/picture/memoryTests.cpp).
 SystemMemory ParseSystemMemory(std::string_view meminfo, std::string_view self_status, std::string_view pressure);
 
 } // namespace Picture::Memory

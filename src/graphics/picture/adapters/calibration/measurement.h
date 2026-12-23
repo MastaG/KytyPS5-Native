@@ -7,6 +7,7 @@
 //   Depth     reversed or not, by where most of its values lie.
 #pragma once
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -31,17 +32,23 @@ public:
 	};
 	explicit Measurement(Rules rules): rules_(std::move(rules)) {}
 
-	// The two halves of a frame, from different threads: its constants (nothing: they could not be read), and later its picture. The picture's
-	// call may give the verdict; nothing is to be asked after that.
+	// The two halves of a frame. Its constants (nothing: they could not be read), from a thread that must not wait: they are only put down.
+	// Later its picture, from one other thread, which does all the work here. That call may give the verdict; nothing is to be asked after that.
 	void                    AddConstants(uint64_t frame, Size render, std::optional<Constants> constants);
 	std::optional<Findings> AddPicture(PictureSample sample);
 
 	struct Counts {
 		size_t constants = 0, shifts = 0; // frames
 	};
-	[[nodiscard]] Counts Seen() const;
+	[[nodiscard]] Counts Seen() const; // by the last picture, on its thread
 
 private:
+	struct Arrived { // the arguments of AddConstants
+		uint64_t                 frame = 0;
+		Size                     render;
+		std::optional<Constants> constants;
+	};
+	void                                   TakeArrived();
 	void                                   MeasureShift(const PictureSample&);
 	std::optional<JitterFit>               JitterByPicture();
 	void                                   FitShifts();
@@ -51,10 +58,11 @@ private:
 	[[nodiscard]] std::optional<Shift>     ShiftBetween(uint64_t before, uint64_t after) const;
 	[[nodiscard]] std::optional<JitterFit> ClearFit() const;
 
-	const Rules        rules_;
-	mutable std::mutex mutex_; // over all below
+	const Rules         rules_;
+	std::mutex          mutex_; // over the next one alone
+	std::deque<Arrived> arrived_; // since the last picture, the newest kKept
 
-	// By frame, the newest kKept.
+	// The thread's that adds the pictures. By frame, the newest kKept.
 	std::map<uint64_t, Constants> constants_;
 	std::map<uint64_t, double>    ratios_; // output brightness by input brightness
 	std::map<uint64_t, Shift>     shifts_; // from the frame before

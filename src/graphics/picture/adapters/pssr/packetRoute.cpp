@@ -64,14 +64,15 @@ void PacketRoute::ProjectionSeen(const float (&projection)[16]) {
 }
 
 float PacketRoute::FieldOfView(const Arrival& packet, bool wanted) {
+	LogLater        say;
 	std::lock_guard lock(mutex_);
 	if (!std::exchange(projection_new_, false) || !wanted) return 0;
 	Upscale::CameraPlanes camera;
 	const bool            matched = MatchProjection(packet.r, packet.e, projection_, &camera);
 	const uint64_t        n       = matched ? ++matched_ : ++missed_;
 	if (n <= 2 || (matched_ + missed_) % 1800 == 0) {
-		LogJson("{\"event\":\"pssr_live_fov\",\"matched\":%d,\"fov\":%.6g,\"near\":%.6g,\"far\":%.6g,\"matches\":%llu,\"misses\":%llu}", matched ? 1 : 0,
-		        camera.fov_y, camera.near_plane, camera.far_plane, Ull(matched_), Ull(missed_));
+		say("{\"event\":\"pssr_live_fov\",\"matched\":%d,\"fov\":%.6g,\"near\":%.6g,\"far\":%.6g,\"matches\":%llu,\"misses\":%llu}", matched ? 1 : 0,
+		    camera.fov_y, camera.near_plane, camera.far_plane, Ull(matched_), Ull(missed_));
 	}
 	return matched ? camera.fov_y : 0;
 }
@@ -80,8 +81,10 @@ void PacketRoute::NoteColourWay(const Arrival& packet, const CapturedFrame& s, c
 	if (why_not_compressed != nullptr && tell_not_compressed_()) {
 		LogJson("{\"event\":\"pssr_tonemap_bridge\",\"active\":0,\"reason\":\"%s\",\"exposure\":%s}", why_not_compressed, Describe(packet.r.exposure).c_str());
 	}
-	std::lock_guard lock(mutex_);
-	if (std::exchange(told_pack_, static_cast<int>(s.pssr_pack)) == static_cast<int>(s.pssr_pack)) return;
+	{
+		std::lock_guard lock(mutex_);
+		if (std::exchange(told_pack_, static_cast<int>(s.pssr_pack)) == static_cast<int>(s.pssr_pack)) return;
+	}
 	LogJson("{\"event\":\"pssr_pack\",\"cb_sil\":%d,\"tonemap_bridge\":%d,\"flags\":%u}", (s.pssr_pack & kPackCbSil) != 0 ? 1 : 0,
 	        (s.pssr_pack & kPackTonemap) != 0 ? 1 : 0, s.pssr_flags);
 }
@@ -104,7 +107,7 @@ void PacketRoute::HandedOver(const Step& step) {
 
 void PacketRoute::Done(const Arrival& packet, Outcome outcome, Reason reason, Mode mode, double now) {
 	if (outcome != Outcome::None && written_ != nullptr) written_(packet.r.output);
-	std::lock_guard lock(mutex_);
+	std::unique_lock lock(mutex_);
 	if (outcome == Outcome::Upscaled) {
 		upscaled_.fetch_add(1);
 		status_.plain_since_ms = 0;
@@ -123,7 +126,9 @@ void PacketRoute::Done(const Arrival& packet, Outcome outcome, Reason reason, Mo
 		unwritten_since_ms_  = 0;
 		status_.unwritten_ms = 0;
 	}
-	if (gate_.Take(Kind(packet.r, packet.Ext(), packet.verdict) ^ (static_cast<uint64_t>(outcome) << 62u))) Log(packet, outcome, reason, mode);
+	const bool logged = gate_.Take(Kind(packet.r, packet.Ext(), packet.verdict) ^ (static_cast<uint64_t>(outcome) << 62u));
+	lock.unlock(); // (the line is long and goes to a file)
+	if (logged) Log(packet, outcome, reason, mode);
 }
 
 PacketRoute::Status PacketRoute::Now() const {

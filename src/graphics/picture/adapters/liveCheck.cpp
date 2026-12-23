@@ -54,7 +54,6 @@ Json ToJson(const CheckedTitle& title, const CheckResult& result) {
 	j["schema_version"]            = 1;
 	j["sha256"]                    = title.sha256;
 	j["title"]                     = title.title;
-	j["adapter"]                   = "ffx_agc_fsr3upscaler_v1";
 	j["runtime_bindings_verified"] = result.passed;
 	j["verified_invocations"]      = result.good;
 	j["rejected_invocations"]      = result.refused;
