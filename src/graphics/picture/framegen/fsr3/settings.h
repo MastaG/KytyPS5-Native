@@ -17,14 +17,14 @@ struct DumpSettings {
 struct Settings {
 	// Optical flow looks at the frame at this fraction of its width and height: 2 or 4.
 	uint32_t flow_divisor = 2;
-	// Fixed 2x (dmorazasanchez's idea): optical flow samples the frame itself at its own grid, with the filter a blit would use, instead of a
+	// Fixed 2x (dmorazasanchez, a49d9386c): optical flow samples the frame itself at its own grid, with the filter a blit would use, instead of a
 	// small copy made every frame: one blit, its barriers and an image (8 MiB at 4K) less. The dynamic cadence always makes the copy: there
 	// the frame is a transfer source while optical flow runs.
 	bool flow_from_frame = true;
 	// The game's motion vectors are checked against the pictures (motionCheck.h).
 	bool motion_check = true;
 	// The check's small copy of the frame is scaled from optical flow's copy where that is large enough, a quarter of the reads at divisor 2
-	// (dmorazasanchez). Two filter steps instead of one, so not the same bits. Never together with flow_from_frame.
+	// (dmorazasanchez, 4ef35f53). Two filter steps instead of one, so not the same bits. Never together with flow_from_frame.
 	bool check_from_flow_copy = false;
 	// Frames higher than this are generated at this height and scaled back up: 720, 1080 or 1440; 0: at their own size.
 	uint32_t working_height = 0;

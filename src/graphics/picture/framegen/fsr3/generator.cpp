@@ -10,6 +10,7 @@
 #include "graphics/picture/framegen/fsr3/workingSize.h"
 
 #include <algorithm>
+#include <optional>
 #include <string>
 
 namespace Picture::FrameGen::Fsr3 {
@@ -69,8 +70,8 @@ struct Generator::Impl {
 	bool     reset         = true; // the next frame (dynamic: the next pair) does not follow the last one
 	bool     prime         = true; // dynamic: nothing to generate from yet, the next Generate only fills the history
 
-	vk::Format   told_format = vk::Format::eUndefined; // the last frame TellNotTaken spoke of
-	vk::Extent2D told_size {};
+	std::optional<vk::Format> told_format; // the last frame TellNotTaken spoke of
+	vk::Extent2D              told_size {};
 };
 
 Generator::Impl::~Impl() {

@@ -28,7 +28,7 @@ constexpr Size ShrunkSize(Size frame, uint32_t working_height) {
 	return {static_cast<uint32_t>(static_cast<uint64_t>(frame.w) * working_height / frame.h), working_height};
 }
 
-// FidelityFX takes no smaller frame.
+// Kyty's own lower limit, not one of FidelityFX.
 constexpr bool LargeEnough(Size frame) {
 	return frame.w >= 64 && frame.h >= 64;
 }
