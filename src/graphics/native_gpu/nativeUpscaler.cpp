@@ -18,6 +18,8 @@
 #include "graphics/native_gpu/upscaler/temporalInputs.h"
 #include "loader/systemContent.h"
 #include "graphics/native_gpu/upscaler/titleProfile.h"
+#include "graphics/picture/adapters/fsr3Description.h"
+#include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/imageLayout.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/gpu/controlPage.h"
@@ -131,11 +133,11 @@ void Name(uint64_t va, char (&out)[65]) {
 }
 
 // ---- Named FSR3 host contract (verified offsets from the dispatch description at 0x900014fd0) ---
-// The first seven come from the dispatch description; the last two are FSR3's own prepare_inputs
+// The first seven are in the dispatch description (fsr3Description.h); the last two are FSR3's own prepare_inputs
 // outputs (named UAV bindings of that job), captured only as a cross-check of the input reads.
 enum Res : unsigned { kColor, kDepth, kMotion, kExposure, kReactive, kComposition, kOutput, kDilatedMotion, kDilatedDepth, kResCount };
 constexpr unsigned    kSourceCount        = 7;
-constexpr unsigned    kOffsets[kResCount] = {8, 0xb8, 0x168, 0x218, 0x2c8, 0x378, 0x638};
+static_assert(std::size(Picture::Fsr3Description::kImages) == kSourceCount);
 constexpr const char* kNames[kResCount]   = {"r_input_color_jittered", "r_input_depth",
                                              "r_input_motion_vectors", "r_input_exposure",
                                              "r_reactive_mask",        "r_transparency_and_composition_mask",
@@ -171,13 +173,7 @@ struct Snapshot {
 	std::array<Resource, kResCount> res {};
 	std::array<std::array<uint32_t, 2>, kResCount> dims {}; // this frame's packed extent per resource
 	std::array<uint32_t, 4>    mv_view {}; // (taa.motion_reconstruction) the view constant buffer's V#, read at the TAA's dispatch
-	std::array<uint8_t, 0x730> p {};
-	template <class T>
-	T Field(unsigned o) const {
-		T x {};
-		std::memcpy(&x, p.data() + o, sizeof(x));
-		return x;
-	}
+	Picture::Upscale::FrameNumbers n;
 };
 
 enum class Mode { Off, Probe, Roundtrip, Passthrough, Hlx };
@@ -993,8 +989,8 @@ bool EnsureControl() {
 // frame by frame (loader/pssrUnlock.h DynamicInputs, PPSA07631), at least the largest size its dynamic resolution allows
 // now, so the size can change without a new layout (as the TAA route lays out for dynamic resolution).
 void PssrRegionSize(const Snapshot& s, uint32_t* w, uint32_t* h) {
-	*w = s.Field<uint32_t>(0x6f8);
-	*h = s.Field<uint32_t>(0x6fc);
+	*w = s.n.render.w;
+	*h = s.n.render.h;
 	if (Loader::PssrUnlock::DynamicInputs()) {
 		uint32_t mw = 0, mh = 0;
 		Loader::PssrUnlock::MaxRender(&mw, &mh);
@@ -1021,7 +1017,7 @@ Picture::Upscale::LayoutFacts LayoutFactsOf(const Snapshot& s) {
 		// (a velocity that mv_ue4.s converts is read through its own T#: its format was checked at the capture)
 		to.usable      = r.present && (Prof().taa_mv_reconstruct && i == kMotion ? Plain2DShape(r.t) : Plain2D(r.t));
 	}
-	f.output       = {s.Field<uint32_t>(0x700), s.Field<uint32_t>(0x704)};
+	f.output       = {s.n.output.w, s.n.output.h};
 	f.upscales     = GetMode() == Mode::Hlx;
 	f.output_lines = static_cast<uint32_t>(TargetHeight(static_cast<UpscalerKind>(g_upscaler.load()), g_output_h.load()));
 	if (const auto level = LevelSize(g_level.load()); level.first != 0 && (f.output == Picture::Size {3840, 2160} || StartupSized())) {
@@ -1536,8 +1532,8 @@ bool FgReady(const Snapshot& s) {
 	int st = g_fg.state.load(std::memory_order_acquire);
 	if (st == 0 && FgGuidesWanted()) {
 		g_fg.state.store(1, std::memory_order_release);
-		const uint32_t out_w = Prof().taa_hl_hash != 0 ? std::max(3840u, s.Field<uint32_t>(0x700)) : s.Field<uint32_t>(0x700);
-		const uint32_t out_h = Prof().taa_hl_hash != 0 ? std::max(2160u, s.Field<uint32_t>(0x704)) : s.Field<uint32_t>(0x704);
+		const uint32_t out_w = Prof().taa_hl_hash != 0 ? std::max(3840u, s.n.output.w) : s.n.output.w;
+		const uint32_t out_h = Prof().taa_hl_hash != 0 ? std::max(2160u, s.n.output.h) : s.n.output.h;
 		uint32_t       w = out_w, h = out_h;
 		const auto     level = LevelSize(g_level.load()); // (presets apply to 4K output only: see ApplyLevel)
 		if (w == 3840 && h == 2160 && level.first != 0) {
@@ -1716,24 +1712,24 @@ void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std:
 	f.render_w   = w;
 	f.render_h   = h;
 	f.factor     = factor;
-	f.output_w   = s.Field<uint32_t>(0x700);
-	f.output_h   = s.Field<uint32_t>(0x704);
+	f.output_w   = s.n.output.w;
+	f.output_h   = s.n.output.h;
 	// The title's vectors are in UV units, its scale and jitter in render pixels: both for the reduced size here.
-	f.jitter[0]  = s.Field<float>(0x6e8) * static_cast<float>(ow) / static_cast<float>(w);
-	f.jitter[1]  = s.Field<float>(0x6ec) * static_cast<float>(oh) / static_cast<float>(h);
-	f.mv_scale[0] = s.Field<float>(0x6f0) * static_cast<float>(ow) / static_cast<float>(w);
-	f.mv_scale[1] = s.Field<float>(0x6f4) * static_cast<float>(oh) / static_cast<float>(h);
+	f.jitter[0]  = s.n.jitter[0] * static_cast<float>(ow) / static_cast<float>(w);
+	f.jitter[1]  = s.n.jitter[1] * static_cast<float>(oh) / static_cast<float>(h);
+	f.mv_scale[0] = s.n.motion_scale[0] * static_cast<float>(ow) / static_cast<float>(w);
+	f.mv_scale[1] = s.n.motion_scale[1] * static_cast<float>(oh) / static_cast<float>(h);
 	if (Prof().taa_display_mirror_x && s.stage != 5) {
 		// The guides' samples were mirrored by fg_guides.s. Reflect X displacements and jitter too; their Y convention
 		// stays the title's. Keep the title's native convention for HLX, which operates before the final composite.
 		f.mv_scale[0] = -f.mv_scale[0];
 		f.jitter[0]   = -f.jitter[0];
 	}
-	f.frame_ms   = s.Field<float>(0x710);
-	f.reset      = s.Field<uint8_t>(0x718) != 0;
-	f.near_plane = s.Field<float>(0x71c);
-	f.far_plane  = s.Field<float>(0x720);
-	f.fov_y      = s.Field<float>(0x724);
+	f.frame_ms   = s.n.frame_ms;
+	f.reset      = s.n.reset != 0;
+	f.near_plane = s.n.near_plane;
+	f.far_plane  = s.n.far_plane;
+	f.fov_y      = s.n.fov_y;
 	if (s.stage == kPssrStage && s.pssr_range[0] > 0.0f && s.pssr_range[1] > s.pssr_range[0]) {
 		// (PSSR route) The packet's depth_range: PPSA38500's projection near and far planes (David's 1c53e545a matched them
 		// against the scene's projection matrix). The FOV stays the profile's: the packet carries none.
@@ -2491,28 +2487,28 @@ void Worker() {
 		f.rh           = s.dims[kColor][1];
 		f.ow           = std::min(s.dims[kOutput][0], g_layout.region[kOutput].w); // (the output resolution setting)
 		f.oh           = std::min(s.dims[kOutput][1], g_layout.region[kOutput].h);
-		f.jitter[0]    = s.Field<float>(0x6e8);
-		f.jitter[1]    = s.Field<float>(0x6ec);
-		f.mv_scale[0]  = s.Field<float>(0x6f0);
-		f.mv_scale[1]  = s.Field<float>(0x6f4);
-		f.frame_ms     = s.Field<float>(0x710);
-		f.pre_exposure = s.Field<float>(0x714);
+		f.jitter[0]    = s.n.jitter[0];
+		f.jitter[1]    = s.n.jitter[1];
+		f.mv_scale[0]  = s.n.motion_scale[0];
+		f.mv_scale[1]  = s.n.motion_scale[1];
+		f.frame_ms     = s.n.frame_ms;
+		f.pre_exposure = s.n.pre_exposure;
 		// A history reset is taken by the first message of the frame (a recorded one keeps it in the snapshot, so the
 		// frame sent instead of a prepared one carries it too).
 		if (g_hlx_reset.exchange(false)) {
-			s.p[0x718] = 1u;
+			s.n.reset = 1u;
 		}
-		f.reset        = s.Field<uint8_t>(0x718);
+		f.reset        = s.n.reset;
 		const int up   = g_hlx_kind.load(); // (not the choice: a frame let in before a change still goes to the old helper)
 		f.backend      = up == static_cast<int>(UpscalerKind::HlxDlss) ? Wire::kBackendHlxDlss
 		                 : up == static_cast<int>(UpscalerKind::Fsr3)  ? Wire::kBackendFsr3
 		                                                               : Wire::kBackendHlxFsr4;
-		f.camera_near     = s.Field<float>(0x71c);
-		f.camera_far      = s.Field<float>(0x720);
-		f.fov_y           = s.Field<float>(0x724);
-		f.meters_per_unit = s.Field<float>(0x728);
-		f.sharpen         = s.Field<uint8_t>(0x708);
-		f.sharpness       = s.Field<float>(0x70c);
+		f.camera_near     = s.n.near_plane;
+		f.camera_far      = s.n.far_plane;
+		f.fov_y           = s.n.fov_y;
+		f.meters_per_unit = s.n.metres_per_unit;
+		f.sharpen         = s.n.sharpen;
+		f.sharpness       = s.n.sharpness;
 		// A Kyty upscaler (FSR 3.1's RCAS, the HLX helper's FSR 4 and DLSS sharpening, hlx_server.cpp): the Sharpening
 		// row's for this game, else (-1, Game) what the title passes its own upscaler (a TAA title passes none:
 		// TaaCapture fills its description with sharpening off).
@@ -2660,8 +2656,8 @@ void Worker() {
 				LogJson("{\"event\":\"framegen_boundary\",\"invocation\":%llu,\"reached\":%d,\"set\":%d,\"render\":[%u,%u],"
 				        "\"near\":%.6g,\"far\":%.6g,\"fov\":%.6g,\"frame_ms\":%.4g,\"mv_scale\":[%.6g,%.6g],\"jitter\":[%.4g,%.4g]}",
 				        static_cast<unsigned long long>(w.id), w.reached ? 1 : 0, s->fg_set, s->dims[kDepth][0], s->dims[kDepth][1],
-				        s->Field<float>(0x71c), s->Field<float>(0x720), s->Field<float>(0x724), s->Field<float>(0x710),
-				        s->Field<float>(0x6f0), s->Field<float>(0x6f4), s->Field<float>(0x6e8), s->Field<float>(0x6ec));
+				        s->n.near_plane, s->n.far_plane, s->n.fov_y, s->n.frame_ms,
+				        s->n.motion_scale[0], s->n.motion_scale[1], s->n.jitter[0], s->n.jitter[1]);
 			}
 			continue;
 		}
@@ -2700,14 +2696,14 @@ void Worker() {
 		}
 		if (w.id <= 4 || w.id % 600 == 0) {
 			LogJson("{\"event\":\"camera\",\"invocation\":%llu,\"near\":%.6g,\"far\":%.6g,\"fov\":%.6g,\"meters\":%.6g,\"sharpen\":%u,\"sharpness\":%.4g}",
-			        static_cast<unsigned long long>(w.id), s->Field<float>(0x71c), s->Field<float>(0x720), s->Field<float>(0x724),
-			        s->Field<float>(0x728), s->Field<uint8_t>(0x708), s->Field<float>(0x70c));
+			        static_cast<unsigned long long>(w.id), s->n.near_plane, s->n.far_plane, s->n.fov_y,
+			        s->n.metres_per_unit, s->n.sharpen, s->n.sharpness);
 			LogJson("{\"event\":\"boundary\",\"invocation\":%llu,\"mode\":\"%s\",\"render\":[%u,%u],\"output\":[%u,%u],\"jitter\":[%.6g,%.6g],"
 			        "\"mv_scale\":[%.6g,%.6g],\"pre_exposure\":%.6g,\"reset\":%d,\"frame_ms\":%.4g}",
-			        static_cast<unsigned long long>(w.id), ModeName(mode), s->Field<uint32_t>(0x6f8), s->Field<uint32_t>(0x6fc),
-			        s->Field<uint32_t>(0x700), s->Field<uint32_t>(0x704), s->Field<float>(0x6e8), s->Field<float>(0x6ec),
-			        s->Field<float>(0x6f0), s->Field<float>(0x6f4), s->Field<float>(0x714), s->Field<uint8_t>(0x718),
-			        s->Field<float>(0x710));
+			        static_cast<unsigned long long>(w.id), ModeName(mode), s->n.render.w, s->n.render.h,
+			        s->n.output.w, s->n.output.h, s->n.jitter[0], s->n.jitter[1],
+			        s->n.motion_scale[0], s->n.motion_scale[1], s->n.pre_exposure, s->n.reset,
+			        s->n.frame_ms);
 		}
 		if (mode == Mode::Hlx) {
 			static double   sum_rt = 0, sum_gpu = 0, sum_hlx = 0, max_rt = 0;
@@ -3595,7 +3591,7 @@ std::string Implausible(const Snapshot& s) {
 			return b;
 		}
 	}
-	const uint32_t rw = s.Field<uint32_t>(0x6f8), rh = s.Field<uint32_t>(0x6fc), ow = s.Field<uint32_t>(0x700), oh = s.Field<uint32_t>(0x704);
+	const uint32_t rw = s.n.render.w, rh = s.n.render.h, ow = s.n.output.w, oh = s.n.output.h;
 	const auto&    c = s.res[kColor].t;
 	const auto&    o = s.res[kOutput].t;
 	if (Prof().taa && c.Base40() == o.Base40()) return "output is its colour input (a pass in place, not a temporal resolve)";
@@ -3739,8 +3735,8 @@ void NoteInvocation(const Snapshot& s) {
 	{
 		std::lock_guard lock(g_check_mutex);
 		for (unsigned i = 0; i < kSourceCount; i++) g_check_formats[i] = static_cast<uint32_t>(s.res[i].t.Format());
-		g_check_render = (s.Field<uint32_t>(0x6f8) << 16u) | (s.Field<uint32_t>(0x6fc) & 0xffffu);
-		g_check_output = (s.Field<uint32_t>(0x700) << 16u) | (s.Field<uint32_t>(0x704) & 0xffffu);
+		g_check_render = (s.n.render.w << 16u) | (s.n.render.h & 0xffffu);
+		g_check_output = (s.n.output.w << 16u) | (s.n.output.h & 0xffffu);
 	}
 	if (g_verified_n.fetch_add(1) + 1 == kVerifyNeeded && !RuntimeVerified()) {
 		g_runtime_verified.store(true, std::memory_order_release);
@@ -4152,12 +4148,14 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 		}
 		Snapshot s {};
 		s.params = params;
-		if (!Read(params, s.p.data(), s.p.size())) {
+		Picture::Fsr3Description::Bytes description;
+		if (!Read(params, description.data(), description.size())) {
 			return;
 		}
+		s.n = Picture::Fsr3Description::Numbers(description);
 		for (unsigned i = 0; i < kSourceCount; i++) {
 			auto& r   = s.res[i];
-			r.handle  = At<uint64_t>(params + kOffsets[i]);
+			r.handle  = At<uint64_t>(params + Picture::Fsr3Description::kImages[i]);
 			r.present = r.handle != 0 && Read(r.handle, r.t.fields, 32);
 		}
 		g_building[params] = s;
@@ -4256,7 +4254,7 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 	s.job_packets[s.stage] = packet;
 	s.stage++;
 	if (s.stage == 4) {
-		g_last_output = (s.Field<uint32_t>(0x700) << 16u) | (s.Field<uint32_t>(0x704) & 0xffffu);
+		g_last_output = (s.n.output.w << 16u) | (s.n.output.h & 0xffffu);
 		s.id     = ++g_sequence;
 		s.packet = packet;
 		s.shader = At<uint64_t>(shader + 16);
@@ -4541,10 +4539,6 @@ bool Ppsa38500TemporalWanted() {
 		       Loader::SystemContentParamSfoGetString("APP_VER", &version) && Ppsa38500RouteVersion(version);
 	}();
 	return title && Prof().taa_composite_table && Prof().taa_hash == 0xbe611ec637b50b49ull && !PssrSession();
-}
-template <class T>
-void SetField(Snapshot& s, unsigned o, T v) {
-	std::memcpy(s.p.data() + o, &v, sizeof(v));
 }
 } // namespace
 
@@ -5816,30 +5810,30 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 			}
 		}
 	}
-	SetField<float>(s, 0x6e8, jx);
-	SetField<float>(s, 0x6ec, jy);
-	SetField<float>(s, 0x6f0, mvx);
-	SetField<float>(s, 0x6f4, mvy);
-	SetField<uint32_t>(s, 0x6f8, rw);
-	SetField<uint32_t>(s, 0x6fc, rh);
-	SetField<uint32_t>(s, 0x700, ow);
-	SetField<uint32_t>(s, 0x704, oh);
-	SetField<uint8_t>(s, 0x708, 0);    // sharpening off
-	SetField<float>(s, 0x70c, 0.0f);
-	SetField<float>(s, 0x710, dt > 0.001 && dt < 0.1 ? static_cast<float>(dt * 1e3) : 16.6667f);
-	SetField<float>(s, 0x714, 1.0f);   // pre-exposure
-	SetField<uint8_t>(s, 0x718, dt == 0 || dt > 0.5 ? 1 : 0); // a first frame or a pause: new history
+	s.n.jitter[0] = jx;
+	s.n.jitter[1] = jy;
+	s.n.motion_scale[0] = mvx;
+	s.n.motion_scale[1] = mvy;
+	s.n.render.w = rw;
+	s.n.render.h = rh;
+	s.n.output.w = ow;
+	s.n.output.h = oh;
+	s.n.sharpen = 0;    // sharpening off
+	s.n.sharpness = 0.0f;
+	s.n.frame_ms = dt > 0.001 && dt < 0.1 ? static_cast<float>(dt * 1e3) : 16.6667f;
+	s.n.pre_exposure = 1.0f;
+	s.n.reset = dt == 0 || dt > 0.5 ? 1 : 0; // a first frame or a pause: new history
 	float cam_near = P.taa_near, cam_far = P.taa_far, cam_fov = P.taa_fov;
 	if (s.live_camera) { // (KYTY_PPSA38500_TEMPORAL) in the convention of the flags the helper got (or will get: the calibrated ones)
 		uint32_t cam_flags = g_layout_flags.load(std::memory_order_acquire);
 		if (cam_flags == 0) CalibratedHlxFlags(&cam_flags);
 		Temporal::ApplyCameraPlanes(s.camera, cam_flags, &cam_near, &cam_far, &cam_fov);
 	}
-	SetField<float>(s, 0x71c, cam_near);
-	SetField<float>(s, 0x720, cam_far);
-	SetField<float>(s, 0x724, cam_fov);
-	SetField<float>(s, 0x728, 1.0f);
-	SetField<float>(s, 0x72c, scale);  // (HLX output -> the title's output; copy4_scale.s)
+	s.n.near_plane = cam_near;
+	s.n.far_plane = cam_far;
+	s.n.fov_y = cam_fov;
+	s.n.metres_per_unit = 1.0f;
+	s.n.output_scale = scale;  // (HLX output -> the title's output; copy4_scale.s)
 	std::lock_guard guard(g_mutex);
 	// This shader can also run for an intermediate TAA image. With HLX, report
 	// only the boundary actually accepted for replacement in TakeBoundary below.
@@ -5897,7 +5891,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 		        "\"color\":\"0x%llx\",\"depth\":\"0x%llx\",\"motion\":\"0x%llx\",\"output_va\":\"0x%llx\",\"busy\":%llu}",
 		        compute_ring ? "compute" : "graphics", static_cast<unsigned long long>(s.id), rw, rh, ow, oh, s.res[kColor].t.Width5() + 1u,
 		        s.res[kColor].t.Height5() + 1u,
-		        s.res[kOutput].t.Width5() + 1u, s.res[kOutput].t.Height5() + 1u, s.Field<float>(0x6e8), s.Field<float>(0x6ec), scale,
+		        s.res[kOutput].t.Width5() + 1u, s.res[kOutput].t.Height5() + 1u, s.n.jitter[0], s.n.jitter[1], scale,
 		        static_cast<unsigned long long>(s.res[kColor].t.Base40()), static_cast<unsigned long long>(s.res[kDepth].t.Base40()),
 		        static_cast<unsigned long long>(s.res[kMotion].t.Base40()), static_cast<unsigned long long>(s.res[kOutput].t.Base40()),
 		        static_cast<unsigned long long>(g_taa_busy.load()));
@@ -5989,7 +5983,7 @@ namespace {
 void StandIn(const Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std::vector<uint32_t>& ib) {
 	const auto&    c = s.res[kColor];
 	const auto&    o = s.res[kOutput];
-	const uint32_t rw = s.Field<uint32_t>(0x6f8), rh = s.Field<uint32_t>(0x6fc);
+	const uint32_t rw = s.n.render.w, rh = s.n.render.h;
 	if (!CtlReady() || table + 2 > kTablesPerSlot || !c.present || !o.present || !Plain2D(c.t) || !Plain2D(o.t) ||
 	    static_cast<uint32_t>(c.t.Format()) != 71 || static_cast<uint32_t>(o.t.Format()) != 71 || rw == 0 || rh == 0 ||
 	    rw > c.t.Width5() + 1u || rh > c.t.Height5() + 1u) {
@@ -6044,13 +6038,13 @@ bool Decide(Snapshot& s) {
 		} else {
 			const bool active = ActiveWindow(); // always evaluated, so the window log stays complete
 			// (A frame larger than the textures, e.g. before the preset's level applies, keeps the whole FSR3.)
-			const bool fits = s.Field<uint32_t>(0x6f8) <= g_layout.region[kColor].w && s.Field<uint32_t>(0x6fc) <= g_layout.region[kColor].h;
+			const bool fits = s.n.render.w <= g_layout.region[kColor].w && s.n.render.h <= g_layout.region[kColor].h;
 			s.use_hlx       = (g_run.state.load(std::memory_order_acquire) == 2 && active && fits) ? 1 : 0;
 			if (!fits && active && g_run.state.load(std::memory_order_acquire) == 2) { // (KYTY_UPSCALER_FIT: a grow, after a few)
 				// (the colour target's whole extent, so a dynamic resolution climbing inside it needs one grow, not several)
 				const auto& t  = s.res[kColor].t;
 				const bool  tx = s.res[kColor].present && Plain2D(t);
-				FitMisfit(false, std::max(s.Field<uint32_t>(0x6f8), tx ? t.Width5() + 1u : 0u), std::max(s.Field<uint32_t>(0x6fc), tx ? t.Height5() + 1u : 0u),
+				FitMisfit(false, std::max(s.n.render.w, tx ? t.Width5() + 1u : 0u), std::max(s.n.render.h, tx ? t.Height5() + 1u : 0u),
 				          g_layout.region[kColor].w, g_layout.region[kColor].h);
 			}
 		}
@@ -6132,7 +6126,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		// This avoids reconstructing 4K and then shrinking it through the game's TAA target.
 		const auto& c = s->res[kColor].t;
 		const auto& o = s->res[kOutput].t;
-		const uint32_t w = s->Field<uint32_t>(0x6f8), h = s->Field<uint32_t>(0x6fc);
+		const uint32_t w = s->n.render.w, h = s->n.render.h;
 		// (Only while HLX can take the frame at the composite: a stopped or failed helper gives the title its TAA back, and so
 		// does a render size other than the preset's, which the composite would refuse: a startup patch that did not apply.)
 		// Two written levels (Scale with the Cinematic switch): follow the one the title renders at now. A mode switch flips
@@ -6212,7 +6206,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		const uint64_t tab = kPassthroughTables + slot * 128u;
 		static_assert(kPassthroughTables + kSlots * 128u <= kControlSize);
 		WriteCopyTable(tab, c, o);
-		const float exposure = s->Field<float>(0x72c);
+		const float exposure = s->n.output_scale;
 		uint32_t bits = 0;
 		std::memcpy(&bits, &exposure, sizeof(bits));
 		*reinterpret_cast<volatile uint32_t*>(CtlCpu() + tab + 64) = bits;
@@ -6323,7 +6317,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 	}
 	// Every resource the mode needs must match the staging layout chosen at init (sizes and formats).
 	// This frame's extent: the descriptor's own, clipped to the dispatch's render size for render-size inputs.
-	const uint32_t rw = s->Field<uint32_t>(0x6f8), rh = s->Field<uint32_t>(0x6fc);
+	const uint32_t rw = s->n.render.w, rh = s->n.render.h;
 	for (unsigned i = 0; i < kResCount; i++) {
 		const auto& t = s->res[i].t;
 		uint32_t    w = t.Width5() + 1u, h = t.Height5() + 1u;
@@ -6496,7 +6490,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		std::vector<uint32_t> d;
 		if (taa_scaled) { // HLX's output x the TAA's exposure (the colour HLX saw is before it), alpha 1
 			WriteCopyTable(t, g_layout.hlx[kOutput], s->res[kOutput].t);
-			const float f = s->Field<float>(0x72c);
+			const float f = s->n.output_scale;
 			uint32_t    u = 0;
 			std::memcpy(&u, &f, 4);
 			*reinterpret_cast<volatile uint32_t*>(CtlCpu() + t + 64) = u;
@@ -6757,25 +6751,25 @@ const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs:
 	const Temporal::History next {seq, r.context, r.width, r.height, MonoSec()};
 	const bool reset = g_pssr.history.Reset(next, (r.flags & Libs::Graphics::Pssr::kReset) != 0 ||
 	                                                  e.context_generation != g_pssr.context_generation);
-	SetField<float>(*s, 0x6e8, r.jitter[0]);
-	SetField<float>(*s, 0x6ec, r.jitter[1]);
-	SetField<float>(*s, 0x6f0, r.motion_scale[0]);
-	SetField<float>(*s, 0x6f4, r.motion_scale[1]);
-	SetField<uint32_t>(*s, 0x6f8, r.width);
-	SetField<uint32_t>(*s, 0x6fc, r.height);
-	SetField<uint32_t>(*s, 0x700, e.context_width);
-	SetField<uint32_t>(*s, 0x704, e.context_height);
-	SetField<float>(*s, 0x710, g_pssr.history.FrameMs(next.time));
-	SetField<float>(*s, 0x714, r.pre_exposure);
-	SetField<uint8_t>(*s, 0x718, reset ? 1 : 0);
+	s->n.jitter[0] = r.jitter[0];
+	s->n.jitter[1] = r.jitter[1];
+	s->n.motion_scale[0] = r.motion_scale[0];
+	s->n.motion_scale[1] = r.motion_scale[1];
+	s->n.render.w = r.width;
+	s->n.render.h = r.height;
+	s->n.output.w = e.context_width;
+	s->n.output.h = e.context_height;
+	s->n.frame_ms = g_pssr.history.FrameMs(next.time);
+	s->n.pre_exposure = r.pre_exposure;
+	s->n.reset = reset ? 1 : 0;
 	// The Request carries no projection planes, and depth_range is not known to be metres: the profile's values, in the
 	// reversed order of the inverted-depth flag.
-	SetField<float>(*s, 0x71c, Prof().taa_far);
-	SetField<float>(*s, 0x720, Prof().taa_near);
+	s->n.near_plane = Prof().taa_far;
+	s->n.far_plane = Prof().taa_near;
 	if (PssrBridge::InfiniteFar(e) && (r.flags & Libs::Graphics::Pssr::kReverseDepth) != 0) {
 		// (FidelityFX's inverted infinite depth: camera near FLT_MAX, far the near plane; the title's own units)
-		SetField<float>(*s, 0x71c, std::numeric_limits<float>::max());
-		SetField<float>(*s, 0x720, e.depth_range[0]);
+		s->n.near_plane = std::numeric_limits<float>::max();
+		s->n.far_plane = e.depth_range[0];
 	}
 	if ((e.present & Libs::Graphics::Pssr::kHasDepthRange) != 0 && (r.flags & Libs::Graphics::Pssr::kReverseDepth) != 0 &&
 	    Libs::Graphics::Pssr::Finite2(e.depth_range)) {
@@ -6794,9 +6788,9 @@ const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs:
 		}
 	}
 	g_pssr.projection_valid = false; // (one packet per scene pass)
-	SetField<float>(*s, 0x724, Prof().taa_fov);
-	SetField<float>(*s, 0x728, 1.0f);
-	SetField<float>(*s, 0x72c, 1.0f);
+	s->n.fov_y = Prof().taa_fov;
+	s->n.metres_per_unit = 1.0f;
+	s->n.output_scale = 1.0f;
 	if (!DeviceReady(*s)) return "starting";
 	// A helper laid out for another size or other flags goes; the next one is laid out for these packets.
 	// (DynamicInputs: the regions hold any size up to theirs; a larger one lays out again, at the new largest size)
@@ -7153,7 +7147,7 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 			}
 			if (!frame.early_guides) return false;
 		}
-		if (frame.Field<uint32_t>(0x6f8) != width || frame.Field<uint32_t>(0x6fc) != height) return false;
+		if (frame.n.render.w != width || frame.n.render.h != height) return false;
 		frame.id = ++g_sequence;
 		frame.stage = 5;
 		frame.packet = packet;
@@ -7162,46 +7156,46 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 		frame.res[kColor].handle = scene_at;
 		frame.res[kOutput].t = g_layout.hlx[kOutput];
 		frame.res[kOutput].handle = 0;
-		SetField<uint32_t>(frame, 0x700, g_layout.region[kOutput].w);
-		SetField<uint32_t>(frame, 0x704, g_layout.region[kOutput].h);
-		SetField<float>(frame, 0x72c, 1.0f); // scene has already passed through exposure/post-processing
+		frame.n.output.w = g_layout.region[kOutput].w;
+		frame.n.output.h = g_layout.region[kOutput].h;
+		frame.n.output_scale = 1.0f; // scene has already passed through exposure/post-processing
 		// (the latch, not CompositeKeepsTaa(): with keep_taa_shader_hashes that can turn true after this frame's TAA ran)
 		if (CompositeKeepsTaaEveryFrame() || g_composite_kept_taa.load(std::memory_order_relaxed)) { // the title's TAA resolved the jitter already
-			SetField<float>(frame, 0x6e8, 0.0f);
-			SetField<float>(frame, 0x6ec, 0.0f);
+			frame.n.jitter[0] = 0.0f;
+			frame.n.jitter[1] = 0.0f;
 		}
 		const double now = MonoSec(), elapsed = g_composite_time == 0 ? 0 : now - g_composite_time;
-		SetField<float>(frame, 0x710, elapsed > 0.001 && elapsed < 0.1 ? static_cast<float>(elapsed * 1000) : 16.6667f);
-		SetField<uint8_t>(frame, 0x718, elapsed == 0 || elapsed > 0.1 ? 1 : 0);
+		frame.n.frame_ms = elapsed > 0.001 && elapsed < 0.1 ? static_cast<float>(elapsed * 1000) : 16.6667f;
+		frame.n.reset = elapsed == 0 || elapsed > 0.1 ? 1 : 0;
 		if (Ppsa38500TemporalWanted()) {
 			// (KYTY_PPSA38500_TEMPORAL, David's 68c0ce0f5) History also restarts when the TAA invocation is not the one after the last
 			// frame handed over, or the render level or size changed.
 			temporal_next = {frame.source_id, static_cast<uint64_t>(g_level.load() + 1), width, height, now};
 			const bool reset = g_temporal_history.Reset(temporal_next, elapsed == 0 || elapsed > 0.1);
-			SetField<uint8_t>(frame, 0x718, reset ? 1 : 0);
+			frame.n.reset = reset ? 1 : 0;
 			g_temporal_resets += reset ? 1 : 0;
 			if (CompositeLdr()) {
 				// The calibrated guides are reversed device Z. The live camera planes in the helper's flag convention, else
 				// the helper's reversed-infinite defaults instead of the profile's forward-Z placeholders. (a195117ee)
-				SetField<float>(frame, 0x714, 1.0f);
+				frame.n.pre_exposure = 1.0f;
 				const uint32_t flags = g_layout_flags.load(std::memory_order_acquire);
 				if (frame.live_camera) {
 					float cam_near = 0, cam_far = 0, cam_fov = 0;
 					Temporal::ApplyCameraPlanes(frame.camera, flags, &cam_near, &cam_far, &cam_fov);
-					SetField<float>(frame, 0x71c, cam_near);
-					SetField<float>(frame, 0x720, cam_far);
-					SetField<float>(frame, 0x724, cam_fov);
+					frame.n.near_plane = cam_near;
+					frame.n.far_plane = cam_far;
+					frame.n.fov_y = cam_fov;
 				} else if ((flags & 0x18u) == 0x18u) {
-					SetField<float>(frame, 0x71c, 1e30f);
-					SetField<float>(frame, 0x720, 0.1f);
+					frame.n.near_plane = 1e30f;
+					frame.n.far_plane = 0.1f;
 				}
 			}
 			if (++g_temporal_frames == 1 || g_temporal_frames % 1800 == 0) {
 				LogJson("{\"event\":\"ppsa38500_temporal\",\"frames\":%llu,\"resets\":%llu,\"mask\":%d,\"live_camera\":%d,\"near\":%.6g,\"far\":%.6g,"
 				        "\"fov\":%.6g,\"flags\":\"0x%x\"}",
 				        static_cast<unsigned long long>(g_temporal_frames), static_cast<unsigned long long>(g_temporal_resets),
-				        frame.res[kReactive].present ? 1 : 0, frame.live_camera ? 1 : 0, frame.Field<float>(0x71c), frame.Field<float>(0x720),
-				        frame.Field<float>(0x724), g_layout_flags.load());
+				        frame.res[kReactive].present ? 1 : 0, frame.live_camera ? 1 : 0, frame.n.near_plane, frame.n.far_plane,
+				        frame.n.fov_y, g_layout_flags.load());
 			}
 		}
 		g_composite_time = now;
