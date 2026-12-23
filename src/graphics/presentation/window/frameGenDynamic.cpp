@@ -8,6 +8,7 @@
 #include "graphics/picture/framegen/guideFrame.h"
 
 #include <algorithm>
+#include <limits>
 #include <utility>
 
 namespace Libs::Graphics {
@@ -91,16 +92,50 @@ bool DynamicFrameGen::Vblank() {
 
 bool DynamicFrameGen::ShowDue(const Picture::FrameGen::DynamicCadence::Shows& due, Frame* generated) {
 	Frame* frame = generated != nullptr ? generated : m_queue[due.second ? 1 : 0].frame;
-	if (frame == m_common.host.main.frame) {
+	if (frame == (m_later.empty() ? m_common.host.main.frame : m_later.back().frame)) {
 		LogShown(2);
-		return false;
+		return ShowLater();
 	}
 	m_content = generated != nullptr ? due.generated_time : due.real_time;
 	LogShown(generated != nullptr ? 1 : 0);
-	Show(*frame);
+	m_real_alone = generated != nullptr ? 0 : m_real_alone + 1;
+	if (generated != nullptr) {
+		m_tick  = generated->present_tick;
+		m_asked = m_vblank;
+	}
+	const double after = Delay();
+	(void)ShowLater(); // (never more than one waits longer than a vblank)
+	m_later.push_back({frame, generated != nullptr, m_vblank + after});
+	if (after > 0 && m_common.host.pace.draw_ahead) m_common.host.draw_ahead(*frame);
+	return ShowLater();
+}
+
+double DynamicFrameGen::Delay() const {
+	if (!m_common.host.pace.On() || m_real_alone > kRealAlone) return 0; // (a game that needs no pictures between its own waits for none)
+	return m_follows ? m_latency.Usual() : m_slots.Late();
+}
+
+bool DynamicFrameGen::ShowLater() {
+	if (m_later.empty() || Picture::MonoSec() < m_later.front().due - 0.0002) return false;
+	const Later next = m_later.front();
+	m_later.pop_front();
+	Show(*next.frame);
 	m_common.counts.At(Picture::MonoSec());
-	m_common.CountShown(generated != nullptr);
+	if (!m_follows) m_common.counts.Held(m_slots.Now(), next.generated);
+	m_common.CountShown(next.generated);
 	return true;
+}
+
+double DynamicFrameGen::In(bool follows) {
+	m_follows        = follows;
+	const double now = Picture::MonoSec();
+	if (m_asked != 0 && m_common.host.scheduler.IsFree(m_tick)) {
+		m_latency.Done(now - m_asked);
+		if (!follows) m_slots.Done(now - m_asked);
+		m_asked = 0;
+	}
+	const double in = m_later.empty() ? std::numeric_limits<double>::infinity() : m_later.front().due - now;
+	return m_asked == 0 || in <= 0 ? in : std::min(in, 0.0005); // (asked again then: the picture is still on the GPU)
 }
 
 void DynamicFrameGen::LogShown(int kind) {
@@ -202,6 +237,7 @@ void DynamicFrameGen::Show(Frame& frame) {
 void DynamicFrameGen::GiveBack(Frame* frame) {
 	const auto is_it = [frame](const Waiting& w) { return w.frame == frame; };
 	if (frame == nullptr || frame == m_common.host.main.frame || std::any_of(m_queue.begin(), m_queue.end(), is_it)) return;
+	if (std::ranges::any_of(m_later, [frame](const Later& l) { return l.frame == frame; })) return;
 	m_common.host.frames.Release(frame);
 }
 
@@ -215,6 +251,8 @@ void DynamicFrameGen::DropOldest(size_t n) {
 }
 
 void DynamicFrameGen::Flush() {
+	const std::deque<Later> later = std::exchange(m_later, {}); // (older than the newest frame, which is shown)
+	for (const Later& l: later) GiveBack(l.frame);
 	if (m_queue.empty()) return;
 	for (const Waiting& w: m_queue) {
 		if (w.has_guides) NativeUpscaler::FgRelease(w.guides.set);

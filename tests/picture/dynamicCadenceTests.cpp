@@ -90,7 +90,8 @@ struct Old {
 		if (smooth) {
 			double want = 1.0;
 			for (const double d: dyn_need) want = std::max(want, d);
-			dyn_latency += std::clamp(std::min(want, 4.0) - dyn_latency, -0.02, 0.5);
+			want = std::min({want, 4.0, std::max({1.0, dyn_interval + 0.1, 0.5 * dyn_interval + 1})}); // (this limit and the quicker way back since 2026-12-23)
+			dyn_latency += std::clamp(want - dyn_latency, std::clamp(0.1 * (want - dyn_latency), -0.15, -0.02), 0.5);
 			tau = static_cast<double>(fg_tick) - dyn_latency;
 		}
 		const auto when = [smooth](const FgReal& r) { return smooth ? r.time : static_cast<double>(r.tick); };
@@ -214,20 +215,19 @@ PICTURE_TEST(DynamicCadenceLatency) {
 	CHECK(fastest < 1.5);
 }
 
-PICTURE_TEST(DynamicCadenceAsBefore) { // against the old text, over displays, games, pauses and switches
+PICTURE_TEST(DynamicCadenceAsBefore) { // against the old text, over displays, even games and switches (late frames are lateFrame.h's since 2026-12-23)
 	for (unsigned seed = 0; seed < 400; seed++) {
 		std::mt19937   random(seed);
 		const auto     pick = [&](std::initializer_list<double> of) { return *(of.begin() + random() % of.size()); };
 		DynamicCadence c;
 		Old            old;
-		const double   refresh = 1.0 / pick({60, 120, 90}), interval = 1.0 / pick({120, 60, 47, 45, 30, 29, 24, 20, 12, 7});
-		const double   jitter = pick({0, 0.05, 0.4, 1.0}), wobble = pick({0, 0.1, 0.9});
+		const double   refresh = 1.0 / pick({60, 120, 90}), interval = 1.0 / pick({120, 60, 47, 45, 30, 29, 24});
+		const double   jitter = pick({0, 0.05}), wobble = pick({0, 0.1});
 		bool           smooth = random() % 3 != 0;
 		double         now = kStart, next = now;
 		size_t         waiting = 0;
 		for (int v = 0; v < 700; v++) {
 			now += refresh * (1.0 + wobble * (random() % 1000 / 1000.0));
-			if (random() % 300 == 0) now += random() % 1500 * 1e-3; // a pause or a load
 			if (random() % 400 == 0) smooth = !smooth;
 			while (next < now) {
 				CHECK(c.Arrived(next) == old.Enqueue(next));
@@ -243,7 +243,8 @@ PICTURE_TEST(DynamicCadenceAsBefore) { // against the old text, over displays, g
 			}
 			if (waiting == 0) continue;
 			const Shows s = c.Now(smooth);
-			CHECK(Same(s, old.Show(smooth)));
+			const Shows was = old.Show(smooth);
+			CHECK(Same(s, was));
 			waiting -= s.passed;
 			CHECK(waiting >= 1);
 		}

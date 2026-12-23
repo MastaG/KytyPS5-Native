@@ -221,15 +221,15 @@ struct NextStart {
 	std::string source;     // KYTY_IMAGE_SOURCE: standard | pssr
 	std::string framegen;   // KYTY_FRAMEGEN for the next start (MAKO FG chosen without it at start, or FSR 3 with it)
 	std::string fit;        // KYTY_UPSCALER_FIT: 0 | 1
-	std::string mako[4];    // kMakoKeys
+	std::string framegen_rows[4]; // kFrameGenKeys: MAKO FG's variant and HUD mask, the pacing's two
 	std::string upscaler;   // KYTY_UPSCALER where the row is a next-start one (a PSSR route alone); not read from the file
 };
-constexpr const char* kMakoKeys[4] = {"KYTY_MAKO_FG_VARIANT", "KYTY_FRAMEGEN_DRAW_AHEAD", "KYTY_MAKO_FG_HUD_MASK", "KYTY_FRAMEGEN_PACE_LEAD"};
+constexpr const char* kFrameGenKeys[4] = {"KYTY_MAKO_FG_VARIANT", "KYTY_FRAMEGEN_DRAW_AHEAD", "KYTY_MAKO_FG_HUD_MASK", "KYTY_FRAMEGEN_PACE_LEAD"};
 // What two of them were called while MAKO FG alone was paced: read where the new line is not there, and not written again.
-constexpr const char* kMakoFormerKeys[4] = {"", "KYTY_MAKO_FG_DRAW_AHEAD", "", "KYTY_MAKO_FG_PACE_LEAD"};
+constexpr const char* kFrameGenFormerKeys[4] = {"", "KYTY_MAKO_FG_DRAW_AHEAD", "", "KYTY_MAKO_FG_PACE_LEAD"};
 // This start's value; null without one.
-const char* MakoStart(int i) {
-	for (const char* name: {kMakoKeys[i], kMakoFormerKeys[i]}) {
+const char* FrameGenStart(int i) {
+	for (const char* name: {kFrameGenKeys[i], kFrameGenFormerKeys[i]}) {
 		if (const char* e = name[0] != '\0' ? std::getenv(name) : nullptr; e != nullptr && e[0] != '\0') return e;
 	}
 	return nullptr;
@@ -265,18 +265,18 @@ NextStart NextStartChoice() {
 				if (l.rfind("KYTY_IMAGE_SOURCE=", 0) == 0) g_next.source = l.substr(18);
 				if (l.rfind("KYTY_UPSCALER_FIT=", 0) == 0) g_next.fit = l.substr(18);
 				for (int i = 0; i < 4; i++) {
-					const std::string k = std::string(kMakoKeys[i]) + "=";
-					if (l.rfind(k, 0) == 0) g_next.mako[i] = l.substr(k.size());
-					const std::string f = std::string(kMakoFormerKeys[i]) + "=";
+					const std::string k = std::string(kFrameGenKeys[i]) + "=";
+					if (l.rfind(k, 0) == 0) g_next.framegen_rows[i] = l.substr(k.size());
+					const std::string f = std::string(kFrameGenFormerKeys[i]) + "=";
 					if (f.size() > 1 && l.rfind(f, 0) == 0) former[static_cast<size_t>(i)] = l.substr(f.size());
 				}
 				// (a menu file from before the variant row: its runtime line; the next save writes the variant instead)
-				if (l == "KYTY_MAKO_FG_MOTION=game" && g_next.mako[0].empty()) g_next.mako[0] = "game";
-				if (l == "KYTY_MAKO_FG_RUNTIME=host" && (g_next.mako[0].empty() || g_next.mako[0] == "game")) g_next.mako[0] = "program";
+				if (l == "KYTY_MAKO_FG_MOTION=game" && g_next.framegen_rows[0].empty()) g_next.framegen_rows[0] = "game";
+				if (l == "KYTY_MAKO_FG_RUNTIME=host" && (g_next.framegen_rows[0].empty() || g_next.framegen_rows[0] == "game")) g_next.framegen_rows[0] = "program";
 			}
 			std::fclose(f);
 			for (size_t i = 0; i < former.size(); i++) {
-				if (g_next.mako[i].empty()) g_next.mako[i] = former[i];
+				if (g_next.framegen_rows[i].empty()) g_next.framegen_rows[i] = former[i];
 			}
 		}
 		bool output_line = !g_next.output.empty();
@@ -294,8 +294,8 @@ NextStart NextStartChoice() {
 		start(g_next0.hlx_backend, "KYTY_HLX_BACKEND", "d3d12");
 		start(g_next0.fit, "KYTY_UPSCALER_FIT", "0");
 		for (int i = 1; i < 4; i++) {
-			const char* e = MakoStart(i);
-			if (g_next0.mako[i].empty()) g_next0.mako[i] = e != nullptr ? e : "1";
+			const char* e = FrameGenStart(i);
+			if (g_next0.framegen_rows[i].empty()) g_next0.framegen_rows[i] = e != nullptr ? e : "1";
 		}
 	}
 	return g_next;
@@ -430,7 +430,7 @@ struct KeepState { // what Revert puts back
 	NativeUpscaler::FrameGenMode framegen {};
 	bool                         mv = false;
 	MakoVariant::Kind            variant {};   // the variant that ran before the Apply
-	std::string                  variant_line; // g_next.mako[0] before it
+	std::string                  variant_line; // g_next.framegen_rows[0] before it
 	std::string                  render_line; // g_next.render before the Apply
 	RR::Choice                   render {};   // the choice the rows showed before it
 	unsigned                     user_set = 0; // g_user_set before it
@@ -819,11 +819,11 @@ std::vector<int> EnvHeights(const char* name) {
 }
 // A MAKO FG Advanced row's value: the menu file's next-start line, else this start's environment, else the default.
 MakoVariant::Kind MakoKind(const NextStart& n) { // the variant row: the menu file's line, else this start's (makoVariant.h)
-	return n.mako[0].empty() ? MakoVariant::Current() : MakoVariant::From(n.mako[0].c_str(), nullptr, nullptr, false);
+	return n.framegen_rows[0].empty() ? MakoVariant::Current() : MakoVariant::From(n.framegen_rows[0].c_str(), nullptr, nullptr, false);
 }
-bool MakoOn(const NextStart& n, int i) {
-	if (!n.mako[i].empty()) return n.mako[i] != "0";
-	const char* e = MakoStart(i);
+bool FrameGenRowOn(const NextStart& n, int i) {
+	if (!n.framegen_rows[i].empty()) return n.framegen_rows[i] != "0";
+	const char* e = FrameGenStart(i);
 	return e == nullptr || e[0] == '\0' || e[0] == '1';
 }
 struct V2Image {
@@ -944,9 +944,9 @@ V2Image V2ImageNow(bool staged = true) {
 		n.fit         = f != nullptr && f[0] == '1';
 	}
 	n.mako_kyty       = MakoKind(next) != MakoVariant::Kind::Program;
-	n.real_draw_ahead = MakoOn(next, 1);
-	n.mako_hud_mask   = MakoOn(next, 2);
-	n.real_pace_lead  = MakoOn(next, 3);
+	n.real_draw_ahead = FrameGenRowOn(next, 1);
+	n.mako_hud_mask   = FrameGenRowOn(next, 2);
+	n.real_pace_lead  = FrameGenRowOn(next, 3);
 	n.mako_flow       = MakoKind(next) != MakoVariant::Kind::Game;
 	im.want           = n;
 	if (st.rr) {
@@ -1480,8 +1480,8 @@ void SaveMenuChoiceNow() {
 		if (blocked(IP::RowKey::Upscaler, next.upscaler)) next.upscaler.clear();
 		if (blocked(IP::RowKey::Source, next.source)) next.source.clear();
 		if (blocked(IP::RowKey::FrameGen, next.framegen)) next.framegen.clear();
-		if (blocked(IP::RowKey::MakoVariant, next.mako[0])) next.mako[0].clear();
-		if (blocked(IP::RowKey::MakoHudMask, next.mako[2])) next.mako[2].clear();
+		if (blocked(IP::RowKey::MakoVariant, next.framegen_rows[0])) next.framegen_rows[0].clear();
+		if (blocked(IP::RowKey::MakoHudMask, next.framegen_rows[2])) next.framegen_rows[2].clear();
 		static std::mutex  said_mutex;
 		static std::string last_said;
 		bool               news = false;
@@ -1513,8 +1513,8 @@ void SaveMenuChoiceNow() {
 			if (supported && (key == "KYTY_UPSCALER" || key == "KYTY_FRAMEGEN" || key == "KYTY_FLIP_RATE" || key == "KYTY_HLX_DESPECKLE")) continue;
 			if (!supported && MenuV2() && key == "KYTY_FRAMEGEN" && !next.framegen.empty()) continue; // (written below)
 			if (key == "KYTY_SHARPEN" || key == "KYTY_UPSCALER_SHARPNESS") continue; // (the Sharpening row's line, below)
-			if (MenuV2() && (key == "KYTY_IMAGE_SOURCE" || key == "KYTY_UPSCALER_FIT" || key == kMakoKeys[0] || key == kMakoKeys[1] ||
-			                 key == kMakoKeys[2] || key == kMakoKeys[3] || key == kMakoFormerKeys[1] || key == kMakoFormerKeys[3] ||
+			if (MenuV2() && (key == "KYTY_IMAGE_SOURCE" || key == "KYTY_UPSCALER_FIT" || key == kFrameGenKeys[0] || key == kFrameGenKeys[1] ||
+			                 key == kFrameGenKeys[2] || key == kFrameGenKeys[3] || key == kFrameGenFormerKeys[1] || key == kFrameGenFormerKeys[3] ||
 			                 key == "KYTY_MAKO_FG_RUNTIME" || key == "KYTY_MAKO_FG_MOTION")) {
 				continue; // (the next-start rows' lines, below, from NextStartChoice)
 			}
@@ -1578,7 +1578,7 @@ void SaveMenuChoiceNow() {
 			if (!next.source.empty()) std::fprintf(f, "KYTY_IMAGE_SOURCE=%s\n", next.source.c_str());
 			if (!next.fit.empty()) std::fprintf(f, "KYTY_UPSCALER_FIT=%s\n", next.fit.c_str());
 			for (int i = 0; i < 4; i++) {
-				if (!next.mako[i].empty()) std::fprintf(f, "%s=%s\n", kMakoKeys[i], next.mako[i].c_str());
+				if (!next.framegen_rows[i].empty()) std::fprintf(f, "%s=%s\n", kFrameGenKeys[i], next.framegen_rows[i].c_str());
 			}
 		}
 		// The Sharpening row (every title; the upscaler's own or CAS). Without the line: Game.
@@ -1658,7 +1658,7 @@ void V2SetVariant(const V2Image& im, int to) {
 	const bool       next = V2Opt(im.plan, k, to).when == IP::When::NextStart;
 	{
 		std::scoped_lock lock(g_next_mutex);
-		g_next.mako[0] = MakoVariant::Value(next ? kind : MakoVariant::Current());
+		g_next.framegen_rows[0] = MakoVariant::Value(next ? kind : MakoVariant::Current());
 	}
 	std::scoped_lock lock(g_stage_mutex);
 	g_staged.mv      = !next && kind != MakoVariant::Current();
@@ -1730,9 +1730,9 @@ void V2StepImage(IP::RowKey k, int step) {
 					break;
 				}
 				case IP::RowKey::Fit: toggle(g_next.fit, "1", "0", im.want.fit); break;
-				case IP::RowKey::RealDrawAhead: toggle(g_next.mako[1], "1", "0", im.want.real_draw_ahead); break;
-				case IP::RowKey::MakoHudMask: toggle(g_next.mako[2], "1", "0", im.want.mako_hud_mask); break;
-				case IP::RowKey::RealPaceLead: toggle(g_next.mako[3], "1", "0", im.want.real_pace_lead); break;
+				case IP::RowKey::RealDrawAhead: toggle(g_next.framegen_rows[1], "1", "0", im.want.real_draw_ahead); break;
+				case IP::RowKey::MakoHudMask: toggle(g_next.framegen_rows[2], "1", "0", im.want.mako_hud_mask); break;
+				case IP::RowKey::RealPaceLead: toggle(g_next.framegen_rows[3], "1", "0", im.want.real_pace_lead); break;
 				default: break;
 			}
 			break;
@@ -2259,8 +2259,8 @@ void ApplyStaged(MenuState after) {
 		{
 			NextStartChoice(); // loaded before the change
 			std::scoped_lock lock(g_next_mutex);
-			k.variant_line = g_next.mako[0];
-			g_next.mako[0] = MakoVariant::Value(st.variant);
+			k.variant_line = g_next.framegen_rows[0];
+			g_next.framegen_rows[0] = MakoVariant::Value(st.variant);
 		}
 		MakoVariant::SetCurrent(st.variant);
 		std::fprintf(stderr, "game menu: MAKO FG variant %s applied\n", MakoVariant::Value(st.variant));
@@ -2333,7 +2333,7 @@ void KeepResolve(bool keep) {
 		if (k.mv) {
 			{
 				std::scoped_lock lock(g_next_mutex);
-				g_next.mako[0] = k.variant_line;
+				g_next.framegen_rows[0] = k.variant_line;
 			}
 			MakoVariant::SetCurrent(k.variant);
 		}
@@ -2417,11 +2417,11 @@ int NextStartChanges() {
 	count(IP::RowKey::HlxBackend, changed(n.hlx_backend, z.hlx_backend));
 	count(IP::RowKey::Source, changed(n.source, z.source));
 	count(IP::RowKey::Fit, changed(n.fit, z.fit));
-	count(IP::RowKey::RealDrawAhead, changed(n.mako[1], z.mako[1]));
-	count(IP::RowKey::MakoHudMask, changed(n.mako[2], z.mako[2]));
-	count(IP::RowKey::RealPaceLead, changed(n.mako[3], z.mako[3]));
+	count(IP::RowKey::RealDrawAhead, changed(n.framegen_rows[1], z.framegen_rows[1]));
+	count(IP::RowKey::MakoHudMask, changed(n.framegen_rows[2], z.framegen_rows[2]));
+	count(IP::RowKey::RealPaceLead, changed(n.framegen_rows[3], z.framegen_rows[3]));
 	// (rows that can also change during play: against what runs)
-	count(IP::RowKey::MakoVariant, changed(n.mako[0], MakoVariant::Value(MakoVariant::Current())));
+	count(IP::RowKey::MakoVariant, changed(n.framegen_rows[0], MakoVariant::Value(MakoVariant::Current())));
 	count(IP::RowKey::FrameGen, changed(n.framegen, IP::FrameGenKey(FrameGen())));
 	count(IP::RowKey::Upscaler, changed(n.upscaler, IP::UpscalerKey(CurrentSettings().upscaler)));
 	// ("game" is what a start without a line renders, unless the title has a default preset)

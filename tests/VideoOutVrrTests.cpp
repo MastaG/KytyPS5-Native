@@ -50,6 +50,11 @@ void TestTitleVblankHz() {
 	Check(Vrr::OutputHz(120, true, 60) == 60, "auto ignores the configured number");
 	Check(Vrr::OutputHz(90, false, 120) == 90, "a configured rate wins over the display");
 	Check(Vrr::OutputHz(60, false, 120) == 60, "configured 60 on a 120 Hz display stays 60");
+	// Which display: gamescope's report, else the window system's (a desktop); 59.94 and 119.88 are what they are sold as.
+	Check(Vrr::KnownHz(120, 60.0f) == 120 && Vrr::KnownHz(60, 143.9f) == 60, "gamescope's report goes first");
+	Check(Vrr::KnownHz(0, 59.94f) == 60 && Vrr::KnownHz(0, 119.88f) == 120 && Vrr::KnownHz(0, 143.97f) == 144, "the window's display without it");
+	Check(Vrr::KnownHz(0, 0.0f) == 0, "neither");
+	Check(Vrr::OutputHz(60, true, Vrr::KnownHz(0, 119.88f)) == 120 && Vrr::OutputHz(60, true, Vrr::KnownHz(0, 59.94f)) == 60, "a desktop's 120 Hz screen offers the 120 Hz output, a 60 Hz one does not");
 	// Together: a 120 Hz display, nothing configured, a title that did not ask gets 60, one that asked 120.
 	Check(Vrr::TitleVblankHz(Vrr::OutputHz(60, true, 120), false, false) == 60, "auto, title did not ask");
 	Check(Vrr::TitleVblankHz(Vrr::OutputHz(60, true, 120), true, false) == 120, "auto, title asked");
@@ -66,6 +71,22 @@ void TestTitleVblankHz() {
 	const auto t = Vrr::MakeTiming(Vrr::TitleVblankHz(120, false, false), 120);
 	Check(Near(Vrr::FlipDue(0.0, 1, t), 2.0 / 60.0), "flip rate 1 is 30 a second without the high rate");
 	Check(Near(Vrr::FlipDue(0.0, 0, t), 1.0 / 60.0), "flip rate 0 is 60 a second without the high rate");
+}
+
+void TestRefreshes() {
+	// The refreshes of the display that a vblank of the title's lasts.
+	Check(Vrr::RefreshesPerVblank(60, 60) == 1 && Vrr::RefreshesPerVblank(120, 120) == 1, "the same rate");
+	Check(Vrr::RefreshesPerVblank(60, 120) == 2 && Vrr::RefreshesPerVblank(60, 119) == 2 && Vrr::RefreshesPerVblank(60, 240) == 4, "a faster display");
+	Check(Vrr::RefreshesPerVblank(30, 60) == 2 && Vrr::RefreshesPerVblank(40, 120) == 3, "a vblank rate set by hand");
+	Check(Vrr::RefreshesPerVblank(60, 90) == 1 && Vrr::RefreshesPerVblank(60, 144) == 1 && Vrr::RefreshesPerVblank(60, 100) == 1, "no multiple");
+	Check(Vrr::RefreshesPerVblank(120, 60) == 1 && Vrr::RefreshesPerVblank(60, 0) == 1 && Vrr::RefreshesPerVblank(0, 60) == 1, "a slower display, or not known");
+	// How long before the display's vblank a tick comes.
+	namespace Display = Libs::VideoOut::DisplayVblank;
+	const double p = 1.0 / 120;
+	Check(Near(Display::Before(10.0, 1.0 / 60, {10.002, p}), 0.002) && Near(Display::Before(10.0, 1.0 / 60, {10.002 - 7 * p, p}), 0.002), "from any of its vblanks");
+	Check(Near(Display::Before(10.0, 1.0 / 60, {9.999, p}), p - 0.001), "the next one");
+	Check(Display::Before(10.0, 1.0 / 60, {10.002, 1.0 / 90}) == 0 && Display::Before(10.0, 1.0 / 60, {10.002, 0.0158}) == 0, "another rate, or one that varies: not known");
+	Check(Display::Before(10.0, 1.0 / 60, {10.002, 1.001 / 60}) > 0, "59.94 is near enough");
 }
 
 void TestFlipDue() {
@@ -173,6 +194,7 @@ void TestDisplayVblank() {
 
 int main() {
 	TestTitleVblankHz();
+	TestRefreshes();
 	TestFlipDue();
 	TestNextVblank();
 	TestTitles();

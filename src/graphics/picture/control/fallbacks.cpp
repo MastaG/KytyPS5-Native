@@ -58,7 +58,7 @@ std::vector<std::string> FallbackLines(const std::vector<Fallback>& all) {
 	std::vector<std::string> out;
 	size_t                   more = 0;
 	for (const auto& f: all) {
-		if (failed && (f.row == "framegen_pause" || f.row == "framegen_inputs")) continue;
+		if (failed && (f.row == "framegen_pause" || f.row == "framegen_inputs" || f.row == "framegen_room")) continue;
 		if (out.size() < 2) {
 			out.push_back(FallbackText(f));
 		} else {
@@ -90,7 +90,7 @@ std::string RunningName(const std::vector<Fallback>& all, RowKey k, const std::s
 
 RowKey FallbackRow(const std::string& row) {
 	if (row == "upscaler") return RowKey::Upscaler;
-	if (row == "framegen" || row == "framegen_cadence" || row == "framegen_inputs" || row == "framegen_pause") return RowKey::FrameGen;
+	if (row == "framegen" || row == "framegen_cadence" || row == "framegen_inputs" || row == "framegen_pause" || row == "framegen_room") return RowKey::FrameGen;
 	if (row == "source") return RowKey::Source;
 	if (row == "render") return RowKey::Render;
 	if (row == "output") return RowKey::Output;

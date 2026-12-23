@@ -4,8 +4,10 @@
 //  G <t>   its generated frame presented (the call returned)
 //  D <t>   the generated frame seen done on the GPU
 //  W <ms>  the real frame's wait from D
+//  (At a fixed refresh rate: F, D, and G and R when each picture was handed over.)
 //  Q <t>   the present thread took the real frame (before the call)
 //  R <t>   the real frame presented (the call returned), followed by 1 on time or 0 early
+//  P <t>   without frame generation: a frame of the game's was handed over. The lines of every 5 seconds tell of these too then.
 //  T <t>, C <vblanks> <kind>   the dynamic cadence, per vblank: its time, then the content time shown (0 a real frame, 1 a generated one, 2
 //          nothing new). Even motion is C rising by 1 per vblank.
 #pragma once
@@ -28,6 +30,7 @@ public:
 	// The file is made with the first line.
 	void Line(char kind, double value);
 	void Line(char kind, double value, int extra);
+	[[nodiscard]] bool Wanted() const { return file_ != nullptr || !path_.empty(); }
 
 private:
 	bool Open();

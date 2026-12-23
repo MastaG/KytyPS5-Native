@@ -44,9 +44,14 @@ public:
 	[[nodiscard]] bool           SourceOnGpu(const ImageInfo& info) const;
 	void                         Present(Frame& frame);
 	void                         Present(std::span<const Layer> layers);
-	// VideoOut PresentThread, each tick before flips: frame generation 2x leaves a flip's real frame for the
-	// tick after the one that showed its generated frame. True when it was presented now.
+	// VideoOut PresentThread: shows the picture of frame generation at 2x that is due now, a generated one or a real one (with VRR when PendingFrameIn
+	// says so). True when one was presented.
 	[[nodiscard]] bool           PresentPendingFrame();
+	// The same at a fixed refresh rate, at every tick before its flip. `refreshes`: of the display until the next tick; `lead`: how long the tick comes
+	// before one of its vblanks (0: not known). True: a real frame was presented and the flip waits for the next tick (KYTY_FRAMEGEN_PACE=0).
+	[[nodiscard]] bool           FixedRefresh(int refreshes, double lead);
+	// ... and between ticks: seconds until the display has a refresh for a waiting picture, +inf when none waits.
+	[[nodiscard]] double         PendingSlotIn();
 	// VideoOut PresentThread, VRR path (it has no ticks between flips): seconds until the real frame a generated frame
 	// went ahead of is due, +inf when none is waiting or its time is not paced
 	// (cadenceSwitches.h KYTY_FRAMEGEN_PACE; at the dynamic cadence never). Due: PresentPendingFrame then shows it, with no vblank for the title.

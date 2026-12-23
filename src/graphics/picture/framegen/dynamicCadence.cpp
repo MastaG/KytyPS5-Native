@@ -13,27 +13,21 @@ void DynamicCadence::Vblank(double now) {
 	vblank_at_ = now;
 }
 
-// Smoothed: a quarter of the way from where the frame should have come to where it did, and always after the one before.
 double DynamicCadence::ArrivalTime(double now) {
 	const bool   clock_runs = period_ > 0 && vblank_at_ > 0;
 	const double raw        = clock_runs ? static_cast<double>(vblanks_) + std::clamp((now - vblank_at_) / period_, 0.0, 1.0)
 	                                     : static_cast<double>(vblanks_ + 1);
-	const double step       = raw - last_raw_;
-	last_raw_               = raw;
-	if (queue_.empty() || step <= 0 || step > 6.0) { // the first one, or after a pause: no interval yet
-		interval_ = 0;
-		return raw;
-	}
-	interval_             = interval_ <= 0 ? step : interval_ + 0.1 * (step - interval_);
-	const double before   = queue_.back().time;
-	const double expected = before + interval_;
+	const double before     = queue_.empty() ? 0 : queue_.back().time;
+	const double time       = clock_.Arrived(raw, !queue_.empty());
+	if (clock_.Interval() == 0 || clock_.Late()) return time; // the first one, or one that says nothing of the latency
 	needed_.push_back(static_cast<double>(vblanks_ + 1) - before - 1.0);
 	if (needed_.size() > 16) needed_.pop_front();
-	return std::max(before + 0.25, expected + 0.25 * (raw - expected));
+	return time;
 }
 
 size_t DynamicCadence::Arrived(double now) {
-	const Real real {vblanks_ + 1, ArrivalTime(now)};
+	Real real {vblanks_ + 1, ArrivalTime(now)};
+	real.late = clock_.Late();
 	if (!queue_.empty()) {
 		gaps_.push_back(real.vblank - queue_.back().vblank);
 		if (gaps_.size() > 8) gaps_.pop_front();
@@ -52,7 +46,9 @@ double DynamicCadence::ShownTime(bool smooth) {
 	}
 	double needed = 1.0;
 	for (const double n: needed_) needed = std::max(needed, n);
-	latency_ += std::clamp(std::min(needed, 4.0) - latency_, -0.02, 0.5);
+	// Never more than the game's interval, which has to be waited for a frame to make pictures towards, or half of it and a vblank.
+	needed = std::min({needed, 4.0, std::max({1.0, clock_.Interval() + 0.1, 0.5 * clock_.Interval() + 1})});
+	latency_ += std::clamp(needed - latency_, std::clamp(0.1 * (needed - latency_), -0.15, -0.02), 0.5); // (much too long, after a slow stretch: quickly)
 	return static_cast<double>(vblanks_) - latency_;
 }
 
@@ -61,7 +57,7 @@ DynamicCadence::Shows DynamicCadence::Now(bool smooth) {
 	const auto   when  = [smooth](const Real& r) { return smooth ? r.time : static_cast<double>(r.vblank); };
 	Shows        s;
 	for (size_t i = 0; i < queue_.size(); i++) { // the newest frame at or before the moment
-		if (when(queue_[i]) <= shown) s.passed = i;
+		if (when(queue_[i]) <= shown || queue_[i].late) s.passed = i;
 	}
 	queue_.erase(queue_.begin(), queue_.begin() + static_cast<std::ptrdiff_t>(s.passed));
 	const Real& a = queue_[0];

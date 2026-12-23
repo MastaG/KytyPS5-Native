@@ -21,6 +21,7 @@ namespace {
 
 std::atomic<bool>     g_gamescope_vrr {false};
 std::atomic<uint32_t> g_display_hz {0};
+std::atomic<float>    g_window_hz {0};
 std::atomic<bool>     g_pegged {false};
 std::once_flag        g_started;
 
@@ -160,7 +161,7 @@ void Poll() {
 			if (!logged || vrr != last_vrr || hz != last_hz) {
 				std::fprintf(stderr, "video out: gamescope reports VRR %s, display at %u Hz (root window of %s)%s\n",
 				             vrr ? "in use" : "not in use", hz, root.name.c_str(),
-				             Mode() == 1 ? " (KYTY_VRR=1: VRR timing on)" : (vrr ? ": flips are timed for VRR" : ""));
+				             Mode() == 1 ? " (KYTY_VRR=1: VRR timing on)" : Mode() == 0 ? " (KYTY_VRR=0: VRR timing off)" : (vrr ? ": flips are timed for VRR" : ""));
 				logged   = true;
 				last_vrr = vrr;
 				last_hz  = hz;
@@ -193,7 +194,13 @@ bool Active() {
 }
 
 uint32_t DisplayHz() {
-	return g_display_hz.load(std::memory_order_relaxed);
+	return KnownHz(g_display_hz.load(std::memory_order_relaxed), g_window_hz.load(std::memory_order_relaxed));
+}
+
+void NoteWindowDisplayHz(float hz) {
+	if (g_window_hz.exchange(hz, std::memory_order_relaxed) != hz && hz > 0) {
+		std::fprintf(stderr, "video out: the window's display is at %.2f Hz (gamescope's own report goes before it)\n", static_cast<double>(hz));
+	}
 }
 
 void SetPegged(bool pegged) {
@@ -209,7 +216,7 @@ void Start() {
 			std::fprintf(stderr, "video out: KYTY_VRR=1: flips are timed for VRR\n");
 		}
 #if defined(KYTY_DIRECT_PRESENT) && KYTY_DIRECT_PRESENT
-		if (Mode() != 0 && (std::getenv("DISPLAY") != nullptr || std::getenv("KYTYPS5_ROOT_DISPLAY") != nullptr)) {
+		if (std::getenv("DISPLAY") != nullptr || std::getenv("KYTYPS5_ROOT_DISPLAY") != nullptr) {
 			// Never joined: a connection that blocks holds only this thread, until the process ends.
 			std::thread(Poll).detach();
 		}

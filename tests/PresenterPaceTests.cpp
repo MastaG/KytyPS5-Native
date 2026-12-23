@@ -1,0 +1,358 @@
+// How even the pictures are on a scripted screen: every kind of display and game, with frame generation and without, and VRR against the fixed refresh
+// rate. The parity that is asked for: at a fixed rate the times a picture stands on the screen are spread no wider than with VRR, and one refresh; and
+// where the game is steady the refreshes a picture is held are a steady pattern. TABLE=1 in the environment prints what is seen.
+#include "presenterWorld.h"
+
+#include <numeric>
+#include <tuple>
+
+namespace {
+struct Seen {
+	double pictures = 0, frames = 0;      // a second on the screen: all, and the game's own
+	double low = 0, high = 0;             // 90 % of the pictures stand between these, in seconds
+	double off = 0;                       // how far a picture's time on the screen is from its place in the game's time, the mean, in seconds
+	bool   steady = false;                // the refreshes they are held for
+	std::string held;                     // the first dozen of those, at a fixed rate
+};
+
+// The refreshes each picture is held for are a steady row: any few in a row take the same time or one refresh more or less, a dozen two at most.
+bool Steady(const std::vector<int>& held) {
+	for (size_t n = 1; n <= 12 && n < held.size(); n++) {
+		int sum = std::accumulate(held.begin(), held.begin() + static_cast<std::ptrdiff_t>(n), 0), least = sum, most = sum;
+		for (size_t i = n; i < held.size(); i++) {
+			sum += held[i] - held[i - n];
+			least = std::min(least, sum);
+			most  = std::max(most, sum);
+		}
+		if (most - least > (n <= 4 ? 1 : 2)) return false;
+	}
+	return true;
+}
+
+// What the screen shows of all it was handed. `began`: the moment each of the game's frames shows; a generated picture shows one between two of them.
+Seen Look(const std::vector<double>& began) {
+	struct Picture {
+		double at, content;
+		bool   real;
+	};
+	std::vector<Picture> all;
+	double               before = 0;
+	for (const auto& h: g.handed) {
+		const double frame = g.content.at(h.serial) - 1; // (they count from 1)
+		const size_t from  = static_cast<size_t>(std::max(std::floor(frame), 0.0));
+		all.push_back({h.ready, began[from] + (frame - static_cast<double>(from)) * (began[from + 1] - began[from]), !h.generated});
+	}
+	std::vector<Picture> shown;
+	for (size_t i = 0; i < all.size(); i++) {
+		const double t = g.screen.Shows(all[i].at, before);
+		if (g.screen.newest && i + 1 < all.size() && g.screen.Shows(all[i + 1].at, before) <= t + 1e-6) continue; // a newer one is there by then
+		shown.push_back({t, all[i].content, all[i].real});
+		before = t;
+	}
+	Seen s;
+	const size_t skip = shown.size() / 2;
+	std::vector<double> stood;
+	std::vector<int>    held;
+	double              mean = 0;
+	int                 real = 0;
+	for (size_t i = skip; i + 1 < shown.size() - 4; i++) {
+		stood.push_back(shown[i + 1].at - shown[i].at);
+		if (g.screen.refresh > 0) held.push_back(static_cast<int>(std::lround(stood.back() / g.screen.refresh)));
+		mean += shown[i].at - shown[i].content;
+		real += shown[i].real ? 1 : 0;
+	}
+	const double n = static_cast<double>(stood.size()), time = std::accumulate(stood.begin(), stood.end(), 0.0);
+	for (size_t i = skip; i + 1 < shown.size() - 4; i++) s.off += std::abs(shown[i].at - shown[i].content - mean / n) / n;
+	s.pictures = n / time;
+	s.frames   = real / time;
+	s.steady   = Steady(held);
+	for (size_t i = 0; i < held.size() && i < 12; i++) s.held += std::to_string(held[i]) + (i < 11 ? " " : "");
+	std::sort(stood.begin(), stood.end());
+	s.low  = stood[stood.size() / 20];
+	s.high = stood[stood.size() - 1 - stood.size() / 20];
+	return s;
+}
+
+struct Row {
+	uint32_t display_hz, vblank_hz;
+	double   fps;
+	int      rate;   // the title's flip rate
+	double   varies; // so much of the frame's time, up and down
+	const char* what;
+
+	// ... and where a picture for every refresh is there, or nearly, though the game is not regular: 95 frames for 120 refreshes.
+	[[nodiscard]] bool Full() const { return fps > 0.75 * display_hz && fps < display_hz; }
+	// Its flips come at the same distance every time: the frames all take the same, or all wait for the title's own cap.
+	[[nodiscard]] bool Regular() const { return varies == 0 || fps * (1 - varies) > static_cast<double>(vblank_hz) / (rate + 1); }
+};
+Seen Play(const Row& row, const Choice& choice, bool vrr, bool newest, const PaceSettings& pace = {}, double latency = 0.0055) {
+	Begin(row.what, static_cast<int>(row.fps), choice);
+	g.latency       = latency;
+	g.screen.newest = newest;
+	Side         side(pace);
+	std::mt19937 random(5);
+	Game         game {.interval = [&](int) { return (1 + row.varies * (static_cast<double>(random() % 2001) / 1000 - 1)) / row.fps; }, .frames = 700, .rate = row.rate};
+	if (vrr) {
+		PlayVrr(side, game, row.vblank_hz, row.display_hz);
+	} else {
+		PlayFixed(side, game, {.vblank_hz = row.vblank_hz, .display_hz = row.display_hz});
+	}
+	side.Clear();
+	return Look(game.began);
+}
+
+constexpr Row kRows[] = {
+    {60, 60, 40, 1, 0.1, "60 Hz, 30 fps mode"},          {60, 60, 70, 0, 0.1, "60 Hz, 60 fps mode"},
+    {60, 60, 52, 0, 0, "60 Hz, 60 mode at 52"},          {60, 60, 52, 0, 0.15, "60 Hz, 60 mode 45-61"},
+    {60, 60, 31.6, 0, 0.05, "60 Hz, 31.6 uncapped"},     {120, 60, 40, 1, 0.1, "120 Hz, 30 fps mode"},
+    {120, 60, 31.6, 0, 0.05, "120 Hz, 31.6 uncapped"},   {120, 60, 70, 0, 0.1, "120 Hz, 60 fps mode"},
+    {120, 60, 52, 0, 0, "120 Hz, 60 mode at 52"},        {120, 60, 52, 0, 0.15, "120 Hz, 60 mode 45-61"},
+    {120, 120, 45, 2, 0.1, "120 Hz out, 40 fps mode"},   {120, 120, 140, 0, 0.1, "120 Hz out, 120 mode"},
+    {120, 120, 95, 0, 0.15, "120 Hz out, 120 at 95"},
+    // (rates set by hand, where the title's vblank is the game's own rate; and a screen whose rate is no multiple of the vblank's)
+    {60, 30, 40, 0, 0.1, "60 Hz, vblank at 30"},         {120, 40, 50, 0, 0.1, "120 Hz, vblank at 40"},
+    {90, 60, 40, 1, 0.1, "90 Hz, 30 fps mode"},          {90, 60, 70, 0, 0.1, "90 Hz, 60 fps mode"},
+};
+struct Way {
+	const char* name;
+	Choice      choice;
+} constexpr kWays[] = {{"plain", {}}, {"FSR 3 2x", {Maker::Fsr3}}, {"MAKO 2x", {Maker::Mako}}, {"FSR 3 dyn", {Maker::Fsr3, true}}, {"MAKO dyn", {Maker::Mako, true}}};
+
+void Print(const Row& row, const char* way, const char* mode, const Seen& s) {
+	std::printf("%-24s %-9s %-13s %5.1f pictures, %5.1f frames; %5.1f-%5.1f ms, off %4.1f%s %s\n", row.what, way, mode, s.pictures, s.frames, s.low * 1e3, s.high * 1e3,
+	            s.off * 1e3, s.held.empty() ? "" : s.steady ? "; steady" : "; UNSTEADY", s.held.c_str());
+}
+
+// What is not even yet, and why. A row that gets even has to leave the list.
+struct Known {
+	const char* what;
+	const char* way; // the beginning of its name; "": every one
+} constexpr kKnown[] = {
+    // A title at 60 vblanks a second has its flips at those on a 120 Hz screen too: a frame that comes late is held 4 refreshes in place of 2.
+    {"120 Hz, 31.6 uncapped", "plain"},
+    {"120 Hz, 60 mode at 52", "plain"},
+    {"120 Hz, 60 mode 45-61", "plain"},
+};
+bool IsKnown(const Row& row, const Way& way) {
+	return std::ranges::any_of(kKnown, [&](const Known& k) { return std::string(row.what) == k.what && std::string(way.name).starts_with(k.way); });
+}
+
+void Parity() {
+	const bool print = std::getenv("TABLE") != nullptr;
+	for (const Row& row: kRows) {
+		for (const Way& way: kWays) {
+			bool all_even = true;
+			for (const bool newest: {true, false}) {
+				const Seen vrr = Play(row, way.choice, true, newest), fixed = Play(row, way.choice, false, newest);
+				if (print) Print(row, way.name, newest ? "VRR mailbox" : "VRR FIFO", vrr);
+				if (print) Print(row, way.name, newest ? "fixed mailbox" : "fixed FIFO", fixed);
+				all_even &= fixed.high - fixed.low < vrr.high - vrr.low + 1.0 / row.display_hz + 1e-4 && ((!row.Regular() && !(row.Full() && way.choice.maker != Maker::None && !way.choice.dynamic)) || fixed.steady);
+				if (way.choice.maker != Maker::None && !way.choice.dynamic) { // the game's own frames are all there, and it has not become slower
+					const Seen plain = Play(row, {}, false, newest), plain_vrr = Play(row, {}, true, newest);
+					CHECK(fixed.frames > 0.99 * plain.frames && vrr.frames > 0.99 * plain_vrr.frames);
+					CHECK(fixed.off < std::max(plain.off, 0.25 / row.display_hz) + 0.0007 && vrr.off < plain_vrr.off + 0.0035); // nor more uneven
+				}
+			}
+			if (all_even == IsKnown(row, way)) std::printf("%s, %s: %s\n", row.what, way.name, all_even ? "even now: off the list" : "not even");
+			CHECK(all_even != IsKnown(row, way));
+		}
+	}
+}
+
+// ---- The title's vblank is a timer of its own beside the display's: 60.00 a second on a screen of 59.94. What slips, and how often, in a minute ----
+struct Slips {
+	int pictures = 0, odd = 0; // not held as long as they should be
+};
+Slips Drift(const Choice& choice, uint32_t display_hz, double tick_hz, double screen_hz, bool lead_known, bool newest, int stands) {
+	Begin("Drift", static_cast<int>(display_hz), choice);
+	g.latency = 0.0055;
+	Side         side;
+	const double refresh = 1 / screen_hz;
+	g.screen             = {.refresh = refresh, .phase = g.now + 0.75 * refresh, .newest = newest};
+	Game game {.interval = [](int) { return 0.025; }, .frames = 1800, .rate = 1};
+	PlayFixed(side, game, {.vblank_hz = 60, .display_hz = display_hz, .off = 1 / tick_hz - 1.0 / 60, .lead_known = lead_known});
+	side.Clear();
+	Slips  s;
+	double before = 0;
+	for (size_t i = 0; i + 1 < g.handed.size(); i++) {
+		const double t = g.screen.Shows(g.handed[i].ready, before);
+		if (newest && g.screen.Shows(g.handed[i + 1].ready, before) <= t + 1e-6) continue;
+		if (i > 300) {
+			s.pictures++;
+			s.odd += std::lround((t - before) / refresh) != stands ? 1 : 0;
+		}
+		before = t;
+	}
+	return s;
+}
+void Drifts() {
+	for (const bool newest: {true, false}) {
+		for (const uint32_t hz: {60u, 120u}) {
+			const double screen = hz / 1.001;
+			const int    one    = static_cast<int>(hz / 60);
+			for (const auto& [name, choice, stands]: {std::tuple {"plain", Choice {}, 2 * one}, {"FSR 3 2x", Choice {Maker::Fsr3}, one}}) {
+				const Slips free = Drift(choice, hz, 60, screen, true, newest, stands), blind = Drift(choice, hz, 60, screen, false, newest, stands),
+				            led = Drift(choice, hz, 60 / 1.001, screen, true, newest, stands);
+				if (std::getenv("TABLE") != nullptr) {
+					std::printf("%u Hz, 30 fps, %-8s %s: a minute of a timer at 60.00: %d of %d pictures held too long or short, %d of %d without knowing the display's "
+					            "vblank; a timer that follows the display: %d of %d\n",
+					            hz, name, newest ? "mailbox" : "FIFO", free.odd, free.pictures, blind.odd, blind.pictures, led.odd, led.pictures);
+				}
+				CHECK(led.odd == 0 && free.odd <= 12);
+			}
+		}
+	}
+}
+
+// ---- What a real picture costs: a game that comes to need no generated ones is shown as soon as without frame generation ----
+void NothingWaitsForNothing() {
+	for (const Way& way: kWays) {
+		for (const bool vrr: {true, false}) {
+			const auto late = [&](const Choice& choice) { // from the end of a frame to the screen, the mean of the last hundred
+				Begin("NothingWaitsForNothing", 0, choice);
+				g.latency       = 0.0055;
+				g.screen.newest = true;
+				Side side;
+				Game game {.interval = [](int i) { return i < 200 ? 1.0 / 30 : 1.0 / 62; }, .frames = 700};
+				if (vrr) {
+					PlayVrr(side, game, 60, 60);
+				} else {
+					PlayFixed(side, game, {});
+				}
+				side.Clear();
+				double sum = 0, before = 0;
+				int    n = 0;
+				for (size_t i = 0; i < g.handed.size(); i++) {
+					const auto& h = g.handed[i];
+					if (i + 1 < g.handed.size() && g.screen.Shows(g.handed[i + 1].ready, before) <= g.screen.Shows(h.ready, before) + 1e-6) continue; // (a newer one is there)
+					before = g.screen.Shows(h.ready, before);
+					if (h.generated || i + 100 < g.handed.size()) continue;
+					sum += before - game.began[static_cast<size_t>(g.content.at(h.serial)) - 1];
+					n++;
+				}
+				CHECK(n > 90);
+				return sum / n;
+			};
+			CHECK(late(way.choice) < late({}) + (way.choice.dynamic ? 0.0175 : 0.0015)); // (the dynamic cadence shows the game a vblank back)
+		}
+	}
+}
+
+// ---- A generated picture that takes the GPU longer than a refresh: everything goes out later, and as even ----
+void SlowGenerator() {
+	for (const Way& way: kWays) {
+		for (const bool vrr: {true, false}) {
+			const Seen s = Play({120, 120, 45, 2, 0.1, "SlowGenerator"}, way.choice, vrr, true, {}, 0.0115);
+			CHECK(s.high - s.low < (vrr ? 0.001 : 1.0 / 120 + 0.0005) && s.steady && s.frames > 39.5);
+			CHECK(way.choice.maker == Maker::None || s.pictures > (way.choice.dynamic ? 118 : 79));
+		}
+	}
+}
+
+// ---- Pictures that the generator refuses: none is shown twice in place of one, with VRR or without; and when the display has no room for a second one
+// for a while, the generator starts over afterwards ----
+void RefusedAndResting() {
+	for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+		for (const bool vrr: {true, false}) {
+			Begin("RefusedAndResting", 0, {maker});
+			g.latency       = 0.0055;
+			g.refuse        = 20;
+			g.screen.newest = true;
+			Side side;
+			Game game {.interval = [](int i) { return i / 200 == 1 ? 1.0 / 62 : 1.0 / 30; }, .frames = 600};
+			if (vrr) {
+				PlayVrr(side, game, 60, 60);
+			} else {
+				PlayFixed(side, game, {});
+			}
+			CHECK(g.repeated == 0 && g.room && g.shown_generated > 200);
+			CHECK(maker != Maker::Fsr3 || g.restarts == 2); // (no room, room)
+			side.Clear();
+		}
+	}
+}
+
+// ---- HDR beside SDR: the same rows, though drawing an HDR frame takes the present thread a millisecond more ----
+void HdrIsAsEven() {
+	for (const Row& row: kRows) {
+		for (const Way& way: kWays) {
+			for (const bool vrr: {true, false}) {
+				const auto play = [&](uint32_t flags) {
+					Begin(row.what, static_cast<int>(row.fps), way.choice);
+					g.latency        = 0.0055;
+					g.screen.newest  = true;
+					g.drawing_hdr    = 0.0016;
+					g.hdr            = flags != 0;
+					Side side;
+					side.flags = flags;
+					std::mt19937 random(5);
+					Game game {.interval = [&](int) { return (1 + row.varies * (static_cast<double>(random() % 2001) / 1000 - 1)) / row.fps; }, .frames = 500, .rate = row.rate};
+					if (vrr) {
+						PlayVrr(side, game, row.vblank_hz, row.display_hz);
+					} else {
+						PlayFixed(side, game, {.vblank_hz = row.vblank_hz, .display_hz = row.display_hz});
+					}
+					side.Clear();
+					return Look(game.began);
+				};
+				const Seen sdr = play(0), hdr = play(4);
+				CHECK(std::abs(hdr.low - sdr.low) < 0.0011 && std::abs(hdr.high - sdr.high) < 0.0016 && std::abs(hdr.frames - sdr.frames) < 0.5 && std::abs(hdr.off - sdr.off) < 0.0005);
+			}
+		}
+	}
+}
+
+// ---- The game goes from SDR to HDR and back while it is played: the swapchain is made anew, 0.15 s. No frame of either kind goes into a picture with
+// one of the other, every frame is shown or given back, and the pacing is what it was within a few frames ----
+void HdrChangesInPlay() {
+	for (const Way& way: kWays) {
+		for (const bool vrr: {true, false}) {
+			for (const bool ahead: {true, false}) {
+				Begin("HdrChangesInPlay", 0, way.choice);
+				g.latency       = 0.0055;
+				g.screen.newest = true;
+				g.drawing_hdr   = 0.0016;
+				Side side({.draw_ahead = ahead});
+				Game game {.interval = [&](int i) {
+					           side.flags = i / 200 % 2 == 1 ? 4 : 0;
+					           return 0.025;
+				           },
+				           .frames = 800, .rate = 1};
+				if (vrr) {
+					PlayVrr(side, game, 60, 120);
+				} else {
+					PlayFixed(side, game, {.vblank_hz = 60, .display_hz = 120});
+				}
+				side.Clear();
+				CHECK(g.free.size() == g.frames.size() && g.mixed == 0);
+				// Of the pictures from half a second after each change on, how long each stood.
+				const double nominal = way.choice.maker == Maker::None ? 1.0 / 30 : 1.0 / 60;
+				double       since = 0, before = 0, last = 0;
+				bool         kind = false;
+				int          odd = 0;
+				for (const auto& h: g.handed) {
+					const double t = g.screen.Shows(h.ready, before);
+					if (h.hdr != kind) since = t;
+					kind = h.hdr;
+					if (since > 0 && t > since + 0.5 && std::abs(t - last - nominal) > 0.0015) odd++;
+					last = before = t;
+				}
+				CHECK(since > 0 && odd <= 3); // (a refresh that the pacing gives back after the disturbance, once)
+			}
+		}
+	}
+}
+} // namespace
+
+int main() {
+	Picture::MonoSetSource([] { return g.now; });
+	std::freopen("/dev/null", "w", stderr);
+	Parity();
+	Drifts();
+	NothingWaitsForNothing();
+	SlowGenerator();
+	RefusedAndResting();
+	HdrIsAsEven();
+	HdrChangesInPlay();
+	std::printf("PresenterPaceTests: ok\n");
+}

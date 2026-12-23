@@ -12,14 +12,21 @@ namespace Libs::Graphics {
 // Called with the presenter's lock (present_mutex).
 class FrameGenPresenter final {
 public:
-	explicit FrameGenPresenter(FrameGenHost host): m_common(std::move(host)), m_fixed(m_common), m_dynamic(m_common) {}
+	explicit FrameGenPresenter(FrameGenHost host): m_common(std::move(host)), m_fixed(m_common), m_dynamic(m_common, m_fixed.Slots()) {}
 
 	// A flip, after which a real frame still waiting is shown first. True: its frame is taken care of. False: the caller shows it as it is.
 	bool Flip(std::span<const Presenter::Layer> layers);
-	// The next four: Presenter::PresentPendingFrame, PendingFrameIn, FrameGenTick and FrameGenDynamic.
-	bool   ShowPending() { return m_fixed.ShowAtVblank(); }
-	double PendingIn(double min_frame) { return m_fixed.PendingIn(min_frame); }
+	// The next six: Presenter::PresentPendingFrame, FixedRefresh, PendingSlotIn, PendingFrameIn, FrameGenTick and FrameGenDynamic.
+	bool   ShowPending() { return m_dynamic.On() ? m_dynamic.ShowLater() : m_fixed.Slots().Empty() ? m_fixed.ShowPending() : m_fixed.Slots().ShowDue(!m_fixed.InSlots()); }
+	bool   Tick(int slots, double lead) { return m_fixed.Tick(slots, lead); }
+	double SlotIn() { return m_dynamic.On() ? m_dynamic.In(false) : m_fixed.Slots().In(); }
+	double PendingIn(double min_frame) {
+		const double in = m_fixed.PendingIn(min_frame); // (it hears of the display in any case)
+		return m_dynamic.On() ? m_dynamic.In(true) : in;
+	}
 	bool   Vblank();
+	// The caller has shown a flip's frame as it is. For the pacing log only.
+	void   ShownAsItIs();
 	bool   Dynamic() const { return m_dynamic.On(); }
 
 	// Real frames wait here for their vblank, maybe after frame generation went off.

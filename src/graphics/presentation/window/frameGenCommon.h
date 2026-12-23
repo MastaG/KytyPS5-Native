@@ -21,6 +21,7 @@ struct FrameGenHost {
 	std::function<void()>                  present;    // the layers go to the display
 	std::function<void(Presenter::Frame&)> draw_ahead; // draws the swapchain image of a frame that is shown next
 	Picture::FrameGen::PaceSettings        pace;
+	std::function<void(bool)>              room; // at 2x the display has no refresh for a second picture a frame of the game's (false), or has it again
 };
 
 struct FrameGenCommon {
@@ -33,6 +34,7 @@ struct FrameGenCommon {
 
 	// A frame of the pool for a generated picture to go with `real`: its size, format and encoding.
 	Presenter::Frame& NewGenerated(const Presenter::Frame& real);
+	void              PutUp(Presenter::Frame& frame); // on the main layer, whose frame goes back to the pool, and to the display
 	void              CountShown(bool generated); // and the line of every 5 seconds
 };
 

@@ -49,6 +49,15 @@ inline double Correction(double tick, double period, const Reading& display, dou
 	return std::clamp(-0.5 * phase, -max_step, max_step);
 }
 
+// How long before a vblank of the display a tick at `tick` comes, 0 where the ticks do not follow its refreshes: another rate, or one that varies.
+inline double Before(double tick, double period, const Reading& display) {
+	if (Grid(period, display.period) != display.period) {
+		return 0;
+	}
+	const double before = std::fmod(display.vblank - tick, display.period);
+	return before > 0 ? before : before + display.period;
+}
+
 } // namespace Libs::VideoOut::DisplayVblank
 
 #endif // EMULATOR_SRC_GRAPHICS_PRESENTATION_DISPLAYVBLANK_H_

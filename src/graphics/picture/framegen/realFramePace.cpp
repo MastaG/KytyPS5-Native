@@ -1,6 +1,7 @@
 #include "graphics/picture/framegen/realFramePace.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace Picture::FrameGen {
 
@@ -8,15 +9,16 @@ double RealFramePace::Bounded(double wait) const {
 	return std::clamp(wait, shortest_, 0.05);
 }
 
-void RealFramePace::Flip(double now) {
+void RealFramePace::Flip(double now, double grain) {
 	const double gap = now - flip_;
-	interval_        = gap > 0.25 ? 0 : interval_ == 0 ? gap : 0.8 * interval_ + 0.2 * gap;
+	late_            = gap <= 0.25 ? late_frame_.Is(gap, interval_, 1.05 * grain) : interval_ > 0;
+	if (!late_) interval_ = gap > 0.25 ? 0 : late_frame_.Learned(gap, interval_, 1.05 * grain, 0.2);
 	if (interval_ == 0) latency_ = 0;
 	flip_ = now;
 }
 
 void RealFramePace::Generated(bool paced) {
-	wait_ = paced && interval_ > 0 ? Bounded(interval_ * 0.5) : 0;
+	wait_ = paced ? Bounded(interval_ * 0.5) : 0;
 	done_ = 0;
 }
 
@@ -35,11 +37,12 @@ bool RealFramePace::Taken(double now, bool lead) {
 }
 
 void RealFramePace::Shown(double now) {
-	lead_ = std::clamp(lead_ + 0.1 * (now - due_), 0.0, 0.002);
+	if (now - due_ > 0.01) return;
+	lead_ = std::clamp(lead_ + (std::exchange(first_, false) ? 1.0 : 0.1) * (now - due_), 0.0, 0.002);
 }
 
 bool RealFramePace::SetShortestFrame(double seconds) {
-	const double wait    = std::clamp(seconds + 0.0001, 0.004, 0.025);
+	const double wait    = std::clamp(seconds + kBeside, 0.004, 0.025);
 	const bool   changed = wait != shortest_;
 	shortest_            = wait;
 	return changed;

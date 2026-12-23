@@ -51,6 +51,14 @@ constexpr uint32_t TitleVblankHz(uint32_t configured_hz, bool title_asked, bool 
 	return configured_hz >= HIGH_RATE_HZ && !title_asked && !always ? DEFAULT_RATE_HZ : configured_hz;
 }
 
+// How many refreshes of the display a vblank of the title's lasts, at a fixed rate: 2 on a 120 Hz display at 60 vblanks a second. 1 where the one is no
+// multiple of the other (60 on 90 or 144 Hz) or the display is not known.
+constexpr int RefreshesPerVblank(uint32_t vblank_hz, uint32_t display_hz) {
+	const uint32_t n = vblank_hz != 0 ? (display_hz + vblank_hz / 2) / vblank_hz : 0;
+	const uint32_t to = n * vblank_hz;
+	return n >= 2 && (to > display_hz ? to - display_hz : display_hz - to) <= n ? static_cast<int>(n) : 1; // (119 is 120)
+}
+
 inline Timing MakeTiming(uint32_t vblank_hz, uint32_t display_hz) {
 	Timing t;
 	t.period     = 1.0 / static_cast<double>(vblank_hz);
@@ -84,10 +92,15 @@ inline double NextVblank(double last_vblank, double flip_due, bool flip_pending,
 // it unpegs.
 [[nodiscard]] bool Active();
 // The display's refresh rate as gamescope reports it (GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK), its
-// highest under VRR; 0 when not known.
+// highest under VRR; without gamescope the one the window system names for the window's display
+// (NoteWindowDisplayHz); 0 when neither is known.
 [[nodiscard]] uint32_t DisplayHz();
+void                   NoteWindowDisplayHz(float hz); // any thread; 0: not known
+constexpr uint32_t     KnownHz(uint32_t gamescope_hz, float window_hz) {
+	return gamescope_hz != 0 ? gamescope_hz : window_hz > 0 ? static_cast<uint32_t>(window_hz + 0.5f) : 0; // (59.94: 60)
+}
 void                   SetPegged(bool pegged);
-// Starts reading gamescope's state, once (not with KYTY_VRR=0, or without X).
+// Starts reading gamescope's state, once (not without X). With KYTY_VRR=0 too: the display's rate decides whether a title is offered the 120 Hz output.
 void Start();
 
 } // namespace Libs::VideoOut::Vrr

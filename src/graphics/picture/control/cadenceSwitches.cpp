@@ -29,7 +29,7 @@ const PaceVariables& Pace() {
 		}
 		const auto& s = p.settings;
 		if (s != FrameGen::PaceSettings {}) {
-			std::fprintf(stderr, "[frame generation] pacing of 2x with VRR: KYTY_FRAMEGEN_PACE=%d, _PACE_LEAD=%d, _DRAW_AHEAD=%d (unset: 2, 1, 1)\n",
+			std::fprintf(stderr, "[frame generation] pacing of 2x: KYTY_FRAMEGEN_PACE=%d, _PACE_LEAD=%d, _DRAW_AHEAD=%d (unset: 2, 1, 1)\n",
 			             static_cast<int>(s.mode), s.lead ? 1 : 0, s.draw_ahead ? 1 : 0);
 		}
 		return p;
