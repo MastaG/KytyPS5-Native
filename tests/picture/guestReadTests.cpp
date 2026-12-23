@@ -88,6 +88,18 @@ PICTURE_TEST(GuestReadWithoutBacking) {
 	CHECK(!Read(kNowhere, &got, 4) && TryRead(kNowhere, &got, 4) == 0); // a failed read, not a fault
 }
 
+PICTURE_TEST(GuestReadHalf) { // a value across the end of what is mapped
+	auto* pages = static_cast<uint8_t*>(mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	CHECK(pages != MAP_FAILED && munmap(pages + 4096, 4096) == 0);
+	std::memset(pages, 0x5a, 4096);
+	const uint64_t end = Va(pages + 4096);
+	CHECK(At<uint64_t>(end - 8) == 0x5a5a5a5a5a5a5a5aull && At<uint64_t>(end - 4) == 0 && At<uint32_t>(end - 4) == 0x5a5a5a5au);
+	SetGuestBacking({.copy = [](uint64_t, void* dst, size_t) { return std::memset(dst, 0x77, 2) == nullptr; }}); // (GemBacking clips at a view's end)
+	CHECK(At<uint32_t>(kNowhere) == 0);
+	SetGuestBacking({});
+	munmap(pages, 4096);
+}
+
 PICTURE_TEST(GuestReadWaits) {
 	const WithFake with;
 	const uint8_t  own = 7;
