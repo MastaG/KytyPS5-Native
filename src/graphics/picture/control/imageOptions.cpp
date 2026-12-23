@@ -72,8 +72,8 @@ void Off(OptionState& o, std::string reason) {
 }
 
 // ---- size and memory ----
-// The height of the upscaled picture, as the run has it (Titles::TargetLines). A size the title does not take changes nothing: the title's stays, or
-// the one the engine writes at now where the row works during play.
+// The height of the upscaled picture, by the rule of the run (Titles::TargetLines). A size the title does not take changes nothing: the title's stays,
+// or the one the engine writes at now where the row works during play. (The run, Control::TargetLines, counts with 2160 for the title's.)
 int OutputHeight(const Ask& a, UpscalerKind u, int output) {
 	const bool kyty = u != UpscalerKind::Game;
 	const int  now  = kyty && output == 1080 && a.caps.output_live && a.caps.output_now > 0 ? a.caps.output_now : a.caps.output_h;
