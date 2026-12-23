@@ -10,8 +10,8 @@
 
 namespace Picture::Gpu {
 
-// What the emulator's memory backend does for this module. `create` and `free` take its lock, which can wait for the GPU: never on a
-// thread that translates, marks or presents.
+// What the emulator's memory backend does for this module. `create` takes the backend's lock, and `create` and `free` both make kernel
+// calls that can wait for the GPU: never on a thread that translates, marks or presents.
 struct KfdOps {
 	bool (*create)(uint64_t bytes, bool uncached, uint32_t* handle, int* fd, uint64_t* va, uint64_t* kfd) = nullptr;
 	void (*free)(uint32_t handle, int fd, uint64_t kfd) = nullptr; // closes fd too
@@ -25,7 +25,7 @@ void SetKfdOps(const KfdOps& ops);
 class OwnedBuffer {
 public:
 	OwnedBuffer() = default;
-	~OwnedBuffer() { Release(); }
+	~OwnedBuffer() { Release(); } // a kept one stays usable: threads that run on during exit() still ask for its address
 	OwnedBuffer(const OwnedBuffer&)            = delete;
 	OwnedBuffer& operator=(const OwnedBuffer&) = delete;
 
@@ -43,7 +43,7 @@ public:
 	void Sync(bool start, bool read_only) const;
 
 private:
-	void Release(); // gives the buffer back, or leaves it where it is when it is kept
+	void Release() const; // gives the buffer back unless it is kept; the fields stay as they are
 	void Forget();
 
 	uint32_t handle_ = 0;
@@ -52,6 +52,9 @@ private:
 	uint8_t* cpu_  = nullptr;
 	bool     keep_ = false;
 };
+
+// What OwnedBuffer::Sync asks of the kernel (the flags of DMA_BUF_IOCTL_SYNC).
+uint64_t SyncFlags(bool start, bool read_only);
 
 struct Imported {
 	uint64_t handle = 0; // for FreeImported
