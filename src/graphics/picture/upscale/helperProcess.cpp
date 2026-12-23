@@ -101,7 +101,9 @@ std::string StartHelper(const HelperPaths& paths, Network network, const std::ve
 		return {};
 	}
 	const HelperStart start = PrepareHelper(paths, network, environment, getpid());
-	mkdir((*paths.home + "/logs/ngx").c_str(), 0755); // (KYTY_HLX_NGX_DIR; it is there from the second start on)
+	const std::string logs = *paths.home + "/logs"; // (not in a home that has just been unpacked; a helper whose log cannot be opened is not started)
+	mkdir(logs.c_str(), 0755);
+	mkdir((logs + "/ngx").c_str(), 0755); // (KYTY_HLX_NGX_DIR)
 	const int status = Common::ChildLauncher::Spawn(start.request, child);
 	LogJson("{\"event\":\"hlx_spawn\",\"status\":%d,\"pid\":%d,\"socket\":\"%s\",\"log\":\"%s\",\"fsr4_dll\":\"%s\"}", status, child->pid, start.socket.c_str(),
 	        start.request.log.c_str(), network == Network::Fsr4Full ? "hlx-full" : "hlx");

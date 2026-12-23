@@ -37,7 +37,7 @@ struct HelperStart {
 // `paths` has a home and a Proton. `environment`: Kyty's own, NAME=value; the helper gets it with a few changes and reads its switches there.
 HelperStart PrepareHelper(const HelperPaths& paths, Network network, const std::vector<std::string>& environment, int own_pid);
 // Starts it, with a log line. The path of its socket, which is not there before the helper has come up; empty: not started. Waits for the
-// launcher, 5 s at most, and makes a directory: for the start's own thread.
+// launcher, 5 s at most, and makes the folders for its logs: for the start's own thread.
 std::string StartHelper(const HelperPaths& paths, Network network, const std::vector<std::string>& environment, Common::ChildLauncher::Child* child);
 
 // Whether the kernel ended the helper for lack of memory, with a log line then. `wait_status`: what ChildLauncher::Exited said. A SIGKILL is

@@ -100,13 +100,12 @@ PICTURE_TEST(HelperFiles) {
 	CHECK(HelperSetUp(external));
 }
 
-// A shell script in Wine's place says what it was given: the start as it really happens, without the helper.
+// A shell script in Wine's place says what it was given: the start as it really happens, without the helper. The home has no logs folder yet.
 PICTURE_TEST(HelperStarts) {
 	const Home home("starts");
 	Common::ChildLauncher::Start(0, nullptr);
 	home.Write("proton/bin/wine", "#!/bin/sh\ncat /proc/self/oom_score_adj\nprintf '%s\\n' \"$KYTY_UPSCALER|$KYTY_HLX_SOCKET|$KEPT|$#|$3\"\nkill -9 $$\n");
 	fs::permissions(home.dir / "proton/bin/wine", fs::perms::owner_all);
-	fs::create_directories(home.dir / "logs");
 	HelperPaths p;
 	p.home = home.dir.string();
 	Common::ChildLauncher::Child child;
