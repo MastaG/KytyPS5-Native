@@ -14,7 +14,7 @@ using PictureTests::Tiled;
 
 namespace {
 constexpr uint32_t kR32f = 22, kRg16f = 29, kRgba16f = 71;
-constexpr uint32_t kTaaStage = 4, kLastPassStage = 5;
+constexpr uint32_t kTaaStage = 4;
 
 // The game's motion image: ordinary memory, for its start is read when the copy cannot take it.
 alignas(256) uint32_t g_motion[65536];

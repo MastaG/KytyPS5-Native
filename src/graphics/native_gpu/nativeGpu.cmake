@@ -155,7 +155,7 @@ add_executable(native_gpu_pm4_translate_bench EXCLUDE_FROM_ALL
 target_include_directories(native_gpu_pm4_translate_bench PRIVATE ${inc_headers})
 target_link_libraries(native_gpu_pm4_translate_bench PRIVATE Threads::Threads)
 
-# PSSR packets on the native path (upscaler/pssrBridge.h): the linear checks, the temporal report, the probe's log
+# PSSR packets on the native path (picture/adapters/pssr/packetCheck.h): the linear checks, the temporal report, the probe's log
 # policy. Header-only and pure.
 add_executable(native_gpu_pssr_bridge_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuPssrBridgeTests.cpp"

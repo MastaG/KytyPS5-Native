@@ -7764,7 +7764,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					reg_write = true;
 				} else if (marker == R_PSSR) {
 					// A PSSR dispatch (PS5 Pro titles, --trinity): the GPU's CP skips the NOP, so nothing writes its output unless
-					// the native upscaler does (KYTY_NATIVE_PSSR, upscaler/pssrBridge.h). Never silently: noted once.
+					// the native upscaler does (KYTY_NATIVE_PSSR, picture/adapters/pssr/packetCheck.h). Never silently: noted once.
 					NoteOnce(50, "a PSSR packet (R_PSSR): its output image is written only with KYTY_NATIVE_PSSR=linear or hlx-hdr "
 					             "(KYTY_NATIVE_PSSR=probe logs each kind)");
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)

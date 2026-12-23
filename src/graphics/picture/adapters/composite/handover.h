@@ -1,0 +1,80 @@
+// From the game's TAA to its last pass, when the upscaler works at the last pass.
+//
+// The images that an upscaler needs are named by the TAA, the scene it is to upscale by the last pass, much later in the same frame: then the
+// scene has all its effects and only the UI is missing. In between, the TAA's images are kept here, and the last pass gets them only if they
+// belong to the same frame: a frame whose TAA ran as always shows the game's own picture.
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <optional>
+
+#include "graphics/picture/adapters/capturedFrame.h"
+#include "graphics/picture/adapters/frameCommands.h"
+#include "graphics/picture/adapters/temporalChecks.h"
+
+namespace Picture::Adapters::Composite {
+
+// Which of the TAA's images are in the upscaler's own before the last pass comes, so that it must read them there: the game uses their memory
+// for something else in between.
+struct Copies {
+	bool guides = false; // depth and motion
+	bool mask   = false;
+};
+// Those that can be copied; `mask`: if the game has one, the upscaler is to get it.
+Copies PossibleCopies(const CapturedFrame& s, const Planes& have, bool mask);
+// Whether depth and motion can be copied, and they and the colour have the upscaler's formats and fit whole.
+bool ExactCopies(const CapturedFrame& s, const Planes& have);
+
+// Not synchronised, TaaKept apart: the frames' lock is held.
+class Handover {
+public:
+	// The TAA's images were read.
+	void Captured(std::shared_ptr<const CapturedFrame> taa) { taa_ = std::move(taa); }
+
+	// That TAA is through, dropped or not (`kept`), and the last pass may take its images.
+	void Arm(uint64_t id, Copies copies, bool kept);
+	void Disarm() { armed_ = 0; }
+
+	// The game's TAA has already moved every pixel to where it would be without jitter.
+	[[nodiscard]] bool TaaKept() const { return taa_kept_.load(std::memory_order_relaxed); }
+	[[nodiscard]] bool Armed() const { return armed_ != 0; }
+
+	struct Pass { // the last pass
+		uint64_t     packet = 0, shader = 0;
+		Gpu::Texture scene {};
+		uint64_t     scene_at = 0;
+		int          level    = 0; // of the render size
+		// The images must be this frame's own copies, a missed TAA starts a new history, and the camera is the live one.
+		bool         strict         = false;
+		bool         display_scene  = false; // the scene has display colours
+		uint32_t     upscaler_flags = 0;     // that it was made with
+	};
+	// The frame for the upscaler; it has no id yet. Nothing: no TAA of this frame's was handed over, or not one that fits.
+	std::optional<CapturedFrame> Take(const Pass& pass, const UpscalerImages& upscaler, double now);
+	// The upscaler has got the frame of the last Take: the next one follows it.
+	void HandedOver() { last_ = next_; }
+
+	struct Counts {
+		uint64_t frames = 0, resets = 0;
+	};
+	[[nodiscard]] Counts   Strict() const { return strict_; } // frames taken by the strict rules
+	[[nodiscard]] uint64_t ArmedId() const { return armed_; }
+	[[nodiscard]] uint64_t GuidesOf() const { return copies_.guides ? copies_of_ : 0; }
+	[[nodiscard]] uint64_t MaskOf() const { return copies_.mask ? copies_of_ : 0; }
+
+private:
+	bool UseCopies(CapturedFrame& s, const UpscalerImages& upscaler, bool strict) const;
+	void ApplyStrict(CapturedFrame& s, const Pass& pass, double now, double elapsed);
+
+	std::shared_ptr<const CapturedFrame> taa_;
+	uint64_t                             armed_ = 0; // the id of the TAA's frame that the last pass may take; 0: none
+	Copies                               copies_;
+	uint64_t                             copies_of_ = 0; // the frame they were made in
+	std::atomic<bool>                    taa_kept_ {false};
+	double                               time_ = 0; // of the last frame taken
+	History                              last_, next_;
+	Counts                               strict_;
+};
+
+} // namespace Picture::Adapters::Composite

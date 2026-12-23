@@ -297,3 +297,10 @@ PICTURE_TEST(EmitPixelUserData) {
 	SetPixelUserData(words, 8, eight);
 	CHECK((words == Words {0xc0087600, 0x014, 1, 2, 3, 4, 5, 6, 7, 8}));
 }
+
+PICTURE_TEST(EmitRunIf) {
+	Words out {1};
+	RunIf(out, 0x612345678010ull, {7, 8, 9}, false);
+	RunIf(out, 0x612345678010ull, {}, true);
+	CHECK((out == Words {1, 0xc0032200, 0x45678010, 0x6123, 0, 3, 7, 8, 9, 0xc0032202, 0x45678010, 0x6123, 0, 0}));
+}

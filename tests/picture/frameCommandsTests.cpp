@@ -1,0 +1,162 @@
+#include "graphics/picture/adapters/frameCommands.h"
+
+#include "graphics/picture/adapters/pssr/packetCheck.h"
+#include "graphics/picture/adapters/testCopies.h"
+#include "picture/check.h"
+#include "picture/frames.h"
+
+using namespace Picture;
+using namespace Picture::Adapters;
+using namespace PictureTests;
+using Gpu::ProgramId;
+using Gpu::SetId;
+
+namespace {
+constexpr uint32_t kSlot = 5;
+uint64_t           SlotTable(unsigned n) { return Page::At({SetId::Slot, kSlot * Gpu::kTablesPerSlot + n}); }
+
+struct Inputs {
+	Page             p;
+	Upscaler         to {{3840, 2160}, {3840, 2160}};
+	FrameTables      at {p.page, kSlot, false};
+	std::vector<Did> Emit(const CapturedFrame& s, const InputPlan& plan = {}) {
+		Gpu::Words out;
+		EmitInputs(out, at, s, to, plan);
+		return Read(out);
+	}
+};
+} // namespace
+
+PICTURE_TEST(InputsCopied) {
+	Inputs     x;
+	const auto s   = Frame();
+	const auto did = x.Emit(s);
+	CHECK(did.size() == 5 && x.at.used == 5);
+	const ProgramId programs[] = {ProgramId::Copy4, ProgramId::Copy1, ProgramId::Copy2, ProgramId::Copy1, ProgramId::Copy1};
+	const unsigned  roles[]    = {kColor, kDepth, kMotion, kReactive, kComposition};
+	for (unsigned i = 0; i < 5; i++) {
+		CHECK(did[i].program == programs[i] && did[i].table == SlotTable(i) && did[i].size == (Size {2560, 1440}) && did[i].only_if == 0);
+		CHECK(x.p.Address(did[i].table) == s.res[roles[i]].t.Base40() && x.p.Address(did[i].table + 32) == x.to.image[roles[i]].Base40());
+		CHECK(did[i].s4 == x.to.plane[roles[i]].pitch);
+	}
+}
+
+PICTURE_TEST(InputsClearedAndLeftAlone) {
+	Inputs x;
+	auto   s                 = Frame();
+	s.res[kReactive].present = false;
+	s.res[kDepth].t          = x.to.image[kDepth]; // copied earlier in the frame
+	s.res[kMotion].t         = x.to.image[kMotion];
+	const auto did           = x.Emit(s);
+	CHECK(did.size() == 3 && did[1].program == ProgramId::Clear1 && did[2].program == ProgramId::Copy1);
+	CHECK(did[1].table == SlotTable(3) && x.p.Address(did[1].table + 32) == x.to.image[kReactive].Base40());
+	CHECK(x.at.used == 5); // (an image that is left alone has its table all the same)
+}
+
+PICTURE_TEST(InputsPlans) {
+	Inputs     x;
+	const auto program = [&x](const InputPlan& plan, unsigned which) { return x.Emit(Frame(), plan)[which].program; };
+	CHECK(program({.view_depth = true}, 1) == ProgramId::Copy1Rz);
+	CHECK(program({.filter = SceneFilter::Specks}, 0) == ProgramId::Despeckle4 && program({.filter = SceneFilter::Glints}, 0) == ProgramId::Despeckle4g);
+	x.to.Set(kColor, {3840, 2160}, 50); // a colour that is not copied as four channels
+	CHECK(program({.filter = SceneFilter::Specks}, 0) == Gpu::CopyFor(50));
+	const Gpu::MotionReconstruct::Params params {.matrix_off = 16, .velocity_scale = 4, .velocity_bias = -2};
+	const auto                           rebuilt = x.Emit(Frame(), {.rebuilt = &params})[2];
+	CHECK(rebuilt.program == ProgramId::MvUe4 && rebuilt.table == Page::At({SetId::Mv, kSlot}));
+}
+
+PICTURE_TEST(InputsPackedColour) {
+	Inputs x;
+	auto   s        = Frame(kPssrStage);
+	s.pssr_exposure = Image(1, 1, 77, 0x9000000);
+	s.pssr_pack     = Pssr::kPackCbSil;
+	auto did        = x.Emit(s);
+	CHECK(did.size() == 5 && did[0].program == ProgramId::PssrPack && did[0].s4 == Pssr::kPackCbSil && did[0].table == Page::At({SetId::PssrPack, kSlot}));
+	CHECK(x.p.Address(did[0].table + 64) == s.res[kDepth].t.Base40() && x.p.Address(did[0].table + 96) == 0x9000000);
+	// With compression the exposure is kept for the CPU: one pixel, and none before the GPU has written it.
+	*x.p.page.Table(SetId::PssrExposure, kSlot) = 0x3f800000;
+	s.pssr_pack                                 = Pssr::kPackTonemap;
+	x.at.used                                   = 0;
+	did                                         = x.Emit(s);
+	CHECK(did.size() == 6 && did[1].program == ProgramId::Pack && did[1].size == (Size {1, 1}) && did[1].table == Page::At({SetId::PssrTm, kSlot, 128}));
+	CHECK(x.p.Word(Page::At({SetId::PssrExposure, kSlot})) == 0);
+}
+
+PICTURE_TEST(EarlyCopies) {
+	Page           p;
+	const Upscaler to({1920, 1080}, {3840, 2160});
+	Gpu::Words     out;
+	const auto     s = Frame();
+	EmitEarlyGuides(out, {p.page, kSlot, true}, s, to, {});
+	EmitEarlyMask(out, {p.page, kSlot, true}, s, to);
+	const auto did = Read(out);
+	CHECK(did.size() == 3);
+	CHECK(did[0].table == Page::At({SetId::Early, kSlot}) && did[1].table == did[0].table + 64 && did[2].table == Page::At({SetId::EarlyMask, kSlot}));
+	CHECK(did[0].size == (Size {1920, 1080}) && did[1].size == did[0].size); // (never past the upscaler's images)
+	CHECK(did[2].size == (Size {2560, 1440}));                               // (the caller has looked)
+}
+
+PICTURE_TEST(SceneCopyExposedAndFiltered) {
+	Page       p;
+	Gpu::Words out;
+	const auto table = Page::At({SetId::Passthrough, kSlot});
+	EmitSceneCopy(out, {p.page, kSlot, false}, Frame(), 0);
+	EmitSceneCopy(out, {p.page, kSlot, false}, Frame(), 3);
+	const auto did = Read(out);
+	CHECK(did.size() == 2 && did[0].program == ProgramId::Copy4Scale && did[1].program == ProgramId::Despeckle4gs && did[0].table == table);
+	CHECK(did[0].size == (Size {2560, 1440}) && p.Float(table + 64) == 2.0f && p.Word(table + 68) == 3);
+}
+
+PICTURE_TEST(OutputWays) {
+	Page       p;
+	const auto s    = Frame();
+	const auto emit = [&](OutputWay way, bool plain, const CapturedFrame& frame, unsigned* used = nullptr) {
+		const Upscaler from({3840, 2160}, way == OutputWay::Stretch ? Size {2560, 1440} : Size {3840, 2160});
+		FrameTables    at {p.page, kSlot, false, 7}; // (after the guides and the inputs)
+		Gpu::Words     out;
+		*p.page.Table(SetId::Flags, kSlot) = 9;
+		EmitOutput(out, at, frame, from, way, plain);
+		if (used != nullptr) *used = at.used;
+		return Read(out);
+	};
+	const uint64_t done = Page::At({SetId::Flags, kSlot}), failed = Page::At({SetId::FailFlags, kSlot});
+	auto           did = emit(OutputWay::Copy, false, s);
+	CHECK(did.size() == 1 && did[0].program == ProgramId::Copy4A0 && did[0].only_if == done && did[0].size == (Size {3840, 2160}));
+	CHECK(p.Word(done) == 0 && p.Word(failed) == 0);
+	did = emit(OutputWay::Stretch, false, s);
+	CHECK(did.size() == 1 && did[0].program == ProgramId::Scale4A0 && did[0].table == SlotTable(7) && p.Float(did[0].table + 80) == 2560.0f / 3840.0f);
+	did = emit(OutputWay::TimesExposure, false, s);
+	CHECK(did.size() == 1 && did[0].program == ProgramId::Copy4Scale && p.Float(did[0].table + 64) == 2.0f);
+	did = emit(OutputWay::Expand, true, s);
+	CHECK(did.size() == 2 && did[1].program == ProgramId::PssrTmUnpackA0 && did[1].table == Page::At({SetId::PssrTm, kSlot}));
+	// The scene scaled when the upscaler has failed, before its picture when it has not: one of the two flags is set.
+	CHECK(did[0].program == ProgramId::Scale4A0 && did[0].only_if == failed && did[1].only_if == done && p.Word(failed) == 1);
+	CHECK(did[0].table == Page::At({SetId::Passthrough, kSlot}) && p.Address(did[0].table) == s.res[kColor].t.Base40());
+	// The history of the game's TAA, under the same condition, and never more tables than a frame has.
+	auto raster           = s;
+	raster.raster_history = {0, Image(3840, 2160, kRgba16f, 0x7000000), true};
+	unsigned used         = 0;
+	did                   = emit(OutputWay::TimesExposure, true, raster, &used);
+	CHECK(did.size() == 3 && did[2].program == ProgramId::Copy4A1 && did[2].only_if == done && p.Address(did[2].table + 32) == 0x7000000);
+	CHECK(did[2].table == SlotTable(9) && used == Gpu::kTablesPerSlot);
+}
+
+PICTURE_TEST(TestModeCopies) {
+	Page       p;
+	const auto s    = Frame();
+	Upscaler   to({3840, 2160}, {3840, 2160});
+	const auto emit = [&](TestMode mode, uint32_t* left_out) {
+		FrameTables at {p.page, kSlot, false};
+		Gpu::Words  before, after;
+		*left_out = EmitTestCopies(before, after, at, s, to.plane, {}, 0x610000000000ull, mode);
+		return std::pair {Read(before), Read(after)};
+	};
+	uint32_t   left_out = 0;
+	const auto probe    = emit(TestMode::Probe, &left_out);
+	CHECK(probe.first.size() == 6 && probe.second.empty() && left_out == (1u << kDilatedMotion | 1u << kDilatedDepth)); // (this game's are not there)
+	CHECK(probe.first[2].program == ProgramId::PackRg16f && probe.first[0].program == ProgramId::Pack);
+	const auto back = emit(TestMode::Roundtrip, &left_out);
+	CHECK(back.first.size() == 6 && back.second.size() == 1 && left_out == 0 && back.second[0].only_if == Page::At({SetId::Flags, kSlot}));
+	CHECK(emit(TestMode::Passthrough, &left_out).second.empty()); // (the colour is smaller than the output)
+	CHECK(emit(TestMode::Passthrough, &left_out).first.size() == 5);
+}

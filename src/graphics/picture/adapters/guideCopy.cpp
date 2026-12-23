@@ -12,7 +12,6 @@ using Gpu::SetId;
 
 constexpr uint32_t kR32f = 22, kRg16f = 29, kRgba16f = 71; // image formats, by the T#'s number
 constexpr uint32_t kOutputLines    = 720;                  // the output's luminance is reduced to at most this many, at any render size
-constexpr uint32_t kCompositeStage = 5;                    // CapturedFrame::stage of the game's last pass
 constexpr uint32_t kUpscaleInverted = 0x8, kUpscaleInfinite = 0x10; // FSR's upscaling flags of the depth
 
 uint32_t FormatOf(const Resource& r) {
@@ -70,7 +69,7 @@ FrameGen::GuideFrame NumbersOf(const CapturedFrame& frame, const TitleProfile& t
 	f.jitter[1]   = frame.n.jitter[1] * to_y / y;
 	f.mv_scale[0] = frame.n.motion_scale[0] * to_x / x;
 	f.mv_scale[1] = frame.n.motion_scale[1] * to_y / y;
-	if (title.taa_display_mirror_x && frame.stage != kCompositeStage) { // the planes are mirrored too (Emit)
+	if (title.taa_display_mirror_x && frame.stage != kLastPassStage) { // the planes are mirrored too (Emit)
 		f.mv_scale[0] = -f.mv_scale[0];
 		f.jitter[0]   = -f.jitter[0];
 	}
@@ -112,7 +111,7 @@ void GuideCopy::Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, un
 	Write(table + 16, PlaneWords(images_, layout.PlaneAt(set, 0), kR32f));
 	Write(table + 20, PlaneWords(images_, layout.PlaneAt(set, 1), kRg16f));
 	// Mirrored where the game's last pass mirrors the picture: frame generation works on what the display shows.
-	const bool mirrored = needs.title.taa_display_mirror_x && frame.stage != kCompositeStage && frame.stage != kPssrStage;
+	const bool mirrored = needs.title.taa_display_mirror_x && frame.stage != kLastPassStage && frame.stage != kPssrStage;
 	table[24]           = full.w - 1u;
 	table[25]           = mirrored ? 1u : 0u;
 	table[26]           = needs.depth_inverted ? 1u : 0u;
