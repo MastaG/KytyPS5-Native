@@ -83,6 +83,7 @@ endif()
 add_executable(native_gpu_pm4_translator_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuPm4TranslatorTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
 	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
 )
@@ -102,6 +103,7 @@ add_executable(native_gpu_safe_forms_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuSafeFormsTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeSafeForms.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
 	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
 )
@@ -121,6 +123,7 @@ if(LINUX)
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePassthrough.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeSafeForms.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
 		"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 		"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
 	)
@@ -134,6 +137,7 @@ add_executable(native_scan_feature_cut_tests EXCLUDE_FROM_ALL
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePassthrough.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeSafeForms.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
 	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
 )
@@ -150,6 +154,7 @@ endif()
 add_executable(native_gpu_pm4_translate_bench EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuPm4TranslateBench.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
 	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
 )
@@ -182,6 +187,7 @@ add_executable(frame_ledger_hooks_tests EXCLUDE_FROM_ALL
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerStamp.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerWriters.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderPatcher.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderScan.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderStoresOf.cpp"
