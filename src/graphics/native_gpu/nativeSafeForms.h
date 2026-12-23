@@ -386,6 +386,63 @@ struct HookQuery {
 	const HookRegs* regs = nullptr;
 };
 
+// (ours, KYTY_FRAME_LEDGER) An observer of the draws' colour targets, ring state carried from buffer to buffer (Options::watch). Apart from
+// HookRegs, whose cuts it must not change: it follows the context's push, pop and clear as well, and CB_TARGET_MASK. It adds no cut and no
+// kept register: the plan is the same with it and without.
+struct TargetWatch {
+	struct Targets {
+		std::array<uint32_t, 8> base {}, ext {}, info {};
+		uint32_t                mask = ~0u; // not set yet: every target counts as written
+	};
+	Targets  now, saved;
+	bool     pushed = false;
+	uint32_t run    = 0; // rises where the walk enters an IB or a chain: tells two runs of the same packets apart
+	// Every draw, in the ring's order; targets: the addresses it may write, 0 for a slot without one.
+	std::function<void(uint64_t va, uint32_t run, const uint64_t (&targets)[8])> draw;
+
+	static constexpr uint32_t kMask = 0x08Eu, kBase = 0x318u, kStride = 0xFu, kInfo = 4u, kExt = 0x390u, kEnd = 0x398u;
+	static constexpr bool Touches(uint32_t reg, uint32_t count) {
+		return (reg <= kMask && kMask < reg + count) || (reg < kEnd && kBase < reg + count);
+	}
+	void Set(uint32_t reg, uint32_t value) {
+		if (reg == kMask) {
+			now.mask = value;
+		} else if (reg >= kExt && reg < kEnd) {
+			now.ext[reg - kExt] = value;
+		} else if (reg >= kBase && reg < kExt) {
+			const uint32_t slot = (reg - kBase) / kStride, field = (reg - kBase) % kStride;
+			if (field == 0u) {
+				now.base[slot] = value;
+			} else if (field == kInfo) {
+				now.info[slot] = value;
+			}
+		}
+	}
+	// CLEAR_STATE's command, as the translator's context_state_op: 0 clear, 1 push, 2 pop, 3 push then clear. (After a clear libSceAgc
+	// loads its defaults from a table, which the walk sees like any other.)
+	void State(uint32_t operation) {
+		if (operation == 1u || operation == 3u) {
+			saved  = now;
+			pushed = true;
+		}
+		if (operation == 0u || operation == 3u) {
+			now = {};
+		} else if (operation == 2u && pushed) {
+			now    = saved;
+			pushed = false;
+		}
+	}
+	void Draw(uint64_t va) const {
+		uint64_t targets[8] {};
+		for (uint32_t i = 0; i < 8; i++) {
+			if (((now.info[i] >> 2u) & 0x1fu) != 0u && ((now.mask >> (4u * i)) & 0xfu) != 0u) {
+				targets[i] = (static_cast<uint64_t>(now.base[i]) << 8u) | (static_cast<uint64_t>(now.ext[i] & 0xffu) << 40u);
+			}
+		}
+		draw(va, run, targets);
+	}
+};
+
 struct Options {
 	Ring ring = Ring::Dcb;
 	// ScanBuffer also builds BufferResult::plan (graphics buffers). Off: the scan is as before, the plan stays empty.
@@ -452,6 +509,7 @@ struct Options {
 	// kHookDisplayShift: of those, the walk cuts the first draw into each display buffer since the last other feature cut.
 	const std::function<uint32_t(const HookQuery&)>* hook_cut  = nullptr;
 	HookRegs*                                    hook_regs = nullptr;
+	TargetWatch*                                 watch     = nullptr; // (ours) a graphics buffer's draws are told to it
 	uint32_t max_depth  = 8;         // IB and COND_IB nesting
 	uint64_t max_dwords = 1u << 26u; // dwords walked in all, before the walk gives up (kIndirectUnreadable)
 };

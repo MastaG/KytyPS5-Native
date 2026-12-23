@@ -21,6 +21,7 @@
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/picture/frameLedgerShadow.h"
 #include "graphics/presentation/renderDoc.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrr.h"
@@ -1176,6 +1177,9 @@ bool VideoOutDriver::Impl::Close(int handle) {
 				}
 			}
 			for (auto& buffer: config.buffers) {
+				if (Picture::LedgerOn() && buffer.Occupied() && config.bus == VIDEO_OUT_BUS_TYPE_MAIN) {
+					Picture::LedgerShadow().RemoveSurface(buffer.data_address);
+				}
 				buffer = VideoOutBuffer {};
 			}
 			for (auto& group: config.groups) {
@@ -1815,10 +1819,12 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 	bool                premultiplied_alpha = false;
 	uint64_t            video_out_format    = 0;
 	bool                headset             = false;
+	bool                main                = false;
 	{
 		Common::LockGuard lock(cfg->mutex);
 		current = cfg->generation == generation;
 		headset = cfg->bus == VIDEO_OUT_BUS_TYPE_HMD2_MAIN;
+		main    = cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN;
 		special = special || (headset && !cfg->buffers[index].Occupied());
 		if (current && !special) {
 			const auto& surface = cfg->buffers[index];
@@ -1834,6 +1840,7 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 			                       VIDEO_OUT_BUFFER_ATTRIBUTE_OPTION_ALPHA_PREMULTIPLIED) != 0;
 		}
 	}
+	const uint64_t registered = source_info.data.address; // (below it may become the plain copy's)
 	if (!current) {
 		Common::LockGuard lock(m_mutex);
 		const auto        request =
@@ -1880,7 +1887,11 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 		}
 		// Frame generation: the guides of this flip's frame, copied now or ahead (PrepareAhead). The tag
 		// FgFlipGuides reads was set at the flip's interrupt (TakeEopFlip), which comes before this either way.
-		m_presenter.SetFrameGuides(*frame, NativeUpscaler::FgFlipGuides(source_info.data.address, index));
+		const uint64_t guides = NativeUpscaler::FgFlipGuides(source_info.data.address, index);
+		m_presenter.SetFrameGuides(*frame, guides);
+		if (Picture::LedgerOn() && main) {
+			Picture::LedgerCompare(request_id, registered, guides);
+		}
 		Graphics::NativeGpu::ShadowFlipStats(
 		    std::chrono::duration<double>(std::chrono::steady_clock::now() - prepare_t0).count());
 		if (headset) {
@@ -3202,6 +3213,7 @@ KYTY_SYSV_ABI int VideoOutRegisterBuffers2(int handle, int set_index, int buffer
 	};
 	std::vector<VideoOutBuffer> registrations;
 	registrations.reserve(static_cast<size_t>(buffer_num));
+	std::array<uint64_t, VIDEO_OUT_BUFFER_NUM_MAX> sizes {};
 
 	for (int i = 0; i < buffer_num; i++) {
 		LOGF("\t buffers[%d]: data=%p metadata=%p\n", i, buffers[i].data, buffers[i].metadata);
@@ -3219,7 +3231,7 @@ KYTY_SYSV_ABI int VideoOutRegisterBuffers2(int handle, int set_index, int buffer
 		if (!headset) {
 			AddNativeDisplayCopy(group, registrations.back(), &ctx->labels[static_cast<size_t>(buffer_index_start + i)]);
 		}
-		(void)group.ImageInfo(registrations.back());
+		sizes[static_cast<size_t>(i)] = group.ImageInfo(registrations.back()).data.size;
 	}
 
 	// Direct presentation (KYTY_DIRECT_PRESENT=1): before the port's lock (MakeDirectSlot).
@@ -3313,6 +3325,9 @@ KYTY_SYSV_ABI int VideoOutRegisterBuffers2(int handle, int set_index, int buffer
 			stale_slots[static_cast<size_t>(i)]  = ctx->direct[buffer_index_start + i];
 			ctx->direct[buffer_index_start + i]  = direct_slots[static_cast<size_t>(i)];
 			const auto& buffer                   = registrations[static_cast<size_t>(i)];
+			if (Picture::LedgerOn() && ctx->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
+				Picture::LedgerShadow().AddSurface(buffer.data_address, sizes[static_cast<size_t>(i)]);
+			}
 			LOGF("\tbuffers[%d] = %016" PRIx64 " metadata = %016" PRIx64 " dcc = %08" PRIx32 "\n",
 			     buffer_index_start + i, buffer.data_address, buffer.metadata_address,
 			     attribute->dcc_control);
@@ -3371,7 +3386,11 @@ KYTY_SYSV_ABI int VideoOutSubmitChangeBufferAttribute2(int handle, int set_index
 			const auto& buffer = ctx->buffers[static_cast<size_t>(i)];
 			if (buffer.group_index == set_index) {
 				AddNativeDisplayCopy(replacement, buffer, &ctx->labels[static_cast<size_t>(i)]);
-				(void)replacement.ImageInfo(buffer);
+				const uint64_t size = replacement.ImageInfo(buffer).data.size;
+				if (Picture::LedgerOn() && ctx->bus == VIDEO_OUT_BUS_TYPE_MAIN) { // (the same registration: its size may have grown)
+					Picture::LedgerShadow().AddSurface(buffer.data_address, size);
+					Picture::LedgerShadow().RemoveSurface(buffer.data_address);
+				}
 			}
 		}
 		ctx->groups[set_index] = replacement;
@@ -3461,6 +3480,9 @@ KYTY_SYSV_ABI int VideoOutUnregisterBuffers(int handle, int set_index) {
 		for (int i = 0; i < VIDEO_OUT_BUFFER_NUM_MAX; i++) {
 			if (ctx->buffers[i].group_index == set_index) {
 				Graphics::NativeGpu::ShadowRemoveDisplayCopy(reinterpret_cast<uint64_t>(&ctx->labels[static_cast<size_t>(i)]));
+				if (Picture::LedgerOn() && ctx->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
+					Picture::LedgerShadow().RemoveSurface(ctx->buffers[i].data_address);
+				}
 				ctx->buffers[i] = VideoOutBuffer {};
 				released[i]     = ctx->direct[i];
 				ctx->direct[i]  = DirectSlot {};
@@ -3618,6 +3640,16 @@ int VideoOutDriver::SubmitEopFlip(int handle, int index, int flip_mode, int64_t 
 		if (result == OK) {
 			EXIT_IF(request_id == 0);
 			*ctx = EopFlipContext(request_id);
+			if (Picture::LedgerOn()) { // (before the title has the context, so before its packet can run)
+				uint64_t base = 0;
+				bool     main = false;
+				if (auto* port = m_impl->Get(handle); port != nullptr) {
+					Common::LockGuard lock(port->mutex);
+					main = port->bus == VIDEO_OUT_BUS_TYPE_MAIN;
+					base = IsSpecialBufferIndex(index) ? 0 : port->buffers[static_cast<size_t>(index)].data_address;
+				}
+				Picture::LedgerShadow().Reserve(*ctx, main ? request_id : 0, base);
+			}
 			// Native rendering: the buffer this context's flip shows (ShadowAddDisplayCopy).
 			if (const auto* port = m_impl->Get(handle); port != nullptr) {
 				Graphics::NativeGpu::ShadowNoteFlipContext(
@@ -3666,6 +3698,9 @@ bool VideoOutDriver::EopFlip(uint32_t ctx) {
 	uint64_t request_id = 0;
 	if (!m_impl->GetFlipQueue().TakeEopFlip(ctx, request_id)) {
 		return false;
+	}
+	if (Picture::LedgerOn()) {
+		Picture::LedgerShadow().Take(ctx, request_id, Picture::t_ledger_passed);
 	}
 	// As the PS5 kernel does from this interrupt: a direct buffer is queued to the display here, with
 	// no GPU work and no hop to the GPU thread.

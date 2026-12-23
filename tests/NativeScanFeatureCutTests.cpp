@@ -14,6 +14,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <memory>
 #include <vector>
 
 namespace SF = Libs::Graphics::NativeGpu::SafeForms;
@@ -569,6 +570,77 @@ void TestHookHl() {
 	(void)at;
 }
 
+// (ours) Options::watch (KYTY_FRAME_LEDGER): every draw is told once, with the targets the CP has there: a push, pop and clear of the context
+// followed, slots without a format or masked off left out, two runs of one IB told apart. The plan is the same as without it.
+void TestWatch() {
+	constexpr uint32_t kFormat = 9u << 2u; // CB_COLOR0_INFO.FORMAT
+	const auto state  = [](uint32_t command) { return std::vector<uint32_t> {Pkt3(0x12, 1), command}; };
+	const auto target = [&](uint32_t base) { return Cat({SetCtx(0x318u, {base}), SetCtx(0x31Cu, {kFormat})}); };
+	const auto two    = std::vector<uint32_t> {Pkt3(0x35, 4), 3, 0, 3, 0}; // DRAW_INDEX_OFFSET_2, which no batch takes
+	const auto ib     = Cat({Draw(), SetSh(0x240u, {1u})});
+	const auto table  = std::vector<uint32_t> {0x31Cu, kFormat, 0x318u, 0x7000u, 0xffffffffu, 0u};
+	const auto call   = Ib(kIb, static_cast<uint32_t>(ib.size()));
+	const auto top    = Cat({target(0x5000u), Draw(), Draw(), state(1), target(0x6000u), Draw(), state(2), Draw(), // the pushed target again
+	                         SetCtx(0x08Eu, {0u}), Draw(), SetCtx(0x08Eu, {0xfu}), two,                             // masked off, and on
+	                         call, call, state(3), Draw(), {Pkt3(0x9F, 4), static_cast<uint32_t>(kLabel), static_cast<uint32_t>(kLabel >> 32u), 0x80000000u, 3u},
+	                         Draw(), state(2), Draw(), SetCtx(0x31Cu, {0u}), Draw()});
+	const std::vector<uint64_t> want {0x500000u, 0x500000u, 0x600000u, 0x500000u, 0u, 0x500000u, 0x500000u, 0x500000u, 0u, 0x700000u, 0x500000u, 0u};
+	const std::function<uint32_t(const SF::HookQuery&)> hook = [](const SF::HookQuery& q) -> uint32_t { return q.op == 0x2Du ? SF::kHookCut : 0u; };
+	const std::bitset<1024>                             none;
+	for (int way = 0; way < 4; way++) { // batched or one by one, the draws in the segments or cut by a hook
+		const auto scan = [&](SF::TargetWatch* watch, SF::HookRegs* regs) {
+			auto s = std::make_unique<Scan>(true);
+			s->mem[kIb]       = ib;
+			s->mem[kLabel]    = table;
+			s->opt.keep_ctx   = &none;
+			s->opt.one_by_one = (way & 1) != 0;
+			s->opt.watch      = watch;
+			s->opt.view       = [m = &s->mem](uint64_t va, uint64_t dwords) -> const uint32_t* {
+                const auto it = m->find(va);
+                return it != m->end() && dwords <= it->second.size() ? it->second.data() : nullptr;
+			};
+			if ((way & 2) != 0) {
+				s->opt.hook_cut  = &hook;
+				s->opt.hook_regs = regs;
+			}
+			s->Run(top);
+			return s;
+		};
+		std::vector<uint64_t> seen, at;
+		std::vector<uint32_t> runs;
+		SF::TargetWatch       watch;
+		watch.draw = [&](uint64_t va, uint32_t run, const uint64_t(&targets)[8]) {
+			seen.push_back(targets[0]);
+			at.push_back(va);
+			runs.push_back(run);
+		};
+		SF::HookRegs a, b;
+		const auto   with = scan(&watch, &a), without = scan(nullptr, &b);
+		Check(seen == want, "watch: each draw once, with its target");
+		Check(at.size() == want.size() && at[6] == at[7] && runs[6] != runs[7] && runs[0] == runs[1], "watch: two runs of one IB");
+		const SF::Plan &p = with->res.plan, &q = without->res.plan;
+		Check(p.refuse == SF::Refuse::None && p.items.size() == q.items.size() && p.regs.size() == q.regs.size(), "watch: the same plan");
+		bool same = p.items.size() == q.items.size() && p.regs.size() == q.regs.size();
+		for (size_t i = 0; same && i < p.items.size(); i++) {
+			same = p.items[i].kind == q.items[i].kind && p.items[i].va == q.items[i].va && p.items[i].dw == q.items[i].dw;
+		}
+		for (size_t i = 0; same && i < p.regs.size(); i++) {
+			same = p.regs[i].item == q.regs[i].item && p.regs[i].reg == q.regs[i].reg && p.regs[i].value == q.regs[i].value;
+		}
+		Check(same, "watch: the same cuts and kept registers");
+	}
+	{ // A buffer cut at a stop: what follows is the next job's, told when that is walked.
+		uint32_t        draws = 0;
+		SF::TargetWatch watch;
+		watch.draw = [&](uint64_t, uint32_t, const uint64_t(&)[8]) { draws++; };
+		Scan s(true);
+		s.opt.watch   = &watch;
+		s.opt.stop_va = kTop + 4ull * Draw().size();
+		s.Run(Cat({Draw(), {Pkt3(0x59, 1), 0x80000000u}, Draw()}));
+		Check(draws == 1, "watch: not past a stop");
+	}
+}
+
 } // namespace
 
 // G69 stage 5 (ours): a compute buffer's dispatches are asked too (the ACB passthrough): a hooked one is a Feature cut,
@@ -650,6 +722,7 @@ int main() {
 	TestHookCut();
 	TestHookOnce();
 	TestHookHl();
+	TestWatch();
 	TestHookAcb();
 	TestHookObserveDepth();
 	if (g_failures != 0) {

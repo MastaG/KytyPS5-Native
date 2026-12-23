@@ -19,6 +19,7 @@
 #include "loader/systemContent.h"
 #include "graphics/native_gpu/upscaler/titleProfile.h"
 #include "graphics/native_gpu/upscaler/upscalerShaders.h"
+#include "graphics/picture/frameLedgerShadow.h"
 #include "graphics/shader/shaderBindings.h"
 #include "graphics/presentation/window/makoFrameGen.h"
 #include "graphics/presentation/window/makoRuntime.h"
@@ -5153,6 +5154,12 @@ void TaaDiagLog() {
 bool TaaWanted() {
 	return Prof().taa && !PssrSession(); // (KYTY_NATIVE_PSSR=hlx-hdr: the PSSR packets are the route; no TAA work is armed)
 }
+bool StartsUpscaleCall(uint64_t packet, uint64_t shader) {
+	if (Prof().taa) return !Prof().taa_raster && TaaShaderMatch(shader); // (what the title data names, not what is armed: TaaWanted)
+	if (packet == 0 || !Enabled()) return false;
+	std::lock_guard guard(g_mutex);
+	return std::any_of(g_pending.begin(), g_pending.end(), [&](const auto& s) { return s->job_packets[0] == packet; });
+}
 // The translator, at a DISPATCH_INDIRECT while a TAA profile is loaded: counted only (diagnostic).
 void TaaNoteIndirect(uint64_t shader, bool compute_ring) {
 	if (!Prof().taa || !TaaShaderMatch(shader)) return;
@@ -7479,6 +7486,9 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 	}
 	if (!hlx && !linear) {
 		g_pssr.refused++;
+	} else if (Picture::LedgerRecords()) {
+		const uint64_t output = PssrBridge::Tex(r.output).Base40(); // (it may be a display buffer itself; any other address is ignored)
+		Picture::LedgerShadow().Write(output, output + 1);
 	}
 	const uint64_t action = hlx ? 2 : linear ? 1 : 0;
 	if (g_pssr.gate.Take(PssrBridge::Kind(r, has_ext ? &e : nullptr, v) ^ (action << 62u))) {
@@ -8402,6 +8412,9 @@ bool TaaWanted() {
 }
 void TaaCapture(uint64_t, uint64_t, const uint32_t*, uint32_t, bool) {}
 void TaaNoteIndirect(uint64_t, bool) {}
+bool StartsUpscaleCall(uint64_t, uint64_t) {
+	return false;
+}
 bool TaaRasterConsumerMatch(uint64_t) { return false; }
 void TaaRasterCapture(uint64_t, const uint32_t*, uint32_t, uint64_t) {}
 bool TaaBoundaryBeforeDispatch() { return false; }

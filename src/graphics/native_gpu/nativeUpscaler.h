@@ -123,6 +123,9 @@ bool TaaWanted();
 // compute program, `ud` COMPUTE_USER_DATA_0..15 (bit i of `ud_have`: register i was written). When the shader is the
 // profile's TAA pass, its inputs are read through the profile's paths and queued for TakeBoundary.
 void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t ud_have, bool compute_ring = false);
+// KYTY_FRAME_LEDGER, the translator at a dispatch: whether it is the first packet of an upscale call the title data names: the title's TAA
+// pass, or the first job of an FSR 3 invocation. Asked before the hooks below take the packet, whatever is switched on.
+bool StartsUpscaleCall(uint64_t packet, uint64_t shader);
 // The translator, at a DISPATCH_INDIRECT while a TAA profile is loaded: counted for the diagnostic (not captured).
 void TaaNoteIndirect(uint64_t shader, bool compute_ring);
 // Raster TAA input capture. The matching consumer's boundary executes before its dispatch.

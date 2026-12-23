@@ -913,6 +913,9 @@ private:
 				f.begun = true;
 				f.Last(k.pos);
 				m_res.dwords += k.len;
+				if (m_opt.watch != nullptr && !k.plain) {
+					Watch(f.va + 4ull * k.pos, k.op, b, k.len - 1u, {k.table, k.table != nullptr ? 2u * (b[3] & 0x3fffu) : 0u});
+				}
 				continue;
 			}
 			if (run != run_end) {
@@ -956,14 +959,17 @@ private:
 	bool Plain(uint32_t op, const uint32_t* b, uint32_t n) const {
 		switch (op) {
 			case kSetShReg: return !AnyKept(false, b[0] & 0xffffu, n - 1u) && !CutSet(false, b, n);
-			case kSetContextReg: return !Acb() && !AnyKept(true, b[0] & 0xffffu, n - 1u) && !CutSet(true, b, n);
+			case kSetContextReg:
+				return !Acb() && !AnyKept(true, b[0] & 0xffffu, n - 1u) && !CutSet(true, b, n) &&
+				       (m_opt.watch == nullptr || !TargetWatch::Touches(b[0] & 0xffffu, n - 1u));
 			case kDispatchDirect:
 			case kDispatchIndirect:
 				return m_opt.hook_cut == nullptr && (!Acb() || (b[n - 1u] & kDispatchTunnel) == 0u); // (ours) hook_cut asks for each
 			case kDrawIndirect:
 			case kDrawIndexIndirect:
 			case kDrawIndex2:
-			case kDrawIndexAuto: return !Acb() && m_opt.hook_cut == nullptr; // (ours) Options::hook_cut asks for each
+			case kDrawIndexAuto:
+				return !Acb() && m_opt.hook_cut == nullptr && m_opt.watch == nullptr; // (ours) Options::hook_cut, watch: each by itself
 			case kAcquireMem: return true;
 			default: return false;
 		}
@@ -991,6 +997,10 @@ private:
 				KeepSet(true, b, n, &m_run_regs);
 				return true;
 			case kEventWrite: return ((b[0] >> 8u) & 0xfu) != 6u;
+			case kDrawIndirect: // (Plain, but for Options::watch)
+			case kDrawIndexIndirect:
+			case kDrawIndex2:
+			case kDrawIndexAuto: return true;
 			case kNumInstances:
 			case kIndexBase:
 			case kIndexBufferSize:
@@ -1027,6 +1037,49 @@ private:
 				return true;
 			}
 			default: return false;
+		}
+	}
+
+	// (ours) Options::watch: once per packet, in the order the ring runs them. `table`: a 0x9F's pairs.
+	void Watch(uint64_t va, uint32_t op, const uint32_t* b, uint32_t n, std::span<const uint32_t> table) {
+		TargetWatch& t = *m_opt.watch;
+		switch (op) {
+			case kSetContextReg:
+			case kSetCtxRegIndex:
+				if (n >= 2u && TargetWatch::Touches(b[0] & 0xffffu, n - 1u)) {
+					for (uint32_t i = 1; i < n; i++) {
+						t.Set((b[0] & 0xffffu) + (i - 1u), b[i]);
+					}
+				}
+				break;
+			case kSetCtxRegIndirect:
+				for (size_t i = 0; i + 1 < table.size(); i += 2) {
+					if (table[i] != 0xffffffffu) {
+						t.Set(table[i] & 0xffffu, table[i + 1]);
+					}
+				}
+				break;
+			case kWriteData: // to context registers: the translator's SETs of them
+				if (n >= 4u && ((b[0] >> 8u) & 0xfu) == 0u && b[2] == 0u && b[1] >= 0xa000u && b[1] < 0xb000u) {
+					for (uint32_t i = 0; i + 3u < n; i++) {
+						t.Set(b[1] - 0xa000u + (((b[0] >> 16u) & 1u) != 0u ? 0u : i), b[3 + i]);
+					}
+				}
+				break;
+			case kClearState:
+				if (n >= 1u) {
+					t.State(b[0] & 0xfu);
+				}
+				break;
+			case kDrawIndirect:
+			case kDrawIndexIndirect:
+			case kDrawIndex2:
+			case kDrawIndexAuto:
+			case kDrawIndexOffset2:
+			case kDrawIndirectMulti:
+			case kDrawIdxIndMulti:
+			case kDrawIdxMultiInst: t.Draw(va); break;
+			default: break;
 		}
 	}
 
@@ -1096,6 +1149,16 @@ private:
 		m_wait_writer            = kFormCount;
 		const size_t       uc_at = m_plan != nullptr ? m_plan->uconfig.size() : 0u; // a 0x64 table's go in from Packet
 		Packet(f, p, va, op, b, n, first, &enter, &chain);
+		if (m_opt.watch != nullptr && !m_watch_done) { // (also in a buffer the plan refuses: it runs all the same)
+			std::span<const uint32_t> table;
+			if (bool readable = true; op == kSetCtxRegIndirect) {
+				(void)TableWords(b, n, &table, &readable);
+			}
+			Watch(va, op, b, n, table);
+			m_opt.watch->run += enter.empty() ? 0u : 1u;
+			// What follows a stop, or a REWIND the CP waits at, is the next job's and is walked again there.
+			m_watch_done = (m_opt.stop_va != 0 && va == m_opt.stop_va) || (op == kRewindOp && chain);
+		}
 		if (m_plan != nullptr) {
 			PlanPacket(f, p, va, h, op, b, n, found, uc_at);
 		}
@@ -2521,6 +2584,7 @@ private:
 	// The plan.
 	Plan*                        m_plan        = nullptr;
 	bool                         m_plan_done   = false;
+	bool                         m_watch_done  = false; // Options::watch: the buffer's rest is the next job's
 	bool                         m_slot        = false;      // the push/pop slot, in ring order
 	Form                         m_wait_writer = kFormCount; // the writer class of a NOA/BYPASS wait just walked
 	DwordIndex&                  m_chained;
