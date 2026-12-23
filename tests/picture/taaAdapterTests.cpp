@@ -245,7 +245,7 @@ PICTURE_TEST(TaaFrameRefused) {
 	CHECK(w.Frame().frame);
 
 	const auto unread = w.Unread();
-	CHECK(!unread.frame && unread.refused.empty());
+	CHECK(!unread.frame && unread.refused == "TAA r_input_color_jittered could not be read" && !unread.bad_jitter);
 
 	w.facts.taa->rebuilt_motion.emplace().view = {4, {0}};
 	CHECK(w.Frame().refused == "TAA motion reconstruction: the view constant buffer could not be read");
@@ -269,11 +269,11 @@ PICTURE_TEST(TaaConverter) {
 	World          w(f);
 	const uint64_t converter = FakeShader(2, kConverterHash);
 	const auto     ud        = w.memory.Registers();
-	CHECK(!w.Frame().frame); // where the result goes is not known yet
+	CHECK(!w.Frame().frame && w.Frame().refused == "the pass that converts the TAA's result has not run yet"); // where the result goes is not known
 	Memory::Put(w.memory.table, 96, Image(1920, 1080, kRgba16f, 0x9000000));
 	const Pass pass {.packet = 1, .shader = converter, .ud = ud.registers.data(), .have = ud.have};
 	const auto found = w.taa->Recognise(pass);
-	CHECK(found.converted && found.converted->t.Base40() == 0x9000000 && !found.run && w.taa->Runs() == 1);
+	CHECK(found.converted && found.converted->t.Base40() == 0x9000000 && !found.run && w.taa->Runs() == 2);
 	Memory::Put(w.memory.table, 96, Image(kOutputSize.w, kOutputSize.h, kRgba16f, 0x4000000));
 	const auto c = w.Frame();
 	CHECK(c.frame->res[kOutput].t.Base40() == 0x9000000 && (c.frame->n.output == Size {1920, 1080}));
@@ -414,10 +414,10 @@ PICTURE_TEST(TaaExactRefuses) {
 	CHECK(!w.Frame(&kExact).frame && w.Frame().frame);
 	PutMatrix(w.memory, 0, 0);
 	Memory::Put(w.memory.table, 96, Image(kOutputSize.w, kOutputSize.h, kRgba16f, 0x4000000)); // the output is not at the render size
-	CHECK(!w.Frame(&kExact).frame && w.Frame(&kExact).refused.empty() && w.Frame().frame);
+	CHECK(!w.Frame(&kExact).frame && w.Frame(&kExact).refused.find("exact inputs") != std::string::npos && w.Frame().frame);
 	Exact lost(InMatrix());
 	Memory::Point(lost.memory.table, 256, reinterpret_cast<const uint32_t*>(0x300000001000ull)); // the jitter's block alone cannot be read
-	CHECK(!lost.Frame(&kExact).frame && lost.Frame().frame && lost.Frame().frame->n.jitter[0] == 0);
+	CHECK(!lost.Frame(&kExact).frame && lost.Frame(&kExact).refused == "the TAA's jitter could not be read" && lost.Frame().frame && lost.Frame().frame->n.jitter[0] == 0);
 }
 
 PICTURE_TEST(TaaUnreadFrames) {

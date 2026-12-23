@@ -151,7 +151,10 @@ bool Adapter::ReadImages(const Run& run, CapturedFrame* s, std::string* refused)
 		if (!ReadImage(run, kImages[i], s)) {
 			reused = title_.LastPassHasTable() && TakeLastImages(s);
 			Count(reused ? Counter::InputsReused : Counter::Unread);
-			if (!reused) return false;
+			if (!reused) {
+				*refused = std::string("TAA ") + kNames[kImages[i]] + " could not be read";
+				return false;
+			}
 			continue;
 		}
 		const auto     format = static_cast<uint32_t>(s->res[kImages[i]].t.Format());
@@ -292,19 +295,28 @@ Adapter::Captured Adapter::Capture(const Run& run, const Route& route) {
 	if (!run.history.IsNull()) s.raster_history = {.t = run.history, .present = true};
 
 	if (!ReadImages(run, &s, &out.refused)) return out;
-	if (taa_.converter && !TakeConverted(&s)) return out;
+	if (taa_.converter && !TakeConverted(&s)) {
+		out.refused = "the pass that converts the TAA's result has not run yet";
+		return out;
+	}
 	if (route.exact != nullptr) ReadMask(run, *route.exact, &s);
 	if (taa_.rebuilt_motion && !run.ud.Read(taa_.rebuilt_motion->view, s.mv_view.data(), sizeof(s.mv_view))) {
 		out.refused = "TAA motion reconstruction: the view constant buffer could not be read";
 		return out;
 	}
-	if (!ReadNumbers(run, route, found, &s)) return out;
+	if (!ReadNumbers(run, route, found, &s)) {
+		out.refused = "the TAA's jitter could not be read";
+		return out;
+	}
 	if (auto why = jitter_guard_.Refuses({s.n.jitter[0], s.n.jitter[1]})) {
 		out.refused    = std::move(*why);
 		out.bad_jitter = true;
 		return out;
 	}
-	if (route.exact != nullptr && !IsExact(run, *route.exact, found, s)) return out;
+	if (route.exact != nullptr && !IsExact(run, *route.exact, found, s)) {
+		out.refused = "the TAA's images or its jitter are not what the profile's exact inputs say";
+		return out;
+	}
 	FillCamera(run, route, found, &s);
 	s.n.pre_exposure = 1.0f;
 	out.frame        = std::move(s);

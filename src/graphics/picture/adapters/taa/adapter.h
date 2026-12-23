@@ -57,8 +57,8 @@ public:
 	};
 	struct Captured {
 		std::optional<CapturedFrame> frame; // all but its id
-		std::string                  refused; // why there is none, when that says something about the profile
-		bool                         bad_jitter = false;
+		std::string                  refused; // why there is none
+		bool                         bad_jitter = false; // that is why
 	};
 	Captured Capture(const Run&, const Route&);
 	void     Taken(const Run&, const CapturedFrame&); // the frame has its id and goes on

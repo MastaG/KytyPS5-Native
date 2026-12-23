@@ -121,6 +121,7 @@ title PPSA01341 01.007.000
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 2560x1440
   frames waiting:; in flight: 61; gates open for:
   composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  log: {"event":"runtime_check","rejected":"TAA r_input_color_jittered could not be read"}
 
 [frame 65: the TAA is itself again]
   drops the TAA beforehand: no
