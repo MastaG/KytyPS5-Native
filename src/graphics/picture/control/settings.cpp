@@ -127,9 +127,9 @@ void ChooseSize(const StartChoices& asked, const StartFacts& facts, Start* s) {
 		LogJson("{\"event\":\"settings\",\"preset_ignored\":\"%s\",\"why\":\"render-resolution controller not mapped for this executable\"}",
 		        Titles::PresetName(c.preset));
 	}
-	c.level    = kNoLevel;
-	c.preset   = Preset::Dynamic;
-	c.output_h = 0;
+	c.level  = kNoLevel;
+	c.preset = Preset::Dynamic;
+	if (!facts.free_output) c.output_h = 0;
 }
 
 void ChooseFrameGen(const StartChoices& asked, const StartFacts& facts, Start* s) {

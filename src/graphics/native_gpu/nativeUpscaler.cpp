@@ -398,9 +398,6 @@ bool HlxFullMissing() {
 	static const bool missing = Upscale::NetworkMissing(HlxPaths(), Upscale::Network::Fsr4Full);
 	return missing;
 }
-bool HlxNotSetUp() {
-	return !Upscale::HelperSetUp(HlxPaths());
-}
 Upscale::Network NetworkOf(UpscalerKind up) {
 	switch (up) {
 		case UpscalerKind::Hlx: return Upscale::Network::Fsr4;
@@ -1065,6 +1062,7 @@ void LoadSettings() {
 	const auto start = Control::StartWith(g_choices.Now(), g_switches.start,
 	                                      {.sizing                = Sizing(),
 	                                       .written_level         = Written().Now(),
+	                                       .free_output           = PssrSession(),
 	                                       .dynamic_framegen_only = Prof().framegen.dynamic_only,
 	                                       .full_missing          = HlxFullMissing});
 	g_choices.Change([&](Choices& c) { Control::TakeStart(start, &c); });
@@ -1409,7 +1407,7 @@ Control::UpscalerFacts UpscalerFactsNow() {
 	f.frame_failed = run.failed == Upscale::FailedAt::Frame;
 	f.start_failed = run.failed == Upscale::FailedAt::Start;
 	f.no_memory    = g_session.NoRoom();
-	f.files_missing = f.start_failed && up != UpscalerKind::Fsr3 && HlxNotSetUp();
+	f.files_missing = f.start_failed && up != UpscalerKind::Fsr3 && !Upscale::HelperSetUp(HlxPaths());
 	f.runs         = Upscale::IsUp(run);
 	f.pssr         = Loader::PssrUnlock::Enabled();
 	if (f.pssr) {
