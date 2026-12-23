@@ -1,0 +1,242 @@
+#include "graphics/presentation/window/frameGenDynamic.h"
+
+#include "graphics/host_gpu/renderer/commandScheduler.h"
+#include "graphics/host_gpu/renderer/render.h"
+#include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/control/cadenceSwitches.h"
+#include "graphics/picture/framegen/guideFrame.h"
+
+#include <algorithm>
+#include <utility>
+
+namespace Libs::Graphics {
+
+using Picture::FrameGen::Pairing;
+
+bool DynamicFrameGen::Flip(Frame& real, const FrameGen::Choice& choice) {
+	auto& generators = m_common.generators;
+	if (!choice.dynamic) {
+		Stop();
+		return false;
+	}
+	if (!FrameGen::CanBeInput(real)) return false;
+	if (!m_on) {
+		generators.CadenceChanges();
+		m_on = true;
+	}
+	generators.KeepOnly(choice.maker);
+	const bool   works    = generators.Ready(choice);
+	const size_t given_up = m_cadence.Arrived(Picture::MonoSec());
+	auto&        counts   = m_common.counts.dynamic;
+	counts.frames++;
+	counts.unknown += real.fg_boundary == 0 || real.fg_boundary == Picture::FrameGen::kNoGuides ? 1 : 0;
+	Waiting w {&real};
+	if (works) {
+		w.has_guides = choice.maker == FrameGen::Maker::Mako ? generators.Mako()->TakeGuides(&w.guides, real.fg_boundary)
+		                                                     : generators.Fsr3()->TakeGuides(&w.guides, real.fg_boundary);
+	}
+	m_queue.push_back(w);
+	DropOldest(given_up);
+	return true;
+}
+
+void DynamicFrameGen::Stop() {
+	if (!m_on) return;
+	Flush();
+	m_common.generators.CadenceChanges();
+	m_on = false;
+}
+
+bool DynamicFrameGen::Vblank() {
+	m_vblank = Picture::MonoSec();
+	m_cadence.Vblank(m_vblank);
+	auto& counts = m_common.counts.dynamic;
+	counts.vblanks++;
+	if (m_queue.empty()) return false;
+	const FrameGen::Maker maker = FrameGen::MakerSet();
+	m_common.generators.Retire();
+	const auto due = m_cadence.Now(Picture::Control::DynamicClockSmooth());
+	DropOldest(due.passed);
+
+	const auto as_pair = [](const Waiting& w) {
+		const auto& image = w.frame->image;
+		return Picture::FrameGen::PairFrame {
+		    w.frame, {{image.extent.width, image.extent.height}, static_cast<uint32_t>(image.format), w.frame->source_flags}, w.has_guides};
+	};
+	Waiting&      a         = m_queue[0];
+	Waiting*      b         = m_queue.size() >= 2 ? &m_queue[1] : nullptr;
+	const bool    generator = m_common.generators.WorksDynamic(maker) && FrameGen::Active();
+	const auto    first     = as_pair(a);
+	const auto    second    = b != nullptr ? as_pair(*b) : Picture::FrameGen::PairFrame {};
+	const Pairing pair      = m_chain.Judge(generator, first, b != nullptr ? &second : nullptr);
+	counts.no_guides += pair == Pairing::NoGuides ? 1 : 0;
+
+	vk::CommandBuffer command = nullptr;
+	bool              held    = pair == Pairing::Held;
+	if (MustBeGiven(pair)) {
+		command = m_common.host.scheduler.BeginCommand().Handle();
+		held    = Give(command, maker, a, *b, pair == Pairing::Follows);
+	}
+	if (due.between) {
+		counts.between++;
+		counts.wanted += due.generate ? 1 : 0;
+		counts.apart[std::min<uint64_t>(due.apart, 4)]++;
+	}
+	Frame* generated = nullptr;
+	bool   made = false, dumping = false;
+	if (held && due.generate) {
+		if (!command) command = m_common.host.scheduler.BeginCommand().Handle();
+		generated = &m_common.NewGenerated(*b->frame);
+		made      = Generate(command, maker, *b->frame, *generated, due.phase, dumping);
+	}
+	if (command) Submit(maker, dumping, *a.frame, *b->frame, generated);
+	if (generated != nullptr && !made) {
+		counts.not_shown++;
+		m_common.host.frames.Release(generated);
+		generated = nullptr;
+	}
+	return ShowDue(due, generated);
+}
+
+bool DynamicFrameGen::ShowDue(const Picture::FrameGen::DynamicCadence::Shows& due, Frame* generated) {
+	Frame* frame = generated != nullptr ? generated : m_queue[due.second ? 1 : 0].frame;
+	if (frame == m_common.host.main.frame) {
+		LogShown(2);
+		return false;
+	}
+	m_content = generated != nullptr ? due.generated_time : due.real_time;
+	LogShown(generated != nullptr ? 1 : 0);
+	Show(*frame);
+	m_common.CountShown(generated != nullptr);
+	return true;
+}
+
+void DynamicFrameGen::LogShown(int kind) {
+	m_common.log.Line('T', m_vblank);
+	m_common.log.Line('C', m_content, kind);
+}
+
+bool DynamicFrameGen::Give(vk::CommandBuffer command, FrameGen::Maker maker, Waiting& a, Waiting& b, bool follows) {
+	const bool ok = maker == FrameGen::Maker::Mako ? GiveMako(command, *a.frame, b, follows) : GiveFsr3(command, *a.frame, b, follows);
+	b.has_guides  = false; // read or released
+	if (ok) {
+		m_chain.Given(a.frame, b.frame);
+	} else {
+		m_chain.Forget();
+	}
+	auto& counts = m_common.counts.dynamic;
+	counts.pairs++;
+	counts.started_over += follows ? 0 : 1;
+	counts.refused += ok ? 0 : 1;
+	return ok;
+}
+
+bool DynamicFrameGen::GiveFsr3(vk::CommandBuffer command, Frame& a, Waiting& b, bool follows) {
+	b.frame->Transit(command, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
+	a.Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
+	auto&      fsr3     = *m_common.generators.Fsr3();
+	const auto previous = FrameGen::Fsr3Real(a);
+	fsr3.SetHdr(b.frame->IsHdr());
+	return fsr3.Advance(command, follows ? &previous : nullptr, FrameGen::Fsr3Real(*b.frame), b.guides, !follows);
+}
+
+// Each real frame goes into MAKO FG's history once, in order: the first one too when the pair does not follow the last.
+bool DynamicFrameGen::GiveMako(vk::CommandBuffer command, Frame& a, Waiting& b, bool follows) {
+	auto&      mako = *m_common.generators.Mako();
+	const auto read = [&](Frame& f, const Picture::FrameGen::GuideFrame* guides) {
+		return mako.RecordInputDynamic(command, FrameGen::MakoReal(f), guides);
+	};
+	const auto prepare = [&](Frame& f) {
+		f.EnsureView(m_common.host.graphics);
+		f.Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
+	};
+	bool ok = true;
+	if (!follows) {
+		mako.Reset();
+		prepare(a);
+		ok = read(a, nullptr);
+	}
+	prepare(*b.frame);
+	if (ok) {
+		ok = read(*b.frame, &b.guides); // (which are its own from here)
+	} else {
+		NativeUpscaler::FgRelease(b.guides.set);
+	}
+	return ok && mako.Schedule();
+}
+
+bool DynamicFrameGen::Generate(vk::CommandBuffer command, FrameGen::Maker maker, Frame& b, Frame& generated, float phase, bool& dumping) {
+	generated.Transit(command, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderWrite);
+	bool made = FrameGen::CanBeOutput(generated);
+	if (maker == FrameGen::Maker::Mako) { // (it reads its own copies of the pair)
+		generated.EnsureView(m_common.host.graphics);
+		if (made) m_common.generators.Mako()->RecordOutputAt(command, FrameGen::MakoOutput(generated), phase);
+	} else {
+		b.Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
+		auto&      fsr3 = *m_common.generators.Fsr3();
+		const auto real = FrameGen::Fsr3Real(b), output = FrameGen::Fsr3Output(generated);
+		made    = made && fsr3.Generate(command, real, output, phase);
+		dumping = made && fsr3.DumpRecord(command, real, output);
+	}
+	generated.image.state = {vk::PipelineStageFlagBits2::eAllCommands, vk::AccessFlagBits2::eMemoryWrite, vk::ImageLayout::eGeneral};
+	return made;
+}
+
+void DynamicFrameGen::Submit(FrameGen::Maker maker, bool dumping, Frame& a, Frame& b, Frame* generated) {
+	auto&          scheduler = m_common.host.scheduler;
+	const uint64_t tick      = scheduler.Submit();
+	if (maker == FrameGen::Maker::Mako) {
+		m_common.generators.Mako()->Submitted(tick);
+	} else {
+		m_common.generators.Fsr3()->Submitted(tick);
+	}
+	if (dumping) {
+		scheduler.Wait(tick);
+		m_common.generators.Fsr3()->DumpWrite();
+	}
+	a.present_tick = std::max(a.present_tick, tick); // read by this submission
+	b.present_tick = std::max(b.present_tick, tick);
+	if (generated != nullptr) generated->present_tick = tick;
+}
+
+void DynamicFrameGen::Show(Frame& frame) {
+	auto&  main   = m_common.host.main;
+	Frame* before = main.frame;
+	main          = {&frame, 0, false};
+	if (before != &frame) GiveBack(before);
+	m_common.host.present();
+}
+
+void DynamicFrameGen::GiveBack(Frame* frame) {
+	const auto is_it = [frame](const Waiting& w) { return w.frame == frame; };
+	if (frame == nullptr || frame == m_common.host.main.frame || std::any_of(m_queue.begin(), m_queue.end(), is_it)) return;
+	m_common.host.frames.Release(frame);
+}
+
+void DynamicFrameGen::DropOldest(size_t n) {
+	for (; n > 0; n--) {
+		const Waiting old = m_queue.front();
+		m_queue.pop_front();
+		if (old.has_guides) NativeUpscaler::FgRelease(old.guides.set);
+		GiveBack(old.frame);
+	}
+}
+
+void DynamicFrameGen::Flush() {
+	if (m_queue.empty()) return;
+	for (const Waiting& w: m_queue) {
+		if (w.has_guides) NativeUpscaler::FgRelease(w.guides.set);
+	}
+	const std::deque<Waiting> left = std::exchange(m_queue, {});
+	m_cadence.Clear();
+	m_chain.Forget();
+	Frame* const before = m_common.host.main.frame;
+	Frame* const newest = left.back().frame;
+	if (newest != before) Show(*newest); // (`before` goes back here, whether it was in the queue or not)
+	for (const Waiting& w: left) {
+		if (w.frame != before) GiveBack(w.frame);
+	}
+}
+
+} // namespace Libs::Graphics
