@@ -1,6 +1,7 @@
 #include "loader/additionalContent.h"
 
 #include "common/logging/log.h"
+#include "common/shippedFile.h"
 #include "common/stringUtils.h"
 
 #include <algorithm>
@@ -17,15 +18,26 @@ static auto FindLabel(std::string_view label) {
 
 void AddContentLoad(const std::filesystem::path& dir, const std::vector<AddContentEntry>& user,
                     const std::string& title_id) {
-	g_add_content = Common::FindAddContent(dir, title_id);
-	for (const auto& entry: user) {
-		const auto it = FindLabel(entry.entitlement_label);
-		if (it == g_add_content.end()) {
-			g_add_content.push_back(entry);
-		} else {
-			*it = entry;
+	const auto add = [](const std::vector<AddContentEntry>& entries) {
+		for (const auto& entry: entries) {
+			const auto it = FindLabel(entry.entitlement_label);
+			if (it == g_add_content.end()) {
+				g_add_content.push_back(entry);
+			} else {
+				*it = entry;
+			}
+		}
+	};
+	g_add_content.clear();
+	if (const auto file = title_id.empty() ? std::filesystem::path {} : Common::TitleDefaultsFile(title_id); !file.empty()) {
+		std::string problem;
+		add(Common::ReadShippedAddContent(file, &problem));
+		if (!problem.empty()) {
+			LOGF("AddContent: %s: %s\n", Common::PathToString(file).c_str(), problem.c_str());
 		}
 	}
+	add(Common::FindAddContent(dir, title_id));
+	add(user);
 	for (const auto& entry: g_add_content) {
 		LOGF("AddContent: registered %s -> %s\n", entry.entitlement_label.c_str(),
 		     Common::PathToString(entry.mount_dir).c_str());
