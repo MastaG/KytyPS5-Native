@@ -160,7 +160,7 @@ inline constexpr Row kRows[] = {
     {"hlx_backend", "HLX DLSS backend", nullptr, "advanced", "KYTY_HLX_BACKEND", "How HLX DLSS runs.", kOptions_hlx_backend, 2},
     {"fit", "Upscaler memory fit", nullptr, "advanced", "KYTY_UPSCALER_FIT", "How much memory the upscaler takes.", kOptions_fit, 2},
     {"mako_variant", "MAKO FG variant", nullptr, "advanced", "KYTY_MAKO_FG_VARIANT", "How MAKO FG (by Eugenio Segala) finds the motion between two frames.", kOptions_mako_variant, 3},
-    {"real_draw_ahead", "Real frame drawn ahead", nullptr, "advanced", "KYTY_FRAMEGEN_DRAW_AHEAD", "For frame generation at 2x on a VRR screen: prepares the real frame early, so it appears on time.", kOptions_real_draw_ahead, 2},
+    {"real_draw_ahead", "Real frame drawn ahead", nullptr, "advanced", "KYTY_FRAMEGEN_DRAW_AHEAD", "For frame generation at 2x: prepares the real frame early, so it appears on time.", kOptions_real_draw_ahead, 2},
     {"mako_hud_mask", "MAKO FG HUD mask", nullptr, "advanced", "KYTY_MAKO_FG_HUD_MASK", "Keeps the game's HUD out of the added frames.", kOptions_mako_hud_mask, 2},
     {"real_pace_lead", "Real frame pacing lead", nullptr, "advanced", "KYTY_FRAMEGEN_PACE_LEAD", "For frame generation at 2x on a VRR screen: shows the real frame a little earlier when it tends to be late.", kOptions_real_pace_lead, 2},
     {"pro_mode", "Pro console mode", nullptr, "advanced", "KYTYPS5_TRINITY", "Runs the game as on a PS5 Pro, if the game supports it.", kOptions_pro_mode, 2},

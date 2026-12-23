@@ -33,6 +33,7 @@ struct FrameGenCommon {
 
 	// A frame of the pool for a generated picture to go with `real`: its size, format and encoding.
 	Presenter::Frame& NewGenerated(const Presenter::Frame& real);
+	void              PutUp(Presenter::Frame& frame); // on the main layer, whose frame goes back to the pool, and to the display
 	void              CountShown(bool generated); // and the line of every 5 seconds
 };
 

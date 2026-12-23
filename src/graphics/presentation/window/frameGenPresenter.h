@@ -16,8 +16,10 @@ public:
 
 	// A flip, after which a real frame still waiting is shown first. True: its frame is taken care of. False: the caller shows it as it is.
 	bool Flip(std::span<const Presenter::Layer> layers);
-	// The next four: Presenter::PresentPendingFrame, PendingFrameIn, FrameGenTick and FrameGenDynamic.
-	bool   ShowPending() { return m_fixed.ShowAtVblank(); }
+	// The next six: Presenter::PresentPendingFrame, FixedRefresh, PendingSlotIn, PendingFrameIn, FrameGenTick and FrameGenDynamic.
+	bool   ShowPending() { return m_fixed.Slots().Empty() ? m_fixed.ShowPending() : m_fixed.Slots().ShowDue(!m_fixed.InSlots()); }
+	bool   Tick(int slots, double lead) { return m_fixed.Tick(slots, lead); }
+	double SlotIn() { return m_fixed.Slots().In(); }
 	double PendingIn(double min_frame) { return m_fixed.PendingIn(min_frame); }
 	bool   Vblank();
 	bool   Dynamic() const { return m_dynamic.On(); }

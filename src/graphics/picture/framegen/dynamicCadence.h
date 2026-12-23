@@ -13,6 +13,8 @@
 //           latency back: the most any of the last 16 frames needed, raised at once and lowered by 0.02 a vblank. The content then moves one
 //           vblank per vblank.
 #pragma once
+#include "graphics/picture/framegen/arrivalClock.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -57,8 +59,7 @@ private:
 	std::deque<double>   needed_; // the latency each recent frame would have needed
 	uint64_t             vblanks_   = 0;
 	double               vblank_at_ = 0, period_ = 0; // the last vblank and how long one is, in seconds (0: not known)
-	double               interval_  = 0;              // the frames' own, smoothed (0: not known)
-	double               last_raw_  = 0;              // when the last frame arrived, not smoothed
+	ArrivalClock         clock_;
 	double               latency_   = 1.0;
 };
 

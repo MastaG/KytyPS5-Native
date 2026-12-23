@@ -13,23 +13,16 @@ void DynamicCadence::Vblank(double now) {
 	vblank_at_ = now;
 }
 
-// Smoothed: a quarter of the way from where the frame should have come to where it did, and always after the one before.
 double DynamicCadence::ArrivalTime(double now) {
 	const bool   clock_runs = period_ > 0 && vblank_at_ > 0;
 	const double raw        = clock_runs ? static_cast<double>(vblanks_) + std::clamp((now - vblank_at_) / period_, 0.0, 1.0)
 	                                     : static_cast<double>(vblanks_ + 1);
-	const double step       = raw - last_raw_;
-	last_raw_               = raw;
-	if (queue_.empty() || step <= 0 || step > 6.0) { // the first one, or after a pause: no interval yet
-		interval_ = 0;
-		return raw;
-	}
-	interval_             = interval_ <= 0 ? step : interval_ + 0.1 * (step - interval_);
-	const double before   = queue_.back().time;
-	const double expected = before + interval_;
+	const double before     = queue_.empty() ? 0 : queue_.back().time;
+	const double time       = clock_.Arrived(raw, !queue_.empty());
+	if (clock_.Interval() == 0) return time; // the first one, or after a pause
 	needed_.push_back(static_cast<double>(vblanks_ + 1) - before - 1.0);
 	if (needed_.size() > 16) needed_.pop_front();
-	return std::max(before + 0.25, expected + 0.25 * (raw - expected));
+	return time;
 }
 
 size_t DynamicCadence::Arrived(double now) {

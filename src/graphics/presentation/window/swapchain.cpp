@@ -2551,6 +2551,16 @@ bool Presenter::PresentPendingFrame() {
 	return m_impl->framegen.ShowPending();
 }
 
+bool Presenter::FixedRefresh(int refreshes, double lead) {
+	Common::LockGuard lock(m_impl->present_mutex);
+	return m_impl->framegen.Tick(refreshes, lead);
+}
+
+double Presenter::PendingSlotIn() {
+	Common::LockGuard lock(m_impl->present_mutex);
+	return m_impl->framegen.SlotIn();
+}
+
 bool Presenter::FrameGenTick() {
 	Common::LockGuard lock(m_impl->present_mutex);
 	return m_impl->framegen.Vblank();

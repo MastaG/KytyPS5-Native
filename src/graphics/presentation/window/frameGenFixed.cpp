@@ -26,6 +26,10 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 		m_common.counts.Break();
 		return false;
 	}
+	if (InSlots()) {
+		m_slots.Pair(*generated, real);
+		return true;
+	}
 	m_generated_tick = generated->present_tick;
 	ShowGenerated(*generated, real);
 	m_generated_at = MonoSec();
@@ -83,7 +87,7 @@ FixedFrameGen::Frame* FixedFrameGen::GenerateFsr3(Frame& real) {
 	if (generated != nullptr) generated->present_tick = tick;
 	if (!made) {
 		if (generated != nullptr) m_common.host.frames.Release(generated);
-		m_cadence.Unpaired();
+		if (GameWaits()) m_cadence.Unpaired();
 		return nullptr;
 	}
 	return generated;
@@ -115,7 +119,7 @@ FixedFrameGen::Frame* FixedFrameGen::GenerateMako(Frame& real) {
 	real.present_tick = std::max(real.present_tick, read); // (the program and the output work on copies)
 	if (!recorded || !mako.Schedule()) {
 		host.frames.Release(&generated);
-		if (recorded && !mako.Failed()) m_cadence.Unpaired(); // the first frame of a history only fills it
+		if (recorded && !mako.Failed() && GameWaits()) m_cadence.Unpaired(); // the first frame of a history only fills it
 		return nullptr;
 	}
 	const vk::CommandBuffer output = host.scheduler.BeginCommand().Handle();
@@ -129,18 +133,16 @@ FixedFrameGen::Frame* FixedFrameGen::GenerateMako(Frame& real) {
 }
 
 void FixedFrameGen::ShowGenerated(Frame& generated, Frame& real) {
-	auto& main = m_common.host.main;
-	if (main.frame != nullptr) m_common.host.frames.Release(main.frame);
-	main = {&generated, 0, false};
-	m_common.host.present();
+	m_common.PutUp(generated);
 	m_common.CountShown(true);
 	m_real = &real;
 	m_cadence.Generated();
 }
 
-bool FixedFrameGen::ShowAtVblank() {
-	m_follows = std::exchange(m_asked, false);
-	return ShowPending();
+bool FixedFrameGen::Tick(int slots, double lead) {
+	m_follows = false;
+	m_slots.Tick(slots, lead);
+	return !InSlots() && ShowPending();
 }
 
 bool FixedFrameGen::ShowPending() {
@@ -155,8 +157,6 @@ bool FixedFrameGen::ShowPending() {
 
 void FixedFrameGen::ShowReal() {
 	m_common.CountShown(false);
-	auto& main = m_common.host.main;
-	if (main.frame != nullptr && main.frame != m_real) m_common.host.frames.Release(main.frame);
 	const bool paced   = m_pace.Paced();
 	const bool lead    = paced && m_common.host.pace.lead;
 	bool       on_time = false;
@@ -165,8 +165,7 @@ void FixedFrameGen::ShowReal() {
 		m_common.log.Line('Q', now);
 		on_time = m_pace.Taken(now, lead);
 	}
-	main = {m_real, 0, false};
-	m_common.host.present();
+	m_common.PutUp(*m_real);
 	const double done = MonoSec();
 	m_common.counts.At(m_generated_at);
 	m_common.counts.At(done);
@@ -185,13 +184,14 @@ void FixedFrameGen::CountPace(bool on_time, double late) {
 }
 
 double FixedFrameGen::PendingIn(double min_frame) {
-	m_asked = m_follows = true;
+	m_follows = true;
 	m_tell_shortest |= min_frame > 0 && m_pace.SetShortestFrame(min_frame);
 	if (m_tell_shortest && m_cadence.HoldsReal()) {
 		m_tell_shortest = false;
 		std::fprintf(stderr, "[frame generation] pacing: shortest wait %.2f ms (the display's shortest frame %.2f ms + 0.1)\n",
 		             m_pace.ShortestWait() * 1000.0, min_frame * 1000.0);
 	}
+	if (!m_slots.Empty()) return 0; // (the display followed none of them when they were made)
 	if (!m_cadence.HoldsReal() || !m_pace.Paced()) return std::numeric_limits<double>::infinity();
 	const double now = MonoSec();
 	if (!m_pace.IsDone()) {
@@ -206,6 +206,7 @@ double FixedFrameGen::PendingIn(double min_frame) {
 
 void FixedFrameGen::GiveUp(const Frame* kept) {
 	if (m_cadence.HoldsReal() && m_real != kept) m_common.host.frames.Release(m_real);
+	m_slots.Clear(kept);
 	m_common.counts.Break();
 	m_cadence.RealGone();
 }

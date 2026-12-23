@@ -19,7 +19,7 @@ A generator that needs Vulkan or a vendor's SDK is a folder of its own under `fr
 over a made-up Vulkan device and a stand-in for MAKO FG's program (`tests/generators/`).
 Frame generation is one object, `framegen/stage`: it owns what it is doing (the table in `stageState.h`, from which the menu's rows, the overlay
 and whether frames are copied for it follow), asks for all its memory before any of it is taken, and gives all of it back when it pauses.
-What the presenter shows when is decided in `framegen/` too (`dynamicCadence`, `doubleCadence`, `realFramePace`, `pairs`; counted and logged by `shownCounts` and `paceLog`); it is
+What the presenter shows when is decided in `framegen/` too (`dynamicCadence`; at 2x `realFramePace` with VRR and `slotPace` at a fixed refresh rate; `doubleCadence`, `pairs`; counted and logged by `shownCounts` and `paceLog`); it is
 carried out in `presentation/window/frameGen*`, on the presenter's queue and swapchain. `dumpNumber` and `fidelityFxBytes` serve both generators.
 `framegen/mako` is MAKO FG by Eugenio Segala: its terms, and what Kyty takes from it, are in `generator.h` there.
 

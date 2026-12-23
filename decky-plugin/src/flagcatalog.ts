@@ -520,7 +520,7 @@ export const FLAG_TABS: FlagTab[] = [
         title: "Frame generation: when frames are shown",
         flags: [
           {
-            ...f("KYTY_FRAMEGEN_PACE", "Pacing of 2x", "Midpoint", "Frame generation at 2x (FSR 3 and MAKO FG) with VRR: the real frame is shown midway between the generated frame and the next one's predicted time, so both stay about as long on screen. Half interval: half a real-frame interval after the generated frame is done. Off: the real frame waits for the next flip and stays on screen for one refresh only. Without VRR this does nothing. A title that streams its command buffers needs KYTY_NATIVE_GPU_STREAM_SLICE=1, or the generated frame arrives a frame late. Measured with MAKO FG only", [
+            ...f("KYTY_FRAMEGEN_PACE", "Pacing of 2x", "Midpoint", "Frame generation at 2x (FSR 3 and MAKO FG): when the real frame is shown after the generated one, so that both stay about as long on screen. Midpoint: with VRR midway between the generated frame and the next one's predicted time; without VRR each frame gets the screen refresh nearest to its time, the game is not held to half the refresh rate, and when the screen has no refresh for both the generated one is left out. Half interval: with VRR half a real-frame interval after the generated frame is done; without VRR as Midpoint. Off: with VRR the real frame waits for the next flip and stays on screen for one refresh only; without VRR it takes the next vblank and the game runs at half the refresh rate at most. A title that streams its command buffers needs KYTY_NATIVE_GPU_STREAM_SLICE=1, or the generated frame arrives a frame late. Measured with VRR only", [
               ["0", "Off"],
               ["1", "Half interval"],
             ]),

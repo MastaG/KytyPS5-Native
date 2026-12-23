@@ -60,8 +60,10 @@ struct Crtc {
 					if (Sequence(c, crtcs[i], &seq)) {
 						fd = c;
 						id = crtcs[i];
-						std::fprintf(stderr, "video out: the vblank timer follows the display (card%d, CRTC %u), %.1f ms ahead of its vblank\n",
-						             card, id, Lead() * 1e3);
+						if (Lead() > 0) {
+							std::fprintf(stderr, "video out: the vblank timer follows the display (card%d, CRTC %u), %.1f ms ahead of its vblank\n", card, id,
+							             Lead() * 1e3);
+						}
 					}
 				}
 			}

@@ -408,7 +408,7 @@
       "label": "Real frame drawn ahead",
       "group": "advanced",
       "menu_key": "KYTY_FRAMEGEN_DRAW_AHEAD",
-      "description": "For frame generation at 2x on a VRR screen: prepares the real frame early, so it appears on time.",
+      "description": "For frame generation at 2x: prepares the real frame early, so it appears on time.",
       "options": [
         {
           "key": "on",

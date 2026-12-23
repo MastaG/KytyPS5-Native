@@ -1,0 +1,90 @@
+#include "graphics/presentation/window/frameGenSlots.h"
+
+#include "graphics/host_gpu/renderer/commandScheduler.h"
+#include "graphics/picture/base/base.h"
+
+#include <algorithm>
+#include <limits>
+
+namespace Libs::Graphics {
+
+using Picture::MonoSec;
+using Picture::FrameGen::SlotPace;
+
+void FrameGenSlots::Tick(int slots, double lead) {
+	m_pace.Tick(MonoSec(), slots, lead);
+}
+
+void FrameGenSlots::Add(const Waiting& w) {
+	while (m_waiting.size() >= kMost) { // a generated one goes first, else the oldest
+		const auto generated = std::ranges::find_if(m_waiting, [](const Waiting& one) { return one.generated; });
+		const auto goes      = generated != m_waiting.end() ? generated : m_waiting.begin();
+		m_common.host.frames.Release(goes->frame);
+		m_waiting.erase(goes);
+	}
+	m_waiting.push_back(w);
+	if (m_common.host.pace.draw_ahead && w.slot > m_pace.Slot(MonoSec())) m_common.host.draw_ahead(*w.frame);
+}
+
+void FrameGenSlots::Pair(Frame& generated, Frame& real) {
+	m_flip          = MonoSec();
+	m_tick          = generated.present_tick;
+	m_seen          = false;
+	const auto pair = m_pace.Flip(m_flip, m_waiting.empty() ? m_shown : m_waiting.back().slot);
+	if (pair.generated == SlotPace::kNone) {
+		m_common.host.frames.Release(&generated); // (once the GPU is done with it)
+	} else {
+		Add({&generated, true, pair.generated});
+		(void)ShowDue(); // (before anything is drawn ahead behind it)
+	}
+	Add({&real, false, pair.real});
+	(void)ShowDue();
+}
+
+void FrameGenSlots::Alone(Frame& real) {
+	m_pace.Break();
+	int64_t slot = std::max(m_shown + 1, m_pace.Slot(MonoSec()));
+	for (Waiting& w: m_waiting) w.slot = slot++; // (nothing is paced here: one refresh after another)
+	Add({&real, false, slot});
+	(void)ShowDue();
+}
+
+bool FrameGenSlots::ShowDue(bool any) {
+	const int64_t slot = m_pace.Slot(MonoSec());
+	if (m_waiting.empty() || (!any && (m_waiting.front().slot > slot || m_shown >= slot))) return false;
+	while (m_waiting.size() > 1 && m_waiting.front().generated && m_waiting[1].slot <= slot) { // its turn is over
+		m_common.host.frames.Release(m_waiting.front().frame);
+		m_waiting.pop_front();
+	}
+	const Waiting w = m_waiting.front();
+	m_waiting.pop_front();
+	m_shown = slot;
+	m_common.PutUp(*w.frame);
+	m_common.CountShown(w.generated);
+	const double now = MonoSec();
+	m_common.counts.At(now);
+	m_common.log.Line(w.generated ? 'G' : 'R', now);
+	return true;
+}
+
+double FrameGenSlots::In() {
+	if (m_waiting.empty()) return std::numeric_limits<double>::infinity();
+	const double now = MonoSec();
+	if (!m_seen && m_common.host.scheduler.IsFree(m_tick)) {
+		m_seen = true;
+		m_pace.Done(now - m_flip);
+		m_common.log.Line('D', now);
+	}
+	const double in = m_pace.In(std::max(m_waiting.front().slot, m_shown + 1), now);
+	return m_seen || in <= 0 ? in : std::min(in, 0.0005); // (asked again then: the picture is still on the GPU)
+}
+
+void FrameGenSlots::Clear(const Frame* kept) {
+	for (const Waiting& w: m_waiting) {
+		if (w.frame != kept) m_common.host.frames.Release(w.frame);
+	}
+	m_waiting.clear();
+	m_pace.Break();
+}
+
+} // namespace Libs::Graphics

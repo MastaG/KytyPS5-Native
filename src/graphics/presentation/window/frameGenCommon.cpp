@@ -22,6 +22,12 @@ Presenter::Frame& FrameGenCommon::NewGenerated(const Presenter::Frame& real) {
 	return f;
 }
 
+void FrameGenCommon::PutUp(Presenter::Frame& frame) {
+	if (host.main.frame != nullptr && host.main.frame != &frame) host.frames.Release(host.main.frame);
+	host.main = {&frame, 0, false};
+	host.present();
+}
+
 void FrameGenCommon::CountShown(bool generated) {
 	if (generated) NativeUpscaler::FgWorked();
 	const std::string text = counts.Shown(generated, Picture::MonoSec());

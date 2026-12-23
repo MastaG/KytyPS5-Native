@@ -1,0 +1,475 @@
+// The presenter's side of frame generation (graphics/presentation/window/frameGen*) in a world without a GPU: the pool, the scheduler and the
+// generators are fakes that remember what they were asked, and check at every step what must hold whatever happens. For one source file of a test
+// program, which plays the game and the display.
+#pragma once
+#include "graphics/host_gpu/renderer/commandScheduler.h"
+#include "graphics/host_gpu/renderer/render.h"
+#include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/picture/base/base.h"
+#include "graphics/presentation/displayVblank.h"
+#include "graphics/presentation/makoModel.h"
+#include "graphics/presentation/vrr.h"
+#include "graphics/presentation/window/frameGenPresenter.h"
+#include "graphics/presentation/window/handedQueue.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <limits>
+#include <map>
+#include <memory>
+#include <random>
+#include <set>
+#include <string>
+#include <unistd.h>
+#include <utility>
+#include <vector>
+
+VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
+using namespace Libs::Graphics;
+using Frame = Presenter::Frame;
+using Picture::FrameGen::Choice;
+using Picture::FrameGen::Grant;
+using Picture::FrameGen::Maker;
+using Picture::FrameGen::PaceMode;
+using Picture::FrameGen::PaceSettings;
+
+namespace {
+const char* g_case = "";
+int         g_seed = 0;
+[[noreturn]] void Fail(const char* file, int line, const char* what) {
+	std::printf("%s:%d: %s, seed %d: failed: %s\n", file, line, g_case, g_seed, what);
+	std::exit(1);
+}
+#define CHECK(CONDITION) ((CONDITION) ? void() : Fail(__FILE_NAME__, __LINE__, #CONDITION))
+
+// All that the presenter's code touches.
+struct World {
+	double                              now = 1000;
+	std::mt19937                        random {1};
+	std::vector<std::unique_ptr<Frame>> frames;
+	std::vector<const Frame*>           recorded; // those that the commands of the next submission use
+	std::map<const Frame*, uint64_t>    used;     // the last submission that uses a frame
+	std::vector<Frame*>                 free;
+	uint64_t                            serial = 0, tick = 0;
+	std::map<uint64_t, double>          done; // when the GPU has finished a submission
+	std::array<Presenter::Layer, 2>     layers {};
+
+	Grant    grant; // the stage's, as the presenter may read it
+	uint32_t grants     = 0;
+	int      generators = 0, made = 0, refuse = 0 /* percent of the frames a generator refuses */;
+	bool     held = false, revoked = false; // revoked: the grant ends between being read and a generator being made
+	bool     ended = false;                 // MAKO FG's program, by itself
+	int      losses = 0;                    // how often the stage was told
+	int      spare_frames = 0;              // how often the pool was told that frame generation has begun, and not that it has ended
+	std::vector<Picture::Size> sizes;       // of the shown frames, as the stage is told
+	Picture::Size              largest;     // that it has room for; 0 x 0: any
+	std::set<int> sets; // the guides that somebody has
+	int           next_set = 0, resets = 0;
+	uint64_t      last_boundary = 0; // of the last pair a generator got
+
+	std::vector<uint64_t> shown; // serials, in the order they reached the screen; a generated one is not in it
+	int                   shown_generated = 0;
+	std::set<uint64_t>    generated;
+	std::vector<float>    phases; // of the pictures generated at the dynamic cadence
+
+	// What the display gets, when somebody looks at it (`screen`).
+	struct Handed {
+		uint64_t serial    = 0;
+		bool     generated = false, ahead = false; // ahead: its image was drawn before its time
+		double   at = 0, ready = 0, shown = 0;     // handed over; done on the GPU too; on a screen that shows all it gets, in order
+	};
+	struct Screen { // in seconds; without a shortest frame and a refresh nobody looks
+		double shortest = 0;             // with VRR: it shows a picture when it is there, but each for so long at least
+		double refresh  = 0, phase = 0;  // at a fixed rate: a vblank at `phase`, and one every `refresh`
+		bool   newest   = false;         // when it can show another one it takes the newest there is (mailbox), and nobody waits for it; else all in order (FIFO)
+		static constexpr double kTakes = 0.002; // a picture has to be there so long before a vblank
+
+		[[nodiscard]] bool   On() const { return shortest > 0 || refresh > 0; }
+		// When a picture that is there at `ready` can be on it, the one before it since `before`.
+		[[nodiscard]] double Shows(double ready, double before) const {
+			if (refresh <= 0) return std::max(ready, before + shortest);
+			const auto vblank = [this](double t) { return phase + std::ceil((t - phase) / refresh - 1e-6) * refresh; };
+			return std::max(vblank(ready + kTakes), vblank(before + 0.5 * refresh));
+		}
+	};
+	Screen              screen;
+	double              latency = -1, swing = 0; // from a submission to its end (below 0: any), and so much more for every second one
+	double              drawing = 0.0006;        // seconds that the present thread needs for a picture whose image is not drawn yet
+	uint64_t            submissions = 0;
+	std::vector<Handed> handed;
+	std::map<uint64_t, double> content; // of each picture by its number: which of the game's frames it shows, in between for a generated one
+	double                     pair_from = 0, pair_to = 0; // the two that the generator has
+	void                       Made(double phase) { content[serial] = pair_from + phase * (pair_to - pair_from); } // (the pool's last one)
+	uint64_t            ahead   = 0; // the frame whose image is drawn already
+
+	bool Chance(int percent) { return static_cast<int>(random() % 100) < percent; }
+	void Allow(const Choice& c) { grant = {c, c.maker == Maker::None ? 0 : ++grants}; }
+};
+World g;
+alignas(64) char g_scheduler[sizeof(CommandScheduler)], g_command[sizeof(CommandBuffer)], g_pool[sizeof(FramePool)]; // (named, never looked into)
+FramePool&       Pool() { return reinterpret_cast<FramePool&>(g_pool); }
+
+// A picture goes to the display: that takes the present thread a moment, more when its image is still to be drawn, and it waits for an image while
+// two are still to be shown.
+void HandOver(const Frame& f) {
+	World::Handed h {.serial = f.serial, .generated = g.generated.contains(f.serial), .ahead = std::exchange(g.ahead, 0) == f.serial};
+	if (!g.screen.newest && g.handed.size() >= 2) g.now = std::max(g.now, g.handed[g.handed.size() - 2].shown);
+	const auto work = g.done.find(f.present_tick);
+	g.now += h.ahead ? 0.0001 : g.drawing;
+	h.at    = g.now;
+	h.ready = std::max(g.now + (h.ahead ? 0 : 0.0004), h.generated && work != g.done.end() ? work->second : 0);
+	h.shown = g.handed.empty() ? g.screen.Shows(h.ready, 0) : g.screen.Shows(h.ready, g.handed.back().shown);
+	g.handed.push_back(h);
+}
+void Show() { // the layers reach the display
+	if (g.screen.On()) HandOver(*g.layers[0].frame);
+	for (auto& layer: g.layers) {
+		if (layer.frame == nullptr) continue;
+		CHECK(layer.frame->busy);
+		layer.frame->present_tick = ++g.tick;
+		g.done[g.tick]            = g.now + 0.001;
+	}
+	const uint64_t serial = g.layers[0].frame->serial;
+	if (g.generated.contains(serial)) {
+		g.shown_generated++;
+	} else if (g.shown.empty() || g.shown.back() != serial) {
+		CHECK(g.shown.empty() || g.shown.back() < serial); // the game's frames in their order
+		g.shown.push_back(serial);
+	}
+}
+bool GuidesOf(NativeUpscaler::FgFrame* out, uint64_t boundary) {
+	if (boundary == 0 || g.Chance(g.refuse)) return false;
+	out->set = g.next_set++;
+	out->seq = boundary;
+	g.sets.insert(out->set);
+	return true;
+}
+void Read(int set) { // the generator has it, and gives it back
+	if (set >= 0) CHECK(g.sets.erase(set) == 1);
+}
+} // namespace
+
+// ---- The stage and the front ----
+namespace NativeUpscaler {
+FrameGenMode FrameGen() { return g.grant.choice.maker == Maker::None ? FrameGenMode::Off : FrameGenMode::Fsr3; }
+bool         FrameGenRuns() { return g.grant.choice.maker != Maker::None; }
+Grant        FgAllowed() { return g.grant; }
+bool         FgHold(const Grant& grant) {
+	CHECK(!g.held && g.generators == 0); // the one before is gone, all of it
+	return g.held = grant == g.grant && !g.revoked;
+}
+void FgLetGo() {
+	CHECK(g.held && g.generators == 0);
+	g.held = false;
+}
+void     FgWorked() {}
+void     FgWorks() {}
+void     FgBroke(const char*) {}
+void     FgLost(const Grant& grant) {
+	CHECK(g.generators == 1);
+	if (grant != g.grant) return;
+	g.losses++;
+	g.grant = {};
+}
+void     FgFramesAre(Picture::Size size) {
+	g.sizes.push_back(size);
+	if (g.largest != Picture::Size {} && size.w > g.largest.w) g.grant = {};
+}
+bool     FgHasHudless() { return false; }
+uint32_t FgDepthFlags() { return 0; }
+int      FgBufferFd(uint64_t*, uint64_t*) { return -1; }
+bool     FgTake(uint64_t, FgFrame*, uint64_t) { return false; }
+void     FgRelease(int set) { CHECK(g.sets.erase(set) == 1); }
+} // namespace NativeUpscaler
+namespace Libs::Graphics::MakoModel {
+std::string HostPath() { return "/host"; }
+std::string HostPackage() { return "/package"; }
+} // namespace Libs::Graphics::MakoModel
+
+// ---- The pool: an object goes round and comes back as another frame ----
+Frame* FramePool::Acquire(vk::Extent2D, vk::Format) {
+	if (g.free.empty()) {
+		g.frames.push_back(std::make_unique<Frame>());
+		g.free.push_back(g.frames.back().get());
+	}
+	Frame* f = g.free.back();
+	g.free.pop_back();
+	f->busy   = true;
+	f->serial = ++g.serial;
+	g.generated.insert(f->serial); // (until the game's side says that it is one of its own)
+	return f;
+}
+void FramePool::Release(Frame* f) {
+	CHECK(f->busy);
+	CHECK(!g.used.contains(f) || f->present_tick >= g.used[f]); // (the pool hands it out again once that submission is done)
+	f->busy = false;
+	g.free.insert(g.free.begin() + static_cast<std::ptrdiff_t>(g.random() % (g.free.size() + 1)), f);
+}
+void FramePool::FrameGenBegan() { g.spare_frames++; }
+void FramePool::FrameGenEnded() { g.spare_frames--; }
+void Frame::Configure(GraphicContext&, vk::Extent2D e, vk::Format format) {
+	image.extent = vk::Extent3D(e.width, e.height, 1);
+	image.format = format;
+	image.usage  = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eStorage;
+}
+void Frame::Transit(vk::CommandBuffer, vk::ImageLayout, vk::AccessFlags2) {
+	CHECK(busy);
+	g.recorded.push_back(this);
+}
+void Frame::EnsureView(GraphicContext&) {}
+
+// ---- The scheduler: a submission is done a while after it was made ----
+CommandBuffer&    CommandScheduler::BeginCommand() { return reinterpret_cast<CommandBuffer&>(g_command); }
+vk::CommandBuffer CommandBuffer::Handle() const { return vk::CommandBuffer(reinterpret_cast<VkCommandBuffer>(0x77)); }
+uint64_t          CommandScheduler::Submit(SubmitInfo) {
+	g.done[++g.tick] = g.now + (g.latency >= 0 ? g.latency + (++g.submissions % 2 == 0 ? g.swing : 0) : 0.001 + 1e-5 * (g.random() % 600));
+	for (const Frame* f: std::exchange(g.recorded, {})) g.used[f] = g.tick;
+	return g.tick;
+}
+void CommandScheduler::Wait(uint64_t t) { g.now = std::max(g.now, g.done[t]); }
+bool CommandScheduler::IsFree(uint64_t t) { return !g.done.contains(t) || g.done[t] <= g.now; }
+
+// ---- The generators ----
+namespace {
+struct Counted { // one at a time, and only under a grant
+	Counted() {
+		CHECK(g.held && g.generators++ == 0);
+		g.made++;
+	}
+	~Counted() { g.generators--; }
+	Counted(const Counted&)            = delete;
+	Counted& operator=(const Counted&) = delete;
+};
+} // namespace
+namespace Picture::FrameGen::Fsr3 {
+struct Generator::Impl {
+	Counted counted;
+};
+Generator::Generator(GraphicContext&, const Setup&): m_impl(std::make_unique<Impl>()) {}
+Generator::~Generator() = default;
+void Generator::SetHdr(bool) {}
+bool Generator::Begin(vk::CommandBuffer, const Target& real) {
+	g.pair_to   = static_cast<double>(real.guides);
+	g.pair_from = g.pair_to - 1;
+	return !g.Chance(g.refuse);
+}
+bool Generator::Record(vk::CommandBuffer, const Target&, const Target&) {
+	g.Made(0.5);
+	return true;
+}
+void Generator::Submitted(uint64_t) {}
+bool Generator::TakeGuides(Guides* out, uint64_t boundary) { return GuidesOf(out, boundary); }
+bool Generator::Advance(vk::CommandBuffer, const Target* previous, const Target& real, const Guides& guides, bool reset) {
+	CHECK((previous == nullptr) == reset && (reset || previous->guides == g.last_boundary)); // a pair that follows begins with the last frame
+	g.last_boundary = real.guides;
+	g.pair_to       = static_cast<double>(real.guides);
+	g.pair_from     = previous != nullptr ? static_cast<double>(previous->guides) : g.pair_to - 1;
+	g.resets += reset ? 1 : 0;
+	Read(guides.set);
+	return !g.Chance(g.refuse);
+}
+bool Generator::Generate(vk::CommandBuffer, const Target&, const Target&, float phase) {
+	CHECK(phase > 0 && phase < 1);
+	g.phases.push_back(phase);
+	g.Made(static_cast<double>(phase));
+	return true;
+}
+void Generator::Retire(const std::function<bool(uint64_t)>&) {}
+void Generator::Reset() {}
+bool Generator::DumpRecord(vk::CommandBuffer, const Target&, const Target&) { return false; }
+void Generator::DumpWrite() {}
+} // namespace Picture::FrameGen::Fsr3
+namespace Picture::FrameGen::Mako {
+struct Fake final: Generator {
+	Counted counted;
+	bool    reset = true;
+	[[nodiscard]] bool Failed() const override { return g.ended; }
+	void               Reset() override { reset = true; }
+	bool               RecordInput(vk::CommandBuffer, const FrameRef& real, SubmitInfo*) override {
+		g.pair_to   = static_cast<double>(real.guides);
+		g.pair_from = g.pair_to - 1;
+		return true;
+	}
+	bool               Schedule() override { return !g.ended && !g.Chance(g.refuse); }
+	void               RecordOutput(vk::CommandBuffer, const FrameRef&, SubmitInfo*) override { g.Made(0.5); }
+	void               Submitted(uint64_t) override {}
+	[[nodiscard]] bool CanDynamic() const override { return true; }
+	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override { return GuidesOf(out, boundary); }
+	bool               RecordInputDynamic(vk::CommandBuffer, const FrameRef& real, const GuideFrame* guides) override {
+		g.pair_from = std::exchange(g.pair_to, static_cast<double>(real.guides));
+		if (guides != nullptr) {
+			Read(guides->set);
+			g.resets += std::exchange(reset, false) ? 1 : 0;
+		}
+		return true;
+	}
+	void RecordOutputAt(vk::CommandBuffer, const FrameRef&, float phase) override { g.Made(static_cast<double>(phase)); }
+};
+std::unique_ptr<Generator> MakeProgram(GraphicContext&, Libs::Graphics::CommandScheduler&, ProgramSettings) { return std::make_unique<Fake>(); }
+std::unique_ptr<Generator> MakeRuntime(GraphicContext&, Libs::Graphics::CommandScheduler&, RuntimeSettings) { return std::make_unique<Fake>(); }
+} // namespace Picture::FrameGen::Mako
+
+namespace {
+// ---- The presenter round it, as in swapchain.cpp ----
+GraphicContext g_graphics;
+struct Side {
+	explicit Side(const PaceSettings& settings = {}): pace(settings) {}
+
+	const PaceSettings pace;
+	FrameGenPresenter  framegen {{.graphics   = g_graphics,
+	                             .scheduler  = reinterpret_cast<CommandScheduler&>(g_scheduler),
+	                             .frames     = Pool(),
+	                             .main       = g.layers[0],
+	                             .present    = [] { Show(); },
+	                             .draw_ahead =
+	                                 [](Frame& real) {
+		                                 CHECK(real.busy);
+		                                 g.ahead = real.serial;
+	                                 },
+	                             .pace = pace}};
+	uint64_t          boundary = 0;
+	vk::Extent2D      size {1280, 720};
+
+	Frame& NewFrame() { // the game's
+		Frame& f = *Pool().Acquire(size, vk::Format::eA2B10G10R10UnormPack32);
+		f.Configure(g_graphics, size, vk::Format::eA2B10G10R10UnormPack32);
+		f.blank       = false;
+		f.fg_boundary = ++boundary;
+		g.generated.erase(f.serial);
+		g.content[f.serial] = static_cast<double>(boundary);
+		return f;
+	}
+	void Flip(Frame& f) {
+		const Presenter::Layer one[] = {{&f, 0, false}};
+		if (!framegen.Flip(one)) {
+			if (g.layers[0].frame != nullptr) Pool().Release(g.layers[0].frame);
+			g.layers[0] = one[0];
+			Show();
+		}
+		CHECK(g.generators == (g.held ? 1 : 0) && g.spare_frames == g.generators);
+		if (g.grant.choice.maker == Maker::None) CHECK(g.generators == 0 && g.sets.empty()); // nothing is left of it
+	}
+	void Clear() {
+		framegen.Leave(nullptr);
+		if (g.layers[0].frame != nullptr) Pool().Release(g.layers[0].frame);
+		g.layers[0] = {};
+	}
+};
+
+constexpr Choice kChoices[] = {{}, {Maker::Fsr3}, {Maker::Fsr3, true}, {Maker::Mako}, {Maker::Mako, true}};
+void             Begin(const char* name, int seed, const Choice& choice) {
+	g_case   = name;
+	g_seed   = seed;
+	g        = World {};
+	g.random.seed(static_cast<unsigned>(seed));
+	g.Allow(choice);
+}
+
+// ---- Videoout's present thread (videoOut.cpp), and a game: `interval` gives how long its frames take. At most two flips wait, as with three buffers. ----
+constexpr double kNever = std::numeric_limits<double>::infinity();
+struct Game {
+	std::function<double(int)> interval;
+	int                        frames = 0;
+	int                        rate   = 0; // of its flips: so many vblanks between two, and one
+
+	std::deque<Frame*>  flips;
+	std::vector<double> began; // the moment that each of its frames shows
+	double              finished = 0, waited_until = 0;
+	void Start() {
+		began.push_back(g.now);
+		finished = g.now + interval(0);
+	}
+	[[nodiscard]] bool   Over() const { return Made() >= frames && flips.empty(); }
+	[[nodiscard]] int    Made() const { return static_cast<int>(began.size()) - 1; }
+	[[nodiscard]] double Next() const { return flips.size() < 2 && Made() < frames ? std::max(finished, g.now) : kNever; }
+	void Work(Side& side) { // it goes on with the next frame as soon as there is a buffer for it
+		while (Made() < frames && flips.size() < 2 && g.now >= finished) {
+			flips.push_back(&side.NewFrame());
+			began.push_back(std::max(finished, waited_until));
+			finished = began.back() + interval(Made());
+		}
+	}
+	Frame& Take() {
+		Frame& f = *flips.front();
+		if (flips.size() == 2) waited_until = g.now;
+		flips.pop_front();
+		return f;
+	}
+};
+constexpr double kWakes = 0.00005; // (a wait ends a little late)
+
+// A display that follows the flips. The title gets `vblank_hz` vblanks a second at most.
+void PlayVrr(Side& side, Game& game, uint32_t vblank_hz, uint32_t display_hz) {
+	const auto timing = Libs::VideoOut::Vrr::MakeTiming(vblank_hz, display_hz);
+	g.screen          = {.shortest = timing.min_frame, .newest = g.screen.newest};
+	double vblank = g.now, flip = g.now - 1;
+	game.Start();
+	while (!game.Over()) {
+		game.Work(side);
+		const bool   dynamic = side.framegen.Dynamic();
+		const double due     = game.flips.empty() ? kNever : Libs::VideoOut::Vrr::FlipDue(flip, game.rate, timing);
+		const double next    = Libs::VideoOut::Vrr::NextVblank(vblank, dynamic ? kNever : due, !dynamic, timing);
+		if (g.now >= next) {
+			vblank = g.now;
+			if (!game.flips.empty() && g.now + 1e-4 >= due) {
+				flip = g.now;
+				side.Flip(game.Take());
+			}
+			(void)side.framegen.Vblank();
+			continue;
+		}
+		const double in = side.framegen.PendingIn(timing.min_frame);
+		if (in <= 0) {
+			CHECK(side.framegen.ShowPending());
+			continue;
+		}
+		g.now = std::max(std::min({next, g.now + in, game.Next()}), g.now) + kWakes;
+	}
+}
+
+// The fixed rate: `vblank_hz` ticks a second for the title, `off` seconds a tick beside that, on a display of `display_hz`. Whether Kyty knows how
+// the ticks lie to the display's vblanks: `lead_known`.
+struct FixedRate {
+	uint32_t vblank_hz = 60, display_hz = 60;
+	double   off        = 0;
+	bool     lead_known = true;
+};
+void PlayFixed(Side& side, Game& game, const FixedRate& rate) {
+	const double refresh = 1.0 / rate.display_hz, period = 1.0 / rate.vblank_hz + rate.off;
+	if (g.screen.refresh == 0) g.screen = {.refresh = refresh, .phase = g.now + 0.75 * refresh, .newest = g.screen.newest};
+	const int refreshes = Libs::VideoOut::Vrr::RefreshesPerVblank(rate.vblank_hz, rate.display_hz);
+	double    tick = g.now;
+	int64_t   vblanks = 0, flipped = -9;
+	game.Start();
+	while (!game.Over()) {
+		tick = std::max(tick + period, g.now - 4 * period);
+		while (g.now < tick) {
+			const double in = side.framegen.SlotIn();
+			if (in <= 0) {
+				CHECK(side.framegen.ShowPending());
+				continue;
+			}
+			g.now = std::max(std::min({tick, g.now + in, game.Next()}), g.now) + kWakes;
+			game.Work(side);
+		}
+		game.Work(side);
+		const double lead = rate.lead_known ? Libs::VideoOut::DisplayVblank::Before(g.now, period, {g.screen.phase, g.screen.refresh}) : 0;
+		if (!side.framegen.Tick(refreshes, lead)) {
+			const bool flips = !game.flips.empty() && vblanks - flipped >= game.rate + 1;
+			if (flips) {
+				flipped = vblanks;
+				side.Flip(game.Take());
+			}
+			if (!side.framegen.Vblank() && !flips) (void)side.framegen.ShowPending();
+		}
+		vblanks++;
+	}
+}
+} // namespace

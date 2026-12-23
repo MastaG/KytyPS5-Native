@@ -17,7 +17,7 @@ FrameGen::Grant FrameGenPresenter::TakeGrant() {
 
 bool FrameGenPresenter::Flip(std::span<const Presenter::Layer> layers) {
 	m_common.generators.Retire();
-	(void)m_fixed.ShowPending();
+	(void)ShowPending();
 	Presenter::Frame* real = layers.size() == 1 && layers[0].bus == 0 ? layers[0].frame : nullptr;
 	if (real != nullptr && !real->blank && FrameGen::LookOf(*real) != m_look) {
 		m_look = FrameGen::LookOf(*real);
@@ -29,13 +29,20 @@ bool FrameGenPresenter::Flip(std::span<const Presenter::Layer> layers) {
 		             layers.empty() ? -1 : layers[0].bus, grant.choice.maker != FrameGen::Maker::None ? 1 : 0);
 	}
 	if (real == nullptr) {
+		m_fixed.GiveUp(nullptr);
 		m_dynamic.Flush();
 		return false;
 	}
-	if (!grant.choice.dynamic) return m_fixed.Flip(*real, grant);
-	if (m_dynamic.Flip(*real, grant)) return true;
-	m_dynamic.Flush();
-	return false;
+	if (grant.choice.dynamic) {
+		m_fixed.GiveUp(nullptr); // (the player changed the cadence: those that still wait for a refresh are older)
+		if (m_dynamic.Flip(*real, grant)) return true;
+		m_dynamic.Flush();
+	} else if (m_fixed.Flip(*real, grant)) {
+		return true;
+	}
+	if (m_fixed.Slots().Empty()) return false;
+	m_fixed.Slots().Alone(*real); // (behind those that wait, not in the same refresh as one of them)
+	return true;
 }
 
 // (A game that does not flip still has its vblanks, at a fixed rate and with VRR: a pause for memory must not wait for its next frame.)

@@ -26,6 +26,7 @@
 #include "graphics/presentation/renderDoc.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrr.h"
+#include "graphics/presentation/window/frameGenSetting.h"
 #include "graphics/presentation/window/directPresent.h"
 #include "graphics/presentation/postFx.h"
 #include "kernel/memory.h"
@@ -1434,8 +1435,16 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 			continue;
 		}
 		const auto sleep_begin = Clock::now();
-		if (total_wait.count() > 0) {
-			Common::Thread::SleepNano(static_cast<uint64_t>(total_wait.count()));
+		// Frame generation at 2x on a display that is faster than the title's vblank shows pictures between two ticks. No vblank for the title.
+		for (std::chrono::nanoseconds left = total_wait; left.count() > 0; left = total_wait - (Clock::now() - sleep_begin)) {
+			const double in = m_presenter.PendingSlotIn();
+			if (in <= 0) {
+				(void)m_presenter.PresentPendingFrame();
+				continue;
+			}
+			const std::chrono::duration<double> until(std::min(in, 1.0));
+			Common::Thread::SleepNano(static_cast<uint64_t>(std::min(left, std::chrono::duration_cast<std::chrono::nanoseconds>(until)).count()));
+			if (token.stop_requested()) break;
 		}
 		if (token.stop_requested()) {
 			break;
@@ -1445,13 +1454,19 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 		total_wait -= frame_begin - sleep_begin;
 
 		VblankBegin();
-		// Frame generation 2x: the real frame whose generated frame the previous tick showed comes first;
-		// a flip waiting meanwhile is shown at the next tick (so the title runs at half the refresh rate).
-		bool presented = m_presenter.PresentPendingFrame();
+		// Frame generation at 2x: the flip is taken, after what is left of the last one was shown, and its pictures go out at the refreshes the pacing
+		// chose (KYTY_FRAMEGEN_PACE=0: a waiting real frame comes first, and the flip at the next tick, so the title runs at half the refresh rate).
+		const uint32_t shown_hz = Vrr::DisplayHz();
+		double         lead     = 0;
+		if (DisplayVblank::Reading display; Graphics::FrameGen::Enabled() && DisplayVblank::Read(&display)) {
+			lead = DisplayVblank::Before(std::chrono::duration<double>(frame_begin.time_since_epoch()).count(), std::chrono::duration<double>(period).count(), display);
+		}
+		bool presented = m_presenter.FixedRefresh(Vrr::RefreshesPerVblank(hz, shown_hz), lead);
 		if (!presented) {
 			presented = m_flip_queue.Flip();
 			// Dynamic frame generation: a flip only queued its frame; this vblank's image is presented here.
 			presented = m_presenter.FrameGenTick() || presented;
+			presented = presented || m_presenter.PresentPendingFrame();
 		}
 		if (!presented && m_presenter.NeedsSystemOverlayRefresh() && OverlayFrameReady()) {
 			if (!m_presenter.PresentLastFrame()) {

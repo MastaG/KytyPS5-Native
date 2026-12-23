@@ -51,6 +51,14 @@ constexpr uint32_t TitleVblankHz(uint32_t configured_hz, bool title_asked, bool 
 	return configured_hz >= HIGH_RATE_HZ && !title_asked && !always ? DEFAULT_RATE_HZ : configured_hz;
 }
 
+// How many refreshes of the display a vblank of the title's lasts, at a fixed rate: 2 on a 120 Hz display at 60 vblanks a second. 1 where the one is no
+// multiple of the other (60 on 90 or 144 Hz) or the display is not known.
+constexpr int RefreshesPerVblank(uint32_t vblank_hz, uint32_t display_hz) {
+	const uint32_t n = vblank_hz != 0 ? (display_hz + vblank_hz / 2) / vblank_hz : 0;
+	const uint32_t to = n * vblank_hz;
+	return n >= 2 && (to > display_hz ? to - display_hz : display_hz - to) <= n ? static_cast<int>(n) : 1; // (119 is 120)
+}
+
 inline Timing MakeTiming(uint32_t vblank_hz, uint32_t display_hz) {
 	Timing t;
 	t.period     = 1.0 / static_cast<double>(vblank_hz);
