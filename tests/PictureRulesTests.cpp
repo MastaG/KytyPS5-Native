@@ -19,8 +19,8 @@
 namespace {
 namespace fs = std::filesystem;
 
-constexpr const char* kLayers[] = {"base", "gpu", "memory", "ledger", "upscale", "framegen", "adapters", "titles", "control"};
-constexpr int         kLevel[]  = {0, 1, 1, 2, 3, 3, 4, 5, 6};
+constexpr const char* kLayers[] = {"base", "gpu", "memory", "facts", "ledger", "upscale", "framegen", "adapters", "titles", "control"};
+constexpr int         kLevel[]  = {0, 1, 1, 1, 2, 3, 3, 4, 5, 6};
 constexpr int         kFileLines = 800, kFunctionLines = 120;
 
 using Found = std::map<std::string, int>; // "<rule> <file>" -> how often (or how many lines)

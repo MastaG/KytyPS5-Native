@@ -7,10 +7,11 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 | `base/` | the log line, the clock, sizes | 0 |
 | `gpu/` | guest reads, own buffers, the control page with Kyty's programs, command words | 1 |
 | `memory/` | what is free, what each part needs, memory lent back to the system | 1 |
+| `facts/` | what is known of one executable, as plain data | 1 |
 | `ledger/` | which frame a flip shows | 2 |
 | `upscale/`, `framegen/` | the two stages; neither knows the other | 3 |
 | `adapters/` | how a game asks for upscaling: PSSR, FSR 3, its own TAA | 4 |
-| `titles/` | what is known of one executable, from data; its render size | 5 |
+| `titles/` | reads those facts from files, checks the running executable, sets its render size | 5 |
 | `control/` | the player's settings, environment switches, status and reasons | 6 |
 
 An include points to its own or a lower layer. The lower layers know no game, menu, file or setting: what they need arrives as an argument, or through one struct
