@@ -14,6 +14,7 @@ struct Option {
 	const char* value; // the menu-file value
 	const char* label;
 	const char* description;
+	const char* missing; // the reason when its own files are not on this PC; "": it has none of its own
 };
 struct Row {
 	const char*   key;
@@ -36,6 +37,10 @@ struct PresetHeight {
 struct Footprint {
 	const char* option; // the upscaler's menu-file value
 	int         render, output, mib;
+};
+struct CountsAs {
+	const char* option; // an upscaler that is not measured, and the one whose footprint is taken for the question whether it fits
+	const char* as;
 };
 struct Cost {
 	const char* row;
@@ -60,87 +65,87 @@ inline constexpr Group kGroups[] = {
     {"advanced", "Advanced"},
 };
 inline constexpr Option kOptions_render[] = {
-    {"game", "game", "Game", "As on a PS5."},
-    {"scale", "scale", "Scale", "A share of the PS5 size. The next row sets it."},
-    {"fixed", "fixed", "Fixed", "One height in every mode. The next row sets it."},
+    {"game", "game", "Game", "As on a PS5.", ""},
+    {"scale", "scale", "Scale", "A share of the PS5 size. The next row sets it.", ""},
+    {"fixed", "fixed", "Fixed", "One height in every mode. The next row sets it.", ""},
 };
 inline constexpr Option kOptions_upscaler[] = {
-    {"game", "game", "Game's own", "As on a PS5."},
-    {"fsr31", "fsr3", "FSR 3.1.4 (Kyty)", "AMD FSR 3.1.4, run by Kyty itself."},
-    {"fsr4_lite", "hlx_fsr4", "HLX FSR 4.1.2 Lite", "AMD FSR 4, the faster version."},
-    {"fsr4_full", "hlx_fsr4_full", "HLX FSR 4.1.2 Full", "AMD FSR 4, the full version: sharper and slower than Lite."},
-    {"dlss", "hlx_dlss_e", "HLX DLSS (Model E)", "NVIDIA DLSS, Model E."},
+    {"game", "game", "Game's own", "As on a PS5.", ""},
+    {"fsr31", "fsr3", "FSR 3.1.4 (Kyty)", "AMD FSR 3.1.4, run by Kyty itself.", ""},
+    {"fsr4_lite", "hlx_fsr4", "HLX FSR 4.1.2 Lite", "AMD FSR 4, the faster version.", ""},
+    {"fsr4_full", "hlx_fsr4_full", "HLX FSR 4.1.2 Full", "AMD FSR 4, the full version: sharper and slower than Lite.", "missing:hlx_full"},
+    {"dlss", "hlx_dlss_e", "HLX DLSS (Model E)", "NVIDIA DLSS, Model E.", "missing:hlx_dlss"},
 };
 inline constexpr Option kOptions_source[] = {
-    {"taa", "standard", "Standard", "As on a PS5."},
-    {"pssr", "pssr", "PSSR (as on PS5 Pro)", "As on a PS5 Pro. The upscaler chosen above runs on it; the game has none of its own here."},
+    {"taa", "standard", "Standard", "As on a PS5.", ""},
+    {"pssr", "pssr", "PSSR (as on PS5 Pro)", "As on a PS5 Pro. The upscaler chosen above runs on it; the game has none of its own here.", ""},
 };
 inline constexpr Option kOptions_sharpen[] = {
-    {"game", "game", "Game", "As the game does it."},
-    {"off", "off", "Off", "Kyty adds none."},
-    {"1", "1", "1", "The lightest."},
-    {"2", "2", "2", ""},
-    {"3", "3", "3", ""},
-    {"4", "4", "4", ""},
-    {"5", "5", "5", ""},
-    {"6", "6", "6", ""},
-    {"7", "7", "7", ""},
-    {"8", "8", "8", ""},
-    {"9", "9", "9", ""},
-    {"10", "10", "10", "The strongest."},
+    {"game", "game", "Game", "As the game does it.", ""},
+    {"off", "off", "Off", "Kyty adds none.", ""},
+    {"1", "1", "1", "The lightest.", ""},
+    {"2", "2", "2", "", ""},
+    {"3", "3", "3", "", ""},
+    {"4", "4", "4", "", ""},
+    {"5", "5", "5", "", ""},
+    {"6", "6", "6", "", ""},
+    {"7", "7", "7", "", ""},
+    {"8", "8", "8", "", ""},
+    {"9", "9", "9", "", ""},
+    {"10", "10", "10", "The strongest.", ""},
 };
 inline constexpr Option kOptions_despeckle[] = {
-    {"off", "0", "Off", "Keeps the finest detail; black specks can stay."},
-    {"specks", "1", "Specks", "Removes single stray dots."},
-    {"glints", "2", "Specks and glints", "Also calms sparkling highlights."},
+    {"off", "0", "Off", "Keeps the finest detail; black specks can stay.", ""},
+    {"specks", "1", "Specks", "Removes single stray dots.", ""},
+    {"glints", "2", "Specks and glints", "Also calms sparkling highlights.", ""},
 };
 inline constexpr Option kOptions_framegen[] = {
-    {"off", "off", "Off", "Only the game's own frames."},
-    {"fsr3", "fsr3", "FSR 3.1.4 FG (2x)", "One computed frame between two real ones. AMD FSR 3.1.4, run by Kyty."},
-    {"fsr3_dynamic", "fsr3_dynamic", "FSR 3.1.4 FG (dynamic 60)", "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. AMD FSR 3.1.4, run by Kyty."},
-    {"mako", "mako", "MAKO FG (2x)", "One computed frame between two real ones. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial."},
-    {"mako_dynamic", "mako_dynamic", "MAKO FG (dynamic 60)", "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial."},
+    {"off", "off", "Off", "Only the game's own frames.", ""},
+    {"fsr3", "fsr3", "FSR 3.1.4 FG (2x)", "One computed frame between two real ones. AMD FSR 3.1.4, run by Kyty.", ""},
+    {"fsr3_dynamic", "fsr3_dynamic", "FSR 3.1.4 FG (dynamic 60)", "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. AMD FSR 3.1.4, run by Kyty.", ""},
+    {"mako", "mako", "MAKO FG (2x)", "One computed frame between two real ones. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
+    {"mako_dynamic", "mako_dynamic", "MAKO FG (dynamic 60)", "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
 };
 inline constexpr Option kOptions_output[] = {
-    {"1080", "1080", "1080p (game's upscaler)", "The game draws for a 1080p screen with its own upscaler."},
-    {"1440", "1440", "1440p", "A 2560 x 1440 picture."},
-    {"1800", "1800", "1800p", "A 3200 x 1800 picture."},
-    {"game", "", "4K", "The full 4K picture: the largest and the slowest."},
+    {"1080", "1080", "1080p (game's upscaler)", "The game draws for a 1080p screen with its own upscaler.", ""},
+    {"1440", "1440", "1440p", "A 2560 x 1440 picture.", ""},
+    {"1800", "1800", "1800p", "A 3200 x 1800 picture.", ""},
+    {"game", "", "4K", "The full 4K picture: the largest and the slowest.", ""},
 };
 inline constexpr Option kOptions_fps_cap[] = {
-    {"game", "title", "Game's own", "The limit the game sets itself."},
-    {"1x", "0", "60 fps (120 in 120 Hz mode)", ""},
-    {"2x", "1", "30 fps (60 in 120 Hz mode)", ""},
-    {"3x", "2", "20 fps (40 in 120 Hz mode)", ""},
+    {"game", "title", "Game's own", "The limit the game sets itself.", ""},
+    {"1x", "0", "60 fps (120 in 120 Hz mode)", "", ""},
+    {"2x", "1", "30 fps (60 in 120 Hz mode)", "", ""},
+    {"3x", "2", "20 fps (40 in 120 Hz mode)", "", ""},
 };
 inline constexpr Option kOptions_hlx_backend[] = {
-    {"d3d12", "d3d12", "D3D12 (default, faster)", "The faster one."},
-    {"vulkan", "vulkan", "Vulkan", "The first start with it takes about 25 minutes longer, once."},
+    {"d3d12", "d3d12", "D3D12 (default, faster)", "The faster one.", ""},
+    {"vulkan", "vulkan", "Vulkan", "The first start with it takes about 25 minutes longer, once.", ""},
 };
 inline constexpr Option kOptions_fit[] = {
-    {"off", "0", "Off", "Enough for 4K at every size."},
-    {"on", "1", "On", "The upscaler takes only what its picture sizes need. It may restart if the game draws a larger one."},
+    {"off", "0", "Off", "Enough for 4K at every size.", ""},
+    {"on", "1", "On", "The upscaler takes only what its picture sizes need. It may restart if the game draws a larger one.", ""},
 };
 inline constexpr Option kOptions_mako_variant[] = {
-    {"flow", "flow", "Kyty + FSR 3 optical flow (default)", "Measured in the picture (AMD FidelityFX optical flow). Shadows and dust are followed too."},
-    {"game", "game", "Kyty + game motion vectors", "From the game's own motion data. Shadows and dust can leave trails."},
-    {"program", "program", "Original MAKO FG program", "MAKO FG's own program does all of it and uses more memory."},
+    {"flow", "flow", "Kyty + FSR 3 optical flow (default)", "Measured in the picture (AMD FidelityFX optical flow). Shadows and dust are followed too.", ""},
+    {"game", "game", "Kyty + game motion vectors", "From the game's own motion data. Shadows and dust can leave trails.", ""},
+    {"program", "program", "Original MAKO FG program", "MAKO FG's own program does all of it and uses more memory.", "missing:mako_program"},
 };
 inline constexpr Option kOptions_real_draw_ahead[] = {
-    {"on", "1", "On", "Evener motion."},
-    {"off", "0", "Off", "The real frame can appear late."},
+    {"on", "1", "On", "Evener motion.", ""},
+    {"off", "0", "Off", "The real frame can appear late.", ""},
 };
 inline constexpr Option kOptions_mako_hud_mask[] = {
-    {"on", "1", "On", "The HUD stays in place."},
-    {"off", "0", "Off", "The HUD moves with the scene in added frames."},
+    {"on", "1", "On", "The HUD stays in place.", ""},
+    {"off", "0", "Off", "The HUD moves with the scene in added frames.", ""},
 };
 inline constexpr Option kOptions_real_pace_lead[] = {
-    {"on", "1", "On", "Evener motion."},
-    {"off", "0", "Off", "No correction."},
+    {"on", "1", "On", "Evener motion.", ""},
+    {"off", "0", "Off", "No correction.", ""},
 };
 inline constexpr Option kOptions_pro_mode[] = {
-    {"off", "0", "Off", "As on a PS5."},
-    {"on", "1", "On", "As on a PS5 Pro."},
+    {"off", "0", "Off", "As on a PS5.", ""},
+    {"on", "1", "On", "As on a PS5 Pro.", ""},
 };
 inline constexpr Row kRows[] = {
     {"render", "Render resolution", nullptr, "graphics", "KYTY_RENDER_RESOLUTION", "How big the game draws its picture. Game: as on a PS5. Scale: a share of that. Fixed: one height.", kOptions_render, 3},
@@ -217,6 +222,9 @@ inline constexpr Footprint kUpscalerMiB[] = {
     {"hlx_dlss_e", 1440, 1440, 545},
     {"hlx_dlss_e", 1440, 2160, 813},
     {"hlx_dlss_e", 2160, 2160, 907},
+};
+inline constexpr CountsAs kUpscalerMiBAs[] = {
+    {"hlx_fsr4_full", "hlx_fsr4"},
 };
 inline constexpr const char* kUpscalerMiBSource = "upscaler-memory-diet.md section 2b (M1, M2: bench without a game, n=1 a cell)";
 inline constexpr int         kPssrMiB           = 310;

@@ -91,7 +91,7 @@ public:
 	// Starts the upscaler that `chosen` names: `work` runs on a thread of its own and answers whether all went well. Never waits. False:
 	// something runs already, the last try has failed, or this one does at once (GpuStuckTwice). `chosen` is asked again once the start is on
 	// its way: another choice, stored just before that, found nothing to stop, so the stop is asked for here.
-	bool Start(const std::function<Network()>& chosen, std::function<bool()> work);
+	bool Start(const std::function<Kind()>& chosen, std::function<bool()> work);
 
 	// ---- Within that work ----
 	// Starts the server, sends it the layout, maps its images and lets it make a trial over them. Nothing: that failed; the log says why, and nothing is
@@ -120,7 +120,7 @@ private:
 	void                                  EndServer();
 	void                                  Stop(bool keep_images);
 	void                                  NoteEnd(const HelperEnd& end, bool failed);
-	Act                                   Tell(Event event, Network network = Network::None, std::optional<uint32_t> run = std::nullopt); // the present run
+	Act                                   Tell(Event event, Kind kind = Kind::Game, std::optional<uint32_t> run = std::nullopt); // the present run
 
 	const Parts      parts_;
 	const Pipelining pipelining_;

@@ -6,7 +6,7 @@
 #include "common/childLauncher.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/base/ownedFd.h"
-#include "graphics/picture/upscale/sessionState.h"
+#include "graphics/picture/upscale/upscalers.h"
 
 #include <cstdint>
 #include <mutex>
@@ -26,20 +26,20 @@ struct HelperPaths {
 
 // Whether there is a helper to start, or one that runs already.
 bool HelperSetUp(const HelperPaths& paths);
-// Whether the files of this one network are missing. Without a home FSR 4 Full is, but not DLSS: that means "not built yet" to the player, and
-// HelperSetUp has the reason then.
-bool NetworkMissing(const HelperPaths& paths, Network network);
+// Whether the library of this one is missing, where it does not come with the helper. Without a home one that is built here is not: to the player that
+// means "not built yet", and HelperSetUp has the reason then.
+bool LibraryMissing(const HelperPaths& paths, Kind kind);
 
-// What is started for a network, and the socket it will listen on.
+// What is started for an upscaler, and the socket it will listen on.
 struct HelperStart {
 	Common::ChildLauncher::Request request;
 	std::string                    socket;
 };
 // `paths` has a home and a Proton. `environment`: Kyty's own, NAME=value; the helper gets it with a few changes and reads its switches there.
-HelperStart PrepareHelper(const HelperPaths& paths, Network network, const std::vector<std::string>& environment, int own_pid);
+HelperStart PrepareHelper(const HelperPaths& paths, Kind kind, const std::vector<std::string>& environment, int own_pid);
 // Starts it, with a log line. The path of its socket, which is not there before the helper has come up; empty: not started. Waits for the
 // launcher, 5 s at most, and makes the folders for its logs: for the start's own thread.
-std::string StartHelper(const HelperPaths& paths, Network network, const std::vector<std::string>& environment, Common::ChildLauncher::Child* child);
+std::string StartHelper(const HelperPaths& paths, Kind kind, const std::vector<std::string>& environment, Common::ChildLauncher::Child* child);
 
 // Whether the kernel ended the helper for lack of memory, with a log line then. `wait_status`: what ChildLauncher::Exited said. A SIGKILL is
 // taken for that: the helper is what the kernel ends first (PrepareHelper), and the status of one Kyty has killed itself is never seen.

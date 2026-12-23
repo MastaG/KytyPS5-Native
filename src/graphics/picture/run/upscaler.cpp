@@ -35,6 +35,7 @@
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "graphics/picture/upscale/sharedImages.h"
+#include "graphics/picture/upscale/upscalers.h"
 #include "graphics/picture/upscale/usableNumbers.h"
 #include "graphics/picture/upscale/wire.h"
 
@@ -43,20 +44,12 @@ namespace Picture::Run {
 namespace {
 using namespace Adapters; // (the images by role: kColor ... kDilatedDepth)
 using Control::UpscalerKind;
+using Control::UpscalerName;
 using Composite::LastPass;
 
 constexpr unsigned kWireOrder[] = {kColor, kDepth, kMotion, kReactive, kComposition, kOutput}; // (Wire::Region's)
 static_assert(std::size(kWireOrder) == Upscale::Wire::kRegions);
 
-Upscale::Network NetworkOf(UpscalerKind up) {
-	switch (up) {
-		case UpscalerKind::Hlx: return Upscale::Network::Fsr4;
-		case UpscalerKind::HlxFull: return Upscale::Network::Fsr4Full;
-		case UpscalerKind::HlxDlss: return Upscale::Network::Dlss;
-		case UpscalerKind::Fsr3: return Upscale::Network::Fsr31;
-		default: return Upscale::Network::None;
-	}
-}
 Upscale::Role RoleOf(unsigned res) { // (kExposure has none: no image of it is made)
 	return static_cast<Upscale::Role>(res < kExposure ? res : res - 1u);
 }
@@ -87,9 +80,9 @@ Upscaler::Upscaler(Title& title, Choices& choices, Guides& guides, OwnPage& page
 	staging_.Keep(); // (nothing here knows when the GPU has read it for the last time)
 }
 
-// The network the present choice starts. None: the game's own upscaler, or a diagnostic mode.
-Upscale::Network Upscaler::Chosen() const {
-	return choices_.Upscales() ? NetworkOf(choices_.Now().upscaler) : Upscale::Network::None;
+// What the present choice starts. Game: the game's own upscaler, or a diagnostic mode.
+Upscale::Kind Upscaler::Chosen() const {
+	return choices_.Upscales() ? choices_.Now().upscaler : Upscale::Kind::Game;
 }
 Admission Upscaler::Ask(const CapturedFrame& frame, const AdmissionFacts& facts) {
 	const Admission answer = Admit(facts);
@@ -118,8 +111,7 @@ uint32_t Upscaler::CreateFlags(uint32_t packet_flags) {
 		// The display-referred scene is gamma-encoded; FidelityFX's LDR default is linear. FSR 4 (HLX FSR 4
 		// and Full) gets the perceptual-colour flag: PPSA38500's calibrated 0x79 becomes 0x158. DLSS (its LDR mode expects
 		// encoded colour already) and FSR 3.1.4 (Kyty) get 0x58, as without the switch. (David's 68c0ce0f5.)
-		const auto network = session_.Now().network;
-		flags              = Upscale::DisplayFlags(flags, network == Upscale::Network::Fsr4 || network == Upscale::Network::Fsr4Full);
+		flags = Upscale::DisplayFlags(flags, Upscale::Of(session_.Now().kind).told_encoded);
 	} else if (display_colours) {
 		flags &= ~(0x1u | 0x20u); // (display-referred scene: no HDR, no auto exposure)
 	}

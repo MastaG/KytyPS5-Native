@@ -8,7 +8,7 @@
 #include "graphics/picture/base/ownedFd.h"
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/imageLayout.h"
-#include "graphics/picture/upscale/sessionState.h"
+#include "graphics/picture/upscale/upscalers.h"
 #include "graphics/picture/upscale/wire.h"
 
 namespace Picture::Upscale {
@@ -55,8 +55,7 @@ struct FrameAnswer {
 	[[nodiscard]] bool NoRoom() const { return end == FrameEnd::Refused && status == Wire::kStatusNoRoom; } // the server had too little memory
 };
 
-Wire::Backend   BackendOf(Network network);
-Wire::WireFrame Encode(uint64_t id, const FrameNumbers& numbers, Network network, uint32_t magic);
+Wire::WireFrame Encode(uint64_t id, const FrameNumbers& numbers, Kind kind, uint32_t magic);
 
 // Made and laid out on the start's thread, the frame worker's from then on: one thread at a time.
 class HelperLink {
@@ -64,7 +63,7 @@ public:
 	// The trial builds the network and its pipelines: seconds, once. A frame that takes longer than kFrameMs keeps the game's picture.
 	static constexpr int kTrialMs = 15000, kFrameMs = 500;
 
-	HelperLink(OwnedFd socket, Network network): socket_(std::move(socket)), network_(network) {} // the server ends when this closes the socket
+	HelperLink(OwnedFd socket, Kind kind): socket_(std::move(socket)), kind_(kind) {} // the server ends when this closes the socket
 
 	LayoutAnswer Layout(const ImageLayout& layout, uint32_t create_flags, const Pipelining& asks, int limit_ms);
 
@@ -101,7 +100,7 @@ private:
 	void LimitReceive(double until); // of the next message; MonoSec()
 
 	OwnedFd  socket_;
-	Network  network_;
+	Kind     kind_;
 	bool     served_ = false, noted_ = false, fences_ = false;
 	Size     tried_render_, tried_output_; // the trial's
 	uint64_t prepared_ = 0; // the frame the server holds recorded; 0: none

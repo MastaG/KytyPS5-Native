@@ -26,10 +26,7 @@ bool DynamicFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 	counts.frames++;
 	counts.unknown += real.fg_boundary == 0 || real.fg_boundary == Picture::FrameGen::kNoGuides ? 1 : 0;
 	Waiting w {&real};
-	if (works) {
-		w.has_guides = grant.choice.maker == FrameGen::Maker::Mako ? generators.Mako()->TakeGuides(&w.guides, real.fg_boundary)
-		                                                     : generators.Fsr3()->TakeGuides(&w.guides, real.fg_boundary);
-	}
+	if (works) w.has_guides = generators.Get()->TakeGuides(&w.guides, real.fg_boundary);
 	m_queue.push_back(w);
 	DropOldest(given_up);
 	return true;
@@ -47,7 +44,6 @@ bool DynamicFrameGen::Vblank() {
 	auto& counts = m_common.counts.dynamic;
 	counts.vblanks++;
 	if (m_queue.empty()) return false;
-	const FrameGen::Maker maker = m_grant.choice.maker;
 	m_common.generators.Retire();
 	const auto due = m_cadence.Now(Picture::Control::DynamicClockSmooth());
 	DropOldest(due.passed);
@@ -67,7 +63,7 @@ bool DynamicFrameGen::Vblank() {
 	bool              held    = pair == Pairing::Held;
 	if (MustBeGiven(pair)) {
 		command = m_common.host.scheduler.BeginCommand().Handle();
-		held    = Give(command, maker, a, *b, pair == Pairing::Follows);
+		held    = Give(command, a, *b, pair == Pairing::Follows);
 	}
 	if (due.between) {
 		counts.between++;
@@ -75,13 +71,13 @@ bool DynamicFrameGen::Vblank() {
 		counts.apart[std::min<uint64_t>(due.apart, 4)]++;
 	}
 	Frame* generated = nullptr;
-	bool   made = false, dumping = false;
+	bool   made      = false;
 	if (held && due.generate) {
 		if (!command) command = m_common.host.scheduler.BeginCommand().Handle();
-		generated = &m_common.NewGenerated(*b->frame);
-		made      = Generate(command, maker, *b->frame, *generated, due.phase, dumping);
+		generated = &FrameGen::NewGenerated(m_common.host.graphics, m_common.host.frames, *b->frame);
+		made      = Generate(command, *b->frame, *generated, due.phase);
 	}
-	if (command) Submit(maker, dumping, *a.frame, *b->frame, generated);
+	if (command) Submit(*a.frame, *b->frame, generated);
 	if (generated != nullptr && !made) {
 		counts.not_shown++;
 		m_common.host.frames.Release(generated);
@@ -152,8 +148,8 @@ void DynamicFrameGen::LogShown(int kind) {
 	m_common.log.Line('C', m_content, kind);
 }
 
-bool DynamicFrameGen::Give(vk::CommandBuffer command, FrameGen::Maker maker, Waiting& a, Waiting& b, bool follows) {
-	const bool ok = maker == FrameGen::Maker::Mako ? GiveMako(command, *a.frame, b, follows) : GiveFsr3(command, *a.frame, b, follows);
+bool DynamicFrameGen::Give(vk::CommandBuffer command, Waiting& a, Waiting& b, bool follows) {
+	const bool ok = m_common.generators.Get()->Give(command, *a.frame, *b.frame, b.guides, follows);
 	b.has_guides  = false; // read or released
 	if (ok) {
 		m_chain.Given(a.frame->serial, b.frame->serial);
@@ -167,69 +163,16 @@ bool DynamicFrameGen::Give(vk::CommandBuffer command, FrameGen::Maker maker, Wai
 	return ok;
 }
 
-bool DynamicFrameGen::GiveFsr3(vk::CommandBuffer command, Frame& a, Waiting& b, bool follows) {
-	b.frame->Transit(command, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
-	a.Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
-	auto&      fsr3     = *m_common.generators.Fsr3();
-	const auto previous = FrameGen::Fsr3Real(a);
-	fsr3.SetHdr(b.frame->IsHdr());
-	return fsr3.Advance(command, follows ? &previous : nullptr, FrameGen::Fsr3Real(*b.frame), b.guides, !follows);
-}
-
-// Each real frame goes into MAKO FG's history once, in order: the first one too when the pair does not follow the last.
-bool DynamicFrameGen::GiveMako(vk::CommandBuffer command, Frame& a, Waiting& b, bool follows) {
-	auto&      mako = *m_common.generators.Mako();
-	const auto read = [&](Frame& f, const Picture::FrameGen::GuideFrame* guides) {
-		return mako.RecordInputDynamic(command, FrameGen::MakoReal(f), guides);
-	};
-	const auto prepare = [&](Frame& f) {
-		f.EnsureView(m_common.host.graphics);
-		f.Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
-	};
-	bool ok = true;
-	if (!follows) {
-		mako.Reset();
-		prepare(a);
-		ok = read(a, nullptr);
-	}
-	prepare(*b.frame);
-	if (ok) {
-		ok = read(*b.frame, &b.guides); // (which are its own from here)
-	} else {
-		NativeUpscaler::FgRelease(b.guides.set);
-	}
-	return ok && mako.Schedule();
-}
-
-bool DynamicFrameGen::Generate(vk::CommandBuffer command, FrameGen::Maker maker, Frame& b, Frame& generated, float phase, bool& dumping) {
+bool DynamicFrameGen::Generate(vk::CommandBuffer command, Frame& b, Frame& generated, float phase) {
 	generated.Transit(command, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderWrite);
-	bool made = FrameGen::CanBeOutput(generated);
-	if (maker == FrameGen::Maker::Mako) { // (it reads its own copies of the pair)
-		generated.EnsureView(m_common.host.graphics);
-		if (made) m_common.generators.Mako()->RecordOutputAt(command, FrameGen::MakoOutput(generated), phase);
-	} else {
-		b.Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
-		auto&      fsr3 = *m_common.generators.Fsr3();
-		const auto real = FrameGen::Fsr3Real(b), output = FrameGen::Fsr3Output(generated);
-		made    = made && fsr3.Generate(command, real, output, phase);
-		dumping = made && fsr3.DumpRecord(command, real, output);
-	}
+	const bool made       = m_common.generators.Get()->GenerateAt(command, b, generated, phase);
 	generated.image.state = {vk::PipelineStageFlagBits2::eAllCommands, vk::AccessFlagBits2::eMemoryWrite, vk::ImageLayout::eGeneral};
 	return made;
 }
 
-void DynamicFrameGen::Submit(FrameGen::Maker maker, bool dumping, Frame& a, Frame& b, Frame* generated) {
-	auto&          scheduler = m_common.host.scheduler;
-	const uint64_t tick      = scheduler.Submit();
-	if (maker == FrameGen::Maker::Mako) {
-		m_common.generators.Mako()->Submitted(tick);
-	} else {
-		m_common.generators.Fsr3()->Submitted(tick);
-	}
-	if (dumping) {
-		scheduler.Wait(tick);
-		m_common.generators.Fsr3()->DumpWrite();
-	}
+void DynamicFrameGen::Submit(Frame& a, Frame& b, Frame* generated) {
+	const uint64_t tick = m_common.host.scheduler.Submit();
+	m_common.generators.Get()->Submitted(tick);
 	a.present_tick = std::max(a.present_tick, tick); // read by this submission
 	b.present_tick = std::max(b.present_tick, tick);
 	if (generated != nullptr) generated->present_tick = tick;

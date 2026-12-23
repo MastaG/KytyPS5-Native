@@ -16,13 +16,14 @@
 #include "graphics/picture/titles/resolutionTable.h"
 #include "graphics/picture/titles/startPlan.h"
 #include "graphics/picture/upscale/helperProcess.h"
-#include "graphics/picture/upscale/sessionState.h"
 
 namespace Picture::Run {
 
 namespace {
 using Control::FrameGenMode;
+using Control::FrameGenName;
 using Control::UpscalerKind;
+using Control::UpscalerName;
 
 // MAKO FG chosen at the start needs no title profile, so it is here before Load, which may never be called.
 Control::Choices First(const Control::Switches& switches) {
@@ -47,12 +48,12 @@ Control::Start Choices::LoadNow() {
 	                                {.sizing                = title_.Sizing(),
 	                                 .written_level         = title_.Written().Now(),
 	                                 .dynamic_framegen_only = title_.Profile().framegen.dynamic_only,
-	                                 .full_missing          = [this] { return FullFilesMissing(); }});
+	                                 .library_missing       = [this](UpscalerKind up) { return LibraryMissing(up); }});
 	Change([&](Control::Choices& c) { Control::TakeStart(start, &c); });
 	automatic_.Wait(start, title_.Switches().start.framegen_when_slow);
-	if (start.full_missing) full_missing_ = true;
+	if (start.stood_in_for != UpscalerKind::Game) stood_in_for_ = start.stood_in_for;
 	if (start.find_best) title_.Table().FindBest();
-	if (start.framegen_dynamic) SayOnlyDynamic();
+	if (start.refused_framegen != FrameGenMode::Off) SayOnlyDynamic(start.refused_framegen);
 	PassSharpenOn(); // (before the line below: it has the sharpness in use)
 	Control::LogStart(start, Now());
 	return start;
@@ -69,11 +70,8 @@ bool Choices::Offered() {
 	}
 	return title_.Running() == Title::Code::Profiled;
 }
-bool Choices::FullFilesMissing() const {
-	return full_files_missing_.Get([this] { return Upscale::NetworkMissing(title_.Switches().helper.paths, Upscale::Network::Fsr4Full); });
-}
-bool Choices::DlssFilesMissing() const {
-	return dlss_files_missing_.Get([this] { return Upscale::NetworkMissing(title_.Switches().helper.paths, Upscale::Network::Dlss); });
+bool Choices::LibraryMissing(UpscalerKind upscaler) const {
+	return library_missing_[static_cast<size_t>(upscaler)].Get([&] { return Upscale::LibraryMissing(title_.Switches().helper.paths, upscaler); });
 }
 
 void Choices::RenderAt(int level) {
@@ -94,8 +92,8 @@ void Choices::PassSharpenOn() {
 	LogJson("{\"event\":\"sharpen\",\"step\":%d,\"to\":\"%s\",\"upscaler\":\"%s\",\"cas\":%d}", step, Control::SharpenTarget(step, kyty),
 	        UpscalerName(up), !kyty && step > 0 ? step * 10 : 0);
 }
-void Choices::SayOnlyDynamic() {
-	Control::ReportFallback("framegen_cadence", FrameGenName(FrameGenMode::Fsr3), FrameGenName(FrameGenMode::Fsr3Dynamic),
+void Choices::SayOnlyDynamic(FrameGenMode asked) {
+	Control::ReportFallback("framegen_cadence", FrameGenName(asked), FrameGenName(ModeOf(Of(asked).maker, true)),
 	                        "this game supports only the dynamic mode");
 }
 

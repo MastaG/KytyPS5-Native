@@ -91,7 +91,7 @@ PICTURE_TEST(StatusAsAsked) {
 	f.title_supported = f.runs = false;
 	CHECK(UpscalerState(f).AsAsked());
 	f              = Runs();
-	f.full_missing = true; // it runs, as the smaller one
+	f.stood_in_for = UpscalerKind::HlxFull; // it runs, as the smaller one
 	CHECK(Is(f, "HLX FSR 4.1.2 Lite", "not part of the upscaler files") && UpscalerState(f).asked == "HLX FSR 4.1.2 Full");
 	f.pssr     = true;
 	f.packets  = RunsWithPssr().packets;
@@ -161,6 +161,13 @@ PICTURE_TEST(StatusOfFactsNobodyFilledIn) { // plain data: every one of them has
 	f.upscaler        = UpscalerKind::Hlx;
 	f.title_supported = f.input_proven = true;
 	CHECK(Is(f, "Game's own", "", Lasts::Starts)); // (nothing is said to be measured)
+}
+
+PICTURE_TEST(StatusOfTheBackend) { // of the one upscaler that has two
+	const auto row = BackendRow(UpscalerKind::HlxDlss, true, true);
+	CHECK(row && row->asked == "Vulkan" && row->running == "D3D12" && !row->why.empty() && !row->waits);
+	CHECK(!BackendRow(UpscalerKind::HlxDlss, false, true) && !BackendRow(UpscalerKind::HlxDlss, true, false));
+	for (const auto up: {UpscalerKind::Game, UpscalerKind::Fsr3, UpscalerKind::Hlx, UpscalerKind::HlxFull}) CHECK(!BackendRow(up, true, true));
 }
 
 PICTURE_TEST(StatusOfPackets) {

@@ -2,6 +2,7 @@
 
     python3 -m unittest discover -s decky-plugin/tests"""
 import asyncio
+import importlib.util
 import json
 import os
 import re
@@ -1620,6 +1621,31 @@ class ImagePipelineTest(unittest.TestCase):
         here = os.path.dirname(os.path.abspath(__file__))
         with open(os.path.join(here, "..", "..", "beta", "image-options.json"), encoding="utf-8") as f:
             return json.load(f)
+
+    def test_nothing_left_out(self):
+        """The generator refuses a catalog whose new option lacks a text, a reason or a figure."""
+        here = os.path.dirname(os.path.abspath(__file__))
+        spec = importlib.util.spec_from_file_location("gen_image_options", os.path.join(here, "..", "..", "tools", "image-options", "gen_image_options.py"))
+        gen = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gen)
+        self.assertEqual(gen.faults(self.catalog()), [])
+
+        def after(change):
+            cat = self.catalog()
+            change(cat, {r["key"]: r["options"] for r in cat["rows"]})
+            return gen.faults(cat)
+
+        new = {"key": "new", "value": "new", "label": "New", "description": "A new one.", "missing": "missing:new"}
+        self.assertEqual(after(lambda cat, rows: rows["upscaler"].append(dict(new))),
+                         ["upscaler=new: missing:new is no reason", "memory of new: not one figure for each of %s" % sorted(gen.SIZES)])
+        self.assertEqual(after(lambda cat, rows: (rows["upscaler"].append({**new, "missing": ""}), cat["memory"]["upscaler_as"].append({"option": "new", "as": "fsr3"}))), [])
+        self.assertEqual(after(lambda cat, rows: rows["framegen"].append({**new, "missing": "", "description": ""})), ["framegen=new: no description"])
+        self.assertEqual(after(lambda cat, rows: rows["framegen"][1].update(label="")), ["framegen=fsr3: no label"])
+        self.assertEqual(after(lambda cat, rows: rows["framegen"][1].update(value="off")), ["framegen: value 'off' twice"])
+        self.assertEqual(len(after(lambda cat, rows: cat["memory"]["upscaler"].pop(0))), 1)
+        self.assertEqual(after(lambda cat, rows: cat["memory"]["upscaler_as"].append({"option": "fsr3", "as": "hlx_fsr4"})), ["memory of fsr3: measured, and counted as hlx_fsr4"])
+        self.assertEqual(after(lambda cat, rows: cat["memory"]["upscaler_as"].append({"option": "gone", "as": "fsr3"})), ["memory of gone: no such upscaler"])
+        self.assertEqual(after(lambda cat, rows: cat["costs"][0].update(option="gone")), ["costs: no option upscaler=gone"])
 
     def test_bundled_copy(self):
         """The plugin bundles src/imageOptions.json: the catalog's copy (gen_image_options.py writes it)."""

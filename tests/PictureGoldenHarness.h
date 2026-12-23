@@ -614,7 +614,7 @@ inline void HandedOver(const Upscale::OwedFrame& f, const Picture::Adapters::Cap
 		n.render        = {s.dims[Picture::Adapters::kColor][0], s.dims[Picture::Adapters::kColor][1]};
 		n.output        = {std::min(s.dims[Picture::Adapters::kOutput][0], out.w), std::min(s.dims[Picture::Adapters::kOutput][1], out.h)};
 	}
-	const auto wanted = Upscale::Encode(s.id, n, Upscale::Network::Fsr4, 0), got = Upscale::Encode(s.id, f.numbers, Upscale::Network::Fsr4, 0);
+	const auto wanted = Upscale::Encode(s.id, n, Upscale::Kind::Hlx, 0), got = Upscale::Encode(s.id, f.numbers, Upscale::Kind::Hlx, 0);
 	if (std::memcmp(&wanted, &got, sizeof(got)) != 0 || f.numbers.output_scale != n.output_scale) Die("frame %llu: other numbers than the captured frame's", id);
 	const auto way = [] {
 		switch (NU::g_run.choices.Mode()) {

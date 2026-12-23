@@ -460,7 +460,15 @@ def _in_config(path):
 
 # The wrapper reads KYTY_POSTFX_* from the menu file since the postfx change; an older one ignores them there.
 POSTFX_MARKER = "k.startswith('KYTY_POSTFX_')"
-UPSCALERS = ("game", "hlx_fsr4", "hlx_dlss_e", "fsr3", "hlx_fsr4_full")  # fsr3: FidelityFX FSR 3.1 in Kyty itself (no HLX files)
+# The values of KYTY_UPSCALER, as the catalog has them (IMAGE_KEYS). Those that begin with hlx_ run in the HLX helper and need its files; fsr3 is
+# FidelityFX FSR 3.1 in Kyty itself.
+UPSCALERS = ("game", "fsr3", "hlx_fsr4", "hlx_fsr4_full", "hlx_dlss_e")
+
+
+def _kyty_upscaler(v):
+    return v != "game" and v in UPSCALERS
+
+
 # A kyty_emulator with FSR 3.1.4 (Kyty) holds the FSR 3.1 server's log event name; an older one does not know "fsr3".
 FSR3_MARK = b"fsr3_context"
 # HLX FSR 4 Full (hlx_fsr4_full): a kyty_emulator that knows it holds its key; the wrapper unpacks it from the HelixSR
@@ -517,7 +525,7 @@ UPSCALE_OUTPUTS = ("1080", "1440", "1800")
 # PlanFileTick); the page greys options from it and, without it, asks to start the game once.
 IMAGE_KEYS = {
     "KYTY_RENDER_RESOLUTION": None,  # (its own setter, set_render_resolution)
-    "KYTY_UPSCALER": ("game", "fsr3", "hlx_fsr4", "hlx_fsr4_full", "hlx_dlss_e"),
+    "KYTY_UPSCALER": UPSCALERS,
     "KYTY_IMAGE_SOURCE": ("standard", "pssr"),
     "KYTY_SHARPEN": ("game", "off") + tuple(str(i) for i in range(1, 11)),
     "KYTY_HLX_DESPECKLE": ("0", "1", "2"),
@@ -650,7 +658,7 @@ def _image_defaults(menu, env, defaults, plan):
     take("KYTY_FRAMEGEN", defaults.get("framegen"))
     starts = lambda k: (env.get(k) if _env_pinned(env, k) else "") or menu.get(k) or env.get(k) or ""
     upscaler = starts("KYTY_UPSCALER") or out["KYTY_UPSCALER"]
-    if upscaler == "fsr3" or upscaler.startswith("hlx_"):
+    if _kyty_upscaler(upscaler):
         size = lambda name: str(defaults.get(name) or "").split("x")[-1]
         if (env.get("KYTY_PSSR_BASE") or ("1" if starts("KYTY_IMAGE_SOURCE") == "pssr" else "")) == "1":
             take("KYTY_UPSCALE_OUTPUT", size("upscale_output_pssr"))
@@ -2528,7 +2536,7 @@ def _render_resolution(tid, version, defaults, menu, env):
     # dynamic resolution, shown as the game's).
     up = env.get("KYTY_UPSCALER") or menu.get("KYTY_UPSCALER") or defaults.get("upscaler") or "game"
     preset = env.get("KYTY_UPSCALE_PRESET") or menu.get("KYTY_UPSCALE_PRESET") or (
-        defaults.get("upscale_preset") if up.startswith("hlx_") or up == "fsr3" else "")
+        defaults.get("upscale_preset") if _kyty_upscaler(up) else "")
     preset = preset if backend == "table" and preset in RENDER_PRESETS else ""
     d = {
         "rr_backend": backend,

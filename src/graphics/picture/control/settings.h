@@ -101,12 +101,12 @@ struct StartFacts {
 	Titles::Sizing sizing {};
 	int            written_level         = Titles::kNoLevel; // the size this start was made with (titles/renderSize.h, WrittenSize)
 	bool           dynamic_framegen_only = false;
-	std::function<bool()> full_missing   = [] { return false; }; // the files of HlxFull are not here; asked only of who wants it: it looks for them
+	std::function<bool(UpscalerKind)> library_missing = [](UpscalerKind) { return false; }; // asked only of one with a stand-in: it looks for the file
 };
 struct Start {
 	Choices      choices;
-	bool         full_missing       = false; // HlxFull was asked for; Hlx, which takes the same input, stands in for it
-	bool         framegen_dynamic   = false; // the fixed cadence was asked for and is not possible here
+	UpscalerKind stood_in_for       = UpscalerKind::Game; // was asked for, its library is missing, and its stand-in takes its place; Game: none
+	FrameGenMode refused_framegen   = FrameGenMode::Off; // was asked for, and runs at the dynamic cadence: this title takes no other (AtTitleCadence)
 	bool         find_best          = false; // the row is a share of the mode's best size, which has to be found first
 	bool         automatic          = false; // the upscaler waits: choices.upscaler is the game's own, and this will start
 	UpscalerKind automatic_upscaler = UpscalerKind::Hlx;

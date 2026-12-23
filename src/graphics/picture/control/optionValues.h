@@ -1,5 +1,7 @@
 // What a value in the menu file means: the upscaler and frame generation by name, the one Sharpening scale, a former render preset as a size.
 #pragma once
+#include "graphics/picture/framegen/generators.h"
+#include "graphics/picture/upscale/upscalers.h"
 #include "loader/renderResolution.h"
 
 #include <cstdint>
@@ -10,25 +12,16 @@ namespace Picture::Control {
 
 // The options of the Upscaler and Frame generation rows, in the catalog's order: a number is a place in the row. Files hold their keys, never
 // the numbers.
-enum class UpscalerKind : uint8_t {
-	Game,
-	Fsr3,    // FidelityFX FSR 3.1, in this process
-	Hlx,     // HLX FSR 4, in the helper (upscale/helperProcess.h)
-	HlxFull, // the same with its larger network
-	HlxDlss, // HLX DLSS, in the helper
-	Count
-};
-enum class FrameGenMode : uint8_t {
-	Off,
-	Fsr3,        // one generated frame for each real one, where the display has room for two
-	Fsr3Dynamic, // only for the refreshes the game misses
-	Mako,        // MAKO FG by Eugenio Segala, as Fsr3
-	MakoDynamic, // the same, as Fsr3Dynamic
-	Count
-};
-constexpr bool IsMako(FrameGenMode mode) { return mode == FrameGenMode::Mako || mode == FrameGenMode::MakoDynamic; }
+using UpscalerKind = Upscale::Kind;
+using FrameGenMode = FrameGen::Mode;
+constexpr bool IsMako(FrameGenMode mode) { return Of(mode).maker == FrameGen::Maker::Mako; }
 // One computed frame after each of the game's, whatever its rate.
-constexpr bool IsDouble(FrameGenMode mode) { return mode == FrameGenMode::Fsr3 || mode == FrameGenMode::Mako; }
+constexpr bool IsDouble(FrameGenMode mode) { return Of(mode).maker != FrameGen::Maker::None && !Of(mode).dynamic; }
+// The mode at a cadence that the title takes. `dynamic_only`: its profile names that one, which counts for a generator that works with the profile.
+constexpr FrameGenMode AtTitleCadence(FrameGenMode mode, bool dynamic_only) {
+	const auto maker = Of(mode).maker;
+	return dynamic_only && IsDouble(mode) && Of(maker).needs_profile ? ModeOf(maker, true) : mode;
+}
 enum class Source : uint8_t { Standard, Pssr };
 
 // The labels the player reads.

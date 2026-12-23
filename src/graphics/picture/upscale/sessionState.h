@@ -1,12 +1,12 @@
 // One run of an upscaler, from the wish to start it until its memory is back: which phase it is in, what each event does to that, and what
 // the others may conclude from it. No thread, clock, socket or log: the caller holds its own lock round every call, and does what Step answers.
 #pragma once
+#include "graphics/picture/upscale/upscalers.h"
+
 #include <cstdint>
 #include <utility>
 
 namespace Picture::Upscale {
-
-enum class Network : uint8_t { None, Fsr4, Fsr4Full, Dlss, Fsr31 };
 
 enum class Phase : uint8_t {
 	Off,      // nothing runs, a start is allowed
@@ -36,7 +36,7 @@ enum class Event : uint8_t {
 struct Machine {
 	Phase    phase      = Phase::Off;
 	uint32_t generation = 0; // counts the starts: what a former run still reports is told apart by it
-	Network  network    = Network::None; // what the run (the last one, when none runs) was started for
+	Kind     kind       = Kind::Game; // what the run (the last one, when none runs) was started for
 	bool     stop_asked = false; // during Starting only: the start is not interrupted, its end is a stop
 	// Failed: what failed. Draining and Stopping: whether a failure was why they began, and so whether they end in Failed or in Off.
 	FailedAt    failed  = FailedAt::None;
@@ -46,7 +46,7 @@ struct Machine {
 
 enum class Act : uint8_t {
 	None,
-	Start,          // start `network`, on a thread of its own
+	Start,          // start `kind`, on a thread of its own
 	CloseAdmission, // let no frame in any more
 	Stop,           // stop the process and free the images
 	Ignore,         // nothing to do with the present run
@@ -59,7 +59,7 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 }
 
 // What `e` does to `m`. `generation`: the run a working thread reports about. `asked`: with StartAsked, what to start.
-[[nodiscard]] inline Act Step(Machine& m, Event e, uint32_t generation = 0, Network asked = Network::None) {
+[[nodiscard]] inline Act Step(Machine& m, Event e, uint32_t generation = 0, Kind asked = Kind::Game) {
 	const auto end = [&m](FailedAt failed) {
 		m.phase      = failed == FailedAt::None ? Phase::Off : Phase::Failed;
 		m.failed     = failed;
@@ -70,7 +70,7 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 	switch (e) {
 		case Event::StartAsked:
 			if (m.phase != Phase::Off) return Act::Ignore;
-			m = {.phase = Phase::Starting, .generation = m.generation + 1, .network = asked};
+			m = {.phase = Phase::Starting, .generation = m.generation + 1, .kind = asked};
 			return Act::Start;
 		case Event::StopAsked:
 			if (m.phase == Phase::Starting) {

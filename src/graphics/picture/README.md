@@ -18,6 +18,7 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 A generator that needs Vulkan or a vendor's SDK is a folder of its own under `framegen/`, as Kyty's own FSR 3.1 is under `upscale/` (`fsr31`), and
 `picture_tests` builds only those of its files that need neither. `picture_generator_tests` runs the frame generators whole, with the real SDK
 over a made-up Vulkan device and a stand-in for MAKO FG's program (`tests/generators/`).
+What an upscaler or a generator is, is said once: `upscale/upscalers.h`, `framegen/generators.h` (below: how to add one).
 Frame generation is one object, `framegen/stage`: it owns what it is doing (the table in `stageState.h`, from which the menu's rows, the overlay
 and whether frames are copied for it follow), asks for all its memory before any of it is taken, and gives all of it back when it pauses.
 When a picture is shown is decided in two places. `shownCounts` and `paceLog` count and log what came of it. (`dumpNumber` and `fidelityFxBytes` serve both
@@ -25,10 +26,11 @@ generators.)
 
 - `framegen/` has the rules that need only times and counts: which picture a vblank shows (`dynamicCadence`, `pairs`), when the real frame follows at 2x
   (`realFramePace` with VRR, `slotPace` at a fixed refresh rate, `doubleCadence`), and which frame is late (`lateFrame`).
-- `presentation/window/` shows the pictures and has the rules about those that wait. `frameGenPresenter`: which cadence takes the flip. `frameGenSlots`: how many
-  wait at a fixed refresh rate, and which goes when there are too many. `frameGenDynamic`: how long the pictures are held back for the GPU, and which is
-  left out. `frameGenFixed`: whether a flip too close to the last gets a generated picture at all. The waits for the next vblank, and the order of
-  pictures and flips at one, are in `presentation/presentLoop.h`, which `presentation/videoOut.cpp` and the pacing's tests both run.
+- `presentation/window/` shows the pictures and has the rules about those that wait. `frameGenPresenter`: which cadence takes the flip. `frameGenDriver`: either
+  generator behind one interface. `frameGenSlots`: how many wait at a fixed refresh rate, and which goes when there are too many. `frameGenDynamic`: how long
+  the pictures are held back for the GPU, and which is left out. `frameGenFixed`: whether a flip too close to the last gets a generated picture at all. The
+  waits for the next vblank, and the order of pictures and flips at one, are in `presentation/presentLoop.h`, which `presentation/videoOut.cpp` and the pacing's
+  tests both run.
 
 At 2x a real frame waits for its generated one for half the game's interval at most, and besides for one refresh of the display with VRR, but one *vblank of
 the title's* at a fixed refresh rate (16.7 ms at 60 vblanks a second, also on 120 Hz): a flip is taken at a vblank there, so a game that is not even has its
@@ -105,6 +107,45 @@ code could say of a game is a feature that is missing: other games will need it.
 5. A way that no shipped title goes yet gets a golden case. Take the one nearest in `tests/PictureGoldenTests.cpp` (`taa_calibrating` for a file as in 2), give it
    the title and the file, run `picture_golden_tests --write <case>` and read what it wrote. The test puts the images where the file says they are: it shows the
    way through Kyty, not that the paths are right. That only the running game shows.
+
+## How to add an upscaler or a frame generator
+
+They are modules, built in, not plug-ins that are loaded. Each has two descriptions under one key: how it runs, in a table here, and what the player reads,
+in `beta/image-options.json`. The start, the memory rule, the menu's rows, the messages and the fallbacks read these two. That they hold the same ones in the
+same order is checked as Kyty compiles; the catalog's generator says what an entry leaves out.
+
+**An upscaler**
+
+1. `upscale/upscalers.h`: a name in `Kind`, at its place in the menu's row, and its entry in `kUpscalers`.
+2. `beta/image-options.json`, then `tools/image-options/gen_image_options.py`: its option in the row `upscaler`, at the same place; its memory at the six sizes, measured,
+   or a line in `upscaler_as` that says whose counts for it; if its library can be missing, `missing` and the text of that reason.
+3. Its key in three copies whose tests ask for it: `UPSCALER_LABEL` in `tools/kytyps5-native/kytyps5-run.sh`, `UPSCALERS` in `decky-plugin/main.py`,
+   `SettingsKeysOfOldFiles` in `tests/picture/settingsTests.cpp` (a key that a menu file holds never changes).
+
+One that runs in the Wine helper has to bring:
+
+- A key that begins with `hlx_`: by that the run script and the plugin know that it needs the helper.
+- A library under `KYTY_HLX_HOME/dlls/`, and how it gets there: with the helper, from some releases, or built on this PC (`Library`). To put it there is the
+  run script's work. `argument` is its place on the helper's command line; HLX FSR 4's and HLX DLSS's are 0 and 1, and today's helper takes no third.
+- A number in `Wire::Backend` (`upscale/wire.h`) and in the helper's own copies of it, and in the helper the code that serves frames with that number.
+- Nothing about the game: every upscaler gets the same six images and numbers (`wire.h`), a render size that can change with each frame up to the size of
+  the images, HDR and the depth's kind as FidelityFX's creation flags. What two of them need differently is in the entry: `told_encoded`, `tonemapped`.
+- An answer when memory is short (`kStatusNoRoom`), so that the player reads that and not "it could not start".
+
+One that runs in this process is a folder under `upscale/` with a server for `wire.h`'s messages, as `fsr31/`. There is one, and that part is made for one: another needs its
+host in `run/upscaler` and a choice between the two in `Session::Parts`.
+
+**A frame generator**
+
+1. A folder under `framegen/`: the generator, its `settings.h`, and `memoryNeed` with what it will allocate (held against what it does allocate by
+   `picture_generator_tests`). Its sources go into the lists of `CMakeLists.txt` and `native_gpu/nativeGpu.cmake`, `memoryNeed.cpp` into those of the tests too.
+2. `framegen/generators.h`: a name in `Maker` with its entry in `kGenerators`, and for each cadence a name in `Mode` with its line in `kModes`.
+3. `framegen/memoryNeed.cpp`: its case. If it has settings: a field in `GeneratorAsk`, filled in `Guides::PlanFor` from a reader in `control/`.
+4. `presentation/window/frameGen<Name>.cpp`: a `Driver` (`frameGenDriver.h`), its `Make` function declared there and called in `frameGen.cpp`.
+5. `beta/image-options.json` as above, in the row `framegen`; the keys in `IMAGE_KEYS` of `decky-plugin/main.py` and in `SettingsKeysOfOldFiles`.
+
+It gets depth, motion, camera and, where the title has one, the picture without the HUD (`guideFrame.h`), all from the title's profile. Pacing, pausing for memory and
+the errands' thread are not its business.
 
 ## Rules and threads
 

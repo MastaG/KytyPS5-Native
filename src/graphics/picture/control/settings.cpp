@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstddef>
 #include <cstdio>
 #include <iterator>
 #include <utility>
@@ -44,6 +45,7 @@ struct Packed {
 	uint64_t output_h : 13, row : 3, row_value : 13, unused : 3;
 };
 static_assert(sizeof(Packed) == sizeof(uint64_t));
+static_assert(static_cast<size_t>(UpscalerKind::Count) <= 16 && static_cast<size_t>(FrameGenMode::Count) <= 16); // (their four bits)
 } // namespace
 
 uint64_t PlayerChoices::Pack(const Choices& c) {
@@ -83,16 +85,17 @@ Choices PlayerChoices::Now() const {
 // ---- The start ----
 namespace {
 void ChooseUpscaler(const StartChoices& asked, const StartFacts& facts, Start* s) {
-	const auto with_files = [&](UpscalerKind wanted) {
-		if (wanted != UpscalerKind::HlxFull || !facts.full_missing()) return wanted;
-		s->full_missing = true;
-		LogJson("{\"event\":\"settings\",\"hlx_full_missing\":\"dlls/hlx-full\",\"upscaler\":\"HLX FSR 4\"}");
-		return UpscalerKind::Hlx;
+	const auto with_library = [&](UpscalerKind wanted) {
+		const auto stand_in = Upscale::Of(wanted).stand_in;
+		if (stand_in == UpscalerKind::Game || !facts.library_missing(wanted)) return wanted;
+		s->stood_in_for = wanted;
+		LogJson("{\"event\":\"settings\",\"library_missing\":\"%s\",\"upscaler\":\"%s\"}", UpscalerKey(wanted), UpscalerKey(stand_in));
+		return stand_in;
 	};
-	if (asked.upscaler) s->choices.upscaler = with_files(*asked.upscaler);
+	if (asked.upscaler) s->choices.upscaler = with_library(*asked.upscaler);
 	if (asked.automatic) {
 		s->automatic          = true;
-		s->automatic_upscaler = with_files(asked.automatic_upscaler);
+		s->automatic_upscaler = with_library(asked.automatic_upscaler);
 	}
 	if (asked.output_h) s->choices.output_h = *asked.output_h;
 	if (asked.hlx_by_mode) s->choices.upscaler = UpscalerKind::Hlx;
@@ -138,12 +141,8 @@ void ChooseSize(const StartChoices& asked, const StartFacts& facts, Start* s) {
 void ChooseFrameGen(const StartChoices& asked, const StartFacts& facts, Start* s) {
 	auto& c = s->choices;
 	if (asked.framegen) c.framegen = *asked.framegen;
-	if (facts.dynamic_framegen_only && c.framegen == FrameGenMode::Fsr3) {
-		c.framegen          = FrameGenMode::Fsr3Dynamic;
-		s->framegen_dynamic = true;
-	}
-	// MAKO FG needs none of what the others wait for.
-	s->framegen_waits = (asked.automatic || asked.framegen_when_slow) && !IsMako(c.framegen);
+	if (const auto taken = AtTitleCadence(c.framegen, facts.dynamic_framegen_only); taken != c.framegen) s->refused_framegen = std::exchange(c.framegen, taken);
+	s->framegen_waits = (asked.automatic || asked.framegen_when_slow) && Of(Of(c.framegen).maker).needs_profile;
 	if (s->framegen_waits) s->automatic_framegen = std::exchange(c.framegen, FrameGenMode::Off);
 }
 } // namespace

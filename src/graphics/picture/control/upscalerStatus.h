@@ -36,9 +36,9 @@ struct Shortfall {
 // What the upscaler's state is made of.
 struct UpscalerFacts {
 	UpscalerKind upscaler     = UpscalerKind::Game;
-	bool         full_missing = false; // HlxFull was asked for at the start; Hlx stands in
+	UpscalerKind stood_in_for = UpscalerKind::Game; // Start::stood_in_for
 	// The run
-	bool not_built      = false; // HLX DLSS is made on this PC, before a start of the game: that has not happened
+	bool not_built      = false; // its library is made on this PC, before a start of the game: that has not happened
 	bool frame_failed   = false;
 	bool start_failed   = false;
 	bool no_memory      = false; // what failed did so for memory
@@ -90,6 +90,9 @@ private:
 // The Upscaler row: a refused choice before what stands in for the present one. It then names the choice that stays, not what stands in for
 // that while it starts: the menu sets its row to it.
 std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::optional<Shortfall>& refused, const UpscalerFacts& facts);
+
+// Row "hlx_backend": Vulkan was asked for, and the helper says that it serves an upscaler which it could serve so on D3D12.
+std::optional<Shortfall> BackendRow(UpscalerKind upscaler, bool vulkan_asked, bool on_d3d12);
 
 // A title without a profile (facts/titleProfile.h) has none of the upscaler's rows, so nothing there can say what is missing. These do.
 inline constexpr const char* kNoProfile      = "there is no upscaler profile for this version of the game";

@@ -58,9 +58,11 @@ PICTURE_TEST(OptionsPssrIsTheOnlyWay) { // without a profile, and with the path
 PICTURE_TEST(OptionsMissingFilesTurnOffWhatNeedsThem) {
 	auto c = WithProfile();
 	CHECK(Why(c, {}, RowKey::Upscaler, "hlx_fsr4_full") == "ok");
-	c.hlx_full = false;
+	c.library_missing[static_cast<size_t>(UpscalerKind::HlxFull)] = true;
 	CHECK(Why(c, {}, RowKey::Upscaler, "hlx_fsr4_full") == "missing:hlx_full");
 	CHECK(Why(c, {}, RowKey::Upscaler, "hlx_fsr4") == "ok");
+	c.hlx_missing = "missing:proton"; // the helper is what is missing first; one that does without it stays
+	CHECK(Why(c, {}, RowKey::Upscaler, "hlx_fsr4_full") == "missing:proton" && Why(c, {}, RowKey::Upscaler, "fsr3") == "ok");
 	CHECK(Why(c, {}, RowKey::FrameGen, "mako_dynamic") == "ok");
 	c.mako_package = false;
 	CHECK(Why(c, {}, RowKey::FrameGen, "mako_dynamic") == "missing:mako_package");
@@ -72,6 +74,25 @@ PICTURE_TEST(OptionsWithoutGuidesFsr3IsOffInBothCadences) {
 	CHECK(Why(c, {}, RowKey::FrameGen, "fsr3") == "no_hook");
 	CHECK(Why(c, {}, RowKey::FrameGen, "fsr3_dynamic") == "no_hook");
 	CHECK(Why(c, {}, RowKey::FrameGen, "mako") == "ok");
+}
+
+// Of a title ID that its profile was not checked on, the note goes with the fixed cadence of a generator that works with the profile.
+PICTURE_TEST(OptionsSayWhatWasNotChecked) {
+	auto c             = WithProfile();
+	c.profile_untested = true;
+	const auto note    = [&c](const char* mode) { return Option(c, {}, RowKey::FrameGen, mode).note; };
+	CHECK(note("fsr3") == "untested" && note("off").empty() && note("fsr3_dynamic").empty() && note("mako").empty() && note("mako_dynamic").empty());
+	c.fg_dynamic_only = true;
+	CHECK(note("fsr3").empty() && Why(c, {}, RowKey::FrameGen, "fsr3") == "dynamic_only" && Why(c, {}, RowKey::FrameGen, "mako") == "ok");
+}
+
+// Nobody has said what frame generation takes: that is not nothing.
+PICTURE_TEST(OptionsOfUnknownMemory) {
+	const auto c = WithProfile();
+	for (const auto& m: Picture::FrameGen::kModes) {
+		CHECK(c.framegen_mib[static_cast<size_t>(m.mode)] == (m.mode == FrameGenMode::Off ? 0 : -1));
+		if (m.mode != FrameGenMode::Off) CHECK(Option(c, {}, RowKey::FrameGen, m.key).mib == -1);
+	}
 }
 
 PICTURE_TEST(OptionsMakoProgramHasNoDynamicCadence) {

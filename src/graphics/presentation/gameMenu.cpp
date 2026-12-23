@@ -15,6 +15,7 @@
 #include "graphics/picture/control/planFile.h"
 #include "graphics/picture/control/statusLine.h"
 #include "graphics/picture/control/switches.h"
+#include "graphics/picture/upscale/upscalers.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
@@ -903,8 +904,7 @@ V2Image V2ImageNow(bool staged = true) {
 #endif
 	c.fg_dynamic_only     = FgDynamicOnly();
 	for (size_t i = 0; i < c.framegen_mib.size(); i++) c.framegen_mib[i] = FrameGenCostMiB(static_cast<FrameGenMode>(i));
-	c.hlx_full            = UpscalerAvailable(UpscalerKind::HlxFull);
-	c.hlx_dlss            = HlxDlssBuilt();
+	for (size_t i = 0; i < c.library_missing.size(); i++) c.library_missing[i] = UpscalerLibraryMissing(static_cast<UpscalerKind>(i));
 	if (const char* m = std::getenv("KYTY_HLX_MISSING")) c.hlx_missing = m; // (run script: HLX not set up; G47)
 	c.own_stretches       = GameStretches();
 	c.sdr_composite_only  = CompositeSdrOnly();
@@ -930,7 +930,7 @@ V2Image V2ImageNow(bool staged = true) {
 	}
 	n.upscaler            = CurrentSettings().upscaler;
 	// The row shows what was asked (greyed with its reason); the status line says what runs (G47 G2)
-	if (n.upscaler == IP::UpscalerKind::Hlx && FullAskedMissing()) n.upscaler = IP::UpscalerKind::HlxFull;
+	if (const auto asked = UpscalerStoodInFor(); asked != UpscalerKind::Game && n.upscaler == Picture::Upscale::Of(asked).stand_in) n.upscaler = asked;
 	const char* src_env   = env_row(IP::RowKey::Source, "KYTY_IMAGE_SOURCE");
 	// (no choice made here: what the start was given, by the game's settings file or its defaults)
 	const char* src_start = std::getenv("KYTY_IMAGE_SOURCE");
@@ -1846,10 +1846,19 @@ void StepUpscaling(UpscalingItem item, int step) {
 		return;
 	}
 	const auto s = CurrentSettings();
-	// Game FSR3 -> HLX FSR 4 -> HLX FSR 4 Full -> HLX DLSS (Model E) -> FSR 3.1.4 (Kyty) -> ...; one whose files are not on
-	// this PC (UpscalerAvailable: HLX FSR 4 Full from a release without it) is skipped.
-	static const UpscalerKind kOrder[] = {UpscalerKind::Game, UpscalerKind::Hlx, UpscalerKind::HlxFull, UpscalerKind::HlxDlss, UpscalerKind::Fsr3};
-	static_assert(std::size(kOrder) == static_cast<size_t>(UpscalerKind::Count));
+	// The game's own -> those in the helper -> those in this process -> ...; one whose files are not on this PC (UpscalerAvailable: HLX FSR 4 Full from a
+	// release without it) is skipped.
+	static constexpr auto kOrder = [] {
+		namespace Upscale = Picture::Upscale;
+		std::array<UpscalerKind, static_cast<size_t>(UpscalerKind::Count)> order {UpscalerKind::Game};
+		size_t                                                             n = 1;
+		for (const auto server: {Upscale::Server::Helper, Upscale::Server::Here}) {
+			for (const auto& d: Upscale::kUpscalers) {
+				if (d.server == server) order[n++] = d.kind;
+			}
+		}
+		return order;
+	}();
 	const int n = static_cast<int>(std::size(kOrder));
 	const Staged       st   = StagedNow();
 	const UpscalerKind from = MenuV2() && st.up ? st.upscaler : s.upscaler;
@@ -2968,7 +2977,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 			const auto now = MakoVariant::Current();
 			const int  fg  = static_cast<int>(im.now.framegen);
 			// (a variant runs only while MAKO FG does)
-			const bool runs = (im.now.framegen == IP::FrameGenMode::Mako || im.now.framegen == IP::FrameGenMode::MakoDynamic) &&
+			const bool runs = IP::IsMako(im.now.framegen) &&
 			                  running(RowKey::FrameGen, fg) == IP::OptionLabel(RowKey::FrameGen, fg);
 			r.staged        = true;
 			r.desc          = staged_text(k, runs ? IP::OptionLabel(k, now == MakoVariant::Kind::Program ? 2 : now == MakoVariant::Kind::Game ? 1 : 0) : "", sel) + r.desc;
@@ -5079,8 +5088,7 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 	} else if (const auto v = IP::FallbackRunningValue(f); v.first) {
 		NextStartChoice(); // (loaded before a change)
 		if (k == IP::RowKey::FrameGen) {
-			const FrameGenMode m = v.second == "off" ? FrameGenMode::Off : FrameGenMode::Fsr3Dynamic;
-			SetFrameGen(m);
+			SetFrameGen(IP::FrameGenOfKey(v.second));
 			{
 				std::scoped_lock lock(g_next_mutex);
 				g_next.framegen.clear();

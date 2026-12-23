@@ -32,6 +32,9 @@ const missingOf = (reason: string): MakoWhat | null =>
 // The option a value of the row's key stands for (Upscale to: the line 2160 is the 4K option's ""), and its label.
 const optionOf = (row: CatRow, value: string) =>
   row.options.find((o) => o.value === (row.menu_key === "KYTY_UPSCALE_OUTPUT" && value === "2160" ? "" : value));
+// An upscaler of Kyty's, by its menu-file value: any of the row's but the first, the game's own.
+export const isKytyUpscaler = (value: string): boolean =>
+  (catalog.rows.find((r) => r.key === "upscaler")?.options ?? []).slice(1).some((o) => o.value === value);
 const optionLabel = (row: CatRow, value: string) => optionOf(row, value)?.label ?? value;
 // The same for the "Default: ..." entry, where a label's own "(default)" would say it twice.
 const defaultLabel = (row: CatRow, value: string) => optionLabel(row, value).replace(" (default)", "").replace("(default, ", "(");

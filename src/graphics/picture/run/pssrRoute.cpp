@@ -26,6 +26,7 @@
 #include "graphics/picture/upscale/frameWorker.h"
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
+#include "graphics/picture/upscale/upscalers.h"
 
 namespace Picture::Run {
 
@@ -45,7 +46,7 @@ bool Frames::LiveFovWanted() {
 		        "profile's field of view\"}");
 		return false;
 	});
-	return on && guides_.Fsr3ForPackets();
+	return on && guides_.WantsLiveFov();
 }
 
 // What stands in the way of any packet now, whatever it holds.
@@ -64,13 +65,13 @@ Pssr::Reason Frames::UpscalePacket(const Pssr::Arrival& p, uint64_t packet, uint
 	if (const Reason closed = PacketsClosed(p.r.height); closed != Reason::None) return closed;
 
 	const auto& camera   = title_.Profile().camera;
-	const bool  dlss     = choices_.Now().upscaler == Control::UpscalerKind::HlxDlss;
-	const bool  compress = title_.Switches().pssr.tonemap && dlss && Pssr::HasExposureImage(p.r);
+	const bool  wants    = Upscale::Of(choices_.Now().upscaler).tonemapped;
+	const bool  compress = title_.Switches().pssr.tonemap && wants && Pssr::HasExposureImage(p.r);
 	const auto  s        = std::make_shared<Frame>(
 	    Pssr::FrameOf(p.r, p.e, {.id = id, .number = p.number, .packet = packet, .compress = compress, .shadow_repair = title_.Switches().pssr.repair_shadows,
 	                             .near_plane = camera.near_plane, .far_plane = camera.far_plane, .fov_y = camera.fov_y}));
 	guides_.PacketFlags(s->pssr_flags);
-	packets_.NoteColourWay(p, *s, title_.Switches().pssr.tonemap && !compress ? (dlss ? "exposure" : "upscaler") : nullptr);
+	packets_.NoteColourWay(p, *s, title_.Switches().pssr.tonemap && !compress ? (wants ? "exposure" : "upscaler") : nullptr);
 	const auto step = packets_.Follow(p, MonoSec());
 	s->n.reset      = step.reset ? 1 : 0;
 	s->n.frame_ms   = step.frame_ms;

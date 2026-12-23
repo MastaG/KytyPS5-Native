@@ -15,7 +15,7 @@ constexpr Event kEvents[] = {Event::StartAsked,  Event::StopAsked, Event::NewAtt
 
 // Every state a run can be in: generation 5, for FSR 4.
 Machine In(Phase phase, FailedAt failed = FailedAt::None, bool stop_asked = false) {
-	return {.phase = phase, .generation = 5, .network = Network::Fsr4, .stop_asked = stop_asked, .failed = failed};
+	return {.phase = phase, .generation = 5, .kind = Kind::Hlx, .stop_asked = stop_asked, .failed = failed};
 }
 const Machine kOff         = In(Phase::Off);
 const Machine kStarting    = In(Phase::Starting);
@@ -27,7 +27,7 @@ const Machine kStopping    = In(Phase::Stopping);
 const Machine kStoppingBad = In(Phase::Stopping, FailedAt::Frame);
 const Machine kNoStart     = In(Phase::Failed, FailedAt::Start);
 const Machine kNoFrame     = In(Phase::Failed, FailedAt::Frame);
-const Machine kStarted     = {.phase = Phase::Starting, .generation = 6, .network = Network::Dlss}; // (the tests ask for DLSS)
+const Machine kStarted     = {.phase = Phase::Starting, .generation = 6, .kind = Kind::HlxDlss}; // (the tests ask for DLSS)
 
 const Machine kStates[] = {kOff, kStarting, kStartingStop, kRunning, kDraining, kDrainingBad, kStopping, kStoppingBad, kNoStart, kNoFrame};
 
@@ -71,7 +71,7 @@ bool OfARun(Event e) {
 // The same state, of whichever run.
 bool Alike(Machine a, const Machine& b) {
 	a.generation = b.generation;
-	a.network    = b.network;
+	a.kind       = b.kind;
 	return a == b;
 }
 
@@ -89,7 +89,7 @@ PICTURE_TEST(SessionEveryEventInEveryState) {
 				}
 			}
 			Machine   m   = from;
-			const Act act = Step(m, e, 5, Network::Dlss);
+			const Act act = Step(m, e, 5, Kind::HlxDlss);
 			CHECK(act == want.act && m == want.then);
 		}
 	}
@@ -102,7 +102,7 @@ PICTURE_TEST(SessionReachesTheseStates) {
 	for (size_t at = 0; at < seen.size(); at++) {
 		for (const Event e: kEvents) {
 			Machine m = seen[at];
-			(void)Step(m, e, m.generation, Network::Fsr4);
+			(void)Step(m, e, m.generation, Kind::Hlx);
 			if (std::none_of(seen.begin(), seen.end(), [&](const Machine& s) { return Alike(s, m); })) seen.push_back(m);
 		}
 	}
@@ -130,8 +130,8 @@ PICTURE_TEST(SessionNoRoomIsTheChoices) {
 		CHECK(told.no_room == CountsForTheChoice(from));
 		for (const Event e: kEvents) {
 			Machine   then = from, after = told;
-			const Act act  = Step(then, e, 5, Network::Dlss);
-			CHECK(Step(after, e, 5, Network::Dlss) == act);
+			const Act act  = Step(then, e, 5, Kind::HlxDlss);
+			CHECK(Step(after, e, 5, Kind::HlxDlss) == act);
 			then.no_room = told.no_room && CountsForTheChoice(then);
 			CHECK(after == then);
 		}

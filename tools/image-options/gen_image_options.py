@@ -7,7 +7,7 @@ Usage: gen_image_options.py [repository root]      (default: two levels above th
        gen_image_options.py --check [root]          (exit 1 when the checked-in header differs)
 
 The header is checked in; image_pipeline_tests also compares it with the JSON, so a JSON change without a new header
-fails the tests."""
+fails the tests. A catalog that leaves something out is not written (faults)."""
 import json
 import os
 import sys
@@ -41,6 +41,43 @@ def num(v, none):
     return none if v is None else repr(v) if isinstance(v, float) else str(int(v))
 
 
+SIZES = {(r, o) for o in (1080, 1440, 2160) for r in (1080, 1440, 2160) if r <= o}  # (control/optionCosts.cpp, Bucket)
+
+
+def faults(cat):
+    """What an entry leaves out: a text, the reason of its missing files, an upscaler's memory at a size."""
+    out = []
+    rows = {r["key"]: r["options"] for r in cat["rows"]}
+    reasons = {x["code"] for x in cat["reasons"] if x["text"]}
+    for key, options in rows.items():
+        for name in ("key", "value"):
+            names = [o[name] for o in options]
+            out += ["%s: %s %r twice" % (key, name, n) for n in sorted(set(names)) if names.count(n) > 1]
+        for o in options:
+            if not o["label"]:
+                out.append("%s=%s: no label" % (key, o["value"]))
+            if key in ("upscaler", "framegen") and not o.get("description"):
+                out.append("%s=%s: no description" % (key, o["value"]))
+            if o.get("missing", "") and o["missing"] not in reasons:
+                out.append("%s=%s: %s is no reason" % (key, o["value"], o["missing"]))
+    upscalers = {o["value"] for o in rows["upscaler"][1:]}  # (the first is the game's own)
+    measured = {}
+    for m in cat["memory"]["upscaler"]:
+        measured.setdefault(m["option"], []).append((m["render"], m["output"]))
+    counts_as = {x["option"]: x["as"] for x in cat["memory"]["upscaler_as"]}
+    out += ["memory of %s: no such upscaler" % u for u in sorted((set(measured) | set(counts_as)) - upscalers)]
+    for u in sorted(upscalers):
+        sizes = measured.get(u, []) if u not in counts_as else measured.get(counts_as[u], [])
+        if u in counts_as and u in measured:
+            out.append("memory of %s: measured, and counted as %s" % (u, counts_as[u]))
+        if sorted(sizes) != sorted(SIZES):
+            out.append("memory of %s: not one figure for each of %s" % (u, sorted(SIZES)))
+    for c in cat["costs"]:
+        if c["option"] not in [o["value"] for o in rows.get(c["row"], [])]:
+            out.append("costs: no option %s=%s" % (c["row"], c["option"]))
+    return out
+
+
 def generate(cat):
     L = []
     w = L.append
@@ -60,6 +97,7 @@ def generate(cat):
     w("\tconst char* value; // the menu-file value")
     w("\tconst char* label;")
     w("\tconst char* description;")
+    w("\tconst char* missing; // the reason when its own files are not on this PC; \"\": it has none of its own")
     w("};")
     w("struct Row {")
     w("\tconst char*   key;")
@@ -82,6 +120,10 @@ def generate(cat):
     w("struct Footprint {")
     w("\tconst char* option; // the upscaler's menu-file value")
     w("\tint         render, output, mib;")
+    w("};")
+    w("struct CountsAs {")
+    w("\tconst char* option; // an upscaler that is not measured, and the one whose footprint is taken for the question whether it fits")
+    w("\tconst char* as;")
     w("};")
     w("struct Cost {")
     w("\tconst char* row;")
@@ -109,7 +151,7 @@ def generate(cat):
             continue
         w("inline constexpr Option kOptions_%s[] = {" % ident(r["key"]))
         for o in r["options"]:
-            w("    {%s, %s, %s, %s}," % (cstr(o["key"]), cstr(o["value"]), cstr(o["label"]), cstr(o.get("description", ""))))
+            w("    {%s, %s, %s, %s, %s}," % (cstr(o["key"]), cstr(o["value"]), cstr(o["label"]), cstr(o.get("description", "")), cstr(o.get("missing", ""))))
         w("};")
     w("inline constexpr Row kRows[] = {")
     for r in cat["rows"]:
@@ -133,6 +175,10 @@ def generate(cat):
     w("inline constexpr Footprint kUpscalerMiB[] = {")
     for x in m["upscaler"]:
         w("    {%s, %d, %d, %d}," % (cstr(x["option"]), x["render"], x["output"], x["mib"]))
+    w("};")
+    w("inline constexpr CountsAs kUpscalerMiBAs[] = {")
+    for x in m["upscaler_as"]:
+        w("    {%s, %s}," % (cstr(x["option"]), cstr(x["as"])))
     w("};")
     w("inline constexpr const char* kUpscalerMiBSource = %s;" % cstr(m["upscaler_source"]))
     w("inline constexpr int         kPssrMiB           = %d;" % m["pssr"])
@@ -170,7 +216,11 @@ def main(argv):
     root = args[0] if args else os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
     with open(os.path.join(root, SOURCE), encoding="utf-8") as f:
         source = f.read()
-    outputs = {HEADER: generate(json.loads(source)), DECKY: source}
+    cat = json.loads(source)
+    if faults(cat):
+        print("\n".join(SOURCE + ": " + x for x in faults(cat)))
+        return 1
+    outputs = {HEADER: generate(cat), DECKY: source}
     if check:
         bad = 0
         for name, text in outputs.items():

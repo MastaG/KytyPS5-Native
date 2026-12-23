@@ -21,9 +21,10 @@ struct Quiet {
 	Quiet() { LogSetSink([](const char*) {}); }
 	~Quiet() { LogSetSink(nullptr); }
 };
-bool Yes() { return true; }
-bool No() { return false; }
-StartFacts Mapped() { return {.sizing = {.table = true}, .full_missing = No}; }
+int  g_looked = 0; // for a library
+bool Yes(UpscalerKind) { return ++g_looked > 0; }
+bool No(UpscalerKind) { return false; }
+StartFacts Mapped() { return {.sizing = {.table = true}, .library_missing = No}; }
 
 Choices With(UpscalerKind up, Preset preset, int level, int output_h = 0) {
 	Choices c;
@@ -52,7 +53,7 @@ PICTURE_TEST(PresetsOfTheCatalogAndOfTheRun) {
 PICTURE_TEST(StartFactsNobodyFilledIn) {
 	const Quiet quiet;
 	const auto  s = StartWith({}, {.upscaler = UpscalerKind::HlxFull}, {});
-	CHECK(s.choices.upscaler == UpscalerKind::HlxFull && !s.full_missing);
+	CHECK(s.choices.upscaler == UpscalerKind::HlxFull && s.stood_in_for == UpscalerKind::Game);
 }
 
 PICTURE_TEST(SettingsKeys) {
@@ -138,20 +139,21 @@ PICTURE_TEST(SettingsAreOneValue) {
 PICTURE_TEST(StartUpscaler) {
 	const Quiet quiet;
 	auto        s = StartWith({}, {}, Mapped());
-	CHECK(s.choices == Choices {} && !s.automatic && !s.framegen_waits && !s.find_best && !s.full_missing);
+	CHECK(s.choices == Choices {} && !s.automatic && !s.framegen_waits && !s.find_best && s.stood_in_for == UpscalerKind::Game);
 	s = StartWith({}, {.upscaler = UpscalerKind::HlxFull}, Mapped());
-	CHECK(s.choices.upscaler == UpscalerKind::HlxFull && !s.full_missing);
-	auto facts         = Mapped();
-	facts.full_missing = Yes;
-	s                  = StartWith({}, {.upscaler = UpscalerKind::HlxFull}, facts);
-	CHECK(s.choices.upscaler == UpscalerKind::Hlx && s.full_missing);
+	CHECK(s.choices.upscaler == UpscalerKind::HlxFull && s.stood_in_for == UpscalerKind::Game);
+	auto facts            = Mapped();
+	facts.library_missing = Yes;
+	s                     = StartWith({}, {.upscaler = UpscalerKind::HlxFull}, facts);
+	CHECK(s.choices.upscaler == UpscalerKind::Hlx && s.stood_in_for == UpscalerKind::HlxFull);
 	s = StartWith({}, {.upscaler = UpscalerKind::Game, .automatic = true, .automatic_upscaler = UpscalerKind::HlxFull}, facts);
-	CHECK(s.choices.upscaler == UpscalerKind::Game && s.automatic && s.automatic_upscaler == UpscalerKind::Hlx && s.full_missing);
+	CHECK(s.choices.upscaler == UpscalerKind::Game && s.automatic && s.automatic_upscaler == UpscalerKind::Hlx && s.stood_in_for == UpscalerKind::HlxFull);
 	// Files nobody needs are not missed: the automatic upscaler's without automatic, and those of a choice the start does not make.
 	s = StartWith({}, {.upscaler = UpscalerKind::HlxDlss, .automatic_upscaler = UpscalerKind::HlxFull}, facts);
-	CHECK(s.choices.upscaler == UpscalerKind::HlxDlss && !s.automatic && !s.full_missing);
+	CHECK(s.choices.upscaler == UpscalerKind::HlxDlss && !s.automatic && s.stood_in_for == UpscalerKind::Game);
+	CHECK(g_looked == 2); // (and nobody looks for the library of one that has no stand-in: it is its own start that fails)
 	s = StartWith(With(UpscalerKind::HlxFull, Preset::Quality, 10), {}, facts);
-	CHECK(s.choices.upscaler == UpscalerKind::HlxFull && !s.full_missing);
+	CHECK(s.choices.upscaler == UpscalerKind::HlxFull && s.stood_in_for == UpscalerKind::Game);
 	s = StartWith({}, {.upscaler = UpscalerKind::HlxDlss, .hlx_by_mode = true}, Mapped());
 	CHECK(s.choices.upscaler == UpscalerKind::Hlx);
 	s = StartWith(With(UpscalerKind::Fsr3, Preset::Quality, 10), {}, Mapped()); // nothing asked: as it was
@@ -191,7 +193,7 @@ PICTURE_TEST(StartSize) {
 	level.level = 11;
 	CHECK(size(level, Mapped()) == is(11, Preset::Custom));
 
-	const StartFacts written {.sizing = {.at_start = true}, .written_level = 15, .full_missing = No};
+	const StartFacts written {.sizing = {.at_start = true}, .written_level = 15, .library_missing = No};
 	CHECK(size(quality, written) == is(15, Preset::Performance));
 	row.row = "fixed:1080"; // (only for a mapped table: elsewhere the row's own backend has done it)
 	CHECK(StartWith({}, row, written).choices.row == Kind::Default);
@@ -199,28 +201,28 @@ PICTURE_TEST(StartSize) {
 
 PICTURE_TEST(StartWhereNobodySetsTheSize) {
 	const Quiet quiet;
-	const auto  c = StartWith({}, {.upscaler = UpscalerKind::Fsr3, .output_h = 1440, .preset = Preset::Quality, .level = 12}, {.full_missing = No}).choices;
+	const auto  c = StartWith({}, {.upscaler = UpscalerKind::Fsr3, .output_h = 1440, .preset = Preset::Quality, .level = 12}, {.library_missing = No}).choices;
 	CHECK(c.level == kNoLevel && c.preset == Preset::Dynamic && c.upscaler == UpscalerKind::Fsr3);
 	CHECK(c.output_h == 1440); // (PSSR's packets bring their own render size; whether they come is not known here)
 
 	// The log says so when a size was asked for, and only then.
 	static int ignored = 0;
 	LogSetSink([](const char* line) { ignored += std::strstr(line, "preset_ignored") != nullptr ? 1 : 0; });
-	StartWith({}, {.upscaler = UpscalerKind::Fsr3}, {.full_missing = No});
+	StartWith({}, {.upscaler = UpscalerKind::Fsr3}, {.library_missing = No});
 	CHECK(ignored == 0);
-	StartWith({}, {.preset = Preset::Dlaa}, {.full_missing = No});
-	StartWith({}, {.level = 0}, {.full_missing = No});
+	StartWith({}, {.preset = Preset::Dlaa}, {.library_missing = No});
+	StartWith({}, {.level = 0}, {.library_missing = No});
 	CHECK(ignored == 2);
 }
 
 PICTURE_TEST(StartFrameGen) {
 	const Quiet quiet;
 	auto        s = StartWith({}, {.framegen = FrameGenMode::Fsr3}, Mapped());
-	CHECK(s.choices.framegen == FrameGenMode::Fsr3 && !s.framegen_waits && !s.framegen_dynamic);
+	CHECK(s.choices.framegen == FrameGenMode::Fsr3 && !s.framegen_waits && s.refused_framegen == FrameGenMode::Off);
 	auto dynamic                  = Mapped();
 	dynamic.dynamic_framegen_only = true;
 	s                             = StartWith({}, {.framegen = FrameGenMode::Fsr3}, dynamic);
-	CHECK(s.choices.framegen == FrameGenMode::Fsr3Dynamic && s.framegen_dynamic);
+	CHECK(s.choices.framegen == FrameGenMode::Fsr3Dynamic && s.refused_framegen == FrameGenMode::Fsr3);
 	CHECK(StartWith({}, {.framegen = FrameGenMode::Mako}, dynamic).choices.framegen == FrameGenMode::Mako);
 	for (const StartChoices& asked: {StartChoices {.framegen = FrameGenMode::Fsr3, .framegen_when_slow = true},
 	                                 StartChoices {.automatic = true, .framegen = FrameGenMode::Fsr3}}) {

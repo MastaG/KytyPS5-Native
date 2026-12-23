@@ -2,6 +2,7 @@
 
 #if defined(__linux__)
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <thread>
 
@@ -14,6 +15,7 @@ namespace {
 using Phase = Gpu::LateBuffer::Phase;
 
 // Never 0 for a maker: that is "none".
+static_assert(std::size(kGenerators) <= 4); // (its two bits)
 uint64_t Pack(const Grant& g) {
 	return static_cast<uint64_t>(g.number) << 32u | static_cast<uint64_t>(g.choice.variant & 0x1fffffffu) << 3u | (g.choice.dynamic ? 4u : 0u) |
 	       static_cast<uint64_t>(g.choice.maker);
@@ -263,9 +265,9 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 	const Plan plan   = hooks_.plan(seen.choice, output);
 	if (plan.guides && facts.unusable) return hold(Why::Unusable);
 	if (!Memory::MayTake(Memory::Stage::FrameGen, {.upscaler_ahead = facts.upscaler_ahead})) return hold(Why::Upscaler);
-	// (FSR 3 reads the motion that is being measured; and a buffer that is made for the calibration alone lacks what MAKO FG would miss)
+	// (A generator may read the motion that is being measured; and a buffer that is made for the calibration alone lacks what MAKO FG would miss)
 	const bool other_guides = plan.guides && IsThere(images_.State()) && !Suits(plan); // a buffer made for something else
-	if (facts.measuring && (seen.choice.maker == Maker::Fsr3 || other_guides)) {
+	if (facts.measuring && (Of(seen.choice.maker).own_motion || other_guides)) {
 		if (measure_waits_.load()) return hold(Why::Memory);
 		if (measuring_.load()) return hold(Why::Measuring);
 		return; // (its own question comes first, in this look or with the game's first frame)

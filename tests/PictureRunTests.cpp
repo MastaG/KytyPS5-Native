@@ -6,6 +6,8 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <mutex>
@@ -13,6 +15,9 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <nlohmann/json.hpp>
+#include <unistd.h>
 
 #include "fakeBoard.h"
 #include "graphics/picture/adapters/capturedFrame.h"
@@ -23,6 +28,7 @@
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/upscalerStatus.h"
+#include "graphics/picture/framegen/generators.h"
 #include "graphics/picture/framegen/stageState.h"
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/ledger/missingGuides.h"
@@ -31,12 +37,14 @@
 #include "graphics/picture/run/gameRun.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/sessionState.h"
+#include "graphics/picture/upscale/upscalers.h"
 #include "picture/check.h"
 #include "picture/fakeKfd.h"
 #include "picture/meanwhile.h"
 
 using namespace Picture;
 using Control::FrameGenMode;
+using Control::FrameGenName;
 using Control::UpscalerKind;
 using Titles::Preset;
 
@@ -49,6 +57,7 @@ std::atomic<long>     g_own_takes {0}; // MiB, of the game's own upscaler, while
 std::atomic<bool>     g_own_there {true};
 std::atomic<int>      g_sharpen {-1};
 std::atomic<const char*> g_title {"PPSA38500"};
+std::atomic<bool>     g_pssr {false}; // the loader has opened the game's PSSR
 } // namespace
 
 // ---- What a run is linked with and this test plays ----
@@ -76,7 +85,7 @@ constexpr Run::Emulator kEmulator {
     .title_id            = [] { return std::string(g_title); },
     .pro_mode            = [] { return false; },
     .mode_sizes          = [](bool, bool) { return Run::Emulator::ModeSizes {}; },
-    .pssr_session        = [] { return Adapters::Pssr::BaseSession {}; },
+    .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load()}; },
     .pssr_largest_render = [] { return Size {}; },
     .pssr_undecided      = [] { return false; },
     .want_upsampling     = [](bool) {},
@@ -219,6 +228,82 @@ PICTURE_TEST(RunPlayerBeforeTheAutomaticStart) {
 	auto& alone = NewRun(automatic);
 	alone.changes.InputProven();
 	CHECK(alone.choices.Now().upscaler == UpscalerKind::Fsr3 && alone.choices.Now().framegen == FrameGenMode::Fsr3);
+}
+
+// HLX FSR 4 Full is not among the upscaler files, and HLX DLSS is not built yet: the one cannot be chosen, and Lite stands in for it at the start; the other
+// can, for it comes at the next start of the game.
+PICTURE_TEST(RunWithoutTheLibraries) {
+	auto& run = NewRun({{"KYTY_HLX_HOME", "/nonexistent"}, {"KYTY_HLX_PROTON", "/nonexistent"}, {"KYTY_UPSCALER", "hlx_fsr4_full"}});
+	CHECK(run.choices.Now().upscaler == UpscalerKind::Hlx && run.choices.StoodInFor() == UpscalerKind::HlxFull);
+	for (int u = 0; u < static_cast<int>(UpscalerKind::Count); u++) {
+		const auto kind = static_cast<UpscalerKind>(u);
+		CHECK(run.changes.Available(kind) == (Upscale::Of(kind).comes != Upscale::Library::InSomeReleases));
+	}
+	CHECK(!run.changes.Available(UpscalerKind::HlxFull) && run.changes.Available(UpscalerKind::HlxDlss));
+	run.changes.Apply({.upscaler = UpscalerKind::HlxFull});
+	CHECK(run.changes.Refused() && run.changes.Refused()->why == Control::kNotInTheFiles);
+	CHECK(run.choices.Now().upscaler == UpscalerKind::Hlx && run.choices.StoodInFor() == UpscalerKind::HlxFull);
+	run.changes.Apply({.upscaler = UpscalerKind::HlxDlss});
+	CHECK(!run.changes.Refused() && run.choices.Now().upscaler == UpscalerKind::HlxDlss && run.choices.StoodInFor() == UpscalerKind::Game);
+
+	auto& there = NewRun({{"KYTY_UPSCALER", "hlx_dlss_e"}}); // (it is started all the same: what is missing is told when the start fails)
+	CHECK(there.choices.Now().upscaler == UpscalerKind::HlxDlss && there.choices.StoodInFor() == UpscalerKind::Game);
+}
+
+// A title whose profile takes only the dynamic cadence: the player reads which mode he asked for and which one runs, at the start and at a change.
+PICTURE_TEST(RunTellsTheCadenceOfTheTitle) {
+	const std::string shipped = std::string(KYTY_TITLE_PROFILES) + "/PPSA38500-01.002.001-4a8b2d1dc72d.json";
+	std::ifstream     in(shipped);
+	auto              profile = nlohmann::json::parse(in);
+	profile["runtime"]["taa"]["framegen_cadence"] = "dynamic_only";
+	const auto file = std::filesystem::temp_directory_path() / ("kyty-run-tests-" + std::to_string(getpid()) + ".json");
+	std::ofstream(file) << profile;
+
+	auto&      run  = NewRun({{"KYTY_UPSCALER_PROFILE", file.string()}, {"KYTY_FRAMEGEN", "fsr3"}});
+	const auto told = [] {
+		for (const auto& f: Control::RunningFallbacks().All()) {
+			if (f.row == "framegen_cadence") return f.asked + " > " + f.running;
+		}
+		return std::string();
+	};
+	const std::string both = std::string(FrameGenName(FrameGenMode::Fsr3)) + " > " + FrameGenName(FrameGenMode::Fsr3Dynamic);
+	CHECK(run.title.Profile().framegen.dynamic_only && run.choices.Now().framegen == FrameGenMode::Fsr3Dynamic && told() == both);
+	run.changes.SetFrameGen(FrameGenMode::Off);
+	CHECK(told().empty());
+	run.changes.SetFrameGen(FrameGenMode::Fsr3);
+	CHECK(run.choices.Now().framegen == FrameGenMode::Fsr3Dynamic && told() == both);
+	run.changes.SetFrameGen(FrameGenMode::Off);
+	std::filesystem::remove(file);
+}
+
+// HLX DLSS is not built on this PC yet: the player reads that it comes at the next start, before any packet was tried.
+PICTURE_TEST(RunTellsWhatIsNotBuiltYet) {
+	const auto told = [](const char* upscaler) {
+		auto& run = NewRun({{"KYTY_NATIVE_PSSR", "hlx-hdr"}, {"KYTY_HLX_HOME", "/nonexistent"}, {"KYTY_HLX_PROTON", "/nonexistent"}, {"KYTY_UPSCALER", upscaler}});
+		run.notices.Tick();
+		for (const auto& f: Control::RunningFallbacks().All()) {
+			if (f.row == "upscaler" && f.why.find("at the next game start") != std::string::npos) return f.asked;
+		}
+		return std::string();
+	};
+	g_pssr = true;
+	CHECK(told("hlx_dlss_e") == Control::UpscalerName(UpscalerKind::HlxDlss) && told("hlx_fsr4").empty());
+	g_pssr = false;
+}
+
+// Every generator that reads guides works on the packets of a game's PSSR; the scene's own field of view is looked for only for one that wants it.
+PICTURE_TEST(RunGeneratorsOnPackets) {
+	for (const bool pssr: {false, true}) {
+		g_pssr    = pssr;
+		auto& run = NewRun({{"KYTY_NATIVE_PSSR", "hlx-hdr"}});
+		for (const auto& m: FrameGen::kModes) {
+			run.choices.Change([&](Control::Choices& c) { c.framegen = m.mode; });
+			CHECK(run.guides.Chosen().maker == m.maker && run.guides.Chosen().dynamic == m.dynamic);
+			CHECK(run.guides.ForPackets() == (pssr && m.maker != FrameGen::Maker::None));
+			CHECK(run.guides.WantsLiveFov() == (pssr && m.maker == FrameGen::Maker::Fsr3));
+		}
+	}
+	g_pssr = false;
 }
 
 // What the player reads of frame generation is its last state, whichever thread changed it: there is no memory for it, then it is off.

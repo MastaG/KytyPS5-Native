@@ -14,6 +14,7 @@
 #include "loader/renderResolution.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -39,8 +40,7 @@ struct TitleCaps {
 	bool        despeckle_route    = false; // the clean-up of black specks applies (NativeUpscaler::DespeckleApplies)
 	bool        own_stretches      = false; // the game's own TAA does not upscale: its last pass stretches the picture (NativeUpscaler::GameStretches)
 	bool        sdr_composite_only = false; // Kyty's upscalers have no HDR pass here (upscale_composite.hdr)
-	bool        hlx_full           = true;  // HLX FSR 4.1.2 Full's DLL is in the HelixSR release
-	bool        hlx_dlss           = true;  // HLX DLSS's network is built on this PC
+	std::array<bool, static_cast<size_t>(UpscalerKind::Count)> library_missing {}; // by upscaler: its own is not on this PC (Upscale::LibraryMissing)
 	std::string hlx_missing;                // HLX could not be set up: the run script's reason code
 	bool        hlx_backend_row    = false; // the HLX helper has its Vulkan route
 
@@ -58,7 +58,12 @@ struct TitleCaps {
 	bool fg_dynamic_only = false; // the profile takes only the dynamic cadence
 	bool hudless         = false; // the profile gives a frame without the HUD
 	// What each mode asks for when it starts, the guide buffer with it: the figures of framegen/stage.h, no measured ones. -1: not known.
-	std::array<int, static_cast<size_t>(FrameGenMode::Count)> framegen_mib {0, -1, -1, -1, -1};
+	std::array<int, static_cast<size_t>(FrameGenMode::Count)> framegen_mib = [] {
+		std::array<int, static_cast<size_t>(FrameGenMode::Count)> none;
+		none.fill(-1);
+		none[0] = 0; // (Off)
+		return none;
+	}();
 	bool mako_package    = false; // MAKO FG's program or model is on this PC
 	bool mako_program    = false; // its program is
 	bool mako_at_start   = false; // MAKO FG was chosen at start: its program can run only then

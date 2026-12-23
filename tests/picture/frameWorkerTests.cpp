@@ -248,7 +248,7 @@ PICTURE_TEST(WorkerGivesWay) {
 	CHECK(Notes::The().Take() == "unmap 6, images gone, join, hlx_stopped");
 	const Machine m = d.f.session.Now();
 	CHECK(m.phase == Phase::Failed && m.failed == FailedAt::Frame && m.no_room);
-	CHECK(!d.f.session.Start(Always(Network::Fsr31), [] { return true; })); // it does not come back by itself
+	CHECK(!d.f.session.Start(Always(Kind::Fsr3), [] { return true; })); // it does not come back by itself
 }
 
 // The server is late already, as one is whose memory the kernel has taken. One frame waits for it, not each that is owed; and all gates are open before it is made to

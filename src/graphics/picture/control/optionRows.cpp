@@ -55,6 +55,9 @@ const char* OptionLabel(RowKey k, int i) {
 const char* OptionDescription(RowKey k, int i) {
 	return i >= 0 && i < OptionCount(k) ? CatRow(k).options[i].description : "";
 }
+const char* OptionMissing(RowKey k, int i) {
+	return i >= 0 && i < OptionCount(k) ? CatRow(k).options[i].missing : "";
+}
 int OptionIndex(RowKey k, const std::string& value) {
 	for (int i = 0; i < OptionCount(k); i++) {
 		if (value == CatRow(k).options[i].value) return i;

@@ -602,9 +602,9 @@ user_preset = E.get('KYTY_UPSCALE_PRESET', '')  # likewise: the env file's (or t
 env_preset = user_preset  # (the env file's alone: the menu file's is added to user_preset below)
 here, config, share, title, game = E['HERE'], E['CONFIG'], E['SHARE'], E['TITLE'], E['GAME']
 out = []
-# An upscaler of Kyty's: HLX's (helper) or FSR 3.1.4 (Kyty), both served at the profile's composite (nativeUpscaler.cpp
+# An upscaler of Kyty's (UPSCALER_LABEL): HLX's (helper, their names begin with hlx_) or FSR 3.1.4 (Kyty), both served at the profile's composite (nativeUpscaler.cpp
 # GetMode, Mode::Hlx). The render presets, the title's output and the HDR check below are theirs alike.
-def kyty_upscaler(v): return v.startswith('hlx_') or v == 'fsr3'
+def kyty_upscaler(v): return v != 'game' and v in UPSCALER_LABEL
 
 
 def export(name, value, force=False):
@@ -703,8 +703,7 @@ REGION_OF = {'PPSA01547': 'PPSA38500', 'PPSA29660': 'PPSA38500', 'PPSA01342': 'P
 # the route and implies it (picture/control/imageOptions.cpp: the Source row shows PSSR, Standard greyed).
 PSSR_ROUTES = {('PPSA38500', '01.002.001'): False, ('PPSA38500', '01.003.001'): False, ('PPSA07631', '01.005.002'): True}
 _route = PSSR_ROUTES.get((REGION_OF.get(title, title), version))
-_kyty_up = E.get('KYTY_UPSCALER', '') in ('hlx_fsr4', 'hlx_fsr4_full', 'hlx_dlss_e', 'fsr3')
-if _route is not None and (E.get('KYTY_IMAGE_SOURCE') == 'pssr' or (_route and _kyty_up)):
+if _route is not None and (E.get('KYTY_IMAGE_SOURCE') == 'pssr' or (_route and kyty_upscaler(E.get('KYTY_UPSCALER', '')))):
     export('KYTY_PSSR_BASE', '1')
 elif E.get('KYTY_IMAGE_SOURCE') == 'pssr':
     fallback('source', 'PSSR (as on PS5 Pro)', 'Standard', "it isn't available for this version of the game",

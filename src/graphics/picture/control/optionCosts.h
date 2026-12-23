@@ -10,8 +10,8 @@ namespace Picture::Control {
 // The upscaler's memory (MiB) at a render and output height. `fit`: sized to the job, else the layout for 4K at every size. -1: the game's own, or
 // not measured (HLX FSR 4.1.2 Full).
 int UpscalerMiB(UpscalerKind u, int render_h, int output_h, bool fit);
-// The same for the question whether it fits beside the game, which needs a figure: one that is not measured counts as the most like it. Full
-// shares Lite's helper and image sizes.
+// The same for the question whether it fits beside the game, which needs a figure: one that is not measured counts as the one that
+// the catalog names for it (HLX FSR 4.1.2 Full as Lite, whose helper and image sizes it shares).
 int UpscalerNeedMiB(UpscalerKind u, int render_h, int output_h, bool fit);
 // What an option costs on this title: its time where it was measured at the output height `output_h` (HLX DLSS: on the backend it runs on, D3D12 or
 // Vulkan), and its measured memory, else `mib` (-1: not known; frame generation: TitleCaps::framegen_mib). "" when nothing is known: another title's numbers are not shown.

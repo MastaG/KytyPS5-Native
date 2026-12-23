@@ -5,7 +5,9 @@
 // seen are atomics as well. No lock but the one round the loading, which the first who needs the choices does.
 #pragma once
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 
 #include "graphics/picture/base/base.h"
@@ -36,11 +38,10 @@ public:
 	// Whether Kyty knows this game's way to be upscaled, or to have frames made between; from then on the choices are loaded.
 	bool                      Offered();
 	Control::AutomaticStart&  Automatic() { return automatic_; }
-	[[nodiscard]] bool        FullMissing() const { return full_missing_.load(); } // HLX FSR 4 Full was asked for at the start, its DLL is missing: Lite runs
-	void                      ForgetFullMissing() { full_missing_ = false; }
-	// The files of HLX FSR 4 Full and of HLX DLSS. Looked for once a run: the run script unpacks before the game.
-	[[nodiscard]] bool        FullFilesMissing() const;
-	[[nodiscard]] bool        DlssFilesMissing() const;
+	[[nodiscard]] Control::UpscalerKind StoodInFor() const { return stood_in_for_.load(); } // Control::Start::stood_in_for
+	void                      ForgetStandIn() { stood_in_for_ = Control::UpscalerKind::Game; }
+	// Upscale::LibraryMissing. Looked for once a run: the run script unpacks before the game.
+	[[nodiscard]] bool        LibraryMissing(Control::UpscalerKind upscaler) const;
 
 	// ---- Changes ----
 	template <class F>
@@ -48,7 +49,7 @@ public:
 	void RenderAt(int level); // the title was seen rendering at this level: the size Kyty counts on, until the player asks for another
 	// The Sharpening row to whoever sharpens: a Kyty upscaler does it itself (`sharpness`, in its frame message), else CAS after the game's.
 	void        PassSharpenOn();
-	static void SayOnlyDynamic(); // that frame generation runs at the dynamic cadence although the fixed one was asked for
+	static void SayOnlyDynamic(Control::FrameGenMode asked); // that it runs at the dynamic cadence, which is not the one of `asked`
 
 	// ---- With what the title is ----
 	[[nodiscard]] Control::ChangeFacts Facts() const; // for Control::ChangeTo and the like
@@ -72,10 +73,10 @@ private:
 	const Emulator&          emulator_;
 	Control::PlayerChoices   choices_;
 	Control::AutomaticStart  automatic_;
-	std::atomic<bool>        full_missing_ {false};
+	std::atomic<Control::UpscalerKind> stood_in_for_ {Control::UpscalerKind::Game};
 	std::atomic<uint32_t>    output_ {0}; // (w << 16) | h
 	Late<Control::Start>     start_;
-	mutable Late<const bool> full_files_missing_, dlss_files_missing_;
+	mutable std::array<Late<const bool>, static_cast<size_t>(Control::UpscalerKind::Count)> library_missing_;
 };
 
 } // namespace Picture::Run

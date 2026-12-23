@@ -270,7 +270,7 @@ void FrameWorker::Serve(Owed& owed, HelperLink* link) {
 	const bool ok = a.end == FrameEnd::Ok;
 	if (ok && a.first) {
 		LogJson("{\"event\":\"hlx_first_frame\",\"invocation\":%llu,\"backend\":%d,\"ms\":%.0f}", id,
-		        static_cast<int>(BackendOf(session_.Now().network)), a.waited_ms);
+		        static_cast<int>(Of(session_.Now().kind).backend), a.waited_ms);
 	}
 	trips_.Add(frame, a);
 	if (ok) {

@@ -106,7 +106,10 @@ std::pair<bool, std::string> FallbackRunningValue(const Fallback& f) {
 		case RowKey::HlxBackend: return starts("D3D12") ? std::pair<bool, std::string> {true, "d3d12"} : std::pair<bool, std::string> {};
 		case RowKey::FrameGen:
 			if (f.running == "Off") return {true, "off"};
-			if (f.row == "framegen_cadence") return {true, "fsr3_dynamic"};
+			if (f.row != "framegen_cadence") return {};
+			for (int i = 0; i < OptionCount(RowKey::FrameGen); i++) {
+				if (f.running == OptionLabel(RowKey::FrameGen, i)) return {true, OptionValue(RowKey::FrameGen, i)};
+			}
 			return {};
 		case RowKey::Render: {
 			if (starts("the game's own size")) return {true, "game"};

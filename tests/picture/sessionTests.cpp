@@ -32,7 +32,7 @@ std::string Why() { // of the last line
 PICTURE_TEST(RunStartsAndStops) {
 	FakeSession f;
 	CHECK(Is(f.session, Phase::Off) && f.session.Link() == nullptr);
-	CHECK(f.Start(FakeServer::Accepts(Wire::kRunsD3d12, "no device")) && f.session.Now().network == Network::Fsr31);
+	CHECK(f.Start(FakeServer::Accepts(Wire::kRunsD3d12, "no device")) && f.session.Now().kind == Kind::Fsr3);
 	CHECK(Notes::The().Take() == "hlx_connected, hlx_trial" && g_line_of["hlx_connected"].find("\"flags\":\"0x49\",\"runs\":\"d3d12\"") != std::string::npos);
 	CHECK(f.session.RunsOn().on == Wire::kRunsD3d12 && f.session.RunsOn().why == "no device" && f.session.Link() != nullptr);
 	CHECK(f.session.LastUse() == g_now); // copies into the images may be under way before the first frame
@@ -111,7 +111,7 @@ PICTURE_TEST(RunAsksForPipelining) {
 	}
 	{
 		FakeSession f({}, kAll);
-		CHECK(f.Start() && f.session.Now().network == Network::Fsr31 && f.layout.pad == 0 && f.session.OutputFile() < 0);
+		CHECK(f.Start() && f.session.Now().kind == Kind::Fsr3 && f.layout.pad == 0 && f.session.OutputFile() < 0);
 	}
 }
 
@@ -122,7 +122,7 @@ PICTURE_TEST(RunFailsToStart) {
 	CHECK(!f.Start(refuses) && Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Link() == nullptr);
 	CHECK(Notes::The().Take() == "hlx_start_failed, join" && Why() == "layout_status");
 	CHECK(g_last_line == "{\"event\":\"hlx_start_failed\",\"why\":\"layout_status\",\"errno\":0,\"status\":1,\"connect_ms\":0,\"layout_ms\":0,\"limit_ms\":40000}");
-	CHECK(!f.session.Start(Always(Network::Fsr31), [] { return true; })); // the same choice is not tried again
+	CHECK(!f.session.Start(Always(Kind::Fsr3), [] { return true; })); // the same choice is not tried again
 	f.session.RefuseForMemory();
 	CHECK(f.session.Now().no_room);
 	f.session.NewAttempt();
@@ -138,7 +138,7 @@ PICTURE_TEST(RunFailsToStart) {
 	f.session.NewAttempt();
 	Notes::The().Take();
 	g_kytys_end.Reset(); // no server at all
-	CHECK(f.session.Start(Always(Network::Fsr31), [&] { return f.Connect(); }) && Soon([&] { return f.session.Now().phase == Phase::Failed; }));
+	CHECK(f.session.Start(Always(Kind::Fsr3), [&] { return f.Connect(); }) && Soon([&] { return f.session.Now().phase == Phase::Failed; }));
 	CHECK(Why() == "fsr3_start" && Notes::The().Take() == "hlx_start_failed, join");
 }
 
@@ -167,7 +167,7 @@ PICTURE_TEST(RunTriesNothingForAStop) {
 	FakeSession f;
 	f.server.emplace();
 	g_kytys_end = std::move(f.server->kyty);
-	CHECK(f.session.Start(Always(Network::Fsr31), [&f] {
+	CHECK(f.session.Start(Always(Kind::Fsr3), [&f] {
 		return f.session.Connect({.layout = SomeLayout(), .create_flags = [&f] { return f.session.AskStop(), 0u; }, .trial = {}}).has_value();
 	}));
 	f.server->Reply(FakeServer::Accepts());
@@ -184,7 +184,7 @@ PICTURE_TEST(RunStartsUntilTheTrialIsOver) {
 	FakeSession f;
 	f.server.emplace();
 	g_kytys_end = std::move(f.server->kyty);
-	CHECK(f.session.Start(Always(Network::Fsr31), [&] { return f.Connect(); }));
+	CHECK(f.session.Start(Always(Kind::Fsr3), [&] { return f.Connect(); }));
 	f.server->Reply(FakeServer::Accepts());
 	(void)f.server->Take<Wire::WireLayout>(nullptr, 0);
 	CHECK(f.server->Take<Wire::WireFrame>(nullptr, 0).id == 0); // (it is under way)
@@ -205,12 +205,12 @@ PICTURE_TEST(RunGpuStuckTwice) {
 	}
 	Notes::The().Take();
 	bool worked = false;
-	for (const Network next: {Network::Fsr4, Network::Fsr31}) { // the restart, and then another choice
+	for (const Kind next: {Kind::Hlx, Kind::Fsr3}) { // the restart, and then another choice
 		CHECK(!f.session.Start(Always(next), [&] { return worked = true; }) && f.session.GpuStuckTwice());
 		CHECK(Is(f.session, Phase::Failed, FailedAt::Start) && Notes::The().Take() == "hlx_start_failed" && Why() == "images_kept" && !worked);
 		f.session.NewAttempt();
 	}
-	CHECK(f.session.Start(Always(Network::None), [] { return true; })); // (a diagnostic mode has no such images)
+	CHECK(f.session.Start(Always(Kind::Game), [] { return true; })); // (a diagnostic mode has no such images)
 	CHECK(Soon([&] { return Is(f.session, Phase::Running); }));
 }
 
@@ -220,11 +220,11 @@ PICTURE_TEST(RunStopAskedDuringStart) {
 	std::atomic<bool> go {false};
 	const auto        begin = [&](bool ok) {
         go = false;
-        CHECK(f.session.Start(Always(Network::Fsr4), [&go, ok] {
+        CHECK(f.session.Start(Always(Kind::Hlx), [&go, ok] {
             while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             return ok;
         }));
-        CHECK(Is(f.session, Phase::Starting) && !f.session.Start(Always(Network::Dlss), [] { return true; }) && f.session.Now().network == Network::Fsr4);
+        CHECK(Is(f.session, Phase::Starting) && !f.session.Start(Always(Kind::HlxDlss), [] { return true; }) && f.session.Now().kind == Kind::Hlx);
         f.session.AskStop();
         g_now += 10;
         f.session.StopWhenDrained(kNothingOwed);
@@ -246,7 +246,7 @@ PICTURE_TEST(RunFormerStartHasNoRoom) {
 	std::atomic<bool> go {false};
 	const auto        begin = [&](bool other_choice) {
 		go = false;
-		CHECK(f.session.Start(Always(Network::Fsr4), [&] {
+		CHECK(f.session.Start(Always(Kind::Hlx), [&] {
 			while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 			f.session.RefuseForMemory();
 			return false;
@@ -270,7 +270,7 @@ PICTURE_TEST(RunFormerStartHasNoRoom) {
 PICTURE_TEST(RunNewStartHasNoRoom) {
 	FakeSession       f;
 	std::atomic<bool> refused {false}, go {false};
-	CHECK(f.session.Start(Always(Network::Fsr4), [&] {
+	CHECK(f.session.Start(Always(Kind::Hlx), [&] {
 		f.session.RefuseForMemory();
 		refused = true;
 		while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -287,12 +287,12 @@ PICTURE_TEST(RunNewStartHasNoRoom) {
 PICTURE_TEST(RunChoiceChangesAsItStarts) {
 	FakeSession f;
 	int         asked = 0;
-	CHECK(f.session.Start([&asked] { return asked++ == 0 ? Network::Fsr4 : Network::Dlss; }, [] { return true; }));
-	CHECK(asked == 2 && f.session.Now().network == Network::Fsr4 && Notes::The().Take() == "wake");
+	CHECK(f.session.Start([&asked] { return asked++ == 0 ? Kind::Hlx : Kind::HlxDlss; }, [] { return true; }));
+	CHECK(asked == 2 && f.session.Now().kind == Kind::Hlx && Notes::The().Take() == "wake");
 	CHECK(Soon([&] { return Is(f.session, Phase::Draining); }));
 	g_now += 2;
 	f.session.StopWhenDrained(kNothingOwed);
-	CHECK(f.session.Start(Always(Network::Dlss), [] { return true; }));
+	CHECK(f.session.Start(Always(Kind::HlxDlss), [] { return true; }));
 	CHECK(Soon([&] { return Is(f.session, Phase::Running); }));
 }
 
@@ -306,7 +306,7 @@ PICTURE_TEST(RunFrameFails) {
 	CHECK(f.session.ServedInARow() == 0 && Is(f.session, Phase::Draining, FailedAt::Frame));
 	g_now += 2;
 	f.session.StopWhenDrained(kNothingOwed);
-	CHECK(Is(f.session, Phase::Failed, FailedAt::Frame) && !f.session.Start(Always(Network::Fsr31), [] { return true; }));
+	CHECK(Is(f.session, Phase::Failed, FailedAt::Frame) && !f.session.Start(Always(Kind::Fsr3), [] { return true; }));
 	f.session.NewAttempt();
 	CHECK(f.Start() && f.session.ServedInARow() == 0);
 	f.session.FrameOk();
@@ -417,7 +417,7 @@ bool StartHelperThat(FakeSession& f, const char* does) {
 	setenv("KYTY_PICTURE_TEST_HELPER", does, 1);
 	Picture::MonoSetSource(nullptr); // (its start takes time)
 	Notes::The().Take();
-	CHECK(f.session.Start(Always(Network::Fsr4), [&f] { return f.Connect(); }));
+	CHECK(f.session.Start(Always(Kind::Hlx), [&f] { return f.Connect(); }));
 	CHECK(Soon([&] { return f.session.Now().phase != Phase::Starting; }));
 	return f.session.Running();
 }
@@ -497,8 +497,8 @@ PICTURE_TEST(RunNotesTheShaderSet) {
 	HelperPaths p     = home.paths;
 	p.external_socket = SocketPath();
 	FakeSession f(p);
-	for (const auto& [network, note]: {std::pair {Network::Dlss, ""}, std::pair {Network::Fsr4Full, ""}, std::pair {Network::Fsr4, "tier 1 (skip list)"}}) {
-		CHECK(f.Start(FakeServer::Accepts(), network) && f.session.Now().network == network && f.tier.Note(g_now) == note);
+	for (const auto& [kind, note]: {std::pair {Kind::HlxDlss, ""}, std::pair {Kind::HlxFull, ""}, std::pair {Kind::Hlx, "tier 1 (skip list)"}}) {
+		CHECK(f.Start(FakeServer::Accepts(), kind) && f.session.Now().kind == kind && f.tier.Note(g_now) == note);
 		f.session.AskStop();
 		g_now += 2;
 		f.session.StopWhenDrained(kNothingOwed);
@@ -607,7 +607,7 @@ PICTURE_TEST(RunExternalHelper) {
 	HelperPaths p;
 	p.external_socket = SocketPath();
 	FakeSession f(p);
-	CHECK(f.Start() && f.session.Now().network == Network::Fsr4 && Notes::The().Take() == "hlx_connected, hlx_trial");
+	CHECK(f.Start() && f.session.Now().kind == Kind::Hlx && Notes::The().Take() == "hlx_connected, hlx_trial");
 	CHECK(g_line_of["hlx_connected"].starts_with("{\"event\":\"hlx_connected\",\"process\":\"\","));
 	f.session.AskStop();
 	g_now += 2;

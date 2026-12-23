@@ -1,10 +1,10 @@
 // Which generator makes the pictures between the game's, and at which cadence.
 #pragma once
+#include "graphics/picture/framegen/generators.h"
+
 #include <cstdint>
 
 namespace Picture::FrameGen {
-
-enum class Maker : uint8_t { None, Fsr3, Mako };
 
 // What the player has chosen. Two that differ are two starts: another generator, with another need of memory.
 struct Choice {

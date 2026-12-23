@@ -531,18 +531,44 @@ void DisplayThatStopsFollowing() {
 
 // ---- A generator that makes nothing does not keep the game at half the refresh rate ----
 void GeneratorThatMakesNothing() {
-	Begin("GeneratorThatMakesNothing", 0, {Maker::Fsr3});
-	g.refuse = 100;
-	Side side(kUnpaced); // (else no flip waits for it, at any rate)
-	int  held_back = 0;
-	for (int i = 0; i < 200; i++) {
+	for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+		Begin("GeneratorThatMakesNothing", 0, {maker});
+		Side       side(kUnpaced); // (else no flip waits for it, at any rate)
+		const auto held_back = [&side](bool readable) {
+			int held = 0;
+			for (int i = 0; i < 200; i++) {
+				Frame& f = side.NewFrame();
+				if (!readable) f.image.usage = {};
+				side.Flip(f);
+				held += side.framegen.ShowPending() ? 1 : 0;
+			}
+			return held;
+		};
+		CHECK(held_back(false) == 0); // it is not even given these
+		g.refuse = 100;
+		CHECK(held_back(true) == Picture::FrameGen::DoubleCadence::kHeldBack);
+		g.refuse = 0;
+		side.Flip(side.NewFrame()); // (the first one it can read begins a history)
+		(void)side.framegen.ShowPending();
 		side.Flip(side.NewFrame());
-		held_back += side.framegen.ShowPending() ? 1 : 0;
+		CHECK(side.framegen.ShowPending() && g.shown_generated >= 1);
+		side.Clear();
 	}
-	CHECK(held_back == Picture::FrameGen::DoubleCadence::kHeldBack);
-	g.refuse = 0;
-	side.Flip(side.NewFrame());
-	CHECK(side.framegen.ShowPending() && g.shown_generated == 1);
+}
+
+// ---- A pair that is not taken keeps no guides ----
+void PairThatIsNotTaken() {
+	Begin("PairThatIsNotTaken", 0, {Maker::Mako, true});
+	Side side;
+	g.no_first = true;
+	for (int i = 0; i < 40; i++) {
+		g.now += 1.0 / 60;
+		if (i % 2 == 0) side.Flip(side.NewFrame());
+		(void)side.framegen.Vblank();
+	}
+	CHECK(g.generators == 1 && g.shown_generated == 0);
+	g.Allow({});
+	side.Flip(side.NewFrame()); // (it checks that no guides are out)
 	side.Clear();
 }
 
@@ -740,6 +766,7 @@ int main() {
 	FixedRefreshUnpaced();
 	DisplayThatStopsFollowing();
 	GeneratorThatMakesNothing();
+	PairThatIsNotTaken();
 	GrantThatEnds();
 	GeneratorThatEnds();
 	GeneratorThatStarts();

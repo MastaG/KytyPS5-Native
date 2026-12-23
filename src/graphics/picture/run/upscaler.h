@@ -37,6 +37,7 @@
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "graphics/picture/upscale/sharedImages.h"
+#include "graphics/picture/upscale/upscalers.h"
 
 namespace Picture::Run {
 
@@ -108,7 +109,7 @@ public:
 	std::string         TierNote() { return tier_.Note(MonoSec()); } // which shader set FSR 4 took (Upscale::TierNote). Reads a file: never once a frame
 
 private:
-	[[nodiscard]] Upscale::Network     Chosen() const;
+	[[nodiscard]] Upscale::Kind        Chosen() const;
 	uint32_t                           CreateFlags(uint32_t packet_flags);
 	[[nodiscard]] Size                 PacketRender(const Adapters::CapturedFrame& s) const;
 	[[nodiscard]] Upscale::LayoutFacts FactsOf(const Adapters::CapturedFrame& s) const;

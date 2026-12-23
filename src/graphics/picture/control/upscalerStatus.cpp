@@ -14,7 +14,7 @@ enum class Lasts { Until, Waits, Starts }; // until another choice; it ends by i
 class Answer {
 public:
 	explicit Answer(const UpscalerFacts& f): f_(f), instead_(f.pssr || f.own_lent ? kPlainScaling : UpscalerName(UpscalerKind::Game)) {
-		a_.asked = UpscalerName(f.full_missing ? UpscalerKind::HlxFull : f.upscaler);
+		a_.asked = UpscalerName(StandIn() ? f.stood_in_for : f.upscaler);
 	}
 	UpscalerAnswer AsAsked() const { return a_; }
 	UpscalerAnswer Instead(std::string why, Lasts lasts = Lasts::Until) const { return Runs(instead_, std::move(why), lasts); }
@@ -24,10 +24,11 @@ public:
 	std::optional<UpscalerAnswer> Gone() const;
 	// It runs, but as another one.
 	UpscalerAnswer AsStandIn() const {
-		return f_.full_missing ? Runs(UpscalerName(UpscalerKind::Hlx), kNotInTheFiles, Lasts::Until) : a_;
+		return StandIn() ? Runs(UpscalerName(Upscale::Of(f_.stood_in_for).stand_in), kNotInTheFiles, Lasts::Until) : a_;
 	}
 
 private:
+	[[nodiscard]] bool StandIn() const { return f_.stood_in_for != UpscalerKind::Game; }
 	UpscalerAnswer Runs(std::string running, std::string why, Lasts lasts) const {
 		UpscalerAnswer a = a_;
 		a.running        = std::move(running);
@@ -123,6 +124,11 @@ std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::opt
 		return row;
 	}
 	return state.AsAsked() ? std::nullopt : std::optional<Shortfall>(state);
+}
+
+std::optional<Shortfall> BackendRow(UpscalerKind upscaler, bool vulkan_asked, bool on_d3d12) {
+	if (!Upscale::Of(upscaler).on_vulkan || !vulkan_asked || !on_d3d12) return std::nullopt;
+	return Shortfall {.asked = "Vulkan", .running = "D3D12", .why = "it did not start on this PC"};
 }
 
 NotOffered WithoutProfile(const StartChoices& asked, FrameGenMode framegen, const char* why) {

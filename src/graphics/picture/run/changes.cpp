@@ -5,6 +5,7 @@
 #include <chrono>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include "graphics/picture/adapters/liveCheck.h"
 #include "graphics/picture/base/base.h"
@@ -22,19 +23,23 @@
 #include "graphics/picture/titles/resolutionTable.h"
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
+#include "graphics/picture/upscale/upscalers.h"
 
 namespace Picture::Run {
 
 namespace {
 using Control::FrameGenMode;
+using Control::FrameGenName;
+using Control::IsMako;
 using Control::UpscalerKind;
+using Control::UpscalerName;
 } // namespace
 
 Changes::Changes(Title& title, Choices& choices, Guides& guides, Upscaler& upscaler, Frames& frames, const Emulator& emulator)
     : title_(title), choices_(choices), guides_(guides), upscaler_(upscaler), frames_(frames), emulator_(emulator) {}
 
 bool Changes::Available(UpscalerKind upscaler) const {
-	return upscaler != UpscalerKind::HlxFull || !choices_.FullFilesMissing();
+	return Upscale::Of(upscaler).comes == Upscale::Library::BuiltHere || !choices_.LibraryMissing(upscaler);
 }
 
 void Changes::Apply(const Control::Change& asked) {
@@ -68,7 +73,7 @@ void Changes::ApplyNow(const Control::Change& asked) {
 	const auto decide = [&](const Control::Choices& now) { return Control::ChangeTo(now, asked.Of(now), facts); };
 	auto       to     = decide(choices_.Now());
 	if (to.other_upscaler) { // (not at a render size's change: that comes here too)
-		choices_.ForgetFullMissing(); // (another choice: Full is no longer the one asked)
+		choices_.ForgetStandIn(); // (another choice: what the start asked for no longer counts)
 		refusal_.Forget();
 		frames_.EndRefusals();
 	}
@@ -104,7 +109,7 @@ void Changes::ApplyNow(const Control::Change& asked) {
 
 void Changes::ForgetRefusal() {
 	refusal_.Forget();
-	choices_.ForgetFullMissing();
+	choices_.ForgetStandIn();
 }
 
 void Changes::SetFrameGen(FrameGenMode mode) {
@@ -121,9 +126,8 @@ bool Changes::StartFrameGen(FrameGenMode mode, unsigned choices) {
 void Changes::SetFrameGenNow(FrameGenMode mode) {
 	namespace MF = Control::Mako; // (Selected: the device has the semaphore its own program needs)
 	if (mode != FrameGenMode::Off && !(IsMako(mode) ? MF::Selected() || (MF::LocalSelected() && choices_.Offered()) : choices_.Offered())) return;
-	if (title_.Profile().framegen.dynamic_only && mode == FrameGenMode::Fsr3) {
-		mode = FrameGenMode::Fsr3Dynamic;
-		Choices::SayOnlyDynamic();
+	if (const auto taken = Control::AtTitleCadence(mode, title_.Profile().framegen.dynamic_only); taken != mode) {
+		Choices::SayOnlyDynamic(std::exchange(mode, taken));
 	} else {
 		Control::ClearFallback("framegen_cadence"); // (runs as asked)
 	}
