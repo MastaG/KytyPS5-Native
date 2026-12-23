@@ -33,28 +33,29 @@ inline constexpr uint32_t kPssrStage     = 6; // a PSSR packet
 struct CapturedFrame {
 	uint64_t                   id = 0, params = 0, packet = 0, shader = 0;
 	uint32_t                   stage = 0;
-	Resource                   raster_history; // second MRT, kept current for native-TAA fallback
-	std::array<uint64_t, 4>    job_packets {}; // each verified job's DISPATCH_DIRECT in the guest command buffer
-	int                        use_hlx = -1;   // decided once, at the first translated job: 1 HLX replaces FSR3
+	Resource                   raster_history; // of a TAA that is a draw: its second target, kept up to date so that it can take over at any frame
+	std::array<uint64_t, 4>    job_packets {}; // the packet of each checked job in the game's commands
+	int                        use_hlx = -1;   // whether the upscaler takes the frame, decided once, at its first pass: -1 not yet, 0 no, 1 yes
 	bool                       passes_dropped = false; // its first passes were left out; the choice can change, or the memory come back, before the last one
-	int                        fg_set  = -1;   // frame generation guide set written at this boundary
-	bool                       gated   = true; // false: a guide copy only (no CPU-held gate, nothing to release)
+	int                        fg_set  = -1;   // the guide set that frame generation gets from it
+	bool                       gated   = true; // false: a copy of the guides only: nothing is held back, and nothing is to be let go
 	bool                       for_last_pass = false; // a TAA whose picture the last pass will show (composite/handover.h): its id is of a count apart
-	bool                       keep_taa = false; // title constant flag requires keeping TAA this frame (e.g. auxiliary masks)
-	bool                       compute_ring   = false; // the boundary is on a compute ring (KYTY_HLX_EARLY_RELEASE: not released early)
-	bool                       released_early = false; // KYTY_HLX_EARLY_RELEASE: its rest went to the GPU at the helper's note
-	// Facts::ExactInputs: the TAA invocation's index, whether the early copies hold its depth/motion, and the live camera
-	uint64_t                   source_id    = 0;
-	bool                       early_guides = false, live_camera = false;
+	bool                       keep_taa = false; // the game says that it needs its own TAA in this frame (Facts::Taa::keep_flag)
+	bool                       compute_ring   = false; // the work is on a compute ring
+	uint64_t                   source_id    = 0; // the number of the TAA's run, or of the packet
+	bool                       early_guides = false; // its depth and motion are in the upscaler's images already
+	bool                       live_camera  = false; // `camera` is the game's own of this frame, not the profile's
 	Upscale::CameraPlanes      camera {};
-	float                      pssr_range[2] {}; // (stage kPssrStage) the packet's depth_range, for FSR 3 FG's camera planes
-	float                      pssr_fov = 0;     // (stage kPssrStage, KYTY_PSSR_FG_LIVE_FOV) the matched projection's vertical FOV
-	uint32_t                   pssr_flags = 0; // (KYTY_NATIVE_PSSR=hlx-hdr, stage kPssrStage) the helper's creation flags
-	uint32_t                   pssr_pack  = 0; // (stage kPssrStage) pssr_pack.s's mode bits for the colour copy (Pssr::PackMode); 0 copy4
-	Gpu::Texture               pssr_exposure {}; // (KYTY_PSSR_TONEMAP_BRIDGE, mode bit kPackTonemap) the packet's 1x1 exposure image
+	// Of a PSSR packet
+	float                      pssr_range[2] {}; // the depth range it names, for frame generation's camera
+	float                      pssr_fov = 0;     // the vertical field of view of the projection that was found to be its own; 0: none was
+	uint32_t                   pssr_flags = 0;   // the flags an upscaler for it is made with (Pssr::UpscalerFlags)
+	uint32_t                   pssr_pack  = 0;   // what the copy of its colours does besides copying (Pssr::PackMode)
+	Gpu::Texture               pssr_exposure {}; // its exposure image, where that copy compresses
+
 	std::array<Resource, kResCount> res {};
-	std::array<std::array<uint32_t, 2>, kResCount> dims {}; // this frame's packed extent per resource
-	std::array<uint32_t, 4>    mv_view {}; // (taa.motion_reconstruction) the view constant buffer's V#, read at the TAA's dispatch
+	std::array<std::array<uint32_t, 2>, kResCount> dims {}; // the part of each image that this frame uses
+	std::array<uint32_t, 4>    mv_view {}; // with Facts::RebuiltMotion: the descriptor of the view's constants
 	Upscale::FrameNumbers n;
 };
 
