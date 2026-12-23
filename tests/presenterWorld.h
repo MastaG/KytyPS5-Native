@@ -10,12 +10,14 @@
 #include "graphics/presentation/earlyFrame.h"
 #include "graphics/presentation/displayVblank.h"
 #include "graphics/presentation/makoModel.h"
+#include "graphics/presentation/presentLoop.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/frameGenPresenter.h"
 #include "graphics/presentation/window/handedQueue.h"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -465,32 +467,43 @@ struct Game {
 };
 constexpr double kWakes = 0.00005; // (a wait ends a little late)
 
+// The presenter's functions for the present loop (presentLoop.h).
+struct Pictures {
+	FrameGenPresenter& framegen;
+
+	bool   PresentPendingFrame() { return framegen.ShowPending(); }
+	bool   FixedRefresh(int refreshes, double lead) { return framegen.Tick(refreshes, lead); }
+	double PendingSlotIn() { return framegen.SlotIn(); }
+	double PendingFrameIn(double min_frame) { return framegen.PendingIn(min_frame); }
+	bool   FrameGenTick() { return framegen.Vblank(); }
+	bool   FrameGenDynamic() { return framegen.Dynamic(); }
+};
+
 // A display that follows the flips. The title gets `vblank_hz` vblanks a second at most.
 void PlayVrr(Side& side, Game& game, uint32_t vblank_hz, uint32_t display_hz) {
 	const auto timing = Libs::VideoOut::Vrr::MakeTiming(vblank_hz, display_hz);
 	g.screen          = {.shortest = timing.min_frame, .newest = g.screen.newest};
-	double vblank = g.now, flip = g.now - 1;
+	Pictures pictures {side.framegen};
+	double   vblank = g.now, flip = g.now - 1;
 	game.Start();
-	while (!game.Over()) {
+	const auto due       = [&] { return game.flips.empty() ? kNever : Libs::VideoOut::Vrr::FlipDue(flip, game.rate, timing); };
+	const auto next_flip = [&] {
 		game.Work(side);
-		const bool   dynamic = side.framegen.Dynamic();
-		const double due     = game.flips.empty() ? kNever : Libs::VideoOut::Vrr::FlipDue(flip, game.rate, timing);
-		const double next    = Libs::VideoOut::Vrr::NextVblank(vblank, dynamic ? kNever : due, !dynamic, timing);
-		if (g.now >= next) {
-			vblank = g.now;
-			if (!game.flips.empty() && g.now + 1e-4 >= due) {
-				flip = g.now;
-				side.Flip(game.Take());
-			}
-			(void)side.framegen.Vblank();
-			continue;
+		return Libs::VideoOut::VrrFlip {due(), true};
+	};
+	const auto wait = [&](double until) {
+		g.now = std::max(std::min(until, game.Next()), g.now) + kWakes;
+		return !game.Over();
+	};
+	while (!game.Over()) {
+		const auto next = Libs::VideoOut::WaitForVrrVblank(pictures, timing, vblank, next_flip, [] { return g.now; }, wait);
+		if (g.now < next.scheduled) break; // (the game is over)
+		vblank = next.at;
+		if (!game.flips.empty() && vblank + 1e-4 >= due()) {
+			flip = vblank;
+			side.Flip(game.Take());
 		}
-		const double in = side.framegen.PendingIn(timing.min_frame);
-		if (in <= 0) {
-			CHECK(side.framegen.ShowPending());
-			continue;
-		}
-		g.now = std::max(std::min({next, g.now + in, game.Next()}), g.now) + kWakes;
+		(void)pictures.FrameGenTick();
 	}
 }
 
@@ -509,41 +522,35 @@ void PlayFixed(Side& side, Game& game, const FixedRate& rate) {
 	Libs::VideoOut::EarlyFrame early;
 	const bool                 may_be_early = refreshes > 1 && g.grant.choice.maker == Maker::None && side.pace.mode != PaceMode::Off;
 	bool                       shown        = false; // the first flip's frame
-	double    tick = g.now;
-	int64_t   vblanks = 0, flipped = -9;
+	Pictures     pictures {side.framegen};
+	double       tick = g.now;
+	int64_t      vblanks = 0, flipped = -9;
+	const auto   ns = [](double seconds) { return std::chrono::nanoseconds(std::llround(seconds * 1e9)); };
 	game.Start();
+	const auto show_early = [&] {
+		if (game.flips.empty() || !early.May(static_cast<uint64_t>(vblanks - flipped), game.rate)) return;
+		side.Flip(*game.flips.front());
+		shown = true;
+	};
+	const auto sleep = [&](std::chrono::nanoseconds time) {
+		g.now = std::max(std::min(g.now + static_cast<double>(time.count()) * 1e-9, game.Next()), g.now) + kWakes;
+		game.Work(side);
+		return true;
+	};
+	const auto flip = [&] {
+		if (game.flips.empty() || vblanks - flipped < game.rate + 1) return false;
+		early.Flipped(static_cast<uint64_t>(vblanks - flipped), shown);
+		flipped  = vblanks;
+		Frame& f = game.Take();
+		if (!std::exchange(shown, false)) side.Flip(f);
+		return true;
+	};
 	while (!game.Over()) {
 		tick = std::max(tick + period, g.now - 4 * period);
-		double before = may_be_early && g.now < tick - period / refreshes ? tick - period / refreshes : kNever;
-		while (g.now < tick) {
-			if (g.now >= before) {
-				before = kNever;
-				if (!game.flips.empty() && early.May(static_cast<uint64_t>(vblanks - flipped), game.rate)) {
-					side.Flip(*game.flips.front());
-					shown = true;
-				}
-				continue;
-			}
-			const double in = side.framegen.SlotIn();
-			if (in <= 0) {
-				CHECK(side.framegen.ShowPending());
-				continue;
-			}
-			g.now = std::max(std::min({tick, before, g.now + in, game.Next()}), g.now) + kWakes;
-			game.Work(side);
-		}
+		Libs::VideoOut::WaitForFixedVblank(pictures, [&] { return ns(tick - g.now); }, ns(period / refreshes), may_be_early, show_early, sleep);
 		game.Work(side);
 		const double lead = rate.lead_known ? Libs::VideoOut::DisplayVblank::Before(g.now, period, {g.screen.phase, g.screen.refresh}) : 0;
-		if (!side.framegen.Tick(refreshes, lead)) {
-			const bool flips = !game.flips.empty() && vblanks - flipped >= game.rate + 1;
-			if (flips) {
-				early.Flipped(static_cast<uint64_t>(vblanks - flipped), shown);
-				flipped  = vblanks;
-				Frame& f = game.Take();
-				if (!std::exchange(shown, false)) side.Flip(f);
-			}
-			if (!side.framegen.Vblank() && !flips) (void)side.framegen.ShowPending();
-		}
+		(void)Libs::VideoOut::AtFixedVblank(pictures, refreshes, lead, flip);
 		vblanks++;
 	}
 }
