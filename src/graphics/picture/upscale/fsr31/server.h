@@ -1,26 +1,18 @@
-// In-process FSR 3.1 upscaler for the native upscaler boundary (NativeUpscaler::UpscalerKind::Fsr3, BC-250 only).
+// Kyty's own FSR 3.1 upscaler: FidelityFX's (3rdparty/fidelityfx, the SDK frame generation uses) as a server in this process, without Wine.
+// It speaks the messages of the HLX helper (upscale/wire.h), so the frame's way to it and back is the helper's: the shared images, which RADV
+// exports as DMA-BUFs, are mapped for the game's rings by upscale/sharedImages, and the game waits at the same gate.
 //
-// The vendored FidelityFX SDK's FSR 3.1 upscaler (3rdparty/fidelityfx, the same SDK frame generation uses) on a Vulkan
-// device of Kyty's own, in this process: no Wine helper. It serves the same wire protocol as the HLX helper
-// (picture/upscale/wire.h) over a socketpair, so the boundary, the CPU-held gate and the native copy shaders are the HLX
-// path's, unchanged. Its six textures are exported from RADV as DMA-BUFs and mapped into the native GPU VM exactly as
-// the helper's are (picture/upscale/sharedImages.h).
-//
-// Its own VkInstance and VkDevice, not the presenter's: a queue of its own (a compute queue by default,
+// It has a VkInstance and a VkDevice of its own, not the presenter's: a queue of its own (a compute queue by default,
 // KYTY_FSR3_QUEUE=graphics for the universal one) and nothing shared with the presenter's submissions or lifetime.
-// The FidelityFX backend's few instance-level calls go through the presenter's loader (ffxVulkanCalls.cpp's
-// kyty_ffx_vk* routing), which the Vulkan loader's trampolines accept for any instance's physical device.
+// FidelityFX's few instance-level calls go through the presenter's loader (framegen/fsr3/ffxVulkanCalls.cpp), whose trampolines take any
+// instance's physical device.
 #pragma once
+#include "graphics/picture/base/ownedFd.h"
 
-namespace NativeUpscaler::Fsr3 {
+namespace Picture::Upscale::Fsr31 {
 
-using LogFn = void (*)(const char* line);
-// Starts the server thread. Returns Kyty's end of a SOCK_SEQPACKET socketpair (close-on-exec), or -1. The thread
-// creates its device when the layout arrives and its FSR 3.1 context at the first frame, and ends (releasing all of
-// it) when Kyty closes its end. `log` receives one JSON line per event (thread-safe callers only).
-int Start(LogFn log);
-// After Kyty closed its end: waits up to `timeout_s` for the thread to release its Vulkan objects. False: it has not
-// ended (it is then detached and finishes on its own).
-bool Join(double timeout_s);
+// Serves one connection: makes its device when the layout arrives and its FSR 3.1 context at the first frame. Returns when Kyty has closed its
+// end or a frame has failed, with all of it released. The log gets one line per event.
+void Serve(OwnedFd socket);
 
-} // namespace NativeUpscaler::Fsr3
+} // namespace Picture::Upscale::Fsr31

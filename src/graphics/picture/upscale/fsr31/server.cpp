@@ -1,7 +1,7 @@
 #include "graphics/picture/upscale/fsr31/server.h"
 
-#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 #include "graphics/host_gpu/vulkanCommon.h" // VULKAN_HPP_DEFAULT_DISPATCHER: the loader the presenter opened
+#include "graphics/picture/base/base.h"
 #include "graphics/picture/upscale/wire.h"
 
 #include <FidelityFX/host/backends/vk/ffx_vk.h>
@@ -12,37 +12,17 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cmath>
-#include <condition_variable>
-#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <memory>
-#include <mutex>
-#include <thread>
 #include <vector>
 
-namespace NativeUpscaler::Fsr3 {
+namespace Picture::Upscale::Fsr31 {
 namespace {
-using namespace Picture::Upscale::Wire;
-
-LogFn g_log = nullptr;
-void  Log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
-void  Log(const char* fmt, ...) {
-	char    buf[1024];
-	va_list ap;
-	va_start(ap, fmt);
-	std::vsnprintf(buf, sizeof(buf), fmt, ap);
-	va_end(ap);
-	if (g_log != nullptr) {
-		g_log(buf);
-	} else {
-		std::fprintf(stderr, "[fsr3 upscaler] %s\n", buf);
-	}
-}
+using namespace Wire;
 
 double NowMs() {
 	timespec t {};
@@ -94,7 +74,7 @@ struct Vk {
 		auto gipa = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr;
 		// (The FidelityFX backend's instance-level calls use the presenter's dispatcher: it must be set up.)
 		if (gipa == nullptr || VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceMemoryProperties == nullptr) {
-			Log("{\"event\":\"fsr3_error\",\"what\":\"no Vulkan loader (presenter not started)\"}");
+			LogJson("{\"event\":\"fsr3_error\",\"what\":\"no Vulkan loader (presenter not started)\"}");
 			return false;
 		}
 		auto create_instance = reinterpret_cast<PFN_vkCreateInstance>(gipa(VK_NULL_HANDLE, "vkCreateInstance"));
@@ -104,7 +84,7 @@ struct Vk {
 		VkInstanceCreateInfo ici {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
 		ici.pApplicationInfo = &app;
 		if (create_instance == nullptr || create_instance(&ici, nullptr, &instance) != VK_SUCCESS) {
-			Log("{\"event\":\"fsr3_error\",\"what\":\"vkCreateInstance\"}");
+			LogJson("{\"event\":\"fsr3_error\",\"what\":\"vkCreateInstance\"}");
 			return false;
 		}
 #define KYTY_FSR3_LOADI(n) n = reinterpret_cast<PFN_##n>(gipa(instance, #n));
@@ -120,7 +100,7 @@ struct Vk {
 			if (p.vendorID == 0x1002 && (physical == VK_NULL_HANDLE || p.deviceID == 0x13fe)) physical = d;
 		}
 		if (physical == VK_NULL_HANDLE) {
-			Log("{\"event\":\"fsr3_error\",\"what\":\"no AMD GPU\"}");
+			LogJson("{\"event\":\"fsr3_error\",\"what\":\"no AMD GPU\"}");
 			return false;
 		}
 		VkPhysicalDeviceProperties props {};
@@ -147,7 +127,7 @@ struct Vk {
 		}
 		const int pick = !want_graphics && compute_only >= 0 ? compute_only : universal;
 		if (pick < 0) {
-			Log("{\"event\":\"fsr3_error\",\"what\":\"no compute queue\"}");
+			LogJson("{\"event\":\"fsr3_error\",\"what\":\"no compute queue\"}");
 			return false;
 		}
 		family     = static_cast<uint32_t>(pick);
@@ -166,7 +146,7 @@ struct Vk {
 		std::vector<const char*> ext;
 		for (const char* e: {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME}) {
 			if (!has(e)) {
-				Log("{\"event\":\"fsr3_error\",\"what\":\"missing %s\"}", e);
+				LogJson("{\"event\":\"fsr3_error\",\"what\":\"missing %s\"}", e);
 				return false;
 			}
 			ext.push_back(e);
@@ -199,7 +179,7 @@ struct Vk {
 		dci.enabledExtensionCount   = static_cast<uint32_t>(ext.size());
 		dci.ppEnabledExtensionNames = ext.data();
 		if (const VkResult r = vkCreateDevice(physical, &dci, nullptr, &device); r != VK_SUCCESS) {
-			Log("{\"event\":\"fsr3_error\",\"what\":\"vkCreateDevice\",\"result\":%d}", static_cast<int>(r));
+			LogJson("{\"event\":\"fsr3_error\",\"what\":\"vkCreateDevice\",\"result\":%d}", static_cast<int>(r));
 			device = VK_NULL_HANDLE;
 			return false;
 		}
@@ -207,7 +187,7 @@ struct Vk {
 		KYTY_FSR3_VK_DEVICE(KYTY_FSR3_LOADD)
 #undef KYTY_FSR3_LOADD
 		vkGetDeviceQueue(device, family, 0, &queue);
-		Log("{\"event\":\"fsr3_device\",\"gpu\":\"%s\",\"driver\":\"%u.%u.%u\",\"queue_family\":%u,\"queue\":\"%s\",\"timestamps\":%d}",
+		LogJson("{\"event\":\"fsr3_device\",\"gpu\":\"%s\",\"driver\":\"%u.%u.%u\",\"queue_family\":%u,\"queue\":\"%s\",\"timestamps\":%d}",
 		    props.deviceName, VK_API_VERSION_MAJOR(props.driverVersion), VK_API_VERSION_MINOR(props.driverVersion),
 		    VK_API_VERSION_PATCH(props.driverVersion), family, compute ? "compute" : "graphics", timestamps ? 1 : 0);
 		return true;
@@ -244,7 +224,7 @@ struct Texture {
 // device's only (FSR 3.1's shared resources).
 bool CreateImage(Vk& vk, VkFormat format, uint32_t gfx10, uint32_t w, uint32_t h, Texture* t, int* fd) {
 	if (format == VK_FORMAT_UNDEFINED || w == 0 || h == 0) {
-		Log("{\"event\":\"fsr3_error\",\"what\":\"texture format\",\"format\":%u,\"size\":[%u,%u]}", gfx10, w, h);
+		LogJson("{\"event\":\"fsr3_error\",\"what\":\"texture format\",\"format\":%u,\"size\":[%u,%u]}", gfx10, w, h);
 		return false;
 	}
 	VkExternalMemoryImageCreateInfo ext {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
@@ -261,7 +241,7 @@ bool CreateImage(Vk& vk, VkFormat format, uint32_t gfx10, uint32_t w, uint32_t h
 	VkImageCreateInfo ci = t->info;
 	ci.pNext             = fd != nullptr ? &ext : nullptr;
 	if (vk.vkCreateImage(vk.device, &ci, nullptr, &t->image) != VK_SUCCESS) {
-		Log("{\"event\":\"fsr3_error\",\"what\":\"vkCreateImage\",\"format\":%u,\"size\":[%u,%u]}", gfx10, w, h);
+		LogJson("{\"event\":\"fsr3_error\",\"what\":\"vkCreateImage\",\"format\":%u,\"size\":[%u,%u]}", gfx10, w, h);
 		return false;
 	}
 	VkMemoryRequirements req {};
@@ -277,7 +257,7 @@ bool CreateImage(Vk& vk, VkFormat format, uint32_t gfx10, uint32_t w, uint32_t h
 	ai.memoryTypeIndex = vk.DeviceLocalType(req.memoryTypeBits);
 	if (ai.memoryTypeIndex == UINT32_MAX || vk.vkAllocateMemory(vk.device, &ai, nullptr, &t->memory) != VK_SUCCESS ||
 	    vk.vkBindImageMemory(vk.device, t->image, t->memory, 0) != VK_SUCCESS) {
-		Log("{\"event\":\"fsr3_error\",\"what\":\"texture memory\",\"bytes\":%llu}", static_cast<unsigned long long>(req.size));
+		LogJson("{\"event\":\"fsr3_error\",\"what\":\"texture memory\",\"bytes\":%llu}", static_cast<unsigned long long>(req.size));
 		return false;
 	}
 	t->size = req.size;
@@ -288,7 +268,7 @@ bool CreateImage(Vk& vk, VkFormat format, uint32_t gfx10, uint32_t w, uint32_t h
 	gi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
 	*fd           = -1;
 	if (vk.vkGetMemoryFdKHR(vk.device, &gi, fd) != VK_SUCCESS || *fd < 0) {
-		Log("{\"event\":\"fsr3_error\",\"what\":\"vkGetMemoryFdKHR\"}");
+		LogJson("{\"event\":\"fsr3_error\",\"what\":\"vkGetMemoryFdKHR\"}");
 		return false;
 	}
 	return true;
@@ -313,7 +293,7 @@ void OnMessage(FfxMsgType type, const wchar_t* message) {
 	for (char& c: text) {
 		if (c == '"' || c == '\\' || (c != 0 && c < 0x20)) c = '\'';
 	}
-	Log("{\"event\":\"fsr3_message\",\"type\":\"%s\",\"text\":\"%s\"}", type == FFX_MESSAGE_TYPE_ERROR ? "error" : "warning", text);
+	LogJson("{\"event\":\"fsr3_message\",\"type\":\"%s\",\"text\":\"%s\"}", type == FFX_MESSAGE_TYPE_ERROR ? "error" : "warning", text);
 }
 
 struct AlignedFree {
@@ -323,7 +303,7 @@ struct AlignedFree {
 // ---- The server: one thread, one connection ------------------------------------------------------------------
 class Server {
 public:
-	explicit Server(int fd): m_fd(fd) {}
+	explicit Server(OwnedFd socket): m_socket(std::move(socket)) {}
 	~Server() { Teardown(); }
 	void Run();
 
@@ -333,7 +313,7 @@ private:
 	int  Frame(const WireFrame& f, WireDone* d);
 	void Teardown();
 
-	int                                    m_fd = -1;
+	OwnedFd                                m_socket; // (closed after the Teardown)
 	WireLayout                             m_layout {};
 	Vk                                     m_vk;
 	Texture                                m_tex[kRegions];
@@ -359,10 +339,10 @@ private:
 bool Server::Layout() {
 	ssize_t got;
 	do {
-		got = recv(m_fd, &m_layout, sizeof(m_layout), 0);
+		got = recv(m_socket.Get(), &m_layout, sizeof(m_layout), 0);
 	} while (got < 0 && errno == EINTR);
 	if (got != sizeof(m_layout) || m_layout.magic != kLayoutMagic || m_layout.count != kRegions) {
-		Log("{\"event\":\"fsr3_error\",\"what\":\"layout\",\"got\":%zd}", got);
+		LogJson("{\"event\":\"fsr3_error\",\"what\":\"layout\",\"got\":%zd}", got);
 		return false;
 	}
 	WireLayoutReply rep {kLayoutMagic, 0, {}};
@@ -387,11 +367,11 @@ bool Server::Layout() {
 		c->cmsg_len      = CMSG_LEN(sizeof(int) * kRegions);
 		std::memcpy(CMSG_DATA(c), fds, sizeof(fds));
 	}
-	const bool sent = sendmsg(m_fd, &m, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof(rep));
+	const bool sent = sendmsg(m_socket.Get(), &m, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof(rep));
 	for (int fd: fds) {
 		if (fd >= 0) close(fd); // the receiver holds its own references
 	}
-	Log("{\"event\":\"fsr3_layout\",\"ok\":%d,\"flags\":\"0x%x\",\"color\":[%u,%u,%u],\"depth\":[%u,%u,%u],\"motion\":[%u,%u,%u],"
+	LogJson("{\"event\":\"fsr3_layout\",\"ok\":%d,\"flags\":\"0x%x\",\"color\":[%u,%u,%u],\"depth\":[%u,%u,%u],\"motion\":[%u,%u,%u],"
 	    "\"output\":[%u,%u,%u]}",
 	    ok && sent ? 1 : 0, m_layout.flags, m_layout.r[kColor].w, m_layout.r[kColor].h, m_layout.r[kColor].format, m_layout.r[kDepth].w,
 	    m_layout.r[kDepth].h, m_layout.r[kDepth].format, m_layout.r[kMotion].w, m_layout.r[kMotion].h, m_layout.r[kMotion].format,
@@ -412,7 +392,7 @@ bool Server::Layout() {
 	    (cai.commandPool = m_pool, m_vk.vkAllocateCommandBuffers(m_vk.device, &cai, &m_cmd) != VK_SUCCESS) ||
 	    m_vk.vkCreateFence(m_vk.device, &fci, nullptr, &m_fence) != VK_SUCCESS ||
 	    (m_vk.timestamps && m_vk.vkCreateQueryPool(m_vk.device, &qci, nullptr, &m_queries) != VK_SUCCESS)) {
-		Log("{\"event\":\"fsr3_error\",\"what\":\"command objects\"}");
+		LogJson("{\"event\":\"fsr3_error\",\"what\":\"command objects\"}");
 		return false;
 	}
 	if (const char* p = std::getenv("KYTY_FSR3_TIMING_CSV"); p != nullptr && p[0] != 0) { // diagnostic: one line a frame
@@ -430,7 +410,7 @@ bool Server::EnsureContext() {
 	std::memset(m_scratch.get(), 0, scratch);
 	VkDeviceContext dc {m_vk.device, m_vk.physical, m_vk.vkGetDeviceProcAddr};
 	if (ffxGetInterfaceVK(&m_backend, ffxGetDeviceVK(&dc), m_scratch.get(), scratch, FFX_FSR3UPSCALER_CONTEXT_COUNT) != FFX_OK) {
-		Log("{\"event\":\"fsr3_error\",\"what\":\"ffxGetInterfaceVK\"}");
+		LogJson("{\"event\":\"fsr3_error\",\"what\":\"ffxGetInterfaceVK\"}");
 		return false;
 	}
 	FfxFsr3UpscalerContextDescription cd {};
@@ -445,7 +425,7 @@ bool Server::EnsureContext() {
 	const FfxErrorCode   e  = ffxFsr3UpscalerContextCreate(&m_ctx, &cd);
 	FfxEffectMemoryUsage mu {};
 	if (e == FFX_OK) ffxFsr3UpscalerContextGetGpuMemoryUsage(&m_ctx, &mu);
-	Log("{\"event\":\"fsr3_context\",\"status\":%d,\"version\":\"%d.%d.%d\",\"flags\":\"0x%x\",\"max_render\":[%u,%u],\"output\":[%u,%u],"
+	LogJson("{\"event\":\"fsr3_context\",\"status\":%d,\"version\":\"%d.%d.%d\",\"flags\":\"0x%x\",\"max_render\":[%u,%u],\"output\":[%u,%u],"
 	    "\"memory_mib\":%.1f,\"aliasable_mib\":%.1f,\"ms\":%.1f}",
 	    static_cast<int>(e), FFX_FSR3UPSCALER_VERSION_MAJOR, FFX_FSR3UPSCALER_VERSION_MINOR, FFX_FSR3UPSCALER_VERSION_PATCH, cd.flags,
 	    cd.maxRenderSize.width, cd.maxRenderSize.height, cd.maxUpscaleSize.width, cd.maxUpscaleSize.height,
@@ -454,7 +434,7 @@ bool Server::EnsureContext() {
 	if (!m_ctx_ok) return false;
 	FfxFsr3UpscalerSharedResourceDescriptions sd {};
 	if (ffxFsr3UpscalerGetSharedResourceDescriptions(&m_ctx, &sd) != FFX_OK) {
-		Log("{\"event\":\"fsr3_error\",\"what\":\"shared resource descriptions\"}");
+		LogJson("{\"event\":\"fsr3_error\",\"what\":\"shared resource descriptions\"}");
 		ffxFsr3UpscalerContextDestroy(&m_ctx);
 		return m_ctx_ok = false;
 	}
@@ -472,7 +452,7 @@ bool Server::EnsureContext() {
 		}
 		bytes += m_shared[i].size;
 	}
-	Log("{\"event\":\"fsr3_shared\",\"mib\":%.1f}", static_cast<double>(bytes) / 1048576.0);
+	LogJson("{\"event\":\"fsr3_shared\",\"mib\":%.1f}", static_cast<double>(bytes) / 1048576.0);
 	return true;
 }
 
@@ -545,7 +525,7 @@ int Server::Frame(const WireFrame& f, WireDone* d) {
 	dd.enableSharpening        = f.sharpen != 0 && f.sharpness >= 0 && f.sharpness <= 1;
 	dd.sharpness               = dd.enableSharpening ? f.sharpness : 0.0f;
 	if (m_frames == 0) {
-		Log("{\"event\":\"fsr3_camera\",\"camera\":\"%s\",\"near\":%g,\"far\":%g,\"fov\":%g,\"meters\":%g,\"sharpen\":%d,\"sharpness\":%g}",
+		LogJson("{\"event\":\"fsr3_camera\",\"camera\":\"%s\",\"near\":%g,\"far\":%g,\"fov\":%g,\"meters\":%g,\"sharpen\":%d,\"sharpness\":%g}",
 		    cam ? "title" : "default", dd.cameraNear, dd.cameraFar, dd.cameraFovAngleVertical, dd.viewSpaceToMetersFactor,
 		    dd.enableSharpening ? 1 : 0, dd.sharpness);
 	}
@@ -553,7 +533,7 @@ int Server::Frame(const WireFrame& f, WireDone* d) {
 	if (m_queries != VK_NULL_HANDLE) m_vk.vkCmdWriteTimestamp(m_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_queries, 1);
 	m_vk.vkEndCommandBuffer(m_cmd);
 	if (e != FFX_OK) {
-		Log("{\"event\":\"fsr3_error\",\"what\":\"dispatch\",\"status\":%d,\"invocation\":%llu}", static_cast<int>(e),
+		LogJson("{\"event\":\"fsr3_error\",\"what\":\"dispatch\",\"status\":%d,\"invocation\":%llu}", static_cast<int>(e),
 		    static_cast<unsigned long long>(f.id));
 		return 3;
 	}
@@ -565,7 +545,7 @@ int Server::Frame(const WireFrame& f, WireDone* d) {
 	// 0.45 s: inside the 0.5 s Kyty waits for a reply (the first frame of a context gets 15 s there, and its pipelines
 	// are created before this point, in EnsureContext and the dispatch's recording).
 	if (const VkResult w = m_vk.vkWaitForFences(m_vk.device, 1, &m_fence, VK_TRUE, 450'000'000ull); w != VK_SUCCESS) {
-		Log("{\"event\":\"fsr3_error\",\"what\":\"fence\",\"result\":%d,\"invocation\":%llu}", static_cast<int>(w),
+		LogJson("{\"event\":\"fsr3_error\",\"what\":\"fence\",\"result\":%d,\"invocation\":%llu}", static_cast<int>(w),
 		    static_cast<unsigned long long>(f.id));
 		return 5;
 	}
@@ -588,7 +568,7 @@ int Server::Frame(const WireFrame& f, WireDone* d) {
 		std::sort(s.begin(), s.end());
 		double sum = 0;
 		for (float v: s) sum += v;
-		Log("{\"event\":\"fsr3_timing\",\"invocation\":%llu,\"frames\":%zu,\"render\":[%u,%u],\"output\":[%u,%u],\"gpu_ms_mean\":%.3f,"
+		LogJson("{\"event\":\"fsr3_timing\",\"invocation\":%llu,\"frames\":%zu,\"render\":[%u,%u],\"output\":[%u,%u],\"gpu_ms_mean\":%.3f,"
 		    "\"gpu_ms_p50\":%.3f,\"gpu_ms_p95\":%.3f,\"gpu_ms_max\":%.3f,\"sharpen\":%d}",
 		    static_cast<unsigned long long>(f.id), s.size(), f.rw, f.rh, f.ow, f.oh, sum / static_cast<double>(s.size()),
 		    static_cast<double>(s[s.size() / 2]), static_cast<double>(s[std::min(s.size() - 1, s.size() * 95 / 100)]),
@@ -605,20 +585,20 @@ void Server::Run() {
 		WireFrame f {};
 		ssize_t   got;
 		do {
-			got = recv(m_fd, &f, sizeof(f), 0);
+			got = recv(m_socket.Get(), &f, sizeof(f), 0);
 		} while (got < 0 && errno == EINTR);
 		if (got == 0) break; // Kyty closed its end
 		if (got != static_cast<ssize_t>(sizeof(f)) || f.magic != kFrameMagic) {
-			Log("{\"event\":\"fsr3_error\",\"what\":\"frame message\",\"got\":%zd}", got);
+			LogJson("{\"event\":\"fsr3_error\",\"what\":\"frame message\",\"got\":%zd}", got);
 			break;
 		}
 		WireDone   done {kDoneMagic, 0, f.id, 0, 0, 0, 0};
 		const int  why = Frame(f, &done);
 		done.status    = why == 0 ? 0 : -1;
-		if (why != 0) Log("{\"event\":\"fsr3_frame_failed\",\"invocation\":%llu,\"why\":%d}", static_cast<unsigned long long>(f.id), why);
+		if (why != 0) LogJson("{\"event\":\"fsr3_frame_failed\",\"invocation\":%llu,\"why\":%d}", static_cast<unsigned long long>(f.id), why);
 		ssize_t sent;
 		do {
-			sent = send(m_fd, &done, sizeof(done), MSG_NOSIGNAL);
+			sent = send(m_socket.Get(), &done, sizeof(done), MSG_NOSIGNAL);
 		} while (sent < 0 && errno == EINTR);
 		if (sent != static_cast<ssize_t>(sizeof(done)) || why != 0) break;
 	}
@@ -646,67 +626,12 @@ void Server::Teardown() {
 		std::fclose(m_csv);
 		m_csv = nullptr;
 	}
-	if (m_fd >= 0) {
-		close(m_fd);
-		m_fd = -1;
-	}
 }
-
-std::mutex              g_mutex;
-std::condition_variable g_cv;
-std::thread             g_thread;
-std::shared_ptr<bool>   g_alive; // (g_mutex) this server's own: a detached earlier one that ends late must not end the next one's
 
 } // namespace
 
-int Start(LogFn log) {
-	Join(5.0); // a previous server (a switch back and forth) has gone first
-	int sv[2] {-1, -1};
-	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
-		return -1;
-	}
-	g_log = log;
-	const auto alive = std::make_shared<bool>(true);
-	{
-		std::lock_guard lock(g_mutex);
-		g_alive = alive;
-	}
-	const int server_fd = sv[1];
-	g_thread            = std::thread([server_fd, alive] {
-        pthread_setname_np(pthread_self(), "kyty_fsr3");
-        {
-            Server s(server_fd);
-            s.Run();
-        } // (its destructor releases the context, the textures and the device)
-        Log("{\"event\":\"fsr3_stopped\"}");
-        std::lock_guard lock(g_mutex);
-        *alive = false;
-        g_cv.notify_all();
-    });
-	return sv[0];
+void Serve(OwnedFd socket) {
+	Server(std::move(socket)).Run();
 }
 
-bool Join(double timeout_s) {
-	if (!g_thread.joinable()) return true;
-	std::unique_lock lock(g_mutex);
-	const bool       done = g_cv.wait_for(lock, std::chrono::duration<double>(timeout_s), [] { return g_alive == nullptr || !*g_alive; });
-	lock.unlock();
-	if (done) {
-		g_thread.join();
-	} else {
-		Log("{\"event\":\"fsr3_error\",\"what\":\"server did not stop\",\"timeout_s\":%.1f}", timeout_s);
-		g_thread.detach();
-	}
-	return done;
-}
-
-} // namespace NativeUpscaler::Fsr3
-
-#else
-
-namespace NativeUpscaler::Fsr3 {
-int  Start(LogFn) { return -1; }
-bool Join(double) { return true; }
-} // namespace NativeUpscaler::Fsr3
-
-#endif
+} // namespace Picture::Upscale::Fsr31

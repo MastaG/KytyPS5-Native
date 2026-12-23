@@ -1207,6 +1207,7 @@ if(KYTY_NATIVE_UPSCALER AND LINUX)
 	find_package(Threads REQUIRED)
 	add_executable(native_fsr3_bench EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/NativeFsr3Bench.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
 		${kyty_fsr31_upscaler_src})
 	target_include_directories(native_fsr3_bench PRIVATE ${inc_headers})
 	target_compile_definitions(native_fsr3_bench PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
