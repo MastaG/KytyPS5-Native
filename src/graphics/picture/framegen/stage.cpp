@@ -224,14 +224,19 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 	const Size output = UnpackSize(output_.load());
 	const Plan plan   = hooks_.plan(seen.choice, output);
 	// (FSR 3 reads the motion that is being measured; and a buffer that is made for the calibration alone lacks what MAKO FG would miss)
-	if (facts.measuring && (seen.choice.maker == Maker::Fsr3 || (plan.guides && images_.Ready() && !Suits(plan)))) {
+	const bool other_guides = plan.guides && IsThere(images_.State()) && !Suits(plan); // a buffer made for something else
+	if (facts.measuring && (seen.choice.maker == Maker::Fsr3 || other_guides)) {
 		if (measure_waits_.load()) return hold(Why::Memory);
 		if (measuring_.load()) return hold(Why::Measuring);
 		return; // (its own question comes first, in this look or with the game's first frame)
 	}
-	// What the last run held is not back yet. (A buffer that does not go is used again: a set of it was lost, or this game's flips do not come
-	// from the GPU, and nothing says when it is done.)
+	// What the last run held is not back yet. (A buffer that does not go is used again if it suits: a set of it was lost, or this game's flips do
+	// not come from the GPU, and nothing says when it is done.)
 	if (held_.load() || (leaving_.load() && MonoSec() - closed_at_ < kLeavingSec)) return;
+	if (other_guides) { // (this look closes it: KeepsGuides)
+		if (leaving_.load()) hold(Why::LastRun);
+		return;
+	}
 	if (plan.guides && output == Size {}) return; // (no frame of the game's could use them yet)
 
 	const bool first = seen.machine == Machine {State::Waiting};
@@ -241,7 +246,7 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 	if (const Why why = WhyNot(seen, now, need.more); why != Why::None) {
 		// (what it waited for is over but for the last seconds: no other reason for the player to read)
 		const bool nearly = why == Why::Settling || why == Why::Pressure;
-		if (nearly && (seen.machine.why == Why::Upscaler || seen.machine.why == Why::Measuring)) return;
+		if (nearly && !OfMemory(seen.machine.why)) return;
 		(void)Tell(seen, Event::Refuse, why, &now, need.more);
 		return;
 	}
@@ -346,7 +351,7 @@ void Stage::MakeToMeasure(Size output) {
 
 // Whether the buffer that is there is the one this plan would make.
 bool Stage::Suits(const Plan& plan) const {
-	return plan.guides && LayOutGuides(*plan.guides).total == images_.Layout().total;
+	return plan.guides && LayOutGuides(*plan.guides) == images_.Layout();
 }
 // Another choice keeps a buffer that suits it too: its question then leaves that out, and the game's next frames have guides at once.
 bool Stage::KeepsGuides(const Facts& facts) const {

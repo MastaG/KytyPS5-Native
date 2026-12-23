@@ -45,15 +45,20 @@ struct World {
 	    : stage({.facts = [] { return the->facts; }, .plan = Plan, .memory = [] { return the->Reads(); }, .before_guides = [] { return the->control; },
 	             .changed = [] { the->Told(); }, .own_thread = false},
 	            images, guard) {
-		the = this;
+		the           = this;
+		runtime_lines = 720;
 		g_now += 1000;
 		MonoSetSource([] { return g_now; });
 	}
 	~World() { MonoSetSource(nullptr); }
 
+	inline static uint32_t runtime_lines = 720; // KYTY_MAKO_FG_GUIDE_LINES
 	static Stage::Plan Plan(const Choice& c, Size output) {
 		Stage::Plan p;
-		if (c != kProgram) p.guides = GuideAsk {.render = {3840, 2160}, .lines = 720, .sets = kSets, .planes = 2, .without_hud = c.maker != Maker::None ? output : Size {}};
+		if (c != kProgram) {
+			p.guides = GuideAsk {.render = {3840, 2160}, .lines = c == kRuntime ? runtime_lines : 720, .sets = kSets, .planes = 2,
+			                     .without_hud = c.maker != Maker::None ? output : Size {}};
+		}
 		p.generator = {.choice = c, .program = c == kProgram, .output = output, .without_hud = true};
 		return p;
 	}
@@ -325,6 +330,47 @@ PICTURE_TEST(StageOfACalibration) { // it reads the same planes itself, with or 
 	w.facts.measuring = false;
 	w.Look(5 * kLooksASecond + 4);
 	CHECK(w.Is(State::Running) && w.kfd.freed == 1 && w.kfd.created == 2 && w.images.HasPictures()); // another buffer, with the pictures
+}
+
+PICTURE_TEST(StageAfterACalibration) { // its buffer has no pictures without HUD: a start does not take it over, however close the two are
+	for (const bool guard: {false, true}) {
+		World w(guard);
+		w.facts.measuring = true;
+		if (!guard) w.Choose(kFsr3);
+		w.Look(3);
+		CHECK(w.kfd.created == 1 && w.starts == 0);
+		w.facts.measuring = false; // it ends, and frame generation is chosen before the next look
+		if (guard) w.Choose(kFsr3);
+		w.Look(3 * kLooksASecond);
+		CHECK(w.Is(State::Running) && w.kfd.freed == 1 && w.kfd.created == 2 && w.images.HasPictures());
+	}
+}
+
+PICTURE_TEST(StageOfABufferThatStays) { // it does not suit the next choice and does not go: that one waits, and says for what
+	World w;
+	w.facts.measuring = true;
+	w.Look(2);
+	const int queued  = w.images.sets.Reserve(1); // on its way through the GPU, for long: the game loads
+	w.facts.measuring = false;
+	w.Choose(kFsr3);
+	w.Look(2 * kLooksASecond);
+	CHECK(w.Is(State::Waiting) && w.notices == 0);
+	w.Look(30 * kLooksASecond);
+	CHECK(w.Is(State::Waiting, Why::LastRun) && w.starts == 0 && w.kfd.created == 1 && w.notices == 1 && w.told == "waits: the images of its last run are still in use");
+	w.images.sets.Complete(queued);
+	w.Look(10 * kLooksASecond);
+	CHECK(w.Is(State::Running) && w.kfd.freed == 1 && w.images.HasPictures() && w.notices == 1);
+}
+
+PICTURE_TEST(StageOtherLines) { // MAKO FG with KYTY_MAKO_FG_GUIDE_LINES: FSR 3's buffer has too few for it
+	World w;
+	World::runtime_lines = 1080;
+	w.Choose(kFsr3);
+	w.Look(2);
+	CHECK(w.images.Layout().plane.h == 720);
+	w.Choose(kRuntime);
+	w.Look(3 * kLooksASecond);
+	CHECK(w.Is(State::Running) && w.made.choice == kRuntime && w.images.Layout().plane.h == 1080 && w.kfd.freed == 1);
 }
 
 PICTURE_TEST(StageOfARuntimeWhileMeasuring) { // MAKO FG measures its own motion: with a buffer of its own it need not wait for the game's

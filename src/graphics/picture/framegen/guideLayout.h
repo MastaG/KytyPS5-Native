@@ -24,6 +24,7 @@ struct GuideLayout {
 
 	[[nodiscard]] uint64_t PlaneAt(int set, uint32_t which) const { return (static_cast<uint64_t>(set) * planes + which) * plane_bytes; }
 	[[nodiscard]] uint64_t PictureAt(int i) const { return hud_base + static_cast<uint64_t>(i) * hud_bytes; }
+	friend bool            operator==(const GuideLayout&, const GuideLayout&) = default;
 };
 GuideLayout LayOutGuides(const GuideAsk&);
 

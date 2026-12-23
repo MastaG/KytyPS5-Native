@@ -25,7 +25,11 @@ enum class Why : uint8_t {
 	GpuWindow, // the GPU's window of the system's memory is full
 	Pressure,  // there is room, but the system is still busy making it
 	Settling,  // there is room, but not for long enough
+	LastRun,   // the guide buffer of the last run does not suit it, and something still uses that
 };
+constexpr bool OfMemory(Why w) {
+	return w == Why::Memory || w == Why::GpuWindow || w == Why::Pressure || w == Why::Settling;
+}
 
 enum class Event : uint8_t {
 	Chosen, // by the player, also another generator or cadence than before; or a failed one gets another try
@@ -75,7 +79,7 @@ constexpr const char* Name(State s) { // for log lines, as the next
 	return kNames[static_cast<uint8_t>(s)];
 }
 constexpr const char* Name(Why w) {
-	constexpr const char* kNames[] = {"", "hlx_starting", "measuring", "memory", "gpu_limit", "memory_pressure", "stabilizing"};
+	constexpr const char* kNames[] = {"", "hlx_starting", "measuring", "memory", "gpu_limit", "memory_pressure", "stabilizing", "last_run"};
 	return kNames[static_cast<uint8_t>(w)];
 }
 
