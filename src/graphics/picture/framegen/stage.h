@@ -39,7 +39,9 @@ public:
 		GeneratorAsk            generator; // (its output is the size of the shown frames, once they are known)
 		uint64_t                more = 0; // bytes that other parts allocate for it
 	};
-	struct Hooks { // called on the stage's thread, without a lock; `changed` also on the one that chooses
+	// Called without a lock. On the stage's thread, but `plan` also where CostMiB is asked, and `changed` where the state was changed: that is also
+	// whoever calls Choose, and PRESENT (Allowed, FramesAre, Lost).
+	struct Hooks {
 		Facts (*facts)()                                  = nullptr;
 		Plan (*plan)(const Choice& choice, Size output)   = nullptr; // maker None: what a calibration alone needs
 		Memory::SystemMemory (*memory)()                  = nullptr; // with the GPU's

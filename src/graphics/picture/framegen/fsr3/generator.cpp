@@ -338,8 +338,8 @@ bool Generator::Generate(vk::CommandBuffer command, const Target& real, const Ta
 void Generator::Submitted(uint64_t tick) {
 	auto& i = *m_impl;
 	i.held.Submitted(tick);
-	// After a failure nothing is generated any more, and the presenter keeps the generator until the player changes the setting. What it held
-	// goes now: not earlier, for the submission may use it.
+	// After a failure nothing is generated any more, and the presenter keeps the generator until the stage has given up on it (2 s). What it
+	// held goes now: not earlier, for the submission may use it.
 	if (i.health.Failed() && !std::exchange(i.freed, true)) i.FreeAll();
 }
 void Generator::Retire(const std::function<bool(uint64_t)>& done) {
