@@ -1458,7 +1458,7 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 		// chose (KYTY_FRAMEGEN_PACE=0: a waiting real frame comes first, and the flip at the next tick, so the title runs at half the refresh rate).
 		const uint32_t shown_hz = Vrr::DisplayHz();
 		double         lead     = 0;
-		if (DisplayVblank::Reading display; Graphics::FrameGen::Enabled() && DisplayVblank::Read(&display)) {
+		if (DisplayVblank::Reading display; Graphics::FrameGen::Enabled() && !Vrr::InUseOnDisplay() && DisplayVblank::Read(&display)) {
 			lead = DisplayVblank::Before(std::chrono::duration<double>(frame_begin.time_since_epoch()).count(), std::chrono::duration<double>(period).count(), display);
 		}
 		bool presented = m_presenter.FixedRefresh(Vrr::RefreshesPerVblank(hz, shown_hz), lead);
@@ -1492,13 +1492,12 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 		total_wait += period - (Clock::now() - frame_begin);
 		// A tick that came on time keeps its lead to the display's vblank (DisplayVblank); one that is
 		// catching up says nothing about the timer's phase.
-		if (const double lead = DisplayVblank::Lead(); lead > 0 && on_time) {
+		if (const auto follow = DisplayVblank::Chosen(); follow.follow && on_time) {
 			DisplayVblank::Reading display;
-			if (DisplayVblank::Read(&display)) {
-				const double tick = std::chrono::duration<double>(frame_begin.time_since_epoch()).count();
-				const double step = DisplayVblank::Correction(tick, std::chrono::duration<double>(period).count(), display, lead, 0.0005);
-				total_wait += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(step));
-			}
+			const bool             read = DisplayVblank::Read(&display);
+			const double           tick = std::chrono::duration<double>(frame_begin.time_since_epoch()).count();
+			const double step = DisplayVblank::Step(tick, std::chrono::duration<double>(period).count(), read ? &display : nullptr, Vrr::InUseOnDisplay(), shown_hz, follow.lead);
+			total_wait += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(step));
 		}
 		if (total_wait.count() < 0) {
 			Common::DebugCounters::Add(Common::DebugCounters::Counter::LateVblanks);

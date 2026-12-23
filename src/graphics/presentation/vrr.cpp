@@ -193,6 +193,10 @@ bool Active() {
 	return mode == 1 || (mode < 0 && g_gamescope_vrr.load(std::memory_order_relaxed));
 }
 
+bool InUseOnDisplay() {
+	return g_gamescope_vrr.load(std::memory_order_relaxed);
+}
+
 uint32_t DisplayHz() {
 	return KnownHz(g_display_hz.load(std::memory_order_relaxed), g_window_hz.load(std::memory_order_relaxed));
 }

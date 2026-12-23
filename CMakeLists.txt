@@ -562,6 +562,7 @@ target_include_directories(game_restart_tests PRIVATE ${inc_headers})
 
 add_executable(video_out_vrr_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/VideoOutVrrTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/presentation/displayVblank.cpp"
 )
 target_include_directories(video_out_vrr_tests PRIVATE ${inc_headers})
 

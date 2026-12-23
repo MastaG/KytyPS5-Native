@@ -15,12 +15,19 @@
 
 namespace Libs::VideoOut::DisplayVblank {
 
-double Lead() {
-	static const double lead = [] {
-		const char* v = std::getenv("KYTY_VBLANK_LEAD_MS");
-		return (v == nullptr || v[0] == '\0' ? 0.0 : std::atof(v)) * 1e-3;
-	}();
-	return lead;
+Settings SettingsFrom(const char* follow, const char* lead_ms) {
+	Settings   s;
+	const auto set = [](const char* v) { return v != nullptr && v[0] != '\0'; };
+	if (set(lead_ms)) {
+		s.lead = std::clamp(std::atof(lead_ms), 0.0, 100.0) * 1e-3;
+	}
+	s.follow = s.lead > 0 && !(set(follow) && follow[0] == '0');
+	return s;
+}
+
+Settings Chosen() {
+	static const Settings settings = SettingsFrom(std::getenv("KYTY_VBLANK_FOLLOW"), std::getenv("KYTY_VBLANK_LEAD_MS"));
+	return settings;
 }
 
 #if defined(__linux__)
@@ -60,9 +67,9 @@ struct Crtc {
 					if (Sequence(c, crtcs[i], &seq)) {
 						fd = c;
 						id = crtcs[i];
-						if (Lead() > 0) {
+						if (Chosen().follow) {
 							std::fprintf(stderr, "video out: the vblank timer follows the display (card%d, CRTC %u), %.1f ms ahead of its vblank\n", card, id,
-							             Lead() * 1e3);
+							             Chosen().lead * 1e3);
 						}
 					}
 				}
@@ -78,6 +85,7 @@ struct Crtc {
 
 bool Read(Reading* out) {
 	static Crtc crtc;
+	static int  lost = 0; // readings in a row
 	if (!crtc.searched) {
 		crtc.Find();
 	}
@@ -85,7 +93,14 @@ bool Read(Reading* out) {
 		return false;
 	}
 	drm_crtc_get_sequence seq {};
-	if (!Crtc::Sequence(crtc.fd, crtc.id, &seq)) {
+	if (Crtc::Sequence(crtc.fd, crtc.id, &seq)) {
+		lost = 0;
+	} else {
+		if (++lost == 300) { // five seconds: another controller drives the display now
+			::close(crtc.fd);
+			crtc = {};
+			lost = 0;
+		}
 		crtc.base_seq = 0; // the display is off or its mode is changing: measure again once it is back
 		crtc.period   = 0;
 		return false;
