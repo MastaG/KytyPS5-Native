@@ -6,6 +6,7 @@
 #include <thread>
 
 #include <fcntl.h>
+#include <unistd.h>
 
 using Picture::FrameGen::Mako::Timeline;
 

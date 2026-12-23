@@ -4,6 +4,7 @@
 #include "picture/fakeKfd.h"
 #include "picture/fakeServer.h"
 
+#include <chrono>
 #include <functional>
 #include <string>
 #include <thread>
