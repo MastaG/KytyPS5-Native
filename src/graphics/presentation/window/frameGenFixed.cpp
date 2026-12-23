@@ -208,7 +208,6 @@ void FixedFrameGen::GiveUp(const Frame* kept) {
 	if (m_cadence.HoldsReal() && m_real != kept) m_common.host.frames.Release(m_real);
 	m_common.counts.Break();
 	m_cadence.RealGone();
-	m_pace.GivenUp();
 }
 
 } // namespace Libs::Graphics

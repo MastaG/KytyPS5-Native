@@ -51,9 +51,6 @@ public:
 	void Shown(double now);
 	// ... so long after its time.
 	[[nodiscard]] double Late(double now) const { return now - due_; }
-	// The waiting real frame is not shown any more. Its time must not become that of the next one, which may be another generator's and unpaced.
-	void GivenUp() { wait_ = 0; }
-
 	// The display's shortest frame: the real one stays at least that long (and 0.1 ms) behind, or the generated one would be cut short. True when
 	// this changed the shortest wait.
 	bool   SetShortestFrame(double seconds);
