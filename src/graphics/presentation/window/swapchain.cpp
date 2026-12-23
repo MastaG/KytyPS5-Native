@@ -857,7 +857,7 @@ void Swapchain::Create() {
 	              create_info.presentMode) == surface.present_modes.end()) {
 		LOGF("warning: requested present mode is unavailable; falling back to Fifo\n");
 		const std::string asked = create_info.presentMode == vk::PresentModeKHR::eMailbox ? "Mailbox" : "Immediate"; // (the Present mode row's names)
-		Picture::Control::ReportFallback("present_mode", asked, "FIFO", "the screen does not support " + asked);            // (G47 E4)
+		Picture::Control::ReportFallback("present_mode", asked, "FIFO", "the screen does not support " + asked);         // (G47 E4)
 		create_info.presentMode = vk::PresentModeKHR::eFifo;
 	}
 	create_info.clipped = VK_TRUE;

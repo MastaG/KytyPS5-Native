@@ -2,13 +2,13 @@
 // generated header against the JSON, one block per title of image-pipeline-design.md section 8, agreement with the
 // engine's own predicates where they are callable here (loader/pssrUnlock.h, loader/renderResolution.h), the memory
 // table, the menu-file migration.
+#include "graphics/picture/control/fallbackStore.h"
+#include "graphics/picture/control/imageOptions.h"
 #include "graphics/picture/control/imageOptionsCatalog.h"
 #include "graphics/picture/control/menuFile.h"
 #include "graphics/picture/control/optionCosts.h"
 #include "graphics/picture/control/planFile.h"
 #include "graphics/picture/control/statusLine.h"
-#include "graphics/picture/control/fallbackStore.h"
-#include "graphics/picture/control/imageOptions.h"
 #include "loader/pssrUnlock.h"
 #include "loader/renderResolution.h"
 #include "graphics/presentation/makoModel.h"

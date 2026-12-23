@@ -148,7 +148,7 @@ bool ResizeTier3(uint64_t base, uint64_t size, int h) {
 			::printf("render fixed tier: tier 3's size at 0x%llx is not as analysed: not resized\n", static_cast<unsigned long long>(s.rva));
 			std::fflush(stdout);
 			Picture::Control::ReportFallback("render", std::to_string(h) + "p", "the game's own size",
-			                              "in this version of the game only 1368p, 1872p and 2160p work"); // (G47 B13; the game's own tiers)
+			                                 "in this version of the game only 1368p, 1872p and 2160p work"); // (G47 B13; the game's own tiers)
 			return false;
 		}
 	}

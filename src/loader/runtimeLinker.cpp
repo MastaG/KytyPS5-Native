@@ -404,7 +404,7 @@ void LiveRenderScaleSetup(const Program* program) {
 				const std::string asked = c.kind == RenderResolution::Kind::Fixed ? std::to_string(c.value) + "p" : "Scale " + std::to_string(c.value) + " %";
 				::printf("render resolution: the start's render preset is %s (%d lines), %s was asked for\n", pre != nullptr ? pre : "not set", ph, asked.c_str());
 				Picture::Control::ReportFallback("render", asked, ph > 0 ? std::to_string(ph) + "p" : "the upscaler's own size",
-				                              "with a Kyty upscaler the game starts only at sizes Kyty has for it");
+				                                 "with a Kyty upscaler the game starts only at sizes Kyty has for it");
 			}
 		}
 	}

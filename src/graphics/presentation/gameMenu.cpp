@@ -5,13 +5,13 @@
 #include "graphics/presentation/menuUserName.h"
 
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/picture/control/fallbackStore.h"
+#include "graphics/picture/control/imageOptions.h"
 #include "graphics/picture/control/imageOptionsCatalog.h"
 #include "graphics/picture/control/menuFile.h"
 #include "graphics/picture/control/optionCosts.h"
 #include "graphics/picture/control/planFile.h"
 #include "graphics/picture/control/statusLine.h"
-#include "graphics/picture/control/fallbackStore.h"
-#include "graphics/picture/control/imageOptions.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
@@ -5004,8 +5004,8 @@ void MigrateMenuFile() {
 	const char* path = std::getenv("KYTY_MENU_SETTINGS");
 	if (path == nullptr || path[0] == '\0') return;
 	Picture::Control::MenuLines lines;
-	std::string              raw;
-	FILE*                    f = std::fopen(path, "r");
+	std::string                 raw;
+	FILE*                       f = std::fopen(path, "r");
 	if (f == nullptr) return;
 	char line[512];
 	while (std::fgets(line, sizeof(line), f) != nullptr && lines.size() < 256) {

@@ -75,7 +75,7 @@ void Report(const char* format, ...) {
 	while (!text.empty() && text.back() == '\n') text.pop_back();
 	if (text.size() > 5 && text.compare(text.size() - 5, 5, "; off") == 0) {
 		Picture::Control::ReportFallback("framegen", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "Off",
-		                              g_made_frame ? "it stopped by itself" : "it could not start");
+		                                 g_made_frame ? "it stopped by itself" : "it could not start");
 	}
 }
 
@@ -794,7 +794,7 @@ struct Generator::Impl {
 				told_format = static_cast<int>(real.format), told_w = real.extent.width, told_h = real.extent.height;
 				Report("frames not taken: format %s, %ux%u\n", vk::to_string(real.format).c_str(), real.extent.width, real.extent.height);
 				Picture::Control::ReportFallback("framegen", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "Off",
-				                              "it can't use this game's picture format");
+				                                 "it can't use this game's picture format");
 			}
 			return false;
 		}

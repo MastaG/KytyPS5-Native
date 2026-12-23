@@ -48,7 +48,7 @@ struct State {
 			}
 			if (static_cast<Value>(i) == Value::Sharpen) { // (the Sharpening row's; a Kyty upscaler takes it over later)
 				const int step = Picture::Control::StartSharpen(std::getenv("KYTY_SHARPEN"), std::getenv("KYTY_UPSCALER"),
-				                                             std::getenv("KYTY_UPSCALER_SHARPNESS"), std::getenv("KYTY_POSTFX_SHARPEN"));
+				                                                std::getenv("KYTY_UPSCALER_SHARPNESS"), std::getenv("KYTY_POSTFX_SHARPEN"));
 				sharpen_step.store(step, std::memory_order_relaxed);
 				v = Picture::Control::PostFxSharpen(step);
 			} else if (const char* e = std::getenv(kNames[i]); e != nullptr && e[0] != '\0') {
