@@ -347,11 +347,12 @@ Frames::FramePtr Frames::Claim(uint64_t packet, uint64_t shader) {
 	if (it == pending_.end()) return nullptr;
 	auto s = *it;
 	pending_.erase(it);
+	FramesWait();
 	if (s->job_packets[0] != 0) calls_.fetch_add(1, std::memory_order_release);
 	return s;
 }
 bool Frames::Take(uint64_t packet, uint64_t shader, bool compute_ring, bool reader, Boundary* out) {
-	if (!choices_.Offered()) return false;
+	if (!waits_.load(std::memory_order_acquire) || !choices_.Offered()) return false;
 	const QuietLock lock(mutex_);
 	const auto      s = Claim(packet, shader);
 	if (s == nullptr) return false;
@@ -366,7 +367,7 @@ uint64_t Frames::StallStampAt(uint64_t id, unsigned which) const {
 }
 
 bool Frames::SkipDispatch(uint64_t packet) {
-	if (!DropsPasses() && !upscaler_.GameMemory().Away()) return false;
+	if (!waits_.load(std::memory_order_acquire) || (!DropsPasses() && !upscaler_.GameMemory().Away())) return false;
 	const QuietLock lock(mutex_);
 	const auto drops = [](Frame& s) { return s.passes_dropped = true; };
 	// A TAA whose result a later pass converts: the upscaler takes that pass's place, and then nobody reads what the TAA itself writes.
