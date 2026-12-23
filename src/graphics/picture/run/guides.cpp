@@ -9,7 +9,6 @@
 #include <utility>
 #include <vector>
 
-#include "graphics/native_gpu/imagePipeline.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/calibration/calibrator.h"
 #include "graphics/picture/adapters/guideCopy.h"
@@ -219,7 +218,7 @@ uint32_t FgDepthFlags() {
 void SetFrameGen(FrameGenMode m) {
 	namespace MF = Picture::Control::Mako; // (Selected: the device has the semaphore its own program needs)
 	if (m != FrameGenMode::Off && (IsMako(m) ? !(MF::Selected() || (MF::LocalSelected() && TitleSupported())) : !TitleSupported())) return;
-	if (!(Prof().framegen.dynamic_only && m == FrameGenMode::Fsr3)) ImagePipeline::ClearFallback("framegen_cadence"); // (runs as asked)
+	if (!(Prof().framegen.dynamic_only && m == FrameGenMode::Fsr3)) Control::ClearFallback("framegen_cadence"); // (runs as asked)
 	if (Prof().framegen.dynamic_only && m == FrameGenMode::Fsr3) {
 		m = FrameGenMode::Fsr3Dynamic;
 		ReportDynamicFrameGen();

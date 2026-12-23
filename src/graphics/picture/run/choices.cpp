@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <utility>
 
-#include "graphics/native_gpu/imagePipeline.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/composite/renderSize.h"
 #include "graphics/picture/base/base.h"
@@ -64,11 +63,11 @@ void ApplySharpen() {
 	const bool         kyty = up != UpscalerKind::Game;
 	g_choices.Change([&](Choices& c) { c.sharpness = kyty ? step : -1; });
 	PostFx::SetSharpenStep(step, kyty);
-	LogJson("{\"event\":\"sharpen\",\"step\":%d,\"to\":\"%s\",\"upscaler\":\"%s\",\"cas\":%d}", step, ImagePipeline::SharpenTarget(step, kyty),
+	LogJson("{\"event\":\"sharpen\",\"step\":%d,\"to\":\"%s\",\"upscaler\":\"%s\",\"cas\":%d}", step, Control::SharpenTarget(step, kyty),
 	        UpscalerName(up), !kyty && step > 0 ? step * 10 : 0);
 }
 void ReportDynamicFrameGen() {
-	ImagePipeline::ReportFallback("framegen_cadence", FrameGenName(FrameGenMode::Fsr3), FrameGenName(FrameGenMode::Fsr3Dynamic),
+	Control::ReportFallback("framegen_cadence", FrameGenName(FrameGenMode::Fsr3), FrameGenName(FrameGenMode::Fsr3Dynamic),
 	                              "this game supports only the dynamic mode");
 }
 

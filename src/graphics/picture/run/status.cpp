@@ -9,7 +9,6 @@
 #include <nlohmann/json.hpp>
 
 #include "graphics/native_gpu/frameLedgerHooks.h"
-#include "graphics/native_gpu/imagePipeline.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/composite/renderSize.h"
 #include "graphics/picture/adapters/frameFit.h"
@@ -84,9 +83,9 @@ Control::UpscalerFacts UpscalerFactsNow() {
 
 void Report(const char* row, const std::optional<Control::Shortfall>& s) {
 	if (s) {
-		ImagePipeline::ReportFallback(row, s->asked, s->running, s->why, s->waits);
+		Control::ReportFallback(row, s->asked, s->running, s->why, s->waits);
 	} else {
-		ImagePipeline::ClearFallback(row);
+		Control::ClearFallback(row);
 	}
 }
 

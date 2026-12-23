@@ -10,7 +10,6 @@
 #include <string>
 #include <thread>
 
-#include "graphics/native_gpu/imagePipeline.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/hud/ways.h"
@@ -265,7 +264,7 @@ void PoolTakeSoon() {
 
 // What an upscaler takes at these heights (image-options.json, "memory"). -1: not known.
 long NeedMiB(UpscalerKind up, int render_h, int output_h) {
-	return ImagePipeline::UpscalerNeedMiB(up, render_h, output_h, g_fit.On());
+	return Control::UpscalerNeedMiB(up, render_h, output_h, g_fit.On());
 }
 // Whether `up` fits beside the title. `given_back`: what goes back before it starts.
 Memory::Room RoomFor(UpscalerKind up, int render_h, int output_h, long given_back, const char* where) {
