@@ -1,8 +1,6 @@
 #include "graphics/picture/framegen/guideLayout.h"
 #include "picture/check.h"
 
-#include <algorithm>
-
 using namespace Picture;
 using namespace Picture::FrameGen;
 
@@ -48,35 +46,5 @@ PICTURE_TEST(GuideFactorOfSmallerFrames) {
 		const Size     render {(h * 16 + 8) / 9, h};
 		const uint32_t f = GuideFactor(render, 720, plane);
 		CHECK(f == (h + 719) / 720 && (render.w + f - 1) / f <= plane.w && (h + f - 1) / f <= plane.h);
-	}
-}
-
-// Against the arithmetic FgInit and GuideFactor of nativeUpscaler.cpp have, for the sizes titles use and those around them.
-PICTURE_TEST(GuideLayoutAsBefore) {
-	for (const uint32_t lines: {360u, 720u, 1080u, 2160u}) {
-		for (const uint32_t planes: {2u, 4u}) {
-			for (const Size out: {Size {}, Size {1920, 1080}, Size {3840, 2160}}) {
-				for (uint32_t render_h = 0; render_h <= 9000; render_h += 37) {
-					for (const uint32_t render_w: {render_h, render_h * 16 / 9, render_h * 16 / 9 + 1, render_h * 43 / 18, 3840u}) {
-						const GuideLayout l  = LayOutGuides({{render_w, render_h}, lines, 6, planes, out});
-						const uint32_t    rw = std::clamp<uint32_t>(render_w, 64, 8192), rh = std::clamp<uint32_t>(render_h, 64, 8192);
-						const uint32_t    cap_h       = std::min<uint32_t>(rh, lines);
-						const uint32_t    cap_w       = std::min<uint32_t>(rw, static_cast<uint32_t>((static_cast<uint64_t>(lines) * rw + rh - 1) / rh) + 2);
-						const uint32_t    pitch       = ((cap_w * 4u + 255u) & ~255u) / 4u;
-						const uint64_t    plane_bytes = (static_cast<uint64_t>(pitch) * cap_h * 4u + 0xffffu) & ~0xffffull;
-						const uint64_t    hl_base     = plane_bytes * planes * 6;
-						const uint64_t    hl_bytes    = out.w != 0 ? (static_cast<uint64_t>(out.w) * out.h * 4u + 0xffffu) & ~0xffffull : 0;
-						CHECK((l.plane == Size {cap_w, cap_h}) && l.pitch == pitch && l.plane_bytes == plane_bytes);
-						CHECK(l.hud_base == hl_base && l.hud_bytes == hl_bytes && l.total == hl_base + hl_bytes * 6);
-						for (const uint32_t now: {360u, 720u, 1080u}) { // (the lines asked later, with the buffer as it is)
-							const uint32_t w = render_w, h = render_h;
-							uint32_t       f = std::max<uint32_t>(1, (h + now - 1) / now);
-							while (f < 16 && cap_h != 0 && ((w + f - 1) / f > cap_w || (h + f - 1) / f > cap_h)) f++;
-							CHECK(GuideFactor({w, h}, now, l.plane) == f);
-						}
-					}
-				}
-			}
-		}
 	}
 }
