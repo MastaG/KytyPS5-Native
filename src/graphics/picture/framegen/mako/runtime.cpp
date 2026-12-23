@@ -84,7 +84,7 @@ private:
 	bool           Hdr() const { return m_format == kHdr10; }
 	ScreenSize     Screen() const { return {static_cast<int32_t>(m_extent.width), static_cast<int32_t>(m_extent.height)}; }
 	Passes::Groups ScreenGroups() const { return Passes::Tiles8(m_extent.width, m_extent.height); }
-	Dump::Shape    DumpShape() const { return {m_extent, m_flow_size.w, m_flow_size.h, m_format, m_mask.size}; }
+	Dump::Shape    DumpShape() const { return {m_extent, m_flow_size.w, m_flow_size.h, m_format}; }
 
 	GraphicContext&       m_graphics;
 	CommandScheduler&     m_scheduler;
@@ -102,11 +102,11 @@ private:
 	GpuBuffer     m_weights, m_camera; // MAKO FG's weights; its camera-motion block, all zero
 	History       m_history;
 	HistoryImages m_images {m_graphics};
-	GpuBuffer     m_mask; // of the HUD, all zero: with a picture without HUD at hand, the HUD is put back instead
+	GpuBuffer     m_mask; // of the HUD, as MAKO FG's compositor reads it: zeros from its making on, for the HUD is put back instead (Paste)
 	GpuBuffer     m_flow; // the flow tensor
 	vk::Extent2D  m_extent {};
 	vk::Format    m_format = vk::Format::eUndefined;
-	bool          m_clear  = false; // the mask is new
+	bool          m_clear  = false; // the mask is new, with anything in it
 
 	// The last pair's flow, made again when a frame at another time is asked for.
 	Size          m_flow_size;
@@ -335,10 +335,6 @@ bool Runtime::MakeFlow(vk::CommandBuffer command, const Passes::Sets& sets, cons
 	// motion over two frames.)
 	const bool measure = m_measure && !m_optical_flow.Failed() && sample == Dump::Sample::None;
 	if (!measure) m_passes.RecordFlow(command, sets, m_flow_made);
-	if (m_settings.hud.on) {
-		command.fillBuffer(m_mask.buffer, 0, VK_WHOLE_SIZE, 0);
-		PassBarrier(command);
-	}
 	const bool without_hud = m_images.Has(2) && TakeHudless(command, sets, f);
 	if (measure) {
 		const OpticalFlow::Frame picture {m_images.Image(m_history.Older()), m_extent, m_format};
@@ -388,7 +384,7 @@ void Runtime::Output(vk::CommandBuffer command, const FrameRef& output, float t)
 		PasteHud(command, sets, output);
 	}
 	if (output.view) {
-		m_dump.Record(command, {m_images.Image(m_history.Older()), m_images.Image(m_history.Newer()), output.image, m_flow.buffer, m_mask.buffer}, DumpShape());
+		m_dump.Record(command, {m_images.Image(m_history.Older()), m_images.Image(m_history.Newer()), output.image, m_flow.buffer}, DumpShape());
 	}
 }
 
@@ -424,13 +420,11 @@ void Runtime::FillUncovered(vk::CommandBuffer command, const Passes::Sets& sets,
 	const ScreenSize flow {static_cast<int32_t>(m_flow_size.w), static_cast<int32_t>(m_flow_size.h)};
 	const struct {
 		ScreenSize size, flow;
-		uint32_t   plane;    // values a plane of the flow tensor
-		uint32_t   mask_row; // words
-		uint32_t   use_mask;
-	} constants {Screen(), flow, m_flow_size.w * m_flow_size.h, (m_extent.width + 3) / 4, m_settings.hud.on ? 1u : 0u};
+		uint32_t   plane; // values a plane of the flow tensor
+	} constants {Screen(), flow, m_flow_size.w * m_flow_size.h};
 	m_passes.Record(command, sets, Pass::Fill,
 	                {Passes::Storage(output.view), m_passes.Sampled(m_images.View(m_history.Older())), m_passes.Sampled(m_images.View(m_history.Newer())),
-	                 Passes::Whole(m_flow.buffer), Passes::Whole(m_mask.buffer)},
+	                 Passes::Whole(m_flow.buffer)},
 	                constants, ScreenGroups());
 }
 

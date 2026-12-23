@@ -3,7 +3,6 @@
 //   Copy       makoCopy.comp      the real frame into the history
 //   Flow       makoFlow.comp      the title's motion and depth into the flow tensor
 //   Transport  transport.spv      MAKO FG's compositor: the generated frame (not Kyty's: model.h)
-//   HudMask    makoHud.comp       the mask of the HUD's pixels; made, but nothing records it: the mask stays empty (runtime.cpp)
 //   Fill       makoFill.comp      what only one of the two real frames shows, from that frame alone
 //   Hudless    makoHudless.comp   the title's picture without HUD into the history
 //   Paste      makoHudPaste.comp  the HUD back on the generated frame
@@ -25,7 +24,7 @@ class CommandScheduler;
 
 namespace Picture::FrameGen::Mako {
 
-enum class Pass : uint8_t { Copy, Flow, Transport, HudMask, Fill, Hudless, Paste, Count };
+enum class Pass : uint8_t { Copy, Flow, Transport, Fill, Hudless, Paste, Count };
 
 class Passes {
 public:
@@ -69,7 +68,7 @@ private:
 		vk::DescriptorSetLayout         set  = nullptr;
 		vk::PipelineLayout              pipe = nullptr;
 	};
-	enum class Program : uint8_t { Copy, Flow, TransportSdr, TransportHdr, HudMask, Fill, Hudless, PasteSdr, PasteHdr, Count };
+	enum class Program : uint8_t { Copy, Flow, TransportSdr, TransportHdr, Fill, Hudless, PasteSdr, PasteHdr, Count };
 	static Program Of(Pass pass, bool hdr);
 
 	bool MakeLayout(Pass pass, std::initializer_list<vk::DescriptorType> types, uint32_t push_bytes);

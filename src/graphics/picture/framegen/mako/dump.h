@@ -1,12 +1,12 @@
 // Raw dumps of what MAKO FG reads and makes, for measuring the picture (diagnostic, off by default). DumpSettings says when.
 //
 // Each dump is a set of files: frame A, frame B and the generated frame (4 bytes a pixel, the frame's format), the flow tensor (8 planes of
-// fp32) and the mask, with a .txt of sizes and format. One host-visible buffer while a dump is due, freed after the last.
+// fp32), with a .txt of sizes and format. One host-visible buffer while a dump is due, freed after the last.
 //
 // Held out: each dump measures the generated frame against a real one. Of three real frames N, N+1, N+2, N+1 is copied to the dump and kept
 // out of the history; MAKO FG then generates the frame between N and N+2 at t = 0.5 with the flow from N+2's guides at twice their motion
 // scale (the motion over N..N+2 taken as twice N+1..N+2's: constant motion assumed). Written: a (N), b (N+2), gen (the estimate of N+1) and
-// ref (the real N+1); no flow or mask. N+1 gets no generated frame and the estimate is shown in its place: a visible step per sample, for
+// ref (the real N+1); no flow. N+1 gets no generated frame and the estimate is shown in its place: a visible step per sample, for
 // measuring only.
 #pragma once
 #include "graphics/host_gpu/graphicContext.h"
@@ -31,10 +31,9 @@ public:
 	void   Drop() { m_sample = Sample::None; } // the sample under way cannot be used
 
 	struct Shape {
-		vk::Extent2D   extent;
-		uint32_t       flow_w = 0, flow_h = 0;
-		vk::Format     format     = vk::Format::eUndefined;
-		vk::DeviceSize mask_bytes = 0;
+		vk::Extent2D extent;
+		uint32_t     flow_w = 0, flow_h = 0;
+		vk::Format   format = vk::Format::eUndefined;
 	};
 	// N+1 into the dump. False: there is no buffer, and the frame is an ordinary one.
 	bool RecordKept(vk::CommandBuffer command, vk::Image frame, const Shape& shape);
@@ -42,7 +41,7 @@ public:
 	// Behind the passes that made a frame: a dump, if one is due.
 	struct Pictures {
 		vk::Image  a, b, generated; // in GENERAL
-		vk::Buffer flow, mask;
+		vk::Buffer flow;
 	};
 	void Record(vk::CommandBuffer command, const Pictures& pictures, const Shape& shape);
 	void Submitted(uint64_t tick);
@@ -50,7 +49,7 @@ public:
 	void Destroy();        // the GPU is done with it; what is recorded is written first
 
 private:
-	enum Part { kA, kB, kGenerated, kFlow, kMask, kReference, kParts };
+	enum Part { kA, kB, kGenerated, kFlow, kReference, kParts };
 
 	bool Due();
 	bool Reserve(const Shape& shape);

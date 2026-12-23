@@ -51,6 +51,14 @@ PICTURE_TEST(MakoRuns) {
 	}
 }
 
+// The HUD mask MAKO FG's compositor reads is zeros and stays so: it is cleared when it is made, not at every frame.
+PICTURE_TEST(MakoClearsTheMaskOnce) {
+	MakoWorld w({}, true);
+	CHECK(!w.Fixed());
+	const int fills = FakeVulkan::Fills();
+	CHECK(fills == 2 && w.Fixed() && w.Fixed() && FakeVulkan::Fills() == fills); // (the camera-motion block is the other)
+}
+
 // Motion is measured from the last frame optical flow has seen. MAKO FG moves pictures between two frames that follow each other, so after a
 // frame it did not see the title's own motion has to do for one pair.
 PICTURE_TEST(MakoMeasuresOneStep) {

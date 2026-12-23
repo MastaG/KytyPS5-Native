@@ -52,7 +52,7 @@ Dump::Sample Dump::NextFrame(bool can_start) {
 }
 
 bool Dump::Holds(int part) const {
-	return m_settings.holdout ? part != kFlow && part != kMask : part != kReference;
+	return part != (m_settings.holdout ? kFlow : kReference);
 }
 
 // The layout at these sizes, and its buffer. The reference lies first: it is there before the others.
@@ -60,9 +60,8 @@ bool Dump::Reserve(const Shape& shape) {
 	m_shape = shape;
 	for (int part: {kA, kB, kGenerated, kReference}) m_bytes[part] = vk::DeviceSize(shape.extent.width) * shape.extent.height * 4;
 	m_bytes[kFlow]       = vk::DeviceSize(shape.flow_w) * shape.flow_h * 32; // (the 8 planes MAKO FG reads)
-	m_bytes[kMask]       = shape.mask_bytes;
 	vk::DeviceSize total = 0;
-	for (int part: {kReference, kA, kB, kGenerated, kFlow, kMask}) {
+	for (int part: {kReference, kA, kB, kGenerated, kFlow}) {
 		m_offset[part] = total;
 		if (Holds(part)) total += m_bytes[part];
 	}
@@ -99,10 +98,7 @@ void Dump::Record(vk::CommandBuffer command, const Pictures& pictures, const Sha
 	picture(pictures.a, kA);
 	picture(pictures.b, kB);
 	picture(pictures.generated, kGenerated);
-	if (!m_settings.holdout) {
-		command.copyBuffer(pictures.flow, m_buffer.buffer, vk::BufferCopy {0, m_offset[kFlow], m_bytes[kFlow]});
-		command.copyBuffer(pictures.mask, m_buffer.buffer, vk::BufferCopy {0, m_offset[kMask], m_bytes[kMask]});
-	}
+	if (!m_settings.holdout) command.copyBuffer(pictures.flow, m_buffer.buffer, vk::BufferCopy {0, m_offset[kFlow], m_bytes[kFlow]});
 	vk::MemoryBarrier read {};
 	read.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
 	read.dstAccessMask = vk::AccessFlagBits::eHostRead;
@@ -128,7 +124,7 @@ void Dump::Write(bool wait) {
 }
 
 void Dump::WriteFiles() {
-	static constexpr const char* kName[kParts] {"a", "b", "gen", "flow", "mask", "ref"};
+	static constexpr const char* kName[kParts] {"a", "b", "gen", "flow", "ref"};
 	const auto*                  bytes = static_cast<const uint8_t*>(m_buffer.mapped);
 	const char*                  dir   = m_settings.dir.c_str();
 	char                         path[512];

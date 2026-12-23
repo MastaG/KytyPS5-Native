@@ -1,34 +1,14 @@
 #include "graphics/picture/framegen/fsr3/motionCheckRules.h"
 #include "picture/check.h"
+#include "picture/shaderOffsets.h"
 
 #include <cstddef>
-#include <iterator>
 #include <map>
 #include <string>
 
 #include "graphics/picture/framegen/fsr3/fgMvCheck.spv.h"
 
 using namespace Picture::FrameGen::Fsr3;
-
-namespace {
-// Where the compiled shader reads each of its push constants: the names and offsets of the struct Pc in its SPIR-V.
-std::map<std::string, size_t> ShaderOffsets() {
-	constexpr uint32_t kOpName = 5, kOpMemberName = 6, kOpMemberDecorate = 72, kOffset = 35, kHeaderWords = 5;
-	const auto text = [](const uint32_t* words) { return std::string(reinterpret_cast<const char*>(words)); };
-
-	uint32_t                        pc = 0; // the struct's id; its name comes before those of its members
-	std::map<uint32_t, std::string> names;
-	std::map<std::string, size_t>   offsets;
-	for (size_t i = kHeaderWords; i < std::size(kFgMvCheckSpv); i += kFgMvCheckSpv[i] >> 16u) {
-		const uint32_t* op   = kFgMvCheckSpv + i;
-		const uint32_t  code = op[0] & 0xffffu;
-		if (code == kOpName && text(op + 2) == "Pc") pc = op[1];
-		if (code == kOpMemberName && op[1] == pc) names[op[2]] = text(op + 3);
-		if (code == kOpMemberDecorate && op[1] == pc && op[3] == kOffset) offsets[names[op[2]]] = op[4];
-	}
-	return offsets;
-}
-} // namespace
 
 PICTURE_TEST(Fsr3CheckNumbersPlaces) {
 #define PLACE(FIELD) {#FIELD, offsetof(CheckNumbers, FIELD)}
@@ -38,7 +18,7 @@ PICTURE_TEST(Fsr3CheckNumbersPlaces) {
 	    PLACE(refine_ratio), PLACE(refine_cost), PLACE(refine_range), PLACE(con_min), PLACE(k_mv),      PLACE(refine_k),
 	    PLACE(refine_max)};
 #undef PLACE
-	CHECK(ours.size() == 18 && ours == ShaderOffsets());
+	CHECK(ours.size() == 18 && ours == PictureTests::ShaderOffsets(kFgMvCheckSpv));
 }
 
 PICTURE_TEST(Fsr3CheckNumbersValues) { // as tuned: another value changes the picture, and nothing else would tell

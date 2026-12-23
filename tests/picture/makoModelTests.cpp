@@ -3,8 +3,11 @@
 #include "graphics/picture/framegen/mako/history.h"
 #include "graphics/picture/framegen/mako/model.h"
 #include "graphics/picture/framegen/mako/motion.h"
+#include "graphics/picture/framegen/mako/shaders/makoFlow.spv.h"
 #include "picture/check.h"
+#include "picture/shaderOffsets.h"
 
+#include <cstddef>
 #include <cstring>
 #include <initializer_list>
 #include <string>
@@ -105,7 +108,7 @@ PICTURE_TEST(MakoTitleMotion) {
 	const float scale[2] {1.5f, -0.5f};
 	const auto  f = TitleMotion({4096, 328}, {8192, 336}, {320, 180}, scale, 1, true);
 	CHECK(f.motion_offset == 1024 && f.motion_pitch == 328 && f.depth_offset == 2048 && f.depth_pitch == 336); // bytes to words
-	CHECK(f.size[0] == 320 && f.size[1] == 180 && f.t == 0.5f && f.depth_inverted == 1 && f.zero_static == 0 && f.of_on == 0);
+	CHECK(f.size[0] == 320 && f.size[1] == 180 && f.t == 0.5f && f.depth_inverted == 1 && f.of_on == 0);
 	CHECK(f.motion_scale[0] == 1.5f && f.motion_scale[1] == -0.5f);
 	const auto two = TitleMotion({}, {}, {320, 180}, scale, 2, false);
 	CHECK(two.motion_scale[0] == 3.0f && two.motion_scale[1] == -1.0f && two.depth_inverted == 0); // over two frames
@@ -170,4 +173,17 @@ PICTURE_TEST(MakoHistoryHud) {
 	h.Restart(); // new images
 	h.Add(late);
 	CHECK(!h.PutHudBack() && !h.Interpolates());
+}
+
+// What is pushed lies where the shader reads it.
+PICTURE_TEST(MakoFlowConstantsPlaces) {
+	const std::map<std::string, size_t> ours {
+	    {"mv_offset", offsetof(FlowConstants, motion_offset)},   {"mv_pitch", offsetof(FlowConstants, motion_pitch)},
+	    {"depth_offset", offsetof(FlowConstants, depth_offset)}, {"depth_pitch", offsetof(FlowConstants, depth_pitch)},
+	    {"size", offsetof(FlowConstants, size)},                 {"mv_scale", offsetof(FlowConstants, motion_scale)},
+	    {"t", offsetof(FlowConstants, t)},                       {"inverted", offsetof(FlowConstants, depth_inverted)},
+	    {"pass", offsetof(FlowConstants, pass)},                 {"of_on", offsetof(FlowConstants, of_on)},
+	    {"of_size", offsetof(FlowConstants, of_size)},           {"of_scale", offsetof(FlowConstants, of_scale)},
+	    {"of_px", offsetof(FlowConstants, of_px)},               {"of_offset", offsetof(FlowConstants, of_offset)}};
+	CHECK(ours == PictureTests::ShaderOffsets(kMakoFlowSpv));
 }
