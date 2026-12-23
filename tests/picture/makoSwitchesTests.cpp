@@ -40,6 +40,14 @@ PICTURE_TEST(MakoRuntimeSettings) { // the switches are read once; the variant i
 	MV::SetCurrent(now);
 }
 
+PICTURE_TEST(MakoSelectedAtTheStart) { // for the whole run, whatever becomes of the variable
+	setenv("KYTY_FRAMEGEN", "mako_dynamic", 1);
+	CHECK(Switches::Selected() && Switches::DynamicSelected());
+	setenv("KYTY_FRAMEGEN", "off", 1);
+	CHECK(Switches::Selected() && Switches::DynamicSelected());
+	unsetenv("KYTY_FRAMEGEN");
+}
+
 PICTURE_TEST(MakoProgramSwitches) {
 	g_env  = {};
 	auto s = Switches::ProgramSettingsFrom(Env);

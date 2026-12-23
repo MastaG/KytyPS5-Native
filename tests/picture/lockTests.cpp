@@ -1,52 +1,26 @@
 // Nobody who wants an object waits for a line of its log, or for what it asks of others: while one is written, another thread uses the object, and
-// has to come back before the line is through.
+// has to come back before the line is through. The objects that take more to set up have such a test beside their others: HdrHud, TierNote.
 #include "graphics/picture/adapters/calibration/measurement.h"
+#include "graphics/picture/adapters/composite/lastPassDraw.h"
 #include "graphics/picture/adapters/hud/passFinder.h"
 #include "graphics/picture/adapters/pssr/packetRoute.h"
 #include "graphics/picture/adapters/taa/adapter.h"
 #include "graphics/picture/adapters/taa/depthDonor.h"
+#include "graphics/picture/adapters/taa/diagnostics.h"
+#include "graphics/picture/adapters/taa/keepTaa.h"
+#include "graphics/picture/adapters/taa/outputPick.h"
 #include "graphics/picture/ledger/writerSearch.h"
 #include "picture/check.h"
 #include "picture/images.h"
+#include "picture/meanwhile.h"
 #include "picture/shaders.h"
 
-#include <chrono>
-#include <functional>
-#include <future>
+#include <string>
 #include <vector>
 
 using namespace Picture;
 using namespace Picture::Adapters;
 using namespace PictureTests;
-
-namespace {
-class Meanwhile { // one at a time
-public:
-	explicit Meanwhile(std::function<void()> use): use_(std::move(use)) {
-		The() = this;
-		LogSetSink([](const char*) { The()->Use(); });
-	}
-	~Meanwhile() {
-		LogSetSink(nullptr);
-		The() = nullptr;
-	}
-	void Use() {
-		used_++;
-		uses_.push_back(std::async(std::launch::async, use_));
-		if (uses_.back().wait_for(std::chrono::seconds(2)) != std::future_status::ready) waited_++;
-	}
-	[[nodiscard]] bool AtOnce(int times) const { return used_ == times && waited_ == 0; }
-	static Meanwhile*& The() {
-		static Meanwhile* one = nullptr;
-		return one;
-	}
-
-private:
-	std::function<void()>          use_;
-	std::vector<std::future<void>> uses_; // (each is waited for when this goes)
-	int                            used_ = 0, waited_ = 0;
-};
-} // namespace
 
 PICTURE_TEST(LogLaterWritesAtItsEnd) {
 	static std::vector<std::string> lines;
@@ -103,6 +77,45 @@ PICTURE_TEST(LockOfTheDepthIsFreeForTheLog) {
 	CHECK(other.AtOnce(1));
 	(void)donor.For({1920, 1080});
 	CHECK(other.AtOnce(2));
+}
+
+PICTURE_TEST(LockOfTheOutputsIsFreeForTheLog) {
+	for (const uint64_t others: {1, 2}) { // the history is always the first of the two, or either in turn
+		Taa::OutputPick outputs;
+		Meanwhile       other([&] { outputs.Observe({1, 2}, 0); });
+		for (uint64_t run = 0; run < 40; run++) outputs.Observe({1, 2}, 1 + run % others);
+		CHECK(outputs.Decided() == (others == 1) && other.AtOnce(1));
+	}
+}
+
+PICTURE_TEST(LockOfThePassesThatKeepTheTaaIsFreeForTheLog) {
+	const Shaders shaders({{0x1000, 0xa1}, {0x2000, 0xb2}});
+	Taa::KeepTaa  keep({.passes = {0xa1}, .log = true});
+	keep.Saw(0x2000, true, {});
+	Meanwhile other([&] { keep.Saw(0x2000, true, {}); });
+	keep.Saw(0x1000, true, {});
+	CHECK(other.AtOnce(1));
+}
+
+PICTURE_TEST(LockOfTheLastPassIsFreeForTheLog) {
+	const Shaders              shaders({});
+	Composite::LastPassShaders passes;
+	for (uint64_t i = 1; i <= 4097; i++) Shaders::All()[i << 8u] = i;
+	for (uint64_t i = 1; i <= 4096; i++) (void)passes.Of(i << 8u, {});
+	Meanwhile other([&] { (void)passes.Of(0x100, {}); });
+	(void)passes.Of(4097u << 8u, {}); // more than it remembers
+	CHECK(other.AtOnce(1));
+}
+
+// Which passes reach an image: a line for each, and at most 512.
+PICTURE_TEST(LockOfTheDiagnosticsIsFreeForTheLog) {
+	const auto       image = Image(64, 64, kR32f, 0x5000000);
+	const auto       pass  = [&](uint64_t shader) { return Taa::Pass {.shader = shader, .ud = image.fields, .have = 0xffu}; };
+	const Shaders    shaders({});
+	Taa::Diagnostics find({.find_image = 0x5000000});
+	Meanwhile        other([&] { find.OtherPass(pass(0x100)); }); // (that shader is known by then)
+	for (uint64_t i = 1; i <= 600; i++) find.OtherPass(pass(i << 8u));
+	CHECK(other.AtOnce(512));
 }
 
 PICTURE_TEST(LockOfThePassFinderIsFreeForWhomItTells) {

@@ -6,6 +6,7 @@
 #include "graphics/picture/facts/codeHash.h"
 #include "graphics/picture/gpu/guestRead.h"
 #include "picture/guideWorld.h"
+#include "picture/meanwhile.h"
 
 #include <array>
 #include <map>
@@ -406,6 +407,25 @@ PICTURE_TEST(HudHdrFrames) {
 		world.out.clear();
 		CHECK(world.Save() && Runs(world.out, world.page, ProgramId::Copy4)[0].table == world.page.TableVa(SetId::HdrSnap, (frame - 63) % 6));
 	}
+}
+
+PICTURE_TEST(HudHdrLockIsFreeForTheLog) { // (lockTests.cpp)
+	HdrFrames  world;
+	const auto save_again = [&] { // the frame has had its first HUD pass: nothing is done, nothing said
+		Gpu::Words none;
+		CHECK(!world.hdr.SaveScene(world.title, Shader(kHudPass), world.target, none));
+	};
+	CHECK(!world.Save()); // (the pass is known from here on)
+	world.FrameWithGuides(62);
+	{
+		const PictureTests::Meanwhile other(save_again);
+		CHECK(!world.Save() && !world.Replace() && other.AtOnce(2)); // it waits; how the last pass reads the scene
+	}
+	world.FrameWithGuides(63);
+	CHECK(!world.Save() && Soon([&] { return world.hdr.CopyState() == Gpu::LateBuffer::Phase::Ready; }));
+	world.FrameWithGuides(64);
+	const PictureTests::Meanwhile other(save_again);
+	CHECK(world.Save() && world.Empty() != 0 && world.Replace() && other.AtOnce(3));
 }
 
 PICTURE_TEST(HudHdrTargets) {
