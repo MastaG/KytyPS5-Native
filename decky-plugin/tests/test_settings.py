@@ -1129,6 +1129,18 @@ class RunScriptPresetTest(unittest.TestCase):
                 out[k] = "".join(shlex.split(v))
         return out
 
+    def test_a_former_name_counts_as_the_new_one(self):
+        new, former = "KYTY_UPSCALER_EXACT_INPUTS", main.FLAG_FORMER["KYTY_UPSCALER_EXACT_INPUTS"]
+        os.makedirs(os.path.join(self.root, "config"))
+        path = os.path.join(self.root, "config", "env-default")
+        with open(path, "w") as f:
+            f.write(new + "=1\n")
+        self.assertEqual(self.start(**{former: "0"})[new], "0")  # the game's own file goes before the one for every game
+        with open(path, "w") as f:
+            f.write(former + "=0\n")
+        self.assertEqual(self.start()[new], "0")
+        self.assertNotIn(new, self.start(**{new: "1"}))  # (stays as it is)
+
     def test_a_share_of_the_games_own_height(self):
         s = self.start(KYTY_RENDER_RESOLUTION="scale:100")
         self.assertEqual((s["KYTY_UPSCALE_PRESET"], os.path.basename(s["KYTY_RENDER_PRESET_PATCH"])), ("performance", "PPSA00009-render-performance.json"))

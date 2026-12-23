@@ -611,6 +611,14 @@ def export(name, value, force=False):
     if force or not E.get(name):
         E[name] = str(value)
         out.append('export %s=%s' % (name, shlex.quote(str(value))))
+# Switches that were called something else. Each file's line gets the new name where the file is read: Kyty itself sees the names, not the files,
+# and would let the new name in env-default win over the former one in the game's env file.
+FORMER_NAMES = {'KYTY_PPSA38500_TEMPORAL': 'KYTY_UPSCALER_EXACT_INPUTS'}
+def name_now(name):
+    if name in FORMER_NAMES: print('kytyps5-run: %s is called %s now' % (name, FORMER_NAMES[name]), file=sys.stderr)
+    return FORMER_NAMES.get(name, name)
+for k in FORMER_NAMES:
+    if E.get(k): export(name_now(k), E[k])
 # No silent fallbacks (gaps.md G47, design decision 9): a choice that does not run as asked is logged, shown as a notice
 # once the game is up, and passed to Kyty as KYTY_FALLBACKS ("row|asked|running|why;...", picture/control/fallbacks.h
 # ParseFallbacks), whose menu status line and plan file (Decky) say it. Labels as the catalog's (a Decky test compares).
@@ -1041,7 +1049,7 @@ try:
     with open(os.path.join(config, 'env-default'), encoding='utf-8', errors='replace') as f:
         for line in f.read(1 << 20).splitlines():
             k, eq, v = line.split('#', 1)[0].strip().partition('=')
-            if eq and k.isidentifier() and k.isascii() and k not in OWN: export(k, v.strip())
+            if eq and k.isidentifier() and k.isascii() and k not in OWN: export(name_now(k), v.strip())
             elif eq and k in OWN:
                 print('kytyps5-run: env-default %s not taken (this script decides it: the env file or the menu sets it)' % k, file=sys.stderr)
 except OSError: pass
