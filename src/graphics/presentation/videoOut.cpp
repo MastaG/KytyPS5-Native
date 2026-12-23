@@ -19,7 +19,9 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/picture/control/cadenceSwitches.h"
 #include "graphics/presentation/displayVblank.h"
+#include "graphics/presentation/earlyFrame.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
@@ -314,6 +316,9 @@ public:
 	                       size_t capacity = VIDEO_OUT_FLIP_QUEUE_CAPACITY, uint32_t timeout_us = 0);
 	// `vrr`: the vblank at monotonic second `now` is a VRR one (Vrr::Active), whose flips are due by time.
 	bool Flip(bool vrr = false, double now = 0);
+	// One refresh of the display before the next vblank, at a fixed rate: the frame of the flip that is due then is shown now if EarlyFrame wants it. The
+	// flip stays pending and is done at that vblank, by Flip, as if nothing had happened.
+	void ShowEarly();
 	// KYTY_VRR_TRACE: the submit and ready times (DirectNow) of the last flip Flip showed under VRR.
 	void LastShownTimes(double* submit, double* ready) {
 		Common::LockGuard lock(m_mutex);
@@ -389,6 +394,7 @@ private:
 		RequestState                state;
 		Graphics::Presenter::Frame* frame;
 		bool                        premultiplied_alpha;
+		bool                        shown; // ShowEarly presented `frame`, which is the presenter's again
 		// PrepareAhead copied `frame` while the request was still reserved: the surface it read.
 		uint64_t ahead_source;
 		// EOP flip reserved by SubmitEopFlip: the order in which its end-of-pipe release ran (its
@@ -402,7 +408,8 @@ private:
 		double   submit_time = 0; // KYTY_VRR_TRACE: DirectNow when the title submitted the flip
 		double   ready_time  = 0; // KYTY_VRR_TRACE: DirectNow when its frame was done (Ready)
 	};
-	double m_last_shown_submit = 0, m_last_shown_ready = 0;
+	double     m_last_shown_submit = 0, m_last_shown_ready = 0;
+	EarlyFrame m_early; // the main port's; the vblank thread alone
 	void SignalDoneLocked();
 	// A change that may let Flip show a group: wakes a VrrWait.
 	void VrrChangedLocked() {
@@ -1435,15 +1442,25 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 			continue;
 		}
 		const auto sleep_begin = Clock::now();
+		// Without it a plain frame may go out one refresh before the vblank of its flip, where a vblank lasts several (earlyFrame.h).
+		const bool        early_on  = Picture::Control::ReadPaceSettings().mode != Picture::FrameGen::PaceMode::Off;
+		const int         refreshes = Vrr::RefreshesPerVblank(hz, Vrr::DisplayHz());
+		const auto        refresh   = std::chrono::duration_cast<std::chrono::nanoseconds>(period) / refreshes;
+		bool              early     = early_on && refreshes > 1 && !Graphics::FrameGen::Enabled() && !Vrr::InUseOnDisplay();
 		// Frame generation at 2x on a display that is faster than the title's vblank shows pictures between two ticks. No vblank for the title.
 		for (std::chrono::nanoseconds left = total_wait; left.count() > 0; left = total_wait - (Clock::now() - sleep_begin)) {
+			if (early && left <= refresh) {
+				early = false;
+				if (refresh - left < std::chrono::milliseconds(1)) m_flip_queue.ShowEarly(); // (else this wait began too late for that refresh)
+				continue;
+			}
 			const double in = m_presenter.PendingSlotIn();
 			if (in <= 0) {
 				(void)m_presenter.PresentPendingFrame();
 				continue;
 			}
 			const std::chrono::duration<double> until(std::min(in, 1.0));
-			Common::Thread::SleepNano(static_cast<uint64_t>(std::min(left, std::chrono::duration_cast<std::chrono::nanoseconds>(until)).count()));
+			Common::Thread::SleepNano(static_cast<uint64_t>(std::min(early ? left - refresh : left, std::chrono::duration_cast<std::chrono::nanoseconds>(until)).count()));
 			if (token.stop_requested()) break;
 		}
 		if (token.stop_requested()) {
@@ -2358,7 +2375,7 @@ bool FlipQueue::Flip(bool vrr, double now) {
 		if (r.cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN &&
 		    g_headset_mirror.load(std::memory_order_relaxed)) {
 			hidden = r.frame;
-		} else {
+		} else if (!r.shown) {
 			const bool headset    = r.cfg->bus == VIDEO_OUT_BUS_TYPE_HMD2_MAIN;
 			layers[layer_count++] = {r.frame, headset ? VIDEO_OUT_BUS_TYPE_MAIN : r.cfg->bus,
 			                         r.premultiplied_alpha};
@@ -2391,6 +2408,9 @@ bool FlipQueue::Flip(bool vrr, double now) {
 		}
 		auto&     r        = *it;
 		const int previous = r.cfg->flip_status.currentBuffer;
+		if (r.cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
+			m_early.Flipped(r.cfg->vblank_status.count - r.cfg->flip_vblank, r.shown);
+		}
 		r.cfg->flip_vblank = r.cfg->vblank_status.count;
 		if (vrr) {
 			r.cfg->vrr_flip_time = now;
@@ -2445,6 +2465,42 @@ bool FlipQueue::Flip(bool vrr, double now) {
 		}
 	}
 	return due;
+}
+
+void FlipQueue::ShowEarly() {
+	m_mutex.Lock();
+	const uint64_t group = ShowableGroupLocked();
+	Request*       only  = nullptr; // a flip of the main port, by itself
+	for (auto& r: m_requests) {
+		if (r.group == group && group != 0) {
+			only = only == nullptr && r.id == group && r.cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN && r.frame != nullptr ? &r : nullptr;
+			if (only == nullptr) break;
+		}
+	}
+	if (only == nullptr || g_headset_mirror.load(std::memory_order_relaxed)) {
+		m_mutex.Unlock();
+		return;
+	}
+	only->state     = RequestState::Presenting; // (Cancel waits for it, as in Flip)
+	const Request r = *only;
+	m_mutex.Unlock();
+
+	bool show = false;
+	{
+		Common::LockGuard lock(r.cfg->mutex);
+		show = r.cfg->generation == r.generation && !r.cfg->last_shown_direct && m_early.May(r.cfg->vblank_status.count - r.cfg->flip_vblank, r.cfg->flip_rate);
+	}
+	if (show) {
+		const Graphics::Presenter::Layer layer {r.frame, r.cfg->bus, r.premultiplied_alpha};
+		m_presenter.Present(std::span(&layer, 1));
+	}
+
+	Common::LockGuard lock(m_mutex);
+	const auto        it = std::find_if(m_requests.begin(), m_requests.end(), [&r](const auto& o) { return o.id == r.id; });
+	it->state            = RequestState::Ready;
+	it->shown            = show;
+	it->frame            = show ? nullptr : r.frame;
+	SignalDoneLocked();
 }
 
 bool FlipQueue::OlderUnsentOnPort(const Request& r) const {

@@ -7,6 +7,7 @@
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/run/present.h"
+#include "graphics/presentation/earlyFrame.h"
 #include "graphics/presentation/displayVblank.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/vrr.h"
@@ -494,18 +495,31 @@ void PlayFixed(Side& side, Game& game, const FixedRate& rate) {
 	const double refresh = 1.0 / rate.display_hz, period = 1.0 / rate.vblank_hz + rate.off;
 	if (g.screen.refresh == 0) g.screen = {.refresh = refresh, .phase = g.now + 0.75 * refresh, .newest = g.screen.newest};
 	const int refreshes = Libs::VideoOut::Vrr::RefreshesPerVblank(rate.vblank_hz, rate.display_hz);
+	// A plain frame may go out a refresh before its vblank (earlyFrame.h, FlipQueue::ShowEarly).
+	Libs::VideoOut::EarlyFrame early;
+	const bool                 may_be_early = refreshes > 1 && g.grant.choice.maker == Maker::None && side.pace.mode != PaceMode::Off;
+	bool                       shown        = false; // the first flip's frame
 	double    tick = g.now;
 	int64_t   vblanks = 0, flipped = -9;
 	game.Start();
 	while (!game.Over()) {
 		tick = std::max(tick + period, g.now - 4 * period);
+		double before = may_be_early && g.now < tick - period / refreshes ? tick - period / refreshes : kNever;
 		while (g.now < tick) {
+			if (g.now >= before) {
+				before = kNever;
+				if (!game.flips.empty() && early.May(static_cast<uint64_t>(vblanks - flipped), game.rate)) {
+					side.Flip(*game.flips.front());
+					shown = true;
+				}
+				continue;
+			}
 			const double in = side.framegen.SlotIn();
 			if (in <= 0) {
 				CHECK(side.framegen.ShowPending());
 				continue;
 			}
-			g.now = std::max(std::min({tick, g.now + in, game.Next()}), g.now) + kWakes;
+			g.now = std::max(std::min({tick, before, g.now + in, game.Next()}), g.now) + kWakes;
 			game.Work(side);
 		}
 		game.Work(side);
@@ -513,8 +527,10 @@ void PlayFixed(Side& side, Game& game, const FixedRate& rate) {
 		if (!side.framegen.Tick(refreshes, lead)) {
 			const bool flips = !game.flips.empty() && vblanks - flipped >= game.rate + 1;
 			if (flips) {
-				flipped = vblanks;
-				side.Flip(game.Take());
+				early.Flipped(static_cast<uint64_t>(vblanks - flipped), shown);
+				flipped  = vblanks;
+				Frame& f = game.Take();
+				if (!std::exchange(shown, false)) side.Flip(f);
 			}
 			if (!side.framegen.Vblank() && !flips) (void)side.framegen.ShowPending();
 		}

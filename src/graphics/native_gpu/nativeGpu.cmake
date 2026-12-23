@@ -434,6 +434,18 @@ if(LINUX)
 	# Frame generation's side of the presenter against a scripted display. Its files are linked as they are; the pool, the scheduler, the
 	# generators and the stage are the test's own.
 	file(GLOB presenter_framegen_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/presentation/window/frameGen*.cpp")
+	# What a title is told by video out, with the pacing and without: the real videoOut.cpp with its thread on the test's own clock. It names most of the
+	# emulator and the test calls little of it: what is not called is left without a definition (address 0, hence no PIE), what is called and missing crashes.
+	add_executable(video_out_title_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/VideoOutTitleTests.cpp")
+	target_include_directories(video_out_title_tests PRIVATE ${inc_headers})
+	target_compile_options(video_out_title_tests PRIVATE -fno-pie)
+	target_link_options(video_out_title_tests PRIVATE -no-pie LINKER:--unresolved-symbols=ignore-all)
+	target_link_libraries(video_out_title_tests PRIVATE fmt::fmt Vulkan::Headers Threads::Threads)
+	if(BUILD_TESTING)
+		add_test(NAME video_out_title COMMAND $<TARGET_FILE:video_out_title_tests>)
+		add_dependencies(kyty_tests video_out_title_tests)
+	endif()
+
 	# Three programs over one world (tests/presenterWorld.h): what may happen, how even the pictures are, and what becomes of an uneven game.
 	foreach(name presenter_framegen presenter_pace presenter_uneven)
 		string(REGEX REPLACE "^presenter_framegen$" "PresenterFrameGenTests" main ${name})
