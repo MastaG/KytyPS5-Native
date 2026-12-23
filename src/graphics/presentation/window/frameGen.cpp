@@ -3,6 +3,7 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/control/makoSwitches.h"
+#include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/window/frameGenSetting.h"
@@ -127,9 +128,14 @@ void Generators::KeepOnly(const Grant& grant) {
 	NativeUpscaler::FgLetGo();
 }
 
+Generators::~Generators() {
+	m_mako.reset();
+	if (m_errands != nullptr) m_errands->WaitForAll();
+}
+
 void Generators::MakeMako(bool dynamic) {
 	if (MakoSwitches::LocalSelected()) {
-		m_mako = MakoFg::MakeRuntime(m_graphics, m_scheduler, kGuides, MakoSwitches::ReadRuntimeSettings());
+		m_mako = MakoFg::MakeRuntime(m_graphics, m_scheduler, *m_errands, kGuides, MakoSwitches::ReadRuntimeSettings());
 	} else {
 		auto settings    = MakoSwitches::ReadProgramSettings();
 		settings.host    = MakoModel::HostPath();
@@ -145,7 +151,8 @@ void Generators::MakeMako(bool dynamic) {
 bool Generators::Ready(const Grant& grant) {
 	if (m_grant != grant) {
 		if (!NativeUpscaler::FgHold(grant)) return false;
-		m_grant = grant;
+		m_grant   = grant;
+		m_errands = grant.errands;
 		m_frames.FrameGenBegan();
 		if (grant.choice.maker == Maker::Fsr3) {
 			m_fsr3 = NewFsr3(m_graphics);
@@ -153,11 +160,11 @@ bool Generators::Ready(const Grant& grant) {
 			MakeMako(grant.choice.dynamic);
 		}
 	}
-	return m_mako == nullptr || !m_mako->Failed();
+	return m_mako == nullptr || m_mako->Ready();
 }
 
 bool Generators::WorksDynamic() const {
-	return m_mako != nullptr ? !m_mako->Failed() && m_mako->CanDynamic() : m_fsr3 != nullptr;
+	return m_mako != nullptr ? m_mako->Ready() && m_mako->CanDynamic() : m_fsr3 != nullptr;
 }
 
 void Generators::Retire() {

@@ -37,6 +37,7 @@ public:
 	~Program() override;
 
 	[[nodiscard]] bool Failed() const override { return m_failed || m_lost.load(); }
+	[[nodiscard]] bool Ready() const override { return !Failed(); }
 	void               Reset() override { m_turns.Break(); }
 	[[nodiscard]] bool RecordInput(vk::CommandBuffer command, const FrameRef& real, SubmitInfo* submit) override;
 	[[nodiscard]] bool Schedule() override;

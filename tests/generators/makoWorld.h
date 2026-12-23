@@ -2,6 +2,7 @@
 // files are stand-ins in the real files' formats, with nothing of MAKO FG in them; so is the program (standInProgram.h).
 #pragma once
 #include "generators/fakeVulkan.h"
+#include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/framegen/mako/generator.h"
 
@@ -50,6 +51,8 @@ struct MakoWorld {
 	bool Fixed();                     // one real frame at 2x. True: a generated one to show
 	bool Dynamic(float phase = 0.5f); // one at the dynamic cadence, with one picture between it and the one before
 	void Pause();
+	void Settle(); // the stage's thread does what the generator left for it. Before each frame, if not `at_once`
+	bool at_once = false;
 
 	std::function<void()> after_input; // called once the copy of the next real frame is submitted
 
@@ -63,6 +66,7 @@ private:
 	void           Submit(const Libs::Graphics::SubmitInfo& submit);
 
 	Libs::Graphics::GraphicContext   m_graphics;
+	Picture::FrameGen::Errands       m_errands {[] {}};
 	std::unique_ptr<Mako::Generator> m_generator;
 };
 

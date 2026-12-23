@@ -33,6 +33,8 @@ struct Device {
 	std::map<uint64_t, Object> objects;
 	uint64_t                   next  = 0x1000;
 	long                       calls = 0, fail_at = 0, last_image = 0;
+	long                       then_at = 0;
+	std::function<void()>      then;
 	int                        fills = 0;
 	std::vector<uint8_t>       constants;
 	std::vector<Push>          pushes;
@@ -60,7 +62,8 @@ __attribute__((format(printf, 1, 2))) void Break(const char* format, ...) {
 	g.broken.emplace_back(text);
 }
 bool Fails() {
-	return ++g.calls == g.fail_at;
+	if (++g.calls == g.then_at) std::exchange(g.then, nullptr)();
+	return g.calls == g.fail_at;
 }
 template <class T>
 VkResult Make(const char* kind, T* out, Object object = {}) {
@@ -359,6 +362,10 @@ void FailAt(long call) {
 }
 long Calls() {
 	return g.calls;
+}
+void AtCall(long call, std::function<void()> then) {
+	g.then_at = call;
+	g.then    = std::move(then);
 }
 long LastImage() {
 	return g.last_image;

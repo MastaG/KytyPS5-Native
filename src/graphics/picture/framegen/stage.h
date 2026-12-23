@@ -6,7 +6,7 @@
 // with it. Coming back is a new start through the same question.
 //
 // The threads: RECORD gets the buffer for a frame's copies, PRESENT leave to run a generator, MARK reports the flips. None of them waits, reads
-// a file or allocates here; the stage's own thread does.
+// a file or allocates here; the stage's own thread does. It also does the errands of the generator, which has its memory until they are over.
 #pragma once
 #include <atomic>
 #include <chrono>
@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/generatorChoice.h"
 #include "graphics/picture/framegen/memoryNeed.h"
 #include "graphics/picture/framegen/roleImages.h"
@@ -112,6 +113,7 @@ private:
 	};
 
 	[[nodiscard]] Seen Look() const;
+	[[nodiscard]] bool GeneratorIsThere() const { return held_.load() || !errands_.Empty(); } // (its end is among them before LetGo)
 	[[nodiscard]] bool RuleIsDue();
 	bool               Tell(const Seen& seen, Event event, Why why, const Memory::SystemMemory* now, long need);
 	void               Ask(const Facts& facts, const Seen& seen);
@@ -148,6 +150,7 @@ private:
 	RoleImages&                   images_;
 	const bool                    guard_;
 	std::vector<Gpu::LateBuffer*> others_;
+	Errands                       errands_ {[this] { Wake(); }};
 
 	mutable std::mutex mutex_; // for the next group
 	Machine            machine_;

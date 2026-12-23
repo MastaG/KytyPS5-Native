@@ -18,6 +18,7 @@
 // private runtime (its motion search, HUD and camera-motion stages) is used.
 #pragma once
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/framegen/mako/settings.h"
 
@@ -49,6 +50,8 @@ public:
 
 	// It could not start or was lost: no frame generation until the presenter makes a new one.
 	[[nodiscard]] virtual bool Failed() const = 0;
+	// False: it is not there yet, or has failed. It is given no frame then, and asked for none.
+	[[nodiscard]] virtual bool Ready() const = 0;
 	// The next frame starts a new history (a pause, an unusable frame): it is not interpolated with the one before.
 	virtual void Reset() = 0;
 
@@ -82,8 +85,8 @@ public:
 // Kyty's runtime for MAKO FG's model. What Kyty supplies instead of MAKO's private stages: the motion (optical flow between the frames,
 // or the title's motion vectors) with the title's depth, so only titles whose profile gives the frame generation guides, a zero HUD
 // mask and no camera-motion model (both switch the compositor's HUD and camera paths off). It runs on Kyty's device and queue, in the
-// presenter's submissions: no second process, device or shared memory.
+// presenter's submissions: no second process, device or shared memory. The model is read and its shaders are compiled as an errand.
 [[nodiscard]] std::unique_ptr<Generator> MakeRuntime(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler,
-                                                     const GuideSource& guides, RuntimeSettings settings);
+                                                     Errands& errands, const GuideSource& guides, RuntimeSettings settings);
 
 } // namespace Picture::FrameGen::Mako

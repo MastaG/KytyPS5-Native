@@ -111,7 +111,7 @@ void MakoWorld::Begin(long fail_at) {
 MakoWorld::MakoWorld(Mako::RuntimeSettings settings, bool title_hudless, long fail_at): has_way(title_hudless) {
 	Begin(fail_at);
 	settings.model_dir = Folder();
-	m_generator        = Mako::MakeRuntime(m_graphics, Scheduler(), Guides(), std::move(settings));
+	m_generator        = Mako::MakeRuntime(m_graphics, Scheduler(), m_errands, Guides(), std::move(settings));
 }
 
 MakoWorld::MakoWorld(OwnProgram, long fail_at) {
@@ -123,9 +123,17 @@ MakoWorld::MakoWorld(OwnProgram, long fail_at) {
 
 MakoWorld::~MakoWorld() {
 	m_generator.reset();
+	Settle();
 	StandInProgram::Leave();
 	CHECK(g_books.held.empty());
 	g_world = nullptr;
+}
+
+void MakoWorld::Settle() {
+	for (int ms = 0; m_errands.Turn(), !m_errands.Empty(); ms++) {
+		CHECK(ms < 5000);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
 }
 
 void MakoWorld::Pause() {
@@ -152,6 +160,8 @@ void MakoWorld::Submit(const Libs::Graphics::SubmitInfo& submit) {
 
 // As FixedFrameGen::FlipMako drives it.
 bool MakoWorld::Fixed() {
+	if (!at_once) Settle();
+	if (!m_generator->Ready()) return false;
 	const vk::CommandBuffer    command(reinterpret_cast<VkCommandBuffer>(0x77));
 	Libs::Graphics::SubmitInfo input, output;
 	g_books.frame++;
@@ -165,6 +175,8 @@ bool MakoWorld::Fixed() {
 }
 
 bool MakoWorld::Dynamic(float phase) {
+	if (!at_once) Settle();
+	if (!m_generator->Ready()) return false;
 	const vk::CommandBuffer         command(reinterpret_cast<VkCommandBuffer>(0x78));
 	Picture::FrameGen::GuideFrame f;
 	g_books.frame++;
