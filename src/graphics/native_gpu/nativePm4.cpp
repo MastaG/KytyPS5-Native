@@ -5541,11 +5541,12 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				if (zb != 0) NativeUpscaler::NoteDepthTarget(zb, (size & 0x3fffu) + 1u, ((size >> 16u) & 0x3fffu) + 1u, zinfo);
 			}
 		}
-		// The frame ledger: the same for every draw, whatever is switched on.
-		if (ledger_look != 0 || (ledger_slots != 0 && (ledger_told != ledger_slots || ledger_epoch != ledger->Epoch()))) ledger_draw();
-		if (ledger_cut) { // (the scan saw this one, with the registers the CP has)
-			ledger_cut = false;
-			LedgerRecord(LedgerCall::Draw)->Draw(nullptr);
+		if (ledger != nullptr) { // the frame ledger: the same for every draw, whatever else is switched on
+			if (ledger_look != 0 || (ledger_slots != 0 && (ledger_told != ledger_slots || ledger_epoch != ledger->Epoch()))) ledger_draw();
+			if (ledger_cut) { // (the scan saw this one, with the registers the CP has)
+				ledger_cut = false;
+				LedgerRecord(LedgerCall::Draw)->Draw(nullptr);
+			}
 		}
 		// Frame generation: a draw into a video-out buffer marks whose frame's image that buffer holds; the title's UI
 		// composite also gets the HUD-less frame saved ahead of it (FgHudlessDraw).
@@ -7347,6 +7348,23 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		uint32_t left = 0;
 		LedgerRecord(LedgerCall::Dispatch)->Dispatch(ledger != nullptr, source_va(dw, &left), starts);
 	};
+	const auto ledger_packet = [&]() __attribute__((noinline)) { // the packet at dw, before it is translated (one test of `ledger` a packet, when it is off)
+		const uint32_t header = dcb[dw];
+		if (ledger_looks && IsDispatch(header)) { // (else the scan has noted it)
+			Picture::StoringPass pass {.shader = (static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u)};
+			for (uint32_t i = 0; i < 16; i++) pass.ud[i] = reg(sh, 0x240u + i);
+			LedgerRecord(LedgerCall::Pass)->Pass(pass);
+		}
+		if (ledger->CutWaits() && (IsDraw(header) || IsCopy(header) || IsDispatch(header))) { // (the scan notes these alone)
+			uint32_t       left = 0;
+			const uint64_t va   = source_va(dw, &left);
+			if (ledger->CutAt(va)) {
+				LedgerRecord(LedgerCall::Scan)->Cut(va);
+				ledger_cut = ledger->CutTaken() && IsDraw(header);
+				if (IsCopy(header)) LedgerRecord(LedgerCall::Write)->Draw(nullptr); // (a draw may still be left out: skip_draw tells it)
+			}
+		}
+	};
 #endif
 	while (dw < dcb.size()) {
 		if (copy_len != 0 && !copy_continues(dw)) {
@@ -7438,20 +7456,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			}
 		}
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-		if (ledger_looks && IsDispatch(dcb[dw])) { // (else the scan has noted it)
-			Picture::StoringPass pass {.shader = (static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u)};
-			for (uint32_t i = 0; i < 16; i++) pass.ud[i] = reg(sh, 0x240u + i);
-			LedgerRecord(LedgerCall::Pass)->Pass(pass);
-		}
-		if (ledger != nullptr && ledger->CutWaits() && (IsDraw(dcb[dw]) || IsCopy(dcb[dw]) || IsDispatch(dcb[dw]))) { // (the scan notes these alone)
-			uint32_t       left = 0;
-			const uint64_t va   = source_va(dw, &left);
-			if (ledger->CutAt(va)) {
-				LedgerRecord(LedgerCall::Scan)->Cut(va);
-				ledger_cut = ledger->CutTaken() && IsDraw(dcb[dw]);
-				if (IsCopy(dcb[dw])) LedgerRecord(LedgerCall::Write)->Draw(nullptr); // (a draw may still be left out: skip_draw tells it)
-			}
-		}
+		if (ledger != nullptr) ledger_packet();
 #endif
 		// A compute ring's guards skip a few thousand dwords at most: one more before the next packet.
 		if (cs_guards && body.size() - guard_from > 3000u) {
