@@ -95,12 +95,10 @@ void GivenUpFrameTakesItsTime() {
 	CHECK(!side.framegen.HoldsReal());
 	CHECK(std::isinf(side.framegen.PendingIn(0)));
 	g.Allow({Maker::Fsr3}); // the next one is another generator's, and has a time of its own, once its picture is done
-	g.now += 0.4;           // no interval is known after a pause, and the game may not flip again for long: it goes out as soon as the display can
+	g.now += 0.4;           // after a pause nothing is made between, and the game may not flip again for long: the frame goes out at once
 	side.Flip(side.NewFrame());
-	CHECK(side.framegen.HoldsReal() && side.framegen.PendingIn(1.0 / 120) == 0.0005);
-	g.now += 0.007;
-	CHECK(side.framegen.PendingIn(1.0 / 120) > 0.007 && side.framegen.PendingIn(1.0 / 120) < 0.009);
-	g.now += 0.01;
+	CHECK(side.framegen.HoldsReal() && side.framegen.PendingIn(1.0 / 120) < 0.0001);
+	g.now += 0.0001;
 	CHECK(side.framegen.PendingIn(1.0 / 120) <= 0 && side.framegen.ShowPending() && !side.framegen.HoldsReal());
 	for (int i = 0; i < 30; i++) {
 		g.now += 0.01;
@@ -262,6 +260,34 @@ void EachPaceSettingHolds() {
 	CHECK(std::abs(midway.generated.most - midway.generated.least - 0.002) < 0.0005 && std::abs(midway.real.most - midway.real.least - 0.006) < 0.0005); // (what cannot be known is what the next one takes)
 }
 
+// ---- Pictures that wait for their refresh: one goes out in each, however late they are; when too many wait a generated one goes, not a real one ----
+void OnePictureARefresh() {
+	Begin("OnePictureARefresh", 0, {Maker::Fsr3});
+	Side side;
+	int  shown = 0;
+	const auto tick = [&] {
+		g.now += 1.0 / 60;
+		CHECK(!side.framegen.Tick(1, 0));
+	};
+	for (int i = 0; i < 40; i++) {
+		tick();
+		if (i % 2 == 0) side.Flip(side.NewFrame());
+		(void)side.framegen.ShowPending();
+	}
+	const size_t before = g.shown.size();
+	for (int i = 0; i < 4; i++) side.Flip(side.NewFrame()); // four flips in one refresh (videoOut takes one: the worst there can be)
+	tick();
+	tick();
+	tick(); // three refreshes that nobody was awake for
+	for (int i = 0; i < 12; i++) {
+		if (side.framegen.ShowPending()) shown++;
+		CHECK(!side.framegen.ShowPending());
+		tick();
+	}
+	CHECK(shown >= 3 && !side.framegen.HoldsReal() && g.shown.size() == before + 4); // the game's frames are all there
+	side.Clear();
+}
+
 // ---- KYTY_PRESENT_SIG's lines: the pictures in the order and with the time they were handed over, whenever they were drawn ----
 void NotedWhenHandedOver() {
 	HandedQueue<char>  q;
@@ -408,7 +434,7 @@ void DisplayThatStopsFollowing() {
 		g.handed.clear();
 		g.screen = {};
 		PlayFixed(side, 1.0 / 30, 100, 60);
-		CHECK(g.handed.size() > 190);
+		CHECK(g.handed.size() > 190 && std::ranges::count_if(g.handed, [](const auto& h) { return h.ahead; }) > 90); // (drawn ahead here too)
 		for (size_t i = 6; i + 1 < g.handed.size(); i++) {
 			CHECK(g.handed[i].generated != g.handed[i + 1].generated && std::abs(g.handed[i + 1].shown - g.handed[i].shown - 1.0 / 60) < 0.006);
 		}
@@ -565,6 +591,7 @@ int main() {
 	ShortestRefreshOfAnyDisplay();
 	LeavesTheFrameToTheCaller();
 	EachPaceSettingHolds();
+	OnePictureARefresh();
 	NotedWhenHandedOver();
 	EvennessIsTold();
 	FixedRefreshUnpaced();

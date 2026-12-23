@@ -43,7 +43,7 @@ bool FrameGenPresenter::Flip(std::span<const Presenter::Layer> layers) {
 		return true;
 	}
 	if (m_fixed.Slots().Empty()) return false;
-	m_fixed.Slots().Alone(*real); // (behind those that wait, not in the same refresh as one of them)
+	m_fixed.Slots().Alone(*real, m_fixed.Interval()); // (behind those that wait, not in the same refresh as one of them)
 	return true;
 }
 

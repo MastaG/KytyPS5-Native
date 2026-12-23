@@ -1,6 +1,8 @@
 // Fixed 2x on a display that follows the flips (VRR), whichever generator: when the real frame is shown that a generated one went ahead of, so that the
 // two reach the screen about half a frame's interval apart. All times in seconds.
 #pragma once
+#include "graphics/picture/framegen/lateFrame.h"
+
 #include <algorithm>
 #include <cstdint>
 
@@ -31,8 +33,10 @@ struct PaceSettings {
 
 class RealFramePace {
 public:
-	// A real frame came to be generated from (a flip). A gap over 250 ms, a pause or a load, starts the measuring over.
-	void Flip(double now);
+	// A real frame came to be generated from (a flip). A late one (lateFrame.h) leaves the interval as it is; one more than 250 ms after the last is late
+	// in any case. `grain`: the title's vblank at a fixed refresh rate, which its flips come at; 0 with VRR.
+	void Flip(double now, double grain);
+	[[nodiscard]] bool LateFlip() const { return late_; } // the last one was: Alone
 	// The generated picture before it was handed to the display, its work still on the GPU. Not `paced`: the real frame has no time of its own (Paced() is
 	// false) and waits for the next vblank or flip. Without a known interval, after a start or a pause, it follows as soon as the display can show it:
 	// the game may not flip again for long.
@@ -55,8 +59,8 @@ public:
 	// With VRR a picture stands for the display's shortest frame at least. Where the game's interval has no room for two of those, pictures wait for the
 	// display, and more with every pair. Handed: one went to it, at `now` or when it is done, if later.
 	void Handed(double now) { free_ = std::max(now, free_) + shortest_ - kBeside; }
-	// The display is behind by more than half a picture: the generated one that comes now is left out,
-	[[nodiscard]] bool Crowded(double now) const { return free_ - now - latency_ > 0.5 * shortest_; }
+	// The display is behind by nearly a picture: the generated one that comes now is left out,
+	[[nodiscard]] bool Crowded(double now) const { return free_ - now - latency_ > 0.75 * shortest_; }
 	// and its real frame goes out as soon as the display has a place for it.
 	void Alone(double now) {
 		done_ = now;
@@ -83,6 +87,8 @@ private:
 	[[nodiscard]] double Bounded(double wait) const;
 
 	double flip_     = 0; // the last flip
+	LateFrame late_frame_;
+	bool      late_ = false;
 	double interval_ = 0; // between flips, smoothed; 0: not known
 	double latency_  = 0; // of a generated picture, from its flip to done, smoothed; 0: not known
 	double done_     = 0; // when the waiting frame's generated one was done; 0: it is not

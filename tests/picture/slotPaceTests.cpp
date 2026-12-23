@@ -75,6 +75,10 @@ PICTURE_TEST(SlotPaceJitter) { // flips that come now early, now late, are shown
 		const std::string row = s.Row(every, 160, 100);
 		CHECK(row.find_first_not_of("12") == std::string::npos);
 		CHECK(row.find("22") == std::string::npos);
+		s.Row({2}, 200); // steady again: what the jitter cost is given back, a flip is shown at once
+		s.Vblank();
+		s.Vblank();
+		CHECK(s.pace.Flip(s.now, s.last).generated == s.pace.Slot(s.now));
 	}
 }
 

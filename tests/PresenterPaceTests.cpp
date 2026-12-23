@@ -107,6 +107,9 @@ constexpr Row kRows[] = {
     {120, 60, 52, 0, 0, "120 Hz, 60 mode at 52"},        {120, 60, 52, 0, 0.15, "120 Hz, 60 mode 45-61"},
     {120, 120, 45, 2, 0.1, "120 Hz out, 40 fps mode"},   {120, 120, 140, 0, 0.1, "120 Hz out, 120 mode"},
     {120, 120, 95, 0, 0.15, "120 Hz out, 120 at 95"},
+    // (rates set by hand, where the title's vblank is the game's own rate; and a screen whose rate is no multiple of the vblank's)
+    {60, 30, 40, 0, 0.1, "60 Hz, vblank at 30"},         {120, 40, 50, 0, 0.1, "120 Hz, vblank at 40"},
+    {90, 60, 40, 1, 0.1, "90 Hz, 30 fps mode"},          {90, 60, 70, 0, 0.1, "90 Hz, 60 fps mode"},
 };
 struct Way {
 	const char* name;
@@ -199,6 +202,74 @@ void Drifts() {
 	}
 }
 
+// ---- What a real picture costs: a game that comes to need no generated ones is shown as soon as without frame generation ----
+void NothingWaitsForNothing() {
+	for (const Way& way: kWays) {
+		for (const bool vrr: {true, false}) {
+			const auto late = [&](const Choice& choice) { // from the end of a frame to the screen, the mean of the last hundred
+				Begin("NothingWaitsForNothing", 0, choice);
+				g.latency       = 0.0055;
+				g.screen.newest = true;
+				Side side;
+				Game game {.interval = [](int i) { return i < 200 ? 1.0 / 30 : 1.0 / 62; }, .frames = 700};
+				if (vrr) {
+					PlayVrr(side, game, 60, 60);
+				} else {
+					PlayFixed(side, game, {});
+				}
+				side.Clear();
+				double sum = 0, before = 0;
+				int    n = 0;
+				for (size_t i = 0; i < g.handed.size(); i++) {
+					const auto& h = g.handed[i];
+					if (i + 1 < g.handed.size() && g.screen.Shows(g.handed[i + 1].ready, before) <= g.screen.Shows(h.ready, before) + 1e-6) continue; // (a newer one is there)
+					before = g.screen.Shows(h.ready, before);
+					if (h.generated || i + 100 < g.handed.size()) continue;
+					sum += before - game.began[static_cast<size_t>(g.content.at(h.serial)) - 1];
+					n++;
+				}
+				CHECK(n > 90);
+				return sum / n;
+			};
+			CHECK(late(way.choice) < late({}) + (way.choice.dynamic ? 0.0175 : 0.0015)); // (the dynamic cadence shows the game a vblank back)
+		}
+	}
+}
+
+// ---- A generated picture that takes the GPU longer than a refresh: everything goes out later, and as even ----
+void SlowGenerator() {
+	for (const Way& way: kWays) {
+		for (const bool vrr: {true, false}) {
+			const Seen s = Play({120, 120, 45, 2, 0.1, "SlowGenerator"}, way.choice, vrr, true, {}, 0.0115);
+			CHECK(s.high - s.low < (vrr ? 0.001 : 1.0 / 120 + 0.0005) && s.steady && s.frames > 39.5);
+			CHECK(way.choice.maker == Maker::None || s.pictures > (way.choice.dynamic ? 118 : 79));
+		}
+	}
+}
+
+// ---- Pictures that the generator refuses: none is shown twice in place of one, with VRR or without; and when the display has no room for a second one
+// for a while, the generator starts over afterwards ----
+void RefusedAndResting() {
+	for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+		for (const bool vrr: {true, false}) {
+			Begin("RefusedAndResting", 0, {maker});
+			g.latency       = 0.0055;
+			g.refuse        = 20;
+			g.screen.newest = true;
+			Side side;
+			Game game {.interval = [](int i) { return i / 200 == 1 ? 1.0 / 62 : 1.0 / 30; }, .frames = 600};
+			if (vrr) {
+				PlayVrr(side, game, 60, 60);
+			} else {
+				PlayFixed(side, game, {});
+			}
+			CHECK(g.repeated == 0 && g.room && g.shown_generated > 200);
+			CHECK(maker != Maker::Fsr3 || g.restarts == 2); // (no room, room)
+			side.Clear();
+		}
+	}
+}
+
 // ---- HDR beside SDR: the same rows, though drawing an HDR frame takes the present thread a millisecond more ----
 void HdrIsAsEven() {
 	for (const Row& row: kRows) {
@@ -276,6 +347,9 @@ int main() {
 	std::freopen("/dev/null", "w", stderr);
 	Parity();
 	Drifts();
+	NothingWaitsForNothing();
+	SlowGenerator();
+	RefusedAndResting();
 	HdrIsAsEven();
 	HdrChangesInPlay();
 	std::printf("PresenterPaceTests: ok\n");

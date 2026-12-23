@@ -49,6 +49,7 @@ private:
 	struct Real {
 		uint64_t vblank = 0; // the first one after its arrival
 		double   time   = 0; // the same as a fraction, smoothed
+		bool     late   = false; // shown as soon as it is there (lateFrame.h)
 	};
 
 	double ArrivalTime(double now);

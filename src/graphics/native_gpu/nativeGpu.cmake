@@ -408,10 +408,11 @@ if(LINUX)
 	# Frame generation's side of the presenter against a scripted display. Its files are linked as they are; the pool, the scheduler, the
 	# generators and the stage are the test's own.
 	file(GLOB presenter_framegen_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/presentation/window/frameGen*.cpp")
-	# Two programs over one world (tests/presenterWorld.h): what may happen, and how even the pictures are.
-	foreach(name presenter_framegen presenter_pace)
+	# Three programs over one world (tests/presenterWorld.h): what may happen, how even the pictures are, and what becomes of an uneven game.
+	foreach(name presenter_framegen presenter_pace presenter_uneven)
 		string(REGEX REPLACE "^presenter_framegen$" "PresenterFrameGenTests" main ${name})
 		string(REGEX REPLACE "^presenter_pace$" "PresenterPaceTests" main ${main})
+		string(REGEX REPLACE "^presenter_uneven$" "PresenterUnevenTests" main ${main})
 		add_executable(${name}_tests EXCLUDE_FROM_ALL
 			"${KYTY_TESTS_DIR}/${main}.cpp"
 			${presenter_framegen_src}
@@ -425,7 +426,7 @@ if(LINUX)
 			"${KYTY_SOURCE_DIR}/graphics/picture/framegen/shownCounts.cpp"
 			"${KYTY_SOURCE_DIR}/graphics/picture/framegen/slotPace.cpp")
 		target_include_directories(${name}_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
-		target_compile_definitions(${name}_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
+		target_compile_definitions(${name}_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1 KYTY_FLIP_DATA="${KYTY_TESTS_DIR}/data/flips")
 		target_link_libraries(${name}_tests PRIVATE fmt::fmt Vulkan::Headers Threads::Threads)
 		if(BUILD_TESTING)
 			add_test(NAME ${name} COMMAND $<TARGET_FILE:${name}_tests>)

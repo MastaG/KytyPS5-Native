@@ -21,23 +21,25 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 	}
 	const bool   mako = grant.choice.maker == FrameGen::Maker::Mako;
 	const double now  = MonoSec();
-	m_pace.Flip(now);
+	m_pace.Flip(now, m_follows ? 0 : m_slots.Vblank());
 	m_common.log.Line('F', now);
 	if (!m_common.generators.Ready(grant)) return false;
 	if (!Room()) {
+		m_slots.Clear(nullptr); // (one that still waits would have every frame wait behind it from now on)
 		m_common.counts.Break();
 		return false;
 	}
 	Frame* generated = mako ? GenerateMako(real) : GenerateFsr3(real);
 	if (generated == nullptr) {
 		m_common.counts.Break();
+		if (InSlots()) m_slots.Passed();
 		return false;
 	}
 	if (InSlots()) {
 		m_slots.Pair(*generated, real);
 		return true;
 	}
-	if (m_follows && m_common.host.pace.On() && m_pace.Crowded(now)) {
+	if (m_follows && m_common.host.pace.On() && (m_pace.Crowded(now) || m_pace.LateFlip())) {
 		m_common.host.frames.Release(generated); // (once the GPU is done with it)
 		m_pace.Alone(now);
 		m_generated_at = 0;

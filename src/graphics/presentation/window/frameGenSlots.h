@@ -18,14 +18,15 @@ public:
 	void Tick(int slots, double lead);
 	// A real frame and the generated picture before it, whose submission is its present_tick, at the vblank of their flip.
 	void Pair(Frame& generated, Frame& real);
-	// A real frame alone, for the next free refresh.
-	void Alone(Frame& real);
+	// A real frame alone, for the next free refresh. `interval`: between the game's frames, in seconds; 0: not known.
+	void Alone(Frame& real, double interval);
 	// The one that is due; `any`: the next one, due or not (VRR has come on, and nobody counts refreshes any more). False: none.
 	bool ShowDue(bool any = false);
 	// Seconds until one is due, 0 or less: now; infinite: none waits.
 	double In();
 
 	[[nodiscard]] double Refresh() const { return m_pace.Period(); } // of the display, in seconds; 0: not known
+	[[nodiscard]] double Vblank() const { return m_pace.Period() * m_pace.Slots(); } // of the title
 	[[nodiscard]] bool   Empty() const { return m_waiting.empty(); }
 	// Nothing waits any more. The frames go back to the pool, but for `kept`, which the caller has.
 	void Clear(const Frame* kept);
@@ -34,6 +35,8 @@ public:
 	void                 Done(double latency) { m_pace.Done(latency); }
 	[[nodiscard]] double Late() const { return m_pace.Late() * m_pace.Period(); }
 	[[nodiscard]] int64_t Now() const { return m_pace.Slot(Picture::MonoSec()); } // the refresh that is on, for the counts
+	// The real frame of this flip is shown by itself.
+	void Passed() { m_pace.Passed(Picture::MonoSec()); }
 	// The next pair follows no other.
 	void Break() { m_pace.Break(); }
 

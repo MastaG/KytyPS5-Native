@@ -9,9 +9,10 @@ double RealFramePace::Bounded(double wait) const {
 	return std::clamp(wait, shortest_, 0.05);
 }
 
-void RealFramePace::Flip(double now) {
+void RealFramePace::Flip(double now, double grain) {
 	const double gap = now - flip_;
-	interval_        = gap > 0.25 ? 0 : interval_ == 0 ? gap : 0.8 * interval_ + 0.2 * gap;
+	late_            = gap <= 0.25 ? late_frame_.Is(gap, interval_, 1.05 * grain) : interval_ > 0;
+	if (!late_) interval_ = gap > 0.25 ? 0 : late_frame_.Learned(gap, interval_, 1.05 * grain, 0.2);
 	if (interval_ == 0) latency_ = 0;
 	flip_ = now;
 }

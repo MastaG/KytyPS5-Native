@@ -26,6 +26,7 @@ public:
 	// The pictures of 2x wait for a refresh of their own there; not with VRR, and not without pacing.
 	[[nodiscard]] bool InSlots() const { return !m_follows && m_common.host.pace.On(); }
 	FrameGenSlots&     Slots() { return m_slots; }
+	[[nodiscard]] double Interval() const { return m_pace.Interval(); } // between the game's frames, in seconds; 0: not known
 	[[nodiscard]] bool Follows() const { return m_follows; } // the display follows the flips (VRR)
 	// Seconds until the real frame is due, infinite if none waits or it has no time of its own. min_frame: the display's shortest frame (0: not
 	// known).

@@ -41,8 +41,13 @@ void FrameGenSlots::Pair(Frame& generated, Frame& real) {
 	(void)ShowDue();
 }
 
-void FrameGenSlots::Alone(Frame& real) {
-	m_pace.Break();
+void FrameGenSlots::Alone(Frame& real, double interval) {
+	// (With a flip in nearly every refresh those that wait would never catch up: the older ones are not shown then.)
+	const size_t may_wait = interval > 0 && interval < 1.5 * m_pace.Period() ? 0 : 1;
+	while (m_waiting.size() > may_wait) {
+		m_common.host.frames.Release(m_waiting.front().frame);
+		m_waiting.pop_front();
+	}
 	int64_t slot = std::max(m_shown + 1, m_pace.Slot(MonoSec()));
 	for (Waiting& w: m_waiting) w.slot = slot++; // (nothing is paced here: one refresh after another)
 	Add({&real, false, slot});
@@ -69,14 +74,14 @@ bool FrameGenSlots::ShowDue(bool any) {
 }
 
 double FrameGenSlots::In() {
-	if (m_waiting.empty()) return std::numeric_limits<double>::infinity();
 	const double now = MonoSec();
 	if (!m_seen && m_common.host.scheduler.IsFree(m_tick)) {
 		m_seen = true;
 		m_pace.Done(now - m_flip);
 		m_common.log.Line('D', now);
 	}
-	const double in = m_pace.In(std::max(m_waiting.front().slot, m_shown + 1), now);
+	// (Also when none waits: a picture may be done after its real frame went out, and that has to be known.)
+	const double in = m_waiting.empty() ? std::numeric_limits<double>::infinity() : m_pace.In(std::max(m_waiting.front().slot, m_shown + 1), now);
 	return m_seen || in <= 0 ? in : std::min(in, 0.0005); // (asked again then: the picture is still on the GPU)
 }
 

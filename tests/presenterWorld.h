@@ -41,10 +41,10 @@ using Picture::FrameGen::PaceMode;
 using Picture::FrameGen::PaceSettings;
 
 namespace {
-const char* g_case = "";
+std::string g_case;
 int         g_seed = 0;
 [[noreturn]] void Fail(const char* file, int line, const char* what) {
-	std::printf("%s:%d: %s, seed %d: failed: %s\n", file, line, g_case, g_seed, what);
+	std::printf("%s:%d: %s, seed %d: failed: %s\n", file, line, g_case.c_str(), g_seed, what);
 	std::exit(1);
 }
 #define CHECK(CONDITION) ((CONDITION) ? void() : Fail(__FILE_NAME__, __LINE__, #CONDITION))
@@ -112,12 +112,14 @@ struct World {
 	std::map<uint64_t, double> content; // of each picture by its number: which of the game's frames it shows, in between for a generated one
 	std::map<uint64_t, uint32_t> kinds;     // the flags of each of the game's frames, by its number among them
 	bool                       fresh = false; // FSR 3 was told to start over
+	int                        restarts = 0, repeated = 0; // how often it was; pictures handed over a second time
 	int                        mixed = 0; // pictures made between two of different kinds
 	double                     pair_from = 0, pair_to = 0; // the two that the generator has
 	void                       Made(double phase) { // (the pool's last one)
 		content[serial] = pair_from + phase * (pair_to - pair_from);
 		mixed += kinds[static_cast<uint64_t>(pair_from)] != kinds[static_cast<uint64_t>(pair_to)] ? 1 : 0;
 	}
+	std::map<uint64_t, double> taken; // when the flip of each of the game's frames was, by its number among them
 	uint64_t            ahead   = 0; // the frame whose image is drawn already
 
 	bool Chance(int percent) { return static_cast<int>(random() % 100) < percent; }
@@ -131,6 +133,7 @@ FramePool&       Pool() { return reinterpret_cast<FramePool&>(g_pool); }
 // two are still to be shown.
 void HandOver(const Frame& f) {
 	World::Handed h {.serial = f.serial, .hdr = f.IsHdr(), .generated = g.generated.contains(f.serial), .ahead = std::exchange(g.ahead, 0) == f.serial};
+	g.repeated += !g.handed.empty() && g.handed.back().serial == f.serial ? 1 : 0;
 	if (!g.screen.newest && g.handed.size() >= 2) g.now = std::max(g.now, g.handed[g.handed.size() - 2].shown);
 	const auto work = g.done.find(f.present_tick);
 	if (f.IsHdr() != g.hdr) {
@@ -299,7 +302,10 @@ bool Generator::Generate(vk::CommandBuffer, const Target&, const Target&, float 
 	return true;
 }
 void Generator::Retire(const std::function<bool(uint64_t)>&) {}
-void Generator::Reset() { g.fresh = true; }
+void Generator::Reset() {
+	g.fresh = true;
+	g.restarts++;
+}
 bool Generator::DumpRecord(vk::CommandBuffer, const Target&, const Target&) { return false; }
 void Generator::DumpWrite() {}
 } // namespace Picture::FrameGen::Fsr3
@@ -375,6 +381,7 @@ struct Side {
 		return f;
 	}
 	void Flip(Frame& f) {
+		g.taken[f.fg_boundary] = g.now;
 		const Presenter::Layer one[] = {{&f, 0, false}};
 		if (!framegen.Flip(one)) {
 			if (g.layers[0].frame != nullptr) Pool().Release(g.layers[0].frame);
@@ -406,6 +413,7 @@ struct Game {
 	std::function<double(int)> interval;
 	int                        frames = 0;
 	int                        rate   = 0; // of its flips: so many vblanks between two, and one
+	size_t                     buffers = 2; // so many of its frames wait at most
 
 	std::deque<Frame*>  flips;
 	std::vector<double> began; // the moment that each of its frames shows
@@ -416,9 +424,9 @@ struct Game {
 	}
 	[[nodiscard]] bool   Over() const { return Made() >= frames && flips.empty(); }
 	[[nodiscard]] int    Made() const { return static_cast<int>(began.size()) - 1; }
-	[[nodiscard]] double Next() const { return flips.size() < 2 && Made() < frames ? std::max(finished, g.now) : kNever; }
+	[[nodiscard]] double Next() const { return flips.size() < buffers && Made() < frames ? std::max(finished, g.now) : kNever; }
 	void Work(Side& side) { // it goes on with the next frame as soon as there is a buffer for it
-		while (Made() < frames && flips.size() < 2 && g.now >= finished) {
+		while (Made() < frames && flips.size() < buffers && g.now >= finished) {
 			flips.push_back(&side.NewFrame());
 			began.push_back(std::max(finished, waited_until));
 			finished = began.back() + interval(Made());
@@ -426,7 +434,7 @@ struct Game {
 	}
 	Frame& Take() {
 		Frame& f = *flips.front();
-		if (flips.size() == 2) waited_until = g.now;
+		if (flips.size() == buffers) waited_until = g.now;
 		flips.pop_front();
 		return f;
 	}

@@ -21,7 +21,7 @@ double Settle(RealFramePace& p, double interval, double latency, int flips) {
 	double now = kStart;
 	for (int i = 0; i < flips; i++) {
 		now += interval;
-		p.Flip(now);
+		p.Flip(now, 0);
 		p.Generated(true);
 		p.Done(now + latency, true);
 		p.Taken(now + latency + p.Wait(), false);
@@ -112,17 +112,17 @@ PICTURE_TEST(DoubleCadenceGivesTheRateBack) { // a generator that makes nothing 
 
 PICTURE_TEST(RealFramePaceHalfway) {
 	RealFramePace p;
-	p.Flip(kStart);
+	p.Flip(kStart, 0);
 	p.Generated(true);
 	CHECK(p.Wait() == p.ShortestWait()); // one flip is no interval yet: as soon as the display can
-	p.Flip(kStart + 0.03);
+	p.Flip(kStart + 0.03, 0);
 	p.Generated(false);
 	CHECK(!p.Paced()); // not asked for
 	p.Generated(true);
 	CHECK(p.Paced() && Near(p.Wait(), 0.015) && !p.IsDone());
 	p.Done(kStart + 0.04, false);
 	CHECK(p.IsDone() && Near(p.In(kStart + 0.045, false), 0.010));
-	p.Flip(kStart + 0.03 + 0.04); // smoothed: a fifth of the way
+	p.Flip(kStart + 0.03 + 0.04, 0); // smoothed: a fifth of the way
 	CHECK(Near(p.Interval(), 0.032));
 }
 
@@ -130,12 +130,12 @@ PICTURE_TEST(RealFramePaceMidway) { // to the next generated picture as predicte
 	RealFramePace p;
 	const double  last = Settle(p, 0.03, 0.006, 200);
 	CHECK(Near(p.Interval(), 0.03) && Near(p.Latency(), 0.006));
-	p.Flip(last + 0.03);
+	p.Flip(last + 0.03, 0);
 	p.Generated(true);
 	p.Done(last + 0.03 + 0.010, true); // 4 ms later than usual; the next is expected at last + 0.066
 	CHECK(Near(p.In(last + 0.040, false), 0.013));
 	CHECK(Near(p.Latency(), 0.9 * 0.006 + 0.1 * 0.010));
-	p.Flip(last + 0.06);
+	p.Flip(last + 0.06, 0);
 	p.Generated(true);
 	p.Done(last + 0.06 + 0.2, true); // a hang says nothing about the usual latency
 	CHECK(Near(p.Latency(), 0.9 * 0.006 + 0.1 * 0.010) && Near(p.Wait(), p.ShortestWait()));
@@ -153,9 +153,9 @@ PICTURE_TEST(RealFramePaceBounds) {
 	Settle(slow, 0.2, 0.001, 3);
 	slow.Generated(true);
 	CHECK(slow.Wait() == 0.05);
-	slow.Flip(kStart + 0.6 + 0.26); // a pause: measured anew
-	slow.Generated(true);
-	CHECK(slow.Interval() == 0 && slow.Latency() == 0 && slow.Wait() == slow.ShortestWait());
+	CHECK(!slow.LateFlip());
+	slow.Flip(kStart + 0.6 + 0.26, 0); // a pause: that frame is late, the interval is what it was
+	CHECK(slow.LateFlip() && slow.Interval() > 0.19);
 }
 
 PICTURE_TEST(RealFramePaceLead) {
@@ -163,7 +163,7 @@ PICTURE_TEST(RealFramePaceLead) {
 	double        now = Settle(p, 0.03, 0.006, 5);
 	const auto    one = [&](double late, double early) { // a frame shown `late` after its time, taken `early` before it
 		now += 0.03;
-		p.Flip(now);
+		p.Flip(now, 0);
 		p.Generated(true);
 		p.Done(now + 0.006, true);
 		const double due     = now + 0.006 + p.Wait();
@@ -184,7 +184,7 @@ PICTURE_TEST(RealFramePaceLead) {
 	CHECK(p.Lead() == 0 && one(0.0015, 0) && Near(p.Lead(), 0.0015) && one(0.0005, 0) && Near(p.Lead(), 0.0015 + 0.1 * (0.0005 - 0)));
 	for (int i = 0; i < 100; i++) one(-0.001, 0);
 	CHECK(p.Lead() == 0);
-	p.Flip(now + 0.03);
+	p.Flip(now + 0.03, 0);
 	p.Generated(true);
 	CHECK(!p.Taken(now + 5, true)); // never seen done
 }
@@ -203,8 +203,10 @@ PICTURE_TEST(RealFramePaceAsBefore) { // against the old text, over any order of
 			switch (random() % 7) {
 				case 0:
 				case 1:
-					p.Flip(now);
+					p.Flip(now, 0);
 					old.Flip(now);
+					old.mako_interval = p.Interval(); // (a late frame does not count in it any more: lateFrame.h, tested by itself)
+					old.mako_latency  = p.Latency();
 					if (random() % 8 != 0) {
 						p.Generated(mode != 0);
 						old.Generated(mode != 0);

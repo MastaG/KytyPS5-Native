@@ -27,6 +27,8 @@ public:
 	void Tick(double now, int slots, double lead);
 	// A real frame and the picture before it, at a vblank. `last`: the slot of the last picture there was, shown or waiting: these come after it.
 	Pair Flip(double now, int64_t last);
+	// The same for a frame that no picture is made before: it only tells when the game's frames come.
+	void Passed(double now) { Arrive(Slot(now)); }
 	// The generated picture was done on the GPU so long after its flip. Where that is too late for the slot of the flip, it is shown a slot later, and
 	// everything with it: a picture that is handed over unfinished stands a slot too short.
 	void Done(double latency);
@@ -37,21 +39,24 @@ public:
 	[[nodiscard]] int64_t Slot(double now) const;             // the one that is on now
 	[[nodiscard]] double  In(int64_t slot, double now) const; // seconds until it begins, 0 or less: it has begun
 	[[nodiscard]] double  Period() const { return period_; }  // of a slot; 0: not known
+	[[nodiscard]] int     Slots() const { return slots_; }     // of a vblank
 
 private:
 	[[nodiscard]] double Position(double now) const;
+	double               Arrive(int64_t slot); // its ideal time without the GPU's part
 
 	int64_t base_    = 0; // the slot of the last vblank
 	int     slots_   = 1;
 	double  tick_at_ = 0, period_ = 0, lead_ = 0; // seconds
 
-	ArrivalClock                clock_ {0.15, 0.05}; // (steadier than the dynamic cadence's: a pattern of refreshes shows every jump)
+	ArrivalClock                clock_ {0.15, 0.05, true}; // (steadier than the dynamic cadence's: a pattern of refreshes shows every jump)
 	bool                        follows_ = false;
 	std::array<double, 16>      needed_ {}; // how much later than its smoothed time each of the last frames came
 	size_t                      frames_ = 0;
 	double                      lag_    = 0; // the pictures' ideal times are so much later, 0 to 1: the most that was needed, given back slowly
 	GpuLatency                  latency_;
 	int                         late_ = 0; // slots, for the GPU
+	int64_t                     generated_held_ = 0, real_held_ = 0; // slots, in the last pair; 0: there was none
 };
 
 // Whether a second picture for each of the game's frames is worth making: not when the display has no refresh for it.
