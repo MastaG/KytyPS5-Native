@@ -32,6 +32,8 @@ PICTURE_TEST(Fsr3SettingsNothingSet) {
 PICTURE_TEST(Fsr3SettingsSwitches) {
 	CHECK(!With({{"FLOW_DIRECT", "0"}}).flow_from_frame && With({{"FLOW_DIRECT", ""}}).flow_from_frame);
 	CHECK(!With({{"MV_CHECK", "0"}}).motion_check && With({{"MV_CHECK", "1"}}).motion_check);
+	CHECK(!With({}).motion_check_dynamic && !With({{"MV_CHECK", "1"}}).motion_check_dynamic && !With({{"MV_CHECK", "0"}}).motion_check_dynamic);
+	CHECK(With({{"MV_CHECK", "2"}}).motion_check && With({{"MV_CHECK", "2"}}).motion_check_dynamic);
 	CHECK(!With({{"EDGE", "0"}}).edge && !With({{"PG", "0"}}).occluder && !With({{"STEADY", "0"}}).steady);
 	const auto chain = With({{"MV_CHECK_CHAIN", "1"}, {"FLOW_DIRECT", "1"}});
 	CHECK(chain.check_from_flow_copy && !chain.flow_from_frame); // the check then needs the copy

@@ -1,10 +1,13 @@
 // The FSR 3 generator with FidelityFX's own code, over a device that keeps books (fakeVulkan.h).
 #include "generators/fsr3World.h"
 #include "graphics/picture/framegen/fsr3/generatorRules.h"
+#include "graphics/picture/framegen/fsr3/motionCheckRules.h"
 #include "picture/check.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <limits>
+#include <utility>
 
 using GeneratorTests::Fsr3World;
 namespace Fsr3 = Picture::FrameGen::Fsr3;
@@ -89,6 +92,30 @@ PICTURE_TEST(Fsr3TellsOfAFormat) {
 		CHECK(w.off && next(kUsual) && !w.off && w.told_running == 2);
 		CHECK(!next(kOdd) && w.off && w.told_off == 2);
 	}
+}
+
+// The motion check runs where it is switched on, and only there it has pipeline and images.
+PICTURE_TEST(Fsr3ChecksMotion) {
+	const auto checks = [](Fsr3::Settings settings, bool dynamic) { // dispatches at the second frame
+		Fsr3World w(settings);
+		(void)(dynamic ? w.Dynamic() : w.Fixed());
+		(void)FakeVulkan::TakePushes();
+		CHECK(dynamic ? w.Dynamic() : w.Fixed());
+		const auto pushes = FakeVulkan::TakePushes();
+		const auto n      = std::count_if(pushes.begin(), pushes.end(), [](const auto& p) { return p.constants.size() == sizeof(Fsr3::CheckNumbers); });
+		const int  images = FakeVulkan::Living("Image");
+		CheckRules();
+		return std::pair(static_cast<int>(n), images);
+	};
+	Fsr3::Settings usual, never, both, small;
+	never.motion_check        = false;
+	both.motion_check_dynamic = true;
+	small.working_height      = 1080;
+	const auto on = checks(usual, false), off = checks(never, false);
+	CHECK(on.first == 2 && off.first == 0 && on.second == off.second + 4);
+	CHECK(checks(small, false).first == 2);
+	const auto dynamic = checks(usual, true), dynamic_on = checks(both, true);
+	CHECK(dynamic.first == 0 && dynamic_on.first == 2 && dynamic_on.second == dynamic.second + 4);
 }
 
 // The game's depth becomes known only later: the contexts are made again for it, once, and frames go on.

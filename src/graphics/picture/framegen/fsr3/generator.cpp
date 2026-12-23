@@ -41,8 +41,8 @@ struct Generator::Impl {
 	bool Advance(vk::CommandBuffer command, const Target* prev, const Target& real, const Guides& f, bool pair_reset);
 	bool Generate(vk::CommandBuffer command, const Target& real, const Target& output, float phase);
 
-	bool Ready(const Target& real, const Guides& f, bool flow_copy);
-	bool MakeResources(const Target& real, vk::Extent2D largest);
+	bool Ready(const Target& real, const Guides& f, bool dynamic);
+	bool MakeResources(const Target& real, vk::Extent2D largest, bool dynamic);
 	void FreeResources();
 	void FreeAll(); // waits for the GPU
 	void TellNotTaken(const Target& real);
@@ -104,7 +104,7 @@ void Generator::Impl::FreeResources() {
 }
 
 // The contexts and images for frames like `real`, sized once for the largest guides any frame can have. A change starts the history over.
-bool Generator::Impl::MakeResources(const Target& real, vk::Extent2D largest) {
+bool Generator::Impl::MakeResources(const Target& real, vk::Extent2D largest, bool dynamic) {
 	if (linear != real.linear) {
 		linear = real.linear;
 		reset  = true;
@@ -123,7 +123,8 @@ bool Generator::Impl::MakeResources(const Target& real, vk::Extent2D largest) {
 	}
 	if (!ffx.Make({real.extent, largest, inputs.FlowExtent(), real.format, pq_wanted, depth})) return false;
 	if (setup.front.has_hudless()) inputs.MakeWithoutHud(real.format, real.extent);
-	if (setup.settings.motion_check && !check.Make(real.format, inputs.Motion(), inputs.Depth())) {
+	const bool checks = dynamic ? setup.settings.motion_check_dynamic : setup.settings.motion_check;
+	if (checks && !check.Make(real.format, inputs.Motion(), inputs.Depth())) {
 		Report("motion-vector check unavailable (its resources could not be created)\n");
 		check.Free();
 	}
@@ -142,14 +143,14 @@ bool Generator::Impl::MakeResources(const Target& real, vk::Extent2D largest) {
 }
 
 // Everything there for this frame and its guides, and those usable.
-bool Generator::Impl::Ready(const Target& real, const Guides& f, bool flow_copy) {
+bool Generator::Impl::Ready(const Target& real, const Guides& f, bool dynamic) {
 	const vk::Extent2D largest {std::max(f.capacity_w, f.depth.width), std::max(f.capacity_h, f.depth.height)};
 	if (!GuidesUsable(f)) {
 		TellUnusable(kManyFrames, "this game's depth and motion can't be used");
 		return false;
 	}
-	if (!imported.Ready() || !MakeResources(real, largest)) return false;
-	if (flow_copy && !inputs.MakeFlowCopy(real.format)) {
+	if (!imported.Ready() || !MakeResources(real, largest, dynamic)) return false;
+	if (dynamic && !inputs.MakeFlowCopy(real.format)) {
 		health.Fail("image allocation failed");
 		return false;
 	}
@@ -189,14 +190,7 @@ bool Generator::Impl::Begin(vk::CommandBuffer command, const Target& real) {
 		return false;
 	}
 	held.Recorded(f.set);
-	const bool flow_copy = !setup.settings.flow_from_frame;
-	if (setup.settings.working_height != 0 && f.output_h > real.extent.height) {
-		inputs.NextFrame();
-		inputs.Copy(command, imported.Buffer(), real, f, flow_copy);
-		inputs.ReleaseWithoutHud(command, kAnyRead);
-		return true;
-	}
-	inputs.Copy(command, imported.Buffer(), real, f, flow_copy);
+	inputs.Copy(command, imported.Buffer(), real, f, !setup.settings.flow_from_frame);
 	check.Record(command, inputs.Source(real), f, inputs.Motion(), inputs.FlowCopy());
 	inputs.ReleaseWithoutHud(command, kShaderRead);
 	return true;
@@ -245,6 +239,7 @@ bool Generator::Impl::Advance(vk::CommandBuffer command, const Target* prev, con
 	guides = f;
 	inputs.NextFrame();
 	inputs.Copy(command, imported.Buffer(), real, f, true);
+	check.Record(command, inputs.Source(real), f, inputs.Motion(), inputs.FlowCopy());
 	inputs.ReleaseWithoutHud(command, kAnyRead);
 	const bool follows = prev != nullptr && !pair_reset && !reset;
 	if (follows) {
