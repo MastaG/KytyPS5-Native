@@ -351,6 +351,7 @@ void NoProfile() {
 	for (int i = 0; i < 2; i++) MenuLooks();
 	Line("  the profile: usable %s, \"%s\"", YesNo(Inside::Profile().usable), Inside::Profile().why.c_str());
 }
+void MenuLooksOnce() { MenuLooks(); }
 // The executable is not the one the profile is for: the game's FSR 3 has run, and a value of the fingerprint is another.
 void ProfileOfOtherVersion() {
 	Fsr3Game g;
@@ -1410,6 +1411,7 @@ const std::vector<Case>& Cases() {
 		    {"no_profile", "a title without a profile, with an upscaler and frame generation asked for", own_fsr3, With(fsr3, guides), NoProfile},
 		    {"no_profile_no_title", "the same for a game without a title id", {"", ""}, fsr3, NoProfile},
 		    {"profile_of_other", "an executable the profile is not for", own_fsr3, With(o, With(fsr3, guides)), ProfileOfOtherVersion},
+		    {"output_without_size", "an output of 1440 lines where nothing fixes the render size", velocity, With(v, With(fsr3, at_1440)), MenuLooksOnce},
 		    {"probe", "the inputs copied out", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=probe"}), TestMode},
 		    {"roundtrip", "the output copied out and back", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=roundtrip"}), TestMode},
 		    {"passthrough", "the colour written as the output", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=passthrough"}), TestMode},

@@ -1071,10 +1071,7 @@ void LoadSettings() {
 	if (start.find_best) g_table.FindBest();
 	if (start.framegen_dynamic) ReportDynamicFrameGen();
 	ApplySharpen(); // (before the line below: it has the sharpness in use)
-	const auto now = g_choices.Now();
-	LogJson("{\"event\":\"settings\",\"upscaler\":\"%s\",\"auto\":%d,\"preset\":\"%s\",\"level\":%d,\"output_h\":%d,\"sharpness\":%d,\"framegen\":\"%s\"}",
-	        UpscalerName(now.upscaler), start.automatic ? 1 : 0, PresetName(now.preset), now.level, now.output_h, now.sharpness,
-	        FrameGenName(start.automatic ? start.automatic_framegen : now.framegen));
+	Control::LogStart(start, g_choices.Now());
 }
 
 // The controller has shown the best its mode allows: a row that is a share of it takes its level now. The level in use from here on.
@@ -1472,9 +1469,12 @@ std::string Status() {
 	}
 	const auto now  = g_choices.Now();
 	const auto out  = LastOutput();
-	const bool runs = now.upscaler != UpscalerKind::Game && Control::UpscalerState(UpscalerFactsNow()).AsAsked();
+	const bool ours = now.upscaler != UpscalerKind::Game, runs = ours && Control::UpscalerState(UpscalerFactsNow()).AsAsked();
+	// (an engine that takes the size itself writes at it: loader/renderDrsBounds.h)
+	const bool dropped = ours && g_switches.start.output_h.value_or(0) != now.output_h && now.output_h == 0 && !Loader::RenderDrsBounds::State().target;
 	return Control::StatusText({.as_asked       = runs,
 	                            .upscaler_ms    = static_cast<double>(g_last_hlx_ms.load()),
+	                            .output_no_effect = dropped,
 	                            .size_no_effect = Prof().render_sizes && now.level >= 0 && out != Picture::Size {} && out != Titles::kFullOutput,
 	                            .slower_shaders = runs && now.upscaler == UpscalerKind::Hlx && !HlxTierNote().empty(),
 	                            .old_profile    = Prof().outdated});

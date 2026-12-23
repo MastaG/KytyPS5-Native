@@ -105,6 +105,8 @@ struct Start {
 Start StartWith(const Choices& now, const StartChoices& asked, const StartFacts& facts);
 // Puts it into the choices in use. What the start does not decide stays as it is there: the menu may have changed it since `now`.
 void TakeStart(const Start& start, Choices* c);
+// The log's line about the start; `now`: the choices in use after it.
+void LogStart(const Start& start, const Choices& now);
 
 // ---- A change during play ----
 struct ChangeFacts {

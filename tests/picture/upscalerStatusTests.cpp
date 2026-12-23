@@ -194,6 +194,7 @@ PICTURE_TEST(StatusTextLines) {
 	CHECK(StatusText({.as_asked = true, .upscaler_ms = 5.04}) == "The upscaler takes 5.0 ms a frame.");
 	CHECK(StatusText({.as_asked = true, .upscaler_ms = 5, .old_profile = true}).find("from an older Kyty, so parts of the upscaler are missing. Update all of "
 	                                                                                 "Kyty's files together. The upscaler takes") != std::string::npos);
+	CHECK(StatusText({.output_no_effect = true}) == "Upscale to has no effect now: it needs a fixed Render resolution.");
 	const auto all = StatusText({.as_asked = true, .upscaler_ms = 5, .size_no_effect = true, .slower_shaders = true});
 	CHECK(all.find("a frame. Render resolution has no effect") != std::string::npos && all.find("not 4K. A slower version runs") != std::string::npos);
 }

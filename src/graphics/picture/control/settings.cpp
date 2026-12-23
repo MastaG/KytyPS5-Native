@@ -166,6 +166,12 @@ void TakeStart(const Start& start, Choices* c) {
 	if (start.sets_framegen) c->framegen = s.framegen;
 }
 
+void LogStart(const Start& start, const Choices& now) {
+	LogJson("{\"event\":\"settings\",\"upscaler\":\"%s\",\"auto\":%d,\"preset\":\"%s\",\"level\":%d,\"output_h\":%d,\"sharpness\":%d,\"framegen\":\"%s\"}",
+	        UpscalerName(now.upscaler), start.automatic ? 1 : 0, Titles::PresetName(now.preset), now.level, now.output_h, now.sharpness,
+	        FrameGenName(start.automatic ? start.automatic_framegen : now.framegen));
+}
+
 // ---- A change during play ----
 Changed ChangeTo(const Choices& now, const Settings& asked, const ChangeFacts& facts) {
 	Changed  to {.next = now};

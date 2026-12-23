@@ -214,6 +214,7 @@ bool SystemContentParamSfoGetString(const char* name, std::string* value) {
 }
 namespace RenderDrsBounds {
 void WantUpsampling(bool) {}
+Info State() { return {}; }
 } // namespace RenderDrsBounds
 namespace RenderModeTable {
 Info State() { return Golden::g_mode_table; }
