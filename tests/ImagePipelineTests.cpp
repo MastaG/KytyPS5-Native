@@ -599,6 +599,17 @@ void MigrationBlock() {
 	CHECK(!MigrateMenu(&astro2, 0) && astro2.size() == 1);
 	MenuLines none = {{"KYTY_UPSCALER", "fsr3"}};
 	CHECK(!MigrateMenu(&none, 1440) && none.size() == 1);
+	// The game's own size, which a title default would otherwise replace, is a choice too.
+	MenuLines own = {{"KYTY_UPSCALE_PRESET", "dynamic"}};
+	CHECK(MigrateMenu(&own, 1440) && Get(own, "KYTY_RENDER_RESOLUTION") == "game" && own.size() == 1);
+	// A preset nobody knows here (a later Kyty's, a hand's): its line is not lost, and what can move does.
+	MenuLines unknown = {{"KYTY_UPSCALE_PRESET", "native_aa"}};
+	CHECK(!MigrateMenu(&unknown, 1440) && Get(unknown, "KYTY_UPSCALE_PRESET") == "native_aa");
+	unknown.emplace_back("KYTY_POSTFX_SHARPEN", "30");
+	CHECK(MigrateMenu(&unknown, 1440) && Get(unknown, "KYTY_UPSCALE_PRESET") == "native_aa" && Get(unknown, "KYTY_SHARPEN") == "3");
+	CHECK(Get(unknown, "KYTY_RENDER_RESOLUTION") == "<none>" && unknown.size() == 2 && !MigrateMenu(&unknown, 1440));
+	unknown.emplace_back("KYTY_RENDER_RESOLUTION", "scale:75"); // (a size in the new key: it wins, as over every preset)
+	CHECK(MigrateMenu(&unknown, 1440) && Get(unknown, "KYTY_UPSCALE_PRESET") == "<none>");
 }
 
 } // namespace
