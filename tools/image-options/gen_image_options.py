@@ -49,7 +49,7 @@ def generate(cat):
     w("// tests/ImagePipelineTests.cpp checks it against the JSON.")
     w("#pragma once")
     w("")
-    w("namespace ImagePipeline::Catalog {")
+    w("namespace Picture::Control::Catalog {")
     w("")
     w("struct Group {")
     w("\tconst char* key;")
@@ -172,7 +172,7 @@ def generate(cat):
                                                   num(c.get("ms"), "-1.0"), num(c.get("mib"), "-1"), c["n"], cstr(c["source"])))
     w("};")
     w("")
-    w("} // namespace ImagePipeline::Catalog")
+    w("} // namespace Picture::Control::Catalog")
     return "\n".join(L) + "\n"
 
 

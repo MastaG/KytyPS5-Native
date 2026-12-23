@@ -1403,7 +1403,7 @@ class ImagePipelineTest(unittest.TestCase):
                 self.assertEqual(tuple(o["value"] for o in row["options"]), main.IMAGE_KEYS[row["menu_key"]], row["key"])
 
     def test_sharpen_start(self):
-        """As ImagePipeline::StartSharpen (tests/ImagePipelineTests.cpp), with the PPSA38500 menu file of 2026-12-18."""
+        """As Picture::Control::StartSharpen (tests/ImagePipelineTests.cpp), with the PPSA38500 menu file of 2026-12-18."""
         menu = {"KYTY_UPSCALER": "game", "KYTY_FRAMEGEN": "off", "KYTY_FLIP_RATE": "0", "KYTY_UPSCALE_PRESET": "quality",
                "KYTY_HLX_BACKEND": "d3d12", "KYTY_RENDER_RESOLUTION": "scale:50", "KYTY_POSTFX_SHARPEN": "50"}
         self.assertEqual(main._sharpen_start(menu), "5")

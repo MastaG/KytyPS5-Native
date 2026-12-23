@@ -530,7 +530,7 @@ PLAN_MAX = 256 * 1024  # bytes read from a plan file at most
 
 
 def _sharpen_start(menu):
-    """The Sharpening row's value as Kyty reads it at start (ImagePipeline::StartSharpen): KYTY_SHARPEN, else the
+    """The Sharpening row's value as Kyty reads it at start (Picture::Control::StartSharpen): KYTY_SHARPEN, else the
     former KYTY_UPSCALER_SHARPNESS (with a Kyty upscaler, or alone) or KYTY_POSTFX_SHARPEN (CAS), as steps 1-10."""
     if menu.get("KYTY_SHARPEN") in IMAGE_KEYS["KYTY_SHARPEN"]:
         return menu["KYTY_SHARPEN"]

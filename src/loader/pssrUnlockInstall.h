@@ -7,7 +7,7 @@
 // 1c53e545a, e3c55e44e, bf81e0d2a (his PSSR install header).
 
 #include "common/virtualMemory.h"
-#include "graphics/picture/control/imageOptions.h"
+#include "graphics/picture/control/fallbacks.h"
 #include "graphics/picture/control/imageOptionsCatalog.h"
 #include "graphics/presentation/window/makoVariant.h"
 #include "kernel/memory.h"
@@ -148,7 +148,7 @@ inline bool Install(Program* p) {
 	const auto refuse = [](const char* why, const char* detail = "", const char* said = "it isn't available for this version of the game") {
 		std::fprintf(stderr, "[pssr-base] not installed: %s%s (the title runs as without KYTY_PSSR_BASE)\n", why, detail);
 		// The Image source row's fallback (gaps.md G47 D2), in the player's words: `said`
-		ImagePipeline::ReportFallback("source", "PSSR (as on PS5 Pro)", "Standard", said);
+		Picture::Control::ReportFallback("source", "PSSR (as on PS5 Pro)", "Standard", said);
 		return true;
 	};
 	constexpr const char* kSaidFile  = "this game's settings file rules it out";
@@ -164,7 +164,7 @@ inline bool Install(Program* p) {
 		return refuse("no title id or version");
 	}
 	// (a region's copy of a listed title: its entry, if the bytes below are the same; gaps.md G17)
-	const Title* t = Find(ImagePipeline::Catalog::CanonicalTitle(id.c_str()), ver.c_str());
+	const Title* t = Find(Picture::Control::Catalog::CanonicalTitle(id.c_str()), ver.c_str());
 	if (t == nullptr) return refuse("no entry for this title and version: ", (id + " " + ver).c_str());
 	// The route's own conditions (what TryPssrHlx needs at the first packet; checked here so a refusal leaves the title
 	// on its base path, where the PSSR output is never left unwritten).

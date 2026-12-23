@@ -6,6 +6,10 @@
 
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/picture/control/imageOptionsCatalog.h"
+#include "graphics/picture/control/menuFile.h"
+#include "graphics/picture/control/optionCosts.h"
+#include "graphics/picture/control/planFile.h"
+#include "graphics/picture/control/statusLine.h"
 #include "graphics/picture/control/imageOptions.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
@@ -211,7 +215,7 @@ struct NextStart {
 	std::string output_start; // without a line: the start's KYTY_UPSCALE_OUTPUT (title-defaults or env file), shown as the choice
 	std::string hlx_backend; // KYTY_HLX_BACKEND line ("" none: the env file's, else D3D12)
 	std::string render; // KYTY_RENDER_RESOLUTION line ("" none: the title default; loader/renderResolution.h)
-	// The image pipeline's next-start rows (menu V2, imagePipeline.h); "" none: the env file's or Kyty's default.
+	// The image pipeline's next-start rows (menu V2, picture/control/imageOptions.h); "" none: the env file's or Kyty's default.
 	std::string source;     // KYTY_IMAGE_SOURCE: standard | pssr
 	std::string framegen;   // KYTY_FRAMEGEN for the next start (MAKO FG chosen without it at start, or FSR 3 with it)
 	std::string fit;        // KYTY_UPSCALER_FIT: 0 | 1
@@ -329,7 +333,7 @@ std::vector<std::string> OutputChoices() {
 
 // A render preset's height at the 4K output (catalog preset_heights; 0: none, dynamic or not a preset).
 int PresetHeightOf(const std::string& p) {
-	for (const auto& ph: ImagePipeline::Catalog::kPresetHeights) {
+	for (const auto& ph: Picture::Control::Catalog::kPresetHeights) {
 		if (p == ph.preset) return ph.height;
 	}
 	return 0;
@@ -561,7 +565,7 @@ RrShown RrDefaultChoice(const RrView& v) {
 		const int   h      = patch != nullptr && patch[0] != '\0' && preset != nullptr ? PresetHeightOf(preset) : 0;
 		if (h > 0 && h != v.ps5_h) {
 			const char* player = std::getenv("KYTY_RENDER_PRESET_PLAYER");
-			s.c                = ImagePipeline::PresetChoice(preset, v.ps5_h, v.scales);
+			s.c                = Picture::Control::PresetChoice(preset, v.ps5_h, v.scales);
 			s.title_default    = player == nullptr || std::strcmp(player, "1") != 0;
 		}
 		return s;
@@ -770,10 +774,10 @@ std::string HlxBackendNext() { // "vulkan", or anything else (D3D12)
 }
 
 // The note under the Upscaling page's rows for the selected row ("" none).
-// ---- menu V2: the image pipeline's view of this title (graphics/picture/control/imageOptions.h) ----
+// ---- menu V2: the image options of this title (graphics/picture/control/imageOptions.h) ----
 // The Graphics tab's rows, their greyed options with reasons, the memory and status lines come from
-// ImagePipeline::Resolve over what Kyty knows of the title now. The engine still applies its own rules.
-namespace IP = ImagePipeline;
+// Picture::Control::Resolve over what Kyty knows of the title now. The engine still applies its own rules.
+namespace IP = Picture::Control;
 constexpr const char* kUpscalerKeys[] = {"game", "hlx_fsr4", "hlx_dlss_e", "fsr3", "hlx_fsr4_full"}; // UpscalerKind's order
 static_assert(std::size(kUpscalerKeys) == static_cast<size_t>(NativeUpscaler::UpscalerKind::Count));
 IP::Upscaler IpUpscaler(NativeUpscaler::UpscalerKind k) {
@@ -1466,7 +1470,7 @@ void SaveMenuChoiceNow() {
 	                       Loader::PssrUnlock::Find(IP::Catalog::CanonicalTitle(running.id.c_str()), running.version.c_str()) != nullptr;
 	NextStart              next      = NextStartChoice();
 	// Menu V2: a next-start choice the image pipeline greys (another row blocks it, a missing package) is not written:
-	// the line keeps its default (ImagePipeline::Resolve, the rows' reasons).
+	// the line keeps its default (Picture::Control::Resolve, the rows' reasons).
 	if (MenuV2()) {
 		const V2Image im = V2ImageNow();
 		std::string   said; // (G47 G4: a notice when what is left out changes, not a silent default next start)
@@ -1588,8 +1592,8 @@ void SaveMenuChoiceNow() {
 				if (!next.mako[i].empty()) std::fprintf(f, "%s=%s\n", kMakoKeys[i], next.mako[i].c_str());
 			}
 		}
-		// The Sharpening row (every title; ImagePipeline: the upscaler's own or CAS). Without the line: Game.
-		if (const int sh = NativeUpscaler::Sharpen(); sh >= 0) std::fprintf(f, "KYTY_SHARPEN=%s\n", ImagePipeline::SharpenValue(sh).c_str());
+		// The Sharpening row (every title; the upscaler's own or CAS). Without the line: Game.
+		if (const int sh = NativeUpscaler::Sharpen(); sh >= 0) std::fprintf(f, "KYTY_SHARPEN=%s\n", Picture::Control::SharpenValue(sh).c_str());
 		std::fputs(PostFx::SaveLines().c_str(), f);
 		// A neutral value over another one of the start's (the game's settings file) needs a line, or that one comes back.
 		for (int i = PicDeband; i <= PicBrightness; i++) {
@@ -1726,7 +1730,7 @@ void V2StepImage(IP::RowKey k, int step) {
 		default: {
 			std::scoped_lock lock(g_next_mutex);
 			switch (k) {
-				case IP::RowKey::Source: // (the plan's: PSSR also where a Kyty upscaler implies it, ImagePipeline::Resolve)
+				case IP::RowKey::Source: // (the plan's: PSSR also where a Kyty upscaler implies it, Picture::Control::Resolve)
 					toggle(g_next.source, "pssr", "standard", im.plan.Row(IP::RowKey::Source).selected == 1);
 					break;
 				case IP::RowKey::Output: {
@@ -2619,7 +2623,7 @@ MenuState V2MainState(V2Main which) {
 // The Graphics tab (image-pipeline-design.md sections 3-7; it replaced the former rows on 2026-12-18): a memory line (a
 // title with a known budget), what runs and what does not run as asked at the top, then the Graphics group in frame order (Render resolution, its value, Lowest, Upscaler,
 // Image source, Sharpening, Despeckle, Frame generation), Display (Output, Frame rate cap) and Advanced. Which rows
-// show, when each change takes effect and which options are greyed with what reason come from ImagePipeline::Resolve;
+// show, when each change takes effect and which options are greyed with what reason come from Picture::Control::Resolve;
 // labels and descriptions from the catalog (beta/image-options.json). Staged rows (Apply), next-start rows (↻) and the
 // keep / revert prompt as before.
 // The lasting-fallback dialog's fallback and text (FallbackNoticeTick, gaps.md G66), and where OK goes. Window thread.
@@ -4992,13 +4996,13 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 	return false;
 }
 
-// The menu file's move to the image pipeline's keys (ImagePipeline::MigrateMenu): once, at the first overlay frame,
+// The menu file's move to the image pipeline's keys (Picture::Control::MigrateMenu): once, at the first overlay frame,
 // before the menu reads the file. The file as it was is kept once as <file>.bak-imagepipeline. The run script read the
-// old lines for this start: the engine reads them the same way (PostFx: ImagePipeline::StartSharpen).
+// old lines for this start: the engine reads them the same way (PostFx: Picture::Control::StartSharpen).
 void MigrateMenuFile() {
 	const char* path = std::getenv("KYTY_MENU_SETTINGS");
 	if (path == nullptr || path[0] == '\0') return;
-	ImagePipeline::MenuLines lines;
+	Picture::Control::MenuLines lines;
 	std::string              raw;
 	FILE*                    f = std::fopen(path, "r");
 	if (f == nullptr) return;
@@ -5015,8 +5019,8 @@ void MigrateMenuFile() {
 	std::fclose(f);
 	// A former render preset becomes a Scale step only where Kyty knows the PS5 render height: PPSA38500's 1440p at its
 	// 4K output (liveRenderScale.h Ps5Scale). Elsewhere it stays.
-	const int ps5_h = std::string(ImagePipeline::Catalog::CanonicalTitle(RunningTitle().id.c_str())) == "PPSA38500" ? 1440 : 0;
-	if (!ImagePipeline::MigrateMenu(&lines, ps5_h)) return;
+	const int ps5_h = std::string(Picture::Control::Catalog::CanonicalTitle(RunningTitle().id.c_str())) == "PPSA38500" ? 1440 : 0;
+	if (!Picture::Control::MigrateMenu(&lines, ps5_h)) return;
 	const std::string bak = std::string(path) + ".bak-imagepipeline";
 	std::error_code   ec;
 	if (!std::filesystem::exists(bak, ec)) {
@@ -5037,7 +5041,7 @@ void MigrateMenuFile() {
 }
 
 // The plan file (image-pipeline-design.md section 7): what the image pipeline resolved for this title, as JSON
-// (ImagePipeline::PlanJson), for the Decky plugin's game page: $XDG_STATE_HOME (else ~/.local/state)
+// (Picture::Control::PlanJson), for the Decky plugin's game page: $XDG_STATE_HOME (else ~/.local/state)
 // /KytyPS5-Native/plan/<title id>.json, one file per title, overwritten. Checked every 5 s from 10 s after the first
 // overlay frame (the title's profile and render size are known by then) and at once after an Apply; written only when
 // it changed.
@@ -5102,7 +5106,7 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 			g_user_set.fetch_or(kUserFrameGen);
 			done = true;
 		} else if (const auto presets = RenderChoices(); k == IP::RowKey::Render && RrWhich() == RrBackend::None && presets.size() > 1) {
-			// (no backend: the Render row is the preset's, ImagePipeline::TitleCaps::preset_rows)
+			// (no backend: the Render row is the preset's, Picture::Control::TitleCaps::preset_rows)
 			const int  h  = v.second.rfind("fixed:", 0) == 0 ? std::atoi(v.second.c_str() + 6) : 0; // (0: the game's own size)
 			const auto it = std::find_if(presets.begin(), presets.end(), [h](const std::string& p) { return PresetHeightOf(p) == h; });
 			if (h == 0 || it != presets.end()) {

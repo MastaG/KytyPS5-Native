@@ -3,7 +3,7 @@
 // tests/ImagePipelineTests.cpp checks it against the JSON.
 #pragma once
 
-namespace ImagePipeline::Catalog {
+namespace Picture::Control::Catalog {
 
 struct Group {
 	const char* key;
@@ -273,4 +273,4 @@ inline constexpr Cost kCosts[] = {
     {"framegen", "mako", "PPSA38500", "MAKO stage per generated frame", 4.1, 356, 1, "ISSUES.md 2026-12-17 MAKO FG latency and host RSS"},
 };
 
-} // namespace ImagePipeline::Catalog
+} // namespace Picture::Control::Catalog

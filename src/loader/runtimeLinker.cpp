@@ -10,7 +10,8 @@
 #include "loader/demonsScreamRecovery.h"
 #include "common/logging/log.h"
 #include "common/platform/sysDbg.h"
-#include "graphics/picture/control/imageOptions.h"
+#include "graphics/picture/control/fallbacks.h"
+#include "graphics/picture/control/imageOptionsCatalog.h"
 #include "common/profiler.h"
 #include "common/singleton.h"
 #include "common/stringUtils.h"
@@ -391,7 +392,7 @@ void LiveRenderScaleSetup(const Program* program) {
 			// choice: G39): said when it is not the size asked (gaps.md G47 B5).
 			const char* pre = std::getenv("KYTY_UPSCALE_PRESET");
 			int         ph  = 0;
-			for (const auto& e: ImagePipeline::Catalog::kPresetHeights) {
+			for (const auto& e: Picture::Control::Catalog::kPresetHeights) {
 				if (pre != nullptr && std::strcmp(pre, e.preset) == 0) ph = e.height;
 			}
 			// A Scale the preset matches is no fallback: Scale is a percent of the PS5's own size here, not of the patched
@@ -402,7 +403,7 @@ void LiveRenderScaleSetup(const Program* program) {
 			if (!taa && want != ph) {
 				const std::string asked = c.kind == RenderResolution::Kind::Fixed ? std::to_string(c.value) + "p" : "Scale " + std::to_string(c.value) + " %";
 				::printf("render resolution: the start's render preset is %s (%d lines), %s was asked for\n", pre != nullptr ? pre : "not set", ph, asked.c_str());
-				ImagePipeline::ReportFallback("render", asked, ph > 0 ? std::to_string(ph) + "p" : "the upscaler's own size",
+				Picture::Control::ReportFallback("render", asked, ph > 0 ? std::to_string(ph) + "p" : "the upscaler's own size",
 				                              "with a Kyty upscaler the game starts only at sizes Kyty has for it");
 			}
 		}

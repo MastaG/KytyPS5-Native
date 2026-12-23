@@ -668,7 +668,14 @@ target_include_directories(pad_haptics_tests PRIVATE ${inc_headers})
 add_executable(render_resolution_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/RenderResolutionTests.cpp")
 target_include_directories(render_resolution_tests PRIVATE ${inc_headers})
 add_executable(image_pipeline_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/ImagePipelineTests.cpp"
-	"${KYTY_SOURCE_DIR}/graphics/picture/control/imageOptions.cpp")
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/imageOptions.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/menuFile.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionCosts.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionValues.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/planFile.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/statusLine.cpp")
 target_link_libraries(image_pipeline_tests nlohmann_json::nlohmann_json)
 target_include_directories(image_pipeline_tests PRIVATE ${inc_headers})
 target_compile_definitions(image_pipeline_tests PRIVATE KYTY_IMAGE_OPTIONS_JSON="${CMAKE_CURRENT_SOURCE_DIR}/beta/image-options.json")

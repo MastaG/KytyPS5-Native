@@ -196,7 +196,7 @@ void Setup(uint64_t base, uint64_t size) {
 	std::string app_ver;
 	(void)SystemContentParamSfoGetString("APP_VER", &app_ver);
 	const Recipe& r = RecipeFor(app_ver.c_str());
-	if (std::strcmp(ImagePipeline::Catalog::CanonicalTitle(TitleOfMenu().c_str()), r.title) != 0) { // (other regions too: G17)
+	if (std::strcmp(Picture::Control::Catalog::CanonicalTitle(TitleOfMenu().c_str()), r.title) != 0) { // (other regions too: G17)
 		if (env != nullptr && *env != '\0') Say("no recipe for this title: off"); // (the default auto: silent)
 		return;
 	}
@@ -335,7 +335,7 @@ void PatchAprRead(uint32_t id, uint64_t file_offset, uint64_t destination, uint6
 }
 
 bool TitleSupported() {
-	return std::strcmp(ImagePipeline::Catalog::CanonicalTitle(TitleOfMenu().c_str()), Ppsa38500V01002001().title) == 0;
+	return std::strcmp(Picture::Control::Catalog::CanonicalTitle(TitleOfMenu().c_str()), Ppsa38500V01002001().title) == 0;
 }
 
 Choice CurrentChoice() {

@@ -1,7 +1,7 @@
 #include "graphics/presentation/window/frameGen.h"
 
 #include "graphics/host_gpu/vulkanCommon.h"
-#include "graphics/picture/control/imageOptions.h"
+#include "graphics/picture/control/fallbacks.h"
 
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 #include "graphics/native_gpu/nativeUpscaler.h"
@@ -74,7 +74,7 @@ void Report(const char* format, ...) {
 	std::string text(line);
 	while (!text.empty() && text.back() == '\n') text.pop_back();
 	if (text.size() > 5 && text.compare(text.size() - 5, 5, "; off") == 0) {
-		ImagePipeline::ReportFallback("framegen", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "Off",
+		Picture::Control::ReportFallback("framegen", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "Off",
 		                              g_made_frame ? "it stopped by itself" : "it could not start");
 	}
 }
@@ -775,7 +775,7 @@ struct Generator::Impl {
 			MvCheckDestroy();
 		}
 		created    = true;
-		ImagePipeline::ClearFallback("framegen"); // (a picture format it did not take, or an earlier failure: it works now)
+		Picture::Control::ClearFallback("framegen"); // (a picture format it did not take, or an earlier failure: it works now)
 		display    = real.extent;
 		format     = real.format;
 		hdr        = hdr_wanted;
@@ -793,7 +793,7 @@ struct Generator::Impl {
 			if (static_cast<int>(real.format) != told_format || real.extent.width != told_w || real.extent.height != told_h) {
 				told_format = static_cast<int>(real.format), told_w = real.extent.width, told_h = real.extent.height;
 				Report("frames not taken: format %s, %ux%u\n", vk::to_string(real.format).c_str(), real.extent.width, real.extent.height);
-				ImagePipeline::ReportFallback("framegen", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "Off",
+				Picture::Control::ReportFallback("framegen", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "Off",
 				                              "it can't use this game's picture format");
 			}
 			return false;

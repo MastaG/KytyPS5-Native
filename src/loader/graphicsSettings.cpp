@@ -1161,7 +1161,7 @@ void Initialize(Program* main_program) {
 	}
 	// (its other regions' IDs too, gaps.md G17: the fingerprints below decide; the settings file stays kTitleId's)
 	g_build = FindBuild(version);
-	if (!Common::EqualNoCase(ImagePipeline::Catalog::CanonicalTitle(title_id.c_str()), kTitleId) || g_build == nullptr) {
+	if (!Common::EqualNoCase(Picture::Control::Catalog::CanonicalTitle(title_id.c_str()), kTitleId) || g_build == nullptr) {
 		g_state.status = "Off: no graphics settings for " + title_id + " " + version + " (PPSA38500 " + KnownVersions() + " only)";
 		::printf("[GraphicsSettings] %s\n", g_state.status.c_str());
 		return;

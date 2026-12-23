@@ -1,0 +1,36 @@
+// What a value in the menu file means: the upscaler and frame generation by name, the one Sharpening scale, a former render preset as a size.
+#pragma once
+#include "loader/renderResolution.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace Picture::Control {
+
+// The Upscaler row's options in catalog order (menu-file values game, fsr3, hlx_fsr4, hlx_fsr4_full, hlx_dlss_e).
+enum class Upscaler : uint8_t { Game, Fsr31, Fsr4Lite, Fsr4Full, Dlss, Count };
+enum class Source : uint8_t { Standard, Pssr };
+enum class FrameGen : uint8_t { Off, Fsr3, Fsr3Dynamic, Mako, MakoDynamic }; // (catalog order: off, fsr3, fsr3_dynamic, mako, mako_dynamic)
+
+Upscaler    UpscalerOf(const std::string& value); // anything unknown: Game
+const char* UpscalerValue(Upscaler u);
+FrameGen    FrameGenOf(const std::string& value); // anything unknown: Off
+
+// Sharpening is one scale in steps: -1 Game (Kyty leaves it alone), 0 Off, 1..10. Two former keys had scales of their own.
+int         SharpenOf(const std::string& value); // "game" -1, "off" 0, "1".."10"; else -1
+std::string SharpenValue(int s);
+int         SharpenFromUpscalerSharpness(const std::string& value); // KYTY_UPSCALER_SHARPNESS: game | off | 0.1 .. 1.0
+int         SharpenFromPostFx(int v);                               // KYTY_POSTFX_SHARPEN: 0..100; 0 is Game (no CAS)
+// The step at start: KYTY_SHARPEN when set, else the former keys as MigrateMenu (menuFile.h) moves them: KYTY_UPSCALER_SHARPNESS with a
+// Kyty upscaler or alone, else KYTY_POSTFX_SHARPEN; -1 without any. Null: not set.
+int         StartSharpen(const char* sharpen, const char* upscaler, const char* up_sharpness, const char* postfx);
+// Where a step goes, for the log: "game", "off", "upscaler" (a Kyty upscaler's own) or "cas" (PostFx's, with the game's upscaler).
+const char* SharpenTarget(int step, bool kyty_upscaler);
+int         PostFxSharpen(int sharpen); // the CAS strength (0..100) of a step without a Kyty upscaler
+
+// The render choice a former render preset (KYTY_UPSCALE_PRESET) comes to: its height at the 4K output, as a Scale step of the PS5 render
+// height `ps5_h` where that is exact, else Fixed. Default for an unknown preset.
+RenderResolution::Choice PresetChoice(const std::string& preset, int ps5_h, const std::vector<int>& scales);
+
+} // namespace Picture::Control
