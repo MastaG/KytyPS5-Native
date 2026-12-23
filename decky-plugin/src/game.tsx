@@ -147,12 +147,19 @@ function heroOf(app: any): string {
     return "";
   }
 }
+// The game's patches; a call that fails is an answer too, for the tab waits for one.
+const readPatches = (titleId: string, again: boolean): Promise<Patches> =>
+  getPatches(titleId, again).catch((e) => ({
+    state: "failed", version: "", file: "", credits: [], mods: [], others: [], error: String(e?.message ?? e),
+  }));
 const Scroll = ScrollPanel as any;
 const ScrollGroup = ScrollPanelGroup as any;
 
 export function GamePage() {
   const { titleId } = useParams<{ titleId: string }>();
   const [game, setGame] = useState<GameInfo | null | undefined>(undefined);
+  const [failed, setFailed] = useState(""); // why the game could not be read
+  const [tries, setTries] = useState(0);
   const [patches, setPatches] = useState<Patches | undefined>(undefined);
   const [tab, setTab] = useState<TabId>(TABS[0]);
   const pills = useRef<Partial<Record<TabId, HTMLDivElement | null>>>({});
@@ -162,13 +169,20 @@ export function GamePage() {
     let open = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
-      const g = await getGame(titleId);
+      let g: GameInfo | null;
+      try {
+        g = await getGame(titleId);
+      } catch (e: any) {
+        if (open) setFailed(String(e?.message ?? e) || "no answer");
+        return;
+      }
       if (!open) return;
+      setFailed("");
       setGame(g);
       if (g && !g.addons_known) timer = setTimeout(load, 1500);
     };
     load();
-    getPatches(titleId, false).then((p) => {
+    readPatches(titleId, false).then((p) => {
       if (!open) return;
       setPatches(p);
     });
@@ -176,7 +190,7 @@ export function GamePage() {
       open = false;
       clearTimeout(timer);
     };
-  }, [titleId]);
+  }, [titleId, tries]);
 
   if (!game)
     return (
@@ -184,7 +198,17 @@ export function GamePage() {
         <style>{CSS}</style>
         <div className="kyty-body" style={{ paddingTop: "calc(var(--basicui-header-height, 40px) + 12px)" }}>
           <DialogBody>
-            {game === undefined ? (
+            {failed ? (
+              <Action
+                label="The game could not be read"
+                description={failed}
+                button="Try again"
+                onClick={() => {
+                  setFailed("");
+                  setTries((n) => n + 1);
+                }}
+              />
+            ) : game === undefined ? (
               <Field label="Loading..." />
             ) : (
               <Field label="This game is not in the games folder any more" description={titleId} focusable />
@@ -302,7 +326,7 @@ function PatchesTab(props: { game: GameInfo; patches?: Patches; setPatches: Disp
   const [looking, setLooking] = useState(false);
   const again = async () => {
     setLooking(true);
-    setPatches(await getPatches(game.title_id, true));
+    setPatches(await readPatches(game.title_id, true));
     setLooking(false);
   };
   const change = async (name: string, on: boolean) => {
@@ -311,7 +335,7 @@ function PatchesTab(props: { game: GameInfo; patches?: Patches; setPatches: Disp
     const r = await setPatch(game.title_id, name, on);
     if (!r.ok) {
       toast(r.log || "failed", game.name);
-      setPatches(await getPatches(game.title_id, false));
+      setPatches(await readPatches(game.title_id, false));
     }
   };
 
@@ -328,14 +352,16 @@ function PatchesTab(props: { game: GameInfo; patches?: Patches; setPatches: Disp
       <DialogControlsSection>
         <Action
           label={
-            patches.state === "offline"
-              ? "The patch collection could not be reached"
-              : patches.others.length
-                ? "No patches for this version"
-                : "No patches for this game"
+            patches.state === "failed"
+              ? "The patches could not be read"
+              : patches.state === "offline"
+                ? "The patch collection could not be reached"
+                : patches.others.length
+                  ? "No patches for this version"
+                  : "No patches for this game"
           }
           description={
-            patches.state === "offline"
+            patches.state === "offline" || patches.state === "failed"
               ? patches.error
               : patches.others.length
                 ? `The collection has them for ${patches.others.join(", ")}, not for ${patches.version || "this one"}`

@@ -207,7 +207,7 @@ export interface Patch {
 // The patches the collection has for the game's version: "none" when it has none (`others` are the
 // versions it has some for), "offline" when it could not be reached and nothing was read before.
 export interface Patches {
-  state: "ready" | "none" | "offline";
+  state: "ready" | "none" | "offline" | "failed"; // (failed: the call itself, game.tsx readPatches)
   version: string;
   file: string;
   credits: string[];
