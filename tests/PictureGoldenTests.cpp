@@ -738,6 +738,15 @@ void CompositeHdrGuides() {
 	Starts();
 	g.Play(62, "guides, no picture without UI");
 }
+void CompositeCalibrating() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "the game's TAA is still being measured");
+	Step("what it is has been found", [] { Inside::CalibrationIsRead(); });
+	g.Play(62, "the first frame after that asks for the upscaler");
+	HelperStarts();
+	g.Play(63, "upscaled: its number follows those of the measured frames");
+}
 void CompositeOneFrame() {
 	CompositeGame g;
 	g.Start();
@@ -1320,7 +1329,7 @@ struct Case {
 	Title       title;
 	Env         env;
 	void (*run)();
-	bool pro_mode = false;
+	bool pro_mode = false, calibration_later = false;
 };
 Env With(Env a, const Env& b) {
 	a.insert(a.end(), b.begin(), b.end());
@@ -1402,6 +1411,7 @@ const std::vector<Case>& Cases() {
 		    {"composite_turns", "turns with the game's own upscaler", table, With(planned, With(fsr3, With(guides, {"KYTY_NATIVE_UPSCALER_AB=0.02"}))),
 		     CompositeTurns},
 		    {"composite_not_drawn_yet", "the start waits for the first last pass", table, With(planned, fsr3), CompositeNotDrawnYet},
+		    {"composite_calibrating", "a TAA whose measurement ends while the game runs", table, With(planned, With(fsr3, guides)), CompositeCalibrating, false, true},
 		    {"composite_compute_ring", "a TAA on a compute ring", table, With(planned, fsr3), CompositeComputeRing},
 		    {"composite_hdr_guides", "HDR with frame generation", table, With(planned, With(fsr3, guides)), CompositeHdrGuides},
 		    {"composite_output_1440", "the helper's picture at 1440 lines", table, With(planned, With(fsr3, at_1440)), CompositeOneFrame},
@@ -1458,6 +1468,7 @@ const std::vector<Case>& Cases() {
 	g_title_id = c.title.id;
 	g_app_ver  = c.title.version;
 	g_pro_mode = c.pro_mode;
+	g_calibration_later = c.calibration_later;
 	Line("%s: %s", c.name, c.what);
 	Line("title %s %s%s", c.title.id, c.title.version, g_pro_mode ? ", Pro mode" : "");
 	for (const auto& e: c.env) Line("  %s", e.c_str());

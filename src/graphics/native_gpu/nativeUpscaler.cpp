@@ -1845,18 +1845,19 @@ Taa::Adapter::Route TaaRoute() {
 	        .creation_flags = g_layout_flags.load(std::memory_order_acquire)};
 }
 void HandOverTaa(const Taa::Run& run, Snapshot s) {
-	const bool      composite = CompositeRouteWanted();
 	std::lock_guard guard(g_mutex);
 	// (with the upscaler only the frames it takes count: the shader can also run for another image)
 	if (GetMode() != Mode::Hlx) g_last_output = (s.n.output.w << 16u) | (s.n.output.h & 0xffffu);
-	// For the last pass a frame is counted there; its TAA run is no frame of its own to frame generation.
-	s.id = composite ? ++g_deferred_taa_sequence : ++g_sequence;
+	// For the last pass a frame is counted there; its TAA run is no frame of its own to frame generation. While the TAA is measured it is one:
+	// frame generation's guides and every gate go by the ids of one count, which must never fall back.
+	s.for_last_pass = CompositeRouteWanted() && !Calibrating();
+	s.id            = s.for_last_pass ? ++g_deferred_taa_sequence : ++g_sequence;
 	if (Calibrating()) TheCalibration().AtDispatch(s.id, run.ud.registers.data(), run.ud.have, s.n.render); // (the id its guide set gets)
 	NoteInvocation(s);
 	TheTaa().Taken(run, s);
 	auto        frame  = std::make_shared<Snapshot>(std::move(s));
 	const auto& output = frame->res[kOutput].t;
-	if (composite && frame->n.render == Gpu::SizeOf(output)) g_handover.Captured(std::make_shared<Snapshot>(*frame));
+	if (frame->for_last_pass && frame->n.render == Gpu::SizeOf(output)) g_handover.Captured(std::make_shared<Snapshot>(*frame));
 	if (Prof().taa && Prof().taa->converter) {
 		g_consumer_taa = std::move(frame);
 		return;
@@ -2211,7 +2212,7 @@ bool TakeFrame(uint64_t packet, uint64_t shader, bool compute_ring, bool reader,
 	const auto      s = Claim(packet, shader);
 	if (s == nullptr) return false;
 	Picture::StampMade(*s);
-	if (CompositeRouteWanted() && !Calibrating()) return HandOver(*s, compute_ring, out);
+	if (s->for_last_pass) return HandOver(*s, compute_ring, out);
 	return InsertFrame(s, compute_ring, reader, out);
 }
 } // namespace

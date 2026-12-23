@@ -38,6 +38,7 @@ struct CapturedFrame {
 	int                        use_hlx = -1;   // decided once, at the first translated job: 1 HLX replaces FSR3
 	int                        fg_set  = -1;   // frame generation guide set written at this boundary
 	bool                       gated   = true; // false: a guide copy only (no CPU-held gate, nothing to release)
+	bool                       for_last_pass = false; // a TAA whose picture the last pass will show (composite/handover.h): its id is of a count apart
 	bool                       keep_taa = false; // title constant flag requires keeping TAA this frame (e.g. auxiliary masks)
 	bool                       compute_ring   = false; // the boundary is on a compute ring (KYTY_HLX_EARLY_RELEASE: not released early)
 	bool                       released_early = false; // KYTY_HLX_EARLY_RELEASE: its rest went to the GPU at the helper's note
