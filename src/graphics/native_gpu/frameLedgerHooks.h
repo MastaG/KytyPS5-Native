@@ -56,7 +56,7 @@ private:
 	const LedgerThread m_thread;
 	uint64_t           m_from = 0;
 };
-// What RECORD goes to the ledger for: a colour target that changed, a draw or another write into a display buffer, a dispatch that may start an
+// What RECORD goes to the ledger for: a new colour target near a display buffer (the native path's scan), a draw or another write into a display buffer, a dispatch that may start an
 // upscale call, a display draw the native path's scan saw or the place where it runs, and the rest (flips, numbers, the end of a part).
 enum class LedgerCall : uint8_t { Look, Draw, Write, Dispatch, Scan, Other, Count };
 inline std::array<std::atomic<uint64_t>, static_cast<size_t>(LedgerCall::Count)> g_ledger_calls {};

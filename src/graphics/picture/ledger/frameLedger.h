@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -55,6 +56,11 @@ public:
 			if (address < s.base + s.bytes && s.base < address + bytes) return true;
 		}
 		return false;
+	}
+	// All display buffers lie in [first, second). Between two asks of a scan it does not change but by a registration.
+	[[nodiscard]] std::pair<uint64_t, uint64_t> Range() {
+		if (m_changed.load(std::memory_order_relaxed)) TakeChanges();
+		return {m_from, m_to};
 	}
 	void                  Flip(FlipId flip, uint64_t base); // the packet that ends the flip's frame
 	void                  Commit();

@@ -5463,7 +5463,6 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	const auto ledger_draw = [&]() __attribute__((noinline)) {
 		uint64_t targets[8] {};
 		if (ledger_look != 0) {
-			const LedgerRecord record(LedgerCall::Look);
 			ledger_slots &= ~ledger_look;
 			ledger_told &= ~ledger_look;
 			for (; ledger_look != 0; ledger_look &= ledger_look - 1u) {

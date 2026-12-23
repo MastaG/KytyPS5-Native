@@ -2616,7 +2616,7 @@ public:
 					Picture::LedgerRecord(LedgerCall::Scan)->ScanDraw(va, run, targets);
 				};
 			}
-			watch->look = true; // (a display buffer may have been registered)
+			std::apply([&](uint64_t from, uint64_t to) { watch->Begin(from, to); }, Picture::LedgerShadow().Range());
 			Picture::LedgerShadow().ScanBegins();
 		}
 		ScanShadow::ReadFn read = [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); };
@@ -2646,6 +2646,7 @@ public:
 	// (ours) KYTY_NATIVE_GPU_PASSTHROUGH_PARTS: the next part of the graphics buffer ScanShadowNote began in parts; false: none.
 	bool ScanShadowNext(bool* more) {
 		const bool rec = m_recording[0].load(std::memory_order_acquire);
+		m_ledger_watch.fresh = true; // (KYTY_FRAME_LEDGER: another part, another stretch)
 		const bool got = m_scan_shadow.Next(
 		    more,
 		    [this, rec](uint64_t va, void* dst, size_t bytes) {

@@ -25,6 +25,7 @@ public:
 	// RECORD, asked by the hooks before they call anything below: inline, without a lock. A translated frame has thousands of draws, dispatches
 	// and packets, and a handful that matter here.
 	[[nodiscard]] bool     Covers(uint64_t address, uint64_t bytes = 1) { return m_ledger.Covers(address, bytes); }
+	[[nodiscard]] std::pair<uint64_t, uint64_t> Range() { return m_ledger.Range(); }
 	[[nodiscard]] uint32_t Epoch() const { return m_epoch; } // a write already told need not be told again while this stays the same
 	[[nodiscard]] bool     Again() const { return m_again.n != 0; } // this part may be translated a second time: Dispatch wants every one
 	[[nodiscard]] bool     CutWaits() const { return m_from_scan && m_cut_at < m_notes; } // the scan's draws are not all placed: CutAt, for a draw

@@ -104,8 +104,8 @@ void LedgerCostTests() {
 	}
 	const auto calls = [&](Picture::LedgerCall c) { return (Picture::LedgerCalls(c) - before[static_cast<size_t>(c)]) / kRounds; };
 	using enum Picture::LedgerCall;
-	// 4,200 draws elsewhere and 1,201 dispatches do not go there; a new target is looked up once, a picture is noted once.
-	Check(calls(Look) == kPasses + 1, "one look for each new target");
+	// 4,200 draws elsewhere, 300 other targets and 1,201 dispatches do not go there; a picture is noted once.
+	Check(calls(Look) == 0, "no target elsewhere");
 	Check(calls(Draw) == 1, "one note for all draws into the picture");
 	Check(calls(Dispatch) == 1, "the TAA pass alone");
 	Check(calls(Write) == 0 && calls(Scan) == 0 && calls(Other) == 2, "nothing else but the flip and the part's end");
