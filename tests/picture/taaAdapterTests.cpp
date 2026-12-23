@@ -12,6 +12,7 @@
 #include <cstring>
 #include <deque>
 #include <string>
+#include <sys/mman.h>
 #include <unistd.h>
 #include <vector>
 
@@ -58,6 +59,13 @@ struct Memory {
 		return {r, 0xc};
 	}
 };
+
+// A page that nobody can read, wherever a checker has its own memory.
+uint64_t Unreadable() {
+	static void* const page = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(page != MAP_FAILED);
+	return reinterpret_cast<uint64_t>(page);
+}
 
 TitleProfile PathFacts() { // a studied TAA: jitter in UV, its size and its exposure named
 	TitleProfile f;
@@ -127,7 +135,7 @@ struct World { // an adapter with its facts and its calibrator
 	}
 	// Whatever comes next cannot be read: the table lies where nothing is mapped.
 	Adapter::Captured Unread(const ExactInputs* exact = nullptr) {
-		const uint32_t r[32] = {0, 0, 0x1000, 0x3000};
+		const uint32_t r[32] = {0, 0, static_cast<uint32_t>(Unreadable()), static_cast<uint32_t>(Unreadable() >> 32u)};
 		const auto     run   = taa->Recognise({.packet = 0x77, .shader = shader, .ud = r, .have = 0xc}).run;
 		CHECK(run);
 		return taa->Capture(*run, {.exact = exact});
@@ -439,7 +447,7 @@ PICTURE_TEST(TaaExactRefuses) {
 	Memory::Put(w.memory.table, 96, Image(kOutputSize.w, kOutputSize.h, kRgba16f, 0x4000000)); // the output is not at the render size
 	CHECK(!w.Frame(&kExact).frame && w.Frame(&kExact).refused.find("exact inputs") != std::string::npos && w.Frame().frame);
 	Exact lost(InMatrix());
-	Memory::Point(lost.memory.table, 256, reinterpret_cast<const uint32_t*>(0x300000001000ull)); // the jitter's block alone cannot be read
+	Memory::Point(lost.memory.table, 256, reinterpret_cast<const uint32_t*>(Unreadable())); // the jitter's block alone cannot be read
 	CHECK(!lost.Frame(&kExact).frame && lost.Frame(&kExact).refused == "the TAA's jitter could not be read" && !lost.Frame().frame);
 }
 
@@ -450,7 +458,7 @@ PICTURE_TEST(TaaJitterMustBeKnown) {
 	const auto set  = [](World& w, bool known, float x) {
 		w.memory.Constant(0, x / kRender.w, 0.0f);
 		PutMatrix(w.memory, -x / 960, 0.0f);
-		Memory::Point(w.memory.table, 256, known ? w.memory.constants : reinterpret_cast<const uint32_t*>(0x300000001000ull));
+		Memory::Point(w.memory.table, 256, known ? w.memory.constants : reinterpret_cast<const uint32_t*>(Unreadable()));
 	};
 	for (World* w: {static_cast<World*>(&measured), &studied}) {
 		set(*w, false, 0);
