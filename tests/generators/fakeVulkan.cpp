@@ -27,7 +27,7 @@ struct Object {
 struct Device {
 	std::map<uint64_t, Object> objects;
 	uint64_t                   next  = 0x1000;
-	long                       calls = 0, fail_at = 0;
+	long                       calls = 0, fail_at = 0, last_image = 0;
 	int                        fills = 0;
 	std::vector<uint8_t>       constants;
 	std::vector<Push>          pushes;
@@ -54,6 +54,7 @@ template <class T>
 VkResult Make(const char* kind, T* out, Object object = {}) {
 	if (Fails()) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
 	object.kind = kind;
+	if (std::strcmp(kind, "Image") == 0) g.last_image = g.calls;
 	*out        = reinterpret_cast<T>(g.next += 0x10);
 	g.objects.emplace(g.next, std::move(object));
 	return VK_SUCCESS;
@@ -296,6 +297,9 @@ void FailAt(long call) {
 }
 long Calls() {
 	return g.calls;
+}
+long LastImage() {
+	return g.last_image;
 }
 uint64_t Bytes() {
 	uint64_t bytes = 0;

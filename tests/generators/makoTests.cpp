@@ -51,6 +51,27 @@ PICTURE_TEST(MakoRuns) {
 	}
 }
 
+// Whatever fails at the start leaves nothing when the generator goes. Without optical flow the title's motion does, so not every failure is one.
+// (Up to optical flow's last image: FidelityFX does not check the views it makes at each dispatch.)
+PICTURE_TEST(MakoFailedStartLeavesNothing) {
+	long calls = 0;
+	{
+		MakoWorld w({}, true);
+		CHECK(!w.Fixed() && w.Fixed());
+		calls = FakeVulkan::LastImage();
+	}
+	CHECK(calls > 400);
+	for (long at = 1; at <= calls; at++) {
+		{
+			MakoWorld w({}, true, at);
+			(void)w.Fixed();
+		}
+		if (FakeVulkan::Living() != 0) std::fprintf(stderr, "failing call %ld of %ld leaves %s\n", at, calls, FakeVulkan::Inventory().c_str());
+		CHECK(FakeVulkan::Living() == 0);
+		CheckRules();
+	}
+}
+
 // The HUD mask MAKO FG's compositor reads is zeros and stays so: it is cleared when it is made, not at every frame.
 PICTURE_TEST(MakoClearsTheMaskOnce) {
 	MakoWorld w({}, true);

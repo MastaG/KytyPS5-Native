@@ -14,6 +14,7 @@ namespace FakeVulkan {
 void     Restart(long fail_at = 0);
 void     FailAt(long call); // from now on, counted from here
 long     Calls();           // of that kind so far
+long     LastImage();       // which of them made the last image
 uint64_t Bytes();           // device memory held now
 int      Living(const char* kind = nullptr); // objects not destroyed yet: "Image", "Pipeline", ...; null: all
 std::string Inventory();    // the same, as text
