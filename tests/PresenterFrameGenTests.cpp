@@ -276,9 +276,7 @@ void OnePictureARefresh() {
 	}
 	const size_t before = g.shown.size();
 	for (int i = 0; i < 4; i++) side.Flip(side.NewFrame()); // four flips in one refresh (videoOut takes one: the worst there can be)
-	tick();
-	tick();
-	tick(); // three refreshes that nobody was awake for
+	for (int i = 0; i < 6; i++) tick(); // refreshes that nobody was awake for: all four are due
 	for (int i = 0; i < 12; i++) {
 		if (side.framegen.ShowPending()) shown++;
 		CHECK(!side.framegen.ShowPending());

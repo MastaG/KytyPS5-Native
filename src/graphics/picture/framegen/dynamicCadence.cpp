@@ -19,7 +19,7 @@ double DynamicCadence::ArrivalTime(double now) {
 	                                     : static_cast<double>(vblanks_ + 1);
 	const double before     = queue_.empty() ? 0 : queue_.back().time;
 	const double time       = clock_.Arrived(raw, !queue_.empty());
-	if (clock_.Interval() == 0 || clock_.Late()) return time; // the first one, or one that says nothing
+	if (clock_.Interval() == 0 || clock_.Late()) return time; // the first one, or one that says nothing of the latency
 	needed_.push_back(static_cast<double>(vblanks_ + 1) - before - 1.0);
 	if (needed_.size() > 16) needed_.pop_front();
 	return time;

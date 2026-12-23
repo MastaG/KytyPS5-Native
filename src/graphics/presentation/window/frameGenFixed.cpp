@@ -25,7 +25,6 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 	m_common.log.Line('F', now);
 	if (!m_common.generators.Ready(grant)) return false;
 	if (!Room()) {
-		m_slots.Clear(nullptr); // (one that still waits would have every frame wait behind it from now on)
 		m_common.counts.Break();
 		return false;
 	}

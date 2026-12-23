@@ -48,9 +48,8 @@ void FrameGenSlots::Alone(Frame& real, double interval) {
 		m_common.host.frames.Release(m_waiting.front().frame);
 		m_waiting.pop_front();
 	}
-	int64_t slot = std::max(m_shown + 1, m_pace.Slot(MonoSec()));
-	for (Waiting& w: m_waiting) w.slot = slot++; // (nothing is paced here: one refresh after another)
-	Add({&real, false, slot});
+	const int64_t last = m_waiting.empty() ? m_shown : m_waiting.back().slot;
+	Add({&real, false, std::max(last + 1, m_pace.Slot(MonoSec()))});
 	(void)ShowDue();
 }
 

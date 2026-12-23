@@ -80,6 +80,8 @@ struct Row {
 	double   varies; // so much of the frame's time, up and down
 	const char* what;
 
+	// ... and where a picture for every refresh is there, or nearly, though the game is not regular: 95 frames for 120 refreshes.
+	[[nodiscard]] bool Full() const { return fps > 0.75 * display_hz && fps < display_hz; }
 	// Its flips come at the same distance every time: the frames all take the same, or all wait for the title's own cap.
 	[[nodiscard]] bool Regular() const { return varies == 0 || fps * (1 - varies) > static_cast<double>(vblank_hz) / (rate + 1); }
 };
@@ -144,7 +146,7 @@ void Parity() {
 				const Seen vrr = Play(row, way.choice, true, newest), fixed = Play(row, way.choice, false, newest);
 				if (print) Print(row, way.name, newest ? "VRR mailbox" : "VRR FIFO", vrr);
 				if (print) Print(row, way.name, newest ? "fixed mailbox" : "fixed FIFO", fixed);
-				all_even &= fixed.high - fixed.low < vrr.high - vrr.low + 1.0 / row.display_hz + 1e-4 && (!row.Regular() || fixed.steady);
+				all_even &= fixed.high - fixed.low < vrr.high - vrr.low + 1.0 / row.display_hz + 1e-4 && ((!row.Regular() && !(row.Full() && way.choice.maker != Maker::None && !way.choice.dynamic)) || fixed.steady);
 				if (way.choice.maker != Maker::None && !way.choice.dynamic) { // the game's own frames are all there, and it has not become slower
 					const Seen plain = Play(row, {}, false, newest), plain_vrr = Play(row, {}, true, newest);
 					CHECK(fixed.frames > 0.99 * plain.frames && vrr.frames > 0.99 * plain_vrr.frames);
