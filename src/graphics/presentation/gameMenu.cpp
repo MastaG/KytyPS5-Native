@@ -15,6 +15,7 @@
 #include "graphics/picture/control/planFile.h"
 #include "graphics/picture/control/statusLine.h"
 #include "graphics/picture/control/switches.h"
+#include "graphics/picture/upscale/upscalers.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
@@ -1847,10 +1848,19 @@ void StepUpscaling(UpscalingItem item, int step) {
 		return;
 	}
 	auto s = CurrentSettings();
-	// Game FSR3 -> HLX FSR 4 -> HLX FSR 4 Full -> HLX DLSS (Model E) -> FSR 3.1.4 (Kyty) -> ...; one whose files are not on
-	// this PC (UpscalerAvailable: HLX FSR 4 Full from a release without it) is skipped.
-	static const UpscalerKind kOrder[] = {UpscalerKind::Game, UpscalerKind::Hlx, UpscalerKind::HlxFull, UpscalerKind::HlxDlss, UpscalerKind::Fsr3};
-	static_assert(std::size(kOrder) == static_cast<size_t>(UpscalerKind::Count));
+	// The game's own -> those in the helper -> those in this process -> ...; one whose files are not on this PC (UpscalerAvailable: HLX FSR 4 Full from a
+	// release without it) is skipped.
+	static constexpr auto kOrder = [] {
+		namespace Upscale = Picture::Upscale;
+		std::array<UpscalerKind, static_cast<size_t>(UpscalerKind::Count)> order {UpscalerKind::Game};
+		size_t                                                             n = 1;
+		for (const auto server: {Upscale::Server::Helper, Upscale::Server::Here}) {
+			for (const auto& d: Upscale::kUpscalers) {
+				if (d.server == server) order[n++] = d.kind;
+			}
+		}
+		return order;
+	}();
 	const int n = static_cast<int>(std::size(kOrder));
 	const Staged       st   = StagedNow();
 	const UpscalerKind from = MenuV2() && st.up ? st.upscaler : s.upscaler;
