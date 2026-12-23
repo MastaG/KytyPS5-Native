@@ -29,6 +29,7 @@
 #include "graphics/picture/upscale/sessionState.h"
 #include "picture/check.h"
 #include "picture/fakeKfd.h"
+#include "picture/meanwhile.h"
 
 using namespace Picture;
 using Control::FrameGenMode;
@@ -232,6 +233,15 @@ PICTURE_TEST(RunStartsWhileRecordLooks) {
 	over = true;
 	record.join();
 	CHECK(starts == 20 && none);
+}
+
+// RECORD notes a draw while VideoOut's line about a flip is written.
+PICTURE_TEST(RunFlipsAreFreeForTheLog) {
+	auto& flips = NewRun({}).flips;
+	for (int i = 0; i < 599; i++) (void)flips.FrameOf(0x1000, 0); // (a line at the 600th)
+	PictureTests::Meanwhile other([&] { (void)flips.FrameOf(0x1000, 0); });
+	(void)flips.FrameOf(0x1000, 0);
+	CHECK(other.AtOnce(1));
 }
 
 // Everybody at once, for the thread checker: the menu, its tick on two threads, the translator, the end marks.

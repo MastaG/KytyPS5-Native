@@ -74,7 +74,7 @@ uint64_t FlipPairing::FrameOf(uint64_t buffer, int index) {
 	const uint64_t tag   = index >= 0 ? at_flip_[static_cast<unsigned>(index) % kBuffers].load(std::memory_order_acquire) : 0; // (0: none known)
 	const uint64_t limit = tag != 0 ? tag : Passed();
 	uint64_t       image = 0;
-	std::lock_guard lock(mutex_);
+	const QuietLock lock(mutex_);
 	for (const Holds& h: holds_) {
 		if (h.address != buffer || buffer == 0) continue;
 		for (const uint64_t frame: h.frames) { // (0 where there has been none yet)
@@ -111,7 +111,7 @@ void FlipPairing::LogDisplayPass(uint64_t shader, uint64_t target, uint32_t form
 	PassLog& log = pass_log_;
 	if (log.done.load(std::memory_order_relaxed) || shader == 0 || target == 0 || !guides_.ForPackets()) return;
 	if (BufferAt(target) != target) return;
-	std::lock_guard lock(log.mutex);
+	const QuietLock lock(log.mutex);
 	if (std::find(log.seen.begin(), log.seen.end(), shader) != log.seen.end()) return;
 	if (log.seen.size() >= 64) {
 		log.done.store(true, std::memory_order_relaxed);

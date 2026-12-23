@@ -135,4 +135,4 @@ title PPSA26344 02.002.000
   helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level -1, output 3840x2160
   frames waiting:; in flight: 61; gates open for:
   fitted sizes: inputs wanted 0xb800678, output wanted 0x10000870, misfits 0, grown 1
-  log: {"event":"upscaler_fit_grow","region":"inputs","need":[2944,1656],"had":[2560,1440],"grow":1,"full_layout":0,"available_mib":6000}
+  log: {"event":"upscaler_fit_grow","region":"inputs","need":[2944,1656],"had":[2560,1440],"grow":1,"full_layout":0}

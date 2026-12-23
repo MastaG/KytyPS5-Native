@@ -35,12 +35,8 @@ void LogSetSink(LogSink sink) {
 	TheLog().sink = sink;
 }
 
-void LogJson(const char* fmt, ...) {
-	char    text[kMostText];
-	va_list args;
-	va_start(args, fmt);
-	std::vsnprintf(text, sizeof(text), fmt, args);
-	va_end(args);
+namespace {
+void Write(const char* text) {
 	Log&            log = TheLog();
 	std::lock_guard lock(log.mutex);
 	if (log.sink != nullptr) {
@@ -53,9 +49,32 @@ void LogJson(const char* fmt, ...) {
 		std::fflush(log.file);
 	}
 }
+} // namespace
 
-void LogLater::Write() const {
-	for (const std::string& line: lines_) LogJson("%s", line.c_str());
+void LogJson(const char* fmt, ...) {
+	char    text[kMostText];
+	va_list args;
+	va_start(args, fmt);
+	std::vsnprintf(text, sizeof(text), fmt, args);
+	va_end(args);
+	if (LogLater* const later = LogLater::OfThread()) {
+		later->lines_.emplace_back(text);
+	} else {
+		Write(text);
+	}
+}
+
+LogLater*& LogLater::OfThread() {
+	static thread_local LogLater* one = nullptr;
+	return one;
+}
+LogLater::LogLater() {
+	if (OfThread() == nullptr) OfThread() = this;
+}
+LogLater::~LogLater() {
+	if (OfThread() != this) return;
+	OfThread() = nullptr;
+	for (const std::string& line: lines_) Write(line.c_str());
 }
 void LogLater::operator()(const char* fmt, ...) {
 	char    text[kMostText];
@@ -63,7 +82,7 @@ void LogLater::operator()(const char* fmt, ...) {
 	va_start(args, fmt);
 	std::vsnprintf(text, sizeof(text), fmt, args);
 	va_end(args);
-	lines_.emplace_back(text);
+	OfThread()->lines_.emplace_back(text);
 }
 
 double MonoSec() {

@@ -847,8 +847,7 @@ void CompositeStopsMeanwhile() {
 	Step(FrameName(62, "TAA"), [&] { g.taa.Dispatch(62); });
 	const auto&   p = Inside::Profile();
 	CompositeDraw hdr(g.taa, p.last_pass->hdr->shader, p.last_pass->hdr->scene_format, 8);
-	g_meanwhile_after = "composite_variant_changed";
-	g_meanwhile       = [] {
+	g_meanwhile = [] {
 		NU::g_run.upscaler.AskStop();
 		Advance(2000);
 		Line("  meanwhile a stop is asked for; the worker, which looks whether the images are in use, has to wait: %s", YesNo(Inside::WorkerWouldWait()));

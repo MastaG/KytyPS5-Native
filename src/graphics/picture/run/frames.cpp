@@ -6,7 +6,6 @@
 #include <cstring>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <utility>
 
@@ -353,7 +352,7 @@ Frames::FramePtr Frames::Claim(uint64_t packet, uint64_t shader) {
 }
 bool Frames::Take(uint64_t packet, uint64_t shader, bool compute_ring, bool reader, Boundary* out) {
 	if (!choices_.Offered()) return false;
-	std::lock_guard lock(mutex_);
+	const QuietLock lock(mutex_);
 	const auto      s = Claim(packet, shader);
 	if (s == nullptr) return false;
 	emulator_.picture_made(*s);
@@ -368,7 +367,7 @@ uint64_t Frames::StallStampAt(uint64_t id, unsigned which) const {
 
 bool Frames::SkipDispatch(uint64_t packet) {
 	if (!DropsPasses() && !upscaler_.GameMemory().Away()) return false;
-	std::lock_guard guard(mutex_);
+	const QuietLock lock(mutex_);
 	const auto drops = [](Frame& s) { return s.passes_dropped = true; };
 	// A TAA whose result a later pass converts: the upscaler takes that pass's place, and then nobody reads what the TAA itself writes.
 	if (title_.Profile().taa && title_.Profile().taa->converter && consumer_taa_ != nullptr && consumer_taa_->packet == packet) {

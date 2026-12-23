@@ -64,5 +64,6 @@ thread (`framegen/errands.h`), and until it is over the game's frames are shown 
 - When it makes MAKO FG's generator it asks the file system whether the program, or the model, is there (`MakoModel::HostPath`, `ModelFolder`). It opens no file.
 - The diagnostics, dumps and the pacing log, write their files on it.
 
-Nobody calls out of a module while holding its lock, or does long work under a lock that one of the three takes; a line of the log that is made under
-such a lock is written after it (`LogLater`). Only the few lines of `gpu/`, about errors and reads, are written where they arise.
+Nobody calls out of a module while holding its lock, or does long work under a lock that one of the three takes. The few calls that go out under the frames'
+lock are named in `run/frames.h`. A line of the log that is made under such a lock is written after it: take a `QuietLock`, or make a `LogLater` before
+the lock (`base/base.h`). It keeps the lines of everything that is called meanwhile, too. The golden test ends at a line written under the frames' lock.

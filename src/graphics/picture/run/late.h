@@ -5,6 +5,8 @@
 #include <atomic>
 #include <mutex>
 
+#include "graphics/picture/base/base.h"
+
 namespace Picture::Run {
 
 template <class T>
@@ -13,7 +15,7 @@ public:
 	template <class Make>
 	T& Get(Make make) {
 		if (T* there = value_.load(std::memory_order_acquire); there != nullptr) return *there;
-		std::lock_guard lock(mutex_);
+		const QuietLock lock(mutex_);
 		if (value_.load(std::memory_order_relaxed) == nullptr) value_.store(new T(make()), std::memory_order_release);
 		return *value_.load(std::memory_order_relaxed);
 	}

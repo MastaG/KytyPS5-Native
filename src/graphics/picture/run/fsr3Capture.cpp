@@ -191,7 +191,7 @@ void Frames::CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 }
 // The job of one of a frame's passes. With the last one the frame is complete.
 void Frames::TakeJob(const ReadJob& job) {
-	std::lock_guard lock(mutex_);
+	const QuietLock lock(mutex_);
 	if (job.pass == Fsr3::kPasses[0]) {
 		if (building_.size() >= 32) building_.clear();
 		if (!job.begun) return;
