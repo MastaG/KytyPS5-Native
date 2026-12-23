@@ -1221,12 +1221,26 @@ void PssrBase() {
 	g.Start();
 	g.Play(2, "upscaled");
 }
+struct PssrGameWithoutFarPlane: PssrGame {
+	PssrGameWithoutFarPlane() {
+		LetIn().max_render = [](uint32_t* w, uint32_t* h) { *w = 2560, *h = 1440; };
+		e.depth_range[0]   = 10.0f;
+		e.depth_range[1]   = std::numeric_limits<float>::infinity();
+		e.issues           = Libs::Graphics::Pssr::kNonFiniteDepthRange;
+	}
+};
+void PssrGuidesInfinite() {
+	PssrGameWithoutFarPlane g;
+	g.Start();
+	g.Play(2, "the guide buffer is asked for");
+	Starts();
+	g.Play(3, "with guides");
+	const uint32_t depth = NU::FgDepthFlags();
+	Line("  the generators are told that the depth is inverted: %s, without a far plane: %s", YesNo((depth & Picture::Adapters::kDepthInverted) != 0),
+	     YesNo((depth & Picture::Adapters::kDepthInfinite) != 0));
+}
 void PssrBaseDynamic() {
-	LetIn().max_render = [](uint32_t* w, uint32_t* h) { *w = 2560, *h = 1440; };
-	PssrGame g;
-	g.e.depth_range[0] = 10.0f;
-	g.e.depth_range[1] = std::numeric_limits<float>::infinity();
-	g.e.issues         = Libs::Graphics::Pssr::kNonFiniteDepthRange;
+	PssrGameWithoutFarPlane g;
 	g.Start();
 	g.Play(2, "upscaled, no far plane, no profile");
 	g.Render(1600, 900);
@@ -1332,6 +1346,8 @@ const std::vector<Case>& Cases() {
 		    {"pssr_outside", "the route asked for where it does not exist", table, With(packets, fsr3), PssrOutside},
 		    {"pssr_old_profile", "Pro mode with a profile from an older Kyty", table, With(old, With(fsr3, {"KYTY_NATIVE_PSSR=hlx-hdr"})), PssrUnknown, true},
 		    {"pssr_guides", "with frame generation", table, With(packets, With(fsr3, guides)), PssrGuides, true},
+		    {"pssr_guides_infinite", "with frame generation, a camera without a far plane, no profile", engine,
+		     With({"KYTY_NATIVE_PSSR=hlx-hdr"}, With(fsr3, guides)), PssrGuidesInfinite},
 		    {"pssr_bridges", "colour compression and shadow repair", table,
 		     With(packets, With(dlss, {"KYTY_PSSR_TONEMAP_BRIDGE=1", "KYTY_PSSR_CB_SIL=1"})), PssrBridges, true},
 		    {"pssr_base", "the base console's PSSR, the render size set by the loader", table, With(packets, fsr3), PssrBase},

@@ -2289,7 +2289,7 @@ bool PssrLiveFovWanted() {
 	}();
 	return v && PssrFsr3Fg();
 }
-std::atomic<bool>         g_pssr_reverse_depth {true}; // of the last packet meant for the upscaler (FgDepthFlags)
+std::atomic<uint32_t>     g_pssr_flags {Upscale::kInverted}; // of the last packet meant for the upscaler (FgDepthFlags)
 std::atomic<bool>         g_pssr_ready {false};        // the control buffer is there
 
 // KYTY_FRAMEGEN=auto: with the first real frame the count begins that decides whether the game is slow enough for it.
@@ -2312,7 +2312,6 @@ Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, B
 	using Pssr::Reason;
 	if (GetMode() != Mode::Hlx) return Reason::Own;
 	if (g_choices.Now().framegen != FrameGenMode::Off && !PssrFrameGen()) return Reason::Settings;
-	g_pssr_reverse_depth.store((p.r.flags & Pssr::Packet::kReverseDepth) != 0, std::memory_order_relaxed);
 	if (const Reason closed = PssrClosed(p.r.height); closed != Reason::None) return closed;
 
 	const bool dlss     = g_choices.Now().upscaler == UpscalerKind::HlxDlss;
@@ -2320,6 +2319,7 @@ Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, B
 	const auto s        = std::make_shared<Snapshot>(Pssr::FrameOf(p.r, p.e, {.id = id, .number = p.number, .packet = packet, .compress = compress,
 	                                                                          .shadow_repair = g_switches.pssr.repair_shadows, .near_plane = Prof().camera.near_plane,
 	                                                                          .far_plane = Prof().camera.far_plane, .fov_y = Prof().camera.fov_y}));
+	g_pssr_flags.store(s->pssr_flags, std::memory_order_relaxed);
 	g_pssr.NoteColourWay(p, *s, g_switches.pssr.tonemap && !compress ? (dlss ? "exposure" : "upscaler") : nullptr);
 	const auto step = g_pssr.Follow(p, MonoSec());
 	s->n.reset      = step.reset ? 1 : 0;
@@ -2515,7 +2515,7 @@ uint32_t FgDepthFlags() {
 	uint32_t   flags      = 0;
 	const bool calibrated = CalibratedHlxFlags(&flags);
 	return DepthFlags(Prof(), calibrated ? std::optional(flags) : std::nullopt,
-	                  PssrFrameGen() ? std::optional(g_pssr_reverse_depth.load(std::memory_order_relaxed)) : std::nullopt);
+	                  PssrFrameGen() ? std::optional(g_pssr_flags.load(std::memory_order_relaxed)) : std::nullopt);
 }
 void SetFrameGen(FrameGenMode m) {
 	// FSR 3 needs the title's profile. MAKO FG: chosen at start (its own program then has its device semaphore; no

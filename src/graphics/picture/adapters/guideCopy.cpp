@@ -14,8 +14,10 @@ using Gpu::ProgramId;
 using Gpu::SetId;
 
 constexpr uint32_t kOutputLines = 720; // the output's luminance is reduced to at most this many, at any render size
-constexpr uint32_t kUpscaleInverted = 0x8, kUpscaleInfinite = 0x10; // FSR's upscaling flags of the depth
 
+uint32_t FromUpscalerFlags(uint32_t flags) {
+	return ((flags & Upscale::kInverted) != 0 ? kDepthInverted : 0) | ((flags & Upscale::kInfinite) != 0 ? kDepthInfinite : 0);
+}
 uint32_t FormatOf(const Resource& r) {
 	return Gpu::FormatOf(r.t);
 }
@@ -42,15 +44,15 @@ void Write(volatile uint32_t* to, const std::array<uint32_t, 4>& words) {
 }
 } // namespace
 
-uint32_t DepthFlags(const TitleProfile& title, std::optional<uint32_t> calibrated, std::optional<bool> packet_inverted) {
-	if (packet_inverted) return *packet_inverted ? kDepthInverted : 0; // (a packet names both planes: a finite range)
+uint32_t DepthFlags(const TitleProfile& title, std::optional<uint32_t> calibrated, std::optional<uint32_t> packet) {
+	if (packet) return FromUpscalerFlags(*packet);
 	if (title.ViewDepth()) return kDepthInverted | kDepthInfinite; // what fg_guides.s turns it into
 	const uint32_t flags = calibrated.value_or(title.taa ? title.taa->creation_flags : 0);
 	if (!calibrated && flags == 0) {
 		const auto depth = title.framegen.depth.value_or(Facts::DepthConvention {});
 		return (depth.inverted ? kDepthInverted : 0) | (depth.infinite_far ? kDepthInfinite : 0);
 	}
-	return ((flags & kUpscaleInverted) != 0 ? kDepthInverted : 0) | ((flags & kUpscaleInfinite) != 0 ? kDepthInfinite : 0);
+	return FromUpscalerFlags(flags);
 }
 
 FrameGen::GuideFrame NumbersOf(const CapturedFrame& frame, const TitleProfile& title, const FrameGen::GuideLayout& layout, int set, uint32_t factor) {
@@ -120,7 +122,7 @@ void GuideCopy::Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, un
 	table[24]           = full.w - 1u;
 	table[25]           = mirrored ? 1u : 0u;
 	table[26]           = needs.depth_inverted ? 1u : 0u;
-	table[27]           = needs.title.ViewDepth() ? 1u : 0u;
+	table[27]           = needs.title.ViewDepth() && frame.stage != kPssrStage ? 1u : 0u; // (the depth of the title's TAA; a packet's is reversed)
 	Gpu::Dispatch(out, page_, {.program = ProgramId::FgGuides, .table_va = page_.TableVa(SetId::Slot, entry), .w = reduced.w, .h = reduced.h,
 	                           .s4 = layout.pitch, .s5 = factor, .compute_ring = compute_ring});
 

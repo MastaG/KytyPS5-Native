@@ -67,7 +67,7 @@ PICTURE_TEST(DepthFlagsBySource) {
 	TitleProfile title;
 	CHECK(DepthFlags(title, {}, {}) == kDepthInverted);
 	title.framegen.depth = {.inverted = false, .infinite_far = true};
-	CHECK(DepthFlags(title, {}, {}) == kDepthInfinite && DepthFlags(title, 0u, {}) == 0 && DepthFlags(title, {}, true) == kDepthInverted);
+	CHECK(DepthFlags(title, {}, {}) == kDepthInfinite && DepthFlags(title, 0u, {}) == 0 && DepthFlags(title, {}, Upscale::kInverted) == kDepthInverted);
 	title.framegen.depth->inverted = true;
 	CHECK(DepthFlags(title, {}, {}) == (kDepthInverted | kDepthInfinite));
 	title.framegen.depth.reset();
@@ -83,7 +83,9 @@ PICTURE_TEST(DepthFlagsBySource) {
 	CHECK(DepthFlags(title, 0u, {}) == 0 && DepthFlags(title, 0x8u, {}) == kDepthInverted); // measured: also when it says "none"
 	taa.view_depth = true;
 	CHECK(DepthFlags(title, 0u, {}) == (kDepthInverted | kDepthInfinite)); // the copy converts it, whatever it was
-	CHECK(DepthFlags(title, 0x18u, false) == 0 && DepthFlags(title, 0u, true) == kDepthInverted);
+	// A packet's own word counts before all of these, also that it has no far plane.
+	CHECK(DepthFlags(title, 0x18u, 0u) == 0 && DepthFlags(title, 0u, Upscale::kHdr | Upscale::kInverted) == kDepthInverted);
+	CHECK(DepthFlags(title, 0u, Upscale::kInverted | Upscale::kInfinite) == (kDepthInverted | kDepthInfinite));
 }
 
 PICTURE_TEST(GuideNumbersAreForTheReducedSize) {
@@ -163,8 +165,8 @@ PICTURE_TEST(GuideCopyOfATitle) {
 	CHECK(ends(1, 0, 1));
 	frame.stage = kLastPassStage;
 	CHECK(ends(0, 1, 1));
-	frame.stage = kPssrStage;
-	CHECK(ends(0, 1, 1));
+	frame.stage = kPssrStage; // the title's TAA has a distance for depth, its packets have not
+	CHECK(ends(0, 1, 0));
 }
 
 PICTURE_TEST(GuideCopyTakesOnlyWhatItKnows) {
