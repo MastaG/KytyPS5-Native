@@ -137,8 +137,9 @@ const LiveSites* g_live_sites = &kLiveSites[0]; // set once in LiveRenderScaleSe
 // the flag is set, the reset at 0x8bd2966 with that release deferred until after it. The game sets the flag before this
 // check; set from another thread after it, the reset runs while the next frame's workers are already running and
 // they fault on the allocator's per-thread table the reset tears down (pc 0x11f1d06, address 0xff8).
-constexpr uint64_t kLiveFrameCheckFlagCmp = 6, kLiveFrameRelease = 0xf, kLiveFrameDeferred = 0x23; // from the frame check
-volatile uint8_t* g_live_pending = nullptr; // in the stub's page: a request the render loop turns into the reset flag
+// So Kyty never sets it from a thread of its own: without the frame check there is no change during play.
+constexpr uint64_t kLiveFrameRelease = LiveRenderScale::kFrameCheckBytes, kLiveFrameDeferred = 0x23; // from the frame check
+volatile uint8_t* g_live_pending = nullptr; // in the stub's page: a request the render loop turns into the reset flag; null: no changes during play
 
 std::mutex              g_live_mutex;
 std::condition_variable g_live_cv;
@@ -150,32 +151,26 @@ float                   g_live_applied = 0.0f; // the last one stored with a res
 bool                    g_live_busy    = false;
 bool                    g_live_pssr    = false; // KYTY_PSSR_LIVE: the scale is PssrUnlock::g_scale (set once at setup)
 
-// KYTY_LIVE_RENDER_SCALE_SYNC (on with the live render scale; 0: off, the reset flag is written from Kyty's thread as
-// before): the frame check above jumps to a stub that, on the render loop's own thread, turns Kyty's pending request into
-// the reset flag right before the game reads it, so the game defers the next frame and resets as for its own requests.
+// KYTY_LIVE_RENDER_SCALE_SYNC (on with the live render scale; 0: off, a change waits for the next start): the frame check
+// above jumps to a stub that, on the render loop's own thread, turns Kyty's pending request into the reset flag right before
+// the game reads it, so the game defers the next frame and resets as for its own requests.
 // The check's 15 bytes are replaced only when they are the ones expected here; the stub's page (one, never freed) is
-// Kyty's.
+// Kyty's. False: the game is as it was.
 bool LiveInstallFrameCheck(uint64_t base) {
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
 	const char* v = std::getenv("KYTY_LIVE_RENDER_SCALE_SYNC");
 	if (v != nullptr && std::strcmp(v, "0") == 0) {
-		::printf("live render scale: KYTY_LIVE_RENDER_SCALE_SYNC=0: the reset flag is set from Kyty's thread\n");
+		::printf("live render scale: KYTY_LIVE_RENDER_SCALE_SYNC=0: a change waits for the next start\n");
 		return false;
 	}
-	auto*                site       = reinterpret_cast<uint8_t*>(base + g_live_sites->frame_check);
-	static const uint8_t kHead[8]   = {0x41, 0xf6, 0xc6, 0x01, 0x75, 0x1d, 0x80, 0x3d};
-	static const uint8_t kTail[3]   = {0x00, 0x75, 0x14};
-	int32_t              disp       = 0;
-	std::memcpy(&disp, site + 8, 4);
-	if (std::memcmp(site, kHead, 8) != 0 || std::memcmp(site + 12, kTail, 3) != 0 ||
-	    base + g_live_sites->frame_check + kLiveFrameCheckFlagCmp + 7 + static_cast<int64_t>(disp) != base + g_live_sites->flag) {
-		::printf("live render scale: the render loop's frame check is not the expected one; the reset flag is set from "
-		         "Kyty's thread\n");
+	auto* site = reinterpret_cast<uint8_t*>(base + g_live_sites->frame_check);
+	if (!LiveRenderScale::IsFrameCheck(site, base + g_live_sites->frame_check, base + g_live_sites->flag)) {
+		::printf("live render scale: the render loop's frame check is not the expected one: a change waits for the next start\n");
 		return false;
 	}
 	void* page = ::mmap(nullptr, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (page == MAP_FAILED) {
-		::printf("live render scale: no page for the frame-check stub; the reset flag is set from Kyty's thread\n");
+		::printf("live render scale: no page for the frame-check stub: a change waits for the next start\n");
 		return false;
 	}
 	auto*          c    = static_cast<uint8_t*>(page);
@@ -212,12 +207,12 @@ bool LiveInstallFrameCheck(uint64_t base) {
 	g_live_pending = c + kPending;
 	*g_live_pending = 0;
 	Common::VirtualMemory::FlushInstructionCache(reinterpret_cast<uint64_t>(c), n);
-	uint8_t jmp[15] {0xff, 0x25, 0, 0, 0, 0};
+	uint8_t jmp[LiveRenderScale::kFrameCheckBytes] {0xff, 0x25, 0, 0, 0, 0};
 	const uint64_t to = reinterpret_cast<uint64_t>(c);
 	std::memcpy(jmp + 6, &to, 8);
 	jmp[14] = 0xcc;
-	std::memcpy(site, jmp, 15);
-	Common::VirtualMemory::FlushInstructionCache(base + g_live_sites->frame_check, 15);
+	std::memcpy(site, jmp, sizeof(jmp));
+	Common::VirtualMemory::FlushInstructionCache(base + g_live_sites->frame_check, sizeof(jmp));
 	::printf("live render scale: the render loop's frame check at 0x%llx takes requests (stub 0x%llx)\n",
 	         static_cast<unsigned long long>(base + g_live_sites->frame_check), static_cast<unsigned long long>(to));
 	return true;
@@ -234,7 +229,7 @@ uint64_t LiveScalePair(float s) {
 }
 
 void LiveScaleWorker(uint64_t base) {
-	auto*      flag = reinterpret_cast<volatile uint8_t*>(base + g_live_sites->flag);
+	const auto* flag = reinterpret_cast<const volatile uint8_t*>(base + g_live_sites->flag);
 	auto*      size = reinterpret_cast<volatile uint32_t*>(base + g_live_sites->size);
 	const auto wait_clear = [flag] {
 		const auto set = std::chrono::steady_clock::now();
@@ -263,23 +258,17 @@ void LiveScaleWorker(uint64_t base) {
 		} else {
 			g_live_scale = LiveScalePair(s);
 		}
-		if (g_live_pending != nullptr) {
-			std::atomic_thread_fence(std::memory_order_seq_cst);
-			*g_live_pending = 1;
-			::printf("live render scale: scale %.7f, reset requested at the frame check (render size %ux%u)\n", s, w0, h0);
-			std::fflush(stdout);
-			const auto set = std::chrono::steady_clock::now();
-			while (*g_live_pending != 0 && std::chrono::steady_clock::now() - set < std::chrono::seconds(10)) {
-				std::this_thread::sleep_for(std::chrono::milliseconds(1));
-			}
-			::printf("live render scale: request %s after %.0f ms\n", *g_live_pending == 0 ? "taken by the frame check" : "still pending",
-			         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - set).count());
-			std::fflush(stdout);
-		} else {
-			*flag = 1;
-			::printf("live render scale: scale %.7f, reset requested (render size %ux%u)\n", s, w0, h0);
-			std::fflush(stdout);
+		std::atomic_thread_fence(std::memory_order_seq_cst);
+		*g_live_pending = 1;
+		::printf("live render scale: scale %.7f, reset requested at the frame check (render size %ux%u)\n", s, w0, h0);
+		std::fflush(stdout);
+		const auto set = std::chrono::steady_clock::now();
+		while (*g_live_pending != 0 && std::chrono::steady_clock::now() - set < std::chrono::seconds(10)) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
+		::printf("live render scale: request %s after %.0f ms\n", *g_live_pending == 0 ? "taken by the frame check" : "still pending",
+		         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - set).count());
+		std::fflush(stdout);
 		const double ms = wait_clear();
 		std::this_thread::sleep_for(std::chrono::milliseconds(200));
 		::printf("live render scale: scale %.7f, flag %s after %.0f ms, render size now %ux%u\n", s, *flag == 0 ? "cleared" : "still set",
@@ -418,6 +407,7 @@ void LiveRenderScaleSetup(const Program* program) {
 		std::memcpy(setter, code, 18);
 		Common::VirtualMemory::FlushInstructionCache(base + g_live_sites->setter, 18);
 	}
+	const bool changes = LiveInstallFrameCheck(base);
 	{
 		std::scoped_lock lock(g_live_mutex);
 		g_live_pssr  = pssr;
@@ -430,7 +420,10 @@ void LiveRenderScaleSetup(const Program* program) {
 	         static_cast<unsigned long long>(pssr ? base + PssrUnlock::Active()->title->scale_site : base + g_live_sites->setter),
 	         static_cast<unsigned long long>(where), s0,
 	         menu ? " (the game's; live render scale: menu row on)" : "", steps.size());
-	LiveInstallFrameCheck(base);
+	if (!changes) {
+		if (!steps.empty()) ::printf("live render scale: the %zu step(s) of KYTY_LIVE_RENDER_SCALE are not taken\n", steps.size());
+		return;
+	}
 	std::thread(LiveScaleWorker, base).detach();
 	if (steps.empty()) return;
 	std::thread([steps] {
@@ -475,6 +468,10 @@ bool Busy() {
 	std::scoped_lock lock(g_live_mutex);
 	return g_live_busy || g_live_target != g_live_applied;
 }
+bool Changes() {
+	std::scoped_lock lock(g_live_mutex); // (g_live_pending: set before g_live_base, under it, and never again)
+	return g_live_base != 0 && g_live_pending != nullptr;
+}
 std::pair<uint32_t, uint32_t> RenderSize() {
 	std::scoped_lock lock(g_live_mutex);
 	if (g_live_base == 0) return {0, 0};
@@ -503,7 +500,7 @@ float SnapScale(float scale) {
 void Request(float scale) {
 	{
 		std::scoped_lock lock(g_live_mutex);
-		if (g_live_base == 0 || !(scale >= 0.2f && scale <= 1.0f)) return;
+		if (g_live_base == 0 || g_live_pending == nullptr || !(scale >= 0.2f && scale <= 1.0f)) return;
 		scale = std::min(SnapScale(scale), 1.0f);
 		g_live_target = scale;
 	}
@@ -517,6 +514,7 @@ float Ps5Scale() { return 0.0f; }
 float MaxScale() { return 0.0f; }
 float Scale() { return 0.0f; }
 bool Busy() { return false; }
+bool Changes() { return false; }
 std::pair<uint32_t, uint32_t> RenderSize() { return {0, 0}; }
 void Request(float /*scale*/) {}
 bool Pssr() { return false; }

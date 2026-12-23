@@ -471,6 +471,18 @@ void AstroBlock() {
 	CHECK(!Shown(p, RowKey::Output));
 }
 
+// The live scale where a change during play does not work (loader/liveRenderScale.h Changes): the rows stay, for the next start.
+void LiveScaleFromTheNextStart() {
+	TitleCaps     c = Ppsa38500();
+	ImageSettings s;
+	s.render = {RenderResolution::Kind::Fixed, 1080};
+	CHECK(R(c, s).Row(RowKey::Render).when == When::Apply);
+	c.backend_live = false;
+	const Plan p   = R(c, s);
+	CHECK(p.Row(RowKey::Render).when == When::NextStart && p.Row(RowKey::RenderValue).when == When::NextStart);
+	CHECK(p.Row(RowKey::Render).reason.empty() && Shown(p, RowKey::RenderValue));
+}
+
 void SarosBlock() {
 	const TitleCaps c = Saros();
 	ImageSettings   s;
@@ -1177,6 +1189,7 @@ int main() {
 	YoteiBlock();
 	WolverineBlock();
 	AstroBlock();
+	LiveScaleFromTheNextStart();
 	SarosBlock();
 	Gt7AndPlainBlock();
 	MemoryBlock();

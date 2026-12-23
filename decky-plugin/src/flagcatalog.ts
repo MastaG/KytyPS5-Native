@@ -451,7 +451,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "live_render_scale",
           },
           {
-            ...f("KYTY_LIVE_RENDER_SCALE_SYNC", "Live render scale at the frame check", "On", "With the live render scale on: the game's render loop takes a change right before it decides whether to start its next frame, so the game resets with that frame held back, as for its own settings. Off: Kyty sets the game's reset flag from its own thread, as before (the game crashed about one switch in two)"),
+            ...f("KYTY_LIVE_RENDER_SCALE_SYNC", "Live render scale at the frame check", "On", "With the live render scale on: the game's render loop takes a change right before it decides whether to start its next frame, so the game resets with that frame held back, as for its own settings. Off: a change waits for the next start"),
             needs: "live_render_scale_sync",
           },
           {

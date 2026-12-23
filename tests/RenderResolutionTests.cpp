@@ -1,11 +1,13 @@
 // The Home menu's and Decky's "Render resolution" choice (loader/renderResolution.h): parsing, steps, the mapping onto
 // Ghost of Yotei's level table and PPSA38500's continuous scale, labels.
+#include "loader/liveRenderScale.h"
 #include "loader/renderDrsBounds.h"
 #include "loader/renderResolution.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <string>
 
 namespace {
@@ -17,10 +19,28 @@ void Check(bool condition, const char* text, int line) {
 	}
 }
 #define CHECK(x) Check((x), #x, __LINE__)
+
+// loader/liveRenderScale.h: the code that Kyty puts its stub in is known by every byte and by the flag that it reads.
+void TestFrameCheck() {
+	using Loader::LiveRenderScale::IsFrameCheck;
+	constexpr uint64_t kAt = 0x8bd27a5, kFlag = 0xe3bdd40; // (the flag is 0x57eb58e behind the compare's end)
+	const uint8_t      code[] = {0x41, 0xf6, 0xc6, 0x01, 0x75, 0x1d, 0x80, 0x3d, 0x8e, 0xb5, 0x7e, 0x05, 0x00, 0x75, 0x14};
+	static_assert(sizeof(code) == Loader::LiveRenderScale::kFrameCheckBytes);
+	CHECK(IsFrameCheck(code, kAt, kFlag));
+	CHECK(IsFrameCheck(code, kAt + 0x7f0000000000, kFlag + 0x7f0000000000)); // (wherever the game is loaded)
+	CHECK(!IsFrameCheck(code, kAt, kFlag + 1) && !IsFrameCheck(code, kAt + 1, kFlag));
+	for (size_t i = 0; i < sizeof(code); i++) {
+		uint8_t other[sizeof(code)];
+		std::copy(std::begin(code), std::end(code), other);
+		other[i] ^= 1;
+		CHECK(!IsFrameCheck(other, kAt, kFlag));
+	}
+}
 } // namespace
 
 int main() {
 	using namespace RenderResolution;
+	TestFrameCheck();
 	// Parse / Key: only the offered values; anything else is no choice (the title default).
 	CHECK(Parse(nullptr).kind == Kind::Default);
 	CHECK(Parse("").kind == Kind::Default);

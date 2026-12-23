@@ -479,7 +479,7 @@ bool TableAt4k() {
 }
 
 bool RrLive(RrBackend b) {
-	return b == RrBackend::Live || b == RrBackend::Step || b == RrBackend::Bounds || b == RrBackend::Tier ||
+	return (b == RrBackend::Live && Loader::LiveRenderScale::Changes()) || b == RrBackend::Step || b == RrBackend::Bounds || b == RrBackend::Tier ||
 	       (b == RrBackend::Table && NativeUpscaler::CurrentSettings().upscaler == NativeUpscaler::UpscalerKind::Game && TableAt4k());
 }
 
@@ -495,7 +495,7 @@ struct RrView {
 	bool             unavailable = false; // Wolverine / Demon's Souls of another version: the rows say so
 	bool             mode_known  = false; // Wolverine: the game's graphics mode was read
 	RR::StepMode     steps;               // Wolverine: the current mode's step range
-	int              now_h = 0;           // Wolverine: the render height now (0 unknown)
+	int              now_h = 0;           // the render height now (0 unknown)
 	int              patched_h = 0;       // Astro Bot: tier 3 resized to this height at this start (0: not)
 };
 
@@ -527,6 +527,7 @@ RrView RrViewNow() {
 		v.ps5_h    = RR::HeightOf(Live::Ps5Scale(), v.output_h);
 		v.scales   = RR::ScaleSteps(RR::MaxPercent(v.game, v.max));
 		v.heights  = RR::FixedHeights(RR::HeightOf(v.max, v.output_h));
+		v.now_h    = static_cast<int>(Live::RenderSize().second);
 	} else if (v.backend == RrBackend::Table) {
 		const auto s = NativeUpscaler::CurrentSettings();
 		v.drs        = true;
@@ -920,9 +921,7 @@ V2Image V2ImageNow(bool staged = true) {
 	n.render              = RrShownChoice(v).c;
 	if (const char* e = env_row(IP::RowKey::Render, "KYTY_RENDER_RESOLUTION")) n.render = RR::Parse(e);
 	n.render_h            = v.backend != RrBackend::None ? RrHeight(v, n.render) : 0;
-	if (v.backend == RrBackend::Live) { // the size the title renders at now: with a Kyty upscaler, its startup preset's (G39)
-		if (const auto sz = Loader::LiveRenderScale::RenderSize(); sz.second > 0) n.render_h = static_cast<int>(sz.second);
-	}
+	if (v.backend == RrBackend::Live && v.live && v.now_h > 0) n.render_h = v.now_h; // the size the title renders at now: with a Kyty upscaler, its startup preset's (G39)
 	if (c.preset_rows) { // the next start's preset as Fixed at its height (none, or dynamic: the game's own)
 		const int h = PresetHeightOf(next.preset);
 		n.render    = h > 0 ? RR::Choice {RR::Kind::Fixed, h} : RR::Choice {RR::Kind::Game, 0};
@@ -983,7 +982,7 @@ V2Image V2ImageNow(bool staged = true) {
 	im.run        = n;
 	im.run.source = PssrRoute() ? IP::Source::Pssr : IP::Source::Standard;
 	im.run.output = drs.target ? (drs.output_h >= 2160 ? 0 : drs.output_h) : StartOutputHeight();
-	if (v.backend == RrBackend::Mode || v.backend == RrBackend::Tier) {
+	if (v.backend == RrBackend::Mode || v.backend == RrBackend::Tier || (v.backend == RrBackend::Live && !v.live)) {
 		im.run.render_h = v.now_h;
 	} else if (v.backend == RrBackend::Bounds) {
 		if (v.now_h > 0) im.run.render_h = v.now_h; // (the upper limit in place: never above the output chosen)
@@ -1115,7 +1114,7 @@ std::string UpscalingNote(UpscalingItem item) {
 			n += "Changes now. The game's resolution is dynamic within its graphics mode's range; Scale and Fixed hold one step of "
 			     "it (Fixed: the mode's nearest height not above the one chosen), and follow a change of mode.";
 		} else if (v.backend == RrBackend::Live) {
-			n += "Changes now, through the game's graphics reset (a short pause). Up to " + std::to_string(v.heights.empty() ? 0 : v.heights.front()) +
+			n += std::string(v.live ? "Changes now, through the game's graphics reset (a short pause)." : "From the next start.") + " Up to " + std::to_string(v.heights.empty() ? 0 : v.heights.front()) +
 			     "p: the game plans its render memory at start.";
 		} else if (v.backend == RrBackend::Table) {
 			n += "The game's resolution is dynamic: the value is an upper limit, and its graphics mode can allow less; Scale follows the "
