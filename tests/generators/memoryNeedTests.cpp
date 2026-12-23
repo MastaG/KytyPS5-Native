@@ -1,4 +1,5 @@
-// What the generators say they will take, against what they and FidelityFX then really allocate.
+// What the generators say they will take, against what they and FidelityFX then ask a made-up device for: that every image and buffer is counted.
+// How large an image is on the board, both sides take from the same rule; ImageMemory in tests/picture holds it against the driver.
 #include "generators/fsr3World.h"
 #include "generators/makoWorld.h"
 #include "graphics/picture/framegen/fidelityFxBytes.h"

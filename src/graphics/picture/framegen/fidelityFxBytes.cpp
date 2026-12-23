@@ -1,24 +1,26 @@
 #include "graphics/picture/framegen/fidelityFxBytes.h"
 
 #include <algorithm>
+#include <bit>
 
 namespace Picture::FrameGen {
-namespace {
-
-constexpr uint64_t kBlock = 0x10000;
-
-constexpr uint64_t Blocks(uint64_t bytes) {
-	return (bytes + kBlock - 1) / kBlock * kBlock;
-}
-
-} // namespace
 
 uint64_t ImageBytes(Size size, uint32_t pixel_bytes, bool mips) {
-	uint64_t bytes = 0;
-	for (;; size = {std::max(size.w / 2, 1u), std::max(size.h / 2, 1u)}) {
-		bytes += static_cast<uint64_t>(size.w) * size.h * pixel_bytes;
-		if (!mips || (size.w == 1 && size.h == 1)) return Blocks(bytes);
+	constexpr uint64_t kBlockBytes = 0x10000;
+	const auto         doublings   = static_cast<uint32_t>(std::countr_zero(pixel_bytes));
+	const Size         block {256u >> (doublings / 2), 256u >> ((doublings + 1) / 2)};
+
+	const auto blocks = [&](Size level) { return uint64_t {(level.w + block.w - 1) / block.w} * ((level.h + block.h - 1) / block.h); };
+	uint64_t   sum    = blocks(size);
+	while (mips && (size.w > 1 || size.h > 1)) {
+		size = {std::max(size.w / 2, 1u), std::max(size.h / 2, 1u)};
+		if (size.w <= block.w / 2 && size.h <= block.h / 2) { // this level and all below it share one block
+			sum++;
+			break;
+		}
+		sum += blocks(size);
 	}
+	return sum * kBlockBytes;
 }
 
 uint64_t OpticalFlowBytes(Size size) {
@@ -26,7 +28,7 @@ uint64_t OpticalFlowBytes(Size size) {
 	constexpr Size kHistogram {256 * 9, 1};
 
 	Size     grid  = {(size.w + 7) / 8, (size.h + 7) / 8}; // one vector for 8x8 pixels
-	uint64_t bytes = ImageBytes(grid, 4);                  // the result; below, the last picture'''s and the one'''s before
+	uint64_t bytes = ImageBytes(grid, 4);                  // the result; below, the last picture's and the one's before
 	for (int level = 0; level < kLevels; level++) {
 		bytes += 2 * ImageBytes({size.w >> level, size.h >> level}, 1) + 2 * ImageBytes(grid, 4);
 		grid = {(grid.w + 1) / 2, (grid.h + 1) / 2};

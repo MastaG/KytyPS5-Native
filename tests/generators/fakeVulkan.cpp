@@ -96,13 +96,18 @@ uint64_t PixelBytes(VkFormat format) {
 		default: return 4;
 	}
 }
-// As the board's driver does it: 64 KiB blocks.
+// As the board's driver does it for large images: blocks of 64 KiB, square or twice as wide as high; the levels that fit into a quarter of one
+// share one. (For small ones it takes less.)
 uint64_t ImageBytes(const VkImageCreateInfo& info) {
-	uint64_t bytes = 0;
+	uint32_t w = 256, h = 256;
+	for (uint64_t bytes = PixelBytes(info.format); bytes > 1; bytes /= 2) (w == h ? h : w) /= 2;
+	uint64_t blocks = 0;
 	for (uint32_t mip = 0; mip < info.mipLevels; mip++) {
-		bytes += static_cast<uint64_t>(std::max(info.extent.width >> mip, 1u)) * std::max(info.extent.height >> mip, 1u) * PixelBytes(info.format);
+		const uint32_t level_w = std::max(info.extent.width >> mip, 1u), level_h = std::max(info.extent.height >> mip, 1u);
+		blocks += static_cast<uint64_t>((level_w + w - 1) / w) * ((level_h + h - 1) / h);
+		if (mip > 0 && level_w <= w / 2 && level_h <= h / 2) break;
 	}
-	return (bytes + 0xffff) & ~uint64_t {0xffff};
+	return blocks << 16u;
 }
 
 Object Describe(const VkImageCreateInfo& info) {
