@@ -2486,6 +2486,7 @@ bool LastPassArmed() {
 std::shared_ptr<Snapshot> TakeLastPass(uint64_t packet, uint64_t ps, const Composite::DrawInputs& draw, Boundary* out) {
 	const bool strict = TemporalInputsHere() != nullptr;
 	std::lock_guard lock(g_mutex);
+	if (!g_session.Running()) return nullptr; // (asked again: a stop looks under this lock too, and then frees the images. Reading them hangs the GPU)
 	const auto      frame = g_handover.Take({.packet = packet, .shader = ps, .scene = draw.scene, .scene_at = draw.scene_at, .level = g_choices.Now().level, .strict = strict,
 	                                         .display_scene = CompositeLdr(), .upscaler_flags = g_layout_flags.load(std::memory_order_acquire)},
 	                                        RunsImages(), MonoSec());
@@ -2507,7 +2508,6 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 	const auto          pass = g_last_pass_shaders.Of(ps, P);
 	if (pass == Composite::LastPass::None) return false;
 	NoteLastPass(pass); // (also without an upscaler: its start waits for the first one)
-	// Only while the upscaler is up: after a failed frame its images may be gone, and a draw that samples them hangs the GPU.
 	const uint32_t at = Composite::LastPassUserData(P);
 	if (!RuntimeVerified() || Calibrating() || !g_session.Running() || at + 1u >= 16u || ((ud_have >> at) & 3u) != 3u) return false;
 	if (static FirstFew tell {2}; g_layout_hdr.load() >= 0 && g_layout_hdr.load() != static_cast<int>(pass) && tell()) {
@@ -2530,8 +2530,8 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 		return true;
 	}
 	out->reads_later            = true;
-	const auto&         picture = g_layout.hlx[kOutput];
-	const Picture::Size size {g_layout.region[kOutput].w, g_layout.region[kOutput].h};
+	const auto&         picture = s->res[kOutput].t; // (the upscaler's own, as it was under the lock)
+	const Picture::Size size    = s->n.output;
 	*replacement_ud             = Composite::WriteDrawInputs(g_control, static_cast<uint32_t>(s->id % kSlots), *draw, P, picture, size);
 	// Frame generation's picture without UI is the upscaler's. (Not in HDR, where the scene is not encoded yet: FgHdrReplayWanted.)
 	EmitHudless(picture, s->id, out->after, CompositeLdr());

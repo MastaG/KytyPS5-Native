@@ -85,6 +85,10 @@ inline void    Advance(double ms) { g_now_ns += static_cast<int64_t>(ms * 1e6); 
 bool                         HelperIsStarting(); // (the upscaler's marks: "Inside the upscaler" below)
 bool                         GuidesAreStarting();
 inline unsigned              g_threads = 0;
+// What another thread does while a call is under way: once that has logged a line with these words, as it next asks for the time.
+inline std::function<void()> g_meanwhile;
+inline std::string           g_meanwhile_after;
+inline bool                  g_meanwhile_due = false;
 inline std::function<void()> g_helper_start, g_guides_start;
 // The helper takes the connection and the layout, then refuses: handing images over needs a GPU. The layout is kept.
 inline std::vector<uint8_t> g_sent;
@@ -101,6 +105,7 @@ extern "C" {
 int clock_gettime(clockid_t id, timespec* ts) noexcept {
 	static const auto real = Golden::TheRealOne("clock_gettime", &clock_gettime);
 	if (!Golden::g_made_up) return real(id, ts);
+	if (std::exchange(Golden::g_meanwhile_due, false)) std::exchange(Golden::g_meanwhile, nullptr)();
 	ts->tv_sec  = static_cast<time_t>(Golden::g_now_ns / 1000000000ll);
 	ts->tv_nsec = static_cast<long>(Golden::g_now_ns % 1000000000ll);
 	return 0;
@@ -780,6 +785,7 @@ inline void MakeWorld() {
 	}
 	Picture::LogSetSink([](const char* line) {
 		g_log.emplace_back(line);
+		g_meanwhile_due = g_meanwhile_due || (g_meanwhile && g_log.back().find(g_meanwhile_after) != std::string::npos);
 		std::fprintf(stderr, "%s\n", line); // (shown when the case does not end)
 	});
 	MapFixed(kGuest, kGuestBytes);
