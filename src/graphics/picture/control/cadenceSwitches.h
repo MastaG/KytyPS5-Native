@@ -1,9 +1,31 @@
-// KYTY_FRAMEGEN_DYNAMIC_CLOCK=tick | smooth (default): which clock the dynamic cadence has, FSR 3's and MAKO FG's (framegen/dynamicCadence.h).
+// When the pictures of frame generation are shown, of every generator. Read once each.
+//
+//   KYTY_FRAMEGEN_DYNAMIC_CLOCK=tick | smooth (default)   the dynamic cadence's clock: framegen/dynamicCadence.h
+// At fixed 2x on a display that follows the flips (VRR), framegen/realFramePace.h, PaceSettings:
+//   KYTY_FRAMEGEN_PACE=0 | 1 | 2 (default)                when the real frame is shown: PaceMode
+//   KYTY_FRAMEGEN_PACE_LEAD=0, KYTY_FRAMEGEN_DRAW_AHEAD=0 off (on by default since 2026-12-18)
+//   KYTY_FRAMEGEN_PACE_LOG=<file>                         framegen/paceLog.h (diagnostic)
+// The last four began with KYTY_MAKO_FG_ while MAKO FG alone was paced. The former names still work where the new one is not set.
 #pragma once
+#include "graphics/picture/framegen/realFramePace.h"
+
+#include <string>
 
 namespace Picture::Control {
 
 [[nodiscard]] bool DynamicClockSmooth(); // read once, and said once if it is not the usual one
 [[nodiscard]] bool DynamicClockSmoothFrom(const char* value);
+
+// The pacing as this process's environment has it. One log line when it is not the usual one, one when a former name is what counts.
+[[nodiscard]] FrameGen::PaceSettings ReadPaceSettings();
+[[nodiscard]] std::string            PaceLogFile(); // empty: none
+
+// The meaning alone, for any environment (as getenv; an empty variable is an unset one). `former`: gets the former names that count, with a space
+// before each.
+struct PaceVariables {
+	FrameGen::PaceSettings settings;
+	std::string            log_file, former;
+};
+[[nodiscard]] PaceVariables PaceVariablesFrom(const char* (*env)(const char* name));
 
 } // namespace Picture::Control

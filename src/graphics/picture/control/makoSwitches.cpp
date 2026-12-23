@@ -51,64 +51,6 @@ bool LocalSelected() {
 	return MakoVariant::Current() != MakoVariant::Kind::Program;
 }
 
-int PaceModeFrom(Environment env) {
-	const char* v = Set(env, "KYTY_MAKO_FG_PACE");
-	return v == nullptr ? 2 : v[0] == '0' ? 0 : v[0] == '1' ? 1 : 2;
-}
-
-int PaceMode() {
-	static const int mode = [] {
-		const int m = PaceModeFrom(Process);
-		if (Selected()) {
-			static const char* const what[] = {"the real frame at the next tick or flip",
-			                                   "the real frame half an interval after the generated one is done",
-			                                   "the real frame midway between the generated one and the next one's predicted time"};
-			std::fprintf(stderr, "[MAKO FG] pacing: KYTY_MAKO_FG_PACE=%d (%s)\n", m, what[m]);
-		}
-		return m;
-	}();
-	return mode;
-}
-
-bool Paced() {
-	return PaceMode() != 0;
-}
-
-bool PaceLeadFrom(Environment env) {
-	return OnUnlessNot1(env, "KYTY_MAKO_FG_PACE_LEAD");
-}
-
-bool DrawAheadFrom(Environment env) {
-	return OnUnlessNot1(env, "KYTY_MAKO_FG_DRAW_AHEAD");
-}
-
-bool PaceLead() {
-	static const bool on = [] {
-		const bool lead = PaceLeadFrom(Process);
-		if (lead && Selected()) {
-			std::fprintf(stderr, "[MAKO FG] pacing: real frame asked for early by its measured lateness (KYTY_MAKO_FG_PACE_LEAD; 0 turns it off)\n");
-		}
-		return lead;
-	}();
-	return on;
-}
-
-bool DrawAhead() {
-	static const bool on = [] {
-		const bool ahead = DrawAheadFrom(Process);
-		if (ahead && Selected()) {
-			std::fprintf(stderr, "[MAKO FG] pacing: real frame's swapchain image drawn ahead (KYTY_MAKO_FG_DRAW_AHEAD; 0 turns it off)\n");
-		}
-		return ahead;
-	}();
-	return on;
-}
-
-std::string PaceLogFile() {
-	const char* path = Set(Process, "KYTY_MAKO_FG_PACE_LOG");
-	return path != nullptr ? path : "";
-}
-
 Picture::FrameGen::Mako::ProgramSettings ProgramSettingsFrom(Environment env) {
 	Picture::FrameGen::Mako::ProgramSettings s;
 	s.host_named = Set(env, "KYTY_MAKO_FG_HOST") != nullptr;

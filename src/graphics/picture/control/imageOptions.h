@@ -85,9 +85,9 @@ struct ImageSettings {
 
 	bool mako_kyty       = true; // Kyty's runtime (false: MAKO FG's own program)
 	bool mako_flow       = true; // with it: FSR 3 optical flow (false: the title's motion vectors)
-	bool mako_draw_ahead = true;
+	bool real_draw_ahead = true;
 	bool mako_hud_mask   = true;
-	bool mako_pace_lead  = true;
+	bool real_pace_lead  = true;
 
 	bool     pro_mode = false;
 	unsigned env_set  = 0; // the rows the env file sets (EnvSetRows): greyed, it wins

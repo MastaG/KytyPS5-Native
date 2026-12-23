@@ -2,9 +2,7 @@
 //
 //   KYTY_FRAMEGEN=mako | mako_dynamic   MAKO FG makes the generated frames (off by default); dynamic: at the dynamic cadence (G52)
 //   KYTY_MAKO_FG_VARIANT ...            which MAKO FG: makoVariant.h
-//   KYTY_MAKO_FG_PACE=0 | 1 | 2         PaceMode; with 1 and 2 also:
-//     _PACE_LEAD=0, _DRAW_AHEAD=0       off (on by default since 2026-12-18): PaceLead, DrawAhead
-//   KYTY_MAKO_FG_PACE_LOG=<file>        framegen/paceLog.h (diagnostic)
+// The pacing of its real frames is every generator's: cadenceSwitches.h.
 // MAKO FG's own program:
 //   KYTY_MAKO_FG_HOST=<path>            mako-fg-host; else the program the Decky plugin's Setup tab downloads (makoModel.h HostPath)
 //   KYTY_MAKO_FG_PACKAGE=<directory>    its model (optional, else the program's own)
@@ -38,32 +36,12 @@ namespace Picture::Control::Mako {
 // at its start with a line naming both ways to them, and MAKO FG stays off: no fallback to the program.
 [[nodiscard]] bool LocalSelected();
 
-// 0: as FSR 3's 2x, the real frame waits for the next tick (with VRR: the next flip, just before the next generated frame, so it stays one
-// refresh and the generated one the rest). With VRR else, the real frame is shown at its own time after the generated one went ahead of
-// it, between flips: 1, half an interval after the generated frame is done; 2 (default), the midpoint between it and the next generated
-// frame's predicted time.
-[[nodiscard]] int  PaceMode();
-[[nodiscard]] bool Paced(); // not 0
-// The real frame is asked for early by how late it was shown so far (RealFramePace), so that it goes to the display at its time. Without it
-// the present thread wakes at the time and then presents: in PPSA38500 that returned 0.6-0.8 ms after the time (p50, 2026-12-18), and the
-// real frame reached the display about 1 ms past midway.
-[[nodiscard]] bool PaceLead();
-// The real frame's swapchain image is drawn right after the generated frame was presented, queued behind that one's own work, and at its time
-// only handed over. Drawn at its time, it runs behind whatever the title has queued since: in PPSA38500 the real frame reached the display 4.3
-// ms after Kyty presented it, against 2.4 ms from done for the generated frame (p50, n=1), and was then held the 8.33 ms minimum in 69 % of
-// intervals. With it, refreshes at that minimum went from 36.9 to 28.4 %, at 47.39 against 47.62 fps (n=3+3).
-[[nodiscard]] bool DrawAhead();
-[[nodiscard]] std::string PaceLogFile(); // empty: none
-
 // For a generator made now. Whose program it is, MakoModel::HostPath and HostPackage say: the caller fills those two in.
 [[nodiscard]] Picture::FrameGen::Mako::ProgramSettings ReadProgramSettings();
 [[nodiscard]] Picture::FrameGen::Mako::RuntimeSettings ReadRuntimeSettings();
 
 // The meaning alone, for any environment (as getenv; an empty variable is an unset one).
 using Environment = const char* (*)(const char* name);
-[[nodiscard]] int                              PaceModeFrom(Environment env);
-[[nodiscard]] bool                             PaceLeadFrom(Environment env);
-[[nodiscard]] bool                             DrawAheadFrom(Environment env);
 [[nodiscard]] Picture::FrameGen::Mako::ProgramSettings ProgramSettingsFrom(Environment env);
 [[nodiscard]] Picture::FrameGen::Mako::HudSettings     HudSettingsFrom(Environment env);
 [[nodiscard]] Picture::FrameGen::Mako::DumpSettings    DumpSettingsFrom(Environment env);

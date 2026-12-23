@@ -185,7 +185,7 @@ PICTURE_TEST(RealFramePaceLead) {
 	CHECK(!p.Taken(now + 5, true)); // never seen done
 }
 
-PICTURE_TEST(RealFramePaceGivenUp) { // the next real frame is another generator's, which paces none: it must not have the old one's time
+PICTURE_TEST(RealFramePaceGivenUp) { // the next real frame must not have the old one's time
 	RealFramePace p;
 	const double  last = Settle(p, 0.03, 0.006, 5);
 	p.Flip(last + 0.03);

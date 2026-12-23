@@ -404,11 +404,11 @@
       ]
     },
     {
-      "key": "mako_draw_ahead",
-      "label": "MAKO FG real frame drawn ahead",
+      "key": "real_draw_ahead",
+      "label": "Real frame drawn ahead",
       "group": "advanced",
-      "menu_key": "KYTY_MAKO_FG_DRAW_AHEAD",
-      "description": "Prepares the real frame early, so it appears on time.",
+      "menu_key": "KYTY_FRAMEGEN_DRAW_AHEAD",
+      "description": "For frame generation at 2x on a VRR screen: prepares the real frame early, so it appears on time.",
       "options": [
         {
           "key": "on",
@@ -446,11 +446,11 @@
       ]
     },
     {
-      "key": "mako_pace_lead",
-      "label": "MAKO FG pacing lead",
+      "key": "real_pace_lead",
+      "label": "Real frame pacing lead",
       "group": "advanced",
-      "menu_key": "KYTY_MAKO_FG_PACE_LEAD",
-      "description": "Shows the real frame a little earlier when it tends to be late.",
+      "menu_key": "KYTY_FRAMEGEN_PACE_LEAD",
+      "description": "For frame generation at 2x on a VRR screen: shows the real frame a little earlier when it tends to be late.",
       "options": [
         {
           "key": "on",

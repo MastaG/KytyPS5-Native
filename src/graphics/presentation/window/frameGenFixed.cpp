@@ -3,28 +3,40 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/picture/base/base.h"
-#include "graphics/picture/control/makoSwitches.h"
 #include "graphics/presentation/window/presentGpuTimes.h"
 
 #include <cstdio>
 #include <limits>
+#include <utility>
 
 namespace Libs::Graphics {
 
-namespace MakoSwitches = Picture::Control::Mako;
 using Picture::MonoSec;
 
 bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
-	switch (grant.choice.maker) {
-		case FrameGen::Maker::None: break;
-		case FrameGen::Maker::Fsr3: return FlipFsr3(real, grant);
-		case FrameGen::Maker::Mako: return FlipMako(real, grant);
+	if (grant.choice.maker == FrameGen::Maker::None) return false;
+	const bool   mako = grant.choice.maker == FrameGen::Maker::Mako;
+	const double now  = MonoSec();
+	m_pace.Flip(now);
+	m_common.log.Line('F', now);
+	if (!m_common.generators.Ready(grant)) return false;
+	Frame* generated = mako ? GenerateMako(real) : GenerateFsr3(real);
+	if (generated == nullptr) {
+		m_common.counts.Break();
+		return false;
 	}
-	return false;
+	m_generated_tick = generated->present_tick;
+	ShowGenerated(*generated, real);
+	m_generated_at = MonoSec();
+	m_common.log.Line('G', m_generated_at);
+	const auto& host = m_common.host;
+	m_pace.Generated(host.pace.On());
+	// (At a fixed refresh rate the real frame has no time of its own. MAKO FG's is drawn ahead there all the same, as it always was; FSR 3's never was.)
+	if (m_pace.Paced() && host.pace.draw_ahead && (m_follows || mako)) host.draw_ahead(real);
+	return true;
 }
 
-bool FixedFrameGen::FlipFsr3(Frame& real, const FrameGen::Grant& grant) {
-	if (!m_common.generators.Ready(grant)) return false;
+FixedFrameGen::Frame* FixedFrameGen::GenerateFsr3(Frame& real) {
 	auto& fsr3 = *m_common.generators.Fsr3();
 	if (++m_flips <= 3 || m_flips % 600 == 0) {
 		std::fprintf(stderr, "[frame generation] input %llu: format=%u hdr=%u blank=%u usage=0x%x guides=%lld\n",
@@ -34,7 +46,7 @@ bool FixedFrameGen::FlipFsr3(Frame& real, const FrameGen::Grant& grant) {
 	}
 	if (!FrameGen::CanBeInput(real)) {
 		fsr3.Reset();
-		return false;
+		return nullptr;
 	}
 	fsr3.SetHdr(real.IsHdr());
 	auto&                   scheduler = m_common.host.scheduler;
@@ -70,30 +82,25 @@ bool FixedFrameGen::FlipFsr3(Frame& real, const FrameGen::Grant& grant) {
 	if (!made) {
 		if (generated != nullptr) m_common.host.frames.Release(generated);
 		m_cadence.Unpaired();
-		return false;
+		return nullptr;
 	}
-	ShowGenerated(*generated, real);
-	return true;
+	return generated;
 }
 
 // Two submissions: the real frame into the generator's history (MAKO FG's program is told by a semaphore), then, once it was asked for the
 // picture between that frame and the one before, its output into a frame of the pool (waiting for the program on the GPU).
-bool FixedFrameGen::FlipMako(Frame& real, const FrameGen::Grant& grant) {
-	const double now = MonoSec();
-	m_pace.Flip(now);
-	m_common.log.Line('F', now);
-	if (!m_common.generators.Ready(grant)) return false;
+FixedFrameGen::Frame* FixedFrameGen::GenerateMako(Frame& real) {
 	auto& mako = *m_common.generators.Mako();
 	if (!FrameGen::CanBeInput(real)) {
 		mako.Reset();
-		return false;
+		return nullptr;
 	}
 	auto&  host      = m_common.host;
 	Frame& generated = m_common.NewGenerated(real);
 	if (!FrameGen::CanBeOutput(generated)) {
 		host.frames.Release(&generated);
 		mako.Reset();
-		return false;
+		return nullptr;
 	}
 	real.EnsureView(host.graphics);
 	generated.EnsureView(host.graphics);
@@ -105,21 +112,16 @@ bool FixedFrameGen::FlipMako(Frame& real, const FrameGen::Grant& grant) {
 	if (!recorded || !mako.Schedule()) {
 		host.frames.Release(&generated);
 		if (recorded && !mako.Failed()) m_cadence.Unpaired(); // the first frame of a history only fills it
-		return false;
+		return nullptr;
 	}
 	const vk::CommandBuffer output = host.scheduler.BeginCommand().Handle();
 	generated.Transit(output, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderWrite);
 	SubmitInfo out_submit;
 	mako.RecordOutput(output, FrameGen::MakoOutput(generated), &out_submit);
 	generated.image.state = {vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite, vk::ImageLayout::eGeneral};
-	m_generated_tick      = host.scheduler.Submit(out_submit);
-	mako.Submitted(m_generated_tick);
-	generated.present_tick = m_generated_tick;
-	ShowGenerated(generated, real);
-	m_common.log.Line('G', MonoSec());
-	m_pace.Generated(MakoSwitches::Paced());
-	if (m_pace.Paced() && MakoSwitches::DrawAhead()) host.draw_ahead(real);
-	return true;
+	generated.present_tick = host.scheduler.Submit(out_submit);
+	mako.Submitted(generated.present_tick);
+	return &generated;
 }
 
 void FixedFrameGen::ShowGenerated(Frame& generated, Frame& real) {
@@ -128,9 +130,13 @@ void FixedFrameGen::ShowGenerated(Frame& generated, Frame& real) {
 	main = {&generated, 0, false};
 	m_common.host.present();
 	m_common.CountShown(true);
-	m_real  = &real;
-	m_timed = false;
+	m_real = &real;
 	m_cadence.Generated();
+}
+
+bool FixedFrameGen::ShowAtVblank() {
+	m_follows = std::exchange(m_asked, false);
+	return ShowPending();
 }
 
 bool FixedFrameGen::ShowPending() {
@@ -148,52 +154,53 @@ void FixedFrameGen::ShowReal() {
 	auto& main = m_common.host.main;
 	if (main.frame != nullptr && main.frame != m_real) m_common.host.frames.Release(main.frame);
 	const bool paced   = m_pace.Paced();
-	const bool lead    = paced && MakoSwitches::PaceLead();
+	const bool lead    = paced && m_common.host.pace.lead;
 	bool       on_time = false;
 	if (paced) {
 		const double now = MonoSec();
 		m_common.log.Line('Q', now);
 		on_time = m_pace.Taken(now, lead);
-		if (m_timed) TellPace(on_time);
 	}
 	main = {m_real, 0, false};
 	m_common.host.present();
+	const double done = MonoSec();
+	m_common.counts.At(m_generated_at);
+	m_common.counts.At(done);
 	if (paced) {
-		const double done = MonoSec();
 		m_common.log.Line('R', done, on_time ? 1 : 0);
+		if (m_follows) CountPace(on_time, m_pace.Late(done));
 		if (lead && on_time) m_pace.Shown(done);
 	}
 }
 
-void FixedFrameGen::TellPace(bool on_time) {
-	(on_time ? m_on_time : m_early)++;
-	if ((m_on_time + m_early) % 1200 != 0) return;
-	std::fprintf(stderr,
-	             "[MAKO FG] pacing: %llu real frames at their time, %llu early (the next flip came first); interval %.1f ms, "
-	             "generated frame done %.1f ms after its flip (smoothed); lead %.2f ms\n",
-	             static_cast<unsigned long long>(m_on_time), static_cast<unsigned long long>(m_early), m_pace.Interval() * 1000.0,
-	             m_pace.Latency() * 1000.0, m_pace.Lead() * 1000.0);
+void FixedFrameGen::CountPace(bool on_time, double late) {
+	auto& pace = m_common.counts.pace;
+	(!on_time ? pace.early : late > Picture::FrameGen::PaceCounts::kLate ? pace.late : pace.on_time)++;
+	pace.latency = m_pace.Latency();
+	pace.lead    = m_pace.Lead();
 }
 
 double FixedFrameGen::PendingIn(double min_frame) {
-	if (min_frame > 0 && m_pace.SetShortestFrame(min_frame) && MakoSwitches::Selected()) {
-		std::fprintf(stderr, "[MAKO FG] pacing: shortest wait %.2f ms (the display's shortest frame %.2f ms + 0.1)\n",
+	m_asked = m_follows = true;
+	if (min_frame > 0 && m_pace.SetShortestFrame(min_frame)) {
+		std::fprintf(stderr, "[frame generation] pacing: shortest wait %.2f ms (the display's shortest frame %.2f ms + 0.1)\n",
 		             m_pace.ShortestWait() * 1000.0, min_frame * 1000.0);
 	}
 	if (!m_cadence.HoldsReal() || !m_pace.Paced()) return std::numeric_limits<double>::infinity();
-	m_timed          = true;
 	const double now = MonoSec();
 	if (!m_pace.IsDone()) {
 		if (!m_common.host.scheduler.IsFree(m_generated_tick)) return 0.0005; // (asked again then: the generated picture is still on the GPU)
-		m_pace.Done(now, MakoSwitches::PaceMode() == 2);
+		m_generated_at = now;
+		m_pace.Done(now, m_common.host.pace.mode == Picture::FrameGen::PaceMode::Midway);
 		m_common.log.Line('D', now);
 		m_common.log.Line('W', m_pace.Wait() * 1000.0);
 	}
-	return m_pace.In(now, MakoSwitches::PaceLead());
+	return m_pace.In(now, m_common.host.pace.lead);
 }
 
 void FixedFrameGen::GiveUp(const Frame* kept) {
 	if (m_cadence.HoldsReal() && m_real != kept) m_common.host.frames.Release(m_real);
+	m_common.counts.Break();
 	m_cadence.RealGone();
 	m_pace.GivenUp();
 }

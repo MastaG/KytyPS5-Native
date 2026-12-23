@@ -2,7 +2,7 @@
 
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/base/base.h"
-#include "graphics/picture/control/makoSwitches.h"
+#include "graphics/picture/control/cadenceSwitches.h"
 
 #include <cstdio>
 #include <utility>
@@ -10,7 +10,7 @@
 namespace Libs::Graphics {
 
 FrameGenCommon::FrameGenCommon(FrameGenHost presenter)
-    : host(std::move(presenter)), generators(host.graphics, host.scheduler, host.frames), log(Picture::Control::Mako::PaceLogFile()) {}
+    : host(std::move(presenter)), generators(host.graphics, host.scheduler, host.frames), log(Picture::Control::PaceLogFile()) {}
 
 Presenter::Frame& FrameGenCommon::NewGenerated(const Presenter::Frame& real) {
 	const vk::Extent2D extent = FrameGen::ExtentOf(real);

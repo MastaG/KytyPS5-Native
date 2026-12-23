@@ -14,6 +14,7 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/native_gpu/frameLedgerStamp.h"
+#include "graphics/picture/control/cadenceSwitches.h"
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/fallbacks.h"
 #include "graphics/native_gpu/nativeShadow.h"
@@ -26,6 +27,7 @@
 #include "graphics/presentation/window/directPresent.h"
 #include "graphics/presentation/window/frameGenPresenter.h"
 #include "graphics/presentation/window/frameGenSetting.h"
+#include "graphics/presentation/window/handedQueue.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/window/postFxPass.h"
 #include "graphics/presentation/window/presenterFrames.h"
@@ -230,7 +232,7 @@ struct Presenter::Impl {
 		return a.main == nullptr || !a.main->busy || a.main->serial != a.main_serial;
 	}
 	void RenderAhead(Frame& frame);
-	// Frame generation at fixed 2x (Picture::Control::Mako::DrawAhead): the real frame's swapchain image, drawn right
+	// Frame generation at fixed 2x (Picture::FrameGen::PaceSettings::draw_ahead): the real frame's swapchain image, drawn right
 	// after the generated frame was presented. It uses the images of RenderAhead. Left out when none can be had without
 	// waiting, for an animating overlay, a direct flip, an HDR or size change: Present then draws it at its time.
 	void DrawRealAhead(Frame& real);
@@ -245,6 +247,7 @@ struct Presenter::Impl {
 	void DrawWanted();
 	// Draws the layers (`main` in place of the main one's frame) into the swapchain's current image.
 	uint64_t Draw(Frame* main, bool overlay_wanted, bool again);
+	void     NotePresented(const Frame* main); // (diagnostic, KYTY_PRESENT_SIG)
 
 	RenderContext&        renderer;
 	WindowContext&        window;
@@ -264,7 +267,8 @@ struct Presenter::Impl {
 	                                 .frames     = frames,
 	                                 .main       = layers[0],
 	                                 .present    = [this] { Present(); },
-	                                 .draw_ahead = [this](Frame& real) { DrawRealAhead(real); }}};
+	                                 .draw_ahead = [this](Frame& real) { DrawRealAhead(real); },
+	                                 .pace       = Picture::Control::ReadPaceSettings()}};
 	// Last, so it is destroyed first: its event thread stops before anything else goes.
 	std::unique_ptr<DirectPresenter> direct;
 };
@@ -2173,6 +2177,7 @@ void Presenter::Impl::Present() {
 			RecoverSwapchain(status);
 			continue;
 		}
+		NotePresented(layers[0].frame);
 
 		presented_overlay_revision.store(overlay_visual.revision, std::memory_order_release);
 		window.loop.presented_frames.fetch_add(1, std::memory_order_relaxed);
@@ -2224,10 +2229,13 @@ static bool MakeHostBuffer(GraphicContext& ctx, uint64_t bytes, HostBuffer& s) {
 	return ctx.device.bindBufferMemory(s.buffer, s.memory, 0) == vk::Result::eSuccess;
 }
 
-// KYTY_PRESENT_SIG=<file> (diagnostic, default off): a signature of every frame the presenter draws for the first time,
-// to tell from the shown pictures whether frames come in order (a steady camera turn shifts each one the same way; a
-// frame from earlier shifts back). Per frame 8 pixel rows are copied to a host buffer behind the frame's own copy and
-// reduced to 64 sums each once the GPU is done; one CSV line: n, seconds, frame serial, width, height, format, 512 sums.
+// KYTY_PRESENT_SIG=<file> (diagnostic, default off): a signature of every frame the presenter shows, to tell from the
+// shown pictures whether frames come in order (a steady camera turn shifts each one the same way; a frame from earlier
+// shifts back). Per frame 8 pixel rows are copied to a host buffer behind the frame's own copy and reduced to 64 sums
+// each once the GPU is done; one CSV line: n, seconds, frame serial, width, height, format, 512 sums. The seconds are
+// CLOCK_MONOTONIC when the frame was handed to the display (vkQueuePresentKHR had returned; until 2026-12-23: when it
+// was drawn, which for a frame drawn ahead is long before). A generated frame may still be on the GPU then:
+// KYTY_FRAMEGEN_PACE_LOG has the time it was done. A frame that was drawn and never shown has no line.
 // Bounded: 8 host buffers of 8 rows, reused; a frame whose buffer is still being read is left out (counted).
 class PresentSig {
 public:
@@ -2235,11 +2243,10 @@ public:
 		static PresentSig s;
 		return s;
 	}
-	void Record(GraphicContext& ctx, CommandScheduler& scheduler, vk::CommandBuffer cmd, Presenter::Frame* f) {
-		if (m_file == nullptr || f == nullptr || f->blank || !f->image.image || f->serial == m_last_serial) {
+	void Record(GraphicContext& ctx, vk::CommandBuffer cmd, Presenter::Frame* f) {
+		if (m_file == nullptr || f == nullptr || f->blank || !f->image.image || m_shown.Knows(f->serial)) {
 			return;
 		}
-		m_last_serial        = f->serial;
 		const uint32_t w     = f->image.extent.width;
 		const uint32_t h     = f->image.extent.height;
 		const uint32_t bpp   = f->image.format == vk::Format::eR16G16B16A16Sfloat ? 8u : 4u;
@@ -2281,31 +2288,19 @@ public:
 		to_host.pMemoryBarriers    = &host;
 		cmd.pipelineBarrier2(to_host);
 		s.busy.store(true, std::memory_order_release);
-		const auto     device = ctx.device;
-		const uint64_t n      = ++m_n;
-		const double   t      = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-		const auto     format = f->image.format;
-		const uint64_t serial = f->serial;
-		m_pending.push_back(Pending {&s, 0, false, n, t, serial, w, h, bpp, format});
-		(void)device;
-		(void)scheduler;
+		m_shown.Drawn(f->serial, Rows {&s, w, h, bpp, f->image.format});
 	}
-	// After the submission that holds Record's copy (its tick): frames whose submission the GPU has finished are written.
-	void Submitted(GraphicContext& ctx, CommandScheduler& scheduler, uint64_t tick) {
-		if (m_file == nullptr) {
-			return;
-		}
-		for (auto& p: m_pending) {
-			if (!p.has_tick) {
-				p.tick     = tick;
-				p.has_tick = true;
-			}
-		}
-		while (!m_pending.empty() && scheduler.IsFree(m_pending.front().tick)) {
-			const Pending p = m_pending.front();
-			m_pending.pop_front();
-			Write(ctx.device, *p.slot, p.n, p.t, p.serial, p.w, p.h, p.bpp, p.format);
-		}
+	// After the submission that holds Record's copy (its tick).
+	void Submitted(uint64_t tick) {
+		if (m_file != nullptr) m_shown.Submitted(tick);
+	}
+	// The frame went to the display just now. Those before it whose copies the GPU has finished are written.
+	void Handed(GraphicContext& ctx, CommandScheduler& scheduler, const Presenter::Frame* f) {
+		if (m_file == nullptr || f == nullptr) return;
+		m_shown.Handed(f->serial, std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
+		m_shown.Collect([&](uint64_t tick) { return scheduler.IsFree(tick); },
+		                [&](const Rows& r, uint64_t serial, double t) { Write(ctx.device, *r.slot, ++m_n, t, serial, r.w, r.h, r.bpp, r.format); },
+		                [](const Rows& r) { r.slot->busy.store(false, std::memory_order_release); });
 	}
 
 private:
@@ -2313,17 +2308,12 @@ private:
 	struct Slot: HostBuffer {
 		std::atomic<bool> busy {false};
 	};
-	struct Pending {
+	struct Rows { // of one frame, in its slot
 		Slot*      slot;
-		uint64_t   tick;
-		bool       has_tick;
-		uint64_t   n;
-		double     t;
-		uint64_t   serial;
 		uint32_t   w, h, bpp;
 		vk::Format format;
 	};
-	std::deque<Pending> m_pending;
+	HandedQueue<Rows> m_shown;
 	PresentSig() {
 		if (const char* path = std::getenv("KYTY_PRESENT_SIG"); path != nullptr && path[0] != '\0') {
 			m_file = std::fopen(path, "w");
@@ -2369,8 +2359,12 @@ private:
 	}
 	std::FILE*          m_file = nullptr;
 	std::array<Slot, 8> m_slots {};
-	uint64_t            m_next = 0, m_n = 0, m_left_out = 0, m_last_serial = ~0ull;
+	uint64_t            m_next = 0, m_n = 0, m_left_out = 0;
 };
+
+void Presenter::Impl::NotePresented(const Frame* main) {
+	PresentSig::Get().Handed(window.graphic_ctx, present_scheduler, main);
+}
 
 uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
 	// present_mutex owns the prepared frames and this scheduler. Only queue submission
@@ -2383,12 +2377,12 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
 		return overlay_wanted && swapchain.PrepareSystemOverlay();
 	}();
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 1);
-	PresentSig::Get().Record(window.graphic_ctx, present_scheduler, command.Handle(), main); // (diagnostic, KYTY_PRESENT_SIG)
+	PresentSig::Get().Record(window.graphic_ctx, command.Handle(), main); // (diagnostic, KYTY_PRESENT_SIG)
 	swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 2);
 	NativeGpu::ShadowYieldGfxRing();
 	const uint64_t tick = swapchain.Submit(present_scheduler, again);
-	PresentSig::Get().Submitted(window.graphic_ctx, present_scheduler, tick);
+	PresentSig::Get().Submitted(tick);
 	return tick;
 }
 
@@ -2594,7 +2588,7 @@ void Presenter::Impl::DrawRealAhead(Frame& real) {
 	}
 	(ok ? drawn : skipped)++;
 	if ((drawn + skipped) % 3600 == 0) {
-		std::fprintf(stderr, "[MAKO FG] pacing: real frame's image drawn ahead %llu times, at its time %llu times\n",
+		std::fprintf(stderr, "[frame generation] pacing: real frame's image drawn ahead %llu times, at its time %llu times\n",
 		             static_cast<unsigned long long>(drawn), static_cast<unsigned long long>(skipped));
 	}
 }

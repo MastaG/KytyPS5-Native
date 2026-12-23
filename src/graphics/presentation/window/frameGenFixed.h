@@ -1,5 +1,5 @@
 // Frame generation at fixed 2x: every flip shows the picture generated between its frame and the one before, and the frame itself follows at
-// the next vblank, or with MAKO FG on a VRR display at its own time (RealFramePace).
+// the next vblank or, on a display that follows the flips (VRR), at its own time (RealFramePace), whichever generator made the picture.
 #pragma once
 #include "graphics/picture/framegen/doubleCadence.h"
 #include "graphics/picture/framegen/realFramePace.h"
@@ -17,8 +17,10 @@ public:
 	// A flip's real frame, with none waiting (ShowPending). True: the generated picture is on screen, and `real` is kept for its time. False:
 	// the caller shows `real`. The grant's generator is made for it.
 	bool Flip(Frame& real, const FrameGen::Grant& grant);
-	// Shows what is due after the last flip. False: nothing.
+	// Shows what is due after the last flip, before the next one. False: nothing.
 	bool ShowPending();
+	// The same at a vblank of a fixed refresh rate, or at the time that PendingIn gave.
+	bool ShowAtVblank();
 	// Seconds until the real frame is due, infinite if none waits or it has no time of its own. min_frame: the display's shortest frame (0: not
 	// known).
 	double PendingIn(double min_frame);
@@ -28,20 +30,22 @@ public:
 	void GiveUp(const Frame* kept);
 
 private:
-	bool FlipFsr3(Frame& real, const FrameGen::Grant& grant);
-	bool FlipMako(Frame& real, const FrameGen::Grant& grant);
+	// The picture between `real` and the frame before it, submitted (its present_tick); null: none.
+	Frame* GenerateFsr3(Frame& real);
+	Frame* GenerateMako(Frame& real);
 	void ShowGenerated(Frame& generated, Frame& real);
 	void ShowReal();
-	void TellPace(bool on_time);
+	void CountPace(bool on_time, double late);
 
 	FrameGenCommon&                  m_common;
 	Picture::FrameGen::DoubleCadence m_cadence;
 	Picture::FrameGen::RealFramePace m_pace;
 	Frame*                           m_real           = nullptr; // while m_cadence.HoldsReal()
-	uint64_t                         m_generated_tick = 0;       // MAKO FG: the submission of the picture it waits behind
+	uint64_t                         m_generated_tick = 0;       // the submission of the picture it waits behind
+	double                           m_generated_at   = 0;       // when that was handed over; from when it is seen done, that time
 	uint64_t                         m_flips          = 0;       // for FSR 3, for the log
-	bool                             m_timed          = false;   // somebody asked for the waiting frame's time (only a display with VRR does)
-	uint64_t                         m_on_time = 0, m_early = 0; // paced real frames that were asked for, for the log
+	// The display follows the flips: PendingIn is asked, which nobody does at a fixed refresh rate. Asked: since the last ShowAtVblank.
+	bool                             m_follows = false, m_asked = false;
 };
 
 } // namespace Libs::Graphics

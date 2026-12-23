@@ -1,6 +1,6 @@
-// KYTY_MAKO_FG_PACE_LOG=<file> (diagnostic): one line per event of frame generation's pacing, "<kind> <value>", times in seconds of
+// KYTY_FRAMEGEN_PACE_LOG=<file> (diagnostic): one line per event of frame generation's pacing, whichever generator makes the pictures, "<kind> <value>", times in seconds of
 // CLOCK_MONOTONIC, to line up with the kernel's vblank time stamps.
-//  F <t>   a real frame taken for generation (MAKO FG's 2x, as all up to R)
+//  F <t>   a real frame taken for generation (fixed 2x, as all up to R)
 //  G <t>   its generated frame presented (the call returned)
 //  D <t>   the generated frame seen done on the GPU
 //  W <ms>  the real frame's wait from D

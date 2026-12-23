@@ -1,6 +1,5 @@
 // Which pairs a generator gets (pairs.h), and what is said of it all (shownCounts.h, paceLog.h, the switches).
 #include "graphics/picture/control/cadenceSwitches.h"
-#include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/framegen/paceLog.h"
 #include "graphics/picture/framegen/pairs.h"
 #include "graphics/picture/framegen/shownCounts.h"
@@ -10,8 +9,10 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <unistd.h>
+#include <utility>
 #include <utility>
 
 using namespace Picture::FrameGen;
@@ -104,6 +105,37 @@ PICTURE_TEST(ShownCountsLine) {
 	CHECK(c.Shown(true, 120.0) == "[frame generation] 5.0 s: 1 generated + 0 real presents (0.2 + 0.0 per second)\n"); // both counted anew
 }
 
+PICTURE_TEST(ShownIntervals) {
+	ShownCounts c;
+	const auto  line = [&c](double now) { // the second one, if there are two
+		const std::string text = c.Shown(true, now);
+		const size_t      end  = text.find('\n') + 1;
+		return text.substr(end);
+	};
+	CHECK(line(100.0).empty());
+	double t = 100;
+	c.At(t);
+	for (int i = 0; i < 40; i++) c.At(t += i % 2 == 0 ? 0.030 : 0.002); // the real frame right before the next generated one
+	CHECK(line(105.0) == "[frame generation] pacing: 16.0 ms between pictures (90 % within 2.0-30.0)\n");
+	for (int i = 0; i < 38; i++) c.At(t += 0.016);
+	c.At(t += 0.020);
+	c.At(t += 0.012); // one in twenty at either end does not count
+	c.At(t += 0.3);   // a pause
+	c.Break();
+	c.At(t += 0.1);   // another picture was between
+	c.At(t += 0.016);
+	c.pace = {.on_time = 18, .early = 1, .late = 2, .latency = 0.0054, .lead = 0.0005};
+	CHECK(line(110.0) == "[frame generation] pacing: 16.0 ms between pictures (90 % within 16.0-16.0), real frames: 18 at their time, 1 early (the next flip "
+	                     "came first), 2 late (over 1 ms); a generated one done 5.4 ms after its flip, lead 0.50 ms\n");
+	CHECK(line(115.0).empty() && c.pace.on_time == 0); // all counted anew
+	c.pace.early = 3;
+	CHECK(line(120.0) == "[frame generation] pacing: real frames: 0 at their time, 3 early (the next flip came first), 0 late (over 1 ms); a generated one "
+	                     "done 0.0 ms after its flip, lead 0.00 ms\n");
+	for (int i = 0; i < 5000; i++) c.At(t += 0.001); // bounded: the rest is left out
+	for (int i = 0; i < 5000; i++) c.At(t += 0.002);
+	CHECK(line(125.0).starts_with("[frame generation] pacing: 1.0 ms between pictures (90 % within 1.0-1.0)"));
+}
+
 PICTURE_TEST(PaceLogLines) {
 	const std::string path  = std::filesystem::temp_directory_path() / ("kyty-pace-" + std::to_string(::getpid()));
 	const auto        lines = [&path] {
@@ -137,17 +169,47 @@ PICTURE_TEST(PaceLogLines) {
 PICTURE_TEST(CadenceSwitchValues) {
 	using Picture::Control::DynamicClockSmoothFrom;
 	CHECK(DynamicClockSmoothFrom(nullptr) && DynamicClockSmoothFrom("") && DynamicClockSmoothFrom("smooth") && !DynamicClockSmoothFrom("tick"));
-	static const char* value = nullptr;
-	static const char* asked = nullptr;
-	const auto         env   = [](const char* name) {
-		asked = name;
-		return value;
-	};
-	for (const auto& [meaning, name]: {std::pair {Picture::Control::Mako::PaceLeadFrom, "KYTY_MAKO_FG_PACE_LEAD"}, {Picture::Control::Mako::DrawAheadFrom, "KYTY_MAKO_FG_DRAW_AHEAD"}}) {
-		const auto is = [&](const char* v) {
-			value = v;
-			return meaning(env);
+}
+
+namespace {
+std::map<std::string, std::string> g_pace_env;
+Picture::Control::PaceVariables    Pace(std::map<std::string, std::string> env) {
+	g_pace_env = std::move(env);
+	return Picture::Control::PaceVariablesFrom([](const char* name) -> const char* {
+		const auto it = g_pace_env.find(name);
+		return it == g_pace_env.end() ? nullptr : it->second.c_str();
+	});
+}
+} // namespace
+
+PICTURE_TEST(PaceSwitches) {
+	using Picture::FrameGen::PaceMode;
+	using Picture::FrameGen::PaceSettings;
+	const auto usual = Pace({});
+	CHECK(usual.settings == PaceSettings {} && usual.settings.On() && usual.log_file.empty() && usual.former.empty());
+	CHECK(usual.settings.mode == PaceMode::Midway && usual.settings.lead && usual.settings.draw_ahead);
+	// Each means the same under its name and under the former one, which counts only without the other, and is told.
+	for (const bool former: {false, true}) {
+		const std::string begins = former ? "KYTY_MAKO_FG_" : "KYTY_FRAMEGEN_", other = former ? "KYTY_FRAMEGEN_" : "KYTY_MAKO_FG_";
+		const auto        is     = [&](const char* name, const char* value) {
+			const auto p = Pace({{begins + name, value}});
+			CHECK(p.former == (former && value[0] != '\0' ? " " + begins + name : ""));
+			return p;
 		};
-		CHECK(is(nullptr) && is("") && is("1") && !is("0") && !is("off") && std::string(asked) == name);
+		CHECK(is("PACE", "").settings.mode == PaceMode::Midway && is("PACE", "0").settings.mode == PaceMode::Off);
+		CHECK(is("PACE", "1").settings.mode == PaceMode::Halfway && is("PACE", "2").settings.mode == PaceMode::Midway);
+		for (const char* name: {"PACE_LEAD", "DRAW_AHEAD"}) {
+			const auto on = [&](const char* value) {
+				const auto s = is(name, value).settings;
+				CHECK(s.mode == PaceMode::Midway && (std::string(name) == "PACE_LEAD" ? s.draw_ahead : s.lead)); // that one alone
+				return std::string(name) == "PACE_LEAD" ? s.lead : s.draw_ahead;
+			};
+			CHECK(on("") && on("1") && !on("0") && !on("off"));
+		}
+		CHECK(is("PACE_LOG", "/a").log_file == "/a" && is("PACE_LOG", "/a").settings == PaceSettings {});
+		const auto both = Pace({{"KYTY_FRAMEGEN_PACE", "1"}, {"KYTY_MAKO_FG_PACE", "0"}});
+		CHECK(both.settings.mode == PaceMode::Halfway && both.former.empty());
+		CHECK(Pace({{other + "PACE", ""}, {begins + "PACE", "0"}}).settings.mode == PaceMode::Off); // an empty one is not set
 	}
+	CHECK(Pace({{"KYTY_MAKO_FG_PACE", "0"}, {"KYTY_MAKO_FG_DRAW_AHEAD", "0"}}).former == " KYTY_MAKO_FG_PACE KYTY_MAKO_FG_DRAW_AHEAD"); // one line for all
 }

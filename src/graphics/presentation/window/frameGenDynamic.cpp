@@ -98,6 +98,7 @@ bool DynamicFrameGen::ShowDue(const Picture::FrameGen::DynamicCadence::Shows& du
 	m_content = generated != nullptr ? due.generated_time : due.real_time;
 	LogShown(generated != nullptr ? 1 : 0);
 	Show(*frame);
+	m_common.counts.At(Picture::MonoSec());
 	m_common.CountShown(generated != nullptr);
 	return true;
 }
