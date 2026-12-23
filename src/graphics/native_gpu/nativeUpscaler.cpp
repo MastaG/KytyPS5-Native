@@ -18,8 +18,12 @@
 #include "graphics/native_gpu/upscaler/temporalInputs.h"
 #include "loader/systemContent.h"
 #include "graphics/native_gpu/upscaler/titleProfile.h"
-#include "graphics/native_gpu/upscaler/upscalerShaders.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/gpu/controlLayout.h"
+#include "graphics/picture/gpu/controlPage.h"
+#include "graphics/picture/gpu/emit.h"
+#include "graphics/picture/gpu/image.h"
+#include "graphics/picture/gpu/kfd.h"
 #include "graphics/picture/memory/room.h"
 #include "graphics/shader/shaderBindings.h"
 #include "graphics/presentation/window/makoFrameGen.h"
@@ -407,63 +411,40 @@ bool CompositeLdr() {
 }
 
 // ---- Kyty-owned GPU memory: code + descriptor tables (uncached) and linear staging (cached) ------
-struct KfdBuffer {
-	uint32_t handle = 0;
-	int      fd     = -1;
-	uint64_t va = 0, kfd = 0, size = 0;
-	uint8_t* cpu = nullptr;
-	bool     Create(uint64_t bytes, bool uncached) {
-		auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-		if (gem == nullptr || !gem->CreateKfdBuffer(bytes, uncached, &handle, &fd, &va, &kfd)) {
-			return false;
-		}
-		size = bytes;
-		void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-		if (p == MAP_FAILED) {
-			LogJson("{\"event\":\"error\",\"what\":\"mmap staging\",\"errno\":%d}", errno);
-			return false;
-		}
-		cpu = static_cast<uint8_t*>(p);
-		return true;
-	}
-	void Sync(bool start, bool read) const {
-		dma_buf_sync s {};
-		s.flags = (start ? DMA_BUF_SYNC_START : DMA_BUF_SYNC_END) | (read ? DMA_BUF_SYNC_READ : DMA_BUF_SYNC_RW);
-		ioctl(fd, DMA_BUF_IOCTL_SYNC, &s);
-	}
-};
+namespace Gpu = Picture::Gpu;
+using namespace Picture::Gpu::Offsets;
+using Gpu::BytesPerElement;
+using Gpu::CopyCode;
+using Gpu::CtlCpu;
+using Gpu::CtlReady;
+using Gpu::CtlVa;
+using Gpu::EmitDispatch;
+using Gpu::FreeImports;
+using Gpu::KfdBuffer;
+using Gpu::Pkt3;
+using Gpu::Plain2D;
+using Gpu::Plain2DShape;
+using Gpu::SetSh;
+using Gpu::WriteCopyTable;
+using Gpu::WritePssrPackTable;
+using Gpu::WritePssrTmUnpackTable;
+using Gpu::WriteScaleTable;
+using Gpu::WriteTableAt;
+// Set while this file is initialised, before any thread of the emulator can ask for a buffer. (kfd.cpp's copy is constant-initialised:
+// its own initialisation cannot come later and undo this.)
+[[maybe_unused]] const bool g_kfd_ops_set = [] {
+	using Libs::LibKernel::Memory::GetGemBacking;
+	Gpu::SetKfdOps({
+	    .create = [](uint64_t bytes, bool uncached, uint32_t* handle, int* fd, uint64_t* va, uint64_t* kfd) {
+		    auto* gem = GetGemBacking();
+		    return gem != nullptr && gem->CreateKfdBuffer(bytes, uncached, handle, fd, va, kfd);
+	    },
+	    .drm_fd = [] { auto* gem = GetGemBacking(); return gem != nullptr ? gem->DrmFd() : -1; },
+	    .gpu_id = [] { auto* gem = GetGemBacking(); return gem != nullptr ? gem->KfdGpuId() : 0u; },
+	});
+	return true;
+}();
 
-constexpr uint32_t kSlots        = 64; // in-flight boundaries (each holds its frame: one at a time in practice)
-constexpr uint32_t kTablesPerSlot = 10;
-constexpr uint64_t kCodePack     = 0x0000;
-constexpr uint64_t kCodeUnpack   = 0x0100;
-constexpr uint64_t kCodePackRg   = 0x0200; // two-channel 16-bit float (pack_rg16f.s)
-constexpr uint64_t kCodeUnpackA0 = 0x0300; // unpack writing alpha 0 (unpack_rgb0.s)
-constexpr uint64_t kCodeCopy4    = 0x0400; // image -> image (copy*.s): HLX mode, both sides through T#s
-constexpr uint64_t kCodeCopy2    = 0x0500;
-constexpr uint64_t kCodeCopy1    = 0x0600;
-constexpr uint64_t kCodeCopy4A0  = 0x0700;
-constexpr uint64_t kCodeFgGuides = 0x0800; // frame generation guides, reduced (fg_guides.s; up to 0x800 bytes)
-constexpr uint64_t kTables       = 0x1000; // kSlots * kTablesPerSlot * 64 bytes
-constexpr uint64_t kFlags        = 0x10000; // one dword per slot: 1 = run the unpack
-constexpr uint64_t kFailFlags    = kFlags + 0x100;
-constexpr uint64_t kStamps       = 0x10400; // KYTY_NATIVE_UPSCALER_STALL: two GPU clocks per slot (16 bytes)
-constexpr uint64_t kRefDone      = 0x10800; // KYTY_HLX_DEFER_FREE: per ring (graphics, compute) the last boundary id whose HLX reads ended,
-                                            // then per ring the last TAA invocation whose early copies ended (four dwords)
-constexpr uint64_t kCodeScale4A0 = 0x11000;
-constexpr uint64_t kCodeClear1   = 0x12000; // clear1.s: HLX's reactive / composition masks for titles without them (TAA)
-constexpr uint64_t kCodeCopy4Scale = 0x12100; // copy4_scale.s: HLX output x the TAA's exposure into the title's output
-constexpr uint64_t kCodeFgHudless = 0x12200;  // fg_hudless.s: frame generation's HUD-less frame at the UI composite
-constexpr uint64_t kHudlessTables = 0x12400;  // its tables: one 64-byte table per HUD-less slot
-constexpr uint64_t kCompositeTables = 0x12800; // kSlots private {root pointers, scene/UI composite globals}, 128 bytes each
-constexpr uint64_t kPassthroughTables = 0x14800; // render-sized TAA exposure copies, separate from the final composite
-constexpr uint64_t kCodeCopy4A1 = 0x17000;
-constexpr uint64_t kCodeCopy1Rz = 0x17100;      // copy1_rz.s: linear view depth -> reversed-Z (taa depth_linear)
-constexpr uint64_t kCodeDespeckle4 = 0x17200;   // despeckle4.s: the composite route's colour copy with a 3x3 neighbour clamp
-constexpr uint64_t kCodeGlintTaa = 0x17800;     // despeckle4gs.s: the route's TAA stand-in (copy4_scale) with KYTY_HLX_GLINT_RANK's clamp (up to 0x800 bytes)
-constexpr uint64_t kCodeDespeckle4G = 0x17400;  // despeckle4g.s: as despeckle4, capped at the second brightest neighbour (up to 0x400 bytes)
-constexpr uint64_t kCodeCalLuma = 0x16800;      // cal_luma.s: TAA calibration luminance planes (taa_static_v1)
-constexpr uint64_t kCalTables   = 0x16A00;      // its tables: two 64-byte tables per frame generation guide set
 bool StallWanted() {
 	static const bool v = [] {
 		const char* e = std::getenv("KYTY_NATIVE_UPSCALER_STALL");
@@ -471,47 +452,8 @@ bool StallWanted() {
 	}();
 	return v;
 }
- // HLX output -> the title's output at another size (scale4_a0.s; up to 0x1000 bytes)
-constexpr uint64_t kTransparentUi = 0x18000; // linear 32x32 RGBA16F; Astro UI alpha is transmittance
-// upscale_composite table_bicubic_v1 (the open-world title): kSlots private {table (64 bytes), constants (256 bytes)}, 320 bytes each
-constexpr uint64_t kCompositeWideTables = 0x1A000;
-constexpr uint64_t kCompositeWideBytes  = 320;
-// (KYTY_NATIVE_PSSR=linear) scale4_a0 tables for the spatial write: a ring of kPssrTableCount, 128 bytes each (the
-// translator runs at most a few frames ahead).
-constexpr uint64_t kPssrTables     = 0x20000;
-constexpr uint32_t kPssrTableCount = 32;
-// (KYTY_NATIVE_PSSR=hlx-hdr, KYTY_PSSR_CB_SIL) pssr_pack.s, the route's colour copy with its opt-in repairs, and its
-// tables: one 128-byte table per slot {colour T#, HLX colour T#, depth T#, exposure T#} (kept with the slot until its
-// retire point, as the slot's own tables).
-constexpr uint64_t kCodePssrPack   = 0x21000; // (up to 0x800 bytes)
-constexpr uint64_t kPssrPackTables = 0x21800;
-// (KYTY_PSSR_TONEMAP_BRIDGE) pssr_tm_unpack_a0.s, the inverse of pssr_pack.s's exposure compression into the title's
-// output; per slot the exposure the frame was compressed with (16 bytes, pack.s from the exposure image) and 192 bytes
-// of tables: the unpack's {HLX output T#, title output T#, exposure T#} at +0, that exposure copy's table at +128.
-constexpr uint64_t kCodePssrTmUnpackA0  = 0x23800; // (up to 0x200 bytes)
-constexpr uint64_t kPssrExposureSamples = 0x23A00;
-constexpr uint64_t kPssrTmTables        = 0x24000;
-constexpr uint64_t kPssrTmTableBytes    = 192;
-// taa.motion_vectors ue4_velocity_depth_v1: mv_ue4.s (up to 0x200 bytes) and its tables, one per slot (motionReconstruct.h)
-constexpr uint64_t kCodeMvUe4 = 0x27000;
-constexpr uint64_t kMvTables  = 0x27200;
-constexpr uint64_t kControlSize  = 0x2A000;
-static_assert(kPssrTables + kPssrTableCount * 128u <= kCodePssrPack && kPssrPackTables + kSlots * 128u <= kCodePssrTmUnpackA0 &&
-              kPssrExposureSamples + kSlots * 16u <= kPssrTmTables && kPssrTmTables + kSlots * kPssrTmTableBytes <= kCodeMvUe4);
-static_assert(kMvTables + kSlots * MotionReconstruct::kTableBytes <= kControlSize);
-// (KYTY_PPSA38500_TEMPORAL) The early reactive-mask copy: one 64-byte table per slot, after the composite tables.
-constexpr uint64_t kEarlyMaskTables = 0x1F000;
-static_assert(kCompositeWideTables + kSlots * kCompositeWideBytes <= kEarlyMaskTables && kEarlyMaskTables + kSlots * 64u <= kControlSize);
-// (2026-11-28) Early guides: the TAA pass's depth/motion copies into HLX's regions, two 64-byte tables per slot.
-constexpr uint64_t kEarlyTables  = 0xB000;
-static_assert(kTables + kSlots * kTablesPerSlot * 64u <= kEarlyTables && kEarlyTables + kSlots * 128u <= kFlags);
+using Region = Gpu::LinearPlane;
 
-struct Region {
-	uint64_t offset = 0, bytes = 0;
-	uint32_t w = 0, h = 0, bpp = 0, pitch = 0, format = 0; // capacity; pitch in elements, 256-byte rows
-};
-
-KfdBuffer g_control; // code and tables; made once, never freed (EnsureControl)
 KfdBuffer g_staging; // the diagnostic modes' linear images
 // The images the running upscaler was laid out for, by Res; kExposure unused.
 struct Layout {
@@ -523,11 +465,6 @@ struct Run {
 	std::atomic<int> state {0}; // 0 none, 1 allocating (own thread), 2 ready, -1 failed
 	bool             ok = false;
 } g_run;
-// The control buffer once it exists: tables are written through Cpu, the GPU reads them at Va.
-bool     CtlReady() { return g_control.cpu != nullptr; }
-uint8_t* CtlCpu() { return g_control.cpu; }
-uint64_t CtlVa() { return g_control.va; }
-
 alignas(64) uint32_t g_gates[kSlots] {};
 std::atomic<bool> g_hlx_healthy {true}; // cleared by the first failed HLX frame: FSR3 runs again from then on
 
@@ -545,28 +482,6 @@ std::array<bool, kSlots> g_pssr_slot_tm {};
 float                    g_pssr_last_exposure = 0.0f;
 uint64_t                 g_pssr_exposure_resets = 0;
 uint64_t                              g_sequence = 0;
-
-uint32_t BytesPerElement(uint32_t format) {
-	switch (format) {
-		case 1: return 1;  // 8_UNORM
-		case 13: return 2; // 16_FLOAT (Marvel's Wolverine's TAA depth)
-		case 22: return 4; // 32_FLOAT
-		case 29: return 4; // 16_16_FLOAT
-		case 36: return 4; // 11_11_10_FLOAT (HLX: R11G11B10_FLOAT; Marvel's Wolverine's scene colour)
-		case 50: return 4; // 2_10_10_10_UNORM (the open-world title's display-referred composite scene; copy4 converts it into an RGBA16F region)
-		case 71: return 8; // 16_16_16_16_FLOAT
-		default: return 0; // deliberately narrow: each additional encoding needs its own check
-	}
-}
-// A 2D colour view of the whole first level, whatever its format: for an input a shader of ours loads through the
-// title's own T# and converts (taa.motion_reconstruction's velocity, mv_ue4.s), so no byte copy depends on the format.
-bool Plain2DShape(const ShaderTextureResource& t) {
-	return t.Type() == Prospero::ImageType::kColor2D && t.BaseLevel() == 0 && t.Depth() == 0 && t.BaseArray5() == 0 &&
-	       t.Width5() + 1u >= 32 && t.Height5() + 1u >= 18;
-}
-bool Plain2D(const ShaderTextureResource& t) {
-	return Plain2DShape(t) && BytesPerElement(static_cast<uint32_t>(t.Format())) != 0;
-}
 
 // ---- HLX server (helper/hlx_server.cpp) or the in-process FSR 3.1 server (nativeFsr3.cpp): upscaler/hlxWire.h ----
 using Wire::kDoneMagic;
@@ -748,72 +663,11 @@ void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t ha
 	RequestHlxStop(); // TeardownHlx between frames; the next invocation runs InitDevice with the new needs
 }
 
-// Maps one of the server's shared textures (a DMA-BUF of RADV's) into this process's GPU VM through
-// KFD, far above Kyty's own KFD allocations, and builds its T# from the image descriptor RADV keeps in
-// the BO's metadata (ac_surface_compute_umd_metadata: [0] version, [1] vendor/device, [2..9] the
-// descriptor with the base address cleared). Refuses anything compressed or not a plain 2D image.
-int KfdFd() {
-	static const int kfd = open("/dev/kfd", O_RDWR | O_CLOEXEC); // the same KFD process as GemBacking's fd
-	return kfd;
-}
+// One of the server's shared textures at `va`; its handle goes on the list that TeardownHlx frees.
 bool ImportTexture(int fd, uint64_t va, uint64_t size, uint32_t format, uint32_t w, uint32_t h, ShaderTextureResource* out) {
-	auto*     gem = Libs::LibKernel::Memory::GetGemBacking();
-	const int kfd = KfdFd();
-	if (gem == nullptr || kfd < 0) {
-		return false;
-	}
-	drm_prime_handle ph {};
-	ph.fd = fd;
-	if (ioctl(gem->DrmFd(), DRM_IOCTL_PRIME_FD_TO_HANDLE, &ph) != 0) {
-		LogJson("{\"event\":\"error\",\"what\":\"prime import\",\"errno\":%d}", errno);
-		return false;
-	}
-	drm_amdgpu_gem_metadata md {};
-	md.handle = ph.handle;
-	md.op     = AMDGPU_GEM_METADATA_OP_GET_METADATA;
-	const int mr = ioctl(gem->DrmFd(), DRM_IOCTL_AMDGPU_GEM_METADATA, &md);
-	drm_gem_close gc {};
-	gc.handle = ph.handle;
-	ioctl(gem->DrmFd(), DRM_IOCTL_GEM_CLOSE, &gc);
-	if (mr != 0 || md.data.data_size_bytes < 40 || (md.data.data[0] != 1 && md.data.data[0] != 2) || (md.data.data[1] & 0xffffu) != 0x13fe) {
-		LogJson("{\"event\":\"error\",\"what\":\"radv metadata\",\"bytes\":%u}", md.data.data_size_bytes);
-		return false;
-	}
-	ShaderTextureResource t {};
-	std::memcpy(t.fields, &md.data.data[2], 32);
-	if (static_cast<uint32_t>(t.Format()) != format || t.Width5() + 1u != w || t.Height5() + 1u != h ||
-	    t.Type() != Prospero::ImageType::kColor2D || t.MetaCompress() || t.LastLevel() != 0) {
-		LogJson("{\"event\":\"error\",\"what\":\"radv descriptor mismatch\",\"format\":%u,\"size\":[%u,%u],\"compress\":%d}",
-		        static_cast<unsigned>(t.Format()), t.Width5() + 1u, t.Height5() + 1u, t.MetaCompress() ? 1 : 0);
-		return false;
-	}
-	kfd_ioctl_import_dmabuf_args a {};
-	a.va_addr   = va;
-	a.gpu_id    = gem->KfdGpuId();
-	a.dmabuf_fd = static_cast<uint32_t>(fd);
-	if (ioctl(kfd, AMDKFD_IOC_IMPORT_DMABUF, &a) != 0) {
-		LogJson("{\"event\":\"error\",\"what\":\"kfd import dmabuf\",\"errno\":%d}", errno);
-		return false;
-	}
-	uint32_t                         gpu = gem->KfdGpuId();
-	kfd_ioctl_map_memory_to_gpu_args m {};
-	m.handle               = a.handle;
-	m.device_ids_array_ptr = reinterpret_cast<uintptr_t>(&gpu);
-	m.n_devices            = 1;
-	if (ioctl(kfd, AMDKFD_IOC_MAP_MEMORY_TO_GPU, &m) != 0) {
-		LogJson("{\"event\":\"error\",\"what\":\"kfd map imported\",\"errno\":%d}", errno);
-		kfd_ioctl_free_memory_of_gpu_args fr {};
-		fr.handle = a.handle;
-		ioctl(kfd, AMDKFD_IOC_FREE_MEMORY_OF_GPU, &fr);
-		return false;
-	}
-	g_hlx_imports.push_back(a.handle);
-	t.fields[0] = static_cast<uint32_t>(va >> 8u);
-	t.fields[1] = (t.fields[1] & ~0xffu) | static_cast<uint32_t>((va >> 40u) & 0xffu);
-	*out        = t;
-	LogJson("{\"event\":\"hlx_texture\",\"va\":\"0x%llx\",\"bytes\":%llu,\"format\":%u,\"size\":[%u,%u],\"tile\":%u,\"words\":[%u,%u,%u,%u,%u,%u,%u,%u]}",
-	        static_cast<unsigned long long>(va), static_cast<unsigned long long>(size), format, w, h, static_cast<unsigned>(t.TileMode()),
-	        t.fields[0], t.fields[1], t.fields[2], t.fields[3], t.fields[4], t.fields[5], t.fields[6], t.fields[7]);
+	uint64_t handle = 0;
+	if (!Gpu::ImportTexture(fd, va, size, format, w, h, out, &handle)) return false;
+	g_hlx_imports.push_back(handle);
 	return true;
 }
 
@@ -907,8 +761,6 @@ std::string SpawnHlxServer(UpscalerKind up) {
 	        log.c_str(), full ? "hlx-full" : "hlx");
 	return r == 0 ? sock : std::string();
 }
-
-void FreeImports(const std::vector<uint64_t>& handles);
 
 // The helper's answer to the layout: it makes its D3D12 or Vulkan device and the shared images first; the network itself is
 // built at the first frame (hlx_first_frame). dmorazasanchez waits 20 or 40 s; hlx_connected says what is normal here.
@@ -1110,63 +962,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 
 // The control buffer (shader code, descriptor tables, flags): once, for the upscaler and frame generation.
 bool EnsureControl() {
-	static std::mutex m;
-	std::lock_guard   lock(m);
-	if (CtlReady()) {
-		return true;
-	}
-	KfdBuffer control;
-	if (!control.Create(kControlSize, true)) {
-		LogJson("{\"event\":\"error\",\"what\":\"control buffer\"}");
-		return false;
-	}
-	std::memset(control.cpu, 0, kControlSize);
-	// Astro's composite is UI.rgb + scene.rgb * UI.a. A UI-free texel has alpha 1, not 0.
-	if (Prof().taa_hl_replay) {
-		auto* rgba = reinterpret_cast<uint16_t*>(control.cpu + kTransparentUi);
-		for (unsigned i = 0; i < 32u * 32u; ++i) rgba[4u * i + 3u] = 0x3c00; // FP16 1.0
-	}
-	std::memcpy(control.cpu + kCodePack, k_upscaler_pack, sizeof(k_upscaler_pack));
-	std::memcpy(control.cpu + kCodeUnpack, k_upscaler_unpack, sizeof(k_upscaler_unpack));
-	std::memcpy(control.cpu + kCodePackRg, k_upscaler_pack_rg16f, sizeof(k_upscaler_pack_rg16f));
-	std::memcpy(control.cpu + kCodeUnpackA0, k_upscaler_unpack_rgb0, sizeof(k_upscaler_unpack_rgb0));
-	std::memcpy(control.cpu + kCodeCopy4, k_upscaler_copy4, sizeof(k_upscaler_copy4));
-	std::memcpy(control.cpu + kCodeCopy2, k_upscaler_copy2, sizeof(k_upscaler_copy2));
-	std::memcpy(control.cpu + kCodeCopy1, k_upscaler_copy1, sizeof(k_upscaler_copy1));
-	std::memcpy(control.cpu + kCodeCopy4A0, k_upscaler_copy4_a0, sizeof(k_upscaler_copy4_a0));
-	static_assert(sizeof(k_upscaler_copy4_a1) <= 0x100);
-	std::memcpy(control.cpu + kCodeCopy4A1, k_upscaler_copy4_a1, sizeof(k_upscaler_copy4_a1));
-	static_assert(sizeof(k_upscaler_copy1_rz) <= 0x100 && kCodeCopy1Rz + 0x100 <= kTransparentUi);
-	std::memcpy(control.cpu + kCodeCopy1Rz, k_upscaler_copy1_rz, sizeof(k_upscaler_copy1_rz));
-	static_assert(sizeof(k_upscaler_despeckle4) <= 0x200 && kCodeDespeckle4 + 0x200 <= kTransparentUi);
-	std::memcpy(control.cpu + kCodeDespeckle4, k_upscaler_despeckle4, sizeof(k_upscaler_despeckle4));
-	static_assert(sizeof(k_upscaler_despeckle4g) <= 0x400 && kCodeDespeckle4G + 0x400 <= kTransparentUi);
-	std::memcpy(control.cpu + kCodeDespeckle4G, k_upscaler_despeckle4g, sizeof(k_upscaler_despeckle4g));
-	static_assert(sizeof(k_upscaler_despeckle4gs) <= 0x800 && kCodeGlintTaa + 0x800 <= kTransparentUi);
-	std::memcpy(control.cpu + kCodeGlintTaa, k_upscaler_despeckle4gs, sizeof(k_upscaler_despeckle4gs));
-	static_assert(sizeof(k_upscaler_fg_guides) <= 0x800);
-	std::memcpy(control.cpu + kCodeFgGuides, k_upscaler_fg_guides, sizeof(k_upscaler_fg_guides));
-	static_assert(sizeof(k_upscaler_scale4_a0) <= 0x1000 && kCodeScale4A0 + 0x1000 <= kControlSize);
-	std::memcpy(control.cpu + kCodeScale4A0, k_upscaler_scale4_a0, sizeof(k_upscaler_scale4_a0));
-	static_assert(sizeof(k_upscaler_clear1) <= 0x100 && kCodeClear1 + 0x100 <= kControlSize);
-	std::memcpy(control.cpu + kCodeClear1, k_upscaler_clear1, sizeof(k_upscaler_clear1));
-	static_assert(sizeof(k_upscaler_copy4_scale) <= 0x100 && kCodeCopy4Scale + 0x100 <= kControlSize);
-	std::memcpy(control.cpu + kCodeCopy4Scale, k_upscaler_copy4_scale, sizeof(k_upscaler_copy4_scale));
-	static_assert(sizeof(k_upscaler_fg_hudless) <= 0x200 && kCodeFgHudless + 0x200 <= kHudlessTables);
-	std::memcpy(control.cpu + kCodeFgHudless, k_upscaler_fg_hudless, sizeof(k_upscaler_fg_hudless));
-	static_assert(sizeof(k_upscaler_cal_luma) <= 0x200 && kCodeCalLuma + 0x200 <= kCalTables && kCalTables + 0x300 <= kControlSize);
-	std::memcpy(control.cpu + kCodeCalLuma, k_upscaler_cal_luma, sizeof(k_upscaler_cal_luma));
-	static_assert(sizeof(k_upscaler_pssr_pack) <= 0x800 && kCodePssrPack + 0x800 <= kPssrPackTables);
-	std::memcpy(control.cpu + kCodePssrPack, k_upscaler_pssr_pack, sizeof(k_upscaler_pssr_pack));
-	static_assert(sizeof(k_upscaler_pssr_tm_unpack_a0) <= 0x200 && kCodePssrTmUnpackA0 + 0x200 <= kPssrExposureSamples);
-	std::memcpy(control.cpu + kCodePssrTmUnpackA0, k_upscaler_pssr_tm_unpack_a0, sizeof(k_upscaler_pssr_tm_unpack_a0));
-	static_assert(sizeof(k_upscaler_mv_ue4) <= 0x200 && kCodeMvUe4 + 0x200 <= kMvTables);
-	std::memcpy(control.cpu + kCodeMvUe4, k_upscaler_mv_ue4, sizeof(k_upscaler_mv_ue4));
-	*reinterpret_cast<volatile uint32_t*>(control.cpu + kRefDone)      = 0;
-	*reinterpret_cast<volatile uint32_t*>(control.cpu + kRefDone + 4u) = 0;
-	__builtin_ia32_sfence();
-	g_control = control; // (readers test control.cpu, written last below)
-	return true;
+	return CtlReady() || Gpu::EnsureControl(Prof().taa_hl_replay);
 }
 
 // A PSSR packet's render-size regions: the packet's size; on a base-console entry whose title sets its own render size
@@ -1371,113 +1167,8 @@ bool InitDevice(const Snapshot& s) {
 	return true;
 }
 
-uint32_t Pkt3(uint32_t op, uint32_t body_dw, bool compute) {
-	return (3u << 30u) | (((body_dw - 1u) & 0x3fffu) << 16u) | ((op & 0xffu) << 8u) | (compute ? 2u : 0u);
-}
-void SetSh(std::vector<uint32_t>& ib, uint32_t off, std::initializer_list<uint32_t> v) {
-	ib.push_back(Pkt3(0x76, 1u + static_cast<uint32_t>(v.size()), true));
-	ib.push_back(off);
-	ib.insert(ib.end(), v.begin(), v.end());
-}
-
-// One 8x8-tile dispatch of `code` over `r`, table at `table_off` in the control buffer.
-void EmitDispatch(std::vector<uint32_t>& ib, uint64_t code_off, uint64_t table_off, const Region& r, uint32_t w, uint32_t h,
-                  bool compute_ring, uint32_t vgprs = 8) {
-	const uint64_t code  = CtlVa() + code_off;
-	const uint64_t table = CtlVa() + table_off;
-	const uint32_t rsrc1 = ((vgprs / 4u) - 1u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u); // VGPRs (wave64), denorms, DX10_CLAMP, MEM_ORDERED
-	const uint32_t rsrc2 = (5u << 1u) | (1u << 7u) | (1u << 8u);                         // 5 user SGPRs, TGID_X, TGID_Y
-	SetSh(ib, 0x20Cu, {static_cast<uint32_t>(code >> 8u), static_cast<uint32_t>(code >> 40u)});
-	SetSh(ib, 0x212u, {rsrc1, rsrc2});
-	SetSh(ib, 0x228u, {0u});
-	SetSh(ib, 0x204u, {0u, 0u, 0u, 64u, 1u, 1u}); // START_X/Y/Z, NUM_THREAD_X/Y/Z
-	SetSh(ib, 0x240u, {static_cast<uint32_t>(table), static_cast<uint32_t>(table >> 32u), w, h, r.pitch});
-	ib.push_back(Pkt3(0x15, 4, compute_ring)); // DISPATCH_DIRECT
-	ib.push_back((w + 7u) / 8u);
-	ib.push_back((h + 7u) / 8u);
-	ib.push_back(1u);
-	ib.push_back(1u | (1u << 2u) | (1u << 6u)); // COMPUTE_SHADER_EN | FORCE_START_AT_0 | ORDER_MODE (wave64)
-}
-
-// Table: the game's T# (8 dwords, unchanged) and a typed V# over the staging region.
-void WriteTableAt(uint64_t table_off, const ShaderTextureResource& t, const Region& r, uint64_t base) {
-	uint32_t w[16] {};
-	std::memcpy(w, t.fields, 32);
-	w[8]  = static_cast<uint32_t>(base);
-	w[9]  = static_cast<uint32_t>(base >> 32u) & 0xffffu;
-	w[9] |= (r.bpp & 0x3fffu) << 16u;                       // STRIDE
-	w[10] = r.pitch * r.h;                                  // NUM_RECORDS (elements)
-	w[11] = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u) |     // DST_SEL XYZW
-	        ((r.format & 0x7fu) << 12u) | (1u << 24u);      // FORMAT, RESOURCE_LEVEL; OOB_SELECT 0 (structured)
-	auto* dst = reinterpret_cast<volatile uint32_t*>(CtlCpu() + table_off);
-	for (unsigned i = 0; i < 16; i++) {
-		dst[i] = w[i];
-	}
-}
 void WriteTable(uint64_t table_off, const ShaderTextureResource& t, const Region& r) {
 	WriteTableAt(table_off, t, r, g_staging.va + r.offset);
-}
-
-// Table for the copy shaders: source T# at +0, destination T# at +32.
-void WriteCopyTable(uint64_t table_off, const ShaderTextureResource& src, const ShaderTextureResource& dst) {
-	auto* p = reinterpret_cast<volatile uint32_t*>(CtlCpu() + table_off);
-	for (unsigned i = 0; i < 8; i++) {
-		p[i]     = src.fields[i];
-		p[8 + i] = dst.fields[i];
-	}
-}
-// Table for pssr_pack.s (128 bytes): source colour T# at +0, destination T# at +32, depth T# at +64 (read with mode
-// bit 0), exposure T# at +96 (read with mode bit 1). After David's c4afec49e (WritePssrPackTable).
-void WritePssrPackTable(uint64_t table_off, const ShaderTextureResource& src, const ShaderTextureResource& dst,
-                        const ShaderTextureResource& depth, const ShaderTextureResource& exposure) {
-	auto* p = reinterpret_cast<volatile uint32_t*>(CtlCpu() + table_off);
-	for (unsigned i = 0; i < 8; i++) {
-		p[i]      = src.fields[i];
-		p[8 + i]  = dst.fields[i];
-		p[16 + i] = depth.fields[i];
-		p[24 + i] = exposure.fields[i];
-	}
-}
-// Table for pssr_tm_unpack_a0.s (96 bytes): source T# (HLX's output) at +0, destination T# at +32, exposure T# at +64.
-void WritePssrTmUnpackTable(uint64_t table_off, const ShaderTextureResource& src, const ShaderTextureResource& dst,
-                            const ShaderTextureResource& exposure) {
-	auto* p = reinterpret_cast<volatile uint32_t*>(CtlCpu() + table_off);
-	for (unsigned i = 0; i < 8; i++) {
-		p[i]      = src.fields[i];
-		p[8 + i]  = dst.fields[i];
-		p[16 + i] = exposure.fields[i];
-	}
-}
-// Table for scale4_a0 (two 64-byte entries): source T#, destination T#, a bilinear clamp-to-edge S#, the scale.
-// The source region is the top-left sw x sh of the source image (its T# size, e.g. a render-size frame in a 4K
-// target); the destination is its top-left dw x dh.
-void WriteScaleTable(uint64_t table_off, const ShaderTextureResource& src, uint32_t sw, uint32_t sh, const ShaderTextureResource& dst,
-                     uint32_t dw, uint32_t dh) {
-	const uint32_t tw = src.Width5() + 1u, th = src.Height5() + 1u;
-	auto* p = reinterpret_cast<volatile uint32_t*>(CtlCpu() + table_off);
-	for (unsigned i = 0; i < 8; i++) {
-		p[i]     = src.fields[i];
-		p[8 + i] = dst.fields[i];
-	}
-	const auto clamp  = static_cast<uint32_t>(Prospero::SamplerClampMode::kClampLastTexel);
-	const auto linear = static_cast<uint32_t>(Prospero::SamplerFilter::kBilinear);
-	p[16] = clamp | (clamp << 3u) | (clamp << 6u); // CLAMP_X/Y/Z; normalized coordinates, no aniso
-	p[17] = 0u;                                    // MIN_LOD = MAX_LOD = 0
-	p[18] = (linear << 20u) | (linear << 22u);     // XY_MAG/MIN_FILTER bilinear, MIP_FILTER none
-	p[19] = 0u;
-	const float f[4] = {static_cast<float>(sw) / static_cast<float>(dw), static_cast<float>(sh) / static_cast<float>(dh),
-	                    1.0f / static_cast<float>(tw), 1.0f / static_cast<float>(th)};
-	for (unsigned i = 0; i < 4; i++) {
-		uint32_t u;
-		std::memcpy(&u, &f[i], 4);
-		p[20 + i] = u;
-	}
-	p[24] = sw - 1u;
-	p[25] = sh - 1u;
-}
-uint64_t CopyCode(uint32_t format) {
-	// (by channels: the texture unit converts each side's encoding; 11_11_10 holds three)
-	return format == 71 || format == 36 ? kCodeCopy4 : format == 29 ? kCodeCopy2 : kCodeCopy1;
 }
 
 // The upscaler's motion input, written into HLX's motion region: a copy of the title's motion image through
@@ -2742,20 +2433,6 @@ bool EarlyRelease(const Snapshot& s) {
 bool DeferFreeOn() {
 	static const bool on = HlxEnvOn("KYTY_HLX_DEFER_FREE");
 	return on;
-}
-void FreeImports(const std::vector<uint64_t>& handles) {
-	auto*    gem = Libs::LibKernel::Memory::GetGemBacking();
-	uint32_t gpu = gem != nullptr ? gem->KfdGpuId() : 0;
-	for (const uint64_t h: handles) {
-		kfd_ioctl_unmap_memory_from_gpu_args um {};
-		um.handle               = h;
-		um.device_ids_array_ptr = reinterpret_cast<uintptr_t>(&gpu);
-		um.n_devices            = 1;
-		ioctl(KfdFd(), AMDKFD_IOC_UNMAP_MEMORY_FROM_GPU, &um);
-		kfd_ioctl_free_memory_of_gpu_args fr {};
-		fr.handle = h;
-		ioctl(KfdFd(), AMDKFD_IOC_FREE_MEMORY_OF_GPU, &fr);
-	}
 }
 // Has the GPU written (at end of pipe) every ring's last reader id of `d`?
 bool RefsPassed(const DeferredImports& d) {
