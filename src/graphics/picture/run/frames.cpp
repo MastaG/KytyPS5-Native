@@ -192,9 +192,17 @@ void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, cons
 		        plan.filter == SceneFilter::Glints ? "glint" : "speck");
 	}
 	EmitInputs(out->before, at, *s, upscaler_.ImagesForCommands(), plan);
-	if (s->stage != kLastPassStage) { // (the last pass reads the upscaler's own image)
+	// Where no pass of the game's writes the output and no picture comes, the frame would show the last one: the scene is scaled instead. That is so for each
+	// frame that waits when the player goes back to the game's own upscaler, and for one that the upscaler fails.
+	const bool alone = packet || choice.drop_pass, plain = alone && (packet || CanStretchScene(*s)); // (a packet's check has looked at its images)
+	if (alone && !plain && told_.no_stand_in()) {
+		LogJson("{\"event\":\"no_stand_in\",\"invocation\":%llu,\"formats\":[%u,%u]}", Ull(s->id), Gpu::FormatOf(s->res[kColor].t), Gpu::FormatOf(s->res[kOutput].t));
+	}
+	if (s->stage == kLastPassStage) { // (its draw reads the upscaler's own image)
+		if (plain) EmitLastPassStandIn(out->after, at, *s);
+	} else {
 		const OutputWay way = OutputOf(*s, fit);
-		EmitOutput(out->after, at, *s, upscaler_.ImagesForCommands(), way, packet || s->raster_history.present);
+		EmitOutput(out->after, at, *s, upscaler_.ImagesForCommands(), way, plain);
 		if (packet) {
 			if (way == OutputWay::Expand) packet_outputs_.Compressed(s->id);
 			out->retire_id = s->id;

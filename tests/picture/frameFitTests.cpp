@@ -132,6 +132,9 @@ PICTURE_TEST(FitStretchScene) {
 		return CanStretchScene(s);
 	};
 	CHECK(!with([](auto& s) { s.res[kColor].present = false; }) && !with([](auto& s) { s.res[kOutput].present = false; }));
-	CHECK(!with([](auto& s) { s.res[kColor].t = Image(3840, 2160, 36, 0x1000000); }) && !with([](auto& s) { s.res[kOutput].t = Image(3840, 2160, 36, 0x1000000); }));
+	for (const uint32_t format: {36u, 50u}) { // (what is sampled and stored is converted by the hardware)
+		CHECK(with([&](auto& s) { s.res[kColor].t = Image(3840, 2160, format, 0x1000000); }) && with([&](auto& s) { s.res[kOutput].t = Image(3840, 2160, format, 0x1000000); }));
+	}
+	CHECK(!with([](auto& s) { s.res[kColor].t = Image(3840, 2160, kRg16f, 0x1000000); }) && !with([](auto& s) { s.res[kOutput].t = Image(3840, 2160, kR32f, 0x1000000); }));
 	CHECK(!with([](auto& s) { s.n.render = {}; }) && !with([](auto& s) { s.n.render = {3841, 2160}; }) && with([](auto& s) { s.n.render = {3840, 2160}; }));
 }

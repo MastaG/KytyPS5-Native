@@ -36,6 +36,10 @@ inline uint32_t BytesPerElement(uint32_t format) {
 		default: return 0; // not taken
 	}
 }
+// One of those with the three colours: what a program of Kyty's can scale, for the hardware converts what it samples and stores.
+inline bool HasColours(uint32_t format) {
+	return format == kRgba16f || format == 36 || format == 50;
+}
 // A 2D colour view of the whole first level, whatever its format: enough for a program that reads it through the game's own T#, where
 // the hardware converts.
 inline bool Plain2DShape(const Texture& t) {

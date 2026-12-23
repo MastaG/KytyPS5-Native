@@ -74,6 +74,10 @@ enum class OutputWay : uint8_t {
 // picture would have got it (otherwise the output keeps what the game's own pass wrote, or the last frame).
 void EmitOutput(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const UpscalerImages& from, OutputWay way, bool plain_if_failed);
 
+// Before the draw of the game's last pass, which reads the upscaler's image itself: when no picture has come, this frame's scene is scaled into that image,
+// ready to be read by what follows. Otherwise the draw would show the last frame's.
+void EmitLastPassStandIn(Gpu::Words& out, FrameTables& at, const CapturedFrame& s);
+
 // The top left `used` of an image stretched onto the top left `size` of `output`; alone, the way without an upscaler. (`s4` only goes into the
 // command, the program does not read it.)
 void EmitPlainScale(Gpu::Words& out, const FrameTables& at, Gpu::TableRef table, const Gpu::Texture& from, Size used, const Gpu::Texture& output, Size size,

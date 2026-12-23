@@ -6,7 +6,7 @@
 namespace Picture::Gpu {
 namespace {
 // Packets, and shader registers by their dword offset from 0x2c00.
-constexpr uint32_t kSetShReg = 0x76, kDispatchDirect = 0x15, kCondExec = 0x22;
+constexpr uint32_t kSetShReg = 0x76, kDispatchDirect = 0x15, kCondExec = 0x22, kEventWrite = 0x46, kAcquireMem = 0x58;
 constexpr uint32_t kStart = 0x204, kPgmLo = 0x20C, kPgmRsrc1 = 0x212, kPgmRsrc3 = 0x228, kUserData0 = 0x240;
 constexpr uint32_t kPixelUserData0 = 0x00C;
 
@@ -54,6 +54,13 @@ void SetPixelUserData(Words& out, uint32_t first, std::span<const uint32_t> valu
 void RunIf(Words& out, uint64_t flag_va, const Words& work, bool compute_ring) {
 	out.insert(out.end(), {Pkt3(kCondExec, 4, compute_ring), Lo(flag_va), Hi(flag_va), 0u, static_cast<uint32_t>(work.size())});
 	out.insert(out.end(), work.begin(), work.end());
+}
+
+void WaitForWrites(Words& out, bool compute_ring) {
+	out.insert(out.end(), {Pkt3(kEventWrite, 1, compute_ring), 7u | (4u << 8u)}); // CS_PARTIAL_FLUSH
+	// GCR_CNTL: GLM and GL2 written back and invalidated, GLV and GL1 invalidated, as in the translator's own barrier. The whole address range.
+	constexpr uint32_t kCaches = (1u << 4u) | (1u << 5u) | (1u << 8u) | (1u << 9u) | (1u << 14u) | (1u << 15u);
+	out.insert(out.end(), {Pkt3(kAcquireMem, 7, compute_ring), 0u, 0xffffffffu, 0x00ffffffu, 0u, 0u, 0xau, kCaches});
 }
 
 ProgramId CopyFor(uint32_t format) {

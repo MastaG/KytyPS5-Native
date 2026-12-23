@@ -5,6 +5,8 @@
 #include "picture/check.h"
 #include "picture/frames.h"
 
+#include <algorithm>
+
 using namespace Picture;
 using namespace Picture::Adapters;
 using namespace PictureTests;
@@ -154,6 +156,25 @@ PICTURE_TEST(OutputWays) {
 	CHECK(p.Float(did[2].table + 80) == 2560.0f / 3840.0f && p.Float(did[2].table + 104) == 1.0f && used == 9);
 	// The scene that stands in gets the exposure too, or the picture would change its brightness for that frame.
 	CHECK(did[0].program == ProgramId::Scale4ExposedA1 && did[0].only_if == failed && p.Float(did[0].table + 104) == 2.0f);
+}
+
+// The last pass draws from the upscaler's own image: without a picture that holds the scene, before anything behind it reads.
+PICTURE_TEST(LastPassStandIn) {
+	Page           p;
+	const Upscaler to({2560, 1440}, {3840, 2160});
+	auto           s  = Frame(kLastPassStage);
+	s.res[kColor].t   = Image(2560, 1440, 50, 0x7000000);
+	s.res[kOutput].t  = to.image[kOutput];
+	Gpu::Words  out;
+	FrameTables at {p.page, kSlot, false, 7}; // (after the guides and the inputs)
+	EmitLastPassStandIn(out, at, s);
+	const auto did = Read(out);
+	CHECK(did.size() == 1 && did[0].program == ProgramId::Scale4A0 && did[0].size == (Size {3840, 2160}) && did[0].table == SlotTable(7));
+	CHECK(did[0].only_if == Page::At({SetId::FailFlags, kSlot}) && p.Word(did[0].only_if) == 1 && at.used <= Gpu::kTablesPerSlot);
+	CHECK(p.Address(did[0].table) == 0x7000000 && p.Address(did[0].table + 32) == to.image[kOutput].Base40());
+	Gpu::Words wait; // the last of what runs under that condition: nothing is waited for when the picture has come
+	Gpu::WaitForWrites(wait, false);
+	CHECK(out.size() == 5 + out[4] && std::equal(wait.begin(), wait.end(), out.end() - static_cast<ptrdiff_t>(wait.size())));
 }
 
 PICTURE_TEST(TestModeCopies) {

@@ -71,7 +71,8 @@ with `native_gpu/`, `guest_gpu/` or `presentation/`.
 7. The frame worker's thread, `upscale/frameWorker.cpp` with `run/inFlight.cpp`. It says that the frame's guides are made (`framegen/roleImages`). It sends the
    frame's numbers over a socket (`upscale/helperLink`) to the server, a helper program or Kyty's own FSR 3.1 on a thread in this process (`upscale/fsr31/`),
    waits for the answer and opens the gate.
-8. The GPU copies the picture to where the game's own upscaler would have written it. The game's later passes work on it as always, the HUD among them. RECORD
+8. The GPU copies the picture to where the game's own upscaler would have written it. If none has come, and the game's pass was dropped, it scales the scene
+   there instead: the last frame's picture is never shown again for this one. The game's later passes work on it as always, the HUD among them. RECORD
    can have added a copy of the picture without HUD (`run/hudPicture.cpp`).
 9. The flip. RECORD has noted which frame drew each display buffer, MARK which frame came before the flip. `run/flipPairing.cpp` says from both whose picture the
    flip shows; with KYTY_FRAME_LEDGER=2 `ledger/flipLedger` does (`native_gpu/frameLedgerHooks.cpp`).

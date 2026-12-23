@@ -35,6 +35,9 @@ void SetPixelUserData(Words& out, uint32_t first, std::span<const uint32_t> valu
 // `work`, which the GPU skips when the dword at `flag_va` is 0.
 void RunIf(Words& out, uint64_t flag_va, const Words& work, bool compute_ring);
 
+// Between two dispatches of which the second reads what the first has written, inside one list: the translator puts a barrier only round the whole.
+void WaitForWrites(Words& out, bool compute_ring);
+
 // The copy that moves every channel of an image of `format` (one that BytesPerElement takes).
 ProgramId CopyFor(uint32_t format);
 
