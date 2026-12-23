@@ -297,6 +297,18 @@ PICTURE_TEST(StageUpscalerAtTheSameMoment) { // its start began while frame gene
 	CHECK(w.Is(State::Paused, Why::Upscaler) && w.HasNothing() && w.kfd.created == 0);
 }
 
+PICTURE_TEST(StageLateWork) { // the last picture of the old generator is not the first of the next
+	World w;
+	w.Choose(kFsr3);
+	w.Look(2);
+	w.stage.Choose(kFsr3Dynamic);
+	w.stage.Worked(); // the presenter has not heard of it yet
+	w.works = false;
+	w.chosen = kFsr3Dynamic;
+	w.Look(4);
+	CHECK(w.made.choice == kFsr3Dynamic && w.Is(State::Starting));
+}
+
 PICTURE_TEST(StageOfFramesItCannotUse) { // the choice stands, and what the player reads is why nothing runs, not what it waited for before
 	const auto run = [](World& w, int looks) { // no frame gets as far as to have guides
 		for (int i = 0; i < looks; i++) {

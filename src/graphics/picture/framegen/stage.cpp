@@ -66,7 +66,6 @@ long Stage::HeldMiB() const {
 void Stage::Revoke() {
 	grant_.store(0, std::memory_order_release);
 	guides_wanted_.store(measuring_.load());
-	worked_.store(false);
 	trouble_looks_ = 0;
 }
 
@@ -314,6 +313,7 @@ void Stage::Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory
 	std::lock_guard lock(mutex_);
 	if (asked_ != seen.asked) return; // (another choice meanwhile: KeepsGuides looks at the buffer)
 	if (TooSmallNow()) return StartAnew(); // (they grew while it was asked)
+	worked_.store(false); // (the last generator is gone, but its last picture came after the Revoke)
 	uses_guides_ = plan.guides.has_value();
 	guides_wanted_.store(uses_guides_ || measuring_.load(), std::memory_order_release);
 	grant_.store(Pack({choice_, ++grants_}), std::memory_order_release);
