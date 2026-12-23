@@ -10,6 +10,7 @@
 
 #include "common/childLauncher.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/helperProcess.h"
@@ -52,8 +53,9 @@ public:
 		std::function<void()> network_new;
 		// The shared images of the run are no longer there.
 		std::function<void()> images_gone;
-		// A run that has served frames has ended whole: this much came back by that, what of its server had been swapped out included.
-		std::function<void(long mib)> memory_back;
+		// A run has ended whole, one that has served frames or one that was ended for lack of memory: this much came back by that, what of its server had been
+		// swapped out included. `short_of_memory`: the latter; the game may have taken some of it in the same moment.
+		std::function<void(long mib, bool short_of_memory)> memory_back;
 		// There is something to stop: the frame worker, which does it, must run.
 		std::function<void()> wake_worker;
 	};
@@ -137,6 +139,7 @@ private:
 	void                                  Build(const FrameNumbers& numbers);
 	OwnedFd                               Reach(Attempt& a);
 	void                                  Abandon(const Attempt& a);
+	void                                  CloseServer();
 	void                                  EndServer();
 	void                                  Stop(bool keep_images);
 	void                                  NoteEnd(const HelperEnd& end, bool failed);
@@ -162,6 +165,8 @@ private:
 	// The start's thread has these while Starting, the worker from then on, but for link_ while at_work_.
 	std::unique_ptr<HelperLink>  link_;
 	bool                         server_gone_ = false; // before the images, for lack of memory
+	std::optional<Memory::SystemMemory> before_its_end_; // what there was when the server was told to go so
+	long                         server_gave_ = 0;       // MiB, by its end
 	Common::ChildLauncher::Child child_; // the helper, when this Kyty started it
 	std::string                  child_socket_; // and where it listens; empty: none was started since the last stop
 };

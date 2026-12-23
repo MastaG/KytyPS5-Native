@@ -74,7 +74,7 @@ Upscaler::Upscaler(Title& title, Choices& choices, Guides& guides, OwnPage& page
                 .fsr31_join  = [this](double seconds) { return fsr31_.Join(seconds); },
                 .network_new = [this] { BeginHistory(); },
                 .images_gone = [this] { ImagesGone(); },
-                .memory_back = [this](long mib) { BroughtBack(mib); },
+                .memory_back = [this](long mib, bool short_of_memory) { BroughtBack(mib, short_of_memory); },
                 .wake_worker = std::move(wake_worker)},
                pipelining_),
       fit_(title.Switches().helper.fit_images), game_memory_(emulator.lend) {
@@ -314,10 +314,12 @@ long Upscaler::NeedMiB(UpscalerKind upscaler, int render_h, int output_h) const 
 	const long counted = Control::UpscalerNeedMiB(upscaler, render_h, output_h, fit_.On());
 	return counted < 0 ? counted : Memory::CountedAgain(counted, took_[static_cast<size_t>(upscaler)].load());
 }
-void Upscaler::BroughtBack(long mib) {
+void Upscaler::BroughtBack(long mib, bool short_of_memory) {
 	const auto took = Memory::Measured(counted_.mib, mib);
 	if (took.measured == 0) return;
-	took_[static_cast<size_t>(counted_.upscaler)].store(took);
+	auto& last = took_[static_cast<size_t>(counted_.upscaler)];
+	if (const auto was = last.load(); short_of_memory && was.counted == took.counted && was.measured > took.measured) return; // (the game has taken the rest)
+	last.store(took);
 	LogJson("{\"event\":\"upscaler_took\",\"upscaler\":\"%s\",\"counted_mib\":%d,\"mib\":%d}", UpscalerName(counted_.upscaler), took.counted, took.measured);
 }
 Memory::Room Upscaler::RoomFor(UpscalerKind upscaler, int render_h, int output_h, long given_back, const char* where) const {

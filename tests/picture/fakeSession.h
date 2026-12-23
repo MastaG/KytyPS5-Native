@@ -47,6 +47,7 @@ inline std::function<Kind()> Always(Kind kind) { // a choice that does not chang
 }
 inline std::atomic<double> g_now {1000}; // the time, which stands still (a session's threads read it too)
 inline int              g_measured = 0; // ends whose memory was measured
+inline int              g_short    = 0; // of these, those for lack of memory
 inline std::string      g_last_line;  // of the log
 inline std::map<std::string, std::string> g_line_of; // the last one of each event
 inline Picture::OwnedFd g_kytys_end;  // what the next start gets for a socket
@@ -82,7 +83,7 @@ public:
 	               .fsr31_join  = [](double) { Notes::Add("join"); return true; },
 	               .network_new = [] { Notes::Add("network new"); },
 	               .images_gone = [] { Notes::Add("images gone"); },
-	               .memory_back = [](long) { g_measured++; },
+	               .memory_back = [](long, bool short_of_memory) { g_measured++, g_short += short_of_memory ? 1 : 0; },
 	               .wake_worker = [] { Notes::Add("wake"); }},
 	              pipelining) {
 		FakeKfd::Install();

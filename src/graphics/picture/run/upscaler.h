@@ -144,7 +144,7 @@ private:
 	bool                               Look();
 	void                               LookAtTheRun(const Upscale::Machine& run);
 	bool                               LookForItsReturn(const Upscale::Machine& run);
-	void                               BroughtBack(long mib);
+	void                               BroughtBack(long mib, bool short_of_memory);
 	[[nodiscard]] bool                 GameMemoryFits() const;
 	bool                               SetUp(const Adapters::CapturedFrame& s);
 	[[nodiscard]] Upscale::FrameNumbers TrialOf(Adapters::CapturedFrame s) const;

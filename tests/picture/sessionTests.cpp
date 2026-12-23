@@ -77,6 +77,16 @@ PICTURE_TEST(RunIsMeasuredAtItsEnd) {
 	};
 	CHECK(ends(false, true, ImageUse::None) == 1);
 	CHECK(ends(false, false, ImageUse::None) == 0 && ends(true, true, ImageUse::None) == 0 && ends(false, true, ImageUse::Unknown) == 0);
+	for (const bool late: {false, true}) { // for lack of memory its server goes first: the two parts are counted together, and said to be of such an end
+		FakeSession f;
+		CHECK(f.Start());
+		g_short = 0;
+		if (!late) f.session.FrameOk(); // (one that is late has served none in a row)
+		CHECK(f.session.GiveWay(f.session.Now().generation));
+		g_now += 2;
+		f.session.StopWhenDrained(kNothingOwed);
+		CHECK(f.session.Now().phase == Phase::Waiting && std::exchange(g_measured, 0) == 1 && g_short == 1);
+	}
 }
 
 // Where the use of the images is proven a stop does not wait a second for it: only for a frame that is half in. It leaves the images to the GPU's last reader. They

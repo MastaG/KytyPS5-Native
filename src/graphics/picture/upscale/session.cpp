@@ -31,6 +31,9 @@ const char* RunsName(uint32_t runs) {
 double Ms(double from, double to) {
 	return (to - from) * 1e3;
 }
+long CameBack(const Memory::SystemMemory& before, const Memory::SystemMemory& after) { // MiB, with what had been swapped out
+	return after.available - before.available + std::max(0L, after.swap_free - before.swap_free);
+}
 } // namespace
 
 // ---- What it is doing ----
@@ -283,7 +286,7 @@ void Session::StopWhenDrained(const std::function<ImageUse()>& use) {
 	if (Now().no_room && !server_gone_) {
 		// A server that has not answered the last frame answers none of the others. Without the connection each of them fails at once, and its gate opens: the
 		// GPU's work does not stand behind gates while the server is made to end.
-		if (ServedInARow() == 0) link_.reset();
+		if (ServedInARow() == 0) CloseServer();
 		if (now != ImageUse::Frames && (link_ == nullptr || MonoSec() - LastUse() >= kHalfInSec)) EndServer();
 	}
 	if (now == ImageUse::Frames || now == ImageUse::Read || MonoSec() - LastUse() < (parts_.images.ProvesUse() ? kHalfInSec : kIdleSec)) return;
@@ -291,22 +294,29 @@ void Session::StopWhenDrained(const std::function<ImageUse()>& use) {
 	Stop(now == ImageUse::Unknown);
 }
 
+void Session::CloseServer() { // (Kyty's own ends on it, and a helper begins to)
+	if (!before_its_end_) before_its_end_ = Memory::ReadSystemMemory(false);
+	link_.reset();
+}
+
 // The largest part of an upscaler's memory is its server's own, and it is wanted now. To end in order a helper would first have to read back what the kernel has
 // taken from it, and every page of that is missing elsewhere; killed, it gives all back at once. Its network is built by now (TryOut says why that matters).
 void Session::EndServer() {
-	const long   before = Memory::AvailableMiB();
-	const double began  = MonoSec();
-	link_.reset(); // (Kyty's own server ends on it)
+	CloseServer();
+	const double began = MonoSec();
 	(void)parts_.fsr31_join(kEndSec);
 	NoteEnd(StopHelper(&child_, 0), true);
-	server_gone_ = true;
-	LogJson("{\"event\":\"hlx_server_gone\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()), before,
-	        Memory::AvailableMiB());
+	const auto after = Memory::ReadSystemMemory(false);
+	server_gone_     = true;
+	server_gave_     = CameBack(*before_its_end_, after);
+	LogJson("{\"event\":\"hlx_server_gone\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()),
+	        before_its_end_->available, after.available);
 }
 
 void Session::Stop(bool keep_images) {
 	const auto before = Memory::ReadSystemMemory(false);
-	bool       whole  = link_ != nullptr && ServedInARow() != 0; // (else its server has gone already, or was not whole)
+	const bool first  = std::exchange(server_gone_, false);
+	bool       whole  = first || (link_ != nullptr && ServedInARow() != 0); // (else its server has gone already, or was not whole)
 	link_.reset(); // (the server ends on it)
 	built_for_.store(0);
 	if (keep_images) {
@@ -322,9 +332,9 @@ void Session::Stop(bool keep_images) {
 	NoteEnd(StopHelper(&child_, static_cast<int>(kEndSec * 1e3)), Now().failed != FailedAt::None);
 	if (const std::string socket = std::exchange(child_socket_, {}); !socket.empty()) AwaitHelperGone(socket, began + kEndSec);
 	const auto after = Memory::ReadSystemMemory(false);
-	if (whole) parts_.memory_back(after.available - before.available + std::max(0L, after.swap_free - before.swap_free));
+	if (whole) parts_.memory_back(CameBack(before, after) + (first ? server_gave_ : 0), first);
 	parts_.tier.Stopped();
-	server_gone_ = false;
+	before_its_end_.reset();
 	served_.store(0);
 	(void)Tell(Event::StopDone);
 	LogJson("{\"event\":\"hlx_stopped\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()), before.available,
