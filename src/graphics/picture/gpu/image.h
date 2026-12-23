@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 
+#include "graphics/picture/base/base.h"
 #include "graphics/shader/shaderBindings.h"
 
 namespace Picture::Gpu {
@@ -13,6 +14,14 @@ struct LinearPlane {
 	uint64_t offset = 0, bytes = 0;
 	uint32_t w = 0, h = 0, bpp = 0, pitch = 0, format = 0;
 };
+
+inline uint32_t FormatOf(const Texture& t) { // by its number, as in the T# and the V#
+	return static_cast<uint32_t>(t.Format());
+}
+inline Size SizeOf(const Texture& t) {
+	return {t.Width5() + 1u, t.Height5() + 1u};
+}
+inline constexpr uint32_t kR32ui = 20, kR32f = 22, kRg16f = 29, kRgba16f = 71; // the formats that rules ask for by name
 
 // The formats the programs copy, by the T#'s number. Short on purpose: each further one needs its own check on the board.
 inline uint32_t BytesPerElement(uint32_t format) {
@@ -34,7 +43,7 @@ inline bool Plain2DShape(const Texture& t) {
 	       t.Width5() + 1u >= 32 && t.Height5() + 1u >= 18;
 }
 inline bool Plain2D(const Texture& t) {
-	return Plain2DShape(t) && BytesPerElement(static_cast<uint32_t>(t.Format())) != 0;
+	return Plain2DShape(t) && BytesPerElement(FormatOf(t)) != 0;
 }
 
 inline constexpr uint32_t kSelectXyzw = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u); // DST_SEL: every channel as it is stored

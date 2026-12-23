@@ -7,15 +7,11 @@
 
 namespace Picture::Adapters {
 namespace {
-// Image formats by the T#'s number (gpu/image.h).
-constexpr uint32_t kR32f = 22, kRg16f = 29, kRgba16f = 71;
-
-Size ImageSize(const Gpu::Texture& t) {
-	return {t.Width5() + 1u, t.Height5() + 1u};
-}
-uint32_t Format(const Gpu::Texture& t) {
-	return static_cast<uint32_t>(t.Format());
-}
+using Gpu::FormatOf;
+using Gpu::kR32f;
+using Gpu::kRg16f;
+using Gpu::kRgba16f;
+using Gpu::SizeOf;
 
 // All but the size.
 bool FormFits(const CapturedFrame& s, unsigned role, const Gpu::LinearPlane& have, const FitRules& rules) {
@@ -24,7 +20,7 @@ bool FormFits(const CapturedFrame& s, unsigned role, const Gpu::LinearPlane& hav
 	if (s.stage == kPssrStage) { // any view: the packet's check has looked at them
 		return have.format == (role == kDepth ? kR32f : role == kMotion ? kRg16f : kRgba16f);
 	}
-	const uint32_t format  = Format(image.t);
+	const uint32_t format  = FormatOf(image.t);
 	const bool     rebuilt = rules.motion_rebuilt && role == kMotion;
 	if (!(rebuilt ? Gpu::Plain2DShape(image.t) : Gpu::Plain2D(image.t))) return false;
 	if (format == have.format) return true;
@@ -38,7 +34,7 @@ bool SizeFits(const CapturedFrame& s, unsigned role, const Gpu::LinearPlane& hav
 std::optional<FrameFit::TooSmall> OnlyTooSmall(const CapturedFrame& s, unsigned role, const Gpu::LinearPlane& have, const FitRules& rules) {
 	if (s.stage == kPssrStage || !FormFits(s, role, have, rules)) return std::nullopt; // (a packet's sizes are the session's to know)
 	// The whole image, not only this frame's part: a dynamic resolution that climbs inside it then needs one restart, not several.
-	const Size whole = ImageSize(s.res[role].t);
+	const Size whole = SizeOf(s.res[role].t);
 	return FrameFit::TooSmall {role == kOutput, {std::max(s.dims[role][0], whole.w), std::max(s.dims[role][1], whole.h)}, {have.w, have.h}};
 }
 
@@ -49,13 +45,13 @@ bool StretchFits(const CapturedFrame& s, const Gpu::LinearPlane& have) {
 	if (have.w >= s.dims[kOutput][0] || have.h >= s.dims[kOutput][1]) return false; // smaller one way, larger the other
 	// Compressed colours are expanded only by the copy that keeps the size.
 	if (s.stage == kPssrStage) return (s.pssr_pack & Pssr::kPackTonemap) == 0;
-	return Gpu::Plain2D(out.t) && Format(out.t) == kRgba16f;
+	return Gpu::Plain2D(out.t) && FormatOf(out.t) == kRgba16f;
 }
 } // namespace
 
 void SetExtents(CapturedFrame& s) {
 	for (unsigned i = 0; i < kResCount; i++) {
-		Size size = ImageSize(s.res[i].t);
+		Size size = SizeOf(s.res[i].t);
 		if (i != kOutput && s.n.render.w != 0 && s.n.render.h != 0) {
 			size = {std::min(size.w, s.n.render.w), std::min(size.h, s.n.render.h)};
 		}
@@ -90,7 +86,7 @@ FrameFit CheckFit(const CapturedFrame& s, const Planes& have, const FitRules& ru
 FrameFit::TooSmall WholeColour(const CapturedFrame& s, const Planes& have) {
 	Size need = s.n.render;
 	if (s.res[kColor].present && Gpu::Plain2D(s.res[kColor].t)) {
-		const Size whole = ImageSize(s.res[kColor].t);
+		const Size whole = SizeOf(s.res[kColor].t);
 		need             = {std::max(need.w, whole.w), std::max(need.h, whole.h)};
 	}
 	return {false, need, {have[kColor].w, have[kColor].h}};
@@ -99,9 +95,9 @@ FrameFit::TooSmall WholeColour(const CapturedFrame& s, const Planes& have) {
 bool CanStretchScene(const CapturedFrame& s) {
 	const auto& scene  = s.res[kColor];
 	const auto& output = s.res[kOutput];
-	const auto  taken  = [](const Resource& r) { return r.present && Gpu::Plain2D(r.t) && Format(r.t) == kRgba16f; };
+	const auto  taken  = [](const Resource& r) { return r.present && Gpu::Plain2D(r.t) && FormatOf(r.t) == kRgba16f; };
 	if (!taken(scene) || !taken(output)) return false;
-	const Size whole = ImageSize(scene.t);
+	const Size whole = SizeOf(scene.t);
 	return s.n.render.w != 0 && s.n.render.h != 0 && s.n.render.w <= whole.w && s.n.render.h <= whole.h;
 }
 

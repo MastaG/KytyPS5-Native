@@ -81,7 +81,7 @@ dispatcher return `0x16284`, slots −0xb0/−0xb8/−0x9b30, description store 
 - Frame generation's HUD-less frame without HLX's composite route (a title at its own dynamic resolution, still in
   `taa.hudless` "rgba8_composite"): `FgHudlessDisplayCopy` copies the title's own composite target — the 8_8_8_8
   video-out buffer, after the composite and before the UI it blends on — into this frame's HUD-less slot. The
-  descriptor comes from the CB registers (`upscaler/hudlessCopy.h`), so the copy is exact (the texture unit undoes
+  descriptor comes from the CB registers (`picture/adapters/hud/displayTarget.h`), so the copy is exact (the texture unit undoes
   the tiling, the shader only repacks 8_8_8_8). FSR then interpolates the scene and takes the UI from the real frame,
   instead of ghosting the HUD through generated frames. One display-wide copy per real frame.
   Its cost, measured on the BC-250 with `KYTY_FRAMEGEN_HUDLESS=1` against `0` (the copy off):

@@ -1,6 +1,7 @@
 #include "graphics/picture/adapters/guideCopy.h"
 #include "picture/guideWorld.h"
 
+#include <bit>
 #include <cmath>
 
 using namespace Picture;
@@ -13,7 +14,9 @@ using PictureTests::Runs;
 using PictureTests::Tiled;
 
 namespace {
-constexpr uint32_t kR32f = 22, kRg16f = 29, kRgba16f = 71;
+using Gpu::kR32f;
+using Gpu::kRg16f;
+using Gpu::kRgba16f;
 constexpr uint32_t kTaaStage = 4;
 
 // The game's motion image: ordinary memory, for its start is read when the copy cannot take it.
@@ -252,4 +255,30 @@ PICTURE_TEST(LuminanceForACalibration) {
 	GuideWorld two({.render = {3840, 2160}, .lines = 720, .sets = FrameGen::kSets, .planes = 2}); // made without room for them
 	GuideCopy  other(two.page, two.images);
 	CHECK(Runs(Copy(two, other, frame, needs).words, two.page, ProgramId::CalLuma).empty());
+}
+
+PICTURE_TEST(LuminanceReadBack) {
+	GuideWorld   world;
+	GuideCopy    copy(world.page, world.images);
+	TitleProfile title;
+	title.taa_calibrate = true;
+	const auto frame    = Frame();
+	CHECK(!copy.Sample(0)); // nothing copied yet
+	const auto c = Copy(world, copy, frame, {.title = title, .lines = 720, .luminance = true});
+	CHECK(c.set >= 0);
+	const auto  set    = world.images.sets.At(c.set);
+	const auto  pitch  = world.images.Layout().pitch;
+	auto* const buffer = const_cast<uint8_t*>(world.images.Buffer().Cpu());
+	const auto  fill   = [&](uint64_t offset, uint32_t lines, uint32_t word) {
+		for (uint32_t i = 0; i < pitch * lines; i++) std::memcpy(buffer + offset + i * 4ull, &word, 4);
+	};
+	fill(set.luminance.in_off, set.luminance.in_h, std::bit_cast<uint32_t>(0.5f));
+	fill(set.luminance.out_off, set.luminance.out_h, std::bit_cast<uint32_t>(2.0f));
+	fill(set.frame.depth.offset, set.frame.depth.height, std::bit_cast<uint32_t>(1.0f));
+	fill(set.frame.motion.offset, set.frame.motion.height, 0xbc003800u); // 0.5, -1 as halves
+	const auto sample = copy.Sample(c.set);
+	CHECK(sample && sample->frame == frame.id && sample->input_mean == 0.5 && sample->output_mean == 2.0 && sample->depth_inverted == false);
+	CHECK(sample->input[0] == 0.5f && sample->motion[0] == 0.5f && sample->motion[1] == -1.0f);
+	CHECK((sample->size == Picture::Size {set.luminance.in_w, set.luminance.in_h}) && sample->pitch == pitch && sample->factor == set.frame.factor);
+	CHECK((sample->render == Picture::Size {set.frame.render_w, set.frame.render_h}));
 }

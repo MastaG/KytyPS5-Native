@@ -343,9 +343,9 @@ inline void OpenControlPage() {
 		*va = control ? kControlVa : g_give_at;
 		return *fd >= 0 && ::ftruncate(*fd, static_cast<off_t>(bytes)) == 0;
 	}});
-	if (!NU::EnsureControl() || NU::CtlVa() != kControlVa) Die("no control page");
+	if (!NU::EnsureControl() || NU::g_control.Va() != kControlVa) Die("no control page");
 }
-inline uint8_t* ControlPage() { return NU::CtlCpu(); }
+inline uint8_t* ControlPage() { return NU::g_control.Cpu(); }
 
 inline int HelperState() { // 0 none, 1 starting, 2 running, -1 its start has failed
 	const auto m = NU::g_session.Now();
@@ -512,7 +512,7 @@ inline void State() {
 		}
 	}
 	Line("  helper %d, stop asked %d, game's FSR 3 memory %d, new history next %d, level %d, output %ux%u", HelperState(), StopAsked() ? 1 : 0, GameMemory(),
-	     NU::g_hlx_reset.load() ? 1 : 0, NU::g_level.load(), NU::g_last_output.load() >> 16u, NU::g_last_output.load() & 0xffffu);
+	     NU::g_hlx_reset.load() ? 1 : 0, NU::g_choices.Now().level, NU::g_last_output.load() >> 16u, NU::g_last_output.load() & 0xffffu);
 	Line("  frames waiting:%s; in flight:%s; gates open for:%s", waiting.c_str(), flying.c_str(), gates.c_str());
 	if (NU::Prof().taa_composite_hash != 0 && !NU::PssrSession()) {
 		Line("  composite: last pass %d, frame without its TAA %llu, early depth and motion of %llu, early mask of %llu, game's TAA kept %d, refused size %ux%u",

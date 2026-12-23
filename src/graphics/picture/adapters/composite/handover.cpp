@@ -75,7 +75,7 @@ std::optional<CapturedFrame> Handover::Take(const Pass& pass, const UpscalerImag
 	armed_          = 0;
 	CapturedFrame s = *taa_;
 	if (!UseCopies(s, upscaler, pass.strict)) return std::nullopt;
-	if (s.n.render != Size {pass.scene.Width5() + 1u, pass.scene.Height5() + 1u}) return std::nullopt;
+	if (s.n.render != Gpu::SizeOf(pass.scene)) return std::nullopt;
 	s.stage               = kLastPassStage;
 	s.packet              = pass.packet;
 	s.shader              = pass.shader;

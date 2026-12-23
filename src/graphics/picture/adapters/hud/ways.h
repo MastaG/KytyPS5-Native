@@ -38,8 +38,12 @@ struct Moment {
 	bool display_copies = true;  // the switch for the ways that belong to "rgba8_composite" alone
 };
 
+// Whether there is such a picture at all.
+inline bool HasWay(const TitleProfile& title) {
+	return title.taa_hl_hash != 0;
+}
 inline Ways WaysFor(const TitleProfile& title, const Moment& now) {
-	if (title.taa_hl_hash == 0) return {};
+	if (!HasWay(title)) return {};
 	const bool copies    = title.taa_hl_rgba8 && now.display_copies;
 	const bool hud_first = !title.taa_hl_hashes_hdr_ui.empty() && !title.taa_hl_hashes_hdr.empty();
 	return {

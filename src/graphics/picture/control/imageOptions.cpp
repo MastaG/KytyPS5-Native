@@ -135,7 +135,7 @@ void RenderRows(const Ask& a, Plan& p) {
 	auto&          r    = SetRow(p, RowKey::Render, shown, when, sel);
 	if (caps.backend_unavailable) r.reason = "other_version";
 	if (caps.backend == Backend::Tier || presets) Off(Option(p, {RowKey::Render, "scale"}), "no_hook"); // (Fixed only)
-	// The level table is the 4K output's: at another output the game's own choice stays (nativeUpscaler.cpp ApplyLevel).
+	// The level table is the 4K output's: at another output the game's own choice stays (titles/resolutionTable.h).
 	if (caps.backend == Backend::Table && caps.output_h != 2160) {
 		Off(Option(p, {RowKey::Render, "scale"}), Needs(RowKey::Output, "game"));
 		Off(Option(p, {RowKey::Render, "fixed"}), Needs(RowKey::Output, "game"));

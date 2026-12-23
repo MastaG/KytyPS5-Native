@@ -4,8 +4,6 @@
 
 namespace Picture::Adapters {
 namespace {
-constexpr uint32_t kRg16f = 29;
-
 bool CopiedOut(unsigned role, TestMode mode) {
 	if (role == kExposure) return false;
 	if (role == kOutput) return mode != TestMode::Passthrough;
@@ -26,7 +24,7 @@ uint32_t EmitTestCopies(Gpu::Words& before, Gpu::Words& after, FrameTables& at, 
 	for (unsigned i = 0; i < kResCount; i++) {
 		if (!CopiedOut(i, mode)) continue;
 		if (Fits(s, i, planes, rules)) {
-			copy(before, planes[i].format == kRg16f ? Gpu::ProgramId::PackRg16f : Gpu::ProgramId::Pack, i, i);
+			copy(before, planes[i].format == Gpu::kRg16f ? Gpu::ProgramId::PackRg16f : Gpu::ProgramId::Pack, i, i);
 		} else {
 			left_out |= 1u << i;
 		}

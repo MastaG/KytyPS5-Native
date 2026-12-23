@@ -23,7 +23,7 @@ std::string Unfit(const CapturedFrame& frame, const CheckRules& rules) {
 	}
 	const auto &colour = frame.res[kColor].t, &out = frame.res[kOutput].t;
 	const Size  render = frame.n.render, output = frame.n.output;
-	const Size  colour_size {colour.Width5() + 1u, colour.Height5() + 1u}, output_size {out.Width5() + 1u, out.Height5() + 1u};
+	const Size  colour_size = Gpu::SizeOf(colour), output_size = Gpu::SizeOf(out);
 	if (rules.taa && colour.Base40() == out.Base40()) return "output is its colour input (a pass in place, not a temporal resolve)";
 	if (render.w == 0 || render.h == 0 || render.w > colour_size.w || render.h > colour_size.h) return "render size outside the colour input";
 	if (output != output_size) return "output size differs from the output image";

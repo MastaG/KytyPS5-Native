@@ -8,17 +8,13 @@
 
 namespace Picture::Adapters::Hud {
 namespace {
+using Gpu::FormatOf;
+using Gpu::kR32ui;
+using Gpu::kRgba16f;
 using Gpu::ProgramId;
 using Gpu::SetId;
+using Gpu::SizeOf;
 
-constexpr uint32_t kRgba16f = 71, kR32ui = 20; // image formats, by the number of a T# or V#
-
-uint32_t FormatOf(const Gpu::Texture& t) {
-	return static_cast<uint32_t>(t.Format());
-}
-Size SizeOf(const Gpu::Texture& t) {
-	return {t.Width5() + 1u, t.Height5() + 1u};
-}
 
 void NoteComposite(const TitleProfile& title, uint64_t shader, uint64_t hash, Pass pass) {
 	const auto address = static_cast<unsigned long long>(shader), code = static_cast<unsigned long long>(hash);
