@@ -147,27 +147,36 @@ const char* WhenText(When w) {
 	return "";
 }
 
-std::string CostText(RowKey k, const char* value, const std::string& title_id) {
-	std::string here, other;
+namespace {
+// The output height a cost was measured at: its case's "... -> 2560x1440"; a case that names none was measured at 4K.
+int CostOutputHeight(const char* what) {
+	const char* to = std::strstr(what, "-> ");
+	const char* x  = to != nullptr ? std::strchr(to, 'x') : nullptr;
+	return x != nullptr ? std::atoi(x + 1) : 2160;
+}
+} // namespace
+std::string CostText(RowKey k, const char* value, const std::string& title_id, int output_h, int mib) {
+	const std::string title = C::CanonicalTitle(title_id.c_str()); // (a region's copy too)
+	double            ms    = -1;
 	for (const auto& c: C::kCosts) {
-		if (std::strcmp(c.row, RowName(k)) != 0 || std::strcmp(c.option, value) != 0) continue;
-		char line[256];
-		std::string what;
-		if (c.ms >= 0) {
-			char b[32];
-			std::snprintf(b, sizeof(b), "%.1f ms", c.ms);
-			what = b;
-		}
-		if (c.mib >= 0) what += (what.empty() ? "+" : ", +") + std::to_string(c.mib) + " MiB";
-		// Another title's cost names no title: the menu is the running game's (gaps.md G43; the catalog's "source" says which).
-		const bool   mine = C::CanonicalTitle(title_id.c_str()) == std::string(c.title); // (a region's copy too)
-		std::snprintf(line, sizeof(line), "%s (%s, n=%d)", what.c_str(), c.what, c.n);
-		std::string& to   = mine ? here : other;
-		if (to.empty()) to = line; // the first entry per title (bounded text)
+		if (title != c.title || std::strcmp(c.row, RowName(k)) != 0 || std::strcmp(c.option, value) != 0) continue;
+		if (c.mib >= 0) mib = c.mib;
+		if (CostOutputHeight(c.what) != output_h) continue; // (the time grows with the output: another size's is not this one's)
+		ms = c.ms;
+		break; // (its case and number of runs stay in the catalog)
 	}
-	if (!here.empty()) return "Measured here: " + here + ".";
-	if (!other.empty()) return "Not measured on this game; on another: " + other + ".";
-	return "";
+	const int mb = mib > 0 ? (mib + 5) / 10 * 10 : 0;
+	char      line[96];
+	if (ms >= 0 && mb > 0) {
+		std::snprintf(line, sizeof(line), "Costs about %.1f ms a frame and %d MB of memory.", ms, mb);
+	} else if (ms >= 0) {
+		std::snprintf(line, sizeof(line), "Costs about %.1f ms a frame.", ms);
+	} else if (mb > 0) {
+		std::snprintf(line, sizeof(line), "Uses about %d MB of memory.", mb);
+	} else {
+		return "";
+	}
+	return line;
 }
 
 // ---- values ----
@@ -350,7 +359,7 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		const When when = caps.backend_live && !(pssr && caps.pssr_path && kyty && !caps.pssr_live) ? When::Apply : When::NextStart;
 		r.visible       = shown;
 		r.when          = when;
-		if (caps.backend_unavailable) r.reason = "no_hook";
+		if (caps.backend_unavailable) r.reason = "other_version";
 		const RR::Kind kind = s.render.kind == RR::Kind::Default ? RR::Kind::Game : s.render.kind;
 		r.selected          = kind == RR::Kind::Scale ? 1 : kind == RR::Kind::Fixed ? 2 : 0;
 		for (auto& o: r.options) o.when = when;
@@ -387,7 +396,8 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 			// HDR with a composite route that has no HDR pass: the title's own composite keeps its scene (G47 A2)
 			if (u != Upscaler::Game && disp.hdr && caps.sdr_composite_only) Off(o, "sdr_only");
 			// The PSSR route serves Kyty's upscalers only (pssrUnlockInstall.h): the game's own leaves nothing to take it.
-			if (u == Upscaler::Game && pssr && caps.pssr_path) Off(o, Code("not_with", RowKey::Source, "pssr"));
+			// (pssr_only: Standard is greyed there; without a Kyty upscaler the next start leaves the route off)
+			if (u == Upscaler::Game && pssr && caps.pssr_path && !pssr_only) Off(o, Code("not_with", RowKey::Source, "pssr"));
 			if (u != Upscaler::Game) memory(o, adds(u, s.output, s.framegen, s.source));
 			// A profile shipped for another region's copy without a check there: usable, marked (gaps.md G18, G29).
 			if (u != Upscaler::Game && caps.profile && caps.profile_untested && o.ok) o.note = "untested";
@@ -406,7 +416,10 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		auto& o = Opt(r, RowKey::Source, "pssr");
 		// pssrUnlockInstall.h: frame generation off, FSR 3 (fixed, dynamic or automatic), or MAKO FG with Kyty's
 		// runtime; no output size.
-		if ((s.framegen == FrameGen::Mako || s.framegen == FrameGen::MakoDynamic) && !s.mako_kyty) Off(o, Code("needs", RowKey::FrameGen, "off"));
+		// (only MAKO FG's own program is in the way; pssr_only: Kyty's variants need a profile, so frame generation goes)
+		if ((s.framegen == FrameGen::Mako || s.framegen == FrameGen::MakoDynamic) && !s.mako_kyty) {
+			Off(o, pssr_only ? Code("needs", RowKey::FrameGen, "off") : std::string("not_with_mako_program"));
+		}
 		if (s.output == 1080) Off(o, Code("needs", RowKey::Output, "game")); // (1800 / 1440: the route's HLX output)
 		if (!caps.pssr_path) Off(o, "no_hook");
 		if (!kyty) Off(o, Code("not_with", RowKey::Upscaler, "game"));
@@ -454,7 +467,9 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		// A profile that takes the dynamic mode only runs 2x as dynamic (nativeUpscaler.cpp SetFrameGen; G37, G47 C9)
 		if (caps.fg_dynamic_only) Off(f3, "dynamic_only");
 		if (!caps.mako_package) Off(mk, "missing:mako_package");
-		if (pssr && caps.pssr_path && kyty && !s.mako_kyty) Off(mk, Code("not_with", RowKey::Source, "pssr"));
+		if (pssr && caps.pssr_path && kyty && !s.mako_kyty) {
+			Off(mk, pssr_only ? Code("needs", RowKey::Upscaler, "game") : std::string("not_with_mako_program"));
+		}
 		// MAKO FG at the dynamic cadence (gaps.md G52): Kyty's runtime (which reads the profile's motion vectors), in a
 		// build that has it.
 		if (!caps.mako_dynamic) Off(md, "missing:mako_dynamic");
@@ -548,7 +563,7 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 			Off(Opt(va, RowKey::MakoVariant, "game"), "no_hook");
 		}
 		auto& prog = Opt(va, RowKey::MakoVariant, "program");
-		if (pssr && caps.pssr_path && kyty) Off(prog, Code("not_with", RowKey::Source, "pssr"));
+		if (pssr && caps.pssr_path && kyty) Off(prog, pssr_only ? Code("needs", RowKey::Upscaler, "game") : Code("not_with", RowKey::Source, "pssr"));
 		if (dyn) Off(prog, Code("not_with", RowKey::FrameGen, "mako_dynamic"));
 		if (!caps.mako_program) Off(prog, "missing:mako_program");
 		// During play (the presenter makes a new generator: makoVariant.h). The program shares a semaphore the device asks
@@ -564,12 +579,12 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& s, const DisplayState& 
 		row(RowKey::MakoPaceLead, s.mako_pace_lead).visible = mako && !dyn;
 	}
 
-	// -- Advanced, Pro console mode (KYTYPS5_TRINITY, the run script's --trinity; next start): shown on every title, greyed
-	//    with its reason until Pro mode starts a game on the native path (gaps.md G28; ISSUES.md "native PSSR"). The env
-	//    file sets it; a menu-file line is not read by the run script. --
+	// -- Advanced, Pro console mode (KYTYPS5_TRINITY, the run script's --trinity; next start): shown once Pro mode
+	//    starts a game on the native path (gaps.md G28), or where the env file sets it; until then a player can do nothing
+	//    with it. A menu-file line is not read by the run script. --
 	{
 		auto& r    = p.Row(RowKey::ProMode);
-		r.visible  = true;
+		r.visible  = caps.pro_mode_ok || (s.env_set & (1u << static_cast<unsigned>(RowKey::ProMode))) != 0;
 		r.when     = When::NextStart;
 		r.selected = s.pro_mode ? 1 : 0;
 		for (auto& o: r.options) o.when = When::NextStart;
@@ -608,7 +623,7 @@ std::vector<Fallback> ParseFallbacks(const char* v) {
 			p = q + 1;
 		}
 		if (n != 3 || f[0].empty() || f[1].empty() || f[2].empty() || f[0].size() > 32 || e.size() > 400) continue; // (exactly 4 fields)
-		out.push_back({f[0], f[1], f[2], f[3], "start"});
+		out.push_back({f[0], f[1], f[2], f[3], "start", false});
 	}
 	return out;
 }
@@ -618,20 +633,21 @@ std::mutex            g_fb_mutex;
 std::vector<Fallback> g_fb;       // (g_fb_mutex) at most kMaxFallbacks
 unsigned              g_fb_rev = 0; // (g_fb_mutex)
 } // namespace
-void ReportFallback(const std::string& row, const std::string& asked, const std::string& running, const std::string& why) {
-	Fallback f {row, asked, running, why, "kyty"};
+void ReportFallback(const std::string& row, const std::string& asked, const std::string& running, const std::string& why, bool waits) {
+	Fallback f {row, asked, running, why, "kyty", waits};
 	{
 		std::scoped_lock lock(g_fb_mutex);
 		auto             it = std::find_if(g_fb.begin(), g_fb.end(), [&](const Fallback& x) { return x.row == row; });
 		if (it != g_fb.end()) {
-			if (it->asked == asked && it->running == running && it->why == why) return; // (no news: no line, no notice)
+			if (it->asked == asked && it->running == running && it->why == why && it->waits == waits) return; // (no news: no line, no notice)
 			g_fb.erase(it);
 		}
 		if (g_fb.size() >= kMaxFallbacks) g_fb.erase(g_fb.begin());
 		g_fb.push_back(f);
 		g_fb_rev++;
 	}
-	std::fprintf(stderr, "[image] fallback %s: %s\n", row.c_str(), FallbackText(f).c_str());
+	std::fprintf(stderr, "[image] fallback %s: asked %s, running %s%s%s%s\n", row.c_str(), asked.c_str(), running.c_str(),
+	             why.empty() ? "" : ": ", why.c_str(), waits ? " (waits)" : "");
 }
 void ClearFallback(const std::string& row) {
 	std::scoped_lock lock(g_fb_mutex);
@@ -661,14 +677,52 @@ std::vector<Fallback> MergeFallbacks(const std::vector<Fallback>& start, const s
 	return out;
 }
 std::string FallbackText(const Fallback& f) {
-	return "asked " + f.asked + ", running " + f.running + (f.why.empty() ? std::string() : ": " + f.why);
+	if (!FallbackLasting(f)) return f.asked + (f.why.empty() ? std::string(" is starting.") : " is waiting: " + f.why + ".");
+	const std::string why = f.why.empty() ? std::string(".") : ": " + f.why + ".";
+	if (f.row == "render" || f.row == "output") { // (a size does not "run")
+		std::string text = f.running + " is used instead of " + f.asked + why;
+		if (text[0] >= 'a' && text[0] <= 'z') text[0] = static_cast<char>(text[0] - 'a' + 'A'); // ("the game's own size")
+		return text;
+	}
+	if (f.running == "Off") return f.asked + " isn't running" + why;
+	return f.asked + " isn't running. Using " + f.running + " instead" + why;
+}
+std::vector<std::string> FallbackLines(const std::vector<Fallback>& all) {
+	const bool               failed = std::any_of(all.begin(), all.end(), [](const Fallback& f) { return f.row == "framegen"; });
+	std::vector<std::string> out;
+	size_t                   more = 0;
+	for (const auto& f: all) {
+		if (failed && (f.row == "framegen_pause" || f.row == "framegen_inputs")) continue;
+		if (out.size() < 2) {
+			out.push_back(FallbackText(f));
+		} else {
+			more++;
+		}
+	}
+	if (more > 0) out.push_back("And " + std::to_string(more) + " more.");
+	return out;
 }
 bool FallbackLasting(const Fallback& f) {
-	return f.running != "paused";
+	return !f.waits && f.running != "paused";
+}
+namespace {
+std::string UpscalerRunning(const Fallback& f) {
+	return f.running == "Off" ? "no upscaler" : f.running;
+}
+} // namespace
+std::string RunningName(const std::vector<Fallback>& all, RowKey k, const std::string& chosen) {
+	std::string name = chosen;
+	for (const auto& f: all) {
+		if (FallbackRow(f.row) != k) continue;
+		const std::string runs = !FallbackLasting(f) ? std::string() : k == RowKey::Upscaler ? UpscalerRunning(f) : f.running;
+		if (f.row == RowName(k)) return runs; // (a failure counts before a pause, as in StatusLine)
+		if (!name.empty()) name = runs;
+	}
+	return name;
 }
 RowKey FallbackRow(const std::string& row) {
 	if (row == "upscaler") return RowKey::Upscaler;
-	if (row == "framegen" || row == "framegen_cadence") return RowKey::FrameGen;
+	if (row == "framegen" || row == "framegen_cadence" || row == "framegen_inputs" || row == "framegen_pause") return RowKey::FrameGen;
 	if (row == "source") return RowKey::Source;
 	if (row == "render") return RowKey::Render;
 	if (row == "output") return RowKey::Output;
@@ -710,17 +764,35 @@ std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSetti
 	} else if (s.render.kind == RenderResolution::Kind::Scale && caps.backend != Backend::None) {
 		// Scale before its base size is known (Ghost of Yotei: the mode's best size, found by a probe): the game's size
 		// renders until then, and the line says which choice waits (gaps.md G42)
-		line += "the game's size (Scale " + std::to_string(s.render.value) + " % once the mode's best size is known)";
+		line += "the game's size until Scale " + std::to_string(s.render.value) + " % is ready";
 	} else {
 		line += "the game's size";
 	}
+	const auto fallback = [&plan](const char* row) -> const Fallback* {
+		const auto it = std::find_if(plan.fallbacks.begin(), plan.fallbacks.end(), [row](const Fallback& f) { return f.row == row; });
+		return it != plan.fallbacks.end() ? &*it : nullptr;
+	};
 	const bool pssr_only = caps.pssr_path && !caps.profile;
 	const bool kyty      = (caps.profile || pssr_only) && s.upscaler != Upscaler::Game;
-	const bool pssr_refused = std::any_of(plan.fallbacks.begin(), plan.fallbacks.end(), [](const Fallback& f) { return f.row == "source"; });
-	if (kyty && (s.source == Source::Pssr || pssr_only) && caps.pssr_path && !pssr_refused) line += " \xc2\xb7 PSSR"; // (refused: its fallback says so)
-	line += std::string(" \xe2\x86\x92 ") + (caps.profile || pssr_only ? OptionLabel(RowKey::Upscaler, static_cast<int>(s.upscaler)) : "the game's upscaler");
-	line += " \xe2\x86\x92 " + std::to_string(plan.output_h) + "p";
-	line += std::string(" \xc2\xb7 FG ") + (s.framegen == FrameGen::Off ? "off" : OptionLabel(RowKey::FrameGen, static_cast<int>(s.framegen)));
+	if (kyty && (s.source == Source::Pssr || pssr_only) && caps.pssr_path && fallback("source") == nullptr) line += " \xc2\xb7 PSSR"; // (refused: its fallback says so)
+	const Fallback*   up       = fallback("upscaler");
+	const std::string upscaler = up != nullptr                ? UpscalerRunning(*up)
+	                             : caps.profile || pssr_only ? OptionLabel(RowKey::Upscaler, static_cast<int>(s.upscaler))
+	                                                          : OptionLabel(RowKey::Upscaler, static_cast<int>(Upscaler::Game));
+	const bool own = upscaler == OptionLabel(RowKey::Upscaler, static_cast<int>(Upscaler::Game));
+	if (own && caps.own_stretches) {
+		if (h <= 0 || h < plan.output_h) line += ", stretched to " + std::to_string(plan.output_h) + "p";
+	} else {
+		line += " \xe2\x86\x92 " + upscaler + " \xe2\x86\x92 " + std::to_string(plan.output_h) + "p";
+	}
+	line += " \xc2\xb7 FG ";
+	if (const Fallback* fg = fallback("framegen"); fg != nullptr && FallbackLasting(*fg)) {
+		line += fg->running == "Off" ? std::string("off") : fg->running;
+	} else if (fallback("framegen_pause") != nullptr || fallback("framegen_inputs") != nullptr) {
+		line += "waiting";
+	} else {
+		line += s.framegen == FrameGen::Off ? "off" : OptionLabel(RowKey::FrameGen, static_cast<int>(s.framegen));
+	}
 	if (s.fps_cap < 0) {
 		line += " \xc2\xb7 cap: game";
 	} else if (disp.refresh_hz > 0) {
@@ -728,13 +800,11 @@ std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSetti
 	} else { // (the refresh rate not known: the catalog's words)
 		line += std::string(" \xc2\xb7 cap: ") + OptionLabel(RowKey::FpsCap, 1 + std::min(s.fps_cap, 2));
 	}
-	// What does not run as asked (G47): the first two, then a count
-	for (size_t i = 0; i < plan.fallbacks.size() && i < 2; i++) line += " \xc2\xb7 " + FallbackText(plan.fallbacks[i]);
-	if (plan.fallbacks.size() > 2) line += " \xc2\xb7 +" + std::to_string(plan.fallbacks.size() - 2) + " more";
 	return line;
 }
 
 std::string MemoryLine(const Plan& now, const Plan* staged) {
+	if (now.budget_mib <= 0) return "";
 	std::string parts;
 	const auto  part = [&parts](const char* what, int mib) {
         if (mib > 0) parts += (parts.empty() ? "" : " \xc2\xb7 ") + std::string(what) + " +" + std::to_string(mib) + " MiB";
@@ -744,17 +814,13 @@ std::string MemoryLine(const Plan& now, const Plan* staged) {
 	part("PSSR", now.source_mib);
 	if (parts.empty()) parts = "Kyty adds nothing";
 	if (now.mib_partial) parts += " (a part not measured)";
-	std::string line = "Memory ";
-	if (now.budget_mib > 0) {
-		constexpr int kCells = 16;
-		const int     used   = std::clamp(static_cast<int>(std::lround(static_cast<double>(now.kyty_mib) * kCells / now.budget_mib)), 0, kCells);
-		for (int i = 0; i < kCells; i++) line += i < used ? "\xe2\x96\x88" : "\xe2\x96\x91"; // full / light shade
-		line += " " + parts + " \xc2\xb7 ";
-		line += now.kyty_mib <= now.budget_mib ? std::to_string(now.budget_mib - now.kyty_mib) + " MiB left in this game's budget"
-		                                       : std::to_string(now.kyty_mib - now.budget_mib) + " MiB over this game's budget";
-	} else {
-		line += parts + " \xc2\xb7 this game's budget is not measured";
-	}
+	std::string   line   = "Memory ";
+	constexpr int kCells = 16;
+	const int     used   = std::clamp(static_cast<int>(std::lround(static_cast<double>(now.kyty_mib) * kCells / now.budget_mib)), 0, kCells);
+	for (int i = 0; i < kCells; i++) line += i < used ? "\xe2\x96\x88" : "\xe2\x96\x91"; // full / light shade
+	line += " " + parts + " \xc2\xb7 ";
+	line += now.kyty_mib <= now.budget_mib ? std::to_string(now.budget_mib - now.kyty_mib) + " MiB left in this game's budget"
+	                                       : std::to_string(now.kyty_mib - now.budget_mib) + " MiB over this game's budget";
 	if (staged != nullptr && staged->kyty_mib != now.kyty_mib) {
 		const int d = staged->kyty_mib - now.kyty_mib;
 		line += " \xc2\xb7 staged " + std::string(d >= 0 ? "+" : "\xe2\x88\x92") + std::to_string(std::abs(d)) + " MiB";
@@ -786,10 +852,11 @@ const char* BackendName(Backend b) {
 }
 } // namespace
 
-std::string PlanJson(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp, long long written) {
+std::string PlanJson(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp, long long written,
+                     const std::string* status) {
 	std::string j = "{\"schema\": \"kyty-image-plan\", \"version\": 1, \"title\": " + Json(caps.title_id) +
 	                ", \"written\": " + std::to_string(written) + ", \"hdr\": " + (disp.hdr ? "true" : "false") +
-	                ", \"backend\": " + Json(BackendName(caps.backend)) + ", \"status\": " + Json(StatusLine(plan, caps, s, disp)) +
+	                ", \"backend\": " + Json(BackendName(caps.backend)) + ", \"status\": " + Json(status != nullptr ? *status : StatusLine(plan, caps, s, disp)) +
 	                ", \"memory\": {\"line\": " + Json(MemoryLine(plan, nullptr)) + ", \"kyty_mib\": " + std::to_string(plan.kyty_mib) +
 	                ", \"upscaler_mib\": " + std::to_string(plan.upscaler_mib) + ", \"framegen_mib\": " + std::to_string(plan.framegen_mib) +
 	                ", \"source_mib\": " + std::to_string(plan.source_mib) + ", \"partial\": " + (plan.mib_partial ? "true" : "false") +
@@ -818,7 +885,7 @@ std::string PlanJson(const Plan& plan, const TitleCaps& caps, const ImageSetting
 	for (size_t i = 0; i < plan.fallbacks.size() && i < kMaxFallbacks; i++) {
 		const auto& f = plan.fallbacks[i];
 		j += std::string(i == 0 ? "" : ", ") + "{\"row\": " + Json(f.row) + ", \"asked\": " + Json(f.asked) + ", \"running\": " +
-		     Json(f.running) + ", \"why\": " + Json(f.why) + ", \"source\": " + Json(f.source) + ", \"text\": " + Json(FallbackText(f)) + "}";
+		     Json(f.running) + ", \"why\": " + Json(f.why) + ", \"source\": " + Json(f.source) + ", \"waits\": " + (f.waits ? "true" : "false") + ", \"text\": " + Json(FallbackText(f)) + "}";
 	}
 	return j + "]}\n";
 }

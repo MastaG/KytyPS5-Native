@@ -3,6 +3,7 @@
 // of the catalog (beta/image-options.json, compiled in as imageOptionsCatalog.h) whether it shows, when a change takes
 // effect, and for every option of it either ok or off with a reason code:
 //   no_hook                   the title has no hook for it
+//   other_version             the hook was found in another version of the game
 //   memory:+<MiB>             Kyty's additions would exceed the title's budget by that much (only where one is known)
 //   needs:<row>=<value>       another row must have that value first
 //   not_with:<row>=<value>    another row's value blocks it
@@ -87,6 +88,7 @@ struct TitleCaps {
 	bool             hlx_full        = true;      // HLX FSR 4.1.2 Full's DLL is in the HelixSR release
 	bool             hlx_dlss        = true;      // HLX DLSS's network is built on this PC (dlls/hlx-dlss/helixsr.dll)
 	std::string      hlx_missing;                 // the run script could not set HLX up: its reason code (KYTY_HLX_MISSING)
+	bool             own_stretches      = false;  // the game's own TAA does not upscale: its last pass stretches the picture (NativeUpscaler::GameStretches)
 	bool             sdr_composite_only = false;  // the profile's composite route has no HDR pass (upscale_composite.hdr)
 	bool             hlx_backend_row = false;     // the HLX helper has its Vulkan route (the HLX DLSS backend row)
 	bool             preset_rows     = false;     // no backend, but render preset patches for the next start (gaps.md G15)
@@ -144,13 +146,14 @@ struct RowPlan {
 	std::vector<OptionState> options;       // one per catalog option
 	std::vector<Value>       values;        // render_value, lowest
 };
-// A choice that does not run as asked (gaps.md G47; design decision 9, no silent fallbacks): the status line says
-// "asked X, running Y: why", the plan file lists it for Decky, and the menu shows a notice when Kyty reports one.
+// A choice that does not run as asked (gaps.md G47; design decision 9, no silent fallbacks): the status line names what
+// runs, FallbackText says why, the plan file lists it for Decky, and the menu shows a notice when Kyty reports one.
 struct Fallback {
 	std::string row;            // the catalog row key ("upscaler", "render", ...), or "hdr", "present_mode"
 	std::string asked, running; // as the player reads them ("HLX FSR 4.1.2 Full", "Game's own")
-	std::string why;            // the reason, as text
+	std::string why;            // the reason, as text for the player, without a final full stop
 	std::string source;         // "start" (the run script's KYTY_FALLBACKS) or "kyty" (reported at run time)
+	bool        waits = false;  // it ends by itself or at the next start
 };
 constexpr size_t kMaxFallbacks = 16;
 struct Plan {
@@ -174,18 +177,25 @@ std::vector<Fallback> ParseFallbacks(const char* v);
 // Kyty's own at run time (any thread): one per row (a newer report replaces it), at most kMaxFallbacks (the oldest
 // goes), source "kyty"; each report or clear bumps FallbackRevision and writes one stderr line. ClearFallback: the row
 // runs as asked again.
-void                  ReportFallback(const std::string& row, const std::string& asked, const std::string& running, const std::string& why);
+void                  ReportFallback(const std::string& row, const std::string& asked, const std::string& running, const std::string& why,
+                                     bool waits = false);
 void                  ClearFallback(const std::string& row);
 std::vector<Fallback> Fallbacks();
 unsigned              FallbackRevision();
 // The start's and Kyty's, Kyty's winning for a row both name; bounded.
 std::vector<Fallback> MergeFallbacks(const std::vector<Fallback>& start, const std::vector<Fallback>& kyty);
-// One fallback as the status line and the notice say it: "asked X, running Y: why".
+// One fallback as every place on screen says it: "X isn't running. Using Y instead: why.", with nothing running in its
+// place "X isn't running: why.", a size "Y is used instead of X: why.", and one that does not last "X is waiting: why."
+// or "X is starting."
 std::string FallbackText(const Fallback& f);
+// The first two of FallbackText, then "And N more." A frame generation that failed is not also listed as waiting.
+std::vector<std::string> FallbackLines(const std::vector<Fallback>& all);
 // Whether a fallback lasts: the Home menu shows it in a dialog (OK) and sets its row back to what runs (gaps.md G66).
-// Not: a pause that ends by itself (frame generation waiting for memory or the upscaler's first frame: "paused").
+// Not: one that waits (Fallback::waits), or a paused frame generation ("paused").
 bool FallbackLasting(const Fallback& f);
-// The catalog row a fallback's row name sets back ("framegen_cadence": FrameGen); RowKey::Count when it has none
+// What runs on row `k`, for the menu's "Now: ...": its lasting fallback's, else `chosen` (the option in use); "" while it waits.
+std::string RunningName(const std::vector<Fallback>& all, RowKey k, const std::string& chosen);
+// The catalog row a fallback's row name belongs to ("framegen_cadence": FrameGen); RowKey::Count when it has none
 // ("hdr", "present_mode": nothing in the menu chooses them).
 RowKey FallbackRow(const std::string& row);
 // The menu-file value of what runs, for the rows whose value follows from the fallback's text alone (Source, Output,
@@ -209,12 +219,13 @@ const char* OptionValue(RowKey k, int i);  // the menu-file value ("" past the e
 const char* OptionLabel(RowKey k, int i);
 const char* OptionDescription(RowKey k, int i);
 int         OptionIndex(RowKey k, const std::string& value); // -1: none
-// A reason code as the hint text ("Needs Frame generation Off", "Needs 120 MiB more than this game leaves").
+// A reason code as the hint text ("Works only with Upscaler: Game's own").
 std::string ReasonText(const std::string& code);
 const char* WhenText(When w);
 const char* WhenKey(When w);
-// The measured costs of an option on this title (and on others, marked), for the description pane; "" none.
-std::string CostText(RowKey k, const char* value, const std::string& title_id);
+// What an option costs on this title, for the description pane: its time where it was measured at the output height
+// `output_h`, its measured memory, else `mib` (-1: not known); "" when nothing is known. Other titles' numbers are not shown.
+std::string CostText(RowKey k, const char* value, const std::string& title_id, int output_h, int mib = -1);
 
 // ---- values ----
 Upscaler    UpscalerOf(const std::string& value); // menu-file value; anything else: Game
@@ -252,11 +263,15 @@ bool MigrateMenu(MenuLines* lines, int ps5_h);
 int UpscalerMiB(Upscaler u, int render_h, int output_h, bool fit);
 
 // ---- text ----
-// "Renders 1350p (75 %) → HLX FSR 4.1.2 Lite → 2160p · FG off · cap 60"
+// "Renders 1350p (75 %) → HLX FSR 4.1.2 Lite → 2160p · FG off · cap 60": what runs. `s` and `plan` are the running
+// ones; plan.fallbacks replaces the upscaler and the frame generation where another one runs.
 std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp);
-// "Memory ███████░░░ upscaler +450 MiB · 310 MiB left in this game's budget" (`staged`: the staged choice too).
+// "Memory ███████░░░ upscaler +450 MiB · 310 MiB left in this game's budget" (`staged`: the staged choice too);
+// "" for a title without a known budget.
 std::string MemoryLine(const Plan& now, const Plan* staged);
-// The plan as JSON (the plan file, ~/.local/state/KytyPS5-Native/plan/<title>.json; Decky reads it).
-std::string PlanJson(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp, long long written);
+// The plan as JSON (the plan file, ~/.local/state/KytyPS5-Native/plan/<title>.json; Decky reads it). `status`: the status
+// line to write, else StatusLine of the arguments.
+std::string PlanJson(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp, long long written,
+                     const std::string* status = nullptr);
 
 } // namespace ImagePipeline

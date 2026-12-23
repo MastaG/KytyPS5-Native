@@ -1,6 +1,7 @@
 #include "common/additionalContent.h"
 #include "common/appOverlay.h"
 #include "common/archive.h"
+#include "common/childLauncher.h"
 #include "common/common.h"
 #include "common/file.h"
 #include "common/mallocTuning.h"
@@ -623,6 +624,11 @@ int main(int argc, char* argv[]) {
 	Common::Process::LiftCpuLimits();
 	// Before any thread: the opt-in fixed mmap threshold (KYTY_MALLOC_MMAP_THRESHOLD).
 	Common::Process::ApplyMallocTuning();
+	// Before any thread and before the GPU is opened: the process that starts the upscaler's helper and others in play. (Not for
+	// the short calls, --zar-cat and the like.)
+	if (std::any_of(argv, argv + argc, [](const char* a) { return a != nullptr && std::string_view(a) == "--game"; })) {
+		Common::ChildLauncher::Start(argc, argv);
+	}
 
     return Main(argc, argv);
 }

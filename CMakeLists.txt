@@ -487,6 +487,11 @@ add_executable(system_params_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/SystemPar
 target_link_libraries(system_params_tests kyty_test_gtest)
 target_include_directories(system_params_tests PRIVATE ${inc_headers})
 
+# Kyty's child processes start without its open files, the GPU among them (common/childLauncher.h). Real processes, no GPU.
+add_executable(child_launcher_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/ChildLauncherTests.cpp")
+target_link_libraries(child_launcher_tests common kyty_test_gtest)
+target_include_directories(child_launcher_tests PRIVATE ${inc_headers})
+
 # KYTY_MALLOC_MMAP_THRESHOLD parsing.
 add_executable(malloc_tuning_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/MallocTuningTests.cpp")
 target_link_libraries(malloc_tuning_tests kyty_test_gtest)
@@ -965,6 +970,7 @@ if(BUILD_TESTING)
 	add_test(NAME memory_tracker COMMAND $<TARGET_FILE:memory_tracker_tests>)
 	add_test(NAME memory_budget COMMAND $<TARGET_FILE:memory_budget_tests>)
 	add_test(NAME malloc_tuning COMMAND $<TARGET_FILE:malloc_tuning_tests>)
+	add_test(NAME child_launcher COMMAND $<TARGET_FILE:child_launcher_tests>)
 	add_test(NAME system_params COMMAND $<TARGET_FILE:system_params_tests>)
 	add_test(NAME avplayer_nv12 COMMAND $<TARGET_FILE:avplayer_nv12_tests>)
 	add_test(NAME page_manager COMMAND $<TARGET_FILE:page_manager_tests>)
@@ -1123,6 +1129,7 @@ if(BUILD_TESTING)
 		memory_tracker_tests
 		memory_budget_tests
 		malloc_tuning_tests
+		child_launcher_tests
 		system_params_tests
 		avplayer_nv12_tests
 		page_manager_tests

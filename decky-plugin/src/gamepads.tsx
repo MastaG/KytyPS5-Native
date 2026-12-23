@@ -116,8 +116,8 @@ export function ControllersTab({ game }: { game: GameInfo }) {
           label="Applies to"
           description={
             title
-              ? "A line for this game wins over the game's default and the one for all games; Default brings those back"
-              : "Every game without a line of its own"
+              ? "What is set for this game is used instead of the setting for all games. Default goes back to that"
+              : "Every game without a setting of its own"
           }
           rgOptions={[
             { data: "game", label: `This game (${game.title_id})` },

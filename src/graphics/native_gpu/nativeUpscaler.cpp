@@ -1,4 +1,5 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
+#include "common/childLauncher.h"
 #include "graphics/native_gpu/imageOptionsCatalog.h"
 #include "graphics/native_gpu/imagePipeline.h"
 #include "graphics/presentation/postFx.h" // (the Sharpening row in both branches)
@@ -9,6 +10,7 @@
 #include "graphics/native_gpu/nativeShaderPatches.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/upscaler/frameGenGuard.h"
+#include "graphics/native_gpu/upscaler/helperPolicy.h"
 #include "graphics/native_gpu/upscaler/hlxSkipNote.h"
 #include "graphics/native_gpu/upscaler/hlxWire.h"
 #include "graphics/native_gpu/upscaler/pssrBridge.h"
@@ -68,7 +70,6 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
-#include <spawn.h>
 #include <nlohmann/json.hpp>
 
 extern char** environ;
@@ -208,10 +209,26 @@ Mode GetMode() {
 	           : Mode::Off;
 }
 // Last seen per frame, for the menu's status line.
-std::atomic<uint32_t> g_last_render {0}, g_last_output {0}; // (w << 16) | h
+std::atomic<uint32_t> g_last_output {0}; // (w << 16) | h
 std::atomic<float>    g_last_hlx_ms {0.0f};
-std::mutex            g_up_note_mutex; // a message for the menu's status line (a refused or stopped upscaler)
-std::string           g_up_note;
+// The upscaler ApplySettings did not take, and why: FallbackTick reports it until another one is taken or ClearRefusal.
+std::mutex            g_up_refused_mutex;
+std::string           g_up_refused, g_up_refused_why;
+void RefuseUpscaler(UpscalerKind u, const char* why) {
+	std::lock_guard lock(g_up_refused_mutex);
+	g_up_refused     = UpscalerName(u);
+	g_up_refused_why = why;
+}
+void ForgetRefusal() {
+	std::lock_guard lock(g_up_refused_mutex);
+	g_up_refused.clear();
+	g_up_refused_why.clear();
+}
+// Texts more than one place shows.
+constexpr const char* kPlainScaling = "Plain scaling (softer)"; // the PSSR route's spatial pass: the game has no upscaler there
+constexpr const char* kFullNotHere  = "it is not part of the upscaler files on this PC";
+constexpr const char* kWaitsMemory  = "the game needs the memory. It starts by itself when there is enough";
+constexpr const char* kUnusable     = "it can't use the picture of this scene";
 std::atomic<int>      g_server_state {0}; // 0 not started, 1 starting, 2 connected, -1 failed
 const char* ModeName(Mode m) {
 	switch (m) {
@@ -389,10 +406,17 @@ std::atomic<int>  g_layout_hdr {-1};     // the variant HLX's flags were sent fo
 // The PSSR context's output size the running helper was laid out for. Its own output image is smaller with Upscale to
 // 1800p / 1440p, so QueuePssrHlx compares the packets with this, not with the helper's output region.
 std::atomic<uint32_t> g_pssr_layout_out_w {0}, g_pssr_layout_out_h {0};
-// (the PSSR route's spatial frames in a row: FallbackTick's notice) the time the run of them began (ms, 0: HLX runs)
+// (the PSSR route's spatial frames in a row: UpscalerState) the time the run of them began (ms, 0: HLX runs)
 // and the last reason.
 std::atomic<int64_t>     g_pssr_spatial_since_ms {0};
 std::atomic<const char*> g_pssr_spatial_reason {nullptr};
+// Packets of the PSSR route handed to the upscaler: UpscalerState, and with KYTY_FRAMEGEN=auto the real frames
+// FgWhenSlow counts there (the TAA self-check that starts it on the TAA route never runs on this route).
+std::atomic<int>         g_pssr_frames {0};
+// How long the packets have gone unwritten, neither by the upscaler nor by the spatial pass (UpscalerState): ms up to the
+// last packet, 0 the last one was written, -1 none has come yet.
+std::atomic<int64_t>     g_pssr_unwritten_ms {-1};
+std::atomic<uint32_t>    g_composite_refused {0}; // (w << 16) | h: the composite route's render size the upscaler has refused for 120 frames
 std::atomic<uint32_t> g_layout_flags {0}; // the creation flags the running helper got (KYTY_PPSA38500_TEMPORAL's camera convention)
 bool CompositeHdr() {
 	if (Prof().taa_composite_hash_hdr == 0) return false;
@@ -448,7 +472,8 @@ constexpr uint64_t kTables       = 0x1000; // kSlots * kTablesPerSlot * 64 bytes
 constexpr uint64_t kFlags        = 0x10000; // one dword per slot: 1 = run the unpack
 constexpr uint64_t kFailFlags    = kFlags + 0x100;
 constexpr uint64_t kStamps       = 0x10400; // KYTY_NATIVE_UPSCALER_STALL: two GPU clocks per slot (16 bytes)
-constexpr uint64_t kRefDone      = 0x10800; // KYTY_HLX_DEFER_FREE: per ring (graphics, compute) the last boundary id whose HLX reads ended
+constexpr uint64_t kRefDone      = 0x10800; // KYTY_HLX_DEFER_FREE: per ring (graphics, compute) the last boundary id whose HLX reads ended,
+                                            // then per ring the last TAA invocation whose early copies ended (four dwords)
 constexpr uint64_t kCodeScale4A0 = 0x11000;
 constexpr uint64_t kCodeClear1   = 0x12000; // clear1.s: HLX's reactive / composition masks for titles without them (TAA)
 constexpr uint64_t kCodeCopy4Scale = 0x12100; // copy4_scale.s: HLX output x the TAA's exposure into the title's output
@@ -604,25 +629,36 @@ uint64_t          g_early_released = 0, g_early_checked = 0, g_early_suspect = 0
 // The helper's lifecycle. A switch between HLX networks restarts it (freed memory is not given back inside it:
 // vkd3d pools and the networks keep it), a switch to the title's FSR3 or an HLX failure stops it: it never holds
 // two networks, and nothing when HLX is not in use.
-pid_t                 g_hlx_pid = 0;
+Common::ChildLauncher::Child g_hlx_child; // the helper's process, when this Kyty started it
+// The kernel ended the helper for lack of memory (it is the first to go: oom_score_adj 1000 in the run script). Told by its status: a
+// SIGKILL, and Kyty's own (ChildLauncher::Kill) takes the status with it. Until the player tries an upscaler again.
+std::atomic<bool>     g_hlx_no_room {false};
+long                  MemAvailableMiB(); // (below)
+void                  NoteHelperEnd(int wait_status) {
+	if (!WIFSIGNALED(wait_status) || WTERMSIG(wait_status) != SIGKILL) return;
+	g_hlx_no_room.store(true);
+	LogJson("{\"event\":\"hlx_killed\",\"available_mib\":%ld}", MemAvailableMiB());
+}
+std::atomic<int>      g_hlx_kind {0};             // the upscaler (UpscalerKind) the helper was started for; the choice may be another by now
 std::vector<uint64_t> g_hlx_imports;              // KFD handles of the imported shared textures
 // KYTY_HLX_DEFER_FREE=1: a stopped helper's imports wait here until the GPU has passed the last boundary (and composite
 // draw) that reads them; the translator's RELEASE_MEM writes kRefDone. Bounded: at most kDeferredMax sets, each at most
 // kDeferredMaxSec old; past either, or before a new helper imports at the same addresses, the oldest is freed anyway.
 struct DeferredImports {
 	std::vector<uint64_t> handles;
-	uint32_t              ref[2] {}; // the last reader per ring (graphics, compute) when the helper stopped; 0: none
+	uint32_t              ref[4] {}; // the last reader per ring (graphics, compute), then the last early copies per ring, when the helper stopped; 0: none
 	double                since = 0;
 };
 constexpr size_t             kDeferredMax    = 2;
 constexpr double             kDeferredMaxSec = 10.0;
 std::mutex                   g_deferred_mutex;
 std::vector<DeferredImports> g_deferred;
-std::atomic<uint32_t>        g_ref_last[2] {}; // the latest boundary id the translator marked, per ring
+std::atomic<uint32_t>        g_ref_last[4] {}; // the latest boundary id the translator marked, per ring; [2], [3]: the latest early copies
 bool                         DeferFreeOn();
 void                         ReapDeferredHlx(double wait_s);
 std::atomic<int>      g_hlx_backend {-1};         // the network the running helper serves (-1: none yet)
-std::atomic<bool>     g_hlx_retire {false};       // stop the helper once no HLX frame is in flight
+std::atomic<bool>     g_hlx_retire {false};       // stop the helper once no HLX frame is in flight (asked for with RequestHlxStop)
+void                  RequestHlxStop();
 std::atomic<int>      g_hlx_spawned_full {-1};    // the running helper was given HLX FSR 4 Full's DLL (1) or HLX FSR 4's (0)
 std::atomic<double>   g_hlx_last_release {0.0};   // when the last HLX boundary was released (its unpack follows)
 std::atomic<int64_t>  g_hlx_spawn_time {0};       // when SpawnHlxServer started the running helper (time(), 0: not by us)
@@ -630,7 +666,7 @@ std::atomic<int64_t>  g_hlx_spawn_time {0};       // when SpawnHlxServer started
 // HLX FSR 4's running shader set when HelixSR's skip list made it leave out one it tries first (HlxSkip::Note, e.g.
 // "tier 1 (skip list)": PPSA38500 10.4 instead of 5.0 ms a frame), for the menu's status line. Read from HLX_FSR.log next to
 // the DLL once per helper start, right after the layout reply (the context exists then, and the log's line with it);
-// a log not yet written for this start (older than the spawn) or without a running tier is looked at again from Status()
+// a log not yet written for this start (older than the spawn) or without a running tier is looked at again by HlxTierNote
 // at most every 3 s, kHlxTierTries times in all. Cleared when the helper stops. Never on the frame path.
 constexpr int kHlxTierTries = 10;
 std::mutex    g_hlx_tier_mutex;
@@ -673,7 +709,7 @@ void HlxTierStop() {
 	g_hlx_tier_note.clear();
 	g_hlx_tier_tries = 0;
 }
-std::string HlxTierNote() { // from Status() (the menu), never per frame
+std::string HlxTierNote() { // from Status() and FallbackTick(), never per frame
 	std::lock_guard lock(g_hlx_tier_mutex);
 	if (g_hlx_tier_tries > 0 && MonoSec() >= g_hlx_tier_next) {
 		HlxTierRead();
@@ -715,7 +751,6 @@ void FitRaise(std::atomic<uint32_t>& need, uint32_t w, uint32_t h) {
 void FitFitted() {
 	if (FitOn()) g_fit_misses.store(0, std::memory_order_relaxed);
 }
-long MemAvailableMiB(); // (below)
 // A frame the layout is too small for: `w`x`h` is what the region would need (`output`: the output region).
 void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t have_h) {
 	if (!FitOn() || g_fit_full.load() || g_hlx_retire.load()) return;
@@ -727,7 +762,7 @@ void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t ha
 	LogJson("{\"event\":\"upscaler_fit_grow\",\"region\":\"%s\",\"need\":[%u,%u],\"had\":[%u,%u],\"grow\":%d,\"full_layout\":%d,"
 	        "\"available_mib\":%ld}",
 	        output ? "output" : "inputs", w, h, have_w, have_h, grows, g_fit_full.load() ? 1 : 0, MemAvailableMiB());
-	g_hlx_retire.store(true); // TeardownHlx between frames; the next invocation runs InitDevice with the new needs
+	RequestHlxStop(); // TeardownHlx between frames; the next invocation runs InitDevice with the new needs
 }
 
 // Maps one of the server's shared textures (a DMA-BUF of RADV's) into this process's GPU VM through
@@ -819,26 +854,38 @@ static bool HlxFullMissing() {
 	return missing;
 }
 
-std::string SpawnHlxServer() {
+// The run script sets the helper up and names both; without them there is no helper to start.
+static bool HlxNotSetUp() {
+	if (std::getenv("KYTY_HLX_SOCKET") != nullptr) return false; // (a helper somebody else has started)
+	return std::getenv("KYTY_HLX_HOME") == nullptr || std::getenv("KYTY_HLX_PROTON") == nullptr;
+}
+std::string SpawnHlxServer(UpscalerKind up) {
 	const char* home   = std::getenv("KYTY_HLX_HOME");
 	const char* proton = std::getenv("KYTY_HLX_PROTON");
-	const std::string h = home != nullptr ? home : "/home/david/kyty-native-upscaling-20261108/experiments/native-upscaling";
-	const std::string w = std::string(proton != nullptr ? proton
-	                                                    : "/home/david/.local/share/Steam/compatibilitytools.d/proton-cachyos-11.0-20261005-slr-x86_64/files") +
-	                      "/bin/wine";
+	if (HlxNotSetUp()) {
+		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"not_set_up\",\"home\":%d,\"proton\":%d}", home != nullptr ? 1 : 0, proton != nullptr ? 1 : 0);
+		return {};
+	}
+	const std::string h = home;
+	const std::string w = std::string(proton) + "/bin/wine";
 	const char*       run  = std::getenv("XDG_RUNTIME_DIR");
 	const std::string sock = std::string(run != nullptr ? run : "/tmp") + "/kyty-hlx-" + std::to_string(getpid()) + ".sock";
 	// HLX FSR 4 Full: the same helper and FidelityFX calls, its own DLL (a switch between the two restarts the helper,
 	// as between any two networks: ApplySettings, Decide).
-	const bool        full = g_upscaler.load() == static_cast<int>(UpscalerKind::HlxFull);
+	const bool        full = up == UpscalerKind::HlxFull;
 	std::string       dll  = "Z:" + h + (full ? "/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll" : "/dlls/hlx/amd_fidelityfx_upscaler_dx12.dll");
 	for (char& c: dll) {
 		if (c == '/') c = '\\';
 	}
 	std::vector<std::string> env;
 	for (char** e = environ; *e != nullptr; e++) {
-		if (std::strncmp(*e, "WINE", 4) != 0 && std::strncmp(*e, "KYTY_HLX_SOCKET=", 16) != 0) env.emplace_back(*e);
+		if (std::strncmp(*e, "WINE", 4) != 0 && std::strncmp(*e, "KYTY_HLX_SOCKET=", 16) != 0 && std::strncmp(*e, "KYTY_UPSCALER=", 14) != 0) {
+			env.emplace_back(*e);
+		}
 	}
+	// The upscaler this helper is started for: it picks its Vulkan or D3D12 route by it (hlx_vulkan.cpp). Kyty's own variable is
+	// the one the game started with.
+	env.push_back(std::string("KYTY_UPSCALER=") + HelperPolicy::HelperName(up));
 	env.push_back("WINEPREFIX=" + h + "/wine-prefix");
 	env.push_back("WINEDEBUG=-all");
 	// Off: Wine's services and touch keyboard the helper never uses (~40 MB, tools/helper_bench.py). explorer.exe stays:
@@ -847,10 +894,7 @@ std::string SpawnHlxServer() {
 	env.push_back("VKD3D_SHADER_CACHE_PATH=" + h + "/cache/hlx-game/vkd3d");
 	env.push_back("MESA_SHADER_CACHE_DIR=" + h + "/cache/hlx-game/mesa");
 	env.push_back("KYTY_HLX_SOCKET=" + sock);
-	std::vector<char*> envp;
-	for (auto& e: env) envp.push_back(e.data());
-	envp.push_back(nullptr);
-	std::string        exe  = h + "/helper/hlx_server.exe.so";
+	const std::string exe = h + "/helper/hlx_server.exe.so";
 	std::string dlss = "Z:" + h + "/dlls/hlx-dlss/helixsr.dll", ngx = "Z:" + h + "/logs/ngx";
 	for (char& c: dlss) {
 		if (c == '/') c = '\\';
@@ -860,35 +904,41 @@ std::string SpawnHlxServer() {
 	}
 	mkdir((h + "/logs/ngx").c_str(), 0755);
 	env.push_back("KYTY_HLX_NGX_DIR=" + ngx);
-	envp.clear();
-	for (auto& e: env) envp.push_back(e.data());
-	envp.push_back(nullptr);
 	// Through /bin/sh, which marks itself (and so Wine, its server and the helper, which inherit it) as the kernel's
 	// first choice should memory run out: the helper goes, its ~0.5 GB with it, and the title's FSR3 takes over,
 	// instead of the kernel taking something else or evicting GPU buffers under the native rings. (Raising one's own
 	// oom_score_adj needs no privilege.)
-	std::string sh = "/bin/sh", script = "echo 1000 > /proc/self/oom_score_adj; exec \"$0\" \"$@\"", dash_c = "-c";
-	std::vector<char*> argv = {sh.data(), dash_c.data(), script.data(), const_cast<char*>(w.c_str()), exe.data(), dll.data(), dlss.data(), nullptr};
-	const std::string  log  = h + "/logs/hlx_server-" + std::to_string(getpid()) + ".log";
-	posix_spawn_file_actions_t fa;
-	posix_spawn_file_actions_init(&fa);
-	posix_spawn_file_actions_addopen(&fa, 1, log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	posix_spawn_file_actions_adddup2(&fa, 1, 2);
-	pid_t      pid = 0;
+	// Not by this process: a child of it would wait in the GPU driver for the game's work to end (common/childLauncher.h).
+	Common::ChildLauncher::Request start;
+	start.program      = "/bin/sh";
+	start.args         = {"/bin/sh", "-c", "echo 1000 > /proc/self/oom_score_adj; exec \"$0\" \"$@\"", w, exe, dll, dlss};
+	start.env          = std::move(env);
+	start.log          = h + "/logs/hlx_server-" + std::to_string(getpid()) + ".log";
+	start.ends_with_us = true;
+	const std::string& log = start.log;
 	g_hlx_spawn_time.store(static_cast<int64_t>(std::time(nullptr))); // (HlxTierRead: HLX_FSR.log of this load only)
-	const int  r   = posix_spawn(&pid, sh.c_str(), &fa, nullptr, argv.data(), envp.data());
-	posix_spawn_file_actions_destroy(&fa);
-	g_hlx_pid = r == 0 ? pid : 0;
+	const int r   = Common::ChildLauncher::Spawn(start, &g_hlx_child);
+	const int pid = g_hlx_child.pid;
 	g_hlx_spawned_full.store(r == 0 ? (full ? 1 : 0) : -1);
-	LogJson("{\"event\":\"hlx_spawn\",\"status\":%d,\"pid\":%d,\"socket\":\"%s\",\"log\":\"%s\",\"fsr4_dll\":\"%s\"}", r, static_cast<int>(pid), sock.c_str(),
+	LogJson("{\"event\":\"hlx_spawn\",\"status\":%d,\"pid\":%d,\"socket\":\"%s\",\"log\":\"%s\",\"fsr4_dll\":\"%s\"}", r, pid, sock.c_str(),
 	        log.c_str(), full ? "hlx-full" : "hlx");
 	return r == 0 ? sock : std::string();
 }
 
 void FreeImports(const std::vector<uint64_t>& handles);
 
+// The helper's answer to the layout: it makes its D3D12 or Vulkan device and the shared images first; the network itself is
+// built at the first frame (hlx_first_frame). dmorazasanchez waits 20 or 40 s; hlx_connected says what is normal here.
+constexpr int kLayoutReplyLimitSec = 40;
+// From the start of the process until it takes the connection: 0.4 s from a shell on the BC-250.
+constexpr double kConnectLimitSec = 40.0;
+
 bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 	g_server_state = 1;
+	const double t_start    = MonoSec();
+	const auto   kind       = static_cast<UpscalerKind>(g_upscaler.load()); // (once: the choice may change during the start)
+	const bool   in_process = kind == UpscalerKind::Fsr3;
+	g_hlx_kind.store(static_cast<int>(kind));
 	int s          = -1;
 	auto cleanup   = [&]() {
 		if (s >= 0) {
@@ -904,34 +954,37 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 			g_hlx_imports.clear();
 		}
 		g_dev.hlx = {};
-		if (g_upscaler.load() == static_cast<int>(UpscalerKind::Fsr3)) {
+		g_hlx_spawned_full.store(-1); // (no helper: Decide compares the DLL of a running one only)
+		if (in_process) {
 			Fsr3::Join(5.0);
 		}
-		if (g_hlx_pid > 0) {
-			int status = 0;
-			if (waitpid(g_hlx_pid, &status, WNOHANG) == 0) {
-				kill(g_hlx_pid, SIGKILL);
-				waitpid(g_hlx_pid, &status, 0);
-			}
-			g_hlx_pid = 0;
+		if (!Common::ChildLauncher::Exited(g_hlx_child, 0) && !Common::ChildLauncher::Kill(g_hlx_child, 2000)) {
+			LogJson("{\"event\":\"error\",\"what\":\"the helper does not end after SIGKILL\"}");
 		}
 	};
 	struct Result {
 		bool ok = false;
 		~Result() { g_server_state = ok ? 2 : -1; }
 	} result;
-	if (g_upscaler.load() == static_cast<int>(UpscalerKind::Fsr3)) {
+	int  st     = 0; // the helper's wait status, once it has ended during the start
+	bool exited = false;
+	auto failed = [&](const char* why, int err) { // (before the layout reply; that and the import have their own line below)
+		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"%s\",\"errno\":%d,\"exited\":%d,\"exit_code\":%d,\"signal\":%d,\"ms\":%.0f}", why, err, exited ? 1 : 0,
+		        exited && WIFEXITED(st) ? WEXITSTATUS(st) : -1, exited && WIFSIGNALED(st) ? WTERMSIG(st) : 0, (MonoSec() - t_start) * 1e3);
+		cleanup();
+		return false;
+	};
+	if (in_process) {
 		// FSR 3.1.4 (Kyty): the in-process server, the same protocol over a socketpair.
 		s = Fsr3::Start([](const char* line) { LogJson("%s", line); });
-		if (s < 0) {
-			return false;
-		}
+		if (s < 0) return failed("fsr3_start", errno);
 	} else {
 		std::string spawned;
 		const char* path = std::getenv("KYTY_HLX_SOCKET"); // a server started by the launcher
+		const bool  ours = path == nullptr;
 		g_hlx_spawn_time.store(0); // (SpawnHlxServer sets it for its own)
-		if (path == nullptr) {
-			spawned = SpawnHlxServer();
+		if (ours) {
+			spawned = SpawnHlxServer(kind);
 			if (spawned.empty()) {
 				return false;
 			}
@@ -941,15 +994,21 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 		sockaddr_un addr {};
 		addr.sun_family = AF_UNIX;
 		std::strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
-		bool ok = false;
-		for (int i = 0; i < 400 && !ok; i++) { // the server may still be starting (Wine, vkd3d, HLX context)
+		bool ok  = false;
+		int  err = 0;
+		const double until = MonoSec() + kConnectLimitSec;
+		while (!ok && !exited && MonoSec() < until) { // the server may still be starting (Wine, vkd3d, HLX context)
 			ok = connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
-			if (!ok) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			if (ok) break;
+			err = errno;
+			if (ours) { // (the process is the server itself, hlx_connected's "process": once it has ended nobody will answer)
+				exited = Common::ChildLauncher::Exited(g_hlx_child, 50, &st);
+			} else {
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			}
 		}
-		if (!ok) {
-			cleanup();
-			return false;
-		}
+		if (exited) NoteHelperEnd(st);
+		if (!ok) return failed(exited ? "exited" : "connect_timeout", err);
 	}
 	WireLayout l {};
 	l.magic = kLayoutMagic;
@@ -967,8 +1026,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 		// (KYTY_PPSA38500_TEMPORAL) The display-referred scene is gamma-encoded; FidelityFX's LDR default is linear. FSR 4 (HLX FSR 4
 		// and Full) gets the perceptual-colour flag: PPSA38500's calibrated 0x79 becomes 0x158. DLSS (its LDR mode expects
 		// encoded colour already) and FSR 3.1.4 (Kyty) get 0x58, as without the switch. (David's 68c0ce0f5.)
-		const auto backend = static_cast<UpscalerKind>(g_upscaler.load());
-		l.flags = Temporal::DisplayFlags(l.flags, backend == UpscalerKind::Hlx || backend == UpscalerKind::HlxFull);
+		l.flags = Temporal::DisplayFlags(l.flags, kind == UpscalerKind::Hlx || kind == UpscalerKind::HlxFull);
 	} else if (CompositeLdr() && CompositeRouteWanted()) {
 		l.flags &= ~(0x1u | 0x20u); // (display-referred scene: no HDR, no auto exposure)
 	}
@@ -978,7 +1036,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 	// HLX pipelining: notes for any of the three switches, early start for its own. A server without them ignores pad.
 	// The in-process FSR 3.1 server gets none of it.
 	// (KYTY_NATIVE_PSSR=hlx-hdr: none of it either; its boundary is released at Done.)
-	const bool pipelining = g_upscaler.load() != static_cast<int>(UpscalerKind::Fsr3) && pssr_flags == 0;
+	const bool pipelining = !in_process && pssr_flags == 0;
 	l.pad = pipelining ? ((HlxPrerecordWanted() || EarlyReleaseWanted() || EarlyStartOn() ? Wire::kLayoutWantSubmitted : 0u) |
 	                      (EarlyStartOn() ? Wire::kLayoutEarlyStart : 0u))
 	                   : 0u;
@@ -988,10 +1046,8 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 		const auto& r = g_dev.region[kHlxOrder[k]];
 		l.r[k]        = {r.offset, r.w, r.h, r.pitch, r.format, r.bpp, 0};
 	}
-	if (send(s, &l, sizeof(l), MSG_NOSIGNAL) != sizeof(l)) {
-		cleanup();
-		return false;
-	}
+	const double t_connected = MonoSec();
+	if (send(s, &l, sizeof(l), MSG_NOSIGNAL) != sizeof(l)) return failed("layout_send", errno);
 	WireLayoutReply rep {};
 	char            ctl[CMSG_SPACE(sizeof(int) * 6)] {};
 	iovec           io {&rep, sizeof(rep)};
@@ -1002,7 +1058,16 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 	m.msg_controllen = sizeof(ctl);
 	int  fds[6]      = {-1, -1, -1, -1, -1, -1};
 	bool got         = false;
-	const ssize_t rn = recvmsg(s, &m, MSG_CMSG_CLOEXEC);
+	ssize_t      rn    = -1;
+	const double until = t_connected + kLayoutReplyLimitSec;
+	do { // (the time that is left each time: a signal does not start the limit again)
+		const double left = std::max(0.001, until - MonoSec());
+		timeval      wait {static_cast<time_t>(left), static_cast<suseconds_t>((left - std::floor(left)) * 1e6)};
+		setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+		rn = recvmsg(s, &m, MSG_CMSG_CLOEXEC);
+	} while (rn < 0 && errno == EINTR && MonoSec() < until);
+	const int    rn_errno  = rn < 0 ? errno : 0;
+	const double t_replied = MonoSec();
 	if ((rn == static_cast<ssize_t>(sizeof(rep)) || rn == static_cast<ssize_t>(Wire::kLayoutReplyV1)) && rep.status == 0) {
 		// (an older helper's reply ends before runs: unknown, G50)
 		const bool known = rn == static_cast<ssize_t>(sizeof(rep)) && rep.runs_magic == Wire::kRunsMagic;
@@ -1016,6 +1081,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 			got = true;
 		}
 	}
+	const bool fds_ok = got; // (what fails after this is the import)
 	if (got && DeferFreeOn()) ReapDeferredHlx(2.0); // (a stopped helper's imports at these addresses go first)
 	for (unsigned k = 0; k < 6 && got; k++) {
 		const unsigned i = kHlxOrder[k];
@@ -1033,17 +1099,28 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 		if (fd >= 0) close(fd); // KFD holds its own reference
 	}
 	if (!got) {
+		const bool late = rn < 0 && (rn_errno == EAGAIN || rn_errno == EWOULDBLOCK || rn_errno == EINTR);
+		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"%s\",\"errno\":%d,\"status\":%d,\"connect_ms\":%.0f,\"layout_ms\":%.0f,\"limit_ms\":%d}",
+		        late ? "layout_timeout" : rn < 0 ? "layout_recv" : rn == 0 ? "closed" : rep.status != 0 ? "layout_status" : !fds_ok ? "layout_reply" : "import", rn_errno,
+		        static_cast<int>(rep.status), (t_connected - t_start) * 1e3, (t_replied - t_connected) * 1e3, kLayoutReplyLimitSec * 1000);
 		cleanup();
 		return false;
 	}
 	timeval tv {0, 500000}; // a frame the server cannot finish in 0.5 s keeps the title's FSR3 output
 	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 	g_hlx = s;
-	LogJson("{\"event\":\"hlx_connected\",\"flags\":\"0x%x\",\"runs\":\"%s\"}", l.flags,
-	        g_hlx_runs.load() == Wire::kRunsVulkan ? "vulkan" : g_hlx_runs.load() == Wire::kRunsD3d12 ? "d3d12" : "unknown");
-	if (g_upscaler.load() == static_cast<int>(UpscalerKind::Hlx) && g_hlx_spawned_full.load() != 1) {
+	char comm[32] = ""; // (what the spawned process is by now: Wine's loader or the server itself, gaps.md G135)
+	if (FILE* c = g_hlx_child.pid > 0 ? std::fopen(("/proc/" + std::to_string(g_hlx_child.pid) + "/comm").c_str(), "r") : nullptr; c != nullptr) {
+		if (std::fgets(comm, sizeof(comm), c) != nullptr) comm[std::strcspn(comm, "\n\"\\")] = 0;
+		std::fclose(c);
+	}
+	LogJson("{\"event\":\"hlx_connected\",\"process\":\"%s\",\"flags\":\"0x%x\",\"runs\":\"%s\",\"connect_ms\":%.0f,\"layout_ms\":%.0f,\"import_ms\":%.0f}", comm, l.flags,
+	        g_hlx_runs.load() == Wire::kRunsVulkan ? "vulkan" : g_hlx_runs.load() == Wire::kRunsD3d12 ? "d3d12" : "unknown", (t_connected - t_start) * 1e3,
+	        (t_replied - t_connected) * 1e3, (MonoSec() - t_replied) * 1e3);
+	if (kind == UpscalerKind::Hlx) {
 		HlxTierStart(); // (HLX FSR 4 only: Full, DLSS and FSR 3.1 have no tiers)
 	}
+	g_hlx_last_release.store(MonoSec()); // (a stop before the first frame waits its second too: early copies may be queued)
 	result.ok = true;
 	return true;
 }
@@ -1466,6 +1543,11 @@ void Dump(const Snapshot& s, unsigned which) {
 	if (r.bytes == 0 || r.w == 0 || r.h == 0) {
 		return;
 	}
+	if (g_dev.staging.cpu == nullptr) { // (a Kyty upscaler: the inputs go into images shared with the helper, no staging buffer)
+		static std::atomic<bool> told {false};
+		if (!told.exchange(true)) LogJson("{\"event\":\"dump_refused\",\"why\":\"no staging buffer with this upscaler\"}");
+		return;
+	}
 	// Copied out first (tens of ms), then analysed on a thread of its own: the GPU waits on this boundary's gate
 	// until the Worker releases it, and statistics plus a PFM over 4K images take seconds (Demon's Souls stopped on
 	// the watchdog while a dump held its gate).
@@ -1682,6 +1764,12 @@ void PoolPromoteAsync() {
 		for (int i = 0; i < 100 && g_hlx_retire.load(); i++) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
 		}
+		if (GetMode() == Mode::Hlx && g_hlx_healthy.load() && g_dev.state.load() != -1) {
+			// A Kyty upscaler was chosen again meanwhile: FSR3's memory stays out, or it would come back beside the helper that
+			// starts now. (Decide asks for it again should that start fail.)
+			g_pool_state.store(2, std::memory_order_release);
+			return;
+		}
 		auto*    gem      = Libs::LibKernel::Memory::GetGemBacking();
 		uint32_t promoted = 0;
 		if (gem != nullptr) {
@@ -1719,6 +1807,7 @@ constexpr long     kFgGpuMiB       = 260;  // its GPU buffers (FidelityFX, image
 std::atomic<bool>  g_fg_paused {false};
 std::mutex     g_fg_status_mutex;
 std::string    g_fg_status;
+std::atomic<int> g_fg_changes {0}; // SetFrameGen calls: a choice in the menu ends the automatic watch
 long MemAvailableMiB() {
 	FILE* f = std::fopen("/proc/meminfo", "r");
 	if (f == nullptr) return -1;
@@ -1816,16 +1905,18 @@ bool GpuRoomFor(const MemState& m, long need_mib) {
 	return m.gpu < 0 || m.gpu_limit <= 0 || m.gpu + need_mib <= m.gpu_limit - 256;
 }
 void SetFgStatus(const std::string& s) {
-	{
-		std::lock_guard lock(g_fg_status_mutex);
-		if (g_fg_status == s) return;
-		g_fg_status = s;
-	}
-	// A pause (memory, pressure, HLX starting: inventory C1) is a fallback while it lasts (G47)
-	if (s.empty()) {
-		ImagePipeline::ClearFallback("framegen");
+	// The presenter's FgMemoryTick can come here with a wait it read before the menu switched frame generation off. SetFrameGen
+	// stores the mode before its own call, so with the mode read under the lock no wait outlives the switch.
+	std::lock_guard lock(g_fg_status_mutex);
+	const auto      mode  = static_cast<FrameGenMode>(g_framegen.load());
+	const bool      waits = !s.empty() && mode != FrameGenMode::Off;
+	g_fg_status           = waits ? s : std::string();
+	// A pause (memory, pressure, HLX starting: inventory C1) is a fallback while it lasts (G47). Each time: the same reason for
+	// another frame generation is news (ReportFallback drops the rest). A failure has a row of its own, "framegen".
+	if (!waits) {
+		ImagePipeline::ClearFallback("framegen_pause");
 	} else {
-		ImagePipeline::ReportFallback("framegen", FrameGenName(static_cast<FrameGenMode>(g_framegen.load())), "paused", s);
+		ImagePipeline::ReportFallback("framegen_pause", FrameGenName(mode), "paused", s, true);
 	}
 }
 struct FgState {
@@ -1892,10 +1983,12 @@ bool FgWanted() {
 }
 // The guide planes: for frame generation, or for the calibration (which reads them itself). MAKO FG's program reads
 // none; Kyty's MAKO FG runtime (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h) reads the depth and motion vectors.
+bool FgUsesGuides() {
+	return FgWanted() && (!IsMako(static_cast<FrameGenMode>(g_framegen.load(std::memory_order_relaxed))) ||
+	                      Libs::Graphics::MakoFrameGen::LocalSelected());
+}
 bool FgGuidesWanted() {
-	return (FgWanted() && (!IsMako(static_cast<FrameGenMode>(g_framegen.load(std::memory_order_relaxed))) ||
-	                       Libs::Graphics::MakoFrameGen::LocalSelected())) ||
-	       Calibrating();
+	return FgUsesGuides() || Calibrating();
 }
 // KYTY_FRAMEGEN_TRIM_CAL_PLANES=1 (dmorazasanchez, 4ef35f53): the calibration's two luminance planes per guide set only
 // when the guide buffer is made while the calibration still collects (Calibrating()), not for every profile with a
@@ -1961,13 +2054,18 @@ bool FgReady(const Snapshot& s) {
 			h = level.second;
 		}
 		std::thread([w, h, out_w, out_h] {
-			const bool ok = FgInit(w, h, out_w, out_h);
-			g_fg.state.store(ok ? 2 : -1, std::memory_order_release);
-			if (!ok) { // (inventory C2: off for the session, the menu still showed it on)
-				ImagePipeline::ReportFallback("framegen", FrameGenName(static_cast<FrameGenMode>(g_framegen.load())), "Off",
-				                              "its guide buffer could not be set up (see the log)");
-			}
+			g_fg.state.store(FgInit(w, h, out_w, out_h) ? 2 : -1, std::memory_order_release);
 		}).detach();
+	}
+	// Failed (FgInit logs why): off for the session, said once for each choice of frame generation. Not while the calibration
+	// alone wants the guides.
+	if (st == -1 && FgUsesGuides()) {
+		static std::atomic<int> told {-1};
+		const int               m   = g_framegen.load();
+		const int               key = g_fg_changes.load() * 16 + m; // (with the mode: SetFrameGen counts before it stores it)
+		if (told.exchange(key) != key) {
+			ImagePipeline::ReportFallback("framegen", FrameGenName(static_cast<FrameGenMode>(m)), "Off", "it could not start");
+		}
 	}
 	return st == 2;
 }
@@ -2778,11 +2876,21 @@ void FreeImports(const std::vector<uint64_t>& handles) {
 // Has the GPU written (at end of pipe) every ring's last reader id of `d`?
 bool RefsPassed(const DeferredImports& d) {
 	if (g_dev.control.cpu == nullptr) return true;
-	for (unsigned r = 0; r < 2; r++) {
+	for (unsigned r = 0; r < std::size(d.ref); r++) {
 		const uint32_t done = *reinterpret_cast<volatile uint32_t*>(g_dev.control.cpu + kRefDone + r * 4u);
 		if (d.ref[r] != 0 && static_cast<int32_t>(done - d.ref[r]) < 0) return false;
 	}
 	return true;
+}
+// Its marks, wanted and reached: graphics, compute, then the early copies on graphics and on compute.
+std::string RefsJson(const DeferredImports& d) {
+	std::string ref, done;
+	for (unsigned r = 0; r < std::size(d.ref); r++) {
+		const uint32_t v = g_dev.control.cpu != nullptr ? *reinterpret_cast<volatile uint32_t*>(g_dev.control.cpu + kRefDone + r * 4u) : 0u;
+		ref += (r != 0 ? "," : "") + std::to_string(d.ref[r]);
+		done += (r != 0 ? "," : "") + std::to_string(v);
+	}
+	return "\"ref\":[" + ref + "],\"done\":[" + done + "]";
 }
 // Frees the deferred sets the GPU is done with, and those past the bound. wait_s > 0 (a new helper is about to import
 // at the same addresses): waits up to wait_s for the GPU, then frees whatever is left.
@@ -2796,10 +2904,7 @@ void ReapDeferredHlx(double wait_s) {
 			const bool evicted = !passed && (now - it->since > kDeferredMaxSec || (wait_s > 0 && now - t0 >= wait_s));
 			if (passed || evicted) {
 				FreeImports(it->handles);
-				LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":%.0f,\"evicted\":%d,\"ref\":[%u,%u],\"done\":[%u,%u]}",
-				        (now - it->since) * 1e3, evicted ? 1 : 0, it->ref[0], it->ref[1],
-				        g_dev.control.cpu != nullptr ? *reinterpret_cast<volatile uint32_t*>(g_dev.control.cpu + kRefDone) : 0u,
-				        g_dev.control.cpu != nullptr ? *reinterpret_cast<volatile uint32_t*>(g_dev.control.cpu + kRefDone + 4u) : 0u);
+				LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":%.0f,\"evicted\":%d,%s}", (now - it->since) * 1e3, evicted ? 1 : 0, RefsJson(*it).c_str());
 				it = g_deferred.erase(it);
 			} else {
 				++it;
@@ -2826,24 +2931,23 @@ void TeardownHlx() {
 	if (DeferFreeOn() && !g_hlx_imports.empty()) {
 		DeferredImports d;
 		d.handles = g_hlx_imports;
-		d.ref[0]  = g_ref_last[0].load();
-		d.ref[1]  = g_ref_last[1].load();
+		for (unsigned r = 0; r < std::size(d.ref); r++) d.ref[r] = g_ref_last[r].load();
 		d.since   = MonoSec();
 		if (RefsPassed(d)) {
 			FreeImports(d.handles);
+			LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":0,\"evicted\":0,%s}", RefsJson(d).c_str());
 		} else {
 			{
 				std::lock_guard lock(g_deferred_mutex);
 				while (g_deferred.size() >= kDeferredMax) { // the bound: the oldest goes first
 					FreeImports(g_deferred.front().handles);
-					LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":%.0f,\"evicted\":1,\"ref\":[%u,%u],\"why\":\"full\"}",
-					        (MonoSec() - g_deferred.front().since) * 1e3, g_deferred.front().ref[0], g_deferred.front().ref[1]);
+					LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":%.0f,\"evicted\":1,%s,\"why\":\"full\"}",
+					        (MonoSec() - g_deferred.front().since) * 1e3, RefsJson(g_deferred.front()).c_str());
 					g_deferred.erase(g_deferred.begin());
 				}
 				g_deferred.push_back(d);
 			}
-			LogJson("{\"event\":\"hlx_deferred\",\"handles\":%zu,\"ref\":[%u,%u],\"done\":[%u,%u]}", d.handles.size(), d.ref[0], d.ref[1],
-			        *reinterpret_cast<volatile uint32_t*>(g_dev.control.cpu + kRefDone), *reinterpret_cast<volatile uint32_t*>(g_dev.control.cpu + kRefDone + 4u));
+			LogJson("{\"event\":\"hlx_deferred\",\"handles\":%zu,%s}", d.handles.size(), RefsJson(d).c_str());
 		}
 	} else {
 		FreeImports(g_hlx_imports);
@@ -2854,19 +2958,10 @@ void TeardownHlx() {
 	// helper never overlaps it.
 	const double t0 = MonoSec();
 	Fsr3::Join(5.0); // (the in-process FSR 3.1 server, when it was the one: its thread releases its device)
-	if (g_hlx_pid > 0) {
-		for (;;) {
-			int        status = 0;
-			const auto r      = waitpid(g_hlx_pid, &status, WNOHANG);
-			if (r == g_hlx_pid || r < 0) break;
-			if (MonoSec() - t0 > 5.0) {
-				kill(g_hlx_pid, SIGKILL);
-				waitpid(g_hlx_pid, &status, 0);
-				break;
-			}
-			std::this_thread::sleep_for(std::chrono::milliseconds(20));
-		}
-		g_hlx_pid = 0;
+	if (int st = 0; Common::ChildLauncher::Exited(g_hlx_child, 5000, &st)) {
+		NoteHelperEnd(st);
+	} else if (!Common::ChildLauncher::Kill(g_hlx_child, 2000)) {
+		LogJson("{\"event\":\"error\",\"what\":\"the helper does not end after SIGKILL\"}");
 	}
 	for (bool alive = true; alive && MonoSec() - t0 < 5.0;) { // the server process proper (Wine's loader may differ)
 		alive = false;
@@ -2889,8 +2984,9 @@ void TeardownHlx() {
 	g_dev.ok = false;
 	g_fit_out_extent.store(false);
 	g_server_state.store(0);
-	g_hlx_retire.store(false);
+	// (the state first: with the request cleared before it, a frame could still be admitted to the helper that is gone)
 	g_dev.state.store(0, std::memory_order_release); // set up again (a new helper) when HLX is wanted next
+	g_hlx_retire.store(false);
 	LogJson("{\"event\":\"hlx_stopped\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", (MonoSec() - t0) * 1e3,
 	        before, MemAvailableMiB());
 }
@@ -2898,9 +2994,15 @@ void TeardownHlx() {
 // unpack (it reads the shared output right after its release) has long run.
 void MaybeRetireHlx() {
 	if (DeferFreeOn()) ReapDeferredHlx(0);
-	if (!g_hlx_retire.load() || g_dev.state.load(std::memory_order_acquire) != 2) {
-		if (g_hlx_retire.load() && g_dev.state.load() != 1) g_hlx_retire.store(false); // nothing running
-		return;
+	switch (HelperPolicy::StopStep(g_hlx_retire.load(), g_dev.state.load(std::memory_order_acquire))) { // (the state once: a start may end meanwhile)
+		case HelperPolicy::Stop::Keep: return;
+		case HelperPolicy::Stop::Clear: {
+			int failed = -1; // (a start that failed after another choice was made: that choice has not been tried)
+			if (g_dev.state.compare_exchange_strong(failed, 0)) g_server_state.store(0); // (the status and the notice read both)
+			g_hlx_retire.store(false);
+			return;
+		}
+		case HelperPolicy::Stop::Check: break;
 	}
 	{
 		std::lock_guard g(g_mutex);
@@ -2954,7 +3056,7 @@ void Worker() {
 			s.p[0x718] = 1u;
 		}
 		f.reset        = s.Field<uint8_t>(0x718);
-		const int up   = g_upscaler.load();
+		const int up   = g_hlx_kind.load(); // (not the choice: a frame let in before a change still goes to the old helper)
 		f.backend      = up == static_cast<int>(UpscalerKind::HlxDlss) ? Wire::kBackendHlxDlss
 		                 : up == static_cast<int>(UpscalerKind::Fsr3)  ? Wire::kBackendFsr3
 		                                                               : Wire::kBackendHlxFsr4;
@@ -3235,6 +3337,10 @@ void Worker() {
 			if (ok) {
 				// Ready means a completed frame, not merely a request sent to the helper.
 				g_hlx_backend.store(static_cast<int>(f.backend));
+				if (first) { // (it builds the network and its pipelines while this frame's gate is held)
+					LogJson("{\"event\":\"hlx_first_frame\",\"invocation\":%llu,\"backend\":%d,\"ms\":%.0f}", static_cast<unsigned long long>(s->id),
+					        static_cast<int>(f.backend), rt);
+				}
 				g_last_hlx_ms = d.gpu_ms_hlx;
 				n++;
 				win_n++;
@@ -3267,14 +3373,9 @@ void Worker() {
 				        "\"reply_id\":%llu,\"waited_ms\":%.1f,\"limit_ms\":%d}",
 				        static_cast<unsigned long long>(s->id), avail, why, send_ok && last_got >= 0 ? 0 : io_errno, static_cast<int>(d.status),
 				        static_cast<unsigned long long>(d.id), rt, first ? 15000 : 500);
-				if (avail >= 0 && avail < 200) {
-					std::lock_guard lock(g_up_note_mutex);
-					g_up_note = std::string(UpscalerName(static_cast<UpscalerKind>(g_upscaler.load()))) +
-					            " stopped: the system ran out of memory. The game's own upscaler is running; select it again to retry.";
-				}
 				g_hlx_healthy.store(false); // FSR3 runs again from the next invocation on
 				g_hlx_good.store(0);
-				g_hlx_retire.store(true);  // and the helper's memory goes
+				RequestHlxStop();  // and the helper's memory goes
 			} else if (g_hlx_good.fetch_add(1) + 1 >= 180 && s->stage != kPssrStage) {
 				PoolDemoteAsync(); // FSR3's working memory has been idle for ~3 s
 			}
@@ -3317,6 +3418,13 @@ void StartWorker() {
 	static std::once_flag once;
 	std::call_once(once, [] { std::thread(Worker).detach(); });
 }
+// Asks for the running helper to go: MaybeRetireHlx, on the worker, once no frame of it is in flight. The worker is started
+// here too: it otherwise starts with the first frame a route hands over, and a stop asked for before that was never carried
+// out (dmorazasanchez's RequestHlxRetirement; gaps.md G132).
+void RequestHlxStop() {
+	g_hlx_retire.store(true);
+	StartWorker();
+}
 // KYTY_HLX_PRERECORD: the translator has reached a gated boundary (its jobs are in the translated buffer, the GPU has
 // not run them yet): the worker may have the helper record the frame now. The queue holds at most one such hint per
 // boundary and the worker keeps at most one recorded frame (prepared_id).
@@ -3346,7 +3454,6 @@ std::atomic<int>  g_auto_framegen {0};
 // KYTY_FRAMEGEN=auto: FSR 3 2x paces the title at half the refresh rate, so it starts only for a title that stays
 // below kFgAutoBelowFps real frames a second with its upscaler running (a 60 FPS title keeps its own frames).
 std::atomic<bool> g_fg_when_slow {false};
-std::atomic<int>  g_fg_changes {0}; // SetFrameGen calls: a choice in the menu ends the automatic watch
 constexpr double  kFgAutoBelowFps = 50.0;
 
 // The per-game profile of the frontend (SharpEmu bridge) passes KYTY_UPSCALER=game|hlx_fsr4 and
@@ -3463,7 +3570,7 @@ void LoadSettings() {
 	if (Prof().taa_dynamic_framegen_only && g_framegen.load() == static_cast<int>(FrameGenMode::Fsr3)) {
 		g_framegen = static_cast<int>(FrameGenMode::Fsr3Dynamic);
 		ImagePipeline::ReportFallback("framegen_cadence", FrameGenName(FrameGenMode::Fsr3), FrameGenName(FrameGenMode::Fsr3Dynamic),
-		                              "this game's profile takes FSR 3.1.4 FG in the dynamic mode only"); // (G47 C9)
+		                              "this game supports only the dynamic mode"); // (G47 C9)
 	}
 	if (const int l = RrCompositeLevel(); l > 0) { // the render mode table's size, whatever a preset line asked
 		g_level  = l;
@@ -3606,13 +3713,12 @@ const char* PresetName(Preset p) {
 	}
 }
 const char* UpscalerName(UpscalerKind u) {
-	// The title's own upscaler, whatever it is. What it is shows only where a usable profile says so: its TAA for a
-	// taa_paths_v1 profile, else the FSR3 passes the profile matched. Without a profile Kyty does not know.
+	// The catalog's labels (beta/image-options.json). Which upscaler the game has is in the log's fingerprint line.
 	if (u == UpscalerKind::Hlx) return "HLX FSR 4.1.2 Lite";
 	if (u == UpscalerKind::HlxDlss) return "HLX DLSS (Model E)";
 	if (u == UpscalerKind::Fsr3) return "FSR 3.1.4 (Kyty)";
 	if (u == UpscalerKind::HlxFull) return "HLX FSR 4.1.2 Full";
-	return !Prof().usable ? "Game default" : Prof().taa ? "Game default (TAA)" : "Game default (FSR3)";
+	return "Game's own";
 }
 bool UpscalerAvailable(UpscalerKind u) {
 	return u != UpscalerKind::HlxFull || !HlxFullMissing();
@@ -3868,6 +3974,9 @@ void SetDespeckle(int mode) {
 bool CompositeSdrOnly() {
 	return Prof().taa_composite_hash != 0 && Prof().taa_composite_hash_hdr == 0;
 }
+bool GameStretches() {
+	return Prof().taa_composite_hash != 0;
+}
 bool FullAskedMissing() {
 	return g_full_missing.load();
 }
@@ -3896,13 +4005,8 @@ void ApplySettings(const Settings& in) {
 		return v != nullptr && v[0] == '1';
 	}();
 	if (!UpscalerAvailable(in.upscaler)) { // (the menu does not offer it then)
-		{
-			std::lock_guard lock(g_up_note_mutex);
-			g_up_note = std::string(UpscalerName(in.upscaler)) + " is not in this HelixSR release (no dlls/hlx-full).";
-		}
+		RefuseUpscaler(in.upscaler, kFullNotHere);
 		LogJson("{\"event\":\"settings\",\"refused\":\"%s\",\"why\":\"missing\"}", UpscalerName(in.upscaler));
-		ImagePipeline::ReportFallback("upscaler", UpscalerName(in.upscaler), UpscalerName(static_cast<UpscalerKind>(g_upscaler.load())),
-		                              "not in this Kyty or HelixSR release");
 		return;
 	}
 	if (in.upscaler != UpscalerKind::Game && static_cast<int>(in.upscaler) != g_upscaler.load() &&
@@ -3912,17 +4016,9 @@ void ApplySettings(const Settings& in) {
 		const long     need     = HlxNeedMiB(in.output_h);
 		const long fg_gtt = FgWanted() ? FgGpuMiB() : 0; // (it steps aside while the helper starts)
 		if (!GpuRoomFor(ms, need - (PoolBlocksFsr3() ? 0 : 224) - fg_gtt)) { // (FSR3's histories go first: 224 MB)
-			char why[256];
-			std::snprintf(why, sizeof(why), "%s would take GPU buffers past the kernel's limit (%ld of %ld MB in use, about %ld MB more needed).",
-			              UpscalerName(in.upscaler), ms.gpu, ms.gpu_limit, need - 224);
-			{
-				std::lock_guard lock(g_up_note_mutex);
-				g_up_note = why;
-			}
+			RefuseUpscaler(in.upscaler, "there is not enough memory for it right now");
 			LogJson("{\"event\":\"settings\",\"refused\":\"%s\",\"why\":\"gpu_limit\",\"gpu_mib\":%ld,\"gpu_limit_mib\":%ld}", UpscalerName(in.upscaler),
 			        ms.gpu, ms.gpu_limit);
-			ImagePipeline::ReportFallback("upscaler", UpscalerName(in.upscaler), UpscalerName(static_cast<UpscalerKind>(g_upscaler.load())),
-			                              "the GPU memory limit (" + std::to_string(ms.gpu) + " of " + std::to_string(ms.gpu_limit) + " MiB in use)");
 			return;
 		}
 		if (free_mib >= 0) { // (every start: a few seconds of the stand-in output are fine, the lower peak is not optional)
@@ -3932,17 +4028,9 @@ void ApplySettings(const Settings& in) {
 				for (const auto& r: g_pool.ranges) reclaim += static_cast<long>((r.second - r.first) >> 20u);
 			}
 			if (refuse && free_mib + reclaim < need) {
-				char why[256];
-				std::snprintf(why, sizeof(why), "Not enough free memory to start %s: %ld MB free (%ld MB more from FSR3), about %ld MB needed.",
-				              UpscalerName(in.upscaler), free_mib, reclaim, need);
-				{
-					std::lock_guard lock(g_up_note_mutex);
-					g_up_note = why;
-				}
+				RefuseUpscaler(in.upscaler, "there is not enough memory for it right now");
 				LogJson("{\"event\":\"settings\",\"refused\":\"%s\",\"why\":\"memory\",\"available_mib\":%ld,\"reclaimable_mib\":%ld}",
 				        UpscalerName(in.upscaler), free_mib, reclaim);
-				ImagePipeline::ReportFallback("upscaler", UpscalerName(in.upscaler), UpscalerName(static_cast<UpscalerKind>(g_upscaler.load())),
-				                              "not enough free memory (" + std::to_string(free_mib) + " MiB)");
 				return;
 			}
 			PoolDemoteAsync(); // room first (FSR3 is skipped from now on; it comes back if HLX fails or is switched off)
@@ -3951,37 +4039,47 @@ void ApplySettings(const Settings& in) {
 			        UpscalerName(in.upscaler), free_mib, reclaim, need);
 		}
 	}
-	{
-		std::lock_guard lock(g_up_note_mutex);
-		g_up_note.clear();
+	if (static_cast<int>(in.upscaler) != g_upscaler.load()) { // (not at a render size's change: that comes here too)
+		g_full_missing = false; // (another choice: Full is no longer the one asked)
+		ForgetRefusal();
+		g_composite_refused = 0;
 	}
-	if (static_cast<int>(in.upscaler) != g_upscaler.load()) g_full_missing = false; // (another choice: Full is no longer the one asked)
 	const int output_h = HlxOutputHeight(in.output_h);
 	int       level    = in.preset == Preset::Custom ? in.level : PresetLevelFor(in.preset, TargetHeight(in.upscaler, output_h));
 	if (const int l = RrCompositeLevel(); l > 0) level = l; // (the render mode table's size holds until the next start)
-	if (static_cast<int>(in.upscaler) != g_upscaler.load() && g_dev.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0) {
-		g_hlx_retire.store(true); // the running helper goes: another network gets a fresh one, the title's FSR3 none
-	}
-	if (in.upscaler != UpscalerKind::Game && g_dev.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0 &&
-	    (level != g_level.load() || output_h != g_output_h.load())) {
-		g_hlx_retire.store(true); // the helper's textures and network are sized for the render and output sizes
-	}
-	if (in.upscaler != UpscalerKind::Game && static_cast<int>(in.upscaler) != g_upscaler.load()) {
-		g_hlx_healthy.store(true); // a new attempt after a failure
-		int failed = -1;
-		g_dev.state.compare_exchange_strong(failed, 0);
-		g_hlx_reset = true; // the other network starts its own history
-	}
+	// A helper goes, running or still starting, when the choice is no longer the one it was started for: another network gets a
+	// fresh one, the title's FSR3 none, and its textures and network are sized for the render and output sizes. Asked for
+	// before the new choice is stored (no frame of it goes to the old helper) and after (a stop that ended in between has
+	// cleared the first request, and a start may have read the old choice). At worst one restart too many.
+	const bool other   = static_cast<int>(in.upscaler) != g_upscaler.load();
+	const bool changed = other || (in.upscaler != UpscalerKind::Game && (level != g_level.load() || output_h != g_output_h.load()));
+	const auto stop_old = [&] {
+		if (HelperPolicy::StopNeeded(changed, g_dev.state.load(std::memory_order_acquire))) RequestHlxStop();
+	};
+	stop_old();
 	if (level != g_level.load()) g_hlx_reset = true;
 	g_upscaler  = static_cast<int>(in.upscaler);
 	g_preset    = static_cast<int>(in.preset);
 	g_level     = level;
 	g_output_h  = output_h;
+	if (in.upscaler != UpscalerKind::Game && other) { // (after the choice is stored: a start from here on is the new one's)
+		g_hlx_healthy.store(true); // a new attempt after a failure
+		g_hlx_no_room.store(false);
+		int failed = -1;
+		if (g_dev.state.compare_exchange_strong(failed, 0)) g_server_state.store(0); // (the status and the notice read both)
+		g_hlx_reset = true; // the other network starts its own history
+	}
+	stop_old();
 	// (live: the next frame's) A sharpness other than the one in use is the former menu's FSR 3.1 row (KYTY_MENU_LEGACY).
 	if (in.sharpness != g_sharpness.load()) Libs::Graphics::PostFx::SetSharpenStep(in.sharpness >= 0 && in.sharpness <= 10 ? in.sharpness : -1, false);
 	ApplySharpen();
 	LogJson("{\"event\":\"settings\",\"upscaler\":\"%s\",\"preset\":\"%s\",\"level\":%d,\"output_h\":%d,\"sharpness\":%d}",
 	        UpscalerName(in.upscaler), PresetName(in.preset), level, output_h, g_sharpness.load());
+}
+
+void ClearRefusal() {
+	ForgetRefusal();
+	g_full_missing = false;
 }
 
 namespace {
@@ -4002,6 +4100,14 @@ std::mutex            g_check_mutex;
 std::string           g_check_reason; // the last rejection or mismatch
 std::array<uint32_t, kResCount> g_check_formats {};
 uint32_t              g_check_render = 0, g_check_output = 0;
+// (gaps.md G109, Temporal::JitterPlausible) TAA frames in a row refused for their jitter; kJitterRefusedShown of them are said on
+// screen. g_jitter_why, the reason the log gets, keeps the first value of a run of refusals.
+constexpr unsigned    kJitterRefusedShown = 120;
+std::atomic<unsigned> g_jitter_refused {0};
+std::string           g_jitter_why; // under g_check_mutex
+bool JitterRefused() {
+	return g_jitter_refused.load(std::memory_order_relaxed) >= kJitterRefusedShown;
+}
 
 bool RuntimeVerified() {
 	return g_runtime_verified.load(std::memory_order_acquire);
@@ -4143,7 +4249,12 @@ void NoteFailure(bool mismatch, std::string why) {
 	}
 	SetCheckReason(std::move(why));
 	if (!RuntimeVerified() && g_rejected_n.load() + g_mismatch_n.load() >= kFailRecord && !g_fail_written.exchange(true)) {
-		LogJson("{\"event\":\"runtime_check\",\"verified\":0,\"verified_invocations\":%d}", g_verified_n.load());
+		std::string reason;
+		{
+			std::lock_guard lock(g_check_mutex);
+			reason = g_check_reason;
+		}
+		LogJson("{\"event\":\"runtime_check\",\"verified\":0,\"verified_invocations\":%d,\"reason\":\"%s\"}", g_verified_n.load(), reason.c_str());
 		std::thread([] { WriteRuntimeResults(false); }).detach();
 	}
 }
@@ -4166,92 +4277,111 @@ void NoteInvocation(const Snapshot& s) {
 		OnVerified();
 	}
 }
+
+// What runs instead of the upscaler asked for (FallbackTick, Status). `running` "": it runs as asked; `waits`: ends by itself
+// or at the next start; `first`: the upscaler has not started yet. The texts are the player's: the causes are in the log
+// (runtime_check, pssr_packet, composite_route_waits, hlx_failed, hlx_start_failed).
+struct UpState {
+	std::string asked, running, why;
+	bool        waits = false, first = false;
+};
+UpState UpscalerState() {
+	const auto        up           = static_cast<UpscalerKind>(g_upscaler.load());
+	const bool        pssr         = Loader::PssrUnlock::Enabled();
+	const bool        full_missing = g_full_missing.load();
+	const std::string instead      = pssr ? kPlainScaling : UpscalerName(UpscalerKind::Game);
+	UpState           st;
+	st.asked = UpscalerName(full_missing ? UpscalerKind::HlxFull : up);
+	const auto runs = [&st](std::string running, std::string why, bool waits = false, bool first = false) {
+		st.running = std::move(running);
+		st.why     = std::move(why);
+		st.waits   = waits;
+		st.first   = first;
+		return st;
+	};
+	// Both routes: the upscaler's program is not there (nullptr: it is, or it starts)
+	bool        set_up_later = false;
+	const char* gone         = nullptr;
+	if (up == UpscalerKind::HlxDlss && HlxDlssMissing()) {
+		set_up_later = true;
+		gone         = "Kyty sets it up at the next game start (about 5 minutes, needs internet)";
+	} else if (!g_hlx_healthy.load()) {
+		gone = g_hlx_no_room.load() ? "there was not enough memory for it" : "it stopped by itself";
+	} else if (g_server_state.load() == -1 || g_dev.state.load() == -1) {
+		gone = up != UpscalerKind::Fsr3 && HlxNotSetUp() ? "its files are missing" : g_hlx_no_room.load() ? "there was not enough memory for it" : "it could not start";
+	}
+	if (pssr) {
+		if (!PssrSession()) return st; // (KYTY_NATIVE_PSSR=linear or probe, a diagnostic: no upscaler is meant to run)
+		// The spatial pass writes a frame the upscaler does not take: for more than 5 s it is said, a start at once.
+		const int64_t     since   = g_pssr_spatial_since_ms.load();
+		const char* const r       = g_pssr_spatial_reason.load();
+		const bool        spatial = since != 0 && r != nullptr;
+		const bool        lasts   = spatial && MonoSec() - static_cast<double>(since) / 1e3 >= 5.0;
+		const auto        is      = [r](const char* code) { return std::strcmp(r, code) == 0; };
+		if (up == UpscalerKind::Game) {
+			return lasts ? runs(instead, "with PSSR the game has no upscaler of its own. Choose another Upscaler") : st;
+		}
+		if (gone != nullptr) return runs(instead, gone, set_up_later);
+		const int64_t unwritten = g_pssr_unwritten_ms.load();
+		if (unwritten < 0) return runs("no upscaler yet", "it starts with the game's first 3D scene", true, true);
+		if (unwritten >= 5000) return runs("Off", "it can't use this game's PSSR picture"); // (nothing stands in: the pssr_packet line has why)
+		if (!spatial && g_pssr_frames.load() == 0) return runs("no upscaler yet", "", true, true); // (packets, none written so far)
+		if (spatial && is("starting")) return runs(instead, "", true, true);
+		if (lasts) {
+			if (is("memory")) return runs(instead, kWaitsMemory, true);
+			if (is("contract")) return runs(instead, "it can't use this game's PSSR picture");
+			if (is("settings")) return runs(instead, "the chosen Frame generation does not work with PSSR");
+			if (is("layout") || is("unavailable")) return runs(instead, "it is restarting", true);
+			return runs(instead, "it can't keep up with the game right now", true); // (busy, pack)
+		}
+	} else {
+		if (up == UpscalerKind::Game || !TitleSupported()) return st;
+		if (!RuntimeVerified()) { // (a check that failed can still pass later: both are asked)
+			if (g_fail_written.load()) return runs(instead, "Kyty's upscalers can't read this game's picture");
+			return runs(instead, "it starts with the game's first 3D scene", true, true);
+		}
+		if (gone != nullptr) return runs(instead, gone, set_up_later);
+		// (before the start's state: the composite route asks for the device only with a size it takes)
+		if (CompositeSdrOnly() && g_title_hdr.load() && GetMode() == Mode::Hlx) {
+			return runs(instead, "Kyty's upscalers work only without HDR in this game");
+		}
+		if (const uint32_t size = g_composite_refused.load(); size != 0 && CompositeRouteWanted()) {
+			return runs(instead, "this scene is " + std::to_string(size >> 16u) + "x" + std::to_string(size & 0xffffu) + ", a size it can't take", true);
+		}
+		if (JitterRefused()) return runs(instead, kUnusable, true);
+		if (Calibrating()) return runs(instead, "Kyty is learning this game's picture, about a minute of play", true);
+		if (g_dev.state.load() != 2) return runs(instead, "", true, true);
+	}
+	return full_missing ? runs(UpscalerName(UpscalerKind::Hlx), kFullNotHere) : st;
+}
 } // namespace
 
 std::string Status() {
-	if (!TitleSupported()) {
-		if (!Prof().why.empty()) return "Not available for this game: " + Prof().why;
-		return "Not available for this game: no verified upscaler contract for this executable.";
+	if (!Loader::PssrUnlock::Enabled() && !TitleSupported()) return "";
+	const auto     up    = static_cast<UpscalerKind>(g_upscaler.load());
+	const bool     runs  = up != UpscalerKind::Game && UpscalerState().running.empty(); // (a Kyty upscaler, as asked)
+	const uint32_t o     = g_last_output.load();
+	std::string    out;
+	const auto     add = [&out](const std::string& text) { out += (out.empty() ? "" : " ") + text; };
+	if (const float ms = g_last_hlx_ms.load(); runs && ms > 0.0f) {
+		char line[64];
+		std::snprintf(line, sizeof(line), "The upscaler takes %.1f ms a frame.", static_cast<double>(ms));
+		add(line);
 	}
-	if (!RuntimeVerified()) {
-		char line[256];
-		const std::string why = [] {
-			std::lock_guard lock(g_check_mutex);
-			return g_check_reason;
-		}();
-		if (g_fail_written.load()) {
-			std::snprintf(line, sizeof(line), "%s kept: the live inputs did not match the profile (%s).", UpscalerName(UpscalerKind::Game), why.c_str());
-		} else {
-			std::snprintf(line, sizeof(line), "%sChecking the game's upscaler inputs (%d/%d)...", g_auto.load() ? "Automatic: " : "",
-			              std::min(g_verified_n.load(), kVerifyNeeded), kVerifyNeeded);
-		}
-		return line;
+	if (Prof().drs && g_level.load() >= 0 && o != 0 && o != ((3840u << 16u) | 2160u)) { // (as ApplyLevel)
+		add("Render resolution has no effect here: the game's output is not 4K.");
 	}
-	{
-		std::lock_guard lock(g_up_note_mutex);
-		if (!g_up_note.empty()) {
-			return g_up_note;
-		}
+	if (runs && up == UpscalerKind::Hlx && !HlxTierNote().empty()) { // (HelixSR's skip list; the hlx_tier line has the set)
+		add("A slower version runs: a game once ended while the fast one was being prepared. To try it again: Decky, Flags, Upscaler.");
 	}
-	const uint32_t r = g_last_render.load(), o = g_last_output.load();
-	const char*    hlx = UpscalerName(static_cast<UpscalerKind>(g_upscaler.load()));
-	const auto     target = TargetSize();
-	char           size[96];
-	if (GetMode() == Mode::Hlx && target.first != 0 && target.first != (o >> 16u)) {
-		std::snprintf(size, sizeof(size), "%ux%u -> %ux%u -> %ux%u", r >> 16u, r & 0xffffu, target.first, target.second, o >> 16u, o & 0xffffu);
-	} else {
-		std::snprintf(size, sizeof(size), "%ux%u -> %ux%u", r >> 16u, r & 0xffffu, o >> 16u, o & 0xffffu);
-	}
-	char line[256];
-	if (o != 0 && o != ((3840u << 16u) | 2160u) && g_level.load() >= 0) {
-		std::snprintf(line, sizeof(line), "%s, %s. Render presets need 3840x2160 output: the game chooses the resolution.",
-		              GetMode() == Mode::Hlx ? hlx : UpscalerName(UpscalerKind::Game), size);
-	} else if (GetMode() != Mode::Hlx) {
-		std::snprintf(line, sizeof(line), "%s, %s", UpscalerName(UpscalerKind::Game), size);
-	} else if (static_cast<UpscalerKind>(g_upscaler.load()) == UpscalerKind::HlxDlss && HlxDlssMissing()) {
-		std::snprintf(line, sizeof(line), "%s is not set up on this PC yet: the next game start sets it up (a few "
-		              "minutes, needs internet). %s is running", hlx, UpscalerName(UpscalerKind::Game));
-	} else if (!g_hlx_healthy.load()) {
-		std::snprintf(line, sizeof(line), "%s stopped after an error; %s is running (%s)", hlx, UpscalerName(UpscalerKind::Game), size);
-	} else if (g_server_state.load() == -1 || g_dev.state.load() == -1) {
-		std::snprintf(line, sizeof(line), "%s could not start (see %s); %s is running", hlx,
-		              static_cast<UpscalerKind>(g_upscaler.load()) == UpscalerKind::Fsr3 ? "the emulator log, fsr3_error" : "logs/hlx_server-*.log",
-		              UpscalerName(UpscalerKind::Game));
-	} else if (Calibrating()) {
-		std::snprintf(line, sizeof(line), "%s: measuring this game's TAA (first run only, about a minute of play): game TAA meanwhile", hlx);
-	} else if (g_dev.state.load() != 2) {
-		std::snprintf(line, sizeof(line), "Starting %s (first start compiles shaders)...", hlx);
-	} else if (const std::string tier = static_cast<UpscalerKind>(g_upscaler.load()) == UpscalerKind::Hlx ? HlxTierNote() : std::string();
-	           !tier.empty()) { // "HLX FSR 4 on tier 1 (skip list), ...": HelixSR left out a faster set (HLX_FSR_skip.txt)
-		std::snprintf(line, sizeof(line), "%s on %s, %s, %.1f ms", hlx, tier.c_str(), size, static_cast<double>(g_last_hlx_ms.load()));
-	} else {
-		std::snprintf(line, sizeof(line), "%s, %s, %.1f ms", hlx, size, static_cast<double>(g_last_hlx_ms.load()));
-	}
-	return line;
+	return out;
 }
 
-// The PSSR route with a Kyty upscaler asked and no HLX frame for a while: why its spatial path (scale4_a0) writes the
-// frames instead, else nullptr. 5 s of them in a row (30 s while the helper starts: its first start compiles shaders).
-const char* PssrSpatialWhy() {
-	const int64_t since = g_pssr_spatial_since_ms.load();
-	const char*   r     = g_pssr_spatial_reason.load();
-	if (since == 0 || r == nullptr) return nullptr;
-	const double  held     = MonoSec() - static_cast<double>(since) / 1e3;
-	const bool    starting = std::strcmp(r, "starting") == 0;
-	if (held < (starting ? 30.0 : 5.0)) return nullptr;
-	if (starting) return "the HLX helper is still starting";
-	if (std::strcmp(r, "memory") == 0) return "not enough free memory for the HLX helper";
-	if (std::strcmp(r, "contract") == 0) return "the game's PSSR inputs are outside what HLX takes";
-	if (std::strcmp(r, "settings") == 0) return "the frame generation chosen does not run on the PSSR route";
-	if (std::strcmp(r, "layout") == 0) return "the HLX helper is set up again and again for the game's sizes";
-	if (std::strcmp(r, "unavailable") == 0) return "the HLX helper stopped or is being replaced";
-	return "the frames could not be handed to the HLX helper"; // (busy, pack)
-}
-
-// The upscaler row's fallback (gaps.md G47): what runs when it is not the upscaler asked for, from the same state
-// Status() reads, into ImagePipeline's store (the menu's status line, notice and plan file); cleared when it runs as
-// asked. The Sharpening row follows what runs (inventory F1): with the title's own upscaler running in place of Kyty's,
-// PostFX CAS takes the step; back on Kyty's, its own sharpening again. Window thread, every half second at most.
+// The upscaler row's fallback (gaps.md G47): UpscalerState or a refusal of ApplySettings into ImagePipeline's store (the
+// menu's header, notice and plan file); cleared when it runs as asked. The only place that reports or clears the row. The
+// Sharpening row follows what runs (inventory F1): with the title's own upscaler running in place of Kyty's, PostFX CAS
+// takes the step; back on Kyty's, its own sharpening again. From the menu's tick (presents and direct flips), every half
+// second at most.
 void FallbackTick() {
 	using Clock = std::chrono::steady_clock;
 	static Clock::time_point last {};
@@ -4260,39 +4390,17 @@ void FallbackTick() {
 	const bool pssr_route = Loader::PssrUnlock::Enabled(); // (a title with the route and no upscaler profile: its notice only)
 	if (now - last < std::chrono::milliseconds(500) || (!TitleSupported() && !pssr_route)) return;
 	last                 = now;
+	if (pssr_route) EnsureTaaSettings(); // (the upscaler the settings choose, before the first packet)
 	const auto  up       = static_cast<UpscalerKind>(g_upscaler.load());
 	// (taa.upsampling_shader_hashes) the engine's TAA upsampling follows the upscaler asked for: on with Kyty's, so it
 	// writes at the output size; the game's own value with the game's.
 	if (!Prof().taa_upsampling_hashes.empty()) Loader::RenderDrsBounds::WantUpsampling(up != UpscalerKind::Game);
-	const char* asked    = g_full_missing.load() ? UpscalerName(UpscalerKind::HlxFull) : UpscalerName(up);
-	const char* game     = UpscalerName(UpscalerKind::Game);
-	std::string running, why;
-	if (up != UpscalerKind::Game) {
-		if (const char* w = pssr_route ? PssrSpatialWhy() : nullptr; w != nullptr) {
-			running = "Kyty's spatial upscale (bicubic)", why = w;
-		} else if (!TitleSupported()) {
-			// (the PSSR route alone: none of the profile's checks below)
-		} else if (!RuntimeVerified() && g_fail_written.load()) {
-			std::lock_guard lock(g_check_mutex);
-			running = game, why = "the live inputs did not match the profile (" + g_check_reason + ")";
-		} else if (!RuntimeVerified()) {
-			// (the self-check runs: the title's own meanwhile, as designed; not a fallback yet)
-		} else if (up == UpscalerKind::HlxDlss && HlxDlssMissing()) {
-			running = game, why = "HLX DLSS is not set up yet (the next start sets it up)";
-		} else if (!g_hlx_healthy.load()) {
-			running = game, why = "it stopped after an error";
-		} else if (g_server_state.load() == -1 || g_dev.state.load() == -1) {
-			running = game, why = "it could not start";
-		} else if (Calibrating()) {
-			running = game, why = "measuring this game's TAA (first run only, about a minute)";
-		} else if (const std::string tier = up == UpscalerKind::Hlx ? HlxTierNote() : std::string(); !tier.empty()) {
-			running = std::string(asked) + " on " + tier, why = "HelixSR's skip list (HLX_FSR_skip.txt)";
-		} else if (CompositeSdrOnly() && g_title_hdr.load() && GetMode() == Mode::Hlx) {
-			// (an explicit choice in HDR; the run script turns the title-defaults' one to the game's own: A2)
-			running = game, why = "HDR output, and the game's profile has no HDR composite";
-		} else if (g_full_missing.load()) {
-			running = UpscalerName(UpscalerKind::Hlx), why = "HLX FSR 4.1.2 Full is not in this HelixSR release";
-		}
+	if (up == UpscalerKind::Hlx) (void)HlxTierNote(); // (its log line, hlx_tier, comes also when no menu is opened)
+	// A frame refused for its jitter has no frame generation guides either, whichever upscaler runs.
+	if (JitterRefused() && FgGuidesWanted() && !Calibrating()) {
+		ImagePipeline::ReportFallback("framegen_inputs", FrameGenName(FrameGen()), "paused", kUnusable, true);
+	} else {
+		ImagePipeline::ClearFallback("framegen_inputs");
 	}
 	// The HLX DLSS backend row (G50): Vulkan asked, the helper says it serves on D3D12 (an older helper says nothing:
 	// unknown, not reported). The helper reads KYTYPS5_HLX_BACKEND, else KYTY_HLX_BACKEND (hlx_vulkan.cpp).
@@ -4306,17 +4414,35 @@ void FallbackTick() {
 				std::lock_guard lock(g_hlx_runs_mutex);
 				w = g_hlx_runs_why;
 			}
-			ImagePipeline::ReportFallback("hlx_backend", "Vulkan", "D3D12", w.empty() ? "the helper did not take its Vulkan route" : w);
+			if (w.empty()) w = "the helper did not take its Vulkan route";
+			static std::string logged; // (GameMenuTick: one thread at a time)
+			if (w != logged) {
+				logged = w;
+				LogJson("{\"event\":\"hlx_backend\",\"asked\":\"vulkan\",\"runs\":\"d3d12\",\"why\":%s}",
+				        nlohmann::json(w).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
+			}
+			ImagePipeline::ReportFallback("hlx_backend", "Vulkan", "D3D12", "it did not start on this PC");
 		} else {
 			ImagePipeline::ClearFallback("hlx_backend");
 		}
 	}
-	if (running.empty()) {
+	// (a helper that ended is being cleared away, 5 s at most: how it ended, the reason to give, is known after that)
+	if (!g_hlx_healthy.load() && g_hlx_retire.load()) return;
+	const UpState st = UpscalerState();
+	std::string   refused, refused_why;
+	{
+		std::lock_guard lock(g_up_refused_mutex);
+		refused     = g_up_refused;
+		refused_why = g_up_refused_why;
+	}
+	if (!refused.empty()) { // (names the choice that stays, not what stands in for it while it starts: the menu sets the row to it)
+		ImagePipeline::ReportFallback("upscaler", refused, up == UpscalerKind::Game && pssr_route ? kPlainScaling : UpscalerName(up), refused_why);
+	} else if (st.running.empty()) {
 		ImagePipeline::ClearFallback("upscaler");
 	} else {
-		ImagePipeline::ReportFallback("upscaler", asked, running, why);
+		ImagePipeline::ReportFallback("upscaler", st.asked, st.running, st.why, st.waits);
 	}
-	const bool stand_in = running == game;
+	const bool stand_in = st.running == UpscalerName(UpscalerKind::Game) && !st.first;
 	if (stand_in) Libs::Graphics::PostFx::SetSharpenStep(Libs::Graphics::PostFx::SharpenStep(), false); // (CAS at step * 10; also after a row change)
 	if (stand_in != cas_stand_in) {
 		cas_stand_in = stand_in;
@@ -4660,7 +4786,6 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 	s.job_packets[s.stage] = packet;
 	s.stage++;
 	if (s.stage == 4) {
-		g_last_render = (s.Field<uint32_t>(0x6f8) << 16u) | (s.Field<uint32_t>(0x6fc) & 0xffffu);
 		g_last_output = (s.Field<uint32_t>(0x700) << 16u) | (s.Field<uint32_t>(0x704) & 0xffffu);
 		s.id     = ++g_sequence;
 		s.packet = packet;
@@ -6204,6 +6329,27 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 			scale = e;
 		}
 	}
+	if (!Temporal::JitterPlausible(jx, jy)) {
+		std::string why;
+		{
+			std::lock_guard lock(g_check_mutex);
+			if (g_jitter_refused.load(std::memory_order_relaxed) == 0) {
+				char b[128];
+				std::snprintf(b, sizeof(b), "the jitter read is %.4g, %.4g pixels, more than %.0f", static_cast<double>(jx), static_cast<double>(jy),
+				              static_cast<double>(Temporal::kJitterMaxPixels));
+				g_jitter_why = b;
+			}
+			why = g_jitter_why;
+			g_jitter_refused.fetch_add(1, std::memory_order_relaxed);
+		}
+		{
+			std::lock_guard lock(g_mutex);
+			g_composite_armed = 0; // (every pass of this frame reads this jitter: an earlier frame's arm must not lend it its inputs)
+		}
+		NoteFailure(false, std::move(why)); // (takes g_check_mutex itself)
+		return;                             // the title's own TAA runs this frame
+	}
+	g_jitter_refused.store(0, std::memory_order_relaxed);
 	if (strict) {
 		// (KYTY_PPSA38500_TEMPORAL, David's 68c0ce0f5) Exactly the four images the route expects and a usable jitter / motion scale,
 		// or the title's TAA runs this frame.
@@ -6253,7 +6399,6 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 	// This shader can also run for an intermediate TAA image. With HLX, report
 	// only the boundary actually accepted for replacement in TakeBoundary below.
 	if (GetMode() != Mode::Hlx) {
-		g_last_render = (rw << 16u) | (rh & 0xffffu);
 		g_last_output = (ow << 16u) | (oh & 0xffffu);
 	}
 	s.stage       = 4;
@@ -6446,7 +6591,7 @@ bool Decide(Snapshot& s) {
 		if (const int up = g_upscaler.load(), full = g_hlx_spawned_full.load();
 		    full >= 0 && (up == static_cast<int>(UpscalerKind::Hlx) || up == static_cast<int>(UpscalerKind::HlxFull)) &&
 		    full != (up == static_cast<int>(UpscalerKind::HlxFull) ? 1 : 0)) {
-			g_hlx_retire.store(true);
+			RequestHlxStop();
 		}
 		const bool hlx_wanted = GetMode() == Mode::Hlx && g_hlx_healthy.load() && !g_hlx_retire.load() && RuntimeVerified();
 		if (!hlx_wanted || !DeviceReady(s)) { // (no helper is started while HLX is not wanted: after a failure, a stop)
@@ -6466,10 +6611,12 @@ bool Decide(Snapshot& s) {
 		}
 		// FSR3's released memory comes back when FSR3 is really wanted (not while a helper restarts for the
 		// other network: the picture holds meanwhile).
-		if (s.use_hlx == 0 && PoolBlocksFsr3() && (GetMode() != Mode::Hlx || !g_hlx_healthy.load())) {
+		if (s.use_hlx == 0 && PoolBlocksFsr3() && (GetMode() != Mode::Hlx || !g_hlx_healthy.load() || g_dev.state.load() == -1)) { // (-1: its start failed)
 			PoolPromoteAsync();
 		}
 	}
+	// (under g_mutex) The title's own passes are dropped from here on: a stop waits its second again, for this frame's boundary.
+	if (s.use_hlx == 1) g_hlx_last_release.store(MonoSec());
 	return s.use_hlx == 1;
 }
 } // namespace
@@ -6480,6 +6627,14 @@ uint64_t RefDoneAddr(uint64_t id, bool compute) {
 	uint32_t cur  = last.load();
 	while (static_cast<int32_t>(static_cast<uint32_t>(id) - cur) > 0 && !last.compare_exchange_weak(cur, static_cast<uint32_t>(id))) {}
 	return g_dev.control.va + kRefDone + (compute ? 4u : 0u);
+}
+uint64_t EarlyCopiesDoneAddr(uint64_t id, bool compute) {
+	if (!DeferFreeOn() || g_dev.control.cpu == nullptr || id == 0) return 0;
+	const unsigned slot = compute ? 3u : 2u;
+	auto&          last = g_ref_last[slot];
+	uint32_t       cur  = last.load();
+	while (static_cast<int32_t>(static_cast<uint32_t>(id) - cur) > 0 && !last.compare_exchange_weak(cur, static_cast<uint32_t>(id))) {}
+	return g_dev.control.va + kRefDone + slot * 4u;
 }
 uint64_t StallStampAddr(uint64_t id, unsigned which) {
 	if (!StallWanted() || g_dev.control.cpu == nullptr) return 0;
@@ -6544,7 +6699,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 			if ((seen == rr.first || seen == rr.second) && seen != cur && g_rr_level.compare_exchange_strong(cur, seen)) {
 				g_level  = seen;
 				g_preset = PresetOfLevel(seen);
-				if (g_dev.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0) g_hlx_retire.store(true);
+				if (g_dev.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0) RequestHlxStop();
 				LogJson("{\"event\":\"rr_composite_follow\",\"from\":%d,\"to\":%d,\"render\":[%u,%u]}", cur, seen, w, h);
 			}
 		}
@@ -6569,7 +6724,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 				if (held >= 30u) {
 					g_level  = seen;
 					g_preset = PresetOfLevel(seen);
-					if (g_dev.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0) g_hlx_retire.store(true);
+					if (g_dev.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0) RequestHlxStop();
 					LogJson("{\"event\":\"composite_follow_live\",\"from\":%d,\"to\":%d,\"render\":[%u,%u]}", cur, seen, w, h);
 					cand = -1;
 					held = 0;
@@ -6579,7 +6734,8 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 				held = 0;
 			}
 		}
-		const auto level = LevelSize(g_level.load());
+		const auto      level  = LevelSize(g_level.load());
+		static unsigned waited = 0; // frames in a row at a size the route does not take (under g_mutex)
 		if (w != o.Width5() + 1u || h != o.Height5() + 1u || w != level.first || h != level.second || !RuntimeVerified() ||
 		    !g_hlx_healthy.load() || g_hlx_retire.load() || !DeviceReady(*s)) {
 			static std::atomic<unsigned> told {0};
@@ -6587,18 +6743,17 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 				LogJson("{\"event\":\"composite_route_waits\",\"why\":\"render size is not the preset's\",\"render\":[%u,%u],\"preset\":[%u,%u]}", w, h,
 				        level.first, level.second);
 			}
-			// Said on screen once it has lasted two seconds' worth of frames (a followed change restarts within one).
-			static unsigned waited = 0;
+			// Said on screen (UpscalerState) once it has lasted two seconds' worth of frames (a followed change restarts within one).
 			if (RuntimeVerified() && (w != level.first || h != level.second)) {
-				if (++waited == 120u) {
-					ImagePipeline::ReportFallback("upscaler", UpscalerName(static_cast<UpscalerKind>(g_upscaler.load())), "the game's TAA",
-					                              "the game renders " + std::to_string(w) + "x" + std::to_string(h) + ", a size the upscaler cannot take");
-				}
+				if (++waited >= 120u) g_composite_refused = (w << 16u) | (h & 0xffffu);
 			} else {
-				waited = 0;
+				waited              = 0;
+				g_composite_refused = 0;
 			}
 			return false;
 		}
+		waited              = 0;
+		g_composite_refused = 0;
 		if (Ppsa38500TemporalWanted()) {
 			// (KYTY_PPSA38500_TEMPORAL, David's 68c0ce0f5) Only with same-frame guide copies on the graphics ring, into regions whose
 			// formats are this frame's: otherwise the title's TAA runs.
@@ -6636,6 +6791,10 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 				EmitDispatch(early, code, et, g_dev.region[i], std::min(w, g_dev.region[i].w), std::min(h, g_dev.region[i].h), compute_ring);
 			}
 			g_early_guides = s->id;
+			// These copies write the helper's images without a gate: its stop counts them (its second starts again; with
+			// KYTY_HLX_DEFER_FREE the translator marks their end).
+			out->early_copies = s->id;
+			g_hlx_last_release.store(MonoSec());
 			// (KYTY_PPSA38500_TEMPORAL) The title's reactive mask, read and checked in TaaCapture, into HLX's reactive region now:
 			// by the composite the title has reused its memory too. Its own table per slot (kEarlyMaskTables).
 			const auto& mr = g_dev.region[kReactive];
@@ -6684,7 +6843,9 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 	const bool calibrating = !pssr && Calibrating();
 	const bool fg      = (pssr ? PssrFrameGen() : RuntimeVerified()) && FgGuidesWanted() && FgReady(*s) && g_dev.control.cpu != nullptr;
 	// (and, for a resolve with two outputs, until the displayed one is known)
-	const bool upscale = pssr ? mode == Mode::Hlx
+	// (a PSSR packet was let in under an earlier lock, QueuePssrHlx: a stop asked for since then has the images)
+	const bool pssr_ok = mode == Mode::Hlx && !g_hlx_retire.load() && g_hlx_healthy.load() && g_dev.state.load(std::memory_order_acquire) == 2;
+	const bool upscale = pssr ? pssr_ok
 	                     : calibrating || !OutputsDecided() || mode == Mode::Off ? false
 	                     : mode == Mode::Hlx                                    ? Decide(*s)
 	                                                                            : (DeviceReady(*s) && ActiveWindow());
@@ -6772,6 +6933,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		out->after.clear();
 		out->skip_dispatch = false;
 		s->gated           = false;
+		if (s->early_guides) g_hlx_last_release.store(MonoSec()); // (these copies read the helper's images: a stop waits its second again)
 		g_inflight[s->id]  = s;
 		StartWorker();
 		return true;
@@ -6821,7 +6983,6 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		if (pssr_tm && scaled) {
 			return guides_only();
 		}
-		g_last_render = (s->dims[kColor][0] << 16u) | (s->dims[kColor][1] & 0xffffu);
 		g_last_output = (s->dims[kOutput][0] << 16u) | (s->dims[kOutput][1] & 0xffffu);
 		for (unsigned i: {kColor, kDepth, kMotion, kReactive, kComposition}) {
 			const uint64_t t = kTables + (slot * kTablesPerSlot + table++) * 64u;
@@ -7039,9 +7200,6 @@ bool PssrFrameGen() {
 	const int m = g_framegen.load(std::memory_order_relaxed);
 	return PssrMakoFg() || ((m == static_cast<int>(FrameGenMode::Fsr3) || m == static_cast<int>(FrameGenMode::Fsr3Dynamic)) && PssrSession());
 }
-// (KYTY_FRAMEGEN=auto on the PSSR route) Packets handed to the upscaler: the real frames FgWhenSlow counts there (the
-// TAA self-check that starts it on the TAA route never runs on this route).
-std::atomic<int> g_pssr_frames {0};
 // KYTY_PSSR_CB_SIL=1 (default off; David's c4afec49e has it on for PPSA38500): the route's colour copy repairs PPSA38500's
 // 960x1080 checkerboard direct-sun shadows where a horizontal {2k, 2k+1} pair straddles a depth silhouette (pssr_pack.s
 // bit 0). Where the pair's partner lies on a much farther surface (reversed Z: under half the centre's depth), the
@@ -7114,7 +7272,8 @@ constexpr uint64_t kPssrShaderKey = ~0ull;
 // else why not (the caller writes the spatial output instead).
 const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs::Graphics::Pssr::Request& r,
                          const Libs::Graphics::Pssr::Extension& e, bool* reset_out, Temporal::History* next_out) {
-	if (GetMode() != Mode::Hlx || (g_framegen.load() != static_cast<int>(FrameGenMode::Off) && !PssrFrameGen()))
+	if (GetMode() != Mode::Hlx) return "own"; // (the game's own upscaler chosen)
+	if (g_framegen.load() != static_cast<int>(FrameGenMode::Off) && !PssrFrameGen())
 		return "settings"; // (an output height: InitDevice lays HLX's output out at it, scale4_a0 stretches it)
 	g_pssr_reverse_depth.store((r.flags & Libs::Graphics::Pssr::kReverseDepth) != 0, std::memory_order_relaxed);
 	if (!g_hlx_healthy.load() || g_hlx_retire.load() || g_dev.state.load() < 0) return "unavailable";
@@ -7201,7 +7360,7 @@ const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs:
 	                           : g_dev.region[kColor].w == r.width && g_dev.region[kColor].h == r.height;
 	if (g_hlx < 0 || g_layout_flags.load() != s->pssr_flags || !size_fits ||
 	    g_pssr_layout_out_w.load() != e.context_width || g_pssr_layout_out_h.load() != e.context_height) {
-		g_hlx_retire.store(true);
+		RequestHlxStop();
 		g_hlx_reset.store(true);
 		return "layout";
 	}
@@ -7302,7 +7461,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 						}
 					}
 				} else {
-					reason = "pack";
+					reason = g_hlx_retire.load() || !g_hlx_healthy.load() || g_dev.state.load() != 2 ? "unavailable" : "pack"; // (a stop asked for since it was let in)
 				}
 			}
 			if (id != 0 && !hlx) { // the spatial write in this boundary's slot, held until its retire point
@@ -7327,27 +7486,24 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 			g_pssr.linear++;
 			linear = true;
 		}
-		// (FallbackTick: HLX asked and the spatial path writing frame after frame is said, with the reason)
-		// Reported from here, the frame thread (as frame generation reports its own): FallbackTick runs from the
-		// overlay's frame only, so not during direct flips with no overlay showing (gaps.md G95).
-		static bool told = false; // (this thread only)
+		// (UpscalerState: HLX asked and the spatial path writing frame after frame is said, with the reason)
 		if (hlx) {
 			g_pssr_spatial_since_ms.store(0);
-			if (told) ImagePipeline::ClearFallback("upscaler");
-			told = false;
 		} else if (linear && std::strcmp(reason, "requested") != 0) {
 			g_pssr_spatial_reason.store(reason);
 			int64_t none = 0;
 			g_pssr_spatial_since_ms.compare_exchange_strong(none, std::max<int64_t>(1, static_cast<int64_t>(MonoSec() * 1e3)));
-			if (const char* w = PssrSpatialWhy(); w != nullptr) { // (the same text again: no line, ReportFallback)
-				ImagePipeline::ReportFallback("upscaler", UpscalerName(static_cast<UpscalerKind>(g_upscaler.load())),
-				                              "Kyty's spatial upscale (bicubic)", w);
-				told = true;
-			}
 		}
 	}
+	static int64_t unwritten_since = 0; // (g_pssr.m; ms, 0: the last packet was written)
 	if (!hlx && !linear) {
 		g_pssr.refused++;
+		const auto now_ms = std::max<int64_t>(1, static_cast<int64_t>(MonoSec() * 1e3));
+		if (unwritten_since == 0) unwritten_since = now_ms;
+		g_pssr_unwritten_ms.store(now_ms - unwritten_since);
+	} else {
+		unwritten_since = 0;
+		g_pssr_unwritten_ms.store(0);
 	}
 	const uint64_t action = hlx ? 2 : linear ? 1 : 0;
 	if (g_pssr.gate.Take(PssrBridge::Kind(r, has_ext ? &e : nullptr, v) ^ (action << 62u))) {
@@ -7607,6 +7763,17 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 		g_pending.push_back(std::make_shared<Snapshot>(frame));
 	}
 	if (!TakeBoundary(packet, ps, false, out)) return false;
+	if (out->gate == 0) {
+		// Frame generation's guide copies alone (TakeBoundary's guides_only): the helper does not take this frame, so its
+		// output is an earlier one's. The draw keeps the title's own table (*replacement_ud stays 0): this frame's scene,
+		// without the reconstruction.
+		out->reads_images = frame.early_guides;
+		static std::atomic<unsigned> noted {0};
+		if (const unsigned n = noted.fetch_add(1); n < 3 || n % 600 == 0) {
+			LogJson("{\"event\":\"composite_without_job\",\"invocation\":%llu,\"count\":%u}", static_cast<unsigned long long>(frame.id), n + 1);
+		}
+		return true;
+	}
 	if (Ppsa38500TemporalWanted()) {
 		std::lock_guard lock(g_mutex);
 		g_temporal_history = temporal_next; // (handed over: the next frame's reset compares with this one)
@@ -7698,22 +7865,17 @@ void SetFrameGen(FrameGenMode m) {
 	if (Prof().taa_dynamic_framegen_only && m == FrameGenMode::Fsr3) {
 		m = FrameGenMode::Fsr3Dynamic;
 		ImagePipeline::ReportFallback("framegen_cadence", FrameGenName(FrameGenMode::Fsr3), FrameGenName(FrameGenMode::Fsr3Dynamic),
-		                              "this game's profile takes FSR 3.1.4 FG in the dynamic mode only"); // (G47 C9)
+		                              "this game supports only the dynamic mode"); // (G47 C9)
 	}
 	g_auto_framegen.store(0); // (the menu's choice replaces a pending automatic start)
 	g_fg_changes.fetch_add(1);
 	const MemState ms     = ReadMemState(m != FrameGenMode::Off);
 	const bool     memory = ms.headroom >= 0 && ms.headroom < kFgResumeMiB;
 	const bool     paused = m != FrameGenMode::Off && memory;
+	ImagePipeline::ClearFallback("framegen"); // (a new choice gets its own try; the part that fails says so again)
 	g_fg_paused           = paused;
 	g_framegen            = static_cast<int>(m);
-	if (paused) {
-		char why[256];
-		std::snprintf(why, sizeof(why), "Frame generation waits for memory: %ld MB free or swappable, %ld MB needed.", ms.headroom, kFgResumeMiB);
-		SetFgStatus(why);
-	} else {
-		SetFgStatus("");
-	}
+	SetFgStatus(paused ? kWaitsMemory : "");
 	LogJson("{\"event\":\"framegen\",\"mode\":\"%s\",\"paused\":%d,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gpu_mib\":%ld,"
 	        "\"gpu_limit_mib\":%ld}",
 	        FrameGenName(m), paused ? 1 : 0, ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit);
@@ -7734,8 +7896,9 @@ bool FgMemoryTick() {
 	if (ms.headroom < 0) return FgWanted();
 	// While HLX starts or changes network (a new helper), frame generation steps aside: its GPU buffers go to the
 	// helper, and it comes back once the helper runs and there is room (the user accepts a pause on a switch).
-	const bool hlx_starting = GetMode() == Mode::Hlx && g_hlx_healthy.load() && (g_dev.state.load() != 2 || g_hlx_retire.load() ||
-	                                                                               g_hlx_backend.load() < 0);
+	// (A start that failed, -1, is over: nothing to step aside for until another is chosen.)
+	const int  dev_state    = g_dev.state.load();
+	const bool hlx_starting = HelperPolicy::Starting(GetMode() == Mode::Hlx, g_hlx_healthy.load(), dev_state, g_hlx_retire.load(), g_hlx_backend.load());
 	if (hlx_starting) g_fg_paused = true;
 	if (!g_fg_paused.load()) {
 		// (Running, its own GPU buffers are already in the total.)
@@ -7745,15 +7908,7 @@ bool FgMemoryTick() {
 		if (memory) { // at once: its buffers stand between a load spike and the OOM killer
 			low = high = 0;
 			g_fg_paused = true;
-			char why[256];
-			if (stalled >= kFgStallChecks) {
-				std::snprintf(why, sizeof(why), "Frame generation paused: the system is short of memory (%.0f%% of the time waiting). It resumes by itself.",
-				              ms.stall);
-			} else {
-				std::snprintf(why, sizeof(why), "Frame generation paused: %ld MB free or swappable (it resumes by itself above %ld MB).", ms.headroom,
-				              kFgResumeMiB);
-			}
-			SetFgStatus(why);
+			SetFgStatus(kWaitsMemory);
 			LogJson("{\"event\":\"framegen\",\"paused\":1,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld}", ms.available,
 			        ms.swappable, ms.stall, ms.gpu);
 		}
@@ -7767,26 +7922,11 @@ bool FgMemoryTick() {
 			LogJson("{\"event\":\"framegen\",\"paused\":0,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld}",
 			        ms.available, ms.swappable, ms.stall, ms.gpu);
 		} else {
-			char why[256];
-			const char* code = "stabilizing";
-			switch (wait) {
-				case FrameGenGuard::Wait::Upscaler:
-					code = "hlx_starting";
-					std::snprintf(why, sizeof(why), "Frame generation waits for the upscaler's first completed frame.");
-					break;
-				case FrameGenGuard::Wait::Memory:
-					code = "memory";
-					std::snprintf(why, sizeof(why), "Frame generation waits for memory: %ld MB free or swappable, %ld MB needed.", ms.headroom, kFgResumeMiB);
-					break;
-				case FrameGenGuard::Wait::Pressure:
-					code = "memory_pressure";
-					std::snprintf(why, sizeof(why), "Frame generation waits for memory pressure to settle (%.1f%% waiting). It resumes automatically.", ms.stall);
-					break;
-				default:
-					std::snprintf(why, sizeof(why), "Frame generation resumes after memory has stayed available for five seconds.");
-					break;
-			}
-			SetFgStatus(why);
+			const char* code = wait == FrameGenGuard::Wait::Upscaler   ? "hlx_starting"
+			                   : wait == FrameGenGuard::Wait::Memory   ? "memory"
+			                   : wait == FrameGenGuard::Wait::Pressure ? "memory_pressure"
+			                                                           : "stabilizing";
+			SetFgStatus(wait == FrameGenGuard::Wait::Upscaler ? "the upscaler starts first" : kWaitsMemory);
 			if (wait != last_wait) {
 				LogJson("{\"event\":\"framegen\",\"paused\":1,\"why\":\"%s\",\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld,\"gpu_limit_mib\":%ld,\"need_mib\":%ld}",
 				        code, ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit, FgGpuMiB());
@@ -8283,6 +8423,9 @@ bool TakeComposite(uint64_t, uint64_t, const uint32_t*, uint32_t, Boundary*, uin
 uint64_t RefDoneAddr(uint64_t, bool) {
 	return 0;
 }
+uint64_t EarlyCopiesDoneAddr(uint64_t, bool) {
+	return 0;
+}
 bool SkipFsr3Dispatch(uint64_t) {
 	return false;
 }
@@ -8315,6 +8458,9 @@ bool DespeckleApplies(UpscalerKind) {
 	return false;
 }
 bool CompositeSdrOnly() {
+	return false;
+}
+bool GameStretches() {
 	return false;
 }
 bool FullAskedMissing() {
@@ -8351,6 +8497,7 @@ std::string Status() {
 	return "Not available in this build.";
 }
 void FallbackTick() {}
+void ClearRefusal() {}
 void GpuComplete(uint64_t, bool) {}
 bool PssrPacket(uint64_t, const uint32_t*, uint32_t, bool, bool, bool, Boundary*) {
 	return false;

@@ -655,7 +655,7 @@ void Server::Teardown() {
 std::mutex              g_mutex;
 std::condition_variable g_cv;
 std::thread             g_thread;
-bool                    g_running = false;
+std::shared_ptr<bool>   g_alive; // (g_mutex) this server's own: a detached earlier one that ends late must not end the next one's
 
 } // namespace
 
@@ -666,12 +666,13 @@ int Start(LogFn log) {
 		return -1;
 	}
 	g_log = log;
+	const auto alive = std::make_shared<bool>(true);
 	{
 		std::lock_guard lock(g_mutex);
-		g_running = true;
+		g_alive = alive;
 	}
 	const int server_fd = sv[1];
-	g_thread            = std::thread([server_fd] {
+	g_thread            = std::thread([server_fd, alive] {
         pthread_setname_np(pthread_self(), "kyty_fsr3");
         {
             Server s(server_fd);
@@ -679,7 +680,7 @@ int Start(LogFn log) {
         } // (its destructor releases the context, the textures and the device)
         Log("{\"event\":\"fsr3_stopped\"}");
         std::lock_guard lock(g_mutex);
-        g_running = false;
+        *alive = false;
         g_cv.notify_all();
     });
 	return sv[0];
@@ -688,7 +689,7 @@ int Start(LogFn log) {
 bool Join(double timeout_s) {
 	if (!g_thread.joinable()) return true;
 	std::unique_lock lock(g_mutex);
-	const bool       done = g_cv.wait_for(lock, std::chrono::duration<double>(timeout_s), [] { return !g_running; });
+	const bool       done = g_cv.wait_for(lock, std::chrono::duration<double>(timeout_s), [] { return g_alive == nullptr || !*g_alive; });
 	lock.unlock();
 	if (done) {
 		g_thread.join();

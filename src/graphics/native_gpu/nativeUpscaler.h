@@ -35,6 +35,8 @@ struct Boundary {
 	bool                  skip_dispatch = false; // HLX replaces the title's FSR3: drop the accumulate dispatch itself
 	bool                  reads_later   = false; // (composite route) the title's draw after the boundary reads HLX's output
 	uint64_t              retire_id     = 0;     // (KYTY_NATIVE_PSSR=hlx-hdr) a tracker point after `after`: OutputComplete(id)
+	bool                  reads_images  = false; // no gate, but `before` reads the helper's images (guides from the early copies)
+	uint64_t              early_copies  = 0;     // (composite route) no gate, but `before` writes the helper's images: this TAA invocation's copies
 };
 
 // Compute SH registers (dword offsets from 0x2c00) the inserted dispatches write. The translator
@@ -94,6 +96,7 @@ void                          SetDespeckle(int mode);
 // names its final composite (PPSA38500).
 bool                          DespeckleApplies(UpscalerKind u);
 bool                          CompositeSdrOnly(); // the profile's composite route has no HDR pass (Kyty's upscalers: SDR only)
+bool                          GameStretches(); // the game's own TAA keeps the render size; its last pass stretches the picture to the output
 bool                          FullAskedMissing(); // HLX FSR 4.1.2 Full asked at start, its DLL missing: Lite runs (G47 A3)
 bool                          FgDynamicOnly();    // the profile takes FSR 3.1.4 FG in the dynamic mode only (G37)
 const char*                   PresetName(Preset p);
@@ -108,8 +111,11 @@ std::pair<uint32_t, uint32_t> OutputSize();           // the title's output (its
 // The upscaler's own output: HLX's output resolution setting with a fixed preset at 4K output (then scaled into
 // the title's output), else OutputSize().
 std::pair<uint32_t, uint32_t> TargetSize();
-std::string                   Status(); // one line for the menu
-void                          FallbackTick(); // the upscaler row's fallback into ImagePipeline's store (window thread)
+// For the menu's header: what the status line and the fallbacks do not say (the upscaler's time, a setting without effect
+// here); up to three sentences, or "".
+std::string                   Status();
+void                          FallbackTick(); // the upscaler row's fallback into ImagePipeline's store: its only reporter
+void                          ClearRefusal(); // the player has been told: forgets a refused upscaler and a missing HLX FSR 4.1.2 Full
 
 bool Enabled();
 // From AgcCbDispatch: `pc` its return address, `frame` its frame address, `packet` the guest command
@@ -176,6 +182,8 @@ uint64_t StallStampAddr(uint64_t id, unsigned which);
 // boundary whose reads of HLX's shared textures are finished, one dword per ring (`compute`); 0 when off. A call
 // records `id` as that ring's latest reader: the helper's imports are freed only after the GPU has written it.
 uint64_t RefDoneAddr(uint64_t id, bool compute);
+// The same for a boundary without a gate whose copies write the helper's images (Boundary::early_copies).
+uint64_t EarlyCopiesDoneAddr(uint64_t id, bool compute);
 
 // ---- Frame generation guides (FSR 3 frame interpolation in Kyty's presenter, window/frameGen.cpp) ----
 // At each verified FSR3 boundary, with any upscaler, the title's own depth and motion vectors are copied
@@ -208,7 +216,7 @@ bool         FgHasHudless();
 uint32_t     FgDepthFlags();
 void         SetFrameGen(FrameGenMode m);
 const char*  FrameGenName(FrameGenMode m);
-// Why frame generation is off (not enough free memory to start, or it stopped itself), else empty.
+// Why frame generation waits (memory, the upscaler starts first), as a fallback's `why`; else empty.
 std::string  FrameGenStatus();
 // The setting is on and not paused for memory: the presenter generates frames.
 bool         FrameGenActive();

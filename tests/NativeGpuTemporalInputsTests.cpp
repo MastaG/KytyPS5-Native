@@ -45,6 +45,9 @@ void TestOffsets() {
 	Check(!T::ValidOffsets(NAN, 0, 1, 1), "NaN jitter");
 	Check(!T::ValidOffsets(0.6f, 0, 1, 1), "jitter beyond half a pixel");
 	Check(!T::ValidOffsets(0, 0, 0, 1), "zero motion scale");
+	Check(T::JitterPlausible(-0.5f, 0.5f) && T::JitterPlausible(0.0f, 1.12f), "values recorded on correct profiles");
+	Check(!T::JitterPlausible(1914.0f, 0) && !T::JitterPlausible(0, -2.01f), "a wrong path");
+	Check(!T::JitterPlausible(NAN, 0) && !T::JitterPlausible(0, INFINITY), "not a number");
 }
 
 void TestViews() {

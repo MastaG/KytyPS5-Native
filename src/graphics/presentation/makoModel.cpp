@@ -1,5 +1,7 @@
 #include "graphics/presentation/makoModel.h"
 
+#include "common/childLauncher.h"
+
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -10,15 +12,11 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
-#include <spawn.h>
 #include <sstream>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
-
-extern char** environ;
 
 namespace Libs::Graphics::MakoModel {
 
@@ -102,14 +100,12 @@ Status Read(What w) {
 
 // While the helper runs: the status file every 0.1 s, the menu drawn again when it changes; then once more after it
 // ended (its last line). 5 minutes at most.
-void Watch(pid_t pid, What w) {
-	std::thread([pid, w] {
+void Watch(Common::ChildLauncher::Child child, What w) {
+	std::thread([child, w]() mutable {
 		const fs::path result = ResultFile(w);
 		std::string    last   = ReadLine(result).value_or("");
 		for (int i = 0; i < 3000; i++) { // (the program is 24 MB: minutes on a slow line)
-			std::this_thread::sleep_for(std::chrono::milliseconds(100));
-			int        st   = 0;
-			const bool gone = ::waitpid(pid, &st, WNOHANG) == pid;
+			const bool gone = Common::ChildLauncher::Exited(child, 100);
 			if (gone) g_pid.store(0);
 			const std::string now = ReadLine(result).value_or("");
 			if (now != last || gone) {
@@ -210,21 +206,22 @@ bool Start(What w) {
 	const std::string dir    = w == What::Program ? ProgramFolder() : Dir();
 	const std::string result = ResultFile(w).string();
 	const std::string log_s  = log.string();
-	std::vector<char*> argv  = {const_cast<char*>("sh"), const_cast<char*>("-c"), const_cast<char*>(kScript), const_cast<char*>("sh"),
-	                            const_cast<char*>(helper.c_str()), const_cast<char*>(dir.c_str()), const_cast<char*>(result.c_str()),
-	                            const_cast<char*>(log_s.c_str()), const_cast<char*>(Name(w)), nullptr};
-	pid_t pid = 0;
-	if (posix_spawn(&pid, "/bin/sh", nullptr, nullptr, argv.data(), environ) != 0) {
+	Common::ChildLauncher::Request start; // (not by this process: childLauncher.h)
+	start.program = "/bin/sh";
+	start.args    = {"sh", "-c", kScript, "sh", helper, dir, result, log_s, Name(w)};
+	start.env     = Common::ChildLauncher::Environment();
+	Common::ChildLauncher::Child child;
+	if (Common::ChildLauncher::Spawn(start, &child) != 0) {
 		WriteLine(ResultFile(w), "error could not start kytyps5_mako.py");
 		Changed();
 		return false;
 	}
 	g_what.store(Ix(w));
-	g_pid.store(pid);
+	g_pid.store(child.pid);
 	g_started[Ix(w)].store(true);
 	std::fprintf(stderr, "game menu: MAKO FG %s download started (licence accepted in the menu; %s into %s)\n", Name(w), helper.c_str(), dir.c_str());
 	Changed();
-	Watch(pid, w);
+	Watch(child, w);
 	return true;
 }
 

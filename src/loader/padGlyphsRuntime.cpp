@@ -171,10 +171,11 @@ std::string LoadPictures(const Recipe& r) {
 	return "";
 }
 
-void Unavailable(const std::string& why) {
+// `why` goes to the log, `said` to the menu's row.
+void Unavailable(const std::string& why, const char* said = "The button pictures could not be made") {
 	std::scoped_lock lock(g_mutex);
 	g_info.status  = -1;
-	g_info.message = why;
+	g_info.message = said;
 	Say("off: " + why);
 }
 
@@ -209,9 +210,12 @@ void Setup(uint64_t base, uint64_t size) {
 		return true;
 	};
 	std::string why;
-	if (!CheckExecutable(r, read, &why)) return Unavailable(std::string("not PPSA38500 ") + r.version + " as analysed (" + why + ")");
-	const auto dir = GlyphDir();
-	if (dir.empty()) return Unavailable("no Steam glyphs found (controller_base/images/api/light; KYTY_PAD_GLYPHS_DIR)");
+	if (!CheckExecutable(r, read, &why)) {
+		return Unavailable(std::string("not PPSA38500 ") + r.version + " as analysed (" + why + ")", "Not available for this version of the game");
+	}
+	constexpr const char* kNoGlyphs = "Steam's button pictures were not found on this PC";
+	const auto            dir       = GlyphDir();
+	if (dir.empty()) return Unavailable("no Steam glyphs found (controller_base/images/api/light; KYTY_PAD_GLYPHS_DIR)", kNoGlyphs);
 
 	// inputs and their key
 	const auto container = Libs::LibKernel::FileSystem::GetRealFilename(r.container);
@@ -222,7 +226,7 @@ void Setup(uint64_t base, uint64_t size) {
 	std::map<std::string, std::string> glyphs;
 	for (const auto& n: GlyphNames()) {
 		std::string text;
-		if (!ReadFile(dir / (n + ".svg"), &text, GfxSvg::kMaxSvg)) return Unavailable("Steam glyph " + n + ".svg missing in " + dir.string());
+		if (!ReadFile(dir / (n + ".svg"), &text, GfxSvg::kMaxSvg)) return Unavailable("Steam glyph " + n + ".svg missing in " + dir.string(), kNoGlyphs);
 		key = Fnv(n.data(), n.size(), key);
 		key = Fnv(text.data(), text.size(), key);
 		glyphs[n] = std::move(text);

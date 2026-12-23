@@ -1,10 +1,10 @@
-// Post-processing on a game's Graphics tab: Kyty's post-processing for that game (the in-game Home menu's Graphics
-// page, Post-processing), kept as
-// KYTY_POSTFX_* lines in the game's menu file. The wrapper passes them at the start; a value the game's env file pins (KYTYPS5_PIN) wins. A
-// neutral value is the stage off and leaves no line. Changed live only in the Home menu; from here at the next start.
+// Post-processing on a game's Graphics tab: Kyty's post-processing for that game (the in-game Home menu's Picture tab),
+// kept as KYTY_POSTFX_* lines in the game's menu file. The wrapper passes them at the start; a value the game's env file
+// pins (KYTYPS5_PIN) wins, an unpinned one is what the game starts with until there is a line. A neutral value is the
+// stage off and leaves no line, except over such an env file value (main.py set_postfx). From here at the next start.
 import { DialogButton, DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field } from "@decky/ui";
 import { Dispatch, SetStateAction } from "react";
-import { GameInfo, setPostfx, toast } from "./api";
+import { GameInfo, getGame, setPostfx, toast } from "./api";
 
 type Row = { key: string; label: string; desc: string; lo: number; hi: number; step: number; neutral: number; name: (v: number) => string };
 
@@ -21,15 +21,16 @@ const LUT: Row = { key: "KYTY_POSTFX_LUT_MIX", label: "Colour LUT", desc: "", lo
 
 function options(r: Row, value: number) {
   const out: { data: number; label: string }[] = [];
-  for (let v = r.lo; v <= r.hi; v += r.step) out.push({ data: v, label: r.name(v) + (v === r.neutral && r !== LUT && r.name(v) !== "Off" ? " (unchanged)" : "") });
+  for (let v = r.lo; v <= r.hi; v += r.step) out.push({ data: v, label: r.name(v) + (v === r.neutral && r.key !== LUT.key && r.name(v) !== "Off" ? " (unchanged)" : "") });
   if (!out.some((o) => o.data === value)) out.push({ data: value, label: `${r.name(value)} (set by hand)` });
   return out;
 }
 
 export function PictureTab(props: { game: GameInfo; setGame: Dispatch<SetStateAction<GameInfo | null | undefined>> }) {
   const { game, setGame } = props;
+  // The value the next start uses: the env file's pinned one, the menu file's, the env file's unpinned one, else neutral.
   const valueOf = (r: Row) => {
-    const n = parseInt(game.postfx[r.key] ?? "", 10);
+    const n = parseInt(game.postfx_env[r.key] ?? game.postfx[r.key] ?? game.postfx_starts[r.key] ?? "", 10);
     return Number.isFinite(n) ? n : r.neutral;
   };
   const change = async (key: string | null, value: number | null) => {
@@ -38,29 +39,26 @@ export function PictureTab(props: { game: GameInfo; setGame: Dispatch<SetStateAc
       toast(r.log || "failed", game.name);
       return;
     }
-    setGame((g) => {
-      if (!g) return g;
-      const pf = { ...g.postfx };
-      if (key === null) for (const k of Object.keys(pf)) delete pf[k];
-      else {
-        const row = key === LUT.key ? LUT : ROWS.find((x) => x.key === key)!;
-        if (value === null || (value === row.neutral && key !== LUT.key)) delete pf[key];
-        else pf[key] = String(value);
-      }
-      return { ...g, postfx: pf };
-    });
+    const g = await getGame(game.title_id); // (without a line the env file's value can apply again)
+    if (g) setGame(g);
   };
   const row = (r: Row) => {
-    const env = game.postfx_env[r.key];
+    const pinned = game.postfx_env[r.key] !== undefined;
     const v = valueOf(r);
     return (
       <DropdownItem
         key={r.key}
         label={r.label}
-        description={env !== undefined ? `Set in the game's env file to ${env}, which wins over this` : r.desc}
+        description={
+          pinned
+            ? `Fixed for this game in its settings file: ${r.name(v)}`
+            : game.postfx_starts[r.key] !== undefined
+              ? `${r.desc}. Until you choose here, the game starts with ${r.name(v)}`
+              : r.desc
+        }
         rgOptions={options(r, v)}
         selectedOption={v}
-        disabled={env !== undefined}
+        disabled={pinned}
         onChange={(o) => change(r.key, o.data)}
       />
     );
@@ -71,16 +69,13 @@ export function PictureTab(props: { game: GameInfo; setGame: Dispatch<SetStateAc
     <>
       <DialogControlsSection>
         <DialogControlsSectionHeader>Post-processing</DialogControlsSectionHeader>
-        <Field
-          label="For this game"
-          description="Applied to the game's picture on its way to the screen, from the next start. In a game the Home menu's Graphics page (Post-processing) changes these at once"
-        />
+        <Field label="For this game" description="Changes the game's picture on its way to the screen, from the next start" />
         {ROWS.map(row)}
       </DialogControlsSection>
       <DialogControlsSection>
         <DialogControlsSectionHeader>Colour LUT</DialogControlsSectionHeader>
         {game.postfx_lut ? (
-          row({ ...LUT, desc: `Strength of ~/.config/KytyPS5-Native/lut/${game.title_id}.cube` })
+          row({ ...LUT, desc: "How strongly this game's colour file is applied" })
         ) : (
           <Field label="Colour LUT" description={`A .cube file at ~/.config/KytyPS5-Native/lut/${game.title_id}.cube is read at the game's start`}>
             no LUT file
@@ -89,7 +84,7 @@ export function PictureTab(props: { game: GameInfo; setGame: Dispatch<SetStateAc
       </DialogControlsSection>
       {set > 0 && (
         <DialogControlsSection>
-          <Field label="Reset" description={`Remove this game's ${set} post-processing line${set > 1 ? "s" : ""}`} childrenContainerWidth="fixed">
+          <Field label="Reset" description="Back to what the game starts with by itself" childrenContainerWidth="fixed">
             <DialogButton onClick={() => change(null, null)} style={{ minWidth: "11em" }}>
               Reset
             </DialogButton>
