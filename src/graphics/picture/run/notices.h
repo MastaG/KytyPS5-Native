@@ -1,9 +1,11 @@
 // What the player is told: the menu's line, and the rows that do not run as asked (control/upscalerStatus.h has the sentences). It reads the other objects
 // and changes nothing but who sharpens and whether the game's engine upsamples, which follow from what runs.
 //
-// The menu's tick, which one thread at a time does; the line is asked for on the same. No lock.
+// Any thread may ask for the line, and tick: the menu does, from presents, direct flips or a thread of its own. The lock is for the tick alone, which one thread
+// does at a time and the others leave to it.
 #pragma once
 
+#include <mutex>
 #include <string>
 
 #include "graphics/picture/control/upscalerStatus.h"
@@ -49,6 +51,7 @@ private:
 	const Changes&    changes_;
 	const Emulator&   emulator_;
 
+	std::mutex  ticks_;               // for what follows
 	double      last_ = -1;           // when Tick did something
 	bool        title_sharpens_ = false;
 	std::string backend_told_;        // why the last one fell back

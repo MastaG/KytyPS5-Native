@@ -170,3 +170,43 @@ PICTURE_TEST(RunPlayerBeforeTheAutomaticStart) {
 	alone.changes.InputProven();
 	CHECK(alone.choices.Now().upscaler == UpscalerKind::Fsr3 && alone.choices.Now().framegen == FrameGenMode::Fsr3);
 }
+
+// Everybody at once, for the thread checker: the menu, its tick on two threads, the translator, the end marks.
+PICTURE_TEST(RunAllThreads) {
+	auto&                    run  = NewRun({});
+	const auto               ends = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+	std::vector<std::thread> threads;
+	const auto               often = [&](const std::function<void(unsigned)>& f) {
+        threads.emplace_back([&, f] {
+            for (unsigned n = 1; std::chrono::steady_clock::now() < ends; n++) f(n);
+        });
+	};
+	often([&](unsigned n) { run.changes.Apply(Chosen(run, n % 3 == 0 ? UpscalerKind::Fsr3 : n % 3 == 1 ? UpscalerKind::Game : UpscalerKind::Hlx)); });
+	often([&](unsigned n) {
+		run.changes.SetFrameGen(n % 2 == 0 ? FrameGenMode::Fsr3 : FrameGenMode::Off);
+		run.changes.SetSharpen(static_cast<int>(n % 11));
+		run.changes.SetDespeckle(static_cast<int>(n % 3));
+	});
+	for (int i = 0; i < 2; i++) {
+		often([&](unsigned) {
+			run.notices.Tick();
+			(void)run.notices.Line();
+		});
+	}
+	often([&](unsigned n) { // RECORD
+		run.choices.RenderAt(static_cast<int>(10 + n % 3));
+		Run::Boundary out;
+		(void)run.frames.TakeBoundary(n, 0x1000, n % 2 == 0, &out);
+		(void)run.frames.SkipDispatch(n);
+		(void)run.frames.Hooks();
+		(void)run.frames.StageFacts();
+	});
+	often([&](unsigned n) { // MARK
+		run.frames.InputsPassed(n, true);
+		run.frames.OutputPassed(n, n % 2 == 0);
+		run.flips.FramePassed(n);
+		run.flips.FlipPassed(static_cast<int>(n % 3));
+	});
+	for (auto& t: threads) t.join();
+	CHECK(run.choices.Now().despeckle >= 0);
+}

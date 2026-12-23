@@ -1,6 +1,7 @@
 #include "graphics/picture/run/notices.h"
 
 #include <algorithm>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -143,6 +144,8 @@ void Notices::LogBackend() {
 }
 
 void Notices::Tick() {
+	const std::unique_lock lock(ticks_, std::try_to_lock);
+	if (!lock) return;
 	const double time = MonoSec();
 	if (last_ >= 0 && time - last_ < 0.5) return;
 	last_ = time;
