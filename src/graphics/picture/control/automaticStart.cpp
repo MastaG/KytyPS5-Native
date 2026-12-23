@@ -6,12 +6,13 @@ void AutomaticStart::Wait(const Start& start, bool framegen_when_slow) {
 	upscaler_  = start.automatic_upscaler;
 	when_slow_ = framegen_when_slow;
 	if (start.framegen_waits) framegen_ = start.automatic_framegen;
+	if (chosen_.load() != 0) framegen_ = FrameGenMode::Off; // (FrameGenChosen counts first: one of the two sees the other)
 	upscaler_waits_ = start.automatic;
 }
 
 void AutomaticStart::FrameGenChosen() {
-	framegen_.store(FrameGenMode::Off);
 	chosen_.fetch_add(1);
+	framegen_.store(FrameGenMode::Off);
 }
 
 std::optional<UpscalerKind> AutomaticStart::TakeUpscaler() {

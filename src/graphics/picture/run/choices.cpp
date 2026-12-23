@@ -44,12 +44,18 @@ Control::Mode Choices::Mode() const {
 }
 
 Control::Start Choices::LoadNow() {
+	// (Frame generation can be chosen in the menu before this: MAKO FG needs no profile, and Off none either.)
 	auto start = Control::StartWith(Now(), title_.Switches().start,
 	                                {.sizing                = title_.Sizing(),
 	                                 .written_level         = title_.Written().Now(),
 	                                 .dynamic_framegen_only = title_.Profile().framegen.dynamic_only,
+	                                 .framegen_chosen       = automatic_.FrameGenChoices() != 0,
 	                                 .library_missing       = [this](UpscalerKind up) { return LibraryMissing(up); }});
-	Change([&](Control::Choices& c) { Control::TakeStart(start, &c); });
+	Change([&](Control::Choices& c) {
+		const auto framegen = c.framegen;
+		Control::TakeStart(start, &c);
+		if (automatic_.FrameGenChoices() != 0) c.framegen = framegen; // (chosen meanwhile, if only now)
+	});
 	automatic_.Wait(start, title_.Switches().start.framegen_when_slow);
 	if (start.stood_in_for != UpscalerKind::Game) stood_in_for_ = start.stood_in_for;
 	if (start.find_best) title_.Table().FindBest();

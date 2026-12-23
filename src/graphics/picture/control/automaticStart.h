@@ -10,7 +10,7 @@ namespace Picture::Control {
 
 class AutomaticStart { // any thread
 public:
-	void Wait(const Start& start, bool framegen_when_slow);
+	void Wait(const Start& start, bool framegen_when_slow); // (what the player has chosen before does not wait)
 
 	void UpscalerChosen() { upscaler_waits_.store(false); }
 	void FrameGenChosen();

@@ -254,6 +254,30 @@ PICTURE_TEST(StartLeavesTheRestAlone) {
 	CHECK(c.framegen == FrameGenMode::Fsr3);
 }
 
+// In the first menus of a title whose profile is only proven later, frame generation is chosen before the start is looked up.
+PICTURE_TEST(StartAfterTheFirstChoice) {
+	const Quiet quiet;
+	auto        now = Choices {};
+	for (const auto chosen: {FrameGenMode::Off, FrameGenMode::Mako}) {
+		for (const auto asked: {FrameGenMode::MakoDynamic, FrameGenMode::Fsr3}) {
+			for (const bool automatic: {false, true}) {
+				now.framegen           = chosen;
+				auto facts             = Mapped();
+				facts.framegen_chosen  = true;
+				const auto s           = StartWith(now, {.automatic = automatic, .framegen = asked, .framegen_when_slow = automatic}, facts);
+				CHECK(s.choices.framegen == chosen && !s.sets_framegen && !s.framegen_waits);
+			}
+		}
+	}
+	AutomaticStart a;
+	Start          s;
+	s.framegen_waits     = true;
+	s.automatic_framegen = FrameGenMode::Fsr3;
+	a.FrameGenChosen(); // while the start was looked up
+	a.Wait(s, false);
+	CHECK(a.TakeFrameGen() == FrameGenMode::Off);
+}
+
 PICTURE_TEST(ChangeOfTheUpscaler) {
 	const auto now = With(UpscalerKind::Game, Preset::Quality, 10);
 	auto       to  = ChangeTo(now, With(UpscalerKind::Hlx, Preset::Quality, 10), kTable);

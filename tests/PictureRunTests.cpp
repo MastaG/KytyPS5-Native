@@ -111,7 +111,7 @@ void MemoryIs(const Memory::SystemMemory& now) {
 }
 
 // A title that renders at 1440 lines from its start on, with a TAA and a last pass that its profile knows. Never freed, as the one of the emulator.
-Run::GameRun& NewRun(const Env& more, const char* title = "PPSA38500") {
+Run::GameRun& NewRun(const Env& more, const char* title = "PPSA38500", bool loads = true) { // `loads`: its settings
 	g_title = title;
 	static std::vector<std::string> set;
 	for (const auto& name: set) unsetenv(name.c_str());
@@ -134,7 +134,7 @@ Run::GameRun& NewRun(const Env& more, const char* title = "PPSA38500") {
 	static auto& runs = *new std::vector<Run::GameRun*>; // (held, so that a leak checker finds nothing lost)
 	auto&        run  = *runs.emplace_back(new Run::GameRun(kEmulator));
 	run.title.ReadFiles();
-	run.choices.Load();
+	if (loads) run.choices.Load();
 	return run;
 }
 // In the middle of the next change: `f` on a thread of its own. The change goes on when that has ended, or after a while: when it waits for the change.
@@ -228,6 +228,32 @@ PICTURE_TEST(RunPlayerBeforeTheAutomaticStart) {
 	auto& alone = NewRun(automatic);
 	alone.changes.InputProven();
 	CHECK(alone.choices.Now().upscaler == UpscalerKind::Fsr3 && alone.choices.Now().framegen == FrameGenMode::Fsr3);
+}
+
+// A title with its own FSR 3 loads the settings at that FSR 3's first job. The player who turns frame generation off in the menus before is not overruled then, by
+// the start or by the automatic one, not even when the choice comes as they are loaded.
+PICTURE_TEST(RunPlayerBeforeTheSettings) {
+	const auto own_fsr3 = [](const char* framegen, const char* upscaler) {
+		return Env {{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA26344-02.002.000-0c5377bb5fa7.json"}, {"KYTY_FRAMEGEN", framegen}, {"KYTY_UPSCALER", upscaler}};
+	};
+	for (const char* framegen: {"fsr3", "auto"}) {
+		for (const char* upscaler: {"fsr3", "auto"}) {
+			auto& run = NewRun(own_fsr3(framegen, upscaler), "PPSA26344", false);
+			run.changes.SetFrameGen(FrameGenMode::Off);
+			run.title.RunsCode(Run::Title::Code::Profiled);
+			run.choices.Load();
+			run.changes.InputProven();
+			CHECK(run.choices.Now().framegen == FrameGenMode::Off);
+		}
+	}
+	for (int i = 0; i < 40; i++) {
+		auto&       run = NewRun(own_fsr3("fsr3", "game"), "PPSA26344", false);
+		std::thread menu([&] { run.changes.SetFrameGen(FrameGenMode::Off); });
+		run.title.RunsCode(Run::Title::Code::Profiled);
+		run.choices.Load();
+		menu.join();
+		CHECK(run.choices.Now().framegen == FrameGenMode::Off);
+	}
 }
 
 // HLX FSR 4 Full is not among the upscaler files, and HLX DLSS is not built yet: the one cannot be chosen, and Lite stands in for it at the start; the other

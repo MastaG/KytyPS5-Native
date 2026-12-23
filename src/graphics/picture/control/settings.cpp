@@ -140,6 +140,7 @@ void ChooseSize(const StartChoices& asked, const StartFacts& facts, Start* s) {
 
 void ChooseFrameGen(const StartChoices& asked, const StartFacts& facts, Start* s) {
 	auto& c = s->choices;
+	if (facts.framegen_chosen) return;
 	if (asked.framegen) c.framegen = *asked.framegen;
 	if (const auto taken = AtTitleCadence(c.framegen, facts.dynamic_framegen_only); taken != c.framegen) s->refused_framegen = std::exchange(c.framegen, taken);
 	s->framegen_waits = (asked.automatic || asked.framegen_when_slow) && Of(Of(c.framegen).maker).needs_profile;
