@@ -1,9 +1,7 @@
-// The generator of the presenter's frame generation, under the grants of its stage (picture/framegen/stage.h). FSR 3's is picture/framegen/fsr3,
-// MAKO FG's picture/framegen/mako.
+// The generator of the presenter's frame generation, under the grants of its stage (picture/framegen/stage.h).
 #pragma once
-#include "graphics/picture/framegen/fsr3/generator.h"
 #include "graphics/picture/framegen/generatorChoice.h"
-#include "graphics/picture/framegen/mako/generator.h"
+#include "graphics/presentation/window/frameGenDriver.h"
 
 #include <memory>
 
@@ -24,9 +22,7 @@ public:
 	    : m_graphics(graphics), m_scheduler(scheduler), m_frames(frames) {}
 	~Generators(); // the device goes after this: waits until the stage's thread has nothing of a generator left
 
-	// Null: not the one that runs.
-	[[nodiscard]] Picture::FrameGen::Fsr3::Generator* Fsr3() const { return m_fsr3.get(); }
-	[[nodiscard]] Picture::FrameGen::Mako::Generator* Mako() const { return m_mako.get(); }
+	[[nodiscard]] Driver* Get() const { return m_driver.get(); } // null: none runs
 
 	// Before the grant is read: tells the stage of a generator that has ended by itself. That ends its grant, and KeepOnly frees it, what it still
 	// has on the GPU too: of MAKO FG's program the threads that wait for it or watch it know between two flips, and they cannot.
@@ -42,15 +38,12 @@ public:
 	void Retire();
 
 private:
-	void MakeMako();
-
-	GraphicContext&                                     m_graphics;
-	CommandScheduler&                                   m_scheduler;
-	FramePool&                                          m_frames;
-	std::unique_ptr<Picture::FrameGen::Fsr3::Generator> m_fsr3;
-	std::unique_ptr<Picture::FrameGen::Mako::Generator> m_mako;
-	Grant                                               m_grant; // it was made under; maker None: there is none
-	Picture::FrameGen::Errands*                         m_errands = nullptr; // the last grant's: one that has gone may still be ending there
+	GraphicContext&             m_graphics;
+	CommandScheduler&           m_scheduler;
+	FramePool&                  m_frames;
+	std::unique_ptr<Driver>     m_driver;
+	Grant                       m_grant; // it was made under; maker None: there is none
+	Picture::FrameGen::Errands* m_errands = nullptr; // the last grant's: one that has gone may still be ending there
 };
 
 } // namespace Libs::Graphics::FrameGen

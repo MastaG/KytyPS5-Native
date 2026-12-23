@@ -44,12 +44,10 @@ private:
 		Picture::FrameGen::GuideFrame guides {};
 	};
 
-	bool Give(vk::CommandBuffer command, FrameGen::Maker maker, Waiting& a, Waiting& b, bool follows);
-	bool GiveFsr3(vk::CommandBuffer command, Frame& a, Waiting& b, bool follows);
-	bool GiveMako(vk::CommandBuffer command, Frame& a, Waiting& b, bool follows);
+	bool Give(vk::CommandBuffer command, Waiting& a, Waiting& b, bool follows);
 	// The picture at `phase` between the pair the generator has; b is its second frame. False: not one to show.
-	bool Generate(vk::CommandBuffer command, FrameGen::Maker maker, Frame& b, Frame& generated, float phase, bool& dumping);
-	void Submit(FrameGen::Maker maker, bool dumping, Frame& a, Frame& b, Frame* generated);
+	bool Generate(vk::CommandBuffer command, Frame& b, Frame& generated, float phase);
+	void Submit(Frame& a, Frame& b, Frame* generated);
 	bool ShowDue(const Picture::FrameGen::DynamicCadence::Shows& due, Frame* generated);
 	[[nodiscard]] double Delay() const;
 

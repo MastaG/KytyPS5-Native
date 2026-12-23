@@ -41,9 +41,7 @@ public:
 	void GiveUp(const Frame* kept);
 
 private:
-	// The picture between `real` and the frame before it, submitted (its present_tick); null: none.
-	Frame* GenerateFsr3(Frame& real);
-	Frame* GenerateMako(Frame& real);
+	Frame* Generate(Frame& real); // FrameGen::Driver::Between::picture
 	// At a fixed refresh rate and not paced a flip waits while its predecessor's real frame is shown: the game keeps to half the rate, also when a
 	// picture could not be made.
 	[[nodiscard]] bool GameWaits() const { return !m_follows && !m_common.host.pace.On(); }
@@ -63,7 +61,6 @@ private:
 	Frame*                           m_real           = nullptr; // while m_cadence.HoldsReal()
 	uint64_t                         m_generated_tick = 0;       // the submission of the picture it waits behind
 	double                           m_generated_at   = 0;       // when that was handed over; from when it is seen done, that time
-	uint64_t                         m_flips          = 0;       // for FSR 3, for the log
 	bool                             m_follows = false; // the display follows the flips: PendingIn is asked, not Tick
 	bool                             m_tell_shortest = false; // the shortest wait has changed
 };

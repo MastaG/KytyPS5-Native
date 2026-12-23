@@ -6,6 +6,8 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/framegen/errands.h"
+#include "graphics/picture/framegen/fsr3/generator.h"
+#include "graphics/picture/framegen/mako/generator.h"
 #include "graphics/picture/run/present.h"
 #include "graphics/presentation/displayVblank.h"
 #include "graphics/presentation/makoModel.h"
