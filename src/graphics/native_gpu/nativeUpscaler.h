@@ -191,14 +191,14 @@ uint64_t EarlyCopiesDoneAddr(uint64_t id, bool compute);
 // ---- What frame generation reads (made by graphics/picture: framegen/roleImages.h, adapters/guideCopy.h, adapters/hud/) ----
 // Each upscaling of a title's own, with any upscaler, also leaves the frame's depth and motion vectors in a buffer of Kyty's, which the
 // presenter imports as a DMA-BUF. The presenter takes the set of the frame it shows and gives it back when it has read it.
-// MAKO FG needs no profile or guides; it runs only with KYTY_FRAMEGEN=mako at start, and the menu then offers Off and it alone.
-// (Defined with MakoDynamic: the menu offers mako_dynamic only in a build that runs it, gameMenu.cpp.)
-#define KYTY_MAKO_DYNAMIC 1
-FrameGenMode FrameGen();
+#define KYTY_MAKO_DYNAMIC 1 // (the menu offers mako_dynamic only in a build that runs it: gameMenu.cpp)
+FrameGenMode FrameGen(); // the player's choice, whether it runs or not
 // The title's profile names the pass that draws the scene into its display, so a frame can have a picture without HUD (FgFrame::hudless_ok).
 bool         FgHasHudless();
 // What the title's depth is like: Picture::Adapters::kDepthInverted, kDepthInfinite.
 uint32_t     FgDepthFlags();
+// FSR 3 needs the title's profile, and so does MAKO FG in Kyty's runtime; MAKO FG's own program needs none, but the device it was chosen for at the
+// start. Another choice is ignored.
 void         SetFrameGen(FrameGenMode m);
 // Why frame generation waits (memory, the upscaler starts first), as a fallback's `why`; else empty.
 std::string  FrameGenStatus();
@@ -241,7 +241,7 @@ void PssrObserveDispatch(uint64_t shader, uint64_t table);
 // At a full-screen draw (its pixel shader) or a dispatch of a TAA title: a pass that needs the game's TAA keeps it for a moment
 // (picture/adapters/taa/keepTaa.h).
 void NoteKeepTaaShader(uint64_t shader, bool dispatch);
-// Presenter thread: the guide buffer once allocated (a new DMA-BUF fd the caller owns), else -1.
+// Presenter thread: the guide buffer while there is one (a new DMA-BUF fd the caller owns), else -1. `generation`: which one; they come and go.
 int  FgBufferFd(uint64_t* size, uint64_t* generation);
 // Presenter, at a flip: the set of boundary `want` (the boundary that flip follows, FgFlipBoundary), held until
 // FgRelease; older ones are dropped. `want` 0 (unknown): the newest complete set newer than `after`; kNoGuides: none.
@@ -251,15 +251,15 @@ bool FgTake(uint64_t after, FgFrame* out, uint64_t want = 0);
 void     FgNoteFlip(int index);
 // VideoOut, as it copies display buffer `index` for a flip: that flip's boundary (0: none known).
 uint64_t FgFlipBoundary(int index);
-// VideoOut, as the title registers a display buffer.
 // A title with render presets gets its render size at start: the preset's when it starts with HLX, its own native
 // one with the game's upscaler. 1: started at a preset's size, the game's upscaler is chosen now; 2: started at the
 // native size, HLX is chosen now; 0: the size matches the choice. (Menu: a restart applies it.)
 int  RenderSizeRestart();
 // videoOut: whether the title was told its display is HDR (picks the profile's HDR final composite pass).
 void NoteTitleHdr(bool hdr);
+// VideoOut, as the title registers a display buffer.
 void FgAddDisplayBuffer(uint64_t addr, uint64_t size);
-// The translator, before each draw: whether to report colour targets (frame generation is on, buffers are known).
+// The translator, before each draw: whether to report colour targets (there is a guide buffer, and display buffers are known).
 bool FgWatchDisplay();
 // The translator, at a draw into colour target `target`: if it lies in a display buffer, the frame of the newest
 // emitted guides drew that buffer.

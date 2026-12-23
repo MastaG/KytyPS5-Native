@@ -2584,10 +2584,7 @@ uint32_t FgDepthFlags() {
 	                  PssrFrameGen() ? std::optional(g_pssr_reverse_depth.load(std::memory_order_relaxed)) : std::nullopt);
 }
 void SetFrameGen(FrameGenMode m) {
-	// FSR 3 needs the title's profile. MAKO FG: chosen at start (its own program then has its device semaphore; no
-	// profile needed), or Kyty's MAKO runtime with the title's profile, which reads its depth and motion (gaps.md G67:
-	// FSR 3 <-> MAKO during play; the presenter frees one before it builds the other).
-	namespace MF = Picture::Control::Mako;
+	namespace MF = Picture::Control::Mako; // (Selected: the device has the semaphore its own program needs)
 	if (m != FrameGenMode::Off && (IsMako(m) ? !(MF::Selected() || (MF::LocalSelected() && TitleSupported())) : !TitleSupported())) return;
 	if (!(Prof().taa_dynamic_framegen_only && m == FrameGenMode::Fsr3)) ImagePipeline::ClearFallback("framegen_cadence"); // (runs as asked)
 	if (Prof().taa_dynamic_framegen_only && m == FrameGenMode::Fsr3) {

@@ -14,8 +14,8 @@
 // scripts keep working: KYTY_MAKO_FG_RUNTIME=kyty | host (unset: host when KYTY_MAKO_FG_HOST is set, else kyty) and,
 // with Kyty's runtime, KYTY_MAKO_FG_MOTION=flow | game (unset: flow). Header only: the loader reads it too.
 // The variant can change during play (the menu's row, Square applies): Current() is what runs, SetCurrent() changes
-// it and counts Epoch() up, and the presenter makes a new generator when it sees a new epoch (frameGen.cpp): the
-// old one (Kyty's runtime, or the program and its shared images) is freed first, as when FSR 3 and MAKO FG swap.
+// it and counts Epoch() up. Another epoch is another choice for frame generation's stage (picture/framegen/stage.h): the
+// old generator (Kyty's runtime, or the program and its shared images) is freed first, as when FSR 3 and MAKO FG swap.
 namespace Libs::Graphics::MakoVariant {
 
 enum class Kind : uint8_t { Flow, Game, Program };
