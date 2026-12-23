@@ -33,6 +33,7 @@ struct Upscaler {
 	uint32_t                 w = 0, h = 0;          // the part in use
 } g_up;
 std::vector<uint64_t> g_first_jobs; // packets, where FSR 3 calls start
+bool                  g_by_packet = false; // the game has those, not a TAA
 
 Words Texture(uint32_t w, uint32_t h, uint64_t base = kPicture) { // a plain 2D view, RGBA16F
 	Words t(8, 0);
@@ -181,7 +182,12 @@ uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room) {
 	while (n < room && n < g_first_jobs.size()) packets[n] = g_first_jobs[n], n++;
 	return n;
 }
-void TaaCapture(uint64_t, uint64_t, const uint32_t*, uint32_t, bool) {}
+void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t*, uint32_t, bool) { // (as nativeUpscaler.cpp)
+	if (!g_by_packet && shader == kTaa && Picture::LedgerSees()) {
+		Picture::LedgerRecord(Picture::LedgerCall::Dispatch)->Call(Picture::LedgerRecords(), packet);
+	}
+}
+UpscaleCalls UpscaleCallsBy() { return g_by_packet ? UpscaleCalls::ByPacket : UpscaleCalls::ByShader; }
 bool TakeBoundary(uint64_t, uint64_t shader, bool, Boundary* out) {
 	if (shader != kTaa) return false;
 	Picture::StampMade(g_up.picture.data(), g_up.w, g_up.h); // (as nativeUpscaler.cpp: whatever comes of it)
@@ -259,6 +265,7 @@ void StampTests() {
 		const uint64_t start = 0x10000 + 4ull * (two.size() - 5); // the second dispatch's packet
 		const auto     list  = [](std::vector<uint64_t> packets) { g_first_jobs = std::move(packets), NativeUpscaler::g_upscale_calls++; };
 		const uint64_t f     = Frame();
+		g_by_packet          = true;
 		Check(size == 17 && (Translate(two), Frame()) == f, "no call is listed");
 		list({0x90000, start + 4, start - 4});
 		Check((Translate(two), Frame()) == f, "none in this buffer");
@@ -269,6 +276,7 @@ void StampTests() {
 		Check((Translate(two), Frame()) == f + 3, "known again by its packet");
 		Check((Translate(two), Frame()) == f + 3, "and not a third time");
 		g_up.picture = Texture(2560, 1440);
+		g_by_packet  = false;
 	}
 	if (!on) {
 		Picture::LogSetSink(nullptr);

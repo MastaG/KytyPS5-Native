@@ -127,9 +127,12 @@ bool TaaWanted();
 // compute program, `ud` COMPUTE_USER_DATA_0..15 (bit i of `ud_have`: register i was written). When the shader is the
 // profile's TAA pass, its inputs are read through the profile's paths and queued for TakeBoundary.
 void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t ud_have, bool compute_ring = false);
-// KYTY_FRAME_LEDGER, the translator: which dispatch is the first packet of an upscale call the title data names, whatever is switched on. A
-// title's TAA pass is known by its shader. The first jobs of the FSR 3 invocations not taken yet are known by their packets (each written to
-// `packets`, at most as many as fit; how many): asked again only when g_upscale_calls changed. Both before the hooks below take a packet.
+// KYTY_FRAME_LEDGER, the translator: which dispatch is the first packet of an upscale call the title data names, whatever upscaler is on.
+// ByShader: a title's TAA pass; TaaCapture and TaaNoteIndirect tell the ledger when they meet it, StartsUpscaleCall answers where they are not
+// asked. ByPacket: the first jobs of the FSR 3 invocations not taken yet (UpscaleCallPackets writes at most `room` of them and says how many),
+// asked again only when g_upscale_calls changed. None: no dispatch (a raster TAA is a draw; on the PSSR route the PSSR packets are the calls).
+enum class UpscaleCalls : uint8_t { None, ByShader, ByPacket };
+UpscaleCalls UpscaleCallsBy();
 bool     StartsUpscaleCall(uint64_t shader);
 uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room);
 inline std::atomic<uint32_t> g_upscale_calls {0};

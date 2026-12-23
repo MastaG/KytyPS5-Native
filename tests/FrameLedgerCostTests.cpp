@@ -72,10 +72,10 @@ void LedgerCostTests() {
 	Oracle        o;
 	t.SetNativeLabels(&o, 0x400000fff410ull);
 	t.SetFenceAddress(0x2000001000ull);
-	double best[2] = {1e9, 1e9};
+	std::vector<double> without, more; // microseconds; of pairs side by side, so that other work on the host weighs on both alike
 	using Clock    = std::chrono::steady_clock;
 	constexpr uint64_t kFirst = 5000; // requests
-	constexpr int      kRounds = 200;
+	constexpr int      kRounds = 400;
 	std::array<uint64_t, static_cast<size_t>(Picture::LedgerCall::Count)> before {};
 	for (size_t i = 0; i < before.size(); i++) before[i] = Picture::LedgerCalls(static_cast<Picture::LedgerCall>(i));
 	for (int round = 0; round < kRounds; round++) {
@@ -83,7 +83,8 @@ void LedgerCostTests() {
 		const uint32_t ctx     = 0x08000000u | static_cast<uint32_t>(request & 0xffu);
 		const Frame    f       = Game(ctx);
 		ledger.Reserve(ctx, request, kDisplay);
-		for (const bool with: {false, true}) {
+		double took[2] = {};
+		for (const bool with: {round % 2 != 0, round % 2 == 0}) {
 			t.SetSource({SourcePiece {0, static_cast<uint32_t>(f.w.size()), 0x10000}});
 			const auto from = Clock::now();
 			if (with) {
@@ -93,8 +94,9 @@ void LedgerCostTests() {
 			} else {
 				Check(t.Translate(f.w).ok, "translated");
 			}
-			best[with ? 1 : 0] = std::min(best[with ? 1 : 0], std::chrono::duration<double, std::micro>(Clock::now() - from).count());
+			took[with ? 1 : 0] = std::chrono::duration<double, std::micro>(Clock::now() - from).count();
 		}
+		without.push_back(took[0]), more.push_back(took[1] - took[0]);
 		Picture::t_ledger_passed = true;
 		Picture::LedgerTake(ctx, request);
 		const auto shown = Picture::LedgerCompare(request, kDisplay, 0);
@@ -107,6 +109,10 @@ void LedgerCostTests() {
 	Check(calls(Draw) == 1, "one note for all draws into the picture");
 	Check(calls(Dispatch) == 1, "the TAA pass alone");
 	Check(calls(Write) == 0 && calls(Scan) == 0 && calls(Other) == 2, "nothing else but the flip and the part's end");
+	const auto middle = [](std::vector<double>& v) {
+		std::sort(v.begin(), v.end());
+		return v[v.size() / 2];
+	};
 	std::printf("ledger, a made-up frame of %u draws, %u dispatches, %u targets: translation %.1f us without it, %.1f us more with it\n",
-	            kPasses * kDraws + kHudDraws, kPasses * kDispatches + 1, kPasses + 1, best[0], best[1] - best[0]);
+	            kPasses * kDraws + kHudDraws, kPasses * kDispatches + 1, kPasses + 1, middle(without), middle(more));
 }

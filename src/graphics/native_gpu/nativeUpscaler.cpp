@@ -494,6 +494,10 @@ std::atomic<bool> g_hlx_healthy {true}; // cleared by the first failed HLX frame
 std::mutex                            g_mutex;
 std::map<uint64_t, Snapshot>          g_building;
 std::deque<std::shared_ptr<Snapshot>> g_pending;
+void Queue(std::shared_ptr<Snapshot> s) { // (under g_mutex) a frame whose boundary never comes goes at the 32nd after it
+	if (g_pending.size() >= 32) g_pending.pop_front();
+	g_pending.push_back(std::move(s));
+}
 std::map<uint64_t, std::shared_ptr<Snapshot>> g_inflight;
 // (KYTY_NATIVE_PSSR=hlx-hdr) A PSSR boundary's unpack reads the helper's output after the gate: its slot's tables and the
 // helper's imports stay until its retire point passes (OutputComplete). Per slot the id of the HLX boundary or of the
@@ -4126,10 +4130,7 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 		s.packet = packet;
 		s.shader = At<uint64_t>(shader + 16);
 		NoteInvocation(s);
-		if (g_pending.size() >= 32) {
-			g_pending.pop_front();
-		}
-		g_pending.push_back(std::make_shared<Snapshot>(s));
+		Queue(std::make_shared<Snapshot>(s));
 		g_upscale_calls.fetch_add(1, std::memory_order_release);
 		g_building.erase(it);
 	}
@@ -4388,9 +4389,11 @@ void TaaDiagLog() {
 bool TaaWanted() {
 	return Prof().taa && !PssrSession(); // (KYTY_NATIVE_PSSR=hlx-hdr: the PSSR packets are the route; no TAA work is armed)
 }
-bool StartsUpscaleCall(uint64_t shader) {
-	return Prof().taa && !Prof().taa_raster && TaaShaderMatch(shader); // (what the title data names, not what is armed: TaaWanted)
+UpscaleCalls UpscaleCallsBy() {
+	if (Prof().taa) return Prof().taa_raster || PssrSession() ? UpscaleCalls::None : UpscaleCalls::ByShader;
+	return Enabled() ? UpscaleCalls::ByPacket : UpscaleCalls::None;
 }
+bool StartsUpscaleCall(uint64_t shader) { return UpscaleCallsBy() == UpscaleCalls::ByShader && TaaShaderMatch(shader); }
 uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room) {
 	std::lock_guard guard(g_mutex);
 	uint32_t        n = 0;
@@ -4402,6 +4405,7 @@ uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room) {
 // The translator, at a DISPATCH_INDIRECT while a TAA profile is loaded: counted only (diagnostic).
 void TaaNoteIndirect(uint64_t shader, bool compute_ring) {
 	if (!Prof().taa || !TaaShaderMatch(shader)) return;
+	if (Picture::LedgerSees() && !Prof().taa_raster) Picture::LedgerRecord(Picture::LedgerCall::Dispatch)->Call(!compute_ring);
 	g_taa_diag[compute_ring ? 3 : 2].fetch_add(1, std::memory_order_relaxed);
 	TaaDiagLog();
 }
@@ -5170,8 +5174,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 						g_consumer_taa.reset();
 						s->packet = packet;
 						s->shader = shader;
-						if (g_pending.size() >= 32) g_pending.pop_front();
-						g_pending.push_back(s);
+						Queue(s);
 					}
 				}
 				return;
@@ -5242,6 +5245,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 		}
 		return;
 	}
+	if (Picture::LedgerSees() && !P.taa_raster) Picture::LedgerRecord(Picture::LedgerCall::Dispatch)->Call(Picture::LedgerRecords(), packet);
 	g_taa_diag[compute_ring ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
 	TaaDiagLog();
 	static std::once_flag found;
@@ -5687,8 +5691,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 		g_consumer_taa = std::make_shared<Snapshot>(s); // taken at the consumer pass (TaaCapture's consumer branch)
 		return;
 	}
-	if (g_pending.size() >= 32) g_pending.pop_front();
-	g_pending.push_back(std::make_shared<Snapshot>(s));
+	Queue(std::make_shared<Snapshot>(s));
 }
 
 bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have,
@@ -7536,6 +7539,7 @@ bool TaaWanted() {
 }
 void TaaCapture(uint64_t, uint64_t, const uint32_t*, uint32_t, bool) {}
 void TaaNoteIndirect(uint64_t, bool) {}
+UpscaleCalls UpscaleCallsBy() { return UpscaleCalls::None; }
 bool     StartsUpscaleCall(uint64_t) { return false; }
 uint32_t UpscaleCallPackets(uint64_t*, uint32_t) { return 0; }
 bool TaaRasterConsumerMatch(uint64_t) { return false; }
