@@ -15,7 +15,7 @@ title PPSA38500 01.002.001
   log: {"event":"runtime_check","verified":1,"invocations":60,"rejected":0,"mismatches":0}
 
 [the guide buffer]
-  guide buffer: 0x182a0000 bytes, planes 4 of 1922x1080, pitch 1984, 0x830000 bytes each, pictures without UI at 0xc480000, 0x1fb0000 bytes each
+  guide buffer: 0xc480000 bytes, planes 4 of 1922x1080, pitch 1984, 0x830000 bytes each, pictures without UI at 0xc480000, 0x0 bytes each
   log: {"event":"error","what":"frame generation guide buffer"}
 
 [frame 61: the game's TAA is still being measured: guides and brightness, nothing replaced]

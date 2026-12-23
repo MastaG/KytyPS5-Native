@@ -843,6 +843,7 @@ Guides::Stage::Plan FgPlan(const Guides::Choice& choice, Picture::Size seen) {
 	if (hud) output = {std::max(Titles::kFullOutput.w, output.w), std::max(Titles::kFullOutput.h, output.h)};
 	Guides::Stage::Plan p;
 	if (choice.maker == Guides::Maker::None || FgReadsGuides(choice)) p.guides = FgGuideAsk(FgRenderSize(output), output);
+	if (choice.maker == Guides::Maker::None) p.guides->without_hud = {}; // (a calibration looks at the planes alone)
 	p.generator = {.choice = choice, .program = choice.maker == Guides::Maker::Mako && !Picture::Control::Mako::LocalSelected(), .output = output, .without_hud = hud};
 	if (hud && Hud::WaysFor(Prof(), {.upscaler_draws = CompositeRouteWanted(), .hdr = CompositeHdr(), .display_copies = true}).hdr) {
 		p.more_mib = static_cast<long>(Hud::CopyBytes(output) >> 20u) + 1; // (HdrHud's copy)

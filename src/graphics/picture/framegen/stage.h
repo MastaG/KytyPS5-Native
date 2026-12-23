@@ -113,6 +113,7 @@ private:
 	void               Watch(const Facts& facts, const Seen& seen);
 	void               NoteWork();
 	void               Measure(const Facts& facts);
+	[[nodiscard]] bool Suits(const Plan& plan) const;
 	[[nodiscard]] bool KeepsGuides(const Facts& facts) const;
 	void               GiveGuidesBack();
 	void               Revoke(); // under the lock

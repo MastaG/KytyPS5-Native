@@ -52,7 +52,7 @@ struct World {
 
 	static Stage::Plan Plan(const Choice& c, Size output) {
 		Stage::Plan p;
-		if (c != kProgram) p.guides = GuideAsk {.render = {3840, 2160}, .lines = 720, .sets = kSets, .planes = 2, .without_hud = output};
+		if (c != kProgram) p.guides = GuideAsk {.render = {3840, 2160}, .lines = 720, .sets = kSets, .planes = 2, .without_hud = c.maker != Maker::None ? output : Size {}};
 		p.generator = {.choice = c, .program = c == kProgram, .output = output, .without_hud = true};
 		return p;
 	}
@@ -272,25 +272,42 @@ PICTURE_TEST(StageAsksForTheSizeShown) { // a generator's images are as large as
 	CHECK(w.Is(State::Starting) && w.stage.HeldMiB() < World::NeedOf(kFsr3) - 100);
 }
 
-PICTURE_TEST(StageOfACalibration) { // it reads the same planes itself, with or without frame generation
-	World w;
+PICTURE_TEST(StageOfACalibration) { // it reads the same planes itself, with or without frame generation, but no picture without HUD
+	constexpr long kPlanes = 45;
+	World          w;
 	w.facts.measuring = true;
-	w.free            = World::kGuides + Memory::kKeepMiB - 1;
+	w.free            = kPlanes + Memory::kKeepMiB - 1;
 	w.Look(3);
 	CHECK(w.kfd.created == 0 && !w.stage.GuidesFor(kOutput) && KeepLog::Count("\"taa_calibration\",\"waits\":\"memory\"") == 1);
-	w.free++;
-	w.Look();
-	CHECK(w.kfd.created == 1 && w.stage.GuidesFor(kOutput) && !w.stage.Runs() && w.Is(State::Off));
 	w.free = 5000;
-	w.Choose(kFsr3); // it reads the game's motion, which is not known yet
+	w.Look();
+	CHECK(w.kfd.created == 1 && w.kfd.bytes >> 20u == kPlanes && w.stage.GuidesFor(kOutput) && !w.images.HasPictures() && !w.stage.Runs() && w.Is(State::Off));
+	for (const Choice& c: {kFsr3, kRuntime}) { // one reads the motion that is not known yet, the other would do without the pictures for good
+		w.Choose(c);
+		w.Look(2);
+		CHECK(w.Is(State::Waiting, Why::Measuring) && !w.stage.Runs() && w.starts == 0);
+	}
+	w.Choose(kProgram); // reads nothing
 	w.Look(2);
-	CHECK(w.Is(State::Waiting, Why::Measuring) && !w.stage.Runs() && w.starts == 0);
-	w.Choose(kRuntime); // MAKO FG does not
+	CHECK(w.Is(State::Running) && w.kfd.created == 1 && w.stage.GuidesFor(kOutput));
+	w.Choose(kFsr3);
+	w.Look(4);
+	CHECK(w.stage.GuidesFor(kOutput) && w.kfd.freed == 0 && w.made.choice.maker == Maker::None); // the calibration goes on
+	w.facts.measuring = false;
+	w.Look(5 * kLooksASecond + 4);
+	CHECK(w.Is(State::Running) && w.kfd.freed == 1 && w.kfd.created == 2 && w.images.HasPictures()); // another buffer, with the pictures
+}
+
+PICTURE_TEST(StageOfARuntimeWhileMeasuring) { // MAKO FG measures its own motion: with a buffer of its own it need not wait for the game's
+	World w;
+	w.Choose(kRuntime);
 	w.Look(2);
+	w.facts.measuring = true;
+	w.Look(4);
 	CHECK(w.Is(State::Running) && w.kfd.created == 1);
 	w.Choose({});
 	w.Look(4);
-	CHECK(w.stage.GuidesFor(kOutput) && w.kfd.freed == 0 && w.made.choice.maker == Maker::None); // the calibration goes on
+	CHECK(w.kfd.freed == 0 && w.stage.GuidesFor(kOutput)); // the calibration has it now
 	w.facts.measuring = false;
 	w.Look(4);
 	CHECK(w.HasNothing() && !w.stage.GuidesFor(kOutput));

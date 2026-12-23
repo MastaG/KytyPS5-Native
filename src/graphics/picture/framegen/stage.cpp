@@ -221,12 +221,13 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 		(void)Tell(seen, Event::Hold, why, nullptr, 0);
 	};
 	if (!Memory::MayTake(Memory::Stage::FrameGen, {.upscaler_ahead = facts.upscaler_ahead})) return hold(Why::Upscaler);
-	if (facts.measuring && seen.choice.maker == Maker::Fsr3) return hold(Why::Measuring);
+	const Size output = UnpackSize(output_.load());
+	const Plan plan   = hooks_.plan(seen.choice, output);
+	// (FSR 3 reads the motion that is being measured; and a buffer that is made for the calibration alone lacks what MAKO FG would miss)
+	if (facts.measuring && (seen.choice.maker == Maker::Fsr3 || (plan.guides && images_.Ready() && !Suits(plan)))) return hold(Why::Measuring);
 	// What the last run held is not back yet. (A buffer that does not go is used again: a set of it was lost, or this game's flips do not come
 	// from the GPU, and nothing says when it is done.)
 	if (held_.load() || (leaving_.load() && MonoSec() - closed_at_ < kLeavingSec)) return;
-	const Size output = UnpackSize(output_.load());
-	const Plan plan   = hooks_.plan(seen.choice, output);
 	if (plan.guides && output == Size {}) return; // (no frame of the game's could use them yet)
 
 	const bool first = seen.machine == Machine {State::Waiting};
@@ -341,14 +342,16 @@ void Stage::Measure(const Facts& facts) {
 	guides_wanted_.store(true, std::memory_order_release);
 }
 
+// Whether the buffer that is there is the one this plan would make.
+bool Stage::Suits(const Plan& plan) const {
+	return plan.guides && LayOutGuides(*plan.guides).total == images_.Layout().total;
+}
 // Another choice keeps a buffer that suits it too: its question then leaves that out, and the game's next frames have guides at once.
 bool Stage::KeepsGuides(const Facts& facts) const {
 	if (facts.measuring) return true;
 	const Seen seen = Look();
 	if (MayRun(seen.machine.state)) return seen.uses_guides;
-	if (seen.machine != Machine {State::Waiting} || !images_.Ready()) return false;
-	const Plan plan = hooks_.plan(seen.choice, UnpackSize(output_.load()));
-	return plan.guides && LayOutGuides(*plan.guides).total == images_.Layout().total;
+	return seen.machine == Machine {State::Waiting} && images_.Ready() && Suits(hooks_.plan(seen.choice, UnpackSize(output_.load())));
 }
 
 void Stage::GiveGuidesBack() {
