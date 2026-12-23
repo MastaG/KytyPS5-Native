@@ -136,8 +136,9 @@ constexpr const Set& Get(SetId id) {
 	return kSets[static_cast<size_t>(id)];
 }
 
-// Whether the map can be used: the entries stand in the order of their ids, each program fits its room and asks for registers a dispatch can give, each region starts at a multiple
-// of 256 (program and image addresses are given to the GPU in that unit), lies inside the buffer and shares no byte with another.
+// Whether the map can be used: the entries stand in the order of their ids; each program fits its room and asks for registers that a
+// dispatch can give; each region starts at a multiple of 256 (the unit in which the GPU takes program and image addresses), lies inside
+// the buffer and shares no byte with another.
 constexpr bool IsSound(std::span<const Program> programs, std::span<const Set> sets) {
 	const size_t n      = programs.size() + sets.size();
 	const auto   region = [&](size_t i) {

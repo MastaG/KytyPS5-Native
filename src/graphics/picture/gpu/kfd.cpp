@@ -53,11 +53,16 @@ void SetKfdOps(const KfdOps& ops) {
 
 bool OwnedBuffer::Create(uint64_t bytes, bool uncached) {
 	Release();
-	if (g_ops.create == nullptr || !g_ops.create(bytes, uncached, &handle_, &fd_, &va_, &kfd_)) return false;
+	if (g_ops.create == nullptr || !g_ops.create(bytes, uncached, &handle_, &fd_, &va_, &kfd_)) {
+		Forget(); // (it may have filled some of them)
+		return false;
+	}
 	size_         = bytes;
 	void* const p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
 	if (p == MAP_FAILED) {
 		LogJson("{\"event\":\"error\",\"what\":\"mmap staging\",\"errno\":%d}", errno);
+		g_ops.free(handle_, fd_, kfd_); // (also when it was to be kept: nobody has seen it)
+		Forget();
 		return false;
 	}
 	cpu_ = static_cast<uint8_t*>(p);
@@ -69,6 +74,10 @@ void OwnedBuffer::Release() {
 		munmap(cpu_, size_);
 		g_ops.free(handle_, fd_, kfd_);
 	}
+	Forget();
+}
+
+void OwnedBuffer::Forget() {
 	handle_ = 0;
 	fd_     = -1;
 	va_ = kfd_ = size_ = 0;

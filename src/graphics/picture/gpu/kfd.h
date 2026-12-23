@@ -42,7 +42,8 @@ public:
 	void Sync(bool start, bool read_only) const;
 
 private:
-	void Release();
+	void Release(); // gives the buffer back, or leaves it where it is when it is kept
+	void Forget();
 
 	uint32_t handle_ = 0;
 	int      fd_     = -1;

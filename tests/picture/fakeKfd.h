@@ -29,7 +29,10 @@ struct FakeKfd {
 		Picture::Gpu::SetKfdOps({
 		    .create = [](uint64_t bytes, bool uncached, uint32_t* handle, int* fd, uint64_t* va, uint64_t* kfd) {
 			    FakeKfd& f = The();
-			    if (f.refuse) return false;
+			    if (f.refuse) {
+				    *va = kVa;
+				    return false;
+			    }
 			    if (f.unmappable) {
 				    int ends[2];
 				    if (pipe(ends) != 0) return false;

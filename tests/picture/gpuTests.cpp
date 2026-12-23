@@ -58,6 +58,21 @@ PICTURE_TEST(GpuBufferRefused) {
 	CHECK(!b.Create(4096, false));
 }
 
+PICTURE_TEST(GpuBufferThatCannotBeMapped) { // it goes back at once, also from an owner that keeps its buffers
+	const LogCapture log;
+	for (const bool keep: {false, true}) {
+		FakeKfd& kfd   = FakeKfd::Install();
+		kfd.unmappable = true;
+		OwnedBuffer b;
+		if (keep) b.Keep();
+		CHECK(!b.Create(4096, false) && b.Cpu() == nullptr && b.Va() == 0 && b.Size() == 0 && b.DupFd() == -1);
+		CHECK(kfd.created == 1 && kfd.freed == 1 && kfd.freed_handle == 1 && !IsOpen(kfd.last_fd));
+		kfd.unmappable = false;
+		CHECK(b.Create(4096, false) && kfd.freed == 1);
+	}
+	CHECK(g_log.starts_with("{\"event\":\"error\",\"what\":\"mmap staging\",\"errno\":"));
+}
+
 PICTURE_TEST(GpuBufferLives) {
 	FakeKfd& kfd = FakeKfd::Install();
 	{
