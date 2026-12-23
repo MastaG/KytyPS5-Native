@@ -411,6 +411,29 @@ if(LINUX)
 		add_dependencies(kyty_tests picture_golden_tests)
 	endif()
 
+	# What a pass that nobody wants costs the thread that scans and translates the game's commands: no lock, no memory, no look at the game's, and a
+	# bound on the instructions. In the same made-up machine.
+	add_executable(picture_cost_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/PictureCostTests.cpp"
+		${picture_golden_src}
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/memoryNeed.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerStamp.cpp"
+		"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
+	)
+	target_include_directories(picture_cost_tests PRIVATE ${inc_headers})
+	target_compile_definitions(picture_cost_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1
+		KYTY_GOLDEN_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
+	target_link_libraries(picture_cost_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt Vulkan::Headers Threads::Threads ${CMAKE_DL_LIBS})
+
+	if(BUILD_TESTING)
+		add_test(NAME picture_cost COMMAND $<TARGET_FILE:picture_cost_tests>)
+		add_dependencies(kyty_tests picture_cost_tests)
+	endif()
+
 	# The same run with threads, over an emulator of the test's own: what the menu, the automatic start, the game and the worker do at the same time.
 	add_executable(picture_run_tests EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/PictureRunTests.cpp"
