@@ -1481,11 +1481,16 @@ const char* NoProfile() {
 	if (!Prof().usable) return Prof().path.empty() ? Control::kNoProfile : Control::kProfileUnusable;
 	return g_title_state.load(std::memory_order_acquire) < 0 ? Control::kProfileOfOther : nullptr;
 }
+Control::WayIn WayInto() {
+	const bool deciding = Loader::PssrUnlock::Deciding();
+	const auto pssr     = Loader::PssrUnlock::Enabled() ? Control::PssrWay::Open : deciding ? Control::PssrWay::NotKnownYet : Control::PssrWay::None;
+	return Control::WayInto(TitleSupported(), pssr);
+}
 } // namespace
 
 std::string Status() {
-	if (!Loader::PssrUnlock::Enabled() && !TitleSupported()) {
-		const char* why = NoProfile();
+	if (const auto way = WayInto(); way != Control::WayIn::There) {
+		const char* why = way == Control::WayIn::None ? NoProfile() : nullptr;
 		return why != nullptr ? Control::WithoutProfile(g_switches.start, FrameGen(), why).status : "";
 	}
 	const auto now  = g_choices.Now();
@@ -1506,8 +1511,8 @@ void FallbackTick() {
 	const bool    pssr = Loader::PssrUnlock::Enabled(); // (a title with the route and no upscaler profile: its notice only)
 	if (last >= 0 && time - last < 0.5) return;
 	last = time;
-	if (!TitleSupported() && !pssr) {
-		const char* why = NoProfile();
+	if (const auto way = WayInto(); way != Control::WayIn::There) {
+		const char* why = way == Control::WayIn::None ? NoProfile() : nullptr;
 		if (why == nullptr) return;
 		const auto missing = Control::WithoutProfile(g_switches.start, FrameGen(), why);
 		if (missing.upscaler) Report("upscaler", missing.upscaler);

@@ -91,6 +91,15 @@ std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::opt
 inline constexpr const char* kNoProfile      = "there is no upscaler profile for this version of the game";
 inline constexpr const char* kProfileUnusable = "Kyty can't use its upscaler profile";
 inline constexpr const char* kProfileOfOther = "its upscaler profile is for another version of the game";
+// How Kyty gets at a game's frames: by its profile, or by its own PSSR calls, which need none. Those are opened when the game's code is in place,
+// and before that nobody can say whether they will be (loader/pssrUnlock.h).
+enum class PssrWay : uint8_t { None, NotKnownYet, Open };
+enum class WayIn : uint8_t { None, NotKnownYet, There };
+constexpr WayIn WayInto(bool by_profile, PssrWay pssr) {
+	if (by_profile || pssr == PssrWay::Open) return WayIn::There;
+	return pssr == PssrWay::NotKnownYet ? WayIn::NotKnownYet : WayIn::None;
+}
+// WayIn::None: what the player is told.
 struct NotOffered {
 	std::optional<Shortfall> upscaler, framegen; // what the start asked for all the same
 	std::string              status;             // the menu's line

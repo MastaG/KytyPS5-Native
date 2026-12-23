@@ -2026,6 +2026,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	if (!PssrUnlock::Install(m_programs.empty() ? nullptr : m_programs.front())) {
 		EXIT("PSSR base-console path: instruction cache flush failed after the code was changed\n");
 	}
+	PssrUnlock::g_answered.store(true, std::memory_order_release);
 #endif
 	LiveRenderScaleSetup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_LIVE_RENDER_SCALE ("menu" in PPSA38500's title defaults)
 	if (!m_programs.empty()) { // Wolverine 01.001.005's Render resolution rows (renderStepTable.cpp; checks its bytes)

@@ -1283,6 +1283,18 @@ void PssrBase() {
 	g.Start();
 	g.Play(2, "upscaled");
 }
+// The game's own PSSR calls are the way, and are opened after the menu's first looks: no word of a missing profile before, and none after.
+void PssrOpensLater() {
+	for (int i = 0; i < 2; i++) MenuLooks();
+	(void)LetIn();
+	Loader::PssrUnlock::g_answered.store(true);
+	MenuLooks();
+}
+void PssrStaysClosed() { // the loader finds another code than it knows: then it is said
+	MenuLooks();
+	Loader::PssrUnlock::g_answered.store(true);
+	MenuLooks();
+}
 struct PssrGameWithoutFarPlane: PssrGame {
 	PssrGameWithoutFarPlane() {
 		LetIn().max_render = [](uint32_t* w, uint32_t* h) { *w = 2560, *h = 1440; };
@@ -1494,6 +1506,8 @@ const std::vector<Case>& Cases() {
 		    {"stop_early_copies", "a stop waits for copies without a gate", table, With(planned, fsr3), StopWaitsForEarlyCopies},
 
 		    {"no_profile", "a title without a profile, with an upscaler and frame generation asked for", own_fsr3, With(fsr3, guides), NoProfile},
+		    {"no_profile_pssr_later", "PSSR is the way, opened after the menu's first looks", {"PPSA07631", "01.005.002"}, With(fsr3, {"KYTY_PSSR_BASE=1"}), PssrOpensLater},
+		    {"no_profile_pssr_closed", "the same, and the loader does not open it", {"PPSA07631", "01.005.002"}, With(fsr3, {"KYTY_PSSR_BASE=1"}), PssrStaysClosed},
 		    {"no_profile_no_title", "the same for a game without a title id", {"", ""}, fsr3, NoProfile},
 		    {"profile_of_other", "an executable the profile is not for", own_fsr3, With(o, With(fsr3, guides)), ProfileOfOtherVersion},
 		    {"probe", "the inputs copied out", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=probe"}), TestMode},

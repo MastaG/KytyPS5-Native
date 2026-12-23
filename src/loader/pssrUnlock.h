@@ -36,6 +36,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 namespace Loader::PssrUnlock {
@@ -257,6 +258,16 @@ inline const Session* Active() {
 }
 inline bool Enabled() {
 	return Active() != nullptr;
+}
+// Asked for (KYTY_PSSR_BASE=1), and Install has not answered yet: it needs the game's code in place, and the menu looks before that. For one who
+// also asks Enabled: this first, for a session is there before the answer.
+inline std::atomic<bool> g_answered {false};
+inline bool              Deciding() {
+	static const bool asked = [] {
+		const char* v = std::getenv("KYTY_PSSR_BASE");
+		return v != nullptr && std::strcmp(v, "1") == 0;
+	}();
+	return !g_answered.load(std::memory_order_acquire) && asked;
 }
 inline bool Check(Stage stage, uint64_t addr = 0, uint64_t bytes = 0) {
 	const auto* s = Active();

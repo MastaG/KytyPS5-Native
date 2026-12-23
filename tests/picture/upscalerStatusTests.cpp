@@ -68,6 +68,12 @@ PICTURE_TEST(StatusWithoutAProfile) {
 	CHECK(WithoutProfile(asked, FrameGenMode::Mako, kNoProfile).upscaler->asked == UpscalerName(UpscalerKind::Hlx));
 }
 
+PICTURE_TEST(StatusWayIn) { // that there is no profile is only said once it matters: not while the game's PSSR calls may still become the way
+	CHECK(WayInto(false, PssrWay::None) == WayIn::None && WayInto(false, PssrWay::NotKnownYet) == WayIn::NotKnownYet);
+	CHECK(WayInto(false, PssrWay::Open) == WayIn::There);
+	for (const auto pssr: {PssrWay::None, PssrWay::NotKnownYet, PssrWay::Open}) CHECK(WayInto(true, pssr) == WayIn::There);
+}
+
 PICTURE_TEST(StatusAsAsked) {
 	CHECK(UpscalerState(Runs()).AsAsked() && UpscalerState(Runs()).asked == "HLX FSR 4.1.2 Lite" && UpscalerState(RunsWithPssr()).AsAsked());
 	auto f     = Runs();
