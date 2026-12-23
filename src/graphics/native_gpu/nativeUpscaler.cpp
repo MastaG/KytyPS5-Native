@@ -35,6 +35,7 @@
 #include "graphics/picture/adapters/motionInput.h"
 #include "graphics/picture/adapters/taa/adapter.h"
 #include "graphics/picture/adapters/fsr3Description.h"
+#include "graphics/picture/adapters/fsr3Memory.h"
 #include "graphics/picture/adapters/liveCheck.h"
 #include "graphics/picture/control/automaticStart.h"
 #include "graphics/picture/control/settings.h"
@@ -667,77 +668,7 @@ Memory::LentMemory g_pool {{[](uint64_t va, uint64_t bytes) {
 	                            const uint32_t blocks = gem->PromoteGuestRange(va, bytes);
 	                            return {blocks, gem->GuestRangeResident(va, bytes)};
                             }}};
-std::map<std::string, std::pair<uint64_t, uint64_t>>         g_pool_res; // name -> (base, bytes), from the jobs' bindings
-
-uint32_t FormatBytes(uint32_t f) {
-	switch (f) {
-		case 1: return 1;                  // 8_UNORM
-		case 13: return 2;                 // 16_FLOAT
-		case 20: case 22: case 29: case 56: return 4; // 32_UINT, 32_FLOAT, 16_16_FLOAT, 8_8_8_8_UNORM
-		case 64: case 71: return 8;        // 32_32_FLOAT, 16_16_16_16_FLOAT
-		default: return 0;                 // unknown: not counted (the plan stays inside known extents)
-	}
-}
-// Only FSR3's persistent images may go: its history (internal upscaled colour, two) and luma history (two), which
-// FidelityFX never declares aliasable. Its aliasable ones (dilated, reactive, luma instability, locks...) are scratch
-// the title can share with its own transient render targets: PPSA26344 does (releasing them corrupted its particles).
-bool PoolPersistent(const std::string& name) {
-	return name.find("internal_upscaled_color") != std::string::npos || name.find("luma_history") != std::string::npos;
-}
-// From CaptureHost (game thread, g_mutex held): one binding of a verified FSR3 job.
-void PoolNote(const char* name, const ShaderTextureResource& t) {
-	if (g_pool.Located() || !g_switches.game_fsr3.lend_memory) return;
-	const uint64_t base  = t.Base40();
-	const uint64_t bytes = static_cast<uint64_t>(t.Width5() + 1u) * (t.Height5() + 1u) * FormatBytes(static_cast<uint32_t>(t.Format()));
-	if (base != 0) g_pool_res[name] = {base, bytes};
-}
-// After a few dozen invocations: the pool's extent from the internal resources, minus every protected one.
-void PoolPlanNow() {
-	if (g_pool.Located() || !g_switches.game_fsr3.lend_memory || g_pool_res.empty()) return;
-	uint64_t lo = ~0ull, hi = 0, covered = 0;
-	std::vector<std::pair<uint64_t, uint64_t>> prot;
-	for (const auto& [name, r]: g_pool_res) {
-		if (!PoolPersistent(name)) {
-			// Everything else the jobs bind, FSR3's scratch included, is protected: its blocks stay.
-			prot.emplace_back(r.first, r.first + std::max<uint64_t>(r.second, 1));
-		} else if (r.second != 0) {
-			lo = std::min(lo, r.first);
-			hi = std::max(hi, r.first + r.second);
-		}
-	}
-	// Coverage of the span by distinct internal images (aliases share an address: counted once).
-	std::map<uint64_t, uint64_t> extent;
-	for (const auto& [name, r]: g_pool_res) {
-		if (PoolPersistent(name) && r.second != 0) extent[r.first] = std::max(extent[r.first], r.second);
-	}
-	for (const auto& [b, n]: extent) covered += n;
-	std::vector<Memory::LentMemory::Range> ranges;
-	if (hi > lo && covered * 100 >= (hi - lo) * 98) { // the persistent images are one contiguous run (nothing else between)
-		ranges = {{lo, hi}};
-		for (const auto& p: prot) {
-			std::vector<std::pair<uint64_t, uint64_t>> next;
-			for (const auto& r: ranges) {
-				if (p.second <= r.first || p.first >= r.second) {
-					next.push_back(r);
-					continue;
-				}
-				if (p.first > r.first) next.emplace_back(r.first, p.first);
-				if (p.second < r.second) next.emplace_back(p.second, r.second);
-			}
-			ranges = std::move(next);
-		}
-	}
-	std::string list;
-	for (const auto& r: ranges) {
-		char b[64];
-		std::snprintf(b, sizeof(b), "%s[\"0x%llx\",\"0x%llx\"]", list.empty() ? "" : ",", static_cast<unsigned long long>(r.first),
-		              static_cast<unsigned long long>(r.second));
-		list += b;
-	}
-	LogJson("{\"event\":\"fsr3_pool\",\"span\":[\"0x%llx\",\"0x%llx\"],\"span_mib\":%.1f,\"covered_mib\":%.1f,\"ranges\":[%s]}",
-	        static_cast<unsigned long long>(lo), static_cast<unsigned long long>(hi), (hi - lo) / 1048576.0, covered / 1048576.0, list.c_str());
-	g_pool.SetRanges(std::move(ranges));
-}
+Fsr3Images g_fsr3_images; // under g_mutex: what is known of its memory, until g_pool is located
 // FSR3's memory comes back, unless a Kyty upscaler was chosen again meanwhile: it would come back beside the helper that starts now. (Decide
 // asks again should that start fail.)
 void PoolTakeSoon() {
@@ -1616,14 +1547,14 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 			const auto record = job + (kind ? 0xcc : 0x23cc) + b * 0x8c;
 			char       name[65] {};
 			Name(record + 12, name);
-			if (!g_pool.Located() && g_sequence >= 60 && g_sequence < 120) {
+			if (!g_pool.Located() && g_switches.game_fsr3.lend_memory && g_sequence >= 60 && g_sequence < 120) {
 				const int ph = At<int32_t>(job + (kind ? 0x9408 + b * 8 : 0x8f04 + b * 4));
 				ShaderTextureResource pt {};
 				if (ph >= 0 && ph < 65536 && Read(table + static_cast<uint64_t>(ph) * 0x54, pt.fields, 32)) {
-					PoolNote(name, pt);
+					g_fsr3_images.Bound(name, pt);
 				}
-			} else if (!g_pool.Located() && g_sequence >= 120) {
-				PoolPlanNow();
+			} else if (!g_pool.Located() && g_sequence >= 120 && !g_fsr3_images.Empty()) {
+				g_pool.SetRanges(g_fsr3_images.Lendable());
 			}
 			// KYTY_NATIVE_UPSCALER_FSR3_RESOURCES=1: every resource the title's FSR3 jobs bind, once per job (where FSR3's
 			// working memory lives in guest memory, and how large it is).
