@@ -90,7 +90,7 @@ private:
 	struct Attempt;
 	std::optional<SharedImages::Textures> TryConnect(const StartPlan& plan, Attempt& a);
 	OwnedFd                               Reach(Attempt& a);
-	void                                  Abandon(Attempt& a);
+	void                                  Abandon(const Attempt& a);
 	void                                  Stop();
 	Act                                   Tell(Event event, Network network = Network::None);
 

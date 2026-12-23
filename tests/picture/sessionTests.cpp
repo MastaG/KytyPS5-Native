@@ -142,7 +142,10 @@ namespace {
 	unlink(socket_path);
 	(void)server.Take<Wire::WireLayout>(nullptr, 0);
 	if (does == "killed at the layout") kill(getpid(), SIGKILL);
-	server.Reply(FakeServer::Accepts());
+	if (does == "exits at the layout") _exit(3);
+	auto answer   = FakeServer::Accepts();
+	answer.status = does == "refuses the layout" ? 1 : 0;
+	server.Reply(answer);
 	char byte;
 	(void)recv(server.own.Get(), &byte, 1, 0); // until Kyty closes it
 	if (does == "killed at the end") kill(getpid(), SIGKILL);
@@ -206,6 +209,19 @@ PICTURE_TEST(RunHelperEndsAtOnce) {
 	f.session.NewAttempt();
 	CHECK(!StartHelperThat(f, "killed") && f.session.NoRoom() && Notes::The().Take() == "hlx_spawn, hlx_killed, hlx_start_failed");
 	CHECK(g_last_line.find("\"exited\":1,\"exit_code\":-1,\"signal\":9,") != std::string::npos);
+}
+
+// It took the connection, and is gone before the layout is answered: how it ended is not lost over that.
+PICTURE_TEST(RunHelperEndsAtTheLayout) {
+	const HelperHome home;
+	FakeSession      f(home.paths);
+	CHECK(!StartHelperThat(f, "killed at the layout") && Is(f.session, Phase::Failed, FailedAt::Start));
+	CHECK(f.session.NoRoom() && Notes::The().Take() == "hlx_spawn, hlx_start_failed, hlx_ended, hlx_killed");
+	f.session.NewAttempt();
+	CHECK(!StartHelperThat(f, "exits at the layout") && !f.session.NoRoom() && Notes::The().Take() == "hlx_spawn, hlx_start_failed, hlx_ended");
+	CHECK(g_last_line == "{\"event\":\"hlx_ended\",\"exit_code\":3,\"signal\":0}");
+	f.session.NewAttempt();
+	CHECK(!StartHelperThat(f, "refuses the layout") && Notes::The().Take() == "hlx_spawn, hlx_start_failed"); // (Kyty ends that one)
 }
 
 // Somebody else's helper: none is started, none is waited for.

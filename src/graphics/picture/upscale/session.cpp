@@ -13,8 +13,9 @@ namespace {
 // network itself is built at the first frame.
 constexpr double kConnectSec = 40.0;
 constexpr int    kLayoutMs   = 40000;
-// What a server gets to end by itself.
-constexpr double kEndSec = 5.0;
+// What a server gets to end by itself; and one that has closed the connection first, so is ending already, until its end is known.
+constexpr double kEndSec   = 5.0;
+constexpr int    kEndingMs = 1000;
 // The work behind a frame's gate reads the output image, and nothing says when it has: after a second it long has.
 constexpr double kIdleSec = 1.0;
 
@@ -88,6 +89,7 @@ struct Session::Attempt {
 	double    began        = 0;
 	int64_t   helper_start = 0; // time() just before; 0: not started here
 	HelperEnd end;              // when the helper has ended before it took the connection
+	bool      hung_up = false;  // it took the connection and closed it before all was there
 
 	void Failed(const char* why, int err) const {
 		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"%s\",\"errno\":%d,\"exited\":%d,\"exit_code\":%d,\"signal\":%d,\"ms\":%.0f}", why, err,
@@ -114,6 +116,7 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 	const double connected = MonoSec();
 	LayoutAnswer answer    = link_->Layout(plan.layout, flags, asks, kLayoutMs);
 	const double replied   = MonoSec();
+	a.hung_up              = answer.end == LayoutEnd::Send || answer.end == LayoutEnd::Receive || answer.end == LayoutEnd::Closed;
 	if (answer.end == LayoutEnd::Send) {
 		a.Failed(Name(answer.end), answer.err);
 		return std::nullopt;
@@ -156,12 +159,17 @@ OwnedFd Session::Reach(Attempt& a) {
 	return socket;
 }
 
-// Leaves nothing of a start that failed. No frame was let in: the GPU has not seen the images.
-void Session::Abandon(Attempt& a) {
+// Leaves nothing of a start that failed. No frame was let in: the GPU has not seen the images. A helper that has ended by itself says how: when it
+// was the kernel, for memory, the player is told so.
+void Session::Abandon(const Attempt& a) {
 	link_.reset();
 	parts_.images.Discard();
 	if (a.network == Network::Fsr31) (void)parts_.fsr31_join(kEndSec);
-	(void)StopHelper(&child_, 0);
+	const bool      ours = child_.pid > 0;
+	const HelperEnd end  = StopHelper(&child_, a.hung_up ? kEndingMs : 0);
+	if (!ours || !a.hung_up || !end.known) return;
+	LogJson("{\"event\":\"hlx_ended\",\"exit_code\":%d,\"signal\":%d}", end.ExitCode(), end.Signal());
+	if (EndedForMemory(end.status)) no_room_.store(true);
 }
 
 // ---- Stop ----
