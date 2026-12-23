@@ -1,6 +1,7 @@
 #include "common/childLauncher.h"
 #include "common/liveFlags.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "profileCounts.h"
 #include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/frameLedgerWriters.h"
 #include "graphics/native_gpu/nativePassCapture.h"
@@ -6691,6 +6692,7 @@ private:
 		std::snprintf(why, sizeof(why), "signal %d", sig);
 		WwatchFlush(why); // KYTY_NATIVE_GPU_WWATCH=1: the records of a watch still set, before _exit
 		StopGpu(why);
+		ProfileCounts::Write();
 		::_exit(128 + sig);
 	}
 
