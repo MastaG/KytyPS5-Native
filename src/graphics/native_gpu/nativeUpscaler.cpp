@@ -107,6 +107,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <nlohmann/json.hpp>
 
@@ -138,6 +139,7 @@ void FrameGenWhenSlow(FrameGenMode fg, const std::atomic<int>& frames); // (KYTY
 bool UpscalerAhead(); // (its start is ahead or under way: frame generation waits; defined with the live check, as the next)
 bool InputUnusable(); // (no frame of this game's, or of this scene's, can be read)
 void Report(const char* row, const std::optional<Control::Shortfall>& s); // (defined with the menu's status)
+bool HudCopyRefused(); // (HdrHud's copy got no memory; defined with g_hdr_hud)
 bool JitterRefused(); // (the TAA adapter's: for so long that the player is told; defined with TheTaa)
 // The first of this file's statics: the others read them, and some log. Never freed: threads of this file run until the process has gone.
 const Control::Switches& g_switches = *new Control::Switches(Control::ReadSwitches("KYTY_PPSA38500_TEMPORAL"));
@@ -1528,6 +1530,7 @@ void FallbackTick() {
 	const bool        takes = FgWanted() && FgReadsGuides(FgChoice()) && !Calibrating();
 	const std::string shown = Control::WhyNoGuides(Picture::LedgerMissing(takes)), why = takes && JitterRefused() ? Control::kUnusable : shown;
 	Report("framegen_inputs", !why.empty() ? std::optional<Control::Shortfall>({FrameGenName(FrameGen()), "paused", why, true}) : std::nullopt);
+	Report("framegen_hud", Control::HudWithTheScene(HudCopyRefused()));
 	const bool d3d12 = BackendFellBack();
 	if (d3d12) LogBackend();
 	Report("hlx_backend", d3d12 ? std::optional<Control::Shortfall>({"Vulkan", "D3D12", "it did not start on this PC"}) : std::nullopt);
@@ -1762,6 +1765,7 @@ namespace {
 Hud::Hudless g_hudless {g_control, g_fg};
 Hud::HdrHud  g_hdr_hud {g_control, g_fg};
 [[maybe_unused]] const bool g_hdr_hud_given_back = (g_fg_stage.AlsoGivesBack(g_hdr_hud.Copy()), true);
+bool HudCopyRefused() { return g_hdr_hud.CopyState() == Gpu::LateBuffer::Phase::Failed; } // (not after a stop: that closes it)
 // The ways there are now, none while frame generation does not want the picture. While it is there, so is the buffer the picture goes to.
 struct HudNow {
 	Gpu::LateBuffer::Use images;

@@ -11,8 +11,8 @@
 namespace Picture::Control {
 
 struct Fallback {
-	std::string row;            // the catalog's row key ("upscaler", "render", ...), a part of one ("framegen_pause"), or "hdr", "present_mode"
-	std::string asked, running; // as the player reads them ("HLX FSR 4.1.2 Full", "Game's own")
+	std::string row;            // the catalog's row key ("upscaler", "render", ...), a part of one ("framegen_pause"), or "hdr", "present_mode", "framegen_hud"
+	std::string asked, running; // as the player reads them ("HLX FSR 4.1.2 Full", "Game's own"); `asked` empty: `running` says all of it, as a sentence
 	std::string why;            // as text for the player, without a final full stop
 	std::string source;         // "start" (found by the run script) or "kyty" (reported while running)
 	bool        waits = false;  // it ends by itself or at the next start
@@ -26,7 +26,7 @@ std::vector<Fallback> ParseFallbacks(const char* v);
 std::vector<Fallback> MergeFallbacks(const std::vector<Fallback>& start, const std::vector<Fallback>& kyty);
 
 // One fallback as every place on screen says it: "X isn't running. Using Y instead: why.", with nothing in its place "X isn't running: why.",
-// a size "Y is used instead of X: why.", and one that does not last "X is waiting: why." or "X is starting."
+// a size "Y is used instead of X: why.", without a choice behind it "Y: why.", and one that does not last "X is waiting: why." or "X is starting."
 std::string FallbackText(const Fallback& f);
 // The first two of FallbackText, then "And N more." A frame generation that failed is not also listed as waiting.
 std::vector<std::string> FallbackLines(const std::vector<Fallback>& all);
@@ -36,7 +36,7 @@ bool FallbackLasting(const Fallback& f);
 std::string UpscalerRunning(const Fallback& f);
 // What runs on row `k`, for the menu's "Now: ...": its lasting fallback's, else `chosen` (the option in use); "" while it waits.
 std::string RunningName(const std::vector<Fallback>& all, RowKey k, const std::string& chosen);
-// The catalog row a fallback belongs to; RowKey::Count for one that no row of the menu chooses ("hdr", "present_mode").
+// The catalog row a fallback belongs to; RowKey::Count for one that no row of the menu chooses ("hdr", "present_mode", "framegen_hud").
 RowKey FallbackRow(const std::string& row);
 // The menu-file value of what runs, for the rows where it follows from the fallback's text: {true, value}. {false, ""}: not known here
 // (Upscaler: the caller knows the names).

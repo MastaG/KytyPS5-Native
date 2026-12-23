@@ -5137,7 +5137,7 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 // Fallbacks (G47): the plan file is written again on each report. A lasting one (IP::FallbackLasting) that is still
 // there 2 s later opens a dialog with OK once per run, over the game or the menu page (not over another dialog), and
 // its row is set back to what runs (G66). A pause that ends by itself gets neither: the status line says it. Nor does one
-// without a row in the menu ("hdr", "present_mode"): HDR refused by the display is a short notice.
+// without a row in the menu ("hdr", "present_mode", "framegen_hud"): HDR refused by the display and a HUD that moves with the scene are short notices.
 void FallbackNoticeTick() {
 	static unsigned seen = 0;
 	if (const unsigned rev = IP::RunningFallbacks().Revision(); rev != seen) {
@@ -5178,6 +5178,7 @@ void FallbackNoticeTick() {
 		if (IP::FallbackRow(f.row) == IP::RowKey::Count && now - since >= 2000000000ull) {
 			tell(key);
 			if (f.row == "hdr" && f.source == "kyty") NotifySystemMessage("HDR changed", IP::FallbackText(f)); // (the start's: the run script said it)
+			if (f.row == "framegen_hud") NotifySystemMessage("Frame generation", IP::FallbackText(f));
 			continue;
 		}
 		still.emplace_back(key, since);

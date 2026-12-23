@@ -1028,7 +1028,7 @@ void UiFreeReplay() { // the composite drawn once with an empty UI, then the dis
 		ShowCopy("copies the display", NU::FgHudlessDisplayCopy(display, ib), ib);
 	});
 }
-void UiFreeHdr() { // the UI is blended into the scene before the last pass: a copy from before it, and the last pass drawn over that
+void UiFreeHdrWith(bool refused) { // the UI is blended into the scene before the last pass: a copy from before it, and the last pass drawn over that
 	TaaPass        t(2560, 1440, 2560, 1440);
 	const auto&    passes = *Inside::Profile().framegen.without_hud;
 	const uint64_t blend = Shader(4, passes.hdr_hud_passes.at(0)), last = Shader(5, passes.hdr_composites.at(0));
@@ -1066,10 +1066,20 @@ void UiFreeHdr() { // the UI is blended into the scene before the last pass: a c
 	t.Play(62, "the next one");
 	draws(62, "the copy's memory is asked for");
 	if (Inside::UiCopyState() != 1) Die("no memory was asked for");
+	if (refused) {
+		Inside::UiCopyIsRefused();
+		t.Play(63, "the next one");
+		draws(63, "no picture without UI");
+		MenuLooks();
+		return;
+	}
 	Inside::UiCopyIsUp(3840u * 2304u * 4u);
 	t.Play(63, "the next one");
 	draws(63, "a picture without UI");
 }
+
+void UiFreeHdr() { UiFreeHdrWith(false); }
+void UiFreeHdrNoMemory() { UiFreeHdrWith(true); }
 
 void FramegenNeed() { // in HDR this title's picture without UI needs a copy of the scene
 	Step("in SDR", Inside::FramegenNeed);
@@ -1496,6 +1506,7 @@ const std::vector<Case>& Cases() {
 		    {"ui_free_display", "from the display", table, With(t, guides), UiFreeDisplay},
 		    {"ui_free_replay", "from the composite drawn with an empty UI", draw, With(d, guides), UiFreeReplay},
 		    {"ui_free_hdr", "in HDR, where the UI comes before the last pass", table, With(t, guides), UiFreeHdr},
+		    {"ui_free_hdr_no_memory", "there is no memory for the copy: the player is told", table, With(t, guides), UiFreeHdrNoMemory},
 
 		    {"framegen_gives_way", "the upscaler takes its memory first", own_fsr3, With(o, With(chosen, guides)), FramegenGivesWay},
 		    {"framegen_unusable", "frames that cannot be read", own_fsr3, With(o, With(chosen, guides)), FramegenUnusable},

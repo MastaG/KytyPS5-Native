@@ -273,6 +273,7 @@ int         Misfits(const FitPolicy&);
 LateBuffer& BufferOf(RoleImages&);
 LateBuffer& BufferOf(HdrHud&);
 void        MakeReady(LateBuffer&, uint64_t bytes);
+void        MakeFailed(LateBuffer&);
 void        MakeRunning(Upscale::Session&);
 Picture::Size OutputOf(const Stage&);
 void        MakeRunning(Stage&, bool framegen);
@@ -299,6 +300,7 @@ struct OpenLateBuffer {
 		if (!(late.*Buffer).Create(bytes, false)) Die("no address space");
 		(late.*Phase).store(LateBuffer::Phase::Ready);
 	}
+	friend void MakeFailed(LateBuffer& late) { (late.*Phase).store(LateBuffer::Phase::Failed); }
 };
 template struct OpenRoleImages<&RoleImages::buffer_>;
 template struct OpenHdrHud<&HdrHud::buffer_>;
@@ -433,6 +435,7 @@ inline void EndMarkIsLost(uint64_t id) {
 	NU::FgComplete(NU::CapturedOf(*NU::g_worker.Find(id)).fg_set, false);
 	Line("  the guide buffer may go: %s", YesNo(NU::g_fg.sets.Idle()));
 }
+inline void UiCopyIsRefused() { MakeFailed(BufferOf(NU::g_hdr_hud)); }
 inline void UiCopyIsUp(uint64_t bytes) {
 	Give(BufferOf(NU::g_hdr_hud), bytes + 0x10000u, kUiCopyVa); // (and room to begin at a multiple of 64 KiB)
 }

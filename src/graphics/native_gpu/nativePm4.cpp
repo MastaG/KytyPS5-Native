@@ -3261,6 +3261,18 @@ struct RestoreRun {
 	// The next Add starts a packet of its own (something else was written in between).
 	void Break() { count = 0; }
 };
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+// Frame generation gets no picture without HUD of this frame: the title's last pass drew into an image that is no registered display buffer, which
+// is also what a flip is paired by. `way`: graphics/picture/adapters/hud/ways.h.
+void NoteHudlessNotDisplay(const char* way, const Picture::Adapters::Hud::DisplayTarget& target) {
+	static std::atomic<unsigned> seen {0};
+	if (seen.fetch_add(1, std::memory_order_relaxed) >= 4) return;
+	std::fprintf(stderr, "[native upscaler] {\"event\":\"hudless_not_display\",\"way\":\"%s\",\"target\":\"0x%llx\",\"size\":[%u,%u],"
+	                     "\"tile\":%u,\"format\":%u,\"order\":%u,\"dcc\":%u}\n",
+	             way, static_cast<unsigned long long>(target.base), target.width, target.height, target.tile, target.format, target.order,
+	             target.dcc ? 1u : 0u);
+}
+#endif
 } // namespace
 
 void Pm4Translator::EmitPreamble(std::vector<uint32_t>& ib, Pm4TranslateStats& stats, const RegFile& cx,
@@ -9204,8 +9216,10 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					for (uint32_t i = 0; i < 32; ++i) if (const auto* v = sh.Find(0x00Cu + i)) { ud[i] = *v; have |= 1u << i; }
 					std::vector<uint32_t> replay;
 					uint32_t              hud_register = 0;
-					if (NativeUpscaler::FgHudlessReplayDraw(raster_ps, target, ud, have, replay, &hud_register) &&
-					    NativeUpscaler::FgNoteDisplayWrite(target.base)) { // (only a display buffer is copied)
+					const bool            drawn        = NativeUpscaler::FgHudlessReplayDraw(raster_ps, target, ud, have, replay, &hud_register);
+					const bool            display      = drawn && NativeUpscaler::FgNoteDisplayWrite(target.base); // (only a display buffer is copied)
+					if (drawn && !display) NoteHudlessNotDisplay("replay", target);
+					if (display) {
 						body.insert(body.end(), replay.begin(), replay.end());
 						body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size);
 						for (uint32_t i = hud_register; i < hud_register + 8; ++i) EmitSet(body, IT_SET_SH_REG, 0x00Cu + i, PatchSh(0x00Cu + i, ud[i]), false);
@@ -9317,12 +9331,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					// leaves the HUD-less slots alone). FgNoteDisplayWrite answers that without recording it again.
 					std::vector<uint32_t> copy;
 					const bool display = NativeUpscaler::FgNoteDisplayWrite(target.base);
-					if (static std::atomic<unsigned> seen {0}; !display && seen.fetch_add(1) < 4) {
-						std::fprintf(stderr, "[native upscaler] {\"event\":\"hudless_not_display\",\"target\":\"0x%llx\",\"size\":[%u,%u],"
-						                     "\"tile\":%u,\"format\":%u,\"order\":%u,\"dcc\":%u}\n",
-						             static_cast<unsigned long long>(target.base), target.width, target.height, target.tile, target.format,
-						             target.order, target.dcc ? 1u : 0u);
-					}
+					if (!display) NoteHudlessNotDisplay("display", target);
 					if (display && NativeUpscaler::FgHudlessDisplayCopy(target, copy)) {
 						ScanShadowFeature(kScanFeatFgHudless);
 						emit_barrier_raw(true); // the composite's colour writes visible to the copy's image reads

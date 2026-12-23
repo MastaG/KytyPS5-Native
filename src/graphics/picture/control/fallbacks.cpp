@@ -48,6 +48,7 @@ std::string FallbackText(const Fallback& f) {
 		if (text[0] >= 'a' && text[0] <= 'z') text[0] = static_cast<char>(text[0] - 'a' + 'A'); // ("the game's own size")
 		return text;
 	}
+	if (f.asked.empty()) return f.running + why;
 	if (f.running == "Off") return f.asked + " isn't running" + why;
 	return f.asked + " isn't running. Using " + f.running + " instead" + why;
 }

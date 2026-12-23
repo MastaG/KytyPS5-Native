@@ -849,6 +849,10 @@ void FallbackTextBlock() {
 	CHECK(FallbackText({"render", "the game's own size", "1440p", "why", "start"}) == "1440p is used instead of the game's own size: why.");
 	CHECK(FallbackText({"render", "1080p", "the game's own size", "", "start"}) == "The game's own size is used instead of 1080p.");
 	CHECK(FallbackText({"output", "1440p", "4K", "why", "start"}) == "4K is used instead of 1440p: why.");
+	// Nothing the player chose: one sentence, a notice of its own, and no row is set back for it.
+	const Fallback hud {"framegen_hud", "", "The HUD moves", "why", "kyty"};
+	CHECK(FallbackText(hud) == "The HUD moves: why." && FallbackLasting(hud) && FallbackRow(hud.row) == RowKey::Count);
+	CHECK(RunningName({hud}, RowKey::FrameGen, "MAKO FG (2x)") == "MAKO FG (2x)");
 	// A frame generation that failed is not also listed as waiting.
 	const Fallback failed {"framegen", "MAKO FG (2x)", "Off", "it could not start", "kyty"};
 	const Fallback pause {"framegen_pause", "MAKO FG (2x)", "paused", "the upscaler starts first", "kyty", true};
