@@ -1103,26 +1103,25 @@ def rr_preset(value, own_h, offered):
 
 
 offered = [p for p in fixed if rp.get('patch') and os.path.isfile(os.path.join(os.path.dirname(shipped), rp['patch'].replace('<preset>', p)))]
-not_fixed = ''  # what was asked for that is no fixed size here: with one of Kyty's upscalers the start renders at a preset all the same
+OWN_SIZE = "the game's own size"
+asked_size = ''  # the choice in the player's words, where it is no fixed size
+has_preset = True  # ... and a preset stands for it
 if shipped and hlx_run and not env_preset and not E.get('KYTY_RENDER_PRESET_PATCH') and E.get('KYTY_RENDER_RESOLUTION'):
     p = rr_preset(E['KYTY_RENDER_RESOLUTION'], own_h, offered)
+    kind, _, n = E['KYTY_RENDER_RESOLUTION'].split(',')[0].strip().lower().partition(':')
+    asked_size = OWN_SIZE if kind == 'game' else 'Scale %s %%' % n if kind == 'scale' and n.isdigit() else ''
+    has_preset = bool(p)
     if p:
         print('kytyps5-run: render preset %s from the Render resolution choice %s (%s; %dp)' % (p, E['KYTY_RENDER_RESOLUTION'],
               E.get('KYTY_UPSCALER'), PRESET_HEIGHTS[p]), file=sys.stderr)
         export('KYTY_UPSCALE_PRESET', p, force=True)
         user_preset = p  # (the player's choice: KYTY_RENDER_PRESET_PLAYER below)
-    else:
-        kind, _, n = E['KYTY_RENDER_RESOLUTION'].split(',')[0].strip().lower().partition(':')
-        not_fixed = "the game's own size" if kind == 'game' else 'Scale %s %%' % n if kind == 'scale' and n.isdigit() else ''
 if shipped and rp.get('patch') and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset in fixed):
     preset = E.get('KYTY_UPSCALE_PRESET', '') if hlx_run else user_preset
     if preset == 'dynamic' and hlx_run:
         preset = rr_preset('game', own_h, offered)
-        if not preset: not_fixed = not_fixed or "the game's own size"
+        asked_size, has_preset = asked_size or OWN_SIZE, bool(preset)
     if preset not in fixed: preset = 'quality'
-    if not_fixed:
-        fallback('render', not_fixed, '%dp' % PRESET_HEIGHTS[preset],
-                 '%s needs one fixed size' % UPSCALER_LABEL.get(E.get('KYTY_UPSCALER'), "Kyty's upscaler"))
     patch = os.path.join(os.path.dirname(shipped), rp['patch'].replace('<preset>', preset))
     # KYTY_RENDER_PRESET_SCALED=1 (env file; off by default): with HLX at an output below 4K (KYTY_UPSCALE_OUTPUT 1800 or
     # 1440), the preset renders at its size for that output instead of for 4K (quality at 1440: 1664x936, not 2560x1440), where the
@@ -1160,8 +1159,13 @@ if shipped and rp.get('patch') and not E.get('KYTY_RENDER_PRESET_PATCH') and (hl
             if preset == user_preset: export('KYTY_RENDER_PRESET_PLAYER', '1', force=True)
             print('kytyps5-run: render preset %s (%s, %s)' % (preset, 'the player\'s' if preset == user_preset else 'default',
                   E.get('KYTY_UPSCALER') if hlx_run else 'the game\'s TAA'), file=sys.stderr)
+            if not has_preset and asked_size:
+                fallback('render', asked_size, '%dp' % PRESET_HEIGHTS[preset],
+                         '%s needs one fixed size' % UPSCALER_LABEL.get(E.get('KYTY_UPSCALER'), "Kyty's upscaler"))
+        elif asked_size == OWN_SIZE:  # (what was asked for is what runs)
+            print('kytyps5-run: no render preset: %s does not match this executable' % os.path.basename(patch), file=sys.stderr)
         else:
-            fallback('render', '%dp' % PRESET_HEIGHTS[preset], "the game's own size", 'this version of the game renders at its own size only',
+            fallback('render', asked_size or '%dp' % PRESET_HEIGHTS[preset], OWN_SIZE, 'this version of the game renders at its own size only',
                      '%s does not match this executable' % os.path.basename(patch))
 # Render and output resolution per game: what this title offers, for the Upscaling page's two rows (choices for the next
 # start, written to the menu file) and the Decky plugin. title-defaults "resolution" lists what a check run showed to work:

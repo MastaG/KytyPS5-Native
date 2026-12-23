@@ -1156,6 +1156,27 @@ class RunScriptPresetTest(unittest.TestCase):
             json.dump(prof, f)
         self.assertEqual(told(KYTY_UPSCALE_PRESET="dynamic"), [""])
 
+    def test_a_plan_for_another_executable(self):
+        here = os.path.join(self.root, "here", "title-profiles")
+        for name in ("performance", "quality"):
+            with open(os.path.join(here, "PPSA00009-render-%s.json" % name), "w") as f:
+                json.dump({"mods": [{"memory": [{"off": "00ff00ff"}]}]}, f)
+        path = os.path.join(here, "PPSA00009-01.000.000-x.json")
+        with open(path) as f:
+            prof = json.load(f)
+        own, why = "the game's own size", "this version of the game renders at its own size only"
+        for lines in (1080, None):  # with its own height known, and not
+            if lines is None:
+                del prof["runtime"]["taa"]["startup_render_presets"]["game_lines"]
+                with open(path, "w") as f:
+                    json.dump(prof, f)
+            for line, told in (({"KYTY_RENDER_RESOLUTION": "game"}, ""), ({"KYTY_UPSCALE_PRESET": "dynamic"}, ""),  # it runs as asked
+                               ({"KYTY_RENDER_RESOLUTION": "scale:100"}, "render|Scale 100 %|" + own + "|" + why),
+                               ({"KYTY_RENDER_RESOLUTION": "fixed:1440"}, "render|1440p|" + own + "|" + why)):
+                with self.subTest(line=line, lines=lines):
+                    s = self.start(**line)
+                    self.assertEqual((s["KYTY_FALLBACKS"], "KYTY_RENDER_PRESET_PATCH" in s), (told, False))
+
     def test_a_plan_for_another_output(self):
         s = self.start(KYTY_UPSCALE_PRESET="ultra_performance", KYTY_RENDER_PRESET_SCALED="1", KYTY_UPSCALE_OUTPUT="1440")
         self.assertEqual(s["KYTY_RENDER_PRESET_PATCH"], os.path.join(self.root, "config", "render-presets", "PPSA00009-render-ultra_performance-1440p.json"))
