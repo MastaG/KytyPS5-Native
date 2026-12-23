@@ -128,22 +128,15 @@ struct TitleProfile {
 	Path                      taa_mv_view;
 	MotionReconstruct::Params taa_mv_params;
 	uint32_t taa_hlx_flags = 0;     // 0: Kyty's default
-	// Frame generation's HUD-less frame: the title's final composite (pixel shader hash) draws its UI over this scene
-	// (a T# path from the composite's user data); Kyty saves sRGB(scene) there (fg_hudless.s). 0: none.
-	bool     taa_hl_replay = false; // replay the title's own composite with a transparent UI texture
-	bool     taa_hl_rgba8  = false; // "rgba8_composite": the upscale composite saves HLX's output as an 8_8_8_8 HUD-less frame
-	uint64_t taa_hl_hash = 0;
-	// "composite_shader_hashes" (rgba8_composite only): further composites that draw the scene into the display before
-	// the UI, in output modes the main one does not run in (the open-world title at output 1080 composites without upscaling).
-	std::vector<uint64_t> taa_hl_hashes;
-	// "hdr_composite_shader_hashes" (rgba8_composite only): the pass that writes the scene into a 2_10_10_10 (HDR10) display
-	// before the UI, matched only while the title's HDR final pass is in use (CompositeHdr()). Empty: no HDR HUD-less frame.
-	std::vector<uint64_t> taa_hl_hashes_hdr;
-	// taa.hudless.hdr_ui_blend_shader_hashes: the passes that blend the UI into the scene before the HDR composite (the
-	// open-world title's b5196ef7 into its scene-referred intermediate). With HDR composites listed, frame generation
-	// takes the HDR HUD-less frame by replaying the composite over a copy of that target made before the blend
-	// (FgHdrUiSnapshot / FgHdrReplayDraw), as a copy after the composite holds the UI.
-	std::vector<uint64_t> taa_hl_hashes_hdr_ui;
+	// taa.hudless, for frame generation's picture without HUD (adapters/hud/ways.h). "encoding":
+	bool     taa_hl_replay = false; // "replay_a2b10g10r10"
+	bool     taa_hl_rgba8  = false; // "rgba8_composite"; neither: "srgb_a2b10g10r10"
+	uint64_t taa_hl_hash = 0;       // "composite_shader_hash": the pass that draws the scene into the display. 0: no picture without HUD.
+	// The rest is read with "rgba8_composite" only.
+	std::vector<uint64_t> taa_hl_hashes;        // "composite_shader_hashes": the same pass at other output sizes
+	std::vector<uint64_t> taa_hl_hashes_hdr;    // "hdr_composite_shader_hashes": and in HDR, into a 2_10_10_10 display
+	std::vector<uint64_t> taa_hl_hashes_hdr_ui; // "hdr_ui_blend_shader_hashes": the passes that blend the HUD into the scene's image before that
+	// "scene": where the first pass has the T# of the scene.
 	Path     taa_hl_scene;
 	// adapter taa_static_v1 (tools/upscaler-scan static discovery, no launch): the paths come from the shaders; what only
 	// data can tell (jitter, vector convention, exposure, depth convention) is calibrated at run time (taaCalibration.h)

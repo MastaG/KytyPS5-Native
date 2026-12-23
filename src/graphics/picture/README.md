@@ -10,7 +10,7 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 | `facts/` | what is known of one executable, as plain data | 1 |
 | `ledger/` | which frame a flip shows | 2 |
 | `upscale/`, `framegen/` | the two stages; neither knows the other | 3 |
-| `adapters/` | how a game asks for upscaling: PSSR, FSR 3, its own TAA | 4 |
+| `adapters/` | how a game asks for upscaling: PSSR, FSR 3, its own TAA; what frame generation takes from its frame: `guideCopy`, `hud/` | 4 |
 | `titles/` | reads those facts from files, checks the running executable, sets its render size | 5 |
 | `control/` | the player's settings, environment switches, status and reasons | 6 |
 

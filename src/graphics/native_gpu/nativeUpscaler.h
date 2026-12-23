@@ -22,9 +22,12 @@
 #include <utility>
 #include <vector>
 
-#include "graphics/native_gpu/upscaler/hudlessCopy.h"
 #include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/gpu/touchedRegisters.h"
+
+namespace Picture::Adapters::Hud {
+struct DisplayTarget;
+}
 
 namespace NativeUpscaler {
 
@@ -200,13 +203,9 @@ constexpr bool IsMako(FrameGenMode m) {
 	return m == FrameGenMode::Mako || m == FrameGenMode::MakoDynamic;
 }
 FrameGenMode FrameGen();
-// Frame generation can have a HUD-less frame: the title's profile names its UI composite (taa.hudless). Without one
-// the guide buffer has no HUD-less slots and FgTake never sets FgFrame::hudless_ok, so the presenter needs no HUD-less
-// images.
+// The title's profile names the pass that draws the scene into its display, so a frame can have a picture without HUD (FgFrame::hudless_ok).
 bool         FgHasHudless();
-// FidelityFX frame interpolation context flags for the title's depth: bit 0 inverted, bit 1 infinite far plane
-// (FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INVERTED / _INFINITE). Yotei: inverted, finite; a TAA profile: from its HLX
-// depth flags (Demon's Souls: inverted, infinite).
+// What the title's depth is like: Picture::Adapters::kDepthInverted, kDepthInfinite.
 uint32_t     FgDepthFlags();
 void         SetFrameGen(FrameGenMode m);
 const char*  FrameGenName(FrameGenMode m);
@@ -219,10 +218,25 @@ bool         FrameGenActive();
 bool         FgMemoryTick();
 using FgPlane = Picture::FrameGen::GuidePlane;
 using FgFrame = Picture::FrameGen::GuideFrame;
-// The translator, before each draw into a display buffer: whether FgHudlessDraw wants to see it (frame generation on,
-// a HUD-less composite in the profile, its buffer allocated).
-bool FgHudlessWanted();
-bool FgHudlessShaderMatch(uint64_t shader);
+// The picture without HUD, made by the translator inside the frame. graphics/picture/adapters/hud/ways.h explains the ways to it and which a
+// title has; the functions that follow are their steps. Those with `ib` add commands to it and say true; the translator puts barriers round
+// them and the title's registers back (compute: kTouchedSh). `ps`, `ud`, `have`: the draw's pixel shader and its user data registers.
+bool FgHudlessWanted(); // now, for any way
+bool FgHudlessShaderMatch(uint64_t shader); // the title's pass that draws the scene into the display, of the output it has now
+// scene: before a draw into a display buffer.
+bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib);
+// replay: before the pass is drawn once with an empty HUD, and after it.
+bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib);
+bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile, std::vector<uint32_t>& ib);
+// display: whether it holds, and the copy after the pass (hdr ends with it too).
+bool FgHudlessDisplayWanted();
+bool FgHudlessDisplayCopy(const Picture::Adapters::Hud::DisplayTarget& target, std::vector<uint32_t>& ib);
+// hdr: whether it holds; before a draw that may be the HUD's, with its first colour target; before the HUD is drawn again, empty, into `cb_base`;
+// before the last pass is drawn once without HUD.
+bool FgHdrReplayWanted();
+bool FgHdrUiSnapshot(uint64_t ps, uint64_t target, uint32_t w, uint32_t h, uint32_t format, bool dcc, std::vector<uint32_t>& ib);
+bool FgHdrUiBlendReplay(const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint64_t* cb_base);
+bool FgHdrReplayDraw(const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib);
 // (diagnostic, MAKO FG on PPSA38500's PSSR route) logs the first full-screen draws into a video-out buffer: shader hash and CB format.
 void FgPssrDisplayDraw(uint64_t shader, uint64_t target, uint32_t format);
 // (KYTY_PSSR_FG_LIVE_FOV, PSSR route) A gfx-ring compute dispatch: its shader and descriptor table (user data 2-3).
@@ -231,44 +245,6 @@ void PssrObserveDispatch(uint64_t shader, uint64_t table);
 // titles only); a listed one keeps the title's TAA running for a short hold (CompositeKeepsTaa). `dispatch`: the shader
 // is a compute dispatch's, else a draw's (KYTY_UPSCALER_KEEP_TAA_LOG=1 names it).
 void NoteKeepTaaShader(uint64_t shader, bool dispatch);
-// The translator, at a draw into a display buffer on the graphics ring, with the pixel shader's address and user data:
-// when it is the profile's UI composite, the dispatch saving this frame's HUD-less scene into `ib` (it writes the
-// compute SH registers kTouchedSh; the caller puts the title's back, after a barrier that writes GL2 back). True when
-// emitted.
-bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t ud_have, std::vector<uint32_t>& ib);
-// Exact raster HUD-less frame: the original composite draws once with transparent UI, its display pixels are
-// copied on GPU, then the original draw runs with its UI restored. Translator supplies producer/consumer barriers.
-bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib);
-bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile, std::vector<uint32_t>& ib);
-// The title's own composite into an 8_8_8_8 display it blends its UI onto afterwards (taa.hudless
-// "rgba8_composite"), while HLX's composite route is not the one drawing that buffer: frame generation wants the
-// display target copied after that draw, before the UI (a display-wide copy per frame).
-bool FgHudlessDisplayWanted();
-// The translator, after such a composite has run: the dispatch copying its colour target into this frame's HUD-less
-// slot, as the real frame holds the scene (the profile's 8_8_8_8 repack). Refused (with hudless_skipped logged once)
-// when the target is not what the copy can read. True when emitted.
-bool FgHudlessDisplayCopy(const HudlessDisplay::DisplayTarget& target, std::vector<uint32_t>& ib);
-// HDR with a UI blended into the scene before the composite (taa.hudless.hdr_ui_blend_shader_hashes; the open-world
-// title blends its UI into the scene-referred intermediate with b5196ef7, then 7012ebb0 encodes PQ into the display,
-// so a copy after the composite holds the UI). Frame generation on and the HDR pass in use, no switch of its own:
-// - FgHdrUiSnapshot, before a draw: when `ps` is a listed UI blend and the frame's first, the dispatch copying its
-//   colour target (the scene alone) into one Kyty buffer (writes kTouchedSh; the caller adds the barriers and puts
-//   the title's registers back). The buffer is made once, on its own thread, at the first HDR frame that wants it.
-// - FgHdrReplayDraw, before the HDR composite: user data 0-1 pointed at a copy of the composite's descriptor table
-//   whose T# of that target reads the snapshot. The translator draws the composite once with it, copies the display
-//   as the HUD-less frame (FgHudlessDisplayCopy), restores user data 0-1, and the title's own draw then covers the
-//   display again. The T# is learned at a composite and used from the next frame on.
-// Both run when FgHdrReplayWanted: frame generation's HUD-less frame wanted, the profile lists the UI blend and the HDR
-// composite, the HDR pass in use; on the title's own path and on HLX's composite route alike.
-bool FgHdrReplayWanted();
-bool FgHdrUiSnapshot(uint64_t ps, uint64_t target, uint32_t w, uint32_t h, uint32_t format, bool dcc, std::vector<uint32_t>& ib);
-bool FgHdrReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib);
-// Right after FgHdrUiSnapshot emitted this frame's copy: user data 0-1 pointed at a copy of the UI blend's descriptor
-// table whose UI texture (T# +0x20) is an empty one, and in `cb_base` the snapshot's address for CB_COLOR0. The
-// translator draws the blend once into the snapshot with them (and puts CB_COLOR0 and user data 0-1 back): the blend
-// adds its full-screen dither without any UI (PPSA38500's b5196ef7 dithers every pixel, so a snapshot without it differs
-// from the real frame by one float step in half the pixels, which frame generation takes for UI).
-bool FgHdrUiBlendReplay(const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint64_t* cb_base);
 // Presenter thread: the guide buffer once allocated (a new DMA-BUF fd the caller owns), else -1.
 int  FgBufferFd(uint64_t* size, uint64_t* generation);
 // Presenter, at a flip: the set of boundary `want` (the boundary that flip follows, FgFlipBoundary), held until

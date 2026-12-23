@@ -817,8 +817,9 @@ void UiFreeScene() { // the composite's scene, mirrored as the display shows it
 		ShowCopy("copies it again", NU::FgHudlessDraw(d.ps, d.ud.r, d.ud.have, ib), ib);
 	});
 }
-NU::HudlessDisplay::DisplayTarget Display(uint32_t format) {
-	NU::HudlessDisplay::DisplayTarget d;
+namespace Hud = Picture::Adapters::Hud;
+Hud::DisplayTarget Display(uint32_t format) {
+	Hud::DisplayTarget d;
 	d.base   = kDisplayVa;
 	d.width  = 3840;
 	d.height = 2160;
@@ -832,11 +833,11 @@ void UiFreeDisplay() { // the display, copied between the game's composite and i
 	t.Play(61, "the game's own upscaler, with guides");
 	Step("after the composite of frame 61", [&] {
 		std::vector<uint32_t> ib;
-		ShowCopy("copies the display", NU::FgHudlessDisplayCopy(Display(NU::HudlessDisplay::kChannelLayout8888), ib), ib);
+		ShowCopy("copies the display", NU::FgHudlessDisplayCopy(Display(Hud::kChannelLayout8888), ib), ib);
 	});
 	t.Play(62, "the next one");
 	Step("after the composite of frame 62: a display it cannot copy", [&] {
-		auto d = Display(NU::HudlessDisplay::kChannelLayout8888);
+		auto d = Display(Hud::kChannelLayout8888);
 		d.dcc  = true;
 		std::vector<uint32_t> ib;
 		ShowCopy("copies the display", NU::FgHudlessDisplayCopy(d, ib), ib);
@@ -860,7 +861,7 @@ void UiFreeReplay() { // the composite drawn once with an empty UI, then the dis
 }
 void UiFreeHdr() { // the UI is blended into the scene before the last pass: a copy from before it, and the last pass drawn over that
 	TaaPass        t(2560, 1440, 2560, 1440);
-	const uint64_t blend = Shader(4, Inside::Profile().taa_hl_hashes_hdr_ui.at(0)), last = Shader(5, Inside::Profile().taa_hl_hashes_hdr.at(0));
+	const uint64_t blend = Shader(4, Inside::Profile().taa_hl_hashes_hdr_ui.at(0));
 	const Texture  target = Tex(3840, 2160, kR11g11b10f, kSceneVa | 0x300u), ui = Tex(3840, 2160, kRgba16f, kUiVa);
 	NU::NoteTitleHdr(true);
 	UserData       blend_ud, last_ud;
@@ -882,9 +883,9 @@ void UiFreeHdr() { // the UI is blended into the scene before the last pass: a c
 			ShowCopy("draws the blend with an empty UI", NU::FgHdrUiBlendReplay(blend_ud.r, blend_ud.have, ib, &base), ib);
 			if (base != 0) Line("  into 0x%llx", static_cast<unsigned long long>(base));
 			ib.clear();
-			ShowCopy("draws the last pass over the copy", NU::FgHdrReplayDraw(last, last_ud.r, last_ud.have, ib), ib);
+			ShowCopy("draws the last pass over the copy", NU::FgHdrReplayDraw(last_ud.r, last_ud.have, ib), ib);
 			ib.clear();
-			ShowCopy("copies the display", NU::FgHudlessDisplayCopy(Display(NU::HudlessDisplay::kChannelLayout2101010), ib), ib);
+			ShowCopy("copies the display", NU::FgHudlessDisplayCopy(Display(Hud::kChannelLayout2101010), ib), ib);
 		});
 	};
 	t.Start();

@@ -249,6 +249,7 @@ inline const char* YesNo(bool v) { return v ? "yes" : "no"; }
 // is the place that follows; the golden files do not change.
 namespace Inside {
 
+using Picture::Adapters::Hud::HdrHud;
 using Picture::FrameGen::GuideSets;
 using Picture::FrameGen::RoleImages;
 using Picture::Gpu::LateBuffer;
@@ -261,6 +262,7 @@ using Picture::Upscale::FitPolicy;
 int         GameMemoryState(const LentMemory&);
 int         Misfits(const FitPolicy&);
 LateBuffer& BufferOf(RoleImages&);
+LateBuffer& BufferOf(HdrHud&);
 void        MakeReady(LateBuffer&, uint64_t bytes);
 template <auto State>
 struct OpenLentMemory {
@@ -274,6 +276,10 @@ template <auto Buffer>
 struct OpenRoleImages {
 	friend LateBuffer& BufferOf(RoleImages& images) { return images.*Buffer; }
 };
+template <auto Buffer>
+struct OpenHdrHud {
+	friend LateBuffer& BufferOf(HdrHud& hud) { return hud.*Buffer; }
+};
 template <auto Buffer, auto Phase>
 struct OpenLateBuffer {
 	friend void MakeReady(LateBuffer& late, uint64_t bytes) {
@@ -282,6 +288,7 @@ struct OpenLateBuffer {
 	}
 };
 template struct OpenRoleImages<&RoleImages::buffer_>;
+template struct OpenHdrHud<&HdrHud::buffer_>;
 template struct OpenLateBuffer<&LateBuffer::buffer_, &LateBuffer::phase_>;
 template struct OpenLentMemory<&LentMemory::state_>;
 template struct OpenFitPolicy<&FitPolicy::misses_>;
@@ -324,7 +331,7 @@ inline uint8_t* ControlPage() { return NU::CtlCpu(); }
 inline int  HelperState() { return NU::g_run.state.load(); } // 0 none, 1 starting, 2 running, -1 failed
 inline bool StopAsked() { return NU::g_hlx_retire.load(); }
 inline int  GuidesState() { return static_cast<int>(NU::g_fg.State()); } // (0 none, 1 being made, 2 there, 3 failed)
-inline int  UiCopyState() { return NU::g_hdr_ui.state.load(); }
+inline int  UiCopyState() { return static_cast<int>(NU::g_hdr_hud.CopyState()); }
 inline int  GameMemory() { return GameMemoryState(NU::g_pool); } // the game's own FSR 3: 0 there, 1 going, 2 out, 3 coming back
 inline double LastRelease() { return NU::g_hlx_last_release.load(); }
 
@@ -354,9 +361,7 @@ inline void GuidesAreUp() {
 	Give(BufferOf(NU::g_fg), NU::g_fg.Layout().total, kGuidesVa);
 }
 inline void UiCopyIsUp(uint64_t bytes) {
-	NU::g_hdr_ui.base  = kUiCopyVa;
-	NU::g_hdr_ui.bytes = bytes;
-	NU::g_hdr_ui.state.store(2);
+	Give(BufferOf(NU::g_hdr_hud), bytes + 0x10000u, kUiCopyVa); // (and room to begin at a multiple of 64 KiB)
 }
 inline void Regions() {
 	for (unsigned i = 0; i < kResCount; i++) {

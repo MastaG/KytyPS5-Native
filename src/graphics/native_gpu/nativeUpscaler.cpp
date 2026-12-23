@@ -31,6 +31,10 @@
 #include "graphics/picture/framegen/guideLayout.h"
 #include "graphics/picture/framegen/roleImages.h"
 #include "graphics/picture/adapters/guideCopy.h"
+#include "graphics/picture/adapters/hud/displayTarget.h"
+#include "graphics/picture/adapters/hud/hdrHud.h"
+#include "graphics/picture/adapters/hud/hudless.h"
+#include "graphics/picture/adapters/hud/ways.h"
 #include "graphics/picture/memory/pauseRule.h"
 #include "graphics/picture/memory/room.h"
 #include "graphics/shader/shaderBindings.h"
@@ -138,6 +142,7 @@ void Name(uint64_t va, char (&out)[65]) {
 	out[64] = 0;
 }
 
+namespace Hud = Picture::Adapters::Hud;
 using namespace Picture::Adapters; // (the images by role: kColor ... kDilatedDepth)
 using Snapshot = CapturedFrame;
 
@@ -4141,34 +4146,63 @@ void TaaNoteIndirect(uint64_t shader, bool compute_ring) {
 	TaaDiagLog();
 }
 
-// ---- frame generation's HUD-less frame (taa.hudless): the scene the title's final composite draws its UI over ----
+// ---- frame generation's picture without HUD (graphics/picture/adapters/hud; its ways.h says which way a title has) ----
 namespace {
-std::mutex               g_hl_mutex;
-std::map<uint64_t, uint8_t> g_hl_shaders; // pixel shader address -> 0 none, 1 the profile's composite, 2 its HDR one
-} // namespace
-// The profile's scene composite, or one of its further ones (taa.hudless.composite_shader_hashes: other output modes).
-bool FgHudlessShaderMatch(uint64_t ps) {
- const TitleProfile& P = Prof();
- if (P.taa_hl_hash == 0 || ps == 0 || !FgHudlessWanted()) return false;
- std::lock_guard lock(g_hl_mutex);
- auto it = g_hl_shaders.find(ps);
- if (it == g_hl_shaders.end()) {
-  const auto hash = CodeHash64(ps);
-  if (hash == 0 && !PatchedUnhashed(ps)) return false;
-  const bool composite = hash != 0 && HudlessDisplay::IsComposite(hash, P.taa_hl_hash, P.taa_hl_hashes.data(), P.taa_hl_hashes.size());
-  const bool hdr = !composite && hash != 0 &&
-                  std::find(P.taa_hl_hashes_hdr.begin(), P.taa_hl_hashes_hdr.end(), hash) != P.taa_hl_hashes_hdr.end();
-  it = g_hl_shaders.emplace(ps, static_cast<uint8_t>(composite ? 1 : hdr ? 2 : 0)).first;
-  if (composite || hdr) {
-   LogJson("{\"event\":\"hudless_composite\",\"address\":\"0x%llx\",\"hash\":\"0x%016llx\",\"main\":%u,\"hdr\":%u}",
-           static_cast<unsigned long long>(ps), static_cast<unsigned long long>(hash), hash == P.taa_hl_hash ? 1u : 0u, hdr ? 1u : 0u);
-  }
- }
- // An HDR composite counts only while the title's HDR final pass is in use: in SDR the profile's 8_8_8_8 composites do.
- return it->second == 1 || (it->second == 2 && CompositeHdr());
+std::mutex   g_hl_mutex; // TakeComposite's shaders
+Hud::Hudless g_hudless {g_control, g_fg};
+Hud::HdrHud  g_hdr_hud {g_control, g_fg};
+bool HudlessDisplayEnv() {
+	static const bool on = [] { // KYTY_FRAMEGEN_HUDLESS=0 (A/B runs): Hud::Moment::display_copies
+		const char* v = std::getenv("KYTY_FRAMEGEN_HUDLESS");
+		return v == nullptr || v[0] != '0';
+	}();
+	return on;
 }
+// The ways there are now: none while frame generation does not want the picture.
+Hud::Ways HudWays() {
+	if (!FgHudlessWanted()) return {};
+	return Hud::WaysFor(Prof(), {.upscaler_draws = CompositeRouteWanted(), .hdr = CompositeHdr(), .display_copies = HudlessDisplayEnv()});
+}
+// TakeComposite: `picture` is the upscaler's of frame `id`, which the title's last pass draws. (The title's own orientation: the pass's explicit
+// U transform undoes the vertex shader's mirroring.)
+void EmitHudless(const ShaderTextureResource& picture, uint64_t id, std::vector<uint32_t>& ib, bool encoded) {
+	if (HudWays().upscaled) g_hudless.CopyUpscaled(Prof(), picture, id, encoded, ib);
+}
+} // namespace
 bool FgHudlessWanted() {
 	return g_fg.HasPictures() && FgWanted();
+}
+bool FgHudlessShaderMatch(uint64_t ps) {
+	return FgHudlessWanted() && g_hudless.IsComposite(Prof(), ps, CompositeHdr());
+}
+bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib) {
+	return HudWays().scene && g_hudless.CopyScene(Prof(), ps, ud, have, ib);
+}
+bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib) {
+	return HudWays().replay && FgHudlessShaderMatch(ps) && g_hudless.EmptyHud(ud, have, ib);
+}
+bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile, std::vector<uint32_t>& ib) {
+	return HudWays().replay && g_hudless.CopyReplay(display, {w, h}, tile, ib);
+}
+bool FgHudlessDisplayWanted() {
+	return HudWays().display;
+}
+bool FgHudlessDisplayCopy(const Hud::DisplayTarget& target, std::vector<uint32_t>& ib) {
+	const Hud::Ways ways = HudWays();
+	return (ways.display || ways.hdr) && g_hudless.CopyDisplay(Prof(), target, ib);
+}
+bool FgHdrReplayWanted() {
+	return HudWays().hdr;
+}
+bool FgHdrUiSnapshot(uint64_t ps, uint64_t target, uint32_t w, uint32_t h, uint32_t format, bool dcc, std::vector<uint32_t>& ib) {
+	return HudWays().hdr && g_hdr_hud.SaveScene(Prof(), ps, {.base = target, .size = {w, h}, .format = format, .dcc = dcc}, ib);
+}
+bool FgHdrUiBlendReplay(const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint64_t* cb_base) {
+	*cb_base = g_hdr_hud.EmptyHud(ud, have, ib);
+	return *cb_base != 0;
+}
+bool FgHdrReplayDraw(const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib) {
+	return HudWays().hdr && g_hdr_hud.ReplaceScene(ud, have, ib);
 }
 // keep_taa_shader_hashes: a full-screen draw or a compute dispatch with one of the profile's post shaders (the open-world
 // title's focus-view depth of field, its pause/loading blur pyramid) extends the keep-TAA state (CompositeKeepsTaa) by
@@ -4270,391 +4304,6 @@ void NoteKeepTaaShader(uint64_t shader, bool dispatch) {
 		}
 	}
 }
-// The display-copy route: the title composites its own scene into the video-out buffer (an 8_8_8_8 surface, its
-// pixels already encoded) and blends its UI on afterwards, and HLX's composite route is not the one drawing it (then
-// TakeComposite saves the HUD-less frame itself, from HLX's output).
-namespace {
-bool HudlessDisplayEnv() {
-	static const bool on = [] { // KYTY_FRAMEGEN_HUDLESS=0 (A/B runs): the display copy off, the frames as without it
-		const char* v = std::getenv("KYTY_FRAMEGEN_HUDLESS");
-		return v == nullptr || v[0] != '0';
-	}();
-	return on;
-}
-} // namespace
-bool FgHudlessDisplayWanted() {
-	return HudlessDisplayEnv() && Prof().taa_hl_rgba8 && !CompositeRouteWanted() && FgHudlessWanted();
-}
-namespace {
-// rgba8: pack as an 8_8_8_8 display (1), as 2_10_10_10 (0), or as the profile says (-1, taa.hudless rgba8_composite).
-bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32_t>& ib, bool mirror_x, bool encoded = false,
-                 int rgba8 = -1);
-}
-bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t ud_have, std::vector<uint32_t>& ib) {
-	const TitleProfile& P = Prof();
-	if (P.taa_hl_replay || P.taa_hl_rgba8 || P.taa_hl_hash == 0 || ps == 0 || !FgHudlessWanted()) return false; // (rgba8: the display copy after the composite, FgHudlessDisplayCopy)
-	{
-		std::lock_guard lock(g_hl_mutex);
-		auto it = g_hl_shaders.find(ps);
-		if (it == g_hl_shaders.end()) {
-			const uint64_t h = CodeHash64(ps);
-			if (h == 0 && !PatchedUnhashed(ps)) return false; // (unreadable now: asked again at its next draw)
-			it = g_hl_shaders.emplace(ps, h != 0 && h == P.taa_hl_hash).first;
-			if (g_hl_shaders.size() > 4096) g_hl_shaders.clear();
-			if (it->second) {
-				LogJson("{\"event\":\"hudless_composite\",\"address\":\"0x%llx\",\"hash\":\"0x%016llx\"}",
-				        static_cast<unsigned long long>(ps), static_cast<unsigned long long>(h));
-			}
-		}
-		if (!it->second) return false;
-	}
-	// One HUD-less frame per boundary: the frame whose guides were emitted last (FgEmit) is the one composited now.
-	const uint64_t id = g_fg.sets.Newest();
-	if (id == 0 || g_fg.pictures.Has(id)) return false;
-	ShaderTextureResource t {};
-	uint64_t              at = 0;
-	if (!ResolvePath(ud, ud_have, P.taa_hl_scene, &at) || TryRead(at, t.fields, 32) != 32 || !Plain2D(t) ||
-	    static_cast<uint32_t>(t.Format()) != 71u) { // (16_16_16_16_FLOAT, as the composite's ISA reads it)
-		static std::atomic<unsigned> bad {0};
-		if (bad.fetch_add(1) < 3) {
-			LogJson("{\"event\":\"hudless_skipped\",\"why\":\"scene T# not as the profile says\",\"format\":%u}",
-			        static_cast<unsigned>(t.Format()));
-		}
-		return false;
-	}
-	return EmitHudless(t, id, ib, P.taa_display_mirror_x);
-}
-bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib) {
-	const auto& P = Prof();
-	if (!P.taa_hl_replay || !FgHudlessShaderMatch(ps)) return false;
-	static std::atomic<unsigned> seen {0};
-	if (seen.fetch_add(1) < 3) LogJson("{\"event\":\"hudless_replay_inputs\",\"have\":%u,\"scene_format\":%u,\"ui_format\":%u}", have, (ud[1] >> 20u) & 511u, (ud[9] >> 20u) & 511u);
-	if ((have & 0xffffu) != 0xffffu) return false;
-	const uint64_t id = g_fg.sets.Newest();
-	if (id == 0 || g_fg.pictures.Has(id)) {
-  static unsigned n=0; if(n++<3) LogJson("{\"event\":\"hudless_replay_wait\",\"boundary\":%llu,\"last\":%llu}",
-   (unsigned long long)id, (unsigned long long)g_fg.pictures.Last()); return false;
- }
- ShaderTextureResource scene {}, ui {};
-	std::memcpy(scene.fields, ud, 32);
-	std::memcpy(ui.fields, ud + 8, 32);
-	// During gameplay without UI the title binds a valid 1x1 black texture (type 8).
-	// Its layout is irrelevant here: the entire UI descriptor is replaced with our transparent 2D texture.
-	if (!Plain2D(scene) || ui.IsNull() || static_cast<uint32_t>(ui.Format()) != 71u ||
-	    scene.Width5() + 1u > g_fg.Layout().without_hud.w || scene.Height5() + 1u > g_fg.Layout().without_hud.h) {
-  static unsigned n=0; if(n++<3) LogJson("{\"event\":\"hudless_replay_texture_reject\",\"scene\":[%u,%u,%u,%u],\"ui\":[%u,%u,%u,%u],\"capacity\":[%u,%u]}",
-   (unsigned)scene.Type(),scene.Depth(),scene.Width5()+1u,scene.Height5()+1u,
-   (unsigned)ui.Type(),ui.Depth(),ui.Width5()+1u,ui.Height5()+1u,g_fg.Layout().without_hud.w,g_fg.Layout().without_hud.h); return false;
- }
-	// A valid private linear texture, with transparent texels. Preserve the title's sampler and scene constants.
-	ui = Gpu::LinearTexture(g_control.TableVa(SetId::TransparentUi, 0), 32, 32, 71);
-	ib.push_back(Pkt3(0x76, 9, false)); // SPI_SHADER_USER_DATA_PS_8..15
-	ib.push_back(0x014u);
-	ib.insert(ib.end(), ui.fields, ui.fields + 8);
-	return true;
-}
-
-bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile, std::vector<uint32_t>& ib) {
-	if (!Prof().taa_hl_replay || display == 0 || w != g_fg.Layout().without_hud.w || h != g_fg.Layout().without_hud.h || tile != 27u) {
-  static unsigned n=0; if(n++<3) LogJson("{\"event\":\"hudless_replay_copy_reject\",\"size\":[%u,%u],\"tile\":%u,\"capacity\":[%u,%u]}",w,h,tile,g_fg.Layout().without_hud.w,g_fg.Layout().without_hud.h); return false;
- }
-	// CB format 10_10_10_2 UNORM, standard component order, single-sample render-target tile (validated by caller).
-	ShaderTextureResource t {};
-	t.fields[0] = static_cast<uint32_t>(display >> 8u);
-	t.fields[1] = static_cast<uint32_t>(display >> 40u) | (50u << 20u) | (((w - 1u) & 3u) << 30u);
-	t.fields[2] = ((w - 1u) >> 2u) | ((h - 1u) << 14u);
-	// Astro's display is A2R10G10B10: load R from bits 20..29, B from 0..9. The linear HUD-less image
-	// is A2B10G10R10, matching the presenter's channel conversion.
-	t.fields[3] = 6u | (5u << 3u) | (4u << 6u) | (7u << 9u) | (tile << 20u) | (9u << 28u);
-	return EmitHudless(t, g_fg.sets.Newest(), ib, false, true);
-}
-
-bool FgHudlessDisplayCopy(const HudlessDisplay::DisplayTarget& target, std::vector<uint32_t>& ib) {
-	if (!FgHudlessDisplayWanted() && !FgHdrReplayWanted()) return false;
-	if (const char* why = HudlessDisplay::Refuse(target, g_fg.Layout().without_hud.w, g_fg.Layout().without_hud.h, !Prof().taa_hl_hashes_hdr.empty()); why != nullptr) {
-		static std::atomic<unsigned> refused {0};
-		if (refused.fetch_add(1) < 3) {
-			LogJson("{\"event\":\"hudless_skipped\",\"why\":\"%s\",\"size\":[%u,%u],\"tile\":%u,\"format\":%u,\"order\":%u,"
-			        "\"samples\":%u,\"dcc\":%u,\"view\":%u,\"capacity\":[%u,%u]}",
-			        why, target.width, target.height, target.tile, target.format, target.order, target.samples, target.dcc ? 1u : 0u,
-			        target.view ? 1u : 0u, g_fg.Layout().without_hud.w, g_fg.Layout().without_hud.h);
-		}
-		return false;
-	}
-	// The display target's own descriptor: the texture unit undoes the tiling, and the shader only repacks the values
-	// it loads (fg_hudless.s, an 8_8_8_8 or a 2_10_10_10 display: the pixels are already what the screen shows, sRGB or
-	// PQ as the title encoded them, so no encoding here).
-	ShaderTextureResource t {};
-	uint32_t              words[8] {};
-	HudlessDisplay::Descriptor(target, words);
-	for (unsigned i = 0; i < 8; i++) t.fields[i] = words[i];
-	const bool emitted = EmitHudless(t, g_fg.sets.Newest(), ib, false, true,
-	                                 HudlessDisplay::IsTenBit(target) ? 0 : 1);
-	static std::atomic<unsigned> logged {0};
-	if (emitted && logged.fetch_add(1) < 2) {
-		LogJson("{\"event\":\"hudless_display\",\"target\":\"0x%llx\",\"size\":[%u,%u],\"tile\":%u,\"format\":%u,\"order\":%u}",
-		        static_cast<unsigned long long>(target.base), target.width, target.height, target.tile, target.format, target.order);
-	}
-	return emitted;
-}
-
-// ---- HDR HUD-less frame: the composite replayed over a snapshot taken before the UI blend (nativeUpscaler.h) ----
-namespace {
-constexpr uint64_t kHdrSnapTables       = Gpu::Get(SetId::HdrSnap).at;
-constexpr uint64_t kHdrReplayTables     = Gpu::Get(SetId::HdrReplay).at;
-constexpr uint32_t kHdrReplayTableBytes = 0x60; // what the HDR composite reads from its table: V# +0, T#s +0x10 and +0x30, pointers +0x50/+0x58
-constexpr uint64_t kHdrBlendTables      = Gpu::Get(SetId::HdrBlend).at;
-constexpr uint32_t kHdrBlendTableBytes  = 0x60; // what the UI blend reads from its table: T#s +0 and +0x20, pointers +0x40/+0x48
-static_assert(kHdrReplayTableBytes <= Gpu::Get(SetId::HdrReplay).stride && kHdrBlendTableBytes <= Gpu::Get(SetId::HdrBlend).stride);
-struct HdrUi {
-	std::mutex                  mutex;
-	std::map<uint64_t, uint8_t> shaders; // pixel shader address -> 1 a listed UI blend, 0 not (cleared at 4096 entries)
-	std::atomic<int>            state {0}; // the snapshot buffer: 0 none, 1 allocating (own thread), 2 ready, -1 failed
-	KfdBuffer                   buf;
-	uint64_t                    base = 0, bytes = 0; // its 64 KiB-aligned start and the bytes usable from there
-	uint64_t                    cb_id = 0, cb_base = 0; // the frame of the last first UI blend, and that blend's colour target
-	uint32_t                    cb_w = 0, cb_h = 0;
-	ShaderTextureResource       learned {}; // the composite's T# that reads that target (from an earlier frame's composite)
-	bool                        have_learned = false;
-	uint64_t                    snap_id = 0; // the frame whose snapshot was emitted, and the T# it copied
-	ShaderTextureResource       snap_src {};
-	unsigned                    next_snap = 0, next_replay = 0, next_blend = 0, learned_count = 0;
-	bool                        empty_ui = false; // SetId::HdrEmptyUi written
-} g_hdr_ui;
-bool HdrUiConfigured() {
-	return !Prof().taa_hl_hashes_hdr_ui.empty() && !Prof().taa_hl_hashes_hdr.empty();
-}
-} // namespace
-
-// Not FgHudlessDisplayWanted: HLX's composite route (CompositeRouteWanted) needs the replay too. There TakeComposite
-// replaces only the scene of the HDR upscale composite (upscale_composite.hdr); the UI blend and the HDR composite run
-// after it as on the title's own path, and TakeComposite saves no HUD-less frame from HLX's scene-referred HDR output.
-bool FgHdrReplayWanted() {
-	return HudlessDisplayEnv() && Prof().taa_hl_rgba8 && FgHudlessWanted() && HdrUiConfigured() && CompositeHdr();
-}
-
-namespace {
-// (g_hdr_ui.mutex held)
-bool HdrUiBlendShader(uint64_t ps) {
-	auto it = g_hdr_ui.shaders.find(ps);
-	if (it == g_hdr_ui.shaders.end()) {
-		const uint64_t hash = CodeHash64(ps);
-		if (hash == 0) return false; // (unreadable now: asked again at its next draw)
-		const auto& v = Prof().taa_hl_hashes_hdr_ui;
-		if (g_hdr_ui.shaders.size() >= 4096) g_hdr_ui.shaders.clear();
-		it = g_hdr_ui.shaders.emplace(ps, std::find(v.begin(), v.end(), hash) != v.end() ? 1 : 0).first;
-		if (it->second != 0) {
-			LogJson("{\"event\":\"hdr_ui_blend\",\"address\":\"0x%llx\",\"hash\":\"0x%016llx\"}", static_cast<unsigned long long>(ps),
-			        static_cast<unsigned long long>(hash));
-		}
-	}
-	return it->second != 0;
-}
-// `t` onto the snapshot: same layout, the title's tile swizzle bits (address bits 8-15) kept, so the copy writing it and
-// the replay reading it address it alike.
-ShaderTextureResource HdrUiRebased(const ShaderTextureResource& t) {
-	ShaderTextureResource r  = t;
-	const uint64_t        va = g_hdr_ui.base | (t.Base40() & 0xff00u);
-	r.fields[0]              = static_cast<uint32_t>(va >> 8u);
-	r.fields[1]              = (t.fields[1] & ~0xffu) | (static_cast<uint32_t>(va >> 40u) & 0xffu);
-	return r;
-}
-// A 32-bit target in any tile mode with blocks of up to 64 KiB (128x128 texels at 4 bytes), mip 0 only.
-uint64_t HdrUiBytes(uint32_t w, uint32_t h) {
-	return ((static_cast<uint64_t>(w) + 255u) & ~255ull) * ((static_cast<uint64_t>(h) + 255u) & ~255ull) * 4u;
-}
-// The copy's own view of `t`: DST_SEL X,Y,Z,W = R,G,B,A, so the bits move as they are whatever the title's swizzle.
-ShaderTextureResource HdrUiIdentity(const ShaderTextureResource& t) {
-	ShaderTextureResource r = t;
-	r.fields[3]             = (t.fields[3] & ~0xfffu) | 4u | (5u << 3u) | (6u << 6u) | (7u << 9u);
-	return r;
-}
-} // namespace
-
-bool FgHdrUiSnapshot(uint64_t ps, uint64_t target, uint32_t w, uint32_t h, uint32_t format, bool dcc, std::vector<uint32_t>& ib) {
-	if (ps == 0 || target == 0 || !FgHdrReplayWanted()) return false;
-	const uint64_t id = g_fg.sets.Newest();
-	if (id == 0) return false;
-	std::lock_guard lock(g_hdr_ui.mutex);
-	if (!HdrUiBlendShader(ps) || g_hdr_ui.cb_id == id) return false; // (the frame's first UI blend only)
-	g_hdr_ui.cb_id   = id;
-	g_hdr_ui.cb_base = target;
-	g_hdr_ui.cb_w    = w;
-	g_hdr_ui.cb_h    = h;
-	// CB formats 4-10 hold 32 bits a texel (32, 16_16, 10_11_11, 11_11_10, 10_10_10_2, 2_10_10_10, 8_8_8_8): HdrUiBytes' bound.
-	if (dcc || format < 4u || format > 10u) {
-		static std::atomic<unsigned> told {0};
-		if (told.fetch_add(1) < 2) {
-			LogJson("{\"event\":\"hdr_ui_skipped\",\"why\":\"UI blend target not a 32-bit target without DCC\",\"format\":%u,\"dcc\":%u}",
-			        format, dcc ? 1u : 0u);
-		}
-		return false;
-	}
-	const ShaderTextureResource& t = g_hdr_ui.learned;
-	if (!g_hdr_ui.have_learned || t.Base40() != target || t.Width5() + 1u != w || t.Height5() + 1u != h) return false;
-	const uint64_t need = HdrUiBytes(w, h);
-	const int      st   = g_hdr_ui.state.load(std::memory_order_acquire);
-	if (st == 0) {
-		// One buffer for the process, sized for the first target: a larger target later is refused, not reallocated.
-		g_hdr_ui.state.store(1, std::memory_order_release);
-		std::thread([need] {
-			const bool ok = g_hdr_ui.buf.Create(need + 0x10000u, false);
-			if (ok) {
-				g_hdr_ui.base  = (g_hdr_ui.buf.va + 0xffffu) & ~0xffffull;
-				g_hdr_ui.bytes = need;
-			}
-			LogJson("{\"event\":\"hdr_ui_snapshot_buffer\",\"bytes\":%llu,\"ok\":%u}", static_cast<unsigned long long>(need + 0x10000u),
-			        ok ? 1u : 0u);
-			g_hdr_ui.state.store(ok ? 2 : -1, std::memory_order_release);
-		}).detach();
-		return false;
-	}
-	if (st != 2 || need > g_hdr_ui.bytes) return false;
-	const uint64_t tab = kHdrSnapTables + (g_hdr_ui.next_snap++ % Guides::kSets) * 64u;
-	WriteCopyTable(tab, HdrUiIdentity(t), HdrUiIdentity(HdrUiRebased(t)));
-	Region r {};
-	r.pitch = w;
-	EmitDispatch(ib, kCodeCopy4, tab, r, w, h, false);
-	g_hdr_ui.snap_id  = id;
-	g_hdr_ui.snap_src = t;
-	static std::atomic<unsigned> logged {0};
-	if (logged.fetch_add(1) < 2) {
-		LogJson("{\"event\":\"hdr_ui_snapshot\",\"boundary\":%llu,\"target\":\"0x%llx\",\"size\":[%u,%u],\"format\":%u,\"snapshot\":\"0x%llx\"}",
-		        static_cast<unsigned long long>(id), static_cast<unsigned long long>(target), w, h, format,
-		        static_cast<unsigned long long>(g_hdr_ui.base));
-	}
-	return true;
-}
-
-bool FgHdrUiBlendReplay(const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint64_t* cb_base) {
-	if ((have & 3u) != 3u || cb_base == nullptr || !HdrUiConfigured()) return false;
-	const uint64_t id    = g_fg.sets.Newest();
-	const uint64_t table = (static_cast<uint64_t>(ud[0]) | (static_cast<uint64_t>(ud[1]) << 32u)) & 0xffffffffffffull;
-	uint32_t       words[kHdrBlendTableBytes / 4u] {};
-	if (id == 0 || table < 0x10000 || TryRead(table, words, sizeof(words)) != sizeof(words)) return false;
-	std::lock_guard lock(g_hdr_ui.mutex);
-	if (g_hdr_ui.snap_id != id || g_hdr_ui.state.load(std::memory_order_acquire) != 2) return false;
-	ShaderTextureResource ui {};
-	std::memcpy(ui.fields, words + 8, 32);
-	if (ui.IsNull()) {
-		static std::atomic<unsigned> told {0};
-		if (told.fetch_add(1) < 2) LogJson("{\"event\":\"hdr_ui_skipped\",\"why\":\"UI blend has no UI texture at +0x20\"}");
-		return false;
-	}
-	if (!g_hdr_ui.empty_ui) {
-		std::memset(CtlCpu() + Gpu::Get(SetId::HdrEmptyUi).at, 0, Gpu::Get(SetId::HdrEmptyUi).stride);
-		g_hdr_ui.empty_ui = true;
-	}
-	// The empty UI: a private linear 32x32 16_16_16_16_FLOAT texture of zeros (colour 0, alpha 0: nothing blended but the
-	// pass's own dither); the title's sampler, noise texture and constants stay.
-	const auto     empty = Gpu::LinearTexture(g_control.TableVa(SetId::HdrEmptyUi, 0), 32, 32, 71);
-	const uint64_t tab = kHdrBlendTables + (g_hdr_ui.next_blend++ % Guides::kSets) * 128u;
-	auto*          p   = reinterpret_cast<volatile uint32_t*>(CtlCpu() + tab);
-	for (unsigned i = 0; i < kHdrBlendTableBytes / 4u; i++) p[i] = words[i];
-	for (unsigned i = 0; i < 8; i++) p[8 + i] = empty.fields[i];
-	const uint64_t va = CtlVa() + tab;
-	ib.push_back(Pkt3(0x76, 3, false)); // SET_SH_REG SPI_SHADER_USER_DATA_PS_0..1
-	ib.push_back(0x00Cu);
-	ib.push_back(static_cast<uint32_t>(va));
-	ib.push_back(static_cast<uint32_t>(va >> 32u));
-	*cb_base = HdrUiRebased(g_hdr_ui.snap_src).Base40();
-	static std::atomic<unsigned> logged {0};
-	if (logged.fetch_add(1) < 2) {
-		LogJson("{\"event\":\"hdr_ui_blend_replay\",\"boundary\":%llu,\"table\":\"0x%llx\",\"ui_format\":%u,\"target\":\"0x%llx\"}",
-		        static_cast<unsigned long long>(id), static_cast<unsigned long long>(table), static_cast<unsigned>(ui.Format()),
-		        static_cast<unsigned long long>(*cb_base));
-	}
-	return true;
-}
-
-bool FgHdrReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib) {
-	if (ps == 0 || (have & 3u) != 3u || !FgHdrReplayWanted()) return false;
-	const uint64_t id = g_fg.sets.Newest();
-	if (id == 0 || g_fg.pictures.Has(id)) return false;
-	const uint64_t table = (static_cast<uint64_t>(ud[0]) | (static_cast<uint64_t>(ud[1]) << 32u)) & 0xffffffffffffull;
-	uint32_t       words[kHdrReplayTableBytes / 4u] {};
-	if (table < 0x10000 || TryRead(table, words, sizeof(words)) != sizeof(words)) return false;
-	std::lock_guard lock(g_hdr_ui.mutex);
-	if (g_hdr_ui.cb_id != id || g_hdr_ui.cb_base == 0) return false; // (no UI blend before it this frame)
-	int                   at = -1;
-	ShaderTextureResource t {};
-	for (uint32_t off = 0; off + 32u <= sizeof(words); off += 16u) {
-		ShaderTextureResource c {};
-		std::memcpy(c.fields, reinterpret_cast<const uint8_t*>(words) + off, 32);
-		if (c.Base40() == g_hdr_ui.cb_base && Plain2D(c) && c.LastLevel() == 0 && c.Width5() + 1u == g_hdr_ui.cb_w &&
-		    c.Height5() + 1u == g_hdr_ui.cb_h) {
-			at = static_cast<int>(off);
-			t  = c;
-			break;
-		}
-	}
-	if (at < 0) {
-		static std::atomic<unsigned> told {0};
-		if (told.fetch_add(1) < 2) {
-			LogJson("{\"event\":\"hdr_ui_skipped\",\"why\":\"no plain 2D T# in the composite's table reads the UI blend's target\","
-			        "\"target\":\"0x%llx\",\"table\":\"0x%llx\"}",
-			        static_cast<unsigned long long>(g_hdr_ui.cb_base), static_cast<unsigned long long>(table));
-		}
-		return false;
-	}
-	if (!g_hdr_ui.have_learned || std::memcmp(g_hdr_ui.learned.fields, t.fields, 32) != 0) {
-		g_hdr_ui.learned      = t;
-		g_hdr_ui.have_learned = true;
-		if (g_hdr_ui.learned_count++ < 4) {
-			LogJson("{\"event\":\"hdr_ui_learned\",\"offset\":%d,\"base\":\"0x%llx\",\"format\":%u,\"size\":[%u,%u]}", at,
-			        static_cast<unsigned long long>(t.Base40()), static_cast<unsigned>(t.Format()), t.Width5() + 1u, t.Height5() + 1u);
-		}
-	}
-	if (g_hdr_ui.snap_id != id || std::memcmp(g_hdr_ui.snap_src.fields, t.fields, 32) != 0) return false;
-	const uint64_t tab = kHdrReplayTables + (g_hdr_ui.next_replay++ % Guides::kSets) * 256u;
-	auto*          p   = reinterpret_cast<volatile uint32_t*>(CtlCpu() + tab);
-	for (unsigned i = 0; i < kHdrReplayTableBytes / 4u; i++) p[i] = words[i];
-	const ShaderTextureResource r = HdrUiRebased(t);
-	for (unsigned i = 0; i < 8; i++) p[at / 4 + i] = r.fields[i];
-	const uint64_t va = CtlVa() + tab;
-	ib.push_back(Pkt3(0x76, 3, false)); // SET_SH_REG SPI_SHADER_USER_DATA_PS_0..1
-	ib.push_back(0x00Cu);
-	ib.push_back(static_cast<uint32_t>(va));
-	ib.push_back(static_cast<uint32_t>(va >> 32u));
-	static std::atomic<unsigned> logged {0};
-	if (logged.fetch_add(1) < 2) {
-		LogJson("{\"event\":\"hdr_ui_replay\",\"boundary\":%llu,\"table\":\"0x%llx\",\"offset\":%d}", static_cast<unsigned long long>(id),
-		        static_cast<unsigned long long>(table), at);
-	}
-	return true;
-}
-
-namespace {
-bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32_t>& ib, bool mirror_x, bool encoded, int rgba8) {
-	if (!FgHudlessWanted() || id == 0 || g_fg.pictures.Has(id)) return false;
-	const uint32_t w = t.Width5() + 1u, h = t.Height5() + 1u;
-	if (w > g_fg.Layout().without_hud.w || h > g_fg.Layout().without_hud.h) return false;
-	const unsigned k   = static_cast<unsigned>(g_fg.pictures.Begin());
-	const uint64_t off = g_fg.Layout().PictureAt(static_cast<int>(k));
-	{
-		auto* p = g_control.Table(SetId::Hudless, k);
-		for (unsigned i = 0; i < 8; i++) p[i] = t.fields[i];
-		const uint64_t base = g_fg.Buffer().Va() + off;
-		p[8]  = static_cast<uint32_t>(base);
-		p[9]  = (static_cast<uint32_t>(base >> 32u) & 0xffffu) | (4u << 16u); // STRIDE 4
-		p[10] = w * h;                                                          // NUM_RECORDS (pitch = width)
-		p[11] = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u) | (20u << 12u) | (1u << 24u); // 32_UINT
-		p[12] = mirror_x ? 1u : 0u;
-		p[13] = encoded ? 1u : 0u;
-		p[14] = (rgba8 < 0 ? Prof().taa_hl_rgba8 : rgba8 != 0) ? 1u : 0u; // (fg_hudless.s: an 8_8_8_8 display, else 2_10_10_10)
-	}
-	// (always on the graphics ring)
-	Gpu::Dispatch(ib, g_control, {.program = ProgramId::FgHudless, .table_va = g_control.TableVa(SetId::Hudless, k), .w = w, .h = h, .s4 = w});
-	g_fg.pictures.End(static_cast<int>(k), id, {w, h});
-	static std::atomic<unsigned> logged {0};
-	if (logged.fetch_add(1) < 2) {
-		LogJson("{\"event\":\"hudless\",\"boundary\":%llu,\"slot\":%u,\"size\":[%u,%u],\"scene\":\"0x%llx\"}",
-		        static_cast<unsigned long long>(id), k, w, h, static_cast<unsigned long long>(t.Base40()));
-	}
-	return true;
-}
-} // namespace
-
 // ---- a resolve with two outputs (taa.outputs): which one is displayed ---------------------------------------------
 // One of them is read back by the next invocation as its history; the other is the displayed image, the one HLX
 // writes. Until consecutive invocations have shown which, the title's resolve is not replaced.
@@ -6733,11 +6382,7 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 		for (unsigned i = 0; i < 8; ++i) copy[8 + 16 + i] = g_layout.hlx[kOutput].fields[i];
 		*replacement_ud = CtlVa() + table;
 	}
-	// This composite's explicit U transform cancels the vertex shader's X
-	// reversal. Its displayed scene and guides use the native render orientation.
-	// (A display-referred scene, the open-world title's, is already encoded: the HUD-less copy takes it as it is. The HDR
-	// scene is scene-referred: there the HUD-less frame comes from the composite replay, FgHdrReplayWanted.)
-	if (!CompositeHdr()) EmitHudless(g_layout.hlx[kOutput], frame.id, out->after, false, CompositeLdr());
+	EmitHudless(g_layout.hlx[kOutput], frame.id, out->after, CompositeLdr());
 	static std::atomic<unsigned> logged {0};
 	if (logged.fetch_add(1) < 3 || frame.id % 600 == 0) {
 		LogJson("{\"event\":\"hlx_composite\",\"invocation\":%llu,\"render\":[%u,%u],\"output\":[%u,%u],\"scene_va\":\"0x%llx\",\"sampled_va\":\"0x%llx\",\"user_data\":%u}",
@@ -6757,7 +6402,6 @@ bool CompositeDrawCount(uint32_t count) {
 FrameGenMode FrameGen() {
 	return static_cast<FrameGenMode>(g_framegen.load());
 }
-// (The same test FgInit uses for the HUD-less slots: hl_bytes is non-zero only for such a profile.)
 bool FgHasHudless() {
 	return Prof().taa_hl_hash != 0;
 }
@@ -7401,13 +7045,13 @@ void NoteKeepTaaShader(uint64_t, bool) {}
 bool FgHudlessReplayDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
 bool FgHudlessReplayCopy(uint64_t, uint32_t, uint32_t, uint32_t, std::vector<uint32_t>&) { return false; }
 bool FgHdrUiSnapshot(uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, bool, std::vector<uint32_t>&) { return false; }
-bool FgHdrReplayDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
+bool FgHdrReplayDraw(const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
 bool FgHdrUiBlendReplay(const uint32_t*, uint32_t, std::vector<uint32_t>&, uint64_t*) { return false; }
 bool FgHdrReplayWanted() { return false; }
 bool FgHudlessDisplayWanted() {
 	return false;
 }
-bool FgHudlessDisplayCopy(const HudlessDisplay::DisplayTarget&, std::vector<uint32_t>&) {
+bool FgHudlessDisplayCopy(const Picture::Adapters::Hud::DisplayTarget&, std::vector<uint32_t>&) {
 	return false;
 }
 bool FgHudlessDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) {
