@@ -3,7 +3,7 @@
 // log policy. Pure, so it runs everywhere. The reference packet is the one PPSA38500 01.002.001's PS5 Pro path would
 // send at a 1080p render size (its static stores: output 4K, colour/depth/motion slots filled, no particle mask,
 // flags 1) with the image formats libPsml requires (11_11_10 float output, standard 256B).
-#include "graphics/native_gpu/upscaler/pssrBridge.h"
+#include "graphics/picture/adapters/pssr/packetCheck.h"
 
 #include <cstdio>
 #include <cstdlib>

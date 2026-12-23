@@ -12,7 +12,7 @@
 #include "graphics/native_gpu/upscaler/helperPolicy.h"
 #include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/picture/upscale/wire.h"
-#include "graphics/native_gpu/upscaler/pssrBridge.h"
+#include "graphics/picture/adapters/pssr/packetCheck.h"
 #include "graphics/native_gpu/upscaler/taaCalibration.h"
 #include "graphics/native_gpu/upscaler/temporalInputs.h"
 #include "loader/systemContent.h"
@@ -6323,7 +6323,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 	return true;
 }
 
-// ---- PSSR packets on the native path (upscaler/pssrBridge.h, KYTY_NATIVE_PSSR) ------------------------------------
+// ---- PSSR packets on the native path (picture/adapters/pssr/packetCheck.h, KYTY_NATIVE_PSSR) ------------------------------------
 // From dmorazasanchez's KytyPS5-Native-beta: 30ebf8c8f (the note, probe and linear modes) and 68c0ce0f5 (hlx-hdr). His
 // image-probe jitter sequence in the log line is not ported (it needs his live-resize guard). The base-console path
 // (KYTY_PSSR_BASE=1, loader/pssrUnlock.h) is his d1deec7bd..856cb568a route with the changes described there.

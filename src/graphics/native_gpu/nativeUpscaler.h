@@ -155,7 +155,7 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 // luma_instability dispatches of an invocation HLX replaces (KYTY_NATIVE_UPSCALER_SKIP_FSR3=1, hlx mode).
 bool SkipFsr3Dispatch(uint64_t packet);
 // From the translator at libPsml's R_PSSR NOP (`body`: its `count` body dwords, the Request and, version 2, the
-// Extension; graphics/guest_gpu/pssr.h). KYTY_NATIVE_PSSR (upscaler/pssrBridge.h): unset, nothing but a first-packet
+// Extension; graphics/guest_gpu/pssr.h). KYTY_NATIVE_PSSR (picture/adapters/pssr/packetCheck.h): unset, nothing but a first-packet
 // log line; probe, a bounded log line per packet kind; linear, also a boundary (no gate) that writes a spatial upscale of
 // the colour into the output through the title's T#s when the packet passes the linear checks; hlx-hdr, a gated HLX
 // boundary for packets that pass HlxContract (PPSA38500 in Pro mode), the spatial write otherwise. `barrier`: the translator
