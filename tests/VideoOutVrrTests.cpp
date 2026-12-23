@@ -50,6 +50,11 @@ void TestTitleVblankHz() {
 	Check(Vrr::OutputHz(120, true, 60) == 60, "auto ignores the configured number");
 	Check(Vrr::OutputHz(90, false, 120) == 90, "a configured rate wins over the display");
 	Check(Vrr::OutputHz(60, false, 120) == 60, "configured 60 on a 120 Hz display stays 60");
+	// Which display: gamescope's report, else the window system's (a desktop); 59.94 and 119.88 are what they are sold as.
+	Check(Vrr::KnownHz(120, 60.0f) == 120 && Vrr::KnownHz(60, 143.9f) == 60, "gamescope's report goes first");
+	Check(Vrr::KnownHz(0, 59.94f) == 60 && Vrr::KnownHz(0, 119.88f) == 120 && Vrr::KnownHz(0, 143.97f) == 144, "the window's display without it");
+	Check(Vrr::KnownHz(0, 0.0f) == 0, "neither");
+	Check(Vrr::OutputHz(60, true, Vrr::KnownHz(0, 119.88f)) == 120 && Vrr::OutputHz(60, true, Vrr::KnownHz(0, 59.94f)) == 60, "a desktop's 120 Hz screen offers the 120 Hz output, a 60 Hz one does not");
 	// Together: a 120 Hz display, nothing configured, a title that did not ask gets 60, one that asked 120.
 	Check(Vrr::TitleVblankHz(Vrr::OutputHz(60, true, 120), false, false) == 60, "auto, title did not ask");
 	Check(Vrr::TitleVblankHz(Vrr::OutputHz(60, true, 120), true, false) == 120, "auto, title asked");

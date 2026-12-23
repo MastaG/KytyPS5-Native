@@ -84,10 +84,15 @@ inline double NextVblank(double last_vblank, double flip_due, bool flip_pending,
 // it unpegs.
 [[nodiscard]] bool Active();
 // The display's refresh rate as gamescope reports it (GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK), its
-// highest under VRR; 0 when not known.
+// highest under VRR; without gamescope the one the window system names for the window's display
+// (NoteWindowDisplayHz); 0 when neither is known.
 [[nodiscard]] uint32_t DisplayHz();
+void                   NoteWindowDisplayHz(float hz); // any thread; 0: not known
+constexpr uint32_t     KnownHz(uint32_t gamescope_hz, float window_hz) {
+	return gamescope_hz != 0 ? gamescope_hz : window_hz > 0 ? static_cast<uint32_t>(window_hz + 0.5f) : 0; // (59.94: 60)
+}
 void                   SetPegged(bool pegged);
-// Starts reading gamescope's state, once (not with KYTY_VRR=0, or without X).
+// Starts reading gamescope's state, once (not without X). With KYTY_VRR=0 too: the display's rate decides whether a title is offered the 120 Hz output.
 void Start();
 
 } // namespace Libs::VideoOut::Vrr
