@@ -11,6 +11,7 @@ namespace PictureTests {
 struct FakeKfd {
 	static constexpr uint64_t kVa = 0x612345678000ull;
 
+	uint64_t va = kVa; // where the next buffer is
 	int      created = 0, freed = 0;
 	uint64_t bytes    = 0;
 	bool     uncached = false;
@@ -30,7 +31,7 @@ struct FakeKfd {
 		    .create = [](uint64_t bytes, bool uncached, uint32_t* handle, int* fd, uint64_t* va, uint64_t* kfd) {
 			    FakeKfd& f = The();
 			    if (f.refuse) {
-				    *va = kVa;
+				    *va = f.va;
 				    return false;
 			    }
 			    if (f.unmappable) {
@@ -47,7 +48,7 @@ struct FakeKfd {
 			    f.uncached = uncached;
 			    f.last_fd  = *fd;
 			    *handle    = static_cast<uint32_t>(f.created);
-			    *va        = kVa;
+			    *va        = f.va;
 			    *kfd       = 100u + static_cast<uint64_t>(f.created);
 			    return true;
 		    },

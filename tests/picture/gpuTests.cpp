@@ -96,6 +96,10 @@ PICTURE_TEST(GpuBufferLives) {
 	CHECK(kfd.freed == 2 && kept[0] == 7);
 }
 
+PICTURE_TEST(GpuBufferSyncFlags) { // the kernel's numbers: read 1, write 2, end 4
+	CHECK(SyncFlags(true, true) == 1 && SyncFlags(true, false) == 3 && SyncFlags(false, true) == 5 && SyncFlags(false, false) == 7);
+}
+
 PICTURE_TEST(GpuFormats) {
 	const std::array<uint32_t, 512> bytes = [] {
 		std::array<uint32_t, 512> b {};

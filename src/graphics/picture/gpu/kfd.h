@@ -10,8 +10,8 @@
 
 namespace Picture::Gpu {
 
-// What the emulator's memory backend does for this module. `create` and `free` take its lock, which can wait for the GPU: never on a
-// thread that translates, marks or presents.
+// What the emulator's memory backend does for this module. `create` takes the backend's lock, and `create` and `free` both make kernel
+// calls that can wait for the GPU: never on a thread that translates, marks or presents.
 struct KfdOps {
 	bool (*create)(uint64_t bytes, bool uncached, uint32_t* handle, int* fd, uint64_t* va, uint64_t* kfd) = nullptr;
 	void (*free)(uint32_t handle, int fd, uint64_t kfd) = nullptr; // closes fd too
@@ -52,6 +52,9 @@ private:
 	uint8_t* cpu_  = nullptr;
 	bool     keep_ = false;
 };
+
+// What OwnedBuffer::Sync asks of the kernel (the flags of DMA_BUF_IOCTL_SYNC).
+uint64_t SyncFlags(bool start, bool read_only);
 
 struct Imported {
 	uint64_t handle = 0; // for FreeImported

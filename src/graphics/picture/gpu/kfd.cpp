@@ -85,9 +85,13 @@ int OwnedBuffer::DupFd() const {
 	return fcntl(fd_, F_DUPFD_CLOEXEC, 0);
 }
 
+uint64_t SyncFlags(bool start, bool read_only) {
+	return (start ? DMA_BUF_SYNC_START : DMA_BUF_SYNC_END) | (read_only ? DMA_BUF_SYNC_READ : DMA_BUF_SYNC_RW);
+}
+
 void OwnedBuffer::Sync(bool start, bool read_only) const {
 	dma_buf_sync s {};
-	s.flags = (start ? DMA_BUF_SYNC_START : DMA_BUF_SYNC_END) | (read_only ? DMA_BUF_SYNC_READ : DMA_BUF_SYNC_RW);
+	s.flags = SyncFlags(start, read_only);
 	ioctl(fd_, DMA_BUF_IOCTL_SYNC, &s);
 }
 
