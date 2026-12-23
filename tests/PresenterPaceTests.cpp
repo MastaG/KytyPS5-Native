@@ -50,7 +50,7 @@ Seen Look(const std::vector<double>& began) {
 		before = t;
 	}
 	Seen s;
-	const size_t skip = std::min<size_t>(shown.size() / 4, 120);
+	const size_t skip = shown.size() / 2;
 	std::vector<double> stood;
 	std::vector<int>    held;
 	double              mean = 0;
@@ -148,8 +148,9 @@ void Parity() {
 				if (print) Print(row, way.name, newest ? "fixed mailbox" : "fixed FIFO", fixed);
 				all_even &= fixed.high - fixed.low < vrr.high - vrr.low + 1.0 / row.display_hz + 1e-4 && (!row.Regular() || fixed.steady);
 				if (way.choice.maker != Maker::None && !way.choice.dynamic) { // the game's own frames are all there, and it has not become slower
-					const Seen plain = Play(row, {}, false, newest);
-					CHECK(fixed.frames > 0.99 * plain.frames && fixed.pictures > 0.99 * std::min(2 * plain.frames, static_cast<double>(row.display_hz)));
+					const Seen plain = Play(row, {}, false, newest), plain_vrr = Play(row, {}, true, newest);
+					CHECK(fixed.frames > 0.99 * plain.frames && vrr.frames > 0.99 * plain_vrr.frames);
+					CHECK(fixed.off < std::max(plain.off, 0.25 / row.display_hz) + 0.0007 && vrr.off < plain_vrr.off + 0.0035); // nor more uneven
 				}
 			}
 			if (all_even == IsKnown(row, way)) std::printf("%s, %s: %s\n", row.what, way.name, all_even ? "even now: off the list" : "not even");

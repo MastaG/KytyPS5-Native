@@ -65,6 +65,7 @@ struct World {
 	uint32_t grants     = 0;
 	int      generators = 0, made = 0, refuse = 0 /* percent of the frames a generator refuses */;
 	bool     held = false, revoked = false; // revoked: the grant ends between being read and a generator being made
+	bool     room = true;                   // what the player was told: the display has refreshes for a second picture
 	bool     ended = false;                 // MAKO FG's program, by itself
 	int      losses = 0;                    // how often the stage was told
 	int      spare_frames = 0;              // how often the pool was told that frame generation has begun, and not that it has ended
@@ -333,7 +334,12 @@ struct Side {
 		                                 CHECK(real.busy);
 		                                 g.ahead = real.serial;
 	                                 },
-	                             .pace = pace}};
+	                             .pace = pace,
+	                             .room =
+	                                 [](bool room) {
+		                                 CHECK(room != g.room); // told once
+		                                 g.room = room;
+	                                 }}};
 	uint64_t          boundary = 0;
 	vk::Extent2D      size {1280, 720};
 

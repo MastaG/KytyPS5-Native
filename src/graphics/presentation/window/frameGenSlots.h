@@ -24,7 +24,8 @@ public:
 	// Seconds until one is due, 0 or less: now; infinite: none waits.
 	double In();
 
-	[[nodiscard]] bool Empty() const { return m_waiting.empty(); }
+	[[nodiscard]] double Refresh() const { return m_pace.Period(); } // of the display, in seconds; 0: not known
+	[[nodiscard]] bool   Empty() const { return m_waiting.empty(); }
 	// Nothing waits any more. The frames go back to the pool, but for `kept`, which the caller has.
 	void Clear(const Frame* kept);
 	// The next pair follows no other.

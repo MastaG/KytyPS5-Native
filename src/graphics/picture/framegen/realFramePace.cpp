@@ -39,7 +39,7 @@ void RealFramePace::Shown(double now) {
 }
 
 bool RealFramePace::SetShortestFrame(double seconds) {
-	const double wait    = std::clamp(seconds + 0.0001, 0.004, 0.025);
+	const double wait    = std::clamp(seconds + kBeside, 0.004, 0.025);
 	const bool   changed = wait != shortest_;
 	shortest_            = wait;
 	return changed;

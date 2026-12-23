@@ -124,3 +124,24 @@ PICTURE_TEST(SlotPaceClock) {
 	const auto first = p.Flip(now + 1, slot + 9); // behind what is waiting still
 	CHECK(first.generated == slot + 10 && first.real == slot + 11);
 }
+
+PICTURE_TEST(RoomForTwoPictures) {
+	using Picture::FrameGen::RoomForTwo;
+	const auto run = [](RoomForTwo& r, double interval, double shortest, bool follows, int flips) {
+		bool room = r.Room();
+		for (int i = 0; i < flips; i++) room = r.Flip(interval, shortest, follows);
+		return room;
+	};
+	for (const double hz: {60.0, 120.0}) {
+		RoomForTwo vrr, fixed;
+		CHECK(run(vrr, 2 / hz, 1 / hz, true, 100) && run(vrr, 1.92 / hz, 1 / hz, true, 100)); // half the rate, and a little more
+		CHECK(run(vrr, 1.8 / hz, 1 / hz, true, 29) && !run(vrr, 1.8 / hz, 1 / hz, true, 1));  // not at once
+		CHECK(!run(vrr, 1.92 / hz, 1 / hz, true, 100) && !run(vrr, 3 / hz, 1 / hz, true, 29) && run(vrr, 3 / hz, 1 / hz, true, 1));
+		CHECK(run(fixed, 1.15 / hz, 1 / hz, false, 100) && !run(fixed, 1.0 / hz, 1 / hz, false, 30) && !run(fixed, 1.15 / hz, 1 / hz, false, 100));
+		CHECK(run(fixed, 1.25 / hz, 1 / hz, false, 30));
+	}
+	RoomForTwo unknown;
+	CHECK(run(unknown, 0, 0.0083, true, 100) && run(unknown, 0.001, 0, true, 100)); // nothing is known: it tries
+	RoomForTwo mixed;
+	for (int i = 0; i < 200; i++) CHECK(run(mixed, i % 10 == 0 ? 0.03 : 0.009, 0.0083, true, 1)); // never thirty in a row
+}

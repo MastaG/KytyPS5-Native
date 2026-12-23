@@ -18,6 +18,7 @@
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/fallbacks.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/openxrHeadset.h"
 #include "graphics/presentation/performanceOverlay.h"
@@ -150,6 +151,16 @@ private:
 	uint32_t                       m_kept_image_count    = 0;
 };
 
+// Frame generation at 2x makes no pictures while the display has no refresh for them (FrameGenHost::room): the player reads it.
+static void TellRoom(bool room) {
+	if (room) {
+		Picture::Control::ClearFallback("framegen_room");
+	} else {
+		Picture::Control::ReportFallback("framegen_room", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "paused",
+		                                 "the game already fills this screen's refresh rate", true);
+	}
+}
+
 struct Presenter::Impl {
 	explicit Impl(WindowContext& owner)
 	    : renderer(*owner.render_context), window(owner), swapchain(owner),
@@ -268,7 +279,8 @@ struct Presenter::Impl {
 	                                 .main       = layers[0],
 	                                 .present    = [this] { Present(); },
 	                                 .draw_ahead = [this](Frame& real) { DrawRealAhead(real); },
-	                                 .pace       = Picture::Control::ReadPaceSettings()}};
+	                                 .pace       = Picture::Control::ReadPaceSettings(),
+	                                 .room       = TellRoom}};
 	// Last, so it is destroyed first: its event thread stops before anything else goes.
 	std::unique_ptr<DirectPresenter> direct;
 };

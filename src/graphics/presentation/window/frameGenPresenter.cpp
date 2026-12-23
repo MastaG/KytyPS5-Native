@@ -34,6 +34,7 @@ bool FrameGenPresenter::Flip(std::span<const Presenter::Layer> layers) {
 		return false;
 	}
 	if (grant.choice.dynamic) {
+		m_fixed.Rest();
 		m_fixed.GiveUp(nullptr); // (the player changed the cadence: those that still wait for a refresh are older)
 		if (m_dynamic.Flip(*real, grant)) return true;
 		m_dynamic.Flush();

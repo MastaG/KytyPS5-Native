@@ -1,6 +1,7 @@
 // Fixed 2x on a display that follows the flips (VRR), whichever generator: when the real frame is shown that a generated one went ahead of, so that the
 // two reach the screen about half a frame's interval apart. All times in seconds.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 
 namespace Picture::FrameGen {
@@ -51,6 +52,17 @@ public:
 	void Shown(double now);
 	// ... so long after its time.
 	[[nodiscard]] double Late(double now) const { return now - due_; }
+	// With VRR a picture stands for the display's shortest frame at least. Where the game's interval has no room for two of those, pictures wait for the
+	// display, and more with every pair. Handed: one went to it, at `now` or when it is done, if later.
+	void Handed(double now) { free_ = std::max(now, free_) + shortest_ - kBeside; }
+	// The display is behind by more than half a picture: the generated one that comes now is left out,
+	[[nodiscard]] bool Crowded(double now) const { return free_ - now - latency_ > 0.5 * shortest_; }
+	// and its real frame goes out as soon as the display has a place for it.
+	void Alone(double now) {
+		done_ = now;
+		wait_ = std::max(free_ - now, 1e-6);
+	}
+
 	// The display's shortest frame: the real one stays at least that long (and 0.1 ms) behind, or the generated one would be cut short. True when
 	// this changed the shortest wait.
 	bool   SetShortestFrame(double seconds);
@@ -71,6 +83,8 @@ private:
 	double wait_     = 0; // from then; 0: not paced
 	double due_      = 0; // the time the frame taken last was to be shown at
 	double lead_     = 0; // 0 to 2 ms
+	static constexpr double kBeside = 0.0001; // of the shortest wait beside the display's shortest frame
+	double free_     = 0; // when the display can show another picture
 	double shortest_ = 0.0084;
 };
 

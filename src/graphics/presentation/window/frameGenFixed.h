@@ -31,6 +31,8 @@ public:
 	double PendingIn(double min_frame);
 
 	[[nodiscard]] bool HoldsReal() const { return m_cadence.HoldsReal() || !m_slots.Empty(); }
+	// Frame generation at 2x is not what runs, from here on.
+	void Rest();
 	// The waiting real frame is not shown any more. It goes back to the pool, unless it is `kept`, which the caller has.
 	void GiveUp(const Frame* kept);
 
@@ -42,6 +44,7 @@ private:
 	// picture could not be made.
 	[[nodiscard]] bool GameWaits() const { return !m_follows && !m_common.host.pace.On(); }
 	void ShowGenerated(Frame& generated, Frame& real);
+	[[nodiscard]] bool Room();
 	void ShowReal();
 	void CountPace(bool on_time, double late);
 
@@ -49,6 +52,8 @@ private:
 	FrameGenSlots                    m_slots {m_common};
 	Picture::FrameGen::DoubleCadence m_cadence;
 	Picture::FrameGen::RealFramePace m_pace;
+	Picture::FrameGen::RoomForTwo    m_room;
+	double                           m_shortest       = 0;       // the shortest frame of a display with VRR; 0: not known
 	Frame*                           m_real           = nullptr; // while m_cadence.HoldsReal()
 	uint64_t                         m_generated_tick = 0;       // the submission of the picture it waits behind
 	double                           m_generated_at   = 0;       // when that was handed over; from when it is seen done, that time

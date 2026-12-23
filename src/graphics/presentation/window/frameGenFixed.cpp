@@ -15,12 +15,19 @@ namespace Libs::Graphics {
 using Picture::MonoSec;
 
 bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
-	if (grant.choice.maker == FrameGen::Maker::None) return false;
+	if (grant.choice.maker == FrameGen::Maker::None) {
+		Rest();
+		return false;
+	}
 	const bool   mako = grant.choice.maker == FrameGen::Maker::Mako;
 	const double now  = MonoSec();
 	m_pace.Flip(now);
 	m_common.log.Line('F', now);
 	if (!m_common.generators.Ready(grant)) return false;
+	if (!Room()) {
+		m_common.counts.Break();
+		return false;
+	}
 	Frame* generated = mako ? GenerateMako(real) : GenerateFsr3(real);
 	if (generated == nullptr) {
 		m_common.counts.Break();
@@ -28,6 +35,14 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 	}
 	if (InSlots()) {
 		m_slots.Pair(*generated, real);
+		return true;
+	}
+	if (m_follows && m_common.host.pace.On() && m_pace.Crowded(now)) {
+		m_common.host.frames.Release(generated); // (once the GPU is done with it)
+		m_pace.Alone(now);
+		m_generated_at = 0;
+		m_real         = &real;
+		m_cadence.Generated();
 		return true;
 	}
 	m_generated_tick = generated->present_tick;
@@ -39,6 +54,23 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 	// (At a fixed refresh rate the real frame has no time of its own. MAKO FG's is drawn ahead there all the same, as it always was; FSR 3's never was.)
 	if (m_pace.Paced() && host.pace.draw_ahead && (m_follows || mako)) host.draw_ahead(real);
 	return true;
+}
+
+// Whether the display has refreshes for a second picture a frame. Without them none is made, and the player reads why.
+bool FixedFrameGen::Room() {
+	const bool   before   = m_room.Room();
+	const double shortest = m_follows ? m_shortest : m_slots.Refresh();
+	const bool   room     = !m_common.host.pace.On() || m_room.Flip(m_pace.Interval(), shortest, m_follows);
+	if (room == before) return room;
+	m_common.host.room(room);
+	if (auto* fsr3 = m_common.generators.Fsr3(); fsr3 != nullptr) fsr3->Reset(); // (what it has is of a frame long ago when it goes on)
+	if (auto* mako = m_common.generators.Mako(); mako != nullptr) mako->Reset();
+	return room;
+}
+
+void FixedFrameGen::Rest() {
+	if (!m_room.Room()) m_common.host.room(true);
+	m_room = {};
 }
 
 FixedFrameGen::Frame* FixedFrameGen::GenerateFsr3(Frame& real) {
@@ -167,8 +199,12 @@ void FixedFrameGen::ShowReal() {
 	}
 	m_common.PutUp(*m_real);
 	const double done = MonoSec();
-	m_common.counts.At(m_generated_at);
+	if (m_generated_at != 0) m_common.counts.At(m_generated_at);
 	m_common.counts.At(done);
+	if (m_follows) {
+		if (m_generated_at != 0) m_pace.Handed(m_generated_at);
+		m_pace.Handed(done);
+	}
 	if (paced) {
 		m_common.log.Line('R', done, on_time ? 1 : 0);
 		if (m_follows) CountPace(on_time, m_pace.Late(done));
@@ -185,6 +221,7 @@ void FixedFrameGen::CountPace(bool on_time, double late) {
 
 double FixedFrameGen::PendingIn(double min_frame) {
 	m_follows = true;
+	if (min_frame > 0) m_shortest = min_frame;
 	m_tell_shortest |= min_frame > 0 && m_pace.SetShortestFrame(min_frame);
 	if (m_tell_shortest && m_cadence.HoldsReal()) {
 		m_tell_shortest = false;
