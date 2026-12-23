@@ -92,6 +92,7 @@ def generate(cat):
     w("\tconst char* option; // the menu-file value")
     w("\tconst char* title;")
     w("\tconst char* what;")
+    w("\tconst char* backend; // the HLX DLSS backend it was measured on (that row's value), or \"\"")
     w("\tdouble      ms;  // < 0: not measured")
     w("\tint         mib; // < 0: not measured")
     w("\tint         n;")
@@ -168,8 +169,8 @@ def generate(cat):
     w("}")
     w("inline constexpr Cost kCosts[] = {")
     for c in cat["costs"]:
-        w("    {%s, %s, %s, %s, %s, %s, %d, %s}," % (cstr(c["row"]), cstr(c["option"]), cstr(c["title"]), cstr(c["case"]),
-                                                  num(c.get("ms"), "-1.0"), num(c.get("mib"), "-1"), c["n"], cstr(c["source"])))
+        w("    {%s, %s, %s, %s, %s, %s, %s, %d, %s}," % (cstr(c["row"]), cstr(c["option"]), cstr(c["title"]), cstr(c["case"]),
+                                                      cstr(c.get("backend", "")), num(c.get("ms"), "-1.0"), num(c.get("mib"), "-1"), c["n"], cstr(c["source"])))
     w("};")
     w("")
     w("} // namespace Picture::Control::Catalog")

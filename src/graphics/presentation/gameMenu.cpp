@@ -773,6 +773,14 @@ std::string HlxBackendNext() { // "vulkan", or anything else (D3D12)
 	return !next.hlx_backend.empty() ? next.hlx_backend : v != nullptr ? v : "";
 }
 
+// The one this start asked for, as Picture::Control::ReadSwitches and the helper read it.
+bool HlxVulkanAtStart() {
+	for (const char* name: {"KYTYPS5_HLX_BACKEND", "KYTY_HLX_BACKEND"}) {
+		if (const char* v = std::getenv(name); v != nullptr && v[0] != '\0') return std::strcmp(v, "vulkan") == 0;
+	}
+	return false;
+}
+
 // The note under the Upscaling page's rows for the selected row ("" none).
 // ---- menu V2: the image options of this title (graphics/picture/control/imageOptions.h) ----
 // The Graphics tab's rows, their greyed options with reasons, the memory and status lines come from
@@ -970,6 +978,8 @@ V2Image V2ImageNow(bool staged = true) {
 	}
 	im.plan_run           = IP::Resolve(c, im.run, im.disp, IP::MemBudget {});
 	im.plan_now.fallbacks = im.plan.fallbacks = im.plan_run.fallbacks = FallbacksNow();
+	const auto& instead   = im.plan_run.fallbacks;
+	im.run.hlx_vulkan     = HlxVulkanAtStart() && std::none_of(instead.begin(), instead.end(), [](const auto& f) { return f.row == "hlx_backend"; });
 	// The height that is written: the 1080p screen the run script told the game of; the game's own upscaler or the plain
 	// scaling in place of Kyty's, and an output below the render size, keep 4K (nativeUpscaler.cpp hlx_output_kept).
 	bool stands_in = false;
@@ -2720,7 +2730,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 			r.desc = IP::ReasonText(o.note) + ". "; // (usable, marked: untested)
 		}
 		std::string       text = IP::OptionDescription(k, sel);
-		const std::string cost = IP::CostText(k, IP::OptionValue(k, sel), im.caps.title_id, im.plan.output_h, cost_mib(k, sel));
+		const std::string cost = IP::CostText(k, IP::OptionValue(k, sel), im.caps.title_id, im.plan.output_h, cost_mib(k, sel), im.run.hlx_vulkan);
 		if (text.empty()) text = IP::RowDescription(k); // (Sharpening's steps have none of their own)
 		// (frame generation's texts end with a licence line, the only part that may be cut off)
 		if (!cost.empty()) text = k == RowKey::FrameGen ? cost + " " + text : text + " " + cost;

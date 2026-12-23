@@ -660,7 +660,10 @@ void CostBlock() {
 	CHECK(CostText(RowKey::Upscaler, "hlx_fsr4", "PPSA03671", 1440) == "Costs about 2.9 ms a frame."); // (a case without a render size)
 	CHECK(CostText(RowKey::Upscaler, "fsr3", "PPSA03671", 2160).empty() && CostText(RowKey::Upscaler, "hlx_fsr4", "PPSA03671", 2160).empty());
 	CHECK(CostText(RowKey::Upscaler, "fsr3", "PPSA03671", 2160, 334) == "Uses about 330 MB of memory.");
-	CHECK(CostText(RowKey::Upscaler, "hlx_dlss_e", "PPSA38500", 2160) == "Costs about 4.4 ms a frame."); // (text after the size)
+	// HLX DLSS takes another time on each backend; the others have only one.
+	CHECK(CostText(RowKey::Upscaler, "hlx_dlss_e", "PPSA38500", 2160) == "Costs about 4.4 ms a frame.");
+	CHECK(CostText(RowKey::Upscaler, "hlx_dlss_e", "PPSA38500", 2160, -1, true) == "Costs about 5.4 ms a frame.");
+	CHECK(CostText(RowKey::Upscaler, "hlx_fsr4", "PPSA38500", 2160, -1, true) == "Costs about 5.0 ms a frame.");
 	CHECK(CostText(RowKey::Upscaler, "hlx_dlss_e", "PPSA38500", 1440).empty());
 	CHECK(CostText(RowKey::FrameGen, "mako", "PPSA38500", 1440) == "Uses about 360 MB of memory.");
 	CHECK(CostText(RowKey::Upscaler, "hlx_dlss_e", "PPSA07631", 2160).empty());

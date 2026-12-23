@@ -44,13 +44,14 @@ int FrameGenMiB(FrameGenMode mode) {
 	return IsMako(mode) ? C::kFrameGenMakoMiB : C::kFrameGenFsr3MiB; // (the dynamic cadence keeps the same history and guides)
 }
 
-std::string CostText(RowKey k, const char* value, const std::string& title_id, int output_h, int mib) {
-	const std::string title = C::CanonicalTitle(title_id.c_str());
+std::string CostText(RowKey k, const char* value, const std::string& title_id, int output_h, int mib, bool hlx_vulkan) {
+	const std::string title = C::CanonicalTitle(title_id.c_str()), backend = hlx_vulkan ? "vulkan" : "d3d12";
 	double            ms    = -1;
 	for (const auto& c: C::kCosts) {
 		if (title != c.title || std::strcmp(c.row, RowName(k)) != 0 || std::strcmp(c.option, value) != 0) continue;
 		if (c.mib >= 0) mib = c.mib;
 		if (CostOutputHeight(c.what) != output_h) continue; // (the time grows with the output: another size's is not this one's)
+		if (*c.backend != '\0' && backend != c.backend) continue;
 		ms = c.ms;
 		break;
 	}

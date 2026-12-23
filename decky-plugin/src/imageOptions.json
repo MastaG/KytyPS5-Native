@@ -844,8 +844,20 @@
       "row": "upscaler",
       "option": "hlx_dlss_e",
       "title": "PPSA38500",
-      "case": "2560x1440 -> 3840x2160, D3D12",
+      "case": "2560x1440 -> 3840x2160",
+      "backend": "d3d12",
       "ms": 4.4,
+      "mib": null,
+      "n": 2,
+      "source": "ISSUES.md 2026-12-11 13:47 PPSA38500 D2 series"
+    },
+    {
+      "row": "upscaler",
+      "option": "hlx_dlss_e",
+      "title": "PPSA38500",
+      "case": "2560x1440 -> 3840x2160",
+      "backend": "vulkan",
+      "ms": 5.4,
       "mib": null,
       "n": 2,
       "source": "ISSUES.md 2026-12-11 13:47 PPSA38500 D2 series"
