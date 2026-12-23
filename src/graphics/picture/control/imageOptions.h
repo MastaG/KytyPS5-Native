@@ -114,8 +114,9 @@ struct DisplayState {
 };
 
 // What the game leaves for Kyty's additions now. Not a number of the game: it changes with the scene, the settings and the system beside it, so it has
-// to be read (run/menuRoom.h). An option that would start now and does not fit is off, by the rule the start itself goes by (Upscaler::RoomFor, framegen/stage),
-// so that it is not refused only once it is chosen. One for the next start is not judged: what is free now says nothing of that.
+// to be read (run/menuRoom.h). An upscaler that would start now and does not fit is off, by the rule the start itself goes by (Upscaler::RoomFor), so that it is
+// not refused only once it is chosen. Frame generation without room can be chosen: it waits, and starts by itself (framegen/stage). One for the next start is not
+// judged: what is free now says nothing of that.
 struct MemBudget {
 	int  budget_mib = -1; // < 0: not known. For all of them together, with an upscaler of Kyty's: what they hold already is in it
 	int  own_mib    = 0;  // of that, what the game's own upscaler has: not there for the others when that one is chosen
@@ -129,6 +130,7 @@ struct MemBudget {
 struct OptionState {
 	bool        ok = true;
 	std::string reason;    // why it is off (a code); empty when ok
+	std::string memory {}; // on an option that is ok: what the memory there is now means for it (a code); empty: nothing
 	std::string note;      // a code on an option that is ok: shown with it, does not grey it
 	int         mib  = -1; // what Kyty adds in all with this option (MiB); -1: nothing of its own, or a part is not measured
 	When        when = When::Live;

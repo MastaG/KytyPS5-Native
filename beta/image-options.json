@@ -507,6 +507,10 @@
       "text": "Not enough memory: {mib} MB short"
     },
     {
+      "code": "memory_waits",
+      "text": "{mib} MB short right now: it waits, and starts by itself once there is room"
+    },
+    {
       "code": "needs",
       "text": "Works only with {row}: {value}"
     },

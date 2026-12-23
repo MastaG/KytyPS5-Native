@@ -170,6 +170,7 @@ inline constexpr Text kReasons[] = {
     {"no_hook", "Not available for this game"},
     {"other_version", "Not available for this version of the game"},
     {"memory", "Not enough memory: {mib} MB short"},
+    {"memory_waits", "{mib} MB short right now: it waits, and starts by itself once there is room"},
     {"needs", "Works only with {row}: {value}"},
     {"not_with", "Doesn't work with {row}: {value}"},
     {"hdr_only", "Works only with HDR. HDR for this game is set in Decky, Settings"},

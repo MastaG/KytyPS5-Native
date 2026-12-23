@@ -226,7 +226,8 @@ void FrameGenRow(const Ask& a, Plan& p) {
 		if (AtTitleCadence(m.mode, caps.fg_dynamic_only) != m.mode) Off(o, "dynamic_only"); // (Changes::SetFrameGen runs it as dynamic)
 		SetMiB(o, AddedMiB(a, s.upscaler, s.output, m.mode, s.source));
 		const int upscaler = NeedMiB(a, s.upscaler, s.output), own = caps.framegen_mib[static_cast<size_t>(m.mode)];
-		if (m.mode != a.mem.framegen) Judge(o, ShortBy(a, s.upscaler, upscaler < 0 || own < 0 ? -1 : upscaler + own));
+		const int short_by = ShortBy(a, s.upscaler, upscaler < 0 || own < 0 ? -1 : upscaler + own);
+		if (o.ok && short_by > 0 && m.mode != a.mem.framegen && o.when != When::NextStart) o.memory = "memory_waits:+" + std::to_string(short_by);
 		if (needs && !m.dynamic && caps.profile_untested && o.ok) o.note = "untested"; // (its guides are the profile's)
 	}
 }

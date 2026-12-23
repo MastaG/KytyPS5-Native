@@ -2765,8 +2765,9 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		if (!o.ok) {
 			r.greyed = true;
 			r.desc   = IP::ReasonText(o.reason) + ". ";
-		} else if (!o.note.empty()) {
-			r.desc = IP::ReasonText(o.note) + ". "; // (usable, marked: untested)
+		} else {
+			if (!o.memory.empty()) r.desc = IP::ReasonText(o.memory) + ". ";
+			if (!o.note.empty()) r.desc += IP::ReasonText(o.note) + ". "; // (usable, marked: untested)
 		}
 		std::string       text = k == RowKey::FpsCap ? IP::CapDescription(im.now, im.disp) : IP::OptionDescription(k, sel);
 		const std::string cost = IP::CostText(k, IP::OptionValue(k, sel), im.caps.title_id, im.plan.output_h, cost_mib(k, sel), im.run.hlx_vulkan);

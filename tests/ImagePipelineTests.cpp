@@ -46,7 +46,7 @@ bool& MakoPackage(TitleCaps& c) { // MAKO FG's program or model is on this PC
 	return c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Mako)];
 }
 const OptionState& O(const Plan& p, RowKey k, const char* value) {
-	static const OptionState none {false, "absent"};
+	static const OptionState none {.ok = false, .reason = "absent", .note = {}};
 	const int i = OptionIndex(k, value);
 	return i < 0 ? none : p.Row(k).options[static_cast<size_t>(i)];
 }
@@ -537,7 +537,8 @@ void MemoryBlock() {
 	CHECK(Ok(p, RowKey::Upscaler, "fsr3"));
 	CHECK(Why(p, RowKey::Upscaler, "hlx_dlss_e") == "memory:+375");
 	CHECK(ReasonText("memory:+375") == "Not enough memory: 375 MB short");
-	CHECK(Why(p, RowKey::FrameGen, "fsr3") == "memory:+472");
+	CHECK(Ok(p, RowKey::FrameGen, "fsr3") && O(p, RowKey::FrameGen, "fsr3").memory == "memory_waits:+472"); // (it can be chosen all the same)
+	CHECK(ReasonText("memory_waits:+472") == "472 MB short right now: it waits, and starts by itself once there is room");
 	CHECK(Ok(p, RowKey::Source, "pssr") && O(p, RowKey::Source, "pssr").mib == 660); // (for the next start: what is free now says nothing of that)
 	p = R(c, s, -1);
 	CHECK(Ok(p, RowKey::Upscaler, "hlx_dlss_e") && O(p, RowKey::Upscaler, "hlx_dlss_e").mib == 775);

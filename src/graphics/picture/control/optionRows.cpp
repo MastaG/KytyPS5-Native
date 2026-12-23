@@ -89,7 +89,7 @@ std::string LabelOf(RowKey k, const std::string& option) { // by the design's op
 std::string ReasonText(const std::string& code) {
 	const auto        colon = code.find(':');
 	const std::string kind = code.substr(0, colon), rest = code.substr(colon + 1); // (without a colon both are the whole code)
-	if (kind == "memory") return Fill(CatalogText(kind), "{mib}", rest.starts_with('+') ? rest.substr(1) : rest);
+	if (kind == "memory" || kind == "memory_waits") return Fill(CatalogText(kind), "{mib}", rest.starts_with('+') ? rest.substr(1) : rest);
 	if (kind != "needs" && kind != "not_with") return CatalogText(code);
 	const auto        eq  = rest.find('=');
 	const std::string row = rest.substr(0, eq), option = eq == std::string::npos ? "" : rest.substr(eq + 1);

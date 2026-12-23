@@ -53,6 +53,7 @@ const char* WhenKey(When w); // as in the plan file
 
 // Why an option is off, as a code of the catalog's `reasons`; some carry a part after a colon:
 //   memory:+<MiB>             Kyty's additions exceed the title's budget by that much
+//   memory_waits:+<MiB>       of one that is not off: it starts by itself once there is that much more
 //   needs:<row>=<value>       another row must have that value first
 //   not_with:<row>=<value>    another row's value blocks it
 //   missing:<what>            files that are not on this PC

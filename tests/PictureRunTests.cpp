@@ -953,8 +953,8 @@ PICTURE_TEST(RunLooksForRoomAside) {
 	g_pssr = false;
 }
 
-// The menu greys what a start would refuse, and nothing else: whatever memory there is, with nothing running and beside an upscaler and frame generation. It reads
-// no file for that; a thread does, as long as the menu asks.
+// The menu greys an upscaler that a start would refuse, and no other, and says of frame generation whether it would wait: whatever memory there is, with nothing running and
+// beside both of them. It reads no file for that; a thread does, as long as the menu asks.
 PICTURE_TEST(RunMenuJudgesAsTheStart) {
 	const Env k1440 = {{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"},
 	                   {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_UPSCALER_FIT", "1"}};
@@ -1015,7 +1015,9 @@ PICTURE_TEST(RunMenuJudgesAsTheStart) {
 		MemoryIs({.available = available});
 		auto with     = want;
 		with.upscaler = up;
-		return options(with).Row(Control::RowKey::FrameGen).options[static_cast<size_t>(FrameGenMode::Fsr3Dynamic)].ok;
+		const auto o  = options(with).Row(Control::RowKey::FrameGen).options[static_cast<size_t>(FrameGenMode::Fsr3Dynamic)];
+		CHECK(o.ok && o.when == Control::When::Apply && (o.memory.empty() || o.memory.starts_with("memory_waits:+"))); // (without room it can be chosen all the same)
+		return o.memory.empty();
 	};
 	(void)run.guides.Stage().GuidesFor({2560, 1440}); // (a frame says how large they are)
 	const long need = run.guides.Stage().CostMiB(run.guides.ChoiceOf(FrameGenMode::Fsr3Dynamic));
@@ -1038,6 +1040,25 @@ PICTURE_TEST(RunMenuJudgesAsTheStart) {
 	(void)unguarded.menu_room.Now();
 	std::this_thread::sleep_for(std::chrono::milliseconds(100));
 	CHECK(unguarded.menu_room.Now().budget_mib < 0);
+}
+
+// Frame generation that is chosen while there is no room for it: the choice stands, so that the menu file gets it for the next start, and it starts by itself.
+PICTURE_TEST(RunFrameGenWaitsForRoom) {
+	auto& run   = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}}, "PPSA01341");
+	auto& stage = run.guides.Stage();
+	Proves(run);
+	MemoryIs({.available = Memory::kKeepMiB + 100});
+	run.changes.SetFrameGen(FrameGenMode::Fsr3);
+	const auto runs = [&] { (void)stage.GuidesFor({3840, 2160}); return stage.Runs(); };
+	CHECK(Soon([&] { (void)runs(); return stage.Now().why == FrameGen::Why::Memory; }));
+	for (int i = 0; i < 30; i++) {
+		CHECK(!runs());
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	CHECK(run.choices.Now().framegen == FrameGenMode::Fsr3 && !std::string(Control::FrameGenWaitsFor(stage.Now())).empty());
+	MemoryIs(kPlenty);
+	CHECK(Soon(runs, 20000));
+	run.changes.SetFrameGen(FrameGenMode::Off);
 }
 
 // Whether the TAA is still being measured is a question that makes nothing: before the calibrator is there the answer is yes.
