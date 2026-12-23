@@ -52,6 +52,8 @@ struct World {
 	double                              now = 1000;
 	std::mt19937                        random {1};
 	std::vector<std::unique_ptr<Frame>> frames;
+	std::vector<const Frame*>           recorded; // those that the commands of the next submission use
+	std::map<const Frame*, uint64_t>    used;     // the last submission that uses a frame
 	std::vector<Frame*>                 free;
 	uint64_t                            serial = 0, tick = 0;
 	std::map<uint64_t, double>          done; // when the GPU has finished a submission
@@ -188,6 +190,7 @@ Frame* FramePool::Acquire(vk::Extent2D, vk::Format) {
 }
 void FramePool::Release(Frame* f) {
 	CHECK(f->busy);
+	CHECK(!g.used.contains(f) || f->present_tick >= g.used[f]); // (the pool hands it out again once that submission is done)
 	f->busy = false;
 	g.free.insert(g.free.begin() + static_cast<std::ptrdiff_t>(g.random() % (g.free.size() + 1)), f);
 }
@@ -198,7 +201,10 @@ void Frame::Configure(GraphicContext&, vk::Extent2D e, vk::Format format) {
 	image.format = format;
 	image.usage  = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eStorage;
 }
-void Frame::Transit(vk::CommandBuffer, vk::ImageLayout, vk::AccessFlags2) { CHECK(busy); }
+void Frame::Transit(vk::CommandBuffer, vk::ImageLayout, vk::AccessFlags2) {
+	CHECK(busy);
+	g.recorded.push_back(this);
+}
 void Frame::EnsureView(GraphicContext&) {}
 
 // ---- The scheduler: a submission is done a while after it was made ----
@@ -206,6 +212,7 @@ CommandBuffer&    CommandScheduler::BeginCommand() { return reinterpret_cast<Com
 vk::CommandBuffer CommandBuffer::Handle() const { return vk::CommandBuffer(reinterpret_cast<VkCommandBuffer>(0x77)); }
 uint64_t          CommandScheduler::Submit(SubmitInfo) {
 	g.done[++g.tick] = g.now + (g.latency >= 0 ? g.latency + (++g.submissions % 2 == 0 ? g.swing : 0) : 0.001 + 1e-5 * (g.random() % 600));
+	for (const Frame* f: std::exchange(g.recorded, {})) g.used[f] = g.tick;
 	return g.tick;
 }
 void CommandScheduler::Wait(uint64_t t) { g.now = std::max(g.now, g.done[t]); }

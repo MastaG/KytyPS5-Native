@@ -5,6 +5,7 @@
 #include "graphics/picture/base/base.h"
 #include "graphics/presentation/window/presentGpuTimes.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <limits>
 #include <utility>
@@ -74,6 +75,7 @@ FixedFrameGen::Frame* FixedFrameGen::GenerateFsr3(Frame& real) {
 	// (Submitted even when nothing was generated: the recorded transitions are the frames' tracked state.)
 	const uint64_t tick = scheduler.Submit();
 	fsr3.Submitted(tick);
+	real.present_tick = std::max(real.present_tick, tick); // read by this submission
 	if (dumping) {
 		scheduler.Wait(tick);
 		fsr3.DumpWrite();
@@ -108,7 +110,9 @@ FixedFrameGen::Frame* FixedFrameGen::GenerateMako(Frame& real) {
 	real.Transit(input, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	SubmitInfo in_submit;
 	const bool recorded = mako.RecordInput(input, FrameGen::MakoReal(real), &in_submit);
-	mako.Submitted(host.scheduler.Submit(in_submit));
+	const uint64_t read = host.scheduler.Submit(in_submit);
+	mako.Submitted(read);
+	real.present_tick = std::max(real.present_tick, read); // (the program and the output work on copies)
 	if (!recorded || !mako.Schedule()) {
 		host.frames.Release(&generated);
 		if (recorded && !mako.Failed()) m_cadence.Unpaired(); // the first frame of a history only fills it
