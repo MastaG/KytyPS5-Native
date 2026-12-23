@@ -207,8 +207,8 @@ std::string LastWords(const std::string& socket) { // of the process a helper ha
 	char byte;
 	(void)recv(server.own.Get(), &byte, 1, 0); // until the first frame, or until Kyty closes it
 	if (does == "refuses the layout") pause(); // (until Kyty ends it)
+	if (does == "leaves one behind") prctl(PR_SET_NAME, "hlx_server_test"); // (before the fork: the one left behind has the name from its first moment)
 	if (does == "leaves one behind" && fork() == 0) { // what Wine has started ends a little later than Wine
-		prctl(PR_SET_NAME, "hlx_server_test");
 		usleep(200000);
 		std::ofstream(LastWords(socket_path)) << "gone";
 		_exit(0);
