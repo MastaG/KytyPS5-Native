@@ -12,6 +12,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -40,12 +41,12 @@ public:
 		uint64_t                more = 0; // bytes that other parts allocate for it
 	};
 	struct Hooks { // called on the stage's thread, without a lock; `changed` also on the one that chooses
-		Facts (*facts)()                                  = nullptr;
-		Plan (*plan)(const Choice& choice, Size output)   = nullptr; // maker None: what a calibration alone needs
-		Memory::SystemMemory (*memory)()                  = nullptr; // with the GPU's
-		bool (*before_guides)()                           = nullptr; // false: there can be none
-		void (*changed)()                                 = nullptr; // Now() is another
-		bool own_thread                                   = true;    // false: the caller calls Turn itself (a test)
+		std::function<Facts()>                                facts;
+		std::function<Plan(const Choice& choice, Size output)> plan; // maker None: what a calibration alone needs
+		Memory::SystemMemory (*memory)() = nullptr; // with the GPU's
+		std::function<bool()> before_guides; // false: there can be none
+		std::function<void()> changed; // Now() is another
+		bool                  own_thread = true; // false: the caller calls Turn itself (a test)
 	};
 	// `guard` false: it neither asks for memory nor gives it back when there is none (a diagnostic).
 	Stage(const Hooks& hooks, RoleImages& images, bool guard): hooks_(hooks), images_(images), guard_(guard) {}

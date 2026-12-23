@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -38,14 +39,14 @@ class FrameWorker {
 public:
 	struct Hooks { // called on the worker, which holds no lock then
 		// Before each piece of work, and every 100 ms: the time for Session::StopWhenDrained.
-		void (*between_frames)() = nullptr;
-		Way (*way)()             = nullptr;
+		std::function<void()> between_frames;
+		std::function<Way()>  way;
 		// What may change until the server is told of the frame.
-		void (*complete)(FrameNumbers& numbers) = nullptr;
+		std::function<void(FrameNumbers& numbers)> complete;
 		// The GPU has passed the frame's inputs, or never will. The gate, if there is one, is still closed, unless it was opened early.
-		void (*inputs_done)(const OwedFrame& frame, bool reached) = nullptr;
+		std::function<void(const OwedFrame& frame, bool reached)> inputs_done;
 		// The server has answered, or failed. The gate is open.
-		void (*served)(const OwedFrame& frame, const FrameAnswer& answer) = nullptr;
+		std::function<void(const OwedFrame& frame, const FrameAnswer& answer)> served;
 		// The GPU path's: look at the gates again.
 		void (*wake_held)() = nullptr;
 		// The fence of the job that writes this image, a sync_file (Gpu::WriterFence); and: the graphics ring's next work waits for that. False: it

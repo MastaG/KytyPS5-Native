@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 
@@ -43,8 +44,8 @@ public:
 
 	// On the frame's thread, once a run each. Neither may wait.
 	struct Events {
-		void (*passed)()  = nullptr;
-		void (*gave_up)() = nullptr;
+		std::function<void()> passed;
+		std::function<void()> gave_up;
 	};
 	explicit LiveCheck(const Events& events): events_(events) {}
 

@@ -40,12 +40,12 @@ public:
 		TierNote&          tier;
 		SharedImages&      images;
 		// The FSR 3.1 server in this process: Kyty's end of its socket, or -1; and, once that is closed, the wait for its end.
-		int (*fsr31_start)()               = nullptr;
-		bool (*fsr31_join)(double seconds) = nullptr;
+		std::function<int()>               fsr31_start;
+		std::function<bool(double seconds)> fsr31_join;
 		// The shared images of the run are no longer there.
-		void (*images_gone)() = nullptr;
+		std::function<void()> images_gone;
 		// There is something to stop: the frame worker, which does it, must run.
-		void (*wake_worker)() = nullptr;
+		std::function<void()> wake_worker;
 	};
 	Session(const Parts& parts, const Pipelining& pipelining): parts_(parts), pipelining_(pipelining) {}
 
