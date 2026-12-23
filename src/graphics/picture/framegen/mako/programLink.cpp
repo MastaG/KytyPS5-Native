@@ -37,6 +37,12 @@ void ProgramLink::Open(vk::Extent2D extent, Encoding encoding, uint64_t last_tic
 	});
 }
 
+void ProgramLink::AwaitAnswer(std::optional<uint64_t> frame) {
+	m_until = MonoSec() + kReplySeconds;
+	m_ready.store(false);
+	m_errands.Add([self = shared_from_this(), frame, answered = false]() mutable { return self->StepAwait(frame, &answered); });
+}
+
 void ProgramLink::End(uint64_t last_tick) {
 	m_leaving.store(true);
 	m_errands.Add([self = shared_from_this(), last_tick] { return self->StepEnd(last_tick); });
@@ -123,6 +129,21 @@ bool ProgramLink::StepOpen(vk::Extent2D extent, Encoding encoding) {
 	             static_cast<double>(Protocol::FlowScale(m_settings.flow_percent, extent.height)), reply.first, reply.second,
 	             3.0 * extent.width * extent.height * 4.0 / (1024.0 * 1024.0));
 	return HandBack();
+}
+
+bool ProgramLink::StepAwait(const std::optional<uint64_t>& frame, bool* answered) {
+	if (m_leaving.load() || Failed()) return true;
+	const bool in_time = MonoSec() < m_until;
+	if (!*answered) {
+		Protocol::Reply reply;
+		const auto      answer = m_context.Receive(&reply, 0);
+		if (answer == Channel::Answer::NotYet && in_time) return false;
+		if (answer != Channel::Answer::There) return IsOver("schedule: mako-fg-host stopped responding");
+		if (reply.failed != 0) return IsOver("schedule: " + Protocol::TextOf(reply));
+		*answered = true;
+	}
+	if (!frame || m_timeline.WaitFor(*frame, 0) == Timeline::Wait::Reached) return HandBack();
+	return in_time ? false : IsOver("mako-fg-host did not finish a frame");
 }
 
 // The program closes its end once the context's GPU work has finished; of one that has failed nothing is expected. Then the images go, when

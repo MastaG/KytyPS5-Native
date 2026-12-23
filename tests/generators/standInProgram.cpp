@@ -120,10 +120,15 @@ private:
 			g_behaviour.then_answer();
 			return Answer(m_context, {});
 		}
+		if (g_behaviour.before_answer) g_behaviour.before_answer(m_requests);
 		// The input's value was signalled with its submission; a generated frame has the next one.
-		if (request.count != 0) FakeVulkan::Signal(m_value + 1);
+		const uint64_t made = request.count != 0 ? m_value + 1 : 0;
 		m_value += request.count != 0 ? 2 : 1;
+		if (made != 0 && !g_behaviour.before_signal) FakeVulkan::Signal(made);
 		Answer(m_context, {});
+		if (made == 0 || !g_behaviour.before_signal) return;
+		g_behaviour.before_signal(m_requests);
+		FakeVulkan::Signal(made);
 	}
 
 	// Kyty sends no more. It may be waiting for this end, or have closed its own.

@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace Libs::Graphics {
@@ -33,6 +34,9 @@ public:
 	// ---- PRESENT. Each hands it to the stage's thread; `last_tick`: PRESENT's last submission that uses it.
 	void Start();                                                                  // the program
 	void Open(vk::Extent2D extent, Protocol::Encoding encoding, uint64_t last_tick); // a context for such frames, in place of the one there is
+	// For the answer to the frame that PRESENT asked for last, which is late. `frame`: the timeline's value of the generated frame that nobody will
+	// show, if one was asked for: the next input may be written only when the program is done with the last ones.
+	void AwaitAnswer(std::optional<uint64_t> frame);
 	void End(uint64_t last_tick);                                                  // of everything. Also when it is not Ready. The last call
 
 	// ---- PRESENT, while it is Ready
@@ -52,6 +56,7 @@ private:
 	bool StepStart();
 	bool StepOpen(vk::Extent2D extent, Protocol::Encoding encoding);
 	bool StepClose(uint64_t last_tick);
+	bool StepAwait(const std::optional<uint64_t>& frame, bool* answered);
 	bool StepEnd(uint64_t last_tick);
 
 	std::string Prepare(); // empty: what the program needs of Kyty is there; else what is not

@@ -5,7 +5,7 @@
 //   3. a second submission waits for v + 1 and copies the output into a presenter frame, shown at the flip's vblank;
 //      the real frame follows at the next one (as FSR 3's 2x, presentation/window/frameGenFixed.cpp).
 // The program is started, given a context for the frames' size and ended by the stage's thread (programLink.h); meanwhile the game's frames are
-// shown alone. If it ends or stops answering, the timeline is signalled from here so no presenter submission waits for it, and frame
+// shown alone. So they are when an answer to 2. takes longer than PRESENT waits for one. If it ends or stops answering, the timeline is signalled from here so no presenter submission waits for it, and frame
 // generation stays off.
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/render.h"
@@ -27,6 +27,11 @@ using Libs::Graphics::CommandScheduler;
 using Libs::Graphics::GraphicContext;
 using Libs::Graphics::SubmitInfo;
 using Protocol::Encoding;
+
+// An answer to Schedule says that the program has put its work on the GPU. PRESENT waits for it so long at most, and when so many in a row took
+// longer, never again: that is what a program that hangs or crawls can cost the game's frames.
+constexpr int kPatienceMs = 100;
+constexpr int kMostLate   = 3;
 
 class Program final: public Generator {
 public:
@@ -52,6 +57,7 @@ public:
 
 private:
 	bool Ask(); // for a frame. True: the program has taken it
+	void Late();
 
 	const bool                         m_latency_log;
 	const std::shared_ptr<ProgramLink> m_link; // shared with its errands, the last of which ends it
@@ -62,14 +68,15 @@ private:
 	bool            m_linear    = false;
 	uint64_t        m_output    = 0; // the timeline value of the generated frame asked for last
 	uint64_t        m_last_tick = 0;
-	uint64_t        m_generated = 0, m_primed = 0;
+	uint64_t        m_generated = 0, m_primed = 0, m_late = 0;
+	int             m_late_now  = 0; // answers in a row
 	double          m_input_submitted = 0;
 };
 
 Program::~Program() {
 	m_link->End(m_last_tick);
-	std::fprintf(stderr, "[MAKO FG] stopped: %llu frames generated, %llu histories primed\n", static_cast<unsigned long long>(m_generated),
-	             static_cast<unsigned long long>(m_primed));
+	std::fprintf(stderr, "[MAKO FG] stopped: %llu frames generated, %llu histories primed, %llu answers late\n", static_cast<unsigned long long>(m_generated),
+	             static_cast<unsigned long long>(m_primed), static_cast<unsigned long long>(m_late));
 }
 
 bool Program::RecordInput(vk::CommandBuffer command, const FrameRef& real, SubmitInfo* submit) {
@@ -97,13 +104,26 @@ bool Program::RecordInput(vk::CommandBuffer command, const FrameRef& real, Submi
 bool Program::Ask() {
 	Channel&        context = m_link->Context();
 	Protocol::Reply reply;
-	if (!context.Send(Protocol::Schedule(m_turns.Prime(), m_interval)) ||
-	    context.Receive(&reply, static_cast<int>(kReplySeconds * 1000)) != Channel::Answer::There) {
-		m_link->Fail("schedule: mako-fg-host stopped responding"); // (nothing of Kyty's waits for this batch yet)
-		return false;
+	const bool      sent   = context.Send(Protocol::Schedule(m_turns.Prime(), m_interval));
+	const auto      answer = sent ? context.Receive(&reply, kPatienceMs) : Channel::Answer::Gone;
+	if (answer == Channel::Answer::There && reply.failed == 0) {
+		m_late_now = 0;
+		return true;
 	}
-	if (reply.failed != 0) m_link->Fail("schedule: " + Protocol::TextOf(reply));
-	return reply.failed == 0;
+	if (answer == Channel::Answer::NotYet) {
+		Late();
+	} else { // (nothing of Kyty's waits for this batch yet)
+		m_link->Fail("schedule: " + (answer == Channel::Answer::There ? Protocol::TextOf(reply) : std::string("mako-fg-host stopped responding")));
+	}
+	return false;
+}
+
+// The stage's thread waits on, and the next frame it is ready for starts a new history.
+void Program::Late() {
+	m_late++;
+	if (++m_late_now == kMostLate) return m_link->Fail("mako-fg-host takes longer than " + std::to_string(kPatienceMs) + " ms to take a frame");
+	m_link->AwaitAnswer(m_turns.Taken());
+	m_turns.Break();
 }
 
 bool Program::Schedule() {

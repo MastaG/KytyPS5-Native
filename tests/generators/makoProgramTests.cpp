@@ -8,8 +8,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <functional>
 #include <future>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -248,6 +251,110 @@ PICTURE_TEST(MakoProgramEndsAfterTheGpu) {
 	books.done = books.tick.load();
 	w.Turns(1);
 	CHECK(w.Settled() && FakeVulkan::Living() == 0 && books.waits.empty());
+}
+
+// ---- For each frame PRESENT waits for the program's answer, but not for long.
+
+namespace {
+struct Gate { // the program stands before it until the test lets it through
+	void Open() {
+		std::lock_guard lock(mutex);
+		open = true;
+		opened.notify_all();
+	}
+	void Pass() {
+		std::unique_lock lock(mutex);
+		opened.wait(lock, [&] { return open; });
+	}
+	std::mutex              mutex;
+	std::condition_variable opened;
+	bool                    open = false;
+};
+double Took(const std::function<void()>& call) { // seconds
+	const auto since = std::chrono::steady_clock::now();
+	call();
+	return std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count();
+}
+} // namespace
+
+PICTURE_TEST(MakoProgramAnswersLate) {
+	Gate answer, frame;
+	StandInProgram::Prepare({.before_answer = [&](int n) { return n == 3 ? answer.Pass() : void(); },
+	                         .before_signal = [&](int n) { return n == 3 ? frame.Pass() : void(); }});
+	MakoWorld w(MakoWorld::OwnProgram {});
+	CHECK(!w.Fixed() && w.Fixed());
+	w.at_once         = true;
+	const double once = Took([&] { CHECK(!w.Fixed()); });
+	CHECK(once > 0.09 && once < 0.6);
+	const auto given = GeneratorTests::TheBooks().frame;
+	const auto alone = [&] { // the game's frames, and nobody waits
+		AtOnce([&] {
+			for (int i = 0; i < 20; i++) CHECK(!w.Fixed());
+		});
+		w.Turns(5);
+		return !w.Get().Ready() && !w.Get().Failed() && GeneratorTests::TheBooks().frame == given;
+	};
+	CHECK(alone() && alone());
+	answer.Open();
+	w.Turns(20);
+	CHECK(alone()); // the frame it speaks of is not there: the program still reads the last two
+	frame.Open();
+	Until([&] { return w.Turns(1), w.Get().Ready(); });
+	CHECK(!w.Fixed() && w.Fixed() && w.Fixed()); // from a new history
+	CheckRules();
+}
+
+PICTURE_TEST(MakoProgramHangs) { // at the start of a history, at a frame, or before it has made one it has promised; the player leaves it, or not
+	for (const int at: {1, 2, 3}) {
+		for (const bool leave: {false, true}) {
+			Time time;
+			Gate gate;
+			if (at == 3) {
+				StandInProgram::Prepare({.before_answer = [](int n) { std::this_thread::sleep_for(std::chrono::milliseconds(n == 2 ? 200 : 0)); },
+				                         .before_signal = [&](int) { gate.Pass(); }});
+			} else {
+				StandInProgram::Prepare({.before_answer = [&](int n) { return n == at ? gate.Pass() : void(); }});
+			}
+			MakoWorld    w(MakoWorld::OwnProgram {});
+			const double all = Took([&] {
+				w.Settle();
+				w.at_once = at == 1;
+				CHECK(!w.Fixed()); // the context is opened, and but for the first case a history begun
+				w.Settle();
+				w.at_once = true;
+				Time::now += 0.03;
+				CHECK(!w.Fixed());
+			});
+			CHECK(all < 1);
+			if (leave) AtOnce([&] { w.Leave(); });
+			w.Turns(1);
+			Time::now += 2.9;
+			w.Turns(300);
+			if (!leave) CHECK(!w.Get().Failed());
+			CHECK(!w.Settled() && FakeVulkan::Living("Image") == 3);
+			Time::now += 0.2;
+			w.Turns(5);
+			if (!leave) CHECK(w.Get().Failed());
+			if (!leave) AtOnce([&] { w.Leave(); });
+			w.Turns(5);
+			CHECK(w.Settled() && FakeVulkan::Living() == 0);
+			gate.Open();
+			CHECK(StandInProgram::Ended());
+			CheckRules();
+		}
+	}
+}
+
+PICTURE_TEST(MakoProgramCrawls) { // every answer takes longer than PRESENT waits: it does not wait for a fourth. One in time, and it may again
+	const auto late = [](bool (*is_late)(int)) {
+		StandInProgram::Prepare({.before_answer = [is_late](int n) { std::this_thread::sleep_for(std::chrono::milliseconds(is_late(n) ? 200 : 0)); }});
+		MakoWorld w(MakoWorld::OwnProgram {});
+		for (int i = 0; i < 8 && !w.Get().Failed(); i++) (void)w.Fixed();
+		const bool failed = w.Get().Failed();
+		w.Drop();
+		return failed;
+	};
+	CHECK(late([](int) { return true; }) && !late([](int n) { return n % 3 != 0; }));
 }
 
 PICTURE_TEST(MakoProgramOnItsThreads) { // PRESENT, and the stage's thread with the errands. For the thread checker
