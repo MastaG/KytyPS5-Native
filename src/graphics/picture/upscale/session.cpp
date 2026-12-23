@@ -154,7 +154,7 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 	}
 	LogJson("{\"event\":\"hlx_connected\",\"process\":\"%s\",\"flags\":\"0x%x\",\"runs\":\"%s\",\"connect_ms\":%.0f,\"layout_ms\":%.0f,\"import_ms\":%.0f}",
 	        ProcessName(child_.pid).c_str(), flags, RunsName(answer.runs), Ms(a.began, connected), Ms(connected, replied), Ms(replied, MonoSec()));
-	if (!TryOut(plan, a)) {
+	if (!Now().stop_asked && !TryOut(plan, a)) { // (no frame comes to one that is to be stopped)
 		(void)parts_.images.Drop();
 		return std::nullopt;
 	}

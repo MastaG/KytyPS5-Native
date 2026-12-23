@@ -162,6 +162,23 @@ PICTURE_TEST(RunTriesFirst) {
 	}
 }
 
+// The choice has changed while the server came up: it does not build a network for nobody.
+PICTURE_TEST(RunTriesNothingForAStop) {
+	FakeSession f;
+	f.server.emplace();
+	g_kytys_end = std::move(f.server->kyty);
+	CHECK(f.session.Start(Always(Network::Fsr31), [&f] {
+		return f.session.Connect({.layout = SomeLayout(), .create_flags = [&f] { return f.session.AskStop(), 0u; }, .trial = {}}).has_value();
+	}));
+	f.server->Reply(FakeServer::Accepts());
+	CHECK(Soon([&] { return Is(f.session, Phase::Draining); }));
+	(void)f.server->Take<Wire::WireLayout>();
+	CHECK(f.server->Nothing());
+	g_now += 2;
+	f.session.StopWhenDrained(kNothingOwed);
+	CHECK(Is(f.session, Phase::Off));
+}
+
 // Until its answer is there the session only starts: no frame is let in, and the images are nobody's.
 PICTURE_TEST(RunStartsUntilTheTrialIsOver) {
 	FakeSession f;
