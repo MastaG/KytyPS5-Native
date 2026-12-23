@@ -155,6 +155,26 @@ PICTURE_TEST(WorkerOpensEveryGateOnce) {
 	CHECK(Notes::The().Take() == "inputs 7, gate 7 picture, served 7 ok");
 }
 
+// The server had too little memory for a frame: that is what the player reads, unless he has chosen something else by then.
+PICTURE_TEST(WorkerServerHasNoRoom) {
+	for (const bool other_choice: {false, true}) {
+		Desk d;
+		d.Owe(1);
+		if (other_choice) {
+			d.f.session.AskStop();
+			d.f.session.NewAttempt();
+		}
+		d.f.server->Done(1, Wire::kStatusNoRoom);
+		d.worker.InputsDone(1, true);
+		d.Do();
+		const Machine m = d.f.session.Now();
+		CHECK(m.phase == Phase::Draining && m.no_room == !other_choice && m.failed == (other_choice ? FailedAt::None : FailedAt::Frame));
+		g_now += 2;
+		d.Do();
+		CHECK(d.f.session.Now().phase == (other_choice ? Phase::Off : Phase::Failed) && d.f.session.Now().no_room == !other_choice);
+	}
+}
+
 PICTURE_TEST(WorkerStopsWhenNothingIsOwed) {
 	Desk d;
 	d.Play(1);

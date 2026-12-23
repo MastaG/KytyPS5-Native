@@ -4,12 +4,13 @@
 #include <vector>
 
 #include "graphics/picture/upscale/fsr31/deviceFunctions.h"
+#include "graphics/picture/upscale/fsr31/shortage.h"
 
 namespace Picture::Upscale::Fsr31 {
 
 class Device {
 public:
-	Device() = default;
+	explicit Device(Shortage& shortage): shortage_(shortage) {}
 	~Device();
 	Device(const Device&)            = delete;
 	Device& operator=(const Device&) = delete;
@@ -28,6 +29,8 @@ public:
 	[[nodiscard]] PFN_vkGetDeviceProcAddr Loader() const { return instance_vk_.vkGetDeviceProcAddr; }
 	// The first memory type of the GPU's own among `allowed`, a bit each; UINT32_MAX: none.
 	[[nodiscard]] uint32_t LocalMemoryType(uint32_t allowed) const;
+	// The server's, for all that works on this device.
+	[[nodiscard]] Shortage& Short() const { return shortage_; }
 
 private:
 	bool MakeInstance();
@@ -36,6 +39,7 @@ private:
 	bool FindExtensions(std::vector<const char*>* names) const;
 	bool MakeDevice(const std::vector<const char*>& extensions);
 
+	Shortage&                        shortage_;
 	InstanceFunctions                instance_vk_;
 	DeviceFunctions                  vk_;
 	VkInstance                       instance_ = VK_NULL_HANDLE;

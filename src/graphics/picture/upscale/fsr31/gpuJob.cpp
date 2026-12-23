@@ -7,11 +7,13 @@ namespace {
 bool Over(VkResult wait) { // the job is: its fence says so, or the device is lost and with it all work
 	return wait == VK_SUCCESS || wait == VK_ERROR_DEVICE_LOST;
 }
-bool Did(VkResult r, const char* what) {
-	if (r != VK_SUCCESS) LogJson("{\"event\":\"fsr3_error\",\"what\":\"%s\",\"result\":%d}", what, static_cast<int>(r));
-	return r == VK_SUCCESS;
-}
 } // namespace
+
+bool GpuJob::Did(VkResult r, const char* what) {
+	const bool did = device_.Short().Did(r);
+	if (!did) LogJson("{\"event\":\"fsr3_error\",\"what\":\"%s\",\"result\":%d}", what, static_cast<int>(r));
+	return did;
+}
 
 GpuJob::~GpuJob() {
 	const DeviceFunctions& vk = device_.Vk();
@@ -26,22 +28,21 @@ bool GpuJob::Make() {
 	VkCommandPoolCreateInfo pool {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
 	pool.flags            = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
 	pool.queueFamilyIndex = device_.Family();
-	bool ok               = vk.vkCreateCommandPool(device, &pool, nullptr, &pool_) == VK_SUCCESS;
+	bool ok               = Did(vk.vkCreateCommandPool(device, &pool, nullptr, &pool_), "vkCreateCommandPool");
 
 	VkCommandBufferAllocateInfo command {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
 	command.commandPool        = pool_;
 	command.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 	command.commandBufferCount = 1;
-	ok                         = ok && vk.vkAllocateCommandBuffers(device, &command, &command_) == VK_SUCCESS;
+	ok                         = ok && Did(vk.vkAllocateCommandBuffers(device, &command, &command_), "vkAllocateCommandBuffers");
 
 	const VkFenceCreateInfo fence {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-	ok = ok && vk.vkCreateFence(device, &fence, nullptr, &fence_) == VK_SUCCESS;
+	ok = ok && Did(vk.vkCreateFence(device, &fence, nullptr, &fence_), "vkCreateFence");
 
 	VkQueryPoolCreateInfo clock {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
 	clock.queryType  = VK_QUERY_TYPE_TIMESTAMP;
 	clock.queryCount = 2;
-	if (device_.Timestamps()) ok = ok && vk.vkCreateQueryPool(device, &clock, nullptr, &clock_) == VK_SUCCESS;
-	if (!ok) LogJson("{\"event\":\"fsr3_error\",\"what\":\"command objects\"}");
+	if (device_.Timestamps()) ok = ok && Did(vk.vkCreateQueryPool(device, &clock, nullptr, &clock_), "vkCreateQueryPool");
 	return ok;
 }
 
@@ -79,7 +80,7 @@ bool GpuJob::Submit() {
 bool GpuJob::Wait(uint64_t id) {
 	const VkResult r = device_.Vk().vkWaitForFences(device_.Get(), 1, &fence_, VK_TRUE, kWaitNs);
 	runs_            = !Over(r);
-	if (r == VK_SUCCESS) return true;
+	if (device_.Short().Did(r)) return true;
 	LogJson("{\"event\":\"fsr3_error\",\"what\":\"fence\",\"result\":%d,\"invocation\":%llu}", static_cast<int>(r), static_cast<unsigned long long>(id));
 	return false;
 }

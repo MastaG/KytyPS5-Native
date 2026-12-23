@@ -256,7 +256,7 @@ void FrameWorker::Serve(Owed& owed, HelperLink* link) {
 		LogJson("{\"event\":\"hlx_failed\",\"invocation\":%llu,\"available_mib\":%ld,\"why\":\"%s\",\"errno\":%d,\"status\":%d,\"reply_id\":%llu,"
 		        "\"waited_ms\":%.1f,\"limit_ms\":%d}",
 		        id, Memory::AvailableMiB(), Name(a.end), a.err, a.status, Printed(a.reply_id), a.waited_ms, a.limit_ms);
-		session_.FrameFailed();
+		session_.FrameFailed(a.NoRoom());
 	}
 	if (owed.opened && !ok) early_.Failed(frame.id);
 	Open(owed, ok);

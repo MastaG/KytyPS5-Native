@@ -70,8 +70,9 @@ void Session::FrameOk() {
 	served_.fetch_add(1);
 }
 
-void Session::FrameFailed() {
+void Session::FrameFailed(bool no_room) {
 	(void)Tell(Event::FrameFailed);
+	if (no_room) RefuseForMemory();
 	served_.store(0);
 }
 
@@ -128,6 +129,7 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 	LayoutAnswer answer    = link_->Layout(plan.layout, flags, asks, kLayoutMs);
 	const double replied   = MonoSec();
 	a.hung_up              = answer.end == LayoutEnd::Send || answer.end == LayoutEnd::Receive || answer.end == LayoutEnd::Closed;
+	if (answer.NoRoom()) RefuseForMemory();
 	if (answer.end == LayoutEnd::Send) {
 		a.Failed(Name(answer.end), answer.err);
 		return std::nullopt;

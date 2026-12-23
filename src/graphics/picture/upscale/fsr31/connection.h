@@ -18,8 +18,8 @@ public:
 	std::optional<Wire::WireLayout> TakeLayout();
 	std::optional<Wire::WireFrame>  TakeFrame();
 
-	// `made`: all six images are there, and their files go along. Else the layout is refused. False: it did not reach Kyty.
-	bool AnswerLayout(bool made, const ImageFiles& images);
+	// kStatusOk: all six images are there, and their files go along. Else the layout is refused. False: it did not reach Kyty.
+	bool AnswerLayout(Wire::Status status, const ImageFiles& images);
 	bool Answer(const Wire::WireDone& done);
 
 private:

@@ -110,8 +110,12 @@ PICTURE_TEST(RunFailsToStart) {
 	f.session.NewAttempt();
 	CHECK(Is(f.session, Phase::Off) && !f.session.Now().no_room);
 
+	refuses.status = Wire::kStatusNoRoom; // Kyty's own server: it had too little memory
+	CHECK(!f.Start(refuses) && Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room && Why() == "layout_status");
+	f.session.NewAttempt();
+
 	f.RefusesImages() = true;
-	CHECK(!f.Start() && Why() == "import");
+	CHECK(!f.Start() && Why() == "import" && !f.session.Now().no_room);
 	CHECK(f.session.RunsOn().on == Wire::kRunsVulkan);
 	f.session.NewAttempt();
 	Notes::The().Take();

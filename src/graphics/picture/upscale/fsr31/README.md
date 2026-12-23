@@ -12,6 +12,7 @@ Unlike the rest of `upscale/` it needs Vulkan and FidelityFX, so CMake compiles 
 | `server` | one connection from its layout to its end: what is made when, and the steps of a frame |
 | `connection` | the server's end of the socket; the other one is `upscale/helperLink` |
 | `device`, `deviceFunctions.h` | its Vulkan instance, device and queue; the functions it uses |
+| `shortage.h` | whether one of them met with too little memory: the server's answer to Kyty says so |
 | `images` | the six images it shares with Kyty, the three it keeps for FidelityFX |
 | `gpuJob` | one command buffer at a time: recorded, waited for, timed |
 | `context` | FidelityFX's context and its call |

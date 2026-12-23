@@ -131,6 +131,20 @@ PICTURE_TEST(WireNumbers) {
 	CHECK(kGo.bytes == 16 && at(kGo) == (std::vector<size_t> {0, 4, 8}));
 }
 
+// The word for too little memory is the server's in this process. The helper says 0 and -1 only: nothing of its is taken for that word.
+PICTURE_TEST(WireHelperStatus) {
+	int answers = 0;
+	for (const char* name: {"hlx_server.cpp", "vk/hlx_run_vulkan.inc", "vk/hlx_wire.h"}) {
+		const std::string       text = Source(name);
+		static const std::regex kSets(R"(\.status\s*=([^=;]*);)"), kDone(R"(Done done \{kDoneMagic,([^;]*), f\.id,)"), kReply(R"(LayoutReply\s+rep \{kLayoutMagic,([^,]*),)");
+		for (const auto& [what, value]: {std::pair {&kSets, R"(\s*-1)"}, std::pair {&kDone, R"([^?]*\? 0 : -1)"}, std::pair {&kReply, R"(\s*0)"}}) {
+			for (std::sregex_iterator i(text.begin(), text.end(), *what), end; i != end; ++i, answers++) CHECK(std::regex_match((*i)[1].str(), std::regex(value)));
+		}
+	}
+	CHECK(answers == 6); // of each route: the layout's, one it refuses, and a frame's
+	CHECK(kStatusOk == 0 && kStatusFailed == -1 && kStatusNoRoom != kStatusOk && kStatusNoRoom != kStatusFailed);
+}
+
 PICTURE_TEST(WireHelperD3d12Copy) {
 	const std::string copy = Source("hlx_server.cpp");
 	SameInBoth(copy);

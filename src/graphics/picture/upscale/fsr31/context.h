@@ -27,6 +27,7 @@ public:
 	bool Record(VkCommandBuffer command, const Wire::WireFrame& f);
 
 private:
+	bool Did(FfxErrorCode e); // whether it was well; a lack of memory is noted
 	bool MakeBackend();
 	bool Create(const Wire::WireLayout& layout);
 	bool MakeWorkingImages();

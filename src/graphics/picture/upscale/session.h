@@ -88,7 +88,8 @@ public:
 	[[nodiscard]] HelperLink* Link(); // null: there is no server
 	[[nodiscard]] int         OutputFile() const { return parts_.images.OutputFile(); }
 	void                      FrameOk();
-	void                      FrameFailed(); // no frame is let in any more, and the server goes. During a stop: that goes on
+	// No frame is let in any more, and the server goes. During a stop: that goes on. `no_room`: it was for lack of memory.
+	void                      FrameFailed(bool no_room = false);
 	// Between two frames: stops what is to be stopped, once `use` says that no frame uses the images, and the last use is a second ago. It is
 	// asked after admission has been closed; it takes the lock under which a frame is let in and registered, so that it sees every one. With
 	// Unknown the server goes all the same, and the images stay. Takes seconds when the server does not end by itself.

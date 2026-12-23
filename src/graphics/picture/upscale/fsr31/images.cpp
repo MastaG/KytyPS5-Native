@@ -48,14 +48,15 @@ bool Images::Make(const Wanted& wanted, Image* image, OwnedFd* file) {
 		LogJson("{\"event\":\"fsr3_error\",\"what\":\"texture format\",\"format\":%u,\"size\":[%u,%u]}", wanted.number, wanted.size.w, wanted.size.h);
 		return false;
 	}
-	const DeviceFunctions& vk     = device_.Vk();
-	const VkDevice         device = device_.Get();
+	const DeviceFunctions& vk       = device_.Vk();
+	const VkDevice         device   = device_.Get();
+	Shortage&              shortage = device_.Short();
 	image->info                   = InfoOf(wanted);
 	VkExternalMemoryImageCreateInfo external {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
 	external.handleTypes   = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
 	VkImageCreateInfo info = image->info;
 	info.pNext             = file != nullptr ? &external : nullptr;
-	if (vk.vkCreateImage(device, &info, nullptr, &image->image) != VK_SUCCESS) {
+	if (!shortage.Did(vk.vkCreateImage(device, &info, nullptr, &image->image))) {
 		LogJson("{\"event\":\"fsr3_error\",\"what\":\"vkCreateImage\",\"format\":%u,\"size\":[%u,%u]}", wanted.number, wanted.size.w, wanted.size.h);
 		return false;
 	}
@@ -71,8 +72,8 @@ bool Images::Make(const Wanted& wanted, Image* image, OwnedFd* file) {
 	memory.pNext           = file != nullptr ? &exported : nullptr;
 	memory.allocationSize  = needs.size;
 	memory.memoryTypeIndex = device_.LocalMemoryType(needs.memoryTypeBits);
-	if (memory.memoryTypeIndex == UINT32_MAX || vk.vkAllocateMemory(device, &memory, nullptr, &image->memory) != VK_SUCCESS ||
-	    vk.vkBindImageMemory(device, image->image, image->memory, 0) != VK_SUCCESS) {
+	if (memory.memoryTypeIndex == UINT32_MAX || !shortage.Did(vk.vkAllocateMemory(device, &memory, nullptr, &image->memory)) ||
+	    !shortage.Did(vk.vkBindImageMemory(device, image->image, image->memory, 0))) {
 		LogJson("{\"event\":\"fsr3_error\",\"what\":\"texture memory\",\"bytes\":%llu}", static_cast<unsigned long long>(needs.size));
 		return false;
 	}
@@ -86,7 +87,7 @@ bool Images::Export(const Image& image, OwnedFd* file) {
 	info.memory     = image.memory;
 	info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
 	int fd          = -1;
-	if (device_.Vk().vkGetMemoryFdKHR(device_.Get(), &info, &fd) != VK_SUCCESS || fd < 0) {
+	if (!device_.Short().Did(device_.Vk().vkGetMemoryFdKHR(device_.Get(), &info, &fd)) || fd < 0) {
 		LogJson("{\"event\":\"fsr3_error\",\"what\":\"vkGetMemoryFdKHR\"}");
 		return false;
 	}

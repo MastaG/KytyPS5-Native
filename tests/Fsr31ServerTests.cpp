@@ -32,6 +32,8 @@ struct Board {
 	int                             late = 0; // so many waits for a fence run out before the GPU is done; -1: it never is
 	std::string                     missing;  // a function that this driver does not have
 	size_t                          scratch = 64; // the memory FidelityFX wants for itself
+	int                             images  = -1; // so many images get their memory, no more; -1: all
+	FfxErrorCode                    create = FFX_OK, dispatch = FFX_OK; // what FidelityFX answers
 
 	std::map<std::string, int> alive; // made and not destroyed, by kind
 	int                        submitted = 0, dispatched = 0;
@@ -126,15 +128,18 @@ void GetImageMemoryRequirements(VkDevice, VkImage, VkMemoryRequirements* r) {
 	*r = {0x1000, 0x1000, 1};
 }
 VkResult AllocateMemory(VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory* out) {
+	if (g_board->images == 0) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+	g_board->images -= g_board->images > 0 ? 1 : 0;
 	return Makes("vkAllocateMemory", "memory", out);
 }
 void FreeMemory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*) {
 	g_board->Destroys("memory");
 }
 VkResult BindImageMemory(VkDevice, VkImage, VkDeviceMemory, VkDeviceSize) {
-	return VK_SUCCESS;
+	return g_board->Answer("vkBindImageMemory");
 }
 VkResult GetMemoryFdKHR(VkDevice, const VkMemoryGetFdInfoKHR*, int* fd) {
+	if (const VkResult r = g_board->Answer("vkGetMemoryFdKHR"); r != VK_SUCCESS) return r;
 	*fd = memfd_create("fsr31-test-image", MFD_CLOEXEC);
 	return VK_SUCCESS;
 }
@@ -146,7 +151,7 @@ void DestroyCommandPool(VkDevice, VkCommandPool, const VkAllocationCallbacks*) {
 }
 VkResult AllocateCommandBuffers(VkDevice, const VkCommandBufferAllocateInfo*, VkCommandBuffer* out) {
 	*out = reinterpret_cast<VkCommandBuffer>(uintptr_t {0x30});
-	return VK_SUCCESS;
+	return g_board->Answer("vkAllocateCommandBuffers");
 }
 VkResult CreateFence(VkDevice, const VkFenceCreateInfo*, const VkAllocationCallbacks*, VkFence* out) {
 	return Makes("vkCreateFence", "fence", out);
@@ -244,8 +249,8 @@ FfxResource ffxGetResourceVK(void*, FfxResourceDescription, const wchar_t*, FfxR
 	return {};
 }
 FfxErrorCode ffxFsr3UpscalerContextCreate(FfxFsr3UpscalerContext*, const FfxFsr3UpscalerContextDescription*) {
-	g_board->alive["context"]++;
-	return FFX_OK;
+	if (g_board->create == FFX_OK) g_board->alive["context"]++;
+	return g_board->create;
 }
 FfxErrorCode ffxFsr3UpscalerContextDestroy(FfxFsr3UpscalerContext*) {
 	g_board->Destroys("context");
@@ -266,7 +271,7 @@ FfxErrorCode ffxFsr3UpscalerGetSharedResourceDescriptions(FfxFsr3UpscalerContext
 }
 FfxErrorCode ffxFsr3UpscalerContextDispatch(FfxFsr3UpscalerContext*, const FfxFsr3UpscalerDispatchDescription*) {
 	g_board->dispatched++;
-	return FFX_OK;
+	return g_board->dispatch;
 }
 
 namespace {
@@ -298,7 +303,8 @@ struct Run {
 		End();
 		LogSetSink(nullptr);
 	}
-	[[nodiscard]] LayoutEnd   LaidOut() const { return link->Layout(Layout(), 0, {}, 5000).end; }
+	[[nodiscard]] LayoutAnswer LayoutOf() const { return link->Layout(Layout(), 0, {}, 5000); }
+	[[nodiscard]] LayoutEnd   LaidOut() const { return LayoutOf().end; }
 	[[nodiscard]] FrameAnswer Frame(uint64_t id) const {
 		FrameNumbers n;
 		n.render = n.output = {128, 64};
@@ -392,4 +398,54 @@ PICTURE_TEST(Fsr31ServerNoScratchMemory) {
 	CHECK(run.LaidOut() == LayoutEnd::Ok && run.Frame(1).end == FrameEnd::Refused);
 	run.End();
 	CHECK(run.board.submitted == 0 && run.board.Alive() == 0 && Logged("no memory for FidelityFX"));
+}
+
+constexpr VkResult kShort[] = {VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY};
+
+// Whatever the layout needs that there is no memory for: Kyty is told that it was memory, and is not told so when it was something else.
+PICTURE_TEST(Fsr31ServerNoRoomForTheLayout) {
+	for (const char* step: {"vkCreateInstance", "vkEnumeratePhysicalDevices", "vkCreateDevice", "vkCreateImage", "vkAllocateMemory", "vkBindImageMemory",
+	                        "vkGetMemoryFdKHR", "vkCreateCommandPool", "vkAllocateCommandBuffers", "vkCreateFence", "vkCreateQueryPool"}) {
+		const auto answer = [step](VkResult r) {
+			Run  run({.fails = {{step, r}}});
+			auto a = run.LayoutOf();
+			run.End();
+			CHECK(a.end == LayoutEnd::Refused && run.board.Alive() == 0 && Logged("\"event\":\"fsr3_layout\",\"ok\":0"));
+			return a;
+		};
+		for (const VkResult r: kShort) CHECK(answer(r).NoRoom());
+		const auto other = answer(VK_ERROR_INITIALIZATION_FAILED);
+		CHECK(!other.NoRoom() && other.status == Wire::kStatusFailed);
+	}
+}
+
+// The same for what the first frame needs, which is most of it, and for a later step.
+PICTURE_TEST(Fsr31ServerNoRoomForAFrame) {
+	const auto answer = [](Board board) {
+		Run run(std::move(board));
+		CHECK(run.LaidOut() == LayoutEnd::Ok);
+		const auto a = run.Frame(1);
+		run.End();
+		CHECK(a.end == FrameEnd::Refused && run.board.Alive() == 0 && Logged(a.NoRoom() ? "\"no_room\":1}" : "\"no_room\":0}"));
+		return a;
+	};
+	const auto with = [](auto set) {
+		Board b;
+		set(b);
+		return b;
+	};
+	for (const char* step: {"vkResetCommandPool", "vkBeginCommandBuffer", "vkEndCommandBuffer", "vkResetFences", "vkQueueSubmit"}) {
+		for (const VkResult r: kShort) CHECK(answer(with([&](Board& b) { b.fails[step] = r; })).NoRoom());
+		const auto other = answer(with([&](Board& b) { b.fails[step] = VK_ERROR_DEVICE_LOST; }));
+		CHECK(!other.NoRoom() && other.status == Wire::kStatusFailed);
+	}
+	CHECK(answer(with([](Board& b) { b.scratch = size_t {1} << 62u; })).NoRoom());
+	CHECK(answer(with([](Board& b) { b.images = Wire::kRegions + 1; })).NoRoom()); // FidelityFX's working images
+	for (const FfxErrorCode e: {FfxErrorCode(FFX_ERROR_OUT_OF_MEMORY), FfxErrorCode(FFX_ERROR_INSUFFICIENT_MEMORY)}) {
+		CHECK(answer(with([e](Board& b) { b.create = e; })).NoRoom() && answer(with([e](Board& b) { b.dispatch = e; })).NoRoom());
+	}
+	CHECK(!answer(with([](Board& b) { b.create = FFX_ERROR_BACKEND_API_ERROR; })).NoRoom());
+	CHECK(!answer(with([](Board& b) { b.dispatch = FFX_ERROR_BACKEND_API_ERROR; })).NoRoom());
+	Run waits({.fails = {{"vkWaitForFences", VK_ERROR_OUT_OF_HOST_MEMORY}}}); // (nobody knows then whether the GPU is done: its memory stays)
+	CHECK(waits.LaidOut() == LayoutEnd::Ok && waits.Frame(1).NoRoom());
 }

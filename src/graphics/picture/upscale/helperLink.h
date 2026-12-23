@@ -31,10 +31,12 @@ struct ImageFiles {
 struct LayoutAnswer {
 	LayoutEnd   end    = LayoutEnd::Ok;
 	int         err    = 0; // errno of Send, Timeout and Receive
-	int         status = 0; // the server's own word on a layout it refuses
+	int         status = 0; // the server's own word on a layout it refuses (Wire::Status)
 	ImageFiles  images;
 	uint32_t    runs = Wire::kRunsUnknown; // what it serves on (Wire::Runs), and why not on what it was asked to
 	std::string runs_why;
+
+	[[nodiscard]] bool NoRoom() const { return end == LayoutEnd::Refused && status == Wire::kStatusNoRoom; } // it had too little memory
 };
 
 enum class FrameEnd : uint8_t { Ok, Send, Timeout, Receive, Closed, BadReply, OtherFrame, Refused };
@@ -49,6 +51,8 @@ struct FrameAnswer {
 	double   waited_ms = 0;
 	int      limit_ms  = 0;
 	bool     first     = false; // no frame had come back before it
+
+	[[nodiscard]] bool NoRoom() const { return end == FrameEnd::Refused && status == Wire::kStatusNoRoom; } // the server had too little memory
 };
 
 Wire::Backend   BackendOf(Network network);

@@ -50,7 +50,7 @@ bool Device::MakeInstance() {
 	app.apiVersion       = VK_API_VERSION_1_3;
 	VkInstanceCreateInfo info {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
 	info.pApplicationInfo = &app;
-	if (create == nullptr || create(&info, nullptr, &instance_) != VK_SUCCESS) {
+	if (create == nullptr || !shortage_.Did(create(&info, nullptr, &instance_))) {
 		LogJson("{\"event\":\"fsr3_error\",\"what\":\"vkCreateInstance\"}");
 		return false;
 	}
@@ -61,7 +61,8 @@ bool Device::FindGpu() {
 	uint32_t n = 0;
 	instance_vk_.vkEnumeratePhysicalDevices(instance_, &n, nullptr);
 	std::vector<VkPhysicalDevice> all(n);
-	if (instance_vk_.vkEnumeratePhysicalDevices(instance_, &n, all.data()) < VK_SUCCESS) n = 0;
+	const VkResult listed = instance_vk_.vkEnumeratePhysicalDevices(instance_, &n, all.data());
+	if (!shortage_.Did(listed) && listed < VK_SUCCESS) n = 0;
 	all.resize(n);
 	std::vector<GpuId> ids;
 	for (VkPhysicalDevice gpu: all) {
@@ -147,7 +148,7 @@ bool Device::MakeDevice(const std::vector<const char*>& extensions) {
 	info.pQueueCreateInfos       = &queue;
 	info.enabledExtensionCount   = static_cast<uint32_t>(extensions.size());
 	info.ppEnabledExtensionNames = extensions.data();
-	if (const VkResult r = instance_vk_.vkCreateDevice(physical_, &info, nullptr, &device_); r != VK_SUCCESS) {
+	if (const VkResult r = instance_vk_.vkCreateDevice(physical_, &info, nullptr, &device_); !shortage_.Did(r)) {
 		LogJson("{\"event\":\"fsr3_error\",\"what\":\"vkCreateDevice\",\"result\":%d}", static_cast<int>(r));
 		device_ = VK_NULL_HANDLE;
 		return false;
