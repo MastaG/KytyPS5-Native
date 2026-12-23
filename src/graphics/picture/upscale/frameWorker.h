@@ -17,6 +17,7 @@
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/session.h"
+#include "graphics/picture/upscale/usableNumbers.h"
 
 namespace Picture::Upscale {
 
@@ -125,6 +126,7 @@ private:
 	void               Queue(Work work);
 	std::optional<Work> Next(std::chrono::milliseconds wait);
 	Owed               Take(uint64_t id);
+	void               Complete(OwedFrame& frame); // its numbers are what the server gets
 	void               Prerecord(uint64_t id, HelperLink& link);
 	void               StartEarly(Work& work, HelperLink& link);
 	void               Finish(uint64_t id, bool reached, HelperLink* link);
@@ -156,6 +158,8 @@ private:
 	// The worker's own.
 	EarlyRelease          early_;
 	RoundTrips            trips_;
+	UsableNumbers         usable_;
+	FirstFew              tell_replaced_ {8};
 	uint64_t              early_starts_ = 0;
 	std::optional<double> stop_waits_since_; // MonoSec(): a stop has waited, and no gate has opened, since then
 };

@@ -174,6 +174,14 @@ void FrameWorker::GiveUpWaiting() {
 	for (const uint64_t id: frames) Finish(id, false, session_.Link());
 }
 
+void FrameWorker::Complete(OwedFrame& frame) {
+	hooks_.complete(frame.numbers);
+	const std::string replaced = usable_.Mend(frame.numbers);
+	if (!replaced.empty() && tell_replaced_()) {
+		LogJson("{\"event\":\"numbers_replaced\",\"invocation\":%llu,\"not_finite\":\"%s\"}", Printed(frame.id), replaced.c_str());
+	}
+}
+
 // Has the server record the frame's commands while the GPU still renders up to its gate.
 void FrameWorker::Prerecord(uint64_t id, HelperLink& link) {
 	// Not before a frame has come back: the first builds the network. And one at a time.
@@ -186,7 +194,7 @@ void FrameWorker::Prerecord(uint64_t id, HelperLink& link) {
 		if (next == owed_.end() || next->first != id) return;
 		frame = next->second.frame;
 	}
-	hooks_.complete(frame->numbers);
+	Complete(*frame);
 	(void)link.Prepare(id, frame->numbers);
 }
 
@@ -241,7 +249,7 @@ void FrameWorker::Finish(uint64_t id, bool reached, HelperLink* link) {
 void FrameWorker::Serve(Owed& owed, HelperLink* link) {
 	OwedFrame&               frame = *owed.frame;
 	const unsigned long long id    = frame.id;
-	hooks_.complete(frame.numbers);
+	Complete(frame);
 	FrameAnswer a {.end = FrameEnd::Send, .err = ENOTCONN};
 	if (link != nullptr) a = link->Render(frame.id, frame.numbers, [&](uint64_t noted) { OnNote(owed, noted, *link); });
 	const bool ok = a.end == FrameEnd::Ok;

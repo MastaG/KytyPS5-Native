@@ -4,6 +4,7 @@
 
 #include <cerrno>
 #include <functional>
+#include <limits>
 
 using namespace PictureTests;
 using Picture::Gpu::SetId;
@@ -153,6 +154,39 @@ PICTURE_TEST(WorkerOpensEveryGateOnce) {
 	d.worker.InputsDone(7, true);
 	d.Do();
 	CHECK(Notes::The().Take() == "inputs 7, gate 7 picture, served 7 ok");
+}
+
+// No server gets a number that is not one: neither the game's, nor what the settings make of it, nor in a frame it records ahead.
+PICTURE_TEST(WorkerSendsNumbersOnly) {
+	constexpr float kNan = std::numeric_limits<float>::quiet_NaN(), kInf = std::numeric_limits<float>::infinity();
+	Desk            d({.prerecord = true});
+	d.sharpness = kNan;
+	d.Owe(1, [](OwedFrame& o) { o.numbers.pre_exposure = 3, o.numbers.frame_ms = 20, o.numbers.motion_scale[0] = o.numbers.motion_scale[1] = -8; });
+	d.f.server->Note(1);
+	d.f.server->Done(1);
+	d.worker.InputsDone(1, true);
+	d.Do();
+	CHECK(d.f.server->Take<Wire::WireFrame>().sharpness == 0 && Notes::The().Count("numbers_replaced") == 1);
+	const auto bad = [](OwedFrame& o) {
+		o.numbers.jitter[0] = o.numbers.motion_scale[0] = kNan;
+		o.numbers.pre_exposure = o.numbers.frame_ms = kInf;
+	};
+	const auto fine = [](const Wire::WireFrame& f) { return f.jitter[0] == 0 && f.mv_scale[0] == -8 && f.pre_exposure == 3 && f.frame_ms == 20 && f.sharpness == 0; };
+	d.Owe(2, bad);
+	d.Do();
+	const auto ahead = d.f.server->Take<Wire::WireFrame>();
+	CHECK(ahead.magic == Wire::kPrepMagic && fine(ahead));
+	d.Owe(3, [&](OwedFrame& o) { bad(o), o.pipelining = false; });
+	d.f.server->Done(2);
+	d.worker.InputsDone(2, true);
+	d.f.server->Done(3);
+	d.worker.InputsDone(3, true);
+	d.Do();
+	(void)d.f.server->Take<Wire::WireGo>();
+	const auto whole = d.f.server->Take<Wire::WireFrame>();
+	CHECK(whole.magic == Wire::kFrameMagic && whole.id == 3 && fine(whole));
+	for (uint64_t id = 4; id <= 40; id++) d.Play(id);
+	CHECK(Notes::The().Count("numbers_replaced") == 8 && d.f.session.Now().failed == FailedAt::None);
 }
 
 // The server had too little memory for a frame: that is what the player reads, unless he has chosen something else by then.
