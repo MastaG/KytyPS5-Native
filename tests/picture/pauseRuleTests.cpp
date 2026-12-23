@@ -1,11 +1,13 @@
 #include "graphics/picture/memory/order.h"
 #include "graphics/picture/memory/pauseRule.h"
+#include "graphics/picture/memory/returnRule.h"
 #include "picture/check.h"
 
 #include <initializer_list>
 
 using namespace Picture::Memory;
 using Wait = PauseRule::Wait;
+constexpr auto kPace = ReturnRule::kFrameGen;
 
 namespace {
 SystemMemory Has(long available, double stall = 0) {
@@ -33,10 +35,10 @@ PICTURE_TEST(PauseRuleRoomForAllAndMore) {
 	CHECK(r.StillWaits(Has(kEnough - 1), kNeed) == Wait::Memory);
 	for (int i = 0; i < 19; i++) CHECK(r.StillWaits(Has(kEnough, 0.99), kNeed) == Wait::Settling);
 	CHECK(r.StillWaits(Has(kEnough, 1.0), kNeed) == Wait::Pressure); // still busy: the count starts again
-	CHECK(ChecksUntilItMay(r, kEnough, kNeed) == PauseRule::kCalmChecks);
+	CHECK(ChecksUntilItMay(r, kEnough, kNeed) == kPace.calm);
 	for (int i = 0; i < 10; i++) CHECK(r.StillWaits(Has(kEnough), kNeed) == Wait::Settling);
 	r.NotYet(); // something else came first
-	CHECK(ChecksUntilItMay(r, kEnough, kNeed) == PauseRule::kCalmChecks);
+	CHECK(ChecksUntilItMay(r, kEnough, kNeed) == kPace.calm);
 	SystemMemory full = Has(5000);
 	full.gpu          = 14336 - 256 - 128 - kNeed + 1;
 	full.gpu_limit    = 14336;
@@ -55,8 +57,8 @@ PICTURE_TEST(PauseRuleWaitsLongerEachTime) {
 		runs(3);
 		CHECK(ChecksUntilItMay(r, 5000, 500) == calm);
 	}
-	runs(PauseRule::kLongRun); // it ran for more than a minute: as at first
-	CHECK(ChecksUntilItMay(r, 5000, 500) == PauseRule::kCalmChecks);
+	runs(kPace.long_run); // it ran for more than a minute: as at first
+	CHECK(ChecksUntilItMay(r, 5000, 500) == kPace.calm);
 }
 
 PICTURE_TEST(MemoryOrderUpscalerFirst) { // both want to start: one of them may, and it is the upscaler
