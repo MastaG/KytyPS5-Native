@@ -2610,7 +2610,7 @@ public:
 		if (Picture::LedgerOn() && !acb && !agr) {
 			watch = &m_ledger_watch;
 			if (!watch->draw) {
-				watch->draw = [](uint64_t va, uint32_t run, const uint64_t(&targets)[8]) { Picture::LedgerShadow().ScanDraw(va, run, targets); };
+				watch->draw = [](uint64_t va, uint32_t run, const uint64_t(&targets)[8]) { Picture::LedgerRecord()->ScanDraw(va, run, targets); };
 			}
 			Picture::LedgerShadow().ScanBegins();
 		}

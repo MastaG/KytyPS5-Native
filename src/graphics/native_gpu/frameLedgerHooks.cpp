@@ -2,16 +2,88 @@
 
 #include "graphics/picture/base/base.h"
 
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cinttypes>
+#include <cstdio>
+
 namespace Picture {
+
+namespace {
+struct Clock { // the processor's counter against the monotonic clock
+	uint64_t ticks = __builtin_ia32_rdtsc();
+	double   sec   = MonoSec();
+	uint64_t empty = ~0ull; // what timing nothing takes
+	Clock() {
+		for (int i = 0; i < 64; i++) {
+			const uint64_t from = __builtin_ia32_rdtsc();
+			empty               = std::min<uint64_t>(empty, __builtin_ia32_rdtsc() - from);
+		}
+	}
+	[[nodiscard]] double NsPerTick() const {
+		const uint64_t passed = __builtin_ia32_rdtsc() - ticks;
+		return passed != 0 ? (MonoSec() - sec) * 1e9 / static_cast<double>(passed) : 0;
+	}
+};
+const Clock& Ticks() {
+	static const Clock c;
+	return c;
+}
+struct Spent { // since the last line
+	std::atomic<uint64_t> timed {0}, ticks {0}, longest {0};
+};
+std::array<Spent, 3>& Cost() {
+	static std::array<Spent, 3> cost;
+	return cost;
+}
+constexpr uint64_t kEvery = FrameLedgerShadow::kEvery;
+
+void TellCost() {
+	char         line[512];
+	int          n    = std::snprintf(line, sizeof(line), "{\"event\":\"frame_ledger_cost\",\"flips\":%" PRIu64, kEvery);
+	const double ns   = Ticks().NsPerTick();
+	const char*  name[] = {"record", "mark", "present"};
+	for (size_t i = 0; i < 3; i++) {
+		const uint64_t timed = Cost()[i].timed.exchange(0), ticks = Cost()[i].ticks.exchange(0), longest = Cost()[i].longest.exchange(0);
+		const uint64_t calls = timed * (i == static_cast<size_t>(LedgerThread::Record) ? kLedgerEach : 1);
+		const double   each  = timed != 0 ? static_cast<double>(ticks) * ns / static_cast<double>(timed) : 0;
+		n += std::snprintf(line + n, sizeof(line) - static_cast<size_t>(n),
+		                   ",\"%s\":{\"calls\":%" PRIu64 ",\"ns_per_call\":%.1f,\"us_per_flip\":%.3f,\"longest_us\":%.1f}", name[i], calls, each,
+		                   each * static_cast<double>(calls) / static_cast<double>(kEvery) * 1e-3, static_cast<double>(longest) * ns * 1e-3);
+	}
+	LogJson("%s}", line);
+}
+} // namespace
+
+void LedgerSpent(LedgerThread thread, uint64_t ticks) {
+	ticks -= std::min(ticks, Ticks().empty);
+	Spent& s = Cost()[static_cast<size_t>(thread)];
+	s.timed.fetch_add(1, std::memory_order_relaxed);
+	s.ticks.fetch_add(ticks, std::memory_order_relaxed);
+	uint64_t longest = s.longest.load(std::memory_order_relaxed);
+	while (ticks > longest && !s.longest.compare_exchange_weak(longest, ticks, std::memory_order_relaxed)) {}
+}
 
 FrameLedgerShadow& LedgerShadow() {
 	static auto* const shadow = new FrameLedgerShadow; // (never freed: the detached threads that call it run until the process ends)
 	return *shadow;
 }
+void LedgerTake(uint32_t ctx, uint64_t request) {
+	const LedgerTime time(LedgerThread::Mark);
+	LedgerShadow().Take(ctx, request, t_ledger_passed);
+}
 Shown LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today) {
 	char  line[1536];
 	Shown shown;
-	if (LedgerShadow().Compare(request, buffer, today, line, sizeof(line), &shown)) LogJson("%s", line);
+	bool  told = false;
+	{
+		const LedgerTime time(LedgerThread::Present);
+		told = LedgerShadow().Compare(request, buffer, today, line, sizeof(line), &shown);
+	}
+	if (told) LogJson("%s", line);
+	static std::atomic<uint64_t> flips {0};
+	if ((flips.fetch_add(1, std::memory_order_relaxed) + 1) % kEvery == 0) TellCost();
 	return shown;
 }
 

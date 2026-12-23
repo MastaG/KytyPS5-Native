@@ -3709,7 +3709,7 @@ bool VideoOutDriver::EopFlip(uint32_t ctx) {
 		return false;
 	}
 	if (Picture::LedgerOn()) {
-		Picture::LedgerShadow().Take(ctx, request_id, Picture::t_ledger_passed);
+		Picture::LedgerTake(ctx, request_id);
 	}
 	// As the PS5 kernel does from this interrupt: a direct buffer is queued to the display here, with
 	// no GPU work and no hop to the GPU thread.

@@ -7423,7 +7423,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 		g_pssr_unwritten_ms.store(0);
 		if (Picture::LedgerRecords()) {
 			const uint64_t output = PssrBridge::Tex(r.output).Base40(); // (it may be a display buffer itself; any other address is ignored)
-			Picture::LedgerShadow().Write(output, output + 1);
+			Picture::LedgerRecord()->Write(output, output + 1);
 			Picture::StampMade(r.output);
 		}
 	}

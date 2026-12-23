@@ -28,6 +28,39 @@ enum class LedgerRing : uint8_t { None, Graphics, Other };
 inline thread_local LedgerRing t_ledger_ring   = LedgerRing::None; // whose commands this thread translates, to run them
 inline thread_local bool       t_ledger_passed = false;            // the interrupt this thread raises: its ring has passed it
 
+// What the ledger costs: the time of its own calls, the hook around them included, by the thread they are made on. On RECORD, where they are
+// many and short, one call of kLedgerEach is timed; the clock's own time is taken off. Every 600 flips a line, frame_ledger_cost. Not in it:
+// what the native path's scan loses by looking at each draw apart (SafeForms::TargetWatch); that shows only in the scan's own time.
+enum class LedgerThread : uint8_t { Record, Mark, Present };
+inline constexpr uint32_t kLedgerEach = 61; // (a prime: no beat with the commands of a frame)
+void                      LedgerSpent(LedgerThread thread, uint64_t ticks);
+inline thread_local uint32_t t_ledger_untimed = 0; // RECORD's calls since the last timed one
+class LedgerTime {
+public:
+	explicit LedgerTime(LedgerThread thread): m_thread(thread) {
+		if (thread == LedgerThread::Record && ++t_ledger_untimed < kLedgerEach) return;
+		if (thread == LedgerThread::Record) t_ledger_untimed = 0;
+		m_from = __builtin_ia32_rdtsc();
+	}
+	~LedgerTime() {
+		if (m_from != 0) LedgerSpent(m_thread, __builtin_ia32_rdtsc() - m_from);
+	}
+	LedgerTime(const LedgerTime&)            = delete;
+	LedgerTime& operator=(const LedgerTime&) = delete;
+
+private:
+	const LedgerThread m_thread;
+	uint64_t           m_from = 0;
+};
+// The ledger for one call from RECORD, timed: LedgerRecord()->Write(...). The arguments are part of the time.
+class LedgerRecord {
+public:
+	FrameLedgerShadow* operator->() const { return &LedgerShadow(); }
+
+private:
+	LedgerTime m_time {LedgerThread::Record};
+};
+
 inline bool LedgerOn() { return g_ledger_mode != LedgerMode::Off; }
 inline bool LedgerStampOn() { return g_ledger_mode == LedgerMode::Stamp; }
 inline bool LedgerRecords() { return t_ledger_ring == LedgerRing::Graphics; }
@@ -42,7 +75,7 @@ public:
 	}
 	~LedgerPart() {
 		if (m_on) t_ledger_ring = LedgerRing::None;
-		if (m_records) LedgerShadow().End(m_accepted);
+		if (m_records) LedgerRecord()->End(m_accepted);
 	}
 	LedgerPart(const LedgerPart&)            = delete;
 	LedgerPart& operator=(const LedgerPart&) = delete;
@@ -57,6 +90,7 @@ private:
 	bool       m_accepted = false;
 };
 
+void  LedgerTake(uint32_t ctx, uint64_t request);                       // Take, from the thread that raises the flip's interrupt
 Shown LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today); // Compare, and its line to the log; the ledger's answer
 
 } // namespace Picture

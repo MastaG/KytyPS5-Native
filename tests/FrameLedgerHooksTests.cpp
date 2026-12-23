@@ -1,6 +1,7 @@
 // The frame ledger's switch and hooks (graphics/native_gpu/frameLedgerHooks.h): what a part records, with the switch off and on. The switch is
 // read once at start, so the program runs itself again for each of its values.
 #include "graphics/native_gpu/frameLedgerHooks.h"
+#include "graphics/picture/base/base.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -55,6 +56,22 @@ int main(int, char** argv) {
 			if (s.Compare(1000 + i, 0, 0, line, sizeof(line))) counts = line;
 		}
 		Check(counts.find("\"agree\":1,\"differ\":0") != std::string::npos && counts.find("\"opened\":1,") != std::string::npos, "the accepted part alone");
+	}
+	if (LedgerOn()) { // The cost: every 600 flips one line, with the calls of each thread; RECORD's are counted from the timed ones.
+		static std::string cost;
+		LogSetSink([](const char* line) {
+			if (std::string_view(line).find("frame_ledger_cost") != std::string_view::npos) cost = line;
+		});
+		const uint64_t targets[8] = {A};
+		for (uint64_t i = 1; i <= 2 * FrameLedgerShadow::kEvery; i++) {
+			for (uint32_t k = 0; k < kLedgerEach; k++) LedgerRecord()->Draw(targets);
+			if (i > FrameLedgerShadow::kEvery) LedgerTake(Ctx(i), i);
+			(void)LedgerCompare(100000 + i, 0, 0);
+		}
+		Check(cost.find("\"flips\":600,\"record\":{\"calls\":36600,") != std::string::npos, "RECORD's calls");
+		Check(cost.find("\"mark\":{\"calls\":600,") != std::string::npos && cost.find("\"present\":{\"calls\":600,") != std::string::npos, "the others'");
+		LogSetSink(nullptr);
+		std::printf("%s\n", cost.c_str());
 	}
 	std::printf("FrameLedgerHooksTests: ok, KYTY_FRAME_LEDGER=%s\n", v != nullptr ? v : "(unset)");
 	std::fflush(stdout);
