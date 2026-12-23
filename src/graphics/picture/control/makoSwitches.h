@@ -16,7 +16,8 @@
 //   KYTY_MAKO_FG_PACKAGE, _HOST         where the model is: ModelFolder
 //   KYTY_MAKO_FG_HUD_MASK=0             the HUD of a title with a picture without it is interpolated with the scene. On by default since
 //                                       2026-12-18: PPSA38500, no measurable fps cost, n=3
-//   KYTY_MAKO_FG_HUD_DIFF=<lo>,<hi>,<bit>   HudSettings lo and hi (default 1.5 and 3 steps of the format); the third is checked, not used
+//   KYTY_MAKO_FG_HUD_DIFF=<lo>,<hi>     HudSettings lo and hi (default 1.5 and 3 steps of the format). A third value, of a pass that is
+//                                       gone, is let be
 //   KYTY_MAKO_FG_DUMP=<directory>       raw dumps, framegen/mako/dump.h (diagnostic); with it:
 //     _DUMP_AT=<seconds>,...            when (default 90); _DUMP_FRAMES=1..12: how many generations each time (default 3)
 //     _DUMP_TRIGGER=<file>              a dump is due when that file exists (it is deleted), in place of the seconds; looked for once a
