@@ -1,0 +1,12 @@
+// The switches of the FSR 3 frame generator: the KYTY_FRAMEGEN_* variables, read once, as the generator's settings.
+#pragma once
+#include "graphics/picture/framegen/fsr3/settings.h"
+
+namespace Picture::Control {
+
+FrameGen::Fsr3::Settings ReadFsr3Settings(); // from this process's environment
+
+// The same from any set of variables; `variable` gives null for one that is not set.
+FrameGen::Fsr3::Settings ParseFsr3Settings(const char* (*variable)(const char* name));
+
+} // namespace Picture::Control

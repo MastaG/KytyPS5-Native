@@ -309,6 +309,11 @@ list(APPEND picture_tests_src
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/protocol.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/makoSwitches.cpp"
 )
+# Of the folders that need more, the files that do not.
+list(APPEND picture_tests_src
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/fsr3Settings.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/dumpFormat.cpp"
+)
 add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
 target_include_directories(picture_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
 

@@ -1185,12 +1185,17 @@ add_dependencies(kyty_emulator KytyBuildTime)
 configure_macos_guest_address_space(kyty_emulator)
 
 # BC-250 fork: the native HLX upscaler and FSR 3 frame generation (graphics/native_gpu/nativeUpscaler.cpp,
-# graphics/presentation/window/frameGen.cpp, AMD FidelityFX SDK in 3rdparty/fidelityfx). OFF: the plain emulator.
+# graphics/picture/framegen/fsr3, AMD FidelityFX SDK in 3rdparty/fidelityfx). OFF: the plain emulator.
 option(KYTY_NATIVE_UPSCALER "Build the BC-250 native upscaler and FSR 3 frame generation" OFF)
 if(KYTY_NATIVE_UPSCALER AND LINUX)
 	add_subdirectory("${KYTY_THIRD_PARTY_DIR}/fidelityfx" "${CMAKE_CURRENT_BINARY_DIR}/3rdparty/fidelityfx")
 	target_compile_definitions(kyty_emulator PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
 	target_link_libraries(kyty_emulator kyty_fidelityfx)
+	file(GLOB kyty_fsr3_generator_src CONFIGURE_DEPENDS
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/*.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/*.h"
+	)
+	target_sources(kyty_emulator PRIVATE ${kyty_fsr3_generator_src})
 	# The in-process FSR 3.1 upscaler on synthetic frames: GPU time per dispatch, no game (tests/NativeFsr3Bench.cpp).
 	# Runs on the BC-250 only; not part of kyty_tests.
 	find_package(Threads REQUIRED)

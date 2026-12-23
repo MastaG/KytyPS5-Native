@@ -3203,7 +3203,7 @@ bool Presenter::Impl::EnqueueDynamic(Frame& real) {
 	} else {
 		mako.reset();
 		if (fg == nullptr) {
-			fg = std::make_unique<FrameGen::Generator>(window.graphic_ctx);
+			fg = FrameGen::NewGenerator(window.graphic_ctx);
 		}
 	}
 	FgReal r {&real, fg_tick + 1, false, {}};
@@ -3613,7 +3613,7 @@ bool Presenter::Impl::TryFrameGen(Frame& real) {
 		return TryMakoFrameGen(real);
 	}
 	if (fg == nullptr) {
-		fg = std::make_unique<FrameGen::Generator>(window.graphic_ctx);
+		fg = FrameGen::NewGenerator(window.graphic_ctx);
 	}
 	static uint64_t fg_inputs = 0;
 	if (++fg_inputs <= 3 || fg_inputs % 600 == 0) {
