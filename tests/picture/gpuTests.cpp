@@ -179,19 +179,35 @@ PICTURE_TEST(GpuImportRefused) {
 // The map as it was when every place was a constant of its own. A change here moves addresses in the command stream.
 PICTURE_TEST(GpuControlMap) {
 	struct OldProgram {
-		ProgramId id;
-		uint32_t  at, room;
+		ProgramId       id;
+		const uint32_t* words;
+		uint32_t        at, room;
 	};
 	for (const OldProgram& o: std::initializer_list<OldProgram> {
-	         {ProgramId::Pack, 0x0000, 0x100},        {ProgramId::Unpack, 0x0100, 0x100},       {ProgramId::PackRg16f, 0x0200, 0x100},
-	         {ProgramId::UnpackRgb0, 0x0300, 0x100},  {ProgramId::Copy4, 0x0400, 0x100},        {ProgramId::Copy2, 0x0500, 0x100},
-	         {ProgramId::Copy1, 0x0600, 0x100},       {ProgramId::Copy4A0, 0x0700, 0x100},      {ProgramId::FgGuides, 0x0800, 0x800},
-	         {ProgramId::Scale4A0, 0x11000, 0x1000},  {ProgramId::Clear1, 0x12000, 0x100},      {ProgramId::Copy4Scale, 0x12100, 0x100},
-	         {ProgramId::FgHudless, 0x12200, 0x200},  {ProgramId::CalLuma, 0x16800, 0x200},     {ProgramId::Copy4A1, 0x17000, 0x100},
-	         {ProgramId::Copy1Rz, 0x17100, 0x100},    {ProgramId::Despeckle4, 0x17200, 0x200},  {ProgramId::Despeckle4g, 0x17400, 0x400},
-	         {ProgramId::Despeckle4gs, 0x17800, 0x800}, {ProgramId::PssrPack, 0x21000, 0x800}, {ProgramId::PssrTmUnpackA0, 0x23800, 0x200},
-	         {ProgramId::MvUe4, 0x27000, 0x200}}) {
-		CHECK(Get(o.id).at == o.at && Get(o.id).room == o.room);
+	         {ProgramId::Pack, k_upscaler_pack, 0x0000, 0x100},
+	         {ProgramId::Unpack, k_upscaler_unpack, 0x0100, 0x100},
+	         {ProgramId::PackRg16f, k_upscaler_pack_rg16f, 0x0200, 0x100},
+	         {ProgramId::UnpackRgb0, k_upscaler_unpack_rgb0, 0x0300, 0x100},
+	         {ProgramId::Copy4, k_upscaler_copy4, 0x0400, 0x100},
+	         {ProgramId::Copy2, k_upscaler_copy2, 0x0500, 0x100},
+	         {ProgramId::Copy1, k_upscaler_copy1, 0x0600, 0x100},
+	         {ProgramId::Copy4A0, k_upscaler_copy4_a0, 0x0700, 0x100},
+	         {ProgramId::FgGuides, k_upscaler_fg_guides, 0x0800, 0x800},
+	         {ProgramId::Scale4A0, k_upscaler_scale4_a0, 0x11000, 0x1000},
+	         {ProgramId::Clear1, k_upscaler_clear1, 0x12000, 0x100},
+	         {ProgramId::Copy4Scale, k_upscaler_copy4_scale, 0x12100, 0x100},
+	         {ProgramId::FgHudless, k_upscaler_fg_hudless, 0x12200, 0x200},
+	         {ProgramId::CalLuma, k_upscaler_cal_luma, 0x16800, 0x200},
+	         {ProgramId::Copy4A1, k_upscaler_copy4_a1, 0x17000, 0x100},
+	         {ProgramId::Copy1Rz, k_upscaler_copy1_rz, 0x17100, 0x100},
+	         {ProgramId::Despeckle4, k_upscaler_despeckle4, 0x17200, 0x200},
+	         {ProgramId::Despeckle4g, k_upscaler_despeckle4g, 0x17400, 0x400},
+	         {ProgramId::Despeckle4gs, k_upscaler_despeckle4gs, 0x17800, 0x800},
+	         {ProgramId::PssrPack, k_upscaler_pssr_pack, 0x21000, 0x800},
+	         {ProgramId::PssrTmUnpackA0, k_upscaler_pssr_tm_unpack_a0, 0x23800, 0x200},
+	         {ProgramId::MvUe4, k_upscaler_mv_ue4, 0x27000, 0x200},
+	     }) {
+		CHECK(Get(o.id).words.data() == o.words && Get(o.id).at == o.at && Get(o.id).room == o.room);
 	}
 	struct OldSet {
 		SetId    id;
