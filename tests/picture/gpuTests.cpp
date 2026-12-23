@@ -8,10 +8,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <string>
+#include <sys/wait.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 using namespace Picture;
@@ -280,6 +283,33 @@ PICTURE_TEST(GpuControlPageContents) {
 		CHECK(page.Cpu()[0x10014] == 1);
 	}
 	CHECK(FakeKfd::The().freed == 0); // the GPU may read it until the process ends
+}
+
+// The guest's exit() runs static destructors while other threads still translate: what they write must stay an address the GPU can read.
+PICTURE_TEST(GpuKeptBuffersOutliveExit) {
+	FakeKfd::Install();
+	const pid_t child = fork();
+	if (child == 0) {
+		static const ControlPage* page_there   = nullptr;
+		static const OwnedBuffer* buffer_there = nullptr;
+		std::atexit([] { // (registered before the two objects exist, so it runs after their destructors)
+			const ControlPage& page   = *page_there;
+			const OwnedBuffer& buffer = *buffer_there;
+			const bool page_stays     = page.Ready() && page.Va() == FakeKfd::kVa && page.Cpu()[Get(ProgramId::Pack).at] == (k_upscaler_pack[0] & 0xffu);
+			const bool buffer_stays   = buffer.Va() == FakeKfd::kVa && buffer.Size() == 4096 && buffer.Cpu()[0] == 7 && buffer.DupFd() >= 0;
+			_exit(page_stays && buffer_stays && FakeKfd::The().freed == 0 ? 0 : 1);
+		});
+		static ControlPage page;
+		static OwnedBuffer buffer;
+		page_there   = &page;
+		buffer_there = &buffer;
+		buffer.Keep();
+		if (!page.Open({}) || !buffer.Create(4096, false)) _exit(2);
+		buffer.Cpu()[0] = 7;
+		std::exit(3);
+	}
+	int status = 0;
+	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
 PICTURE_TEST(GpuControlPageOpensOnce) { // several threads open it, others look: whoever sees it, sees all of it

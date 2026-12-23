@@ -25,7 +25,7 @@ void SetKfdOps(const KfdOps& ops);
 class OwnedBuffer {
 public:
 	OwnedBuffer() = default;
-	~OwnedBuffer() { Release(); }
+	~OwnedBuffer() { Release(); } // a kept one stays usable: threads that run on during exit() still ask for its address
 	OwnedBuffer(const OwnedBuffer&)            = delete;
 	OwnedBuffer& operator=(const OwnedBuffer&) = delete;
 
@@ -43,7 +43,7 @@ public:
 	void Sync(bool start, bool read_only) const;
 
 private:
-	void Release(); // gives the buffer back, or leaves it where it is when it is kept
+	void Release() const; // gives the buffer back unless it is kept; the fields stay as they are
 	void Forget();
 
 	uint32_t handle_ = 0;
