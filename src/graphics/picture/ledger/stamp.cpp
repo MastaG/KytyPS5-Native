@@ -107,19 +107,36 @@ StampReading ReadStamp(const uint8_t* texels, StampForm form, uint32_t ways) {
 StampCheck::Pair& StampCheck::At(uint64_t flip) {
 	Pair& p = m_pairs[flip % m_pairs.size()];
 	if (p.flip != flip) {
-		if (p.shown) { // (its reading never came)
-			m_counts.no_copy++;
-			Judged();
-		}
-		p = {flip, {}, {}};
+		if (p.shown) NotRead(p); // (64 flips ago: its reading does not come any more)
+		p      = {};
+		p.flip = flip;
 	}
 	return p;
+}
+void StampCheck::NotRead(Pair& p) {
+	m_counts.not_read[static_cast<size_t>(p.copy)]++;
+	p = {};
+	Judged();
 }
 void StampCheck::Names(uint64_t flip, const Shown& shown) {
 	std::lock_guard lock(m_mutex);
 	Pair&           p = At(flip);
 	p.shown           = shown;
-	if (p.reading) Judge(p);
+	if (p.reading) {
+		Judge(p);
+	} else if (p.copy != StampCopy::NotAsked && p.copy != StampCopy::Recorded) {
+		NotRead(p);
+	}
+}
+void StampCheck::Copies(uint64_t flip, StampCopy copy) {
+	std::lock_guard lock(m_mutex);
+	Pair&           p = At(flip);
+	p.copy            = copy;
+	if (copy == StampCopy::Recorded) {
+		m_counts.recorded++;
+	} else if (p.shown) {
+		NotRead(p);
+	}
 }
 void StampCheck::Reads(uint64_t flip, const StampReading& reading) {
 	std::lock_guard lock(m_mutex);
@@ -177,14 +194,18 @@ void StampCheck::Lost(StampReading::What why) {
 }
 void StampCheck::Judged() {
 	if (++m_counts.flips % kEvery != 0) return;
-	const Counts& c = m_counts;
-	char          line[768];
+	const Counts& c        = m_counts;
+	const auto    not_read = [&](StampCopy why) { return c.not_read[static_cast<size_t>(why)]; };
+	char          line[1024];
 	std::snprintf(line, sizeof(line),
 	              "{\"event\":\"frame_stamp\",\"flips\":%" PRIu64 ",\"agree\":%" PRIu64 ",\"differ\":%" PRIu64 ",\"differ_by\":{\"older\":%" PRIu64
 	              ",\"newer\":%" PRIu64 ",\"far\":%" PRIu64 "},\"unreadable\":{\"dim\":%" PRIu64 ",\"blocks\":%" PRIu64 "},\"unstamped\":%" PRIu64
-	              ",\"unnamed\":%" PRIu64 ",\"unnamed_read\":%" PRIu64 ",\"no_copy\":%" PRIu64 ",\"white\":%g,\"way\":\"%s\"}",
+	              ",\"unnamed\":%" PRIu64 ",\"unnamed_read\":%" PRIu64 ",\"copied\":%" PRIu64 ",\"not_read\":{\"not_asked\":%" PRIu64 ",\"no_result\":%" PRIu64
+	              ",\"format\":%" PRIu64 ",\"small\":%" PRIu64 ",\"no_buffer\":%" PRIu64 ",\"no_memory\":%" PRIu64 "},\"white\":%g,\"way\":\"%s\"}",
 	              c.flips, c.agree, c.differ, c.older, c.newer, c.differ - c.older - c.newer, c.dim, c.blocks, c.unstamped, c.unnamed, c.unnamed_read,
-	              c.no_copy, static_cast<double>(White()), m_read_once ? WayName(m_way) : "not read yet");
+	              c.recorded, not_read(StampCopy::NotAsked), not_read(StampCopy::Recorded), not_read(StampCopy::Format), not_read(StampCopy::Small),
+	              not_read(StampCopy::NoBuffer), not_read(StampCopy::NoMemory), static_cast<double>(White()),
+	              m_read_once ? WayName(m_way) : "not read yet");
 	m_lines.emplace_back(line);
 }
 bool StampCheck::Line(std::string* line) {

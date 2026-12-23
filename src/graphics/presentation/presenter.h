@@ -64,8 +64,8 @@ public:
 	void                         SetFrameGuides(Frame& frame, uint64_t boundary);
 	void                         Discard(Frame& frame);
 	// KYTY_FRAME_LEDGER=stamp, GPU thread: small squares of `frame`'s picture (graphics/picture/ledger/stamp.h, the ways `ways`), copied by
-	// `command` behind the frame's own copy and handed to StampRead for this request once the GPU has finished it. Nobody waits for it: with
-	// no host buffer free, or a format stamp.h does not know, nothing is read.
+	// `command` behind the frame's own copy. Those of earlier flips that the GPU has finished are handed to StampRead first. Nobody waits;
+	// what became of this flip's goes to StampCopied.
 	void                         ReadStamp(CommandBuffer& command, Frame& frame, uint64_t request, uint32_t ways);
 
 	// Direct scan-out flips (window/directPresent.h). Null when unavailable: KYTY_DIRECT_PRESENT not 1,

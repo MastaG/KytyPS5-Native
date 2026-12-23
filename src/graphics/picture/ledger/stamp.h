@@ -71,6 +71,46 @@ struct StampReading {
 // `texels`: the squares of StampSquares one after the other. The first way that can be read counts; else what the first one says.
 StampReading ReadStamp(const uint8_t* texels, StampForm form, uint32_t ways);
 
+// What became of the copy of a flip's squares.
+enum class StampCopy : uint8_t {
+	NotAsked, // nobody asked for one: the flip took a way that does not come by there
+	Recorded, // it is in the commands
+	Format,   // the display picture has a format that StampForm does not have
+	Small,    // or is too small, or blank
+	NoBuffer, // every host buffer still waits for the GPU
+	NoMemory, // there is none to be had
+	Count
+};
+// The host buffers of those copies: which are free, and which copies the GPU has finished. One thread. Whoever records the next copy
+// collects the finished ones: nothing else is sure to come by (the renderer's deferred operations run only while Kyty itself draws).
+class StampReads {
+public:
+	static constexpr size_t kBuffers = 8; // more than flips are ever behind
+	struct Read {
+		uint64_t  request = 0, tick = 0;
+		StampForm form = StampForm::Eight;
+		uint32_t  ways = 0;
+		bool      waits = false;
+	};
+	template <class Passed, class Take> void Collect(const Passed& passed, const Take& take) {
+		for (size_t i = 0; i < m_reads.size(); i++) {
+			if (!m_reads[i].waits || !passed(m_reads[i].tick)) continue;
+			m_reads[i].waits = false;
+			take(i, m_reads[i]);
+		}
+	}
+	[[nodiscard]] std::optional<size_t> Free() const {
+		for (size_t i = 0; i < m_reads.size(); i++) {
+			if (!m_reads[i].waits) return i;
+		}
+		return std::nullopt;
+	}
+	void Put(size_t buffer, uint64_t request, uint64_t tick, StampForm form, uint32_t ways) { m_reads[buffer] = {request, tick, form, ways, true}; }
+
+private:
+	std::array<Read, kBuffers> m_reads {};
+};
+
 // ---- Comparing
 // Any thread. A flip is judged once its answer and its reading are both here, in either order.
 class StampCheck {
@@ -80,6 +120,7 @@ public:
 	[[nodiscard]] uint32_t Ways() const { return m_ways.load(std::memory_order_relaxed); }                  // to read next
 
 	void Names(uint64_t flip, const Shown& shown); // the ledger's answer
+	void Copies(uint64_t flip, StampCopy copy);
 	void Reads(uint64_t flip, const StampReading& reading);
 	bool Line(std::string* line); // true: a line for the log; ask again
 
@@ -90,7 +131,9 @@ public:
 		uint64_t dim = 0, blocks = 0;             // stamped, and not readable (StampReading::What)
 		uint64_t unstamped = 0;                   // the ledger names a frame that got no stamp (no place in the commands, or its image refused)
 		uint64_t unnamed = 0, unnamed_read = 0;   // the ledger names none; of these: the picture carries a number
-		uint64_t no_copy = 0;                     // the display buffer's copy was not read
+		uint64_t recorded = 0;                    // flips whose squares were copied
+		// Flips that were not read, by reason; at Recorded: copied, and no reading came.
+		std::array<uint64_t, static_cast<size_t>(StampCopy::Count)> not_read {};
 	};
 	[[nodiscard]] Counts Count() const;
 
@@ -101,10 +144,12 @@ private:
 	struct Pair {
 		uint64_t                    flip = 0;
 		std::optional<Shown>        shown;
+		StampCopy                   copy = StampCopy::NotAsked;
 		std::optional<StampReading> reading;
 	};
 	Pair& At(uint64_t flip);
 	void  Judge(Pair& p);
+	void  NotRead(Pair& p);
 	void  Lost(StampReading::What why);
 	void  Judged();
 

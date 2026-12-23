@@ -39,6 +39,7 @@ inline void StampDrop() {
 
 // The thread that shows pictures, or learns that the GPU has finished a readback.
 void StampNames(uint64_t request, const Shown& shown);
+void StampCopied(uint64_t request, StampCopy copy);
 void StampRead(uint64_t request, const uint8_t* texels, StampForm form, uint32_t ways);
 
 } // namespace Picture

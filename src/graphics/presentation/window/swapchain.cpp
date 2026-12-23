@@ -3065,38 +3065,61 @@ bool Presenter::SourceOnGpu(const ImageInfo& info) const {
 }
 
 void Presenter::ReadStamp(CommandBuffer& command, Frame& frame, uint64_t request, uint32_t ways) {
-	using Picture::StampForm;
-	struct Slot: HostBuffer { // (eight: more than flips are ever behind)
-		const uint8_t*    cpu = nullptr;
-		std::atomic<bool> busy {false};
+	using Picture::StampCopy, Picture::StampForm, Picture::StampReads;
+	struct Memory: HostBuffer {
+		const uint8_t* cpu = nullptr;
 	};
-	static auto* const slots = new std::array<Slot, 8>; // (never freed: an operation may still run at exit)
-	const auto         slot  = std::find_if(slots->begin(), slots->end(), [](const Slot& s) { return !s.busy.load(std::memory_order_acquire); });
-	StampForm          form  = StampForm::Eight;
+	// Never freed: the GPU may still write the last ones when the process ends.
+	static auto* const reads   = new StampReads;
+	static auto* const buffers = new std::array<Memory, StampReads::kBuffers>;
+	auto&              graphics  = m_impl->window.graphic_ctx;
+	auto&              scheduler = m_impl->renderer.GetCommandScheduler();
+	reads->Collect([&](uint64_t tick) { return scheduler.IsFree(tick); },
+	               [&](size_t i, const StampReads::Read& read) {
+		               const Memory& m = (*buffers)[i];
+		               if (!m.coherent) {
+			               vk::MappedMemoryRange range {};
+			               range.memory = m.memory;
+			               range.size   = VK_WHOLE_SIZE;
+			               (void)graphics.device.invalidateMappedMemoryRanges(1, &range);
+		               }
+		               Picture::StampRead(read.request, m.cpu, read.form, read.ways);
+	               });
+	StampForm form = StampForm::Eight;
 	switch (frame.image.format) {
 		case vk::Format::eR8G8B8A8Unorm:
 		case vk::Format::eB8G8R8A8Unorm: break;
 		case vk::Format::eA2B10G10R10UnormPack32:
 		case vk::Format::eA2R10G10B10UnormPack32: form = StampForm::Ten; break;
 		case vk::Format::eR16G16B16A16Sfloat: form = StampForm::Half; break;
-		default: return;
+		default:
+			if (static bool told = false; !std::exchange(told, true)) {
+				std::fprintf(stderr, "presenter: KYTY_FRAME_LEDGER=stamp: the display picture's format %d is not read\n", static_cast<int>(frame.image.format));
+			}
+			return Picture::StampCopied(request, StampCopy::Format);
 	}
 	const auto squares = Picture::StampSquares({frame.image.extent.width, frame.image.extent.height}, ways);
-	if (slot == slots->end() || squares.empty() || frame.blank) {
-		return;
+	if (squares.empty() || frame.blank) {
+		return Picture::StampCopied(request, StampCopy::Small);
 	}
-	auto& graphics = m_impl->window.graphic_ctx;
-	if (slot->cpu == nullptr) {
+	const auto free = reads->Free();
+	if (!free) {
+		return Picture::StampCopied(request, StampCopy::NoBuffer);
+	}
+	Memory& memory = (*buffers)[*free];
+	if (memory.cpu == nullptr) {
 		constexpr uint64_t kBytes = 4ull * Picture::kStampBlocks * Picture::kStampSide * Picture::kStampSide * Picture::StampBytes(StampForm::Half);
-		slot->busy.store(true, std::memory_order_relaxed); // (and stays so, should there be no memory: it is not tried again)
-		if (!MakeHostBuffer(graphics, kBytes, *slot)) {
-			return;
+		static bool        refused = false; // (it is not tried again)
+		if (refused || !MakeHostBuffer(graphics, kBytes, memory)) {
+			refused = true;
+			return Picture::StampCopied(request, StampCopy::NoMemory);
 		}
-		const auto mapped = graphics.device.mapMemory(slot->memory, 0, VK_WHOLE_SIZE);
+		const auto mapped = graphics.device.mapMemory(memory.memory, 0, VK_WHOLE_SIZE);
 		if (mapped.result != vk::Result::eSuccess) {
-			return;
+			refused = true;
+			return Picture::StampCopied(request, StampCopy::NoMemory);
 		}
-		slot->cpu = static_cast<const uint8_t*>(mapped.value);
+		memory.cpu = static_cast<const uint8_t*>(mapped.value);
 	}
 	command.EndRendering();
 	auto cmd = command.Handle();
@@ -3108,7 +3131,7 @@ void Presenter::ReadStamp(CommandBuffer& command, Frame& frame, uint64_t request
 		regions[i].imageOffset      = vk::Offset3D {static_cast<int32_t>(squares[i].x), static_cast<int32_t>(squares[i].y), 0};
 		regions[i].imageExtent      = vk::Extent3D {Picture::kStampSide, Picture::kStampSide, 1};
 	}
-	cmd.copyImageToBuffer(frame.image.image, vk::ImageLayout::eTransferSrcOptimal, slot->buffer, static_cast<uint32_t>(regions.size()), regions.data());
+	cmd.copyImageToBuffer(frame.image.image, vk::ImageLayout::eTransferSrcOptimal, memory.buffer, static_cast<uint32_t>(regions.size()), regions.data());
 	vk::MemoryBarrier2 host {};
 	host.srcStageMask  = vk::PipelineStageFlagBits2::eTransfer;
 	host.srcAccessMask = vk::AccessFlagBits2::eTransferWrite;
@@ -3118,17 +3141,8 @@ void Presenter::ReadStamp(CommandBuffer& command, Frame& frame, uint64_t request
 	to_host.memoryBarrierCount = 1;
 	to_host.pMemoryBarriers    = &host;
 	cmd.pipelineBarrier2(to_host);
-	slot->busy.store(true, std::memory_order_relaxed);
-	m_impl->renderer.GetCommandScheduler().DeferOperation([s = &*slot, device = graphics.device, request, form, ways] {
-		if (!s->coherent) {
-			vk::MappedMemoryRange range {};
-			range.memory = s->memory;
-			range.size   = VK_WHOLE_SIZE;
-			(void)device.invalidateMappedMemoryRanges(1, &range);
-		}
-		Picture::StampRead(request, s->cpu, form, ways);
-		s->busy.store(false, std::memory_order_release);
-	});
+	reads->Put(*free, request, scheduler.CurrentTick(), form, ways);
+	Picture::StampCopied(request, StampCopy::Recorded);
 }
 
 void Presenter::Discard(Frame& frame) {

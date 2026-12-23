@@ -190,12 +190,52 @@ PICTURE_TEST(StampCheckNoAnswer) { // each reason in its count
 	c.Names(3, Of(3)), c.Reads(3, dim);
 	c.Names(4, {NoFrame::WriterNotSeen, false}), c.Reads(4, dim);
 	c.Names(5, {NoFrame::NoCall, false}), c.Reads(5, Number(9));
-	c.Names(6, Of(1));
 	c.Reads(7, Number(1)); // (a flip that was cancelled: nobody asks)
-	c.Names(6 + 64, Of(1)), c.Names(7 + 64, Of(1));
+	c.Names(7 + 64, Of(1));
 	const auto n = c.Count();
-	CHECK(n.dim == 1 && n.blocks == 1 && n.unstamped == 1 && n.unnamed == 2 && n.unnamed_read == 1 && n.no_copy == 1 && n.flips == 6);
+	CHECK(n.dim == 1 && n.blocks == 1 && n.unstamped == 1 && n.unnamed == 2 && n.unnamed_read == 1 && n.flips == 5);
 	CHECK(n.agree == 0 && n.differ == 0);
+}
+PICTURE_TEST(StampCheckNotRead) { // why a flip was not read: each reason in its count, whichever comes first, and once
+	StampCheck c;
+	uint64_t   flip = 0;
+	const auto not_read = [&](StampCopy why) { return c.Count().not_read[static_cast<size_t>(why)]; };
+	for (const StampCopy why: {StampCopy::Format, StampCopy::Small, StampCopy::NoBuffer, StampCopy::NoMemory}) {
+		c.Names(++flip, Of(1)), c.Copies(flip, why);
+		c.Copies(++flip, why), c.Names(flip, Of(1)); // (a copy ahead of the flip)
+		CHECK(not_read(why) == 2);
+	}
+	CHECK(c.Count().flips == 8);
+	c.Names(++flip, Of(1));                                    // nobody asked for a copy
+	c.Names(++flip, Of(1)), c.Copies(flip, StampCopy::Recorded); // copied, and the reading never comes
+	c.Wrote(3), c.Copies(++flip, StampCopy::Recorded), c.Reads(flip, Number(3)), c.Names(flip, Of(3));
+	CHECK(not_read(StampCopy::NotAsked) == 0 && not_read(StampCopy::Recorded) == 0);
+	for (uint64_t i = 9; i <= 11; i++) c.Names(64 + i, Of(1));
+	CHECK(not_read(StampCopy::NotAsked) == 1 && not_read(StampCopy::Recorded) == 1 && c.Count().agree == 1 && c.Count().recorded == 2);
+	while (c.Count().flips < StampCheck::kEvery) c.Names(++flip + 1000, Of(1)), c.Copies(flip + 1000, StampCopy::NoBuffer);
+	const std::string line = Last(c);
+	CHECK(line.find("\"copied\":2,\"not_read\":{\"not_asked\":") != std::string::npos && line.find("\"format\":2,\"small\":2,\"no_buffer\":") != std::string::npos);
+}
+PICTURE_TEST(StampReadsWithoutHelp) { // nothing but the next flip comes by: every copy is read all the same, once, when the GPU is past it
+	StampReads            r;
+	std::vector<uint64_t> read;
+	uint64_t              gpu = 0;
+	const auto            collect = [&] {
+        r.Collect([&](uint64_t tick) { return tick <= gpu; }, [&](size_t, const StampReads::Read& x) { read.push_back(x.request); });
+	};
+	for (uint64_t flip = 1; flip <= 100; flip++) {
+		collect();
+		const auto free = r.Free();
+		CHECK(free.has_value());
+		r.Put(*free, flip, flip, StampForm::Ten, 1);
+		gpu = flip > 2 ? flip - 2 : 0; // (two flips behind)
+	}
+	CHECK(read.size() == 97 && std::is_sorted(read.begin(), read.end()) && read.back() == 97);
+	for (uint64_t flip = 101; const auto free = r.Free(); flip++) r.Put(*free, flip, flip, StampForm::Ten, 1); // the GPU stands: a bound
+	collect();
+	gpu = 1000;
+	collect();
+	CHECK(read.size() == 105 && r.Free().has_value()); // (one was read by the first collect, eight by the second)
 }
 PICTURE_TEST(StampCheckWhite) { // a white the game makes dark: brighter ones in turn, then a darker one, until one is read; that one is kept longer
 	StampCheck c;

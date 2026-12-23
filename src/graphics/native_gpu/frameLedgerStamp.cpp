@@ -120,6 +120,10 @@ void StampNames(uint64_t request, const Shown& shown) {
 	FrameStamp().Names(request, shown);
 	Tell();
 }
+void StampCopied(uint64_t request, StampCopy copy) {
+	FrameStamp().Copies(request, copy);
+	Tell();
+}
 void StampRead(uint64_t request, const uint8_t* texels, StampForm form, uint32_t ways) {
 	FrameStamp().Reads(request, ReadStamp(texels, form, ways));
 	Tell();
