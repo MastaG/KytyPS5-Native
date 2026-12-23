@@ -3,11 +3,13 @@
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/gpu/kfd.h"
+#include "graphics/picture/gpu/lateBuffer.h"
 #include "picture/check.h"
 #include "picture/fakeKfd.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -94,6 +96,67 @@ PICTURE_TEST(GpuBufferLives) {
 		CHECK(b.Create(4096, false));
 	}
 	CHECK(kfd.freed == 2 && kept[0] == 7);
+	OwnedBuffer known; // kept, and its owner knows when it is done with
+	known.Keep();
+	CHECK(known.Create(4096, false));
+	known.Free();
+	CHECK(kfd.freed == 3 && known.Cpu() == nullptr && known.DupFd() == -1);
+	known.Free();
+	CHECK(kfd.freed == 3);
+}
+
+PICTURE_TEST(GpuLateBufferComesAndGoes) {
+	FakeKfd&   kfd = FakeKfd::Install();
+	LateBuffer late;
+	using Phase = LateBuffer::Phase;
+	CHECK(!late.Enter() && late.Number() == 0);
+	late.Close(); // (nothing to do)
+	late.Free();
+	CHECK(late.State() == Phase::None && late.Make(4096) && late.Make(8192) && kfd.created == 1 && late.Number() == 1);
+	{
+		auto       first  = late.Enter();
+		const auto second = std::move(first);
+		CHECK(!first && second && !late.Unused());
+		late.Close();
+		CHECK(late.State() == Phase::Leaving && !late.Enter() && !late.Make(4096));
+	}
+	CHECK(late.Unused());
+	late.Reopen();
+	CHECK(late.Enter());
+	late.Free(); // not closed: it stays
+	CHECK(late.Ready() && kfd.freed == 0);
+	late.Close();
+	late.Free();
+	CHECK(late.State() == Phase::None && kfd.freed == 1);
+	kfd.refuse = true;
+	CHECK(!late.Make(4096) && late.State() == Phase::Failed);
+	late.Close();
+	CHECK(late.State() == Phase::None);
+	kfd.refuse = false;
+	CHECK(late.Make(4096) && late.Number() == 2);
+}
+
+PICTURE_TEST(GpuLateBufferIsNotFreedInUse) { // threads that write to it, one that closes it and takes it away, again and again
+	FakeKfd::Install();
+	LateBuffer               late;
+	std::atomic<bool>        end {false};
+	std::vector<std::thread> users;
+	for (int i = 0; i < 3; i++) {
+		users.emplace_back([&, i] {
+			while (!end.load()) {
+				if (const auto use = late.Enter()) late.Buffer().Cpu()[64 * i]++; // (unmapped memory if it went meanwhile)
+			}
+		});
+	}
+	for (int round = 0; round < 300; round++) {
+		CHECK(late.Make(4096));
+		std::this_thread::yield();
+		late.Close();
+		while (!late.Unused()) std::this_thread::yield();
+		late.Free();
+	}
+	end.store(true);
+	for (auto& user: users) user.join();
 }
 
 PICTURE_TEST(GpuBufferSyncFlags) { // the kernel's numbers: read 1, write 2, end 4

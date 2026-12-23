@@ -25,7 +25,9 @@ void SetKfdOps(const KfdOps& ops);
 class OwnedBuffer {
 public:
 	OwnedBuffer() = default;
-	~OwnedBuffer() { Release(); } // a kept one stays usable: threads that run on during exit() still ask for its address
+	~OwnedBuffer() {
+		if (!keep_) Free(); // (a kept one stays usable: threads that run on during exit() still ask for its address)
+	}
 	OwnedBuffer(const OwnedBuffer&)            = delete;
 	OwnedBuffer& operator=(const OwnedBuffer&) = delete;
 
@@ -34,6 +36,8 @@ public:
 	// From now on no buffer of this object is unmapped or freed. For an owner that cannot tell when the GPU or the presenter has read it
 	// for the last time: freeing it too early is a GPU page fault.
 	void Keep() { keep_ = true; }
+	// Gives it back now, a kept one too: for an owner that does know. Nothing when there is none.
+	void Free();
 
 	[[nodiscard]] uint8_t* Cpu() const { return cpu_; }
 	[[nodiscard]] uint64_t Va() const { return va_; }
@@ -43,7 +47,6 @@ public:
 	void Sync(bool start, bool read_only) const;
 
 private:
-	void Release() const; // gives the buffer back unless it is kept; the fields stay as they are
 	void Forget();
 
 	uint32_t handle_ = 0;
