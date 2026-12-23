@@ -435,6 +435,11 @@ PICTURE_TEST(TaaUnreadFrames) {
 	CHECK(w.Unread(&kExact).frame);
 	usleep(230000);
 	CHECK(!w.Unread(&kExact).frame); // too long since one was read
+	CHECK(w.Frame().frame); // the same where a frame need not be exact: one that stood in does not renew the time
+	usleep(300000);
+	CHECK(w.Unread().frame);
+	usleep(230000);
+	CHECK(!w.Unread().frame);
 }
 
 PICTURE_TEST(TaaReadsAhead) {

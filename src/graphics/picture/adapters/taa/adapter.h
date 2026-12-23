@@ -83,7 +83,7 @@ private:
 	[[nodiscard]] const Gpu::Path&        OutputPath() const;
 	void                                  ObserveOutputs(const UserData&);
 	bool                                  ReadImage(const Run&, unsigned which, CapturedFrame*);
-	bool                                  ReadImages(const Run&, const Route&, CapturedFrame*, std::string* refused);
+	bool                                  ReadImages(const Run&, CapturedFrame*, std::string* refused);
 	bool                                  TakeLastImages(CapturedFrame*);
 	void                                  KeepImages(const CapturedFrame&);
 	bool                                  TakeConverted(CapturedFrame*);

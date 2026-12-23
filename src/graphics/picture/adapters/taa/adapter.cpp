@@ -145,7 +145,7 @@ bool Adapter::ReadImage(const Run& run, unsigned which, CapturedFrame* s) {
 	return true;
 }
 
-bool Adapter::ReadImages(const Run& run, const Route& route, CapturedFrame* s, std::string* refused) {
+bool Adapter::ReadImages(const Run& run, CapturedFrame* s, std::string* refused) {
 	bool reused = false;
 	for (unsigned i = 0; i < 4 && !reused; i++) {
 		if (!ReadImage(run, kImages[i], s)) {
@@ -163,8 +163,7 @@ bool Adapter::ReadImages(const Run& run, const Route& route, CapturedFrame* s, s
 			return false;
 		}
 	}
-	// (an exact route renews the time only by a real read, so that a row of failed ones ends)
-	if (title_.LastPassHasTable() && (route.exact == nullptr || !reused)) KeepImages(*s);
+	if (title_.LastPassHasTable() && !reused) KeepImages(*s); // (only a real read renews their time, so that a row of failed ones ends)
 	return true;
 }
 
@@ -292,7 +291,7 @@ Adapter::Captured Adapter::Capture(const Run& run, const Route& route) {
 	s.keep_taa    = run.ud.Read(taa_.keep_flag, &keep, sizeof(keep)) && keep != 0;
 	if (!run.history.IsNull()) s.raster_history = {.t = run.history, .present = true};
 
-	if (!ReadImages(run, route, &s, &out.refused)) return out;
+	if (!ReadImages(run, &s, &out.refused)) return out;
 	if (taa_.converter && !TakeConverted(&s)) return out;
 	if (route.exact != nullptr) ReadMask(run, *route.exact, &s);
 	if (taa_.rebuilt_motion && !run.ud.Read(taa_.rebuilt_motion->view, s.mv_view.data(), sizeof(s.mv_view))) {
