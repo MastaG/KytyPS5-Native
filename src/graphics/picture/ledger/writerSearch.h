@@ -18,23 +18,9 @@
 #include <vector>
 
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/ledger/shaderStores.h"
 
 namespace Picture {
-
-// Where a shader has a descriptor from: user data register `ud`, then a pointer load at each offset but the last. depth 0: in the registers.
-struct DescriptorPath {
-	uint32_t                ud = 0, depth = 0;
-	std::array<uint32_t, 2> off {};
-	bool                    operator==(const DescriptorPath&) const = default;
-};
-struct ShaderStores { // instructions of one shader that write memory
-	uint64_t                    hash = 0;
-	uint32_t                    images = 0, buffers = 0;
-	uint32_t                    raw = 0;     // through an address, with no descriptor
-	uint32_t                    unknown = 0; // of images and buffers: its code does not show where the descriptor is from
-	std::vector<DescriptorPath> through;     // the others' descriptors, each once
-	[[nodiscard]] bool          Any() const { return images + buffers + raw != 0; }
-};
 
 class WriterSearch {
 public:
