@@ -114,6 +114,7 @@ bool                         FramesAreLocked(); // ("Inside the upscaler" below)
 // What waits, reads or writes a file, or changes something elsewhere has no place under that lock (run/frames.h): `what` is about to.
 void                         NotUnderTheLock(const char* what);
 inline std::function<void()> g_helper_start;
+inline bool                  g_in_the_start = false; // it runs: the threads that it makes are none of the kind
 // A thread that sleeps goes on at once, and no time passes. What the others do meanwhile, at every sleep:
 inline std::function<void()> g_while_asleep;
 // The helper takes the connection and the layout, then refuses: handing images over needs a GPU. The layout is kept.
@@ -146,7 +147,7 @@ int pthread_create(pthread_t* id, const pthread_attr_t* attributes, void* (*run)
 	static const auto real = Golden::TheRealOne("pthread_create", &pthread_create);
 	if (!Golden::g_made_up) return real(id, attributes, run, argument);
 	*id = ++Golden::g_threads; // (not 0: that is a std::thread without a thread)
-	if (Golden::HelperIsStarting() && !Golden::g_helper_start) {
+	if (Golden::HelperIsStarting() && !Golden::g_helper_start && !Golden::g_in_the_start) {
 		Golden::g_helper_start = [=] { run(argument); };
 	}
 	return 0;
@@ -970,7 +971,9 @@ inline void HelperStarts() {
 	g_text += "\n[the helper starts]\n";
 	const auto start = std::exchange(g_helper_start, nullptr);
 	g_sent.clear();
+	g_in_the_start = true;
 	start();
+	g_in_the_start = false;
 	if (g_sent.size() == sizeof(Picture::Upscale::Wire::WireLayout)) {
 		Picture::Upscale::Wire::WireLayout l;
 		std::memcpy(&l, g_sent.data(), sizeof(l));

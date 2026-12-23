@@ -52,6 +52,7 @@ bool Frames::LiveFovWanted() {
 // What stands in the way of any packet now, whatever it holds.
 Pssr::Reason Frames::PacketsClosed(uint32_t render_h, uint32_t output_h) const {
 	const auto run = upscaler_.Session().Now();
+	if (run.phase == Upscale::Phase::Waiting) return Pssr::Reason::Memory;
 	if (run.failed != Upscale::FailedAt::None || Upscale::StopAhead(run)) return Pssr::Reason::Unavailable;
 	if (run.phase == Upscale::Phase::Building) return Pssr::Reason::Layout;
 	if (!Upscale::MayStart(run) || !title_.Switches().helper.room_guard) return Pssr::Reason::None; // (it starts only with room for it)

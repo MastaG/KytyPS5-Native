@@ -68,6 +68,10 @@ bool Session::GiveWay(uint32_t run) {
 	return true;
 }
 
+bool Session::RoomAgain(uint32_t run) {
+	return Tell(Event::RoomAgain, Kind::Game, run) != Act::Ignore;
+}
+
 void Session::NewAttempt() {
 	(void)Tell(Event::NewAttempt);
 }

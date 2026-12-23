@@ -104,6 +104,17 @@ PICTURE_TEST(StatusOfTheRun) {
 		CHECK(Is(with([](auto& f) { f.frame_failed = f.start_failed = f.files_missing = true; }), instead, "stopped by itself"));
 		CHECK(Is(with([](auto& f) { f.frame_failed = f.no_memory = true; }), instead, "not enough memory"));
 		CHECK(Is(with([](auto& f) { f.start_failed = f.files_missing = f.no_memory = true; }), instead, "files are missing"));
+		// It comes back by itself: that is a wait, and no fallback. The player's choice stays, and no dialog opens over the game.
+		for (const bool at_start: {false, true}) {
+			const auto a = with([at_start](auto& f) { (at_start ? f.start_failed : f.frame_failed) = f.no_memory = f.waits_for_room = true; });
+			CHECK(Is(a, instead, kWaitsForMemory, Lasts::Waits));
+			const auto     row = UpscalerRow(UpscalerState(a), std::nullopt, a);
+			const Fallback told {"upscaler", row->asked, row->running, row->why, "kyty", row->waits};
+			CHECK(!FallbackLasting(told) && !BetweenScenes(told));
+			CHECK(FallbackText(told) == "HLX FSR 4.1.2 Lite is waiting: the game needs the memory. It starts by itself when there is enough.");
+		}
+		CHECK(Is(with([](auto& f) { f.start_failed = f.no_memory = f.waits_for_room = f.files_missing = true; }), instead, "files are missing"));
+		CHECK(Is(with([](auto& f) { f.start_failed = f.no_memory = f.waits_for_room = f.gpu_stuck = true; }), instead, "Restart the game"));
 		CHECK(Is(with([](auto& f) { f.start_failed = f.no_memory = true; }), instead, "not enough memory"));
 		CHECK(Is(with([](auto& f) { f.start_failed = true; }), instead, "could not start"));
 		CHECK(Is(with([](auto& f) { f.start_failed = f.gpu_stuck = f.files_missing = true; }), instead, "Restart the game"));

@@ -209,7 +209,7 @@ PICTURE_TEST(WorkerServerHasNoRoom) {
 		CHECK(m.phase == Phase::Draining && m.no_room == !other_choice && m.failed == (other_choice ? FailedAt::None : FailedAt::Frame));
 		g_now += 2;
 		d.Do();
-		CHECK(d.f.session.Now().phase == (other_choice ? Phase::Off : Phase::Failed) && d.f.session.Now().no_room == !other_choice);
+		CHECK(d.f.session.Now().phase == (other_choice ? Phase::Off : Phase::Waiting) && d.f.session.Now().no_room == !other_choice);
 	}
 }
 
@@ -248,8 +248,8 @@ PICTURE_TEST(WorkerGivesWay) {
 	d.Do();
 	CHECK(Notes::The().Take() == "unmap 6, images gone, join, hlx_stopped");
 	const Machine m = d.f.session.Now();
-	CHECK(m.phase == Phase::Failed && m.failed == FailedAt::Frame && m.no_room);
-	CHECK(!d.f.session.Start(Always(Kind::Fsr3), [] { return true; })); // it does not come back by itself
+	CHECK(m.phase == Phase::Waiting && m.failed == FailedAt::Frame && m.no_room);
+	CHECK(!d.f.session.Start(Always(Kind::Fsr3), [] { return true; })); // not before there is room again
 }
 
 // The server is late already, as one is whose memory the kernel has taken. One frame waits for it, not each that is owed; and all gates are open before it is made to

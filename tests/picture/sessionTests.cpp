@@ -127,12 +127,12 @@ PICTURE_TEST(RunFailsToStart) {
 	CHECK(g_last_line == "{\"event\":\"hlx_start_failed\",\"why\":\"layout_status\",\"errno\":0,\"status\":1,\"connect_ms\":0,\"layout_ms\":0,\"limit_ms\":40000}");
 	CHECK(!f.session.Start(Always(Kind::Fsr3), [] { return true; })); // the same choice is not tried again
 	f.session.RefuseForMemory();
-	CHECK(f.session.Now().no_room);
+	CHECK(f.session.Now().no_room && Is(f.session, Phase::Waiting, FailedAt::Start));
 	f.session.NewAttempt();
 	CHECK(Is(f.session, Phase::Off) && !f.session.Now().no_room);
 
 	refuses.status = Wire::kStatusNoRoom; // Kyty's own server: it had too little memory
-	CHECK(!f.Start(refuses) && Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room && Why() == "layout_status");
+	CHECK(!f.Start(refuses) && Is(f.session, Phase::Waiting, FailedAt::Start) && f.session.Now().no_room && Why() == "layout_status");
 	f.session.NewAttempt();
 
 	f.RefusesImages() = true;
@@ -158,7 +158,7 @@ PICTURE_TEST(RunTriesFirst) {
 	for (const int32_t status: {int32_t {Wire::kStatusFailed}, int32_t {Wire::kStatusNoRoom}}) {
 		Notes::The().Take();
 		f.trial_status = status;
-		CHECK(!f.Start() && Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Link() == nullptr);
+		CHECK(!f.Start() && Is(f.session, status == Wire::kStatusNoRoom ? Phase::Waiting : Phase::Failed, FailedAt::Start) && f.session.Link() == nullptr);
 		CHECK(Notes::The().Take() == "hlx_connected, hlx_start_failed, unmap 6, join" && Why() == "trial_status"); // nothing is left of it
 		CHECK(f.session.Now().no_room == (status == Wire::kStatusNoRoom));
 		f.session.NewAttempt();
@@ -264,7 +264,7 @@ PICTURE_TEST(RunFormerStartHasNoRoom) {
 	begin(true);
 	CHECK(Is(f.session, Phase::Off) && !f.session.Now().no_room);
 	begin(false);
-	CHECK(Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room);
+	CHECK(Is(f.session, Phase::Waiting, FailedAt::Start) && f.session.Now().no_room);
 	f.session.NewAttempt();
 	CHECK(!f.session.Now().no_room);
 }
@@ -283,7 +283,7 @@ PICTURE_TEST(RunNewStartHasNoRoom) {
 	f.session.NewAttempt();
 	go = true;
 	CHECK(Soon([&] { return f.session.Now().phase != Phase::Starting; }));
-	CHECK(Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room);
+	CHECK(Is(f.session, Phase::Waiting, FailedAt::Start) && f.session.Now().no_room);
 }
 
 // Another choice is stored just as the start of the former one begins. Whoever stored it saw nothing to stop: Start does.
@@ -521,6 +521,7 @@ PICTURE_TEST(RunHelperEndsAtAFrame) {
         f.session.FrameFailed();
         if (other_choice) f.session.NewAttempt();
         StopNow(f);
+        if (!other_choice) CHECK(f.session.Now().phase == (f.session.Now().no_room ? Phase::Waiting : Phase::Failed));
         const std::string notes = Notes::The().Take();
         no_room                 = f.session.Now().no_room;
         f.session.NewAttempt();
@@ -547,7 +548,7 @@ PICTURE_TEST(RunHelperEndsAtOnce) {
 PICTURE_TEST(RunHelperEndsAtTheLayout) {
 	const HelperHome home;
 	FakeSession      f(home.paths);
-	CHECK(!StartHelperThat(f, "killed at the layout") && Is(f.session, Phase::Failed, FailedAt::Start));
+	CHECK(!StartHelperThat(f, "killed at the layout") && Is(f.session, Phase::Waiting, FailedAt::Start));
 	CHECK(f.session.Now().no_room && Notes::The().Take() == "hlx_spawn, hlx_start_failed, hlx_ended, hlx_killed");
 	f.session.NewAttempt();
 	CHECK(!StartHelperThat(f, "exits at the layout") && !f.session.Now().no_room && Notes::The().Take() == "hlx_spawn, hlx_start_failed, hlx_ended");
@@ -560,7 +561,7 @@ PICTURE_TEST(RunHelperEndsAtTheLayout) {
 PICTURE_TEST(RunHelperEndsAtTheTrial) {
 	const HelperHome home;
 	FakeSession      f(home.paths);
-	CHECK(!StartHelperThat(f, "killed at the trial") && Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room);
+	CHECK(!StartHelperThat(f, "killed at the trial") && Is(f.session, Phase::Waiting, FailedAt::Start) && f.session.Now().no_room);
 	CHECK(Notes::The().Take() == "hlx_spawn, hlx_connected, hlx_start_failed, unmap 6, hlx_ended, hlx_killed");
 	CHECK(g_line_of["hlx_start_failed"].find("\"why\":\"trial_closed\"") != std::string::npos);
 }
@@ -596,7 +597,7 @@ PICTURE_TEST(RunHelperGivesWay) {
 	CHECK(took >= 0 && took < 1 && Notes::The().Count("hlx_server_gone") == 1 && Notes::The().Count("unmap 6") == 0 && Is(f.session, Phase::Draining, FailedAt::Frame));
 	CHECK(Notes::The().Count("hlx_ended") == 0); // (killed by Kyty, not found dead)
 	StopNow(f);
-	CHECK(Is(f.session, Phase::Failed, FailedAt::Frame) && f.session.Now().no_room && Notes::The().Count("unmap 6") == 1);
+	CHECK(Is(f.session, Phase::Waiting, FailedAt::Frame) && f.session.Now().no_room && Notes::The().Count("unmap 6") == 1);
 	f.session.NewAttempt();
 	CHECK(gives_way("does not end", true) >= 0); // the next one as well
 	StopNow(f);
@@ -722,7 +723,7 @@ PICTURE_TEST(RunBuildEndsOtherwise) {
 		d.f.server->Done(0, Wire::kStatusNoRoom);
 		CHECK(Soon([&] { return Is(d.f.session, Phase::Draining, FailedAt::Frame); }) && Notes::The().Count("hlx_build_failed") == 1);
 		const auto m = ends(d);
-		CHECK(m.phase == Phase::Failed && m.no_room);
+		CHECK(m.phase == Phase::Waiting && m.no_room);
 	}
 	{
 		Dlss d;

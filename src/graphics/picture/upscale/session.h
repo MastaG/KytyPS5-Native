@@ -92,6 +92,8 @@ public:
 	// The system has too little memory left for `run` (Machine::generation): it is over, and its server goes at once, before the images. False: that run is over
 	// already, or has not begun.
 	bool GiveWay(uint32_t run);
+	// There is room again for what `run` has lost, or was refused: a frame may start the next one. False: that is over, by another choice.
+	bool RoomAgain(uint32_t run);
 	// The player has made another choice, and it is stored: a failure of the former one no longer counts.
 	void NewAttempt();
 	// GPU work of this moment uses the shared images. A stop waits for a while from the last such moment.

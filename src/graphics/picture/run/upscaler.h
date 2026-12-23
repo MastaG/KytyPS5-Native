@@ -1,16 +1,20 @@
 // The upscaler that runs or starts: which network, the room it needs, the images it is laid out for, its server (upscale/session.h), and the working
 // memory that the game's own FSR 3 lends to the system meanwhile.
 //
-// No lock of its own: Session, SharedImages, LentMemory and FitPolicy have theirs. RECORD asks for a start and never waits; the start's work runs on a
-// thread that the session makes, which also writes what the images are and what the network was told (Images and the questions beside it).
+// Session, SharedImages, LentMemory and FitPolicy have locks of their own; the one here only hands a frame to the watch. RECORD asks for a start and never waits;
+// the start's work runs on a thread that the session makes, which also writes what the images are and what the network was told (Images and the questions beside
+// it). The watch, one more thread, reads what memory there is: for the upscaler that runs, and for one that waits to start again (memory/returnRule.h).
 #pragma once
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <mutex>
+#include <optional>
 #include <string>
 
 #include "graphics/picture/adapters/capturedFrame.h"
@@ -23,6 +27,8 @@
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/gpu/kfd.h"
 #include "graphics/picture/memory/lentMemory.h"
+#include "graphics/picture/memory/pressure.h"
+#include "graphics/picture/memory/returnRule.h"
 #include "graphics/picture/memory/room.h"
 #include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/emulator.h"
@@ -103,6 +109,8 @@ public:
 	}
 	[[nodiscard]] long         HoldsMiB() const { return Upscale::IsUp(session_.Now()) ? holds_mib_.load() : 0; } // the one that runs, as its start asked for it
 	[[nodiscard]] Memory::Took LastTook(Control::UpscalerKind upscaler) const { return took_[static_cast<size_t>(upscaler)].load(); }
+	// It has lost its memory, or was refused it, and may start again within seconds (memory/order.h).
+	[[nodiscard]] bool ComesSoon() const { return comes_soon_.load(std::memory_order_acquire); }
 	void LookForRoom(); // reads /proc
 	void WatchRoom();   // from before the first packet on: LookForRoom now, and then on a thread of its own as long as a packet may start an upscaler
 	Memory::LentMemory&                     GameMemory() { return game_memory_; }
@@ -126,8 +134,16 @@ private:
 	[[nodiscard]] Size                 PacketRender(const Adapters::CapturedFrame& s) const;
 	[[nodiscard]] Upscale::LayoutFacts FactsOf(const Adapters::CapturedFrame& s) const;
 	void                               LogLayout(const Upscale::LayoutFacts& facts, const Upscale::Fit& fit, const Upscale::ImageLayout& layout);
+	struct Lines { // of the images that a start for this frame lays out: what its memory is counted by
+		int render = 0, output = 0;
+	};
+	[[nodiscard]] Lines                LinesFor(const Adapters::CapturedFrame& s) const;
 	bool                               MakeRoom(const Adapters::CapturedFrame& s);
-	void                               WatchRun(uint32_t run);
+	void                               WatchFrom(const Adapters::CapturedFrame& s);
+	void                               Watch();
+	bool                               Look();
+	void                               LookAtTheRun(const Upscale::Machine& run);
+	bool                               LookForItsReturn(const Upscale::Machine& run);
 	void                               BroughtBack(long mib);
 	[[nodiscard]] bool                 GameMemoryFits() const;
 	bool                               SetUp(const Adapters::CapturedFrame& s);
@@ -166,6 +182,21 @@ private:
 	} counted_; // what the table says of the present run. Its start writes it, its end reads it
 	std::array<std::atomic<Memory::Took>, static_cast<size_t>(Control::UpscalerKind::Count)> took_ {}; // the last run of each
 	std::atomic<long>         holds_mib_ {0}; // of the last start that there was room for
+	std::atomic<bool>         comes_soon_ {false};
+	struct Watched {
+		Adapters::CapturedFrame frame; // that asked for the last start: the next one is counted for the like
+		uint32_t                run  = 0;
+		Upscale::Kind           kind = Upscale::Kind::Game;
+		Memory::SecondPressure  pressure;                               // of this run
+		Memory::ReturnRule      back {Memory::ReturnRule::kUpscaler}; // of all runs of this upscaler
+		bool                    lost = false;                           // the rule knows that this run is
+		double                  told = 0;                               // the last log line of its wait
+	};
+	Watched                                watched_; // the watch's own thread's
+	std::once_flag                         watch_started_;
+	std::mutex                             watch_mutex_; // for the next
+	std::condition_variable                watch_wakes_;
+	std::optional<Adapters::CapturedFrame> begins_; // a start has just begun, for this frame
 	std::atomic<long>         most_that_fits_ {std::numeric_limits<long>::max()}; // (Memory::MostThatFits; until it is read nothing is refused, as for unknown figures)
 };
 

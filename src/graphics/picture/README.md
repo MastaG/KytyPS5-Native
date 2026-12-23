@@ -6,7 +6,7 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 |---|---|---|
 | `base/` | the log line, the clock, sizes | 0 |
 | `gpu/` | guest reads, own buffers, the control page with Kyty's programs, command words | 1 |
-| `memory/` | what is free, whether something fits, when the system runs short, which stage takes its memory first and which gives it back first, memory lent back to the system | 1 |
+| `memory/` | what is free, whether something fits, when the system runs short, which stage takes its memory first and which gives it back first, when one that has lost it starts again, memory lent back to the system | 1 |
 | `facts/` | what is known of one executable, as plain data | 1 |
 | `ledger/` | which frame a flip shows, so whose guides it has, and two checks of it: beside the code before it, and by a number in the picture | 2 |
 | `upscale/`, `framegen/` | the two stages; neither knows the other | 3 |
@@ -173,8 +173,9 @@ Rules, checked by `picture_rules_tests` (what still breaks them is listed in `te
 
 Threads. RECORD translates or scans the game's commands; MARK reports the GPU's end marks; PRESENT shows pictures; each stage has one thread of its own.
 A start of the upscaler has another, on which its server also builds its network, for a trial frame, and so has a network that is built again because it is for one
-size (`upscale/networkSize.h`): no frame of the game's is let in meanwhile, so none stands at its gate for it; and while it runs a third looks every 250 ms whether the
-system has too little memory left for it, and until it is known which shader set HLX FSR 4 has taken. Where packets of PSSR lead to it, a fourth reads twice a
+size (`upscale/networkSize.h`): no frame of the game's is let in meanwhile, so none stands at its gate for it. A third, the watch (`run/upscaler`), looks every 250 ms while
+an upscaler starts, runs, or waits for memory, and sleeps at any other time: whether the system has too little memory left for it, whether there is room again for one that
+was lost or refused for that (`memory/returnRule.h`; a frame then starts it as it does the first one), and which shader set HLX FSR 4 has taken. Where packets of PSSR lead to it, a fourth reads twice a
 second whether there is room for a start, as long as one may come.
 What RECORD asks at every pass (`run/record.h`) takes no lock and reads nothing of the game's for a pass that nobody wants, and nearly all of a frame's
 thousands are such: `picture_cost_tests` counts it, for each way there is.

@@ -453,6 +453,11 @@ void Proves(Run::GameRun& run) { // the check of its first frames passes
 	for (int i = 0; i < Adapters::LiveCheck::kPasses; i++) run.title.Complete(TaaFrame());
 	CHECK(run.title.Verified());
 }
+const std::string kWaits = Control::kWaitsForMemory;
+void Leaves(Run::GameRun& run) { // the player goes back to the game's own: nobody looks for room any more
+	run.changes.Apply({.upscaler = UpscalerKind::Game});
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+}
 std::string RowOfUpscaler(Run::GameRun& run) { // as the player reads it: what runs instead, and why; empty: it runs as asked, or nothing is said yet
 	std::this_thread::sleep_for(std::chrono::milliseconds(600)); // (a tick does something every half second)
 	run.notices.Tick();
@@ -490,9 +495,10 @@ PICTURE_TEST(RunTriesTheUpscalerFirst) {
 
 	FakeBoard::g_server.trial_status = Upscale::Wire::kStatusNoRoom; // the network does not fit after all
 	Starts(run);
-	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && session.Now().no_room && FakeBoard::g_images == 0);
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && session.Now().no_room && FakeBoard::g_images == 0);
 	CHECK(FakeBoard::g_server.ended == FakeBoard::g_server.started);
 	FakeBoard::g_server.trial_status = 0;
+	Leaves(run);
 }
 
 namespace {
@@ -711,7 +717,8 @@ PICTURE_TEST(RunDumpsBesideAnUpscaler) {
 	std::filesystem::remove_all(folder);
 }
 
-// The system runs short in play: frame generation gives its memory back first, then the upscaler. The player reads it once, and nothing starts by itself again.
+// The system runs short in play: frame generation gives its memory back first, then the upscaler. The player reads that it waits, and nothing starts while there is
+// too little.
 PICTURE_TEST(RunGivesWay) {
 	const Env kNoCalibration = {{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}};
 	auto&     run        = NewRun(kNoCalibration, "PPSA01341");
@@ -729,7 +736,7 @@ PICTURE_TEST(RunGivesWay) {
 	std::this_thread::sleep_for(std::chrono::milliseconds(600));
 	CHECK(stage.Holds() && session.Running()); // the GPU may still use the guides, and the upscaler waits for the memory that they are
 	CHECK(Soon([&] { stage.FlipPassed(); return !stage.Holds(); }));
-	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }));
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }));
 	CHECK(session.Now().no_room && FakeBoard::g_images == 0 && FakeBoard::g_server.ended == FakeBoard::g_server.started);
 	CHECK(RowOfUpscaler(run).empty()); // it is not known yet what runs instead
 
@@ -737,10 +744,10 @@ PICTURE_TEST(RunGivesWay) {
 	MemoryIs({.available = 224 + 63});
 	run.upscaler.GiveGameMemoryBack(); // (a frame of the game's asks for it)
 	CHECK(Soon([&] { return own.Short(); }) && own.Away()); // it would bring the lack back
-	CHECK(RowOfUpscaler(run) == std::string(Control::kPlainScaling) + ": there was not enough memory for it");
+	CHECK(RowOfUpscaler(run) == std::string(Control::kPlainScaling) + ": " + kWaits);
 	MemoryIs({.available = 224 + 64});
 	CHECK(Soon([&] { run.upscaler.GiveGameMemoryBack(); return !own.Away(); }));
-	CHECK(RowOfUpscaler(run) == "Game's own: there was not enough memory for it");
+	CHECK(RowOfUpscaler(run) == "Game's own: " + kWaits);
 	const int starts = FakeBoard::g_server.started;
 	for (int i = 0; i < 50; i++) {
 		CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()}) != Adapters::Admission::Starts);
@@ -748,6 +755,7 @@ PICTURE_TEST(RunGivesWay) {
 	}
 	CHECK(FakeBoard::g_server.started == starts);
 	run.changes.SetFrameGen(FrameGenMode::Off);
+	Leaves(run);
 
 	auto& unguarded = NewRun({{"KYTY_HLX_MEMORY_GUARD", "0"}});
 	MemoryIs({.available = 20});
@@ -846,7 +854,8 @@ PICTURE_TEST(RunCountsWhatItLaysOut) {
 
 	MemoryIs({.available = takes + 63}); // and not a MiB less
 	Starts(run);
-	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && session.Now().no_room);
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && session.Now().no_room);
+	Leaves(run);
 
 	// Where it works at the last pass (PPSA38500 at a preset) its picture is 4K, or what the player asks for; the TAA's own output is the render size there.
 	auto& last = NewRun({});
@@ -920,11 +929,31 @@ PICTURE_TEST(RunStartsAgainWhereItRan) {
 	auto& own = run.upscaler.GameMemory();
 	MemoryIs({.available = 247, .swappable = 62});
 	Starts(run);
-	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && session.Now().no_room && own.Away());
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && session.Now().no_room && own.Away());
 	CHECK(RowOfUpscaler(run).empty()); // (plain scaling, for a moment)
 	run.upscaler.GiveGameMemoryBack();
 	CHECK(Soon([&] { return !own.Away(); }) && !own.Short() && Memory::ReadSystemMemory(true).available == 80);
-	CHECK(RowOfUpscaler(run) == "Game's own: there was not enough memory for it");
+	CHECK(RowOfUpscaler(run) == "Game's own: " + kWaits);
+	Leaves(run);
+}
+
+// It waits for more than there is, and the player takes a smaller render size: the wait is for what that needs, from now on.
+PICTURE_TEST(RunWaitsForWhatIsChosenNow) {
+	auto&      run     = NewRun({{"KYTY_UPSCALER_FIT", "1"}});
+	auto&      session = run.upscaler.Session();
+	const long large = run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1440, 2160), small = run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1080, 2160);
+	CHECK(small + 128 < large + 64);
+	run.choices.Change([](Control::Choices& c) { c.upscaler = UpscalerKind::Fsr3; });
+	MemoryIs({.available = small + 128});
+	FakeBoard::g_server.there = true;
+	run.frames.StartWorker();
+	CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()}) == Adapters::Admission::Starts);
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }));
+	std::this_thread::sleep_for(std::chrono::milliseconds(600));
+	CHECK(!run.frames.StageFacts().upscaler_soon);
+	run.changes.Apply({.render = {{.preset = Preset::Performance, .level = run.choices.LevelOf(Preset::Performance)}}});
+	CHECK(Soon([&] { return run.frames.StageFacts().upscaler_soon; }, 1000) && Soon([&] { return session.Off(); }, 7000)); // (5 s: this has not been tried)
+	Leaves(run);
 }
 
 // A packet may start an upscaler where there is room for it. RECORD goes by figures that a thread of Kyty's own reads as long as such a start may come; the

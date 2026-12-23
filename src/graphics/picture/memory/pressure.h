@@ -31,8 +31,8 @@ private:
 // The same for the upscaler, which goes second (memory/order.h): not while frame generation has memory, for that is asked the same question and goes. What is
 // left then is looked at anew. Should it stay for kForTheFirst all the same, with the system as short as before, the upscaler goes.
 //
-// It does not come back by itself, so it asks for more than one look at next to nothing, and a stall alone does not end it: that is an average of 10 s, which
-// stays high after a standstill when the memory is there again, and none above 3 was ever logged to set a mark by.
+// Its way back is a start of seconds, and the picture changes twice (memory/returnRule.h), so it asks for more than one look at next to nothing, and a stall alone
+// does not end it: that is an average of 10 s, which stays high after a standstill when the memory is there again, and none above 3 was ever logged to set a mark by.
 class SecondPressure {
 public:
 	static constexpr int kForTheFirst = 20; // checks: 5 s

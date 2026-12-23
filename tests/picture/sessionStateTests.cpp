@@ -9,7 +9,7 @@ using namespace Picture::Upscale;
 
 namespace {
 
-// (NoRoom, which only adds a word to a failure, and GiveWay, which is a failure with that word, have tests of their own.)
+// (NoRoom, which only adds a word to a failure, GiveWay, which is a failure with that word, and what comes of it, Waiting and RoomAgain, have tests of their own.)
 constexpr Event kEvents[] = {Event::StartAsked,  Event::StopAsked, Event::NewAttempt, Event::StartDone, Event::StartFailed,
                              Event::FrameFailed, Event::Drained, Event::StopDone, Event::BuildAsked, Event::BuildDone, Event::BuildFailed};
 
@@ -134,7 +134,14 @@ PICTURE_TEST(SessionFormerRunIsIgnored) {
 	}
 }
 
-// "Not enough memory" is said of the present choice or not at all: it comes and goes with what counts for that, and changes nothing else.
+// A state of a run that is told of the choice, once it has failed for lack of memory: the same, but that its end is a wait.
+Machine ForMemory(Machine m) {
+	m.no_room = true;
+	if (m.phase == Phase::Failed) m.phase = Phase::Waiting;
+	return m;
+}
+
+// "Not enough memory" is said of the present choice or not at all: it comes and goes with what counts for that, and changes nothing but how the run ends.
 PICTURE_TEST(SessionNoRoomIsTheChoices) {
 	for (const Machine& from: kStates) {
 		Machine told = from;
@@ -144,8 +151,7 @@ PICTURE_TEST(SessionNoRoomIsTheChoices) {
 			Machine   then = from, after = told;
 			const Act act  = Step(then, e, 5, Kind::HlxDlss);
 			CHECK(Step(after, e, 5, Kind::HlxDlss) == act);
-			then.no_room = told.no_room && CountsForTheChoice(then);
-			CHECK(after == then);
+			CHECK(after == (told.no_room && CountsForTheChoice(then) ? ForMemory(then) : then));
 		}
 		Machine former = from;
 		CHECK(Step(former, Event::NoRoom, 4) == Act::Ignore && former == from);
@@ -167,6 +173,32 @@ PICTURE_TEST(SessionGivesWay) {
 		m = from;
 		CHECK(Step(m, Event::GiveWay, 4) == Act::Ignore && m == from);
 	}
+}
+
+// Lost or refused for lack of memory: it waits, and only the word that there is room again, or another choice, lets a frame start one. To the others it is as one
+// that has failed.
+PICTURE_TEST(SessionWaitsForRoom) {
+	const Machine starting = ForMemory(kStarting), draining = ForMemory(kDrainingBad), lost = ForMemory(kNoFrame), refused = ForMemory(kNoStart);
+	const auto    after    = [](Machine m, Event e) {
+		CHECK(Step(m, e, 5) != Act::Unexpected);
+		return m;
+	};
+	CHECK(lost.phase == Phase::Waiting && refused.phase == Phase::Waiting);
+	CHECK(after(starting, Event::StartFailed) == refused && after(ForMemory(kStoppingBad), Event::StopDone) == lost);
+	CHECK(after(kNoFrame, Event::NoRoom) == lost); // (the word can come after the end)
+	for (const Machine& m: {lost, refused}) {
+		CHECK(!MayStart(m) && !StopNeeded(m, true) && !IsUp(m) && !StopAhead(m) && !Busy(m, true) && GameUpscales(m, true) && CountsForTheChoice(m));
+		for (const Event e: kEvents) CHECK(e == Event::NewAttempt || OfARun(e) || after(m, e) == m);
+		CHECK(after(m, Event::NoRoom) == m && after(m, Event::NewAttempt) == kOff && after(m, Event::RoomAgain) == kOff);
+		Machine former = m;
+		CHECK(Step(former, Event::RoomAgain, 4) == Act::Ignore && former == m);
+	}
+	for (const Machine& m: kStates) {
+		Machine same = m;
+		CHECK(Step(same, Event::RoomAgain, 5) == Act::Ignore && same == m);
+	}
+	Machine once = draining;
+	CHECK(Step(once, Event::RoomAgain, 5) == Act::Ignore && once == draining); // not before its end
 }
 
 PICTURE_TEST(SessionQuestions) {
