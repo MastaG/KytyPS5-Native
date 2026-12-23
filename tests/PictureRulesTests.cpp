@@ -270,21 +270,20 @@ private:
 
 // ---- The rules ----
 void Includes(const std::string& line, const std::string& name, Found& found) {
-	static const std::regex kInclude("^\\s*#\\s*include\\s+[\"<]([^\">]+)[\">]"), kVendors("^(FidelityFX|vulkan)/");
+	static const std::regex kInclude("^\\s*#\\s*include\\s*([\"<])([^\">]+)[\">]"), kSystems("^[^/]*$|^(sys|linux|drm|nlohmann)/");
 	std::smatch             m;
 	if (!std::regex_search(line, m, kInclude)) return;
-	const std::string header = m[1];
+	const std::string header = m[2];
 	const int         layer = LayerOf(name), of = LayerOf(header);
 	if (header.starts_with(kPicture)) {
 		if (of < 0 || of > layer) found["include " + name]++;
-	} else if ((line.find('"') != std::string::npos || std::regex_search(header, kVendors)) && !MayInclude(name, header) &&
-	           (layer != kRun || kRunOwnsItsState)) {
+	} else if ((m[1] == "\"" || !std::regex_search(header, kSystems)) && !MayInclude(name, header) && (layer != kRun || kRunOwnsItsState)) {
 		found["outside " + name]++;
 	}
 }
 
 void Scan(const std::string& text, const std::string& name, Found& found, bool run_owns = kRunOwnsItsState) {
-	static const std::regex kTitle("PPSA[0-9]{5}", std::regex::icase);
+	static const std::regex kTitle("PPSA[0-9]{5}", std::regex::icase), kGetenv("\\b(secure_)?getenv\\b");
 	const std::string       code  = CodeOf(text);
 	const int               layer = LayerOf(name);
 	const bool              ours = name.starts_with(kPicture), reads_environment = BelowPicture(name).starts_with("control/") && name.ends_with(".cpp");
@@ -293,7 +292,7 @@ void Scan(const std::string& text, const std::string& name, Found& found, bool r
 	int                n = 0;
 	for (std::string l, c; std::getline(lines, l) && std::getline(codes, c); n++) {
 		if (ours) Includes(l, name, found);
-		if (!reads_environment && c.find("getenv(") != std::string::npos) found["getenv " + name]++;
+		if (!reads_environment && std::regex_search(c, kGetenv)) found["getenv " + name]++;
 		if (name != kGeneratedCatalog && std::regex_search(l.substr(0, l.find("//")), kTitle)) found["title " + name]++; // (strings count, comments do not)
 	}
 	if (n > kFileLines) found["lines " + name] = n;
@@ -337,11 +336,14 @@ int OwnFailures() {
         {"graphics/picture/control/a.cpp", "#include \"graphics/presentation/window/makoVariant.h\"\n", {{"outside " + control, 1}}},
         {"graphics/picture/framegen/mako/a.h", "#include \"graphics/host_gpu/graphicContext.h\"\n#include <vector>\n", {}},
         {"graphics/picture/framegen/a.h", "#include \"graphics/host_gpu/graphicContext.h\"\n#include <vulkan/vulkan.h>\n", {{"outside graphics/picture/framegen/a.h", 2}}},
+        {"graphics/picture/ledger/a.h", "#include <graphics/native_gpu/nativeUpscaler.h>\n#include <graphics/picture/upscale/a.h>\n#include <sys/mman.h>\n#include <a.h>\n",
+         {{"include " + ledger, 1}, {"outside " + ledger, 1}}},
         {"graphics/picture/ledger/a.h", "#include \"graphics/picture/upscale/a.h\"\n#include \"graphics/picture/gpu/a.h\"\n", {{"include " + ledger, 1}}},
         {"graphics/picture/control/a.cpp", "#include \"graphics/picture/run/a.h\"\n", {{"include " + control, 1}}},
         {"graphics/picture/other/a.h", "int F();\n", {{"layer graphics/picture/other/a.h", 1}}},
         // 2
         {"graphics/picture/ledger/a.h", "/* getenv(\n getenv( */ inline int F() { return getenv(\"A\") != nullptr; } // getenv(\n", {{"getenv " + ledger, 1}}},
+        {"graphics/picture/ledger/a.h", "const char* F() { return std::getenv (\"A\"); }\nauto* const kRead = &secure_getenv;\nint my_getenv_count();\n", {{"getenv " + ledger, 2}}},
         {"graphics/picture/control/a.h", "inline int F() { return getenv(\"A\") != nullptr; }\n", {{"getenv graphics/picture/control/a.h", 1}}},
         {"graphics/picture/control/a.cpp", "int F() { return getenv(\"A\") != nullptr; }\n", {}},
         {"graphics/picture/run/a.cpp", "int F() { return getenv(\"A\") != nullptr; }\n", {{"getenv " + run, 1}}},
