@@ -2,7 +2,8 @@
 // the screen, with the frame pacing on and off (KYTY_FRAMEGEN_PACE): the first has to be the same to the nanosecond.
 //
 // The real videoOut.cpp with its present thread, on a clock that only its sleep moves. The game of these tests waits for what it is told, as a title does,
-// so that one difference would become many. What videoOut.cpp names and this never calls is not linked (nativeGpu.cmake).
+// so that one difference would become many. With VRR, where the vblanks come with the frames, there is no other way to compare with: there every vblank and
+// every frame is held against the rules of vrr.h. What videoOut.cpp names and this never calls is not linked (nativeGpu.cmake).
 #define KYTY_COMMON_PROFILER_H_
 #define KYTY_PROFILER_BLOCK(...)
 #define KYTY_PROFILER_FUNCTION(...)
@@ -34,23 +35,26 @@ struct World {
 	PaceMode mode       = PaceMode::Midway;
 	uint32_t display_hz = 120;
 	bool     vrr = false, framegen = false;
+	bool     follows = false; // from its start the vblanks follow the frames (Vrr::Active); it may change (g_follows)
 	int      cap = -1; // the player's flip rate, chosen before the port is opened (KYTY_FLIP_RATE); -1: the title's own
 	// The game: how long each frame takes (ms), its flip rate (-1: it never asks for one), how many of its flips may wait; what it does besides.
 	std::function<double(int)>       cost;
 	int                              frames = 300, rate = 0, waiting = 2;
 	int                              slow   = 0; // of the frames that go out between two vblanks, one in so many takes 22 ms to hand over
 	bool                             gpu    = true; // its flips are released by the GPU, else by a call
+	std::map<int, double>            rest;       // before it begins that frame it does nothing for so many milliseconds, and no flip is pending
 	std::map<int, std::function<void()>> then;      // before its flip of that number
 	std::map<int, std::function<void()>> at;        // after so many milliseconds
 
 	std::vector<Told>  told;
 	std::vector<Shown> shown;
+	std::vector<int64_t> asked, ready; // when each frame's flip was asked for, and when the frame was done
 	int                made = 0, discarded = 0, between = 0;
 	[[nodiscard]] int64_t Refresh(const Shown& s) const { return std::llround(static_cast<double>(s.at - shown[0].at) * 1e-9 * display_hz); } // (the first is at a vblank)
 };
 World*                         g = nullptr;
 std::atomic<int64_t>           g_now {0};
-std::atomic<bool>              g_waits {false}, g_go {false}, g_end {false};
+std::atomic<bool>              g_waits {false}, g_go {false}, g_end {false}, g_follows {false};
 Libs::VideoOut::VideoOutDriver* g_driver = nullptr;
 const char*                    g_case   = "";
 alignas(64) std::byte          g_nothing[1 << 16]; // stands for the parts that are only passed on
@@ -81,16 +85,23 @@ struct Game {
 	int      frame = 0;
 	int64_t  done  = -1; // when the frame it works on is ready; -1: it waits for a flip
 	uint64_t request = 0;
+	int64_t  rests   = 0; // until then
 
 	static VideoOutConfig& Port() { return *g_driver->State().Get(1); }
 	static void Say(std::string what) { if (!g_end) g->told.push_back({g_now, std::move(what)}); }
 	void Begin() {
-		if (done >= 0 || frame >= g->frames) return;
+		if (done >= 0 || frame >= g->frames || g_now < rests) return;
 		VideoOutFlipStatus status;
 		CHECK(VideoOutGetFlipStatus(1, &status) == 0);
 		if (status.flipPendingNum >= g->waiting) return;
+		if (const auto it = g->rest.find(frame); it != g->rest.end() && status.flipPendingNum == 0) {
+			rests = g_now + static_cast<int64_t>(it->second * kMs);
+			g->rest.erase(it);
+			return;
+		}
 		if (const auto it = g->then.find(frame); it != g->then.end()) it->second();
 		CHECK(ReserveFlipRequest(g_driver->State(), 1, frame % 3, VIDEO_OUT_FLIP_MODE_VSYNC, frame, g->gpu ? FlipRequestSource::GpuEop : FlipRequestSource::Cpu, request) == 0);
+		g->asked.push_back(g_now);
 		done = g_now + static_cast<int64_t>(g->cost(frame) * kMs);
 	}
 	void Work() {
@@ -102,6 +113,7 @@ struct Game {
 			}
 			(void)g_driver->PrepareFlip(request, buffer);
 			g_driver->CompleteFlip(request);
+			g->ready.push_back(g_now);
 			done = -1;
 			frame++;
 		}
@@ -117,20 +129,30 @@ struct Game {
 	}
 };
 Game g_game;
+void Step(int64_t until) { // to the next moment at which the game has something to do, `until` at the latest
+	int64_t next = std::min(until, (g_now / kMs + 1) * kMs);
+	if (g_game.done >= 0) next = std::clamp<int64_t>(g_game.done, g_now, next);
+	g_now = next;
+	g_game.Work();
+	if (g_now % kMs == 0) {
+		if (const auto it = g->at.find(static_cast<int>(g_now / kMs) - 1000); it != g->at.end()) it->second();
+		g_game.Look();
+	}
+	if (g_game.frame >= g->frames && g_game.Port().flip_status.flipPendingNum == 0) g_end = true;
+}
 void Pass(int64_t nanos) { // the time passes, and the game with it
 	const int64_t until = g_now + nanos;
-	while (!g_end && g_now < until) {
-		int64_t next = std::min(until, (g_now / kMs + 1) * kMs);
-		if (g_game.done >= 0) next = std::clamp<int64_t>(g_game.done, g_now, next);
-		g_now = next;
-		g_game.Work();
-		if (g_now % kMs == 0) {
-			if (const auto it = g->at.find(static_cast<int>(g_now / kMs) - 1000); it != g->at.end()) it->second();
-			g_game.Look();
-		}
-		if (g_game.frame >= g->frames && g_game.Port().flip_status.flipPendingNum == 0) g_end = true;
-	}
+	while (!g_end && g_now < until) Step(until);
 }
+void Pause() { // of the real time
+	const timespec some {0, 200000};
+	syscall(SYS_nanosleep, &some, nullptr);
+}
+void WaitForTheGame() { // until the port is open
+	g_waits = true;
+	while (!g_go) Pause();
+}
+constexpr int64_t kLate = 50000; // so much later than asked for a wait ends
 } // namespace
 
 namespace Common {
@@ -140,16 +162,25 @@ namespace Thread {
 bool IsMainThread() { return true; }
 int  GetThreadIdUnique() { return 1; }
 void SleepNano(uint64_t nanos) { // the present thread's
-	const auto pause = [] {
-		const timespec ms {0, 200000};
-		syscall(SYS_nanosleep, &ms, nullptr);
-	};
-	g_waits = true;
-	while (!g_go) pause();
-	Pass(static_cast<int64_t>(nanos) + 50000); // a wait ends a little late
-	if (g_end) pause(); // (until the driver is taken down)
+	WaitForTheGame();
+	Pass(static_cast<int64_t>(nanos) + kLate);
+	if (g_end) Pause(); // (until the driver is taken down)
 }
 } // namespace Thread
+// The present thread's with VRR, for the queue or the time. It returns whenever the game may have done something, as a condition variable may.
+bool CondVar::WaitFor(Mutex* mutex, uint32_t micros) {
+	mutex->Unlock();
+	WaitForTheGame();
+	if (const int64_t until = g_now + static_cast<int64_t>(micros) * 1000; !g_end) {
+		Step(until);
+		if (g_now == until) Pass(kLate);
+	} else { // (until the driver is taken down: the present thread looks for that when its time is over)
+		Pause();
+		g_now = until;
+	}
+	mutex->Lock();
+	return true;
+}
 } // namespace Common
 
 namespace Libs::LibKernel {
@@ -188,8 +219,8 @@ void         FgAddDisplayBuffer(uint64_t, uint64_t) {}
 namespace Libs::VideoOut {
 namespace Vrr {
 void     Start() {}
-bool     Active() { return false; }
-bool     InUseOnDisplay() { return g->vrr; }
+bool     Active() { return g_follows; }
+bool     InUseOnDisplay() { return g->vrr || g_follows; }
 uint32_t DisplayHz() { return g->display_hz; }
 void     SetPegged(bool) {}
 } // namespace Vrr
@@ -252,6 +283,8 @@ RenderContext&   Presenter::Renderer() const noexcept { return *reinterpret_cast
 bool             Presenter::PresentPendingFrame() { return false; }
 bool             Presenter::FixedRefresh(int, double) { return false; }
 double           Presenter::PendingSlotIn() { return std::numeric_limits<double>::infinity(); }
+double           Presenter::PendingFrameIn(double) { return std::numeric_limits<double>::infinity(); }
+bool             Presenter::FrameGenDynamic() { return false; }
 bool             Presenter::FrameGenTick() { return false; }
 void             Presenter::ClearLayer(int) {}
 DirectPresenter* Presenter::Direct() const noexcept { return nullptr; }
@@ -283,6 +316,7 @@ World Play(World w, PaceMode mode) {
 	g_game = {};
 	g_now  = 1000 * kMs;
 	g_waits = g_go = g_end = false;
+	g_follows              = w.follows;
 	Graphics::Presenter          presenter(*reinterpret_cast<Graphics::WindowContext*>(g_nothing));
 	{
 		// (the present thread's first vblank comes at once; it then waits in SleepNano until the port is open)
@@ -297,7 +331,7 @@ World Play(World w, PaceMode mode) {
 		(void)g_driver->State().Close(1);
 		g_video_out_driver.reset();
 	}
-	CHECK(w.made == static_cast<int>(w.shown.size()) + w.discarded);
+	CHECK(w.made == static_cast<int>(w.shown.size()) + w.discarded && w.made == static_cast<int>(w.ready.size()));
 	return w;
 }
 
@@ -344,6 +378,163 @@ std::function<double(int)> Even(double ms) {
 }
 std::function<double(int)> Between(double low, double high, unsigned seed) {
 	return [=](int i) { return low + (high - low) * static_cast<double>(std::mt19937(seed + static_cast<unsigned>(i))()) / 4294967295.0; };
+}
+
+// ---- VRR (vrr.h) ----
+struct Events {
+	std::vector<int64_t>  at;
+	std::vector<uint64_t> what; // the flip's argument, the vblank's number
+};
+Events Of(const World& w, int queue) {
+	Events e;
+	for (const Told& t: w.told) {
+		uint64_t what = 0;
+		int      of   = 0;
+		if (std::sscanf(t.what.c_str(), "event %*u of queue %d: %" SCNu64, &of, &what) != 2 || of != queue) continue;
+		e.at.push_back(t.at);
+		e.what.push_back(what);
+	}
+	return e;
+}
+constexpr int64_t kPeriod = 1000000000 / 60, kLongest = 1000000000 / 48;
+constexpr int64_t kSlack  = 2 * kLate + 100000; // (videoOut.cpp allows a tenth of a millisecond itself)
+
+// All frames, in order, once, and the title is told of each when it is on the screen.
+void ShownOnce(const World& w, bool early = false) { // `early`: one may be there before its flip (earlyFrame.h)
+	const Events flips = Of(w, 11);
+	CHECK(static_cast<int>(w.shown.size()) == w.frames && w.discarded == 0 && flips.at.size() == w.shown.size());
+	for (size_t i = 0; i < w.shown.size(); i++) {
+		CHECK(w.shown[i].frame == static_cast<int>(i) && flips.what[i] == i);
+		CHECK(w.shown[i].at >= w.ready[i] && (flips.at[i] == w.shown[i].at || (early && flips.at[i] > w.shown[i].at && flips.at[i] - w.shown[i].at < kPeriod)));
+	}
+}
+// The vblanks: numbered without a gap, a millisecond apart at least, a period at most, or, while a flip is pending, the longest that the display holds a picture.
+int VblanksKeep(const World& w) {
+	const Events vblanks = Of(w, 12);
+	int          held    = 0;
+	CHECK(vblanks.at.size() > 100 && Of(w, 13).at.size() - vblanks.at.size() <= 1);
+	for (size_t i = 1; i < vblanks.at.size(); i++) {
+		const int64_t gap = vblanks.at[i] - vblanks.at[i - 1], due = vblanks.at[i - 1] + kPeriod;
+		CHECK(vblanks.what[i] == vblanks.what[i - 1] + 1);
+		CHECK(gap >= kMs - 1000 && gap <= kLongest + kSlack);
+		if (gap <= kPeriod + kSlack) continue;
+		held++;
+		bool pending = false;
+		for (size_t f = 0; f < w.shown.size() && w.asked[f] <= due + kSlack; f++) pending = pending || w.shown[f].at > due;
+		CHECK(pending);
+	}
+	return held;
+}
+// A frame is on the screen as soon as it is ready and its turn has come: after the one before it, by the flip rate and by the display's highest refresh.
+void ShownWhenReady(const World& w, const std::function<int(size_t)>& rate) {
+	for (size_t i = 1; i < w.shown.size(); i++) {
+		const int64_t turn = w.shown[i - 1].at + std::max((rate(i) + 1) * kPeriod, static_cast<int64_t>(1000000000 / w.display_hz));
+		CHECK(w.shown[i].at >= turn - 101000);
+		CHECK(w.shown[i].at <= std::max(turn, w.ready[i]) + kMs + kSlack); // (two vblanks are a millisecond apart)
+	}
+}
+World Follow(const char* name, World w) {
+	g_case    = name;
+	w.follows = true;
+	return Play(w, PaceMode::Midway);
+}
+void VrrFollowsTheFrames() {
+	int held = 0;
+	for (const auto& [name, cost]: {std::pair {"VRR: 52 frames a second", Even(1000 / 52.0)}, {"VRR: 45 to 61", Between(16.4, 22.2, 1)}, {"VRR: faster than the title's vblanks", Even(5)},
+	                                {"VRR: 25 to 125", Between(8, 40, 3)}}) {
+		for (const int waiting: {1, 2, 3}) {
+			for (const int rate: {0, 1, 2}) {
+				const World w = Follow(name, {.cost = cost, .rate = rate, .waiting = waiting, .gpu = waiting != 2});
+				ShownOnce(w);
+				ShownWhenReady(w, [rate](size_t) { return rate; });
+				held += VblanksKeep(w);
+			}
+		}
+	}
+	CHECK(held > 100);
+	// A display that takes no two pictures so close as the title's vblanks: a vblank may come between, and shows nothing.
+	const World slow = Follow("VRR: a 40 Hz display", {.display_hz = 40, .cost = Even(5)});
+	ShownOnce(slow);
+	ShownWhenReady(slow, [](size_t) { return 0; });
+	// A title that asks for no flip has its vblanks a period apart.
+	World rests {.cost = Even(12)};
+	for (int i = 5; i < 300; i += 20) rests.rest[i] = 90;
+	const World rested = Follow("VRR: nothing pending", rests);
+	ShownOnce(rested);
+	(void)VblanksKeep(rested);
+	const Events vblanks = Of(rested, 12);
+	for (size_t f = 1; f < rested.shown.size(); f++) {
+		if (rested.asked[f] - rested.shown[f - 1].at < 80 * kMs) continue;
+		CHECK(std::count_if(vblanks.at.begin(), vblanks.at.end(), [&](int64_t at) { return at > rested.shown[f - 1].at && at <= rested.shown[f - 1].at + 84 * kMs; }) == 5);
+	}
+	// The flip rate changes while frames wait. (A frame has the rate that holds when it goes out.)
+	World            changes {.cost = Between(14, 24, 5), .waiting = 2};
+	std::vector<std::pair<int64_t, int>> rates {{0, 0}};
+	for (int i = 10; i < 300; i += 13) {
+		changes.then[i] = [i, &rates] {
+			CHECK(VideoOutSetFlipRate(1, i % 3) == 0);
+			rates.emplace_back(g_now, i % 3);
+		};
+	}
+	const World changed = Follow("VRR: the flip rate changes", changes);
+	ShownOnce(changed);
+	(void)VblanksKeep(changed);
+	ShownWhenReady(changed, [&](size_t i) {
+		int rate = 0;
+		for (const auto& [at, to]: rates) rate = at < changed.shown[i].at ? to : rate;
+		return rate;
+	});
+}
+// VRR comes and goes while the title runs, at any point of a vblank: every frame is shown once, in order, no vblank is left out, and without VRR they come a
+// period apart again, whatever the frames do.
+void VrrComesAndGoes() {
+	for (const bool pace: {true, false}) {
+		for (unsigned seed = 0; seed < 12; seed++) {
+			g_case = "VRR comes and goes";
+			World w {.follows = seed % 2 != 0, .cost = seed % 3 == 0 ? Even(9) : Between(12, 30, 20 + seed), .rate = static_cast<int>(seed % 4 == 3), .waiting = 1 + static_cast<int>(seed % 3)};
+			std::vector<int64_t> changes {0};
+			for (int at = 200; at < 9000; at += 230 + static_cast<int>(std::mt19937(seed * 100 + static_cast<unsigned>(at))() % 97)) {
+				w.at[at] = [&changes] {
+					g_follows = !g_follows;
+					changes.push_back(g_now);
+				};
+			}
+			const World played = Play(w, pace ? PaceMode::Midway : PaceMode::Off);
+			ShownOnce(played, pace);
+			const Events vblanks = Of(played, 12);
+			int          even    = 0;
+			for (size_t i = 2; i < vblanks.at.size(); i++) {
+				const int64_t gap = vblanks.at[i] - vblanks.at[i - 1];
+				CHECK(vblanks.what[i] == vblanks.what[i - 1] + 1 && gap <= kLongest + kPeriod);
+				const auto last    = std::upper_bound(changes.begin(), changes.end(), vblanks.at[i]) - 1; // the change before it; the first is the start
+				const bool follows = w.follows != ((last - changes.begin()) % 2 != 0);
+				if (follows || *last >= vblanks.at[i - 2]) continue;
+				CHECK(std::abs(gap - kPeriod) <= kSlack);
+				even++;
+			}
+			CHECK(even > 100);
+		}
+	}
+}
+// The port is closed while frames wait: nothing of the former port is shown or told, and the vblanks go on. (Closed between a vblank and its flip, by another
+// thread, is not played: for that there is m_vrr_skip_serial.)
+void VrrAndAClosedPort() {
+	for (int at = 1000; at < 1060; at++) {
+		g_case = "VRR: closed";
+		World w {.follows = true, .cost = Between(16.4, 22.2, 9), .waiting = 2};
+		w.at[at] = [] {
+			(void)g_driver->State().Close(1);
+			Open();
+			g_game.done = -1; // (what it was at is lost)
+			g_game.Begin();
+		};
+		const World  played = Play(w, PaceMode::Midway);
+		const Events flips  = Of(played, 11);
+		CHECK(flips.at.size() == played.shown.size());
+		for (size_t i = 1; i < played.shown.size(); i++) CHECK(played.shown[i].frame > played.shown[i - 1].frame);
+		const Events vblanks = Of(played, 12);
+		for (size_t i = 5; i < vblanks.at.size(); i++) CHECK(vblanks.at[i] - vblanks.at[i - 5] > 2 * kPeriod);
+	}
 }
 } // namespace
 
@@ -429,6 +620,9 @@ int main() {
 		on_screen += static_cast<int>(paced.shown.size() - before.shown.size());
 	}
 	CHECK(on_screen > 5);
+	VrrFollowsTheFrames();
+	VrrComesAndGoes();
+	VrrAndAClosedPort();
 	std::puts("VideoOutTitleTests: ok");
 	return 0;
 }
