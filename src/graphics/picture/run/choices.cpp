@@ -118,9 +118,9 @@ int Choices::LinesWith(const Control::Settings& s) const {
 	const int lines = Control::TargetLines(s, Titles::kFullLines);
 	return lines < static_cast<int>(Titles::LevelSize(s.level).h) ? Titles::kFullLines : lines; // (Upscale::OutputNote::KeptForRender)
 }
-int Choices::RenderLinesWith(const Control::Settings& s) {
+Control::Sizes Choices::SizesWith(const Control::Settings& s) const {
 	const auto level = Titles::LevelSize(s.level);
-	return level.h != 0 ? static_cast<int>(level.h) : Titles::kFullLines;
+	return {level.h != 0 ? static_cast<int>(level.h) : Titles::kFullLines, LinesWith(s)};
 }
 int Choices::PassLines() const {
 	const auto seen = LastOutput();

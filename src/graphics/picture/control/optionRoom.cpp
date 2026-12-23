@@ -10,14 +10,12 @@
 namespace Picture::Control {
 
 namespace {
-using Titles::kFullLines;
-using Kind = RenderResolution::Kind;
-
-// The backends that fix the render size of a whole start, or can. The others move it while the game runs, and an upscaler keeps room for the largest.
+// The backends that fix the render size of a whole start. What the others render at in the next one nobody knows.
 bool FixesSize(const TitleCaps& caps) {
-	return caps.backend == Backend::Table || caps.backend == Backend::Mode || caps.backend == Backend::Tier || (caps.backend == Backend::None && caps.preset_rows);
+	return caps.backend == Backend::Table || caps.backend == Backend::Mode || caps.backend == Backend::Tier || caps.preset_rows;
 }
-std::vector<int> LargestFirst(std::vector<int> heights) {
+std::vector<int> LargestFirst(std::vector<int> heights, int most) {
+	std::erase_if(heights, [most](int h) { return h > most; });
 	std::sort(heights.begin(), heights.end(), std::greater<>());
 	return heights;
 }
@@ -27,9 +25,9 @@ bool TakesOutput(const TitleCaps& caps, int output, int render_h) {
 	return std::find(caps.outputs_kyty.begin(), caps.outputs_kyty.end(), output) != caps.outputs_kyty.end() && (render_h <= output || caps.output_caps_render);
 }
 
-int OptionRoom::NeedMiB(UpscalerKind upscaler, const Sizes& at) const {
+int OptionRoom::NeedMiB(UpscalerKind upscaler, const Sizes& at, bool fit) const {
 	if (upscaler == UpscalerKind::Game || !(caps_.profile || caps_.PssrOnly())) return 0;
-	const int counted = UpscalerNeedMiB(upscaler, at.render_h, at.output_h, at.fit);
+	const int counted = UpscalerNeedMiB(upscaler, at.render_h, at.output_h, fit);
 	return counted < 0 ? -1 : static_cast<int>(Memory::CountedAgain(counted, mem_.took[static_cast<size_t>(upscaler)]));
 }
 int OptionRoom::ShortBy(UpscalerKind upscaler, int need) const {
@@ -37,87 +35,75 @@ int OptionRoom::ShortBy(UpscalerKind upscaler, int need) const {
 	return std::max(0, need - (mem_.budget_mib - (upscaler == UpscalerKind::Game ? mem_.own_mib : 0)));
 }
 
-// The render size of a mapped table is applied together with the upscaler, and before it. (A share of the mode's best size is not: that is looked for first.)
-Sizes OptionRoom::Now() const {
-	Sizes at {mem_.render_h, mem_.output_h, mem_.fit};
-	if (caps_.backend == Backend::Table && render_.when == When::Apply) {
-		if (want_.render.kind == Kind::Game) at.render_h = kFullLines;
-		if (want_.render.kind == Kind::Fixed && want_.render_h > 0) at.render_h = want_.render_h;
-	}
-	return at;
+Sizes OptionRoom::Applied(int output) const {
+	return {mem_.staged.render_h, caps_.output_live ? Titles::TargetLines(true, output, caps_.output_h) : mem_.staged.output_h};
+}
+// What runs has its memory, whatever is left beside it, and keeps it unless it has to start again for larger images.
+bool OptionRoom::GoesOn(UpscalerKind upscaler, int output) const {
+	return upscaler == mem_.upscaler && NeedMiB(upscaler, Applied(output), mem_.fit) <= NeedMiB(upscaler, mem_.now, mem_.fit);
 }
 
-// "Upscale to" is for a render size that is fixed, for the PSSR path, and for an engine that takes the output itself (Choices::OutputUnused): any other game
-// writes its own size.
-Sizes OptionRoom::Next(const Rows& rows) const {
-	Sizes at {.fit = rows.fit};
-	at.render_h      = !FixesSize(caps_) ? mem_.render_h : rows.render_h > 0 ? rows.render_h : kFullLines;
-	const bool fixed = at.render_h < kFullLines;
-	const int  own   = caps_.pass_output_h > 0 && !fixed ? caps_.pass_output_h : caps_.output_h;
-	at.output_h      = Titles::TargetLines(true, fixed || pssr_ || caps_.output_live ? rows.output : 0, own);
-	if (fixed && at.output_h < at.render_h && !caps_.output_caps_render) at.output_h = own;
-	return at;
+int OptionRoom::RowHeight() const {
+	return want_.render.kind == RenderResolution::Kind::Fixed || want_.render.kind == RenderResolution::Kind::Scale ? want_.render_h : 0;
 }
-
-// The first that makes room, with as little changed as can be: the largest output below the one chosen, the largest render size, and only then the row that sizes the
-// upscaler's memory to the job, without which the sizes do not count.
-std::optional<OptionRoom::Way> OptionRoom::WayOut(UpscalerKind upscaler, const Rows& rows) const {
-	const Sizes      chosen = Next(rows);
-	std::vector<Way> ways;
-	if (!Pinned(RowKey::Output)) {
-		for (const int h: LargestFirst(caps_.outputs_kyty)) {
-			if (h < chosen.output_h && TakesOutput(caps_, h, rows.render_h)) ways.push_back({.output = h});
-		}
+// With one of these two rows changed to `to` and `from` (0: as it is, the output then `output`). In this start where that takes effect in it, else in the next one: of
+// that the sizes are known only where the render size is fixed by its row, and where the picture is not a packet's or that of a pass of the game's. None: not
+// known, or the title does not take that output.
+std::optional<int> OptionRoom::NeedWith(UpscalerKind upscaler, int output, int to, int from) const {
+	const bool this_start = (from == 0 || (render_.when == When::Apply && mem_.render_counts)) && (to == 0 || caps_.output_live);
+	const int  lines      = to > 0 ? to : output;
+	Sizes      at         = Applied(lines);
+	if (!this_start) {
+		if (!FixesSize(caps_) || want_.source == Source::Pssr || caps_.PssrOnly() || caps_.pass_output_h > 0) return std::nullopt;
+		at = {RowHeight(), Titles::TargetLines(true, lines, caps_.output_h)};
 	}
-	if (FixesSize(caps_) && render_.reason.empty() && !Pinned(RowKey::Render)) {
-		for (const int h: LargestFirst(caps_.render_heights)) {
-			if (h < chosen.render_h) ways.push_back({.render_h = h});
-		}
-	}
-	const auto makes_room = [&](const Way& way) {
-		const Rows with {way.output > 0 ? way.output : rows.output, way.render_h > 0 ? way.render_h : rows.render_h, rows.fit || way.fit};
-		return ShortAt(upscaler, Next(with)) == 0 || WorksNow(upscaler, way);
+	if (from > 0) at.render_h = from;
+	if (at.render_h <= 0 || (to > 0 && !TakesOutput(caps_, to, at.render_h))) return std::nullopt;
+	if (!this_start && at.output_h < at.render_h && !caps_.output_caps_render) at.output_h = caps_.output_h;
+	return NeedMiB(upscaler, at, this_start ? mem_.fit : want_.fit);
+}
+// What is chosen already, where that is for the next start and does it. Else the largest output, else the largest render size, else the largest of both together; none
+// above what is chosen.
+std::string OptionRoom::Way(UpscalerKind upscaler, int output, int beside) const {
+	const int  fixed   = OptionIndex(RowKey::Render, "fixed");
+	const bool renders = !Pinned(RowKey::Render) && render_.reason.empty() && render_.options[static_cast<size_t>(fixed)].ok;
+	const auto to      = Pinned(RowKey::Output) ? std::vector<int> {} : LargestFirst(caps_.outputs_kyty, output > 0 ? output : caps_.output_h);
+	const auto from    = renders ? LargestFirst(caps_.render_heights, RowHeight() > 0 ? RowHeight() : Titles::kFullLines) : std::vector<int> {};
+	const auto fits    = [&](int out, int in) {
+		const auto need = NeedWith(upscaler, output, out, in);
+		return need && *need >= 0 && ShortBy(upscaler, *need + beside) == 0;
 	};
-	if (const auto it = std::find_if(ways.begin(), ways.end(), makes_room); it != ways.end()) return *it;
-	if (rows.fit || !caps_.profile || Pinned(RowKey::Fit)) return std::nullopt;
-	for (auto& way: ways) way.fit = true;
-	ways.insert(ways.begin(), {.fit = true});
-	const auto it = std::find_if(ways.begin(), ways.end(), makes_room);
-	return it != ways.end() ? std::optional(*it) : std::nullopt;
-}
-// Whether the size that makes room is there without another start of the game, and then does.
-bool OptionRoom::WorksNow(UpscalerKind upscaler, const Way& way) const {
-	Sizes at = Now();
-	if (way.fit) return false;
-	if (way.render_h > 0) {
-		if (caps_.backend != Backend::Table || render_.when != When::Apply) return false;
-		at.render_h = way.render_h;
-	} else {
-		if (!caps_.output_live || mem_.upscaler == UpscalerKind::Game) return false; // (the engine is told of it only beside an upscaler of Kyty's)
-		at.output_h = way.output;
+	const auto named = [](int out, int in) {
+		const auto row = [](RowKey k, int h) { return h > 0 ? std::string(RowName(k)) + "=" + std::to_string(h) : std::string(); };
+		return row(RowKey::Output, out) + (out > 0 && in > 0 ? "," : "") + row(RowKey::Render, in);
+	};
+	if (fits(output, RowHeight()) && (output > 0 || RowHeight() > 0)) return named(output, RowHeight());
+	for (const int out: to) {
+		if (fits(out, 0)) return named(out, 0);
 	}
-	return ShortAt(upscaler, at) == 0;
+	for (const int in: from) {
+		if (fits(0, in)) return named(0, in);
+	}
+	for (const int out: to) {
+		for (const int in: from) {
+			if (fits(out, in)) return named(out, in);
+		}
+	}
+	return "";
 }
 
-OptionRoom::Answer OptionRoom::For(UpscalerKind upscaler) const {
-	Answer    answer {.at = Now()};
-	const int now = ShortAt(upscaler, answer.at);
-	if (now == 0 || upscaler == UpscalerKind::Game || upscaler == mem_.upscaler) return answer; // (what runs has its memory)
-	const Rows  rows {want_.output, want_.render.kind == Kind::Fixed || want_.render.kind == Kind::Scale ? want_.render_h : 0, want_.fit};
-	const Sizes next = Next(rows);
-	const int   then = ShortAt(upscaler, next);
-	if (then == 0) return {.from = From::NextStart, .at = next};
-	if (then < now) answer.at = next;
-	answer.short_by = std::min(now, then);
-	const auto way  = WayOut(upscaler, rows);
-	answer.from     = way ? From::WithAnotherSize : From::Never;
-	if (!way) return answer;
-	const auto add = [&answer](RowKey row, int value) { answer.way += (answer.way.empty() ? "" : ",") + std::string(RowName(row)) + "=" + std::to_string(value); };
-	if (way->fit) add(RowKey::Fit, 1);
-	if (way->output > 0) add(RowKey::Output, way->output);
-	if (way->render_h > 0) add(RowKey::Render, way->render_h);
-	answer.way_now = WorksNow(upscaler, *way);
-	return answer;
+OptionRoom::Wait OptionRoom::For(UpscalerKind upscaler, int output) const {
+	if (upscaler == UpscalerKind::Game || GoesOn(upscaler, output)) return {};
+	const int short_by = ShortBy(upscaler, NeedMiB(upscaler, Applied(output), mem_.fit));
+	return short_by > 0 ? Wait {short_by, Way(upscaler, output, 0)} : Wait {};
+}
+OptionRoom::Wait OptionRoom::ForFrameGen(FrameGenMode mode, int mib) const {
+	// (one that is for the next start leaves in place what runs)
+	const auto beside = caps_.PssrOnly() ? mem_.upscaler : For(want_.upscaler).short_by == 0 ? want_.upscaler : UpscalerKind::Game;
+	const int  need   = NeedMiB(beside, Applied(want_.output), mem_.fit);
+	if (mib < 0 || need < 0 || (mode == mem_.framegen && GoesOn(beside, want_.output))) return {};
+	const int short_by = ShortBy(beside, need + mib);
+	return short_by > 0 ? Wait {short_by, beside == UpscalerKind::Game ? "" : Way(beside, want_.output, mib)} : Wait {};
 }
 
 } // namespace Picture::Control

@@ -100,7 +100,7 @@ public:
 	// What an upscaler takes at these heights: by image-options.json, "memory", or by what it took when it last ran here. -1: not known.
 	[[nodiscard]] long NeedMiB(Control::UpscalerKind upscaler, int render_h, int output_h) const;
 	// Whether it fits beside the title. `given_back`: what goes back before it starts. Reads /proc.
-	Memory::Room       RoomFor(Control::UpscalerKind upscaler, int render_h, int output_h, long given_back, const char* where) const;
+	Memory::Room       RoomFor(Control::UpscalerKind upscaler, int render_h, int output_h, long given_back) const;
 	// The same for a start at a packet, nothing given back, by the last figures that LookForRoom has read: RECORD asks it, which reads no file. At most half a
 	// second old while such a start may come (WatchRoom). The start itself asks RoomFor once more.
 	[[nodiscard]] bool RoomSeen(Control::UpscalerKind upscaler, int render_h, int output_h) const {

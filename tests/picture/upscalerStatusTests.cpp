@@ -267,9 +267,9 @@ PICTURE_TEST(StatusRefusal) {
 	f.runs        = false;
 	auto       at = UpscalerRow(UpscalerState(f), refusal.Get(), f);
 	CHECK(at && at->running == "Game's own" && at->waits);
-	refusal.Set(UpscalerKind::HlxDlss, kNoMemoryNow);
+	refusal.Set(UpscalerKind::HlxDlss, kNotInTheFiles);
 	at = UpscalerRow(UpscalerState(f), refusal.Get(), f);
-	CHECK(at && at->asked == "HLX DLSS (Model E)" && at->running == "HLX FSR 4.1.2 Lite" && at->why == kNoMemoryNow && !at->waits);
+	CHECK(at && at->asked == "HLX DLSS (Model E)" && at->running == "HLX FSR 4.1.2 Lite" && at->why == kNotInTheFiles && !at->waits);
 	f.pssr = true;
 	CHECK(UpscalerRow(UpscalerState(f), refusal.Get(), f)->running == "HLX FSR 4.1.2 Lite");
 	f.pssr     = false;

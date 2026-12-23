@@ -137,7 +137,8 @@ TitleCaps Plain() {
 }
 
 Plan R(const TitleCaps& c, const ImageSettings& s, int budget = -1, bool hdr = false) {
-	return Resolve(c, s, DisplayState {hdr, 60}, MemBudget {.budget_mib = budget, .render_h = s.render_h > 0 ? s.render_h : 2160, .fit = s.fit});
+	const Sizes at {s.render_h > 0 ? s.render_h : 2160, 2160};
+	return Resolve(c, s, DisplayState {hdr, 60}, MemBudget {.budget_mib = budget, .now = at, .staged = at, .fit = s.fit});
 }
 
 void CatalogMatchesJson() {
@@ -526,7 +527,7 @@ void MemoryBlock() {
 	CHECK(UpscalerMiB(UpscalerKind::HlxDlss, 2160, 1800, true) == 907); // 1800 counts as 2160
 	CHECK(UpscalerMiB(UpscalerKind::HlxDlss, 2160, 1440, true) == 545); // render above the output: the output's row
 	CHECK(UpscalerMiB(UpscalerKind::Game, 1080, 2160, true) == -1);
-	// A known budget greys what does not fit, with the MiB over it; unknown budgets never do.
+	// What does not fit in a known budget says so, with the MiB over it, and can be chosen all the same.
 	const TitleCaps c = Ppsa38500();
 	ImageSettings   s;
 	s.render_h = 1080;
@@ -535,9 +536,8 @@ void MemoryBlock() {
 	Plan p     = R(c, s, 400);
 	CHECK(p.upscaler_mib == 350 && p.kyty_mib == 350);
 	CHECK(Ok(p, RowKey::Upscaler, "fsr3"));
-	CHECK(Why(p, RowKey::Upscaler, "hlx_dlss_e") == "memory:+375");
-	CHECK(ReasonText("memory:+375") == "Not enough memory: 375 MB short");
-	CHECK(Ok(p, RowKey::FrameGen, "fsr3") && O(p, RowKey::FrameGen, "fsr3").memory == "memory_waits:+472"); // (it can be chosen all the same)
+	CHECK(Ok(p, RowKey::Upscaler, "hlx_dlss_e") && O(p, RowKey::Upscaler, "hlx_dlss_e").memory.front() == "memory_waits:+375");
+	CHECK(Ok(p, RowKey::FrameGen, "fsr3") && O(p, RowKey::FrameGen, "fsr3").memory.front() == "memory_waits:+472");
 	CHECK(Ok(p, RowKey::Source, "pssr") && O(p, RowKey::Source, "pssr").mib == 660); // (for the next start: what is free now says nothing of that)
 	p = R(c, s, -1);
 	CHECK(Ok(p, RowKey::Upscaler, "hlx_dlss_e") && O(p, RowKey::Upscaler, "hlx_dlss_e").mib == 775);
@@ -546,7 +546,7 @@ void MemoryBlock() {
 	CHECK(MemoryLine(p, nullptr).find("650 MB left") != std::string::npos);
 	// An upscaler that is not measured: no figure for it nor for what is chosen beside it. It is judged by the one that a start counts it as. The sum says it is partial.
 	p = R(c, s, 100);
-	CHECK(Why(p, RowKey::Upscaler, "hlx_fsr4_full") == "memory:+471" && Why(p, RowKey::Upscaler, "hlx_fsr4") == "memory:+471");
+	CHECK(O(p, RowKey::Upscaler, "hlx_fsr4_full").memory.front() == "memory_waits:+471" && O(p, RowKey::Upscaler, "hlx_fsr4").memory.front() == "memory_waits:+471");
 	CHECK(O(p, RowKey::Upscaler, "hlx_fsr4_full").mib == -1 && !p.mib_partial);
 	s.upscaler = UpscalerKind::HlxFull;
 	p          = R(c, s, 1000);

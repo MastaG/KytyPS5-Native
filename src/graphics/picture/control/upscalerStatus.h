@@ -21,7 +21,6 @@ inline constexpr const char* kUnusable       = "it can't use the picture of this
 inline constexpr const char* kFirstScene     = "it starts with the game's first 3D scene";
 inline constexpr const char* kNoSceneNow     = "it finds no 3D scene in the game's picture now";
 inline constexpr const char* kLearnsPicture  = "Kyty is learning this game's picture, about a minute of play";
-inline constexpr const char* kNoMemoryNow    = "there is not enough memory for it right now";
 inline constexpr const char* kPacketsUnknown = "Kyty hasn't learned this game's PSSR picture yet";
 inline constexpr const char* kSizeMoves      = "it is built for one render size, and the game keeps changing it";
 inline constexpr const char* kNewSize        = "it is being built again for another render size";

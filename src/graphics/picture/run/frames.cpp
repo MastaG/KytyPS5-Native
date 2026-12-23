@@ -295,7 +295,7 @@ void Frames::FollowRenderSize(Size render, bool whole) {
 	if (auto& written = title_.Written(); written.TwoModes()) {
 		from = written.Now();
 		if (written.Follow(seen)) to = seen;
-	} else if (title_.Switches().taa.follow_size && title_.Plan().applied && title_.Verified()) {
+	} else if (title_.FollowsSize() && title_.Verified()) {
 		const auto now = choices_.Now();
 		event          = "composite_follow_live";
 		from           = now.level;

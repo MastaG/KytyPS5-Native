@@ -27,8 +27,8 @@ public:
 	MenuRoom(const MenuRoom&)            = delete;
 	MenuRoom& operator=(const MenuRoom&) = delete;
 
-	// The menu, for each picture of it. Without figures of the last seconds nothing is known: so says the first call, and Changes tells when there are some.
-	Control::MemBudget     Now();
+	// The menu, for each picture of it. `staged`: with this Render resolution row (`render`, `render_h`) once it is applied. Without figures of the last seconds nothing is known: so says the first call, and Changes tells when there are some.
+	Control::MemBudget     Now(const Control::ImageSettings* staged = nullptr);
 	[[nodiscard]] uint32_t Changes() const { return changes_.load(std::memory_order_acquire); } // worth another picture of the menu
 
 private:

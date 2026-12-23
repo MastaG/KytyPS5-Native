@@ -45,8 +45,7 @@ public:
 	void FirstPacketTaken(); // told by Frames, on RECORD
 
 private:
-	enum class By : uint8_t { Player, Start };
-	void ApplyNow(const Control::Change& asked, By by = By::Player);
+	void ApplyNow(const Control::Change& asked);
 	void SetFrameGenNow(Control::FrameGenMode mode);
 	bool StartFrameGen(Control::FrameGenMode mode, unsigned choices);
 	void SetFrameGenWhenSlow(Control::FrameGenMode mode, unsigned choices, const std::atomic<int>& frames);

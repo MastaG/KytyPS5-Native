@@ -52,14 +52,14 @@ const char* WhenText(When w);
 const char* WhenKey(When w); // as in the plan file
 
 // Why an option is off, as a code of the catalog's `reasons`; some carry a part after a colon:
-//   memory:+<MiB>             there is that much memory too little for it
-//   memory_fits:+<MiB>@<lines>:<row>=<value>[,<row>=<value>]   the same, at that output height; there is room with those rows
-// or what the memory there is means for one that is not off:
-//   memory_next:<lines>       no room now; from the next start on, at that output height
-//   memory_waits:+<MiB>       it starts by itself once there is that much more
 //   needs:<row>=<value>       another row must have that value first
 //   not_with:<row>=<value>    another row's value blocks it
 //   missing:<what>            files that are not on this PC
+// Or what the memory there is now means for one that is not off (optionRoom.h):
+//   memory_waits:+<MiB>       it starts by itself once there is that much more
+//   memory_size:+<MiB>        so does the upscaler, at this size
+//   memory_fits:<row>=<height>[,<row>=<height>]   with these there would be room now
+//   memory_instead:<row>=<value>   what runs now does not run either until then
 // The hint for a code ("Works only with Upscaler: Game's own"); an unknown code is returned as it is.
 std::string ReasonText(const std::string& code);
 

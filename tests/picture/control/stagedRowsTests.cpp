@@ -29,14 +29,14 @@ PICTURE_TEST(StagedRowsSizeBeforeTheUpscaler) {
 	CHECK(done == "framegen off, ");
 }
 
-// What is greyed is left out, with its reason.
+// What is greyed is left out, with its reason. A lack of memory is none.
 PICTURE_TEST(StagedRowsLeaveOutWhatIsOff) {
 	TitleCaps c;
 	c.profile = c.fg_guides = c.sdr_composite_only = true;
 	c.framegen_mib = {0, 500, 520, 400, 420};
 	const StagedRows staged {.up = true, .fg = true, .rr = true, .mv = true, .upscaler = UpscalerKind::HlxDlss, .framegen = FrameGenMode::Fsr3, .variant = MakoVariant::Kind::Program};
 	const auto       plan = [&](bool hdr) {
-        return Resolve(c, {.upscaler = staged.upscaler, .framegen = staged.framegen, .mako_kyty = false}, {.hdr = hdr}, {});
+        return Resolve(c, {.upscaler = staged.upscaler, .framegen = staged.framegen, .mako_kyty = false}, {.hdr = hdr}, {.budget_mib = 10});
 	};
 	auto       with = staged;
 	const auto out  = LeaveOut(plan(true), &with);

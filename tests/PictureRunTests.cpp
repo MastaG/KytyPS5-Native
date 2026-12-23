@@ -34,6 +34,7 @@
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/imageOptions.h"
 #include "graphics/picture/control/settings.h"
+#include "graphics/picture/control/stagedRows.h"
 #include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/framegen/generators.h"
 #include "graphics/picture/framegen/stageState.h"
@@ -63,7 +64,7 @@ using Titles::Preset;
 namespace {
 constexpr Memory::SystemMemory kPlenty {6000, 500, 0.0, 5000, 14000, 30000}, kNone {100, 0, 0.0, 5000, 14000, 30000};
 Memory::SystemMemory  g_memory = kPlenty;
-std::function<void()> g_meanwhile; // once, as the memory is next read, or the sharpness is passed on: that is in the middle of a change
+std::function<void()> g_meanwhile; // once, as an upscaler's library is next looked for (kFull), or the sharpness is passed on: before and after a change is stored
 std::mutex            g_memory_mutex; // for both
 std::atomic<long>     g_own_takes {0}; // MiB, of the game's own upscaler, while its memory is there
 std::atomic<bool>     g_own_there {true};
@@ -84,7 +85,15 @@ void InTheMiddle() {
 	}
 	if (meanwhile) meanwhile();
 }
+constexpr const char* kFullHome = "/kyty-run-tests-home"; // a folder of the helper's with every library in it
 } // namespace
+
+extern "C" int access(const char* path, int how) noexcept {
+	static const auto real = reinterpret_cast<int (*)(const char*, int)>(dlsym(RTLD_NEXT, "access"));
+	if (!std::string_view(path).starts_with(kFullHome)) return real(path, how);
+	InTheMiddle();
+	return 0;
+}
 
 // ---- What a run is linked with and this test plays ----
 namespace Picture::Memory {
@@ -95,7 +104,6 @@ SystemMemory ReadSystemMemory(bool) {
 		std::lock_guard lock(g_memory_mutex);
 		now = g_memory;
 	}
-	InTheMiddle();
 	const long held = FakeBoard::g_server.holds, swapped = held != 0 ? FakeBoard::g_server.swapped.load() : 0;
 	now.available -= held - swapped + (g_own_there ? g_own_takes.load() : 0);
 	now.swap_free -= swapped;
@@ -179,15 +187,16 @@ void Joined() {
 }
 } // namespace
 
+const Env kFull = {{"KYTY_HLX_HOME", kFullHome}};
 // The player chooses another upscaler; the translator sees at that moment that the game renders at another size, and follows it.
 PICTURE_TEST(RunKeepsTheGamesSize) {
-	auto& run = NewRun({});
+	auto& run = NewRun(kFull);
 	CHECK(run.choices.Now().preset == Preset::Quality && Titles::LevelSize(run.choices.Now().level).h == 1440);
 	Meanwhile([&] { run.choices.RenderAt(Titles::LevelOfSize({1920, 1080})); });
-	run.changes.Apply({.upscaler = UpscalerKind::Fsr3});
+	run.changes.Apply({.upscaler = UpscalerKind::HlxFull});
 	Joined();
 	const auto now = run.choices.Now();
-	CHECK(now.upscaler == UpscalerKind::Fsr3);
+	CHECK(now.upscaler == UpscalerKind::HlxFull);
 	CHECK(Titles::LevelSize(now.level).h == 1080 && now.preset == Preset::Performance);
 }
 
@@ -201,19 +210,19 @@ PICTURE_TEST(RunAnOldSizeIsNotAsked) {
 }
 // He asks for the size that is in use, and at that moment the game goes to another: he gets the one he has asked for.
 PICTURE_TEST(RunTakesTheSizeThatIsThere) {
-	auto& run = NewRun({});
+	auto& run = NewRun(kFull);
 	CHECK(run.choices.Now().preset == Preset::Quality);
 	Meanwhile([&] { run.choices.RenderAt(Titles::LevelOfSize({1920, 1080})); });
-	run.changes.Apply({.upscaler = UpscalerKind::Fsr3, .render = {{.preset = Preset::Quality, .level = run.choices.LevelOf(Preset::Quality)}}});
+	run.changes.Apply({.upscaler = UpscalerKind::HlxFull, .render = {{.preset = Preset::Quality, .level = run.choices.LevelOf(Preset::Quality)}}});
 	Joined();
 	CHECK(run.choices.Now().preset == Preset::Quality && Titles::LevelSize(run.choices.Now().level).h == 1440);
 }
 
 // The player asks for a size, which goes before the one that the game was seen at.
 PICTURE_TEST(RunTakesThePlayersSize) {
-	auto& run = NewRun({});
+	auto& run = NewRun(kFull);
 	Meanwhile([&] { run.choices.RenderAt(Titles::LevelOfSize({1920, 1080})); });
-	run.changes.Apply({.upscaler = UpscalerKind::Fsr3, .render = {{.preset = Preset::UltraQuality, .level = run.choices.LevelOf(Preset::UltraQuality)}}});
+	run.changes.Apply({.upscaler = UpscalerKind::HlxFull, .render = {{.preset = Preset::UltraQuality, .level = run.choices.LevelOf(Preset::UltraQuality)}}});
 	Joined();
 	CHECK(run.choices.Now().preset == Preset::UltraQuality && Titles::LevelSize(run.choices.Now().level).h > 1440);
 }
@@ -647,25 +656,41 @@ PICTURE_TEST(RunTellsThatNoFrameComes) {
 	MonoSetSource(nullptr);
 }
 
+namespace {
+struct Helper { // somebody else's, at the end of a socket
+	const std::string path = "/tmp/kyty-run-tests-" + std::to_string(getpid()) + ".sock";
+	const OwnedFd     listens {socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0)};
+	std::thread       serves;
+	Helper() {
+		sockaddr_un at {};
+		at.sun_family = AF_UNIX;
+		std::strncpy(at.sun_path, path.c_str(), sizeof(at.sun_path) - 1);
+		unlink(path.c_str());
+		CHECK(bind(listens.Get(), reinterpret_cast<sockaddr*>(&at), sizeof(at)) == 0 && listen(listens.Get(), 1) == 0);
+	}
+	void Serves() { // the next that connects
+		FakeBoard::g_server.started++;
+		serves = std::thread([this] { FakeBoard::Serve(OwnedFd(accept(listens.Get(), nullptr, nullptr))); });
+	}
+	~Helper() {
+		if (serves.joinable()) serves.join();
+		unlink(path.c_str());
+	}
+};
+} // namespace
+
 // HLX DLSS makes its network for one size, and the game changes its own in play. The frame of another size goes without, as those after it, and none of them has a
 // gate; its network is built meanwhile, once, and then the frames are taken again. Somebody else's helper stands for the program.
 PICTURE_TEST(RunBuildsWhileTheGameGoesOn) {
-	const std::string path = "/tmp/kyty-run-tests-" + std::to_string(getpid()) + ".sock";
-	const OwnedFd     listens(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
-	sockaddr_un       at {};
-	at.sun_family = AF_UNIX;
-	std::strncpy(at.sun_path, path.c_str(), sizeof(at.sun_path) - 1);
-	unlink(path.c_str());
-	CHECK(bind(listens.Get(), reinterpret_cast<sockaddr*>(&at), sizeof(at)) == 0 && listen(listens.Get(), 1) == 0);
-	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_HLX_SOCKET", path}}, "PPSA01341");
+	Helper helper;
+	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_HLX_SOCKET", helper.path}}, "PPSA01341");
 	auto& session = run.upscaler.Session();
 	Proves(run);
 	FakeBoard::g_server.frames.clear();
 	run.changes.Apply({.upscaler = UpscalerKind::HlxDlss});
 	run.frames.StartWorker();
 	CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()}) == Adapters::Admission::Starts);
-	FakeBoard::g_server.started++;
-	std::thread server([&] { FakeBoard::Serve(OwnedFd(accept(listens.Get(), nullptr, nullptr))); });
+	helper.Serves();
 	CHECK(Soon([&] { return session.Running(); }) && FakeBoard::g_server.Frames().size() == 1);
 	const auto of_size = [](uint32_t w, uint32_t h) {
 		auto s     = TaaFrame();
@@ -694,8 +719,6 @@ PICTURE_TEST(RunBuildsWhileTheGameGoesOn) {
 	CHECK(RowOfUpscaler(run) == std::string("Game's own: ") + Control::kSizeMoves);
 	run.changes.Apply({.upscaler = UpscalerKind::Game});
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Off; }));
-	server.join();
-	unlink(path.c_str());
 }
 
 // Dumps beside an upscaler: its start makes the buffer for them, and a frame that was copied there becomes files. Without the buffer the log says why there are none.
@@ -1025,9 +1048,6 @@ PICTURE_TEST(RunComesBackAfterALoad) {
 	MemoryIs({.available = took + 20}); // and once more: this time it gives way itself
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && log.Any("upscaler_gives_way"));
 	CHECK(run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1440, 2160) == took);
-	run.changes.Apply({.upscaler = UpscalerKind::HlxDlss}); // refused for what is there now: the one that waits stays
-	CHECK(run.changes.Refused() && session.Now().phase == Upscale::Phase::Waiting && run.choices.Now().upscaler == UpscalerKind::Fsr3);
-	run.changes.ForgetRefusal();
 	Leaves(run);
 	const int looks = g_looks;
 	std::this_thread::sleep_for(std::chrono::milliseconds(600));
@@ -1178,29 +1198,28 @@ PICTURE_TEST(RunMenuJudgesAsTheStart) {
 		}
 		return Control::Resolve(caps, want, {}, room.Now());
 	};
-	const auto same = [&](long available, const Control::ImageSettings& want, const char* where) {
+	const auto same = [&](long available, const Control::ImageSettings& want) {
 		MemoryIs({.available = available});
 		const auto plan = options(want);
-		int        off  = 0;
+		int        waits = 0;
 		for (int u = 1; u < static_cast<int>(UpscalerKind::Count); u++) {
 			const auto up   = static_cast<UpscalerKind>(u);
 			const long back = run.upscaler.GameMemory().MiB() + run.guides.Stage().HeldMiB() + run.upscaler.HoldsMiB();
-			const bool fits = run.upscaler.RoomFor(up, 1440, run.choices.LinesWith({.upscaler = up}), back, where) == Memory::Room::Fits;
+			const bool fits = run.upscaler.RoomFor(up, 1440, run.choices.LinesWith({.upscaler = up}), back) == Memory::Room::Fits;
 			const auto& o   = plan.Row(Control::RowKey::Upscaler).options[static_cast<size_t>(u)];
-			CHECK(o.ok == (fits || (Upscale::IsUp(run.upscaler.Session().Now()) && up == run.choices.Now().upscaler)));
-			CHECK(o.ok || o.reason.starts_with("memory:+")); // (this title has no size on offer)
-			CHECK(o.memory.empty() && o.when == Control::When::Apply);
-			off += o.ok ? 0 : 1;
+			CHECK(o.memory.empty() == (fits || (Upscale::IsUp(run.upscaler.Session().Now()) && up == run.choices.Now().upscaler)));
+			CHECK(o.ok && o.when == Control::When::Apply && (o.memory.empty() || o.memory[0].starts_with("memory_waits:+")));
+			waits += o.memory.empty() ? 0 : 1;
 		}
-		return off;
+		return waits;
 	};
 	Control::ImageSettings want;
 	want.render_h = 1440;
 	// 224 MiB of the game's own upscaler go to one of Kyty's. FSR 3.1 asks for 334, HLX FSR 4 (Lite, and Full as Lite) for 477, HLX DLSS for 545.
-	CHECK(same(6000, want, "menu") == 0);
+	CHECK(same(6000, want) == 0);
 	const long own = run.upscaler.GameMemory().MiB();
-	CHECK(own > 0 && same(545 - own + 64, want, "menu") == 0 && same(545 - own + 63, want, "menu") == 1);
-	CHECK(same(477 - own + 63, want, "menu") == 3 && same(334 - own + 63, want, "menu") == 4);
+	CHECK(own > 0 && same(545 - own + 64, want) == 0 && same(545 - own + 63, want) == 1);
+	CHECK(same(477 - own + 63, want) == 3 && same(334 - own + 63, want) == 4);
 
 	// Beside one that runs, whose memory comes back for the next: that one stays.
 	MemoryIs(kPlenty);
@@ -1209,14 +1228,14 @@ PICTURE_TEST(RunMenuJudgesAsTheStart) {
 	CHECK(Soon([&] { return run.upscaler.Session().Running(); }) && run.upscaler.GameMemory().Away());
 	want.upscaler = UpscalerKind::Fsr3;
 	const long holds = run.upscaler.HoldsMiB();
-	CHECK(holds == 334 && same(64 + 545 - holds, want, "menu") == 0 && same(64 + 477 - holds, want, "menu") == 1 && same(64 + 476 - holds, want, "menu") == 3);
+	CHECK(holds == 334 && same(64 + 545 - holds, want) == 0 && same(64 + 477 - holds, want) == 1 && same(64 + 476 - holds, want) == 3);
 	// Frame generation has to find room beside it, and what it has itself counts for its other mode. With the game's own upscaler that takes its memory back.
 	const auto dynamic = [&](long available, UpscalerKind up) {
 		MemoryIs({.available = available});
 		auto with     = want;
 		with.upscaler = up;
 		const auto o  = options(with).Row(Control::RowKey::FrameGen).options[static_cast<size_t>(FrameGenMode::Fsr3Dynamic)];
-		CHECK(o.ok && o.when == Control::When::Apply && (o.memory.empty() || o.memory.starts_with("memory_waits:+"))); // (without room it can be chosen all the same)
+		CHECK(o.ok && o.when == Control::When::Apply && (o.memory.empty() || o.memory[0].starts_with("memory_waits:+"))); // (without room it can be chosen all the same)
 		return o.memory.empty();
 	};
 	(void)run.guides.Stage().GuidesFor({2560, 1440}); // (a frame says how large they are)
@@ -1261,67 +1280,235 @@ PICTURE_TEST(RunFrameGenWaitsForRoom) {
 	run.changes.SetFrameGen(FrameGenMode::Off);
 }
 
-// What the menu lets the player apply is not refused, and what it doesn't is: each upscaler with each render size that is applied beside it, size first as the menu does
-// (gameMenu.cpp, ApplyStaged), whatever memory there is. The title's table of sizes is mapped.
-PICTURE_TEST(RunMenuAppliesWhatFitsTogether) {
+namespace {
+// The menu over a run: its rows, and what applies them (gameMenu.cpp, ApplyStaged).
+struct Menu {
+	Run::GameRun&      run;
+	Control::TitleCaps caps {};
+	Run::MenuRoom&     room = Room(run);
+
+	static Run::MenuRoom& Room(Run::GameRun& run) { // (never freed, as the run: its thread)
+		static auto& rooms = *new std::vector<Run::MenuRoom*>;
+		return *rooms.emplace_back(new Run::MenuRoom(run.title, run.choices, run.guides, run.upscaler, {.every = 0.002, .asked = 0.5, .old = 1}));
+	}
+
+	[[nodiscard]] Control::Plan Rows(const Control::ImageSettings& want, bool staged = false) const {
+		return Control::Resolve(caps, want, {}, room.Now(staged ? &want : nullptr));
+	}
+	[[nodiscard]] std::vector<std::string> Says(const Control::ImageSettings& want, bool staged = false) const { // of the upscaler chosen
+		const auto o = Rows(want, staged).Row(Control::RowKey::Upscaler).options[static_cast<size_t>(want.upscaler)];
+		CHECK(o.ok && o.when == Control::When::Apply);
+		return o.memory;
+	}
+	void MemoryIs(long mib) const { // for Kyty's additions; and the menu has seen it
+		::MemoryIs({.available = mib + Memory::kKeepMiB - run.upscaler.GameMemory().MiB() - run.upscaler.HoldsMiB()});
+		CHECK(Soon([&] { return room.Now().budget_mib == mib; }));
+	}
+	[[nodiscard]] Control::RowSetters Sets() const {
+		return {.render   = [this](const RenderResolution::Choice& c) { run.changes.SetRenderSize(c, run.choices.Now().upscaler == UpscalerKind::Game); }, // (RrLive)
+		        .upscaler = [this](UpscalerKind u) { run.changes.Apply({.upscaler = u}); },
+		        .framegen = [this](FrameGenMode m) { run.changes.SetFrameGen(m); },
+		        .variant  = [](Control::MakoVariant::Kind) {}};
+	}
+};
+Control::TitleCaps Caps(Control::Backend backend, const std::vector<int>& render_heights, const std::vector<int>& outputs = {}) {
+	Control::TitleCaps c;
+	c.backend        = backend;
+	c.profile        = true;
+	c.backend_live   = backend != Control::Backend::None;
+	c.render_heights = render_heights;
+	c.outputs_kyty   = outputs;
+	return c;
+}
+Adapters::CapturedFrame FullFrame() { // of a title whose images are for the largest size it may go to
+	auto s = TaaFrame();
+	s.res[Adapters::kReactive] = s.res[Adapters::kComposition] = {.t = Gpu::LinearTexture(0x4000000000ull, 3840, 2160, 1 /* R8 */), .present = true};
+	for (auto& r: s.res) {
+		if (r.present) r.t = Gpu::LinearTexture(0x4000000000ull, 3840, 2160, static_cast<uint32_t>(r.t.Format()));
+	}
+	s.n.render = s.n.output = {3840, 2160};
+	return s;
+}
+Env MappedTable(const char* preset) {
+	return {{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA26344-02.002.000-0c5377bb5fa7.json"},
+	        {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", preset}, {"KYTY_UPSCALER_FIT", "1"}, {"KYTY_HLX_HOME", "/nonexistent"}};
+}
+} // namespace
+
+// What the menu says before Apply is what becomes of it: each upscaler with each render size staged beside it, whatever memory there is. The title's table of sizes is
+// mapped, with a size of its default and without one. Nothing is refused: what has no room is chosen, and waits.
+PICTURE_TEST(RunMenuSaysWhatBecomesOfIt) {
 	using Kind = RenderResolution::Kind;
-	auto& run  = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA26344-02.002.000-0c5377bb5fa7.json"},
-	                     {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_UPSCALER_FIT", "1"}, {"KYTY_HLX_HOME", "/nonexistent"}}, "PPSA26344");
-	static auto& room = *new Run::MenuRoom(run.title, run.choices, run.guides, run.upscaler, {.every = 0.002, .asked = 0.5, .old = 1});
-	run.title.RunsCode(Run::Title::Code::Profiled); // (its FSR 3 has run)
-	Control::TitleCaps caps;
-	caps.backend = Control::Backend::Table;
-	caps.profile = caps.backend_live = true;
-	caps.render_heights = {2160, 1800, 1440, 1080};
-	int applied = 0, off = 0, with_a_size = 0;
-	for (const int available: {300, 350, 400, 450, 550, 600, 650, 700, 800, 1000}) {
-		MemoryIs({.available = available + Memory::kKeepMiB});
-		CHECK(Soon([&] { return room.Now().budget_mib == available; }));
-		for (const int height: {0, 2160, 1440, 1080}) {
-			for (const auto up: {UpscalerKind::Fsr3, UpscalerKind::Hlx, UpscalerKind::HlxDlss}) {
-				run.changes.Apply({.upscaler = UpscalerKind::Game});
-				run.changes.SetRenderSize({Kind::Game, 0}, true);
-				const auto               before = room.Now(); // (as the rows are drawn: nothing is applied yet)
-				Control::ImageSettings   want {.render = {height > 0 ? Kind::Fixed : Kind::Game, height}, .render_h = height, .upscaler = up, .fit = true};
-				const auto               o      = Control::Resolve(caps, want, {}, before).Row(Control::RowKey::Upscaler).options[static_cast<size_t>(up)];
-				if (height > 0) run.changes.SetRenderSize(want.render, true);
-				run.changes.Apply({.upscaler = up});
-				const bool taken = !run.changes.Refused() && run.choices.Now().upscaler == up;
-				CHECK(taken == (o.ok && o.when == Control::When::Apply));
-				applied += taken ? 1 : 0;
-				if (taken) continue;
-				off++;
-				CHECK(run.choices.Now().upscaler == UpscalerKind::Game && !o.ok);
-				with_a_size += o.reason.starts_with("memory_fits:") ? 1 : 0; // (the row works at once here: size first)
+	int waits = 0, starts = 0;
+	for (const char* preset: {"", "quality"}) {
+		auto&      run     = NewRun(MappedTable(preset), "PPSA26344");
+		auto&      session = run.upscaler.Session();
+		const Menu menu {.run = run, .caps = Caps(Control::Backend::Table, {2160, 1800, 1440, 1080})};
+		run.title.RunsCode(Run::Title::Code::Profiled); // (its FSR 3 has run)
+		run.upscaler.GameMemory().SetRanges({{0x7000000000ull, 0x7000000000ull + (253ull << 20u)}});
+		run.frames.StartWorker();
+		CHECK(menu.room.Now().now.render_h == (preset[0] != '\0' ? 1440 : 2160)); // (the size that is in use, whatever the row is called)
+		for (const int available: {349, 443, 599, 680}) { // (FSR 3.1 asks for 350, 444 and 706 from 1080, 1440 and 2160 lines, HLX FSR 4 for 571, 600 and 677)
+			for (const int height: preset[0] != '\0' ? std::vector<int> {-1, 0} : std::vector<int> {-1, 0, 1440, 1080}) { // (-1: that row is not touched)
+				for (const auto up: {UpscalerKind::Fsr3, UpscalerKind::Hlx}) {
+					menu.MemoryIs(available);
+					const auto                   had = run.choices.Now();
+					const Control::ImageSettings want {.render = {height > 0 ? Kind::Fixed : Kind::Game, std::max(height, 0)}, .render_h = std::max(height, 0), .upscaler = up, .fit = true};
+					const bool                   says = !menu.Says(want, height >= 0).empty();
+					Control::Apply({.up = true, .rr = height >= 0, .upscaler = up, .render = want.render}, menu.Sets());
+					CHECK(!run.changes.Refused() && run.choices.Now().upscaler == up);
+					FakeBoard::g_server.there = true;
+					CHECK(run.upscaler.Ask(FullFrame(), {.chosen = true, .checked = true, .run = session.Now()}) == Adapters::Admission::Starts);
+					CHECK(Soon([&] { return session.Now().phase != Upscale::Phase::Starting; }));
+					CHECK((session.Now().phase == Upscale::Phase::Waiting) == says); // (HLX FSR 4 has no files here: it fails for that where there is room)
+					(says ? waits : starts)++;
+					Control::Revert({.up = true, .rr = height >= 0, .upscaler = UpscalerKind::Game, .render = {had.row, had.row_value}}, menu.Sets());
+					CHECK(run.choices.Now().upscaler == UpscalerKind::Game && (height < 0 || preset[0] != '\0' || run.choices.Now().level == had.level));
+					CHECK(Soon([&] { return !Upscale::IsUp(session.Now()); }));
+				}
 			}
 		}
 	}
-	CHECK(applied > 40 && off > 40 && with_a_size > 10);
+	CHECK(waits > 10 && starts > 10);
 }
 
-// What it marks for the next start, for the size chosen with it, starts then in the memory that there was; with the size as it is now it would not have.
-PICTURE_TEST(RunMenuMarksForTheNextStart) {
-	const Env  fit     = {{"KYTY_UPSCALER_FIT", "1"}};
-	const long enough  = 334 + 50; // FSR 3.1 from 1440 lines asks for 444 to 4K, for 334 to 1440
-	auto&      run     = NewRun(fit);
-	static auto& room  = *new Run::MenuRoom(run.title, run.choices, run.guides, run.upscaler, {.every = 0.02, .asked = 0.5, .old = 1});
-	CHECK(run.title.SizedAtStart() && Titles::LevelSize(run.choices.Now().level).h == 1440);
-	MemoryIs({.available = enough + Memory::kKeepMiB});
-	CHECK(Soon([&] { return room.Now().budget_mib == enough; }));
-	CHECK(room.Now().render_h == 1440 && room.Now().output_h == 2160);
-	Control::TitleCaps caps;
-	caps.backend = Control::Backend::Live;
-	caps.profile = caps.backend_live = true;
-	caps.outputs_kyty = {1800, 1440};
-	const auto says = [&](int output) {
-		const Control::ImageSettings want {.render_h = 1440, .upscaler = UpscalerKind::Fsr3, .output = output, .fit = true};
-		const auto                   o = Control::Resolve(caps, want, {}, room.Now()).Row(Control::RowKey::Upscaler).options[static_cast<size_t>(UpscalerKind::Fsr3)];
-		CHECK(o.ok && o.when == Control::When::NextStart);
-		return o.memory;
+// Both rows staged, whichever came first, over a menu that stays open while the game takes memory: the text follows, and Apply does what it said last.
+PICTURE_TEST(RunMenuFollowsTheMemory) {
+	using Kind = RenderResolution::Kind;
+	auto&      run = NewRun(MappedTable(""), "PPSA26344");
+	const Menu menu {.run = run, .caps = Caps(Control::Backend::Table, {2160, 1440})};
+	run.title.RunsCode(Run::Title::Code::Profiled);
+	run.upscaler.GameMemory().SetRanges({{0x7000000000ull, 0x7000000000ull + (253ull << 20u)}});
+	const Control::ImageSettings upscaler {.upscaler = UpscalerKind::Fsr3, .fit = true}, size {.render = {Kind::Fixed, 1440}, .render_h = 1440, .fit = true};
+	auto                         both = size;
+	both.upscaler                     = UpscalerKind::Fsr3;
+	const std::vector<std::string> alone {"memory_waits:+206", "memory_fits:render=1440"};
+	menu.MemoryIs(500);
+	CHECK(menu.Says(upscaler) == alone && menu.Says(both, true).empty()); // the upscaler first (706), then the size (444)
+	CHECK(menu.Says(size, true).empty() && menu.Says(both, true).empty()); // the size first
+	const auto changes = menu.room.Changes();
+	menu.MemoryIs(400);
+	CHECK(menu.room.Changes() != changes && menu.Says(both, true) == std::vector<std::string> {"memory_waits:+44"});
+	run.changes.SetFrameGen(FrameGenMode::Off);
+	menu.MemoryIs(444);
+	CHECK(menu.Says(both, true).empty());
+
+	FakeBoard::g_server.there = true;
+	run.frames.StartWorker();
+	Control::Apply({.up = true, .rr = true, .upscaler = UpscalerKind::Fsr3, .render = size.render}, menu.Sets());
+	CHECK(Titles::LevelSize(run.choices.Now().level).h == 1440);
+	CHECK(run.upscaler.Ask(FullFrame(), {.chosen = true, .checked = true, .run = run.upscaler.Session().Now()}) == Adapters::Admission::Starts);
+	CHECK(Soon([&] { return run.upscaler.Session().Running(); }) && run.upscaler.HoldsMiB() == 444);
+	Control::Revert({.up = true, .rr = true, .upscaler = UpscalerKind::Game, .render = {Kind::Game, 0}}, menu.Sets());
+	CHECK(run.choices.Now().upscaler == UpscalerKind::Game && run.choices.Now().level == Titles::kNoLevel);
+	CHECK(Soon([&] { return !Upscale::IsUp(run.upscaler.Session().Now()); }));
+}
+
+// The player picks another upscaler while one runs, and there is no room for it: it is chosen and waits, without a dialog. The former one has gone for it; it would fit,
+// and is not started again, unless he goes back to it. Once there is room the one he has picked starts by itself.
+PICTURE_TEST(RunPickedWithoutRoomWaits) {
+	Helper     helper;
+	auto&      run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""},
+	                             {"KYTY_HLX_SOCKET", helper.path}}, "PPSA01341");
+	auto&      session = run.upscaler.Session();
+	const Menu menu {.run = run, .caps = Caps(Control::Backend::None, {})};
+	const auto asks    = [&] { return run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()}); };
+	const auto row     = [] {
+		for (const auto& f: Control::RunningFallbacks().All()) {
+			if (f.row == "upscaler") return f;
+		}
+		return Control::Fallback {};
 	};
-	CHECK(says(0) == "memory_fits:+60@2160:output=1440" && says(1440) == "memory_next:1440");
-	run.changes.Apply({.upscaler = UpscalerKind::Fsr3});
-	CHECK(run.changes.Refused() && run.changes.Refused()->why == Control::kNoMemoryNow); // (which is why it is not for now)
+	const Control::ImageSettings dlss {.upscaler = UpscalerKind::HlxDlss};
+	Proves(run);
+	for (const bool back: {true, false}) {
+		Starts(run);
+		CHECK(Soon([&] { return session.Running(); }));
+		menu.MemoryIs(706);
+		CHECK(menu.Says(dlss) == std::vector<std::string>({"memory_waits:+201", "memory_instead:upscaler=fsr3"}));
+		run.changes.Apply({.upscaler = UpscalerKind::HlxDlss});
+		CHECK(!run.changes.Refused() && run.choices.Now().upscaler == UpscalerKind::HlxDlss);
+		CHECK(Soon([&] { return session.Off(); }));
+		MemoryIs({.available = 706 + Memory::kKeepMiB}); // (what the former one had is back)
+		const int started = FakeBoard::g_server.started;
+		CHECK(asks() == Adapters::Admission::Starts && Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }));
+		CHECK(RowOfUpscaler(run) == "Game's own: " + kWaits && row().asked == Control::UpscalerName(UpscalerKind::HlxDlss) && !Control::FallbackLasting(row()));
+		CHECK(Soon([&] { return menu.Says(dlss) == std::vector<std::string> {"memory_waits:+201"}; }));
+		for (int i = 0; i < 20; i++) {
+			CHECK(asks() != Adapters::Admission::Starts);
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		}
+		CHECK(FakeBoard::g_server.started == started && run.choices.Now().upscaler == UpscalerKind::HlxDlss);
+		if (!back) break;
+		Starts(run);
+		CHECK(Soon([&] { return session.Running(); }) && session.Now().kind == UpscalerKind::Fsr3 && RowOfUpscaler(run).empty()); // (at once: it fits)
+		run.upscaler.AskStop();
+		CHECK(Soon([&] { return session.Off(); }));
+	}
+	MemoryIs(kPlenty);
+	CHECK(Soon([&] { return session.Off(); }, 14000));
+	helper.Serves();
+	CHECK(asks() == Adapters::Admission::Starts && Soon([&] { return session.Running(); }) && session.Now().kind == UpscalerKind::HlxDlss && RowOfUpscaler(run).empty());
+	run.changes.Apply({.upscaler = UpscalerKind::Game});
+	CHECK(Soon([&] { return session.Off(); }));
+}
+
+// A larger size that is stepped to while an upscaler runs, for which there is no room: it can be chosen, the row says before that the upscaler will wait, and so it does.
+PICTURE_TEST(RunMenuOfALargerSize) {
+	// A render size that the upscaler follows.
+	auto&      run = NewRun({{"KYTY_UPSCALER_FIT", "1"}, {"KYTY_UPSCALE_PRESET", "performance"}, {"KYTY_RENDER_PRESET_PATCH", std::string(KYTY_TITLE_PROFILES) + "/PPSA38500-render-performance.json"}});
+	const Menu menu {.run = run, .caps = Caps(Control::Backend::Live, {2160, 1440, 1080})};
+	CHECK(run.title.FollowsSize() && menu.room.Now().now.render_h == 1080);
+	auto& session = run.upscaler.Session();
+	Starts(run);
+	CHECK(Soon([&] { return session.Running(); }) && run.upscaler.HoldsMiB() == 350);
+	menu.MemoryIs(400);
+	const Control::ImageSettings larger {.render = {RenderResolution::Kind::Fixed, 1440}, .render_h = 1440, .upscaler = UpscalerKind::Fsr3, .fit = true};
+	CHECK(menu.Says(larger).empty() && menu.Says(larger, true) == std::vector<std::string>({"memory_waits:+44", "memory_fits:render=1080"}));
+	MemoryIs({.available = 400 + Memory::kKeepMiB});
+	run.choices.RenderAt(Titles::LevelOfSize({2560, 1440})); // (the game goes there: Frames::FollowRenderSize)
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return session.Off(); }));
+	CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()}) == Adapters::Admission::Starts);
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && run.choices.Now().upscaler == UpscalerKind::Fsr3);
+	Leaves(run);
+
+	// An output that the engine takes: 334 at 1440 lines, 444 at 4K.
+	auto&      engine = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"},
+	                            {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_UPSCALER_FIT", "1"}}, "PPSA01341");
+	Menu       live {.run = engine, .caps = Caps(Control::Backend::Bounds, {}, {1440})};
+	live.caps.output_live = live.caps.output_caps_render = true;
+	auto&      its = engine.upscaler.Session();
+	engine.choices.OutputIs({2560, 1440});
+	Proves(engine);
+	Starts(engine);
+	CHECK(Soon([&] { return its.Running(); }) && engine.upscaler.HoldsMiB() == 334);
+	live.MemoryIs(400);
+	const auto at = [&](int output) {
+		const auto p = live.Rows({.render_h = 2160, .upscaler = UpscalerKind::Fsr3, .output = output, .fit = true});
+		return p.Row(Control::RowKey::Output).options[static_cast<size_t>(Control::OptionIndex(Control::RowKey::Output, ""))];
+	};
+	CHECK(at(1440).ok && at(1440).memory == std::vector<std::string>({"memory_size:+306", "memory_fits:output=1440"}) && at(0).memory == at(1440).memory);
+	MemoryIs({.available = 400 + Memory::kKeepMiB});
+	auto frame = TaaFrame(); // the engine writes at 4K now, larger than the images
+	frame.res[Adapters::kOutput].t = Gpu::LinearTexture(0x5000000000ull, 3840, 2160, Gpu::kRgba16f);
+	frame.n.output                 = {3840, 2160};
+	for (int i = 0; i < 100 && its.Running(); i++) engine.upscaler.TooSmallFor({.output = true, .need = {3840, 2160}, .have = {2560, 1440}});
+	CHECK(Soon([&] { return its.Off(); }));
+	CHECK(engine.upscaler.Ask(frame, {.chosen = true, .checked = true, .run = its.Now()}) == Adapters::Admission::Starts);
+	CHECK(Soon([&] { return its.Now().phase == Upscale::Phase::Waiting; }) && RowOfUpscaler(engine) == "Game's own: " + kWaits);
+	Leaves(engine);
+}
+
+// The size that a text names makes room: the next start with it runs in the memory that there was, and without it waits.
+PICTURE_TEST(RunMenuNamesASizeThatFits) {
+	const Env  fit    = {{"KYTY_UPSCALER_FIT", "1"}};
+	const long enough = 334 + 50; // FSR 3.1 from 1440 lines asks for 444 to 4K, for 334 to 1440
+	Menu       menu {.run = NewRun(fit), .caps = Caps(Control::Backend::None, {1440}, {1800, 1440})};
+	menu.caps.preset_rows = true;
+	menu.MemoryIs(enough);
+	const Control::ImageSettings want {.render = {RenderResolution::Kind::Fixed, 1440}, .render_h = 1440, .upscaler = UpscalerKind::Fsr3, .fit = true};
+	CHECK(menu.Says(want) == std::vector<std::string>({"memory_waits:+60", "memory_fits:output=1440"}));
 	for (const char* output: {"1440", "2160"}) {
 		Env next = fit;
 		next.insert(next.end(), {{"KYTY_UPSCALER", "fsr3"}, {"KYTY_UPSCALE_OUTPUT", output}});
@@ -1332,6 +1519,7 @@ PICTURE_TEST(RunMenuMarksForTheNextStart) {
 		CHECK(then.upscaler.Session().Running() == (std::string(output) == "1440"));
 		then.upscaler.AskStop();
 		CHECK(Soon([&] { return !Upscale::IsUp(then.upscaler.Session().Now()); }));
+		Leaves(then);
 	}
 }
 

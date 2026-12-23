@@ -1,4 +1,5 @@
-// What the menu's rows say of the memory there is (control/optionRoom.h): what makes room, what waits, what is for the next start. The words are the catalog's.
+// What the menu's rows say of the memory there is (control/optionRoom.h): that an upscaler or frame generation will wait, and what would make room now. Nothing is off
+// for it. The words are the catalog's.
 #include "picture/check.h"
 
 #include <algorithm>
@@ -18,245 +19,251 @@
 namespace {
 using namespace Picture::Control;
 namespace RR = RenderResolution;
+using Codes = std::vector<std::string>;
 
 const OptionState& O(const Plan& p, RowKey k, const char* value) {
 	const int i = OptionIndex(k, value);
 	CHECK(i >= 0);
 	return p.Row(k).options[static_cast<size_t>(i)];
 }
-bool        Ok(const Plan& p, RowKey k, const char* value) { return O(p, k, value).ok; }
-std::string Why(const Plan& p, RowKey k, const char* value) { return O(p, k, value).reason; }
 const OptionState& Up(const Plan& p, UpscalerKind u) { return p.Row(RowKey::Upscaler).options[static_cast<size_t>(u)]; }
-// With this much memory, and a start now that has the rows' render size, at 4K.
-Plan R(const TitleCaps& c, const ImageSettings& s, int budget) {
-	return Resolve(c, s, {}, {.budget_mib = budget, .render_h = s.render_h > 0 ? s.render_h : 2160, .fit = s.fit});
-}
-TitleCaps Live() { // a title whose render size changes during play; what this start has fixed stays fixed
+constexpr bool     kFit = true;
+MemBudget          Room(int budget, Sizes now = {}) { return {.budget_mib = budget, .now = now, .staged = now, .fit = kFit}; }
+TitleCaps          Of(Backend backend) {
 	TitleCaps c;
-	c.backend      = Backend::Live;
-	c.profile = c.fg_guides = c.backend_live = true;
-	c.outputs_kyty = {1800, 1440};
-	return c;
-}
-TitleCaps Modes() { // one whose render size is written at the start
-	TitleCaps c;
-	c.backend        = Backend::Mode;
-	c.profile        = true;
-	c.render_heights = {2160, 1440, 1080};
-	return c;
-}
-TitleCaps Mapped() { // a title whose table of render sizes is mapped, played with its own upscaler: the row works during play
-	TitleCaps c;
-	c.title_id = "PPSA26344";
-	c.backend  = Backend::Table;
-	c.profile = c.fg_guides = c.backend_live = true;
-	c.outputs_kyty   = {1440};
+	c.backend = backend;
+	c.profile = c.fg_guides = true;
+	c.backend_live   = backend != Backend::Mode && backend != Backend::Tier;
+	c.outputs_kyty   = {1800, 1440};
 	c.render_heights = {2160, 1800, 1440, 1080};
 	c.framegen_mib   = {0, 500, 520, 400, 420};
 	return c;
 }
+RR::Choice Fixed(int height) { return {RR::Kind::Fixed, height}; }
 } // namespace
 
 PICTURE_TEST(OptionRoomWords) {
-	CHECK(ReasonText("memory_fits:+340@2160:output=1440") == "340 MB short at 2160p. Fits with Upscale to 1440p");
-	CHECK(ReasonText("memory_fits:+57@2160:render=1080") == "57 MB short at 2160p. Fits with Render resolution 1080p");
-	CHECK(ReasonText("memory_fits:+206@1440:fit=1") == "206 MB short at 1440p. Fits with Upscaler memory fit: On");
-	CHECK(ReasonText("memory_fits:+430@2160:fit=1,output=1440") == "430 MB short at 2160p. Fits with Upscaler memory fit: On and Upscale to 1440p");
-	CHECK(ReasonText("memory_next:1440") == "Not enough memory right now. Starts with the next game start, at 1440p");
-	CHECK(ReasonText("memory_waits:+472") == "472 MB short right now: it waits, and starts by itself once there is room");
+	CHECK(ReasonText("memory_waits:+430") == "430 MB short right now: it waits, and starts by itself once there is room");
+	CHECK(ReasonText("memory_size:+177") == "The upscaler is 177 MB short at this size right now: it waits, and starts by itself once there is room");
+	CHECK(ReasonText("memory_fits:output=1440") == "Fits with Upscale to 1440p");
+	CHECK(ReasonText("memory_fits:output=1440,render=1080") == "Fits with Upscale to 1440p and Render resolution 1080p");
+	CHECK(ReasonText("memory_instead:upscaler=fsr3") == "Until then FSR 3.1.4 (Kyty) does not run either");
 	CHECK(ReasonText("needs:output=game") == "Works only with Upscale to: 4K" && ReasonText("needs:nothing=game") == "needs:nothing=game");
 }
-PICTURE_TEST(OptionRoomWays) {
-	// A render size that this start has fixed, and "Upscale to" for the next one: whichever of the two rows the player goes to first, the upscaler can be chosen, is for the
-	// next start, and he reads why.
-	const TitleCaps c = Live();
-	ImageSettings s;
-	s.render_h = 1440;
-	s.fit      = true;
-	Plan p     = R(c, s, 500);
-	CHECK(Up(p, UpscalerKind::Fsr3).ok && Up(p, UpscalerKind::Fsr3).when == When::Apply && Up(p, UpscalerKind::Fsr3).memory.empty()); // (444)
-	CHECK(Up(p, UpscalerKind::Hlx).ok && Up(p, UpscalerKind::Hlx).when == When::NextStart && Up(p, UpscalerKind::Hlx).memory == "memory_fits:+100@2160:output=1440"); // (600, 477)
-	CHECK(Why(p, RowKey::Upscaler, "hlx_dlss_e") == "memory:+313"); // (813, and 545 at 1440: no size on offer makes room)
-	auto upscaler_first     = s;
-	upscaler_first.upscaler = UpscalerKind::Hlx;
-	CHECK(Ok(R(c, upscaler_first, 500), RowKey::Output, "1440"));
-	auto size_first   = s;
-	size_first.output = 1440;
-	p                 = R(c, size_first, 500);
-	CHECK(Up(p, UpscalerKind::Hlx).ok && Up(p, UpscalerKind::Hlx).when == When::NextStart && Up(p, UpscalerKind::Hlx).memory == "memory_next:1440");
-	CHECK(Up(p, UpscalerKind::Fsr3).when == When::Apply); // (at 4K, until the next start)
-	auto both     = size_first;
-	both.upscaler = UpscalerKind::Hlx;
-	p             = R(c, both, 500);
-	CHECK(Up(p, UpscalerKind::Hlx).memory == "memory_next:1440" && Ok(p, RowKey::Output, "1440"));
-	// Back at 4K the upscaler he has chosen says again what is missing.
-	CHECK(Up(R(c, upscaler_first, 500), UpscalerKind::Hlx).memory == "memory_fits:+100@2160:output=1440");
-	// A size that the settings file holds is not offered to him.
-	auto pinned    = s;
-	pinned.env_set = 1u << static_cast<unsigned>(RowKey::Output);
-	CHECK(Why(R(c, pinned, 500), RowKey::Upscaler, "hlx_fsr4") == "memory:+100");
 
-	// Without the row that sizes the memory to the job no size counts: that goes with it, or is enough.
+// The size of the next start is known where its row fixes it. (FSR 3.1 from 1440 lines: 444 to 4K, 334 to 1440; HLX FSR 4 600 and 477, from 1080 to 4K 571, to 1440 449;
+// HLX DLSS 813, 545, 775, 507.)
+PICTURE_TEST(OptionRoomNamesTheWayOut) {
+	const TitleCaps mode = Of(Backend::Mode);
+	ImageSettings   s {.render = Fixed(1440), .render_h = 1440, .fit = kFit};
+	const auto      says = [&](const TitleCaps& c, int budget, UpscalerKind up) {
+        const auto o = Up(Resolve(c, s, {}, Room(budget)), up); // (a start now would be for the largest: 677 for HLX FSR 4, 907 for DLSS, 706 for FSR 3.1)
+        CHECK(o.ok && o.reason.empty() && o.when == When::Apply);
+        return o.memory;
+	};
+	CHECK(says(mode, 677, UpscalerKind::Hlx).empty());
+	CHECK(says(mode, 676, UpscalerKind::Hlx) == Codes({"memory_waits:+1", "memory_fits:render=1440"})); // (1440 is chosen, and in effect from the next start on)
+	CHECK(says(mode, 590, UpscalerKind::Hlx) == Codes({"memory_waits:+87", "memory_fits:output=1440"}));  // (the output before the render size, which would do too)
+	CHECK(says(mode, 460, UpscalerKind::Hlx) == Codes({"memory_waits:+217", "memory_fits:output=1440,render=1080"}));
+	CHECK(says(mode, 448, UpscalerKind::Hlx) == Codes({"memory_waits:+229"})); // no size on offer
+	s.output = 1440; // he has chosen both before: they are the way
+	CHECK(says(mode, 590, UpscalerKind::Hlx) == Codes({"memory_waits:+87", "memory_fits:output=1440,render=1440"}));
+	s.output = 0;
+
+	// What cannot be known is left out: the row does not fix the size, the title renders at a size of its own from start to start, the picture is a pass's or a packet's.
+	s.render = {}, s.render_h = 0;
+	CHECK(says(mode, 590, UpscalerKind::Hlx) == Codes({"memory_waits:+87", "memory_fits:render=1080"})); // (one that he would fix)
+	auto no_sizes = mode;
+	no_sizes.render_heights.clear();
+	CHECK(says(no_sizes, 590, UpscalerKind::Hlx) == Codes({"memory_waits:+87"}));
+	s.render = Fixed(1440), s.render_h = 1440;
+	CHECK(says(Of(Backend::Live), 590, UpscalerKind::Hlx) == Codes({"memory_waits:+87"}));
+	auto pass          = mode;
+	pass.pass_output_h = 1440;
+	CHECK(says(pass, 590, UpscalerKind::Hlx) == Codes({"memory_waits:+87"}));
+	auto packets      = mode;
+	packets.pssr_path = true;
+	s.source          = Source::Pssr;
+	CHECK(says(packets, 590, UpscalerKind::Hlx) == Codes({"memory_waits:+87"}));
+	s.source = Source::Standard;
+
+	// Nor what is not on offer: a row of the settings file, a backend for another version, memory that is not sized to the job.
+	s.env_set = 1u << static_cast<unsigned>(RowKey::Output);
+	CHECK(says(mode, 590, UpscalerKind::Hlx) == Codes({"memory_waits:+87", "memory_fits:render=1080"}));
+	s.env_set |= 1u << static_cast<unsigned>(RowKey::Render);
+	CHECK(says(mode, 590, UpscalerKind::Hlx) == Codes({"memory_waits:+87"}));
+	s.env_set                  = 0;
+	auto other                 = no_sizes;
+	other.backend_unavailable  = true;
+	other.render_heights       = mode.render_heights;
+	CHECK(says(other, 460, UpscalerKind::Hlx) == Codes({"memory_waits:+217"}));
 	s.fit = false;
-	p     = R(c, s, 500);
-	CHECK(Up(p, UpscalerKind::Fsr3).memory == "memory_fits:+206@2160:fit=1" && Up(p, UpscalerKind::Fsr3).when == When::NextStart);
-	CHECK(Up(p, UpscalerKind::Hlx).memory == "memory_fits:+177@2160:fit=1,output=1440");
-	CHECK(Why(p, RowKey::Upscaler, "hlx_dlss_e") == "memory:+407");
+	CHECK(says(mode, 590, UpscalerKind::Hlx) == Codes({"memory_waits:+87"}));
 
-	// A render size that is written at the start.
-	TitleCaps     mode = Modes();
-	ImageSettings d {.render_h = 2160, .fit = true};
-	p = R(mode, d, 610);
-	CHECK(Up(p, UpscalerKind::Hlx).memory == "memory_fits:+67@2160:render=1440" && Up(p, UpscalerKind::Hlx).when == When::NextStart);
-	d.render = {RR::Kind::Fixed, 1440};
-	CHECK(Resolve(mode, [&] { auto w = d; w.render_h = 1440; return w; }(), {}, {.budget_mib = 610, .fit = true}).Row(RowKey::Upscaler).options[2].memory == "memory_next:2160");
-	mode.backend_unavailable = true; // (its rows are off)
-	d.render                 = {};
-	CHECK(Why(R(mode, d, 610), RowKey::Upscaler, "hlx_fsr4") == "memory:+67");
+	const MemBudget unknown;
+	CHECK(Up(Resolve(mode, s, {}, unknown), UpscalerKind::HlxDlss).memory.empty());
+}
 
-	// A mapped table: the size works at once, and goes first when both are applied. The upscaler alone is off, and is on as soon as the size is chosen beside it.
-	const TitleCaps t    = Mapped();
-	const MemBudget room = {.budget_mib = 620, .fit = true};
-	ImageSettings   m {.fit = true};
-	CHECK(Why(Resolve(t, m, {}, room), RowKey::Upscaler, "hlx_fsr4") == "memory_fits:+57@2160:render=1440");
-	m.render   = {RR::Kind::Fixed, 1440};
-	m.render_h = 1440;
-	p          = Resolve(t, m, {}, room);
-	CHECK(Up(p, UpscalerKind::Hlx).ok && Up(p, UpscalerKind::Hlx).when == When::Apply && Up(p, UpscalerKind::Hlx).memory.empty());
-	auto running         = t; // with an upscaler of Kyty's the row is for the next start
-	running.backend_live = false;
-	auto beside          = room;
-	beside.upscaler = m.upscaler = UpscalerKind::Fsr3;
-	p                            = Resolve(running, m, {}, beside);
-	CHECK(Up(p, UpscalerKind::Hlx).ok && Up(p, UpscalerKind::Hlx).when == When::NextStart && Up(p, UpscalerKind::Hlx).memory == "memory_next:2160");
-	CHECK(Up(p, UpscalerKind::Fsr3).when == When::Apply && Up(p, UpscalerKind::Fsr3).memory.empty()); // (what runs has its memory, whatever is left)
+// A table of sizes that is mapped takes effect with the upscaler: whichever of the two rows he goes to first.
+PICTURE_TEST(OptionRoomJudgesTheStagedRowsTogether) {
+	TitleCaps c     = Of(Backend::Table);
+	auto      room  = Room(620);
+	room.render_counts = true;
+	ImageSettings s {.upscaler = UpscalerKind::Hlx, .fit = kFit};
+	CHECK(Up(Resolve(c, s, {}, room), UpscalerKind::Hlx).memory == Codes({"memory_waits:+57", "memory_fits:render=1440"}));
+	s.render = Fixed(1440), s.render_h = 1440;
+	room.staged.render_h = 1440;
+	CHECK(Up(Resolve(c, s, {}, room), UpscalerKind::Hlx).memory.empty());
+	CHECK(Up(Resolve(c, s, {}, room), UpscalerKind::HlxDlss).memory == Codes({"memory_waits:+193", "memory_fits:output=1440"})); // (from the next start on)
 
-	// An engine that takes the output itself: beside an upscaler of Kyty's the size works at once, and one that has no room is off, 4K too.
-	TitleCaps live;
-	live.backend     = Backend::Bounds;
-	live.backend_live = live.profile = live.output_live = live.output_caps_render = true;
-	live.outputs_kyty = {1440};
-	live.output_now  = 2160;
-	ImageSettings e {.render_h = 2160, .fit = true};
-	const MemBudget small {.budget_mib = 500, .fit = true};
-	CHECK(Up(Resolve(live, e, {}, small), UpscalerKind::Hlx).memory == "memory_fits:+177@2160:output=1440"); // (beside the game's own the engine is not told: next start)
-	MemBudget at_1440 = small;
-	at_1440.output_h = live.output_now = e.output = 1440;
-	at_1440.upscaler = e.upscaler      = UpscalerKind::Hlx;
-	p                                  = Resolve(live, e, {}, at_1440);
-	CHECK(Why(p, RowKey::Output, "") == "memory:+177" && Ok(p, RowKey::Output, "1440") && p.Row(RowKey::Output).when == When::Live);
-	e.output = 0;
-	at_1440.output_h = live.output_now = 2160;
-	at_1440.upscaler = e.upscaler      = UpscalerKind::Fsr3;
-	CHECK(Why(Resolve(live, e, {}, at_1440), RowKey::Upscaler, "hlx_fsr4") == "memory_fits:+177@2160:output=1440"); // (the size first, then it fits)
+	// The one that he has now is stopped for another: he reads that it does not come back meanwhile.
+	auto beside     = Room(700, {1440, 2160});
+	beside.upscaler = UpscalerKind::Fsr3;
+	CHECK(Up(Resolve(c, s, {}, beside), UpscalerKind::HlxDlss).memory == Codes({"memory_waits:+113", "memory_fits:output=1440", "memory_instead:upscaler=fsr3"}));
+	beside.budget_mib = 10;
+	CHECK(Up(Resolve(c, s, {}, beside), UpscalerKind::Fsr3).memory.empty()); // (what runs has its memory)
+	beside.staged.render_h = 1080;
+	CHECK(Up(Resolve(c, s, {}, beside), UpscalerKind::Fsr3).memory.empty()); // (a smaller one needs no more)
+	beside.staged.render_h = 2160;
+	CHECK(Up(Resolve(c, s, {}, beside), UpscalerKind::Fsr3).memory == Codes({"memory_waits:+696"})); // (706: it starts again for this size)
+}
 
-	// Frame generation can be chosen, and says before that it will wait: beside the upscaler chosen, or beside the one that runs while that is for the next start.
-	ImageSettings f {.render = {RR::Kind::Fixed, 1440}, .render_h = 1440, .fit = true};
-	const auto    waits = [&](const TitleCaps& caps, const ImageSettings& want, const MemBudget& mem, const char* mode_key) {
-        const auto o = O(Resolve(caps, want, {}, mem), RowKey::FrameGen, mode_key);
+// An engine that takes the output itself: a larger size can be stepped to, and the row says that the upscaler will wait there.
+PICTURE_TEST(OptionRoomOfASizeThatIsLive) {
+	TitleCaps c = Of(Backend::Bounds);
+	c.output_live = c.output_caps_render = true;
+	c.outputs_kyty = {1440};
+	auto room      = Room(500, {2160, 1440});
+	room.upscaler  = UpscalerKind::Hlx;
+	ImageSettings s {.render_h = 2160, .upscaler = UpscalerKind::Hlx, .output = 1440, .fit = kFit};
+	Plan          p = Resolve(c, s, {}, room);
+	CHECK(O(p, RowKey::Output, "").ok && O(p, RowKey::Output, "").memory == Codes({"memory_size:+177", "memory_fits:output=1440"}));
+	CHECK(O(p, RowKey::Output, "1440").ok && O(p, RowKey::Output, "1440").memory.empty() && p.Row(RowKey::Output).when == When::Live);
+	CHECK(Up(p, UpscalerKind::Hlx).memory.empty());
+	s.output = 0; // he has stepped to it
+	p        = Resolve(c, s, {}, room);
+	CHECK(O(p, RowKey::Output, "").memory == Codes({"memory_size:+177", "memory_fits:output=1440"}));
+	CHECK(Up(p, UpscalerKind::Hlx).memory == Codes({"memory_waits:+177", "memory_fits:output=1440"}));
+	room.upscaler = UpscalerKind::Game; // and it waits
+	CHECK(Up(Resolve(c, s, {}, room), UpscalerKind::Hlx).memory == Codes({"memory_waits:+177", "memory_fits:output=1440"}));
+	s.output = 1440;
+	CHECK(Up(Resolve(c, s, {}, room), UpscalerKind::Hlx).memory.empty());
+	s.upscaler = UpscalerKind::Game; // no upscaler, no word
+	CHECK(O(Resolve(c, s, {}, Room(100)), RowKey::Output, "").memory.empty());
+}
+
+// Frame generation runs beside the upscaler chosen; beside the game's own as long as that one waits.
+PICTURE_TEST(OptionRoomOfFrameGen) {
+	TitleCaps     c = Of(Backend::Table);
+	ImageSettings s {.render = Fixed(1440), .render_h = 1440, .fit = kFit};
+	auto          room = Room(900, {1440, 2160});
+	room.own_mib       = 100;
+	const auto says    = [&](const char* mode) {
+        const auto o = O(Resolve(c, s, {}, room), RowKey::FrameGen, mode);
         CHECK(o.ok && o.when == When::Apply);
         return o.memory;
 	};
-	MemBudget b {.budget_mib = 900, .own_mib = 100, .render_h = 1440, .fit = true};
-	CHECK(waits(t, f, b, "fsr3").empty() && waits(t, f, b, "off").empty());
-	f.upscaler = UpscalerKind::Fsr3;
-	CHECK(waits(t, f, b, "fsr3") == "memory_waits:+44" && waits(t, f, b, "fsr3_dynamic") == "memory_waits:+64"); // (444 + 500)
-	b.framegen = f.framegen = FrameGenMode::Fsr3;
-	CHECK(waits(t, f, b, "fsr3") == "memory_waits:+44"); // (it runs, and will not beside the upscaler that is to be applied)
-	b.upscaler = UpscalerKind::Fsr3;
-	CHECK(waits(t, f, b, "fsr3").empty() && waits(t, f, b, "fsr3_dynamic") == "memory_waits:+64");
-	auto after = running;
-	b.budget_mib = 560, b.framegen = f.framegen = FrameGenMode::Off, b.upscaler = UpscalerKind::Game;
-	b.render_h = 2160, f.upscaler = UpscalerKind::Hlx;
-	p = Resolve(after, f, {}, b);
-	CHECK(Why(p, RowKey::Upscaler, "hlx_fsr4") == "" && Up(p, UpscalerKind::Hlx).memory == "memory_fits:+40@2160:output=1440" && waits(after, f, b, "fsr3") == "memory_waits:+40"); // (560 - 100)
-	after.profile_untested = true;
-	const auto o = O(Resolve(after, f, {}, b), RowKey::FrameGen, "fsr3");
-	CHECK(o.memory == "memory_waits:+40" && o.note == "untested"); // (he reads both)
+	CHECK(says("fsr3").empty() && says("off").empty());
+	s.upscaler = UpscalerKind::Fsr3;
+	CHECK(says("fsr3") == Codes({"memory_waits:+44", "memory_fits:output=1440"}) && says("fsr3_dynamic") == Codes({"memory_waits:+64", "memory_fits:output=1440"})); // (444 + 500)
+	room.framegen = s.framegen = FrameGenMode::Fsr3;
+	CHECK(says("fsr3").size() == 2); // (it runs, and will not beside the upscaler that is to be applied)
+	room.upscaler = UpscalerKind::Fsr3;
+	CHECK(says("fsr3").empty() && says("fsr3_dynamic").size() == 2);
+	room = Room(560, {1440, 2160}), room.own_mib = 100;
+	s.upscaler = UpscalerKind::HlxDlss; // it waits: 813
+	CHECK(says("fsr3") == Codes({"memory_waits:+40"})); // (560 - 100: no size of the upscaler's would make room)
+	room.budget_mib = 600;
+	CHECK(says("fsr3").empty());
+	room.budget_mib = 560;
+	c.profile_untested = true;
+	CHECK(says("fsr3") == Codes({"memory_waits:+40"}) && O(Resolve(c, s, {}, room), RowKey::FrameGen, "fsr3").note == "untested"); // (he reads both)
 
-	// The plan file is read when the game is gone: it is judged by no memory, and nothing in it is off or said for that.
-	CHECK(PlanJson(Resolve(t, f, {}, {}), t, f, {}, 0).find("\"memory") == PlanJson(Resolve(t, f, {}, {}), t, f, {}, 0).rfind("\"memory"));
+	// Where an upscaler comes only with the next start it is this start's that frame generation runs beside, and of the other nobody says anything.
+	TitleCaps only;
+	only.pssr_path  = true;
+	only.framegen_mib = c.framegen_mib;
+	only.files_there.fill(true);
+	s = {.upscaler = UpscalerKind::HlxDlss, .fit = kFit};
+	CHECK(Up(Resolve(only, s, {}, Room(450)), UpscalerKind::HlxDlss).memory.empty() && O(Resolve(only, s, {}, Room(450)), RowKey::FrameGen, "mako").memory.empty());
+
+	// The plan file is read when the game is gone: nothing in it is said for memory.
+	CHECK(PlanJson(Resolve(c, s, {}, {}), c, s, {}, 0).find("memory_") == std::string::npos);
 }
-// Whatever the title, the rows and the memory: what can be applied fits now; who does what a text says can choose the upscaler; and one that is off with nothing but the
-// missing memory fits with no size on offer.
+
+// Whatever the title, the rows and the memory: the memory turns nothing off and puts nothing off to the next start; what is said to wait is short of just that much; and who
+// does what the text says has room, while no larger output does.
 PICTURE_TEST(OptionRoomWhateverThereIs) {
 	std::mt19937 random(6);
 	const auto   any = [&](auto... of) {
         const std::array<std::common_type_t<decltype(of)...>, sizeof...(of)> all {of...};
         return all[random() % all.size()];
 	};
-	int seen[4] {};
+	int waits = 0, ways = 0, both = 0;
 	for (int i = 0; i < 20000; i++) {
-		TitleCaps c;
-		c.profile        = true;
-		c.backend        = any(Backend::None, Backend::Live, Backend::Table, Backend::Step, Backend::Mode, Backend::Bounds, Backend::Tier);
+		TitleCaps c      = Of(any(Backend::None, Backend::Live, Backend::Table, Backend::Step, Backend::Mode, Backend::Bounds, Backend::Tier));
 		c.preset_rows    = c.backend == Backend::None && any(true, false);
 		c.output_live = c.output_caps_render = c.backend == Backend::Bounds && any(true, false);
 		c.outputs_kyty   = any(std::vector<int> {}, std::vector<int> {1440}, std::vector<int> {1800, 1440});
 		c.render_heights = any(std::vector<int> {2160, 1440, 1080}, std::vector<int> {1440}, std::vector<int> {2160, 1800, 1656, 1440, 1296, 1080, 720});
 		c.pass_output_h  = c.backend == Backend::Mode && any(true, false) ? 1440 : 0;
-		MemBudget b {.budget_mib = static_cast<int>(random() % 1000), .own_mib = any(0, 200), .render_h = any(2160, 1440, 1080), .output_h = any(2160, 2160, 1440), .fit = any(true, false)};
+		MemBudget b      = Room(static_cast<int>(random() % 1000), {any(2160, 1440, 1080), any(2160, 2160, 1440)});
+		b.fit            = any(true, false);
+		b.own_mib        = any(0, 200);
+		b.render_counts  = c.backend == Backend::Table;
 		if (random() % 3 == 0) b.upscaler = static_cast<UpscalerKind>(1 + random() % 4);
-		c.backend_live = c.backend == Backend::Live || c.backend == Backend::Step || c.backend == Backend::Bounds || (c.backend == Backend::Table && b.upscaler == UpscalerKind::Game && b.output_h == 2160);
+		if (c.backend == Backend::Table) c.backend_live = b.upscaler == UpscalerKind::Game;
 		ImageSettings s {.fit = any(true, false)};
 		s.output = any(0, 0, 1440, 1800);
-		if (random() % 2 == 0) s.render = {RR::Kind::Fixed, any(2160, 1440, 1080)}, s.render_h = s.render.value;
+		if (random() % 2 == 0) s.render = Fixed(any(2160, 1440, 1080)), s.render_h = s.render.value;
+		if (b.render_counts && c.backend_live && s.render_h > 0) b.staged.render_h = s.render_h;
 		if (random() % 8 == 0) s.env_set = 1u << static_cast<unsigned>(any(RowKey::Output, RowKey::Render, RowKey::Fit));
-		s.upscaler = b.upscaler;
-		const Plan p = Resolve(c, s, {}, b);
-		for (int u = 1; u < static_cast<int>(UpscalerKind::Count); u++) {
-			const auto  up = static_cast<UpscalerKind>(u);
-			const auto& o  = Up(p, up);
-			const auto  need = [&](int render_h, int output_h, bool fit) { return UpscalerNeedMiB(up, render_h, output_h, fit); };
-			if (up == b.upscaler) {
-				CHECK(o.ok && o.when == When::Apply && o.memory.empty());
-				continue;
-			}
-			const bool together = c.backend == Backend::Table && c.backend_live && s.render.kind == RR::Kind::Fixed; // (applied with it, and first)
-			const bool fits     = need(together ? s.render_h : b.render_h, b.output_h, b.fit) <= b.budget_mib;
-			CHECK((o.ok && o.when == When::Apply) == fits && (!fits || o.memory.empty()));
-			if (fits) continue;
-			const std::string code = o.ok ? o.memory : o.reason;
-			CHECK(ReasonText(code) != code && ReasonText(code).find('{') == std::string::npos);
-			if (code.starts_with("memory_next:")) {
-				seen[0]++;
-				CHECK(o.when == When::NextStart);
-				continue;
-			}
-			const auto with = [&](int output, int render_h, bool fit) { // what the option says once these rows are chosen
-				auto then = s;
-				if (output > 0) then.output = output;
-				if (render_h > 0) then.render = {RR::Kind::Fixed, render_h}, then.render_h = render_h;
-				then.fit = then.fit || fit;
-				auto now = b;
-				if (output > 0 && c.output_live && b.upscaler != UpscalerKind::Game) now.output_h = output; // (the engine writes it meanwhile)
-				return Up(Resolve(c, then, {}, now), up);
-			};
-			const auto chosen = [](const OptionState& a) { return a.ok && !a.memory.starts_with("memory_fits:"); };
-			if (code.starts_with("memory_fits:")) {
-				seen[1]++;
-				seen[2] += o.ok ? 0 : 1;
-				const auto value = [&code](const char* row) {
-					const auto at = code.find(std::string(row) + "=");
-					return at == std::string::npos ? 0 : std::atoi(code.c_str() + at + std::strlen(row) + 1);
-				};
-				const int output = value("output"), render_h = value("render");
-				CHECK(output == 0 || TakesOutput(c, output, s.render_h));
-				CHECK(render_h == 0 || std::find(c.render_heights.begin(), c.render_heights.end(), render_h) != c.render_heights.end());
-				const auto followed = with(output, render_h, value("fit") != 0);
-				CHECK(chosen(followed) && (o.ok || followed.when == When::Apply)); // (one that was off can be applied then)
-				continue;
-			}
-			seen[3]++;
-			CHECK(!o.ok && code.starts_with("memory:+"));
-			const auto pinned = [&](RowKey k) { return (s.env_set & (1u << static_cast<unsigned>(k))) != 0; };
-			for (const bool fit: {false, true}) {
-				if (fit && pinned(RowKey::Fit)) continue;
-				for (const int h: c.outputs_kyty) CHECK(pinned(RowKey::Output) || !TakesOutput(c, h, s.render_h) || !chosen(with(h, 0, fit)));
-				const bool fixes = c.backend == Backend::Table || c.backend == Backend::Mode || c.backend == Backend::Tier || c.preset_rows;
-				for (const int h: c.render_heights) CHECK(!fixes || pinned(RowKey::Render) || h >= (s.render_h > 0 ? s.render_h : 2160) || !chosen(with(0, h, fit)));
+		s.upscaler      = static_cast<UpscalerKind>(random() % 5);
+		s.framegen      = static_cast<FrameGenMode>(random() % 5);
+		const Plan p = Resolve(c, s, {}, b), without = Resolve(c, s, {}, {});
+		for (size_t k = 0; k < p.rows.size(); k++) {
+			for (size_t o = 0; o < p.rows[k].options.size(); o++) {
+				const auto &with = p.rows[k].options[o], &none = without.rows[k].options[o];
+				CHECK(with.ok == none.ok && with.reason == none.reason && with.when == none.when && none.memory.empty() && (with.ok || with.memory.empty()));
+				for (const auto& code: with.memory) CHECK(ReasonText(code) != code && ReasonText(code).find('{') == std::string::npos);
 			}
 		}
+		for (int u = 1; u < static_cast<int>(UpscalerKind::Count); u++) {
+			const auto  up   = static_cast<UpscalerKind>(u);
+			const auto& said = Up(p, up).memory;
+			const auto  need = [&](Sizes at, bool fit) { return UpscalerNeedMiB(up, at.render_h, at.output_h, fit); };
+			Sizes       at   = b.staged;
+			if (c.output_live) at.output_h = s.output != 0 ? s.output : 2160;
+			const int short_by = need(at, b.fit) - b.budget_mib;
+			if (short_by <= 0 || (up == b.upscaler && need(at, b.fit) <= need(b.now, b.fit))) {
+				CHECK(said.empty());
+				continue;
+			}
+			waits++;
+			CHECK(!said.empty() && said[0] == "memory_waits:+" + std::to_string(short_by));
+			CHECK((said.back() == std::string("memory_instead:upscaler=") + OptionValue(RowKey::Upscaler, static_cast<int>(b.upscaler))) == (b.upscaler != UpscalerKind::Game && b.upscaler != up));
+			if (said.size() < 2 || !said[1].starts_with("memory_fits:")) continue;
+			ways++;
+			const auto value = [&](const char* row) {
+				const auto found = said[1].find(std::string(row) + "=");
+				return found == std::string::npos ? 0 : std::atoi(said[1].c_str() + found + std::strlen(row) + 1);
+			};
+			const int output = value("output"), render_h = value("render");
+			both += output != 0 && render_h != 0 ? 1 : 0;
+			const auto fits = [&](int out) { // in this start where both take effect in it, else at the sizes of the next one
+				const bool now = (out == 0 || c.output_live) && (render_h == 0 || (b.render_counts && c.backend_live));
+				Sizes      with = now ? at : Sizes {s.render_h, s.output != 0 ? s.output : 2160};
+				if (out != 0) with.output_h = out;
+				if (render_h != 0) with.render_h = render_h;
+				CHECK(with.render_h > 0);
+				if (!now && with.output_h < with.render_h) with.output_h = 2160;
+				return need(with, now ? b.fit : s.fit) <= b.budget_mib;
+			};
+			CHECK(fits(output));
+			CHECK(output == 0 || TakesOutput(c, output, render_h != 0 ? render_h : c.output_live ? at.render_h : s.render_h));
+			CHECK(render_h == 0 || render_h == s.render_h || std::find(c.render_heights.begin(), c.render_heights.end(), render_h) != c.render_heights.end());
+			for (const int larger: c.outputs_kyty) CHECK(render_h != 0 || larger <= output || (s.output != 0 && larger > s.output) || !fits(larger) || !TakesOutput(c, larger, c.output_live ? at.render_h : s.render_h));
+		}
 	}
-	CHECK(seen[0] > 500 && seen[1] > 500 && seen[2] > 100 && seen[3] > 500);
+	CHECK(waits > 5000 && ways > 1000 && both > 50);
 }

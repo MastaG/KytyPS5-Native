@@ -115,17 +115,20 @@ struct DisplayState {
 };
 
 // What the game leaves for Kyty's additions now. Not a number of the game: it changes with the scene, the settings and the system beside it, so it has
-// to be read (run/menuRoom.h). An option that would start now is judged by the rule the start itself goes by (Upscaler::RoomFor, framegen/stage), so that it is
-// not refused only once it is chosen. Frame generation without room can be chosen: it waits, and starts by itself. An upscaler does not: it can be chosen for the
-// next start, where a size on offer makes room for it, and else it is off (optionRoom.h).
+// to be read (run/menuRoom.h). It turns no option off: an upscaler or frame generation without room waits, and starts by itself. The player reads that before, by the
+// rule the start itself goes by (Upscaler::RoomFor, framegen/stage; optionRoom.h).
+struct Sizes { // what an upscaler's memory is counted by
+	int render_h = 2160, output_h = 2160;
+};
 struct MemBudget {
 	int  budget_mib = -1; // < 0: not known. For all of them together, with an upscaler of Kyty's: what they hold already is in it
 	int  own_mib    = 0;  // of that, what the game's own upscaler has: not there for the others when that one is chosen
-	// What an upscaler that is chosen now is counted at, as the check of that choice counts it (Changes): the rows may have other sizes for the next start.
-	int  render_h   = 2160, output_h = 2160;
-	bool fit        = false; // KYTY_UPSCALER_FIT
+	Sizes now {};                 // of an upscaler that starts now. The rows may have other sizes for the next start
+	Sizes staged {};              // ... once the Render resolution row is applied with it
+	bool  render_counts = false;  // a height of that row is one of these sizes; elsewhere room is kept for the largest
+	bool  fit           = false;  // KYTY_UPSCALER_FIT: without it no size counts
 	std::array<Memory::Took, static_cast<size_t>(UpscalerKind::Count)> took {}; // by each upscaler, when it last ran here
-	// What runs now fits, whatever is left beside it.
+	// What runs now, or starts: it fits, whatever is left beside it.
 	UpscalerKind upscaler = UpscalerKind::Game;
 	FrameGenMode framegen = FrameGenMode::Off;
 };
@@ -133,7 +136,7 @@ struct MemBudget {
 struct OptionState {
 	bool        ok = true;
 	std::string reason;    // why it is off (a code); empty when ok
-	std::string memory {}; // on an option that is ok: what the memory there is now means for it (a code); empty: nothing
+	std::vector<std::string> memory {}; // on an option that is ok: what the memory there is now means for it (codes); empty: nothing
 	std::string note;      // a code on an option that is ok: shown with it, does not grey it
 	int         mib  = -1; // what Kyty adds in all with this option (MiB); -1: nothing of its own, or a part is not measured
 	When        when = When::Live;

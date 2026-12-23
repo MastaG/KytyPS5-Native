@@ -17,7 +17,6 @@ title PPSA10112 01.000.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
   frames waiting:; in flight:; gates open for:
-  log: {"event":"upscaler_room","where":"choice","upscaler":"FSR 3.1.4 (Kyty)","render_h":2160,"output_h":2160,"answer":"fits","need_mib":706,"given_back_mib":0,"available_mib":6000,"swappable_mib":500,"gpu_mib":5000,"gpu_limit_mib":14000}
   log: {"event":"sharpen","step":-1,"to":"game","upscaler":"FSR 3.1.4 (Kyty)","cas":0}
   log: {"event":"settings","upscaler":"FSR 3.1.4 (Kyty)","preset":"Dynamic (game)","level":-1,"output_h":1440,"sharpness":-1}
 

@@ -47,6 +47,7 @@ public:
 	// The sizes the render mode table wrote at this start, when the title's env file asks for them (KYTY_UPSCALER_RR_COMPOSITE=1): the upscaler then
 	// works at the last pass, at one of them. Not to be asked before the loader has patched the executable.
 	Titles::WrittenSize&             Written() const;
+	[[nodiscard]] bool               FollowsSize() const { return Switches().taa.follow_size && Plan().applied; } // the upscaler starts again at the size the game goes to
 	[[nodiscard]] bool               SizedAtStart() const { return Plan().applied || Written().Now() > 0; } // it is fixed for this start
 	[[nodiscard]] Titles::Sizing     Sizing() const;
 	Titles::ResolutionTable&         Table() { return table_; } // its own resolution controller, where the profile maps it

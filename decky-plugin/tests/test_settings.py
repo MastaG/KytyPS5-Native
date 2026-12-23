@@ -1631,7 +1631,7 @@ class RegionTest(unittest.TestCase):
         plan = lambda reason: {"rows": [{"key": "upscaler", "options": [{"value": "hlx_fsr4", "ok": not reason, "reason": reason}]}]}
         self.assertEqual(main._upscaler_default({"upscaler": "hlx_fsr4"}, plan("missing:proton")), "game")
         self.assertEqual(main._upscaler_default({"upscaler": "hlx_fsr4"}, plan("")), "hlx_fsr4")
-        self.assertEqual(main._upscaler_default({"upscaler": "hlx_fsr4"}, plan("memory:+300")), "hlx_fsr4")
+        self.assertEqual(main._upscaler_default({"upscaler": "hlx_fsr4"}, plan("sdr_only")), "hlx_fsr4")
         self.assertEqual(main._upscaler_default({"upscaler": "hlx_fsr4"}), "hlx_fsr4")  # (no plan yet)
         self.assertEqual(main._upscaler_default({"upscaler": "fsr3"}, plan("missing:proton")), "fsr3")
         self.assertEqual(main._upscaler_default({}), "game")

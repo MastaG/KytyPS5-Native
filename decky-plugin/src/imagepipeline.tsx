@@ -17,7 +17,6 @@ const reasonText = (code: string): string => {
   const text = (c: string) => catalog.reasons.find((r) => r.code === c)?.text || c;
   const colon = code.indexOf(":");
   const kind = colon < 0 ? code : code.slice(0, colon);
-  if (kind === "memory") return text("memory").replace("{mib}", code.slice(colon + 1).replace("+", ""));
   if (kind === "needs" || kind === "not_with") {
     const [row, value] = code.slice(colon + 1).split("=");
     const r = catalog.rows.find((x) => x.key === row);

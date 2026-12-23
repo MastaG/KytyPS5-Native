@@ -49,10 +49,14 @@ of functions that `run/` or `native_gpu/nativeUpscaler.cpp` fills before the fir
 `run/` is one object of objects, `GameRun`, each made with references to those before it: `Title` (what is known of the executable), `Choices` (the player's), `OwnPage`
 (the control page), `Guides` and `HudPicture` (what frame generation takes), `Upscaler` (its run, its images, the memory it is lent), `Frames` (the game's passes
 into commands; it has the frames' lock) with `InFlight` (the frame worker's), `FlipPairing`, `Changes` (what a change of the choices sets off), `Notices` (what
-the player is told) and `MenuRoom` (what memory the menu's options are judged by; `control/optionRoom` says what that means for each). The rest of Kyty is reached through `emulator.h` alone, and asks through five headers of plain functions, one a kind of caller:
+the player is told) and `MenuRoom` (what memory there is for the menu's options, and the sizes they are counted at; `control/optionRoom` makes the rows' hints of it). The rest of Kyty is reached through `emulator.h` alone, and asks through five headers of plain functions, one a kind of caller:
 `record.h` (the translator), `marks.h` (the end marks), `present.h` (VideoOut and the presenter), `desk.h` (the menu), `start.h` (the start and the game's threads).
 `native_gpu/nativeUpscaler.cpp` fills the one and answers the others with the one `GameRun` there is; `nativeUpscalerOff.cpp` answers in a build without the
 upscaler. `native_gpu/nativeUpscaler.h` is all five under their former name.
+
+Memory refuses the player nothing. An upscaler, a frame generation mode or a size for which there is too little can be chosen; the row says before that it will wait, and,
+where that is known, at which size on offer it would fit (`control/optionRoom`, a hint and no rule). What waits begins by itself. An upscaler that ran before is
+stopped for the one chosen, and does not come back for it. `control/stagedRows` applies what is staged together, the render size first.
 
 ## The way of one frame
 

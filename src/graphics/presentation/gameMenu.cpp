@@ -986,7 +986,7 @@ V2Image V2ImageNow(bool staged = true) {
 	}
 	const auto room = staged ? MenuBudget() : IP::MemBudget {}; // (the plan file is read when the game is gone, and its memory with it)
 	im.plan_now = IP::Resolve(c, n, im.disp, room);
-	im.plan     = IP::Resolve(c, im.want, im.disp, room);
+	im.plan     = IP::Resolve(c, im.want, im.disp, st.rr ? MenuBudget(&im.want) : room);
 	// What runs: the source and the output size are this start's (an output the engine takes live: the one it writes at
 	// now), and so is the render size of a backend that sets it at start.
 	im.run        = n;
@@ -1680,27 +1680,6 @@ void V2SetVariant(const V2Image& im, int to) {
 	g_staged.variant = kind;
 }
 
-// An upscaler that waits for Apply can come to have room only from the next start on: the player has chosen a size for that start, or the memory has gone. It
-// waits for the start then, as if it had been chosen after that; its row says so.
-bool V2WaitForNextStart() {
-	const Staged st = StagedNow();
-	if (!st.up) return false;
-	const V2Image im = V2ImageNow();
-	const auto&   o  = V2Opt(im.plan, IP::RowKey::Upscaler, static_cast<int>(st.upscaler));
-	if (!o.ok || o.when != IP::When::NextStart) return false;
-	NextStartChoice(); // (loaded before a change)
-	{
-		std::scoped_lock lock(g_next_mutex);
-		g_next.upscaler = IP::OptionValue(IP::RowKey::Upscaler, static_cast<int>(st.upscaler));
-	}
-	{
-		std::scoped_lock lock(g_stage_mutex);
-		if (g_staged.upscaler == st.upscaler) g_staged.up = false;
-	}
-	SaveMenuChoice();
-	return true;
-}
-
 void V2StepImage(IP::RowKey k, int step) {
 	using namespace NativeUpscaler;
 	const auto cyc = [step](int at, int n) { return n <= 0 ? 0 : ((at < 0 ? 0 : at) + (step < 0 ? n - 1 : 1)) % n; };
@@ -1732,7 +1711,7 @@ void V2StepImage(IP::RowKey k, int step) {
 		case IP::RowKey::Upscaler: {
 			const int  to   = cyc(static_cast<int>(im.want.upscaler), IP::OptionCount(k));
 			const auto kind = static_cast<IP::UpscalerKind>(to);
-			const bool next = V2Opt(im.plan, k, to).when == IP::When::NextStart; // (a PSSR route alone, or no room for it now: chosen for the next start)
+			const bool next = V2Opt(im.plan, k, to).when == IP::When::NextStart; // (a PSSR route alone: chosen for the next start)
 			{
 				std::scoped_lock lock(g_next_mutex);
 				g_next.upscaler = next && to != static_cast<int>(im.now.upscaler) ? IP::OptionValue(k, to) : "";
@@ -2230,9 +2209,6 @@ void KeepTimerStop() {
 // Applies the staged rows together and opens the keep / revert dialog; `after`: where Keep or Revert goes.
 void ApplyStaged(MenuState after) {
 	using namespace NativeUpscaler;
-	if (MenuV2() && V2WaitForNextStart()) { // (since the menu's last picture)
-		NotifySystemMessage("From the next start", std::string(IP::RowLabel(IP::RowKey::Upscaler)) + ": there is not enough memory for it right now");
-	}
 	const V2Image im = MenuV2() ? V2ImageNow() : V2Image {}; // (while they are staged: they are judged together, as the rows show them)
 	Staged        st;
 	{
@@ -2274,7 +2250,7 @@ void ApplyStaged(MenuState after) {
 	    .upscaler = [&k, &again](UpscalerKind to) {
 		    k.before.upscaler = CurrentSettings().upscaler;
 		    ApplySettings({.upscaler = to});
-		    // Refused (missing, memory: ApplySettings reported why, G47): nothing to keep or revert for the upscaler
+		    // Refused (its library is missing: ApplySettings reported it, G47): nothing to keep or revert for the upscaler
 		    k.before.up = CurrentSettings().upscaler == to;
 		    if (k.before.up) {
 			    g_user_set.fetch_or(kUserUpscaler);
@@ -2729,7 +2705,6 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	using namespace NativeUpscaler;
 	using IP::RowKey;
 	V2AfterDownloads();
-	(void)V2WaitForNextStart();
 	const Staged    st    = StagedNow();
 	const V2Image   im    = V2ImageNow();
 	const auto      shown = [&im](RowKey k) { return im.plan.Row(k).visible; };
@@ -2761,7 +2736,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 			r.greyed = true;
 			r.desc   = IP::ReasonText(o.reason) + ". ";
 		} else {
-			if (!o.memory.empty()) r.desc = IP::ReasonText(o.memory) + ". ";
+			for (const auto& code: o.memory) r.desc += IP::ReasonText(code) + ". "; // (what will happen: before all the rest)
 			if (!o.note.empty()) r.desc += IP::ReasonText(o.note) + ". "; // (usable, marked: untested)
 		}
 		std::string       text = k == RowKey::FpsCap ? IP::CapDescription(im.now, im.disp) : IP::OptionDescription(k, sel);
@@ -2900,12 +2875,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	if (shown(RowKey::Upscaler)) {
 		V2Row r  = cat_row(RowKey::Upscaler, static_cast<int>(im.want.upscaler));
 		r.staged = st.up;
-		if (st.up) {
-			r.desc = staged_text(RowKey::Upscaler, running(RowKey::Upscaler, static_cast<int>(im.now.upscaler)), static_cast<int>(im.want.upscaler)) + r.desc;
-		} else if (im.want.upscaler != im.now.upscaler) { // (chosen for the next start, and still so should there be room for it now)
-			r.next = true;
-			r.desc = now_text(running(RowKey::Upscaler, static_cast<int>(im.now.upscaler))) + r.desc;
-		}
+		if (st.up) r.desc = staged_text(RowKey::Upscaler, running(RowKey::Upscaler, static_cast<int>(im.now.upscaler)), static_cast<int>(im.want.upscaler)) + r.desc;
 		push(std::move(r));
 	}
 	// A next-start row whose choice is not the one that runs says what runs.

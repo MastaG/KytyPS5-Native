@@ -17,11 +17,19 @@
 
 namespace Picture::Run {
 
-Control::MemBudget MenuRoom::Now() {
-	const auto now  = choices_.Now();
-	auto       with = now; // one of Kyty's, whichever: the check of a choice has the same sizes for all of them (Changes)
+Control::MemBudget MenuRoom::Now(const Control::ImageSettings* staged) {
+	using Kind = RenderResolution::Kind;
+	auto with  = choices_.Now(); // one of Kyty's, whichever: the sizes are the same for all of them
 	if (with.upscaler == Control::UpscalerKind::Game) with.upscaler = Control::UpscalerKind::Fsr3;
-	Control::MemBudget m {.render_h = Choices::RenderLinesWith(with), .output_h = choices_.LinesWith(with), .fit = upscaler_.Fits()};
+	Control::MemBudget m {.now = choices_.SizesWith(with), .render_counts = choices_.RowSizesUpscaler(), .fit = upscaler_.Fits()};
+	if (staged != nullptr && m.render_counts) { // (a Scale of a table waits for the mode's best size: until then all stays)
+		if (title_.Profile().render_sizes) {
+			if (staged->render.kind != Kind::Scale) with.level = Control::WithRow(with, staged->render, choices_.Facts()).level;
+		} else if (staged->render_h > 0) {
+			with.level = RenderResolution::LevelForHeight(staged->render_h);
+		}
+	}
+	m.staged = choices_.SizesWith(with);
 	if (!title_.Switches().helper.room_guard) return m; // (no start is refused for memory then)
 	if (const double read = read_.load(); read != 0 && MonoSec() - read < pace_.old) {
 		m.budget_mib = static_cast<int>(budget_.load());
@@ -30,8 +38,8 @@ Control::MemBudget MenuRoom::Now() {
 		waited_for_.store(true);
 	}
 	for (size_t i = 0; i < m.took.size(); i++) m.took[i] = upscaler_.LastTook(static_cast<Control::UpscalerKind>(i));
-	if (Upscale::IsUp(upscaler_.Session().Now())) m.upscaler = now.upscaler;
-	if (guides_.Stage().Runs()) m.framegen = now.framegen;
+	if (const auto run = upscaler_.Session().Now(); !Upscale::StopAhead(run) && (Upscale::IsUp(run) || run.phase == Upscale::Phase::Starting)) m.upscaler = run.kind;
+	if (guides_.Stage().Runs()) m.framegen = with.framegen;
 	asked_.store(MonoSec());
 	if (!runs_.exchange(true)) std::thread([this] { Run(); }).detach(); // (last: what it finds is for the next picture)
 	return m;

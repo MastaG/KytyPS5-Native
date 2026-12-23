@@ -503,24 +503,20 @@
       "text": "Not available for this version of the game"
     },
     {
-      "code": "memory",
-      "text": "Not enough memory: {mib} MB short"
+      "code": "memory_waits",
+      "text": "{mib} MB short right now: it waits, and starts by itself once there is room"
+    },
+    {
+      "code": "memory_size",
+      "text": "The upscaler is {mib} MB short at this size right now: it waits, and starts by itself once there is room"
     },
     {
       "code": "memory_fits",
-      "text": "{mib} MB short at {height}p. Fits with {way}"
+      "text": "Fits with {way}"
     },
     {
-      "code": "memory_fits_both",
-      "text": "{mib} MB short at {height}p. Fits with {way} and {way2}"
-    },
-    {
-      "code": "memory_next",
-      "text": "Not enough memory right now. Starts with the next game start, at {height}p"
-    },
-    {
-      "code": "memory_waits",
-      "text": "{mib} MB short right now: it waits, and starts by itself once there is room"
+      "code": "memory_instead",
+      "text": "Until then {value} does not run either"
     },
     {
       "code": "needs",

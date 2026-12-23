@@ -221,7 +221,7 @@ bool Upscaler::MakeRoom(const CapturedFrame& s) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(20));
 	}
 	const auto [render_h, output_h] = LinesFor(s);
-	if (RoomFor(up, render_h, output_h, game_memory_.MiB(), "start") != Memory::Room::Fits) {
+	if (RoomFor(up, render_h, output_h, game_memory_.MiB()) != Memory::Room::Fits) {
 		session_.RefuseForMemory();
 		return false;
 	}
@@ -322,13 +322,13 @@ void Upscaler::BroughtBack(long mib, bool short_of_memory) {
 	last.store(took);
 	LogJson("{\"event\":\"upscaler_took\",\"upscaler\":\"%s\",\"counted_mib\":%d,\"mib\":%d}", UpscalerName(counted_.upscaler), took.counted, took.measured);
 }
-Memory::Room Upscaler::RoomFor(UpscalerKind upscaler, int render_h, int output_h, long given_back, const char* where) const {
+Memory::Room Upscaler::RoomFor(UpscalerKind upscaler, int render_h, int output_h, long given_back) const {
 	const auto ms   = Memory::ReadSystemMemory(true);
 	const long need = NeedMiB(upscaler, render_h, output_h);
 	const auto room = title_.Switches().helper.room_guard ? Memory::Judge(ms, need, given_back) : Memory::Room::Fits;
-	LogJson("{\"event\":\"upscaler_room\",\"where\":\"%s\",\"upscaler\":\"%s\",\"render_h\":%d,\"output_h\":%d,\"answer\":\"%s\",\"need_mib\":%ld,"
+	LogJson("{\"event\":\"upscaler_room\",\"where\":\"start\",\"upscaler\":\"%s\",\"render_h\":%d,\"output_h\":%d,\"answer\":\"%s\",\"need_mib\":%ld,"
 	        "\"given_back_mib\":%ld,\"available_mib\":%ld,\"swappable_mib\":%ld,\"gpu_mib\":%ld,\"gpu_limit_mib\":%ld}",
-	        where, UpscalerName(upscaler), render_h, output_h, Memory::Name(room), need, given_back, ms.available, ms.swappable, ms.gpu, ms.gpu_limit);
+	        UpscalerName(upscaler), render_h, output_h, Memory::Name(room), need, given_back, ms.available, ms.swappable, ms.gpu, ms.gpu_limit);
 	return room;
 }
 void Upscaler::LookForRoom() {
