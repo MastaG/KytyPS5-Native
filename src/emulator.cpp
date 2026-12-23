@@ -13,6 +13,7 @@
 #include "common/subsystems.h"
 #include "common/systemInfo.h"
 #include "common/threads.h"
+#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/window.h"
@@ -160,6 +161,7 @@ static void Init(const Config::ConfigOptions& cfg, const std::filesystem::path& 
 	if (Common::File::IsFileExisting(param_json)) {
 		Loader::SystemContentLoadParamSfo(param_json);
 	}
+	NativeUpscaler::ReadTitleFiles();
 	if (cfg.splash_enabled) {
 		Libs::Graphics::InitializeSplashScreen(sce_sys, overlay);
 	}

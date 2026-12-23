@@ -1131,6 +1131,7 @@ void RenderAt(int level) {
 }
 } // namespace
 
+void ReadTitleFiles() { (void)Plan(); } // (which asks the profile)
 bool UpscalerAvailable(UpscalerKind u) {
 	return u != UpscalerKind::HlxFull || !HlxFullMissing();
 }
@@ -1155,9 +1156,8 @@ std::pair<uint32_t, uint32_t> OutputSize() {
 	return out != Picture::Size {} ? std::pair {out.w, out.h} : std::pair {Titles::kFullOutput.w, Titles::kFullOutput.h};
 }
 
-// A TAA profile names the exact executable (by hash, chosen by the launcher) and its pass is only seen once the game
-// renders 3D: its menu entries and settings are there from the start; nothing is replaced before the pass is found
-// and the runtime self-check has passed.
+// A TAA is seen only once the game draws in 3D. Its profile is for this very executable (the run script chose it by its hash), so the settings are
+// there from the start; nothing is replaced before the pass has been found and checked.
 bool TitleSupported() {
 	if (Prof().taa) {
 		EnsureSettings();
@@ -1225,8 +1225,7 @@ void SetDespeckle(int mode) {
 	g_choices.Change([&](Choices& c) { c.despeckle = despeckle; });
 	LogJson("{\"event\":\"settings\",\"despeckle\":%d}", despeckle);
 }
-// The composite route matches the profile's SDR composite only: in HDR the title runs its HDR pass, which the profile
-// does not have, and the route never takes it (TakeComposite: variant -1), so the game's own picture shows.
+// Where the game shows HDR, the route before the last pass never takes a frame: the profile knows only the SDR pass.
 bool CompositeSdrOnly() {
 	return Prof().last_pass && !Prof().last_pass->hdr;
 }
@@ -2872,6 +2871,7 @@ uint64_t EarlyCopiesDoneAddr(uint64_t, bool) {
 bool SkipFsr3Dispatch(uint64_t) {
 	return false;
 }
+void ReadTitleFiles() {}
 bool TitleSupported() {
 	return false;
 }

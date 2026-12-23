@@ -58,6 +58,9 @@ using Picture::Control::UpscalerKind;
 using Picture::Control::UpscalerName;
 using Picture::Titles::Preset;
 using Picture::Titles::PresetName;
+// Once, when the title id is known and before the first picture: reads the title's profile and the plan of this start, so that no thread of the game's
+// frames has to.
+void                          ReadTitleFiles();
 // True when the running executable is the one its title profile describes (checked in guest memory).
 bool                          TitleSupported();
 // The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: titles/resolutionTable.h).
