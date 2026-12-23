@@ -34,7 +34,7 @@ inline Sharpening SharpeningOf(const Wire::WireFrame& f) {
 }
 
 inline float PreExposureOf(const Wire::WireFrame& f) {
-	return f.pre_exposure > 0 ? f.pre_exposure : 1.0f;
+	return std::isfinite(f.pre_exposure) && f.pre_exposure > 0 ? f.pre_exposure : 1.0f;
 }
 
 } // namespace Picture::Upscale::Fsr31

@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <thread>
 
 #include <dirent.h>
@@ -30,9 +31,10 @@ constexpr const char* kFsr4FullDll = "/dlls/hlx-full/amd_fidelityfx_upscaler_dx1
 constexpr const char* kDlssDll     = "/dlls/hlx-dlss/helixsr.dll";                      // built on each PC, by HelixSR's own setup from NVIDIA's DLL
 constexpr const char* kFsr4Log     = "/dlls/hlx/HLX_FSR.log";                           // each DLL writes its log next to itself
 
-constexpr const char* kProgram   = "hlx_server"; // how its process is called
-constexpr int         kPollMs    = 50;
-constexpr int         kKillMs    = 2000;
+constexpr const char* kProgram = "hlx_server";       // how its process is called
+constexpr const char* kSocket  = "KYTY_HLX_SOCKET="; // tells it where to listen
+constexpr int         kPollMs  = 50;
+constexpr int         kKillMs  = 2000;
 
 constexpr int    kTierReads        = 10;
 constexpr double kTierReadEverySec = 3.0;
@@ -43,6 +45,14 @@ const char* HelperName(Network network) {
 }
 bool Readable(const std::string& path) {
 	return access(path.c_str(), R_OK) == 0;
+}
+// Whether `pid` was started with this variable, NAME=value; its own children have it too. Not for one that has ended, or is another user's.
+bool StartedWith(int pid, const std::string& variable) {
+	std::ifstream environment("/proc/" + std::to_string(pid) + "/environ", std::ios::binary);
+	for (std::string e; std::getline(environment, e, '\0');) {
+		if (e == variable) return true;
+	}
+	return false;
 }
 // As Wine names a file of this system.
 std::string WinePath(const std::string& path) {
@@ -80,16 +90,18 @@ HelperStart PrepareHelper(const HelperPaths& paths, Network network, const std::
 	             home + "/helper/hlx_server.exe.so",
 	             WinePath(home + (network == Network::Fsr4Full ? kFsr4FullDll : kFsr4Dll)),
 	             WinePath(home + kDlssDll)};
-	for (const std::string& e: environment) {
-		if (!e.starts_with("WINE") && !e.starts_with("KYTY_HLX_SOCKET=") && !e.starts_with("KYTY_UPSCALER=")) r.env.push_back(e);
+	const std::vector<std::string> own {
+	    std::string("KYTY_UPSCALER=") + HelperName(network), // (Kyty's is what the game started with, not the present choice)
+	    "WINEPREFIX=" + home + "/wine-prefix", "WINEDEBUG=-all",
+	    // Off (=d): Wine's services and touch keyboard, about 40 MB the helper never uses. explorer.exe stays: DXGI waits for its desktop.
+	    "WINEDLLOVERRIDES=d3d12,d3d12core,dxgi=n;mscoree,mshtml=;tabtip.exe,winedevice.exe,plugplay.exe,rpcss.exe,svchost.exe=d",
+	    "VKD3D_SHADER_CACHE_PATH=" + home + "/cache/hlx-game/vkd3d", "MESA_SHADER_CACHE_DIR=" + home + "/cache/hlx-game/mesa",
+	    kSocket + start.socket, "KYTY_HLX_NGX_DIR=" + WinePath(home + "/logs/ngx")};
+	for (const std::string& e: environment) { // no name twice, and none of Wine's
+		const std::string name = e.substr(0, e.find('=')) + "=";
+		if (!e.starts_with("WINE") && std::none_of(own.begin(), own.end(), [&](const std::string& o) { return o.starts_with(name); })) r.env.push_back(e);
 	}
-	r.env.insert(r.env.end(),
-	             {std::string("KYTY_UPSCALER=") + HelperName(network), // (Kyty's own is what the game started with, not the present choice)
-	              "WINEPREFIX=" + home + "/wine-prefix", "WINEDEBUG=-all",
-	              // Off (=d): Wine's services and touch keyboard, about 40 MB the helper never uses. explorer.exe stays: DXGI waits for its desktop.
-	              "WINEDLLOVERRIDES=d3d12,d3d12core,dxgi=n;mscoree,mshtml=;tabtip.exe,winedevice.exe,plugplay.exe,rpcss.exe,svchost.exe=d",
-	              "VKD3D_SHADER_CACHE_PATH=" + home + "/cache/hlx-game/vkd3d", "MESA_SHADER_CACHE_DIR=" + home + "/cache/hlx-game/mesa",
-	              "KYTY_HLX_SOCKET=" + start.socket, "KYTY_HLX_NGX_DIR=" + WinePath(home + "/logs/ngx")});
+	r.env.insert(r.env.end(), own.begin(), own.end());
 	r.log          = home + "/logs/hlx_server-" + pid + ".log";
 	r.ends_with_us = true;
 	return start;
@@ -101,7 +113,9 @@ std::string StartHelper(const HelperPaths& paths, Network network, const std::ve
 		return {};
 	}
 	const HelperStart start = PrepareHelper(paths, network, environment, getpid());
-	mkdir((*paths.home + "/logs/ngx").c_str(), 0755); // (KYTY_HLX_NGX_DIR; it is there from the second start on)
+	const std::string logs = *paths.home + "/logs"; // (not in a home that has just been unpacked; a helper whose log cannot be opened is not started)
+	mkdir(logs.c_str(), 0755);
+	mkdir((logs + "/ngx").c_str(), 0755); // (KYTY_HLX_NGX_DIR)
 	const int status = Common::ChildLauncher::Spawn(start.request, child);
 	LogJson("{\"event\":\"hlx_spawn\",\"status\":%d,\"pid\":%d,\"socket\":\"%s\",\"log\":\"%s\",\"fsr4_dll\":\"%s\"}", status, child->pid, start.socket.c_str(),
 	        start.request.log.c_str(), network == Network::Fsr4Full ? "hlx-full" : "hlx");
@@ -156,11 +170,14 @@ std::string ProcessName(int pid) {
 	return name;
 }
 
-void AwaitHelpersGone(double until) {
-	const auto any = [] {
+void AwaitHelperGone(const std::string& socket, double until) {
+	const auto any = [mark = kSocket + socket] {
 		bool found = false;
 		if (DIR* d = opendir("/proc")) {
-			while (const dirent* e = readdir(d)) found = found || ProcessName(std::atoi(e->d_name)).starts_with(kProgram);
+			while (const dirent* e = readdir(d)) {
+				const int pid = std::atoi(e->d_name);
+				found         = found || (ProcessName(pid).starts_with(kProgram) && StartedWith(pid, mark));
+			}
 			closedir(d);
 		}
 		return found;

@@ -57,7 +57,7 @@ PICTURE_TEST(Fsr31ConnectionServes) {
 		std::thread server([&both] {
 			const auto l = both.server.TakeLayout();
 			CHECK(l && l->flags == 0x59 && l->r[Wire::kOutput].w == 105 && l->total == 0x123456);
-			CHECK(both.server.AnswerLayout(true, SixImages()));
+			CHECK(both.server.AnswerLayout(Wire::kStatusOk, SixImages()));
 			const auto f = both.server.TakeFrame();
 			CHECK(f && f->id == 7 && f->rw == 1280 && f->backend == Wire::kBackendFsr3);
 			CHECK(both.server.Answer({Wire::kDoneMagic, 0, 7, 2.5f, 2.0f, 0.5f, 0}));
@@ -86,7 +86,7 @@ PICTURE_TEST(Fsr31ConnectionRefuses) {
 	HelperLink link(std::move(both.kyty), Network::Fsr31);
 	ImageFiles some = SixImages(); // (made before one failed)
 	some.file[5].Reset();
-	std::thread server([&] { CHECK(both.server.TakeLayout() && both.server.AnswerLayout(false, some)); });
+	std::thread server([&] { CHECK(both.server.TakeLayout() && both.server.AnswerLayout(Wire::kStatusFailed, some)); });
 	const auto  a = link.Layout(SomeLayout(), 0, {}, 5000);
 	server.join();
 	CHECK(a.end == LayoutEnd::Refused && a.status == -1 && !a.images.file[0]);
@@ -94,7 +94,7 @@ PICTURE_TEST(Fsr31ConnectionRefuses) {
 	Both                  raw; // what is in the message, all of it
 	Wire::WireLayoutReply reply;
 	std::memset(static_cast<void*>(&reply), 0xaa, sizeof(reply));
-	CHECK(raw.server.AnswerLayout(false, some) && recv(raw.kyty.Get(), &reply, sizeof(reply), 0) == static_cast<ssize_t>(sizeof(reply)));
+	CHECK(raw.server.AnswerLayout(Wire::kStatusFailed, some) && recv(raw.kyty.Get(), &reply, sizeof(reply), 0) == static_cast<ssize_t>(sizeof(reply)));
 	CHECK(reply.magic == Wire::kLayoutMagic && reply.status == -1 && reply.size[5] == 0x6000);
 	CHECK(reply.runs_magic == 0 && reply.runs == 0 && reply.why[0] == 0); // (it says nothing of what it runs on)
 }
@@ -128,7 +128,7 @@ PICTURE_TEST(Fsr31ConnectionOtherMessages) {
 	CHECK(!b.server.TakeFrame() && g_lines == "{\"event\":\"fsr3_error\",\"what\":\"frame message\",\"got\":88}\n");
 
 	b.kyty.Reset();
-	CHECK(!b.server.AnswerLayout(true, SixImages()) && !b.server.Answer({}));
+	CHECK(!b.server.AnswerLayout(Wire::kStatusOk, SixImages()) && !b.server.Answer({}));
 }
 
 // A signal in the middle of a wait is no answer.
@@ -148,5 +148,25 @@ PICTURE_TEST(Fsr31ConnectionSignals) {
 	});
 	CHECK(b.server.TakeFrame().has_value());
 	kyty.join();
+
+	// Nor in the middle of the layout's answer, for which there is no room yet.
+	int ends[2];
+	CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) == 0);
+	OwnedFd    reads(ends[0]);
+	int        messages = 0;
+	const char full[512] {};
+	while (send(ends[1], full, sizeof(full), MSG_DONTWAIT | MSG_NOSIGNAL) > 0) messages++;
+	Connection  answers {OwnedFd(ends[1])};
+	std::thread later([&, waits = pthread_self()] {
+		for (int i = 0; i < 5; i++) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(8));
+			CHECK(pthread_kill(waits, SIGUSR1) == 0);
+		}
+		for (char message[512]; messages > 0; messages--) CHECK(recv(reads.Get(), message, sizeof(message), 0) == sizeof(message));
+	});
+	CHECK(messages > 0 && answers.AnswerLayout(Wire::kStatusOk, SixImages()));
+	later.join();
+	Wire::WireLayoutReply reply {};
+	CHECK(recv(reads.Get(), &reply, sizeof(reply), 0) == static_cast<ssize_t>(sizeof(reply)) && reply.magic == Wire::kLayoutMagic);
 	sigaction(SIGUSR1, &before, nullptr);
 }

@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <ctime>
 #include <thread>
+#include <utility>
 
 #include "graphics/picture/memory/systemMemory.h"
 
@@ -57,8 +58,11 @@ void Session::AskStop() {
 }
 
 void Session::NewAttempt() {
-	no_room_.store(false);
 	(void)Tell(Event::NewAttempt);
+}
+
+void Session::RefuseForMemory() {
+	(void)Tell(Event::NoRoom);
 }
 
 void Session::FrameOk() {
@@ -66,8 +70,9 @@ void Session::FrameOk() {
 	served_.fetch_add(1);
 }
 
-void Session::FrameFailed() {
+void Session::FrameFailed(bool no_room) {
 	(void)Tell(Event::FrameFailed);
+	if (no_room) RefuseForMemory();
 	served_.store(0);
 }
 
@@ -81,6 +86,11 @@ HelperLink* Session::Link() {
 bool Session::Start(const std::function<Network()>& chosen, std::function<bool()> work) {
 	const Network network = chosen();
 	if (Tell(Event::StartAsked, network) != Act::Start) return false;
+	if (network != Network::None && GpuStuckTwice()) { // (before `work`, which takes the game's memory first; it could only fail)
+		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"images_kept\"}");
+		(void)Tell(Event::StartFailed);
+		return false;
+	}
 	std::thread([this, work = std::move(work)] { (void)Tell(work() ? Event::StartDone : Event::StartFailed); }).detach();
 	if (chosen() != network) AskStop();
 	return true;
@@ -119,6 +129,7 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 	LayoutAnswer answer    = link_->Layout(plan.layout, flags, asks, kLayoutMs);
 	const double replied   = MonoSec();
 	a.hung_up              = answer.end == LayoutEnd::Send || answer.end == LayoutEnd::Receive || answer.end == LayoutEnd::Closed;
+	if (answer.NoRoom()) RefuseForMemory();
 	if (answer.end == LayoutEnd::Send) {
 		a.Failed(Name(answer.end), answer.err);
 		return std::nullopt;
@@ -153,10 +164,11 @@ OwnedFd Session::Reach(Attempt& a) {
 		a.helper_start = static_cast<int64_t>(std::time(nullptr));
 		at             = StartHelper(parts_.paths, a.network, Common::ChildLauncher::Environment(), &child_);
 		if (at.empty()) return {};
+		child_socket_ = at;
 	}
 	int     err    = 0;
 	OwnedFd socket = ConnectToHelper(at, ours ? &child_ : nullptr, kConnectSec, &err, &a.end);
-	if (a.end.known && EndedForMemory(a.end.status)) no_room_.store(true);
+	if (a.end.known && EndedForMemory(a.end.status)) RefuseForMemory();
 	if (!socket) a.Failed(a.end.known ? "exited" : "connect_timeout", err);
 	return socket;
 }
@@ -169,34 +181,40 @@ void Session::Abandon(const Attempt& a) {
 }
 
 // Keeps how the helper has ended: always when something had failed, else only when it did not end in order (exit code 0). When it was the kernel,
-// for memory, the player is told so.
+// for memory, the player is told so, if it is still about his choice.
 void Session::NoteEnd(const HelperEnd& end, bool failed) {
 	if (!end.known || (!failed && end.status == 0)) return;
 	LogJson("{\"event\":\"hlx_ended\",\"exit_code\":%d,\"signal\":%d}", end.ExitCode(), end.Signal());
-	if (EndedForMemory(end.status)) no_room_.store(true);
+	if (EndedForMemory(end.status)) RefuseForMemory();
 }
 
 // ---- Stop ----
 
-void Session::StopWhenDrained(const std::function<bool()>& owes_nothing) {
+void Session::StopWhenDrained(const std::function<ImageUse()>& use) {
 	parts_.images.Reap();
 	if (phase_.load(std::memory_order_acquire) != Phase::Draining) return;
-	if (!owes_nothing() || MonoSec() - LastUse() < kIdleSec) return;
+	const ImageUse now = use();
+	if (now == ImageUse::Frames || MonoSec() - LastUse() < kIdleSec) return;
 	(void)Tell(Event::Drained);
-	Stop();
+	Stop(now == ImageUse::Unknown);
 }
 
-void Session::Stop() {
+void Session::Stop(bool keep_images) {
 	const long before = Memory::AvailableMiB();
 	link_.reset(); // (the server ends on it)
-	parts_.images.Drop();
+	if (keep_images) {
+		parts_.images.Keep();
+	} else {
+		parts_.images.Drop();
+	}
 	parts_.images_gone();
 	// Until it has gone, so that the next server never has to share the memory with it.
 	const double began = MonoSec();
 	(void)parts_.fsr31_join(kEndSec);
 	NoteEnd(StopHelper(&child_, static_cast<int>(kEndSec * 1e3)), Now().failed != FailedAt::None);
-	AwaitHelpersGone(began + kEndSec);
+	if (const std::string socket = std::exchange(child_socket_, {}); !socket.empty()) AwaitHelperGone(socket, began + kEndSec);
 	parts_.tier.Stopped();
+	served_.store(0);
 	(void)Tell(Event::StopDone);
 	LogJson("{\"event\":\"hlx_stopped\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()), before,
 	        Memory::AvailableMiB());

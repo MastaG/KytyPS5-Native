@@ -9,6 +9,7 @@ using namespace Picture::Upscale;
 
 namespace {
 
+// (NoRoom, which only adds a word to a failure, has a test of its own.)
 constexpr Event kEvents[] = {Event::StartAsked,  Event::StopAsked, Event::NewAttempt, Event::StartDone, Event::StartFailed,
                              Event::FrameOk, Event::FrameFailed, Event::Drained, Event::StopDone};
 
@@ -64,8 +65,8 @@ const Cell kTable[] = {
     {kDrainingProven, Event::FrameOk, Act::None, kDrainingProven},
     {kDrainingBad, Event::FrameOk, Act::None, kDrainingProvenBad},
     {kDrainingProvenBad, Event::FrameOk, Act::None, kDrainingProvenBad},
-    {kDraining, Event::FrameFailed, Act::None, kDrainingBad},
-    {kDrainingProven, Event::FrameFailed, Act::None, kDrainingProvenBad},
+    {kDraining, Event::FrameFailed, Act::None, kDraining}, // it was let in for the former choice or size: the next start is a new try
+    {kDrainingProven, Event::FrameFailed, Act::None, kDrainingProven},
     {kDrainingBad, Event::FrameFailed, Act::None, kDrainingBad},
     {kDrainingProvenBad, Event::FrameFailed, Act::None, kDrainingProvenBad},
     {kDrainingBad, Event::NewAttempt, Act::None, kDraining},
@@ -143,6 +144,24 @@ PICTURE_TEST(SessionFormerRunIsIgnored) {
 	}
 }
 
+// "Not enough memory" is said of the present choice or not at all: it comes and goes with what counts for that, and changes nothing else.
+PICTURE_TEST(SessionNoRoomIsTheChoices) {
+	for (const Machine& from: kStates) {
+		Machine told = from;
+		CHECK(Step(told, Event::NoRoom, 5) == (CountsForTheChoice(from) ? Act::None : Act::Ignore));
+		CHECK(told.no_room == CountsForTheChoice(from));
+		for (const Event e: kEvents) {
+			Machine   then = from, after = told;
+			const Act act  = Step(then, e, 5, Network::Dlss);
+			CHECK(Step(after, e, 5, Network::Dlss) == act);
+			then.no_room = told.no_room && CountsForTheChoice(then);
+			CHECK(after == then);
+		}
+		Machine former = from;
+		CHECK(Step(former, Event::NoRoom, 4) == Act::Ignore && former == from);
+	}
+}
+
 PICTURE_TEST(SessionQuestions) {
 	for (const Machine& m: kStates) {
 		const bool runs = m.phase == Phase::Starting || m.phase == Phase::Running || m.phase == Phase::Draining || m.phase == Phase::Stopping;
@@ -154,6 +173,7 @@ PICTURE_TEST(SessionQuestions) {
 		// Frame generation comes back once a frame is back, or once there is nothing to wait for.
 		CHECK(Busy(m, true) == (m == kOff || m == kStarting || m == kStartingStop || m == kRunning || m == kDraining || m == kDrainingProven ||
 		                        m == kStopping || m == kStoppingProven));
+		CHECK(CountsForTheChoice(m) == (m == kStarting || m.failed != FailedAt::None));
 		// Between two of Kyty's upscalers the game's own does not get its memory back; after a failure it does, without waiting for the stop.
 		CHECK(GameUpscales(m, true) == (m == kNoStart || m == kNoFrame || m == kDrainingBad || m == kDrainingProvenBad || m == kStoppingBad ||
 		                                m == kStoppingProvenBad));

@@ -1,0 +1,119 @@
+composite_stops_meanwhile: the upscaler is stopped under the last pass
+title PPSA38500 01.002.001
+  KYTY_UPSCALER_PROFILE=@profiles/PPSA38500-01.002.001-4a8b2d1dc72d.json
+  KYTY_UPSCALE_PRESET=quality
+  KYTY_RENDER_PRESET_PATCH=@profiles/PPSA38500-render-quality.json
+  KYTY_UPSCALER=fsr3
+  KYTY_FRAMEGEN=fsr3
+
+[frame 60: TAA, the check has passed]
+  drops the TAA beforehand: no
+  inserts work at the TAA: no
+  control page:
+  asked for: start yes, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 2
+  helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
+  frames waiting:; in flight:; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  log: {"event":"runtime_check","verified":1,"invocations":60,"rejected":0,"mismatches":0}
+
+[frame 60: composite]
+  inserts work at the composite: no
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
+  frames waiting:; in flight:; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+
+[the helper starts]
+  layout: magic 314c484b, 6 images, 0x7eb0000 bytes, flags 0x58, pad 0x0
+    at 0x0, 2560x1440, pitch 2560, format 71, 8 bytes a pixel
+    at 0x1c20000, 2560x1440, pitch 2560, format 22, 4 bytes a pixel
+    at 0x2a30000, 2560x1440, pitch 2560, format 29, 4 bytes a pixel
+    at 0x3840000, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
+    at 0x3bd0000, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
+    at 0x3f60000, 3840x2160, pitch 3840, format 71, 8 bytes a pixel
+  r_input_color_jittered               at 0x0, 0x1c20000 bytes, 2560x1440, pitch 2560, format 71, 8 bytes a pixel
+  r_input_depth                        at 0x1c20000, 0xe10000 bytes, 2560x1440, pitch 2560, format 22, 4 bytes a pixel
+  r_input_motion_vectors               at 0x2a30000, 0xe10000 bytes, 2560x1440, pitch 2560, format 29, 4 bytes a pixel
+  r_reactive_mask                      at 0x3840000, 0x384000 bytes, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
+  r_transparency_and_composition_mask  at 0x3bd0000, 0x384000 bytes, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
+  rw_upscaled_output                   at 0x3f60000, 0x3f48000 bytes, 3840x2160, pitch 3840, format 71, 8 bytes a pixel
+  log: {"event":"upscaler_room","where":"start","upscaler":"FSR 3.1.4 (Kyty)","render_h":1440,"output_h":2160,"answer":"fits","need_mib":706,"given_back_mib":0,"available_mib":6000,"swappable_mib":500,"gpu_mib":5000,"gpu_limit_mib":14000}
+  log: {"event":"hlx_start_failed","why":"layout_status","errno":0,"status":1,"connect_ms":0,"layout_ms":0,"limit_ms":40000}
+  log: {"event":"error","what":"hlx server","bytes":132841472}
+
+[the guide buffer]
+  r_input_color_jittered               at 0x0, 0x1c20000 bytes, 2560x1440, pitch 2560, format 71, 8 bytes a pixel
+  r_input_depth                        at 0x1c20000, 0xe10000 bytes, 2560x1440, pitch 2560, format 22, 4 bytes a pixel
+  r_input_motion_vectors               at 0x2a30000, 0xe10000 bytes, 2560x1440, pitch 2560, format 29, 4 bytes a pixel
+  r_reactive_mask                      at 0x3840000, 0x384000 bytes, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
+  r_transparency_and_composition_mask  at 0x3bd0000, 0x384000 bytes, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
+  rw_upscaled_output                   at 0x3f60000, 0x3f48000 bytes, 3840x2160, pitch 3840, format 71, 8 bytes a pixel
+  guide buffer: 0x11820000 bytes, planes 4 of 1282x720, pitch 1344, 0x3c0000 bytes each, pictures without UI at 0x5a00000, 0x1fb0000 bytes each
+  log: {"event":"error","what":"frame generation guide buffer"}
+
+[the first upscaled frame: the helper has answered]
+  control page:
+    10000: ........ 00000001 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    10100: ........ 00000000 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight:; gates open for: 1
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 61, early mask of 61, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 0 0 0 0 0 0; newest frame with guides 0, without UI 0
+
+[frame 62: TAA]
+  drops the TAA beforehand: no
+  inserts work at the TAA: yes
+  the picture comes from: an exposed copy, the upscaler later; the game's pass is dropped: yes; guides for frame generation: no
+  id 0, gate none, opens at 0, skip_dispatch 1, reads_later 0, retire_id 0, reads_images 0, early_copies 62
+  before the gate: 124 words
+    c0027602 0000020c 00000006 00000060  ; shader at control+0x600
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0000cf00 00006000 00000a00 000005a0 00000a00  ; table at control+0xcf00
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000005 00000060  ; shader at control+0x500
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0000cf40 00006000 00000a00 000005a0 00000a00  ; table at control+0xcf40
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000006 00000060  ; shader at control+0x600
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0001ff80 00006000 00000a00 000005a0 00000a00  ; table at control+0x1ff80
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000121 00000060  ; shader at control+0x12100
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00016700 00006000 00000a00 000005a0 00000000  ; table at control+0x16700
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+  after the gate: 0 words
+  control page:
+    0cf00: 03000000 c1600000 0167c27f 91800fac 00000000 00000000 00000000 00000000 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    0cf40: 04000000 c1d00000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    16700: 02000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 05000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    16740: 3f800000 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    1ff80: 06000000 c0100000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00300000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight:; gates open for: 1
+  composite: last pass 0, frame without its TAA 62, early depth and motion of 62, early mask of 62, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 0 0 0 0 0 0; newest frame with guides 0, without UI 0
+  log: {"event":"early_guides","invocation":62,"render":[2560,1440]}
+
+[frame 62: the last pass, which is held up for 2 s after its first look]
+  inserts work at the composite: no
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight:; gates open for: 1
+  composite: last pass 1, frame without its TAA 62, early depth and motion of 62, early mask of 62, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 0 0 0 0 0 0; newest frame with guides 0, without UI 0
+  log: {"event":"composite_variant","pass":"hdr","scene_format":36,"hlx_flags_for":0}
+  log: {"event":"composite_variant_changed","pass":"hdr"}
+  log: {"event":"hlx_stopped","ms":0,"available_mib_before":6000,"available_mib_after":6000}

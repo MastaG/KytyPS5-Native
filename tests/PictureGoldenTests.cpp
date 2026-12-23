@@ -658,6 +658,30 @@ void CompositeVariant() {
 	CompositeDraw hdr(g.taa, p.last_pass->hdr->shader, p.last_pass->hdr->scene_format, 8);
 	Step(FrameName(62, "the HDR composite"), [&] { hdr.Draw(62); });
 }
+// The last pass finds the upscaler running; before it asks for the frame, a stop has freed the images, and is about to forget where they were.
+void CompositeStopsMeanwhile() {
+	CompositeGame g;
+	g.Start();
+	Unrecorded([&] { g.Play(61, "the guide buffer is asked for"); });
+	Starts();
+	FirstAnswered();
+	NU::NoteTitleHdr(true);
+	NextFrame();
+	Step(FrameName(62, "TAA"), [&] { g.taa.Dispatch(62); });
+	const auto&   p = Inside::Profile();
+	CompositeDraw hdr(g.taa, p.last_pass->hdr->shader, p.last_pass->hdr->scene_format, 8);
+	g_meanwhile_after = "composite_variant_changed";
+	g_meanwhile       = [] {
+		const auto images = NU::g_layout.hlx;
+		NU::RequestHlxStop();
+		Advance(2000);
+		Inside::WorkerLooksAtStop();
+		if (Inside::HelperState() != 0) Die("the upscaler has not been stopped");
+		NU::g_layout.hlx = images;
+	};
+	Step(FrameName(62, "the last pass, which is held up for 2 s after its first look"), [&] { hdr.Draw(62); });
+	if (g_meanwhile) Die("nothing has happened meanwhile");
+}
 void CompositeHdr() {
 	CompositeGame g(2560, 1440, true);
 	g.Start();
@@ -1361,6 +1385,7 @@ const std::vector<Case>& Cases() {
 		    {"composite", "the TAA replaced by a copy, the upscaler at the composite", table, With(planned, fsr4), Composite},
 		    {"composite_hdr", "the same in HDR", table, With(planned, fsr3), CompositeHdr},
 		    {"composite_variant", "SDR, then HDR", table, With(planned, fsr3), CompositeVariant},
+		    {"composite_stops_meanwhile", "the upscaler is stopped under the last pass", table, With(planned, With(fsr3, guides)), CompositeStopsMeanwhile},
 		    {"composite_unread", "guest memory that cannot be read for a while", table, With(planned, fsr3), CompositeUnread},
 		    {"composite_guides", "with frame generation", table, With(planned, With(fsr3, guides)), CompositeGuides},
 		    {"composite_guides_between", "a frame with guides alone among upscaled ones", table, With(planned, With(fsr3, guides)), CompositeGuidesBetween},

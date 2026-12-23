@@ -100,6 +100,8 @@ PICTURE_TEST(StatusOfTheRun) {
 		CHECK(Is(with([](auto& f) { f.start_failed = f.files_missing = f.no_memory = true; }), instead, "files are missing"));
 		CHECK(Is(with([](auto& f) { f.start_failed = f.no_memory = true; }), instead, "not enough memory"));
 		CHECK(Is(with([](auto& f) { f.start_failed = true; }), instead, "could not start"));
+		CHECK(Is(with([](auto& f) { f.start_failed = f.gpu_stuck = f.files_missing = true; }), instead, "Restart the game"));
+		CHECK(Is(with([](auto& f) { f.frame_failed = f.gpu_stuck = true; }), instead, "stopped by itself")); // (this run's own end)
 	}
 }
 

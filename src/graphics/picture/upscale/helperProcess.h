@@ -37,7 +37,7 @@ struct HelperStart {
 // `paths` has a home and a Proton. `environment`: Kyty's own, NAME=value; the helper gets it with a few changes and reads its switches there.
 HelperStart PrepareHelper(const HelperPaths& paths, Network network, const std::vector<std::string>& environment, int own_pid);
 // Starts it, with a log line. The path of its socket, which is not there before the helper has come up; empty: not started. Waits for the
-// launcher, 5 s at most, and makes a directory: for the start's own thread.
+// launcher, 5 s at most, and makes the folders for its logs: for the start's own thread.
 std::string StartHelper(const HelperPaths& paths, Network network, const std::vector<std::string>& environment, Common::ChildLauncher::Child* child);
 
 // Whether the kernel ended the helper for lack of memory, with a log line then. `wait_status`: what ChildLauncher::Exited said. A SIGKILL is
@@ -55,8 +55,10 @@ struct HelperEnd {
 OwnedFd ConnectToHelper(const std::string& socket, Common::ChildLauncher::Child* child, double limit_sec, int* err, HelperEnd* end);
 // After its connection was closed, on which it ends: gives it `wait_ms`, then kills it. `child` is empty from then on.
 HelperEnd StopHelper(Common::ChildLauncher::Child* child, int wait_ms);
-// Waits until no process with the helper's name is left, or MonoSec() is `until`: what the launcher has started can have started the helper proper.
-void AwaitHelpersGone(double until);
+// Waits until no helper that was started for this socket is left, or MonoSec() is `until`: what the launcher has started can have started the
+// helper proper. The name alone does not tell whose it is (another Kyty's, or one started by hand), nor does the process group, which Wine's
+// processes leave; the socket in its environment does, with this Kyty's own number in it.
+void AwaitHelperGone(const std::string& socket, double until);
 // What a process calls itself, for the log. Empty: there is none.
 std::string ProcessName(int pid);
 

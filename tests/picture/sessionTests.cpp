@@ -8,13 +8,15 @@
 #include <fstream>
 #include <utility>
 
+#include <spawn.h>
 #include <sys/prctl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 using namespace PictureTests;
 
 namespace {
-constexpr auto kNothingOwed = [] { return true; };
+constexpr auto kNothingOwed = [] { return ImageUse::None; };
 
 bool Is(const Session& s, Phase phase, FailedAt failed = FailedAt::None) {
 	const Machine m = s.Now();
@@ -42,7 +44,7 @@ PICTURE_TEST(RunStartsAndStops) {
 	f.session.AskStop();
 	CHECK(Is(f.session, Phase::Draining) && f.session.Link() != nullptr && Notes::The().Take() == "wake");
 	g_now += 5;
-	f.session.StopWhenDrained([] { return false; }); // a frame is owed
+	f.session.StopWhenDrained([] { return ImageUse::Frames; }); // a frame is owed
 	f.session.NoteUse();
 	g_now += 0.99;
 	f.session.StopWhenDrained(kNothingOwed); // the last use was less than a second ago
@@ -50,7 +52,7 @@ PICTURE_TEST(RunStartsAndStops) {
 	g_now += 0.02;
 	f.session.StopWhenDrained([&] {
 		CHECK(!f.session.Running()); // asked with admission closed
-		return true;
+		return ImageUse::None;
 	});
 	CHECK(Is(f.session, Phase::Off) && f.session.Link() == nullptr);
 	CHECK(Notes::The().Take() == "unmap 6, images gone, join, hlx_stopped"); // the server's memory goes last, and is waited for
@@ -104,18 +106,43 @@ PICTURE_TEST(RunFailsToStart) {
 	CHECK(g_last_line == "{\"event\":\"hlx_start_failed\",\"why\":\"layout_status\",\"errno\":0,\"status\":1,\"connect_ms\":0,\"layout_ms\":0,\"limit_ms\":40000}");
 	CHECK(!f.session.Start(Always(Network::Fsr31), [] { return true; })); // the same choice is not tried again
 	f.session.RefuseForMemory();
-	CHECK(f.session.NoRoom());
+	CHECK(f.session.Now().no_room);
 	f.session.NewAttempt();
-	CHECK(Is(f.session, Phase::Off) && !f.session.NoRoom());
+	CHECK(Is(f.session, Phase::Off) && !f.session.Now().no_room);
+
+	refuses.status = Wire::kStatusNoRoom; // Kyty's own server: it had too little memory
+	CHECK(!f.Start(refuses) && Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room && Why() == "layout_status");
+	f.session.NewAttempt();
 
 	f.RefusesImages() = true;
-	CHECK(!f.Start() && Why() == "import");
+	CHECK(!f.Start() && Why() == "import" && !f.session.Now().no_room);
 	CHECK(f.session.RunsOn().on == Wire::kRunsVulkan);
 	f.session.NewAttempt();
 	Notes::The().Take();
 	g_kytys_end.Reset(); // no server at all
 	CHECK(f.session.Start(Always(Network::Fsr31), [&] { return f.Connect(); }) && Soon([&] { return f.session.Now().phase == Phase::Failed; }));
 	CHECK(Why() == "fsr3_start" && Notes::The().Take() == "hlx_start_failed, join");
+}
+
+// Two runs have left their images to a GPU that may still get to them. No further start can end well, so none takes anything for it.
+PICTURE_TEST(RunGpuStuckTwice) {
+	FakeSession f;
+	for (uint32_t i = 0; i < SharedImages::kMostKept; i++) {
+		CHECK(!f.session.GpuStuckTwice() && f.Start());
+		f.session.AskStop();
+		g_now += 2;
+		f.session.StopWhenDrained([] { return ImageUse::Unknown; });
+		CHECK(Is(f.session, Phase::Off));
+	}
+	Notes::The().Take();
+	bool worked = false;
+	for (const Network next: {Network::Fsr4, Network::Fsr31}) { // the restart, and then another choice
+		CHECK(!f.session.Start(Always(next), [&] { return worked = true; }) && f.session.GpuStuckTwice());
+		CHECK(Is(f.session, Phase::Failed, FailedAt::Start) && Notes::The().Take() == "hlx_start_failed" && Why() == "images_kept" && !worked);
+		f.session.NewAttempt();
+	}
+	CHECK(f.session.Start(Always(Network::None), [] { return true; })); // (a diagnostic mode has no such images)
+	CHECK(Soon([&] { return Is(f.session, Phase::Running); }));
 }
 
 // The choice changes while the start is on its way: that is not interrupted, no frame gets in, and what has started is stopped.
@@ -142,6 +169,49 @@ PICTURE_TEST(RunStopAskedDuringStart) {
 	CHECK(Is(f.session, Phase::Off));
 	begin(false);
 	CHECK(Is(f.session, Phase::Off)); // it was the former choice that failed
+}
+
+// The start of the former choice finds too little memory once another one is stored: that is not told of the new one.
+PICTURE_TEST(RunFormerStartHasNoRoom) {
+	FakeSession       f;
+	std::atomic<bool> go {false};
+	const auto        begin = [&](bool other_choice) {
+		go = false;
+		CHECK(f.session.Start(Always(Network::Fsr4), [&] {
+			while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			f.session.RefuseForMemory();
+			return false;
+		}));
+		if (other_choice) {
+			f.session.AskStop();
+			f.session.NewAttempt();
+		}
+		go = true;
+		CHECK(Soon([&] { return f.session.Now().phase != Phase::Starting; }));
+	};
+	begin(true);
+	CHECK(Is(f.session, Phase::Off) && !f.session.Now().no_room);
+	begin(false);
+	CHECK(Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room);
+	f.session.NewAttempt();
+	CHECK(!f.session.Now().no_room);
+}
+
+// The new choice is stored, and its start is refused before the session is told of the attempt: that word is the new one's, and stays.
+PICTURE_TEST(RunNewStartHasNoRoom) {
+	FakeSession       f;
+	std::atomic<bool> refused {false}, go {false};
+	CHECK(f.session.Start(Always(Network::Fsr4), [&] {
+		f.session.RefuseForMemory();
+		refused = true;
+		while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		return false;
+	}));
+	CHECK(Soon([&] { return refused.load(); }));
+	f.session.NewAttempt();
+	go = true;
+	CHECK(Soon([&] { return f.session.Now().phase != Phase::Starting; }));
+	CHECK(Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room);
 }
 
 // Another choice is stored just as the start of the former one begins. Whoever stored it saw nothing to stop: Start does.
@@ -174,9 +244,34 @@ PICTURE_TEST(RunFrameFails) {
 	f.session.AskStop();
 	g_now += 2;
 	f.session.StopWhenDrained(kNothingOwed);
-	CHECK(f.session.ServedInARow() == 1); // a stop is no failure
+	CHECK(f.session.ServedInARow() == 0); // the next network begins at nothing
+	CHECK(f.Start());
+	f.session.FrameOk();
 	f.session.ForgetServed();
 	CHECK(f.session.ServedInARow() == 0);
+}
+
+// The player has chosen another upscaler, and a frame of the former one fails after that: the new one starts all the same.
+PICTURE_TEST(RunLateFailureOfTheFormerChoice) {
+	FakeSession f;
+	const auto  stops = [&f] {
+		g_now += 2;
+		f.session.StopWhenDrained(kNothingOwed);
+	};
+	CHECK(f.Start());
+	f.session.AskStop();
+	f.session.NewAttempt();
+	f.session.FrameFailed();
+	CHECK(Is(f.session, Phase::Draining));
+	stops();
+	CHECK(Is(f.session, Phase::Off) && f.Start());
+
+	f.session.FrameFailed(); // the present one's, before the player chooses another
+	f.session.NewAttempt();
+	f.session.FrameFailed(); // and one more of it
+	CHECK(Is(f.session, Phase::Draining));
+	stops();
+	CHECK(Is(f.session, Phase::Off) && f.Start());
 }
 
 // ---- With a program behind it: this test itself, in Wine's place ----
@@ -189,6 +284,11 @@ std::string LastWords(const std::string& socket) { // of the process a helper ha
 	const char *what = std::getenv("KYTY_PICTURE_TEST_HELPER"), *socket_path = std::getenv("KYTY_HLX_SOCKET");
 	if (what == nullptr || socket_path == nullptr) return false;
 	const std::string does(what);
+	if (does == "another Kyty's") { // a helper that this test's session has not started, until it is killed
+		prctl(PR_SET_NAME, "hlx_server_test");
+		std::ofstream(LastWords(socket_path)) << "up";
+		pause();
+	}
 	if (does == "exit") _exit(3);
 	if (does == "killed") kill(getpid(), SIGKILL);
 	const OwnedFd listens = Listen(socket_path);
@@ -258,11 +358,12 @@ PICTURE_TEST(RunHelperServes) {
 	CHECK(g_last_line.starts_with("{\"event\":\"hlx_connected\",\"process\":\"") && !g_last_line.starts_with("{\"event\":\"hlx_connected\",\"process\":\"\""));
 	f.session.AskStop();
 	StopNow(f);
-	CHECK(Is(f.session, Phase::Off) && !f.session.NoRoom() && Notes::The().Take() == "wake, unmap 6, images gone, join, hlx_stopped");
+	CHECK(Is(f.session, Phase::Off) && !f.session.Now().no_room && Notes::The().Take() == "wake, unmap 6, images gone, join, hlx_stopped");
 	CHECK(StartHelperThat(f, "killed at the end"));
 	f.session.AskStop();
 	StopNow(f);
-	CHECK(f.session.NoRoom() && Notes::The().Count("hlx_ended") == 1 && Notes::The().Count("hlx_killed") == 1); // the kernel took it for its memory
+	// The kernel took it for its memory. Nothing of the player's has failed by that: the log has it, he is not told.
+	CHECK(Is(f.session, Phase::Off) && !f.session.Now().no_room && Notes::The().Count("hlx_ended") == 1 && Notes::The().Count("hlx_killed") == 1);
 }
 
 // The next server never shares the memory with this one: a stop ends when everything the helper has started is gone too.
@@ -273,6 +374,38 @@ PICTURE_TEST(RunWaitsForAllOfTheHelper) {
 	f.session.AskStop();
 	StopNow(f);
 	CHECK(Is(f.session, Phase::Off) && std::filesystem::exists(LastWords(home.dir.string() + "/kyty-hlx-" + std::to_string(getpid()) + ".sock")));
+}
+
+// Another Kyty's helper runs, or one started by hand: a stop does not wait for its end, neither with a helper of its own nor without.
+PICTURE_TEST(RunDoesNotWaitForOtherHelpers) {
+	const HelperHome  home;
+	const std::string other = home.dir.string() + "/other.sock", what = "KYTY_PICTURE_TEST_HELPER=another Kyty's", socket = "KYTY_HLX_SOCKET=" + other;
+	const std::string self  = std::filesystem::read_symlink("/proc/self/exe").string();
+	char* const       argv[] {const_cast<char*>(self.c_str()), nullptr};
+	char* const       envp[] {const_cast<char*>(what.c_str()), const_cast<char*>(socket.c_str()), nullptr};
+	pid_t             pid = 0;
+	CHECK(posix_spawn(&pid, self.c_str(), nullptr, nullptr, argv, envp) == 0);
+	CHECK(Soon([&] { return std::filesystem::exists(LastWords(other)); }));
+	const auto stops_at_once = [](FakeSession& f) {
+		using Clock             = std::chrono::steady_clock;
+		static const auto began = Clock::now();
+		static const auto now   = [] { return 1e9 + std::chrono::duration<double>(Clock::now() - began).count(); };
+		Picture::MonoSetSource([] { return now(); }); // (long after the last use, and it goes on, so that a wait has its end)
+		f.session.AskStop();
+		const double before = now();
+		f.session.StopWhenDrained(kNothingOwed);
+		return Is(f.session, Phase::Off) && now() - before < 2;
+	};
+	{
+		FakeSession f(home.paths);
+		CHECK(StartHelperThat(f, "serve") && stops_at_once(f));
+	}
+	{
+		FakeSession f;
+		CHECK(f.Start() && stops_at_once(f));
+	}
+	kill(pid, SIGKILL);
+	waitpid(pid, nullptr, 0);
 }
 
 // Which shader set FSR 4 took is asked of FSR 4 only, while it runs: the others leave its log alone, which may be of a former start.
@@ -298,7 +431,8 @@ PICTURE_TEST(RunNotesTheShaderSet) {
 PICTURE_TEST(RunHelperEndsAtAFrame) {
 	const HelperHome home;
 	FakeSession      f(home.paths);
-	const auto       fails = [&](const char* does, bool other_choice) {
+	bool             no_room = false;
+	const auto       fails   = [&](const char* does, bool other_choice) {
         CHECK(StartHelperThat(f, does));
         Notes::The().Take();
         CHECK(f.session.Link()->Render(1, {}, [](uint64_t) {}).end == FrameEnd::Closed);
@@ -306,22 +440,24 @@ PICTURE_TEST(RunHelperEndsAtAFrame) {
         if (other_choice) f.session.NewAttempt();
         StopNow(f);
         const std::string notes = Notes::The().Take();
+        no_room                 = f.session.Now().no_room;
         f.session.NewAttempt();
         return notes;
 	};
-	CHECK(fails("exits at a frame", false) == "unmap 6, images gone, join, hlx_ended, hlx_stopped" && !f.session.NoRoom());
+	CHECK(fails("exits at a frame", false) == "unmap 6, images gone, join, hlx_ended, hlx_stopped" && !no_room);
 	CHECK(fails("exits at a frame", true) == "unmap 6, images gone, join, hlx_ended, hlx_stopped");
-	CHECK(fails("killed at a frame", false) == "unmap 6, images gone, join, hlx_ended, hlx_killed, hlx_stopped");
+	CHECK(fails("killed at a frame", false) == "unmap 6, images gone, join, hlx_ended, hlx_killed, hlx_stopped" && no_room);
+	CHECK(fails("killed at a frame", true) == "unmap 6, images gone, join, hlx_ended, hlx_killed, hlx_stopped" && !no_room); // not the new one's failure
 	CHECK(fails("serve", false) == "unmap 6, images gone, join, hlx_ended, hlx_stopped"); // in order (exit code 0), though a frame has failed
 }
 
 PICTURE_TEST(RunHelperEndsAtOnce) {
 	const HelperHome home;
 	FakeSession      f(home.paths);
-	CHECK(!StartHelperThat(f, "exit") && Is(f.session, Phase::Failed, FailedAt::Start) && Why() == "exited" && !f.session.NoRoom());
+	CHECK(!StartHelperThat(f, "exit") && Is(f.session, Phase::Failed, FailedAt::Start) && Why() == "exited" && !f.session.Now().no_room);
 	CHECK(g_last_line.find("\"exited\":1,\"exit_code\":3,\"signal\":0,") != std::string::npos);
 	f.session.NewAttempt();
-	CHECK(!StartHelperThat(f, "killed") && f.session.NoRoom() && Notes::The().Take() == "hlx_spawn, hlx_killed, hlx_start_failed");
+	CHECK(!StartHelperThat(f, "killed") && f.session.Now().no_room && Notes::The().Take() == "hlx_spawn, hlx_killed, hlx_start_failed");
 	CHECK(g_last_line.find("\"exited\":1,\"exit_code\":-1,\"signal\":9,") != std::string::npos);
 }
 
@@ -330,9 +466,9 @@ PICTURE_TEST(RunHelperEndsAtTheLayout) {
 	const HelperHome home;
 	FakeSession      f(home.paths);
 	CHECK(!StartHelperThat(f, "killed at the layout") && Is(f.session, Phase::Failed, FailedAt::Start));
-	CHECK(f.session.NoRoom() && Notes::The().Take() == "hlx_spawn, hlx_start_failed, hlx_ended, hlx_killed");
+	CHECK(f.session.Now().no_room && Notes::The().Take() == "hlx_spawn, hlx_start_failed, hlx_ended, hlx_killed");
 	f.session.NewAttempt();
-	CHECK(!StartHelperThat(f, "exits at the layout") && !f.session.NoRoom() && Notes::The().Take() == "hlx_spawn, hlx_start_failed, hlx_ended");
+	CHECK(!StartHelperThat(f, "exits at the layout") && !f.session.Now().no_room && Notes::The().Take() == "hlx_spawn, hlx_start_failed, hlx_ended");
 	CHECK(g_last_line == "{\"event\":\"hlx_ended\",\"exit_code\":3,\"signal\":0}");
 	f.session.NewAttempt();
 	CHECK(!StartHelperThat(f, "refuses the layout") && Notes::The().Take() == "hlx_spawn, hlx_start_failed"); // (Kyty ends that one)

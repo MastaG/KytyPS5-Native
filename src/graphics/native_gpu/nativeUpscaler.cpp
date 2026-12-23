@@ -924,7 +924,7 @@ void OweFrame(const std::shared_ptr<Snapshot>& s) {
 void BetweenFrames() {
 	g_session.StopWhenDrained([] {
 		std::lock_guard lock(g_mutex); // (InsertFrame is under it from letting a frame in until OweFrame)
-		return g_worker.OwesNothing();
+		return g_worker.ImagesUse();
 	});
 }
 Upscale::Way WayOfFrame() {
@@ -1405,13 +1405,12 @@ void NoteInvocation(const Snapshot& s) {
 Control::UpscalerFacts UpscalerFactsNow() {
 	const auto             up  = g_choices.Now().upscaler;
 	const auto             run = g_session.Now();
-	Control::UpscalerFacts f;
-	f.upscaler     = up;
-	f.full_missing = g_full_missing.load();
+	Control::UpscalerFacts f {.upscaler = up, .full_missing = g_full_missing.load()};
 	f.not_built    = up == UpscalerKind::HlxDlss && HlxDlssMissing();
 	f.frame_failed = run.failed == Upscale::FailedAt::Frame;
 	f.start_failed = run.failed == Upscale::FailedAt::Start;
-	f.no_memory    = g_session.NoRoom();
+	f.no_memory    = run.no_room;
+	f.gpu_stuck    = g_session.GpuStuckTwice();
 	f.files_missing = f.start_failed && up != UpscalerKind::Fsr3 && HlxNotSetUp();
 	f.runs         = Upscale::IsUp(run);
 	f.pssr         = Loader::PssrUnlock::Enabled();
@@ -2440,6 +2439,7 @@ bool LastPassArmed() {
 std::shared_ptr<Snapshot> TakeLastPass(uint64_t packet, uint64_t ps, const Composite::DrawInputs& draw, Boundary* out) {
 	const bool strict = ExactInputsHere() != nullptr;
 	std::lock_guard lock(g_mutex);
+	if (!g_session.Running()) return nullptr; // (asked again: a stop looks under this lock too, and then frees the images. Reading them hangs the GPU)
 	const auto      frame = g_handover.Take({.packet = packet, .shader = ps, .scene = draw.scene, .scene_at = draw.scene_at, .level = g_choices.Now().level, .strict = strict,
 	                                         .display_scene = LastPassScene().display_colours, .upscaler_flags = g_layout_flags.load(std::memory_order_acquire)},
 	                                        RunsImages(), MonoSec());
@@ -2461,7 +2461,6 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 	const auto          pass = g_last_pass_shaders.Of(ps, P);
 	if (pass == Composite::LastPass::None) return false;
 	NoteLastPass(pass); // (also without an upscaler: its start waits for the first one)
-	// Only while the upscaler is up: after a failed frame its images may be gone, and a draw that samples them hangs the GPU.
 	const uint32_t at = Composite::LastPassUserData(P);
 	if (!RuntimeVerified() || Calibrating() || !g_session.Running() || at + 1u >= 16u || ((ud_have >> at) & 3u) != 3u) return false;
 	if (static FirstFew tell {2}; g_layout_hdr.load() >= 0 && g_layout_hdr.load() != static_cast<int>(pass) && tell()) {
@@ -2484,8 +2483,8 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 		return true;
 	}
 	out->reads_later            = true;
-	const auto&         picture = g_layout.hlx[kOutput];
-	const Picture::Size size {g_layout.region[kOutput].w, g_layout.region[kOutput].h};
+	const auto&         picture = s->res[kOutput].t; // (the upscaler's own, as it was under the lock)
+	const Picture::Size size    = s->n.output;
 	*replacement_ud             = Composite::WriteDrawInputs(g_control, static_cast<uint32_t>(s->id % kSlots), *draw, P, picture, size);
 	// Frame generation's picture without UI is the upscaler's. (Not in HDR, where the scene is not encoded yet: FgHdrReplayWanted.)
 	EmitHudless(picture, s->id, out->after, LastPassScene().display_colours);

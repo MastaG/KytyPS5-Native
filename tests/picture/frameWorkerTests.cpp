@@ -4,6 +4,7 @@
 
 #include <cerrno>
 #include <functional>
+#include <limits>
 
 using namespace PictureTests;
 using Picture::Gpu::SetId;
@@ -29,7 +30,7 @@ struct Desk {
 		return one;
 	}
 	static FrameWorker::Hooks Hooks() {
-		return {.between_frames     = [] { One()->f.session.StopWhenDrained([] { return One()->worker.OwesNothing(); }); },
+		return {.between_frames     = [] { One()->f.session.StopWhenDrained([] { return One()->worker.ImagesUse(); }); },
 		        .way                = [] { return One()->way; },
 		        .complete           = [](FrameNumbers& n) { n.sharpness = One()->sharpness; },
 		        .inputs_done        = [](const OwedFrame& o, bool reached) { Notes::Add((reached ? "inputs " : "no inputs ") + std::to_string(o.id)); },
@@ -96,7 +97,7 @@ PICTURE_TEST(WorkerServes) {
 	Desk d;
 	d.sharpness = 0.5f;
 	d.Owe(1, [](OwedFrame& o) { o.numbers.render = {1280, 720}; });
-	CHECK(d.worker.Find(1) != nullptr && !d.worker.OwesNothing() && d.worker.Find(2) == nullptr);
+	CHECK(d.worker.Find(1) != nullptr && d.worker.ImagesUse() == ImageUse::Frames && d.worker.Find(2) == nullptr);
 	d.Do();
 	CHECK(Notes::The().Take().empty()); // its inputs are not there
 	g_now += 5; // (what follows counts as a use of the images)
@@ -109,7 +110,7 @@ PICTURE_TEST(WorkerServes) {
 	                     "\"gpu_ms_total_mean\":3.500,\"gpu_ms_hlx_mean\":2.500,\"render\":[1280,720],\"output\":[0,0]}");
 	const auto sent = d.f.server->Take<Wire::WireFrame>();
 	CHECK(sent.id == 1 && sent.rw == 1280 && sent.sharpness == 0.5f && sent.backend == Wire::kBackendHlxFsr4);
-	CHECK(d.worker.OwesNothing() && d.f.session.Now().proven && d.f.session.LastUse() == g_now);
+	CHECK(d.worker.ImagesUse() == ImageUse::None && d.f.session.Now().proven && d.f.session.LastUse() == g_now);
 	d.Play(65); // the same slot, one round later
 	CHECK(Notes::The().Take() == "inputs 65, hlx_pipelining_ready, gate 65 picture, served 65 ok" && d.worker.GateWords()[1] == 65);
 }
@@ -134,7 +135,7 @@ PICTURE_TEST(WorkerOpensEveryGateOnce) {
 	d.Do();
 	CHECK(Notes::The().Take() == "inputs 4, gate 4 none");
 	d.Owe(5, [](OwedFrame& o) { o.gated = false; });
-	CHECK(d.worker.OwesNothing()); // only its inputs are waited for
+	CHECK(d.worker.ImagesUse() == ImageUse::Unknown); // only its inputs are waited for; frame 2 may still come
 	d.worker.InputsDone(5, true);
 	d.Do();
 	CHECK(Notes::The().Take() == "inputs 5");
@@ -155,6 +156,59 @@ PICTURE_TEST(WorkerOpensEveryGateOnce) {
 	CHECK(Notes::The().Take() == "inputs 7, gate 7 picture, served 7 ok");
 }
 
+// No server gets a number that is not one: neither the game's, nor what the settings make of it, nor in a frame it records ahead.
+PICTURE_TEST(WorkerSendsNumbersOnly) {
+	constexpr float kNan = std::numeric_limits<float>::quiet_NaN(), kInf = std::numeric_limits<float>::infinity();
+	Desk            d({.prerecord = true});
+	d.sharpness = kNan;
+	d.Owe(1, [](OwedFrame& o) { o.numbers.pre_exposure = 3, o.numbers.frame_ms = 20, o.numbers.motion_scale[0] = o.numbers.motion_scale[1] = -8; });
+	d.f.server->Note(1);
+	d.f.server->Done(1);
+	d.worker.InputsDone(1, true);
+	d.Do();
+	CHECK(d.f.server->Take<Wire::WireFrame>().sharpness == 0 && Notes::The().Count("numbers_replaced") == 1);
+	const auto bad = [](OwedFrame& o) {
+		o.numbers.jitter[0] = o.numbers.motion_scale[0] = kNan;
+		o.numbers.pre_exposure = o.numbers.frame_ms = kInf;
+	};
+	const auto fine = [](const Wire::WireFrame& f) { return f.jitter[0] == 0 && f.mv_scale[0] == -8 && f.pre_exposure == 3 && f.frame_ms == 20 && f.sharpness == 0; };
+	d.Owe(2, bad);
+	d.Do();
+	const auto ahead = d.f.server->Take<Wire::WireFrame>();
+	CHECK(ahead.magic == Wire::kPrepMagic && fine(ahead));
+	d.Owe(3, [&](OwedFrame& o) { bad(o), o.pipelining = false; });
+	d.f.server->Done(2);
+	d.worker.InputsDone(2, true);
+	d.f.server->Done(3);
+	d.worker.InputsDone(3, true);
+	d.Do();
+	(void)d.f.server->Take<Wire::WireGo>();
+	const auto whole = d.f.server->Take<Wire::WireFrame>();
+	CHECK(whole.magic == Wire::kFrameMagic && whole.id == 3 && fine(whole));
+	for (uint64_t id = 4; id <= 40; id++) d.Play(id);
+	CHECK(Notes::The().Count("numbers_replaced") == 8 && d.f.session.Now().failed == FailedAt::None);
+}
+
+// The server had too little memory for a frame: that is what the player reads, unless he has chosen something else by then.
+PICTURE_TEST(WorkerServerHasNoRoom) {
+	for (const bool other_choice: {false, true}) {
+		Desk d;
+		d.Owe(1);
+		if (other_choice) {
+			d.f.session.AskStop();
+			d.f.session.NewAttempt();
+		}
+		d.f.server->Done(1, Wire::kStatusNoRoom);
+		d.worker.InputsDone(1, true);
+		d.Do();
+		const Machine m = d.f.session.Now();
+		CHECK(m.phase == Phase::Draining && m.no_room == !other_choice && m.failed == (other_choice ? FailedAt::None : FailedAt::Frame));
+		g_now += 2;
+		d.Do();
+		CHECK(d.f.session.Now().phase == (other_choice ? Phase::Off : Phase::Failed) && d.f.session.Now().no_room == !other_choice);
+	}
+}
+
 PICTURE_TEST(WorkerStopsWhenNothingIsOwed) {
 	Desk d;
 	d.Play(1);
@@ -170,15 +224,105 @@ PICTURE_TEST(WorkerStopsWhenNothingIsOwed) {
 	d.Do();
 	g_now += 10;
 	d.Do();
-	CHECK(d.f.session.Now().phase == Phase::Draining && !d.worker.OwesNothing()); // its output is still read
+	CHECK(d.f.session.Now().phase == Phase::Draining && d.worker.ImagesUse() == ImageUse::Frames); // its output is still read
 	d.worker.ReaderPassed(66, true); // another's
 	d.worker.ReaderPassed(2, false); // given up: it may still be read
-	CHECK(d.worker.SlotRead(2));
-	d.worker.ReaderPassed(2, true);
-	CHECK(!d.worker.SlotRead(2) && d.worker.OwesNothing());
+	CHECK(d.worker.SlotRead(2) && d.worker.ImagesUse() == ImageUse::Unknown);
+	d.worker.ReaderPassed(2, true); // it has got there after all
+	CHECK(!d.worker.SlotRead(2) && d.worker.ImagesUse() == ImageUse::None);
 	d.Do();
 	CHECK(d.f.session.Now().phase == Phase::Off);
 	CHECK(Notes::The().Take() == "inputs 2, gate 2 picture, served 2 ok, unmap 6, images gone, join, hlx_stopped");
+}
+
+// A stop comes to its end whatever becomes of the marks it waits for. Work whose end is not known may still get to the images: they stay.
+PICTURE_TEST(WorkerStopsWithoutTheEndMarks) {
+	struct Case {
+		const char* what;
+		bool        gated_only, given_up; // given_up: by the tracker of the marks; else nothing is heard of them
+	};
+	for (const Case& c: {Case {"the frame's inputs", true, true}, Case {"the frame's inputs, no word", true, false}, Case {"its reader", false, true},
+	                     Case {"its reader, no word", false, false}}) {
+		Desk d;
+		d.Play(1);
+		d.Owe(2, [&](OwedFrame& o) { o.late_reader = !c.gated_only; });
+		if (!c.gated_only) {
+			d.f.server->Done(2);
+			d.worker.InputsDone(2, true);
+			d.Do();
+		}
+		d.f.session.AskStop();
+		d.Do();
+		Notes::The().Take();
+		if (c.given_up) {
+			if (c.gated_only) d.worker.InputsDone(2, false);
+			if (!c.gated_only) d.worker.ReaderPassed(2, false);
+			g_now += 2;
+		} else {
+			g_now += 29.9;
+			d.Do();
+			CHECK(d.f.session.Now().phase == Phase::Draining && Notes::The().Take().empty());
+			g_now += 0.2;
+		}
+		d.Do();
+		g_now += 1.1; // (an opened gate counts as a use)
+		d.Do();
+		const std::string stopped = "hlx_images_kept, images gone, join, hlx_stopped";
+		const std::string before  = c.gated_only ? "no inputs 2, fallback, gate 2 none, " : c.given_up ? "" : "hlx_reader_given_up, ";
+		CHECK(d.f.session.Now().phase == Phase::Off && Notes::The().Take() == before + stopped);
+		CHECK(d.worker.SlotRead(2) == !c.gated_only); // (tables of the slot may still be read as well)
+
+		// The next run is one like any other, also when the tracker's word comes only now.
+		CHECK(d.f.Start());
+		if (!c.given_up && c.gated_only) d.worker.InputsDone(2, false);
+		if (!c.given_up && !c.gated_only) d.worker.ReaderPassed(2, false);
+		d.Play(3);
+		d.f.session.AskStop();
+		Notes::The().Take();
+		g_now += 2;
+		d.Do();
+		CHECK(d.f.session.Now().phase == Phase::Off && Notes::The().Take() == "unmap 6, images gone, join, hlx_stopped");
+	}
+}
+
+// The tracker of the marks looks for 12 s, then waits 12 s for the ring: its word, which knows more, comes before a stop gives anything up.
+PICTURE_TEST(WorkerLeavesTheTrackerItsTime) {
+	Desk d;
+	d.Play(1);
+	d.Owe(2, [](OwedFrame& o) { o.late_reader = true; });
+	d.Owe(3);
+	d.f.session.AskStop();
+	d.Do();
+	Notes::The().Take();
+	g_now += 24.5;
+	d.Do();
+	CHECK(Notes::The().Take().empty());
+	d.f.server->Done(2);
+	d.f.server->Done(3);
+	d.worker.InputsDone(2, true); // a mark was lost, the ring is done
+	d.worker.InputsDone(3, true);
+	d.worker.ReaderPassed(2, true);
+	d.Do();
+	g_now += 2;
+	d.Do();
+	CHECK(Notes::The().Take() == "inputs 2, gate 2 picture, served 2 ok, inputs 3, gate 3 picture, served 3 ok, unmap 6, images gone, join, hlx_stopped");
+}
+
+// Only what stands still is given up: gates that open while a stop waits show that the marks come.
+PICTURE_TEST(WorkerWaitsWhileGatesOpen) {
+	Desk d;
+	d.Play(1);
+	for (uint64_t id = 2; id <= 5; id++) d.Owe(id);
+	g_now += 100; // (before the stop: that does not count)
+	d.f.session.AskStop();
+	d.Do();
+	for (uint64_t id = 2; id <= 4; id++) {
+		g_now += 15;
+		d.f.server->Done(id);
+		d.worker.InputsDone(id, true);
+		d.Do();
+	}
+	CHECK(d.worker.ImagesUse() == ImageUse::Frames && d.worker.Find(5) != nullptr);
 }
 
 // Frames that only have frame generation's guides keep coming while a stop waits: there is no quiet moment, and the stop needs none.
@@ -301,7 +445,7 @@ PICTURE_TEST(WorkerReleasesEarly) {
 	OwnedFd fence;
 	CHECK(d.f.server->Take<Wire::WireGo>(&fence).magic == Wire::kGoFenceMagic && fence);
 	CHECK(Notes::The().Take() == "ring waits, gate 2 picture, hlx_early_release, hlx_early_start");
-	CHECK(!d.worker.OwesNothing()); // the server still works on it
+	CHECK(d.worker.ImagesUse() == ImageUse::Frames); // the server still works on it
 	d.f.server->Done(2, -1); // and fails: nothing to be done about it, the gate is open
 	d.worker.InputsDone(2, true);
 	d.Do();

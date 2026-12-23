@@ -340,6 +340,30 @@ add_executable(scanned_profile_test EXCLUDE_FROM_ALL
 target_include_directories(scanned_profile_test PRIVATE ${inc_headers})
 target_link_libraries(scanned_profile_test PRIVATE nlohmann_json::nlohmann_json)
 
+# Kyty's own FSR 3.1 server with a made-up GPU: every Vulkan function and FidelityFX's are the test's. Only their headers are needed.
+if(LINUX)
+	add_executable(fsr31_server_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/Fsr31ServerTests.cpp"
+		"${KYTY_TESTS_DIR}/picture/main.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/helperLink.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/connection.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/context.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/device.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/frameTimes.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/gpuJob.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/images.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/server.cpp"
+	)
+	target_include_directories(fsr31_server_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}" "${KYTY_THIRD_PARTY_DIR}/fidelityfx/include")
+	target_link_libraries(fsr31_server_tests PRIVATE fmt::fmt Vulkan::Headers Threads::Threads ${CMAKE_DL_LIBS})
+
+	if(BUILD_TESTING)
+		add_test(NAME fsr31_server COMMAND $<TARGET_FILE:fsr31_server_tests>)
+		add_dependencies(kyty_tests fsr31_server_tests)
+	endif()
+endif()
+
 # The rules of the picture path's source (src/graphics/picture/README.md), checked on the files themselves.
 add_executable(picture_rules_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PictureRulesTests.cpp")
 target_compile_definitions(picture_rules_tests PRIVATE

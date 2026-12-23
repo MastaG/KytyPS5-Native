@@ -69,6 +69,7 @@ public:
 
 	static Wire::WireLayoutReply Accepts(uint32_t runs = Wire::kRunsVulkan, const char* why = "") {
 		Wire::WireLayoutReply r {};
+		r.magic = Wire::kLayoutMagic;
 		for (uint32_t i = 0; i < Wire::kRegions; i++) r.size[i] = 0x1000u * (i + 1u);
 		r.runs_magic = Wire::kRunsMagic;
 		r.runs       = runs;

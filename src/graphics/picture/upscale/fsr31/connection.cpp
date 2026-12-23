@@ -36,10 +36,10 @@ std::optional<Wire::WireFrame> Connection::TakeFrame() {
 	return std::nullopt;
 }
 
-bool Connection::AnswerLayout(bool made, const ImageFiles& images) {
+bool Connection::AnswerLayout(Wire::Status status, const ImageFiles& images) {
 	Wire::WireLayoutReply reply {};
 	reply.magic  = Wire::kLayoutMagic;
-	reply.status = made ? 0 : -1;
+	reply.status = status;
 	std::copy(images.bytes.begin(), images.bytes.end(), reply.size);
 
 	int fds[Wire::kRegions];
@@ -49,7 +49,7 @@ bool Connection::AnswerLayout(bool made, const ImageFiles& images) {
 	msghdr m {};
 	m.msg_iov    = &io;
 	m.msg_iovlen = 1;
-	if (made) {
+	if (status == Wire::kStatusOk) {
 		m.msg_control    = control;
 		m.msg_controllen = sizeof(control);
 		cmsghdr* c       = CMSG_FIRSTHDR(&m);
@@ -58,7 +58,11 @@ bool Connection::AnswerLayout(bool made, const ImageFiles& images) {
 		c->cmsg_len      = CMSG_LEN(sizeof(fds));
 		std::memcpy(CMSG_DATA(c), fds, sizeof(fds));
 	}
-	return sendmsg(socket_.Get(), &m, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof(reply));
+	ssize_t sent;
+	do {
+		sent = sendmsg(socket_.Get(), &m, MSG_NOSIGNAL);
+	} while (sent < 0 && errno == EINTR);
+	return sent == static_cast<ssize_t>(sizeof(reply));
 }
 
 bool Connection::Answer(const Wire::WireDone& done) {

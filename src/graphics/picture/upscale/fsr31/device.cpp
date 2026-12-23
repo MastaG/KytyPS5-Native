@@ -7,14 +7,16 @@
 #include "graphics/picture/upscale/fsr31/deviceRules.h"
 
 namespace Picture::Upscale::Fsr31 {
+namespace {
+bool AllThere(const char* missing) { // of the functions
+	if (missing != nullptr) LogJson("{\"event\":\"fsr3_error\",\"what\":\"missing %s\"}", missing);
+	return missing == nullptr;
+}
+} // namespace
 
 Device::~Device() {
-	if (device_ != VK_NULL_HANDLE) vk_.vkDestroyDevice(device_, nullptr);
-	if (instance_ != VK_NULL_HANDLE) instance_vk_.vkDestroyInstance(instance_, nullptr);
-}
-
-void Device::WaitIdle() const {
-	if (device_ != VK_NULL_HANDLE) vk_.vkDeviceWaitIdle(device_);
+	if (device_ != VK_NULL_HANDLE && vk_.vkDestroyDevice != nullptr) vk_.vkDestroyDevice(device_, nullptr);
+	if (instance_ != VK_NULL_HANDLE && instance_vk_.vkDestroyInstance != nullptr) instance_vk_.vkDestroyInstance(instance_, nullptr);
 }
 
 uint32_t Device::LocalMemoryType(uint32_t allowed) const {
@@ -48,19 +50,20 @@ bool Device::MakeInstance() {
 	app.apiVersion       = VK_API_VERSION_1_3;
 	VkInstanceCreateInfo info {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
 	info.pApplicationInfo = &app;
-	if (create == nullptr || create(&info, nullptr, &instance_) != VK_SUCCESS) {
+	if (create == nullptr || !shortage_.Did(create(&info, nullptr, &instance_))) {
 		LogJson("{\"event\":\"fsr3_error\",\"what\":\"vkCreateInstance\"}");
 		return false;
 	}
-	instance_vk_.Load(get, instance_);
-	return true;
+	return AllThere(instance_vk_.Load(get, instance_));
 }
 
 bool Device::FindGpu() {
 	uint32_t n = 0;
 	instance_vk_.vkEnumeratePhysicalDevices(instance_, &n, nullptr);
 	std::vector<VkPhysicalDevice> all(n);
-	instance_vk_.vkEnumeratePhysicalDevices(instance_, &n, all.data());
+	const VkResult listed = instance_vk_.vkEnumeratePhysicalDevices(instance_, &n, all.data());
+	if (!shortage_.Did(listed) && listed < VK_SUCCESS) n = 0;
+	all.resize(n);
 	std::vector<GpuId> ids;
 	for (VkPhysicalDevice gpu: all) {
 		VkPhysicalDeviceProperties p {};
@@ -145,12 +148,12 @@ bool Device::MakeDevice(const std::vector<const char*>& extensions) {
 	info.pQueueCreateInfos       = &queue;
 	info.enabledExtensionCount   = static_cast<uint32_t>(extensions.size());
 	info.ppEnabledExtensionNames = extensions.data();
-	if (const VkResult r = instance_vk_.vkCreateDevice(physical_, &info, nullptr, &device_); r != VK_SUCCESS) {
+	if (const VkResult r = instance_vk_.vkCreateDevice(physical_, &info, nullptr, &device_); !shortage_.Did(r)) {
 		LogJson("{\"event\":\"fsr3_error\",\"what\":\"vkCreateDevice\",\"result\":%d}", static_cast<int>(r));
 		device_ = VK_NULL_HANDLE;
 		return false;
 	}
-	vk_.Load(instance_vk_.vkGetDeviceProcAddr, device_);
+	if (!AllThere(vk_.Load(instance_vk_.vkGetDeviceProcAddr, device_))) return false;
 	vk_.vkGetDeviceQueue(device_, family_, 0, &queue_);
 	return true;
 }

@@ -46,6 +46,11 @@ FfxResource Writes(const Image& i, const wchar_t* name) {
 
 } // namespace
 
+bool Context::Did(FfxErrorCode e) {
+	if (e == static_cast<FfxErrorCode>(FFX_ERROR_OUT_OF_MEMORY) || e == static_cast<FfxErrorCode>(FFX_ERROR_INSUFFICIENT_MEMORY)) device_.Short().Note();
+	return e == FFX_OK;
+}
+
 void Context::Free() {
 	if (made_) ffxFsr3UpscalerContextDestroy(&context_);
 	made_ = false;
@@ -61,9 +66,14 @@ bool Context::Make(const Wire::WireLayout& layout) {
 bool Context::MakeBackend() {
 	const size_t bytes = ffxGetScratchMemorySizeVK(device_.Physical(), FFX_FSR3UPSCALER_CONTEXT_COUNT);
 	scratch_.reset(std::aligned_alloc(64, (bytes + 63) & ~size_t {63}));
+	if (!scratch_) {
+		device_.Short().Note();
+		LogJson("{\"event\":\"fsr3_error\",\"what\":\"no memory for FidelityFX\",\"bytes\":%zu}", bytes);
+		return false;
+	}
 	std::memset(scratch_.get(), 0, bytes);
 	VkDeviceContext device {device_.Get(), device_.Physical(), device_.Loader()};
-	if (ffxGetInterfaceVK(&backend_, ffxGetDeviceVK(&device), scratch_.get(), bytes, FFX_FSR3UPSCALER_CONTEXT_COUNT) == FFX_OK) return true;
+	if (Did(ffxGetInterfaceVK(&backend_, ffxGetDeviceVK(&device), scratch_.get(), bytes, FFX_FSR3UPSCALER_CONTEXT_COUNT))) return true;
 	LogJson("{\"event\":\"fsr3_error\",\"what\":\"ffxGetInterfaceVK\"}");
 	return false;
 }
@@ -80,7 +90,7 @@ bool Context::Create(const Wire::WireLayout& layout) {
 	const double         began = MonoSec();
 	const FfxErrorCode   e     = ffxFsr3UpscalerContextCreate(&context_, &d);
 	FfxEffectMemoryUsage memory {};
-	made_ = e == FFX_OK;
+	made_ = Did(e);
 	if (made_) ffxFsr3UpscalerContextGetGpuMemoryUsage(&context_, &memory);
 	LogJson("{\"event\":\"fsr3_context\",\"status\":%d,\"version\":\"%d.%d.%d\",\"flags\":\"0x%x\",\"max_render\":[%u,%u],\"output\":[%u,%u],"
 	        "\"memory_mib\":%.1f,\"aliasable_mib\":%.1f,\"ms\":%.1f}",
@@ -146,7 +156,7 @@ bool Context::Record(VkCommandBuffer command, const Wire::WireFrame& f) {
 		        static_cast<double>(sharpen.amount));
 	}
 	const FfxErrorCode e = ffxFsr3UpscalerContextDispatch(&context_, &d);
-	if (e == FFX_OK) return true;
+	if (Did(e)) return true;
 	LogJson("{\"event\":\"fsr3_error\",\"what\":\"dispatch\",\"status\":%d,\"invocation\":%llu}", static_cast<int>(e),
 	        static_cast<unsigned long long>(f.id));
 	return false;

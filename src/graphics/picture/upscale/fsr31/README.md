@@ -12,10 +12,12 @@ Unlike the rest of `upscale/` it needs Vulkan and FidelityFX, so CMake compiles 
 | `server` | one connection from its layout to its end: what is made when, and the steps of a frame |
 | `connection` | the server's end of the socket; the other one is `upscale/helperLink` |
 | `device`, `deviceFunctions.h` | its Vulkan instance, device and queue; the functions it uses |
+| `shortage.h` | whether one of them met with too little memory: the server's answer to Kyty says so |
 | `images` | the six images it shares with Kyty, the three it keeps for FidelityFX |
 | `gpuJob` | one command buffer at a time: recorded, waited for, timed |
 | `context` | FidelityFX's context and its call |
 | `frameTimes` | what the frames cost, for the log and a file |
 | `settings.h` | the switches (`control/fsr31Settings` reads them) |
 
-Without Vulkan, tested in `tests/picture/fsr31*Tests.cpp`: `host`, `connection`, `frameTimes`, `deviceRules.h`, `frameRules.h`.
+Without Vulkan, tested in `tests/picture/fsr31*Tests.cpp`: `host`, `connection`, `frameTimes`, `deviceRules.h`, `frameRules.h`. The whole server, with
+a made-up GPU that fails where it is told to: `tests/Fsr31ServerTests.cpp`.

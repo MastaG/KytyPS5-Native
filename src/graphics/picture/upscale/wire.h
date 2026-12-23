@@ -23,6 +23,8 @@ struct WireLayout {
 	WireRegion r[kRegions];
 	uint32_t   flags, pad; // FidelityFX upscale context flags (FFX_UPSCALE_ENABLE_*; bits 0..6 equal FFX_FSR3UPSCALER_ENABLE_*)
 };
+// The status of an answer, to a layout or a frame. The helper says the first two; the server in this process also when it was memory that it lacked.
+enum Status : int32_t { kStatusOk = 0, kStatusFailed = -1, kStatusNoRoom = -12 };
 // What serves the frames: a helper from 2026-12-18 on ends its reply with runs_magic, runs and why. An older one leaves them
 // out, and the FSR 3.1 server in this process sends zeros: unknown, never taken as Vulkan.
 // Kyty reads either length (SOCK_SEQPACKET: the shorter message arrives whole); an older Kyty reading a newer reply

@@ -25,6 +25,13 @@ struct StartPlan {
 	bool                      pipelining = true; // the frames of this run may use what Pipelining turns on
 };
 
+// What the GPU may still do with the shared images once no further frame is let in.
+enum class ImageUse : uint8_t {
+	Frames,  // a frame is owed, or its picture is still read
+	None,
+	Unknown, // nothing is waited for any more, but it is not known whether work that was given up gets to them after all
+};
+
 // One for the process. It is never destroyed: its threads run until the process has gone.
 class Session {
 public:
@@ -47,14 +54,14 @@ public:
 	[[nodiscard]] bool Running() const { return phase_.load(std::memory_order_acquire) == Phase::Running; }
 	// For the other questions of sessionState.h.
 	[[nodiscard]] Machine Now() const;
-	// There was no memory for the last start, or the kernel ended the helper for lack of it.
-	[[nodiscard]] bool NoRoom() const { return no_room_.load(); }
+	// Twice the GPU has not let go of a stopped run's images: no upscaler starts any more until Kyty does.
+	[[nodiscard]] bool GpuStuckTwice() const { return parts_.images.Full(); }
 	struct Runs {
 		uint32_t    on = Wire::kRunsUnknown; // Wire::Runs
 		std::string why;                     // when that is not what was asked for
 	};
 	[[nodiscard]] Runs RunsOn() const;
-	// Frames in a row that came back: from the last failure or ForgetServed on, whichever network served them.
+	// Frames in a row that this run has served, from its last failure or ForgetServed on.
 	[[nodiscard]] uint32_t ServedInARow() const { return served_.load(); }
 	void                   ForgetServed() { served_.store(0); }
 
@@ -68,31 +75,32 @@ public:
 
 	// ---- The thread that translates ----
 	// Starts the upscaler that `chosen` names: `work` runs on a thread of its own and answers whether all went well. Never waits. False:
-	// something runs already, or the last try has failed. `chosen` is asked again once the start is on its way: another choice, stored just
-	// before that, found nothing to stop, so the stop is asked for here.
+	// something runs already, the last try has failed, or this one does at once (GpuStuckTwice). `chosen` is asked again once the start is on
+	// its way: another choice, stored just before that, found nothing to stop, so the stop is asked for here.
 	bool Start(const std::function<Network()>& chosen, std::function<bool()> work);
 
 	// ---- Within that work ----
 	// Starts the server, sends it the layout and maps its images. Nothing: that failed; the log says why, and nothing is left of it.
 	std::optional<SharedImages::Textures> Connect(const StartPlan& plan);
-	void                                  RefuseForMemory() { no_room_.store(true); }
+	void                                  RefuseForMemory(); // there is too little memory for it
 
 	// ---- The frame worker ----
 	[[nodiscard]] HelperLink* Link(); // null: there is no server
 	[[nodiscard]] int         OutputFile() const { return parts_.images.OutputFile(); }
 	void                      FrameOk();
-	void                      FrameFailed(); // no frame is let in any more, and the server goes
-	// Between two frames: stops what is to be stopped, once `owes_nothing` says that no frame is owed and nobody reads the images, and the last
-	// use is a second ago. It is asked after admission has been closed; it takes the lock under which a frame is let in and registered, so
-	// that it sees every one. Takes seconds when the server does not end by itself.
-	void StopWhenDrained(const std::function<bool()>& owes_nothing);
+	// No frame is let in any more, and the server goes. During a stop: that goes on. `no_room`: it was for lack of memory.
+	void                      FrameFailed(bool no_room = false);
+	// Between two frames: stops what is to be stopped, once `use` says that no frame uses the images, and the last use is a second ago. It is
+	// asked after admission has been closed; it takes the lock under which a frame is let in and registered, so that it sees every one. With
+	// Unknown the server goes all the same, and the images stay. Takes seconds when the server does not end by itself.
+	void StopWhenDrained(const std::function<ImageUse()>& use);
 
 private:
 	struct Attempt;
 	std::optional<SharedImages::Textures> TryConnect(const StartPlan& plan, Attempt& a);
 	OwnedFd                               Reach(Attempt& a);
 	void                                  Abandon(const Attempt& a);
-	void                                  Stop();
+	void                                  Stop(bool keep_images);
 	void                                  NoteEnd(const HelperEnd& end, bool failed);
 	Act                                   Tell(Event event, Network network = Network::None);
 
@@ -104,13 +112,13 @@ private:
 	Runs               runs_;
 	std::atomic<Phase> phase_ {Phase::Off}; // machine_'s, for those who ask at each command. What a phase promises is there before it is set.
 
-	std::atomic<bool>     no_room_ {false};
 	std::atomic<uint32_t> served_ {0};
 	std::atomic<double>   last_use_ {0.0};
 
 	// The start's thread has these while Starting, the worker from then on.
 	std::unique_ptr<HelperLink>  link_;
 	Common::ChildLauncher::Child child_; // the helper, when this Kyty started it
+	std::string                  child_socket_; // and where it listens; empty: none was started since the last stop
 };
 
 } // namespace Picture::Upscale

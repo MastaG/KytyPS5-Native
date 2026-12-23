@@ -3,6 +3,17 @@
 #include "graphics/picture/base/base.h"
 
 namespace Picture::Upscale::Fsr31 {
+namespace {
+bool Over(VkResult wait) { // the job is: its fence says so, or the device is lost and with it all work
+	return wait == VK_SUCCESS || wait == VK_ERROR_DEVICE_LOST;
+}
+} // namespace
+
+bool GpuJob::Did(VkResult r, const char* what) {
+	const bool did = device_.Short().Did(r);
+	if (!did) LogJson("{\"event\":\"fsr3_error\",\"what\":\"%s\",\"result\":%d}", what, static_cast<int>(r));
+	return did;
+}
 
 GpuJob::~GpuJob() {
 	const DeviceFunctions& vk = device_.Vk();
@@ -17,31 +28,30 @@ bool GpuJob::Make() {
 	VkCommandPoolCreateInfo pool {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
 	pool.flags            = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
 	pool.queueFamilyIndex = device_.Family();
-	bool ok               = vk.vkCreateCommandPool(device, &pool, nullptr, &pool_) == VK_SUCCESS;
+	bool ok               = Did(vk.vkCreateCommandPool(device, &pool, nullptr, &pool_), "vkCreateCommandPool");
 
 	VkCommandBufferAllocateInfo command {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
 	command.commandPool        = pool_;
 	command.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 	command.commandBufferCount = 1;
-	ok                         = ok && vk.vkAllocateCommandBuffers(device, &command, &command_) == VK_SUCCESS;
+	ok                         = ok && Did(vk.vkAllocateCommandBuffers(device, &command, &command_), "vkAllocateCommandBuffers");
 
 	const VkFenceCreateInfo fence {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-	ok = ok && vk.vkCreateFence(device, &fence, nullptr, &fence_) == VK_SUCCESS;
+	ok = ok && Did(vk.vkCreateFence(device, &fence, nullptr, &fence_), "vkCreateFence");
 
 	VkQueryPoolCreateInfo clock {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
 	clock.queryType  = VK_QUERY_TYPE_TIMESTAMP;
 	clock.queryCount = 2;
-	if (device_.Timestamps()) ok = ok && vk.vkCreateQueryPool(device, &clock, nullptr, &clock_) == VK_SUCCESS;
-	if (!ok) LogJson("{\"event\":\"fsr3_error\",\"what\":\"command objects\"}");
+	if (device_.Timestamps()) ok = ok && Did(vk.vkCreateQueryPool(device, &clock, nullptr, &clock_), "vkCreateQueryPool");
 	return ok;
 }
 
 VkCommandBuffer GpuJob::Begin() {
-	device_.Vk().vkResetCommandPool(device_.Get(), pool_, 0);
 	VkCommandBufferBeginInfo info {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-	info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	device_.Vk().vkBeginCommandBuffer(command_, &info);
-	return command_;
+	info.flags    = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	const bool ok = Did(device_.Vk().vkResetCommandPool(device_.Get(), pool_, 0), "vkResetCommandPool") &&
+	                Did(device_.Vk().vkBeginCommandBuffer(command_, &info), "vkBeginCommandBuffer");
+	return ok ? command_ : VK_NULL_HANDLE;
 }
 
 void GpuJob::StartClock() {
@@ -54,23 +64,30 @@ void GpuJob::StopClock() {
 	if (clock_ != VK_NULL_HANDLE) device_.Vk().vkCmdWriteTimestamp(command_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, clock_, 1);
 }
 
-void GpuJob::End() {
-	device_.Vk().vkEndCommandBuffer(command_);
+bool GpuJob::End() {
+	return Did(device_.Vk().vkEndCommandBuffer(command_), "vkEndCommandBuffer");
 }
 
 bool GpuJob::Submit() {
 	VkSubmitInfo info {VK_STRUCTURE_TYPE_SUBMIT_INFO};
 	info.commandBufferCount = 1;
 	info.pCommandBuffers    = &command_;
-	device_.Vk().vkResetFences(device_.Get(), 1, &fence_);
-	return device_.Vk().vkQueueSubmit(device_.Queue(), 1, &info, fence_) == VK_SUCCESS;
+	runs_ = Did(device_.Vk().vkResetFences(device_.Get(), 1, &fence_), "vkResetFences") &&
+	        Did(device_.Vk().vkQueueSubmit(device_.Queue(), 1, &info, fence_), "vkQueueSubmit");
+	return runs_;
 }
 
 bool GpuJob::Wait(uint64_t id) {
 	const VkResult r = device_.Vk().vkWaitForFences(device_.Get(), 1, &fence_, VK_TRUE, kWaitNs);
-	if (r == VK_SUCCESS) return true;
+	runs_            = !Over(r);
+	if (device_.Short().Did(r)) return true;
 	LogJson("{\"event\":\"fsr3_error\",\"what\":\"fence\",\"result\":%d,\"invocation\":%llu}", static_cast<int>(r), static_cast<unsigned long long>(id));
 	return false;
+}
+
+bool GpuJob::Done(uint64_t limit_ns) {
+	runs_ = runs_ && !Over(device_.Vk().vkWaitForFences(device_.Get(), 1, &fence_, VK_TRUE, limit_ns));
+	return !runs_;
 }
 
 float GpuJob::GpuMs() {

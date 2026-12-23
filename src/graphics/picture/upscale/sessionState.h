@@ -12,7 +12,7 @@ enum class Phase : uint8_t {
 	Off,      // nothing runs, a start is allowed
 	Starting, // on the start's own thread: memory, process, connection, shared images
 	Running,  // frames are let in, and in no other phase
-	Draining, // a stop is wanted: no frame is let in any more, those let in are still served
+	Draining, // a stop is wanted: no frame is let in any more, those let in are still served, well or not
 	Stopping, // nobody reads the shared images any more: the process goes, and the memory with it
 	Failed,   // the start or a frame failed: no new start before the player makes another choice
 };
@@ -28,6 +28,7 @@ enum class Event : uint8_t {
 	StartFailed,
 	FrameOk, // a frame has come back
 	FrameFailed,
+	NoRoom,  // what fails, or has just failed, does so for lack of memory
 	Drained, // no frame is owed and nobody reads the shared images
 	StopDone,
 };
@@ -38,8 +39,9 @@ struct Machine {
 	Network  network    = Network::None; // what the run (the last one, when none runs) was started for
 	bool     proven     = false; // a frame of this run has come back: before that it may still be building its network
 	bool     stop_asked = false; // during Starting only: the start is not interrupted, its end is a stop
-	// Failed: what failed. Draining and Stopping: what has failed so far, and so whether they end in Failed or in Off.
-	FailedAt    failed = FailedAt::None;
+	// Failed: what failed. Draining and Stopping: whether a failure was why they began, and so whether they end in Failed or in Off.
+	FailedAt    failed  = FailedAt::None;
+	bool        no_room = false; // for lack of memory. Only while CountsForTheChoice
 	friend bool operator==(const Machine&, const Machine&) = default;
 };
 
@@ -51,6 +53,11 @@ enum class Act : uint8_t {
 	Ignore,         // nothing to do with the present run
 	Unexpected,     // cannot happen: a mistake in the caller, worth a log line
 };
+
+// Whether a bad end of this run now would be told of the present choice: not when the run is only being cleared away for another start.
+constexpr bool CountsForTheChoice(const Machine& m) {
+	return m.phase == Phase::Starting ? !m.stop_asked : m.failed != FailedAt::None;
+}
 
 // What `e` does to `m`. `generation`: the run a working thread reports about. `asked`: with StartAsked, what to start.
 [[nodiscard]] inline Act Step(Machine& m, Event e, uint32_t generation = 0, Network asked = Network::None) {
@@ -70,19 +77,22 @@ enum class Act : uint8_t {
 		case Event::StopAsked:
 			if (m.phase == Phase::Starting) {
 				m.stop_asked = true;
+				m.no_room    = false;
 				return Act::None;
 			}
 			if (m.phase != Phase::Running) return Act::Ignore;
 			m.phase = Phase::Draining;
 			return Act::CloseAdmission;
 		case Event::NewAttempt:
-			if (m.failed == FailedAt::None) return Act::Ignore;
-			m.failed = FailedAt::None;
+			if (m.failed == FailedAt::None) return Act::Ignore; // (a start that no stop was asked for is the new choice's own)
+			m.failed  = FailedAt::None;
+			m.no_room = false;
 			if (m.phase == Phase::Failed) m.phase = Phase::Off;
 			return Act::None;
 		case Event::StartDone:
 			if (m.phase != Phase::Starting) return Act::Unexpected;
-			m.phase = m.stop_asked ? Phase::Draining : Phase::Running;
+			m.phase   = m.stop_asked ? Phase::Draining : Phase::Running;
+			m.no_room = false;
 			return std::exchange(m.stop_asked, false) ? Act::CloseAdmission : Act::None;
 		case Event::StartFailed: // (after a stop was asked for, it was the start of a choice that no longer holds: the new one has not been tried)
 			if (m.phase != Phase::Starting) return Act::Unexpected;
@@ -91,10 +101,16 @@ enum class Act : uint8_t {
 			if (m.phase != Phase::Running && m.phase != Phase::Draining) return Act::Unexpected;
 			m.proven = true;
 			return Act::None;
-		case Event::FrameFailed: // (while Draining the frame may be the former choice's; its failure counts all the same)
-			if (m.phase != Phase::Running && m.phase != Phase::Draining) return Act::Unexpected;
+		case Event::FrameFailed:
+			if (m.phase == Phase::Draining) return Act::None; // (this run is given up already, and the present choice is not to blame for its last frames)
+			if (m.phase != Phase::Running) return Act::Unexpected;
 			m.failed = FailedAt::Frame;
-			return std::exchange(m.phase, Phase::Draining) == Phase::Running ? Act::CloseAdmission : Act::None;
+			m.phase  = Phase::Draining;
+			return Act::CloseAdmission;
+		case Event::NoRoom:
+			if (!CountsForTheChoice(m)) return Act::Ignore;
+			m.no_room = true;
+			return Act::None;
 		case Event::Drained:
 			if (m.phase != Phase::Draining) return Act::Unexpected;
 			m.phase = Phase::Stopping;
