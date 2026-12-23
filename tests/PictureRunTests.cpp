@@ -29,6 +29,7 @@
 #include "graphics/picture/upscale/sessionState.h"
 #include "picture/check.h"
 #include "picture/fakeKfd.h"
+#include "picture/meanwhile.h"
 
 using namespace Picture;
 using Control::FrameGenMode;
@@ -131,11 +132,6 @@ void Joined() {
 	CHECK(g_other.joinable()); // the change was in its middle once
 	g_other.join();
 }
-Control::Settings Chosen(Run::GameRun& run, UpscalerKind upscaler) { // as the menu does it
-	Control::Settings s = run.choices.Now();
-	s.upscaler          = upscaler;
-	return s;
-}
 } // namespace
 
 // The player chooses another upscaler; the translator sees at that moment that the game renders at another size, and follows it.
@@ -143,22 +139,51 @@ PICTURE_TEST(RunKeepsTheGamesSize) {
 	auto& run = NewRun({});
 	CHECK(run.choices.Now().preset == Preset::Quality && Titles::LevelSize(run.choices.Now().level).h == 1440);
 	Meanwhile([&] { run.choices.RenderAt(Titles::LevelOfSize({1920, 1080})); });
-	run.changes.Apply(Chosen(run, UpscalerKind::Fsr3));
+	run.changes.Apply({.upscaler = UpscalerKind::Fsr3});
 	Joined();
 	const auto now = run.choices.Now();
 	CHECK(now.upscaler == UpscalerKind::Fsr3);
 	CHECK(Titles::LevelSize(now.level).h == 1080 && now.preset == Preset::Performance);
 }
 
+// The game goes to another size after the player has looked at the menu, and before his choice of an upscaler gets there: he has not asked for the old one.
+PICTURE_TEST(RunAnOldSizeIsNotAsked) {
+	auto& run = NewRun({});
+	run.choices.RenderAt(Titles::LevelOfSize({1920, 1080}));
+	run.changes.Apply({.upscaler = UpscalerKind::Fsr3});
+	const auto now = run.choices.Now();
+	CHECK(now.upscaler == UpscalerKind::Fsr3 && Titles::LevelSize(now.level).h == 1080 && now.preset == Preset::Performance);
+}
+// He asks for the size that is in use, and at that moment the game goes to another: he gets the one he has asked for.
+PICTURE_TEST(RunTakesTheSizeThatIsThere) {
+	auto& run = NewRun({});
+	CHECK(run.choices.Now().preset == Preset::Quality);
+	Meanwhile([&] { run.choices.RenderAt(Titles::LevelOfSize({1920, 1080})); });
+	run.changes.Apply({.upscaler = UpscalerKind::Fsr3, .render = {{.preset = Preset::Quality, .level = run.choices.LevelOf(Preset::Quality)}}});
+	Joined();
+	CHECK(run.choices.Now().preset == Preset::Quality && Titles::LevelSize(run.choices.Now().level).h == 1440);
+}
+
 // The player asks for a size, which goes before the one that the game was seen at.
 PICTURE_TEST(RunTakesThePlayersSize) {
 	auto& run = NewRun({});
-	auto  s   = Chosen(run, UpscalerKind::Fsr3);
-	s.preset  = Preset::UltraQuality;
 	Meanwhile([&] { run.choices.RenderAt(Titles::LevelOfSize({1920, 1080})); });
-	run.changes.Apply(s);
+	run.changes.Apply({.upscaler = UpscalerKind::Fsr3, .render = {{.preset = Preset::UltraQuality, .level = run.choices.LevelOf(Preset::UltraQuality)}}});
 	Joined();
 	CHECK(run.choices.Now().preset == Preset::UltraQuality && Titles::LevelSize(run.choices.Now().level).h > 1440);
+}
+
+// The Render resolution row fixes a size, then gives it back: the game, whose table of sizes the profile maps, chooses it again.
+PICTURE_TEST(RunGivesTheSizeBack) {
+	using Kind = RenderResolution::Kind;
+	auto& run  = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA26344-02.002.000-0c5377bb5fa7.json"},
+	                     {"KYTY_RENDER_PRESET_PATCH", ""},
+	                     {"KYTY_UPSCALE_PRESET", ""}});
+	run.title.RunsCode(Run::Title::Code::Profiled); // (its FSR 3 has run)
+	run.changes.SetRenderSize({Kind::Fixed, 1440}, true);
+	CHECK(Titles::LevelSize(run.choices.Now().level).h == 1440 && run.choices.Now().preset == Preset::Quality);
+	run.changes.SetRenderSize({Kind::Default, 0}, true);
+	CHECK(run.choices.Now().level == Titles::kNoLevel && run.choices.Now().preset == Preset::Dynamic);
 }
 
 // The automatic start is under way when the player chooses: his choice stands, whoever comes first.
@@ -166,7 +191,7 @@ PICTURE_TEST(RunPlayerBeforeTheAutomaticStart) {
 	const Env automatic = {{"KYTY_UPSCALER", "auto"}, {"KYTY_UPSCALER_AUTO", "fsr3"}, {"KYTY_FRAMEGEN", "fsr3"}};
 	auto&     run       = NewRun(automatic);
 	Meanwhile([&] {
-		run.changes.Apply(Chosen(run, UpscalerKind::Hlx));
+		run.changes.Apply({.upscaler = UpscalerKind::Hlx});
 		run.changes.SetFrameGen(FrameGenMode::Off);
 	});
 	run.changes.InputProven();
@@ -175,7 +200,7 @@ PICTURE_TEST(RunPlayerBeforeTheAutomaticStart) {
 	CHECK(run.choices.Now().framegen == FrameGenMode::Off);
 
 	auto& before = NewRun(automatic);
-	before.changes.Apply(Chosen(before, UpscalerKind::Game)); // (the game's own is a choice too)
+	before.changes.Apply({.upscaler = UpscalerKind::Game}); // (the game's own is a choice too)
 	before.changes.SetFrameGen(FrameGenMode::Off);
 	before.changes.InputProven();
 	CHECK(before.choices.Now().upscaler == UpscalerKind::Game && before.choices.Now().framegen == FrameGenMode::Off);
@@ -211,7 +236,7 @@ PICTURE_TEST(RunTellsTheLastState) {
 // A start lays the images out while the translator looks what they are: it finds none until the upscaler runs. (Here no server comes up, so it never does.)
 PICTURE_TEST(RunStartsWhileRecordLooks) {
 	auto& run = NewRun({});
-	run.changes.Apply(Chosen(run, UpscalerKind::Fsr3));
+	run.changes.Apply({.upscaler = UpscalerKind::Fsr3});
 	std::atomic<bool> over {false};
 	bool              none = true;
 	std::thread       record([&] {
@@ -234,6 +259,15 @@ PICTURE_TEST(RunStartsWhileRecordLooks) {
 	CHECK(starts == 20 && none);
 }
 
+// RECORD notes a draw while VideoOut's line about a flip is written.
+PICTURE_TEST(RunFlipsAreFreeForTheLog) {
+	auto& flips = NewRun({}).flips;
+	for (int i = 0; i < 599; i++) (void)flips.FrameOf(0x1000, 0); // (a line at the 600th)
+	PictureTests::Meanwhile other([&] { (void)flips.FrameOf(0x1000, 0); });
+	(void)flips.FrameOf(0x1000, 0);
+	CHECK(other.AtOnce(1));
+}
+
 // Everybody at once, for the thread checker: the menu, its tick on two threads, the translator, the end marks.
 PICTURE_TEST(RunAllThreads) {
 	auto&                    run  = NewRun({});
@@ -244,7 +278,7 @@ PICTURE_TEST(RunAllThreads) {
             for (unsigned n = 1; std::chrono::steady_clock::now() < ends; n++) f(n);
         });
 	};
-	often([&](unsigned n) { run.changes.Apply(Chosen(run, n % 3 == 0 ? UpscalerKind::Fsr3 : n % 3 == 1 ? UpscalerKind::Game : UpscalerKind::Hlx)); });
+	often([&](unsigned n) { run.changes.Apply({.upscaler = n % 3 == 0 ? UpscalerKind::Fsr3 : n % 3 == 1 ? UpscalerKind::Game : UpscalerKind::Hlx}); });
 	often([&](unsigned n) {
 		run.changes.SetFrameGen(n % 2 == 0 ? FrameGenMode::Fsr3 : FrameGenMode::Off);
 		run.changes.SetSharpen(static_cast<int>(n % 11));

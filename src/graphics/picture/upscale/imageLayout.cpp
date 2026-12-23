@@ -2,8 +2,6 @@
 
 #include <algorithm>
 
-#include "graphics/picture/memory/systemMemory.h"
-
 namespace Picture::Upscale {
 namespace {
 constexpr uint32_t kLargest = 8192; // no side is longer
@@ -163,8 +161,8 @@ bool FitPolicy::Missed(bool output, Size need, Size have) {
 	misses_.store(0);
 	const int grows = grows_.fetch_add(1) + 1;
 	if (grows > kGrows) largest_.store(true);
-	LogJson("{\"event\":\"upscaler_fit_grow\",\"region\":\"%s\",\"need\":[%u,%u],\"had\":[%u,%u],\"grow\":%d,\"full_layout\":%d,\"available_mib\":%ld}",
-	        output ? "output" : "inputs", need.w, need.h, have.w, have.h, grows, largest_.load() ? 1 : 0, Memory::AvailableMiB());
+	LogJson("{\"event\":\"upscaler_fit_grow\",\"region\":\"%s\",\"need\":[%u,%u],\"had\":[%u,%u],\"grow\":%d,\"full_layout\":%d}",
+	        output ? "output" : "inputs", need.w, need.h, have.w, have.h, grows, largest_.load() ? 1 : 0); // (what memory there is says the start that follows: upscaler_room)
 	return true;
 }
 

@@ -30,6 +30,19 @@ struct Settings {
 	int          sharpness = -1;               // of the upscaler, in tenths; -1: what the game asks for
 	friend bool  operator==(const Settings&, const Settings&) = default;
 };
+// What the player asks to change of them. What is not set was not asked for and stays as it is by then: the game can have taken another render size since the
+// player looked.
+struct Change {
+	struct RenderSize {
+		Preset preset = Preset::Dynamic;
+		int    level  = Titles::kNoLevel; // what the preset comes to now (Choices::LevelOf)
+	};
+	std::optional<UpscalerKind> upscaler {};
+	std::optional<RenderSize>   render {};
+	std::optional<int>          output_h {};
+	std::optional<int>          sharpness {};
+	[[nodiscard]] Settings      Of(Settings now) const;
+};
 struct Choices: Settings {
 	FrameGenMode framegen  = FrameGenMode::Off;
 	int          despeckle = 1; // before the upscaler: 0 off, 1 single pixels, 2 bright pairs too

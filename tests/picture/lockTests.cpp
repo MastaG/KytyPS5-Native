@@ -15,7 +15,9 @@
 #include "picture/meanwhile.h"
 #include "picture/shaders.h"
 
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace Picture;
@@ -31,8 +33,33 @@ PICTURE_TEST(LogLaterWritesAtItsEnd) {
 		say("%s", "%d");
 		CHECK(lines.empty());
 	}
-	LogSetSink(nullptr);
 	CHECK((lines == std::vector<std::string> {"1", "%d"}));
+	lines.clear();
+	{
+		LogLater first; // (a caller's, with whoever it calls)
+		LogJson("a");
+		{
+			LogLater second;
+			second("b");
+		}
+		first("c");
+		LogJson("d");
+		std::thread([] { LogJson("another thread's"); }).join();
+		CHECK((lines == std::vector<std::string> {"another thread's"}));
+	}
+	LogJson("e");
+	LogSetSink(nullptr);
+	CHECK((lines == std::vector<std::string> {"another thread's", "a", "b", "c", "d", "e"}));
+}
+
+PICTURE_TEST(QuietLockIsFreeForTheLog) {
+	std::mutex mutex;
+	Meanwhile  other([&] { std::lock_guard lock(mutex); });
+	{
+		const QuietLock lock(mutex);
+		LogJson("a line of whoever is called under it");
+	}
+	CHECK(other.AtOnce(1));
 }
 
 PICTURE_TEST(LockOfThePacketsIsFreeForTheLog) {

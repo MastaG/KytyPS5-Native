@@ -36,7 +36,8 @@ std::vector<bool> TakeScaled(); // each vkCmdBlitImage since the last call: whet
 int               Fills();      // vkCmdFillBuffer so far
 
 // ---- The shared timeline, one at a time
-void Signal(uint64_t value);   // by a submission, or by the program's GPU
+void Signal(uint64_t value);   // by the program's GPU, or by hand
+void SignalInOrder(uint64_t value); // by a submission: it comes after what those before it on the queue wait for
 void Await(uint64_t value);    // a submission that waits for it went in
 bool AllSignalled();           // nothing on the GPU waits for it any more
 bool TimelineLeft();           // the generator has looked at its value, which it does to release it in the program's place

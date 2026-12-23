@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <iterator>
+#include <optional>
 
 #include "graphics/picture/adapters/fsr3Description.h"
 #include "graphics/picture/gpu/image.h"
@@ -35,7 +36,7 @@ struct CapturedFrame {
 	uint32_t                   stage = 0;
 	Resource                   raster_history; // of a TAA that is a draw: its second target, kept up to date so that it can take over at any frame
 	std::array<uint64_t, 4>    job_packets {}; // the packet of each checked job in the game's commands
-	int                        use_hlx = -1;   // whether the upscaler takes the frame, decided once, at its first pass: -1 not yet, 0 no, 1 yes
+	std::optional<bool>        for_upscaler;   // Kyty's upscaler takes the frame, or it does not: decided once, at its first pass, for all that follow. Not set: not yet
 	bool                       passes_dropped = false; // its first passes were left out; the choice can change, or the memory come back, before the last one
 	int                        fg_set  = -1;   // the guide set that frame generation gets from it
 	bool                       gated   = true; // false: a copy of the guides only: nothing is held back, and nothing is to be let go

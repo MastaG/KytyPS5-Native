@@ -28,7 +28,7 @@ public:
 	Changes& operator=(const Changes&) = delete;
 
 	// ---- The menu ----
-	void Apply(const Control::Settings& in);
+	void Apply(const Control::Change& asked);
 	void SetFrameGen(Control::FrameGenMode mode);
 	void SetRenderSize(const RenderResolution::Choice& row, bool now); // the Render resolution row, on a mapped table; `now` false: only logged
 	void FindBestAgain(); // that row is a share of the mode's best size: it is looked for once more
@@ -45,7 +45,7 @@ public:
 	void FirstPacketTaken(); // told by Frames, on RECORD
 
 private:
-	void ApplyNow(const Control::Settings& in);
+	void ApplyNow(const Control::Change& asked);
 	void SetFrameGenNow(Control::FrameGenMode mode);
 	bool StartFrameGen(Control::FrameGenMode mode, unsigned choices);
 	void SetFrameGenWhenSlow(Control::FrameGenMode mode, unsigned choices, const std::atomic<int>& frames);

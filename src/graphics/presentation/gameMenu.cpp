@@ -1836,10 +1836,8 @@ void StepUpscaling(UpscalingItem item, int step) {
 		return;
 	}
 	if (item == UpItemSharpness) { // FSR 3.1.4 (Kyty)'s RCAS, live: the game's -> off -> 0.1 -> .. -> 1.0 -> the game's
-		auto s      = CurrentSettings();
 		const int n = 12; // -1 .. 10
-		s.sharpness = (s.sharpness + 1 + (step < 0 ? n - 1 : 1)) % n - 1;
-		ApplySettings(s);
+		ApplySettings({.sharpness = (CurrentSettings().sharpness + 1 + (step < 0 ? n - 1 : 1)) % n - 1});
 		SaveMenuChoice();
 		g_revision.fetch_add(1, std::memory_order_acq_rel);
 		return;
@@ -1847,7 +1845,7 @@ void StepUpscaling(UpscalingItem item, int step) {
 	if (item != UpItemUpscaler) {
 		return;
 	}
-	auto s = CurrentSettings();
+	const auto s = CurrentSettings();
 	// Game FSR3 -> HLX FSR 4 -> HLX FSR 4 Full -> HLX DLSS (Model E) -> FSR 3.1.4 (Kyty) -> ...; one whose files are not on
 	// this PC (UpscalerAvailable: HLX FSR 4 Full from a release without it) is skipped.
 	static const UpscalerKind kOrder[] = {UpscalerKind::Game, UpscalerKind::Hlx, UpscalerKind::HlxFull, UpscalerKind::HlxDlss, UpscalerKind::Fsr3};
@@ -1868,8 +1866,7 @@ void StepUpscaling(UpscalingItem item, int step) {
 		g_revision.fetch_add(1, std::memory_order_acq_rel);
 		return;
 	}
-	s.upscaler = kOrder[i];
-	ApplySettings(s);
+	ApplySettings({.upscaler = kOrder[i]});
 	SaveMenuChoice();
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
@@ -2244,10 +2241,8 @@ void ApplyStaged(MenuState after) {
 	k.fb_over  = g_fb_over.load();
 	std::vector<std::string> again; // (FallbackNoticeTick's keys: row|asked|running)
 	if (st.up) {
-		auto s     = CurrentSettings();
-		k.upscaler = s.upscaler;
-		s.upscaler = st.upscaler;
-		ApplySettings(s);
+		k.upscaler = CurrentSettings().upscaler;
+		ApplySettings({.upscaler = st.upscaler});
 		// Refused (missing, GPU limit, memory: ApplySettings reported why, G47): nothing to keep or revert for the upscaler
 		k.up = CurrentSettings().upscaler == st.upscaler;
 		if (k.up) {
@@ -2334,9 +2329,7 @@ void KeepResolve(bool keep) {
 	}
 	if (!keep) {
 		if (k.up) {
-			auto s     = CurrentSettings();
-			s.upscaler = k.upscaler;
-			ApplySettings(s);
+			ApplySettings({.upscaler = k.upscaler});
 		}
 		if (k.fg) {
 			SetFrameGen(k.framegen);
@@ -5075,10 +5068,8 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 		for (int i = 0; i < static_cast<int>(UpscalerKind::Count); i++) {
 			const auto u = static_cast<UpscalerKind>(i);
 			if (f.running != UpscalerName(u)) continue;
-			Settings s = CurrentSettings();
-			if (s.upscaler != u) { // (what runs already gets no line of its own: a title default stays one)
-				s.upscaler = u;
-				ApplySettings(s);
+			if (CurrentSettings().upscaler != u) { // (what runs already gets no line of its own: a title default stays one)
+				ApplySettings({.upscaler = u});
 				g_user_set.fetch_or(kUserUpscaler);
 			}
 			std::scoped_lock lock(g_stage_mutex);

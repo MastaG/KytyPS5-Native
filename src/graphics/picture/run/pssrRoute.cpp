@@ -2,7 +2,6 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <optional>
 
 #include "graphics/picture/adapters/capturedFrame.h"
@@ -13,6 +12,7 @@
 #include "graphics/picture/adapters/pssr/packetRoute.h"
 #include "graphics/picture/adapters/pssr/scenePass.h"
 #include "graphics/picture/adapters/writerChoice.h"
+#include "graphics/picture/base/base.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/switches.h"
 #include "graphics/picture/gpu/controlLayout.h"
@@ -130,7 +130,7 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 			reason = Reason::Session;
 		} else {
 			choices_.Load(); // (the upscaler that the settings choose)
-			std::lock_guard lock(mutex_);
+			const QuietLock lock(mutex_);
 			if (const uint64_t id = sequence_ + 1; flight_.Worker().SlotRead(id) || !packet_outputs_.Free(id)) {
 				reason = Reason::Busy;
 			} else {
@@ -157,7 +157,7 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 }
 
 void Frames::OutputPassed(uint64_t id, bool reached) {
-	std::lock_guard lock(mutex_);
+	const QuietLock lock(mutex_);
 	if (packet_outputs_.Passed(id, reached, page_.Page())) upscaler_.BeginHistory();
 	flight_.Worker().ReaderPassed(id, reached);
 }

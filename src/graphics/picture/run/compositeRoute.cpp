@@ -2,7 +2,6 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
-#include <mutex>
 
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/composite/handover.h"
@@ -52,7 +51,7 @@ bool Frames::TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uin
 	NoteLastPass(pass); // (also without an upscaler: its start waits for the first one)
 	// The game's TAA may be on another ring, and the next frame's come while this pass is looked at: it waits until this one is through. So does a stop of
 	// the upscaler, which asks under the lock what is owed before it lets the images go.
-	std::lock_guard lock(mutex_);
+	const QuietLock lock(mutex_);
 	const bool      taken = TakeLastPass({.packet = packet, .shader = ps, .ud = ud, .have = have}, pass, out, replacement_ud);
 	// What this frame's TAA has handed over ends with this pass, taken or not: the next frame may have no TAA of its own.
 	handover_.PassEnds();

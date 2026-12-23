@@ -93,7 +93,7 @@ bool GameStretches() { return false; }
 bool FgDynamicOnly() { return false; }
 bool PssrRoute() { return false; }
 Settings CurrentSettings() { return {}; }
-void ApplySettings(const Settings&) {}
+void ApplySettings(const Control::Change&) {}
 bool UpscalerAvailable(UpscalerKind u) { return u == UpscalerKind::Game; } // (the menu's cycle over them ends there)
 bool HlxDlssBuilt() { return false; }
 bool FullAskedMissing() { return false; }

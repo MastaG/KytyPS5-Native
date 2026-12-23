@@ -5,9 +5,13 @@
 // The frames' lock, mutex_, guards the frames that wait, their numbers, and the adapters without a lock of their own (Handover, RenderSizeFollower,
 // OutputSlots, Fsr3Images, Misfits, GuideCopy, a frame's tables). RECORD has it for each boundary, from the question whether the upscaler takes the frame
 // until the frame is owed; the game's threads in CaptureHost, MARK in OutputPassed, the frame worker once a turn to ask what is owed (InFlight).
-// It is held for emitting words and for bookkeeping: under it nobody starts anything, reads a file or waits, but for the reads of a last pass's inputs, which
-// give up after some 1.5 ms (Gpu::TryRead). It is taken before the locks of Session, FrameWorker, LentMemory, RoleImages and the adapters, never after one of
-// them. Nothing outside this class can take it.
+// It is held for emitting words and for bookkeeping: under it nobody touches a file or waits, but for the reads of a last pass's inputs, which give up after
+// some 1.5 ms (Gpu::TryRead). A line of the log that is made under it, here or in whatever is called, is written after it (QuietLock). What takes long
+// goes to a thread that is made under it: the upscaler's start, what follows the check of the first frames, the way back of the game's memory.
+// Out of the picture path, and to HudPicture, go only these calls under it, each of which stores or reads a few words: of Run::Emulator picture_made,
+// pssr_session, pro_mode and mako_variant, and HudPicture::CopyUpscaled. The golden test ends at most others, and at a line written under the lock.
+// It is taken before the locks of Session, FrameWorker, LentMemory, RoleImages and the adapters, never after one of them. Nothing outside this class can
+// take it.
 #pragma once
 
 #include <atomic>
@@ -128,7 +132,7 @@ private:
 	// frames.cpp
 	template <class F>
 	auto Locked(F f) { // for one question; the frame worker's too, which asks from outside a member and holds no lock of its own then
-		std::lock_guard lock(mutex_);
+		const QuietLock lock(mutex_);
 		return f();
 	}
 	bool                               OurTurn(); // KYTY_NATIVE_UPSCALER_AB

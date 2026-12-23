@@ -108,10 +108,11 @@ inline void    Advance(double ms) { g_now_ns += static_cast<int64_t>(ms * 1e6); 
 // is kept.
 bool                         HelperIsStarting(); // (the upscaler's marks: "Inside the upscaler" below)
 inline unsigned              g_threads = 0;
-// What another thread does while a call is under way: once that has logged a line with these words, as it next asks for the time.
+// What another thread does while a call is under way: once, as that asks for the time and has the frames' lock.
 inline std::function<void()> g_meanwhile;
-inline std::string           g_meanwhile_after;
-inline bool                  g_meanwhile_due = false;
+bool                         FramesAreLocked(); // ("Inside the upscaler" below)
+// What waits, reads or writes a file, or changes something elsewhere has no place under that lock (run/frames.h): `what` is about to.
+void                         NotUnderTheLock(const char* what);
 inline std::function<void()> g_helper_start;
 // A thread that sleeps goes on at once, and no time passes. What the others do meanwhile, at every sleep:
 inline std::function<void()> g_while_asleep;
@@ -130,7 +131,7 @@ extern "C" {
 int clock_gettime(clockid_t id, timespec* ts) noexcept {
 	static const auto real = Golden::TheRealOne("clock_gettime", &clock_gettime);
 	if (!Golden::g_made_up) return real(id, ts);
-	if (std::exchange(Golden::g_meanwhile_due, false)) std::exchange(Golden::g_meanwhile, nullptr)();
+	if (Golden::g_meanwhile && Golden::FramesAreLocked()) std::exchange(Golden::g_meanwhile, nullptr)();
 	ts->tv_sec  = static_cast<time_t>(Golden::g_now_ns / 1000000000ll);
 	ts->tv_nsec = static_cast<long>(Golden::g_now_ns % 1000000000ll);
 	return 0;
@@ -214,8 +215,11 @@ namespace Libs::LibKernel::Memory {
 Libs::Graphics::NativeGpu::GemBacking* GetGemBacking() { return nullptr; } // (guest reads: process_vm_readv on this process)
 } // namespace Libs::LibKernel::Memory
 namespace Libs::Graphics::NativeGpu {
-void ShadowWakeHeld() {}
-bool ShadowSetGfxInFence(int) { return false; }
+void ShadowWakeHeld() { Golden::NotUnderTheLock("waking the held packets"); }
+bool ShadowSetGfxInFence(int) {
+	Golden::NotUnderTheLock("a fence for the graphics ring");
+	return false;
+}
 bool NativePatchedShaderHash(uint64_t address, uint64_t* hash) { // every shader of a case is one whose hash is known
 	const auto it = Golden::g_shader_hash.find(address);
 	if (it == Golden::g_shader_hash.end()) return false;
@@ -224,8 +228,11 @@ bool NativePatchedShaderHash(uint64_t address, uint64_t* hash) { // every shader
 }
 } // namespace Libs::Graphics::NativeGpu
 namespace Libs::Graphics::PostFx {
-int  SharpenStep() { return -1; }
-void SetSharpenStep(int, bool) {}
+int SharpenStep() {
+	Golden::NotUnderTheLock("the Sharpening row");
+	return -1;
+}
+void SetSharpenStep(int, bool) { Golden::NotUnderTheLock("the Sharpening row"); }
 } // namespace Libs::Graphics::PostFx
 namespace Picture::Upscale::Fsr31 {
 int  Host::Start() { return ::open("/dev/null", O_RDWR | O_CLOEXEC); } // (its end of the socket: send and recvmsg answer)
@@ -245,20 +252,27 @@ bool Kill(Child&, int) { return true; }
 namespace Loader {
 bool SystemContentIsTrinityMode() { return Golden::g_pro_mode; }
 bool SystemContentParamSfoGetString(const char* name, std::string* value) {
+	Golden::NotUnderTheLock("the title's description");
 	*value = std::strcmp(name, "TITLE_ID") == 0 ? Golden::g_title_id : std::strcmp(name, "APP_VER") == 0 ? Golden::g_app_ver : std::string();
 	return !value->empty();
 }
 namespace RenderDrsBounds {
-void WantUpsampling(bool) {}
+void WantUpsampling(bool) { Golden::NotUnderTheLock("the engine's upsampling"); }
 Info State() { return Golden::g_drs_bounds; }
 } // namespace RenderDrsBounds
 namespace RenderModeTable {
-Info State() { return Golden::g_mode_table; }
+Info State() {
+	Golden::NotUnderTheLock("the table of modes");
+	return Golden::g_mode_table;
+}
 } // namespace RenderModeTable
 } // namespace Loader
 namespace Picture::Memory {
-SystemMemory ReadSystemMemory(bool) { return Golden::g_memory; }
-long         AvailableMiB() { return Golden::g_memory.available; }
+SystemMemory ReadSystemMemory(bool) {
+	Golden::NotUnderTheLock("reading what memory there is");
+	return Golden::g_memory;
+}
+long AvailableMiB() { return ReadSystemMemory(false).available; }
 } // namespace Picture::Memory
 
 namespace Golden {
@@ -698,6 +712,10 @@ inline void State() {
 } // namespace Inside
 
 inline bool HelperIsStarting() { return Inside::HelperState() == 1; }
+inline bool FramesAreLocked() { return Inside::WorkerWouldWait(); }
+inline void NotUnderTheLock(const char* what) {
+	if (g_made_up && FramesAreLocked()) Die("under the frames' lock: %s", what);
+}
 
 // ---- Guest memory: one block at a fixed address, handed out in order ----
 constexpr uint64_t kGuest = 0x2000000000ull, kGuestBytes = 64ull << 20u;
@@ -936,8 +954,8 @@ inline void MakeWorld() {
 		Die("a clock of this machine reaches the test");
 	}
 	Picture::LogSetSink([](const char* line) {
+		NotUnderTheLock(line); // (writing it)
 		g_log.emplace_back(line);
-		g_meanwhile_due = g_meanwhile_due || (g_meanwhile && g_log.back().find(g_meanwhile_after) != std::string::npos);
 		std::fprintf(stderr, "%s\n", line); // (shown when the case does not end)
 	});
 	MapFixed(kGuest, kGuestBytes);

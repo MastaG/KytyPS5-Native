@@ -73,10 +73,7 @@ void Starts() {
 
 void Choose(const char* what, UpscalerKind upscaler, int output_h = 0) {
 	Step(std::string("the player chooses: ") + what, [&] {
-		NU::Settings s = NU::CurrentSettings();
-		s.upscaler     = upscaler;
-		s.output_h     = output_h;
-		NU::ApplySettings(s);
+		NU::ApplySettings({.upscaler = upscaler, .output_h = output_h});
 	});
 }
 
@@ -505,11 +502,7 @@ void NoProfile() {
 void MenuLooksOnce() { MenuLooks(); }
 void KytyUpscalerInPlay() {
 	MenuLooks();
-	Step("the player takes FSR 3.1.4 (Kyty)", [] {
-		auto s     = NU::CurrentSettings();
-		s.upscaler = NU::UpscalerKind::Fsr3;
-		NU::ApplySettings(s);
-	});
+	Step("the player takes FSR 3.1.4 (Kyty)", [] { NU::ApplySettings({.upscaler = NU::UpscalerKind::Fsr3}); });
 	MenuLooks();
 }
 void EngineTakesOutput() { // (loader/renderDrsBounds.h: an engine with an upscale target)
@@ -555,7 +548,7 @@ struct TaaPass {
 		const auto& p      = Inside::Profile();
 		auto        format = [&](int i, uint32_t otherwise) { return p.taa->images.formats[i] != 0 ? p.taa->images.formats[i] : otherwise; };
 		color              = Tex(w, h, format(0, kR11g11b10f), kColorVa);
-		depth              = Tex(w, h, format(1, kR16f), kDepthVa, kDepthTile);
+		depth              = Tex(w, h, format(1, p.taa->images.depth_from_target ? kR32f : kR16f), kDepthVa, kDepthTile);
 		motion             = Tex(w, h, format(2, kRg16f), kMotionVa);
 		output             = Tex(out_w, out_h, format(3, kR11g11b10f), kOutputVa);
 		mask               = Tex(w, h, kR8, kReactiveVa);
@@ -564,7 +557,7 @@ struct TaaPass {
 	void Put(uint64_t n) {
 		const auto& p = Inside::Profile();
 		ud.Put(p.taa->images.color, color);
-		ud.Put(p.taa->images.depth, depth);
+		if (!p.taa->images.depth_from_target) ud.Put(p.taa->images.depth, depth);
 		ud.Put(p.taa->images.motion, motion);
 		if (!p.taa->converter) ud.Put(p.taa->images.output, output);
 		const float render[2] = {static_cast<float>(w), static_cast<float>(h)}, out[2] = {static_cast<float>(out_w), static_cast<float>(out_h)};
@@ -597,6 +590,12 @@ struct TaaPass {
 	}
 	bool Dispatch(uint64_t n, bool compute_ring = false) {
 		Put(n);
+		if (Inside::Profile().taa->images.depth_from_target) { // (a draw that writes it, and a pass that samples it)
+			NU::NoteDepthTarget(kDepthVa, w, h, 3);
+			UserData samples;
+			samples.Set(0, depth.fields, 32);
+			NU::TaaCapture(Packet(n, 3), Shader(6, 0x2222222222222222ull), samples.r, samples.have, false);
+		}
 		const UserData& seen = readable ? ud : Nowhere();
 		NU::TaaCapture(Packet(n), shader, seen.r, seen.have, compute_ring);
 		if (!compute_ring) Answer("drops the TAA beforehand", NU::SkipFsr3Dispatch(Packet(n)));
@@ -847,8 +846,7 @@ void CompositeStopsMeanwhile() {
 	Step(FrameName(62, "TAA"), [&] { g.taa.Dispatch(62); });
 	const auto&   p = Inside::Profile();
 	CompositeDraw hdr(g.taa, p.last_pass->hdr->shader, p.last_pass->hdr->scene_format, 8);
-	g_meanwhile_after = "composite_variant_changed";
-	g_meanwhile       = [] {
+	g_meanwhile = [] {
 		NU::g_run.upscaler.AskStop();
 		Advance(2000);
 		Line("  meanwhile a stop is asked for; the worker, which looks whether the images are in use, has to wait: %s", YesNo(Inside::WorkerWouldWait()));
@@ -1110,13 +1108,17 @@ void CompositeTwoSizes() {
 struct RasterTaa {
 	uint64_t output = kOutputVa;
 	uint32_t w = 2560, h = 1440;
+	// The scene's depth buffer, which the TAA does not name; whether a pass samples it; whether both are only seen by the scan of commands that run as the
+	// game wrote them; and what is drawn between it and the TAA.
+	uint64_t              depth_at = kDepthVa;
+	bool                  sampled = true, scanned = false;
+	std::function<void()> then_drawn;
 
 	bool Frame(uint64_t n) {
 		const auto&    p       = Inside::Profile();
 		const Texture  color   = Tex(3840, 2160, kRgba16f, kColorVa), motion = Tex(3840, 2160, kRgba16f, kMotionVa);
 		const uint64_t history = kHistoryVa + (n % 2) * 0x8000000u; // two that take turns
 		const Texture  last    = Tex(3840, 2160, kRgba16f, kHistoryVa + ((n + 1) % 2) * 0x8000000u), result = Tex(3840, 2160, kRgba16f, output);
-		const Texture  depth   = Tex(3840, 2160, kR32f, kDepthVa, kDepthTile);
 		const float    uv[2]   = {kJitter[n % 4][0] / static_cast<float>(w), kJitter[n % 4][1] / static_cast<float>(h)};
 		const uint32_t size[2] = {w, h};
 		ud.Put(p.taa->images.color, color);
@@ -1125,10 +1127,8 @@ struct RasterTaa {
 		ud.Put(p.taa->numbers.jitter, uv, 8);
 		ud.Put(p.taa->numbers.render_size, size, 8);
 		// a draw that writes depth, a pass that samples it, the TAA, and the pass that reads its result
-		NU::NoteDepthTarget(kDepthVa, 3840, 2160, 3);
-		UserData samples, reads;
-		samples.Set(0, depth.fields, 32);
-		NU::TaaCapture(Packet(n, 0), other, samples.r, samples.have, false);
+		Depth(n);
+		UserData reads;
 		NU::TaaRasterCapture(ps, ud.r, ud.have, output);
 		NU::Boundary at_draw, at_reader;
 		const bool   drawn = Answer("inserts work at the draw", NU::TakeRasterBoundary(Packet(n, 1), ps, ud.r, ud.have, output, history, 3840, 2160, &at_draw));
@@ -1150,6 +1150,27 @@ struct RasterTaa {
 	}
 
 private:
+	void Depth(uint64_t n) const {
+		const Texture         depth = Tex(3840, 2160, kR32f, depth_at, kDepthTile);
+		std::vector<uint32_t> context(0x400), sh(0x400);
+		if (scanned) { // (DB_DEPTH_SIZE_XY, DB_Z_INFO, DB_Z_READ_BASE, its high bits, DB_DEPTH_CONTROL)
+			context[0x007] = 3839u | 2159u << 16u;
+			context[0x010] = 3;
+			context[0x014] = static_cast<uint32_t>(depth_at >> 8u);
+			context[0x01c] = static_cast<uint32_t>(depth_at >> 40u);
+			context[0x200] = 6;
+			NU::PassthroughDepthNote(false, 0, context.data(), nullptr);
+		} else {
+			NU::NoteDepthTarget(depth_at, 3840, 2160, 3);
+		}
+		UserData samples;
+		samples.Set(0, depth.fields, 32);
+		std::copy_n(samples.r, 16, sh.data() + 0x240);
+		if (sampled && scanned) NU::PassthroughDepthNote(true, other, nullptr, sh.data());
+		if (sampled && !scanned) NU::TaaCapture(Packet(n, 0), other, samples.r, samples.have, false);
+		if (then_drawn) then_drawn();
+	}
+
 	uint64_t ps     = Shader(2, Inside::Profile().taa->shader);
 	uint64_t reader = Shader(3, Inside::Profile().taa->readers.at(0));
 	uint64_t other  = Shader(6, 0x2222222222222222ull);
@@ -1167,6 +1188,24 @@ void RasterOneFrame() {
 	RasterTaa g;
 	g.Start();
 	g.Play(61, "replaced at the draw");
+}
+
+// Which depth buffer the upscaler gets where the TAA reads none: the last one of its size, by the descriptor that a pass of the game samples it with.
+void RasterDepth() {
+	RasterTaa g;
+	g.Start();
+	g.then_drawn = [] { NU::NoteDepthTarget(kDepthVa + 0x10000000u, 2048, 2048, 3); };
+	g.Play(61, "a shadow map is drawn after the scene's depth: it has another size");
+	g.depth_at = kDepthVa + 0x20000000u;
+	g.Play(62, "the scene's depth is in another buffer");
+	g.depth_at = kDepthVa + 0x30000000u;
+	g.sampled  = false;
+	g.Play(63, "in a third one, which no pass has sampled: nobody knows how it is read, and the draw runs");
+	g.sampled = true;
+	g.Play(64, "that one is sampled");
+	g.depth_at = kDepthVa + 0x40000000u;
+	g.scanned  = true;
+	g.Play(65, "a fourth one, seen by the scan of commands that run as the game wrote them");
 }
 
 void RasterStandIn() {
@@ -1771,6 +1810,7 @@ const std::vector<Case>& Cases() {
 		    {"raster_output_1440", "an output of 1440 lines, stretched", draw,
 		     With(d, With(With(chosen, at_1440), {"KYTY_RENDER_PRESET_PATCH=@profiles/PPSA21564-render-quality.json"})), RasterOneFrame},
 		    {"raster_guides", "with frame generation", draw, With(d, With(fsr3, guides)), RasterOneFrame},
+		    {"raster_depth", "which depth buffer is the scene's", draw, With(d, fsr3), RasterDepth},
 		    {"raster_stand_in", "while memory of the game's is lent", draw, With(d, fsr3), RasterStandIn},
 
 		    {"ui_free_scene", "a picture without UI from the composite's scene", roots, With(r, guides), UiFreeScene},

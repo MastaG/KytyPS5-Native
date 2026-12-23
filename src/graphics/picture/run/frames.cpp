@@ -6,7 +6,6 @@
 #include <cstring>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <utility>
 
@@ -107,7 +106,7 @@ bool Frames::DropsPasses() const {
 // Whether the upscaler takes this frame: answered at the first of its passes, and kept so that the others agree. Its images are known by then,
 // and are looked at here: a pass that was left out does not come back when the last one finds that they do not fit.
 bool Frames::Decide(Frame& s) {
-	if (s.use_hlx < 0) {
+	if (!s.for_upscaler) {
 		AdmissionFacts f = AdmissionNow();
 		if (Admit(f) == Admission::Takes) {
 			f.in_window = s.stage == kLastPassStage || OurTurn(); // (asked at its TAA: LastPassCanTake)
@@ -115,13 +114,13 @@ bool Frames::Decide(Frame& s) {
 		}
 		const Admission answer = upscaler_.Ask(s, f);
 		if (answer == Admission::TooLarge) upscaler_.TooSmallFor(WholeColour(s, upscaler_.Images().region));
-		s.use_hlx = answer == Admission::Takes && FitsRunning(s) ? 1 : 0;
-		misfits_.Note(s.use_hlx == 1 || (answer != Admission::Takes && answer != Admission::TooLarge));
+		s.for_upscaler = answer == Admission::Takes && FitsRunning(s);
+		misfits_.Note(*s.for_upscaler || (answer != Admission::Takes && answer != Admission::TooLarge));
 		// The game's upscaler gets its memory back when it is really wanted, not while a helper restarts for another network.
-		if (s.use_hlx == 0 && upscaler_.GameMemory().Away() && Upscale::GameUpscales(upscaler_.Session().Now(), f.chosen)) upscaler_.GiveGameMemoryBack();
+		if (!*s.for_upscaler && upscaler_.GameMemory().Away() && Upscale::GameUpscales(upscaler_.Session().Now(), f.chosen)) upscaler_.GiveGameMemoryBack();
 	}
-	if (s.use_hlx == 1) upscaler_.Session().NoteUse(); // (its first passes are gone, so it must get to its last)
-	return s.use_hlx == 1;
+	if (*s.for_upscaler) upscaler_.Session().NoteUse(); // (its first passes are gone, so it must get to its last)
+	return *s.for_upscaler;
 }
 bool Frames::Takes(Frame& s, Mode mode) {
 	if (s.stage == kPssrStage) return mode == Mode::Hlx && upscaler_.Session().Running();
@@ -353,7 +352,7 @@ Frames::FramePtr Frames::Claim(uint64_t packet, uint64_t shader) {
 }
 bool Frames::Take(uint64_t packet, uint64_t shader, bool compute_ring, bool reader, Boundary* out) {
 	if (!choices_.Offered()) return false;
-	std::lock_guard lock(mutex_);
+	const QuietLock lock(mutex_);
 	const auto      s = Claim(packet, shader);
 	if (s == nullptr) return false;
 	emulator_.picture_made(*s);
@@ -368,7 +367,7 @@ uint64_t Frames::StallStampAt(uint64_t id, unsigned which) const {
 
 bool Frames::SkipDispatch(uint64_t packet) {
 	if (!DropsPasses() && !upscaler_.GameMemory().Away()) return false;
-	std::lock_guard guard(mutex_);
+	const QuietLock lock(mutex_);
 	const auto drops = [](Frame& s) { return s.passes_dropped = true; };
 	// A TAA whose result a later pass converts: the upscaler takes that pass's place, and then nobody reads what the TAA itself writes.
 	if (title_.Profile().taa && title_.Profile().taa->converter && consumer_taa_ != nullptr && consumer_taa_->packet == packet) {
@@ -378,7 +377,7 @@ bool Frames::SkipDispatch(uint64_t packet) {
 		if (std::find(s->job_packets.begin(), s->job_packets.begin() + 3, packet) == s->job_packets.begin() + 3) continue; // (the last one: TakeBoundary)
 		if (DropsPasses() && Decide(*s)) return drops(*s);
 		if (!upscaler_.GameMemory().Away()) return false;
-		if (s->use_hlx < 0) Decide(*s); // (asks for the memory when the game's upscaler is wanted again)
+		if (!s->for_upscaler) Decide(*s); // (asks for the memory when the game's upscaler is wanted again)
 		return drops(*s);               // no pass of it may run without
 	}
 	return false;
