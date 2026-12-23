@@ -223,9 +223,9 @@ bool Program::Schedule() {
 		m_primed++;
 		return false;
 	}
+	if (!m_timeline.Await(*output)) return false; // (the program has answered and ended since: the frame will not come)
 	m_output = *output;
 	if (m_settings.latency_log) m_latency.Add(input, m_output, m_input_submitted);
-	m_timeline.Awaited(m_output);
 	m_generated++;
 	if (m_generated <= 3 || m_generated % 3600 == 0) {
 		std::fprintf(stderr, "[MAKO FG] %llu frames generated (interval %.1f ms)\n", static_cast<unsigned long long>(m_generated),

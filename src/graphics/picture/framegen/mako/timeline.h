@@ -3,7 +3,6 @@
 #pragma once
 #include "graphics/picture/framegen/mako/vulkanFunctions.h"
 
-#include <atomic>
 #include <cstdint>
 #include <mutex>
 
@@ -17,9 +16,9 @@ public:
 	void Destroy();       // the GPU is done with it
 
 	VkSemaphore Handle() const { return m_semaphore; }
-	// A submission waits for `value`.
-	void Awaited(uint64_t value) { m_awaited = value; }
-	// The program will not signal any more: does it in its place, up to the last value a submission waits for.
+	// Asked before a submission waits for `value`, which the program is to signal. False: it is released already, and nobody would.
+	[[nodiscard]] bool Await(uint64_t value);
+	// The program will not signal any more: does it in its place, up to the last value a submission waits for. None may wait from here on.
 	void Release();
 
 	enum class Wait { Reached, NotYet, Gone };
@@ -28,9 +27,11 @@ public:
 private:
 	const VulkanFunctions& m_vk;
 	const VkDevice         m_device;
-	std::mutex             m_mutex;
+	std::mutex             m_mutex; // of the semaphore; WaitFor holds it for as long as it waits
 	VkSemaphore            m_semaphore = VK_NULL_HANDLE;
-	std::atomic<uint64_t>  m_awaited {0}; // (no lock: WaitFor holds it for as long as it waits)
+	std::mutex             m_waits_mutex; // of the two below: the presenter is not to wait for WaitFor
+	uint64_t               m_awaited  = 0;
+	bool                   m_released = false;
 };
 
 } // namespace Picture::FrameGen::Mako

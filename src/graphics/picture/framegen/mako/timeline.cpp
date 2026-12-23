@@ -26,12 +26,25 @@ void Timeline::Destroy() {
 	std::lock_guard lock(m_mutex);
 	if (m_semaphore != VK_NULL_HANDLE) m_vk.vkDestroySemaphore(m_device, m_semaphore, nullptr);
 	m_semaphore = VK_NULL_HANDLE;
-	m_awaited   = 0;
+	std::lock_guard waits(m_waits_mutex);
+	m_awaited  = 0;
+	m_released = false;
+}
+
+bool Timeline::Await(uint64_t value) {
+	std::lock_guard lock(m_waits_mutex);
+	if (!m_released) m_awaited = value;
+	return !m_released;
 }
 
 void Timeline::Release() {
 	std::lock_guard lock(m_mutex);
-	const uint64_t last = m_awaited;
+	uint64_t        last = 0;
+	{
+		std::lock_guard waits(m_waits_mutex);
+		m_released = true;
+		last       = m_awaited;
+	}
 	if (m_semaphore == VK_NULL_HANDLE || last == 0) return;
 	uint64_t now = 0;
 	if (m_vk.vkGetSemaphoreCounterValue(m_device, m_semaphore, &now) != VK_SUCCESS || now >= last) return;
