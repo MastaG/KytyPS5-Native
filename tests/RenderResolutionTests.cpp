@@ -2,13 +2,17 @@
 // Ghost of Yotei's level table and PPSA38500's continuous scale, labels.
 #include "loader/liveRenderScale.h"
 #include "loader/renderDrsBounds.h"
+#include "loader/renderFixedTier.h"
 #include "loader/renderResolution.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <iterator>
+#include <nlohmann/json.hpp>
 #include <string>
+#include <vector>
 
 namespace {
 int g_failed = 0;
@@ -36,11 +40,52 @@ void TestFrameCheck() {
 		CHECK(!IsFrameCheck(other, kAt, kFlag));
 	}
 }
+
+// loader/renderFixedTier.h: the executable is the known one with each of its shipped start plans applied too, and the plan's height is read
+// from the code it leaves.
+void TestTierCodeWithPlans() {
+	using namespace Loader::RenderFixedTier;
+	const uint32_t       heights[5] = {1080, 1368, 1368, 1872, 2160};
+	std::vector<uint8_t> shipped(kHeights + sizeof(heights));
+	std::copy(std::begin(kSelectBytes), std::end(kSelectBytes), shipped.begin() + kSelect);
+	std::memcpy(shipped.data() + kHeights, heights, sizeof(heights));
+	CHECK(ReadCode(shipped.data(), shipped.size()).known && ReadCode(shipped.data(), shipped.size()).plan_h == 0);
+	CHECK(!ReadCode(shipped.data(), shipped.size() - 1).known && !ReadCode(shipped.data(), 0).known);
+
+	const auto bytes = [](const nlohmann::json& hex) {
+		const auto           text = hex.get<std::string>();
+		std::vector<uint8_t> out;
+		for (size_t i = 0; i < text.size(); i += 2) out.push_back(static_cast<uint8_t>(std::stoi(text.substr(i, 2), nullptr, 16)));
+		return out;
+	};
+	const std::pair<const char*, int> plans[] = {{"dlaa", 2160}, {"ultra_quality", 1656}, {"quality", 1440}, {"balanced", 1296}, {"performance", 1080}, {"ultra_performance", 720}};
+	for (const auto& [name, height]: plans) {
+		std::ifstream file(std::string(KYTY_TITLE_PROFILES "/PPSA21564-render-") + name + ".json");
+		const auto    plan  = nlohmann::json::parse(file, nullptr, false);
+		auto          image = shipped;
+		CHECK(!plan.is_discarded());
+		for (const auto& write: plan["mods"][0]["memory"]) {
+			const auto at = std::stoull(write["offset"].get<std::string>(), nullptr, 16);
+			const auto on = bytes(write["on"]), off = bytes(write["off"]);
+			if (at != kSelect + kSelectLoad && at != kHeights) continue; // (the other copies: not in this image)
+			CHECK(std::equal(off.begin(), off.end(), image.begin() + static_cast<ptrdiff_t>(at)));
+			std::copy(on.begin(), on.end(), image.begin() + static_cast<ptrdiff_t>(at));
+		}
+		const Code code = ReadCode(image.data(), image.size());
+		CHECK(code.known && code.plan_h == height);
+	}
+	for (size_t i = 0; i < sizeof(kSelectBytes); i++) { // another version: any other byte
+		auto other = shipped;
+		other[kSelect + i] ^= 0x40;
+		CHECK(!ReadCode(other.data(), other.size()).known);
+	}
+}
 } // namespace
 
 int main() {
 	using namespace RenderResolution;
 	TestFrameCheck();
+	TestTierCodeWithPlans();
 	// Parse / Key: only the offered values; anything else is no choice (the title default).
 	CHECK(Parse(nullptr).kind == Kind::Default);
 	CHECK(Parse("").kind == Kind::Default);

@@ -479,7 +479,8 @@ bool TableAt4k() {
 }
 
 bool RrLive(RrBackend b) {
-	return (b == RrBackend::Live && Loader::LiveRenderScale::Changes()) || b == RrBackend::Step || b == RrBackend::Bounds || b == RrBackend::Tier ||
+	return (b == RrBackend::Live && Loader::LiveRenderScale::Changes()) || b == RrBackend::Step || b == RrBackend::Bounds ||
+	       (b == RrBackend::Tier && Loader::RenderFixedTier::State().plan_h == 0) ||
 	       (b == RrBackend::Table && NativeUpscaler::CurrentSettings().upscaler == NativeUpscaler::UpscalerKind::Game && TableAt4k());
 }
 
@@ -497,6 +498,7 @@ struct RrView {
 	RR::StepMode     steps;               // Wolverine: the current mode's step range
 	int              now_h = 0;           // the render height now (0 unknown)
 	int              patched_h = 0;       // Astro Bot: tier 3 resized to this height at this start (0: not)
+	int              plan_h    = 0;       // Tier: the size this start's plan fixes (0: no plan)
 };
 
 // PPSA38500's output height: the render height over the scale that made it (1440 / 0.6667 = 2160). Not
@@ -570,6 +572,11 @@ RrView RrViewNow() {
 		v.ps5_h       = 1368; // the PS5's gameplay cap (tier 2)
 		v.patched_h   = i.patched_h;
 		v.now_h       = RR::TierHeight(i.tier, i.patched_h);
+		if (v.plan_h = i.plan_h; v.plan_h > 0) { // the next start's choices: the sizes there are plans for
+			v.now_h = v.plan_h;
+			v.heights.clear();
+			for (const auto& p: Picture::Control::Catalog::kPresetHeights) v.heights.push_back(p.height);
+		}
 	}
 	return v;
 }
@@ -593,6 +600,12 @@ RrShown RrDefaultChoice(const RrView& v) {
 			s.c                = Picture::Control::PresetChoice(preset, v.ps5_h, v.scales);
 			s.title_default    = player == nullptr || std::strcmp(player, "1") != 0;
 		}
+		return s;
+	}
+	if (v.plan_h > 0) {
+		const char* player = std::getenv("KYTY_RENDER_PRESET_PLAYER");
+		s.c                = {RR::Kind::Fixed, v.plan_h};
+		s.title_default    = player == nullptr || std::strcmp(player, "1") != 0;
 		return s;
 	}
 	const std::string d = RenderDefault(); // Ghost of Yotei's title-default preset (KYTY_MENU_RENDER_DEFAULT)
@@ -675,7 +688,7 @@ std::string RrValueText(const RrView& v, const RrShown& s) {
 		t = RR::ValueLabel(s.c, h, v.drs, v.ps5_h, v.hlx ? RR::DlssName(h, v.target_h) : nullptr);
 	}
 	if (v.backend == RrBackend::Step && s.c.kind == RR::Kind::Scale && s.c.value > 100) t += " \xc2\xb7 the most this mode allows";
-	if (v.backend == RrBackend::Tier && s.c.kind == RR::Kind::Fixed && RR::TierNow(s.c.value, v.patched_h) < 0) t += " \xc2\xb7 next start";
+	if (v.backend == RrBackend::Tier && s.c.kind == RR::Kind::Fixed && (v.plan_h > 0 ? s.c.value != v.plan_h : RR::TierNow(s.c.value, v.patched_h) < 0)) t += " \xc2\xb7 next start";
 	if (s.title_default) t += " \xc2\xb7 this game's default";
 	return "< " + t + " >";
 }
@@ -1076,6 +1089,10 @@ std::string UpscalingNote(UpscalingItem item) {
 		}
 		if (v.backend == RrBackend::Tier && v.unavailable) {
 			return "Not available for this version of the game: its resolution controls were found in 01.019.000.";
+		}
+		if (v.plan_h > 0) {
+			return "Game: what the game renders on a PS5. Fixed: one render size in every scene. From the next start: with a Kyty upscaler the "
+			       "game starts at the size chosen here and keeps it. The output stays 4K.";
 		}
 		if (v.backend == RrBackend::Tier) {
 			return "Game: dynamic resolution as on a PS5 (up to 1368p in a level, 1872p and more in menus). Fixed: one "

@@ -467,7 +467,8 @@ void AstroBlock() {
 	Plan            p = R(c, s);
 	CHECK(Why(p, RowKey::Render, "scale") == "no_hook"); // Tier: Fixed only
 	CHECK(Ok(p, RowKey::Render, "fixed") && Ok(p, RowKey::Render, "game"));
-	CHECK(p.Row(RowKey::Render).when == When::NextStart);
+	// (backend_live is false with a start plan, loader/renderFixedTier.h plan_h: the rows stay)
+	CHECK(p.Row(RowKey::Render).when == When::NextStart && p.Row(RowKey::Render).reason.empty());
 	CHECK(!Shown(p, RowKey::Output));
 }
 
