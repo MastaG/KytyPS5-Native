@@ -63,14 +63,14 @@ inline OwnedFd Listen(const std::string& path) {
 
 class FakeSession {
 public:
-	explicit FakeSession(HelperPaths with = {}, const Pipelining& pipelining = {})
+	explicit FakeSession(HelperPaths with = {}, const Pipelining& pipelining = {}, bool defer_free = false)
 	    : paths(std::move(with)), tier(paths), images(page,
 	                                                  {[](int, uint64_t va, uint64_t, uint32_t format, uint32_t w, uint32_t h) -> std::optional<Picture::Gpu::Imported> {
 		                                                   if (std::exchange(RefusesImages(), false)) return std::nullopt;
 		                                                   return Picture::Gpu::Imported {1, Picture::Gpu::LinearTexture(va, w, h, format)};
 	                                                   },
 	                                                   [](std::span<const uint64_t> handles) { Notes::Add("unmap " + std::to_string(handles.size())); }},
-	                                                  false),
+	                                                  defer_free),
 	      session({.paths       = paths,
 	               .tier        = tier,
 	               .images      = images,
@@ -100,11 +100,11 @@ public:
 		return refuses;
 	}
 
-	// A start whose server answers `reply`. True: it runs then.
-	bool Start(const Wire::WireLayoutReply& reply = FakeServer::Accepts()) {
+	// A start whose server answers `reply`. True: it runs then, and `layout` is what the server was told. `network` is the external helper's.
+	bool Start(const Wire::WireLayoutReply& reply = FakeServer::Accepts(), Network network = Network::Fsr4) {
 		if (paths.external_socket) {
 			const OwnedFd listens = Listen(*paths.external_socket);
-			CHECK(session.Start(Always(Network::Fsr4), [this] { return Connect(); }));
+			CHECK(session.Start(Always(network), [this] { return Connect(); }));
 			server.emplace(OwnedFd(accept(listens.Get(), nullptr, nullptr)));
 			unlink(paths.external_socket->c_str());
 		} else {
@@ -114,11 +114,11 @@ public:
 		}
 		server->Reply(reply);
 		CHECK(Soon([this] { return session.Now().phase != Phase::Starting; }));
-		if (session.Running()) (void)server->Take<Wire::WireLayout>();
+		if (session.Running()) layout = server->Take<Wire::WireLayout>();
 		return session.Running();
 	}
 	bool Connect() {
-		const auto mapped = session.Connect({.layout = SomeLayout(), .create_flags = [] { return 0x49u; }, .pipelining = true});
+		const auto mapped = session.Connect({.layout = SomeLayout(), .create_flags = [] { return 0x49u; }, .pipelining = pipelining});
 		return mapped.has_value();
 	}
 
@@ -128,6 +128,8 @@ public:
 	SharedImages                   images;
 	Session                        session;
 	std::optional<FakeServer>      server;
+	Wire::WireLayout               layout {};
+	bool                           pipelining = true; // of the next start's plan
 };
 
 } // namespace PictureTests

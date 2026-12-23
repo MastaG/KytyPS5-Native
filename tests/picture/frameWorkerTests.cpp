@@ -181,6 +181,20 @@ PICTURE_TEST(WorkerStopsWhenNothingIsOwed) {
 	CHECK(Notes::The().Take() == "inputs 2, gate 2 picture, served 2 ok, unmap 6, images gone, join, hlx_stopped");
 }
 
+// Frames that only have frame generation's guides keep coming while a stop waits: there is no quiet moment, and the stop needs none.
+PICTURE_TEST(WorkerStopsWhileFramesCome) {
+	Desk d;
+	d.Play(1);
+	d.f.session.AskStop();
+	g_now += 2;
+	for (const uint64_t id: {2u, 3u}) {
+		d.Owe(id, [](OwedFrame& o) { o.gated = false; });
+		d.worker.InputsDone(id, true);
+	}
+	d.worker.Turn(kNow);
+	CHECK(d.f.session.Now().phase == Phase::Off && d.worker.Find(3) != nullptr);
+}
+
 // The server records the next frame while the GPU is still at it.
 PICTURE_TEST(WorkerPrerecords) {
 	Desk d({.prerecord = true});
@@ -225,6 +239,43 @@ PICTURE_TEST(WorkerPrerecords) {
 	d.Owe(8); // an older one is still owed, though not recorded
 	d.Do();
 	CHECK(d.f.server->Nothing());
+}
+
+// Nothing is recorded or started ahead for a server that has failed, or for a player who has gone back to the game's own upscaler.
+PICTURE_TEST(WorkerDoesNothingAheadInVain) {
+	{
+		Desk d({.prerecord = true});
+		d.Play(1);
+		d.Owe(2);
+		d.f.server->Done(2, -1);
+		d.worker.InputsDone(2, true);
+		d.Do();
+		CHECK(d.f.session.Now().failed == FailedAt::Frame);
+		d.f.server->TakeAll();
+		d.Owe(3); // (let in before the failure was known)
+		d.Do();
+		CHECK(d.f.server->Nothing());
+	}
+	{
+		Desk d({.prerecord = true});
+		d.Play(1);
+		d.way = Way::None;
+		d.Owe(2);
+		d.Do();
+		CHECK(d.f.server->Nothing());
+	}
+	{
+		Desk       d(kAll);
+		const Pipe commands;
+		d.Play(1);
+		d.Owe(2);
+		d.Do();
+		CHECK(d.f.server->Take<Wire::WireFrame>().magic == Wire::kPrepMagic);
+		d.way = Way::None;
+		d.worker.Submitted(2, Picture::OwnedFd(dup(commands.ends[0])));
+		d.Do();
+		CHECK(d.f.server->Nothing());
+	}
 }
 
 // The work behind the gate is with the kernel before the server is done: the ring waits for the image's own fence.

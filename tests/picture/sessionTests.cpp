@@ -6,7 +6,9 @@
 #include <csignal>
 #include <filesystem>
 #include <fstream>
+#include <utility>
 
+#include <sys/prctl.h>
 #include <unistd.h>
 
 using namespace PictureTests;
@@ -55,6 +57,42 @@ PICTURE_TEST(RunStartsAndStops) {
 	char byte;
 	CHECK(recv(f.server->own.Get(), &byte, 1, 0) == 0); // it is told by the end of the connection
 	CHECK(f.Start()); // and again
+}
+
+// With deferral a stop leaves the images to the GPU's last reader. They go as soon as that has passed, not only when the next server needs their
+// addresses.
+PICTURE_TEST(RunFreesTheImagesLeft) {
+	FakeSession f({}, {}, true);
+	CHECK(f.Start());
+	f.images.Mark(Reader::Graphics, 5);
+	f.session.AskStop();
+	g_now += 2;
+	Notes::The().Take();
+	f.session.StopWhenDrained(kNothingOwed);
+	CHECK(Is(f.session, Phase::Off) && Notes::The().Take() == "hlx_deferred, images gone, join, hlx_stopped");
+	*f.page.Table(Picture::Gpu::SetId::RefDone, static_cast<uint32_t>(Reader::Graphics)) = 5;
+	f.session.StopWhenDrained(kNothingOwed);
+	CHECK(Notes::The().Take() == "unmap 6, hlx_deferred_free");
+}
+
+// Pipelining is asked of a helper only, which may know it, and only in a run whose frames may use it; the output image's file is for early release.
+PICTURE_TEST(RunAsksForPipelining) {
+	constexpr Pipelining kAll {.prerecord = true, .early_start = true, .early_release = true};
+	HelperPaths          external;
+	external.external_socket = SocketPath();
+	{
+		FakeSession f(external, kAll);
+		CHECK(f.Start() && f.layout.pad == (Wire::kLayoutWantSubmitted | Wire::kLayoutEarlyStart) && f.session.OutputFile() >= 0);
+	}
+	{
+		FakeSession f(external, kAll);
+		f.pipelining = false;
+		CHECK(f.Start() && f.layout.pad == 0 && f.session.OutputFile() < 0);
+	}
+	{
+		FakeSession f({}, kAll);
+		CHECK(f.Start() && f.session.Now().network == Network::Fsr31 && f.layout.pad == 0 && f.session.OutputFile() < 0);
+	}
 }
 
 PICTURE_TEST(RunFailsToStart) {
@@ -143,6 +181,9 @@ PICTURE_TEST(RunFrameFails) {
 
 // ---- With a program behind it: this test itself, in Wine's place ----
 namespace {
+std::string LastWords(const std::string& socket) { // of the process a helper has left behind
+	return socket + ".gone";
+}
 // Run before main when the test is started as the helper: takes the connection, then does what it was told to.
 [[maybe_unused]] const bool g_as_helper = [] {
 	const char *what = std::getenv("KYTY_PICTURE_TEST_HELPER"), *socket_path = std::getenv("KYTY_HLX_SOCKET");
@@ -155,13 +196,23 @@ namespace {
 	unlink(socket_path);
 	(void)server.Take<Wire::WireLayout>(nullptr, 0);
 	if (does == "killed at the layout") kill(getpid(), SIGKILL);
-	if (does == "exits at the layout") _exit(3);
+	if (does == "exits at the layout") { // (its end takes a moment after that of the connection, as Wine's does)
+		server.own.Reset();
+		usleep(100000);
+		_exit(3);
+	}
 	auto answer   = FakeServer::Accepts();
 	answer.status = does == "refuses the layout" ? 1 : 0;
 	server.Reply(answer);
 	char byte;
 	(void)recv(server.own.Get(), &byte, 1, 0); // until the first frame, or until Kyty closes it
 	if (does == "refuses the layout") pause(); // (until Kyty ends it)
+	if (does == "leaves one behind" && fork() == 0) { // what Wine has started ends a little later than Wine
+		prctl(PR_SET_NAME, "hlx_server_test");
+		usleep(200000);
+		std::ofstream(LastWords(socket_path)) << "gone";
+		_exit(0);
+	}
 	if (does == "killed at the end" || does == "killed at a frame") kill(getpid(), SIGKILL);
 	_exit(does == "exits at a frame" ? 3 : 0);
 }();
@@ -212,6 +263,35 @@ PICTURE_TEST(RunHelperServes) {
 	f.session.AskStop();
 	StopNow(f);
 	CHECK(f.session.NoRoom() && Notes::The().Count("hlx_ended") == 1 && Notes::The().Count("hlx_killed") == 1); // the kernel took it for its memory
+}
+
+// The next server never shares the memory with this one: a stop ends when everything the helper has started is gone too.
+PICTURE_TEST(RunWaitsForAllOfTheHelper) {
+	const HelperHome home;
+	FakeSession      f(home.paths);
+	CHECK(StartHelperThat(f, "leaves one behind"));
+	f.session.AskStop();
+	StopNow(f);
+	CHECK(Is(f.session, Phase::Off) && std::filesystem::exists(LastWords(home.dir.string() + "/kyty-hlx-" + std::to_string(getpid()) + ".sock")));
+}
+
+// Which shader set FSR 4 took is asked of FSR 4 only, while it runs: the others leave its log alone, which may be of a former start.
+PICTURE_TEST(RunNotesTheShaderSet) {
+	const HelperHome home;
+	std::filesystem::create_directories(home.dir / "dlls/hlx");
+	std::ofstream(home.dir / "dlls/hlx/HLX_FSR.log") << "[..] [I] HLX-FSR-4 loaded (build Nov 15 2026 19:28:31)\n"
+	                                                    "[..] [I] HLX-FSR-4 own runtime: tier 0 skipped, the game ended while it was being built on this Proton or driver\n"
+	                                                    "[..] [I] HLX-FSR-4 own runtime active: pascal-m-std-k03 (tier 1), output 3840x2160\n";
+	HelperPaths p     = home.paths;
+	p.external_socket = SocketPath();
+	FakeSession f(p);
+	for (const auto& [network, note]: {std::pair {Network::Dlss, ""}, std::pair {Network::Fsr4Full, ""}, std::pair {Network::Fsr4, "tier 1 (skip list)"}}) {
+		CHECK(f.Start(FakeServer::Accepts(), network) && f.session.Now().network == network && f.tier.Note(g_now) == note);
+		f.session.AskStop();
+		g_now += 2;
+		f.session.StopWhenDrained(kNothingOwed);
+		CHECK(Is(f.session, Phase::Off) && f.tier.Note(g_now).empty());
+	}
 }
 
 // It is gone at a frame: the stop that follows says how it ended, also when the player has already chosen something else.
