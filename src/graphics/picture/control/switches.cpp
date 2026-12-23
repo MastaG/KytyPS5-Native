@@ -74,7 +74,7 @@ StartChoices ReadStart(const Variables& v, Mode mode) {
 	s.row = v.Text("KYTY_RENDER_RESOLUTION");
 	if (const auto key = v.Text("KYTY_FRAMEGEN")) {
 		s.framegen_when_slow = *key == "auto";
-		s.framegen           = s.framegen_when_slow ? FrameGenMode::Fsr3 : FrameGenOfKey(*key);
+		s.framegen           = FrameGenOfKey(*key);
 	}
 	if (const auto text = v.Text("KYTY_NATIVE_UPSCALER_DRS_INDEX")) {
 		const int level = std::atoi(text->c_str());

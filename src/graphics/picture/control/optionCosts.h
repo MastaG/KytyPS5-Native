@@ -8,7 +8,7 @@
 namespace Picture::Control {
 
 // The upscaler's memory (MiB) at a render and output height. `fit`: sized to the job, else the layout for 4K at every size. -1 for the game's own.
-int UpscalerMiB(Upscaler u, int render_h, int output_h, bool fit);
+int UpscalerMiB(UpscalerKind u, int render_h, int output_h, bool fit);
 // What an option costs on this title: its time where it was measured at the output height `output_h`, and its measured memory, else `mib` (-1: not
 // known). "" when nothing is known: another title's numbers are not shown.
 std::string CostText(RowKey k, const char* value, const std::string& title_id, int output_h, int mib = -1);

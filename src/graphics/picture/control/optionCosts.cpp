@@ -23,10 +23,10 @@ int CostOutputHeight(const char* what) {
 }
 } // namespace
 
-int UpscalerMiB(Upscaler u, int render_h, int output_h, bool fit) {
-	if (u == Upscaler::Game || u >= Upscaler::Count) return -1;
+int UpscalerMiB(UpscalerKind u, int render_h, int output_h, bool fit) {
+	if (u == UpscalerKind::Game || u >= UpscalerKind::Count) return -1;
 	// (HLX FSR 4.1.2 Full is not measured. It shares Lite's helper and image sizes, so Lite's figures stand for it.)
-	const char* key = u == Upscaler::Fsr4Full ? "hlx_fsr4" : UpscalerValue(u);
+	const char* key = u == UpscalerKind::HlxFull ? "hlx_fsr4" : UpscalerKey(u);
 	int         out = Bucket(output_h > 0 ? output_h : 2160);
 	int         in  = std::min(Bucket(render_h > 0 ? render_h : out), out);
 	if (!fit) in = out = 2160; // the 4K layout

@@ -8,14 +8,35 @@
 
 namespace Picture::Control {
 
-// The Upscaler row's options in catalog order (menu-file values game, fsr3, hlx_fsr4, hlx_fsr4_full, hlx_dlss_e).
-enum class Upscaler : uint8_t { Game, Fsr31, Fsr4Lite, Fsr4Full, Dlss, Count };
+// The options of the Upscaler and Frame generation rows, in the catalog's order: a number is a place in the row. Files hold their keys, never
+// the numbers.
+enum class UpscalerKind : uint8_t {
+	Game,
+	Fsr3,    // FidelityFX FSR 3.1, in this process
+	Hlx,     // HLX FSR 4, in the helper (upscale/helperProcess.h)
+	HlxFull, // the same with its larger network
+	HlxDlss, // HLX DLSS, in the helper
+	Count
+};
+enum class FrameGenMode : uint8_t {
+	Off,
+	Fsr3,        // one generated frame for each real one; the game runs at half the refresh rate
+	Fsr3Dynamic, // only for the refreshes the game misses
+	Mako,        // MAKO FG by Eugenio Segala, as Fsr3
+	MakoDynamic, // the same, as Fsr3Dynamic
+	Count
+};
+constexpr bool IsMako(FrameGenMode mode) { return mode == FrameGenMode::Mako || mode == FrameGenMode::MakoDynamic; }
 enum class Source : uint8_t { Standard, Pssr };
-enum class FrameGen : uint8_t { Off, Fsr3, Fsr3Dynamic, Mako, MakoDynamic }; // (catalog order: off, fsr3, fsr3_dynamic, mako, mako_dynamic)
 
-Upscaler    UpscalerOf(const std::string& value); // anything unknown: Game
-const char* UpscalerValue(Upscaler u);
-FrameGen    FrameGenOf(const std::string& value); // anything unknown: Off
+// The labels the player reads.
+const char* UpscalerName(UpscalerKind upscaler);
+const char* FrameGenName(FrameGenMode mode);
+// The keys in the menu file, the env file and the title defaults.
+const char*  UpscalerKey(UpscalerKind upscaler);
+const char*  FrameGenKey(FrameGenMode mode);
+UpscalerKind UpscalerOfKey(const std::string& key); // anything unknown, and "auto" (which starts with it): the game's own
+FrameGenMode FrameGenOfKey(const std::string& key); // anything unknown: Off; "auto", once the game is slow: Fsr3
 
 // Sharpening is one scale in steps: -1 Game (Kyty leaves it alone), 0 Off, 1..10. Two former keys had scales of their own.
 int         SharpenOf(const std::string& value); // "game" -1, "off" 0, "1".."10"; else -1

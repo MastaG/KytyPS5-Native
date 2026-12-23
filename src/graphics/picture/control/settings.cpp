@@ -13,51 +13,11 @@ using Titles::LevelOfPreset;
 using Titles::PresetOfLevel;
 namespace RR = RenderResolution;
 
-const char* UpscalerName(UpscalerKind upscaler) {
-	switch (upscaler) {
-		case UpscalerKind::Hlx: return "HLX FSR 4.1.2 Lite";
-		case UpscalerKind::HlxDlss: return "HLX DLSS (Model E)";
-		case UpscalerKind::Fsr3: return "FSR 3.1.4 (Kyty)";
-		case UpscalerKind::HlxFull: return "HLX FSR 4.1.2 Full";
-		case UpscalerKind::Game:
-		case UpscalerKind::Count: break;
-	}
-	return "Game's own";
-}
-const char* FrameGenName(FrameGenMode mode) {
-	switch (mode) {
-		case FrameGenMode::Off: return "Off";
-		case FrameGenMode::Fsr3: return "FSR 3.1.4 FG (2x)";
-		case FrameGenMode::Fsr3Dynamic: return "FSR 3.1.4 FG (dynamic 60)";
-		case FrameGenMode::Mako: return "MAKO FG (2x)"; // (its terms ask for its name)
-		case FrameGenMode::MakoDynamic: return "MAKO FG (dynamic 60)";
-		case FrameGenMode::Count: break;
-	}
-	return "?";
-}
-
-namespace {
-template <class T, size_t N>
-std::optional<T> OfKey(const char* const (&keys)[N], const std::string& key) { // (in the order of T's values)
-	const auto at = std::find(std::begin(keys), std::end(keys), key);
-	return at == std::end(keys) ? std::nullopt : std::optional<T>(static_cast<T>(at - std::begin(keys)));
-}
-constexpr const char* kUpscalers[] = {"game", "hlx_fsr4", "hlx_dlss_e", "fsr3", "hlx_fsr4_full"};
-constexpr const char* kFrameGens[] = {"off", "fsr3", "fsr3_dynamic", "mako", "mako_dynamic"};
-constexpr const char* kPresets[]   = {"dynamic", "dlaa", "ultra_quality", "quality", "balanced", "performance", "ultra_performance"};
-static_assert(std::size(kUpscalers) == static_cast<size_t>(UpscalerKind::Count));
-static_assert(std::size(kFrameGens) == static_cast<size_t>(FrameGenMode::Count));
-static_assert(std::size(kPresets) == static_cast<size_t>(Preset::Custom)); // (Custom is not a key: a level is)
-} // namespace
-
-UpscalerKind UpscalerOfKey(const std::string& key) {
-	return OfKey<UpscalerKind>(kUpscalers, key).value_or(UpscalerKind::Game);
-}
-FrameGenMode FrameGenOfKey(const std::string& key) {
-	return OfKey<FrameGenMode>(kFrameGens, key).value_or(FrameGenMode::Off);
-}
 std::optional<Preset> PresetOfKey(const std::string& key) {
-	return OfKey<Preset>(kPresets, key);
+	constexpr const char* kKeys[] = {"dynamic", "dlaa", "ultra_quality", "quality", "balanced", "performance", "ultra_performance"};
+	static_assert(std::size(kKeys) == static_cast<size_t>(Preset::Custom)); // (Custom is not a key: a level is)
+	const auto at = std::find(std::begin(kKeys), std::end(kKeys), key);
+	return at == std::end(kKeys) ? std::nullopt : std::optional(static_cast<Preset>(at - std::begin(kKeys)));
 }
 
 int TargetLines(const Settings& s) {

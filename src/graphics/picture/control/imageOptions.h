@@ -71,11 +71,11 @@ struct ImageSettings {
 	RenderResolution::Choice render {};    // Default shows as Game
 	int                      render_h = 0; // the height the choice comes to (0: not known)
 
-	Upscaler upscaler   = Upscaler::Game;
+	UpscalerKind upscaler   = UpscalerKind::Game;
 	Source   source     = Source::Standard;
 	int      sharpen    = -1; // a step (optionValues.h)
 	int      despeckle  = 1;  // 0 off, 1 specks, 2 specks and glints
-	FrameGen framegen   = FrameGen::Off;
+	FrameGenMode framegen   = FrameGenMode::Off;
 	int      output     = 0;  // 0 the title's, 1800, 1440, 1080
 	int      fps_cap    = -1; // -1 the game's, 0 every refresh, 1 every 2nd, 2 every 3rd
 	bool     hlx_vulkan = false;

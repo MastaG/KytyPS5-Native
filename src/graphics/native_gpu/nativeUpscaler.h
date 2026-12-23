@@ -49,7 +49,7 @@ struct Boundary {
 // What the translator restores from its own shadow of the title's state after the inserted work.
 using Picture::Gpu::kTouchedSh;
 
-// ---- User settings (in-game menu "Upscaling"), live and persisted per title in _Upscaling/<title>.json ----
+// ---- User settings (the Home menu), live; the menu file keeps them for the next start, as keys (picture/control/optionValues.h) ----
 using Picture::Control::FrameGenMode;
 using Picture::Control::FrameGenName;
 using Picture::Control::IsMako;

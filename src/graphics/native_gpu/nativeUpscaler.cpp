@@ -1250,10 +1250,7 @@ bool DespeckleApplies(UpscalerKind u) {
 
 // What an upscaler takes at these heights: the measured figure the menu shows (image-options.json, "memory"). -1: not measured.
 long NeedMiB(UpscalerKind up, int render_h, int output_h) {
-	using IP = ImagePipeline::Upscaler;
-	constexpr IP kRow[] = {IP::Game, IP::Fsr4Lite, IP::Dlss, IP::Fsr31, IP::Fsr4Full}; // (UpscalerKind's order)
-	static_assert(std::size(kRow) == static_cast<size_t>(UpscalerKind::Count));
-	return ImagePipeline::UpscalerMiB(kRow[static_cast<size_t>(up)], render_h, output_h, g_fit.On());
+	return ImagePipeline::UpscalerMiB(up, render_h, output_h, g_fit.On());
 }
 // Whether `up` fits beside the title. `given_back`: what goes back before it starts.
 Memory::Room RoomFor(UpscalerKind up, int render_h, int output_h, long given_back, const char* where) {
