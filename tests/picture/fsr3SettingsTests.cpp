@@ -37,7 +37,8 @@ PICTURE_TEST(Fsr3SettingsSwitches) {
 	CHECK(chain.check_from_flow_copy && !chain.flow_from_frame); // the check then needs the copy
 	CHECK(!With({{"MV_CHECK_CHAIN", "0"}}).check_from_flow_copy && !With({{"MV_CHECK_CHAIN", ""}}).check_from_flow_copy);
 	CHECK(With({{"OPTICAL_FLOW_DIVISOR", "4"}}).flow_divisor == 4 && With({{"OPTICAL_FLOW_DIVISOR", "3"}}).flow_divisor == 2);
-	CHECK(With({{"WORKING_HEIGHT", "1080"}}).working_height == 1080 && With({{"WORKING_HEIGHT", "900"}}).working_height == 0);
+	for (const uint32_t lines: {720u, 1080u, 1440u}) CHECK(With({{"WORKING_HEIGHT", std::to_string(lines)}}).working_height == lines);
+	CHECK(With({{"WORKING_HEIGHT", "900"}}).working_height == 0 && With({{"WORKING_HEIGHT", ""}}).working_height == 0);
 }
 
 PICTURE_TEST(Fsr3SettingsLocal) {
