@@ -310,6 +310,10 @@ file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/*.cpp"
 )
+# Of the folders that need more, the files that do not.
+list(APPEND picture_tests_src
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/fsr3Settings.cpp"
+)
 add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
 target_include_directories(picture_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
 

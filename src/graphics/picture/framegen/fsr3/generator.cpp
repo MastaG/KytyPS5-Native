@@ -5,6 +5,7 @@
 
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/framegen/fsr3/fgMvCheck.spv.h"
+#include "graphics/picture/framegen/fsr3/generatorRules.h"
 
 #include <FidelityFX/host/backends/vk/ffx_vk.h>
 #include <FidelityFX/host/ffx_frameinterpolation.h>
@@ -88,7 +89,7 @@ bool Supported(vk::Format f) {
 // the same factor, so the value sets only the range its luminance-based steps see). A typical HDR TV's peak.
 constexpr float kHdrPeakNits = 1000.0f;
 
-const auto g_fg_process_start = std::chrono::steady_clock::now(); // (KYTY_FRAMEGEN_DUMP_AT times count from here)
+const auto g_fg_process_start = std::chrono::steady_clock::now(); // (DumpSettings::at_seconds count from here)
 
 struct AlignedFree {
 	void operator()(uint8_t* p) const { std::free(p); }
@@ -144,10 +145,14 @@ VkImageCreateInfo InfoOf(vk::Format format, vk::Extent2D extent, vk::ImageUsageF
 } // namespace
 
 struct Generator::Impl {
-	explicit Impl(GraphicContext& graphics): g(graphics) { g_made_frame = false; }
+	Impl(GraphicContext& graphics, const Settings& how): g(graphics), settings(how) {
+		g_made_frame = false;
+		dump.on      = !how.dump.dir.empty();
+	}
 	~Impl() { Destroy(true); }
 
 	GraphicContext& g;
+	const Settings  settings;
 
 	// FidelityFX: a backend over three effect contexts (optical flow, frame interpolation, shared resources).
 	VkDeviceContext                          device_context {};
@@ -193,7 +198,7 @@ struct Generator::Impl {
 	bool             hudless_previous_valid = false;
 	bool             hudless_valid = false;
 
-	// Motion-vector check (fgMvCheck.comp; KYTY_FRAMEGEN_MV_CHECK=0 turns it off): the real frames at guide size
+	// Motion-vector check (fgMvCheck.comp; Settings::motion_check): the real frames at guide size
 	// (ping-pong by frame), the verdicts, the pipeline and a descriptor set per parity.
 	OwnedImage              mvc_small[2], mvc_mask, mvc_corr;
 	vk::ImageView           mvc_small_view[2] {}, mvc_mask_view {}, mvc_motion_view {}, mvc_depth_view {}, mvc_corr_view {};
@@ -220,36 +225,9 @@ struct Generator::Impl {
 	NativeUpscaler::FgFrame             frame {};
 	uint64_t                            last_seq = 0, frame_id = 0;
 
-	// Fallbacks to the current frame (FfxFrameInterpolationDispatchDescription::kytyLocal).
-	static void SetLocal(FfxFrameInterpolationDispatchDescription& d) {
-		static const bool edge = [] { // KYTY_FRAMEGEN_EDGE=0: off
-			const char* e = std::getenv("KYTY_FRAMEGEN_EDGE");
-			return e == nullptr || e[0] != '0';
-		}();
-		// KYTY_FRAMEGEN_LOCAL=strength,lo,hi (default 1,0.10,0.30; strength 0 = off; relative luma)
-		static const auto local = [] {
-			std::array<float, 3> r {1.0f, 0.10f, 0.30f};
-			if (const char* e = std::getenv("KYTY_FRAMEGEN_LOCAL"); e != nullptr && *e != '\0') {
-				float s = 0, lo = r[1], hi = r[2];
-				std::sscanf(e, "%f,%f,%f", &s, &lo, &hi);
-				r[0] = std::clamp(s, 0.0f, 1.0f);
-				if (lo >= 0.0f && hi > lo) {
-					r[1] = lo;
-					r[2] = hi;
-				}
-			}
-			return r;
-		}();
+	void SetLocal(FfxFrameInterpolationDispatchDescription& d) const {
+		const auto local = Fallbacks(settings);
 		for (size_t i = 0; i < local.size(); i++) d.kytyLocal[i] = local[i];
-		if (edge) d.kytyLocal[0] += 2.0f;
-		static const auto on = [](const char* name) { // default on; =0: off
-			const char* e = std::getenv(name);
-			return e == nullptr || e[0] != '0';
-		};
-		static const bool occluder = on("KYTY_FRAMEGEN_PG"); // the edge of a still occluder over fast ground
-		if (occluder) d.kytyLocal[0] += 4.0f;
-		static const bool steady = on("KYTY_FRAMEGEN_STEADY"); // the steadier local mask
-		if (steady) d.kytyLocal[0] += 8.0f;
 	}
 	bool                                reset = true;
 	// Dynamic mode: the pair's id (FSR's frameID for every frame generated between the same two) and whether the
@@ -401,44 +379,11 @@ struct Generator::Impl {
 		return true;
 	}
 
-	static bool MvCheckWanted() {
-		static const bool on = [] {
-			const char* v = std::getenv("KYTY_FRAMEGEN_MV_CHECK");
-			return v == nullptr || v[0] != '0';
-		}();
-		return on;
-	}
-	// KYTY_FRAMEGEN_MV_CHECK_CHAIN=1 (dmorazasanchez, 4ef35f53): the vector check's guide-size copy of the frame
-	// (mvc_small) is scaled from optical flow's copy (flow_color, 1/2 or 1/4 size, made from the same source just
-	// before) instead of from the full frame, when flow_color is at least the guides' size: a quarter of the reads at
-	// the usual divisor 2. Not bit-identical: two linear steps instead of one. flow_color then also gets TRANSFER_SRC
-	// usage. Unset: one step from the frame, flow_color's usage as before. Read once.
-	static bool MvcChainWanted() {
-		static const bool on = [] {
-			const char* v = std::getenv("KYTY_FRAMEGEN_MV_CHECK_CHAIN");
-			return v != nullptr && v[0] == '1';
-		}();
-		return on;
-	}
-	// KYTY_FRAMEGEN_FLOW_DIRECT (dmorazasanchez, a49d9386c), on by default: in fixed 2x, optical flow samples its source itself (the
-	// HUD-less frame, else the real one, both SHADER_READ_ONLY by then) at its own grid with the linear sampler, instead of
-	// reading flow_color, a 1/2- or 1/4-size copy blitted from that source every frame: one blit, its barriers and the
-	// image (8 MiB at 4K) less. The same filter as the blit (bilinear at each grid texel's centre), without the copy's
-	// 10- or 8-bit rounding. Not with KYTY_FRAMEGEN_MV_CHECK_CHAIN (the vector check's copy is scaled from flow_color).
-	// The dynamic cadence keeps flow_color (its real frame is a transfer source while optical flow runs there); the image
-	// is then made at its first use. KYTY_FRAMEGEN_FLOW_DIRECT=0: flow_color as before. Read once.
-	static bool FlowDirect() {
-		static const bool on = [] {
-			const char* v = std::getenv("KYTY_FRAMEGEN_FLOW_DIRECT");
-			return v == nullptr || v[0] != '0';
-		}();
-		return on && !MvcChainWanted();
-	}
-	// flow_color at flow_extent, made if it is not there (KYTY_FRAMEGEN_FLOW_DIRECT: the dynamic cadence's first frame).
+	// flow_color at flow_extent, made if it is not there (Settings::flow_from_frame: the dynamic cadence's first frame).
 	bool FlowColor(vk::Format f) {
 		if (flow_color.image.image != nullptr) return true;
 		const auto read = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
-		return MakeImage(flow_color, f, flow_extent, MvcChainWanted() ? read | vk::ImageUsageFlagBits::eTransferSrc : read);
+		return MakeImage(flow_color, f, flow_extent, settings.check_from_flow_copy ? read | vk::ImageUsageFlagBits::eTransferSrc : read);
 	}
 	vk::ImageView MakeView(vk::Image image, vk::Format f) {
 		vk::ImageViewCreateInfo info {};
@@ -591,7 +536,7 @@ struct Generator::Impl {
 		Barrier(command, mvc_small[k].image.image, L::eUndefined, L::eTransferDstOptimal, S::eComputeShader, A::eShaderRead, S::eTransfer,
 		        A::eTransferWrite);
 		const vk::Extent2D flow_extent {flow_color.info.extent.width, flow_color.info.extent.height};
-		if (MvcChainWanted() && flow_extent.width >= f.depth.width && flow_extent.height >= f.depth.height) {
+		if (settings.check_from_flow_copy && flow_extent.width >= f.depth.width && flow_extent.height >= f.depth.height) {
 			// From flow_color (Begin blitted it from this same source and left it SHADER_READ_ONLY for optical flow;
 			// it goes back there).
 			Barrier(command, flow_color.image.image, L::eShaderReadOnlyOptimal, L::eTransferSrcOptimal, S::eTransfer | S::eComputeShader,
@@ -679,14 +624,11 @@ struct Generator::Impl {
 		const vk::Extent2D cap = render;
 		Destroy(false);
 		const auto read = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
-		static const uint32_t flow_divisor = [] {
-			const char* v = std::getenv("KYTY_FRAMEGEN_OPTICAL_FLOW_DIVISOR");
-			return v != nullptr && std::strcmp(v, "4") == 0 ? 4u : 2u;
-		}();
-		flow_extent = {std::max(real.extent.width / flow_divisor, 1u), std::max(real.extent.height / flow_divisor, 1u)};
+		const Size flow_size = FlowSize({real.extent.width, real.extent.height}, settings.flow_divisor);
+		flow_extent = {flow_size.w, flow_size.h};
 		if (!MakeImage(depth, vk::Format::eR32Sfloat, cap, read) ||
 		    !MakeImage(motion, vk::Format::eR16G16Sfloat, cap, read | vk::ImageUsageFlagBits::eStorage) ||
-		    (!FlowDirect() && !FlowColor(real.format))) {
+		    (!settings.flow_from_frame && !FlowColor(real.format))) {
 			Report("image allocation failed; off\n");
 			failed = true;
 			return false;
@@ -744,7 +686,7 @@ struct Generator::Impl {
 		}
 		if (Hudless().image.image != nullptr && !MakeImage(PreviousHudless(), real.format, real.extent,
 		    vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eSampled)) DestroyImage(PreviousHudless());
-		if (MvCheckWanted() && !MvCheckCreate(real.format, cap)) {
+		if (settings.motion_check && !MvCheckCreate(real.format, cap)) {
 			Report("motion-vector check unavailable (its resources could not be created)\n");
 			MvCheckDestroy();
 		}
@@ -790,8 +732,8 @@ struct Generator::Impl {
 			return false;
 		}
 		pending_set = f.set;
-		if (WorkingHeight() != 0 && f.output_h > real.extent.height) {
-			CopyInputs(command, real, f, !FlowDirect());
+		if (settings.working_height != 0 && f.output_h > real.extent.height) {
+			CopyInputs(command, real, f, !settings.flow_from_frame);
 			return true;
 		}
 
@@ -810,7 +752,7 @@ struct Generator::Impl {
 		dep.bufferMemoryBarrierCount = 1;
 		dep.pBufferMemoryBarriers    = &bb;
 		command.pipelineBarrier2(dep);
-		const bool flow_copy = !FlowDirect(); // (KYTY_FRAMEGEN_FLOW_DIRECT: optical flow samples the frame itself in Record)
+		const bool flow_copy = !settings.flow_from_frame; // (Settings::flow_from_frame: optical flow samples the frame itself in Record)
 		for (auto* i: {&depth, &motion, &flow_color}) {
 			if (i == &flow_color && !flow_copy) continue;
 			Barrier(command, i->image.image, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
@@ -898,13 +840,7 @@ struct Generator::Impl {
 		return true;
 	}
 
-	static uint32_t WorkingHeight() {
-		static const uint32_t h = [] { const char* v = std::getenv("KYTY_FRAMEGEN_WORKING_HEIGHT");
-			const unsigned n = v ? static_cast<unsigned>(std::atoi(v)) : 0u;
-			return n == 720 || n == 1080 || n == 1440 ? n : 0u; }();
-		return h;
-	}
-	bool UsesWorking(const Target& real) const { return WorkingHeight() != 0 && real.extent.height > WorkingHeight(); }
+	bool UsesWorking(const Target& real) const { return IsShrunk({real.extent.width, real.extent.height}, settings.working_height); }
 	bool WorkingImage(OwnedImage& i, vk::Format f, vk::Extent2D e, bool storage = false) {
 		if (i.image.image != nullptr && i.info.extent.width == e.width && i.info.extent.height == e.height && i.info.format == static_cast<VkFormat>(f)) return true;
 		if (i.image.image != nullptr) { WaitIdle(); DestroyImage(i); }
@@ -920,7 +856,8 @@ struct Generator::Impl {
 	}
 	bool Downsample(vk::CommandBuffer command, const Target& src, OwnedImage& dst, vk::ImageLayout source_layout,
 	                vk::ImageLayout result_layout, Target* result) {
-		const vk::Extent2D e {static_cast<uint32_t>(static_cast<uint64_t>(src.extent.width) * WorkingHeight() / src.extent.height), WorkingHeight()};
+		const Size         size = ShrunkSize({src.extent.width, src.extent.height}, settings.working_height);
+		const vk::Extent2D e {size.w, size.h};
 		if (!WorkingImage(dst, src.format, e)) return false;
 		using S = vk::PipelineStageFlagBits2; using A = vk::AccessFlagBits2; using L = vk::ImageLayout;
 		if (source_layout != L::eTransferSrcOptimal) Barrier(command, src.image, source_layout, L::eTransferSrcOptimal, S::eAllCommands, A::eMemoryRead | A::eMemoryWrite, S::eTransfer, A::eTransferRead);
@@ -956,7 +893,7 @@ struct Generator::Impl {
 	return true;
 	}
 
-	// flow_copy: optical flow's flow_color blitted from the frame (else optical flow samples the frame itself, FlowDirect).
+	// flow_copy: optical flow's flow_color blitted from the frame (else optical flow samples the frame itself).
 	void CopyInputs(vk::CommandBuffer command, const Target& real, const NativeUpscaler::FgFrame& f, bool flow_copy) {
 		vk::BufferMemoryBarrier2 bb {};
 		bb.srcStageMask        = vk::PipelineStageFlagBits2::eAllCommands;
@@ -1153,7 +1090,7 @@ struct Generator::Impl {
 
 		FfxOpticalflowDispatchDescription flow {};
 		flow.commandList                = list;
-		flow.color = !FlowDirect()   ? ToResource(flow_color.image.image, flow_color.info, L"KytyFgFlowColor", false, true)
+		flow.color = !settings.flow_from_frame   ? ToResource(flow_color.image.image, flow_color.info, L"KytyFgFlowColor", false, true)
 		             : hudless_valid ? ToResource(Hudless().image.image, Hudless().info, L"KytyFgHudless", false, true)
 		                             : color;
 		flow.opticalFlowVector          = fv;
@@ -1208,15 +1145,12 @@ struct Generator::Impl {
 	}
 #undef KYTY_FG_CHECK
 
-	// ---- Diagnostic dump: KYTY_FRAMEGEN_DUMP=dir, KYTY_FRAMEGEN_DUMP_AT=seconds[,seconds...] (since start, default 90),
-	// KYTY_FRAMEGEN_DUMP_FRAMES=n (consecutive, default 3). Each frame: the real frame, the generated one shown before
-	// it, and the guides interpolation read, as raw files and a JSON line (tools: fg_dump_view.py).
+	// ---- Diagnostic dump (DumpSettings). Each frame: the real frame, the generated one shown before it, and the guides interpolation read,
+	// as raw files and a JSON line (tools: fg_dump_view.py).
 	struct DumpState {
-		bool                    init = false, on = false, pending = false;
-		std::string             dir;
-		std::vector<double>     at;
+		bool                    on = false, pending = false;
 		size_t                  next = 0;
-		int                     frames = 3, left = 0, n = 0;
+		int                     left = 0, n = 0;
 		vk::Buffer              buf  = nullptr;
 		vk::DeviceMemory        mem  = nullptr;
 		uint64_t                size = 0;
@@ -1282,32 +1216,14 @@ struct Generator::Impl {
 	// After Record, `real` in SHADER_READ_ONLY_OPTIMAL and `output` in GENERAL (both left so).
 	bool DumpRecord(vk::CommandBuffer command, const Target& real, const Target& output) {
 		auto& d = dump;
-		if (!d.init) {
-			d.init = true;
-			if (const char* v = std::getenv("KYTY_FRAMEGEN_DUMP"); v != nullptr && *v != '\0') {
-				d.dir = v;
-				d.on  = true;
-			}
-			if (const char* v = std::getenv("KYTY_FRAMEGEN_DUMP_AT"); v != nullptr) {
-				for (const char* p = v; *p != '\0';) {
-					char*        end = nullptr;
-					const double s   = std::strtod(p, &end);
-					if (end == p) break;
-					d.at.push_back(s);
-					p = *end == ',' ? end + 1 : end;
-				}
-			}
-			if (const char* v = std::getenv("KYTY_FRAMEGEN_DUMP_FRAMES"); v != nullptr) d.frames = std::clamp(std::atoi(v), 1, 12);
-			if (d.at.empty()) d.at.push_back(90.0);
-			std::sort(d.at.begin(), d.at.end());
-		}
 		if (!d.on || failed || !created || !Supported(real.format)) return false;
 		const double now = SinceStart();
+		const auto&  at  = settings.dump.at_seconds;
 		if (d.left == 0) {
-			while (d.next < d.at.size() && now > d.at[d.next] + 30.0) d.next++; // (a missed time: not much later)
-			if (d.next >= d.at.size() || now < d.at[d.next]) return false;
+			while (d.next < at.size() && now > at[d.next] + 30.0) d.next++; // (a missed time: not much later)
+			if (d.next >= at.size() || now < at[d.next]) return false;
 			d.next++;
-			d.left = d.frames;
+			d.left = settings.dump.frames;
 		}
 		const auto& f = frame;
 		d.w           = real.extent.width;
@@ -1413,7 +1329,7 @@ struct Generator::Impl {
 		              d.f.far_plane, d.f.fov_y, d.f.reset ? 1 : 0, static_cast<unsigned long long>(d.off[0]),
 		              static_cast<unsigned long long>(d.off[1]), static_cast<unsigned long long>(d.off[2]),
 		              static_cast<unsigned long long>(d.off[3]), static_cast<unsigned long long>(d.off[4]), d.hudless ? 1 : 0);
-		const std::string dir = d.dir, line = json;
+		const std::string dir = settings.dump.dir, line = json;
 		std::thread([blob, dir, line, n] {
 			char name[64];
 			std::snprintf(name, sizeof(name), "/fg-%03d.bin", n);
@@ -1431,7 +1347,7 @@ struct Generator::Impl {
 	}
 };
 
-Generator::Generator(GraphicContext& graphics): m_impl(std::make_unique<Impl>(graphics)) {}
+Generator::Generator(GraphicContext& graphics, const Settings& settings): m_impl(std::make_unique<Impl>(graphics, settings)) {}
 bool Generator::TakeGuides(NativeUpscaler::FgFrame* out, uint64_t boundary) {
 	if (m_impl->failed) return false;
 	NativeUpscaler::FgFrame f {};

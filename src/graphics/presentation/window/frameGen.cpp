@@ -3,6 +3,7 @@
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 
 #include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/picture/control/fsr3Settings.h"
 
 #include <chrono>
 
@@ -35,6 +36,11 @@ bool Active() {
 	return NativeUpscaler::FrameGenActive();
 }
 
+std::unique_ptr<Generator> NewGenerator(GraphicContext& graphics) {
+	static const auto settings = Picture::Control::ReadFsr3Settings();
+	return std::make_unique<Generator>(graphics, settings);
+}
+
 } // namespace Libs::Graphics::FrameGen
 
 #else // frame generation needs the native GPU path's guides
@@ -52,12 +58,14 @@ bool Mako() {
 bool Active() {
 	return false;
 }
+std::unique_ptr<Generator> NewGenerator(GraphicContext&) {
+	return nullptr;
+}
 } // namespace Libs::Graphics::FrameGen
 
 // picture/framegen/fsr3 is not in this build (CMakeLists.txt): what the presenter calls of it, never reached.
 namespace Picture::FrameGen::Fsr3 {
 struct Generator::Impl {};
-Generator::Generator(GraphicContext&) {}
 Generator::~Generator() = default;
 void Generator::SetHdr(bool) {}
 bool Generator::Begin(vk::CommandBuffer, const Target&) {
