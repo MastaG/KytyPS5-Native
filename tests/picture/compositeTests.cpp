@@ -1,5 +1,6 @@
 #include "graphics/picture/adapters/composite/handover.h"
 #include "graphics/picture/adapters/composite/lastPassDraw.h"
+#include "graphics/picture/adapters/composite/otherPass.h"
 #include "graphics/picture/adapters/composite/renderSize.h"
 #include "graphics/picture/gpu/codeCreated.h"
 #include "picture/check.h"
@@ -378,6 +379,20 @@ PICTURE_TEST(HandoverPause) { // (not the strict rules: theirs have a limit of t
 	CHECK(after(0.101).n.reset == 1 && after(0.101).n.frame_ms == 16.6667f);
 	CHECK(after(0.0011).n.reset == 0 && std::fabs(after(0.0011).n.frame_ms - 1.1f) < 0.01f);
 	CHECK(after(0.0009).n.reset == 0 && after(0.0009).n.frame_ms == 16.6667f); // (too short to be a frame's time; the history holds)
+}
+
+// The game goes from the last pass that the upscaler was made for to the other one. Several of a kind in a frame count once, and both in each frame are no change.
+PICTURE_TEST(OtherLastPassLasts) {
+	OtherPass  p;
+	const auto frame = [&p](const char* passes) { // o: ours, x: the other one
+		p.NextFrame();
+		for (; *passes != 0; passes++) p.Drawn(*passes == 'x');
+		return (p.LastFrame() ? 1 : 0) + (p.Lasting() ? 2 : 0); // what its TAA was answered
+	};
+	CHECK(frame("o") == 0 && frame("x") == 0 && frame("xx") == 1 && frame("x") == 1 && frame("x") == 3);
+	p.Forget();
+	CHECK(frame("x") == 0 && frame("x") == 1 && frame("") == 1 && frame("o") == 1 && frame("x") == 0); // (a frame without a last pass says nothing)
+	for (int i = 0; i < 10; i++) CHECK(frame(i % 2 == 0 ? "ox" : "xo") == (i == 0 ? 1 : 0));
 }
 
 PICTURE_TEST(HandoverCamera) {

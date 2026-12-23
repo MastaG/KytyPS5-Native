@@ -275,8 +275,20 @@ void Frames::FollowRenderSize(Size render, bool whole) {
 	if (upscaler_.Session().Running()) upscaler_.AskStop();
 	LogJson("{\"event\":\"%s\",\"from\":%d,\"to\":%d,\"render\":[%u,%u]}", event, from, *to, render.w, render.h);
 }
+// The last frame showed the last pass that the running upscaler was not made for (the game has gone from SDR to HDR, or back). This one will too, so the game's
+// TAA stays. When that lasts the upscaler goes; the next start reads the colours anew (Upscaler::CreateFlags).
+bool Frames::OtherLastPass() {
+	if (!other_pass_.LastFrame() || !upscaler_.Session().Running()) return false;
+	if (other_pass_.Lasting()) {
+		other_pass_.Forget();
+		upscaler_.AskStop();
+		LogJson("{\"event\":\"composite_variant_restart\",\"pass\":\"%s\"}", title_.LastPassIsHdr() ? "hdr" : "sdr");
+	}
+	return true;
+}
 // Whether the last pass will be able to give this frame to the upscaler: a TAA that is dropped for nothing shows a jittering scene.
 bool Frames::LastPassCanTake(const Frame& s) {
+	if (OtherLastPass()) return false;
 	const auto& output = s.res[kOutput].t;
 	const Size  render = s.n.render;
 	const bool  whole  = render == Gpu::SizeOf(output); // (the TAA scales nothing itself)

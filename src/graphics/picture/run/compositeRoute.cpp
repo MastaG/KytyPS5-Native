@@ -6,6 +6,7 @@
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/composite/handover.h"
 #include "graphics/picture/adapters/composite/lastPassDraw.h"
+#include "graphics/picture/adapters/composite/otherPass.h"
 #include "graphics/picture/adapters/taa/adapter.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/settings.h"
@@ -62,9 +63,10 @@ bool Frames::TakeLastPass(const Taa::Pass& draw, Composite::LastPass pass, Bound
 	const auto&    title = title_.Profile();
 	const uint32_t at    = Composite::LastPassUserData(title);
 	if (!title_.Verified() || title_.Calibrating() || !upscaler_.Session().Running() || at + 1u >= 16u || ((draw.have >> at) & 3u) != 3u) return false;
-	if (const auto made_for = upscaler_.LastPass(); made_for != Composite::LastPass::None && made_for != pass && told_.variant()) {
-		LogJson("{\"event\":\"composite_variant_changed\",\"pass\":\"%s\"}", LastPassName(pass)); // (the upscaler was made for the other one's colours)
-	}
+	const auto made_for = upscaler_.LastPass();
+	const bool other    = made_for != Composite::LastPass::None && made_for != pass; // the upscaler was told of the other one's colours
+	other_pass_.Drawn(other);
+	if (other && told_.variant()) LogJson("{\"event\":\"composite_variant_changed\",\"pass\":\"%s\"}", LastPassName(pass));
 	const int  level = choices_.Now().level;
 	const auto scene = title_.LastPassScene();
 	const auto in    = last_pass_reader_.Read(draw.ud, draw.have, title, {scene.scene_format, Titles::LevelSize(level)}, handover_.Armed(), MonoSec());
@@ -77,6 +79,7 @@ bool Frames::TakeLastPass(const Taa::Pass& draw, Composite::LastPass pass, Bound
 	if (!frame) return false;
 	const auto s = std::make_shared<Frame>(*frame);
 	s->id        = ++sequence_;
+	if (other) s->for_upscaler = false; // (frame generation still gets its depth and motion)
 	if (strict) NoteStrictFrame(*s);
 	emulator_.picture_made(*s);
 	if (!Insert(s, false, false, out)) return false;

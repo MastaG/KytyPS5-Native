@@ -28,6 +28,7 @@
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/composite/handover.h"
 #include "graphics/picture/adapters/composite/lastPassDraw.h"
+#include "graphics/picture/adapters/composite/otherPass.h"
 #include "graphics/picture/adapters/composite/renderSize.h"
 #include "graphics/picture/adapters/frameCommands.h"
 #include "graphics/picture/adapters/frameFit.h"
@@ -156,6 +157,7 @@ private:
 	FramePtr                           Claim(uint64_t packet, uint64_t shader);
 	bool                               Take(uint64_t packet, uint64_t shader, bool compute_ring, bool reader, Boundary* out);
 	void                               FollowRenderSize(Size render, bool whole);
+	bool                               OtherLastPass();
 	bool                               LastPassCanTake(const Frame& s);
 	Adapters::Composite::Copies        EarlyCopies(const Frame& s, const Adapters::FrameTables& at, Boundary* out);
 	bool                               HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring, Boundary* out);
@@ -200,6 +202,7 @@ private:
 	Adapters::Pssr::PacketRoute             packets_;
 	Adapters::Composite::RenderSizeFollower render_size_;
 	Adapters::Composite::Handover           handover_;
+	Adapters::Composite::OtherPass          other_pass_;
 	Adapters::Composite::LastPassShaders    last_pass_shaders_;
 	Adapters::Composite::LastPassReader     last_pass_reader_;
 	Adapters::Misfits                       misfits_; // the frames the running upscaler could not take

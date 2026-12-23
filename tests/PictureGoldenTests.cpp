@@ -822,17 +822,29 @@ void CompositeUnread() {
 	g.taa.readable = g.draw.readable = true;
 	g.Play(64, "read again");
 }
-// The display changes to HDR: the other last pass, with a helper laid out for the first.
+// The display changes to HDR: the other last pass, with a helper that was made for the first one's colours. It gets none of these frames, and starts again.
 void CompositeVariant() {
 	CompositeGame g;
 	g.Start();
 	g.Play(61, "SDR");
+	FirstAnswered();
 	NU::NoteTitleHdr(true);
-	NextFrame();
-	Step(FrameName(62, "TAA"), [&] { g.taa.Dispatch(62); });
 	const auto&   p = Inside::Profile();
 	CompositeDraw hdr(g.taa, p.last_pass->hdr->shader, p.last_pass->hdr->scene_format, 8);
-	Step(FrameName(62, "the HDR composite"), [&] { hdr.Draw(62); });
+	const auto    play = [&](uint64_t n, const char* what) {
+		NextFrame();
+		Step(FrameName(n, "TAA, ") + what, [&] { g.taa.Dispatch(n); });
+		Step(FrameName(n, "the HDR composite, ") + what, [&] { hdr.Draw(n); });
+	};
+	play(62, "the helper does not get it, and the game's scene shows");
+	play(63, "the game's TAA runs again");
+	play(64, "the third in a row");
+	play(65, "it lasts: the helper stops");
+	Advance(1500);
+	Step("the worker looks", [] { Inside::WorkerLooksAtStop(); });
+	play(66, "the helper is asked for again");
+	HelperStarts(); // (its flags are HDR's)
+	play(67, "upscaled in HDR");
 }
 // The last pass has found the upscaler running; before it asks for the frame, a stop is wanted. The worker cannot free the images before the pass is through.
 void CompositeStopsMeanwhile() {
@@ -841,17 +853,14 @@ void CompositeStopsMeanwhile() {
 	Unrecorded([&] { g.Play(61, "the guide buffer is asked for"); });
 	Starts();
 	FirstAnswered();
-	NU::NoteTitleHdr(true);
 	NextFrame();
 	Step(FrameName(62, "TAA"), [&] { g.taa.Dispatch(62); });
-	const auto&   p = Inside::Profile();
-	CompositeDraw hdr(g.taa, p.last_pass->hdr->shader, p.last_pass->hdr->scene_format, 8);
 	g_meanwhile = [] {
 		NU::g_run.upscaler.AskStop();
 		Advance(2000);
 		Line("  meanwhile a stop is asked for; the worker, which looks whether the images are in use, has to wait: %s", YesNo(Inside::WorkerWouldWait()));
 	};
-	Step(FrameName(62, "the last pass, which is held up for 2 s after its first look"), [&] { hdr.Draw(62); });
+	Step(FrameName(62, "the last pass, which is held up for 2 s after its first look"), [&] { g.draw.Draw(62); });
 	if (g_meanwhile) Die("nothing has happened meanwhile");
 	Step("the worker looks", [] { Inside::WorkerLooksAtStop(); });
 }
