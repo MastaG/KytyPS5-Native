@@ -540,6 +540,20 @@ PICTURE_TEST(RunStartsAgainWhereItRan) {
 	CHECK(RowOfUpscaler(run) == "Game's own: there was not enough memory for it");
 }
 
+// Whether the TAA is still being measured is a question that makes nothing: before the calibrator is there the answer is yes.
+PICTURE_TEST(RunAsksWhetherItIsMeasured) {
+	static Run::Late<int> late; // (it is never freed)
+	CHECK(late.There() == nullptr && late.Get([] { return 3; }) == 3 && late.There() != nullptr && *late.There() == 3);
+
+	const std::string profile = std::string(KYTY_TITLE_PROFILES) + "/PPSA03671-01.001.005-3f15c99ec93a";
+	auto&             run     = NewRun({{"KYTY_UPSCALER_PROFILE", profile + ".json"}}, "PPSA03671");
+	CHECK(run.title.Calibrating());
+	run.title.ReadCalibration(); // (the shipped one, beside the profile)
+	CHECK(!run.title.Calibrating());
+	auto& none = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA26344-02.002.000-0c5377bb5fa7.json"}}, "PPSA26344"); // its FSR 3 says all
+	CHECK(!none.title.Calibrating());
+}
+
 // Everybody at once, for the thread checker: the menu, its tick on two threads, the translator, the end marks.
 PICTURE_TEST(RunAllThreads) {
 	auto&                    run  = NewRun({});

@@ -6,7 +6,6 @@
 #include "graphics/picture/ledger/missingGuides.h"
 
 #include <cstdint>
-#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -68,7 +67,7 @@ struct UpscalerFacts {
 	bool jitter_refused  = false;
 	bool images_refused  = false; // for a while no frame's images have fitted the upscaler's
 	bool calibration_waits = false;  // for memory
-	std::function<bool()> calibrating = [] { return false; }; // whether the game's TAA is still being measured; asked only when nothing else is left to say
+	bool calibrating       = false;  // the game's TAA is still being measured
 };
 struct UpscalerAnswer: Shortfall {
 	bool               starting = false; // it has not run yet

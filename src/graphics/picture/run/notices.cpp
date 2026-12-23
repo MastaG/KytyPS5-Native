@@ -75,7 +75,7 @@ Control::UpscalerFacts Notices::Facts() {
 	f.jitter_refused = frames_.JitterRefused();
 	f.calibration_waits = guides_.Stage().MeasureWaits();
 	f.images_refused = frames_.Misfit();
-	f.calibrating    = [this] { return title_.Calibrating(); };
+	f.calibrating    = title_.Calibrating();
 	return f;
 }
 

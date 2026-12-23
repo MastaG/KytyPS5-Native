@@ -20,6 +20,9 @@ public:
 		return *value_.load(std::memory_order_relaxed);
 	}
 
+	// What has been made; null before the first question, and it stays unmade.
+	[[nodiscard]] const T* There() const { return value_.load(std::memory_order_acquire); }
+
 private:
 	std::atomic<T*> value_ {nullptr};
 	std::mutex      mutex_; // held while it is made

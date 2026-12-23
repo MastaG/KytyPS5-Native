@@ -76,7 +76,12 @@ public:
 	// between.
 	Adapters::Calibration::Calibrator& Calibration() const;
 	void                               ReadCalibration() const;
-	[[nodiscard]] bool                 Calibrating() const { return Profile().calibration && Calibration().Measuring(); }
+	// Whether anything about its TAA is still not known. Makes nothing: before the calibrator is there nothing is.
+	[[nodiscard]] bool Calibrating() const {
+		if (!Profile().calibration) return false;
+		const auto* there = calibration_.There();
+		return there == nullptr || there->Measuring();
+	}
 	[[nodiscard]] bool                 AppliesExposure() const; // it was measured to write colour x exposure, so the upscaler's output is scaled likewise
 	bool                               MeasuredFlags(uint32_t* creation_flags) const; // false: nothing has been measured
 
