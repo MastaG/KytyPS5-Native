@@ -235,6 +235,22 @@ check "HLX output sizes offered" '[ "$(envv KYTY_MENU_OUTPUT_HLX)" = 1800,1440 ]
 check "menu default balanced" '[ "$(envv KYTY_MENU_RENDER_DEFAULT)" = balanced ]'
 rm -rf "$T"
 
+echo "== the copy of the profile follows the shipped file, whatever the files' times say"
+setup_table game
+run
+COPY=$(envv KYTY_UPSCALER_PROFILE)
+check "copied" 'cmp -s "$COPY" "$T/bin/title-profiles/$(basename "$COPY")"'
+run
+check "the same file: nothing renewed" '[ ! -e "$COPY.old" ]'
+sed -i 's/"schema_version": [0-9]*/"schema_version": 2/' "$COPY"
+cp "$COPY" "$T/older"
+touch -d "2001-01-01" "$T/bin/title-profiles/"*.json
+run
+check "an older one with a newer time: renewed" 'cmp -s "$COPY" "$T/bin/title-profiles/$(basename "$COPY")"'
+check "and kept" 'cmp -s "$COPY.old" "$T/older"'
+check "said" 'grep -q "was not the shipped profile: renewed" "$T/share/KytyPS5-Native/logs/$ID.log"'
+rm -rf "$T"
+
 echo "== PPSA26344, another version: no profile, nothing offered"
 setup_table game
 printf '{"titleId": "%s", "contentVersion": "02.003.000"}\n' "$ID" > "$T/game/sce_sys/param.json"

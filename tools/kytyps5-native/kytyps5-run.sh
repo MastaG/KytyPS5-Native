@@ -949,7 +949,13 @@ if not E.get('KYTY_UPSCALER_PROFILE'):
         try:
             os.makedirs(store, exist_ok=True)
             dest = os.path.join(store, os.path.basename(path))
-            if not os.path.exists(dest) or os.path.getmtime(dest) < os.path.getmtime(path): shutil.copy2(path, dest)
+            # By content: a deploy that keeps old file times must not leave the profile of an older Kyty there. A copy that
+            # differs is kept as .old, in case it was edited (one's own profile belongs in KYTY_UPSCALER_PROFILE, env file).
+            if not os.path.exists(dest) or not filecmp.cmp(path, dest, shallow=False):
+                if os.path.exists(dest):
+                    os.replace(dest, dest + '.old')
+                    print('kytyps5-run: %s was not the shipped profile: renewed, the old one is %s.old' % (dest, os.path.basename(dest)), file=sys.stderr)
+                shutil.copy2(path, dest)
             cal = path[:-5] + '.calibration.json'
             if os.path.isfile(cal) and not os.path.exists(os.path.join(store, os.path.basename(cal))):
                 shutil.copy2(cal, store)
