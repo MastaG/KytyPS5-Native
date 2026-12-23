@@ -17,6 +17,7 @@ const char* FrameGenWaitsFor(const Picture::FrameGen::Machine& now) {
 		case Why::Settling: return kWaitsForMemory;
 		case Why::Stuck: return "frame generation got stuck twice. Restart the game to use it again";
 		case Why::LastRun: return "the images of its last run are still in use";
+		case Why::Frames: break; // (the generator's words)
 	}
 	return "";
 }
@@ -24,7 +25,8 @@ const char* FrameGenWaitsFor(const Picture::FrameGen::Machine& now) {
 FrameGenRows FrameGenShortfalls(const Picture::FrameGen::Machine& now, const std::string& asked, const std::string& trouble) {
 	FrameGenRows rows;
 	if (now.state == Picture::FrameGen::State::Failed) rows.failed = Shortfall {.asked = asked, .running = "Off", .why = trouble};
-	if (const std::string why = FrameGenWaitsFor(now); !why.empty()) rows.waits = Shortfall {.asked = asked, .running = "paused", .why = why, .waits = true};
+	const bool frames = Picture::FrameGen::MayRun(now.state) && now.why == Picture::FrameGen::Why::Frames;
+	if (const std::string why = frames ? trouble : FrameGenWaitsFor(now); !why.empty()) rows.waits = Shortfall {.asked = asked, .running = "paused", .why = why, .waits = true};
 	return rows;
 }
 

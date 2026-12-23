@@ -8,6 +8,7 @@
 #include "graphics/picture/framegen/fsr3/importedGuides.h"
 #include "graphics/picture/framegen/fsr3/motionCheck.h"
 #include "graphics/picture/framegen/fsr3/workingSize.h"
+#include "graphics/picture/framegen/unusableFrames.h"
 
 #include <algorithm>
 #include <optional>
@@ -23,8 +24,6 @@ bool FormatTaken(vk::Format f) {
 bool Taken(const Target& real) {
 	return FormatTaken(real.format) && LargeEnough(SizeOf(real.extent));
 }
-
-constexpr int kManyFrames = 120; // some seconds: guides that cannot be used are usual at a loading screen
 
 } // namespace
 
@@ -46,7 +45,6 @@ struct Generator::Impl {
 	void FreeResources();
 	void FreeAll(); // waits for the GPU
 	void TellNotTaken(const Target& real);
-	void TellUnusable(int worth_telling, const char* why);
 	void TellFrame() const;
 
 	Encoding Colors() const { return {pq, linear}; }
@@ -78,7 +76,7 @@ struct Generator::Impl {
 	bool     reset         = true; // the next frame (dynamic: the next pair) does not follow the last one
 	bool     prime         = true; // dynamic: nothing to generate from yet, the next Generate only fills the history
 
-	Interruption              interruption;
+	UnusableGuides            unusable_guides;
 	bool                      freed = false; // after a failure
 	std::optional<vk::Format> told_format; // the last frame TellNotTaken spoke of
 	vk::Extent2D              told_size {};
@@ -128,8 +126,7 @@ bool Generator::Impl::MakeResources(const Target& real, vk::Extent2D largest, bo
 		Report("motion-vector check unavailable (its resources could not be created)\n");
 		check.Free();
 	}
-	setup.front.running(); // (after a picture format it did not take, or an earlier failure)
-	interruption.Running();
+	setup.front.running(); // (after an earlier failure)
 	size           = real.extent;
 	format         = real.format;
 	pq             = pq_wanted;
@@ -146,25 +143,21 @@ bool Generator::Impl::MakeResources(const Target& real, vk::Extent2D largest, bo
 bool Generator::Impl::Ready(const Target& real, const Guides& f, bool dynamic) {
 	const vk::Extent2D largest {std::max(f.capacity_w, f.depth.width), std::max(f.capacity_h, f.depth.height)};
 	if (!GuidesUsable(f)) {
-		TellUnusable(kManyFrames, "this game's depth and motion can't be used");
+		unusable_guides.Another(setup.front.unusable);
 		return false;
 	}
+	unusable_guides.Over();
 	if (!imported.Ready() || !MakeResources(real, largest, dynamic)) return false;
 	if (dynamic && !inputs.MakeFlowCopy(real.format)) {
 		health.Fail("image allocation failed");
 		return false;
 	}
-	if (interruption.Usable() == Interruption::Tell::Running) setup.front.running();
 	return true;
-}
-
-void Generator::Impl::TellUnusable(int worth_telling, const char* why) {
-	if (interruption.Unusable(worth_telling) == Interruption::Tell::Off) setup.front.off(why);
 }
 
 // In the log once for each format and size: such frames are shown without generated ones.
 void Generator::Impl::TellNotTaken(const Target& real) {
-	TellUnusable(1, "it can't use this game's picture format");
+	setup.front.unusable(kFormatNotTaken);
 	if (real.format == told_format && real.extent == told_size) return;
 	told_format = real.format;
 	told_size   = real.extent;

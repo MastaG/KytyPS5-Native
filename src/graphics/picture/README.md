@@ -148,7 +148,8 @@ host in `run/upscaler` and a choice between the two in `Session::Parts`.
    `presentation/gameMenu.cpp` a line in `files_there` that looks for them. Without that line the menu greys it as missing.
 
 It gets depth, motion, camera and, where the title has one, the picture without the HUD (`guideFrame.h`), all from the title's profile. Pacing, pausing for memory and
-the errands' thread are not its business.
+the errands' thread are not its business. A frame that it can make nothing from, in a format it does not take or with guides that are none, is no failure of its: it
+tells the stage of every one (`unusableFrames.h`) and keeps what it has.
 
 ## Rules and threads
 

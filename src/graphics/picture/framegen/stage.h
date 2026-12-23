@@ -59,7 +59,7 @@ public:
 
 	// ---- Any thread ----
 	[[nodiscard]] Machine     Now() const;
-	[[nodiscard]] std::string Trouble() const; // Failed: what the player is told
+	[[nodiscard]] std::string Trouble() const; // Failed, or Why::Frames: what the player is told
 	[[nodiscard]] bool        Runs() const { return grant_.load(std::memory_order_acquire) != 0; } // it has leave to; frames are copied for it
 	[[nodiscard]] bool        Holds() const;                                                    // it has memory, or is giving it back
 	[[nodiscard]] long        HeldMiB() const;                                                  // how much there is of it now, as it was asked for
@@ -79,6 +79,9 @@ public:
 	void Works();                                                     // the generator is ready: what was in its way is over
 	// The generator makes nothing. When no picture comes for 2 s, it has failed, and gives everything back.
 	void Broke(const char* why);
+	// It works, but can make nothing from this frame; told of every such one. When no picture comes for 2 s the player reads that it waits, and why, until one
+	// comes or no such frame does. Only one that has never made a picture fails for it, after 30 s: this game's frames may all be like that.
+	void Unusable(const char* why);
 	// This grant's generator has ended and makes no picture any more: it has failed now. The player reads whether it stopped or never started, the
 	// grant is over, and with it goes the generator, at the next Allowed; nobody makes it again before the player chooses.
 	void Lost(const Grant& grant);
@@ -104,7 +107,7 @@ private:
 	static constexpr double   kLeavingSec   = 3.0; // what goes in order is gone by then
 	static constexpr double   kRefusedSec   = 10.0; // between the log lines of a refusal whose reason goes to and fro
 	static constexpr double   kNearlySec    = 10.0; // after something that was not memory: PauseRule's 5 s of calm, and some more
-	static constexpr int      kTroubleLooks = 8;
+	static constexpr int      kTroubleLooks = 8, kNoPictureLooks = 120;
 	static constexpr double   kLookSec      = 0.24; // PauseRule is asked every 250 ms, whatever wakes the thread
 	static constexpr double   kAgainSec     = 30.0; // a calibration's buffer that could not be allocated though there was room
 	struct Seen { // a look at what the lock guards
@@ -129,7 +132,8 @@ private:
 	[[nodiscard]] Need NeedOf(const Plan& plan) const; // with nothing there yet
 	void               Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory& now, const Need& need);
 	void               Watch(const Facts& facts, const Seen& seen);
-	void               NoteWork();
+	void               InTheWay(const char* why, bool of_frames);
+	[[nodiscard]] std::optional<Event> WhatCameOfIt(); // under the lock: at a look
 	void               Measure(const Facts& facts);
 	void               MakeToMeasure(Size output);
 	[[nodiscard]] bool Suits(const Plan& plan) const;
@@ -163,7 +167,9 @@ private:
 	bool               uses_guides_ = false; // the present grant's
 	Size               asked_for_;           // the last start's Need::output
 	std::string        trouble_;
-	int                trouble_looks_ = 0;
+	bool               of_frames_ = false;  // trouble_ is, not the generator's
+	bool               told_      = false;  // of such a frame, since the last look
+	int                trouble_looks_ = 0, quiet_looks_ = 0; // since it came; since the last such frame
 
 	std::atomic<uint64_t> grant_ {0};              // packed; 0: none
 	std::atomic<uint64_t> output_ {0};             // of the newest frame that could have guides

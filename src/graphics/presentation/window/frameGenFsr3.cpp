@@ -34,7 +34,7 @@ Kept& TheKept() {
 	return kept;
 }
 Fsr3::Setup NewSetup() {
-	const Fsr3::Front front {.guides = kGuides, .running = NativeUpscaler::FgWorks, .off = NativeUpscaler::FgBroke};
+	const Fsr3::Front front {.guides = kGuides, .running = NativeUpscaler::FgWorks, .off = NativeUpscaler::FgBroke, .unusable = NativeUpscaler::FgUnusable};
 	return {TheKept().settings, front, g_started, &TheKept().frames_told};
 }
 

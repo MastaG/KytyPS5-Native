@@ -13,7 +13,7 @@ struct FrameGenRows { // fallbacks; nothing: the row runs as asked
 	std::optional<Shortfall> failed; // row "framegen"
 	std::optional<Shortfall> waits;  // row "framegen_pause"
 };
-// `asked`: the player's choice, by name. `trouble`: why it has failed.
+// `asked`: the player's choice, by name. `trouble`: Stage::Trouble.
 FrameGenRows FrameGenShortfalls(const Picture::FrameGen::Machine& now, const std::string& asked, const std::string& trouble);
 // Why the generated frames of a title with a way to a picture without HUD (adapters/hud/ways.h) come without one.
 enum class HudMiss : uint8_t {

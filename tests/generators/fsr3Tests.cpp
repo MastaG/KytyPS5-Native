@@ -101,7 +101,8 @@ PICTURE_TEST(Fsr3FailedStart) {
 	fail_each(false, 1080);
 }
 
-// A picture format it cannot take is told at both cadences, once, and the player hears it when pictures are generated again.
+// Every frame in a picture format it cannot take is told, at both cadences, and what it has stays for the usual ones that come between and after them. Whether
+// that is news the stage decides (StageFramesOfNoUse).
 PICTURE_TEST(Fsr3TellsOfAFormat) {
 	constexpr auto kUsual = vk::Format::eA2B10G10R10UnormPack32, kOdd = vk::Format::eR16G16B16A16Sfloat;
 	for (const bool dynamic: {false, true}) {
@@ -112,15 +113,11 @@ PICTURE_TEST(Fsr3TellsOfAFormat) {
 			return dynamic ? w.Dynamic() : w.Fixed();
 		};
 		CHECK(!next(kUsual) && next(kUsual) && w.told_running == 1);
-		CHECK(!next(kOdd) && !next(kOdd) && w.off && w.why == "it can't use this game's picture format" && w.told_off == 1);
-		for (int i = 1; i < Fsr3::Interruption::kOver; i++) (void)next(kUsual);
-		CHECK(w.off && !next(kOdd) && w.told_off == 1); // one odd frame among the usual ones: no news
-		for (int i = 1; i < Fsr3::Interruption::kOver; i++) (void)next(kUsual);
-		CHECK(w.off && next(kUsual) && !w.off && w.told_running == 2);
-		CHECK(!next(kOdd) && w.off && w.told_off == 2);
-		w.size = {2560, 1440}; // everything is made anew, which tells at once: not a second time after some frames
-		for (int i = 0; i <= Fsr3::Interruption::kOver; i++) (void)next(kUsual);
-		CHECK(!w.off && w.told_running == 3);
+		const long made = FakeVulkan::LastImage();
+		CHECK(!next(kOdd) && !next(kOdd) && w.why == "it can't use this game's picture format" && w.told_unusable == 2);
+		CHECK(!next(kUsual) && next(kUsual) && next(kUsual) && w.told_unusable == 2);
+		for (int i = 1; i <= 100; i++) CHECK(!next(kOdd) && w.told_unusable == 2 + i); // (though it was told before, and few usual ones came since)
+		CHECK(!next(kUsual) && next(kUsual) && FakeVulkan::LastImage() == made && !w.off && w.told_running == 1);
 	}
 }
 
@@ -173,11 +170,12 @@ PICTURE_TEST(Fsr3TellsOfUnusableGuides) {
 		const auto next = [&] { return dynamic ? w.Dynamic() : w.Fixed(); };
 		CHECK(!next() && next());
 		w.fov_y = 0;
-		for (int i = 0; i < 119; i++) CHECK(!next() && !w.off);
-		CHECK(!next() && w.off && w.why == "this game's depth and motion can't be used");
+		for (int i = 0; i < 119; i++) CHECK(!next() && w.told_unusable == 0);
+		CHECK(!next() && !next() && w.told_unusable == 2 && w.why == "this game's depth and motion can't be used");
 		w.fov_y = 1;
-		for (int i = 0; i < Fsr3::Interruption::kOver; i++) (void)next();
-		CHECK(!w.off);
+		CHECK(!next() && next() && !w.off);
+		w.fov_y = 0;
+		for (int i = 0; i < 119; i++) CHECK(!next() && w.told_unusable == 2); // (counted anew)
 	}
 }
 

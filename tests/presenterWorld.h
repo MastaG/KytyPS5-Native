@@ -212,6 +212,7 @@ void FgLetGo() {
 void     FgWorked() {}
 void     FgWorks() {}
 void     FgBroke(const char* why) { g.broke = why; }
+void     FgUnusable(const char* why) { g.broke = why; }
 void     FgLost(const Grant& grant) {
 	CHECK(g.generators == 1);
 	if (grant != g.grant) return;
@@ -367,7 +368,7 @@ struct Fake final: Generator {
 	void RecordOutputAt(vk::CommandBuffer, const FrameRef&, float phase) override { g.Made(static_cast<double>(phase)); }
 };
 std::unique_ptr<Generator> MakeProgram(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, ProgramSettings) { return std::make_unique<Fake>(); }
-std::unique_ptr<Generator> MakeRuntime(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, const GuideSource&, RuntimeSettings) { return std::make_unique<Fake>(); }
+std::unique_ptr<Generator> MakeRuntime(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, const GuideSource&, TellUnusable, RuntimeSettings) { return std::make_unique<Fake>(); }
 } // namespace Picture::FrameGen::Mako
 
 namespace {

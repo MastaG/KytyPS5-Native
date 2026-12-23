@@ -64,7 +64,8 @@ Fsr3World::Fsr3World(Fsr3::Settings settings, long fail_at) {
 	                                       .depth_flags = [] { return g_world->depth_flags; },
 	                                       .has_hudless = [] { return g_world->title_hudless; }},
 	                       .running     = [] { g_world->off = false, g_world->why.clear(), g_world->told_running++; },
-	                       .off         = [](const char* why) { g_world->off = true, g_world->why = why, g_world->told_off++; }};
+	                       .off         = [](const char* why) { g_world->off = true, g_world->why = why, g_world->told_off++; },
+	                       .unusable    = [](const char* why) { g_world->why = why, g_world->told_unusable++; }};
 	Remake();
 }
 

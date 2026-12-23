@@ -141,10 +141,18 @@ void Stage::Works() {
 	if (MayRun(machine_.state)) trouble_.clear();
 }
 void Stage::Broke(const char* why) {
+	InTheWay(why, false);
+}
+void Stage::Unusable(const char* why) {
+	InTheWay(why, true);
+}
+void Stage::InTheWay(const char* why, bool of_frames) {
 	std::lock_guard lock(mutex_);
+	told_ = true;
 	if (!MayRun(machine_.state) || trouble_ == why) return; // (some say it at every frame)
 	trouble_       = why;
-	trouble_looks_ = 0;
+	of_frames_     = of_frames;
+	trouble_looks_ = quiet_looks_ = 0;
 	worked_.store(false);
 }
 void Stage::Lost(const Grant& grant) {
@@ -364,18 +372,28 @@ void Stage::Watch(const Facts& facts, const Seen& seen) {
 			return;
 		}
 	}
-	Event event = Event::Worked;
+	std::optional<Event> event;
+	Why                  why = Why::None;
 	{
 		std::lock_guard lock(mutex_);
-		if (worked_.exchange(false)) {
-			trouble_.clear();
-		} else if (!trouble_.empty() && ++trouble_looks_ >= kTroubleLooks) {
-			event = Event::Broke;
-		} else {
-			return;
-		}
+		event = WhatCameOfIt();
+		if (event == Event::Idle && !trouble_.empty()) why = Why::Frames;
 	}
-	(void)Tell(seen, event, Why::None, nullptr, 0);
+	if (event) (void)Tell(seen, *event, why, nullptr, 0);
+}
+std::optional<Event> Stage::WhatCameOfIt() {
+	if (worked_.exchange(false)) {
+		trouble_.clear();
+		return Event::Worked;
+	}
+	if (trouble_.empty()) return machine_.why != Why::None ? std::optional(Event::Idle) : std::nullopt;
+	quiet_looks_ = std::exchange(told_, false) ? 0 : quiet_looks_ + 1;
+	if (of_frames_ && quiet_looks_ >= kTroubleLooks) { // (a menu, or a load: what is missing there is not said by the generator)
+		trouble_.clear();
+		return Event::Idle;
+	}
+	if (++trouble_looks_ < kTroubleLooks) return std::nullopt;
+	return of_frames_ && (made_.load() || trouble_looks_ < kNoPictureLooks) ? Event::Idle : Event::Broke;
 }
 
 // The guides of a calibration, which reads them itself: without them it never ends, and no upscaler starts before it has.

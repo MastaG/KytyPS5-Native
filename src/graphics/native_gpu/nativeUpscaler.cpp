@@ -228,13 +228,14 @@ void FgNoteFlip(int index) { g_run.flips.FlipPassed(index); }
 
 // ---- run/present.h: VideoOut and the presenter ----
 FrameGenMode FrameGen() { return g_run.choices.Now().framegen; }
-bool FrameGenRuns() { return g_run.guides.Stage().Now().state == FrameGen::State::Running; }
+bool FrameGenRuns() { return g_run.guides.Stage().Now() == FrameGen::Machine {FrameGen::State::Running}; }
 FrameGen::Grant FgAllowed() { return g_run.guides.Stage().Allowed(g_run.guides.Chosen()); }
 bool FgHold(const FrameGen::Grant& grant) { return g_run.guides.Stage().Hold(grant); }
 void FgLetGo() { g_run.guides.Stage().LetGo(); }
 void FgWorked() { g_run.guides.Stage().Worked(); }
 void FgWorks() { g_run.guides.Stage().Works(); }
 void FgBroke(const char* why) { g_run.guides.Stage().Broke(why); }
+void FgUnusable(const char* why) { g_run.guides.Stage().Unusable(why); }
 void FgLost(const FrameGen::Grant& grant) { g_run.guides.Stage().Lost(grant); }
 void FgFramesAre(Size size) { g_run.guides.Stage().FramesAre(size); }
 bool FgHasHudless() { return Adapters::Hud::HasWay(g_run.title.Profile()); }

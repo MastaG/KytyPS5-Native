@@ -26,6 +26,7 @@ void            FgLetGo();
 void            FgWorked();
 void            FgWorks();
 void            FgBroke(const char* why);
+void            FgUnusable(const char* why);
 void            FgLost(const FrameGen::Grant& grant); // ... and its generator has ended for good
 void            FgFramesAre(Size size);
 

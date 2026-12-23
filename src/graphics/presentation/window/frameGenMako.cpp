@@ -1,6 +1,7 @@
 // MAKO FG by Eugenio Segala (picture/framegen/mako: its own program, or Kyty's runtime for its model) as the presenter drives it.
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/render.h"
+#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/framegen/mako/generator.h"
 #include "graphics/presentation/makoModel.h"
@@ -17,7 +18,7 @@ namespace Mako     = Picture::FrameGen::Mako;
 namespace Switches = Picture::Control::Mako;
 
 std::unique_ptr<Mako::Generator> NewGenerator(const DriverParts& parts) {
-	if (Switches::LocalSelected()) return Mako::MakeRuntime(parts.graphics, parts.scheduler, parts.errands, kGuides, Switches::ReadRuntimeSettings());
+	if (Switches::LocalSelected()) return Mako::MakeRuntime(parts.graphics, parts.scheduler, parts.errands, kGuides, NativeUpscaler::FgUnusable, Switches::ReadRuntimeSettings());
 	auto settings    = Switches::ReadProgramSettings();
 	settings.host    = MakoModel::HostPath();
 	settings.package = MakoModel::HostPackage();

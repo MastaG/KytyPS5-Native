@@ -41,7 +41,7 @@ struct ScreenSize { // as the shaders take it
 
 class Runtime final: public Generator {
 public:
-	Runtime(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& source, RuntimeSettings settings);
+	Runtime(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& source, TellUnusable unusable, RuntimeSettings settings);
 	~Runtime() override;
 
 	[[nodiscard]] bool Failed() const override { return m_failed || m_model->Now() == ModelOnGpu::State::Failed; }
@@ -67,6 +67,7 @@ private:
 	void        FreeAll();   // waits for the last submission
 
 	bool Input(vk::CommandBuffer command, const FrameRef& real, bool dynamic, const GuideFrame* given);
+	bool Takes(const FrameRef& real);
 	bool EnsureTargets(const FrameRef& real);
 	void PrepareTargets(vk::CommandBuffer command);
 	void CopyReal(vk::CommandBuffer command, const Passes::Sets& sets, const FrameRef& real);
@@ -90,6 +91,7 @@ private:
 
 	GraphicContext&       m_graphics;
 	CommandScheduler&     m_scheduler;
+	const TellUnusable    m_unusable;
 	const RuntimeSettings m_settings;
 	// The motion this runtime was made for (another choice during play makes a new one). A build without the FidelityFX SDK runs the
 	// title's motion, unless the player asked for the other by name: then OpticalFlow says that it cannot.
@@ -111,6 +113,9 @@ private:
 	vk::Format    m_format = vk::Format::eUndefined;
 	bool          m_clear  = false; // the mask is new, with anything in it
 
+	vk::Format     m_told_format = vk::Format::eUndefined; // the last one the log has as not taken
+	UnusableGuides m_unusable_guides;
+
 	// The last pair's flow, made again when a frame at another time is asked for.
 	Size          m_flow_size;
 	FlowConstants m_flow_made {};
@@ -127,8 +132,8 @@ bool Runtime::Fail(const std::string& why) {
 	return false;
 }
 
-Runtime::Runtime(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& source, RuntimeSettings settings)
-    : m_graphics(graphics), m_scheduler(scheduler), m_settings(std::move(settings)), m_guides(graphics, scheduler, source),
+Runtime::Runtime(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& source, TellUnusable unusable, RuntimeSettings settings)
+    : m_graphics(graphics), m_scheduler(scheduler), m_unusable(unusable), m_settings(std::move(settings)), m_guides(graphics, scheduler, source),
       m_model(std::make_shared<ModelOnGpu>(graphics, scheduler, m_settings.model_dir, Use())), m_passes(m_model->passes) {
 	errands.Add([model = m_model] {
 		model->Make();
@@ -199,7 +204,7 @@ bool Runtime::Schedule() {
 bool Runtime::Input(vk::CommandBuffer command, const FrameRef& real, bool dynamic, const GuideFrame* given) {
 	m_can_retime = false;
 	m_guides.NextFrame(m_last_tick);
-	if (!Ready() || !EnsureTargets(real)) {
+	if (!Ready() || !Takes(real) || !EnsureTargets(real)) {
 		if (given != nullptr) m_guides.Drop(*given);
 		return false;
 	}
@@ -245,10 +250,18 @@ bool Runtime::Input(vk::CommandBuffer command, const FrameRef& real, bool dynami
 	return true;
 }
 
-bool Runtime::EnsureTargets(const FrameRef& real) {
-	if (real.format != vk::Format::eR8G8B8A8Unorm && real.format != kHdr10) {
-		return Fail("frames in Vulkan format " + std::to_string(static_cast<int>(real.format)) + " (this runtime takes R8G8B8A8 and A2B10G10R10)");
+// A loading screen or a film can come in another format: the images and the model stay, for the frames after it.
+bool Runtime::Takes(const FrameRef& real) {
+	if (real.format == vk::Format::eR8G8B8A8Unorm || real.format == kHdr10) return true;
+	if (std::exchange(m_told_format, real.format) != real.format) {
+		std::fprintf(stderr, "[MAKO FG] Kyty's runtime: frames in Vulkan format %d are shown alone (it takes R8G8B8A8 and A2B10G10R10)\n", static_cast<int>(real.format));
 	}
+	Reset(); // (the next one that it takes does not follow the last)
+	m_unusable(kFormatNotTaken);
+	return false;
+}
+
+bool Runtime::EnsureTargets(const FrameRef& real) {
 	if (m_images.Has(0) && real.extent == m_extent && real.format == m_format) return true;
 	if (m_last_tick != 0) m_scheduler.Wait(m_last_tick);
 	m_images.Destroy();
@@ -289,7 +302,11 @@ void Runtime::CopyReal(vk::CommandBuffer command, const Passes::Sets& sets, cons
 
 // Whether a flow tensor can be made from these guides: their planes agree, and the buffers are there.
 bool Runtime::Usable(const GuideFrame& f) {
-	if (f.motion.width != f.depth.width || f.motion.height != f.depth.height || f.motion.width < 8 || f.motion.height < 8) return false;
+	if (f.motion.width != f.depth.width || f.motion.height != f.depth.height || f.motion.width < 8 || f.motion.height < 8) {
+		m_unusable_guides.Another(m_unusable);
+		return false;
+	}
+	m_unusable_guides.Over();
 	std::string why;
 	if (!m_guides.Refresh(m_last_tick, &why)) return why.empty() ? false : Fail(why);
 	return EnsureFlow({f.motion.width, f.motion.height});
@@ -430,8 +447,9 @@ void Runtime::PasteHud(vk::CommandBuffer command, const Passes::Sets& sets, cons
 
 } // namespace
 
-std::unique_ptr<Generator> MakeRuntime(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& source, RuntimeSettings settings) {
-	return std::make_unique<Runtime>(graphics, scheduler, errands, source, std::move(settings));
+std::unique_ptr<Generator> MakeRuntime(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& source, TellUnusable unusable,
+                                       RuntimeSettings settings) {
+	return std::make_unique<Runtime>(graphics, scheduler, errands, source, unusable, std::move(settings));
 }
 
 } // namespace Picture::FrameGen::Mako

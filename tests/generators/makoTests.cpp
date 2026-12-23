@@ -52,6 +52,33 @@ PICTURE_TEST(MakoRuns) {
 	}
 }
 
+// A frame in a format that it cannot take is not its end: the model and the images stay, and the next usual one begins a new history.
+PICTURE_TEST(MakoTellsOfAFormat) {
+	constexpr auto kUsual = vk::Format::eA2B10G10R10UnormPack32, kOdd = vk::Format::eB8G8R8A8Unorm;
+	for (const bool dynamic: {false, true}) {
+		MakoWorld  w;
+		const auto next = [&](vk::Format format) {
+			if (dynamic && format != w.format) w.Pause(); // (the presenter pairs only frames that are alike)
+			w.format = format;
+			return dynamic ? w.Dynamic() : w.Fixed();
+		};
+		CHECK(!next(kUsual) && next(kUsual) && w.unusable.empty());
+		const long made = FakeVulkan::LastImage();
+		for (size_t i = 1; i <= 3; i++) CHECK(!next(kOdd) && !w.Get().Failed() && w.unusable.size() == i && w.unusable.back() == "it can't use this game's picture format");
+		CHECK(!next(kUsual) && next(kUsual) && next(kUsual) && FakeVulkan::LastImage() == made && w.unusable.size() == 3);
+		CheckRules();
+	}
+}
+PICTURE_TEST(MakoTellsOfUnusableGuides) { // when it lasts
+	MakoWorld w;
+	CHECK(!w.Fixed() && w.Fixed());
+	w.guides = {4, 4};
+	for (int i = 0; i < 119; i++) CHECK(!w.Fixed() && w.unusable.empty());
+	CHECK(!w.Fixed() && !w.Fixed() && w.unusable.size() == 2 && w.unusable.back() == "this game's depth and motion can't be used");
+	w.guides = {1280, 720};
+	CHECK(w.Fixed() && w.Fixed() && !w.Get().Failed() && w.unusable.size() == 2);
+}
+
 // Whatever fails at the start leaves nothing when the generator goes. Without optical flow the title's motion does, so not every failure is one.
 // (Up to optical flow's last image: FidelityFX does not check the views it makes at each dispatch.)
 PICTURE_TEST(MakoFailedStartLeavesNothing) {
