@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstddef>
 #include <cstdio>
 #include <iterator>
 #include <utility>
@@ -44,6 +45,7 @@ struct Packed {
 	uint64_t output_h : 13, row : 3, row_value : 13, unused : 3;
 };
 static_assert(sizeof(Packed) == sizeof(uint64_t));
+static_assert(static_cast<size_t>(UpscalerKind::Count) <= 16 && static_cast<size_t>(FrameGenMode::Count) <= 16); // (their four bits)
 } // namespace
 
 uint64_t PlayerChoices::Pack(const Choices& c) {

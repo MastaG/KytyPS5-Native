@@ -76,6 +76,25 @@ PICTURE_TEST(OptionsWithoutGuidesFsr3IsOffInBothCadences) {
 	CHECK(Why(c, {}, RowKey::FrameGen, "mako") == "ok");
 }
 
+// Of a title ID that its profile was not checked on, the note goes with the fixed cadence of a generator that works with the profile.
+PICTURE_TEST(OptionsSayWhatWasNotChecked) {
+	auto c             = WithProfile();
+	c.profile_untested = true;
+	const auto note    = [&c](const char* mode) { return Option(c, {}, RowKey::FrameGen, mode).note; };
+	CHECK(note("fsr3") == "untested" && note("off").empty() && note("fsr3_dynamic").empty() && note("mako").empty() && note("mako_dynamic").empty());
+	c.fg_dynamic_only = true;
+	CHECK(note("fsr3").empty() && Why(c, {}, RowKey::FrameGen, "fsr3") == "dynamic_only" && Why(c, {}, RowKey::FrameGen, "mako") == "ok");
+}
+
+// Nobody has said what frame generation takes: that is not nothing.
+PICTURE_TEST(OptionsOfUnknownMemory) {
+	const auto c = WithProfile();
+	for (const auto& m: Picture::FrameGen::kModes) {
+		CHECK(c.framegen_mib[static_cast<size_t>(m.mode)] == (m.mode == FrameGenMode::Off ? 0 : -1));
+		if (m.mode != FrameGenMode::Off) CHECK(Option(c, {}, RowKey::FrameGen, m.key).mib == -1);
+	}
+}
+
 PICTURE_TEST(OptionsMakoProgramHasNoDynamicCadence) {
 	ImageSettings s;
 	s.framegen = FrameGenMode::Mako;
