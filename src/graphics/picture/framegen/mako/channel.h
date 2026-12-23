@@ -1,9 +1,9 @@
-// One message socket to mako-fg-host: its control socket, or the one of a context. One request, one reply.
+// One message socket to mako-fg-host: its control socket, or the one of a context. One request, one answer.
 #pragma once
 #include "graphics/picture/framegen/mako/protocol.h"
 
+#include <cstddef>
 #include <span>
-#include <string>
 
 namespace Picture::FrameGen::Mako {
 
@@ -16,18 +16,22 @@ public:
 
 	// A new pair of sockets: this end becomes the channel, `theirs` is for the program (the caller closes it). False: none was made.
 	bool Open(int* theirs);
+	void Disconnect(); // both ends notice that it is over; Close is still due
 	bool IsOpen() const { return m_fd >= 0; }
 	int  Fd() const { return m_fd; }
 	void Close();
 
-	void SetReplyTimeout(int seconds);
+	// These two never wait: there is room for a request, for only one is out at a time.
 	bool Send(const Protocol::Request& request);
 	bool SendWithFiles(const Protocol::Request& request, std::span<const int> files); // at most kMaxFiles; the caller keeps its own
-	bool Receive(Protocol::Reply* reply);                                             // false: no usable answer in time
-	// Send and Receive. False: no usable answer (`why` says), or the program refused (its text in `why`).
-	bool Call(const Protocol::Request& request, Protocol::Reply* reply, std::string* why);
-	// Sends no more and waits for the program to close its end. False: it did not in the reply's time.
-	bool Finish();
+
+	enum class Answer { There, NotYet, Gone };
+	// The answer to the last request, waited for `wait_ms` at most. There: in `reply`, be it that the program refuses (Reply::failed). Gone: it
+	// has ended, or sent something else than an answer.
+	Answer Receive(Protocol::Reply* reply, int wait_ms);
+
+	void StopSending(); // the program closes its end once it is done with what was sent
+	bool TheirsIsClosed(); // it has. What it still said before is passed over
 
 	static constexpr size_t kMaxFiles = 5;
 

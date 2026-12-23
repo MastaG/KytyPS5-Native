@@ -46,6 +46,18 @@ Rules, checked by `picture_rules_tests` (what still breaks them is listed in `te
 6. A decision has a test that needs no GPU, no game and no helper program.
 
 Threads. RECORD translates or scans the game's commands; MARK reports the GPU's end marks; PRESENT shows pictures; each stage has one thread of its own.
-RECORD, MARK and PRESENT never wait, allocate GPU memory, read files or start programs. Nobody calls out of a module while holding its lock, or
-does long work under a lock that one of the three takes; a line of the log that is made under such a lock is written after it (`LogLater`). Only the few
-lines of `gpu/`, about errors and reads, are written where they arise.
+RECORD, MARK and PRESENT never wait, allocate GPU memory, read files or start programs; what a frame generator needs of that is an errand of its stage's
+thread (`framegen/errands.h`), and until it is over the game's frames are shown alone. PRESENT has four exceptions, all for frame generation:
+
+- A generator's images, FidelityFX's contexts for them, for which its SDK compiles its shaders (probably the longest thing left here; not measured), and the
+  import of the guide buffer. It makes them at the generator's first frame and once for each change of the frames' size, format or encoding, of the guides'
+  largest size, or of that buffer, and frees them then and at the generator's end. Before it frees any it waits for its last submission (FSR 3: for its
+  whole queue), for only that says when they are free. (It also waits for a GPU that is more than three frames behind it.)
+- The answer of MAKO FG's program to each frame: 100 ms at most. After three late ones with no generated frame answered in time between them it asks no
+  more (`mako/program.cpp`); a program that is late only now and then costs that each time. A frame that the program has promised and never makes holds
+  PRESENT's queue for 3.5 s (`mako/programLink.cpp`).
+- When it makes MAKO FG's generator it asks the file system whether the program, or the model, is there (`MakoModel::HostPath`, `ModelFolder`). It opens no file.
+- The diagnostics, dumps and the pacing log, write their files on it.
+
+Nobody calls out of a module while holding its lock, or does long work under a lock that one of the three takes; a line of the log that is made under
+such a lock is written after it (`LogLater`). Only the few lines of `gpu/`, about errors and reads, are written where they arise.

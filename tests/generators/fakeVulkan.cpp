@@ -9,6 +9,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 #include <fcntl.h>
@@ -33,6 +34,8 @@ struct Device {
 	std::map<uint64_t, Object> objects;
 	uint64_t                   next  = 0x1000;
 	long                       calls = 0, fail_at = 0, last_image = 0;
+	long                       then_at = 0;
+	std::function<void()>      then;
 	int                        fills = 0;
 	std::vector<uint8_t>       constants;
 	std::vector<Push>          pushes;
@@ -60,7 +63,8 @@ __attribute__((format(printf, 1, 2))) void Break(const char* format, ...) {
 	g.broken.emplace_back(text);
 }
 bool Fails() {
-	return ++g.calls == g.fail_at;
+	if (++g.calls == g.then_at) std::exchange(g.then, nullptr)();
+	return g.calls == g.fail_at;
 }
 template <class T>
 VkResult Make(const char* kind, T* out, Object object = {}) {
@@ -338,9 +342,21 @@ VkResult EnumerateDeviceExtensionProperties(VkPhysicalDevice, const char*, uint3
 	X(GetPhysicalDeviceFeatures) X(GetPhysicalDeviceFeatures2) X(GetPhysicalDeviceProperties) X(GetPhysicalDeviceProperties2)          \
 	X(GetPhysicalDeviceMemoryProperties) X(EnumerateDeviceExtensionProperties)
 
+// A stage's thread makes and frees objects while the presenter uses others.
+std::mutex g_lock;
+template <auto F>
+struct Locked;
+template <class R, class... A, R (*F)(A...)>
+struct Locked<F> {
+	static R Call(A... a) {
+		std::lock_guard lock(g_lock);
+		return F(a...);
+	}
+};
+
 PFN_vkVoidFunction GetDeviceProcAddr(VkDevice, const char* name) {
 #define X(N)                                                                                                                           \
-	if (std::strcmp(name, "vk" #N) == 0) return reinterpret_cast<PFN_vkVoidFunction>(N);
+	if (std::strcmp(name, "vk" #N) == 0) return reinterpret_cast<PFN_vkVoidFunction>(Locked<N>::Call);
 	DEVICE_FUNCTIONS(X)
 #undef X
 	return nullptr; // (an extension this device has not)
@@ -359,6 +375,10 @@ void FailAt(long call) {
 }
 long Calls() {
 	return g.calls;
+}
+void AtCall(long call, std::function<void()> then) {
+	g.then_at = call;
+	g.then    = std::move(then);
 }
 long LastImage() {
 	return g.last_image;
@@ -387,6 +407,7 @@ const std::vector<std::string>& Broken() {
 }
 
 vk::Image PresenterImage(vk::Extent2D extent, vk::Format /*format*/, vk::ImageLayout layout) {
+	std::lock_guard lock(g_lock);
 	g.next += 0x10;
 	Object o;
 	o.kind   = "Image";
@@ -429,7 +450,7 @@ void Uuids(uint8_t (&device)[VK_UUID_SIZE], uint8_t (&driver)[VK_UUID_SIZE]) {
 
 void Prepare(Libs::Graphics::GraphicContext& graphics) {
 	auto& d = VULKAN_HPP_DEFAULT_DISPATCHER;
-#define X(N) d.vk##N = N;
+#define X(N) d.vk##N = Locked<N>::Call;
 	DEVICE_FUNCTIONS(X)
 	PHYSICAL_FUNCTIONS(X)
 #undef X
@@ -452,7 +473,8 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& info, VulkanImage& o
 	const auto&        i = static_cast<const VkImageCreateInfo&>(info);
 	FakeVulkan::Object o = FakeVulkan::Describe(i);
 	o.bytes              = FakeVulkan::ImageBytes(i);
-	VkImage image        = VK_NULL_HANDLE;
+	VkImage         image = VK_NULL_HANDLE;
+	std::lock_guard lock(FakeVulkan::g_lock);
 	if (FakeVulkan::Make("Image", &image, std::move(o)) != VK_SUCCESS) return false;
 	out.image  = image;
 	out.format = info.format;
@@ -460,6 +482,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& info, VulkanImage& o
 	return true;
 }
 void GraphicContext::DeleteImage(VulkanImage& image) {
+	std::lock_guard lock(FakeVulkan::g_lock);
 	FakeVulkan::Destroy("Image", static_cast<VkImage>(image.image));
 	image.image = nullptr;
 }
@@ -476,9 +499,11 @@ VkResult vmaCreateBuffer(VmaAllocator, const VkBufferCreateInfo* info, const Vma
 		made->pMappedData = o.mapped->data();
 	}
 	*allocation = nullptr;
+	std::lock_guard lock(FakeVulkan::g_lock);
 	return FakeVulkan::Make("Buffer", out, std::move(o));
 }
 void vmaDestroyBuffer(VmaAllocator, VkBuffer buffer, VmaAllocation) {
+	std::lock_guard lock(FakeVulkan::g_lock);
 	FakeVulkan::Destroy("Buffer", buffer);
 }
 VkResult vmaFlushAllocation(VmaAllocator, VmaAllocation, VkDeviceSize, VkDeviceSize) {

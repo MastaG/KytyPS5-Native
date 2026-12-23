@@ -1,14 +1,14 @@
 // The guide buffer in the presenter's Vulkan: the memory the native GPU path writes the game's depth, motion and HUD-less pictures into,
 // imported as a DMA-BUF to copy from.
 #pragma once
-#include "graphics/picture/framegen/fsr3/front.h"
+#include "graphics/picture/framegen/fsr3/images.h"
 #include "graphics/picture/framegen/fsr3/report.h"
 
 namespace Picture::FrameGen::Fsr3 {
 
 class ImportedGuides {
 public:
-	ImportedGuides(GraphicContext& graphics, const Front& front, Health& health): g(graphics), front(front), health(health) {}
+	ImportedGuides(GraphicContext& graphics, const GuideSource& source, Health& health): g(graphics), source(source), health(health) {}
 
 	[[nodiscard]] bool Ready(); // imports it at first, and again when another has taken its place. False: none yet, or it cannot be (Health)
 	vk::Buffer         Buffer() const { return buffer; }
@@ -17,12 +17,12 @@ public:
 private:
 	bool Import(int fd, uint64_t size); // takes the descriptor
 
-	GraphicContext&  g;
-	const Front&     front;
-	Health&          health;
-	vk::Buffer       buffer     = nullptr;
-	vk::DeviceMemory memory     = nullptr;
-	uint64_t         generation = 0;
+	GraphicContext&    g;
+	const GuideSource& source;
+	Health&            health;
+	vk::Buffer         buffer     = nullptr;
+	vk::DeviceMemory   memory     = nullptr;
+	uint64_t           generation = 0;
 };
 
 } // namespace Picture::FrameGen::Fsr3

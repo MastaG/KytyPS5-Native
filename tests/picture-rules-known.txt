@@ -1,9 +1,6 @@
 # <rule> <file under src/> <count, or the most lines>. A count may only go down (tests/PictureRulesTests.cpp).
 function graphics/picture/run/fsr3Capture.cpp 150
 title graphics/picture/run/state.cpp 1
-outside graphics/picture/framegen/fsr3/images.h 1
-outside graphics/picture/framegen/mako/guides.h 1
-outside graphics/picture/framegen/mako/runtime.cpp 1
 # The clock of the tests; the codes the game has made; how guest memory and the kernel's driver are reached. All stand before any object could
 # hold them: other files' initialisers use them.
 state graphics/picture/base/base.cpp 1

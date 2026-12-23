@@ -61,10 +61,10 @@ std::string Stage::Trouble() const {
 	return trouble_;
 }
 bool Stage::Holds() const {
-	return MayRun(Now().state) || held_.load() || (!kept_.load() && (leaving_.load() || IsThere(images_.State())));
+	return MayRun(Now().state) || GeneratorIsThere() || (!kept_.load() && (leaving_.load() || IsThere(images_.State())));
 }
 long Stage::HeldMiB() const {
-	return (held_.load() ? generator_mib_.load() : 0) + (IsThere(images_.State()) && !kept_.load() ? guides_mib_.load() : 0);
+	return (GeneratorIsThere() ? generator_mib_.load() : 0) + (IsThere(images_.State()) && !kept_.load() ? guides_mib_.load() : 0);
 }
 
 long Stage::CostMiB(const Choice& choice) const {
@@ -113,7 +113,9 @@ Grant Stage::Allowed(const Choice& chosen) {
 		other = chosen != choice_;
 	}
 	if (other) Choose(chosen);
-	return Unpack(grant_.load(std::memory_order_acquire));
+	Grant grant = Unpack(grant_.load(std::memory_order_acquire));
+	if (grant.number != 0) grant.errands = &errands_;
+	return grant;
 }
 
 bool Stage::Hold(const Grant& grant) {
@@ -188,8 +190,8 @@ void Stage::Run() {
 	for (;;) {
 		Turn();
 		const State state  = Now().state;
-		const bool  soon   = (leaving_.load() && !kept_.load()) || (Asks(state) && held_.load()); // (what it waits for takes a few flips)
-		const bool  idle   = !MayRun(state) && !Asks(state) && !to_measure_ && !leaving_.load();
+		const bool  soon   = (leaving_.load() && !kept_.load()) || !errands_.Empty() || (Asks(state) && held_.load()); // (what it waits for takes a few flips)
+		const bool  idle   = !MayRun(state) && !Asks(state) && !to_measure_ && !leaving_.load() && errands_.Empty();
 		const auto  is_due = [this] { return woken_; };
 		std::unique_lock lock(wake_mutex_);
 		if (idle) {
@@ -202,6 +204,7 @@ void Stage::Run() {
 }
 
 void Stage::Turn() {
+	errands_.Turn();
 	const Facts facts = hooks_.facts();
 	const Seen  seen  = Look();
 	if (MayRun(seen.machine.state)) {
@@ -269,7 +272,7 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 	}
 	// What the last run held is not back yet. (A buffer that does not go is used again if it suits: a set of it was lost, or this game's flips do
 	// not come from the GPU, and nothing says when it is done. If it does not suit, it has to go, or to be kept.)
-	if (held_.load() || (leaving_.load() && MonoSec() - closed_at_ < kLeavingSec)) return;
+	if (GeneratorIsThere() || (leaving_.load() && MonoSec() - closed_at_ < kLeavingSec)) return;
 	if (other_guides && !kept_.load()) { // (this look closes it: KeepsGuides)
 		if (leaving_.load()) hold(Why::LastRun);
 		return;

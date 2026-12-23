@@ -111,7 +111,7 @@ void Blit(vk::CommandBuffer command, vk::Image from, vk::Extent2D from_size, vk:
 	command.blitImage(from, vk::ImageLayout::eTransferSrcOptimal, to, vk::ImageLayout::eTransferDstOptimal, b, vk::Filter::eLinear);
 }
 
-void CopyPlane(vk::CommandBuffer command, vk::Buffer from, const NativeUpscaler::FgPlane& plane, const OwnedImage& to) {
+void CopyPlane(vk::CommandBuffer command, vk::Buffer from, const GuidePlane& plane, const OwnedImage& to) {
 	vk::BufferImageCopy region {};
 	region.bufferOffset     = plane.offset;
 	region.bufferRowLength  = plane.pitch;

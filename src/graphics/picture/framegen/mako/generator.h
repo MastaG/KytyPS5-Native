@@ -18,6 +18,7 @@
 // private runtime (its motion search, HUD and camera-motion stages) is used.
 #pragma once
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/framegen/mako/settings.h"
 
@@ -49,6 +50,8 @@ public:
 
 	// It could not start or was lost: no frame generation until the presenter makes a new one.
 	[[nodiscard]] virtual bool Failed() const = 0;
+	// False: it is not there yet, or has failed. It is given no frame then, and asked for none.
+	[[nodiscard]] virtual bool Ready() const = 0;
 	// The next frame starts a new history (a pause, an unusable frame): it is not interpolated with the one before.
 	virtual void Reset() = 0;
 
@@ -61,12 +64,11 @@ public:
 	// Step 3, with `output` (storage usage, same extent) in GENERAL: records the generated frame into it and adds what the submission
 	// waits for to `submit`.
 	virtual void RecordOutput(vk::CommandBuffer command, const FrameRef& output, Libs::Graphics::SubmitInfo* submit) = 0;
-	// The presenter's tick of a submission that used the generator's images (they are freed only after it; after a failure, by this call or by
-	// Schedule).
+	// The presenter's tick of a submission that used the generator's images (they are freed only after it).
 	virtual void Submitted(uint64_t tick) = 0;
 
-	// The dynamic cadence, in place of steps 1 to 3: guides are taken when a real frame is queued (TakeGuides, held until its pair is
-	// formed; NativeUpscaler::FgRelease drops them), each real frame goes in once, in order (RecordInputDynamic consumes `guides`; null:
+	// The dynamic cadence, in place of steps 1 to 3, only of one that CanDynamic: guides are taken when a real frame is queued (TakeGuides,
+	// held until its pair is formed; GuideSource::release drops them), each real frame goes in once, in order (RecordInputDynamic consumes `guides`; null:
 	// none), Schedule says whether the pair can be interpolated, and any number of frames at times t in (0, 1) may follow
 	// (RecordOutputAt, in the same or later command buffers) until the next input.
 	[[nodiscard]] virtual bool CanDynamic() const                                                                                              = 0;
@@ -76,14 +78,15 @@ public:
 };
 
 // MAKO FG's own program. It needs only the two real frames and the time between them: no depth, motion vectors or HUD-less frame, so
-// it works for titles without a frame-generation profile. 2x only. Nothing is started before the first real frame.
+// it works for titles without a frame-generation profile. 2x only. The program is started at once, and a context opened with the first real
+// frame, as errands; so is what follows a change of the frames' size, and the end.
 [[nodiscard]] std::unique_ptr<Generator> MakeProgram(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler,
-                                                     ProgramSettings settings);
+                                                     Errands& errands, ProgramSettings settings);
 // Kyty's runtime for MAKO FG's model. What Kyty supplies instead of MAKO's private stages: the motion (optical flow between the frames,
 // or the title's motion vectors) with the title's depth, so only titles whose profile gives the frame generation guides, a zero HUD
 // mask and no camera-motion model (both switch the compositor's HUD and camera paths off). It runs on Kyty's device and queue, in the
-// presenter's submissions: no second process, device or shared memory.
+// presenter's submissions: no second process, device or shared memory. The model is read and its shaders are compiled as an errand.
 [[nodiscard]] std::unique_ptr<Generator> MakeRuntime(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler,
-                                                     RuntimeSettings settings);
+                                                     Errands& errands, const GuideSource& guides, RuntimeSettings settings);
 
 } // namespace Picture::FrameGen::Mako

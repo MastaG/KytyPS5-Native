@@ -21,6 +21,10 @@ public:
 	// The program will not signal any more: does it in its place, up to the last value a submission waits for. None may wait from here on.
 	void Release();
 
+	// For one who looks every now and then, always the same: a submission waits for the program, and it has signalled nothing for so many `looks`.
+	// (Looks and not seconds: a machine that was suspended meanwhile is no hung program.)
+	[[nodiscard]] bool Stuck(int looks);
+
 	enum class Wait { Reached, NotYet, Gone };
 	Wait WaitFor(uint64_t value, uint64_t ns); // Gone: destroyed, or the device was lost
 
@@ -32,6 +36,9 @@ private:
 	std::mutex             m_waits_mutex; // of the two below: the presenter is not to wait for WaitFor
 	uint64_t               m_awaited  = 0;
 	bool                   m_released = false;
+
+	uint64_t m_seen  = 0; // Stuck's: the value at the last look, and at how many looks a submission waited with it there
+	int      m_looks = 0;
 };
 
 } // namespace Picture::FrameGen::Mako

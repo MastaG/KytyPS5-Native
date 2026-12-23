@@ -8,7 +8,7 @@ namespace Picture::FrameGen::Fsr3 {
 
 bool ImportedGuides::Ready() {
 	uint64_t  size = 0, now = 0;
-	const int fd = front.buffer_fd(&size, &now);
+	const int fd = source.buffer_fd(&size, &now);
 	if (fd < 0) return false;
 	if (buffer && now == generation) {
 		::close(fd);

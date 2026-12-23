@@ -8,7 +8,6 @@
 // Bounds: two or three history images at the output size, one flow tensor at the largest guide size and one mask buffer at the output size
 // (1.25 bytes a pixel), all replaced on a size or format change and freed with the generator; descriptor sets for eight recordings.
 #include "graphics/host_gpu/renderer/commandScheduler.h"
-#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/framegen/mako/dump.h"
 #include "graphics/picture/framegen/mako/generator.h"
 #include "graphics/picture/framegen/mako/gpuBuffer.h"
@@ -16,14 +15,14 @@
 #include "graphics/picture/framegen/mako/history.h"
 #include "graphics/picture/framegen/mako/historyImages.h"
 #include "graphics/picture/framegen/mako/memoryNeed.h"
-#include "graphics/picture/framegen/mako/model.h"
+#include "graphics/picture/framegen/mako/modelOnGpu.h"
 #include "graphics/picture/framegen/mako/motion.h"
 #include "graphics/picture/framegen/mako/opticalFlow.h"
 #include "graphics/picture/framegen/mako/passes.h"
 
 #include <algorithm>
 #include <cstdio>
-#include <cstring>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -42,10 +41,11 @@ struct ScreenSize { // as the shaders take it
 
 class Runtime final: public Generator {
 public:
-	Runtime(GraphicContext& graphics, CommandScheduler& scheduler, RuntimeSettings settings);
+	Runtime(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& source, RuntimeSettings settings);
 	~Runtime() override;
 
-	[[nodiscard]] bool Failed() const override { return m_failed; }
+	[[nodiscard]] bool Failed() const override { return m_failed || m_model->Now() == ModelOnGpu::State::Failed; }
+	[[nodiscard]] bool Ready() const override { return !m_failed && m_model->Now() == ModelOnGpu::State::Made; }
 	void               Reset() override;
 	[[nodiscard]] bool RecordInput(vk::CommandBuffer command, const FrameRef& real, SubmitInfo* /*submit*/) override {
 		return Input(command, real, false, nullptr);
@@ -55,17 +55,16 @@ public:
 	void               Submitted(uint64_t tick) override;
 
 	[[nodiscard]] bool CanDynamic() const override { return true; }
-	[[nodiscard]] bool TakeGuides(GuideFrame* out, uint64_t boundary) override { return !m_failed && m_guides.Take(boundary, out); }
+	[[nodiscard]] bool TakeGuides(GuideFrame* out, uint64_t boundary) override { return Ready() && m_guides.Take(boundary, out); }
 	[[nodiscard]] bool RecordInputDynamic(vk::CommandBuffer command, const FrameRef& real, const GuideFrame* guides) override {
 		return Input(command, real, true, guides);
 	}
 	void RecordOutputAt(vk::CommandBuffer command, const FrameRef& output, float t) override { Output(command, output, t); }
 
 private:
-	bool Fail(const std::string& why); // answers false
-	bool Start();
-	void FreeAll(); // waits for the last submission
-	bool UploadWeights(const std::vector<float>& weights);
+	bool        Fail(const std::string& why); // answers false
+	std::string Use() const; // of the model, for the log
+	void        FreeAll();   // waits for the last submission
 
 	bool Input(vk::CommandBuffer command, const FrameRef& real, bool dynamic, const GuideFrame* given);
 	bool EnsureTargets(const FrameRef& real);
@@ -83,7 +82,7 @@ private:
 	void PasteHud(vk::CommandBuffer command, const Passes::Sets& sets, const FrameRef& output);
 
 	// MAKO FG interpolates the title's pictures without HUD, and the newest real frame's HUD is put back.
-	bool           HudlessSource() const { return m_settings.hud.on && Guides::TitleHasHudless(); }
+	bool           HudlessSource() const { return m_settings.hud.on && m_guides.TitleHasHudless(); }
 	bool           Hdr() const { return m_format == kHdr10; }
 	ScreenSize     Screen() const { return {static_cast<int32_t>(m_extent.width), static_cast<int32_t>(m_extent.height)}; }
 	Passes::Groups ScreenGroups() const { return Passes::Tiles8(m_extent.width, m_extent.height); }
@@ -98,12 +97,12 @@ private:
 	bool       m_failed  = false;
 	bool       m_freed   = false; // FreeAll was here
 
-	Passes      m_passes {m_graphics, m_scheduler};
-	Guides      m_guides {m_graphics, m_scheduler};
-	OpticalFlow m_optical_flow {m_graphics, m_scheduler, m_settings.optical_flow_asked};
-	Dump        m_dump {m_graphics, m_scheduler, m_settings.dump, m_settings.hud.on};
+	Guides                            m_guides;
+	const std::shared_ptr<ModelOnGpu> m_model;  // shared with the errand that makes it
+	Passes&                           m_passes; // the model's
+	OpticalFlow                       m_optical_flow {m_graphics, m_scheduler, m_settings.optical_flow_asked};
+	Dump                              m_dump {m_graphics, m_scheduler, m_settings.dump, m_settings.hud.on};
 
-	GpuBuffer     m_weights, m_camera; // MAKO FG's weights; its camera-motion block, all zero
 	History       m_history;
 	HistoryImages m_images {m_graphics};
 	GpuBuffer     m_mask; // of the HUD, as MAKO FG's compositor reads it: zeros from its making on, for the HUD is put back instead (Paste)
@@ -128,40 +127,24 @@ bool Runtime::Fail(const std::string& why) {
 	return false;
 }
 
-Runtime::Runtime(GraphicContext& graphics, CommandScheduler& scheduler, RuntimeSettings settings)
-    : m_graphics(graphics), m_scheduler(scheduler), m_settings(std::move(settings)) {
-	if (!Start()) FreeAll();
+Runtime::Runtime(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& source, RuntimeSettings settings)
+    : m_graphics(graphics), m_scheduler(scheduler), m_settings(std::move(settings)), m_guides(graphics, scheduler, source),
+      m_model(std::make_shared<ModelOnGpu>(graphics, scheduler, m_settings.model_dir, Use())), m_passes(m_model->passes) {
+	errands.Add([model = m_model] {
+		model->Make();
+		return true;
+	});
 }
 
-bool Runtime::Start() {
-	std::string why;
-	const auto  model = LoadModel(m_settings.model_dir, &why);
-	if (!model) return Fail(why);
-	std::fprintf(stderr,
-	             "[MAKO FG] Kyty's runtime (MAKO FG variant: Kyty): MAKO FG by Eugenio Segala, CC BY-NC 4.0 "
-	             "(https://creativecommons.org/licenses/by-nc/4.0/); %s. Changed: transport.spv's output image format for HDR10. Motion: %s; HUD: %s; "
-	             "no camera-motion model\n",
-	             model->origin.c_str(),
-	             m_measure ? "FSR 3 optical flow between the frames (KYTY_MAKO_FG_VARIANT=flow, the default)"
-	                       : "the title's motion vectors (KYTY_MAKO_FG_VARIANT=game, or no optical flow in this build)",
-	             HudlessSource()     ? "the title's HUD-less frames are interpolated and the newest real frame's HUD is put back"
-	             : m_settings.hud.on ? "none (the title's profile names no HUD-less frame)"
-	                                 : "off (KYTY_MAKO_FG_HUD_MASK=0)");
-	if (const char* what = m_passes.Create(*model)) return Fail(what);
-	if (!UploadWeights(model->weights)) return Fail("weights buffer");
-	if (!m_camera.Create(m_graphics, 2048, vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst, false)) {
-		return Fail("parameter buffer");
-	}
-	return true;
-}
-
-bool Runtime::UploadWeights(const std::vector<float>& weights) {
-	constexpr size_t kBytes = (kWeights + 1) * sizeof(float); // (one zero behind them)
-	if (!m_weights.Create(m_graphics, kBytes, vk::BufferUsageFlagBits::eStorageBuffer, true) || m_weights.mapped == nullptr) return false;
-	std::memset(m_weights.mapped, 0, kBytes);
-	std::memcpy(m_weights.mapped, weights.data(), kWeights * sizeof(float));
-	(void)vmaFlushAllocation(m_graphics.allocator, m_weights.allocation, 0, VK_WHOLE_SIZE);
-	return true;
+std::string Runtime::Use() const {
+	return std::string("Motion: ") +
+	       (m_measure ? "FSR 3 optical flow between the frames (KYTY_MAKO_FG_VARIANT=flow, the default)"
+	                  : "the title's motion vectors (KYTY_MAKO_FG_VARIANT=game, or no optical flow in this build)") +
+	       "; HUD: " +
+	       (HudlessSource()     ? "the title's HUD-less frames are interpolated and the newest real frame's HUD is put back"
+	        : m_settings.hud.on ? "none (the title's profile names no HUD-less frame)"
+	                            : "off (KYTY_MAKO_FG_HUD_MASK=0)") +
+	       "; no camera-motion model";
 }
 
 Runtime::~Runtime() {
@@ -177,10 +160,8 @@ void Runtime::FreeAll() {
 	m_mask.Destroy(m_graphics);
 	m_optical_flow.Destroy();
 	m_flow.Destroy(m_graphics);
-	m_weights.Destroy(m_graphics);
-	m_camera.Destroy(m_graphics);
 	m_guides.DestroyBuffer();
-	m_passes.Destroy();
+	m_model->Leave();
 }
 
 void Runtime::Reset() {
@@ -218,8 +199,8 @@ bool Runtime::Schedule() {
 bool Runtime::Input(vk::CommandBuffer command, const FrameRef& real, bool dynamic, const GuideFrame* given) {
 	m_can_retime = false;
 	m_guides.NextFrame(m_last_tick);
-	if (m_failed || !EnsureTargets(real)) {
-		if (given != nullptr) Guides::Drop(*given);
+	if (!Ready() || !EnsureTargets(real)) {
+		if (given != nullptr) m_guides.Drop(*given);
 		return false;
 	}
 	m_dump.Write(false);
@@ -291,7 +272,7 @@ void Runtime::PrepareTargets(vk::CommandBuffer command) {
 	PassBarrier(command);
 	if (!m_clear) return;
 	command.fillBuffer(m_mask.buffer, 0, VK_WHOLE_SIZE, 0);
-	command.fillBuffer(m_camera.buffer, 0, VK_WHOLE_SIZE, 0);
+	command.fillBuffer(m_model->camera.buffer, 0, VK_WHOLE_SIZE, 0);
 	PassBarrier(command);
 	m_clear = false;
 }
@@ -338,7 +319,7 @@ bool Runtime::MakeFlow(vk::CommandBuffer command, const Passes::Sets& sets, cons
 	m_passes.BindFlow(sets, m_guides.Buffer(), m_flow.buffer);
 	m_flow_size = {f.motion.width, f.motion.height};
 	m_flow_made = TitleMotion({f.motion.offset, f.motion.pitch}, {f.depth.offset, f.depth.pitch}, m_flow_size, f.mv_scale,
-	                          sample == Dump::Sample::After ? 2 : 1, Guides::TitleDepthInverted());
+	                          sample == Dump::Sample::After ? 2 : 1, m_guides.TitleDepthInverted());
 	// Measured motion needs the picture MAKO FG interpolates, so its flow comes last. (Not for a held-out sample: that needs the title's
 	// motion over two frames.)
 	const bool measure = m_measure && !m_optical_flow.Failed() && sample == Dump::Sample::None;
@@ -418,8 +399,8 @@ void Runtime::Compose(vk::CommandBuffer command, const Passes::Sets& sets, const
 	} constants {Screen(), flow.w * flow.h, 2, flow, Screen(), t};
 	m_passes.Record(command, sets, Pass::Transport,
 	                {Passes::Storage(output.view), Passes::Whole(m_flow.buffer), m_passes.Sampled(m_images.View(m_history.Older())),
-	                 m_passes.Sampled(m_images.View(m_history.Newer())), Passes::Whole(m_weights.buffer), Passes::Whole(m_mask.buffer),
-	                 Passes::Whole(m_camera.buffer)},
+	                 m_passes.Sampled(m_images.View(m_history.Newer())), Passes::Whole(m_model->weights.buffer), Passes::Whole(m_mask.buffer),
+	                 Passes::Whole(m_model->camera.buffer)},
 	                constants, ScreenGroups(), output.format == kHdr10);
 }
 
@@ -449,8 +430,8 @@ void Runtime::PasteHud(vk::CommandBuffer command, const Passes::Sets& sets, cons
 
 } // namespace
 
-std::unique_ptr<Generator> MakeRuntime(GraphicContext& graphics, CommandScheduler& scheduler, RuntimeSettings settings) {
-	return std::make_unique<Runtime>(graphics, scheduler, std::move(settings));
+std::unique_ptr<Generator> MakeRuntime(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& source, RuntimeSettings settings) {
+	return std::make_unique<Runtime>(graphics, scheduler, errands, source, std::move(settings));
 }
 
 } // namespace Picture::FrameGen::Mako

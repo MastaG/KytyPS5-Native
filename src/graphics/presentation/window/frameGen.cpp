@@ -3,11 +3,26 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/control/makoSwitches.h"
+#include "graphics/picture/framegen/errands.h"
+#include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/window/frameGenSetting.h"
 #include "graphics/presentation/window/presenterFrames.h"
 
-#include <cstdio>
+#include <utility>
+
+namespace Libs::Graphics::FrameGen {
+namespace {
+
+// The running game's, for every generator that reads them.
+constexpr Picture::FrameGen::GuideSource kGuides {.take        = NativeUpscaler::FgTake,
+                                                  .release     = NativeUpscaler::FgRelease,
+                                                  .buffer_fd   = NativeUpscaler::FgBufferFd,
+                                                  .depth_flags = NativeUpscaler::FgDepthFlags,
+                                                  .has_hudless = NativeUpscaler::FgHasHudless};
+
+} // namespace
+} // namespace Libs::Graphics::FrameGen
 
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 
@@ -32,16 +47,10 @@ Kept& TheKept() {
 	return kept;
 }
 
-// With this process's switches (KYTY_FRAMEGEN_*) and the running game's guides.
+// With this process's switches (KYTY_FRAMEGEN_*).
 std::unique_ptr<Picture::FrameGen::Fsr3::Generator> NewFsr3(GraphicContext& graphics) {
-	Kept&                                kept = TheKept();
-	const Picture::FrameGen::Fsr3::Front front {.take        = NativeUpscaler::FgTake,
-	                                            .release     = NativeUpscaler::FgRelease,
-	                                            .buffer_fd   = NativeUpscaler::FgBufferFd,
-	                                            .depth_flags = NativeUpscaler::FgDepthFlags,
-	                                            .has_hudless = NativeUpscaler::FgHasHudless,
-	                                            .running     = NativeUpscaler::FgWorks,
-	                                            .off         = NativeUpscaler::FgBroke};
+	Kept&                                kept  = TheKept();
+	const Picture::FrameGen::Fsr3::Front front {.guides = kGuides, .running = NativeUpscaler::FgWorks, .off = NativeUpscaler::FgBroke};
 	return std::make_unique<Picture::FrameGen::Fsr3::Generator>(graphics, Picture::FrameGen::Fsr3::Setup {kept.settings, front, g_started, &kept.frames_told});
 }
 
@@ -119,37 +128,43 @@ void Generators::KeepOnly(const Grant& grant) {
 	NativeUpscaler::FgLetGo();
 }
 
-void Generators::MakeMako(bool dynamic) {
+Generators::~Generators() {
+	m_mako.reset();
+	if (m_errands != nullptr) m_errands->WaitForAll();
+}
+
+void Generators::MakeMako() {
 	if (MakoSwitches::LocalSelected()) {
-		m_mako = MakoFg::MakeRuntime(m_graphics, m_scheduler, MakoSwitches::ReadRuntimeSettings());
+		m_mako = MakoFg::MakeRuntime(m_graphics, m_scheduler, *m_errands, kGuides, MakoSwitches::ReadRuntimeSettings());
 	} else {
 		auto settings    = MakoSwitches::ReadProgramSettings();
 		settings.host    = MakoModel::HostPath();
 		settings.package = MakoModel::HostPackage();
-		m_mako           = MakoFg::MakeProgram(m_graphics, m_scheduler, std::move(settings));
-	}
-	if (dynamic && !m_mako->CanDynamic()) {
-		std::fprintf(stderr, "[MAKO FG] the dynamic cadence (KYTY_FRAMEGEN=mako_dynamic) needs Kyty's runtime "
-		                     "(MAKO FG variant: a Kyty one): MAKO FG's program generates nothing at it\n");
+		m_mako           = MakoFg::MakeProgram(m_graphics, m_scheduler, *m_errands, std::move(settings));
 	}
 }
 
 bool Generators::Ready(const Grant& grant) {
 	if (m_grant != grant) {
+		if (grant.choice.maker == Maker::Mako && grant.choice.dynamic && !MakoSwitches::LocalSelected()) {
+			NativeUpscaler::FgBroke("MAKO FG's own program has no dynamic mode. Choose another MAKO FG variant for it");
+			return false;
+		}
 		if (!NativeUpscaler::FgHold(grant)) return false;
-		m_grant = grant;
+		m_grant   = grant;
+		m_errands = grant.errands;
 		m_frames.FrameGenBegan();
 		if (grant.choice.maker == Maker::Fsr3) {
 			m_fsr3 = NewFsr3(m_graphics);
 		} else {
-			MakeMako(grant.choice.dynamic);
+			MakeMako();
 		}
 	}
-	return m_mako == nullptr || !m_mako->Failed();
+	return m_mako == nullptr || m_mako->Ready();
 }
 
 bool Generators::WorksDynamic() const {
-	return m_mako != nullptr ? !m_mako->Failed() && m_mako->CanDynamic() : m_fsr3 != nullptr;
+	return m_mako != nullptr ? m_mako->Ready() && m_mako->CanDynamic() : m_fsr3 != nullptr;
 }
 
 void Generators::Retire() {

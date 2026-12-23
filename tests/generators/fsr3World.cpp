@@ -58,11 +58,11 @@ Fsr3World::Fsr3World(Fsr3::Settings settings, long fail_at) {
 	m_setup.settings    = std::move(settings);
 	m_setup.frames_told = &m_frames_told;
 	m_setup.started     = std::chrono::steady_clock::now() - std::chrono::seconds(1);
-	m_setup.front       = {.take        = Take,
-	                       .release     = Release,
-	                       .buffer_fd   = BufferFd,
-	                       .depth_flags = [] { return g_world->depth_flags; },
-	                       .has_hudless = [] { return g_world->title_hudless; },
+	m_setup.front       = {.guides      = {.take        = Take,
+	                                       .release     = Release,
+	                                       .buffer_fd   = BufferFd,
+	                                       .depth_flags = [] { return g_world->depth_flags; },
+	                                       .has_hudless = [] { return g_world->title_hudless; }},
 	                       .running     = [] { g_world->off = false, g_world->why.clear(), g_world->told_running++; },
 	                       .off         = [](const char* why) { g_world->off = true, g_world->why = why, g_world->told_off++; }};
 	Remake();

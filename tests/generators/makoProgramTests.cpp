@@ -2,13 +2,24 @@
 // refuses or ends. What Kyty shares with it is three images of the frame's size, 96 MiB at 4K.
 #include "generators/makoWorld.h"
 #include "generators/standInProgram.h"
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/framegen/mako/hostProcess.h"
 #include "picture/check.h"
 
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <functional>
+#include <future>
+#include <mutex>
+#include <string>
 #include <thread>
 
+#include <sys/resource.h>
+
 using GeneratorTests::MakoWorld;
+using Picture::FrameGen::Mako::HostProcess;
 
 namespace {
 
@@ -25,9 +36,19 @@ void Until(Condition condition) {
 	}
 }
 
-// Failed, and nothing held while the presenter keeps it: it asks a failed generator for no frame and reports no submission any more.
+struct Time { // for what the program is given: stands still until a test moves it
+	Time() {
+		now = 1000;
+		Picture::MonoSetSource([] { return now; });
+	}
+	~Time() { Picture::MonoSetSource(nullptr); }
+	inline static double now = 0;
+};
+
+// Failed, and nothing held once the presenter has let go of it, which it does at its next flip or vblank.
 void CheckOff(MakoWorld& w) {
-	CHECK(w.Get().Failed());
+	CHECK(w.Get().Failed() && !w.Get().Ready());
+	w.Drop();
 	if (FakeVulkan::Living() != 0) std::fprintf(stderr, "left: %s\n", FakeVulkan::Inventory().c_str());
 	CHECK(FakeVulkan::Living() == 0 && StandInProgram::Ended());
 	CheckRules();
@@ -51,9 +72,9 @@ PICTURE_TEST(MakoProgramRuns) {
 	CheckRules();
 }
 
-// Without memory for a context the program refuses it, the usual case on a full board. The presenter does not stand still for it, however long
-// the program takes to clear up.
+// Without memory for a context the program refuses it, the usual case on a full board. Nobody waits until it has cleared up.
 PICTURE_TEST(MakoProgramRefusesAContext) {
+	Time time; // (none goes by)
 	StandInProgram::Prepare({.refuse_open = "no memory", .slow_to_close = true});
 	MakoWorld w(MakoWorld::OwnProgram {});
 	CHECK(!w.Fixed());
@@ -84,11 +105,14 @@ PICTURE_TEST(MakoProgramEndsAtAFrame) {
 // (3 and not 2: with a frame before it, it can be seen here when the timeline has been released.)
 PICTURE_TEST(MakoProgramEndsWithItsAnswer) {
 	for (const int at: {1, 3}) {
-		MakoWorld w(MakoWorld::OwnProgram {});
-		StandInProgram::Prepare({.end_at = at, .then_answer = [&w, at] {
+		MakoWorld         w(MakoWorld::OwnProgram {});
+		std::atomic<bool> seen {false};
+		StandInProgram::Prepare({.end_at = at, .then_answer = [&] {
 			                         Until([&] { return w.Get().Failed() && (at == 1 || FakeVulkan::TimelineLeft()); });
+			                         seen = true;
 		                         }});
 		for (int i = 1; i <= at; i++) CHECK(w.Fixed() == (i > 1 && i < at));
+		Until([&] { return seen.load(); });
 		CheckOff(w);
 	}
 }
@@ -104,6 +128,288 @@ PICTURE_TEST(MakoProgramEndsBeforeItIsAsked) {
 	};
 	CHECK(!w.Fixed());
 	CheckOff(w);
+}
+
+// The process has no file descriptor left while the watch over the program starts.
+PICTURE_TEST(MakoProgramCanAlwaysBeLeft) {
+	StandInProgram::Prepare({});
+	const Picture::FrameGen::Mako::ProgramSettings settings {.host = "stand-in"};
+	HostProcess                                    host(settings);
+	HostProcess::GpuIds                            gpu {};
+	std::string                                    why;
+	std::atomic<bool>                              told {false};
+	FakeVulkan::Uuids(gpu.device, gpu.driver);
+	Until([&] { return host.Start(gpu, &why) == Picture::FrameGen::Mako::Progress::Done; });
+	rlimit files {}, none {};
+	CHECK(getrlimit(RLIMIT_NOFILE, &files) == 0);
+	none = {.rlim_cur = 3, .rlim_max = files.rlim_max}; // (0 to 2 are open; poll wants as many as it is given)
+	CHECK(setrlimit(RLIMIT_NOFILE, &none) == 0);
+	host.Watch([&] { told = true; }, [] {});
+	CHECK(setrlimit(RLIMIT_NOFILE, &files) == 0);
+	auto stopped = std::async(std::launch::async, [&] { host.Stop(); });
+	CHECK(stopped.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+	CHECK(StandInProgram::Ended() && !told);
+	StandInProgram::Leave();
+}
+
+// ---- What takes long is done where the stage's thread does errands: PRESENT makes the generator, gives it frames and leaves it meanwhile.
+
+namespace {
+template <class Call>
+void AtOnce(Call call) {
+	const auto since = std::chrono::steady_clock::now();
+	call();
+	CHECK(std::chrono::steady_clock::now() - since < std::chrono::milliseconds(200)); // (some checkers make it slow)
+}
+} // namespace
+
+PICTURE_TEST(MakoProgramStartsAsAnErrand) {
+	StandInProgram::Prepare({});
+	MakoWorld w(MakoWorld::OwnProgram {});
+	w.at_once = true;
+	CHECK(!w.Get().Ready() && !w.Get().Failed() && !w.Fixed() && FakeVulkan::Calls() == 0);
+	w.Settle();
+	const long started = FakeVulkan::Calls();
+	CHECK(w.Get().Ready() && !w.Fixed() && !w.Get().Ready() && FakeVulkan::Calls() == started); // a frame, and so a context to open
+	w.Settle();
+	CHECK(w.Get().Ready() && FakeVulkan::Living("Image") == 3 && !w.Fixed() && w.Fixed() && FakeVulkan::Living("Image") == 3);
+	w.size = {2560, 1440};
+	CHECK(!w.Fixed() && !w.Get().Ready() && FakeVulkan::Living("Image") == 3); // the old images are not freed here either
+	w.Settle();
+	CHECK(w.Get().Ready() && FakeVulkan::Living("Image") == 3 && !w.Fixed() && w.Fixed());
+}
+
+// It answers nothing at some point of its start. Kyty gives up when its time is over; a player who leaves it before does not wait.
+PICTURE_TEST(MakoProgramThatDoesNotStart) {
+	using StandInProgram::Mute;
+	const struct {
+		StandInProgram::Behaviour how;
+		double                    given;
+	} cases[] = {{{.in_front = true}, 10}, {{.mute = Mute::Hello}, 120}, {{.mute = Mute::Open}, 120}};
+	for (const auto& c: cases) {
+		for (const bool leave: {false, true}) {
+			Time time;
+			StandInProgram::Prepare(c.how);
+			MakoWorld w(MakoWorld::OwnProgram {});
+			w.at_once = true;
+			if (c.how.mute == Mute::Open) {
+				w.Settle();
+				AtOnce([&] { CHECK(!w.Fixed()); });
+			}
+			w.Turns(20);
+			AtOnce([&] { CHECK(!w.Get().Ready() && !w.Get().Failed() && !w.Fixed()); });
+			if (leave) {
+				AtOnce([&] { w.Drop(); });
+			} else {
+				Time::now += c.given - 1;
+				w.Turns(20);
+				CHECK(!w.Get().Failed());
+				Time::now += 2;
+				w.Turns(20);
+				CheckOff(w);
+			}
+			CHECK(StandInProgram::Ended() && StandInProgram::Killed() == c.how.in_front && FakeVulkan::Living() == 0);
+		}
+	}
+}
+
+// It does not close its context: at another size, or at the end. It gets its 3 s from the stage's thread, and PRESENT goes on.
+PICTURE_TEST(MakoProgramSlowToClose) {
+	for (const bool at_the_end: {false, true}) {
+		Time time;
+		StandInProgram::Prepare({.slow_to_close = true});
+		MakoWorld w(MakoWorld::OwnProgram {});
+		CHECK(!w.Fixed());
+		Time::now += 0.03;
+		CHECK(w.Fixed());
+		w.at_once = true;
+		if (at_the_end) {
+			AtOnce([&] { w.Leave(); });
+		} else {
+			w.size = {2560, 1440};
+			AtOnce([&] { CHECK(!w.Fixed() && !w.Get().Ready()); });
+		}
+		w.Turns(20);
+		CHECK(FakeVulkan::Living("Image") == 3 && !w.Settled());
+		Time::now += 3.5;
+		w.Turns(3);
+		CHECK(FakeVulkan::Living("Image") == 0); // no other context is opened with one that did not
+		if (!at_the_end) CheckOff(w);
+		CHECK(w.Settled() && FakeVulkan::Living() == 0);
+	}
+}
+
+// The end comes while the GPU has yet to do PRESENT's last work with the shared images: they stay until it has.
+PICTURE_TEST(MakoProgramEndsAfterTheGpu) {
+	StandInProgram::Prepare({});
+	MakoWorld w(MakoWorld::OwnProgram {});
+	CHECK(!w.Fixed() && w.Fixed());
+	auto& books   = GeneratorTests::TheBooks();
+	books.behind  = 100;
+	books.goes_on = false;
+	books.done    = 0;
+	w.Leave();
+	w.Turns(20);
+	CHECK(!w.Settled() && FakeVulkan::Living("Image") == 3 && books.waits.empty());
+	books.done = books.tick.load();
+	w.Turns(1);
+	CHECK(w.Settled() && FakeVulkan::Living() == 0 && books.waits.empty());
+}
+
+// ---- For each frame PRESENT waits for the program's answer, but not for long.
+
+namespace {
+struct Gate { // the program stands before it until the test lets it through
+	void Open() {
+		std::lock_guard lock(mutex);
+		open = true;
+		opened.notify_all();
+	}
+	void Pass() {
+		std::unique_lock lock(mutex);
+		opened.wait(lock, [&] { return open; });
+	}
+	std::mutex              mutex;
+	std::condition_variable opened;
+	bool                    open = false;
+};
+double Took(const std::function<void()>& call) { // seconds
+	const auto since = std::chrono::steady_clock::now();
+	call();
+	return std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count();
+}
+} // namespace
+
+PICTURE_TEST(MakoProgramAnswersLate) {
+	Gate answer, frame;
+	StandInProgram::Prepare({.before_answer = [&](int n, bool) { return n == 3 ? answer.Pass() : void(); },
+	                         .before_signal = [&](int n) { return n == 3 ? frame.Pass() : void(); }});
+	MakoWorld w(MakoWorld::OwnProgram {});
+	CHECK(!w.Fixed() && w.Fixed());
+	w.at_once         = true;
+	const double once = Took([&] { CHECK(!w.Fixed()); });
+	CHECK(once > 0.09 && once < 0.6);
+	const auto given = GeneratorTests::TheBooks().frame;
+	const auto alone = [&] { // the game's frames, and nobody waits
+		AtOnce([&] {
+			for (int i = 0; i < 20; i++) CHECK(!w.Fixed());
+		});
+		w.Turns(5);
+		return !w.Get().Ready() && !w.Get().Failed() && GeneratorTests::TheBooks().frame == given;
+	};
+	CHECK(alone() && alone());
+	answer.Open();
+	w.Turns(20);
+	CHECK(alone()); // the frame it speaks of is not there: the program still reads the last two
+	frame.Open();
+	Until([&] { return w.Turns(1), w.Get().Ready(); });
+	CHECK(!w.Fixed() && w.Fixed() && w.Fixed()); // from a new history
+	CheckRules();
+}
+
+PICTURE_TEST(MakoProgramHangs) { // at the start of a history, at a frame, or before it has made one it has promised; the player leaves it, or not
+	for (const int at: {1, 2, 3}) {
+		for (const bool leave: {false, true}) {
+			Time time;
+			Gate gate;
+			if (at == 3) {
+				StandInProgram::Prepare({.before_answer = [](int n, bool) { std::this_thread::sleep_for(std::chrono::milliseconds(n == 2 ? 200 : 0)); },
+				                         .before_signal = [&](int) { gate.Pass(); }});
+			} else {
+				StandInProgram::Prepare({.before_answer = [&](int n, bool) { return n == at ? gate.Pass() : void(); }});
+			}
+			MakoWorld    w(MakoWorld::OwnProgram {});
+			const double all = Took([&] {
+				w.Settle();
+				w.at_once = at == 1;
+				CHECK(!w.Fixed()); // the context is opened, and but for the first case a history begun
+				w.Settle();
+				w.at_once = true;
+				Time::now += 0.03;
+				CHECK(!w.Fixed());
+			});
+			CHECK(all < 1);
+			if (leave) AtOnce([&] { w.Leave(); });
+			w.Turns(1);
+			Time::now += 2.9;
+			w.Turns(300);
+			if (!leave) CHECK(!w.Get().Failed());
+			CHECK(!w.Settled() && FakeVulkan::Living("Image") == 3);
+			Time::now += 0.2;
+			w.Turns(5);
+			if (!leave) CHECK(w.Get().Failed());
+			if (!leave) AtOnce([&] { w.Leave(); });
+			w.Turns(5);
+			CHECK(w.Settled() && FakeVulkan::Living() == 0);
+			gate.Open();
+			CHECK(StandInProgram::Ended());
+			CheckRules();
+		}
+	}
+}
+
+PICTURE_TEST(MakoProgramBreaksAPromise) { // it answered in time, PRESENT's queue waits for the frame, and nobody asks the program for another
+	StandInProgram::Prepare({.promises_at = 3});
+	MakoWorld w(MakoWorld::OwnProgram {});
+	CHECK(!w.Fixed() && w.Fixed() && w.Fixed());
+	const auto since = std::chrono::steady_clock::now();
+	CHECK(!FakeVulkan::AllSignalled() && !w.Get().Failed());
+	Until([] { return FakeVulkan::AllSignalled(); });
+	const auto stood = std::chrono::steady_clock::now() - since;
+	CHECK(stood > std::chrono::milliseconds(2400) && stood < std::chrono::milliseconds(4500));
+	CheckOff(w);
+}
+
+// Some of its answers take longer than PRESENT waits. After three of them without a frame answered in time it is given up, however quickly it takes
+// a history's first input, which makes it no work and comes after every late answer.
+PICTURE_TEST(MakoProgramCrawls) {
+	struct Result {
+		bool failed;
+		int  late, made;
+	};
+	const auto play = [](bool (*is_late)(int, bool)) {
+		std::atomic<int> late {0};
+		StandInProgram::Prepare({.before_answer = [&late, is_late](int n, bool prime) {
+			if (!is_late(n, prime)) return;
+			late++;
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		}});
+		MakoWorld w(MakoWorld::OwnProgram {});
+		int       made = 0;
+		for (int i = 0; i < 16 && !w.Get().Failed(); i++) made += w.Fixed() ? 1 : 0;
+		const bool failed = w.Get().Failed();
+		w.Drop();
+		return Result {failed, late, made};
+	};
+	const auto always = play([](int, bool) { return true; });
+	CHECK(always.failed && always.late == 3 && always.made == 0);
+	const auto at_frames = play([](int, bool prime) { return !prime; });
+	CHECK(at_frames.failed && at_frames.late == 3 && at_frames.made == 0);
+	const auto at_some_primes = play([](int n, bool) { return n % 3 != 0; }); // (it never comes to a frame)
+	CHECK(at_some_primes.failed && at_some_primes.late == 3 && at_some_primes.made == 0);
+	const auto twice_and_not_again = play([](int n, bool) { return n % 5 == 2 || n % 5 == 4; }); // prime, late, prime, late, prime, a frame in time
+	CHECK(!twice_and_not_again.failed && twice_and_not_again.late > 3 && twice_and_not_again.made > 1);
+}
+
+PICTURE_TEST(MakoProgramOnItsThreads) { // PRESENT, and the stage's thread with the errands. For the thread checker
+	StandInProgram::Prepare({});
+	MakoWorld w(MakoWorld::OwnProgram {});
+	w.at_once = true;
+	std::atomic<bool> left {false};
+	std::thread       stage([&] {
+        while (!left.load() || !w.Settled()) w.Turns(1);
+    });
+	int made = 0;
+	for (int i = 0; i < 400; i++) {
+		if (i % 100 == 0) w.size = i % 200 == 0 ? vk::Extent2D {2560, 1440} : vk::Extent2D {3840, 2160};
+		made += w.Fixed() ? 1 : 0;
+		std::this_thread::sleep_for(std::chrono::microseconds(500));
+	}
+	w.Leave();
+	left = true;
+	stage.join();
+	CHECK(made > 40 && FakeVulkan::Living() == 0);
+	CheckRules();
 }
 
 // Whatever Kyty cannot make for it.

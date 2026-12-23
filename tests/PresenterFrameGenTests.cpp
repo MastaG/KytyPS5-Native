@@ -5,6 +5,8 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/control/makoVariant.h"
+#include "graphics/picture/framegen/errands.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/frameGenPresenter.h"
@@ -37,6 +39,7 @@ using Picture::FrameGen::Grant;
 using Picture::FrameGen::Maker;
 using Picture::FrameGen::PaceMode;
 using Picture::FrameGen::PaceSettings;
+namespace MakoVariant = Picture::Control::MakoVariant;
 
 namespace {
 const char* g_case = "";
@@ -46,6 +49,8 @@ int         g_seed = 0;
 	std::exit(1);
 }
 #define CHECK(CONDITION) ((CONDITION) ? void() : Fail(__LINE__, #CONDITION))
+
+Picture::FrameGen::Errands g_errands {[] {}}; // (these generators leave none)
 
 // All that the presenter's code touches.
 struct World {
@@ -61,8 +66,10 @@ struct World {
 	uint32_t grants     = 0;
 	int      generators = 0, made = 0, refuse = 0 /* percent of the frames a generator refuses */;
 	bool     held = false, revoked = false; // revoked: the grant ends between being read and a generator being made
-	bool     ended = false;                 // MAKO FG's program, by itself
+	bool     ended = false;                 // MAKO FG's generator, by itself
+	bool     ready = true;                  // MAKO FG's generator is there, not still starting
 	int      losses = 0;                    // how often the stage was told
+	std::string broke;                      // why nothing comes, as the stage is told
 	int      spare_frames = 0;              // how often the pool was told that frame generation has begun, and not that it has ended
 	std::vector<Picture::Size> sizes;       // of the shown frames, as the stage is told
 	Picture::Size              largest;     // that it has room for; 0 x 0: any
@@ -90,7 +97,7 @@ struct World {
 	uint64_t            ahead   = 0; // the frame whose image is drawn already
 
 	bool Chance(int percent) { return static_cast<int>(random() % 100) < percent; }
-	void Allow(const Choice& c) { grant = {c, c.maker == Maker::None ? 0 : ++grants}; }
+	void Allow(const Choice& c) { grant = c.maker == Maker::None ? Grant {} : Grant {c, ++grants, &g_errands}; }
 };
 World g;
 alignas(64) char g_scheduler[sizeof(CommandScheduler)], g_command[sizeof(CommandBuffer)], g_pool[sizeof(FramePool)]; // (named, never looked into)
@@ -151,7 +158,7 @@ void FgLetGo() {
 }
 void     FgWorked() {}
 void     FgWorks() {}
-void     FgBroke(const char*) {}
+void     FgBroke(const char* why) { g.broke = why; }
 void     FgLost(const Grant& grant) {
 	CHECK(g.generators == 1);
 	if (grant != g.grant) return;
@@ -256,14 +263,22 @@ struct Fake final: Generator {
 	Counted counted;
 	bool    reset = true;
 	[[nodiscard]] bool Failed() const override { return g.ended; }
+	[[nodiscard]] bool Ready() const override { return g.ready && !g.ended; }
 	void               Reset() override { reset = true; }
-	bool               RecordInput(vk::CommandBuffer, const FrameRef&, SubmitInfo*) override { return true; }
+	bool               RecordInput(vk::CommandBuffer, const FrameRef&, SubmitInfo*) override {
+		CHECK(Ready());
+		return true;
+	}
 	bool               Schedule() override { return !g.ended && !g.Chance(g.refuse); }
 	void               RecordOutput(vk::CommandBuffer, const FrameRef&, SubmitInfo*) override {}
 	void               Submitted(uint64_t) override {}
 	[[nodiscard]] bool CanDynamic() const override { return true; }
-	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override { return GuidesOf(out, boundary); }
+	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override {
+		CHECK(Ready());
+		return GuidesOf(out, boundary);
+	}
 	bool               RecordInputDynamic(vk::CommandBuffer, const FrameRef&, const GuideFrame* guides) override {
+		CHECK(Ready());
 		if (guides != nullptr) {
 			Read(guides->set);
 			g.resets += std::exchange(reset, false) ? 1 : 0;
@@ -272,8 +287,8 @@ struct Fake final: Generator {
 	}
 	void RecordOutputAt(vk::CommandBuffer, const FrameRef&, float) override {}
 };
-std::unique_ptr<Generator> MakeProgram(GraphicContext&, Libs::Graphics::CommandScheduler&, ProgramSettings) { return std::make_unique<Fake>(); }
-std::unique_ptr<Generator> MakeRuntime(GraphicContext&, Libs::Graphics::CommandScheduler&, RuntimeSettings) { return std::make_unique<Fake>(); }
+std::unique_ptr<Generator> MakeProgram(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, ProgramSettings) { return std::make_unique<Fake>(); }
+std::unique_ptr<Generator> MakeRuntime(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, const GuideSource&, RuntimeSettings) { return std::make_unique<Fake>(); }
 } // namespace Picture::FrameGen::Mako
 
 namespace {
@@ -350,6 +365,7 @@ void AnyDisplay(int seed) {
 	for (int step = 0; step < 1500; step++) {
 		if (g.Chance(rare)) g.Allow(kChoices[g.random() % 5]);
 		if (g.Chance(rare)) g.now += 0.3; // a stall
+		if (g.Chance(rare)) g.ready = !g.ready;
 		if (g.Chance(rare)) side.Clear();
 		for (; g.now >= next_frame; next_frame = std::max(next_frame + interval, g.now - interval)) {
 			if (flips.size() < 2) flips.push_back(&side.NewFrame());
@@ -858,6 +874,64 @@ void GeneratorThatEnds() {
 		}
 	}
 }
+// ---- A generator that is not there yet: the game's frames are shown as they come, each at its flip, until it is ----
+void GeneratorThatStarts() {
+	for (const Choice& choice: {Choice {Maker::Mako}, Choice {Maker::Mako, true}}) {
+		Begin("GeneratorThatStarts", 0, choice);
+		g.ready = false;
+		Side       side;
+		const auto flips = [&](int n) {
+			for (int i = 0; i < n; i++) {
+				g.now += 1.0 / 30;
+				side.Flip(side.NewFrame());
+				(void)side.framegen.Vblank();
+				g.now += 1.0 / 60;
+				(void)side.framegen.ShowPending();
+				(void)side.framegen.Vblank();
+			}
+		};
+		flips(100);
+		CHECK(g.generators == 1 && g.made == 1 && g.losses == 0 && g.shown_generated == 0 && g.shown.size() >= 98 && g.sets.empty());
+		if (!choice.dynamic) CHECK(!side.framegen.HoldsReal()); // none waits for a picture that nobody makes
+		g.ready = true;
+		flips(20);
+		CHECK(g.made == 1 && g.shown_generated >= 10);
+		const int before = g.shown_generated;
+		g.ready          = false; // it waits for its program
+		flips(20);
+		CHECK(g.shown_generated <= before + 2 && g.losses == 0);
+		g.Allow({});
+		side.Clear();
+	}
+}
+// ---- MAKO FG's own program makes only the frame halfway: it is not started for the dynamic cadence, and the player reads why nothing comes ----
+void ProgramThatIsNotDynamic() {
+	Begin("ProgramThatIsNotDynamic", 0, {Maker::Mako, true});
+	MakoVariant::SetCurrent(MakoVariant::Kind::Program);
+	Side       side;
+	const auto flips = [&] {
+		for (int i = 0; i < 20; i++) {
+			g.now += 1.0 / 30;
+			side.Flip(side.NewFrame());
+			(void)side.framegen.Vblank();
+		}
+	};
+	flips();
+	CHECK(g.made == 0 && !g.held && !g.broke.empty() && g.shown_generated == 0 && g.shown.size() >= 18 && g.sets.empty());
+	g.broke.clear();
+	g.Allow({Maker::Mako});
+	flips();
+	CHECK(g.made == 1 && g.broke.empty());
+	g.Allow({Maker::Fsr3, true}); // (the variant is of no concern to it)
+	flips();
+	CHECK(g.made == 2 && g.broke.empty());
+	MakoVariant::SetCurrent(MakoVariant::Kind::Flow);
+	g.Allow({Maker::Mako, true, 1});
+	flips();
+	CHECK(g.made == 3 && g.broke.empty());
+	g.Allow({});
+	side.Clear();
+}
 // ---- The stage hears of another size before a generator gets a frame of it, and once ----
 void FramesOfAnotherSize() {
 	for (const Choice& choice: kChoices) {
@@ -922,6 +996,8 @@ int main() {
 	GeneratorThatMakesNothing();
 	GrantThatEnds();
 	GeneratorThatEnds();
+	GeneratorThatStarts();
+	ProgramThatIsNotDynamic();
 	FramesOfAnotherSize();
 	VblanksBeforeTheDynamicCadence();
 	std::printf("PresenterFrameGenTests: ok\n");

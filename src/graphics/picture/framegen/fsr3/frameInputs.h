@@ -33,7 +33,7 @@ public:
 	vk::Image         WithoutHudOfSize(vk::Extent2D size) const; // this frame's, for a dump: before it was scaled or after; null: none of that size
 
 private:
-	bool CopyWithoutHud(vk::CommandBuffer command, vk::Buffer buffer, vk::Extent2D size, const NativeUpscaler::FgPlane& plane);
+	bool CopyWithoutHud(vk::CommandBuffer command, vk::Buffer buffer, vk::Extent2D size, const GuidePlane& plane);
 
 	GraphicContext& g;
 	const Settings& settings;
