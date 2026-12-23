@@ -457,6 +457,14 @@ struct TargetWatch {
 			pushed = false;
 		}
 	}
+	// The ring goes on behind packets nobody walked: which targets are set is not known until the next that is. A draw before that is not told,
+	// rather than told of a target that may be long gone.
+	void Forget() {
+		now    = {};
+		pushed = false;
+		look   = 0xffu;
+		fresh  = true;
+	}
 	void Copy(uint64_t va, uint64_t lo, uint64_t bytes) {
 		if (copy && lo < to && from < lo + bytes) {
 			copy(va, run, lo, lo + bytes);

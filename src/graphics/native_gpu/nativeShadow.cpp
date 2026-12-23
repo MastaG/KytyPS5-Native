@@ -2693,7 +2693,10 @@ public:
 	bool ScanShadowPartOpen() { return m_scan_shadow.PartOpen(); }
 	uint64_t ScanShadowTakeMark() { return m_scan_shadow.TakeMark(); }
 	void     ScanShadowFinished(uint64_t mark) { m_scan_shadow.Finished(mark); }
-	void ScanShadowPartAbandon() { m_scan_shadow.PartAbandon(); }
+	void ScanShadowPartAbandon() {
+		if (m_scan_shadow.PartOpen()) m_ledger_watch.Forget(); // (KYTY_FRAME_LEDGER: the rest of the buffer is not walked)
+		m_scan_shadow.PartAbandon();
+	}
 	// KYTY_NATIVE_GPU_PASSTHROUGH_PARTS=1 (G69, superkeka's streamed DCBs; default off): a graphics buffer the passthrough
 	// takes goes to the CP in parts while the scan reads on: whenever the CP has run out of the stream, the part planned so
 	// far is laid out, translated and handed over (Worker::PassthroughParts). Needs the chunk stream (CHUNK_STREAM not 0).

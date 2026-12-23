@@ -15,6 +15,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace SF = Libs::Graphics::NativeGpu::SafeForms;
@@ -691,6 +692,22 @@ void TestWatch() {
 			Check(seen == std::vector<Copied> {{0x400000u, 0x2400000u}, {0x7ffffcu, 0x800004u}, {0x600000u, 0x600040u}}, "watch: the CP's writes into the display");
 			Check(at.size() == 3 && at[0] == kTop + 4ull * (7 + Draw().size()), "watch: where they are");
 		}
+	}
+	{ // The scan is given up in the middle of a buffer: the targets from before it are not taken for the ones after it.
+		uint32_t        draws = 0;
+		SF::TargetWatch watch;
+		watch.display = [](const uint64_t(&)[8]) { return 1u; };
+		watch.draw    = [&](uint64_t, uint32_t, const uint64_t(&)[8]) { draws++; };
+		watch.Begin(0x500000u, 0x800000u);
+		const auto run = [&](const std::vector<uint32_t>& buf) {
+			Scan s(true);
+			s.opt.watch = &watch;
+			s.Run(buf);
+			return std::exchange(draws, 0u);
+		};
+		Check(run(Cat({target(0x5000u), Draw(), state(1)})) == 1 && run(Draw()) == 1, "watch: a target lasts from buffer to buffer");
+		watch.Forget();
+		Check(run(Draw()) == 0 && run(Cat({state(2), Draw()})) == 0 && run(Cat({target(0x5000u), Draw()})) == 1, "watch: known again when it is set again");
 	}
 	{ // A buffer cut at a stop: what follows is the next job's, told when that is walked.
 		uint32_t        draws = 0;
