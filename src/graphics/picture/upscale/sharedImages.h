@@ -40,8 +40,7 @@ public:
 	std::optional<Textures> Import(ImageFiles&& files, const ImageLayout& layout, bool keep_output);
 	// The output image, to ask the kernel for the fence of the job that writes it; -1: not kept.
 	[[nodiscard]] int OutputFile() const { return output_.Get(); }
-	void              Discard(); // of a start that failed: the GPU has never seen them
-	void              Drop();    // of a server that stops: freed now, or once the GPU is done with them
+	void              Drop(); // of a server that stops: freed now, or once the GPU is done with them
 	void              Reap() { Reap(0); } // frees what Drop left and the GPU is done with now
 
 	// Notes frame `id` as the latest of this kind that uses the images, and answers where the GPU writes the id at the end of that work. 0:
@@ -57,7 +56,9 @@ private:
 	};
 	static constexpr double kLongestSec = 10.0, kImportWaitSec = 2.0;
 
+	void                      FreeNow();
 	void                      Reap(double wait_sec);
+	bool                      FreeLeft(bool even_if_read);
 	[[nodiscard]] uint32_t    Done(size_t reader) const;
 	[[nodiscard]] bool        Passed(const Marks& last) const;
 	[[nodiscard]] std::string MarksJson(const Marks& last) const;
@@ -70,8 +71,8 @@ private:
 
 	std::array<std::atomic<uint32_t>, static_cast<size_t>(Reader::Count)> last_ {};
 
-	std::mutex          left_mutex_; // held while they are freed: once an importer finds none, the addresses are free
-	std::optional<Left> left_;       // of the last server. There are no more: an import comes only after they have gone.
+	std::mutex          left_mutex_;
+	std::optional<Left> left_; // of the last server; without handles while a thread is freeing them. There are no more: an import waits for their end.
 };
 
 } // namespace Picture::Upscale

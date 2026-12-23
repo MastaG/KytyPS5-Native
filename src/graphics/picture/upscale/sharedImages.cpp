@@ -21,7 +21,7 @@ std::optional<SharedImages::Textures> SharedImages::Import(ImageFiles&& files, c
 		const Gpu::LinearPlane& p     = layout.plane[i];
 		const auto              image = ops_.import(files.file[i].Get(), kBase + i * Gpu::kImportRoom, files.bytes[i], p.format, p.w, p.h);
 		if (!image) {
-			Discard();
+			FreeNow();
 			return std::nullopt;
 		}
 		handles_.push_back(image->handle);
@@ -31,7 +31,7 @@ std::optional<SharedImages::Textures> SharedImages::Import(ImageFiles&& files, c
 	return out; // (the other files are closed: the mapping holds the memory)
 }
 
-void SharedImages::Discard() {
+void SharedImages::FreeNow() {
 	output_.Reset();
 	if (!handles_.empty()) ops_.free(handles_);
 	handles_.clear();
@@ -39,7 +39,7 @@ void SharedImages::Discard() {
 
 void SharedImages::Drop() {
 	if (!defer_ || handles_.empty()) {
-		Discard();
+		FreeNow();
 		return;
 	}
 	Left set {.handles = std::move(handles_), .since = MonoSec()};
@@ -60,21 +60,29 @@ void SharedImages::Drop() {
 void SharedImages::Reap(double wait_sec) {
 	if (!defer_) return;
 	const double began = MonoSec();
-	for (;;) {
-		{
-			std::lock_guard lock(left_mutex_);
-			if (!left_) return;
-			const double now    = MonoSec();
-			const bool   passed = Passed(left_->last), forced = now - left_->since > kLongestSec || (wait_sec > 0 && now - began >= wait_sec);
-			if (passed || forced) {
-				ops_.free(left_->handles);
-				LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":%.0f,\"evicted\":%d,%s}", (now - left_->since) * 1e3, passed ? 0 : 1, MarksJson(left_->last).c_str());
-				left_.reset();
-			}
-			if (!left_ || wait_sec <= 0) return;
-		}
-		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	while (!FreeLeft(wait_sec > 0 && MonoSec() - began >= wait_sec) && wait_sec > 0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+}
+
+// Frees what is left when nobody reads it, or it has waited too long, or anyway. True: nothing is left, and the addresses are free.
+bool SharedImages::FreeLeft(bool even_if_read) {
+	Left   set;
+	double waited = 0;
+	bool   passed = false;
+	{
+		std::lock_guard lock(left_mutex_);
+		if (!left_) return true;
+		if (left_->handles.empty()) return false; // the other thread is at it
+		waited = MonoSec() - left_->since;
+		passed = Passed(left_->last);
+		if (!passed && !even_if_read && waited <= kLongestSec) return false;
+		set.last = left_->last;
+		set.handles.swap(left_->handles);
 	}
+	ops_.free(set.handles);
+	LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":%.0f,\"evicted\":%d,%s}", waited * 1e3, passed ? 0 : 1, MarksJson(set.last).c_str());
+	std::lock_guard lock(left_mutex_);
+	left_.reset();
+	return true;
 }
 
 uint64_t SharedImages::Mark(Reader reader, uint64_t id) {

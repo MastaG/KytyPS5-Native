@@ -4,8 +4,13 @@
 #include "picture/fakeKfd.h"
 #include "picture/fakeServer.h"
 
+#include <functional>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
+
+#include <sys/stat.h>
 
 using namespace Picture;
 using namespace Picture::Upscale;
@@ -20,6 +25,7 @@ struct Board {
 	std::vector<uint64_t> at;    // of each image mapped
 	std::vector<uint64_t> freed; // handles, in order
 	uint64_t              refuses = 0; // this one is not mapped
+	std::function<void()> while_freeing;
 
 	static Board& The() {
 		static Board one;
@@ -34,9 +40,17 @@ struct Board {
 			        The().at.push_back(va);
 			        return Gpu::Imported {The().at.size(), Gpu::LinearTexture(va, w, h, format)};
 		        },
-		        [](std::span<const uint64_t> handles) { The().freed.insert(The().freed.end(), handles.begin(), handles.end()); }};
+		        [](std::span<const uint64_t> handles) {
+			        if (const auto also = std::exchange(The().while_freeing, nullptr)) also();
+			        The().freed.insert(The().freed.end(), handles.begin(), handles.end());
+		        }};
 	}
 };
+
+ino_t FileOf(int fd) { // which file it is, whatever its number here
+	struct stat s {};
+	return fstat(fd, &s) == 0 ? s.st_ino : 0;
+}
 
 struct Fixture {
 	explicit Fixture(bool defer = true, bool open = true): images(page, Board::Ops(), defer) {
@@ -57,12 +71,14 @@ struct Fixture {
 			files.file[i]  = OwnedFd(memfd_create("picture-test-image", MFD_CLOEXEC));
 			files.bytes[i] = 0x1000u * (i + 1);
 		}
+		output = FileOf(files.file[Wire::kOutput].Get());
 		return images.Import(std::move(files), SomeLayout(), keep_output);
 	}
 	void Done(Reader reader, uint32_t id) { *page.Table(Gpu::SetId::RefDone, static_cast<uint32_t>(reader)) = id; } // (the GPU writes it)
 
 	Gpu::ControlPage page;
 	SharedImages     images;
+	ino_t            output = 0; // the file of the last output image
 };
 std::vector<uint64_t> UpTo(uint64_t last, uint64_t first = 1) {
 	std::vector<uint64_t> v;
@@ -82,8 +98,8 @@ PICTURE_TEST(ImagesImport) {
 	f.images.Drop();
 	CHECK(Board::The().freed.size() == 6);
 
-	CHECK(f.Import(true) && f.images.OutputFile() >= 0 && PictureTests::OpenFiles() == files + 1);
-	f.images.Discard();
+	CHECK(f.Import(true) && f.output != 0 && FileOf(f.images.OutputFile()) == f.output && PictureTests::OpenFiles() == files + 1);
+	f.images.Drop();
 	CHECK(Board::The().freed == UpTo(12) && f.images.OutputFile() == -1 && PictureTests::OpenFiles() == files);
 
 	Board::Ops();
@@ -130,6 +146,26 @@ PICTURE_TEST(ImagesWaitForTheirReaders) {
 	CHECK(f.Import().has_value());
 	f.images.Drop(); // all have passed already
 	CHECK(Board::The().freed == UpTo(12) && g_log.back() == "{\"event\":\"hlx_deferred_free\",\"ms\":0,\"evicted\":0,\"ref\":[8,0,9,0],\"done\":[8,0,9,0]}");
+}
+
+// The kernel takes its time to free them. Another look at them meanwhile neither waits nor frees them again, and new images, which go to the same
+// addresses, wait for the end of it.
+PICTURE_TEST(ImagesAreFreedOnce) {
+	Fixture f;
+	CHECK(f.Import().has_value());
+	f.images.Mark(Reader::Graphics, 5);
+	f.images.Drop();
+	f.Done(Reader::Graphics, 5);
+	std::thread start;
+	Board::The().while_freeing = [&] {
+		f.images.Reap();
+		start = std::thread([&f] { CHECK(f.Import().has_value()); });
+		std::this_thread::sleep_for(std::chrono::milliseconds(30));
+		CHECK(Board::The().at.size() == 6);
+	};
+	f.images.Reap();
+	start.join();
+	CHECK(Board::The().freed == UpTo(6) && Board::The().at.size() == 12);
 }
 
 PICTURE_TEST(ImagesFrameIdsWrap) {
