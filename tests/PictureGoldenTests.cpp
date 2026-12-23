@@ -289,8 +289,14 @@ void Fsr3MisfitStandIn() {
 	g.Start(508);
 	g.images[1] = Tex(3840, 2160, kR16f, kDepthVa);
 	g.Play(61, "the depth image has another format, and the game's FSR 3 has no memory: the scene is stretched");
+	for (uint64_t n = 62; n < 181; n++) {
+		NextFrame();
+		g.Record(n);
+		Unrecorded([&] { g.Translate(n); });
+	}
+	MenuLooks(); // it lasts: what runs is not the game's upscaler either
 	g.Inputs(3840, 2160);
-	g.Play(62, "one that fits");
+	g.Play(181, "one that fits");
 }
 void Fsr3MisfitLasts() {
 	Fsr3Game g;

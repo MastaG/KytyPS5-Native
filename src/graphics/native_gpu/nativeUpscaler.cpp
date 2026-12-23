@@ -2028,7 +2028,7 @@ bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool rea
 	FrameFit fit;
 	if (f.takes && mode == Mode::Hlx) {
 		fit    = FitNow(*s);
-		f.fits = fit.ok; // (new for a packet alone: Decide has seen the others)
+		f.fits = fit.ok; // (Decide has asked the same for a frame of passes; for a packet nobody has)
 		choice = ChooseWriter(f);
 	}
 	out->id       = s->id;
