@@ -11,6 +11,7 @@ PICTURE_TEST(UpscalersThatStandIn) {
 		CHECK(d.comes == Library::InSomeReleases && other.comes == Library::WithTheHelper); // (one that can be missing itself is no help)
 		CHECK(d.server == other.server && d.backend == other.backend && d.argument == other.argument && d.library != other.library);
 		CHECK(d.told_encoded == other.told_encoded && d.tonemapped == other.tonemapped && d.on_vulkan == other.on_vulkan);
+		CHECK(d.per_size == other.per_size);
 	}
 	CHECK(Of(Kind::HlxFull).stand_in == Kind::Hlx);
 }

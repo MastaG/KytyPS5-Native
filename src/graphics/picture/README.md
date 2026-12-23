@@ -129,7 +129,8 @@ One that runs in the Wine helper has to bring:
   run script's work. `argument` is its place on the helper's command line; HLX FSR 4's and HLX DLSS's are 0 and 1, and today's helper takes no third.
 - A number in `Wire::Backend` (`upscale/wire.h`) and in the helper's own copies of it, and in the helper the code that serves frames with that number.
 - Nothing about the game: every upscaler gets the same six images and numbers (`wire.h`), a render size that can change with each frame up to the size of
-  the images, HDR and the depth's kind as FidelityFX's creation flags. What two of them need differently is in the entry: `told_encoded`, `tonemapped`.
+  the images, HDR and the depth's kind as FidelityFX's creation flags. What two of them need differently is in the entry: `told_encoded`, `tonemapped`, and `per_size`
+  for a network that is built again for each size.
 - An answer when memory is short (`kStatusNoRoom`), so that the player reads that and not "it could not start".
 
 One that runs in this process is a folder under `upscale/` with a server for `wire.h`'s messages, as `fsr31/`. There is one, and that part is made for one: another needs its

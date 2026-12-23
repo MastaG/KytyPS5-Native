@@ -86,7 +86,7 @@ public:
 
 	// One frame, until its picture is there or it has failed. A prepared frame is submitted, any other prepared one dropped. `on_note`: at
 	// each note of the server's, with the frame it has submitted. The game's first has the trial's time where the server has to build its network once more:
-	// HLX DLSS does for other sizes than the trial's (hlx_dlss_ngx.h Ensure), and a game with a dynamic resolution can come with them.
+	// in another size than the trial's (Description::per_size), and a game with a dynamic resolution can come with one.
 	FrameAnswer Render(uint64_t id, const FrameNumbers& numbers, const std::function<void(uint64_t)>& on_note);
 
 private:
