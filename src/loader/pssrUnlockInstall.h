@@ -14,6 +14,7 @@
 #include "kernel/memory.h"
 #include "loader/elf.h"
 #include "loader/pssrUnlock.h"
+#include "loader/pssrUnlockFile.h"
 #include "loader/renderDrsBounds.h"
 #include "loader/renderResolution.h"
 #include "loader/runtimeLinker.h"
@@ -144,7 +145,12 @@ inline void MaxRenderNow(uint32_t* w, uint32_t* h) {
 
 // Returns false only when the launch must stop (a write began and its flush failed).
 inline bool Install(Program* p) {
-	const char* opt = std::getenv("KYTY_PSSR_BASE");
+	std::string  id, ver, problem;
+	const bool   named = SystemContentParamSfoGetString("TITLE_ID", &id) && SystemContentParamSfoGetString("APP_VER", &ver);
+	// (a region's copy of a listed title: its entry, if the bytes below are the same; gaps.md G17. Also without the switch: the menu asks for
+	// it at every look, and the file is read here, before the game runs.)
+	const Title* t     = named ? Find(Picture::Control::Catalog::CanonicalTitle(id.c_str()), ver.c_str(), &problem) : nullptr;
+	const char*  opt = std::getenv("KYTY_PSSR_BASE");
 	if (opt == nullptr || std::strcmp(opt, "1") != 0 || Enabled()) return true;
 	const auto refuse = [](const char* why, const char* detail = "", const char* said = "it isn't available for this version of the game") {
 		std::fprintf(stderr, "[pssr-base] not installed: %s%s (the title runs as without KYTY_PSSR_BASE)\n", why, detail);
@@ -160,13 +166,9 @@ inline bool Install(Program* p) {
 	};
 	if (p == nullptr || !p->elf || p->elf->IsShared() || p->file_name.filename() != "eboot.bin") return refuse("no executable");
 	if (SystemContentIsTrinityMode()) return refuse("Pro mode is on (the title takes its own PSSR path)", "", "Pro console mode is on");
-	std::string id, ver;
-	if (!SystemContentParamSfoGetString("TITLE_ID", &id) || !SystemContentParamSfoGetString("APP_VER", &ver)) {
-		return refuse("no title id or version");
-	}
-	// (a region's copy of a listed title: its entry, if the bytes below are the same; gaps.md G17)
-	const Title* t = Find(Picture::Control::Catalog::CanonicalTitle(id.c_str()), ver.c_str());
-	if (t == nullptr) return refuse("no entry for this title and version: ", (id + " " + ver).c_str());
+	if (!named) return refuse("no title id or version");
+	if (!problem.empty()) return refuse("its file in title-profiles cannot be used: ", problem.c_str(), "Kyty's file for it is damaged");
+	if (t == nullptr) return refuse("no file in title-profiles for this title and version: ", (id + " " + ver).c_str());
 	// The route's own conditions (what TryPssrHlx needs at the first packet; checked here so a refusal leaves the title
 	// on its base path, where the PSSR output is never left unwritten).
 	// (Every upscaler of Kyty's is served through the native boundary. With the game's own nothing would take the PSSR inputs.)
@@ -205,7 +207,7 @@ inline bool Install(Program* p) {
 	const uintptr_t base = p->base_vaddr;
 	auto*           text = reinterpret_cast<uint8_t*>(base);
 	char            at[32];
-	for (size_t i = 0; i < t->site_count; i++) {
+	for (size_t i = 0; i < t->sites.size(); i++) {
 		const uint32_t off = t->sites[i];
 		if (!SiteMatches(text + off, off, t->soc)) {
 			std::snprintf(at, sizeof(at), "0x%x", off);
@@ -218,16 +220,16 @@ inline bool Install(Program* p) {
 		p->elf->LoadSegment(reinterpret_cast<uint64_t>(original.data()), ph->p_offset + off, n);
 		return std::memcmp(text + off, original.data(), n) == 0;
 	};
-	for (size_t i = 0; i < t->intact_count; i++) {
+	for (size_t i = 0; i < t->intact.size(); i++) {
 		if (!same_as_file(t->intact[i].rva, t->intact[i].bytes)) {
 			std::snprintf(at, sizeof(at), "0x%x", t->intact[i].rva);
 			return refuse("another patch changed the code at ", at, kSaidPatch);
 		}
 	}
-	for (size_t i = 0; i < t->site_count; i++) {
+	for (size_t i = 0; i < t->sites.size(); i++) {
 		if (!same_as_file(t->sites[i], 7)) return refuse("another patch changed a PSSR-path compare", "", kSaidPatch);
 	}
-	for (size_t i = 0; i < t->patch_count; i++) {
+	for (size_t i = 0; i < t->patches.size(); i++) {
 		const auto& pt = t->patches[i];
 		std::snprintf(at, sizeof(at), "0x%x", pt.rva);
 		if (!PatchMatches(text + pt.rva, pt)) return refuse("the PSSR plugin's start differs at ", at);
@@ -249,11 +251,11 @@ inline bool Install(Program* p) {
 	}
 	// Writes: none above this line.
 	g_scale = scale;
-	for (size_t i = 0; i < t->site_count; i++) {
+	for (size_t i = 0; i < t->sites.size(); i++) {
 		text[t->sites[i] + 6] = 0;
 		if (!Common::VirtualMemory::FlushInstructionCache(base + t->sites[i], 7)) return false;
 	}
-	for (size_t i = 0; i < t->patch_count; i++) {
+	for (size_t i = 0; i < t->patches.size(); i++) {
 		const auto& pt = t->patches[i];
 		std::memcpy(text + pt.rva, pt.to, pt.len);
 		if (!Common::VirtualMemory::FlushInstructionCache(base + pt.rva, pt.len)) return false;
@@ -271,7 +273,7 @@ inline bool Install(Program* p) {
 		std::fprintf(stderr,
 		             "[pssr-base] installed: %s %s, %zu patch(es), render size: the title's dynamic resolution (the Render "
 		             "resolution rows set its bounds), output %ux%u, direct memory %llu MiB; KYTY_NATIVE_PSSR %s\n",
-		             t->title_id, t->app_ver, t->patch_count, t->output_w, t->output_h,
+		             t->title_id.c_str(), t->app_ver.c_str(), t->patches.size(), t->output_w, t->output_h,
 		             static_cast<unsigned long long>(session.direct_total / kMiB),
 		             std::getenv("KYTY_NATIVE_PSSR") != nullptr ? std::getenv("KYTY_NATIVE_PSSR") : "hlx-hdr (implied)");
 		return true;
@@ -279,7 +281,7 @@ inline bool Install(Program* p) {
 	std::fprintf(stderr,
 	             "[pssr-base] installed: %s %s, %zu PSSR-path compares, render %ux%u (scale %.6f) -> %ux%u, direct memory "
 	             "%llu MiB; KYTY_NATIVE_PSSR %s\n",
-	             t->title_id, t->app_ver, t->site_count, session.render_w, h, static_cast<double>(scale), t->output_w,
+	             t->title_id.c_str(), t->app_ver.c_str(), t->sites.size(), session.render_w, h, static_cast<double>(scale), t->output_w,
 	             t->output_h, static_cast<unsigned long long>(session.direct_total / kMiB),
 	             std::getenv("KYTY_NATIVE_PSSR") != nullptr ? std::getenv("KYTY_NATIVE_PSSR") : "hlx-hdr (implied)");
 	return true;

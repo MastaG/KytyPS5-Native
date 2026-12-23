@@ -342,11 +342,8 @@ FLAG_TITLES = {
     "live_render_scale": (GFX_TITLE,),  # KYTY_LIVE_RENDER_SCALE (loader/liveRenderScale.h)
     "live_render_scale_sync": (GFX_TITLE,),
     "exact_inputs": (GFX_TITLE,),  # KYTY_UPSCALER_EXACT_INPUTS: titles whose upscaler profile has taa.exact_inputs
-    "pssr_base": (GFX_TITLE, RENDER_RES_BOUNDS[0]),  # KYTY_PSSR_BASE (loader/pssrUnlock.h kTitles)
     "pssr_hlx": (GFX_TITLE,),  # KYTY_NATIVE_PSSR=hlx-hdr: titles with a PSSR recipe
-    "pssr_live": (GFX_TITLE,),  # KYTY_PSSR_LIVE: acts only with KYTY_PSSR_BASE
     "pssr_live_fov": (GFX_TITLE,),  # KYTY_PSSR_FG_LIVE_FOV: acts only with KYTY_PSSR_BASE
-    "pssr_base_free": (GFX_TITLE, RENDER_RES_BOUNDS[0]),  # KYTY_PSSR_BASE_FREE: acts only with KYTY_PSSR_BASE
     "pssr_cb_sil": (GFX_TITLE,),  # KYTY_PSSR_CB_SIL: its PSSR route (pssr_pack.s)
     "pssr_tonemap_bridge": (GFX_TITLE,),  # KYTY_PSSR_TONEMAP_BRIDGE: its PSSR route
     "rr_mode": tuple(t for t, _ in RENDER_RES_MODE),  # KYTY_RENDER_MODE_TABLE (loader/renderModeTable.cpp)
@@ -360,6 +357,9 @@ FLAG_TITLES = {
     "dmem_range_1000000000": (RENDER_RES_BOUNDS[0],),
     "dmem_range_8000000000": ("PPSA26344",),
 }
+# Those of KYTY_PSSR_BASE come from the files of the Kyty in use instead (_flag_titles): its switches, and the one that acts only where Kyty
+# sets the render size there.
+FLAG_TITLES_PSSR, FLAG_TITLES_PSSR_SCALE = ("pssr_base", "pssr_base_free"), ("pssr_live",)
 FLAG_TITLES_GAME_ONLY = ("pad_glyphs",)  # per game only (applies at game start)
 GFX_SCHEMA = "kyty-graphics-settings-v1"
 GFX_DIR = os.path.join(CONFIG_DIR, "graphics")
@@ -2158,6 +2158,20 @@ def _wrapper_dirs(name):
     return [os.path.join(_kyty()["dir"], name), os.path.join(PACKAGE_SHARE, name)]
 
 
+def _flag_titles():
+    """The title gates: FLAG_TITLES, and those of the way to a game's own PSSR on the base console, a file an executable
+    (title-profiles/<title id>-<version>.pssr.json, which Kyty and the wrapper read too)."""
+    routes = {}
+    for d in _wrapper_dirs("title-profiles"):
+        for path in sorted(glob.glob(os.path.join(d, "*.pssr.json"))):
+            routes.setdefault(os.path.basename(path), _json_read(path) or {})
+        if routes:
+            break
+    titles = lambda take: tuple(sorted({n.split("-", 1)[0] for n, r in routes.items() if r.get("schema") == "kyty-pssr-route" and take(r)}))
+    return {**FLAG_TITLES, **{k: titles(lambda r: True) for k in FLAG_TITLES_PSSR},
+            **{k: titles(lambda r: r.get("render_size") == "scale_load") for k in FLAG_TITLES_PSSR_SCALE}}
+
+
 def _title_defaults(tid):
     """The game's title-defaults/<title id>.json as the wrapper finds it, {} when there is none."""
     for d in _wrapper_dirs("title-defaults"):
@@ -2177,7 +2191,7 @@ def _upscaler_versions(tid, render_presets=False):
     versions = set()
     for d in _wrapper_dirs("title-profiles"):
         for path in sorted(glob.glob(os.path.join(d, "*.json"))):
-            if path.endswith((".calibration.json", ".runtime.json")):
+            if path.endswith((".calibration.json", ".runtime.json", ".pssr.json")):
                 continue
             try:
                 if os.path.getsize(path) > 16 << 20:
@@ -2206,7 +2220,7 @@ def _profile_path(tid, version):
     title-profiles folder that has one (the wrapper prefers the one for this executable when there are more)."""
     for d in _wrapper_dirs("title-profiles"):
         for path in sorted(glob.glob(os.path.join(d, "*.json"))):
-            if path.endswith((".calibration.json", ".runtime.json")):
+            if path.endswith((".calibration.json", ".runtime.json", ".pssr.json")):
                 continue
             try:
                 prof = _json_read(path) if os.path.getsize(path) <= 16 << 20 else None
@@ -2456,12 +2470,13 @@ def _flags(tid):
         # HLX FSR 4's skip list (the Upscaler tab's row while there is one).
         "hlx_skip": _hlx_skip(),
     }
-    # Title gates (FLAG_TITLES): on a game's page only for their titles; on the page for every game with their titles.
-    for key, titles in FLAG_TITLES.items():
+    # Title gates: on a game's page only for their titles; on the page for every game with their titles.
+    gates = _flag_titles()
+    for key, titles in gates.items():
         here = _canon(tid) in titles if tid else key not in FLAG_TITLES_GAME_ONLY
         out["supports"][key] = out["supports"].get(key, True) and here
     if not tid:
-        out["flag_titles"] = {k: list(v) for k, v in FLAG_TITLES.items() if k not in FLAG_TITLES_GAME_ONLY}
+        out["flag_titles"] = {k: list(v) for k, v in gates.items() if k not in FLAG_TITLES_GAME_ONLY}
     if tid:
         out["game"] = _flag_values(_keys_read(os.path.join(ENV_DIR, tid)))
         env = _title_defaults(tid).get("env")

@@ -10,6 +10,7 @@ addresses, shader hashes and offsets, and decides nothing. A title without one r
 | `<title id>-<version>-<first 12 digits of the executable's SHA-256>.json` | the profile, described below | run script, Decky plugin, Kyty |
 | the same with `.calibration.json` | what was measured of the title's TAA, the start of Kyty's own measurement | Kyty (`adapters/calibration`), beside the profile |
 | `<name>-render-<preset>.json`, written by the two `*-render-preset.py` | a plan that fixes the render size at the start: bytes in the executable, with `"source_base": "0"`, so that the offsets count from its start and every byte is compared before one is written | run script; the loader applies it |
+| `<title id>-<version>.pssr.json` | how the loader opens the game's own PSSR on a base console, described at the end | Kyty (`loader/pssrUnlockFile.h`), run script, Decky plugin |
 
 `tools/upscaler-scan` writes a first version of a profile from the game's files. The rest comes from captures of the running game.
 
@@ -214,3 +215,26 @@ A frame's picture without its HUD, so that the HUD does not move with the scene.
 | `taa.hudless.hdr_ui_table.ui_offset` | the HUD's descriptor in it | bytes | 32 |
 | `taa.display_mirror_x` | the last pass shows the picture mirrored, left to right: depth and motion are mirrored for frame generation | true, false | false |
 | `taa.framegen_cadence` | `dynamic_only`: frame generation works only with the dynamic cadence | | both cadences |
+
+## The game's own PSSR on a base console
+
+`<title id>-<version>.pssr.json` (`"schema": "kyty-pssr-route"`, `"schema_version": 1`) says how one executable is made to send its PSSR packets on a base console
+(`KYTY_PSSR_BASE=1`; the method is in `src/loader/pssrUnlock.h`). A title and version have the choice "PSSR" in the menu, the run script and the plugin because
+this file is there. Addresses count from the executable's start, as `"0x..."`. All fields are needed but where it says so; a file with one missing or
+wrong is not used, and the log names the field (`[pssr-base]`). Before anything is written every byte is compared, and what differs refuses the route.
+
+| Field | What it says |
+|---|---|
+| `game` | `title_id` and `version`, as in the name. Another region's title id is looked up by the one that `beta/image-options.json` names for it |
+| `note` | for people, where the numbers come from. Not needed |
+| `without_profile` | no upscaler profile is shipped for the executable: a Kyty upscaler runs on this route or not at all |
+| `code_bytes`, `image_bytes` | the size of its first segment, the code, in the file; the size that the image has at least |
+| `compares`, `soc` | the `cmp byte [soc], 1` that choose PSSR, and the byte they read; Kyty changes the 1 to 0. Not needed with `patches` |
+| `patches` | `at`, and the bytes there `from` and `to`, at most 8, as many as there were. Not needed with `compares` |
+| `unchanged` | `at` and `bytes`: code around them that has to be as in the file, or another patch is in the way |
+| `render_size` | `"scale_load"`: Kyty sets the render size; `"game"`: the game's dynamic resolution does |
+| `scale_load` | with `"scale_load"`: where the PSSR path loads its render scale (`at`), and where Kyty's own load goes on (`resume`) |
+| `renderer` | with `"scale_load"`: what the renderer says of itself at each PSSR call. `support` with the bit `support_bit`, `mode` with `mode_value`; width and height of `render`, `post` and `display`; `pool` with `pool_pages` |
+| `render_lines` | `min`, `max` and `default` height of the render sizes on this route |
+| `output` | width and height of the PSSR context's output |
+| `blocks` | how many blocks of 2 MiB the game allocates for the PSSR library (`shared`, `context`), and whether each by itself (`apart`) or in one piece |

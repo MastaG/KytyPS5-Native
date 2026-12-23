@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -840,11 +841,18 @@ class Launch(unittest.TestCase):
         emu = os.path.join(self.root, "kyty", "kyty_emulator")
         saved, main._emulator = main._emulator, (lambda: emu)
         self.addCleanup(setattr, main, "_emulator", saved)
+        pssr = [n for n in os.listdir(os.path.join(REPO, "beta", "title-profiles")) if n.endswith(".pssr.json")]
+        self.assertEqual(main._flags("")["flag_titles"]["pssr_base"], [])  # (a Kyty without the files)
+        for name in pssr:
+            shutil.copy(os.path.join(REPO, "beta", "title-profiles", name), os.path.join(self.root, "kyty/title-profiles"))
         with open(emu, "wb") as f:  # a Kyty with every switch the page asks about
             f.write(b"\0".join(v for k, v in vars(main).items() if k.endswith("_MARK") and isinstance(v, bytes)))
         regions = lambda t: [t] + [r for r, c in main.TITLE_REGION_OF.items() if c == t]
         everyone = main._flags("")
-        for key, titles in main.FLAG_TITLES.items():
+        gates = main._flag_titles()
+        self.assertEqual(set(gates["pssr_base"]), {n.split("-")[0] for n in pssr})
+        self.assertEqual((gates["pssr_live"], gates["pssr_base_free"]), (("PPSA38500",), ("PPSA07631", "PPSA38500")))
+        for key, titles in gates.items():
             for t in titles:
                 for tid in regions(t):
                     self.assertTrue(main._flags(tid)["supports"][key], (key, tid))
@@ -1453,6 +1461,8 @@ class FlagTextTest(unittest.TestCase):
     def setUp(self):
         here = os.path.dirname(os.path.abspath(__file__))
         self.src = os.path.join(here, "..", "src")
+        with unittest.mock.patch.object(main, "_wrapper_dirs", lambda name: [os.path.join(REPO, "beta", name)]):
+            self.gates = main._flag_titles()
         self.flags = _ts_flags(os.path.join(self.src, "flagcatalog.ts"))
 
     def others(self, tid):
@@ -1464,7 +1474,7 @@ class FlagTextTest(unittest.TestCase):
 
     def page(self, tid):
         """The texts of the rows and values `tid`'s page offers (every switch Kyty has, as on an up-to-date Kyty)."""
-        on = lambda needs: needs not in main.FLAG_TITLES or main._canon(tid) in main.FLAG_TITLES[needs]
+        on = lambda needs: needs not in self.gates or main._canon(tid) in self.gates[needs]
         out = []
         for name, label, default, desc, opts, needs in self.flags:
             offered = [o for o in opts if on(o[2])]
@@ -1477,7 +1487,7 @@ class FlagTextTest(unittest.TestCase):
         self.assertGreater(len(names), 150)
         self.assertEqual(len(names), len(set(names)))
         used = {x[5] for x in self.flags} | {o[2] for x in self.flags for o in x[4]}
-        for key in main.FLAG_TITLES:  # every gate is used by a row or a value (no typo)
+        for key in self.gates:  # every gate is used by a row or a value (no typo)
             self.assertIn(key, used, key)
 
     def test_no_other_title_on_a_game_page(self):

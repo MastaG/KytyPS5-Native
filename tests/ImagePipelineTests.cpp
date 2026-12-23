@@ -9,7 +9,7 @@
 #include "graphics/picture/control/optionCosts.h"
 #include "graphics/picture/control/planFile.h"
 #include "graphics/picture/control/statusLine.h"
-#include "loader/pssrUnlock.h"
+#include "loader/pssrUnlockFile.h"
 #include "loader/renderResolution.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/picture/control/makoVariant.h"
@@ -1180,6 +1180,7 @@ void FallbackRevert() {
 }
 
 int main() {
+	setenv("KYTY_TITLE_PROFILES_DIR", KYTY_TITLE_PROFILES, 1); // (loader/pssrUnlockFile.h)
 	CatalogMatchesJson();
 	DynamicFgBlock();
 	MakoDynamicBlock();

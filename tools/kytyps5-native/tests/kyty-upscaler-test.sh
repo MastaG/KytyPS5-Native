@@ -14,6 +14,7 @@
 # check passed.
 set -u
 SRC=${1:-$(cd "$(dirname "$0")/.." && pwd)/kytyps5-run.sh}
+PROFILES=$(cd "$(dirname "$SRC")/../.." && pwd)/beta/title-profiles
 FAILS=0
 ID=TEST00001
 check() { # <name> <shell condition>
@@ -89,9 +90,17 @@ echo "== a PSSR route, no profile and no title-defaults file: set up too"
 ID=PPSA07631
 setup game 0
 rm -f "$T/bin/title-defaults/$ID.json" "$T/bin/title-profiles/"*.json
+cp "$PROFILES/$ID-"*.pssr.json "$T/bin/title-profiles/"
 printf '{"titleId": "%s", "contentVersion": "01.005.002"}\n' "$ID" > "$T/game/sce_sys/param.json"
 run
 check "set-up tried" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ]'
+printf 'KYTY_UPSCALER=fsr3\n' > "$C/menu/$ID"
+run
+check "a Kyty upscaler implies the route, for it has no other way here" '[ "$(envv KYTY_PSSR_BASE)" = 1 ]'
+printf '{' > "$(ls "$T/bin/title-profiles/"*.pssr.json)"
+run
+check "a file cut short: no route" '[ -z "$(envv KYTY_PSSR_BASE)" ]'
+check "and said" 'grep -q "pssr.json cannot be read: no PSSR route" "$T/share/KytyPS5-Native/logs/$ID.log"'
 rm -rf "$T"
 ID=TEST00001
 echo "== a title-defaults file that is not JSON: said in the log, the helper set up all the same"
@@ -329,6 +338,7 @@ pssr_out_case() { # <name> <expected KYTY_UPSCALE_OUTPUT> <menu file>
 	setup fsr3 0
 	printf '{"titleId": "%s", "contentVersion": "01.002.001"}\n' "$ID" > "$T/game/sce_sys/param.json"
 	printf '{"upscaler": "fsr3", "upscale_output_pssr": "2560x1440"}\n' > "$T/bin/title-defaults/$ID.json"
+	cp "$PROFILES/$ID-"*.pssr.json "$T/bin/title-profiles/"
 	printf '%b' "$3" > "$C/menu/$ID"
 	run
 	check "$1" '[ "$(envv KYTY_UPSCALE_OUTPUT)" = "'"$2"'" ]'

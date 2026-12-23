@@ -697,7 +697,8 @@ set(kyty_image_options_src
 add_executable(image_pipeline_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/ImagePipelineTests.cpp" ${kyty_image_options_src})
 target_link_libraries(image_pipeline_tests nlohmann_json::nlohmann_json)
 target_include_directories(image_pipeline_tests PRIVATE ${inc_headers})
-target_compile_definitions(image_pipeline_tests PRIVATE KYTY_IMAGE_OPTIONS_JSON="${CMAKE_CURRENT_SOURCE_DIR}/beta/image-options.json")
+target_compile_definitions(image_pipeline_tests PRIVATE KYTY_IMAGE_OPTIONS_JSON="${CMAKE_CURRENT_SOURCE_DIR}/beta/image-options.json"
+	KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
 file(GLOB picture_control_tests_src CONFIGURE_DEPENDS "${KYTY_TESTS_DIR}/picture/control/*.cpp")
 add_executable(picture_control_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/picture/main.cpp" ${picture_control_tests_src} ${kyty_image_options_src})
 target_include_directories(picture_control_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")

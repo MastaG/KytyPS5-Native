@@ -28,7 +28,7 @@
 #include "libs/audioHeadphones.h"
 #include "libs/hdrCalibrationStore.h"
 #include "loader/padGlyphs.h"
-#include "loader/pssrUnlock.h"
+#include "loader/pssrUnlockFile.h"
 #include "loader/liveRenderScale.h"
 #include "loader/renderResolution.h"
 #include "loader/renderDrsBounds.h"

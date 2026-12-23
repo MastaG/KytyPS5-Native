@@ -27,7 +27,7 @@
 #include "graphics/picture/adapters/hud/displayTarget.h"
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/optionValues.h"
-#include "loader/pssrUnlock.h"
+#include "loader/pssrUnlockFile.h"
 
 namespace {
 using namespace Golden;
@@ -1549,6 +1549,7 @@ void PssrBridges() { // compressed colour for a network that wants display colou
 // The base console's PSSR: the loader has let the title in.
 Loader::PssrUnlock::Session& LetIn() {
 	static Loader::PssrUnlock::Session s {};
+	setenv("KYTY_TITLE_PROFILES_DIR", KYTY_GOLDEN_PROFILES, 1);
 	s.title    = Loader::PssrUnlock::Find(g_title_id.c_str(), g_app_ver.c_str());
 	s.render_w = 1920;
 	s.render_h = 1080;
@@ -1559,7 +1560,8 @@ Loader::PssrUnlock::Session& LetIn() {
 // A game with FSR 3 of its own and a way to PSSR: the menu's first look needs the settings before the game's FSR 3 has shown whose profile it is.
 void SettingsLoadedOnce() {
 	static Loader::PssrUnlock::Session s {};
-	s.title = &Loader::PssrUnlock::kTitles[0];
+	setenv("KYTY_TITLE_PROFILES_DIR", KYTY_GOLDEN_PROFILES, 1);
+	s.title = Loader::PssrUnlock::Find("PPSA38500", "01.002.001");
 	Loader::PssrUnlock::g_active.store(&s);
 	Fsr3Game   g;
 	const auto framegen = [] { Line("  frame generation: %s", NU::FrameGenName(NU::FrameGen())); };
