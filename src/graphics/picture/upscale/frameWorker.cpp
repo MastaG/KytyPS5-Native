@@ -3,6 +3,7 @@
 #if defined(__linux__)
 #include <algorithm>
 #include <cerrno>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <thread>
@@ -65,7 +66,13 @@ void FrameWorker::Owe(std::shared_ptr<OwedFrame> frame) {
 	std::optional<uint64_t> overrun;
 	{
 		std::lock_guard lock(owed_mutex_);
-		if (owed_.size() >= Gpu::kSlots) overrun = owed_.begin()->first;
+		// (one that was given up stays in the list until the worker gets to it, which may be busy with another: it is not counted, nor named again)
+		const auto waited_for = [](const auto& o) { return !o.second.given_up; };
+		if (std::count_if(owed_.begin(), owed_.end(), waited_for) >= static_cast<std::ptrdiff_t>(Gpu::kSlots)) {
+			const auto oldest       = std::find_if(owed_.begin(), owed_.end(), waited_for);
+			oldest->second.given_up = true;
+			overrun                 = oldest->first;
+		}
 		if (frame->late_reader) readers_[SlotOf(id)] = {.id = id};
 		owed_[id] = {.frame = std::move(frame)};
 	}

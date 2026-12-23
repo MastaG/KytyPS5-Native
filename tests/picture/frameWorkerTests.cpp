@@ -2,9 +2,11 @@
 #include "picture/check.h"
 #include "picture/fakeSession.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <functional>
 #include <limits>
+#include <string>
 
 using namespace PictureTests;
 using Picture::Gpu::SetId;
@@ -251,6 +253,41 @@ PICTURE_TEST(WorkerOwesAsManyFramesAsThereAreSlots) {
 	d.worker.InputsDone(1, true); // (its mark comes after all: nobody waits for it)
 	d.Do();
 	CHECK(Notes::The().Take().empty());
+}
+
+// The worker may be busy with another frame while more come than there are slots: each one too many gives up a frame of its own, once.
+PICTURE_TEST(WorkerOwesNoMoreBehindABusyWorker) {
+	const uint64_t most = Picture::Gpu::kSlots;
+	for (const uint64_t between_turns: {2, 5, 300}) {
+		Desk       d;
+		uint64_t   id   = 0;
+		const auto owed = [&] {
+			uint64_t n = 0;
+			for (uint64_t i = 1; i <= id; i++) n += d.worker.Find(i) != nullptr ? 1 : 0;
+			return n;
+		};
+		while (id < 600) {
+			for (uint64_t i = 0; i < between_turns; i++) d.Owe(++id, [](OwedFrame& o) { o.gated = false; });
+			for (uint64_t i = 0; i < between_turns; i++) d.Do();
+			CHECK(owed() == std::min(id, most) && d.worker.Find(id) != nullptr && (id <= most || d.worker.Find(id - most) == nullptr));
+		}
+		std::string each; // in their order, none twice
+		for (uint64_t i = 1; i <= id - most; i++) each += (i == 1 ? "no inputs " : ", no inputs ") + std::to_string(i);
+		CHECK(Notes::The().Take() == each);
+	}
+}
+
+PICTURE_TEST(WorkerGivesNobodyUpForOneGivenUp) {
+	const uint64_t most = Picture::Gpu::kSlots;
+	Desk           d;
+	const auto     owe = [&](uint64_t id) { d.Owe(id, [](OwedFrame& o) { o.gated = false; }); };
+	for (uint64_t id = 1; id <= most; id++) owe(id);
+	d.worker.InputsDone(2, true);
+	owe(most + 1);         // for which 1 is given up
+	d.worker.Turn(kNow);   // 2 is done: with 1, which the worker has yet to let go, the list is as long as there are slots
+	owe(most + 2);
+	d.Do();
+	CHECK(Notes::The().Take() == "inputs 2, no inputs 1" && d.worker.Find(3) != nullptr);
 }
 
 // A reader whose end is not known holds its slot, and the images, only until the ring has passed a later one.

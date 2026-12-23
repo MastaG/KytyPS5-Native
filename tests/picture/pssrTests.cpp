@@ -204,7 +204,7 @@ PICTURE_TEST(PssrOutputSlots) {
 	CHECK(!o.Passed(8, true, p.page) && o.Free(6) && !o.Free(9)); // the ring has passed a later one: 6 has ended, or never ran
 }
 
-// A ring that stops now and then costs no slot for good: all 64 of them given up, and one frame later they are free.
+// Marks that say "not reached" cost no slot for good if later ones are reached: all 64 of them given up, and one frame later they are free.
 PICTURE_TEST(PssrOutputSlotsComeBack) {
 	Page        p;
 	OutputSlots o;
