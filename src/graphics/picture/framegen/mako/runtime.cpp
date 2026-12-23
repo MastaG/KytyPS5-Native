@@ -15,6 +15,7 @@
 #include "graphics/picture/framegen/mako/guides.h"
 #include "graphics/picture/framegen/mako/history.h"
 #include "graphics/picture/framegen/mako/historyImages.h"
+#include "graphics/picture/framegen/mako/memoryNeed.h"
 #include "graphics/picture/framegen/mako/model.h"
 #include "graphics/picture/framegen/mako/motion.h"
 #include "graphics/picture/framegen/mako/opticalFlow.h"
@@ -274,16 +275,14 @@ bool Runtime::EnsureTargets(const FrameRef& real) {
 	m_extent = real.extent;
 	m_format = real.format;
 	if (const char* what = m_images.Create(m_extent, m_format, HudlessSource())) return Fail(what);
-	const vk::DeviceSize w = m_extent.width, h = m_extent.height;
-	const vk::DeviceSize words = (w + 3) / 4 * h + 2 * ((w + 31) / 32) * h; // a byte plane and two bit planes at the frame size
-	if (!m_mask.Create(m_graphics, words * 4, vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst, false)) {
+	if (!m_mask.Create(m_graphics, MaskBytes({m_extent.width, m_extent.height}), vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst, false)) {
 		return Fail("mask buffer");
 	}
 	m_clear = true;
 	m_history.Restart();
 	const int images = m_images.Has(2) ? 3 : 2;
 	std::fprintf(stderr, "[MAKO FG] Kyty's runtime: frames %ux%u (%s), history (%d images) and mask %.1f MiB\n", m_extent.width, m_extent.height,
-	             Hdr() ? "HDR10" : "SDR", images, static_cast<double>(images * w * h * 4 + m_mask.size) / 1048576.0);
+	             Hdr() ? "HDR10" : "SDR", images, static_cast<double>(images * uint64_t {m_extent.width} * m_extent.height * 4 + m_mask.size) / 1048576.0);
 	return true;
 }
 
