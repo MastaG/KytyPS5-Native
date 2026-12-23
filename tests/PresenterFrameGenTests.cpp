@@ -581,6 +581,57 @@ SeenNewest SeenOnMailbox(Maker maker, const PaceSettings& pace, double fps) {
 	return s;
 }
 
+// ---- The real frame stays behind the generated one for the shortest refresh of whichever display it is, and no longer when that is the limit ----
+void ShortestRefreshOfAnyDisplay() {
+	for (const double hz: {60.0, 90.0, 120.0, 144.0}) {
+		for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+			for (const double share: {0.5, 0.4}) { // the game at half the display's rate, and slower
+				const Seen s = SeenOnVrr("ShortestRefreshOfAnyDisplay", maker, {}, [&](int) { return 1 / (share * hz); }, 0.004, hz);
+				CHECK(std::abs(s.rate - share * hz) < 0.02 * hz && s.generated.least > 1 / hz - 1e-6 && s.real.least > 1 / hz - 1e-6);
+				CHECK(s.generated.most < 0.5 / (share * hz) + 0.0012 && s.real.most < 0.5 / (share * hz) + 0.0012);
+			}
+			Begin("ShortestRefreshOfAnyDisplay", 0, {maker}); // a game too fast for it: the wait is that refresh, and 0.1 ms
+			g.latency = 0.001;
+			Side side({.lead = false});
+			for (int i = 0; i < 10; i++) {
+				g.now += 0.003;
+				side.Flip(side.NewFrame());
+				g.now += 0.002;
+				(void)side.framegen.PendingIn(1 / hz);
+			}
+			const double in = side.framegen.PendingIn(1 / hz);
+			CHECK(std::abs(in - (1 / hz + 0.0001)) < 1e-9);
+			side.Clear();
+		}
+	}
+}
+
+// ---- The main layer gets the waiting real frame from the caller (SetMainLayer): it is his then, and any other waiting one goes back ----
+void LeavesTheFrameToTheCaller() {
+	for (const bool dynamic: {false, true}) {
+		for (const bool same: {false, true}) {
+			Begin("LeavesTheFrameToTheCaller", 0, {Maker::Fsr3, dynamic});
+			Side side;
+			for (int i = 0; i < 4; i++) {
+				g.now += 1.0 / 30;
+				side.Flip(side.NewFrame());
+			}
+			Frame* mine = &side.NewFrame();
+			if (same) {
+				g.now += 1.0 / 30;
+				side.Flip(*mine);
+			}
+			CHECK(side.framegen.HoldsReal());
+			side.framegen.Leave(mine);
+			CHECK(!side.framegen.HoldsReal() && mine->busy);
+			if (g.layers[0].frame != nullptr && g.layers[0].frame != mine) Pool().Release(g.layers[0].frame); // (as SetMainLayer)
+			g.layers[0] = {mine, 0, false};
+			side.Clear();
+			CHECK(g.free.size() == g.frames.size()); // every frame went back, once
+		}
+	}
+}
+
 // ---- Each of the pacing's settings does what it says ----
 void EachPaceSettingHolds() {
 	const auto   interval = [](int) { return 1.0 / 30; };
@@ -667,6 +718,7 @@ void EvennessIsTold() {
 	const std::string path = std::filesystem::temp_directory_path() / ("kyty-told-" + std::to_string(::getpid()));
 	double            drawing = 0.0006;
 	int               refuse  = 0;
+	bool              rushes  = false; // every fifth frame comes long before its time
 	const auto        told = [&](const Choice& choice, const PaceSettings& pace, bool vrr) { // the last line of the pacing
 		Begin("EvennessIsTold", 0, choice);
 		g.latency = 0.005;
@@ -675,7 +727,7 @@ void EvennessIsTold() {
 		CHECK(std::freopen(path.c_str(), "w", stderr) != nullptr);
 		Side side(pace);
 		if (vrr) {
-			PlayVrr(side, [&](int i) { return i == 330 && drawing < 0.001 ? 0.012 : 1.0 / 30; }, 480); // (one frame comes long before its time)
+			PlayVrr(side, [&](int i) { return (rushes ? i % 5 == 0 : i == 330 && drawing < 0.001) ? 0.012 : 1.0 / 30; }, rushes ? 600 : 480); // (one frame comes long before its time)
 		} else {
 			PlayFixed(side, 1.0 / 30, 480, 60);
 		}
@@ -708,7 +760,12 @@ void EvennessIsTold() {
 	const std::string late = told({Maker::Fsr3}, {.draw_ahead = false}, true);
 	CHECK(late.find(" 0 at their time, 0 early (the next flip came first), 1") != std::string::npos); // (over a hundred)
 	drawing = 0.0006;
-	refuse  = 20; // frames that the generator refuses are shown by themselves: the time to them and from them is not frame generation's
+	rushes  = true; // what those taught would undo the lead: it makes up for the drawing all the same
+	const std::string rushed = told({Maker::Fsr3}, {.draw_ahead = false}, true);
+	double            lead   = 0;
+	CHECK(std::sscanf(rushed.c_str() + rushed.find("lead "), "lead %lf ms", &lead) == 1 && lead > 0.5 && rushed.find(" 0 early") == std::string::npos);
+	rushes = false;
+	refuse = 20; // frames that the generator refuses are shown by themselves: the time to them and from them is not frame generation's
 	CHECK(numbers(told({Maker::Fsr3}, {}, true))[2] < 25);
 	std::filesystem::remove(path);
 }
@@ -924,6 +981,8 @@ int main() {
 	for (int seed = 0; seed < 600; seed++) AnyDisplay(seed);
 	GivenUpFrameTakesItsTime();
 	RealFrameMidwayWithVrr();
+	ShortestRefreshOfAnyDisplay();
+	LeavesTheFrameToTheCaller();
 	EachPaceSettingHolds();
 	NotedWhenHandedOver();
 	EvennessIsTold();
