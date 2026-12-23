@@ -134,17 +134,68 @@ class Launch(unittest.TestCase):
         open(os.path.join(lut, "PPSA00001.cube"), "w").close()
         self.assertTrue(ok("KYTY_POSTFX_LUT_MIX", 100))  # written whenever there is a LUT file
         s = main._launch_settings("PPSA00001", "01.002.001")
-        self.assertEqual((s["postfx_supported"], s["postfx"], s["postfx_env"], s["postfx_lut"]),
+        self.assertEqual((s["postfx_supported"], s["postfx"], s["postfx_env"], s["postfx_starts"], s["postfx_lut"]),
                          (True, {"KYTY_POSTFX_SHARPEN": "40", "KYTY_POSTFX_VIBRANCE": "-30", "KYTY_POSTFX_LUT_MIX": "100"},
-                          {"KYTY_POSTFX_GAMMA": "120"}, True))
+                          {}, {"KYTY_POSTFX_GAMMA": "120"}, True))
         self.assertTrue(ok("KYTY_POSTFX_SHARPEN", 0))  # back to neutral: line removed
         self.assertNotIn("KYTY_POSTFX_SHARPEN", main._keys_read(menu))
+        # Neutral over the env file's unpinned value: a line, else that value would apply at the next start.
+        self.assertTrue(ok("KYTY_POSTFX_GAMMA", 100))
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertEqual((s["postfx"]["KYTY_POSTFX_GAMMA"], s["postfx_env"], s["postfx_starts"]), ("100", {}, {}))
+        self.assertTrue(ok("KYTY_POSTFX_GAMMA", None))
+        self.assertNotIn("KYTY_POSTFX_GAMMA", main._keys_read(menu))
+        # Pinned (KYTYPS5_PIN): the env file's value wins, a neutral one leaves no line.
+        self.put("env/PPSA00001", "KYTY_POSTFX_GAMMA=120\nKYTYPS5_PIN=KYTY_POSTFX_GAMMA\n")
+        self.assertTrue(ok("KYTY_POSTFX_GAMMA", 100))
+        s = main._launch_settings("PPSA00001", "01.002.001")
+        self.assertNotIn("KYTY_POSTFX_GAMMA", s["postfx"])
+        self.assertEqual((s["postfx_env"], s["postfx_starts"]), ({"KYTY_POSTFX_GAMMA": "120"}, {}))
         main._game_running = lambda: True
         self.assertFalse(ok("KYTY_POSTFX_SHARPEN", 50))
         main._game_running = lambda: False
         self.assertTrue(ok(None, None))  # reset
         with open(menu) as f:
             self.assertEqual(f.read(), "KYTY_UPSCALER=fsr4\n# kept\n")
+
+    def test_image_defaults(self):
+        """What a start without a line in the menu file uses (the image rows' "Default: ..."), in the launch wrapper's order."""
+        saved = main.ENV_DEFAULT, main.PLAN_DIR
+        self.addCleanup(lambda: setattr(main, "ENV_DEFAULT", saved[0]) or setattr(main, "PLAN_DIR", saved[1]))
+        main.ENV_DEFAULT, main.PLAN_DIR = os.path.join(self.root, "env-default"), os.path.join(self.root, "plan")
+        tid = "PPSA00001"
+        d = lambda: main._image_plan(tid)["defaults"]
+        # Nothing set: Kyty's own, for every row that writes the menu file here, each one of the row's values.
+        self.assertEqual(d(), main.IMAGE_KYTY_DEFAULTS)
+        self.assertEqual(set(d()), {k for k, v in main.IMAGE_KEYS.items() if v is not None})
+        for k, v in d().items():
+            self.assertIn(v, main.IMAGE_KEYS[k], k)
+        self.assertNotIn("KYTY_SHARPEN", main._image_plan(tid)["values"])  # (no line: the default entry)
+        # The title defaults; its output sizes only with one of Kyty's upscalers.
+        self.put("kyty/title-defaults/PPSA00001.json", {"framegen": "fsr3", "upscale_output": "3200x1800", "upscale_output_pssr": "2560x1440",
+                                                        "env": {"KYTY_FLIP_RATE": "1", "KYTY_UPSCALER_FIT": "1"}})
+        s = d()
+        self.assertEqual((s["KYTY_FLIP_RATE"], s["KYTY_UPSCALER_FIT"], s["KYTY_FRAMEGEN"], s["KYTY_UPSCALER"], s["KYTY_UPSCALE_OUTPUT"]),
+                         ("1", "1", "fsr3", "game", ""))
+        self.put("menu/PPSA00001", "KYTY_UPSCALER=fsr3\n")
+        self.assertEqual(d()["KYTY_UPSCALE_OUTPUT"], "1800")
+        self.put("menu/PPSA00001", "KYTY_UPSCALER=fsr3\nKYTY_IMAGE_SOURCE=pssr\n")
+        self.assertEqual(d()["KYTY_UPSCALE_OUTPUT"], "1440")
+        self.put("menu/PPSA00001", "KYTY_IMAGE_SOURCE=pssr\n")
+        self.assertEqual(d()["KYTY_UPSCALE_OUTPUT"], "")
+        # The title's own upscaler counts like the menu file's; 2160 is the 4K option's value.
+        self.put("kyty/title-defaults/PPSA00001.json", {"upscaler": "fsr3", "upscale_output": "3840x2160"})
+        self.assertEqual((d()["KYTY_UPSCALER"], d()["KYTY_UPSCALE_OUTPUT"]), ("fsr3", ""))
+        # env-default is below the title defaults, and the names the wrapper decides itself are not taken from it.
+        self.put("env-default", "KYTY_UPSCALER_FIT=1\nKYTY_FRAMEGEN=mako\n")
+        self.assertEqual((d()["KYTY_UPSCALER_FIT"], d()["KYTY_FRAMEGEN"]), ("1", "off"))
+        self.put("kyty/title-defaults/PPSA00001.json", {"env": {"KYTY_UPSCALER_FIT": "0"}})
+        self.assertEqual(d()["KYTY_UPSCALER_FIT"], "0")
+        # The env file's unpinned line is above both; a pinned one is said by env_sets.
+        self.put("env/PPSA00001", "KYTY_FRAMEGEN=fsr3\nKYTY_SHARPEN=3\nKYTY_FLIP_RATE=2\nKYTYPS5_PIN=KYTY_FLIP_RATE\n")
+        info = main._image_plan(tid)
+        self.assertEqual((info["defaults"]["KYTY_FRAMEGEN"], info["defaults"]["KYTY_SHARPEN"], info["defaults"]["KYTY_FLIP_RATE"]), ("fsr3", "3", "title"))
+        self.assertEqual((info["env_sets"], info["env_starts"]), ({"KYTY_FLIP_RATE": "2"}, {"KYTY_FRAMEGEN": "fsr3", "KYTY_SHARPEN": "3"}))
 
     def test_graphics(self):
         cfg = os.path.join(self.root, "cfg")
@@ -1239,6 +1290,7 @@ class RegionTest(unittest.TestCase):
         here = os.path.dirname(os.path.abspath(__file__))
         page = open(os.path.join(here, "..", "src", "imagepipeline.tsx"), encoding="utf-8").read()
         self.assertIn("plan?.fallbacks", page)
+        self.assertIn("f.waits !== true", page)  # (what only waited is over when the game is)
         self.assertIn("info.stale", page)
 
     def test_upscaler_default_without_helper(self):

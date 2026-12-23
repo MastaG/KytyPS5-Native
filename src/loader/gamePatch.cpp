@@ -86,7 +86,9 @@ std::vector<uint64_t> g_applied_cave_pages;
 std::mutex g_live_mutex;
 std::vector<LiveCheat> g_live_cheats;
 std::filesystem::path g_plan_path;
-std::string g_live_status = "No JSON cheat plan loaded";
+// What the menu shows when the list is empty; the causes are in the log ("Game cheat error").
+constexpr const char* kNoPatches = "No patches for this game.";
+std::string g_live_status = kNoPatches;
 
 bool Fail(std::string* error, std::string message) {
 	*error = std::move(message);
@@ -801,10 +803,11 @@ void PublishCheats(const Plan& plan, const Program* program, uint64_t source_bas
     }
     std::scoped_lock lock(g_live_mutex);
     g_live_cheats = std::move(items);
-    g_live_status = program ? "Matched game; code-hook changes require a restart" : "Cheat plan loaded; waiting for a matching game module";
+    g_live_status = kNoPatches;
 }
 
-bool SaveSelection(size_t index, bool enabled, std::string* error) {
+// *error: the cause, for the log. *changed: the file no longer is the one that was read at start.
+bool SaveSelection(size_t index, bool enabled, std::string* error, bool* changed) {
     if (g_plan_path.empty()) return Fail(error, "No active JSON patch file");
     if (Common::EqualNoCase(g_plan_path.extension().string(), ".xml")) {
         // The XML file stays as downloaded: the selection is the names in <file>.enabled.
@@ -832,12 +835,14 @@ bool SaveSelection(size_t index, bool enabled, std::string* error) {
     auto json = Json::parse(input, nullptr, false);
     if (!json.is_object() || !json.contains("mods") || !json["mods"].is_array() ||
         index >= json["mods"].size()) {
-        return Fail(error, "Cheat plan changed externally; relaunch to reload it");
+        *changed = true;
+        return Fail(error, "Cheat plan changed externally");
     }
     auto& entry = json["mods"][index];
     if (!entry.is_object() || !entry.contains("name") ||
         entry["name"].get<std::string>() != g_live_cheats[index].info.name) {
-        return Fail(error, "Cheat order changed externally; relaunch to reload");
+        *changed = true;
+        return Fail(error, "Cheat order changed externally");
     }
     entry["enabled"] = enabled;
     const auto temp = g_plan_path.string() + ".kyty-live.tmp";
@@ -879,8 +884,13 @@ std::string CheatStatus() {
 CheatToggleResult ToggleCheat(size_t index) {
     std::scoped_lock lock(g_live_mutex);
     if (index >= g_live_cheats.size())
-        return {false, false, "No cheat at this position"};
+        return {false, false, ""};
     auto& c = g_live_cheats[index];
+    // (the menu shows the message on every row: the patch's name in front)
+    const auto refused = [&c](const char* why) -> CheatToggleResult {
+        ::printf("Game cheat: %s not changed: %s\n", c.info.name.c_str(), why);
+        return {false, false, c.info.name + ": not changed. It does not fit the running game."};
+    };
     const bool next = !c.info.enabled;
     bool changed_live = false;
     if (c.info.live) {
@@ -892,18 +902,19 @@ CheatToggleResult ToggleCheat(size_t index) {
         const uint8_t desired = next ? c.modified : c.original;
         if (!atomic_byte.compare_exchange_strong(expected, desired,
                     std::memory_order_seq_cst)) {
-            return {false, false, "Guest code changed; refusing an unsafe live write"};
+            return refused("the game's code at its address changed");
         }
         if (!Common::VirtualMemory::FlushInstructionCache(c.target, 1)) {
             uint8_t rollback = desired;
             (void)atomic_byte.compare_exchange_strong(rollback,
                  c.info.applied ? c.modified : c.original);
-            return {false, false, "Instruction-cache refresh failed"};
+            return refused("instruction-cache refresh failed");
         }
         changed_live = true;
     }
     std::string error;
-    if (!SaveSelection(index, next, &error)) {
+    bool file_changed = false;
+    if (!SaveSelection(index, next, &error, &file_changed)) {
         if (changed_live) {
             auto& byte = *reinterpret_cast<uint8_t*>(c.target);
             std::atomic_ref<uint8_t> atomic_byte(byte);
@@ -912,14 +923,13 @@ CheatToggleResult ToggleCheat(size_t index) {
                 c.info.applied ? c.modified : c.original);
             (void)Common::VirtualMemory::FlushInstructionCache(c.target, 1);
         }
-        return {false, false, error};
+        ::printf("Game cheat: %s not saved: %s\n", c.info.name.c_str(), error.c_str());
+        return {false, false, file_changed ? "The patch file was changed. Restart the game, then try again." : "Could not save."};
     }
     c.info.enabled = next;
     if (changed_live) c.info.applied = next;
-    g_live_status = changed_live ?
-        "Applied immediately. Selection saved for next launch." :
-        "Saved. Restart the game to apply this code-hook change.";
-    return {true, changed_live, g_live_status};
+    return {true, changed_live,
+            c.info.name + (!changed_live ? ": saved." : next ? ": on now and at every start." : ": off now and at every start.")};
 }
 
 bool Apply(const std::filesystem::path& plan_path, Program* main_program,
@@ -927,7 +937,7 @@ bool Apply(const std::filesystem::path& plan_path, Program* main_program,
     {
         std::scoped_lock lock(g_live_mutex);
         g_plan_path = plan_path;
-        g_live_status = "Reading JSON cheat plan";
+        g_live_status = "Reading the patches.";
         g_live_cheats.clear();
     }
 	Plan        plan;
@@ -935,7 +945,7 @@ bool Apply(const std::filesystem::path& plan_path, Program* main_program,
 	if (!LoadPlan(plan_path, &plan, &error) || !ValidateGame(plan, main_program, &error)) {
         {
             std::scoped_lock lock(g_live_mutex);
-            g_live_status = "Cheat loading failed: " + error;
+            g_live_status = "The patches for this game could not be used.";
         }
 		::printf("Game cheat error: %s\n", error.c_str());
 		return false;
@@ -1037,7 +1047,7 @@ void Clear() {
         std::scoped_lock lock(g_live_mutex);
         g_live_cheats.clear();
         g_plan_path.clear();
-        g_live_status = "No JSON cheat plan loaded";
+        g_live_status = kNoPatches;
     }
 	if (g_pending_plan != nullptr) {
 		ReleaseCaves(&g_pending_plan->cave_pages);

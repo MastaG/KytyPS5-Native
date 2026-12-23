@@ -145,18 +145,20 @@ inline void MaxRenderNow(uint32_t* w, uint32_t* h) {
 inline bool Install(Program* p) {
 	const char* opt = std::getenv("KYTY_PSSR_BASE");
 	if (opt == nullptr || std::strcmp(opt, "1") != 0 || Enabled()) return true;
-	const auto refuse = [](const char* why, const char* detail = "") {
+	const auto refuse = [](const char* why, const char* detail = "", const char* said = "it isn't available for this version of the game") {
 		std::fprintf(stderr, "[pssr-base] not installed: %s%s (the title runs as without KYTY_PSSR_BASE)\n", why, detail);
-		// The Image source row's fallback (gaps.md G47 D2): the status line, a notice and the plan file say it
-		ImagePipeline::ReportFallback("source", "PSSR (as on PS5 Pro)", "Standard", std::string(why) + detail);
+		// The Image source row's fallback (gaps.md G47 D2), in the player's words: `said`
+		ImagePipeline::ReportFallback("source", "PSSR (as on PS5 Pro)", "Standard", said);
 		return true;
 	};
+	constexpr const char* kSaidFile  = "this game's settings file rules it out";
+	constexpr const char* kSaidPatch = "a patch that is on for this game is in the way";
 	const auto eq = [](const char* key, const char* value) {
 		const char* v = std::getenv(key);
 		return v != nullptr && std::strcmp(v, value) == 0;
 	};
 	if (p == nullptr || !p->elf || p->elf->IsShared() || p->file_name.filename() != "eboot.bin") return refuse("no executable");
-	if (SystemContentIsTrinityMode()) return refuse("Pro mode is on (the title takes its own PSSR path)");
+	if (SystemContentIsTrinityMode()) return refuse("Pro mode is on (the title takes its own PSSR path)", "", "Pro console mode is on");
 	std::string id, ver;
 	if (!SystemContentParamSfoGetString("TITLE_ID", &id) || !SystemContentParamSfoGetString("APP_VER", &ver)) {
 		return refuse("no title id or version");
@@ -171,9 +173,11 @@ inline bool Install(Program* p) {
 	const char* up = std::getenv("KYTY_UPSCALER");
 	if (up == nullptr || (std::strcmp(up, "hlx_fsr4") != 0 && std::strcmp(up, "hlx_dlss_e") != 0 &&
 	                      std::strcmp(up, "hlx_fsr4_full") != 0 && std::strcmp(up, "fsr3") != 0)) {
-		return refuse("the upscaler is not one the native boundary serves: ", up != nullptr ? up : "(unset)");
+		return refuse("the upscaler is not one the native boundary serves: ", up != nullptr ? up : "(unset)", "it needs one of Kyty's upscalers");
 	}
-	if (eq("KYTY_NATIVE_GPU", "0") || std::getenv("KYTY_NATIVE_GPU_NULL") != nullptr) return refuse("the native GPU path is off");
+	if (eq("KYTY_NATIVE_GPU", "0") || std::getenv("KYTY_NATIVE_GPU_NULL") != nullptr) {
+		return refuse("the native GPU path is off", "", kSaidFile);
+	}
 	// Frame generation: off, FSR 3 (fsr3, fsr3_dynamic, auto), or MAKO FG with Kyty's runtime (KYTY_MAKO_FG_RUNTIME=kyty, or unset
 	// without KYTY_MAKO_FG_HOST: makoRuntime.cpp LocalSelected), whose guides and HUD-less frame this route provides
 	// (nativeUpscaler.cpp PssrFrameGen). MAKO's own program is not ported to it.
@@ -181,17 +185,18 @@ inline bool Install(Program* p) {
 	if (const char* fg = std::getenv("KYTY_FRAMEGEN"); fg != nullptr && *fg != '\0' && std::strcmp(fg, "off") != 0 &&
 	                                                   std::strcmp(fg, "fsr3") != 0 && std::strcmp(fg, "fsr3_dynamic") != 0 &&
 	                                                   std::strcmp(fg, "auto") != 0 && !((std::strcmp(fg, "mako") == 0 || std::strcmp(fg, "mako_dynamic") == 0) && mako_kyty)) {
-		return refuse("frame generation is on and neither FSR 3 nor MAKO FG in Kyty's runtime (the ones ported to this route): ", fg);
+		return refuse("frame generation is on and neither FSR 3 nor MAKO FG in Kyty's runtime (the ones ported to this route): ", fg,
+		              "it does not work with the Original MAKO FG program");
 	}
 	// (1800 / 1440 / 2160: the size HLX makes, stretched into the title's output, nativeUpscaler.cpp InitDevice; 1080 is
 	// the game's own upscaler told of a 1080p screen, which leaves nothing for the route)
 	if (const char* o = std::getenv("KYTY_UPSCALE_OUTPUT");
 	    o != nullptr && *o != '\0' && std::strcmp(o, "1800") != 0 && std::strcmp(o, "1440") != 0 && std::strcmp(o, "2160") != 0) {
-		return refuse("an output size is set: ", o);
+		return refuse("an output size is set: ", o, "it does not work with Upscale to 1080p");
 	}
 	if (const char* m = std::getenv("KYTY_NATIVE_PSSR"); m != nullptr && *m != '\0' && std::strcmp(m, "hlx-hdr") != 0 &&
 	                                                     std::strcmp(m, "linear") != 0 && std::strcmp(m, "probe") != 0) {
-		return refuse("KYTY_NATIVE_PSSR is neither hlx-hdr, linear nor probe: ", m);
+		return refuse("KYTY_NATIVE_PSSR is neither hlx-hdr, linear nor probe: ", m, kSaidFile);
 	}
 	if (p->mapped_size < t->min_mapped) return refuse("the image is smaller than expected");
 	const auto* ph = p->elf->GetPhdr();
@@ -217,17 +222,17 @@ inline bool Install(Program* p) {
 	for (size_t i = 0; i < t->intact_count; i++) {
 		if (!same_as_file(t->intact[i].rva, t->intact[i].bytes)) {
 			std::snprintf(at, sizeof(at), "0x%x", t->intact[i].rva);
-			return refuse("another patch changed the code at ", at);
+			return refuse("another patch changed the code at ", at, kSaidPatch);
 		}
 	}
 	for (size_t i = 0; i < t->site_count; i++) {
-		if (!same_as_file(t->sites[i], 7)) return refuse("another patch changed a PSSR-path compare");
+		if (!same_as_file(t->sites[i], 7)) return refuse("another patch changed a PSSR-path compare", "", kSaidPatch);
 	}
 	for (size_t i = 0; i < t->patch_count; i++) {
 		const auto& pt = t->patches[i];
 		std::snprintf(at, sizeof(at), "0x%x", pt.rva);
 		if (!PatchMatches(text + pt.rva, pt)) return refuse("the PSSR plugin's start differs at ", at);
-		if (!same_as_file(pt.rva, pt.len)) return refuse("another patch changed the code at ", at);
+		if (!same_as_file(pt.rva, pt.len)) return refuse("another patch changed the code at ", at, kSaidPatch);
 	}
 	// The render size: the player's Render resolution choice, else the HLX preset's ratio, else the title's default.
 	uint32_t rr_fixed = 0, rr_percent = 0;

@@ -60,6 +60,8 @@ namespace Libs::Graphics::FrameGen {
 
 namespace {
 
+bool g_made_frame = false; // (presenter thread) the generator in use has shown a generated frame
+
 void Report(const char* format, ...) {
 	char         line[512];
 	std::va_list args;
@@ -68,12 +70,12 @@ void Report(const char* format, ...) {
 	va_end(args);
 	std::fprintf(stderr, "[frame generation] %s", line);
 	// A failure that turns FSR 3 frame generation off ("...; off"): the image pipeline's fallback (gaps.md G47: status
-	// line, notice, plan file), not a log line only.
-	std::string why(line);
-	while (!why.empty() && why.back() == '\n') why.pop_back();
-	if (why.size() > 5 && why.compare(why.size() - 5, 5, "; off") == 0) {
+	// line, notice, plan file), not a log line only. The line above has the cause.
+	std::string text(line);
+	while (!text.empty() && text.back() == '\n') text.pop_back();
+	if (text.size() > 5 && text.compare(text.size() - 5, 5, "; off") == 0) {
 		ImagePipeline::ReportFallback("framegen", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "Off",
-		                              "FSR 3.1.4 FG: " + why.substr(0, why.size() - 5));
+		                              g_made_frame ? "it stopped by itself" : "it could not start");
 	}
 }
 
@@ -168,7 +170,7 @@ bool Active() {
 }
 
 struct Generator::Impl {
-	explicit Impl(GraphicContext& graphics): g(graphics) {}
+	explicit Impl(GraphicContext& graphics): g(graphics) { g_made_frame = false; }
 	~Impl() { Destroy(true); }
 
 	GraphicContext& g;
@@ -773,6 +775,7 @@ struct Generator::Impl {
 			MvCheckDestroy();
 		}
 		created    = true;
+		ImagePipeline::ClearFallback("framegen"); // (a picture format it did not take, or an earlier failure: it works now)
 		display    = real.extent;
 		format     = real.format;
 		hdr        = hdr_wanted;
@@ -789,9 +792,9 @@ struct Generator::Impl {
 			// (inventory C4: every frame, silently) once per format and size; the frames show without generated ones
 			if (static_cast<int>(real.format) != told_format || real.extent.width != told_w || real.extent.height != told_h) {
 				told_format = static_cast<int>(real.format), told_w = real.extent.width, told_h = real.extent.height;
+				Report("frames not taken: format %s, %ux%u\n", vk::to_string(real.format).c_str(), real.extent.width, real.extent.height);
 				ImagePipeline::ReportFallback("framegen", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "Off",
-				                              !Supported(real.format) ? "the swapchain format " + vk::to_string(real.format) + " is not one FSR 3.1.4 FG takes"
-				                                                      : "the frame is below 64 px");
+				                              "it can't use this game's picture format");
 			}
 			return false;
 		}
@@ -1139,6 +1142,7 @@ struct Generator::Impl {
 		SetLocal(d);
 		KYTY_FG_CHECK2(ffxFrameInterpolationDispatch(&interpolation, &d));
 		const bool shown = !fi_reset_pending;
+		g_made_frame     = g_made_frame || shown;
 		fi_reset_pending = false;
 		return shown;
 	}
@@ -1224,6 +1228,7 @@ struct Generator::Impl {
 		}
 		frame_id++;
 		const bool shown = !reset;
+		g_made_frame     = g_made_frame || shown;
 		reset            = false;
 		return shown;
 	}
