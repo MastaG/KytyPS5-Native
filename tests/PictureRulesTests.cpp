@@ -30,7 +30,7 @@ namespace fs = std::filesystem;
 
 // `run/` joins the modules and answers the emulator. It is made in steps (nativeUpscaler.cpp is divided first, its variables then become members):
 // until the last of them its files include the emulator's headers and hold variables. True once they are done.
-constexpr bool kRunOwnsItsState = false;
+constexpr bool kRunOwnsItsState = true;
 
 constexpr struct {
 	std::string_view folder;

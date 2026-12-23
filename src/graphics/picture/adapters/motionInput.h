@@ -13,9 +13,9 @@ struct MotionTarget {
 	const Gpu::LinearPlane& plane; // its format and pitch
 	Size                    size;  // written, from the top left
 };
-// A copy through the table at `copy_table` of the control page; or, with `rebuild`, the complete motion of a frame whose motion image is
-// the velocity of moving objects only (gpu/motionReconstruct.h), through the table that belongs to `slot`.
-void EmitMotionInput(Gpu::Words& out, const Gpu::ControlPage& page, const CapturedFrame& frame, const MotionTarget& to, uint32_t copy_table, uint32_t slot,
+// A copy through the table `copy`; or, with `rebuild`, the complete motion of a frame whose motion image is the velocity of moving objects only
+// (gpu/motionReconstruct.h), through the table `rebuilt`, an entry of SetId::Mv or EarlyMv.
+void EmitMotionInput(Gpu::Words& out, const Gpu::ControlPage& page, const CapturedFrame& frame, const MotionTarget& to, Gpu::TableRef copy, Gpu::TableRef rebuilt,
                      const Gpu::MotionReconstruct::Params* rebuild, bool compute_ring);
 
 } // namespace Picture::Adapters

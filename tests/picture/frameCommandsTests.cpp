@@ -94,6 +94,12 @@ PICTURE_TEST(EarlyCopies) {
 	CHECK(did[0].table == Page::At({SetId::Early, kSlot}) && did[1].table == did[0].table + 64 && did[2].table == Page::At({SetId::EarlyMask, kSlot}));
 	CHECK(did[0].size == (Size {1920, 1080}) && did[1].size == did[0].size); // (never past the upscaler's images)
 	CHECK(did[2].size == (Size {2560, 1440}));                               // (the caller has looked)
+	// A rebuilt motion has a table that the last pass of another frame does not use: the TAA's frames are counted apart, so both can have this slot.
+	const Gpu::MotionReconstruct::Params params {.matrix_off = 16, .velocity_scale = 4, .velocity_bias = -2};
+	Gpu::Words                           more;
+	EmitEarlyGuides(more, {p.page, kSlot, false}, s, to, {.rebuilt = &params});
+	const auto rebuilt = Read(more);
+	CHECK(rebuilt.size() == 2 && rebuilt[1].program == ProgramId::MvUe4 && rebuilt[1].table == Page::At({SetId::EarlyMv, kSlot}));
 }
 
 PICTURE_TEST(SceneCopyExposedAndFiltered) {

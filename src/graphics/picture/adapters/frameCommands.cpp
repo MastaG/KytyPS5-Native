@@ -26,10 +26,10 @@ void Copy(Gpu::Words& out, const FrameTables& at, ProgramId program, TableRef ta
 	Run(out, at, program, table, s4, size);
 }
 
-// `table`: of the plain copy; a rebuilt motion has a table of its own.
-void Motion(Gpu::Words& out, const FrameTables& at, const CapturedFrame& s, const UpscalerImages& to, const InputPlan& plan, TableRef table, Size size) {
-	const auto offset = static_cast<uint32_t>(at.page.TableVa(table) - at.page.Va());
-	EmitMotionInput(out, at.page, s, {to.image[kMotion], to.plane[kMotion], size}, offset, at.slot, plan.rebuilt, at.compute_ring);
+// `table`: of the plain copy; `rebuilt`: the set with the slot's table for a rebuilt motion.
+void Motion(Gpu::Words& out, const FrameTables& at, const CapturedFrame& s, const UpscalerImages& to, const InputPlan& plan, TableRef table, SetId rebuilt,
+            Size size) {
+	EmitMotionInput(out, at.page, s, {to.image[kMotion], to.plane[kMotion], size}, table, at.Own(rebuilt), plan.rebuilt, at.compute_ring);
 }
 
 // A PSSR packet's colour with the repairs its mode bits ask for.
@@ -73,7 +73,7 @@ void EmitInputs(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const 
 		}
 		if (s.res[i].t.Base40() == to.image[i].Base40()) continue;
 		if (i == kMotion) {
-			Motion(out, at, s, to, plan, table, Extent(s, i));
+			Motion(out, at, s, to, plan, table, SetId::Mv, Extent(s, i));
 			continue;
 		}
 		ProgramId program = Gpu::CopyFor(plane.format);
@@ -92,7 +92,7 @@ void EmitEarlyGuides(Gpu::Words& out, const FrameTables& at, const CapturedFrame
 	const auto& depth  = to.plane[kDepth];
 	Copy(out, at, plan.view_depth ? ProgramId::Copy1Rz : Gpu::CopyFor(depth.format), {SetId::Early, at.slot}, s.res[kDepth].t, to.image[kDepth], depth.pitch,
 	     fitting(kDepth));
-	Motion(out, at, s, to, plan, {SetId::Early, at.slot, 64}, fitting(kMotion));
+	Motion(out, at, s, to, plan, {SetId::Early, at.slot, 64}, SetId::EarlyMv, fitting(kMotion));
 }
 
 void EmitEarlyMask(Gpu::Words& out, const FrameTables& at, const CapturedFrame& s, const UpscalerImages& to) {

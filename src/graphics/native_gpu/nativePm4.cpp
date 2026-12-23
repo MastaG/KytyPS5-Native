@@ -7318,7 +7318,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// (NativeUpscaler::TaaCapture, TaaNoteIndirect); where that is not asked, its shader is.
 	const auto            ledger_by    = ledger_calls != nullptr ? NativeUpscaler::UpscaleCallsBy() : NativeUpscaler::UpscaleCalls::None;
 	const bool            ledger_again = ledger != nullptr && ledger->Again(); // translated before and taken back: its calls are known by their packets
-	uint32_t              ledger_listed = ~NativeUpscaler::g_upscale_calls.load(std::memory_order_relaxed); // (not listed yet)
+	uint32_t              ledger_listed = ~NativeUpscaler::UpscaleCallCount(); // (not listed yet)
 	std::vector<uint32_t> ledger_starts; // dwords of this buffer
 	const auto            ledger_list = [&](uint32_t change) __attribute__((noinline)) {
 		ledger_listed = change;
@@ -7340,7 +7340,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			if (asked) return;
 			starts = NativeUpscaler::StartsUpscaleCall((static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u));
 		} else {
-			if (const uint32_t change = NativeUpscaler::g_upscale_calls.load(std::memory_order_acquire); change != ledger_listed) ledger_list(change);
+			if (const uint32_t change = NativeUpscaler::UpscaleCallCount(); change != ledger_listed) ledger_list(change);
 			starts = !ledger_starts.empty() && std::find(ledger_starts.begin(), ledger_starts.end(), dw) != ledger_starts.end();
 		}
 		if (!starts && !ledger_again) return;

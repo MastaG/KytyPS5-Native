@@ -7,11 +7,12 @@ namespace Picture::Adapters {
 namespace {
 using namespace Gpu;
 
-static_assert(Get(SetId::Mv).stride == MotionReconstruct::kTableBytes && Get(ProgramId::MvUe4).vgprs == MotionReconstruct::kVgprs);
+static_assert(Get(SetId::Mv).stride == MotionReconstruct::kTableBytes && Get(SetId::EarlyMv).stride == MotionReconstruct::kTableBytes &&
+              Get(ProgramId::MvUe4).vgprs == MotionReconstruct::kVgprs);
 
-void EmitCopy(Words& out, const ControlPage& page, const CapturedFrame& frame, const MotionTarget& to, uint32_t table, bool compute_ring) {
-	WriteImages(reinterpret_cast<volatile uint32_t*>(page.Cpu() + table), {&frame.res[kMotion].t, &to.image});
-	Dispatch(out, page, {.program = CopyFor(to.plane.format), .table_va = page.Va() + table, .w = to.size.w, .h = to.size.h, .s4 = to.plane.pitch,
+void EmitCopy(Words& out, const ControlPage& page, const CapturedFrame& frame, const MotionTarget& to, TableRef table, bool compute_ring) {
+	WriteImages(page.Table(table), {&frame.res[kMotion].t, &to.image});
+	Dispatch(out, page, {.program = CopyFor(to.plane.format), .table_va = page.TableVa(table), .w = to.size.w, .h = to.size.h, .s4 = to.plane.pitch,
 	                     .compute_ring = compute_ring});
 }
 
@@ -25,17 +26,16 @@ void LogOnce(const CapturedFrame& frame, const MotionTarget& to, const MotionRec
 }
 } // namespace
 
-void EmitMotionInput(Words& out, const ControlPage& page, const CapturedFrame& frame, const MotionTarget& to, uint32_t copy_table, uint32_t slot,
+void EmitMotionInput(Words& out, const ControlPage& page, const CapturedFrame& frame, const MotionTarget& to, TableRef copy, TableRef rebuilt,
                      const MotionReconstruct::Params* rebuild, bool compute_ring) {
 	if (rebuild == nullptr) {
-		EmitCopy(out, page, frame, to, copy_table, compute_ring);
+		EmitCopy(out, page, frame, to, copy, compute_ring);
 		return;
 	}
 	LogOnce(frame, to, *rebuild);
-	const uint32_t table = slot % kSlots;
-	MotionReconstruct::WriteTable(page.Table(SetId::Mv, table), frame.res[kMotion].t.fields, to.image.fields, frame.res[kDepth].t.fields,
+	MotionReconstruct::WriteTable(page.Table(rebuilt), frame.res[kMotion].t.fields, to.image.fields, frame.res[kDepth].t.fields,
 	                              frame.mv_view.data(), *rebuild);
-	Dispatch(out, page, {.program = ProgramId::MvUe4, .table_va = page.TableVa(SetId::Mv, table), .w = to.size.w, .h = to.size.h, .s4 = to.plane.pitch,
+	Dispatch(out, page, {.program = ProgramId::MvUe4, .table_va = page.TableVa(rebuilt), .w = to.size.w, .h = to.size.h, .s4 = to.plane.pitch,
 	                     .compute_ring = compute_ring});
 }
 

@@ -396,6 +396,7 @@ if(LINUX)
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/memoryNeed.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerStamp.cpp"
 		"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
@@ -408,6 +409,26 @@ if(LINUX)
 	if(BUILD_TESTING)
 		add_test(NAME picture_golden COMMAND $<TARGET_FILE:picture_golden_tests>)
 		add_dependencies(kyty_tests picture_golden_tests)
+	endif()
+
+	# The same run with threads, over an emulator of the test's own: what the menu, the automatic start, the game and the worker do at the same time.
+	add_executable(picture_run_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/PictureRunTests.cpp"
+		"${KYTY_TESTS_DIR}/picture/main.cpp"
+		${picture_golden_src}
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/memoryNeed.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
+		"${KYTY_SOURCE_DIR}/common/childLauncher.cpp"
+	)
+	target_include_directories(picture_run_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
+	target_compile_definitions(picture_run_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1
+		KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
+	target_link_libraries(picture_run_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt Vulkan::Headers Threads::Threads)
+
+	if(BUILD_TESTING)
+		add_test(NAME picture_run COMMAND $<TARGET_FILE:picture_run_tests>)
+		add_dependencies(kyty_tests picture_run_tests)
 	endif()
 
 	# Frame generation's side of the presenter against a scripted display. Its files are linked as they are; the pool, the scheduler, the

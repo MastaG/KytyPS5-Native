@@ -1,0 +1,57 @@
+// What one game's run needs of the rest of Kyty: the only way out of graphics/picture/ from here (what the modules below need is given to each of them:
+// gpu/guestRead.h, gpu/kfd.h). native_gpu/nativeUpscaler.cpp fills it, before anything of the run is made. Any thread may call any of them; none waits,
+// but for LentMemory's two.
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+#include "graphics/picture/adapters/capturedFrame.h"
+#include "graphics/picture/adapters/pssr/packetCheck.h"
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/gpu/controlPage.h"
+#include "graphics/picture/ledger/missingGuides.h"
+#include "graphics/picture/memory/lentMemory.h"
+#include "graphics/picture/titles/renderSize.h"
+
+namespace Picture::Run {
+
+struct Emulator {
+	// ---- The loader ----
+	std::string (*title_id)() = nullptr; // empty before the game's own description of itself has been read
+	bool (*pro_mode)()        = nullptr; // Kyty plays a PS5 Pro
+	// The render sizes that were written into the game's table of modes at this start, and as levels. `last_pass`, `start_plan`: Titles::LevelsWritten's.
+	// Once the game's code is in place.
+	struct ModeSizes {
+		Titles::WrittenLevels levels;
+		int                   width = 0, height = 0, cinematic_width = 0, cinematic_height = 0; // 0: the game's own
+	};
+	ModeSizes (*mode_sizes)(bool last_pass, bool start_plan) = nullptr;
+	// PSSR on a base console, where the game never asks for it by itself: opened by the loader, for executables that it knows (loader/pssrUnlock.h).
+	Adapters::Pssr::BaseSession (*pssr_session)() = nullptr;
+	Size (*pssr_largest_render)()                 = nullptr; // that the game's own dynamic resolution allows now; {0, 0}: not known, or it has none
+	bool (*pssr_undecided)()                      = nullptr; // it was asked for, and the game's code is not in place yet
+	// An engine whose bounds of its dynamic resolution the loader holds (loader/renderDrsBounds.h).
+	void (*want_upsampling)(bool on) = nullptr; // its own TAA writes at the output's size
+	bool (*writes_own_target)()      = nullptr; // it takes the height of "Upscale to" itself
+
+	// ---- The presenter ----
+	int (*sharpen_step)()                              = nullptr; // the Sharpening row: -1 the game's, 0 off, 1 to 10
+	void (*set_sharpen_step)(int step, bool upscaler)  = nullptr; // `upscaler`: that sharpens, and the filter after the picture is off
+	uint32_t (*mako_variant)()                         = nullptr; // counts the changes of the row that says which MAKO FG runs
+
+	// ---- The translator and the memory ----
+	void (*wake_held)()                   = nullptr; // look at the gates again (Upscale::FrameWorker::Hooks, as the next)
+	bool (*graphics_waits_for)(int fence) = nullptr;
+	Memory::LentMemory::Ops lend;
+
+	// ---- The frame ledger (KYTY_FRAME_LEDGER, native_gpu/frameLedgerHooks.h) ----
+	void (*call_began)(uint64_t packet)                             = nullptr; // the game's own upscaling begins here
+	void (*output_written)(const uint32_t (&output)[8])             = nullptr; // the output image (its T#) of a PSSR packet
+	void (*picture_made)(const Adapters::CapturedFrame& frame)      = nullptr; // into the frame's output
+	NoGuides (*guides_missing)(bool wanted)                         = nullptr; // for some time; `wanted`: something takes guides now
+	bool (*stamps)()                                                = nullptr; // frames are numbered in the picture, with a program of the control page
+	void (*stamp_with)(const Gpu::ControlPage* page)                = nullptr; // null: there is none
+};
+
+} // namespace Picture::Run

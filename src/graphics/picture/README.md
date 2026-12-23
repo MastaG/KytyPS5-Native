@@ -13,7 +13,7 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 | `adapters/` | how a game asks for upscaling: PSSR, FSR 3, its own TAA; what frame generation takes from its frame: `guideCopy`, `hud/` | 4 |
 | `titles/` | reads those facts from their files (`profileReader`), checks the running executable, sets its render size | 5 |
 | `control/` | the player's settings, environment switches, status and reasons | 6 |
-| `run/` | one game's run: joins the modules, and answers the emulator (`native_gpu/nativeUpscaler.h`) | 7 |
+| `run/` | one game's run: the objects that join the modules (`gameRun.h`), and what the emulator asks of them (five headers) | 7 |
 
 A generator that needs Vulkan or a vendor's SDK is a folder of its own under `framegen/`, as Kyty's own FSR 3.1 is under `upscale/` (`fsr31`), and
 `picture_tests` builds only those of its files that need neither. `picture_generator_tests` runs the frame generators whole, with the real SDK
@@ -25,11 +25,15 @@ carried out in `presentation/window/frameGen*`, on the presenter's queue and swa
 `framegen/mako` is MAKO FG by Eugenio Segala: its terms, and what Kyty takes from it, are in `generator.h` there.
 
 An include points to its own or a lower layer. The lower layers know no game, menu, file or setting: what they need arrives as an argument, or through one struct
-of function pointers that `run/state.cpp` fills before the first packet.
+of functions that `run/` or `native_gpu/nativeUpscaler.cpp` fills before the first packet.
 
-`run/` was one file, `nativeUpscaler.cpp`, and is still being taken apart. Its variables all stand in `run/state.cpp`, in the order they are made in, because some read
-others while they are made. Until they are members of the objects that `run/state.h` names, rule 5 does not hold there, and its files ask the emulator (guest
-memory, the translator, the loader) directly.
+`run/` is one object of objects, `GameRun`, each made with references to those before it: `Title` (what is known of the executable), `Choices` (the player's), `OwnPage`
+(the control page), `Guides` and `HudPicture` (what frame generation takes), `Upscaler` (its run, its images, the memory it is lent), `Frames` (the game's passes
+into commands; it has the frames' lock) with `InFlight` (the frame worker's), `FlipPairing`, `Changes` (what a change of the choices sets off) and `Notices` (what
+the player is told). The rest of Kyty is reached through `emulator.h` alone, and asks through five headers of plain functions, one a kind of caller:
+`record.h` (the translator), `marks.h` (the end marks), `present.h` (VideoOut and the presenter), `desk.h` (the menu), `start.h` (the start and the game's threads).
+`native_gpu/nativeUpscaler.cpp` fills the one and answers the others with the one `GameRun` there is; `nativeUpscalerOff.cpp` answers in a build without the
+upscaler. `native_gpu/nativeUpscaler.h` is all five under their former name.
 
 The way of a frame through `adapters/`: a pass or a packet of the game's gives a `CapturedFrame`; `frameFit` says whether its images fit the upscaler's,
 `writerChoice` who writes the picture, and `frameCommands` puts the work into the game's commands. `pssr/` and `composite/` (the upscaler at the game's last
@@ -42,7 +46,8 @@ Rules, checked by `picture_rules_tests` (what still breaks them is listed in `te
 3. No title id in code (`control/imageOptionsCatalog.h` is generated from data and may hold them). What a title needs is data (`beta/title-profiles/README.md` names every field); what several titles need is a feature.
 4. At most 800 lines a file, 120 a function.
 5. State lives in an object with an owner: no variable at namespace scope. What a function keeps (`static`) the test does not find, so read for it: the one
-   object of its kind, a count that limits or fills lines of the log, or the last number given out, and nothing else.
+   object of its kind, a count that limits or fills lines of the log, or the last number given out, and nothing else; in `run/` not even that. What cannot be
+   made with its object is a `Late` member (`run/late.h`).
 6. A decision has a test that needs no GPU, no game and no helper program.
 
 Threads. RECORD translates or scans the game's commands; MARK reports the GPU's end marks; PRESENT shows pictures; each stage has one thread of its own.

@@ -42,3 +42,20 @@ PICTURE_TEST(MemoryRoom) {
 	m.swappable = 300;
 	CHECK(Judge(m, 200, 0) == Room::Fits); // what other programs can still give counts
 }
+
+// The one number for those who may not read the figures says the same as the figures.
+PICTURE_TEST(MemoryMostThatFits) {
+	for (const long available: {-1L, 0L, 43L, 700L, 6000L}) {
+		for (const long swappable: {0L, 500L}) {
+			for (const long gpu: {-1L, 5000L, 13500L, 15000L}) {
+				for (const long limit: {-1L, 14336L}) {
+					const SystemMemory now {available, swappable, 0.0, gpu, limit};
+					const long         most = MostThatFits(now);
+					for (const long need: {0L, 100L, 706L, 1143L, 9000L, most - 1, most, most < 1000000 ? most + 1 : most}) {
+						if (need >= 0) CHECK((need <= most) == (Judge(now, need, 0) == Room::Fits));
+					}
+				}
+			}
+		}
+	}
+}
