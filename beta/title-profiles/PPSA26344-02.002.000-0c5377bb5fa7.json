@@ -7,7 +7,7 @@
   "name": "",
   "sha256": "0c5377bb5fa74e80d57d4d9589430550721cac658ee4f259b837e371b2c99ca6"
  },
- "note": "The title Kyty's FSR 3 route was first verified on. Until 2026-12-23 these values were built into the emulator (BuiltinYotei). Addresses are offsets in the executable; tools/upscaler-scan derives the same ones from it.",
+ "note": "The title Kyty's FSR 3 route was first verified on. Until 2026-12-23 these values were built into the emulator. Addresses are offsets in the executable; tools/upscaler-scan derives the same ones from it.",
  "selected_route": "fidelityfx:ffx_agc_fsr3upscaler_v1",
  "runtime": {
   "adapter": "ffx_agc_fsr3upscaler_v1",

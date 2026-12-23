@@ -639,7 +639,6 @@
  },
  "runtime": {
   "adapter": "taa_static_v1",
-  "sha256": "3f15c99ec93aaf827b2d0338ee730400be12ebc7c20ebfe76773597d015f5497",
   "taa": {
    "shader_hash": "4392398e1aad9cf5",
    "color": [
@@ -656,18 +655,6 @@
    "output": [
     12,
     192
-   ],
-   "outputs": [
-    [
-     12,
-     192
-    ]
-   ],
-   "history": [
-    [
-     12,
-     0
-    ]
    ],
    "constants": {
     "buffers": [
@@ -686,9 +673,6 @@
      [
       12,
       272
-     ],
-     [
-      8
      ]
     ],
     "tables": [
@@ -697,14 +681,6 @@
      ]
     ]
    },
-   "calibrate": [
-    "jitter",
-    "motion_vectors",
-    "output_scale",
-    "depth_convention",
-    "hudless",
-    "display_orientation"
-   ],
    "output_consumer": {
     "shader_hash": "908d87cc0d425dc8",
     "output": [
@@ -712,10 +688,7 @@
      0
     ]
    },
-   "composite_candidates": [
-    "7608965248867f73"
-   ],
-   "notes": "Marvel's Wolverine 2026-11-15: resolve 0x11d03f7900 found at run time (not by the static scan); copy pass 908d87cc decodes its sqrt-Reinhard 10:10:10:2 result into the 11:11:10 scene; composite 76089652 (UD0 3D LUT, slot0 scene, slot224 UI). Tested profile shipped with the package (beta/title-profiles); the static scan does not find this resolve. Depth slot [12,160] is linear view depth in world units (2.4..10008 in play): depth_linear converts it to reversed Z for HLX and frame generation.",
+   "notes": "2026-11-15: resolve 0x11d03f7900 found at run time (not by the static scan); copy pass 908d87cc decodes its sqrt-Reinhard 10:10:10:2 result into the 11:11:10 scene; composite 76089652 (UD0 3D LUT, slot0 scene, slot224 UI). Tested profile shipped with the package (beta/title-profiles); the static scan does not find this resolve. Depth slot [12,160] is linear view depth in world units (2.4..10008 in play): depth_linear converts it to reversed Z for HLX and frame generation. The resolve writes one image, [12,192], and reads its history at [12,0]. The composite is 7608965248867f73. Registers 8 to 11 hold the descriptor of one more constant buffer.",
    "depth_linear": true
   }
  }

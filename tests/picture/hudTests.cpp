@@ -244,7 +244,9 @@ PICTURE_TEST(HudReplayOfOtherRegisters) { // another game's pass: the HUD before
 	Registers registers;
 	registers.Set(12, Tiled(3840, 2160, kRgba16f, 0x730000000).fields, 32);
 	CHECK(!world.hudless.EmptyHud(title, registers.ud, registers.have, world.out));
+	const uint32_t scene_alone = registers.have;
 	registers.Set(4, Tiled(1, 1, kRgba16f, 0x740000000).fields, 32);
+	CHECK(!world.hudless.EmptyHud(title, registers.ud, registers.have & ~scene_alone, world.out));
 	CHECK(world.hudless.EmptyHud(title, registers.ud, registers.have, world.out) && world.out[1] == 0x010);
 }
 
@@ -450,4 +452,21 @@ PICTURE_TEST(CodeHashText) {
 	v = 1;
 	CHECK(!ParseCodeHash("18331313a188faafa", &v) && !ParseCodeHash("8331313a188faafz", &v) && !ParseCodeHash("8331313a188faafa ", &v) && v == 1);
 	CHECK(!ParseCodeHash("", &v) && !ParseCodeHash("0x", &v) && !ParseCodeHash(nullptr, &v) && !ParseCodeHash("0", &v) && !ParseCodeHash("0x0000", &v) && v == 1);
+}
+
+PICTURE_TEST(HudHdrOfAnotherTable) { // a game whose passes read 0x40 bytes, the HUD at 0x10
+	HdrFrames world;
+	world.title.framegen.without_hud->hdr_table = {.bytes = 0x40, .hud = 0x10};
+	for (uint32_t i = 0; i < 24; i++) world.hud_table[i] = 0x11110000u + i;
+	std::memcpy(world.hud_table + 4, world.hud.fields, 32);
+	world.Settle();
+	CHECK(world.Save() && world.Empty() != 0);
+	CHECK(world.Holds(SetId::HdrBlend, 0, 0, world.hud_table, 4) && world.Holds(SetId::HdrBlend, 0, 12, world.hud_table + 12, 4));
+	CHECK(world.Word(SetId::HdrBlend, 0, 4) != world.hud_table[4] && world.Word(SetId::HdrBlend, 0, 16) == 0); // the empty one; nothing past the table
+	CHECK(world.Replace());
+
+	world.FrameWithGuides(64); // the scene past what is read of the table: another image, or none
+	std::memset(world.last_table, 0, sizeof(world.last_table));
+	std::memcpy(world.last_table + 16, world.scene.fields, 32);
+	CHECK(world.Save() && !world.Replace());
 }

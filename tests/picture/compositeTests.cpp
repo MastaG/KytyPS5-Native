@@ -69,6 +69,8 @@ PICTURE_TEST(LastPassShadersKnown) {
 	const Shaders   lost({{0x4000, 0}}); // hashed as 0 for good, which is what a profile without that pass has, too
 	LastPassShaders none;
 	CHECK(none.Of(0x4000, {}) == LastPass::None);
+	const Shaders some({{0x5000, 11}});
+	CHECK(none.Of(0x5000, {}) == LastPass::None);
 }
 
 namespace {

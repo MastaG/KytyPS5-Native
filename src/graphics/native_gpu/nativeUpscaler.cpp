@@ -576,7 +576,7 @@ void Dump(const Snapshot& s, unsigned which) {
 		return;
 	}
 	// Copied out first (tens of ms), then analysed on a thread of its own: the GPU waits on this boundary's gate
-	// until the frame worker opens it, and statistics plus a PFM over 4K images take seconds (Demon's Souls stopped on
+	// until the frame worker opens it, and statistics plus a PFM over 4K images take seconds (PPSA01341 stopped on
 	// the watchdog while a dump held its gate).
 	g_staging.Sync(true, true);
 	auto copy = std::make_shared<std::vector<uint8_t>>(g_staging.cpu + r.offset,
@@ -669,7 +669,7 @@ uint32_t FormatBytes(uint32_t f) {
 }
 // Only FSR3's persistent images may go: its history (internal upscaled colour, two) and luma history (two), which
 // FidelityFX never declares aliasable. Its aliasable ones (dilated, reactive, luma instability, locks...) are scratch
-// the title can share with its own transient render targets: Yotei does (releasing them corrupted its particles).
+// the title can share with its own transient render targets: PPSA26344 does (releasing them corrupted its particles).
 bool PoolPersistent(const std::string& name) {
 	return name.find("internal_upscaled_color") != std::string::npos || name.find("luma_history") != std::string::npos;
 }
@@ -740,7 +740,7 @@ void PoolTakeSoon() {
 }
 
 // ---- Frame generation guides --------------------------------------------------------------------------
-// Memory guard. On the BC-250 the GPU's memory is the system's: Yotei holds ~12.7 GB of 15.2. Running out
+// Memory guard. On the BC-250 the GPU's memory is the system's: PPSA26344 holds ~12.7 GB of 15.2. Running out
 // makes the kernel evict GPU buffers under the native rings (GPU page fault, reset) and kill processes.
 // Frame generation takes 250 to 550 MiB of it (FgCost) and pauses only in an emergency (Memory::PauseRule). A last resort: in Gaming
 // Mode (nothing but the emulator) it never acts; it keeps a cluttered session from the kernel's OOM killer.
@@ -2784,7 +2784,7 @@ uint64_t FgFlipGuides(uint64_t buffer, int index) {
 	auto& p = g_fg_pairing;
 	p.flips++;
 	// An image far behind the flip's own tag is stale: the title has stopped drawing this buffer in a way the watch
-	// sees (Marvel's Wolverine's gameplay, after its menus), and its guides were recycled long ago. Asking for them
+	// sees (PPSA03671 in play, after its menus), and its guides were recycled long ago. Asking for them
 	// would stop frame generation for good; the tag stands in, as it does when there is no image.
 	if (image != 0 && tag != 0 && image + 8 < tag) {
 		image = 0;

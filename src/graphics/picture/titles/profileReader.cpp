@@ -93,8 +93,9 @@ bool ReadImages(Fields& taa, bool found_only, Facts::TaaImages* i) {
 	ReadFormats(taa, i->formats);
 	if (!found_only) return read;
 	i->outputs = taa.Paths("outputs");
-	i->history = taa.Paths("history");
-	if (i->outputs.size() == 1 || i->outputs.size() > 2) {
+	if (i->outputs.size() == 2) {
+		i->history = taa.Paths("history");
+	} else if (!i->outputs.empty()) {
 		taa.Note("outputs");
 		i->outputs.clear();
 	}
@@ -307,7 +308,7 @@ bool ReadTaa(Fields& runtime, bool found_only, TitleProfile* p) {
 	ReadFrameGeneration(taa, found_only, &p->framegen);
 	Fields plans   = taa.In("startup_render_presets");
 	p->start_sizes = plans.Present();
-	plans.ForScripts({"patch"});
+	plans.ForScripts({"patch", "kind", "presets", "render_pair", "setup"});
 	return shader && images && ((jitter && motion) || found_only);
 }
 

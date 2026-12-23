@@ -181,7 +181,6 @@
      8
     ]
    },
-   "framegen_cadence": "fixed_2x",
    "depth_evidence": "Captured sky depth 1, foreground 0.90..0.97: standard depth; guides use minimum-depth dilation.",
    "consumer_shader_hashes": [
     "e5bb5e402976f58b",

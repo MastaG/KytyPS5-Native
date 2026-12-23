@@ -150,7 +150,7 @@ PICTURE_TEST(ProfileOfAFoundTaa) {
 	r["taa"]["outputs"]                   = Parse("[[2, 32]]");
 	r["taa"]["constants"]["buffer_bytes"] = 100;
 	r["taa"]["guide_lines"]               = 100;
-	CHECK(Read(r).taa->images.outputs.empty() && Read(r).calibration->buffer_bytes == 2048 && Read(r).framegen.guide_lines == 720);
+	CHECK(Read(r).taa->images.outputs.empty() && Read(r).taa->images.history.empty() && Read(r).calibration->buffer_bytes == 2048 && Read(r).framegen.guide_lines == 720);
 	auto studied                  = Studied(); // what only the measured kind uses
 	studied["taa"]["guide_lines"] = 1080;
 	CHECK(Read(studied).framegen.guide_lines == 720 && (WithoutEffect(studied) == Names {"taa.guide_lines"}));
@@ -219,6 +219,7 @@ PICTURE_TEST(ProfileOfThePictureWithoutHud) {
 	CHECK((table(64, 16) == std::pair {64u, 16u}) && (table(100, 16) == std::pair {96u, 32u}) && (table(64, 48) == std::pair {96u, 32u})); // not beyond it
 	hud.erase("hdr_composite_shader_hashes");
 	CHECK(Read(r).framegen.without_hud->hdr_hud_passes.empty());
+	CHECK((WithoutEffect(r) == Names {"taa.hudless.hdr_ui_blend_shader_hashes", "taa.hudless.hdr_ui_table"}));
 	hud["encoding"] = "srgb_a2b10g10r10";
 	CHECK(Read(r).framegen.without_hud->way == Way::Scene);
 	hud["encoding"] = "replay_a2b10g10r10";
@@ -277,6 +278,12 @@ PICTURE_TEST(ProfileFieldsWithoutEffect) {
 	taa["render_size"]      = nullptr;             // the same as no field
 	CHECK((WithoutEffect(r) == Names {"taa.colour", "taa.consumer_shader_hashes", "taa.formats.depth", "taa.framegen_cadence", "taa.jitter.sign"}));
 	CHECK(Read(r).usable && !Read(r).framegen.dynamic_only && Read(r).taa->numbers.jitter_sign[1] == 1.0f);
+	taa["upsampling_shader_hashes"] = Parse(R"(["1", "2", "3", "4", "5", "6", "7", "8", "9"])"); // more than are looked for
+	const auto names                = WithoutEffect(r);
+	CHECK(Read(r).taa->upscaling_shaders.size() == 8 && std::find(names.begin(), names.end(), "taa.upsampling_shader_hashes") != names.end());
+	auto many                    = Fsr3();
+	many["executor_return_rvas"] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+	CHECK(Read(many).fsr3->executor_returns.size() == 8 && (WithoutEffect(many) == Names {"executor_return_rvas"}));
 	taa["consumer_shader_hash"]   = "b1";
 	taa["consumer_shader_hashes"] = Parse(R"(["b2", "", "0x", 5, "12zz"])"); // the mistyped ones are left out
 	CHECK(Read(r).taa->readers == (std::vector<uint64_t> {0xb1, 0xb2}));
