@@ -206,7 +206,7 @@ void FrameGenRow(const Ask& a, Plan& p) {
 	if (caps.profile_untested && fsr3.ok) fsr3.note = "untested"; // (its guides are the profile's)
 }
 
-// 1800 and 1440 with a Kyty upscaler where the title takes them, 1080 with the game's own where that was checked (nativeUpscaler.cpp TargetHeight).
+// 1800 and 1440 with a Kyty upscaler where the title takes them, 1080 with the game's own where that was checked.
 void OutputRow(const Ask& a, Plan& p) {
 	const auto& caps     = a.caps;
 	const auto& s        = a.want;
@@ -218,7 +218,7 @@ void OutputRow(const Ask& a, Plan& p) {
 	for (const auto& [h, name]: {std::pair {1800, Named {RowKey::Output, "1800"}}, std::pair {1440, Named {RowKey::Output, "1440"}}}) {
 		auto& o = Option(p, name);
 		if (!has(caps.outputs_kyty, h)) Off(o, "no_hook");
-		// HLX keeps 4K for an output below the render size (nativeUpscaler.cpp TargetHeight).
+		// An upscaler keeps the game's output where the one asked for is below the render size (upscale/imageLayout.cpp, OutputNote::KeptForRender).
 		if (a.kyty && s.render_h > h && !caps.output_caps_render) Off(o, "below_render");
 		if (!a.kyty) Off(o, NotWith(RowKey::Upscaler, "game"));
 		if (a.kyty) SetMiB(a, o, AddedMiB(a, s.upscaler, h, s.framegen, s.source));

@@ -30,8 +30,8 @@ public:
 	// is recognised by is gone once the first translation has taken it.
 	void Dispatch(bool on_ring, uint64_t packet, bool starts);
 
-	// RECORD, asked by the hooks before they call anything below: inline, without a lock. A translated frame has thousands of draws, dispatches
-	// and packets, and a handful that matter here.
+	// RECORD, asked by the hooks before they call anything below: inline, and without a lock but once after a registration. A translated frame has
+	// thousands of draws, dispatches and packets, and a handful that matter here.
 	[[nodiscard]] bool     Covers(uint64_t address, uint64_t bytes = 1) { return m_ledger.Covers(address, bytes); }
 	[[nodiscard]] std::pair<uint64_t, uint64_t> Range() { return m_ledger.Range(); }
 	[[nodiscard]] uint32_t Epoch() const { return m_epoch; } // a write already told need not be told again while this stays the same
