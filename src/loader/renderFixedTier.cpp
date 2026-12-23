@@ -1,6 +1,6 @@
 #include "loader/renderFixedTier.h"
 
-#include "graphics/native_gpu/imagePipeline.h"
+#include "graphics/picture/control/imageOptions.h"
 #include "loader/renderGuestMemory.h"
 #include "loader/renderResolution.h"
 

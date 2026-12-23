@@ -7,8 +7,8 @@
 // 1c53e545a, e3c55e44e, bf81e0d2a (his PSSR install header).
 
 #include "common/virtualMemory.h"
-#include "graphics/native_gpu/imagePipeline.h"
-#include "graphics/native_gpu/imageOptionsCatalog.h"
+#include "graphics/picture/control/imageOptions.h"
+#include "graphics/picture/control/imageOptionsCatalog.h"
 #include "graphics/presentation/window/makoVariant.h"
 #include "kernel/memory.h"
 #include "loader/elf.h"

@@ -10,7 +10,7 @@
 #include "loader/demonsScreamRecovery.h"
 #include "common/logging/log.h"
 #include "common/platform/sysDbg.h"
-#include "graphics/native_gpu/imagePipeline.h"
+#include "graphics/picture/control/imageOptions.h"
 #include "common/profiler.h"
 #include "common/singleton.h"
 #include "common/stringUtils.h"

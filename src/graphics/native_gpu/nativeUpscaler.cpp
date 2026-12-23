@@ -1,7 +1,7 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "common/childLauncher.h"
-#include "graphics/native_gpu/imageOptionsCatalog.h"
-#include "graphics/native_gpu/imagePipeline.h"
+#include "graphics/picture/control/imageOptionsCatalog.h"
+#include "graphics/picture/control/imageOptions.h"
 #include "graphics/presentation/postFx.h" // (the Sharpening row in both branches)
 
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)

@@ -1,6 +1,6 @@
-#include "graphics/native_gpu/imagePipeline.h"
+#include "graphics/picture/control/imageOptions.h"
 
-#include "graphics/native_gpu/imageOptionsCatalog.h"
+#include "graphics/picture/control/imageOptionsCatalog.h"
 
 #include <algorithm>
 #include <cmath>

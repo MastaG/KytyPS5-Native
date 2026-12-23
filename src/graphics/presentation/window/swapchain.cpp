@@ -13,7 +13,7 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
-#include "graphics/native_gpu/imagePipeline.h"
+#include "graphics/picture/control/imageOptions.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/openxrHeadset.h"

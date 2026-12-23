@@ -5,8 +5,8 @@
 #include "graphics/presentation/menuUserName.h"
 
 #include "graphics/native_gpu/nativeShadow.h"
-#include "graphics/native_gpu/imageOptionsCatalog.h"
-#include "graphics/native_gpu/imagePipeline.h"
+#include "graphics/picture/control/imageOptionsCatalog.h"
+#include "graphics/picture/control/imageOptions.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
@@ -770,7 +770,7 @@ std::string HlxBackendNext() { // "vulkan", or anything else (D3D12)
 }
 
 // The note under the Upscaling page's rows for the selected row ("" none).
-// ---- menu V2: the image pipeline's view of this title (graphics/native_gpu/imagePipeline.h) ----
+// ---- menu V2: the image pipeline's view of this title (graphics/picture/control/imageOptions.h) ----
 // The Graphics tab's rows, their greyed options with reasons, the memory and status lines come from
 // ImagePipeline::Resolve over what Kyty knows of the title now. The engine still applies its own rules.
 namespace IP = ImagePipeline;

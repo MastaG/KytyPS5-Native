@@ -1,6 +1,6 @@
 #include "graphics/presentation/postFx.h"
 
-#include "graphics/native_gpu/imagePipeline.h"
+#include "graphics/picture/control/imageOptions.h"
 
 #include "common/logging/log.h"
 

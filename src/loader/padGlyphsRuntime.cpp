@@ -1,6 +1,6 @@
 #include "common/file.h"
 #include "common/virtualMemory.h"
-#include "graphics/native_gpu/imageOptionsCatalog.h"
+#include "graphics/picture/control/imageOptionsCatalog.h"
 #include "kernel/fileSystem.h"
 #include "loader/padGlyphs.h"
 #include "loader/renderGuestMemory.h"

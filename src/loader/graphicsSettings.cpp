@@ -1,6 +1,6 @@
 #include "loader/graphicsSettings.h"
 
-#include "graphics/native_gpu/imageOptionsCatalog.h"
+#include "graphics/picture/control/imageOptionsCatalog.h"
 
 // See graphicsSettings.h for what this is, where it comes from (David's fork, e1dbd8364) and what differs from it.
 

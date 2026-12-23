@@ -1,9 +1,9 @@
-// The image pipeline's catalog and resolver (graphics/native_gpu/imagePipeline.h, beta/image-options.json): the
+// The image pipeline's catalog and resolver (graphics/picture/control/imageOptions.h, beta/image-options.json): the
 // generated header against the JSON, one block per title of image-pipeline-design.md section 8, agreement with the
 // engine's own predicates where they are callable here (loader/pssrUnlock.h, loader/renderResolution.h), the memory
 // table, the menu-file migration.
-#include "graphics/native_gpu/imageOptionsCatalog.h"
-#include "graphics/native_gpu/imagePipeline.h"
+#include "graphics/picture/control/imageOptionsCatalog.h"
+#include "graphics/picture/control/imageOptions.h"
 #include "loader/pssrUnlock.h"
 #include "loader/renderResolution.h"
 #include "graphics/presentation/makoModel.h"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes src/graphics/native_gpu/imageOptionsCatalog.h and the Decky plugin's copy (decky-plugin/src/imageOptions.json)
+"""Writes src/graphics/picture/control/imageOptionsCatalog.h and the Decky plugin's copy (decky-plugin/src/imageOptions.json)
 from beta/image-options.json (the image pipeline's catalog:
 rows, options, labels, texts, measured costs; image-pipeline-design.md section 5, "One catalog").
 
@@ -12,7 +12,7 @@ import json
 import os
 import sys
 
-HEADER = "src/graphics/native_gpu/imageOptionsCatalog.h"
+HEADER = "src/graphics/picture/control/imageOptionsCatalog.h"
 SOURCE = "beta/image-options.json"
 DECKY = "decky-plugin/src/imageOptions.json"  # the Decky plugin's copy (rollup bundles files under its src only)
 
