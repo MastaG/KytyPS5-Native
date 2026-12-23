@@ -20,6 +20,8 @@
 #include "graphics/picture/adapters/calibration/luminance.h"
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/motionInput.h"
+#include "graphics/picture/adapters/taa/adapter.h"
+#include "graphics/picture/adapters/taa/keepTaa.h"
 #include "graphics/picture/adapters/fsr3Description.h"
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/imageLayout.h"
@@ -141,6 +143,8 @@ void Name(uint64_t va, char (&out)[65]) {
 
 using namespace Picture::Adapters; // (the images by role: kColor ... kDilatedDepth)
 using Snapshot = CapturedFrame;
+namespace Taa  = Picture::Adapters::Taa;
+using Taa::TemporalInputs;
 
 enum class Mode { Off, Probe, Roundtrip, Passthrough, Hlx };
 std::atomic<int> g_upscaler {0};   // UpscalerKind, set by the settings (menu, file, KYTY_NATIVE_UPSCALER=hlx)
@@ -2991,14 +2995,7 @@ std::mutex            g_check_mutex;
 std::string           g_check_reason; // the last rejection or mismatch
 std::array<uint32_t, kResCount> g_check_formats {};
 uint32_t              g_check_render = 0, g_check_output = 0;
-// (gaps.md G109, Temporal::JitterPlausible) TAA frames in a row refused for their jitter; kJitterRefusedShown of them are said on
-// screen. g_jitter_why, the reason the log gets, keeps the first value of a run of refusals.
-constexpr unsigned    kJitterRefusedShown = 120;
-std::atomic<unsigned> g_jitter_refused {0};
-std::string           g_jitter_why; // under g_check_mutex
-bool JitterRefused() {
-	return g_jitter_refused.load(std::memory_order_relaxed) >= kJitterRefusedShown;
-}
+bool JitterRefused(); // (the TAA's, for so long that the player is told; defined with TheTaa)
 
 bool RuntimeVerified() {
 	return g_runtime_verified.load(std::memory_order_acquire);
@@ -3692,34 +3689,13 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 	}
 }
 
-// ---- adapter taa_paths_v1: the title's own TAA pass ------------------------------------------------------------
-// The translator calls TaaCapture at every DISPATCH_DIRECT while a TAA profile is loaded. The pass is recognised by
-// its shader's code hash; its inputs are read where the shader's own instructions read them (the profile's paths),
-// and a Snapshot carrying the same fields as an FSR3 description goes to the same boundary, HLX and frame
-// generation code as Yotei's FSR3 (TakeBoundary picks it up at this very dispatch, which HLX then replaces).
+// ---- A game's own TAA (picture/adapters/taa) ---------------------------------------------------------------------
+// The adapter finds the pass and reads it; what it found is handed on from here: to the boundary at that very dispatch, to the later pass
+// that converts the TAA's result, or to the last pass of the frame. All under g_mutex.
 namespace {
-std::mutex                 g_taa_mutex;
-std::map<uint64_t, bool>   g_taa_shaders; // shader address -> is the profile's TAA pass
-double                     g_taa_last = 0;
-std::atomic<uint64_t>      g_taa_busy {0}; // invocations left to the title (a guest read could not be made)
-struct RasterInputs {
-	std::array<uint32_t, 32> ud {};
-	uint32_t have = 0;
-	uint64_t output = 0;
-	bool valid = false;
-	ShaderTextureResource history {};
-};
-uint64_t g_raster_consumer = 0;
-std::map<uint64_t, ShaderTextureResource> g_raster_output_views;
-std::mutex g_raster_mutex;
-RasterInputs g_raster_inputs;
-std::shared_ptr<Snapshot>  g_composite_taa; // latest render-sized TAA inputs, under g_mutex
-// taa.output_consumer: the latest TAA capture waiting for its consumer pass, and that pass's output image (under g_mutex)
-std::shared_ptr<Snapshot>  g_consumer_taa;
-ShaderTextureResource      g_consumer_out {};
-uint64_t                   g_consumer_out_at = 0;
-bool                       g_consumer_out_valid = false;
-std::map<uint64_t, bool>   g_consumer_shaders; // under g_taa_mutex
+Taa::Adapter&             TheTaa();        // (defined below, with what it is made of)
+std::shared_ptr<Snapshot> g_composite_taa; // the last TAA run, for the last pass
+std::shared_ptr<Snapshot> g_consumer_taa;  // the last TAA run, until its converter comes
 double                    g_composite_time = 0;
 uint64_t                  g_early_guides    = 0; // the TAA invocation whose depth/motion HLX's regions hold, under g_mutex
 uint64_t                  g_early_mask      = 0; // (KYTY_PPSA38500_TEMPORAL) the TAA invocation whose mask HLX's reactive region holds, under g_mutex
@@ -3736,40 +3712,26 @@ bool EarlyGuidesWanted() {
 uint64_t                  g_composite_armed = 0; // the TAA invocation the composite route replaced (its composite takes it), under g_mutex
 std::atomic<bool>         g_composite_kept_taa {false}; // true when the armed TAA invocation kept the title's TAA running
 uint64_t                  g_deferred_taa_sequence = 0;
-// KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1 (table_bicubic_v1): the title's TAA keeps running and cleans its own noise (dithered
-// transparency, screen-space effects); HLX upscales its resolved, post-processed image at the composite with no jitter.
-// keep_taa_shader_hashes (title profile): a post pass seen only in a state whose chain needs a resolved scene (the
-// open-world title's focus view) switches the route to "keep the title's TAA" for the frames that follow, until none has
-// run for kKeepTaaHoldSec. The decision for a frame is taken at its TAA (before its post chain runs), so the first frame
-// of the state is still reconstructed the usual way; every later one keeps the TAA. The hold covers short gaps.
-constexpr double   kKeepTaaHoldSec = 0.12; // ~3-4 frames at 30 fps: the state persists while its passes keep coming
-std::atomic<double> g_keep_taa_until {0};
-// KYTY_UPSCALER_KEEP_TAA_HASHES=1: the profile's keep_taa_shader_hashes take effect. Off by default: the list is
-// parsed, but no shader is looked up and CompositeKeepsTaa() depends on KYTY_UPSCALER_COMPOSITE_KEEP_TAA alone.
-bool KeepTaaHashesWanted() {
-	static const bool v = [] {
-		const char* e = std::getenv("KYTY_UPSCALER_KEEP_TAA_HASHES");
-		return e != nullptr && e[0] == '1';
+// KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1: the game's TAA always runs, and the upscaler takes its result at the last pass, with no jitter.
+// KYTY_UPSCALER_KEEP_TAA_HASHES=1: only while a pass runs that the profile lists (keep_taa_shader_hashes). KYTY_UPSCALER_KEEP_TAA_LOG=1 logs
+// the passes there are. All for a last pass that reads a table.
+Taa::KeepTaa& KeepTaaHere() {
+	static auto& keep = *[] {
+		const auto on = [](const char* name) {
+			const char* v = std::getenv(name);
+			return Prof().taa_composite_table && v != nullptr && v[0] == '1';
+		};
+		return new Taa::KeepTaa({.always     = on("KYTY_UPSCALER_COMPOSITE_KEEP_TAA"),
+		                         .by_pass    = on("KYTY_UPSCALER_KEEP_TAA_HASHES"),
+		                         .passes     = Prof().taa_keep_taa_hashes,
+		                         .hdr_passes = Prof().taa_keep_taa_hashes_hdr,
+		                         .log        = on("KYTY_UPSCALER_KEEP_TAA_LOG")});
 	}();
-	return v;
+	return keep;
 }
-// KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1 alone: constant for the session.
-bool CompositeKeepsTaaEveryFrame() {
-	static const bool v = [] {
-		const char* e = std::getenv("KYTY_UPSCALER_COMPOSITE_KEEP_TAA");
-		return e != nullptr && e[0] == '1';
-	}();
-	return v && Prof().taa_composite_table;
-}
-// Whether the next TAA invocation keeps the title's TAA (decided there, latched in g_composite_kept_taa). Time
-// dependent with keep_taa_shader_hashes: the later uses for the same frame (despeckle, HLX jitter) read the latch,
-// not this, or a listed pass running after the TAA would flip them for a frame whose TAA was skipped.
-bool CompositeKeepsTaa() {
-	if (CompositeKeepsTaaEveryFrame()) return true;
-	if (!Prof().taa_composite_table || !KeepTaaHashesWanted()) return false;
-	const double until = g_keep_taa_until.load(std::memory_order_relaxed);
-	return until != 0 && MonoSec() < until;
-}
+bool CompositeKeepsTaaEveryFrame() { return KeepTaaHere().Always(); }
+// Asked once a frame, at its TAA; what follows reads g_composite_kept_taa.
+bool CompositeKeepsTaa() { return KeepTaaHere().NextFrame(); }
 // Despeckle (NativeUpscaler::Despeckle; KYTY_HLX_DESPECKLE at start, the menu file's line or the env file's; the menu's
 // Despeckle row live). 0: the composite route copies the title's scene into the upscaler's colour input as it is (keeps
 // 1-pixel wires, foliage and highlights). 1 (default): the copy clamps each pixel to its 8 neighbours (despeckle4.s): the
@@ -3815,141 +3777,34 @@ bool CompositeRouteWanted() {
 bool Ppsa38500RouteVersion(const std::string& version) {
 	return version == "01.002.001" || version == "01.003.001";
 }
-// PPSA38500's TAA-route inputs (on by default; PPSA38500 01.002.001 and 01.003.001, its TAA shader be611ec637b50b49 on the
-// composite route; KYTY_PPSA38500_TEMPORAL=0 turns them off): from dmorazasanchez's fork (68c0ce0f5, a195117ee, db9e8a254). The
-// title's R8 reactive mask at [2, 336] as the upscaler's reactive input; near/far/FOV from the title's live projection
-// matrix; creation flags 0x158 for FSR 4 on the SDR composite (perceptual colour on the display-referred scene); stricter
-// input checks (exact views, jitter and motion scale, same-frame guides, history restart on a gap). Off: the cleared
-// reactive mask and the fixed camera values as before.
-bool Ppsa38500TemporalWanted() {
-	static const bool env = [] {
-		const char* e = std::getenv("KYTY_PPSA38500_TEMPORAL");
-		return e == nullptr || std::strcmp(e, "0") != 0;
-	}();
-	if (!env) return false;
-	static const bool title = [] {
+// What that TAA's table holds beside the four images (KYTY_PPSA38500_TEMPORAL=0: not used): the reactive mask for the upscaler's own, the
+// projection matrix for its camera, and frames that are taken only when they are exact. Null: not here. From dmorazasanchez's fork (68c0ce0f5,
+// a195117ee, db9e8a254).
+const TemporalInputs* TemporalInputsHere() {
+	static const std::optional<TemporalInputs> inputs = []() -> std::optional<TemporalInputs> {
 		std::string id, version;
-		return Loader::SystemContentParamSfoGetString("TITLE_ID", &id) && // (its other regions' IDs too: G17)
-		       std::strcmp(ImagePipeline::Catalog::CanonicalTitle(id.c_str()), "PPSA38500") == 0 &&
-		       Loader::SystemContentParamSfoGetString("APP_VER", &version) && Ppsa38500RouteVersion(version);
+		const char* e = std::getenv("KYTY_PPSA38500_TEMPORAL");
+		if ((e != nullptr && std::strcmp(e, "0") == 0) || !Prof().taa_composite_table || Prof().taa_hash != 0xbe611ec637b50b49ull ||
+		    !Loader::SystemContentParamSfoGetString("TITLE_ID", &id) || // (its other regions' IDs too)
+		    std::strcmp(ImagePipeline::Catalog::CanonicalTitle(id.c_str()), "PPSA38500") != 0 ||
+		    !Loader::SystemContentParamSfoGetString("APP_VER", &version) || !Ppsa38500RouteVersion(version)) {
+			return std::nullopt;
+		}
+		return TemporalInputs {.mask = {2, {336}}, .color_format = 71, .depth_format = 22, .motion_format = 29, .output_format = 71};
 	}();
-	return title && Prof().taa_composite_table && Prof().taa_hash == 0xbe611ec637b50b49ull && !PssrSession();
+	return inputs && !PssrSession() ? &*inputs : nullptr;
 }
+bool Ppsa38500TemporalWanted() { return TemporalInputsHere() != nullptr; }
 } // namespace
 
-namespace {
-std::array<std::atomic<uint64_t>, 9> g_taa_diag {}; // [6] inputs reused, [7] jitter predicted, [8] composite reused
-// table_bicubic_v1: the last TAA invocation whose four descriptors were read (under g_mutex), and the jitter history.
-Resource        g_taa_good[4];
-bool            g_taa_good_valid = false;
-double          g_taa_good_time  = 0;
-struct JitterSample {
-	uint64_t index = ~0ull;
-	float    x = 0, y = 0;
-};
-std::array<JitterSample, 128> g_jitter_ring {};
-std::mutex                    g_jitter_mutex;
-// Records this invocation's jitter, or (unread) predicts it: the title's sequence repeats with a period P (Halton-like,
-// exact floats), found from the last 2P invocations. Returns whether `j` holds a value.
-bool JitterRecordOrPredict(uint64_t index, bool have, float* j) {
-	std::lock_guard lock(g_jitter_mutex);
-	auto at = [&](uint64_t i) -> const JitterSample* {
-		const JitterSample& e = g_jitter_ring[i % g_jitter_ring.size()];
-		return e.index == i ? &e : nullptr;
-	};
-	if (have) {
-		g_jitter_ring[index % g_jitter_ring.size()] = {index, j[0], j[1]};
-		return true;
-	}
-	for (uint64_t period = 2; period <= 32 && index >= 2 * period + 1; period++) {
-		bool ok = true;
-		for (uint64_t k = 1; k <= period && ok; k++) {
-			const JitterSample* a = at(index - k);
-			const JitterSample* b = at(index - k - period);
-			ok = a != nullptr && b != nullptr && a->x == b->x && a->y == b->y;
-		}
-		const JitterSample* p = ok ? at(index - period) : nullptr;
-		if (p != nullptr) {
-			j[0] = p->x;
-			j[1] = p->y;
-			g_jitter_ring[index % g_jitter_ring.size()] = {index, j[0], j[1]};
-			g_taa_diag[7].fetch_add(1, std::memory_order_relaxed);
-			return true;
-		}
-	}
-	return false;
-}
 // A patched copy whose original could not be hashed: never a profile's shader, and nothing to read again.
-bool PatchedUnhashed(uint64_t shader) {
-	uint64_t h = 0;
-	return Libs::Graphics::NativeGpu::NativePatchedShaderHash(shader, &h) && h == 0;
-}
-// Is the shader at `shader` the profile's TAA pass (its code hash, cached per address)?
-std::atomic<uint32_t> g_taa_shaders_gen {1}; // bumped when g_taa_shaders is cleared
-bool TaaShaderMatch(uint64_t shader) {
-	// Asked for every dispatch: a per-thread cache of answers already in g_taa_shaders skips its mutex and lookup.
-	struct Hit {
-		uint64_t shader;
-		uint32_t gen;
-		bool     match;
-	};
-	thread_local std::array<Hit, 64> hits {};
-	Hit&           hit = hits[(shader >> 8u) & 63u];
-	const uint32_t gen = g_taa_shaders_gen.load(std::memory_order_acquire);
-	if (hit.shader == shader && hit.gen == gen) return hit.match;
-	const TitleProfile& P = Prof();
-	std::lock_guard     lock(g_taa_mutex);
-	auto                it = g_taa_shaders.find(shader);
-	if (it == g_taa_shaders.end()) {
-		const uint64_t h = CodeHash64(shader);
-		if (h == 0 && !PatchedUnhashed(shader)) return false; // (unreadable now: asked again at its next dispatch)
-		it = g_taa_shaders.emplace(shader, P.IsTaa(h)).first;
-		// KYTY_NATIVE_UPSCALER_LOG_SHADERS=1: every distinct compute shader the TAA match sees, with its code hash (to
-		// compare a profile's taa.shader_hash with what the title runs).
-		if (static const bool log_shaders = std::getenv("KYTY_NATIVE_UPSCALER_LOG_SHADERS") != nullptr; log_shaders) {
-			LogJson("{\"event\":\"taa_candidate\",\"address\":\"0x%llx\",\"hash\":\"0x%016llx\"}", static_cast<unsigned long long>(shader),
-			        static_cast<unsigned long long>(h));
-		}
-		if (g_taa_shaders.size() > 65536) {
-			const bool match = it->second;
-			g_taa_shaders.clear();
-			g_taa_shaders_gen.fetch_add(1, std::memory_order_acq_rel);
-			return match;
-		}
-		if (it->second) {
-			LogJson("{\"event\":\"taa_shader\",\"address\":\"0x%llx\",\"hash\":\"0x%016llx\"}", static_cast<unsigned long long>(shader),
-			        static_cast<unsigned long long>(h));
-		}
-	}
-	hit = {shader, gen, it->second};
-	return it->second;
-}
-// Where the TAA pass runs and how often it is captured, every 5 s while it appears (diagnostic): direct dispatches on the
-// graphics / compute rings, indirect ones, captures made, captures lost to an unreadable descriptor.
-std::atomic<double>                  g_taa_diag_t {0.0};
-void TaaDiagLog() {
-	const double now = MonoSec(), last = g_taa_diag_t.load(std::memory_order_relaxed);
-	if (now - last < 5.0) return;
-	double expect = last;
-	if (!g_taa_diag_t.compare_exchange_strong(expect, now)) return;
-	LogJson("{\"event\":\"taa_dispatches\",\"direct_graphics\":%llu,\"direct_compute\":%llu,\"indirect_graphics\":%llu,"
-	        "\"indirect_compute\":%llu,\"captured\":%llu,\"read_failed\":%llu,\"inputs_reused\":%llu,\"jitter_predicted\":%llu,\"composite_reused\":%llu}",
-	        static_cast<unsigned long long>(g_taa_diag[0].load()), static_cast<unsigned long long>(g_taa_diag[1].load()),
-	        static_cast<unsigned long long>(g_taa_diag[2].load()), static_cast<unsigned long long>(g_taa_diag[3].load()),
-	        static_cast<unsigned long long>(g_taa_diag[4].load()), static_cast<unsigned long long>(g_taa_diag[5].load()),
-	        static_cast<unsigned long long>(g_taa_diag[6].load()), static_cast<unsigned long long>(g_taa_diag[7].load()),
-	        static_cast<unsigned long long>(g_taa_diag[8].load()));
-}
-} // namespace
+bool PatchedUnhashed(uint64_t shader) { return Gpu::NeverHashed(shader); }
 
 bool TaaWanted() {
 	return Prof().taa && !PssrSession(); // (KYTY_NATIVE_PSSR=hlx-hdr: the PSSR packets are the route; no TAA work is armed)
 }
-// The translator, at a DISPATCH_INDIRECT while a TAA profile is loaded: counted only (diagnostic).
 void TaaNoteIndirect(uint64_t shader, bool compute_ring) {
-	if (!Prof().taa || !TaaShaderMatch(shader)) return;
-	g_taa_diag[compute_ring ? 3 : 2].fetch_add(1, std::memory_order_relaxed);
-	TaaDiagLog();
+	if (Prof().taa) TheTaa().Indirect(shader, compute_ring);
 }
 
 // ---- frame generation's HUD-less frame (taa.hudless): the scene the title's final composite draws its UI over ----
@@ -3981,105 +3836,10 @@ bool FgHudlessShaderMatch(uint64_t ps) {
 bool FgHudlessWanted() {
 	return g_fg.hl_bytes != 0 && g_fg.state.load(std::memory_order_relaxed) == 2 && FgWanted();
 }
-// keep_taa_shader_hashes: a full-screen draw or a compute dispatch with one of the profile's post shaders (the open-world
-// title's focus-view depth of field, its pause/loading blur pyramid) extends the keep-TAA state (CompositeKeepsTaa) by
-// kKeepTaaHoldSec from now. Per call: a per-thread direct-mapped cache (64 entries) in front of one code hash per shader
-// address. The shared map is cleared at 4096 entries; its generation counter then invalidates every thread's cache.
-// HDR: upscale_composite.hdr.keep_taa_shader_hashes (taa_keep_taa_hashes_hdr) are matched as well, but only while the
-// HDR final pass is in use (CompositeHdr(), asked at every call, so a change of variant takes effect at once); the plain
-// list is matched in both modes.
-namespace {
-enum : uint8_t { kKtNotListed = 0, kKtListed = 1, kKtListedHdr = 2 }; // kKtListedHdr: only in the HDR list
-struct KeepTaaShader {
-	uint64_t hash = 0; // the code hash when listed, else 0
-	uint8_t  list = kKtNotListed;
-};
-std::mutex                        g_kt_mutex;
-std::map<uint64_t, KeepTaaShader> g_kt_shaders; // shader address -> its listing (under g_kt_mutex)
-std::atomic<uint32_t>             g_kt_cache_gen {0};
-struct KeepTaaCacheEntry {
-	uint64_t      shader = 0;
-	KeepTaaShader kt {};
-	uint32_t      gen = 0;
-};
-KeepTaaShader KeepTaaListing(const TitleProfile& P, uint64_t hash) {
-	auto on = [hash](const std::vector<uint64_t>& l) { return std::find(l.begin(), l.end(), hash) != l.end(); };
-	if (hash == 0) return {}; // (patched, original unhashable: not listed)
-	if (on(P.taa_keep_taa_hashes)) return {hash, kKtListed};
-	if (on(P.taa_keep_taa_hashes_hdr)) return {hash, kKtListedHdr};
-	return {};
-}
-// KYTY_UPSCALER_KEEP_TAA_LOG=1 (read once; off by default): a capture log of what the keep-TAA hooks see, to collect a
-// title state's post shaders for keep_taa_shader_hashes (the HDR permutations of the open-world title's focus-view and
-// pause-blur passes). Each distinct code hash is logged once, at the first use of the first address it is seen at:
-//   {"event":"keep_taa_candidate","hash":"..","shader":"0x..","kind":"draw"|"dispatch","hdr":0|1,
-//    "hdr_by":"final_pass"|"video_out","listed":"no"|"both"|"hdr","taa_frame":N,"t":S}
-// kind: a full-screen (3-4 vertex) draw's pixel shader or a compute dispatch's shader; hdr: CompositeHdr() then, decided
-// by the final pass last matched, or by what videoOut told the title before any matched (hdr_by); listed: on the plain
-// list (both modes), only on the HDR list, or neither; taa_frame: TAA dispatches translated so far (about one per title
-// frame); t: CLOCK_MONOTONIC seconds, the kernel log's clock. Bounded: kKeepTaaLogMax distinct hashes, then one
-// keep_taa_candidate_log_full line and nothing more. Independent of KYTY_UPSCALER_KEEP_TAA_HASHES: alone it only logs,
-// no shader keeps the TAA. Unset, the hooks do what they did without it.
-bool KeepTaaLogWanted() {
-	static const bool v = [] {
-		const char* e = std::getenv("KYTY_UPSCALER_KEEP_TAA_LOG");
-		return e != nullptr && e[0] == '1';
-	}();
-	return v;
-}
-constexpr size_t   kKeepTaaLogMax = 1024; // distinct hashes (the open-world title drew ~190 distinct full-screen pixel shaders in one session)
-std::set<uint64_t> g_kt_logged;           // hashes already logged (under g_kt_mutex)
-bool               g_kt_log_full = false; // (under g_kt_mutex)
-void KeepTaaLogCandidate(uint64_t shader, uint64_t hash, const KeepTaaShader& kt, bool dispatch) { // (under g_kt_mutex)
-	if (hash == 0 || g_kt_log_full || g_kt_logged.count(hash) != 0) return;
-	if (g_kt_logged.size() >= kKeepTaaLogMax) {
-		g_kt_log_full = true;
-		LogJson("{\"event\":\"keep_taa_candidate_log_full\",\"hashes\":%zu}", g_kt_logged.size());
-		return;
-	}
-	g_kt_logged.insert(hash);
-	const uint64_t frame = g_taa_diag[0].load(std::memory_order_relaxed) + g_taa_diag[1].load(std::memory_order_relaxed);
-	LogJson("{\"event\":\"keep_taa_candidate\",\"hash\":\"%016llx\",\"shader\":\"0x%llx\",\"kind\":\"%s\",\"hdr\":%d,\"hdr_by\":\"%s\","
-	        "\"listed\":\"%s\",\"taa_frame\":%llu,\"t\":%.3f}",
-	        static_cast<unsigned long long>(hash), static_cast<unsigned long long>(shader), dispatch ? "dispatch" : "draw",
-	        CompositeHdr() ? 1 : 0, g_composite_seen.load(std::memory_order_relaxed) >= 0 ? "final_pass" : "video_out",
-	        kt.list == kKtListed ? "both" : kt.list == kKtListedHdr ? "hdr" : "no", static_cast<unsigned long long>(frame), MonoSec());
-}
-} // namespace
 void NoteKeepTaaShader(uint64_t shader, bool dispatch) {
-	const bool act = KeepTaaHashesWanted(), log = KeepTaaLogWanted();
-	if (!act && !log) return;
-	const TitleProfile& P = Prof();
-	if (shader == 0 || !P.taa_composite_table) return;
-	if (!log && P.taa_keep_taa_hashes.empty() && P.taa_keep_taa_hashes_hdr.empty()) return;
-	thread_local std::array<KeepTaaCacheEntry, 64> tl_cache {};
-	KeepTaaCacheEntry& c = tl_cache[((shader >> 8u) ^ (shader >> 14u)) & 63u];
-	if (c.shader != shader || c.gen != g_kt_cache_gen.load(std::memory_order_acquire)) {
-		std::lock_guard lock(g_kt_mutex);
-		auto it = g_kt_shaders.find(shader);
-		if (it == g_kt_shaders.end()) {
-			const uint64_t hash = CodeHash64(shader);
-			if (hash == 0 && !PatchedUnhashed(shader)) return; // (not readable now: tried again at its next use)
-			if (g_kt_shaders.size() >= 4096) {
-				g_kt_shaders.clear();
-				g_kt_cache_gen.fetch_add(1, std::memory_order_release);
-			}
-			it = g_kt_shaders.emplace(shader, KeepTaaListing(P, hash)).first;
-			if (log) KeepTaaLogCandidate(shader, hash, it->second, dispatch);
-		}
-		c = {shader, it->second, g_kt_cache_gen.load(std::memory_order_acquire)};
-	}
-	if (!act || c.kt.list == kKtNotListed || (c.kt.list == kKtListedHdr && !CompositeHdr())) return;
-	const double now = MonoSec(), until = now + kKeepTaaHoldSec;
-	const double before = g_keep_taa_until.exchange(until, std::memory_order_relaxed);
-	if (before == 0 || now > before) { // a new activation (the state ended at least kKeepTaaHoldSec ago)
-		static std::atomic<unsigned> noted {0};
-		if (noted.fetch_add(1) < 64) {
-			LogJson("{\"event\":\"keep_taa\",\"why\":\"post shader\",\"shader\":\"0x%llx\",\"hash\":\"%016llx\",\"list\":\"%s\"}",
-			        static_cast<unsigned long long>(shader), static_cast<unsigned long long>(c.kt.hash),
-			        c.kt.list == kKtListedHdr ? "hdr" : "both");
-		}
-	}
+	auto& keep = KeepTaaHere();
+	if (!keep.Watching()) return;
+	keep.Saw(shader, dispatch, {.hdr = CompositeHdr(), .hdr_from_pass = g_composite_seen.load(std::memory_order_relaxed) >= 0, .taa_runs = TheTaa().Runs()});
 }
 // The display-copy route: the title composites its own scene into the video-out buffer (an 8_8_8_8 surface, its
 // pixels already encoded) and blends its UI on afterwards, and HLX's composite route is not the one drawing it (then
@@ -4470,791 +4230,138 @@ bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32
 }
 } // namespace
 
-// ---- a resolve with two outputs (taa.outputs): which one is displayed ---------------------------------------------
-// One of them is read back by the next invocation as its history; the other is the displayed image, the one HLX
-// writes. Until consecutive invocations have shown which, the title's resolve is not replaced.
+// ---- The TAA adapter's place in this file ----
 namespace {
-std::atomic<int> g_out_pick {-1}; // index into taa_outputs of the displayed image; -1 undecided
-std::mutex       g_out_mutex;
-uint64_t         g_out_prev[2] {};
-int              g_out_votes[2] {};
+Taa::Diagnostics::Options TaaDiagnosticsWanted() {
+	const auto address = [](const char* name) -> uint64_t {
+		const char* v = std::getenv(name);
+		return v != nullptr ? std::strtoull(v, nullptr, 0) : 0;
+	};
+	Taa::Diagnostics::Options o {.log_images = std::getenv("KYTY_NATIVE_UPSCALER_LOG_SHADERS") != nullptr,
+	                             .images_of  = address("KYTY_NATIVE_UPSCALER_LOG_TABLE"),
+	                             .find_image = address("KYTY_NATIVE_UPSCALER_FIND_IMAGE"),
+	                             .find_size  = std::getenv("KYTY_NATIVE_UPSCALER_FIND_SIZE") != nullptr,
+	                             .log_render = std::getenv("KYTY_NATIVE_UPSCALER_LOG_RENDER") != nullptr};
+	if (const char* scan = std::getenv("KYTY_UPSCALER_RES_SCAN")) { // from:to, hexadecimal
+		const char* to = std::strchr(scan, ':');
+		o.scan_from    = std::strtoull(scan, nullptr, 16);
+		o.scan_to      = to != nullptr ? std::strtoull(to + 1, nullptr, 16) : 0;
+	}
+	return o;
+}
+Taa::Adapter& TheTaa() {
+	static auto& taa = *[] {
+		Taa::Adapter::Options o;
+		o.log_shaders = std::getenv("KYTY_NATIVE_UPSCALER_LOG_SHADERS") != nullptr;
+		o.diagnostics = TaaDiagnosticsWanted();
+		if (const char* e = std::getenv("KYTY_HLX_JITTER_CAL_SIZE")) {
+			unsigned w = 0, h = 0;
+			std::sscanf(e, "%ux%u", &w, &h);
+			if (w != 0) o.jitter_measured_at.w = w;
+			if (h != 0) o.jitter_measured_at.h = h;
+		}
+		return new Taa::Adapter(Prof(), o, TheCalibration());
+	}();
+	return taa;
+}
+bool OutputsDecided() { return TheTaa().OutputKnown(); }
+void DepthDonorScan(uint64_t shader, const uint32_t* ud, uint32_t have) { TheTaa().Depth().Dispatched(shader, ud, have); }
 
-bool OutputsDecided() {
-	return Prof().taa_outputs.size() != 2 || g_out_pick.load(std::memory_order_acquire) >= 0;
+// Caller holds g_mutex.
+void QueueForBoundary(std::shared_ptr<Snapshot> s) {
+	if (g_pending.size() >= 32) g_pending.pop_front();
+	g_pending.push_back(std::move(s));
 }
-const TitleProfile::Path& OutputPath(const TitleProfile& P) {
-	if (P.taa_outputs.size() != 2) return P.taa_output;
-	const int k = g_out_pick.load(std::memory_order_acquire);
-	return P.taa_outputs[k < 0 ? 0 : k];
+// The TAA pass has been seen: this is the game its profile was made for.
+void FirstTaaRun() {
+	static std::once_flag once;
+	std::call_once(once, [] {
+		LogJson("{\"event\":\"fingerprint\",\"ok\":1,\"profile\":\"%s\",\"taa_shader\":\"0x%016llx\"}", Prof().title.c_str(),
+		        static_cast<unsigned long long>(Prof().taa_hash));
+		EnsureTaaSettings();
+		g_title_state = 1;
+	});
 }
-void ObserveOutputs(const TitleProfile& P, const uint32_t* ud, uint32_t have) {
-	if (P.taa_outputs.size() != 2 || P.taa_history.empty() || g_out_pick.load(std::memory_order_acquire) >= 0) return;
-	ShaderTextureResource o[2], h;
-	if (!ReadPath(ud, have, P.taa_outputs[0], o[0].fields, 32) || !ReadPath(ud, have, P.taa_outputs[1], o[1].fields, 32) ||
-	    !ReadPath(ud, have, P.taa_history[0], h.fields, 32)) {
+Taa::Adapter::Route TaaRoute() {
+	const auto* temporal = TemporalInputsHere();
+	return {.exact          = temporal != nullptr && GetMode() == Mode::Hlx && !Calibrating() ? temporal : nullptr,
+	        .creation_flags = g_layout_flags.load(std::memory_order_acquire)};
+}
+void HandOverTaa(const Taa::Run& run, Snapshot s) {
+	const bool      composite = CompositeRouteWanted();
+	std::lock_guard guard(g_mutex);
+	// (with the upscaler only the frames it takes count: the shader can also run for another image)
+	if (GetMode() != Mode::Hlx) g_last_output = (s.n.output.w << 16u) | (s.n.output.h & 0xffffu);
+	// For the last pass a frame is counted there; its TAA run is no frame of its own to frame generation.
+	s.id = composite ? ++g_deferred_taa_sequence : ++g_sequence;
+	if (Calibrating()) TheCalibration().AtDispatch(s.id, run.ud.registers.data(), run.ud.have, s.n.render); // (the id its guide set gets)
+	NoteInvocation(s);
+	TheTaa().Taken(run, s);
+	auto        frame  = std::make_shared<Snapshot>(std::move(s));
+	const auto& output = frame->res[kOutput].t;
+	if (composite && frame->n.render == Picture::Size {output.Width5() + 1u, output.Height5() + 1u}) g_composite_taa = std::make_shared<Snapshot>(*frame);
+	if (Prof().taa_out_consumer_hash != 0) {
+		g_consumer_taa = std::move(frame);
 		return;
 	}
-	std::lock_guard lock(g_out_mutex);
-	for (int i = 0; i < 2; i++) {
-		if (g_out_prev[i] != 0 && h.Base40() == g_out_prev[i]) g_out_votes[i]++;
-	}
-	g_out_prev[0] = o[0].Base40();
-	g_out_prev[1] = o[1].Base40();
-	for (int i = 0; i < 2; i++) {
-		if (g_out_votes[i] >= 8 && g_out_votes[1 - i] == 0) {
-			g_out_pick.store(1 - i, std::memory_order_release);
-			LogJson("{\"event\":\"taa_outputs\",\"history\":%d,\"displayed\":%d,\"votes\":%d,\"displayed_va\":\"0x%llx\",\"history_va\":\"0x%llx\"}", i,
-			        1 - i, g_out_votes[i], static_cast<unsigned long long>(o[1 - i].Base40()), static_cast<unsigned long long>(o[i].Base40()));
-		}
-	}
-	static bool told = false;
-	if (!told && g_out_votes[0] >= 8 && g_out_votes[1] >= 8) {
-		told = true;
-		LogJson("{\"event\":\"taa_outputs\",\"ambiguous\":[%d,%d]}", g_out_votes[0], g_out_votes[1]);
-	}
+	QueueForBoundary(std::move(frame));
 }
-} // namespace
-
-// ---- a TAA that reads no depth (taa.depth null): the frame's depth target ----------------------------------------
-// The translator reports the depth buffer of every draw that writes depth (NoteDepthTarget). A plain read of that
-// memory is only right when it is not HTILE-compressed, so the descriptor comes from the title: any dispatch whose
-// user data holds a 2D 32_FLOAT T# of exactly such a buffer (ASTRO BOT: its depth-of-field composite) gives the
-// descriptor, kept per buffer (double-buffered depth: one each). The TAA then takes the newest target of its colour
-// image's size and that target's descriptor.
-namespace {
-struct DepthTarget {
-	uint64_t base = 0;
-	uint32_t w = 0, h = 0, zinfo = 0;
-	uint64_t seq = 0, draws = 0;
-};
-std::mutex                                  g_dt_mutex;
-std::array<DepthTarget, 16>                 g_dt {};
-uint64_t                                    g_dt_seq = 0;
-std::map<uint64_t, ShaderTextureResource>   g_dt_tsharp; // depth buffer -> a descriptor the title samples it with
-std::atomic<uint64_t>                       g_dt_found {0}, g_dt_missing {0};
-
-// Caller holds g_dt_mutex.
-const DepthTarget* FindTarget(uint64_t base) {
-	for (const auto& t: g_dt) {
-		if (t.base == base) return &t;
-	}
-	return nullptr;
+// The pass that converts the TAA's result writes `image`: when that is where the last run's result goes, the upscaler takes this pass's place.
+void HandOverConverted(const Taa::Pass& pass, const Resource& image) {
+	std::lock_guard lock(g_mutex);
+	if (g_consumer_taa == nullptr || g_consumer_taa->res[kOutput].t.Base40() != image.t.Base40()) return;
+	auto s    = std::exchange(g_consumer_taa, nullptr);
+	s->packet = pass.packet;
+	s->shader = pass.shader;
+	QueueForBoundary(std::move(s));
 }
-
-// Every dispatch while a depth target is wanted: a 32_FLOAT 2D descriptor in the user data that names a depth buffer.
-void DepthDonorScan(uint64_t shader, const uint32_t* ud, uint32_t have) {
-	for (uint32_t k = 0; k + 8 <= 16; k++) {
-		const uint32_t need = 0xffu << k;
-		if ((have & need) != need) continue;
-		ShaderTextureResource t;
-		std::memcpy(t.fields, ud + k, 32);
-		if (t.IsNull() || static_cast<uint32_t>(t.Format()) != 22 || t.Type() != Prospero::ImageType::kColor2D || t.BaseLevel() != 0 ||
-		    t.Depth() != 0 || t.BaseArray5() != 0) {
-			continue;
-		}
-		std::lock_guard lock(g_dt_mutex);
-		const DepthTarget* dt = FindTarget(t.Base40());
-		if (dt == nullptr || dt->w != t.Width5() + 1u || dt->h != t.Height5() + 1u) continue;
-		const bool known = g_dt_tsharp.count(t.Base40()) != 0;
-		if (!known && g_dt_tsharp.size() >= 16) g_dt_tsharp.erase(g_dt_tsharp.begin());
-		g_dt_tsharp[t.Base40()] = t;
-		if (!known) {
-			LogJson("{\"event\":\"taa_depth\",\"donor\":\"0x%016llx\",\"ud\":%u,\"base\":\"0x%llx\",\"size\":[%u,%u],\"meta_compress\":%d,"
-			        "\"z_info\":\"0x%08x\"}",
-			        static_cast<unsigned long long>(CodeHash64(shader)), k, static_cast<unsigned long long>(t.Base40()), dt->w, dt->h,
-			        t.MetaCompress() ? 1 : 0, dt->zinfo);
-		}
-	}
-}
-
-// The depth for a TAA whose colour image is `colour`: the newest depth target of that size with a title descriptor.
-bool DepthForTaa(const ShaderTextureResource& colour, ShaderTextureResource* out, uint64_t* where) {
-	const uint32_t w = colour.Width5() + 1u, h = colour.Height5() + 1u;
-	std::lock_guard lock(g_dt_mutex);
-	const DepthTarget* best = nullptr;
-	for (const auto& t: g_dt) {
-		if (t.base != 0 && t.w == w && t.h == h && (best == nullptr || t.seq > best->seq)) best = &t;
-	}
-	const auto it = best != nullptr ? g_dt_tsharp.find(best->base) : g_dt_tsharp.end();
-	const bool ok = it != g_dt_tsharp.end();
-	const uint64_t n = (ok ? g_dt_found : g_dt_missing).fetch_add(1) + 1;
-	if ((ok && (n <= 2 || n % 1800 == 0)) || (!ok && (n <= 3 || n % 600 == 0))) {
-		std::string list;
-		for (const auto& t: g_dt) {
-			if (t.base == 0) continue;
-			char e[160];
-			std::snprintf(e, sizeof(e), "%s{\"base\":\"0x%llx\",\"size\":[%u,%u],\"z_info\":\"0x%08x\",\"age\":%llu,\"draws\":%llu,\"descriptor\":%d}",
-			              list.empty() ? "" : ",", static_cast<unsigned long long>(t.base), t.w, t.h, t.zinfo,
-			              static_cast<unsigned long long>(g_dt_seq - t.seq), static_cast<unsigned long long>(t.draws),
-			              g_dt_tsharp.count(t.base) != 0 ? 1 : 0);
-			list += e;
-		}
-		LogJson("{\"event\":\"taa_depth\",\"%s\":%llu,\"colour\":[%u,%u],\"chosen\":\"0x%llx\",\"targets\":[%s]}", ok ? "found" : "missing",
-		        static_cast<unsigned long long>(n), w, h, static_cast<unsigned long long>(best != nullptr ? best->base : 0), list.c_str());
-	}
-	if (!ok) return false;
-	*out = it->second;
-	if (where != nullptr) *where = 0;
-	return true;
-}
+bool JitterRefused() { return TheTaa().JitterRefused(); }
 } // namespace
 
 bool DepthTargetWanted() {
 	return Prof().taa && Prof().taa_depth_target;
 }
-void NoteDepthTarget(uint64_t base, uint32_t w, uint32_t h, uint32_t zinfo) {
-	thread_local uint64_t last = 0;
-	thread_local uint64_t pending = 0; // draws on `last` since the lock was last taken
-	if (base == last && ++pending < 64) return;
-	std::lock_guard lock(g_dt_mutex);
-	if (base == last) {
-		for (auto& t: g_dt) {
-			if (t.base == base) t.draws += pending;
-		}
-		pending = 0;
-		return;
-	}
-	last = base;
-	pending = 0;
-	const uint64_t seq = ++g_dt_seq;
-	DepthTarget* slot = nullptr;
-	for (auto& t: g_dt) {
-		if (t.base == base) {
-			slot = &t;
-			break;
-		}
-	}
-	if (slot == nullptr) {
-		slot = &g_dt[0];
-		for (auto& t: g_dt) {
-			if (t.seq < slot->seq) slot = &t;
-		}
-		*slot = DepthTarget {};
-		slot->base = base;
-	}
-	slot->w     = w;
-	slot->h     = h;
-	slot->zinfo = zinfo;
-	slot->seq   = seq;
-	slot->draws++;
-}
+void NoteDepthTarget(uint64_t base, uint32_t w, uint32_t h, uint32_t zinfo) { TheTaa().Depth().Wrote(base, {w, h}, zinfo); }
 
 bool TaaBoundaryBeforeDispatch() { return Prof().taa_raster; }
-bool TaaRasterShaderMatch(uint64_t shader) { return Prof().taa_raster && TaaShaderMatch(shader); }
-
-bool TaaRasterConsumerMatch(uint64_t shader) {
- if (!Prof().taa_raster || shader == 0) return false;
- static std::mutex mutex;
- static std::map<uint64_t, bool> shaders;
- std::lock_guard lock(mutex);
- auto it = shaders.find(shader);
- if (it == shaders.end()) {
-  const auto h=CodeHash64(shader); if (h == 0 && !PatchedUnhashed(shader)) return false;
-  const auto& alternatives=Prof().taa_consumer_hashes;
-  it=shaders.emplace(shader,h != 0 && (h == Prof().taa_consumer_hash || std::find(alternatives.begin(),alternatives.end(),h)!=alternatives.end())).first;
- }
- return it->second;
-}
+bool TaaRasterShaderMatch(uint64_t shader) { return Prof().taa_raster && TheTaa().RoleOf(shader) == Taa::Adapter::Role::Taa; }
+bool TaaRasterConsumerMatch(uint64_t shader) { return Prof().taa_raster && TheTaa().RoleOf(shader) == Taa::Adapter::Role::Reader; }
 void TaaRasterCapture(uint64_t shader, const uint32_t* ud, uint32_t have, uint64_t output) {
-	if (!Prof().taa_raster || output == 0 || !TaaShaderMatch(shader)) return;
-	RasterInputs inputs;
-	std::copy(ud, ud + 32, inputs.ud.begin());
-	inputs.have = have;
-	inputs.output = output;
-	inputs.valid = true;
-	std::lock_guard lock(g_raster_mutex);
-	g_raster_inputs = inputs;
+	if (output != 0 && TaaRasterShaderMatch(shader)) TheTaa().Raster().Drawn(ud, have, output);
 }
 
 void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t ud_have, bool compute_ring) {
 	if (PssrSession()) return;
-	const TitleProfile& P = Prof();
-	if (P.taa && P.taa_depth_target) DepthDonorScan(shader, ud, ud_have);
-	RasterInputs raster;
-	ShaderTextureResource raster_output {};
-	if (P.taa_raster) {
-		if (compute_ring || !TaaRasterConsumerMatch(shader) || (ud_have & 0xffu) != 0xffu) return;
-		std::memcpy(raster_output.fields, ud, 32); // consumer's actual source T#, not a fabricated render-target view
-		{
-			std::lock_guard lock(g_raster_mutex);
-			g_raster_consumer = shader;
-			if (Plain2D(raster_output)) {
-				if (g_raster_output_views.size() > 16) g_raster_output_views.clear();
-				g_raster_output_views[raster_output.Base40()] = raster_output;
-			}
-			raster = g_raster_inputs;
-			g_raster_inputs.valid = false; // never reuse another frame's raster inputs
-		}
-		if (!raster.valid || raster.output != raster_output.Base40() || !Plain2D(raster_output)) return;
-		ud = raster.ud.data();
-		ud_have = raster.have;
-	} else if (!P.taa || !TaaShaderMatch(shader)) {
-		if (P.taa && P.taa_out_consumer_hash != 0 && shader != 0) {
-			bool is_consumer = false;
-			{
-				std::lock_guard lock(g_taa_mutex);
-				auto it = g_consumer_shaders.find(shader);
-				if (it == g_consumer_shaders.end()) {
-					const uint64_t h = CodeHash64(shader);
-					if (h != 0 || PatchedUnhashed(shader)) {
-						it = g_consumer_shaders.emplace(shader, h != 0 && h == P.taa_out_consumer_hash).first;
-						if (it->second) LogJson("{\"event\":\"taa_output_consumer\",\"address\":\"0x%llx\"}", static_cast<unsigned long long>(shader));
-					}
-				}
-				is_consumer = it != g_consumer_shaders.end() && it->second;
-			}
-			if (is_consumer) {
-				ShaderTextureResource out {};
-				uint64_t              at = 0;
-				if (ReadPath(ud, ud_have, P.taa_out_consumer_output, out.fields, 32, &at) && Plain2D(out)) {
-					std::lock_guard lock(g_mutex);
-					g_consumer_out       = out;
-					g_consumer_out_at    = at;
-					g_consumer_out_valid = true;
-					if (g_consumer_taa != nullptr && g_consumer_taa->res[kOutput].t.Base40() == out.Base40()) {
-						auto s = g_consumer_taa;
-						g_consumer_taa.reset();
-						s->packet = packet;
-						s->shader = shader;
-						if (g_pending.size() >= 32) g_pending.pop_front();
-						g_pending.push_back(s);
-					}
-				}
-				return;
-			}
-		}
-		// KYTY_NATIVE_UPSCALER_FIND_IMAGE=0xBASE (diagnostic): every compute shader that reaches an image at that base
-		// address (user data 0..7 inline, or the table at user data 12, slots 0..352), once per shader and slot, to find
-		// the pass that writes a title's scene image (Marvel's Wolverine's temporal upscaler, 2026-11-15).
-		// KYTY_NATIVE_UPSCALER_LOG_TABLE=0xADDR (diagnostic): the images a shader at that address reaches, as the
-		// KYTY_NATIVE_UPSCALER_LOG_SHADERS table of a profile's TAA pass (first 3 dispatches, then every 2000th).
-		static const uint64_t table_at = [] {
-			const char* v = std::getenv("KYTY_NATIVE_UPSCALER_LOG_TABLE");
-			return v != nullptr ? std::strtoull(v, nullptr, 0) : 0ull;
-		}();
-		if (static std::atomic<int> at_logs {0}; table_at != 0 && shader == table_at && [&] { const int n = at_logs.fetch_add(1); return n < 3 || (n % 2000 == 0 && n <= 20000); }()) {
-			std::string list;
-			for (int off = -1; off <= 352; off += off < 0 ? 1 : 32) {
-				TitleProfile::Path    q;
-				ShaderTextureResource t {};
-				q.ud = off < 0 ? 0u : 12u;
-				if (off < 0) q.inline_ud = true; else q.offs = {static_cast<uint32_t>(off)};
-				if (!ReadPath(ud, ud_have, q, t.fields, 32, nullptr)) continue;
-				char one[160];
-				std::snprintf(one, sizeof(one), "%s{\"slot\":%d,\"format\":%u,\"w\":%u,\"h\":%u,\"type\":%u,\"base\":\"0x%llx\"}",
-				              list.empty() ? "" : ",", off, static_cast<unsigned>(t.Format()), t.Width5() + 1u, t.Height5() + 1u,
-				              static_cast<unsigned>(t.Type()), static_cast<unsigned long long>(t.Base40()));
-				list += one;
-			}
-			LogJson("{\"event\":\"taa_table\",\"shader\":\"0x%llx\",\"hash\":\"0x%016llx\",\"images\":[%s]}", static_cast<unsigned long long>(shader),
-			        static_cast<unsigned long long>(CodeHash64(shader)), list.c_str());
-		}
-		static const uint64_t find = [] {
-			const char* v = std::getenv("KYTY_NATIVE_UPSCALER_FIND_IMAGE");
-			return v != nullptr ? std::strtoull(v, nullptr, 0) : 0ull;
-		}();
-		if (find != 0) {
-			static std::mutex                         find_mutex;
-			static std::set<std::pair<uint64_t, int>> found_pairs;
-			static std::map<uint64_t, int>            looked; // each shader's first 4 dispatches only
-			{
-				std::lock_guard lock(find_mutex);
-				if (looked.size() > 4096 || ++looked[shader] > 4) return;
-			}
-			// slot = table user-data pair * 1000 + byte offset, or -1 - n for an image held inline from user data n
-			auto check = [&](const TitleProfile::Path& q, int slot) {
-				ShaderTextureResource t {};
-				if (!ReadPath(ud, ud_have, q, t.fields, 32, nullptr) || t.Base40() != find) return;
-				std::lock_guard lock(find_mutex);
-				if (!found_pairs.emplace(shader, slot).second || found_pairs.size() > 512) return;
-				LogJson("{\"event\":\"image_user\",\"shader\":\"0x%llx\",\"hash\":\"0x%016llx\",\"slot\":%d,\"format\":%u,\"w\":%u,\"h\":%u,\"compute_ring\":%d}",
-				        static_cast<unsigned long long>(shader), static_cast<unsigned long long>(CodeHash64(shader)), slot,
-				        static_cast<unsigned>(t.Format()), t.Width5() + 1u, t.Height5() + 1u, compute_ring ? 1 : 0);
-			};
-			for (uint32_t u = 0; u + 8 <= 16; u += 4) {
-				TitleProfile::Path q;
-				q.ud = u;
-				q.inline_ud = true;
-				check(q, -1 - static_cast<int>(u));
-			}
-			for (uint32_t u = 0; u + 1 < 16; u += 2) {
-				for (uint32_t off = 0; off <= 512; off += 32) {
-					TitleProfile::Path q;
-					q.ud   = u;
-					q.offs = {off};
-					check(q, static_cast<int>(u * 1000u + off));
-				}
-			}
-		}
-		return;
-	}
-	g_taa_diag[compute_ring ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
-	TaaDiagLog();
-	static std::once_flag found;
-	std::call_once(found, [&] {
-		LogJson("{\"event\":\"fingerprint\",\"ok\":1,\"profile\":\"%s\",\"taa_shader\":\"0x%016llx\"}", P.title.c_str(),
-		        static_cast<unsigned long long>(P.taa_hash));
-		EnsureTaaSettings();
-		g_title_state = 1;
-	});
-	// (table_bicubic_v1 titles) The TAA's descriptor table, and the calibrated jitter's block, read once each: every
-	// descriptor read below is then served from them (TryRead), not one GemBacking lock attempt per field.
-	const uint64_t taa_index = g_taa_diag[0].load(std::memory_order_relaxed) + g_taa_diag[1].load(std::memory_order_relaxed);
-	ReadCacheScope prefetch;
-	bool           prefetched = !P.taa_composite_table;
-	if (P.taa_composite_table && P.taa_color.Valid() && !P.taa_color.inline_ud && P.taa_color.ud + 1u < 32u &&
-	    ((ud_have >> P.taa_color.ud) & 3u) == 3u) {
-		const uint32_t u   = P.taa_color.ud;
-		const auto*    cal = TheCalibration().Found();
-		uint32_t       need = 0;
-		auto first = [&](const TitleProfile::Path& q, uint32_t tail) {
-			if (q.Valid() && !q.inline_ud && q.ud == u && !q.offs.empty()) need = std::max(need, q.offs[0] + (q.offs.size() == 1 ? tail : 8u));
-		};
-		first(P.taa_color, 32);
-		first(P.taa_depth, 32);
-		first(P.taa_motion, 32);
-		first(OutputPath(P), 32);
-		if (cal != nullptr && !cal->jitter.buffer) first(cal->jitter.path, 8);
-		const uint64_t table = (static_cast<uint64_t>(ud[u]) | (static_cast<uint64_t>(ud[u + 1u]) << 32u)) & 0xffffffffffffull;
-		prefetched = need != 0 && need <= sizeof(ReadBlock::data) && prefetch.Add(table, (need + 15u) & ~15u);
-		const uint32_t jlo = cal != nullptr ? std::min(cal->jitter_x, cal->jitter_y) : 0, jhi = cal != nullptr ? std::max(cal->jitter_x, cal->jitter_y) : 0;
-		if (prefetched && cal != nullptr && !cal->jitter.buffer && cal->jitter.path.ud == u && cal->jitter.path.offs.size() == 2) {
-			uint32_t two[2] {};
-			if (TryRead(table + cal->jitter.path.offs[0], two, 8) == 8) {
-				const uint64_t block = ((static_cast<uint64_t>(two[0]) | (static_cast<uint64_t>(two[1]) << 32u)) & 0xffffffffffffull) + cal->jitter.path.offs[1];
-				// (KYTY_PPSA38500_TEMPORAL: the whole projection matrix the jitter sits in, dwords 16..31, for the live camera planes)
-				const bool     proj = Ppsa38500TemporalWanted() && jlo >= 16u && jhi <= 31u;
-				const uint32_t blo  = proj ? 16u : jlo, bhi = proj ? 31u : jhi;
-				prefetch.Add(block + blo * 4u, (bhi - blo + 1u) * 4u);
-			}
-		} else if (prefetched && cal != nullptr && cal->jitter.buffer) {
-			// a buffer descriptor (V#) at the path, the floats at its base: both into the cache
-			uint64_t vat = 0;
-			uint32_t vsharp[4] {};
-			if (ResolvePath(ud, ud_have, cal->jitter.path, &vat) && prefetch.Add(vat, 16) && TryRead(vat, vsharp, 16) == 16) {
-				const uint64_t base = static_cast<uint64_t>(vsharp[0]) | (static_cast<uint64_t>(vsharp[1] & 0xffffu) << 32u);
-				if (base >= 0x10000) prefetch.Add(base + jlo * 4u, (jhi - jlo + 1u) * 4u);
-			}
-		}
-	}
-	// KYTY_NATIVE_UPSCALER_LOG_SHADERS=1: the first captures list every image the pass reaches (its user data 0..7 inline,
-	// and the table at user data 12, slots 0..352), to assign a static route's roles (colour, depth, motion) from the data.
-	if (static std::atomic<int> table_logs {0}; std::getenv("KYTY_NATIVE_UPSCALER_LOG_SHADERS") != nullptr && [&] { const int n = table_logs.fetch_add(1); return n < 3 || (n % 2000 == 0 && n <= 20000); }()) {
-		std::string list;
-		for (int off = -1; off <= 352; off += off < 0 ? 1 : 32) {
-			TitleProfile::Path    q;
-			ShaderTextureResource t {};
-			q.ud = off < 0 ? 0u : 12u;
-			if (off < 0) q.inline_ud = true; else q.offs = {static_cast<uint32_t>(off)};
-			uint64_t at = 0;
-			if (!ReadPath(ud, ud_have, q, t.fields, 32, &at)) continue;
-			char one[160];
-			std::snprintf(one, sizeof(one), "%s{\"slot\":%d,\"format\":%u,\"w\":%u,\"h\":%u,\"type\":%u,\"base\":\"0x%llx\"}",
-			              list.empty() ? "" : ",", off, static_cast<unsigned>(t.Format()), t.Width5() + 1u, t.Height5() + 1u,
-			              static_cast<unsigned>(t.Type()), static_cast<unsigned long long>(t.Base40()));
-			list += one;
-		}
-		LogJson("{\"event\":\"taa_table\",\"shader\":\"0x%llx\",\"images\":[%s]}", static_cast<unsigned long long>(shader), list.c_str());
-	}
-	Snapshot                   s {};
-	if (P.taa_raster && !raster.history.IsNull()) {
-		s.raster_history.t = raster.history;
-		s.raster_history.present = true;
-	}
-	ObserveOutputs(P, ud, ud_have);
-	if (uint32_t flag = 0; ReadPath(ud, ud_have, P.taa_keep_flag, &flag, sizeof(flag)) && flag != 0) {
-		s.keep_taa = true;
-	}
-	const TitleProfile::Path*  paths[4] = {&P.taa_color, &P.taa_depth, &P.taa_motion, &OutputPath(P)};
-	const unsigned             slot[4]  = {kColor, kDepth, kMotion, kOutput};
-	// KYTY_PPSA38500_TEMPORAL (David's 68c0ce0f5): the stricter input checks below, only on the composite route's PPSA38500 TAA.
-	const bool strict = P.taa_composite_table && Ppsa38500TemporalWanted() && GetMode() == Mode::Hlx && !Calibrating();
-	bool       reused_inputs = false;
-	s.source_id = taa_index;
-	for (unsigned k = 0; k < 4; k++) {
-		uint64_t at = 0;
-		auto&    r  = s.res[slot[k]];
-		const bool read = P.taa_raster && slot[k] == kOutput ? (r.t = raster_output, true)
-		                  : slot[k] == kDepth && P.taa_depth_target ? DepthForTaa(s.res[kColor].t, &r.t, &at)
-		                                                          : ReadPath(ud, ud_have, *paths[k], r.t.fields, 32, &at);
-		if (!read) {
-			// (table_bicubic_v1) A frame whose descriptors could not be read takes the last frame's: the open-world title's TAA reads
-			// the same render targets every frame; otherwise that frame would keep the title's TAA and the picture would
-			// alternate between it and HLX (seen 11-27: 25 % of frames, flicker). Only while they are recent.
-			bool reused = false;
-			if (P.taa_composite_table) {
-				std::lock_guard lock(g_mutex);
-				if (g_taa_good_valid && MonoSec() - g_taa_good_time < 0.5) {
-					for (unsigned q = 0; q < 4; q++) s.res[slot[q]] = g_taa_good[q];
-					reused = true;
-				}
-			}
-			if (!reused) {
-				g_taa_busy.fetch_add(1);
-				g_taa_diag[5].fetch_add(1, std::memory_order_relaxed);
-				return;
-			}
-			reused_inputs = true;
-			g_taa_diag[6].fetch_add(1, std::memory_order_relaxed);
-			break;
-		}
-		r.handle  = at;
-		r.present = true;
-		if (P.taa_format[k] != 0 && static_cast<uint32_t>(r.t.Format()) != P.taa_format[k]) {
-			char why[128];
-			std::snprintf(why, sizeof(why), "TAA %s format %u, profile says %u", kNames[slot[k]], static_cast<unsigned>(r.t.Format()), P.taa_format[k]);
-			std::lock_guard guard(g_mutex);
-			NoteFailure(false, why);
-			return;
-		}
-	}
-	// (strict: only a real read renews the reuse window, so a run of failed reads expires after 0.5 s)
-	if (P.taa_composite_table && (!strict || !reused_inputs) && s.res[kColor].present && s.res[kDepth].present && s.res[kMotion].present &&
-	    s.res[kOutput].present) {
+	const Taa::Pass pass {.packet = packet, .shader = shader, .ud = ud, .have = ud_have, .compute_ring = compute_ring};
+	if (const auto image = TheTaa().Converted(pass)) HandOverConverted(pass, *image);
+	const auto run = TheTaa().Recognise(pass);
+	if (!run) return;
+	FirstTaaRun();
+	auto captured = TheTaa().Capture(*run, TaaRoute());
+	if (captured.bad_jitter) {
 		std::lock_guard lock(g_mutex);
-		for (unsigned q = 0; q < 4; q++) g_taa_good[q] = s.res[slot[q]];
-		g_taa_good_valid = true;
-		g_taa_good_time  = MonoSec();
+		g_composite_armed = 0; // (every pass of this frame reads this jitter: an earlier frame must not lend it its inputs)
 	}
-	if (P.taa_out_consumer_hash != 0) {
-		// The scene image the consumer pass writes is this TAA's output (known once that pass ran once).
-		std::lock_guard lock(g_mutex);
-		if (!g_consumer_out_valid) return;
-		s.res[kOutput].t      = g_consumer_out;
-		s.res[kOutput].handle = g_consumer_out_at;
-	}
-	if (strict) {
-		// (KYTY_PPSA38500_TEMPORAL, David's 08b86013e/a195117ee) PPSA38500's per-frame R8 reactive/particle mask at [2, 336] as the
-		// upscaler's reactive input, this frame's only (a previous frame's mask is never reused): the early-guide copy
-		// below moves it into HLX's reactive region. Without a valid one the region is cleared, as without the switch.
-		TitleProfile::Path path;
-		path.ud   = 2;
-		path.offs = {336};
-		auto&          mask = s.res[kReactive];
-		uint64_t       at   = 0;
-		const uint32_t mw = s.res[kColor].t.Width5() + 1u, mh = s.res[kColor].t.Height5() + 1u;
-		if (ReadPath(ud, ud_have, path, mask.t.fields, 32, &at) &&
-		    Temporal::ReactiveMaskView(mask.t, s.res[kColor].t, s.res[kDepth].t, s.res[kMotion].t, s.res[kOutput].t, {mw, mh})) {
-			mask.handle  = at;
-			mask.present = true;
-		} else {
-			mask = {};
-		}
-	}
-	// (taa.motion_reconstruction) The view buffer's V#, for mv_ue4.s at this boundary: without it the velocity image is
-	// not a motion field, so the title's own TAA runs this frame.
-	if (P.taa_mv_reconstruct && !ReadPath(ud, ud_have, P.taa_mv_view, s.mv_view.data(), 16)) {
-		NoteFailure(false, "TAA motion reconstruction: the view constant buffer could not be read");
-		return;
-	}
-	float    jitter[2] {};
-	uint64_t ja = 0;
-	if (!ResolvePath(ud, ud_have, P.taa_jitter, &ja) || TryRead(ja, jitter, 8) != 8 || !std::isfinite(jitter[0]) || !std::isfinite(jitter[1])) {
-		jitter[0] = jitter[1] = 0.0f;
-	}
-	uint32_t rw = s.res[kColor].t.Width5() + 1u, rh = s.res[kColor].t.Height5() + 1u;
-	uint32_t ow = s.res[kOutput].t.Width5() + 1u, oh = s.res[kOutput].t.Height5() + 1u;
-	// The TAA's own sizes (dynamic resolution renders into part of the colour image), when the profile names them.
-	auto size_at = [&](const TitleProfile::Path& path, uint32_t* w, uint32_t* h) {
-		float    v[2] {};
-		uint64_t a = 0;
-		if (P.taa_sizes_integer && path.Valid() && ResolvePath(ud, ud_have, path, &a)) {
-			uint32_t size[2] {};
-			if (TryRead(a, size, sizeof(size)) == sizeof(size) && size[0] >= 64 && size[1] >= 64 && size[0] <= *w && size[1] <= *h) {
-				*w = size[0]; *h = size[1];
-			}
-			return;
-		}
-		if (path.Valid() && ResolvePath(ud, ud_have, path, &a) && TryRead(a, v, 8) == 8 && std::isfinite(v[0]) && std::isfinite(v[1]) &&
-		    v[0] >= 64.0f && v[1] >= 64.0f && v[0] <= static_cast<float>(*w) && v[1] <= static_cast<float>(*h)) {
-			*w = static_cast<uint32_t>(v[0] + 0.5f);
-			*h = static_cast<uint32_t>(v[1] + 0.5f);
-		}
-	};
-	// KYTY_NATIVE_UPSCALER_FIND_SIZE=1 (diagnostic, default off): the start of the TAA's own constant buffer (the table
-	// at user data 12, slot 224: 96 floats) and the part of the view buffer that holds its sizes (slot 240, bytes
-	// 2048..2175), to find a profile's taa.render_size / taa.output_size. Logged for the 3rd TAA invocation and then
-	// every 2000th, six times at most.
-	if (static const bool find_size = std::getenv("KYTY_NATIVE_UPSCALER_FIND_SIZE") != nullptr; find_size) {
-		static std::atomic<uint32_t> calls {0};
-		const uint32_t               n = calls.fetch_add(1);
-		if (n == 3 || (n % 2000 == 0 && n != 0 && n <= 10000)) {
-			const struct { uint32_t slot, from, count; } parts[] = {{224u, 0u, 96u}, {240u, 2048u, 32u}};
-			for (const auto& part : parts) {
-				TitleProfile::Path q;
-				uint64_t           a = 0;
-				float              buf[96] {};
-				q.ud   = 12u;
-				q.offs = {part.slot, part.from};
-				if (!ResolvePath(ud, ud_have, q, &a) || TryRead(a, buf, part.count * 4u) != part.count * 4u) continue;
-				std::string list;
-				for (uint32_t i = 0; i < part.count; i++) {
-					char one[32];
-					std::snprintf(one, sizeof(one), "%s%.6g", i == 0 ? "" : ",", std::isfinite(buf[i]) ? static_cast<double>(buf[i]) : -1.0);
-					list += one;
-				}
-				LogJson("{\"event\":\"find_size\",\"call\":%u,\"slot\":%u,\"from\":%u,\"image\":[%u,%u],\"floats\":[%s]}", n, part.slot, part.from, rw, rh,
-				        list.c_str());
-			}
-		}
-	}
-	size_at(P.taa_render_size, &rw, &rh);
-	size_at(P.taa_output_size, &ow, &oh);
-	// The factor between HLX's output (the input's space) and what the title's TAA writes (exposure): a float in a
-	// constant buffer the TAA reads, at the profile's V# path.
-	float scale = 1.0f;
-	if (P.taa_scale.Valid()) {
-		uint64_t a = 0;
-		uint32_t v[4] {};
-		float    f = 0;
-		if (ResolvePath(ud, ud_have, P.taa_scale, &a) && TryRead(a, v, 16) == 16) {
-			const uint64_t base = static_cast<uint64_t>(v[0]) | (static_cast<uint64_t>(v[1] & 0xffffu) << 32u);
-			if (TryRead(base + P.taa_scale_off, &f, 4) == 4 && std::isfinite(f) && f > 0.0f && f < 1e6f) scale = f;
-		}
-	}
-	const double   now = MonoSec();
-	double         dt  = 0;
-	{
-		std::lock_guard lock(g_taa_mutex);
-		dt         = g_taa_last == 0 ? 0 : now - g_taa_last;
-		g_taa_last = now;
-	}
-	float jx = jitter[0] * (P.taa_jitter_uv ? static_cast<float>(rw) : 1.0f) * P.taa_jitter_sign[0];
-	float jy = jitter[1] * (P.taa_jitter_uv ? static_cast<float>(rh) : 1.0f) * P.taa_jitter_sign[1];
-	float mvx = P.taa_mv_sign * static_cast<float>(rw), mvy = P.taa_mv_sign * static_cast<float>(rh);
-	// A statically discovered TAA: what its calibration found (until then the title's TAA is not replaced, and
-	// these stay neutral: no jitter, no exposure).
-	const auto* const calibrated = TheCalibration().Found();
-	if (P.taa_calibrate) {
-		jx = jy = 0.0f;
-		scale   = 1.0f;
-	}
-	if (calibrated) {
-		float j[2] {};
-		bool  have_j = Calibration::ReadConstant(ud, ud_have, calibrated->jitter, calibrated->jitter_x, &j[0]) &&
-		              Calibration::ReadConstant(ud, ud_have, calibrated->jitter, calibrated->jitter_y, &j[1]);
-		if (P.taa_composite_table) have_j = JitterRecordOrPredict(taa_index, have_j, j);
-		if (strict && !have_j) return; // (KYTY_PPSA38500_TEMPORAL) the title's TAA runs; never a zero jitter phase
-		if (have_j) {
-			using Calibration::Units;
-			const float ux = calibrated->jitter_units == Units::Uv ? static_cast<float>(rw) : calibrated->jitter_units == Units::Ndc ? 0.5f * static_cast<float>(rw) : 1.0f;
-			const float uy = calibrated->jitter_units == Units::Uv ? static_cast<float>(rh) : calibrated->jitter_units == Units::Ndc ? 0.5f * static_cast<float>(rh) : 1.0f;
-			jx = j[0] * ux;
-			jy = j[1] * uy;
-			if (calibrated->jitter_kx != 0 && calibrated->jitter_ky != 0) { // image-measured: FidelityFX jitter in render pixels
-				// (2026-11-28) The scale was measured at one render size (KYTY_HLX_JITTER_CAL_SIZE, default 1920x1080: the open-world title's
-				// calibration) and the constant is in NDC, so it grows with the render size: 2304x1296 needs 1.2x, 2560x1440 1.33x.
-				static const std::pair<double, double> cal = [] {
-					unsigned    w = 1920, hh = 1080;
-					const char* e = std::getenv("KYTY_HLX_JITTER_CAL_SIZE");
-					if (e != nullptr) std::sscanf(e, "%ux%u", &w, &hh);
-					return std::pair<double, double> {w ? static_cast<double>(w) : 1920.0, hh ? static_cast<double>(hh) : 1080.0};
-				}();
-				jx = static_cast<float>(j[0] * calibrated->jitter_kx * static_cast<double>(rw) / cal.first);
-				jy = static_cast<float>(j[1] * calibrated->jitter_ky * static_cast<double>(rh) / cal.second);
-			}
-		}
-		mvx = static_cast<float>(calibrated->motion.ScaleX(rw));
-		mvy = static_cast<float>(calibrated->motion.ScaleY(rh));
-		float e = 0;
-		if (calibrated->exposure && Calibration::ReadConstant(ud, ud_have, calibrated->exposure->block, calibrated->exposure->dword, &e) &&
-		    e > 0.0f && e < 1e6f) {
-			scale = e;
-		}
-	}
-	if (!Temporal::JitterPlausible(jx, jy)) {
-		std::string why;
-		{
-			std::lock_guard lock(g_check_mutex);
-			if (g_jitter_refused.load(std::memory_order_relaxed) == 0) {
-				char b[128];
-				std::snprintf(b, sizeof(b), "the jitter read is %.4g, %.4g pixels, more than %.0f", static_cast<double>(jx), static_cast<double>(jy),
-				              static_cast<double>(Temporal::kJitterMaxPixels));
-				g_jitter_why = b;
-			}
-			why = g_jitter_why;
-			g_jitter_refused.fetch_add(1, std::memory_order_relaxed);
-		}
-		{
-			std::lock_guard lock(g_mutex);
-			g_composite_armed = 0; // (every pass of this frame reads this jitter: an earlier frame's arm must not lend it its inputs)
-		}
-		NoteFailure(false, std::move(why)); // (takes g_check_mutex itself)
-		return;                             // the title's own TAA runs this frame
-	}
-	g_jitter_refused.store(0, std::memory_order_relaxed);
-	if (strict) {
-		// (KYTY_PPSA38500_TEMPORAL, David's 68c0ce0f5) Exactly the four images the route expects and a usable jitter / motion scale,
-		// or the title's TAA runs this frame.
-		if (!calibrated || !Temporal::ValidOffsets(jx, jy, mvx, mvy) ||
-		    !Temporal::ExactViews({71, 22, 29, 71}, s.res[kColor].t, s.res[kDepth].t, s.res[kMotion].t, s.res[kOutput].t, {rw, rh})) {
-			static std::atomic<unsigned> told {0};
-			if (told.fetch_add(1) < 3) LogJson("{\"event\":\"temporal_reject\",\"source\":%llu,\"why\":\"inputs\"}", static_cast<unsigned long long>(taa_index));
-			return;
-		}
-		// (a195117ee) The live projection the jitter is read from: near/far planes and vertical FOV, instead of the
-		// profile's placeholders. A table-held jitter in a 4x4 matrix (dwords 16..31) only.
-		if (!calibrated->jitter.buffer && calibrated->jitter.path.offs.size() == 2 && calibrated->jitter_x >= 16u && calibrated->jitter_x <= 31u &&
-		    calibrated->jitter_y >= 16u && calibrated->jitter_y <= 31u) {
-			uint64_t proj_base = 0;
-			float    proj[16] {};
-			if (ResolvePath(ud, ud_have, calibrated->jitter.path, &proj_base) && TryRead(proj_base + 16u * 4u, proj, sizeof(proj)) == sizeof(proj) &&
-			    Temporal::ExtractReversedZCamera(proj, rw, rh, &s.camera)) {
-				s.live_camera = true;
-			}
-		}
-	}
-	s.n.jitter[0] = jx;
-	s.n.jitter[1] = jy;
-	s.n.motion_scale[0] = mvx;
-	s.n.motion_scale[1] = mvy;
-	s.n.render.w = rw;
-	s.n.render.h = rh;
-	s.n.output.w = ow;
-	s.n.output.h = oh;
-	s.n.sharpen = 0;    // sharpening off
-	s.n.sharpness = 0.0f;
-	s.n.frame_ms = dt > 0.001 && dt < 0.1 ? static_cast<float>(dt * 1e3) : 16.6667f;
-	s.n.pre_exposure = 1.0f;
-	s.n.reset = dt == 0 || dt > 0.5 ? 1 : 0; // a first frame or a pause: new history
-	float cam_near = P.taa_near, cam_far = P.taa_far, cam_fov = P.taa_fov;
-	if (s.live_camera) { // (KYTY_PPSA38500_TEMPORAL) in the convention of the flags the helper got (or will get: the calibrated ones)
-		uint32_t cam_flags = g_layout_flags.load(std::memory_order_acquire);
-		if (cam_flags == 0) CalibratedHlxFlags(&cam_flags);
-		Temporal::ApplyCameraPlanes(s.camera, cam_flags, &cam_near, &cam_far, &cam_fov);
-	}
-	s.n.near_plane = cam_near;
-	s.n.far_plane = cam_far;
-	s.n.fov_y = cam_fov;
-	s.n.metres_per_unit = 1.0f;
-	s.n.output_scale = scale;  // (HLX output -> the title's output; copy4_scale.s)
-	std::lock_guard guard(g_mutex);
-	// This shader can also run for an intermediate TAA image. With HLX, report
-	// only the boundary actually accepted for replacement in TakeBoundary below.
-	if (GetMode() != Mode::Hlx) {
-		g_last_output = (ow << 16u) | (oh & 0xffffu);
-	}
-	s.stage       = 4;
-	// Intermediate TAA work is not another displayed frame. Only the final
-	// composite advances the sequence consumed by FG's temporal history.
-	s.id          = CompositeRouteWanted() ? ++g_deferred_taa_sequence : ++g_sequence;
-	s.packet      = packet;
-	s.shader      = shader;
-	g_taa_diag[4].fetch_add(1, std::memory_order_relaxed);
-	if (Calibrating()) {
-		TheCalibration().AtDispatch(s.id, ud, ud_have, {rw, rh}); // (the same id its guide set gets: FgEmit's seq)
-	}
-	NoteInvocation(s);
-	if (CompositeRouteWanted() && rw == s.res[kOutput].t.Width5() + 1u && rh == s.res[kOutput].t.Height5() + 1u) {
-		g_composite_taa = std::make_shared<Snapshot>(s);
-	}
-	// (diagnostic) The depth input's values at two moments of play: device depth lies in [0, 1], linear depth does not.
-	if ((s.id == 2000 || s.id == 3000) && s.res[kDepth].present && static_cast<uint32_t>(s.res[kDepth].t.Format()) == 13u) {
-		const auto*  p = reinterpret_cast<const volatile uint16_t*>(s.res[kDepth].t.Base40());
-		const uint32_t n = std::min<uint32_t>(1u << 20u, (s.res[kDepth].t.Width5() + 1u) * (s.res[kDepth].t.Height5() + 1u));
-		uint32_t     hist[8] {}, nan = 0;
-		float        lo = 1e30f, hi = -1e30f;
-		for (uint32_t i = 0; p != nullptr && i < n; i += 3) {
-			const uint16_t hbits = p[i];
-			const uint32_t e = (hbits >> 10u) & 31u, m = hbits & 1023u;
-			const float    v = (hbits & 0x8000u ? -1.0f : 1.0f) *
-			                (e == 0 ? std::ldexp(static_cast<float>(m), -24) : e == 31 ? INFINITY : std::ldexp(1.0f + m / 1024.0f, static_cast<int>(e) - 15));
-			if (!std::isfinite(v)) { nan++; continue; }
-			lo = std::min(lo, v);
-			hi = std::max(hi, v);
-			hist[v < 0 ? 0 : v < 0.01f ? 1 : v < 0.1f ? 2 : v < 0.5f ? 3 : v <= 1.0f ? 4 : v < 10.0f ? 5 : v < 1000.0f ? 6 : 7]++;
-		}
-		LogJson("{\"event\":\"depth_values\",\"invocation\":%llu,\"min\":%g,\"max\":%g,\"nonfinite\":%u,"
-		        "\"hist\":{\"<0\":%u,\"<0.01\":%u,\"<0.1\":%u,\"<0.5\":%u,\"<=1\":%u,\"<10\":%u,\"<1000\":%u,\">=1000\":%u}}",
-		        static_cast<unsigned long long>(s.id), lo, hi, nan, hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], hist[6], hist[7]);
-	}
-	// KYTY_NATIVE_UPSCALER_LOG_RENDER=1 (diagnostic): every TAA invocation's render size with CLOCK_MONOTONIC ms (the
-	// flip trace's clock), to see how the title's dynamic resolution follows the frame time.
-	if (static const bool log_render = std::getenv("KYTY_NATIVE_UPSCALER_LOG_RENDER") != nullptr; log_render) {
-		struct timespec now {};
-		clock_gettime(CLOCK_MONOTONIC, &now);
-		LogJson("{\"event\":\"rs\",\"id\":%llu,\"t\":%.2f,\"w\":%u,\"h\":%u}", static_cast<unsigned long long>(s.id),
-		        static_cast<double>(now.tv_sec) * 1e3 + static_cast<double>(now.tv_nsec) / 1e6, rw, rh);
-	}
-	if (s.id <= 3 || s.id % 600 == 0) {
-		LogJson("{\"event\":\"taa_capture\",\"ring\":\"%s\",\"invocation\":%llu,\"render\":[%u,%u],\"output\":[%u,%u],\"color_capacity\":[%u,%u],\"output_capacity\":[%u,%u],\"jitter_px\":[%.4f,%.4f],\"scale\":%.5g,"
-		        "\"color\":\"0x%llx\",\"depth\":\"0x%llx\",\"motion\":\"0x%llx\",\"output_va\":\"0x%llx\",\"busy\":%llu}",
-		        compute_ring ? "compute" : "graphics", static_cast<unsigned long long>(s.id), rw, rh, ow, oh, s.res[kColor].t.Width5() + 1u,
-		        s.res[kColor].t.Height5() + 1u,
-		        s.res[kOutput].t.Width5() + 1u, s.res[kOutput].t.Height5() + 1u, s.n.jitter[0], s.n.jitter[1], scale,
-		        static_cast<unsigned long long>(s.res[kColor].t.Base40()), static_cast<unsigned long long>(s.res[kDepth].t.Base40()),
-		        static_cast<unsigned long long>(s.res[kMotion].t.Base40()), static_cast<unsigned long long>(s.res[kOutput].t.Base40()),
-		        static_cast<unsigned long long>(g_taa_busy.load()));
-	}
-	// KYTY_UPSCALER_RES_SCAN=rva_lo:rva_hi (diagnostic, once at invocations 600 and 3000, its own thread): the main module's
-	// data between those RVAs, searched for the render size (u32 and float pairs) and 2/3, logged as RVAs with context.
-	if (static const char* scan = std::getenv("KYTY_UPSCALER_RES_SCAN"); scan != nullptr && (s.id == 600 || s.id == 3000)) {
-		const uint64_t lo = std::strtoull(scan, nullptr, 16), hi = std::strchr(scan, ':') ? std::strtoull(std::strchr(scan, ':') + 1, nullptr, 16) : 0;
-		const uint32_t sw = rw, sh = rh, id = static_cast<uint32_t>(s.id);
-		const uint64_t base = P.base;
-		std::thread([lo, hi, sw, sh, id, base] {
-			std::vector<uint8_t> buf(1u << 20);
-			const float fw = static_cast<float>(sw), fh = static_cast<float>(sh), third = 0.6666667f;
-			unsigned hits[3] {};
-			uint8_t tab[16] {};
-			const bool tab_ok = Read(base + 0x9ab8c20, tab, 16);
-			char tabhex[40] {};
-			for (int i = 0; i < 16; i++) std::snprintf(tabhex + i * 2, 3, "%02x", tab[i]);
-			LogJson("{\"event\":\"res_scan\",\"at\":%u,\"range\":[\"0x%llx\",\"0x%llx\"],\"render\":[%u,%u],\"table_0x9ab8c20\":\"%s\",\"read\":%d}", id,
-			        static_cast<unsigned long long>(lo), static_cast<unsigned long long>(hi), sw, sh, tabhex, tab_ok ? 1 : 0);
-			for (uint64_t at = lo; at < hi; at += buf.size()) {
-				const size_t n = static_cast<size_t>(std::min<uint64_t>(buf.size(), hi - at));
-				iovec local {buf.data(), n}, remote {reinterpret_cast<void*>(base + at), n};
-				if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != static_cast<ssize_t>(n)) continue;
-				for (size_t o = 0; o + 8 <= n; o += 4) {
-					uint32_t a, b;
-					float    x, y;
-					std::memcpy(&a, &buf[o], 4); std::memcpy(&b, &buf[o + 4], 4);
-					std::memcpy(&x, &buf[o], 4); std::memcpy(&y, &buf[o + 4], 4);
-					int kind = (a == sw && b == sh) ? 0 : (x == fw && y == fh) ? 1 : (x == third) ? 2 : -1;
-					if (kind < 0 || hits[kind]++ >= 48) continue;
-					char ctx[136] {};
-					const size_t c0 = o >= 16 ? o - 16 : 0;
-					for (size_t k = 0; k < 48 && c0 + k < n; k++) std::snprintf(ctx + k * 2, 3, "%02x", buf[c0 + k]);
-					LogJson("{\"event\":\"res_scan_hit\",\"at\":%u,\"kind\":\"%s\",\"rva\":\"0x%llx\",\"context_from\":\"0x%llx\",\"bytes\":\"%s\"}", id,
-					        kind == 0 ? "u32_pair" : kind == 1 ? "f32_pair" : "f32_two_thirds", static_cast<unsigned long long>(at + o),
-					        static_cast<unsigned long long>(at + c0), ctx);
-				}
-			}
-			LogJson("{\"event\":\"res_scan_done\",\"at\":%u,\"u32_pairs\":%u,\"f32_pairs\":%u,\"two_thirds\":%u}", id, hits[0], hits[1], hits[2]);
-		}).detach();
-	}
-	if (P.taa_out_consumer_hash != 0) {
-		g_consumer_taa = std::make_shared<Snapshot>(s); // taken at the consumer pass (TaaCapture's consumer branch)
-		return;
-	}
-	if (g_pending.size() >= 32) g_pending.pop_front();
-	g_pending.push_back(std::make_shared<Snapshot>(s));
+	if (!captured.refused.empty()) NoteFailure(false, std::move(captured.refused));
+	if (captured.frame) HandOverTaa(*run, std::move(*captured.frame));
 }
 
 bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have,
                         uint64_t output, uint64_t history, uint32_t w, uint32_t h, Boundary* boundary) {
-	if (!Prof().taa_raster || !TaaShaderMatch(ps) || GetMode() != Mode::Hlx || !RuntimeVerified() ||
+	if (!TaaRasterShaderMatch(ps) || GetMode() != Mode::Hlx || !RuntimeVerified() ||
 	    g_run.state.load(std::memory_order_acquire) != 2 || !g_hlx_healthy.load() || (have & 0xffffu) != 0xffffu) return false;
-	ShaderTextureResource view {}, history_view {};
-	uint64_t consumer = 0;
+	ShaderTextureResource history_view {};
 	std::memcpy(history_view.fields, ud + 8, 32);
 	if (!Plain2D(history_view) || static_cast<uint32_t>(history_view.Format()) != 71u || history_view.MetaCompress() ||
 	    history_view.WriteCompress() || history == 0 || history_view.Width5() + 1u != w || history_view.Height5() + 1u != h) return false;
-	{
-		std::lock_guard lock(g_raster_mutex);
-		const auto it = g_raster_output_views.find(output);
-		if (it == g_raster_output_views.end() || it->second.Width5() + 1u != w || it->second.Height5() + 1u != h ||
-		    !g_raster_inputs.valid || g_raster_inputs.output != output) return false;
-		view = it->second;
-		consumer = g_raster_consumer;
-		// The same uncompressed history allocation/layout, at this draw's actual alternating MRT address.
-		history_view.fields[0] = static_cast<uint32_t>(history >> 8u);
-		history_view.fields[1] = (history_view.fields[1] & ~0xffu) | static_cast<uint32_t>((history >> 40u) & 0xffu);
-		g_raster_inputs.history = history_view;
-	}
+	// The same uncompressed history allocation/layout, at this draw's actual alternating MRT address.
+	history_view.fields[0] = static_cast<uint32_t>(history >> 8u);
+	history_view.fields[1] = (history_view.fields[1] & ~0xffu) | static_cast<uint32_t>((history >> 40u) & 0xffu);
+	const auto shown       = TheTaa().Raster().CanReplace(output, {w, h}, history_view);
+	if (!shown) return false;
+	const uint64_t consumer = shown->reader;
 	uint32_t consumer_ud[16] {};
-	std::memcpy(consumer_ud, view.fields, 32);
+	std::memcpy(consumer_ud, shown->result.fields, 32);
 	TaaCapture(packet, consumer, consumer_ud, 0xffu, false);
 	if (!TakeBoundary(packet, consumer, false, boundary)) return false;
 	boundary->skip_dispatch = boundary->gate != 0; // guides-only boundaries still run the title's draw
@@ -6386,7 +5493,7 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 			scene_at = cache_scene_at;
 			std::memcpy(table_words, cache_table, sizeof(table_words));
 			std::memcpy(globals, cache_consts, sizeof(globals));
-			g_taa_diag[8].fetch_add(1, std::memory_order_relaxed);
+			TheTaa().CompositeReused();
 		}
 		if (!Plain2D(scene)) return false;
 	} else if (!ResolvePath(ud, ud_have, P.taa_composite_scene, &scene_at) || TryRead(scene_at, scene.fields, 32) != 32 || !Plain2D(scene)) {

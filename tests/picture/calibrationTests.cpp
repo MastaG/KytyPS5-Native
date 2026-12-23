@@ -58,8 +58,9 @@ PICTURE_TEST(CalibrationJitterByConstants) {
 	}
 	CHECK(FindJitter(Frames(16, {}), kRender) && !FindJitter(Frames(15, {}), kRender));
 	CHECK(!FindJitter(Frames(32, {.by = {0, 1}}), kRender) && !FindJitter(Frames(32, {.by = {3, 3}}), kRender)); // one axis; too large
-	auto frames = Frames(32, {});
-	for (auto& f: frames) f[0][112] += 0.4f; // not centred
+	auto frames = Frames(32, {.by = {0.4, 0.4}});
+	CHECK(FindJitter(frames, kRender));
+	for (auto& f: frames) f[0][112] += 0.2f; // not centred
 	CHECK(!FindJitter(frames, kRender));
 	frames = Frames(32, {});
 	frames[5][0].resize(100); // a frame of another shape
@@ -99,7 +100,8 @@ PICTURE_TEST(CalibrationMotionVotes) {
 
 	std::vector<double> clear(Conventions().size() + 1, 1.0), other = clear, close = clear;
 	clear[2] = other[5] = 0.5;
-	close[2]            = 0.93;
+	close[2]            = 0.93; // of the second best, which is half of no motion
+	close.back()        = 2.0;
 	MotionVotes votes;
 	for (int i = 0; i < 6; i++) votes.Add(clear);
 	votes.Add(close); // no clear winner: no vote
@@ -119,8 +121,8 @@ PICTURE_TEST(CalibrationDepth) {
 	}
 	CHECK(DepthInverted(reversed.data(), reversed.size()) == true && DepthInverted(forward.data(), forward.size()) == false);
 	CHECK(!DepthInverted(reversed.data(), 1000) && !DepthInverted(nullptr, 0)); // too few
-	const std::vector<float> middle(10000, 0.5f), view(10000, 120.0f);
-	CHECK(!DepthInverted(middle.data(), middle.size()) && !DepthInverted(view.data(), view.size()));
+	const std::vector<float> middle(10000, 0.11f), other(10000, 0.89f), view(10000, 120.0f);
+	CHECK(!DepthInverted(middle.data(), middle.size()) && !DepthInverted(other.data(), other.size()) && !DepthInverted(view.data(), view.size()));
 }
 
 PICTURE_TEST(CalibrationShift) {
@@ -164,6 +166,11 @@ PICTURE_TEST(CalibrationJitterByPicture) {
 	CHECK(!fits.empty() && fits[0].block == 0 && fits[0].x == 112 && fits[0].y == 113 && fits[0].pairs == 20);
 	CHECK(fits[0].kx == 960 && fits[0].ky == -540 && Near(fits[0].fit_kx, 384, 1) && Near(fits[0].Score(), 1, 1e-6));
 	CHECK(fits.size() == 1); // the copy is no second candidate
+	for (auto* frames: {&before, &after}) {
+		for (auto& f: *frames) f[0][112] = 0;
+	}
+	const auto column = FitJitter(before, after, shifts, {1920, 1080});
+	CHECK(column.size() == 1 && column[0].block == 1 && column[0].x == 8 && column[0].y == 12);
 	shifts.resize(11);
 	before.resize(11);
 	after.resize(11);
@@ -224,6 +231,9 @@ PICTURE_TEST(CalibrationFileThereAndBack) {
 	CHECK(!FindingsOf(text, {.sha256 = "abd", .shader = whose.shader}, false) && !FindingsOf(text, {.sha256 = "abc", .shader = 1}, false));
 	CHECK(!FindingsOf(text, whose, true)); // the jitter was not measured in the picture
 	CHECK(!FindingsOf("", whose, false) && !FindingsOf("[]", whose, false) && !FindingsOf(text.substr(0, text.size() / 2), whose, false));
+	std::string no_y = text; // (files of the first kind have only the first dword)
+	no_y.replace(no_y.find("dword_y"), 7, "dword_z");
+	CHECK(FindingsOf(no_y, whose, false)->jitter_y == 47);
 	std::string no_units = text;
 	no_units.replace(no_units.find("\"ndc\""), 5, "\"cm\"");
 	CHECK(!FindingsOf(no_units, whose, false));
