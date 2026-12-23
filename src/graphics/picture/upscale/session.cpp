@@ -264,7 +264,7 @@ void Session::Stop(bool keep_images) {
 	NoteEnd(StopHelper(&child_, static_cast<int>(kEndSec * 1e3)), Now().failed != FailedAt::None);
 	if (const std::string socket = std::exchange(child_socket_, {}); !socket.empty()) AwaitHelperGone(socket, began + kEndSec);
 	const auto after = Memory::ReadSystemMemory(false);
-	if (whole) parts_.brought_back(after.available - before.available + std::max(0L, after.swap_free - before.swap_free));
+	if (whole) parts_.memory_back(after.available - before.available + std::max(0L, after.swap_free - before.swap_free));
 	parts_.tier.Stopped();
 	server_gone_ = false;
 	served_.store(0);

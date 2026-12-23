@@ -50,7 +50,7 @@ public:
 		// The shared images of the run are no longer there.
 		std::function<void()> images_gone;
 		// A run that has served frames has ended whole: this much came back by that, what of its server had been swapped out included.
-		std::function<void(long mib)> brought_back;
+		std::function<void(long mib)> memory_back;
 		// There is something to stop: the frame worker, which does it, must run.
 		std::function<void()> wake_worker;
 	};

@@ -38,6 +38,7 @@ struct Server {
 	std::atomic<int32_t>         trial_status {0};
 	std::atomic<bool>            holds_trial {false}; // it works on the trial until this is false
 	std::atomic<long>            takes {0}, holds {0}; // MiB: from the layout to its end, and now
+	std::atomic<long>            swapped {0};          // of that, as with a helper
 	std::atomic<int>             started {0}, ended {0};
 	std::mutex                   mutex; // for the next
 	std::vector<Wire::WireFrame> frames;

@@ -80,7 +80,7 @@ public:
 	               .fsr31_start = [] { const int end = dup(g_kytys_end.Get()); g_kytys_end.Reset(); return end; },
 	               .fsr31_join  = [](double) { Notes::Add("join"); return true; },
 	               .images_gone = [] { Notes::Add("images gone"); },
-	               .brought_back = [](long) { g_measured++; },
+	               .memory_back = [](long) { g_measured++; },
 	               .wake_worker = [] { Notes::Add("wake"); }},
 	              pipelining) {
 		FakeKfd::Install();

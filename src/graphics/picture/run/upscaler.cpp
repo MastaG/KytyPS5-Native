@@ -80,7 +80,7 @@ Upscaler::Upscaler(Title& title, Choices& choices, Guides& guides, OwnPage& page
                 .fsr31_start = [this] { return fsr31_.Start(); },
                 .fsr31_join  = [this](double seconds) { return fsr31_.Join(seconds); },
                 .images_gone = [this] { ImagesGone(); },
-                .brought_back = [this](long mib) { BroughtBack(mib); },
+                .memory_back = [this](long mib) { BroughtBack(mib); },
                 .wake_worker = std::move(wake_worker)},
                pipelining_),
       fit_(title.Switches().helper.fit_images), game_memory_(emulator.lend) {

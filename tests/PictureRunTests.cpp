@@ -61,7 +61,9 @@ SystemMemory ReadSystemMemory(bool) {
 		now       = g_memory;
 	}
 	if (meanwhile) meanwhile();
-	now.available -= FakeBoard::g_server.holds + (g_own_there ? g_own_takes.load() : 0);
+	const long held = FakeBoard::g_server.holds, swapped = held != 0 ? FakeBoard::g_server.swapped.load() : 0;
+	now.available -= held - swapped + (g_own_there ? g_own_takes.load() : 0);
+	now.swap_free -= swapped;
 	return now;
 }
 long AvailableMiB() { return 0; }
@@ -113,7 +115,7 @@ Run::GameRun& NewRun(const Env& more, const char* title = "PPSA38500") {
 	for (const auto& [name, value]: env) setenv(name, value.c_str(), 1), set.emplace_back(name);
 	PictureTests::FakeKfd::Install(FakeBoard::kDrm);
 	FakeBoard::g_server.there = false;
-	FakeBoard::g_server.takes = 0;
+	FakeBoard::g_server.takes = FakeBoard::g_server.swapped = 0;
 	g_own_takes = 0;
 	g_own_there = true;
 	Control::ClearFallback("upscaler");
@@ -379,11 +381,12 @@ PICTURE_TEST(RunStartsAgainWhereItRan) {
 	const long counted = run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1440, 2160);
 	run.upscaler.GameMemory().SetRanges({{0x7000000000ull, 0x7000000000ull + (253ull << 20u)}});
 	Proves(run);
-	FakeBoard::g_server.takes = counted - 80;
+	FakeBoard::g_server.takes   = counted - 80;
+	FakeBoard::g_server.swapped = 20; // (the next one takes that too at first)
 	g_own_takes               = 167;
 	MemoryIs({.available = counted - 80 + 87, .swappable = 62, .swap_free = 30000});
 	Starts(run);
-	CHECK(Soon([&] { return session.Running(); }) && Memory::ReadSystemMemory(true).available == 87);
+	CHECK(Soon([&] { return session.Running(); }) && Memory::ReadSystemMemory(true).available == 87 + 20);
 	session.FrameOk();
 	run.upscaler.AskStop();
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Off; }) && run.upscaler.GameMemory().Away());
