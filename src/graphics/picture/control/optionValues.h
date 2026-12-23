@@ -20,13 +20,15 @@ enum class UpscalerKind : uint8_t {
 };
 enum class FrameGenMode : uint8_t {
 	Off,
-	Fsr3,        // one generated frame for each real one; the game runs at half the refresh rate
+	Fsr3,        // one generated frame for each real one, where the display has room for two
 	Fsr3Dynamic, // only for the refreshes the game misses
 	Mako,        // MAKO FG by Eugenio Segala, as Fsr3
 	MakoDynamic, // the same, as Fsr3Dynamic
 	Count
 };
 constexpr bool IsMako(FrameGenMode mode) { return mode == FrameGenMode::Mako || mode == FrameGenMode::MakoDynamic; }
+// One computed frame after each of the game's, whatever its rate.
+constexpr bool IsDouble(FrameGenMode mode) { return mode == FrameGenMode::Fsr3 || mode == FrameGenMode::Mako; }
 enum class Source : uint8_t { Standard, Pssr };
 
 // The labels the player reads.

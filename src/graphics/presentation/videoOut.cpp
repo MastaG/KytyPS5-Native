@@ -255,7 +255,7 @@ struct VideoOutConfig {
 	VideoOutConfig*                     master      = nullptr;
 	uint32_t                            slave_count = 0;
 	int                                 flip_rate   = 0;
-	int                                 title_flip_rate = 0; // What the title asked for (VideoOutSetFlipRate).
+	int                                 title_flip_rate = -1; // What the title asked for (VideoOutSetFlipRate); -1: nothing yet.
 	uint32_t                            global_blend_space = 0; // VideoOutSetGlobalBlendSpace; nothing reads it yet
 	uint64_t                            output_mode = VIDEO_OUT_OUTPUT_MODE_DEFAULT;
 	float                               gamma       = 1.0f;
@@ -752,6 +752,8 @@ static bool IsFlipDueLocked(const VideoOutConfig& cfg) {
 // Open ports whose title set another output mode than the default one (VideoOutConfigureOutput): what gives a title a
 // configured rate of 119 Hz or more (Vrr::TitleVblankHz).
 static std::atomic<int> g_high_rate_ports {0};
+// The flip rate the title set last (VideoOutTitleFlipRate); -1: none, or its port is closed. For the menu, which must not wait for a port.
+static std::atomic<int> g_title_flip_rate {-1};
 
 // Under the port's mutex.
 static void SetOutputModeLocked(VideoOutConfig& cfg, uint64_t mode) {
@@ -1168,7 +1170,9 @@ bool VideoOutDriver::Impl::Close(int handle) {
 				output_mode_events = std::move(config.events->output_mode);
 			}
 			config.flip_rate   = 0;
-			config.title_flip_rate = 0;
+			if (std::exchange(config.title_flip_rate, -1) >= 0) {
+				g_title_flip_rate.store(-1, std::memory_order_relaxed);
+			}
 			master             = config.master;
 			config.master      = nullptr;
 
@@ -2978,7 +2982,7 @@ void VideoOutSetFlipRateOverride(int rate) {
 	for (int handle = 1; handle < VideoOutDriver::Impl::VIDEO_OUT_NUM_MAX; handle++) {
 		if (auto* ctx = DriverState().Get(handle); ctx != nullptr) {
 			Common::LockGuard lock(ctx->mutex);
-			ctx->flip_rate = rate >= 0 ? rate : ctx->title_flip_rate;
+			ctx->flip_rate = rate >= 0 ? rate : std::max(ctx->title_flip_rate, 0); // (every vblank until it asks)
 			if (LogFlips()) {
 				std::fprintf(stderr, "flip [%.2f]: rate %d (menu; the title asked for %d)\n", FlipLogMs(), ctx->flip_rate,
 				             ctx->title_flip_rate);
@@ -2988,13 +2992,7 @@ void VideoOutSetFlipRateOverride(int rate) {
 }
 
 int VideoOutTitleFlipRate() {
-	for (int handle = 1; handle < VideoOutDriver::Impl::VIDEO_OUT_NUM_MAX; handle++) {
-		if (auto* ctx = DriverState().Get(handle); ctx != nullptr) {
-			Common::LockGuard lock(ctx->mutex);
-			return ctx->title_flip_rate;
-		}
-	}
-	return -1;
+	return g_title_flip_rate.load(std::memory_order_relaxed);
 }
 
 KYTY_SYSV_ABI int VideoOutSetFlipRate(int handle, int rate) {
@@ -3018,6 +3016,7 @@ KYTY_SYSV_ABI int VideoOutSetFlipRate(int handle, int rate) {
 
 	Common::LockGuard lock(ctx->mutex);
 	ctx->title_flip_rate = rate;
+	g_title_flip_rate.store(rate, std::memory_order_relaxed);
 	ctx->flip_rate       = forced >= 0 ? forced : rate;
 	rate                 = ctx->flip_rate;
 	if (LogFlips()) {

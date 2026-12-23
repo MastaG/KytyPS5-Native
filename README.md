@@ -113,7 +113,7 @@ Leave out `amdgpu.bc250_cc_write_mode=3` on a kernel without the BC-250 patch, o
   [docs/BC250-CHANGES.md](docs/BC250-CHANGES.md) for the switches). Tested games also get defaults of their own
   (`title-defaults`). Every game starts with its own upscaler (TAA) and without frame generation. The in-game menu
   (PS / HOME button) chooses the upscaler (HLX FSR 4 / DLSS only for the tested games, which have a profile), frame
-  generation and the flip rate cap (30 fps at 60 Hz, or every vblank) per game, live; the choice sticks for the next
+  generation and the frame rate cap (60, 30 or 20 fps, or the game's own) per game, live; the choice sticks for the next
   start. A new upscaler's render resolution needs a restart of the game.
 - **Patches**: PS Patch System `.xml` files go in `~/.config/KytyPS5-Native/patches/<title id>.xml`; turn them on in
   the in-game menu.

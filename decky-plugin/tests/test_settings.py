@@ -202,6 +202,30 @@ class Launch(unittest.TestCase):
         self.assertEqual((info["defaults"]["KYTY_FRAMEGEN"], info["defaults"]["KYTY_SHARPEN"], info["defaults"]["KYTY_FLIP_RATE"]), ("fsr3", "3", "title"))
         self.assertEqual((info["env_sets"], info["env_starts"]), ({"KYTY_FLIP_RATE": "2"}, {"KYTY_FRAMEGEN": "fsr3", "KYTY_SHARPEN": "3"}))
 
+    def test_title_rates(self):
+        """The rates the Frame rate cap row counts in, by the rate set by hand and who gets 120 Hz (Kyty's vrr.h)."""
+        saved = (main.ENV_DEFAULT, main.PLAN_DIR)
+        self.addCleanup(lambda: (setattr(main, "ENV_DEFAULT", saved[0]), setattr(main, "PLAN_DIR", saved[1])))
+        main.ENV_DEFAULT, main.PLAN_DIR = os.path.join(self.root, "env-default"), os.path.join(self.root, "plan")
+        rates = lambda: main._image_plan("PPSA00001")["title_rates"]
+        self.assertEqual(rates(), [60, 120])  # the screen's: not known here
+        for default, own, expected in (("60", None, [60]), ("90", None, [90]), ("120", None, [60, 120]), ("60", "120", [60, 120]), ("120", "60", [60])):
+            self.put("vblank-default", default + "\n")
+            if own:
+                self.put("vblank/PPSA00001", own + "\n")
+            self.assertEqual(rates(), expected, (default, own))
+        # Every game gets 120 Hz only where that is set by hand; the env file comes before env-default.
+        self.put("env-default", "KYTY_VBLANK_HIGH_RATE=always\n")
+        self.assertEqual(rates(), [60])
+        self.put("vblank/PPSA00001", "120\n")
+        self.assertEqual(rates(), [120])
+        self.put("env/PPSA00001", "KYTY_VBLANK_HIGH_RATE=asked\n")
+        self.assertEqual(rates(), [60, 120])
+        os.remove(os.path.join(self.root, "env/PPSA00001"))
+        os.remove(os.path.join(self.root, "vblank/PPSA00001"))
+        os.remove(os.path.join(self.root, "vblank-default"))
+        self.assertEqual(rates(), [60, 120])
+
     def test_graphics(self):
         cfg = os.path.join(self.root, "cfg")
         os.makedirs(cfg)
@@ -1420,6 +1444,17 @@ class FlagTextTest(unittest.TestCase):
         texts += [r.get("text") or "" for r in cat["reasons"]] + [w.get("text") or "" for w in cat["when"]]
         for text in texts:
             self.assertIsNone(bad.search(text), text)
+
+    def test_no_vblank_or_flip_outside_the_flags_page(self):
+        """The plugin's pages say frames a second; the words of the video output are for the flags' page."""
+        import re
+        for name in sorted(os.listdir(self.src)):
+            if not name.endswith(".tsx") or name == "flags.tsx":
+                continue
+            with open(os.path.join(self.src, name), encoding="utf-8") as fh:
+                code = re.sub(r"//[^\n]*", "", fh.read())
+            for text in re.findall(r'"(?:[^"\\\n]|\\.)*"', code):
+                self.assertIsNone(re.search(r"\b(v-?blanks?|flips?|every (\w+ )?refresh)\b", text, re.I), "%s: %s" % (name, text))
 
     def test_flags_page_texts(self):
         """The flag page's own texts (flags.tsx, comments left out) name no title."""

@@ -1,5 +1,7 @@
 #include "graphics/picture/control/statusLine.h"
 
+#include "graphics/picture/control/frameRateCap.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -60,9 +62,7 @@ std::string FrameGenText(const Plan& plan, const ImageSettings& s) {
 }
 
 std::string CapText(const ImageSettings& s, const DisplayState& disp) {
-	if (s.fps_cap < 0) return "cap: game";
-	if (disp.refresh_hz > 0) return "cap " + std::to_string(disp.refresh_hz / (s.fps_cap + 1));
-	return std::string("cap: ") + OptionLabel(RowKey::FpsCap, 1 + std::min(s.fps_cap, 2));
+	return (s.fps_cap >= 0 && disp.refresh_hz > 0 ? "cap " : "cap: ") + CapLabel(s.fps_cap, disp);
 }
 } // namespace
 
