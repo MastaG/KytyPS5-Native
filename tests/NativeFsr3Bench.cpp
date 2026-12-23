@@ -65,7 +65,7 @@ PFN_vkVoidFunction kyty_ffx_vkGetDeviceProcAddr(VkDevice d, const char* n) {
 }
 
 namespace {
-using namespace NativeUpscaler::Wire;
+using namespace Picture::Upscale::Wire;
 
 bool Size(const char* s, uint32_t* w, uint32_t* h) {
 	return std::sscanf(s, "%ux%u", w, h) == 2 && *w >= 64 && *h >= 64 && *w <= 8192 && *h <= 8192;

@@ -27,7 +27,7 @@
 
 namespace NativeUpscaler::Fsr3 {
 namespace {
-using namespace NativeUpscaler::Wire;
+using namespace Picture::Upscale::Wire;
 
 LogFn g_log = nullptr;
 void  Log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));

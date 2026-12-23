@@ -567,6 +567,7 @@ bool Plain2D(const ShaderTextureResource& t) {
 }
 
 // ---- HLX server (helper/hlx_server.cpp) or the in-process FSR 3.1 server (nativeFsr3.cpp): upscaler/hlxWire.h ----
+namespace Wire = Picture::Upscale::Wire;
 using Wire::kDoneMagic;
 using Wire::kFrameMagic;
 using Wire::kLayoutMagic;
@@ -656,15 +657,19 @@ std::atomic<int>      g_hlx_spawned_full {-1};    // the running helper was give
 std::atomic<double>   g_hlx_last_release {0.0};   // when the last HLX boundary was released (its unpack follows)
 std::atomic<int64_t>  g_hlx_spawn_time {0};       // when SpawnHlxServer started the running helper (time(), 0: not by us)
 
-// Which shader set FSR 4 took, for the menu's status line.
+// Which shader set FSR 4 took, for the menu's status line. (Never freed, as HlxPaths.)
+Upscale::TierNote& HlxTier() {
+	static auto& tier = *new Upscale::TierNote(HlxPaths());
+	return tier;
+}
 void HlxTierStart() { // a helper serving HLX FSR 4 is connected
-	Upscale::HlxTierStart(HlxPaths(), g_hlx_spawn_time.load());
+	HlxTier().Started(g_hlx_spawn_time.load(), MonoSec());
 }
 void HlxTierStop() {
-	Upscale::HlxTierStop();
+	HlxTier().Stopped();
 }
 std::string HlxTierNote() { // from Status() and FallbackTick(), never per frame
-	return Upscale::HlxTierNote();
+	return HlxTier().Note(MonoSec());
 }
 
 // KYTY_UPSCALER_FIT=1 (default off; upscaler memory diet, upscaler-memory-diet.md): the six shared textures, and with
@@ -785,15 +790,15 @@ bool ImportTexture(int fd, uint64_t va, uint64_t size, uint32_t format, uint32_t
 }
 
 bool HlxDlssMissing() {
-	return Upscale::HlxDlssMissing(HlxPaths());
+	return Upscale::NetworkMissing(HlxPaths(), Upscale::Network::Dlss);
 }
 // Checked once a run (the run script unpacks before the game).
 bool HlxFullMissing() {
-	static const bool missing = Upscale::HlxFullMissing(HlxPaths());
+	static const bool missing = Upscale::NetworkMissing(HlxPaths(), Upscale::Network::Fsr4Full);
 	return missing;
 }
 bool HlxNotSetUp() {
-	return Upscale::HlxNotSetUp(HlxPaths());
+	return !Upscale::HelperSetUp(HlxPaths());
 }
 Upscale::Network NetworkOf(UpscalerKind up) {
 	switch (up) {
@@ -807,7 +812,7 @@ Upscale::Network NetworkOf(UpscalerKind up) {
 // The helper's socket; empty: it did not start.
 std::string SpawnHlxServer(UpscalerKind up) {
 	g_hlx_spawn_time.store(static_cast<int64_t>(std::time(nullptr))); // (HlxTierStart: HLX_FSR.log of this load only)
-	std::string socket = Upscale::SpawnHlxServer(HlxPaths(), NetworkOf(up), Common::ChildLauncher::Environment(), &g_hlx_child);
+	std::string socket = Upscale::StartHelper(HlxPaths(), NetworkOf(up), Common::ChildLauncher::Environment(), &g_hlx_child);
 	g_hlx_spawned_full.store(socket.empty() ? -1 : up == UpscalerKind::HlxFull ? 1 : 0);
 	return socket;
 }
