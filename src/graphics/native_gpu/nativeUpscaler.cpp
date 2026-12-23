@@ -393,11 +393,7 @@ static_assert(Gpu::Get(SetId::Mv).stride == MotionReconstruct::kTableBytes && Gp
 static_assert(Gpu::kGuideSets == kFgSets);
 
 bool StallWanted() {
-	static const bool v = [] {
-		const char* e = std::getenv("KYTY_NATIVE_UPSCALER_STALL");
-		return e != nullptr && e[0] == '1';
-	}();
-	return v;
+	return g_switches.diagnostics.stall;
 }
 
 Gpu::ControlPage g_control; // opened by EnsureControl
@@ -457,21 +453,14 @@ int g_hlx = -1; // connected socket
 // submits the prepared job at once, waiting for it on the GPU (needs KYTY_HLX_PRERECORD: only a prepared job starts so).
 // KYTY_HLX_END_AT_BOUNDARY (with EARLY_START, nativeShadow.cpp): the stream chain ends right after a gated boundary.
 // KYTY_HLX_RT: the hand-off worker runs SCHED_FIFO 15 (the helper's Vulkan route reads the same variable).
-bool HlxEnvOn(const char* name) {
-	const char* v = std::getenv(name);
-	return v != nullptr && v[0] == '1';
-}
 bool HlxPrerecordWanted() {
-	static const bool on = HlxEnvOn("KYTY_HLX_PRERECORD");
-	return on;
+	return g_switches.helper.prerecord;
 }
 bool EarlyStartOn() {
-	static const bool on = HlxEnvOn("KYTY_HLX_EARLY_START");
-	return on;
+	return g_switches.helper.early_start;
 }
 bool EarlyReleaseWanted() {
-	static const bool on = HlxEnvOn("KYTY_HLX_EARLY_RELEASE");
-	return on;
+	return g_switches.helper.early_release;
 }
 int               g_hlx_out_fd = -1;        // KYTY_HLX_EARLY_RELEASE: a dup of the output image's dma-buf; -1 when off
 std::atomic<bool> g_early_ok {true};        // cleared for the session when early release does not work here
@@ -479,18 +468,8 @@ std::atomic<bool> g_prep_ok {false};        // the connected helper sent a WireS
 std::atomic<bool> g_start_ok {false};       // and its notes say it takes kGoFenceMagic (status bit 1)
 uint64_t          g_early_released = 0, g_early_checked = 0, g_early_suspect = 0, g_early_failed = 0, g_early_started = 0;
 namespace Upscale = Picture::Upscale;
-// What the run script says about the helper; it does not change while Kyty runs. Read at the first use, and never freed: this file's
-// threads run until the process has gone.
 const Upscale::HelperPaths& HlxPaths() {
-	static const auto& paths = *[] {
-		const auto value = [](const char* name) {
-			const char* v = std::getenv(name);
-			return v != nullptr ? std::optional<std::string>(v) : std::nullopt;
-		};
-		return new Upscale::HelperPaths {
-		    .home = value("KYTY_HLX_HOME"), .proton = value("KYTY_HLX_PROTON"), .runtime_dir = value("XDG_RUNTIME_DIR"), .external_socket = value("KYTY_HLX_SOCKET")};
-	}();
-	return paths;
+	return g_switches.helper.paths;
 }
 // The helper's lifecycle. A switch between HLX networks restarts it (freed memory is not given back inside it:
 // vkd3d pools and the networks keep it), a switch to the title's FSR3 or an HLX failure stops it: it never holds
@@ -543,7 +522,7 @@ std::string HlxTierNote() { // from Status() and FallbackTick(), never per frame
 
 // KYTY_UPSCALER_FIT=1: the shared images, and with them every server's context, take the job's size instead of the largest a title of its kind
 // reaches. Measured without a game (native_fsr3_bench, 2026-12-12), a 2560x1440 job: FSR 3.1.4 (Kyty) 706 -> 334 MiB, HLX FSR 4 677 -> 477.
-Picture::Upscale::FitPolicy g_fit {HlxEnvOn("KYTY_UPSCALER_FIT")};
+Picture::Upscale::FitPolicy g_fit {g_switches.helper.fit_images};
 std::atomic<bool>           g_fit_out_extent {false}; // the running layout's output has the size of the title's target (ImageLayout::output_as_target)
 // A frame the layout is too small for: `w`x`h` is what the region would need (`output`: the output region).
 void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t have_h) {
@@ -645,8 +624,9 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 		if (s < 0) return failed("fsr3_start", errno);
 	} else {
 		std::string spawned;
-		const char* path = std::getenv("KYTY_HLX_SOCKET"); // a server started by the launcher
-		const bool  ours = path == nullptr;
+		const auto& external = HlxPaths().external_socket; // a server started by the launcher
+		const char* path     = external ? external->c_str() : nullptr;
+		const bool  ours     = path == nullptr;
 		g_hlx_spawn_time.store(0); // (SpawnHlxServer sets it for its own)
 		if (ours) {
 			spawned = SpawnHlxServer(kind);
@@ -695,7 +675,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 	} else if (CompositeLdr() && CompositeRouteWanted()) {
 		l.flags &= ~(0x1u | 0x20u); // (display-referred scene: no HDR, no auto exposure)
 	}
-	if (const char* f = std::getenv("KYTY_NATIVE_UPSCALER_HLX_FLAGS")) l.flags = static_cast<uint32_t>(std::strtoul(f, nullptr, 0));
+	if (const auto& flags = g_switches.helper.flags) l.flags = *flags;
 	if (pssr_flags != 0) l.flags = pssr_flags; // (KYTY_NATIVE_PSSR=hlx-hdr: the PSSR Request's conventions, PssrBridge::HlxFlags)
 	g_layout_flags.store(l.flags, std::memory_order_release);
 	// HLX pipelining: notes for any of the three switches, early start for its own. A server without them ignores pad.
@@ -896,7 +876,7 @@ bool InitDevice(const Snapshot& s) {
 	} else if (at == 0 || !g_staging.Create(at, false)) {
 		LogJson("{\"event\":\"error\",\"what\":\"staging buffer\",\"bytes\":%llu}", static_cast<unsigned long long>(at));
 		return false;
-	} else if (std::getenv("KYTY_NATIVE_UPSCALER_STAGING_FILL") != nullptr) {
+	} else if (g_switches.diagnostics.fill_staging) {
 		// (diagnostic) a recognisable pattern: a dump still showing it means no pack dispatch wrote there
 		g_staging.Sync(true, false);
 		std::memset(g_staging.cpu, 0xAB, at);
@@ -973,7 +953,6 @@ void EmitMotionInput(std::vector<uint32_t>& ib, const Snapshot& s, uint32_t slot
 // ---- Diagnostics: bounded CPU dumps of what pack produced -----------------------------------------
 void Dump(const Snapshot& s, unsigned which) {
 	const uint64_t id  = s.id;
-	const char*    dir = std::getenv("KYTY_NATIVE_UPSCALER_DUMP_DIR");
 	Region         r   = g_layout.region[which];
 	r.w                = s.dims[which][0];
 	r.h                = s.dims[which][1];
@@ -992,7 +971,7 @@ void Dump(const Snapshot& s, unsigned which) {
 	auto copy = std::make_shared<std::vector<uint8_t>>(g_staging.cpu + r.offset,
 	                                                   g_staging.cpu + r.offset + static_cast<uint64_t>(r.pitch) * r.h * r.bpp);
 	g_staging.Sync(false, true);
-	std::thread([copy, r, id, which, dir_s = std::string(dir != nullptr ? dir : "")] {
+	std::thread([copy, r, id, which, dir_s = g_switches.diagnostics.dump_folder] {
 	const char*    dir  = dir_s.empty() ? nullptr : dir_s.c_str();
 	const uint8_t* base = copy->data();
 	// Statistics over every pixel (CPU, diagnostic only).
@@ -1082,11 +1061,7 @@ std::map<std::string, std::pair<uint64_t, uint64_t>>         g_pool_res; // name
 std::atomic<uint32_t>                                        g_hlx_good {0};   // consecutive healthy HLX frames
 
 bool ReclaimWanted() {
-	static const bool on = [] {
-		const char* v = std::getenv("KYTY_NATIVE_UPSCALER_RECLAIM");
-		return v == nullptr || v[0] != '0';
-	}();
-	return on;
+	return g_switches.game_fsr3.lend_memory;
 }
 uint32_t FormatBytes(uint32_t f) {
 	switch (f) {
@@ -1228,12 +1203,7 @@ bool Calibrating(); // (taa_static_v1: the title's TAA is still being calibrated
 // frames with it, so the cap sets the flow's resolution. Costs: the guide buffer and MAKO's flow tensor grow with the
 // lines (1080p render, 1080 lines: planes 2.2x those at 540; the flow tensor 66 MB instead of 17 MB). Read once.
 uint32_t MakoGuideLinesEnv() {
-	static const uint32_t v = [] {
-		const char* e = std::getenv("KYTY_MAKO_FG_GUIDE_LINES");
-		const long  n = e != nullptr ? std::strtol(e, nullptr, 10) : 0;
-		return n >= 360 && n <= 2160 ? static_cast<uint32_t>(n) : 0u;
-	}();
-	return v;
+	return g_switches.framegen.mako_lines;
 }
 inline uint32_t GuideLines() {
 	if (Calibrating()) return Prof().taa_guide_lines;
@@ -1269,11 +1239,7 @@ bool FgGuidesWanted() {
 // 2 planes x kFgSets: about 45 MiB GTT at 720 guide lines and a 16:9 render. Unset: 4 planes for any profile with a
 // calibration block, as before. Read once.
 bool TrimCalPlanesWanted() {
-	static const bool v = [] {
-		const char* e = std::getenv("KYTY_FRAMEGEN_TRIM_CAL_PLANES");
-		return e != nullptr && e[0] == '1';
-	}();
-	return v;
+	return g_switches.framegen.trim_planes;
 }
 // The guide buffer for a title that renders at most `render` and shows `output`.
 // GuideLines(): 720 as a rule, so never more than 720 lines and 720 lines at the largest render size's aspect.
@@ -1580,7 +1546,7 @@ size_t                                               g_cal_fit_pairs = 0; // the
 
 std::string CalPath() {
 	const TitleProfile& P = Prof();
-	if (const char* e = std::getenv("KYTY_UPSCALER_CALIBRATION")) return e;
+	if (const auto& file = g_switches.title.calibration) return *file;
 	if (P.path.empty()) return {};
 	std::string out = P.path;
 	if (out.size() > 5 && out.compare(out.size() - 5, 5, ".json") == 0) out.resize(out.size() - 5);
@@ -2103,8 +2069,7 @@ bool EarlyRelease(const Snapshot& s) {
 // Stops the helper: closes its socket (it exits), unmaps and frees the imported textures, waits for its process
 // to go, and leaves the device to be set up again (a new helper) when HLX is wanted next. Worker thread only.
 bool DeferFreeOn() {
-	static const bool on = HlxEnvOn("KYTY_HLX_DEFER_FREE");
-	return on;
+	return g_switches.helper.defer_free;
 }
 // Has the GPU written (at end of pipe) every ring's last reader id of `d`?
 bool RefsPassed(const DeferredImports& d) {
@@ -2253,20 +2218,13 @@ void MaybeRetireHlx() {
 void Worker() {
 	// KYTY_HLX_RT=1 (dmorazasanchez's): this hand-off worker runs SCHED_FIFO 15, as the helper's Vulkan route raises its
 	// frame loop. SCHED_RESET_ON_FORK: the helper, Wine and its server started from here stay normal threads.
-	if (HlxEnvOn("KYTY_HLX_RT")) {
+	if (g_switches.helper.realtime) {
 		sched_param rt {};
 		rt.sched_priority = 15;
 		const int r       = sched_setscheduler(0, SCHED_FIFO | 0x40000000 /* SCHED_RESET_ON_FORK */, &rt);
 		std::fprintf(stderr, "[native upscaler] KYTY_HLX_RT: hand-off worker %s\n", r == 0 ? "SCHED_FIFO 15" : std::strerror(errno));
 	}
-	static const unsigned dump_count = [] {
-		const char* v = std::getenv("KYTY_NATIVE_UPSCALER_DUMP_COUNT");
-		return v != nullptr ? std::min(8u, static_cast<unsigned>(std::strtoul(v, nullptr, 10))) : 0u;
-	}();
-	static const unsigned dump_every = [] {
-		const char* v = std::getenv("KYTY_NATIVE_UPSCALER_DUMP_EVERY");
-		return v != nullptr ? std::max(1u, static_cast<unsigned>(std::strtoul(v, nullptr, 10))) : 60u;
-	}();
+	const unsigned dump_count = g_switches.diagnostics.dump_count, dump_every = g_switches.diagnostics.dump_every;
 	unsigned dumped = 0;
 	// The frame message for boundary `s` (kFrameMagic, or kPrepMagic for KYTY_HLX_PRERECORD).
 	auto build_wire_frame = [](Snapshot& s, uint32_t magic) -> WireFrame {
@@ -3256,7 +3214,7 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 			}
 			// KYTY_NATIVE_UPSCALER_FSR3_RESOURCES=1: every resource the title's FSR3 jobs bind, once per job (where FSR3's
 			// working memory lives in guest memory, and how large it is).
-			static const bool log_resources = std::getenv("KYTY_NATIVE_UPSCALER_FSR3_RESOURCES") != nullptr;
+			const bool        log_resources = g_switches.diagnostics.fsr3_resources;
 			static uint32_t   logged_passes = 0;
 			if (log_resources && (logged_passes & (1u << (pass & 31u))) == 0 && g_sequence >= 120) {
 				const int h = At<int32_t>(job + (kind ? 0x9408 + b * 8 : 0x8f04 + b * 4));
@@ -3360,11 +3318,7 @@ Temporal::History         g_temporal_history;    // (KYTY_PPSA38500_TEMPORAL) th
 uint64_t                  g_temporal_frames = 0, g_temporal_resets = 0; // (its log line), under g_mutex
 // KYTY_HLX_EARLY_GUIDES=0: the composite copies depth and motion itself, as before (the title has reused them by then).
 bool EarlyGuidesWanted() {
-	static const bool v = [] {
-		const char* e = std::getenv("KYTY_HLX_EARLY_GUIDES");
-		return e == nullptr || e[0] != '0';
-	}();
-	return v;
+	return g_switches.taa.early_guides;
 }
 uint64_t                  g_composite_armed = 0; // the TAA invocation the composite route replaced (its composite takes it), under g_mutex
 std::atomic<bool>         g_composite_kept_taa {false}; // true when the armed TAA invocation kept the title's TAA running
@@ -3380,19 +3334,11 @@ std::atomic<double> g_keep_taa_until {0};
 // KYTY_UPSCALER_KEEP_TAA_HASHES=1: the profile's keep_taa_shader_hashes take effect. Off by default: the list is
 // parsed, but no shader is looked up and CompositeKeepsTaa() depends on KYTY_UPSCALER_COMPOSITE_KEEP_TAA alone.
 bool KeepTaaHashesWanted() {
-	static const bool v = [] {
-		const char* e = std::getenv("KYTY_UPSCALER_KEEP_TAA_HASHES");
-		return e != nullptr && e[0] == '1';
-	}();
-	return v;
+	return g_switches.taa.keep_by_pass;
 }
 // KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1 alone: constant for the session.
 bool CompositeKeepsTaaEveryFrame() {
-	static const bool v = [] {
-		const char* e = std::getenv("KYTY_UPSCALER_COMPOSITE_KEEP_TAA");
-		return e != nullptr && e[0] == '1';
-	}();
-	return v && Prof().taa_composite_table;
+	return g_switches.taa.keep_always && Prof().taa_composite_table;
 }
 // Whether the next TAA invocation keeps the title's TAA (decided there, latched in g_composite_kept_taa). Time
 // dependent with keep_taa_shader_hashes: the later uses for the same frame (despeckle, HLX jitter) read the latch,
@@ -3417,12 +3363,7 @@ int DespeckleMode() {
 // bloom spreads its fireflies, between the darkest of each pixel's 8 neighbours and the RANK-th brightest
 // (despeckle4gs.s). Unset or 0: the plain copy.
 uint32_t GlintRank() {
-	static const uint32_t v = [] {
-		const char* e = std::getenv("KYTY_HLX_GLINT_RANK");
-		const unsigned long r = e != nullptr ? std::strtoul(e, nullptr, 10) : 0;
-		return static_cast<uint32_t>(r > 4 ? 4 : r);
-	}();
-	return v;
+	return g_switches.taa.glint_rank;
 }
 bool DespeckleWanted() {
 	return DespeckleMode() != 0;
@@ -3522,7 +3463,7 @@ bool TaaShaderMatch(uint64_t shader) {
 		it = g_taa_shaders.emplace(shader, P.IsTaa(h)).first;
 		// KYTY_NATIVE_UPSCALER_LOG_SHADERS=1: every distinct compute shader the TAA match sees, with its code hash (to
 		// compare a profile's taa.shader_hash with what the title runs).
-		if (static const bool log_shaders = std::getenv("KYTY_NATIVE_UPSCALER_LOG_SHADERS") != nullptr; log_shaders) {
+		if (g_switches.diagnostics.log_shaders) {
 			LogJson("{\"event\":\"taa_candidate\",\"address\":\"0x%llx\",\"hash\":\"0x%016llx\"}", static_cast<unsigned long long>(shader),
 			        static_cast<unsigned long long>(h));
 		}
@@ -3637,11 +3578,7 @@ KeepTaaShader KeepTaaListing(const TitleProfile& P, uint64_t hash) {
 // keep_taa_candidate_log_full line and nothing more. Independent of KYTY_UPSCALER_KEEP_TAA_HASHES: alone it only logs,
 // no shader keeps the TAA. Unset, the hooks do what they did without it.
 bool KeepTaaLogWanted() {
-	static const bool v = [] {
-		const char* e = std::getenv("KYTY_UPSCALER_KEEP_TAA_LOG");
-		return e != nullptr && e[0] == '1';
-	}();
-	return v;
+	return g_switches.diagnostics.log_keep_taa;
 }
 constexpr size_t   kKeepTaaLogMax = 1024; // distinct hashes (the open-world title drew ~190 distinct full-screen pixel shaders in one session)
 std::set<uint64_t> g_kt_logged;           // hashes already logged (under g_kt_mutex)
@@ -3702,11 +3639,7 @@ void NoteKeepTaaShader(uint64_t shader, bool dispatch) {
 // TakeComposite saves the HUD-less frame itself, from HLX's output).
 namespace {
 bool HudlessDisplayEnv() {
-	static const bool on = [] { // KYTY_FRAMEGEN_HUDLESS=0 (A/B runs): the display copy off, the frames as without it
-		const char* v = std::getenv("KYTY_FRAMEGEN_HUDLESS");
-		return v == nullptr || v[0] != '0';
-	}();
-	return on;
+	return g_switches.framegen.hudless_display;
 }
 } // namespace
 bool FgHudlessDisplayWanted() {
@@ -4344,10 +4277,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 		// the pass that writes a title's scene image (Marvel's Wolverine's temporal upscaler, 2026-11-15).
 		// KYTY_NATIVE_UPSCALER_LOG_TABLE=0xADDR (diagnostic): the images a shader at that address reaches, as the
 		// KYTY_NATIVE_UPSCALER_LOG_SHADERS table of a profile's TAA pass (first 3 dispatches, then every 2000th).
-		static const uint64_t table_at = [] {
-			const char* v = std::getenv("KYTY_NATIVE_UPSCALER_LOG_TABLE");
-			return v != nullptr ? std::strtoull(v, nullptr, 0) : 0ull;
-		}();
+		const uint64_t table_at = g_switches.diagnostics.table_of;
 		if (static std::atomic<int> at_logs {0}; table_at != 0 && shader == table_at && [&] { const int n = at_logs.fetch_add(1); return n < 3 || (n % 2000 == 0 && n <= 20000); }()) {
 			std::string list;
 			for (int off = -1; off <= 352; off += off < 0 ? 1 : 32) {
@@ -4365,10 +4295,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 			LogJson("{\"event\":\"taa_table\",\"shader\":\"0x%llx\",\"hash\":\"0x%016llx\",\"images\":[%s]}", static_cast<unsigned long long>(shader),
 			        static_cast<unsigned long long>(CodeHash64(shader)), list.c_str());
 		}
-		static const uint64_t find = [] {
-			const char* v = std::getenv("KYTY_NATIVE_UPSCALER_FIND_IMAGE");
-			return v != nullptr ? std::strtoull(v, nullptr, 0) : 0ull;
-		}();
+		const uint64_t find = g_switches.diagnostics.find_image;
 		if (find != 0) {
 			static std::mutex                         find_mutex;
 			static std::set<std::pair<uint64_t, int>> found_pairs;
@@ -4455,7 +4382,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 	}
 	// KYTY_NATIVE_UPSCALER_LOG_SHADERS=1: the first captures list every image the pass reaches (its user data 0..7 inline,
 	// and the table at user data 12, slots 0..352), to assign a static route's roles (colour, depth, motion) from the data.
-	if (static std::atomic<int> table_logs {0}; std::getenv("KYTY_NATIVE_UPSCALER_LOG_SHADERS") != nullptr && [&] { const int n = table_logs.fetch_add(1); return n < 3 || (n % 2000 == 0 && n <= 20000); }()) {
+	if (static std::atomic<int> table_logs {0}; g_switches.diagnostics.log_shaders && [&] { const int n = table_logs.fetch_add(1); return n < 3 || (n % 2000 == 0 && n <= 20000); }()) {
 		std::string list;
 		for (int off = -1; off <= 352; off += off < 0 ? 1 : 32) {
 			TitleProfile::Path    q;
@@ -4591,7 +4518,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 	// at user data 12, slot 224: 96 floats) and the part of the view buffer that holds its sizes (slot 240, bytes
 	// 2048..2175), to find a profile's taa.render_size / taa.output_size. Logged for the 3rd TAA invocation and then
 	// every 2000th, six times at most.
-	if (static const bool find_size = std::getenv("KYTY_NATIVE_UPSCALER_FIND_SIZE") != nullptr; find_size) {
+	if (g_switches.diagnostics.find_size) {
 		static std::atomic<uint32_t> calls {0};
 		const uint32_t               n = calls.fetch_add(1);
 		if (n == 3 || (n % 2000 == 0 && n != 0 && n <= 10000)) {
@@ -4661,14 +4588,9 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 			if (g_cal.jitter_kx != 0 && g_cal.jitter_ky != 0) { // image-measured: FidelityFX jitter in render pixels
 				// (2026-11-28) The scale was measured at one render size (KYTY_HLX_JITTER_CAL_SIZE, default 1920x1080: the open-world title's
 				// calibration) and the constant is in NDC, so it grows with the render size: 2304x1296 needs 1.2x, 2560x1440 1.33x.
-				static const std::pair<double, double> cal = [] {
-					unsigned    w = 1920, hh = 1080;
-					const char* e = std::getenv("KYTY_HLX_JITTER_CAL_SIZE");
-					if (e != nullptr) std::sscanf(e, "%ux%u", &w, &hh);
-					return std::pair<double, double> {w ? static_cast<double>(w) : 1920.0, hh ? static_cast<double>(hh) : 1080.0};
-				}();
-				jx = static_cast<float>(j[0] * g_cal.jitter_kx * static_cast<double>(rw) / cal.first);
-				jy = static_cast<float>(j[1] * g_cal.jitter_ky * static_cast<double>(rh) / cal.second);
+				const Picture::Size cal = g_switches.taa.jitter_measured_at;
+				jx = static_cast<float>(j[0] * g_cal.jitter_kx * static_cast<double>(rw) / cal.w);
+				jy = static_cast<float>(j[1] * g_cal.jitter_ky * static_cast<double>(rh) / cal.h);
 			}
 		}
 		mvx = static_cast<float>(g_cal.mv.sx * g_cal.mv.Ux(rw));
@@ -4779,7 +4701,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 	}
 	// KYTY_NATIVE_UPSCALER_LOG_RENDER=1 (diagnostic): every TAA invocation's render size with CLOCK_MONOTONIC ms (the
 	// flip trace's clock), to see how the title's dynamic resolution follows the frame time.
-	if (static const bool log_render = std::getenv("KYTY_NATIVE_UPSCALER_LOG_RENDER") != nullptr; log_render) {
+	if (g_switches.diagnostics.log_render) {
 		struct timespec now {};
 		clock_gettime(CLOCK_MONOTONIC, &now);
 		LogJson("{\"event\":\"rs\",\"id\":%llu,\"t\":%.2f,\"w\":%u,\"h\":%u}", static_cast<unsigned long long>(s.id),
@@ -4797,8 +4719,8 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 	}
 	// KYTY_UPSCALER_RES_SCAN=rva_lo:rva_hi (diagnostic, once at invocations 600 and 3000, its own thread): the main module's
 	// data between those RVAs, searched for the render size (u32 and float pairs) and 2/3, logged as RVAs with context.
-	if (static const char* scan = std::getenv("KYTY_UPSCALER_RES_SCAN"); scan != nullptr && (s.id == 600 || s.id == 3000)) {
-		const uint64_t lo = std::strtoull(scan, nullptr, 16), hi = std::strchr(scan, ':') ? std::strtoull(std::strchr(scan, ':') + 1, nullptr, 16) : 0;
+	if (const auto& scan = g_switches.diagnostics.find_size_in; scan && (s.id == 600 || s.id == 3000)) {
+		const uint64_t lo = scan->first, hi = scan->second;
 		const uint32_t sw = rw, sh = rh, id = static_cast<uint32_t>(s.id);
 		const uint64_t base = P.base;
 		std::thread([lo, hi, sw, sh, id, base] {
@@ -4901,11 +4823,7 @@ void StandIn(const Snapshot& s, uint32_t slot, unsigned& table, bool compute_rin
 	}
 }
 bool SkipWanted() {
-	static const bool v = [] { // on unless KYTY_NATIVE_UPSCALER_SKIP_FSR3=0 (FSR3 then runs underneath, for A/B tests)
-		const char* e = std::getenv("KYTY_NATIVE_UPSCALER_SKIP_FSR3");
-		return e == nullptr || e[0] != '0';
-	}();
-	return v && GetMode() == Mode::Hlx;
+	return g_switches.game_fsr3.skip && GetMode() == Mode::Hlx;
 }
 // Never allocate on the translation worker: a KFD allocation can wait on the GEM lock behind GPU work
 // that waits for the stream chunks this very thread owes (watchdog reset, run Ya86gt). Until the buffers
@@ -5045,11 +4963,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		// upscaler's target. The helper restarts at that size, meanwhile the title keeps its TAA. Before 2026-12-20 the
 		// route waited for the preset's size without end and without a word (gaps.md G80).
 		// KYTY_UPSCALER_LIVE_FOLLOW=0 turns it off. Bounded: one restart per change that held for 30 frames.
-		else if (static const bool follow = [] {
-			         const char* v = std::getenv("KYTY_UPSCALER_LIVE_FOLLOW");
-			         return v == nullptr || !(v[0] == '0' && v[1] == '\0');
-		         }();
-		         follow && Prof().taa_startup_presets && RuntimeVerified()) {
+		else if (g_switches.taa.follow_size && Prof().taa_startup_presets && RuntimeVerified()) {
 			static int      cand = -1;
 			static unsigned held = 0;
 			const int       seen = LevelOfSize(static_cast<int>(w), static_cast<int>(h));
@@ -5490,14 +5404,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 // (KYTY_PSSR_BASE=1, loader/pssrUnlock.h) is his d1deec7bd..856cb568a route with the changes described there.
 namespace {
 PssrBridge::Mode PssrMode() {
-	// KYTY_PSSR_BASE=1 without KYTY_NATIVE_PSSR: hlx-hdr (the base-console path exists for it; probe or linear when set).
-	static const PssrBridge::Mode m = [] {
-		const char* v    = std::getenv("KYTY_NATIVE_PSSR");
-		const char* base = std::getenv("KYTY_PSSR_BASE");
-		if ((v == nullptr || *v == '\0') && base != nullptr && std::strcmp(base, "1") == 0) return PssrBridge::Mode::HlxHdr;
-		return PssrBridge::ParseMode(v);
-	}();
-	return m;
+	return g_switches.pssr.mode;
 }
 // PPSA38500 01.002.001 or 01.003.001 with its verified TAA profile (the title HlxContract and the helper layout were
 // checked on 01.002.001).
@@ -5543,8 +5450,7 @@ bool PssrFrameGen() {
 // 30 % darker than each of them, the centre takes the mean of the pixels above and below. Every other pixel is copied
 // as copy4 does. Only on this route (PssrSession: Pro mode or KYTY_PSSR_BASE), whichever upscaler the settings choose.
 bool PssrCbSilWanted() {
-	static const bool on = PssrBridge::SwitchOn(std::getenv("KYTY_PSSR_CB_SIL"));
-	return on;
+	return g_switches.pssr.repair_shadows;
 }
 // KYTY_PSSR_TONEMAP_BRIDGE=1 (default off; David's c4afec49e has it on): with HLX DLSS (KYTY_UPSCALER=hlx_dlss_e) only,
 // the route's colour copy compresses the exposed linear HDR colour with y = sqrt(u / (1 + u)), u = colour x the
@@ -5554,8 +5460,7 @@ bool PssrCbSilWanted() {
 // frames restarts the history (OutputComplete). With HLX FSR 4 or FSR 3.1 (Kyty), or a packet without a usable exposure
 // image (PssrBridge::BridgeExposure), nothing changes.
 bool PssrTonemapBridgeWanted() {
-	static const bool on = PssrBridge::SwitchOn(std::getenv("KYTY_PSSR_TONEMAP_BRIDGE"));
-	return on;
+	return g_switches.pssr.tonemap;
 }
 std::atomic<bool> g_pssr_reverse_depth {true}; // the last queued packet's kReverseDepth (FgDepthFlags)
 struct PssrState {
@@ -5577,8 +5482,7 @@ PssrState g_pssr;
 // keeps the placeholder. After David's 1c53e545a / 8b5f492d9 (ObservePssrPass). Read once.
 bool PssrLiveFovWanted() {
 	static const bool v = [] {
-		const char* e = std::getenv("KYTY_PSSR_FG_LIVE_FOV");
-		const bool on = e == nullptr || *e == '\0' || std::strcmp(e, "1") == 0;
+		const bool on = g_switches.pssr.live_fov;
 		if (!on) {
 			LogJson("{\"event\":\"pssr_live_fov\",\"on\":0,\"why\":\"KYTY_PSSR_FG_LIVE_FOV set: off, FSR 3.1.4 FG takes the "
 			        "profile's field of view\"}");
@@ -6213,11 +6117,7 @@ void SetFrameGen(FrameGenMode m) {
 	        FrameGenName(m), paused ? 1 : 0, ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit);
 }
 bool FgMemoryTick() {
-	static const bool guard = [] {
-		const char* v = std::getenv("KYTY_FRAMEGEN_MEMORY_GUARD");
-		return v == nullptr || v[0] != '0';
-	}();
-	if (!guard || FrameGen() == FrameGenMode::Off) {
+	if (!g_switches.framegen.memory_guard || FrameGen() == FrameGenMode::Off) {
 		g_fg_pause.NotChecked();
 		return FgWanted();
 	}
