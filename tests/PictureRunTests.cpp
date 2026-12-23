@@ -63,7 +63,7 @@ using Titles::Preset;
 namespace {
 constexpr Memory::SystemMemory kPlenty {6000, 500, 0.0, 5000, 14000, 30000}, kNone {100, 0, 0.0, 5000, 14000, 30000};
 Memory::SystemMemory  g_memory = kPlenty;
-std::function<void()> g_meanwhile; // once, as the memory is next read: that is in the middle of a change
+std::function<void()> g_meanwhile; // once, as the memory is next read, or the sharpness is passed on: that is in the middle of a change
 std::mutex            g_memory_mutex; // for both
 std::atomic<long>     g_own_takes {0}; // MiB, of the game's own upscaler, while its memory is there
 std::atomic<bool>     g_own_there {true};
@@ -75,18 +75,27 @@ thread_local int      t_looks = 0;    // how often this thread has read what mem
 std::atomic<int>      g_looks {0};    // how often anybody has read what memory there is
 } // namespace
 
-// ---- What a run is linked with and this test plays ----
-namespace Picture::Memory {
-SystemMemory ReadSystemMemory(bool) {
+namespace {
+void InTheMiddle() {
 	std::function<void()> meanwhile;
-	SystemMemory          now;
-	t_looks++, g_looks++;
 	{
 		std::lock_guard lock(g_memory_mutex);
 		meanwhile = std::exchange(g_meanwhile, nullptr);
-		now       = g_memory;
 	}
 	if (meanwhile) meanwhile();
+}
+} // namespace
+
+// ---- What a run is linked with and this test plays ----
+namespace Picture::Memory {
+SystemMemory ReadSystemMemory(bool) {
+	SystemMemory now;
+	t_looks++, g_looks++;
+	{
+		std::lock_guard lock(g_memory_mutex);
+		now = g_memory;
+	}
+	InTheMiddle();
 	const long held = FakeBoard::g_server.holds, swapped = held != 0 ? FakeBoard::g_server.swapped.load() : 0;
 	now.available -= held - swapped + (g_own_there ? g_own_takes.load() : 0);
 	now.swap_free -= swapped;
@@ -107,7 +116,7 @@ constexpr Run::Emulator kEmulator {
     .want_upsampling     = [](bool) {},
     .writes_own_target   = [] { return false; },
     .sharpen_step        = [] { return g_sharpen.load(); },
-    .set_sharpen_step    = [](int step, bool upscaler) { g_sharpen = step, g_filter_sharpens = !upscaler; },
+    .set_sharpen_step    = [](int step, bool upscaler) { g_sharpen = step, g_filter_sharpens = !upscaler, InTheMiddle(); },
     .mako_variant        = [] { return 0u; },
     .wake_held           = [] {},
     .graphics_waits_for  = [](int) { return false; },
@@ -1098,6 +1107,22 @@ PICTURE_TEST(RunWaitsForWhatIsChosenNow) {
 	CHECK(!run.frames.StageFacts().upscaler_soon);
 	run.changes.Apply({.render = {{.preset = Preset::Performance, .level = run.choices.LevelOf(Preset::Performance)}}});
 	CHECK(Soon([&] { return run.frames.StageFacts().upscaler_soon; }, 1000) && Soon([&] { return session.Off(); }, 7000)); // (5 s: this has not been tried)
+	Leaves(run);
+}
+
+// What the automatic start picks is the player's choice of before: without room for it the choice stays, and the start waits as one that was lost in play.
+PICTURE_TEST(RunAutomaticStartWaitsForRoom) {
+	auto& run = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""},
+	                    {"KYTY_UPSCALER", "auto"}, {"KYTY_UPSCALER_AUTO", "fsr3"}}, "PPSA01341");
+	auto& session = run.upscaler.Session();
+	MemoryIs({.available = 200});
+	FakeBoard::g_server.there = true;
+	Proves(run); // (which tells of it)
+	CHECK(Soon([&] { return run.choices.Now().upscaler == UpscalerKind::Fsr3; }) && !run.changes.Refused());
+	const int started = FakeBoard::g_server.started;
+	CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()}) == Adapters::Admission::Starts);
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && session.Now().failed == Upscale::FailedAt::Start && FakeBoard::g_server.started == started);
+	CHECK(RowOfUpscaler(run) == "Game's own: " + kWaits);
 	Leaves(run);
 }
 

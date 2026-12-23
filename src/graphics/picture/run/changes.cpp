@@ -48,7 +48,10 @@ void Changes::Apply(const Control::Change& asked) {
 }
 // The game's own changes (Choices::RenderAt, Frames::BestSizeFound) do not wait for this: what is asked for is decided on the choices as they are when it is
 // stored, and what nobody asked for stays as it is then.
-void Changes::ApplyNow(const Control::Change& asked) {
+//
+// A player who picks an upscaler that has no room now is told at once, and keeps the one he has. What the automatic start picks is his choice from before the game:
+// it stays, and waits for room (Upscaler::MakeRoom).
+void Changes::ApplyNow(const Control::Change& asked, By by) {
 	if (!choices_.Offered()) return;
 	choices_.Automatic().UpscalerChosen(); // (by the player, or by the automatic start itself)
 	const auto seen = choices_.Now();
@@ -58,7 +61,7 @@ void Changes::ApplyNow(const Control::Change& asked) {
 		LogJson("{\"event\":\"settings\",\"refused\":\"%s\",\"why\":\"missing\"}", UpscalerName(in.upscaler));
 		return;
 	}
-	if (in.upscaler != UpscalerKind::Game && in.upscaler != seen.upscaler && !Upscale::IsUp(upscaler_.Session().Now())) {
+	if (by == By::Player && in.upscaler != UpscalerKind::Game && in.upscaler != seen.upscaler && !Upscale::IsUp(upscaler_.Session().Now())) {
 		// (Frame generation gives all it has back for the start, and FSR3's memory goes first; then the start looks again: Upscaler::MakeRoom.)
 		const auto level    = Titles::LevelSize(in.level);
 		const int  render_h = level.h != 0 ? static_cast<int>(level.h) : Titles::kFullLines;
@@ -194,7 +197,7 @@ void Changes::InputProven() {
 	{
 		std::lock_guard lock(mutex_);
 		if (const auto up = choices_.Automatic().TakeUpscaler()) { // (nothing when the player has chosen one)
-			ApplyNow({.upscaler = *up});
+			ApplyNow({.upscaler = *up}, By::Start);
 			LogJson("{\"event\":\"auto\",\"upscaler\":\"%s\"}", UpscalerName(*up));
 		}
 	}
