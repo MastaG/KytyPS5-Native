@@ -2,6 +2,7 @@
 
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/framegen/dumpNumber.h"
 
 #include <cstdio>
 
@@ -14,6 +15,12 @@ vk::BufferImageCopy WholeFrame(vk::Extent2D extent, vk::DeviceSize offset) {
 	c.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
 	c.imageExtent      = vk::Extent3D {extent.width, extent.height, 1};
 	return c;
+}
+
+std::string TextFileName(int n) {
+	char name[32];
+	std::snprintf(name, sizeof(name), "mako-%03d.txt", n);
+	return name;
 }
 
 } // namespace
@@ -120,7 +127,7 @@ void Dump::Write(bool wait) {
 	m_recorded = false;
 	(void)vmaInvalidateAllocation(m_graphics.allocator, m_buffer.allocation, 0, VK_WHOLE_SIZE);
 	WriteFiles();
-	if (--m_left == 0) m_buffer.Destroy(m_graphics);
+	if (--m_left == 0 || !m_on) m_buffer.Destroy(m_graphics);
 }
 
 void Dump::WriteFiles() {
@@ -128,22 +135,27 @@ void Dump::WriteFiles() {
 	const auto*                  bytes = static_cast<const uint8_t*>(m_buffer.mapped);
 	const char*                  dir   = m_settings.dir.c_str();
 	char                         path[512];
+	const int                    n = ClaimDumpNumber(m_settings.dir, TextFileName);
+	if (n < 0) {
+		std::fprintf(stderr, "[MAKO FG] dump: cannot write to %s; dump off\n", dir);
+		m_on = false;
+		return;
+	}
 	for (int part = 0; part < kParts; part++) {
 		if (!Holds(part)) continue;
-		std::snprintf(path, sizeof(path), "%s/mako-%03d-%s.raw", dir, m_done, kName[part]);
+		std::snprintf(path, sizeof(path), "%s/mako-%03d-%s.raw", dir, n, kName[part]);
 		if (FILE* f = std::fopen(path, "wb")) {
 			std::fwrite(bytes + m_offset[part], 1, m_bytes[part], f);
 			std::fclose(f);
 		}
 	}
-	std::snprintf(path, sizeof(path), "%s/mako-%03d.txt", dir, m_done);
-	if (FILE* f = std::fopen(path, "w")) {
+	if (FILE* f = std::fopen((m_settings.dir + "/" + TextFileName(n)).c_str(), "w")) {
 		std::fprintf(f, "frame %u %u format %d flow %u %u t 0.5 hud %d holdout %d\n", m_shape.extent.width, m_shape.extent.height,
-		             static_cast<int>(m_shape.format), m_shape.flow_w, m_shape.flow_h, m_hud ? 1 : 0, m_settings.holdout ? 1 : 0);
+		             static_cast<int>(m_shape.format), m_shape.flow_w, m_shape.flow_h, m_hud ? 1 : 0,
+		             m_settings.holdout ? 1 : 0);
 		std::fclose(f);
 	}
-	std::fprintf(stderr, "[MAKO FG] dump %d written to %s\n", m_done, dir);
-	m_done++;
+	std::fprintf(stderr, "[MAKO FG] dump %d written to %s\n", n, dir);
 }
 
 void Dump::Destroy() {

@@ -38,7 +38,7 @@ DumpLayout LayoutOfDump(Size frame, Size guides, bool without_hud);
 
 // What the file does not say about itself: one line of fg-dump.jsonl.
 struct DumpNumbers {
-	int      n = 0; // of the file (DumpFileName)
+	int      n = 0; // of the file (DumpFileName, ClaimDumpNumber)
 	double   seconds = 0;
 	Size     frame, guides, render;
 	int      vk_format = 0;

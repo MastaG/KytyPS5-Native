@@ -63,7 +63,7 @@ private:
 	const double                      m_start;
 	bool                              m_on;
 	size_t                            m_next = 0;             // of m_settings.at
-	int                               m_left = 0, m_done = 0; // of this run of dumps; of all
+	int                               m_left = 0; // of this run of dumps
 	Sample                            m_sample   = Sample::None;
 	bool                              m_recorded = false; // and not written yet
 	uint64_t                          m_tick     = 0;     // its submission; 0: not submitted yet

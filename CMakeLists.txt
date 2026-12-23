@@ -1224,7 +1224,8 @@ if(KYTY_NATIVE_UPSCALER AND LINUX)
 		${picture_generator_tests_src}
 		"${KYTY_TESTS_DIR}/picture/main.cpp"
 		"${KYTY_SOURCE_DIR}/common/childLauncher.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp")
+		"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/dumpNumber.cpp")
 	target_include_directories(picture_generator_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
 	target_compile_definitions(picture_generator_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
 	target_link_libraries(picture_generator_tests PRIVATE kyty_fidelityfx fmt::fmt Vulkan::Headers Threads::Threads ${CMAKE_DL_LIBS})

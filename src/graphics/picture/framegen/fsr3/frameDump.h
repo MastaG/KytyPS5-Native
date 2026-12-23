@@ -38,7 +38,6 @@ private:
 	DumpSchedule     schedule;
 	bool             on      = false;
 	bool             pending = false; // copied, not yet written
-	int              written = 0;
 	vk::Buffer       buffer  = nullptr;
 	vk::DeviceMemory memory  = nullptr;
 	uint64_t         size    = 0;
