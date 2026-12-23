@@ -85,7 +85,7 @@ void FrameWorker::ReaderPassed(uint64_t id, bool reached) {
 	if (reader.id != id) return;
 	if (reached) {
 		reader = {};
-	} else {
+	} else if (reader.given_up_in == 0) { // (else GiveUpWaiting was first: it is that run's images which it may still read)
 		reader.given_up_in = run;
 	}
 }

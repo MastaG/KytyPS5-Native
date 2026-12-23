@@ -218,8 +218,10 @@ PICTURE_TEST(WorkerStopsWithoutTheEndMarks) {
 		CHECK(d.f.session.Now().phase == Phase::Off && Notes::The().Take() == before + stopped);
 		CHECK(d.worker.SlotRead(2) == !c.gated_only); // (tables of the slot may still be read as well)
 
-		// The next run is one like any other.
+		// The next run is one like any other, also when the tracker's word comes only now.
 		CHECK(d.f.Start());
+		if (!c.given_up && c.gated_only) d.worker.InputsDone(2, false);
+		if (!c.given_up && !c.gated_only) d.worker.ReaderPassed(2, false);
 		d.Play(3);
 		d.f.session.AskStop();
 		Notes::The().Take();
