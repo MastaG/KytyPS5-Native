@@ -341,6 +341,40 @@ PICTURE_TEST(StageAsksForTheSizeShown) { // a generator's images are as large as
 	CHECK(w.Is(State::Starting) && w.stage.HeldMiB() < World::NeedOf(kFsr3) - 100);
 }
 
+PICTURE_TEST(StageOfLargerFrames) { // the generator would make its images anew, larger ones, without a question
+	constexpr Size kSmall {1920, 1080};
+	World          w;
+	w.stage.FramesAre(kSmall);
+	w.Choose(kFsr3);
+	w.Look(3);
+	const long small = w.stage.HeldMiB();
+	CHECK(w.Is(State::Running) && w.starts == 1);
+	w.free = World::NeedOf(kFsr3) + Memory::kKeepMiB - 1; // room for what it has, not for what it would take
+	w.stage.FramesAre(kOutput);
+	CHECK(!w.stage.Runs()); // before the generator gets the first of them
+	w.Look(2);
+	CHECK(w.Is(State::Refused, Why::Memory) && w.starts == 1 && w.made.choice.maker == Maker::None);
+
+	World again;
+	again.stage.FramesAre(kSmall);
+	again.Choose(kFsr3);
+	again.Look(3);
+	for (int i = 0; i < 20; i++) { // a menu of another size than the scene: one start more, not one each time
+		again.stage.FramesAre(i % 2 == 0 ? kOutput : kSmall);
+		again.Look(3);
+	}
+	CHECK(again.Is(State::Running) && again.starts == 2 && again.stage.HeldMiB() > small && again.kfd.created == 1 && again.notices == 0);
+
+	World between; // they grow while the question for the small ones is asked
+	between.stage.FramesAre(kSmall);
+	between.meanwhile = [](World& o) { o.stage.FramesAre(kOutput); };
+	between.Choose(kFsr3);
+	between.Look(1);
+	CHECK(between.Is(State::Waiting) && !between.stage.Runs());
+	between.Look(2);
+	CHECK(between.Is(State::Running) && between.stage.HeldMiB() == World::NeedOf(kFsr3));
+}
+
 PICTURE_TEST(StageOfACalibration) { // it reads the same planes itself, with or without frame generation, but no picture without HUD
 	constexpr long kPlanes = 45;
 	World          w;

@@ -72,8 +72,8 @@ public:
 	void Works();                                                     // the generator is ready: what was in its way is over
 	// The generator makes nothing. When no picture comes for 2 s, it has failed, and gives everything back.
 	void Broke(const char* why);
-	// The game's frames have another look, and this size: a generator's images are as large, and what failed with the last ones may work with
-	// these.
+	// The game's frames have another look, and this size: a generator's images are as large, so for larger ones it asks again, and what failed
+	// with the last ones may work with these.
 	void FramesAre(Size size);
 
 	// ---- RECORD ----
@@ -111,6 +111,7 @@ private:
 	struct Need {
 		long all  = 0;
 		long more = 0; // than it has already: the guide buffer can be there
+		Size output;   // for pictures of this size
 	};
 	[[nodiscard]] Need NeedOf(const Plan& plan) const;
 	void               Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory& now, const Need& need);
@@ -121,7 +122,9 @@ private:
 	[[nodiscard]] bool Suits(const Plan& plan) const;
 	[[nodiscard]] bool KeepsGuides(const Facts& facts) const;
 	void               GiveGuidesBack();
-	void               Revoke(); // under the lock
+	void               Revoke();     // under the lock, as the next two
+	void               StartAnew();  // for the same choice
+	[[nodiscard]] bool TooSmallNow() const; // the frames shown are larger than those that the last start asked for
 	void               Wake();
 	void               Run();
 
@@ -135,6 +138,7 @@ private:
 	Choice             choice_;
 	uint32_t           asked_ = 0, grants_ = 0; // choices and grants so far
 	bool               uses_guides_ = false; // the present grant's
+	Size               asked_for_;           // the last start's Need::output
 	std::string        trouble_;
 	int                trouble_looks_ = 0;
 

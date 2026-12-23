@@ -70,6 +70,17 @@ void Stage::Revoke() {
 	trouble_looks_ = 0;
 }
 
+void Stage::StartAnew() {
+	asked_++;
+	machine_ = Step(machine_, Event::Chosen);
+	trouble_.clear();
+	Revoke();
+}
+bool Stage::TooSmallNow() const {
+	const Size shown = UnpackSize(shown_.load());
+	return shown.w > asked_for_.w || shown.h > asked_for_.h;
+}
+
 void Stage::Choose(const Choice& choice) {
 	const bool on = choice.maker != Maker::None;
 	{
@@ -125,10 +136,8 @@ void Stage::FramesAre(Size size) {
 	shown_.store(PackSize(size));
 	{
 		std::lock_guard lock(mutex_);
-		if (machine_.state != State::Failed) return;
-		asked_++;
-		machine_ = Step(machine_, Event::Chosen);
-		trouble_.clear();
+		if (machine_.state != State::Failed && !(MayRun(machine_.state) && TooSmallNow())) return;
+		StartAnew();
 	}
 	hooks_.changed();
 	Wake();
@@ -268,7 +277,7 @@ Stage::Need Stage::NeedOf(const Plan& plan) const {
 		guides            = MiB(layout.total);
 	}
 	const long rest = GeneratorMiB(generator) + plan.more_mib;
-	return {.all = rest + guides, .more = IsThere(images_.State()) ? rest : rest + guides};
+	return {.all = rest + guides, .more = IsThere(images_.State()) ? rest : rest + guides, .output = generator.output};
 }
 
 Why Stage::WhyNot(const Seen& seen, const Memory::SystemMemory& now, long need) {
@@ -279,6 +288,10 @@ Why Stage::WhyNot(const Seen& seen, const Memory::SystemMemory& now, long need) 
 
 void Stage::Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory& now, const Need& need) {
 	held_mib_.store(need.all);
+	{
+		std::lock_guard lock(mutex_);
+		asked_for_ = need.output;
+	}
 	if (!Tell(seen, Event::Grant, Why::None, &now, need.more)) return; // (from here on it Holds: an upscaler that starts now waits)
 	if (plan.guides && images_.State() == Phase::Leaving) {
 		images_.Reopen();
@@ -295,6 +308,7 @@ void Stage::Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory
 	}
 	std::lock_guard lock(mutex_);
 	if (asked_ != seen.asked) return; // (another choice meanwhile: KeepsGuides looks at the buffer)
+	if (TooSmallNow()) return StartAnew(); // (they grew while it was asked)
 	uses_guides_ = plan.guides.has_value();
 	guides_wanted_.store(uses_guides_ || measuring_.load(), std::memory_order_release);
 	grant_.store(Pack({choice_, ++grants_}), std::memory_order_release);
