@@ -92,6 +92,7 @@ private:
 	// before its own frame's flip, and a game is two or three frames ahead of the GPU.
 	static constexpr uint64_t kFlips        = 16;
 	static constexpr double   kLeavingSec   = 3.0; // what goes at all is gone by then
+	static constexpr double   kRefusedSec   = 10.0; // between the log lines of a refusal whose reason goes to and fro
 	static constexpr double   kNearlySec    = 10.0; // after something that was not memory: PauseRule's 5 s of calm, and some more
 	static constexpr int      kTroubleLooks = 8;
 	static constexpr double   kLookSec      = 0.24; // PauseRule is asked every 250 ms, whatever wakes the thread
@@ -123,6 +124,7 @@ private:
 	[[nodiscard]] bool Suits(const Plan& plan) const;
 	[[nodiscard]] bool KeepsGuides(const Facts& facts) const;
 	void               GiveGuidesBack();
+	const char*        WhatHoldsTheGuides(); // closed, they cannot go for this; null: they can
 	void               Revoke();     // under the lock, as the next two
 	void               StartAnew();  // for the same choice
 	[[nodiscard]] bool TooSmallNow() const; // the frames shown are larger than those that the last start asked for
@@ -163,6 +165,8 @@ private:
 	double            measure_next_ = 0;     // not asked for a calibration's memory before
 	uint64_t          flips_from_   = 0;
 	double            closed_at_    = 0;
+	bool              told_stays_   = false;
+	double            refused_at_   = 0; // the last log line of a refusal
 
 	std::once_flag          started_;
 	std::mutex              wake_mutex_;

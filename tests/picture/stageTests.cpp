@@ -267,6 +267,19 @@ PICTURE_TEST(StageDoesNotFlapAtTheEdge) { // what is free stays where it just pa
 	}
 }
 
+PICTURE_TEST(StageRefusalInTheLog) { // free memory near the limit: the lack changes at every look, the log does not grow with it
+	World w;
+	w.free = 100;
+	w.Choose(kFsr3);
+	for (int i = 0; i < 60 * kLooksASecond; i++) {
+		w.free = i % 2 == 0 ? 100 : 5000;
+		w.Look();
+	}
+	CHECK(w.stage.Now().state == State::Refused && w.notices == 1 && w.starts == 0);
+	const int lines = KeepLog::Count("\"state\":\"refused\"");
+	CHECK(lines >= 4 && lines <= 7);
+}
+
 PICTURE_TEST(StageUpscalerFirst) { // both on at the start: frame generation asks when the upscaler's first frame is back, of what is left then
 	World w;
 	w.facts.upscaler_ahead = true;
@@ -637,6 +650,7 @@ PICTURE_TEST(StageBufferTheGpuMayStillWrite) { // commands were given up: nobody
 	w.Choose({});
 	w.Look(100);
 	CHECK(w.kfd.freed == 0 && w.images.State() == Phase::Leaving);
+	CHECK(KeepLog::Count("\"given_back\":0,\"held_by\":\"a lost end mark\"") == 1 && KeepLog::Count("\"given_back\"") == 1); // said once
 	w.free = 5000;
 	w.Choose(kFsr3);
 	w.Look(2);
@@ -650,7 +664,7 @@ PICTURE_TEST(StageOfAGameThatFlipsItself) { // no flip comes from the GPU, so no
 	w.Look(2);
 	w.Choose({});
 	w.Look(40);
-	CHECK(w.kfd.freed == 0 && w.stage.Holds());
+	CHECK(w.kfd.freed == 0 && w.stage.Holds() && KeepLog::Count("\"held_by\":\"flips\"") == 1);
 	w.Choose(kFsr3);
 	w.Look(2);
 	CHECK(w.Is(State::Running) && w.kfd.created == 1 && w.stage.GuidesFor(kOutput));

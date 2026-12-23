@@ -205,19 +205,24 @@ bool Stage::RuleIsDue() {
 // `seen` is what the answer is about: after another choice it is about nothing. True: said.
 bool Stage::Tell(const Seen& seen, Event event, Why why, const Memory::SystemMemory* now, long need) {
 	Machine after;
+	bool    again = false; // refused as before, for another lack
 	{
 		std::lock_guard lock(mutex_);
 		if (asked_ != seen.asked) return false;
 		after = Step(machine_, event, why);
 		if (after == machine_) return true;
+		again    = event == Event::Refuse && after.state == machine_.state && OfMemory(machine_.why);
 		machine_ = after;
 		if (event == Event::Grant) trouble_.clear(); // (the last run's)
 		if (!MayRun(after.state)) Revoke();
 	}
-	const Memory::SystemMemory m = now != nullptr ? *now : Memory::SystemMemory {};
-	LogJson("{\"event\":\"framegen\",\"state\":\"%s\",\"paused\":%d,\"why\":\"%s\",\"need_mib\":%ld,\"available_mib\":%ld,\"swappable_mib\":%ld,"
-	        "\"stall\":%.1f,\"gtt_mib\":%ld,\"gpu_limit_mib\":%ld}",
-	        Name(after.state), MayRun(after.state) ? 0 : 1, Name(after.why), need, m.available, m.swappable, m.stall, m.gpu, m.gpu_limit);
+	if (!again || MonoSec() - refused_at_ >= kRefusedSec) {
+		if (event == Event::Refuse) refused_at_ = MonoSec();
+		const Memory::SystemMemory m = now != nullptr ? *now : Memory::SystemMemory {};
+		LogJson("{\"event\":\"framegen\",\"state\":\"%s\",\"paused\":%d,\"why\":\"%s\",\"need_mib\":%ld,\"available_mib\":%ld,\"swappable_mib\":%ld,"
+		        "\"stall\":%.1f,\"gtt_mib\":%ld,\"gpu_limit_mib\":%ld}",
+		        Name(after.state), MayRun(after.state) ? 0 : 1, Name(after.why), need, m.available, m.swappable, m.stall, m.gpu, m.gpu_limit);
+	}
 	hooks_.changed();
 	return true;
 }
@@ -247,7 +252,7 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 		if (leaving_.load()) hold(Why::LastRun);
 		return;
 	}
-	if (plan.guides && output == Size {}) { // no frame of the game's could use them yet: nobody has to be told, but what was said before is over
+	if (plan.guides && output == Size {}) { // (no frame of the game could use them yet: what was told before is over)
 		if (seen.machine.why != Why::None) hold(Why::Frame);
 		return;
 	}
@@ -386,6 +391,18 @@ bool Stage::KeepsGuides(const Facts& facts) const {
 	return seen.machine == Machine {State::Waiting} && images_.Ready() && Suits(hooks_.plan(seen.choice, UnpackSize(output_.load())));
 }
 
+const char* Stage::WhatHoldsTheGuides() {
+	const uint64_t flips = flips_.load(std::memory_order_relaxed);
+	if (images_.Entered() || std::any_of(others_.begin(), others_.end(), [](const Gpu::LateBuffer* b) { return !b->Unused(); })) {
+		flips_from_ = flips;
+		return "commands are being written";
+	}
+	if (held_reads_.load()) return "the generator"; // (its import would keep the memory)
+	if (!images_.Unused()) return images_.sets.HasLost() ? "a lost end mark" : "a set in use";
+	if (flips - flips_from_ < kFlips) return "flips"; // (they say that the GPU has passed what no set stands for)
+	return nullptr;
+}
+
 void Stage::GiveGuidesBack() {
 	const auto there = [](const Gpu::LateBuffer* b) { return IsThere(b->State()); };
 	images_.Close(); // (one that failed may be tried again)
@@ -394,17 +411,17 @@ void Stage::GiveGuidesBack() {
 		leaving_.store(false);
 		return;
 	}
-	const uint64_t flips = flips_.load(std::memory_order_relaxed);
 	if (!leaving_.exchange(true)) {
-		flips_from_ = flips;
+		flips_from_ = flips_.load(std::memory_order_relaxed);
 		closed_at_  = MonoSec();
+		told_stays_ = false;
 	}
-	if (images_.Entered() || std::any_of(others_.begin(), others_.end(), [](const Gpu::LateBuffer* b) { return !b->Unused(); })) {
-		flips_from_ = flips; // (commands are still being written)
+	if (const char* by = WhatHoldsTheGuides(); by != nullptr) {
+		if (told_stays_ || MonoSec() - closed_at_ < kLeavingSec) return;
+		told_stays_ = true;
+		LogJson("{\"event\":\"framegen_guides\",\"given_back\":0,\"held_by\":\"%s\",\"sets\":[%s]}", by, images_.sets.Describe().c_str());
 		return;
 	}
-	// The presenter's import would keep the memory; and the flips say that the GPU has passed what no set stands for.
-	if (held_reads_.load() || !images_.Unused() || flips - flips_from_ < kFlips) return;
 	const long before = Memory::AvailableMiB();
 	images_.Free();
 	for (auto* b: others_) b->Free();
