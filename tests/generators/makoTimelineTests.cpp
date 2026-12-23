@@ -64,6 +64,27 @@ PICTURE_TEST(MakoTimelineRelease) {
 	CHECK(g_value == 0 && !unused.timeline.Await(1));
 }
 
+PICTURE_TEST(MakoTimelineStuck) {
+	const auto looks = [](Timeline& t) { // until it says so; 9: it does not
+		int n = 1;
+		while (n < 9 && !t.Stuck(3)) n++;
+		return n;
+	};
+	Made m;
+	CHECK(looks(m.timeline) == 9); // nobody waits, however long
+	CHECK(m.timeline.Await(3) && looks(m.timeline) == 4);
+	g_value = 1; // it goes on, slowly
+	CHECK(!m.timeline.Stuck(3) && !m.timeline.Stuck(3));
+	g_value = 2;
+	CHECK(!m.timeline.Stuck(3) && !m.timeline.Stuck(3) && !m.timeline.Stuck(3) && m.timeline.Stuck(3));
+	g_value = 3;
+	CHECK(looks(m.timeline) == 9);
+	CHECK(m.timeline.Await(5) && !m.timeline.Stuck(3)); // the next one gets as long
+	CHECK(looks(m.timeline) == 3);
+	m.timeline.Release();
+	CHECK(looks(m.timeline) == 9);
+}
+
 // The program ends just as its answer is read: whichever comes first, a wait that was let through is let go.
 PICTURE_TEST(MakoTimelineReleaseMeetsAwait) {
 	for (int i = 0; i < 2000; i++) {

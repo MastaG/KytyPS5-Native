@@ -14,6 +14,7 @@ namespace Picture::FrameGen::Mako {
 
 constexpr double kSetupSeconds = 120; // for an answer that takes starting the program or opening a context (shader compilation)
 constexpr double kReplySeconds = 3;   // for any other
+constexpr int    kWatchMs      = 500;
 
 // A step of something that waits for the program.
 enum class Progress : uint8_t { Later, Done, Failed };
@@ -29,8 +30,8 @@ public:
 	// Starts the program, asks what it speaks and settles on the GPU Kyty renders on (`ours`), in steps: called again until it is not Later. A
 	// step does not wait for the program; what it may wait for is the child launcher, 5 s at most. Failed: `why` says, and Stop clears up.
 	Progress Start(const GpuIds& ours, std::string* why);
-	// From now on `ended` is called once if the program ends by itself, on a thread of the watch's own.
-	void Watch(std::function<void()> ended);
+	// From now on, on a thread of the watch's own: `ended` is called once if the program ends by itself, and until then `look` every 0.5 s.
+	void Watch(std::function<void()> ended, std::function<void()> look);
 	// Ends the watch and closes the control socket, at which the program ends. At any time.
 	void Stop();
 

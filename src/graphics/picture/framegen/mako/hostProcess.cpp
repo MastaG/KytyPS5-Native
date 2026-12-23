@@ -94,13 +94,15 @@ Progress HostProcess::TakeDevices(const GpuIds& ours, std::string* why) {
 	return m_gpu >= 0 ? Progress::Done : Progress::Failed;
 }
 
-void HostProcess::Watch(std::function<void()> ended) {
-	m_watch = std::thread([this, control = m_control.Fd(), ended = std::move(ended)] {
+void HostProcess::Watch(std::function<void()> ended, std::function<void()> look) {
+	m_watch = std::thread([this, control = m_control.Fd(), ended = std::move(ended), look = std::move(look)] {
 		sigset_t all_signals;
 		sigfillset(&all_signals);
 		pthread_sigmask(SIG_BLOCK, &all_signals, nullptr);
 		pollfd p {control, POLLRDHUP, 0};
-		while (poll(&p, 1, -1) < 0 && errno == EINTR) {
+		for (int n = 0; n == 0 || (n < 0 && errno == EINTR);) {
+			n = poll(&p, 1, kWatchMs);
+			if (n == 0) look();
 		}
 		if (!m_ending.load()) ended();
 	});

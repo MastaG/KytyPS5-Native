@@ -122,7 +122,7 @@ private:
 		}
 		if (g_behaviour.before_answer) g_behaviour.before_answer(m_requests);
 		// The input's value was signalled with its submission; a generated frame has the next one.
-		const uint64_t made = request.count != 0 ? m_value + 1 : 0;
+		const uint64_t made = request.count != 0 && m_requests != g_behaviour.promises_at ? m_value + 1 : 0;
 		m_value += request.count != 0 ? 2 : 1;
 		if (made != 0 && !g_behaviour.before_signal) FakeVulkan::Signal(made);
 		Answer(m_context, {});

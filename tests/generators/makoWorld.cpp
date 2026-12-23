@@ -49,6 +49,12 @@ bool Take(uint64_t after, Picture::FrameGen::GuideFrame* out, uint64_t /*wanted*
 void Release(int set) {
 	CHECK(g_books.held.erase(set) == 1);
 }
+void AllSignalled() {
+	for (int ms = 0; !FakeVulkan::AllSignalled(); ms++) {
+		CHECK(ms < 5000);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+}
 int BufferFd(uint64_t* bytes, uint64_t* number) {
 	if (g_books.buffer == 0) return -1;
 	*bytes  = 64u << 20u;
@@ -165,9 +171,10 @@ Mako::FrameRef MakoWorld::Frame() {
 	return f;
 }
 
-// The GPU is done with it at once, but for what it waits for.
+// The GPU is done with it at once, but for what it, or one before it in the queue, waits for.
 void MakoWorld::Submit(const Libs::Graphics::SubmitInfo& submit) {
 	for (uint32_t i = 0; i < submit.num_wait_semaphores; i++) FakeVulkan::Await(submit.wait_ticks[i]);
+	if (submit.num_signal_semaphores != 0) AllSignalled();
 	for (uint32_t i = 0; i < submit.num_signal_semaphores; i++) FakeVulkan::Signal(submit.signal_ticks[i]);
 	m_generator->Submitted(++g_books.tick);
 }
@@ -220,10 +227,7 @@ bool CommandScheduler::IsFree(uint64_t tick) {
 void CommandScheduler::Wait(uint64_t tick) {
 	CHECK(tick <= g_books.tick); // else it would wait for ever
 	g_books.waits.push_back(tick);
-	for (int ms = 0; !FakeVulkan::AllSignalled(); ms++) {
-		CHECK(ms < 5000);
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
-	}
+	AllSignalled();
 	g_books.done = std::max(g_books.done.load(), tick);
 }
 } // namespace Libs::Graphics

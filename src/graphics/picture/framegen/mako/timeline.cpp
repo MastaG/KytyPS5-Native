@@ -54,6 +54,20 @@ void Timeline::Release() {
 	(void)m_vk.vkSignalSemaphore(m_device, &signal);
 }
 
+bool Timeline::Stuck(int looks) {
+	std::lock_guard lock(m_mutex);
+	uint64_t        now = 0, last = 0;
+	{
+		std::lock_guard waits(m_waits_mutex);
+		last = m_awaited;
+	}
+	const bool waits = m_semaphore != VK_NULL_HANDLE && last != 0 && m_vk.vkGetSemaphoreCounterValue(m_device, m_semaphore, &now) == VK_SUCCESS && now < last;
+	const bool still = m_looks > 0 && now == m_seen;
+	m_looks          = !waits ? 0 : still ? m_looks + 1 : 1;
+	m_seen           = now;
+	return m_looks > looks;
+}
+
 Timeline::Wait Timeline::WaitFor(uint64_t value, uint64_t ns) {
 	std::lock_guard lock(m_mutex);
 	if (m_semaphore == VK_NULL_HANDLE) return Wait::Gone;

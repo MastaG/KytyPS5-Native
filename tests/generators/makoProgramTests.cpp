@@ -105,11 +105,14 @@ PICTURE_TEST(MakoProgramEndsAtAFrame) {
 // (3 and not 2: with a frame before it, it can be seen here when the timeline has been released.)
 PICTURE_TEST(MakoProgramEndsWithItsAnswer) {
 	for (const int at: {1, 3}) {
-		MakoWorld w(MakoWorld::OwnProgram {});
-		StandInProgram::Prepare({.end_at = at, .then_answer = [&w, at] {
+		MakoWorld         w(MakoWorld::OwnProgram {});
+		std::atomic<bool> seen {false};
+		StandInProgram::Prepare({.end_at = at, .then_answer = [&] {
 			                         Until([&] { return w.Get().Failed() && (at == 1 || FakeVulkan::TimelineLeft()); });
+			                         seen = true;
 		                         }});
 		for (int i = 1; i <= at; i++) CHECK(w.Fixed() == (i > 1 && i < at));
+		Until([&] { return seen.load(); });
 		CheckOff(w);
 	}
 }
@@ -141,7 +144,7 @@ PICTURE_TEST(MakoProgramCanAlwaysBeLeft) {
 	CHECK(getrlimit(RLIMIT_NOFILE, &files) == 0);
 	none = {.rlim_cur = 3, .rlim_max = files.rlim_max}; // (0 to 2 are open; poll wants as many as it is given)
 	CHECK(setrlimit(RLIMIT_NOFILE, &none) == 0);
-	host.Watch([&] { told = true; });
+	host.Watch([&] { told = true; }, [] {});
 	CHECK(setrlimit(RLIMIT_NOFILE, &files) == 0);
 	auto stopped = std::async(std::launch::async, [&] { host.Stop(); });
 	CHECK(stopped.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
@@ -343,6 +346,18 @@ PICTURE_TEST(MakoProgramHangs) { // at the start of a history, at a frame, or be
 			CheckRules();
 		}
 	}
+}
+
+PICTURE_TEST(MakoProgramBreaksAPromise) { // it answered in time, PRESENT's queue waits for the frame, and nobody asks the program for another
+	StandInProgram::Prepare({.promises_at = 3});
+	MakoWorld w(MakoWorld::OwnProgram {});
+	CHECK(!w.Fixed() && w.Fixed() && w.Fixed());
+	const auto since = std::chrono::steady_clock::now();
+	CHECK(!FakeVulkan::AllSignalled() && !w.Get().Failed());
+	Until([] { return FakeVulkan::AllSignalled(); });
+	const auto stood = std::chrono::steady_clock::now() - since;
+	CHECK(stood > std::chrono::milliseconds(2400) && stood < std::chrono::milliseconds(4500));
+	CheckOff(w);
 }
 
 PICTURE_TEST(MakoProgramCrawls) { // every answer takes longer than PRESENT waits: it does not wait for a fourth. One in time, and it may again

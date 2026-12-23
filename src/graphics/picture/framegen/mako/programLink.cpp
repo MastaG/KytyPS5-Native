@@ -85,7 +85,11 @@ bool ProgramLink::StepStart() {
 	const auto  progress = m_host.Start(m_gpu, &why);
 	if (progress == Progress::Later) return false;
 	if (progress == Progress::Failed) return IsOver(why);
-	m_host.Watch([this] { Fail("mako-fg-host ended"); });
+	// (PRESENT's queue stands still behind a frame that the program has promised and does not make: 3 s, and up to one look more.)
+	m_host.Watch([this] { Fail("mako-fg-host ended"); },
+	             [this] {
+		             if (m_timeline.Stuck(static_cast<int>(kReplySeconds * 1000) / kWatchMs)) Fail("mako-fg-host did not finish a frame");
+	             });
 	std::fprintf(stderr, "MAKO FG: program %s (%s), %s, GPU %d, motion period %d\n", m_settings.host.c_str(),
 	             m_settings.host_named ? "KYTY_MAKO_FG_HOST" : "the downloaded one", m_host.Label().c_str(), m_host.Gpu(), m_settings.motion_period);
 	return HandBack();
