@@ -294,3 +294,13 @@ PICTURE_TEST(GuestCodeHash) {
 	CHECK(CodeHash64(Va(code) + 4) != 0 && g_fake.tries == 1);
 	SetGuestBacking({});
 }
+
+PICTURE_TEST(GuestNeverHashed) {
+	CHECK(!NeverHashed(0x20000)); // nobody patches shaders
+	SetGuestBacking({.patched_hash = [](uint64_t code, uint64_t* hash) {
+		*hash = code == 0x20000 ? 0 : 7;
+		return code != 0x40000;
+	}});
+	CHECK(NeverHashed(0x20000) && !NeverHashed(0x30000) && !NeverHashed(0x40000));
+	SetGuestBacking({});
+}

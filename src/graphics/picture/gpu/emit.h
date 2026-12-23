@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <initializer_list>
+#include <span>
 #include <vector>
 
 #include "graphics/picture/base/base.h"
@@ -27,6 +28,9 @@ struct Job {
 };
 // Writes no register outside kTouchedSh (touchedRegisters.h).
 void Dispatch(Words& out, const ControlPage& page, const Job& job);
+
+// The user data registers of the pixel shader from `first` on, for a draw on the graphics ring. (Register 0 is SPI_SHADER_USER_DATA_PS_0.)
+void SetPixelUserData(Words& out, uint32_t first, std::span<const uint32_t> values);
 
 // The copy that moves every channel of an image of `format` (one that BytesPerElement takes).
 ProgramId CopyFor(uint32_t format);

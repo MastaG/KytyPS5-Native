@@ -155,17 +155,6 @@ add_executable(native_gpu_pm4_translate_bench EXCLUDE_FROM_ALL
 target_include_directories(native_gpu_pm4_translate_bench PRIVATE ${inc_headers})
 target_link_libraries(native_gpu_pm4_translate_bench PRIVATE Threads::Threads)
 
-# Frame generation's HUD-less copy of a display target (upscaler/hudlessCopy.h): header-only and pure.
-add_executable(native_gpu_hudless_display_tests EXCLUDE_FROM_ALL
-	"${KYTY_TESTS_DIR}/NativeGpuHudlessDisplayTests.cpp"
-)
-target_include_directories(native_gpu_hudless_display_tests PRIVATE ${inc_headers})
-
-if(BUILD_TESTING)
-	add_test(NAME native_gpu_hudless_display COMMAND $<TARGET_FILE:native_gpu_hudless_display_tests>)
-	add_dependencies(kyty_tests native_gpu_hudless_display_tests)
-endif()
-
 # The rules of the upscaler helper's life (upscaler/helperPolicy.h): header-only and pure.
 add_executable(native_gpu_upscaler_helper_policy_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuUpscalerHelperPolicyTests.cpp"
@@ -299,6 +288,8 @@ file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/hud/*.cpp"
 )
 # Of MAKO FG (framegen/mako, a backend) only what needs no Vulkan, and its switches.
 list(APPEND picture_tests_src
@@ -348,7 +339,8 @@ endif()
 # target alone. The modules are linked as they are, a new one without an edit here; systemMemory.cpp alone is not: the cases say what
 # memory there is.
 if(LINUX)
-	file(GLOB picture_golden_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp")
+	file(GLOB picture_golden_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/*/*/*.cpp")
 	list(FILTER picture_golden_src EXCLUDE REGEX "/memory/systemMemory\.cpp$")
 	add_executable(picture_golden_tests EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/PictureGoldenTests.cpp"

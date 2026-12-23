@@ -8,7 +8,7 @@
 #include <iterator>
 #include <string>
 #include <vector>
-#include "graphics/native_gpu/upscaler/hudlessCopy.h"
+#include "graphics/picture/facts/codeHash.h"
 #include "graphics/picture/facts/titleProfile.h"
 
 #include <nlohmann/json.hpp>
@@ -307,19 +307,19 @@ inline TitleProfile LoadTaaBlock(TitleProfile p, const Json* r, bool static_rout
 		if (const Json* more = JGet(hl, "composite_shader_hashes"); p.taa_hl_rgba8 && p.taa_hl_hash != 0 && more != nullptr && more->is_array()) {
 			for (const auto& entry: *more) {
 				uint64_t value = 0;
-				if (HudlessDisplay::ParseHash(JStr(&entry).c_str(), &value)) p.taa_hl_hashes.push_back(value);
+				if (Picture::Facts::ParseCodeHash(JStr(&entry).c_str(), &value)) p.taa_hl_hashes.push_back(value);
 			}
 		}
 		if (const Json* hdr = JGet(hl, "hdr_composite_shader_hashes"); p.taa_hl_rgba8 && p.taa_hl_hash != 0 && hdr != nullptr && hdr->is_array()) {
 			for (const auto& entry: *hdr) {
 				uint64_t value = 0;
-				if (HudlessDisplay::ParseHash(JStr(&entry).c_str(), &value)) p.taa_hl_hashes_hdr.push_back(value);
+				if (Picture::Facts::ParseCodeHash(JStr(&entry).c_str(), &value)) p.taa_hl_hashes_hdr.push_back(value);
 			}
 		}
 		if (const Json* ui = JGet(hl, "hdr_ui_blend_shader_hashes"); !p.taa_hl_hashes_hdr.empty() && ui != nullptr && ui->is_array()) {
 			for (const auto& entry: *ui) {
 				uint64_t value = 0;
-				if (HudlessDisplay::ParseHash(JStr(&entry).c_str(), &value)) p.taa_hl_hashes_hdr_ui.push_back(value);
+				if (Picture::Facts::ParseCodeHash(JStr(&entry).c_str(), &value)) p.taa_hl_hashes_hdr_ui.push_back(value);
 			}
 		}
 	}
