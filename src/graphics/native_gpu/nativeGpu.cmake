@@ -294,6 +294,8 @@ list(APPEND picture_tests_src
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/fsr3Settings.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/fsr31Settings.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/dumpFormat.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/connection.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/frameTimes.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/host.cpp"
 )
 add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
