@@ -1201,7 +1201,7 @@ if(KYTY_NATIVE_UPSCALER AND LINUX)
 	list(APPEND kyty_executable_src ${kyty_picture_run_src} "${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp")
 endif()
 
-add_executable(kyty_emulator "${KYTY_SOURCE_DIR}/main.cpp" "${KYTY_SOURCE_DIR}/buildTime.cpp" ${kyty_executable_src})
+add_executable(kyty_emulator "${KYTY_SOURCE_DIR}/main.cpp" "${KYTY_SOURCE_DIR}/buildTime.cpp" "${KYTY_SOURCE_DIR}/profileCounts.cpp" ${kyty_executable_src})
 add_dependencies(kyty_emulator KytyBuildTime)
 configure_macos_guest_address_space(kyty_emulator)
 
@@ -1298,6 +1298,10 @@ add_custom_target(kyty_noto_sans_fonts
 	VERBATIM)
 add_dependencies(kyty_emulator kyty_noto_sans_fonts)
 install(FILES ${KYTY_NOTO_SANS_FONTS} DESTINATION assets/fonts)
+
+include("${KYTY_SOURCE_DIR}/profileGuided.cmake")
+get_target_property(kyty_all_src kyty_emulator SOURCES)
+kyty_pgo(${kyty_all_src})
 
 target_link_libraries(kyty_emulator ${kyty_emulator_link_libraries})
 if (WIN32)
