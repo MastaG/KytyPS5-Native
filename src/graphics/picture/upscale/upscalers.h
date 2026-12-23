@@ -45,7 +45,7 @@ struct Description {
 	Kind        stand_in   = Kind::Game; // starts in its place when the library is missing, for it takes the same input; Game: none does
 	bool        notes_tier = false;      // the library's log says which shader set it took (TierNote)
 	bool        on_vulkan  = false;      // the helper can serve it without D3D12 too (KYTY_HLX_BACKEND=vulkan)
-	bool        per_size   = false;      // its network is for one size: a frame in another takes as long as the first, for it is built again
+	bool        per_size   = false;      // its network is for one size, and is built again for a frame in another (networkSize.h)
 	// What it is told and given of the pictures:
 	bool told_encoded = false; // that an SDR scene is gamma-encoded (DisplayFlags); the others take that for granted
 	bool tonemapped   = false; // PSSR's HDR picture compressed for it, with KYTY_PSSR_TONEMAP_BRIDGE: it is made for display colours

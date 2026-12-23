@@ -22,6 +22,8 @@ inline constexpr const char* kFirstScene     = "it starts with the game's first 
 inline constexpr const char* kLearnsPicture  = "Kyty is learning this game's picture, about a minute of play";
 inline constexpr const char* kNoMemoryNow    = "there is not enough memory for it right now";
 inline constexpr const char* kPacketsUnknown = "Kyty hasn't learned this game's PSSR picture yet";
+inline constexpr const char* kSizeMoves      = "it is built for one render size, and the game keeps changing it";
+inline constexpr const char* kNewSize        = "it is being built again for another render size";
 inline constexpr const char* kOldProfile     = "its upscaler profile is from an older Kyty";
 
 // Why frame generation stands still when the shown pictures have no frame it knows; empty: they have one. A `why` for a Shortfall that waits.
@@ -45,6 +47,8 @@ struct UpscalerFacts {
 	bool gpu_stuck      = false; // no upscaler can start any more before the game is started again (upscale/session.h, GpuStuckTwice)
 	bool files_missing  = false;
 	bool runs           = false;
+	bool size_moves     = false; // its network is for one render size, and the game changes that faster than it can be built again (upscale/networkSize.h)
+	double build_seconds = 0;    // how long it has been built again so far
 	// PSSR: the upscaler takes the game's own packets, and a plain scaling pass writes those it does not take.
 	struct Packets {
 		bool        upscaled      = false;   // (else a diagnostic mode: no upscaler is meant to run)

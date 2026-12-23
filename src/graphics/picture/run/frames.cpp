@@ -106,6 +106,7 @@ bool Frames::DropsPasses() const {
 // Whether the upscaler takes this frame: answered at the first of its passes, and kept so that the others agree. Its images are known by then,
 // and are looked at here: a pass that was left out does not come back when the last one finds that they do not fit.
 bool Frames::Decide(Frame& s) {
+	if (s.for_upscaler.value_or(false) && upscaler_.Session().Builds()) s.for_upscaler = false; // (a frame of another size came between its passes)
 	if (!s.for_upscaler) {
 		AdmissionFacts f = AdmissionNow();
 		if (Admit(f) == Admission::Takes) {
@@ -114,8 +115,9 @@ bool Frames::Decide(Frame& s) {
 		}
 		const Admission answer = upscaler_.Ask(s, f);
 		if (answer == Admission::TooLarge) upscaler_.TooSmallFor(WholeColour(s, upscaler_.Images().region));
-		s.for_upscaler = answer == Admission::Takes && FitsRunning(s);
-		misfits_.Note(*s.for_upscaler || (answer != Admission::Takes && answer != Admission::TooLarge));
+		const bool fits = answer == Admission::Takes && FitsRunning(s);
+		misfits_.Note(fits || (answer != Admission::Takes && answer != Admission::TooLarge));
+		s.for_upscaler = fits && upscaler_.ReadyFor(s);
 		// The game's upscaler gets its memory back when it is really wanted, not while a helper restarts for another network.
 		if (!*s.for_upscaler && upscaler_.GameMemory().Away() && Upscale::GameUpscales(upscaler_.Session().Now(), f.chosen)) upscaler_.GiveGameMemoryBack();
 	}
@@ -296,7 +298,7 @@ bool Frames::LastPassCanTake(const Frame& s) {
 	if (ours && whole && Admit(run) == Admission::Takes) run.in_window = OurTurn(); // (the frame keeps the answer: Decide)
 	if (ours && whole && upscaler_.Ask(s, run) == Admission::Takes) {
 		render_size_.EndRefusals();
-		return true;
+		return upscaler_.ReadyFor(s);
 	}
 	if (ours || !title_.Verified()) {
 		render_size_.EndRefusals();

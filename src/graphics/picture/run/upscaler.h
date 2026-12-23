@@ -34,6 +34,7 @@
 #include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/picture/upscale/imageLayout.h"
+#include "graphics/picture/upscale/networkSize.h"
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "graphics/picture/upscale/sharedImages.h"
@@ -54,6 +55,9 @@ public:
 	[[nodiscard]] const Upscale::Pipelining& Pipelining() const { return pipelining_; }
 	// RECORD: whether the upscaler takes a frame, and where none runs and one may, its start.
 	Adapters::Admission Ask(const Adapters::CapturedFrame& frame, const Adapters::AdmissionFacts& facts);
+	// RECORD, the frames' lock held, of a frame that it takes and that fits: whether its network is for the frame's size. False: it is built for it first
+	// (upscale/networkSize.h), and this frame goes without.
+	bool                ReadyFor(const Adapters::CapturedFrame& frame);
 	void                AskStop() { session_.AskStop(); } // it goes once no frame of it is owed, and with it its memory
 	void                BeginHistory() { history_begins_.store(true); } // the next frame builds on none before it
 	bool                TakeHistoryBegins() { return history_begins_.exchange(false); }
@@ -109,6 +113,7 @@ public:
 
 	// ---- What the player is told ----
 	[[nodiscard]] float LastMs() const { return last_ms_.load(); } // of the last frame, on the GPU
+	[[nodiscard]] bool  SizeMoves() const { return sizes_.InVain() && Upscale::Of(session_.Now().kind).per_size; } // too fast for a network that is for one size
 	[[nodiscard]] std::string TierNote() const { return tier_.Note(); } // which shader set FSR 4 took (Upscale::TierNote)
 
 private:
@@ -122,7 +127,7 @@ private:
 	void                               BroughtBack(long mib);
 	[[nodiscard]] bool                 GameMemoryFits() const;
 	bool                               SetUp(const Adapters::CapturedFrame& s);
-	[[nodiscard]] Upscale::FrameNumbers TrialOf(Adapters::CapturedFrame s, const Upscale::LayoutFacts& facts) const;
+	[[nodiscard]] Upscale::FrameNumbers TrialOf(Adapters::CapturedFrame s) const;
 	bool                               SetUpStaging(uint64_t bytes);
 
 	Title&          title_;
@@ -148,6 +153,7 @@ private:
 	Upscale::TierNote         tier_;
 	Upscale::Session          session_;
 	Upscale::FitPolicy        fit_;
+	Upscale::SizeChanges      sizes_; // RECORD's
 	Memory::LentMemory        game_memory_;
 	struct {
 		Control::UpscalerKind upscaler = Control::UpscalerKind::Game;

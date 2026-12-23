@@ -53,6 +53,8 @@ Control::UpscalerFacts Notices::Facts() {
 	f.gpu_stuck    = upscaler_.Session().GpuStuckTwice();
 	f.files_missing = f.start_failed && Upscale::Of(up).server == Upscale::Server::Helper && !Upscale::HelperSetUp(paths);
 	f.runs         = Upscale::IsUp(run);
+	f.size_moves   = upscaler_.SizeMoves();
+	f.build_seconds = upscaler_.Session().BuildsForSec();
 	f.pssr         = title_.PssrRoute();
 	if (f.pssr) {
 		const auto now         = frames_.Packets().Now();

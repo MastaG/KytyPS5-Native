@@ -164,7 +164,8 @@ Rules, checked by `picture_rules_tests` (what still breaks them is listed in `te
 6. A decision has a test that needs no GPU, no game and no helper program.
 
 Threads. RECORD translates or scans the game's commands; MARK reports the GPU's end marks; PRESENT shows pictures; each stage has one thread of its own.
-A start of the upscaler has another, on which its server also builds its network, for a trial frame; and while it runs a third looks every 250 ms whether the
+A start of the upscaler has another, on which its server also builds its network, for a trial frame, and so has a network that is built again because it is for one
+size (`upscale/networkSize.h`): no frame of the game's is let in meanwhile, so none stands at its gate for it; and while it runs a third looks every 250 ms whether the
 system has too little memory left for it, and until it is known which shader set HLX FSR 4 has taken. Where packets of PSSR lead to it, a fourth reads twice a
 second whether there is room for a start, as long as one may come.
 RECORD, MARK and PRESENT never wait, allocate GPU memory, read files or start programs; what a frame generator needs of that is an errand of its stage's

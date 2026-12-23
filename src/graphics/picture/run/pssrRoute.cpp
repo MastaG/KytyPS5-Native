@@ -53,6 +53,7 @@ bool Frames::LiveFovWanted() {
 Pssr::Reason Frames::PacketsClosed(uint32_t render_h) const {
 	const auto run = upscaler_.Session().Now();
 	if (run.failed != Upscale::FailedAt::None || Upscale::StopAhead(run)) return Pssr::Reason::Unavailable;
+	if (run.phase == Upscale::Phase::Building) return Pssr::Reason::Layout;
 	if (!Upscale::MayStart(run) || !title_.Switches().helper.room_guard) return Pssr::Reason::None; // (it starts only with room for it)
 	const auto now = choices_.Now();
 	return upscaler_.RoomSeen(now.upscaler, static_cast<int>(render_h), Control::TargetLines(now)) ? Pssr::Reason::None : Pssr::Reason::Memory;
@@ -86,6 +87,7 @@ Pssr::Reason Frames::UpscalePacket(const Pssr::Arrival& p, uint64_t packet, uint
 		upscaler_.BeginHistory();
 		return Reason::Layout;
 	}
+	if (!upscaler_.ReadyFor(*s)) return Reason::Layout;
 	if ((choices_.Offered() || emulator_.pssr_session().on) && Insert(s, p.compute_ring, false, out)) {
 		packets_.HandedOver(step);
 		return Reason::None;

@@ -72,6 +72,7 @@ Upscaler::Upscaler(Title& title, Choices& choices, Guides& guides, OwnPage& page
                 .images      = images_,
                 .fsr31_start = [this] { return fsr31_.Start(); },
                 .fsr31_join  = [this](double seconds) { return fsr31_.Join(seconds); },
+                .network_new = [this] { BeginHistory(); },
                 .images_gone = [this] { ImagesGone(); },
                 .memory_back = [this](long mib) { BroughtBack(mib); },
                 .wake_worker = std::move(wake_worker)},
@@ -89,6 +90,18 @@ Admission Upscaler::Ask(const CapturedFrame& frame, const AdmissionFacts& facts)
 	// (on a thread of its own: an allocation on the translator could wait behind GPU work that waits for the commands it still owes)
 	if (answer == Admission::Starts) (void)session_.Start([this] { return Chosen(); }, [this, copy = frame] { return MakeRoom(copy) && SetUp(copy); });
 	return answer;
+}
+bool Upscaler::ReadyFor(const CapturedFrame& frame) {
+	const auto built = session_.BuiltFor();
+	if (!built) return true;
+	const Upscale::FrameNumbers n = TrialOf(frame);
+	const Upscale::NetworkSize  size {n.render, n.output};
+	if (size == *built) {
+		sizes_.Taken();
+		return true;
+	}
+	if (sizes_.Due(size, MonoSec())) session_.AskBuild(n);
+	return false;
 }
 void Upscaler::TooSmallFor(const FrameFit::TooSmall& frame) {
 	if (Upscale::StopAhead(session_.Now())) return;
@@ -222,11 +235,11 @@ void Upscaler::Sharpen(Upscale::FrameNumbers& n) const {
 	n.sharpen   = sharp > 0 ? 1u : 0u;
 	n.sharpness = static_cast<float>(sharp) / 10.0f;
 }
-// The start's trial: this frame's numbers, as the server will get the first real one's.
-Upscale::FrameNumbers Upscaler::TrialOf(CapturedFrame s, const Upscale::LayoutFacts& facts) const {
+// For a trial: this frame's numbers, as the server will get the first real one's.
+Upscale::FrameNumbers Upscaler::TrialOf(CapturedFrame s) const {
 	SetExtents(s);
 	Upscale::FrameNumbers n = NumbersOf(s);
-	if (facts.before_last_pass) n.output = {layout_.region[kOutput].w, layout_.region[kOutput].h}; // (its TAA's output is as small as the scene)
+	if (choices_.UpscalesAtLastPass()) n.output = {layout_.region[kOutput].w, layout_.region[kOutput].h}; // (its TAA's output is as small as the scene)
 	n.reset = 1u;
 	Sharpen(n);
 	(void)Upscale::UsableNumbers().Mend(n);
@@ -254,7 +267,7 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 		                               : session_.Connect({.layout       = layout,
 		                                                   .create_flags = [this, flags = facts.packet ? s.pssr_flags : 0u] { return CreateFlags(flags); },
 		                                                   .pipelining   = !facts.packet,
-			                                                   .trial        = TrialOf(s, facts)});
+			                                                   .trial        = TrialOf(s)});
 		if (!images) {
 			LogJson("{\"event\":\"error\",\"what\":\"hlx server\",\"bytes\":%llu}", static_cast<unsigned long long>(bytes));
 			return false;
@@ -335,7 +348,8 @@ void Upscaler::WatchRun(uint32_t run) {
 	for (;;) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(250)); // (memory/pressure.h)
 		const auto session = session_.Now();
-		if (session.generation != run || (session.phase != Upscale::Phase::Starting && session.phase != Upscale::Phase::Running)) return;
+		if (session.generation != run) return;
+		if (session.phase != Upscale::Phase::Starting && session.phase != Upscale::Phase::Running && session.phase != Upscale::Phase::Building) return;
 		const bool reads_on = tier_.Look(MonoSec());
 		if (!guards) {
 			if (!reads_on) return;

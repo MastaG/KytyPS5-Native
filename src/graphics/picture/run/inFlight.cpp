@@ -88,6 +88,7 @@ void InFlight::Owe(const std::shared_ptr<const CapturedFrame>& s) {
 
 void InFlight::BetweenFrames() {
 	upscaler_.Session().StopWhenDrained(images_use_);
+	upscaler_.Session().BuildWhenServed(images_use_);
 }
 Upscale::Way InFlight::WayOfFrame() const {
 	const auto mode = choices_.Mode();

@@ -22,6 +22,11 @@ public:
 	UpscalerAnswer NotYet(std::string why) const { return Runs("no upscaler yet", std::move(why), Lasts::Starts); }
 	// Both routes: the upscaler's program is gone, or was never there. Nothing: it is there, or on its way.
 	std::optional<UpscalerAnswer> Gone() const;
+	// Both routes: it runs, and not at the size the game renders at now.
+	std::optional<UpscalerAnswer> OtherSize() const {
+		if (f_.size_moves) return Instead(kSizeMoves, Lasts::Waits);
+		return f_.build_seconds >= kLastsSeconds ? std::optional(Instead(kNewSize, Lasts::Waits)) : std::nullopt;
+	}
 	// It runs, but as another one.
 	UpscalerAnswer AsStandIn() const {
 		return StandIn() ? Runs(UpscalerName(Upscale::Of(f_.stood_in_for).stand_in), kNotInTheFiles, Lasts::Until) : a_;
@@ -74,6 +79,7 @@ UpscalerAnswer WithPssr(const UpscalerFacts& f) {
 	if (p.unwritten_ms < 0) return answer.NotYet(kFirstScene);
 	if (static_cast<double>(p.unwritten_ms) >= kLastsSeconds * 1000) return answer.Nothing("it can't use this game's PSSR picture");
 	if (!plain && p.taken == 0) return answer.NotYet("");
+	if (const auto other = answer.OtherSize()) return *other;
 	if (plain && std::strcmp(p.plain_reason, "starting") == 0) return answer.Instead("", Lasts::Starts);
 	return lasts ? PlainScaling(answer, p.plain_reason) : answer.AsStandIn();
 }
@@ -96,6 +102,7 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 	}
 	if (f.jitter_refused || f.images_refused) return answer.Instead(kUnusable, Lasts::Waits);
 	if (f.calibrating()) return answer.Instead(f.calibration_waits ? kWaitsForMemory : kLearnsPicture, Lasts::Waits);
+	if (const auto other = answer.OtherSize()) return *other;
 	return f.runs ? answer.AsStandIn() : answer.Instead("", Lasts::Starts);
 }
 } // namespace

@@ -7,6 +7,7 @@
 #include <thread>
 #include <utility>
 
+#include "graphics/picture/memory/keptForGpu.h"
 #include "graphics/picture/memory/systemMemory.h"
 
 namespace Picture::Upscale {
@@ -86,7 +87,7 @@ void Session::FrameFailed(bool no_room) {
 }
 
 HelperLink* Session::Link() {
-	return ImagesThere() ? link_.get() : nullptr;
+	return ImagesThere() && !at_work_.load(std::memory_order_acquire) ? link_.get() : nullptr;
 }
 
 // ---- Start ----
@@ -146,7 +147,7 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 		std::lock_guard lock(mutex_);
 		runs_ = {answer.runs, answer.runs_why};
 	}
-	const auto images = answer.end == LayoutEnd::Ok ? parts_.images.Import(std::move(answer.images), plan.layout, asks.early_release) : std::nullopt;
+	const auto images = answer.end == LayoutEnd::Ok ? parts_.images.Import(std::move(answer.images), plan.layout, asks.early_release, Of(a.kind).per_size) : std::nullopt;
 	if (!images) {
 		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"%s\",\"errno\":%d,\"status\":%d,\"connect_ms\":%.0f,\"layout_ms\":%.0f,\"limit_ms\":%d}",
 		        answer.end == LayoutEnd::Ok ? "import" : Name(answer.end), answer.err, answer.status, Ms(a.began, connected), Ms(connected, replied), kLayoutMs);
@@ -154,7 +155,8 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 	}
 	LogJson("{\"event\":\"hlx_connected\",\"process\":\"%s\",\"flags\":\"0x%x\",\"runs\":\"%s\",\"connect_ms\":%.0f,\"layout_ms\":%.0f,\"import_ms\":%.0f}",
 	        ProcessName(child_.pid).c_str(), flags, RunsName(answer.runs), Ms(a.began, connected), Ms(connected, replied), Ms(replied, MonoSec()));
-	if (!Now().stop_asked && !TryOut(plan, a)) { // (no frame comes to one that is to be stopped)
+	trial_ms_ = plan.trial_ms;
+	if (!Now().stop_asked && !TryOut(plan.trial, plan.trial_ms, "hlx_start_failed", &a.ends_ms)) { // (no frame comes to one that is to be stopped)
 		(void)parts_.images.Drop();
 		return std::nullopt;
 	}
@@ -163,20 +165,22 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 	return images;
 }
 
-// The server builds its network for the first frame it gets. That was one of the game's, which stood still meanwhile: 0.2 to 0.4 s, up to 3.9 s in a busy system.
-bool Session::TryOut(const StartPlan& plan, Attempt& a) {
-	const auto&       numbers = plan.trial;
-	const FrameAnswer t       = link_->Trial(numbers, plan.trial_ms);
+// The server builds its network for the first frame it gets, and where that is for one size for the first in another. That was one of the game's, which stood still
+// meanwhile: 0.2 to 0.4 s, up to 3.9 s in a busy system.
+bool Session::TryOut(const FrameNumbers& numbers, int limit_ms, const char* what, int* ends_ms) {
+	const Kind        kind = Now().kind;
+	const FrameAnswer t    = link_->Trial(numbers, limit_ms);
 	if (t.end == FrameEnd::Ok) {
-		LogJson("{\"event\":\"hlx_trial\",\"backend\":%d,\"ms\":%.0f,\"gpu_ms\":%.1f,\"render\":[%u,%u],\"output\":[%u,%u]}", static_cast<int>(Of(a.kind).backend),
+		if (Of(kind).per_size) built_for_.store(NetworkSize {numbers.render, numbers.output}.Packed(), std::memory_order_release);
+		LogJson("{\"event\":\"hlx_trial\",\"backend\":%d,\"ms\":%.0f,\"gpu_ms\":%.1f,\"render\":[%u,%u],\"output\":[%u,%u]}", static_cast<int>(Of(kind).backend),
 		        t.waited_ms, static_cast<double>(t.gpu_ms), numbers.render.w, numbers.render.h, numbers.output.w, numbers.output.h);
 		return true;
 	}
-	LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"trial_%s\",\"errno\":%d,\"status\":%d,\"ms\":%.0f,\"limit_ms\":%d}", Name(t.end), t.err, t.status, t.waited_ms,
+	LogJson("{\"event\":\"%s\",\"why\":\"trial_%s\",\"errno\":%d,\"status\":%d,\"ms\":%.0f,\"limit_ms\":%d}", what, Name(t.end), t.err, t.status, t.waited_ms,
 	        t.limit_ms);
 	if (t.NoRoom()) RefuseForMemory();
 	// One that is late gets the time to finish what it builds: HLX FSR 4 leaves out for good the shader set at which it was once killed (hlxSkipNote.h).
-	a.ends_ms = t.end == FrameEnd::Timeout ? static_cast<int>(kEndSec * 1e3) : kEndingMs;
+	*ends_ms = t.end == FrameEnd::Timeout ? static_cast<int>(kEndSec * 1e3) : kEndingMs;
 	return false;
 }
 
@@ -205,6 +209,7 @@ OwnedFd Session::Reach(Attempt& a) {
 // Leaves nothing of a start that failed; of the images there is nothing (SharedImages::Import, or TryConnect).
 void Session::Abandon(const Attempt& a) {
 	link_.reset();
+	built_for_.store(0);
 	if (Of(a.kind).server == Server::Here) (void)parts_.fsr31_join(kEndSec);
 	NoteEnd(StopHelper(&child_, a.ends_ms), true);
 }
@@ -215,6 +220,54 @@ void Session::NoteEnd(const HelperEnd& end, bool failed) {
 	if (!end.known || (!failed && end.status == 0)) return;
 	LogJson("{\"event\":\"hlx_ended\",\"exit_code\":%d,\"signal\":%d}", end.ExitCode(), end.Signal());
 	if (EndedForMemory(end.status)) RefuseForMemory();
+}
+
+// ---- Another size ----
+
+void Session::AskBuild(const FrameNumbers& numbers) {
+	{
+		std::lock_guard lock(mutex_);
+		if (Step(machine_, Event::BuildAsked) != Act::CloseAdmission) return;
+		to_build_ = numbers;
+		build_asked_.store(MonoSec());
+		phase_.store(machine_.phase, std::memory_order_release);
+	}
+	parts_.wake_worker();
+}
+
+void Session::BuildWhenServed(const std::function<ImageUse()>& use) {
+	if (!Builds()) return;
+	FrameNumbers numbers;
+	bool         stop = false;
+	{
+		std::lock_guard lock(mutex_);
+		if (!to_build_) return; // (a thread is at it)
+		numbers = *to_build_;
+		stop    = machine_.stop_asked;
+	}
+	const bool ready = use() != ImageUse::Frames && parts_.images.Idle();
+	if (!ready && !stop && BuildsForSec() <= Memory::kMarkSec) return;
+	{
+		std::lock_guard lock(mutex_);
+		to_build_.reset();
+	}
+	if (stop) {
+		(void)Tell(Event::BuildDone); // (the stop follows, and waits for what is owed itself)
+	} else if (!ready) {
+		LogJson("{\"event\":\"hlx_build_failed\",\"why\":\"a lost end mark\"}");
+		(void)Tell(Event::BuildFailed);
+	} else {
+		at_work_.store(true, std::memory_order_release);
+		std::thread([this, numbers] { Build(numbers); }).detach();
+	}
+}
+
+void Session::Build(const FrameNumbers& numbers) {
+	int        ends_ms = 0; // (a stop gives it as long as it can take)
+	const bool done    = TryOut(numbers, trial_ms_, "hlx_build_failed", &ends_ms);
+	if (done) parts_.network_new();
+	at_work_.store(false, std::memory_order_release); // (before the word that lets the worker, and the frames, go on)
+	(void)Tell(done ? Event::BuildDone : Event::BuildFailed);
 }
 
 // ---- Stop ----
@@ -251,6 +304,7 @@ void Session::Stop(bool keep_images) {
 	const auto before = Memory::ReadSystemMemory(false);
 	bool       whole  = link_ != nullptr && ServedInARow() != 0; // (else its server has gone already, or was not whole)
 	link_.reset(); // (the server ends on it)
+	built_for_.store(0);
 	if (keep_images) {
 		parts_.images.Keep();
 		whole = false;

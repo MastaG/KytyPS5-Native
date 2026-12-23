@@ -390,8 +390,10 @@ struct OpenStage { // (as Stage::Start leaves it)
 };
 template struct OpenStageOutput<&Stage::output_>;
 template struct OpenStage<&Stage::grant_, &Stage::guides_wanted_>;
-template <auto Of, auto Phase>
+void NetworkOf(Upscale::Session&, Upscale::NetworkSize size);
+template <auto Of, auto Phase, auto BuiltFor>
 struct OpenSession {
+	friend void NetworkOf(Upscale::Session& s, Upscale::NetworkSize size) { (s.*BuiltFor).store(size.Packed()); }
 	friend void MakeRunning(Upscale::Session& s) {
 		(s.*Of).phase  = Upscale::Phase::Running;
 		(s.*Of).failed = Upscale::FailedAt::None;
@@ -445,7 +447,7 @@ struct OpenInFlight {
 template struct OpenInFlight<&InFlight::BetweenFrames, &InFlight::WayOfFrame>;
 template struct OpenTitle<&Picture::Run::Title::last_pass_>;
 template struct OpenLentMemory<&LentMemory::state_>;
-template struct OpenSession<&Upscale::Session::machine_, &Upscale::Session::phase_>;
+template struct OpenSession<&Upscale::Session::machine_, &Upscale::Session::phase_, &Upscale::Session::built_for_>;
 template struct OpenFrameWorker<&Upscale::FrameWorker::Take, &Upscale::FrameWorker::Open>;
 template struct OpenFitPolicy<&FitPolicy::misses_>;
 
@@ -516,6 +518,13 @@ inline void HelperIsUp() {
 	}
 	WantMarks(SharedOf(NU::g_run.upscaler));
 	MakeRunning(NU::g_run.upscaler.Session());
+}
+// The network is for this size alone, as after a trial with such an upscaler; one that was asked for has been built. (Its start gets no further than the images here.)
+inline void NetworkIsFor(Picture::Size render, Picture::Size output) {
+	auto& session = NU::g_run.upscaler.Session();
+	Line("  the network is built for %ux%u to %ux%u; one was asked for: %s", render.w, render.h, output.w, output.h, YesNo(session.Builds()));
+	NetworkOf(session, {render, output});
+	MakeRunning(session);
 }
 // The proof that the GPU is done with the upscaler's images (upscale/sharedImages.h): work that uses them is noted, and ends with a mark of the translator's, which
 // goes by the boundary's fields (frame_ledger_hooks_tests). In every case, whatever its way.

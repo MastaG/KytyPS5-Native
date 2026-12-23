@@ -19,6 +19,8 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include "fakeBoard.h"
@@ -456,6 +458,57 @@ PICTURE_TEST(RunTriesTheUpscalerFirst) {
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && session.Now().no_room && FakeBoard::g_images == 0);
 	CHECK(FakeBoard::g_server.ended == FakeBoard::g_server.started);
 	FakeBoard::g_server.trial_status = 0;
+}
+
+// HLX DLSS makes its network for one size, and the game changes its own in play. The frame of another size goes without, as those after it, and none of them has a
+// gate; its network is built meanwhile, once, and then the frames are taken again. Somebody else's helper stands for the program.
+PICTURE_TEST(RunBuildsWhileTheGameGoesOn) {
+	const std::string path = "/tmp/kyty-run-tests-" + std::to_string(getpid()) + ".sock";
+	const OwnedFd     listens(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
+	sockaddr_un       at {};
+	at.sun_family = AF_UNIX;
+	std::strncpy(at.sun_path, path.c_str(), sizeof(at.sun_path) - 1);
+	unlink(path.c_str());
+	CHECK(bind(listens.Get(), reinterpret_cast<sockaddr*>(&at), sizeof(at)) == 0 && listen(listens.Get(), 1) == 0);
+	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_HLX_SOCKET", path}}, "PPSA01341");
+	auto& session = run.upscaler.Session();
+	Proves(run);
+	FakeBoard::g_server.frames.clear();
+	run.changes.Apply({.upscaler = UpscalerKind::HlxDlss});
+	run.frames.StartWorker();
+	CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()}) == Adapters::Admission::Starts);
+	FakeBoard::g_server.started++;
+	std::thread server([&] { FakeBoard::Serve(OwnedFd(accept(listens.Get(), nullptr, nullptr))); });
+	CHECK(Soon([&] { return session.Running(); }) && FakeBoard::g_server.Frames().size() == 1);
+	const auto of_size = [](uint32_t w, uint32_t h) {
+		auto s     = TaaFrame();
+		s.n.render = {w, h};
+		return s;
+	};
+	(void)run.upscaler.TakeHistoryBegins();
+	CHECK(run.upscaler.ReadyFor(TaaFrame()) && session.Running());
+
+	FakeBoard::g_server.holds_trial = true;
+	CHECK(!run.upscaler.ReadyFor(of_size(1920, 1080)) && !session.Running() && session.Builds() && !run.frames.StageFacts().upscaler_ahead);
+	CHECK(run.upscaler.Images().region[Adapters::kColor].w != 0); // (frames that are owed still work with them)
+	CHECK(Soon([] { return FakeBoard::g_server.Frames().size() == 2; }));
+	CHECK(run.upscaler.Ask(of_size(1920, 1080), {.chosen = true, .checked = true, .run = session.Now()}) == Adapters::Admission::No);
+	CHECK(RowOfUpscaler(run).empty()); // (it is not worth a word yet)
+	FakeBoard::g_server.holds_trial = false;
+	CHECK(Soon([&] { return session.Running(); }) && run.upscaler.TakeHistoryBegins());
+	const auto built = FakeBoard::g_server.Frames().back();
+	CHECK(built.id == 0 && built.rw == 1920 && built.rh == 1080 && built.reset == 1 && built.backend == Upscale::Wire::kBackendHlxDlss);
+	CHECK(run.upscaler.ReadyFor(of_size(1920, 1080)) && !run.upscaler.SizeMoves());
+
+	CHECK(!run.upscaler.ReadyFor(TaaFrame())); // back after one frame: once more at once, and then not any more
+	CHECK(Soon([&] { return session.Running(); }) && FakeBoard::g_server.Frames().size() == 3);
+	for (uint32_t i = 0; i < 20; i++) CHECK(!run.upscaler.ReadyFor(of_size(1000 + 8 * i, 600)) && session.Running());
+	CHECK(run.upscaler.SizeMoves() && FakeBoard::g_server.Frames().size() == 3);
+	CHECK(RowOfUpscaler(run) == std::string("Game's own: ") + Control::kSizeMoves);
+	run.changes.Apply({.upscaler = UpscalerKind::Game});
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Off; }));
+	server.join();
+	unlink(path.c_str());
 }
 
 // Dumps beside an upscaler: its start makes the buffer for them, and a frame that was copied there becomes files. Without the buffer the log says why there are none.

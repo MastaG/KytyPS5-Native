@@ -427,7 +427,7 @@ bool StartHelperThat(FakeSession& f, const char* does) {
 // The worker's next look, once what is still there may go.
 void StopNow(FakeSession& f) {
 	g_now = Picture::MonoSec() + 2;
-	Picture::MonoSetSource([] { return g_now; });
+	Picture::MonoSetSource([] { return g_now.load(); });
 	f.session.StopWhenDrained(kNothingOwed);
 }
 } // namespace
@@ -616,4 +616,156 @@ PICTURE_TEST(RunExternalHelper) {
 	g_now += 2;
 	f.session.StopWhenDrained(kNothingOwed);
 	CHECK(Is(f.session, Phase::Off) && Notes::The().Take() == "wake, unmap 6, images gone, join, hlx_stopped");
+}
+
+// ---- Another size ----
+namespace {
+constexpr FrameNumbers At(uint32_t w, uint32_t h) {
+	FrameNumbers n;
+	n.render = {w, h}, n.output = {2560, 1440}, n.reset = 1;
+	return n;
+}
+struct Dlss { // HLX DLSS, whose network is for one size
+	Dlss(): f(Paths()) { CHECK(f.Start(FakeServer::Accepts(), Kind::HlxDlss)), Notes::The().Take(); }
+	static HelperPaths Paths() {
+		HelperPaths p;
+		p.external_socket = SocketPath();
+		return p;
+	}
+	void Turn(ImageUse use = ImageUse::None) {
+		f.session.StopWhenDrained([use] { return use; });
+		f.session.BuildWhenServed([use] { return use; });
+	}
+	void Passed(uint64_t id) { *f.page.Table(Picture::Gpu::SetId::ImagesDone, static_cast<uint32_t>(id % Picture::Gpu::kSlots)) = static_cast<uint32_t>(id); } // (the GPU)
+	FakeSession f;
+};
+} // namespace
+
+// A frame comes in another size than the network's. No frame is let in until it has been built for that one: with none of the game's waiting, after those let in
+// before were served, and once the GPU has read the last picture, into which the server draws then.
+PICTURE_TEST(RunBuildsForAnotherSize) {
+	Dlss  d;
+	auto& s = d.f.session;
+	CHECK(s.BuiltFor() == NetworkSize({1280, 720}, {2560, 1440}) && s.BuildsForSec() == 0);
+	d.f.images.Note(ImageWork::Frame, 7);
+	s.AskBuild(At(1600, 900));
+	CHECK(Is(s, Phase::Building) && s.ImagesThere() && s.Link() != nullptr && Notes::The().Take() == "wake"); // (for the frames that are owed)
+	CHECK(!Busy(s.Now(), true) && IsUp(s.Now()) && !StopAhead(s.Now()));                                      // frame generation keeps its memory
+	s.AskBuild(At(640, 360)); // one at a time
+	d.Turn(ImageUse::Frames);
+	d.Turn();
+	CHECK(s.Link() != nullptr && d.f.server->Nothing());
+	d.Passed(7);
+	d.Turn();
+	CHECK(s.Link() == nullptr); // the thread that builds has it
+	const auto trial = d.f.server->Take<Wire::WireFrame>(nullptr, 0);
+	CHECK(trial.id == 0 && trial.rw == 1600 && trial.rh == 900 && trial.reset == 1);
+	d.Turn();
+	g_now += 3;
+	CHECK(Is(s, Phase::Building) && s.BuildsForSec() == 3 && s.Link() == nullptr);
+	d.f.server->Done(0);
+	CHECK(Soon([&] { return Is(s, Phase::Running); }) && s.Link() != nullptr && s.BuiltFor() == NetworkSize({1600, 900}, {2560, 1440}));
+	CHECK(Notes::The().Take() == "hlx_trial, network new" && s.BuildsForSec() == 0);
+	s.AskBuild(At(1280, 720)); // and again
+	d.Turn();
+	CHECK(d.f.server->Take<Wire::WireFrame>(nullptr, 0).rw == 1280);
+	d.f.server->Done(0);
+	CHECK(Soon([&] { return Is(s, Phase::Running); }));
+	s.AskStop();
+	g_now += 2;
+	d.Turn();
+	CHECK(Is(s, Phase::Off) && !s.BuiltFor());
+
+	FakeSession other; // (Kyty's own FSR 3.1 takes every size)
+	CHECK(other.Start() && !other.session.BuiltFor());
+}
+
+// What can come between: a stop before it begins and while it builds, a frame that fails before it, one that cannot be built, an end mark that never comes.
+PICTURE_TEST(RunBuildEndsOtherwise) {
+	const auto ends = [](Dlss& d) { // the stop that follows
+		g_now += 2;
+		d.Turn();
+		CHECK(!d.f.session.BuiltFor());
+		return d.f.session.Now();
+	};
+	{
+		Dlss d;
+		d.f.session.AskBuild(At(1600, 900));
+		d.f.session.AskStop();
+		d.Turn(ImageUse::Frames);
+		CHECK(Is(d.f.session, Phase::Draining) && d.f.session.Link() != nullptr && d.f.server->Nothing()); // (they are served still)
+		CHECK(ends(d).phase == Phase::Off);
+	}
+	{
+		Dlss d;
+		d.f.session.AskBuild(At(1600, 900));
+		d.Turn();
+		(void)d.f.server->Take<Wire::WireFrame>(nullptr, 0);
+		d.f.session.AskStop();
+		CHECK(!d.f.session.GiveWay(d.f.session.Now().generation) && Is(d.f.session, Phase::Building)); // (asked again when it has been built)
+		d.f.server->Done(0);
+		CHECK(Soon([&] { return Is(d.f.session, Phase::Draining); }) && ends(d).phase == Phase::Off);
+	}
+	{
+		Dlss d;
+		d.f.session.AskBuild(At(1600, 900));
+		d.f.session.FrameFailed();
+		CHECK(Is(d.f.session, Phase::Draining, FailedAt::Frame) && d.f.server->Nothing());
+		const auto m = ends(d);
+		CHECK(m.phase == Phase::Failed && m.failed == FailedAt::Frame && !m.no_room);
+	}
+	{
+		Dlss d;
+		d.f.session.AskBuild(At(1600, 900));
+		d.Turn();
+		(void)d.f.server->Take<Wire::WireFrame>(nullptr, 0);
+		d.f.server->Done(0, Wire::kStatusNoRoom);
+		CHECK(Soon([&] { return Is(d.f.session, Phase::Draining, FailedAt::Frame); }) && Notes::The().Count("hlx_build_failed") == 1);
+		const auto m = ends(d);
+		CHECK(m.phase == Phase::Failed && m.no_room);
+	}
+	{
+		Dlss d;
+		d.f.images.Note(ImageWork::Frame, 7);
+		d.f.session.AskBuild(At(1600, 900));
+		g_now += 30;
+		d.Turn();
+		CHECK(Is(d.f.session, Phase::Building));
+		g_now += 1;
+		d.Turn();
+		CHECK(Is(d.f.session, Phase::Draining, FailedAt::Frame) && d.f.server->Nothing());
+		CHECK(g_line_of["hlx_build_failed"] == "{\"event\":\"hlx_build_failed\",\"why\":\"a lost end mark\"}");
+	}
+}
+
+PICTURE_TEST(NetworkSizeRule) {
+	constexpr NetworkSize kA {{1920, 1080}, {3840, 2160}}, kB {{1600, 900}, {3840, 2160}};
+	CHECK(NetworkSize::Of(kA.Packed()) == kA && NetworkSize::Of(kB.Packed()) == kB && NetworkSize {}.Packed() == 0);
+	SizeChanges c;
+	const auto  serves = [&c](int frames) {
+        for (int i = 0; i < frames; i++) c.Taken();
+	};
+	double now = 100;
+	for (int i = 0; i < 20; i++) { // a size that lasts for a second and more is built for at once
+		CHECK(c.Due(i % 2 == 0 ? kA : kB, now++) && !c.InVain());
+		serves(SizeChanges::kWorthIt);
+	}
+	CHECK(c.Due(kA, now)); // one that does not: once more at once, then only after it has lasted, longer each time
+	serves(SizeChanges::kWorthIt - 1);
+	CHECK(c.Due(kB, now) && !c.InVain());
+	for (const double wait: {0.5, 1.0, 2.0, 4.0, 8.0, 8.0, 8.0}) {
+		CHECK(!c.Due(kA, now) && c.InVain());
+		now += wait / 2;
+		CHECK(!c.Due(kB, now)); // (another one again: from the start)
+		now += wait - 0.01;
+		CHECK(!c.Due(kB, now));
+		now += 0.02;
+		CHECK(c.Due(kB, now));
+		serves(5);
+	}
+	int builds = 0;
+	for (int i = 0; i < 6000; i++) builds += c.Due({{1000u + static_cast<uint32_t>(i % 7), 900}, {3840, 2160}}, now += 0.016) ? 1 : 0; // never the same twice
+	CHECK(builds == 0 && c.InVain());
+	serves(SizeChanges::kWorthIt);
+	CHECK(!c.InVain() && c.Due(kA, now) && !c.InVain());
 }
