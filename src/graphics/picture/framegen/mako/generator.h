@@ -64,8 +64,7 @@ public:
 	// Step 3, with `output` (storage usage, same extent) in GENERAL: records the generated frame into it and adds what the submission
 	// waits for to `submit`.
 	virtual void RecordOutput(vk::CommandBuffer command, const FrameRef& output, Libs::Graphics::SubmitInfo* submit) = 0;
-	// The presenter's tick of a submission that used the generator's images (they are freed only after it; after a failure, by this call or by
-	// Schedule).
+	// The presenter's tick of a submission that used the generator's images (they are freed only after it).
 	virtual void Submitted(uint64_t tick) = 0;
 
 	// The dynamic cadence, in place of steps 1 to 3, only of one that CanDynamic: guides are taken when a real frame is queued (TakeGuides,
@@ -79,9 +78,10 @@ public:
 };
 
 // MAKO FG's own program. It needs only the two real frames and the time between them: no depth, motion vectors or HUD-less frame, so
-// it works for titles without a frame-generation profile. 2x only. Nothing is started before the first real frame.
+// it works for titles without a frame-generation profile. 2x only. The program is started at once, and a context opened with the first real
+// frame, as errands; so is what follows a change of the frames' size, and the end.
 [[nodiscard]] std::unique_ptr<Generator> MakeProgram(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler,
-                                                     ProgramSettings settings);
+                                                     Errands& errands, ProgramSettings settings);
 // Kyty's runtime for MAKO FG's model. What Kyty supplies instead of MAKO's private stages: the motion (optical flow between the frames,
 // or the title's motion vectors) with the title's depth, so only titles whose profile gives the frame generation guides, a zero HUD
 // mask and no camera-motion model (both switch the compositor's HUD and camera paths off). It runs on Kyty's device and queue, in the

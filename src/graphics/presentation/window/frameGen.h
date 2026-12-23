@@ -29,7 +29,7 @@ public:
 	[[nodiscard]] Picture::FrameGen::Mako::Generator* Mako() const { return m_mako.get(); }
 
 	// Before the grant is read: tells the stage of a generator that has ended by itself. That ends its grant, and KeepOnly frees it, what it still
-	// has on the GPU too: of MAKO FG's program only the thread that watches it knows between two flips, and that cannot.
+	// has on the GPU too: of MAKO FG's program the threads that wait for it or watch it know between two flips, and they cannot.
 	void TellLost() const;
 	// Frees the one that was made under another grant, and tells the stage once nothing of it is left.
 	void KeepOnly(const Grant& grant);

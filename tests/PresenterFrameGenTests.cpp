@@ -248,7 +248,7 @@ struct Fake final: Generator {
 	}
 	void RecordOutputAt(vk::CommandBuffer, const FrameRef&, float) override {}
 };
-std::unique_ptr<Generator> MakeProgram(GraphicContext&, Libs::Graphics::CommandScheduler&, ProgramSettings) { return std::make_unique<Fake>(); }
+std::unique_ptr<Generator> MakeProgram(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, ProgramSettings) { return std::make_unique<Fake>(); }
 std::unique_ptr<Generator> MakeRuntime(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, const GuideSource&, RuntimeSettings) { return std::make_unique<Fake>(); }
 } // namespace Picture::FrameGen::Mako
 

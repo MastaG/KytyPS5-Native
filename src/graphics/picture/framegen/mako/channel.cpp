@@ -3,9 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
+#include <poll.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <unistd.h>
 
 namespace Picture::FrameGen::Mako {
@@ -28,13 +29,8 @@ void Channel::Close() {
 	m_fd = -1;
 }
 
-void Channel::SetReplyTimeout(int seconds) {
-	const timeval limit {seconds, 0};
-	(void)setsockopt(m_fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
-}
-
 bool Channel::Send(const Protocol::Request& request) {
-	return send(m_fd, &request, sizeof(request), MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof(request));
+	return send(m_fd, &request, sizeof(request), MSG_NOSIGNAL | MSG_DONTWAIT) == static_cast<ssize_t>(sizeof(request));
 }
 
 bool Channel::SendWithFiles(const Protocol::Request& request, std::span<const int> files) {
@@ -51,37 +47,34 @@ bool Channel::SendWithFiles(const Protocol::Request& request, std::span<const in
 	item->cmsg_type        = SCM_RIGHTS;
 	item->cmsg_len         = CMSG_LEN(bytes);
 	std::memcpy(CMSG_DATA(item), files.data(), bytes);
-	return sendmsg(m_fd, &message, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof(request));
+	return sendmsg(m_fd, &message, MSG_NOSIGNAL | MSG_DONTWAIT) == static_cast<ssize_t>(sizeof(request));
 }
 
-bool Channel::Receive(Protocol::Reply* reply) {
-	ssize_t r = 0;
-	do {
-		r = recv(m_fd, reply, sizeof(*reply), 0);
-	} while (r < 0 && errno == EINTR);
-	return r >= static_cast<ssize_t>(Protocol::kReplyHeader);
-}
-
-bool Channel::Call(const Protocol::Request& request, Protocol::Reply* reply, std::string* why) {
-	if (!Send(request) || !Receive(reply)) {
-		*why = "mako-fg-host stopped responding";
-		return false;
+Channel::Answer Channel::Receive(Protocol::Reply* reply, int wait_ms) {
+	using namespace std::chrono;
+	const auto until = steady_clock::now() + milliseconds(wait_ms);
+	pollfd     p {m_fd, POLLIN, 0};
+	for (;;) {
+		const auto left = duration_cast<milliseconds>(until - steady_clock::now()).count();
+		const int  n    = poll(&p, 1, static_cast<int>(std::max<int64_t>(left, 0)));
+		if (n > 0) break;
+		if (n == 0) return Answer::NotYet;
+		if (errno != EINTR) return Answer::Gone;
 	}
-	if (reply->failed != 0) {
-		*why = Protocol::TextOf(*reply);
-		return false;
-	}
-	return true;
+	return recv(m_fd, reply, sizeof(*reply), MSG_DONTWAIT) >= static_cast<ssize_t>(Protocol::kReplyHeader) ? Answer::There : Answer::Gone;
 }
 
-bool Channel::Finish() {
-	shutdown(m_fd, SHUT_WR);
-	char    c = 0;
-	ssize_t r = 0;
-	do {
-		r = recv(m_fd, &c, 1, 0);
-	} while (r < 0 && errno == EINTR);
-	return r >= 0;
+void Channel::StopSending() {
+	(void)shutdown(m_fd, SHUT_WR);
+}
+
+bool Channel::TheirsIsClosed() {
+	for (;;) {
+		char          c = 0;
+		const ssize_t r = recv(m_fd, &c, 1, MSG_DONTWAIT);
+		if (r == 0) return true;
+		if (r < 0 && errno != EINTR) return errno != EAGAIN;
+	}
 }
 
 } // namespace Picture::FrameGen::Mako

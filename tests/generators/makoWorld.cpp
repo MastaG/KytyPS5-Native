@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -103,7 +104,8 @@ std::string MakoWorld::Folder() {
 void MakoWorld::Begin(long fail_at) {
 	CHECK(g_world == nullptr);
 	g_world = this;
-	g_books = {};
+	std::destroy_at(&g_books);
+	std::construct_at(&g_books);
 	FakeVulkan::Restart(fail_at);
 	FakeVulkan::Prepare(m_graphics);
 }
@@ -118,21 +120,33 @@ MakoWorld::MakoWorld(OwnProgram, long fail_at) {
 	Begin(fail_at);
 	Mako::ProgramSettings settings;
 	settings.host = "stand-in";
-	m_generator   = Mako::MakeProgram(m_graphics, Scheduler(), std::move(settings));
+	m_generator   = Mako::MakeProgram(m_graphics, Scheduler(), m_errands, std::move(settings));
 }
 
 MakoWorld::~MakoWorld() {
-	m_generator.reset();
-	Settle();
+	Drop();
 	StandInProgram::Leave();
 	CHECK(g_books.held.empty());
 	g_world = nullptr;
 }
 
-void MakoWorld::Settle() {
-	for (int ms = 0; m_errands.Turn(), !m_errands.Empty(); ms++) {
-		CHECK(ms < 5000);
+void MakoWorld::Leave() {
+	m_generator.reset();
+}
+
+void MakoWorld::Turns(int n) {
+	for (; n > 0; n--) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		if (g_books.goes_on && FakeVulkan::AllSignalled()) g_books.done = g_books.tick.load();
+		m_errands.Turn();
+	}
+}
+
+void MakoWorld::Settle() {
+	m_errands.Turn();
+	for (int ms = 0; !Settled(); ms++) {
+		CHECK(ms < 5000);
+		Turns(1);
 	}
 }
 
@@ -158,9 +172,17 @@ void MakoWorld::Submit(const Libs::Graphics::SubmitInfo& submit) {
 	m_generator->Submitted(++g_books.tick);
 }
 
-// As FixedFrameGen::FlipMako drives it.
+// As FixedFrameGen::FlipMako drives it. (The program gets its context with the first real frame of a size, and the next one is its first.)
 bool MakoWorld::Fixed() {
-	if (!at_once) Settle();
+	if (at_once) return Flip();
+	Settle();
+	const bool made = Flip();
+	if (made || m_errands.Empty()) return made;
+	Settle();
+	return Flip();
+}
+
+bool MakoWorld::Flip() {
 	if (!m_generator->Ready()) return false;
 	const vk::CommandBuffer    command(reinterpret_cast<VkCommandBuffer>(0x77));
 	Libs::Graphics::SubmitInfo input, output;
@@ -192,7 +214,8 @@ bool MakoWorld::Dynamic(float phase) {
 // ---- What the runtime calls of the emulator
 namespace Libs::Graphics {
 bool CommandScheduler::IsFree(uint64_t tick) {
-	return tick <= std::max(g_books.done, g_books.tick > g_books.behind ? g_books.tick - g_books.behind : 0);
+	const uint64_t last = g_books.tick;
+	return tick <= std::max(g_books.done.load(), last > g_books.behind ? last - g_books.behind : 0);
 }
 void CommandScheduler::Wait(uint64_t tick) {
 	CHECK(tick <= g_books.tick); // else it would wait for ever
@@ -201,7 +224,7 @@ void CommandScheduler::Wait(uint64_t tick) {
 		CHECK(ms < 5000);
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
-	g_books.done = std::max(g_books.done, tick);
+	g_books.done = std::max(g_books.done.load(), tick);
 }
 } // namespace Libs::Graphics
 

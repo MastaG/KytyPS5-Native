@@ -6,6 +6,7 @@
 #include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/framegen/mako/generator.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -27,8 +28,9 @@ struct Books {
 	std::set<int> held;        // sets taken and not given back. One given back twice, or handed out while it is held, ends the test
 	uint64_t      buffer = 1;  // which guide buffer there is; 0: none
 
-	uint64_t              tick = 0, done = 0; // the last submission, and the last one known to be done
-	uint64_t              behind = 2;         // so many submissions the GPU is behind at most
+	std::atomic<uint64_t> tick {0}, done {0}; // the last submission, and the last one known to be done
+	uint64_t              behind = 2;         // so many submissions the GPU is behind at most ...
+	bool                  goes_on = true;     // ... and it has done all of them by the next look of the stage's thread
 	std::vector<uint64_t> waits;              // submissions that somebody waited for
 };
 Books&                            TheBooks();
@@ -51,6 +53,13 @@ struct MakoWorld {
 	bool Fixed();                     // one real frame at 2x. True: a generated one to show
 	bool Dynamic(float phase = 0.5f); // one at the dynamic cadence, with one picture between it and the one before
 	void Pause();
+	void Leave();         // the presenter lets go of the generator
+	void Turns(int n);    // so many looks of the stage's thread, a millisecond apart
+	bool Settled() const { return m_errands.Empty(); }
+	void Drop() { // Leave, and all that follows
+		Leave();
+		Settle();
+	}
 	void Settle(); // the stage's thread does what the generator left for it. Before each frame, if not `at_once`
 	bool at_once = false;
 
@@ -62,6 +71,7 @@ struct MakoWorld {
 
 private:
 	void           Begin(long fail_at);
+	bool           Flip();
 	Mako::FrameRef Frame();
 	void           Submit(const Libs::Graphics::SubmitInfo& submit);
 

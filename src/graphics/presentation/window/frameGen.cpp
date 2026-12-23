@@ -140,7 +140,7 @@ void Generators::MakeMako(bool dynamic) {
 		auto settings    = MakoSwitches::ReadProgramSettings();
 		settings.host    = MakoModel::HostPath();
 		settings.package = MakoModel::HostPackage();
-		m_mako           = MakoFg::MakeProgram(m_graphics, m_scheduler, std::move(settings));
+		m_mako           = MakoFg::MakeProgram(m_graphics, m_scheduler, *m_errands, std::move(settings));
 	}
 	if (dynamic && !m_mako->CanDynamic()) {
 		std::fprintf(stderr, "[MAKO FG] the dynamic cadence (KYTY_FRAMEGEN=mako_dynamic) needs Kyty's runtime "

@@ -5,6 +5,7 @@
 #include "picture/check.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -106,23 +107,31 @@ PICTURE_TEST(MakoChannel) {
 	Channel channel;
 	int     program = -1;
 	CHECK(channel.Open(&program) && channel.IsOpen());
-	channel.SetReplyTimeout(5);
 	Protocol::Reply answer, got;
 	Protocol::Request seen;
-	std::string     why;
+	const auto       ask = [&](int wait_ms) {
+		CHECK(channel.Send(Protocol::Ask(Protocol::Op::Hello)));
+		return channel.Receive(&got, wait_ms);
+	};
 
 	answer.first = 3;
 	CHECK(send(program, &answer, sizeof(answer), 0) == sizeof(answer));
-	CHECK(channel.Call(Protocol::Schedule(false, 0.5F), &got, &why) && got.first == 3);
+	CHECK(channel.Send(Protocol::Schedule(false, 0.5F)) && channel.Receive(&got, 0) == Channel::Answer::There && got.first == 3);
 	CHECK(recv(program, &seen, sizeof(seen), 0) == sizeof(seen) && seen.op == Protocol::Op::Schedule && seen.interval == 0.5F);
 
 	answer.failed = 1;
 	std::strcpy(answer.text, "no memory"); // refused: its own words
 	CHECK(send(program, &answer, sizeof(answer), 0) == sizeof(answer));
-	CHECK(!channel.Call(Protocol::Ask(Protocol::Op::Hello), &got, &why) && why == "no memory");
+	CHECK(ask(0) == Channel::Answer::There && got.failed == 1 && Protocol::TextOf(got) == "no memory");
 
 	CHECK(send(program, &answer, 8, 0) == 8); // shorter than an answer's header
-	CHECK(!channel.Call(Protocol::Ask(Protocol::Op::Hello), &got, &why) && why == "mako-fg-host stopped responding");
+	CHECK(ask(5000) == Channel::Answer::Gone);
+
+	const auto since = std::chrono::steady_clock::now(); // none: it is waited for as long as was said, and can still come
+	CHECK(ask(0) == Channel::Answer::NotYet && ask(30) == Channel::Answer::NotYet);
+	const auto waited = std::chrono::steady_clock::now() - since;
+	CHECK(waited >= std::chrono::milliseconds(29) && waited < std::chrono::seconds(2));
+	CHECK(send(program, &answer, sizeof(answer), 0) == sizeof(answer) && channel.Receive(&got, 5000) == Channel::Answer::There);
 
 	int files[2] {-1, -1};
 	CHECK(pipe(files) == 0);
@@ -144,7 +153,13 @@ PICTURE_TEST(MakoChannel) {
 	CHECK(write(theirs[1], &c, 1) == 1 && (c = 0, read(files[0], &c, 1) == 1) && c == 'k'); // the same pipe, in the order given
 	for (int fd: {files[0], files[1], theirs[0], theirs[1]}) close(fd);
 
+	channel.StopSending();
+	CHECK(recv(program, &seen, sizeof(seen), 0) == 0 && !channel.TheirsIsClosed()); // it can tell, and has not closed its end yet
+	CHECK(send(program, &answer, sizeof(answer), 0) == sizeof(answer) && !channel.TheirsIsClosed()); // (nor by a late answer)
 	close(program);
-	CHECK(channel.Finish()); // closed its end
-	CHECK(!channel.Call(Protocol::Ask(Protocol::Op::Hello), &got, &why) && why == "mako-fg-host stopped responding");
+	CHECK(channel.TheirsIsClosed() && channel.Receive(&got, 5000) == Channel::Answer::Gone);
+
+	CHECK(channel.Open(&program));
+	close(program);
+	CHECK(!channel.Send(Protocol::Ask(Protocol::Op::Hello)) && channel.Receive(&got, 5000) == Channel::Answer::Gone); // it has ended
 }
