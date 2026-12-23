@@ -205,9 +205,9 @@ PICTURE_TEST(WorkerStopsWithoutTheEndMarks) {
 			if (!c.gated_only) d.worker.ReaderPassed(2, false);
 			g_now += 2;
 		} else {
-			g_now += 19.9;
+			g_now += 29.9;
 			d.Do();
-			CHECK(d.f.session.Now().phase == Phase::Draining && Notes::The().Take().empty()); // the tracker gives up in 12 s: then it says so
+			CHECK(d.f.session.Now().phase == Phase::Draining && Notes::The().Take().empty());
 			g_now += 0.2;
 		}
 		d.Do();
@@ -229,6 +229,29 @@ PICTURE_TEST(WorkerStopsWithoutTheEndMarks) {
 		d.Do();
 		CHECK(d.f.session.Now().phase == Phase::Off && Notes::The().Take() == "unmap 6, images gone, join, hlx_stopped");
 	}
+}
+
+// The tracker of the marks looks for 12 s, then waits 12 s for the ring: its word, which knows more, comes before a stop gives anything up.
+PICTURE_TEST(WorkerLeavesTheTrackerItsTime) {
+	Desk d;
+	d.Play(1);
+	d.Owe(2, [](OwedFrame& o) { o.late_reader = true; });
+	d.Owe(3);
+	d.f.session.AskStop();
+	d.Do();
+	Notes::The().Take();
+	g_now += 24.5;
+	d.Do();
+	CHECK(Notes::The().Take().empty());
+	d.f.server->Done(2);
+	d.f.server->Done(3);
+	d.worker.InputsDone(2, true); // a mark was lost, the ring is done
+	d.worker.InputsDone(3, true);
+	d.worker.ReaderPassed(2, true);
+	d.Do();
+	g_now += 2;
+	d.Do();
+	CHECK(Notes::The().Take() == "inputs 2, gate 2 picture, served 2 ok, inputs 3, gate 3 picture, served 3 ok, unmap 6, images gone, join, hlx_stopped");
 }
 
 // Only what stands still is given up: gates that open while a stop waits show that the marks come.

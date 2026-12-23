@@ -17,7 +17,9 @@
 namespace Picture::Upscale {
 namespace {
 constexpr std::chrono::milliseconds kLook {100}; // how often a stop is looked for when there are no frames
-constexpr double                    kGiveUpSec = 20; // more than the 12 s after which the tracker of the GPU's end marks gives up itself
+// The tracker of the GPU's end marks (nativeShadow.cpp, Track) gives up itself: 12 s without a mark, then up to 12 s for the ring to end. Its word
+// comes first, unless KYTY_NATIVE_GPU_TIMEOUT_SEC makes it wait longer.
+constexpr double                    kGiveUpSec = 30;
 constexpr int                       kNoteMs    = 20; // the note follows a submission within a fraction of a millisecond
 constexpr int                       kPriority  = 15; // as the helper's own frame loop (KYTY_HLX_RT)
 
