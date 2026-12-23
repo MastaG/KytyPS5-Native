@@ -13,15 +13,15 @@
 // rule). If the program ends or stops answering, the timeline is signalled from here so no presenter submission
 // waits for it, and frame generation stays off.
 #include "common/childLauncher.h"
-#include "graphics/presentation/window/makoFrameGen.h"
+#include "graphics/picture/framegen/mako/makoFrameGen.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
-#include "graphics/presentation/window/makoRuntime.h"
+#include "graphics/picture/framegen/mako/makoRuntime.h"
 
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/vulkanCommon.h"
-#include "graphics/presentation/window/makoCopy.spv.h"
+#include "graphics/picture/framegen/mako/shaders/makoCopy.spv.h"
 
 #include <algorithm>
 #include <array>

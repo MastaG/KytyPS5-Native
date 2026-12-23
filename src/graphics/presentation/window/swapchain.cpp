@@ -26,7 +26,7 @@
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/window/postFxPass.h"
 #include "graphics/presentation/window/windowInternal.h"
-#include "graphics/presentation/window/makoFrameGen.h"
+#include "graphics/picture/framegen/mako/makoFrameGen.h"
 #include "graphics/presentation/window/makoVariant.h"
 
 #include <algorithm>

@@ -38,19 +38,19 @@
 // KYTY_MAKO_FG_HOLDOUT (that needs the title's motion over two frames). Bounded: one optical-flow context, a half-size
 // copy of the frame, the vector image (about 0.06 bytes per output pixel) and its copy behind the flow tensor; freed
 // with the targets. Cost and picture: see ISSUES.md (PPSA38500 first).
-#include "graphics/presentation/window/makoRuntime.h"
+#include "graphics/picture/framegen/mako/makoRuntime.h"
 #include "graphics/presentation/window/makoVariant.h"
 
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
-#include "graphics/presentation/window/makoCopy.spv.h"
-#include "graphics/presentation/window/makoFill.spv.h"
-#include "graphics/presentation/window/makoFlow.spv.h"
-#include "graphics/presentation/window/makoHud.spv.h"
-#include "graphics/presentation/window/makoHudPasteHdr.spv.h"
-#include "graphics/presentation/window/makoHudPasteSdr.spv.h"
-#include "graphics/presentation/window/makoHudless.spv.h"
+#include "graphics/picture/framegen/mako/shaders/makoCopy.spv.h"
+#include "graphics/picture/framegen/mako/shaders/makoFill.spv.h"
+#include "graphics/picture/framegen/mako/shaders/makoFlow.spv.h"
+#include "graphics/picture/framegen/mako/shaders/makoHud.spv.h"
+#include "graphics/picture/framegen/mako/shaders/makoHudPasteHdr.spv.h"
+#include "graphics/picture/framegen/mako/shaders/makoHudPasteSdr.spv.h"
+#include "graphics/picture/framegen/mako/shaders/makoHudless.spv.h"
 
 #include <algorithm>
 #include <array>

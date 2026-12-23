@@ -20,7 +20,7 @@
 #include "graphics/presentation/videoOut.h"
 #include "graphics/presentation/window.h"
 #include "graphics/presentation/window/windowInternal.h"
-#include "graphics/presentation/window/makoFrameGen.h"
+#include "graphics/picture/framegen/mako/makoFrameGen.h"
 #include "kernel/memory.h"
 #include "libs/controller.h"
 #include "loader/systemContent.h"

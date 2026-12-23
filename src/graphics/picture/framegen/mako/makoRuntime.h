@@ -16,7 +16,7 @@
 // process, device or shared memory.
 #pragma once
 
-#include "graphics/presentation/window/makoFrameGen.h"
+#include "graphics/picture/framegen/mako/makoFrameGen.h"
 
 #include <cstdint>
 #include <memory>
