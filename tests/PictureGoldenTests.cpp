@@ -325,6 +325,10 @@ void Fsr3MisfitLasts() {
 	g.Inputs(3840, 2160);
 	g.Play(181, "one that fits");
 	MenuLooks();
+	g.render_w = 3840;
+	g.render_h = 2160;
+	misfits(182, 302);
+	MenuLooks(); // the same for frames larger than the upscaler's images
 }
 void Fsr3Scaled() {
 	Fsr3Game g;

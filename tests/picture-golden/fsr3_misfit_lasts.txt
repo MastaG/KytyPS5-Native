@@ -121,3 +121,12 @@ title PPSA26344 02.002.000
   frames waiting:; in flight: 181; gates open for:
   log: {"event":"sharpen","step":-1,"to":"game","upscaler":"FSR 3.1.4 (Kyty)","cas":0}
   log: {"event":"sharpen","follows":"Kyty's upscaler"}
+
+[the menu looks]
+  the menu's line: 
+  upscaler: FSR 3.1.4 (Kyty), runs Game's own: it can't use the picture of this scene
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 181; gates open for:
+  log: {"event":"sharpen","follows":"the title's own upscaler (CAS)"}
