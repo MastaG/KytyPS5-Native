@@ -24,6 +24,7 @@
 #include "graphics/picture/gpu/emit.h"
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/gpu/kfd.h"
+#include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/memory/room.h"
 #include "graphics/shader/shaderBindings.h"
 #include "graphics/presentation/window/makoFrameGen.h"
@@ -1258,21 +1259,20 @@ std::condition_variable g_work_cv;
 std::deque<Work>        g_work;
 
 // ---- FSR3 working memory reclaim ----------------------------------------------------------------------
-// While HLX replaces the title's FSR3, FSR3's own working memory (Yotei: one ~508 MB pool of history, luma, lock,
-// dilated and accumulation images in its guest memory) is unused. After a few seconds of healthy HLX frames its
-// blocks give their RAM back (GemBacking::DemoteGuestRange: data paged out to swap, kept); before FSR3 runs again
-// (Game FSR3 selected, an HLX failure) they are promoted back with their data, and until then every FSR3 pass is
-// skipped (the last HLX frame stays on screen meanwhile). The pool is located from the four verified jobs' own
-// bindings; inputs, output and exposure are protected (their blocks are never released). KYTY_NATIVE_UPSCALER_RECLAIM=0: off.
-struct PoolPlan {
-	std::vector<std::pair<uint64_t, uint64_t>> ranges; // guest [start, end)
-	uint64_t                                   lo = 0, hi = 0, covered = 0;
-	bool                                       ready = false;
-};
-std::mutex                                                   g_pool_mutex;
-PoolPlan                                                     g_pool;
+// While Kyty's upscaler replaces the title's FSR3, FSR3's own histories (253 MiB on PPSA26344) are unused: they give their memory back before the
+// start, and take it again before FSR3 runs again; until then every FSR3 pass is skipped. Where they are is read from the four verified jobs' own
+// bindings; inputs, output and exposure are never touched. KYTY_NATIVE_UPSCALER_RECLAIM=0: off.
+// (Given back without a copy: the images are its history, which nobody writes while it does not run and which is out of date when it runs
+// again. A copy needed as much memory again before the first byte was free: PPSA26344, 2026-12-23, ran out there.)
+Memory::LentMemory g_pool {{[](uint64_t va, uint64_t bytes) {
+	                            auto* gem = Libs::LibKernel::Memory::GetGemBacking();
+	                            return gem != nullptr ? gem->DemoteGuestRange(va, bytes, true) : 0;
+                            },
+                            [](uint64_t va, uint64_t bytes) {
+	                            auto* gem = Libs::LibKernel::Memory::GetGemBacking();
+	                            return gem != nullptr ? gem->PromoteGuestRange(va, bytes) : 0;
+                            }}};
 std::map<std::string, std::pair<uint64_t, uint64_t>>         g_pool_res; // name -> (base, bytes), from the jobs' bindings
-std::atomic<int>                                             g_pool_state {0}; // 0 resident, 1 demoting, 2 demoted, 3 promoting
 std::atomic<uint32_t>                                        g_hlx_good {0};   // consecutive healthy HLX frames
 
 bool ReclaimWanted() {
@@ -1297,25 +1297,16 @@ uint32_t FormatBytes(uint32_t f) {
 bool PoolPersistent(const std::string& name) {
 	return name.find("internal_upscaled_color") != std::string::npos || name.find("luma_history") != std::string::npos;
 }
-bool PoolProtected(const std::string& name) {
-	if (name == "r_shading_change" || name.rfind("r_input", 0) == 0) {
-		return true;
-	}
-	for (unsigned i = 0; i < kSourceCount; i++) {
-		if (name == kNames[i]) return true;
-	}
-	return false;
-}
 // From CaptureHost (game thread, g_mutex held): one binding of a verified FSR3 job.
 void PoolNote(const char* name, const ShaderTextureResource& t) {
-	if (g_pool.ready || !ReclaimWanted()) return;
+	if (g_pool.Located() || !ReclaimWanted()) return;
 	const uint64_t base  = t.Base40();
 	const uint64_t bytes = static_cast<uint64_t>(t.Width5() + 1u) * (t.Height5() + 1u) * FormatBytes(static_cast<uint32_t>(t.Format()));
 	if (base != 0) g_pool_res[name] = {base, bytes};
 }
 // After a few dozen invocations: the pool's extent from the internal resources, minus every protected one.
 void PoolPlanNow() {
-	if (g_pool.ready || !ReclaimWanted() || g_pool_res.empty()) return;
+	if (g_pool.Located() || !ReclaimWanted() || g_pool_res.empty()) return;
 	uint64_t lo = ~0ull, hi = 0, covered = 0;
 	std::vector<std::pair<uint64_t, uint64_t>> prot;
 	for (const auto& [name, r]: g_pool_res) {
@@ -1333,10 +1324,9 @@ void PoolPlanNow() {
 		if (PoolPersistent(name) && r.second != 0) extent[r.first] = std::max(extent[r.first], r.second);
 	}
 	for (const auto& [b, n]: extent) covered += n;
-	PoolPlan plan;
-	plan.lo = lo, plan.hi = hi, plan.covered = covered;
+	std::vector<Memory::LentMemory::Range> ranges;
 	if (hi > lo && covered * 100 >= (hi - lo) * 98) { // the persistent images are one contiguous run (nothing else between)
-		std::vector<std::pair<uint64_t, uint64_t>> ranges {{lo, hi}};
+		ranges = {{lo, hi}};
 		for (const auto& p: prot) {
 			std::vector<std::pair<uint64_t, uint64_t>> next;
 			for (const auto& r: ranges) {
@@ -1349,15 +1339,9 @@ void PoolPlanNow() {
 			}
 			ranges = std::move(next);
 		}
-		plan.ranges = std::move(ranges);
-	}
-	plan.ready = true;
-	{
-		std::lock_guard lock(g_pool_mutex);
-		g_pool = plan;
 	}
 	std::string list;
-	for (const auto& r: plan.ranges) {
+	for (const auto& r: ranges) {
 		char b[64];
 		std::snprintf(b, sizeof(b), "%s[\"0x%llx\",\"0x%llx\"]", list.empty() ? "" : ",", static_cast<unsigned long long>(r.first),
 		              static_cast<unsigned long long>(r.second));
@@ -1365,61 +1349,18 @@ void PoolPlanNow() {
 	}
 	LogJson("{\"event\":\"fsr3_pool\",\"span\":[\"0x%llx\",\"0x%llx\"],\"span_mib\":%.1f,\"covered_mib\":%.1f,\"ranges\":[%s]}",
 	        static_cast<unsigned long long>(lo), static_cast<unsigned long long>(hi), (hi - lo) / 1048576.0, covered / 1048576.0, list.c_str());
+	g_pool.SetRanges(std::move(ranges));
 }
-bool PoolBlocksFsr3() {
-	return g_pool_state.load(std::memory_order_acquire) != 0;
-}
-void PoolPromoteAsync();
-// What giving FSR3's memory back frees, 0 when it is not located, not resident or not to be touched.
-long PoolMiB() {
-	if (!ReclaimWanted() || g_pool_state.load(std::memory_order_acquire) != 0) return 0;
-	std::lock_guard lock(g_pool_mutex);
-	uint64_t        bytes = 0;
-	for (const auto& r: g_pool.ranges) bytes += r.second - r.first;
-	return static_cast<long>(bytes >> 20u);
-}
-// Gives FSR3's memory back; it is skipped from here on. The images are dropped, not kept: they are its history, which nobody writes while it
-// does not run and which is out of date when it runs again. (Kept, their copy needed as much memory again before the first byte was free:
-// PPSA26344 with 43 MiB left, 2026-12-23, was where the kernel began to end programs.)
-void PoolDemote() {
-	int expect = 0;
-	if (PoolMiB() == 0 || !g_pool_state.compare_exchange_strong(expect, 1)) return;
-	auto*          gem      = Libs::LibKernel::Memory::GetGemBacking();
-	const auto     before   = Memory::AvailableMiB();
-	uint64_t       released = 0;
-	if (gem != nullptr) {
-		for (const auto& r: g_pool.ranges) released += gem->DemoteGuestRange(r.first, r.second - r.first, true);
-	}
-	g_pool_state.store(2, std::memory_order_release);
-	LogJson("{\"event\":\"fsr3_pool\",\"demoted_mib\":%.1f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}",
-	        released / 1048576.0, before, Memory::AvailableMiB());
-}
-void PoolDemoteAsync() {
-	if (PoolMiB() != 0) std::thread(PoolDemote).detach();
-}
-void PoolPromoteAsync() {
-	int expect = 2;
-	if (!g_pool_state.compare_exchange_strong(expect, 3)) return;
-	std::thread([] {
+// FSR3's memory comes back, unless a Kyty upscaler was chosen again meanwhile: it would come back beside the helper that starts now. (Decide
+// asks again should that start fail.)
+void PoolTakeSoon() {
+	g_pool.TakeSoon([] {
 		// A helper being stopped goes first (5 s at most): its ~0.5 GB is free before FSR3's memory comes back.
-		for (int i = 0; i < 100 && g_hlx_retire.load(); i++) {
-			std::this_thread::sleep_for(std::chrono::milliseconds(50));
-		}
-		if (GetMode() == Mode::Hlx && g_hlx_healthy.load() && g_run.state.load() != -1) {
-			// A Kyty upscaler was chosen again meanwhile: FSR3's memory stays out, or it would come back beside the helper that
-			// starts now. (Decide asks for it again should that start fail.)
-			g_pool_state.store(2, std::memory_order_release);
-			return;
-		}
-		auto*    gem      = Libs::LibKernel::Memory::GetGemBacking();
-		uint32_t promoted = 0;
-		if (gem != nullptr) {
-			for (const auto& r: g_pool.ranges) promoted += gem->PromoteGuestRange(r.first, r.second - r.first);
-		}
+		for (int i = 0; i < 100 && g_hlx_retire.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		if (GetMode() == Mode::Hlx && g_hlx_healthy.load() && g_run.state.load() != -1) return true;
 		g_hlx_good.store(0);
-		g_pool_state.store(0, std::memory_order_release);
-		LogJson("{\"event\":\"fsr3_pool\",\"promoted_blocks\":%u,\"available_mib\":%ld}", promoted, Memory::AvailableMiB());
-	}).detach();
+		return false;
+	});
 }
 
 // ---- Frame generation guides --------------------------------------------------------------------------
@@ -2883,7 +2824,7 @@ void Worker() {
 				g_hlx_good.store(0);
 				RequestHlxStop();  // and the helper's memory goes
 			} else if (g_hlx_good.fetch_add(1) + 1 >= 180 && s->stage != kPssrStage) {
-				PoolDemoteAsync(); // FSR3's working memory has been idle for ~3 s
+				g_pool.GiveSoon(); // FSR3's working memory has been idle for ~3 s
 			}
 			if (!ok && s->stage == kPssrStage) {
 				std::fprintf(stderr, "[native PSSR] helper failed for boundary %llu (packet %llu): spatial output\n",
@@ -3528,21 +3469,17 @@ bool MakeRoom(const Snapshot& s) {
 	const bool own_fsr3 = !Prof().taa && s.stage != kPssrStage;
 	if (own_fsr3 && ReclaimWanted()) { // (its images are located some 60 frames after the check that lets a start happen)
 		const double until = MonoSec() + 5.0;
-		const auto   known = [] {
-			std::lock_guard lock(g_pool_mutex);
-			return g_pool.ready;
-		};
-		while (!known() && MonoSec() < until) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		while (!g_pool.Located() && MonoSec() < until) std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
 	const auto level    = LevelSize(g_level.load());
 	const bool sized    = level.second != 0;
 	const int  render_h = s.stage == kPssrStage || !sized ? static_cast<int>(s.res[kColor].t.Height5() + 1u) : static_cast<int>(level.second);
 	const int  output_h = s.stage == kPssrStage || sized ? TargetHeight(up, g_output_h.load()) : 2160;
-	if (RoomFor(up, render_h, output_h, PoolMiB(), "start") != Memory::Room::Fits) {
+	if (RoomFor(up, render_h, output_h, g_pool.MiB(), "start") != Memory::Room::Fits) {
 		g_hlx_no_room.store(true);
 		return false;
 	}
-	PoolDemote();
+	g_pool.Give();
 	return true;
 }
 
@@ -3559,7 +3496,7 @@ void ApplySettings(const Settings& in) {
 		// (Frame generation steps aside while it starts. Its start gives FSR3's memory back first, and looks again: MakeRoom.)
 		const auto level    = LevelSize(in.level);
 		const int  render_h = level.second != 0 ? static_cast<int>(level.second) : 2160;
-		const long back     = PoolMiB() + (FgWanted() ? FgGpuMiB() : 0);
+		const long back     = g_pool.MiB() + (FgWanted() ? FgGpuMiB() : 0);
 		if (RoomFor(in.upscaler, render_h, TargetHeight(in.upscaler, in.output_h), back, "choice") != Memory::Room::Fits) {
 			RefuseUpscaler(in.upscaler, "there is not enough memory for it right now");
 			return;
@@ -4252,13 +4189,13 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 			const auto record = job + (kind ? 0xcc : 0x23cc) + b * 0x8c;
 			char       name[65] {};
 			Name(record + 12, name);
-			if (!g_pool.ready && g_sequence >= 60 && g_sequence < 120) {
+			if (!g_pool.Located() && g_sequence >= 60 && g_sequence < 120) {
 				const int ph = At<int32_t>(job + (kind ? 0x9408 + b * 8 : 0x8f04 + b * 4));
 				ShaderTextureResource pt {};
 				if (ph >= 0 && ph < 65536 && Read(table + static_cast<uint64_t>(ph) * 0x54, pt.fields, 32)) {
 					PoolNote(name, pt);
 				}
-			} else if (!g_pool.ready && g_sequence >= 120) {
+			} else if (!g_pool.Located() && g_sequence >= 120) {
 				PoolPlanNow();
 			}
 			// KYTY_NATIVE_UPSCALER_FSR3_RESOURCES=1: every resource the title's FSR3 jobs bind, once per job (where FSR3's
@@ -6119,8 +6056,8 @@ bool Decide(Snapshot& s) {
 		}
 		// FSR3's released memory comes back when FSR3 is really wanted (not while a helper restarts for the
 		// other network: the picture holds meanwhile).
-		if (s.use_hlx == 0 && PoolBlocksFsr3() && (GetMode() != Mode::Hlx || !g_hlx_healthy.load() || g_run.state.load() == -1)) { // (-1: its start failed)
-			PoolPromoteAsync();
+		if (s.use_hlx == 0 && g_pool.Away() && (GetMode() != Mode::Hlx || !g_hlx_healthy.load() || g_run.state.load() == -1)) { // (-1: its start failed)
+			PoolTakeSoon();
 		}
 	}
 	// (under g_mutex) The title's own passes are dropped from here on: a stop waits its second again, for this frame's boundary.
@@ -6150,7 +6087,7 @@ uint64_t StallStampAddr(uint64_t id, unsigned which) {
 }
 
 bool SkipFsr3Dispatch(uint64_t packet) {
-	if (!SkipWanted() && !PoolBlocksFsr3()) {
+	if (!SkipWanted() && !g_pool.Away()) {
 		return false;
 	}
 	std::lock_guard guard(g_mutex);
@@ -6163,7 +6100,7 @@ bool SkipFsr3Dispatch(uint64_t packet) {
 		for (unsigned j = 0; j < 3; j++) {
 			if (s->job_packets[j] == packet) {
 				const bool hlx = SkipWanted() && Decide(*s);
-				if (!hlx && PoolBlocksFsr3()) {
+				if (!hlx && g_pool.Away()) {
 					if (s->use_hlx < 0) Decide(*s); // (starts the promotion when FSR3 is wanted)
 					return true;                    // FSR3's memory is released or moving: no FSR3 pass may run
 				}
@@ -6357,7 +6294,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 	                     : calibrating || !OutputsDecided() || mode == Mode::Off ? false
 	                     : mode == Mode::Hlx                                    ? Decide(*s)
 	                                                                            : (DeviceReady(*s) && ActiveWindow());
-	if (!upscale && !pssr && PoolBlocksFsr3()) {
+	if (!upscale && !pssr && g_pool.Away()) {
 		// FSR3's working memory is released (or moving back): its accumulate pass must not run. Nothing is inserted
 		// but the pass's removal (and the guide copies when frame generation wants them).
 		Decide(*s);
