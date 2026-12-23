@@ -319,6 +319,18 @@ class Launch(unittest.TestCase):
         q["runtime"]["resolution_controller"] = {"kind": "level_table_override"}
         self.put("kyty/title-profiles/Q-01.json", q)
         self.assertEqual(main._launch_settings("PPSA00003", "01.000.000")["outputs_hlx"], ["1800", "1440"])
+        # The same profile named by the env file, and none shipped: the wrapper reads its table there, too. Of a named one
+        # with a last pass and render patches it takes neither.
+        os.remove(os.path.join(self.root, "kyty/title-profiles/Q-01.json"))
+        saved = main.CONFIG_DIR
+        main.CONFIG_DIR = self.root
+        self.addCleanup(setattr, main, "CONFIG_DIR", saved)
+        self.put("env/Q-own.json", q)
+        self.put("env/PPSA00003", "KYTY_UPSCALER_PROFILE=%s\n" % os.path.join(main.ENV_DIR, "Q-own.json"))
+        self.assertEqual(main._launch_settings("PPSA00003", "01.000.000")["outputs_hlx"], ["1800", "1440"])
+        self.put("env/Q-own.json", dict(gp, game=q["game"]))
+        self.assertEqual(main._launch_settings("PPSA00003", "01.000.000")["outputs_hlx"], [])
+        os.remove(os.path.join(main.ENV_DIR, "PPSA00003"))
         # A profile that names the engine's upsampling shaders: with a Kyty that sets the engine's upscale target, and only
         # while that backend's switches are on.
         del q["runtime"]["resolution_controller"]

@@ -2179,9 +2179,15 @@ def _resolution_offer(tid, version, defaults, fixed, env):
     heights with HLX, output heights with the game's own upscaler)."""
     res = defaults.get("resolution") if isinstance(defaults.get("resolution"), dict) else {}
     presets = [p for p in (res.get("presets") or []) if p in fixed]
-    path, prof = _profile_path(tid, version)
+    # A profile that the env file names runs instead of a shipped one. The wrapper takes the table of render sizes from
+    # it, but no render preset, last pass or upsampling shader: those it asks of the shipped file alone.
+    named = env.get("KYTY_UPSCALER_PROFILE", "")
+    if named:
+        path, prof = named, (_json_read(named) if _in_config(named) else None) or {}
+    else:
+        path, prof = _profile_path(tid, version)
     runtime = prof.get("runtime") if path and isinstance(prof.get("runtime"), dict) else {}
-    taa = runtime.get("taa") if isinstance(runtime.get("taa"), dict) else {}
+    taa = runtime.get("taa") if not named and isinstance(runtime.get("taa"), dict) else {}
     srp = taa.get("startup_render_presets") if isinstance(taa.get("startup_render_presets"), dict) else {}
     if not presets and path:
         tpl = srp.get("patch") if isinstance(srp.get("patch"), str) else ""
