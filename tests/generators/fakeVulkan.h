@@ -30,6 +30,7 @@ struct Push { // a dispatch, with the constants pushed for it
 	uint32_t             x = 0, y = 0;
 };
 std::vector<Push> TakePushes(); // since the last call
+std::vector<bool> TakeScaled(); // each vkCmdBlitImage since the last call: whether it read an image of the presenter's
 int               Fills();      // vkCmdFillBuffer so far
 
 // ---- The shared timeline, one at a time

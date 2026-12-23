@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <limits>
 #include <utility>
+#include <vector>
 
 using GeneratorTests::Fsr3World;
 namespace Fsr3 = Picture::FrameGen::Fsr3;
@@ -37,6 +38,32 @@ PICTURE_TEST(Fsr3RefusesGuidesOfNoSize) {
 		}
 		CheckRules();
 	}
+}
+
+// Without memory for the pictures without HUD, frames are generated from the scene with it: from every one, for with every second one the HUD
+// would come and go. At the dynamic cadence, where there are two such pictures in turn and optical flow's small picture shows which was taken.
+PICTURE_TEST(Fsr3WithoutMemoryForHudFreePictures) {
+	const auto sources = [](long fail_at) { // of six frames: whether each was made from the presenter's picture. None: not generated at all
+		Fsr3World w({}, fail_at);
+		(void)w.Dynamic();
+		(void)FakeVulkan::TakeScaled();
+		for (int i = 0; i < 6; i++) (void)w.Dynamic();
+		return w.off ? std::vector<bool> {} : FakeVulkan::TakeScaled();
+	};
+	const std::vector<bool> without(6, false), with(6, true);
+	CHECK(sources(0) == without);
+	const long calls = [] {
+		Fsr3World w;
+		(void)w.Dynamic();
+		return FakeVulkan::LastImage();
+	}();
+	int fell_back = 0;
+	for (long at = 1; at <= calls; at++) {
+		const auto got = sources(at);
+		CHECK(got.empty() || got == without || got == with);
+		fell_back += got == with ? 1 : 0;
+	}
+	CHECK(fell_back == 2); // the first or the second of the two
 }
 
 // Whatever fails at the start: either pictures are generated all the same, or the player is told that they are not. When the generator goes
@@ -91,6 +118,9 @@ PICTURE_TEST(Fsr3TellsOfAFormat) {
 		for (int i = 1; i < Fsr3::Interruption::kOver; i++) (void)next(kUsual);
 		CHECK(w.off && next(kUsual) && !w.off && w.told_running == 2);
 		CHECK(!next(kOdd) && w.off && w.told_off == 2);
+		w.size = {2560, 1440}; // everything is made anew, which tells at once: not a second time after some frames
+		for (int i = 0; i <= Fsr3::Interruption::kOver; i++) (void)next(kUsual);
+		CHECK(!w.off && w.told_running == 3);
 	}
 }
 
@@ -138,14 +168,17 @@ PICTURE_TEST(Fsr3TakesALateDepth) {
 
 // Guides that cannot be used: told when it lasts.
 PICTURE_TEST(Fsr3TellsOfUnusableGuides) {
-	Fsr3World w;
-	CHECK(!w.Fixed() && w.Fixed());
-	w.fov_y = 0;
-	for (int i = 0; i < 119; i++) CHECK(!w.Fixed() && !w.off);
-	CHECK(!w.Fixed() && w.off && w.why == "this game's depth and motion can't be used");
-	w.fov_y = 1;
-	for (int i = 0; i < Fsr3::Interruption::kOver; i++) (void)w.Fixed();
-	CHECK(!w.off);
+	for (const bool dynamic: {false, true}) {
+		Fsr3World  w;
+		const auto next = [&] { return dynamic ? w.Dynamic() : w.Fixed(); };
+		CHECK(!next() && next());
+		w.fov_y = 0;
+		for (int i = 0; i < 119; i++) CHECK(!next() && !w.off);
+		CHECK(!next() && w.off && w.why == "this game's depth and motion can't be used");
+		w.fov_y = 1;
+		for (int i = 0; i < Fsr3::Interruption::kOver; i++) (void)next();
+		CHECK(!w.off);
+	}
 }
 
 // The usual way, at both cadences: the first frame fills the history, each later one gives a picture, and nothing is left behind.

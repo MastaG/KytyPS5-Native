@@ -9,6 +9,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <utility>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -35,6 +36,7 @@ struct Device {
 	int                        fills = 0;
 	std::vector<uint8_t>       constants;
 	std::vector<Push>          pushes;
+	std::vector<bool>          scaled;
 	std::vector<std::string>   broken;
 };
 Device g;
@@ -268,6 +270,8 @@ void CmdBlitImage(VkCommandBuffer, VkImage from, VkImageLayout from_layout, VkIm
 	const auto side = [](int32_t v) { return static_cast<uint32_t>(v); };
 	Use("scaling from an image", from, from_layout, side(r->srcOffsets[1].x), side(r->srcOffsets[1].y));
 	Use("scaling to an image", to, to_layout, side(r->dstOffsets[1].x), side(r->dstOffsets[1].y));
+	const Object* source = Find("Image", from);
+	g.scaled.push_back(source != nullptr && source->lent);
 }
 void CmdClearColorImage(VkCommandBuffer, VkImage image, VkImageLayout layout, const VkClearColorValue*, uint32_t, const VkImageSubresourceRange*) {
 	Use("clearing an image", image, layout, 1, 1);
@@ -393,6 +397,9 @@ void MoveTo(vk::Image image, vk::ImageLayout layout) {
 
 std::vector<Push> TakePushes() {
 	return std::exchange(g.pushes, {});
+}
+std::vector<bool> TakeScaled() {
+	return std::exchange(g.scaled, {});
 }
 int Fills() {
 	return g.fills;

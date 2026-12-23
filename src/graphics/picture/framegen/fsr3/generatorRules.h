@@ -69,7 +69,8 @@ private:
 };
 
 // Frames come that nothing can be generated from, though the generator itself works. The player is told once when that lasts, and once when it
-// is over: a few such frames in a loading screen are no news, nor is a usual one between them.
+// is over: a few such frames in a loading screen are no news, nor is a usual one between them. So "off" stays while a picture format that cannot be
+// taken comes back more often than every kOver frames, though the frames between it get pictures: a notice that is late, not one that flickers.
 class Interruption {
 public:
 	enum class Tell : uint8_t { Nothing, Off, Running };
