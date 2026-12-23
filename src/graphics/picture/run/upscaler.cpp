@@ -73,12 +73,6 @@ void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t ha
 	if (g_fit.Missed(output, {w, h}, {have_w, have_h})) RequestHlxStop(); // (between frames; the next invocation sets it up with the new needs)
 }
 
-// Checked once a run (the run script unpacks before the game).
-bool HlxFullMissing() {
-	static const bool missing = Upscale::NetworkMissing(HlxPaths(), Upscale::Network::Fsr4Full);
-	return missing;
-}
-
 namespace {
 Upscale::Network NetworkOf(UpscalerKind up) {
 	switch (up) {

@@ -15,8 +15,9 @@ namespace NativeUpscaler {
 Guides::Choice FgChoice();
 bool FgReadsGuides(const Guides::Choice& c);
 Guides::Stage::Plan FgPlan(const Guides::Choice& choice, Picture::Size seen);
-Guides::Stage::Facts FgFacts(); // (as the next two, a hook of the stage's)
-void FgTell();
+void FgTell(); // (a hook of the stage's, as FgPlan)
+bool PssrFrameGen(); // (frame generation by a generator that works on the PSSR route)
+bool PssrFsr3Fg();
 bool FgWanted();
 Gpu::LateBuffer::Use FgImagesFor(const Snapshot& s);
 void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std::vector<uint32_t>& ib);

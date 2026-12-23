@@ -26,6 +26,8 @@
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/switches.h"
 #include "graphics/picture/control/turns.h"
+#include "graphics/picture/framegen/generatorChoice.h"
+#include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/gpu/controlLayout.h"
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/gpu/emit.h"
@@ -34,7 +36,6 @@
 #include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/guides.h"
-#include "graphics/picture/run/pssrRoute.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/taaRoute.h"
 #include "graphics/picture/run/title.h"
@@ -427,6 +428,24 @@ bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32
 		LogJson("{\"event\":\"raster_taa_replaced\",\"invocation\":%llu}", static_cast<unsigned long long>(boundary->id));
 	}
 	return true;
+}
+
+namespace {
+bool InputUnusable() { // (a check that gave up can still pass later)
+	return (g_check.GaveUp() && !g_check.Passed()) || (JitterRefused() && !Calibrating());
+}
+bool UpscalerAhead() {
+	const auto run  = g_session.Now();
+	const bool busy = Upscale::Busy(run, GetMode() == Mode::Hlx); // (a start that failed is over)
+	if (!busy || !Upscale::MayStart(run)) return busy;
+	// Still to be asked for. Not one that cannot come here, or not in this scene: frame generation would wait for it for ever.
+	if (PssrSession()) return FgChoice().maker == Guides::Maker::None || PssrFrameGen(); // (Pssr::Reason::Settings)
+	return !InputUnusable() && !(CompositeSdrOnly() && g_title_hdr.load()) && !(CompositeRouteWanted() && g_render_size.RefusedSize() != Picture::Size {});
+}
+} // namespace
+
+Guides::Stage::Facts FgFacts() {
+	return {.upscaler_ahead = UpscalerAhead(), .measuring = Calibrating(), .unusable = !PssrSession() && InputUnusable()};
 }
 
 } // namespace NativeUpscaler

@@ -1,7 +1,6 @@
 #include "graphics/picture/run/title.h"
 
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <string>
 #include <thread>
@@ -10,25 +9,15 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/calibration/calibrator.h"
 #include "graphics/picture/adapters/calibration/findings.h"
-#include "graphics/picture/adapters/composite/renderSize.h"
 #include "graphics/picture/adapters/liveCheck.h"
 #include "graphics/picture/base/base.h"
-#include "graphics/picture/control/automaticStart.h"
 #include "graphics/picture/control/switches.h"
 #include "graphics/picture/facts/titleProfile.h"
-#include "graphics/picture/framegen/generatorChoice.h"
-#include "graphics/picture/run/choices.h"
-#include "graphics/picture/run/guides.h"
-#include "graphics/picture/run/pssrRoute.h"
 #include "graphics/picture/run/state.h"
-#include "graphics/picture/run/taaRoute.h"
-#include "graphics/picture/titles/drsWatch.h"
 #include "graphics/picture/titles/profileReader.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/titles/startPlan.h"
-#include "graphics/picture/titles/titleCheck.h"
-#include "graphics/picture/upscale/session.h"
-#include "graphics/picture/upscale/sessionState.h"
+#include "loader/pssrUnlock.h"
 #include "loader/renderModeTable.h"
 #include "loader/systemContent.h"
 
@@ -131,79 +120,19 @@ bool CalibratedHlxFlags(uint32_t* flags) {
 	return found != nullptr;
 }
 
-// On the game thread, at a dispatch from the profile's verified return address (CaptureHost).
-void CheckTitle() {
-	const bool ours = Titles::IsProfiledTitle(Prof());
-	if (ours) {
-		EnsureSettings();
-		if (const auto& at = g_switches.diagnostics.floats_at) Titles::ProbeFloats(*at);
-	}
-	g_title_state = ours ? 1 : -1;
-}
-
 void ReadTitleFiles() { (void)Plan(); } // (which asks the profile)
 
-// A TAA is seen only once the game draws in 3D. Its profile is for this title and version (the run script chose it), so the settings are there from
-// the start; nothing is replaced before the pass has been found and checked.
-bool TitleSupported() {
-	if (Prof().taa) {
-		EnsureSettings();
-		return true;
-	}
-	return g_title_state.load(std::memory_order_acquire) == 1;
-}
-
-namespace {
 void KeepCheckResult() {
 	const TitleProfile& P = Prof();
 	WriteCheckResult(g_switches.title.runtime_results.value_or(CheckResultPath(P.path)), {.sha256 = P.sha256, .title = P.title}, g_check.Result());
 }
-} // namespace
 
-// Frame generation `fg` once the title is slow. `frames` counts its frames (TAA route: those of the check; PSSR route: the packets handed to
-// the upscaler). On a thread of its own: it waits.
-void FrameGenWhenSlow(FrameGenMode fg, const std::atomic<int>& frames) {
-	const auto fps = g_automatic.WaitUntilSlow(frames, {.now = MonoSec, .sleep = [](int s) { std::this_thread::sleep_for(std::chrono::seconds(s)); }});
-	if (!fps) return;
-	SetFrameGen(fg);
-	LogJson("{\"event\":\"auto\",\"framegen\":\"%s\",\"real_fps\":%.1f}", FrameGenName(fg), *fps);
-}
-void InputProven() {
-	std::thread([] {
-		KeepCheckResult();
-		const FrameGenMode fg = g_automatic.TakeFrameGen(); // (before the upscaler: a choice of the player's from here on stands)
-		if (const auto up = g_automatic.TakeUpscaler()) {
-			Settings s = CurrentSettings();
-			s.upscaler = *up;
-			ApplySettings(s);
-			LogJson("{\"event\":\"auto\",\"upscaler\":\"%s\"}", UpscalerName(s.upscaler));
-		}
-		if (fg == FrameGenMode::Off) return;
-		if (g_automatic.FrameGenWhenSlow()) {
-			FrameGenWhenSlow(fg, g_check.GoodFrames());
-		} else {
-			SetFrameGen(fg);
-			LogJson("{\"event\":\"auto\",\"framegen\":\"%s\"}", FrameGenName(fg));
-		}
-	}).detach();
-}
 void InputNotReadable() {
 	std::thread(KeepCheckResult).detach();
 }
 
 bool RuntimeVerified() {
 	return g_check.Passed();
-}
-bool UpscalerAhead() {
-	const auto run  = g_session.Now();
-	const bool busy = Upscale::Busy(run, GetMode() == Mode::Hlx); // (a start that failed is over)
-	if (!busy || !Upscale::MayStart(run)) return busy;
-	// Still to be asked for. Not one that cannot come here, or not in this scene: frame generation would wait for it for ever.
-	if (PssrSession()) return FgChoice().maker == Guides::Maker::None || PssrFrameGen(); // (Pssr::Reason::Settings)
-	return !InputUnusable() && !(CompositeSdrOnly() && g_title_hdr.load()) && !(CompositeRouteWanted() && g_render_size.RefusedSize() != Picture::Size {});
-}
-bool InputUnusable() { // (a check that gave up can still pass later)
-	return (g_check.GaveUp() && !g_check.Passed()) || (JitterRefused() && !Calibrating());
 }
 void NoteFailure(bool mismatch, std::string why) {
 	using Failure = Picture::Adapters::LiveCheck::Failure;
@@ -216,6 +145,22 @@ void NoteInvocation(const Snapshot& s) {
 
 void NoteTitleHdr(bool hdr) {
 	g_title_hdr.store(hdr, std::memory_order_relaxed);
+}
+
+// ---- PSSR packets (picture/adapters/pssr) ----
+Pssr::Mode PssrMode() { return g_switches.pssr.mode; }
+// Whether the packets are this game's way to the upscaler; then its TAA is not, for the whole run. On the base console the loader decides,
+// by the executable; Pro mode (--trinity) is never turned on from here.
+bool PssrSession() {
+	return PssrMode() == Pssr::Mode::HlxHdr && (Loader::PssrUnlock::Enabled() || (Loader::SystemContentIsTrinityMode() && Prof().pssr.pro_packets));
+}
+bool PssrRoute() { return Loader::PssrUnlock::Enabled() || PssrSession(); }
+
+// What the title's TAA holds beside the four images (Facts::ExactInputs): the upscaler gets it, and takes only exact frames. Null: nothing is
+// known, or the switch is off. From dmorazasanchez's fork (68c0ce0f5, a195117ee, db9e8a254).
+const Picture::Facts::ExactInputs* ExactInputsHere() {
+	const auto& taa = Prof().taa;
+	return g_switches.taa.exact_inputs && taa && taa->exact && !PssrSession() ? &*taa->exact : nullptr;
 }
 
 } // namespace NativeUpscaler

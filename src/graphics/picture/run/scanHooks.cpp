@@ -9,7 +9,6 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/passFilter.h"
 #include "graphics/picture/base/ownedFd.h"
-#include "graphics/picture/run/pssrRoute.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/taaRoute.h"
 #include "graphics/picture/run/title.h"
@@ -45,26 +44,6 @@ uint32_t PassthroughHookShader(uint64_t addr) {
 		case Cut::OnceEach: return kPtShaderHl;
 	}
 	return kPtShaderNone;
-}
-uint32_t PassthroughHookDisplayBits(const uint64_t* cb) {
-	uint64_t lo[16], hi[16];
-	unsigned n = 0;
-	for (unsigned i = 0; i < g_disp_addr.size(); i++) {
-		if (const uint64_t a = g_disp_addr[i].load(std::memory_order_acquire); a != 0) {
-			lo[n]   = a;
-			hi[n++] = a + g_disp_size[i].load(std::memory_order_acquire);
-		}
-	}
-	uint32_t bits = 0;
-	for (uint32_t c = 0; c < 8 && n != 0; c++) {
-		for (unsigned k = 0; k < n && cb[c] != 0; k++) {
-			if (cb[c] >= lo[k] && cb[c] < hi[k]) {
-				bits |= 1u << c;
-				break;
-			}
-		}
-	}
-	return bits;
 }
 bool PassthroughHookPacket(uint64_t packet) {
 	// As TakeBoundary and SkipFsr3Dispatch find them: a snapshot's packet, the invocation's other FSR3 jobs, the TAA

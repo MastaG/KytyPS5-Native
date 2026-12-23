@@ -10,7 +10,7 @@
 #include "graphics/picture/framegen/roleImages.h"
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/gpu/guestRead.h"
-#include "graphics/picture/run/pssrRoute.h"
+#include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/state.h"
 
 namespace NativeUpscaler {
@@ -152,6 +152,27 @@ uint64_t FgFlipGuides(uint64_t buffer, int index) {
 		        static_cast<unsigned long long>(p.no_image), static_cast<unsigned long long>(p.no_tag), static_cast<unsigned long long>(p.stale));
 	}
 	return image != 0 ? image : tag;
+}
+
+uint32_t PassthroughHookDisplayBits(const uint64_t* cb) {
+	uint64_t lo[16], hi[16];
+	unsigned n = 0;
+	for (unsigned i = 0; i < g_disp_addr.size(); i++) {
+		if (const uint64_t a = g_disp_addr[i].load(std::memory_order_acquire); a != 0) {
+			lo[n]   = a;
+			hi[n++] = a + g_disp_size[i].load(std::memory_order_acquire);
+		}
+	}
+	uint32_t bits = 0;
+	for (uint32_t c = 0; c < 8 && n != 0; c++) {
+		for (unsigned k = 0; k < n && cb[c] != 0; k++) {
+			if (cb[c] >= lo[k] && cb[c] < hi[k]) {
+				bits |= 1u << c;
+				break;
+			}
+		}
+	}
+	return bits;
 }
 
 } // namespace NativeUpscaler

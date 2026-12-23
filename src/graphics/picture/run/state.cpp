@@ -40,6 +40,8 @@
 #include "graphics/picture/gpu/kfd.h"
 #include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/memory/systemMemory.h"
+#include "graphics/picture/run/desk.h"
+#include "graphics/picture/run/frames.h"
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/run/upscaler.h"

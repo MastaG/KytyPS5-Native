@@ -11,7 +11,9 @@ Picture::Size LastOutput(); // ({0, 0}: not seen yet)
 void ApplySharpen();
 void ReportDynamicFrameGen();
 void EnsureSettings();
-void DrsHook();
+bool CompositeRouteWanted(); // (the upscaler works at the game's last pass)
+bool HlxFullMissing();
+Control::ChangeFacts ChangeFacts();
 void RenderAt(int level);
 
 } // namespace NativeUpscaler

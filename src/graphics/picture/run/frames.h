@@ -7,12 +7,14 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/frameCommands.h"
 #include "graphics/picture/adapters/writerChoice.h"
+#include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/run/state.h"
 
 namespace NativeUpscaler {
 
 UpscalerImages RunsImages(); // (the running upscaler's)
 Admission AskRun(const Snapshot& s, const AdmissionFacts& f);
+Guides::Stage::Facts FgFacts(); // (a hook of the stage's)
 bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool reader, Boundary* out);
 
 } // namespace NativeUpscaler

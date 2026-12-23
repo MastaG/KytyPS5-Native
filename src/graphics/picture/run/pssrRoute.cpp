@@ -1,5 +1,4 @@
-#include "graphics/picture/run/pssrRoute.h"
-
+// The game's PSSR packets as the way to the upscaler, and their plain scaling where it does not take them.
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -28,7 +27,9 @@
 #include "graphics/picture/memory/room.h"
 #include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/run/choices.h"
+#include "graphics/picture/run/desk.h"
 #include "graphics/picture/run/frames.h"
+#include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/run/upscaler.h"
@@ -47,14 +48,6 @@ using Gpu::kTablesPerSlot;
 constexpr uint32_t kPssrTableCount = Gpu::Get(SetId::Pssr).count;
 } // namespace
 
-// ---- PSSR packets (picture/adapters/pssr) ----
-Pssr::Mode PssrMode() { return g_switches.pssr.mode; }
-// Whether the packets are this game's way to the upscaler; then its TAA is not, for the whole run. On the base console the loader decides,
-// by the executable; Pro mode (--trinity) is never turned on from here.
-bool PssrSession() {
-	return PssrMode() == Pssr::Mode::HlxHdr && (Loader::PssrUnlock::Enabled() || (Loader::SystemContentIsTrinityMode() && Prof().pssr.pro_packets));
-}
-
 namespace {
 Pssr::BaseSession PssrBaseSession() {
 	const auto* s = Loader::PssrUnlock::Active();
@@ -62,19 +55,7 @@ Pssr::BaseSession PssrBaseSession() {
 	return {.on = true, .own_render_size = Loader::PssrUnlock::DynamicInputs(), .output = {s->title->output_w, s->title->output_h},
 	        .render_size_ok = Loader::PssrUnlock::SessionRenderSizeOk};
 }
-// The generators that work with PSSR: MAKO's in Kyty's own runtime, and FSR 3. Both take the packet's depth and motion.
-bool PssrMakoFg() {
-	return IsMako(g_choices.Now().framegen) && Picture::Control::Mako::LocalSelected() && PssrSession();
-}
-bool PssrFsr3Fg() {
-	const auto m = g_choices.Now().framegen;
-	return (m == FrameGenMode::Fsr3 || m == FrameGenMode::Fsr3Dynamic) && PssrSession();
-}
 } // namespace
-
-bool PssrFrameGen() {
-	return PssrMakoFg() || PssrFsr3Fg();
-}
 
 namespace {
 // KYTY_PSSR_FG_LIVE_FOV (on unless it is set to something else than 1): FSR 3's frame generation gets the field of view of the scene, where

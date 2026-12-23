@@ -14,6 +14,7 @@
 #include "graphics/picture/adapters/fsr3Description.h"
 #include "graphics/picture/adapters/fsr3Memory.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/switches.h"
 #include "graphics/picture/gpu/guestRead.h"
 #include "graphics/picture/gpu/image.h"
@@ -21,7 +22,14 @@
 #include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/title.h"
+#include "graphics/picture/titles/drsWatch.h"
+#include "graphics/picture/titles/renderSize.h"
+#include "graphics/picture/titles/resolutionTable.h"
+#include "graphics/picture/titles/titleCheck.h"
 #include "graphics/picture/upscale/frame.h"
+#include "graphics/picture/upscale/session.h"
+#include "graphics/picture/upscale/sessionState.h"
+#include "loader/renderResolution.h"
 
 namespace NativeUpscaler {
 
@@ -29,6 +37,7 @@ namespace {
 using Picture::Gpu::At;
 
 using Picture::Gpu::Read;
+namespace RR = RenderResolution;
 
 void Name(uint64_t va, char (&out)[65]) {
 	uint16_t s[64] {};
@@ -39,6 +48,55 @@ void Name(uint64_t va, char (&out)[65]) {
 	out[64] = 0;
 }
 } // namespace
+
+// On the game thread, at a dispatch from the profile's verified return address (CaptureHost).
+void CheckTitle() {
+	const bool ours = Titles::IsProfiledTitle(Prof());
+	if (ours) {
+		EnsureSettings();
+		if (const auto& at = g_switches.diagnostics.floats_at) Titles::ProbeFloats(*at);
+	}
+	g_title_state = ours ? 1 : -1;
+}
+
+namespace {
+// The controller has shown the best its mode allows: a row that is a share of it takes its level now. The level in use from here on.
+int ModeBestFound(const Titles::ResolutionTable::Best& best) {
+	const auto now   = g_choices.Now();
+	const bool runs  = now.upscaler != UpscalerKind::Game && Upscale::IsUp(g_session.Now());
+	auto       facts = ChangeFacts();
+	facts.best_level = best.level;
+	const auto next  = Control::AtBestLevel(now, runs, facts);
+	const int  level = next ? next->level : now.level;
+	if (next) {
+		g_choices.Change([&](Choices& c) {
+			c.level  = next->level;
+			c.preset = next->preset;
+		});
+		g_hlx_reset = true;
+	}
+	const auto size = Titles::LevelSize(level);
+	LogJson("{\"event\":\"render_resolution\",\"mode_best\":{\"height\":%u,\"index\":%d,\"level\":%d,\"steady\":%d},\"choice\":\"%s\","
+	        "\"level\":%d,\"size\":[%u,%u],\"applied\":%d}",
+	        best.lines, best.entry, best.level, best.steady ? 1 : 0, RR::Key(now.Row()).c_str(), level, size.w, size.h, next ? 1 : 0);
+	return level;
+}
+} // namespace
+
+// Game thread, once a frame of the title's own FSR 3, before it picks its render size.
+void DrsHook() {
+	static Titles::DrsDiagnostics diagnostics(g_switches.drs);
+	const TitleProfile&           P = Prof();
+	diagnostics.Before(P);
+	if (const auto& at = P.render_sizes) {
+		g_table.Frame({.sizes = reinterpret_cast<volatile uint32_t*>(at->sizes),
+		               .held  = reinterpret_cast<volatile int32_t*>(at->held),
+		               .now   = reinterpret_cast<const volatile uint32_t*>(at->now),
+		               .entry = reinterpret_cast<const volatile int32_t*>(at->entry)},
+		              g_choices.Now().level, LastOutput(), ModeBestFound);
+	}
+	diagnostics.After(P);
+}
 
 void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 	if (!Prof().fsr3 || !Prof().fsr3->IsExecutorReturn(pc)) {

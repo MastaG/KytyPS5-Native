@@ -18,7 +18,6 @@ std::string HlxTierNote();
 void StartWorker();
 void RequestHlxStop();
 void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t have_h);
-bool HlxFullMissing();
 Upscale::Network ChosenNetwork();
 bool EnsureControl(); // (false: no memory for the control page)
 bool InitDevice(const Snapshot& s);

@@ -32,7 +32,6 @@
 #include "graphics/picture/framegen/stageState.h"
 #include "graphics/picture/gpu/lateBuffer.h"
 #include "graphics/picture/run/choices.h"
-#include "graphics/picture/run/pssrRoute.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/status.h"
 #include "graphics/picture/run/taaRoute.h"
@@ -98,9 +97,6 @@ Guides::Stage::Plan FgPlan(const Guides::Choice& choice, Picture::Size seen) {
 		p.more = Hud::BufferBytes(output); // (HdrHud's copy)
 	}
 	return p;
-}
-Guides::Stage::Facts FgFacts() {
-	return {.upscaler_ahead = UpscalerAhead(), .measuring = Calibrating(), .unusable = !PssrSession() && InputUnusable()};
 }
 // The player's rows follow the stage's state.
 void FgTell() {
@@ -215,19 +211,6 @@ uint32_t FgDepthFlags() {
 	return DepthFlags(Prof(), calibrated ? std::optional(flags) : std::nullopt,
 	                  PssrFrameGen() ? std::optional(g_pssr_flags.load(std::memory_order_relaxed)) : std::nullopt);
 }
-void SetFrameGen(FrameGenMode m) {
-	namespace MF = Picture::Control::Mako; // (Selected: the device has the semaphore its own program needs)
-	if (m != FrameGenMode::Off && (IsMako(m) ? !(MF::Selected() || (MF::LocalSelected() && TitleSupported())) : !TitleSupported())) return;
-	if (!(Prof().framegen.dynamic_only && m == FrameGenMode::Fsr3)) Control::ClearFallback("framegen_cadence"); // (runs as asked)
-	if (Prof().framegen.dynamic_only && m == FrameGenMode::Fsr3) {
-		m = FrameGenMode::Fsr3Dynamic;
-		ReportDynamicFrameGen();
-	}
-	g_automatic.FrameGenChosen(); // (by the player, or by the automatic start itself)
-	g_choices.Change([&](Choices& c) { c.framegen = m; });
-	LogJson("{\"event\":\"framegen\",\"mode\":\"%s\"}", FrameGenName(m));
-	g_fg_stage.Choose(FgChoice()); // (after the choice is stored; the rows are told from there)
-}
 bool FrameGenRuns() { return g_fg_stage.Now().state == Guides::State::Running; }
 std::string FrameGenStatus() { return Control::FrameGenWaitsFor(g_fg_stage.Now()); }
 int FrameGenCostMiB(FrameGenMode m) { return static_cast<int>(g_fg_stage.CostMiB(FgChoiceOf(m))); }
@@ -255,6 +238,22 @@ bool FgTake(uint64_t after, FgFrame* out, uint64_t want) {
 }
 void FgRelease(int set) {
 	g_fg.sets.Release(set);
+}
+
+namespace {
+// The generators that work with PSSR: MAKO's in Kyty's own runtime, and FSR 3. Both take the packet's depth and motion.
+bool PssrMakoFg() {
+	return IsMako(g_choices.Now().framegen) && Picture::Control::Mako::LocalSelected() && PssrSession();
+}
+} // namespace
+
+bool PssrFsr3Fg() {
+	const auto m = g_choices.Now().framegen;
+	return (m == FrameGenMode::Fsr3 || m == FrameGenMode::Fsr3Dynamic) && PssrSession();
+}
+
+bool PssrFrameGen() {
+	return PssrMakoFg() || PssrFsr3Fg();
 }
 
 } // namespace NativeUpscaler

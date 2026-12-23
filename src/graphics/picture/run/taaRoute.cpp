@@ -24,7 +24,6 @@
 #include "graphics/picture/gpu/codeCreated.h"
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/run/choices.h"
-#include "graphics/picture/run/pssrRoute.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/titles/renderSize.h"
@@ -56,15 +55,6 @@ Taa::KeepTaa& KeepTaaHere() {
 
 // Asked once a frame, at its TAA; what follows in the frame asks g_handover.
 bool CompositeKeepsTaa() { return KeepTaaHere().NextFrame(); }
-bool CompositeRouteWanted() {
-	return StartupSized() && Prof().last_pass && g_choices.Now().level > 0 && GetMode() == Mode::Hlx && !PssrSession();
-}
-// What the title's TAA holds beside the four images (Facts::ExactInputs): the upscaler gets it, and takes only exact frames. Null: nothing is
-// known, or the switch is off. From dmorazasanchez's fork (68c0ce0f5, a195117ee, db9e8a254).
-const Picture::Facts::ExactInputs* ExactInputsHere() {
-	const auto& taa = Prof().taa;
-	return g_switches.taa.exact_inputs && taa && taa->exact && !PssrSession() ? &*taa->exact : nullptr;
-}
 
 bool TaaWanted() {
 	return Prof().taa && !PssrSession(); // (KYTY_NATIVE_PSSR=hlx-hdr: the PSSR packets are the route; no TAA work is armed)

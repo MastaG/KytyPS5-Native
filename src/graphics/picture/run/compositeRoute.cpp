@@ -14,6 +14,7 @@
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/gpu/image.h"
+#include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/frames.h"
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/state.h"

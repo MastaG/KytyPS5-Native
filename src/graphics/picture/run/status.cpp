@@ -2,11 +2,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
 #include <utility>
-
-#include <nlohmann/json.hpp>
 
 #include "graphics/native_gpu/frameLedgerHooks.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
@@ -25,7 +24,6 @@
 #include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/guides.h"
-#include "graphics/picture/run/pssrRoute.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/taaRoute.h"
 #include "graphics/picture/run/title.h"
@@ -123,12 +121,6 @@ Control::WayIn WayInto() {
 }
 } // namespace
 
-bool PssrRoute() { return Loader::PssrUnlock::Enabled() || PssrSession(); }
-bool OutputUnused() {
-	const auto now = g_choices.Now();
-	// (each packet of PSSR brings its render size; an engine that takes the output itself writes at it: loader/renderDrsBounds.h)
-	return now.output_h != 0 && now.level < 0 && !PssrSession() && !Loader::RenderDrsBounds::State().target;
-}
 std::string Status() {
 	if (const auto way = WayInto(); way != Control::WayIn::There) {
 		const char* why = way == Control::WayIn::None ? NoProfile() : nullptr;

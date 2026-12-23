@@ -11,8 +11,6 @@
 namespace NativeUpscaler {
 
 bool CompositeKeepsTaa();
-bool CompositeRouteWanted(); // (the upscaler works at the game's last pass)
-const Picture::Facts::ExactInputs* ExactInputsHere(); // (null: nothing is known, or the switch is off)
 Taa::Adapter& TheTaa();
 bool OutputsDecided(); // (where the TAA writes its result is known)
 void DepthDonorScan(uint64_t shader, const uint32_t* ud, uint32_t have); // (a dispatch, which may show the depth image of a TAA that names none)
