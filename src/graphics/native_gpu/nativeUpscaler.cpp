@@ -24,11 +24,13 @@
 #include "graphics/picture/adapters/pssr/scenePass.h"
 #include "graphics/picture/adapters/testCopies.h"
 #include "graphics/picture/adapters/writerChoice.h"
-#include "graphics/native_gpu/upscaler/taaCalibration.h"
 #include "graphics/native_gpu/upscaler/temporalInputs.h"
 #include "loader/systemContent.h"
 #include "graphics/native_gpu/upscaler/titleProfile.h"
+#include "graphics/picture/adapters/calibration/calibrator.h"
+#include "graphics/picture/adapters/calibration/luminance.h"
 #include "graphics/picture/adapters/capturedFrame.h"
+#include "graphics/picture/adapters/motionInput.h"
 #include "graphics/picture/adapters/fsr3Description.h"
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/imageLayout.h"
@@ -111,7 +113,7 @@ using ReadCacheScope = Picture::Gpu::Prefetch;
 using ReadBlock      = Picture::Gpu::Prefetch::Block;
 namespace Prospero = Libs::Graphics::Prospero;
 namespace Memory   = Picture::Memory;
-namespace MotionReconstruct = Picture::Gpu::MotionReconstruct;
+namespace Calibration = Picture::Adapters::Calibration;
 bool CalibratedHlxFlags(uint32_t* flags); // (taa_static_v1 calibration; defined with it)
 bool CompositeRouteWanted();               // (the startup-preset composite route; defined with TakeComposite's helpers)
 bool Ppsa38500TemporalWanted();                  // (KYTY_PPSA38500_TEMPORAL; defined with TakeComposite's helpers)
@@ -1363,15 +1365,9 @@ std::array<CalPlanes, kFgSets> g_cal_planes {}; // (g_fg.mutex)
 // One cal_luma.s dispatch: `t`'s luminance at the centre of each `factor` block into the plane at `off` (w x h).
 void EmitCalLuma(const ShaderTextureResource& t, uint64_t table_off, uint64_t off, uint32_t w, uint32_t h, uint32_t factor,
                  bool compute_ring, std::vector<uint32_t>& ib) {
-	auto* p = reinterpret_cast<volatile uint32_t*>(CtlCpu() + table_off);
-	for (unsigned i = 0; i < 8; i++) p[i] = t.fields[i];
-	const uint64_t base = g_fg.buf.va + off;
-	p[8]  = static_cast<uint32_t>(base);
-	p[9]  = (static_cast<uint32_t>(base >> 32u) & 0xffffu) | (4u << 16u); // STRIDE 4
-	p[10] = g_fg.pitch * g_fg.cap_h;                                        // NUM_RECORDS
-	p[11] = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u) | (22u << 12u) | (1u << 24u);
-	Gpu::Dispatch(ib, g_control, {.program = ProgramId::CalLuma, .table_va = CtlVa() + table_off, .w = w, .h = h, .s4 = g_fg.pitch, .s5 = factor,
-	                              .compute_ring = compute_ring});
+	const Gpu::LinearPlane plane {.h = g_fg.cap_h, .bpp = 4, .pitch = g_fg.pitch, .format = 22};
+	Calibration::EmitLuminance(ib, g_control, static_cast<uint32_t>((table_off - kCalTables) / Gpu::Get(SetId::Cal).stride), t, plane, g_fg.buf.va + off, {w, h},
+	                           factor, compute_ring);
 }
 void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std::vector<uint32_t>& ib) {
 	const auto& d = s.res[kDepth];
@@ -1540,404 +1536,41 @@ void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std:
 	s.fg_set = k;
 	g_fg_translated.store(s.id, std::memory_order_release);
 }
-// ---- TAA calibration (taa_static_v1, taaCalibration.h) --------------------------------------------------------------
-// While it runs the title's TAA stays (no HLX, no frame generation): each TAA invocation snapshots the constants the
-// TAA reads (TaaCapture), each finished guide set gives the luminance planes (CalFeed). The verdicts replace what a
-// hand-made profile would say (jitter, exposure, vector convention, depth convention) and are kept next to the profile
-// (<profile>.calibration.json), so the next launch starts calibrated.
-namespace Cal = TaaCalibration;
-using Profiles::JFloat;
-using Profiles::JPath;
-using Profiles::JU64;
-struct CalResult {
-	bool               jitter_buffer = false;
-	TitleProfile::Path jitter_path;
-	uint32_t           jitter_dword = 0, jitter_dword_y = 1;
-	Cal::JitterUnits   jitter_units = Cal::JitterUnits::Uv;
-	double             jitter_kx = 0, jitter_ky = 0; // image-measured: render pixels per constant unit, sign included (0: units)
-	bool               exposure_none = true, exposure_buffer = false;
-	TitleProfile::Path exposure_path;
-	uint32_t           exposure_dword = 0;
-	Cal::Convention    mv {};
-	bool               depth_inverted = true;
-};
-std::mutex                                           g_cal_mutex;
-std::atomic<int>                                     g_cal_state {0}; // 0 not loaded, 1 collecting, 2 done
-CalResult                                            g_cal;            // (g_cal_mutex until done; read-only after)
-std::map<uint64_t, std::vector<std::vector<float>>> g_cal_snaps;      // TAA invocation -> constant blocks
-std::map<uint64_t, double>                           g_cal_ratio;      // TAA invocation -> output / input luminance
-std::vector<float>                                   g_cal_prev_luma;  // the last fed frame's input luminance
-uint64_t                                             g_cal_prev_id = 0;
-Cal::VectorVotes                                     g_cal_votes;
-std::optional<bool>                                  g_cal_depth;
-uint32_t                                             g_cal_rw = 0, g_cal_rh = 0;
-uint64_t                                             g_cal_fed = 0;
-std::atomic<uint64_t>                                g_cal_snap_failures {0}, g_cal_ratio_rejects {0};
-std::map<uint64_t, Cal::Shift>                       g_cal_shifts;     // TAA invocation -> its content displacement from the previous one (static pixels)
-std::vector<Cal::JitterFit>                          g_cal_fits;       // the image-measured jitter's best candidates (last verdict)
-size_t                                               g_cal_fit_pairs = 0; // the static frame pairs that fit used
-
-std::string CalPath() {
-	const TitleProfile& P = Prof();
+// ---- A TAA found in the game's files but never studied (picture/adapters/calibration) --------------------------------
+// While it is measured the game's own TAA runs, and nothing is upscaled or made between.
+std::string CalibrationPath() { // beside the profile, unless KYTY_UPSCALER_CALIBRATION names it
 	if (const char* e = std::getenv("KYTY_UPSCALER_CALIBRATION")) return e;
-	if (P.path.empty()) return {};
-	std::string out = P.path;
-	if (out.size() > 5 && out.compare(out.size() - 5, 5, ".json") == 0) out.resize(out.size() - 5);
+	std::string out = Prof().path;
+	if (out.empty()) return {};
+	if (out.ends_with(".json")) out.resize(out.size() - 5);
 	return out + ".calibration.json";
 }
-const char* UnitsName(Cal::JitterUnits u) {
-	return u == Cal::JitterUnits::Uv ? "uv" : u == Cal::JitterUnits::Ndc ? "ndc" : "pixels";
-}
-bool UnitsFrom(const std::string& s, Cal::JitterUnits* u) {
-	if (s == "uv") *u = Cal::JitterUnits::Uv;
-	else if (s == "ndc") *u = Cal::JitterUnits::Ndc;
-	else if (s == "pixels") *u = Cal::JitterUnits::Pixels;
-	else return false;
-	return true;
-}
-nlohmann::json PathJson(const TitleProfile::Path& p) {
-	nlohmann::json j = nlohmann::json::array({p.ud});
-	for (uint32_t o: p.offs) j.push_back(o);
-	return j;
-}
-// A block of the calibration snapshot: the buffers first, then the tables (TitleProfile taa_cal_*).
-bool BlockIsBuffer(uint32_t b) {
-	return b < Prof().taa_cal_buffers.size();
-}
-const TitleProfile::Path& BlockPath(uint32_t b) {
-	const TitleProfile& P = Prof();
-	return b < P.taa_cal_buffers.size() ? P.taa_cal_buffers[b] : P.taa_cal_tables[b - P.taa_cal_buffers.size()];
-}
-constexpr size_t kCalBufferBytes = 2048, kCalTableBytes = 1024; // (2 KiB: Marvel's Wolverine's TAA reads its constants up to +1760)
-// The float at dword `d` of block (`is_buffer`, `path`) for this invocation's user data.
-bool ReadCalFloat(const uint32_t* ud, uint32_t have, bool is_buffer, const TitleProfile::Path& path, uint32_t d, float* out) {
-	if (is_buffer) {
-		uint32_t v[4] {};
-		if (!ReadPath(ud, have, path, v, 16)) return false;
-		const uint64_t base = static_cast<uint64_t>(v[0]) | (static_cast<uint64_t>(v[1] & 0xffffu) << 32u);
-		return base >= 0x10000 && TryRead(base + d * 4u, out, 4) == 4 && std::isfinite(*out);
-	}
-	uint64_t at = 0;
-	return ResolvePath(ud, have, path, &at) && TryRead(at + d * 4u, out, 4) == 4 && std::isfinite(*out);
-}
-
-void CalPersist() {
-	const std::string out = CalPath();
-	if (out.empty()) return;
-	const TitleProfile& P = Prof();
-	nlohmann::json      j;
-	j["schema"]      = "kyty-taa-calibration";
-	j["sha256"]      = P.sha256;
-	j["shader_hash"] = [&] {
-		char b[24];
-		std::snprintf(b, sizeof(b), "%016llx", static_cast<unsigned long long>(P.taa_hash));
-		return std::string(b);
+Calibration::Calibrator& TheCalibration() {
+	static auto& calibration = *[] { // (never freed: its thread runs until the process ends)
+		const TitleProfile&              P = Prof();
+		Calibration::Calibrator::Options o;
+		o.wanted = P.taa_calibrate;
+		for (const auto& path: P.taa_cal_buffers) o.rules.blocks.push_back({true, path});
+		for (const auto& path: P.taa_cal_tables) o.rules.blocks.push_back({false, path});
+		o.rules.jitter_from_image = P.taa_jitter_from_image;
+		o.buffer_bytes            = P.taa_cal_buffer_bytes;
+		o.file                    = {CalibrationPath(), P.sha256, P.taa_hash};
+		o.own_thread              = P.taa_composite_table;
+		return new Calibration::Calibrator(std::move(o));
 	}();
-	j["jitter"] = {{"block", g_cal.jitter_buffer ? "buffer" : "table"}, {"path", PathJson(g_cal.jitter_path)},
-	               {"dword", g_cal.jitter_dword}, {"units", UnitsName(g_cal.jitter_units)}, {"dword_y", g_cal.jitter_dword_y}};
-	if (g_cal.jitter_kx != 0) {
-		j["jitter"]["method"] = "image_shift";
-		j["jitter"]["scale"]  = {g_cal.jitter_kx, g_cal.jitter_ky};
-	}
-	if (g_cal.exposure_none) {
-		j["exposure"] = nullptr;
-	} else {
-		j["exposure"] = {{"block", g_cal.exposure_buffer ? "buffer" : "table"}, {"path", PathJson(g_cal.exposure_path)},
-		                 {"dword", g_cal.exposure_dword}};
-	}
-	j["motion_vectors"] = {{"sx", g_cal.mv.sx}, {"sy", g_cal.mv.sy}, {"units", UnitsName(g_cal.mv.units)}};
-	j["depth_inverted"] = g_cal.depth_inverted;
-	const std::string tmp = out + ".tmp" + std::to_string(getpid());
-	if (FILE* f = std::fopen(tmp.c_str(), "w")) {
-		const std::string text = j.dump(1) + "\n";
-		std::fwrite(text.data(), 1, text.size(), f);
-		std::fclose(f);
-		std::rename(tmp.c_str(), out.c_str());
-	}
+	return calibration;
 }
-// A calibration saved by an earlier launch of this executable and TAA shader.
-bool CalLoad() {
-	const std::string path = CalPath();
-	std::ifstream     in(path);
-	if (path.empty() || !in) return false;
-	const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-	const Json        j = Json::parse(text, nullptr, false);
-	const TitleProfile& P = Prof();
-	if (j.is_discarded() || JStr(JGet(&j, "sha256")) != P.sha256 ||
-	    std::strtoull(JStr(JGet(&j, "shader_hash")).c_str(), nullptr, 16) != P.taa_hash) {
-		return false;
-	}
-	CalResult   r;
-	const Json* ji = JGet(&j, "jitter");
-	uint64_t    d  = 0;
-	if (!JPath(JGet(ji, "path"), &r.jitter_path) || !JU64(JGet(ji, "dword"), &d) || !UnitsFrom(JStr(JGet(ji, "units")), &r.jitter_units)) {
-		return false;
-	}
-	r.jitter_dword  = static_cast<uint32_t>(d);
-	r.jitter_dword_y = JU64(JGet(ji, "dword_y"), &d) ? static_cast<uint32_t>(d) : r.jitter_dword + 1u;
-	r.jitter_buffer = JStr(JGet(ji, "block")) == "buffer";
-	if (const Json* sc = JGet(ji, "scale"); JStr(JGet(ji, "method")) == "image_shift" && sc != nullptr && sc->is_array() && sc->size() == 2) {
-		r.jitter_kx = JFloat(&(*sc)[0], 0.0f);
-		r.jitter_ky = JFloat(&(*sc)[1], 0.0f);
-	}
-	// A profile that wants the jitter measured from the image does not take an older, constant-only calibration.
-	if (P.taa_jitter_from_image && (r.jitter_kx == 0 || r.jitter_ky == 0)) return false;
-	const Json* ex  = JGet(&j, "exposure");
-	r.exposure_none = ex == nullptr || ex->is_null();
-	if (!r.exposure_none) {
-		if (!JPath(JGet(ex, "path"), &r.exposure_path) || !JU64(JGet(ex, "dword"), &d)) return false;
-		r.exposure_dword  = static_cast<uint32_t>(d);
-		r.exposure_buffer = JStr(JGet(ex, "block")) == "buffer";
-	}
-	const Json* mv = JGet(&j, "motion_vectors");
-	if (mv == nullptr || !UnitsFrom(JStr(JGet(mv, "units")), &r.mv.units)) return false;
-	r.mv.sx            = JFloat(JGet(mv, "sx"), -1.0f) < 0 ? -1 : 1;
-	r.mv.sy            = JFloat(JGet(mv, "sy"), -1.0f) < 0 ? -1 : 1;
-	const Json* di     = JGet(&j, "depth_inverted");
-	r.depth_inverted   = di == nullptr || !di->is_boolean() || di->get<bool>();
-	g_cal              = r;
-	return true;
+bool Calibrating() { return Prof().taa_calibrate && TheCalibration().Measuring(); }
+bool CalibratedExposure() { // the TAA writes colour x exposure, so the upscaler's output is scaled likewise
+	const auto* found = TheCalibration().Found();
+	return found != nullptr && found->exposure.has_value();
 }
-void CalLog(const char* how) {
-	char ex[160] = "none";
-	if (!g_cal.exposure_none) {
-		std::snprintf(ex, sizeof(ex), "{\"block\":\"%s\",\"dword\":%u}", g_cal.exposure_buffer ? "buffer" : "table", g_cal.exposure_dword);
-	}
-	LogJson("{\"event\":\"taa_calibration\",\"how\":\"%s\",\"jitter\":{\"block\":\"%s\",\"path\":\"%s\",\"dword\":%u,\"dword_y\":%u,\"units\":\"%s\",\"scale\":[%.6g,%.6g]},"
-	        "\"exposure\":%s,\"motion_vectors\":{\"sx\":%d,\"sy\":%d,\"units\":\"%s\"},\"depth_inverted\":%d,\"frames\":%zu,\"shifts\":%zu}",
-	        how, g_cal.jitter_buffer ? "buffer" : "table", PathJson(g_cal.jitter_path).dump().c_str(), g_cal.jitter_dword, g_cal.jitter_dword_y,
-	        UnitsName(g_cal.jitter_units), g_cal.jitter_kx, g_cal.jitter_ky, g_cal.exposure_none ? "null" : ex,
-	        g_cal.mv.sx, g_cal.mv.sy, UnitsName(g_cal.mv.units), g_cal.depth_inverted ? 1 : 0, g_cal_snaps.size(), g_cal_shifts.size());
-}
-
-bool Calibrating() {
-	const TitleProfile& P = Prof();
-	if (!P.taa_calibrate) return false;
-	int st = g_cal_state.load(std::memory_order_acquire);
-	if (st == 0) {
-		std::lock_guard lock(g_cal_mutex);
-		st = g_cal_state.load(std::memory_order_relaxed);
-		if (st == 0) {
-			if (CalLoad()) {
-				CalLog("loaded");
-				st = 2;
-			} else {
-				st = 1;
-				LogJson("{\"event\":\"taa_calibration\",\"how\":\"started\",\"buffers\":%zu,\"tables\":%zu}", P.taa_cal_buffers.size(),
-				        P.taa_cal_tables.size());
-			}
-			g_cal_state.store(st, std::memory_order_release);
-		}
-	}
-	return st == 1;
-}
-// Calibrated with an exposure factor (the title's TAA writes colour x exposure): HLX's output is scaled likewise.
-bool CalibratedExposure() {
-	return Prof().taa_calibrate && g_cal_state.load(std::memory_order_acquire) == 2 && !g_cal.exposure_none;
-}
-// Calibrated: HDR colour, the measured depth convention (reversed Z taken as infinite), auto exposure, dynamic res.
 bool CalibratedHlxFlags(uint32_t* flags) {
-	if (!Prof().taa_calibrate || g_cal_state.load(std::memory_order_acquire) != 2) return false;
-	*flags = 0x1u | (g_cal.depth_inverted || Prof().taa_depth_linear ? 0x18u : 0u) | 0x20u | 0x40u;
-	return true;
+	const auto* found = TheCalibration().Found();
+	if (found != nullptr) *flags = Calibration::CreationFlags(*found, Prof().taa_depth_linear);
+	return found != nullptr;
 }
-
-// TaaCapture, while calibrating: this invocation's constants (fixed-size blocks; a frame whose reads fail is skipped).
-void CalSnapshot(uint64_t id, const uint32_t* ud, uint32_t have, uint32_t rw, uint32_t rh) {
-	const TitleProfile&             P = Prof();
-	// On the translator: one lock attempt per read, as before (its size-halving retries would each wait 1.5 ms: the open-world title
-	// 11-27 went to 51 ms per frame). The snapshot thread (BlockingReads) waits for the lock instead.
-	const Picture::Gpu::SingleAttempt once;
-	std::vector<std::vector<float>> blocks;
-	// Fixed-size blocks; what cannot be read stays zero (a table ending before 1 KiB, a buffer smaller than 256 bytes):
-	// zeros never pass as jitter or exposure. A frame where nothing could be read is skipped.
-	bool any = false;
-	for (const auto& path: P.taa_cal_buffers) {
-		const size_t       cap = P.taa_cal_buffer_bytes; // (profile constants.buffer_bytes; 2 KiB unless it says more)
-		std::vector<float> b(cap / 4, P.taa_jitter_from_image ? NAN : 0.0f);
-		uint32_t           v[4] {};
-		if (ReadPath(ud, have, path, v, 16)) {
-			const uint64_t base = static_cast<uint64_t>(v[0]) | (static_cast<uint64_t>(v[1] & 0xffffu) << 32u);
-			size_t         n    = std::min<size_t>(cap, v[2] >= 16 ? v[2] : cap);
-			for (; base >= 0x10000 && n >= 16; n /= 2) {
-				if (TryRead(base, b.data(), n) == n) {
-					any = true;
-					break;
-				}
-			}
-		}
-		blocks.push_back(std::move(b));
-	}
-	for (const auto& path: P.taa_cal_tables) {
-		std::vector<float> b(kCalTableBytes / 4, P.taa_jitter_from_image ? NAN : 0.0f);
-		uint64_t           at = 0;
-		if (ResolvePath(ud, have, path, &at)) {
-			for (size_t n = kCalTableBytes; n >= 64; n /= 2) {
-				if (TryRead(at, b.data(), n) == n) {
-					any = true;
-					break;
-				}
-			}
-		}
-		blocks.push_back(std::move(b));
-	}
-	if (!any) {
-		g_cal_snap_failures.fetch_add(1, std::memory_order_relaxed);
-		return;
-	}
-	std::lock_guard lock(g_cal_mutex);
-	g_cal_snaps[id] = std::move(blocks);
-	g_cal_rw        = rw;
-	g_cal_rh        = rh;
-	while (g_cal_snaps.size() > 96) g_cal_snaps.erase(g_cal_snaps.begin());
-}
-// The snapshot thread: CalSnapshot with reads that wait for GemBacking's lock (BlockingReads), so a busy lock does not
-// lose the frame's constants (the open-world title 11-27: 40 % of the translator's snapshots failed). The user data are copied.
-void CalSnapshotAsync(uint64_t id, const uint32_t* ud, uint32_t have, uint32_t rw, uint32_t rh) {
-	struct Job {
-		uint64_t                 id = 0;
-		std::array<uint32_t, 16> ud {};
-		uint32_t                 have = 0, rw = 0, rh = 0;
-	};
-	static std::mutex              m;
-	static std::condition_variable cv;
-	static std::deque<Job>         jobs;
-	static std::once_flag          start;
-	std::call_once(start, [] {
-		std::thread([] {
-			const Picture::Gpu::BlockingReads waits;
-			for (;;) {
-				Job j;
-				{
-					std::unique_lock lock(m);
-					cv.wait(lock, [] { return !jobs.empty(); });
-					j = jobs.back(); // the newest frame: its constants are still the ones it used (older ones are skipped)
-					jobs.clear();
-				}
-				if (g_cal_state.load(std::memory_order_acquire) != 1) continue;
-				CalSnapshot(j.id, j.ud.data(), j.have, j.rw, j.rh);
-			}
-		}).detach();
-	});
-	Job j;
-	j.id = id;
-	std::memcpy(j.ud.data(), ud, sizeof(uint32_t) * 16);
-	j.have = have & 0xffffu;
-	j.rw   = rw;
-	j.rh   = rh;
-	{
-		std::lock_guard lock(m);
-		if (jobs.size() > 8) jobs.pop_front(); // (behind: the oldest goes)
-		jobs.push_back(j);
-	}
-	cv.notify_one();
-}
-// With g_cal_mutex: the verdicts, once every measurement has one.
-void CalVerdict() {
-	std::vector<std::vector<std::vector<float>>> frames;
-	std::vector<double>                          ratio;
-	for (const auto& [id, snap]: g_cal_snaps) {
-		if (auto it = g_cal_ratio.find(id); it != g_cal_ratio.end()) {
-			frames.push_back(snap);
-			ratio.push_back(it->second);
-		}
-	}
-	const auto jitter   = Cal::FindJitter(frames, g_cal_rw, g_cal_rh);
-	// (jitter_from_image) the constant pair whose change is the measured content displacement on static pixels
-	std::optional<Cal::JitterFit> fit;
-	if (Prof().taa_jitter_from_image && (g_cal_fed % 15) == 0) { // (every 15th fed frame: the fit copies the snapshots)
-		std::vector<std::vector<std::vector<float>>> cur, prev;
-		std::vector<Cal::Shift>                      sh;
-		uint64_t last = 0;
-		for (const auto& [id, snap]: g_cal_snaps) {
-			if (last != 0 && id > last && id - last <= 4) {
-				Cal::Shift sum;
-				bool       all = true;
-				for (uint64_t k = last + 1; k <= id && all; k++) {
-					const auto s = g_cal_shifts.find(k);
-					all = s != g_cal_shifts.end();
-					if (all) {
-						sum.dx += s->second.dx;
-						sum.dy += s->second.dy;
-						sum.n = std::max(sum.n, s->second.n);
-					}
-				}
-				if (all) {
-					cur.push_back(snap);
-					prev.push_back(g_cal_snaps[last]);
-					sh.push_back(sum);
-				}
-			}
-			last = id;
-		}
-		g_cal_fits = Cal::FitJitter(cur, prev, sh, g_cal_rw, g_cal_rh);
-		g_cal_fit_pairs = sh.size();
-		if ((g_cal_fed % 60) == 0) {
-			std::string top;
-			for (const auto& f: g_cal_fits) {
-				char b[320];
-				std::snprintf(b, sizeof(b), "%s{\"block\":%u,\"dword\":[%u,%u],\"k\":[%.4g,%.4g],\"fit\":[%.4g,%.4g],\"r\":[%.4f,%.4f],\"max\":[%.3g,%.3g],\"pairs\":%d}",
-				              top.empty() ? "" : ",", f.block, f.dword_x, f.dword_y, f.kx, f.ky, f.fit_kx, f.fit_ky, f.rx, f.ry, f.max_x, f.max_y, f.pairs);
-				top += b;
-			}
-			LogJson("{\"event\":\"taa_calibration\",\"how\":\"jitter_from_image\",\"static_pairs\":%zu,\"usable\":%zu,\"candidates\":[%s]}", g_cal_shifts.size(),
-			        sh.size(), top.c_str());
-		}
-	}
-	const auto exposure = Cal::FindExposure(ratio, frames);
-	const auto vectors  = g_cal_votes.Verdict();
-	if ((g_cal_fed % 120) == 0) {
-		LogJson("{\"event\":\"taa_calibration\",\"how\":\"progress\",\"frames\":%zu,\"snapshots\":%zu,\"ratios\":%zu,\"snapshot_failures\":%llu,"
-		        "\"ratio_rejects\":%llu,\"jitter\":%d,\"exposure\":%d,\"vector_pairs\":%d,\"decisive\":%d,\"depth\":%d}",
-		        frames.size(), g_cal_snaps.size(), g_cal_ratio.size(), static_cast<unsigned long long>(g_cal_snap_failures.load()),
-		        static_cast<unsigned long long>(g_cal_ratio_rejects.load()), jitter ? 1 : 0, exposure ? 1 : 0, g_cal_votes.pairs,
-		        g_cal_votes.decisive, g_cal_depth ? 1 : 0);
-	}
-	// The measured displacement (r >= 0.9 both axes, 16+ frame pairs, a unit that fits), ahead of the runner-up, and the
-	// same constant pair three evaluations running (the open-world title 11-27: r 0.93..0.98 window to window, the same dwords each time).
-	if (Prof().taa_jitter_from_image && (g_cal_fed % 15) == 0) {
-		static uint64_t  stable_key = ~0ull;
-		static int       stable_n   = 0;
-		const bool good = !g_cal_fits.empty() && g_cal_fits[0].Score() >= 0.9 && g_cal_fits[0].pairs >= 16 &&
-		                  (g_cal_fits.size() < 2 || g_cal_fits[1].Score() < g_cal_fits[0].Score() - 0.05);
-		const uint64_t key = good ? (static_cast<uint64_t>(g_cal_fits[0].block) << 40u) | (static_cast<uint64_t>(g_cal_fits[0].dword_x) << 20u) |
-		                                g_cal_fits[0].dword_y
-		                          : ~0ull;
-		stable_n   = good && key == stable_key ? stable_n + 1 : (good ? 1 : 0);
-		stable_key = key;
-		if (stable_n >= 3) fit = g_cal_fits[0];
-	}
-	if (frames.size() < 32 || !(Prof().taa_jitter_from_image ? fit.has_value() : jitter.has_value()) || !exposure || !vectors || !g_cal_depth) return;
-	CalResult r;
-	if (fit) {
-		r.jitter_buffer  = BlockIsBuffer(fit->block);
-		r.jitter_path    = BlockPath(fit->block);
-		r.jitter_dword   = fit->dword_x;
-		r.jitter_dword_y = fit->dword_y;
-		r.jitter_units   = Cal::JitterUnits::Pixels;
-		r.jitter_kx      = fit->kx;
-		r.jitter_ky      = fit->ky;
-	} else {
-		r.jitter_buffer   = BlockIsBuffer(jitter->source);
-		r.jitter_path     = BlockPath(jitter->source);
-		r.jitter_dword    = jitter->dword;
-		r.jitter_dword_y  = jitter->dword + 1u;
-		r.jitter_units    = jitter->units;
-	}
-	r.exposure_none   = exposure->none;
-	if (!exposure->none) {
-		r.exposure_buffer = BlockIsBuffer(exposure->source);
-		r.exposure_path   = BlockPath(exposure->source);
-		r.exposure_dword  = exposure->dword;
-	}
-	r.mv             = *vectors;
-	r.depth_inverted = *g_cal_depth;
-	g_cal            = r;
-	g_cal_state.store(2, std::memory_order_release);
-	CalLog("measured");
-	std::thread(CalPersist).detach();
-}
-// The worker, as guide set `k` completes while calibrating: its luminance planes, vectors and depth.
+// The worker, as guide set `k` completes while calibrating.
 void CalFeed(int k) {
 	FgFrame   f;
 	CalPlanes cp;
@@ -1947,76 +1580,22 @@ void CalFeed(int k) {
 		cp = g_cal_planes[k];
 	}
 	if (!cp.valid || g_fg.buf.cpu == nullptr) return;
+	const auto at = [](uint64_t off) { return reinterpret_cast<const float*>(g_fg.buf.cpu + off); };
 	g_fg.buf.Sync(true, true);
-	const uint8_t* base  = g_fg.buf.cpu;
-	const uint32_t pitch = g_fg.pitch;
-	auto mean = [&](uint64_t off, uint32_t w, uint32_t h) {
-		const float* p = reinterpret_cast<const float*>(base + off);
-		double       s = 0;
-		size_t       n = 0;
-		for (uint32_t y = 0; y < h; y += 2) {
-			for (uint32_t x = 0; x < w; x += 2) {
-				const float v = p[static_cast<size_t>(y) * pitch + x];
-				if (std::isfinite(v) && v >= 0.0f && v < 65504.0f) {
-					s += v;
-					n++;
-				}
-			}
-		}
-		return n > 0 ? s / static_cast<double>(n) : 0.0;
-	};
-	const double in_mean = mean(cp.in_off, cp.in_w, cp.in_h), out_mean = mean(cp.out_off, cp.out_w, cp.out_h);
-	std::vector<float> luma(static_cast<size_t>(pitch) * cp.in_h);
-	std::memcpy(luma.data(), base + cp.in_off, luma.size() * 4);
-	std::vector<float> mv(static_cast<size_t>(pitch) * f.motion.height * 2);
-	{
-		const uint32_t* m = reinterpret_cast<const uint32_t*>(base + f.motion.offset);
-		for (size_t i = 0; i < static_cast<size_t>(pitch) * f.motion.height; i++) {
-			mv[i * 2]     = HalfToFloat(static_cast<uint16_t>(m[i] & 0xffffu));
-			mv[i * 2 + 1] = HalfToFloat(static_cast<uint16_t>(m[i] >> 16u));
-		}
-	}
-	std::optional<bool> depth;
-	{
-		const float* d = reinterpret_cast<const float*>(base + f.depth.offset);
-		std::vector<float> rows;
-		rows.reserve(static_cast<size_t>(f.depth.width) * f.depth.height);
-		for (uint32_t y = 0; y < f.depth.height; y++) rows.insert(rows.end(), d + static_cast<size_t>(y) * pitch, d + static_cast<size_t>(y) * pitch + f.depth.width);
-		depth = Cal::DepthInverted(rows.data(), rows.size());
-	}
+	auto sample = Calibration::SampleOf({.frame       = f.seq,
+	                                     .input       = at(cp.in_off),
+	                                     .output      = at(cp.out_off),
+	                                     .depth       = at(f.depth.offset),
+	                                     .motion      = reinterpret_cast<const uint32_t*>(at(f.motion.offset)),
+	                                     .input_size  = {cp.in_w, cp.in_h},
+	                                     .output_size = {cp.out_w, cp.out_h},
+	                                     .depth_size  = {f.depth.width, f.depth.height},
+	                                     .motion_size = {f.motion.width, f.motion.height},
+	                                     .pitch       = g_fg.pitch,
+	                                     .factor      = f.factor,
+	                                     .render      = {f.render_w, f.render_h}});
 	g_fg.buf.Sync(false, true);
-	std::lock_guard lock(g_cal_mutex);
-	if (g_cal_state.load(std::memory_order_relaxed) != 1) return;
-	g_cal_fed++;
-	if (in_mean > 1e-6 && out_mean > 0.0) {
-		g_cal_ratio[f.seq] = out_mean / in_mean;
-	} else {
-		g_cal_ratio_rejects.fetch_add(1, std::memory_order_relaxed);
-	}
-	while (g_cal_ratio.size() > 96) g_cal_ratio.erase(g_cal_ratio.begin());
-	if (!g_cal_depth && depth) g_cal_depth = depth;
-	if (Prof().taa_jitter_from_image && g_cal_prev_id != 0 && g_cal_prev_id + 1 == f.seq && g_cal_prev_luma.size() == luma.size() && f.factor == 1) {
-		// With the vectors' convention known: the previous frame moved by them, the remainder is the jitter's change
-		// (the camera never quite stands still in the open-world title). Before: "no motion" = a hundredth of a render pixel.
-		std::optional<Cal::Shift> sh;
-		if (const auto conv = g_cal_votes.Verdict()) {
-			sh = Cal::CompensatedShift(g_cal_prev_luma.data(), luma.data(), mv.data(), cp.in_w, cp.in_h, pitch, f.factor,
-			                           conv->sx * conv->Ux(f.render_w) / f.factor, conv->sy * conv->Uy(f.render_h) / f.factor, 12.0);
-		} else {
-			sh = Cal::StaticShift(g_cal_prev_luma.data(), luma.data(), mv.data(), cp.in_w, cp.in_h, pitch, f.factor, 0.01f);
-		}
-		if (sh) {
-			g_cal_shifts[f.seq] = *sh;
-			while (g_cal_shifts.size() > 96) g_cal_shifts.erase(g_cal_shifts.begin());
-		}
-	}
-	if (g_cal_prev_id != 0 && g_cal_prev_id + 1 == f.seq && g_cal_prev_luma.size() == luma.size()) {
-		g_cal_votes.Add(Cal::ScorePair(g_cal_prev_luma.data(), luma.data(), mv.data(), cp.in_w, cp.in_h, pitch, f.factor, f.render_w,
-		                               f.render_h));
-	}
-	g_cal_prev_luma = std::move(luma);
-	g_cal_prev_id   = f.seq;
-	CalVerdict();
+	TheCalibration().AddPicture(std::move(sample));
 }
 } // namespace
 
@@ -5054,7 +4633,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 	if (P.taa_composite_table && P.taa_color.Valid() && !P.taa_color.inline_ud && P.taa_color.ud + 1u < 32u &&
 	    ((ud_have >> P.taa_color.ud) & 3u) == 3u) {
 		const uint32_t u   = P.taa_color.ud;
-		const bool     cal = P.taa_calibrate && g_cal_state.load(std::memory_order_acquire) == 2;
+		const auto*    cal = TheCalibration().Found();
 		uint32_t       need = 0;
 		auto first = [&](const TitleProfile::Path& q, uint32_t tail) {
 			if (q.Valid() && !q.inline_ud && q.ud == u && !q.offs.empty()) need = std::max(need, q.offs[0] + (q.offs.size() == 1 ? tail : 8u));
@@ -5063,24 +4642,24 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 		first(P.taa_depth, 32);
 		first(P.taa_motion, 32);
 		first(OutputPath(P), 32);
-		if (cal && !g_cal.jitter_buffer) first(g_cal.jitter_path, 8);
+		if (cal != nullptr && !cal->jitter.buffer) first(cal->jitter.path, 8);
 		const uint64_t table = (static_cast<uint64_t>(ud[u]) | (static_cast<uint64_t>(ud[u + 1u]) << 32u)) & 0xffffffffffffull;
 		prefetched = need != 0 && need <= sizeof(ReadBlock::data) && prefetch.Add(table, (need + 15u) & ~15u);
-		const uint32_t jlo = std::min(g_cal.jitter_dword, g_cal.jitter_dword_y), jhi = std::max(g_cal.jitter_dword, g_cal.jitter_dword_y);
-		if (prefetched && cal && !g_cal.jitter_buffer && g_cal.jitter_path.ud == u && g_cal.jitter_path.offs.size() == 2) {
+		const uint32_t jlo = cal != nullptr ? std::min(cal->jitter_x, cal->jitter_y) : 0, jhi = cal != nullptr ? std::max(cal->jitter_x, cal->jitter_y) : 0;
+		if (prefetched && cal != nullptr && !cal->jitter.buffer && cal->jitter.path.ud == u && cal->jitter.path.offs.size() == 2) {
 			uint32_t two[2] {};
-			if (TryRead(table + g_cal.jitter_path.offs[0], two, 8) == 8) {
-				const uint64_t block = ((static_cast<uint64_t>(two[0]) | (static_cast<uint64_t>(two[1]) << 32u)) & 0xffffffffffffull) + g_cal.jitter_path.offs[1];
+			if (TryRead(table + cal->jitter.path.offs[0], two, 8) == 8) {
+				const uint64_t block = ((static_cast<uint64_t>(two[0]) | (static_cast<uint64_t>(two[1]) << 32u)) & 0xffffffffffffull) + cal->jitter.path.offs[1];
 				// (KYTY_PPSA38500_TEMPORAL: the whole projection matrix the jitter sits in, dwords 16..31, for the live camera planes)
 				const bool     proj = Ppsa38500TemporalWanted() && jlo >= 16u && jhi <= 31u;
 				const uint32_t blo  = proj ? 16u : jlo, bhi = proj ? 31u : jhi;
 				prefetch.Add(block + blo * 4u, (bhi - blo + 1u) * 4u);
 			}
-		} else if (prefetched && cal && g_cal.jitter_buffer) {
+		} else if (prefetched && cal != nullptr && cal->jitter.buffer) {
 			// a buffer descriptor (V#) at the path, the floats at its base: both into the cache
 			uint64_t vat = 0;
 			uint32_t vsharp[4] {};
-			if (ResolvePath(ud, ud_have, g_cal.jitter_path, &vat) && prefetch.Add(vat, 16) && TryRead(vat, vsharp, 16) == 16) {
+			if (ResolvePath(ud, ud_have, cal->jitter.path, &vat) && prefetch.Add(vat, 16) && TryRead(vat, vsharp, 16) == 16) {
 				const uint64_t base = static_cast<uint64_t>(vsharp[0]) | (static_cast<uint64_t>(vsharp[1] & 0xffffu) << 32u);
 				if (base >= 0x10000) prefetch.Add(base + jlo * 4u, (jhi - jlo + 1u) * 4u);
 			}
@@ -5273,25 +4852,24 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 	float mvx = P.taa_mv_sign * static_cast<float>(rw), mvy = P.taa_mv_sign * static_cast<float>(rh);
 	// A statically discovered TAA: what its calibration found (until then the title's TAA is not replaced, and
 	// these stay neutral: no jitter, no exposure).
-	const bool calibrated = P.taa_calibrate && g_cal_state.load(std::memory_order_acquire) == 2;
+	const auto* const calibrated = TheCalibration().Found();
 	if (P.taa_calibrate) {
 		jx = jy = 0.0f;
 		scale   = 1.0f;
 	}
 	if (calibrated) {
 		float j[2] {};
-		bool  have_j = ReadCalFloat(ud, ud_have, g_cal.jitter_buffer, g_cal.jitter_path, g_cal.jitter_dword, &j[0]) &&
-		              ReadCalFloat(ud, ud_have, g_cal.jitter_buffer, g_cal.jitter_path, g_cal.jitter_dword_y, &j[1]);
+		bool  have_j = Calibration::ReadConstant(ud, ud_have, calibrated->jitter, calibrated->jitter_x, &j[0]) &&
+		              Calibration::ReadConstant(ud, ud_have, calibrated->jitter, calibrated->jitter_y, &j[1]);
 		if (P.taa_composite_table) have_j = JitterRecordOrPredict(taa_index, have_j, j);
 		if (strict && !have_j) return; // (KYTY_PPSA38500_TEMPORAL) the title's TAA runs; never a zero jitter phase
 		if (have_j) {
-			const float ux = g_cal.jitter_units == Cal::JitterUnits::Uv ? static_cast<float>(rw)
-			                 : g_cal.jitter_units == Cal::JitterUnits::Ndc ? 0.5f * static_cast<float>(rw) : 1.0f;
-			const float uy = g_cal.jitter_units == Cal::JitterUnits::Uv ? static_cast<float>(rh)
-			                 : g_cal.jitter_units == Cal::JitterUnits::Ndc ? 0.5f * static_cast<float>(rh) : 1.0f;
+			using Calibration::Units;
+			const float ux = calibrated->jitter_units == Units::Uv ? static_cast<float>(rw) : calibrated->jitter_units == Units::Ndc ? 0.5f * static_cast<float>(rw) : 1.0f;
+			const float uy = calibrated->jitter_units == Units::Uv ? static_cast<float>(rh) : calibrated->jitter_units == Units::Ndc ? 0.5f * static_cast<float>(rh) : 1.0f;
 			jx = j[0] * ux;
 			jy = j[1] * uy;
-			if (g_cal.jitter_kx != 0 && g_cal.jitter_ky != 0) { // image-measured: FidelityFX jitter in render pixels
+			if (calibrated->jitter_kx != 0 && calibrated->jitter_ky != 0) { // image-measured: FidelityFX jitter in render pixels
 				// (2026-11-28) The scale was measured at one render size (KYTY_HLX_JITTER_CAL_SIZE, default 1920x1080: the open-world title's
 				// calibration) and the constant is in NDC, so it grows with the render size: 2304x1296 needs 1.2x, 2560x1440 1.33x.
 				static const std::pair<double, double> cal = [] {
@@ -5300,14 +4878,14 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 					if (e != nullptr) std::sscanf(e, "%ux%u", &w, &hh);
 					return std::pair<double, double> {w ? static_cast<double>(w) : 1920.0, hh ? static_cast<double>(hh) : 1080.0};
 				}();
-				jx = static_cast<float>(j[0] * g_cal.jitter_kx * static_cast<double>(rw) / cal.first);
-				jy = static_cast<float>(j[1] * g_cal.jitter_ky * static_cast<double>(rh) / cal.second);
+				jx = static_cast<float>(j[0] * calibrated->jitter_kx * static_cast<double>(rw) / cal.first);
+				jy = static_cast<float>(j[1] * calibrated->jitter_ky * static_cast<double>(rh) / cal.second);
 			}
 		}
-		mvx = static_cast<float>(g_cal.mv.sx * g_cal.mv.Ux(rw));
-		mvy = static_cast<float>(g_cal.mv.sy * g_cal.mv.Uy(rh));
+		mvx = static_cast<float>(calibrated->motion.ScaleX(rw));
+		mvy = static_cast<float>(calibrated->motion.ScaleY(rh));
 		float e = 0;
-		if (!g_cal.exposure_none && ReadCalFloat(ud, ud_have, g_cal.exposure_buffer, g_cal.exposure_path, g_cal.exposure_dword, &e) &&
+		if (calibrated->exposure && Calibration::ReadConstant(ud, ud_have, calibrated->exposure->block, calibrated->exposure->dword, &e) &&
 		    e > 0.0f && e < 1e6f) {
 			scale = e;
 		}
@@ -5344,11 +4922,11 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 		}
 		// (a195117ee) The live projection the jitter is read from: near/far planes and vertical FOV, instead of the
 		// profile's placeholders. A table-held jitter in a 4x4 matrix (dwords 16..31) only.
-		if (!g_cal.jitter_buffer && g_cal.jitter_path.offs.size() == 2 && g_cal.jitter_dword >= 16u && g_cal.jitter_dword <= 31u &&
-		    g_cal.jitter_dword_y >= 16u && g_cal.jitter_dword_y <= 31u) {
+		if (!calibrated->jitter.buffer && calibrated->jitter.path.offs.size() == 2 && calibrated->jitter_x >= 16u && calibrated->jitter_x <= 31u &&
+		    calibrated->jitter_y >= 16u && calibrated->jitter_y <= 31u) {
 			uint64_t proj_base = 0;
 			float    proj[16] {};
-			if (ResolvePath(ud, ud_have, g_cal.jitter_path, &proj_base) && TryRead(proj_base + 16u * 4u, proj, sizeof(proj)) == sizeof(proj) &&
+			if (ResolvePath(ud, ud_have, calibrated->jitter.path, &proj_base) && TryRead(proj_base + 16u * 4u, proj, sizeof(proj)) == sizeof(proj) &&
 			    Temporal::ExtractReversedZCamera(proj, rw, rh, &s.camera)) {
 				s.live_camera = true;
 			}
@@ -5392,11 +4970,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 	s.shader      = shader;
 	g_taa_diag[4].fetch_add(1, std::memory_order_relaxed);
 	if (Calibrating()) {
-		if (P.taa_composite_table) {
-			CalSnapshotAsync(s.id, ud, ud_have, rw, rh); // (its own thread: /proc/self/mem, then the lock; never the translator)
-		} else {
-			CalSnapshot(s.id, ud, ud_have, rw, rh); // (the same id its guide set gets: FgEmit's seq)
-		}
+		TheCalibration().AtDispatch(s.id, ud, ud_have, {rw, rh}); // (the same id its guide set gets: FgEmit's seq)
 	}
 	NoteInvocation(s);
 	if (CompositeRouteWanted() && rw == s.res[kOutput].t.Width5() + 1u && rh == s.res[kOutput].t.Height5() + 1u) {
