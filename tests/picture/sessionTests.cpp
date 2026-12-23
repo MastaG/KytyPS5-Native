@@ -160,9 +160,10 @@ namespace {
 	answer.status = does == "refuses the layout" ? 1 : 0;
 	server.Reply(answer);
 	char byte;
-	(void)recv(server.own.Get(), &byte, 1, 0); // until Kyty closes it
-	if (does == "killed at the end") kill(getpid(), SIGKILL);
-	_exit(0);
+	(void)recv(server.own.Get(), &byte, 1, 0); // until the first frame, or until Kyty closes it
+	if (does == "refuses the layout") pause(); // (until Kyty ends it)
+	if (does == "killed at the end" || does == "killed at a frame") kill(getpid(), SIGKILL);
+	_exit(does == "exits at a frame" ? 3 : 0);
 }();
 
 struct HelperHome {
@@ -191,6 +192,12 @@ bool StartHelperThat(FakeSession& f, const char* does) {
 	CHECK(Soon([&] { return f.session.Now().phase != Phase::Starting; }));
 	return f.session.Running();
 }
+// The worker's next look, once what is still there may go.
+void StopNow(FakeSession& f) {
+	g_now = Picture::MonoSec() + 2;
+	Picture::MonoSetSource([] { return g_now; });
+	f.session.StopWhenDrained(kNothingOwed);
+}
 } // namespace
 
 PICTURE_TEST(RunHelperServes) {
@@ -198,20 +205,34 @@ PICTURE_TEST(RunHelperServes) {
 	FakeSession      f(home.paths);
 	CHECK(StartHelperThat(f, "serve") && Notes::The().Take() == "hlx_spawn, hlx_connected");
 	CHECK(g_last_line.starts_with("{\"event\":\"hlx_connected\",\"process\":\"") && !g_last_line.starts_with("{\"event\":\"hlx_connected\",\"process\":\"\""));
-	const auto stop = [&] {
-		f.session.AskStop();
-		const double now = Picture::MonoSec();
-		g_now            = now + 2;
-		CHECK(Soon([&] {
-			f.session.StopWhenDrained(kNothingOwed);
-			return f.session.Now().phase != Phase::Draining;
-		}));
-	};
-	stop();
-	CHECK(Is(f.session, Phase::Off) && !f.session.NoRoom());
+	f.session.AskStop();
+	StopNow(f);
+	CHECK(Is(f.session, Phase::Off) && !f.session.NoRoom() && Notes::The().Take() == "wake, unmap 6, images gone, join, hlx_stopped");
 	CHECK(StartHelperThat(f, "killed at the end"));
-	stop();
-	CHECK(f.session.NoRoom() && Notes::The().Count("hlx_killed") == 1); // the kernel took it for its memory
+	f.session.AskStop();
+	StopNow(f);
+	CHECK(f.session.NoRoom() && Notes::The().Count("hlx_ended") == 1 && Notes::The().Count("hlx_killed") == 1); // the kernel took it for its memory
+}
+
+// It is gone at a frame: the stop that follows says how it ended, also when the player has already chosen something else.
+PICTURE_TEST(RunHelperEndsAtAFrame) {
+	const HelperHome home;
+	FakeSession      f(home.paths);
+	const auto       fails = [&](const char* does, bool other_choice) {
+        CHECK(StartHelperThat(f, does));
+        Notes::The().Take();
+        CHECK(f.session.Link()->Render(1, {}, [](uint64_t) {}).end == FrameEnd::Closed);
+        f.session.FrameFailed();
+        if (other_choice) f.session.NewAttempt();
+        StopNow(f);
+        const std::string notes = Notes::The().Take();
+        f.session.NewAttempt();
+        return notes;
+	};
+	CHECK(fails("exits at a frame", false) == "unmap 6, images gone, join, hlx_ended, hlx_stopped" && !f.session.NoRoom());
+	CHECK(fails("exits at a frame", true) == "unmap 6, images gone, join, hlx_ended, hlx_stopped");
+	CHECK(fails("killed at a frame", false) == "unmap 6, images gone, join, hlx_ended, hlx_killed, hlx_stopped");
+	CHECK(fails("serve", false) == "unmap 6, images gone, join, hlx_ended, hlx_stopped"); // in order (exit code 0), though a frame has failed
 }
 
 PICTURE_TEST(RunHelperEndsAtOnce) {

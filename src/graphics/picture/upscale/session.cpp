@@ -161,13 +161,17 @@ OwnedFd Session::Reach(Attempt& a) {
 	return socket;
 }
 
-// Leaves nothing of a start that failed; of the images there is nothing (SharedImages::Import). A helper that has ended by itself says how: when
-// it was the kernel, for memory, the player is told so.
+// Leaves nothing of a start that failed; of the images there is nothing (SharedImages::Import).
 void Session::Abandon(const Attempt& a) {
 	link_.reset();
 	if (a.network == Network::Fsr31) (void)parts_.fsr31_join(kEndSec);
-	const HelperEnd end = StopHelper(&child_, a.hung_up ? kEndingMs : 0);
-	if (!a.hung_up || !end.known) return;
+	NoteEnd(StopHelper(&child_, a.hung_up ? kEndingMs : 0), true);
+}
+
+// Keeps how the helper has ended: always when something had failed, else only when it did not end in order (exit code 0). When it was the kernel,
+// for memory, the player is told so.
+void Session::NoteEnd(const HelperEnd& end, bool failed) {
+	if (!end.known || (!failed && end.status == 0)) return;
 	LogJson("{\"event\":\"hlx_ended\",\"exit_code\":%d,\"signal\":%d}", end.ExitCode(), end.Signal());
 	if (EndedForMemory(end.status)) no_room_.store(true);
 }
@@ -190,7 +194,7 @@ void Session::Stop() {
 	// Until it has gone, so that the next server never has to share the memory with it.
 	const double began = MonoSec();
 	(void)parts_.fsr31_join(kEndSec);
-	if (const HelperEnd end = StopHelper(&child_, static_cast<int>(kEndSec * 1e3)); end.known && EndedForMemory(end.status)) no_room_.store(true);
+	NoteEnd(StopHelper(&child_, static_cast<int>(kEndSec * 1e3)), Now().failed != FailedAt::None);
 	AwaitHelpersGone(began + kEndSec);
 	parts_.tier.Stopped();
 	(void)Tell(Event::StopDone);

@@ -93,6 +93,7 @@ private:
 	OwnedFd                               Reach(Attempt& a);
 	void                                  Abandon(const Attempt& a);
 	void                                  Stop();
+	void                                  NoteEnd(const HelperEnd& end, bool failed);
 	Act                                   Tell(Event event, Network network = Network::None);
 
 	const Parts      parts_;
