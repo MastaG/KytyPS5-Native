@@ -475,7 +475,7 @@ if(LINUX)
 
 	# The frame rate that the performance overlay shows: the real performanceOverlay.cpp, linked in the same way.
 	add_executable(performance_overlay_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PerformanceOverlayTests.cpp")
-	target_include_directories(performance_overlay_tests PRIVATE ${inc_headers})
+	target_include_directories(performance_overlay_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui") # (its headers: the test catches the text itself)
 	target_compile_options(performance_overlay_tests PRIVATE -fno-pie)
 	target_link_options(performance_overlay_tests PRIVATE -no-pie LINKER:--unresolved-symbols=ignore-all)
 	target_link_libraries(performance_overlay_tests PRIVATE fmt::fmt Vulkan::Headers Threads::Threads)
