@@ -449,11 +449,11 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "live_render_scale_sync",
           },
           {
-            ...f("KYTY_PPSA38500_TEMPORAL", "TAA-route inputs", "On", "With HLX FSR 4, HLX DLSS or FSR 3.1.4 (Kyty) and a render preset: the upscaler gets the game's own reactive mask (moving leaves and particles without motion vectors), the camera's near/far planes and field of view from the game instead of fixed values, and on the SDR picture FSR 4 is told it is gamma-encoded (0x158). Frames whose inputs fail stricter checks keep the game's TAA. From David's fork. Off: the cleared mask and fixed camera values used before. Version 01.002.001 only; other versions: no effect", [
+            ...f("KYTY_UPSCALER_EXACT_INPUTS", "TAA-route inputs", "On", "With HLX FSR 4, HLX DLSS or FSR 3.1.4 (Kyty) and a render preset: the upscaler gets the game's own reactive mask (moving leaves and particles without motion vectors), the camera's near/far planes and field of view from the game instead of fixed values, and on the SDR picture FSR 4 is told it is gamma-encoded (0x158). Frames whose inputs fail stricter checks keep the game's TAA. From David's fork. Off: the cleared mask and fixed camera values used before. No effect on a version of the game whose inputs Kyty does not know", [
               ["1", "On"],
               ["0", "Off"],
             ]),
-            needs: "ppsa38500_temporal",
+            needs: "exact_inputs",
           },
         ],
       },

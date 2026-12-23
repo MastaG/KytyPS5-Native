@@ -65,8 +65,8 @@ LIVE_SCALE_SYNC_MARK = b"KYTY_LIVE_RENDER_SCALE_SYNC=0"
 # names them.
 STREAM_GUARDS_MARK = b"KYTY_NATIVE_GPU_STREAM_GUARDS"
 ZAR_DONTNEED_MARK = b"KYTY_ZAR_DONTNEED"
-# A kyty_emulator with PPSA38500's TAA-route inputs (KYTY_PPSA38500_TEMPORAL) names the switch.
-PPSA38500_TEMPORAL_MARK = b"KYTY_PPSA38500_TEMPORAL"
+# A kyty_emulator that hands on what a game's TAA reads beside its images (KYTY_UPSCALER_EXACT_INPUTS) names the switch.
+EXACT_INPUTS_MARK = b"KYTY_UPSCALER_EXACT_INPUTS"
 FG_FLOW_DIRECT_MARK = b"KYTY_FRAMEGEN_FLOW_DIRECT"
 # A kyty_emulator that handles PSSR packets on the native GPU path (KYTY_NATIVE_PSSR) names the switch.
 NATIVE_PSSR_MARK = b"KYTY_NATIVE_PSSR"
@@ -277,6 +277,9 @@ FLAG_NAME = re.compile(r"KYTY_[A-Z0-9_]{1,64}|KYTYPS5_OOM_ADJ|KYTYPS5_TRINITY")
 OOM_ADJ_WRAPPER_MARK = "oom_adj() {"
 TRINITY_WRAPPER_MARK = "KYTYPS5_TRINITY"
 FLAG_VALUE = re.compile(r"[A-Za-z0-9_.,:/+-]{1,128}")
+# Switches that were called something else: a file may still hold the former name, which Kyty takes where the new one is not set. Read as the new
+# one, and dropped when that is written.
+FLAG_FORMER = {"KYTY_UPSCALER_EXACT_INPUTS": "KYTY_PPSA38500_TEMPORAL"}
 # Names the wrapper sets itself and does not take from env-default.
 # (The run script's OWN set; tests/test_settings.py WrapperOwnTest checks that the two agree.)
 FLAG_WRAPPER_OWN = {"KYTY_UPSCALER", "KYTY_UPSCALE_PRESET", "KYTY_UPSCALE_OUTPUT", "KYTY_UPSCALER_PROFILE", "KYTY_FRAMEGEN",
@@ -333,7 +336,7 @@ FLAG_TITLES = {
     "pad_glyphs": PAD_GLYPHS_TITLES,  # KYTY_PAD_GLYPHS: titles with a recipe
     "live_render_scale": (GFX_TITLE,),  # KYTY_LIVE_RENDER_SCALE (loader/liveRenderScale.h)
     "live_render_scale_sync": (GFX_TITLE,),
-    "ppsa38500_temporal": (GFX_TITLE,),  # KYTY_PPSA38500_TEMPORAL
+    "exact_inputs": (GFX_TITLE,),  # KYTY_UPSCALER_EXACT_INPUTS: titles whose upscaler profile has taa.exact_inputs
     "pssr_base": (GFX_TITLE, RENDER_RES_BOUNDS[0]),  # KYTY_PSSR_BASE (loader/pssrUnlock.h kTitles)
     "pssr_hlx": (GFX_TITLE,),  # KYTY_NATIVE_PSSR=hlx-hdr: titles with a PSSR recipe
     "pssr_live": (GFX_TITLE,),  # KYTY_PSSR_LIVE: acts only with KYTY_PSSR_BASE
@@ -2346,11 +2349,21 @@ def _hlx_skip_clear():
     return os.path.basename(bak)
 
 
+def _flag_values(keys):
+    """The Kyty switches among the names and values of a file, each under the name it has now."""
+    out = {str(k): str(v) for k, v in keys.items() if FLAG_NAME.fullmatch(str(k))}
+    for name, former in FLAG_FORMER.items():
+        value = out.pop(former, None)
+        if value is not None:
+            out.setdefault(name, value)
+    return out
+
+
 def _flags(tid):
     """The flag manager's view: Kyty switches for every game (env-default), and with a title id the game's
     own (its env file) and its title defaults' ("env" of title-defaults/<title id>.json)."""
     out = {
-        "global": {k: v for k, v in _keys_read(ENV_DEFAULT).items() if FLAG_NAME.fullmatch(k)},
+        "global": _flag_values(_keys_read(ENV_DEFAULT)),
         "global_supported": _wrapper_has("'env-default'"),
         # Switches only a newer helper or Kyty reads: KYTY_HLX_BACKEND=vulkan (hlx_server's hlx_vulkan.cpp),
         # KYTY_LIVE_RENDER_SCALE=menu (runtimeLinker.cpp), KYTY_AMM_WINMAP (gemBacking.h),
@@ -2365,7 +2378,7 @@ def _flags(tid):
                      "live_render_scale_sync": _binary_has(_emulator(), LIVE_SCALE_SYNC_MARK),
                      "stream_guards": _binary_has(_emulator(), STREAM_GUARDS_MARK),
                      "zar_dontneed": _binary_has(_emulator(), ZAR_DONTNEED_MARK),
-                     "ppsa38500_temporal": _binary_has(_emulator(), PPSA38500_TEMPORAL_MARK),
+                     "exact_inputs": _binary_has(_emulator(), EXACT_INPUTS_MARK),
                      "fg_flow_direct": _binary_has(_emulator(), FG_FLOW_DIRECT_MARK),
                      "amm_winmap": _binary_has(_emulator(), AMM_WINMAP_MARK),
                      "dmem_winmap": _binary_has(_emulator(), DMEM_WINMAP_MARK),
@@ -2404,10 +2417,9 @@ def _flags(tid):
     if not tid:
         out["flag_titles"] = {k: list(v) for k, v in FLAG_TITLES.items() if k not in FLAG_TITLES_GAME_ONLY}
     if tid:
-        out["game"] = {k: v for k, v in _keys_read(os.path.join(ENV_DIR, tid)).items() if FLAG_NAME.fullmatch(k)}
+        out["game"] = _flag_values(_keys_read(os.path.join(ENV_DIR, tid)))
         env = _title_defaults(tid).get("env")
-        out["title_defaults"] = {str(k): str(v) for k, v in (env if isinstance(env, dict) else {}).items()
-                                 if FLAG_NAME.fullmatch(str(k))}
+        out["title_defaults"] = _flag_values(env if isinstance(env, dict) else {})
     return out
 
 
@@ -4153,6 +4165,8 @@ class Plugin:
             path = ENV_DEFAULT
         try:
             await asyncio.to_thread(_keys_write, path, name, value)
+            if name in FLAG_FORMER:
+                await asyncio.to_thread(_keys_write, path, FLAG_FORMER[name], None)
         except OSError as e:
             decky.logger.exception("env file")
             return {"ok": False, "log": str(e)}

@@ -41,7 +41,7 @@ struct CapturedFrame {
 	bool                       keep_taa = false; // title constant flag requires keeping TAA this frame (e.g. auxiliary masks)
 	bool                       compute_ring   = false; // the boundary is on a compute ring (KYTY_HLX_EARLY_RELEASE: not released early)
 	bool                       released_early = false; // KYTY_HLX_EARLY_RELEASE: its rest went to the GPU at the helper's note
-	// KYTY_PPSA38500_TEMPORAL: the TAA invocation's index, whether the early copies hold its depth/motion, and the live camera
+	// Facts::ExactInputs: the TAA invocation's index, whether the early copies hold its depth/motion, and the live camera
 	uint64_t                   source_id    = 0;
 	bool                       early_guides = false, live_camera = false;
 	Upscale::CameraPlanes      camera {};

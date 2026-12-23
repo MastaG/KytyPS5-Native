@@ -5,7 +5,7 @@ title PPSA38500 01.002.001
   KYTY_RENDER_PRESET_PATCH=@profiles/PPSA38500-render-quality.json
   KYTY_UPSCALER=fsr3
   KYTY_HLX_EARLY_GUIDES=0
-  KYTY_PPSA38500_TEMPORAL=0
+  KYTY_UPSCALER_EXACT_INPUTS=0
 
 [frame 60: TAA, the check has passed]
   drops the TAA beforehand: no

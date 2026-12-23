@@ -553,7 +553,7 @@ int main(int argc, char** argv) {
 		d.reset                      = f.reset != 0;
 		// FidelityFX reads the colour's encoding per dispatch: the create flag ENABLE_NON_LINEAR_COLORSPACE (0x100) alone
 		// leaves the dispatch at linear. Perceptual SDR colour (0x100 without HDR, Kyty's PPSA38500 SDR composite with
-		// KYTY_PPSA38500_TEMPORAL) is marked sRGB here; everything else stays as before (no dispatch flag). (David's 68c0ce0f5.)
+		// KYTY_UPSCALER_EXACT_INPUTS) is marked sRGB here; everything else stays as before (no dispatch flag). (David's 68c0ce0f5.)
 		d.flags = (lay.flags & (FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE | FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE)) ==
 		                  FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE
 		              ? FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB

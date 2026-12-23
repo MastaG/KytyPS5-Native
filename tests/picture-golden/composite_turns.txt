@@ -121,7 +121,7 @@ title PPSA38500 01.002.001
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight: 1; gates open for:
   composite: last pass 0, frame without its TAA 0, early depth and motion of 61, early mask of 61, game's TAA kept 0, refused size 0x0
-  log: {"event":"ppsa38500_temporal","frames":1,"resets":1,"mask":1,"live_camera":1,"near":1e+30,"far":0.125,"fov":1.17601,"flags":"0x58"}
+  log: {"event":"exact_inputs","frames":1,"resets":1,"mask":1,"live_camera":1,"near":1e+30,"far":0.125,"fov":1.17601,"flags":"0x58"}
   log: {"event":"window","t":1000.937500,"index":0,"active":true}
   log: {"event":"despeckle","size":[2560,1440],"mode":"speck"}
   log: {"event":"hlx_composite","invocation":1,"render":[2560,1440],"output":[3840,2160],"scene_va":"0x730000000","sampled_va":"0x640050000000","user_data":2}

@@ -18,7 +18,7 @@ const char* Get(const char* name) {
 }
 Switches Read(const std::map<std::string, std::string>& environment) {
 	g_environment = environment;
-	return ReadSwitches(Get, "EXACT_INPUTS");
+	return ReadSwitches(Get, "FORMER_NAME");
 }
 // `name` turns `value` over with `with`, and with nothing else that is near.
 struct Switch {
@@ -46,7 +46,7 @@ const Switch kSwitches[] = {
     {"KYTY_UPSCALER_COMPOSITE_KEEP_TAA", "1", "0", [](const Switches& s) { return s.taa.keep_always; }, false},
     {"KYTY_UPSCALER_KEEP_TAA_HASHES", "1", "0", [](const Switches& s) { return s.taa.keep_by_pass; }, false},
     {"KYTY_UPSCALER_LIVE_FOLLOW", "0", "1", [](const Switches& s) { return s.taa.follow_size; }, true},
-    {"EXACT_INPUTS", "0", "1", [](const Switches& s) { return s.taa.exact_inputs; }, true},
+    {"KYTY_UPSCALER_EXACT_INPUTS", "0", "1", [](const Switches& s) { return s.taa.exact_inputs; }, true},
     {"KYTY_PSSR_CB_SIL", "1", "0", [](const Switches& s) { return s.pssr.repair_shadows; }, false},
     {"KYTY_PSSR_TONEMAP_BRIDGE", "1", "0", [](const Switches& s) { return s.pssr.tonemap; }, false},
     {"KYTY_PSSR_FG_LIVE_FOV", "0", "1", [](const Switches& s) { return s.pssr.live_fov; }, true},
@@ -116,6 +116,17 @@ PICTURE_TEST(SwitchesStart) {
 	CHECK(Read({{"KYTY_NATIVE_UPSCALER_DRS_INDEX", "24"}}).start.level == 24 && Read({{"KYTY_NATIVE_UPSCALER_DRS_INDEX", "0"}}).start.level == 0);
 	CHECK(!Read({{"KYTY_NATIVE_UPSCALER_DRS_INDEX", "25"}}).start.level && !Read({{"KYTY_NATIVE_UPSCALER_DRS_INDEX", "-1"}}).start.level);
 	for (const auto& [text, despeckle]: {std::pair {"0", 0}, {"1", 1}, {"2", 2}, {"on", 1}}) CHECK(Read({{"KYTY_HLX_DESPECKLE", text}}).despeckle == despeckle);
+}
+
+// A name that has changed still counts, unless the new one is set too.
+PICTURE_TEST(SwitchesFormerName) {
+	auto s = Read({{"FORMER_NAME", "0"}});
+	CHECK(!s.taa.exact_inputs && s.former_name);
+	s = Read({{"FORMER_NAME", "0"}, {"KYTY_UPSCALER_EXACT_INPUTS", "1"}});
+	CHECK(s.taa.exact_inputs && !s.former_name);
+	s = Read({{"FORMER_NAME", "1"}});
+	CHECK(s.taa.exact_inputs && s.former_name);
+	CHECK(!Read({}).former_name && !Read({{"KYTY_UPSCALER_EXACT_INPUTS", "0"}}).former_name);
 }
 
 PICTURE_TEST(SwitchesOfTheTitleAndHelper) {

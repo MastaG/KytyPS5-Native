@@ -249,7 +249,7 @@ Composite::RenderSizeFollower g_render_size;
 Composite::Handover           g_handover;
 Composite::LastPassShaders    g_last_pass_shaders;
 Composite::LastPassReader     g_last_pass_reader;
-std::atomic<uint32_t> g_layout_flags {0}; // the creation flags the running helper got (KYTY_PPSA38500_TEMPORAL's camera convention)
+std::atomic<uint32_t> g_layout_flags {0}; // the creation flags the running helper got (ExactInputsHere's camera convention)
 bool CompositeHdr() {
 	if (!Prof().LastPassHasHdr()) return false;
 	const int seen = g_composite_seen.load(std::memory_order_relaxed);
@@ -419,7 +419,7 @@ uint32_t CreateFlags(uint32_t pssr_flags) {
 	CalibratedHlxFlags(&flags); // (a calibrated static TAA: its measured depth convention)
 	g_layout_hdr.store(CompositeHdr() ? 1 : 0);
 	if (ExactInputsHere() != nullptr && LastPassScene().display_colours && CompositeRouteWanted()) {
-		// (KYTY_PPSA38500_TEMPORAL) The display-referred scene is gamma-encoded; FidelityFX's LDR default is linear. FSR 4 (HLX FSR 4
+		// The display-referred scene is gamma-encoded; FidelityFX's LDR default is linear. FSR 4 (HLX FSR 4
 		// and Full) gets the perceptual-colour flag: PPSA38500's calibrated 0x79 becomes 0x158. DLSS (its LDR mode expects
 		// encoded colour already) and FSR 3.1.4 (Kyty) get 0x58, as without the switch. (David's 68c0ce0f5.)
 		const auto network = g_session.Now().network;
@@ -2419,7 +2419,7 @@ void NoteLastPass(Composite::LastPass pass) {
 void NoteStrictFrame(const Snapshot& s) {
 	const auto counts = g_handover.Strict();
 	if (counts.frames != 1 && counts.frames % 1800 != 0) return;
-	LogJson("{\"event\":\"ppsa38500_temporal\",\"frames\":%llu,\"resets\":%llu,\"mask\":%d,\"live_camera\":%d,\"near\":%.6g,\"far\":%.6g,"
+	LogJson("{\"event\":\"exact_inputs\",\"frames\":%llu,\"resets\":%llu,\"mask\":%d,\"live_camera\":%d,\"near\":%.6g,\"far\":%.6g,"
 	        "\"fov\":%.6g,\"flags\":\"0x%x\"}",
 	        static_cast<unsigned long long>(counts.frames), static_cast<unsigned long long>(counts.resets), s.res[kReactive].present ? 1 : 0,
 	        s.live_camera ? 1 : 0, s.n.near_plane, s.n.far_plane, s.n.fov_y, g_layout_flags.load());

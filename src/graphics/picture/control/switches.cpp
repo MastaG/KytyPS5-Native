@@ -117,6 +117,8 @@ HelperSwitches ReadHelper(const Variables& v) {
 	return s;
 }
 
+constexpr const char* kExactInputs = "KYTY_UPSCALER_EXACT_INPUTS";
+
 TaaSwitches ReadTaa(const Variables& v, const char* exact_inputs) {
 	TaaSwitches s;
 	s.early_guides = v.NotOff("KYTY_HLX_EARLY_GUIDES");
@@ -194,7 +196,7 @@ Diagnostics ReadDiagnostics(const Variables& v) {
 }
 } // namespace
 
-Switches ReadSwitches(GetVariable get, const char* exact_inputs) {
+Switches ReadSwitches(GetVariable get, const char* former_exact_inputs) {
 	const Variables v(get);
 	Switches        s;
 	s.log_file = v.TextOr("KYTY_NATIVE_UPSCALER_LOG", "");
@@ -205,15 +207,17 @@ Switches ReadSwitches(GetVariable get, const char* exact_inputs) {
 	s.helper                = ReadHelper(v);
 	s.game_fsr3.lend_memory = v.NotOff("KYTY_NATIVE_UPSCALER_RECLAIM");
 	s.game_fsr3.skip        = v.NotOff("KYTY_NATIVE_UPSCALER_SKIP_FSR3");
-	s.taa                   = ReadTaa(v, exact_inputs);
+	s.former_name           = !v.IsSet(kExactInputs) && v.IsSet(former_exact_inputs);
+	s.taa                   = ReadTaa(v, s.former_name ? former_exact_inputs : kExactInputs);
 	s.pssr                  = ReadPssr(v);
 	s.framegen              = ReadFrameGen(v);
 	s.drs                   = ReadDrs(v);
 	s.diagnostics           = ReadDiagnostics(v);
 	return s;
 }
-Switches ReadSwitches(const char* exact_inputs) {
-	Switches s = ReadSwitches([](const char* name) -> const char* { return std::getenv(name); }, exact_inputs);
+Switches ReadSwitches(const char* former_exact_inputs) {
+	Switches s = ReadSwitches([](const char* name) -> const char* { return std::getenv(name); }, former_exact_inputs);
+	if (s.former_name) std::fprintf(stderr, "[native upscaler] %s is called %s now; its value is taken\n", former_exact_inputs, kExactInputs);
 	if (s.unknown_mode) std::fprintf(stderr, "[native upscaler] unknown KYTY_NATIVE_UPSCALER=%s: off\n", s.unknown_mode->c_str());
 	return s;
 }
