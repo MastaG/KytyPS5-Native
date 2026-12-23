@@ -390,9 +390,6 @@ void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t ha
 	if (g_fit.Missed(output, {w, h}, {have_w, have_h})) RequestHlxStop(); // (between frames; the next invocation sets it up with the new needs)
 }
 
-bool HlxDlssMissing() {
-	return Upscale::NetworkMissing(HlxPaths(), Upscale::Network::Dlss);
-}
 // Checked once a run (the run script unpacks before the game).
 bool HlxFullMissing() {
 	static const bool missing = Upscale::NetworkMissing(HlxPaths(), Upscale::Network::Fsr4Full);
@@ -1136,7 +1133,7 @@ bool UpscalerAvailable(UpscalerKind u) {
 	return u != UpscalerKind::HlxFull || !HlxFullMissing();
 }
 bool HlxDlssBuilt() {
-	return !HlxDlssMissing(); // (looked for at each call: the Decky plugin may build it before a game)
+	return !Upscale::NetworkMissing(HlxPaths(), Upscale::Network::Dlss); // (looked for at each call: the Decky plugin may build it before a game)
 }
 int PresetLevel(Preset p) {
 	const auto now = g_choices.Now();
@@ -1156,8 +1153,8 @@ std::pair<uint32_t, uint32_t> OutputSize() {
 	return out != Picture::Size {} ? std::pair {out.w, out.h} : std::pair {Titles::kFullOutput.w, Titles::kFullOutput.h};
 }
 
-// A TAA is seen only once the game draws in 3D. Its profile is for this very executable (the run script chose it by its hash), so the settings are
-// there from the start; nothing is replaced before the pass has been found and checked.
+// A TAA is seen only once the game draws in 3D. Its profile is for this title and version (the run script chose it), so the settings are there from
+// the start; nothing is replaced before the pass has been found and checked.
 bool TitleSupported() {
 	if (Prof().taa) {
 		EnsureSettings();
@@ -1399,13 +1396,13 @@ Control::UpscalerFacts UpscalerFactsNow() {
 	Control::UpscalerFacts f;
 	f.upscaler     = up;
 	f.full_missing = g_full_missing.load();
-	f.not_built    = up == UpscalerKind::HlxDlss && HlxDlssMissing();
+	f.not_built    = up == UpscalerKind::HlxDlss && !HlxDlssBuilt();
 	f.frame_failed = run.failed == Upscale::FailedAt::Frame;
 	f.start_failed = run.failed == Upscale::FailedAt::Start;
 	f.no_memory    = g_session.NoRoom();
 	f.files_missing = f.start_failed && up != UpscalerKind::Fsr3 && !Upscale::HelperSetUp(HlxPaths());
 	f.runs         = Upscale::IsUp(run);
-	f.pssr         = Loader::PssrUnlock::Enabled();
+	f.pssr         = PssrRoute();
 	if (f.pssr) {
 		const auto now         = g_pssr.Now();
 		f.packets.upscaled     = PssrSession();
@@ -1461,8 +1458,9 @@ const char* NoProfile() {
 }
 } // namespace
 
+bool        PssrRoute() { return Loader::PssrUnlock::Enabled() || PssrSession(); }
 std::string Status() {
-	if (!Loader::PssrUnlock::Enabled() && !TitleSupported()) {
+	if (!PssrRoute() && !TitleSupported()) {
 		const char* why = NoProfile();
 		return why != nullptr ? Control::WithoutProfile(g_switches.start, FrameGen(), why).status : "";
 	}
@@ -1484,7 +1482,7 @@ std::string Status() {
 void FallbackTick() {
 	static double last = -1;
 	const double  time = MonoSec();
-	const bool    pssr = Loader::PssrUnlock::Enabled(); // (a title with the route and no upscaler profile: its notice only)
+	const bool    pssr = PssrRoute(); // (a title with the route and no upscaler profile: its notice only)
 	if (last >= 0 && time - last < 0.5) return;
 	last = time;
 	if (!TitleSupported() && !pssr) {
@@ -2930,6 +2928,7 @@ std::pair<uint32_t, uint32_t> TargetSize() {
 std::pair<uint32_t, uint32_t> OutputSize() {
 	return {0, 0};
 }
+bool        PssrRoute() { return false; }
 std::string Status() {
 	return "Not available in this build.";
 }

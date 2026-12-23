@@ -1110,6 +1110,22 @@ void PssrOneFrame() {
 	g.Start();
 	g.Play(2, "the first one with a helper");
 }
+void PssrMenu() { // what the player is told on this route, not on the one of the game's TAA
+	PssrGame g;
+	MenuLooks();
+	g.Start();
+	MenuLooks();
+	g.Play(2, "the first one with a helper");
+	MenuLooks();
+	Choose("the game's own upscaler: there is none", UpscalerKind::Game);
+	Step("plain scaling for eight seconds", [&] {
+		for (uint64_t n = 3; n < 520; n++) {
+			NextFrame();
+			Unrecorded([&] { g.Play(n, ""); });
+		}
+	});
+	MenuLooks();
+}
 void PssrOwn() {
 	PssrGame g;
 	NU::PreparePssr();
@@ -1360,6 +1376,7 @@ const std::vector<Case>& Cases() {
 		    {"pssr_output_1440", "an output of 1440 lines, stretched", table, With(With(planned, {"KYTY_NATIVE_PSSR=hlx-hdr"}), With(fsr3, at_1440)),
 		     PssrOneFrame, true},
 		    {"pssr_output_1440_no_plan", "the same setting without a render preset plan", table, With(packets, With(fsr3, at_1440)), PssrOneFrame, true},
+		    {"pssr_menu", "what the menu says of the route in Pro mode", table, With(packets, fsr3), PssrMenu, true},
 		    {"pssr_plain", "the game's own upscaler chosen", table, packets, PssrOwn, true},
 		    {"pssr_linear", "plain scaling as a mode of its own", table, With(t, With(fsr3, {"KYTY_NATIVE_PSSR=linear"})), PssrLinear, true},
 		    {"pssr_refused", "outside the contract, unsafe places, another layout", table, With(packets, fsr3), PssrRefused, true},

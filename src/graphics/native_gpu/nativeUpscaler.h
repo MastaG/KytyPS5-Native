@@ -108,6 +108,8 @@ std::pair<uint32_t, uint32_t> OutputSize();           // the title's output (its
 // The upscaler's own output: HLX's output resolution setting with a fixed preset at 4K output (then scaled into
 // the title's output), else OutputSize().
 std::pair<uint32_t, uint32_t> TargetSize();
+// The game's PSSR packets are what upscales its picture: by the image source PSSR (loader/pssrUnlock.h), or in PS5 Pro mode where they are known.
+bool                          PssrRoute();
 // For the menu's header: what the status line and the fallbacks do not say (the upscaler's time, a setting without effect
 // here); up to three sentences, or "".
 std::string                   Status();

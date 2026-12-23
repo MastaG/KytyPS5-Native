@@ -913,7 +913,8 @@ V2Image V2ImageNow(bool staged = true) {
 	// (no choice made here: what the start was given, by the game's settings file or its defaults)
 	const char* src_start = std::getenv("KYTY_IMAGE_SOURCE");
 	const std::string src = src_env != nullptr ? std::string(src_env) : !next.source.empty() ? next.source : std::string(src_start != nullptr ? src_start : "");
-	n.source              = src == "pssr" ? IP::Source::Pssr : IP::Source::Standard;
+	const bool pro_pssr   = PssrRoute() && !Loader::PssrUnlock::Enabled(); // (Pro mode: the game asks for PSSR by itself, whatever the row says)
+	n.source              = src == "pssr" || pro_pssr ? IP::Source::Pssr : IP::Source::Standard;
 	n.sharpen             = Sharpen();
 	n.despeckle           = Despeckle();
 	n.framegen            = FrameGen();
@@ -958,7 +959,7 @@ V2Image V2ImageNow(bool staged = true) {
 	// What runs: the source and the output size are this start's (an output the engine takes live: the one it writes at
 	// now), and so is the render size of a backend that sets it at start.
 	im.run        = n;
-	im.run.source = Loader::PssrUnlock::Enabled() ? IP::Source::Pssr : IP::Source::Standard;
+	im.run.source = PssrRoute() ? IP::Source::Pssr : IP::Source::Standard;
 	im.run.output = drs.target ? (drs.output_h >= 2160 ? 0 : drs.output_h) : StartOutputHeight();
 	if (v.backend == RrBackend::Mode || v.backend == RrBackend::Tier) {
 		im.run.render_h = v.now_h;
