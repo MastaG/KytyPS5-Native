@@ -118,15 +118,15 @@ code could say of a game is a feature that is missing: other games will need it.
 
 They are modules, built in, not plug-ins that are loaded. Each has two descriptions under one key: how it runs, in a table here, and what the player reads,
 in `beta/image-options.json`. The start, the memory rule, the menu's rows, the messages and the fallbacks read these two. That they hold the same ones in the
-same order is checked as Kyty compiles; the catalog's generator says what an entry leaves out.
+same order is checked as Kyty compiles; the catalog's generator says what an entry leaves out, and writes the keys and labels into the run script and the
+Decky plugin's backend.
 
-**An upscaler**
+**An upscaler**: three files, with a helper that serves it.
 
 1. `upscale/upscalers.h`: a name in `Kind`, at its place in the menu's row, and its entry in `kUpscalers`.
 2. `beta/image-options.json`, then `tools/image-options/gen_image_options.py`: its option in the row `upscaler`, at the same place; its memory at the six sizes, measured,
    or a line in `upscaler_as` that says whose counts for it; if its library can be missing, `missing` and the text of that reason.
-3. Its key in three copies whose tests ask for it: `UPSCALER_LABEL` in `tools/kytyps5-native/kytyps5-run.sh`, `UPSCALERS` in `decky-plugin/main.py`,
-   `SettingsKeysOfOldFiles` in `tests/picture/settingsTests.cpp` (a key that a menu file holds never changes).
+3. `SettingsKeysOfOldFiles` in `tests/picture/settingsTests.cpp`: its key once more, by hand, for a key that a menu file holds never changes.
 
 One that runs in the Wine helper has to bring:
 
@@ -142,15 +142,16 @@ One that runs in the Wine helper has to bring:
 One that runs in this process is a folder under `upscale/` with a server for `wire.h`'s messages, as `fsr31/`. There is one, and that part is made for one: another needs its
 host in `run/upscaler` and a choice between the two in `Session::Parts`.
 
-**A frame generator**
+**A frame generator**: a folder and a driver of its own, and six files that are there; ten with settings and files of its own.
 
 1. A folder under `framegen/`: the generator, its `settings.h`, and `memoryNeed` with what it will allocate (held against what it does allocate by
-   `picture_generator_tests`). Its sources go into the lists of `CMakeLists.txt` and `native_gpu/nativeGpu.cmake`, `memoryNeed.cpp` into those of the tests too.
+   `picture_generator_tests`). The emulator and the tests take their sources from there by themselves. Only one that is built with an SDK that not every build
+   has is named in `CMakeLists.txt`, as `fsr3` is, and a source without Vulkan that `picture_tests` is to have in `native_gpu/nativeGpu.cmake`.
 2. `framegen/generators.h`: a name in `Maker` with its entry in `kGenerators`, and for each cadence a name in `Mode` with its line in `kModes`.
 3. `framegen/memoryNeed.cpp`: its case. If it has settings: a field in `GeneratorAsk`, filled in `Guides::PlanFor` from a reader in `control/`. The log's line `framegen_took`, at the
    end of each run of a generator (`framegen/broughtBack.h`), says what it was counted at and what came back.
 4. `presentation/window/frameGen<Name>.cpp`: a `Driver` (`frameGenDriver.h`), its `Make` function declared there and called in `frameGen.cpp`.
-5. `beta/image-options.json` as in step 2 above, in the row `framegen`; the keys in `IMAGE_KEYS` of `decky-plugin/main.py` and in `SettingsKeysOfOldFiles`.
+5. `beta/image-options.json` as in step 2 above, in the row `framegen`, and `SettingsKeysOfOldFiles` as in step 3.
 6. If it needs files that do not come with Kyty: `own_files` in its entry, `missing` in the catalog (neither compiles without the other), and in `V2ImageNow` of
    `presentation/gameMenu.cpp` a line in `files_there` that looks for them. Without that line the menu greys it as missing.
 

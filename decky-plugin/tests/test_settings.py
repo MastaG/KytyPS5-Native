@@ -2,7 +2,9 @@
 
     python3 -m unittest discover -s decky-plugin/tests"""
 import asyncio
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -1720,12 +1722,57 @@ class ImagePipelineTest(unittest.TestCase):
         with open(os.path.join(here, "..", "..", "beta", "image-options.json"), encoding="utf-8") as f:
             return json.load(f)
 
-    def test_nothing_left_out(self):
-        """The generator refuses a catalog whose new option lacks a text, a reason or a figure."""
+    def generator(self):
         here = os.path.dirname(os.path.abspath(__file__))
         spec = importlib.util.spec_from_file_location("gen_image_options", os.path.join(here, "..", "..", "tools", "image-options", "gen_image_options.py"))
         gen = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(gen)
+        return gen
+
+    def test_written_from_the_catalog(self):
+        """What the run script and the plugin know of the options is what gen_image_options.py writes from the catalog."""
+        gen, said = self.generator(), io.StringIO()
+        repository = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+        files = (gen.SOURCE, gen.HEADER, gen.DECKY, gen.RUN_SCRIPT, gen.PLUGIN)
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(gen.main(["--check", repository]), 0, said.getvalue())
+            root = tempfile.mkdtemp(dir=TMP)
+            for name in files:
+                os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+                shutil.copy(os.path.join(repository, name), os.path.join(root, name))
+
+            def change(name, old, new):
+                with open(os.path.join(root, name), encoding="utf-8") as f:
+                    text = f.read()
+                self.assertIn(old, text)
+                with open(os.path.join(root, name), "w", encoding="utf-8") as f:
+                    f.write(text.replace(old, new, 1))
+            # One written by hand is found, and written anew.
+            for name, old, new in ((gen.RUN_SCRIPT, "'FSR 3.1.4 (Kyty)'", "'FSR 3'"), (gen.PLUGIN, '"mako_dynamic"', '"mako_60"'), (gen.HEADER, "FSR 3.1.4 FG (2x)", "FSR")):
+                change(name, old, new)
+                self.assertEqual(gen.main(["--check", root]), 1, name)
+                self.assertEqual((gen.main([root]), gen.main(["--check", root])), (0, 0), name)
+            # A new upscaler is one entry in the catalog.
+            cat = self.catalog()
+            next(r for r in cat["rows"] if r["key"] == "upscaler")["options"].append({"key": "new", "value": "new", "label": "It's new", "description": "A new one."})
+            cat["memory"]["upscaler_as"].append({"option": "new", "as": "fsr3"})
+            with open(os.path.join(root, gen.SOURCE), "w", encoding="utf-8") as f:
+                json.dump(cat, f)
+            self.assertEqual((gen.main(["--check", root]), gen.main([root]), gen.main(["--check", root])), (1, 0, 0))
+            known = {}
+            for name in (gen.RUN_SCRIPT, gen.PLUGIN):
+                with open(os.path.join(root, name), encoding="utf-8") as f:
+                    text = f.read()
+                exec(text[text.index(gen.BEGIN):text.index(gen.END)], known)
+            self.assertEqual(known["UPSCALER_LABEL"]["new"], "It's new")
+            self.assertEqual(known["IMAGE_ROWS"]["KYTY_UPSCALER"], (*main.UPSCALERS, "new"))
+            # Without its marks a file is not touched.
+            change(gen.PLUGIN, gen.END, "")
+            self.assertEqual((gen.main([root]), gen.main(["--check", root])), (1, 1))
+
+    def test_nothing_left_out(self):
+        """The generator refuses a catalog whose new option lacks a text, a reason or a figure."""
+        gen = self.generator()
         self.assertEqual(gen.faults(self.catalog()), [])
 
         def after(change):

@@ -215,9 +215,8 @@ file(GLOB kyty_emulator_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/*/*.h"
-	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/*.cpp"
-	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/*.h"
-	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/*/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/*/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/*.h"
@@ -262,6 +261,9 @@ file(GLOB kyty_emulator_src CONFIGURE_DEPENDS
 # What nativeUpscaler.h offers is in graphics/picture/run/ and nativeUpscaler.cpp with the upscaler, in nativeUpscalerOff.cpp for a build without it. This list is one without
 # (the tests that link the whole emulator use it as it is); kyty_emulator changes the one for the other, see KYTY_NATIVE_UPSCALER.
 list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/picture/run/[^/]*\\.cpp$")
+# So it is with the frame generator that is built with the FidelityFX SDK, but for the memory it needs, which framegen/memoryNeed.cpp asks of each.
+list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/picture/framegen/fsr3/[^/]*\\.(cpp|h)$")
+list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp")
 list(REMOVE_ITEM kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp")
 
 find_program(KYTY_GLSLANG_VALIDATOR NAMES glslangValidator glslang REQUIRED)
@@ -1270,13 +1272,12 @@ if(KYTY_NATIVE_UPSCALER AND LINUX)
 	target_compile_definitions(native_fsr3_bench PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
 	target_link_libraries(native_fsr3_bench PRIVATE kyty_fidelityfx fmt::fmt Threads::Threads ${CMAKE_DL_LIBS})
 
-	# The two frame generators (graphics/picture/framegen/fsr3 and mako) with the real FidelityFX, over a Vulkan device that only keeps books:
+	# The frame generators (the folders of graphics/picture/framegen) with the real FidelityFX, over a Vulkan device that only keeps books:
 	# what is left behind, what memory is held, layouts and sizes, what is said to the player. No GPU. MAKO FG's program is a stand-in there,
 	# started by tests/generators/standInProgram.cpp in place of common/childLauncher.cpp.
 	file(GLOB picture_generator_tests_src CONFIGURE_DEPENDS
 		"${KYTY_TESTS_DIR}/generators/*.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/*.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/*.cpp")
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/*/*.cpp")
 	add_executable(picture_generator_tests EXCLUDE_FROM_ALL
 		${picture_generator_tests_src}
 		"${KYTY_TESTS_DIR}/picture/main.cpp"
