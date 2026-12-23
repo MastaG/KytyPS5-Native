@@ -824,23 +824,23 @@ def _load():
 def _settings():
     """The settings to change: read, handed out and saved under one lock, so that no change made at the same time is lost.
     Not saved when the block raises, nor when it changed nothing. No await and no second _settings() inside.
-    A file that is there and is no JSON object is set aside as settings.json.unreadable, not saved over; one that cannot
-    be read at all (OSError) raises."""
+    A file that is there and is no JSON object in UTF-8 is set aside as settings.json.unreadable, not saved over; one that
+    cannot be read at all (OSError) raises."""
     with _settings_lock:
         try:
-            with open(SETTINGS, encoding="utf-8") as f:
-                text = f.read()
+            with open(SETTINGS, "rb") as f:
+                data = f.read()
         except FileNotFoundError:
-            text = "{}"
+            data = b"{}"
         try:
-            s = json.loads(text)
-        except ValueError:
+            s = json.loads(data.decode("utf-8"))
+        except ValueError:  # (UnicodeDecodeError is one)
             s = None
         if not isinstance(s, dict):
             os.replace(SETTINGS, SETTINGS + ".unreadable")
             decky.logger.error("settings %s held no JSON object: kept as %s.unreadable, started anew", SETTINGS, SETTINGS)
-            text, s = "{}", {}
-        before = json.dumps(json.loads(text))
+            s = {}
+        before = json.dumps(s)
         yield s
         if json.dumps(s) != before:
             _write_file(SETTINGS, json.dumps(s, indent=1), user=False)

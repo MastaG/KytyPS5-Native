@@ -1157,13 +1157,13 @@ class SettingsAtOnce(unittest.TestCase):
         self.assertEqual(len(main._keys_read(path)), 160)
 
     def test_unreadable_is_kept(self):
-        for bad in ("{\"games_dir\": ", "[1]", ""):
-            with open(main.SETTINGS, "w") as f:
+        for bad in (b'{"games_dir": ', b"[1]", b"", b'{"games_dir": "/g\xe4mes"}', '{"games_dir": "/games"}'.encode("utf-16"), b"\x00\xff" * 64):
+            with open(main.SETTINGS, "wb") as f:
                 f.write(bad)
             self.assertEqual(main._load(), {})
             asyncio.run(main.Plugin().set_games_dir("/new"))
             self.assertEqual(self.settings(), {"games_dir": "/new"})
-            with open(main.SETTINGS + ".unreadable") as f:
+            with open(main.SETTINGS + ".unreadable", "rb") as f:
                 self.assertEqual(f.read(), bad)
 
     def test_a_failed_save_of_the_archive_list(self):
