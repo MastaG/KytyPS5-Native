@@ -59,6 +59,12 @@ PICTURE_TEST(OptionsPssrWithoutAPathIsOffForThatReason) {
 	CHECK(Why(WithProfile(), s, RowKey::Source, "pssr") == "no_hook");
 	s.upscaler = UpscalerKind::Hlx;
 	CHECK(Why(WithProfile(), s, RowKey::Source, "pssr") == "no_hook");
+	// A choice of it that is left in the menu file: the row, hidden or not, stands on what runs.
+	s.source = Source::Pssr;
+	CHECK(Resolve(WithProfile(), s, {}, {}).Row(RowKey::Source).selected == 0);
+	auto with_path      = WithProfile();
+	with_path.pssr_path = true;
+	CHECK(Resolve(with_path, s, {}, {}).Row(RowKey::Source).selected == 1);
 }
 
 PICTURE_TEST(OptionsASmallerOutputShowsItsOwnMemory) {

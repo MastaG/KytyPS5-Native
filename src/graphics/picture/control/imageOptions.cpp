@@ -161,7 +161,7 @@ void UpscalerRow(const Ask& a, Plan& p) {
 // With the game's own upscaler the row stays, on Standard, and PSSR says why it is greyed.
 void SourceRow(const Ask& a, Plan& p) {
 	const auto& s = a.want;
-	SetRow(p, RowKey::Source, a.caps.pssr_path, When::NextStart, a.pssr && a.kyty ? 1 : 0);
+	SetRow(p, RowKey::Source, a.caps.pssr_path, When::NextStart, a.on_pssr ? 1 : 0);
 	if (a.pssr_only && a.kyty) Off(Option(p, {RowKey::Source, "standard"}), "no_hook");
 	auto& o = Option(p, {RowKey::Source, "pssr"});
 	// Of frame generation only MAKO FG's own program is in the way (pssrUnlockInstall.h). Its other variants need a profile: without one
