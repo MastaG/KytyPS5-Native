@@ -119,12 +119,13 @@ bool FrameWorker::Reads(uint64_t id) const {
 ImageUse FrameWorker::ImagesUse() const {
 	const uint32_t  run = session_.Now().generation;
 	std::lock_guard lock(owed_mutex_);
-	ImageUse        use = given_up_in_ == run ? ImageUse::Unknown : ImageUse::None;
+	if (std::any_of(owed_.begin(), owed_.end(), [](const auto& o) { return o.second.frame->gated; })) return ImageUse::Frames;
+	ImageUse use = given_up_in_ == run ? ImageUse::Unknown : ImageUse::None;
 	for (const LateReader& r: readers_) {
-		if (r.id != 0 && r.given_up_in == 0) return ImageUse::Frames;
+		if (r.id != 0 && r.given_up_in == 0) return ImageUse::Read;
 		if (r.given_up_in == run) use = ImageUse::Unknown;
 	}
-	return std::any_of(owed_.begin(), owed_.end(), [](const auto& o) { return o.second.frame->gated; }) ? ImageUse::Frames : use;
+	return use;
 }
 
 // ---- What it does ----

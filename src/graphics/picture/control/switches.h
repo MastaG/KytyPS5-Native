@@ -50,7 +50,7 @@ struct HelperSwitches {
 	bool                    realtime      = false; // KYTY_HLX_RT=1: the thread that hands frames over runs SCHED_FIFO
 	bool                    vulkan        = false; // KYTYPS5_HLX_BACKEND, KYTY_HLX_BACKEND=vulkan: HLX DLSS without vkd3d
 	bool                    fit_images    = false; // KYTY_UPSCALER_FIT=1: images as large as the frame needs, not as the title may need
-	bool                    room_guard    = true;  // KYTY_HLX_MEMORY_GUARD=0: an upscaler starts even where it does not fit
+	bool                    room_guard    = true;  // KYTY_HLX_MEMORY_GUARD=0: an upscaler starts even where it does not fit, and stays when the system runs short
 };
 
 struct GameFsr3Switches {

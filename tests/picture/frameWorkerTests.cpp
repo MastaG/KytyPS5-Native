@@ -212,6 +212,50 @@ PICTURE_TEST(WorkerServerHasNoRoom) {
 	}
 }
 
+// The system runs short of memory. The frames that are owed get their pictures while the server answers; then that goes at once, and the images follow when
+// nobody reads them any more.
+PICTURE_TEST(WorkerGivesWay) {
+	Desk d;
+	d.Play(1);
+	for (const uint64_t id: {2, 3}) d.Owe(id, [](OwedFrame& o) { o.late_reader = true; });
+	CHECK(!d.f.session.GiveWay(d.f.session.Now().generation + 1) && d.f.session.Running()); // said of another run
+	Notes::The().Take();
+	CHECK(d.f.session.GiveWay(d.f.session.Now().generation) && !d.f.session.Running());
+	CHECK(!d.f.session.GiveWay(d.f.session.Now().generation)); // once
+	for (const uint64_t id: {2, 3}) {
+		d.f.server->Done(id);
+		d.worker.InputsDone(id, true);
+		d.worker.Turn(kNow);
+		CHECK(d.f.session.Link() != nullptr);
+	}
+	CHECK(Notes::The().Take() == "wake, inputs 2, gate 2 picture, served 2 ok, inputs 3, gate 3 picture, served 3 ok");
+	d.Do();
+	CHECK(Notes::The().Take() == "join, hlx_server_gone" && d.f.session.Link() == nullptr && d.f.session.Now().phase == Phase::Draining);
+	for (const uint64_t id: {2, 3}) d.worker.ReaderPassed(id, true);
+	d.Do();
+	CHECK(Notes::The().Take().empty()); // the last use was just now
+	g_now += 2;
+	d.Do();
+	CHECK(Notes::The().Take() == "unmap 6, images gone, join, hlx_stopped");
+	const Machine m = d.f.session.Now();
+	CHECK(m.phase == Phase::Failed && m.failed == FailedAt::Frame && m.no_room);
+	CHECK(!d.f.session.Start(Always(Network::Fsr31), [] { return true; })); // it does not come back by itself
+}
+
+// The server is late already, as one is whose memory the kernel has taken. One frame waits for it, not each that is owed.
+PICTURE_TEST(WorkerGivesWayWithALateServer) {
+	Desk d;
+	d.Play(1);
+	for (uint64_t id = 2; id <= 9; id++) d.Owe(id);
+	CHECK(d.f.session.GiveWay(d.f.session.Now().generation));
+	Notes::The().Take();
+	for (uint64_t id = 2; id <= 9; id++) d.worker.InputsDone(id, true);
+	d.Do();
+	const std::string notes = Notes::The().Take();
+	CHECK(notes.starts_with("inputs 2, hlx, hlx_failed, gate 2 none, served 2 timeout, join, hlx_server_gone, inputs 3, hlx, hlx_failed, gate 3 none, served 3 send"));
+	CHECK(d.worker.ImagesUse() == ImageUse::None && d.worker.GateWords()[9] == 9);
+}
+
 PICTURE_TEST(WorkerStopsWhenNothingIsOwed) {
 	Desk d;
 	d.Play(1);
@@ -227,7 +271,7 @@ PICTURE_TEST(WorkerStopsWhenNothingIsOwed) {
 	d.Do();
 	g_now += 10;
 	d.Do();
-	CHECK(d.f.session.Now().phase == Phase::Draining && d.worker.ImagesUse() == ImageUse::Frames); // its output is still read
+	CHECK(d.f.session.Now().phase == Phase::Draining && d.worker.ImagesUse() == ImageUse::Read); // its output is
 	d.worker.ReaderPassed(66, true); // another's
 	d.worker.ReaderPassed(2, false); // given up: it may still be read
 	CHECK(d.worker.SlotRead(2) && d.worker.ImagesUse() == ImageUse::Unknown);

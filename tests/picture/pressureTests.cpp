@@ -33,6 +33,28 @@ PICTURE_TEST(PressureThrashing) { // with room or without
 	CHECK(!Any(p, Has(900, 90), 4) && !Any(p, Has(50), 7) && p.TooMuch(Has(900, 90))); // one or the other, on end
 }
 
+// The upscaler's: it goes only when what frame generation gives back is not enough.
+PICTURE_TEST(PressureSecond) {
+	const auto until = [](SecondPressure& p, long available, bool first_holds, int most = 1000) { // checks until it is too much; 0: not
+		for (int n = 1; n <= most; n++) {
+			if (p.TooMuch(Has(available), first_holds)) return n;
+		}
+		return 0;
+	};
+	SecondPressure alone;
+	CHECK(until(alone, 64, false) == 0 && until(alone, 63, false) == 12 && until(alone, 31, false) == 1);
+	SecondPressure p;
+	CHECK(until(p, 50, true, 14) == 0 && until(p, 70, false) == 0); // the first one has gone, and that was enough
+	SecondPressure less;
+	CHECK(until(less, 50, true, 14) == 0 && until(less, 50, false) == 12); // it was not: looked at anew, from the moment it had gone
+	SecondPressure gone;
+	CHECK(until(gone, 20, true, 4) == 0 && until(gone, 20, false) == 1);
+	SecondPressure stuck;
+	CHECK(until(stuck, 50, true) == 12 + SecondPressure::kForTheFirst); // it does not go
+	SecondPressure dips; // frame generation does not have to go for these (KYTY_FRAMEGEN_MEMORY_GUARD=0: it never does)
+	for (int i = 0; i < 1000; i++) CHECK(!dips.TooMuch(Has(i % 3 == 0 ? 20 : 90), true));
+}
+
 PICTURE_TEST(PressureOnTheBoard) { // what was available a second apart, 2026-12-23
 	Pressure   at_once;
 	CHECK(!at_once.TooMuch(Has(32)) && at_once.TooMuch(Has(31))); // an area that loads

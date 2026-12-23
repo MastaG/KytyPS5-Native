@@ -9,7 +9,7 @@ using namespace Picture::Upscale;
 
 namespace {
 
-// (NoRoom, which only adds a word to a failure, has a test of its own.)
+// (NoRoom, which only adds a word to a failure, and GiveWay, which is a failure with that word, have tests of their own.)
 constexpr Event kEvents[] = {Event::StartAsked,  Event::StopAsked, Event::NewAttempt, Event::StartDone, Event::StartFailed,
                              Event::FrameFailed, Event::Drained, Event::StopDone};
 
@@ -137,6 +137,23 @@ PICTURE_TEST(SessionNoRoomIsTheChoices) {
 		}
 		Machine former = from;
 		CHECK(Step(former, Event::NoRoom, 4) == Act::Ignore && former == from);
+	}
+}
+
+// Too little memory for a run that is there: it ends as one that has failed for that. Any other state has nothing to give back, or does so already.
+PICTURE_TEST(SessionGivesWay) {
+	for (const Machine& from: kStates) {
+		Machine   m   = from;
+		const Act act = Step(m, Event::GiveWay, 5);
+		if (from == kRunning) {
+			Machine then = kDrainingBad;
+			then.no_room = true;
+			CHECK(act == Act::CloseAdmission && m == then);
+		} else {
+			CHECK(act == Act::Ignore && m == from);
+		}
+		m = from;
+		CHECK(Step(m, Event::GiveWay, 4) == Act::Ignore && m == from);
 	}
 }
 

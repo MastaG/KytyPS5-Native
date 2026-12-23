@@ -41,11 +41,11 @@ Session::Runs Session::RunsOn() const {
 }
 
 // What the start's thread and the worker report is always about the present run: a stop waits for the end of the start, and for every frame owed.
-Act Session::Tell(Event event, Network network) {
+Act Session::Tell(Event event, Network network, std::optional<uint32_t> run) {
 	Act act;
 	{
 		std::lock_guard lock(mutex_);
-		act = Step(machine_, event, machine_.generation, network);
+		act = Step(machine_, event, run.value_or(machine_.generation), network);
 		phase_.store(machine_.phase, std::memory_order_release);
 	}
 	if (act == Act::Unexpected) LogJson("{\"event\":\"error\",\"what\":\"upscaler session\",\"unexpected\":%d}", static_cast<int>(event));
@@ -55,6 +55,12 @@ Act Session::Tell(Event event, Network network) {
 void Session::AskStop() {
 	(void)Tell(Event::StopAsked);
 	parts_.wake_worker();
+}
+
+bool Session::GiveWay(uint32_t run) {
+	if (Tell(Event::GiveWay, Network::None, run) != Act::CloseAdmission) return false;
+	parts_.wake_worker();
+	return true;
 }
 
 void Session::NewAttempt() {
@@ -212,9 +218,22 @@ void Session::StopWhenDrained(const std::function<ImageUse()>& use) {
 	parts_.images.Reap();
 	if (phase_.load(std::memory_order_acquire) != Phase::Draining) return;
 	const ImageUse now = use();
-	if (now == ImageUse::Frames || MonoSec() - LastUse() < kIdleSec) return;
+	if (link_ != nullptr && Now().no_room && (now != ImageUse::Frames || ServedInARow() == 0)) EndServer(); // (0: it has not answered the last one either)
+	if (now == ImageUse::Frames || now == ImageUse::Read || MonoSec() - LastUse() < kIdleSec) return;
 	(void)Tell(Event::Drained);
 	Stop(now == ImageUse::Unknown);
+}
+
+// The largest part of an upscaler's memory is its server's own, and it is wanted now. To end in order a helper would first have to read back what the kernel has
+// taken from it, and every page of that is missing elsewhere; killed, it gives all back at once. Its network is built by now (TryOut says why that matters).
+void Session::EndServer() {
+	const long   before = Memory::AvailableMiB();
+	const double began  = MonoSec();
+	link_.reset(); // (Kyty's own server ends on it)
+	(void)parts_.fsr31_join(kEndSec);
+	NoteEnd(StopHelper(&child_, 0), true);
+	LogJson("{\"event\":\"hlx_server_gone\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()), before,
+	        Memory::AvailableMiB());
 }
 
 void Session::Stop(bool keep_images) {

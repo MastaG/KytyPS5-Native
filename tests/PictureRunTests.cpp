@@ -21,6 +21,7 @@
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/settings.h"
+#include "graphics/picture/framegen/stageState.h"
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/ledger/missingGuides.h"
 #include "graphics/picture/memory/systemMemory.h"
@@ -42,6 +43,7 @@ Memory::SystemMemory  g_memory = kPlenty;
 std::function<void()> g_meanwhile; // once, as the memory is next read: that is in the middle of a change
 std::mutex            g_memory_mutex; // for both
 std::atomic<int>      g_sharpen {-1};
+std::atomic<const char*> g_title {"PPSA38500"};
 } // namespace
 
 // ---- What a run is linked with and this test plays ----
@@ -63,7 +65,7 @@ namespace {
 using Env = std::vector<std::pair<const char*, std::string>>;
 
 constexpr Run::Emulator kEmulator {
-    .title_id            = [] { return std::string("PPSA38500"); },
+    .title_id            = [] { return std::string(g_title); },
     .pro_mode            = [] { return false; },
     .mode_sizes          = [](bool, bool) { return Run::Emulator::ModeSizes {}; },
     .pssr_session        = [] { return Adapters::Pssr::BaseSession {}; },
@@ -76,7 +78,7 @@ constexpr Run::Emulator kEmulator {
     .mako_variant        = [] { return 0u; },
     .wake_held           = [] {},
     .graphics_waits_for  = [](int) { return false; },
-    .lend                = {.give = [](uint64_t, uint64_t) -> uint64_t { return 0; }, .take = [](uint64_t, uint64_t) { return Memory::LentMemory::Ops::Taken {}; }},
+    .lend                = {.give = [](uint64_t, uint64_t bytes) { return bytes; }, .take = [](uint64_t, uint64_t) { return Memory::LentMemory::Ops::Taken {1, true}; }},
     .call_began          = [](uint64_t) {},
     .output_written      = [](const uint32_t (&)[8]) {},
     .picture_made        = [](const Adapters::CapturedFrame&) {},
@@ -91,7 +93,8 @@ void MemoryIs(const Memory::SystemMemory& now) {
 }
 
 // A title that renders at 1440 lines from its start on, with a TAA and a last pass that its profile knows. Never freed, as the one of the emulator.
-Run::GameRun& NewRun(const Env& more) {
+Run::GameRun& NewRun(const Env& more, const char* title = "PPSA38500") {
+	g_title = title;
 	static std::vector<std::string> set;
 	for (const auto& name: set) unsetenv(name.c_str());
 	set.clear();
@@ -295,6 +298,49 @@ PICTURE_TEST(RunTriesTheUpscalerFirst) {
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && session.Now().no_room && FakeBoard::g_images == 0);
 	CHECK(FakeBoard::g_server.ended == FakeBoard::g_server.started);
 	FakeBoard::g_server.trial_status = 0;
+}
+
+// The system runs short in play: frame generation gives its memory back first, then the upscaler. The player reads it once, and nothing starts by itself again.
+PICTURE_TEST(RunGivesWay) {
+	const Env kNoCalibration = {{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}};
+	auto&     run        = NewRun(kNoCalibration, "PPSA01341");
+	auto&     session    = run.upscaler.Session();
+	auto&     stage      = run.guides.Stage();
+	run.upscaler.GameMemory().SetRanges({{0x7000000000ull, 0x7000000000ull + (253ull << 20u)}});
+	Starts(run);
+	CHECK(Soon([&] { return session.Running(); }) && run.upscaler.GameMemory().Away()); // (lent meanwhile)
+	run.changes.SetFrameGen(FrameGenMode::Fsr3);
+	CHECK(Soon([&] { (void)stage.GuidesFor({3840, 2160}); return stage.Runs(); }));
+
+	MemoryIs({.available = 20, .swappable = 110}); // (at the first look; what lasts for 3 s is tested in picture_tests)
+	CHECK(Soon([&] { return !stage.Runs(); }) && stage.Now().state == FrameGen::State::Paused);
+	std::this_thread::sleep_for(std::chrono::milliseconds(600));
+	CHECK(stage.Holds() && session.Running()); // the GPU may still use the guides, and the upscaler waits for the memory that they are
+	CHECK(Soon([&] { stage.FlipPassed(); return !stage.Holds(); }));
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }));
+	CHECK(session.Now().no_room && FakeBoard::g_images == 0 && FakeBoard::g_server.ended == FakeBoard::g_server.started);
+
+	auto& own = run.upscaler.GameMemory();
+	run.upscaler.GiveGameMemoryBack(); // (a frame of the game's asks for it)
+	CHECK(Soon([&] { return own.Short(); }) && own.Away()); // 253 MiB would bring the lack back
+	MemoryIs(kPlenty);
+	CHECK(Soon([&] { run.upscaler.GiveGameMemoryBack(); return !own.Away(); }));
+	const int starts = FakeBoard::g_server.started;
+	for (int i = 0; i < 50; i++) {
+		CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()}) != Adapters::Admission::Starts);
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	}
+	CHECK(FakeBoard::g_server.started == starts);
+	run.changes.SetFrameGen(FrameGenMode::Off);
+
+	auto& unguarded = NewRun({{"KYTY_HLX_MEMORY_GUARD", "0"}});
+	MemoryIs({.available = 20});
+	Starts(unguarded);
+	CHECK(Soon([&] { return unguarded.upscaler.Session().Running(); }));
+	std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+	CHECK(unguarded.upscaler.Session().Running());
+	unguarded.upscaler.AskStop();
+	CHECK(Soon([&] { return unguarded.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
 }
 
 // Everybody at once, for the thread checker: the menu, its tick on two threads, the translator, the end marks.

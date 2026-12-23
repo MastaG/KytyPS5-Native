@@ -20,7 +20,11 @@ bool LentMemory::Located() const {
 }
 
 long LentMemory::MiB() const {
-	if (!Located() || Away()) return 0;
+	return Away() ? 0 : WholeMiB();
+}
+
+long LentMemory::WholeMiB() const {
+	if (!Located()) return 0;
 	uint64_t bytes = 0;
 	for (const auto& r: ranges_) bytes += r.second - r.first;
 	return static_cast<long>(bytes / kMiB);
@@ -42,17 +46,23 @@ void LentMemory::GiveSoon() {
 	if (MiB() != 0) std::thread([this] { Give(); }).detach();
 }
 
-void LentMemory::TakeSoon(std::function<bool()> still_unused) {
+void LentMemory::TakeSoon(std::function<Wish()> wish) {
 	State gone = State::Gone;
 	if (MonoSec() < retry_at_.load(std::memory_order_acquire)) return;
 	if (!state_.compare_exchange_strong(gone, State::Returning)) return;
-	std::thread([this, still_unused = std::move(still_unused)] {
-		if (still_unused()) {
-			state_.store(State::Gone, std::memory_order_release);
-			return;
+	std::thread([this, wish = std::move(wish)] {
+		switch (wish()) {
+			case Wish::Unused: state_.store(State::Gone, std::memory_order_release); break;
+			case Wish::Back: Take(); break;
+			case Wish::NoRoom: Ends(false); break;
 		}
-		Take();
 	}).detach();
+}
+
+void LentMemory::Ends(bool whole) {
+	retry_at_.store(whole ? 0 : MonoSec() + pause_, std::memory_order_release);
+	pause_ = whole ? kRetrySeconds : std::min(pause_ * 2, kLongestRetry);
+	state_.store(whole ? State::Here : State::Gone, std::memory_order_release);
 }
 
 // A part of it is no use: the game's passes would write their pictures into nothing where the rest should be. And that part would be missing
@@ -69,9 +79,7 @@ void LentMemory::Take() {
 	if (!whole) {
 		for (const auto& r: ranges_) ops_.give(r.first, r.second - r.first);
 	}
-	retry_at_.store(whole ? 0 : MonoSec() + pause_, std::memory_order_release);
-	pause_ = whole ? kRetrySeconds : std::min(pause_ * 2, kLongestRetry);
-	state_.store(whole ? State::Here : State::Gone, std::memory_order_release);
+	Ends(whole);
 	static FirstFew tell {20};
 	if (whole || tell()) {
 		LogJson("{\"event\":\"fsr3_pool\",\"promoted_blocks\":%u,\"whole\":%d,\"available_mib\":%ld}", blocks, whole ? 1 : 0, available);

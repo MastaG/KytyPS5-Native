@@ -345,7 +345,7 @@ std::string LastWords(const std::string& socket) { // of the process a helper ha
 	}
 	char byte;
 	(void)recv(server.own.Get(), &byte, 1, 0); // until the game's first frame, or until Kyty closes it
-	if (does == "refuses the layout") pause(); // (until Kyty ends it)
+	if (does == "refuses the layout" || does == "does not end") pause(); // (until Kyty ends it)
 	if (does == "leaves one behind") prctl(PR_SET_NAME, "hlx_server_test"); // (before the fork: the one left behind has the name from its first moment)
 	if (does == "leaves one behind" && fork() == 0) { // what Wine has started ends a little later than Wine
 		usleep(200000);
@@ -521,6 +521,31 @@ PICTURE_TEST(RunHelperEndsAtTheTrial) {
 	CHECK(!StartHelperThat(f, "killed at the trial") && Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room);
 	CHECK(Notes::The().Take() == "hlx_spawn, hlx_connected, hlx_start_failed, unmap 6, hlx_ended, hlx_killed");
 	CHECK(g_line_of["hlx_start_failed"].find("\"why\":\"trial_closed\"") != std::string::npos);
+}
+
+// For lack of memory a helper is ended at once, whatever it is at: one that has to read its own memory back first would take long, and more memory.
+PICTURE_TEST(RunHelperGivesWay) {
+	const HelperHome home;
+	FakeSession      f(home.paths);
+	const auto       gives_way = [&](const char* does, bool for_memory) { // seconds until its server has gone; its pictures are still read
+		CHECK(StartHelperThat(f, does));
+		if (for_memory) {
+			CHECK(f.session.GiveWay(f.session.Now().generation));
+		} else {
+			f.session.AskStop();
+		}
+		const double began = Picture::MonoSec();
+		f.session.StopWhenDrained([] { return ImageUse::Read; });
+		return f.session.Link() == nullptr ? Picture::MonoSec() - began : -1;
+	};
+	const double took = gives_way("does not end", true);
+	CHECK(took >= 0 && took < 1 && Notes::The().Count("hlx_server_gone") == 1 && Notes::The().Count("unmap 6") == 0 && Is(f.session, Phase::Draining, FailedAt::Frame));
+	CHECK(Notes::The().Count("hlx_ended") == 0); // (killed by Kyty, not found dead)
+	StopNow(f);
+	CHECK(Is(f.session, Phase::Failed, FailedAt::Frame) && f.session.Now().no_room && Notes::The().Count("unmap 6") == 1);
+	f.session.NewAttempt();
+	CHECK(gives_way("serve", false) == -1); // any other stop waits for the readers first
+	StopNow(f);
 }
 
 // Somebody else's helper: none is started, none is waited for.

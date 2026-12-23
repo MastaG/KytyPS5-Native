@@ -19,9 +19,24 @@ public:
 	// It is so now; the next answer needs a new row. Figures that are not known say nothing.
 	bool TooMuch(const SystemMemory& now);
 	void Reset() { short_ = 0; }
+	static bool Short(const SystemMemory& now) { return now.available >= 0 && (now.available < kLowMiB || now.stall > kStall); }
 
 private:
 	int short_ = 0; // checks in a row
+};
+
+// The same for the upscaler, which goes second (memory/order.h): not while frame generation has memory, for that is asked the same question and goes. What is
+// left then is looked at anew. Should it stay for kForTheFirst all the same, with the system as short as before, the upscaler goes.
+class SecondPressure {
+public:
+	static constexpr int kForTheFirst = 20; // checks: 5 s
+
+	bool TooMuch(const SystemMemory& now, bool first_holds);
+
+private:
+	Pressure pressure_;
+	bool     first_held_ = false;
+	int      waits_      = 0; // checks since the first one had to go
 };
 
 } // namespace Picture::Memory

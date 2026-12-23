@@ -30,7 +30,8 @@ struct StartPlan {
 
 // What the GPU may still do with the shared images once no further frame is let in.
 enum class ImageUse : uint8_t {
-	Frames,  // a frame is owed, or its picture is still read
+	Frames,  // a frame is owed
+	Read,    // none is, but a picture is still read
 	None,
 	Unknown, // nothing is waited for any more, but it is not known whether work that was given up gets to them after all
 };
@@ -74,6 +75,9 @@ public:
 
 	// The choice, or a size the images were laid out for, has changed.
 	void AskStop();
+	// The system has too little memory left for `run` (Machine::generation): it is over, and its server goes at once, before the images. False: that run is over
+	// already, or has not begun.
+	bool GiveWay(uint32_t run);
 	// The player has made another choice, and it is stored: a failure of the former one no longer counts.
 	void NewAttempt();
 	// GPU work of this moment uses the shared images. A stop waits a second from the last such moment.
@@ -100,7 +104,8 @@ public:
 	void                      FrameFailed(bool no_room = false);
 	// Between two frames: stops what is to be stopped, once `use` says that no frame uses the images, and the last use is a second ago. It is
 	// asked after admission has been closed; it takes the lock under which a frame is let in and registered, so that it sees every one. With
-	// Unknown the server goes all the same, and the images stay. Takes seconds when the server does not end by itself.
+	// Unknown the server goes all the same, and the images stay. Takes seconds when the server does not end by itself; for lack of memory it gets no
+	// time for that, and goes as soon as no frame is owed to it.
 	void StopWhenDrained(const std::function<ImageUse()>& use);
 
 private:
@@ -109,9 +114,10 @@ private:
 	bool                                  TryOut(const FrameNumbers& numbers, Attempt& a);
 	OwnedFd                               Reach(Attempt& a);
 	void                                  Abandon(const Attempt& a);
+	void                                  EndServer();
 	void                                  Stop(bool keep_images);
 	void                                  NoteEnd(const HelperEnd& end, bool failed);
-	Act                                   Tell(Event event, Network network = Network::None);
+	Act                                   Tell(Event event, Network network = Network::None, std::optional<uint32_t> run = std::nullopt); // the present run
 
 	const Parts      parts_;
 	const Pipelining pipelining_;

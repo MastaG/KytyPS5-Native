@@ -16,7 +16,7 @@ enum class Phase : uint8_t {
 	Stopping, // nobody reads the shared images any more: the process goes, and the memory with it
 	Failed,   // the start or a frame failed: no new start before the player makes another choice
 };
-enum class FailedAt : uint8_t { None, Start, Frame };
+enum class FailedAt : uint8_t { None, Start, Frame /* or in play without one: GiveWay */ };
 
 enum class Event : uint8_t {
 	// From anywhere, about whatever runs now
@@ -27,6 +27,7 @@ enum class Event : uint8_t {
 	StartDone,
 	StartFailed,
 	FrameFailed,
+	GiveWay, // the system has too little memory left for it
 	NoRoom,  // what fails, or has just failed, does so for lack of memory
 	Drained, // no frame is owed and nobody reads the shared images
 	StopDone,
@@ -99,6 +100,12 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 			if (m.phase != Phase::Running) return Act::Unexpected;
 			m.failed = FailedAt::Frame;
 			m.phase  = Phase::Draining;
+			return Act::CloseAdmission;
+		case Event::GiveWay: // (a run that is over already goes anyway)
+			if (m.phase != Phase::Running) return Act::Ignore;
+			m.failed  = FailedAt::Frame;
+			m.no_room = true;
+			m.phase   = Phase::Draining;
 			return Act::CloseAdmission;
 		case Event::NoRoom:
 			if (!CountsForTheChoice(m)) return Act::Ignore;

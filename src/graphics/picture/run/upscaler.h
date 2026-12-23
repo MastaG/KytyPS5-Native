@@ -113,6 +113,8 @@ private:
 	[[nodiscard]] Upscale::LayoutFacts FactsOf(const Adapters::CapturedFrame& s) const;
 	void                               LogLayout(const Upscale::LayoutFacts& facts, const Upscale::Fit& fit, const Upscale::ImageLayout& layout);
 	bool                               MakeRoom(const Adapters::CapturedFrame& s);
+	void                               WatchMemory(uint32_t run);
+	[[nodiscard]] bool                 GameMemoryFits() const;
 	bool                               SetUp(const Adapters::CapturedFrame& s);
 	[[nodiscard]] Upscale::FrameNumbers TrialOf(Adapters::CapturedFrame s, const Upscale::LayoutFacts& facts) const;
 	bool                               SetUpStaging(uint64_t bytes);
