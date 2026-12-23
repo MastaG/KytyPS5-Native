@@ -3,11 +3,14 @@
 #include "picture/fakeServer.h"
 
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <filesystem>
 #include <iterator>
 #include <string>
+#include <thread>
 
+#include <pthread.h>
 #include <sys/time.h>
 
 using namespace Picture;
@@ -128,8 +131,7 @@ PICTURE_TEST(LinkLayoutRefused) {
 
 PICTURE_TEST(LinkFrameLimits) {
 	Connected c;
-	CHECK(c.LimitMs() == 500);
-	int during = 0;
+	int       during = 0;
 	for (const uint64_t id: {1u, 2u}) {
 		c.server.Note(id);
 		c.server.Done(id, 0, 3.0f);
@@ -138,8 +140,8 @@ PICTURE_TEST(LinkFrameLimits) {
 			during = c.LimitMs();
 		});
 		CHECK(a.end == FrameEnd::Ok && a.gpu_ms == 3.0f && a.gpu_ms_total == 4.0f && a.reply_id == id && a.status == 0 && a.err == 0);
-		CHECK(a.first == (id == 1) && a.limit_ms == (id == 1 ? 15000 : 500) && during == a.limit_ms); // (the first builds the network)
-		CHECK(c.LimitMs() == 500 && c.link.Proven() && c.link.TakesPrepared() && !c.link.TakesFence());
+		CHECK(a.first == (id == 1) && a.limit_ms == (id == 1 ? 15000 : 500) && during <= a.limit_ms && during > a.limit_ms - 400); // (the first builds the network)
+		CHECK(c.link.Proven() && c.link.TakesPrepared() && !c.link.TakesFence());
 		CHECK(c.server.Take<Wire::WireFrame>().magic == Wire::kFrameMagic);
 	}
 }
@@ -174,6 +176,30 @@ PICTURE_TEST(LinkFrameFails) {
 	CHECK(is(a, FrameEnd::Send, "send") && a.err == EPIPE);
 	a = answer([](FakeServer& s) { s.Note(5); }); // submitted, but never done
 	CHECK(is(a, FrameEnd::Timeout, "timeout") && a.err == EAGAIN && a.waited_ms >= 490 && a.waited_ms < 5000);
+}
+
+// A server that says something all the time, but nothing about this frame: that does not make the wait longer, nor do signals.
+PICTURE_TEST(LinkFrameLimitIsTheFrames) {
+	struct sigaction act {}, before {};
+	act.sa_handler = [](int) {};
+	CHECK(sigaction(SIGUSR1, &act, &before) == 0);
+	Connected c;
+	c.Prove();
+	std::thread server([&c, waits = pthread_self()] {
+		for (int i = 0; i < 8; i++) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			if (i % 2 == 0) {
+				c.server.Note(5);
+			} else {
+				c.server.Done(4);
+			}
+			CHECK(pthread_kill(waits, SIGUSR1) == 0);
+		}
+	});
+	const FrameAnswer a = c.link.Render(5, {}, [](uint64_t) {});
+	server.join();
+	sigaction(SIGUSR1, &before, nullptr);
+	CHECK(a.end == FrameEnd::Timeout && a.waited_ms >= 490 && a.waited_ms < 900);
 }
 
 // A first frame that has failed proves nothing: the next one is a first one too.

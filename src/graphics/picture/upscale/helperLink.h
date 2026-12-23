@@ -86,8 +86,8 @@ private:
 	bool Send(const void* message, size_t bytes);
 	bool SendGo(uint64_t id, bool cancel);
 	bool Submit(uint64_t id, const FrameNumbers& numbers);
-	void Receive(uint64_t id, const std::function<void(uint64_t)>& on_note, FrameAnswer* answer);
-	void LimitReceive(double seconds);
+	void Receive(uint64_t id, double until, const std::function<void(uint64_t)>& on_note, FrameAnswer* answer);
+	void LimitReceive(double until); // of the next message; MonoSec()
 
 	OwnedFd  socket_;
 	Network  network_;

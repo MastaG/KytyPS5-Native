@@ -106,9 +106,10 @@ bool HelperLink::Send(const void* message, size_t bytes) {
 	return sent == static_cast<ssize_t>(bytes);
 }
 
-void HelperLink::LimitReceive(double seconds) {
-	const double  whole = std::floor(seconds);
-	const timeval limit {static_cast<time_t>(whole), static_cast<suseconds_t>((seconds - whole) * 1e6)};
+void HelperLink::LimitReceive(double until) {
+	const double  left  = std::max(0.001, until - MonoSec());
+	const double  whole = std::floor(left);
+	const timeval limit {static_cast<time_t>(whole), static_cast<suseconds_t>((left - whole) * 1e6)};
 	setsockopt(socket_.Get(), SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
 }
 
@@ -137,7 +138,7 @@ LayoutAnswer HelperLink::Layout(const ImageLayout& layout, uint32_t create_flags
 	Message               m(&reply, sizeof(reply), Wire::kRegions);
 	ssize_t               got = -1;
 	do { // (what is left of the limit each time: a signal does not start it again)
-		LimitReceive(std::max(0.001, until - MonoSec()));
+		LimitReceive(until);
 		got = recvmsg(socket_.Get(), &m.header, MSG_CMSG_CLOEXEC);
 	} while (got < 0 && errno == EINTR && MonoSec() < until);
 	if (got < 0) return ends(RanOut(errno) || errno == EINTR ? LayoutEnd::Timeout : LayoutEnd::Receive, errno);
@@ -152,7 +153,6 @@ LayoutAnswer HelperLink::Layout(const ImageLayout& layout, uint32_t create_flags
 		a.runs     = reply.runs;
 		a.runs_why = std::string(reply.why, strnlen(reply.why, sizeof(reply.why)));
 	}
-	LimitReceive(kFrameMs / 1e3);
 	return a;
 }
 
@@ -223,19 +223,18 @@ FrameAnswer HelperLink::Render(uint64_t id, const FrameNumbers& numbers, const s
 		a.end = FrameEnd::Send;
 		a.err = errno;
 	} else {
-		if (a.first) LimitReceive(kFirstFrameMs / 1e3);
-		Receive(id, on_note, &a);
-		if (a.first) LimitReceive(kFrameMs / 1e3);
+		Receive(id, asked + a.limit_ms / 1e3, on_note, &a);
 	}
 	a.waited_ms = (MonoSec() - asked) * 1e3;
 	proven_     = proven_ || a.end == FrameEnd::Ok;
 	return a;
 }
 
-void HelperLink::Receive(uint64_t id, const std::function<void(uint64_t)>& on_note, FrameAnswer* answer) {
+void HelperLink::Receive(uint64_t id, double until, const std::function<void(uint64_t)>& on_note, FrameAnswer* answer) {
 	Wire::WireDone d {};
 	const auto     read = [&] {
-		for (;;) {
+		for (;;) { // (the limit is the frame's: a note, a late answer or a signal does not start it again)
+			LimitReceive(until);
 			const ssize_t got = recv(socket_.Get(), &d, sizeof(d), 0);
 			if (got < 0 && errno == EINTR) continue;
 			if (got < 0) {
