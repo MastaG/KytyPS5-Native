@@ -7,7 +7,7 @@
 // 1c53e545a, e3c55e44e, bf81e0d2a (his PSSR install header).
 
 #include "common/virtualMemory.h"
-#include "graphics/picture/control/fallbacks.h"
+#include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/imageOptionsCatalog.h"
 #include "graphics/presentation/window/makoVariant.h"
 #include "kernel/memory.h"

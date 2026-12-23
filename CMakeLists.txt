@@ -668,6 +668,7 @@ target_include_directories(pad_haptics_tests PRIVATE ${inc_headers})
 add_executable(render_resolution_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/RenderResolutionTests.cpp")
 target_include_directories(render_resolution_tests PRIVATE ${inc_headers})
 add_executable(image_pipeline_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/ImagePipelineTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbackStore.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/imageOptions.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/menuFile.cpp"

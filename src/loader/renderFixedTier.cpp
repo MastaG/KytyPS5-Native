@@ -1,6 +1,6 @@
 #include "loader/renderFixedTier.h"
 
-#include "graphics/picture/control/fallbacks.h"
+#include "graphics/picture/control/fallbackStore.h"
 #include "loader/renderGuestMemory.h"
 #include "loader/renderResolution.h"
 

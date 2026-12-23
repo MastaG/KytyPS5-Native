@@ -7,6 +7,7 @@
 #include "graphics/picture/control/optionCosts.h"
 #include "graphics/picture/control/planFile.h"
 #include "graphics/picture/control/statusLine.h"
+#include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/imageOptions.h"
 #include "loader/pssrUnlock.h"
 #include "loader/renderResolution.h"
@@ -779,22 +780,22 @@ void FallbackBlock() {
 	std::string many;
 	for (int i = 0; i < 40; i++) many += "r" + std::to_string(i) + "|a|b|c;";
 	CHECK(ParseFallbacks(many.c_str()).size() == kMaxFallbacks);
-	const unsigned r0 = FallbackRevision();
+	const unsigned r0 = RunningFallbacks().Revision();
 	ReportFallback("upscaler", "HLX FSR 4.1.2 Full", "HLX FSR 4.1.2 Lite", "not in this HelixSR release");
 	ReportFallback("upscaler", "HLX FSR 4.1.2 Full", "HLX FSR 4.1.2 Lite", "not in this HelixSR release"); // (no news)
-	CHECK(FallbackRevision() == r0 + 1 && Fallbacks().size() == 1 && Fallbacks()[0].source == "kyty");
+	CHECK(RunningFallbacks().Revision() == r0 + 1 && RunningFallbacks().All().size() == 1 && RunningFallbacks().All()[0].source == "kyty");
 	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it stopped by itself"); // replaces the row's
-	CHECK(Fallbacks().size() == 1 && Fallbacks()[0].running == "Game's own" && !Fallbacks()[0].waits);
+	CHECK(RunningFallbacks().All().size() == 1 && RunningFallbacks().All()[0].running == "Game's own" && !RunningFallbacks().All()[0].waits);
 	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it stopped by itself", true); // (only `waits` differs: news)
-	CHECK(FallbackRevision() == r0 + 3 && Fallbacks().size() == 1 && Fallbacks()[0].waits && !FallbackLasting(Fallbacks()[0]));
+	CHECK(RunningFallbacks().Revision() == r0 + 3 && RunningFallbacks().All().size() == 1 && RunningFallbacks().All()[0].waits && !FallbackLasting(RunningFallbacks().All()[0]));
 	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it stopped by itself", true);
-	CHECK(FallbackRevision() == r0 + 3);
+	CHECK(RunningFallbacks().Revision() == r0 + 3);
 	for (int i = 0; i < 40; i++) ReportFallback("x" + std::to_string(i), "a", "b", "c");
-	CHECK(Fallbacks().size() == kMaxFallbacks);
+	CHECK(RunningFallbacks().All().size() == kMaxFallbacks);
 	for (int i = 0; i < 40; i++) ClearFallback("x" + std::to_string(i));
-	CHECK(Fallbacks().size() == 0); // (the upscaler one went as the oldest)
+	CHECK(RunningFallbacks().All().size() == 0); // (the upscaler one went as the oldest)
 	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it stopped by itself");
-	const auto m = MergeFallbacks(s, Fallbacks());
+	const auto m = MergeFallbacks(s, RunningFallbacks().All());
 	CHECK(m.size() == 2 && m[0].row == "hdr" && m[1].row == "upscaler" && m[1].source == "kyty"); // (Kyty's wins for its row)
 	TitleCaps c;
 	c.title_id = "PPSA38500";
@@ -818,7 +819,7 @@ void FallbackBlock() {
 	const auto        jg    = nlohmann::json::parse(PlanJson(p, c, lite, DisplayState {}, 0, &given), nullptr, false);
 	CHECK(!jg.is_discarded() && jg["status"] == "what ran");
 	ClearFallback("upscaler");
-	p.fallbacks = MergeFallbacks(s, Fallbacks());
+	p.fallbacks = MergeFallbacks(s, RunningFallbacks().All());
 	p.fallbacks.push_back({"a", "1", "2", "", "kyty"});
 	lines = FallbackLines(p.fallbacks);
 	CHECK(lines.size() == 3 && lines[2] == "And 1 more." && FallbackLines({}).empty());

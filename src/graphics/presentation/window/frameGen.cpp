@@ -1,7 +1,7 @@
 #include "graphics/presentation/window/frameGen.h"
 
 #include "graphics/host_gpu/vulkanCommon.h"
-#include "graphics/picture/control/fallbacks.h"
+#include "graphics/picture/control/fallbackStore.h"
 
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 #include "graphics/native_gpu/nativeUpscaler.h"

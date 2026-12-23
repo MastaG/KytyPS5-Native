@@ -1,5 +1,5 @@
-// A choice that does not run as asked: the list of them, and the sentences that say so. Nothing falls back silently: the status line names what
-// runs, FallbackText says why, the plan file lists it for Decky, and the menu shows a notice when Kyty reports one.
+// A choice that does not run as asked, and the sentences that say so. Nothing falls back silently: the status line names what runs, FallbackText
+// says why, the plan file lists it for Decky, and the menu shows a notice when a part of Kyty reports one (fallbackStore.h).
 #pragma once
 #include "graphics/picture/control/optionRows.h"
 
@@ -22,14 +22,7 @@ constexpr size_t kMaxFallbacks = 16;
 // The run script's KYTY_FALLBACKS: entries "row|asked|running|why" separated by ';' (it keeps '|' and ';' out of the fields).
 // Malformed entries are skipped; at most kMaxFallbacks; source "start".
 std::vector<Fallback> ParseFallbacks(const char* v);
-// Kyty's own at run time (any thread): one per row (a newer report replaces it), at most kMaxFallbacks (the oldest goes), source "kyty".
-// Each change bumps FallbackRevision and writes one line to stderr. ClearFallback: the row runs as asked again.
-void                  ReportFallback(const std::string& row, const std::string& asked, const std::string& running, const std::string& why,
-                                     bool waits = false);
-void                  ClearFallback(const std::string& row);
-std::vector<Fallback> Fallbacks();
-unsigned              FallbackRevision();
-// The start's and Kyty's, Kyty's winning for a row both name; at most kMaxFallbacks.
+// The start's and Kyty's own (fallbackStore.h), Kyty's winning for a row both name; at most kMaxFallbacks.
 std::vector<Fallback> MergeFallbacks(const std::vector<Fallback>& start, const std::vector<Fallback>& kyty);
 
 // One fallback as every place on screen says it: "X isn't running. Using Y instead: why.", with nothing in its place "X isn't running: why.",

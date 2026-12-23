@@ -10,6 +10,7 @@
 #include "graphics/picture/control/optionCosts.h"
 #include "graphics/picture/control/planFile.h"
 #include "graphics/picture/control/statusLine.h"
+#include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/imageOptions.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
@@ -857,7 +858,7 @@ bool StartFallbackOver(const IP::Fallback& f) {
 std::vector<IP::Fallback> FallbacksNow() {
 	std::vector<IP::Fallback> start = StartFallbacks();
 	std::erase_if(start, StartFallbackOver);
-	return IP::MergeFallbacks(start, IP::Fallbacks());
+	return IP::MergeFallbacks(start, IP::RunningFallbacks().All());
 }
 
 // `staged` false: without the staged choices, which may never be applied (the plan file).
@@ -5141,7 +5142,7 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 // without a row in the menu ("hdr", "present_mode"): HDR refused by the display is a short notice.
 void FallbackNoticeTick() {
 	static unsigned seen = 0;
-	if (const unsigned rev = IP::FallbackRevision(); rev != seen) {
+	if (const unsigned rev = IP::RunningFallbacks().Revision(); rev != seen) {
 		seen = rev;
 		g_plan_dirty.store(true);
 	}

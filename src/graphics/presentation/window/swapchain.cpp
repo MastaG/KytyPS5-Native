@@ -13,6 +13,7 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
+#include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/fallbacks.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/presentation/gameMenu.h"

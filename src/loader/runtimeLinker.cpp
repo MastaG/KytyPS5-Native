@@ -10,7 +10,7 @@
 #include "loader/demonsScreamRecovery.h"
 #include "common/logging/log.h"
 #include "common/platform/sysDbg.h"
-#include "graphics/picture/control/fallbacks.h"
+#include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/imageOptionsCatalog.h"
 #include "common/profiler.h"
 #include "common/singleton.h"

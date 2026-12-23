@@ -1,9 +1,7 @@
 #include "graphics/picture/control/fallbacks.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <cstdlib>
-#include <mutex>
 
 namespace Picture::Control {
 
@@ -30,43 +28,6 @@ std::vector<Fallback> ParseFallbacks(const char* v) {
 	return out;
 }
 
-namespace {
-std::mutex            g_fb_mutex;
-std::vector<Fallback> g_fb;       // (g_fb_mutex) at most kMaxFallbacks
-unsigned              g_fb_rev = 0; // (g_fb_mutex)
-} // namespace
-void ReportFallback(const std::string& row, const std::string& asked, const std::string& running, const std::string& why, bool waits) {
-	Fallback f {row, asked, running, why, "kyty", waits};
-	{
-		std::scoped_lock lock(g_fb_mutex);
-		auto             it = std::find_if(g_fb.begin(), g_fb.end(), [&](const Fallback& x) { return x.row == row; });
-		if (it != g_fb.end()) {
-			if (it->asked == asked && it->running == running && it->why == why && it->waits == waits) return; // (no news: no line, no notice)
-			g_fb.erase(it);
-		}
-		if (g_fb.size() >= kMaxFallbacks) g_fb.erase(g_fb.begin());
-		g_fb.push_back(f);
-		g_fb_rev++;
-	}
-	std::fprintf(stderr, "[image] fallback %s: asked %s, running %s%s%s%s\n", row.c_str(), asked.c_str(), running.c_str(),
-	             why.empty() ? "" : ": ", why.c_str(), waits ? " (waits)" : "");
-}
-void ClearFallback(const std::string& row) {
-	std::scoped_lock lock(g_fb_mutex);
-	auto             it = std::find_if(g_fb.begin(), g_fb.end(), [&](const Fallback& x) { return x.row == row; });
-	if (it == g_fb.end()) return;
-	g_fb.erase(it);
-	g_fb_rev++;
-	std::fprintf(stderr, "[image] fallback %s: runs as asked again\n", row.c_str());
-}
-std::vector<Fallback> Fallbacks() {
-	std::scoped_lock lock(g_fb_mutex);
-	return g_fb;
-}
-unsigned FallbackRevision() {
-	std::scoped_lock lock(g_fb_mutex);
-	return g_fb_rev;
-}
 std::vector<Fallback> MergeFallbacks(const std::vector<Fallback>& start, const std::vector<Fallback>& kyty) {
 	std::vector<Fallback> out;
 	for (const auto& f: start) {
@@ -78,6 +39,7 @@ std::vector<Fallback> MergeFallbacks(const std::vector<Fallback>& start, const s
 	}
 	return out;
 }
+
 std::string FallbackText(const Fallback& f) {
 	if (!FallbackLasting(f)) return f.asked + (f.why.empty() ? std::string(" is starting.") : " is waiting: " + f.why + ".");
 	const std::string why = f.why.empty() ? std::string(".") : ": " + f.why + ".";
@@ -89,6 +51,7 @@ std::string FallbackText(const Fallback& f) {
 	if (f.running == "Off") return f.asked + " isn't running" + why;
 	return f.asked + " isn't running. Using " + f.running + " instead" + why;
 }
+
 std::vector<std::string> FallbackLines(const std::vector<Fallback>& all) {
 	const bool               failed = std::any_of(all.begin(), all.end(), [](const Fallback& f) { return f.row == "framegen"; });
 	std::vector<std::string> out;
@@ -104,12 +67,15 @@ std::vector<std::string> FallbackLines(const std::vector<Fallback>& all) {
 	if (more > 0) out.push_back("And " + std::to_string(more) + " more.");
 	return out;
 }
+
 bool FallbackLasting(const Fallback& f) {
 	return !f.waits && f.running != "paused";
 }
+
 std::string UpscalerRunning(const Fallback& f) {
 	return f.running == "Off" ? "no upscaler" : f.running;
 }
+
 std::string RunningName(const std::vector<Fallback>& all, RowKey k, const std::string& chosen) {
 	std::string name = chosen;
 	for (const auto& f: all) {
@@ -120,6 +86,7 @@ std::string RunningName(const std::vector<Fallback>& all, RowKey k, const std::s
 	}
 	return name;
 }
+
 RowKey FallbackRow(const std::string& row) {
 	if (row == "upscaler") return RowKey::Upscaler;
 	if (row == "framegen" || row == "framegen_cadence" || row == "framegen_inputs" || row == "framegen_pause") return RowKey::FrameGen;
@@ -129,6 +96,7 @@ RowKey FallbackRow(const std::string& row) {
 	if (row == "hlx_backend") return RowKey::HlxBackend;
 	return RowKey::Count;
 }
+
 std::pair<bool, std::string> FallbackRunningValue(const Fallback& f) {
 	const auto starts = [&f](const char* p) { return f.running.rfind(p, 0) == 0; };
 	switch (FallbackRow(f.row)) {
