@@ -4,7 +4,7 @@
 // device of Kyty's own, in this process: no Wine helper. It serves the same wire protocol as the HLX helper
 // (picture/upscale/wire.h) over a socketpair, so the boundary, the CPU-held gate and the native copy shaders are the HLX
 // path's, unchanged. Its six textures are exported from RADV as DMA-BUFs and mapped into the native GPU VM exactly as
-// the helper's are (ImportTexture).
+// the helper's are (picture/upscale/sharedImages.h).
 //
 // Its own VkInstance and VkDevice, not the presenter's: a queue of its own (a compute queue by default,
 // KYTY_FSR3_QUEUE=graphics for the universal one) and nothing shared with the presenter's submissions or lifetime.

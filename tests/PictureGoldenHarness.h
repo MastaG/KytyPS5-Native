@@ -161,7 +161,7 @@ constexpr uint64_t kControlVa = 0x600000000000ull; // the upscaler's own GPU mem
 constexpr uint64_t kStagingVa = 0x610000000000ull;
 constexpr uint64_t kGuidesVa  = 0x620000000000ull;
 constexpr uint64_t kUiCopyVa  = 0x630000000000ull;
-constexpr uint64_t kHelperVa  = 0x640000000000ull;   // (as ConnectHlx maps the helper's images)
+constexpr uint64_t kHelperVa  = 0x640000000000ull;   // (Upscale::SharedImages::kBase)
 constexpr uint32_t kUntouched = 0xc5c5c5c5u;         // what the control page holds before each step
 
 // ---- What a case sets of the machine ----
@@ -252,10 +252,14 @@ namespace Inside {
 using Picture::Gpu::ProgramId;
 using Picture::Memory::LentMemory;
 using Picture::Upscale::FitPolicy;
+namespace Upscale = Picture::Upscale;
 
-// Two private counters that the golden files show: an explicit instantiation may name them.
-int GameMemoryState(const LentMemory&);
-int Misfits(const FitPolicy&);
+// Two private counters that the golden files show, and what this test does in the place of the session's threads: an explicit instantiation
+// may name them.
+int  GameMemoryState(const LentMemory&);
+int  Misfits(const FitPolicy&);
+void MakeRunning(Upscale::Session&);
+bool TakeAndOpen(Upscale::FrameWorker&, uint64_t id, bool picture, void (*taken)(const Upscale::OwedFrame&));
 template <auto State>
 struct OpenLentMemory {
 	friend int GameMemoryState(const LentMemory& m) { return static_cast<int>((m.*State).load()); }
@@ -264,7 +268,27 @@ template <auto Misses>
 struct OpenFitPolicy {
 	friend int Misfits(const FitPolicy& f) { return (f.*Misses).load(); }
 };
+template <auto Of, auto Phase>
+struct OpenSession {
+	friend void MakeRunning(Upscale::Session& s) {
+		(s.*Of).phase  = Upscale::Phase::Running;
+		(s.*Of).failed = Upscale::FailedAt::None;
+		(s.*Phase).store(Upscale::Phase::Running);
+	}
+};
+template <auto Take, auto Open>
+struct OpenFrameWorker {
+	friend bool TakeAndOpen(Upscale::FrameWorker& w, uint64_t id, bool picture, void (*taken)(const Upscale::OwedFrame&)) {
+		auto owed = (w.*Take)(id);
+		if (owed.frame == nullptr) return false;
+		taken(*owed.frame);
+		if (owed.frame->gated) (w.*Open)(owed, picture);
+		return true;
+	}
+};
 template struct OpenLentMemory<&LentMemory::state_>;
+template struct OpenSession<&Upscale::Session::machine_, &Upscale::Session::phase_>;
+template struct OpenFrameWorker<&Upscale::FrameWorker::Take, &Upscale::FrameWorker::Open>;
 template struct OpenFitPolicy<&FitPolicy::misses_>;
 
 using NU::kResCount;
@@ -294,12 +318,15 @@ inline void OpenControlPage() {
 }
 inline uint8_t* ControlPage() { return NU::CtlCpu(); }
 
-inline int  HelperState() { return NU::g_run.state.load(); } // 0 none, 1 starting, 2 running, -1 failed
-inline bool StopAsked() { return NU::g_hlx_retire.load(); }
+inline int HelperState() { // 0 none, 1 starting, 2 running, -1 its start has failed
+	const auto m = NU::g_session.Now();
+	return m.phase == Upscale::Phase::Starting ? 1 : Upscale::IsUp(m) ? 2 : m.failed == Upscale::FailedAt::Start ? -1 : 0;
+}
+inline bool StopAsked() { return Upscale::StopAhead(NU::g_session.Now()); }
 inline int  GuidesState() { return NU::g_fg.state.load(); }
 inline int  UiCopyState() { return NU::g_hdr_ui.state.load(); }
 inline int  GameMemory() { return GameMemoryState(NU::g_pool); } // the game's own FSR 3: 0 there, 1 going, 2 out, 3 coming back
-inline double LastRelease() { return NU::g_hlx_last_release.load(); }
+inline double LastRelease() { return NU::g_session.LastUse(); }
 
 // What a start leaves when it has succeeded, after the start itself ran up to the images it cannot get here.
 inline void HelperIsUp() {
@@ -314,14 +341,8 @@ inline void HelperIsUp() {
 		t.fields[2]       = ((r.w - 1u) >> 2u) | ((r.h - 1u) << 14u);
 		t.fields[3]       = 0xfacu | (27u << 20u) | (9u << 28u);
 	}
-	if (images) {
-		NU::g_hlx = ::open("/dev/null", O_RDWR | O_CLOEXEC);
-	} else {
-		NU::g_staging.va = kStagingVa;
-	}
-	NU::g_server_state.store(2);
-	NU::g_run.ok = true;
-	NU::g_run.state.store(2);
+	if (!images) NU::g_staging.va = kStagingVa;
+	MakeRunning(NU::g_session);
 }
 inline void GuidesAreUp() {
 	NU::g_fg.buf.va   = kGuidesVa;
@@ -369,29 +390,22 @@ inline void HelperMotionLines(uint32_t h) { NU::g_layout.region[NU::kMotion].h =
 // The worker's end of a frame the helper has answered (`ok`) or failed, a millisecond later.
 inline void FrameDone(uint64_t id, bool ok) {
 	Advance(1);
-	std::shared_ptr<NU::Snapshot> s;
-	{
-		std::lock_guard lock(NU::g_mutex);
-		const auto      it = NU::g_inflight.find(id);
-		if (it == NU::g_inflight.end()) Die("frame %llu is not in flight", static_cast<unsigned long long>(id));
-		s = it->second;
-		NU::g_inflight.erase(it);
-	}
-	if (s->fg_set >= 0) NU::FgComplete(s->fg_set, true);
-	if (s->gated) NU::Release(*s, ok);
+	const bool owed = TakeAndOpen(NU::g_worker, id, ok, [](const Upscale::OwedFrame& f) {
+		if (const int set = NU::CapturedOf(f).fg_set; set >= 0) NU::FgComplete(set, true);
+	});
+	if (!owed) Die("frame %llu is not in flight", static_cast<unsigned long long>(id));
 }
 // The worker's look, between two frames, at whether a stop asked for can happen now.
-inline void WorkerLooksAtStop() { NU::MaybeRetireHlx(); }
+inline void WorkerLooksAtStop() { NU::BetweenFrames(); }
 inline void ExposureOfFrameIs(uint64_t id, float exposure) { // (the GPU wrote it: pack.s)
 	std::memcpy(ControlPage() + NU::kPssrExposureSamples + id % NU::kSlots * 16u, &exposure, 4);
 }
 
 // The frame as the helper will be told of it.
 inline void Request(uint64_t id) {
-	std::lock_guard lock(NU::g_mutex);
-	const auto      it = NU::g_inflight.find(id);
-	if (it == NU::g_inflight.end()) return;
-	const NU::Snapshot& s = *it->second;
+	const auto owed = NU::g_worker.Find(id);
+	if (owed == nullptr) return;
+	const NU::Snapshot& s = NU::CapturedOf(*owed);
 	const auto&         n = s.n;
 	auto                f = [](float v) { return static_cast<double>(v); };
 	const bool          own_fsr3 = !NU::Prof().taa && s.stage != NU::kPssrStage; // (it has no such number; nobody reads what stands there)
@@ -436,10 +450,12 @@ inline void State() {
 	{
 		std::lock_guard lock(NU::g_mutex);
 		for (const auto& s: NU::g_pending) add(waiting, s->id);
-		for (const auto& [id, s]: NU::g_inflight) add(flying, id);
-		for (uint64_t v: NU::g_pssr_readers) if (v != 0) add(readers, v);
+		for (uint64_t id = 1; id < 1000; id++) if (NU::g_worker.Find(id) != nullptr) add(flying, id); // (a case has some hundred frames)
 		for (uint64_t v: NU::g_pssr_spatial) if (v != 0) add(plain, v);
 		for (uint32_t v: NU::g_gates) if (v != 0) add(gates, v);
+		for (uint64_t slot = 0; slot < NU::kSlots; slot++) { // (in the order of the slots)
+			for (uint64_t id = slot; id < 1000; id += NU::kSlots) if (id != 0 && NU::g_worker.Reads(id)) add(readers, id);
+		}
 	}
 	Line("  helper %d, stop asked %d, game's FSR 3 memory %d, new history next %d, level %d, output %ux%u", HelperState(), StopAsked() ? 1 : 0, GameMemory(),
 	     NU::g_hlx_reset.load() ? 1 : 0, NU::g_level.load(), NU::g_last_output.load() >> 16u, NU::g_last_output.load() & 0xffffu);
