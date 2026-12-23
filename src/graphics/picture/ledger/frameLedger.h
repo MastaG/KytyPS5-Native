@@ -40,6 +40,7 @@ public:
 	// GAME: a display buffer of the main output is registered or removed. Two registrations may share a base: the buffer goes with the last.
 	void AddSurface(uint64_t base, uint64_t bytes);
 	void RemoveSurface(uint64_t base);
+	[[nodiscard]] std::vector<std::pair<uint64_t, uint64_t>> Surfaces() const; // base and size of those registered now. Any thread
 
 	// RECORD. What these say counts from Commit on; Abandon takes back everything since the last Commit (the ids stay unused).
 	FrameId               Open();              // at the first packet of an upscale call, whatever comes of it

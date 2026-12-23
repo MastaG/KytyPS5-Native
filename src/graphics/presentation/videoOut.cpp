@@ -1,5 +1,6 @@
 #include "graphics/presentation/videoOut.h"
 #include "graphics/native_gpu/frameLedgerStamp.h"
+#include "graphics/native_gpu/frameLedgerWriters.h"
 #include "graphics/native_gpu/nativePassCapture.h"
 
 #include "common/abi.h"
@@ -1892,6 +1893,7 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 		Picture::FlipFrame ledger;
 		if (Picture::LedgerOn() && main) {
 			ledger = Picture::LedgerCompare(request_id, registered, today);
+			Picture::LedgerWritersFlip(ledger);
 			if (Picture::LedgerStampOn()) {
 				Picture::StampNames(request_id, ledger.shown);
 				if (ahead == nullptr) { // (else PrepareAhead has had it read)

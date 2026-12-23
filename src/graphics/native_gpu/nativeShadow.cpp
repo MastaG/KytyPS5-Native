@@ -2,6 +2,7 @@
 #include "common/liveFlags.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/frameLedgerStamp.h"
+#include "graphics/native_gpu/frameLedgerWriters.h"
 #include "graphics/native_gpu/nativePassCapture.h"
 #include "graphics/native_gpu/nativeTimestampLog.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
@@ -1981,6 +1982,7 @@ public:
 		// (ours) A dispatch our upscaler or frame-generation hooks act on is cut, as in a graphics buffer.
 		ScanShadow::HookFn hook = PassthroughHookFn(NativeUpscaler::PassthroughHookMask() &
 		                                            (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookPacket | NativeUpscaler::kPtHookDepth));
+		hook = LedgerWritersHook(std::move(hook), false);
 		if (hook) {
 			opt.hook_cut  = &hook;
 			opt.hook_regs = &m_acb_pt_hook_regs;
@@ -2063,6 +2065,7 @@ public:
 		if (m_acb_stream.empty()) {
 			m_acb_stream.insert(m_acb_stream.end(), {0xc0001000u, 0u}); // a NOP for the walk; the spans go before it
 		}
+		LedgerWritersCopies(scan.gpu_writes, false);
 		std::vector<DirectWrite> writes;
 		writes.reserve(scan.gpu_writes.size());
 		for (const SafeForms::GpuWrite& gw: scan.gpu_writes) {
@@ -2485,6 +2488,27 @@ public:
 	std::array<std::atomic<uint64_t>, 16> m_pt_disp_size {};
 	std::atomic<uint32_t>                 m_pt_disp_n {0};
 
+	// KYTY_FRAME_LEDGER, while the writer of a display buffer is looked for: `hook` with each pass told first. What is cut stays the hook's
+	// answer, and without a hook (no title profile, no frame generation) nothing is told: one would change which registers the copy keeps.
+	static ScanShadow::HookFn LedgerWritersHook(ScanShadow::HookFn hook, bool graphics) {
+		if (!hook || !Picture::LedgerWritersLook()) return hook;
+		return [hook = std::move(hook), graphics](const SafeForms::HookQuery& q) -> uint32_t {
+			if (q.regs != nullptr) {
+				using Kind = Picture::WriterSearch::Kind;
+				Picture::LedgerWriters().Look({.kind     = q.dispatch ? Kind::Dispatch : Kind::Draw,
+				                               .graphics = graphics,
+				                               .shader   = q.shader,
+				                               .ud       = q.regs->sh.data() + (q.dispatch ? 0x240u : 0x00Cu),
+				                               .count    = q.dispatch ? 16u : 32u,
+				                               .target   = q.dispatch ? 0u : q.cb[0]});
+			}
+			return hook(q);
+		};
+	}
+	static void LedgerWritersCopies(const std::vector<SafeForms::GpuWrite>& writes, bool graphics) {
+		if (!Picture::LedgerWritersLook()) return;
+		for (const SafeForms::GpuWrite& w: writes) Picture::LedgerWriters().Copy(graphics, w.lo, w.hi);
+	}
 	static ScanShadow::HookFn PassthroughHookFn(uint32_t mask) {
 		ScanShadow::HookFn hook;
 		if ((mask & (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookDisplay | NativeUpscaler::kPtHookPacket |
@@ -2605,6 +2629,7 @@ public:
 		ScanShadow::HookFn hook =
 		    PassthroughHookFn(acb ? 0u : NativeUpscaler::PassthroughHookMask() | (PassthroughDisplayDccWanted() ? kPtHookDisplayDcc : 0u) |
 		                               (SpinPacerSkipOn() ? kPtHookSpinPacer : 0u));
+		hook = LedgerWritersHook(std::move(hook), !acb);
 		// KYTY_FRAME_LEDGER: every draw of the graphics ring's own buffers, told without a cut.
 		SafeForms::TargetWatch* watch = nullptr;
 		if (Picture::LedgerOn() && !acb && !agr) {
@@ -2639,6 +2664,7 @@ public:
 		m_scan_shadow.Scan(buf, acb, agr, read, acb ? 0u : reinterpret_cast<uint64_t>(t_scan_shadow_stop),
 		                   [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); }, view, hook ? &hook : nullptr,
 		                   std::move(part), watch);
+		LedgerWritersCopies(m_scan_shadow.TakenGpuWrites(), !acb);
 		if (rec) {
 			RecordPlannedGraphics();
 		}
@@ -2657,6 +2683,7 @@ public:
 			    return n;
 		    },
 		    [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); });
+		if (got) LedgerWritersCopies(m_scan_shadow.TakenGpuWrites(), true);
 		if (rec && got) {
 			RecordPlannedGraphics();
 		}

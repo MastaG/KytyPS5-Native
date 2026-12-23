@@ -19,6 +19,7 @@ public:
 	void AddSurface(uint64_t base, uint64_t bytes) { m_ledger.AddSurface(base, bytes); }
 	void RemoveSurface(uint64_t base) { m_ledger.RemoveSurface(base); }
 	void Reserve(uint32_t ctx, uint64_t request, uint64_t base);
+	[[nodiscard]] std::vector<std::pair<uint64_t, uint64_t>> Surfaces() const { return m_ledger.Surfaces(); }
 
 	// ANY, while a part is translated: the first packet of an upscale call. `on_ring`: in the graphics ring's own order (LedgerRecords). A
 	// call elsewhere is counted, and from then on the last call on the ring is not the game's last: Lost, at the ring's next event.
