@@ -21,10 +21,14 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 	m_common.log.Line('F', now);
 	if (!m_common.generators.Ready(grant)) return false;
 	Frame* generated = mako ? GenerateMako(real) : GenerateFsr3(real);
-	if (generated == nullptr) return false;
+	if (generated == nullptr) {
+		m_common.counts.Break();
+		return false;
+	}
 	m_generated_tick = generated->present_tick;
 	ShowGenerated(*generated, real);
-	m_common.log.Line('G', MonoSec());
+	m_generated_at = MonoSec();
+	m_common.log.Line('G', m_generated_at);
 	const auto& host = m_common.host;
 	m_pace.Generated(host.pace.On());
 	// (At a fixed refresh rate the real frame has no time of its own. MAKO FG's is drawn ahead there all the same, as it always was; FSR 3's never was.)
@@ -156,25 +160,24 @@ void FixedFrameGen::ShowReal() {
 		const double now = MonoSec();
 		m_common.log.Line('Q', now);
 		on_time = m_pace.Taken(now, lead);
-		if (m_follows) TellPace(on_time);
 	}
 	main = {m_real, 0, false};
 	m_common.host.present();
+	const double done = MonoSec();
+	m_common.counts.At(m_generated_at);
+	m_common.counts.At(done);
 	if (paced) {
-		const double done = MonoSec();
 		m_common.log.Line('R', done, on_time ? 1 : 0);
+		if (m_follows) CountPace(on_time, m_pace.Late(done));
 		if (lead && on_time) m_pace.Shown(done);
 	}
 }
 
-void FixedFrameGen::TellPace(bool on_time) {
-	(on_time ? m_on_time : m_early)++;
-	if ((m_on_time + m_early) % 1200 != 0) return;
-	std::fprintf(stderr,
-	             "[frame generation] pacing: %llu real frames at their time, %llu early (the next flip came first); interval %.1f ms, "
-	             "generated frame done %.1f ms after its flip (smoothed); lead %.2f ms\n",
-	             static_cast<unsigned long long>(m_on_time), static_cast<unsigned long long>(m_early), m_pace.Interval() * 1000.0,
-	             m_pace.Latency() * 1000.0, m_pace.Lead() * 1000.0);
+void FixedFrameGen::CountPace(bool on_time, double late) {
+	auto& pace = m_common.counts.pace;
+	(!on_time ? pace.early : late > Picture::FrameGen::PaceCounts::kLate ? pace.late : pace.on_time)++;
+	pace.latency = m_pace.Latency();
+	pace.lead    = m_pace.Lead();
 }
 
 double FixedFrameGen::PendingIn(double min_frame) {
@@ -187,6 +190,7 @@ double FixedFrameGen::PendingIn(double min_frame) {
 	const double now = MonoSec();
 	if (!m_pace.IsDone()) {
 		if (!m_common.host.scheduler.IsFree(m_generated_tick)) return 0.0005; // (asked again then: the generated picture is still on the GPU)
+		m_generated_at = now;
 		m_pace.Done(now, m_common.host.pace.mode == Picture::FrameGen::PaceMode::Midway);
 		m_common.log.Line('D', now);
 		m_common.log.Line('W', m_pace.Wait() * 1000.0);
@@ -196,6 +200,7 @@ double FixedFrameGen::PendingIn(double min_frame) {
 
 void FixedFrameGen::GiveUp(const Frame* kept) {
 	if (m_cadence.HoldsReal() && m_real != kept) m_common.host.frames.Release(m_real);
+	m_common.counts.Break();
 	m_cadence.RealGone();
 	m_pace.GivenUp();
 }

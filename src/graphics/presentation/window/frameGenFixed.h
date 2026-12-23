@@ -35,17 +35,17 @@ private:
 	Frame* GenerateMako(Frame& real);
 	void ShowGenerated(Frame& generated, Frame& real);
 	void ShowReal();
-	void TellPace(bool on_time);
+	void CountPace(bool on_time, double late);
 
 	FrameGenCommon&                  m_common;
 	Picture::FrameGen::DoubleCadence m_cadence;
 	Picture::FrameGen::RealFramePace m_pace;
 	Frame*                           m_real           = nullptr; // while m_cadence.HoldsReal()
 	uint64_t                         m_generated_tick = 0;       // the submission of the picture it waits behind
+	double                           m_generated_at   = 0;       // when that was handed over; from when it is seen done, that time
 	uint64_t                         m_flips          = 0;       // for FSR 3, for the log
 	// The display follows the flips: PendingIn is asked, which nobody does at a fixed refresh rate. Asked: since the last ShowAtVblank.
 	bool                             m_follows = false, m_asked = false;
-	uint64_t                         m_on_time = 0, m_early = 0; // paced real frames that were asked for, for the log
 };
 
 } // namespace Libs::Graphics

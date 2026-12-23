@@ -15,6 +15,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <map>
@@ -22,6 +24,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -564,6 +567,47 @@ SeenNewest SeenOnMailbox(Maker maker, const PaceSettings& pace, double fps) {
 	return s;
 }
 
+// ---- The lines of every 5 seconds tell the one from the other ----
+void EvennessIsTold() {
+	const std::string path = std::filesystem::temp_directory_path() / ("kyty-told-" + std::to_string(::getpid()));
+	const auto        told = [&path](const Choice& choice, const PaceSettings& pace, bool vrr) { // the last line of the pacing
+		Begin("EvennessIsTold", 0, choice);
+		g.latency = 0.005;
+		CHECK(std::freopen(path.c_str(), "w", stderr) != nullptr);
+		Side side(pace);
+		if (vrr) {
+			PlayVrr(side, [](int i) { return i == 330 ? 0.012 : 1.0 / 30; }, 480); // (one frame comes long before its time)
+		} else {
+			PlayFixed(side, 1.0 / 30, 480, 60);
+		}
+		side.Clear();
+		CHECK(std::freopen("/dev/null", "w", stderr) != nullptr);
+		std::ifstream file(path);
+		std::string   last;
+		for (std::string line; std::getline(file, line);) {
+			if (line.starts_with("[frame generation] pacing: ") && line.find("between pictures") != std::string::npos) last = line;
+		}
+		return last;
+	};
+	const auto numbers = [](const std::string& line) {
+		std::array<double, 3> n {};
+		CHECK(std::sscanf(line.c_str(), "[frame generation] pacing: %lf ms between pictures (90 %% within %lf-%lf)", &n[0], &n[1], &n[2]) == 3);
+		return n;
+	};
+	for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+		const std::string line = told({maker}, {}, true), old = told({maker}, kUnpaced, true), fixed = told({maker}, {}, false);
+		const auto [mean, low, high] = numbers(line);
+		CHECK(std::abs(mean - 16.7) < 0.3 && low > 15.6 && high < 17.8);
+		unsigned long long on_time = 0, early = 0, late = 0;
+		CHECK(std::sscanf(line.c_str() + line.find("real frames:"), "real frames: %llu at their time, %llu early (the next flip came first), %llu late", &on_time, &early, &late) == 3);
+		CHECK(on_time > 140 && early == 1 && late == 0);
+		CHECK(numbers(old)[1] < 1 && numbers(old)[2] > 32 && old.find("real frames") == std::string::npos);
+		CHECK(numbers(fixed)[1] > 16.1 && numbers(fixed)[2] < 17.3 && fixed.find("real frames") == std::string::npos); // they have no time there
+	}
+	CHECK(!told({Maker::Fsr3, true}, {}, true).empty());
+	std::filesystem::remove(path);
+}
+
 // ---- A game the display cannot show twice as often, and one whose frames take a fifth more or less: never worse than not paced ----
 void GameOfAnyRateWithVrr() {
 	for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
@@ -775,6 +819,7 @@ int main() {
 	for (int seed = 0; seed < 600; seed++) AnyDisplay(seed);
 	GivenUpFrameTakesItsTime();
 	RealFrameMidwayWithVrr();
+	EvennessIsTold();
 	GameOfAnyRateWithVrr();
 	FixedRefreshStays();
 	DisplayThatStopsFollowing();

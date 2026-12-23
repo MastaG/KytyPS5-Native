@@ -48,6 +48,8 @@ public:
 	bool Taken(double now, bool lead);
 	// ... and it is there, on time: the lead moves by a tenth of what is left.
 	void Shown(double now);
+	// ... so long after its time.
+	[[nodiscard]] double Late(double now) const { return now - due_; }
 	// The waiting real frame is not shown any more. Its time must not become that of the next one, which may be another generator's and unpaced.
 	void GivenUp() { wait_ = 0; }
 

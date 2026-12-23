@@ -105,6 +105,37 @@ PICTURE_TEST(ShownCountsLine) {
 	CHECK(c.Shown(true, 120.0) == "[frame generation] 5.0 s: 1 generated + 0 real presents (0.2 + 0.0 per second)\n"); // both counted anew
 }
 
+PICTURE_TEST(ShownIntervals) {
+	ShownCounts c;
+	const auto  line = [&c](double now) { // the second one, if there are two
+		const std::string text = c.Shown(true, now);
+		const size_t      end  = text.find('\n') + 1;
+		return text.substr(end);
+	};
+	CHECK(line(100.0).empty());
+	double t = 100;
+	c.At(t);
+	for (int i = 0; i < 40; i++) c.At(t += i % 2 == 0 ? 0.030 : 0.002); // the real frame right before the next generated one
+	CHECK(line(105.0) == "[frame generation] pacing: 16.0 ms between pictures (90 % within 2.0-30.0)\n");
+	for (int i = 0; i < 38; i++) c.At(t += 0.016);
+	c.At(t += 0.020);
+	c.At(t += 0.012); // one in twenty at either end does not count
+	c.At(t += 0.3);   // a pause
+	c.Break();
+	c.At(t += 0.1);   // another picture was between
+	c.At(t += 0.016);
+	c.pace = {.on_time = 18, .early = 1, .late = 2, .latency = 0.0054, .lead = 0.0005};
+	CHECK(line(110.0) == "[frame generation] pacing: 16.0 ms between pictures (90 % within 16.0-16.0), real frames: 18 at their time, 1 early (the next flip "
+	                     "came first), 2 late (over 1 ms); a generated one done 5.4 ms after its flip, lead 0.50 ms\n");
+	CHECK(line(115.0).empty() && c.pace.on_time == 0); // all counted anew
+	c.pace.early = 3;
+	CHECK(line(120.0) == "[frame generation] pacing: real frames: 0 at their time, 3 early (the next flip came first), 0 late (over 1 ms); a generated one "
+	                     "done 0.0 ms after its flip, lead 0.00 ms\n");
+	for (int i = 0; i < 5000; i++) c.At(t += 0.001); // bounded: the rest is left out
+	for (int i = 0; i < 5000; i++) c.At(t += 0.002);
+	CHECK(line(125.0).starts_with("[frame generation] pacing: 1.0 ms between pictures (90 % within 1.0-1.0)"));
+}
+
 PICTURE_TEST(PaceLogLines) {
 	const std::string path  = std::filesystem::temp_directory_path() / ("kyty-pace-" + std::to_string(::getpid()));
 	const auto        lines = [&path] {
