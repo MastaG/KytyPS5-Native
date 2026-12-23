@@ -158,15 +158,16 @@ PICTURE_TEST(GuideCopyOfATitle) {
 	title.framegen.mirrored = title.taa.emplace().view_depth = true;
 	auto       frame = Frame();
 	const auto ends  = [&](uint32_t mirrored, uint32_t inverted, uint32_t linear) {
-		Copy(world, copy, frame, {.title = title, .lines = 720, .depth_inverted = inverted != 0});
+		const auto     c        = Copy(world, copy, frame, {.title = title, .lines = 720, .depth_inverted = inverted != 0});
 		const uint32_t values[] = {2559, mirrored, inverted, linear};
-		return world.Holds(SetId::Slot, 61 * Gpu::kTablesPerSlot, 24, values, 4);
+		const bool     numbers  = world.images.sets.At(c.set).frame.jitter[0] > 0; // (-0.5 as the game gives it)
+		return world.Holds(SetId::Slot, 61 * Gpu::kTablesPerSlot, 24, values, 4) && numbers == (mirrored != 0);
 	};
 	CHECK(ends(1, 0, 1));
 	frame.stage = kLastPassStage;
 	CHECK(ends(0, 1, 1));
 	frame.stage = kPssrStage; // the title's TAA has a distance for depth, its packets have not
-	CHECK(ends(0, 1, 0));
+	CHECK(ends(1, 1, 0));
 }
 
 PICTURE_TEST(GuideCopyTakesOnlyWhatItKnows) {

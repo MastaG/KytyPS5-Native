@@ -34,6 +34,12 @@ bool Readable(const CapturedFrame& frame, const TitleProfile& title) {
 	return FormatOf(depth) == kR32f && (FormatOf(motion) == kRg16f || (title.TaaIsDraw() && FormatOf(motion) == kRgba16f));
 }
 
+// Whether depth and motion are mirrored for frame generation, which works on what the display shows: the title's last pass mirrors the picture,
+// and the frame comes from before it. The images and the numbers go by the same answer.
+bool Mirrored(const CapturedFrame& frame, const TitleProfile& title) {
+	return title.framegen.mirrored && frame.stage != kLastPassStage;
+}
+
 // A plane of the guide buffer as the programs write it.
 std::array<uint32_t, 4> PlaneWords(const FrameGen::RoleImages& images, uint64_t offset, uint32_t format) {
 	const auto& layout = images.Layout();
@@ -76,7 +82,7 @@ FrameGen::GuideFrame NumbersOf(const CapturedFrame& frame, const TitleProfile& t
 	f.jitter[1]   = frame.n.jitter[1] * to_y / y;
 	f.mv_scale[0] = frame.n.motion_scale[0] * to_x / x;
 	f.mv_scale[1] = frame.n.motion_scale[1] * to_y / y;
-	if (title.framegen.mirrored && frame.stage != kLastPassStage) { // the planes are mirrored too (Emit)
+	if (Mirrored(frame, title)) {
 		f.mv_scale[0] = -f.mv_scale[0];
 		f.jitter[0]   = -f.jitter[0];
 	}
@@ -117,12 +123,10 @@ void GuideCopy::Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, un
 	Gpu::WriteImages(table, {&frame.res[kDepth].t, &frame.res[kMotion].t});
 	Write(table + 16, PlaneWords(images_, layout.PlaneAt(set, 0), kR32f));
 	Write(table + 20, PlaneWords(images_, layout.PlaneAt(set, 1), kRg16f));
-	// Mirrored where the game's last pass mirrors the picture: frame generation works on what the display shows.
-	const bool mirrored = needs.title.framegen.mirrored && frame.stage != kLastPassStage && frame.stage != kPssrStage;
-	table[24]           = full.w - 1u;
-	table[25]           = mirrored ? 1u : 0u;
-	table[26]           = needs.depth_inverted ? 1u : 0u;
-	table[27]           = needs.title.ViewDepth() && frame.stage != kPssrStage ? 1u : 0u; // (the depth of the title's TAA; a packet's is reversed)
+	table[24] = full.w - 1u;
+	table[25] = Mirrored(frame, needs.title) ? 1u : 0u;
+	table[26] = needs.depth_inverted ? 1u : 0u;
+	table[27] = needs.title.ViewDepth() && frame.stage != kPssrStage ? 1u : 0u; // (the depth of the title's TAA; a packet's is reversed)
 	Gpu::Dispatch(out, page_, {.program = ProgramId::FgGuides, .table_va = page_.TableVa(SetId::Slot, entry), .w = reduced.w, .h = reduced.h,
 	                           .s4 = layout.pitch, .s5 = factor, .compute_ring = compute_ring});
 
