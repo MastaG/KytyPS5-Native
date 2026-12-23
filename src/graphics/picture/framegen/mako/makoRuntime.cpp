@@ -1,4 +1,4 @@
-// Kyty's own MAKO FG runtime (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h). See makoRuntime.h for what comes from MAKO FG and what from
+// Kyty's own MAKO FG runtime (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h). See generator.h for what comes from MAKO FG and what from
 // Kyty. Per real frame, in the presenter's submissions on Kyty's queue:
 //  RecordInput:  copy the real frame into history image B (A is the previous one); turn this frame's guides (motion
 //                vectors, depth) into the flow tensor (makoFlow.comp).
@@ -7,37 +7,7 @@
 // Bounds: two history images at the output size, one flow tensor at the largest guide size, one mask buffer at the
 // output size (1.25 bytes a pixel), all replaced on a size or format change and freed with the generator; at most
 // kRing descriptor sets and three guide sets held.
-//
-// KYTY_MAKO_FG_HUD_MASK (on by default since 2026-12-18, 0 turns it off; PPSA38500: no measurable fps cost, n=3; needs a title profile with a HUD-less frame, e.g. PPSA38500): MAKO
-// FG interpolates the title's HUD-less frames and the newest real frame's HUD is put back (makoHudPaste.comp); the mask stays empty.
-// Thresholds of the paste on the per-channel difference (encoded values): KYTY_MAKO_FG_HUD_DIFF=<lo>,<hi>,<bit> (default 1.5 and 3 steps
-// of the format; <bit> is checked, not used).
-//
-// KYTY_MAKO_FG_DUMP=<dir> (diagnostic, off by default): at the seconds in KYTY_MAKO_FG_DUMP_AT (default 90; comma list)
-// the next KYTY_MAKO_FG_DUMP_FRAMES (default 3, at most 12) generations are written as raw files: frame A, frame B and
-// the generated frame (4 bytes a pixel, the frame's format), the flow tensor (8 planes of fp32) and the mask, with a .txt of
-// sizes and format. One host-visible buffer while a dump is due (3 frames + 1 tensor), freed after the last.
-// KYTY_MAKO_FG_DUMP_TRIGGER=<file> (with KYTY_MAKO_FG_DUMP): a dump is due when that file exists (it is deleted), in
-// place of the seconds of KYTY_MAKO_FG_DUMP_AT; looked for once a real frame. For lining dumps up with scripted input.
-// KYTY_MAKO_FG_HOLDOUT=1 (with KYTY_MAKO_FG_DUMP; diagnostic, off by default): each dump is a held-out frame, to
-// measure the generated frame against a real one. Of three real frames N, N+1, N+2, N+1 is copied to the dump and
-// kept out of the history; MAKO FG then generates the frame between N and N+2 at t = 0.5 with the flow from N+2's
-// guides at twice their motion scale (the motion over N..N+2 taken as twice N+1..N+2's: constant motion assumed).
-// Written: a (N), b (N+2), gen (the estimate of N+1) and ref (the real N+1); no flow or mask. N+1 gets no generated
-// frame and the estimate is shown in its place: a visible step per sample, for measuring only.
-//
-// KYTY_MAKO_FG_MOTION (read once): where the flow tensor's motion comes from. game: the title's motion
-// vectors. flow (default since 2026-12-21, in a build with the FidelityFX SDK): optical flow measured between the previous and this frame (FidelityFX optical flow by AMD, MIT, the
-// pass FSR 3 frame generation runs; Kyty's own call of it, not MAKO FG code), on the frame MAKO FG interpolates (the
-// HUD-less frame where the title has one), at half the frame size: one vector per 8x8 block of that size. The title's
-// motion vectors miss what moves only on screen (a vehicle's shadow on the road moves with the vehicle, the road's
-// vectors say it stays; dust, reflections); optical flow follows the picture, as MAKO FG's own program does, and its
-// blend was trained on optical flow. The title's depth still orders the surfaces (makoFlow.comp). Not with
-// KYTY_MAKO_FG_HOLDOUT (that needs the title's motion over two frames). Bounded: one optical-flow context, a half-size
-// copy of the frame, the vector image (about 0.06 bytes per output pixel) and its copy behind the flow tensor; freed
-// with the targets. Cost and picture: see ISSUES.md (PPSA38500 first).
-#include "graphics/picture/framegen/mako/makoRuntime.h"
-#include "graphics/presentation/window/makoVariant.h"
+#include "graphics/picture/framegen/mako/generator.h"
 
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
@@ -73,14 +43,11 @@
 
 #include <unistd.h>
 
-namespace Libs::Graphics::MakoFrameGen {
+namespace Picture::FrameGen::Mako {
+
+using namespace Libs::Graphics;
 
 namespace {
-
-const char* EnvL(const char* name) {
-	const char* v = std::getenv(name);
-	return v != nullptr && v[0] != '\0' ? v : nullptr;
-}
 
 bool ReadFile(const std::string& path, std::vector<uint8_t>* out) {
 	FILE* f = std::fopen(path.c_str(), "rb");
@@ -106,35 +73,6 @@ uint32_t Fnv(const std::vector<uint8_t>& b) {
 
 // weights.bin: "MFGTVQ", u16, u32 count, then per tensor: u32 name length, name, 4 u32 fields, f0*f1 weights, f1
 // biases. MAKO FG V1.33 has mixture.0 (22, 8) and mixture.2 (8, 3): 211 floats, which the shaders read in file order.
-struct HudCfg {
-	bool  on = false;
-	float lo = 0.02f, hi = 0.10f;
-	bool  custom = false; // KYTY_MAKO_FG_HUD_DIFF given: its lo and hi
-	// The paste (makoHudPaste.comp) of a title with a HUD-less frame: a pixel is HUD where the real frame differs from
-	// its HUD-less frame by more than 1.5 steps of the format (fully from 3). The HUD-less frame is that frame before
-	// the UI, so anything larger is UI: a faint or see-through element included. (0.02 to 0.10 before: an element
-	// under 2 % of the range was left out, one under 10 % mixed with the interpolated scene.)
-	float PasteLo(bool ten_bit) const { return custom ? lo : 1.5f / (ten_bit ? 1023.0f : 255.0f); }
-	float PasteHi(bool ten_bit) const { return custom ? hi : 3.0f / (ten_bit ? 1023.0f : 255.0f); }
-};
-const HudCfg& Hud() {
-	static const HudCfg c = [] {
-		HudCfg h;
-		const char* v = EnvL("KYTY_MAKO_FG_HUD_MASK"); // on by default since 2026-12-18; 0 turns it off
-		h.on          = v == nullptr || *v == '\0' || v[0] == '1';
-		if (const char* d = EnvL("KYTY_MAKO_FG_HUD_DIFF")) {
-			float a = 0, b = 0, c2 = 0;
-			if (std::sscanf(d, "%f,%f,%f", &a, &b, &c2) == 3 && a >= 0 && b > a && c2 > 0) {
-				h.lo  = a;
-				h.hi  = b;
-				h.custom = true;
-			}
-		}
-		return h;
-	}();
-	return c;
-}
-
 bool ParseWeights(const std::vector<uint8_t>& b, std::vector<float>* out, std::string* why) {
 	auto u32 = [&](size_t o) {
 		uint32_t v = 0;
@@ -238,18 +176,12 @@ struct FlowPc {
 	uint32_t of_on;
 };
 
-// The variant (makoVariant.h, read once): flow: optical flow; game: the title's motion vectors. A build without the
-// FidelityFX SDK runs the title's motion unless flow is asked for by name (then RecordOf says it cannot).
-bool OpticalFlowAsked() {
-	static const bool asked = MakoVariant::FlowNamed();
-	return asked || MakoVariant::Epoch().load(std::memory_order_relaxed) != 0; // (or chosen on the variant row during play)
-}
-// Read when a runtime is made (Local::m_of_on): a change of the variant makes a new one.
-bool OpticalFlowMotion() {
+// A build without the FidelityFX SDK runs the title's motion unless flow is asked for by name (then RecordOf says it cannot).
+bool OpticalFlowMotion(const RuntimeSettings& s) {
 #if defined(KYTY_MAKO_OF)
-	return MakoVariant::Current() == MakoVariant::Kind::Flow;
+	return s.optical_flow;
 #else
-	return MakoVariant::Current() == MakoVariant::Kind::Flow && OpticalFlowAsked();
+	return s.optical_flow && s.optical_flow_asked;
 #endif
 }
 
@@ -261,25 +193,31 @@ FfxResource OfResource(vk::Image image, const VkImageCreateInfo& info, const wch
 }
 #endif
 
-class Local {
+class Local final: public Generator {
+	const RuntimeSettings m_set;
 	// The motion this runtime was made for (the variant then; a switch during play makes a new runtime).
-	const bool m_of_on = OpticalFlowMotion();
+	const bool m_of_on = OpticalFlowMotion(m_set);
 
 public:
-	Local(GraphicContext& g, CommandScheduler& s): m_g(g), m_s(s) { Init(); }
-	~Local() { Destroy(); }
+	Local(GraphicContext& g, CommandScheduler& s, RuntimeSettings settings): m_set(std::move(settings)), m_g(g), m_s(s) { Init(); }
+	~Local() override { Destroy(); }
 
-	bool failed = false;
+	[[nodiscard]] bool Failed() const override { return failed; }
+	[[nodiscard]] bool RecordInput(vk::CommandBuffer cmd, const FrameRef& real, SubmitInfo* /*submit*/) override { return Input(cmd, real); }
+	void               RecordOutput(vk::CommandBuffer cmd, const FrameRef& output, SubmitInfo* /*submit*/) override { RecordOutputAt(cmd, output, 0.5f); }
+	[[nodiscard]] bool CanDynamic() const override { return true; }
+	[[nodiscard]] bool RecordInputDynamic(vk::CommandBuffer cmd, const FrameRef& real, const NativeUpscaler::FgFrame* guides) override {
+		return Input(cmd, real, guides, true);
+	}
 
-	void Reset() {
+	void Reset() override {
 		m_prev_valid  = false;
 		m_of.have_prev = false;
 	}
 
 	// `dyn` (the dynamic cadence): the guides come in `given` (consumed; null: none) instead of FgTake, and the pair's
 	// set is kept until the next input, since each RecordOutputAt with another t re-runs the flow pass from it.
-	bool RecordInput(vk::CommandBuffer cmd, const FrameRef& real, SubmitInfo* /*submit*/, const NativeUpscaler::FgFrame* given = nullptr,
-	                 bool dyn = false) {
+	bool Input(vk::CommandBuffer cmd, const FrameRef& real, const NativeUpscaler::FgFrame* given = nullptr, bool dyn = false) {
 		m_flow_ok    = false;
 		m_flow_pc_ok = false;
 		m_dyn        = dyn;
@@ -408,7 +346,7 @@ public:
 				m_flow_w  = f.motion.width;
 				m_flow_h  = f.motion.height;
 				m_flow_ok = true;
-				if (Hud().on) { // the mask stays empty: the HUD is put back instead (below), and nothing records makoHud.comp
+				if (m_set.hud.on) { // the mask stays empty: the HUD is put back instead (below), and nothing records makoHud.comp
 					cmd.fillBuffer(m_mask.buffer, 0, VK_WHOLE_SIZE, 0);
 					Barrier(cmd);
 				}
@@ -479,7 +417,7 @@ public:
 		return true;
 	}
 
-	bool Schedule() {
+	[[nodiscard]] bool Schedule() override {
 		if (!m_schedule) return false;
 		m_generated++;
 		if (m_generated == 1 || m_generated % 3600 == 0) {
@@ -499,7 +437,7 @@ public:
 	}
 
 	// t: the generated frame's time between the pair (0.5 at 2x; the dynamic cadence's phase otherwise).
-	void RecordOutput(vk::CommandBuffer cmd, const FrameRef& output, SubmitInfo* /*submit*/, float t = 0.5f) {
+	void RecordOutputAt(vk::CommandBuffer cmd, const FrameRef& output, float t) override {
 		if (failed) return;
 		const vk::Pipeline pipeline = output.format == vk::Format::eA2B10G10R10UnormPack32 ? m_transport_hdr : m_transport_sdr;
 		Barrier(cmd);
@@ -587,7 +525,7 @@ public:
 			       {static_cast<int32_t>(m_flow_w), static_cast<int32_t>(m_flow_h)},
 			       m_flow_w * m_flow_h,
 			       (m_extent.width + 3) / 4,
-			       Hud().on ? 1u : 0u};
+			       m_set.hud.on ? 1u : 0u};
 			cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_fill_pipeline);
 			cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_fill_layout, 0, 1, &slot.fill, 0, nullptr);
 			cmd.pushConstants(m_fill_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(fpc), &fpc);
@@ -612,8 +550,8 @@ public:
 				int32_t size[2];
 				float   lo, hi;
 			} ppc {{static_cast<int32_t>(m_extent.width), static_cast<int32_t>(m_extent.height)},
-			       Hud().PasteLo(m_format == vk::Format::eA2B10G10R10UnormPack32),
-			       Hud().PasteHi(m_format == vk::Format::eA2B10G10R10UnormPack32)};
+			       m_set.hud.PasteLo(m_format == vk::Format::eA2B10G10R10UnormPack32),
+			       m_set.hud.PasteHi(m_format == vk::Format::eA2B10G10R10UnormPack32)};
 			cmd.bindPipeline(vk::PipelineBindPoint::eCompute, output.format == vk::Format::eA2B10G10R10UnormPack32 ? m_paste_hdr : m_paste_sdr);
 			cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_paste_layout, 0, 1, &slot.paste, 0, nullptr);
 			cmd.pushConstants(m_paste_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(ppc), &ppc);
@@ -622,7 +560,7 @@ public:
 		DumpRecord(cmd, output);
 	}
 
-	void Submitted(uint64_t tick) {
+	void Submitted(uint64_t tick) override {
 		m_last_tick = std::max(m_last_tick, tick);
 		if (m_dump.pending && m_dump.tick == 0) m_dump.tick = tick;
 		for (uint32_t i: m_used) m_slots[i].tick = tick;
@@ -637,7 +575,7 @@ public:
 		}
 	}
 
-	bool TakeGuides(NativeUpscaler::FgFrame* out, uint64_t boundary) {
+	[[nodiscard]] bool TakeGuides(NativeUpscaler::FgFrame* out, uint64_t boundary) override {
 		if (failed) return false;
 		NativeUpscaler::FgFrame f {};
 		if (!NativeUpscaler::FgTake(m_last_seq, &f, boundary)) return false;
@@ -647,6 +585,8 @@ public:
 	}
 
 private:
+	bool failed = false;
+
 	struct Slot_ {
 		vk::DescriptorSet copy = nullptr, flow = nullptr, transport = nullptr, hud = nullptr, fill = nullptr, hl = nullptr, paste = nullptr;
 		uint64_t          tick = 0;
@@ -673,25 +613,13 @@ private:
 	void DumpInit() {
 		auto& d = m_dump;
 		if (!d.init) {
-			d.init = true;
-			if (const char* v = EnvL("KYTY_MAKO_FG_DUMP")) {
-				d.dir = v;
-				d.on  = true;
-			}
-			if (const char* v = EnvL("KYTY_MAKO_FG_DUMP_TRIGGER")) d.trigger = v;
-			if (const char* v = EnvL("KYTY_MAKO_FG_HOLDOUT")) d.holdout = v[0] == '1';
-			if (const char* v = EnvL("KYTY_MAKO_FG_DUMP_AT")) {
-				for (const char* p = v; *p != '\0';) {
-					char*        end = nullptr;
-					const double t   = std::strtod(p, &end);
-					if (end == p) break;
-					d.at.push_back(t);
-					p = *end == ',' ? end + 1 : end;
-				}
-			}
-			if (const char* v = EnvL("KYTY_MAKO_FG_DUMP_FRAMES")) d.frames = std::clamp(std::atoi(v), 1, 12);
-			if (d.at.empty()) d.at.push_back(90.0);
-			std::sort(d.at.begin(), d.at.end());
+			d.init    = true;
+			d.on      = !m_set.dump.dir.empty();
+			d.dir     = m_set.dump.dir;
+			d.trigger = m_set.dump.trigger;
+			d.holdout = m_set.dump.holdout;
+			d.at      = m_set.dump.at;
+			d.frames  = m_set.dump.frames;
 		}
 	}
 
@@ -803,7 +731,7 @@ private:
 		std::snprintf(path, sizeof(path), "%s/mako-%03d.txt", d.dir.c_str(), d.n);
 		if (FILE* f = std::fopen(path, "w")) {
 			std::fprintf(f, "frame %u %u format %d flow %u %u t 0.5 hud %d holdout %d\n", d.w, d.h, static_cast<int>(d.format), d.fw,
-			             d.fh, Hud().on ? 1 : 0, d.holdout ? 1 : 0);
+			             d.fh, m_set.hud.on ? 1 : 0, d.holdout ? 1 : 0);
 			std::fclose(f);
 		}
 		std::fprintf(stderr, "[MAKO FG] dump %d written to %s\n", d.n, d.dir.c_str());
@@ -847,7 +775,7 @@ private:
 
 	bool OfFail(const char* why) {
 		std::fprintf(stderr, "[MAKO FG] motion: FSR 3 optical flow %s, running the title's motion vectors: %s\n",
-		             OpticalFlowAsked() ? "asked for (KYTY_MAKO_FG_VARIANT=flow)" : "is the default (KYTY_MAKO_FG_VARIANT=game turns it off)", why);
+		             m_set.optical_flow_asked ? "asked for (KYTY_MAKO_FG_VARIANT=flow)" : "is the default (KYTY_MAKO_FG_VARIANT=game turns it off)", why);
 		m_of.failed = true;
 		return false;
 	}
@@ -1081,32 +1009,13 @@ private:
 	}
 
 	void Init() {
-		// The package: KYTY_MAKO_FG_PACKAGE, else the model directory beside mako-fg-host, else the folder the Decky
-		// plugin downloads MAKO FG's model into when the user accepts its licence
-		// ($XDG_DATA_HOME or ~/.local/share, then KytyPS5-Native/mako-fg/model). Kyty never downloads it itself.
-		std::string dir;
-		if (const char* p = EnvL("KYTY_MAKO_FG_PACKAGE")) {
-			dir = p;
-		} else if (const char* h = EnvL("KYTY_MAKO_FG_HOST")) {
-			dir = h;
-			dir = dir.substr(0, dir.find_last_of('/') + 1) + "model";
-		} else if (const char* x = EnvL("XDG_DATA_HOME"); x != nullptr && x[0] == '/') {
-			dir = std::string(x) + "/KytyPS5-Native/mako-fg/model";
-		} else if (const char* home = EnvL("HOME"); home != nullptr && home[0] == '/') {
-			dir = std::string(home) + "/.local/share/KytyPS5-Native/mako-fg/model";
-		} else {
+		const std::string& dir = m_set.model_dir;
+		if (dir.empty()) {
 			Fail("KYTY_MAKO_FG_PACKAGE is not set (the directory with MAKO FG's transport.spv and weights.bin)");
 			return;
 		}
 		std::vector<uint8_t> spv, wb;
 		std::string          why;
-		// No downloaded model, but MAKO FG's downloaded program (the Decky plugin's Setup tab): its model folder holds the
-		// same two files.
-		if (const std::string m = "/mako-fg/model"; EnvL("KYTY_MAKO_FG_PACKAGE") == nullptr && EnvL("KYTY_MAKO_FG_HOST") == nullptr &&
-		    dir.size() > m.size() && dir.compare(dir.size() - m.size(), m.size(), m) == 0 && ::access((dir + "/weights.bin").c_str(), R_OK) != 0) {
-			const std::string alt = dir.substr(0, dir.size() - m.size()) + "/mako-fg/program/model";
-			if (::access((alt + "/weights.bin").c_str(), R_OK) == 0) dir = alt;
-		}
 		if (!ReadFile(dir + "/transport.spv", &spv) || spv.size() % 4 != 0 || !ReadFile(dir + "/weights.bin", &wb)) {
 			Fail(("cannot read transport.spv and weights.bin in " + dir + " (set KYTY_MAKO_FG_PACKAGE, or download MAKO FG's model on the Decky plugin's Setup tab)").c_str());
 			return;
@@ -1136,7 +1045,7 @@ private:
 		             spv.size(), Fnv(spv), Fnv(wb), dir.c_str(),
 		             m_of_on ? "FSR 3 optical flow between the frames (KYTY_MAKO_FG_VARIANT=flow, the default)" : "the title's motion vectors (KYTY_MAKO_FG_VARIANT=game, or no optical flow in this build)",
 		             HudlessSource() ? "the title's HUD-less frames are interpolated and the newest real frame's HUD is put back"
-		             : Hud().on      ? "none (the title's profile names no HUD-less frame)"
+		             : m_set.hud.on      ? "none (the title's profile names no HUD-less frame)"
 		                             : "off (KYTY_MAKO_FG_HUD_MASK=0)");
 
 		// Objects that do not depend on the frame size.
@@ -1219,7 +1128,7 @@ private:
 
 	// The title's profile names a HUD-less frame (and HUD handling is on): MAKO FG interpolates the HUD-less frames and
 	// the newest real frame's HUD is put back on the generated frame.
-	static bool HudlessSource() { return Hud().on && NativeUpscaler::FgHasHudless(); }
+	bool HudlessSource() const { return m_set.hud.on && NativeUpscaler::FgHasHudless(); }
 
 	bool EnsureTargets(const FrameRef& real) {
 		if (real.format != vk::Format::eR8G8B8A8Unorm && real.format != vk::Format::eA2B10G10R10UnormPack32) {
@@ -1476,48 +1385,8 @@ private:
 #endif
 };
 
-// Kyty's runtime is MAKO FG's default since 2026-12-18 (PPSA38500: 46.70 against 46.53 fps with the program, whose 327-356 MB
-// RSS it saves; n=3+3): KYTY_MAKO_FG_RUNTIME=kyty, or the variable unset and no KYTY_MAKO_FG_HOST. KYTY_MAKO_FG_RUNTIME=host
-// (any other value) or a KYTY_MAKO_FG_HOST without the variable: the program. Without the model files Kyty's runtime fails
-// at its start with the line naming both ways (KYTY_MAKO_FG_PACKAGE, the Decky Setup tab) and MAKO FG stays off: no
-// fallback to the program.
-bool LocalSelected() {
-	const bool on = MakoVariant::Current() != MakoVariant::Kind::Program; // (makoVariant.h; the variant row changes it during play)
-	return on;
+std::unique_ptr<Generator> MakeRuntime(GraphicContext& graphics, CommandScheduler& scheduler, RuntimeSettings settings) {
+	return std::make_unique<Local>(graphics, scheduler, std::move(settings));
 }
 
-void LocalDeleter::operator()(Local* p) const {
-	delete p;
-}
-LocalPtr MakeLocal(GraphicContext& graphics, CommandScheduler& scheduler) {
-	return LocalPtr(new Local(graphics, scheduler));
-}
-bool LocalFailed(const Local& l) {
-	return l.failed;
-}
-void LocalReset(Local& l) {
-	l.Reset();
-}
-bool LocalRecordInput(Local& l, vk::CommandBuffer command, const FrameRef& real, SubmitInfo* submit) {
-	return l.RecordInput(command, real, submit);
-}
-bool LocalSchedule(Local& l) {
-	return l.Schedule();
-}
-void LocalRecordOutput(Local& l, vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) {
-	l.RecordOutput(command, output, submit);
-}
-void LocalSubmitted(Local& l, uint64_t tick) {
-	l.Submitted(tick);
-}
-bool LocalTakeGuides(Local& l, NativeUpscaler::FgFrame* out, uint64_t boundary) {
-	return l.TakeGuides(out, boundary);
-}
-bool LocalRecordInputDynamic(Local& l, vk::CommandBuffer command, const FrameRef& real, const NativeUpscaler::FgFrame* guides) {
-	return l.RecordInput(command, real, nullptr, guides, true);
-}
-void LocalRecordOutputAt(Local& l, vk::CommandBuffer command, const FrameRef& output, float t) {
-	l.RecordOutput(command, output, nullptr, t);
-}
-
-} // namespace Libs::Graphics::MakoFrameGen
+} // namespace Picture::FrameGen::Mako

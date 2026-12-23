@@ -310,6 +310,12 @@ file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/*.cpp"
 )
+# Of MAKO FG (framegen/mako, a backend) only what needs no Vulkan, and its switches.
+list(APPEND picture_tests_src
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/channel.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/protocol.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/makoSwitches.cpp"
+)
 add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
 target_include_directories(picture_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
 

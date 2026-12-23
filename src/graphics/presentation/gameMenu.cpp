@@ -30,9 +30,8 @@
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/videoOut.h"
-#include "graphics/picture/framegen/mako/makoFrameGen.h"
+#include "graphics/picture/control/makoSwitches.h"
 #include "graphics/presentation/window/makoVariant.h"
-#include "graphics/picture/framegen/mako/makoRuntime.h"
 #include "common/emulatorConfig.h"
 #include "libs/controller.h"
 #include "libs/padProfiles.h"
@@ -802,7 +801,7 @@ NativeUpscaler::FrameGenMode ModeOf(IP::FrameGen f) {
 	return f == IP::FrameGen::Off ? FrameGenMode::Off : f == IP::FrameGen::Mako ? FrameGenMode::Mako : f == IP::FrameGen::Fsr3Dynamic ? FrameGenMode::Fsr3Dynamic : FrameGenMode::Fsr3;
 }
 // MAKO FG's files on this PC: a package or program named, or the model the Decky plugin or the Graphics tab's MAKO FG
-// model row downloads (makoRuntime.cpp). The model is checked again after a download (MakoModel::Installed).
+// model row downloads (makoSwitches.h ModelFolder). The model is checked again after a download (MakoModel::Installed).
 bool MakoPackage() {
 	static const bool named = [] {
 		const auto set = [](const char* n) {
@@ -889,8 +888,8 @@ V2Image V2ImageNow(bool staged = true) {
 	c.hudless             = FgHasHudless();
 	c.mako_package        = MakoPackage();
 	c.mako_program        = !MakoModel::HostPath().empty();
-	c.mako_at_start       = MakoFrameGen::Selected();
-	c.mako_live           = MakoFrameGen::LocalSelected() && c.profile; // (SetFrameGen's rule: G67)
+	c.mako_at_start       = Picture::Control::Mako::Selected();
+	c.mako_live           = Picture::Control::Mako::LocalSelected() && c.profile; // (SetFrameGen's rule: G67)
 #ifdef KYTY_MAKO_DYNAMIC
 	c.mako_dynamic        = true; // (this build runs MAKO FG at the dynamic cadence: nativeUpscaler.h)
 #endif
@@ -1789,7 +1788,7 @@ void StepUpscaling(UpscalingItem item, int step) {
 		const FrameGenMode from = MenuV2() && st.fg ? st.framegen : FrameGen();
 		// (KYTY_FRAMEGEN=mako at start: Off <-> MAKO FG instead.)
 		const int n = static_cast<int>(FrameGenMode::Fsr3Dynamic) + 1;
-		const auto to = MakoFrameGen::Selected() ? (from == FrameGenMode::Off ? (MakoFrameGen::DynamicSelected() ? FrameGenMode::MakoDynamic : FrameGenMode::Mako) : FrameGenMode::Off)
+		const auto to = Picture::Control::Mako::Selected() ? (from == FrameGenMode::Off ? (Picture::Control::Mako::DynamicSelected() ? FrameGenMode::MakoDynamic : FrameGenMode::Mako) : FrameGenMode::Off)
 		                                         : static_cast<FrameGenMode>((static_cast<int>(from) + (step < 0 ? n - 1 : 1)) % n);
 		if (MenuV2()) { // staged until Apply
 			{

@@ -20,7 +20,7 @@
 #include "graphics/presentation/videoOut.h"
 #include "graphics/presentation/window.h"
 #include "graphics/presentation/window/windowInternal.h"
-#include "graphics/picture/framegen/mako/makoFrameGen.h"
+#include "graphics/picture/control/makoSwitches.h"
 #include "kernel/memory.h"
 #include "libs/controller.h"
 #include "loader/systemContent.h"
@@ -431,9 +431,9 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 			graphics.drm_modifier_import_enabled = add(VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME);
 		}
 	}
-	// KYTY_FRAMEGEN=mako (makoFrameGen.h): the timeline semaphore shared with mako-fg-host. Not asked for otherwise.
+	// KYTY_FRAMEGEN=mako (picture/framegen/mako/timeline.h): the timeline semaphore shared with mako-fg-host. Not asked for otherwise.
 	// KYTY_FLIP_AHEAD_FENCE (nativeShadow.h): the title's job fence, imported as a semaphore for a flip queued ahead.
-	if ((Libs::Graphics::MakoFrameGen::Selected() && graphics.dma_buf_import_enabled) || Libs::Graphics::NativeGpu::FlipAheadFenceOn()) {
+	if ((Picture::Control::Mako::Selected() && graphics.dma_buf_import_enabled) || Libs::Graphics::NativeGpu::FlipAheadFenceOn()) {
 		graphics.external_semaphore_fd_enabled = add(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
 	}
 #endif

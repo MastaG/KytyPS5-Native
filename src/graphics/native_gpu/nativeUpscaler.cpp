@@ -22,8 +22,7 @@
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/memory/room.h"
 #include "graphics/shader/shaderBindings.h"
-#include "graphics/picture/framegen/mako/makoFrameGen.h"
-#include "graphics/picture/framegen/mako/makoRuntime.h"
+#include "graphics/picture/control/makoSwitches.h"
 #include "kernel/memory.h"
 #include "loader/renderDrsBounds.h"
 #include "loader/renderModeTable.h"
@@ -75,6 +74,7 @@
 #include <nlohmann/json.hpp>
 
 extern char** environ;
+namespace Libs::Graphics { namespace MakoFrameGen = Picture::Control::Mako; } // (what this file calls it)
 
 namespace NativeUpscaler {
 namespace {
