@@ -95,6 +95,21 @@ PICTURE_TEST(DoubleCadenceOrder) {
 	CHECK(c.Take(true) == Next::Again);
 }
 
+PICTURE_TEST(DoubleCadenceGivesTheRateBack) { // a generator that makes nothing does not keep the game at half the refresh rate
+	DoubleCadence c;
+	const auto    held = [&c] { // of the next 100 flips
+		int n = 0;
+		for (int i = 0; i < 100; i++) {
+			c.Unpaired();
+			n += c.Take(true) == Next::Again ? 1 : 0;
+		}
+		return n;
+	};
+	CHECK(held() == DoubleCadence::kHeldBack && held() == 0);
+	c.Generated(); // it works again
+	CHECK(c.Take(true) == Next::Real && held() == DoubleCadence::kHeldBack);
+}
+
 PICTURE_TEST(RealFramePaceHalfway) {
 	RealFramePace p;
 	p.Flip(kStart);
@@ -237,6 +252,7 @@ PICTURE_TEST(DoubleCadenceAsBefore) { // the old two variables, in every order t
 	std::mt19937  random(7);
 	DoubleCadence c;
 	bool          fg_real = false, fg_repeat = false;
+	int           in_a_row = 0; // (the old ones never gave up)
 	for (int i = 0; i < 20000; i++) {
 		const bool on_screen = random() % 3 != 0;
 		if (random() % 5 == 0) { // the main layer is cleared or replaced
@@ -255,11 +271,12 @@ PICTURE_TEST(DoubleCadenceAsBefore) { // the old two variables, in every order t
 		switch (random() % 3) {
 			case 0:
 				c.Generated();
-				fg_real = true;
+				fg_real  = true;
+				in_a_row = 0;
 				break;
 			case 1:
 				c.Unpaired();
-				fg_repeat = true;
+				fg_repeat = in_a_row++ < DoubleCadence::kHeldBack;
 				break;
 			default: break;
 		}
