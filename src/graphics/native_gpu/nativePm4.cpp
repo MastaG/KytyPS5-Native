@@ -4154,8 +4154,8 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// KYTY_FRAME_LEDGER. Null when it does not listen: `ledger` to a part of the graphics ring, `ledger_calls` to any ring's upscale calls.
 	using Picture::LedgerCall;
 	using Picture::LedgerRecord;
-	Picture::FrameLedgerShadow* const ledger       = Picture::LedgerRecords() ? &Picture::LedgerShadow() : nullptr;
-	Picture::FrameLedgerShadow* const ledger_calls = Picture::LedgerSees() ? &Picture::LedgerShadow() : nullptr;
+	Picture::FlipLedger* const ledger       = Picture::LedgerRecords() ? &Picture::TheFlipLedger() : nullptr;
+	Picture::FlipLedger* const ledger_calls = Picture::LedgerSees() ? &Picture::TheFlipLedger() : nullptr;
 	const bool                        ledger_looks = ledger != nullptr && !ledger->FromScan(); // else the scan has seen the draws
 #else
 	[[maybe_unused]] constexpr bool ledger_looks = false;

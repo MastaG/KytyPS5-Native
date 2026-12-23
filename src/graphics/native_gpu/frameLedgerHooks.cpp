@@ -39,7 +39,7 @@ std::array<Spent, 3>& Cost() {
 	static std::array<Spent, 3> cost;
 	return cost;
 }
-constexpr uint64_t kEvery = FrameLedgerShadow::kEvery;
+constexpr uint64_t kEvery = FlipLedger::kEvery;
 constexpr std::array<const char*, static_cast<size_t>(LedgerCall::Count)> kCallNames {"look", "draw", "write", "dispatch", "scan", "other"};
 
 void TellCost() {
@@ -77,8 +77,8 @@ void LedgerSpent(LedgerThread thread, uint64_t ticks) {
 	while (ticks > longest && !s.longest.compare_exchange_weak(longest, ticks, std::memory_order_relaxed)) {}
 }
 
-FrameLedgerShadow& LedgerShadow() {
-	static auto* const shadow = new FrameLedgerShadow; // (never freed: the detached threads that call it run until the process ends)
+FlipLedger& TheFlipLedger() {
+	static auto* const shadow = new FlipLedger; // (never freed: the detached threads that call it run until the process ends)
 	return *shadow;
 }
 namespace {
@@ -95,7 +95,7 @@ void LedgerOutputWritten(const uint32_t (&output)[8]) {
 }
 void LedgerTake(uint32_t ctx, uint64_t request) {
 	const LedgerTime time(LedgerThread::Mark);
-	LedgerShadow().Take(ctx, request, t_ledger_passed, t_ledger_from);
+	TheFlipLedger().Take(ctx, request, t_ledger_passed, t_ledger_from);
 }
 FlipFrame LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today) {
 	if (static FirstFew tell {1}; tell()) {
@@ -106,7 +106,7 @@ FlipFrame LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today) {
 	bool      told = false;
 	{
 		const LedgerTime time(LedgerThread::Present);
-		told = LedgerShadow().Compare(request, buffer, today, line, sizeof(line), &answer);
+		told = TheFlipLedger().Compare(request, buffer, today, line, sizeof(line), &answer);
 	}
 	if (told) LogJson("%s", line);
 	if (LedgerDecides()) g_missing.Flip(answer);

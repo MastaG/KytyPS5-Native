@@ -71,7 +71,7 @@ bool StampWords(std::vector<uint32_t>& ib) {
 	Made& m = Now();
 	if (!m.waits) return false;
 	m.waits              = false;
-	const uint64_t frame = LedgerShadow().Frame();
+	const uint64_t frame = TheFlipLedger().Frame();
 	const auto     job   = StampFor(m.used, static_cast<uint8_t>(frame), FrameStamp().White());
 	if (frame == 0 || !job) return false;
 	const Gpu::ControlPage& page  = *Page().load(std::memory_order_acquire);

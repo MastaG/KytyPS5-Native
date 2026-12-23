@@ -1,4 +1,4 @@
-#include "graphics/picture/ledger/frameLedgerShadow.h"
+#include "graphics/picture/ledger/flipLedger.h"
 
 #include <algorithm>
 #include <cinttypes>
@@ -12,14 +12,14 @@ namespace {
 constexpr uint32_t kFlipContext = 0x08000000u, kFlipContextMask = 0x0fffff00u;
 } // namespace
 
-void FrameLedgerShadow::Reserve(uint32_t ctx, uint64_t request, uint64_t base) {
+void FlipLedger::Reserve(uint32_t ctx, uint64_t request, uint64_t base) {
 	// (The title gets the context after this and submits it later: whoever reads the entry for a packet sees it whole.)
 	Reserved& r = m_reserved[ctx & 0xffu];
 	r.base.store(base, std::memory_order_relaxed);
 	r.request.store(request, std::memory_order_release);
 }
 
-void FrameLedgerShadow::Call(bool on_ring, uint64_t packet) {
+void FlipLedger::Call(bool on_ring, uint64_t packet) {
 	if (!on_ring) {
 		m_elsewhere.fetch_add(1, std::memory_order_relaxed);
 		m_off_ring.store(true, std::memory_order_release);
@@ -31,7 +31,7 @@ void FrameLedgerShadow::Call(bool on_ring, uint64_t packet) {
 	if (m_calls.n < m_calls.list.size()) m_calls.list[m_calls.n] = {packet, 0};
 	m_calls.n++;
 }
-void FrameLedgerShadow::Dispatch(bool on_ring, uint64_t packet, bool starts) {
+void FlipLedger::Dispatch(bool on_ring, uint64_t packet, bool starts) {
 	if (starts) return Call(on_ring, packet);
 	if (!on_ring || packet == 0) return;
 	for (size_t i = 0; i < std::min(m_again.n, m_again.list.size()); i++) {
@@ -41,7 +41,7 @@ void FrameLedgerShadow::Dispatch(bool on_ring, uint64_t packet, bool starts) {
 		return;
 	}
 }
-void FrameLedgerShadow::Named(uint64_t id) {
+void FlipLedger::Named(uint64_t id) {
 	Settle();
 	const auto frame = static_cast<uint64_t>(m_ledger.Current());
 	if (frame == 0) return;
@@ -51,7 +51,7 @@ void FrameLedgerShadow::Named(uint64_t id) {
 	if (n.frame == frame && n.id != id) m_renumbered.fetch_add(1, std::memory_order_relaxed);
 	n = {frame, id}; // (also before Commit: an abandoned frame's id is never given again)
 }
-void FrameLedgerShadow::Draw(const uint64_t* targets) {
+void FlipLedger::Draw(const uint64_t* targets) {
 	Settle();
 	if (m_from_scan) {
 		for (; m_cut_at < m_note_at; m_cut_at++) (void)m_ledger.Write(m_note[m_cut_at].target, m_note[m_cut_at].bytes);
@@ -61,12 +61,12 @@ void FrameLedgerShadow::Draw(const uint64_t* targets) {
 		if (targets[i] != 0) (void)m_ledger.Write(targets[i]);
 	}
 }
-void FrameLedgerShadow::Lost() {
+void FlipLedger::Lost() {
 	m_ledger.Lost();
 	m_epoch++;
 	m_again.n = 0;
 }
-void FrameLedgerShadow::Flip(uint32_t ctx) {
+void FlipLedger::Flip(uint32_t ctx) {
 	if ((ctx & kFlipContextMask) != kFlipContext) return;
 	const Reserved& r       = m_reserved[ctx & 0xffu];
 	const uint64_t  request = r.request.load(std::memory_order_acquire);
@@ -76,7 +76,7 @@ void FrameLedgerShadow::Flip(uint32_t ctx) {
 	m_epoch++;
 	if (m_flips_used < m_flips.size()) m_flips[m_flips_used++] = request;
 }
-void FrameLedgerShadow::End(bool accepted) {
+void FlipLedger::End(bool accepted) {
 	if (accepted) {
 		for (size_t i = 0; i < m_flips_used; i++) m_recorded[m_flips[i] & 0xffu] = m_flips[i];
 		if (m_from_scan) m_unplaced.fetch_add(m_notes - m_note_at, std::memory_order_relaxed);
@@ -91,7 +91,7 @@ void FrameLedgerShadow::End(bool accepted) {
 	m_from_scan                                               = false;
 }
 
-void FrameLedgerShadow::ScanDraw(uint64_t va, uint32_t run, const uint64_t* targets) {
+void FlipLedger::ScanDraw(uint64_t va, uint32_t run, const uint64_t* targets) {
 	for (uint32_t i = 0; i < 8; i++) {
 		if (targets[i] == 0 || !m_ledger.Covers(targets[i])) continue;
 		if (m_notes == m_note.size()) {
@@ -101,7 +101,7 @@ void FrameLedgerShadow::ScanDraw(uint64_t va, uint32_t run, const uint64_t* targ
 		m_note[m_notes++] = {va, targets[i], 1, run};
 	}
 }
-void FrameLedgerShadow::ScanCopy(uint64_t va, uint32_t run, uint64_t lo, uint64_t hi) {
+void FlipLedger::ScanCopy(uint64_t va, uint32_t run, uint64_t lo, uint64_t hi) {
 	if (!m_ledger.Covers(lo, hi - lo)) return;
 	if (m_notes == m_note.size()) {
 		m_missed.fetch_add(1, std::memory_order_relaxed);
@@ -111,7 +111,7 @@ void FrameLedgerShadow::ScanCopy(uint64_t va, uint32_t run, uint64_t lo, uint64_
 }
 // The scan walks the packets in the order the ring runs them, so the next draw kept is in this stretch or in a later one. A stretch that is
 // called twice is in the list twice, each time with a run of its own.
-void FrameLedgerShadow::Span(uint64_t va, uint64_t bytes) {
+void FlipLedger::Span(uint64_t va, uint64_t bytes) {
 	Settle();
 	const size_t first = m_note_at;
 	for (; m_note_at < m_notes; m_note_at++) {
@@ -121,12 +121,12 @@ void FrameLedgerShadow::Span(uint64_t va, uint64_t bytes) {
 	}
 	m_cut_at = m_note_at;
 }
-void FrameLedgerShadow::Cut(uint64_t va) {
+void FlipLedger::Cut(uint64_t va) {
 	m_cut_at = m_note_at;
 	while (m_note_at < m_notes && m_note[m_note_at].va == va && m_note[m_note_at].run == m_note[m_cut_at].run) m_note_at++;
 }
 
-void FrameLedgerShadow::Take(uint32_t ctx, uint64_t request, bool passed, FlipFrom from) {
+void FlipLedger::Take(uint32_t ctx, uint64_t request, bool passed, FlipFrom from) {
 	if (m_reserved[ctx & 0xffu].request.load(std::memory_order_acquire) != request) return; // another output's
 	const Shown     shown = m_ledger.Take(static_cast<FlipId>(request), passed, from);
 	std::lock_guard lock(m_mutex);
@@ -134,7 +134,7 @@ void FrameLedgerShadow::Take(uint32_t ctx, uint64_t request, bool passed, FlipFr
 }
 
 // Counts the flip, and says how the two answers differ.
-size_t FrameLedgerShadow::Judge(const FlipFrame& ledger, uint64_t today) {
+size_t FlipLedger::Judge(const FlipFrame& ledger, uint64_t today) {
 	Tally& t = m_tally;
 	t.flips++;
 	if (const auto* const why = std::get_if<NoFrame>(&ledger.shown.frame)) {
@@ -160,7 +160,7 @@ std::string Reasons(const std::array<uint64_t, kNoFrames>& n) {
 }
 } // namespace
 
-bool FrameLedgerShadow::Compare(uint64_t request, uint64_t buffer, uint64_t today, char* line, size_t size, FlipFrame* answer) {
+bool FlipLedger::Compare(uint64_t request, uint64_t buffer, uint64_t today, char* line, size_t size, FlipFrame* answer) {
 	FlipFrame ledger;
 	Tally     t;
 	uint64_t  frame = 0;

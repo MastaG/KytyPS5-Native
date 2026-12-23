@@ -2642,8 +2642,8 @@ public:
 				};
 				watch->copy = [](uint64_t va, uint32_t run, uint64_t lo, uint64_t hi) { Picture::LedgerRecord(LedgerCall::Scan)->ScanCopy(va, run, lo, hi); };
 			}
-			std::apply([&](uint64_t from, uint64_t to) { watch->Begin(from, to); }, Picture::LedgerShadow().Range());
-			Picture::LedgerShadow().ScanBegins();
+			std::apply([&](uint64_t from, uint64_t to) { watch->Begin(from, to); }, Picture::TheFlipLedger().Range());
+			Picture::TheFlipLedger().ScanBegins();
 		}
 		ScanShadow::ReadFn read = [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); };
 		const bool         rec  = !acb && !agr && RecordBegin(false, buf, 0);
@@ -2946,7 +2946,7 @@ public:
 			tr.SetDirectSpans(std::move(m_pt_spans), std::move(m_pt_writes), std::move(m_pt_waits), std::move(m_pt_regs));
 			tr.SetDirectDmaUnsynced(m_pt_dma_unsynced);
 			if (Picture::LedgerOn()) {
-				Picture::LedgerShadow().RunsAsWritten();
+				Picture::TheFlipLedger().RunsAsWritten();
 			}
 		}
 		// KYTY_FRAME_LEDGER: what the hooks record in this translation counts when the part goes to the GPU (Accept, below); refused, or
@@ -11859,7 +11859,7 @@ private:
 				g_audit_to_kyty[compute ? 1 : job.queue == kGuestAgrQueue ? 2 : 0][submitted ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
 			}
 			if (Picture::LedgerOn() && job.buffer != nullptr && job.queue == 0) {
-				Picture::LedgerShadow().Lost(); // the buffer runs on this ring, in its place, and nothing records what it does
+				Picture::TheFlipLedger().Lost(); // the buffer runs on this ring, in its place, and nothing records what it does
 			}
 			done->whole = true;
 			queue.push_back(Piece {{}, {}, std::move(done)});

@@ -111,7 +111,7 @@ void LedgerWritersFlip(const FlipFrame& ledger) {
 	const auto* const why = std::get_if<NoFrame>(&ledger.shown.frame);
 	if (!LedgerWriters().Flip(why == nullptr || *why != NoFrame::UnseenWriter)) return;
 	std::vector<WriterSearch::Surface> surfaces;
-	for (const auto& [base, bytes]: LedgerShadow().Surfaces()) surfaces.push_back({base, bytes});
+	for (const auto& [base, bytes]: TheFlipLedger().Surfaces()) surfaces.push_back({base, bytes});
 	LedgerWriters().Begin(std::move(surfaces));
 }
 

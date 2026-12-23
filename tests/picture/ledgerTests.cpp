@@ -1,7 +1,7 @@
 // The frame ledger: which frame a flip shows, for the ways a game draws and presents. And its comparison
-// beside the running code (frameLedgerShadow.h).
+// beside the running code (flipLedger.h).
 #include "graphics/picture/ledger/frameLedger.h"
-#include "graphics/picture/ledger/frameLedgerShadow.h"
+#include "graphics/picture/ledger/flipLedger.h"
 #include "picture/check.h"
 
 #include <cstdio>
@@ -33,7 +33,7 @@ struct Ledger: FrameLedger {
 // The shadow as the emulator's hooks drive it. A flip's packet knows only the low byte of its request.
 constexpr uint32_t Ctx(uint64_t request) { return 0x08000000u | static_cast<uint32_t>(request & 0xffu); }
 struct Beside {
-	std::unique_ptr<FrameLedgerShadow> s = std::make_unique<FrameLedgerShadow>();
+	std::unique_ptr<FlipLedger> s = std::make_unique<FlipLedger>();
 	char                               line[1536] = "";
 	Beside() { s->AddSurface(A, kBytes), s->AddSurface(B, kBytes), s->AddSurface(C, kBytes); }
 	void Draw(uint64_t target) {
@@ -53,7 +53,7 @@ struct Beside {
 	}
 	// The next line of the regular kind, after flips that nobody recorded and that say nothing: where the counts are read.
 	std::string Counts(uint64_t so_far) {
-		for (uint64_t i = so_far; i < FrameLedgerShadow::kEvery; i++) {
+		for (uint64_t i = so_far; i < FlipLedger::kEvery; i++) {
 			if (s->Compare(1000000 + i, 0, 0, line, sizeof(line))) return line;
 		}
 		return "";
@@ -62,10 +62,10 @@ struct Beside {
 };
 } // namespace
 
-PICTURE_TEST(LedgerShadowAgrees) { // Agreement is silent; every 600th flip tells the counts.
+PICTURE_TEST(LedgerCompareAgrees) { // Agreement is silent; every 600th flip tells the counts.
 	Beside b;
 	bool   told = false;
-	for (uint64_t i = 1; i < FrameLedgerShadow::kEvery; i++) {
+	for (uint64_t i = 1; i < FlipLedger::kEvery; i++) {
 		b.Frame(i, i % 2 != 0 ? A : B, 500 + i);
 		told = told || b.Show(i, A, 500 + i);
 	}
@@ -75,14 +75,14 @@ PICTURE_TEST(LedgerShadowAgrees) { // Agreement is silent; every 600th flip tell
 	Check(b.Has("\"refused\":0") && !b.Has("difference"), "also past the low byte of the request");
 }
 
-PICTURE_TEST(LedgerShadowDiffers) { // The numbers are of one kind: the ledger's frame is compared as the number today's code gave that call.
+PICTURE_TEST(LedgerCompareDiffers) { // The numbers are of one kind: the ledger's frame is compared as the number today's code gave that call.
 	Beside b;
 	b.Frame(1, A, 70), b.Frame(2, B, 71);
 	Check(b.Show(1, A, 71) && b.Has("\"difference\":{\"flip\":1,\"buffer\":\"0x1000000\",\"today\":71,\"ledger\":70,\"frame\":1,\"again\":0}"), "a difference is told");
 	Check(!b.Show(2, B, 71) && b.Counts(2).find("\"agree\":1,\"differ\":1,\"unnumbered\":0") != std::string::npos, "and counted");
 }
 
-PICTURE_TEST(LedgerShadowNumbers) { // A call today's code did not number (refused, or nothing is on), and one whose number came late (the composite's).
+PICTURE_TEST(LedgerCompareNumbers) { // A call today's code did not number (refused, or nothing is on), and one whose number came late (the composite's).
 	Beside b;
 	b.Frame(1, A, 0), b.Frame(2, B, 0);
 	Check(b.Show(1, A, 9) && b.Has("\"today\":9,\"ledger\":0"), "today's code answers with another call's number");
@@ -95,14 +95,14 @@ PICTURE_TEST(LedgerShadowNumbers) { // A call today's code did not number (refus
 	Check(c.find("\"agree\":1,\"differ\":0,\"unnumbered\":1,\"today_none\":1") != std::string::npos, "each in its count");
 }
 
-PICTURE_TEST(LedgerShadowTellsSix) { // Only the first six differences are told one by one.
+PICTURE_TEST(LedgerCompareTellsSix) { // Only the first six differences are told one by one.
 	Beside b;
 	int    told = 0;
 	for (uint64_t i = 1; i <= 20; i++) b.Frame(i, A, i), told += b.Show(i, A, i + 1) ? 1 : 0;
 	Check(told == 6, "six, then the counts alone");
 }
 
-PICTURE_TEST(LedgerShadowReasons) { // The ledger has no answer: before any call, from the CPU, unproved; each reason in its count. Neither has one: said apart.
+PICTURE_TEST(LedgerCompareReasons) { // The ledger has no answer: before any call, from the CPU, unproved; each reason in its count. Neither has one: said apart.
 	Beside b;
 	b.s->Reserve(Ctx(1), 1, A);
 	b.Draw(A), b.s->Flip(Ctx(1)), b.s->End(true);
@@ -338,8 +338,8 @@ PICTURE_TEST(LedgerNotesBound) { // More draws than the table holds, and draws t
 	Beside         b;
 	const uint64_t to_a[8] = {A};
 	b.s->ScanBegins();
-	for (uint64_t i = 0; i < FrameLedgerShadow::kNotes + 5; i++) b.s->ScanDraw(0x1000 + 4 * i, 0, to_a);
-	b.s->RunsAsWritten(), b.s->Span(0x1000, 4 * (FrameLedgerShadow::kNotes - 3)), b.s->End(true);
+	for (uint64_t i = 0; i < FlipLedger::kNotes + 5; i++) b.s->ScanDraw(0x1000 + 4 * i, 0, to_a);
+	b.s->RunsAsWritten(), b.s->Span(0x1000, 4 * (FlipLedger::kNotes - 3)), b.s->End(true);
 	b.s->ScanBegins();
 	b.s->ScanDraw(0x100, 0, to_a), b.s->End(true);
 	Check(b.Counts(0).find("\"scan_missed\":5,\"scan_unplaced\":3") != std::string::npos, "missed and unplaced");

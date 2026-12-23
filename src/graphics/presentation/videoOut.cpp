@@ -1179,7 +1179,7 @@ bool VideoOutDriver::Impl::Close(int handle) {
 			}
 			for (auto& buffer: config.buffers) {
 				if (Picture::LedgerOn() && buffer.Occupied() && config.bus == VIDEO_OUT_BUS_TYPE_MAIN) {
-					Picture::LedgerShadow().RemoveSurface(buffer.data_address);
+					Picture::TheFlipLedger().RemoveSurface(buffer.data_address);
 				}
 				buffer = VideoOutBuffer {};
 			}
@@ -3339,7 +3339,7 @@ KYTY_SYSV_ABI int VideoOutRegisterBuffers2(int handle, int set_index, int buffer
 			ctx->direct[buffer_index_start + i]  = direct_slots[static_cast<size_t>(i)];
 			const auto& buffer                   = registrations[static_cast<size_t>(i)];
 			if (Picture::LedgerOn() && ctx->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
-				Picture::LedgerShadow().AddSurface(buffer.data_address, sizes[static_cast<size_t>(i)]);
+				Picture::TheFlipLedger().AddSurface(buffer.data_address, sizes[static_cast<size_t>(i)]);
 			}
 			LOGF("\tbuffers[%d] = %016" PRIx64 " metadata = %016" PRIx64 " dcc = %08" PRIx32 "\n",
 			     buffer_index_start + i, buffer.data_address, buffer.metadata_address,
@@ -3401,8 +3401,8 @@ KYTY_SYSV_ABI int VideoOutSubmitChangeBufferAttribute2(int handle, int set_index
 				AddNativeDisplayCopy(replacement, buffer, &ctx->labels[static_cast<size_t>(i)]);
 				const uint64_t size = replacement.ImageInfo(buffer).data.size;
 				if (Picture::LedgerOn() && ctx->bus == VIDEO_OUT_BUS_TYPE_MAIN) { // (the same registration: its size may have grown)
-					Picture::LedgerShadow().AddSurface(buffer.data_address, size);
-					Picture::LedgerShadow().RemoveSurface(buffer.data_address);
+					Picture::TheFlipLedger().AddSurface(buffer.data_address, size);
+					Picture::TheFlipLedger().RemoveSurface(buffer.data_address);
 				}
 			}
 		}
@@ -3494,7 +3494,7 @@ KYTY_SYSV_ABI int VideoOutUnregisterBuffers(int handle, int set_index) {
 			if (ctx->buffers[i].group_index == set_index) {
 				Graphics::NativeGpu::ShadowRemoveDisplayCopy(reinterpret_cast<uint64_t>(&ctx->labels[static_cast<size_t>(i)]));
 				if (Picture::LedgerOn() && ctx->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
-					Picture::LedgerShadow().RemoveSurface(ctx->buffers[i].data_address);
+					Picture::TheFlipLedger().RemoveSurface(ctx->buffers[i].data_address);
 				}
 				ctx->buffers[i] = VideoOutBuffer {};
 				released[i]     = ctx->direct[i];
@@ -3661,7 +3661,7 @@ int VideoOutDriver::SubmitEopFlip(int handle, int index, int flip_mode, int64_t 
 					main = port->bus == VIDEO_OUT_BUS_TYPE_MAIN;
 					base = IsSpecialBufferIndex(index) ? 0 : port->buffers[static_cast<size_t>(index)].data_address;
 				}
-				Picture::LedgerShadow().Reserve(*ctx, main ? request_id : 0, base);
+				Picture::TheFlipLedger().Reserve(*ctx, main ? request_id : 0, base);
 			}
 			// Native rendering: the buffer this context's flip shows (ShadowAddDisplayCopy).
 			if (const auto* port = m_impl->Get(handle); port != nullptr) {

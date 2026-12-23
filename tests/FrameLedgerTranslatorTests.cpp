@@ -63,7 +63,7 @@ FlipFrame Flip(const Words& dcb, Run run = {}) {
 	const uint64_t request = ++g_request;
 	const uint32_t ctx     = 0x08000000u | static_cast<uint32_t>(request & 0xffu);
 	Words          all     = Cat({dcb, {Pkt(0x49, 7), 0x28u | (5u << 8u), 2u << 24u, 0x70000000, 0, 0, 0, ctx}});
-	auto&          ledger  = Picture::LedgerShadow();
+	auto&          ledger  = Picture::TheFlipLedger();
 	ledger.Reserve(ctx, request, run.buffer);
 	Pm4Translator t;
 	Oracle        o;
@@ -106,7 +106,7 @@ void WritesNothing(const char* name, const Words& what) { Check(Nothing(Flip(Cat
 void LedgerTranslatorTests() {
 	if (!Picture::LedgerOn() || Picture::LedgerStampOn()) return;
 	Picture::LogSetSink([](const char*) {});
-	auto& ledger = Picture::LedgerShadow();
+	auto& ledger = Picture::TheFlipLedger();
 	ledger.AddSurface(A, kBytes), ledger.AddSurface(B, kBytes);
 	g_up = {};
 	// ---- what writes a buffer ----

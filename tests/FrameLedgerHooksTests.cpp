@@ -31,6 +31,10 @@ int main(int, char** argv) {
 	const char* const      v    = std::getenv("KYTY_FRAME_LEDGER");
 	const std::string_view mode = v != nullptr ? v : "";
 	Check(LedgerOn() == (mode == "1" || mode == "2" || mode == "stamp") && LedgerStampOn() == (mode == "stamp"), "off unless asked for");
+	Check(Control::LedgerModeOf(nullptr) == LedgerMode::Off && Control::LedgerModeOf("") == LedgerMode::Off && Control::LedgerModeOf("0") == LedgerMode::Off &&
+	          Control::LedgerModeOf("1") == LedgerMode::Watch && Control::LedgerModeOf("2") == LedgerMode::Decide && Control::LedgerModeOf("stamp") == LedgerMode::Stamp,
+	      "its values");
+	for (const char* v: {"3", "on", "Stamp", "1 "}) Check(!Control::LedgerModeOf(v), "a value nobody knows");
 	{ // Whose guides a flip has: today's answer, and only with 2 the ledger's, which is never "not known".
 		const FlipFrame frame {.shown = {FrameId {9}}, .id = 7}, unnumbered {.shown = {FrameId {9}}}, none;
 		Check(LedgerDecides() == (mode == "2"), "decides when asked to");
@@ -55,7 +59,7 @@ int main(int, char** argv) {
 		Check(!LedgerRecords() && !LedgerSees(), "what is translated for a diagnostic does not count");
 	}
 	if (LedgerOn()) { // A part counts when it is accepted and leaves nothing when it is not.
-		FrameLedgerShadow& s          = LedgerShadow();
+		FlipLedger& s          = TheFlipLedger();
 		const uint64_t     targets[8] = {A};
 		s.AddSurface(A, kBytes);
 		s.Reserve(Ctx(1), 1, A);
@@ -69,7 +73,7 @@ int main(int, char** argv) {
 		char        line[1536];
 		std::string counts;
 		s.Compare(1, A, 4, line, sizeof(line));
-		for (uint64_t i = 2; i <= FrameLedgerShadow::kEvery; i++) {
+		for (uint64_t i = 2; i <= FlipLedger::kEvery; i++) {
 			if (s.Compare(1000 + i, 0, 0, line, sizeof(line))) counts = line;
 		}
 		Check(counts.find("\"agree\":1,\"differ\":0") != std::string::npos && counts.find("\"opened\":1,") != std::string::npos, "the accepted part alone");
@@ -80,9 +84,9 @@ int main(int, char** argv) {
 			if (std::string_view(line).find("frame_ledger_cost") != std::string_view::npos) cost = line;
 		});
 		const uint64_t targets[8] = {A};
-		for (uint64_t i = 1; i <= 2 * FrameLedgerShadow::kEvery; i++) {
+		for (uint64_t i = 1; i <= 2 * FlipLedger::kEvery; i++) {
 			for (uint32_t k = 0; k < kLedgerEach; k++) LedgerRecord(LedgerCall::Draw)->Draw(targets);
-			if (i > FrameLedgerShadow::kEvery) LedgerTake(Ctx(i), i);
+			if (i > FlipLedger::kEvery) LedgerTake(Ctx(i), i);
 			(void)LedgerCompare(100000 + i, 0, 0);
 		}
 		Check(cost.find("\"flips\":600,\"record\":{\"calls\":36600,") != std::string::npos, "RECORD's calls");
@@ -102,7 +106,7 @@ int main(int, char** argv) {
 	LedgerTranslatorTests();
 	std::printf("FrameLedgerHooksTests: ok, KYTY_FRAME_LEDGER=%s\n", v != nullptr ? v : "(unset)");
 	std::fflush(stdout);
-	if (const char* next = v == nullptr ? "0" : mode == "0" ? "1" : mode == "1" ? "2" : mode == "2" ? "stamp" : nullptr; next != nullptr) {
+	if (const char* next = v == nullptr ? "0" : mode == "0" ? "1" : mode == "1" ? "2" : mode == "2" ? "stamp" : mode == "stamp" ? "watch" : nullptr; next != nullptr) {
 		setenv("KYTY_FRAME_LEDGER", next, 1);
 		execv("/proc/self/exe", argv);
 		Check(false, "to run again");

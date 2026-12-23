@@ -149,7 +149,7 @@ void Goes(const Result& r, uint64_t frame, uint32_t w, uint32_t h) { // the stam
 }
 uint64_t Frame() {
 	Picture::LedgerPart part(true);
-	return Picture::LedgerShadow().Frame();
+	return Picture::TheFlipLedger().Frame();
 }
 size_t Stamps(const Result& r) {
 	size_t n = 0;

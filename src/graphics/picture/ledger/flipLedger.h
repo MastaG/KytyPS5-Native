@@ -2,9 +2,10 @@
 #include "graphics/picture/ledger/frameLedger.h"
 
 
-// The frame ledger beside the running code: it records, answers, and its answer is compared with the one of the code before it
-// (NativeUpscaler::FgFlipGuides), which arrives as a number. Which of the two counts is the caller's choice. The native path's draws are observed
-// (SafeForms::TargetWatch), not cut. Who calls it, and behind which switch: native_gpu/frameLedgerHooks.h. Threads as in frameLedger.h.
+// Which frame each flip of the running emulator shows: FrameLedger, driven by what the emulator's hooks see (a flip's packet carries a context, a
+// call has a packet and later a number, the native path's scan sees draws before the translator places them), with an answer for each flip and
+// the reason when there is none. It is also compared with the code before it (NativeUpscaler::FgFlipGuides), which arrives as a number; which
+// of the two counts is the caller's choice. Who calls it: native_gpu/frameLedgerHooks.h. Threads as in frameLedger.h.
 namespace Picture {
 
 struct FlipFrame { // the ledger's answer for a flip
@@ -12,7 +13,7 @@ struct FlipFrame { // the ledger's answer for a flip
 	uint64_t id = 0; // the number of the shown frame's boundary, which its guides carry; 0: no frame, or one that never got a boundary
 };
 
-class FrameLedgerShadow {
+class FlipLedger {
 public:
 	// GAME: the main output's display buffers, and its flips as they are reserved: the flip's packet carries `ctx`, which has only the low
 	// byte of the request. request 0: a flip of another output. base: the registered address, 0 for a flip that shows no buffer.

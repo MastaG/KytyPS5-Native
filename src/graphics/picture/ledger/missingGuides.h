@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "graphics/picture/ledger/frameLedgerShadow.h"
+#include "graphics/picture/ledger/flipLedger.h"
 
 namespace Picture {
 
