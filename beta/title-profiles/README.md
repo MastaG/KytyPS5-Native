@@ -15,7 +15,8 @@ addresses, shader hashes and offsets, and decides nothing. A title without one r
 
 **How one is chosen.** `kytyps5-run.sh` takes the profile whose `game.version` is the game's and whose `game.title_id` or `game.title_ids` has its title
 id; of several the one with the executable's hash. It copies the file into `~/.config/KytyPS5-Native/upscaler-profiles/tested` (again when the shipped
-one is another; the copy it replaces is kept as `.old`) and names the copy in `KYTY_UPSCALER_PROFILE`; Kyty writes its findings beside it. A line in
+one is another; the copy it replaces is kept as `.old`) and names the copy in `KYTY_UPSCALER_PROFILE`; Kyty writes its findings beside it. The shipped
+calibration goes there in the same way; `<file>.shipped` notes which one it was, so what Kyty has measured since stays until another one is shipped. A line in
 the game's env file wins. Kyty itself reads that one file and knows no title.
 
 **What Kyty checks.** Before anything is replaced: with FSR 3 the `fingerprint`, with a TAA that the pass with the hash runs; then 60 frames whose images

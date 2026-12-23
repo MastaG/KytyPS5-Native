@@ -251,6 +251,34 @@ check "and kept" 'cmp -s "$COPY.old" "$T/older"'
 check "said" 'grep -q "was not the shipped profile: renewed" "$T/share/KytyPS5-Native/logs/$ID.log"'
 rm -rf "$T"
 
+echo "== the calibration beside it: another shipped one arrives, Kyty's own measurement stays"
+setup_table game
+cal_ship() { printf '{"schema": "kyty-taa-calibration", "of": "%s"}\n' "$1" > "$(ls "$T/bin/title-profiles/"PPSA26344-*.json | grep -v calibration | sed 's/json$/calibration.json/')"; }
+cal_is() { grep -q "\"$1\"" "$CAL${2:-}" 2> /dev/null; } # <who wrote it> [.old]
+cal_ship first
+run
+CAL=$(envv KYTY_UPSCALER_PROFILE | sed 's/json$/calibration.json/')
+check "copied" 'cal_is first'
+run
+check "the same one: nothing renewed" 'cal_is first && [ ! -e "$CAL.old" ]'
+cal_ship corrected
+run
+check "the shipped one corrected: renewed, the old one kept" 'cal_is corrected && cal_is first .old'
+check "said" 'grep -q "was not from the shipped calibration: renewed" "$T/share/KytyPS5-Native/logs/$ID.log"'
+echo '{"of": "measured"}' > "$CAL"
+run
+check "Kyty's own measurement stays" 'cal_is measured && cal_is first .old'
+rm -f "$CAL.shipped"
+run
+check "one that nobody noted: renewed once, kept" 'cal_is corrected && cal_is measured .old'
+rm -f "$T/bin/title-profiles/"*.calibration.json
+run
+check "no longer shipped: Kyty measures" '[ ! -e "$CAL" ] && [ ! -e "$CAL.shipped" ] && cal_is corrected .old'
+echo '{"of": "measured"}' > "$CAL"
+run
+check "none shipped: the measurement stays" 'cal_is measured'
+rm -rf "$T"
+
 echo "== PPSA26344, another version: no profile, nothing offered"
 setup_table game
 printf '{"titleId": "%s", "contentVersion": "02.003.000"}\n' "$ID" > "$T/game/sce_sys/param.json"

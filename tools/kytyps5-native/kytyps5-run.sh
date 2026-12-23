@@ -938,6 +938,37 @@ def hlx_skip_guard(home):
                                                  '; tier %s for another d3d12core.dll (KYTY_HLX_SKIP_GUARD=1 drops those)' % ', '.join(map(str, stale))
                                                  if stale else ''), file=sys.stderr)
 
+# A shipped calibration (`cal`, need not exist) beside the copy of its profile. Kyty writes what it measures itself to the
+# same file, so <file>.shipped holds the SHA-256 of the shipped one that was put there: another shipped one takes its
+# place (the old file is kept as .old), one that Kyty has measured since stays. One without that note (an older run
+# script put it there, or Kyty measured it before one was shipped) gives way once.
+def follow_calibration(cal, dest):
+    def sha(path):
+        try:
+            with open(path, 'rb') as f: return hashlib.sha256(f.read()).hexdigest()
+        except FileNotFoundError: return ''
+    note = dest + '.shipped'
+    try:
+        with open(note, encoding='ascii', errors='replace') as f: put = f.read(100).strip()
+    except FileNotFoundError: put = ''
+    new, now = sha(cal), sha(dest)
+    if not new:
+        if put and now == put:  # (taken back: Kyty measures again)
+            os.replace(dest, dest + '.old')
+            print('kytyps5-run: %s is no longer shipped: Kyty measures for itself, the old one is %s.old' % (dest, os.path.basename(dest)), file=sys.stderr)
+        if put: os.remove(note)
+        return
+    if now and new == put: return
+    if now != new:
+        if now:
+            os.replace(dest, dest + '.old')
+            print('kytyps5-run: %s was not from the shipped calibration: renewed, the old one is %s.old' % (dest, os.path.basename(dest)), file=sys.stderr)
+        shutil.copy2(cal, dest + '.new')
+        os.replace(dest + '.new', dest)
+    with open(note + '.new', 'w') as f: f.write(new + '\n')
+    os.replace(note + '.new', note)
+
+
 dirs = [os.path.join(here, 'title-profiles'), '/usr/share/kytyps5-native/title-profiles']
 shipped = None
 if not E.get('KYTY_UPSCALER_PROFILE'):
@@ -967,9 +998,7 @@ if not E.get('KYTY_UPSCALER_PROFILE'):
                     os.replace(dest, dest + '.old')
                     print('kytyps5-run: %s was not the shipped profile: renewed, the old one is %s.old' % (dest, os.path.basename(dest)), file=sys.stderr)
                 shutil.copy2(path, dest)
-            cal = path[:-5] + '.calibration.json'
-            if os.path.isfile(cal) and not os.path.exists(os.path.join(store, os.path.basename(cal))):
-                shutil.copy2(cal, store)
+            follow_calibration(path[:-5] + '.calibration.json', dest[:-5] + '.calibration.json')
             export('KYTY_UPSCALER_PROFILE', dest, force=True)
             shipped = path
         except OSError as e:
