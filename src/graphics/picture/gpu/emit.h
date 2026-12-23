@@ -28,6 +28,9 @@ struct Job {
 // Writes no register outside kTouchedSh (touchedRegisters.h).
 void Dispatch(Words& out, const ControlPage& page, const Job& job);
 
+// `work`, which the GPU skips when the dword at `flag_va` is 0.
+void RunIf(Words& out, uint64_t flag_va, const Words& work, bool compute_ring);
+
 // The copy that moves every channel of an image of `format` (one that BytesPerElement takes).
 ProgramId CopyFor(uint32_t format);
 

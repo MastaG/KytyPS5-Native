@@ -30,3 +30,8 @@ PICTURE_TEST(BaseClockRises) {
 	const double a = MonoSec(), b = MonoSec();
 	CHECK(a > 0 && b >= a);
 }
+
+PICTURE_TEST(BaseFirstFew) {
+	Picture::FirstFew two {2}, none {0};
+	CHECK(two() && two() && !two() && !two() && !none());
+}

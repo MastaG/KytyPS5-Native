@@ -272,3 +272,10 @@ PICTURE_TEST(EmitTables) {
 		}
 	}
 }
+
+PICTURE_TEST(EmitRunIf) {
+	Words out {1};
+	RunIf(out, 0x612345678010ull, {7, 8, 9}, false);
+	RunIf(out, 0x612345678010ull, {}, true);
+	CHECK((out == Words {1, 0xc0032200, 0x45678010, 0x6123, 0, 3, 7, 8, 9, 0xc0032202, 0x45678010, 0x6123, 0, 0}));
+}

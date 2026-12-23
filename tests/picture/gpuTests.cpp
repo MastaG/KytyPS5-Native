@@ -284,3 +284,11 @@ PICTURE_TEST(GpuControlPageOpensOnce) { // several threads open it, others look:
 		CHECK(FakeKfd::The().created == 1);
 	}
 }
+
+PICTURE_TEST(GpuTableRef) {
+	FakeKfd::Install();
+	ControlPage page;
+	CHECK(page.Open({}));
+	const TableRef at {SetId::Early, 5, 64};
+	CHECK(page.TableVa(at) == FakeKfd::kVa + 0xB000 + 5 * 128 + 64 && page.Table(at) == page.Table(SetId::Early, 5) + 16);
+}
