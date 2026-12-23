@@ -1,5 +1,4 @@
-#include "graphics/picture/run/status.h"
-
+// What the player is told: the menu's line, and the rows that do not run as asked.
 #include <algorithm>
 #include <atomic>
 #include <nlohmann/json.hpp>
@@ -21,7 +20,7 @@
 #include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/memory/lentMemory.h"
-#include "graphics/picture/run/guides.h"
+#include "graphics/picture/run/report.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/taaRoute.h"
 #include "graphics/picture/run/title.h"
@@ -67,22 +66,12 @@ Control::UpscalerFacts UpscalerFactsNow() {
 	f.hdr_refused      = g_title.OnlySdrIsKnown() && g_title.WasToldHdr() && g_choices.Upscales();
 	if (g_choices.UpscalesAtLastPass()) f.refused_size = g_render_size.RefusedSize();
 	f.jitter_refused = JitterRefused();
-	f.calibration_waits = g_fg_stage.MeasureWaits();
+	f.calibration_waits = g_guides.Stage().MeasureWaits();
 	f.images_refused = g_misfits.Lasting();
 	f.calibrating    = [] { return g_title.Calibrating(); };
 	return f;
 }
-} // namespace
 
-void Report(const char* row, const std::optional<Control::Shortfall>& s) {
-	if (s) {
-		Control::ReportFallback(row, s->asked, s->running, s->why, s->waits);
-	} else {
-		Control::ClearFallback(row);
-	}
-}
-
-namespace {
 // HLX DLSS on Vulkan was asked for, and the helper says it serves on D3D12. A helper that does not say is not reported.
 bool BackendFellBack() {
 	return g_switches.helper.vulkan && g_choices.Now().upscaler == UpscalerKind::HlxDlss && Upscale::IsUp(g_session.Now()) &&
@@ -119,7 +108,7 @@ Control::WayIn WayInto() {
 std::string Status() {
 	if (const auto way = WayInto(); way != Control::WayIn::There) {
 		const char* why = way == Control::WayIn::None ? NoProfile() : nullptr;
-		return why != nullptr ? Control::WithoutProfile(g_switches.start, FrameGen(), why).status : "";
+		return why != nullptr ? Control::WithoutProfile(g_switches.start, g_choices.Now().framegen, why).status : "";
 	}
 	const auto now  = g_choices.Now();
 	const auto out  = g_choices.LastOutput();
@@ -144,9 +133,9 @@ void FallbackTick() {
 	if (const auto way = WayInto(); way != Control::WayIn::There) {
 		const char* why = way == Control::WayIn::None ? NoProfile() : nullptr;
 		if (why == nullptr) return;
-		const auto missing = Control::WithoutProfile(g_switches.start, FrameGen(), why);
-		if (missing.upscaler) Report("upscaler", missing.upscaler);
-		if (missing.framegen) Report("framegen", missing.framegen);
+		const auto missing = Control::WithoutProfile(g_switches.start, g_choices.Now().framegen, why);
+		if (missing.upscaler) Picture::Run::Report("upscaler", missing.upscaler);
+		if (missing.framegen) Picture::Run::Report("framegen", missing.framegen);
 		return;
 	}
 	if (pssr) g_choices.Load(); // (the upscaler the settings choose, before the first packet)
@@ -155,18 +144,18 @@ void FallbackTick() {
 	if (g_title.Profile().taa && !g_title.Profile().taa->upscaling_shaders.empty()) kEmulator.want_upsampling(up != UpscalerKind::Game);
 	if (up == UpscalerKind::Hlx) (void)HlxTierNote(); // (its log line comes also when no menu is opened)
 	// Without a grant the stage says why (FgFacts). With one: a frame refused for its jitter has no guides either, whichever upscaler runs.
-	const bool        takes = FgWanted() && FgReadsGuides(FgChoice()) && !g_title.Calibrating();
+	const bool        takes = g_guides.Stage().Runs() && g_guides.ReadsGuides(g_guides.Chosen()) && !g_title.Calibrating();
 	const std::string shown = Control::WhyNoGuides(kEmulator.guides_missing(takes)), why = takes && JitterRefused() ? Control::kUnusable : shown;
-	Report("framegen_inputs", !why.empty() ? std::optional<Control::Shortfall>({FrameGenName(FrameGen()), "paused", why, true}) : std::nullopt);
-	Report("framegen_hud", Control::HudWithTheScene(HudCopyRefused()));
+	Picture::Run::Report("framegen_inputs", !why.empty() ? std::optional<Control::Shortfall>({FrameGenName(g_choices.Now().framegen), "paused", why, true}) : std::nullopt);
+	Picture::Run::Report("framegen_hud", Control::HudWithTheScene(g_hud.CopyRefused()));
 	const bool d3d12 = BackendFellBack();
 	if (d3d12) LogBackend();
-	Report("hlx_backend", d3d12 ? std::optional<Control::Shortfall>({"Vulkan", "D3D12", "it did not start on this PC"}) : std::nullopt);
+	Picture::Run::Report("hlx_backend", d3d12 ? std::optional<Control::Shortfall>({"Vulkan", "D3D12", "it did not start on this PC"}) : std::nullopt);
 	// (a helper that ended is being cleared away, 5 s at most: how it ended, the reason to give, is known after that)
 	if (const auto run = g_session.Now(); run.failed == Upscale::FailedAt::Frame && Upscale::StopAhead(run)) return;
 	const auto facts = UpscalerFactsNow();
 	const auto state = Control::UpscalerState(facts);
-	Report("upscaler", Control::UpscalerRow(state, g_refusal.Get(), facts));
+	Picture::Run::Report("upscaler", Control::UpscalerRow(state, g_refusal.Get(), facts));
 	SharpenWith(state.running == UpscalerName(UpscalerKind::Game) && !state.starting);
 }
 

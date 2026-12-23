@@ -14,7 +14,6 @@
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/run/frames.h"
-#include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/taaRoute.h"
 #include "graphics/picture/run/title.h"
@@ -104,9 +103,9 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 	out->reads_later            = true;
 	const auto&         picture = s->res[kOutput].t; // (the upscaler's own, as it was under the lock)
 	const Picture::Size size    = s->n.output;
-	*replacement_ud             = Composite::WriteDrawInputs(g_control, static_cast<uint32_t>(s->id % kSlots), *draw, P, picture, size);
+	*replacement_ud             = Composite::WriteDrawInputs(g_page.Page(), static_cast<uint32_t>(s->id % kSlots), *draw, P, picture, size);
 	// Frame generation's picture without UI is the upscaler's. (Not in HDR, where the scene is not encoded yet: FgHdrReplayWanted.)
-	EmitHudless(picture, s->id, out->after, g_title.LastPassScene().display_colours);
+	g_hud.CopyUpscaled(picture, s->id, g_title.LastPassScene().display_colours, out->after);
 	static FirstFew tell {3};
 	if (tell() || s->id % 600 == 0) {
 		LogJson("{\"event\":\"hlx_composite\",\"invocation\":%llu,\"render\":[%u,%u],\"output\":[%u,%u],\"scene_va\":\"0x%llx\",\"sampled_va\":\"0x%llx\",\"user_data\":%u}",

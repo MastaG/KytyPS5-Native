@@ -65,7 +65,6 @@
 #include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/frames.h"
-#include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/run/upscaler.h"
@@ -308,6 +307,7 @@ void        MakeFailed(LateBuffer&);
 void        MakeRunning(Upscale::Session&);
 Picture::Size OutputOf(const Stage&);
 void        MakeRunning(Stage&, bool framegen);
+HdrHud&     HdrOf(Picture::Run::HudPicture&);
 Picture::Adapters::Composite::LastPass SeenLastPass(const Picture::Run::Title&);
 bool        TakeAndOpen(Upscale::FrameWorker&, uint64_t id, bool picture, void (*taken)(const Upscale::OwedFrame&));
 template <auto State>
@@ -376,6 +376,11 @@ template <auto Pass>
 struct OpenTitle {
 	friend Picture::Adapters::Composite::LastPass SeenLastPass(const Picture::Run::Title& t) { return (t.*Pass).load(); }
 };
+template <auto Hdr>
+struct OpenHudPicture {
+	friend HdrHud& HdrOf(Picture::Run::HudPicture& hud) { return hud.*Hdr; }
+};
+template struct OpenHudPicture<&Picture::Run::HudPicture::hdr_>;
 template struct OpenTitle<&Picture::Run::Title::last_pass_>;
 template struct OpenLentMemory<&LentMemory::state_>;
 template struct OpenSession<&Upscale::Session::machine_, &Upscale::Session::phase_>;
@@ -413,17 +418,17 @@ inline void OpenControlPage() {
 		*va = control ? kControlVa : g_give_at;
 		return *fd >= 0 && ::ftruncate(*fd, static_cast<off_t>(bytes)) == 0;
 	}, .free = [](uint32_t, int fd, uint64_t) { ::close(fd); }});
-	if (!NU::EnsureControl() || NU::g_control.Va() != kControlVa) Die("no control page");
+	if (!NU::g_page.Open() || NU::g_page.Page().Va() != kControlVa) Die("no control page");
 }
-inline uint8_t* ControlPage() { return NU::g_control.Cpu(); }
+inline uint8_t* ControlPage() { return NU::g_page.Page().Cpu(); }
 
 inline int HelperState() { // 0 none, 1 starting, 2 running, -1 its start has failed
 	const auto m = NU::g_session.Now();
 	return m.phase == Upscale::Phase::Starting ? 1 : Upscale::IsUp(m) ? 2 : m.failed == Upscale::FailedAt::Start ? -1 : 0;
 }
 inline bool StopAsked() { return Upscale::StopAhead(NU::g_session.Now()); }
-inline int  GuidesState() { return NU::g_fg.Ready() ? 2 : OutputOf(NU::g_fg_stage) != Picture::Size {} ? 1 : 0; } // (0 none, 1 a frame could use them, 2 there)
-inline int  UiCopyState() { return static_cast<int>(NU::g_hdr_hud.CopyState()); }
+inline int  GuidesState() { return NU::g_guides.Images().Ready() ? 2 : OutputOf(NU::g_guides.Stage()) != Picture::Size {} ? 1 : 0; } // (0 none, 1 a frame could use them, 2 there)
+inline int  UiCopyState() { return static_cast<int>(HdrOf(NU::g_hud).CopyState()); }
 inline int  GameMemory() { return GameMemoryState(NU::g_pool); } // the game's own FSR 3: 0 there, 1 going, 2 out, 3 coming back
 inline double LastRelease() { return NU::g_session.LastUse(); }
 
@@ -446,10 +451,10 @@ inline void HelperIsUp() {
 // The stage grants what the frame could use. Whether it does is its own tests' matter: the memory, the upscaler that starts first. The buffer is
 // refused as the others are, and then there.
 inline void GuidesAreUp() {
-	const auto plan = NU::FgPlan(NU::FgChoice(), OutputOf(NU::g_fg_stage));
-	(void)NU::g_fg.Make(*plan.guides);
-	MakeRunning(NU::g_fg_stage, NU::FgChoice().maker != Picture::FrameGen::Maker::None);
-	Give(BufferOf(NU::g_fg), NU::g_fg.Layout().total, kGuidesVa);
+	const auto plan = NU::g_guides.PlanFor(NU::g_guides.Chosen(), OutputOf(NU::g_guides.Stage()));
+	(void)NU::g_guides.Images().Make(*plan.guides);
+	MakeRunning(NU::g_guides.Stage(), NU::g_guides.Chosen().maker != Picture::FrameGen::Maker::None);
+	Give(BufferOf(NU::g_guides.Images()), NU::g_guides.Images().Layout().total, kGuidesVa);
 }
 // What the stage of frame generation is told, by the upscaler's side of the matter.
 inline void FramegenFacts() {
@@ -458,7 +463,7 @@ inline void FramegenFacts() {
 	     YesNo(f.unusable));
 }
 inline void FramegenNeed() {
-	const auto p = NU::FgPlan({Picture::FrameGen::Maker::Fsr3}, {});
+	const auto p = NU::g_guides.PlanFor({Picture::FrameGen::Maker::Fsr3}, {});
 	const auto mib = [](uint64_t bytes) { return static_cast<long>((bytes + Picture::kMiB - 1) / Picture::kMiB); };
 	Line("  frame generation asks for: guides %s, a picture without UI %s, a copy for the UI of %ld MiB; its generator works at %u lines", YesNo(p.guides.has_value()),
 	     YesNo(p.guides->without_hud != Picture::Size {}), mib(p.more), p.generator.fsr3.working_height);
@@ -467,16 +472,16 @@ inline void InputIsRefused(int times) {
 	for (int i = 0; i < times; i++) NU::g_title.Refused("refused by the case");
 }
 inline void GuidesGo() {
-	NU::g_fg.Close();
-	NU::g_fg.Free();
+	NU::g_guides.Images().Close();
+	NU::g_guides.Images().Free();
 }
 inline void EndMarkIsLost(uint64_t id) {
-	NU::FgComplete(NU::CapturedOf(*NU::g_worker.Find(id)).fg_set, false);
-	Line("  the guide buffer may go: %s", YesNo(NU::g_fg.sets.Idle()));
+	NU::g_guides.Complete(NU::CapturedOf(*NU::g_worker.Find(id)).fg_set, false);
+	Line("  the guide buffer may go: %s", YesNo(NU::g_guides.Images().sets.Idle()));
 }
-inline void UiCopyIsRefused() { MakeFailed(BufferOf(NU::g_hdr_hud)); }
+inline void UiCopyIsRefused() { MakeFailed(BufferOf(HdrOf(NU::g_hud))); }
 inline void UiCopyIsUp(uint64_t bytes) {
-	Give(BufferOf(NU::g_hdr_hud), bytes + 0x10000u, kUiCopyVa); // (and room to begin at a multiple of 64 KiB)
+	Give(BufferOf(HdrOf(NU::g_hud)), bytes + 0x10000u, kUiCopyVa); // (and room to begin at a multiple of 64 KiB)
 }
 inline void Regions() {
 	for (unsigned i = 0; i < kResCount; i++) {
@@ -486,10 +491,10 @@ inline void Regions() {
 			     static_cast<unsigned long long>(r.bytes), r.w, r.h, r.pitch, r.format, r.bpp);
 		}
 	}
-	if (NU::g_fg.Ready()) {
-		const auto& l = NU::g_fg.Layout();
+	if (NU::g_guides.Images().Ready()) {
+		const auto& l = NU::g_guides.Images().Layout();
 		Line("  guide buffer: 0x%llx bytes, planes %u of %ux%u, pitch %u, 0x%llx bytes each, pictures without UI at 0x%llx, 0x%llx bytes each",
-		     static_cast<unsigned long long>(NU::g_fg.Buffer().Size()), l.planes, l.plane.w, l.plane.h, l.pitch,
+		     static_cast<unsigned long long>(NU::g_guides.Images().Buffer().Size()), l.planes, l.plane.w, l.plane.h, l.pitch,
 		     static_cast<unsigned long long>(l.plane_bytes), static_cast<unsigned long long>(l.hud_base), static_cast<unsigned long long>(l.hud_bytes));
 	}
 }
@@ -517,7 +522,7 @@ inline void HelperMotionLines(uint32_t h) { NU::g_layout.region[NU::kMotion].h =
 inline void FrameDone(uint64_t id, bool ok) {
 	Advance(1);
 	const bool owed = TakeAndOpen(NU::g_worker, id, ok, [](const Upscale::OwedFrame& f) {
-		if (const int set = NU::CapturedOf(f).fg_set; set >= 0) NU::FgComplete(set, true);
+		if (const int set = NU::CapturedOf(f).fg_set; set >= 0) NU::g_guides.Complete(set, true);
 	});
 	if (!owed) Die("frame %llu is not in flight", static_cast<unsigned long long>(id));
 }
@@ -582,11 +587,11 @@ inline void Request(uint64_t id) {
 
 inline void GuideFrames() {
 	std::string sets;
-	for (int i = 0; i < Picture::FrameGen::kSets; i++) sets += " " + std::to_string(static_cast<int>(NU::g_fg.sets.At(i).state));
+	for (int i = 0; i < Picture::FrameGen::kSets; i++) sets += " " + std::to_string(static_cast<int>(NU::g_guides.Images().sets.At(i).state));
 	Line("  guide sets (0 free, 1 queued, 2 complete):%s; newest frame with guides %llu, without UI %llu", sets.c_str(),
-	     static_cast<unsigned long long>(NU::g_fg.sets.Newest()), static_cast<unsigned long long>(NU::g_fg.pictures.Last()));
+	     static_cast<unsigned long long>(NU::g_guides.Images().sets.Newest()), static_cast<unsigned long long>(NU::g_guides.Images().pictures.Last()));
 	for (int i = 0; i < Picture::FrameGen::kSets; i++) {
-		const auto set = NU::g_fg.sets.At(i);
+		const auto set = NU::g_guides.Images().sets.At(i);
 		if (set.state == GuideSets::State::Free) continue;
 		const auto& f = set.frame;
 		Line("    set %d: frame %llu, depth at 0x%llx %ux%u, motion at 0x%llx, 1/%u of %ux%u, output %ux%u, jitter %.6g %.6g, motion scale %.6g %.6g, "
@@ -633,7 +638,7 @@ inline void State() {
 		Line("  fitted sizes: inputs wanted 0x%x, output wanted 0x%x, misfits %d, grown %d", need.inputs.w << 16u | need.inputs.h,
 		     need.output.w << 16u | need.output.h, Misfits(NU::g_fit), NU::g_fit.Grows());
 	}
-	if (NU::g_fg.Ready()) GuideFrames();
+	if (NU::g_guides.Images().Ready()) GuideFrames();
 }
 
 } // namespace Inside

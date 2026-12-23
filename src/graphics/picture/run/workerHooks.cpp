@@ -16,7 +16,6 @@
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/run/dump.h"
-#include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/upscaler.h"
 #include "graphics/picture/upscale/frame.h"
@@ -122,7 +121,7 @@ void LogFrame(const Snapshot& s, uint8_t reset) {
 void FrameInputsDone(const Upscale::OwedFrame& f, bool reached) {
 	const Snapshot& s     = CapturedOf(f);
 	const bool      noted = s.id <= 4 || s.id % 600 == 0;
-	if (s.fg_set >= 0) FgComplete(s.fg_set, reached);
+	if (s.fg_set >= 0) g_guides.Complete(s.fg_set, reached);
 	if (!s.gated) {
 		if (noted) LogGuides(s, reached);
 		return;
@@ -142,7 +141,7 @@ void MeasureStall(uint64_t now, float upscaler_ms) {
 	if (!g_switches.diagnostics.stall || now <= 8) return;
 	static double   sum = 0, longest = 0;
 	static unsigned stalls = 0;
-	auto*           p      = reinterpret_cast<volatile uint64_t*>(g_control.Cpu() + kStamps + ((now - 8) % kSlots) * 16u);
+	auto*           p      = reinterpret_cast<volatile uint64_t*>(g_page.Page().Cpu() + kStamps + ((now - 8) % kSlots) * 16u);
 	const uint64_t  from = p[0], to = p[1];
 	p[0] = 0;
 	p[1] = 0;

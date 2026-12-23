@@ -14,9 +14,6 @@
 #include "graphics/picture/adapters/composite/renderSize.h"
 #include "graphics/picture/adapters/frameFit.h"
 #include "graphics/picture/adapters/fsr3Memory.h"
-#include "graphics/picture/adapters/guideCopy.h"
-#include "graphics/picture/adapters/hud/hdrHud.h"
-#include "graphics/picture/adapters/hud/hudless.h"
 #include "graphics/picture/adapters/pssr/outputSlots.h"
 #include "graphics/picture/adapters/pssr/packetRoute.h"
 #include "graphics/picture/base/base.h"
@@ -24,19 +21,17 @@
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/switches.h"
 #include "graphics/picture/control/upscalerStatus.h"
-#include "graphics/picture/framegen/roleImages.h"
-#include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/gpu/kfd.h"
 #include "graphics/picture/memory/lentMemory.h"
-#include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/run/desk.h"
 #include "graphics/picture/run/frames.h"
 #include "graphics/picture/run/guides.h"
+#include "graphics/picture/run/hudPicture.h"
+#include "graphics/picture/run/ownPage.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/run/upscaler.h"
 #include "graphics/picture/run/workerHooks.h"
-#include "graphics/picture/upscale/convention.h"
 #include "graphics/picture/upscale/frameWorker.h"
 #include "graphics/picture/upscale/fsr31/host.h"
 #include "graphics/picture/upscale/fsr31/server.h"
@@ -73,7 +68,9 @@ Misfits               g_misfits; // under g_mutex: the frames the running upscal
 std::atomic<uint32_t> g_layout_flags {0}; // the creation flags the running helper got (ExactInputsHere's camera convention)
 
 // ---- Kyty-owned GPU memory: code + descriptor tables (uncached) and linear staging (cached) ------
-Gpu::ControlPage g_control; // opened by EnsureControl
+Picture::Run::OwnPage&    g_page   = *new Picture::Run::OwnPage(g_title);
+Picture::Run::Guides&     g_guides = *new Picture::Run::Guides(g_title, g_choices, g_page, kEmulator, FgFacts);
+Picture::Run::HudPicture& g_hud    = *new Picture::Run::HudPicture(g_title, g_choices, g_guides, g_page);
 KfdBuffer        g_staging; // the diagnostic modes' linear images
 Layout g_layout;
 
@@ -90,7 +87,7 @@ const Upscale::Pipelining g_pipelining {.prerecord     = g_switches.helper.prere
 
 // One of each for the process, never freed: their threads run until it has gone.
 // KYTY_HLX_DEFER_FREE: a stopped helper's images stay until the GPU has passed their last reader (RefDoneAddr).
-Upscale::SharedImages& g_images  = *new Upscale::SharedImages(g_control, {Gpu::ImportImage, Gpu::FreeImported}, g_switches.helper.defer_free);
+Upscale::SharedImages& g_images  = *new Upscale::SharedImages(g_page.Page(), {Gpu::ImportImage, Gpu::FreeImported}, g_switches.helper.defer_free);
 
 namespace {
 Upscale::Fsr31::Host&  g_fsr31   = *new Upscale::Fsr31::Host(Upscale::Fsr31::Serve, Picture::Control::ReadFsr31Settings());
@@ -105,7 +102,7 @@ Upscale::Session&      g_session = *new Upscale::Session({.paths       = HlxPath
                                                           .wake_worker = StartWorker},
                                                          g_pipelining);
 // KYTY_HLX_RT: a real-time thread (the helper's Vulkan route reads the same variable).
-Upscale::FrameWorker& g_worker = *new Upscale::FrameWorker(g_session, g_control,
+Upscale::FrameWorker& g_worker = *new Upscale::FrameWorker(g_session, g_page.Page(),
                                                            {.between_frames     = BetweenFrames,
                                                             .way                = WayOfFrame,
                                                             .complete           = CompleteNumbers,
@@ -131,25 +128,9 @@ std::atomic<bool>           g_fit_out_extent {false}; // the running layout's ou
 Memory::LentMemory g_pool {kEmulator.lend};
 Fsr3Images g_fsr3_images; // under g_mutex: what is known of its memory, until g_pool is located
 
-// ---- Frame generation (graphics/picture/framegen: stage.h owns what it does and its memory) ----------------------------
-Guides::RoleImages g_fg;        // the images frame generation reads
-GuideCopy          g_guide_copy {g_control, g_fg};
-
-Guides::Stage& g_fg_stage = *new Guides::Stage({.facts         = FgFacts,
-                                                .plan          = FgPlan,
-                                                .memory        = [] { return Memory::ReadSystemMemory(true); },
-                                                .before_guides = EnsureControl,
-                                                .changed       = FgTell},
-                                               g_fg, g_switches.framegen.memory_guard);
-
 std::shared_ptr<Snapshot> g_consumer_taa; // the last TAA run, until its converter comes
 uint64_t                  g_deferred_taa_sequence = 0;
 
-Hud::Hudless g_hudless {g_control, g_fg};
-Hud::HdrHud  g_hdr_hud {g_control, g_fg};
-[[maybe_unused]] const bool g_hdr_hud_given_back = (g_fg_stage.AlsoGivesBack(g_hdr_hud.Copy()), true);
-
-std::atomic<uint32_t>     g_pssr_flags {Upscale::kInverted}; // of the last packet meant for the upscaler (FgDepthFlags)
 std::atomic<bool>         g_pssr_ready {false};        // the control buffer is there
 
 std::atomic<uint64_t>                 g_last_boundary {0}; // the newest boundary the GPU has passed (tracker order)

@@ -33,7 +33,6 @@
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/gpu/lateBuffer.h"
 #include "graphics/picture/memory/lentMemory.h"
-#include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/taaRoute.h"
 #include "graphics/picture/run/title.h"
@@ -143,8 +142,8 @@ bool InsertStandIn(const std::shared_ptr<Snapshot>& s, const WriterChoice& choic
 	Decide(*s); // (asks for the memory when the game's upscaler is wanted again)
 	out->id            = s->id;
 	out->skip_dispatch = choice.drop_pass;
-	if (choice.guides) FgEmit(*s, at.slot, at.used, at.compute_ring, out->before);
-	if (g_control.Ready() && CanStretchScene(*s)) {
+	if (choice.guides) g_guides.Emit(*s, at.slot, at.used, at.compute_ring, out->before);
+	if (g_page.Page().Ready() && CanStretchScene(*s)) {
 		const auto& output = s->res[kOutput].t;
 		const Picture::Size size = Gpu::SizeOf(output);
 		EmitPlainScale(out->before, at, at.Take(2), s->res[kColor].t, s->n.render, output, size);
@@ -231,15 +230,15 @@ bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool rea
 	const bool packet = s->stage == kPssrStage;
 	WriterFacts f;
 	f.way                = packet ? Way::Packet : s->stage == kLastPassStage ? Way::LastPass : Way::InPlace;
-	const auto images    = (packet ? PssrFrameGen() : g_title.Verified()) ? FgImagesFor(*s) : Gpu::LateBuffer::Use {}; // (until the copies are written)
-	f.guides             = images && g_control.Ready();
+	const auto images    = (packet ? g_guides.ForPackets() : g_title.Verified()) ? g_guides.ImagesFor(s->n.output) : Gpu::LateBuffer::Use {}; // (until the copies are written)
+	f.guides             = images && g_page.Page().Ready();
 	f.takes              = Takes(*s, mode);
 	f.fits               = f.takes; // (looked at below: there are images to compare with only then)
 	f.pass_has_no_memory = g_pool.Away();
 	f.passes_dropped     = s->passes_dropped;
 	f.pass_must_run      = reader || !(g_title.Profile().TaaIsDraw() || SkipWanted()); // (the comparison is not offered for a TAA that is a draw)
 	WriterChoice choice  = ChooseWriter(f);
-	FrameTables  at {g_control, static_cast<uint32_t>(s->id % kSlots), compute_ring};
+	FrameTables  at {g_page.Page(), static_cast<uint32_t>(s->id % kSlots), compute_ring};
 	SetExtents(*s); // (before anything is copied from the frame, for whoever writes it)
 	if (!packet && choice.writer == Writer::PlainScale) return InsertStandIn(s, choice, at, out);
 	if (choice.writer != Writer::Upscaler && !choice.guides) return false;
@@ -253,7 +252,7 @@ bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool rea
 	out->id       = s->id;
 	out->gate     = reinterpret_cast<uint64_t>(&g_gates[at.slot]);
 	out->gate_ref = static_cast<uint32_t>(s->id);
-	if (choice.guides) FgEmit(*s, at.slot, at.used, compute_ring, out->before);
+	if (choice.guides) g_guides.Emit(*s, at.slot, at.used, compute_ring, out->before);
 	if (choice.writer != Writer::Upscaler) return InsertGuidesOnly(s, out);
 	if (mode == Mode::Hlx) {
 		InsertUpscaling(s, choice, fit, at, out);
@@ -337,7 +336,7 @@ bool HandOver(const std::shared_ptr<const Snapshot>& taa, bool compute_ring, Bou
 	f.game_resolves           = f.fits && (CompositeKeepsTaa() || s.keep_taa);
 	const WriterChoice choice = ChooseWriter(f);
 	if (choice.writer != Writer::LaterPass) return false;
-	const FrameTables at {g_control, static_cast<uint32_t>(s.id % kSlots), compute_ring};
+	const FrameTables at {g_page.Page(), static_cast<uint32_t>(s.id % kSlots), compute_ring};
 	g_handover.Arm(taa, EarlyCopies(s, at, out), !choice.drop_pass);
 	const uint32_t rank = g_switches.taa.glint_rank; // (before the game's bloom spreads single bright pixels)
 	Gpu::Words     copy;
@@ -378,8 +377,8 @@ uint64_t EarlyCopiesDoneAddr(uint64_t id, bool compute) {
 	return g_images.Mark(compute ? Upscale::Reader::EarlyCompute : Upscale::Reader::EarlyGraphics, id);
 }
 uint64_t StallStampAddr(uint64_t id, unsigned which) {
-	if (!g_switches.diagnostics.stall || !g_control.Ready()) return 0;
-	return g_control.Va() + kStamps + (id % kSlots) * 16u + which * 8u;
+	if (!g_switches.diagnostics.stall || !g_page.Page().Ready()) return 0;
+	return g_page.Page().Va() + kStamps + (id % kSlots) * 16u + which * 8u;
 }
 
 bool SkipFsr3Dispatch(uint64_t packet) {
@@ -437,12 +436,12 @@ bool UpscalerAhead() {
 	const bool busy = Upscale::Busy(run, g_choices.Upscales()); // (a start that failed is over)
 	if (!busy || !Upscale::MayStart(run)) return busy;
 	// Still to be asked for. Not one that cannot come here, or not in this scene: frame generation would wait for it for ever.
-	if (g_title.PssrSession()) return FgChoice().maker == Guides::Maker::None || PssrFrameGen(); // (Pssr::Reason::Settings)
+	if (g_title.PssrSession()) return g_guides.Chosen().maker == Picture::FrameGen::Maker::None || g_guides.ForPackets(); // (Pssr::Reason::Settings)
 	return !InputUnusable() && !(g_title.OnlySdrIsKnown() && g_title.WasToldHdr()) && !(g_choices.UpscalesAtLastPass() && g_render_size.RefusedSize() != Picture::Size {});
 }
 } // namespace
 
-Guides::Stage::Facts FgFacts() {
+Picture::FrameGen::Stage::Facts FgFacts() {
 	return {.upscaler_ahead = UpscalerAhead(), .measuring = g_title.Calibrating(), .unusable = !g_title.PssrSession() && InputUnusable()};
 }
 

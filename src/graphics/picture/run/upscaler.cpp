@@ -12,7 +12,6 @@
 
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/capturedFrame.h"
-#include "graphics/picture/adapters/hud/ways.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/optionCosts.h"
 #include "graphics/picture/control/settings.h"
@@ -112,14 +111,6 @@ uint32_t CreateFlags(uint32_t pssr_flags) {
 	g_layout_flags.store(flags, std::memory_order_release);
 	return flags;
 }
-} // namespace
-
-// The control buffer (shader code, descriptor tables, flags): once, for the upscaler and frame generation.
-bool EnsureControl() {
-	return g_control.Ready() || g_control.Open({.transparent_ui_alpha_one = Hud::WaysFor(g_title.Profile(), {}).replay});
-}
-
-namespace {
 // A PSSR packet's render-size regions: the packet's size; on a base-console entry whose title sets its own render size
 // frame by frame (loader/pssrUnlock.h DynamicInputs, PPSA07631), at least the largest size its dynamic resolution allows
 // now, so the size can change without a new layout (as the TAA route lays out for dynamic resolution).
@@ -194,7 +185,7 @@ void LogLayout(const Picture::Upscale::LayoutFacts& facts, const Picture::Upscal
 
 // On the start's own thread, once there is room: the shared images laid out for this frame's kind, and the server that makes them.
 bool InitDevice(const Snapshot& s) {
-	if (!EnsureControl()) {
+	if (!g_page.Open()) {
 		return false;
 	}
 	const auto facts  = LayoutFactsOf(s);
@@ -231,7 +222,7 @@ bool InitDevice(const Snapshot& s) {
 	}
 	g_layout.bytes = at;
 	LogJson("{\"event\":\"device\",\"mode\":\"%s\",\"control_va\":\"0x%llx\",\"staging_va\":\"0x%llx\",\"staging_bytes\":%llu}",
-	        Control::Name(g_choices.Mode()), static_cast<unsigned long long>(g_control.Va()), static_cast<unsigned long long>(g_staging.va),
+	        Control::Name(g_choices.Mode()), static_cast<unsigned long long>(g_page.Page().Va()), static_cast<unsigned long long>(g_staging.va),
 	        static_cast<unsigned long long>(at));
 	return true;
 }
@@ -278,7 +269,7 @@ bool MakeRoom(const Snapshot& s) {
 	}
 	// Frame generation gives way (memory/order.h). It takes the presenter's next flip and those until the GPU is done with the guides; a game that
 	// does not flip meanwhile is not waited for longer than that.
-	for (int i = 0; i < 150 && !Memory::MayTake(Memory::Stage::Upscaler, {.framegen_holds = g_fg_stage.Holds()}); i++) {
+	for (int i = 0; i < 150 && !Memory::MayTake(Memory::Stage::Upscaler, {.framegen_holds = g_guides.Stage().Holds()}); i++) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(20));
 	}
 	const auto level    = Titles::LevelSize(g_choices.Now().level);

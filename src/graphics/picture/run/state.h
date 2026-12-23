@@ -17,9 +17,6 @@
 #include "graphics/picture/adapters/composite/renderSize.h"
 #include "graphics/picture/adapters/frameFit.h"
 #include "graphics/picture/adapters/fsr3Memory.h"
-#include "graphics/picture/adapters/guideCopy.h"
-#include "graphics/picture/adapters/hud/hdrHud.h"
-#include "graphics/picture/adapters/hud/hudless.h"
 #include "graphics/picture/adapters/pssr/outputSlots.h"
 #include "graphics/picture/adapters/pssr/packetRoute.h"
 #include "graphics/picture/adapters/taa/adapter.h"
@@ -28,8 +25,6 @@
 #include "graphics/picture/control/switches.h"
 #include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/facts/titleProfile.h"
-#include "graphics/picture/framegen/roleImages.h"
-#include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/gpu/controlLayout.h"
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/gpu/image.h"
@@ -37,6 +32,9 @@
 #include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/emulator.h"
+#include "graphics/picture/run/guides.h"
+#include "graphics/picture/run/hudPicture.h"
+#include "graphics/picture/run/ownPage.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/upscale/frameWorker.h"
 #include "graphics/picture/upscale/helperLink.h"
@@ -55,7 +53,6 @@ namespace Control  = Picture::Control;
 namespace Titles   = Picture::Titles;
 using Control::Choices;
 using Control::Mode;
-namespace Hud = Picture::Adapters::Hud;
 using namespace Picture::Adapters; // (the images by role: kColor ... kDilatedDepth)
 using Snapshot = CapturedFrame;
 namespace Taa  = Picture::Adapters::Taa;
@@ -93,8 +90,6 @@ namespace Wire    = Picture::Upscale::Wire;
 constexpr unsigned kHlxOrder[6] = {kColor, kDepth, kMotion, kReactive, kComposition, kOutput}; // (Wire::Region order)
 static_assert(Wire::kRegions == 6);
 
-namespace Guides = Picture::FrameGen;
-
 // Per display buffer, the boundaries of the last frames drawn into it (translation order, newest last).
 struct FgDisplayRecord {
 	uint64_t addr = 0;
@@ -120,7 +115,7 @@ extern Control::Refusal        g_refusal;
 extern std::atomic<float>      g_last_hlx_ms;
 
 // The upscaler that runs.
-extern Gpu::ControlPage                   g_control;
+extern Picture::Run::OwnPage&             g_page;
 extern KfdBuffer                          g_staging;
 extern Layout                             g_layout;
 extern std::atomic<uint32_t>              g_layout_flags;
@@ -146,7 +141,6 @@ extern uint64_t                              g_deferred_taa_sequence;
 extern std::shared_ptr<Snapshot>             g_consumer_taa;
 extern Pssr::OutputSlots                     g_pssr_outputs;
 extern Pssr::PacketRoute                     g_pssr;
-extern std::atomic<uint32_t>                 g_pssr_flags;
 extern std::atomic<bool>                     g_pssr_ready;
 extern Composite::Handover                   g_handover;
 extern Composite::RenderSizeFollower         g_render_size;
@@ -156,11 +150,8 @@ extern Composite::LastPassShaders            g_last_pass_shaders;
 extern Composite::LastPassReader             g_last_pass_reader;
 
 // What frame generation takes.
-extern Guides::RoleImages g_fg;
-extern GuideCopy          g_guide_copy;
-extern Guides::Stage&     g_fg_stage;
-extern Hud::Hudless       g_hudless;
-extern Hud::HdrHud        g_hdr_hud;
+extern Picture::Run::Guides&     g_guides;
+extern Picture::Run::HudPicture& g_hud;
 
 // The pairing of flips.
 extern std::atomic<uint64_t>                 g_last_boundary;

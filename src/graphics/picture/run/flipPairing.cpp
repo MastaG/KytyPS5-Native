@@ -10,7 +10,6 @@
 #include "graphics/picture/framegen/roleImages.h"
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/gpu/guestRead.h"
-#include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/state.h"
 
 namespace NativeUpscaler {
@@ -20,7 +19,7 @@ using Picture::Gpu::CodeHash64;
 } // namespace
 
 void FgNoteFlip(int index) {
-	g_fg_stage.FlipPassed();
+	g_guides.Stage().FlipPassed();
 	g_flip_boundary[static_cast<unsigned>(index) & 15u].store(g_last_boundary.load(std::memory_order_acquire), std::memory_order_release);
 }
 
@@ -53,7 +52,7 @@ void FgAddDisplayBuffer(uint64_t addr, uint64_t size) {
 	}
 }
 bool FgWatchDisplay() {
-	return g_disp_any.load(std::memory_order_relaxed) && g_fg.Ready();
+	return g_disp_any.load(std::memory_order_relaxed) && g_guides.Images().Ready();
 }
 
 bool FgDisplayRecorded() {
@@ -62,8 +61,8 @@ bool FgDisplayRecorded() {
 	return r;
 }
 bool FgNoteDisplayWrite(uint64_t target) {
-	const uint64_t id = g_fg.sets.Newest();
-	if (target == 0 || !g_fg.Ready()) {
+	const uint64_t id = g_guides.Images().sets.Newest();
+	if (target == 0 || !g_guides.Images().Ready()) {
 		return false;
 	}
 	const uint64_t buffer = DisplayBufferAt(target);
@@ -92,7 +91,7 @@ bool FgNoteDisplayWrite(uint64_t target) {
 // whether the profile knows it). Ends after 8 lines; at most 64 shader addresses looked at.
 void FgPssrDisplayDraw(uint64_t ps, uint64_t target, uint32_t format) {
 	static std::atomic<bool> done {false};
-	if (done.load(std::memory_order_relaxed) || ps == 0 || target == 0 || !PssrFrameGen()) return;
+	if (done.load(std::memory_order_relaxed) || ps == 0 || target == 0 || !g_guides.ForPackets()) return;
 	if (DisplayBufferAt(target) != target) return;
 	static std::mutex          m;
 	static std::vector<uint64_t> seen;

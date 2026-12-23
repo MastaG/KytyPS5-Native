@@ -26,7 +26,6 @@
 #include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/run/desk.h"
 #include "graphics/picture/run/frames.h"
-#include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/run/upscaler.h"
@@ -55,7 +54,7 @@ bool PssrLiveFovWanted() {
 		}
 		return on;
 	}();
-	return v && PssrFsr3Fg();
+	return v && g_guides.Fsr3ForPackets();
 }
 
 // KYTY_FRAMEGEN=auto: with the first real frame the count begins that decides whether the game is slow enough for it.
@@ -77,7 +76,7 @@ Pssr::Reason PssrClosed(uint32_t render_h) {
 Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, Boundary* out) {
 	using Pssr::Reason;
 	if (!g_choices.Upscales()) return Reason::Own;
-	if (g_choices.Now().framegen != FrameGenMode::Off && !PssrFrameGen()) return Reason::Settings;
+	if (g_choices.Now().framegen != FrameGenMode::Off && !g_guides.ForPackets()) return Reason::Settings;
 	if (const Reason closed = PssrClosed(p.r.height); closed != Reason::None) return closed;
 
 	const bool dlss     = g_choices.Now().upscaler == UpscalerKind::HlxDlss;
@@ -85,7 +84,7 @@ Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, B
 	const auto s        = std::make_shared<Snapshot>(Pssr::FrameOf(p.r, p.e, {.id = id, .number = p.number, .packet = packet, .compress = compress,
 	                                                                          .shadow_repair = g_switches.pssr.repair_shadows, .near_plane = g_title.Profile().camera.near_plane,
 	                                                                          .far_plane = g_title.Profile().camera.far_plane, .fov_y = g_title.Profile().camera.fov_y}));
-	g_pssr_flags.store(s->pssr_flags, std::memory_order_relaxed);
+	g_guides.PacketFlags(s->pssr_flags);
 	g_pssr.NoteColourWay(p, *s, g_switches.pssr.tonemap && !compress ? (dlss ? "exposure" : "upscaler") : nullptr);
 	const auto step = g_pssr.Follow(p, MonoSec());
 	s->n.reset      = step.reset ? 1 : 0;
@@ -117,8 +116,8 @@ void PssrObserveDispatch(uint64_t shader, uint64_t table) {
 
 void PreparePssr() {
 	// (here and not on the translator: an allocation there can wait behind the GPU work it still owes)
-	if (const auto mode = g_title.PssrMode(); mode == Pssr::Mode::Linear || mode == Pssr::Mode::HlxHdr) g_pssr_ready = EnsureControl();
-	if (kEmulator.stamps()) kEmulator.stamp_with(EnsureControl() ? &g_control : nullptr);
+	if (const auto mode = g_title.PssrMode(); mode == Pssr::Mode::Linear || mode == Pssr::Mode::HlxHdr) g_pssr_ready = g_page.Open();
+	if (kEmulator.stamps()) kEmulator.stamp_with(g_page.Open() ? &g_page.Page() : nullptr);
 	g_title.ReadCalibration();
 }
 
@@ -164,7 +163,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 	}
 	if (plain) {
 		const auto        colour = Pssr::Tex(p.r.input), output = Pssr::Tex(p.r.output);
-		const FrameTables at {g_control, 0, compute_ring};
+		const FrameTables at {g_page.Page(), 0, compute_ring};
 		EmitPlainScale(out->before, at, *plain, colour, {p.r.width, p.r.height}, output, Gpu::SizeOf(output));
 	}
 	const Outcome outcome = reason == Reason::None ? Outcome::Upscaled : plain ? Outcome::Plain : Outcome::None;
@@ -175,7 +174,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 
 void OutputComplete(uint64_t id, bool reached) {
 	std::lock_guard lock(g_mutex);
-	if (g_pssr_outputs.Passed(id, reached, g_control)) g_hlx_reset.store(true);
+	if (g_pssr_outputs.Passed(id, reached, g_page.Page())) g_hlx_reset.store(true);
 	g_worker.ReaderPassed(id, reached);
 }
 

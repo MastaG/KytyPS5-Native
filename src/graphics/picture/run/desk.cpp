@@ -18,7 +18,6 @@
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/memory/room.h"
-#include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/run/upscaler.h"
@@ -46,7 +45,7 @@ void ApplySettings(const Settings& in) {
 		// (Frame generation gives all it has back for the start, and FSR3's memory goes first; then the start looks again: MakeRoom.)
 		const auto level    = Titles::LevelSize(in.level);
 		const int  render_h = level.h != 0 ? static_cast<int>(level.h) : Titles::kFullLines;
-		const long back     = g_pool.MiB() + g_fg_stage.HeldMiB();
+		const long back     = g_pool.MiB() + g_guides.Stage().HeldMiB();
 		const int  output_h = level.h != 0 || g_title.PssrSession() ? Control::TargetLines(in) : Titles::kFullLines; // (as MakeRoom counts it)
 		if (RoomFor(in.upscaler, render_h, output_h, back, "choice") != Memory::Room::Fits) {
 			g_refusal.Set(in.upscaler, Control::kNoMemoryNow);
@@ -104,7 +103,7 @@ void SetFrameGen(FrameGenMode m) {
 	g_choices.Automatic().FrameGenChosen(); // (by the player, or by the automatic start itself)
 	g_choices.Change([&](Choices& c) { c.framegen = m; });
 	LogJson("{\"event\":\"framegen\",\"mode\":\"%s\"}", FrameGenName(m));
-	g_fg_stage.Choose(FgChoice()); // (after the choice is stored; the rows are told from there)
+	g_guides.Stage().Choose(g_guides.Chosen()); // (after the choice is stored; the rows are told from there)
 }
 
 void RenderResolutionSet(int kind, int value, bool now) {

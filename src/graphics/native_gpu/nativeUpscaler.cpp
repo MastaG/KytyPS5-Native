@@ -5,12 +5,17 @@
 #include <cstdint>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "graphics/native_gpu/frameLedgerHooks.h"
 #include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/gemBacking.h"
 #include "graphics/native_gpu/nativeShaderPatches.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/picture/adapters/hud/ways.h"
+#include "graphics/picture/control/frameGenStatus.h"
+#include "graphics/picture/framegen/stage.h"
+#include "graphics/picture/framegen/stageState.h"
 #include "graphics/picture/gpu/guestRead.h"
 #include "graphics/picture/gpu/kfd.h"
 #include "graphics/picture/run/emulator.h"
@@ -161,5 +166,43 @@ std::pair<uint32_t, uint32_t> OutputSize() { return Pair(g_choices.Output()); }
 std::pair<uint32_t, uint32_t> TargetSize() { return Pair(g_choices.Target()); }
 bool OutputUnused() { return g_choices.OutputUnused(); }
 int RenderSizeRestart() { return g_choices.RestartForSize(); }
+int FrameGenCostMiB(FrameGenMode m) { return static_cast<int>(g_guides.Stage().CostMiB(g_guides.ChoiceOf(m))); }
+std::string FrameGenStatus() { return Picture::Control::FrameGenWaitsFor(g_guides.Stage().Now()); }
+
+// Frame generation: the presenter
+FrameGenMode FrameGen() { return g_choices.Now().framegen; }
+bool FrameGenRuns() { return g_guides.Stage().Now().state == Picture::FrameGen::State::Running; }
+Picture::FrameGen::Grant FgAllowed() { return g_guides.Stage().Allowed(g_guides.Chosen()); }
+bool FgHold(const Picture::FrameGen::Grant& grant) { return g_guides.Stage().Hold(grant); }
+void FgLetGo() { g_guides.Stage().LetGo(); }
+void FgWorked() { g_guides.Stage().Worked(); }
+void FgWorks() { g_guides.Stage().Works(); }
+void FgBroke(const char* why) { g_guides.Stage().Broke(why); }
+void FgLost(const Picture::FrameGen::Grant& grant) { g_guides.Stage().Lost(grant); }
+void FgFramesAre(Picture::Size size) { g_guides.Stage().FramesAre(size); }
+bool FgHasHudless() { return Picture::Adapters::Hud::HasWay(g_title.Profile()); }
+uint32_t FgDepthFlags() { return g_guides.DepthFlags(); }
+int FgBufferFd(uint64_t* size, uint64_t* generation) { return g_guides.Images().File(size, generation); }
+bool FgTake(uint64_t after, FgFrame* out, uint64_t want) { return g_guides.Take(after, want, out, g_last_boundary.load()); }
+void FgRelease(int set) { g_guides.Release(set); }
+
+// The picture without HUD: the translator
+bool FgHudlessWanted() { return g_hud.Wanted(); }
+bool FgHudlessShaderMatch(uint64_t ps) { return g_hud.IsPass(ps); }
+bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib) { return g_hud.CopyScene(ps, ud, have, ib); }
+bool FgHudlessReplayDraw(uint64_t ps, const Picture::Adapters::Hud::DisplayTarget& target, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib,
+                         uint32_t* first_register) {
+	return g_hud.EmptyHud(ps, target, ud, have, ib, first_register);
+}
+bool FgHudlessDisplayWanted(uint64_t ps) { return g_hud.CopiesDisplay(ps); }
+bool FgHudlessDisplayCopy(const Picture::Adapters::Hud::DisplayTarget& target, std::vector<uint32_t>& ib) { return g_hud.CopyDisplay(target, ib); }
+bool FgHdrReplayWanted() { return g_hud.HdrWanted(); }
+bool FgHdrUiSnapshot(uint64_t ps, uint64_t target, uint32_t w, uint32_t h, uint32_t format, bool dcc, std::vector<uint32_t>& ib) {
+	return g_hud.SaveScene(ps, {.base = target, .size = {w, h}, .format = format, .dcc = dcc}, ib);
+}
+bool FgHdrUiBlendReplay(const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint64_t* cb_base) {
+	return (*cb_base = g_hud.EmptyHdrHud(ud, have, ib)) != 0;
+}
+bool FgHdrReplayDraw(const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib) { return g_hud.ReplaceScene(ud, have, ib); }
 
 } // namespace NativeUpscaler
