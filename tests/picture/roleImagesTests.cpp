@@ -250,9 +250,23 @@ PICTURE_TEST(RoleImagesTakenTogether) {
 	CHECK(images.Take(1, 2, &f) && f.hudless_ok && f.hudless.offset == layout.hud_base + layout.hud_bytes);
 	CHECK(f.hudless.width == 1920 && f.hudless.height == 1080 && f.hudless.pitch == 1920);
 	CHECK(!images.Take(2, 0, &f));
+	// How many in a row came without: frames that were not taken say nothing, one with a picture begins anew, and so does another buffer.
+	CHECK(images.WithoutPicture() == 0);
+	for (uint64_t frame = 3; frame < 6; frame++) {
+		Ready(images.sets, frame);
+		images.sets.Release(f.set);
+		CHECK(images.Take(frame - 1, frame, &f) && images.WithoutPicture() == frame - 2 && !images.Take(frame, frame, &f));
+	}
+	images.sets.Release(f.set);
+	images.Close();
+	images.Free();
+	CHECK(images.Make(PictureTests::kAsk) && images.WithoutPicture() == 0);
 }
 
 PICTURE_TEST(RoleImagesWithoutPictures) {
 	PictureTests::GuideWorld world({.render = {1920, 1080}, .lines = 720, .sets = kSets, .planes = 2});
 	CHECK(world.images.Ready() && !world.images.HasPictures());
+	GuideFrame f;
+	Ready(world.images.sets, 1);
+	CHECK(world.images.Take(0, 1, &f) && world.images.WithoutPicture() == 0); // (none was to come)
 }

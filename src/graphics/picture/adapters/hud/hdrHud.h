@@ -53,6 +53,7 @@ public:
 	// Before a draw of the last pass (Hudless::IsComposite).
 	bool ReplaceScene(const TitleProfile& title, const uint32_t* ud, uint32_t have, Gpu::Words& out);
 
+	[[nodiscard]] bool HudPassSeen() const { return hud_passes_.Seen(Pass::HudBlend); } // any thread
 	[[nodiscard]] Gpu::LateBuffer::Phase CopyState() const { return buffer_.State(); }
 	// Whoever gives the guide buffer back does the same with this one, first: no frame has guides then, so nothing here refers to the copy.
 	[[nodiscard]] Gpu::LateBuffer& Copy() { return buffer_; }

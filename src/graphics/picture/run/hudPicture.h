@@ -1,16 +1,20 @@
 // Frame generation's picture without the HUD, made by commands added inside the game's frame: which way there is now (adapters/hud/ways.h explains them),
 // and its steps.
 //
-// RECORD alone, on the graphics ring, without a lock: adapters/hud/ has its own. While a step holds one of the guide buffer's Uses that buffer is not
+// RECORD alone but for Miss, on the graphics ring, without a lock: adapters/hud/ has its own. While a step holds one of the guide buffer's Uses that buffer is not
 // freed. The steps add commands to `out` and say true, or add nothing; the translator puts barriers round them and the title's registers back.
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <cstdint>
 
 #include "graphics/picture/adapters/hud/displayTarget.h"
 #include "graphics/picture/adapters/hud/hdrHud.h"
 #include "graphics/picture/adapters/hud/hudless.h"
 #include "graphics/picture/adapters/hud/ways.h"
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/control/frameGenStatus.h"
 #include "graphics/picture/gpu/emit.h"
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/gpu/lateBuffer.h"
@@ -27,8 +31,9 @@ public:
 	HudPicture(const HudPicture&)            = delete;
 	HudPicture& operator=(const HudPicture&) = delete;
 
-	// Any thread: HdrHud's copy got no memory. (Not after a stop: that closes it.)
-	[[nodiscard]] bool CopyRefused() const { return hdr_.CopyState() == Gpu::LateBuffer::Phase::Failed; }
+	// Any thread: why the generated frames come without the picture though the title has a way to it. When its passes turn out not to be known the log says once
+	// which were met.
+	[[nodiscard]] Control::HudMiss Miss();
 
 	[[nodiscard]] bool Wanted() const; // now, for any way
 	bool               IsPass(uint64_t shader); // the title's pass that draws the scene into the display, of the output it has now
@@ -51,6 +56,13 @@ public:
 	bool               ReplaceScene(const uint32_t* ud, uint32_t have, Gpu::Words& out);
 
 private:
+	// So many frames in a row without a picture, before the first with one: the game's last pass draws into the display in every frame, but a HUD can be off
+	// for long, as in a film at the start.
+	static constexpr uint32_t kNoLastPass = 240, kNoHudPass = 9000;
+
+	[[nodiscard]] Adapters::Hud::Ways WaysNow() const;
+	bool                              Made(bool added); // a picture's copy was added to the commands; `added` again
+	void                              LogUnknown(uint32_t frames);
 	// The ways there are now, none while frame generation does not want the picture. While it is there, so is the buffer the picture goes to.
 	struct Now {
 		explicit Now(const HudPicture& of);
@@ -63,6 +75,10 @@ private:
 	const Guides&          guides_;
 	Adapters::Hud::Hudless copies_;
 	Adapters::Hud::HdrHud  hdr_;
+
+	std::array<std::atomic<bool>, 2> made_ {};             // in SDR, in HDR: there has been one, so the passes are the profile's
+	std::atomic<uint64_t>            display_shader_ {0};  // the pixel shader of the last draw into a display buffer
+	std::array<std::atomic<bool>, 2> told_unknown_ {};     // the same two
 };
 
 } // namespace Picture::Run

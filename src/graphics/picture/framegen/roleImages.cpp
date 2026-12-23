@@ -161,6 +161,7 @@ bool RoleImages::Make(const GuideAsk& ask) {
 	if (was != Gpu::LateBuffer::Phase::None && was != Gpu::LateBuffer::Phase::Failed) return Ready();
 	layout_ = LayOutGuides(ask);
 	has_pictures_.store(layout_.hud_bytes != 0);
+	without_picture_.store(0);
 	if (!buffer_.Make(layout_.total)) {
 		LogJson("{\"event\":\"error\",\"what\":\"frame generation guide buffer\"}");
 		return false;
@@ -196,6 +197,11 @@ bool RoleImages::Take(uint64_t after, uint64_t want, GuideFrame* out) {
 	const auto picture = pictures.Of(out->seq);
 	out->hudless_ok    = picture.has_value();
 	if (picture) out->hudless = {layout_.PictureAt(picture->index), picture->size.w, picture->size.h, picture->size.w};
+	if (picture || !HasPictures()) {
+		without_picture_.store(0, std::memory_order_relaxed);
+	} else {
+		without_picture_.fetch_add(1, std::memory_order_relaxed);
+	}
 	return true;
 }
 

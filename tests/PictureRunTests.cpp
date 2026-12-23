@@ -40,6 +40,7 @@
 #include "graphics/picture/upscale/upscalers.h"
 #include "picture/check.h"
 #include "picture/fakeKfd.h"
+#include "picture/fakeShaders.h"
 #include "picture/meanwhile.h"
 
 using namespace Picture;
@@ -525,6 +526,69 @@ PICTURE_TEST(RunGivesWay) {
 	CHECK(unguarded.upscaler.Session().Running());
 	unguarded.upscaler.AskStop();
 	CHECK(Soon([&] { return unguarded.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
+}
+
+// The profile's passes are not the ones that this version of the game draws with, so no frame has a picture without HUD: the player reads it, and the log names
+// the pass that was met. Not of a game that has had one, nor soon of one whose last pass is known: its HUD may be off for a while.
+PICTURE_TEST(RunTellsOfAnUnknownHud) {
+	constexpr uint64_t kSdr = 0xff9ad6962ce37a33, kHdrLast = 0x7012ebb0c0343d64, kHudBlend = 0xb5196ef797c3effc, kOther = 0xabc;
+	struct Case {
+		bool                  hdr;
+		std::vector<uint64_t> drawn;      // the pixel shaders of its draws into the display, by their hash
+		uint32_t              told_after; // frames; 0: never
+		bool                  picture = false; // one frame has had one
+	};
+	const Case cases[] = {{false, {kOther}, 240}, {true, {kOther}, 240}, {true, {kHdrLast, kOther}, 9000}, {true, {kHdrLast, kHudBlend}, 240}, {false, {kSdr, kOther}, 240},
+	                      {false, {kSdr}, 0, true}, {true, {kOther}, 0, true}};
+	for (const Case& c: cases) {
+		auto& run = NewRun({{"KYTY_UPSCALE_PRESET", ""}});
+		run.title.ReadCalibration();
+		run.title.ToldHdr(c.hdr);
+		auto& stage  = run.guides.Stage();
+		auto& images = run.guides.Images();
+		run.changes.SetFrameGen(FrameGenMode::Fsr3);
+		CHECK(Soon([&] { (void)stage.GuidesFor({3840, 2160}); return stage.Runs(); }) && run.hud.Wanted());
+		const PictureTests::LogLines log;
+		std::vector<uint32_t>        words;
+		uint64_t                     frame = 0;
+		const auto                   play  = [&](uint32_t frames) { // with the draws of each
+			for (uint32_t i = 0; i < frames; i++) {
+				const int set = images.sets.Reserve(++frame);
+				images.sets.Record({.seq = frame, .set = set}, {});
+				images.sets.Complete(set);
+				for (size_t n = 0; n < c.drawn.size(); n++) {
+					const uint64_t shader = PictureTests::FakeShader(static_cast<unsigned>(n), c.drawn[n]);
+					(void)run.hud.CopyScene(shader, nullptr, 0, words);
+					(void)run.hud.IsPass(shader);
+					(void)run.hud.SaveScene(shader, {.base = 0x730000000, .size = {3840, 2160}, .format = 7}, words);
+				}
+				FrameGen::GuideFrame guides;
+				CHECK(run.guides.Take(0, frame, &guides, frame));
+				run.guides.Release(guides.set);
+			}
+		};
+		using Control::HudMiss;
+		if (c.picture) {
+			play(1);
+			CHECK(run.hud.CopyDisplay({.base = 0x740000000, .width = 3840, .height = 2160, .tile = 27, .format = Adapters::Hud::kChannelLayout8888}, words));
+		}
+		play(c.told_after != 0 ? c.told_after - 1 : 10000);
+		CHECK(run.hud.Miss() == HudMiss::None && !log.Any("hudless_unknown"));
+		if (c.told_after == 0) {
+			run.changes.SetFrameGen(FrameGenMode::Off); // (its stage's thread goes on, and would tell of itself in another test)
+			continue;
+		}
+		play(1);
+		CHECK(run.hud.Miss() == HudMiss::NotKnown && run.hud.Miss() == HudMiss::NotKnown);
+		CHECK(log.Any(c.drawn.back() == kOther ? "\"display_pass\":\"0x0000000000000abc\"" : "\"display_pass\":\"0xb5196ef797c3effc\""));
+		CHECK(log.Any(c.hdr ? "\"hdr\":1" : "\"hdr\":0") && log.Any(c.drawn.front() == kOther ? "\"last_pass_seen\":0" : "\"last_pass_seen\":1"));
+		std::this_thread::sleep_for(std::chrono::milliseconds(600)); // (a tick does something every half second)
+		run.notices.Tick();
+		const auto all = Control::RunningFallbacks().All();
+		CHECK(std::any_of(all.begin(), all.end(), [](const auto& f) { return f.row == "framegen_hud" && f.why.find("this version of the game") == 0; }));
+		run.changes.SetFrameGen(FrameGenMode::Off);
+		CHECK(run.hud.Miss() == HudMiss::None);
+	}
 }
 
 // PPSA26344's margins (ip-s0-rmbk2-025733): with the upscaler 87 MiB are available, without it and with the game's own memory still lent 247, which is less than the

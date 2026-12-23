@@ -28,9 +28,11 @@ FrameGenRows FrameGenShortfalls(const Picture::FrameGen::Machine& now, const std
 	return rows;
 }
 
-std::optional<Shortfall> HudWithTheScene(bool no_memory_for_the_copy) {
-	if (!no_memory_for_the_copy) return std::nullopt;
-	return Shortfall {.asked = "", .running = "The HUD can move with the scene in generated frames", .why = "there was not enough memory to keep it apart"};
+std::optional<Shortfall> HudWithTheScene(HudMiss miss) {
+	if (miss == HudMiss::None) return std::nullopt;
+	return Shortfall {.asked   = "",
+	                  .running = "The HUD can move with the scene in generated frames",
+	                  .why     = miss == HudMiss::NoMemory ? "there was not enough memory to keep it apart" : "this version of the game draws it in a way Kyty doesn't know"};
 }
 
 } // namespace Picture::Control

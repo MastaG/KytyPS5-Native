@@ -127,6 +127,8 @@ public:
 
 	// GuideSets::Take, with the frame's picture without HUD if there is one.
 	bool Take(uint64_t after, uint64_t want, GuideFrame* out);
+	// Any thread: how many frames in a row were taken without one, of this buffer, where one could have been.
+	[[nodiscard]] uint32_t WithoutPicture() const { return without_picture_.load(std::memory_order_relaxed); }
 
 	// The thread that makes and gives back. Make: whether there is one now.
 	bool Make(const GuideAsk& ask);
@@ -145,6 +147,7 @@ public:
 private:
 	GuideLayout       layout_ {}; // written while there is no buffer
 	std::atomic<bool> has_pictures_ {false};
+	std::atomic<uint32_t> without_picture_ {0};
 	Gpu::LateBuffer   buffer_;
 };
 
