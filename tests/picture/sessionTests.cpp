@@ -104,6 +104,7 @@ PICTURE_TEST(RunFailsToStart) {
 	CHECK(!f.Start(refuses) && Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Link() == nullptr);
 	CHECK(Notes::The().Take() == "hlx_start_failed, join" && Why() == "layout_status");
 	CHECK(g_last_line == "{\"event\":\"hlx_start_failed\",\"why\":\"layout_status\",\"errno\":0,\"status\":1,\"connect_ms\":0,\"layout_ms\":0,\"limit_ms\":40000}");
+	CHECK(!f.session.Now().no_room); // (a refusal alone says nothing of memory)
 	CHECK(!f.session.Start(Always(Network::Fsr31), [] { return true; })); // the same choice is not tried again
 	f.session.RefuseForMemory();
 	CHECK(f.session.Now().no_room);

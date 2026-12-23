@@ -79,6 +79,7 @@ PICTURE_TEST(StatusOfTheRun) {
 		CHECK(Is(with([](auto& f) { f.start_failed = true; }), instead, "could not start"));
 		CHECK(Is(with([](auto& f) { f.start_failed = f.gpu_stuck = f.files_missing = true; }), instead, "Restart the game"));
 		CHECK(Is(with([](auto& f) { f.frame_failed = f.gpu_stuck = true; }), instead, "stopped by itself")); // (this run's own end)
+		CHECK(!Is(with([](auto& f) { f.gpu_stuck = true; }), instead, "Restart the game")); // (nothing has been refused yet)
 	}
 }
 
