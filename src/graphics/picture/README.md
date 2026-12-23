@@ -20,8 +20,16 @@ A generator that needs Vulkan or a vendor's SDK is a folder of its own under `fr
 over a made-up Vulkan device and a stand-in for MAKO FG's program (`tests/generators/`).
 Frame generation is one object, `framegen/stage`: it owns what it is doing (the table in `stageState.h`, from which the menu's rows, the overlay
 and whether frames are copied for it follow), asks for all its memory before any of it is taken, and gives all of it back when it pauses.
-What the presenter shows when is decided in `framegen/` too (`dynamicCadence`; at 2x `realFramePace` with VRR and `slotPace` at a fixed refresh rate; `doubleCadence`, `pairs`; counted and logged by `shownCounts` and `paceLog`); it is
-carried out in `presentation/window/frameGen*`, on the presenter's queue and swapchain. `dumpNumber` and `fidelityFxBytes` serve both generators.
+When a picture is shown is decided in two places. `shownCounts` and `paceLog` count and log what came of it. (`dumpNumber` and `fidelityFxBytes` serve both
+generators.)
+
+- `framegen/` has the rules that need only times and counts: which picture a vblank shows (`dynamicCadence`, `pairs`), when the real frame follows at 2x
+  (`realFramePace` with VRR, `slotPace` at a fixed refresh rate, `doubleCadence`), and which frame is late (`lateFrame`).
+- `presentation/window/` shows the pictures and has the rules about those that wait. `frameGenPresenter`: which cadence takes the flip. `frameGenSlots`: how many
+  wait at a fixed refresh rate, and which goes when there are too many. `frameGenDynamic`: how long the pictures are held back for the GPU, and which is
+  left out. `frameGenFixed`: whether a flip too close to the last gets a generated picture at all. The loop with the vblanks is in
+  `presentation/videoOut.cpp`.
+
 `framegen/mako` is MAKO FG by Eugenio Segala: its terms, and what Kyty takes from it, are in `generator.h` there.
 
 An include points to its own or a lower layer. The lower layers know no game, menu, file or setting: what they need arrives as an argument, or through one struct
@@ -35,9 +43,64 @@ the player is told). The rest of Kyty is reached through `emulator.h` alone, and
 `native_gpu/nativeUpscaler.cpp` fills the one and answers the others with the one `GameRun` there is; `nativeUpscalerOff.cpp` answers in a build without the
 upscaler. `native_gpu/nativeUpscaler.h` is all five under their former name.
 
-The way of a frame through `adapters/`: a pass or a packet of the game's gives a `CapturedFrame`; `frameFit` says whether its images fit the upscaler's,
-`writerChoice` who writes the picture, and `frameCommands` puts the work into the game's commands. `pssr/` and `composite/` (the upscaler at the game's last
-pass) hold what only those two ways need. `passFilter` tells the scanner which passes have to be seen at all.
+## The way of one frame
+
+From the game's packet to the screen, with an upscaler and frame generation. Each step has its thread (see Threads) and its files. Paths beside this folder begin
+with `native_gpu/`, `guest_gpu/` or `presentation/`.
+
+1. RECORD, `native_gpu/nativePm4.cpp`. The game has submitted a command buffer, and Kyty translates it. At each pass or packet that could matter it asks
+   `run/record.h`; `native_gpu/nativeUpscaler.cpp` passes the question to the run's objects. A buffer that runs as the game wrote it is only scanned, and
+   `adapters/passFilter` says which passes the scan has to stop at (`run/scanHooks.cpp`).
+2. RECORD, `run/taaRoute.cpp` or `run/pssrRoute.cpp`. This is the game's own upscaling: its TAA, or a PSSR packet. `adapters/taa/` or `adapters/pssr/` reads its
+   images and numbers into a `CapturedFrame`. A game's own FSR 3 is read before, by the game's thread that submits its jobs (`run/start.h`, `run/fsr3Capture.cpp`).
+3. The same thread, `adapters/liveCheck`. The first 60 frames are only compared with the title's profile. Until they have passed the game's picture stays.
+4. RECORD, `run/frames.cpp`, the frames' lock held. The commands get to the pass that the frame waits for. `frameFit` says whether its images fit the
+   upscaler's, `writerChoice` who writes the picture. An upscaler starts here when there is none, on a thread of its own. Where it works at the game's last pass
+   (`adapters/composite/`), the frame is handed on to that pass (`run/compositeRoute.cpp`).
+5. RECORD, `adapters/frameCommands` and `adapters/guideCopy`. Words go into the game's commands: copies of the images for the upscaler, copies of depth and
+   motion for frame generation (the guides), an end mark, a gate, and the copy of the picture back. `run/inFlight.cpp` hands the frame to the frame worker.
+   The commands after the gate stay with the CPU until it opens (`native_gpu/nativeShadow.cpp`).
+6. MARK, `native_gpu/nativeShadow.cpp`. The GPU has passed the end mark: the copies are made. `run/marks.h` tells the frame worker.
+7. The frame worker's thread, `upscale/frameWorker.cpp` with `run/inFlight.cpp`. It says that the frame's guides are made (`framegen/roleImages`). It sends the
+   frame's numbers over a socket (`upscale/helperLink`) to the server, a helper program or Kyty's own FSR 3.1 on a thread in this process (`upscale/fsr31/`),
+   waits for the answer and opens the gate.
+8. The GPU copies the picture to where the game's own upscaler would have written it. The game's later passes work on it as always, the HUD among them. RECORD
+   can have added a copy of the picture without HUD (`run/hudPicture.cpp`).
+9. The flip. RECORD has noted which frame drew each display buffer, MARK which frame came before the flip. `run/flipPairing.cpp` says from both whose picture the
+   flip shows; with KYTY_FRAME_LEDGER=2 `ledger/flipLedger` does (`native_gpu/frameLedgerHooks.cpp`).
+10. Kyty's own GPU thread, `guest_gpu/graphicsRun.cpp`, asks that in `presentation/videoOut.cpp`. It copies the display buffer into a frame of the presenter's
+    and writes the frame's number on it.
+11. PRESENT, `presentation/videoOut.cpp`. At a vblank it takes the flip. `presentation/window/frameGenPresenter.cpp` asks the stage (`run/present.h`,
+    `framegen/stage`) whether frame generation may run. If not, the frame is shown as it is: step 13.
+12. PRESENT, `presentation/window/frameGenFixed.cpp` or `frameGenDynamic.cpp`. The generator (`framegen/fsr3/`, `framegen/mako/`) takes the frame's guides and
+    makes a picture between it and its neighbour. The pacing (above) gives both their time.
+13. PRESENT, `presentation/window/swapchain.cpp`. The filter, the overlay and the menu are drawn over the picture, and it goes to the display.
+
+## Add a game
+
+A game is added with a file of facts and no code. `beta/title-profiles/README.md` names every field, the tools that find them, and what goes without each. What only
+code could say of a game is a feature that is missing: other games will need it.
+
+1. `python3 -I tools/upscaler-scan/kyty-upscaler-scan scan <game>` writes the file. For an FSR 3 that it knows the file is complete.
+2. A TAA of its own needs these first: `runtime.adapter` `taa_static_v1`; under `runtime.taa` `shader_hash`, `color`, `motion`, `output`; and in
+   `constants.buffers` or `constants.tables` where its jitter may be. Leave the rest out: Kyty measures it, and takes the depth the game drew last.
+3. Start the game with `KYTY_UPSCALER_PROFILE=<file>`, `KYTY_NATIVE_UPSCALER_LOG=<log>` and an upscaler chosen, and play in 3D. These lines (`"event":`) come in
+   this order; the first that is missing says where to look:
+   - `profile` with `"usable":1`. A line `profile_fields` before it names fields that nobody understood. With `"usable":0` a field is missing that the table
+     calls *needed*; `profile_fields` then also names good ones, for the reading stopped at the missing one.
+   - `fingerprint` with `"ok":1`: the TAA, or the game's FSR 3, has run. No such line for a TAA: the hash is not of a pass that runs
+     (`KYTY_NATIVE_UPSCALER_LOG_SHADERS=1` logs those that do).
+   - `runtime_check` with `"verified":1`, after 60 good frames. `"rejected"` names the image that could not be read, or whose format is not the one in
+     `taa.formats`: give those, or a wrong path that leads to some other image passes. For the depth `taa_depth` lists the buffers there were.
+   - `taa_calibration` with `"how":"measured"`, for `taa_static_v1`. Until then the game keeps its TAA, though the check has passed.
+   - `hlx_first_frame`: the upscaler has made the first picture, whichever it is.
+4. Put the file into `beta/title-profiles/`, named `<title id>-<version>-<first 12 digits of the sha256>.json`. `picture_tests` reads every file there: it can be
+   used, no field is without effect, its name is right (`tests/picture/shippedProfileTests.cpp`).
+5. A way that no shipped title goes yet gets a golden case. Take the one nearest in `tests/PictureGoldenTests.cpp` (`taa_calibrating` for a file as in 2), give it
+   the title and the file, run `picture_golden_tests --write <case>` and read what it wrote. The test puts the images where the file says they are: it shows the
+   way through Kyty, not that the paths are right. That only the running game shows.
+
+## Rules and threads
 
 Rules, checked by `picture_rules_tests` (what still breaks them is listed in `tests/picture-rules-known.txt`, and that list only shrinks):
 
@@ -60,7 +123,7 @@ thread (`framegen/errands.h`), and until it is over the game's frames are shown 
   whole queue), for only that says when they are free. (It also waits for a GPU that is more than three frames behind it.)
 - The answer of MAKO FG's program to each frame: 100 ms at most. After three late ones with no generated frame answered in time between them it asks no
   more (`mako/program.cpp`); a program that is late only now and then costs that each time. A frame that the program has promised and never makes holds
-  PRESENT's queue for 3.5 s (`mako/programLink.cpp`).
+  PRESENT's queue for 3.5 s (`mako/programLink.cpp`), and PRESENT with it, for it waits for a GPU that is more than three frames behind.
 - When it makes MAKO FG's generator it asks the file system whether the program, or the model, is there (`MakoModel::HostPath`, `ModelFolder`). It opens no file.
 - The diagnostics, dumps and the pacing log, write their files on it.
 

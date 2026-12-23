@@ -57,7 +57,8 @@ it also asks that each field has its line below.
    `taa.constants` the buffers that may hold the jitter. Kyty measures the rest in about a minute of play and keeps it beside the profile.
 4. Name the file in the game's env file: `KYTY_UPSCALER_PROFILE=<file>`. With `KYTY_NATIVE_UPSCALER_LOG=<file>` the log shows `"event":"profile"` with
    `"usable":1`, or why not; `profile_fields` when a field was not understood; and `runtime_check` with `"verified":1` after 60 frames that are what the
-   profile says. Only then is anything replaced.
+   profile says. Only then is anything replaced; with `taa_static_v1` not before `taa_calibration` says `"how":"measured"` as well.
+   (The first of these lines that is missing says where to look: `src/graphics/picture/README.md`, "Add a game".)
 5. To ship it: the file name from the table above, `schema_version` of this Kyty, no name of the game, and `picture_tests`, which reads every file here.
 
 "Read by" is Kyty (`src/graphics/picture`) unless it says otherwise.
