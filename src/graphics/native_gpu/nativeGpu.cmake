@@ -419,6 +419,7 @@ if(LINUX)
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/memoryNeed.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeSafeForms.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerStamp.cpp"

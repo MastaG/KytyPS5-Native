@@ -1,11 +1,15 @@
 // What a pass that nobody wants costs RECORD, the thread that scans or translates a game's commands: of a frame's thousands of passes nearly all are such.
 // Counted, for passes with more than a thousand different shaders, while each of Kyty's ways is on: no lock, no memory, no look at the shader's code or at
 // other guest memory. The instructions of all that is asked at a pass are counted too, with a bound far above what it takes, which one more search in a
-// table behind a lock or a copy of the profile goes over; they are printed.
+// table behind a lock or a copy of the profile goes over; they are printed. The same for the scan of a whole buffer that nobody wants anything of, and of
+// one with nothing in it: some games submit a hundred short ones a frame, and what a scan sets up comes with each.
 //   picture_cost_tests            every way
 //   picture_cost_tests <way>      this one
 #include "PictureGoldenHarness.h"
 
+#include <bitset>
+#include <functional>
+#include <initializer_list>
 #include <new>
 
 #include <signal.h>
@@ -120,6 +124,65 @@ void Translated(const Pass& p) {
 	g_answers += NU::FgHudlessDisplayWanted(p.shader) ? 1 : 0;
 }
 
+// ---- The buffers ----
+namespace SF = Libs::Graphics::NativeGpu::SafeForms;
+constexpr unsigned kBuffers = 200, kSteppedBuffers = 4;
+constexpr uint32_t Pkt(uint32_t op, uint32_t body, bool compute = false) { return (3u << 30u) | ((body - 1u) << 16u) | (op << 8u) | (compute ? 2u : 0u); }
+std::vector<uint32_t> EmptyBuffer() { return {Pkt(0x10, 1), 0}; } // (a NOP)
+std::vector<uint32_t> UnwantedBuffer(const std::vector<Pass>& passes) { // some 1,500 dwords
+	std::vector<uint32_t> w;
+	const auto            put = [&w](std::initializer_list<uint32_t> v) { w.insert(w.end(), v); };
+	for (unsigned i = 0; w.size() < 1500; i++) {
+		const Pass&    p  = passes[i];
+		const uint32_t lo = static_cast<uint32_t>(p.shader >> 8u), hi = static_cast<uint32_t>(p.shader >> 40u);
+		put({Pkt(0x76, 3, p.dispatch), p.dispatch ? 0x20Cu : 0x008u, lo, hi});              // its shader
+		put({Pkt(0x76, 5, p.dispatch), p.dispatch ? 0x240u : 0x00Cu, i, 2, 3, 4});          // user data
+		if (p.dispatch) {
+			put({Pkt(0x15, 4, true), 8, 8, 1, 0x41});
+			continue;
+		}
+		put({Pkt(0x69, 2), 0x318, static_cast<uint32_t>(p.targets[0] >> 8u)}); // CB_COLOR0_BASE
+		put({Pkt(0x69, 3), 0x203, 7, i});                                       // registers that nobody keeps
+		put({Pkt(0x2D, 2), 6, 2});                                              // DRAW_INDEX_AUTO
+	}
+	return w;
+}
+// One buffer from the question what to look for to its plan, as nativeShadow.cpp and nativeScanShadow.h do it. `hooks`: false for a game without a profile,
+// where nothing is asked at a pass.
+class Scanner {
+public:
+	Scanner() {
+		for (const uint32_t at: {0x008u, 0x009u, 0x20Cu, 0x20Du}) sh_.set(at);
+		for (uint32_t i = 0; i < 16; i++) sh_.set(0x00Cu + i).set(0x240u + i);
+		for (uint32_t i = 0; i < 8; i++) context_.set(0x318u + 0xFu * i).set(0x31Cu + 0xFu * i).set(0x390u + i);
+	}
+	void Scan(const std::vector<uint32_t>& buffer, uint32_t also, bool hooks) {
+		const uint32_t mask = NU::PassthroughHookMask() | also;
+		const std::function<uint32_t(const SF::HookQuery&)> hook = [mask](const SF::HookQuery& q) {
+			if ((mask & NU::kPtHookDepth) != 0) NU::PassthroughDepthNote(q.dispatch, q.shader, q.regs->ctx.data(), q.regs->sh.data());
+			if ((mask & NU::kPtHookShader) != 0 && NU::PassthroughHookShader(q.shader) != NU::kPtShaderNone) return SF::kHookCut;
+			if ((mask & NU::kPtHookPacket) != 0 && q.dispatch && NU::PassthroughHookPacket(q.va)) return SF::kHookCut;
+			return (mask & NU::kPtHookDisplay) != 0 && !q.dispatch ? NU::PassthroughHookDisplayBits(q.cb) : 0u;
+		};
+		SF::Options opt;
+		opt.plan          = true;
+		opt.kyty_features = true;
+		opt.kept_last     = true;
+		opt.keep_ctx      = &context_;
+		opt.keep_sh       = &sh_;
+		opt.view          = [](uint64_t va, uint64_t) { return reinterpret_cast<const uint32_t*>(va); };
+		if (hooks) opt.hook_cut = &hook, opt.hook_regs = &registers_;
+		(void)scan_.Begin(reinterpret_cast<uint64_t>(buffer.data()), static_cast<uint32_t>(buffer.size()), std::move(opt));
+		const auto& plan = scan_.Result().plan;
+		g_answers += plan.items.size() != 1 || plan.refuse != SF::Refuse::None ? 1 : 0; // (all of it runs as the game wrote it, in one stretch)
+	}
+
+private:
+	SF::BufferScan    scan_;
+	SF::HookRegs      registers_;
+	std::bitset<1024> context_, sh_;
+};
+
 // ---- The ways ----
 struct Way {
 	const char* name;
@@ -151,6 +214,36 @@ constexpr Way         kWays[]     = {
 	::execl("/proc/self/exe", "picture_cost_tests", "--run", way.name, nullptr);
 	Die("cannot start this program again");
 }
+// `body` does the same `times` times, or `stepped` times for the instructions; each may take `bound` of them, and all together `locks`.
+template <class F>
+bool Costs(const char* way, const char* what, const F& body, unsigned times, unsigned stepped, uint32_t bound, uint64_t locks) {
+	const uint64_t answers = g_answers;
+	g_count                = {.on = true};
+	body(times);
+	g_count.on       = false;
+	const Counted at = g_count;
+	struct sigaction trap {}, before {};
+	trap.sa_sigaction = OnTrap;
+	trap.sa_flags     = SA_SIGINFO | SA_NODEFER;
+	::sigaction(SIGTRAP, &trap, &before);
+	StepsBegin();
+	body(stepped);
+	StepsEnd();
+	::sigaction(SIGTRAP, &before, nullptr);
+	const uint64_t each    = g_count.instructions / stepped;
+	const bool     nothing = at.locks <= locks && at.allocations == 0 && at.hashes == 0 && at.reads == 0;
+#if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+	const bool short_enough = each <= bound;
+#else
+	const bool short_enough = true;
+#endif
+	std::printf("%-18s %-22s %5llu instructions (at most %u); of %u: %llu locks, %llu allocations, %llu hashes, %llu reads%s%s%s\n", way, what,
+	            static_cast<unsigned long long>(each), bound, times, static_cast<unsigned long long>(at.locks), static_cast<unsigned long long>(at.allocations),
+	            static_cast<unsigned long long>(at.hashes), static_cast<unsigned long long>(at.reads), nothing ? "" : "   FAILED: what nobody wants takes none",
+	            g_answers == answers ? "" : "   FAILED: something was wanted", short_enough ? "" : "   FAILED: too long");
+	return nothing && short_enough && g_answers == answers;
+}
+
 int Run(const Way& way) {
 	g_title_id = std::string(way.profile, 9);
 	g_pro_mode = way.pro;
@@ -167,40 +260,27 @@ int Run(const Way& way) {
 	(void)NU::Enabled();
 	if (way.framegen) Inside::GuidesAreUp();
 	const auto     passes = Passes();
-	const uint32_t mask   = NU::PassthroughHookMask() | (way.framegen ? static_cast<uint32_t>(NU::kPtHookDisplay) : 0u);
-	const auto     all    = [&](bool scan, unsigned most = kPasses) {
-        for (unsigned i = 0; i < most; i++) scan ? Scanned(passes[i], mask) : Translated(passes[i]);
+	const uint32_t also   = way.framegen ? static_cast<uint32_t>(NU::kPtHookDisplay) : 0u, mask = NU::PassthroughHookMask() | also;
+	const auto     scan   = [&](unsigned n) {
+        for (unsigned i = 0; i < n; i++) Scanned(passes[i], mask);
 	};
-	all(true), all(false); // (each shader is looked at once)
-	bool good = true;
-	for (const bool scan: {true, false}) {
-		const uint64_t answers = g_answers;
-		g_count                = {.on = true};
-		all(scan);
-		g_count.on       = false;
-		const Counted at = g_count;
-		struct sigaction trap {}, before {};
-		trap.sa_sigaction = OnTrap;
-		trap.sa_flags     = SA_SIGINFO | SA_NODEFER;
-		::sigaction(SIGTRAP, &trap, &before);
-		StepsBegin();
-		all(scan, kStepped);
-		StepsEnd();
-		::sigaction(SIGTRAP, &before, nullptr);
-		const uint64_t each  = g_count.instructions / kStepped;
-		const uint32_t bound = scan ? way.scan_bound : way.translator_bound;
-		const bool     free = at.locks <= way.locks && at.allocations == 0 && at.hashes == 0 && at.reads == 0 && g_answers == answers;
-#if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
-		const bool short_enough = each <= bound;
-#else
-		const bool short_enough = true;
-#endif
-		std::printf("%-18s %-10s %4llu instructions a pass (at most %u); %llu locks, %llu allocations, %llu hashes, %llu reads%s%s\n", way.name,
-		            scan ? "scan" : "translator", static_cast<unsigned long long>(each), bound, static_cast<unsigned long long>(at.locks),
-		            static_cast<unsigned long long>(at.allocations), static_cast<unsigned long long>(at.hashes), static_cast<unsigned long long>(at.reads),
-		            free ? "" : g_answers == answers ? "   FAILED: a pass that nobody wants takes none" : "   FAILED: a pass was wanted", short_enough ? "" : "   FAILED: too long");
-		good = good && free && short_enough;
-	}
+	const auto translate = [&](unsigned n) {
+        for (unsigned i = 0; i < n; i++) Translated(passes[i]);
+	};
+	Scanner    scanner;
+	const auto empty = EmptyBuffer(), unwanted = UnwantedBuffer(passes);
+	const auto buffers = [&](const std::vector<uint32_t>& buffer, bool hooks) {
+		return [&scanner, &buffer, also, hooks](unsigned n) {
+			for (unsigned i = 0; i < n; i++) scanner.Scan(buffer, also, hooks);
+		};
+	};
+	scan(kPasses), translate(kPasses); // (each shader is looked at once, and the scanner has its storage)
+	buffers(unwanted, true)(2), buffers(unwanted, false)(2);
+	bool good = Costs(way.name, "a pass, scanned", scan, kPasses, kStepped, way.scan_bound, way.locks);
+	good      = Costs(way.name, "a pass, translated", translate, kPasses, kStepped, way.translator_bound, way.locks) && good;
+	good      = Costs(way.name, "an empty buffer", buffers(empty, true), kBuffers, kSteppedBuffers, 3000, 0) && good;
+	good      = Costs(way.name, "a buffer", buffers(unwanted, true), kBuffers, kSteppedBuffers, 200000, way.locks) && good;
+	good      = Costs(way.name, "a buffer, nothing on", buffers(unwanted, false), kBuffers, kSteppedBuffers, 130000, 0) && good;
 	std::fflush(stdout);
 	return good ? 0 : 1;
 }
