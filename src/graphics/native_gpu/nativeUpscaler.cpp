@@ -99,6 +99,7 @@ using ReadCacheScope = Picture::Gpu::Prefetch;
 using ReadBlock      = Picture::Gpu::Prefetch::Block;
 namespace Prospero = Libs::Graphics::Prospero;
 namespace Memory   = Picture::Memory;
+namespace MotionReconstruct = Picture::Gpu::MotionReconstruct;
 bool CalibratedHlxFlags(uint32_t* flags); // (taa_static_v1 calibration; defined with it)
 bool CompositeRouteWanted();               // (the startup-preset composite route; defined with TakeComposite's helpers)
 bool Ppsa38500TemporalWanted();                  // (KYTY_PPSA38500_TEMPORAL; defined with TakeComposite's helpers)
@@ -5375,7 +5376,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 		uint64_t       at   = 0;
 		const uint32_t mw = s.res[kColor].t.Width5() + 1u, mh = s.res[kColor].t.Height5() + 1u;
 		if (ReadPath(ud, ud_have, path, mask.t.fields, 32, &at) &&
-		    Temporal::Ppsa38500MaskView(mask.t, s.res[kColor].t, s.res[kDepth].t, s.res[kMotion].t, s.res[kOutput].t, mw, mh)) {
+		    Temporal::ReactiveMaskView(mask.t, s.res[kColor].t, s.res[kDepth].t, s.res[kMotion].t, s.res[kOutput].t, {mw, mh})) {
 			mask.handle  = at;
 			mask.present = true;
 		} else {
@@ -5529,7 +5530,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 		// (KYTY_PPSA38500_TEMPORAL, David's 68c0ce0f5) Exactly the four images the route expects and a usable jitter / motion scale,
 		// or the title's TAA runs this frame.
 		if (!calibrated || !Temporal::ValidOffsets(jx, jy, mvx, mvy) ||
-		    !Temporal::Ppsa38500Views(s.res[kColor].t, s.res[kDepth].t, s.res[kMotion].t, s.res[kOutput].t, rw, rh)) {
+		    !Temporal::ExactViews({71, 22, 29, 71}, s.res[kColor].t, s.res[kDepth].t, s.res[kMotion].t, s.res[kOutput].t, {rw, rh})) {
 			static std::atomic<unsigned> told {0};
 			if (told.fetch_add(1) < 3) LogJson("{\"event\":\"temporal_reject\",\"source\":%llu,\"why\":\"inputs\"}", static_cast<unsigned long long>(taa_index));
 			return;

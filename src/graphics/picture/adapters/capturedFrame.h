@@ -5,9 +5,9 @@
 #include <cstdint>
 #include <iterator>
 
-#include "graphics/native_gpu/upscaler/temporalInputs.h"
 #include "graphics/picture/adapters/fsr3Description.h"
 #include "graphics/picture/gpu/image.h"
+#include "graphics/picture/upscale/convention.h"
 #include "graphics/picture/upscale/frame.h"
 
 namespace Picture::Adapters {
@@ -43,7 +43,7 @@ struct CapturedFrame {
 	// KYTY_PPSA38500_TEMPORAL: the TAA invocation's index, whether the early copies hold its depth/motion, and the live camera
 	uint64_t                   source_id    = 0;
 	bool                       early_guides = false, live_camera = false;
-	NativeUpscaler::Temporal::CameraPlanes     camera {};
+	Upscale::CameraPlanes      camera {};
 	float                      pssr_range[2] {}; // (stage kPssrStage) the packet's depth_range, for FSR 3 FG's camera planes
 	float                      pssr_fov = 0;     // (stage kPssrStage, KYTY_PSSR_FG_LIVE_FOV) the matched projection's vertical FOV
 	uint32_t                   pssr_flags = 0; // (KYTY_NATIVE_PSSR=hlx-hdr, stage kPssrStage) the helper's creation flags

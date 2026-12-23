@@ -177,17 +177,6 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_upscaler_helper_policy_tests)
 endif()
 
-# PPSA38500 TAA-route inputs under KYTY_PPSA38500_TEMPORAL (upscaler/temporalInputs.h): header-only and pure.
-add_executable(native_gpu_temporal_inputs_tests EXCLUDE_FROM_ALL
-	"${KYTY_TESTS_DIR}/NativeGpuTemporalInputsTests.cpp"
-)
-target_include_directories(native_gpu_temporal_inputs_tests PRIVATE ${inc_headers})
-
-if(BUILD_TESTING)
-	add_test(NAME native_gpu_temporal_inputs COMMAND $<TARGET_FILE:native_gpu_temporal_inputs_tests>)
-	add_dependencies(kyty_tests native_gpu_temporal_inputs_tests)
-endif()
-
 # PSSR packets on the native path (upscaler/pssrBridge.h): the linear checks, the temporal report, the probe's log
 # policy. Header-only and pure.
 add_executable(native_gpu_pssr_bridge_tests EXCLUDE_FROM_ALL
