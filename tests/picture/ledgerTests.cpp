@@ -207,6 +207,27 @@ PICTURE_TEST(LedgerPartTwice) { // A part that is refused and translated again: 
 	Check(c.find("\"agree\":3") != std::string::npos && c.find("\"opened\":3") != std::string::npos, "three flips, three calls");
 }
 
+PICTURE_TEST(LedgerFlipSubmittedAgain) { // A command buffer comes a second time after its flip was shown: its flip packet is no flip, and does not end the next one's picture.
+	Beside    b;
+	FlipFrame f;
+	b.Frame(1, A, 5), b.Show(1, A, 5);
+	b.s->Reserve(Ctx(2), 2, A);
+	b.s->Call(true), b.s->Named(6), b.Draw(A);
+	b.s->Flip(Ctx(1)), b.s->Flip(Ctx(2)), b.s->End(true);
+	b.s->Take(Ctx(2), 2, true), (void)b.s->Compare(2, A, 6, b.line, sizeof(b.line), &f);
+	Check(f.id == 6 && !f.shown.again, "the next flip has its own frame");
+}
+
+PICTURE_TEST(LedgerNumberOfAnotherFrame) { // The numbers are kept for the last 256 frames: one that got none has not that of the frame 256 before it.
+	Beside    b;
+	FlipFrame f;
+	for (uint64_t i = 1; i <= 257; i++) {
+		b.Frame(i, A, i == 1 ? 77 : 0);
+		b.s->Take(Ctx(i), i, true), (void)b.s->Compare(i, A, 0, b.line, sizeof(b.line), &f);
+		Check(f.id == (i == 1 ? 77u : 0u), "its own or none");
+	}
+}
+
 PICTURE_TEST(LedgerOtherOutput) { // A flip of another output, a flip that shows no buffer, a kernel context that is no flip, a call on another ring.
 	Beside b;
 	b.Frame(1, A, 5);
