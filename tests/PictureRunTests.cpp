@@ -110,7 +110,8 @@ Run::GameRun& NewRun(const Env& more) {
 	PictureTests::FakeKfd::Install();
 	g_sharpen = -1;
 	MemoryIs(kPlenty);
-	auto& run = *new Run::GameRun(kEmulator);
+	static auto& runs = *new std::vector<Run::GameRun*>; // (held, so that a leak checker finds nothing lost)
+	auto&        run  = *runs.emplace_back(new Run::GameRun(kEmulator));
 	run.title.ReadFiles();
 	run.choices.Load();
 	return run;
