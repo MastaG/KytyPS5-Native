@@ -46,9 +46,10 @@ float ReadOutputScale(const Calibration::Findings& found, const UserData& ud) {
 	return found.exposure && Calibration::ReadConstant(ud.registers.data(), ud.have, found.exposure->block, found.exposure->dword, &f) && IsScale(f) ? f : 1.0f;
 }
 
-Jitter ReadJitter(const TaaNumbers& facts, const UserData& ud) {
+std::optional<Jitter> ReadJitter(const TaaNumbers& facts, const UserData& ud) {
 	float v[2] = {};
-	return ReadPair(ud, facts.jitter, v) ? Jitter {v[0], v[1]} : Jitter {};
+	if (!facts.jitter.Valid()) return Jitter {};
+	return ReadPair(ud, facts.jitter, v) ? std::optional(Jitter {v[0], v[1]}) : std::nullopt;
 }
 std::optional<Jitter> ReadJitter(const Calibration::Findings& found, const UserData& ud) {
 	Jitter     j;

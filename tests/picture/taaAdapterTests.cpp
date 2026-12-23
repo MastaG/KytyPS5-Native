@@ -420,16 +420,45 @@ PICTURE_TEST(TaaExactRefuses) {
 	CHECK(!w.Frame(&kExact).frame && w.Frame(&kExact).refused.find("exact inputs") != std::string::npos && w.Frame().frame);
 	Exact lost(InMatrix());
 	Memory::Point(lost.memory.table, 256, reinterpret_cast<const uint32_t*>(0x300000001000ull)); // the jitter's block alone cannot be read
-	CHECK(!lost.Frame(&kExact).frame && lost.Frame(&kExact).refused == "the TAA's jitter could not be read" && lost.Frame().frame && lost.Frame().frame->n.jitter[0] == 0);
+	CHECK(!lost.Frame(&kExact).frame && lost.Frame(&kExact).refused == "the TAA's jitter could not be read" && !lost.Frame().frame);
+}
+
+// On every route, by a profile's path or a calibration: without its jitter a frame is not taken, unless the sequence tells which it is.
+PICTURE_TEST(TaaJitterMustBeKnown) {
+	Exact      measured(InMatrix());
+	World      studied(PathFacts());
+	const auto set  = [](World& w, bool known, float x) {
+		w.memory.Constant(0, x / kRender.w, 0.0f);
+		PutMatrix(w.memory, -x / 960, 0.0f);
+		Memory::Point(w.memory.table, 256, known ? w.memory.constants : reinterpret_cast<const uint32_t*>(0x300000001000ull));
+	};
+	for (World* w: {static_cast<World*>(&measured), &studied}) {
+		set(*w, false, 0);
+		const auto unknown = w->Frame();
+		CHECK(!unknown.frame && unknown.refused == "the TAA's jitter could not be read" && unknown.render == kRender);
+		float known[2] {};
+		for (int i = 0; i < 6; i++) {
+			set(*w, true, i % 2 == 0 ? 0.25f : -0.125f);
+			known[i % 2] = w->Frame().frame->n.jitter[0];
+		}
+		set(*w, false, 0);
+		CHECK(w->Frame().frame->n.jitter[0] == known[0] && w->Frame().frame->n.jitter[0] == known[1] && known[0] != known[1]);
+	}
+	TitleProfile none      = PathFacts();
+	none.taa->numbers.jitter = {};
+	CHECK(World(none).Frame().frame->n.jitter[0] == 0); // (a profile that names none)
 }
 
 PICTURE_TEST(TaaUnreadFrames) {
 	Exact w(InMatrix());
 	CHECK(!w.Unread().frame); // nothing before it
-	for (int i = 0; i < 8; i++) {
-		PutMatrix(w.memory, i % 2 == 0 ? -0.25f / 960 : 0.125f / 960, 0.0f);
-		CHECK(w.Frame(&kExact).frame);
-	}
+	const auto two_rounds = [&w](const ExactInputs* exact) {
+		for (int i = 0; i < 8; i++) {
+			PutMatrix(w.memory, i % 2 == 0 ? -0.25f / 960 : 0.125f / 960, 0.0f);
+			CHECK(w.Frame(exact).frame);
+		}
+	};
+	two_rounds(&kExact);
 	const auto a = w.Unread(&kExact), b = w.Unread(&kExact);
 	CHECK(a.frame && a.frame->res[kColor].t.Base40() == 0x1000000 && a.frame->res[kOutput].t.Base40() == 0x4000000);
 	CHECK(Near(a.frame->n.jitter[0], 0.25f * 4 / 3) && Near(b.frame->n.jitter[0], -0.125f * 4 / 3)); // the sequence goes on
@@ -438,7 +467,7 @@ PICTURE_TEST(TaaUnreadFrames) {
 	CHECK(w.Unread(&kExact).frame);
 	usleep(230000);
 	CHECK(!w.Unread(&kExact).frame); // too long since one was read
-	CHECK(w.Frame().frame); // the same where a frame need not be exact: one that stood in does not renew the time
+	two_rounds(nullptr); // the same where a frame need not be exact: one that stood in does not renew the time
 	usleep(300000);
 	CHECK(w.Unread().frame);
 	usleep(230000);

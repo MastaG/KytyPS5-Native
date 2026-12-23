@@ -201,9 +201,8 @@ void Adapter::ReadMask(const Run& run, const ExactInputs& exact, CapturedFrame* 
 }
 
 // ---- Its numbers ----
-std::optional<Jitter> Adapter::CalibratedJitter(const Run& run, const Calibration::Findings& found) {
-	const auto read = ReadJitter(found, run.ud);
-	if (!title_.LastPassHasTable()) return read;
+// `read`: as the constants hold it. When it could not be read, the game's sequence may tell.
+std::optional<Jitter> Adapter::KnownJitter(const Run& run, std::optional<Jitter> read) {
 	if (read) {
 		jitter_.Add(run.number, *read);
 		return read;
@@ -213,8 +212,8 @@ std::optional<Jitter> Adapter::CalibratedJitter(const Run& run, const Calibratio
 	return predicted;
 }
 
-// False: a jitter is needed and there is none.
-bool Adapter::ReadNumbers(const Run& run, const Route& route, const Calibration::Findings* found, CapturedFrame* s) {
+// False: the jitter is not known. The upscaler would put this frame's samples in the wrong places.
+bool Adapter::ReadNumbers(const Run& run, const Calibration::Findings* found, CapturedFrame* s) {
 	const Size color = SizeOf(s->res[kColor].t);
 	diagnostics_.Sizes(run, color);
 	auto& n  = s->n;
@@ -224,14 +223,16 @@ bool Adapter::ReadNumbers(const Run& run, const Route& route, const Calibration:
 	n.motion_scale[1] = taa_.numbers.motion_sign * static_cast<float>(n.render.h);
 	Jitter jitter;
 	if (found != nullptr) {
-		const auto read = CalibratedJitter(run, *found);
-		if (!read && route.exact != nullptr) return false;
-		if (read) jitter = InPixels(*found, *read, n.render, options_.jitter_measured_at);
+		const auto known = KnownJitter(run, ReadJitter(*found, run.ud));
+		if (!known) return false;
+		jitter            = InPixels(*found, *known, n.render, options_.jitter_measured_at);
 		n.motion_scale[0] = static_cast<float>(found->motion.ScaleX(n.render.w));
 		n.motion_scale[1] = static_cast<float>(found->motion.ScaleY(n.render.h));
 		n.output_scale    = ReadOutputScale(*found, run.ud);
 	} else if (!title_.calibration) {
-		jitter         = InPixels(taa_.numbers, ReadJitter(taa_.numbers, run.ud), n.render);
+		const auto known = KnownJitter(run, ReadJitter(taa_.numbers, run.ud));
+		if (!known) return false;
+		jitter         = InPixels(taa_.numbers, *known, n.render);
 		n.output_scale = ReadOutputScale(taa_.numbers, run.ud);
 	} // (else it is still being measured: neither is known, and nothing is replaced)
 	n.jitter[0] = jitter.x;
@@ -306,7 +307,7 @@ Adapter::Captured Adapter::Capture(const Run& run, const Route& route) {
 		out.refused = "TAA motion reconstruction: the view constant buffer could not be read";
 		return out;
 	}
-	if (!ReadNumbers(run, route, found, &s)) {
+	if (!ReadNumbers(run, found, &s)) {
 		out.refused = "the TAA's jitter could not be read";
 		return out;
 	}

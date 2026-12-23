@@ -88,8 +88,8 @@ private:
 	void                                  KeepImages(const CapturedFrame&);
 	bool                                  TakeConverted(CapturedFrame*);
 	void                                  ReadMask(const Run&, const ExactInputs&, CapturedFrame*) const;
-	bool                                  ReadNumbers(const Run&, const Route&, const Calibration::Findings*, CapturedFrame*);
-	[[nodiscard]] std::optional<Jitter>   CalibratedJitter(const Run&, const Calibration::Findings&);
+	bool                                  ReadNumbers(const Run&, const Calibration::Findings*, CapturedFrame*);
+	[[nodiscard]] std::optional<Jitter>   KnownJitter(const Run&, std::optional<Jitter> read);
 	bool                                  IsExact(const Run&, const ExactInputs&, const Calibration::Findings*, const CapturedFrame&);
 	void                                  FillTiming(CapturedFrame*);
 	void                                  FillCamera(const Run&, const Route&, const Calibration::Findings*, CapturedFrame*) const;
