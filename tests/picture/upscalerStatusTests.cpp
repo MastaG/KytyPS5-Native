@@ -111,7 +111,7 @@ PICTURE_TEST(StatusOfTheRun) {
 			const auto     row = UpscalerRow(UpscalerState(a), std::nullopt, a);
 			const Fallback told {"upscaler", row->asked, row->running, row->why, "kyty", row->waits};
 			CHECK(!FallbackLasting(told) && !BetweenScenes(told));
-			CHECK(FallbackText(told) == "HLX FSR 4.1.2 Lite is waiting: the game needs the memory. It starts by itself when there is enough.");
+			CHECK(FallbackText(told) == "HLX FSR 4.1.2 Lite is waiting: too little memory. It starts by itself.");
 		}
 		CHECK(Is(with([](auto& f) { f.start_failed = f.no_memory = f.waits_for_room = f.files_missing = true; }), instead, "files are missing"));
 		CHECK(Is(with([](auto& f) { f.start_failed = f.no_memory = f.waits_for_room = f.gpu_stuck = true; }), instead, "Restart the game"));
@@ -247,7 +247,7 @@ PICTURE_TEST(StatusOfPackets) {
 	CHECK(UpscalerState(Plain("busy", 4.9)).AsAsked());
 	CHECK(UpscalerState(Plain(nullptr, 60)).AsAsked() && UpscalerState(Plain("starting", -1)).AsAsked()); // plain scaling writes none
 	CHECK(Is(Plain("busy", 5), plain, "keep up", Lasts::Waits) && Is(Plain("pack", 5), plain, "keep up", Lasts::Waits));
-	CHECK(Is(Plain("memory", 5), plain, "needs the memory", Lasts::Waits) && Is(Plain("settings", 5), plain, "Frame generation"));
+	CHECK(Is(Plain("memory", 5), plain, "too little memory", Lasts::Waits) && Is(Plain("settings", 5), plain, "Frame generation"));
 	CHECK(Is(Plain("contract", 5), plain, "can't use this game's PSSR picture"));
 	CHECK(Is(Plain("layout", 5), plain, "restarting", Lasts::Waits) && Is(Plain("unavailable", 5), plain, "restarting", Lasts::Waits));
 

@@ -16,7 +16,7 @@ namespace Picture::Control {
 // Reasons more than one place gives. All texts are shown as "X isn't running. Using Y instead: <why>."
 inline constexpr const char* kPlainScaling   = "Plain scaling (softer)"; // where there is no upscaler of the game's to go back to
 inline constexpr const char* kNotInTheFiles  = "it is not part of the upscaler files on this PC";
-inline constexpr const char* kWaitsForMemory = "the game needs the memory. It starts by itself when there is enough";
+inline constexpr const char* kWaitsForMemory = "too little memory. It starts by itself"; // (short: with the longest name one line above the menu's rows)
 inline constexpr const char* kUnusable       = "it can't use the picture of this scene";
 inline constexpr const char* kFirstScene     = "it starts with the game's first 3D scene";
 inline constexpr const char* kNoSceneNow     = "it finds no 3D scene in the game's picture now";

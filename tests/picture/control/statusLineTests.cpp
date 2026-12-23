@@ -1,4 +1,5 @@
 #include "graphics/picture/control/statusLine.h"
+#include "graphics/picture/control/upscalerStatus.h"
 #include "picture/check.h"
 
 #include <algorithm>
@@ -85,6 +86,31 @@ PICTURE_TEST(StatusLineHeaderIsOneLine) {
 	CHECK(HeaderLine(Resolve(c, s, {}, {}), c, s).ends_with("FG 2x"));
 	s.framegen = FrameGenMode::Off;
 	CHECK(HeaderLine(Resolve(c, s, {}, {}), c, s).ends_with("FG off"));
+}
+
+// An upscaler or a frame generation that waits for memory: the line of what runs, and each of the lines that say what waits.
+PICTURE_TEST(StatusLineHeaderIsOneLineWhileItWaits) {
+	const auto width = [](const std::string& s) { return std::count_if(s.begin(), s.end(), [](char c) { return (static_cast<unsigned char>(c) & 0xc0u) != 0x80u; }); };
+	TitleCaps  c;
+	c.profile = c.pssr_path = true;
+	c.ps5_h                 = 2160;
+	c.backend               = Backend::Step; // "up to"
+	for (int u = 1; u < static_cast<int>(UpscalerKind::Count); u++) {
+		for (int fg = 0; fg < static_cast<int>(FrameGenMode::Count); fg++) {
+			for (const Source from: {Source::Standard, Source::Pssr}) {
+				const ImageSettings s {.render_h = 1440, .upscaler = static_cast<UpscalerKind>(u), .source = from, .framegen = static_cast<FrameGenMode>(fg)};
+				for (const char* instead: {UpscalerName(UpscalerKind::Game), kPlainScaling}) {
+					Plan now      = Resolve(c, s, {}, {});
+					now.fallbacks = {{"upscaler", UpscalerName(s.upscaler), instead, kWaitsForMemory, "kyty", true}};
+					if (s.framegen != FrameGenMode::Off) now.fallbacks.push_back({"framegen_pause", FrameGenName(s.framegen), "paused", kWaitsForMemory, "kyty", true});
+					const auto lines = FallbackLines(now.fallbacks);
+					CHECK(lines.size() == now.fallbacks.size() && HeaderLine(now, c, s).find(instead) != std::string::npos);
+					CHECK(width(HeaderLine(now, c, s)) <= kHeaderChars);
+					for (const auto& line: lines) CHECK(width(line) <= kHeaderChars);
+				}
+			}
+		}
+	}
 }
 
 PICTURE_TEST(StatusLineMemorySaysNowAndThen) {

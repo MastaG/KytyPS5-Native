@@ -934,11 +934,11 @@ void FallbackTextBlock() {
 	p.output_h = 1080;
 	CHECK(StatusLine(p, c, s, DisplayState {}).find("HLX FSR 4.1.2 Lite \xe2\x86\x92 1080p \xc2\xb7 FG FSR 3.1.4 FG (2x)") != std::string::npos);
 	p.fallbacks = {{"upscaler", "HLX FSR 4.1.2 Lite", "Plain scaling (softer)", "", "kyty", true}, pause};
-	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 PSSR \xe2\x86\x92 Plain scaling (softer) \xe2\x86\x92 1080p \xc2\xb7 FG waiting") != std::string::npos);
+	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 PSSR \xe2\x86\x92 Plain scaling (softer) \xe2\x86\x92 1080p \xc2\xb7 FG waits") != std::string::npos);
 	p.fallbacks.push_back(failed);
 	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 FG off") != std::string::npos);
 	p.fallbacks = {inputs};
-	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 FG waiting") != std::string::npos);
+	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 FG waits") != std::string::npos);
 }
 
 // A title with a PSSR route and no upscaler profile (PPSA07631 01.005.002, 2026-12-20): Kyty's upscalers run only on the

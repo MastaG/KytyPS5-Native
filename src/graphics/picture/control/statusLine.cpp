@@ -57,7 +57,7 @@ std::string UpscalerText(const Plan& plan, const TitleCaps& caps, const ImageSet
 
 std::string FrameGenText(const Plan& plan, const ImageSettings& s) {
 	if (const Fallback* f = Find(plan, "framegen"); f != nullptr && FallbackLasting(*f)) return f->running == "Off" ? "off" : f->running;
-	if (Find(plan, "framegen_pause") != nullptr || Find(plan, "framegen_inputs") != nullptr) return "waiting";
+	if (Find(plan, "framegen_pause") != nullptr || Find(plan, "framegen_inputs") != nullptr) return "waits";
 	return s.framegen == FrameGenMode::Off ? "off" : OptionLabel(RowKey::FrameGen, static_cast<int>(s.framegen));
 }
 // The same without the generator's name: its row has it.

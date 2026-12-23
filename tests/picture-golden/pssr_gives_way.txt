@@ -179,7 +179,7 @@ title PPSA38500 01.002.001, Pro mode
 
 [the menu looks]
   the menu's line: 
-  upscaler: FSR 3.1.4 (Kyty), runs Plain scaling (softer): the game needs the memory. It starts by itself when there is enough
+  upscaler: FSR 3.1.4 (Kyty), runs Plain scaling (softer): too little memory. It starts by itself
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 3840x2160
