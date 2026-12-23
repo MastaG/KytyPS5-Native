@@ -72,7 +72,8 @@ private:
 	Outside                                    m_outside;
 	std::vector<Kept>                          m_passes; // kPasses once used; the pass at place p is at p % kPasses
 	uint64_t                                   m_head = 0, m_kept = 0, m_from = 0;
-	std::unordered_map<uint64_t, ShaderStores> m_shaders;
+	std::unordered_map<uint64_t, ShaderStores> m_shaders; // by address
+	uint32_t                                   m_created = 0; // of the shaders the game has made, those that m_shaders has heard of (gpu/codeCreated.h)
 	std::array<std::atomic<uint64_t>, kCounters> m_counts {};
 };
 

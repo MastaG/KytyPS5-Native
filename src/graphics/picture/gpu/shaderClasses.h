@@ -37,7 +37,7 @@ public:
 		Hit&                             hit = hits[((shader >> 8u) ^ (shader >> 14u)) & 63u]; // (a shader starts at a multiple of 256)
 		if (hit.shader == shader && hit.generation == generation_.load(std::memory_order_acquire) && hit.created == CodesCreated()) return hit.is;
 		std::lock_guard lock(mutex_);
-		ForgetReplaced();
+		ForgetReplaced(known_, &created_);
 		auto            it = known_.find(shader);
 		if (it == known_.end()) {
 			const uint64_t hash = Hash(shader);
@@ -69,14 +69,6 @@ private:
 			unread_.insert(shader);
 		}
 		return hash;
-	}
-	void ForgetReplaced() {
-		if (created_ == CodesCreated()) return;
-		if (const auto replaced = CodesSince(&created_)) {
-			for (const uint64_t address: *replaced) known_.erase(address);
-		} else {
-			known_.clear();
-		}
 	}
 	// (counted over all objects, so that a thread's answers of one are never taken for another's)
 	static uint32_t NextGeneration() {

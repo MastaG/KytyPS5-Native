@@ -191,6 +191,7 @@ add_executable(frame_ledger_hooks_tests EXCLUDE_FROM_ALL
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderPatcher.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderScan.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderStoresOf.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/gpu/codeCreated.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/gpu/controlPage.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/gpu/emit.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/gpu/guestRead.cpp"

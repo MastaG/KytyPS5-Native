@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "graphics/picture/gpu/codeCreated.h"
+
 namespace Picture {
 
 void PassTrail::Add(const StoringPass& pass, FrameId frame) {
@@ -54,6 +56,7 @@ bool PassTrail::Into(const StoringPass& pass, const DescriptorPath& path, uint64
 std::optional<FrameId> PassTrail::Writer(uint64_t base, uint64_t bytes, uint64_t since, FrameId than) {
 	if (m_outside.read == nullptr || m_outside.stores == nullptr) return std::nullopt;
 	Add(Asked);
+	Gpu::ForgetReplaced(m_shaders, &m_created);
 	uint64_t oldest = std::max(since, m_from);
 	oldest          = std::max(oldest, m_head > kPasses ? m_head - kPasses : 0);
 	uint32_t decodes = 0, reads = 0, looked = 0;
