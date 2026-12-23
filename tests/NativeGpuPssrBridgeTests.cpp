@@ -1,9 +1,9 @@
-// PSSR packets on the BC-250 native path (upscaler/pssrBridge.h): which packets the GPU-side spatial upscale may take
-// (KYTY_NATIVE_PSSR=linear), the opt-in HLX HDR contract, and the probe's bounded
-// log policy. Pure, so it runs everywhere. The reference packet is the one PPSA38500 01.002.001's PS5 Pro path would
-// send at a 1080p render size (its static stores: output 4K, colour/depth/motion slots filled, no particle mask,
-// flags 1) with the image formats libPsml requires (11_11_10 float output, standard 256B).
+// PSSR packets on the native path (picture/adapters/pssr/packetCheck.h) and the base console's way to them (loader/pssrUnlock.h): which packets
+// plain scaling and an upscaler take, and how often a packet is logged. Pure, so it runs everywhere. The reference packet is the one that
+// PPSA38500 01.002.001's Pro console path would send at a 1080p render size (its static stores: output 4K, colour/depth/motion slots filled,
+// no particle mask, flags 1) with the image formats libPsml requires (11_11_10 float output, standard 256B).
 #include "graphics/picture/adapters/pssr/packetCheck.h"
+#include "loader/pssrUnlock.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -12,7 +12,8 @@
 #include <cmath>
 #include <initializer_list>
 
-using namespace NativeUpscaler::PssrBridge;
+using namespace Picture::Adapters::Pssr;
+namespace Pssr = Libs::Graphics::Pssr;
 
 namespace {
 
@@ -59,6 +60,18 @@ Packet Ppsa38500At1080() {
 	p.e.source       = static_cast<uint32_t>(Pssr::Source::Mfsr2);
 	p.e.present      = Pssr::kHasColorSpace;
 	return p;
+}
+// The loader's session as nativeUpscaler.cpp hands it on.
+BaseSession Session() {
+	const auto* u = Loader::PssrUnlock::Active();
+	if (u == nullptr) return {};
+	return {.on = true, .own_render_size = Loader::PssrUnlock::DynamicInputs(), .output = {u->title->output_w, u->title->output_h},
+	        .render_size_ok = Loader::PssrUnlock::SessionRenderSizeOk};
+}
+Verdict Assess(bool parsed, const Request& r, const Extension* e, bool compute, bool cond, bool barrier, bool base = false) {
+	BaseSession session = Session();
+	session.on          = base;
+	return Assess(parsed ? &r : nullptr, e, {compute, cond, barrier}, {}, session);
 }
 Verdict AssessGpu(const Packet& p, bool ext = true) { return Assess(true, p.r, ext ? &p.e : nullptr, false, false, true); }
 
@@ -183,15 +196,15 @@ void TestTemporalReport() {
 	only(p, kOutputNot4K, "1440p output: not HLX's 4K layout");
 }
 
-void TestHlxContract() {
-	namespace T = NativeUpscaler::Temporal;
-	auto usable = [](const Packet& p) { return HlxContract(p.r, p.e, AssessGpu(p)); };
+void TestUpscalerContract() {
+	namespace T = Picture::Upscale;
+	auto usable = [](const Packet& p) { return UpscalerContract(p.r, p.e, AssessGpu(p)); };
 	Packet p = Ppsa38500At1080();
 	Check(ParseMode("hlx-hdr") == Mode::HlxHdr, "explicit HDR choice");
-	Check(usable(p) && HlxFlags(p.r) == 0x49, "HDR, inverted, dynamic, finite, no implicit auto exposure");
+	Check(usable(p) && UpscalerFlags(p.r, false) == 0x49, "HDR, inverted, dynamic, finite, no implicit auto exposure");
 	p.r.flags |= Pssr::kReset | Pssr::kAutoExposure;
 	p.e.title_flags |= Pssr::kAutoExposure;
-	Check(usable(p) && HlxFlags(p.r) == 0x69, "auto exposure requested, reset is per frame");
+	Check(usable(p) && UpscalerFlags(p.r, false) == 0x69, "auto exposure requested, reset is per frame");
 	p.r.jitter[0] = -0.5f;
 	p.r.motion_scale[1] = -1080;
 	Check(usable(p), "signed scale and limiting jitter");
@@ -219,20 +232,20 @@ void TestHlxContract() {
 	p.e.present |= Pssr::kHasParticleMask;
 	Check(!usable(p), "unknown optional mask semantics");
 	p = Ppsa38500At1080();
-	SetTexture(p.r.depth, 1920, 1080, static_cast<uint32_t>(Gpu::BufferFormat::k16UNorm), 0x300000000ull);
-	SetTexture(p.r.motion, 1920, 1080, static_cast<uint32_t>(Gpu::BufferFormat::k32_32Float), 0x400000000ull);
+	SetTexture(p.r.depth, 1920, 1080, static_cast<uint32_t>(Prospero::BufferFormat::k16UNorm), 0x300000000ull);
+	SetTexture(p.r.motion, 1920, 1080, static_cast<uint32_t>(Prospero::BufferFormat::k32_32Float), 0x400000000ull);
 	Check(usable(p), "convert through original typed views");
 	Check(T::DisplayFlags(0x79, true) == 0x158 && T::DisplayFlags(0x179, false) == 0x58,
 	      "SDR drops HDR and auto exposure, perceptual for FSR only");
 	p = Ppsa38500At1080();
-	auto views = [&] { return T::ExactViews({71, 22, 29, 71}, Tex(p.r.input), Tex(p.r.depth), Tex(p.r.motion), Tex(p.r.output), {2560, 1440}); };
+	auto views = [&] { return Picture::Adapters::ExactViews({71, 22, 29, 71}, Tex(p.r.input), Tex(p.r.depth), Tex(p.r.motion), Tex(p.r.output), {2560, 1440}); };
 	Check(!views(), "TAA does not write R11");
 	SetTexture(p.r.output, 2560, 1440, kRgba16f, 0x100000000ull);
 	Check(views(), "native TAA views");
 	p.r.motion[3] ^= 8u;
 	Check(!views(), "motion swizzle");
-	const T::History h {1, 4, 1920, 1080, 2.0}, next {2, 4, 1920, 1080, 2.033};
-	Check(T::History{}.Reset(h, false) && !h.Reset(next, false) && h.Reset(next, true), "start, track and explicit reset");
+	const Picture::Adapters::History h {1, 4, 1920, 1080, 2.0}, next {2, 4, 1920, 1080, 2.033};
+	Check(Picture::Adapters::History{}.Reset(h, false) && !h.Reset(next, false) && h.Reset(next, true), "start, track and explicit reset");
 	Check(h.Reset({3,4,1920,1080,2.033}, false) && h.Reset({2,5,1920,1080,2.033}, false), "gap or new owner");
 	Check(h.Reset({2,4,2560,1440,2.033}, false) && h.Reset({2,4,1920,1080,2.5}, false), "resize or pause");
 	Check(std::fabs(h.FrameMs(next.time) - 33.0) < .001, "elapsed milliseconds");
@@ -418,22 +431,22 @@ void TestPssrUnlockSaros() {
 	p.r.depth[6] = p.r.motion[6] = 1u << 21u;
 	p.r.depth[3]  = (p.r.depth[3] & ~4095u) | 516;
 	p.r.motion[3] = (p.r.motion[3] & ~4095u) | 556;
-	const auto assess = [&] { return Assess(true, p.r, &p.e, false, false, true, {}, true); };
-	Check(BaseMfsr2(p.r, p.e) && assess().LinearReady(), "a 1600x900 frame in 2304x1296 images");
+	const auto assess = [&] { return Assess(true, p.r, &p.e, false, false, true, true); };
+	Check(BaseConsoleViews(p.r, p.e, Session()) && assess().LinearReady(), "a 1600x900 frame in 2304x1296 images");
 	p.r.width  = 2304;
 	p.r.height = 1296;
-	Check(BaseMfsr2(p.r, p.e), "the frame at the images' size");
+	Check(BaseConsoleViews(p.r, p.e, Session()), "the frame at the images' size");
 	p.r.width  = 2320;
 	p.r.height = 1305;
-	Check(!BaseMfsr2(p.r, p.e), "a frame larger than its images");
+	Check(!BaseConsoleViews(p.r, p.e, Session()), "a frame larger than its images");
 	p.r.width  = 1600;
 	p.r.height = 900;
 	SetTexture(p.r.output, 2304, 1296, kRgba16f, 0x100000000ull, 27);
-	Check(!BaseMfsr2(p.r, p.e), "the output stays exactly the context's 4K");
+	Check(!BaseConsoleViews(p.r, p.e, Session()), "the output stays exactly the context's 4K");
 	SetTexture(p.r.output, 3840, 2160, kRgba16f, 0x100000000ull, 27);
 	static const U::Session gta {0, U::Find("PPSA38500", "01.002.001"), 1920, 1080, 12800 * U::kMiB, nullptr};
 	U::g_active.store(&gta);
-	Check(!U::DynamicInputs() && U::OwnsScale() && !BaseMfsr2(p.r, p.e), "the other kind of entry keeps exact sizes");
+	Check(!U::DynamicInputs() && U::OwnsScale() && !BaseConsoleViews(p.r, p.e, Session()), "the other kind of entry keeps exact sizes");
 	U::g_active.store(nullptr);
 	// The packet as Saros sends it (run ip-sp-pf4-192540): libPsml's standard output (11_11_10, standard tiling), an
 	// R11G11B10F colour, an infinite far plane (issues kNonFiniteDepthRange).
@@ -445,11 +458,11 @@ void TestPssrUnlockSaros() {
 	q.e.depth_range[0] = 10.0f;
 	q.e.depth_range[1] = INFINITY;
 	q.e.issues |= Libs::Graphics::Pssr::kNonFiniteDepthRange;
-	const auto qv = Assess(true, q.r, &q.e, false, false, true, {}, true);
+	const auto qv = Assess(true, q.r, &q.e, false, false, true, true);
 	Check(qv.LinearReady(), "the standard output takes the spatial write on the base path");
 	Check(InfiniteFar(q.e), "an infinite far plane");
 	q.e.depth_range[1] = NAN;
-	Check(!InfiniteFar(q.e) && !HlxContract(q.r, q.e, qv), "a NaN far plane is no infinite one");
+	Check(!InfiniteFar(q.e) && !UpscalerContract(q.r, q.e, qv), "a NaN far plane is no infinite one");
 	q.e.depth_range[1] = 10000.0f;
 	Check(!InfiniteFar(q.e), "a finite far plane");
 }
@@ -480,18 +493,18 @@ void TestBaseViews() {
 	proj[14] = proj[10] * 10000;
 	p.r.jitter[0] = -0.09375f;
 	p.r.jitter[1] = -0.0185185671f;
-	NativeUpscaler::Temporal::CameraPlanes camera;
+	Picture::Upscale::CameraPlanes camera;
 	Check(MatchProjection(p.r, p.e, proj, &camera), "same scene camera and jitter");
 	proj[8] *= -1;
 	Check(!MatchProjection(p.r, p.e, proj, &camera), "jitter sign mismatch");
 	proj[8] *= -1;
-	const auto base = [&] { return Assess(true, p.r, &p.e, false, false, true, {}, true); };
+	const auto base = [&] { return Assess(true, p.r, &p.e, false, false, true, true); };
 	// (2026-12-20: the spatial write stores through the output's descriptor: any uncompressed colour output takes it on
 	// the base path; before, a refused output stayed unwritten, a black scene)
 	Check(base().LinearReady(), "the RGBA16F render-target output takes the spatial write");
 	static const U::Session session {0, U::Find("PPSA38500", "01.002.001"), 1920, 1080, 12800 * U::kMiB, nullptr};
 	U::g_active.store(&session);
-	Check(base().TemporalReady() && HlxContract(p.r, p.e, base()), "the title's mfsr2 views with a session");
+	Check(base().TemporalReady() && UpscalerContract(p.r, p.e, base()), "the title's mfsr2 views with a session");
 	// KYTY_PSSR_LIVE: the live height is clamped to the path's range and becomes the load's scale.
 	Check(U::WantedRenderHeight() == 1080, "the start's height until a live request");
 	Check(U::SetLiveHeight(500) == 720 && U::WantedRenderHeight() == 720 && U::g_scale == U::ScaleFor(*session.title, 720),
@@ -509,22 +522,22 @@ void TestBaseViews() {
 	q.r.depth[6] = q.r.motion[6] = 1u << 21u;
 	q.r.depth[3]  = (q.r.depth[3] & ~4095u) | 516;
 	q.r.motion[3] = (q.r.motion[3] & ~4095u) | 556;
-	Check(Assess(true, q.r, &q.e, false, false, true, {}, true).LinearReady(), "a 720p render on the base path");
+	Check(Assess(true, q.r, &q.e, false, false, true, true).LinearReady(), "a 720p render on the base path");
 	p.r.output[6] |= 1u << 21u;
 	Check(!base().LinearReady(), "compressed output");
 	p.r.output[6]   = 0;
-	// (the title's mfsr2 views, BaseMfsr2: what the route's HLX input takes; the spatial write needs none of them since
+	// (the title's mfsr2 views, BaseConsoleViews: what the route's HLX input takes; the spatial write needs none of them since
 	// 2026-12-20, it stores through the output's own descriptor)
 	p.e.dispatch_id = 0;
-	Check(!BaseMfsr2(p.r, p.e) && base().LinearReady(), "no dispatch serial: not the title's views, the spatial write still");
+	Check(!BaseConsoleViews(p.r, p.e, Session()) && base().LinearReady(), "no dispatch serial: not the title's views, the spatial write still");
 	p.e.dispatch_id = 3;
 	p.r.exposure[0] = p.r.motion[0];
-	Check(!BaseMfsr2(p.r, p.e), "exposure aliases motion");
+	Check(!BaseConsoleViews(p.r, p.e, Session()), "exposure aliases motion");
 	U::g_active.store(nullptr);
 	// The reversible exposure curve (David's e7bc2feec/c4afec49e; KYTY_PSSR_TONEMAP_BRIDGE uses it, TestPerceptualBridge)
 	for (float c: {0.0f, 0.01f, 0.5f, 1.0f, 8.0f, 100.0f}) {
-		const float y = PerceptualForward(c, 2.0f);
-		Check(y >= 0.0f && y < 1.0f && std::abs(PerceptualInverse(y, 2.0f) - c) <= 0.02f * c + 1e-4f, "exposure curve inverts");
+		const float y = Compress(c, 2.0f);
+		Check(y >= 0.0f && y < 1.0f && std::abs(Expand(y, 2.0f) - c) <= 0.02f * c + 1e-4f, "exposure curve inverts");
 	}
 }
 
@@ -543,51 +556,51 @@ void TestPackSwitches() {
 // image it takes and the history reset.
 void TestPerceptualBridge() {
 	const Packet p = Ppsa38500At1080();
-	namespace T    = NativeUpscaler::Temporal;
-	Check(HlxFlags(p.r, false, false) == (T::kDynamic | T::kHdr | T::kInverted), "default HDR flags unchanged");
-	Check(HlxFlags(p.r, true, false) == (T::kDynamic | T::kHdr | T::kInverted | T::kAutoExposure), "auto-exposure flag preserved");
-	Check(HlxFlags(p.r, true, true) == (T::kDynamic | T::kInverted), "perceptual bridge clears HDR and AutoExposure");
-	Check(HlxFlags(p.r, false, true) == 0x48, "the bridge's helper flags: SDR, inverted, dynamic");
-	Check(SafeExposure(0.0f) == 1.0f && SafeExposure(-2.0f) == 1.0f && SafeExposure(NAN) == 1.0f && SafeExposure(1e7f) == 1.0f,
-	      "invalid exposure falls back to 1.0");
-	Check(std::fabs(SafeExposure(0.009145f) - 0.009145f) < 1e-7f && std::fabs(SafeExposure(173.0f) - 173.0f) < 1e-5f,
-	      "valid noon and evening exposures preserved");
+	namespace T    = Picture::Upscale;
+	Check(UpscalerFlags(p.r, false) == (T::kDynamic | T::kHdr | T::kInverted), "default HDR flags unchanged");
+	Packet a = p;
+	a.r.flags |= Pssr::kAutoExposure;
+	Check(UpscalerFlags(a.r, true) == (T::kDynamic | T::kInverted), "perceptual bridge clears HDR and AutoExposure");
+	Check(UpscalerFlags(p.r, true) == 0x48, "the bridge's helper flags: SDR, inverted, dynamic");
+	Check(!ValidExposure(0.0f) && !ValidExposure(-2.0f) && !ValidExposure(NAN) && !ValidExposure(1e7f), "no usable exposure");
+	Check(ValidExposure(0.009145f) && ValidExposure(173.0f) && Compress(0.5f, NAN) == Compress(0.5f, 1.0f) && Expand(0.5f, 0.0f) == Expand(0.5f, 1.0f),
+	      "noon's and evening's are; 1 stands in for an unusable one");
 	// Round-trip accuracy across evening (exp=173), sunset (exp=3.2), and noon (exp=0.009145).
 	const float cases[][2] = {{0.0009f, 173.0f}, {0.02f, 173.0f}, {0.1f, 3.2f}, {17.4f, 0.009145f}, {88.1f, 0.009145f}};
 	for (const auto& kv: cases) {
-		const float y = PerceptualForward(kv[0], kv[1]);
-		const float r = PerceptualInverse(y, kv[1]);
+		const float y = Compress(kv[0], kv[1]);
+		const float r = Expand(y, kv[1]);
 		Check(y >= 0.0f && y < 1.0f, "forward output strictly in [0, 1)");
 		Check(std::fabs(r - kv[0]) / std::max(kv[0], 1e-5f) < 1e-3f, "perceptual round-trip within 0.1%");
 	}
-	Check(PerceptualForward(-5.0f, 1.0f) == 0.0f && PerceptualForward(NAN, 1.0f) == 0.0f, "forward clamps negative and NaN to 0");
-	Check(PerceptualInverse(-1.0f, 1.0f) == 0.0f && PerceptualInverse(NAN, 1.0f) == 0.0f, "inverse clamps negative and NaN to 0");
-	const float hi = PerceptualInverse(1.5f, 0.001f);
+	Check(Compress(-5.0f, 1.0f) == 0.0f && Compress(NAN, 1.0f) == 0.0f, "forward clamps negative and NaN to 0");
+	Check(Expand(-1.0f, 1.0f) == 0.0f && Expand(NAN, 1.0f) == 0.0f, "inverse clamps negative and NaN to 0");
+	const float hi = Expand(1.5f, 0.001f);
 	Check(std::isfinite(hi) && hi <= 65504.0f && hi > 0.0f, "inverse clamps overshoot safely within finite FP16");
-	Check(PerceptualForward(1e9f, 1.0f) <= std::sqrt(0.999f) && PerceptualInverse(PerceptualForward(1e9f, 1.0f), 1.0f) <= 65504.0f,
+	Check(Compress(1e9f, 1.0f) <= std::sqrt(0.999f) && Expand(Compress(1e9f, 1.0f), 1.0f) <= 65504.0f,
 	      "the brightest colour stays below 1 and comes back finite");
 
-	// The exposure image: the base console's 1x1 RGBA32F (BaseMfsr2), R32F and RG32F; nothing else.
+	// The exposure image: the base console's 1x1 RGBA32F (BaseConsoleViews), R32F and RG32F; nothing else.
 	Packet q = Ppsa38500At1080();
-	Check(!BridgeExposure(q.r), "no exposure image (the Pro-mode reference packet): no bridge");
+	Check(!HasExposureImage(q.r), "no exposure image (the Pro-mode reference packet): no bridge");
 	SetTexture(q.r.exposure, 1, 1, 77, 0x500000000ull);
-	Check(BridgeExposure(q.r), "1x1 RGBA32F");
+	Check(HasExposureImage(q.r), "1x1 RGBA32F");
 	SetTexture(q.r.exposure, 1, 1, kR32f, 0x500000000ull);
-	Check(BridgeExposure(q.r), "1x1 R32F");
+	Check(HasExposureImage(q.r), "1x1 R32F");
 	SetTexture(q.r.exposure, 1, 1, 64, 0x500000000ull);
-	Check(BridgeExposure(q.r), "1x1 RG32F");
+	Check(HasExposureImage(q.r), "1x1 RG32F");
 	SetTexture(q.r.exposure, 1, 1, kRgba16f, 0x500000000ull);
-	Check(!BridgeExposure(q.r), "a 16-bit format is not the exposure the curve was made for");
+	Check(!HasExposureImage(q.r), "a 16-bit format is not the exposure the curve was made for");
 	SetTexture(q.r.exposure, 2, 1, 77, 0x500000000ull);
-	Check(!BridgeExposure(q.r), "not 1x1");
+	Check(!HasExposureImage(q.r), "not 1x1");
 	SetTexture(q.r.exposure, 1, 1, 77, 0x500000000ull);
 	q.r.exposure[6] |= 1u << 21u;
-	Check(!BridgeExposure(q.r), "compressed");
+	Check(!HasExposureImage(q.r), "compressed");
 	SetTexture(q.r.exposure, 1, 1, 77, 0x500000000ull);
 	q.r.exposure[3] = (q.r.exposure[3] & ~4095u) | 0xfadu; // X reads Y
-	Check(!BridgeExposure(q.r), "X not in place");
+	Check(!HasExposureImage(q.r), "X not in place");
 	SetTexture(q.r.exposure, 1, 1, 77, 0x100000000ull);
-	Check(!BridgeExposure(q.r), "aliases the output the unpack writes");
+	Check(!HasExposureImage(q.r), "aliases the output the unpack writes");
 
 	// The history reset: more than 6x either way between two valid exposures.
 	Check(!ExposureJump(1.0f, 1.0f) && !ExposureJump(1.0f, 5.9f) && !ExposureJump(5.9f, 1.0f), "small changes keep the history");
@@ -601,7 +614,7 @@ int main() {
 	TestReference();
 	TestLinearRefusals();
 	TestTemporalReport();
-	TestHlxContract();
+	TestUpscalerContract();
 	TestModeAndLogGate();
 	TestPssrUnlock();
 	TestPssrUnlockSaros();

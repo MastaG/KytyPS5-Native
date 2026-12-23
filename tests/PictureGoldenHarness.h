@@ -271,7 +271,7 @@ using NU::kResCount;
 constexpr size_t   kControlBytes = Picture::Gpu::kControlBytes;
 constexpr uint64_t kCodeOfPlainScale = Picture::Gpu::Get(ProgramId::Scale4A0).at, kCodeOfExposedCopy = Picture::Gpu::Get(ProgramId::Copy4Scale).at,
                    kCodeOfGlintCopy = Picture::Gpu::Get(ProgramId::Despeckle4gs).at, kCodeOfGuides = Picture::Gpu::Get(ProgramId::FgGuides).at;
-constexpr uint64_t kPssrSceneHash = NU::kPssrSceneCsHash;
+constexpr uint64_t kPssrSceneHash = NU::kPssrScenePass.shader_hash;
 
 inline const NU::Profiles::TitleProfile& Profile() { return NU::Prof(); }
 inline bool                              Verified() { return NU::RuntimeVerified(); }
@@ -383,7 +383,8 @@ inline void FrameDone(uint64_t id, bool ok) {
 // The worker's look, between two frames, at whether a stop asked for can happen now.
 inline void WorkerLooksAtStop() { NU::MaybeRetireHlx(); }
 inline void ExposureOfFrameIs(uint64_t id, float exposure) { // (the GPU wrote it: pack.s)
-	std::memcpy(ControlPage() + NU::kPssrExposureSamples + id % NU::kSlots * 16u, &exposure, 4);
+	const auto& set = Picture::Gpu::Get(Picture::Gpu::SetId::PssrExposure);
+	std::memcpy(ControlPage() + set.at + id % set.count * set.stride, &exposure, 4);
 }
 
 // The frame as the helper will be told of it.
@@ -437,8 +438,8 @@ inline void State() {
 		std::lock_guard lock(NU::g_mutex);
 		for (const auto& s: NU::g_pending) add(waiting, s->id);
 		for (const auto& [id, s]: NU::g_inflight) add(flying, id);
-		for (uint64_t v: NU::g_pssr_readers) if (v != 0) add(readers, v);
-		for (uint64_t v: NU::g_pssr_spatial) if (v != 0) add(plain, v);
+		for (uint64_t v: NU::g_pssr_outputs.UpscaledIds()) if (v != 0) add(readers, v);
+		for (uint64_t v: NU::g_pssr_outputs.ScaledIds()) if (v != 0) add(plain, v);
 		for (uint32_t v: NU::g_gates) if (v != 0) add(gates, v);
 	}
 	Line("  helper %d, stop asked %d, game's FSR 3 memory %d, new history next %d, level %d, output %ux%u", HelperState(), StopAsked() ? 1 : 0, GameMemory(),
@@ -446,16 +447,16 @@ inline void State() {
 	Line("  frames waiting:%s; in flight:%s; gates open for:%s", waiting.c_str(), flying.c_str(), gates.c_str());
 	if (NU::Prof().taa_composite_hash != 0 && !NU::PssrSession()) {
 		Line("  composite: last pass %d, frame without its TAA %llu, early depth and motion of %llu, early mask of %llu, game's TAA kept %d, refused size %ux%u",
-		     NU::g_composite_seen.load(), static_cast<unsigned long long>(NU::g_composite_armed), static_cast<unsigned long long>(NU::g_early_guides),
-		     static_cast<unsigned long long>(NU::g_early_mask), NU::g_composite_kept_taa.load() ? 1 : 0, NU::g_composite_refused.load() >> 16u,
-		     NU::g_composite_refused.load() & 0xffffu);
+		     NU::g_composite_seen.load(), static_cast<unsigned long long>(NU::g_handover.ArmedId()), static_cast<unsigned long long>(NU::g_handover.GuidesOf()),
+		     static_cast<unsigned long long>(NU::g_handover.MaskOf()), NU::g_handover.TaaKept() ? 1 : 0, NU::g_render_size.RefusedSize().w,
+		     NU::g_render_size.RefusedSize().h);
 	}
-	if (NU::PssrMode() != NU::PssrBridge::Mode::Off) {
-		const char* why = NU::g_pssr_spatial_reason.load();
+	if (NU::PssrMode() != Picture::Adapters::Pssr::Mode::Off) {
+		const auto now = NU::g_pssr.Now();
 		Line("  PSSR: upscaled %llu, plain %llu, unwritten %llu; plain since %lld ms, last reason %s; unwritten for %lld ms; output still read by:%s, plain by:%s",
-		     static_cast<unsigned long long>(NU::g_pssr.hlx), static_cast<unsigned long long>(NU::g_pssr.linear),
-		     static_cast<unsigned long long>(NU::g_pssr.refused), static_cast<long long>(NU::g_pssr_spatial_since_ms.load()), why != nullptr ? why : "-",
-		     static_cast<long long>(NU::g_pssr_unwritten_ms.load()), readers.c_str(), plain.c_str());
+		     static_cast<unsigned long long>(NU::g_pssr.Upscaled().load()), static_cast<unsigned long long>(NU::g_pssr.Plain()),
+		     static_cast<unsigned long long>(NU::g_pssr.Unwritten()), static_cast<long long>(now.plain_since_ms),
+		     now.plain_reason != nullptr ? now.plain_reason : "-", static_cast<long long>(now.unwritten_ms), readers.c_str(), plain.c_str());
 	}
 	if (NU::g_fit.On()) {
 		const auto need = NU::g_fit.Need();

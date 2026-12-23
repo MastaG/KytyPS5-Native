@@ -1,0 +1,26 @@
+#include "graphics/picture/adapters/writerChoice.h"
+
+namespace Picture::Adapters {
+
+Admission Admit(const AdmissionFacts& f) {
+	if (!f.chosen || !f.checked || !f.run.healthy || f.run.stop_asked) return Admission::No;
+	if (f.run.state == RunState::None && !f.starts_later) return Admission::Starts;
+	if (f.run.state != RunState::Running || !f.in_window) return Admission::No;
+	return f.size_fits ? Admission::Takes : Admission::TooLarge;
+}
+
+WriterChoice ChooseWriter(const WriterFacts& f) {
+	if (f.way == Way::HandOver) {
+		if (!f.takes || !f.fits) return {};
+		return {.writer = Writer::LaterPass, .drop_pass = !f.game_resolves};
+	}
+	if (f.takes && f.fits) {
+		const bool replaces = f.way == Way::LastPass || (f.way == Way::InPlace && !f.pass_must_run);
+		return {.writer = Writer::Upscaler, .drop_pass = replaces, .guides = f.guides};
+	}
+	if (f.way == Way::Packet) return {.writer = Writer::PlainScale, .guides = f.guides};
+	if (!f.takes && f.pass_has_no_memory) return {.writer = Writer::PlainScale, .drop_pass = true, .guides = f.guides};
+	return {.writer = Writer::Game, .guides = f.guides};
+}
+
+} // namespace Picture::Adapters

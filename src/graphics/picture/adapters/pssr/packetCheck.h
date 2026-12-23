@@ -1,49 +1,45 @@
+// What a game's PSSR packet asks for, and which of Kyty's two ways can serve it.
+//
+// PSSR is the console's own upscaler. libPsml.cpp writes each call as one packet into the game's commands (guest_gpu/pssr.h: the Request,
+// and the Extension with what else the game gave). The GPU skips that packet, so without work of ours the output image is never written and
+// the game goes on with whatever it held. Two ways can write it:
+//   plain scaling   needs a colour image that can be sampled and an output that can be written;
+//   an upscaler     needs depth and motion too, and a packet whose every number is one whose meaning is known (UpscalerContract).
+// Everything here is a pure function of the packet. A packet that is refused says why in bits; their numbers are in the log lines.
+//
+// The contract, the base console's images, the match of the projection and the exposure curve are dmorazasanchez's (KytyPS5-Native-beta).
 #pragma once
-// PSSR (libScePsml / libScePsml_mfsr2) on the BC-250 native GPU path.
-//
-// libPsml.cpp writes each dispatch as an R_PSSR NOP (pssr.h: the Request, and the Extension in a version 2 packet)
-// into the title's command buffer. Kyty's host command processor runs it on the host Vulkan renderer
-// (renderPssr.cpp); on the native path the GPU's CP skips a NOP, so without this the PSSR output image is never
-// written and the title's next passes read whatever it held. KYTY_NATIVE_PSSR picks what the translator does at the
-// packet (nativeUpscaler.cpp, PssrPacket):
-//   unset / 0  nothing on the GPU, as before; the first packet is reported (never silently)
-//   probe      that, plus a bounded log line per packet kind: every input's descriptor and this file's verdict
-//   linear     probe, plus a spatial upscale of the colour into the output on the GPU when the linear checks pass
-//              (scale4_a0: the existing 5-tap bicubic, through the title's own T#s, behind full barriers)
-//   hlx-hdr    experimental: the packet's inputs to the HLX helper (HLX FSR 4, DLSS, FSR 3.1.4 (Kyty), whichever upscaler
-//              the settings choose) when HlxContract holds: mfsr2, a 4K context, reversed depth, no inputs whose meaning
-//              is unknown, the colour taken as linear HDR. PPSA38500 01.002.001, in Pro mode (--trinity; this
-//              switch never turns Pro mode on) or on the base console's PSSR path (KYTY_PSSR_BASE=1,
-//              loader/pssrUnlock.h, which implies hlx-hdr). A packet that fails the contract, a helper that is starting,
-//              failed or out of memory, and a frame the helper does not finish get the spatial write instead.
-// Default off (unset). From dmorazasanchez's KytyPS5-Native-beta (6e6dcc5aa, 30ebf8c8f, 68c0ce0f5; the base-console
-// view contract, projection match and exposure curve from ff960df01, 1c53e545a, e7bc2feec, c4afec49e).
-//
-// Header-only and pure (no GPU, no guest memory), unit-tested in tests/NativeGpuPssrBridgeTests.cpp.
-#include "graphics/guest_gpu/pssr.h"
-#include "graphics/native_gpu/upscaler/temporalInputs.h"
-#include "graphics/shader/shaderBindings.h"
-#include "loader/pssrUnlock.h"
-
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
-#include <initializer_list>
 
-namespace NativeUpscaler::PssrBridge {
+#include "graphics/guest_gpu/pssr.h"
+#include "graphics/picture/adapters/temporalChecks.h"
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/gpu/image.h"
+#include "graphics/picture/upscale/convention.h"
 
-namespace Pssr = Libs::Graphics::Pssr;
-namespace Gpu  = Libs::Graphics::Prospero;
-using Texture  = Libs::Graphics::ShaderTextureResource;
+namespace Picture::Adapters::Pssr {
 
-enum class Mode : int { Off = 0, Probe = 1, Linear = 2, HlxHdr = 3 };
+using Libs::Graphics::Pssr::Extension;
+using Libs::Graphics::Pssr::Request;
+namespace Packet   = Libs::Graphics::Pssr;
+namespace Prospero = Libs::Graphics::Prospero;
+using Gpu::Texture;
+
+// What Kyty does at a packet.
+enum class Mode : int {
+	Off,    // nothing; the first packet is reported
+	Probe,  // a log line for each kind of packet
+	Linear, // that, and plain scaling
+	HlxHdr, // the chosen upscaler, and plain scaling for a packet it does not take
+};
 inline Mode ParseMode(const char* v) {
 	if (v == nullptr) return Mode::Off;
 	if (std::strcmp(v, "probe") == 0) return Mode::Probe;
-	if (std::strcmp(v, "hlx-hdr") == 0) return Mode::HlxHdr;
 	if (std::strcmp(v, "linear") == 0) return Mode::Linear;
+	if (std::strcmp(v, "hlx-hdr") == 0) return Mode::HlxHdr;
 	return Mode::Off;
 }
 inline const char* ModeName(Mode m) {
@@ -56,46 +52,54 @@ inline const char* ModeName(Mode m) {
 	return "?";
 }
 
-// Why the GPU-side spatial upscale cannot run for a packet (any bit: the packet stays a skipped NOP).
-enum Linear : uint32_t {
-	kShortPacket       = 1u << 0,  // no Request in the body
-	kComputeRing       = 1u << 1,  // only the gfx ring (where libPsml's packets are) is handled
-	kInCondExec        = 1u << 2,  // inside a COND_EXEC range: inserted work would not be skipped with it
-	kNoBarrier         = 1u << 3,  // the translator has no fence to wait on (no cache flush/invalidate possible)
-	kOutputNot2D       = 1u << 4,  // null, not a 2D image, or more than one level/layer
-	kOutputFormat      = 1u << 5,  // not 11_11_10 float (libPsml's contract)
-	kOutputTiling      = 1u << 6,  // not standard 256B (libPsml's contract)
-	kOutputCompressed  = 1u << 7,  // DCC metadata on: a shader store does not keep it coherent
-	kOutputSwizzle     = 1u << 8,  // RGB not stored in order (the host path remaps; the store here would not)
-	kColorNot2D        = 1u << 9,  // null, not a 2D image, or a selected level other than 0
-	kColorFormat       = 1u << 10, // not an IsColorFormat format
-	kRenderRect        = 1u << 11, // zero, past the colour image, or not at (0, 0) (scale4 reads the top-left)
-	kAliasing          = 1u << 12, // colour and output images start at the same address
-	kRenderTooLarge    = 1u << 13, // above Limits::max_render (memory scope: <= 1440p)
-	kOutputTooLarge    = 1u << 14, // above Limits::max_output
+// PSSR on the base console: an executable that the loader has let in (loader/pssrUnlock.h). Without one, the Pro console's.
+struct BaseSession {
+	bool on              = false;
+	bool own_render_size = false; // the game changes its render size from frame to frame, inside images that stay as they are
+	Size output;                  // of the game's PSSR context
+	bool (*render_size_ok)(uint32_t w, uint32_t h) = nullptr;
 };
-// Common temporal checks. HlxContract narrows these to one explicit profile.
+
+// Why plain scaling cannot serve a packet.
+enum Linear : uint32_t {
+	kShortPacket      = 1u << 0,  // it holds no Request
+	kComputeRing      = 1u << 1,  // only the graphics ring, where libPsml's packets are, is handled
+	kInCondExec       = 1u << 2,  // inside a conditional range: work put in there would not be skipped with it
+	kNoBarrier        = 1u << 3,  // the translator has no fence here, so no cache can be flushed
+	kOutputNot2D      = 1u << 4,  // none, or more than one level or layer
+	kOutputFormat     = 1u << 5,  // not libPsml's 11_11_10 float
+	kOutputTiling     = 1u << 6,  // not libPsml's standard 256B
+	kOutputCompressed = 1u << 7,  // DCC: a shader's writes do not keep it right
+	kOutputSwizzle    = 1u << 8,  // red, green and blue not stored in order
+	kColorNot2D       = 1u << 9,  // none, or a level other than 0 (the program scales by level 0's size)
+	kColorFormat      = 1u << 10,
+	kRenderRect       = 1u << 11, // empty, larger than the image, or not at its top left
+	kAliasing         = 1u << 12, // colour and output begin at the same address
+	kRenderTooLarge   = 1u << 13, // Limits
+	kOutputTooLarge   = 1u << 14,
+};
+// Why no upscaler can, besides. UpscalerContract asks for more.
 enum TemporalRefusal : uint32_t {
-	kSpatialOnly     = 1u << 0,  // the library marked the inputs as fitting no temporal upscaler
-	kNoDepth         = 1u << 1,
-	kNoMotion        = 1u << 2,
-	kDepthUnusable   = 1u << 3,  // Extension: kDepthInvalid (or not 2D / short of the rectangle here)
-	kMotionUnusable  = 1u << 4,
-	kMotionFormat    = 1u << 5,  // not two-channel 16/32-bit float
-	kDepthFormat     = 1u << 6,  // not 32-bit float or 16-bit unorm (HLX's depth region formats)
-	kNoExtension     = 1u << 7,  // a version 1 packet: the optional inputs and checks are unknown
-	kOptionalUnused  = 1u << 8,  // the title gave a previous depth or particle mask no backend may take yet
-	kOutputNot4K     = 1u << 9,  // HLX's layout: 3840x2160 output
+	kSpatialOnly    = 1u << 0, // the library says that the inputs fit no upscaler
+	kNoDepth        = 1u << 1,
+	kNoMotion       = 1u << 2,
+	kDepthUnusable  = 1u << 3, // not 2D, or smaller than the frame
+	kMotionUnusable = 1u << 4,
+	kMotionFormat   = 1u << 5, // not two floats
+	kDepthFormat    = 1u << 6, // neither 32-bit float nor 16-bit unorm
+	kNoExtension    = 1u << 7, // what else the game gave is not known
+	kOptionalUnused = 1u << 8, // it gave a previous depth or a particle mask, which nothing here can pass on
+	kOutputNot4K    = 1u << 9,
 };
 
 struct Limits {
-	uint32_t max_render_w = 2560, max_render_h = 1440; // PPSA38500's render-target pool (live render scope notes)
-	uint32_t max_output_w = 3840, max_output_h = 2160;
+	Size render = {2560, 1440}; // the largest a packet of the Pro console's PSSR was seen with
+	Size output = {3840, 2160};
 };
 
 struct Verdict {
 	uint32_t linear   = 0; // Linear bits
-	uint32_t temporal = 0; // Temporal bits (in addition to linear)
+	uint32_t temporal = 0; // TemporalRefusal bits
 	[[nodiscard]] bool LinearReady() const { return linear == 0; }
 	[[nodiscard]] bool TemporalReady() const { return linear == 0 && temporal == 0; }
 };
@@ -106,220 +110,240 @@ inline Texture Tex(const uint32_t (&words)[8]) {
 	return t;
 }
 inline bool Is2D(const Texture& t) {
-	return !t.IsNull() && (t.Type() == Gpu::ImageType::kColor2D || t.Type() == Gpu::ImageType::kColor2DArray);
+	return !t.IsNull() && (t.Type() == Prospero::ImageType::kColor2D || t.Type() == Prospero::ImageType::kColor2DArray);
 }
-inline uint32_t LevelWidth(const Texture& t) { return std::max(1u, (t.Width5() + 1u) >> t.BaseLevel()); }
-inline uint32_t LevelHeight(const Texture& t) { return std::max(1u, (t.Height5() + 1u) >> t.BaseLevel()); }
-// X, Y, Z read from components 0, 1, 2 (DST_SEL values 4..7 are X..W); W is free.
-inline bool RgbInOrder(const Texture& t) { return t.DstSelX() == 4 && t.DstSelY() == 5 && t.DstSelZ() == 6; }
+inline Size LevelSize(const Texture& t) { // of the level that the view selects
+	return {std::max(1u, (t.Width5() + 1u) >> t.BaseLevel()), std::max(1u, (t.Height5() + 1u) >> t.BaseLevel())};
+}
+// (4 to 6: X, Y, Z; what W reads is free)
+inline bool RgbInOrder(const Texture& t) {
+	return t.DstSelX() == 4 && t.DstSelY() == 5 && t.DstSelZ() == 6;
+}
 
-// The base-console PSSR path's views (KYTY_PSSR_BASE; David's observation on PPSA38500 01.002.001, beta ff960df01): the
-// output is an RGBA16F render target written through its own T# (never a format or tile bit changed in place). Only
-// the loader-approved session selects this second output contract; its render size is the session's.
-inline bool BaseMfsr2(const Pssr::Request& r, const Pssr::Extension& e) {
-	if (e.source != uint32_t(Pssr::Source::Mfsr2) || !e.dispatch_id || !e.context_generation ||
-	    !Loader::PssrUnlock::OutputIs(e.context_width, e.context_height) || e.title_flags != Pssr::kReverseDepth ||
-	    e.color_space || e.encoding || r.x || r.y || !Loader::PssrUnlock::SessionRenderSizeOk(r.width, r.height)) return false;
-	const auto c = Tex(r.input), d = Tex(r.depth), m = Tex(r.motion), o = Tex(r.output), x = Tex(r.exposure);
-	const Texture* views[] = {&c, &d, &m, &o, &x};
-	constexpr uint32_t formats[] = {71, 22, 29, 71, 77};
-	for (unsigned i = 0; i < 5; ++i) {
-		const auto& t = *views[i];
-		const uint32_t w = i == 4 ? 1 : i == 3 ? 3840 : r.width;
-		const uint32_t h = i == 4 ? 1 : i == 3 ? 2160 : r.height;
-		// (an entry whose title sets its own render size frame by frame, PPSA07631: the inputs may be larger images than
-		// the frame's size, up to the output; the frame's rectangle starts at 0, 0)
-		const bool larger = i < 3 && Loader::PssrUnlock::DynamicInputs() && t.Width5() + 1 >= w && t.Height5() + 1 >= h &&
-		                    t.Width5() + 1 <= 3840 && t.Height5() + 1 <= 2160;
-		if (!Temporal::SingleView(t, w, h) || (!larger && (t.Width5() + 1 != w || t.Height5() + 1 != h)) ||
-		    uint32_t(t.Format()) != formats[i]) return false;
-		for (unsigned j = 0; j < i; ++j) if (t.Base40() == views[j]->Base40()) return false;
+// The images of a game that takes the Pro console's way on the base console: its own render targets, the output 16-bit float instead of
+// libPsml's 11_11_10. Only a session of the loader's opens this.
+inline bool BaseConsoleViews(const Request& r, const Extension& e, const BaseSession& session) {
+	if (!session.on || e.source != static_cast<uint32_t>(Packet::Source::Mfsr2) || e.dispatch_id == 0 || e.context_generation == 0 ||
+	    Size {e.context_width, e.context_height} != session.output || e.title_flags != Packet::kReverseDepth || e.color_space != 0 || e.encoding != 0 ||
+	    r.x != 0 || r.y != 0 || session.render_size_ok == nullptr || !session.render_size_ok(r.width, r.height)) {
+		return false;
 	}
-	if (o.TileMode() != Gpu::TileMode::kRenderTarget ||
-	    o.MetaCompress() || o.WriteCompress() || o.DstSelXYZW() != 0xfac ||
-	    c.TileMode() != Gpu::TileMode::kRenderTarget || !RgbInOrder(c) ||
-	    d.TileMode() != Gpu::TileMode::kDepth || m.TileMode() != Gpu::TileMode::kRenderTarget ||
-	    d.DstSelX() != 4 || m.DstSelX() != 4 || m.DstSelY() != 5 ||
-	    x.MetaCompress() || x.TileMode() != Gpu::TileMode::kStandard256B || x.DstSelXYZW() != 0xfac) return false;
+	const Texture color = Tex(r.input), depth = Tex(r.depth), motion = Tex(r.motion), out = Tex(r.output), exposure = Tex(r.exposure);
+	const Size    render {r.width, r.height}, full {3840, 2160};
+	const struct {
+		const Texture& image;
+		uint32_t       format;
+		Size           size;
+		bool           may_be_larger; // the frame then fills its top left
+	} views[] = {{color, 71, render, session.own_render_size},
+	             {depth, 22, render, session.own_render_size},
+	             {motion, 29, render, session.own_render_size},
+	             {out, 71, full, false},
+	             {exposure, 77, {1, 1}, false}};
+	for (const auto& v: views) {
+		const Size has {v.image.Width5() + 1u, v.image.Height5() + 1u};
+		if (!SingleView(v.image, v.size.w, v.size.h) || static_cast<uint32_t>(v.image.Format()) != v.format) return false;
+		if (has != v.size && !(v.may_be_larger && has.w <= full.w && has.h <= full.h)) return false;
+		for (const auto* other = views; other != &v; ++other) {
+			if (v.image.Base40() == other->image.Base40()) return false;
+		}
+	}
+	constexpr uint32_t kXyzw = 0xfac; // DST_SEL: every channel as it is stored
+	return out.TileMode() == Prospero::TileMode::kRenderTarget && !out.MetaCompress() && !out.WriteCompress() && out.DstSelXYZW() == kXyzw &&
+	       color.TileMode() == Prospero::TileMode::kRenderTarget && RgbInOrder(color) && depth.TileMode() == Prospero::TileMode::kDepth &&
+	       depth.DstSelX() == 4 && motion.TileMode() == Prospero::TileMode::kRenderTarget && motion.DstSelX() == 4 && motion.DstSelY() == 5 &&
+	       !exposure.MetaCompress() && exposure.TileMode() == Prospero::TileMode::kStandard256B && exposure.DstSelXYZW() == kXyzw;
+}
+
+// Where the packet stands in the game's commands.
+struct Place {
+	bool compute_ring = false, cond_exec = false;
+	bool barrier = true; // the translator can flush and wait here
+};
+
+inline uint32_t AssessLinear(const Request& r, const Extension* ext, const Place& place, const Limits& limits, const BaseSession& session) {
+	uint32_t      refused = 0;
+	const auto    refuse  = [&refused](bool when, uint32_t bit) { refused |= when ? bit : 0u; };
+	const Texture out = Tex(r.output), color = Tex(r.input);
+	refuse(place.compute_ring, kComputeRing);
+	refuse(place.cond_exec, kInCondExec);
+	refuse(!place.barrier, kNoBarrier);
+	refuse(!Is2D(out) || out.BaseLevel() != 0 || out.LastLevel() != 0 || out.BaseArray5() != 0 || out.Depth() != 0, kOutputNot2D);
+	// The base console's games bring output images of their own. The program writes through the image's own descriptor, so any colour format
+	// will do; to refuse one would leave the game's HUD over a black scene.
+	const bool format_ok = session.on ? Packet::IsColorFormat(out.Format()) || (ext != nullptr && BaseConsoleViews(r, *ext, session))
+	                                  : out.Format() == Prospero::BufferFormat::k11_11_10Float;
+	refuse(!format_ok, kOutputFormat);
+	refuse(!session.on && out.TileMode() != Prospero::TileMode::kStandard256B, kOutputTiling);
+	refuse(out.MetaCompress(), kOutputCompressed);
+	refuse(!RgbInOrder(out), kOutputSwizzle);
+	refuse(!Is2D(color) || color.BaseLevel() != 0, kColorNot2D);
+	refuse(!Packet::IsColorFormat(color.Format()), kColorFormat);
+	const Size level = LevelSize(color);
+	refuse(r.width == 0 || r.height == 0 || r.x != 0 || r.y != 0 || (Is2D(color) && (r.width > level.w || r.height > level.h)), kRenderRect);
+	refuse(!color.IsNull() && color.Base40() == out.Base40(), kAliasing);
+	refuse(r.width > limits.render.w || r.height > limits.render.h, kRenderTooLarge);
+	refuse(out.Width5() + 1u > limits.output.w || out.Height5() + 1u > limits.output.h, kOutputTooLarge);
+	return refused;
+}
+inline uint32_t AssessTemporal(const Request& r, const Extension* ext) {
+	uint32_t      refused = 0;
+	const auto    refuse  = [&refused](bool when, uint32_t bit) { refused |= when ? bit : 0u; };
+	const Texture out = Tex(r.output), depth = Tex(r.depth), motion = Tex(r.motion);
+	const auto    holds = [&r](const Texture& t) {
+		const Size level = LevelSize(t);
+		return Is2D(t) && r.x <= level.w && r.width <= level.w - r.x && r.y <= level.h && r.height <= level.h - r.y;
+	};
+	const auto flagged = [ext](uint32_t issue) { return ext != nullptr && (ext->issues & issue) != 0; };
+	refuse((r.flags & Packet::kSpatialOnly) != 0, kSpatialOnly);
+	if (depth.IsNull()) {
+		refuse(true, kNoDepth);
+	} else {
+		refuse(!holds(depth) || flagged(Packet::kDepthInvalid), kDepthUnusable);
+		refuse(depth.Format() != Prospero::BufferFormat::k32Float && depth.Format() != Prospero::BufferFormat::k16UNorm, kDepthFormat);
+	}
+	if (motion.IsNull()) {
+		refuse(true, kNoMotion);
+	} else {
+		refuse(!holds(motion) || flagged(Packet::kMotionInvalid), kMotionUnusable);
+		refuse(motion.Format() != Prospero::BufferFormat::k16_16Float && motion.Format() != Prospero::BufferFormat::k32_32Float, kMotionFormat);
+	}
+	refuse(ext == nullptr, kNoExtension);
+	refuse(ext != nullptr && (ext->present & (Packet::kHasPreviousDepth | Packet::kHasParticleMask)) != 0, kOptionalUnused);
+	refuse(out.Width5() + 1u != 3840u || out.Height5() + 1u != 2160u, kOutputNot4K);
+	return refused;
+}
+// `r`: null when the packet holds no Request; `ext`: null when it has none.
+inline Verdict Assess(const Request* r, const Extension* ext, const Place& place, const Limits& limits = {}, const BaseSession& session = {}) {
+	if (r == nullptr) return {kShortPacket, 0};
+	return {AssessLinear(*r, ext, place, limits, session), AssessTemporal(*r, ext)};
+}
+
+// A depth range whose far end is infinite, as Unreal Engine's reversed depth has it: the library calls it not finite, an upscaler has a
+// flag for it (Upscale::kInfinite).
+inline bool InfiniteFar(const Extension& e) {
+	return (e.present & Packet::kHasDepthRange) != 0 && std::isfinite(e.depth_range[0]) && e.depth_range[0] > 0.0f && std::isinf(e.depth_range[1]) &&
+	       e.depth_range[1] > 0.0f;
+}
+
+// Whether the packet can go to an upscaler. An upscaler believes what it is told, so everything the packet says must be known to mean what
+// the upscaler takes it for: linear HDR colour, reversed depth, jitter and motion in render pixels. A field whose meaning is not known must
+// be at rest.
+inline bool UpscalerContract(const Request& r, const Extension& e, const Verdict& v) {
+	const uint32_t harmless = InfiniteFar(e) ? static_cast<uint32_t>(Packet::kNonFiniteDepthRange) : 0u;
+	if (!v.TemporalReady() || r.context == 0 || e.source != static_cast<uint32_t>(Packet::Source::Mfsr2) || e.context_width != 3840 ||
+	    e.context_height != 2160 || r.width < 32 || r.height < 18 || (e.issues & ~harmless) != 0) {
+		return false;
+	}
+	if ((r.flags & Packet::kReverseDepth) == 0 || (r.flags & ~(Packet::kReverseDepth | Packet::kAutoExposure | Packet::kReset)) != 0 ||
+	    e.title_flags != (r.flags & (Packet::kReverseDepth | Packet::kAutoExposure)) ||
+	    (e.present & ~(Packet::kHasColorSpace | Packet::kHasDepthRange)) != 0) {
+		return false;
+	}
+	if (e.encoding != 0 || e.motion_offset[0] != 0 || e.motion_offset[1] != 0 || e.particle_bits != 0 || e.motion_gamma != 0 || e.sharpness != 0 ||
+	    !Tex(e.particle_mask).IsNull() || !Tex(e.previous_depth).IsNull()) {
+		return false;
+	}
+	if (!(Packet::Finite2(e.depth_range) || InfiniteFar(e)) ||
+	    !ValidOffsets(r.jitter[0], r.jitter[1], r.motion_scale[0], r.motion_scale[1]) || !std::isfinite(r.pre_exposure) ||
+	    r.pre_exposure <= 0) {
+		return false;
+	}
+	const Texture color = Tex(r.input), depth = Tex(r.depth), motion = Tex(r.motion), out = Tex(r.output);
+	if (!SingleView(out, 3840, 2160) || !RgbInOrder(color) || depth.DstSelX() != 4 || motion.DstSelX() != 4 || motion.DstSelY() != 5) {
+		return false;
+	}
+	const Texture* views[] = {&color, &depth, &motion, &out};
+	for (unsigned i = 0; i < 4; ++i) {
+		if (!SingleView(*views[i], r.width, r.height)) return false;
+		for (unsigned j = 0; j < i; ++j) {
+			if (views[i]->Base40() == views[j]->Base40()) return false;
+		}
+	}
 	return true;
 }
 
-inline bool MatchProjection(const Pssr::Request& r, const Pssr::Extension& e, const float* p,
-                            Temporal::CameraPlanes* camera) {
-	return (e.present & Pssr::kHasDepthRange) && (r.flags & Pssr::kReverseDepth) &&
-	       Temporal::ExtractReversedZCamera(p, r.width, r.height, camera) && !camera->infinite &&
+// Whether `projection` (16 floats, column by column) is the camera of the scene in this packet: the same planes and the same jitter.
+inline bool MatchProjection(const Request& r, const Extension& e, const float* projection, Upscale::CameraPlanes* camera) {
+	return (e.present & Packet::kHasDepthRange) != 0 && (r.flags & Packet::kReverseDepth) != 0 &&
+	       ExtractReversedZCamera(projection, r.width, r.height, camera) && !camera->infinite &&
 	       std::abs(camera->near_plane - e.depth_range[0]) < camera->near_plane * 1e-4f &&
 	       std::abs(camera->far_plane - e.depth_range[1]) < camera->far_plane * 1e-4f &&
-	       std::abs(p[8] * (-0.5f * r.width) - r.jitter[0]) < 0.0001f &&
-	       std::abs(p[9] * (0.5f * r.height) - r.jitter[1]) < 0.0001f;
+	       std::abs(projection[8] * (-0.5f * static_cast<float>(r.width)) - r.jitter[0]) < 0.0001f &&
+	       std::abs(projection[9] * (0.5f * static_cast<float>(r.height)) - r.jitter[1]) < 0.0001f;
 }
 
-inline Verdict Assess(bool parsed, const Pssr::Request& r, const Pssr::Extension* ext, bool compute_ring, bool cond_exec,
-                      bool barrier, const Limits& lim = {}, bool base = false) {
-	Verdict v;
-	if (!parsed) {
-		v.linear = kShortPacket;
-		return v;
-	}
-	if (compute_ring) v.linear |= kComputeRing;
-	if (cond_exec) v.linear |= kInCondExec;
-	if (!barrier) v.linear |= kNoBarrier;
-	const Texture out = Tex(r.output), color = Tex(r.input);
-	if (!Is2D(out) || out.BaseLevel() != 0 || out.LastLevel() != 0 || out.BaseArray5() != 0 || out.Depth() != 0) {
-		v.linear |= kOutputNot2D;
-	}
-	const bool captured = base && ext && BaseMfsr2(r, *ext);
-	// (the base-console path: scale4_a0 stores through the output's own descriptor, so any uncompressed colour format in
-	// any tiling takes the spatial write; libPsml's standard 11_11_10 output (PPSA07631) among them. A refused output is
-	// written by nothing: the title's HUD over a black scene.)
-	if (base ? !captured && !Pssr::IsColorFormat(out.Format()) : out.Format() != Gpu::BufferFormat::k11_11_10Float) {
-		v.linear |= kOutputFormat;
-	}
-	if (!base && out.TileMode() != Gpu::TileMode::kStandard256B) v.linear |= kOutputTiling;
-	if (out.MetaCompress()) v.linear |= kOutputCompressed;
-	if (!RgbInOrder(out)) v.linear |= kOutputSwizzle;
-	// (scale4_a0 normalises by the image's level-0 size: a selected mip is refused)
-	if (!Is2D(color) || color.BaseLevel() != 0) v.linear |= kColorNot2D;
-	if (!Pssr::IsColorFormat(color.Format())) v.linear |= kColorFormat;
-	if (r.width == 0 || r.height == 0 || r.x != 0 || r.y != 0 || (Is2D(color) && (r.width > LevelWidth(color) || r.height > LevelHeight(color)))) {
-		v.linear |= kRenderRect;
-	}
-	if (!color.IsNull() && color.Base40() == out.Base40()) v.linear |= kAliasing;
-	if (r.width > lim.max_render_w || r.height > lim.max_render_h) v.linear |= kRenderTooLarge;
-	const uint32_t ow = out.Width5() + 1u, oh = out.Height5() + 1u;
-	if (ow > lim.max_output_w || oh > lim.max_output_h) v.linear |= kOutputTooLarge;
+// ---- The way in and out of the upscaler ----
 
-	// The temporal view.
-	if ((r.flags & Pssr::kSpatialOnly) != 0) v.temporal |= kSpatialOnly;
-	const Texture depth = Tex(r.depth), motion = Tex(r.motion);
-	if (depth.IsNull()) v.temporal |= kNoDepth;
-	if (motion.IsNull()) v.temporal |= kNoMotion;
-	const auto holds = [&](const Texture& t) { return Is2D(t) && r.x <= LevelWidth(t) && r.width <= LevelWidth(t) - r.x && r.y <= LevelHeight(t) && r.height <= LevelHeight(t) - r.y; };
-	if (!depth.IsNull() && (!holds(depth) || (ext != nullptr && (ext->issues & Pssr::kDepthInvalid) != 0))) v.temporal |= kDepthUnusable;
-	if (!motion.IsNull() && (!holds(motion) || (ext != nullptr && (ext->issues & Pssr::kMotionInvalid) != 0))) v.temporal |= kMotionUnusable;
-	if (!motion.IsNull() && motion.Format() != Gpu::BufferFormat::k16_16Float && motion.Format() != Gpu::BufferFormat::k32_32Float) {
-		v.temporal |= kMotionFormat;
-	}
-	if (!depth.IsNull() && depth.Format() != Gpu::BufferFormat::k32Float && depth.Format() != Gpu::BufferFormat::k16UNorm) {
-		v.temporal |= kDepthFormat;
-	}
-	if (ext == nullptr) {
-		v.temporal |= kNoExtension;
-	} else if ((ext->present & (Pssr::kHasPreviousDepth | Pssr::kHasParticleMask)) != 0) {
-		v.temporal |= kOptionalUnused;
-	}
-	if (ow != 3840u || oh != 2160u) v.temporal |= kOutputNot4K;
-	return v;
+// What the copy of the colour input does besides copying (the mode bits of pssr_pack.s; 0: the plain copy).
+constexpr uint32_t kPackCbSil   = 1u; // repairs a game's shadows, drawn in a checkerboard, at the edges of objects
+constexpr uint32_t kPackTonemap = 2u; // compresses exposed HDR colours into what a network for display colours wants
+inline uint32_t    PackMode(bool shadow_repair, bool compress) {
+	return (shadow_repair ? kPackCbSil : 0u) | (compress ? kPackTonemap : 0u);
+}
+inline bool SwitchOn(const char* v) { // of an environment switch that is off unless it is "1"
+	return v != nullptr && std::strcmp(v, "1") == 0;
 }
 
-// An infinite far plane (Unreal's reversed Z, PPSA07631: depth_range {10, +inf}): the library flags it
-// kNonFiniteDepthRange; FidelityFX takes it as FFX_UPSCALE_ENABLE_DEPTH_INFINITE (Temporal::kInfinite).
-inline bool InfiniteFar(const Pssr::Extension& e) {
-	return (e.present & Pssr::kHasDepthRange) != 0 && std::isfinite(e.depth_range[0]) && e.depth_range[0] > 0.0f &&
-	       std::isinf(e.depth_range[1]) && e.depth_range[1] > 0.0f;
+// The flags the upscaler is made with. Compressed colours are display colours: no HDR, and the exposure is in them already.
+inline uint32_t UpscalerFlags(const Request& r, bool compressed) {
+	if (compressed) return Upscale::kDynamic | Upscale::kInverted;
+	return Upscale::kDynamic | Upscale::kHdr | Upscale::kInverted | ((r.flags & Packet::kAutoExposure) != 0 ? Upscale::kAutoExposure : 0u);
 }
 
-// hlx-hdr is an explicit opt-in to the Request contract (linear HDR,
-// render-pixel jitter and motion to the previous frame). A floating-point
-// format or the undocumented color_space byte alone cannot establish that.
-// Only the mfsr2 profile with reversed device Z is in scope. Copy through
-// each original T# into the helper's fixed RGBA16F/R32F/RG16F formats.
-inline bool HlxContract(const Pssr::Request& r, const Pssr::Extension& e, const Verdict& v) {
-	if (!v.TemporalReady() || !r.context || e.source != static_cast<uint32_t>(Pssr::Source::Mfsr2) ||
-	    e.context_width != 3840 || e.context_height != 2160 ||
-	    (e.issues & ~(InfiniteFar(e) ? uint32_t(Pssr::kNonFiniteDepthRange) : 0u)) || r.width < 32 || r.height < 18 ||
-	    (r.flags & Pssr::kReverseDepth) == 0 || (r.flags & ~(Pssr::kReverseDepth | Pssr::kAutoExposure | Pssr::kReset)) ||
-	    e.title_flags != (r.flags & (Pssr::kReverseDepth | Pssr::kAutoExposure)) ||
-	    (e.present & ~(Pssr::kHasColorSpace | Pssr::kHasDepthRange)) || e.encoding || e.motion_offset[0] || e.motion_offset[1] ||
-	    e.particle_bits || e.motion_gamma || e.sharpness || !(Pssr::Finite2(e.depth_range) || InfiniteFar(e)) ||
-	    !Tex(e.particle_mask).IsNull() || !Tex(e.previous_depth).IsNull() ||
-	    !Temporal::ValidOffsets(r.jitter[0], r.jitter[1], r.motion_scale[0], r.motion_scale[1]) ||
-	    !std::isfinite(r.pre_exposure) || r.pre_exposure <= 0) return false;
-	const auto c = Tex(r.input), d = Tex(r.depth), m = Tex(r.motion), o = Tex(r.output);
-	if (!Temporal::SingleView(o, 3840, 2160) || !RgbInOrder(c) || d.DstSelX() != 4 ||
-	    m.DstSelX() != 4 || m.DstSelY() != 5) return false;
-	const Texture* views[] = {&c, &d, &m, &o};
-	for (unsigned i = 0; i < 4; ++i) {
-		if (!Temporal::SingleView(*views[i], r.width, r.height)) return false;
-		for (unsigned j = 0; j < i; ++j) if (views[i]->Base40() == views[j]->Base40()) return false;
+// An exposure that the compression uses; the programs take 1 for any other.
+inline bool ValidExposure(float e) {
+	return std::isfinite(e) && e > 1e-6f && e < 1e6f;
+}
+// The compression as pssr_pack.s computes it, and its inverse of pssr_tm_unpack_a0.s: y = sqrt(u / (1 + u)), u = colour times exposure. The
+// programs are checked against these two.
+inline float Compress(float colour, float exposure) {
+	const float u = std::isfinite(colour) && colour > 0.0f ? colour * (ValidExposure(exposure) ? exposure : 1.0f) : 0.0f;
+	return std::sqrt(std::min(0.999f, u / (1.0f + u)));
+}
+inline float Expand(float y, float exposure) {
+	const float clamped = std::isfinite(y) ? std::clamp(y, 0.0f, 0.9985f) : 0.0f;
+	const float squared = clamped * clamped;
+	return std::clamp(squared / (1.0f - squared) / (ValidExposure(exposure) ? exposure : 1.0f), 0.0f, 65504.0f);
+}
+// Whether the packet has an exposure image that both programs can read: one float pixel, not compressed, and none of the other images,
+// since the output is written while it is read.
+inline bool HasExposureImage(const Request& r) {
+	const Texture x      = Tex(r.exposure);
+	const auto    format = static_cast<uint32_t>(x.Format());
+	if (!SingleView(x, 1, 1) || x.Width5() != 0 || x.Height5() != 0 || x.MetaCompress() || x.DstSelX() != 4 ||
+	    (format != 22u && format != 64u && format != 77u)) { // one, two or four 32-bit floats
+		return false;
 	}
-	return true;
-}
-
-// The opt-in switches of the hlx-hdr route's colour copy (pssr_pack.s, after David's c4afec49e, where they default on
-// for PPSA38500; off here until measured on the BC-250): "1" turns one on; unset, empty or any other value leaves it off.
-inline bool SwitchOn(const char* v) { return v != nullptr && std::strcmp(v, "1") == 0; }
-// pssr_pack.s's mode bits (its user SGPR s4): bit 0 the depth-gated checkerboard silhouette repair (KYTY_PSSR_CB_SIL),
-// bit 1 the perceptual exposure compression of the tonemap bridge (KYTY_PSSR_TONEMAP_BRIDGE). 0: the plain copy4.
-constexpr uint32_t kPackCbSil = 1u, kPackTonemap = 2u;
-inline uint32_t PackMode(bool cb_sil, bool tonemap) { return (cb_sil ? kPackCbSil : 0u) | (tonemap ? kPackTonemap : 0u); }
-
-inline uint32_t HlxFlags(const Pssr::Request& r, bool auto_exposure_fallback = false, bool perceptual_bridge = false) {
-	// Explicit KHL2 exposure is mutually exclusive with automatic exposure.
-	// When the reversible perceptual exposure bridge compresses exposed HDR into [0, 1)
-	// before KHL1 DLSS, run DLSS in SDR mode (IsHDR=0, AutoExposure=0) and invert back on unpack.
-	if (perceptual_bridge) return Temporal::kDynamic | Temporal::kInverted;
-	return Temporal::kDynamic | Temporal::kHdr | Temporal::kInverted |
-	       (((r.flags & Pssr::kAutoExposure) || auto_exposure_fallback) ? Temporal::kAutoExposure : 0u);
-}
-
-// Exact CPU mirror of pssr_pack.s / pssr_tm_unpack_a0.s reversible perceptual exposure curve.
-inline float SafeExposure(float exp) {
-	return (std::isfinite(exp) && exp > 1e-6f && exp < 1e6f) ? exp : 1.0f;
-}
-inline float PerceptualForward(float c, float exp) {
-	const float e = SafeExposure(exp);
-	const float u = (std::isfinite(c) && c > 0.0f) ? (c * e) : 0.0f;
-	const float f = std::min(0.999f, u / (1.0f + u));
-	return std::sqrt(f);
-}
-inline float PerceptualInverse(float y, float exp) {
-	const float e  = SafeExposure(exp);
-	const float yc = std::isfinite(y) ? std::min(std::max(y, 0.0f), 0.9985f) : 0.0f;
-	const float y2 = yc * yc;
-	const float u  = y2 / (1.0f - y2);
-	return std::min(std::max(u / e, 0.0f), 65504.0f);
-}
-
-// KYTY_PSSR_TONEMAP_BRIDGE's exposure input: the Request's 1x1 exposure image, which pssr_pack.s and
-// pssr_tm_unpack_a0.s read at (0, 0) through its own T# (component X). Only a plain 2D 1x1 float image (R32F, RG32F or
-// the base console's RGBA32F, BaseMfsr2) without metadata, X in place; without one (a zeroed descriptor is an absent
-// input) the packet keeps the HDR flags and the plain copy.
-inline bool BridgeExposure(const Pssr::Request& r) {
-	const auto x = Tex(r.exposure);
-	const auto f = static_cast<uint32_t>(x.Format());
-	if (!Temporal::SingleView(x, 1, 1) || x.Width5() != 0 || x.Height5() != 0 || x.MetaCompress() || x.DstSelX() != 4 ||
-	    (f != 22u && f != 64u && f != 77u)) return false;
-	for (const auto* w: {&r.output, &r.input, &r.depth, &r.motion}) { // (the unpack reads it while writing the output)
+	for (const auto* w: {&r.output, &r.input, &r.depth, &r.motion}) {
 		if (Tex(*w).Base40() == x.Base40()) return false;
 	}
 	return true;
 }
-// The bridge's history reset (David's c4afec49e): the title's exposure moved by more than kExposureJump either way
-// between two bridged frames, so the compressed colour the upscaler's history holds no longer matches. Values the
-// shaders would replace by 1 (SafeExposure) never reset.
+// Whether the exposure moved so far between two compressed frames that the upscaler's past frames no longer match the new one.
 constexpr float kExposureJump = 6.0f;
-inline bool ValidExposure(float e) { return std::isfinite(e) && e > 1e-6f && e < 1e6f; }
-inline bool ExposureJump(float prev, float now) {
-	return ValidExposure(prev) && ValidExposure(now) && (now / prev > kExposureJump || prev / now > kExposureJump);
+inline bool     ExposureJump(float before, float now) {
+	return ValidExposure(before) && ValidExposure(now) && (now / before > kExposureJump || before / now > kExposureJump);
 }
 
-// The probe's log policy: the first kFirst packets, then one in kEvery, and any packet whose kind changed.
+// ---- The log line ----
+
+// Which packets are written down: the first few, then one now and then, and each that is of another kind than the last.
 struct LogGate {
 	static constexpr uint64_t kFirst = 8, kEvery = 300;
 	uint64_t seen = 0, last_kind = ~0ull;
-	bool Take(uint64_t kind) {
+	bool     Take(uint64_t kind) {
 		const bool changed = kind != last_kind;
 		last_kind          = kind;
 		return ++seen <= kFirst || seen % kEvery == 0 || changed;
 	}
 };
-// A packet's kind for the gate: what would change a reader's conclusion (sizes, formats, flags, verdict).
-inline uint64_t Kind(const Pssr::Request& r, const Pssr::Extension* ext, const Verdict& v) {
-	uint64_t k = (static_cast<uint64_t>(r.width) << 48u) ^ (static_cast<uint64_t>(r.height) << 32u) ^ (static_cast<uint64_t>(v.linear) << 16u) ^
-	             v.temporal ^ (static_cast<uint64_t>(r.flags & ~Pssr::kReset) << 40u);
+// What would lead a reader to another conclusion: sizes, flags, what is refused.
+inline uint64_t Kind(const Request& r, const Extension* ext, const Verdict& v) {
+	uint64_t k = (static_cast<uint64_t>(r.width) << 48u) ^ (static_cast<uint64_t>(r.height) << 32u) ^ (static_cast<uint64_t>(v.linear) << 16u) ^ v.temporal ^
+	             (static_cast<uint64_t>(r.flags & ~Packet::kReset) << 40u);
 	if (ext != nullptr) k ^= (static_cast<uint64_t>(ext->present) << 24u) ^ (static_cast<uint64_t>(ext->issues) << 8u);
 	return k;
 }
 
-} // namespace NativeUpscaler::PssrBridge
+} // namespace Picture::Adapters::Pssr

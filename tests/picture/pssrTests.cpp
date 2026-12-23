@@ -1,0 +1,192 @@
+#include "graphics/picture/adapters/pssr/outputSlots.h"
+#include "graphics/picture/adapters/pssr/packetRoute.h"
+#include "graphics/picture/adapters/pssr/scenePass.h"
+#include "picture/check.h"
+#include "picture/frames.h"
+#include "picture/shaders.h"
+
+#include <cmath>
+#include <cstring>
+#include <limits>
+
+using namespace Picture;
+using namespace Picture::Adapters;
+using namespace Picture::Adapters::Pssr;
+using namespace PictureTests;
+
+namespace {
+void Put(uint32_t (&to)[8], const Gpu::Texture& t) {
+	std::memcpy(to, t.fields, 32);
+}
+Arrival Sent(uint64_t number = 1) {
+	Arrival p;
+	p.parsed = p.extended = true;
+	p.number              = number;
+	Put(p.r.input, Image(2560, 1440, kRgba16f, 0x1000000));
+	Put(p.r.depth, Image(2560, 1440, kR32f, 0x2000000));
+	Put(p.r.motion, Image(2560, 1440, kRg16f, 0x3000000));
+	Put(p.r.output, Image(3840, 2160, 36, 0x4000000));
+	Put(p.r.exposure, Image(1, 1, 77, 0x5000000));
+	p.r.width              = 1920;
+	p.r.height             = 1080;
+	p.r.context            = 42;
+	p.r.flags              = Packet::kReverseDepth;
+	p.r.jitter[0]          = 0.25f;
+	p.r.pre_exposure       = 1.5f;
+	p.e.present            = Packet::kHasDepthRange;
+	p.e.depth_range[0]     = 0.125f;
+	p.e.depth_range[1]     = 1024;
+	p.e.context_width      = 3840;
+	p.e.context_height     = 2160;
+	p.e.context_generation = 1;
+	return p;
+}
+constexpr FrameExtras kExtras {.id = 5, .number = 6, .packet = 7, .near_plane = 0.5f, .far_plane = 500, .fov_y = 0.75f};
+} // namespace
+
+PICTURE_TEST(PssrFrame) {
+	Arrival p = Sent();
+	auto    s = FrameOf(p.r, p.e, kExtras);
+	CHECK(s.id == 5 && s.packet == 7 && s.source_id == 6 && s.stage == kPssrStage && s.n.render == (Size {1920, 1080}) && s.n.output == (Size {3840, 2160}));
+	CHECK(s.n.near_plane == 500 && s.n.far_plane == 0.5f && s.n.fov_y == 0.75f && s.n.pre_exposure == 1.5f && s.n.jitter[0] == 0.25f);
+	CHECK(s.pssr_range[0] == 0.125f && s.pssr_range[1] == 1024 && s.pssr_pack == 0 && s.pssr_exposure.IsNull());
+	CHECK(s.pssr_flags == (Upscale::kDynamic | Upscale::kHdr | Upscale::kInverted));
+	for (const unsigned i: {kColor, kDepth, kMotion, kOutput}) CHECK(s.res[i].present);
+	CHECK(!s.res[kReactive].present && !s.res[kExposure].present);
+	p.e.dispatch_id    = 77;
+	p.e.depth_range[1] = std::numeric_limits<float>::infinity();
+	auto extras        = kExtras;
+	extras.compress = extras.shadow_repair = true;
+	s                                      = FrameOf(p.r, p.e, extras);
+	CHECK(s.source_id == 77 && s.n.near_plane == std::numeric_limits<float>::max() && s.n.far_plane == 0.125f && s.pssr_range[1] == 0);
+	CHECK(s.pssr_flags == (Upscale::kDynamic | Upscale::kInverted | Upscale::kInfinite) && s.pssr_pack == 3 && s.pssr_exposure.Base40() == 0x5000000);
+}
+
+PICTURE_TEST(PssrServes) {
+	const Arrival p = Sent();
+	const auto    s = FrameOf(p.r, p.e, kExtras);
+	const MadeFor made {.render = {1920, 1080}, .output = {3840, 2160}, .flags = s.pssr_flags};
+	const auto    with = [&](auto change) {
+		MadeFor m = made;
+		change(m);
+		return Serves(m, s);
+	};
+	CHECK(Serves(made, s));
+	CHECK(!with([](auto& m) { m.render = {2560, 1440}; }) && with([](auto& m) { m.render = {2560, 1440}, m.smaller_too = true; }));
+	CHECK(with([](auto& m) { m.smaller_too = true; }) && !with([](auto& m) { m.render = {2560, 1079}, m.smaller_too = true; }));
+	CHECK(!with([](auto& m) { m.flags ^= Upscale::kHdr; }) && !with([](auto& m) { m.output.h = 1440; }));
+}
+
+PICTURE_TEST(PssrStatus) {
+	PacketRoute r;
+	CHECK(r.Now().unwritten_ms == -1 && r.Now().plain_since_ms == 0);
+	Arrival    p;
+	const auto done = [&](Outcome o, Reason why, double now) { r.Done(p, o, why, {}, Mode::HlxHdr, now); };
+	r.Count(p);
+	CHECK(p.number == 1);
+	done(Outcome::None, Reason::Busy, 10);
+	CHECK(r.Now().unwritten_ms == 0);
+	done(Outcome::None, Reason::Busy, 12);
+	CHECK(r.Now().unwritten_ms == 2000 && r.Unwritten() == 2 && r.Now().plain_since_ms == 0);
+	done(Outcome::Plain, Reason::Starting, 13);
+	done(Outcome::Plain, Reason::Memory, 14);
+	CHECK(r.Now().unwritten_ms == 0 && r.Now().plain_since_ms == 13000 && std::strcmp(r.Now().plain_reason, "memory") == 0);
+	done(Outcome::Upscaled, Reason::None, 15);
+	CHECK(r.Now().plain_since_ms == 0 && r.Upscaled() == 1 && r.Plain() == 2);
+	done(Outcome::Plain, Reason::Requested, 16); // (asked for: nothing to tell)
+	CHECK(r.Now().plain_since_ms == 0);
+}
+
+PICTURE_TEST(PssrReasonsHaveNames) { // the menu's status asks for some by name
+	CHECK(std::strcmp(Name(Reason::Memory), "memory") == 0 && std::strcmp(Name(Reason::Contract), "contract") == 0);
+	CHECK(std::strcmp(Name(Reason::Settings), "settings") == 0 && std::strcmp(Name(Reason::Layout), "layout") == 0);
+	CHECK(std::strcmp(Name(Reason::Unavailable), "unavailable") == 0 && std::strcmp(Name(Reason::Starting), "starting") == 0);
+	for (int i = 0; i <= static_cast<int>(Reason::Pack); i++) CHECK(std::strcmp(Name(static_cast<Reason>(i)), "?") != 0);
+}
+
+PICTURE_TEST(PssrFollows) {
+	PacketRoute r;
+	const auto  next = [&r](const Arrival& p, double now, bool handed = true) {
+		const auto step = r.Follow(p, now);
+		if (handed) r.Done(p, Outcome::Upscaled, Reason::None, step, Mode::HlxHdr, now);
+		return step;
+	};
+	auto s = next(Sent(1), 1);
+	CHECK(s.reset && s.frame_ms == 1000.0f / 60);
+	s = next(Sent(2), 1.03125);
+	CHECK(!s.reset && s.frame_ms == 31.25f);
+	CHECK(!next(Sent(3), 1.04, false).reset && next(Sent(4), 1.05).reset); // one was not handed over
+	Arrival p             = Sent(5);
+	p.e.context_generation = 2;
+	CHECK(next(p, 1.06).reset);
+	p.number = 6;
+	CHECK(!next(p, 1.07).reset);
+	p.number  = 7;
+	p.r.flags |= Packet::kReset;
+	CHECK(next(p, 1.08).reset);
+}
+
+PICTURE_TEST(PssrFieldOfView) {
+	PacketRoute   r;
+	const Arrival p = Sent();
+	float         m[16] {};
+	m[0]  = 0.84375f;
+	m[5]  = 1.5f;
+	m[8]  = 0.25f / -960;
+	m[10] = 0.125f / 1023.875f;
+	m[11] = -1;
+	m[14] = 128 / 1023.875f;
+	CHECK(r.FieldOfView(p, true) == 0);
+	r.ProjectionSeen(m);
+	CHECK(std::fabs(r.FieldOfView(p, true) - 2 * std::atan(1 / 1.5f)) < 1e-6f);
+	CHECK(r.FieldOfView(p, true) == 0); // one packet a scene
+	r.ProjectionSeen(m);
+	CHECK(r.FieldOfView(p, false) == 0 && r.FieldOfView(p, true) == 0); // (used up although nobody wanted it)
+	m[8] = 0;
+	r.ProjectionSeen(m);
+	CHECK(r.FieldOfView(p, true) == 0); // another frame's jitter
+}
+
+PICTURE_TEST(PssrScenePass) {
+	const Shaders      shaders({{0x1000, 77}, {0x2000, 78}});
+	const ScenePass    pass {.shader_hash = 77, .constants = 8, .projection = 16};
+	alignas(16) float  constants[20] {0, 0, 0, 0, 1.5f, 2.5f};
+	alignas(16) uint64_t table[2] {0, reinterpret_cast<uint64_t>(constants)};
+	float              m[16] {};
+	const auto         at = reinterpret_cast<uint64_t>(table);
+	CHECK(!ReadProjection(pass, 0x2000, at, m) && !ReadProjection(pass, 0, at, m) && !ReadProjection({}, 0x1000, at, m) && !ReadProjection(pass, 0x1000, 0, m));
+	CHECK(ReadProjection(pass, 0x1000, at, m) && m[0] == 1.5f && m[1] == 2.5f);
+	table[1] = 0;
+	CHECK(!ReadProjection(pass, 0x1000, at, m));
+}
+
+PICTURE_TEST(PssrOutputSlots) {
+	Page        p;
+	OutputSlots o;
+	CHECK(o.Free(5) && !o.UpscalerRead());
+	o.Upscaled(5, false);
+	CHECK(!o.Free(5) && !o.Free(5 + Gpu::kSlots) && o.Free(6) && o.UpscalerRead());
+	CHECK(!o.Passed(5 + Gpu::kSlots, true, p.page) && !o.Free(5)); // (another frame of that slot)
+	CHECK(!o.Passed(5, true, p.page) && o.Free(5) && !o.UpscalerRead());
+	o.Scaled(6);
+	CHECK(!o.Free(6) && !o.UpscalerRead()); // (plain scaling reads nothing of the upscaler's)
+	CHECK(!o.Passed(6 + Gpu::kSlots, true, p.page) && !o.Free(6));
+	CHECK(o.Passed(6, false, p.page) && !o.Free(6)); // not known to have ended: taken for good, a new history
+	o.Upscaled(7, false);
+	CHECK(o.Passed(7, false, p.page) && o.UpscalerRead());
+}
+
+PICTURE_TEST(PssrExposureJump) {
+	Page        p;
+	OutputSlots o;
+	uint64_t    id     = 0;
+	const auto  passes = [&](float exposure, bool compressed = true) {
+		id++;
+		*p.page.Table(Gpu::SetId::PssrExposure, static_cast<uint32_t>(id % Gpu::kSlots)) = std::bit_cast<uint32_t>(exposure);
+		o.Upscaled(id, compressed);
+		return o.Passed(id, true, p.page);
+	};
+	CHECK(!passes(1) && !passes(5.9f) && passes(0.9f) && passes(6)); // up or down, by more than six times
+	CHECK(!passes(0) && !passes(NAN) && !passes(100, false));       // no exposure, or none that was used: 6 still counts
+	CHECK(!passes(35) && passes(1));
+}

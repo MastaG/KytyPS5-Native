@@ -1,0 +1,78 @@
+// The GPU work of one frame around the upscaler: the game's images into the upscaler's, its picture into the game's, and what is written
+// when there is none. Every image is read and written through the game's own descriptor, so the hardware does the tiling and compression.
+#pragma once
+#include <array>
+#include <cstdint>
+
+#include "graphics/picture/adapters/frameFit.h"
+#include "graphics/picture/gpu/emit.h"
+#include "graphics/picture/gpu/motionReconstruct.h"
+
+namespace Picture::Adapters {
+
+// The upscaler's images by role: what each can hold, and its descriptor.
+struct UpscalerImages {
+	const Planes&                              plane;
+	const std::array<Gpu::Texture, kResCount>& image;
+};
+
+// Where the tables of a frame go. A frame's slot is free again only when the GPU has passed the frame, so its tables may be written at once.
+struct FrameTables {
+	const Gpu::ControlPage& page;
+	uint32_t                slot; // the frame's id % Gpu::kSlots
+	bool                    compute_ring;
+	unsigned                used = 0; // of the slot's own tables; frame generation's guides take theirs from here too
+
+	Gpu::TableRef Take(unsigned n = 1) { // n tables in a row
+		const Gpu::TableRef at {Gpu::SetId::Slot, slot * Gpu::kTablesPerSlot + used};
+		used += n;
+		return at;
+	}
+	[[nodiscard]] Gpu::TableRef Own(Gpu::SetId set) const { return {set, slot}; } // of a set with one entry a frame
+};
+// The most a frame takes: 2 for the guides, 5 inputs, 2 to stretch the output, 1 for the game's history.
+static_assert(Gpu::kTablesPerSlot == 2 + 5 + 2 + 1);
+
+// ---- Into the upscaler ----
+
+enum class SceneFilter : uint8_t {
+	None,
+	Specks, // each pixel no brighter and no darker than its eight neighbours
+	Glints, // the same against the second brightest: two bright pixels side by side go too
+};
+struct InputPlan {
+	bool                                  view_depth = false;   // the game's depth is a distance: turned into reversed Z on the way
+	const Gpu::MotionReconstruct::Params* rebuilt    = nullptr; // set: the motion image holds moving objects only, a program fills in the rest
+	SceneFilter                           filter     = SceneFilter::None;
+};
+// The images of a frame that CheckFit has let through. An image that is the upscaler's already (it was copied earlier in the frame) is left
+// alone; a mask that the game does not have is cleared.
+void EmitInputs(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const UpscalerImages& to, const InputPlan& plan);
+
+// Depth and motion where the game's TAA reads them, before the last pass comes: by then the game has used their memory for something else.
+void EmitEarlyGuides(Gpu::Words& out, const FrameTables& at, const CapturedFrame& s, const UpscalerImages& to, const InputPlan& plan);
+// The same for the game's mask.
+void EmitEarlyMask(Gpu::Words& out, const FrameTables& at, const CapturedFrame& s, const UpscalerImages& to);
+// In place of the game's TAA, when the upscaler works at the last pass: the scene as it is, times the exposure the TAA would have applied.
+// `glint_rank`: 0, or no pixel brighter than its n-th brightest neighbour.
+void EmitSceneCopy(Gpu::Words& out, const FrameTables& at, const CapturedFrame& s, uint32_t glint_rank);
+
+// ---- Out of it ----
+
+enum class OutputWay : uint8_t {
+	Copy,
+	Stretch,       // the upscaler's picture is smaller than the game's output
+	TimesExposure, // the upscaler was given the colours before the TAA's exposure
+	Expand,        // it was given compressed colours
+};
+// Its picture into the game's output, and into the history of the game's TAA when the frame has one: work for behind the gate, that the GPU
+// skips unless the upscaler has answered. `plain_if_failed`: when it has not, the scene is scaled instead (otherwise the output keeps what
+// the game's own pass wrote, or the last frame).
+void EmitOutput(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const UpscalerImages& from, OutputWay way, bool plain_if_failed);
+
+// The top left `used` of an image stretched onto the top left `size` of `output`; alone, the way without an upscaler. (`s4` only goes into the
+// command, the program does not read it.)
+void EmitPlainScale(Gpu::Words& out, const FrameTables& at, Gpu::TableRef table, const Gpu::Texture& from, Size used, const Gpu::Texture& output, Size size,
+                    uint32_t s4 = 0);
+
+} // namespace Picture::Adapters

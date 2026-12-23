@@ -17,6 +17,10 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 An include points to its own or a lower layer. The lower layers know no game, menu, file or setting: what they need arrives as an argument, or through one struct
 of function pointers that `nativeUpscaler.cpp` (the front, until its callers have moved) fills before the first packet.
 
+The way of a frame through `adapters/`: a pass or a packet of the game's gives a `CapturedFrame`; `frameFit` says whether its images fit the upscaler's,
+`writerChoice` who writes the picture, and `frameCommands` puts the work into the game's commands. `pssr/` and `composite/` (the upscaler at the game's last
+pass) hold what only those two ways need. `passFilter` tells the scanner which passes have to be seen at all.
+
 Rules, checked by `picture_rules_tests` (what still breaks them is listed in `tests/picture-rules-known.txt`, and that list only shrinks):
 
 1. An include points to its own or a lower layer.
