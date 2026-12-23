@@ -9231,7 +9231,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				// `hdr` in graphics/picture/adapters/hud/ways.h: the title's last pass is full screen and does not blend, so its own draw covers
 				// the added one.
 				if (!skipped && !m_compute_ring && labels && !cond.active && body_count >= 1 && bptr[0] == 3 &&
-				    (NativeUpscaler::FgHudlessDisplayWanted() || NativeUpscaler::FgHdrReplayWanted())) {
+				    NativeUpscaler::FgHdrReplayWanted()) {
 					const uint32_t info = reg(cx, kCbColor0Info), a2 = reg(cx, kCbColor0Attrib2), a3 = reg(cx, kCbColor0Attrib3);
 					const uint64_t cb0  = (static_cast<uint64_t>(reg(cx, kCbColor0Base)) << 8u) |
 					                     (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt) & 0xffu) << 40u);
@@ -9324,7 +9324,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				// composite route is not the one drawing it (the game's dynamic resolution): once this draw has run the
 				// target holds this frame's scene without UI, so copy it as the frame generation HUD-less frame.
 				if (!skipped && !m_compute_ring && labels && !cond.active && body_count >= 1 && bptr[0] == 3 &&
-				    NativeUpscaler::FgHudlessDisplayWanted() && NativeUpscaler::FgHudlessShaderMatch(raster_ps)) {
+				    NativeUpscaler::FgHudlessDisplayWanted(raster_ps)) {
 					const uint32_t info = reg(cx, kCbColor0Info), a2 = reg(cx, kCbColor0Attrib2), a3 = reg(cx, kCbColor0Attrib3);
 					Picture::Adapters::Hud::DisplayTarget target {};
 					target.base    = (static_cast<uint64_t>(reg(cx, kCbColor0Base)) << 8u) |

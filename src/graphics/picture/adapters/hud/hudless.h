@@ -20,6 +20,9 @@ public:
 
 	// Whether a pixel shader draws the scene into the display, with the output the game has now: its HDR pass only counts in HDR.
 	bool IsComposite(const TitleProfile& title, uint64_t shader, bool hdr);
+	// Whether the HUD comes after that pass, so that the display is without it once the pass has run. Not in HDR where the game blends the HUD
+	// into the scene before.
+	bool ComesBeforeHud(const TitleProfile& title, uint64_t shader);
 
 	// `ud`, `have`: the pixel shader's user data registers, as in guestRead.h.
 

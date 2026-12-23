@@ -217,8 +217,8 @@ bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<u
 // replay: before the pass is drawn once with an empty HUD, and after it.
 bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint32_t* first_register); // of the eight it sets
 bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile, std::vector<uint32_t>& ib);
-// display: whether it holds, and the copy after the pass (hdr ends with it too).
-bool FgHudlessDisplayWanted();
+// display: whether the display is copied after this draw, and the copy (hdr ends with it too).
+bool FgHudlessDisplayWanted(uint64_t ps);
 bool FgHudlessDisplayCopy(const Picture::Adapters::Hud::DisplayTarget& target, std::vector<uint32_t>& ib);
 // hdr: whether it holds; before a draw that may be the HUD's, with its first colour target; before the HUD is drawn again, empty, into `cb_base`;
 // before the last pass is drawn once without HUD.

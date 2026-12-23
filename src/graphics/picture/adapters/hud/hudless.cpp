@@ -34,6 +34,10 @@ bool Hudless::IsComposite(const TitleProfile& title, uint64_t shader, bool hdr) 
 	return pass == Pass::Composite || (pass == Pass::HdrComposite && hdr);
 }
 
+bool Hudless::ComesBeforeHud(const TitleProfile& title, uint64_t shader) {
+	return composites_.Of(title, shader) == Pass::Composite || title.framegen.without_hud->hdr_hud_passes.empty();
+}
+
 bool Hudless::CopyScene(const TitleProfile& title, uint64_t shader, const uint32_t* ud, uint32_t have, Gpu::Words& out) {
 	if (composites_.Of(title, shader) != Pass::Composite) return false;
 	const uint64_t frame = images_.sets.Newest();

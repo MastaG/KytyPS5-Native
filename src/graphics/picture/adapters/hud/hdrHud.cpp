@@ -53,11 +53,6 @@ Gpu::Texture InStoredOrder(Gpu::Texture t) {
 bool Same(const Gpu::Texture& a, const Gpu::Texture& b) {
 	return std::memcmp(a.fields, b.fields, sizeof(a.fields)) == 0;
 }
-// CB_COLOR0_INFO.FORMAT 4 to 10 are the formats of 32 bits a pixel, which CopyBytes and the copy's program are for.
-bool Copyable(const HdrHud::Target& target) {
-	return !target.dcc && target.format >= 4u && target.format <= 10u;
-}
-
 void NoteHudPass(const TitleProfile& /*title*/, uint64_t shader, uint64_t hash, Pass /*pass*/) {
 	LogJson("{\"event\":\"hdr_ui_blend\",\"address\":\"0x%llx\",\"hash\":\"0x%016llx\"}", static_cast<unsigned long long>(shader),
 	        static_cast<unsigned long long>(hash));
@@ -82,15 +77,27 @@ uint64_t HdrHud::CopyVa() const {
 	return (buffer_.Buffer().Va() + kAlign - 1) & ~(kAlign - 1);
 }
 
-bool HdrHud::BufferFor(uint64_t bytes) {
-	const uint64_t with_room = bytes + kAlign; // to begin at a block
+bool HdrHud::CopyIsThere() {
 	if (CopyState() == Gpu::LateBuffer::Phase::None) {
-		buffer_.MakeSoon(with_room, nullptr, [with_room](bool made) {
-			LogJson("{\"event\":\"hdr_ui_snapshot_buffer\",\"bytes\":%llu,\"ok\":%u}", static_cast<unsigned long long>(with_room), made ? 1u : 0u);
+		const uint64_t bytes = CopyBytes(images_.Layout().without_hud) + kAlign; // (room to begin at a block)
+		buffer_.MakeSoon(bytes, nullptr, [bytes](bool made) {
+			LogJson("{\"event\":\"hdr_ui_snapshot_buffer\",\"bytes\":%llu,\"ok\":%u}", static_cast<unsigned long long>(bytes), made ? 1u : 0u);
 		});
 		return false;
 	}
-	return buffer_.Ready() && with_room <= buffer_.Buffer().Size();
+	return buffer_.Ready();
+}
+
+const char* HdrHud::Refuse(const Target& target) const {
+	// (CB_COLOR0_INFO.FORMAT 4 to 10: the formats of 32 bits a pixel, which CopyBytes and the copy's program are for)
+	if (target.dcc || target.format < 4u || target.format > 10u) return "UI blend target not a 32-bit target without DCC";
+	const Size room = images_.Layout().without_hud;
+	return target.size.w > room.w || target.size.h > room.h ? "UI blend target larger than a picture without UI can be" : nullptr;
+}
+const char* HdrHud::WaitsFor(const Target& target) {
+	if (!scene_ || scene_->Base40() != target.base || SizeOf(*scene_) != target.size) return "the last pass has not shown yet how it reads this target";
+	if (CopyIsThere()) return nullptr;
+	return CopyState() == Gpu::LateBuffer::Phase::Failed ? "there is no memory for the copy" : "the memory for the copy is being made";
 }
 
 bool HdrHud::SaveScene(const TitleProfile& title, uint64_t shader, const Target& target, Gpu::Words& out) {
@@ -99,14 +106,17 @@ bool HdrHud::SaveScene(const TitleProfile& title, uint64_t shader, const Target&
 	std::lock_guard lock(mutex_);
 	if (hud_target_.frame == frame) return false;
 	hud_target_ = {frame, target.base, target.size};
-	if (!Copyable(target)) {
+	if (const char* why = Refuse(target); why != nullptr) {
 		if (target_refused_()) {
-			LogJson("{\"event\":\"hdr_ui_skipped\",\"why\":\"UI blend target not a 32-bit target without DCC\",\"format\":%u,\"dcc\":%u}", target.format,
+			LogJson("{\"event\":\"hdr_ui_skipped\",\"why\":\"%s\",\"size\":[%u,%u],\"format\":%u,\"dcc\":%u}", why, target.size.w, target.size.h, target.format,
 			        target.dcc ? 1u : 0u);
 		}
 		return false;
 	}
-	if (!scene_ || scene_->Base40() != target.base || SizeOf(*scene_) != target.size || !BufferFor(CopyBytes(target.size))) return false;
+	if (const char* why = WaitsFor(target); why != nullptr) {
+		if (waits_()) LogJson("{\"event\":\"hdr_ui_waits\",\"boundary\":%llu,\"why\":\"%s\"}", static_cast<unsigned long long>(frame), why);
+		return false;
+	}
 
 	const uint32_t     entry = saves_++ % Gpu::Get(SetId::HdrSnap).count;
 	const Gpu::Texture from = InStoredOrder(*scene_), to = InStoredOrder(OntoCopy(*scene_, CopyVa()));

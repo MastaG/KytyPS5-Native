@@ -224,7 +224,7 @@ bool     FgHudlessShaderMatch(uint64_t) { return false; }
 bool     FgHudlessDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
 bool     FgHudlessReplayDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
 bool     FgHudlessReplayCopy(uint64_t, uint32_t, uint32_t, uint32_t, std::vector<uint32_t>&) { return false; }
-bool     FgHudlessDisplayWanted() { return false; }
+bool     FgHudlessDisplayWanted(uint64_t) { return false; }
 bool     FgHudlessDisplayCopy(const Picture::Adapters::Hud::DisplayTarget&, std::vector<uint32_t>&) { return false; }
 bool     FgHdrReplayWanted() { return false; }
 bool     FgHdrUiSnapshot(uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, bool, std::vector<uint32_t>&) { return false; }

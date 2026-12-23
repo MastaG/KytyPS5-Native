@@ -1770,8 +1770,8 @@ bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::ve
 bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile, std::vector<uint32_t>& ib) {
 	return HudWays().replay && g_hudless.CopyReplay(display, {w, h}, tile, ib);
 }
-bool FgHudlessDisplayWanted() {
-	return HudWays().display;
+bool FgHudlessDisplayWanted(uint64_t ps) {
+	return HudWays().display && FgHudlessShaderMatch(ps) && g_hudless.ComesBeforeHud(Prof(), ps);
 }
 bool FgHudlessDisplayCopy(const Hud::DisplayTarget& target, std::vector<uint32_t>& ib) {
 	const Hud::Ways ways = HudWays();
@@ -2997,7 +2997,7 @@ bool FgHdrUiSnapshot(uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, bool, std
 bool FgHdrReplayDraw(const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
 bool FgHdrUiBlendReplay(const uint32_t*, uint32_t, std::vector<uint32_t>&, uint64_t*) { return false; }
 bool FgHdrReplayWanted() { return false; }
-bool FgHudlessDisplayWanted() {
+bool FgHudlessDisplayWanted(uint64_t) {
 	return false;
 }
 bool FgHudlessDisplayCopy(const Picture::Adapters::Hud::DisplayTarget&, std::vector<uint32_t>&) {

@@ -974,7 +974,8 @@ void UiFreeReplay() { // the composite drawn once with an empty UI, then the dis
 }
 void UiFreeHdr() { // the UI is blended into the scene before the last pass: a copy from before it, and the last pass drawn over that
 	TaaPass        t(2560, 1440, 2560, 1440);
-	const uint64_t blend = Shader(4, Inside::Profile().framegen.without_hud->hdr_hud_passes.at(0));
+	const auto&    passes = *Inside::Profile().framegen.without_hud;
+	const uint64_t blend = Shader(4, passes.hdr_hud_passes.at(0)), last = Shader(5, passes.hdr_composites.at(0));
 	const Texture  target = Tex(3840, 2160, kR11g11b10f, kSceneVa | 0x300u), ui = Tex(3840, 2160, kRgba16f, kUiVa);
 	NU::NoteTitleHdr(true);
 	UserData       blend_ud, last_ud;
@@ -996,9 +997,11 @@ void UiFreeHdr() { // the UI is blended into the scene before the last pass: a c
 			ShowCopy("draws the blend with an empty UI", NU::FgHdrUiBlendReplay(blend_ud.r, blend_ud.have, ib, &base), ib);
 			if (base != 0) Line("  into 0x%llx", static_cast<unsigned long long>(base));
 			ib.clear();
-			ShowCopy("draws the last pass over the copy", NU::FgHdrReplayDraw(last_ud.r, last_ud.have, ib), ib);
-			ib.clear();
-			ShowCopy("copies the display", NU::FgHudlessDisplayCopy(Display(Hud::kChannelLayout2101010), ib), ib);
+			const bool replayed = NU::FgHdrReplayDraw(last_ud.r, last_ud.have, ib);
+			ShowCopy("draws the last pass over the copy", replayed, ib);
+			ib.clear(); // (the translator copies after that draw, or after the game's own)
+			const bool copies = replayed || NU::FgHudlessDisplayWanted(last);
+			ShowCopy("copies the display", copies && NU::FgHudlessDisplayCopy(Display(Hud::kChannelLayout2101010), ib), ib);
 		});
 	};
 	t.Start();
