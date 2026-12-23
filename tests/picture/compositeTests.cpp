@@ -7,8 +7,10 @@
 #include "picture/frames.h"
 #include "picture/shaders.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <thread>
 
 using namespace Picture;
 using namespace Picture::Adapters;
@@ -36,19 +38,32 @@ PICTURE_TEST(RenderSizeFollowsWhatLasts) {
 
 PICTURE_TEST(RenderSizeRefusedIsToldLate) {
 	RenderSizeFollower f;
-	const Size         none, odd {2500, 1400};
+	const Size         none, odd {2500, 1400}, other {2496, 1404};
 	for (int i = 0; i < 119; i++) f.Refused(odd);
 	CHECK(f.RefusedSize() == none);
 	f.Refused(odd);
 	CHECK(f.RefusedSize() == odd);
-	f.ForgetRefused(); // the player chose anew; the row goes on
+	f.Refused(other);
+	CHECK(f.RefusedSize() == other); // the last one's
+	f.EndRefusals(); // a frame of the right size, or the player chose anew: a new row, not one frame
+	CHECK(f.RefusedSize() == none);
+	for (int i = 0; i < 119; i++) f.Refused(odd);
 	CHECK(f.RefusedSize() == none);
 	f.Refused(odd);
 	CHECK(f.RefusedSize() == odd);
+}
+
+PICTURE_TEST(RenderSizeRefusedEndsFromAnotherThread) {
+	RenderSizeFollower f;
+	std::atomic<bool>  stop {false};
+	std::thread        menu([&] {
+		while (!stop) f.EndRefusals();
+	});
+	for (int i = 0; i < 20000; i++) f.Refused({2500, 1400});
+	stop = true;
+	menu.join();
 	f.EndRefusals();
-	CHECK(f.RefusedSize() == none);
-	f.Refused(odd);
-	CHECK(f.RefusedSize() == none);
+	CHECK(f.RefusedSize() == Size {}); // nothing of the old row is left
 }
 
 // ---- The last pass ----

@@ -5,34 +5,45 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
-#include <iterator>
+#include <string_view>
 
 namespace Picture::Control {
 
 namespace RR = RenderResolution;
 
 namespace {
-constexpr const char* kUpscalerValues[] = {"game", "fsr3", "hlx_fsr4", "hlx_fsr4_full", "hlx_dlss_e"};
-static_assert(std::size(kUpscalerValues) == static_cast<size_t>(Upscaler::Count));
+constexpr auto& kUpscalers = Catalog::kOptions_upscaler;
+constexpr auto& kFrameGens = Catalog::kOptions_framegen;
+template <class Kind, size_t N>
+constexpr bool Is(const Catalog::Option (&options)[N], Kind kind, std::string_view key) {
+	return N == static_cast<size_t>(Kind::Count) && options[static_cast<size_t>(kind)].value == key;
+}
+static_assert(Is(kUpscalers, UpscalerKind::Game, "game") && Is(kUpscalers, UpscalerKind::Fsr3, "fsr3") && Is(kUpscalers, UpscalerKind::Hlx, "hlx_fsr4") &&
+              Is(kUpscalers, UpscalerKind::HlxFull, "hlx_fsr4_full") && Is(kUpscalers, UpscalerKind::HlxDlss, "hlx_dlss_e"));
+static_assert(Is(kFrameGens, FrameGenMode::Off, "off") && Is(kFrameGens, FrameGenMode::Fsr3, "fsr3") &&
+              Is(kFrameGens, FrameGenMode::Fsr3Dynamic, "fsr3_dynamic") && Is(kFrameGens, FrameGenMode::Mako, "mako") &&
+              Is(kFrameGens, FrameGenMode::MakoDynamic, "mako_dynamic"));
+
+// The option of a kind; the row's first for a number that is none.
+template <class Kind, size_t N>
+const Catalog::Option& OptionOf(const Catalog::Option (&options)[N], Kind kind) {
+	return options[kind < Kind::Count ? static_cast<size_t>(kind) : 0];
+}
+template <class Kind, size_t N>
+Kind KindOf(const Catalog::Option (&options)[N], const std::string& key) {
+	for (size_t i = 0; i < N; i++) {
+		if (key == options[i].value) return static_cast<Kind>(i);
+	}
+	return Kind {};
+}
 } // namespace
 
-Upscaler UpscalerOf(const std::string& value) {
-	for (int i = 0; i < static_cast<int>(Upscaler::Count); i++) {
-		if (value == kUpscalerValues[i]) return static_cast<Upscaler>(i);
-	}
-	return Upscaler::Game;
-}
-const char* UpscalerValue(Upscaler u) {
-	return u < Upscaler::Count ? kUpscalerValues[static_cast<int>(u)] : "game";
-}
-
-FrameGen FrameGenOf(const std::string& value) {
-	if (value == "fsr3_dynamic") return FrameGen::Fsr3Dynamic;
-	if (value == "fsr3" || value == "auto") return FrameGen::Fsr3;
-	if (value == "mako") return FrameGen::Mako;
-	if (value == "mako_dynamic") return FrameGen::MakoDynamic;
-	return FrameGen::Off;
-}
+const char* UpscalerName(UpscalerKind upscaler) { return OptionOf(kUpscalers, upscaler).label; }
+const char* FrameGenName(FrameGenMode mode) { return OptionOf(kFrameGens, mode).label; }
+const char* UpscalerKey(UpscalerKind upscaler) { return OptionOf(kUpscalers, upscaler).value; }
+const char* FrameGenKey(FrameGenMode mode) { return OptionOf(kFrameGens, mode).value; }
+UpscalerKind UpscalerOfKey(const std::string& key) { return KindOf<UpscalerKind>(kUpscalers, key); }
+FrameGenMode FrameGenOfKey(const std::string& key) { return key == "auto" ? FrameGenMode::Fsr3 : KindOf<FrameGenMode>(kFrameGens, key); }
 
 int SharpenOf(const std::string& value) {
 	if (value == "off") return 0;
@@ -56,7 +67,7 @@ const char* SharpenTarget(int step, bool kyty_upscaler) {
 int StartSharpen(const char* sharpen, const char* upscaler, const char* up_sharpness, const char* postfx) {
 	const auto set = [](const char* v) { return v != nullptr && *v != '\0'; };
 	if (set(sharpen)) return SharpenOf(sharpen);
-	const bool kyty = set(upscaler) && UpscalerOf(upscaler) != Upscaler::Game;
+	const bool kyty = set(upscaler) && UpscalerOfKey(upscaler) != UpscalerKind::Game;
 	if (set(up_sharpness) && (kyty || !set(postfx))) return SharpenFromUpscalerSharpness(up_sharpness);
 	if (set(postfx)) return SharpenFromPostFx(std::atoi(postfx));
 	return -1;

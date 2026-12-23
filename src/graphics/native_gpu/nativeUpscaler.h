@@ -50,7 +50,7 @@ struct Boundary {
 // What the translator restores from its own shadow of the title's state after the inserted work.
 using Picture::Gpu::kTouchedSh;
 
-// ---- User settings (in-game menu "Upscaling"), live and persisted per title in _Upscaling/<title>.json ----
+// ---- User settings (the Home menu), live; the menu file keeps them for the next start, as keys (picture/control/optionValues.h) ----
 using Picture::Control::FrameGenMode;
 using Picture::Control::FrameGenName;
 using Picture::Control::IsMako;
@@ -59,6 +59,9 @@ using Picture::Control::UpscalerKind;
 using Picture::Control::UpscalerName;
 using Picture::Titles::Preset;
 using Picture::Titles::PresetName;
+// Once, when the title id is known and before the first picture: reads the title's profile and the plan of this start, so that no thread of the game's
+// frames has to.
+void                          ReadTitleFiles();
 // True when the running executable is the one its title profile describes (checked in guest memory).
 bool                          TitleSupported();
 // The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: titles/resolutionTable.h).
@@ -106,6 +109,10 @@ std::pair<uint32_t, uint32_t> OutputSize();           // the title's output (its
 // The upscaler's own output: HLX's output resolution setting with a fixed preset at 4K output (then scaled into
 // the title's output), else OutputSize().
 std::pair<uint32_t, uint32_t> TargetSize();
+// The game's PSSR packets are what upscales its picture: by the image source PSSR (loader/pssrUnlock.h), or in PS5 Pro mode where they are known.
+bool                          PssrRoute();
+// "Upscale to" below 4K is chosen, and nothing fixes a render size that would leave room for it: the picture is written at the game's size.
+bool                          OutputUnused();
 // For the menu's header: what the status line and the fallbacks do not say (the upscaler's time, a setting without effect
 // here); up to three sentences, or "".
 std::string                   Status();

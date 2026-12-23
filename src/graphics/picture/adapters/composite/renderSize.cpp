@@ -1,5 +1,7 @@
 #include "graphics/picture/adapters/composite/renderSize.h"
 
+#include <algorithm>
+
 namespace Picture::Adapters::Composite {
 
 std::optional<int> RenderSizeFollower::Live(int seen, int current, int highest, bool whole) {
@@ -17,15 +19,15 @@ std::optional<int> RenderSizeFollower::Live(int seen, int current, int highest, 
 }
 
 void RenderSizeFollower::Refused(Size render) {
-	if (++refused_ >= kFramesToSay) told_.store((render.w << 16u) | (render.h & 0xffffu));
-}
-void RenderSizeFollower::EndRefusals() {
-	refused_ = 0;
-	ForgetRefused();
+	uint64_t row = row_.load(), longer = 0;
+	do { // (another thread may end the row meanwhile)
+		longer = (std::min<uint64_t>((row >> 32u) + 1u, kFramesToSay) << 32u) | (render.w << 16u) | (render.h & 0xffffu);
+	} while (!row_.compare_exchange_weak(row, longer));
 }
 Size RenderSizeFollower::RefusedSize() const {
-	const uint32_t v = told_.load();
-	return {v >> 16u, v & 0xffffu};
+	const uint64_t row = row_.load();
+	if (row >> 32u < kFramesToSay) return {};
+	return {static_cast<uint32_t>(row >> 16u) & 0xffffu, static_cast<uint32_t>(row) & 0xffffu};
 }
 
 } // namespace Picture::Adapters::Composite

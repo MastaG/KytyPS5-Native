@@ -24,7 +24,7 @@ void ResolutionTable::Frame(const Place& place, int wanted, Size output, const O
 		}
 		wanted = kNoLevel;
 	}
-	if (asked_.exchange(false, std::memory_order_acq_rel)) StartLook(at_4k, output);
+	if (output != Size {} && asked_.exchange(false, std::memory_order_acq_rel)) StartLook(at_4k, output); // (not seen yet: asked for until it is)
 	if (!at_4k) looking_ = false;
 	if (looking_) wanted = Look(place, wanted, on_best);
 	Watch(place.now[1], wanted);

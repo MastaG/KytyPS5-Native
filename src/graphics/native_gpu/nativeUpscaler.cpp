@@ -264,7 +264,7 @@ Composite::Handover           g_handover;
 Composite::LastPassShaders    g_last_pass_shaders;
 Composite::LastPassReader     g_last_pass_reader;
 Misfits               g_misfits; // under g_mutex: the frames the running upscaler could not take
-std::atomic<uint32_t> g_layout_flags {0}; // the creation flags the running helper got (KYTY_PPSA38500_TEMPORAL's camera convention)
+std::atomic<uint32_t> g_layout_flags {0}; // the creation flags the running helper got (ExactInputsHere's camera convention)
 bool CompositeHdr() {
 	if (!Prof().LastPassHasHdr()) return false;
 	const int seen = g_composite_seen.load(std::memory_order_relaxed);
@@ -405,16 +405,10 @@ void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t ha
 	if (g_fit.Missed(output, {w, h}, {have_w, have_h})) RequestHlxStop(); // (between frames; the next invocation sets it up with the new needs)
 }
 
-bool HlxDlssMissing() {
-	return Upscale::NetworkMissing(HlxPaths(), Upscale::Network::Dlss);
-}
 // Checked once a run (the run script unpacks before the game).
 bool HlxFullMissing() {
 	static const bool missing = Upscale::NetworkMissing(HlxPaths(), Upscale::Network::Fsr4Full);
 	return missing;
-}
-bool HlxNotSetUp() {
-	return !Upscale::HelperSetUp(HlxPaths());
 }
 Upscale::Network NetworkOf(UpscalerKind up) {
 	switch (up) {
@@ -440,7 +434,7 @@ uint32_t CreateFlags(uint32_t pssr_flags) {
 	CalibratedHlxFlags(&flags); // (a calibrated static TAA: its measured depth convention)
 	g_layout_hdr.store(CompositeHdr() ? 1 : 0);
 	if (ExactInputsHere() != nullptr && LastPassScene().display_colours && CompositeRouteWanted()) {
-		// (KYTY_PPSA38500_TEMPORAL) The display-referred scene is gamma-encoded; FidelityFX's LDR default is linear. FSR 4 (HLX FSR 4
+		// The display-referred scene is gamma-encoded; FidelityFX's LDR default is linear. FSR 4 (HLX FSR 4
 		// and Full) gets the perceptual-colour flag: PPSA38500's calibrated 0x79 becomes 0x158. DLSS (its LDR mode expects
 		// encoded colour already) and FSR 3.1.4 (Kyty) get 0x58, as without the switch. (David's 68c0ce0f5.)
 		const auto network = g_session.Now().network;
@@ -1001,7 +995,7 @@ void ReportDynamicFrameGen() {
 	                              "this game supports only the dynamic mode");
 }
 
-// Once the title is known: what the menu file and the environment ask for, as far as it goes here.
+// What the menu file and the environment ask for, as far as it goes here. Once a run, by whoever needs it first (EnsureSettings).
 void LoadSettings() {
 	const auto start = Control::StartWith(g_choices.Now(), g_switches.start,
 	                                      {.sizing                = Sizing(),
@@ -1014,10 +1008,11 @@ void LoadSettings() {
 	if (start.find_best) g_table.FindBest();
 	if (start.framegen_dynamic) ReportDynamicFrameGen();
 	ApplySharpen(); // (before the line below: it has the sharpness in use)
-	const auto now = g_choices.Now();
-	LogJson("{\"event\":\"settings\",\"upscaler\":\"%s\",\"auto\":%d,\"preset\":\"%s\",\"level\":%d,\"output_h\":%d,\"sharpness\":%d,\"framegen\":\"%s\"}",
-	        UpscalerName(now.upscaler), start.automatic ? 1 : 0, PresetName(now.preset), now.level, now.output_h, now.sharpness,
-	        FrameGenName(start.automatic ? start.automatic_framegen : now.framegen));
+	Control::LogStart(start, g_choices.Now());
+}
+
+void EnsureSettings() {
+	[[maybe_unused]] static const bool once = (LoadSettings(), true);
 }
 
 // The controller has shown the best its mode allows: a row that is a share of it takes its level now. The level in use from here on.
@@ -1059,7 +1054,7 @@ void DrsHook() {
 void CheckTitle() {
 	const bool ours = Titles::IsProfiledTitle(Prof());
 	if (ours) {
-		LoadSettings();
+		EnsureSettings();
 		if (const auto& at = g_switches.diagnostics.floats_at) Titles::ProbeFloats(*at);
 	}
 	g_title_state = ours ? 1 : -1;
@@ -1073,11 +1068,12 @@ void RenderAt(int level) {
 }
 } // namespace
 
+void ReadTitleFiles() { (void)Plan(); } // (which asks the profile)
 bool UpscalerAvailable(UpscalerKind u) {
 	return u != UpscalerKind::HlxFull || !HlxFullMissing();
 }
 bool HlxDlssBuilt() {
-	return !HlxDlssMissing(); // (looked for at each call: the Decky plugin may build it before a game)
+	return !Upscale::NetworkMissing(HlxPaths(), Upscale::Network::Dlss); // (looked for at each call: the Decky plugin may build it before a game)
 }
 int PresetLevel(Preset p) {
 	const auto now = g_choices.Now();
@@ -1097,23 +1093,16 @@ std::pair<uint32_t, uint32_t> OutputSize() {
 	return out != Picture::Size {} ? std::pair {out.w, out.h} : std::pair {Titles::kFullOutput.w, Titles::kFullOutput.h};
 }
 
-// A TAA profile names the exact executable (by hash, chosen by the launcher) and its pass is only seen once the game
-// renders 3D: its menu entries and settings are there from the start; nothing is replaced before the pass is found
-// and the runtime self-check has passed.
-void EnsureTaaSettings() {
-	static std::once_flag once;
-	std::call_once(once, [] { LoadSettings(); });
-}
+// A TAA is seen only once the game draws in 3D. Its profile is for this title and version (the run script chose it), so the settings are there from
+// the start; nothing is replaced before the pass has been found and checked.
 bool TitleSupported() {
 	if (Prof().taa) {
-		EnsureTaaSettings();
+		EnsureSettings();
 		return true;
 	}
 	return g_title_state.load(std::memory_order_acquire) == 1;
 }
-bool RenderTableMapped() {
-	return TitleSupported() && Prof().render_sizes;
-}
+bool RenderTableMapped() { return TitleSupported() && Prof().render_sizes; }
 RenderResolutionInfo RenderResolutionState() {
 	const auto           now = g_choices.Now();
 	const auto           seen = g_table.Seen();
@@ -1171,8 +1160,7 @@ void SetDespeckle(int mode) {
 	g_choices.Change([&](Choices& c) { c.despeckle = despeckle; });
 	LogJson("{\"event\":\"settings\",\"despeckle\":%d}", despeckle);
 }
-// The composite route matches the profile's SDR composite only: in HDR the title runs its HDR pass, which the profile
-// does not have, and the route never takes it (TakeComposite: variant -1), so the game's own picture shows.
+// Where the game shows HDR, the route before the last pass never takes a frame: the profile knows only the SDR pass.
 bool CompositeSdrOnly() {
 	return Prof().last_pass && !Prof().last_pass->hdr;
 }
@@ -1189,12 +1177,9 @@ bool DespeckleApplies(UpscalerKind u) {
 	return u != UpscalerKind::Game && Prof().LastPassHasTable(); // (every upscaler but the title's own, on the composite route)
 }
 
-// What an upscaler takes at these heights: the measured figure the menu shows (image-options.json, "memory"). -1: not measured.
+// What an upscaler takes at these heights (image-options.json, "memory"). -1: not known.
 long NeedMiB(UpscalerKind up, int render_h, int output_h) {
-	using IP = ImagePipeline::Upscaler;
-	constexpr IP kRow[] = {IP::Game, IP::Fsr4Lite, IP::Dlss, IP::Fsr31, IP::Fsr4Full}; // (UpscalerKind's order)
-	static_assert(std::size(kRow) == static_cast<size_t>(UpscalerKind::Count));
-	return ImagePipeline::UpscalerMiB(kRow[static_cast<size_t>(up)], render_h, output_h, g_fit.On());
+	return ImagePipeline::UpscalerNeedMiB(up, render_h, output_h, g_fit.On());
 }
 // Whether `up` fits beside the title. `given_back`: what goes back before it starts.
 Memory::Room RoomFor(UpscalerKind up, int render_h, int output_h, long given_back, const char* where) {
@@ -1247,7 +1232,8 @@ void ApplySettings(const Settings& in) {
 		const auto level    = Titles::LevelSize(in.level);
 		const int  render_h = level.h != 0 ? static_cast<int>(level.h) : Titles::kFullLines;
 		const long back     = g_pool.MiB() + g_fg_stage.HeldMiB();
-		if (RoomFor(in.upscaler, render_h, Control::TargetLines(in), back, "choice") != Memory::Room::Fits) {
+		const int  output_h = level.h != 0 || PssrSession() ? Control::TargetLines(in) : Titles::kFullLines; // (as MakeRoom counts it)
+		if (RoomFor(in.upscaler, render_h, output_h, back, "choice") != Memory::Room::Fits) {
 			g_refusal.Set(in.upscaler, Control::kNoMemoryNow);
 			return;
 		}
@@ -1256,7 +1242,7 @@ void ApplySettings(const Settings& in) {
 	if (to.other_upscaler) { // (not at a render size's change: that comes here too)
 		g_full_missing = false; // (another choice: Full is no longer the one asked)
 		g_refusal.Forget();
-		g_render_size.ForgetRefused();
+		g_render_size.EndRefusals();
 	}
 	// A helper goes, running or still starting, when the choice is no longer the one it was started for: another network gets a
 	// fresh one, the title's FSR3 none, and its textures and network are sized for the render and output sizes. Asked for
@@ -1362,14 +1348,14 @@ Control::UpscalerFacts UpscalerFactsNow() {
 	const auto             up  = g_choices.Now().upscaler;
 	const auto             run = g_session.Now();
 	Control::UpscalerFacts f {.upscaler = up, .full_missing = g_full_missing.load()};
-	f.not_built    = up == UpscalerKind::HlxDlss && HlxDlssMissing();
+	f.not_built    = up == UpscalerKind::HlxDlss && !HlxDlssBuilt();
 	f.frame_failed = run.failed == Upscale::FailedAt::Frame;
 	f.start_failed = run.failed == Upscale::FailedAt::Start;
 	f.no_memory    = run.no_room;
 	f.gpu_stuck    = g_session.GpuStuckTwice();
-	f.files_missing = f.start_failed && up != UpscalerKind::Fsr3 && HlxNotSetUp();
+	f.files_missing = f.start_failed && up != UpscalerKind::Fsr3 && !Upscale::HelperSetUp(HlxPaths());
 	f.runs         = Upscale::IsUp(run);
-	f.pssr         = Loader::PssrUnlock::Enabled();
+	f.pssr         = PssrRoute();
 	if (f.pssr) {
 		const auto now         = g_pssr.Now();
 		f.packets.upscaled     = PssrSession();
@@ -1429,11 +1415,17 @@ const char* NoProfile() {
 }
 Control::WayIn WayInto() {
 	const bool deciding = Loader::PssrUnlock::Deciding();
-	const auto pssr     = Loader::PssrUnlock::Enabled() ? Control::PssrWay::Open : deciding ? Control::PssrWay::NotKnownYet : Control::PssrWay::None;
+	const auto pssr     = PssrRoute() ? Control::PssrWay::Open : deciding ? Control::PssrWay::NotKnownYet : Control::PssrWay::None;
 	return Control::WayInto(TitleSupported(), pssr);
 }
 } // namespace
 
+bool PssrRoute() { return Loader::PssrUnlock::Enabled() || PssrSession(); }
+bool OutputUnused() {
+	const auto now = g_choices.Now();
+	// (each packet of PSSR brings its render size; an engine that takes the output itself writes at it: loader/renderDrsBounds.h)
+	return now.output_h != 0 && now.level < 0 && !PssrSession() && !Loader::RenderDrsBounds::State().target;
+}
 std::string Status() {
 	if (const auto way = WayInto(); way != Control::WayIn::There) {
 		const char* why = way == Control::WayIn::None ? NoProfile() : nullptr;
@@ -1441,9 +1433,11 @@ std::string Status() {
 	}
 	const auto now  = g_choices.Now();
 	const auto out  = LastOutput();
-	const bool runs = now.upscaler != UpscalerKind::Game && Control::UpscalerState(UpscalerFactsNow()).AsAsked();
+	const bool ours = now.upscaler != UpscalerKind::Game, runs = ours && Control::UpscalerState(UpscalerFactsNow()).AsAsked();
 	return Control::StatusText({.as_asked       = runs,
 	                            .upscaler_ms    = static_cast<double>(g_last_hlx_ms.load()),
+	                            .output_unused  = ours && OutputUnused(),
+	                            .sized_in_play  = Prof().render_sizes.has_value(),
 	                            .size_no_effect = Prof().render_sizes && now.level >= 0 && out != Picture::Size {} && out != Titles::kFullOutput,
 	                            .slower_shaders = runs && now.upscaler == UpscalerKind::Hlx && !HlxTierNote().empty(),
 	                            .old_profile    = Prof().outdated});
@@ -1454,7 +1448,7 @@ std::string Status() {
 void FallbackTick() {
 	static double last = -1;
 	const double  time = MonoSec();
-	const bool    pssr = Loader::PssrUnlock::Enabled(); // (a title with the route and no upscaler profile: its notice only)
+	const bool    pssr = PssrRoute(); // (a title with the route and no upscaler profile: its notice only)
 	if (last >= 0 && time - last < 0.5) return;
 	last = time;
 	if (const auto way = WayInto(); way != Control::WayIn::There) {
@@ -1465,7 +1459,7 @@ void FallbackTick() {
 		if (missing.framegen) Report("framegen", missing.framegen);
 		return;
 	}
-	if (pssr) EnsureTaaSettings(); // (the upscaler the settings choose, before the first packet)
+	if (pssr) EnsureSettings(); // (the upscaler the settings choose, before the first packet)
 	const auto up = g_choices.Now().upscaler;
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
 	if (Prof().taa && !Prof().taa->upscaling_shaders.empty()) Loader::RenderDrsBounds::WantUpsampling(up != UpscalerKind::Game);
@@ -1486,9 +1480,7 @@ void FallbackTick() {
 	SharpenWith(state.running == UpscalerName(UpscalerKind::Game) && !state.starting);
 }
 
-bool Enabled() {
-	return TitleSupported();
-}
+bool Enabled() { return TitleSupported(); }
 
 namespace {
 bool ActiveWindow() { // (under g_mutex)
@@ -1802,7 +1794,7 @@ void FirstTaaRun() {
 	std::call_once(once, [] {
 		LogJson("{\"event\":\"fingerprint\",\"ok\":1,\"profile\":\"%s\",\"taa_shader\":\"0x%016llx\"}", Prof().title.c_str(),
 		        static_cast<unsigned long long>(Prof().taa->shader));
-		EnsureTaaSettings();
+		EnsureSettings();
 		g_title_state = 1;
 	});
 }
@@ -2240,9 +2232,7 @@ bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32
 
 // ---- PSSR packets (picture/adapters/pssr) ----
 namespace {
-Pssr::Mode PssrMode() {
-	return g_switches.pssr.mode;
-}
+Pssr::Mode PssrMode() { return g_switches.pssr.mode; }
 // Whether the packets are this game's way to the upscaler; then its TAA is not, for the whole run. On the base console the loader decides,
 // by the executable; Pro mode (--trinity) is never turned on from here.
 bool PssrSession() {
@@ -2369,7 +2359,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 		} else if (!PssrSession()) {
 			reason = Reason::Session;
 		} else {
-			EnsureTaaSettings(); // (the upscaler that the settings choose)
+			EnsureSettings(); // (the upscaler that the settings choose)
 			std::lock_guard lock(g_mutex);
 			if (const uint64_t id = g_sequence + 1; g_worker.SlotRead(id) || !g_pssr_outputs.Free(id)) {
 				reason = Reason::Busy;
@@ -2417,7 +2407,7 @@ void NoteLastPass(Composite::LastPass pass) {
 void NoteStrictFrame(const Snapshot& s) {
 	const auto counts = g_handover.Strict();
 	if (counts.frames != 1 && counts.frames % 1800 != 0) return;
-	LogJson("{\"event\":\"ppsa38500_temporal\",\"frames\":%llu,\"resets\":%llu,\"mask\":%d,\"live_camera\":%d,\"near\":%.6g,\"far\":%.6g,"
+	LogJson("{\"event\":\"exact_inputs\",\"frames\":%llu,\"resets\":%llu,\"mask\":%d,\"live_camera\":%d,\"near\":%.6g,\"far\":%.6g,"
 	        "\"fov\":%.6g,\"flags\":\"0x%x\"}",
 	        static_cast<unsigned long long>(counts.frames), static_cast<unsigned long long>(counts.resets), s.res[kReactive].present ? 1 : 0,
 	        s.live_camera ? 1 : 0, s.n.near_plane, s.n.far_plane, s.n.fov_y, g_layout_flags.load());
@@ -2842,6 +2832,7 @@ uint64_t EarlyCopiesDoneAddr(uint64_t, bool) {
 bool SkipFsr3Dispatch(uint64_t) {
 	return false;
 }
+void ReadTitleFiles() {}
 bool TitleSupported() {
 	return false;
 }
@@ -2900,6 +2891,8 @@ std::pair<uint32_t, uint32_t> TargetSize() {
 std::pair<uint32_t, uint32_t> OutputSize() {
 	return {0, 0};
 }
+bool PssrRoute() { return false; }
+bool OutputUnused() { return false; }
 std::string Status() {
 	return "Not available in this build.";
 }

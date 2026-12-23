@@ -222,6 +222,22 @@ void Fsr3Accepted() {
 	Step("frame 62: the helper has failed", [] { Inside::FrameDone(62, false); });
 	g.Play(63, "on the compute ring", true);
 }
+// A share of the best size the game's graphics mode allows (here 1800 lines): the game is held at 4K until that size shows.
+void Fsr3ScaleAtStart() {
+	Fsr3Game    g;
+	const auto& sizes = *Inside::Profile().render_sizes;
+	Step("the first ten frames", [&] {
+		for (uint64_t n = 1; n <= 10; n++) {
+			const int  held  = Peek<int32_t>(sizes.held);
+			const auto level = NU::LevelSize(held < 0 ? 10 : std::max(held, 5));
+			g.render_w       = level.first;
+			g.render_h       = level.second;
+			NextFrame();
+			g.Record(n);
+			Line("  frame %llu: held at %d, rendered at %ux%u", static_cast<unsigned long long>(n), held, g.render_w, g.render_h);
+		}
+	});
+}
 void Fsr3Guides() {
 	Fsr3Game g;
 	g.Start();
@@ -428,6 +444,26 @@ void NoProfile() {
 	for (int i = 0; i < 2; i++) MenuLooks();
 	Line("  the profile: usable %s, \"%s\"", YesNo(Inside::Profile().usable), Inside::Profile().why.c_str());
 }
+void MenuLooksOnce() { MenuLooks(); }
+void KytyUpscalerInPlay() {
+	MenuLooks();
+	Step("the player takes FSR 3.1.4 (Kyty)", [] {
+		auto s     = NU::CurrentSettings();
+		s.upscaler = NU::UpscalerKind::Fsr3;
+		NU::ApplySettings(s);
+	});
+	MenuLooks();
+}
+void EngineTakesOutput() { // (loader/renderDrsBounds.h: an engine with an upscale target)
+	g_drs_bounds.target = true;
+	MenuLooks();
+}
+void Fsr3OwnSize() {
+	Fsr3Game g;
+	g.Start();
+	g.Play(61, "written at the game's size");
+	MenuLooks();
+}
 // The executable is not the one the profile is for: the game's FSR 3 has run, and a value of the fingerprint is another.
 void ProfileOfOtherVersion() {
 	Fsr3Game g;
@@ -532,6 +568,12 @@ void TaaSameSize() {
 	t.w = 2560;
 	t.h = 1440;
 	t.Play(62, "the game's dynamic resolution has gone down");
+}
+void OutputUnused() {
+	MenuLooks();
+	TaaPass t(2560, 1440, 3840, 2160);
+	t.Start();
+	t.Play(61, "the upscaler writes at the game's output");
 }
 void SmallerHelperOutput() {
 	Step("a helper with a smaller output (set by hand: no setting gives this on this route)", [] { Inside::HelperOutputIs(2560, 1440); });
@@ -962,7 +1004,7 @@ void CompositeFollows() {
 	}
 	small.Play(91, "the 30th in a row: the route takes that size");
 }
-void CompositeOtherSize() {
+void CompositeOtherSize(void (*then)(CompositeGame&)) {
 	CompositeGame g;
 	g.Start();
 	CompositeGame off(2500, 1400);
@@ -972,6 +1014,14 @@ void CompositeOtherSize() {
 		Unrecorded([&] { off.taa.Dispatch(n); });
 	}
 	off.Play(180, "the 120th in a row: it is said");
+	if (then != nullptr) then(off);
+}
+void CompositeOtherSizeKept() { CompositeOtherSize(nullptr); }
+void CompositeOtherSizeChosen() {
+	CompositeOtherSize([](CompositeGame& off) {
+		Choose("another upscaler", UpscalerKind::Hlx);
+		off.Play(181, "refused as before, but not said again at the first frame");
+	});
 }
 // A composite whose globals and UI hang on one root, at a render size the mode table wrote before the start.
 void CompositeRoots() {
@@ -1268,6 +1318,22 @@ void PssrOneFrame() {
 	g.Start();
 	g.Play(2, "the first one with a helper");
 }
+void PssrMenu() { // what the player is told on this route, not on the one of the game's TAA
+	PssrGame g;
+	MenuLooks();
+	g.Start();
+	MenuLooks();
+	g.Play(2, "the first one with a helper");
+	MenuLooks();
+	Choose("the game's own upscaler: there is none", UpscalerKind::Game);
+	Step("plain scaling for eight seconds", [&] {
+		for (uint64_t n = 3; n < 520; n++) {
+			NextFrame();
+			Unrecorded([&] { g.Play(n, ""); });
+		}
+	});
+	MenuLooks();
+}
 void PssrOwn() {
 	PssrGame g;
 	NU::PreparePssr();
@@ -1392,6 +1458,22 @@ Loader::PssrUnlock::Session& LetIn() {
 	Loader::PssrUnlock::g_active.store(&s);
 	return s;
 }
+// A game with FSR 3 of its own and a way to PSSR: the menu's first look needs the settings before the game's FSR 3 has shown whose profile it is.
+void SettingsLoadedOnce() {
+	static Loader::PssrUnlock::Session s {};
+	s.title = &Loader::PssrUnlock::kTitles[0];
+	Loader::PssrUnlock::g_active.store(&s);
+	Fsr3Game   g;
+	const auto framegen = [] { Line("  frame generation: %s", NU::FrameGenName(NU::FrameGen())); };
+	MenuLooks();
+	Step("the player turns frame generation off", [&] {
+		framegen();
+		NU::SetFrameGen(NU::FrameGenMode::Off);
+		framegen();
+	});
+	g.Play(1, "the game's FSR 3 shows that the profile is its");
+	Step("what is chosen now", framegen);
+}
 void PssrBase() {
 	LetIn();
 	PssrGame g;
@@ -1402,13 +1484,13 @@ void PssrBase() {
 	g.Play(2, "upscaled");
 }
 // The game's own PSSR calls are the way, and are opened after the menu's first looks: no word of a missing profile before, and none after.
-void PssrOpensLater() {
+void NoProfilePssrLater() {
 	for (int i = 0; i < 2; i++) MenuLooks();
 	(void)LetIn();
 	Loader::PssrUnlock::g_answered.store(true);
 	MenuLooks();
 }
-void PssrStaysClosed() { // the loader finds another code than it knows: then it is said
+void NoProfilePssrClosed() { // the loader finds another code than it knows: then it is said
 	MenuLooks();
 	Loader::PssrUnlock::g_answered.store(true);
 	MenuLooks();
@@ -1440,6 +1522,15 @@ void PssrBaseDynamic() {
 	g.Images(3840, 2160);
 	g.Render(2880, 1620);
 	g.Play(4, "larger than the helper was laid out for");
+}
+
+void PssrOpensLater() {
+	MenuLooks();
+	LetIn();
+	MenuLooks();
+	PssrGame g;
+	g.Start();
+	g.Play(2, "the helper's picture is stretched to the game's output");
 }
 
 // ---- A stop waits for the frames that use the helper's images ----
@@ -1528,6 +1619,7 @@ const std::vector<Case>& Cases() {
 		    {"pssr_output_1440", "an output of 1440 lines, stretched", table, With(With(planned, {"KYTY_NATIVE_PSSR=hlx-hdr"}), With(fsr3, at_1440)),
 		     PssrOneFrame, true},
 		    {"pssr_output_1440_no_plan", "the same setting without a render preset plan", table, With(packets, With(fsr3, at_1440)), PssrOneFrame, true},
+		    {"pssr_menu", "what the menu says of the route in Pro mode", table, With(packets, fsr3), PssrMenu, true},
 		    {"pssr_plain", "the game's own upscaler chosen", table, packets, PssrOwn, true},
 		    {"pssr_linear", "plain scaling as a mode of its own", table, With(t, With(fsr3, {"KYTY_NATIVE_PSSR=linear"})), PssrLinear, true},
 		    {"pssr_refused", "outside the contract, unsafe places, another layout", table, With(packets, fsr3), PssrRefused, true},
@@ -1545,9 +1637,14 @@ const std::vector<Case>& Cases() {
 		    {"pssr_base", "the base console's PSSR, the render size set by the loader", table, With(packets, fsr3), PssrBase},
 		    {"pssr_base_dynamic", "the base console's PSSR, the title's own dynamic resolution, no profile", engine,
 		     With({"KYTY_NATIVE_PSSR=hlx-hdr"}, fsr3), PssrBaseDynamic},
+		    {"pssr_base_opens_later", "the menu has looked before the loader let the title in; an output of 1440 lines", table,
+		     With(packets, With(fsr3, at_1440)), PssrOpensLater},
 
+		    {"settings_once", "what the player has changed is not taken back", own_fsr3, With(o, With(fsr3, With(guides, {"KYTY_NATIVE_PSSR=hlx-hdr"}))),
+		     SettingsLoadedOnce},
 		    {"fsr3", "the game's FSR 3 replaced", own_fsr3, With(o, chosen), Fsr3Accepted},
 		    {"fsr3_dynamic", "the same at the game's own dynamic resolution", own_fsr3, With(o, fsr3), Fsr3Accepted},
+		    {"fsr3_scale", "a Scale of the mode's best size, from the start", own_fsr3, With(o, With(fsr3, {"KYTY_RENDER_RESOLUTION=scale:75"})), Fsr3ScaleAtStart},
 		    {"fsr3_guides", "with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3Guides},
 		    {"fsr3_guides_only", "frame generation beside the game's FSR 3", own_fsr3, With(o, guides), Fsr3GuidesOnly},
 		    {"fsr3_guides_recycled", "more frames than guide sets", own_fsr3, With(o, guides), Fsr3GuidesRecycled},
@@ -1588,8 +1685,8 @@ const std::vector<Case>& Cases() {
 		    {"composite_no_early_guides", "depth and motion not copied at the TAA: refused", table, With(planned, With(fsr3, {"KYTY_HLX_EARLY_GUIDES=0"})),
 		     CompositeOneFrame},
 		    {"composite_late_guides", "the same where it is allowed: copied at the composite", table,
-		     With(planned, With(fsr3, {"KYTY_HLX_EARLY_GUIDES=0", "KYTY_PPSA38500_TEMPORAL=0"})), CompositeOneFrame},
-		    {"composite_loose_inputs", "no mask, no camera, looser checks", table, With(planned, With(fsr3, {"KYTY_PPSA38500_TEMPORAL=0"})), CompositeOneFrame},
+		     With(planned, With(fsr3, {"KYTY_HLX_EARLY_GUIDES=0", "KYTY_UPSCALER_EXACT_INPUTS=0"})), CompositeOneFrame},
+		    {"composite_loose_inputs", "no mask, no camera, looser checks", table, With(planned, With(fsr3, {"KYTY_UPSCALER_EXACT_INPUTS=0"})), CompositeOneFrame},
 		    {"composite_keep_taa", "the game's TAA always kept", table, With(planned, With(fsr3, {"KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1"})), CompositeOneFrame},
 		    {"composite_keep_taa_flag", "the game's own flag keeps its TAA", table, With(planned, fsr3), CompositeKeepFlag},
 		    {"composite_keep_taa_pass", "a pass that needs the game's TAA", table, With(planned, With(fsr3, {"KYTY_UPSCALER_KEEP_TAA_HASHES=1"})),
@@ -1603,7 +1700,8 @@ const std::vector<Case>& Cases() {
 		    {"composite_taa_refused", "a last pass that does not come, then a TAA that is not taken", table, With(planned, fsr3), CompositeTaaRefused},
 		    {"composite_taa_twice", "the TAA runs for another image as well", table, With(planned, fsr3), CompositeTaaTwice},
 		    {"composite_follows", "another render size while the game runs", table, With(planned, fsr3), CompositeFollows},
-		    {"composite_other_size", "a render size the route never takes", table, With(planned, fsr3), CompositeOtherSize},
+		    {"composite_other_size", "a render size the route never takes", table, With(planned, fsr3), CompositeOtherSizeKept},
+		    {"composite_other_size_chosen", "the same, and the player takes another upscaler", table, With(planned, fsr3), CompositeOtherSizeChosen},
 		    {"composite_old_profile", "a profile from an older Kyty: no mask, no camera, looser checks", table,
 		     With(With(old, {planned[1], planned[2]}), fsr3), CompositeOldProfile},
 		    {"composite_roots", "a composite read through a root of pointers", roots, With(r, With(fsr3, {"KYTY_UPSCALER_RR_COMPOSITE=1"})), CompositeRoots},
@@ -1630,10 +1728,15 @@ const std::vector<Case>& Cases() {
 		    {"stop_early_copies", "a stop waits for copies without a gate", table, With(planned, fsr3), StopWaitsForEarlyCopies},
 
 		    {"no_profile", "a title without a profile, with an upscaler and frame generation asked for", own_fsr3, With(fsr3, guides), NoProfile},
-		    {"no_profile_pssr_later", "PSSR is the way, opened after the menu's first looks", {"PPSA07631", "01.005.002"}, With(fsr3, {"KYTY_PSSR_BASE=1"}), PssrOpensLater},
-		    {"no_profile_pssr_closed", "the same, and the loader does not open it", {"PPSA07631", "01.005.002"}, With(fsr3, {"KYTY_PSSR_BASE=1"}), PssrStaysClosed},
+		    {"no_profile_pssr_later", "PSSR is the way, opened after the menu's first looks", {"PPSA07631", "01.005.002"}, With(fsr3, {"KYTY_PSSR_BASE=1"}), NoProfilePssrLater},
+		    {"no_profile_pssr_closed", "the same, and the loader does not open it", {"PPSA07631", "01.005.002"}, With(fsr3, {"KYTY_PSSR_BASE=1"}), NoProfilePssrClosed},
 		    {"no_profile_no_title", "the same for a game without a title id", {"", ""}, fsr3, NoProfile},
 		    {"profile_of_other", "an executable the profile is not for", own_fsr3, With(o, With(fsr3, guides)), ProfileOfOtherVersion},
+		    {"output_without_size", "an output of 1440 lines where nothing fixes the render size", velocity, With(v, With(fsr3, at_1440)), OutputUnused},
+		    {"output_without_size_table", "the same where the player can fix the size at any time", own_fsr3, With(o, With(fsr3, at_1440)), Fsr3OwnSize},
+		    {"output_with_size", "the same with the render size set before the start", table, With(planned, With(fsr3, at_1440)), MenuLooksOnce},
+		    {"output_of_engine", "the same where the engine takes the output size itself", velocity, With(v, With(fsr3, at_1440)), EngineTakesOutput},
+		    {"output_game_upscaler", "the same with the game's own upscaler, then one of Kyty's", velocity, With(v, at_1440), KytyUpscalerInPlay},
 		    {"probe", "the inputs copied out", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=probe"}), TestMode},
 		    {"roundtrip", "the output copied out and back", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=roundtrip"}), TestMode},
 		    {"passthrough", "the colour written as the output", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=passthrough"}), TestMode},

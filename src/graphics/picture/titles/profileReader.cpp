@@ -315,7 +315,7 @@ bool ReadTaa(Fields& runtime, bool found_only, TitleProfile* p) {
 	ReadFrameGeneration(taa, found_only, &p->framegen);
 	Fields plans   = taa.In("startup_render_presets");
 	p->start_sizes = plans.Present();
-	plans.ForScripts({"patch", "kind", "presets", "render_pair", "setup"});
+	plans.ForScripts({"patch", "game_lines", "generator", "kind", "presets", "render_pair", "setup"});
 	return shader && images && ((jitter && motion) || found_only);
 }
 

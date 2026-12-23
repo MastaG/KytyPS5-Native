@@ -229,7 +229,7 @@ title PPSA38500 01.002.001
   guide sets (0 free, 1 queued, 2 complete): 1 1 0 0 0 0; newest frame with guides 62, without UI 62
     set 0: frame 61, depth at 0x0 1280x720, motion at 0x830000, 1/2 of 2560x1440, output 2560x1440, jitter 0 0, motion scale -1280 -720, near 0.1, far 10000, fov 1, 15.625 ms, new history 0
     set 1: frame 62, depth at 0x20c0000 1280x720, motion at 0x28f0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
-  log: {"event":"ppsa38500_temporal","frames":1,"resets":1,"mask":1,"live_camera":1,"near":1e+30,"far":0.125,"fov":1.17601,"flags":"0x58"}
+  log: {"event":"exact_inputs","frames":1,"resets":1,"mask":1,"live_camera":1,"near":1e+30,"far":0.125,"fov":1.17601,"flags":"0x58"}
   log: {"event":"despeckle","size":[2560,1440],"mode":"speck"}
   log: {"event":"hudless","boundary":62,"slot":0,"size":[3840,2160],"scene":"0x640050000000"}
   log: {"event":"hlx_composite","invocation":62,"render":[2560,1440],"output":[3840,2160],"scene_va":"0x730000000","sampled_va":"0x640050000000","user_data":2}

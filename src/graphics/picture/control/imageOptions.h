@@ -71,11 +71,11 @@ struct ImageSettings {
 	RenderResolution::Choice render {};    // Default shows as Game
 	int                      render_h = 0; // the height the choice comes to (0: not known)
 
-	Upscaler upscaler   = Upscaler::Game;
+	UpscalerKind upscaler   = UpscalerKind::Game;
 	Source   source     = Source::Standard;
 	int      sharpen    = -1; // a step (optionValues.h)
 	int      despeckle  = 1;  // 0 off, 1 specks, 2 specks and glints
-	FrameGen framegen   = FrameGen::Off;
+	FrameGenMode framegen   = FrameGenMode::Off;
 	int      output     = 0;  // 0 the title's, 1800, 1440, 1080
 	int      fps_cap    = -1; // -1 the game's, 0 every refresh, 1 every 2nd, 2 every 3rd
 	bool     hlx_vulkan = false;
@@ -96,15 +96,18 @@ struct DisplayState {
 	int  refresh_hz = 0; // 0: not known (the status line names the cap in words)
 };
 
+// What the game leaves for Kyty's additions. Not a number of the game: it changes with the scene, the settings and the system beside it, so it has
+// to be read. Nobody reads it for the menu yet, so there no option is off for memory; what does not fit is refused when it is chosen or started, with
+// the reason (the front's RoomFor).
 struct MemBudget {
-	int budget_mib = -1; // what the title leaves for Kyty's additions; < 0: not known, and nothing is refused for memory
+	int budget_mib = -1; // < 0: not known
 };
 
 struct OptionState {
 	bool        ok = true;
 	std::string reason;    // why it is off (a code); empty when ok
 	std::string note;      // a code on an option that is ok: shown with it, does not grey it
-	int         mib  = -1; // what Kyty adds in all with this option (MiB); -1: the option adds nothing of its own
+	int         mib  = -1; // what Kyty adds in all with this option (MiB); -1: nothing of its own, or a part is not measured
 	When        when = When::Live;
 };
 struct Value { // a step of a row whose options are the title's (render_value, lowest): the caller fills them in

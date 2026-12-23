@@ -29,7 +29,7 @@ int LevelOfSize(Size size);
 // The level of an output of this height: the top one an upscaler with that output takes.
 constexpr int LevelOfOutput(int lines) { return (kFullLines - lines) / 72; }
 
-// A render size by its ratio to the output. The numbers are in menu files and logs.
+// A render size by its ratio to the output.
 enum class Preset : int { Dynamic = 0, Dlaa, UltraQuality, Quality, Balanced, Performance, UltraPerformance, Custom, Count };
 const char* PresetName(Preset preset);
 

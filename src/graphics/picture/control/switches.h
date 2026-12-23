@@ -63,8 +63,7 @@ struct TaaSwitches {
 	bool     keep_always   = false; // KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1: the game's TAA runs, the upscaler takes its result
 	bool     keep_by_pass  = false; // KYTY_UPSCALER_KEEP_TAA_HASHES=1: the same while one of the profile's passes runs
 	bool     follow_size   = true;  // KYTY_UPSCALER_LIVE_FOLLOW=0: another render size than the preset's is not followed
-	bool     exact_inputs  = true;  // =0: no mask, no live camera and looser checks on the route before the last pass. Its name holds a title's id
-	                                // and is given to ReadSwitches (g_switches in native_gpu/nativeUpscaler.cpp)
+	bool     exact_inputs  = true;  // KYTY_UPSCALER_EXACT_INPUTS=0: no mask, no live camera and looser checks on the route before the last pass
 	uint32_t glint_rank    = 0;     // KYTY_HLX_GLINT_RANK=1..4: the colour is capped at a pixel's n-th brightest neighbour; 0: not at all
 	Size     jitter_measured_at {1920, 1080}; // KYTY_HLX_JITTER_CAL_SIZE=<w>x<h>: the render size the image-measured jitter scale is for
 };
@@ -107,6 +106,7 @@ struct Switches {
 	std::string                log_file; // KYTY_NATIVE_UPSCALER_LOG: the log's lines go there too
 	Mode                       mode = Mode::Off;
 	std::optional<std::string> unknown_mode; // what KYTY_NATIVE_UPSCALER says when it is none of them
+	bool                       former_name = false; // the former name of KYTY_UPSCALER_EXACT_INPUTS is what counts
 	StartChoices               start;
 	std::optional<int>         despeckle; // KYTY_HLX_DESPECKLE: Choices::despeckle at the start
 	TitleSwitches              title;
@@ -119,10 +119,13 @@ struct Switches {
 	Diagnostics                diagnostics;
 };
 
-// `get`: null without the variable. `exact_inputs`: the name of the variable for TaaSwitches::exact_inputs.
+// `get`: null without the variable. `former_exact_inputs`: what KYTY_UPSCALER_EXACT_INPUTS was called when it was known for one title only. It counts
+// where the new name is not set.
 using GetVariable = const char* (*)(const char* name);
-Switches ReadSwitches(GetVariable get, const char* exact_inputs);
-// This process's, with a line on stderr about a mode nobody knows.
-Switches ReadSwitches(const char* exact_inputs);
+Switches ReadSwitches(GetVariable get, const char* former_exact_inputs);
+// This process's, with a line on stderr about a mode nobody knows, and one about that former name.
+Switches ReadSwitches(const char* former_exact_inputs);
+// HelperSwitches::vulkan alone, of this process: the backend this start asked for.
+bool HlxVulkanAsked();
 
 } // namespace Picture::Control

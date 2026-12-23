@@ -1,0 +1,28 @@
+fsr3_scale: a Scale of the mode's best size, from the start
+title PPSA26344 02.002.000
+  KYTY_UPSCALER_PROFILE=@profiles/PPSA26344-02.002.000-0c5377bb5fa7.json
+  KYTY_UPSCALER=fsr3
+  KYTY_RENDER_RESOLUTION=scale:75
+
+[the first ten frames]
+  frame 1: held at -1, rendered at 2560x1440
+  frame 2: held at -1, rendered at 2560x1440
+  frame 3: held at 0, rendered at 3200x1800
+  frame 4: held at 0, rendered at 3200x1800
+  frame 5: held at 0, rendered at 3200x1800
+  frame 6: held at 0, rendered at 3200x1800
+  frame 7: held at 0, rendered at 3200x1800
+  frame 8: held at 12, rendered at 2304x1296
+  frame 9: held at 12, rendered at 2304x1296
+  frame 10: held at 12, rendered at 2304x1296
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level 12, output 3840x2160
+  frames waiting: 1 2 3 4 5 6 7 8 9 10; in flight:; gates open for:
+  log: {"event":"fingerprint","ok":1,"profile":"PPSA26344 02.002.000","record":"0x901e84c40","checks":2}
+  log: {"event":"settings","render_resolution":"scale:75","level":-1,"probe":1}
+  log: {"event":"sharpen","step":-1,"to":"game","upscaler":"FSR 3.1.4 (Kyty)","cas":0}
+  log: {"event":"settings","upscaler":"FSR 3.1.4 (Kyty)","auto":0,"preset":"Dynamic (game)","level":-1,"output_h":0,"sharpness":-1,"framegen":"Off"}
+  log: {"event":"drs_level","was":-1,"now":0,"level":0,"size":[3840,2160]}
+  log: {"event":"render_resolution","mode_best":{"height":1800,"index":0,"level":5,"steady":1},"choice":"scale:75","level":12,"size":[2304,1296],"applied":1}
+  log: {"event":"drs_level","was":0,"now":12,"level":12,"size":[2304,1296]}

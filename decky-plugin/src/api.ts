@@ -120,8 +120,12 @@ export interface GameInfo {
   preset: string;
   preset_default: string;
   preset_supported: boolean;
-  // The presets offered for this game (what the wrapper in use applies; "dynamic": Ghost of Yotei's own scaling).
+  // The presets offered for this game (what the wrapper in use applies; "dynamic": the game's own scaling, with a mapped table of sizes).
   presets: string[];
+  // The height the game itself renders at, where its upscaler profile knows it (0: not); the presets then are named by their size.
+  preset_own: number;
+  // Its profile maps the game's table of sizes: a preset, and the title default's, holds with the game's own upscaler too.
+  size_table: boolean;
   // KYTY_UPSCALE_OUTPUT in the menu file ("default": none, 4K), with a wrapper that reads it (output_supported); the
   // heights offered with HLX and with the game's own upscaler.
   output: string;
@@ -150,12 +154,12 @@ export interface GameInfo {
   // PPSA38500 graphics settings: that title, with a Kyty that has the engine.
   graphics_supported: boolean;
   // The Render resolution rows (Game / Scale / Fixed), KYTY_RENDER_RESOLUTION in the menu file: the title's backend
-  // ("live": PPSA38500 01.002.001 with its live render scale, the game's own TAA; "table": Ghost of Yotei's mapped table;
+  // ("live": PPSA38500 01.002.001 with its live render scale, the game's own TAA; "table": a mapped table of sizes;
   // "": none), whether the Kyty and wrapper in use take it, the menu file's value ("default": none, the title default;
   // else game | scale:<percent> | fixed:<height>), the steps offered, the game's own height where known (0: not
   // without the game running), whether the value is an upper limit (dynamic resolution), Yotei's title-default preset.
   rr_backend: string;
-  title_key: string; // the ID the title's rows are keyed by: another region's copy gives the title's (gaps.md G17)
+  rr_second_mode: boolean; // "mode": the game has a Cinematic mode, which Scale leaves alone and Fixed changes too
   rr_supported: boolean;
   rr: string;
   rr_scales: number[];

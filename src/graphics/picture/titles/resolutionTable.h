@@ -33,7 +33,7 @@ public:
 	// Told on the game's thread. Answers the level wanted from now on.
 	using OnBest = std::function<int(const Best&)>;
 
-	// Once a frame, on the game's thread, before the controller runs. `wanted`: a level, or kNoLevel.
+	// Once a frame, on the game's thread, before the controller runs. `wanted`: a level, or kNoLevel. `output`: {0, 0} until one has been seen.
 	void Frame(const Place& place, int wanted, Size output, const OnBest& on_best);
 
 	// Any thread from here on.

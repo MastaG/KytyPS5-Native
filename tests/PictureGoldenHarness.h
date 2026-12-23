@@ -180,6 +180,7 @@ inline bool                         g_pro_mode = false;
 inline bool                         g_calibration_later = false; // the case has the calibration's file read itself
 inline Picture::Memory::SystemMemory g_memory {6000, 500, 0.0, 5000, 14000};
 inline Loader::RenderModeTable::Info g_mode_table;
+inline Loader::RenderDrsBounds::Info g_drs_bounds;
 inline std::map<uint64_t, uint64_t> g_shader_hash; // shader address -> code hash
 
 } // namespace Golden
@@ -225,6 +226,7 @@ bool SystemContentParamSfoGetString(const char* name, std::string* value) {
 }
 namespace RenderDrsBounds {
 void WantUpsampling(bool) {}
+Info State() { return Golden::g_drs_bounds; }
 } // namespace RenderDrsBounds
 namespace RenderModeTable {
 Info State() { return Golden::g_mode_table; }

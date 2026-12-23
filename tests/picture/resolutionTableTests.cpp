@@ -1,6 +1,7 @@
 #include "graphics/picture/titles/resolutionTable.h"
 #include "picture/check.h"
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -95,6 +96,18 @@ PICTURE_TEST(ResolutionTableOnlyAt4K) {
 	CHECK(p.table.Finding() && p.game.held == 0);
 	p.Frames(1, {2560, 1440}); // the output changed under the look
 	CHECK(!p.table.Finding() && p.game.held == -1);
+}
+
+// A start asks before the first frame, and the output is seen at the end of that one.
+PICTURE_TEST(ResolutionTableLooksOnceTheOutputIsSeen) {
+	Play p;
+	p.game.best  = 5;
+	p.after_best = 12;
+	p.table.FindBest();
+	p.Frames(3, {});
+	CHECK(p.table.Finding() && p.found.empty() && p.game.held == -1);
+	p.Frames(6);
+	CHECK(p.found.size() == 1 && p.found[0].level == 5 && !p.table.Finding() && p.game.held == 12);
 }
 
 PICTURE_TEST(ResolutionTableFindsTheBest) {

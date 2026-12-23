@@ -1,6 +1,7 @@
 #include "graphics/picture/control/switches.h"
 #include "picture/check.h"
 
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <string>
@@ -19,7 +20,7 @@ const char* Get(const char* name) {
 }
 Switches Read(const std::map<std::string, std::string>& environment) {
 	g_environment = environment;
-	return ReadSwitches(Get, "EXACT_INPUTS");
+	return ReadSwitches(Get, "FORMER_NAME");
 }
 // `name` turns `value` over with `with`, and with nothing else that is near.
 struct Switch {
@@ -47,7 +48,7 @@ const Switch kSwitches[] = {
     {"KYTY_UPSCALER_COMPOSITE_KEEP_TAA", "1", "0", [](const Switches& s) { return s.taa.keep_always; }, false},
     {"KYTY_UPSCALER_KEEP_TAA_HASHES", "1", "0", [](const Switches& s) { return s.taa.keep_by_pass; }, false},
     {"KYTY_UPSCALER_LIVE_FOLLOW", "0", "1", [](const Switches& s) { return s.taa.follow_size; }, true},
-    {"EXACT_INPUTS", "0", "1", [](const Switches& s) { return s.taa.exact_inputs; }, true},
+    {"KYTY_UPSCALER_EXACT_INPUTS", "0", "1", [](const Switches& s) { return s.taa.exact_inputs; }, true},
     {"KYTY_PSSR_CB_SIL", "1", "0", [](const Switches& s) { return s.pssr.repair_shadows; }, false},
     {"KYTY_PSSR_TONEMAP_BRIDGE", "1", "0", [](const Switches& s) { return s.pssr.tonemap; }, false},
     {"KYTY_PSSR_FG_LIVE_FOV", "0", "1", [](const Switches& s) { return s.pssr.live_fov; }, true},
@@ -122,6 +123,17 @@ PICTURE_TEST(SwitchesStart) {
 	for (const auto& [text, despeckle]: {std::pair {"0", 0}, {"1", 1}, {"2", 2}, {"on", 1}}) CHECK(Read({{"KYTY_HLX_DESPECKLE", text}}).despeckle == despeckle);
 }
 
+// A name that has changed still counts, unless the new one is set too.
+PICTURE_TEST(SwitchesFormerName) {
+	auto s = Read({{"FORMER_NAME", "0"}});
+	CHECK(!s.taa.exact_inputs && s.former_name);
+	s = Read({{"FORMER_NAME", "0"}, {"KYTY_UPSCALER_EXACT_INPUTS", "1"}});
+	CHECK(s.taa.exact_inputs && !s.former_name);
+	s = Read({{"FORMER_NAME", "1"}});
+	CHECK(s.taa.exact_inputs && s.former_name);
+	CHECK(!Read({}).former_name && !Read({{"KYTY_UPSCALER_EXACT_INPUTS", "0"}}).former_name);
+}
+
 PICTURE_TEST(SwitchesOfTheTitleAndHelper) {
 	const auto t = Read({{"HOME", "/h"}, {"KYTY_UPSCALER_PROFILE", "/p.json"}, {"KYTY_UPSCALER_CALIBRATION", ""}, {"KYTY_UPSCALER_RUNTIME_RESULTS", "/r"}}).title;
 	CHECK(t.start_plan.empty() && Read({{"KYTY_RENDER_PRESET_PATCH", "/q.json"}}).title.start_plan == "/q.json");
@@ -133,6 +145,10 @@ PICTURE_TEST(SwitchesOfTheTitleAndHelper) {
 	                     {"KYTY_NATIVE_UPSCALER_HLX_FLAGS", "0x58"}}).helper;
 	CHECK(h.paths.home == "/hlx" && h.paths.proton == "" && h.paths.runtime_dir == "/run" && h.paths.external_socket == "/s" && h.flags == 0x58u);
 	CHECK(Read({{"KYTYPS5_HLX_BACKEND", "d3d12"}, {"KYTY_HLX_BACKEND", "vulkan"}}).helper.vulkan == false);
+	::setenv("KYTY_HLX_BACKEND", "vulkan", 1);
+	const bool asked = HlxVulkanAsked();
+	::unsetenv("KYTY_HLX_BACKEND");
+	CHECK(asked && !HlxVulkanAsked());
 }
 
 PICTURE_TEST(SwitchesWithNumbers) {

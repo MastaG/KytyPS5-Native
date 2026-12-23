@@ -1,11 +1,14 @@
 #include "graphics/picture/control/automaticStart.h"
+#include "graphics/picture/control/optionRows.h"
 #include "graphics/picture/control/settings.h"
 #include "picture/check.h"
 
 #include <atomic>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <thread>
+#include <utility>
 
 using namespace Picture;
 using namespace Picture::Control;
@@ -42,6 +45,23 @@ PICTURE_TEST(SettingsKeys) {
 	CHECK(PresetOfKey("dynamic") == Preset::Dynamic && PresetOfKey("ultra_performance") == Preset::UltraPerformance && !PresetOfKey("custom"));
 	CHECK(std::strcmp(UpscalerName(UpscalerKind::HlxFull), "HLX FSR 4.1.2 Full") == 0 && std::strcmp(FrameGenName(FrameGenMode::Off), "Off") == 0);
 	CHECK(IsMako(FrameGenMode::MakoDynamic) && !IsMako(FrameGenMode::Fsr3Dynamic));
+	CHECK(FrameGenOfKey("auto") == FrameGenMode::Fsr3);
+}
+
+// The keys every Kyty has written into its menu files, whatever number a kind had inside it; and a number is the option's place in its row.
+PICTURE_TEST(SettingsKeysOfOldFiles) {
+	const std::pair<const char*, UpscalerKind> upscalers[] = {{"game", UpscalerKind::Game}, {"hlx_fsr4", UpscalerKind::Hlx}, {"hlx_dlss_e", UpscalerKind::HlxDlss},
+	                                                          {"fsr3", UpscalerKind::Fsr3}, {"hlx_fsr4_full", UpscalerKind::HlxFull}};
+	const std::pair<const char*, FrameGenMode> framegens[] = {{"off", FrameGenMode::Off}, {"fsr3", FrameGenMode::Fsr3}, {"fsr3_dynamic", FrameGenMode::Fsr3Dynamic},
+	                                                          {"mako", FrameGenMode::Mako}, {"mako_dynamic", FrameGenMode::MakoDynamic}};
+	CHECK(std::size(upscalers) == static_cast<size_t>(UpscalerKind::Count) && std::size(framegens) == static_cast<size_t>(FrameGenMode::Count));
+	for (const auto& [key, kind]: upscalers) {
+		CHECK(UpscalerOfKey(key) == kind && std::strcmp(UpscalerKey(kind), key) == 0 && OptionIndex(RowKey::Upscaler, key) == static_cast<int>(kind));
+	}
+	for (const auto& [key, mode]: framegens) {
+		CHECK(FrameGenOfKey(key) == mode && std::strcmp(FrameGenKey(mode), key) == 0 && OptionIndex(RowKey::FrameGen, key) == static_cast<int>(mode));
+	}
+	CHECK(UpscalerOfKey("1") == UpscalerKind::Game && FrameGenOfKey("1") == FrameGenMode::Off); // (no file holds a number)
 }
 
 PICTURE_TEST(SettingsTarget) {
@@ -160,7 +180,8 @@ PICTURE_TEST(StartSize) {
 PICTURE_TEST(StartWhereNobodySetsTheSize) {
 	const Quiet quiet;
 	const auto  c = StartWith({}, {.upscaler = UpscalerKind::Fsr3, .output_h = 1440, .preset = Preset::Quality, .level = 12}, {.full_missing = No}).choices;
-	CHECK(c.level == kNoLevel && c.preset == Preset::Dynamic && c.output_h == 0 && c.upscaler == UpscalerKind::Fsr3);
+	CHECK(c.level == kNoLevel && c.preset == Preset::Dynamic && c.upscaler == UpscalerKind::Fsr3);
+	CHECK(c.output_h == 1440); // (PSSR's packets bring their own render size; whether they come is not known here)
 
 	// The log says so when a size was asked for, and only then.
 	static int ignored = 0;

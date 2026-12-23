@@ -48,26 +48,32 @@ PICTURE_TEST(OptionsWithoutGuidesFsr3IsOffInBothCadences) {
 
 PICTURE_TEST(OptionsMakoProgramHasNoDynamicCadence) {
 	ImageSettings s;
-	s.framegen = FrameGen::Mako;
+	s.framegen = FrameGenMode::Mako;
 	CHECK(Why(WithProfile(), s, RowKey::MakoVariant, "program") == "ok");
-	s.framegen = FrameGen::MakoDynamic;
+	s.framegen = FrameGenMode::MakoDynamic;
 	CHECK(Why(WithProfile(), s, RowKey::MakoVariant, "program") == "not_with:framegen=mako_dynamic");
 }
 
 PICTURE_TEST(OptionsPssrWithoutAPathIsOffForThatReason) {
 	ImageSettings s; // (with the game's own upscaler too: the missing path comes first)
 	CHECK(Why(WithProfile(), s, RowKey::Source, "pssr") == "no_hook");
-	s.upscaler = Upscaler::Fsr4Lite;
+	s.upscaler = UpscalerKind::Hlx;
 	CHECK(Why(WithProfile(), s, RowKey::Source, "pssr") == "no_hook");
+	// A choice of it that is left in the menu file: the row, hidden or not, stands on what runs.
+	s.source = Source::Pssr;
+	CHECK(Resolve(WithProfile(), s, {}, {}).Row(RowKey::Source).selected == 0);
+	auto with_path      = WithProfile();
+	with_path.pssr_path = true;
+	CHECK(Resolve(with_path, s, {}, {}).Row(RowKey::Source).selected == 1);
 }
 
 PICTURE_TEST(OptionsASmallerOutputShowsItsOwnMemory) {
 	ImageSettings s;
-	s.upscaler = Upscaler::Fsr31;
+	s.upscaler = UpscalerKind::Fsr3;
 	s.render_h = 1080;
 	s.fit      = true;
-	CHECK(Option(WithProfile(), s, RowKey::Output, "1440").mib == UpscalerMiB(Upscaler::Fsr31, 1080, 1440, true));
-	CHECK(Option(WithProfile(), s, RowKey::Output, "1800").mib == UpscalerMiB(Upscaler::Fsr31, 1080, 2160, true)); // (measured as 4K)
-	s.upscaler = Upscaler::Game;
+	CHECK(Option(WithProfile(), s, RowKey::Output, "1440").mib == UpscalerMiB(UpscalerKind::Fsr3, 1080, 1440, true));
+	CHECK(Option(WithProfile(), s, RowKey::Output, "1800").mib == UpscalerMiB(UpscalerKind::Fsr3, 1080, 2160, true)); // (measured as 4K)
+	s.upscaler = UpscalerKind::Game;
 	CHECK(Option(WithProfile(), s, RowKey::Output, "1440").mib == -1);
 }

@@ -37,7 +37,7 @@ const Fallback* Find(const Plan& plan, const char* row) {
 std::string UpscalerText(const Plan& plan, const TitleCaps& caps, const ImageSettings& s) {
 	const bool        pssr_only = caps.pssr_path && !caps.profile;
 	const bool        offered   = caps.profile || pssr_only;
-	const std::string games     = OptionLabel(RowKey::Upscaler, static_cast<int>(Upscaler::Game));
+	const std::string games     = OptionLabel(RowKey::Upscaler, static_cast<int>(UpscalerKind::Game));
 	const Fallback*   instead   = Find(plan, "upscaler");
 	const std::string runs      = instead != nullptr ? UpscalerRunning(*instead)
 	                              : offered          ? OptionLabel(RowKey::Upscaler, static_cast<int>(s.upscaler))
@@ -45,7 +45,7 @@ std::string UpscalerText(const Plan& plan, const TitleCaps& caps, const ImageSet
 	const std::string output    = std::to_string(plan.output_h) + "p";
 
 	std::string text;
-	if (offered && s.upscaler != Upscaler::Game && (s.source == Source::Pssr || pssr_only) && caps.pssr_path && Find(plan, "source") == nullptr) {
+	if (offered && s.upscaler != UpscalerKind::Game && (s.source == Source::Pssr || pssr_only) && caps.pssr_path && Find(plan, "source") == nullptr) {
 		text += std::string(kDot) + "PSSR";
 	}
 	if (runs != games || !caps.own_stretches) return text + kArrow + runs + kArrow + output;
@@ -56,7 +56,7 @@ std::string UpscalerText(const Plan& plan, const TitleCaps& caps, const ImageSet
 std::string FrameGenText(const Plan& plan, const ImageSettings& s) {
 	if (const Fallback* f = Find(plan, "framegen"); f != nullptr && FallbackLasting(*f)) return f->running == "Off" ? "off" : f->running;
 	if (Find(plan, "framegen_pause") != nullptr || Find(plan, "framegen_inputs") != nullptr) return "waiting";
-	return s.framegen == FrameGen::Off ? "off" : OptionLabel(RowKey::FrameGen, static_cast<int>(s.framegen));
+	return s.framegen == FrameGenMode::Off ? "off" : OptionLabel(RowKey::FrameGen, static_cast<int>(s.framegen));
 }
 
 std::string CapText(const ImageSettings& s, const DisplayState& disp) {
