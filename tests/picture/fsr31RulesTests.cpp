@@ -86,5 +86,5 @@ PICTURE_TEST(Fsr31SharpeningAndExposure) {
 	CHECK(!off.on && off.amount == 0);
 
 	CHECK(PreExposureOf(Usual()) == 1.5f);
-	for (const float none: {0.0f, -2.0f, kNan}) CHECK(PreExposureOf(With([&](auto& f) { f.pre_exposure = none; })) == 1.0f);
+	for (const float none: {0.0f, -2.0f, kNan, kInf}) CHECK(PreExposureOf(With([&](auto& f) { f.pre_exposure = none; })) == 1.0f);
 }
