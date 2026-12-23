@@ -25,6 +25,7 @@ long LentMemory::MiB() const {
 
 long LentMemory::WholeMiB() const {
 	if (!Located()) return 0;
+	if (const long given = given_.load(); given != 0) return given;
 	uint64_t bytes = 0;
 	for (const auto& r: ranges_) bytes += r.second - r.first;
 	return static_cast<long>(bytes / kMiB);
@@ -36,6 +37,7 @@ void LentMemory::Give() {
 	const long before = AvailableMiB();
 	uint64_t   given  = 0;
 	for (const auto& r: ranges_) given += ops_.give(r.first, r.second - r.first);
+	given_.store(static_cast<long>(given / kMiB));
 	state_.store(State::Gone, std::memory_order_release);
 	LogJson("{\"event\":\"fsr3_pool\",\"demoted_mib\":%.1f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}",
 	        static_cast<double>(given) / static_cast<double>(kMiB), before, AvailableMiB());

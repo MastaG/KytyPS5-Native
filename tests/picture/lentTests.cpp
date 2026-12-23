@@ -56,6 +56,15 @@ PICTURE_TEST(LentThereAndBack) {
 	CHECK(Soon([] { return g_gives == 4; }) && m.Away());
 }
 
+PICTURE_TEST(LentInWholeBlocks) { // 253 MiB of the game's, of which 14 blocks of 16 can go (PPSA26344): that is what comes, and what it needs again
+	LentMemory m({.give = [](uint64_t, uint64_t) { return 14 * k16; }, .take = [](uint64_t, uint64_t) { return LentMemory::Ops::Taken {14, true}; }});
+	m.SetRanges({{kA, kA + (253ull << 20)}});
+	CHECK(m.MiB() == 253);
+	m.Give();
+	CHECK(m.MiB() == 0 && m.WholeMiB() == 224);
+	CHECK(Soon([&] { m.TakeSoon([] { return Wish::Back; }); return !m.Away(); }) && m.MiB() == 224);
+}
+
 PICTURE_TEST(LentOneMoveAtATime) {
 	LentMemory        m(Counting());
 	std::atomic<bool> go {false};

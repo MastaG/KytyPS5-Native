@@ -81,7 +81,7 @@ constexpr Run::Emulator kEmulator {
     .mako_variant        = [] { return 0u; },
     .wake_held           = [] {},
     .graphics_waits_for  = [](int) { return false; },
-    .lend                = {.give = [](uint64_t, uint64_t bytes) { g_own_there = false; return bytes; },
+    .lend                = {.give = [](uint64_t, uint64_t) { g_own_there = false; return uint64_t {224} << 20u; }, // (14 of its blocks: PPSA26344's 253 MiB)
                             .take = [](uint64_t, uint64_t) { g_own_there = true; return Memory::LentMemory::Ops::Taken {1, true}; }},
     .call_began          = [](uint64_t) {},
     .output_written      = [](const uint32_t (&)[8]) {},
@@ -328,9 +328,10 @@ PICTURE_TEST(RunGivesWay) {
 	CHECK(session.Now().no_room && FakeBoard::g_images == 0 && FakeBoard::g_server.ended == FakeBoard::g_server.started);
 
 	auto& own = run.upscaler.GameMemory();
+	MemoryIs({.available = 224 + 63});
 	run.upscaler.GiveGameMemoryBack(); // (a frame of the game's asks for it)
-	CHECK(Soon([&] { return own.Short(); }) && own.Away()); // 253 MiB would bring the lack back
-	MemoryIs(kPlenty);
+	CHECK(Soon([&] { return own.Short(); }) && own.Away()); // it would bring the lack back
+	MemoryIs({.available = 224 + 64});
 	CHECK(Soon([&] { run.upscaler.GiveGameMemoryBack(); return !own.Away(); }));
 	const int starts = FakeBoard::g_server.started;
 	for (int i = 0; i < 50; i++) {
@@ -372,8 +373,17 @@ PICTURE_TEST(RunStartsAgainWhereItRan) {
 	CHECK(run.upscaler.RoomSeen(UpscalerKind::Fsr3, 1440, 2160) && !run.upscaler.RoomSeen(UpscalerKind::HlxDlss, 1440, 2160));
 	Starts(run);
 	CHECK(Soon([&] { return session.Now().phase != Upscale::Phase::Starting; }) && session.Running() && !session.Now().no_room);
+	session.FrameOk();
 	run.upscaler.AskStop();
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Off; }));
+
+	// The game has grown meanwhile, and this one is refused. Its own upscaler has its memory again, as before all this, though little is left beside it.
+	auto& own = run.upscaler.GameMemory();
+	MemoryIs({.available = 247, .swappable = 62});
+	Starts(run);
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && session.Now().no_room && own.Away());
+	run.upscaler.GiveGameMemoryBack();
+	CHECK(Soon([&] { return !own.Away(); }) && !own.Short() && Memory::ReadSystemMemory(true).available == 80);
 }
 
 // Everybody at once, for the thread checker: the menu, its tick on two threads, the translator, the end marks.

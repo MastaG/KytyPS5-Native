@@ -30,7 +30,7 @@ public:
 	[[nodiscard]] bool Located() const;
 	// What a Give would bring; 0 while it is away or not located.
 	[[nodiscard]] long MiB() const;
-	[[nodiscard]] long WholeMiB() const; // what a Take needs: all of it, wherever it is; 0: not located
+	[[nodiscard]] long WholeMiB() const; // what a Take needs, wherever it is now: what the last Give brought; before one, all of the ranges. 0: not located
 	// It is away, or on its way there or back: nothing of the game may use it.
 	[[nodiscard]] bool Away() const { return state_.load(std::memory_order_acquire) != State::Here; }
 
@@ -60,6 +60,7 @@ private:
 	mutable std::mutex  mutex_;
 	std::vector<Range>  ranges_; // under mutex_ until located_, constant after
 	std::atomic<bool>   located_ {false};
+	std::atomic<long>   given_ {0}; // MiB: memory goes in blocks, and one that the ranges only touch stays
 	std::atomic<State>  state_ {State::Here};
 	std::atomic<double> retry_at_ {0}; // 0: the last try did not fail
 	double              pause_ = kRetrySeconds; // after the next failure; whoever moves the memory has it

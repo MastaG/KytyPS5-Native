@@ -334,9 +334,11 @@ void Upscaler::WatchMemory(uint32_t run) {
 		return;
 	}
 }
-// After an upscaler has gone for lack of memory the game's own does not get back what is lent where that would bring the lack back: plain scaling needs none.
+// After an upscaler has given way in play the game's own does not get back what is lent where that would bring the lack back: plain scaling needs none.
+// After a start that was refused, or failed, it does: the game had that memory before, and the system ran with it.
 bool Upscaler::GameMemoryFits() const {
-	if (!title_.Switches().helper.room_guard || !session_.Now().no_room) return true;
+	const auto run = session_.Now();
+	if (!title_.Switches().helper.room_guard || !run.no_room || run.failed != Upscale::FailedAt::Frame) return true;
 	return Memory::Judge(Memory::ReadSystemMemory(true), game_memory_.WholeMiB(), 0) == Memory::Room::Fits;
 }
 // (An upscaler of Kyty's chosen again meanwhile: the memory would come back beside the helper that starts now. Frames::Decide asks again should that start
