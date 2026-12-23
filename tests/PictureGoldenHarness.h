@@ -201,6 +201,8 @@ int  Start(LogFn) { return ::open("/dev/null", O_RDWR | O_CLOEXEC); } // (its en
 bool Join(double) { return true; }
 } // namespace NativeUpscaler::Fsr3
 namespace Common::ChildLauncher {
+std::vector<std::string> Environment() { return {}; }
+
 int  Spawn(const Request&, Child*) { return ENOSYS; }
 bool Exited(Child&, int, int* wait_status) {
 	if (wait_status != nullptr) *wait_status = 0;
@@ -247,10 +249,28 @@ inline const char* YesNo(bool v) { return v ? "yes" : "no"; }
 // is the place that follows; the golden files do not change.
 namespace Inside {
 
+using Picture::Gpu::ProgramId;
+using Picture::Memory::LentMemory;
+using Picture::Upscale::FitPolicy;
+
+// Two private counters that the golden files show: an explicit instantiation may name them.
+int GameMemoryState(const LentMemory&);
+int Misfits(const FitPolicy&);
+template <auto State>
+struct OpenLentMemory {
+	friend int GameMemoryState(const LentMemory& m) { return static_cast<int>((m.*State).load()); }
+};
+template <auto Misses>
+struct OpenFitPolicy {
+	friend int Misfits(const FitPolicy& f) { return (f.*Misses).load(); }
+};
+template struct OpenLentMemory<&LentMemory::state_>;
+template struct OpenFitPolicy<&FitPolicy::misses_>;
+
 using NU::kResCount;
-constexpr size_t   kControlBytes = NU::kControlSize;
-constexpr uint64_t kCodeOfPlainScale = NU::kCodeScale4A0, kCodeOfExposedCopy = NU::kCodeCopy4Scale, kCodeOfGlintCopy = NU::kCodeGlintTaa,
-                   kCodeOfGuides = NU::kCodeFgGuides;
+constexpr size_t   kControlBytes = Picture::Gpu::kControlBytes;
+constexpr uint64_t kCodeOfPlainScale = Picture::Gpu::Get(ProgramId::Scale4A0).at, kCodeOfExposedCopy = Picture::Gpu::Get(ProgramId::Copy4Scale).at,
+                   kCodeOfGlintCopy = Picture::Gpu::Get(ProgramId::Despeckle4gs).at, kCodeOfGuides = Picture::Gpu::Get(ProgramId::FgGuides).at;
 constexpr uint64_t kPssrSceneHash = NU::kPssrSceneCsHash;
 
 inline const NU::Profiles::TitleProfile& Profile() { return NU::Prof(); }
@@ -262,10 +282,15 @@ inline uint64_t                          GateOffset(uint64_t gate) {
 	return gate - gates;
 }
 
-inline void UseControlPage(uint8_t* cpu) {
-	NU::g_control.cpu  = cpu;
-	NU::g_control.va   = kControlVa;
-	NU::g_control.size = kControlBytes;
+// The control page is opened as in play, on ordinary memory. Every other buffer is refused, as without a GPU.
+inline void OpenControlPage() {
+	Picture::Gpu::SetKfdOps({.create = [](uint64_t bytes, bool uncached, uint32_t*, int* fd, uint64_t* va, uint64_t*) {
+		if (!uncached || bytes != kControlBytes) return false;
+		*fd = ::memfd_create("control", 0);
+		*va = kControlVa;
+		return *fd >= 0 && ::ftruncate(*fd, static_cast<off_t>(bytes)) == 0;
+	}});
+	if (!NU::EnsureControl() || NU::CtlVa() != kControlVa) Die("no control page");
 }
 inline uint8_t* ControlPage() { return NU::CtlCpu(); }
 
@@ -273,7 +298,7 @@ inline int  HelperState() { return NU::g_run.state.load(); } // 0 none, 1 starti
 inline bool StopAsked() { return NU::g_hlx_retire.load(); }
 inline int  GuidesState() { return NU::g_fg.state.load(); }
 inline int  UiCopyState() { return NU::g_hdr_ui.state.load(); }
-inline int  GameMemory() { return NU::g_pool_state.load(); } // the game's own FSR 3: 0 there, 1 going, 2 out, 3 coming back
+inline int  GameMemory() { return GameMemoryState(NU::g_pool); } // the game's own FSR 3: 0 there, 1 going, 2 out, 3 coming back
 inline double LastRelease() { return NU::g_hlx_last_release.load(); }
 
 // What a start leaves when it has succeeded, after the start itself ran up to the images it cannot get here.
@@ -326,10 +351,9 @@ inline void Regions() {
 
 // The game's own FSR 3 has working memory that can go: `mib` of it, located.
 inline void GameMemoryLocated(uint64_t mib) {
-	std::lock_guard lock(NU::g_pool_mutex);
-	NU::g_pool.ranges.clear();
-	if (mib != 0) NU::g_pool.ranges.emplace_back(0x100000000ull, 0x100000000ull + (mib << 20u));
-	NU::g_pool.ready = true;
+	std::vector<LentMemory::Range> ranges;
+	if (mib != 0) ranges.emplace_back(0x100000000ull, 0x100000000ull + (mib << 20u));
+	NU::g_pool.SetRanges(std::move(ranges));
 }
 // (a layout no player's choice gives on this route: see the case)
 inline void HelperOutputIs(uint32_t w, uint32_t h) {
@@ -368,13 +392,15 @@ inline void Request(uint64_t id) {
 	const auto      it = NU::g_inflight.find(id);
 	if (it == NU::g_inflight.end()) return;
 	const NU::Snapshot& s = *it->second;
-	auto                f = [&](unsigned at) { return static_cast<double>(s.Field<float>(at)); };
+	const auto&         n = s.n;
+	auto                f = [](float v) { return static_cast<double>(v); };
+	const bool          own_fsr3 = !NU::Prof().taa && s.stage != NU::kPssrStage; // (it has no such number; nobody reads what stands there)
 	Line("  frame %llu: route %u, waits at the gate: %s, compute ring: %s, guide set %d, source %llu", static_cast<unsigned long long>(id), s.stage,
 	     YesNo(s.gated), YesNo(s.compute_ring), s.fg_set, static_cast<unsigned long long>(s.source_id));
-	Line("    render %ux%u, output %ux%u, jitter %.6g %.6g, motion scale %.6g %.6g, %.6g ms, pre-exposure %.6g, new history %u", s.Field<uint32_t>(0x6f8),
-	     s.Field<uint32_t>(0x6fc), s.Field<uint32_t>(0x700), s.Field<uint32_t>(0x704), f(0x6e8), f(0x6ec), f(0x6f0), f(0x6f4), f(0x710), f(0x714),
-	     s.Field<uint8_t>(0x718));
-	Line("    camera near %.6g, far %.6g, fov %.6g, unit %.6g, exposure %.6g", f(0x71c), f(0x720), f(0x724), f(0x728), f(0x72c));
+	Line("    render %ux%u, output %ux%u, jitter %.6g %.6g, motion scale %.6g %.6g, %.6g ms, pre-exposure %.6g, new history %u", n.render.w, n.render.h,
+	     n.output.w, n.output.h, f(n.jitter[0]), f(n.jitter[1]), f(n.motion_scale[0]), f(n.motion_scale[1]), f(n.frame_ms), f(n.pre_exposure), n.reset);
+	Line("    camera near %.6g, far %.6g, fov %.6g, unit %.6g, exposure %.6g", f(n.near_plane), f(n.far_plane), f(n.fov_y), f(n.metres_per_unit),
+	     own_fsr3 ? 0.0 : f(n.output_scale));
 	if (s.stage == NU::kPssrStage) {
 		Line("    flags 0x%x, repairs %u, depth range %.6g %.6g, live fov %.6g", s.pssr_flags, s.pssr_pack, static_cast<double>(s.pssr_range[0]),
 		     static_cast<double>(s.pssr_range[1]), static_cast<double>(s.pssr_fov));
@@ -431,9 +457,10 @@ inline void State() {
 		     static_cast<unsigned long long>(NU::g_pssr.refused), static_cast<long long>(NU::g_pssr_spatial_since_ms.load()), why != nullptr ? why : "-",
 		     static_cast<long long>(NU::g_pssr_unwritten_ms.load()), readers.c_str(), plain.c_str());
 	}
-	if (NU::FitOn()) {
-		Line("  fitted sizes: inputs wanted 0x%x, output wanted 0x%x, misfits %d, grown %d", NU::g_fit_need_in.load(), NU::g_fit_need_out.load(),
-		     NU::g_fit_misses.load(), NU::g_fit_grows.load());
+	if (NU::g_fit.On()) {
+		const auto need = NU::g_fit.Need();
+		Line("  fitted sizes: inputs wanted 0x%x, output wanted 0x%x, misfits %d, grown %d", need.inputs.w << 16u | need.inputs.h,
+		     need.output.w << 16u | need.output.h, Misfits(NU::g_fit), NU::g_fit.Grows());
 	}
 	if (GuidesState() == 2) GuideFrames();
 }
@@ -689,9 +716,7 @@ inline void MakeWorld() {
 	if (Inside::ReadGuest(kGuest) != 0x1122334455667788ull) Die("this process cannot read its own memory with process_vm_readv: %s", std::strerror(errno));
 	Poke<uint64_t>(kGuest, 0);
 	Block(0x100); // (address 0 of the block stays free: a path's 0 means "no table yet")
-	void* control = ::mmap(nullptr, Inside::kControlBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	if (control == MAP_FAILED) Die("no control page");
-	Inside::UseControlPage(static_cast<uint8_t*>(control));
+	Inside::OpenControlPage();
 	(void)Inside::Profile();
 	Said(false);
 }
