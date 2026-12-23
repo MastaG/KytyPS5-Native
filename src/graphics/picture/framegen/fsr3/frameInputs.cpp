@@ -56,9 +56,9 @@ Target FrameInputs::Source(const Target& real) const {
 	return source;
 }
 
-vk::Image FrameInputs::WithoutHudToDump() const {
-	if (!has_current) return nullptr;
-	return full ? full.Get() : without_hud[turn].Get();
+vk::Image FrameInputs::WithoutHudOfSize(vk::Extent2D size) const {
+	if (has_current && without_hud[turn].Extent() == size) return without_hud[turn].Get();
+	return has_current && full_current && full.Extent() == size ? full.Get() : vk::Image {};
 }
 
 void FrameInputs::Copy(vk::CommandBuffer command, vk::Buffer buffer, const Target& real, const Guides& guides, bool with_flow_copy) {
@@ -72,7 +72,8 @@ void FrameInputs::Copy(vk::CommandBuffer command, vk::Buffer buffer, const Targe
 	CopyPlane(command, buffer, guides.depth, depth);
 	CopyPlane(command, buffer, guides.motion, motion);
 	// (A frame that comes without this picture never takes the one before it: other pixels, another layout.)
-	has_current = guides.hudless_ok && CopyWithoutHud(command, buffer, real.extent, guides.hudless);
+	full_current = false;
+	has_current  = guides.hudless_ok && CopyWithoutHud(command, buffer, real.extent, guides.hudless);
 	if (with_flow_copy) Blit(command, Source(real).image, real.extent, flow_copy.Get(), flow_copy.Extent()); // at exactly half a 2x2 box
 	for (auto* i: images) {
 		Barrier(command, i->Get(), L::eTransferDstOptimal, L::eShaderReadOnlyOptimal, kCopyWrite, kShaderRead);
@@ -98,7 +99,8 @@ bool FrameInputs::CopyWithoutHud(vk::CommandBuffer command, vk::Buffer buffer, v
 		Barrier(command, to.Get(), to.layout, L::eTransferDstOptimal, kAny, kCopyWrite);
 		Blit(command, full.Get(), own, to.Get(), size);
 		Barrier(command, full.Get(), L::eTransferSrcOptimal, L::eShaderReadOnlyOptimal, kCopyRead, kAnyRead);
-		full.layout = L::eShaderReadOnlyOptimal;
+		full.layout  = L::eShaderReadOnlyOptimal;
+		full_current = true;
 	}
 	Barrier(command, to.Get(), L::eTransferDstOptimal, L::eTransferSrcOptimal, kCopyWrite, kCopyRead);
 	to.layout = L::eTransferSrcOptimal;

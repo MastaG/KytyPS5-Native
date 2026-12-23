@@ -351,7 +351,7 @@ void Generator::Reset() {
 bool Generator::DumpRecord(vk::CommandBuffer command, const Target& real, const Target& output) {
 	auto& i = *m_impl;
 	if (i.health.Failed() || !i.ffx.Made() || !FormatTaken(real.format)) return false;
-	return i.dump.Record(command, {real, output, i.inputs.Depth(), i.inputs.Motion(), i.inputs.WithoutHudToDump()}, i.guides, i.frame_id);
+	return i.dump.Record(command, {real, output, i.inputs.Depth(), i.inputs.Motion(), i.inputs.WithoutHudOfSize(real.extent)}, i.guides, i.frame_id);
 }
 void Generator::DumpWrite() {
 	m_impl->dump.Write();

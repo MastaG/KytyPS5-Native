@@ -19,7 +19,7 @@ public:
 		const Target&     generated; // GENERAL
 		const OwnedImage& depth;
 		const OwnedImage& motion;
-		vk::Image         without_hud; // null: none
+		vk::Image         without_hud; // of the frame's size; null: none
 	};
 	// When a dump is due: copies the pictures (their layouts stay) and gives true; Write must follow once the command buffer has completed.
 	[[nodiscard]] bool Record(vk::CommandBuffer command, const Pictures& pictures, const Guides& guides, uint64_t frame_id);

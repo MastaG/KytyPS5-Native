@@ -3,7 +3,9 @@
 #include "generators/makoWorld.h"
 #include "picture/check.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -53,6 +55,37 @@ PICTURE_TEST(Fsr3DumpsKeepTheirFiles) {
 		CHECK(fs::file_size(folder.path + "/fg-00" + std::to_string(n) + ".bin") > 0);
 		CHECK(folder.Text("fg-dump.jsonl").find("{\"n\":" + std::to_string(n) + ",") != std::string::npos);
 	}
+}
+
+// At a working height the picture without HUD is there at the frame's size, at the small one, or both: a dump holds this frame's at the
+// frame's size, or none.
+PICTURE_TEST(Fsr3DumpsWithoutHudAtItsSize) {
+	const Folder                      folder;
+	Picture::FrameGen::Fsr3::Settings settings;
+	settings.dump           = {.dir = folder.path, .at_seconds = {0.0}, .frames = 3};
+	settings.working_height = 720;
+	{
+		Fsr3World w(settings);
+		w.size   = {1920, 1080};
+		w.guides = {64, 64};
+		w.hudless = {1920, 1080};
+		CHECK(!w.Fixed() && w.Fixed() && w.dumps == 1);
+		w.hudless = {1280, 720}; // the one of the frame before is still there at the full size
+		CHECK(w.Fixed() && w.dumps == 2);
+		w.hud_free = false;
+		CHECK(w.Fixed() && w.dumps == 3);
+	}
+	for (const auto& b: FakeVulkan::Broken()) std::fprintf(stderr, "%s\n", b.c_str());
+	CHECK(FakeVulkan::Broken().empty());
+	const auto lines = [&] { return folder.Text("fg-dump.jsonl"); };
+	const auto done  = [&] {
+		const std::string text = lines();
+		return std::count(text.begin(), text.end(), '\n') == 3;
+	};
+	for (int i = 0; i < 2000 && !done(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	CHECK(done());
+	std::istringstream in(lines());
+	for (std::string line; std::getline(in, line);) CHECK(line.ends_with(line.starts_with("{\"n\":0,") ? "\"hudless\":1}" : "\"hudless\":0}"));
 }
 
 PICTURE_TEST(MakoDumpsKeepTheirFiles) {
