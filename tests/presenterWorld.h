@@ -4,8 +4,9 @@
 #pragma once
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/render.h"
-#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/framegen/errands.h"
+#include "graphics/picture/run/present.h"
 #include "graphics/presentation/displayVblank.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/vrr.h"
@@ -49,6 +50,8 @@ int         g_seed = 0;
 }
 #define CHECK(CONDITION) ((CONDITION) ? void() : Fail(__FILE_NAME__, __LINE__, #CONDITION))
 
+Picture::FrameGen::Errands g_errands {[] {}}; // (these generators leave none)
+
 // All that the presenter's code touches.
 struct World {
 	double                              now = 1000;
@@ -67,8 +70,10 @@ struct World {
 	bool     held = false, revoked = false; // revoked: the grant ends between being read and a generator being made
 	int      rooms = 0;                     // how often that changed
 	bool     room = true;                   // what the player was told: the display has refreshes for a second picture
-	bool     ended = false;                 // MAKO FG's program, by itself
+	bool     ended = false;                 // MAKO FG's generator, by itself
+	bool     ready = true;                  // MAKO FG's generator is there, not still starting
 	int      losses = 0;                    // how often the stage was told
+	std::string broke;                      // why nothing comes, as the stage is told
 	int      spare_frames = 0;              // how often the pool was told that frame generation has begun, and not that it has ended
 	std::vector<Picture::Size> sizes;       // of the shown frames, as the stage is told
 	Picture::Size              largest;     // that it has room for; 0 x 0: any
@@ -124,7 +129,7 @@ struct World {
 	uint64_t            ahead   = 0; // the frame whose image is drawn already
 
 	bool Chance(int percent) { return static_cast<int>(random() % 100) < percent; }
-	void Allow(const Choice& c) { grant = {c, c.maker == Maker::None ? 0 : ++grants}; }
+	void Allow(const Choice& c) { grant = c.maker == Maker::None ? Grant {} : Grant {c, ++grants, &g_errands}; }
 };
 World g;
 alignas(64) char g_scheduler[sizeof(CommandScheduler)], g_command[sizeof(CommandBuffer)], g_pool[sizeof(FramePool)]; // (named, never looked into)
@@ -164,7 +169,7 @@ void Show() { // the layers reach the display
 		g.shown.push_back(serial);
 	}
 }
-bool GuidesOf(NativeUpscaler::FgFrame* out, uint64_t boundary) {
+bool GuidesOf(Picture::Run::FgFrame* out, uint64_t boundary) {
 	if (boundary == 0 || g.Chance(g.refuse)) return false;
 	out->set = g.next_set++;
 	out->seq = boundary;
@@ -177,7 +182,7 @@ void Read(int set) { // the generator has it, and gives it back
 } // namespace
 
 // ---- The stage and the front ----
-namespace NativeUpscaler {
+namespace Picture::Run {
 FrameGenMode FrameGen() { return g.grant.choice.maker == Maker::None ? FrameGenMode::Off : FrameGenMode::Fsr3; }
 bool         FrameGenRuns() { return g.grant.choice.maker != Maker::None; }
 Grant        FgAllowed() { return g.grant; }
@@ -191,7 +196,7 @@ void FgLetGo() {
 }
 void     FgWorked() {}
 void     FgWorks() {}
-void     FgBroke(const char*) {}
+void     FgBroke(const char* why) { g.broke = why; }
 void     FgLost(const Grant& grant) {
 	CHECK(g.generators == 1);
 	if (grant != g.grant) return;
@@ -207,7 +212,7 @@ uint32_t FgDepthFlags() { return 0; }
 int      FgBufferFd(uint64_t*, uint64_t*) { return -1; }
 bool     FgTake(uint64_t, FgFrame*, uint64_t) { return false; }
 void     FgRelease(int set) { CHECK(g.sets.erase(set) == 1); }
-} // namespace NativeUpscaler
+} // namespace Picture::Run
 namespace Libs::Graphics::MakoModel {
 std::string HostPath() { return "/host"; }
 std::string HostPackage() { return "/package"; }
@@ -315,9 +320,11 @@ struct Fake final: Generator {
 	Counted counted;
 	bool    reset = true;
 	[[nodiscard]] bool Failed() const override { return g.ended; }
+	[[nodiscard]] bool Ready() const override { return g.ready && !g.ended; }
 	bool               again = false;
 	void               Reset() override { reset = again = true; }
 	bool               RecordInput(vk::CommandBuffer, const FrameRef& real, SubmitInfo*) override {
+		CHECK(Ready());
 		g.pair_to   = static_cast<double>(real.guides);
 		g.pair_from = g.pair_to - 1;
 		return true;
@@ -326,8 +333,12 @@ struct Fake final: Generator {
 	void               RecordOutput(vk::CommandBuffer, const FrameRef&, SubmitInfo*) override { g.Made(0.5); }
 	void               Submitted(uint64_t) override {}
 	[[nodiscard]] bool CanDynamic() const override { return true; }
-	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override { return GuidesOf(out, boundary); }
+	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override {
+		CHECK(Ready());
+		return GuidesOf(out, boundary);
+	}
 	bool               RecordInputDynamic(vk::CommandBuffer, const FrameRef& real, const GuideFrame* guides) override {
+		CHECK(Ready());
 		again       = false; // (that is for fixed 2x: here it gets both frames of a pair at once)
 		g.pair_from = std::exchange(g.pair_to, static_cast<double>(real.guides));
 		if (guides != nullptr) {
@@ -338,8 +349,8 @@ struct Fake final: Generator {
 	}
 	void RecordOutputAt(vk::CommandBuffer, const FrameRef&, float phase) override { g.Made(static_cast<double>(phase)); }
 };
-std::unique_ptr<Generator> MakeProgram(GraphicContext&, Libs::Graphics::CommandScheduler&, ProgramSettings) { return std::make_unique<Fake>(); }
-std::unique_ptr<Generator> MakeRuntime(GraphicContext&, Libs::Graphics::CommandScheduler&, RuntimeSettings) { return std::make_unique<Fake>(); }
+std::unique_ptr<Generator> MakeProgram(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, ProgramSettings) { return std::make_unique<Fake>(); }
+std::unique_ptr<Generator> MakeRuntime(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, const GuideSource&, RuntimeSettings) { return std::make_unique<Fake>(); }
 } // namespace Picture::FrameGen::Mako
 
 namespace {

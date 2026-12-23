@@ -2,6 +2,7 @@
 #include "graphics/picture/adapters/calibration/calibrator.h"
 
 #include "picture/check.h"
+#include "picture/fakeShaders.h"
 #include "picture/taaGame.h"
 #include "picture/takenLock.h"
 
@@ -209,9 +210,21 @@ PICTURE_TEST(CalibrationLeavesOutFastFrames) {
 PICTURE_TEST(CalibrationKeepsTheNewestFrames) {
 	Measurement m({Game::Blocks(), false});
 	for (uint64_t frame = 1; frame <= 96; frame++) m.AddConstants(frame, kPlane, Game {}.Values(frame));
-	CHECK(m.Seen().constants == 96);
+	CHECK(m.Seen().constants == 0); // (put down, and no more: a picture is what they are looked at with)
+	CHECK(!m.AddPicture({}) && m.Seen().constants == 96);
 	m.AddConstants(97, kPlane, Game {}.Values(97));
-	CHECK(m.Seen().constants == 96);
+	CHECK(!m.AddPicture({}) && m.Seen().constants == 96);
+}
+
+PICTURE_TEST(CalibrationConstantsWaitForAPicture) { // the newest 96 of them, and each is taken once
+	const LogLines log;
+	Measurement    m({Game::Blocks(), false});
+	Game           game;
+	for (uint64_t frame = 1; frame <= 97; frame++) m.AddConstants(frame, kPlane, game.Values(frame));
+	(void)m.AddPicture(game.Picture(96));
+	m.AddConstants(98, kPlane, std::nullopt);
+	for (int picture = 2; picture <= 120; picture++) (void)m.AddPicture({});
+	CHECK(log.Count() == 1 && log.Has(0, "\"how\":\"progress\",\"frames\":1,\"snapshots\":96,\"ratios\":1,\"snapshot_failures\":1,\"ratio_rejects\":119,"));
 }
 
 // ---- The calibrator: file, thread, state ----
@@ -366,6 +379,25 @@ PICTURE_TEST(CalibratorsThreadWaitsAndTakesTheNewest) {
 	(void)memory.Read(3);
 	std::this_thread::sleep_for(std::chrono::milliseconds(20)); // (2 and 3 do not come later)
 	CHECK((memory.Read(0) == std::vector {TableOf(1), TableOf(4), TableOf(5)}));
+}
+
+PICTURE_TEST(CalibratorsThreadHasEveryRegister) { // the TAA can be a draw, whose constants may be named by a register above the sixteenth
+	const auto high = [](bool own_thread) {
+		auto options                 = OneTable(own_thread);
+		options.rules.blocks[0].path = {.ud = 24, .offs = {0}};
+		return options;
+	};
+	static auto& later = *new Calibrator(high(true)); // (its thread outlives this test)
+	Calibrator   at_once(high(false));
+	HeldMemory   memory;
+	memory.LetGo();
+	uint32_t ud[32] {};
+	ud[24] = 0x30000;
+	for (Calibrator* c: {&at_once, &later}) {
+		c->ReadFile();
+		c->AtDispatch(1, ud, 3u << 24u, kPlane);
+	}
+	CHECK(memory.Read(1) == std::vector<uint64_t> {0x30000} && memory.Attempts() == 5); // (the one at the dispatch tries five sizes)
 }
 
 PICTURE_TEST(CalibratorKnowsWhatWasNotRead) {

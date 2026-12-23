@@ -24,10 +24,16 @@ bool OutputSlots::ExposureJumped(uint64_t id, const Gpu::ControlPage& page) {
 }
 
 bool OutputSlots::Passed(uint64_t id, bool reached, const Gpu::ControlPage& page) {
-	if (!reached) return true; // (its commands may still run, or never have: the picture that the upscaler builds on is not known)
+	if (!reached) { // (its commands may still run, or never have: the picture that the upscaler builds on is not known)
+		given_up_[At(id)] = scaled_[At(id)] == id;
+		return true;
+	}
 	const bool jumped = ExposureJumped(id, page);
-	for (Ids* ids: {&compressed_, &scaled_}) {
-		if ((*ids)[At(id)] == id) (*ids)[At(id)] = 0;
+	if (compressed_[At(id)] == id) compressed_[At(id)] = 0;
+	for (size_t slot = 0; slot < scaled_.size(); slot++) {
+		if (scaled_[slot] != id && !(given_up_[slot] && scaled_[slot] < id)) continue;
+		scaled_[slot]   = 0;
+		given_up_[slot] = false;
 	}
 	return jumped;
 }

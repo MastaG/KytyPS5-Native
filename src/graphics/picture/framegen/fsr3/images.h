@@ -2,7 +2,6 @@
 #pragma once
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/picture/framegen/guideFrame.h"
-#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/base/base.h"
 
 namespace Picture::FrameGen::Fsr3 {
@@ -33,7 +32,7 @@ struct OwnedImage {
 };
 
 inline Size         SizeOf(vk::Extent2D e) { return {e.width, e.height}; }
-inline Size         SizeOf(const NativeUpscaler::FgPlane& p) { return {p.width, p.height}; }
+inline Size         SizeOf(const GuidePlane& p) { return {p.width, p.height}; }
 inline vk::Extent2D ExtentOf(Size s) { return {s.w, s.h}; }
 
 VkImageCreateInfo InfoOf(vk::Format format, vk::Extent2D extent, vk::ImageUsageFlags usage);
@@ -64,6 +63,6 @@ void Barrier(vk::CommandBuffer command, vk::Buffer buffer, Use before, Use after
 
 // The whole of `from` (TRANSFER_SRC_OPTIMAL) scaled to the whole of `to` (TRANSFER_DST_OPTIMAL), linear filter.
 void Blit(vk::CommandBuffer command, vk::Image from, vk::Extent2D from_size, vk::Image to, vk::Extent2D to_size);
-void CopyPlane(vk::CommandBuffer command, vk::Buffer from, const NativeUpscaler::FgPlane& plane, const OwnedImage& to); // TRANSFER_DST_OPTIMAL
+void CopyPlane(vk::CommandBuffer command, vk::Buffer from, const GuidePlane& plane, const OwnedImage& to); // TRANSFER_DST_OPTIMAL
 
 } // namespace Picture::FrameGen::Fsr3

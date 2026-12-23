@@ -23,17 +23,13 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 	const double now  = MonoSec();
 	m_pace.Flip(now, m_follows ? 0 : m_slots.Vblank());
 	m_common.log.Line('F', now);
-	if (!m_common.generators.Ready(grant)) return false;
+	if (!m_common.generators.Ready(grant)) return Unpaired(); // (it can be starting for seconds: the game's frames go on meanwhile)
 	if (!Room()) {
 		m_common.counts.Break();
 		return false;
 	}
 	Frame* generated = mako ? GenerateMako(real) : GenerateFsr3(real);
-	if (generated == nullptr) {
-		m_common.counts.Break();
-		if (InSlots()) m_slots.Passed();
-		return false;
-	}
+	if (generated == nullptr) return Unpaired();
 	if (InSlots()) {
 		m_slots.Pair(*generated, real);
 		return true;
@@ -55,6 +51,13 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 	// (At a fixed refresh rate the real frame has no time of its own. MAKO FG's is drawn ahead there all the same, as it always was; FSR 3's never was.)
 	if (m_pace.Paced() && host.pace.draw_ahead && (m_follows || mako)) host.draw_ahead(real);
 	return true;
+}
+
+// The frame is shown alone; when it came still counts for the next pair.
+bool FixedFrameGen::Unpaired() {
+	m_common.counts.Break();
+	if (InSlots()) m_slots.Passed();
+	return false;
 }
 
 // Whether the display has refreshes for a second picture a frame. Without them none is made, and the player reads why.

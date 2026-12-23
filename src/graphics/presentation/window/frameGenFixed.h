@@ -48,6 +48,7 @@ private:
 	// picture could not be made.
 	[[nodiscard]] bool GameWaits() const { return !m_follows && !m_common.host.pace.On(); }
 	void ShowGenerated(Frame& generated, Frame& real);
+	bool               Unpaired(); // no picture before this frame; false
 	[[nodiscard]] bool Room();
 	void               ResetGenerators();
 	void ShowReal();

@@ -2,6 +2,7 @@
 
 #include "graphics/picture/control/imageOptionsCatalog.h"
 #include "graphics/picture/control/optionCosts.h"
+#include "graphics/picture/titles/renderSize.h"
 
 #include <algorithm>
 #include <string_view>
@@ -21,13 +22,13 @@ struct Ask {
 	const DisplayState&  disp;
 	const MemBudget&     mem;
 	bool                 kyty;      // one of Kyty's upscalers is chosen
-	bool                 pssr_only; // no upscaler profile: Kyty's upscalers run on the game's PSSR path or not at all, so choosing one means PSSR
+	bool                 pssr_only; // TitleCaps::PssrOnly: choosing an upscaler means PSSR
 	bool                 pssr;      // PSSR is asked for, by the Source row or by pssr_only
 	bool                 on_pssr;   // and it can run: the title has the path, and a Kyty upscaler works on it
 };
 Ask AskOf(const TitleCaps& caps, const ImageSettings& want, const DisplayState& disp, const MemBudget& mem) {
 	const bool kyty      = want.upscaler != UpscalerKind::Game;
-	const bool pssr_only = caps.pssr_path && !caps.profile;
+	const bool pssr_only = caps.PssrOnly();
 	const bool pssr      = want.source == Source::Pssr || (pssr_only && kyty);
 	return {caps, want, disp, mem, kyty, pssr_only, pssr, pssr && caps.pssr_path && kyty};
 }
@@ -71,12 +72,12 @@ void Off(OptionState& o, std::string reason) {
 }
 
 // ---- size and memory ----
-// The height of the upscaled picture. A size the title does not take changes nothing: the title's stays, or the one the engine writes at now
-// where the row works during play.
+// The height of the upscaled picture, by the rule of the run (Titles::TargetLines). A size the title does not take changes nothing: the title's stays,
+// or the one the engine writes at now where the row works during play. (The run, Control::TargetLines, counts with 2160 for the title's.)
 int OutputHeight(const Ask& a, UpscalerKind u, int output) {
-	if (u == UpscalerKind::Game) return a.caps.output_h;
-	if (output == 1800 || output == 1440) return output;
-	return output == 1080 && a.caps.output_live && a.caps.output_now > 0 ? a.caps.output_now : a.caps.output_h;
+	const bool kyty = u != UpscalerKind::Game;
+	const int  now  = kyty && output == 1080 && a.caps.output_live && a.caps.output_now > 0 ? a.caps.output_now : a.caps.output_h;
+	return Titles::TargetLines(kyty, output, now);
 }
 
 struct Added { // MiB Kyty adds to the game's memory
@@ -206,7 +207,7 @@ void FrameGenRow(const Ask& a, Plan& p) {
 	if (caps.profile_untested && fsr3.ok) fsr3.note = "untested"; // (its guides are the profile's)
 }
 
-// 1800 and 1440 with a Kyty upscaler where the title takes them, 1080 with the game's own where that was checked (nativeUpscaler.cpp TargetHeight).
+// 1800 and 1440 with a Kyty upscaler where the title takes them, 1080 with the game's own where that was checked.
 void OutputRow(const Ask& a, Plan& p) {
 	const auto& caps     = a.caps;
 	const auto& s        = a.want;
@@ -218,7 +219,7 @@ void OutputRow(const Ask& a, Plan& p) {
 	for (const auto& [h, name]: {std::pair {1800, Named {RowKey::Output, "1800"}}, std::pair {1440, Named {RowKey::Output, "1440"}}}) {
 		auto& o = Option(p, name);
 		if (!has(caps.outputs_kyty, h)) Off(o, "no_hook");
-		// HLX keeps 4K for an output below the render size (nativeUpscaler.cpp TargetHeight).
+		// An upscaler keeps the game's output where the one asked for is below the render size (upscale/imageLayout.cpp, OutputNote::KeptForRender).
 		if (a.kyty && s.render_h > h && !caps.output_caps_render) Off(o, "below_render");
 		if (!a.kyty) Off(o, NotWith(RowKey::Upscaler, "game"));
 		if (a.kyty) SetMiB(a, o, AddedMiB(a, s.upscaler, h, s.framegen, s.source));

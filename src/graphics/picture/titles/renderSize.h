@@ -42,8 +42,8 @@ struct Sizing {
 };
 // The outputs below 4K an upscaler of Kyty's can fill, in lines (the player's Upscale to). 0: `lines` is none of them.
 constexpr int ReducedOutput(int lines) { return lines == 1800 || lines == 1440 ? lines : 0; }
-// The output an upscaler fills: one of those when it is Kyty's and the player asks for it, else 4K.
-int TargetLines(bool kyty_upscaler, int output_h);
+// The output an upscaler fills: one of those when it is Kyty's and the player asks for it, else the game's own.
+int TargetLines(bool kyty_upscaler, int output_h, int games_own = kFullLines);
 // The level a preset comes to at a target. kNoLevel for Dynamic and Custom, and for every preset where nobody can set the size.
 int LevelOfPreset(Preset preset, int target_lines, const Sizing& sizing);
 // The preset with this level at the target, else Custom.

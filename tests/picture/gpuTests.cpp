@@ -292,10 +292,11 @@ PICTURE_TEST(GpuControlMap) {
 	         {SetId::Passthrough, 0x14800, 128, 64}, {SetId::Cal, 0x16A00, 64, 12},           {SetId::TransparentUi, 0x18000, 0x2000, 1},
 	         {SetId::CompositeWide, 0x1A000, 320, 64}, {SetId::EarlyMask, 0x1F000, 64, 64},   {SetId::Pssr, 0x20000, 128, 32},
 	         {SetId::PssrPack, 0x21800, 128, 64},   {SetId::PssrExposure, 0x23A00, 16, 64},   {SetId::PssrTm, 0x24000, 192, 64},
-	         {SetId::Mv, 0x27200, 128, 64},         {SetId::HistoryScale, 0x29200, 128, 64}}) {
+	         {SetId::Mv, 0x27200, 128, 64},         {SetId::HistoryScale, 0x29200, 128, 64},
+	         {SetId::EarlyMv, 0x2B200, 128, 64}}) {
 		CHECK(Get(o.id).at == o.at && Get(o.id).stride == o.stride && Get(o.id).count == o.count);
 	}
-	CHECK(kControlBytes == 0x2C000 && kSlots == 64 && kTablesPerSlot == 10);
+	CHECK(kControlBytes == 0x2E000 && kSlots == 64 && kTablesPerSlot == 10);
 }
 
 PICTURE_TEST(GpuControlMapCheck) { // what the static_assert would catch
@@ -351,6 +352,21 @@ PICTURE_TEST(GpuControlPageContents) {
 		CHECK(page.Cpu()[0x10014] == 1);
 	}
 	CHECK(FakeKfd::The().freed == 0); // the GPU may read it until the process ends
+}
+
+// An entry a set does not have: said, and never another region, where a program or a table that the GPU reads would be written over.
+PICTURE_TEST(GpuControlPageKeepsToTheSet) {
+	const LogCapture log;
+	FakeKfd::Install();
+	ControlPage page;
+	CHECK(page.Open({}) && g_log.empty());
+	for (const Set& s: kSets) {
+		for (const uint32_t i: {s.count, s.count + 1, 0xffffffffu}) {
+			const uint64_t at = page.TableVa(s.id, i) - page.Va();
+			CHECK(at >= s.at && at + s.stride <= s.at + s.count * s.stride);
+		}
+	}
+	CHECK(g_log.find("\"what\":\"control buffer: no such entry\",\"set\":0,\"entry\":640") != std::string::npos);
 }
 
 // The guest's exit() runs static destructors while other threads still translate: what they write must stay an address the GPU can read.

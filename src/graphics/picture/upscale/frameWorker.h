@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -21,13 +22,14 @@
 
 namespace Picture::Upscale {
 
-struct OwedFrame { // (a caller derives from it what else it wants to find again in the hooks)
+struct OwedFrame {
 	uint64_t     id = 0;
 	FrameNumbers numbers;
 	bool         gated        = true;  // false: nothing is held back; only the end of its commands is waited for
 	bool         compute_ring = false; // the gate is on a compute ring
 	bool         pipelining   = true;
 	bool         late_reader  = false; // the output image is still read behind the gate, until ReaderPassed
+	std::shared_ptr<const void> carried; // the caller's: what it wants to find again in the hooks. Nobody here looks at it
 };
 
 // What a gated frame gets once its inputs are there. Asked for each frame then: the player may have changed the choice since.
@@ -38,14 +40,14 @@ class FrameWorker {
 public:
 	struct Hooks { // called on the worker, which holds no lock then
 		// Before each piece of work, and every 100 ms: the time for Session::StopWhenDrained.
-		void (*between_frames)() = nullptr;
-		Way (*way)()             = nullptr;
+		std::function<void()> between_frames;
+		std::function<Way()>  way;
 		// What may change until the server is told of the frame.
-		void (*complete)(FrameNumbers& numbers) = nullptr;
+		std::function<void(FrameNumbers& numbers)> complete;
 		// The GPU has passed the frame's inputs, or never will. The gate, if there is one, is still closed, unless it was opened early.
-		void (*inputs_done)(const OwedFrame& frame, bool reached) = nullptr;
+		std::function<void(const OwedFrame& frame, bool reached)> inputs_done;
 		// The server has answered, or failed. The gate is open.
-		void (*served)(const OwedFrame& frame, const FrameAnswer& answer) = nullptr;
+		std::function<void(const OwedFrame& frame, const FrameAnswer& answer)> served;
 		// The GPU path's: look at the gates again.
 		void (*wake_held)() = nullptr;
 		// The fence of the job that writes this image, a sync_file (Gpu::WriterFence); and: the graphics ring's next work waits for that. False: it
@@ -67,6 +69,7 @@ public:
 	[[nodiscard]] const Gates& GateWords() const { return gates_; }
 
 	// ---- The thread that translates; under the lock Session::StopWhenDrained's question takes ----
+	// With as many waited for as there are slots the oldest is given up, as if its inputs had not been reached: its slot is this frame's now.
 	void Owe(std::shared_ptr<OwedFrame> frame);
 
 	// ---- Any thread ----
@@ -78,13 +81,15 @@ public:
 	void InputsDone(uint64_t id, bool reached);
 	// The game's commands up to the gate are with the kernel, which signals `fence` at their end.
 	void Submitted(uint64_t id, OwnedFd fence);
-	// `reached` false: the reader was given up. What it reads may still be read then: its slot stays taken for good, and a stop leaves the images.
+	// `reached` false: the reader was given up. What it reads may still be read then: its slot stays taken, and a stop leaves the images. Until a
+	// later one is passed: every late reader is on the graphics ring, which runs its commands in order.
 	void ReaderPassed(uint64_t id, bool reached);
 
 private:
 	struct Owed {
 		std::shared_ptr<OwedFrame> frame;
 		bool                       opened = false;
+		bool                       given_up = false; // by Owe, for a newer one's sake: the worker has been told, nobody waits for its inputs
 	};
 	struct LateReader {
 		uint64_t id          = 0; // 0: none
@@ -144,7 +149,7 @@ private:
 	alignas(64) Gates gates_ {};
 
 	mutable std::mutex                  owed_mutex_;
-	std::map<uint64_t, Owed>            owed_;         // in the order in which the server gets them
+	std::map<uint64_t, Owed>            owed_;         // in the order in which the server gets them; kSlots of them, and those given up that the worker has yet to let go
 	std::array<LateReader, Gpu::kSlots> readers_ {};   // by slot
 	uint32_t                            given_up_in_ = 0; // the last run with a frame whose inputs were given up; 0: none
 

@@ -3,6 +3,7 @@
 #if defined(__linux__)
 #include <algorithm>
 #include <cerrno>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <thread>
@@ -62,11 +63,20 @@ void FrameWorker::Queue(Work work) {
 void FrameWorker::Owe(std::shared_ptr<OwedFrame> frame) {
 	const uint64_t id        = frame->id;
 	const bool     prerecord = pipelining_.prerecord && frame->pipelining && frame->gated && takes_prepared_.load(std::memory_order_relaxed);
+	std::optional<uint64_t> overrun;
 	{
 		std::lock_guard lock(owed_mutex_);
+		// (one that was given up stays in the list until the worker gets to it, which may be busy with another: it is not counted, nor named again)
+		const auto waited_for = [](const auto& o) { return !o.second.given_up; };
+		if (std::count_if(owed_.begin(), owed_.end(), waited_for) >= static_cast<std::ptrdiff_t>(Gpu::kSlots)) {
+			const auto oldest       = std::find_if(owed_.begin(), owed_.end(), waited_for);
+			oldest->second.given_up = true;
+			overrun                 = oldest->first;
+		}
 		if (frame->late_reader) readers_[SlotOf(id)] = {.id = id};
 		owed_[id] = {.frame = std::move(frame)};
 	}
+	if (overrun) Queue({.id = *overrun, .kind = Kind::NotReached, .fence = {}});
 	if (prerecord) Queue({.id = id, .kind = Kind::Recorded, .fence = {}});
 }
 
@@ -81,12 +91,12 @@ void FrameWorker::Submitted(uint64_t id, OwnedFd fence) {
 void FrameWorker::ReaderPassed(uint64_t id, bool reached) {
 	const uint32_t  run = session_.Now().generation;
 	std::lock_guard lock(owed_mutex_);
-	LateReader&     reader = readers_[SlotOf(id)];
-	if (reader.id != id) return;
 	if (reached) {
-		reader = {};
-	} else if (reader.given_up_in == 0) { // (else GiveUpWaiting was first: it is that run's images which it may still read)
-		reader.given_up_in = run;
+		for (LateReader& r: readers_) {
+			if (r.id == id || (r.given_up_in != 0 && r.id < id)) r = {};
+		}
+	} else if (LateReader& r = readers_[SlotOf(id)]; r.id == id && r.given_up_in == 0) { // (else GiveUpWaiting was first: it may still read that run's images)
+		r.given_up_in = run;
 	}
 }
 

@@ -106,7 +106,6 @@ struct Switches {
 	std::string                log_file; // KYTY_NATIVE_UPSCALER_LOG: the log's lines go there too
 	Mode                       mode = Mode::Off;
 	std::optional<std::string> unknown_mode; // what KYTY_NATIVE_UPSCALER says when it is none of them
-	bool                       former_name = false; // the former name of KYTY_UPSCALER_EXACT_INPUTS is what counts
 	StartChoices               start;
 	std::optional<int>         despeckle; // KYTY_HLX_DESPECKLE: Choices::despeckle at the start
 	TitleSwitches              title;
@@ -119,12 +118,11 @@ struct Switches {
 	Diagnostics                diagnostics;
 };
 
-// `get`: null without the variable. `former_exact_inputs`: what KYTY_UPSCALER_EXACT_INPUTS was called when it was known for one title only. It counts
-// where the new name is not set.
+// `get`: null without the variable. The former names of switches are the run script's business: it gives each its present one (kytyps5-run.sh, FORMER_NAMES).
 using GetVariable = const char* (*)(const char* name);
-Switches ReadSwitches(GetVariable get, const char* former_exact_inputs);
-// This process's, with a line on stderr about a mode nobody knows, and one about that former name.
-Switches ReadSwitches(const char* former_exact_inputs);
+Switches ReadSwitches(GetVariable get);
+// This process's, with a line on stderr about a mode nobody knows.
+Switches ReadSwitches();
 // HelperSwitches::vulkan alone, of this process: the backend this start asked for.
 bool HlxVulkanAsked();
 

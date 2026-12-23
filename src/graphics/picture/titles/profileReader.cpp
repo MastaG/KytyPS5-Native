@@ -14,7 +14,9 @@ namespace {
 using Facts::Json;
 using Facts::TitleProfile;
 
-constexpr uint64_t kAny = ~0ull, kAny32 = ~0u;
+constexpr uint64_t kAny32 = ~0u;
+constexpr uint64_t kOffset = ~0u;            // the most a place in the executable is behind its start, or behind another place
+constexpr uint64_t kBase   = 0x7f0000000000; // the highest that Kyty would map one: three such offsets further is still an address
 constexpr uint32_t kLastRegister = 24; // of 32, for a descriptor in the registers themselves: it takes eight
 
 // ---- adapter ffx_agc_fsr3upscaler_v1: the game has FSR 3 of its own ----
@@ -22,8 +24,8 @@ constexpr uint32_t kLastRegister = 24; // of 32, for a descriptor in the registe
 void ReadFingerprint(Fields& runtime, TitleProfile* p) {
 	runtime.Each("fingerprint", [p](Fields& f) {
 		uint64_t at = 0, value = 0;
-		if (!f.Number("rva", 0, kAny, &at)) return;
-		if (f.Number("u64_module_rva", 0, kAny, &value)) {
+		if (!f.Number("rva", 0, kOffset, &at)) return;
+		if (f.Number("u64_module_rva", 0, kOffset, &value)) {
 			p->fingerprint.push_back({p->base + at, p->base + value, 8});
 		} else if (f.Number("u32", 0, kAny32, &value)) {
 			p->fingerprint.push_back({p->base + at, value, 4});
@@ -36,10 +38,10 @@ std::optional<Facts::RenderSizeTable> ReadRenderSizes(Fields& runtime, uint64_t 
 	uint64_t sizes = 0, renderer = 0, held = 0, entry = 0, sizes_at = 0, now = 0, scale = 0, levels = 0;
 	// (Kyty knows one kind, of 16 levels: titles/resolutionTable.h)
 	const bool known = f.Word("kind", {"level_table_override"}) == 0 && f.Number("levels", 16, 16, &levels);
-	const bool read  = known && f.Number("table_rva", 0, kAny, &sizes) && f.Number("renderer_rva", 0, kAny, &renderer) &&
-	                  f.Number("override_offset", 0, kAny, &held) && f.Number("index_offset", 0, kAny, &entry) &&
-	                  f.Number("table_pointer_offset", 0, kAny, &sizes_at) && f.Number("render_size_rva", 0, kAny, &now) &&
-	                  f.Number("scale_pair_rva", 0, kAny, &scale);
+	const bool read  = known && f.Number("table_rva", 0, kOffset, &sizes) && f.Number("renderer_rva", 0, kOffset, &renderer) &&
+	                  f.Number("override_offset", 0, kOffset, &held) && f.Number("index_offset", 0, kOffset, &entry) &&
+	                  f.Number("table_pointer_offset", 0, kOffset, &sizes_at) && f.Number("render_size_rva", 0, kOffset, &now) &&
+	                  f.Number("scale_pair_rva", 0, kOffset, &scale);
 	if (!read) return std::nullopt;
 	return Facts::RenderSizeTable {.sizes    = base + sizes,
 	                               .held     = base + renderer + held,
@@ -51,9 +53,9 @@ std::optional<Facts::RenderSizeTable> ReadRenderSizes(Fields& runtime, uint64_t 
 
 bool ReadFsr3(Fields& runtime, TitleProfile* p) {
 	constexpr size_t kMostReturns = 8;
-	runtime.Number("module_base", 0, kAny, &p->base);
+	runtime.Number("module_base", 0, kBase, &p->base);
 	Facts::Fsr3Calls f;
-	f.executor_returns = runtime.Numbers<uint64_t>("executor_return_rvas", 0, kAny);
+	f.executor_returns = runtime.Numbers<uint64_t>("executor_return_rvas", 0, kOffset);
 	if (f.executor_returns.size() > kMostReturns) {
 		runtime.Note("executor_return_rvas");
 		f.executor_returns.resize(kMostReturns);
@@ -67,7 +69,7 @@ bool ReadFsr3(Fields& runtime, TitleProfile* p) {
 	f.dispatcher_end   = p->base + end;
 	f.header_first     = p->base + header;
 	f.header_last      = p->base + last_header;
-	if (runtime.Number("dispatcher_return_rva", 0, kAny, &back) && back != 0) f.dispatcher_return = p->base + back;
+	if (runtime.Number("dispatcher_return_rva", 0, kOffset, &back) && back != 0) f.dispatcher_return = p->base + back;
 	f.header_magic = 0x34333231u; // what FidelityFX's shaders of this kind begin with
 	runtime.Number("header_magic", 0, kAny32, &f.header_magic);
 	ReadFingerprint(runtime, p);

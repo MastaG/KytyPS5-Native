@@ -83,6 +83,7 @@ endif()
 add_executable(native_gpu_pm4_translator_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuPm4TranslatorTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
 	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
 )
@@ -102,6 +103,7 @@ add_executable(native_gpu_safe_forms_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuSafeFormsTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeSafeForms.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
 	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
 )
@@ -121,6 +123,7 @@ if(LINUX)
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePassthrough.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeSafeForms.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
 		"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 		"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
 	)
@@ -134,6 +137,7 @@ add_executable(native_scan_feature_cut_tests EXCLUDE_FROM_ALL
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePassthrough.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeSafeForms.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
 	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
 )
@@ -150,6 +154,7 @@ endif()
 add_executable(native_gpu_pm4_translate_bench EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuPm4TranslateBench.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
 	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
 )
@@ -182,6 +187,7 @@ add_executable(frame_ledger_hooks_tests EXCLUDE_FROM_ALL
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerStamp.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerWriters.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderPatcher.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderScan.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/shaderStoresOf.cpp"
@@ -377,9 +383,8 @@ if(BUILD_TESTING)
 endif()
 
 # The upscaler's commands, tables and decisions for made-up frames of every route, compared word for word with
-# tests/picture-golden. nativeUpscaler.cpp is compiled into the test (no GPU, game or helper program), so its switch is on for this
-# target alone. The modules are linked as they are, a new one without an edit here; systemMemory.cpp is not (the cases say what memory
-# there is), nor are the backends, which need Vulkan or FidelityFX.
+# tests/picture-golden, without a GPU, a game or a helper program. The modules are linked as they are, a new one without an edit here;
+# systemMemory.cpp is not (the cases say what memory there is), nor are the backends, which need Vulkan or FidelityFX.
 if(LINUX)
 	file(GLOB picture_golden_src CONFIGURE_DEPENDS # (not framegen/'s folders: they need Vulkan, but for what is named below)
 		"${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp"
@@ -391,6 +396,7 @@ if(LINUX)
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/memoryNeed.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerStamp.cpp"
 		"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
@@ -403,6 +409,26 @@ if(LINUX)
 	if(BUILD_TESTING)
 		add_test(NAME picture_golden COMMAND $<TARGET_FILE:picture_golden_tests>)
 		add_dependencies(kyty_tests picture_golden_tests)
+	endif()
+
+	# The same run with threads, over an emulator of the test's own: what the menu, the automatic start, the game and the worker do at the same time.
+	add_executable(picture_run_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/PictureRunTests.cpp"
+		"${KYTY_TESTS_DIR}/picture/main.cpp"
+		${picture_golden_src}
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/memoryNeed.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
+		"${KYTY_SOURCE_DIR}/common/childLauncher.cpp"
+	)
+	target_include_directories(picture_run_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
+	target_compile_definitions(picture_run_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1
+		KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
+	target_link_libraries(picture_run_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt Vulkan::Headers Threads::Threads)
+
+	if(BUILD_TESTING)
+		add_test(NAME picture_run COMMAND $<TARGET_FILE:picture_run_tests>)
+		add_dependencies(kyty_tests picture_run_tests)
 	endif()
 
 	# Frame generation's side of the presenter against a scripted display. Its files are linked as they are; the pool, the scheduler, the
@@ -420,6 +446,8 @@ if(LINUX)
 			"${KYTY_SOURCE_DIR}/graphics/picture/control/cadenceSwitches.cpp"
 			"${KYTY_SOURCE_DIR}/graphics/picture/control/fsr3Settings.cpp"
 			"${KYTY_SOURCE_DIR}/graphics/picture/control/makoSwitches.cpp"
+			"${KYTY_SOURCE_DIR}/graphics/picture/control/makoVariant.cpp"
+			"${KYTY_SOURCE_DIR}/graphics/picture/control/optionValues.cpp"
 			"${KYTY_SOURCE_DIR}/graphics/picture/framegen/dynamicCadence.cpp"
 			"${KYTY_SOURCE_DIR}/graphics/picture/framegen/paceLog.cpp"
 			"${KYTY_SOURCE_DIR}/graphics/picture/framegen/realFramePace.cpp"

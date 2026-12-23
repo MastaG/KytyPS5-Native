@@ -14,6 +14,8 @@ public:
 
 	void UpscalerChosen() { upscaler_waits_.store(false); }
 	void FrameGenChosen();
+	// How often one was chosen: who takes frame generation's start and acts later, sees by it whether the player has chosen meanwhile.
+	[[nodiscard]] unsigned FrameGenChoices() const { return chosen_.load(); }
 
 	// Each is given once.
 	std::optional<UpscalerKind> TakeUpscaler();

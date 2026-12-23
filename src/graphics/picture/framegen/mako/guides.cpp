@@ -9,21 +9,9 @@
 
 namespace Picture::FrameGen::Mako {
 
-bool Guides::TitleHasHudless() {
-	return NativeUpscaler::FgHasHudless();
-}
-
-bool Guides::TitleDepthInverted() {
-	return (NativeUpscaler::FgDepthFlags() & 1u) != 0;
-}
-
-void Guides::Drop(const GuideFrame& frame) {
-	NativeUpscaler::FgRelease(frame.set);
-}
-
 bool Guides::Take(uint64_t boundary, GuideFrame* out) {
 	GuideFrame f {};
-	if (!NativeUpscaler::FgTake(m_last_boundary, &f, boundary)) return false;
+	if (!m_source.take(m_last_boundary, &f, boundary)) return false;
 	m_last_boundary = std::max(m_last_boundary, f.seq);
 	*out            = f;
 	return true;
@@ -52,7 +40,7 @@ void Guides::NextFrame(uint64_t last_tick) {
 
 void Guides::GiveBackFirst() {
 	if (!m_scheduler.IsFree(m_held.front().tick)) m_scheduler.Wait(m_held.front().tick);
-	NativeUpscaler::FgRelease(m_held.front().set);
+	m_source.release(m_held.front().set);
 	m_held.pop_front();
 }
 
@@ -62,14 +50,14 @@ void Guides::GiveBackDone() {
 
 void Guides::GiveBackAll() {
 	while (!m_held.empty()) GiveBackFirst();
-	if (m_recorded >= 0) NativeUpscaler::FgRelease(m_recorded);
-	if (m_pair >= 0) NativeUpscaler::FgRelease(m_pair);
+	if (m_recorded >= 0) m_source.release(m_recorded);
+	if (m_pair >= 0) m_source.release(m_pair);
 	m_recorded = m_pair = -1;
 }
 
 vk::Buffer Guides::Refresh(uint64_t last_tick, std::string* why) {
 	uint64_t  size = 0, generation = 0;
-	const int fd = NativeUpscaler::FgBufferFd(&size, &generation);
+	const int fd = m_source.buffer_fd(&size, &generation);
 	if (fd < 0) return nullptr;
 	if (m_buffer && generation == m_generation) {
 		::close(fd);

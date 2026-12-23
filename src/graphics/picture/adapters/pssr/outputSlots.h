@@ -20,8 +20,9 @@ public:
 	void               Scaled(uint64_t id) { scaled_[At(id)] = id; }
 	void               Compressed(uint64_t id) { compressed_[At(id)] = id; } // the frame's exposure is in SetId::PssrExposure once it has run
 
-	// The GPU has passed the end of frame `id`, or (`reached` false) it is not known to: the slot then stays taken for good. True: the
-	// upscaler must start a new history, because of that or because the exposure has jumped since the last compressed frame.
+	// The GPU has passed the end of frame `id`, or (`reached` false) it is not known to: the slot then stays taken until it has passed a later
+	// frame. All of them are on the graphics ring, which runs its commands in order: by then those of `id` have run, or never will. True: the
+	// upscaler must start a new history, because the end is not known or because the exposure has jumped since the last compressed frame.
 	bool Passed(uint64_t id, bool reached, const Gpu::ControlPage& page);
 
 	using Ids = std::array<uint64_t, Gpu::kSlots>; // by slot; 0: free
@@ -31,7 +32,8 @@ private:
 	static size_t At(uint64_t id) { return id % Gpu::kSlots; }
 	bool          ExposureJumped(uint64_t id, const Gpu::ControlPage& page);
 
-	Ids      scaled_ {}, compressed_ {};
+	Ids                           scaled_ {}, compressed_ {};
+	std::array<bool, Gpu::kSlots> given_up_ {}; // the end of what `scaled_` has there is not known
 	float    last_exposure_ = 0; // of the last compressed frame that has passed
 	uint64_t jumps_         = 0;
 };

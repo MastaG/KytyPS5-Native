@@ -10,6 +10,7 @@
 
 namespace Picture {
 namespace {
+constexpr size_t          kMostText = 8192;
 std::atomic<double (*)()> g_clock {nullptr}; // null: the real one
 struct Log {
 	std::mutex mutex;
@@ -35,7 +36,7 @@ void LogSetSink(LogSink sink) {
 }
 
 void LogJson(const char* fmt, ...) {
-	char    text[8192];
+	char    text[kMostText];
 	va_list args;
 	va_start(args, fmt);
 	std::vsnprintf(text, sizeof(text), fmt, args);
@@ -51,6 +52,18 @@ void LogJson(const char* fmt, ...) {
 		std::fprintf(log.file, "%s\n", text);
 		std::fflush(log.file);
 	}
+}
+
+void LogLater::Write() const {
+	for (const std::string& line: lines_) LogJson("%s", line.c_str());
+}
+void LogLater::operator()(const char* fmt, ...) {
+	char    text[kMostText];
+	va_list args;
+	va_start(args, fmt);
+	std::vsnprintf(text, sizeof(text), fmt, args);
+	va_end(args);
+	lines_.emplace_back(text);
 }
 
 double MonoSec() {

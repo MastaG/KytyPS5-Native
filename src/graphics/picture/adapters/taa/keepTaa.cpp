@@ -22,27 +22,28 @@ KeepTaa::Listing KeepTaa::ListingOf(uint64_t hash) const {
 	return {};
 }
 
-void KeepTaa::LogCandidate(uint64_t shader, uint64_t hash, List list, bool dispatch, const Now& now) {
+void KeepTaa::LogCandidate(uint64_t shader, uint64_t hash, List list, bool dispatch, const Now& now, LogLater& say) {
 	std::lock_guard lock(log_mutex_);
 	if (hash == 0 || log_full_ || logged_.count(hash) != 0) return;
 	if (logged_.size() >= kMostLogged) {
 		log_full_ = true;
-		LogJson("{\"event\":\"keep_taa_candidate_log_full\",\"hashes\":%zu}", logged_.size());
+		say("{\"event\":\"keep_taa_candidate_log_full\",\"hashes\":%zu}", logged_.size());
 		return;
 	}
 	logged_.insert(hash);
-	LogJson("{\"event\":\"keep_taa_candidate\",\"hash\":\"%016llx\",\"shader\":\"0x%llx\",\"kind\":\"%s\",\"hdr\":%d,\"hdr_by\":\"%s\","
-	        "\"listed\":\"%s\",\"taa_frame\":%llu,\"t\":%.3f}",
-	        static_cast<unsigned long long>(hash), static_cast<unsigned long long>(shader), dispatch ? "dispatch" : "draw", now.hdr ? 1 : 0,
-	        now.hdr_from_pass ? "final_pass" : "video_out", list == List::Both ? "both" : list == List::Hdr ? "hdr" : "no",
-	        static_cast<unsigned long long>(now.taa_runs), MonoSec());
+	say("{\"event\":\"keep_taa_candidate\",\"hash\":\"%016llx\",\"shader\":\"0x%llx\",\"kind\":\"%s\",\"hdr\":%d,\"hdr_by\":\"%s\","
+	    "\"listed\":\"%s\",\"taa_frame\":%llu,\"t\":%.3f}",
+	    static_cast<unsigned long long>(hash), static_cast<unsigned long long>(shader), dispatch ? "dispatch" : "draw", now.hdr ? 1 : 0,
+	    now.hdr_from_pass ? "final_pass" : "video_out", list == List::Both ? "both" : list == List::Hdr ? "hdr" : "no",
+	    static_cast<unsigned long long>(now.taa_runs), MonoSec());
 }
 
 void KeepTaa::Saw(uint64_t shader, bool dispatch, const Now& now) {
 	if (shader == 0 || !Watching()) return;
+	LogLater   say;
 	const auto listing = listings_.Of(shader, [&](uint64_t address, uint64_t hash) {
 		const Listing l = ListingOf(hash);
-		if (rules_.log) LogCandidate(address, hash, l.list, dispatch, now);
+		if (rules_.log) LogCandidate(address, hash, l.list, dispatch, now, say);
 		return l;
 	});
 	if (!rules_.by_pass || !listing || listing->list == List::None || (listing->list == List::Hdr && !now.hdr)) return;

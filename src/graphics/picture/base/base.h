@@ -2,6 +2,8 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace Picture {
 
@@ -17,6 +19,23 @@ void LogJson(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void LogSetFile(const char* path);
 using LogSink = void (*)(const char* line);
 void LogSetSink(LogSink sink); // tests: every line goes there alone; null: stderr and file again
+
+// Lines that are made under a lock and written after it, so that nobody who wants the lock waits for a file. Declared before the lock: it goes last.
+class LogLater {
+public:
+	LogLater() = default;
+	~LogLater() {
+		if (!lines_.empty()) Write();
+	}
+	LogLater(const LogLater&)            = delete;
+	LogLater& operator=(const LogLater&) = delete;
+	void      operator()(const char* fmt, ...) __attribute__((format(printf, 2, 3))); // as LogJson
+
+private:
+	void Write() const;
+
+	std::vector<std::string> lines_;
+};
 
 // For a line that could come with every frame: true for the first `most` who ask. Any thread.
 class FirstFew {

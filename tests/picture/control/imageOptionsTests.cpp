@@ -1,6 +1,7 @@
 // Rules of the option resolver that ImagePipelineTests.cpp (one block a title) does not reach: each fails when its rule is taken out.
 #include "graphics/picture/control/imageOptions.h"
 #include "graphics/picture/control/optionCosts.h"
+#include "graphics/picture/titles/renderSize.h"
 #include "picture/check.h"
 
 #include <string>
@@ -26,6 +27,33 @@ std::string Why(const TitleCaps& c, const ImageSettings& s, RowKey k, const char
 	return o.ok ? "ok" : o.reason;
 }
 } // namespace
+
+// What the menu says the picture's height is, and what the run makes (Titles::TargetLines), for each value of "Upscale to".
+PICTURE_TEST(OptionsOutputHeightIsTheRuns) {
+	auto c = WithProfile();
+	for (const int games: {2160, 1440}) {
+		c.output_h = games;
+		for (int u = 0; u < static_cast<int>(UpscalerKind::Count); u++) {
+			for (const int output: {0, 1800, 1440, 1080, 900}) {
+				ImageSettings s;
+				s.upscaler = static_cast<UpscalerKind>(u);
+				s.output   = output;
+				CHECK(Resolve(c, s, {}, {}).output_h == Picture::Titles::TargetLines(s.upscaler != UpscalerKind::Game, output, games));
+			}
+		}
+	}
+	CHECK(Picture::Titles::TargetLines(true, 1800) == 1800 && Picture::Titles::TargetLines(true, 1080) == 2160 && Picture::Titles::TargetLines(false, 1800) == 2160);
+	CHECK(Picture::Titles::TargetLines(true, 0, 1440) == 1440 && Picture::Titles::TargetLines(true, 1800, 1440) == 1800);
+}
+
+PICTURE_TEST(OptionsPssrIsTheOnlyWay) { // without a profile, and with the path
+	TitleCaps c;
+	CHECK(!c.PssrOnly());
+	c.pssr_path = true;
+	CHECK(c.PssrOnly());
+	c.profile = true;
+	CHECK(!c.PssrOnly());
+}
 
 PICTURE_TEST(OptionsMissingFilesTurnOffWhatNeedsThem) {
 	auto c = WithProfile();

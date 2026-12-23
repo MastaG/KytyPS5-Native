@@ -1,0 +1,81 @@
+// The player's choices: loaded once from the menu file and the environment, changed by the menu (desk.h) and by the render size the game itself takes;
+// and the questions that they and the title answer together.
+//
+// The choices are one atomic word: any thread reads them whole, without a lock, and Change edits them whole. The automatic start and the last output
+// seen are atomics as well. No lock but the one round the loading, which the first who needs the choices does.
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/control/automaticStart.h"
+#include "graphics/picture/control/settings.h"
+#include "graphics/picture/control/switches.h"
+#include "graphics/picture/run/emulator.h"
+#include "graphics/picture/run/late.h"
+#include "graphics/picture/run/title.h"
+
+namespace Picture::Run {
+
+class Choices {
+public:
+	Choices(Title& title, const Emulator& emulator);
+	Choices(const Choices&)            = delete;
+	Choices& operator=(const Choices&) = delete;
+
+	[[nodiscard]] Control::Choices Now() const { return choices_.Now(); }
+	// What Kyty does at the game's upscaler: a diagnostic mode (KYTY_NATIVE_UPSCALER), else what the player's choice needs. FSR 3.1 in this process
+	// is served as the helper's networks are: Mode::Hlx too.
+	[[nodiscard]] Control::Mode Mode() const;
+	[[nodiscard]] bool          Upscales() const { return Mode() == Control::Mode::Hlx; } // with an upscaler of Kyty's
+
+	// ---- The start ----
+	// What the menu file and the environment ask for, as far as it goes here; the first call does it. Not before the title's files are read.
+	void Load();
+	// Whether Kyty knows this game's way to be upscaled, or to have frames made between; from then on the choices are loaded.
+	bool                      Offered();
+	Control::AutomaticStart&  Automatic() { return automatic_; }
+	[[nodiscard]] bool        FullMissing() const { return full_missing_.load(); } // HLX FSR 4 Full was asked for at the start, its DLL is missing: Lite runs
+	void                      ForgetFullMissing() { full_missing_ = false; }
+	// The files of HLX FSR 4 Full and of HLX DLSS. Looked for once a run: the run script unpacks before the game.
+	[[nodiscard]] bool        FullFilesMissing() const;
+	[[nodiscard]] bool        DlssFilesMissing() const;
+
+	// ---- Changes ----
+	template <class F>
+	void Change(F change) { choices_.Change(change); } // PlayerChoices::Change
+	void RenderAt(int level); // the title was seen rendering at this level: the size Kyty counts on, until the player asks for another
+	// The Sharpening row to whoever sharpens: a Kyty upscaler does it itself (`sharpness`, in its frame message), else CAS after the game's.
+	void        PassSharpenOn();
+	static void SayOnlyDynamic(); // that frame generation runs at the dynamic cadence although the fixed one was asked for
+
+	// ---- With what the title is ----
+	[[nodiscard]] Control::ChangeFacts Facts() const; // for Control::ChangeTo and the like
+	[[nodiscard]] bool                 UpscalesAtLastPass() const; // the upscaler works there, not at the TAA
+	[[nodiscard]] bool                 TableMapped() { return Offered() && title_.Profile().render_sizes; }
+	[[nodiscard]] int                  LevelOf(Titles::Preset preset) const; // kNoLevel: dynamic. Relative to the present upscaler's output
+	[[nodiscard]] int                  RestartForSize() const; // Titles::RestartForSize; 0 for a title without such presets
+	// "Upscale to" below 4K is chosen, and nothing fixes a render size that would leave room for it: the picture is written at the game's size.
+	[[nodiscard]] bool                 OutputUnused() const;
+
+	// ---- The game's output, as its frames have it ----
+	void               OutputIs(Size size) { output_.store((size.w << 16u) | (size.h & 0xffffu)); }
+	[[nodiscard]] Size LastOutput() const; // {0, 0}: not seen yet
+	[[nodiscard]] Size Output() const;     // 4K then
+	[[nodiscard]] Size Target() const;     // that of the upscaler: "Upscale to" with a fixed size at 4K, else the game's
+
+private:
+	[[nodiscard]] Control::Start LoadNow();
+
+	Title&                   title_;
+	const Emulator&          emulator_;
+	Control::PlayerChoices   choices_;
+	Control::AutomaticStart  automatic_;
+	std::atomic<bool>        full_missing_ {false};
+	std::atomic<uint32_t>    output_ {0}; // (w << 16) | h
+	Late<Control::Start>     start_;
+	mutable Late<const bool> full_files_missing_, dlss_files_missing_;
+};
+
+} // namespace Picture::Run

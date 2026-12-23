@@ -81,7 +81,7 @@ void FrameInputs::Copy(vk::CommandBuffer command, vk::Buffer buffer, const Targe
 	}
 }
 
-bool FrameInputs::CopyWithoutHud(vk::CommandBuffer command, vk::Buffer buffer, vk::Extent2D size, const NativeUpscaler::FgPlane& plane) {
+bool FrameInputs::CopyWithoutHud(vk::CommandBuffer command, vk::Buffer buffer, vk::Extent2D size, const GuidePlane& plane) {
 	OwnedImage& to = without_hud[turn];
 	if (plane.width == 0 || plane.height == 0 || plane.pitch < plane.width || !to) return false;
 	const vk::Extent2D own {plane.width, plane.height};

@@ -19,8 +19,8 @@
 // A DRS title whose backend sets the lower limit too (PPSA07631: loader/renderDrsBounds.h) takes ",min:<H>" after any of
 // them ("game,min:720", "scale:75,min:540"): the lowest render height, one of kFloorHeights; without it the game's own.
 // Other backends ignore it.
-// Backends: PPSA38500's live render scale (01.002.001, 01.003.001) (runtimeLinker.cpp, loader/liveRenderScale.h) and Ghost of Yotei's
-// mapped resolution table (nativeUpscaler.cpp). Pure logic here, shared by the menu, the backends and the unit test.
+// Backends: PPSA38500's live render scale (01.002.001, 01.003.001) (runtimeLinker.cpp, loader/liveRenderScale.h) and the
+// resolution table of a title whose profile maps it (picture/titles/resolutionTable.h). Pure logic here, shared by the menu, the backends and the unit test.
 namespace RenderResolution {
 
 enum class Kind : int { Default = 0, Game = 1, Scale = 2, Fixed = 3 };

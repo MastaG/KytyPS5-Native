@@ -14,10 +14,13 @@ struct Choice {
 	friend bool operator==(const Choice&, const Choice&) = default;
 };
 
+class Errands;
+
 // Leave to run `choice`. Another number is another start: what was made under the last one goes first (both at once would not fit).
 struct Grant {
 	Choice   choice; // maker None: nothing may run
-	uint32_t number = 0;
+	uint32_t number  = 0;
+	Errands* errands = nullptr; // where the generator leaves what PRESENT must not wait for: the stage's (errands.h). Null without a number
 	friend bool operator==(const Grant&, const Grant&) = default;
 };
 

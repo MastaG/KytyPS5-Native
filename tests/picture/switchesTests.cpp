@@ -20,7 +20,7 @@ const char* Get(const char* name) {
 }
 Switches Read(const std::map<std::string, std::string>& environment) {
 	g_environment = environment;
-	return ReadSwitches(Get, "FORMER_NAME");
+	return ReadSwitches(Get);
 }
 // `name` turns `value` over with `with`, and with nothing else that is near.
 struct Switch {
@@ -104,6 +104,8 @@ PICTURE_TEST(SwitchesMode) {
 	const auto unknown = Read({{"KYTY_NATIVE_UPSCALER", "fast"}});
 	CHECK(unknown.mode == Mode::Off && unknown.unknown_mode == "fast");
 	CHECK(Read({{"KYTY_NATIVE_UPSCALER", ""}}).unknown_mode == "" && !hlx.unknown_mode);
+	const auto off = Read({{"KYTY_NATIVE_UPSCALER", "off"}});
+	CHECK(off.mode == Mode::Off && !off.unknown_mode);
 }
 
 PICTURE_TEST(SwitchesStart) {
@@ -121,17 +123,6 @@ PICTURE_TEST(SwitchesStart) {
 	CHECK(Read({{"KYTY_NATIVE_UPSCALER_DRS_INDEX", "24"}}).start.level == 24 && Read({{"KYTY_NATIVE_UPSCALER_DRS_INDEX", "0"}}).start.level == 0);
 	CHECK(!Read({{"KYTY_NATIVE_UPSCALER_DRS_INDEX", "25"}}).start.level && !Read({{"KYTY_NATIVE_UPSCALER_DRS_INDEX", "-1"}}).start.level);
 	for (const auto& [text, despeckle]: {std::pair {"0", 0}, {"1", 1}, {"2", 2}, {"on", 1}}) CHECK(Read({{"KYTY_HLX_DESPECKLE", text}}).despeckle == despeckle);
-}
-
-// A name that has changed still counts, unless the new one is set too.
-PICTURE_TEST(SwitchesFormerName) {
-	auto s = Read({{"FORMER_NAME", "0"}});
-	CHECK(!s.taa.exact_inputs && s.former_name);
-	s = Read({{"FORMER_NAME", "0"}, {"KYTY_UPSCALER_EXACT_INPUTS", "1"}});
-	CHECK(s.taa.exact_inputs && !s.former_name);
-	s = Read({{"FORMER_NAME", "1"}});
-	CHECK(s.taa.exact_inputs && s.former_name);
-	CHECK(!Read({}).former_name && !Read({{"KYTY_UPSCALER_EXACT_INPUTS", "0"}}).former_name);
 }
 
 PICTURE_TEST(SwitchesOfTheTitleAndHelper) {
@@ -160,6 +151,12 @@ PICTURE_TEST(SwitchesWithNumbers) {
 	CHECK(lines("360") == 360 && lines("2160") == 2160 && lines("359") == 0 && lines("2161") == 0 && lines("-720") == 0);
 	const auto pssr = [](const char* mode, const char* base) { return Read({{"KYTY_NATIVE_PSSR", mode}, {"KYTY_PSSR_BASE", base}}).pssr.mode; };
 	CHECK(pssr("", "1") == PssrMode::HlxHdr && pssr("", "0") == PssrMode::Off && pssr("linear", "1") == PssrMode::Linear);
+	CHECK(pssr("probe", "") == PssrMode::Probe && pssr("hlx-hdr", "") == PssrMode::HlxHdr);
+	for (const char* unknown: {"0", "off", "hlx"}) CHECK(pssr(unknown, "") == PssrMode::Off);
+	for (const char* no: {"", "0", "10", "on", " 1"}) { // (these two are on with 1 alone)
+		const auto s = Read({{"KYTY_PSSR_CB_SIL", no}, {"KYTY_PSSR_TONEMAP_BRIDGE", no}}).pssr;
+		CHECK(!s.repair_shadows && !s.tonemap);
+	}
 	const auto d = Read({{"KYTY_NATIVE_UPSCALER_AB", "2.5"}, {"KYTY_NATIVE_UPSCALER_DUMP_COUNT", "20"}, {"KYTY_NATIVE_UPSCALER_DUMP_EVERY", "0"},
 	                     {"KYTY_NATIVE_UPSCALER_DUMP_DIR", "/d"}, {"KYTY_NATIVE_UPSCALER_FIND_IMAGE", "0x10"}, {"KYTY_NATIVE_UPSCALER_LOG_TABLE", "0x20"},
 	                     {"KYTY_UPSCALER_RES_SCAN", "10:ff"}, {"KYTY_NATIVE_UPSCALER_EXPOSURE_PROBE", "0x30"}}).diagnostics;

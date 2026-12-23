@@ -6,6 +6,7 @@
 #include "graphics/picture/facts/codeHash.h"
 #include "graphics/picture/gpu/guestRead.h"
 #include "picture/guideWorld.h"
+#include "picture/meanwhile.h"
 
 #include <array>
 #include <map>
@@ -408,6 +409,25 @@ PICTURE_TEST(HudHdrFrames) {
 	}
 }
 
+PICTURE_TEST(HudHdrLockIsFreeForTheLog) { // (lockTests.cpp)
+	HdrFrames  world;
+	const auto save_again = [&] { // the frame has had its first HUD pass: nothing is done, nothing said
+		Gpu::Words none;
+		CHECK(!world.hdr.SaveScene(world.title, Shader(kHudPass), world.target, none));
+	};
+	CHECK(!world.Save()); // (the pass is known from here on)
+	world.FrameWithGuides(62);
+	{
+		const PictureTests::Meanwhile other(save_again);
+		CHECK(!world.Save() && !world.Replace() && other.AtOnce(2)); // it waits; how the last pass reads the scene
+	}
+	world.FrameWithGuides(63);
+	CHECK(!world.Save() && Soon([&] { return world.hdr.CopyState() == Gpu::LateBuffer::Phase::Ready; }));
+	world.FrameWithGuides(64);
+	const PictureTests::Meanwhile other(save_again);
+	CHECK(world.Save() && world.Empty() != 0 && world.Replace() && other.AtOnce(3));
+}
+
 PICTURE_TEST(HudHdrTargets) {
 	HdrFrames world;
 	world.Settle();
@@ -464,6 +484,29 @@ PICTURE_TEST(HudHdrOnlyTheFrameItself) {
 	with_levels.fields[3] |= 1u << 16u;
 	std::memcpy(world.last_table + 4, with_levels.fields, 32);
 	CHECK(with_levels.LastLevel() == 1 && world.Save() && !world.Replace() && KeepLog::Count("no plain 2D T#") == 1);
+}
+
+PICTURE_TEST(HudHdrAfterAPause) { // frame generation has given all back, and starts again: the copy is another one, somewhere else
+	HdrFrames world;
+	auto&     kfd = PictureTests::FakeKfd::The();
+	world.Settle();
+	CHECK(world.Save() && world.Empty() != 0 && world.Replace());
+	const int freed = kfd.freed;
+	world.hdr.Copy().Close();
+	world.FrameWithGuides(64);
+	world.out.clear();
+	CHECK(!world.Save() && world.Empty() == 0 && !world.Replace() && world.out.empty() && kfd.freed == freed); // nobody gets it any more
+	world.hdr.Copy().Free();
+	CHECK(kfd.freed == freed + 1 && world.hdr.CopyState() == Gpu::LateBuffer::Phase::None);
+
+	kfd.va += 0x40000000;
+	world.FrameWithGuides(65);
+	CHECK(!world.Save() && Soon([&] { return world.hdr.CopyState() == Gpu::LateBuffer::Phase::Ready; }));
+	world.FrameWithGuides(66);
+	world.out.clear();
+	const uint64_t copy = (kfd.va + 0xffff) & ~0xffffull;
+	CHECK(world.Save() && (world.Empty() & ~0xffffull) == copy && world.Replace());
+	CHECK(world.Holds(SetId::HdrReplay, 1, 4, OntoCopy(world.scene, copy).fields, 8));
 }
 
 PICTURE_TEST(HudHdrWithoutMemory) {

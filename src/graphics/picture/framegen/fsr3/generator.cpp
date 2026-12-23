@@ -31,8 +31,8 @@ constexpr int kManyFrames = 120; // some seconds: guides that cannot be used are
 struct Generator::Impl {
 	Impl(GraphicContext& graphics, const Setup& how)
 	    : g(graphics), setup(how), health(how.front.off), ffx(graphics, health, Fallbacks(how.settings)), inputs(graphics, setup.settings),
-	      check(graphics, how.settings.check_from_flow_copy), working(graphics, how.settings.working_height, health), imported(graphics, setup.front, health),
-	      held(how.front.release), dump(graphics, how.settings.dump, how.started) {}
+	      check(graphics, how.settings.check_from_flow_copy), working(graphics, how.settings.working_height, health), imported(graphics, setup.front.guides, health),
+	      held(how.front.guides.release), dump(graphics, how.settings.dump, how.started) {}
 	~Impl();
 
 	// Frames of the size the generator works at.
@@ -110,7 +110,7 @@ bool Generator::Impl::MakeResources(const Target& real, vk::Extent2D largest, bo
 		reset  = true;
 		prime  = true;
 	}
-	const uint32_t depth = depth_convention.Settled(setup.front.depth_flags(), ffx.Made());
+	const uint32_t depth = depth_convention.Settled(setup.front.guides.depth_flags(), ffx.Made());
 	if (ffx.Made() && size == real.extent && format == real.format && pq == pq_wanted && depth_flags == depth && largest.width <= largest_guides.width &&
 	    largest.height <= largest_guides.height) {
 		return true;
@@ -122,7 +122,7 @@ bool Generator::Impl::MakeResources(const Target& real, vk::Extent2D largest, bo
 		return false;
 	}
 	if (!ffx.Make({real.extent, largest, inputs.FlowExtent(), real.format, pq_wanted, depth})) return false;
-	if (setup.front.has_hudless()) inputs.MakeWithoutHud(real.format, real.extent);
+	if (setup.front.guides.has_hudless()) inputs.MakeWithoutHud(real.format, real.extent);
 	const bool checks = dynamic ? setup.settings.motion_check_dynamic : setup.settings.motion_check;
 	if (checks && !check.Make(real.format, inputs.Motion(), inputs.Depth())) {
 		Report("motion-vector check unavailable (its resources could not be created)\n");
@@ -177,7 +177,7 @@ bool Generator::Impl::Begin(vk::CommandBuffer command, const Target& real) {
 		return false;
 	}
 	Guides f {};
-	if (!setup.front.take(last_boundary, &f, real.guides)) {
+	if (!setup.front.guides.take(last_boundary, &f, real.guides)) {
 		reset = true; // a flip without this frame's guides: the history no longer follows the frames
 		return false;
 	}
@@ -185,7 +185,7 @@ bool Generator::Impl::Begin(vk::CommandBuffer command, const Target& real) {
 	last_boundary = f.seq;
 	guides        = f;
 	if (!Ready(real, f, false)) {
-		setup.front.release(f.set);
+		setup.front.guides.release(f.set);
 		reset = true;
 		return false;
 	}
@@ -231,7 +231,7 @@ void Generator::Impl::TellFrame() const {
 bool Generator::Impl::Advance(vk::CommandBuffer command, const Target* prev, const Target& real, const Guides& f, bool pair_reset) {
 	if (!Taken(real)) TellNotTaken(real);
 	if (!Taken(real) || !Ready(real, f, true)) {
-		setup.front.release(f.set);
+		setup.front.guides.release(f.set);
 		prime = true;
 		return false;
 	}
@@ -306,7 +306,7 @@ bool Generator::Record(vk::CommandBuffer command, const Target& real, const Targ
 bool Generator::TakeGuides(Guides* out, uint64_t boundary) {
 	auto&  i = *m_impl;
 	Guides f {};
-	if (i.health.Failed() || !i.setup.front.take(i.last_boundary, &f, boundary)) return false;
+	if (i.health.Failed() || !i.setup.front.guides.take(i.last_boundary, &f, boundary)) return false;
 	i.last_boundary = f.seq;
 	*out            = f;
 	return true;
@@ -315,7 +315,7 @@ bool Generator::TakeGuides(Guides* out, uint64_t boundary) {
 bool Generator::Advance(vk::CommandBuffer command, const Target* prev, const Target& real, const Guides& guides, bool reset) {
 	auto&      i      = *m_impl;
 	const auto refuse = [&] {
-		i.setup.front.release(guides.set);
+		i.setup.front.guides.release(guides.set);
 		return false;
 	};
 	if (i.health.Failed()) return refuse();
@@ -338,8 +338,8 @@ bool Generator::Generate(vk::CommandBuffer command, const Target& real, const Ta
 void Generator::Submitted(uint64_t tick) {
 	auto& i = *m_impl;
 	i.held.Submitted(tick);
-	// After a failure nothing is generated any more, and the presenter keeps the generator until the player changes the setting. What it held
-	// goes now: not earlier, for the submission may use it.
+	// After a failure nothing is generated any more, and the presenter keeps the generator until the stage has given up on it (2 s). What it
+	// held goes now: not earlier, for the submission may use it.
 	if (i.health.Failed() && !std::exchange(i.freed, true)) i.FreeAll();
 }
 void Generator::Retire(const std::function<bool(uint64_t)>& done) {

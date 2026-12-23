@@ -1,11 +1,12 @@
 // A Vulkan device that does nothing but keep books: what lives and how much memory it has, which layout each image is in, what was pushed and
 // dispatched. It breaks no command off: a wrong one is written down (Broken). For the generators' tests, which run the real generators and the
-// real FidelityFX over it. One thread, one queue; a command counts as done when it is recorded. The timeline shared with MAKO FG's program is the
-// one thing other threads may use.
+// real FidelityFX over it. One queue; a command counts as done when it is recorded. The presenter's thread asks and tells it what is
+// below; the generators' threads call its Vulkan functions, and MAKO FG's program the shared timeline.
 #pragma once
 #include "graphics/host_gpu/graphicContext.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,7 @@ namespace FakeVulkan {
 void     Restart(long fail_at = 0);
 void     FailAt(long call); // from now on, counted from here
 long     Calls();           // of that kind so far
+void     AtCall(long call, std::function<void()> then); // what another thread does during that one, once
 long     LastImage();       // which of them made the last image
 uint64_t Bytes();           // device memory held now
 int      Living(const char* kind = nullptr); // objects not destroyed yet: "Image", "Pipeline", ...; null: all

@@ -6,17 +6,20 @@
 // with it. Coming back is a new start through the same question.
 //
 // The threads: RECORD gets the buffer for a frame's copies, PRESENT leave to run a generator, MARK reports the flips. None of them waits, reads
-// a file or allocates here; the stage's own thread does.
+// a file or allocates here; the stage's own thread does. It also does the errands of the generator (errands.h), whose memory counts as held until
+// they are over.
 #pragma once
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/generatorChoice.h"
 #include "graphics/picture/framegen/memoryNeed.h"
 #include "graphics/picture/framegen/roleImages.h"
@@ -39,13 +42,15 @@ public:
 		GeneratorAsk            generator; // (its output is the size of the shown frames, once they are known)
 		uint64_t                more = 0; // bytes that other parts allocate for it
 	};
-	struct Hooks { // called on the stage's thread, without a lock; `changed` also on the one that chooses
-		Facts (*facts)()                                  = nullptr;
-		Plan (*plan)(const Choice& choice, Size output)   = nullptr; // maker None: what a calibration alone needs
-		Memory::SystemMemory (*memory)()                  = nullptr; // with the GPU's
-		bool (*before_guides)()                           = nullptr; // false: there can be none
-		void (*changed)()                                 = nullptr; // Now() is another
-		bool own_thread                                   = true;    // false: the caller calls Turn itself (a test)
+	// Called without a lock. On the stage's thread, but `plan` also where CostMiB is asked, and `changed` where the state was changed: that is also
+	// whoever calls Choose, and PRESENT (Allowed, FramesAre, Lost).
+	struct Hooks {
+		std::function<Facts()>                                facts;
+		std::function<Plan(const Choice& choice, Size output)> plan; // maker None: what a calibration alone needs
+		Memory::SystemMemory (*memory)() = nullptr; // with the GPU's
+		std::function<bool()> before_guides; // false: there can be none
+		std::function<void()> changed; // Now() is another
+		bool                  own_thread = true; // false: the caller calls Turn itself (a test)
 	};
 	// `guard` false: it neither asks for memory nor gives it back when there is none (a diagnostic).
 	Stage(const Hooks& hooks, RoleImages& images, bool guard): hooks_(hooks), images_(images), guard_(guard) {}
@@ -110,6 +115,7 @@ private:
 	};
 
 	[[nodiscard]] Seen Look() const;
+	[[nodiscard]] bool GeneratorIsThere() const { return held_.load() || !errands_.Empty(); } // (its end is among them before LetGo)
 	[[nodiscard]] bool RuleIsDue();
 	bool               Tell(const Seen& seen, Event event, Why why, const Memory::SystemMemory* now, long need);
 	void               Ask(const Facts& facts, const Seen& seen);
@@ -146,6 +152,7 @@ private:
 	RoleImages&                   images_;
 	const bool                    guard_;
 	std::vector<Gpu::LateBuffer*> others_;
+	Errands                       errands_ {[this] { Wake(); }};
 
 	mutable std::mutex mutex_; // for the next group
 	Machine            machine_;

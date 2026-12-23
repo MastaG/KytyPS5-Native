@@ -54,7 +54,7 @@ int SharpenOf(const std::string& value) {
 std::string SharpenValue(int s) {
 	return s < 0 ? "game" : s == 0 ? "off" : std::to_string(std::min(s, 10));
 }
-int SharpenFromUpscalerSharpness(const std::string& value) { // as nativeUpscaler.cpp SharpnessFromKey
+int SharpenFromUpscalerSharpness(const std::string& value) {
 	if (value == "off") return 0;
 	char*        end = nullptr;
 	const double x   = std::strtod(value.c_str(), &end);

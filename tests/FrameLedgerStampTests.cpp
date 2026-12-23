@@ -5,8 +5,9 @@
 #include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/nativePassCapture.h"
 #include "graphics/native_gpu/nativePm4.h"
-#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/run/marks.h"
+#include "graphics/picture/run/record.h"
 #include "picture/fakeKfd.h"
 
 #include <array>
@@ -30,6 +31,7 @@ using Words = std::vector<uint32_t>;
 constexpr uint64_t kTaa = 0x1234500, kOther = 0x7654300, kPicture = 0x40000000, kMemory = PictureTests::FakeKfd::kVa;
 
 std::vector<uint64_t> g_first_jobs; // packets, where FSR 3 calls start
+uint32_t              g_first_jobs_listed = 0; // how often
 bool                  g_by_packet = false; // the game has those, not a TAA
 
 Words Texture(uint32_t w, uint32_t h, uint64_t base = kPicture) { // a plain 2D view, RGBA16F
@@ -171,7 +173,7 @@ bool WwatchArmed() { return false; }
 void WwatchArm(uint64_t) {}
 void WwatchGpuWrite(uint64_t, uint64_t, uint64_t, bool, bool) {}
 } // namespace Libs::Graphics::NativeGpu
-namespace NativeUpscaler {
+namespace Picture::Run {
 bool Enabled() { return true; }
 bool TaaWanted() { return true; }
 bool     StartsUpscaleCall(uint64_t shader) { return shader == kTaa; }
@@ -183,10 +185,11 @@ uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room) {
 void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t*, uint32_t, bool) { // (as Taa::Adapter)
 	if (!g_by_packet && shader == kTaa) Picture::LedgerCallBegan(packet);
 }
+uint32_t     UpscaleCallCount() { return g_first_jobs_listed; }
 UpscaleCalls UpscaleCallsBy() { return g_by_packet ? UpscaleCalls::ByPacket : UpscaleCalls::ByShader; }
 bool TakeBoundary(uint64_t, uint64_t shader, bool, Boundary* out) {
 	if (shader != kTaa) return false;
-	Picture::StampMade(g_up.picture.data(), g_up.w, g_up.h); // (as nativeUpscaler.cpp: whatever comes of it)
+	Picture::StampMade(g_up.picture.data(), g_up.w, g_up.h); // (as picture/run/frames.cpp: whatever comes of it)
 	if (g_up.hit) *out = g_up.boundary;
 	return g_up.hit;
 }
@@ -229,7 +232,7 @@ bool     FgHdrReplayWanted() { return false; }
 bool     FgHdrUiSnapshot(uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, bool, std::vector<uint32_t>&) { return false; }
 bool     FgHdrUiBlendReplay(const uint32_t*, uint32_t, std::vector<uint32_t>&, uint64_t*) { return false; }
 bool     FgHdrReplayDraw(const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
-} // namespace NativeUpscaler
+} // namespace Picture::Run
 
 void StampTests() {
 	Picture::LogSetSink([](const char*) {});
@@ -262,7 +265,7 @@ void StampTests() {
 		Add(two, Dispatch(kOther, 2));
 		const auto     size  = static_cast<uint32_t>(two.size() / 2);
 		const uint64_t start = 0x10000 + 4ull * (two.size() - 5); // the second dispatch's packet
-		const auto     list  = [](std::vector<uint64_t> packets) { g_first_jobs = std::move(packets), NativeUpscaler::g_upscale_calls++; };
+		const auto     list  = [](std::vector<uint64_t> packets) { g_first_jobs = std::move(packets), g_first_jobs_listed++; };
 		const uint64_t f     = Frame();
 		g_by_packet          = true;
 		Check(size == 17 && (Translate(two), Frame()) == f, "no call is listed");

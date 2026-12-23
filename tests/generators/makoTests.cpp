@@ -1,5 +1,6 @@
 // Kyty's runtime for MAKO FG with FidelityFX's optical flow, over a device that keeps books (fakeVulkan.h).
 #include "generators/makoWorld.h"
+#include "graphics/picture/framegen/mako/modelOnGpu.h"
 #include "graphics/picture/framegen/mako/motion.h"
 #include "picture/check.h"
 
@@ -73,6 +74,43 @@ PICTURE_TEST(MakoFailedStartLeavesNothing) {
 		if (FakeVulkan::Living() != 0) std::fprintf(stderr, "failing call %ld of %ld leaves %s\n", at, calls, FakeVulkan::Inventory().c_str());
 		CHECK(FakeVulkan::Living() == 0);
 		CheckRules();
+	}
+}
+
+// The model is read and its shaders are compiled where the stage's thread does errands, not where the presenter makes the generator.
+PICTURE_TEST(MakoStartsAsAnErrand) {
+	MakoWorld w;
+	w.at_once = true;
+	CHECK(FakeVulkan::Calls() == 0 && !w.Get().Ready() && !w.Get().Failed() && !w.Fixed() && !w.Dynamic() && FakeVulkan::Calls() == 0);
+	w.Settle();
+	CHECK(w.Get().Ready() && FakeVulkan::Living("Pipeline") == 8 && !w.Fixed() && w.Fixed());
+}
+
+PICTURE_TEST(MakoSaysThatItCouldNotStart) {
+	MakoWorld w({}, false, 1);
+	w.Settle();
+	CHECK(w.Get().Failed() && !w.Get().Ready());
+}
+
+// The player changes his mind before, while or after it is made.
+PICTURE_TEST(MakoLeftWhileItStarts) {
+	for (const int when: {0, 1, 2}) {
+		FakeVulkan::Restart();
+		Libs::Graphics::GraphicContext graphics;
+		FakeVulkan::Prepare(graphics);
+		Mako::ModelOnGpu model(graphics, GeneratorTests::Scheduler(), MakoWorld::Folder(), "");
+		if (when == 0) model.Leave();
+		if (when == 1) {
+			FakeVulkan::AtCall(12, [&] { // (it is still being made there, so nothing is freed here)
+				const int there = FakeVulkan::Living();
+				model.Leave();
+				CHECK(there > 0 && FakeVulkan::Living() == there);
+			});
+		}
+		model.Make();
+		if (when == 2) CHECK(model.Now() == Mako::ModelOnGpu::State::Made && FakeVulkan::Living() > 0);
+		if (when == 2) model.Leave();
+		CHECK(model.Now() == Mako::ModelOnGpu::State::Left && FakeVulkan::Living() == 0 && (when != 0 || FakeVulkan::Calls() == 0));
 	}
 }
 

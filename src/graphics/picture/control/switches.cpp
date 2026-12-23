@@ -25,7 +25,6 @@ class Variables {
 public:
 	explicit Variables(GetVariable get): get_(get) {}
 
-	[[nodiscard]] const char* Raw(const char* name) const { return get_(name); }
 	[[nodiscard]] bool        IsSet(const char* name) const { return get_(name) != nullptr; }
 	[[nodiscard]] bool        Is(const char* name, const char* value) const { return IsSet(name) && std::strcmp(get_(name), value) == 0; }
 	// The two kinds of plain switch. On: off unless the value begins with 1. NotOff: on unless it begins with 0.
@@ -52,7 +51,7 @@ private:
 Mode ReadMode(const Variables& v, std::optional<std::string>* unknown) {
 	const auto text = v.Text("KYTY_NATIVE_UPSCALER");
 	if (!text) return Mode::Off;
-	for (const Mode mode: {Mode::Probe, Mode::Roundtrip, Mode::Passthrough, Mode::Hlx}) {
+	for (const Mode mode: {Mode::Off, Mode::Probe, Mode::Roundtrip, Mode::Passthrough, Mode::Hlx}) {
 		if (*text == Name(mode)) return mode;
 	}
 	*unknown = *text;
@@ -121,15 +120,13 @@ HelperSwitches ReadHelper(const Variables& v) {
 	return s;
 }
 
-constexpr const char* kExactInputs = "KYTY_UPSCALER_EXACT_INPUTS";
-
-TaaSwitches ReadTaa(const Variables& v, const char* exact_inputs) {
+TaaSwitches ReadTaa(const Variables& v) {
 	TaaSwitches s;
 	s.early_guides = v.NotOff("KYTY_HLX_EARLY_GUIDES");
 	s.keep_always  = v.On("KYTY_UPSCALER_COMPOSITE_KEEP_TAA");
 	s.keep_by_pass = v.On("KYTY_UPSCALER_KEEP_TAA_HASHES");
 	s.follow_size  = !v.Is("KYTY_UPSCALER_LIVE_FOLLOW", "0");
-	s.exact_inputs = !v.Is(exact_inputs, "0");
+	s.exact_inputs = !v.Is("KYTY_UPSCALER_EXACT_INPUTS", "0");
 	s.glint_rank   = static_cast<uint32_t>(std::min<uint64_t>(4, v.Number("KYTY_HLX_GLINT_RANK").value_or(0)));
 	if (const auto text = v.Text("KYTY_HLX_JITTER_CAL_SIZE")) {
 		Size size;
@@ -140,12 +137,19 @@ TaaSwitches ReadTaa(const Variables& v, const char* exact_inputs) {
 	return s;
 }
 
+Pssr::Mode PssrModeOf(const std::string& text) { // anything unknown: Off
+	for (const auto mode: {Pssr::Mode::Probe, Pssr::Mode::Linear, Pssr::Mode::HlxHdr}) {
+		if (text == Pssr::ModeName(mode)) return mode;
+	}
+	return Pssr::Mode::Off;
+}
+
 PssrSwitches ReadPssr(const Variables& v) {
 	PssrSwitches      s;
 	const std::string mode = v.TextOr("KYTY_NATIVE_PSSR", "");
-	s.mode           = mode.empty() && v.Is("KYTY_PSSR_BASE", "1") ? Pssr::Mode::HlxHdr : Pssr::ParseMode(mode.c_str());
-	s.repair_shadows = Pssr::SwitchOn(v.Raw("KYTY_PSSR_CB_SIL"));
-	s.tonemap        = Pssr::SwitchOn(v.Raw("KYTY_PSSR_TONEMAP_BRIDGE"));
+	s.mode           = mode.empty() && v.Is("KYTY_PSSR_BASE", "1") ? Pssr::Mode::HlxHdr : PssrModeOf(mode);
+	s.repair_shadows = v.Is("KYTY_PSSR_CB_SIL", "1");
+	s.tonemap        = v.Is("KYTY_PSSR_TONEMAP_BRIDGE", "1");
 	s.live_fov       = v.TextOr("KYTY_PSSR_FG_LIVE_FOV", "").empty() || v.Is("KYTY_PSSR_FG_LIVE_FOV", "1");
 	return s;
 }
@@ -200,7 +204,7 @@ Diagnostics ReadDiagnostics(const Variables& v) {
 }
 } // namespace
 
-Switches ReadSwitches(GetVariable get, const char* former_exact_inputs) {
+Switches ReadSwitches(GetVariable get) {
 	const Variables v(get);
 	Switches        s;
 	s.log_file = v.TextOr("KYTY_NATIVE_UPSCALER_LOG", "");
@@ -211,8 +215,7 @@ Switches ReadSwitches(GetVariable get, const char* former_exact_inputs) {
 	s.helper                = ReadHelper(v);
 	s.game_fsr3.skip        = v.NotOff("KYTY_NATIVE_UPSCALER_SKIP_FSR3");
 	s.game_fsr3.lend_memory = v.NotOff("KYTY_NATIVE_UPSCALER_RECLAIM") && s.game_fsr3.skip; // (it cannot run without)
-	s.former_name           = !v.IsSet(kExactInputs) && v.IsSet(former_exact_inputs);
-	s.taa                   = ReadTaa(v, s.former_name ? former_exact_inputs : kExactInputs);
+	s.taa                   = ReadTaa(v);
 	s.pssr                  = ReadPssr(v);
 	s.framegen              = ReadFrameGen(v);
 	s.drs                   = ReadDrs(v);
@@ -225,9 +228,8 @@ const char* OfThisProcess(const char* name) { return std::getenv(name); }
 
 bool HlxVulkanAsked() { return OnVulkan(Variables(OfThisProcess)); }
 
-Switches ReadSwitches(const char* former_exact_inputs) {
-	Switches s = ReadSwitches(OfThisProcess, former_exact_inputs);
-	if (s.former_name) std::fprintf(stderr, "[native upscaler] %s is called %s now; its value is taken\n", former_exact_inputs, kExactInputs);
+Switches ReadSwitches() {
+	Switches s = ReadSwitches(OfThisProcess);
 	if (s.unknown_mode) std::fprintf(stderr, "[native upscaler] unknown KYTY_NATIVE_UPSCALER=%s: off\n", s.unknown_mode->c_str());
 	return s;
 }

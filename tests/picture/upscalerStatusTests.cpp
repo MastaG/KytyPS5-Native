@@ -155,6 +155,14 @@ PICTURE_TEST(StatusOfTheInput) {
 	CHECK(Is(f, "Game's own", "without HDR") && g_asked == 0);
 }
 
+PICTURE_TEST(StatusOfFactsNobodyFilledIn) { // plain data: every one of them has an answer by itself
+	CHECK(UpscalerState({}).AsAsked());
+	UpscalerFacts f;
+	f.upscaler        = UpscalerKind::Hlx;
+	f.title_supported = f.input_proven = true;
+	CHECK(Is(f, "Game's own", "", Lasts::Starts)); // (nothing is said to be measured)
+}
+
 PICTURE_TEST(StatusOfPackets) {
 	const std::string plain = "Plain scaling (softer)";
 	auto              f     = RunsWithPssr();

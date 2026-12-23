@@ -57,20 +57,23 @@ std::optional<WriterSearch::Hit> WriterSearch::Reaches(uint64_t lo, uint64_t hi,
 }
 
 bool WriterSearch::Flip(bool writer_seen) {
+	LogLater               say;
 	const std::unique_lock lock(m_mutex, std::try_to_lock);
-	if (!lock) return false; // (a pass is looked at, which may read a shader: this thread does not wait, and the look is a flip longer)
+	if (!lock) return false;
 	if (m_left != 0) {
-		if (--m_left == 0) End();
+		if (--m_left == 0) End(say);
 		return false;
 	}
 	m_unseen = writer_seen ? 0 : m_unseen + 1;
 	return m_unseen >= kPatience && m_look < kLooks;
 }
 
-void WriterSearch::Begin(std::vector<Surface> surfaces) {
-	std::lock_guard lock(m_mutex);
-	m_displays.clear();
-	for (const Surface& s: surfaces) m_displays.push_back({s, m_outside.place != nullptr ? m_outside.place(s.base).backing : std::nullopt});
+void WriterSearch::Begin(const std::vector<Surface>& surfaces) {
+	std::vector<Display> displays;
+	for (const Surface& s: surfaces) displays.push_back({s, m_outside.place != nullptr ? m_outside.place(s.base).backing : std::nullopt});
+	const std::unique_lock lock(m_mutex, std::try_to_lock);
+	if (!lock) return;
+	m_displays = std::move(displays);
 	m_look++;
 	m_left   = kFlips;
 	m_reads  = 0;
@@ -86,21 +89,21 @@ void WriterSearch::Begin(std::vector<Surface> surfaces) {
 	m_looks.store(true, std::memory_order_release);
 }
 
-void WriterSearch::End() {
+void WriterSearch::End(LogLater& say) {
 	m_looks.store(false, std::memory_order_release);
 	m_unseen = 0;
-	for (const Entry& e: m_found) LogJson("{\"event\":\"frame_ledger_writer\",\"look\":%u,%s,\"times\":%u}", m_look, e.what.c_str(), e.times);
-	for (const Entry& e: m_stores) LogJson("{\"event\":\"frame_ledger_store\",\"look\":%u,%s,\"times\":%u}", m_look, e.what.c_str(), e.times);
+	for (const Entry& e: m_found) say("{\"event\":\"frame_ledger_writer\",\"look\":%u,%s,\"times\":%u}", m_look, e.what.c_str(), e.times);
+	for (const Entry& e: m_stores) say("{\"event\":\"frame_ledger_store\",\"look\":%u,%s,\"times\":%u}", m_look, e.what.c_str(), e.times);
 	const auto as_is    = [](const std::string& s) { return s; };
 	const auto displays = List(m_displays, [](const Display& d) {
 		return "[" + Hex(d.at.base) + "," + std::to_string(d.at.bytes) + "," + (d.backing ? Hex(*d.backing) : "null") + "]";
 	});
-	LogJson("{\"event\":\"frame_ledger_writers\",\"look\":%u,\"flips\":%u,\"found\":%zu,\"dropped\":%" PRIu64 ",\"passes\":%" PRIu64 ",\"storing\":%" PRIu64
-	        ",\"unknown\":%" PRIu64 ",\"raw\":%" PRIu64 ",\"unread\":{\"code\":%" PRIu64 ",\"no_pointer\":%" PRIu64 ",\"unmapped\":%" PRIu64 ",\"busy\":%" PRIu64
-	        "},\"skipped\":%" PRIu64 ",\"copies\":%" PRIu64 ",\"displays\":%s,\"last_unknown\":%s,\"last_raw\":%s,\"last_targets\":%s}",
-	        m_look, kFlips, m_found.size(), m_dropped, m_passes, m_storing, m_unknown, m_raw, m_unread[Code], m_unread[NoPointer], m_unread[Unmapped],
-	        m_unread[Busy], m_skipped, m_copies, displays.c_str(), List(m_last_unknown, as_is).c_str(), List(m_last_raw, as_is).c_str(),
-	        List(m_last_targets, Hex).c_str());
+	say("{\"event\":\"frame_ledger_writers\",\"look\":%u,\"flips\":%u,\"found\":%zu,\"dropped\":%" PRIu64 ",\"passes\":%" PRIu64 ",\"storing\":%" PRIu64
+	    ",\"unknown\":%" PRIu64 ",\"raw\":%" PRIu64 ",\"unread\":{\"code\":%" PRIu64 ",\"no_pointer\":%" PRIu64 ",\"unmapped\":%" PRIu64 ",\"busy\":%" PRIu64
+	    "},\"skipped\":%" PRIu64 ",\"copies\":%" PRIu64 ",\"displays\":%s,\"last_unknown\":%s,\"last_raw\":%s,\"last_targets\":%s}",
+	    m_look, kFlips, m_found.size(), m_dropped, m_passes, m_storing, m_unknown, m_raw, m_unread[Code], m_unread[NoPointer], m_unread[Unmapped],
+	    m_unread[Busy], m_skipped, m_copies, displays.c_str(), List(m_last_unknown, as_is).c_str(), List(m_last_raw, as_is).c_str(),
+	    List(m_last_targets, Hex).c_str());
 }
 
 void WriterSearch::Note(std::string what) {

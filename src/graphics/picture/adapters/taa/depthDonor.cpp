@@ -64,21 +64,26 @@ void DepthDonor::Dispatched(uint64_t shader, const uint32_t* ud, uint32_t have) 
 		Gpu::Texture t;
 		std::memcpy(t.fields, ud + at, sizeof(t.fields));
 		if (!IsDepthView(t)) continue;
-		std::lock_guard lock(mutex_);
-		const Target*   target = Find(t.Base40());
-		if (target == nullptr || target->size != SizeOf(t)) continue;
-		const bool known = descriptors_.count(t.Base40()) != 0;
-		if (!known && descriptors_.size() >= kMost) descriptors_.erase(descriptors_.begin());
-		descriptors_[t.Base40()] = t;
-		if (known) continue;
+		uint32_t z_info = 0;
+		{
+			std::lock_guard     lock(mutex_);
+			const Target* const target = Find(t.Base40());
+			if (target == nullptr || target->size != SizeOf(t)) continue;
+			const bool known = descriptors_.count(t.Base40()) != 0;
+			if (!known && descriptors_.size() >= kMost) descriptors_.erase(descriptors_.begin());
+			descriptors_[t.Base40()] = t;
+			if (known) continue;
+			z_info = target->z_info;
+		}
 		LogJson("{\"event\":\"taa_depth\",\"donor\":\"0x%016llx\",\"ud\":%u,\"base\":\"0x%llx\",\"size\":[%u,%u],\"meta_compress\":%d,"
 		        "\"z_info\":\"0x%08x\"}",
-		        static_cast<unsigned long long>(Gpu::CodeHash64(shader)), at, static_cast<unsigned long long>(t.Base40()), target->size.w, target->size.h,
-		        t.MetaCompress() ? 1 : 0, target->z_info);
+		        static_cast<unsigned long long>(Gpu::CodeHash64(shader)), at, static_cast<unsigned long long>(t.Base40()), SizeOf(t).w, SizeOf(t).h,
+		        t.MetaCompress() ? 1 : 0, z_info);
 	}
 }
 
 std::optional<Gpu::Texture> DepthDonor::For(Size color) {
+	LogLater        say;
 	std::lock_guard lock(mutex_);
 	const Target*   newest = nullptr;
 	for (const Target& t: targets_) {
@@ -86,15 +91,15 @@ std::optional<Gpu::Texture> DepthDonor::For(Size color) {
 	}
 	const auto it    = newest != nullptr ? descriptors_.find(newest->base) : descriptors_.end();
 	const bool found = it != descriptors_.end();
-	LogChoice(color, newest, found);
+	LogChoice(color, newest, found, say);
 	return found ? std::optional(it->second) : std::nullopt;
 }
 
-void DepthDonor::LogChoice(Size color, const Target* newest, bool found) {
+void DepthDonor::LogChoice(Size color, const Target* newest, bool found, LogLater& say) {
 	const uint64_t n = ++(found ? found_ : missing_);
 	if (found ? n > 2 && n % 1800 != 0 : n > 3 && n % 600 != 0) return;
-	LogJson("{\"event\":\"taa_depth\",\"%s\":%llu,\"colour\":[%u,%u],\"chosen\":\"0x%llx\",\"targets\":[%s]}", found ? "found" : "missing",
-	        static_cast<unsigned long long>(n), color.w, color.h, static_cast<unsigned long long>(newest != nullptr ? newest->base : 0), TargetList().c_str());
+	say("{\"event\":\"taa_depth\",\"%s\":%llu,\"colour\":[%u,%u],\"chosen\":\"0x%llx\",\"targets\":[%s]}", found ? "found" : "missing",
+	    static_cast<unsigned long long>(n), color.w, color.h, static_cast<unsigned long long>(newest != nullptr ? newest->base : 0), TargetList().c_str());
 }
 
 std::string DepthDonor::TargetList() const {

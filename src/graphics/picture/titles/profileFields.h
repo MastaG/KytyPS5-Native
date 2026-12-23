@@ -109,7 +109,8 @@ public:
 		return Good(key, value, Facts::JPath(value, to));
 	}
 
-	// ---- A list: what of it is as it should be ----
+	// ---- A list: what of it is as it should be, kMost of it at most (some are gone through at every shader the game makes) ----
+	static constexpr size_t kMost = 64;
 	std::vector<uint64_t> Hashes(const char* key) {
 		return List<uint64_t>(key, [](const Facts::Json& e, uint64_t* to) { return Facts::ParseCodeHash(Facts::JStr(&e).c_str(), to); });
 	}
@@ -130,8 +131,8 @@ public:
 	void Each(const char* key, F read) {
 		const auto* list = Get(key);
 		if (!Good(key, list, list != nullptr && list->is_array())) return;
-		for (const auto& e: *list) {
-			Fields one(&e, name_ + key + ".", without_effect_);
+		for (const auto& e: First(key, *list)) {
+			Fields one(e, name_ + key + ".", without_effect_);
 			read(one);
 		}
 	}
@@ -143,14 +144,22 @@ private:
 		if (value != nullptr && !good) Note(key);
 		return good;
 	}
+	std::vector<const Facts::Json*> First(const char* key, const Facts::Json& list) {
+		std::vector<const Facts::Json*> first;
+		for (const auto& e: list) {
+			if (first.size() < kMost) first.push_back(&e);
+		}
+		if (first.size() < list.size()) Note(key);
+		return first;
+	}
 	template <class T, class F>
 	std::vector<T> List(const char* key, F read) {
 		std::vector<T> out;
 		const auto*    list = Get(key);
 		if (!Good(key, list, list != nullptr && list->is_array())) return out;
-		for (const auto& e: *list) {
+		for (const auto* e: First(key, *list)) {
 			T one {};
-			if (Good(key, &e, read(e, &one))) out.push_back(std::move(one));
+			if (Good(key, e, read(*e, &one))) out.push_back(std::move(one));
 		}
 		return out;
 	}

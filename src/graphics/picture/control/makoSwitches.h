@@ -38,6 +38,7 @@ namespace Picture::Control::Mako {
 
 // For a generator made now. Whose program it is, MakoModel::HostPath and HostPackage say: the caller fills those two in.
 [[nodiscard]] Picture::FrameGen::Mako::ProgramSettings ReadProgramSettings();
+// What a variable says is read once; what runs (makoVariant.h) and whether the model is there, each time: both change during play.
 [[nodiscard]] Picture::FrameGen::Mako::RuntimeSettings ReadRuntimeSettings();
 
 // The meaning alone, for any environment (as getenv; an empty variable is an unset one).

@@ -2,9 +2,11 @@
 #include "picture/check.h"
 #include "picture/fakeSession.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <functional>
 #include <limits>
+#include <string>
 
 using namespace PictureTests;
 using Picture::Gpu::SetId;
@@ -233,6 +235,79 @@ PICTURE_TEST(WorkerStopsWhenNothingIsOwed) {
 	d.Do();
 	CHECK(d.f.session.Now().phase == Phase::Off);
 	CHECK(Notes::The().Take() == "inputs 2, gate 2 picture, served 2 ok, unmap 6, images gone, join, hlx_stopped");
+}
+
+// Marks that never come: the frames that wait for them do not pile up, and each is told that its inputs were not reached.
+PICTURE_TEST(WorkerOwesAsManyFramesAsThereAreSlots) {
+	Desk           d;
+	const uint32_t most = Picture::Gpu::kSlots;
+	for (uint64_t id = 1; id <= most; id++) d.Owe(id, [](OwedFrame& o) { o.gated = false; });
+	d.Do();
+	CHECK(d.worker.Find(1) != nullptr && Notes::The().Take().empty());
+	for (uint64_t id = most + 1; id <= most + 3; id++) {
+		d.Owe(id, [](OwedFrame& o) { o.gated = false; });
+		d.Do();
+	}
+	CHECK(Notes::The().Take() == "no inputs 1, no inputs 2, no inputs 3");
+	CHECK(d.worker.Find(3) == nullptr && d.worker.Find(4) != nullptr && d.worker.Find(most + 3) != nullptr);
+	d.worker.InputsDone(1, true); // (its mark comes after all: nobody waits for it)
+	d.Do();
+	CHECK(Notes::The().Take().empty());
+}
+
+// The worker may be busy with another frame while more come than there are slots: each one too many gives up a frame of its own, once.
+PICTURE_TEST(WorkerOwesNoMoreBehindABusyWorker) {
+	const uint64_t most = Picture::Gpu::kSlots;
+	for (const uint64_t between_turns: {2, 5, 300}) {
+		Desk       d;
+		uint64_t   id   = 0;
+		const auto owed = [&] {
+			uint64_t n = 0;
+			for (uint64_t i = 1; i <= id; i++) n += d.worker.Find(i) != nullptr ? 1 : 0;
+			return n;
+		};
+		while (id < 600) {
+			for (uint64_t i = 0; i < between_turns; i++) d.Owe(++id, [](OwedFrame& o) { o.gated = false; });
+			for (uint64_t i = 0; i < between_turns; i++) d.Do();
+			CHECK(owed() == std::min(id, most) && d.worker.Find(id) != nullptr && (id <= most || d.worker.Find(id - most) == nullptr));
+		}
+		std::string each; // in their order, none twice
+		for (uint64_t i = 1; i <= id - most; i++) each += (i == 1 ? "no inputs " : ", no inputs ") + std::to_string(i);
+		CHECK(Notes::The().Take() == each);
+	}
+}
+
+PICTURE_TEST(WorkerGivesNobodyUpForOneGivenUp) {
+	const uint64_t most = Picture::Gpu::kSlots;
+	Desk           d;
+	const auto     owe = [&](uint64_t id) { d.Owe(id, [](OwedFrame& o) { o.gated = false; }); };
+	for (uint64_t id = 1; id <= most; id++) owe(id);
+	d.worker.InputsDone(2, true);
+	owe(most + 1);         // for which 1 is given up
+	d.worker.Turn(kNow);   // 2 is done: with 1, which the worker has yet to let go, the list is as long as there are slots
+	owe(most + 2);
+	d.Do();
+	CHECK(Notes::The().Take() == "inputs 2, no inputs 1" && d.worker.Find(3) != nullptr);
+}
+
+// A reader whose end is not known holds its slot, and the images, only until the ring has passed a later one.
+PICTURE_TEST(WorkerReadersGivenUpComeBack) {
+	Desk d;
+	d.Play(1);
+	for (const uint64_t id: {2, 3, 4}) d.Owe(id, [](OwedFrame& o) { o.late_reader = true; });
+	for (const uint64_t id: {2, 3, 4}) {
+		d.f.server->Done(id);
+		d.worker.InputsDone(id, true);
+		d.Do();
+	}
+	d.worker.ReaderPassed(3, false);
+	d.worker.ReaderPassed(1, true);
+	CHECK(d.worker.SlotRead(2) && d.worker.SlotRead(3) && d.worker.SlotRead(4));
+	d.worker.ReaderPassed(5, true); // (one that is not the worker's own: a packet scaled plainly)
+	CHECK(d.worker.SlotRead(2) && !d.worker.SlotRead(3) && d.worker.SlotRead(4)); // the others are waited for: their own marks come
+	d.worker.ReaderPassed(2, true);
+	d.worker.ReaderPassed(4, true);
+	CHECK(d.worker.ImagesUse() == ImageUse::None);
 }
 
 // A stop comes to its end whatever becomes of the marks it waits for. Work whose end is not known may still get to the images: they stay.

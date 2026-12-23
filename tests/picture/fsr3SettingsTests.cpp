@@ -1,6 +1,7 @@
 #include "graphics/picture/control/fsr3Settings.h"
 #include "picture/check.h"
 
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
@@ -20,6 +21,14 @@ Settings With(std::map<std::string, std::string> variables) {
 	});
 }
 } // namespace
+
+PICTURE_TEST(Fsr3SettingsReadOnce) { // the plan for its memory and the generator itself ask at different times, and have to get the same
+	setenv("KYTY_FRAMEGEN_WORKING_HEIGHT", "1080", 1);
+	const auto& first = Picture::Control::ReadFsr3Settings();
+	setenv("KYTY_FRAMEGEN_WORKING_HEIGHT", "720", 1);
+	CHECK(first.working_height == 1080 && Picture::Control::ReadFsr3Settings().working_height == 1080);
+	unsetenv("KYTY_FRAMEGEN_WORKING_HEIGHT");
+}
 
 PICTURE_TEST(Fsr3SettingsNothingSet) {
 	const Settings s = With({}), as_declared;

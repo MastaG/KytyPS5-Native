@@ -61,7 +61,7 @@ Packet Ppsa38500At1080() {
 	p.e.present      = Pssr::kHasColorSpace;
 	return p;
 }
-// The loader's session as nativeUpscaler.cpp hands it on.
+// The loader's session as picture/run/pssrRoute.cpp hands it on.
 BaseSession Session() {
 	const auto* u = Loader::PssrUnlock::Active();
 	if (u == nullptr) return {};
@@ -200,7 +200,6 @@ void TestUpscalerContract() {
 	namespace T = Picture::Upscale;
 	auto usable = [](const Packet& p) { return UpscalerContract(p.r, p.e, AssessGpu(p)); };
 	Packet p = Ppsa38500At1080();
-	Check(ParseMode("hlx-hdr") == Mode::HlxHdr, "explicit HDR choice");
 	Check(usable(p) && UpscalerFlags(p.r, false) == 0x49, "HDR, inverted, dynamic, finite, no implicit auto exposure");
 	p.r.flags |= Pssr::kReset | Pssr::kAutoExposure;
 	p.e.title_flags |= Pssr::kAutoExposure;
@@ -252,8 +251,6 @@ void TestUpscalerContract() {
 }
 
 void TestModeAndLogGate() {
-	Check(ParseMode(nullptr) == Mode::Off && ParseMode("0") == Mode::Off && ParseMode("hlx") == Mode::Off, "unset/unknown: off");
-	Check(ParseMode("probe") == Mode::Probe && ParseMode("linear") == Mode::Linear, "probe, linear");
 	Check(std::strcmp(ModeName(Mode::Linear), "linear") == 0, "mode name");
 
 	LogGate g;
@@ -541,11 +538,8 @@ void TestBaseViews() {
 	}
 }
 
-// The colour copy's opt-in switches (KYTY_PSSR_CB_SIL, KYTY_PSSR_TONEMAP_BRIDGE) and pssr_pack.s's mode bits.
+// pssr_pack.s's mode bits.
 void TestPackSwitches() {
-	Check(SwitchOn("1"), "1 turns a switch on");
-	Check(!SwitchOn(nullptr) && !SwitchOn("") && !SwitchOn("0") && !SwitchOn("10") && !SwitchOn("on") && !SwitchOn(" 1"),
-	      "unset, empty and anything but 1 leave it off (default off)");
 	Check(PackMode(false, false) == 0, "neither: the plain copy4");
 	Check(PackMode(true, false) == kPackCbSil && kPackCbSil == 1, "silhouette repair is pssr_pack.s bit 0");
 	Check(PackMode(false, true) == kPackTonemap && kPackTonemap == 2, "exposure compression is bit 1");

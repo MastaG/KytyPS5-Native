@@ -37,8 +37,9 @@ bool ReadRoot(const uint32_t* ud, const TitleProfile& profile, DrawInputs* in) {
 } // namespace
 
 LastPass LastPassShaders::Of(uint64_t shader, const TitleProfile& profile) {
+	LogLater   say;
 	const auto pass = passes_.Of(shader, [&](uint64_t, uint64_t hash) {
-		if (passes_.Cleared() && !std::exchange(told_, true)) LogJson("{\"event\":\"composite_shader_cache_cleared\",\"entries\":%zu,\"cap\":%zu}", kMaxShaders, kMaxShaders);
+		if (passes_.Cleared() && !std::exchange(told_, true)) say("{\"event\":\"composite_shader_cache_cleared\",\"entries\":%zu,\"cap\":%zu}", kMaxShaders, kMaxShaders);
 		if (hash == 0 || !profile.last_pass) return LastPass::None;
 		const auto& pass = *profile.last_pass;
 		return hash == pass.sdr.shader ? LastPass::Sdr : pass.hdr && hash == pass.hdr->shader ? LastPass::Hdr : LastPass::None;

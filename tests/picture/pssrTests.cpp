@@ -197,8 +197,30 @@ PICTURE_TEST(PssrOutputSlots) {
 	CHECK(!o.Passed(6 + Gpu::kSlots, true, p.page) && !o.Free(6)); // (another frame of that slot)
 	CHECK(!o.Passed(6, true, p.page) && o.Free(6));
 	o.Scaled(6);
-	CHECK(o.Passed(6, false, p.page) && !o.Free(6)); // not known to have ended: taken for good, a new history
+	CHECK(o.Passed(6, false, p.page) && !o.Free(6)); // not known to have ended: it stays taken, a new history
 	CHECK(o.Passed(7, false, p.page) && o.Free(7));  // (an upscaled frame's slot is the frame worker's to keep)
+	o.Scaled(9);
+	CHECK(!o.Passed(5, true, p.page) && !o.Free(6)); // (an older frame says nothing of it)
+	CHECK(!o.Passed(8, true, p.page) && o.Free(6) && !o.Free(9)); // the ring has passed a later one: 6 has ended, or never ran
+}
+
+// Marks that say "not reached" cost no slot for good if later ones are reached: all 64 of them given up, and one frame later they are free.
+PICTURE_TEST(PssrOutputSlotsComeBack) {
+	Page        p;
+	OutputSlots o;
+	uint64_t    id = 0;
+	for (int times = 0; times < 3; times++) {
+		for (uint32_t i = 0; i < Gpu::kSlots; i++) {
+			CHECK(o.Free(++id));
+			o.Scaled(id);
+			CHECK(o.Passed(id, false, p.page));
+		}
+		CHECK(!o.Free(id + 1));
+		CHECK(!o.Passed(++id, true, p.page));
+		for (uint64_t next = id + 1; next <= id + Gpu::kSlots; next++) CHECK(o.Free(next));
+	}
+	o.Scaled(++id); // nothing is left of what was given up there: a frame whose own mark is still to come keeps its slot
+	CHECK(!o.Passed(id + 1, true, p.page) && !o.Free(id));
 }
 
 PICTURE_TEST(PssrExposureJump) {

@@ -1,6 +1,9 @@
 // Frame generation in the presenter, driven by a scripted display: a fixed refresh rate or VRR, games of several rates, stalls, changes of the
 // player's mind, grants that end. The cases that once went wrong are named below. How even the pictures are: PresenterPaceTests.cpp.
+#include "graphics/picture/control/makoVariant.h"
 #include "presenterWorld.h"
+
+namespace MakoVariant = Picture::Control::MakoVariant;
 
 namespace {
 constexpr PaceSettings kUnpaced {.mode = PaceMode::Off};
@@ -32,6 +35,7 @@ void AnyDisplay(int seed) {
 	for (int step = 0; step < 1500; step++) {
 		if (g.Chance(rare)) g.Allow(kChoices[g.random() % 5]);
 		if (g.Chance(rare)) g.now += 0.3; // a stall
+		if (g.Chance(rare)) g.ready = !g.ready;
 		if (g.Chance(rare)) side.Clear();
 		for (; g.now >= next_frame; next_frame = std::max(next_frame + interval, g.now - interval)) {
 			if (flips.size() < 2) flips.push_back(&side.NewFrame());
@@ -531,6 +535,62 @@ void GeneratorThatEnds() {
 		}
 	}
 }
+// ---- A generator that is not there yet: the game's frames are shown as they come, each at its flip, until it is ----
+void GeneratorThatStarts() {
+	for (const Choice& choice: {Choice {Maker::Mako}, Choice {Maker::Mako, true}}) {
+		for (const bool vrr: {false, true}) {
+			Begin("GeneratorThatStarts", vrr ? 1 : 0, choice);
+			Side       side;
+			const auto play = [&](bool ready, int frames) { // 30 frames a second on 60 Hz, or on a screen that follows them; how many pictures were made
+				g.ready              = ready;
+				const int    before  = g.shown_generated;
+				const size_t shown   = g.shown.size();
+				if (vrr) {
+					PlayVrr(side, [](int) { return 1.0 / 30; }, frames);
+				} else {
+					PlayFixed(side, 1.0 / 30, frames, 60);
+				}
+				CHECK(g.shown.size() + 3 >= shown + static_cast<size_t>(frames)); // (the last ones can still wait for their refresh)
+				return g.shown_generated - before;
+			};
+			CHECK(play(false, 100) == 0 && g.generators == 1 && g.made == 1 && g.losses == 0 && g.sets.empty());
+			if (!choice.dynamic) CHECK(!side.framegen.HoldsReal()); // none waits for a picture that nobody makes
+			CHECK(play(true, 40) >= 30 && g.made == 1);
+			CHECK(play(false, 40) <= 2 && g.losses == 0); // it waits for its program
+			CHECK(play(true, 40) >= 30 && g.made == 1);
+			g.Allow({});
+			side.Clear();
+		}
+	}
+}
+// ---- MAKO FG's own program makes only the frame halfway: it is not started for the dynamic cadence, and the player reads why nothing comes ----
+void ProgramThatIsNotDynamic() {
+	Begin("ProgramThatIsNotDynamic", 0, {Maker::Mako, true});
+	MakoVariant::SetCurrent(MakoVariant::Kind::Program);
+	Side       side;
+	const auto flips = [&] {
+		for (int i = 0; i < 20; i++) {
+			g.now += 1.0 / 30;
+			side.Flip(side.NewFrame());
+			(void)side.framegen.Vblank();
+		}
+	};
+	flips();
+	CHECK(g.made == 0 && !g.held && !g.broke.empty() && g.shown_generated == 0 && g.shown.size() >= 18 && g.sets.empty());
+	g.broke.clear();
+	g.Allow({Maker::Mako});
+	flips();
+	CHECK(g.made == 1 && g.broke.empty());
+	g.Allow({Maker::Fsr3, true}); // (the variant is of no concern to it)
+	flips();
+	CHECK(g.made == 2 && g.broke.empty());
+	MakoVariant::SetCurrent(MakoVariant::Kind::Flow);
+	g.Allow({Maker::Mako, true, 1});
+	flips();
+	CHECK(g.made == 3 && g.broke.empty());
+	g.Allow({});
+	side.Clear();
+}
 // ---- The stage hears of another size before a generator gets a frame of it, and once ----
 void FramesOfAnotherSize() {
 	for (const Choice& choice: kChoices) {
@@ -597,6 +657,8 @@ int main() {
 	GeneratorThatMakesNothing();
 	GrantThatEnds();
 	GeneratorThatEnds();
+	GeneratorThatStarts();
+	ProgramThatIsNotDynamic();
 	FramesOfAnotherSize();
 	VblanksBeforeTheDynamicCadence();
 	std::printf("PresenterFrameGenTests: ok\n");

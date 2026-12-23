@@ -7,19 +7,27 @@
 
 namespace StandInProgram {
 
+enum class Mute { Never, Hello, Open, Frame };
+
 // How the next one behaves.
 struct Behaviour {
+	bool        in_front = false;       // its first process does not end
+	Mute        mute     = Mute::Never; // it gives no answer to this, and to nothing after it but the end
 	std::string refuse_open;            // it refuses the context, with this text
 	bool        slow_to_close = false;  // it keeps its end of a context until Kyty has gone from the other, or for 5 s
 	int         refuse_at     = 0;      // it refuses the request for a frame of this number, counted from 1
 	int         end_at        = 0;      // it ends at that request ...
 	std::function<void()> then_answer;  // ... and answers it all the same, after this
+	std::function<void(int request, bool prime)> before_answer; // it is busy with this before it answers a request; prime: for no frame
+	int promises_at = 0; // it answers the request of this number, and its frame never comes
+	std::function<void(int request)> before_signal; // ... and, once it has answered, with this before the frame is there
 };
 void Prepare(Behaviour behaviour);
 
 void End();    // it ends by itself, now
 bool Ended();  // waits for its end, at most 5 s
 bool Waited(); // Kyty waited for a slow one to close
+bool Killed(); // its first process was
 void Leave();  // after Ended: the next test starts anew
 
 } // namespace StandInProgram

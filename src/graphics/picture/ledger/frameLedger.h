@@ -54,8 +54,8 @@ public:
 	[[nodiscard]] FrameId Current() const { return m_now.current; } // the last one opened; 0: none
 	// A draw, copy or compute pass writes there: every display buffer it touches. False: none. No bytes write nothing.
 	bool                  Write(uint64_t address, uint64_t bytes = 1);
-	// Whether these bytes touch a display buffer; nothing is recorded, no lock is taken. The hooks ask this first: nearly all that a game
-	// writes is elsewhere, and only what is not goes to Write.
+	// Whether these bytes touch a display buffer; nothing is recorded, and no lock is taken but once after a registration. The hooks ask this first:
+	// nearly all that a game writes is elsewhere, and only what is not goes to Write.
 	[[nodiscard]] bool Covers(uint64_t address, uint64_t bytes = 1) {
 		if (m_changed.load(std::memory_order_relaxed)) TakeChanges();
 		if (bytes == 0 || address >= m_to || address + bytes <= m_from) return false;

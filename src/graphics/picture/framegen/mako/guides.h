@@ -1,9 +1,8 @@
 // The title's guides as the runtime reads them: which sets it holds and until when, and the buffer they are in (the native side's,
-// imported as a DMA-BUF). Nothing else in this folder calls the native side.
+// imported as a DMA-BUF).
 #pragma once
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/picture/framegen/guideFrame.h"
-#include "graphics/native_gpu/nativeUpscaler.h"
 
 #include <cstdint>
 #include <deque>
@@ -17,11 +16,12 @@ namespace Picture::FrameGen::Mako {
 
 class Guides {
 public:
-	Guides(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler): m_graphics(graphics), m_scheduler(scheduler) {}
+	Guides(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, const GuideSource& source)
+	    : m_graphics(graphics), m_scheduler(scheduler), m_source(source) {}
 
-	static bool TitleHasHudless();    // the title's profile names a picture without HUD
-	static bool TitleDepthInverted(); // nearer is larger
-	static void Drop(const GuideFrame& frame); // taken, and nothing will read it
+	bool TitleHasHudless() const { return m_source.has_hudless(); }                // the title's profile names a picture without HUD
+	bool TitleDepthInverted() const { return (m_source.depth_flags() & 1u) != 0; } // nearer is larger
+	void Drop(const GuideFrame& frame) { m_source.release(frame.set); }            // taken, and nothing will read it
 
 	// The set of that boundary (0: the newest), newer than any before; the caller holds it until it Reads or Drops it.
 	bool Take(uint64_t boundary, GuideFrame* out);
@@ -50,6 +50,7 @@ private:
 
 	Libs::Graphics::GraphicContext&   m_graphics;
 	Libs::Graphics::CommandScheduler& m_scheduler;
+	const GuideSource                 m_source;
 	uint64_t                          m_last_boundary = 0;
 	int                               m_recorded = -1, m_pair = -1; // sets: read by what is being recorded; kept for the pair
 	bool                              m_for_pair = false;
