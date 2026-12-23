@@ -78,7 +78,7 @@ void FgBroke(const char*) {}
 void FgLost(const FrameGen::Grant&) {}
 void FgFramesAre(Size) {}
 bool FgHasHudless() { return false; }
-uint32_t FgDepthFlags() { return 1u; }
+uint32_t FgDepthFlags() { return 0; }
 int FgBufferFd(uint64_t*, uint64_t*) { return -1; }
 bool FgTake(uint64_t, FgFrame*, uint64_t) { return false; }
 void FgRelease(int) {}
@@ -94,8 +94,8 @@ bool FgDynamicOnly() { return false; }
 bool PssrRoute() { return false; }
 Settings CurrentSettings() { return {}; }
 void ApplySettings(const Settings&) {}
-bool UpscalerAvailable(UpscalerKind u) { return u != UpscalerKind::HlxFull; } // (Game always is: the menu's cycle ends)
-bool HlxDlssBuilt() { return true; }
+bool UpscalerAvailable(UpscalerKind u) { return u == UpscalerKind::Game; } // (the menu's cycle over them ends there)
+bool HlxDlssBuilt() { return false; }
 bool FullAskedMissing() { return false; }
 int PresetLevel(Preset) { return -1; }
 std::pair<uint32_t, uint32_t> LevelSize(int) { return {0, 0}; }
@@ -109,7 +109,7 @@ void RenderResolutionReprobe() {}
 int RenderSizeRestart() { return 0; }
 int Sharpen() { return Libs::Graphics::PostFx::SharpenStep(); }
 void SetSharpen(int step) { Libs::Graphics::PostFx::SetSharpenStep(step, false); }
-int Despeckle() { return 1; }
+int Despeckle() { return 0; }
 void SetDespeckle(int) {}
 bool DespeckleApplies(UpscalerKind) { return false; }
 void SetFrameGen(FrameGenMode) {}
