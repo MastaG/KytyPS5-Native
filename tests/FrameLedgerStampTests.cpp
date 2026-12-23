@@ -6,6 +6,7 @@
 #include "graphics/native_gpu/nativePm4.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/base/base.h"
+#include "picture/fakeKfd.h"
 
 #include <array>
 #include <cstdio>
@@ -23,7 +24,7 @@ void Check(bool ok, const char* what) {
 	}
 }
 using Words = std::vector<uint32_t>;
-constexpr uint64_t kTaa = 0x1234500, kOther = 0x7654300, kPicture = 0x40000000, kMemory = 0x600000000000;
+constexpr uint64_t kTaa = 0x1234500, kOther = 0x7654300, kPicture = 0x40000000, kMemory = PictureTests::FakeKfd::kVa;
 
 // One step of the upscaler: what it answers for the dispatch of kTaa, and for a PSSR packet.
 struct Upscaler {
@@ -121,7 +122,7 @@ Result Translate(const Words& dcb, bool compute_queue = false, bool accept = tru
 	r.shader = (static_cast<uint64_t>(sh[0x20C]) << 8u) | (static_cast<uint64_t>(sh[0x20D]) << 40u);
 	return r;
 }
-alignas(64) uint8_t g_memory[Picture::kStampMemory];
+Picture::Gpu::ControlPage g_page;
 
 // The one stamp of `r`: a drained, visible picture before it, a drained and visible one after it.
 const Step* Stamp(const std::vector<Step>& steps, size_t* at) {
@@ -142,8 +143,9 @@ void Goes(const Result& r, uint64_t frame, uint32_t w, uint32_t h) { // the stam
 	Check(s != nullptr, "a stamp");
 	Picture::StampTable table;
 	const uint64_t      va = s->data[0] | (static_cast<uint64_t>(s->data[1]) << 32u);
-	Check(va >= kMemory && va + sizeof(table) <= kMemory + Picture::kStampMemory, "its table is in its memory");
-	std::memcpy(&table, g_memory + (va - kMemory), sizeof(table));
+	const auto&         set = Get(Picture::Gpu::SetId::FrameStamp);
+	Check(va == kMemory + set.at + frame % set.count * sizeof(table) && s->shader == g_page.Code(Picture::Gpu::ProgramId::Stamp), "its table and its program");
+	std::memcpy(&table, g_page.Cpu() + (va - kMemory), sizeof(table));
 	const auto job = Picture::StampFor({w, h}, static_cast<uint8_t>(frame), Picture::FrameStamp().White());
 	Check(job.has_value() && table.top == job->table.top && table.x == job->table.x && table.y == job->table.y && table.white == job->table.white, "this frame's");
 	Check(s->data[2] == job->grid.w && s->data[3] == job->grid.h && s->groups[0] == (job->grid.w + 7) / 8 && s->groups[1] == (job->grid.h + 7) / 8, "the grid");
@@ -243,7 +245,9 @@ void StampTests() {
 	g_up = {false, {}, Texture(2560, 1440), 0, 0};
 	const Words plain = Translate(frame).ib;
 	Check(Stamps(Translate(frame)) == 0, "nothing without the memory for it");
-	Picture::StampInstall(g_memory, kMemory);
+	(void)PictureTests::FakeKfd::Install();
+	Check(g_page.Open({}), "the control buffer");
+	Picture::StampInstall(&g_page);
 	{ // The game's own TAA, nothing on: behind it, before its reader, and the reader runs with the title's registers.
 		const Result r = Translate(frame);
 		const auto   g = r.Groups();

@@ -172,7 +172,7 @@ bool SkipFsr3Dispatch(uint64_t packet);
 // can emit its full barrier (fence). True when *out holds work to emit.
 bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool compute_ring, bool cond_exec, bool barrier,
                 Boundary* out);
-// (KYTY_NATIVE_PSSR=hlx-hdr) Before the first translated stream: the control buffer, never on the translation thread.
+// (KYTY_NATIVE_PSSR=hlx-hdr, KYTY_FRAME_LEDGER=stamp) Before the first translated stream: the control buffer, never on the translation thread.
 void PreparePssr();
 // (KYTY_NATIVE_PSSR=hlx-hdr) From the label tracker at a boundary's retire_id point (`reached` false: abandoned).
 void OutputComplete(uint64_t id, bool reached);

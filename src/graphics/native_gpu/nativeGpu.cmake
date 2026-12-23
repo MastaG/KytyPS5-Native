@@ -211,12 +211,15 @@ add_executable(frame_ledger_hooks_tests EXCLUDE_FROM_ALL
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerStamp.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/gpu/controlPage.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/gpu/emit.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/gpu/kfd.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/stamp.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/frameLedger.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/frameLedgerShadow.cpp"
 )
-target_include_directories(frame_ledger_hooks_tests PRIVATE ${inc_headers})
+target_include_directories(frame_ledger_hooks_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
 target_compile_definitions(frame_ledger_hooks_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER)
 target_link_libraries(frame_ledger_hooks_tests PRIVATE Threads::Threads)
 

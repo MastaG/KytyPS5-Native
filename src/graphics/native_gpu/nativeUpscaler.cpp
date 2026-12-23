@@ -6592,6 +6592,7 @@ void PreparePssr() {
 		std::lock_guard lock(g_pssr.m);
 		g_pssr.ready = EnsureControl();
 	}
+	if (Picture::LedgerStampOn()) Picture::StampInstall(EnsureControl() ? &g_control : nullptr);
 }
 
 bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool compute_ring, bool cond_exec, bool barrier,

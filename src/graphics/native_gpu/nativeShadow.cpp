@@ -9452,17 +9452,7 @@ private:
 			*reinterpret_cast<volatile uint32_t*>(sc + kInjectOffset) = 0;
 			__sync_synchronize();
 		}
-		if (Picture::LedgerStampOn()) { // (here, as PreparePssr: an allocation can wait for the GPU)
-			uint32_t handle = 0;
-			int      fd     = -1;
-			uint64_t va = 0, kfd = 0;
-			void*    cpu = MAP_FAILED;
-			if (m_gem != nullptr && m_gem->CreateKfdBuffer(Picture::kStampMemory, true, &handle, &fd, &va, &kfd)) {
-				cpu = ::mmap(nullptr, Picture::kStampMemory, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-			}
-			Picture::StampInstall(cpu != MAP_FAILED ? static_cast<uint8_t*>(cpu) : nullptr, va);
-		}
-		NativeUpscaler::PreparePssr(); // (KYTY_NATIVE_PSSR=hlx-hdr: the control buffer before a translated stream can hold a GPU wait)
+		NativeUpscaler::PreparePssr(); // (KYTY_NATIVE_PSSR=hlx-hdr, KYTY_FRAME_LEDGER=stamp: the control buffer before a translated stream can hold a GPU wait)
 		InitLodStatsHw();
 		if (EnvOn("KYTY_LOD_DIAG")) std::fprintf(stderr, "[lod-diag] S2 enabled; packet and report counters active\n");
 		InitPs5Regs();
