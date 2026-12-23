@@ -166,7 +166,7 @@ struct Beside: World {
 		const uint64_t targets[8] = {target};
 		s->Draw(targets);
 	}
-	void Flip(uint64_t buffer) { s->Reserve(Ctx(++request), request, buffer), s->Flip(Ctx(request)); }
+	void Flip(uint64_t buffer) { request++, s->Reserve(Ctx(request), request, buffer), s->Flip(Ctx(request)); }
 	FlipFrame Answer(uint64_t of) {
 		FlipFrame f;
 		s->Take(Ctx(of), of, true), (void)s->Compare(of, A, 0, line, sizeof(line), &f);
