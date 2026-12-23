@@ -1,6 +1,6 @@
 #include "graphics/picture/control/makoSwitches.h"
 
-#include "graphics/presentation/window/makoVariant.h"
+#include "graphics/picture/control/makoVariant.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -47,7 +47,6 @@ bool DynamicSelected() {
 }
 
 bool LocalSelected() {
-	using namespace Libs::Graphics;
 	return MakoVariant::Current() != MakoVariant::Kind::Program;
 }
 
@@ -183,7 +182,6 @@ Picture::FrameGen::Mako::ProgramSettings ReadProgramSettings() {
 }
 
 Picture::FrameGen::Mako::RuntimeSettings ReadRuntimeSettings() {
-	using namespace Libs::Graphics;
 	Picture::FrameGen::Mako::RuntimeSettings s;
 	s.model_dir    = ModelFolder(Process, Readable);
 	s.optical_flow = MakoVariant::Current() == MakoVariant::Kind::Flow;

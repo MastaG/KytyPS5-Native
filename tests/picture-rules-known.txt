@@ -1,7 +1,6 @@
 # <rule> <file under src/> <count, or the most lines>. A count may only go down (tests/PictureRulesTests.cpp).
 function graphics/native_gpu/nativeUpscaler.cpp 150
 lines graphics/native_gpu/nativeUpscaler.cpp 3003
-outside graphics/picture/control/makoSwitches.cpp 1
 outside graphics/picture/framegen/fsr3/images.h 1
 outside graphics/picture/framegen/mako/guides.h 1
 outside graphics/picture/framegen/mako/runtime.cpp 1

@@ -37,7 +37,7 @@
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/videoOut.h"
 #include "graphics/picture/control/makoSwitches.h"
-#include "graphics/presentation/window/makoVariant.h"
+#include "graphics/picture/control/makoVariant.h"
 #include "common/emulatorConfig.h"
 #include "libs/controller.h"
 #include "libs/padProfiles.h"
@@ -77,6 +77,7 @@ __attribute__((weak)) const char* KytyBuildInfo() {
 namespace Libs::Graphics {
 
 namespace {
+namespace MakoVariant = Picture::Control::MakoVariant;
 
 enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Picture, Controllers, Pad, PadMapping, ConfirmExit, ConfirmRestart,
                             ConfirmKeep, ConfirmLeave, // menu V2's keep / revert and leave-page prompts

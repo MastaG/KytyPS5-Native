@@ -12,7 +12,7 @@
 #include "loader/pssrUnlock.h"
 #include "loader/renderResolution.h"
 #include "graphics/presentation/makoModel.h"
-#include "graphics/presentation/window/makoVariant.h"
+#include "graphics/picture/control/makoVariant.h"
 
 #include <nlohmann/json.hpp>
 
@@ -1082,9 +1082,9 @@ void UntestedBlock() {
 	CHECK(O(p, RowKey::Upscaler, "hlx_fsr4").note.empty());
 }
 
-// KYTY_MAKO_FG_VARIANT, and the two older switches without it (graphics/presentation/window/makoVariant.h).
+// KYTY_MAKO_FG_VARIANT, and the two older switches without it (graphics/picture/control/makoVariant.h).
 static void test_mako_variant() {
-	namespace MV = Libs::Graphics::MakoVariant;
+	namespace MV = Picture::Control::MakoVariant;
 	using K      = MV::Kind;
 	CHECK(MV::From(nullptr, nullptr, nullptr, false) == K::Flow); // nothing set: Kyty on FSR 3 optical flow
 	CHECK(MV::From("game", nullptr, nullptr, false) == K::Game && MV::From("program", nullptr, nullptr, false) == K::Program);
