@@ -38,6 +38,7 @@ struct CapturedFrame {
 	std::array<uint64_t, 4>    job_packets {}; // the packet of each checked job in the game's commands
 	std::optional<bool>        for_upscaler;   // Kyty's upscaler takes the frame, or it does not: decided once, at its first pass, for all that follow. Not set: not yet
 	bool                       passes_dropped = false; // its first passes were left out; the choice can change, or the memory come back, before the last one
+	bool                       refused = false; // of a game's FSR 3: a job of it is not what the profile says, so nobody takes it. What is not known of its images is not present
 	int                        fg_set  = -1;   // the guide set that frame generation gets from it
 	bool                       gated   = true; // false: a copy of the guides only: nothing is held back, and nothing is to be let go
 	bool                       for_last_pass = false; // a TAA whose picture the last pass will show (composite/handover.h): its id is of a count apart

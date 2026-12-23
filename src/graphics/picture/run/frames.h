@@ -173,6 +173,9 @@ private:
 	void        NoteWorkingMemory(const std::vector<Adapters::Fsr3::Bound>& images, bool every);
 	void        LogImagesOnce(uint32_t pass, const std::vector<Adapters::Fsr3::Bound>& images);
 	std::string Differs(const ReadJob& job, Frame& s) const;
+	void        TakeRefusedJob(const ReadJob& job, Frame& s);
+	void        NoteStray(uint64_t packet);
+	bool        IsStray(uint64_t packet); // it is, and is taken from the list
 	// taaRoute.cpp
 	Adapters::Taa::Adapter&      Taa();
 	Adapters::Taa::KeepTaa&      KeepTaa();
@@ -210,6 +213,10 @@ private:
 	std::mutex                   mutex_;
 	std::map<uint64_t, Frame>    building_; // a game's FSR 3 whose jobs come one by one, by its description
 	std::deque<FramePtr>         pending_;  // until the pass comes that their work goes before
+	struct Stray {
+		uint64_t packet = 0, frame = 0; // the last frame when it was seen
+	};
+	std::deque<Stray>            strays_;   // jobs of the game's FSR 3 that belong to no frame: they too must not run without its memory
 	Adapters::Pssr::OutputSlots  packet_outputs_;
 	uint64_t                     sequence_ = 0;          // the last frame's id
 	InFlight                     flight_;

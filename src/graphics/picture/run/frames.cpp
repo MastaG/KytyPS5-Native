@@ -108,6 +108,7 @@ bool Frames::DropsPasses() const {
 bool Frames::Decide(Frame& s) {
 	if (!s.for_upscaler) {
 		AdmissionFacts f = AdmissionNow();
+		if (s.refused) f.checked = false; // (it is not what was checked)
 		if (Admit(f) == Admission::Takes) {
 			f.in_window = s.stage == kLastPassStage || OurTurn(); // (asked at its TAA: LastPassCanTake)
 			f.size_fits = s.n.render.w <= upscaler_.Images().region[kColor].w && s.n.render.h <= upscaler_.Images().region[kColor].h;
@@ -115,7 +116,7 @@ bool Frames::Decide(Frame& s) {
 		const Admission answer = upscaler_.Ask(s, f);
 		if (answer == Admission::TooLarge) upscaler_.TooSmallFor(WholeColour(s, upscaler_.Images().region));
 		s.for_upscaler = answer == Admission::Takes && FitsRunning(s);
-		misfits_.Note(*s.for_upscaler || (answer != Admission::Takes && answer != Admission::TooLarge));
+		misfits_.Note(*s.for_upscaler || (answer != Admission::Takes && answer != Admission::TooLarge && !s.refused));
 		// The game's upscaler gets its memory back when it is really wanted, not while a helper restarts for another network.
 		if (!*s.for_upscaler && upscaler_.GameMemory().Away() && Upscale::GameUpscales(upscaler_.Session().Now(), f.chosen)) upscaler_.GiveGameMemoryBack();
 	}
@@ -230,7 +231,7 @@ bool Frames::Insert(const FramePtr& s, bool compute_ring, bool reader, Boundary*
 	const bool packet = s->stage == kPssrStage;
 	WriterFacts f;
 	f.way                = packet ? Way::Packet : s->stage == kLastPassStage ? Way::LastPass : Way::InPlace;
-	const auto images    = (packet ? guides_.ForPackets() : title_.Verified()) ? guides_.ImagesFor(s->n.output) : Gpu::LateBuffer::Use {}; // (until the copies are written)
+	const auto images    = (packet ? guides_.ForPackets() : title_.Verified() && !s->refused) ? guides_.ImagesFor(s->n.output) : Gpu::LateBuffer::Use {}; // (until the copies are written)
 	f.guides             = images && page_.Page().Ready();
 	f.takes              = Takes(*s, mode);
 	f.fits               = f.takes; // (looked at below: there are images to compare with only then)
@@ -400,7 +401,7 @@ bool Frames::SkipDispatch(uint64_t packet) {
 		if (!s->for_upscaler) Decide(*s); // (asks for the memory when the game's upscaler is wanted again)
 		return drops(*s);               // no pass of it may run without
 	}
-	return false;
+	return IsStray(packet) && upscaler_.GameMemory().Away();
 }
 
 bool Frames::TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary* out) {

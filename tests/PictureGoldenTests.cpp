@@ -92,6 +92,9 @@ void MenuLooks() { // what the player is told, on the menu's page and as notices
 struct Fsr3Game {
 	uint32_t render_w = 2560, render_h = 1440;
 	Texture  images[9]; // (in the order of kNames)
+	std::vector<uint32_t> passes {0, 4, 5, 6};
+	unsigned              differs  = 9;    // the image that is bound with another descriptor than the description's; 9: none
+	bool                  readable = true; // the description
 
 	static constexpr const char* kNames[9]   = {"r_input_color_jittered", "r_input_depth", "r_input_motion_vectors", "r_input_exposure", "r_reactive_mask",
 	                                            "r_transparency_and_composition_mask", "rw_upscaled_output", "rw_dilated_motion_vectors", "rw_dilated_depth"};
@@ -127,7 +130,7 @@ struct Fsr3Game {
 		Poke(frame + p.fsr3->job_slot, job);
 		Poke(frame + p.fsr3->backend_slot, backend);
 		Poke(backend + 0x30, table);
-		Poke(dispatcher + p.fsr3->description_slot, params);
+		description = dispatcher + p.fsr3->description_slot;
 		Poke<uint32_t>(job, 2);
 		Poke(job + 0xa0, pipeline);
 		Poke<uint32_t>(pipeline, 17);
@@ -159,8 +162,9 @@ struct Fsr3Game {
 		const auto& p = Inside::Profile();
 		for (unsigned i = 0; i < 9; i++) {
 			if (i < 7) Poke(Peek<uint64_t>(params + kHandles[i]), images[i]);
-			Poke(table + (i + 1) * 0x54u, images[i]);
+			Poke(table + (i + 1) * 0x54u, i == differs ? Tex(1920, 1080, kRgba16f, kUiVa) : images[i]);
 		}
+		Poke(description, readable ? params : uint64_t {0x1000}); // (nothing is mapped there)
 		Poke(p.render_sizes->now, render_w);
 		Poke(p.render_sizes->now + 4, render_h);
 		Set(0x6e8, kJitter[n % 4][0]);
@@ -180,10 +184,9 @@ struct Fsr3Game {
 		Set(0x720, 0.125f);
 		Set(0x724, 1.0f);
 		Set(0x728, 1.0f);
-		constexpr uint32_t kPasses[4] = {0, 4, 5, 6};
-		for (unsigned j = 0; j < 4; j++) {
+		for (unsigned j = 0; j < passes.size(); j++) {
 			const uint32_t bound = j == 0 || j == 3 ? 2 : 0; // images read, images written
-			Poke(pipeline + 4, kPasses[j]);
+			Poke(pipeline + 4, passes[j]);
 			Poke(job + 0xa8, bound);
 			Poke(job + 0xac, bound);
 			Bind(false, 0, j == 0 ? 1 : 0);
@@ -224,7 +227,7 @@ struct Fsr3Game {
 	}
 
 private:
-	uint64_t host = 0, job = 0, pipeline = 0, params = 0, table = 0, code = 0;
+	uint64_t host = 0, job = 0, pipeline = 0, params = 0, table = 0, code = 0, description = 0;
 };
 
 void Fsr3Accepted() {
@@ -367,6 +370,36 @@ void Fsr3StandIn() {
 	Inside::GameMemoryIsBack();
 	Step(FrameName(65, "the memory is there now, but the last job does not run without the first"), [&] { g.LastJob(65); });
 	g.Play(66, "the game's FSR 3 again, all four jobs");
+}
+// Frames that are not what the profile says, after the check has passed. None of their passes runs while the game's FSR 3 has no memory.
+void Fsr3Refused() {
+	Fsr3Game g;
+	g.Start(508);
+	g.Play(61, "upscaled; the game's FSR 3 has given its memory back");
+	const auto with_sharpening = [&](uint64_t n, const char* what) {
+		g.passes = {0, 4, 5, 7, 8};
+		NextFrame();
+		g.Record(n);
+		Step(FrameName(n, what), [&] {
+			g.Translate(n);
+			g.Skips(n, 4);
+		});
+		g.passes = {0, 4, 5, 6};
+	};
+	with_sharpening(62, "it sharpens, with another pass at the end: all five are dropped, and the scene is stretched");
+	g.differs = 6;
+	g.Play(63, "another image is written than the description says: dropped, and nobody writes");
+	g.differs = 0;
+	g.Play(64, "another image is read than the description says: the same");
+	g.differs  = 9;
+	g.readable = false;
+	g.Play(65, "the description cannot be read: the same");
+	g.readable = true;
+	g.Play(66, "itself again");
+	Choose("the game's own upscaler", UpscalerKind::Game);
+	with_sharpening(67, "sharpening: the memory is asked for");
+	Inside::GameMemoryIsBack();
+	with_sharpening(68, "with its memory the game's FSR 3 runs as it likes");
 }
 void Fsr3Misfit() {
 	Fsr3Game g;
@@ -1758,6 +1791,7 @@ const std::vector<Case>& Cases() {
 		    {"flips", "which frame a flip shows", own_fsr3, With(o, guides), Flips},
 		    {"fsr3_stand_in", "the game's FSR 3 has no memory", own_fsr3, With(o, chosen), Fsr3StandIn},
 		    {"fsr3_stand_in_guides", "the same with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3StandIn},
+		    {"fsr3_refused", "frames that are not what the profile says, and the game's FSR 3 has no memory", own_fsr3, With(o, With(chosen, guides)), Fsr3Refused},
 		    {"fsr3_misfit", "an image that does not fit is seen at the first job", own_fsr3, With(o, chosen), Fsr3Misfit},
 		    {"fsr3_misfit_guides", "the same with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3MisfitGuides},
 		    {"fsr3_misfit_stand_in", "an image does not fit, and the game's FSR 3 has no memory", own_fsr3, With(o, chosen), Fsr3MisfitStandIn},
