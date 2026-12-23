@@ -1,10 +1,13 @@
 // A change of the player's choices during play, by the menu or by the automatic start: whether it can be had, and what has to stop, to start or to be
 // forgotten for it. The order of these steps is all there is here; the choices themselves are in Choices.
 //
-// The menu's thread, and for the automatic start one of its own. The refusal has a lock of its own; there is none here.
+// The menu's thread, and for the automatic start one of its own. The lock is held for a whole change, so that one of them finds what the other has chosen; it is
+// taken before every other lock, and a change can take the time of reading /proc. RECORD and the game's threads never want it: their changes of the render size are
+// one step on the atomic choices.
 #pragma once
 
 #include <atomic>
+#include <mutex>
 #include <optional>
 
 #include "graphics/picture/control/settings.h"
@@ -42,7 +45,10 @@ public:
 	void FirstPacketTaken(); // told by Frames, on RECORD
 
 private:
-	void SetFrameGenWhenSlow(Control::FrameGenMode mode, const std::atomic<int>& frames);
+	void ApplyNow(const Control::Settings& in);
+	void SetFrameGenNow(Control::FrameGenMode mode);
+	bool StartFrameGen(Control::FrameGenMode mode, unsigned choices);
+	void SetFrameGenWhenSlow(Control::FrameGenMode mode, unsigned choices, const std::atomic<int>& frames);
 
 	Title&           title_;
 	Choices&         choices_;
@@ -51,6 +57,7 @@ private:
 	Frames&          frames_;
 	const Emulator&  emulator_;
 	Control::Refusal refusal_;
+	std::mutex       mutex_;
 };
 
 } // namespace Picture::Run

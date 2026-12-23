@@ -51,24 +51,26 @@ void Frames::CheckCode() {
 
 // The controller has shown the best its mode allows: a row that is a share of it takes its level now. The level in use from here on.
 int Frames::BestSizeFound(const Titles::ResolutionTable::Best& best) {
-	const auto now   = choices_.Now();
-	const bool runs  = now.upscaler != Control::UpscalerKind::Game && Upscale::IsUp(upscaler_.Session().Now());
+	const bool up    = Upscale::IsUp(upscaler_.Session().Now());
 	auto       facts = choices_.Facts();
 	facts.best_level = best.level;
-	const auto next  = Control::AtBestLevel(now, runs, facts);
-	const int  level = next ? next->level : now.level;
-	if (next) {
-		choices_.Change([&](Control::Choices& c) {
+	bool             applied = false;
+	Control::Choices now;
+	choices_.Change([&](Control::Choices& c) { // (decided on what is chosen when it is stored: the menu may change it just now)
+		const auto next = Control::AtBestLevel(c, c.upscaler != Control::UpscalerKind::Game && up, facts);
+		applied         = next.has_value();
+		if (next) {
 			c.level  = next->level;
 			c.preset = next->preset;
-		});
-		upscaler_.BeginHistory();
-	}
-	const auto size = Titles::LevelSize(level);
+		}
+		now = c;
+	});
+	if (applied) upscaler_.BeginHistory();
+	const auto size = Titles::LevelSize(now.level);
 	LogJson("{\"event\":\"render_resolution\",\"mode_best\":{\"height\":%u,\"index\":%d,\"level\":%d,\"steady\":%d},\"choice\":\"%s\","
 	        "\"level\":%d,\"size\":[%u,%u],\"applied\":%d}",
-	        best.lines, best.entry, best.level, best.steady ? 1 : 0, RenderResolution::Key(now.Row()).c_str(), level, size.w, size.h, next ? 1 : 0);
-	return level;
+	        best.lines, best.entry, best.level, best.steady ? 1 : 0, RenderResolution::Key(now.Row()).c_str(), now.level, size.w, size.h, applied ? 1 : 0);
+	return now.level;
 }
 
 // Game thread, once a frame of the title's own FSR 3, before it picks its render size.

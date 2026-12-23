@@ -81,9 +81,12 @@ void Choices::RenderAt(int level) {
 }
 void Choices::PassSharpenOn() {
 	const int          step = emulator_.sharpen_step();
-	const UpscalerKind up   = Now().upscaler;
-	const bool         kyty = up != UpscalerKind::Game;
-	Change([&](Control::Choices& c) { c.sharpness = kyty ? step : -1; });
+	UpscalerKind       up   = UpscalerKind::Game;
+	Change([&](Control::Choices& c) {
+		up          = c.upscaler;
+		c.sharpness = up != UpscalerKind::Game ? step : -1;
+	});
+	const bool kyty = up != UpscalerKind::Game;
 	emulator_.set_sharpen_step(step, kyty);
 	LogJson("{\"event\":\"sharpen\",\"step\":%d,\"to\":\"%s\",\"upscaler\":\"%s\",\"cas\":%d}", step, Control::SharpenTarget(step, kyty),
 	        UpscalerName(up), !kyty && step > 0 ? step * 10 : 0);
