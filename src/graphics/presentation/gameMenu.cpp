@@ -912,6 +912,7 @@ V2Image V2ImageNow(bool staged = true) {
 	c.preset_rows         = v.backend == RrBackend::None && RenderChoices().size() > 1; // (the preset patches: G15)
 	c.ps5_h               = v.ps5_h;
 	c.output_h            = v.output_h > 0 ? v.output_h : 2160;
+	c.pass_output_h       = PassLines();
 	im.disp               = DisplayNow();
 	auto& n               = im.now;
 	n.env_set             = IP::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")); // (greyed: pinned in the env file, KYTYPS5_PIN; G21)

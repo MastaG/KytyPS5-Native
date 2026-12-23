@@ -45,6 +45,7 @@ struct TitleCaps {
 	bool        hlx_backend_row    = false; // the HLX helper has its Vulkan route
 
 	int              output_h = 2160;            // the title's output height
+	int              pass_output_h = 0;          // what a Kyty upscaler makes here whatever `output` says: it takes the place of a pass that writes this height. 0: not so
 	std::vector<int> outputs_kyty;               // output heights a Kyty upscaler takes here (1800, 1440)
 	std::vector<int> outputs_game;               // output heights checked with the game's own upscaler (1080)
 	bool             output_live        = false; // the size changes during play

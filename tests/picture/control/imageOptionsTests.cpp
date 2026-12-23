@@ -28,7 +28,8 @@ std::string Why(const TitleCaps& c, const ImageSettings& s, RowKey k, const char
 }
 } // namespace
 
-// What the menu says the picture's height is, and what the run makes (Titles::TargetLines), for each value of "Upscale to".
+// What the menu says the picture's height is, and what the run makes (Titles::TargetLines), for each value of "Upscale to". Where the upscaler takes the place of a
+// pass that writes less than 4K, it makes that (PictureRunTests, RunCountsWhatItLaysOut).
 PICTURE_TEST(OptionsOutputHeightIsTheRuns) {
 	auto c = WithProfile();
 	for (const int games: {2160, 1440}) {
@@ -42,8 +43,18 @@ PICTURE_TEST(OptionsOutputHeightIsTheRuns) {
 			}
 		}
 	}
-	CHECK(Picture::Titles::TargetLines(true, 1800) == 1800 && Picture::Titles::TargetLines(true, 1080) == 2160 && Picture::Titles::TargetLines(false, 1800) == 2160);
-	CHECK(Picture::Titles::TargetLines(true, 0, 1440) == 1440 && Picture::Titles::TargetLines(true, 1800, 1440) == 1800);
+	c.output_h      = 2160; // (the game's last pass stretches it to the screen)
+	c.pass_output_h = 1440;
+	for (const int output: {0, 1800, 1440}) {
+		ImageSettings s;
+		s.output = output;
+		CHECK(Resolve(c, s, {}, {}).output_h == 2160);
+		s.upscaler = UpscalerKind::Fsr3;
+		s.render_h = 1440;
+		s.fit      = true;
+		const auto plan = Resolve(c, s, {}, {});
+		CHECK(plan.output_h == 1440 && plan.upscaler_mib == UpscalerMiB(UpscalerKind::Fsr3, 1440, 1440, true));
+	}
 }
 
 PICTURE_TEST(OptionsPssrIsTheOnlyWay) { // without a profile, and with the path

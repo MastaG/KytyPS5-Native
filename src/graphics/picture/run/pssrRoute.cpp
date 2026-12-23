@@ -50,19 +50,19 @@ bool Frames::LiveFovWanted() {
 }
 
 // What stands in the way of any packet now, whatever it holds.
-Pssr::Reason Frames::PacketsClosed(uint32_t render_h) const {
+Pssr::Reason Frames::PacketsClosed(uint32_t render_h, uint32_t output_h) const {
 	const auto run = upscaler_.Session().Now();
 	if (run.failed != Upscale::FailedAt::None || Upscale::StopAhead(run)) return Pssr::Reason::Unavailable;
 	if (!Upscale::MayStart(run) || !title_.Switches().helper.room_guard) return Pssr::Reason::None; // (it starts only with room for it)
 	const auto now = choices_.Now();
-	return upscaler_.RoomSeen(now.upscaler, static_cast<int>(render_h), Control::TargetLines(now)) ? Pssr::Reason::None : Pssr::Reason::Memory;
+	return upscaler_.RoomSeen(now.upscaler, static_cast<int>(render_h), Control::TargetLines(now, static_cast<int>(output_h))) ? Pssr::Reason::None : Pssr::Reason::Memory;
 }
 // A packet with a sound contract to the upscaler. None: its work is in `out`.
 Pssr::Reason Frames::UpscalePacket(const Pssr::Arrival& p, uint64_t packet, uint64_t id, Boundary* out) {
 	using Pssr::Reason;
 	if (!choices_.Upscales()) return Reason::Own;
 	if (choices_.Now().framegen != FrameGenMode::Off && !guides_.ForPackets()) return Reason::Settings;
-	if (const Reason closed = PacketsClosed(p.r.height); closed != Reason::None) return closed;
+	if (const Reason closed = PacketsClosed(p.r.height, p.e.context_height); closed != Reason::None) return closed;
 
 	const auto& camera   = title_.Profile().camera;
 	const bool  wants    = Upscale::Of(choices_.Now().upscaler).tonemapped;

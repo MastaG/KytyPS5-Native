@@ -268,7 +268,7 @@ void Frames::FollowRenderSize(Size render, bool whole) {
 		const auto now = choices_.Now();
 		event          = "composite_follow_live";
 		from           = now.level;
-		to             = render_size_.Live(seen, from, Titles::LevelOfOutput(Control::TargetLines(now)), whole);
+		to             = render_size_.Live(seen, from, Titles::LevelOfOutput(Control::LevelTarget(now)), whole);
 	}
 	if (!to) return;
 	choices_.RenderAt(*to);

@@ -501,6 +501,44 @@ PICTURE_TEST(RunGivesWay) {
 	CHECK(Soon([&] { return unguarded.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
 }
 
+// PPSA01341 at its default: the TAA writes 1440 lines, which the game's last pass stretches, and the upscaler takes that TAA's place. What is asked for is what the
+// images for 1440 lines take (G236: 444 were asked for and 237 came back), at the choice and at the start; so is what the menu counts.
+PICTURE_TEST(RunCountsWhatItLaysOut) {
+	const Env  k1440   = {{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"},
+	                      {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_UPSCALE_OUTPUT", "1440"}, {"KYTY_UPSCALER_FIT", "1"}};
+	auto&      run     = NewRun(k1440, "PPSA01341");
+	auto&      session = run.upscaler.Session();
+	const long takes   = run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1440, 1440), at_4k = run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1440, 2160);
+	CHECK(takes == 334 && at_4k == 444);
+	const auto asked = [&](UpscalerKind up) { return run.choices.LinesWith({.upscaler = up, .output_h = 1800}); };
+	CHECK(asked(UpscalerKind::Fsr3) == 2160 && run.choices.PassLines() == 0); // (no frame has come)
+	Proves(run);
+	run.choices.OutputIs(TaaFrame().n.output); // (what a frame of the TAA says)
+	CHECK(asked(UpscalerKind::Fsr3) == 1440 && asked(UpscalerKind::Game) == 1440 && run.choices.PassLines() == 1440);
+	MemoryIs({.available = takes + 64});
+	Starts(run);
+	CHECK(run.choices.Now().upscaler == UpscalerKind::Fsr3 && !run.changes.Refused());
+	CHECK(Soon([&] { return session.Now().phase != Upscale::Phase::Starting; }) && session.Running() && !session.Now().no_room);
+	CHECK(run.upscaler.Images().region[Adapters::kOutput].h == 1440 && run.upscaler.Images().region[Adapters::kColor].h == 1440);
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Off; }));
+
+	MemoryIs({.available = takes + 63}); // and not a MiB less
+	Starts(run);
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && session.Now().no_room);
+
+	// Where it works at the last pass (PPSA38500 at a preset) its picture is 4K, or what the player asks for; the TAA's own output is the render size there.
+	auto& last = NewRun({});
+	last.choices.OutputIs({2560, 1440});
+	auto at_1440     = static_cast<Control::Settings>(last.choices.Now());
+	at_1440.upscaler = UpscalerKind::Fsr3;
+	CHECK(last.choices.LinesWith(at_1440) == 2160 && last.choices.PassLines() == 0);
+	at_1440.output_h = 1440;
+	CHECK(last.choices.LinesWith(at_1440) == 1440);
+	at_1440.level = Titles::LevelOfSize({2944, 1656}); // (an upscaler makes no picture smaller)
+	CHECK(last.choices.LinesWith(at_1440) == 2160);
+}
+
 // PPSA26344's margins (ip-s0-rmbk2-025733): with the upscaler 87 MiB are available, without it and with the game's own memory still lent 247, which is less than the
 // table counts for a start. It ran in that memory, so it starts there again: the player has chosen another size, or the game has.
 PICTURE_TEST(RunStartsAgainWhereItRan) {

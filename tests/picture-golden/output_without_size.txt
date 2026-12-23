@@ -37,7 +37,7 @@ title PPSA10112 01.000.001
   r_reactive_mask                      at 0x7eb0000, 0x7e9000 bytes, 3840x2160, pitch 3840, format 1, 1 bytes a pixel
   r_transparency_and_composition_mask  at 0x86a0000, 0x7e9000 bytes, 3840x2160, pitch 3840, format 1, 1 bytes a pixel
   rw_upscaled_output                   at 0x8e90000, 0x3f48000 bytes, 3840x2160, pitch 3840, format 71, 8 bytes a pixel
-  log: {"event":"upscaler_room","where":"start","upscaler":"FSR 3.1.4 (Kyty)","render_h":1440,"output_h":2160,"answer":"fits","need_mib":706,"given_back_mib":0,"available_mib":6000,"swappable_mib":500,"gpu_mib":5000,"gpu_limit_mib":14000}
+  log: {"event":"upscaler_room","where":"start","upscaler":"FSR 3.1.4 (Kyty)","render_h":2160,"output_h":2160,"answer":"fits","need_mib":706,"given_back_mib":0,"available_mib":6000,"swappable_mib":500,"gpu_mib":5000,"gpu_limit_mib":14000}
   log: {"event":"hlx_start_failed","why":"layout_status","errno":0,"status":1,"connect_ms":0,"layout_ms":0,"limit_ms":40000}
   log: {"event":"error","what":"hlx server","bytes":215875584}
 

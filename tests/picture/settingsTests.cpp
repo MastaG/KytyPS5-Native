@@ -94,6 +94,13 @@ PICTURE_TEST(SettingsTarget) {
 	CHECK((TargetSize(With(UpscalerKind::Hlx, Preset::Dlaa, 0, 1440), k4K) == Size {2560, 1440}));
 	CHECK(TargetSize(With(UpscalerKind::Hlx, Preset::Quality, 15), k4K) == k4K);
 	CHECK((TargetSize(With(UpscalerKind::Hlx, Preset::Quality, 15, 1440), {1920, 1080}) == Size {1920, 1080}));
+	// The picture's height goes by the game's own output; what a level is counted from does not.
+	for (const int own: {2160, 1440, 1080}) {
+		CHECK(TargetLines(With(UpscalerKind::Hlx, Preset::Dynamic, kNoLevel), own) == own && TargetLines(With(UpscalerKind::Game, Preset::Dynamic, kNoLevel, 1440), own) == own);
+		CHECK(TargetLines(With(UpscalerKind::Hlx, Preset::Quality, 15, 1440), own) == 1440);
+	}
+	CHECK(LevelTarget(With(UpscalerKind::Hlx, Preset::Quality, 10)) == 2160 && LevelTarget(With(UpscalerKind::Hlx, Preset::Quality, 15, 1440)) == 1440);
+	CHECK(LevelTarget(With(UpscalerKind::Game, Preset::Quality, 10, 1440)) == 2160);
 }
 
 PICTURE_TEST(SettingsAreOneValue) {

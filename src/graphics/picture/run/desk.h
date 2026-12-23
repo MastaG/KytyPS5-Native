@@ -45,6 +45,8 @@ std::pair<uint32_t, uint32_t> OutputSize();          // the title's output (its 
 // The upscaler's own output: HLX's output resolution setting with a fixed preset at 4K output (then scaled into
 // the title's output), else OutputSize().
 std::pair<uint32_t, uint32_t> TargetSize();
+// The height of the pass whose place Kyty's upscaler takes, where that is below 4K and "Upscale to" does not change it (Choices::PassLines). 0: not so.
+int                           PassLines();
 // "Upscale to" below 4K is chosen, and nothing fixes a render size that would leave room for it: the picture is written at the game's size.
 bool                          OutputUnused();
 // The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: titles/resolutionTable.h).

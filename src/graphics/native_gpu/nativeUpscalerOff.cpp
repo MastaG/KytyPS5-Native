@@ -101,6 +101,7 @@ int PresetLevel(Preset) { return -1; }
 std::pair<uint32_t, uint32_t> LevelSize(int) { return {0, 0}; }
 std::pair<uint32_t, uint32_t> OutputSize() { return {0, 0}; }
 std::pair<uint32_t, uint32_t> TargetSize() { return {0, 0}; }
+int PassLines() { return 0; }
 bool OutputUnused() { return false; }
 bool RenderTableMapped() { return false; }
 RenderResolutionInfo RenderResolutionState() { return {}; }

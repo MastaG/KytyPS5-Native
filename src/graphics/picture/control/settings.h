@@ -52,8 +52,11 @@ struct Choices: Settings {
 	[[nodiscard]] RenderResolution::Choice Row() const { return {row, row_value}; }
 	friend bool                            operator==(const Choices&, const Choices&) = default;
 };
-// The output its upscaler fills, in lines.
-int TargetLines(const Settings& s);
+// The output that these settings' levels and presets are counted down from, in lines: 4K, or the player's "Upscale to". A level is a step below a 4K output,
+// whatever this game's is (titles/renderSize.h).
+int LevelTarget(const Settings& s);
+// The output its upscaler fills where nothing stands in the way of "Upscale to", in lines. `games_own`: that of the game's own.
+int TargetLines(const Settings& s, int games_own);
 // The same as a size, when the game's output is `output`. Only a fixed render size at 4K has an output of its own.
 Size TargetSize(const Settings& s, Size output);
 // The level the row comes to; `best_level`: the best the game's graphics mode allows, kNoLevel when it is not known.

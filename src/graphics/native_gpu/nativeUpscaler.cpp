@@ -264,6 +264,7 @@ std::pair<uint32_t, uint32_t> Pair(Size size) { return {size.w, size.h}; }
 std::pair<uint32_t, uint32_t> LevelSize(int level) { return Pair(Titles::LevelSize(level)); }
 std::pair<uint32_t, uint32_t> OutputSize() { return Pair(g_run.choices.Output()); }
 std::pair<uint32_t, uint32_t> TargetSize() { return Pair(g_run.choices.Target()); }
+int PassLines() { return g_run.choices.PassLines(); }
 bool OutputUnused() { return g_run.choices.OutputUnused(); }
 bool RenderTableMapped() { return g_run.choices.TableMapped(); }
 RenderResolutionInfo RenderResolutionState() {

@@ -632,6 +632,14 @@ void OutputUnused() {
 	t.Start();
 	t.Play(61, "the upscaler writes at the game's output");
 }
+// A TAA that does not upscale, and whose result the last pass stretches: the upscaler makes what the TAA would have written.
+void TaaOwnSmallerOutput() {
+	TaaPass t(2560, 1440, 2560, 1440);
+	MenuLooks();
+	t.Start();
+	t.Play(61, "the upscaler writes at the TAA's output");
+	MenuLooks();
+}
 void SmallerHelperOutput() {
 	Step("a helper with a smaller output (set by hand: no setting gives this on this route)", [] { Inside::HelperOutputIs(2560, 1440); });
 }
@@ -1759,6 +1767,8 @@ const std::vector<Case>& Cases() {
 
 		    {"taa_same_size", "no scaling, motion rebuilt", velocity, With(v, fsr3), TaaSameSize},
 		    {"taa_scaled_output", "stretched to the output", velocity, With(v, fsr3), TaaScaledOutput},
+		    {"taa_output_1440", "a TAA that writes 1440 lines, images that fit, and 1440 lines asked for", roots, With(r, With(With(fsr3, at_1440), {"KYTY_UPSCALER_FIT=1"})),
+		     TaaOwnSmallerOutput},
 		    {"taa_exposure", "the TAA's exposure applied", roots, With(r, fsr3), TaaExposure},
 		    {"taa_exposure_scaled_output", "exposure and stretching", roots, With(r, fsr3), TaaExposureScaledOutput},
 		    {"taa_guides", "with frame generation", roots, With(r, With(fsr3, guides)), TaaGuides},

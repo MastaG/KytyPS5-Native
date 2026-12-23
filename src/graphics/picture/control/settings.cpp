@@ -25,12 +25,15 @@ std::optional<Preset> PresetOfKey(const std::string& key) {
 	return static_cast<Preset>(static_cast<int>(Preset::Dlaa) + (at - std::begin(fixed)));
 }
 
-int TargetLines(const Settings& s) {
-	return Titles::TargetLines(s.upscaler != UpscalerKind::Game, s.output_h);
+int TargetLines(const Settings& s, int games_own) {
+	return Titles::TargetLines(s.upscaler != UpscalerKind::Game, s.output_h, games_own);
+}
+int LevelTarget(const Settings& s) {
+	return TargetLines(s, Titles::kFullLines);
 }
 Size TargetSize(const Settings& s, Size output) {
 	if (s.level < 0 || output != Titles::kFullOutput) return output;
-	const auto lines = static_cast<uint32_t>(TargetLines(s));
+	const auto lines = static_cast<uint32_t>(TargetLines(s, Titles::kFullLines));
 	return {lines * 16u / 9u, lines};
 }
 int RowLevel(const RR::Choice& row, int target_lines, int best_level) {
@@ -108,8 +111,8 @@ void TakeRow(const std::string& text, const StartFacts& facts, Start* s) {
 	auto& c      = s->choices;
 	c.row        = row.kind;
 	c.row_value  = row.value;
-	c.level      = row.kind == RR::Kind::Fixed ? RowLevel(c.Row(), TargetLines(c), kNoLevel) : kNoLevel;
-	c.preset     = c.level >= 0 ? PresetOfLevel(c.level, TargetLines(c), facts.sizing) : Preset::Dynamic;
+	c.level      = row.kind == RR::Kind::Fixed ? RowLevel(c.Row(), LevelTarget(c), kNoLevel) : kNoLevel;
+	c.preset     = c.level >= 0 ? PresetOfLevel(c.level, LevelTarget(c), facts.sizing) : Preset::Dynamic;
 	LogJson("{\"event\":\"settings\",\"render_resolution\":\"%s\",\"level\":%d,\"probe\":%d}", text.c_str(), c.level, s->find_best ? 1 : 0);
 	std::fprintf(stderr, "[native upscaler] render resolution: KYTY_RENDER_RESOLUTION=%s, level %d%s\n", text.c_str(), c.level,
 	             s->find_best ? " (the game's own until the mode's best level is found)" : "");
@@ -120,11 +123,11 @@ void ChooseSize(const StartChoices& asked, const StartFacts& facts, Start* s) {
 	auto&      c        = s->choices;
 	const auto at_level = [&](int level) {
 		c.level  = level;
-		c.preset = PresetOfLevel(level, TargetLines(c), facts.sizing);
+		c.preset = PresetOfLevel(level, LevelTarget(c), facts.sizing);
 	};
 	if (asked.preset) {
 		c.preset = *asked.preset;
-		c.level  = LevelOfPreset(c.preset, TargetLines(c), facts.sizing);
+		c.level  = LevelOfPreset(c.preset, LevelTarget(c), facts.sizing);
 	}
 	if (facts.sizing.table && asked.row) TakeRow(*asked.row, facts, s);
 	if (asked.level) at_level(*asked.level);
@@ -191,7 +194,7 @@ Changed ChangeTo(const Choices& now, const Settings& asked, const ChangeFacts& f
 	Choices& c   = to.next;
 	c.upscaler   = asked.upscaler;
 	c.output_h   = Titles::ReducedOutput(asked.output_h);
-	const int target = TargetLines(c);
+	const int target = LevelTarget(c);
 	// The row names a size. It stays that size when something else changes; its preset is only the name of the ratio to the present target,
 	// and another size at the next (1080 lines are Performance at 4K; at 1440 lines Performance is 720).
 	const bool sized_by_row = facts.sizing.table && asked.level == now.level && asked.preset == now.preset &&
@@ -208,17 +211,17 @@ Changed ChangeTo(const Choices& now, const Settings& asked, const ChangeFacts& f
 
 Settings WithRow(const Choices& now, const RR::Choice& row, const ChangeFacts& facts) {
 	Settings s = now;
-	s.level    = RowLevel(row, TargetLines(s), facts.best_level);
-	s.preset   = row.kind == RR::Kind::Fixed ? PresetOfLevel(s.level, TargetLines(s), facts.sizing) : Preset::Dynamic;
+	s.level    = RowLevel(row, LevelTarget(s), facts.best_level);
+	s.preset   = row.kind == RR::Kind::Fixed ? PresetOfLevel(s.level, LevelTarget(s), facts.sizing) : Preset::Dynamic;
 	return s;
 }
 
 std::optional<Settings> AtBestLevel(const Choices& now, bool upscaler_runs, const ChangeFacts& facts) {
 	if (now.row != RR::Kind::Scale || facts.best_level < 0 || upscaler_runs) return std::nullopt;
 	Settings s = now;
-	s.level    = RowLevel(now.Row(), TargetLines(s), facts.best_level);
+	s.level    = RowLevel(now.Row(), LevelTarget(s), facts.best_level);
 	if (s.level == now.level) return std::nullopt;
-	s.preset = PresetOfLevel(s.level, TargetLines(s), facts.sizing);
+	s.preset = PresetOfLevel(s.level, LevelTarget(s), facts.sizing);
 	return s;
 }
 
