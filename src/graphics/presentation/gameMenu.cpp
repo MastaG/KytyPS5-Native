@@ -2692,16 +2692,10 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	if (const std::string mem = IP::MemoryLine(im.plan_now, &im.plan); !mem.empty()) p.header.push_back(mem);
 	p.header.push_back(IP::StatusLine(im.plan_run, im.caps, im.run, im.disp));
 	for (auto& l: IP::FallbackLines(im.plan_run.fallbacks)) p.header.push_back(std::move(l));
-	// Kyty's memory for an option; -1: none, or not measured (Full: the table holds Lite's numbers).
+	// Kyty's memory for an option; -1: none, or not measured.
 	const auto cost_mib = [&im](RowKey k, int sel) {
-		if (k == RowKey::Upscaler && sel > 0 && static_cast<IP::UpscalerKind>(sel) != IP::UpscalerKind::HlxFull) {
-			return IP::UpscalerMiB(static_cast<IP::UpscalerKind>(sel), im.want.render_h, im.plan.output_h, im.want.fit);
-		}
-		if (k == RowKey::FrameGen && sel > 0) {
-			const auto f = static_cast<IP::FrameGenMode>(sel);
-			return f == IP::FrameGenMode::Mako || f == IP::FrameGenMode::MakoDynamic ? IP::Catalog::kFrameGenMakoMiB : IP::Catalog::kFrameGenFsr3MiB;
-		}
-		return -1;
+		if (k == RowKey::Upscaler) return IP::UpscalerMiB(static_cast<IP::UpscalerKind>(sel), im.want.render_h, im.plan.output_h, im.want.fit);
+		return k == RowKey::FrameGen ? IP::FrameGenMiB(static_cast<IP::FrameGenMode>(sel)) : -1;
 	};
 	// A catalog row showing option `sel`: its label, greyed with its reason, the description pane (the reason, the
 	// option's text, what it costs: only three lines fit).

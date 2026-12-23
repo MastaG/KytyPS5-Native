@@ -490,9 +490,11 @@ void MemoryBlock() {
 	CHECK(UpscalerMiB(UpscalerKind::Fsr3, 1440, 1440, true) == 334);
 	CHECK(UpscalerMiB(UpscalerKind::Fsr3, 1440, 1440, false) == 706);
 	CHECK(UpscalerMiB(UpscalerKind::Hlx, 1350, 2160, true) == 600);
-	CHECK(UpscalerMiB(UpscalerKind::HlxFull, 1350, 2160, true) == 600); // Full not measured: Lite's
-	CHECK(UpscalerMiB(UpscalerKind::HlxDlss, 2160, 1800, true) == 907);     // 1800 counts as 2160
-	CHECK(UpscalerMiB(UpscalerKind::HlxDlss, 2160, 1440, true) == 545);     // render above the output: the output's row
+	CHECK(UpscalerMiB(UpscalerKind::HlxFull, 1350, 2160, true) == -1);  // not measured
+	CHECK(UpscalerNeedMiB(UpscalerKind::HlxFull, 1350, 2160, true) == 600 && UpscalerNeedMiB(UpscalerKind::HlxFull, 1440, 1440, false) == 677); // as Lite
+	CHECK(UpscalerNeedMiB(UpscalerKind::Fsr3, 1080, 2160, true) == 350 && UpscalerNeedMiB(UpscalerKind::Game, 1080, 2160, true) == -1);
+	CHECK(UpscalerMiB(UpscalerKind::HlxDlss, 2160, 1800, true) == 907); // 1800 counts as 2160
+	CHECK(UpscalerMiB(UpscalerKind::HlxDlss, 2160, 1440, true) == 545); // render above the output: the output's row
 	CHECK(UpscalerMiB(UpscalerKind::Game, 1080, 2160, true) == -1);
 	// A known budget greys what does not fit, with the MiB over it; unknown budgets never do.
 	const TitleCaps c = Ppsa38500();
@@ -512,6 +514,13 @@ void MemoryBlock() {
 	CHECK(MemoryLine(p, nullptr).empty() && MemoryLine(p, &p).empty()); // (no known budget: no line)
 	p = R(c, s, 1000);
 	CHECK(MemoryLine(p, nullptr).find("650 MiB left") != std::string::npos);
+	// An upscaler that is not measured: no figure for it nor for what is chosen beside it, and no refusal by a guess. The sum says it is partial.
+	p = R(c, s, 100);
+	CHECK(Ok(p, RowKey::Upscaler, "hlx_fsr4_full") && O(p, RowKey::Upscaler, "hlx_fsr4_full").mib == -1 && !p.mib_partial);
+	s.upscaler = UpscalerKind::HlxFull;
+	p          = R(c, s, 1000);
+	CHECK(p.mib_partial && p.upscaler_mib == 0 && O(p, RowKey::FrameGen, "fsr3").mib == -1 && O(p, RowKey::Upscaler, "fsr3").mib == 350);
+	CHECK(PlanJson(p, c, s, {}, 0).find("\"value\": \"hlx_fsr4_full\", \"ok\": true, \"reason\": \"\", \"hint\": \"\", \"note\": \"\", \"note_text\": \"\", \"mib\": null") != std::string::npos);
 }
 
 void ValuesAndEngineBlock() {

@@ -104,7 +104,7 @@ struct OptionState {
 	bool        ok = true;
 	std::string reason;    // why it is off (a code); empty when ok
 	std::string note;      // a code on an option that is ok: shown with it, does not grey it
-	int         mib  = -1; // what Kyty adds in all with this option (MiB); -1: the option adds nothing of its own
+	int         mib  = -1; // what Kyty adds in all with this option (MiB); -1: nothing of its own, or a part is not measured
 	When        when = When::Live;
 };
 struct Value { // a step of a row whose options are the title's (render_value, lowest): the caller fills them in

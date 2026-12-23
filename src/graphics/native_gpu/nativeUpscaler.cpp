@@ -1248,9 +1248,9 @@ bool DespeckleApplies(UpscalerKind u) {
 	return u != UpscalerKind::Game && Prof().LastPassHasTable(); // (every upscaler but the title's own, on the composite route)
 }
 
-// What an upscaler takes at these heights: the measured figure the menu shows (image-options.json, "memory"). -1: not measured.
+// What an upscaler takes at these heights (image-options.json, "memory"). -1: not known.
 long NeedMiB(UpscalerKind up, int render_h, int output_h) {
-	return ImagePipeline::UpscalerMiB(up, render_h, output_h, g_fit.On());
+	return ImagePipeline::UpscalerNeedMiB(up, render_h, output_h, g_fit.On());
 }
 // Whether `up` fits beside the title. `given_back`: what goes back before it starts.
 Memory::Room RoomFor(UpscalerKind up, int render_h, int output_h, long given_back, const char* where) {

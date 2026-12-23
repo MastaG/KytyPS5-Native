@@ -84,17 +84,6 @@ struct Added { // MiB Kyty adds to the game's memory
 	bool partial  = false; // a part is not measured
 	[[nodiscard]] int Total() const { return upscaler + framegen + source; }
 };
-int FrameGenMiB(FrameGenMode f) {
-	switch (f) {
-		case FrameGenMode::Fsr3:
-		case FrameGenMode::Fsr3Dynamic: return Catalog::kFrameGenFsr3MiB;
-		case FrameGenMode::Mako:
-		case FrameGenMode::MakoDynamic: return Catalog::kFrameGenMakoMiB; // (dynamic keeps the same history and guides)
-		case FrameGenMode::Off:
-		case FrameGenMode::Count: break;
-	}
-	return 0;
-}
 Added AddedMiB(const Ask& a, UpscalerKind u, int output, FrameGenMode fg, Source src) {
 	Added m;
 	if (u != UpscalerKind::Game && (a.caps.profile || a.pssr_only)) {
@@ -106,8 +95,9 @@ Added AddedMiB(const Ask& a, UpscalerKind u, int output, FrameGenMode fg, Source
 	m.source   = (src == Source::Pssr || a.pssr_only) && a.caps.pssr_path && u != UpscalerKind::Game ? Catalog::kPssrMiB : 0;
 	return m;
 }
-// Shows what the option adds, and turns it off where that exceeds a known budget.
+// Shows what the option adds, and turns it off where that exceeds a known budget. Neither where a part is not measured.
 void SetMiB(const Ask& a, OptionState& o, const Added& m) {
+	if (m.partial) return;
 	o.mib = m.Total();
 	if (a.mem.budget_mib >= 0 && o.mib > a.mem.budget_mib) Off(o, "memory:+" + std::to_string(o.mib - a.mem.budget_mib));
 }
