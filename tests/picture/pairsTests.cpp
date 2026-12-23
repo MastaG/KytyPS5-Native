@@ -18,11 +18,11 @@
 using namespace Picture::FrameGen;
 
 namespace {
-const int kA = 0, kB = 0, kC = 0; // three frames: only where they are counts
+constexpr uint64_t kA = 11, kB = 12, kC = 13; // three frames
 constexpr Look kLook {{3840, 2160}, 64, 4};
 
-PairFrame F(const int& id, bool guides = true, Look look = kLook) {
-	return {&id, look, guides};
+PairFrame F(uint64_t id, bool guides = true, Look look = kLook) {
+	return {id, look, guides};
 }
 std::string FileText(const std::string& path) {
 	std::ifstream in(path);
@@ -42,15 +42,22 @@ PICTURE_TEST(PairsInOrder) {
 	const auto a = F(kA), b = F(kB), c = F(kC);
 	CHECK(chain.Judge(true, a, nullptr) == Pairing::Alone);
 	CHECK(chain.Judge(true, a, &b) == Pairing::StartsOver); // the first pair
-	chain.Given(&kA, &kB);
+	chain.Given(kA, kB);
 	CHECK(chain.Judge(true, a, &b) == Pairing::Held);
 	CHECK(chain.Judge(true, b, &c) == Pairing::Follows);
 	CHECK(chain.Judge(true, a, &c) == Pairing::StartsOver); // the frame between was given up
-	chain.Given(&kB, &kC);
+	chain.Given(kB, kC);
 	CHECK(chain.Judge(true, a, &b) == Pairing::StartsOver && chain.Judge(true, b, &c) == Pairing::Held);
 	chain.Forget();
 	CHECK(chain.Judge(true, b, &c) == Pairing::StartsOver && chain.Judge(true, c, &a) == Pairing::StartsOver);
 	CHECK(MustBeGiven(Pairing::Follows) && MustBeGiven(Pairing::StartsOver) && !MustBeGiven(Pairing::Held) && !MustBeGiven(Pairing::NoGuides));
+}
+
+PICTURE_TEST(PairsKnownByNumber) { // the pool hands out an object again: the frame in it is another one, and frames between are missing
+	PairChain chain;
+	chain.Given(kA, kB);
+	const auto again = F(kB + 40), next = F(kB + 41);
+	CHECK(chain.Judge(true, again, &next) == Pairing::StartsOver);
 }
 
 PICTURE_TEST(PairsRefused) {
@@ -66,14 +73,14 @@ PICTURE_TEST(PairsRefused) {
 	const auto bare_a = F(kA, false), b = F(kB);
 	CHECK(chain.Judge(true, bare_a, &b) == Pairing::StartsOver); // only the second frame's guides are read
 	CHECK(chain.Judge(false, a, &b) == Pairing::NoGenerator);
-	chain.Given(&kA, &kB);
+	chain.Given(kA, kB);
 	CHECK(chain.Judge(true, a, &bare) == Pairing::Held && chain.Judge(false, a, &b) == Pairing::NoGenerator); // its guides went with the pair
 }
 
 PICTURE_TEST(PairsAsBefore) { // the old conditions, for every state there is
-	const int* const ids[] = {&kA, &kB, &kC, nullptr};
+	constexpr uint64_t ids[] = {kA, kB, kC, 0};
 	for (int n = 0; n < 4 * 4 * 3 * 3 * 16; n++) {
-		const int *pair_a = ids[n % 4], *pair_b = ids[n / 4 % 4], *a = ids[n / 16 % 3], *b = ids[n / 48 % 3];
+		const uint64_t pair_a = ids[n % 4], pair_b = ids[n / 4 % 4], a = ids[n / 16 % 3], b = ids[n / 48 % 3];
 		const int  bits = n / 144;
 		const bool generator = bits & 1, has_b = bits & 2, guides = bits & 4, alike = bits & 8;
 		PairChain  chain;

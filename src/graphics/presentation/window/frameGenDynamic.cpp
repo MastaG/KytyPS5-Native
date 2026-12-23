@@ -62,7 +62,7 @@ bool DynamicFrameGen::Vblank() {
 	const auto as_pair = [](const Waiting& w) {
 		const auto& image = w.frame->image;
 		return Picture::FrameGen::PairFrame {
-		    w.frame, {{image.extent.width, image.extent.height}, static_cast<uint32_t>(image.format), w.frame->source_flags}, w.has_guides};
+		    w.frame->serial, {{image.extent.width, image.extent.height}, static_cast<uint32_t>(image.format), w.frame->source_flags}, w.has_guides};
 	};
 	Waiting&      a         = m_queue[0];
 	Waiting*      b         = m_queue.size() >= 2 ? &m_queue[1] : nullptr;
@@ -121,7 +121,7 @@ bool DynamicFrameGen::Give(vk::CommandBuffer command, FrameGen::Maker maker, Wai
 	const bool ok = maker == FrameGen::Maker::Mako ? GiveMako(command, *a.frame, b, follows) : GiveFsr3(command, *a.frame, b, follows);
 	b.has_guides  = false; // read or released
 	if (ok) {
-		m_chain.Given(a.frame, b.frame);
+		m_chain.Given(a.frame->serial, b.frame->serial);
 	} else {
 		m_chain.Forget();
 	}
