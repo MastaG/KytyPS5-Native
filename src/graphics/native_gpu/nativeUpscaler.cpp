@@ -2010,11 +2010,10 @@ InputPlan InputsOf(const Snapshot& s) {
 	return {.view_depth = P.ViewDepth(), .rebuilt = P.RebuildsMotion() ? &P.taa->rebuilt_motion->encoding : nullptr, .filter = FilterOf(s)};
 }
 OutputWay OutputOf(const Snapshot& s, const FrameFit& fit) {
-	if (fit.stretched) return OutputWay::Stretch;
-	if (s.stage == kPssrStage) return (s.pssr_pack & Pssr::kPackTonemap) != 0 ? OutputWay::Expand : OutputWay::Copy;
+	if (s.stage == kPssrStage) return fit.stretched ? OutputWay::Stretch : (s.pssr_pack & Pssr::kPackTonemap) != 0 ? OutputWay::Expand : OutputWay::Copy;
 	const TitleProfile& P       = Prof();
 	const bool          exposed = P.taa && (P.taa->IsDraw() || P.taa->numbers.output_scale.Valid() || CalibratedExposure()); // (its TAA applies the exposure)
-	return exposed ? OutputWay::TimesExposure : OutputWay::Copy;
+	return fit.stretched ? (exposed ? OutputWay::StretchTimesExposure : OutputWay::Stretch) : exposed ? OutputWay::TimesExposure : OutputWay::Copy;
 }
 // The images to the upscaler, and its picture to the game.
 void InsertUpscaling(const std::shared_ptr<Snapshot>& s, const WriterChoice& choice, const FrameFit& fit, FrameTables& at, Boundary* out) {

@@ -111,7 +111,7 @@ PICTURE_TEST(OutputWays) {
 	Page       p;
 	const auto s    = Frame();
 	const auto emit = [&](OutputWay way, bool plain, const CapturedFrame& frame, unsigned* used = nullptr) {
-		const Upscaler from({3840, 2160}, way == OutputWay::Stretch ? Size {2560, 1440} : Size {3840, 2160});
+		const Upscaler from({3840, 2160}, way == OutputWay::Stretch || way == OutputWay::StretchTimesExposure ? Size {2560, 1440} : Size {3840, 2160});
 		FrameTables    at {p.page, kSlot, false, 7}; // (after the guides and the inputs)
 		Gpu::Words     out;
 		*p.page.Table(SetId::Flags, kSlot) = 9;
@@ -127,6 +127,9 @@ PICTURE_TEST(OutputWays) {
 	CHECK(did.size() == 1 && did[0].program == ProgramId::Scale4A0 && did[0].table == SlotTable(7) && p.Float(did[0].table + 80) == 2560.0f / 3840.0f);
 	did = emit(OutputWay::TimesExposure, false, s);
 	CHECK(did.size() == 1 && did[0].program == ProgramId::Copy4Scale && p.Float(did[0].table + 64) == 2.0f);
+	did = emit(OutputWay::StretchTimesExposure, false, s); // nothing of either is lost
+	CHECK(did.size() == 1 && did[0].program == ProgramId::Scale4ExposedA1 && did[0].table == SlotTable(7));
+	CHECK(p.Float(did[0].table + 80) == 2560.0f / 3840.0f && p.Float(did[0].table + 104) == 2.0f);
 	did = emit(OutputWay::Expand, true, s);
 	CHECK(did.size() == 2 && did[1].program == ProgramId::PssrTmUnpackA0 && did[1].table == Page::At({SetId::PssrTm, kSlot}));
 	// The scene scaled when the upscaler has failed, before its picture when it has not: one of the two flags is set.
@@ -139,6 +142,8 @@ PICTURE_TEST(OutputWays) {
 	did                   = emit(OutputWay::TimesExposure, true, raster, &used);
 	CHECK(did.size() == 3 && did[2].program == ProgramId::Copy4A1 && did[2].only_if == done && p.Address(did[2].table + 32) == 0x7000000);
 	CHECK(did[2].table == SlotTable(9) && used == Gpu::kTablesPerSlot);
+	// The scene that stands in gets the exposure too, or the picture would change its brightness for that frame.
+	CHECK(did[0].program == ProgramId::Scale4ExposedA1 && did[0].only_if == failed && p.Float(did[0].table + 104) == 2.0f);
 }
 
 PICTURE_TEST(TestModeCopies) {

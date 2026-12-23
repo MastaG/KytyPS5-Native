@@ -482,7 +482,7 @@ void TaaExposureScaledOutput() {
 	t.exposure = 2.5f;
 	t.Start();
 	SmallerHelperOutput();
-	t.Play(61, "stretched: the exposure is not applied");
+	t.Play(61, "stretched, times the exposure");
 }
 void TaaGuides() {
 	TaaPass t(2560, 1440, 3840, 2160);

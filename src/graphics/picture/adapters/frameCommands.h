@@ -61,13 +61,14 @@ void EmitSceneCopy(Gpu::Words& out, const FrameTables& at, const CapturedFrame& 
 
 enum class OutputWay : uint8_t {
 	Copy,
-	Stretch,       // the upscaler's picture is smaller than the game's output
-	TimesExposure, // the upscaler was given the colours before the TAA's exposure
-	Expand,        // it was given compressed colours
+	Stretch,              // the upscaler's picture is smaller than the game's output
+	TimesExposure,        // the upscaler was given the colours before the TAA's exposure; alpha 1, as such a TAA writes it
+	StretchTimesExposure, // both
+	Expand,               // it was given compressed colours
 };
 // Its picture into the game's output, and into the history of the game's TAA when the frame has one: work for behind the gate, that the GPU
-// skips unless the upscaler has answered. `plain_if_failed`: when it has not, the scene is scaled instead (otherwise the output keeps what
-// the game's own pass wrote, or the last frame).
+// skips unless the upscaler has answered. `plain_if_failed`: when it has not, the scene is scaled instead, with the exposure where the
+// picture would have got it (otherwise the output keeps what the game's own pass wrote, or the last frame).
 void EmitOutput(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const UpscalerImages& from, OutputWay way, bool plain_if_failed);
 
 // The top left `used` of an image stretched onto the top left `size` of `output`; alone, the way without an upscaler. (`s4` only goes into the
