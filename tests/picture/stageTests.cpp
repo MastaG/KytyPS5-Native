@@ -386,6 +386,16 @@ PICTURE_TEST(StageOtherChoices) {
 	CHECK(w.Is(State::Refused, Why::Memory));
 }
 
+PICTURE_TEST(StageKeepsTheGuidesForAnotherCadence) { // and does not ask for their memory a second time
+	World w;
+	w.free = World::NeedOf(kFsr3Dynamic) + Memory::kKeepMiB;
+	w.Choose(kFsr3);
+	w.Look(2);
+	w.Choose(kFsr3Dynamic);
+	w.Look(3);
+	CHECK(w.Is(State::Running) && w.starts == 2 && w.kfd.created == 1 && w.notices == 0);
+}
+
 PICTURE_TEST(StageChoiceDuringAnAnswer) { // the answer is about the choice it was asked for
 	World w;
 	w.meanwhile = [](World& o) { o.Choose({}); };
