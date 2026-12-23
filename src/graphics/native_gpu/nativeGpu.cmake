@@ -291,6 +291,7 @@ list(APPEND picture_tests_src
 )
 # Of the folders that need more, the files that do not.
 list(APPEND picture_tests_src
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/cadenceSwitches.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/fsr3Settings.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/dumpFormat.cpp"
 )

@@ -25,6 +25,11 @@ bool Is(Environment env, const char* name, const char* value) {
 	return v != nullptr && std::strcmp(v, value) == 0;
 }
 
+bool OnUnlessNot1(Environment env, const char* name) { // (anything but 1 turns it off)
+	const char* v = Set(env, name);
+	return v == nullptr || v[0] == '1';
+}
+
 bool Readable(const std::string& path) {
 	return ::access(path.c_str(), R_OK) == 0;
 }
@@ -69,6 +74,41 @@ bool Paced() {
 	return PaceMode() != 0;
 }
 
+bool PaceLeadFrom(Environment env) {
+	return OnUnlessNot1(env, "KYTY_MAKO_FG_PACE_LEAD");
+}
+
+bool DrawAheadFrom(Environment env) {
+	return OnUnlessNot1(env, "KYTY_MAKO_FG_DRAW_AHEAD");
+}
+
+bool PaceLead() {
+	static const bool on = [] {
+		const bool lead = PaceLeadFrom(Process);
+		if (lead && Selected()) {
+			std::fprintf(stderr, "[MAKO FG] pacing: real frame asked for early by its measured lateness (KYTY_MAKO_FG_PACE_LEAD; 0 turns it off)\n");
+		}
+		return lead;
+	}();
+	return on;
+}
+
+bool DrawAhead() {
+	static const bool on = [] {
+		const bool ahead = DrawAheadFrom(Process);
+		if (ahead && Selected()) {
+			std::fprintf(stderr, "[MAKO FG] pacing: real frame's swapchain image drawn ahead (KYTY_MAKO_FG_DRAW_AHEAD; 0 turns it off)\n");
+		}
+		return ahead;
+	}();
+	return on;
+}
+
+std::string PaceLogFile() {
+	const char* path = Set(Process, "KYTY_MAKO_FG_PACE_LOG");
+	return path != nullptr ? path : "";
+}
+
 Picture::FrameGen::Mako::ProgramSettings ProgramSettingsFrom(Environment env) {
 	Picture::FrameGen::Mako::ProgramSettings s;
 	s.host_named = Set(env, "KYTY_MAKO_FG_HOST") != nullptr;
@@ -86,8 +126,7 @@ Picture::FrameGen::Mako::ProgramSettings ProgramSettingsFrom(Environment env) {
 
 Picture::FrameGen::Mako::HudSettings HudSettingsFrom(Environment env) {
 	Picture::FrameGen::Mako::HudSettings s;
-	const char*                 mask = Set(env, "KYTY_MAKO_FG_HUD_MASK");
-	s.on                             = mask == nullptr || mask[0] == '1';
+	s.on = OnUnlessNot1(env, "KYTY_MAKO_FG_HUD_MASK");
 	if (const char* v = Set(env, "KYTY_MAKO_FG_HUD_DIFF")) {
 		float lo = 0, hi = 0, bit = 0;
 		if (std::sscanf(v, "%f,%f,%f", &lo, &hi, &bit) == 3 && lo >= 0 && hi > lo && bit > 0) {
