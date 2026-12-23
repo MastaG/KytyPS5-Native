@@ -272,3 +272,14 @@ PICTURE_TEST(EmitTables) {
 		}
 	}
 }
+
+// (as the emulator wrote them before: SET_SH_REG for graphics, from SPI_SHADER_USER_DATA_PS_0 on)
+PICTURE_TEST(EmitPixelUserData) {
+	Words          words {1u};
+	const uint32_t two[] = {0xaaaa, 0xbbbb}, eight[] = {1, 2, 3, 4, 5, 6, 7, 8};
+	SetPixelUserData(words, 0, two);
+	CHECK((words == Words {1u, 0xc0027600, 0x00c, 0xaaaa, 0xbbbb}));
+	words.clear();
+	SetPixelUserData(words, 8, eight);
+	CHECK((words == Words {0xc0087600, 0x014, 1, 2, 3, 4, 5, 6, 7, 8}));
+}

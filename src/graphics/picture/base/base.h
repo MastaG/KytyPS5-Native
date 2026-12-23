@@ -1,5 +1,6 @@
 // What every part of the picture path stands on: the log line, the clock, sizes. No part of it knows a game, a file or a setting.
 #pragma once
+#include <atomic>
 #include <cstdint>
 
 namespace Picture {
@@ -16,6 +17,17 @@ void LogJson(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void LogSetFile(const char* path);
 using LogSink = void (*)(const char* line);
 void LogSetSink(LogSink sink); // tests: every line goes there alone; null: stderr and file again
+
+// For a line that could come with every frame: true for the first `most` who ask. Any thread.
+class FirstFew {
+public:
+	constexpr explicit FirstFew(unsigned most): most_(most) {}
+	bool operator()() { return asked_.fetch_add(1, std::memory_order_relaxed) < most_; }
+
+private:
+	const unsigned        most_;
+	std::atomic<unsigned> asked_ {0};
+};
 
 double MonoSec();             // CLOCK_MONOTONIC, in seconds
 float  HalfToFloat(uint16_t); // IEEE half; every NaN becomes a quiet one
