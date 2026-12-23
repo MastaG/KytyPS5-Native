@@ -158,9 +158,6 @@ int FgBufferFd(uint64_t*, uint64_t*) {
 	return -1;
 }
 void FgNoteFlip(int) {}
-uint64_t FgFlipBoundary(int) {
-	return 0;
-}
 int  RenderSizeRestart() {
 	return 0;
 }
@@ -206,9 +203,6 @@ uint32_t PassthroughHookMask() {
 void PassthroughDepthNote(bool, uint64_t, const uint32_t*, const uint32_t*) {}
 uint32_t PassthroughHookShader(uint64_t) {
 	return 0;
-}
-bool PassthroughHookDisplay(uint64_t) {
-	return false;
 }
 uint32_t PassthroughHookDisplayBits(const uint64_t*) {
 	return 0;

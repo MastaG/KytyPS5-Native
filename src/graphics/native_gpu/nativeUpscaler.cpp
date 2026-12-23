@@ -2536,10 +2536,10 @@ void FgNoteFlip(int index) {
 	g_fg_stage.FlipPassed();
 	g_flip_boundary[static_cast<unsigned>(index) & 15u].store(g_last_boundary.load(std::memory_order_acquire), std::memory_order_release);
 }
-uint64_t FgFlipBoundary(int index) {
+namespace {
+uint64_t FgFlipBoundary(int index) { // (0: none known)
 	return index >= 0 ? g_flip_boundary[static_cast<unsigned>(index) & 15u].load(std::memory_order_acquire) : 0;
 }
-namespace {
 // Per display buffer, the boundaries of the last frames drawn into it (translation order, newest last).
 struct FgDisplayRecord {
 	uint64_t addr = 0;
@@ -2614,9 +2614,6 @@ uint32_t PassthroughHookShader(uint64_t addr) {
 		case Cut::OnceEach: return kPtShaderHl;
 	}
 	return kPtShaderNone;
-}
-bool PassthroughHookDisplay(uint64_t base) {
-	return DisplayBufferAt(base) != 0;
 }
 uint32_t PassthroughHookDisplayBits(const uint64_t* cb) {
 	uint64_t lo[16], hi[16];

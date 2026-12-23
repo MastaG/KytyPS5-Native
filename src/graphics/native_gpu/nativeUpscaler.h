@@ -254,14 +254,12 @@ void PssrObserveDispatch(uint64_t shader, uint64_t table);
 void NoteKeepTaaShader(uint64_t shader, bool dispatch);
 // Presenter thread: the guide buffer while there is one (a new DMA-BUF fd the caller owns), else -1. `generation`: which one; they come and go.
 int  FgBufferFd(uint64_t* size, uint64_t* generation);
-// Presenter, at a flip: the set of boundary `want` (the boundary that flip follows, FgFlipBoundary), held until
+// Presenter, at a flip: the set of boundary `want` (whose picture that flip shows, FgFlipGuides), held until
 // FgRelease; older ones are dropped. `want` 0 (unknown): the newest complete set newer than `after`; kNoGuides: none.
 bool FgTake(uint64_t after, FgFrame* out, uint64_t want = 0);
 // The label tracker, at a flip of display buffer `index`, in GPU order: the last boundary before it is that flip's
 // frame's (the title may already be a frame further on the GPU when the presenter shows the flip).
 void     FgNoteFlip(int index);
-// VideoOut, as it copies display buffer `index` for a flip: that flip's boundary (0: none known).
-uint64_t FgFlipBoundary(int index);
 // A title with render presets gets its render size at start: the preset's when it starts with HLX, its own native
 // one with the game's upscaler. 1: started at a preset's size, the game's upscaler is chosen now; 2: started at the
 // native size, HLX is chosen now; 0: the size matches the choice. (Menu: a restart applies it.)
@@ -276,7 +274,7 @@ bool FgWatchDisplay();
 // emitted guides drew that buffer.
 bool FgNoteDisplayWrite(uint64_t target); // (true: `target` is in a display buffer)
 // VideoOut, at a flip of the buffer at `buffer` (index `index`): the guides of the frame whose image it holds,
-// else FgFlipBoundary(index). (KYTY_FRAME_LEDGER=2: this and FgFlipBoundary only go to the log, the ledger decides.)
+// else the boundary that FgNoteFlip has noted for that flip. (KYTY_FRAME_LEDGER=2: this only goes to the log, the ledger decides.)
 uint64_t FgFlipGuides(uint64_t buffer, int index);
 void FgRelease(int set);
 // KYTY_NATIVE_GPU_PASSTHROUGH: a command buffer runs as the game wrote it and is only scanned, and the scan takes out what the functions above
@@ -291,9 +289,7 @@ void PassthroughDepthNote(bool dispatch, uint64_t shader, const uint32_t* ctx, c
 // frame and once a display buffer.
 enum : uint32_t { kPtShaderNone = 0u, kPtShaderCut = 1u, kPtShaderOnce = 2u, kPtShaderOnceB = 3u, kPtShaderHl = 4u };
 uint32_t PassthroughHookShader(uint64_t addr);
-// A colour target in a registered display buffer.
-bool PassthroughHookDisplay(uint64_t base);
-// The same for the eight colour targets of a draw at once (bit i: cb[i]), reading the display table once.
+// Which of a draw's eight colour targets lie in a registered display buffer (bit i: cb[i]).
 uint32_t PassthroughHookDisplayBits(const uint64_t* cb);
 // Whether FgNoteDisplayWrite recorded a frame for a display buffer on this thread since the last call (clears it).
 bool FgDisplayRecorded();
