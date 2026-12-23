@@ -166,5 +166,12 @@ void FreeImported(std::span<const uint64_t> handles) {
 	}
 }
 
+int WriterFence(int dma_buf) {
+	dma_buf_export_sync_file ask {};
+	ask.flags = DMA_BUF_SYNC_READ;
+	ask.fd    = -1;
+	return ioctl(dma_buf, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &ask) == 0 ? ask.fd : -1;
+}
+
 } // namespace Picture::Gpu
 #endif

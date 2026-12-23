@@ -1,0 +1,314 @@
+#include "graphics/picture/upscale/frameWorker.h"
+#include "picture/check.h"
+#include "picture/fakeSession.h"
+
+#include <cerrno>
+#include <functional>
+
+using namespace PictureTests;
+using Picture::Gpu::SetId;
+
+namespace {
+constexpr std::chrono::milliseconds kNow {0};
+
+// The worker with everything round it, turned by hand: what the hooks see comes to Notes.
+struct Desk {
+	Desk(const Pipelining& pipelining = {}): f(External(), pipelining), worker(f.session, f.page, Hooks(), pipelining, false) {
+		One() = this;
+		CHECK(f.Start());
+		Notes::The().Take();
+	}
+	~Desk() { One() = nullptr; }
+	static HelperPaths External() {
+		HelperPaths p;
+		p.external_socket = SocketPath();
+		return p;
+	}
+	static Desk*& One() {
+		static Desk* one = nullptr;
+		return one;
+	}
+	static FrameWorker::Hooks Hooks() {
+		return {.between_frames     = [] { One()->f.session.StopWhenDrained([] { return One()->worker.OwesNothing(); }); },
+		        .way                = [] { return One()->way; },
+		        .complete           = [](FrameNumbers& n) { n.sharpness = One()->sharpness; },
+		        .inputs_done        = [](const OwedFrame& o, bool reached) { Notes::Add((reached ? "inputs " : "no inputs ") + std::to_string(o.id)); },
+		        .served             = [](const OwedFrame& o, const FrameAnswer& a) { Notes::Add("served " + std::to_string(o.id) + " " + Name(a.end)); },
+		        .wake_held          = [] { One()->Opened(); },
+		        .writer_fence       = [](int) { return dup(One()->fence); },
+		        .graphics_waits_for = [](int) { Notes::Add("ring waits"); return One()->ring_waits; }};
+	}
+	// A gate has opened: its flags have to be there already.
+	void Opened() {
+		for (uint32_t slot = 0; slot < Picture::Gpu::kSlots; slot++) {
+			const uint32_t id = worker.GateWords()[slot];
+			if (id == seen[slot]) continue;
+			seen[slot]         = id;
+			const uint32_t yes = *f.page.Table(SetId::Flags, slot), no = *f.page.Table(SetId::FailFlags, slot);
+			CHECK(yes + no == 1 && id % Picture::Gpu::kSlots == slot);
+			Notes::Add("gate " + std::to_string(id) + (yes != 0 ? " picture" : " none"));
+			return;
+		}
+		Notes::Add("gate again");
+	}
+	void Owe(uint64_t id, const std::function<void(OwedFrame&)>& how = [](OwedFrame&) {}) {
+		auto o = std::make_shared<OwedFrame>();
+		o->id  = id;
+		how(*o);
+		worker.Owe(o);
+	}
+	void Do() { // all that is queued
+		for (int i = 0; i < 8; i++) worker.Turn(kNow);
+	}
+	// Frame `id` from its commands to its picture.
+	void Play(uint64_t id) {
+		Owe(id);
+		f.server->Note(id, 2);
+		f.server->Done(id);
+		worker.InputsDone(id, true);
+		Do();
+		f.server->TakeAll();
+	}
+	// The flags as the last opening left them.
+	[[nodiscard]] bool Picture(uint64_t id) const { return *f.page.Table(SetId::Flags, static_cast<uint32_t>(id % Picture::Gpu::kSlots)) != 0; }
+
+	FakeSession f;
+	FrameWorker worker;
+	Way         way        = Way::Upscale;
+	float       sharpness  = 0;
+	int         fence      = -1;
+	bool        ring_waits = true;
+	uint32_t    seen[Picture::Gpu::kSlots] {};
+};
+struct Pipe { // its read end is a fence: signalled once something was written
+	Pipe() { CHECK(pipe(ends) == 0); }
+	~Pipe() {
+		close(ends[0]);
+		close(ends[1]);
+	}
+	void Signal() const { CHECK(write(ends[1], "", 1) == 1); }
+	int  ends[2];
+};
+constexpr Pipelining kAll {.prerecord = true, .early_start = true, .early_release = true};
+} // namespace
+
+PICTURE_TEST(WorkerServes) {
+	Desk d;
+	d.sharpness = 0.5f;
+	d.Owe(1, [](OwedFrame& o) { o.numbers.render = {1280, 720}; });
+	CHECK(d.worker.Find(1) != nullptr && !d.worker.OwesNothing() && d.worker.Find(2) == nullptr);
+	d.Do();
+	CHECK(Notes::The().Take().empty()); // its inputs are not there
+	g_now += 5; // (what follows counts as a use of the images)
+	d.f.server->Done(1, 0, 2.5f);
+	d.worker.InputsDone(1, true);
+	d.worker.InputsDone(1, true); // (nothing is owed for it by then)
+	d.Do();
+	CHECK(Notes::The().Take() == "inputs 1, hlx_first_frame, hlx, gate 1 picture, served 1 ok");
+	CHECK(g_last_line == "{\"event\":\"hlx\",\"invocation\":1,\"ok\":1,\"frames\":1,\"failures\":0,\"roundtrip_ms_mean\":0.000,\"roundtrip_ms_max\":0.000,"
+	                     "\"gpu_ms_total_mean\":3.500,\"gpu_ms_hlx_mean\":2.500,\"render\":[1280,720],\"output\":[0,0]}");
+	const auto sent = d.f.server->Take<Wire::WireFrame>();
+	CHECK(sent.id == 1 && sent.rw == 1280 && sent.sharpness == 0.5f && sent.backend == Wire::kBackendHlxFsr4);
+	CHECK(d.worker.OwesNothing() && d.f.session.Now().proven && d.f.session.LastUse() == g_now);
+	d.Play(65); // the same slot, one round later
+	CHECK(Notes::The().Take() == "inputs 65, hlx_pipelining_ready, gate 65 picture, served 65 ok" && d.worker.GateWords()[1] == 65);
+}
+
+// However a frame ends, its gate opens, once, and says whether there is a picture.
+PICTURE_TEST(WorkerOpensEveryGateOnce) {
+	Desk d;
+	d.Play(1);
+	Notes::The().Take();
+	d.Owe(2);
+	d.worker.InputsDone(2, false); // never reached
+	d.Do();
+	CHECK(Notes::The().Take() == "no inputs 2, fallback, gate 2 none" && g_last_line == "{\"event\":\"fallback\",\"invocation\":2,\"why\":\"boundary_not_reached\"}");
+	d.Owe(3);
+	d.way = Way::Copy;
+	d.worker.InputsDone(3, true);
+	d.Do();
+	CHECK(Notes::The().Take() == "inputs 3, gate 3 picture");
+	d.Owe(4);
+	d.way = Way::None; // the player went back to the game's own upscaler
+	d.worker.InputsDone(4, true);
+	d.Do();
+	CHECK(Notes::The().Take() == "inputs 4, gate 4 none");
+	d.Owe(5, [](OwedFrame& o) { o.gated = false; });
+	CHECK(d.worker.OwesNothing()); // only its inputs are waited for
+	d.worker.InputsDone(5, true);
+	d.Do();
+	CHECK(Notes::The().Take() == "inputs 5");
+	d.way = Way::Upscale;
+	d.Owe(6);
+	d.f.server->Done(6, -1);
+	d.worker.InputsDone(6, true);
+	d.Do();
+	CHECK(Notes::The().Take() == "inputs 6, hlx, hlx_failed, gate 6 none, served 6 status");
+	CHECK(g_last_line.starts_with("{\"event\":\"hlx_failed\",\"invocation\":6,\"available_mib\":") &&
+	      g_last_line.ends_with(",\"why\":\"status\",\"errno\":0,\"status\":-1,\"reply_id\":6,\"waited_ms\":0.0,\"limit_ms\":500}"));
+	CHECK(d.f.session.Now().failed == FailedAt::Frame && !d.f.session.Running());
+	// The frames let in before that are still served, until the stop: then the server is gone.
+	d.Owe(7);
+	d.f.server->Done(7);
+	d.worker.InputsDone(7, true);
+	d.Do();
+	CHECK(Notes::The().Take() == "inputs 7, gate 7 picture, served 7 ok");
+}
+
+PICTURE_TEST(WorkerStopsWhenNothingIsOwed) {
+	Desk d;
+	d.Play(1);
+	d.Owe(2, [](OwedFrame& o) { o.late_reader = true; });
+	CHECK(d.worker.SlotRead(66) && !d.worker.SlotRead(67) && d.worker.Reads(2) && !d.worker.Reads(66));
+	d.f.session.AskStop();
+	Notes::The().Take();
+	g_now += 10;
+	d.Do();
+	CHECK(d.f.session.Now().phase == Phase::Draining);
+	d.f.server->Done(2);
+	d.worker.InputsDone(2, true);
+	d.Do();
+	g_now += 10;
+	d.Do();
+	CHECK(d.f.session.Now().phase == Phase::Draining && !d.worker.OwesNothing()); // its output is still read
+	d.worker.ReaderPassed(66, true); // another's
+	d.worker.ReaderPassed(2, false); // given up: it may still be read
+	CHECK(d.worker.SlotRead(2));
+	d.worker.ReaderPassed(2, true);
+	CHECK(!d.worker.SlotRead(2) && d.worker.OwesNothing());
+	d.Do();
+	CHECK(d.f.session.Now().phase == Phase::Off);
+	CHECK(Notes::The().Take() == "inputs 2, gate 2 picture, served 2 ok, unmap 6, images gone, join, hlx_stopped");
+}
+
+// The server records the next frame while the GPU is still at it.
+PICTURE_TEST(WorkerPrerecords) {
+	Desk d({.prerecord = true});
+	d.Owe(1);
+	d.Do();
+	CHECK(d.f.server->Nothing()); // not before it said that it can
+	d.f.server->Note(1);
+	d.f.server->Done(1);
+	d.worker.InputsDone(1, true);
+	d.Do();
+	CHECK(g_last_line.starts_with("{\"event\":\"hlx\"") && Notes::The().Count("hlx_pipelining_ready") == 1);
+	(void)d.f.server->Take<Wire::WireFrame>();
+
+	d.sharpness = 0.25f;
+	d.Owe(2);
+	d.Owe(3); // behind it: its job would go ahead of frame 2's
+	d.Owe(4, [](OwedFrame& o) { o.gated = false; });
+	d.Do();
+	const auto recorded = d.f.server->Take<Wire::WireFrame>();
+	CHECK(recorded.magic == Wire::kPrepMagic && recorded.id == 2 && recorded.sharpness == 0.25f && d.f.server->Nothing());
+	d.f.server->Done(2);
+	d.worker.InputsDone(2, true);
+	d.Do();
+	CHECK(d.f.server->Take<Wire::WireGo>().id == 2);
+	d.f.server->Done(3);
+	d.worker.InputsDone(3, true);
+	d.Do();
+	CHECK(d.f.server->Take<Wire::WireFrame>().magic == Wire::kFrameMagic);
+
+	d.Owe(5, [](OwedFrame& o) { o.pipelining = false; });
+	d.Do();
+	CHECK(d.f.server->Nothing());
+	d.worker.InputsDone(5, false);
+	d.Owe(6);
+	d.Do();
+	(void)d.f.server->Take<Wire::WireFrame>();
+	d.worker.InputsDone(6, false); // recorded, and then never reached
+	d.Do();
+	CHECK(d.f.server->Take<Wire::WireGo>().cancel == 1);
+
+	d.Owe(7, [](OwedFrame& o) { o.pipelining = false; });
+	d.Owe(8); // an older one is still owed, though not recorded
+	d.Do();
+	CHECK(d.f.server->Nothing());
+}
+
+// The work behind the gate is with the kernel before the server is done: the ring waits for the image's own fence.
+PICTURE_TEST(WorkerReleasesEarly) {
+	Desk       d(kAll);
+	const Pipe job, commands;
+	d.fence = job.ends[0];
+	d.Owe(1);
+	d.f.server->Note(1, 2);
+	d.f.server->Done(1);
+	d.worker.InputsDone(1, true);
+	d.Do();
+	CHECK(Notes::The().Take() == "inputs 1, hlx_pipelining_ready, ring waits, gate 1 picture, hlx_early_release, hlx_first_frame, hlx, served 1 ok");
+	(void)d.f.server->Take<Wire::WireFrame>();
+
+	// At the start of its job already, when the game's commands are submitted.
+	d.Owe(2);
+	d.Do();
+	(void)d.f.server->Take<Wire::WireFrame>();
+	d.f.server->Note(2, 2);
+	d.worker.Submitted(2, Picture::OwnedFd(dup(commands.ends[0])));
+	d.Do();
+	OwnedFd fence;
+	CHECK(d.f.server->Take<Wire::WireGo>(&fence).magic == Wire::kGoFenceMagic && fence);
+	CHECK(Notes::The().Take() == "ring waits, gate 2 picture, hlx_early_release, hlx_early_start");
+	CHECK(!d.worker.OwesNothing()); // the server still works on it
+	d.f.server->Done(2, -1); // and fails: nothing to be done about it, the gate is open
+	d.worker.InputsDone(2, true);
+	d.Do();
+	CHECK(Notes::The().Take() == "inputs 2, hlx, hlx_failed, hlx_early_release_failed_frame, served 2 status" && d.Picture(2));
+}
+
+PICTURE_TEST(WorkerEarlyReleaseNotPossible) {
+	const Pipe job, signalled;
+	signalled.Signal();
+	const auto first = [](Desk& d) {
+		d.Owe(1, [](OwedFrame&) {});
+		d.f.server->Note(1);
+		d.f.server->Done(1);
+		d.worker.InputsDone(1, true);
+		d.Do();
+	};
+	{
+		Desk d({.early_release = true});
+		first(d); // the kernel does not say what is to be waited for
+		CHECK(Notes::The().Take() == "inputs 1, hlx_pipelining_ready, hlx_early_release_off, hlx_first_frame, hlx, gate 1 picture, served 1 ok");
+		d.fence = job.ends[0];
+		d.Play(2); // off for good
+		CHECK(Notes::The().Take() == "inputs 2, gate 2 picture, served 2 ok");
+	}
+	{
+		Desk d({.early_release = true});
+		d.fence      = job.ends[0];
+		d.ring_waits = false;
+		first(d);
+		CHECK(Notes::The().Take() == "inputs 1, hlx_pipelining_ready, ring waits, hlx_early_release_off, hlx_first_frame, hlx, gate 1 picture, served 1 ok");
+	}
+	{
+		Desk d({.early_release = true});
+		d.fence = job.ends[0];
+		for (const uint64_t id: {1u, 2u}) { // on a compute ring there is no such wait; said once
+			d.Owe(id, [](OwedFrame& o) { o.compute_ring = true; });
+			d.f.server->Note(id);
+			d.f.server->Done(id);
+			d.worker.InputsDone(id, true);
+		}
+		d.Do();
+		CHECK(Notes::The().Count("hlx_early_release_skipped") == 1 && Notes::The().Count("ring waits") == 0 && Notes::The().Count("gate 2 picture") == 1);
+	}
+	{
+		Desk d({.early_release = true});
+		d.fence = signalled.ends[0]; // the job is not on the image: after eight of them it is given up
+		for (uint64_t id = 1; id <= 7; id++) d.Play(id);
+		CHECK(Notes::The().Count("hlx_early_release_off") == 0);
+		d.Play(8);
+		CHECK(Notes::The().Count("hlx_early_release_off") == 1 && Notes::The().Count("ring waits") == 0);
+	}
+	static_assert(!EarlyReleaseHopeless(7, 7) && EarlyReleaseHopeless(8, 31) && !EarlyReleaseHopeless(8, 32));
+}
+
+PICTURE_TEST(WorkerRoundTripLines) {
+	Desk d;
+	for (uint64_t id = 1; id <= 300; id++) d.Play(id);
+	CHECK(Notes::The().Count("hlx") == 1); // the first frame's
+	d.Play(301);
+	CHECK(Notes::The().Count("hlx") == 2 && g_last_line.find("\"invocation\":301,\"ok\":1,\"frames\":300,\"failures\":0,") != std::string::npos);
+}
