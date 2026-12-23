@@ -60,7 +60,9 @@ Wire::WireFrame Encode(uint64_t id, const FrameNumbers& numbers, Kind kind, uint
 // Made and laid out on the start's thread, the frame worker's from then on: one thread at a time.
 class HelperLink {
 public:
-	// The trial builds the network and its pipelines: seconds. A frame that takes longer than kFrameMs keeps the game's picture.
+	// The trial builds the network and its pipelines: seconds. A frame that takes longer than kFrameMs keeps the game's picture, and ends the run. That is right for
+	// one that is late for lack of memory too: the kernel has taken the server's pages, every further frame would hold the game's GPU at its gate as long again, and
+	// what the end brings back is what the game asks for (PPSA03671, a load: 36 MiB available, 351 came back). It starts again by itself (memory/returnRule.h).
 	static constexpr int kTrialMs = 15000, kFrameMs = 500;
 
 	HelperLink(OwnedFd socket, Kind kind): socket_(std::move(socket)), kind_(kind) {} // the server ends when this closes the socket

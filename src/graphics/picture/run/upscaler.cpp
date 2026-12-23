@@ -401,6 +401,7 @@ bool Upscaler::Look() {
 // Too little is left for it: it gives its memory back. The game's own upscaler takes over, or plain scaling where that has no memory.
 void Upscaler::LookAtTheRun(const Upscale::Machine& run) {
 	const auto now = Memory::ReadSystemMemory(true);
+	if (Memory::Pressure::BelowMargin(now.available)) session_.NoteShort();
 	if (run.phase == Upscale::Phase::Starting) return; // (it is not interrupted)
 	if (run.phase == Upscale::Phase::Running) watched_.back.Runs();
 	const bool frames = guides_.Stage().Holds();

@@ -37,6 +37,8 @@ struct Server {
 	std::atomic<bool>            there {false};      // false: no server comes up
 	std::atomic<int32_t>         trial_status {0};
 	std::atomic<bool>            holds_trial {false}; // it works on the trial until this is false
+	std::atomic<bool>            late {false};        // it answers none of the game's frames: its memory is gone
+	std::atomic<bool>            dies {false};        // at the game's next frame, and what it took is back before Kyty knows
 	std::atomic<long>            takes {0}, holds {0}; // MiB: from the layout to its end, and now
 	std::atomic<long>            swapped {0};          // of that, as with a helper
 	std::atomic<int>             started {0}, ended {0};
@@ -87,6 +89,11 @@ inline void Serve(Picture::OwnedFd socket) {
 				g_server.frames.push_back(f);
 			}
 			while (f.id == 0 && g_server.holds_trial) usleep(1000);
+			if (f.id != 0 && g_server.late) continue;
+			if (f.id != 0 && g_server.dies) {
+				g_server.holds = 0;
+				break;
+			}
 			const Wire::WireDone done {Wire::kDoneMagic, f.id == 0 ? g_server.trial_status.load() : 0, f.id, 3, 2, 1, 0};
 			if (send(socket.Get(), &done, sizeof(done), MSG_NOSIGNAL) < 0 || done.status != 0) break;
 		}

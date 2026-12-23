@@ -14,6 +14,7 @@
 
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/memory/keptForGpu.h"
+#include "graphics/picture/memory/pressure.h"
 #include "graphics/picture/memory/systemMemory.h"
 
 namespace Picture::Upscale {
@@ -294,9 +295,11 @@ void FrameWorker::Serve(Owed& owed, HelperLink* link) {
 	if (ok) {
 		session_.FrameOk();
 	} else {
+		const long available = Memory::AvailableMiB();
+		if (Memory::Pressure::BelowMargin(available)) session_.NoteShort();
 		LogJson("{\"event\":\"hlx_failed\",\"invocation\":%llu,\"available_mib\":%ld,\"why\":\"%s\",\"errno\":%d,\"status\":%d,\"reply_id\":%llu,"
 		        "\"waited_ms\":%.1f,\"limit_ms\":%d}",
-		        id, Memory::AvailableMiB(), Name(a.end), a.err, a.status, Printed(a.reply_id), a.waited_ms, a.limit_ms);
+		        id, available, Name(a.end), a.err, a.status, Printed(a.reply_id), a.waited_ms, a.limit_ms);
 		session_.FrameFailed(a.NoRoom());
 	}
 	if (owed.opened && !ok) early_.Failed(frame.id);

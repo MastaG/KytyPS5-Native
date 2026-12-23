@@ -88,8 +88,8 @@ void Session::FrameOk() {
 }
 
 void Session::FrameFailed(bool no_room) {
-	(void)Tell(Event::FrameFailed);
-	if (no_room) RefuseForMemory();
+	const bool ends_it = Tell(Event::FrameFailed) == Act::CloseAdmission; // (not one more of a run that is over)
+	if (no_room || (ends_it && ShortLately())) RefuseForMemory();
 	served_.store(0);
 }
 
@@ -118,6 +118,7 @@ struct Session::Attempt {
 	int64_t   helper_start = 0; // time() just before; 0: not started here
 	HelperEnd end;              // when the helper has ended before it took the connection
 	int       ends_ms = 0;      // what a server that took the connection gets to end by itself
+	bool      reached = false;  // there was a server, or a helper that has ended before
 
 	void Failed(const char* why, int err) const {
 		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"%s\",\"errno\":%d,\"exited\":%d,\"exit_code\":%d,\"signal\":%d,\"ms\":%.0f}", why, err,
@@ -136,6 +137,7 @@ std::optional<SharedImages::Textures> Session::Connect(const StartPlan& plan) {
 
 std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan, Attempt& a) {
 	OwnedFd socket = Reach(a);
+	a.reached      = socket || a.end.known;
 	if (!socket) return std::nullopt;
 	link_                 = std::make_unique<HelperLink>(std::move(socket), a.kind);
 	const uint32_t   flags = plan.create_flags();
@@ -215,6 +217,7 @@ OwnedFd Session::Reach(Attempt& a) {
 
 // Leaves nothing of a start that failed; of the images there is nothing (SharedImages::Import, or TryConnect).
 void Session::Abandon(const Attempt& a) {
+	if (a.reached && ShortLately()) RefuseForMemory(); // (what is missing or cannot be started has nothing to do with memory)
 	link_.reset();
 	built_for_.store(0);
 	if (Of(a.kind).server == Server::Here) (void)parts_.fsr31_join(kEndSec);
@@ -273,6 +276,7 @@ void Session::Build(const FrameNumbers& numbers) {
 	int        ends_ms = 0; // (a stop gives it as long as it can take)
 	const bool done    = TryOut(numbers, trial_ms_, "hlx_build_failed", &ends_ms);
 	if (done) parts_.network_new();
+	if (!done && ShortLately()) RefuseForMemory();
 	at_work_.store(false, std::memory_order_release); // (before the word that lets the worker, and the frames, go on)
 	(void)Tell(done ? Event::BuildDone : Event::BuildFailed);
 }
