@@ -77,7 +77,7 @@ private:
 	[[nodiscard]] uint64_t Counted(Counter c) const { return counters_[static_cast<size_t>(c)].load(std::memory_order_relaxed); }
 	void                   LogCounters();
 
-	Role                                  Classify(uint64_t shader, uint64_t hash) const;
+	Role                                  Classify(uint64_t shader, uint64_t hash, LogLater& say) const;
 	std::optional<Run>                    RunOfDraw(const Pass& reader);
 	std::optional<Resource>               Converted(const Pass&);
 	[[nodiscard]] const Gpu::Path&        OutputPath() const;

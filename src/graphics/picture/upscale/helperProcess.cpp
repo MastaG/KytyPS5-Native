@@ -188,11 +188,12 @@ void AwaitHelperGone(const std::string& socket, double until) {
 TierNote::TierNote(const HelperPaths& paths): log_(paths.home ? *paths.home + kFsr4Log : std::string()) {}
 
 void TierNote::Started(int64_t process_start, double now) {
+	LogLater        say;
 	std::lock_guard lock(mutex_);
 	note_.clear();
 	process_start_ = process_start;
 	reads_left_    = log_.empty() ? 0 : kTierReads;
-	if (reads_left_ > 0) Read(now);
+	if (reads_left_ > 0) Read(now, say);
 }
 
 void TierNote::Stopped() {
@@ -202,13 +203,14 @@ void TierNote::Stopped() {
 }
 
 std::string TierNote::Note(double now) {
+	LogLater        say;
 	std::lock_guard lock(mutex_);
-	if (reads_left_ > 0 && now >= next_read_) Read(now);
+	if (reads_left_ > 0 && now >= next_read_) Read(now, say);
 	return note_;
 }
 
 // Holds mutex_.
-void TierNote::Read(double now) {
+void TierNote::Read(double now, LogLater& say) {
 	reads_left_--;
 	next_read_ = now + kTierReadEverySec;
 	struct stat file {};
@@ -222,7 +224,7 @@ void TierNote::Read(double now) {
 		set += std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-' || c == '_' || c == '.' ? c : '?';
 	}
 	for (const int tier: facts.skipped) skipped += (skipped.empty() ? "" : ",") + std::to_string(tier);
-	LogJson("{\"event\":\"hlx_tier\",\"tier\":%d,\"set\":\"%s\",\"skip_list\":[%s]}", facts.active_tier, set.c_str(), skipped.c_str());
+	say("{\"event\":\"hlx_tier\",\"tier\":%d,\"set\":\"%s\",\"skip_list\":[%s]}", facts.active_tier, set.c_str(), skipped.c_str());
 }
 
 } // namespace Picture::Upscale

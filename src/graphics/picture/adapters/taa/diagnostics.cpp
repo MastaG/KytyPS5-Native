@@ -135,8 +135,10 @@ void Diagnostics::FindImage(const Pass& pass) {
 	const auto check = [&](const Gpu::Path& path, int slot) {
 		Gpu::Texture t;
 		if (!ud.Read(path, t.fields, sizeof(t.fields)) || t.Base40() != options_.find_image) return;
-		std::lock_guard lock(mutex_);
-		if (!found_.emplace(pass.shader, slot).second || found_.size() > 512) return;
+		{
+			std::lock_guard lock(mutex_);
+			if (found_.size() >= 512 || !found_.emplace(pass.shader, slot).second) return;
+		}
 		LogJson("{\"event\":\"image_user\",\"shader\":\"0x%llx\",\"hash\":\"0x%016llx\",\"slot\":%d,%s,\"compute_ring\":%d}", Llu(pass.shader),
 		        Llu(Gpu::CodeHash64(pass.shader)), slot, Image(t).c_str(), pass.compute_ring ? 1 : 0);
 	};

@@ -40,4 +40,5 @@ Rules, checked by `picture_rules_tests` (what still breaks them is listed in `te
 6. A decision has a test that needs no GPU, no game and no helper program.
 
 Threads. RECORD translates or scans the game's commands; MARK reports the GPU's end marks; PRESENT shows pictures; each stage has one thread of its own.
-RECORD, MARK and PRESENT never wait, allocate GPU memory, read files or start programs. Nobody calls out of a module while holding its lock.
+RECORD, MARK and PRESENT never wait, allocate GPU memory, read files or start programs. Nobody calls out of a module while holding its lock; a line of the log
+that is made under one is written after it (`LogLater`).

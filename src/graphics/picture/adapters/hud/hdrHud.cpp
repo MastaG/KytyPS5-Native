@@ -100,19 +100,20 @@ const char* HdrHud::WaitsFor(const Target& target, const Gpu::LateBuffer::Use& c
 bool HdrHud::SaveScene(const TitleProfile& title, uint64_t shader, const Target& target, Gpu::Words& out) {
 	const uint64_t frame = images_.sets.Newest();
 	if (target.base == 0 || frame == 0 || hud_passes_.Of(title, shader) != Pass::HudBlend) return false;
+	LogLater        say;
 	std::lock_guard lock(mutex_);
 	if (hud_target_.frame == frame) return false;
 	hud_target_ = {frame, target.base, target.size};
 	if (const char* why = Refuse(target); why != nullptr) {
 		if (target_refused_()) {
-			LogJson("{\"event\":\"hdr_ui_skipped\",\"why\":\"%s\",\"size\":[%u,%u],\"format\":%u,\"dcc\":%u}", why, target.size.w, target.size.h, target.format,
-			        target.dcc ? 1u : 0u);
+			say("{\"event\":\"hdr_ui_skipped\",\"why\":\"%s\",\"size\":[%u,%u],\"format\":%u,\"dcc\":%u}", why, target.size.w, target.size.h, target.format,
+			    target.dcc ? 1u : 0u);
 		}
 		return false;
 	}
 	const auto copy = buffer_.Enter(); // (until the commands are written)
 	if (const char* why = WaitsFor(target, copy); why != nullptr) {
-		if (waits_()) LogJson("{\"event\":\"hdr_ui_waits\",\"boundary\":%llu,\"why\":\"%s\"}", static_cast<unsigned long long>(frame), why);
+		if (waits_()) say("{\"event\":\"hdr_ui_waits\",\"boundary\":%llu,\"why\":\"%s\"}", static_cast<unsigned long long>(frame), why);
 		return false;
 	}
 
@@ -123,9 +124,9 @@ bool HdrHud::SaveScene(const TitleProfile& title, uint64_t shader, const Target&
 	                           .s4 = target.size.w});
 	saved_ = {frame, *scene_};
 	if (saved_log_()) {
-		LogJson("{\"event\":\"hdr_ui_snapshot\",\"boundary\":%llu,\"target\":\"0x%llx\",\"size\":[%u,%u],\"format\":%u,\"snapshot\":\"0x%llx\"}",
-		        static_cast<unsigned long long>(frame), static_cast<unsigned long long>(target.base), target.size.w, target.size.h, target.format,
-		        static_cast<unsigned long long>(CopyVa()));
+		say("{\"event\":\"hdr_ui_snapshot\",\"boundary\":%llu,\"target\":\"0x%llx\",\"size\":[%u,%u],\"format\":%u,\"snapshot\":\"0x%llx\"}",
+		    static_cast<unsigned long long>(frame), static_cast<unsigned long long>(target.base), target.size.w, target.size.h, target.format,
+		    static_cast<unsigned long long>(CopyVa()));
 	}
 	return true;
 }
@@ -136,12 +137,13 @@ uint64_t HdrHud::EmptyHud(const TitleProfile& title, const uint32_t* ud, uint32_
 	TableWords     words {};
 	const uint64_t table = frame != 0 ? ReadTable(ud, have, layout.bytes, words) : 0;
 	if (table == 0) return 0;
+	LogLater        say;
 	std::lock_guard lock(mutex_);
 	const auto copy = buffer_.Enter();
 	if (!copy || saved_.frame != frame) return 0;
 	const Gpu::Texture hud = TextureAt(words, layout.hud);
 	if (hud.IsNull()) {
-		if (no_hud_()) LogJson("{\"event\":\"hdr_ui_skipped\",\"why\":\"UI blend has no UI texture at +0x%x\"}", layout.hud);
+		if (no_hud_()) say("{\"event\":\"hdr_ui_skipped\",\"why\":\"UI blend has no UI texture at +0x%x\"}", layout.hud);
 		return 0;
 	}
 	if (!std::exchange(empty_written_, true)) {
@@ -153,9 +155,9 @@ uint64_t HdrHud::EmptyHud(const TitleProfile& title, const uint32_t* ud, uint32_
 	GiveTable(page_, SetId::HdrBlend, empties_++, std::span(words).first(layout.bytes / 4), layout.hud, empty, out);
 	const uint64_t target = OntoCopy(saved_.from, CopyVa()).Base40();
 	if (emptied_()) {
-		LogJson("{\"event\":\"hdr_ui_blend_replay\",\"boundary\":%llu,\"table\":\"0x%llx\",\"ui_format\":%u,\"target\":\"0x%llx\"}",
-		        static_cast<unsigned long long>(frame), static_cast<unsigned long long>(table), static_cast<unsigned>(hud.Format()),
-		        static_cast<unsigned long long>(target));
+		say("{\"event\":\"hdr_ui_blend_replay\",\"boundary\":%llu,\"table\":\"0x%llx\",\"ui_format\":%u,\"target\":\"0x%llx\"}",
+		    static_cast<unsigned long long>(frame), static_cast<unsigned long long>(table), static_cast<unsigned>(hud.Format()),
+		    static_cast<unsigned long long>(target));
 	}
 	return target;
 }
@@ -166,6 +168,7 @@ bool HdrHud::ReplaceScene(const TitleProfile& title, const uint32_t* ud, uint32_
 	TableWords     words {};
 	const uint64_t table = frame != 0 && !images_.pictures.Has(frame) ? ReadTable(ud, have, bytes, words) : 0;
 	if (table == 0) return false;
+	LogLater        say;
 	std::lock_guard lock(mutex_);
 	if (hud_target_.frame != frame) return false;
 	const auto is_scene = [this](const Gpu::Texture& t) {
@@ -175,9 +178,9 @@ bool HdrHud::ReplaceScene(const TitleProfile& title, const uint32_t* ud, uint32_
 	while (at + sizeof(Gpu::Texture::fields) <= bytes && !is_scene(TextureAt(words, at))) at += kStep;
 	if (at + sizeof(Gpu::Texture::fields) > bytes) {
 		if (not_read_()) {
-			LogJson("{\"event\":\"hdr_ui_skipped\",\"why\":\"no plain 2D T# in the composite's table reads the UI blend's target\","
-			        "\"target\":\"0x%llx\",\"table\":\"0x%llx\"}",
-			        static_cast<unsigned long long>(hud_target_.base), static_cast<unsigned long long>(table));
+			say("{\"event\":\"hdr_ui_skipped\",\"why\":\"no plain 2D T# in the composite's table reads the UI blend's target\","
+			    "\"target\":\"0x%llx\",\"table\":\"0x%llx\"}",
+			    static_cast<unsigned long long>(hud_target_.base), static_cast<unsigned long long>(table));
 		}
 		return false;
 	}
@@ -185,16 +188,16 @@ bool HdrHud::ReplaceScene(const TitleProfile& title, const uint32_t* ud, uint32_
 	if (!scene_ || !Same(*scene_, scene)) {
 		scene_ = scene;
 		if (learned_()) {
-			LogJson("{\"event\":\"hdr_ui_learned\",\"offset\":%u,\"base\":\"0x%llx\",\"format\":%u,\"size\":[%u,%u]}", at,
-			        static_cast<unsigned long long>(scene.Base40()), static_cast<unsigned>(scene.Format()), SizeOf(scene).w, SizeOf(scene).h);
+			say("{\"event\":\"hdr_ui_learned\",\"offset\":%u,\"base\":\"0x%llx\",\"format\":%u,\"size\":[%u,%u]}", at,
+			    static_cast<unsigned long long>(scene.Base40()), static_cast<unsigned>(scene.Format()), SizeOf(scene).w, SizeOf(scene).h);
 		}
 	}
 	const auto copy = buffer_.Enter();
 	if (!copy || saved_.frame != frame || !Same(saved_.from, scene)) return false;
 	GiveTable(page_, SetId::HdrReplay, replaces_++, std::span(words).first(bytes / 4), at, OntoCopy(scene, CopyVa()), out);
 	if (replaced_()) {
-		LogJson("{\"event\":\"hdr_ui_replay\",\"boundary\":%llu,\"table\":\"0x%llx\",\"offset\":%u}", static_cast<unsigned long long>(frame),
-		        static_cast<unsigned long long>(table), at);
+		say("{\"event\":\"hdr_ui_replay\",\"boundary\":%llu,\"table\":\"0x%llx\",\"offset\":%u}", static_cast<unsigned long long>(frame),
+		    static_cast<unsigned long long>(table), at);
 	}
 	return true;
 }

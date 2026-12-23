@@ -1,0 +1,134 @@
+// Nobody who wants an object waits for a line of its log, or for what it asks of others: while one is written, another thread uses the object, and
+// has to come back before the line is through.
+#include "graphics/picture/adapters/hud/passFinder.h"
+#include "graphics/picture/adapters/pssr/packetRoute.h"
+#include "graphics/picture/adapters/taa/adapter.h"
+#include "graphics/picture/adapters/taa/depthDonor.h"
+#include "graphics/picture/ledger/writerSearch.h"
+#include "picture/check.h"
+#include "picture/images.h"
+#include "picture/shaders.h"
+
+#include <chrono>
+#include <functional>
+#include <future>
+#include <vector>
+
+using namespace Picture;
+using namespace Picture::Adapters;
+using namespace PictureTests;
+
+namespace {
+class Meanwhile { // one at a time
+public:
+	explicit Meanwhile(std::function<void()> use): use_(std::move(use)) {
+		The() = this;
+		LogSetSink([](const char*) { The()->Use(); });
+	}
+	~Meanwhile() {
+		LogSetSink(nullptr);
+		The() = nullptr;
+	}
+	void Use() {
+		used_++;
+		uses_.push_back(std::async(std::launch::async, use_));
+		if (uses_.back().wait_for(std::chrono::seconds(2)) != std::future_status::ready) waited_++;
+	}
+	[[nodiscard]] bool AtOnce(int times) const { return used_ == times && waited_ == 0; }
+	static Meanwhile*& The() {
+		static Meanwhile* one = nullptr;
+		return one;
+	}
+
+private:
+	std::function<void()>          use_;
+	std::vector<std::future<void>> uses_; // (each is waited for when this goes)
+	int                            used_ = 0, waited_ = 0;
+};
+} // namespace
+
+PICTURE_TEST(LogLaterWritesAtItsEnd) {
+	static std::vector<std::string> lines;
+	LogSetSink([](const char* line) { lines.emplace_back(line); });
+	{
+		LogLater say;
+		say("%d", 1);
+		say("%s", "%d");
+		CHECK(lines.empty());
+	}
+	LogSetSink(nullptr);
+	CHECK((lines == std::vector<std::string> {"1", "%d"}));
+}
+
+PICTURE_TEST(LockOfThePacketsIsFreeForTheLog) {
+	Pssr::PacketRoute route;
+	Meanwhile         other([&] { (void)route.Now(); });
+	Pssr::Arrival     packet;
+	route.Done(packet, Pssr::Outcome::None, Pssr::Reason::Busy, Pssr::Mode::HlxHdr, 1);
+	CapturedFrame frame;
+	frame.pssr_pack = 1;
+	route.NoteColourWay(packet, frame, nullptr);
+	const float projection[16] {};
+	route.ProjectionSeen(projection);
+	(void)route.FieldOfView(packet, true);
+	CHECK(other.AtOnce(3));
+}
+
+PICTURE_TEST(LockOfTheTaaIsFreeForTheLog) {
+	const Shaders       shaders({{0x1000, 0xa1}, {0x2000, 7}});
+	Facts::TitleProfile title;
+	title.taa.emplace().shader = 0xa1;
+	Calibration::Calibrator calibrator({});
+	Taa::Adapter            taa(title, {}, calibrator);
+	Meanwhile               other([&] { (void)taa.RoleOf(0x2000); });
+	CHECK(taa.RoleOf(0x1000) == Taa::Adapter::Role::Taa && other.AtOnce(1));
+}
+
+PICTURE_TEST(LockOfTheDepthIsFreeForTheLog) {
+	const Shaders   shaders({{0x1000, 0xa1}});
+	Taa::DepthDonor donor;
+	const auto      depth = Image(1920, 1080, 22, 0x5000000);
+	donor.Wrote(0x5000000, {1920, 1080}, 0);
+	Meanwhile other([&] { donor.Wrote(0x6000000, {1920, 1080}, 0); });
+	donor.Dispatched(0x1000, depth.fields, 0xffu);
+	CHECK(other.AtOnce(1));
+	(void)donor.For({1920, 1080});
+	CHECK(other.AtOnce(2));
+}
+
+PICTURE_TEST(LockOfThePassFinderIsFreeForWhomItTells) {
+	const Shaders       shaders({{0x1000, 0xa1}, {0x2000, 7}});
+	Facts::TitleProfile title;
+	title.framegen.without_hud.emplace().composite = 0xa1;
+	static Hud::PassFinder* asked = nullptr;
+	Hud::PassFinder         finder(Hud::CompositeOf, [](const Facts::TitleProfile&, uint64_t, uint64_t, Hud::Pass) { Meanwhile::The()->Use(); });
+	asked = &finder;
+	Meanwhile other([&] { (void)asked->Of(title, 0x2000); });
+	CHECK(finder.Of(title, 0x1000) == Hud::Pass::Composite && other.AtOnce(1));
+}
+
+// The thread that shows pictures starts and ends the search, and never waits for a pass that is looked at.
+PICTURE_TEST(WriterSearchNeverHoldsUpAFlip) {
+	static WriterSearch* asked = nullptr;
+	WriterSearch         search({.read = [](uint64_t, void*, size_t) -> size_t { return 0; },
+	                             .stores =
+	                                 [](uint64_t, ShaderStores*) { // (a shader is read)
+		                                 Meanwhile::The()->Use();
+		                                 return false;
+	                                 }});
+	asked = &search;
+	Meanwhile other([] {
+		(void)asked->Flip(false);
+		asked->Begin({{0x1000000, 0x1000}});
+	});
+	search.Begin({{0x1000000, 0x1000}});
+	search.Look({.shader = 0x1000});
+	CHECK(other.AtOnce(1));
+}
+PICTURE_TEST(WriterSearchSaysItAfterItsLock) {
+	WriterSearch search({.read = [](uint64_t, void*, size_t) -> size_t { return 0; }, .stores = [](uint64_t, ShaderStores*) { return false; }});
+	Meanwhile    other([&] { search.Copy(true, 0, 4); });
+	search.Begin({{0x1000000, 0x1000}});
+	for (uint32_t i = 0; i < WriterSearch::kFlips; i++) (void)search.Flip(false);
+	CHECK(!search.Looks() && other.AtOnce(1));
+}

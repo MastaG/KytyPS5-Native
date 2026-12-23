@@ -22,6 +22,7 @@ class PassFinder {
 public:
 	using Classify = Pass (*)(const TitleProfile& title, uint64_t hash);
 	using Note     = void (*)(const TitleProfile& title, uint64_t shader, uint64_t hash, Pass pass); // the log line for a pass that was found
+	// `classify` is asked under a lock, `found` told after it.
 	PassFinder(Classify classify, Note found): classify_(classify), found_(found) {}
 
 	// Other also for a shader that cannot be read now; it is looked at again at its next draw.
