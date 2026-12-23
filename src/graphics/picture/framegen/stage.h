@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "graphics/picture/framegen/broughtBack.h"
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/generatorChoice.h"
 #include "graphics/picture/framegen/memoryNeed.h"
@@ -135,6 +136,7 @@ private:
 	[[nodiscard]] bool Suits(const Plan& plan) const;
 	[[nodiscard]] bool KeepsGuides(const Facts& facts) const;
 	void               GiveGuidesBack();
+	void               NoteWhatCameBack(const Facts& facts);
 	struct Holder {
 		const char* name;
 		double      kept_after; // seconds from the Close until they are kept for it
@@ -179,6 +181,7 @@ private:
 
 	// The thread's own.
 	Memory::PauseRule rule_;
+	BroughtBack       brought_back_;
 	double            looked_       = -1;
 	double            other_until_  = 0;     // it waited for something else than memory until then
 	bool              to_measure_   = false; // Facts::measuring at the last look

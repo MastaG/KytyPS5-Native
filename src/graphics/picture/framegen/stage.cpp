@@ -209,6 +209,7 @@ void Stage::Turn() {
 	errands_.Turn();
 	const Facts facts = hooks_.facts();
 	const Seen  seen  = Look();
+	NoteWhatCameBack(facts); // (before another one starts)
 	if (MayRun(seen.machine.state)) {
 		Watch(facts, seen);
 	} else if (Asks(seen.machine.state)) {
@@ -216,6 +217,7 @@ void Stage::Turn() {
 	}
 	Measure(facts);
 	if (!KeepsGuides(facts)) GiveGuidesBack();
+	NoteWhatCameBack(facts);
 }
 
 Stage::Seen Stage::Look() const {
@@ -358,6 +360,7 @@ void Stage::Watch(const Facts& facts, const Seen& seen) {
 	if (!RuleIsDue()) return;
 	if (guard_) {
 		const auto now = hooks_.memory();
+		if (held_.load() && made_.load()) brought_back_.Runs({seen.choice, asked_for_, generator_mib_.load(), seen.uses_guides ? guides_mib_.load() : 0}, now);
 		if (rule_.MustPause(now)) {
 			(void)Tell(seen, Event::TakeBack, Why::Memory, &now, 0);
 			return;
@@ -479,6 +482,13 @@ void Stage::GiveGuidesBack() {
 	leaving_.store(std::any_of(others_.begin(), others_.end(), there)); // (one can still be in the making)
 	LogJson("{\"event\":\"framegen_guides\",\"given_back\":1,\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}",
 	        (MonoSec() - closed_at_) * 1e3, before, Memory::AvailableMiB());
+}
+
+void Stage::NoteWhatCameBack(const Facts& facts) {
+	if (!brought_back_.Open() || MayRun(Now().state) || GeneratorIsThere()) return;
+	const bool there = IsThere(images_.State());
+	if (there && !kept_.load() && !KeepsGuides(facts)) return; // (it goes yet)
+	brought_back_.Ended(!there, hooks_.memory());
 }
 
 } // namespace Picture::FrameGen

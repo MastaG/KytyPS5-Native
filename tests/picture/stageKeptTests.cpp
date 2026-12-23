@@ -2,6 +2,10 @@
 #include "graphics/picture/memory/keptForGpu.h"
 #include "picture/stageWorld.h"
 
+#include <cstdlib>
+#include <string>
+#include <vector>
+
 using namespace Picture;
 using namespace Picture::FrameGen;
 using namespace StageTests;
@@ -109,4 +113,75 @@ PICTURE_TEST(StageStuckTwice) { // as an upscaler (session.h, GpuStuckTwice): a 
 	w.Choose(kRuntime); // the kept one suits this
 	w.Look(4);
 	CHECK(w.Is(State::Running) && w.kfd.created == 2 && w.kfd.freed == 0 && w.told.empty());
+}
+
+namespace {
+struct Took { // the line of a generator's end
+	std::string mode;
+	long        generator = 0, guides = 0, counted = 0, back = 0;
+};
+std::vector<Took> TookLines() {
+	std::vector<Took> out;
+	for (const auto& line: PictureTests::g_lines) {
+		if (line.find("\"framegen_took\"") == std::string::npos) continue;
+		const auto number = [&line](const std::string& key) { return std::atol(line.c_str() + line.find("\"" + key + "\":") + key.size() + 3); };
+		const auto mode   = line.substr(line.find("\"mode\":\"") + 8);
+		out.push_back({mode.substr(0, mode.find('"')), number("generator_mib"), number("guides_mib"), number("counted_mib"), number("mib")});
+	}
+	return out;
+}
+} // namespace
+
+// The end of a generator is a measurement: what it was counted at beside what came back, once all of it has.
+PICTURE_TEST(StageSaysWhatAGeneratorTook) {
+	World      w;
+	const long all = World::NeedOf(kFsr3);
+	w.Choose(kFsr3);
+	w.Look(4);
+	CHECK(w.Is(State::Running) && TookLines().empty());
+	w.Choose({});
+	w.free += 30; // (it took more than it was counted at)
+	w.stage.Turn();
+	CHECK(TookLines().empty()); // nothing is back yet
+	w.Look();
+	CHECK(w.made.choice.maker == Maker::None && w.stage.Holds() && TookLines().empty()); // the guide buffer is not
+	w.Look(3);
+	auto lines = TookLines();
+	CHECK(w.HasNothing() && lines.size() == 1 && lines[0].mode == "fsr3" && lines[0].guides == World::kGuides && lines[0].generator == all - World::kGuides);
+	CHECK(lines[0].counted == all && lines[0].back == all + 30);
+
+	// To another that takes the same buffer: that stays, and only the generator is measured; before the next one takes its memory.
+	w.Choose(kFsr3);
+	w.Look(4);
+	w.Choose(kFsr3Dynamic);
+	w.Look(4);
+	lines = TookLines();
+	CHECK(w.Is(State::Running) && w.made.choice == kFsr3Dynamic && lines.size() == 2 && lines[1].mode == "fsr3" && lines[1].guides == 0);
+	CHECK(lines[1].counted == all - World::kGuides && lines[1].back == lines[1].counted);
+	// Given back for lack of memory, it says so as well.
+	w.free = w.Taken() + 10;
+	w.Look(20);
+	lines = TookLines();
+	CHECK(w.stage.Now().state == State::Paused && lines.size() == 3 && lines[2].mode == "fsr3_dynamic" && lines[2].counted == World::NeedOf(kFsr3Dynamic) && lines[2].back == lines[2].counted);
+}
+
+PICTURE_TEST(StageMeasuresOnlyWhatRan) {
+	World w;
+	w.works = false; // it has made no picture: nobody knows how much of it there is
+	w.Choose(kProgram);
+	w.Look(3);
+	w.Choose({});
+	w.Look(4);
+	CHECK(w.HasNothing() && TookLines().empty());
+	w.works = true;
+	w.Choose(kProgram); // (it reads no guides)
+	w.Look(4);
+	w.Choose({});
+	w.Look(2);
+	CHECK(TookLines().size() == 1 && TookLines()[0].mode == "mako" && TookLines()[0].guides == 0 && TookLines()[0].back == World::NeedOf(kProgram));
+	LoseAMark(w, kFsr3, 3); // the buffer never comes back: when nobody waits for it any more, the rest is measured
+	w.Look(2);
+	const auto before = TookLines().size();
+	w.Look(98);
+	CHECK(before == 1 && TookLines().size() == 2 && TookLines()[1].guides == 0 && TookLines()[1].back == TookLines()[1].counted);
 }
