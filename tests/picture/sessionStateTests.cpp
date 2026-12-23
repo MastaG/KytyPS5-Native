@@ -154,6 +154,7 @@ PICTURE_TEST(SessionQuestions) {
 		// Frame generation comes back once a frame is back, or once there is nothing to wait for.
 		CHECK(Busy(m, true) == (m == kOff || m == kStarting || m == kStartingStop || m == kRunning || m == kDraining || m == kDrainingProven ||
 		                        m == kStopping || m == kStoppingProven));
+		CHECK(CountsForTheChoice(m) == (m == kStarting || m.failed != FailedAt::None));
 		// Between two of Kyty's upscalers the game's own does not get its memory back; after a failure it does, without waiting for the stop.
 		CHECK(GameUpscales(m, true) == (m == kNoStart || m == kNoFrame || m == kDrainingBad || m == kDrainingProvenBad || m == kStoppingBad ||
 		                                m == kStoppingProvenBad));

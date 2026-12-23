@@ -144,6 +144,32 @@ PICTURE_TEST(RunStopAskedDuringStart) {
 	CHECK(Is(f.session, Phase::Off)); // it was the former choice that failed
 }
 
+// The start of the former choice finds too little memory once another one is stored: that is not told of the new one.
+PICTURE_TEST(RunFormerStartHasNoRoom) {
+	FakeSession       f;
+	std::atomic<bool> go {false};
+	const auto        begin = [&](bool other_choice) {
+		go = false;
+		CHECK(f.session.Start(Always(Network::Fsr4), [&] {
+			while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			f.session.RefuseForMemory();
+			return false;
+		}));
+		if (other_choice) {
+			f.session.AskStop();
+			f.session.NewAttempt();
+		}
+		go = true;
+		CHECK(Soon([&] { return f.session.Now().phase != Phase::Starting; }));
+	};
+	begin(true);
+	CHECK(Is(f.session, Phase::Off) && !f.session.NoRoom());
+	begin(false);
+	CHECK(Is(f.session, Phase::Failed, FailedAt::Start) && f.session.NoRoom());
+	f.session.NewAttempt();
+	CHECK(!f.session.NoRoom());
+}
+
 // Another choice is stored just as the start of the former one begins. Whoever stored it saw nothing to stop: Start does.
 PICTURE_TEST(RunChoiceChangesAsItStarts) {
 	FakeSession f;
@@ -285,7 +311,8 @@ PICTURE_TEST(RunHelperServes) {
 	CHECK(StartHelperThat(f, "killed at the end"));
 	f.session.AskStop();
 	StopNow(f);
-	CHECK(f.session.NoRoom() && Notes::The().Count("hlx_ended") == 1 && Notes::The().Count("hlx_killed") == 1); // the kernel took it for its memory
+	// The kernel took it for its memory. Nothing of the player's has failed by that: the log has it, he is not told.
+	CHECK(Is(f.session, Phase::Off) && !f.session.NoRoom() && Notes::The().Count("hlx_ended") == 1 && Notes::The().Count("hlx_killed") == 1);
 }
 
 // The next server never shares the memory with this one: a stop ends when everything the helper has started is gone too.
@@ -321,7 +348,8 @@ PICTURE_TEST(RunNotesTheShaderSet) {
 PICTURE_TEST(RunHelperEndsAtAFrame) {
 	const HelperHome home;
 	FakeSession      f(home.paths);
-	const auto       fails = [&](const char* does, bool other_choice) {
+	bool             no_room = false;
+	const auto       fails   = [&](const char* does, bool other_choice) {
         CHECK(StartHelperThat(f, does));
         Notes::The().Take();
         CHECK(f.session.Link()->Render(1, {}, [](uint64_t) {}).end == FrameEnd::Closed);
@@ -329,12 +357,14 @@ PICTURE_TEST(RunHelperEndsAtAFrame) {
         if (other_choice) f.session.NewAttempt();
         StopNow(f);
         const std::string notes = Notes::The().Take();
+        no_room                 = f.session.NoRoom();
         f.session.NewAttempt();
         return notes;
 	};
-	CHECK(fails("exits at a frame", false) == "unmap 6, images gone, join, hlx_ended, hlx_stopped" && !f.session.NoRoom());
+	CHECK(fails("exits at a frame", false) == "unmap 6, images gone, join, hlx_ended, hlx_stopped" && !no_room);
 	CHECK(fails("exits at a frame", true) == "unmap 6, images gone, join, hlx_ended, hlx_stopped");
-	CHECK(fails("killed at a frame", false) == "unmap 6, images gone, join, hlx_ended, hlx_killed, hlx_stopped");
+	CHECK(fails("killed at a frame", false) == "unmap 6, images gone, join, hlx_ended, hlx_killed, hlx_stopped" && no_room);
+	CHECK(fails("killed at a frame", true) == "unmap 6, images gone, join, hlx_ended, hlx_killed, hlx_stopped" && !no_room); // not the new one's failure
 	CHECK(fails("serve", false) == "unmap 6, images gone, join, hlx_ended, hlx_stopped"); // in order (exit code 0), though a frame has failed
 }
 

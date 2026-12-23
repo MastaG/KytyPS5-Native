@@ -47,7 +47,7 @@ public:
 	[[nodiscard]] bool Running() const { return phase_.load(std::memory_order_acquire) == Phase::Running; }
 	// For the other questions of sessionState.h.
 	[[nodiscard]] Machine Now() const;
-	// There was no memory for the last start, or the kernel ended the helper for lack of it.
+	// What has failed did so for lack of memory: there was too little for the start, or the kernel ended the helper.
 	[[nodiscard]] bool NoRoom() const { return no_room_.load(); }
 	struct Runs {
 		uint32_t    on = Wire::kRunsUnknown; // Wire::Runs
@@ -75,7 +75,7 @@ public:
 	// ---- Within that work ----
 	// Starts the server, sends it the layout and maps its images. Nothing: that failed; the log says why, and nothing is left of it.
 	std::optional<SharedImages::Textures> Connect(const StartPlan& plan);
-	void                                  RefuseForMemory() { no_room_.store(true); }
+	void                                  RefuseForMemory(); // there is too little memory for it
 
 	// ---- The frame worker ----
 	[[nodiscard]] HelperLink* Link(); // null: there is no server
@@ -104,7 +104,7 @@ private:
 	Runs               runs_;
 	std::atomic<Phase> phase_ {Phase::Off}; // machine_'s, for those who ask at each command. What a phase promises is there before it is set.
 
-	std::atomic<bool>     no_room_ {false};
+	std::atomic<bool>     no_room_ {false}; // set under mutex_, together with a look at machine_
 	std::atomic<uint32_t> served_ {0};
 	std::atomic<double>   last_use_ {0.0};
 

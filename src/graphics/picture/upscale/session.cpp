@@ -57,8 +57,13 @@ void Session::AskStop() {
 }
 
 void Session::NewAttempt() {
-	no_room_.store(false);
 	(void)Tell(Event::NewAttempt);
+	no_room_.store(false); // (last: from the event on nothing of the former run sets it again)
+}
+
+void Session::RefuseForMemory() {
+	std::lock_guard lock(mutex_);
+	if (CountsForTheChoice(machine_)) no_room_.store(true);
 }
 
 void Session::FrameOk() {
@@ -156,7 +161,7 @@ OwnedFd Session::Reach(Attempt& a) {
 	}
 	int     err    = 0;
 	OwnedFd socket = ConnectToHelper(at, ours ? &child_ : nullptr, kConnectSec, &err, &a.end);
-	if (a.end.known && EndedForMemory(a.end.status)) no_room_.store(true);
+	if (a.end.known && EndedForMemory(a.end.status)) RefuseForMemory();
 	if (!socket) a.Failed(a.end.known ? "exited" : "connect_timeout", err);
 	return socket;
 }
@@ -169,11 +174,11 @@ void Session::Abandon(const Attempt& a) {
 }
 
 // Keeps how the helper has ended: always when something had failed, else only when it did not end in order (exit code 0). When it was the kernel,
-// for memory, the player is told so.
+// for memory, the player is told so, if it is still about his choice.
 void Session::NoteEnd(const HelperEnd& end, bool failed) {
 	if (!end.known || (!failed && end.status == 0)) return;
 	LogJson("{\"event\":\"hlx_ended\",\"exit_code\":%d,\"signal\":%d}", end.ExitCode(), end.Signal());
-	if (EndedForMemory(end.status)) no_room_.store(true);
+	if (EndedForMemory(end.status)) RefuseForMemory();
 }
 
 // ---- Stop ----

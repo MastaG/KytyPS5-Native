@@ -129,6 +129,10 @@ constexpr bool StopNeeded(const Machine& m, bool changed) {
 constexpr bool Busy(const Machine& m, bool wanted) {
 	return wanted && m.failed == FailedAt::None && !(m.phase == Phase::Running && m.proven);
 }
+// Whether a bad end of this run now would be told of the present choice: not when the run is only being cleared away for another start.
+constexpr bool CountsForTheChoice(const Machine& m) {
+	return m.phase == Phase::Starting ? !m.stop_asked : m.failed != FailedAt::None;
+}
 // Whether the game's own upscaler does the work, and needs its memory back: not while another one of Kyty's is only on its way.
 constexpr bool GameUpscales(const Machine& m, bool wanted) {
 	return !wanted || m.failed != FailedAt::None;
