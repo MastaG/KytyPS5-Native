@@ -52,6 +52,10 @@ public:
 	// ---- Any thread ----
 	// Whether a frame may be given to it.
 	[[nodiscard]] bool Running() const { return phase_.load(std::memory_order_acquire) == Phase::Running; }
+	[[nodiscard]] bool ImagesThere() const { // the start has laid them out, and no stop has begun to free them
+		const Phase phase = phase_.load(std::memory_order_acquire);
+		return phase == Phase::Running || phase == Phase::Draining;
+	}
 	// For the other questions of sessionState.h.
 	[[nodiscard]] Machine Now() const;
 	// Twice the GPU has not let go of a stopped run's images: no upscaler starts any more until Kyty does.

@@ -77,8 +77,7 @@ void Session::FrameFailed(bool no_room) {
 }
 
 HelperLink* Session::Link() {
-	const Phase phase = phase_.load(std::memory_order_acquire);
-	return phase == Phase::Running || phase == Phase::Draining ? link_.get() : nullptr;
+	return ImagesThere() ? link_.get() : nullptr;
 }
 
 // ---- Start ----

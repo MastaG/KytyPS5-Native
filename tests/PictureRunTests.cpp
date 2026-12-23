@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "graphics/picture/adapters/capturedFrame.h"
+#include "graphics/picture/adapters/writerChoice.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/base/ownedFd.h"
 #include "graphics/picture/control/fallbackStore.h"
@@ -24,6 +26,7 @@
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/fsr31/host.h"
 #include "graphics/picture/upscale/fsr31/server.h"
+#include "graphics/picture/upscale/sessionState.h"
 #include "picture/check.h"
 #include "picture/fakeKfd.h"
 
@@ -202,6 +205,32 @@ PICTURE_TEST(RunTellsTheLastState) {
 	std::this_thread::sleep_for(std::chrono::milliseconds(300)); // (the stage has looked once more)
 	CHECK(!waits());
 	MemoryIs(kPlenty);
+}
+
+// A start lays the images out while the translator looks what they are: it finds none until the upscaler runs. (Here no server comes up, so it never does.)
+PICTURE_TEST(RunStartsWhileRecordLooks) {
+	auto& run = NewRun({});
+	run.changes.Apply(Chosen(run, UpscalerKind::Fsr3));
+	std::atomic<bool> over {false};
+	bool              none = true;
+	std::thread       record([&] {
+        while (!over) {
+            const auto& images = run.upscaler.Images();
+            none               = none && images.region[Adapters::kColor].w == 0 && !images.output_as_target;
+        }
+	});
+	auto& session = run.upscaler.Session();
+	int   starts  = 0;
+	for (int i = 0; i < 20; i++) {
+		const auto asked = run.upscaler.Ask({}, {.chosen = true, .checked = true, .run = session.Now()});
+		starts += asked == Adapters::Admission::Starts ? 1 : 0;
+		while (session.Now().phase == Upscale::Phase::Starting) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		CHECK(session.Now().phase == Upscale::Phase::Failed);
+		session.NewAttempt();
+	}
+	over = true;
+	record.join();
+	CHECK(starts == 20 && none);
 }
 
 // Everybody at once, for the thread checker: the menu, its tick on two threads, the translator, the end marks.

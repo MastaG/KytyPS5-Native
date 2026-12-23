@@ -2,8 +2,7 @@
 // memory that the game's own FSR 3 lends to the system meanwhile.
 //
 // No lock of its own: Session, SharedImages, LentMemory and FitPolicy have theirs. RECORD asks for a start and never waits; the start's work runs on a
-// thread that the session makes, which also writes what the images are and what the network was told (Images and the questions beside it). RECORD reads
-// those of a running upscaler alone, under the frames' lock, which the frame worker takes before it lets the images go.
+// thread that the session makes, which also writes what the images are and what the network was told (Images and the questions beside it).
 #pragma once
 
 #include <array>
@@ -56,17 +55,19 @@ public:
 	bool                TakeHistoryBegins() { return history_begins_.exchange(false); }
 
 	// ---- What it was made for ----
-	struct Layout { // by role; kExposure unused
+	struct Layout { // by role; kExposure unused. Written while the session starts and stops, by the thread that does it
 		Adapters::Planes                                 region {};
 		std::array<Gpu::Texture, Adapters::kResCount> image {}; // the server's, shared
+		bool                                             output_as_target = false; // Upscale::ImageLayout's
 	};
-	[[nodiscard]] const Layout&             Images() const { return layout_; }
-	[[nodiscard]] Adapters::UpscalerImages  ImagesForCommands() const { return {layout_.region, layout_.image}; }
+	// Nothing but while it runs or drains: the session's phase says when they are there (Upscale::Session::ImagesThere). RECORD holds the frames' lock while it
+	// uses them, which the frame worker takes before it lets them go.
+	[[nodiscard]] const Layout&             Images() const { return session_.ImagesThere() ? layout_ : kNoLayout; }
+	[[nodiscard]] Adapters::UpscalerImages  ImagesForCommands() const { return {Images().region, Images().image}; }
 	[[nodiscard]] uint32_t                  Flags() const { return flags_.load(std::memory_order_acquire); } // the network's creation flags; 0: none ran yet
 	[[nodiscard]] Adapters::Composite::LastPass LastPass() const { return last_pass_.load(); } // the colours are this one's; None: none ran yet
 	// The output of the game's PSSR context. Its own output image is smaller with "Upscale to" 1800p or 1440p, so packets are compared with this.
 	[[nodiscard]] Size                      PacketOutput() const { return {packet_output_w_.load(), packet_output_h_.load()}; }
-	[[nodiscard]] bool                      OutputAsTarget() const { return output_as_target_.load(); } // Upscale::ImageLayout::output_as_target
 	uint64_t MarkUse(Upscale::Reader reader, uint64_t frame) { return images_.Mark(reader, frame); }
 
 	// KYTY_UPSCALER_FIT=1: the shared images, and with them every server's context, take the job's size instead of the largest a title of its kind
@@ -118,6 +119,7 @@ private:
 	std::atomic<uint32_t>                      flags_ {0};
 	Gpu::OwnedBuffer                           staging_;
 	Layout                                     layout_;
+	static const Layout                        kNoLayout;
 
 	const Upscale::Pipelining pipelining_;
 	Upscale::SharedImages     images_;
@@ -125,7 +127,6 @@ private:
 	Upscale::TierNote         tier_;
 	Upscale::Session          session_;
 	Upscale::FitPolicy        fit_;
-	std::atomic<bool>         output_as_target_ {false};
 	Memory::LentMemory        game_memory_;
 };
 

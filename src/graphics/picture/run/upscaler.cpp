@@ -61,6 +61,8 @@ Upscale::Role RoleOf(unsigned res) { // (kExposure has none: no image of it is m
 static_assert(kDepth == 1 && kMotion == 2 && kExposure == 3 && kReactive == 4 && kOutput == 6 && kDilatedDepth == 8);
 } // namespace
 
+const Upscaler::Layout Upscaler::kNoLayout {};
+
 // (KYTY_HLX_PRERECORD and the two that build on it are dmorazasanchez's: upscale/wire.h. KYTY_HLX_DEFER_FREE: a stopped helper's images stay until the GPU
 // has passed their last reader.)
 Upscaler::Upscaler(Title& title, Choices& choices, Guides& guides, OwnPage& page, const Emulator& emulator, std::function<void()> wake_worker)
@@ -218,7 +220,7 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 	const auto fit    = choices_.Upscales() ? fit_.Need() : Upscale::Fit {};
 	const auto layout = Upscale::Plan(facts, fit);
 	for (unsigned i = 0; i < kResCount; i++) layout_.region[i] = i == kExposure ? Gpu::LinearPlane {} : layout.At(RoleOf(i));
-	output_as_target_.store(layout.output_as_target);
+	layout_.output_as_target = layout.output_as_target;
 	if (facts.packet) {
 		packet_output_w_.store(facts.output.w);
 		packet_output_h_.store(facts.output.h);
@@ -259,8 +261,8 @@ bool Upscaler::SetUpStaging(uint64_t bytes) { // (a diagnostic mode, without a s
 	return true;
 }
 void Upscaler::ImagesGone() {
-	layout_.image = {};
-	output_as_target_.store(false);
+	layout_.image            = {};
+	layout_.output_as_target = false;
 }
 
 // ---- Memory ----

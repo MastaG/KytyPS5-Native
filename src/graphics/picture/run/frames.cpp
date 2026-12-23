@@ -86,7 +86,7 @@ FitRules Frames::RulesFor(const Frame& s) const {
 	        .motion_in_rgba   = P.TaaIsDraw(),
 	        .scene_format     = P.LastPassHasTable() ? title_.LastPassScene().scene_format : 0u,
 	        .masks_optional   = P.taa || s.stage == kPssrStage,
-	        .output_as_target = upscaler_.OutputAsTarget()};
+	        .output_as_target = upscaler_.Images().output_as_target};
 }
 FrameFit Frames::FitOf(Frame& s) const {
 	SetExtents(s);
