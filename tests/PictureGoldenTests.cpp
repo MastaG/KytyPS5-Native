@@ -224,6 +224,36 @@ void Fsr3GuidesOnly() {
 	g.Play(61, "the game's FSR 3, with guides");
 	g.Play(62, "the next one");
 }
+// Who takes its memory first, and what frame generation is told of that (graphics/picture/memory/order.h).
+void FramegenGivesWay() {
+	Fsr3Game g;
+	Step("nothing has started", Inside::FramegenFacts);
+	int slept      = 0;
+	g_while_asleep = [&] { // (the stage closes the buffer, and frees it when the GPU is done with it)
+		if (++slept == 3) Inside::GuidesGo();
+	};
+	g.Start();
+	Step("the upscaler has started", [&] {
+		Line("  its start waited for the guide buffer: %d looks", slept);
+		Inside::FramegenFacts();
+	});
+	Unrecorded([] { Inside::GuidesAreUp(); });
+	Unrecorded([&] { g.Play(61, "upscaled, with guides"); });
+	Step("frame 61: its end mark is lost", [] { Inside::EndMarkIsLost(61); });
+	Choose("the game's own upscaler", UpscalerKind::Game);
+	Step("no upscaler of Kyty's", Inside::FramegenFacts);
+}
+// The input cannot be read: no upscaler will start, and frame generation is not told to wait for one.
+void FramegenUnusable() {
+	Fsr3Game g;
+	Unrecorded([&] {
+		g.Record(1);
+		g.Translate(1);
+	});
+	Step("the upscaler and frame generation are chosen", Inside::FramegenFacts);
+	Unrecorded([] { Inside::InputIsRefused(600); });
+	Step("the check of the input has given up", Inside::FramegenFacts);
+}
 // More frames than there are guide sets: the oldest complete one is taken again, the newest never.
 void Fsr3GuidesRecycled() {
 	Fsr3Game g;
@@ -983,6 +1013,12 @@ void UiFreeHdr() { // the UI is blended into the scene before the last pass: a c
 	draws(63, "a picture without UI");
 }
 
+void FramegenNeed() { // in HDR this title's picture without UI needs a copy of the scene
+	Step("in SDR", Inside::FramegenNeed);
+	NU::NoteTitleHdr(true);
+	Step("in HDR", Inside::FramegenNeed);
+}
+
 // ---- PSSR packets ----
 struct PssrGame {
 	Libs::Graphics::Pssr::Request   r {};
@@ -1361,6 +1397,10 @@ const std::vector<Case>& Cases() {
 		    {"ui_free_display", "from the display", table, With(t, guides), UiFreeDisplay},
 		    {"ui_free_replay", "from the composite drawn with an empty UI", draw, With(d, guides), UiFreeReplay},
 		    {"ui_free_hdr", "in HDR, where the UI comes before the last pass", table, With(t, guides), UiFreeHdr},
+
+		    {"framegen_gives_way", "the upscaler takes its memory first", own_fsr3, With(chosen, guides), FramegenGivesWay},
+		    {"framegen_unusable", "frames that cannot be read", own_fsr3, With(chosen, guides), FramegenUnusable},
+		    {"framegen_need", "what frame generation asks for", table, With(t, guides), FramegenNeed},
 
 		    {"stop_frame", "a stop waits for a frame in flight", own_fsr3, chosen, StopWaitsForFrame},
 		    {"stop_reader", "a stop waits until the output has been read", table, With(packets, fsr3), StopWaitsForReader, true},

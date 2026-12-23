@@ -1,0 +1,19 @@
+framegen_unusable: frames that cannot be read
+title PPSA26344 02.002.000
+  KYTY_UPSCALER=fsr3
+  KYTY_UPSCALE_PRESET=quality
+  KYTY_FRAMEGEN=fsr3
+
+[the upscaler and frame generation are chosen]
+  frame generation is told: the upscaler is ahead yes, a calibration runs no, frames cannot be used no
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight:; gates open for:
+
+[the check of the input has given up]
+  frame generation is told: the upscaler is ahead no, a calibration runs no, frames cannot be used yes
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight:; gates open for:

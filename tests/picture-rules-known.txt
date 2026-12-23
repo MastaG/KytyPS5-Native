@@ -2,6 +2,6 @@
 function graphics/native_gpu/nativeUpscaler.cpp 150
 function graphics/native_gpu/upscaler/titleProfile.h 210
 getenv graphics/native_gpu/upscaler/titleProfile.h 2
-lines graphics/native_gpu/nativeUpscaler.cpp 3082
+lines graphics/native_gpu/nativeUpscaler.cpp 3080
 title graphics/native_gpu/nativeUpscaler.cpp 8
 title graphics/native_gpu/upscaler/titleProfile.h 1

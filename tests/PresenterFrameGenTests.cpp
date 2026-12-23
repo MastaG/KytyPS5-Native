@@ -52,6 +52,9 @@ struct World {
 	uint32_t grants     = 0;
 	int      generators = 0, made = 0, refuse = 0 /* percent of the frames a generator refuses */;
 	bool     held = false, revoked = false; // revoked: the grant ends between being read and a generator being made
+	int      spare_frames = 0;              // how often the pool was told that frame generation has begun, and not that it has ended
+	std::vector<Picture::Size> sizes;       // of the shown frames, as the stage is told
+	Picture::Size              largest;     // that it has room for; 0 x 0: any
 	std::set<int> sets; // the guides that somebody has
 	int           next_set = 0, resets = 0;
 	uint64_t      last_boundary = 0; // of the last pair a generator got
@@ -111,7 +114,10 @@ void FgLetGo() {
 void     FgWorked() {}
 void     FgWorks() {}
 void     FgBroke(const char*) {}
-void     FgFramesAre(Picture::Size) {}
+void     FgFramesAre(Picture::Size size) {
+	g.sizes.push_back(size);
+	if (g.largest != Picture::Size {} && size.w > g.largest.w) g.grant = {};
+}
 bool     FgHasHudless() { return false; }
 uint32_t FgDepthFlags() { return 0; }
 int      FgBufferFd(uint64_t*, uint64_t*) { return -1; }
@@ -141,8 +147,8 @@ void FramePool::Release(Frame* f) {
 	f->busy = false;
 	g.free.insert(g.free.begin() + static_cast<std::ptrdiff_t>(g.random() % (g.free.size() + 1)), f);
 }
-void FramePool::FrameGenBegan() {}
-void FramePool::FrameGenEnded() {}
+void FramePool::FrameGenBegan() { g.spare_frames++; }
+void FramePool::FrameGenEnded() { g.spare_frames--; }
 void Frame::Configure(GraphicContext&, vk::Extent2D e, vk::Format format) {
 	image.extent = vk::Extent3D(e.width, e.height, 1);
 	image.format = format;
@@ -237,10 +243,11 @@ struct Side {
 	                             .present    = [] { Show(); },
 	                             .draw_ahead = [](Frame& real) { CHECK(real.busy); }}};
 	uint64_t          boundary = 0;
+	vk::Extent2D      size {1280, 720};
 
 	Frame& NewFrame() { // the game's
-		Frame& f = *Pool().Acquire({1280, 720}, vk::Format::eA2B10G10R10UnormPack32);
-		f.Configure(g_graphics, {1280, 720}, vk::Format::eA2B10G10R10UnormPack32);
+		Frame& f = *Pool().Acquire(size, vk::Format::eA2B10G10R10UnormPack32);
+		f.Configure(g_graphics, size, vk::Format::eA2B10G10R10UnormPack32);
 		f.blank       = false;
 		f.fg_boundary = ++boundary;
 		g.generated.erase(f.serial);
@@ -253,7 +260,7 @@ struct Side {
 			g.layers[0] = one[0];
 			Show();
 		}
-		CHECK(g.generators == (g.held ? 1 : 0));
+		CHECK(g.generators == (g.held ? 1 : 0) && g.spare_frames == g.generators);
 		if (g.grant.choice.maker == Maker::None) CHECK(g.generators == 0 && g.sets.empty()); // nothing is left of it
 	}
 	void Clear() {
@@ -374,7 +381,7 @@ void GrantThatEnds() {
 		CHECK(g.generators == 1 && g.made == 1);
 		g.Allow({});
 		(void)side.framegen.Vblank();
-		CHECK(g.generators == 0 && !g.held && g.sets.empty() && !side.framegen.Dynamic());
+		CHECK(g.generators == 0 && !g.held && g.spare_frames == 0 && g.sets.empty() && !side.framegen.Dynamic());
 		g.Allow(choice); // back: a new generator, and no history of the old one
 		const int resets = g.resets;
 		for (int i = 0; i < 8; i++) {
@@ -395,6 +402,31 @@ void GrantThatEnds() {
 		side.Clear();
 	}
 }
+// ---- The stage hears of another size before a generator gets a frame of it, and once ----
+void FramesOfAnotherSize() {
+	for (const Choice& choice: kChoices) {
+		if (choice.maker == Maker::None) continue;
+		Begin("FramesOfAnotherSize", 0, choice);
+		g.largest = {1920, 1080};
+		Side       side;
+		const auto flips = [&](vk::Extent2D size) {
+			side.size = size;
+			for (int i = 0; i < 4; i++) {
+				g.now += 1.0 / 30;
+				side.Flip(side.NewFrame());
+				(void)side.framegen.Vblank();
+			}
+		};
+		flips({1280, 720});
+		flips({1920, 1080});
+		CHECK(g.generators == 1);
+		side.size = {3840, 2160};
+		side.Flip(side.NewFrame());
+		CHECK(g.generators == 0 && g.sizes == (std::vector<Picture::Size> {{1280, 720}, {1920, 1080}, {3840, 2160}}));
+		side.Clear();
+	}
+}
+
 // ---- At fixed 2x with VRR the vblanks follow the game's flips: the dynamic cadence does not take them for its own ----
 void VblanksBeforeTheDynamicCadence() {
 	const auto phases = [](bool vblanks) {
@@ -426,6 +458,7 @@ int main() {
 	GivenUpFrameTakesItsTime();
 	GeneratorThatMakesNothing();
 	GrantThatEnds();
+	FramesOfAnotherSize();
 	VblanksBeforeTheDynamicCadence();
 	std::printf("PresenterFrameGenTests: ok\n");
 }

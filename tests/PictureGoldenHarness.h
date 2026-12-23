@@ -85,6 +85,8 @@ inline void    Advance(double ms) { g_now_ns += static_cast<int64_t>(ms * 1e6); 
 bool                         HelperIsStarting(); // (the upscaler's marks: "Inside the upscaler" below)
 inline unsigned              g_threads = 0;
 inline std::function<void()> g_helper_start;
+// A thread that sleeps goes on at once, and no time passes. What the others do meanwhile, at every sleep:
+inline std::function<void()> g_while_asleep;
 // The helper takes the connection and the layout, then refuses: handing images over needs a GPU. The layout is kept.
 inline std::vector<uint8_t> g_sent;
 
@@ -102,6 +104,12 @@ int clock_gettime(clockid_t id, timespec* ts) noexcept {
 	if (!Golden::g_made_up) return real(id, ts);
 	ts->tv_sec  = static_cast<time_t>(Golden::g_now_ns / 1000000000ll);
 	ts->tv_nsec = static_cast<long>(Golden::g_now_ns % 1000000000ll);
+	return 0;
+}
+int nanosleep(const timespec* time, timespec* left) {
+	static const auto real = Golden::TheRealOne("nanosleep", &nanosleep);
+	if (!Golden::g_made_up) return real(time, left);
+	if (Golden::g_while_asleep) Golden::g_while_asleep();
 	return 0;
 }
 int pthread_create(pthread_t* id, const pthread_attr_t* attributes, void* (*run)(void*), void* argument) noexcept {
@@ -359,7 +367,7 @@ inline void OpenControlPage() {
 		*fd = ::memfd_create("buffer", 0);
 		*va = control ? kControlVa : g_give_at;
 		return *fd >= 0 && ::ftruncate(*fd, static_cast<off_t>(bytes)) == 0;
-	}});
+	}, .free = [](uint32_t, int fd, uint64_t) { ::close(fd); }});
 	if (!NU::EnsureControl() || NU::g_control.Va() != kControlVa) Die("no control page");
 }
 inline uint8_t* ControlPage() { return NU::g_control.Cpu(); }
@@ -397,6 +405,28 @@ inline void GuidesAreUp() {
 	(void)NU::g_fg.Make(*plan.guides);
 	MakeRunning(NU::g_fg_stage, NU::FgChoice().maker != Picture::FrameGen::Maker::None);
 	Give(BufferOf(NU::g_fg), NU::g_fg.Layout().total, kGuidesVa);
+}
+// What the stage of frame generation is told, by the upscaler's side of the matter.
+inline void FramegenFacts() {
+	const auto f = NU::FgFacts();
+	Line("  frame generation is told: the upscaler is ahead %s, a calibration runs %s, frames cannot be used %s", YesNo(f.upscaler_ahead), YesNo(f.measuring),
+	     YesNo(f.unusable));
+}
+inline void FramegenNeed() {
+	const auto p = NU::FgPlan({Picture::FrameGen::Maker::Fsr3}, {});
+	Line("  frame generation asks for: guides %s, a picture without UI %s, a copy for the UI of %ld MiB", YesNo(p.guides.has_value()),
+	     YesNo(p.guides->without_hud != Picture::Size {}), p.more_mib);
+}
+inline void InputIsRefused(int times) {
+	for (int i = 0; i < times; i++) NU::NoteFailure(false, "refused by the case");
+}
+inline void GuidesGo() {
+	NU::g_fg.Close();
+	NU::g_fg.Free();
+}
+inline void EndMarkIsLost(uint64_t id) {
+	NU::FgComplete(NU::CapturedOf(*NU::g_worker.Find(id)).fg_set, false);
+	Line("  the guide buffer may go: %s", YesNo(NU::g_fg.sets.Idle()));
 }
 inline void UiCopyIsUp(uint64_t bytes) {
 	Give(BufferOf(NU::g_hdr_hud), bytes + 0x10000u, kUiCopyVa); // (and room to begin at a multiple of 64 KiB)

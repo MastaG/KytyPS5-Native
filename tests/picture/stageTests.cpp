@@ -39,10 +39,11 @@ struct World {
 	bool         works = true, gpu_flips = true;
 	int          starts = 0;
 	void (*meanwhile)(World&) = nullptr; // what another thread does while the memory is read, once
+	void (*while_made)(World&) = nullptr; // the same, while the guide buffer is made
 	Stage        stage;
 
 	explicit World(bool guard = true)
-	    : stage({.facts = [] { return the->facts; }, .plan = Plan, .memory = [] { return the->Reads(); }, .before_guides = [] { return the->control; },
+	    : stage({.facts = [] { return the->facts; }, .plan = Plan, .memory = [] { return the->Reads(); }, .before_guides = [] { return the->BeforeGuides(); },
 	             .changed = [] { the->Told(); }, .own_thread = false},
 	            images, guard) {
 		the           = this;
@@ -77,6 +78,10 @@ struct World {
 		memory_reads++;
 		if (meanwhile != nullptr) std::exchange(meanwhile, nullptr)(*this);
 		return {.available = std::max(0L, free - Taken()), .stall = stall, .gpu = 5000, .gpu_limit = 14336};
+	}
+	bool BeforeGuides() {
+		if (while_made != nullptr) std::exchange(while_made, nullptr)(*this);
+		return control;
 	}
 	void Told() {
 		const auto  rows = Control::FrameGenShortfalls(stage.Now(), "FG", stage.Trouble());
@@ -592,6 +597,21 @@ PICTURE_TEST(StageChoiceDuringAnAnswer) { // the answer is about the choice it w
 	w.Choose(kFsr3);
 	w.Look();
 	CHECK(w.Is(State::Waiting) && w.told.empty()); // not refused: that has not been asked yet
+}
+
+PICTURE_TEST(StageChoiceWhileTheBufferIsMade) { // the memory was asked for the choice before: the new one gets no leave without its own question
+	World w;
+	w.while_made = [](World& o) { o.Choose(kRuntime); };
+	w.Choose(kFsr3);
+	w.Look();
+	CHECK(w.kfd.created == 1 && w.Is(State::Waiting) && !w.stage.Runs() && w.memory_reads == 1);
+	w.Look(2);
+	CHECK(w.Is(State::Running) && w.made.choice == kRuntime && w.memory_reads >= 2 && w.starts == 1);
+	World off;
+	off.while_made = [](World& o) { o.Choose({}); };
+	off.Choose(kFsr3);
+	off.Look(3);
+	CHECK(off.Is(State::Off) && off.starts == 0 && off.HasNothing() && off.kfd.freed == 1);
 }
 
 PICTURE_TEST(StageCountsTimeNotTurns) { // whatever wakes the thread, the five seconds of calm are five seconds
