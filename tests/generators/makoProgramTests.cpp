@@ -80,6 +80,32 @@ PICTURE_TEST(MakoProgramEndsAtAFrame) {
 	}
 }
 
+// It ends right after its answer, before the presenter goes on: nobody will signal the frame the answer promises, so nothing may wait for it.
+// (3 and not 2: with a frame before it, it can be seen here when the timeline has been released.)
+PICTURE_TEST(MakoProgramEndsWithItsAnswer) {
+	for (const int at: {1, 3}) {
+		MakoWorld w(MakoWorld::OwnProgram {});
+		StandInProgram::Prepare({.end_at = at, .then_answer = [&w, at] {
+			                         Until([&] { return w.Get().Failed() && (at == 1 || FakeVulkan::TimelineLeft()); });
+		                         }});
+		for (int i = 1; i <= at; i++) CHECK(w.Fixed() == (i > 1 && i < at));
+		CheckOff(w);
+	}
+}
+
+// It ends while the presenter submits the real frame's copy.
+PICTURE_TEST(MakoProgramEndsBeforeItIsAsked) {
+	StandInProgram::Prepare({});
+	MakoWorld w(MakoWorld::OwnProgram {});
+	CHECK(!w.Fixed() && w.Fixed());
+	w.after_input = [&] {
+		StandInProgram::End();
+		Until([&] { return w.Get().Failed(); });
+	};
+	CHECK(!w.Fixed());
+	CheckOff(w);
+}
+
 // Whatever Kyty cannot make for it.
 PICTURE_TEST(MakoProgramFailedStartLeavesNothing) {
 	long calls = 0;

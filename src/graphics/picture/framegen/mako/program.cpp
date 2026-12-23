@@ -61,6 +61,7 @@ private:
 	void Lose(const std::string& why); // the program is gone or hung: no presenter submission may wait for it any longer. Any thread
 	bool Start();
 	bool OpenContext(vk::Extent2D extent, Encoding encoding);
+	bool AskForFrame(); // true: it is coming
 	void CloseContext();
 	void FreeAll(); // the context, and the program ends
 
@@ -220,13 +221,12 @@ bool Program::RecordInput(vk::CommandBuffer command, const FrameRef& real, Submi
 	return true;
 }
 
-bool Program::Schedule() {
+bool Program::AskForFrame() {
 	if (Failed()) return false;
 	Protocol::Reply reply;
 	std::string     why;
 	if (!m_context.Call(Protocol::Schedule(m_turns.Prime(), m_interval), &reply, &why)) {
 		Lose("schedule: " + why); // (the program may be hung; nothing of Kyty's waits for this batch yet)
-		FreeAll();
 		return false;
 	}
 	const uint64_t input  = m_turns.Signal();
@@ -244,6 +244,12 @@ bool Program::Schedule() {
 		             static_cast<double>(m_interval) * 1000.0);
 	}
 	return true;
+}
+
+bool Program::Schedule() {
+	if (AskForFrame()) return true;
+	if (Failed()) FreeAll(); // (the presenter submits nothing more for it, so this is the last call that can)
+	return false;
 }
 
 void Program::RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) {
