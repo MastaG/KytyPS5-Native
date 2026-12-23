@@ -19,6 +19,10 @@ bool Channel::Open(int* theirs) {
 	return true;
 }
 
+void Channel::Disconnect() {
+	if (m_fd >= 0) (void)shutdown(m_fd, SHUT_RDWR);
+}
+
 void Channel::Close() {
 	if (m_fd >= 0) close(m_fd);
 	m_fd = -1;

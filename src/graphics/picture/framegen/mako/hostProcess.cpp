@@ -2,12 +2,10 @@
 
 #include "common/childLauncher.h"
 
-#include <array>
 #include <cerrno>
 #include <cstring>
 #include <poll.h>
 #include <signal.h>
-#include <sys/eventfd.h>
 #include <unistd.h>
 
 namespace Picture::FrameGen::Mako {
@@ -64,26 +62,23 @@ bool HostProcess::ChooseGpu(const uint8_t (&device_uuid)[16], const uint8_t (&dr
 }
 
 void HostProcess::Watch(std::function<void()> ended) {
-	m_stop_fd = eventfd(0, EFD_CLOEXEC);
-	m_watch   = std::thread([control = m_control.Fd(), stop = m_stop_fd, ended = std::move(ended)] {
-        sigset_t all_signals;
-        sigfillset(&all_signals);
-        pthread_sigmask(SIG_BLOCK, &all_signals, nullptr);
-        std::array<pollfd, 2> p {pollfd {control, POLLRDHUP, 0}, pollfd {stop, POLLIN, 0}};
-        while (poll(p.data(), p.size(), -1) < 0 && errno == EINTR) {
-        }
-        if ((p[1].revents & POLLIN) == 0) ended();
-    });
+	m_watch = std::thread([this, control = m_control.Fd(), ended = std::move(ended)] {
+		sigset_t all_signals;
+		sigfillset(&all_signals);
+		pthread_sigmask(SIG_BLOCK, &all_signals, nullptr);
+		pollfd p {control, POLLRDHUP, 0};
+		while (poll(&p, 1, -1) < 0 && errno == EINTR) {
+		}
+		if (!m_ending.load()) ended();
+	});
 }
 
 void HostProcess::Stop() {
 	if (m_watch.joinable()) {
-		const uint64_t one = 1;
-		(void)write(m_stop_fd, &one, sizeof(one));
+		m_ending.store(true);
+		m_control.Disconnect(); // (which wakes it)
 		m_watch.join();
 	}
-	if (m_stop_fd >= 0) close(m_stop_fd);
-	m_stop_fd = -1;
 	m_control.Close();
 }
 

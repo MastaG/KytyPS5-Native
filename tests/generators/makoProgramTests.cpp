@@ -2,13 +2,20 @@
 // refuses or ends. What Kyty shares with it is three images of the frame's size, 96 MiB at 4K.
 #include "generators/makoWorld.h"
 #include "generators/standInProgram.h"
+#include "graphics/picture/framegen/mako/hostProcess.h"
 #include "picture/check.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <future>
+#include <string>
 #include <thread>
 
+#include <sys/resource.h>
+
 using GeneratorTests::MakoWorld;
+using Picture::FrameGen::Mako::HostProcess;
 
 namespace {
 
@@ -104,6 +111,25 @@ PICTURE_TEST(MakoProgramEndsBeforeItIsAsked) {
 	};
 	CHECK(!w.Fixed());
 	CheckOff(w);
+}
+
+// The process has no file descriptor left while the watch over the program starts.
+PICTURE_TEST(MakoProgramCanAlwaysBeLeft) {
+	StandInProgram::Prepare({});
+	HostProcess       host;
+	std::string       why;
+	std::atomic<bool> told {false};
+	CHECK(host.Start({.host = "stand-in"}, &why));
+	rlimit files {}, none {};
+	CHECK(getrlimit(RLIMIT_NOFILE, &files) == 0);
+	none.rlim_max = files.rlim_max;
+	CHECK(setrlimit(RLIMIT_NOFILE, &none) == 0);
+	host.Watch([&] { told = true; });
+	CHECK(setrlimit(RLIMIT_NOFILE, &files) == 0);
+	auto stopped = std::async(std::launch::async, [&] { host.Stop(); });
+	CHECK(stopped.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+	CHECK(StandInProgram::Ended() && !told);
+	StandInProgram::Leave();
 }
 
 // Whatever Kyty cannot make for it.

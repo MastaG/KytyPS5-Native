@@ -16,6 +16,7 @@ public:
 
 	// A new pair of sockets: this end becomes the channel, `theirs` is for the program (the caller closes it). False: none was made.
 	bool Open(int* theirs);
+	void Disconnect(); // both ends notice that it is over; Close is still due
 	bool IsOpen() const { return m_fd >= 0; }
 	int  Fd() const { return m_fd; }
 	void Close();

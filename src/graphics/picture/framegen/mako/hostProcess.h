@@ -3,6 +3,7 @@
 #include "graphics/picture/framegen/mako/channel.h"
 #include "graphics/picture/framegen/mako/settings.h"
 
+#include <atomic>
 #include <functional>
 #include <string>
 #include <thread>
@@ -30,11 +31,11 @@ public:
 	const std::string& Label() const { return m_label; } // what the program calls itself
 
 private:
-	Channel     m_control;
-	int         m_stop_fd = -1; // an eventfd: the watch is to end
-	std::thread m_watch;
-	int32_t     m_gpu = -1;
-	std::string m_label;
+	Channel           m_control;
+	std::atomic<bool> m_ending {false}; // by Stop, not by itself
+	std::thread       m_watch;
+	int32_t           m_gpu = -1;
+	std::string       m_label;
 };
 
 } // namespace Picture::FrameGen::Mako
