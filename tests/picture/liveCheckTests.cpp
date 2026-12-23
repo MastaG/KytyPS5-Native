@@ -150,6 +150,7 @@ PICTURE_TEST(LiveCheckResultFile) {
 	CHECK(j["runtime_bindings_verified"] == false && j["reason"] == "no colour" && j["rejected_invocations"] == 600);
 	CHECK(j["formats"].size() == kSourceCount && j["formats"]["rw_upscaled_output"] == 71 && j["render_size"] == nlohmann::json({1920, 1080}));
 	CHECK(!j.contains("last_failure") && j["at"].get<std::string>().size() == 20);
+	CHECK(!j.contains("adapter")); // (the profile beside it says how the game asks)
 
 	r.passed = true;
 	WriteCheckResult(path, {"5a", "a title"}, r);
