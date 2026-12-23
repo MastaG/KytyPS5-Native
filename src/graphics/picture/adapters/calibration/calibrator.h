@@ -26,12 +26,19 @@ public:
 	};
 	explicit Calibrator(Options options);
 
-	// Any thread. The first call reads the file, so nothing is found before it.
-	bool Measuring();
+	// What an earlier start of the game has found, from the file; else the measurement begins. On a thread that may read files, before the
+	// game's first frame. A second call does nothing.
+	void ReadFile();
+
+	// Any thread. Whether anything about the TAA is still not known, so that it must stay the game's: also before ReadFile.
+	[[nodiscard]] bool Measuring() const {
+		const State state = state_.load(std::memory_order_acquire);
+		return state == State::Measuring || state == State::NotRead;
+	}
 	// What was found; null while there is nothing. It never changes afterwards.
 	[[nodiscard]] const Findings* Found() const { return state_.load(std::memory_order_acquire) == State::Found ? &findings_ : nullptr; }
 
-	// While Measuring: a frame at the TAA's dispatch, with its user data, and its picture once the GPU has written it.
+	// While it is measured: a frame at the TAA's dispatch, with its user data, and its picture once the GPU has written it.
 	void AtDispatch(uint64_t frame, const uint32_t* ud, uint32_t have, Size render);
 	void AddPicture(PictureSample sample); // one thread
 
@@ -51,7 +58,7 @@ private:
 	const Options      options_;
 	Measurement        measurement_;
 	std::atomic<State> state_;
-	std::mutex         file_mutex_;
+	std::once_flag     file_read_;
 	Findings           findings_; // written before state_ says Found, not after
 
 	std::mutex              jobs_mutex_;

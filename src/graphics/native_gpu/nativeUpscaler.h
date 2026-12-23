@@ -164,7 +164,8 @@ bool SkipFsr3Dispatch(uint64_t packet);
 // a conditional range; `barrier`: the translator can emit its full barrier here.
 bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool compute_ring, bool cond_exec, bool barrier,
                 Boundary* out);
-// Before the first translated stream: makes the memory that the work at a packet needs, which the translator must not.
+// Before the first translated stream, for what the translator must not do: makes the memory that the work at a packet needs, and reads what an
+// earlier start of the game has found out about its TAA.
 void PreparePssr();
 // From the label tracker at Boundary::retire_id's point; `reached` false: it was given up, and the GPU may never have got there.
 void OutputComplete(uint64_t id, bool reached);

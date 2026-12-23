@@ -109,7 +109,7 @@ struct World { // an adapter with its facts and its calibrator
 			Save(o.file, *found);
 		}
 		calibrator.emplace_back(o);
-		(void)calibrator[0].Measuring();
+		calibrator[0].ReadFile();
 		if (found != nullptr) {
 			CHECK(calibrator[0].Found() != nullptr);
 			unlink(o.file.path.c_str());

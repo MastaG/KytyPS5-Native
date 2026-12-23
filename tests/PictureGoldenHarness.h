@@ -167,6 +167,7 @@ constexpr uint32_t kUntouched = 0xc5c5c5c5u;         // what the control page ho
 // ---- What a case sets of the machine ----
 inline std::string                  g_title_id, g_app_ver;
 inline bool                         g_pro_mode = false;
+inline bool                         g_calibration_later = false; // the case has the calibration's file read itself
 inline Picture::Memory::SystemMemory g_memory {6000, 500, 0.0, 5000, 14000};
 inline Loader::RenderModeTable::Info g_mode_table;
 inline std::map<uint64_t, uint64_t> g_shader_hash; // shader address -> code hash
@@ -319,6 +320,7 @@ constexpr uint64_t kCodeOfPlainScale = Picture::Gpu::Get(ProgramId::Scale4A0).at
                    kCodeOfGlintCopy = Picture::Gpu::Get(ProgramId::Despeckle4gs).at, kCodeOfGuides = Picture::Gpu::Get(ProgramId::FgGuides).at;
 
 inline const Picture::Facts::TitleProfile& Profile() { return NU::Prof(); }
+inline void                              CalibrationIsRead() { NU::ReadCalibration(); } // (NU::PreparePssr, before the first frame)
 inline bool                              Verified() { return NU::RuntimeVerified(); }
 inline uint64_t                          ReadGuest(uint64_t at) { return NU::At<uint64_t>(at); }
 inline uint64_t                          GateOffset(uint64_t gate) {
@@ -788,6 +790,7 @@ inline void MakeWorld() {
 	Block(0x100); // (address 0 of the block stays free: a path's 0 means "no table yet")
 	Inside::OpenControlPage();
 	(void)Inside::Profile();
+	if (!g_calibration_later) Inside::CalibrationIsRead();
 	Said(false);
 }
 

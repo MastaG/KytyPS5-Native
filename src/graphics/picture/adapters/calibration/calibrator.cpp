@@ -18,27 +18,24 @@ uint32_t CreationFlags(const Findings& found, bool linear_depth) {
 Calibrator::Calibrator(Options options)
     : options_(std::move(options)), measurement_(options_.rules), state_(options_.wanted ? State::NotRead : State::NotWanted) {}
 
-bool Calibrator::Measuring() {
-	State state = state_.load(std::memory_order_acquire);
-	if (state != State::NotRead) return state == State::Measuring;
-	std::lock_guard lock(file_mutex_);
-	state = state_.load(std::memory_order_relaxed);
-	if (state != State::NotRead) return state == State::Measuring;
-	if (auto kept = Load(options_.file, options_.rules.jitter_from_image)) {
-		findings_ = std::move(*kept);
-		Log("loaded");
-		state = State::Found;
-	} else {
+void Calibrator::ReadFile() {
+	if (!options_.wanted) return;
+	std::call_once(file_read_, [this] {
+		if (auto kept = Load(options_.file, options_.rules.jitter_from_image)) {
+			findings_ = std::move(*kept);
+			Log("loaded");
+			state_.store(State::Found, std::memory_order_release);
+			return;
+		}
 		const auto& blocks  = options_.rules.blocks;
 		const auto  buffers = std::count_if(blocks.begin(), blocks.end(), [](const Block& b) { return b.buffer; });
 		LogJson("{\"event\":\"taa_calibration\",\"how\":\"started\",\"buffers\":%td,\"tables\":%td}", buffers, static_cast<ptrdiff_t>(blocks.size()) - buffers);
-		state = State::Measuring;
-	}
-	state_.store(state, std::memory_order_release);
-	return state == State::Measuring;
+		state_.store(State::Measuring, std::memory_order_release);
+	});
 }
 
 void Calibrator::AtDispatch(uint64_t frame, const uint32_t* ud, uint32_t have, Size render) {
+	if (state_.load(std::memory_order_acquire) != State::Measuring) return;
 	if (!options_.own_thread) {
 		Read(frame, ud, have, render);
 		return;

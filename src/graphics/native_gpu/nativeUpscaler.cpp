@@ -874,6 +874,9 @@ Calibration::Calibrator& TheCalibration() {
 	}();
 	return calibration;
 }
+void ReadCalibration() {
+	if (Prof().calibration) TheCalibration().ReadFile();
+}
 bool Calibrating() { return Prof().calibration && TheCalibration().Measuring(); }
 bool CalibratedExposure() { // the TAA writes colour x exposure, so the upscaler's output is scaled likewise
 	const auto* found = TheCalibration().Found();
@@ -2373,6 +2376,7 @@ void PreparePssr() {
 	// (here and not on the translator: an allocation there can wait behind the GPU work it still owes)
 	if (const auto mode = PssrMode(); mode == Pssr::Mode::Linear || mode == Pssr::Mode::HlxHdr) g_pssr_ready = EnsureControl();
 	if (Picture::LedgerStampOn()) Picture::StampInstall(EnsureControl() ? &g_control : nullptr);
+	ReadCalibration();
 }
 
 bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool compute_ring, bool cond_exec, bool barrier,

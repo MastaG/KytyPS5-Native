@@ -218,6 +218,8 @@ PICTURE_TEST(CalibrationKeepsTheNewestFrames) {
 PICTURE_TEST(CalibratorNotWanted) {
 	Calibrator c(Calibrator::Options {});
 	CHECK(!c.Measuring() && c.Found() == nullptr);
+	c.ReadFile();
+	CHECK(!c.Measuring() && c.Found() == nullptr);
 	c.AddPicture({});
 	CHECK(c.Found() == nullptr);
 }
@@ -241,6 +243,8 @@ PICTURE_TEST(CalibratorKeepsWhatItFound) {
 		return o;
 	};
 	static auto& first = *new Calibrator(options()); // (its thread outlives this test)
+	CHECK(first.Found() == nullptr && first.Measuring()); // nothing is known: not even whether there is a file
+	first.ReadFile();
 	CHECK(first.Found() == nullptr && first.Measuring());
 	const auto soon = [](auto done) {
 		for (int i = 0; i < 2000 && !done(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -258,9 +262,12 @@ PICTURE_TEST(CalibratorKeepsWhatItFound) {
 	CHECK(first.Found() != nullptr && !first.Measuring() && first.Found()->jitter_x == 112);
 	CHECK(soon([&path] { return access(path.c_str(), F_OK) == 0; }));
 	Calibrator second(options());
-	CHECK(second.Found() == nullptr); // not asked yet
+	CHECK(second.Found() == nullptr && second.Measuring()); // asking does not read it: the translator asks
+	second.ReadFile();
 	CHECK(!second.Measuring() && second.Found() != nullptr && second.Found()->jitter_x == 112 && second.Found()->motion.sx == 1);
 	unlink(path.c_str());
+	second.ReadFile();
+	CHECK(second.Found() != nullptr); // once
 }
 
 namespace {
@@ -339,7 +346,9 @@ Calibrator::Options OneTable(bool own_thread) {
 PICTURE_TEST(CalibratorReadsAtTheDispatchWithoutWaiting) {
 	const HeldMemory memory;
 	Calibrator       c(OneTable(false));
-	CHECK(c.Measuring());
+	Dispatch(c, 1);
+	CHECK(memory.Attempts() == 0); // the file may still say all of it
+	c.ReadFile();
 	Dispatch(c, 1);
 	CHECK(memory.Attempts() == 5 && memory.Read(0).empty()); // each size once
 }
@@ -347,7 +356,7 @@ PICTURE_TEST(CalibratorReadsAtTheDispatchWithoutWaiting) {
 PICTURE_TEST(CalibratorsThreadWaitsAndTakesTheNewest) {
 	HeldMemory   memory;
 	static auto& c = *new Calibrator(OneTable(true)); // (its thread outlives this test)
-	CHECK(c.Measuring());
+	c.ReadFile();
 	Dispatch(c, 1);
 	CHECK(memory.Read(1) == std::vector {TableOf(1)});
 	for (const uint64_t frame: {2, 3, 4}) Dispatch(c, frame); // while the thread waits; the dispatches do not
@@ -367,7 +376,7 @@ PICTURE_TEST(CalibratorKnowsWhatWasNotRead) {
 	Game         game {.by = {2.0 / kPlane.w, -2.0 / kPlane.h}};
 	static float tables[2][256];
 	const Pointer first(tables[0]), second(tables[1]);
-	CHECK(c.Measuring());
+	c.ReadFile();
 	for (uint64_t frame = 1; frame <= 105 && c.Found() == nullptr; frame++) {
 		const auto values = game.Values(frame);
 		for (size_t i = 0; i < 2; i++) std::memcpy(tables[i], values[i].data(), values[i].size() * 4);
