@@ -79,7 +79,10 @@ PICTURE_TEST(LentAllOfItOrNothing) { // the system has too little for the second
 	CHECK(!m.Short());
 	m.TakeSoon(wanted);
 	CHECK(Soon([&] { return m.Short(); }) && m.Away() && g_takes == 2 && g_gives == 4 && m.MiB() == 0); // what came has gone again
-	for (int i = 0; i < 100; i++) m.TakeSoon(wanted); // (asked at every frame)
+	for (int i = 0; i < 100; i++) { // (asked at every frame)
+		m.TakeSoon(wanted);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
 	CHECK(g_takes == 2);
 	CHECK(Soon([&] { m.TakeSoon(wanted); return !m.Away(); }));
 	CHECK(!m.Short() && g_takes == 4 && m.MiB() == 48);
