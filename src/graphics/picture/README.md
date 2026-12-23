@@ -40,4 +40,14 @@ Rules, checked by `picture_rules_tests` (what still breaks them is listed in `te
 6. A decision has a test that needs no GPU, no game and no helper program.
 
 Threads. RECORD translates or scans the game's commands; MARK reports the GPU's end marks; PRESENT shows pictures; each stage has one thread of its own.
-RECORD, MARK and PRESENT never wait, allocate GPU memory, read files or start programs. Nobody calls out of a module while holding its lock.
+RECORD, MARK and PRESENT never wait, allocate GPU memory, read files or start programs; what a frame generator needs of that is an errand of its stage's
+thread (`framegen/errands.h`), and until it is over the game's frames are shown alone. PRESENT has three exceptions, all in `framegen/`:
+
+- A generator's images, FidelityFX's contexts for them and the import of the guide buffer. It makes them at the generator's first frame and once for each
+  change of the frames' size, format or encoding, of the guides' largest size, or of that buffer, and frees them then and at the generator's end. Each time
+  it waits for its own last submission, for only that says when the old ones are free. (It also waits for a GPU that is more than three frames behind it.)
+- The answer of MAKO FG's program to each frame: 100 ms at most, and after three late ones in a row it asks no more (`mako/program.cpp`). A frame that the
+  program has promised and never makes holds PRESENT's queue for 3.5 s (`mako/programLink.cpp`).
+- The diagnostics, dumps and the pacing log, write their files on it.
+
+Nobody calls out of a module while holding its lock.
