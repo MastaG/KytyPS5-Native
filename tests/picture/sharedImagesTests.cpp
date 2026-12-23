@@ -54,7 +54,7 @@ ino_t FileOf(int fd) { // which file it is, whatever its number here
 }
 
 struct Fixture {
-	explicit Fixture(bool defer = true, bool open = true): images(page, Board::Ops(), defer) {
+	explicit Fixture(bool prove = true, bool open = true): images(page, Board::Ops(), prove) {
 		PictureTests::FakeKfd::Install();
 		if (open) CHECK(page.Open({}));
 		g_now = 100;
@@ -66,16 +66,20 @@ struct Fixture {
 		MonoSetSource(nullptr);
 		LogSetSink(nullptr);
 	}
-	std::optional<SharedImages::Textures> Import(bool keep_output = false) {
+	std::optional<SharedImages::Textures> Import(bool keep_output = false, bool marks = false) {
 		ImageFiles files;
 		for (size_t i = 0; i < Wire::kRegions; i++) {
 			files.file[i]  = OwnedFd(memfd_create("picture-test-image", MFD_CLOEXEC));
 			files.bytes[i] = 0x1000u * (i + 1);
 		}
 		output = FileOf(files.file[Wire::kOutput].Get());
-		return images.Import(std::move(files), SomeLayout(), keep_output);
+		return images.Import(std::move(files), SomeLayout(), keep_output, marks);
 	}
-	void Done(Reader reader, uint32_t id) { *page.Table(Gpu::SetId::RefDone, static_cast<uint32_t>(reader)) = id; } // (the GPU writes it)
+	void Done(uint64_t id, ImageWork work = ImageWork::Frame) { // (the GPU writes it)
+		const uint64_t at = images.DoneAt(work, id);
+		CHECK(at >= page.Va() + 0x2DE00 && at < page.Va() + 0x2E000);
+		*reinterpret_cast<volatile uint32_t*>(page.Cpu() + (at - page.Va())) = static_cast<uint32_t>(id);
+	}
 
 	Gpu::ControlPage page;
 	SharedImages     images;
@@ -95,7 +99,7 @@ PICTURE_TEST(ImagesImport) {
 	CHECK(got && f.images.OutputFile() == -1 && PictureTests::OpenFiles() == files);
 	for (size_t i = 0; i < Wire::kRegions; i++) CHECK(Board::The().at[i] == 0x640000000000ull + i * 0x10000000ull && (*got)[i].Base40() == Board::The().at[i]);
 	f.images.Drop();
-	CHECK(Board::The().freed == UpTo(6) && g_log.empty()); // without deferral: at once
+	CHECK(Board::The().freed == UpTo(6) && g_log.empty()); // without proof: at once
 	f.images.Drop();
 	CHECK(Board::The().freed.size() == 6);
 
@@ -109,54 +113,53 @@ PICTURE_TEST(ImagesImport) {
 }
 
 PICTURE_TEST(ImagesMarks) {
-	Fixture f;
-	CHECK(f.images.Mark(Reader::Graphics, 5) == f.page.TableVa(Gpu::SetId::RefDone, 0));
-	CHECK(f.images.Mark(Reader::Compute, 5) == f.page.TableVa(Gpu::SetId::RefDone, 1));
-	CHECK(f.images.Mark(Reader::EarlyGraphics, 5) == f.page.TableVa(Gpu::SetId::RefDone, 2));
-	CHECK(f.images.Mark(Reader::EarlyCompute, 5) == f.page.TableVa(Gpu::SetId::RefDone, 3));
-	CHECK(f.images.Mark(Reader::Graphics, 0) == 0); // no frame
+	Fixture        f;
+	const uint64_t at = f.page.TableVa(Gpu::SetId::ImagesDone, 0);
+	CHECK(f.images.DoneAt(ImageWork::Frame, 5) == at + 5 * 4 && f.images.DoneAt(ImageWork::Frame, 64 + 5) == at + 5 * 4);
+	CHECK(f.images.DoneAt(ImageWork::EarlyCopies, 5) == at + (64 + 5) * 4); // (their ids are of another count)
+	CHECK(f.images.DoneAt(ImageWork::Frame, 0) == 0); // no frame
 	Fixture off(false);
-	CHECK(off.images.Mark(Reader::Graphics, 5) == 0);
+	CHECK(off.images.DoneAt(ImageWork::Frame, 5) == 0);
 	Fixture closed(true, false);
-	CHECK(closed.images.Mark(Reader::Graphics, 5) == 0);
+	CHECK(closed.images.DoneAt(ImageWork::Frame, 5) == 0);
 }
 
-// A stopped server's images go once the GPU has passed the last user of every kind.
+// A stopped server's images go once the GPU has passed every frame that uses them, of either count.
 PICTURE_TEST(ImagesWaitForTheirReaders) {
 	Fixture f;
 	CHECK(f.Import(true).has_value());
-	f.images.Mark(Reader::Graphics, 8);
-	f.images.Mark(Reader::Graphics, 7); // (an earlier frame, noted late)
-	f.images.Mark(Reader::EarlyGraphics, 9);
-	f.Done(Reader::Graphics, 7);
-	f.Done(Reader::EarlyGraphics, 9);
+	for (const uint64_t id: {6, 7, 8}) f.images.Note(ImageWork::Frame, id);
+	f.images.Note(ImageWork::EarlyCopies, 8);
+	f.Done(6), f.Done(8);
 	g_log.clear();
-	f.images.Drop();
-	CHECK(f.images.OutputFile() == -1 && Board::The().freed.empty());
-	CHECK(g_log.size() == 1 && g_log[0] == "{\"event\":\"hlx_deferred\",\"handles\":6,\"ref\":[8,0,9,0],\"done\":[7,0,9,0]}");
+	CHECK(!f.images.Drop() && f.images.OutputFile() == -1 && Board::The().freed.empty());
+	CHECK(g_log.size() == 1 && g_log[0] == "{\"event\":\"hlx_deferred\",\"handles\":6,\"frames\":2}");
 	g_now += 0.5;
 	f.images.Reap();
-	CHECK(Board::The().freed.empty());
-	f.Done(Reader::Graphics, 8);
+	f.Done(8, ImageWork::EarlyCopies);
+	f.images.Reap();
+	CHECK(Board::The().freed.empty()); // (7 was on another of the game's queues: that 8 is through says nothing about it)
+	f.Done(7);
 	f.images.Reap();
 	CHECK(Board::The().freed == UpTo(6));
-	CHECK(g_log.size() == 2 && g_log[1] == "{\"event\":\"hlx_deferred_free\",\"ms\":500,\"evicted\":0,\"ref\":[8,0,9,0],\"done\":[8,0,9,0]}");
+	CHECK(g_log.size() == 2 && g_log[1] == "{\"event\":\"hlx_deferred_free\",\"ms\":500}");
 	f.images.Reap();
 	CHECK(Board::The().freed.size() == 6);
 
 	CHECK(f.Import().has_value());
-	f.images.Drop(); // all have passed already
-	CHECK(Board::The().freed == UpTo(12) && g_log.back() == "{\"event\":\"hlx_deferred_free\",\"ms\":0,\"evicted\":0,\"ref\":[8,0,9,0],\"done\":[8,0,9,0]}");
+	f.images.Note(ImageWork::Frame, 9);
+	f.Done(9);
+	CHECK(f.images.Drop()); // all have passed already
+	CHECK(Board::The().freed == UpTo(12) && g_log.back() == "{\"event\":\"hlx_deferred_free\",\"ms\":0}");
 }
 
-// The kernel takes its time to free them. Another look at them meanwhile neither waits nor frees them again, and new images, which go to the same
-// addresses, wait for the end of it.
+// The kernel takes its time to free them. Another look at them meanwhile neither waits nor frees them again, and new images wait for the end of it.
 PICTURE_TEST(ImagesAreFreedOnce) {
 	Fixture f;
 	CHECK(f.Import().has_value());
-	f.images.Mark(Reader::Graphics, 5);
+	f.images.Note(ImageWork::Frame, 5);
 	f.images.Drop();
-	f.Done(Reader::Graphics, 5);
+	f.Done(5);
 	std::thread start;
 	Board::The().while_freeing = [&] {
 		f.images.Reap();
@@ -166,13 +169,13 @@ PICTURE_TEST(ImagesAreFreedOnce) {
 	};
 	f.images.Reap();
 	start.join();
-	CHECK(Board::The().freed == UpTo(6) && Board::The().at.size() == 12);
+	CHECK(Board::The().freed == UpTo(6) && Board::The().at.size() == 12 && Board::The().at[6] == Board::The().at[0]);
 }
 
 // Images the GPU may still get to: they are never freed, and those of the next servers lie elsewhere, for a while.
 PICTURE_TEST(ImagesKept) {
-	for (const bool defer: {false, true}) {
-		Fixture   f(defer);
+	for (const bool prove: {false, true}) {
+		Fixture   f(prove);
 		const int files = PictureTests::OpenFiles();
 		f.images.Keep(); // there are none
 		CHECK(g_log.empty());
@@ -197,33 +200,79 @@ PICTURE_TEST(ImagesKept) {
 PICTURE_TEST(ImagesFrameIdsWrap) {
 	Fixture f;
 	CHECK(f.Import().has_value());
-	f.images.Mark(Reader::Graphics, 0x0fffffff0ull);
-	f.Done(Reader::Graphics, 0xfffffff0u);
-	f.images.Mark(Reader::Graphics, 0x100000003ull); // later, though smaller in the 32 bits the GPU writes
+	f.Done(0xffffffc5ull);
+	f.images.Note(ImageWork::Frame, 0x100000005ull); // in the same slot, and later, though smaller in the 32 bits the GPU writes
 	f.images.Drop();
 	CHECK(Board::The().freed.empty());
-	f.Done(Reader::Graphics, 3);
+	f.Done(0x100000005ull);
 	f.images.Reap();
 	CHECK(Board::The().freed == UpTo(6));
 }
 
-// The wait has an end: 10 s, and 2 s for a new server's images at the same addresses.
-PICTURE_TEST(ImagesDoNotWaitForEver) {
-	Fixture f;
+// Nothing is freed because time has passed. A new server's images wait 2 s for the memory of the former ones, then lie elsewhere; after half a minute those
+// count as kept. Should the GPU get through them after all they go, and no longer count.
+PICTURE_TEST(ImagesAreNeverFreedUnproven) {
+	constexpr uint64_t kSet = 6 * 0x10000000ull;
+	Fixture            f;
 	CHECK(f.Import().has_value());
-	f.images.Mark(Reader::Compute, 4); // never passed
+	f.images.Note(ImageWork::Frame, 4); // not passed for a long time
 	f.images.Drop();
-	g_now += 10.0;
-	f.images.Reap();
-	CHECK(Board::The().freed.empty());
-	g_now += 0.1;
-	f.images.Reap();
-	CHECK(Board::The().freed == UpTo(6) && g_log.back().starts_with("{\"event\":\"hlx_deferred_free\",\"ms\":10100,\"evicted\":1,"));
-
-	CHECK(f.Import().has_value());
-	f.images.Drop();
-	const double began = g_now;
+	double began = g_now;
 	MonoSetSource([] { return g_now += 0.25; });
-	CHECK(f.Import().has_value());
-	CHECK(Board::The().freed == UpTo(12) && g_now - began >= 2.0 && g_now - began < 4.0 && g_log.back().find("\"evicted\":1,") != std::string::npos);
+	const auto second = f.Import();
+	CHECK(second && (*second)[0].Base40() == 0x640000000000ull + kSet && g_now - began >= 2.0 && g_now - began < 4.0 && Board::The().freed.empty());
+	MonoSetSource([] { return g_now; });
+	CHECK(f.images.Idle()); // (no frame of this one's yet)
+	f.images.Note(ImageWork::Frame, 5); // nor this one
+	f.images.Drop();
+	g_now = began + 30;
+	f.images.Reap();
+	CHECK(Board::The().freed.empty() && g_log.back().starts_with("{\"event\":\"hlx_deferred\""));
+	g_now += 3;
+	f.images.Reap();
+	CHECK(g_log.back() == "{\"event\":\"memory_kept\",\"what\":\"the upscaler's images\",\"why\":\"a lost end mark\",\"mib\":1,\"kept\":2}");
+	CHECK(f.images.Full() && !f.Import() && Board::The().at.size() == 12 && Board::The().freed.empty());
+
+	f.Done(4);
+	f.images.Reap();
+	CHECK(!f.images.Full() && Board::The().freed == UpTo(6) && g_log.back().starts_with("{\"event\":\"hlx_deferred_free\",\"ms\":3"));
+	const auto third = f.Import(); // (the one that is kept is not waited for)
+	CHECK(third && (*third)[0].Base40() == 0x640000000000ull);
+	f.images.Note(ImageWork::Frame, 5 + Gpu::kSlots); // the slot's next frame: the former one has been given up, or is through
+	f.Done(5 + Gpu::kSlots);
+	f.images.Reap();
+	CHECK(Board::The().freed == UpTo(12) && g_log.back().starts_with("{\"event\":\"hlx_deferred_free\""));
+	CHECK(f.images.Drop() && Board::The().freed == UpTo(18));
+}
+
+// All places hold images that the GPU has yet to get through: a start waits until one is free, or it is known that none will be.
+PICTURE_TEST(ImagesWaitForAPlace) {
+	for (const bool passes: {false, true}) {
+		Fixture f;
+		MonoSetSource([] { return g_now += 0.05; });
+		for (uint64_t id = 1; id <= Memory::kMostKept + 1; id++) {
+			CHECK(f.Import().has_value());
+			f.images.Note(ImageWork::Frame, id);
+			f.images.Drop();
+		}
+		if (passes) f.Done(2);
+		CHECK(f.Import().has_value() == passes && Board::The().freed.size() == (passes ? 6 : 0));
+		if (passes) CHECK(Board::The().at.back() == 0x640000000000ull + 11 * 0x10000000ull);
+	}
+}
+
+// Without proof at a stop the marks can be wanted all the same: who builds in the images between two frames asks whether the GPU is through them.
+PICTURE_TEST(ImagesTellWhenTheyAreIdle) {
+	Fixture f(false);
+	CHECK(f.Import().has_value() && f.images.DoneAt(ImageWork::Frame, 5) == 0);
+	f.images.Note(ImageWork::Frame, 5);
+	CHECK(f.images.Idle() && f.images.Drop());
+	CHECK(f.Import(false, true).has_value() && f.images.DoneAt(ImageWork::Frame, 5) != 0 && f.images.Idle());
+	f.images.Note(ImageWork::Frame, 6), f.images.Note(ImageWork::EarlyCopies, 2);
+	f.Done(6);
+	CHECK(!f.images.Idle());
+	f.Done(2, ImageWork::EarlyCopies);
+	CHECK(f.images.Idle());
+	f.images.Note(ImageWork::Frame, 7);
+	CHECK(!f.images.Idle() && f.images.Drop() && Board::The().freed.size() == 12); // (a stop goes by its second, as ever)
 }

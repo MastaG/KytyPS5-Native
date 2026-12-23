@@ -159,7 +159,10 @@ bool Frames::InsertGuidesOnly(const FramePtr& s, Boundary* out) {
 	out->gate     = 0;
 	out->gate_ref = 0;
 	s->gated      = false;
-	if (s->early_guides) upscaler_.Session().NoteUse(); // (they are copied from there)
+	if (s->early_guides) { // (they are copied from there)
+		upscaler_.UsesImages(Upscale::ImageWork::Frame, s->id);
+		upscaler_.Session().NoteUse();
+	}
 	flight_.Owe(s);
 	return true;
 }
@@ -206,6 +209,7 @@ void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, cons
 	}
 	out->skip_dispatch = choice.drop_pass;
 	s->compute_ring    = at.compute_ring;
+	upscaler_.UsesImages(Upscale::ImageWork::Frame, s->id);
 	flight_.Owe(s);
 }
 void Frames::InsertTestMode(const FramePtr& s, Mode mode, FrameTables& at, Boundary* out) {
@@ -311,8 +315,8 @@ Composite::Copies Frames::EarlyCopies(const Frame& s, const FrameTables& at, Bou
 	if (!copies.guides) return copies;
 	EmitEarlyGuides(out->before, at, s, upscaler_.ImagesForCommands(), InputsOf(s));
 	if (copies.mask) EmitEarlyMask(out->before, at, s, upscaler_.ImagesForCommands());
-	// No gate shows that these copies are under way: with KYTY_HLX_DEFER_FREE the translator marks their end.
-	out->early_copies = s.id;
+	out->early_copies = s.id; // (no gate shows that these copies are under way)
+	upscaler_.UsesImages(Upscale::ImageWork::EarlyCopies, s.id);
 	upscaler_.Session().NoteUse();
 	if (told_.early_copies()) {
 		LogJson("{\"event\":\"early_guides\",\"invocation\":%llu,\"render\":[%u,%u]}", Ull(s.id), s.n.render.w, s.n.render.h);

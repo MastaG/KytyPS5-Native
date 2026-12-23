@@ -6909,15 +6909,14 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			tracker_point(std::move(p));
 			flush_points();
 		}
-		// KYTY_HLX_DEFER_FREE: at end of pipe, the boundary's reads of HLX's textures are done (a composite boundary: only
-		// the previous frame's, its own draw marks it after).
-		if (upscaler.gate != 0 || upscaler.reads_images) {
-			const uint64_t mark_id = upscaler.reads_later ? upscaler.id - 1u : upscaler.id;
-			if (const uint64_t ref = NativeUpscaler::RefDoneAddr(mark_id, m_compute_ring); ref != 0) {
-				EmitRelease32(body, ref, static_cast<uint32_t>(mark_id), m_compute_ring);
+		// KYTY_HLX_DEFER_FREE: at end of pipe, the boundary's work with HLX's textures is done (a composite boundary: not yet, its draw
+		// reads them and marks the end).
+		if ((upscaler.gate != 0 && !upscaler.reads_later) || upscaler.reads_images) {
+			if (const uint64_t ref = NativeUpscaler::RefDoneAddr(upscaler.id); ref != 0) {
+				EmitRelease32(body, ref, static_cast<uint32_t>(upscaler.id), m_compute_ring);
 			}
 		} else if (upscaler.early_copies != 0) {
-			if (const uint64_t ref = NativeUpscaler::EarlyCopiesDoneAddr(upscaler.early_copies, m_compute_ring); ref != 0) {
+			if (const uint64_t ref = NativeUpscaler::EarlyCopiesDoneAddr(upscaler.early_copies); ref != 0) {
 				EmitRelease32(body, ref, static_cast<uint32_t>(upscaler.early_copies), m_compute_ring);
 			}
 		}
@@ -9357,7 +9356,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					EmitSet(body, IT_SET_SH_REG, 0x00Cu + composite_user, PatchSh(0x00Cu + composite_user, reg(sh, 0x00Cu + composite_user)), false);
 					EmitSet(body, IT_SET_SH_REG, 0x00Du + composite_user, PatchSh(0x00Du + composite_user, reg(sh, 0x00Du + composite_user)), false);
 					// KYTY_HLX_DEFER_FREE: at end of pipe, the composite draw that sampled HLX's output has finished.
-					if (const uint64_t ref = NativeUpscaler::RefDoneAddr(composite_id, m_compute_ring); ref != 0) {
+					if (const uint64_t ref = NativeUpscaler::RefDoneAddr(composite_id); ref != 0) {
 						EmitRelease32(body, ref, static_cast<uint32_t>(composite_id), m_compute_ring);
 					}
 				}

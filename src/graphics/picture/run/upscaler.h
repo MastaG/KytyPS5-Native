@@ -75,7 +75,9 @@ public:
 	// The numbers a server gets for this frame, whose extents are set (Adapters::SetExtents): in the sizes that are in the images.
 	[[nodiscard]] Upscale::FrameNumbers NumbersOf(const Adapters::CapturedFrame& s) const;
 	void     Sharpen(Upscale::FrameNumbers& n) const; // as the Sharpening row says for this game; "Game": as the game tells its own
-	uint64_t MarkUse(Upscale::Reader reader, uint64_t frame) { return images_.Mark(reader, frame); }
+	// RECORD, before a frame's work with the shared images goes into the game's commands, the frames' lock held; and where the GPU writes that it is through it.
+	void                   UsesImages(Upscale::ImageWork work, uint64_t frame) { images_.Note(work, frame); }
+	[[nodiscard]] uint64_t ImagesDoneAt(Upscale::ImageWork work, uint64_t frame) const { return images_.DoneAt(work, frame); }
 
 	// KYTY_UPSCALER_FIT=1: the shared images, and with them every server's context, take the job's size instead of the largest a title of its kind
 	// reaches. Measured without a game (native_fsr3_bench, 2026-12-12), a 2560x1440 job: FSR 3.1.4 (Kyty) 706 -> 334 MiB, HLX FSR 4 677 -> 477.

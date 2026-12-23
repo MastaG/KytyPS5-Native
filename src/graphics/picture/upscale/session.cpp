@@ -18,7 +18,7 @@ constexpr int    kLayoutMs   = 40000;
 // What a server gets to end by itself; and one that has closed the connection first, so is ending already, until its end is known.
 constexpr double kEndSec   = 5.0;
 constexpr int    kEndingMs = 1000;
-// The work behind a frame's gate reads the output image, and nothing says when it has: after a second it long has.
+// The work behind a frame's gate reads the output image. Where nothing says when it has (SharedImages::ProvesUse), after a second it long has: a guess.
 constexpr double kIdleSec = 1.0;
 // A frame is owed from its last pass on, and its first ones may have been left out before the server had to go: then nothing but the server makes its picture.
 // Each such pass counts as a use (Frames::Decide), and the last one follows within a frame's time.
@@ -229,7 +229,7 @@ void Session::StopWhenDrained(const std::function<ImageUse()>& use) {
 		if (ServedInARow() == 0) link_.reset();
 		if (now != ImageUse::Frames && (link_ == nullptr || MonoSec() - LastUse() >= kHalfInSec)) EndServer();
 	}
-	if (now == ImageUse::Frames || now == ImageUse::Read || MonoSec() - LastUse() < kIdleSec) return;
+	if (now == ImageUse::Frames || now == ImageUse::Read || MonoSec() - LastUse() < (parts_.images.ProvesUse() ? kHalfInSec : kIdleSec)) return;
 	(void)Tell(Event::Drained);
 	Stop(now == ImageUse::Unknown);
 }

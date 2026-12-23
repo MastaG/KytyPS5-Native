@@ -88,8 +88,8 @@ enum class SetId : uint8_t {
 	Flags,         // 1: the upscaler's frame is there, copy it into the game's output
 	FailFlags,     // 1: it is not, use the fallback
 	Stamps,        // two GPU clocks a frame, for stall diagnosis
-	RefDone,       // the last frame whose reads of the helper's images the GPU has ended: graphics, compute ring;
-	               //   the last whose early copies ended: graphics, compute ring
+	ImagesDone,    // the frame whose work with the upscaler's images the GPU has ended, a word a frame; then the same for early copies, whose ids are of a
+	               //   count apart (upscale/sharedImages.h)
 	Hudless,       // FgHudless
 	Composite,     // the game's final composite, reading the upscaler's image: its pointers and constants
 	Passthrough,   // the TAA stand-in, and the fallback scale
@@ -122,7 +122,7 @@ inline constexpr Set kSets[] = {
     {SetId::Flags, 0x10000, 4, kSlots},
     {SetId::FailFlags, 0x10100, 4, kSlots},
     {SetId::Stamps, 0x10400, 16, kSlots},
-    {SetId::RefDone, 0x10800, 4, 4},
+    {SetId::ImagesDone, 0x2DE00, 4, 2 * kSlots},
     {SetId::Hudless, 0x12400, 64, kGuideSets},
     {SetId::Composite, 0x12800, 128, kSlots},
     {SetId::Passthrough, 0x14800, 128, kSlots},

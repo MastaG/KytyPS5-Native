@@ -169,12 +169,8 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 	return g_run.frames.TakePacket(packet, body, count, {compute_ring, cond_exec, barrier}, out);
 }
 void PssrObserveDispatch(uint64_t shader, uint64_t table) { g_run.frames.PacketDispatch(shader, table); }
-uint64_t RefDoneAddr(uint64_t id, bool compute) {
-	return g_run.upscaler.MarkUse(compute ? Upscale::Reader::Compute : Upscale::Reader::Graphics, id);
-}
-uint64_t EarlyCopiesDoneAddr(uint64_t id, bool compute) {
-	return g_run.upscaler.MarkUse(compute ? Upscale::Reader::EarlyCompute : Upscale::Reader::EarlyGraphics, id);
-}
+uint64_t RefDoneAddr(uint64_t id) { return g_run.upscaler.ImagesDoneAt(Upscale::ImageWork::Frame, id); }
+uint64_t EarlyCopiesDoneAddr(uint64_t id) { return g_run.upscaler.ImagesDoneAt(Upscale::ImageWork::EarlyCopies, id); }
 uint64_t StallStampAddr(uint64_t id, unsigned which) { return g_run.frames.StallStampAt(id, which); }
 UpscaleCalls UpscaleCallsBy() { return g_run.frames.CallsBy(); }
 bool StartsUpscaleCall(uint64_t shader) { return g_run.frames.BeginsCall(shader); }

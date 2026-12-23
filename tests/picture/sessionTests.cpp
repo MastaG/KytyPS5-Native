@@ -68,7 +68,7 @@ PICTURE_TEST(RunIsMeasuredAtItsEnd) {
 		FakeSession f({}, {}, defer);
 		CHECK(f.Start());
 		if (serves) f.session.FrameOk();
-		if (defer) f.images.Mark(Reader::Graphics, 5);
+		if (defer) f.images.Note(ImageWork::Frame, 5);
 		f.session.AskStop();
 		g_now += 2;
 		f.session.StopWhenDrained([use] { return use; });
@@ -79,18 +79,21 @@ PICTURE_TEST(RunIsMeasuredAtItsEnd) {
 	CHECK(ends(false, false, ImageUse::None) == 0 && ends(true, true, ImageUse::None) == 0 && ends(false, true, ImageUse::Unknown) == 0);
 }
 
-// With deferral a stop leaves the images to the GPU's last reader. They go as soon as that has passed, not only when the next server needs their
-// addresses.
+// Where the use of the images is proven a stop does not wait a second for it: only for a frame that is half in. It leaves the images to the GPU's last reader. They
+// go as soon as that has passed, not only when the next server needs their memory.
 PICTURE_TEST(RunFreesTheImagesLeft) {
 	FakeSession f({}, {}, true);
 	CHECK(f.Start());
-	f.images.Mark(Reader::Graphics, 5);
+	f.images.Note(ImageWork::Frame, 5);
 	f.session.AskStop();
-	g_now += 2;
+	g_now += 0.2;
 	Notes::The().Take();
 	f.session.StopWhenDrained(kNothingOwed);
+	CHECK(Is(f.session, Phase::Draining));
+	g_now += 0.1;
+	f.session.StopWhenDrained(kNothingOwed);
 	CHECK(Is(f.session, Phase::Off) && Notes::The().Take() == "hlx_deferred, images gone, join, hlx_stopped");
-	*f.page.Table(Picture::Gpu::SetId::RefDone, static_cast<uint32_t>(Reader::Graphics)) = 5;
+	*f.page.Table(Picture::Gpu::SetId::ImagesDone, 5) = 5;
 	f.session.StopWhenDrained(kNothingOwed);
 	CHECK(Notes::The().Take() == "unmap 6, hlx_deferred_free");
 }

@@ -33,6 +33,8 @@ constexpr uint64_t kTaa = 0x1234500, kOther = 0x7654300, kPicture = 0x40000000, 
 std::vector<uint64_t> g_first_jobs; // packets, where FSR 3 calls start
 uint32_t              g_first_jobs_listed = 0; // how often
 bool                  g_by_packet = false; // the game has those, not a TAA
+uint64_t              g_marks     = 0;     // where the GPU writes that it is through a frame's work with the upscaler's images; 0: nowhere
+bool                  g_last_pass = false; // a full-screen draw is the last pass, which shows the upscaler's picture
 
 Words Texture(uint32_t w, uint32_t h, uint64_t base = kPicture) { // a plain 2D view, RGBA16F
 	Words t(8, 0);
@@ -205,19 +207,22 @@ bool     TaaRasterShaderMatch(uint64_t shader) { return shader != 0 && shader ==
 bool     TaaRasterConsumerMatch(uint64_t) { return false; }
 void     TaaRasterCapture(uint64_t, const uint32_t*, uint32_t, uint64_t) {}
 bool     TakeRasterBoundary(uint64_t, uint64_t, const uint32_t*, uint32_t, uint64_t, uint64_t, uint32_t, uint32_t, Boundary*) { return false; }
-bool     TakeComposite(uint64_t, uint64_t, const uint32_t*, uint32_t, Boundary*, uint64_t*) { return false; }
+bool     TakeComposite(uint64_t, uint64_t, const uint32_t*, uint32_t, Boundary* out, uint64_t* ud) {
+	if (g_last_pass) *out = g_up.boundary, *ud = out->gate != 0 ? 0x7000000 : 0;
+	return g_last_pass;
+}
 bool     SkipFsr3Dispatch(uint64_t) { return false; }
 void     TaaNoteIndirect(uint64_t, bool) {}
 void     NoteKeepTaaShader(uint64_t, bool) {}
 bool     DepthTargetWanted() { return false; }
 void     NoteDepthTarget(uint64_t, uint32_t, uint32_t, uint32_t) {}
-bool     CompositeDrawCount(uint32_t) { return false; }
+bool     CompositeDrawCount(uint32_t) { return g_last_pass; }
 uint32_t CompositeUserData() { return 0; }
 void     PssrObserveDispatch(uint64_t, uint64_t) {}
 void     OutputComplete(uint64_t, bool) {}
 uint64_t StallStampAddr(uint64_t, unsigned) { return 0; }
-uint64_t RefDoneAddr(uint64_t, bool) { return 0; }
-uint64_t EarlyCopiesDoneAddr(uint64_t, bool) { return 0; }
+uint64_t RefDoneAddr(uint64_t id) { return g_marks != 0 ? g_marks + id * 4 : 0; }
+uint64_t EarlyCopiesDoneAddr(uint64_t id) { return g_marks != 0 ? g_marks + 0x1000 + id * 4 : 0; }
 bool     FgDisplayRecorded() { return false; }
 bool     FgWatchDisplay() { return false; }
 bool     FgNoteDisplayWrite(uint64_t) { return false; }
@@ -234,7 +239,74 @@ bool     FgHdrUiBlendReplay(const uint32_t*, uint32_t, std::vector<uint32_t>&, u
 bool     FgHdrReplayDraw(const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
 } // namespace Picture::Run
 
+// The end of each route's work with the upscaler's shared images: the frame's id goes to its place behind all of it, once. What frees the images goes by that alone
+// (upscale/sharedImages.h).
+void ImagesDoneTests() {
+	constexpr uint64_t kWork = 0x999900, kId = 9, kMarks = 0x5550000;
+	const Words        draw  = {Pkt(0x2D, 2), 3, 2}; // (DRAW_INDEX_AUTO)
+	const auto         marks = [&](const Words& ib, uint64_t at, bool draw_reads) { // how often the id is written there, all behind the last piece of the work
+		size_t work = 0, last = 0;
+		int    n    = 0;
+		bool   ours = false;
+		for (size_t i = 0, next = 0; i < ib.size(); i = next) {
+			const bool one_word = (ib[i] & 0x3fffff00u) == 0x3fff1000u; // (a NOP)
+			next                = i + (one_word ? 1u : 2u + ((ib[i] >> 16u) & 0x3fffu));
+			if (one_word) continue;
+			const uint32_t op = (ib[i] >> 8u) & 0xffu;
+			if (op == 0x76 && ib[i + 1] == 0x20Cu) ours = ib[i + 2] == static_cast<uint32_t>(kWork >> 8u);
+			if ((op == 0x15 && ours) || (op == 0x2D && draw_reads)) work = i;
+			if (op == 0x49 && ib[i + 3] == static_cast<uint32_t>(at) && ib[i + 4] == static_cast<uint32_t>(at >> 32u)) {
+				Check(ib[i + 5] == kId, "the frame's id");
+				last = i, n++;
+			}
+		}
+		Check(n == 0 || last > work, "behind the last of its work");
+		return n;
+	};
+	alignas(8) static uint32_t gate = 0;
+	struct Route {
+		const char* name;
+		Words       dcb;
+		bool        ring, gated, reads_images, reads_later;
+		uint64_t    early;
+	};
+	const Route routes[] = {
+	    {"in place of the game's passes", Dispatch(kTaa, 100), false, true, false, false, 0},
+	    {"the same on a compute queue", Dispatch(kTaa, 100), true, true, false, false, 0},
+	    {"a PSSR packet", Pssr(), false, true, false, false, 0},
+	    {"copies at the TAA for a last pass", Dispatch(kTaa, 100), false, false, false, false, kId},
+	    {"the last pass", draw, false, true, false, true, 0},
+	    {"the last pass with frame generation's copies alone", draw, false, false, true, false, 0},
+	    {"frame generation's copies of the game's images", Dispatch(kTaa, 100), false, false, false, false, 0},
+	};
+	Picture::LogSetSink([](const char*) {});
+	for (const Route& r: routes) {
+		for (const bool on: {false, true}) {
+			g_marks               = on ? kMarks : 0;
+			g_last_pass           = r.reads_later || r.reads_images;
+			g_up                  = {};
+			g_up.hit              = true;
+			g_up.boundary.id      = r.early != 0 ? 0 : kId;
+			g_up.boundary.before  = Dispatch(kWork, 50);
+			g_up.boundary.after   = r.gated ? Dispatch(kWork, 60) : Words {};
+			g_up.boundary.gate    = r.gated ? reinterpret_cast<uint64_t>(&gate) : 0;
+			g_up.boundary.gate_ref     = 1;
+			g_up.boundary.reads_images = r.reads_images;
+			g_up.boundary.reads_later  = r.reads_later;
+			g_up.boundary.early_copies = r.early;
+			const Words ib    = Translate(r.dcb, r.ring).ib;
+			const bool  uses  = r.gated || r.reads_images;
+			const int   frame = marks(ib, kMarks + kId * 4, r.reads_later), early = marks(ib, kMarks + 0x1000 + kId * 4, false);
+			if (frame != (on && uses ? 1 : 0) || early != (on && r.early != 0 ? 1 : 0)) std::fprintf(stderr, "%s: %d, %d\n", r.name, frame, early);
+			Check(frame == (on && uses ? 1 : 0) && early == (on && r.early != 0 ? 1 : 0), "one mark where the images are used, none elsewhere");
+		}
+	}
+	g_marks = 0, g_last_pass = false, g_up = {};
+	Picture::LogSetSink(nullptr);
+}
+
 void StampTests() {
+	ImagesDoneTests();
 	Picture::LogSetSink([](const char*) {});
 	const bool on    = Picture::LedgerStampOn();
 	const auto title = [](const Result& r) { return r.shader == kOther && r.data == std::array<uint32_t, 6> {11, 12, 13, 14, 15, 16}; };

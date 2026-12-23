@@ -331,6 +331,17 @@ void                  LooksAtStop(InFlight&);
 Upscale::Way          Way(const InFlight&);
 Picture::Run::Upscaler::Layout& LayoutOf(Picture::Run::Upscaler&);
 OwnedBuffer&     StagingOf(Picture::Run::Upscaler&);
+Upscale::SharedImages& SharedOf(Picture::Run::Upscaler&);
+void                   WantMarks(Upscale::SharedImages&);
+bool                   Noted(const Upscale::SharedImages&, Upscale::ImageWork work, uint64_t id);
+template <auto Marks, auto Frames>
+struct OpenSharedImages {
+	friend void WantMarks(Upscale::SharedImages& s) { (s.*Marks).store(true); }
+	friend bool Noted(const Upscale::SharedImages& s, Upscale::ImageWork work, uint64_t id) {
+		return id != 0 && (s.*Frames)[static_cast<size_t>(work)][id % Picture::Gpu::kSlots].load() == id;
+	}
+};
+template struct OpenSharedImages<&Upscale::SharedImages::marks_, &Upscale::SharedImages::noted_>;
 const FitPolicy& FitOf(const Picture::Run::Upscaler&);
 bool             HistoryBegins(const Picture::Run::Upscaler&);
 Picture::Adapters::Composite::LastPass SeenLastPass(const Picture::Run::Title&);
@@ -406,14 +417,16 @@ struct OpenHudPicture {
 	friend HdrHud& HdrOf(Picture::Run::HudPicture& hud) { return hud.*Hdr; }
 };
 template struct OpenHudPicture<&Picture::Run::HudPicture::hdr_>;
-template <auto Layout, auto Staging, auto Fit, auto Begins>
+template <auto Layout, auto Staging, auto Fit, auto Begins, auto Images>
 struct OpenUpscaler {
 	friend Picture::Run::Upscaler::Layout& LayoutOf(Picture::Run::Upscaler& u) { return u.*Layout; }
 	friend OwnedBuffer&     StagingOf(Picture::Run::Upscaler& u) { return u.*Staging; }
+	friend Upscale::SharedImages& SharedOf(Picture::Run::Upscaler& u) { return u.*Images; }
 	friend const FitPolicy& FitOf(const Picture::Run::Upscaler& u) { return u.*Fit; }
 	friend bool             HistoryBegins(const Picture::Run::Upscaler& u) { return (u.*Begins).load(); }
 };
-template struct OpenUpscaler<&Picture::Run::Upscaler::layout_, &Picture::Run::Upscaler::staging_, &Picture::Run::Upscaler::fit_, &Picture::Run::Upscaler::history_begins_>;
+template struct OpenUpscaler<&Picture::Run::Upscaler::layout_, &Picture::Run::Upscaler::staging_, &Picture::Run::Upscaler::fit_, &Picture::Run::Upscaler::history_begins_,
+                             &Picture::Run::Upscaler::images_>;
 template <auto Flight, auto Mutex, auto Pending, auto Outputs, auto Handover>
 struct OpenFrames {
 	friend InFlight&   FlightOf(Picture::Run::Frames& f) { return f.*Flight; }
@@ -501,7 +514,24 @@ inline void HelperIsUp() {
 		if (!StagingOf(NU::g_run.upscaler).Create(1, false)) Die("no address space");
 		g_give_at = 0;
 	}
+	WantMarks(SharedOf(NU::g_run.upscaler));
 	MakeRunning(NU::g_run.upscaler.Session());
+}
+// The proof that the GPU is done with the upscaler's images (upscale/sharedImages.h): work that uses them is noted, and ends with a mark of the translator's, which
+// goes by the boundary's fields (frame_ledger_hooks_tests). In every case, whatever its way.
+inline void ImagesAreMarked(const NU::Boundary& b) {
+	const auto* p    = reinterpret_cast<const uint32_t*>(ControlPage());
+	bool        uses = false;
+	for (size_t i = 0; i + 8 <= kControlBytes / 4u; i += 8) { // (tables written in this step: an image's address)
+		const uint64_t va = (static_cast<uint64_t>(p[i + 1] & 0xffu) << 40u) | (static_cast<uint64_t>(p[i]) << 8u);
+		uses              = uses || (va >= kHelperVa && va < kHelperVa + std::size(kWireOrder) * Picture::Gpu::kImportRoom);
+	}
+	const bool marked = b.gate != 0 || b.reads_images, early = b.early_copies != 0;
+	if (NU::g_run.choices.Mode() != Picture::Control::Mode::Hlx) return;
+	if (uses && !marked && !early) Die("boundary %llu uses the upscaler's images, and no mark says when it has", static_cast<unsigned long long>(b.id));
+	const auto& images = SharedOf(NU::g_run.upscaler);
+	if (marked && !Noted(images, Upscale::ImageWork::Frame, b.id)) Die("boundary %llu is not noted", static_cast<unsigned long long>(b.id));
+	if (early && !Noted(images, Upscale::ImageWork::EarlyCopies, b.early_copies)) Die("early copies %llu are not noted", static_cast<unsigned long long>(b.early_copies));
 }
 // The stage grants what the frame could use. Whether it does is its own tests' matter: the memory, the upscaler that starts first. The buffer is
 // refused as the others are, and then there.
@@ -855,6 +885,7 @@ inline void Show(const NU::Boundary& b) {
 	     static_cast<unsigned long long>(b.id), gate.c_str(), b.gate_ref, b.skip_dispatch ? 1 : 0, b.reads_later ? 1 : 0,
 	     static_cast<unsigned long long>(b.retire_id), b.reads_images ? 1 : 0, static_cast<unsigned long long>(b.early_copies));
 	if (b.id != 0) Inside::Request(b.id);
+	Inside::ImagesAreMarked(b);
 	Commands("before the gate", b.before);
 	Commands("after the gate", b.after);
 }

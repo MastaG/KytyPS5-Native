@@ -83,7 +83,7 @@ public:
 	bool GiveWay(uint32_t run);
 	// The player has made another choice, and it is stored: a failure of the former one no longer counts.
 	void NewAttempt();
-	// GPU work of this moment uses the shared images. A stop waits a second from the last such moment.
+	// GPU work of this moment uses the shared images. A stop waits for a while from the last such moment.
 	void                 NoteUse() { last_use_.store(MonoSec()); }
 	[[nodiscard]] double LastUse() const { return last_use_.load(); }
 
@@ -105,10 +105,10 @@ public:
 	void                      FrameOk();
 	// No frame is let in any more, and the server goes. During a stop: that goes on. `no_room`: it was for lack of memory.
 	void                      FrameFailed(bool no_room = false);
-	// Between two frames: stops what is to be stopped, once `use` says that no frame uses the images, and the last use is a second ago. It is
-	// asked after admission has been closed; it takes the lock under which a frame is let in and registered, so that it sees every one. With
-	// Unknown the server goes all the same, and the images stay. Takes seconds when the server does not end by itself; for lack of memory it gets no
-	// time for that, and goes as soon as no frame is owed to it, nor half in.
+	// Between two frames: stops what is to be stopped, once `use` says that no frame uses the images, and the last use is a while ago: a second, or, where the
+	// images wait for proof themselves, long enough for a frame whose first passes were left out to come whole. `use` is asked after admission has been closed; it
+	// takes the lock under which a frame is let in and registered, so that it sees every one. With Unknown the server goes all the same, and the images stay.
+	// Takes seconds when the server does not end by itself; for lack of memory it gets no time for that, and goes as soon as no frame is owed to it, nor half in.
 	void StopWhenDrained(const std::function<ImageUse()>& use);
 
 private:

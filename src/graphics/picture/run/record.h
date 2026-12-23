@@ -76,11 +76,11 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 void PssrObserveDispatch(uint64_t shader, uint64_t table);
 
 // ---- Where the GPU writes that it is done; 0: nowhere ----
-// KYTY_HLX_DEFER_FREE=1: the id of the last boundary whose reads of HLX's shared textures are finished (RELEASE_MEM at end of pipe), one dword per ring
-// (`compute`). A call records `id` as that ring's latest reader: the helper's imports are freed only after the GPU has written it.
-uint64_t RefDoneAddr(uint64_t id, bool compute);
-// The same for a boundary without a gate whose copies write the helper's images (Boundary::early_copies).
-uint64_t EarlyCopiesDoneAddr(uint64_t id, bool compute);
+// The id of a boundary goes there (RELEASE_MEM at end of pipe) behind the last of its work that uses the upscaler's shared images: they are freed only after that
+// (upscale/sharedImages.h, with KYTY_HLX_DEFER_FREE=1).
+uint64_t RefDoneAddr(uint64_t id);
+// The same for a boundary without a gate whose copies write those images (Boundary::early_copies).
+uint64_t EarlyCopiesDoneAddr(uint64_t id);
 // KYTY_NATIVE_UPSCALER_STALL=1 (diagnostic): the GPU's clock at a gated boundary's end (`which` 0) and where the frame resumes after the gate (1), to measure
 // the whole stall.
 uint64_t StallStampAddr(uint64_t id, unsigned which);
