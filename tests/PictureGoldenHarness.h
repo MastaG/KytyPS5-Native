@@ -277,6 +277,14 @@ inline void        Line(const char* fmt, ...) {
 }
 inline const char* YesNo(bool v) { return v ? "yes" : "no"; }
 
+// On a thread that runs, while the one of the case waits for its end.
+template <class F>
+void OnAnotherThread(F f) {
+	pthread_t id;
+	if (TheRealOne("pthread_create", &pthread_create)(&id, nullptr, [](void* p) -> void* { return (*static_cast<F*>(p))(), nullptr; }, &f) != 0) Die("no thread");
+	TheRealOne("pthread_join", &pthread_join)(id, nullptr);
+}
+
 // ---- Inside the upscaler ----
 // Everything this test reads or sets of the upscaler that is not in nativeUpscaler.h. When its state moves or is renamed, this
 // is the place that follows; the golden files do not change.
@@ -567,6 +575,15 @@ inline void FrameDone(uint64_t id, bool ok) {
 	if (!owed) Die("frame %llu is not in flight", static_cast<unsigned long long>(id));
 }
 // The worker's look, between two frames, at whether a stop asked for can happen now.
+// Whether it would have to wait for that now: the frames' lock is taken.
+inline bool WorkerWouldWait() {
+	bool free = false;
+	OnAnotherThread([&] {
+		free = MutexOf(NU::g_run.frames).try_lock();
+		if (free) MutexOf(NU::g_run.frames).unlock();
+	});
+	return !free;
+}
 inline void WorkerLooksAtStop() { LooksAtStop(FlightOf(NU::g_run.frames)); }
 inline void HistoryBegun() { (void)NU::g_run.upscaler.TakeHistoryBegins(); } // (the worker has told the helper)
 inline void ExposureOfFrameIs(uint64_t id, float exposure) { // (the GPU wrote it: pack.s)

@@ -835,7 +835,7 @@ void CompositeVariant() {
 	CompositeDraw hdr(g.taa, p.last_pass->hdr->shader, p.last_pass->hdr->scene_format, 8);
 	Step(FrameName(62, "the HDR composite"), [&] { hdr.Draw(62); });
 }
-// The last pass finds the upscaler running; before it asks for the frame, a stop has freed the images, and is about to forget where they were.
+// The last pass has found the upscaler running; before it asks for the frame, a stop is wanted. The worker cannot free the images before the pass is through.
 void CompositeStopsMeanwhile() {
 	CompositeGame g;
 	g.Start();
@@ -849,15 +849,13 @@ void CompositeStopsMeanwhile() {
 	CompositeDraw hdr(g.taa, p.last_pass->hdr->shader, p.last_pass->hdr->scene_format, 8);
 	g_meanwhile_after = "composite_variant_changed";
 	g_meanwhile       = [] {
-		const auto images = Inside::LayoutOf(NU::g_run.upscaler).image;
 		NU::g_run.upscaler.AskStop();
 		Advance(2000);
-		Inside::WorkerLooksAtStop();
-		if (Inside::HelperState() != 0) Die("the upscaler has not been stopped");
-		Inside::LayoutOf(NU::g_run.upscaler).image = images;
+		Line("  meanwhile a stop is asked for; the worker, which looks whether the images are in use, has to wait: %s", YesNo(Inside::WorkerWouldWait()));
 	};
 	Step(FrameName(62, "the last pass, which is held up for 2 s after its first look"), [&] { hdr.Draw(62); });
 	if (g_meanwhile) Die("nothing has happened meanwhile");
+	Step("the worker looks", [] { Inside::WorkerLooksAtStop(); });
 }
 void CompositeHdr() {
 	CompositeGame g(2560, 1440, true);

@@ -45,72 +45,60 @@ void Frames::NoteStrictFrame(const Frame& s) const {
 	        Ull(counts.frames), Ull(counts.resets), s.res[kReactive].present ? 1 : 0,
 	        s.live_camera ? 1 : 0, s.n.near_plane, s.n.far_plane, s.n.fov_y, upscaler_.Flags());
 }
-bool Frames::LastPassArmed() {
+bool Frames::TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have, Boundary* out, uint64_t* replacement_ud) {
+	if (!choices_.UpscalesAtLastPass()) return false;
+	const auto pass = last_pass_shaders_.Of(ps, title_.Profile());
+	if (pass == Composite::LastPass::None) return false;
+	NoteLastPass(pass); // (also without an upscaler: its start waits for the first one)
+	// The game's TAA may be on another ring, and the next frame's come while this pass is looked at: it waits until this one is through. So does a stop of
+	// the upscaler, which asks under the lock what is owed before it lets the images go.
 	std::lock_guard lock(mutex_);
-	return handover_.Armed();
+	const bool      taken = TakeLastPass({.packet = packet, .shader = ps, .ud = ud, .have = have}, pass, out, replacement_ud);
+	// What this frame's TAA has handed over ends with this pass, taken or not: the next frame may have no TAA of its own.
+	handover_.PassEnds();
+	return taken;
 }
 // The frame whose TAA was handed on, now with its scene. Nothing: this draw shows the game's own.
-Frames::FramePtr Frames::TakeLastPass(uint64_t packet, uint64_t ps, const Composite::DrawInputs& draw, Boundary* out) {
+bool Frames::TakeLastPass(const Taa::Pass& draw, Composite::LastPass pass, Boundary* out, uint64_t* replacement_ud) {
+	const auto&    title = title_.Profile();
+	const uint32_t at    = Composite::LastPassUserData(title);
+	if (!title_.Verified() || title_.Calibrating() || !upscaler_.Session().Running() || at + 1u >= 16u || ((draw.have >> at) & 3u) != 3u) return false;
+	if (const auto made_for = upscaler_.LastPass(); made_for != Composite::LastPass::None && made_for != pass && told_.variant()) {
+		LogJson("{\"event\":\"composite_variant_changed\",\"pass\":\"%s\"}", LastPassName(pass)); // (the upscaler was made for the other one's colours)
+	}
+	const int  level = choices_.Now().level;
+	const auto scene = title_.LastPassScene();
+	const auto in    = last_pass_reader_.Read(draw.ud, draw.have, title, {scene.scene_format, Titles::LevelSize(level)}, handover_.Armed(), MonoSec());
+	if (!in) return false;
+	if (in->reused) Taa().CompositeReused();
 	const bool strict = title_.ExactInputs() != nullptr;
-	std::lock_guard lock(mutex_);
-	if (!upscaler_.Session().Running()) return nullptr; // (asked again: a stop looks under this lock too, and then frees the images. Reading them hangs the GPU)
-	const auto      frame = handover_.Take({.packet = packet, .shader = ps, .scene = draw.scene, .scene_at = draw.scene_at, .level = choices_.Now().level, .strict = strict,
-	                                         .display_scene = title_.LastPassScene().display_colours, .upscaler_flags = upscaler_.Flags()},
-	                                        upscaler_.ImagesForCommands(), MonoSec());
-	if (!frame) return nullptr;
+	const auto frame  = handover_.Take({.packet = draw.packet, .shader = draw.shader, .scene = in->scene, .scene_at = in->scene_at, .level = level, .strict = strict,
+	                                    .display_scene = scene.display_colours, .upscaler_flags = upscaler_.Flags()},
+	                                   upscaler_.ImagesForCommands(), MonoSec());
+	if (!frame) return false;
 	const auto s = std::make_shared<Frame>(*frame);
 	s->id        = ++sequence_;
 	if (strict) NoteStrictFrame(*s);
 	emulator_.picture_made(*s);
-	if (!Insert(s, false, false, out)) return nullptr;
+	if (!Insert(s, false, false, out)) return false;
 	if (strict && out->gate != 0) handover_.HandedOver();
-	return s;
-}
-
-bool Frames::TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud_have, Boundary* out, uint64_t* replacement_ud) {
-	if (!choices_.UpscalesAtLastPass()) return false;
-	const auto& P    = title_.Profile();
-	const auto          pass = last_pass_shaders_.Of(ps, P);
-	if (pass == Composite::LastPass::None) return false;
-	NoteLastPass(pass); // (also without an upscaler: its start waits for the first one)
-	// What this frame's TAA has handed over ends with this pass, taken or not: the next frame may have no TAA of its own.
-	struct EndsHere {
-		Frames& frames;
-		~EndsHere() {
-			std::lock_guard lock(frames.mutex_);
-			frames.handover_.PassEnds();
-		}
-	} const ends_here {*this};
-	const uint32_t at = Composite::LastPassUserData(P);
-	if (!title_.Verified() || title_.Calibrating() || !upscaler_.Session().Running() || at + 1u >= 16u || ((ud_have >> at) & 3u) != 3u) return false;
-	if (const auto made_for = upscaler_.LastPass(); made_for != Composite::LastPass::None && made_for != pass && told_.variant()) {
-		LogJson("{\"event\":\"composite_variant_changed\",\"pass\":\"%s\"}", LastPassName(pass)); // (the upscaler was made for the other one's colours)
-	}
-	const auto level = Titles::LevelSize(choices_.Now().level);
-	const auto draw  = last_pass_reader_.Read(ud, ud_have, P, {title_.LastPassScene().scene_format, level}, LastPassArmed(), MonoSec());
-	if (!draw) return false;
-	if (draw->reused) Taa().CompositeReused();
-	const auto s = TakeLastPass(packet, ps, *draw, out);
-	if (s == nullptr) return false;
-	const auto id = Ull(s->id);
 	if (out->gate == 0) {
 		// Guides alone: the upscaler does not take this frame, so its image holds an earlier one. The draw keeps the game's own table.
 		out->reads_images = s->early_guides;
 		if (const unsigned n = told_.guides_alone.fetch_add(1); n < 3 || n % 600 == 0) {
-			LogJson("{\"event\":\"composite_without_job\",\"invocation\":%llu,\"count\":%u}", id, n + 1);
+			LogJson("{\"event\":\"composite_without_job\",\"invocation\":%llu,\"count\":%u}", Ull(s->id), n + 1);
 		}
 		return true;
 	}
 	out->reads_later    = true;
-	const auto& picture = s->res[kOutput].t; // (the upscaler's own, as it was under the lock)
+	const auto& picture = s->res[kOutput].t; // (the upscaler's own)
 	const Size  size    = s->n.output;
-	*replacement_ud     = Composite::WriteDrawInputs(page_.Page(), static_cast<uint32_t>(s->id % Gpu::kSlots), *draw, P, picture, size);
+	*replacement_ud     = Composite::WriteDrawInputs(page_.Page(), static_cast<uint32_t>(s->id % Gpu::kSlots), *in, title, picture, size);
 	// Frame generation's picture without UI is the upscaler's. (Not in HDR, where the scene is not encoded yet: HudPicture::HdrWanted.)
-	hud_.CopyUpscaled(picture, s->id, title_.LastPassScene().display_colours, out->after);
+	hud_.CopyUpscaled(picture, s->id, scene.display_colours, out->after);
 	if (told_.last_pass() || s->id % 600 == 0) {
 		LogJson("{\"event\":\"hlx_composite\",\"invocation\":%llu,\"render\":[%u,%u],\"output\":[%u,%u],\"scene_va\":\"0x%llx\",\"sampled_va\":\"0x%llx\",\"user_data\":%u}",
-		        id, s->n.render.w, s->n.render.h, size.w, size.h, Ull(draw->scene.Base40()),
-		        Ull(picture.Base40()), at);
+		        Ull(s->id), s->n.render.w, s->n.render.h, size.w, size.h, Ull(in->scene.Base40()), Ull(picture.Base40()), at);
 	}
 	return true;
 }

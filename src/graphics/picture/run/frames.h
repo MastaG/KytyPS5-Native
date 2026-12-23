@@ -5,7 +5,8 @@
 // The frames' lock, mutex_, guards the frames that wait, their numbers, and the adapters without a lock of their own (Handover, RenderSizeFollower,
 // OutputSlots, Fsr3Images, Misfits, GuideCopy, a frame's tables). RECORD has it for each boundary, from the question whether the upscaler takes the frame
 // until the frame is owed; the game's threads in CaptureHost, MARK in OutputPassed, the frame worker once a turn to ask what is owed (InFlight).
-// It is held for emitting words and for bookkeeping: under it nobody waits, starts anything or reads a file. It is taken before the locks of Session, FrameWorker,
+// It is held for emitting words and for bookkeeping: under it nobody starts anything, reads a file or waits, but for the reads of a last pass's inputs, which
+// give up after some 1.5 ms (Gpu::TryRead). It is taken before the locks of Session, FrameWorker,
 // LentMemory, RoleImages and the adapters, never after one of them. Nothing outside this class can take it.
 #pragma once
 
@@ -180,8 +181,7 @@ private:
 	// compositeRoute.cpp
 	void     NoteLastPass(Adapters::Composite::LastPass pass);
 	void     NoteStrictFrame(const Frame& s) const;
-	bool     LastPassArmed();
-	FramePtr TakeLastPass(uint64_t packet, uint64_t ps, const Adapters::Composite::DrawInputs& draw, Boundary* out);
+	bool     TakeLastPass(const Adapters::Taa::Pass& draw, Adapters::Composite::LastPass pass, Boundary* out, uint64_t* replacement_ud);
 
 	Title&                      title_;
 	Choices&                    choices_;
