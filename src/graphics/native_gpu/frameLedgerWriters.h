@@ -6,13 +6,11 @@
 
 #include <atomic>
 #include <cstdint>
-#include <span>
 
 namespace Picture {
 
-// The memory instructions of a shader, and which descriptors they go through. A descriptor's origin is known when the code loads it straight from
-// user data, or through one pointer, and nothing else is seen to write those registers; the walk goes by address and not by branches.
-ShaderStores StoresOf(std::span<const uint32_t> code);
+// Before the first translated buffer: how the ledger reads the passes it looks back at (graphics/picture/ledger/passTrail.h).
+void LedgerReadsPasses();
 
 WriterSearch& LedgerWriters(); // only behind LedgerOn()
 // How the search asks where an address lies, from whoever has the mappings (nativeShadow.cpp), before the first look. It must not wait.

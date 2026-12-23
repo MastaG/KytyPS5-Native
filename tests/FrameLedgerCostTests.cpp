@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 using namespace Libs::Graphics::NativeGpu;
@@ -108,6 +109,7 @@ void LedgerCostTests() {
 	Check(calls(Look) == 0, "no target elsewhere");
 	Check(calls(Draw) == 1, "one note for all draws into the picture");
 	Check(calls(Dispatch) == 1, "the TAA pass alone");
+	Check(calls(Pass) == kPasses * kDispatches + 1, "each dispatch is kept");
 	Check(calls(Write) == 0 && calls(Scan) == 0 && calls(Other) == 2, "nothing else but the flip and the part's end");
 	const auto middle = [](std::vector<double>& v) {
 		std::sort(v.begin(), v.end());
@@ -115,4 +117,41 @@ void LedgerCostTests() {
 	};
 	std::printf("ledger, a made-up frame of %u draws, %u dispatches, %u targets: translation %.1f us without it, %.1f us more with it\n",
 	            kPasses * kDraws + kHudDraws, kPasses * kDispatches + 1, kPasses + 1, middle(without), middle(more));
+	{ // The native path: a frame's dispatches kept and placed, and one look back over all of them, which only a flip without a seen writer makes.
+		constexpr uint32_t  kBuffers = 46, kEach = 50, kSpans = 2;
+		uint32_t            ud[16] {};
+		std::vector<double> kept, looked;
+		ledger.ReadsPassesWith({.read = [](uint64_t, void* dst, size_t n) { return std::memset(dst, 0, n), n; }, .stores = [](uint64_t, Picture::ShaderStores* out) {
+			                        out->images = 1, out->through = {{.ud = 12, .depth = 1, .off = {288, 0}}};
+			                        return true;
+		                        }});
+		const auto us = [](Clock::time_point from) { return std::chrono::duration<double, std::micro>(Clock::now() - from).count(); };
+		for (int round = 0; round < kRounds; round++) {
+			const uint64_t request = kFirst + 5000 + static_cast<uint64_t>(round);
+			const uint32_t ctx     = 0x08000000u | static_cast<uint32_t>(request & 0xffu);
+			ledger.Reserve(ctx, request, kDisplay);
+			const auto from = Clock::now();
+			for (uint32_t b = 0; b < kBuffers; b++) {
+				Picture::LedgerPart part(true);
+				ledger.ScanBegins();
+				for (uint32_t i = 0; i < kEach; i++) {
+					ud[12] = 0x100000 + 0x1000 * i;
+					Picture::LedgerRecord(Pass)->ScanPass(0x1000 + 0x10 * i, 0, 0x4000 + 0x100 * (i % 30), ud);
+				}
+				ledger.RunsAsWritten();
+				if (b == 0) Picture::LedgerRecord(Dispatch)->Call(true);
+				for (uint32_t s = 0; s < kSpans; s++) Picture::LedgerRecord(Scan)->Span(0x1000 + 0x10 * kEach / kSpans * s, 0x10 * kEach / kSpans);
+				part.Accept();
+			}
+			kept.push_back(us(from));
+			Picture::LedgerPart part(true);
+			const auto          flip = Clock::now();
+			Picture::LedgerRecord(Other)->Flip(ctx);
+			looked.push_back(us(flip));
+			part.Accept();
+		}
+		ledger.ReadsPassesWith({});
+		std::printf("ledger, %u dispatches of a scanned frame: %.1f us to keep them, %.1f us to look back over the last %u of them\n", kBuffers * kEach, middle(kept),
+		            middle(looked), std::min(kBuffers * kEach, Picture::PassTrail::kBack));
+	}
 }

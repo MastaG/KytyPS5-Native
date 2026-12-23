@@ -55,9 +55,10 @@ private:
 	const LedgerThread m_thread;
 	uint64_t           m_from = 0;
 };
-// What RECORD goes to the ledger for: a new colour target near a display buffer (the native path's scan), a draw or another write into a display buffer, a dispatch that may start an
-// upscale call, a display draw the native path's scan saw or the place where it runs, and the rest (flips, numbers, the end of a part).
-enum class LedgerCall : uint8_t { Look, Draw, Write, Dispatch, Scan, Other, Count };
+// What RECORD goes to the ledger for: a new colour target near a display buffer (the native path's scan), a draw or another write into a display
+// buffer, a dispatch that may start an upscale call, a display draw the native path's scan saw or the place where it runs, a dispatch kept for a
+// look back (PassTrail), and the rest (flips with their look back, numbers, the end of a part).
+enum class LedgerCall : uint8_t { Look, Draw, Write, Dispatch, Scan, Pass, Other, Count };
 inline std::array<std::atomic<uint64_t>, static_cast<size_t>(LedgerCall::Count)> g_ledger_calls {};
 inline uint64_t LedgerCalls(LedgerCall c) { return g_ledger_calls[static_cast<size_t>(c)].load(std::memory_order_relaxed); } // since the start
 // The ledger for one call from RECORD, counted and timed: LedgerRecord(LedgerCall::Write)->Write(...). The arguments are part of the time.

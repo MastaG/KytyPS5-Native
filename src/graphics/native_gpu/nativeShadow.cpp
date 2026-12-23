@@ -1982,7 +1982,7 @@ public:
 		// (ours) A dispatch our upscaler or frame-generation hooks act on is cut, as in a graphics buffer.
 		ScanShadow::HookFn hook = PassthroughHookFn(NativeUpscaler::PassthroughHookMask() &
 		                                            (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookPacket | NativeUpscaler::kPtHookDepth));
-		hook = LedgerWritersHook(std::move(hook), false);
+		hook = LedgerHook(std::move(hook), nullptr);
 		if (hook) {
 			opt.hook_cut  = &hook;
 			opt.hook_regs = &m_acb_pt_hook_regs;
@@ -2488,15 +2488,20 @@ public:
 	std::array<std::atomic<uint64_t>, 16> m_pt_disp_size {};
 	std::atomic<uint32_t>                 m_pt_disp_n {0};
 
-	// KYTY_FRAME_LEDGER, while the writer of a display buffer is looked for: `hook` with each pass told first. What is cut stays the hook's
-	// answer, and without a hook (no title profile, no frame generation) nothing is told: one would change which registers the copy keeps.
-	static ScanShadow::HookFn LedgerWritersHook(ScanShadow::HookFn hook, bool graphics) {
-		if (!hook || !Picture::LedgerWritersLook()) return hook;
-		return [hook = std::move(hook), graphics](const SafeForms::HookQuery& q) -> uint32_t {
-			if (q.regs != nullptr) {
+	// KYTY_FRAME_LEDGER: `hook` with each dispatch of the graphics ring noted first (`run`: the watch's, null for another ring), and each pass
+	// told while the writer of a display buffer is looked for. What is cut stays the hook's answer. Without a hook nothing is noted, one would
+	// change which registers the copy keeps; frame generation, which alone needs the answers, always has one.
+	static ScanShadow::HookFn LedgerHook(ScanShadow::HookFn hook, const uint32_t* run) {
+		const bool looks = Picture::LedgerWritersLook();
+		if (!hook || !Picture::LedgerOn() || (run == nullptr && !looks)) return hook;
+		return [hook = std::move(hook), run, looks](const SafeForms::HookQuery& q) -> uint32_t {
+			if (q.regs != nullptr && q.dispatch && run != nullptr) {
+				Picture::LedgerRecord(Picture::LedgerCall::Pass)->ScanPass(q.va, *run, q.shader, q.regs->sh.data() + 0x240u);
+			}
+			if (q.regs != nullptr && looks) {
 				using Kind = Picture::WriterSearch::Kind;
 				Picture::LedgerWriters().Look({.kind     = q.dispatch ? Kind::Dispatch : Kind::Draw,
-				                               .graphics = graphics,
+				                               .graphics = run != nullptr,
 				                               .shader   = q.shader,
 				                               .ud       = q.regs->sh.data() + (q.dispatch ? 0x240u : 0x00Cu),
 				                               .count    = q.dispatch ? 16u : 32u,
@@ -2629,7 +2634,7 @@ public:
 		ScanShadow::HookFn hook =
 		    PassthroughHookFn(acb ? 0u : NativeUpscaler::PassthroughHookMask() | (PassthroughDisplayDccWanted() ? kPtHookDisplayDcc : 0u) |
 		                               (SpinPacerSkipOn() ? kPtHookSpinPacer : 0u));
-		hook = LedgerWritersHook(std::move(hook), !acb);
+		hook = LedgerHook(std::move(hook), !acb && !agr ? &m_ledger_watch.run : nullptr);
 		// KYTY_FRAME_LEDGER: every draw of the graphics ring's own buffers, told without a cut.
 		SafeForms::TargetWatch* watch = nullptr;
 		if (Picture::LedgerOn() && !acb && !agr) {
@@ -2961,6 +2966,9 @@ public:
 		}
 		// KYTY_FRAME_LEDGER: what the hooks record in this translation counts when the part goes to the GPU (Accept, below); refused, or
 		// translated again, it is taken back. A compute or AGR buffer has a ring of its own, whose order against this one nobody knows here.
+		if (Picture::LedgerOn()) {
+			[[maybe_unused]] static const bool reads = (Picture::LedgerReadsPasses(), true);
+		}
 		Picture::LedgerPart ledger_part(!acb && !agr);
 		Pm4TranslateResult result      = pre != nullptr ? std::move(pre->result) : tr.Translate(dcb);
 		if (acb_pt) {

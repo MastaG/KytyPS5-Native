@@ -57,11 +57,24 @@ void FlipLedger::Draw(const uint64_t* targets) {
 		for (; m_cut_at < m_note_at; m_cut_at++) (void)m_ledger.Write(m_note[m_cut_at].target, m_note[m_cut_at].bytes);
 		return;
 	}
+	PlacePass();
 	for (int i = 0; i < 8; i++) {
 		if (targets[i] != 0) (void)m_ledger.Write(targets[i]);
 	}
 }
+void FlipLedger::Pass(const StoringPass& pass) {
+	Settle();
+	PlacePass();
+	m_pass       = pass;
+	m_pass_waits = true;
+}
+void FlipLedger::Place(const Note& n) {
+	if (n.pass == 0) return void(m_ledger.Write(n.target, n.bytes));
+	m_trail.Add(m_note_pass[n.pass - 1], m_ledger.Current());
+}
 void FlipLedger::Lost() {
+	m_pass_waits = false;
+	m_trail.Clear();
 	m_ledger.Lost();
 	m_epoch++;
 	m_again.n = 0;
@@ -72,18 +85,26 @@ void FlipLedger::Flip(uint32_t ctx) {
 	const uint64_t  request = r.request.load(std::memory_order_acquire);
 	if (request == 0 || request == m_recorded[ctx & 0xffu]) return; // another output's, or its command buffer submitted again
 	Settle();
-	m_ledger.Flip(static_cast<FlipId>(request), r.base.load(std::memory_order_relaxed));
+	PlacePass();
+	const uint64_t base = r.base.load(std::memory_order_relaxed);
+	if (const auto unsure = m_ledger.AskFor(base)) {
+		if (const auto frame = m_trail.Writer(base, unsure->bytes, unsure->since, unsure->frame)) m_ledger.WrittenBy(base, *frame);
+	}
+	m_ledger.Flip(static_cast<FlipId>(request), base, m_trail.Head());
 	m_epoch++;
 	if (m_flips_used < m_flips.size()) m_flips[m_flips_used++] = request;
 }
 void FlipLedger::End(bool accepted) {
+	PlacePass();
 	if (accepted) {
+		m_trail.Commit();
 		for (size_t i = 0; i < m_flips_used; i++) m_recorded[m_flips[i] & 0xffu] = m_flips[i];
 		if (m_from_scan) m_unplaced.fetch_add(m_notes - m_note_at, std::memory_order_relaxed);
 		m_ledger.Commit();
 		m_again.n = 0;
 	} else {
 		m_ledger.Abandon();
+		m_trail.Abandon();
 		m_again = m_calls;
 	}
 	m_epoch++;
@@ -109,21 +130,36 @@ void FlipLedger::ScanCopy(uint64_t va, uint32_t run, uint64_t lo, uint64_t hi) {
 	}
 	m_note[m_notes++] = {va, lo, hi - lo, run};
 }
+void FlipLedger::ScanPass(uint64_t va, uint32_t run, uint64_t shader, const uint32_t* ud) {
+	if (m_notes >= kNotesForPasses) {
+		m_missed.fetch_add(1, std::memory_order_relaxed);
+		return;
+	}
+	if (m_note_passes == m_note_pass.size()) m_note_pass.resize(std::max<size_t>(256, 2 * m_note_passes));
+	StoringPass& pass = m_note_pass[m_note_passes++];
+	pass.shader       = shader;
+	std::copy_n(ud, pass.ud.size(), pass.ud.begin());
+	m_note[m_notes++] = {va, 0, 0, run, static_cast<uint32_t>(m_note_passes)};
+}
 // The scan walks the packets in the order the ring runs them, so the next draw kept is in this stretch or in a later one. A stretch that is
 // called twice is in the list twice, each time with a run of its own.
 void FlipLedger::Span(uint64_t va, uint64_t bytes) {
 	Settle();
+	PlacePass();
 	const size_t first = m_note_at;
 	for (; m_note_at < m_notes; m_note_at++) {
 		const Note& n = m_note[m_note_at];
 		if (n.run != m_note[first].run || n.va < va || n.va - va >= bytes) break;
-		(void)m_ledger.Write(n.target, n.bytes);
+		Place(n);
 	}
 	m_cut_at = m_note_at;
 }
 void FlipLedger::Cut(uint64_t va) {
+	PlacePass();
 	m_cut_at = m_note_at;
-	while (m_note_at < m_notes && m_note[m_note_at].va == va && m_note[m_note_at].run == m_note[m_cut_at].run) m_note_at++;
+	for (; m_note_at < m_notes && m_note[m_note_at].va == va && m_note[m_note_at].run == m_note[m_cut_at].run; m_note_at++) {
+		if (m_note[m_note_at].pass != 0) m_pass = m_note_pass[m_note[m_note_at].pass - 1], m_pass_waits = true;
+	}
 }
 
 void FlipLedger::Take(uint32_t ctx, uint64_t request, bool passed, FlipFrom from) {
@@ -189,16 +225,19 @@ bool FlipLedger::Compare(uint64_t request, uint64_t buffer, uint64_t today, char
 		              request, buffer, today, ledger.id, frame, ledger.shown.again ? 1 : 0, none.empty() ? "" : (",\"none\":\"" + none + "\"").c_str());
 	}
 	const FrameLedger::Counts c = m_ledger.Count();
+	const PassTrail::Counts   p = m_trail.Count();
 	std::snprintf(line, size,
 	              "{\"event\":\"frame_ledger\",\"flips\":%" PRIu64 ",\"agree\":%" PRIu64 ",\"differ\":%" PRIu64 ",\"unnumbered\":%" PRIu64
 	              ",\"today_none\":%" PRIu64 ",\"neither\":%" PRIu64 ",\"ledger_none\":{%s},\"flips_get\":{\"guides\":%" PRIu64 ",\"again\":%" PRIu64
 	              ",\"no_guides\":%" PRIu64 ",%s},\"ledger\":{\"opened\":%" PRIu64 ",\"flips\":%" PRIu64 ",\"shown\":%" PRIu64 ",\"again\":%" PRIu64
 	              ",\"before_call\":%" PRIu64 ",\"skipped\":%" PRIu64 ",\"mixed\":%" PRIu64 ",\"lost\":%" PRIu64 ",\"refused\":%" PRIu64 "},\"renumbered\":%" PRIu64
-	              ",\"calls_off_ring\":%" PRIu64 ",\"scan_missed\":%" PRIu64 ",\"scan_unplaced\":%" PRIu64 "%s}",
+	              ",\"calls_off_ring\":%" PRIu64 ",\"scan_missed\":%" PRIu64 ",\"scan_unplaced\":%" PRIu64 ",\"passes\":{\"asked\":%" PRIu64 ",\"found\":%" PRIu64 ",\"looked\":%" PRIu64
+	              ",\"reads\":%" PRIu64 ",\"unread\":%" PRIu64 ",\"unknown\":%" PRIu64 ",\"cut\":%" PRIu64 "}%s}",
 	              t.flips, t.agree, t.differ, t.unnumbered, t.today_none, t.neither, Reasons(t.alone).c_str(), t.gets_new, t.gets_again, t.gets_unnumbered,
 	              Reasons(t.gets_none).c_str(), c.opened, c.flips, c.shown, c.again, c.before_call, c.skipped, c.mixed, c.lost, c.refused,
 	              m_renumbered.load(std::memory_order_relaxed), m_elsewhere.load(std::memory_order_relaxed), m_missed.load(std::memory_order_relaxed),
-	              m_unplaced.load(std::memory_order_relaxed), one);
+	              m_unplaced.load(std::memory_order_relaxed), p.asked, p.found, p.looked, p.read, p.unread, p.unknown,
+	              p.cut, one);
 	return true;
 }
 

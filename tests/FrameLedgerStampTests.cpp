@@ -222,7 +222,7 @@ void     FgPssrDisplayDraw(uint64_t, uint64_t, uint32_t) {}
 bool     FgHudlessWanted() { return false; }
 bool     FgHudlessShaderMatch(uint64_t) { return false; }
 bool     FgHudlessDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
-bool     FgHudlessReplayDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
+bool     FgHudlessReplayDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&, uint32_t*) { return false; }
 bool     FgHudlessReplayCopy(uint64_t, uint32_t, uint32_t, uint32_t, std::vector<uint32_t>&) { return false; }
 bool     FgHudlessDisplayWanted() { return false; }
 bool     FgHudlessDisplayCopy(const Picture::Adapters::Hud::DisplayTarget&, std::vector<uint32_t>&) { return false; }
