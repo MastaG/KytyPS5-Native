@@ -94,11 +94,12 @@ std::optional<Resource> Adapter::Converted(const Pass& pass) {
 	return out;
 }
 
-void Adapter::Indirect(uint64_t shader, bool compute_ring) {
-	if (RoleOf(shader) != Role::Taa) return;
+bool Adapter::Indirect(uint64_t shader, bool compute_ring) {
+	if (RoleOf(shader) != Role::Taa) return false;
 	if (options_.began != nullptr && !taa_.IsDraw()) options_.began(0);
 	Count(compute_ring ? Counter::IndirectCompute : Counter::IndirectGraphics);
 	LogCounters();
+	return true;
 }
 
 uint64_t Adapter::Runs() const {

@@ -224,7 +224,10 @@ void OutputComplete(uint64_t id, bool reached) { g_run.frames.OutputPassed(id, r
 bool EarlyStartWanted() { return g_run.frames.StartsEarly(); }
 bool BoundaryGated(uint64_t id) { return g_run.frames.Gated(id); }
 void BoundarySubmitted(uint64_t id, int fence_fd) { g_run.frames.Submitted(id, OwnedFd(fence_fd)); }
-void FgNoteFlip(int index) { g_run.flips.FlipPassed(index); }
+void FgNoteFlip(int index) {
+	g_run.flips.FlipPassed(index);
+	g_run.frames.FlipPassed();
+}
 
 // ---- run/present.h: VideoOut and the presenter ----
 FrameGenMode FrameGen() { return g_run.choices.Now().framegen; }

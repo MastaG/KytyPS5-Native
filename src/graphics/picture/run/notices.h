@@ -41,6 +41,7 @@ private:
 	void                        TellBackend();
 	void                        LogBackend();
 	void                        SharpenWith(bool title_stands_in);
+	void                        LogIdle(bool idle);
 
 	const Title&      title_;
 	Choices&          choices_;
@@ -55,6 +56,7 @@ private:
 	double      last_ = -1;           // when Tick did something
 	bool        title_sharpens_ = false;
 	std::string backend_told_;        // why the last one fell back
+	bool        idle_told_ = false;
 };
 
 } // namespace Picture::Run

@@ -730,6 +730,33 @@ void TaaRefused() {
 	t.readable = true;
 	t.Play(65, "the TAA is itself again");
 }
+// The upscaler is up, and the game goes on without a frame for it: what the player reads. One frame that it gets ends that.
+void TaaIdle() {
+	TaaPass t(2560, 1440, 3840, 2160);
+	t.Start();
+	uint64_t   n     = 60;
+	const auto plays = [&](int frames, const std::function<void()>& frame) {
+		for (int i = 0; i < frames; i++) {
+			NextFrame();
+			n++;
+			Unrecorded([&] {
+				frame();
+				NU::FgNoteFlip(static_cast<int>(n % 3));
+			});
+		}
+		MenuLooks();
+	};
+	const auto scene = [&] { t.Dispatch(n); };
+	plays(1, scene);
+	const auto depth = t.depth;
+	t.depth          = Tex(2560, 1440, kR16f, kDepthVa);
+	plays(400, scene); // none of them is what the profile says
+	t.depth = depth;
+	plays(1, scene);
+	plays(240, [] {}); // no TAA at all: a menu, for less than five seconds
+	plays(100, [] {});
+	plays(1, scene);
+}
 // The TAA's result goes through a later pass: the upscaler takes that one's place. The depth is view depth.
 void TaaLaterPass() {
 	TaaPass        t(2560, 1440, 3840, 2160);
@@ -1807,6 +1834,7 @@ const std::vector<Case>& Cases() {
 		    {"taa_guides", "with frame generation", roots, With(r, With(fsr3, guides)), TaaGuides},
 		    {"taa_compute_ring", "on a compute ring", roots, With(r, fsr3), TaaComputeRing},
 		    {"taa_refused", "frames that are not what the profile says", roots, With(r, fsr3), TaaRefused},
+		    {"taa_idle", "the upscaler runs and gets no frames", roots, With(r, fsr3), TaaIdle},
 		    {"taa_later_pass", "the result written by a later pass, view depth", later, With(l, fsr3), TaaLaterPass},
 		    {"taa_calibrating", "a TAA still being measured", table, With(t, With(fsr3, {"KYTY_UPSCALER_CALIBRATION=/nowhere/none.json"})), TaaCalibrating},
 

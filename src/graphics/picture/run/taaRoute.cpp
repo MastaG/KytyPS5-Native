@@ -58,7 +58,7 @@ Taa::KeepTaa& Frames::KeepTaa() {
 }
 
 void Frames::TaaIndirect(uint64_t shader, bool compute_ring) {
-	if (title_.Profile().taa) Taa().Indirect(shader, compute_ring);
+	if (title_.Profile().taa && Taa().Indirect(shader, compute_ring)) idle_.Asked();
 }
 UpscaleCalls Frames::CallsBy() {
 	if (title_.Profile().taa) return title_.Profile().TaaIsDraw() || title_.PssrSession() ? UpscaleCalls::None : UpscaleCalls::ByShader;
@@ -168,6 +168,7 @@ void Frames::TaaDispatch(const Taa::Pass& pass) {
 	const auto& run = found.run;
 	if (!run) return;
 	FirstTaaRun();
+	idle_.Asked();
 	auto captured = Taa().Capture(*run, TaaRoute());
 	NoteRun(captured.render, captured.frame.has_value());
 	if (!captured.refused.empty()) title_.Refused(std::move(captured.refused));

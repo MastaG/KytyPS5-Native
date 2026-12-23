@@ -193,6 +193,7 @@ void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, cons
 	const bool packet = s->stage == kPssrStage;
 	// (after its guides were written: frame generation has missed nothing)
 	if (!packet && s->stage != kLastPassStage && missed_.Taken(s->n.render, s->n.output)) s->n.reset = 1;
+	idle_.Taken();
 	choices_.OutputIs({s->dims[kOutput][0], s->dims[kOutput][1]});
 	const InputPlan plan = InputsOf(*s);
 	if (plan.filter != SceneFilter::None && Gpu::CopyFor(upscaler_.Images().region[kColor].format) == Gpu::ProgramId::Copy4 && told_.filter()) {
@@ -434,6 +435,18 @@ bool Frames::TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud
 		LogJson("{\"event\":\"raster_taa_replaced\",\"invocation\":%llu}", Ull(out->id));
 	}
 	return true;
+}
+
+// ---- Whether the upscaler has anything to do ----
+void Frames::FlipPassed() {
+	if (upscaler_.Session().Running()) {
+		idle_.Flip(MonoSec());
+	} else {
+		idle_.Taken();
+	}
+}
+IdleTime::Answer Frames::Idle() const { // (a comparison leaves it without frames for as long as it says)
+	return title_.Switches().diagnostics.ab_seconds > 0 ? IdleTime::Answer {} : idle_.Now(MonoSec());
 }
 
 // ---- What frame generation is told ----

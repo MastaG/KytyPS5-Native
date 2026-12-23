@@ -75,6 +75,9 @@ Control::UpscalerFacts Notices::Facts() {
 	f.jitter_refused = frames_.JitterRefused();
 	f.calibration_waits = guides_.Stage().MeasureWaits();
 	f.images_refused = frames_.Misfit();
+	const auto idle  = frames_.Idle();
+	f.idle_seconds   = idle.seconds;
+	f.idle_refused   = idle.Refused();
 	f.calibrating    = [this] { return title_.Calibrating(); };
 	return f;
 }
@@ -145,6 +148,13 @@ void Notices::LogBackend() {
 	        nlohmann::json(why).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
 }
 
+// The upscaler runs and gets no frame: whether the game does not ask, or asks for something it does not get (the adapter's counters: taa_dispatches).
+void Notices::LogIdle(bool idle) {
+	if (idle == std::exchange(idle_told_, idle)) return;
+	const auto now = frames_.Idle();
+	LogJson("{\"event\":\"upscaler_idle\",\"on\":%d,\"seconds\":%.1f,\"flips\":%u,\"asked\":%u}", idle ? 1 : 0, now.seconds, now.flips, now.asked);
+}
+
 void Notices::Tick() {
 	const std::unique_lock lock(ticks_, std::try_to_lock);
 	if (!lock) return;
@@ -170,6 +180,7 @@ void Notices::Tick() {
 	const auto facts = Facts();
 	const auto state = Control::UpscalerState(facts);
 	Report("upscaler", Control::UpscalerRow(state, changes_.Refused(), facts));
+	LogIdle(facts.runs && !facts.pssr && facts.idle_seconds >= Control::kLastsSeconds);
 	SharpenWith(state.running == UpscalerName(UpscalerKind::Game) && !state.starting);
 }
 

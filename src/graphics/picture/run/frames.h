@@ -53,6 +53,7 @@
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/hudPicture.h"
+#include "graphics/picture/run/idleTime.h"
 #include "graphics/picture/run/inFlight.h"
 #include "graphics/picture/run/late.h"
 #include "graphics/picture/run/ownPage.h"
@@ -114,6 +115,7 @@ public:
 	[[nodiscard]] bool StartsEarly() const;
 	[[nodiscard]] bool Gated(uint64_t id) const;
 	void               Submitted(uint64_t id, OwnedFd fence);
+	void               FlipPassed();
 
 	// ---- Where the GPU writes ----
 	uint64_t               StallStampAt(uint64_t id, unsigned which) const;
@@ -125,6 +127,7 @@ public:
 	[[nodiscard]] Size                          RefusedSize() const { return render_size_.RefusedSize(); } // Composite::RenderSizeFollower
 	void                                        EndRefusals() { render_size_.EndRefusals(); }
 	[[nodiscard]] bool                          Misfit() const { return misfits_.Lasting(); }
+	[[nodiscard]] IdleTime::Answer              Idle() const; // of an upscaler that runs. Not on the way of the packets, which tell themselves (Packets)
 	[[nodiscard]] bool                          JitterRefused() { return Taa().JitterRefused(); } // for so long that the player is told
 
 private:
@@ -212,6 +215,7 @@ private:
 	Adapters::Composite::LastPassReader     last_pass_reader_;
 	Adapters::Misfits                       misfits_; // the frames the running upscaler could not take
 	Adapters::MissedFrames                  missed_;  // those that it did not get, whoever wanted that
+	IdleTime                                idle_;
 
 	std::mutex                   mutex_;
 	std::map<uint64_t, Frame>    building_; // a game's FSR 3 whose jobs come one by one, by its description

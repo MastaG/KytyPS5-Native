@@ -47,7 +47,7 @@ public:
 		std::optional<Resource> converted; // the converter: the picture it writes, which from now on counts as the TAA's output
 	};
 	Found Recognise(const Pass&);
-	void  Indirect(uint64_t shader, bool compute_ring); // a dispatch whose size the GPU decides: counted and told only
+	bool  Indirect(uint64_t shader, bool compute_ring); // a dispatch whose size the GPU decides: counted and told only. True: it is the TAA
 
 	// ---- a run of the TAA ----
 	// How the frame will be used, looked up once for the run.

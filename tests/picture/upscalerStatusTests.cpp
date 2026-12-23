@@ -155,6 +155,27 @@ PICTURE_TEST(StatusOfTheInput) {
 	CHECK(Is(f, "Game's own", "without HDR") && g_asked == 0);
 }
 
+// The server is up, and no frame comes to it.
+PICTURE_TEST(StatusOfAnIdleUpscaler) {
+	auto f         = Runs();
+	f.idle_seconds = 4.9;
+	f.idle_refused = true;
+	CHECK(UpscalerState(f).AsAsked());
+	f.idle_seconds = 5;
+	CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits));
+	f.idle_refused = false; // a menu, as a rule: nothing of the game's upscales either, and no dialog comes of it
+	CHECK(Is(f, "Game's own", kNoSceneNow, Lasts::Starts) && UpscalerState(f).waits);
+	f.runs = false; // (a start is ahead: it says that)
+	CHECK(Is(f, "Game's own", "", Lasts::Starts));
+	f                = Runs();
+	f.idle_seconds   = 60;
+	f.images_refused = true; // what is known more closely goes first
+	CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits));
+	f              = RunsWithPssr(); // packets have a time of their own
+	f.idle_seconds = 60;
+	CHECK(UpscalerState(f).AsAsked());
+}
+
 PICTURE_TEST(StatusOfFactsNobodyFilledIn) { // plain data: every one of them has an answer by itself
 	CHECK(UpscalerState({}).AsAsked());
 	UpscalerFacts f;

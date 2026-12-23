@@ -42,6 +42,7 @@
 #include "graphics/picture/upscale/upscalers.h"
 #include "picture/check.h"
 #include "picture/fakeKfd.h"
+#include "picture/fakeShaders.h"
 #include "picture/meanwhile.h"
 
 using namespace Picture;
@@ -487,6 +488,46 @@ PICTURE_TEST(RunBeginsAHistoryBehindAFrameNeverReached) {
 	run.upscaler.AskStop();
 	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }) && FakeBoard::g_images == 6); // (frame 3 may still write them: they stay)
 	FakeBoard::g_images = 0;
+}
+
+// The upscaler's server is up and the game goes on without giving it a frame: the player does not read that it runs, nor what it costs.
+PICTURE_TEST(RunTellsThatNoFrameComes) {
+	static std::atomic<double> later;
+	later = 0;
+	MonoSetSource([] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() + later; });
+	const uint64_t taa   = PictureTests::FakeShader(1, 0x95523d71c04a6522ull); // (the profile's)
+	const auto     flips = [taa](Run::GameRun& run, int n, bool asks) {
+		for (int i = 0; i < n; i++) {
+			if (asks) run.frames.TaaIndirect(taa, false);
+			run.frames.FlipPassed();
+		}
+	};
+	const std::string scene = std::string("Game's own: ") + Control::kNoSceneNow, unusable = std::string("Game's own: ") + Control::kUnusable;
+	auto&             run   = NewRun({{"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}}, "PPSA01341");
+	run.title.RunsCode(Run::Title::Code::Profiled);
+	Proves(run);
+	Starts(run);
+	CHECK(Soon([&] { return run.upscaler.Session().Running(); }));
+	Owes(run, 1);
+	run.frames.InputsPassed(1, true);
+	CHECK(Soon([&] { return run.upscaler.LastMs() > 0; }));
+	flips(run, 59, false);
+	later = 100; // (the game stands still, under Kyty's menu)
+	CHECK(RowOfUpscaler(run).empty() && run.notices.Line().find("ms a frame") != std::string::npos);
+	flips(run, 100, false);
+	CHECK(RowOfUpscaler(run) == scene && run.notices.Line().find("ms a frame") == std::string::npos);
+	flips(run, 1000, true); // its TAA runs, and is none that can be taken
+	CHECK(RowOfUpscaler(run) == unusable);
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
+	flips(run, 1, false);
+	Starts(run);
+	CHECK(Soon([&] { return run.upscaler.Session().Running(); }));
+	flips(run, 100, false);
+	CHECK(RowOfUpscaler(run).empty()); // the time before its start does not count
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
+	MonoSetSource(nullptr);
 }
 
 // The system runs short in play: frame generation gives its memory back first, then the upscaler. The player reads it once, and nothing starts by itself again.

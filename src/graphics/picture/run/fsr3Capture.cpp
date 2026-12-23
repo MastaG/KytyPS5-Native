@@ -188,7 +188,10 @@ void Frames::CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 	if (!job.Known()) return;
 	ReadJob read {.pass = job.Pass(), .packet = packet, .description = job.Description(), .shader = job.Shader(), .begun = {}, .images = {}};
 	read.every = title_.Switches().diagnostics.fsr3_resources || Locked([this] { return NotesWorkingMemory(); });
-	if (read.pass == Fsr3::kPasses[0]) read.begun = ReadDescription(read.description);
+	if (read.pass == Fsr3::kPasses[0]) {
+		idle_.Asked();
+		read.begun = ReadDescription(read.description);
+	}
 	read.images = job.Images(read.every ? [](const std::string&) { return true; } : IsOfFrame);
 	TakeJob(read);
 }
