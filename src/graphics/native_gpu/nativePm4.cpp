@@ -159,6 +159,12 @@ constexpr uint32_t kDbZReadBase      = 0x012; // Z read, stencil read, Z write, 
 constexpr uint32_t kDbZReadBaseHi    = 0x01A; // their bits 47:40, then the HTILE base's
 constexpr uint32_t kDbHtileBaseHi    = 0x01E;
 
+[[maybe_unused]] constexpr bool IsDraw(uint32_t header) { // the packet draws
+	const uint32_t op = (header >> 8u) & 0xffu;
+	return (header >> 30u) == 3u && (op == IT_DRAW_INDIRECT || op == IT_DRAW_INDEX_INDIRECT || op == IT_DRAW_INDEX_2 || op == IT_DRAW_INDIRECT_MULTI ||
+	                                 op == IT_DRAW_INDEX_AUTO || op == IT_DRAW_INDEX_OFFSET_2 || op == IT_DRAW_INDEX_INDIRECT_MULTI ||
+	                                 op == IT_DRAW_INDEX_MULTI_INST);
+}
 constexpr bool IsRenderTargetRegister(uint32_t off) {
 	return (off >= kCbColor0Base && off < kCbColor0Base + 8 * kCbColorStride) ||
 	       (off >= kCbColor0BaseExt && off < kCbColor0Attrib2 + 8) || off == kDbDepthView ||
@@ -4131,6 +4137,13 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	if (CondLogOn()) {
 		CondLogSample();
 	}
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+	// KYTY_FRAME_LEDGER. Null when it does not listen: `ledger` to a part of the graphics ring, `ledger_calls` to any ring's upscale calls.
+	using Picture::LedgerCall;
+	using Picture::LedgerRecord;
+	Picture::FrameLedgerShadow* const ledger       = Picture::LedgerRecords() ? &Picture::LedgerShadow() : nullptr;
+	Picture::FrameLedgerShadow* const ledger_calls = Picture::LedgerSees() ? &Picture::LedgerShadow() : nullptr;
+#endif
 	Pm4TranslateResult             r;
 	const std::vector<SourcePiece> source = std::move(m_source); // SetSource is for this buffer only
 	m_source.clear();
@@ -4281,7 +4294,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		gpu_written_lo = std::min(gpu_written_lo, lo);
 		gpu_written_hi = std::max(gpu_written_hi, hi);
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-		if (Picture::LedgerRecords()) Picture::LedgerRecord()->Write(lo, hi);
+		if (ledger != nullptr && ledger->Covers(lo, hi - lo)) LedgerRecord(LedgerCall::Write)->Write(lo, hi);
 #endif
 	};
 
@@ -4369,6 +4382,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// register written again (rt_dirty) would give the same targets: collect_refs keeps them. Set by the writes that
 	// change one and by the changes made without mark_cx (fix_display_dcc's INFO, CLEAR_STATE's dropped registers).
 	bool                  rt_changed   = true;
+	[[maybe_unused]] bool ledger_look  = true; // the same for the frame ledger: a draw may go somewhere else than the one before
 	// `changed`: false when the write left the value as it was.
 	auto mark_cx = [&](uint32_t off, bool changed = true) {
 		const uint8_t flags = off < RegFile::kDense ? kCxFlags[off] : 0u;
@@ -4376,7 +4390,8 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			rt_dirty = true;
 		}
 		if (changed && (flags & kCxTargetValue) != 0) {
-			rt_changed = true;
+			rt_changed  = true;
+			ledger_look = true;
 		}
 		// The guest wrote CB_COLORn_INFO itself: its value is the target's own, so fix_display_dcc must
 		// not give it back the DCC it took from a video-out buffer drawn before. A target with the
@@ -5428,13 +5443,55 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 	std::function<void()> hudless_hook; // (set below, once emit_barrier_raw exists)
 #endif
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+	// The frame ledger hears of draws into a display buffer, once each until something else happens to that buffer (Epoch). Where the draws go
+	// is looked up when a colour target changed.
+	uint32_t   ledger_slots = 0, ledger_told = 0, ledger_epoch = 0; // targets in a display buffer, and those told in this epoch, as bits
+	const auto ledger_draw = [&]() {
+		if (ledger->FromScan()) { // (the scan saw them all, with the registers the CP has)
+			if (ledger->CutTaken()) LedgerRecord(LedgerCall::Draw)->Draw(nullptr);
+			return;
+		}
+		if (!ledger_look && ledger_slots == 0) return;
+		uint64_t targets[8] {};
+		if (ledger_look) {
+			const LedgerRecord record(LedgerCall::Look);
+			for (uint32_t i = 0; i < 8; i++) {
+				const uint32_t step = i * kCbColorStride;
+				if (((reg(cx, kCbColor0Info + step) >> 2u) & 0x1fu) == 0) continue;
+				targets[i] = (static_cast<uint64_t>(reg(cx, kCbColor0Base + step)) << 8u) |
+				             (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt + i) & 0xffu) << 40u);
+			}
+			ledger_slots = record->Display(targets);
+			ledger_look  = false;
+			ledger_told  = 0;
+			if (ledger_slots == 0) return;
+		}
+		// A target whose writes are masked off is not written. A mask the copy does not know masks nothing.
+		const uint32_t* const set     = stale(kCbTargetMask) || !ledger->CopySawAll() ? nullptr : cx.Find(kCbTargetMask);
+		const uint32_t        mask    = set != nullptr ? *set : ~0u;
+		uint32_t              written = 0;
+		for (uint32_t i = 0; i < 8; i++) {
+			const bool into = ((ledger_slots >> i) & 1u) != 0 && ((mask >> (4u * i)) & 0xfu) != 0;
+			targets[i]      = into ? (static_cast<uint64_t>(reg(cx, kCbColor0Base + i * kCbColorStride)) << 8u) |
+			                             (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt + i) & 0xffu) << 40u)
+			                       : 0u;
+			written |= into ? 1u << i : 0u;
+		}
+		if (ledger_epoch != ledger->Epoch()) ledger_told = 0;
+		if ((written & ~ledger_told) == 0) return;
+		LedgerRecord(LedgerCall::Draw)->Draw(targets);
+		ledger_told |= written;
+		ledger_epoch = ledger->Epoch();
+	};
+#endif
 	auto skip_draw = [&]() {
 		fix_display_dcc();
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 		if (!m_compute_ring && NativeUpscaler::TaaBoundaryBeforeDispatch()) {
 			const uint64_t raster_ps = (static_cast<uint64_t>(reg(sh, 0x008)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x009) & 0xffu) << 40u);
 			if (NativeUpscaler::TaaRasterShaderMatch(raster_ps)) {
-			if (Picture::LedgerSees()) Picture::LedgerRecord()->Call(Picture::LedgerRecords());
+			if (ledger_calls != nullptr) LedgerRecord(LedgerCall::Dispatch)->Call(ledger != nullptr);
 			uint32_t ud[32] {}, have = 0;
 			for (uint32_t i = 0; i < 32; ++i) {
 				if (const uint32_t* v = sh.Find(0x00Cu + i); v != nullptr) { ud[i] = *v; have |= 1u << i; }
@@ -5455,21 +5512,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			}
 		}
 		// The frame ledger: the same for every draw, whatever is switched on.
-		if (Picture::LedgerRecords()) {
-			const Picture::LedgerTime time(Picture::LedgerThread::Record);
-			uint64_t                  targets[8] {};
-			// A target whose writes are masked off is not written. A mask the copy does not know masks nothing.
-			const uint32_t* const set  = stale(kCbTargetMask) || !Picture::LedgerShadow().CopySawAll() ? nullptr : cx.Find(kCbTargetMask);
-			const uint32_t        mask = set != nullptr ? *set : ~0u;
-			for (uint32_t i = 0; i < 8; i++) {
-				const uint32_t step = i * kCbColorStride;
-				if (((reg(cx, kCbColor0Info + step) >> 2u) & 0x1fu) != 0 && ((mask >> (4u * i)) & 0xfu) != 0) {
-					targets[i] = (static_cast<uint64_t>(reg(cx, kCbColor0Base + step)) << 8u) |
-					             (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt + i) & 0xffu) << 40u);
-				}
-			}
-			Picture::LedgerShadow().Draw(targets);
-		}
+		if (ledger != nullptr) ledger_draw();
 		// Frame generation: a draw into a video-out buffer marks whose frame's image that buffer holds; the title's UI
 		// composite also gets the HUD-less frame saved ahead of it (FgHudlessDraw).
 		if (!m_compute_ring && NativeUpscaler::FgWatchDisplay()) {
@@ -6787,7 +6830,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		if (emit_stamp_words()) restore_touched_sh();
 	};
 	auto emit_upscaler_boundary = [&](const NativeUpscaler::Boundary& upscaler) {
-		if (Picture::LedgerRecords() && upscaler.id != 0) Picture::LedgerRecord()->Named(upscaler.id);
+		if (ledger != nullptr && upscaler.id != 0) LedgerRecord(LedgerCall::Other)->Named(upscaler.id);
 		physical_base_valid = false;
 		// Drain the accumulate waves and make every producer's writes visible to the pack's image loads.
 		body.push_back(Pkt3(IT_EVENT_WRITE, 1, m_compute_ring));
@@ -7230,18 +7273,37 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			cp_dma_busy = cp_dma_busy || direct_dma_unsynced; // a DMA_DATA without CP_SYNC may be in the span
 			stats.passthrough_dw += sp.guest_dw;
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-			if (Picture::LedgerRecords()) Picture::LedgerRecord()->Span(sp.va, 4ull * sp.guest_dw);
+			if (ledger != nullptr && ledger->SpanHolds(sp.va, 4ull * sp.guest_dw)) LedgerRecord(LedgerCall::Scan)->Span(sp.va, 4ull * sp.guest_dw);
 #endif
 		}
 		return DirectRefusal::None;
 	};
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-	// The frame ledger, at a dispatch, before anything takes the packet.
+	// The frame ledger, at a dispatch, before anything takes the packet. An FSR 3 call is known by its first packet, looked up in this buffer
+	// when the list of calls changed, so that a dispatch asks for its own place alone.
+	uint32_t              ledger_listed = ~NativeUpscaler::g_upscale_calls.load(std::memory_order_relaxed); // (not listed yet)
+	std::vector<uint32_t> ledger_starts; // dwords of this buffer
+	const auto            ledger_list = [&](uint32_t change) {
+		ledger_listed = change;
+		ledger_starts.clear();
+		std::array<uint64_t, 32> packets;
+		const uint32_t           n = NativeUpscaler::UpscaleCallPackets(packets.data(), static_cast<uint32_t>(packets.size()));
+		for (uint32_t i = 0; i < n; i++) {
+			for (const SourcePiece& piece: source) { // (a stretch that is called twice is there twice)
+				if (packets[i] >= piece.va && packets[i] - piece.va < 4ull * piece.len) {
+					ledger_starts.push_back(piece.dw + static_cast<uint32_t>((packets[i] - piece.va) / 4u));
+				}
+			}
+		}
+	};
 	const auto ledger_dispatch = [&]() {
-		uint32_t       left   = 0;
-		const uint64_t packet = source_va(dw, &left);
+		if (const uint32_t change = NativeUpscaler::g_upscale_calls.load(std::memory_order_acquire); change != ledger_listed) ledger_list(change);
 		const uint64_t shader = (static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u);
-		Picture::LedgerRecord()->Dispatch(Picture::LedgerRecords(), packet, NativeUpscaler::StartsUpscaleCall(packet, shader));
+		const bool     starts = (!ledger_starts.empty() && std::find(ledger_starts.begin(), ledger_starts.end(), dw) != ledger_starts.end()) ||
+		                    NativeUpscaler::StartsUpscaleCall(shader);
+		if (!starts && (ledger == nullptr || !ledger->Again())) return;
+		uint32_t left = 0;
+		LedgerRecord(LedgerCall::Dispatch)->Dispatch(ledger != nullptr, source_va(dw, &left), starts);
 	};
 #endif
 	while (dw < dcb.size()) {
@@ -7334,9 +7396,10 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			}
 		}
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-		if (Picture::LedgerRecords() && Picture::LedgerShadow().FromScan()) {
-			uint32_t left = 0;
-			Picture::LedgerRecord()->Cut(source_va(dw, &left));
+		if (ledger != nullptr && ledger->CutWaits() && IsDraw(dcb[dw])) { // (all of the scan's notes are draws)
+			uint32_t       left = 0;
+			const uint64_t va   = source_va(dw, &left);
+			if (ledger->CutAt(va)) LedgerRecord(LedgerCall::Scan)->Cut(va);
 		}
 #endif
 		// A compute ring's guards skip a few thousand dwords at most: one more before the next packet.
@@ -7349,7 +7412,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		if ((dcb[dw] >> 30u) == 3u && ((dcb[dw] >> 8u) & 0xffu) == IT_RELEASE_MEM && ((dcb[dw] >> 16u) & 0x3fffu) >= 6u && dw + 8u <= dcb.size() &&
 		    (dcb[dw + 7u] & (1u << 27u)) != 0) {
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-			if (Picture::LedgerRecords()) Picture::LedgerRecord()->Flip(dcb[dw + 7u] & 0x0fffffffu);
+			if (ledger != nullptr) LedgerRecord(LedgerCall::Other)->Flip(dcb[dw + 7u] & 0x0fffffffu);
 #endif
 			if (!display_copies.empty()) {
 				emit_display_copy(static_cast<uint64_t>(dcb[dw + 3u]) | (static_cast<uint64_t>(dcb[dw + 4u]) << 32u), dcb[dw + 7u] & 0x0fffffffu);
@@ -7837,7 +7900,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 					uint32_t                 left = 0;
 					NativeUpscaler::Boundary pssr;
-					if (Picture::LedgerSees()) Picture::LedgerRecord()->Call(Picture::LedgerRecords());
+					if (ledger_calls != nullptr) LedgerRecord(LedgerCall::Dispatch)->Call(ledger != nullptr);
 					if (NativeUpscaler::PssrPacket(source_va(static_cast<uint32_t>(dw), &left), bptr, body_count, m_compute_ring,
 					                               cond.active, labels && m_fence_va != 0, &pssr)) {
 						ScanShadowFeature(kScanFeatPssr);
@@ -8334,8 +8397,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 						add_ref(dst, bytes, false);
 						note_gpu_written(dst, dst + bytes);
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-						if (Picture::LedgerRecords()) { // (BYTE_COUNT has 26 bits; `bytes` holds 21, too few for a whole picture)
-							Picture::LedgerRecord()->Write(dst, dst + (bptr[5] & 0x3ffffffu));
+						// (BYTE_COUNT has 26 bits; `bytes` holds 21, too few for a whole picture)
+						if (const uint64_t all = bptr[5] & 0x3ffffffu; ledger != nullptr && ledger->Covers(dst, all)) {
+							LedgerRecord(LedgerCall::Write)->Write(dst, dst + all);
 						}
 #endif
 					}
@@ -9314,7 +9378,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				break;
 			case IT_DISPATCH_INDIRECT: // arguments at the SET_BASE address + DATA_OFFSET
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-				if (Picture::LedgerSees()) ledger_dispatch();
+				if (ledger_calls != nullptr) ledger_dispatch();
 				if (NativeUpscaler::TaaWanted()) {
 					NativeUpscaler::TaaNoteIndirect((static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u),
 					                                m_compute_ring);
@@ -9395,7 +9459,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				break;
 			case IT_DISPATCH_DIRECT: {
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-				if (Picture::LedgerSees()) ledger_dispatch();
+				if (ledger_calls != nullptr) ledger_dispatch();
 				// Experimental native upscaler (nativeUpscaler.h): Yotei's verified FSR3 accumulate dispatch.
 				NativeUpscaler::Boundary upscaler;
 				bool                     upscaler_hit = false;
@@ -9734,7 +9798,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					writer(wcx, off, RegWriter::Insert);
 				}
 				cx         = m_cx_defaults;
-				rt_changed = true; // the registers the defaults lack are gone, unmarked
+				rt_changed = ledger_look = true; // the registers the defaults lack are gone, unmarked
 				break;
 
 			default:

@@ -570,8 +570,9 @@ void TestHookHl() {
 	(void)at;
 }
 
-// (ours) Options::watch (KYTY_FRAME_LEDGER): every draw is told once, with the targets the CP has there: a push, pop and clear of the context
-// followed, slots without a format or masked off left out, two runs of one IB told apart. The plan is the same as without it.
+// (ours) Options::watch (KYTY_FRAME_LEDGER): every draw into a display buffer is told once, with the targets the CP has there: a push, pop and
+// clear of the context followed, slots without a format or masked off left out, two runs of one IB told apart. Draws elsewhere are not told, and
+// where they go is asked only when a target changed. The plan is the same as without it.
 void TestWatch() {
 	constexpr uint32_t kFormat = 9u << 2u; // CB_COLOR0_INFO.FORMAT
 	const auto state  = [](uint32_t command) { return std::vector<uint32_t> {Pkt3(0x12, 1), command}; };
@@ -584,7 +585,8 @@ void TestWatch() {
 	                         SetCtx(0x08Eu, {0u}), Draw(), SetCtx(0x08Eu, {0xfu}), two,                             // masked off, and on
 	                         call, call, state(3), Draw(), {Pkt3(0x9F, 4), static_cast<uint32_t>(kLabel), static_cast<uint32_t>(kLabel >> 32u), 0x80000000u, 3u},
 	                         Draw(), state(2), Draw(), SetCtx(0x31Cu, {0u}), Draw()});
-	const std::vector<uint64_t> want {0x500000u, 0x500000u, 0x600000u, 0x500000u, 0u, 0x500000u, 0x500000u, 0x500000u, 0u, 0x700000u, 0x500000u, 0u};
+	const std::vector<uint64_t> want {0x500000u, 0x500000u, 0x500000u, 0x500000u, 0x500000u, 0x500000u, 0x700000u, 0x500000u}; // (0x600000 is none)
+	constexpr uint32_t          kAsked = 8; // the first draw; the push, its new target, the pop; push and clear, the table, the pop; no format
 	const std::function<uint32_t(const SF::HookQuery&)> hook = [](const SF::HookQuery& q) -> uint32_t { return q.op == 0x2Du ? SF::kHookCut : 0u; };
 	const std::bitset<1024>                             none;
 	for (int way = 0; way < 4; way++) { // batched or one by one, the draws in the segments or cut by a hook
@@ -609,6 +611,11 @@ void TestWatch() {
 		std::vector<uint64_t> seen, at;
 		std::vector<uint32_t> runs;
 		SF::TargetWatch       watch;
+		uint32_t              asked = 0;
+		watch.display = [&](const uint64_t(&targets)[8]) {
+			asked++;
+			return targets[0] == 0x500000u || targets[0] == 0x700000u ? 1u : 0u;
+		};
 		watch.draw = [&](uint64_t va, uint32_t run, const uint64_t(&targets)[8]) {
 			seen.push_back(targets[0]);
 			at.push_back(va);
@@ -617,7 +624,8 @@ void TestWatch() {
 		SF::HookRegs a, b;
 		const auto   with = scan(&watch, &a), without = scan(nullptr, &b);
 		Check(seen == want, "watch: each draw once, with its target");
-		Check(at.size() == want.size() && at[6] == at[7] && runs[6] != runs[7] && runs[0] == runs[1], "watch: two runs of one IB");
+		Check(at.size() == want.size() && at[4] == at[5] && runs[4] != runs[5] && runs[0] == runs[1], "watch: two runs of one IB");
+		Check(asked <= kAsked && asked >= 5, "watch: asked where a target changed, not at each draw");
 		const SF::Plan &p = with->res.plan, &q = without->res.plan;
 		Check(p.refuse == SF::Refuse::None && p.items.size() == q.items.size() && p.regs.size() == q.regs.size(), "watch: the same plan");
 		bool same = p.items.size() == q.items.size() && p.regs.size() == q.regs.size();
@@ -632,11 +640,12 @@ void TestWatch() {
 	{ // A buffer cut at a stop: what follows is the next job's, told when that is walked.
 		uint32_t        draws = 0;
 		SF::TargetWatch watch;
-		watch.draw = [&](uint64_t, uint32_t, const uint64_t(&)[8]) { draws++; };
+		watch.display = [](const uint64_t(&)[8]) { return 1u; };
+		watch.draw    = [&](uint64_t, uint32_t, const uint64_t(&)[8]) { draws++; };
 		Scan s(true);
 		s.opt.watch   = &watch;
-		s.opt.stop_va = kTop + 4ull * Draw().size();
-		s.Run(Cat({Draw(), {Pkt3(0x59, 1), 0x80000000u}, Draw()}));
+		s.opt.stop_va = kTop + 4ull * Cat({target(0x5000u), Draw()}).size();
+		s.Run(Cat({target(0x5000u), Draw(), {Pkt3(0x59, 1), 0x80000000u}, Draw()}));
 		Check(draws == 1, "watch: not past a stop");
 	}
 }

@@ -70,6 +70,12 @@ void FrameLedger::TakeChanges() {
 			}
 		}
 	}
+	m_from = m_now.used != 0 ? ~0ull : 0;
+	m_to   = 0;
+	for (size_t i = 0; i < m_now.used; i++) {
+		m_from = std::min(m_from, m_now.surfaces[i].base);
+		m_to   = std::max(m_to, m_now.surfaces[i].base + m_now.surfaces[i].bytes);
+	}
 }
 
 FrameLedger::Surface* FrameLedger::Find(State& s, uint64_t address) {
@@ -99,10 +105,6 @@ bool FrameLedger::Write(uint64_t address, uint64_t bytes) {
 		s.written = true;
 	}
 	return any;
-}
-bool FrameLedger::Covers(uint64_t address) {
-	TakeChanges();
-	return Find(m_now, address) != nullptr;
 }
 void FrameLedger::Flip(FlipId flip, uint64_t base) {
 	TakeChanges();

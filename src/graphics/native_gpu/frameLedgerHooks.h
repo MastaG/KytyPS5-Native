@@ -10,6 +10,9 @@
 #pragma once
 #include "graphics/picture/ledger/frameLedgerShadow.h"
 
+#include <array>
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <string_view>
@@ -30,7 +33,8 @@ inline thread_local bool       t_ledger_passed = false;            // the interr
 
 // What the ledger costs: the time of its own calls, the hook around them included, by the thread they are made on. On RECORD, where they are
 // many and short, one call of kLedgerEach is timed; the clock's own time is taken off. Every 600 flips a line, frame_ledger_cost. Not in it:
-// what the native path's scan loses by looking at each draw apart (SafeForms::TargetWatch); that shows only in the scan's own time.
+// the inline questions the hooks ask first (FrameLedgerShadow::Covers and the ones beside it: a few loads each, too short for this clock; the
+// whole is measured in frame_ledger_hooks_tests), and what the native path's scan loses by looking at each draw apart (SafeForms::TargetWatch).
 enum class LedgerThread : uint8_t { Record, Mark, Present };
 inline constexpr uint32_t kLedgerEach = 61; // (a prime: no beat with the commands of a frame)
 void                      LedgerSpent(LedgerThread thread, uint64_t ticks);
@@ -52,9 +56,18 @@ private:
 	const LedgerThread m_thread;
 	uint64_t           m_from = 0;
 };
-// The ledger for one call from RECORD, timed: LedgerRecord()->Write(...). The arguments are part of the time.
+// What RECORD goes to the ledger for: a colour target that changed, a draw or another write into a display buffer, a dispatch that may start an
+// upscale call, a display draw the native path's scan saw or the place where it runs, and the rest (flips, numbers, the end of a part).
+enum class LedgerCall : uint8_t { Look, Draw, Write, Dispatch, Scan, Other, Count };
+inline std::array<std::atomic<uint64_t>, static_cast<size_t>(LedgerCall::Count)> g_ledger_calls {};
+inline uint64_t LedgerCalls(LedgerCall c) { return g_ledger_calls[static_cast<size_t>(c)].load(std::memory_order_relaxed); } // since the start
+// The ledger for one call from RECORD, counted and timed: LedgerRecord(LedgerCall::Write)->Write(...). The arguments are part of the time.
 class LedgerRecord {
 public:
+	explicit LedgerRecord(LedgerCall c) { // (one thread at a time but for another ring's dispatches: a count may be lost, no lock is worth it)
+		auto& n = g_ledger_calls[static_cast<size_t>(c)];
+		n.store(n.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+	}
 	FrameLedgerShadow* operator->() const { return &LedgerShadow(); }
 
 private:
@@ -75,7 +88,7 @@ public:
 	}
 	~LedgerPart() {
 		if (m_on) t_ledger_ring = LedgerRing::None;
-		if (m_records) LedgerRecord()->End(m_accepted);
+		if (m_records) LedgerRecord(LedgerCall::Other)->End(m_accepted);
 	}
 	LedgerPart(const LedgerPart&)            = delete;
 	LedgerPart& operator=(const LedgerPart&) = delete;

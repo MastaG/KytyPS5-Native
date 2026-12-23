@@ -205,6 +205,7 @@ endif()
 add_executable(frame_ledger_hooks_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/FrameLedgerHooksTests.cpp"
 	"${KYTY_TESTS_DIR}/FrameLedgerStampTests.cpp"
+	"${KYTY_TESTS_DIR}/FrameLedgerCostTests.cpp"
 	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
 	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"

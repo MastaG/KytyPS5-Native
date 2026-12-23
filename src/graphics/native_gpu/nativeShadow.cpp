@@ -2610,8 +2610,13 @@ public:
 		if (Picture::LedgerOn() && !acb && !agr) {
 			watch = &m_ledger_watch;
 			if (!watch->draw) {
-				watch->draw = [](uint64_t va, uint32_t run, const uint64_t(&targets)[8]) { Picture::LedgerRecord()->ScanDraw(va, run, targets); };
+				using Picture::LedgerCall;
+				watch->display = [](const uint64_t(&targets)[8]) { return Picture::LedgerRecord(LedgerCall::Look)->Display(targets); };
+				watch->draw    = [](uint64_t va, uint32_t run, const uint64_t(&targets)[8]) {
+					Picture::LedgerRecord(LedgerCall::Scan)->ScanDraw(va, run, targets);
+				};
 			}
+			watch->look = true; // (a display buffer may have been registered)
 			Picture::LedgerShadow().ScanBegins();
 		}
 		ScanShadow::ReadFn read = [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); };

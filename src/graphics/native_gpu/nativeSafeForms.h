@@ -388,7 +388,8 @@ struct HookQuery {
 
 // (ours, KYTY_FRAME_LEDGER) An observer of the draws' colour targets, ring state carried from buffer to buffer (Options::watch). Apart from
 // HookRegs, whose cuts it must not change: it follows the context's push, pop and clear as well, and CB_TARGET_MASK. It adds no cut and no
-// kept register: the plan is the same with it and without.
+// kept register: the plan is the same with it and without. Only draws into a display buffer are told; where the draws go is asked when a
+// target changed, not per draw.
 struct TargetWatch {
 	struct Targets {
 		std::array<uint32_t, 8> base {}, ext {}, info {};
@@ -397,7 +398,11 @@ struct TargetWatch {
 	Targets  now, saved;
 	bool     pushed = false;
 	uint32_t run    = 0; // rises where the walk enters an IB or a chain: tells two runs of the same packets apart
-	// Every draw, in the ring's order; targets: the addresses it may write, 0 for a slot without one.
+	bool     look   = true; // a target changed (or the display buffers did: set at a scan's start)
+	uint32_t slots  = 0;    // of the targets, those in a display buffer, as bits
+	// Which of these targets lie in a display buffer, as bits; 0 for a slot without a target.
+	std::function<uint32_t(const uint64_t (&targets)[8])> display;
+	// Every draw into one, in the ring's order; targets: those addresses, 0 for the other slots.
 	std::function<void(uint64_t va, uint32_t run, const uint64_t (&targets)[8])> draw;
 
 	static constexpr uint32_t kMask = 0x08Eu, kBase = 0x318u, kStride = 0xFu, kInfo = 4u, kExt = 0x390u, kEnd = 0x398u;
@@ -408,19 +413,24 @@ struct TargetWatch {
 		if (reg == kMask) {
 			now.mask = value;
 		} else if (reg >= kExt && reg < kEnd) {
-			now.ext[reg - kExt] = value;
+			Change(now.ext[reg - kExt], value);
 		} else if (reg >= kBase && reg < kExt) {
 			const uint32_t slot = (reg - kBase) / kStride, field = (reg - kBase) % kStride;
 			if (field == 0u) {
-				now.base[slot] = value;
+				Change(now.base[slot], value);
 			} else if (field == kInfo) {
-				now.info[slot] = value;
+				Change(now.info[slot], value);
 			}
 		}
+	}
+	void Change(uint32_t& at, uint32_t value) {
+		look = look || at != value;
+		at   = value;
 	}
 	// CLEAR_STATE's command, as the translator's context_state_op: 0 clear, 1 push, 2 pop, 3 push then clear. (After a clear libSceAgc
 	// loads its defaults from a table, which the walk sees like any other.)
 	void State(uint32_t operation) {
+		look = true;
 		if (operation == 1u || operation == 3u) {
 			saved  = now;
 			pushed = true;
@@ -432,14 +442,30 @@ struct TargetWatch {
 			pushed = false;
 		}
 	}
-	void Draw(uint64_t va) const {
-		uint64_t targets[8] {};
-		for (uint32_t i = 0; i < 8; i++) {
-			if (((now.info[i] >> 2u) & 0x1fu) != 0u && ((now.mask >> (4u * i)) & 0xfu) != 0u) {
-				targets[i] = (static_cast<uint64_t>(now.base[i]) << 8u) | (static_cast<uint64_t>(now.ext[i] & 0xffu) << 40u);
-			}
+	void Draw(uint64_t va) {
+		if (!look && slots == 0) {
+			return;
 		}
-		draw(va, run, targets);
+		uint64_t targets[8] {};
+		if (look) {
+			for (uint32_t i = 0; i < 8; i++) {
+				targets[i] = ((now.info[i] >> 2u) & 0x1fu) != 0u ? Address(i) : 0u;
+			}
+			look  = false;
+			slots = display(targets);
+		}
+		uint32_t written = 0;
+		for (uint32_t i = 0; i < 8; i++) {
+			const bool into = ((slots >> i) & 1u) != 0u && ((now.mask >> (4u * i)) & 0xfu) != 0u;
+			targets[i]      = into ? Address(i) : 0u;
+			written |= into ? 1u : 0u;
+		}
+		if (written != 0) {
+			draw(va, run, targets);
+		}
+	}
+	[[nodiscard]] uint64_t Address(uint32_t slot) const {
+		return (static_cast<uint64_t>(now.base[slot]) << 8u) | (static_cast<uint64_t>(now.ext[slot] & 0xffu) << 40u);
 	}
 };
 

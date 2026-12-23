@@ -4130,6 +4130,7 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 			g_pending.pop_front();
 		}
 		g_pending.push_back(std::make_shared<Snapshot>(s));
+		g_upscale_calls.fetch_add(1, std::memory_order_release);
 		g_building.erase(it);
 	}
 }
@@ -4387,11 +4388,16 @@ void TaaDiagLog() {
 bool TaaWanted() {
 	return Prof().taa && !PssrSession(); // (KYTY_NATIVE_PSSR=hlx-hdr: the PSSR packets are the route; no TAA work is armed)
 }
-bool StartsUpscaleCall(uint64_t packet, uint64_t shader) {
-	if (Prof().taa) return !Prof().taa_raster && TaaShaderMatch(shader); // (what the title data names, not what is armed: TaaWanted)
-	if (packet == 0 || !Enabled()) return false;
+bool StartsUpscaleCall(uint64_t shader) {
+	return Prof().taa && !Prof().taa_raster && TaaShaderMatch(shader); // (what the title data names, not what is armed: TaaWanted)
+}
+uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room) {
 	std::lock_guard guard(g_mutex);
-	return std::any_of(g_pending.begin(), g_pending.end(), [&](const auto& s) { return s->job_packets[0] == packet; });
+	uint32_t        n = 0;
+	for (const auto& s: g_pending) {
+		if (n < room && s->job_packets[0] != 0) packets[n++] = s->job_packets[0];
+	}
+	return n;
 }
 // The translator, at a DISPATCH_INDIRECT while a TAA profile is loaded: counted only (diagnostic).
 void TaaNoteIndirect(uint64_t shader, bool compute_ring) {
@@ -5860,6 +5866,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 	if (it == g_pending.end() || (!profiled && (*it)->stage != kPssrStage)) return false;
 	auto s = *it;
 	g_pending.erase(it);
+	if (s->job_packets[0] != 0) g_upscale_calls.fetch_add(1, std::memory_order_release);
 	if (s->res[kOutput].present) Picture::StampMade(s->res[kOutput].t.fields, s->n.output.w, s->n.output.h);
 	const Mode mode = GetMode();
 	if (CompositeRouteWanted() && s->stage != 5 && !Calibrating()) {
@@ -6687,7 +6694,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 		g_pssr_unwritten_ms.store(0);
 		if (Picture::LedgerRecords()) {
 			const uint64_t output = PssrBridge::Tex(r.output).Base40(); // (it may be a display buffer itself; any other address is ignored)
-			Picture::LedgerRecord()->Write(output, output + 1);
+			Picture::LedgerRecord(Picture::LedgerCall::Write)->Write(output, output + 1);
 			Picture::StampMade(r.output);
 		}
 	}
@@ -7529,9 +7536,8 @@ bool TaaWanted() {
 }
 void TaaCapture(uint64_t, uint64_t, const uint32_t*, uint32_t, bool) {}
 void TaaNoteIndirect(uint64_t, bool) {}
-bool StartsUpscaleCall(uint64_t, uint64_t) {
-	return false;
-}
+bool     StartsUpscaleCall(uint64_t) { return false; }
+uint32_t UpscaleCallPackets(uint64_t*, uint32_t) { return 0; }
 bool TaaRasterConsumerMatch(uint64_t) { return false; }
 void TaaRasterCapture(uint64_t, const uint32_t*, uint32_t, uint64_t) {}
 bool TaaBoundaryBeforeDispatch() { return false; }

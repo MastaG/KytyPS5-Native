@@ -22,6 +22,24 @@ public:
 	// is recognised by is gone once the first translation has taken it.
 	void Dispatch(bool on_ring, uint64_t packet, bool starts);
 
+	// RECORD, asked by the hooks before they call anything below: inline, without a lock. A translated frame has thousands of draws, dispatches
+	// and packets, and a handful that matter here.
+	[[nodiscard]] bool     Covers(uint64_t address, uint64_t bytes = 1) { return m_ledger.Covers(address, bytes); }
+	[[nodiscard]] uint32_t Epoch() const { return m_epoch; } // a write already told need not be told again while this stays the same
+	[[nodiscard]] bool     Again() const { return m_again.n != 0; } // this part may be translated a second time: Dispatch wants every one
+	[[nodiscard]] bool     CutWaits() const { return m_from_scan && m_cut_at < m_notes; } // the scan's draws are not all placed: CutAt, for a draw
+	[[nodiscard]] bool     CutAt(uint64_t va) const { return m_cut_at != m_note_at || (m_note_at < m_notes && m_note[m_note_at].va == va); }
+	[[nodiscard]] bool     CutTaken() const { return m_cut_at < m_note_at; } // the packet walked now is one of them: Draw
+	[[nodiscard]] bool     SpanHolds(uint64_t va, uint64_t bytes) const {
+		return m_from_scan && (m_cut_at != m_note_at || (m_note_at < m_notes && m_note[m_note_at].va >= va && m_note[m_note_at].va - va < bytes));
+	}
+	// Which of a draw's eight colour targets (0: none) lie in a display buffer, as bits. Asked when a target changed, not per draw.
+	[[nodiscard]] uint32_t Display(const uint64_t* targets) {
+		uint32_t bits = 0;
+		for (uint32_t i = 0; i < 8; i++) bits |= targets[i] != 0 && Covers(targets[i]) ? 1u << i : 0u;
+		return bits;
+	}
+
 	// RECORD, inside a part.
 	void Named(uint64_t id); // the number today's code gave the last call (the boundary's id)
 	void Write(uint64_t lo, uint64_t hi) { Settle(), (void)m_ledger.Write(lo, hi - lo); }
@@ -85,7 +103,7 @@ private:
 	};
 
 	void Settle() { // before each event of the ring
-		if (m_off_ring.load(std::memory_order_relaxed) && m_off_ring.exchange(false, std::memory_order_acq_rel)) m_ledger.Lost();
+		if (m_off_ring.load(std::memory_order_relaxed) && m_off_ring.exchange(false, std::memory_order_acq_rel)) m_ledger.Lost(), m_epoch++;
 	}
 
 	FrameLedger                m_ledger;
@@ -94,6 +112,7 @@ private:
 	std::atomic<bool>          m_off_ring {false}; // a call elsewhere since the ring's last event
 
 	// RECORD's own
+	uint32_t                           m_epoch = 1;
 	std::array<uint64_t, 256>          m_recorded {}; // by the low byte: the last request committed (a buffer submitted twice)
 	std::array<uint64_t, FrameLedger::kFlips> m_flips {}; // of this part
 	size_t                             m_flips_used = 0;

@@ -7,6 +7,8 @@
 #include <atomic>
 #include <cinttypes>
 #include <cstdio>
+#include <string>
+#include <utility>
 
 namespace Picture {
 
@@ -38,19 +40,29 @@ std::array<Spent, 3>& Cost() {
 	return cost;
 }
 constexpr uint64_t kEvery = FrameLedgerShadow::kEvery;
+constexpr std::array<const char*, static_cast<size_t>(LedgerCall::Count)> kCallNames {"look", "draw", "write", "dispatch", "scan", "other"};
 
 void TellCost() {
-	char         line[512];
+	char         line[1024];
 	int          n    = std::snprintf(line, sizeof(line), "{\"event\":\"frame_ledger_cost\",\"flips\":%" PRIu64, kEvery);
 	const double ns   = Ticks().NsPerTick();
 	const char*  name[] = {"record", "mark", "present"};
 	for (size_t i = 0; i < 3; i++) {
 		const uint64_t timed = Cost()[i].timed.exchange(0), ticks = Cost()[i].ticks.exchange(0), longest = Cost()[i].longest.exchange(0);
-		const uint64_t calls = timed * (i == static_cast<size_t>(LedgerThread::Record) ? kLedgerEach : 1);
+		const bool     record = i == static_cast<size_t>(LedgerThread::Record);
+		uint64_t       calls  = record ? 0 : timed;
+		std::string    kinds;
+		for (size_t c = 0; record && c < kCallNames.size(); c++) {
+			static std::array<uint64_t, kCallNames.size()> told {}; // (this thread's: the one that shows pictures)
+			const uint64_t                                 all = LedgerCalls(static_cast<LedgerCall>(c)), now = all - std::exchange(told[c], all);
+			calls += now;
+			kinds += std::string(c != 0 ? ",\"" : ",\"by\":{\"") + kCallNames[c] + "\":" + std::to_string(now);
+		}
+		if (record) kinds += "}";
 		const double   each  = timed != 0 ? static_cast<double>(ticks) * ns / static_cast<double>(timed) : 0;
 		n += std::snprintf(line + n, sizeof(line) - static_cast<size_t>(n),
-		                   ",\"%s\":{\"calls\":%" PRIu64 ",\"ns_per_call\":%.1f,\"us_per_flip\":%.3f,\"longest_us\":%.1f}", name[i], calls, each,
-		                   each * static_cast<double>(calls) / static_cast<double>(kEvery) * 1e-3, static_cast<double>(longest) * ns * 1e-3);
+		                   ",\"%s\":{\"calls\":%" PRIu64 ",\"ns_per_call\":%.1f,\"us_per_flip\":%.3f,\"longest_us\":%.1f%s}", name[i], calls, each,
+		                   each * static_cast<double>(calls) / static_cast<double>(kEvery) * 1e-3, static_cast<double>(longest) * ns * 1e-3, kinds.c_str());
 	}
 	LogJson("%s}", line);
 }

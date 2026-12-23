@@ -45,7 +45,17 @@ public:
 	[[nodiscard]] FrameId Current() const { return m_now.current; } // the last one opened; 0: none
 	// A draw, copy or compute pass writes there: every display buffer it touches. False: none. No bytes write nothing.
 	bool                  Write(uint64_t address, uint64_t bytes = 1);
-	[[nodiscard]] bool    Covers(uint64_t address); // in a display buffer; nothing is recorded
+	// Whether these bytes touch a display buffer; nothing is recorded, no lock is taken. The hooks ask this first: nearly all that a game
+	// writes is elsewhere, and only what is not goes to Write.
+	[[nodiscard]] bool Covers(uint64_t address, uint64_t bytes = 1) {
+		if (m_changed.load(std::memory_order_relaxed)) TakeChanges();
+		if (bytes == 0 || address >= m_to || address + bytes <= m_from) return false;
+		for (size_t i = 0; i < m_now.used; i++) {
+			const Surface& s = m_now.surfaces[i];
+			if (address < s.base + s.bytes && s.base < address + bytes) return true;
+		}
+		return false;
+	}
 	void                  Flip(FlipId flip, uint64_t base); // the packet that ends the flip's frame
 	void                  Commit();
 	void                  Abandon();
@@ -92,6 +102,7 @@ private:
 	State              m_now, m_kept; // RECORD's own: with and without what is not committed
 	std::vector<Entry> m_new;         // RECORD's own: flips not committed
 	uint64_t           m_next = 0, m_new_opened = 0;
+	uint64_t           m_from = 0, m_to = 0; // all display buffers lie in [m_from, m_to)
 
 	mutable std::mutex                 m_mutex; // below
 	std::array<Entry, kFlips>          m_flips {};

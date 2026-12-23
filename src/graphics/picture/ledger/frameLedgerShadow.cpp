@@ -26,6 +26,7 @@ void FrameLedgerShadow::Call(bool on_ring, uint64_t packet) {
 	}
 	Settle();
 	(void)m_ledger.Open();
+	m_epoch++;
 	if (m_calls.n < m_calls.list.size()) m_calls.list[m_calls.n] = {packet, 0};
 	m_calls.n++;
 }
@@ -61,6 +62,7 @@ void FrameLedgerShadow::Draw(const uint64_t* targets) {
 }
 void FrameLedgerShadow::Lost() {
 	m_ledger.Lost();
+	m_epoch++;
 	m_again.n = 0;
 }
 void FrameLedgerShadow::Flip(uint32_t ctx) {
@@ -70,6 +72,7 @@ void FrameLedgerShadow::Flip(uint32_t ctx) {
 	if (request == 0 || request == m_recorded[ctx & 0xffu]) return; // another output's, or its command buffer submitted again
 	Settle();
 	m_ledger.Flip(static_cast<FlipId>(request), r.base.load(std::memory_order_relaxed));
+	m_epoch++;
 	if (m_flips_used < m_flips.size()) m_flips[m_flips_used++] = request;
 }
 void FrameLedgerShadow::End(bool accepted) {
@@ -82,6 +85,7 @@ void FrameLedgerShadow::End(bool accepted) {
 		m_ledger.Abandon();
 		m_again = m_calls;
 	}
+	m_epoch++;
 	m_calls.n = m_flips_used = m_notes = m_note_at = m_cut_at = 0;
 	m_from_scan                                               = false;
 }
