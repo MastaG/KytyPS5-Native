@@ -28,8 +28,8 @@ using Libs::Graphics::GraphicContext;
 using Libs::Graphics::SubmitInfo;
 using Protocol::Encoding;
 
-// An answer to Schedule says that the program has put its work on the GPU. PRESENT waits for it so long at most, and when so many in a row took
-// longer, never again: that is what a program that hangs or crawls can cost the game's frames.
+// An answer to Schedule says that the program has put its work on the GPU. PRESENT waits for it so long at most, and never again once so many
+// were late with no generated frame answered in time between them: that is what a program that hangs or crawls can cost the game's frames.
 constexpr int kPatienceMs = 100;
 constexpr int kMostLate   = 3;
 
@@ -69,7 +69,7 @@ private:
 	uint64_t        m_output    = 0; // the timeline value of the generated frame asked for last
 	uint64_t        m_last_tick = 0;
 	uint64_t        m_generated = 0, m_primed = 0, m_late = 0;
-	int             m_late_now  = 0; // answers in a row
+	int             m_late_now  = 0; // answers since the last generated frame that was answered in time
 	double          m_input_submitted = 0;
 };
 
@@ -107,7 +107,7 @@ bool Program::Ask() {
 	const bool      sent   = context.Send(Protocol::Schedule(m_turns.Prime(), m_interval));
 	const auto      answer = sent ? context.Receive(&reply, kPatienceMs) : Channel::Answer::Gone;
 	if (answer == Channel::Answer::There && reply.failed == 0) {
-		m_late_now = 0;
+		if (!m_turns.Prime()) m_late_now = 0; // (a prime asks for no work, and one follows every late answer: that it is quick says nothing)
 		return true;
 	}
 	if (answer == Channel::Answer::NotYet) {

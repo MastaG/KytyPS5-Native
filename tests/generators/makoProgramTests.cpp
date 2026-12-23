@@ -282,7 +282,7 @@ double Took(const std::function<void()>& call) { // seconds
 
 PICTURE_TEST(MakoProgramAnswersLate) {
 	Gate answer, frame;
-	StandInProgram::Prepare({.before_answer = [&](int n) { return n == 3 ? answer.Pass() : void(); },
+	StandInProgram::Prepare({.before_answer = [&](int n, bool) { return n == 3 ? answer.Pass() : void(); },
 	                         .before_signal = [&](int n) { return n == 3 ? frame.Pass() : void(); }});
 	MakoWorld w(MakoWorld::OwnProgram {});
 	CHECK(!w.Fixed() && w.Fixed());
@@ -313,10 +313,10 @@ PICTURE_TEST(MakoProgramHangs) { // at the start of a history, at a frame, or be
 			Time time;
 			Gate gate;
 			if (at == 3) {
-				StandInProgram::Prepare({.before_answer = [](int n) { std::this_thread::sleep_for(std::chrono::milliseconds(n == 2 ? 200 : 0)); },
+				StandInProgram::Prepare({.before_answer = [](int n, bool) { std::this_thread::sleep_for(std::chrono::milliseconds(n == 2 ? 200 : 0)); },
 				                         .before_signal = [&](int) { gate.Pass(); }});
 			} else {
-				StandInProgram::Prepare({.before_answer = [&](int n) { return n == at ? gate.Pass() : void(); }});
+				StandInProgram::Prepare({.before_answer = [&](int n, bool) { return n == at ? gate.Pass() : void(); }});
 			}
 			MakoWorld    w(MakoWorld::OwnProgram {});
 			const double all = Took([&] {
@@ -360,16 +360,35 @@ PICTURE_TEST(MakoProgramBreaksAPromise) { // it answered in time, PRESENT's queu
 	CheckOff(w);
 }
 
-PICTURE_TEST(MakoProgramCrawls) { // every answer takes longer than PRESENT waits: it does not wait for a fourth. One in time, and it may again
-	const auto late = [](bool (*is_late)(int)) {
-		StandInProgram::Prepare({.before_answer = [is_late](int n) { std::this_thread::sleep_for(std::chrono::milliseconds(is_late(n) ? 200 : 0)); }});
+// Some of its answers take longer than PRESENT waits. After three of them without a frame answered in time it is given up, however quickly it takes
+// a history's first input, which makes it no work and comes after every late answer.
+PICTURE_TEST(MakoProgramCrawls) {
+	struct Result {
+		bool failed;
+		int  late, made;
+	};
+	const auto play = [](bool (*is_late)(int, bool)) {
+		std::atomic<int> late {0};
+		StandInProgram::Prepare({.before_answer = [&late, is_late](int n, bool prime) {
+			if (!is_late(n, prime)) return;
+			late++;
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		}});
 		MakoWorld w(MakoWorld::OwnProgram {});
-		for (int i = 0; i < 8 && !w.Get().Failed(); i++) (void)w.Fixed();
+		int       made = 0;
+		for (int i = 0; i < 16 && !w.Get().Failed(); i++) made += w.Fixed() ? 1 : 0;
 		const bool failed = w.Get().Failed();
 		w.Drop();
-		return failed;
+		return Result {failed, late, made};
 	};
-	CHECK(late([](int) { return true; }) && !late([](int n) { return n % 3 != 0; }));
+	const auto always = play([](int, bool) { return true; });
+	CHECK(always.failed && always.late == 3 && always.made == 0);
+	const auto at_frames = play([](int, bool prime) { return !prime; });
+	CHECK(at_frames.failed && at_frames.late == 3 && at_frames.made == 0);
+	const auto at_some_primes = play([](int n, bool) { return n % 3 != 0; }); // (it never comes to a frame)
+	CHECK(at_some_primes.failed && at_some_primes.late == 3 && at_some_primes.made == 0);
+	const auto twice_and_not_again = play([](int n, bool) { return n % 5 == 2 || n % 5 == 4; }); // prime, late, prime, late, prime, a frame in time
+	CHECK(!twice_and_not_again.failed && twice_and_not_again.late > 3 && twice_and_not_again.made > 1);
 }
 
 PICTURE_TEST(MakoProgramOnItsThreads) { // PRESENT, and the stage's thread with the errands. For the thread checker

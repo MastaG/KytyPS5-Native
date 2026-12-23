@@ -18,7 +18,7 @@ struct Behaviour {
 	int         refuse_at     = 0;      // it refuses the request for a frame of this number, counted from 1
 	int         end_at        = 0;      // it ends at that request ...
 	std::function<void()> then_answer;  // ... and answers it all the same, after this
-	std::function<void(int request)> before_answer; // it is busy with this before it answers a request for a frame
+	std::function<void(int request, bool prime)> before_answer; // it is busy with this before it answers a request; prime: for no frame
 	int promises_at = 0; // it answers the request of this number, and its frame never comes
 	std::function<void(int request)> before_signal; // ... and, once it has answered, with this before the frame is there
 };

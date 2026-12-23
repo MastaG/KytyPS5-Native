@@ -46,8 +46,9 @@ thread (`framegen/errands.h`), and until it is over the game's frames are shown 
 - A generator's images, FidelityFX's contexts for them and the import of the guide buffer. It makes them at the generator's first frame and once for each
   change of the frames' size, format or encoding, of the guides' largest size, or of that buffer, and frees them then and at the generator's end. Each time
   it waits for its own last submission, for only that says when the old ones are free. (It also waits for a GPU that is more than three frames behind it.)
-- The answer of MAKO FG's program to each frame: 100 ms at most, and after three late ones in a row it asks no more (`mako/program.cpp`). A frame that the
-  program has promised and never makes holds PRESENT's queue for 3.5 s (`mako/programLink.cpp`).
+- The answer of MAKO FG's program to each frame: 100 ms at most. After three late ones with no generated frame answered in time between them it asks no
+  more (`mako/program.cpp`); a program that is late only now and then costs that each time. A frame that the program has promised and never makes holds
+  PRESENT's queue for 3.5 s (`mako/programLink.cpp`).
 - The diagnostics, dumps and the pacing log, write their files on it.
 
 Nobody calls out of a module while holding its lock.

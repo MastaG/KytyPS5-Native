@@ -120,7 +120,7 @@ private:
 			g_behaviour.then_answer();
 			return Answer(m_context, {});
 		}
-		if (g_behaviour.before_answer) g_behaviour.before_answer(m_requests);
+		if (g_behaviour.before_answer) g_behaviour.before_answer(m_requests, request.count == 0);
 		// The input's value was signalled with its submission; a generated frame has the next one.
 		const uint64_t made = request.count != 0 && m_requests != g_behaviour.promises_at ? m_value + 1 : 0;
 		m_value += request.count != 0 ? 2 : 1;
