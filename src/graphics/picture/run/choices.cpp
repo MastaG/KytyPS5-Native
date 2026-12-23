@@ -16,7 +16,6 @@
 #include "graphics/picture/titles/resolutionTable.h"
 #include "graphics/picture/titles/startPlan.h"
 #include "graphics/picture/upscale/helperProcess.h"
-#include "graphics/picture/upscale/upscalers.h"
 
 namespace Picture::Run {
 
@@ -48,10 +47,10 @@ Control::Start Choices::LoadNow() {
 	                                {.sizing                = title_.Sizing(),
 	                                 .written_level         = title_.Written().Now(),
 	                                 .dynamic_framegen_only = title_.Profile().framegen.dynamic_only,
-	                                 .full_missing          = [this] { return FullFilesMissing(); }});
+	                                 .library_missing       = [this](UpscalerKind up) { return LibraryMissing(up); }});
 	Change([&](Control::Choices& c) { Control::TakeStart(start, &c); });
 	automatic_.Wait(start, title_.Switches().start.framegen_when_slow);
-	if (start.full_missing) full_missing_ = true;
+	if (start.stood_in_for != UpscalerKind::Game) stood_in_for_ = start.stood_in_for;
 	if (start.find_best) title_.Table().FindBest();
 	if (start.framegen_dynamic) SayOnlyDynamic();
 	PassSharpenOn(); // (before the line below: it has the sharpness in use)
@@ -70,11 +69,8 @@ bool Choices::Offered() {
 	}
 	return title_.Running() == Title::Code::Profiled;
 }
-bool Choices::FullFilesMissing() const {
-	return full_files_missing_.Get([this] { return Upscale::LibraryMissing(title_.Switches().helper.paths, Upscale::Kind::HlxFull); });
-}
-bool Choices::DlssFilesMissing() const {
-	return dlss_files_missing_.Get([this] { return Upscale::LibraryMissing(title_.Switches().helper.paths, Upscale::Kind::HlxDlss); });
+bool Choices::LibraryMissing(UpscalerKind upscaler) const {
+	return library_missing_[static_cast<size_t>(upscaler)].Get([&] { return Upscale::LibraryMissing(title_.Switches().helper.paths, upscaler); });
 }
 
 void Choices::RenderAt(int level) {

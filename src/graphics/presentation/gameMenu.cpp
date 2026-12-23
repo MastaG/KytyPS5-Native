@@ -903,8 +903,7 @@ V2Image V2ImageNow(bool staged = true) {
 #endif
 	c.fg_dynamic_only     = FgDynamicOnly();
 	for (size_t i = 0; i < c.framegen_mib.size(); i++) c.framegen_mib[i] = FrameGenCostMiB(static_cast<FrameGenMode>(i));
-	c.hlx_full            = UpscalerAvailable(UpscalerKind::HlxFull);
-	c.hlx_dlss            = HlxDlssBuilt();
+	for (size_t i = 0; i < c.library_missing.size(); i++) c.library_missing[i] = UpscalerLibraryMissing(static_cast<UpscalerKind>(i));
 	if (const char* m = std::getenv("KYTY_HLX_MISSING")) c.hlx_missing = m; // (run script: HLX not set up; G47)
 	c.own_stretches       = GameStretches();
 	c.sdr_composite_only  = CompositeSdrOnly();
@@ -930,7 +929,7 @@ V2Image V2ImageNow(bool staged = true) {
 	}
 	n.upscaler            = CurrentSettings().upscaler;
 	// The row shows what was asked (greyed with its reason); the status line says what runs (G47 G2)
-	if (n.upscaler == IP::UpscalerKind::Hlx && FullAskedMissing()) n.upscaler = IP::UpscalerKind::HlxFull;
+	if (const auto asked = UpscalerStoodInFor(); asked != UpscalerKind::Game && n.upscaler == Picture::Upscale::Of(asked).stand_in) n.upscaler = asked;
 	const char* src_env   = env_row(IP::RowKey::Source, "KYTY_IMAGE_SOURCE");
 	// (no choice made here: what the start was given, by the game's settings file or its defaults)
 	const char* src_start = std::getenv("KYTY_IMAGE_SOURCE");

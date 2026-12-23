@@ -255,8 +255,8 @@ bool PssrRoute() { return g_run.title.PssrRoute(); }
 Settings CurrentSettings() { return g_run.choices.Now(); }
 void ApplySettings(const Settings& s) { g_run.changes.Apply(s); }
 bool UpscalerAvailable(UpscalerKind u) { return g_run.changes.Available(u); }
-bool HlxDlssBuilt() { return !g_run.choices.DlssFilesMissing(); }
-bool FullAskedMissing() { return g_run.choices.FullMissing(); }
+bool UpscalerLibraryMissing(UpscalerKind u) { return g_run.choices.LibraryMissing(u); }
+UpscalerKind UpscalerStoodInFor() { return g_run.choices.StoodInFor(); }
 int PresetLevel(Preset p) { return g_run.choices.LevelOf(p); }
 namespace {
 std::pair<uint32_t, uint32_t> Pair(Size size) { return {size.w, size.h}; }

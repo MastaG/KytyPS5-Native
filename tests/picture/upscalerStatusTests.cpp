@@ -91,7 +91,7 @@ PICTURE_TEST(StatusAsAsked) {
 	f.title_supported = f.runs = false;
 	CHECK(UpscalerState(f).AsAsked());
 	f              = Runs();
-	f.full_missing = true; // it runs, as the smaller one
+	f.stood_in_for = UpscalerKind::HlxFull; // it runs, as the smaller one
 	CHECK(Is(f, "HLX FSR 4.1.2 Lite", "not part of the upscaler files") && UpscalerState(f).asked == "HLX FSR 4.1.2 Full");
 	f.pssr     = true;
 	f.packets  = RunsWithPssr().packets;

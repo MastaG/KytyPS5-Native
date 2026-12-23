@@ -162,6 +162,8 @@ void CatalogMatchesJson() {
 			CHECK(Str(h.options[o].value, jo["value"]));
 			CHECK(Str(h.options[o].label, jo["label"]));
 			CHECK(Str(h.options[o].description, jo["description"]));
+			CHECK(Str(h.options[o].missing, jo.value("missing", "")));
+			CHECK(*h.options[o].missing == '\0' || ReasonText(h.options[o].missing) != h.options[o].missing); // (a code that has a text)
 		}
 	}
 	CHECK(j["groups"].size() == std::size(C::kGroups));
@@ -176,6 +178,13 @@ void CatalogMatchesJson() {
 		CHECK(Str(C::kUpscalerMiB[i].option, m["option"]));
 		CHECK(C::kUpscalerMiB[i].render == m["render"].get<int>() && C::kUpscalerMiB[i].output == m["output"].get<int>() &&
 		      C::kUpscalerMiB[i].mib == m["mib"].get<int>());
+	}
+	CHECK(j["memory"]["upscaler_as"].size() == std::size(C::kUpscalerMiBAs));
+	for (size_t i = 0; i < std::size(C::kUpscalerMiBAs) && i < j["memory"]["upscaler_as"].size(); i++) {
+		CHECK(Str(C::kUpscalerMiBAs[i].option, j["memory"]["upscaler_as"][i]["option"]) && Str(C::kUpscalerMiBAs[i].as, j["memory"]["upscaler_as"][i]["as"]));
+	}
+	for (int u = 1; u < static_cast<int>(UpscalerKind::Count); u++) { // whether it fits can be asked of every one, at every size
+		for (const int out: {1080, 1440, 1800, 2160}) CHECK(UpscalerNeedMiB(static_cast<UpscalerKind>(u), 1080, out, true) > 0);
 	}
 	CHECK(C::kPssrMiB == j["memory"]["pssr"].get<int>());
 	CHECK(j["costs"].size() == std::size(C::kCosts));
@@ -964,14 +973,15 @@ void GreyBeforehandBlock() {
 	CHECK(u[0].ok && u[1].ok && !u[2].ok && u[2].reason == "missing:proton" && !u[3].ok && !u[4].ok);
 	CHECK(ReasonText("missing:proton") == "Needs Proton 11.0: install it from Steam");
 	c.hlx_missing = "";
-	c.hlx_dlss    = false; // G65: HLX DLSS not built here: greyed with when that happens, the other HLX ones offered
+	auto& dlss    = c.library_missing[static_cast<size_t>(UpscalerKind::HlxDlss)];
+	dlss          = true; // G65: HLX DLSS not built here: greyed with when that happens, the other HLX ones offered
 	{
 		const Plan  pd = Resolve(c, s, DisplayState {}, MemBudget {});
 		const auto& d  = pd.Row(RowKey::Upscaler).options;
 		CHECK(d[2].ok && d[3].ok && !d[4].ok && d[4].reason == "missing:hlx_dlss");
 		CHECK(ReasonText("missing:hlx_dlss").find("at the next game start") != std::string::npos);
 	}
-	c.hlx_dlss    = true;
+	dlss          = false;
 	c.hlx_missing = "missing:proton";
 	CHECK(ReasonText("missing:hlx_helper") == "Its files are missing on this PC" && ReasonText("missing:helixsr") == ReasonText("missing:hlx_helper"));
 	c.hlx_missing        = "";

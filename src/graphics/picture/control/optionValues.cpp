@@ -26,6 +26,9 @@ constexpr bool SameKeys(const Catalog::Option (&options)[N], const Description (
 	                  [](const auto& o, const auto& d) { return std::string_view(o.value) == d.key; });
 }
 static_assert(SameKeys(kUpscalers, Upscale::kUpscalers), "beta/image-options.json and upscale/upscalers.h");
+// And where its library can be missing, the player is told so.
+static_assert(std::equal(std::begin(kUpscalers), std::end(kUpscalers), std::begin(Upscale::kUpscalers),
+                         [](const auto& o, const auto& d) { return (o.missing[0] != '\0') == (d.comes != Upscale::Library::WithTheHelper); }));
 static_assert(Is(kFrameGens, FrameGenMode::Off, "off") && Is(kFrameGens, FrameGenMode::Fsr3, "fsr3") &&
               Is(kFrameGens, FrameGenMode::Fsr3Dynamic, "fsr3_dynamic") && Is(kFrameGens, FrameGenMode::Mako, "mako") &&
               Is(kFrameGens, FrameGenMode::MakoDynamic, "mako_dynamic"));

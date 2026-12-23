@@ -19,6 +19,7 @@
 #include "graphics/picture/base/ownedFd.h"
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/settings.h"
+#include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/ledger/missingGuides.h"
 #include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/run/emulator.h"
@@ -183,6 +184,24 @@ PICTURE_TEST(RunPlayerBeforeTheAutomaticStart) {
 	auto& alone = NewRun(automatic);
 	alone.changes.InputProven();
 	CHECK(alone.choices.Now().upscaler == UpscalerKind::Fsr3 && alone.choices.Now().framegen == FrameGenMode::Fsr3);
+}
+
+// HLX FSR 4 Full is not among the upscaler files, and HLX DLSS is not built yet: the one cannot be chosen, and Lite stands in for it at the start; the other
+// can, for it comes at the next start of the game.
+PICTURE_TEST(RunWithoutTheLibraries) {
+	auto& run = NewRun({{"KYTY_HLX_HOME", "/nonexistent"}, {"KYTY_HLX_PROTON", "/nonexistent"}, {"KYTY_UPSCALER", "hlx_fsr4_full"}});
+	CHECK(run.choices.Now().upscaler == UpscalerKind::Hlx && run.choices.StoodInFor() == UpscalerKind::HlxFull);
+	for (int u = 0; u < static_cast<int>(UpscalerKind::Count); u++) {
+		CHECK(run.changes.Available(static_cast<UpscalerKind>(u)) == (static_cast<UpscalerKind>(u) != UpscalerKind::HlxFull));
+	}
+	run.changes.Apply(Chosen(run, UpscalerKind::HlxFull));
+	CHECK(run.changes.Refused() && run.changes.Refused()->why == Control::kNotInTheFiles);
+	CHECK(run.choices.Now().upscaler == UpscalerKind::Hlx && run.choices.StoodInFor() == UpscalerKind::HlxFull);
+	run.changes.Apply(Chosen(run, UpscalerKind::HlxDlss));
+	CHECK(!run.changes.Refused() && run.choices.Now().upscaler == UpscalerKind::HlxDlss && run.choices.StoodInFor() == UpscalerKind::Game);
+
+	auto& there = NewRun({{"KYTY_UPSCALER", "hlx_dlss_e"}}); // (it is started all the same: what is missing is told when the start fails)
+	CHECK(there.choices.Now().upscaler == UpscalerKind::HlxDlss && there.choices.StoodInFor() == UpscalerKind::Game);
 }
 
 // What the player reads of frame generation is its last state, whichever thread changed it: there is no memory for it, then it is off.

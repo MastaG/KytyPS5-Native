@@ -22,6 +22,7 @@
 #include "graphics/picture/titles/resolutionTable.h"
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
+#include "graphics/picture/upscale/upscalers.h"
 
 namespace Picture::Run {
 
@@ -47,7 +48,7 @@ Changes::Changes(Title& title, Choices& choices, Guides& guides, Upscaler& upsca
     : title_(title), choices_(choices), guides_(guides), upscaler_(upscaler), frames_(frames), emulator_(emulator) {}
 
 bool Changes::Available(UpscalerKind upscaler) const {
-	return upscaler != UpscalerKind::HlxFull || !choices_.FullFilesMissing();
+	return Upscale::Of(upscaler).comes == Upscale::Library::BuiltHere || !choices_.LibraryMissing(upscaler);
 }
 
 void Changes::Apply(const Control::Settings& in) {
@@ -80,7 +81,7 @@ void Changes::ApplyNow(const Control::Settings& in) {
 	const auto decide = [&](const Control::Choices& now) { return Control::ChangeTo(now, AskedOf(in, seen, now), facts); };
 	auto       to     = decide(choices_.Now());
 	if (to.other_upscaler) { // (not at a render size's change: that comes here too)
-		choices_.ForgetFullMissing(); // (another choice: Full is no longer the one asked)
+		choices_.ForgetStandIn(); // (another choice: what the start asked for no longer counts)
 		refusal_.Forget();
 		frames_.EndRefusals();
 	}
@@ -116,7 +117,7 @@ void Changes::ApplyNow(const Control::Settings& in) {
 
 void Changes::ForgetRefusal() {
 	refusal_.Forget();
-	choices_.ForgetFullMissing();
+	choices_.ForgetStandIn();
 }
 
 void Changes::SetFrameGen(FrameGenMode mode) {

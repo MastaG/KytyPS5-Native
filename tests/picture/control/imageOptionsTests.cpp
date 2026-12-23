@@ -58,9 +58,11 @@ PICTURE_TEST(OptionsPssrIsTheOnlyWay) { // without a profile, and with the path
 PICTURE_TEST(OptionsMissingFilesTurnOffWhatNeedsThem) {
 	auto c = WithProfile();
 	CHECK(Why(c, {}, RowKey::Upscaler, "hlx_fsr4_full") == "ok");
-	c.hlx_full = false;
+	c.library_missing[static_cast<size_t>(UpscalerKind::HlxFull)] = true;
 	CHECK(Why(c, {}, RowKey::Upscaler, "hlx_fsr4_full") == "missing:hlx_full");
 	CHECK(Why(c, {}, RowKey::Upscaler, "hlx_fsr4") == "ok");
+	c.hlx_missing = "missing:proton"; // the helper is what is missing first; one that does without it stays
+	CHECK(Why(c, {}, RowKey::Upscaler, "hlx_fsr4_full") == "missing:proton" && Why(c, {}, RowKey::Upscaler, "fsr3") == "ok");
 	CHECK(Why(c, {}, RowKey::FrameGen, "mako_dynamic") == "ok");
 	c.mako_package = false;
 	CHECK(Why(c, {}, RowKey::FrameGen, "mako_dynamic") == "missing:mako_package");

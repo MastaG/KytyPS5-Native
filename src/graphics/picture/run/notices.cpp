@@ -44,8 +44,8 @@ Control::UpscalerFacts Notices::Facts() {
 	const auto&            paths = title_.Switches().helper.paths;
 	Control::UpscalerFacts f;
 	f.upscaler     = up;
-	f.full_missing = choices_.FullMissing();
-	f.not_built    = up == UpscalerKind::HlxDlss && choices_.DlssFilesMissing();
+	f.stood_in_for = choices_.StoodInFor();
+	f.not_built    = Upscale::Of(up).comes == Upscale::Library::BuiltHere && choices_.LibraryMissing(up);
 	f.frame_failed = run.failed == Upscale::FailedAt::Frame;
 	f.start_failed = run.failed == Upscale::FailedAt::Start;
 	f.no_memory    = run.no_room;

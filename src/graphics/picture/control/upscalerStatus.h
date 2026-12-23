@@ -36,9 +36,9 @@ struct Shortfall {
 // What the upscaler's state is made of.
 struct UpscalerFacts {
 	UpscalerKind upscaler     = UpscalerKind::Game;
-	bool         full_missing = false; // HlxFull was asked for at the start; Hlx stands in
+	UpscalerKind stood_in_for = UpscalerKind::Game; // Start::stood_in_for
 	// The run
-	bool not_built      = false; // HLX DLSS is made on this PC, before a start of the game: that has not happened
+	bool not_built      = false; // its library is made on this PC, before a start of the game: that has not happened
 	bool frame_failed   = false;
 	bool start_failed   = false;
 	bool no_memory      = false; // what failed did so for memory

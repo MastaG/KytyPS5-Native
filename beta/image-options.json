@@ -1,7 +1,7 @@
 {
   "schema": "kyty-image-options",
   "version": 1,
-  "comment": "The image pipeline's rows, options, labels, texts and measured costs (image-pipeline-design.md sections 3-5). One catalog for Kyty's Home menu (compiled in as src/graphics/picture/control/imageOptionsCatalog.h by tools/image-options/gen_image_options.py; image_pipeline_tests checks that header against this file) and the Decky plugin (bundled by rollup). Values are the menu-file values (KYTY_UPSCALER, ...); keys are the design's stage keys.",
+  "comment": "The image pipeline's rows, options, labels, texts and measured costs (image-pipeline-design.md sections 3-5). One catalog for Kyty's Home menu (compiled in as src/graphics/picture/control/imageOptionsCatalog.h by tools/image-options/gen_image_options.py; image_pipeline_tests checks that header against this file) and the Decky plugin (bundled by rollup). Values are the menu-file values (KYTY_UPSCALER, ...); keys are the design's stage keys. missing: the reason of an option whose own files are not on this PC.",
   "groups": [
     {
       "key": "graphics",
@@ -90,13 +90,15 @@
           "key": "fsr4_full",
           "value": "hlx_fsr4_full",
           "label": "HLX FSR 4.1.2 Full",
-          "description": "AMD FSR 4, the full version: sharper and slower than Lite."
+          "description": "AMD FSR 4, the full version: sharper and slower than Lite.",
+          "missing": "missing:hlx_full"
         },
         {
           "key": "dlss",
           "value": "hlx_dlss_e",
           "label": "HLX DLSS (Model E)",
-          "description": "NVIDIA DLSS, Model E."
+          "description": "NVIDIA DLSS, Model E.",
+          "missing": "missing:hlx_dlss"
         }
       ]
     },
@@ -258,13 +260,15 @@
           "key": "mako",
           "value": "mako",
           "label": "MAKO FG (2x)",
-          "description": "One computed frame between two real ones. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial."
+          "description": "One computed frame between two real ones. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.",
+          "missing": "missing:mako_package"
         },
         {
           "key": "mako_dynamic",
           "value": "mako_dynamic",
           "label": "MAKO FG (dynamic 60)",
-          "description": "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial."
+          "description": "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.",
+          "missing": "missing:mako_package"
         }
       ]
     },
@@ -399,7 +403,8 @@
           "key": "program",
           "value": "program",
           "label": "Original MAKO FG program",
-          "description": "MAKO FG's own program does all of it and uses more memory."
+          "description": "MAKO FG's own program does all of it and uses more memory.",
+          "missing": "missing:mako_program"
         }
       ]
     },
@@ -619,7 +624,7 @@
     }
   ],
   "memory": {
-    "comment": "Kyty's additions in MiB. Upscalers: GPU + anon footprint by render -> output height (render and output rounded up to 1080 / 1440 / 2160; 1800 counts as 2160), with KYTY_UPSCALER_FIT; without it every size takes the 2160 -> 2160 layout. HLX FSR 4.1.2 Full is not measured; the check whether it fits takes Lite's numbers.",
+    "comment": "Kyty's additions in MiB. Upscalers: GPU + anon footprint by render -> output height (render and output rounded up to 1080 / 1440 / 2160; 1800 counts as 2160), with KYTY_UPSCALER_FIT; without it every size takes the 2160 -> 2160 layout. upscaler_as: one that is not measured, and whose numbers the check whether it fits takes for it.",
     "upscaler_source": "upscaler-memory-diet.md section 2b (M1, M2: bench without a game, n=1 a cell)",
     "upscaler": [
       {
@@ -729,6 +734,12 @@
         "render": 2160,
         "output": 2160,
         "mib": 907
+      }
+    ],
+    "upscaler_as": [
+      {
+        "option": "hlx_fsr4_full",
+        "as": "hlx_fsr4"
       }
     ],
     "pssr": 310,

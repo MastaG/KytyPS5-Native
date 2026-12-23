@@ -36,8 +36,10 @@ int UpscalerMiB(UpscalerKind u, int render_h, int output_h, bool fit) {
 }
 
 int UpscalerNeedMiB(UpscalerKind u, int render_h, int output_h, bool fit) {
-	const int mib = UpscalerMiB(u, render_h, output_h, fit);
-	return mib < 0 && u == UpscalerKind::HlxFull ? UpscalerMiB(UpscalerKind::Hlx, render_h, output_h, fit) : mib;
+	for (const auto& a: C::kUpscalerMiBAs) {
+		if (std::strcmp(a.option, UpscalerKey(u)) == 0) return UpscalerMiB(UpscalerOfKey(a.as), render_h, output_h, fit);
+	}
+	return UpscalerMiB(u, render_h, output_h, fit);
 }
 
 std::string CostText(RowKey k, const char* value, const std::string& title_id, int output_h, int mib, bool hlx_vulkan) {

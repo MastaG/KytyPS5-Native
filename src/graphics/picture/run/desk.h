@@ -32,11 +32,11 @@ bool PssrRoute();
 // ---- The upscaler ----
 Settings CurrentSettings();
 void     ApplySettings(const Settings& s);
-// Whether the upscaler's files are on this PC: false for HlxFull without dlls/hlx-full (a HelixSR release without it),
-// true for the others (their own checks: HLX DLSS's one-time setup, the status line).
+// Whether it can be chosen: false without its library, unless that is made on this PC before the next start of a game (HLX DLSS's).
 bool     UpscalerAvailable(UpscalerKind u);
-bool     HlxDlssBuilt();     // HLX DLSS's network on this PC (KYTY_HLX_HOME/dlls/hlx-dlss; true without HLX)
-bool     FullAskedMissing(); // HLX FSR 4.1.2 Full asked at start, its DLL missing: Lite runs (G47 A3)
+bool     UpscalerLibraryMissing(UpscalerKind u); // Upscale::LibraryMissing
+// The upscaler that was asked for at the start and whose library is missing (Upscale::Description::stand_in runs, G47 A3). Game: none.
+UpscalerKind UpscalerStoodInFor();
 
 // ---- Sizes ----
 int                           PresetLevel(Preset p); // -1 dynamic; relative to the current upscaler's output
@@ -89,6 +89,6 @@ int         FrameGenCostMiB(FrameGenMode m); // the memory a start asks for, all
 // here); up to three sentences, or "".
 std::string Status();
 void        FallbackTick(); // the upscaler row's fallback into Control's store: its only reporter
-void        ClearRefusal(); // the player has been told: forgets a refused upscaler and a missing HLX FSR 4.1.2 Full
+void        ClearRefusal(); // the player has been told: forgets a refused upscaler, and one that another stands in for
 
 } // namespace Picture::Run

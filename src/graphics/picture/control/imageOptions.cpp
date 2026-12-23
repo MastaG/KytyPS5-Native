@@ -145,12 +145,10 @@ void UpscalerOption(const Ask& a, UpscalerKind u, OptionState& o) {
 		if (a.pssr && caps.pssr_path && !a.pssr_only) Off(o, NotWith(RowKey::Source, "pssr"));
 		return;
 	}
-	const bool hlx = u == UpscalerKind::Hlx || u == UpscalerKind::HlxFull || u == UpscalerKind::HlxDlss;
-	if (hlx && !caps.hlx_missing.empty()) Off(o, caps.hlx_missing);
-	if (u == UpscalerKind::HlxFull && !caps.hlx_full) Off(o, "missing:hlx_full");
-	// HLX DLSS is built on each PC, at a start or from Decky and never during play: there it took PPSA38500 from 31 to 27 fps, and the box to
-	// 65 MB of free memory for 25 minutes.
-	if (u == UpscalerKind::HlxDlss && !caps.hlx_dlss) Off(o, "missing:hlx_dlss");
+	if (Upscale::Of(u).server == Upscale::Server::Helper && !caps.hlx_missing.empty()) Off(o, caps.hlx_missing);
+	// One that is built here is off until that is done, at a start or from Decky and never during play: HLX DLSS's took PPSA38500 from 31 to 27 fps, and
+	// the box to 65 MB of free memory for 25 minutes.
+	if (caps.library_missing[static_cast<size_t>(u)]) Off(o, OptionMissing(RowKey::Upscaler, static_cast<int>(u)));
 	if (a.disp.hdr && caps.sdr_composite_only) Off(o, "sdr_only");
 	SetMiB(a, o, AddedMiB(a, u, a.want.output, a.want.framegen, a.want.source));
 	if (caps.profile && caps.profile_untested && o.ok) o.note = "untested";
@@ -195,10 +193,10 @@ void FrameGenRow(const Ask& a, Plan& p) {
 	if (!guides) Off(fsr3, "no_hook");
 	if (caps.fg_dynamic_only) Off(fsr3, "dynamic_only"); // (nativeUpscaler.cpp SetFrameGen runs it as dynamic)
 	if (!guides) Off(fsr3_d, "no_hook");
-	if (!caps.mako_package) Off(mako, "missing:mako_package");
+	if (!caps.mako_package) Off(mako, OptionMissing(RowKey::FrameGen, static_cast<int>(FrameGenMode::Mako)));
 	if (a.on_pssr && !s.mako_kyty) Off(mako, a.pssr_only ? Needs(RowKey::Upscaler, "game") : "not_with_mako_program");
 	if (!caps.mako_dynamic) Off(mako_d, "missing:mako_dynamic");
-	if (!caps.mako_package) Off(mako_d, "missing:mako_package");
+	if (!caps.mako_package) Off(mako_d, OptionMissing(RowKey::FrameGen, static_cast<int>(FrameGenMode::MakoDynamic)));
 	if (!guides) Off(mako_d, "no_hook");
 	if (!s.mako_kyty) Off(mako_d, "not_with_mako_program");
 	for (const auto fg: {FrameGenMode::Fsr3, FrameGenMode::Fsr3Dynamic, FrameGenMode::Mako, FrameGenMode::MakoDynamic}) {
@@ -268,7 +266,7 @@ void MakoVariantRow(const Ask& a, Plan& p) {
 	program.when  = caps.mako_at_start ? When::Apply : When::NextStart; // (the semaphore, as above)
 	if (a.on_pssr) Off(program, a.pssr_only ? Needs(RowKey::Upscaler, "game") : NotWith(RowKey::Source, "pssr"));
 	if (a.want.framegen == FrameGenMode::MakoDynamic) Off(program, NotWith(RowKey::FrameGen, "mako_dynamic"));
-	if (!caps.mako_program) Off(program, "missing:mako_program");
+	if (!caps.mako_program) Off(program, OptionMissing(RowKey::MakoVariant, OptionIndex(RowKey::MakoVariant, "program")));
 }
 // The mask needs Kyty's runtime and a frame without the HUD.
 void MakoHudMaskRow(const Ask& a, Plan& p) {

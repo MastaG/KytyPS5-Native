@@ -83,16 +83,17 @@ Choices PlayerChoices::Now() const {
 // ---- The start ----
 namespace {
 void ChooseUpscaler(const StartChoices& asked, const StartFacts& facts, Start* s) {
-	const auto with_files = [&](UpscalerKind wanted) {
-		if (wanted != UpscalerKind::HlxFull || !facts.full_missing()) return wanted;
-		s->full_missing = true;
-		LogJson("{\"event\":\"settings\",\"hlx_full_missing\":\"dlls/hlx-full\",\"upscaler\":\"HLX FSR 4\"}");
-		return UpscalerKind::Hlx;
+	const auto with_library = [&](UpscalerKind wanted) {
+		const auto stand_in = Upscale::Of(wanted).stand_in;
+		if (stand_in == UpscalerKind::Game || !facts.library_missing(wanted)) return wanted;
+		s->stood_in_for = wanted;
+		LogJson("{\"event\":\"settings\",\"library_missing\":\"%s\",\"upscaler\":\"%s\"}", UpscalerKey(wanted), UpscalerKey(stand_in));
+		return stand_in;
 	};
-	if (asked.upscaler) s->choices.upscaler = with_files(*asked.upscaler);
+	if (asked.upscaler) s->choices.upscaler = with_library(*asked.upscaler);
 	if (asked.automatic) {
 		s->automatic          = true;
-		s->automatic_upscaler = with_files(asked.automatic_upscaler);
+		s->automatic_upscaler = with_library(asked.automatic_upscaler);
 	}
 	if (asked.output_h) s->choices.output_h = *asked.output_h;
 	if (asked.hlx_by_mode) s->choices.upscaler = UpscalerKind::Hlx;

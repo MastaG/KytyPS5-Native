@@ -14,6 +14,7 @@
 #include "loader/renderResolution.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -39,8 +40,7 @@ struct TitleCaps {
 	bool        despeckle_route    = false; // the clean-up of black specks applies (NativeUpscaler::DespeckleApplies)
 	bool        own_stretches      = false; // the game's own TAA does not upscale: its last pass stretches the picture (NativeUpscaler::GameStretches)
 	bool        sdr_composite_only = false; // Kyty's upscalers have no HDR pass here (upscale_composite.hdr)
-	bool        hlx_full           = true;  // HLX FSR 4.1.2 Full's DLL is in the HelixSR release
-	bool        hlx_dlss           = true;  // HLX DLSS's network is built on this PC
+	std::array<bool, static_cast<size_t>(UpscalerKind::Count)> library_missing {}; // by upscaler: its own is not on this PC (Upscale::LibraryMissing)
 	std::string hlx_missing;                // HLX could not be set up: the run script's reason code
 	bool        hlx_backend_row    = false; // the HLX helper has its Vulkan route
 

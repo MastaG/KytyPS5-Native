@@ -95,8 +95,8 @@ bool PssrRoute() { return false; }
 Settings CurrentSettings() { return {}; }
 void ApplySettings(const Settings&) {}
 bool UpscalerAvailable(UpscalerKind u) { return u == UpscalerKind::Game; } // (the menu's cycle over them ends there)
-bool HlxDlssBuilt() { return false; }
-bool FullAskedMissing() { return false; }
+bool UpscalerLibraryMissing(UpscalerKind u) { return Upscale::Of(u).comes != Upscale::Library::WithTheHelper; }
+UpscalerKind UpscalerStoodInFor() { return UpscalerKind::Game; }
 int PresetLevel(Preset) { return -1; }
 std::pair<uint32_t, uint32_t> LevelSize(int) { return {0, 0}; }
 std::pair<uint32_t, uint32_t> OutputSize() { return {0, 0}; }

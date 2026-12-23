@@ -37,6 +37,7 @@ int         OptionCount(RowKey k);
 const char* OptionValue(RowKey k, int i); // the menu-file value ("" past the end)
 const char* OptionLabel(RowKey k, int i);
 const char* OptionDescription(RowKey k, int i);
+const char* OptionMissing(RowKey k, int i); // the reason code when its own files are not on this PC; "": it has none of its own
 int         OptionIndex(RowKey k, const std::string& value); // -1: none
 
 // The env file wins over the menu file, so a row it sets is greyed and shows its value.
