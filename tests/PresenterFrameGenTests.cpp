@@ -405,10 +405,14 @@ void GivenUpFrameTakesItsTime() {
 	CHECK(!side.framegen.HoldsReal());
 	CHECK(std::isinf(side.framegen.PendingIn(0)));
 	g.Allow({Maker::Fsr3}); // the next one is another generator's, and has a time of its own, once its picture is done
-	g.now += 0.4;           // (no interval is known after a pause: then it has none)
+	g.now += 0.4;           // no interval is known after a pause, and the game may not flip again for long: it goes out as soon as the display can
 	side.Flip(side.NewFrame());
-	CHECK(side.framegen.HoldsReal() && std::isinf(side.framegen.PendingIn(0)));
-	for (int i = 0; i < 6; i++) {
+	CHECK(side.framegen.HoldsReal() && side.framegen.PendingIn(1.0 / 120) == 0.0005);
+	g.now += 0.007;
+	CHECK(side.framegen.PendingIn(1.0 / 120) > 0.007 && side.framegen.PendingIn(1.0 / 120) < 0.009);
+	g.now += 0.01;
+	CHECK(side.framegen.PendingIn(1.0 / 120) <= 0 && side.framegen.ShowPending() && !side.framegen.HoldsReal());
+	for (int i = 0; i < 30; i++) {
 		g.now += 0.03;
 		side.Flip(side.NewFrame());
 	}

@@ -43,7 +43,7 @@ struct Old {
 		fg_flip_t      = now;
 	}
 	void Generated(bool paced) {
-		fg_real_wait = paced && mako_interval > 0 ? std::clamp(mako_interval * 0.5, mako_min_wait, 0.05) : 0;
+		fg_real_wait = paced ? std::clamp(mako_interval * 0.5, mako_min_wait, 0.05) : 0; // (it was 0 too without an interval, until 2026-12-23)
 		fg_gen_ready = 0;
 	}
 	void Done(double now, int mode) {
@@ -114,7 +114,7 @@ PICTURE_TEST(RealFramePaceHalfway) {
 	RealFramePace p;
 	p.Flip(kStart);
 	p.Generated(true);
-	CHECK(!p.Paced()); // one flip is no interval yet
+	CHECK(p.Wait() == p.ShortestWait()); // one flip is no interval yet: as soon as the display can
 	p.Flip(kStart + 0.03);
 	p.Generated(false);
 	CHECK(!p.Paced()); // not asked for
@@ -155,7 +155,7 @@ PICTURE_TEST(RealFramePaceBounds) {
 	CHECK(slow.Wait() == 0.05);
 	slow.Flip(kStart + 0.6 + 0.26); // a pause: measured anew
 	slow.Generated(true);
-	CHECK(slow.Interval() == 0 && slow.Latency() == 0 && !slow.Paced());
+	CHECK(slow.Interval() == 0 && slow.Latency() == 0 && slow.Wait() == slow.ShortestWait());
 }
 
 PICTURE_TEST(RealFramePaceLead) {

@@ -32,8 +32,9 @@ class RealFramePace {
 public:
 	// A real frame came to be generated from (a flip). A gap over 250 ms, a pause or a load, starts the measuring over.
 	void Flip(double now);
-	// The generated picture before it was handed to the display, its work still on the GPU. Not `paced`, or without a known interval: the real
-	// frame has no time of its own (Paced() is false) and waits for the next vblank or flip.
+	// The generated picture before it was handed to the display, its work still on the GPU. Not `paced`: the real frame has no time of its own (Paced() is
+	// false) and waits for the next vblank or flip. Without a known interval, after a start or a pause, it follows as soon as the display can show it:
+	// the game may not flip again for long.
 	void Generated(bool paced);
 	// The generated picture is done on the GPU: the real one follows half an interval later or, for `midway`, halfway to the next generated one,
 	// predicted at the next flip plus the usual time from flip to done.

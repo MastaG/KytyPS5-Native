@@ -16,7 +16,7 @@ void RealFramePace::Flip(double now) {
 }
 
 void RealFramePace::Generated(bool paced) {
-	wait_ = paced && interval_ > 0 ? Bounded(interval_ * 0.5) : 0;
+	wait_ = paced ? Bounded(interval_ * 0.5) : 0;
 	done_ = 0;
 }
 
