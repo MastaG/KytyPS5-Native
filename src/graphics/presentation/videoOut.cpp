@@ -1,5 +1,5 @@
 #include "graphics/presentation/videoOut.h"
-#include "graphics/native_gpu/frameLedgerHooks.h"
+#include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/nativePassCapture.h"
 
 #include "common/abi.h"
@@ -1890,7 +1890,13 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 		const uint64_t guides = NativeUpscaler::FgFlipGuides(source_info.data.address, index);
 		m_presenter.SetFrameGuides(*frame, guides);
 		if (Picture::LedgerOn() && main) {
-			Picture::LedgerCompare(request_id, registered, guides);
+			const Picture::Shown shown = Picture::LedgerCompare(request_id, registered, guides);
+			if (Picture::LedgerStampOn()) {
+				Picture::StampNames(request_id, shown);
+				if (ahead == nullptr) { // (else PrepareAhead has had it read)
+					m_presenter.ReadStamp(buffer, *frame, request_id, Picture::FrameStamp().Ways());
+				}
+			}
 		}
 		Graphics::NativeGpu::ShadowFlipStats(
 		    std::chrono::duration<double>(std::chrono::steady_clock::now() - prepare_t0).count());
@@ -1981,6 +1987,9 @@ bool FlipQueue::PrepareAhead(uint32_t ctx, Graphics::CommandBuffer& buffer) {
 	                                              Graphics::NativeGpu::PrimaryRendering());
 	Graphics::NativeGpu::ShadowYieldGfxRing();
 	auto* frame = &m_presenter.PrepareFrame(buffer, source_info, video_out_format, false);
+	if (Picture::LedgerStampOn() && cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
+		m_presenter.ReadStamp(buffer, *frame, request_id, Picture::FrameStamp().Ways());
+	}
 
 	Common::LockGuard lock(m_mutex);
 	const auto        by_id = [request_id](const auto& r) { return r.id == request_id; };

@@ -63,6 +63,10 @@ public:
 	// Frame generation: the native upscaler boundary whose guides belong to `frame` (NativeUpscaler::FgFlipBoundary).
 	void                         SetFrameGuides(Frame& frame, uint64_t boundary);
 	void                         Discard(Frame& frame);
+	// KYTY_FRAME_LEDGER=stamp, GPU thread: small squares of `frame`'s picture (graphics/picture/ledger/stamp.h, the ways `ways`), copied by
+	// `command` behind the frame's own copy and handed to StampRead for this request once the GPU has finished it. Nobody waits for it: with
+	// no host buffer free, or a format stamp.h does not know, nothing is read.
+	void                         ReadStamp(CommandBuffer& command, Frame& frame, uint64_t request, uint32_t ways);
 
 	// Direct scan-out flips (window/directPresent.h). Null when unavailable: KYTY_DIRECT_PRESENT not 1,
 	// not an X11 window, or the X server cannot take the display buffers.

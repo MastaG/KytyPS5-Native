@@ -27,6 +27,7 @@ public:
 	void Write(uint64_t lo, uint64_t hi) { Settle(), (void)m_ledger.Write(lo, hi - lo); }
 	void Draw(const uint64_t* targets); // a draw the translator walks: the eight colour targets, 0: none
 	void Flip(uint32_t ctx);            // the RELEASE_MEM that carries it
+	[[nodiscard]] uint64_t Frame() { return Settle(), static_cast<uint64_t>(m_ledger.Current()); } // of the last call; 0: not known
 	void End(bool accepted);
 	// RECORD, between two parts: a buffer of the graphics ring goes to Kyty's own command processor.
 	void Lost();
@@ -45,8 +46,9 @@ public:
 	// MARK: the flip's interrupt. passed: the ring has really passed the flip's packet.
 	void Take(uint32_t ctx, uint64_t request, bool passed);
 
-	// GPU: the flip's picture is taken; `today`: the number the running code chose for it (0: none). True: `line` holds a line for the log.
-	bool Compare(uint64_t request, uint64_t buffer, uint64_t today, char* line, size_t size);
+	// GPU: the flip's picture is taken; `today`: the number the running code chose for it (0: none). True: `line` holds a line for the log. `answer`: the
+	// ledger's, on request.
+	bool Compare(uint64_t request, uint64_t buffer, uint64_t today, char* line, size_t size, Shown* answer = nullptr);
 
 	static constexpr uint64_t kEvery = 600; // flips between two lines
 	static constexpr uint64_t kTold  = 6;   // differences told one by one

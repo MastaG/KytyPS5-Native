@@ -2,6 +2,8 @@
 //
 // KYTY_FRAME_LEDGER=1 (off by default, read once): the ledger (graphics/picture/ledger/frameLedger.h) runs beside today's code and its
 // answers are compared (frameLedgerShadow.h). No picture depends on it and the GPU gets the same commands.
+// KYTY_FRAME_LEDGER=stamp: also each frame's number is written into its picture and read back from the shown one (frameLedgerStamp.h). For a
+// test run only: the blocks are to be seen.
 //
 // Beside nativeUpscaler.cpp and not in graphics/picture/ledger/: it reads the environment and speaks of the translator's threads. A hook is
 // a one-line call behind LedgerOn(), LedgerRecords() or LedgerSees(); with the switch off each is one branch.
@@ -10,20 +12,24 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <string_view>
 
 namespace Picture {
 
 FrameLedgerShadow& LedgerShadow(); // the running emulator's; only behind LedgerOn()
 
-inline const bool g_ledger_on = [] {
-	const char* v = std::getenv("KYTY_FRAME_LEDGER");
-	return v != nullptr && v[0] == '1' && v[1] == '\0';
+enum class LedgerMode : uint8_t { Off, Watch, Stamp };
+inline const LedgerMode g_ledger_mode = [] {
+	const char* const      v = std::getenv("KYTY_FRAME_LEDGER");
+	const std::string_view s = v != nullptr ? v : "";
+	return s == "1" ? LedgerMode::Watch : s == "stamp" ? LedgerMode::Stamp : LedgerMode::Off;
 }();
 enum class LedgerRing : uint8_t { None, Graphics, Other };
 inline thread_local LedgerRing t_ledger_ring   = LedgerRing::None; // whose commands this thread translates, to run them
 inline thread_local bool       t_ledger_passed = false;            // the interrupt this thread raises: its ring has passed it
 
-inline bool LedgerOn() { return g_ledger_on; }
+inline bool LedgerOn() { return g_ledger_mode != LedgerMode::Off; }
+inline bool LedgerStampOn() { return g_ledger_mode == LedgerMode::Stamp; }
 inline bool LedgerRecords() { return t_ledger_ring == LedgerRing::Graphics; }
 inline bool LedgerSees() { return t_ledger_ring != LedgerRing::None; }
 
@@ -51,6 +57,6 @@ private:
 	bool       m_accepted = false;
 };
 
-void LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today); // Compare, and its line to the log
+Shown LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today); // Compare, and its line to the log; the ledger's answer
 
 } // namespace Picture

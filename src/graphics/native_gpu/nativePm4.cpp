@@ -1,6 +1,6 @@
 #include "common/liveFlags.h"
 #include "graphics/native_gpu/nativePm4.h"
-#include "graphics/native_gpu/frameLedgerHooks.h"
+#include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/nativePathParts.h"
 #include "graphics/native_gpu/nativeScanFeatures.h" // KYTY_NATIVE_GPU_SCAN_SHADOW feature count
 #include "graphics/native_gpu/nativePassCapture.h"
@@ -6757,6 +6757,34 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		return std::nullopt;
 	};
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+	// The title's own values for every SH register an inserted dispatch wrote.
+	auto restore_touched_sh = [&]() {
+		for (const uint32_t off: NativeUpscaler::kTouchedSh) {
+			const uint32_t* v = sh.Find(off);
+			EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, v != nullptr ? *v : 0u), true);
+		}
+	};
+	// KYTY_FRAME_LEDGER=stamp: the frame's number into the image the front named (StampMade), whose writers are done after the first barrier
+	// and whose readers come behind the second. The registers are not put back. False: nothing went in.
+	auto emit_stamp_words = [&]() {
+		std::vector<uint32_t> ins;
+		if (m_fence_va == 0 || cond.active || !Picture::LedgerStamps() || !Picture::StampWords(ins)) {
+			Picture::StampDrop();
+			return false;
+		}
+		for (const bool behind: {false, true}) {
+			if (behind) body.insert(body.end(), ins.begin(), ins.end());
+			body.push_back(Pkt3(IT_EVENT_WRITE, 1, false));
+			body.push_back((4u << 8u) | 7u); // CS_PARTIAL_FLUSH
+			emit_barrier_raw(true);
+		}
+		physical_base_valid = false;
+		seg_effects         = true;
+		return true;
+	};
+	auto emit_stamp = [&]() {
+		if (emit_stamp_words()) restore_touched_sh();
+	};
 	auto emit_upscaler_boundary = [&](const NativeUpscaler::Boundary& upscaler) {
 		if (Picture::LedgerRecords() && upscaler.id != 0) Picture::LedgerShadow().Named(upscaler.id);
 		physical_base_valid = false;
@@ -6793,6 +6821,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			body.push_back((4u << 8u) | 7u);
 			emit_barrier_raw(true);
 		}
+		(void)emit_stamp_words(); // (KYTY_FRAME_LEDGER=stamp: the picture is made, and what follows reads it)
 		// (KYTY_NATIVE_PSSR=hlx-hdr) The unpack above is the last GPU read of HLX's output: its tables and the helper's imports
 		// stay until this point passes (NativeUpscaler::OutputComplete).
 		if (upscaler.retire_id != 0) {
@@ -6814,11 +6843,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				EmitRelease32(body, ref, static_cast<uint32_t>(upscaler.early_copies), m_compute_ring);
 			}
 		}
-		// The title's own values for every SH register the inserted dispatches wrote.
-		for (const uint32_t off: NativeUpscaler::kTouchedSh) {
-			const uint32_t* v = sh.Find(off);
-			EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, v != nullptr ? *v : 0u), true);
-		}
+		restore_touched_sh();
 	};
 #endif
 	// SetDisplayCopies: the pass that fills the plain copy of the video-out buffer a flip shows: the buffer (by its
@@ -7825,6 +7850,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 						body.push_back(0x2cu); // FLUSH_AND_INV_DB_META
 						emit_upscaler_boundary(pssr);
 					}
+					Picture::StampDrop();
 #endif
 				}
 				// A plain NOP (AgcCbNop, workload markers) runs in place with direct runs, as the PS5's CP skips
@@ -9011,6 +9037,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
                     NativeUpscaler::TaaCapture(packet,raster_ps,ud,have,false);
                     NativeUpscaler::Boundary consumer;
                     if (NativeUpscaler::TakeBoundary(packet,raster_ps,false,&consumer)) { ScanShadowFeature(kScanFeatTaa); emit_upscaler_boundary(consumer); }
+                    else emit_stamp(); // (this draw is the first reader of the title's own TAA)
                 }
 				if (!skipped && labels && !cond.active && body_count >= 1 && bptr[0] == 3 && NativeUpscaler::TaaRasterShaderMatch(raster_ps)) {
 					uint32_t ud[32] {}, have = 0;
@@ -9024,9 +9051,11 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					if (NativeUpscaler::TakeRasterBoundary(source_va(static_cast<uint32_t>(dw), &left), ps, ud, have, target(0), target(1),
 					    ((a2 >> 14u) & 0x3fffu) + 1u, (a2 & 0x3fffu) + 1u, &raster)) {
 						ScanShadowFeature(kScanFeatTaa);
+						if (!raster.skip_dispatch) Picture::StampDrop(); // (the title's draw comes behind it and writes the picture)
 						emit_upscaler_boundary(raster);
 						skipped = raster.skip_dispatch;
 					}
+					Picture::StampDrop();
 				}
 
 				// keep_taa_shader_hashes: a post pass of a state whose chain needs the title's resolved TAA (the open-world title's
@@ -9050,6 +9079,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 							                      (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt + i) & 0xffu) << 40u);
 							if (base != 0) NativeUpscaler::FgNoteDisplayWrite(base);
 						}
+						if (composite_ud == 0) Picture::StampDrop(); // (the draw keeps the title's scene and does not read the upscaler's picture)
 						emit_upscaler_boundary(composite);
 						composite_id   = composite.id;
 						composite_user = NativeUpscaler::CompositeUserData(); // (DeS 0, the open-world title 2)
@@ -9058,6 +9088,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 							EmitSet(body, IT_SET_SH_REG, 0x00Du + composite_user, static_cast<uint32_t>(composite_ud >> 32u), false);
 						}
 					}
+					Picture::StampDrop();
 				}
 #endif
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
@@ -9367,6 +9398,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				// Experimental native upscaler (nativeUpscaler.h): Yotei's verified FSR3 accumulate dispatch.
 				NativeUpscaler::Boundary upscaler;
 				bool                     upscaler_hit = false;
+				bool                     stamp        = false; // KYTY_FRAME_LEDGER=stamp: no boundary, the title's own pass makes the picture
 				if (labels && !cond.active && (NativeUpscaler::Enabled() || NativeUpscaler::TaaWanted())) {
 					uint32_t left = 0;
 					// A TAA title (taa_paths_v1 / taa_static_v1): its TAA pass is recognised here and queued for TakeBoundary,
@@ -9403,6 +9435,11 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					if (upscaler_hit) {
 						ScanShadowFeature(kScanFeatTaa);
 					}
+					if (Picture::LedgerStamps()) {
+						// (a boundary without a number: the composite route, whose picture is made later)
+						if (upscaler_hit && upscaler.id == 0) Picture::StampDrop();
+						stamp = !upscaler_hit && Picture::StampWaits();
+					}
 				}
 #endif
 				cap_grid[0] = body_count >= 1 ? bptr[0] : 0;
@@ -9430,6 +9467,10 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				}
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 				if (upscaler_hit && NativeUpscaler::TaaBoundaryBeforeDispatch()) emit_upscaler_boundary(upscaler);
+				if (stamp && NativeUpscaler::TaaBoundaryBeforeDispatch()) { // (this dispatch is the first reader of the title's own TAA)
+					emit_stamp();
+					stamp = false;
+				}
 				if (!m_compute_ring && !cond.active && !upscaler_hit) {
 					NativeUpscaler::PssrObserveDispatch((static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u),
 					                                    static_cast<uint64_t>(reg(sh, 0x242u)) | (static_cast<uint64_t>(reg(sh, 0x243u) & 0xffffu) << 32u));
@@ -9440,7 +9481,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					body[body.size() - size] |= 2u;
 				} else {
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-					if (upscaler_hit) {
+					if (upscaler_hit || stamp) {
 						if (!upscaler.skip_dispatch) {
 							body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size); // a copy: work follows it
 						}
@@ -9471,6 +9512,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				collect_refs();
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 				if (upscaler_hit && !NativeUpscaler::TaaBoundaryBeforeDispatch()) emit_upscaler_boundary(upscaler);
+				if (stamp) emit_stamp();
 #endif
 				break;
 			}

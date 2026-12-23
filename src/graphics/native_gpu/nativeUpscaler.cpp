@@ -1,5 +1,5 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
-#include "graphics/native_gpu/frameLedgerHooks.h"
+#include "graphics/native_gpu/frameLedgerStamp.h"
 #include "common/childLauncher.h"
 #include "graphics/native_gpu/imageOptionsCatalog.h"
 #include "graphics/native_gpu/imagePipeline.h"
@@ -6593,11 +6593,10 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 	}
 	std::lock_guard guard(g_mutex);
 	auto it = std::find_if(g_pending.begin(), g_pending.end(), [&](auto& s) { return s->packet == packet && s->shader == shader; });
-	if (it == g_pending.end() || (!profiled && (*it)->stage != kPssrStage)) {
-		return false;
-	}
+	if (it == g_pending.end() || (!profiled && (*it)->stage != kPssrStage)) return false;
 	auto s = *it;
 	g_pending.erase(it);
+	if (s->res[kOutput].present) Picture::StampMade(s->res[kOutput].t.fields, s->Field<uint32_t>(0x700), s->Field<uint32_t>(0x704));
 	const Mode mode = GetMode();
 	if (CompositeRouteWanted() && s->stage != 5 && !Calibrating()) {
 		// The game post-processes at render size. Leave an exposed, jittered scene
@@ -7425,6 +7424,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 		if (Picture::LedgerRecords()) {
 			const uint64_t output = PssrBridge::Tex(r.output).Base40(); // (it may be a display buffer itself; any other address is ignored)
 			Picture::LedgerShadow().Write(output, output + 1);
+			Picture::StampMade(r.output);
 		}
 	}
 	const uint64_t action = hlx ? 2 : linear ? 1 : 0;

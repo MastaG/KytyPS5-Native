@@ -1,10 +1,11 @@
 // The frame ledger's switch and hooks (graphics/native_gpu/frameLedgerHooks.h): what a part records, with the switch off and on. The switch is
-// read once at start, so the program runs itself a second time with it.
+// read once at start, so the program runs itself again for each of its values.
 #include "graphics/native_gpu/frameLedgerHooks.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <string_view>
 #include <unistd.h>
 
 using namespace Picture;
@@ -21,8 +22,9 @@ constexpr uint32_t Ctx(uint64_t request) { return 0x08000000u | static_cast<uint
 } // namespace
 
 int main(int, char** argv) {
-	const bool again = std::getenv("KYTY_FRAME_LEDGER") != nullptr;
-	Check(LedgerOn() == again, "off unless asked for");
+	const char* const      v    = std::getenv("KYTY_FRAME_LEDGER");
+	const std::string_view mode = v != nullptr ? v : "";
+	Check(LedgerOn() == (mode == "1" || mode == "stamp") && LedgerStampOn() == (mode == "stamp"), "off unless asked for");
 	{ // The switch: a part of the graphics ring records while it is translated, and only with the switch on.
 		Check(!LedgerSees(), "outside a part");
 		{
@@ -54,12 +56,12 @@ int main(int, char** argv) {
 		}
 		Check(counts.find("\"agree\":1,\"differ\":0") != std::string::npos && counts.find("\"opened\":1,") != std::string::npos, "the accepted part alone");
 	}
-	std::printf("FrameLedgerHooksTests: ok, switch %s\n", LedgerOn() ? "on" : "off");
+	std::printf("FrameLedgerHooksTests: ok, KYTY_FRAME_LEDGER=%s\n", v != nullptr ? v : "(unset)");
 	std::fflush(stdout);
-	if (!again) {
-		setenv("KYTY_FRAME_LEDGER", "1", 1);
+	if (const char* next = v == nullptr ? "0" : mode == "0" ? "1" : mode == "1" ? "stamp" : nullptr; next != nullptr) {
+		setenv("KYTY_FRAME_LEDGER", next, 1);
 		execv("/proc/self/exe", argv);
-		Check(false, "to run a second time");
+		Check(false, "to run again");
 	}
 	return 0;
 }

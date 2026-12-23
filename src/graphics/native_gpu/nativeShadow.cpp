@@ -1,7 +1,7 @@
 #include "common/childLauncher.h"
 #include "common/liveFlags.h"
 #include "graphics/native_gpu/nativeShadow.h"
-#include "graphics/native_gpu/frameLedgerHooks.h"
+#include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/nativePassCapture.h"
 #include "graphics/native_gpu/nativeTimestampLog.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
@@ -9447,6 +9447,7 @@ private:
 			*reinterpret_cast<volatile uint32_t*>(sc + kInjectOffset) = 0;
 			__sync_synchronize();
 		}
+		Picture::StampPrepare(); // (KYTY_FRAME_LEDGER=stamp: as PreparePssr)
 		NativeUpscaler::PreparePssr(); // (KYTY_NATIVE_PSSR=hlx-hdr: the control buffer before a translated stream can hold a GPU wait)
 		InitLodStatsHw();
 		if (EnvOn("KYTY_LOD_DIAG")) std::fprintf(stderr, "[lod-diag] S2 enabled; packet and report counters active\n");

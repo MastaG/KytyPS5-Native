@@ -13,6 +13,7 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
+#include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/imagePipeline.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/presentation/gameMenu.h"
@@ -2781,6 +2782,46 @@ void Presenter::Impl::Present() {
 	Common::DebugCounters::Add(Common::DebugCounters::Counter::DroppedPresents);
 }
 
+// A buffer the GPU copies into and the CPU reads (diagnostics). coherent: no invalidation before a read.
+struct HostBuffer {
+	vk::Buffer       buffer   = nullptr;
+	vk::DeviceMemory memory   = nullptr;
+	uint64_t         bytes    = 0;
+	bool             coherent = false;
+};
+static bool MakeHostBuffer(GraphicContext& ctx, uint64_t bytes, HostBuffer& s) {
+	vk::BufferCreateInfo bi {};
+	bi.size            = bytes;
+	bi.usage           = vk::BufferUsageFlagBits::eTransferDst;
+	bi.sharingMode     = vk::SharingMode::eExclusive;
+	const auto created = ctx.device.createBuffer(bi);
+	if (created.result != vk::Result::eSuccess) return false;
+	s.buffer        = created.value;
+	const auto  req = ctx.device.getBufferMemoryRequirements(s.buffer);
+	const auto& mp  = ctx.physical_device_memory_properties;
+	uint32_t    type = UINT32_MAX;
+	const vk::MemoryPropertyFlags want[2] = {vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCached,
+	                                         vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent};
+	for (int pass = 0; pass < 2 && type == UINT32_MAX; pass++) {
+		for (uint32_t i = 0; i < mp.memoryTypeCount; i++) {
+			if ((req.memoryTypeBits & (1u << i)) != 0 && (mp.memoryTypes[i].propertyFlags & want[pass]) == want[pass]) {
+				type = i;
+				break;
+			}
+		}
+	}
+	if (type == UINT32_MAX) return false;
+	vk::MemoryAllocateInfo allocate {};
+	allocate.allocationSize  = req.size;
+	allocate.memoryTypeIndex = type;
+	const auto allocated     = ctx.device.allocateMemory(allocate);
+	if (allocated.result != vk::Result::eSuccess) return false;
+	s.memory   = allocated.value;
+	s.coherent = (mp.memoryTypes[type].propertyFlags & vk::MemoryPropertyFlagBits::eHostCoherent) ? true : false;
+	s.bytes    = bytes;
+	return ctx.device.bindBufferMemory(s.buffer, s.memory, 0) == vk::Result::eSuccess;
+}
+
 // KYTY_PRESENT_SIG=<file> (diagnostic, default off): a signature of every frame the presenter draws for the first time,
 // to tell from the shown pictures whether frames come in order (a steady camera turn shifts each one the same way; a
 // frame from earlier shifts back). Per frame 8 pixel rows are copied to a host buffer behind the frame's own copy and
@@ -2812,7 +2853,7 @@ public:
 			s.buffer = nullptr;
 			s.memory = nullptr;
 			s.bytes  = 0;
-			if (!Make(ctx, bytes, s)) {
+			if (!MakeHostBuffer(ctx, bytes, s)) {
 				std::fprintf(stderr, "presenter: KYTY_PRESENT_SIG: no host buffer; off\n");
 				std::fclose(m_file);
 				m_file = nullptr;
@@ -2867,11 +2908,7 @@ public:
 
 private:
 	static constexpr uint32_t kRows = 8, kBins = 64;
-	struct Slot {
-		vk::Buffer        buffer = nullptr;
-		vk::DeviceMemory  memory = nullptr;
-		uint64_t          bytes  = 0;
-		bool              coherent = false;
+	struct Slot: HostBuffer {
 		std::atomic<bool> busy {false};
 	};
 	struct Pending {
@@ -2890,38 +2927,6 @@ private:
 			m_file = std::fopen(path, "w");
 			std::fprintf(stderr, "presenter: KYTY_PRESENT_SIG: %s%s\n", path, m_file != nullptr ? "" : " (cannot open; off)");
 		}
-	}
-	static bool Make(GraphicContext& ctx, uint64_t bytes, Slot& s) {
-		vk::BufferCreateInfo bi {};
-		bi.size            = bytes;
-		bi.usage           = vk::BufferUsageFlagBits::eTransferDst;
-		bi.sharingMode     = vk::SharingMode::eExclusive;
-		const auto created = ctx.device.createBuffer(bi);
-		if (created.result != vk::Result::eSuccess) return false;
-		s.buffer        = created.value;
-		const auto  req = ctx.device.getBufferMemoryRequirements(s.buffer);
-		const auto& mp  = ctx.physical_device_memory_properties;
-		uint32_t    type = UINT32_MAX;
-		const vk::MemoryPropertyFlags want[2] = {vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCached,
-		                                         vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent};
-		for (int pass = 0; pass < 2 && type == UINT32_MAX; pass++) {
-			for (uint32_t i = 0; i < mp.memoryTypeCount; i++) {
-				if ((req.memoryTypeBits & (1u << i)) != 0 && (mp.memoryTypes[i].propertyFlags & want[pass]) == want[pass]) {
-					type = i;
-					break;
-				}
-			}
-		}
-		if (type == UINT32_MAX) return false;
-		vk::MemoryAllocateInfo allocate {};
-		allocate.allocationSize  = req.size;
-		allocate.memoryTypeIndex = type;
-		const auto allocated     = ctx.device.allocateMemory(allocate);
-		if (allocated.result != vk::Result::eSuccess) return false;
-		s.memory   = allocated.value;
-		s.coherent = (mp.memoryTypes[type].propertyFlags & vk::MemoryPropertyFlagBits::eHostCoherent) ? true : false;
-		s.bytes    = bytes;
-		return ctx.device.bindBufferMemory(s.buffer, s.memory, 0) == vk::Result::eSuccess;
 	}
 	void Write(vk::Device device, Slot& s, uint64_t n, double t, uint64_t serial, uint32_t w, uint32_t h, uint32_t bpp, vk::Format format) {
 		const auto m = device.mapMemory(s.memory, 0, VK_WHOLE_SIZE);
@@ -3057,6 +3062,73 @@ bool Presenter::SourceOnGpu(const ImageInfo& info) const {
 	std::vector<NativeGpu::NativeDmabufPiece> pieces;
 	return m_impl->window.graphic_ctx.dma_buf_import_enabled &&
 	       NativeGpu::ShadowDmabufPieces(info.data.address, info.data.size, pieces);
+}
+
+void Presenter::ReadStamp(CommandBuffer& command, Frame& frame, uint64_t request, uint32_t ways) {
+	using Picture::StampForm;
+	struct Slot: HostBuffer { // (eight: more than flips are ever behind)
+		const uint8_t*    cpu = nullptr;
+		std::atomic<bool> busy {false};
+	};
+	static auto* const slots = new std::array<Slot, 8>; // (never freed: an operation may still run at exit)
+	const auto         slot  = std::find_if(slots->begin(), slots->end(), [](const Slot& s) { return !s.busy.load(std::memory_order_acquire); });
+	StampForm          form  = StampForm::Eight;
+	switch (frame.image.format) {
+		case vk::Format::eR8G8B8A8Unorm:
+		case vk::Format::eB8G8R8A8Unorm: break;
+		case vk::Format::eA2B10G10R10UnormPack32:
+		case vk::Format::eA2R10G10B10UnormPack32: form = StampForm::Ten; break;
+		case vk::Format::eR16G16B16A16Sfloat: form = StampForm::Half; break;
+		default: return;
+	}
+	const auto squares = Picture::StampSquares({frame.image.extent.width, frame.image.extent.height}, ways);
+	if (slot == slots->end() || squares.empty() || frame.blank) {
+		return;
+	}
+	auto& graphics = m_impl->window.graphic_ctx;
+	if (slot->cpu == nullptr) {
+		constexpr uint64_t kBytes = 4ull * Picture::kStampBlocks * Picture::kStampSide * Picture::kStampSide * Picture::StampBytes(StampForm::Half);
+		slot->busy.store(true, std::memory_order_relaxed); // (and stays so, should there be no memory: it is not tried again)
+		if (!MakeHostBuffer(graphics, kBytes, *slot)) {
+			return;
+		}
+		const auto mapped = graphics.device.mapMemory(slot->memory, 0, VK_WHOLE_SIZE);
+		if (mapped.result != vk::Result::eSuccess) {
+			return;
+		}
+		slot->cpu = static_cast<const uint8_t*>(mapped.value);
+	}
+	command.EndRendering();
+	auto cmd = command.Handle();
+	frame.Transit(cmd, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
+	std::vector<vk::BufferImageCopy> regions(squares.size());
+	for (size_t i = 0; i < squares.size(); i++) {
+		regions[i].bufferOffset     = i * Picture::kStampSide * Picture::kStampSide * Picture::StampBytes(form);
+		regions[i].imageSubresource = vk::ImageSubresourceLayers {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+		regions[i].imageOffset      = vk::Offset3D {static_cast<int32_t>(squares[i].x), static_cast<int32_t>(squares[i].y), 0};
+		regions[i].imageExtent      = vk::Extent3D {Picture::kStampSide, Picture::kStampSide, 1};
+	}
+	cmd.copyImageToBuffer(frame.image.image, vk::ImageLayout::eTransferSrcOptimal, slot->buffer, static_cast<uint32_t>(regions.size()), regions.data());
+	vk::MemoryBarrier2 host {};
+	host.srcStageMask  = vk::PipelineStageFlagBits2::eTransfer;
+	host.srcAccessMask = vk::AccessFlagBits2::eTransferWrite;
+	host.dstStageMask  = vk::PipelineStageFlagBits2::eHost;
+	host.dstAccessMask = vk::AccessFlagBits2::eHostRead;
+	vk::DependencyInfo to_host {};
+	to_host.memoryBarrierCount = 1;
+	to_host.pMemoryBarriers    = &host;
+	cmd.pipelineBarrier2(to_host);
+	slot->busy.store(true, std::memory_order_relaxed);
+	m_impl->renderer.GetCommandScheduler().DeferOperation([s = &*slot, device = graphics.device, request, form, ways] {
+		if (!s->coherent) {
+			vk::MappedMemoryRange range {};
+			range.memory = s->memory;
+			range.size   = VK_WHOLE_SIZE;
+			(void)device.invalidateMappedMemoryRanges(1, &range);
+		}
+		Picture::StampRead(request, s->cpu, form, ways);
+		s->busy.store(false, std::memory_order_release);
+	});
 }
 
 void Presenter::Discard(Frame& frame) {

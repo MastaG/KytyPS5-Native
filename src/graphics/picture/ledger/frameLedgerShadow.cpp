@@ -120,12 +120,13 @@ void FrameLedgerShadow::Take(uint32_t ctx, uint64_t request, bool passed) {
 	m_answers[request % m_answers.size()] = {request, shown};
 }
 
-bool FrameLedgerShadow::Compare(uint64_t request, uint64_t buffer, uint64_t today, char* line, size_t size) {
+bool FrameLedgerShadow::Compare(uint64_t request, uint64_t buffer, uint64_t today, char* line, size_t size, Shown* answer) {
 	std::lock_guard lock(m_mutex);
 	Answer&         a = m_answers[request % m_answers.size()];
 	// (A flip without an interrupt of its own came from the CPU: nothing recorded it, and Take says so.)
 	const Shown shown = a.request == request ? a.shown : m_ledger.Take(static_cast<FlipId>(request), false);
 	a                 = {};
+	if (answer != nullptr) *answer = shown;
 	Tally& t = m_tally;
 	t.flips++;
 	const auto* const id     = std::get_if<FrameId>(&shown.frame);
