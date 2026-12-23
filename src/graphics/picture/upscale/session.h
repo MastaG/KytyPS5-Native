@@ -10,6 +10,7 @@
 
 #include "common/childLauncher.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/picture/upscale/imageLayout.h"
@@ -23,6 +24,8 @@ struct StartPlan {
 	// The creation flags of the network (WireLayout::flags). Asked once the server is there: the game may have shown more of its picture by then.
 	std::function<uint32_t()> create_flags;
 	bool                      pipelining = true; // the frames of this run may use what Pipelining turns on
+	// What HelperLink::Trial is told: the game's frame that asked for the start, in the sizes that its first one will have. HLX DLSS builds its network for these.
+	FrameNumbers              trial;
 };
 
 // What the GPU may still do with the shared images once no further frame is let in.
@@ -84,7 +87,8 @@ public:
 	bool Start(const std::function<Network()>& chosen, std::function<bool()> work);
 
 	// ---- Within that work ----
-	// Starts the server, sends it the layout and maps its images. Nothing: that failed; the log says why, and nothing is left of it.
+	// Starts the server, sends it the layout, maps its images and lets it make a trial over them. Nothing: that failed; the log says why, and nothing is
+	// left of it.
 	std::optional<SharedImages::Textures> Connect(const StartPlan& plan);
 	void                                  RefuseForMemory(); // there is too little memory for it
 
@@ -102,6 +106,7 @@ public:
 private:
 	struct Attempt;
 	std::optional<SharedImages::Textures> TryConnect(const StartPlan& plan, Attempt& a);
+	bool                                  TryOut(const FrameNumbers& numbers, Attempt& a);
 	OwnedFd                               Reach(Attempt& a);
 	void                                  Abandon(const Attempt& a);
 	void                                  Stop(bool keep_images);

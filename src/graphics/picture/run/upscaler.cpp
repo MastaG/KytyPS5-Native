@@ -34,6 +34,7 @@
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "graphics/picture/upscale/sharedImages.h"
+#include "graphics/picture/upscale/usableNumbers.h"
 #include "graphics/picture/upscale/wire.h"
 
 namespace Picture::Run {
@@ -213,6 +214,29 @@ bool Upscaler::MakeRoom(const CapturedFrame& s) {
 	game_memory_.Give();
 	return true;
 }
+Upscale::FrameNumbers Upscaler::NumbersOf(const CapturedFrame& s) const {
+	const auto&           out = layout_.region[kOutput];
+	Upscale::FrameNumbers n   = s.n;
+	n.render                  = {s.dims[kColor][0], s.dims[kColor][1]};
+	n.output                  = {std::min(s.dims[kOutput][0], out.w), std::min(s.dims[kOutput][1], out.h)}; // (the output resolution setting)
+	return n;
+}
+void Upscaler::Sharpen(Upscale::FrameNumbers& n) const {
+	const int sharp = choices_.Now().sharpness;
+	if (sharp < 0) return; // (a TAA title passes none)
+	n.sharpen   = sharp > 0 ? 1u : 0u;
+	n.sharpness = static_cast<float>(sharp) / 10.0f;
+}
+// The start's trial: this frame's numbers, as the server will get the first real one's.
+Upscale::FrameNumbers Upscaler::TrialOf(CapturedFrame s, const Upscale::LayoutFacts& facts) const {
+	SetExtents(s);
+	Upscale::FrameNumbers n = NumbersOf(s);
+	if (facts.before_last_pass) n.output = {layout_.region[kOutput].w, layout_.region[kOutput].h}; // (its TAA's output is as small as the scene)
+	n.reset = 1u;
+	Sharpen(n);
+	(void)Upscale::UsableNumbers().Mend(n);
+	return n;
+}
 // Once there is room: the shared images laid out for this frame's kind, and the server that makes them.
 bool Upscaler::SetUp(const CapturedFrame& s) {
 	if (!page_.Open()) return false;
@@ -234,12 +258,14 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 		const auto images = bytes == 0 ? std::nullopt
 		                               : session_.Connect({.layout       = layout,
 		                                                   .create_flags = [this, flags = facts.packet ? s.pssr_flags : 0u] { return CreateFlags(flags); },
-		                                                   .pipelining   = !facts.packet});
+		                                                   .pipelining   = !facts.packet,
+			                                                   .trial        = TrialOf(s, facts)});
 		if (!images) {
 			LogJson("{\"event\":\"error\",\"what\":\"hlx server\",\"bytes\":%llu}", static_cast<unsigned long long>(bytes));
 			return false;
 		}
 		for (size_t k = 0; k < std::size(kWireOrder); k++) layout_.image[kWireOrder[k]] = (*images)[k];
+		BeginHistory(); // (what the network has now is the trial's)
 	} else if (!SetUpStaging(bytes)) {
 		return false;
 	}

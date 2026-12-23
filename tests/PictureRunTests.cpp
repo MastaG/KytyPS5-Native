@@ -1,31 +1,32 @@
 // One game's run (src/graphics/picture/run/) with threads: what happens when the menu, the automatic start, the game and the frame worker want something at
 // the same time. The run is the real one, made for each test over an emulator of the test's own (run/emulator.h); there is no GPU, no game and no helper
-// program, and no upscaler starts. What it does for a frame, word for word, is in picture_golden_tests.
+// program; the upscaler that starts is a made-up server (fakeBoard.h). What the run does for a frame, word for word, is in picture_golden_tests.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include "fakeBoard.h"
 #include "graphics/picture/adapters/capturedFrame.h"
+#include "graphics/picture/adapters/frameFit.h"
 #include "graphics/picture/adapters/writerChoice.h"
 #include "graphics/picture/base/base.h"
-#include "graphics/picture/base/ownedFd.h"
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/settings.h"
+#include "graphics/picture/gpu/image.h"
 #include "graphics/picture/ledger/missingGuides.h"
 #include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/gameRun.h"
 #include "graphics/picture/titles/renderSize.h"
-#include "graphics/picture/upscale/fsr31/host.h"
-#include "graphics/picture/upscale/fsr31/server.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "picture/check.h"
 #include "picture/fakeKfd.h"
@@ -58,12 +59,6 @@ SystemMemory ReadSystemMemory(bool) {
 }
 long AvailableMiB() { return 0; }
 } // namespace Picture::Memory
-namespace Picture::Upscale::Fsr31 {
-int  Host::Start() { return -1; } // (no server: every start fails)
-bool Host::Join(double) { return true; }
-void Serve(OwnedFd, const Settings&) {}
-} // namespace Picture::Upscale::Fsr31
-
 namespace {
 using Env = std::vector<std::pair<const char*, std::string>>;
 
@@ -107,7 +102,8 @@ Run::GameRun& NewRun(const Env& more) {
 	           {"KYTY_UPSCALER_RUNTIME_RESULTS", ""}};
 	env.insert(env.end(), more.begin(), more.end());
 	for (const auto& [name, value]: env) setenv(name, value.c_str(), 1), set.emplace_back(name);
-	PictureTests::FakeKfd::Install();
+	PictureTests::FakeKfd::Install(FakeBoard::kDrm);
+	FakeBoard::g_server.there = false;
 	g_sharpen = -1;
 	MemoryIs(kPlenty);
 	static auto& runs = *new std::vector<Run::GameRun*>; // (held, so that a leak checker finds nothing lost)
@@ -232,6 +228,73 @@ PICTURE_TEST(RunStartsWhileRecordLooks) {
 	over = true;
 	record.join();
 	CHECK(starts == 20 && none);
+}
+
+// ---- With an upscaler ----
+namespace {
+template <class Done>
+bool Soon(Done done, int ms = 8000) {
+	for (int i = 0; i < ms && !done(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	return done();
+}
+// A frame as its TAA shows it, all of it at the size the title renders at.
+Adapters::CapturedFrame TaaFrame() {
+	Adapters::CapturedFrame s;
+	constexpr Size          kRender {2560, 1440};
+	const auto              image = [&](unsigned role, uint32_t format) {
+        s.res[role] = {.t = Gpu::LinearTexture(0x4000000000ull + role * 0x10000000ull, kRender.w, kRender.h, format), .present = true};
+	};
+	image(Adapters::kColor, Gpu::kRgba16f);
+	image(Adapters::kDepth, Gpu::kR32f);
+	image(Adapters::kMotion, Gpu::kRg16f);
+	image(Adapters::kOutput, Gpu::kRgba16f);
+	s.stage      = 4;
+	s.n.render   = kRender;
+	s.n.output   = kRender;
+	s.n.frame_ms = 25;
+	s.n.jitter[0] = std::numeric_limits<float>::quiet_NaN(); // (no server gets such a number)
+	return s;
+}
+// The player chooses Kyty's FSR 3.1, and a frame asks for its start.
+void Starts(Run::GameRun& run) {
+	FakeBoard::g_server.there = true;
+	FakeBoard::g_server.frames.clear();
+	run.changes.Apply(Chosen(run, UpscalerKind::Fsr3));
+	run.frames.StartWorker();
+	CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = run.upscaler.Session().Now()}) == Adapters::Admission::Starts);
+}
+} // namespace
+
+// The server's first frame is a trial on the start's thread, in the sizes that the game's first one will have: it is upscaled at the last pass, though this title's
+// TAA writes at the render size. Meanwhile nothing runs. Then the game's first frame begins a history of its own.
+PICTURE_TEST(RunTriesTheUpscalerFirst) {
+	auto& run                       = NewRun({});
+	auto& session                   = run.upscaler.Session();
+	FakeBoard::g_server.holds_trial = true;
+	g_sharpen = 7;
+	Starts(run);
+	CHECK(Soon([] { return FakeBoard::g_server.Frames().size() == 1; }));
+	(void)run.upscaler.TakeHistoryBegins(); // (the choice has asked for one too)
+	CHECK(session.Now().phase == Upscale::Phase::Starting && run.upscaler.Images().region[Adapters::kColor].w == 0 && run.frames.StageFacts().upscaler_ahead);
+	FakeBoard::g_server.holds_trial = false;
+	CHECK(Soon([&] { return session.Running(); }) && !run.frames.StageFacts().upscaler_ahead && FakeBoard::g_images == 6);
+	CHECK(run.upscaler.TakeHistoryBegins());
+	const auto trial = FakeBoard::g_server.Frames().front();
+	CHECK(trial.id == 0 && trial.reset == 1 && trial.rw == 2560 && trial.rh == 1440 && trial.ow == 3840 && trial.oh == 2160);
+	CHECK(trial.frame_ms == 25 && trial.jitter[0] == 0 && trial.sharpen == 1 && trial.sharpness == 0.7f);
+	auto later = TaaFrame(); // a last pass's frame has the upscaler's own image for its output
+	later.res[Adapters::kOutput].t = Gpu::LinearTexture(0x5000000000ull, 3840, 2160, Gpu::kRgba16f);
+	Adapters::SetExtents(later);
+	const auto n = run.upscaler.NumbersOf(later);
+	CHECK(n.render == Size(2560, 1440) && n.output == Size(3840, 2160));
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Off; }) && FakeBoard::g_images == 0);
+
+	FakeBoard::g_server.trial_status = Upscale::Wire::kStatusNoRoom; // the network does not fit after all
+	Starts(run);
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && session.Now().no_room && FakeBoard::g_images == 0);
+	CHECK(FakeBoard::g_server.ended == FakeBoard::g_server.started);
+	FakeBoard::g_server.trial_status = 0;
 }
 
 // Everybody at once, for the thread checker: the menu, its tick on two threads, the translator, the end marks.

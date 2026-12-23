@@ -28,7 +28,7 @@ public:
 private:
 	bool Did(VkResult r, const char* what); // false: the log has it
 
-	// Within the time Kyty waits for an answer (HelperLink::kFrameMs, 0.5 s). The first frame of a context gets more there, and what takes long
+	// Within the time Kyty waits for an answer (HelperLink::kFrameMs, 0.5 s). A trial gets more there, and what takes long
 	// about it, FidelityFX's pipelines, is done before the job is submitted.
 	static constexpr uint64_t kWaitNs = 450'000'000;
 

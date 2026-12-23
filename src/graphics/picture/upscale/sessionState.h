@@ -10,7 +10,7 @@ enum class Network : uint8_t { None, Fsr4, Fsr4Full, Dlss, Fsr31 };
 
 enum class Phase : uint8_t {
 	Off,      // nothing runs, a start is allowed
-	Starting, // on the start's own thread: memory, process, connection, shared images
+	Starting, // on the start's own thread: memory, process, connection, shared images, and a trial, for which the network is built
 	Running,  // frames are let in, and in no other phase
 	Draining, // a stop is wanted: no frame is let in any more, those let in are still served, well or not
 	Stopping, // nobody reads the shared images any more: the process goes, and the memory with it
@@ -26,7 +26,6 @@ enum class Event : uint8_t {
 	// From the thread that works for one run; they carry its generation
 	StartDone,
 	StartFailed,
-	FrameOk, // a frame has come back
 	FrameFailed,
 	NoRoom,  // what fails, or has just failed, does so for lack of memory
 	Drained, // no frame is owed and nobody reads the shared images
@@ -37,7 +36,6 @@ struct Machine {
 	Phase    phase      = Phase::Off;
 	uint32_t generation = 0; // counts the starts: what a former run still reports is told apart by it
 	Network  network    = Network::None; // what the run (the last one, when none runs) was started for
-	bool     proven     = false; // a frame of this run has come back: before that it may still be building its network
 	bool     stop_asked = false; // during Starting only: the start is not interrupted, its end is a stop
 	// Failed: what failed. Draining and Stopping: whether a failure was why they began, and so whether they end in Failed or in Off.
 	FailedAt    failed  = FailedAt::None;
@@ -64,7 +62,6 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 	const auto end = [&m](FailedAt failed) {
 		m.phase      = failed == FailedAt::None ? Phase::Off : Phase::Failed;
 		m.failed     = failed;
-		m.proven     = false;
 		m.stop_asked = false;
 		return Act::None;
 	};
@@ -97,10 +94,6 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 		case Event::StartFailed: // (after a stop was asked for, it was the start of a choice that no longer holds: the new one has not been tried)
 			if (m.phase != Phase::Starting) return Act::Unexpected;
 			return end(m.stop_asked ? FailedAt::None : FailedAt::Start);
-		case Event::FrameOk:
-			if (m.phase != Phase::Running && m.phase != Phase::Draining) return Act::Unexpected;
-			m.proven = true;
-			return Act::None;
 		case Event::FrameFailed:
 			if (m.phase == Phase::Draining) return Act::None; // (this run is given up already, and the present choice is not to blame for its last frames)
 			if (m.phase != Phase::Running) return Act::Unexpected;
@@ -139,9 +132,9 @@ constexpr bool StopAhead(const Machine& m) {
 constexpr bool StopNeeded(const Machine& m, bool changed) {
 	return changed && m.phase != Phase::Off && m.phase != Phase::Failed;
 }
-// Whether a start (or a restart) is ahead or under way, so that frame generation leaves it its memory: until the first frame is back.
+// Whether a start (or a restart) is ahead or under way, so that frame generation leaves it its memory: until it runs, for then it has all it takes.
 constexpr bool Busy(const Machine& m, bool wanted) {
-	return wanted && m.failed == FailedAt::None && !(m.phase == Phase::Running && m.proven);
+	return wanted && m.failed == FailedAt::None && m.phase != Phase::Running;
 }
 // Whether the game's own upscaler does the work, and needs its memory back: not while another one of Kyty's is only on its way.
 constexpr bool GameUpscales(const Machine& m, bool wanted) {

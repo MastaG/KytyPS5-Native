@@ -148,7 +148,11 @@ void FrameWorker::Turn(std::chrono::milliseconds wait) {
 	}
 	hooks_.between_frames();
 	HelperLink* const link = session_.Link();
-	takes_prepared_.store(link != nullptr && link->TakesPrepared());
+	const bool        takes_prepared = link != nullptr && link->TakesPrepared();
+	if (!takes_prepared_.exchange(takes_prepared) && takes_prepared) {
+		LogJson("{\"event\":\"hlx_pipelining_ready\",\"prerecord\":%d,\"early_release\":%d,\"early_start\":%d}", pipelining_.prerecord ? 1 : 0,
+		        pipelining_.early_release ? 1 : 0, pipelining_.early_start && link->TakesFence() ? 1 : 0);
+	}
 	if (!work) return;
 	switch (work->kind) {
 		case Kind::InputsDone: Finish(work->id, true, link); break;
@@ -192,8 +196,8 @@ void FrameWorker::Complete(OwedFrame& frame) {
 
 // Has the server record the frame's commands while the GPU still renders up to its gate.
 void FrameWorker::Prerecord(uint64_t id, HelperLink& link) {
-	// Not before a frame has come back: the first builds the network. And one at a time.
-	if (link.HasPrepared() || !link.TakesPrepared() || !link.Proven() || hooks_.way() != Way::Upscale || session_.Now().failed != FailedAt::None) return;
+	// (one at a time)
+	if (link.HasPrepared() || !link.TakesPrepared() || hooks_.way() != Way::Upscale || session_.Now().failed != FailedAt::None) return;
 	std::shared_ptr<OwedFrame> frame;
 	{
 		std::lock_guard lock(owed_mutex_);
@@ -259,7 +263,9 @@ void FrameWorker::Serve(Owed& owed, HelperLink* link) {
 	const unsigned long long id    = frame.id;
 	Complete(frame);
 	FrameAnswer a {.end = FrameEnd::Send, .err = ENOTCONN};
-	if (link != nullptr) a = link->Render(frame.id, frame.numbers, [&](uint64_t noted) { OnNote(owed, noted, *link); });
+	if (link != nullptr) a = link->Render(frame.id, frame.numbers, [&](uint64_t noted) {
+		if (noted == frame.id) ReleaseEarly(owed);
+	});
 	const bool ok = a.end == FrameEnd::Ok;
 	if (ok && a.first) {
 		LogJson("{\"event\":\"hlx_first_frame\",\"invocation\":%llu,\"backend\":%d,\"ms\":%.0f}", id,
@@ -277,14 +283,6 @@ void FrameWorker::Serve(Owed& owed, HelperLink* link) {
 	if (owed.opened && !ok) early_.Failed(frame.id);
 	Open(owed, ok);
 	hooks_.served(frame, a);
-}
-
-void FrameWorker::OnNote(Owed& owed, uint64_t noted, const HelperLink& link) {
-	if (!takes_prepared_.exchange(true)) {
-		LogJson("{\"event\":\"hlx_pipelining_ready\",\"prerecord\":%d,\"early_release\":%d,\"early_start\":%d}", pipelining_.prerecord ? 1 : 0,
-		        pipelining_.early_release ? 1 : 0, pipelining_.early_start && link.TakesFence() ? 1 : 0);
-	}
-	if (noted == owed.frame->id) ReleaseEarly(owed);
 }
 
 // ---- The gate ----

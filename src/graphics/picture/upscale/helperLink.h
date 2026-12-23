@@ -13,7 +13,7 @@
 
 namespace Picture::Upscale {
 
-// Ways to put the server's work for a frame closer to the game's (wire.h). A server that knows them says so in a note at its first frame.
+// Ways to put the server's work for a frame closer to the game's (wire.h). A server that knows them says so in a note at each frame, the trial among them.
 struct Pipelining {
 	bool prerecord     = false; // the server records a frame while the GPU still renders it
 	bool early_start   = false; // and hands it to the GPU as soon as the game's own work is there, which it waits for
@@ -50,7 +50,7 @@ struct FrameAnswer {
 	float    gpu_ms_total = 0, gpu_ms = 0; // the whole job; the upscaler's own part
 	double   waited_ms = 0;
 	int      limit_ms  = 0;
-	bool     first     = false; // no frame had come back before it
+	bool     first     = false; // no frame of the game's had come back before it
 
 	[[nodiscard]] bool NoRoom() const { return end == FrameEnd::Refused && status == Wire::kStatusNoRoom; } // the server had too little memory
 };
@@ -61,14 +61,17 @@ Wire::WireFrame Encode(uint64_t id, const FrameNumbers& numbers, Network network
 // Made and laid out on the start's thread, the frame worker's from then on: one thread at a time.
 class HelperLink {
 public:
-	// The first frame builds the network and its pipelines: seconds, once. A later one that takes longer than this keeps the game's picture.
-	static constexpr int kFirstFrameMs = 15000, kFrameMs = 500;
+	// The trial builds the network and its pipelines: seconds, once. A frame that takes longer than this keeps the game's picture.
+	static constexpr int kTrialMs = 15000, kFrameMs = 500;
 
 	HelperLink(OwnedFd socket, Network network): socket_(std::move(socket)), network_(network) {} // the server ends when this closes the socket
 
 	LayoutAnswer Layout(const ImageLayout& layout, uint32_t create_flags, const Pipelining& asks, int limit_ms);
 
-	[[nodiscard]] bool Proven() const { return proven_; }        // a frame has come back
+	// A frame before the game's first, for the server to build what it needs while nothing waits for it. What the images hold is no matter: to a server it is a
+	// frame as any other, and its answer the same. Its history is worth nothing: the next frame has to reset it.
+	FrameAnswer Trial(const FrameNumbers& numbers);
+
 	[[nodiscard]] bool TakesPrepared() const { return noted_; }  // it sends notes, so it knows Prepare
 	[[nodiscard]] bool TakesFence() const { return fences_; }    // and StartOnFence. Either sent to a server that does not know it ends it.
 
@@ -87,15 +90,18 @@ public:
 	FrameAnswer Render(uint64_t id, const FrameNumbers& numbers, const std::function<void(uint64_t)>& on_note);
 
 private:
+	static constexpr uint64_t kTrialId = 0; // (the game's begin at 1)
+
 	bool Send(const void* message, size_t bytes);
 	bool SendGo(uint64_t id, bool cancel);
 	bool Submit(uint64_t id, const FrameNumbers& numbers);
+	FrameAnswer Ask(uint64_t id, const FrameNumbers& numbers, int limit_ms, const std::function<void(uint64_t)>& on_note);
 	void Receive(uint64_t id, double until, const std::function<void(uint64_t)>& on_note, FrameAnswer* answer);
 	void LimitReceive(double until); // of the next message; MonoSec()
 
 	OwnedFd  socket_;
 	Network  network_;
-	bool     proven_ = false, noted_ = false, fences_ = false;
+	bool     served_ = false, noted_ = false, fences_ = false;
 	uint64_t prepared_ = 0; // the frame the server holds recorded; 0: none
 	bool     started_  = false; // it has been submitted already, on its fence
 };

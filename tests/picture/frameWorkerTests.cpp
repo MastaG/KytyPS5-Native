@@ -18,6 +18,7 @@ constexpr std::chrono::milliseconds kNow {0};
 struct Desk {
 	Desk(const Pipelining& pipelining = {}): f(External(), pipelining), worker(f.session, f.page, Hooks(), pipelining, false) {
 		One() = this;
+		if (pipelining.prerecord || pipelining.early_start || pipelining.early_release) f.trial_note = pipelining.early_start ? 2 : 0;
 		CHECK(f.Start());
 		Notes::The().Take();
 	}
@@ -112,9 +113,9 @@ PICTURE_TEST(WorkerServes) {
 	                     "\"gpu_ms_total_mean\":3.500,\"gpu_ms_hlx_mean\":2.500,\"render\":[1280,720],\"output\":[0,0]}");
 	const auto sent = d.f.server->Take<Wire::WireFrame>();
 	CHECK(sent.id == 1 && sent.rw == 1280 && sent.sharpness == 0.5f && sent.backend == Wire::kBackendHlxFsr4);
-	CHECK(d.worker.ImagesUse() == ImageUse::None && d.f.session.Now().proven && d.f.session.LastUse() == g_now);
+	CHECK(d.worker.ImagesUse() == ImageUse::None && d.f.session.LastUse() == g_now);
 	d.Play(65); // the same slot, one round later
-	CHECK(Notes::The().Take() == "inputs 65, hlx_pipelining_ready, gate 65 picture, served 65 ok" && d.worker.GateWords()[1] == 65);
+	CHECK(Notes::The().Take() == "inputs 65, gate 65 picture, served 65 ok, hlx_pipelining_ready" && d.worker.GateWords()[1] == 65);
 }
 
 // However a frame ends, its gate opens, once, and says whether there is a picture.
@@ -507,7 +508,7 @@ PICTURE_TEST(WorkerReleasesEarly) {
 	d.f.server->Done(1);
 	d.worker.InputsDone(1, true);
 	d.Do();
-	CHECK(Notes::The().Take() == "inputs 1, hlx_pipelining_ready, ring waits, gate 1 picture, hlx_early_release, hlx_first_frame, hlx, served 1 ok");
+	CHECK(Notes::The().Take() == "hlx_pipelining_ready, inputs 1, ring waits, gate 1 picture, hlx_early_release, hlx_first_frame, hlx, served 1 ok");
 	(void)d.f.server->Take<Wire::WireFrame>();
 
 	// At the start of its job already, when the game's commands are submitted.
@@ -569,7 +570,7 @@ PICTURE_TEST(WorkerEarlyReleaseNotPossible) {
 	{
 		Desk d({.early_release = true});
 		first(d); // the kernel does not say what is to be waited for
-		CHECK(Notes::The().Take() == "inputs 1, hlx_pipelining_ready, hlx_early_release_off, hlx_first_frame, hlx, gate 1 picture, served 1 ok");
+		CHECK(Notes::The().Take() == "hlx_pipelining_ready, inputs 1, hlx_early_release_off, hlx_first_frame, hlx, gate 1 picture, served 1 ok");
 		d.fence = job.ends[0];
 		d.Play(2); // off for good
 		CHECK(Notes::The().Take() == "inputs 2, gate 2 picture, served 2 ok");
@@ -579,7 +580,7 @@ PICTURE_TEST(WorkerEarlyReleaseNotPossible) {
 		d.fence      = job.ends[0];
 		d.ring_waits = false;
 		first(d);
-		CHECK(Notes::The().Take() == "inputs 1, hlx_pipelining_ready, ring waits, hlx_early_release_off, hlx_first_frame, hlx, gate 1 picture, served 1 ok");
+		CHECK(Notes::The().Take() == "hlx_pipelining_ready, inputs 1, ring waits, hlx_early_release_off, hlx_first_frame, hlx, gate 1 picture, served 1 ok");
 	}
 	{
 		Desk d({.early_release = true});

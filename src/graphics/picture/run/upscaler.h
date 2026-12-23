@@ -28,6 +28,7 @@
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/ownPage.h"
 #include "graphics/picture/run/title.h"
+#include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/fsr31/host.h"
 #include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/helperProcess.h"
@@ -69,6 +70,9 @@ public:
 	[[nodiscard]] Adapters::Composite::LastPass LastPass() const { return last_pass_.load(); } // the colours are this one's; None: none ran yet
 	// The output of the game's PSSR context. Its own output image is smaller with "Upscale to" 1800p or 1440p, so packets are compared with this.
 	[[nodiscard]] Size                      PacketOutput() const { return {packet_output_w_.load(), packet_output_h_.load()}; }
+	// The numbers a server gets for this frame, whose extents are set (Adapters::SetExtents): in the sizes that are in the images.
+	[[nodiscard]] Upscale::FrameNumbers NumbersOf(const Adapters::CapturedFrame& s) const;
+	void     Sharpen(Upscale::FrameNumbers& n) const; // as the Sharpening row says for this game; "Game": as the game tells its own
 	uint64_t MarkUse(Upscale::Reader reader, uint64_t frame) { return images_.Mark(reader, frame); }
 
 	// KYTY_UPSCALER_FIT=1: the shared images, and with them every server's context, take the job's size instead of the largest a title of its kind
@@ -110,6 +114,7 @@ private:
 	void                               LogLayout(const Upscale::LayoutFacts& facts, const Upscale::Fit& fit, const Upscale::ImageLayout& layout);
 	bool                               MakeRoom(const Adapters::CapturedFrame& s);
 	bool                               SetUp(const Adapters::CapturedFrame& s);
+	[[nodiscard]] Upscale::FrameNumbers TrialOf(Adapters::CapturedFrame s, const Upscale::LayoutFacts& facts) const;
 	bool                               SetUpStaging(uint64_t bytes);
 
 	Title&          title_;

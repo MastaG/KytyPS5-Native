@@ -11,7 +11,7 @@
 namespace Picture::Upscale {
 namespace {
 // Usual is 0.4 s from the helper's start until it takes the connection. It answers the layout once its device and the images are made; the
-// network itself is built at the first frame.
+// network itself is built for the trial.
 constexpr double kConnectSec = 40.0;
 constexpr int    kLayoutMs   = 40000;
 // What a server gets to end by itself; and one that has closed the connection first, so is ending already, until its end is known.
@@ -66,7 +66,6 @@ void Session::RefuseForMemory() {
 }
 
 void Session::FrameOk() {
-	(void)Tell(Event::FrameOk);
 	served_.fetch_add(1);
 }
 
@@ -100,7 +99,7 @@ struct Session::Attempt {
 	double    began        = 0;
 	int64_t   helper_start = 0; // time() just before; 0: not started here
 	HelperEnd end;              // when the helper has ended before it took the connection
-	bool      hung_up = false;  // it took the connection and closed it before all was there
+	int       ends_ms = 0;      // what a server that took the connection gets to end by itself
 
 	void Failed(const char* why, int err) const {
 		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"%s\",\"errno\":%d,\"exited\":%d,\"exit_code\":%d,\"signal\":%d,\"ms\":%.0f}", why, err,
@@ -127,7 +126,7 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 	const double connected = MonoSec();
 	LayoutAnswer answer    = link_->Layout(plan.layout, flags, asks, kLayoutMs);
 	const double replied   = MonoSec();
-	a.hung_up              = answer.end == LayoutEnd::Send || answer.end == LayoutEnd::Receive || answer.end == LayoutEnd::Closed;
+	if (answer.end == LayoutEnd::Send || answer.end == LayoutEnd::Receive || answer.end == LayoutEnd::Closed) a.ends_ms = kEndingMs;
 	if (answer.NoRoom()) RefuseForMemory();
 	if (answer.end == LayoutEnd::Send) {
 		a.Failed(Name(answer.end), answer.err);
@@ -145,9 +144,29 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 	}
 	LogJson("{\"event\":\"hlx_connected\",\"process\":\"%s\",\"flags\":\"0x%x\",\"runs\":\"%s\",\"connect_ms\":%.0f,\"layout_ms\":%.0f,\"import_ms\":%.0f}",
 	        ProcessName(child_.pid).c_str(), flags, RunsName(answer.runs), Ms(a.began, connected), Ms(connected, replied), Ms(replied, MonoSec()));
+	if (!TryOut(plan.trial, a)) {
+		parts_.images.Drop();
+		return std::nullopt;
+	}
 	if (a.network == Network::Fsr4) parts_.tier.Started(a.helper_start, MonoSec()); // (the others have one shader set each)
 	NoteUse(); // (copies into the images can be on the GPU before the first frame is owed)
 	return images;
+}
+
+// The server builds its network for the first frame it gets. That was one of the game's, which stood still meanwhile: 0.2 to 0.4 s, up to 3.9 s in a busy system.
+bool Session::TryOut(const FrameNumbers& numbers, Attempt& a) {
+	const FrameAnswer t = link_->Trial(numbers);
+	if (t.end == FrameEnd::Ok) {
+		LogJson("{\"event\":\"hlx_trial\",\"backend\":%d,\"ms\":%.0f,\"gpu_ms\":%.1f,\"render\":[%u,%u],\"output\":[%u,%u]}", static_cast<int>(BackendOf(a.network)),
+		        t.waited_ms, static_cast<double>(t.gpu_ms), numbers.render.w, numbers.render.h, numbers.output.w, numbers.output.h);
+		return true;
+	}
+	LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"trial_%s\",\"errno\":%d,\"status\":%d,\"ms\":%.0f,\"limit_ms\":%d}", Name(t.end), t.err, t.status, t.waited_ms,
+	        t.limit_ms);
+	if (t.NoRoom()) RefuseForMemory();
+	// One that is late gets the time to finish what it builds: HLX FSR 4 leaves out for good the shader set at which it was once killed (hlxSkipNote.h).
+	a.ends_ms = t.end == FrameEnd::Timeout ? static_cast<int>(kEndSec * 1e3) : kEndingMs;
+	return false;
 }
 
 // A connection to a server of this network, started here unless somebody else's is to be used. Empty: the log says why not.
@@ -172,11 +191,11 @@ OwnedFd Session::Reach(Attempt& a) {
 	return socket;
 }
 
-// Leaves nothing of a start that failed; of the images there is nothing (SharedImages::Import).
+// Leaves nothing of a start that failed; of the images there is nothing (SharedImages::Import, or TryConnect).
 void Session::Abandon(const Attempt& a) {
 	link_.reset();
 	if (a.network == Network::Fsr31) (void)parts_.fsr31_join(kEndSec);
-	NoteEnd(StopHelper(&child_, a.hung_up ? kEndingMs : 0), true);
+	NoteEnd(StopHelper(&child_, a.ends_ms), true);
 }
 
 // Keeps how the helper has ended: always when something had failed, else only when it did not end in order (exit code 0). When it was the kernel,
