@@ -47,8 +47,19 @@ Device g;
 struct SharedTimeline {
 	std::atomic<uint64_t> value {0}, awaited {0};
 	std::atomic<bool>     looked_at {false};
+	std::mutex            mutex;  // of a signal
+	std::vector<uint64_t> behind; // what submissions signal that come after one that waits
 };
 SharedTimeline g_timeline;
+
+void NewTimeline() {
+	std::lock_guard lock(g_timeline.mutex);
+	g_timeline.value = g_timeline.awaited = 0;
+	g_timeline.behind.clear();
+}
+void Reach(uint64_t value) {
+	CHECK(value > g_timeline.value.exchange(value)); // a timeline only goes up
+}
 
 template <class T>
 uint64_t Id(T handle) {
@@ -219,7 +230,7 @@ VkResult QueueWaitIdle(VkQueue) {
 
 // ---- The shared timeline
 VkResult CreateSemaphore(VkDevice, const VkSemaphoreCreateInfo*, const VkAllocationCallbacks*, VkSemaphore* out) {
-	g_timeline.value = g_timeline.awaited = 0;
+	NewTimeline();
 	return Make("Semaphore", out);
 }
 void DestroySemaphore(VkDevice, VkSemaphore handle, const VkAllocationCallbacks*) {
@@ -367,7 +378,7 @@ PFN_vkVoidFunction GetDeviceProcAddr(VkDevice, const char* name) {
 void Restart(long fail_at) {
 	g         = {};
 	g.fail_at = fail_at;
-	g_timeline.value = g_timeline.awaited = 0;
+	NewTimeline();
 	g_timeline.looked_at                  = false;
 }
 void FailAt(long call) {
@@ -432,7 +443,15 @@ int Fills() {
 }
 
 void Signal(uint64_t value) {
-	CHECK(value > g_timeline.value.exchange(value)); // a timeline only goes up
+	std::lock_guard lock(g_timeline.mutex);
+	Reach(value);
+	if (!AllSignalled()) return;
+	for (const uint64_t next: std::exchange(g_timeline.behind, {})) Reach(next);
+}
+void SignalInOrder(uint64_t value) {
+	std::lock_guard lock(g_timeline.mutex);
+	if (AllSignalled()) return Reach(value);
+	g_timeline.behind.push_back(value);
 }
 void Await(uint64_t value) {
 	g_timeline.awaited = value;

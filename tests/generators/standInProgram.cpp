@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <future>
@@ -29,6 +30,7 @@ Behaviour         g_behaviour;
 int               g_end_fd = -1; // an eventfd: End was called
 std::thread       g_thread;
 bool              g_killed = false;
+std::atomic<uint64_t> g_on_gpu {0}; // the value of the frame of `slow_at`
 std::future<bool> g_ended; // its value: whether Kyty waited for a slow one
 
 class Program {
@@ -124,9 +126,11 @@ private:
 		// The input's value was signalled with its submission; a generated frame has the next one.
 		const uint64_t made = request.count != 0 && m_requests != g_behaviour.promises_at ? m_value + 1 : 0;
 		m_value += request.count != 0 ? 2 : 1;
-		if (made != 0 && !g_behaviour.before_signal) FakeVulkan::Signal(made);
+		const bool slow = m_requests == g_behaviour.slow_at;
+		if (slow) g_on_gpu = made;
+		if (made != 0 && !slow && !g_behaviour.before_signal) FakeVulkan::Signal(made);
 		Answer(m_context, {});
-		if (made == 0 || !g_behaviour.before_signal) return;
+		if (made == 0 || slow || !g_behaviour.before_signal) return;
 		g_behaviour.before_signal(m_requests);
 		FakeVulkan::Signal(made);
 	}
@@ -155,6 +159,10 @@ void Prepare(Behaviour behaviour) {
 	if (g_end_fd < 0) g_end_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
 	uint64_t old = 0;
 	(void)!read(g_end_fd, &old, sizeof(old));
+}
+
+void Work() {
+	FakeVulkan::Signal(g_on_gpu);
 }
 
 void End() {

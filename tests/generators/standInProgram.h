@@ -21,9 +21,11 @@ struct Behaviour {
 	std::function<void(int request, bool prime)> before_answer; // it is busy with this before it answers a request; prime: for no frame
 	int promises_at = 0; // it answers the request of this number, and its frame never comes
 	std::function<void(int request)> before_signal; // ... and, once it has answered, with this before the frame is there
+	int slow_at = 0; // it answers the request of this number, and its GPU is done with that frame only at Work; it itself goes on
 };
 void Prepare(Behaviour behaviour);
 
+void Work();   // its GPU finishes the frame of `slow_at`
 void End();    // it ends by itself, now
 bool Ended();  // waits for its end, at most 5 s
 bool Waited(); // Kyty waited for a slow one to close

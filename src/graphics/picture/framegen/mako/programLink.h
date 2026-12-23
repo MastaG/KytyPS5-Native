@@ -29,7 +29,8 @@ public:
 
 	[[nodiscard]] bool Ready() const { return m_ready.load(std::memory_order_acquire) && !Failed(); }
 	[[nodiscard]] bool Failed() const { return m_failed.load(); }
-	// The program refuses, has ended or is hung: no presenter submission may wait for it any longer. Any thread; the first one is told.
+	// The program refuses, is too slow, has ended or is hung: it is asked for nothing more. Any thread; the first one is told. What it has promised is still
+	// its to make, and PRESENT's queue may be waiting for it: only the watch over the program lets that go (Gone).
 	void Fail(const std::string& why);
 
 	// ---- PRESENT. Each hands it to the stage's thread; `last_tick`: PRESENT's last submission that uses it.
@@ -60,6 +61,7 @@ private:
 	bool StepAwait(const std::optional<uint64_t>& frame, bool* answered);
 	bool StepEnd(uint64_t last_tick);
 
+	void        Gone(const std::string& why); // the watch's thread: it has ended, or is stuck. Nothing may wait for it any longer
 	std::string Prepare(); // empty: what the program needs of Kyty is there; else what is not
 	const char* MakeContext(vk::Extent2D extent, Protocol::Encoding encoding); // null: made, and the program asked to open it
 	bool        IsOver(const std::string& why); // an errand that failed
@@ -76,7 +78,6 @@ private:
 	std::atomic<bool> m_leaving {false}; // PRESENT has let go of it: what is under way is not worth going on with
 
 	VulkanFunctions            m_vk;
-	HostProcess                m_host {m_settings};
 	CopyPass                   m_copy {m_vk, m_device, m_graphics.queue_family};
 	Channel                    m_context; // one at a time, made anew only when the frames' size or encoding changes
 	std::array<SharedImage, 3> m_images;
@@ -88,6 +89,8 @@ private:
 	bool                m_prepared = false, m_closing = false; // how far the steps are
 	HostProcess::GpuIds m_gpu {};
 	double              m_until = 0; // for the program's answer
+
+	HostProcess m_host {m_settings}; // the last: its watch uses what is above, and ends with it
 };
 
 } // namespace Picture::FrameGen::Mako

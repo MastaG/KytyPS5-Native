@@ -19,6 +19,10 @@ ProgramLink::ProgramLink(Libs::Graphics::GraphicContext& graphics, Libs::Graphic
 void ProgramLink::Fail(const std::string& why) {
 	if (m_failed.exchange(true)) return;
 	std::fprintf(stderr, "[MAKO FG] off: %s\n", why.c_str());
+}
+// Not in Fail: a program that is alive signals its values itself, later, and a timeline takes no value twice.
+void ProgramLink::Gone(const std::string& why) {
+	Fail(why);
 	m_timeline.Release();
 }
 
@@ -85,9 +89,9 @@ bool ProgramLink::StepStart() {
 	if (progress == Progress::Later) return false;
 	if (progress == Progress::Failed) return IsOver(why);
 	// (PRESENT's queue stands still behind a frame that the program has promised and does not make: 3 s, and up to one look more.)
-	m_host.Watch([this] { Fail("mako-fg-host ended"); },
+	m_host.Watch([this] { Gone("mako-fg-host ended"); },
 	             [this] {
-		             if (m_timeline.Stuck(static_cast<int>(kReplySeconds * 1000) / kWatchMs)) Fail("mako-fg-host did not finish a frame");
+		             if (m_timeline.Stuck(static_cast<int>(kReplySeconds * 1000) / kWatchMs)) Gone("mako-fg-host did not finish a frame");
 	             });
 	std::fprintf(stderr, "MAKO FG: program %s (%s), %s, GPU %d, motion period %d\n", m_settings.host.c_str(),
 	             m_settings.host_named ? "KYTY_MAKO_FG_HOST" : "the downloaded one", m_host.Label().c_str(), m_host.Gpu(), m_settings.motion_period);
@@ -149,8 +153,8 @@ bool ProgramLink::StepAwait(const std::optional<uint64_t>& frame, bool* answered
 	return in_time ? false : IsOver("mako-fg-host did not finish a frame");
 }
 
-// The program closes its end once the context's GPU work has finished; of one that has failed nothing is expected. Then the images go, when
-// PRESENT's own work with them has finished too, which waits for no program any more.
+// The program closes its end once the context's GPU work has finished; for one that has failed nobody waits. Then the images go, when PRESENT's own
+// work with them has finished too: that may wait for a last frame of the program's, or until the watch gives it up.
 bool ProgramLink::StepClose(uint64_t last_tick) {
 	if (m_context.IsOpen()) {
 		if (!std::exchange(m_closing, true)) {

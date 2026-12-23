@@ -174,8 +174,7 @@ Mako::FrameRef MakoWorld::Frame() {
 // The GPU is done with it at once, but for what it, or one before it in the queue, waits for.
 void MakoWorld::Submit(const Libs::Graphics::SubmitInfo& submit) {
 	for (uint32_t i = 0; i < submit.num_wait_semaphores; i++) FakeVulkan::Await(submit.wait_ticks[i]);
-	if (submit.num_signal_semaphores != 0) AllSignalled();
-	for (uint32_t i = 0; i < submit.num_signal_semaphores; i++) FakeVulkan::Signal(submit.signal_ticks[i]);
+	for (uint32_t i = 0; i < submit.num_signal_semaphores; i++) FakeVulkan::SignalInOrder(submit.signal_ticks[i]);
 	m_generator->Submitted(++g_books.tick);
 }
 

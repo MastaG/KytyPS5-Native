@@ -391,6 +391,36 @@ PICTURE_TEST(MakoProgramCrawls) {
 	CHECK(!twice_and_not_again.failed && twice_and_not_again.late > 3 && twice_and_not_again.made > 1);
 }
 
+// It is given up while its GPU still makes the frame that PRESENT's queue waits for. That frame is the program's to signal: done in its place, the queue
+// would read a picture that is half made, and the timeline would be signalled twice with one value. Only of one that ends then, or hangs, no more is hoped.
+PICTURE_TEST(MakoProgramGivenUpAtWork) {
+	enum class Then { Works, Ends, Hangs };
+	const struct {
+		bool refuses; // the next one at once; else its answers get slow
+		Then then;
+	} cases[] = {{false, Then::Works}, {true, Then::Works}, {false, Then::Ends}, {true, Then::Ends}, {true, Then::Hangs}};
+	for (const auto& c: cases) {
+		StandInProgram::Behaviour how {.slow_at = 2};
+		if (c.refuses) how.refuse_at = 3;
+		how.before_answer = [](int n, bool) { std::this_thread::sleep_for(std::chrono::milliseconds(n > 2 ? 200 : 0)); };
+		StandInProgram::Prepare(std::move(how));
+		MakoWorld w(MakoWorld::OwnProgram {});
+		CHECK(!w.Fixed() && w.Fixed());
+		w.Pause(); // (a history's first input: what is late for it promises no frame that would be waited for between)
+		for (int i = 0; i < 3 && !w.Get().Failed(); i++) CHECK(!w.Fixed());
+		CHECK(w.Get().Failed() && !FakeVulkan::AllSignalled());
+		AtOnce([&] { w.Leave(); });
+		w.Turns(700); // (longer than from one look of the watch to the next)
+		CHECK(!FakeVulkan::AllSignalled() && !w.Settled() && FakeVulkan::Living("Image") == 3); // the queue has yet to read the frame
+		if (c.then == Then::Works) StandInProgram::Work();
+		if (c.then == Then::Ends) StandInProgram::End();
+		Until([] { return FakeVulkan::AllSignalled(); });
+		w.Settle();
+		CHECK(FakeVulkan::Living() == 0 && StandInProgram::Ended());
+		CheckRules();
+	}
+}
+
 PICTURE_TEST(MakoProgramOnItsThreads) { // PRESENT, and the stage's thread with the errands. For the thread checker
 	StandInProgram::Prepare({});
 	MakoWorld w(MakoWorld::OwnProgram {});

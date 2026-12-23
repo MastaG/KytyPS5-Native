@@ -5,8 +5,8 @@
 //   3. a second submission waits for v + 1 and copies the output into a presenter frame, shown at the flip's vblank;
 //      the real frame follows at the next one (as FSR 3's 2x, presentation/window/frameGenFixed.cpp).
 // The program is started, given a context for the frames' size and ended by the stage's thread (programLink.h); meanwhile the game's frames are
-// shown alone. So they are when an answer to 2. takes longer than PRESENT waits for one. If it ends or stops answering, the timeline is signalled
-// from here, so that no presenter submission waits for it, and frame generation stays off.
+// shown alone. So they are when an answer to 2. takes longer than PRESENT waits for one. If it refuses, is late too often, ends or hangs, frame
+// generation stays off. Only when it has ended or hangs is the timeline signalled from here, so that no presenter submission waits for ever.
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/picture/base/base.h"
