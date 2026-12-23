@@ -96,9 +96,13 @@ struct ImageSettings {
 	unsigned env_set  = 0; // the rows the env file sets (EnvSetRows): greyed, it wins
 };
 
+// The display, and what the title has asked of it so far: both change during play.
 struct DisplayState {
 	bool hdr        = false;
-	int  refresh_hz = 0; // 0: not known (the status line names the cap in words)
+	int  refresh_hz = 0;     // the rate the title has: 60, 120 in its 120 Hz mode, or one set by hand; 0: not known
+	int  own_cap    = -1;    // the cap the title set itself, as ImageSettings::fps_cap; -1: none so far
+	// At a fixed refresh rate and with KYTY_FRAMEGEN_PACE=0 frame generation at 2x lets the game's next frame wait for the one it shows.
+	bool game_waits = false;
 };
 
 // What the game leaves for Kyty's additions. Not a number of the game: it changes with the scene, the settings and the system beside it, so it has

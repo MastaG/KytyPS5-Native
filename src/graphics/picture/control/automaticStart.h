@@ -23,8 +23,8 @@ public:
 	[[nodiscard]] bool          FrameGenWhenSlow() const { return when_slow_.load(); }
 
 	// Waits on the calling thread for as long as it takes: the frame rate once it is low, nothing when the player has chosen meanwhile. `frames`:
-	// goes up by one with each frame of the game. A generator at the fixed cadence makes the game run at half the refresh rate, so one that
-	// keeps up by itself is left alone.
+	// goes up by one with each frame of the game. One that keeps up by itself is left alone: for its pictures the display has no refresh (and with
+	// KYTY_FRAMEGEN_PACE=0 it would be held to half the refresh rate).
 	struct Time {
 		double (*now)()          = nullptr; // in seconds
 		void (*sleep)(int seconds) = nullptr;

@@ -37,7 +37,7 @@ Switches are environment variables (env file `~/.config/KytyPS5-Native/env/<titl
 | Event flags wake only the waiters a set releases, in order, each one's clear mode applied before the next (Kim Hagen) | `KYTY_EVENT_FLAG_WAKE_ALL=1` restores wake-all | on |
 | Guest waits sleep until signalled instead of waking every 10 ms | `KYTY_GUEST_WAIT_SLICE_US=10000` restores slices | on |
 | Guest signals arrive only as host signals; exiting threads stop taking them before their TLS is freed (from nmzik's signal-poll work) | - | on |
-| `KYTY_FLIP_RATE=0\|1\|2` overrides the flip rate a title asks for (Kim Hagen) | `KYTY_FLIP_RATE` | title's own (the open-world title defaults to 1; HOME menu "Flip rate cap" toggles it live) |
+| `KYTY_FLIP_RATE=0\|1\|2` overrides the flip rate a title asks for (Kim Hagen) | `KYTY_FLIP_RATE` | title's own (the open-world title defaults to 1; HOME menu "Frame rate cap" sets it live) |
 
 ## Upscaling, frame generation, HDR
 

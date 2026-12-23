@@ -238,7 +238,7 @@ bool SetByEnv(const Ask& a, RowKey k) {
 void OpenRows(const Ask& a, Plan& p) {
 	const auto& caps     = a.caps;
 	const auto& s        = a.want;
-	const bool  fixed_2x = s.framegen == FrameGenMode::Fsr3 || s.framegen == FrameGenMode::Mako; // (what the two rows of the pacing are for)
+	const bool  fixed_2x = IsDouble(s.framegen); // (what the two rows of the pacing are for)
 	const struct {
 		RowKey row;
 		bool   visible;

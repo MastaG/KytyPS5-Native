@@ -738,11 +738,11 @@ function SettingsTab(props: {
   return (
     <DialogControlsSection>
       <DropdownItem
-        label="Refresh rate"
+        label="Screen refresh rate"
         description={
-          "The rate Kyty gives this game and paces its frames on. The global setting follows the screen unless it " +
-          "is set to a rate. 120 Hz reaches the game only if the game supports the PS5's 120 Hz mode; otherwise " +
-          "it runs at 60. Applies from the game's next start"
+          "What this game believes your screen can do. At 120 Hz it can offer its 40 or 120 fps modes, if it has any; " +
+          "otherwise it stays at 60. 90 Hz is not a PS5 rate, and the game may run too fast with it. " +
+          "Leave it on Global setting unless the game misbehaves. Applies from the next game start."
         }
         rgOptions={VBLANK_RATES.map(([data, label]) => ({ data, label }))}
         selectedOption={game.vblank}

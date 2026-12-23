@@ -5,7 +5,9 @@
 #include "graphics/presentation/menuUserName.h"
 
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/picture/control/cadenceSwitches.h"
 #include "graphics/picture/control/fallbackStore.h"
+#include "graphics/picture/control/frameRateCap.h"
 #include "graphics/picture/control/imageOptions.h"
 #include "graphics/picture/control/imageOptionsCatalog.h"
 #include "graphics/picture/control/menuFile.h"
@@ -36,6 +38,7 @@
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/videoOut.h"
+#include "graphics/presentation/vrr.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/control/makoVariant.h"
 #include "common/emulatorConfig.h"
@@ -826,6 +829,13 @@ bool FrameGenRowOn(const NextStart& n, int i) {
 	const char* e = FrameGenStart(i);
 	return e == nullptr || e[0] == '\0' || e[0] == '1';
 }
+// The Frame rate cap is said in frames a second of the rate the title has now, so this is read for every picture of the menu.
+IP::DisplayState DisplayNow() {
+	return {.hdr        = PresentationHdr(), // (the presenter's swapchain: HDR10 or SDR; G38)
+	        .refresh_hz = static_cast<int>(VideoOut::VideoOutVblankHz()),
+	        .own_cap    = VideoOut::VideoOutTitleFlipRate(),
+	        .game_waits = !VideoOut::Vrr::Active() && !Picture::Control::ReadPaceSettings().On()};
+}
 struct V2Image {
 	IP::TitleCaps     caps;
 	IP::ImageSettings now, want; // the rows without the staged choices (a next-start line as chosen), and with them
@@ -902,8 +912,7 @@ V2Image V2ImageNow(bool staged = true) {
 	c.preset_rows         = v.backend == RrBackend::None && RenderChoices().size() > 1; // (the preset patches: G15)
 	c.ps5_h               = v.ps5_h;
 	c.output_h            = v.output_h > 0 ? v.output_h : 2160;
-	im.disp.hdr           = PresentationHdr(); // (the presenter's swapchain: HDR10 or SDR; G38)
-	im.disp.refresh_hz    = static_cast<int>(VideoOut::VideoOutVblankHz()); // (the title's vblank rate: "cap 30"; G22)
+	im.disp               = DisplayNow();
 	auto& n               = im.now;
 	n.env_set             = IP::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")); // (greyed: pinned in the env file, KYTYPS5_PIN; G21)
 	// A row the env file sets shows the env file's value (G62); the menu file's line stays as it is.
@@ -1046,8 +1055,10 @@ std::string UpscalingNote(UpscalingItem item) {
 		       "and glints also calms sparkles. Kept for the next start.";
 	}
 	if (item == UpItemFlipRate) {
-		return "On: each game frame stays on screen for 2 (or 3) refreshes, at most 30 (20) frames a second at 60 Hz. Changes "
-		       "now; kept for the next start.";
+		IP::ImageSettings s;
+		s.fps_cap  = VideoOut::VideoOutFlipRateOverride();
+		s.framegen = NativeUpscaler::FrameGen();
+		return IP::CapDescription(s, DisplayNow()) + " Changes now; kept for the next start.";
 	}
 	if (item == UpItemHlxBackend) {
 		const char* v = std::getenv("KYTY_MENU_HLX_VULKAN");
@@ -1711,7 +1722,7 @@ void V2StepImage(IP::RowKey k, int step) {
 		case IP::RowKey::Sharpen: SetSharpen(std::clamp(Sharpen() + (step < 0 ? -1 : 1), -1, 10)); break;
 		case IP::RowKey::Despeckle: SetDespeckle(cyc(Despeckle(), 3)); break;
 		case IP::RowKey::FpsCap: {
-			const int to      = cyc(im.now.fps_cap + 1, 4) - 1; // the game's, every refresh, every 2nd, every 3rd
+			const int to      = cyc(im.now.fps_cap + 1, 4) - 1;
 			g_flip_rate_title = to < 0;
 			VideoOut::VideoOutSetFlipRateOverride(to);
 			break;
@@ -2728,7 +2739,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	const auto cat_row = [&](RowKey k, int sel) {
 		V2Row r;
 		r.label         = IP::RowLabel(k);
-		r.value         = IP::OptionLabel(k, sel);
+		r.value         = k == RowKey::FpsCap ? IP::CapLabel(im.now.fps_cap, im.disp) : IP::OptionLabel(k, sel);
 		r.step          = [k](int d) { V2StepImage(k, d); };
 		const auto& row = im.plan.Row(k);
 		V2Sides(r, sel, IP::OptionCount(k));
@@ -2745,7 +2756,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		} else if (!o.note.empty()) {
 			r.desc = IP::ReasonText(o.note) + ". "; // (usable, marked: untested)
 		}
-		std::string       text = IP::OptionDescription(k, sel);
+		std::string       text = k == RowKey::FpsCap ? IP::CapDescription(im.now, im.disp) : IP::OptionDescription(k, sel);
 		const std::string cost = IP::CostText(k, IP::OptionValue(k, sel), im.caps.title_id, im.plan.output_h, cost_mib(k, sel), im.run.hlx_vulkan);
 		if (text.empty()) text = IP::RowDescription(k); // (Sharpening's steps have none of their own)
 		// (frame generation's texts end with a licence line, the only part that may be cut off)
@@ -5646,16 +5657,8 @@ void DrawGameMenu(vk::Extent2D extent) {
             const std::string fg = staged.fg ? std::string("< ") + FrameGenName(staged.framegen) + " > *"
                                              : std::string("< ") + FrameGenName(FrameGen()) + " >";
             row(UpItemFrameGen, "Frame generation", fg.c_str());
-            const int         flip  = VideoOut::VideoOutFlipRateOverride();
-            const int         own   = VideoOut::VideoOutTitleFlipRate();
-            const std::string flips = flip < 0   ? std::string("< The game's own") +
-                                                     (own == 0   ? " (every vblank) >" :
-                                                      own == 1   ? " (every 2nd vblank) >" :
-                                                      own == 2   ? " (every 3rd vblank) >" : " >") :
-                                      flip == 0 ? std::string("< Off (every vblank) >") :
-                                      flip == 1 ? std::string("< On (every 2nd vblank) >") :
-                                                  std::string("< On (every 3rd vblank) >");
-            row(UpItemFlipRate, "Flip rate cap", flips.c_str());
+            const std::string cap = "< " + IP::CapLabel(VideoOut::VideoOutFlipRateOverride(), DisplayNow()) + " >";
+            row(UpItemFlipRate, IP::RowLabel(IP::RowKey::FpsCap), cap.c_str());
             resolution_rows();
             ImGui::Separator();
             ImGui::PushFont(nullptr, 16.0f * scale);
@@ -5678,13 +5681,13 @@ void DrawGameMenu(vk::Extent2D extent) {
             if (const std::string fg_status = FrameGenStatus(); !fg_status.empty()) {
                 ImGui::TextWrapped("%s", fg_status.c_str());
             } else if (FrameGen() == FrameGenMode::Fsr3) {
-                ImGui::TextWrapped("Frame generation: one interpolated frame between real frames (FSR 3.1.4 FG); the game runs at half the refresh rate.");
+                ImGui::TextWrapped("Frame generation: one computed frame between two real ones (FSR 3.1.4 FG).");
             } else if (FrameGen() == FrameGenMode::Fsr3Dynamic) {
-                ImGui::TextWrapped("Frame generation: interpolated frames (FSR 3.1.4 FG) only for the refreshes the game misses; none at 60 FPS.");
+                ImGui::TextWrapped("Frame generation: computed frames (FSR 3.1.4 FG) only while the game is below 60 fps.");
             } else if (FrameGen() == FrameGenMode::MakoDynamic) {
-                ImGui::TextWrapped("Frame generation: interpolated frames (MAKO FG by Eugenio Segala) only for the refreshes the game misses; none at 60 FPS.");
+                ImGui::TextWrapped("Frame generation: computed frames (MAKO FG by Eugenio Segala) only while the game is below 60 fps.");
             } else if (FrameGen() == FrameGenMode::Mako) {
-                ImGui::TextWrapped("Frame generation: one interpolated frame between real frames (MAKO FG by Eugenio Segala, its own program); the game runs at half the refresh rate.");
+                ImGui::TextWrapped("Frame generation: one computed frame between two real ones (MAKO FG by Eugenio Segala, its own program).");
             }
             if (level > 15) {
                 ImGui::TextWrapped("Below 1920 x 1080 (the game's lowest built-in level) is experimental.");

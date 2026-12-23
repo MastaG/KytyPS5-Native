@@ -108,10 +108,10 @@ inline constexpr Option kOptions_output[] = {
     {"game", "", "4K", "The full 4K picture: the largest and the slowest."},
 };
 inline constexpr Option kOptions_fps_cap[] = {
-    {"game", "title", "Game", "The rate the game asks for."},
-    {"1x", "0", "Every refresh", "A new frame at every refresh."},
-    {"2x", "1", "Every 2nd refresh", "At most half the refresh rate (30 at 60 Hz)."},
-    {"3x", "2", "Every 3rd refresh", "At most a third of the refresh rate (20 at 60 Hz)."},
+    {"game", "title", "Game's own", "The limit the game sets itself."},
+    {"1x", "0", "60 fps (120 in 120 Hz mode)", ""},
+    {"2x", "1", "30 fps (60 in 120 Hz mode)", ""},
+    {"3x", "2", "20 fps (40 in 120 Hz mode)", ""},
 };
 inline constexpr Option kOptions_hlx_backend[] = {
     {"d3d12", "d3d12", "D3D12 (default, faster)", "The faster one."},
@@ -152,7 +152,7 @@ inline constexpr Row kRows[] = {
     {"despeckle", "Despeckle", nullptr, "graphics", "KYTY_HLX_DESPECKLE", "Removes black specks and sparkle, mostly on water.", kOptions_despeckle, 3},
     {"framegen", "Frame generation", nullptr, "graphics", "KYTY_FRAMEGEN", "Adds computed frames between the game's own, for smoother motion.", kOptions_framegen, 5},
     {"output", "Upscale to", nullptr, "graphics", "KYTY_UPSCALE_OUTPUT", "The size the upscaler makes. Smaller is faster and uses less memory; it is then enlarged to fit the screen.", kOptions_output, 4},
-    {"fps_cap", "Frame rate cap", nullptr, "display", "KYTY_FLIP_RATE", "How often the game may show a new frame. A game whose timing follows its frames can run too fast without its own cap.", kOptions_fps_cap, 4},
+    {"fps_cap", "Frame rate cap", nullptr, "display", "KYTY_FLIP_RATE", "The most frames per second the game may show. If a game's speed depends on its frame rate, it can run too fast above its own limit.", kOptions_fps_cap, 4},
     {"hlx_backend", "HLX DLSS backend", nullptr, "advanced", "KYTY_HLX_BACKEND", "How HLX DLSS runs.", kOptions_hlx_backend, 2},
     {"fit", "Upscaler memory fit", nullptr, "advanced", "KYTY_UPSCALER_FIT", "How much memory the upscaler takes.", kOptions_fit, 2},
     {"mako_variant", "MAKO FG variant", nullptr, "advanced", "KYTY_MAKO_FG_VARIANT", "How MAKO FG (by Eugenio Segala) finds the motion between two frames.", kOptions_mako_variant, 3},

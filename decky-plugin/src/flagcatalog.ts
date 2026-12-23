@@ -200,13 +200,13 @@ export const FLAG_TABS: FlagTab[] = [
         flags: [
           f("KYTY_FLIP_AHEAD", "Flip ahead", "Off", "A flip's copy is queued right behind its frame. Effect not measured"),
           {
-            ...f("KYTY_VBLANK_FOLLOW", "Vblank follows the screen", "On", "Without VRR: the game's vblanks keep step with the screen's, 59.94 a second on a TV that has 59.94, as on the console. Off: a timer of its own at 60.00, which repeats or drops a frame every 16 seconds on such a TV. With VRR this does nothing", [
+            ...f("KYTY_VBLANK_FOLLOW", "Vblank follows the screen", "On", "No frame is repeated or dropped every 16 seconds on a TV of 59.94 Hz. Without VRR, the game's vblanks keep step with the screen's, as on the console; Off: a timer of Kyty's own, 60.00 a second", [
               ["0", "Off"],
             ]),
             needs: "vblank_follow",
           },
-          f("KYTY_VBLANK_LEAD_MS", "Vblank lead (ms)", "6", "Without VRR: how long before the screen's own vblank the game's comes. A frame has to be drawn and taken by Steam's compositor in that time, or it is on screen one refresh later. 0: the game's vblanks do not follow the screen", nums("0", "2", "4", "9", "12")),
-          f("KYTY_VBLANK_HIGH_RATE", "120 Hz for every game", "Only games that ask", "A refresh rate of 119 Hz or more set by hand (Refresh rate) reaches every game, as before (with the display's own rate it does nothing); by default only a game that asks for the PS5's 120 Hz mode gets it, the rest 60", [
+          f("KYTY_VBLANK_LEAD_MS", "Vblank lead (ms)", "6", "Fewer frames reach the screen a moment late, so motion is more even. Without VRR, the game's vblank comes this many ms ahead of the screen's own; 0: at no fixed distance, as with Vblank follows the screen off", nums("0", "2", "4", "9", "12")),
+          f("KYTY_VBLANK_HIGH_RATE", "120 Hz for every game", "Only games that ask", "Games without a 120 Hz mode can reach 120 fps too, but some then run at twice their speed. Only with Screen refresh rate set to 120 Hz by hand, not on Screen; by default only a game that asks for the PS5's 120 Hz mode gets 120, the rest 60", [
             ["always", "Every game"],
           ]),
           f("KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC", "Explicit sync on display buffers", "Off", "Buffers the presenter imports skip the kernel's implicit fences. Ignored with flip ahead; risk of a torn or stale image. Not measured"),
@@ -238,7 +238,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "present_import_gtt",
           },
           {
-            ...f("KYTY_VRR_ANCHOR", "VRR: count vblanks from their due time", "Off", "With VRR in use the next vblank and flip are counted from when they were due, not from when Kyty's vblank thread woke (about 50 us late each time), so 60 Hz is 60 and not 59.8 (16.720 -> 16.667 ms a frame measured). Log only: the lateness every 600 vblanks, timing unchanged. No effect without VRR", [
+            ...f("KYTY_VRR_ANCHOR", "VRR: count vblanks from their due time", "Off", "On a VRR screen a 60 fps game runs at 60 fps and not at 59.8; hardly visible. The next vblank and flip are counted from when they were due, not from when Kyty's vblank thread woke (about 50 us late each time), (16.720 -> 16.667 ms a frame measured). Log only: the lateness every 600 vblanks, timing unchanged. No effect without VRR", [
               ["1", "On"],
               ["0", "Log only"],
             ]),

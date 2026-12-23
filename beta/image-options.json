@@ -306,31 +306,31 @@
       "label": "Frame rate cap",
       "group": "display",
       "menu_key": "KYTY_FLIP_RATE",
-      "description": "How often the game may show a new frame. A game whose timing follows its frames can run too fast without its own cap.",
+      "description": "The most frames per second the game may show. If a game's speed depends on its frame rate, it can run too fast above its own limit.",
       "options": [
         {
           "key": "game",
           "value": "title",
-          "label": "Game",
-          "description": "The rate the game asks for."
+          "label": "Game's own",
+          "description": "The limit the game sets itself."
         },
         {
           "key": "1x",
           "value": "0",
-          "label": "Every refresh",
-          "description": "A new frame at every refresh."
+          "label": "60 fps (120 in 120 Hz mode)",
+          "description": ""
         },
         {
           "key": "2x",
           "value": "1",
-          "label": "Every 2nd refresh",
-          "description": "At most half the refresh rate (30 at 60 Hz)."
+          "label": "30 fps (60 in 120 Hz mode)",
+          "description": ""
         },
         {
           "key": "3x",
           "value": "2",
-          "label": "Every 3rd refresh",
-          "description": "At most a third of the refresh rate (20 at 60 Hz)."
+          "label": "20 fps (40 in 120 Hz mode)",
+          "description": ""
         }
       ]
     },

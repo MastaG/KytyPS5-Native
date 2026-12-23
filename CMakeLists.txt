@@ -681,6 +681,7 @@ target_include_directories(render_resolution_tests PRIVATE ${inc_headers})
 set(kyty_image_options_src
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbackStore.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/frameRateCap.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/imageOptions.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/makoVariant.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/menuFile.cpp"

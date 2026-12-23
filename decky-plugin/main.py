@@ -606,7 +606,20 @@ def _image_plan(tid):
         stale = max(mtime(os.path.join(MENU_DIR, tid)), mtime(os.path.join(ENV_DIR, tid))) > mtime(os.path.join(PLAN_DIR, tid + ".json"))
     return {"plan": plan, "values": values, "env_sets": {k: env[k] for k in IMAGE_KEYS if k in env and _env_pinned(env, k)},
             "env_starts": {k: env[k] for k in IMAGE_KEYS if k in env and not _env_pinned(env, k) and k not in menu},
-            "defaults": _image_defaults(menu, env, _title_defaults(tid), plan), "stale": stale}
+            "defaults": _image_defaults(menu, env, _title_defaults(tid), plan), "stale": stale, "title_rates": _title_rates(tid, env)}
+
+
+def _title_rates(tid, env):
+    """The refresh rates the game can get, in Hz (Kyty's Vrr::OutputHz and TitleVblankHz): 60, and 120 in a 120 Hz mode of
+    its own unless a lower rate is set by hand. The Frame rate cap row is said in fps of it."""
+    hz = _vblank_read(os.path.join(VBLANK_DIR, tid)) or _vblank_read(VBLANK_DEFAULT)
+    if hz is not None and hz != "120":
+        return [int(hz)]
+    shipped = _title_defaults(tid).get("env")
+    for keys in (env, shipped if isinstance(shipped, dict) else {}, _keys_read(ENV_DEFAULT)):  # (the launch wrapper's order)
+        if "KYTY_VBLANK_HIGH_RATE" in keys:
+            return [120] if hz == "120" and keys["KYTY_VBLANK_HIGH_RATE"] == "always" else [60, 120]
+    return [60, 120]
 
 
 # What Kyty starts a row with when nothing sets its key.
