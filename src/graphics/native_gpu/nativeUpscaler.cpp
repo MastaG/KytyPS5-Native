@@ -9,7 +9,6 @@
 #include "graphics/native_gpu/nativeFsr3.h"
 #include "graphics/native_gpu/nativeShaderPatches.h"
 #include "graphics/native_gpu/nativeShadow.h"
-#include "graphics/native_gpu/upscaler/frameGenGuard.h"
 #include "graphics/native_gpu/upscaler/helperPolicy.h"
 #include "graphics/native_gpu/upscaler/hlxSkipNote.h"
 #include "graphics/native_gpu/upscaler/hlxWire.h"
@@ -28,6 +27,8 @@
 #include "graphics/picture/gpu/kfd.h"
 #include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/gpu/guestRead.h"
+#include "graphics/picture/framegen/guideLayout.h"
+#include "graphics/picture/memory/pauseRule.h"
 #include "graphics/picture/memory/room.h"
 #include "graphics/shader/shaderBindings.h"
 #include "graphics/presentation/window/makoFrameGen.h"
@@ -1376,31 +1377,14 @@ std::atomic<int> g_framegen {Libs::Graphics::MakoFrameGen::Selected()
                                  : 0}; // FrameGenMode
 // Memory guard. On the BC-250 the GPU's memory is the system's: Yotei holds ~12.7 GB of 15.2. Running out
 // makes the kernel evict GPU buffers under the native rings (GPU page fault, reset) and kill processes.
-// Frame generation needs about 260 MB (FidelityFX 145, guides 50, images 30, one more 4K frame 33).
-// It runs continuously: Linux makes room by moving other programs to swap (short stalls while it does are expected and
-// ignored). It pauses (frees its memory) only in an emergency: the headroom (free memory plus what Linux can still swap
-// out, Memory::SystemMemory) below kFgPauseMiB (the OOM killer next), thrashing (PSI above kFgStallPause % for
-// kFgStallChecks checks in a row); it resumes after kFgResumeChecks checks
-// in a row with kFgResumeMiB of headroom and calm memory. GPU usage is logged, but is not an FG requirement.
-// Checked every 250 ms: a title loading an area can take hundreds of MB within a second.
-// A last resort only: in Gaming Mode (nothing but the emulator) it never acts; it keeps a cluttered session from
-// the kernel's OOM killer. KYTY_FRAMEGEN_MEMORY_GUARD=0: off.
-constexpr long     kFgPauseMiB     = 64;
-constexpr long     kFgResumeMiB    = 320; // the pause level, its own ~200 MB (freed while paused) and a margin
-constexpr int      kFgResumeChecks = 20;  // 5 s
-constexpr double   kFgStallPause   = 40.0; // % of the last 10 s with every task waiting on memory: thrashing
-constexpr int      kFgStallChecks  = 8;    // 2 s of it
-constexpr double   kFgStallResume  = 1.0;
-constexpr long     kFgGpuMiB       = 260;  // its GPU buffers (FidelityFX, images, guides, a 4K frame)
-std::atomic<bool>  g_fg_paused {false};
+// Frame generation takes 250 to 550 MiB of it (FgCost) and pauses only in an emergency (Memory::PauseRule). A last resort: in Gaming
+// Mode (nothing but the emulator) it never acts; it keeps a cluttered session from the kernel's OOM killer.
+// KYTY_FRAMEGEN_MEMORY_GUARD=0: off.
+constinit Memory::PauseRule g_fg_pause;
+namespace Guides = Picture::FrameGen;
 std::mutex     g_fg_status_mutex;
 std::string    g_fg_status;
 std::atomic<int> g_fg_changes {0}; // SetFrameGen calls: a choice in the menu ends the automatic watch
-// Frame generation's GPU memory: kFgGpuMiB, and the HUD-less frames when the profile has them (three 4K slots in GTT
-// and the presenter's copy: ~135 MB).
-long FgGpuMiB() {
-	return kFgGpuMiB + (Prof().taa_hl_hash != 0 ? 135 : 0);
-}
 void SetFgStatus(const std::string& s) {
 	// The presenter's FgMemoryTick can come here with a wait it read before the menu switched frame generation off. SetFrameGen
 	// stores the mode before its own call, so with the mode read under the lock no wait outlives the switch.
@@ -1464,18 +1448,15 @@ inline uint32_t GuideLines() {
 	}
 	return std::min<uint32_t>(720u, Prof().taa_guide_lines);
 }
-// The whole-number reduction of a w x h render for the guide planes: ceil(h / GuideLines()), raised until it fits
-// the buffer made at FgInit (the lines can differ from then on: frame generation switched live between MAKO with
-// KYTY_MAKO_FG_GUIDE_LINES and another mode, or a calibration that finished).
+// The whole-number reduction of a w x h render for the guide planes. The lines can differ from those the buffer was made for: frame
+// generation switched live between MAKO with KYTY_MAKO_FG_GUIDE_LINES and another mode, or a calibration that finished.
 uint32_t GuideFactor(uint32_t w, uint32_t h) {
-	uint32_t f = std::max<uint32_t>(1, (h + GuideLines() - 1) / GuideLines());
-	while (f < 16 && g_fg.cap_h != 0 && ((w + f - 1) / f > g_fg.cap_w || (h + f - 1) / f > g_fg.cap_h)) f++;
-	return f;
+	return Guides::GuideFactor({w, h}, GuideLines(), {g_fg.cap_w, g_fg.cap_h});
 }
 // Frame generation for the presenter: on, not paused, and (a statically discovered TAA) calibrated.
 bool FgWanted() {
 	const int m = g_framegen.load(std::memory_order_relaxed);
-	return m != static_cast<int>(FrameGenMode::Off) && !g_fg_paused.load(std::memory_order_relaxed) &&
+	return m != static_cast<int>(FrameGenMode::Off) && !g_fg_pause.Paused() &&
 	       (IsMako(static_cast<FrameGenMode>(m)) || !Calibrating());
 }
 // The guide planes: for frame generation, or for the calibration (which reads them itself). MAKO FG's program reads
@@ -1500,40 +1481,57 @@ bool TrimCalPlanesWanted() {
 	}();
 	return v;
 }
-// Depth and motion planes of kFgSets sets, GTT, at the render size the chosen preset fixes (the output size
-// for the title's own dynamic resolution, which renders up to it). RAM is the BC-250's tightest resource:
-// Yotei leaves about 100 MB of the 16 GB free, so nothing here is sized for 4K unless it renders at 4K.
-bool FgInit(uint32_t render_w, uint32_t render_h, uint32_t out_w, uint32_t out_h) {
+// The guide buffer for a title that renders at most `render` and shows `output`.
+// GuideLines(): 720 as a rule, so never more than 720 lines and 720 lines at the largest render size's aspect.
+// Planes per set: depth and motion; with a calibration also the colour input's and the output's luminance.
+// (KYTY_FRAMEGEN_TRIM_CAL_PLANES=1: the luminance planes only while the calibration collects.)
+// The pictures without HUD: for titles whose profile names their UI composite, as large as the output.
+Guides::GuideAsk FgGuideAsk(Picture::Size render, Picture::Size output) {
+	return {.render      = render,
+	        .lines       = GuideLines(),
+	        .sets        = kFgSets,
+	        .planes      = (TrimCalPlanesWanted() ? Calibrating() : Prof().taa_calibrate) ? 4u : 2u,
+	        .without_hud = Prof().taa_hl_hash != 0 ? output : Picture::Size {}};
+}
+// The most the title renders at: what the chosen preset fixes, else the output (its own dynamic resolution goes up to it).
+Picture::Size FgRenderSize(Picture::Size output) {
+	const auto level = LevelSize(g_level.load()); // (presets apply to 4K output only: see ApplyLevel)
+	return output == Picture::Size {3840, 2160} && level.first != 0 ? Picture::Size {level.first, level.second} : output;
+}
+// What frame generation holds here at 4K output, the most it can be.
+Guides::Cost FgCost() {
+	constexpr Picture::Size k4K {3840, 2160};
+	return Guides::CostOf(Guides::LayOutGuides(FgGuideAsk(FgRenderSize(k4K), k4K)));
+}
+// What it takes when it starts or resumes: the guide buffer only the first time.
+long FgNeedMiB() {
+	const auto cost = FgCost();
+	return cost.given_back + (g_fg.state.load(std::memory_order_acquire) == 2 ? 0 : cost.kept);
+}
+// Makes the guide buffer, GTT. RAM is the BC-250's tightest resource: Yotei leaves about 100 MB of the 16 GB free, so nothing here is
+// sized for 4K unless it renders at 4K.
+bool FgInit(Picture::Size render, Picture::Size output) {
 	if (!EnsureControl()) {
 		return false;
 	}
-	// Planes are 1/factor of the render size with factor = ceil(height / 720): never more than 720 lines, and
-	// never wider than 720 lines at the largest render size's aspect (a margin for the rounding up). (GuideLines():
-	// the profile's lines while calibrating, KYTY_MAKO_FG_GUIDE_LINES with MAKO FG.)
-	const uint32_t rw = std::clamp<uint32_t>(render_w, 64, 8192), rh = std::clamp<uint32_t>(render_h, 64, 8192);
-	const uint32_t lines = GuideLines(); // (720; the open-world title 1080 while calibrating: full-resolution planes for the image-measured jitter)
-	g_fg.cap_h       = std::min<uint32_t>(rh, lines);
-	g_fg.cap_w       = std::min<uint32_t>(rw, static_cast<uint32_t>((static_cast<uint64_t>(lines) * rw + rh - 1) / rh) + 2);
-	g_fg.pitch       = ((g_fg.cap_w * 4u + 255u) & ~255u) / 4u;
-	g_fg.plane_bytes = (static_cast<uint64_t>(g_fg.pitch) * g_fg.cap_h * 4u + 0xffffu) & ~0xffffull;
-	// The HUD-less slots (titles whose profile names their UI composite): output-sized, 4 bytes a pixel, pitch = width.
-	// Planes per set: depth and motion; with a calibration also the colour input's and the output's luminance.
-	// (KYTY_FRAMEGEN_TRIM_CAL_PLANES=1: the luminance planes only while the calibration collects.)
-	g_fg.planes   = (TrimCalPlanesWanted() ? Calibrating() : Prof().taa_calibrate) ? 4u : 2u;
-	g_fg.hl_base  = g_fg.plane_bytes * g_fg.planes * kFgSets;
-	g_fg.hl_bytes = 0;
-	if (Prof().taa_hl_hash != 0) {
-		g_fg.hl_w     = out_w;
-		g_fg.hl_h     = out_h;
-		g_fg.hl_bytes = (static_cast<uint64_t>(out_w) * out_h * 4u + 0xffffu) & ~0xffffull;
-	}
-	if (!g_fg.buf.Create(g_fg.hl_base + g_fg.hl_bytes * g_fg.hl_id.size(), false)) {
+	const auto ask    = FgGuideAsk(render, output);
+	const auto layout = Guides::LayOutGuides(ask);
+	g_fg.cap_w       = layout.plane.w;
+	g_fg.cap_h       = layout.plane.h;
+	g_fg.pitch       = layout.pitch;
+	g_fg.plane_bytes = layout.plane_bytes;
+	g_fg.planes      = ask.planes;
+	g_fg.hl_w        = ask.without_hud.w;
+	g_fg.hl_h        = ask.without_hud.h;
+	g_fg.hl_base     = layout.hud_base;
+	g_fg.hl_bytes    = layout.hud_bytes;
+	if (!g_fg.buf.Create(layout.total, false)) {
 		LogJson("{\"event\":\"error\",\"what\":\"frame generation guide buffer\"}");
 		return false;
 	}
 	g_fg.generation.fetch_add(1);
 	LogJson("{\"event\":\"framegen_guides\",\"sets\":%d,\"capacity\":[%u,%u],\"lines\":%u,\"planes\":%u,\"bytes\":%llu,\"va\":\"0x%llx\"}",
-	        kFgSets, g_fg.cap_w, g_fg.cap_h, lines, g_fg.planes, static_cast<unsigned long long>(g_fg.buf.size),
+	        kFgSets, g_fg.cap_w, g_fg.cap_h, ask.lines, g_fg.planes, static_cast<unsigned long long>(g_fg.buf.size),
 	        static_cast<unsigned long long>(g_fg.buf.va));
 	return true;
 }
@@ -1542,16 +1540,10 @@ bool FgReady(const Snapshot& s) {
 	int st = g_fg.state.load(std::memory_order_acquire);
 	if (st == 0 && FgGuidesWanted()) {
 		g_fg.state.store(1, std::memory_order_release);
-		const uint32_t out_w = Prof().taa_hl_hash != 0 ? std::max(3840u, s.n.output.w) : s.n.output.w;
-		const uint32_t out_h = Prof().taa_hl_hash != 0 ? std::max(2160u, s.n.output.h) : s.n.output.h;
-		uint32_t       w = out_w, h = out_h;
-		const auto     level = LevelSize(g_level.load()); // (presets apply to 4K output only: see ApplyLevel)
-		if (w == 3840 && h == 2160 && level.first != 0) {
-			w = level.first;
-			h = level.second;
-		}
-		std::thread([w, h, out_w, out_h] {
-			g_fg.state.store(FgInit(w, h, out_w, out_h) ? 2 : -1, std::memory_order_release);
+		Picture::Size output = s.n.output;
+		if (Prof().taa_hl_hash != 0) output = {std::max(3840u, output.w), std::max(2160u, output.h)};
+		std::thread([render = FgRenderSize(output), output] {
+			g_fg.state.store(FgInit(render, output) ? 2 : -1, std::memory_order_release);
 		}).detach();
 	}
 	// Failed (FgInit logs why): off for the session, said once for each choice of frame generation. Not while the calibration
@@ -3493,10 +3485,11 @@ void ApplySettings(const Settings& in) {
 	}
 	if (in.upscaler != UpscalerKind::Game && static_cast<int>(in.upscaler) != g_upscaler.load() &&
 	    g_run.state.load(std::memory_order_acquire) != 2) {
-		// (Frame generation steps aside while it starts. Its start gives FSR3's memory back first, and looks again: MakeRoom.)
+		// (Frame generation steps aside while it starts, but keeps its guide buffer.
+		// Its start gives FSR3's memory back first, and looks again: MakeRoom.)
 		const auto level    = LevelSize(in.level);
 		const int  render_h = level.second != 0 ? static_cast<int>(level.second) : 2160;
-		const long back     = g_pool.MiB() + (FgWanted() ? FgGpuMiB() : 0);
+		const long back     = g_pool.MiB() + (FgWanted() ? FgCost().given_back : 0);
 		if (RoomFor(in.upscaler, render_h, TargetHeight(in.upscaler, in.output_h), back, "choice") != Memory::Room::Fits) {
 			RefuseUpscaler(in.upscaler, "there is not enough memory for it right now");
 			return;
@@ -7182,72 +7175,44 @@ void SetFrameGen(FrameGenMode m) {
 	}
 	g_auto_framegen.store(0); // (the menu's choice replaces a pending automatic start)
 	g_fg_changes.fetch_add(1);
-	const Memory::SystemMemory ms     = Memory::ReadSystemMemory(m != FrameGenMode::Off);
-	const bool     memory = ms.Headroom() >= 0 && ms.Headroom() < kFgResumeMiB;
-	const bool     paused = m != FrameGenMode::Off && memory;
+	const Memory::SystemMemory ms = Memory::ReadSystemMemory(m != FrameGenMode::Off);
 	ImagePipeline::ClearFallback("framegen"); // (a new choice gets its own try; the part that fails says so again)
-	g_fg_paused           = paused;
-	g_framegen            = static_cast<int>(m);
+	const bool paused = g_fg_pause.Chosen(m != FrameGenMode::Off, ms);
+	g_framegen        = static_cast<int>(m);
 	SetFgStatus(paused ? kWaitsMemory : "");
 	LogJson("{\"event\":\"framegen\",\"mode\":\"%s\",\"paused\":%d,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gpu_mib\":%ld,"
 	        "\"gpu_limit_mib\":%ld}",
 	        FrameGenName(m), paused ? 1 : 0, ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit);
 }
 bool FgMemoryTick() {
-	static int        low = 0, high = 0;
-	static FrameGenGuard::Wait last_wait = FrameGenGuard::Wait::None;
 	static const bool guard = [] {
 		const char* v = std::getenv("KYTY_FRAMEGEN_MEMORY_GUARD");
 		return v == nullptr || v[0] != '0';
 	}();
 	if (!guard || FrameGen() == FrameGenMode::Off) {
-		low = high = 0;
-		last_wait = FrameGenGuard::Wait::None;
+		g_fg_pause.NotChecked();
 		return FgWanted();
 	}
 	const Memory::SystemMemory ms = Memory::ReadSystemMemory(true);
-	if (ms.Headroom() < 0) return FgWanted();
 	// While HLX starts or changes network (a new helper), frame generation steps aside: its GPU buffers go to the
 	// helper, and it comes back once the helper runs and there is room (the user accepts a pause on a switch).
 	// (A start that failed, -1, is over: nothing to step aside for until another is chosen.)
 	const int  dev_state    = g_run.state.load();
 	const bool hlx_starting = HelperPolicy::Starting(GetMode() == Mode::Hlx, g_hlx_healthy.load(), dev_state, g_hlx_retire.load(), g_hlx_backend.load());
-	if (hlx_starting) g_fg_paused = true;
-	if (!g_fg_paused.load()) {
-		// (Running, its own GPU buffers are already in the total.)
-		static int stalled = 0;
-		stalled           = ms.stall > kFgStallPause ? stalled + 1 : 0;
-		const bool memory = ms.Headroom() < kFgPauseMiB || stalled >= kFgStallChecks;
-		if (memory) { // at once: its buffers stand between a load spike and the OOM killer
-			low = high = 0;
-			g_fg_paused = true;
-			SetFgStatus(kWaitsMemory);
-			LogJson("{\"event\":\"framegen\",\"paused\":1,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld}", ms.available,
-			        ms.swappable, ms.stall, ms.gpu);
+	using Rule              = Memory::PauseRule;
+	const auto answer       = g_fg_pause.Check(hlx_starting, ms);
+	if (answer.step == Rule::Step::Pauses || answer.step == Rule::Step::Resumes) {
+		const bool paused = answer.step == Rule::Step::Pauses;
+		SetFgStatus(paused ? kWaitsMemory : "");
+		LogJson("{\"event\":\"framegen\",\"paused\":%d,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld}", paused ? 1 : 0,
+		        ms.available, ms.swappable, ms.stall, ms.gpu);
+	} else if (answer.step == Rule::Step::Waits) {
+		SetFgStatus(answer.wait == Rule::Wait::Upscaler ? "the upscaler starts first" : kWaitsMemory); // (each time: the choice may be a new one)
+		if (answer.new_reason) {
+			LogJson("{\"event\":\"framegen\",\"paused\":1,\"why\":\"%s\",\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld,\"gpu_limit_mib\":%ld,\"need_mib\":%ld}",
+			        Memory::Name(answer.wait), ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit, FgNeedMiB());
 		}
-	} else {
-		const auto wait = FrameGenGuard::ResumeWait(hlx_starting, ms.Headroom(), ms.stall,
-		                                               kFgResumeMiB, kFgStallResume, kFgResumeChecks, high);
-		if (wait == FrameGenGuard::Wait::None) {
-			low = high = 0;
-			g_fg_paused = false;
-			SetFgStatus("");
-			LogJson("{\"event\":\"framegen\",\"paused\":0,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld}",
-			        ms.available, ms.swappable, ms.stall, ms.gpu);
-		} else {
-			const char* code = wait == FrameGenGuard::Wait::Upscaler   ? "hlx_starting"
-			                   : wait == FrameGenGuard::Wait::Memory   ? "memory"
-			                   : wait == FrameGenGuard::Wait::Pressure ? "memory_pressure"
-			                                                           : "stabilizing";
-			SetFgStatus(wait == FrameGenGuard::Wait::Upscaler ? "the upscaler starts first" : kWaitsMemory);
-			if (wait != last_wait) {
-				LogJson("{\"event\":\"framegen\",\"paused\":1,\"why\":\"%s\",\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld,\"gpu_limit_mib\":%ld,\"need_mib\":%ld}",
-				        code, ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit, FgGpuMiB());
-			}
-		}
-		last_wait = wait;
 	}
-	(void)low;
 	return FgWanted();
 }
 bool FrameGenActive() {
