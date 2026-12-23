@@ -4,6 +4,7 @@ title PPSA38500 01.002.001, Pro mode
   KYTY_NATIVE_PSSR=hlx-hdr
   KYTY_UPSCALER=fsr3
   KYTY_FRAMEGEN=mako
+  KYTY_MAKO_FG_VARIANT=program
 
 [packet 1: a frame generation this route does not take: plain scaling]
   writes the output: yes

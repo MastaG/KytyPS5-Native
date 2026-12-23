@@ -1193,7 +1193,7 @@ const std::vector<Case>& Cases() {
 		    {"pssr_refused", "outside the contract, unsafe places, another layout", table, With(packets, fsr3), PssrRefused, true},
 		    {"pssr_busy", "a slot whose output was never read", table, With(packets, fsr3), PssrBusy, true},
 		    {"pssr_memory", "no room for the upscaler", table, With(packets, fsr3), PssrMemory, true},
-		    {"pssr_settings", "a frame generation the route does not take", table, With(packets, With(fsr3, {"KYTY_FRAMEGEN=mako"})), PssrFrameGenChoice, true},
+		    {"pssr_settings", "a frame generation the route does not take", table, With(packets, With(fsr3, {"KYTY_FRAMEGEN=mako", "KYTY_MAKO_FG_VARIANT=program"})), PssrFrameGenChoice, true},
 		    {"pssr_outside", "the route asked for where it does not exist", table, With(packets, fsr3), PssrOutside},
 		    {"pssr_guides", "with frame generation", table, With(packets, With(fsr3, guides)), PssrGuides, true},
 		    {"pssr_bridges", "colour compression and shadow repair", table,

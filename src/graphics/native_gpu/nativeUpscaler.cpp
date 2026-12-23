@@ -82,8 +82,6 @@
 #include <unordered_map>
 #include <nlohmann/json.hpp>
 
-namespace Libs::Graphics { namespace MakoFrameGen = Picture::Control::Mako; } // (what this file calls it)
-
 namespace NativeUpscaler {
 namespace {
 using Libs::Graphics::ShaderTextureResource;
@@ -1242,8 +1240,8 @@ void PoolTakeSoon() {
 
 // ---- Frame generation guides --------------------------------------------------------------------------
 // (KYTY_FRAMEGEN=mako is set here: it needs no title profile, so LoadSettings may never run.)
-std::atomic<int> g_framegen {Libs::Graphics::MakoFrameGen::Selected()
-                                 ? static_cast<int>(Libs::Graphics::MakoFrameGen::DynamicSelected() ? FrameGenMode::MakoDynamic : FrameGenMode::Mako)
+std::atomic<int> g_framegen {Picture::Control::Mako::Selected()
+                                 ? static_cast<int>(Picture::Control::Mako::DynamicSelected() ? FrameGenMode::MakoDynamic : FrameGenMode::Mako)
                                  : 0}; // FrameGenMode
 // Memory guard. On the BC-250 the GPU's memory is the system's: Yotei holds ~12.7 GB of 15.2. Running out
 // makes the kernel evict GPU buffers under the native rings (GPU page fault, reset) and kill processes.
@@ -1333,7 +1331,7 @@ bool FgWanted() {
 // none; Kyty's MAKO FG runtime (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h) reads the depth and motion vectors.
 bool FgUsesGuides() {
 	return FgWanted() && (!IsMako(static_cast<FrameGenMode>(g_framegen.load(std::memory_order_relaxed))) ||
-	                      Libs::Graphics::MakoFrameGen::LocalSelected());
+	                      Picture::Control::Mako::LocalSelected());
 }
 bool FgGuidesWanted() {
 	return FgUsesGuides() || Calibrating();
@@ -6367,7 +6365,7 @@ bool PssrSession() {
 // uses depth only to order surfaces), so the projection match his guides wait for is not needed here.
 bool PssrMakoFg() {
 	return IsMako(static_cast<FrameGenMode>(g_framegen.load(std::memory_order_relaxed))) &&
-	       Libs::Graphics::MakoFrameGen::LocalSelected() && PssrSession();
+	       Picture::Control::Mako::LocalSelected() && PssrSession();
 }
 // FSR 3 FG on the PSSR route (KYTY_FRAMEGEN=fsr3, fsr3_dynamic, or auto once it starts): the same guides and
 // HUD-less frame as PssrMakoFg, its camera planes from the packet's depth_range (FgEmit). After David's 8b5f492d9
@@ -7035,7 +7033,7 @@ void SetFrameGen(FrameGenMode m) {
 	// FSR 3 needs the title's profile. MAKO FG: chosen at start (its own program then has its device semaphore; no
 	// profile needed), or Kyty's MAKO runtime with the title's profile, which reads its depth and motion (gaps.md G67:
 	// FSR 3 <-> MAKO during play; the presenter frees one before it builds the other).
-	namespace MF = Libs::Graphics::MakoFrameGen;
+	namespace MF = Picture::Control::Mako;
 	if (m != FrameGenMode::Off && (IsMako(m) ? !(MF::Selected() || (MF::LocalSelected() && TitleSupported())) : !TitleSupported())) return;
 	if (!(Prof().taa_dynamic_framegen_only && m == FrameGenMode::Fsr3)) ImagePipeline::ClearFallback("framegen_cadence"); // (runs as asked)
 	if (Prof().taa_dynamic_framegen_only && m == FrameGenMode::Fsr3) {

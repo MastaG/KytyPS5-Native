@@ -187,11 +187,6 @@ bool NativePatchedShaderHash(uint64_t address, uint64_t* hash) { // every shader
 	return true;
 }
 } // namespace Libs::Graphics::NativeGpu
-namespace Libs::Graphics::MakoFrameGen {
-bool Selected() { return false; }
-bool DynamicSelected() { return false; }
-bool LocalSelected() { return false; }
-} // namespace Libs::Graphics::MakoFrameGen
 namespace Libs::Graphics::PostFx {
 int  SharpenStep() { return -1; }
 void SetSharpenStep(int, bool) {}
