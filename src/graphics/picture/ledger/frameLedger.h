@@ -1,6 +1,4 @@
-#ifndef EMULATOR_SRC_GRAPHICS_PICTURE_FRAMELEDGER_H_
-#define EMULATOR_SRC_GRAPHICS_PICTURE_FRAMELEDGER_H_
-
+#pragma once
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -105,5 +103,3 @@ private:
 };
 
 } // namespace Picture
-
-#endif

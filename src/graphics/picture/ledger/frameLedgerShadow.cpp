@@ -1,4 +1,4 @@
-#include "graphics/picture/frameLedgerShadow.h"
+#include "graphics/picture/ledger/frameLedgerShadow.h"
 
 #include <algorithm>
 #include <cinttypes>
@@ -166,15 +166,6 @@ bool FrameLedgerShadow::Compare(uint64_t request, uint64_t buffer, uint64_t toda
 	              m_elsewhere.load(std::memory_order_relaxed),
 	              m_missed.load(std::memory_order_relaxed), m_unplaced.load(std::memory_order_relaxed), one);
 	return true;
-}
-
-FrameLedgerShadow& LedgerShadow() {
-	static auto* const shadow = new FrameLedgerShadow; // (never freed: the detached threads that call it run until the process ends)
-	return *shadow;
-}
-void LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today) {
-	char line[1536];
-	if (LedgerShadow().Compare(request, buffer, today, line, sizeof(line))) std::fprintf(stderr, "[frame ledger] %s\n", line);
 }
 
 } // namespace Picture

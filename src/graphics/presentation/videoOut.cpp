@@ -1,4 +1,5 @@
 #include "graphics/presentation/videoOut.h"
+#include "graphics/native_gpu/frameLedgerHooks.h"
 #include "graphics/native_gpu/nativePassCapture.h"
 
 #include "common/abi.h"
@@ -21,7 +22,6 @@
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
-#include "graphics/picture/frameLedgerShadow.h"
 #include "graphics/presentation/renderDoc.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrr.h"

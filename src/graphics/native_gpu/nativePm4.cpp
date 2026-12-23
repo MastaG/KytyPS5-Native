@@ -1,12 +1,12 @@
 #include "common/liveFlags.h"
 #include "graphics/native_gpu/nativePm4.h"
+#include "graphics/native_gpu/frameLedgerHooks.h"
 #include "graphics/native_gpu/nativePathParts.h"
 #include "graphics/native_gpu/nativeScanFeatures.h" // KYTY_NATIVE_GPU_SCAN_SHADOW feature count
 #include "graphics/native_gpu/nativePassCapture.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/nativeTimestampLog.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
-#include "graphics/picture/frameLedgerShadow.h" // KYTY_FRAME_LEDGER
 
 #include <ctime>
 #include <algorithm>

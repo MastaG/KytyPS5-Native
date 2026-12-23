@@ -1,16 +1,10 @@
-#ifndef EMULATOR_SRC_GRAPHICS_PICTURE_FRAMELEDGERSHADOW_H_
-#define EMULATOR_SRC_GRAPHICS_PICTURE_FRAMELEDGERSHADOW_H_
+#pragma once
+#include "graphics/picture/ledger/frameLedger.h"
 
-#include "graphics/picture/frameLedger.h"
 
-#include <cstdlib>
-
-// KYTY_FRAME_LEDGER=1 (off by default, read once): the frame ledger beside the running code. It records, answers, and its answer is compared
-// with the one frame generation uses today (NativeUpscaler::FgFlipGuides). Nothing reads it for a picture, and the commands the GPU gets are
-// the same with it and without: the native path's draws are observed (SafeForms::TargetWatch), not cut.
-//
-// The hooks are one-line calls behind LedgerOn(), LedgerRecords() or LedgerSees(); with the switch off each is one branch. Threads as in
-// frameLedger.h.
+// The frame ledger beside the running code: it records, answers, and its answer is compared with the one frame generation uses today
+// (NativeUpscaler::FgFlipGuides), which arrives as a number. Nothing reads it for a picture. The native path's draws are observed
+// (SafeForms::TargetWatch), not cut. Who calls it, and behind which switch: native_gpu/frameLedgerHooks.h. Threads as in frameLedger.h.
 namespace Picture {
 
 class FrameLedgerShadow {
@@ -115,46 +109,4 @@ private:
 	uint64_t                m_told = 0;
 };
 
-FrameLedgerShadow& LedgerShadow(); // the running emulator's; only behind LedgerOn()
-
-inline const bool g_ledger_on = [] {
-	const char* v = std::getenv("KYTY_FRAME_LEDGER");
-	return v != nullptr && v[0] == '1' && v[1] == '\0';
-}();
-enum class LedgerRing : uint8_t { None, Graphics, Other };
-inline thread_local LedgerRing t_ledger_ring   = LedgerRing::None; // whose commands this thread translates, to run them
-inline thread_local bool       t_ledger_passed = false;            // the interrupt this thread raises: its ring has passed it
-
-inline bool LedgerOn() { return g_ledger_on; }
-inline bool LedgerRecords() { return t_ledger_ring == LedgerRing::Graphics; }
-inline bool LedgerSees() { return t_ledger_ring != LedgerRing::None; }
-
-// One part of a ring's commands, from its translation to the decision whether it runs. `graphics`: false for commands of another ring, of
-// which only the upscale calls are looked at.
-class LedgerPart {
-public:
-	explicit LedgerPart(bool graphics): m_on(LedgerOn()), m_records(m_on && graphics) {
-		if (m_on) t_ledger_ring = graphics ? LedgerRing::Graphics : LedgerRing::Other;
-	}
-	~LedgerPart() {
-		if (m_on) t_ledger_ring = LedgerRing::None;
-		if (m_records) LedgerShadow().End(m_accepted);
-	}
-	LedgerPart(const LedgerPart&)            = delete;
-	LedgerPart& operator=(const LedgerPart&) = delete;
-
-	void Translated() { // what this thread translates after it is a diagnostic copy
-		if (m_on) t_ledger_ring = LedgerRing::None;
-	}
-	void Accept() { m_accepted = true; }
-
-private:
-	const bool m_on, m_records;
-	bool       m_accepted = false;
-};
-
-void LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today); // Compare, and the line to the log
-
 } // namespace Picture
-
-#endif

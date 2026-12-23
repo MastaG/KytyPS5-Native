@@ -1,0 +1,65 @@
+// The frame ledger's switch and hooks (graphics/native_gpu/frameLedgerHooks.h): what a part records, with the switch off and on. The switch is
+// read once at start, so the program runs itself a second time with it.
+#include "graphics/native_gpu/frameLedgerHooks.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <unistd.h>
+
+using namespace Picture;
+
+namespace {
+void Check(bool ok, const char* what) {
+	if (!ok) {
+		std::fprintf(stderr, "FrameLedgerHooksTests: failed: %s (switch %s)\n", what, LedgerOn() ? "on" : "off");
+		std::exit(1);
+	}
+}
+constexpr uint64_t A = 0x1000000, kBytes = 0x100000;
+constexpr uint32_t Ctx(uint64_t request) { return 0x08000000u | static_cast<uint32_t>(request & 0xffu); }
+} // namespace
+
+int main(int, char** argv) {
+	const bool again = std::getenv("KYTY_FRAME_LEDGER") != nullptr;
+	Check(LedgerOn() == again, "off unless asked for");
+	{ // The switch: a part of the graphics ring records while it is translated, and only with the switch on.
+		Check(!LedgerSees(), "outside a part");
+		{
+			LedgerPart other(false);
+			Check(!LedgerRecords() && LedgerSees() == LedgerOn(), "another ring's part does not record");
+		}
+		LedgerPart part(true);
+		Check(LedgerRecords() == LedgerOn() && LedgerSees() == LedgerOn(), "with the switch alone");
+		part.Translated();
+		Check(!LedgerRecords() && !LedgerSees(), "what is translated for a diagnostic does not count");
+	}
+	if (LedgerOn()) { // A part counts when it is accepted and leaves nothing when it is not.
+		FrameLedgerShadow& s          = LedgerShadow();
+		const uint64_t     targets[8] = {A};
+		s.AddSurface(A, kBytes);
+		s.Reserve(Ctx(1), 1, A);
+		for (const bool accept: {false, true}) {
+			LedgerPart part(true);
+			s.Call(true), s.Named(accept ? 4 : 3), s.Draw(targets), s.Flip(Ctx(1));
+			part.Translated();
+			if (accept) part.Accept();
+		}
+		s.Take(Ctx(1), 1, true);
+		char        line[1536];
+		std::string counts;
+		s.Compare(1, A, 4, line, sizeof(line));
+		for (uint64_t i = 2; i <= FrameLedgerShadow::kEvery; i++) {
+			if (s.Compare(1000 + i, 0, 0, line, sizeof(line))) counts = line;
+		}
+		Check(counts.find("\"agree\":1,\"differ\":0") != std::string::npos && counts.find("\"opened\":1,") != std::string::npos, "the accepted part alone");
+	}
+	std::printf("FrameLedgerHooksTests: ok, switch %s\n", LedgerOn() ? "on" : "off");
+	std::fflush(stdout);
+	if (!again) {
+		setenv("KYTY_FRAME_LEDGER", "1", 1);
+		execv("/proc/self/exe", argv);
+		Check(false, "to run a second time");
+	}
+	return 0;
+}

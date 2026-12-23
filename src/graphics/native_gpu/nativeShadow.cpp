@@ -1,6 +1,7 @@
 #include "common/childLauncher.h"
 #include "common/liveFlags.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/native_gpu/frameLedgerHooks.h"
 #include "graphics/native_gpu/nativePassCapture.h"
 #include "graphics/native_gpu/nativeTimestampLog.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
@@ -16,7 +17,6 @@
 #include "graphics/native_gpu/nativeWatch.h"
 #include "graphics/native_gpu/shaderPatcher.h"
 #include "graphics/native_gpu/shaderScan.h"
-#include "graphics/picture/frameLedgerShadow.h" // KYTY_FRAME_LEDGER
 
 #include "common/deviceThread.h"
 #include "common/threads.h"

@@ -212,21 +212,20 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_pssr_bridge_tests)
 endif()
 
-# The frame ledger (graphics/picture/frameLedger.h) and its comparison beside the running code (frameLedgerShadow.h): CPU only.
-add_executable(frame_ledger_tests EXCLUDE_FROM_ALL
-	"${KYTY_TESTS_DIR}/FrameLedgerTests.cpp"
-	"${KYTY_SOURCE_DIR}/graphics/picture/frameLedger.cpp"
-	"${KYTY_SOURCE_DIR}/graphics/picture/frameLedgerShadow.cpp"
+# The frame ledger's switch and hooks (frameLedgerHooks.h). The ledger itself is tested in picture_tests.
+add_executable(frame_ledger_hooks_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/FrameLedgerHooksTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/frameLedger.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/frameLedgerShadow.cpp"
 )
-target_include_directories(frame_ledger_tests PRIVATE ${inc_headers})
-target_link_libraries(frame_ledger_tests PRIVATE Threads::Threads)
+target_include_directories(frame_ledger_hooks_tests PRIVATE ${inc_headers})
+target_link_libraries(frame_ledger_hooks_tests PRIVATE Threads::Threads)
 
 if(BUILD_TESTING)
-	add_test(NAME frame_ledger COMMAND $<TARGET_FILE:frame_ledger_tests>)
-	# The switch is read once at start: LedgerPart, which every hook hangs on, does something only in this run.
-	add_test(NAME frame_ledger_on COMMAND $<TARGET_FILE:frame_ledger_tests>)
-	set_tests_properties(frame_ledger_on PROPERTIES ENVIRONMENT "KYTY_FRAME_LEDGER=1")
-	add_dependencies(kyty_tests frame_ledger_tests)
+	add_test(NAME frame_ledger_hooks COMMAND $<TARGET_FILE:frame_ledger_hooks_tests>)
+	add_dependencies(kyty_tests frame_ledger_hooks_tests)
 endif()
 
 # Hang watchdog decisions (nativeWatch.h): header-only and pure, so it runs everywhere.
@@ -329,6 +328,7 @@ file(GLOB picture_tests_src CONFIGURE_DEPENDS
 )
 add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
 target_include_directories(picture_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
+target_link_libraries(picture_tests PRIVATE Threads::Threads)
 
 if(BUILD_TESTING)
 	add_test(NAME picture COMMAND $<TARGET_FILE:picture_tests>)
