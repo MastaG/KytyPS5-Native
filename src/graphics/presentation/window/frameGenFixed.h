@@ -22,12 +22,13 @@ public:
 	// Shows what is due after the last flip, before the next one. False: nothing.
 	bool ShowPending();
 	// At a fixed refresh rate: every vblank, before its flip. True: the flip has to wait for the next one, a real frame was shown (not paced).
-	bool Tick(int slots, double lead);
+	bool Tick(int slots, double lead, double shortest);
 	// The pictures of 2x wait for a refresh of their own there; not with VRR, and not without pacing.
 	[[nodiscard]] bool InSlots() const { return !m_follows && m_common.host.pace.On(); }
 	FrameGenSlots&     Slots() { return m_slots; }
 	[[nodiscard]] double Interval() const { return m_pace.Interval(); } // between the game's frames, in seconds; 0: not known
 	[[nodiscard]] bool Follows() const { return m_follows; } // the display follows the flips (VRR)
+	[[nodiscard]] double Shortest() const { return m_shortest; } // the shortest time a picture stands on the display, in seconds; 0: not known
 	// Seconds until the real frame is due, infinite if none waits or it has no time of its own. min_frame: the display's shortest frame (0: not
 	// known).
 	double PendingIn(double min_frame);
@@ -57,7 +58,7 @@ private:
 	Picture::FrameGen::DoubleCadence m_cadence;
 	Picture::FrameGen::RealFramePace m_pace;
 	Picture::FrameGen::RoomForTwo    m_room;
-	double                           m_shortest       = 0;       // the shortest frame of a display with VRR; 0: not known
+	double                           m_shortest       = 0;
 	Frame*                           m_real           = nullptr; // while m_cadence.HoldsReal()
 	uint64_t                         m_generated_tick = 0;       // the submission of the picture it waits behind
 	double                           m_generated_at   = 0;       // when that was handed over; from when it is seen done, that time

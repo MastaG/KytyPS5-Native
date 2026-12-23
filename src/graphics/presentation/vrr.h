@@ -14,7 +14,7 @@ namespace Libs::VideoOut::Vrr {
 // All in seconds.
 struct Timing {
 	double period     = 0; // one vblank of the output mode (1 / vblank frequency)
-	double min_frame  = 0; // the display's shortest frame (1 / its highest refresh); 0: not known
+	double min_frame  = 0; // the shortest time a picture stands on the display (1 / PictureHz); 0: not known
 	double min_vblank = 0; // the shortest gap between two vblanks
 	double max_hold   = 0; // the longest gap while a flip is pending (the display's lowest refresh)
 };
@@ -53,16 +53,24 @@ constexpr uint32_t TitleVblankHz(uint32_t configured_hz, bool title_asked, bool 
 
 // How many refreshes of the display a vblank of the title's lasts, at a fixed rate: 2 on a 120 Hz display at 60 vblanks a second. 1 where the one is no
 // multiple of the other (60 on 90 or 144 Hz) or the display is not known.
-constexpr int RefreshesPerVblank(uint32_t vblank_hz, uint32_t display_hz) {
-	const uint32_t n = vblank_hz != 0 ? (display_hz + vblank_hz / 2) / vblank_hz : 0;
-	const uint32_t to = n * vblank_hz;
-	return n >= 2 && (to > display_hz ? to - display_hz : display_hz - to) <= n ? static_cast<int>(n) : 1; // (119 is 120)
+constexpr int RefreshesPerVblank(uint32_t vblank_hz, double display_hz) {
+	const int    n   = vblank_hz != 0 ? static_cast<int>(display_hz / vblank_hz + 0.5) : 0;
+	const double off = static_cast<double>(n) * vblank_hz - display_hz;
+	return n >= 2 && off <= n && -off <= n ? n : 1; // (119 is 120)
 }
 
-inline Timing MakeTiming(uint32_t vblank_hz, uint32_t display_hz) {
+// How many pictures a second gamescope lets through of a display's `display_hz`, with Steam's frame limit (`limit`, 0: none): its own arithmetic
+// (steamcompmgr.cpp, steamcompmgr_should_vblank_window, 3.17.0). Where the display follows the pictures (`varies`) the limit itself, unless that is within
+// 2 Hz of the display's rate; at a fixed rate one picture every so many whole refreshes, so 60 is 72 at 144 Hz.
+constexpr double PictureHz(uint32_t display_hz, uint32_t limit, bool varies) {
+	if (limit == 0 || limit >= display_hz || (varies && display_hz - limit < 2)) return display_hz;
+	return varies ? static_cast<double>(limit) : static_cast<double>(display_hz) / (display_hz / limit);
+}
+
+inline Timing MakeTiming(uint32_t vblank_hz, double display_hz) {
 	Timing t;
 	t.period     = 1.0 / static_cast<double>(vblank_hz);
-	t.min_frame  = display_hz != 0 ? 1.0 / static_cast<double>(display_hz) : 0.0;
+	t.min_frame  = display_hz > 0 ? 1.0 / display_hz : 0.0;
 	t.min_vblank = MIN_VBLANK_GAP;
 	t.max_hold   = 1.0 / MIN_REFRESH_HZ;
 	return t;
@@ -98,6 +106,9 @@ inline double NextVblank(double last_vblank, double flip_due, bool flip_pending,
 // highest under VRR; without gamescope the one the window system names for the window's display
 // (NoteWindowDisplayHz); 0 when neither is known.
 [[nodiscard]] uint32_t DisplayHz();
+// The pictures a second that reach it: DisplayHz, or less with a frame limit of Steam's (GAMESCOPE_FPS_LIMIT on the same root window). What is handed over
+// beyond that waits in line. For when pictures are shown; the title is told the display's own rate.
+[[nodiscard]] double   PictureHz();
 void                   NoteWindowDisplayHz(float hz); // any thread; 0: not known
 constexpr uint32_t     KnownHz(uint32_t gamescope_hz, float window_hz) {
 	return gamescope_hz != 0 ? gamescope_hz : window_hz > 0 ? static_cast<uint32_t>(window_hz + 0.5f) : 0; // (59.94: 60)

@@ -21,6 +21,7 @@ namespace {
 
 std::atomic<bool>     g_gamescope_vrr {false};
 std::atomic<uint32_t> g_display_hz {0};
+std::atomic<uint32_t> g_fps_limit {0};
 std::atomic<float>    g_window_hz {0};
 std::atomic<bool>     g_pegged {false};
 std::once_flag        g_started;
@@ -71,6 +72,7 @@ struct Root {
 	xcb_window_t      root     = 0;
 	xcb_atom_t        feedback = XCB_ATOM_NONE;
 	xcb_atom_t        refresh  = XCB_ATOM_NONE;
+	xcb_atom_t        limit    = XCB_ATOM_NONE;
 	std::string       name;
 
 	bool Connect(const std::string& display) {
@@ -87,6 +89,7 @@ struct Root {
 		root     = screen->root;
 		feedback = Atom(conn, "GAMESCOPE_VRR_FEEDBACK");
 		refresh  = Atom(conn, "GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK");
+		limit    = Atom(conn, "GAMESCOPE_FPS_LIMIT");
 		name     = display;
 		return true;
 	}
@@ -156,7 +159,14 @@ void Poll() {
 			if (!Cardinal(root.conn, root.root, root.refresh, &hz)) {
 				hz = 0;
 			}
+			uint32_t limit = 0;
+			if (!Cardinal(root.conn, root.root, root.limit, &limit)) {
+				limit = 0; // (never set: none)
+			}
 			g_display_hz.store(hz, std::memory_order_relaxed);
+			if (g_fps_limit.exchange(limit, std::memory_order_relaxed) != limit || (!logged && limit != 0)) {
+				std::fprintf(stderr, "video out: gamescope's frame limit is %u (0: none)\n", limit);
+			}
 			g_gamescope_vrr.store(vrr, std::memory_order_relaxed);
 			if (!logged || vrr != last_vrr || hz != last_hz) {
 				std::fprintf(stderr, "video out: gamescope reports VRR %s, display at %u Hz (root window of %s)%s\n",
@@ -176,6 +186,7 @@ void Poll() {
 	}
 	g_gamescope_vrr.store(false, std::memory_order_relaxed);
 	g_display_hz.store(0, std::memory_order_relaxed);
+	g_fps_limit.store(0, std::memory_order_relaxed);
 	if (logged) {
 		std::fprintf(stderr, "video out: the connection to gamescope's root window is lost\n");
 	}
@@ -199,6 +210,10 @@ bool InUseOnDisplay() {
 
 uint32_t DisplayHz() {
 	return KnownHz(g_display_hz.load(std::memory_order_relaxed), g_window_hz.load(std::memory_order_relaxed));
+}
+
+double PictureHz() {
+	return PictureHz(DisplayHz(), g_fps_limit.load(std::memory_order_relaxed), InUseOnDisplay());
 }
 
 void NoteWindowDisplayHz(float hz) {

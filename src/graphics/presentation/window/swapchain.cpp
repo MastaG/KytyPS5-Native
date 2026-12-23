@@ -25,6 +25,7 @@
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/videoOut.h"
+#include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/directPresent.h"
 #include "graphics/presentation/window/frameGenPresenter.h"
 #include "graphics/presentation/window/frameGenSetting.h"
@@ -151,13 +152,15 @@ private:
 	uint32_t                       m_kept_image_count    = 0;
 };
 
-// Frame generation at 2x makes no pictures while the display has no refresh for them (FrameGenHost::room): the player reads it.
+// Frame generation makes no pictures while the display has no refresh for them (FrameGenHost::room): the player reads it.
 static void TellRoom(bool room) {
 	if (room) {
 		Picture::Control::ClearFallback("framegen_room");
 	} else {
 		Picture::Control::ReportFallback("framegen_room", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "paused",
-		                                 "the game already fills this screen's refresh rate", true);
+		                                 VideoOut::Vrr::PictureHz() < VideoOut::Vrr::DisplayHz() ? "Steam's frame limit leaves no room for more pictures"
+		                                                                                         : "the game already fills this screen's refresh rate",
+		                                 true);
 	}
 }
 
@@ -2575,9 +2578,9 @@ bool Presenter::PresentPendingFrame() {
 	return m_impl->framegen.ShowPending();
 }
 
-bool Presenter::FixedRefresh(int refreshes, double lead) {
+bool Presenter::FixedRefresh(int refreshes, double lead, double shortest) {
 	Common::LockGuard lock(m_impl->present_mutex);
-	return m_impl->framegen.Tick(refreshes, lead);
+	return m_impl->framegen.Tick(refreshes, lead, shortest);
 }
 
 double Presenter::PendingSlotIn() {

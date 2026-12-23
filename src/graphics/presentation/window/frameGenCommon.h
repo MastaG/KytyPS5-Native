@@ -21,7 +21,7 @@ struct FrameGenHost {
 	std::function<void()>                  present;    // the layers go to the display
 	std::function<void(Presenter::Frame&)> draw_ahead; // draws the swapchain image of a frame that is shown next
 	Picture::FrameGen::PaceSettings        pace;
-	std::function<void(bool)>              room; // at 2x the display has no refresh for a second picture a frame of the game's (false), or has it again
+	std::function<void(bool)>              room; // the display has no refresh for generated pictures beside the game's frames (false), or has it again
 };
 
 struct FrameGenCommon {

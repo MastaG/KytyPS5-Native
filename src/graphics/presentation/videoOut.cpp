@@ -826,7 +826,7 @@ static int VrrAnchorMode() {
 constexpr double kVrrAnchorMax = 0.0005;
 
 static Vrr::Timing VrrTimingNow() {
-	return Vrr::MakeTiming(TitleVblankHzNow(), Vrr::DisplayHz());
+	return Vrr::MakeTiming(TitleVblankHzNow(), Vrr::PictureHz());
 }
 
 // With VRR the flip rate counts time, not vblanks, which then come with the frames
@@ -1449,7 +1449,7 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 		const auto sleep_begin = Clock::now();
 		// Without it a plain frame may go out one refresh before the vblank of its flip, where a vblank lasts several (earlyFrame.h).
 		const bool        early_on  = Picture::Control::ReadPaceSettings().mode != Picture::FrameGen::PaceMode::Off;
-		const int         refreshes = Vrr::RefreshesPerVblank(hz, Vrr::DisplayHz());
+		const int         refreshes = Vrr::RefreshesPerVblank(hz, Vrr::PictureHz());
 		const auto        refresh   = std::chrono::duration_cast<std::chrono::nanoseconds>(period) / refreshes;
 		const bool        early     = early_on && refreshes > 1 && !Graphics::FrameGen::Enabled() && !Vrr::InUseOnDisplay();
 		WaitForFixedVblank(m_presenter, [&] { return std::chrono::nanoseconds(total_wait - (Clock::now() - sleep_begin)); }, refresh, early,
@@ -1471,7 +1471,8 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 		if (DisplayVblank::Reading display; Graphics::FrameGen::Enabled() && !Vrr::InUseOnDisplay() && DisplayVblank::Read(&display)) {
 			lead = DisplayVblank::Before(std::chrono::duration<double>(frame_begin.time_since_epoch()).count(), std::chrono::duration<double>(period).count(), display);
 		}
-		bool presented = AtFixedVblank(m_presenter, Vrr::RefreshesPerVblank(hz, shown_hz), lead, [this] { return m_flip_queue.Flip(); });
+		bool presented = AtFixedVblank(m_presenter, {.refreshes = refreshes, .lead = lead, .shortest = Vrr::MakeTiming(hz, Vrr::PictureHz()).min_frame},
+		                               [this] { return m_flip_queue.Flip(); });
 		if (!presented && m_presenter.NeedsSystemOverlayRefresh() && OverlayFrameReady()) {
 			if (!m_presenter.PresentLastFrame()) {
 				m_presenter.Present(m_presenter.PrepareBlankFrame(width, height, true));

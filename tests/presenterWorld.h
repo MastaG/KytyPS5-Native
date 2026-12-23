@@ -470,6 +470,7 @@ struct Game {
 		return f;
 	}
 };
+bool             g_told_of_limits = true; // Kyty knows gamescope's
 constexpr double kWakes = 0.00005; // (a wait ends a little late)
 
 // The presenter's functions for the present loop (presentLoop.h).
@@ -477,17 +478,17 @@ struct Pictures {
 	FrameGenPresenter& framegen;
 
 	bool   PresentPendingFrame() { return framegen.ShowPending(); }
-	bool   FixedRefresh(int refreshes, double lead) { return framegen.Tick(refreshes, lead); }
+	bool   FixedRefresh(int refreshes, double lead, double shortest) { return framegen.Tick(refreshes, lead, shortest); }
 	double PendingSlotIn() { return framegen.SlotIn(); }
 	double PendingFrameIn(double min_frame) { return framegen.PendingIn(min_frame); }
 	bool   FrameGenTick() { return framegen.Vblank(); }
 	bool   FrameGenDynamic() { return framegen.Dynamic(); }
 };
 
-// A display that follows the flips. The title gets `vblank_hz` vblanks a second at most.
-void PlayVrr(Side& side, Game& game, uint32_t vblank_hz, uint32_t display_hz) {
-	const auto timing = Libs::VideoOut::Vrr::MakeTiming(vblank_hz, display_hz);
-	g.screen          = {.shortest = timing.min_frame, .newest = g.screen.newest};
+// A display that follows the flips. The title gets `vblank_hz` vblanks a second at most, and gamescope shows `limit` pictures (0: all).
+void PlayVrr(Side& side, Game& game, uint32_t vblank_hz, uint32_t display_hz, uint32_t limit = 0) {
+	const auto timing = Libs::VideoOut::Vrr::MakeTiming(vblank_hz, Libs::VideoOut::Vrr::PictureHz(display_hz, g_told_of_limits ? limit : 0, true));
+	g.screen          = {.shortest = 1.0 / (limit != 0 ? limit : display_hz), .newest = g.screen.newest};
 	Pictures pictures {side.framegen};
 	double   vblank = g.now, flip = g.now - 1;
 	game.Start();
@@ -518,11 +519,15 @@ struct FixedRate {
 	uint32_t vblank_hz = 60, display_hz = 60;
 	double   off        = 0;
 	bool     lead_known = true;
+	uint32_t limit      = 0; // gamescope's: one picture every so many whole refreshes
 };
 void PlayFixed(Side& side, Game& game, const FixedRate& rate) {
 	const double refresh = 1.0 / rate.display_hz, period = 1.0 / rate.vblank_hz + rate.off;
 	if (g.screen.refresh == 0) g.screen = {.refresh = refresh, .phase = g.now + 0.75 * refresh, .newest = g.screen.newest};
-	const int refreshes = Libs::VideoOut::Vrr::RefreshesPerVblank(rate.vblank_hz, rate.display_hz);
+	const Libs::VideoOut::DisplayVblank::Reading display {g.screen.phase, g.screen.refresh}; // (its own vblanks, whatever is shown at them)
+	if (rate.limit != 0) g.screen.refresh = refresh * (rate.display_hz / rate.limit);
+	const double pictures_hz = Libs::VideoOut::Vrr::PictureHz(rate.display_hz, g_told_of_limits ? rate.limit : 0, false);
+	const int    refreshes   = Libs::VideoOut::Vrr::RefreshesPerVblank(rate.vblank_hz, pictures_hz);
 	// A plain frame may go out a refresh before its vblank (earlyFrame.h, FlipQueue::ShowEarly).
 	Libs::VideoOut::EarlyFrame early;
 	const bool                 may_be_early = refreshes > 1 && g.grant.choice.maker == Maker::None && side.pace.mode != PaceMode::Off;
@@ -554,8 +559,8 @@ void PlayFixed(Side& side, Game& game, const FixedRate& rate) {
 		tick = std::max(tick + period, g.now - 4 * period);
 		Libs::VideoOut::WaitForFixedVblank(pictures, [&] { return ns(tick - g.now); }, ns(period / refreshes), may_be_early, show_early, sleep);
 		game.Work(side);
-		const double lead = rate.lead_known ? Libs::VideoOut::DisplayVblank::Before(g.now, period, {g.screen.phase, g.screen.refresh}) : 0;
-		(void)Libs::VideoOut::AtFixedVblank(pictures, refreshes, lead, flip);
+		const double lead = rate.lead_known ? Libs::VideoOut::DisplayVblank::Before(g.now, period, display) : 0;
+		(void)Libs::VideoOut::AtFixedVblank(pictures, {.refreshes = refreshes, .lead = lead, .shortest = 1 / pictures_hz}, flip);
 		vblanks++;
 	}
 }

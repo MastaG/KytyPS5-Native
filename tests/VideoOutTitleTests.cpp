@@ -36,6 +36,7 @@ struct World {
 	uint32_t display_hz = 120;
 	bool     vrr = false, framegen = false;
 	bool     follows = false; // from its start the vblanks follow the frames (Vrr::Active); it may change (g_follows)
+	uint32_t limit = 0;     // gamescope's, pictures a second
 	int      cap = -1; // the player's flip rate, chosen before the port is opened (KYTY_FLIP_RATE); -1: the title's own
 	// The game: how long each frame takes (ms), its flip rate (-1: it never asks for one), how many of its flips may wait; what it does besides.
 	std::function<double(int)>       cost;
@@ -222,6 +223,7 @@ void     Start() {}
 bool     Active() { return g_follows; }
 bool     InUseOnDisplay() { return g->vrr || g_follows; }
 uint32_t DisplayHz() { return g->display_hz; }
+double   PictureHz() { return PictureHz(g->display_hz, g->limit, InUseOnDisplay()); }
 void     SetPegged(bool) {}
 } // namespace Vrr
 namespace DisplayVblank {
@@ -281,7 +283,7 @@ bool             Presenter::IsHdrSupported() const noexcept { return false; }
 bool             Presenter::NeedsSystemOverlayRefresh() const noexcept { return false; }
 RenderContext&   Presenter::Renderer() const noexcept { return *reinterpret_cast<RenderContext*>(g_nothing); }
 bool             Presenter::PresentPendingFrame() { return false; }
-bool             Presenter::FixedRefresh(int, double) { return false; }
+bool             Presenter::FixedRefresh(int, double, double) { return false; }
 double           Presenter::PendingSlotIn() { return std::numeric_limits<double>::infinity(); }
 double           Presenter::PendingFrameIn(double) { return std::numeric_limits<double>::infinity(); }
 bool             Presenter::FrameGenDynamic() { return false; }

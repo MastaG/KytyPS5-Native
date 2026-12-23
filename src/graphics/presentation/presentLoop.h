@@ -38,9 +38,14 @@ void WaitForFixedVblank(Pictures& pictures, const Left& left, std::chrono::nanos
 // Frame generation at 2x: the flip is taken, after what is left of the last one was shown, and its pictures go out at the refreshes the pacing chose
 // (KYTY_FRAMEGEN_PACE=0: a waiting real frame comes first, and the flip at the next vblank, so the title runs at half the refresh rate). At the dynamic
 // cadence a flip only queued its frame, and the picture of this vblank goes out here.
+struct FixedVblank {
+	int    refreshes = 1; // of the display until the next one
+	double lead      = 0; // seconds that this one comes before one of the display's; 0: not known
+	double shortest  = 0; // Vrr::Timing::min_frame
+};
 template <class Pictures, class Flip>
-[[nodiscard]] bool AtFixedVblank(Pictures& pictures, int refreshes, double lead, const Flip& flip) {
-	if (pictures.FixedRefresh(refreshes, lead)) return true;
+[[nodiscard]] bool AtFixedVblank(Pictures& pictures, const FixedVblank& at, const Flip& flip) {
+	if (pictures.FixedRefresh(at.refreshes, at.lead, at.shortest)) return true;
 	bool presented = flip();
 	presented      = pictures.FrameGenTick() || presented;
 	return presented || pictures.PresentPendingFrame();
