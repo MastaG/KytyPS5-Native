@@ -417,10 +417,12 @@ public:
 	// as a buffer's that ended there, and after NextPart the walk goes on. Only where the CP enters or leaves an IB or a
 	// chain, outside a COND_EXEC's range, with something to run in the part and something left after it.
 	bool Go() {
-		return m_opt.watch != nullptr ? GoOn<true>() : GoOn<false>();
+		return m_opt.watch != nullptr ? GoWatched() : GoOn<false>();
 	}
 	// (ours) kWatch: Options::watch is there. The steps that nearly every packet goes through are compiled for both, so that a watch nobody wants
 	// is not asked about there. What is walked alone (Single) is one function, for with two callers Packet and PlanPacket are no longer part of it.
+	// Each of the two is a loop of its own: in one function with the other it had the registers and the stack of both.
+	[[gnu::noinline]] bool GoWatched() { return GoOn<true>(); }
 	template <bool kWatch>
 	bool GoOn() {
 		while (!m_stack.empty()) {
@@ -1029,6 +1031,12 @@ private:
 		if (Acb()) {
 			return false;
 		}
+		if constexpr (kWatch) { // (Plain, but for Options::watch)
+			// No cases of the switch: with them it is a jump through a table, which the processor has to guess at every register packet.
+			if (op == kDrawIndirect || op == kDrawIndexIndirect || op == kDrawIndex2 || op == kDrawIndexAuto) {
+				return true;
+			}
+		}
 		switch (op) {
 			case kSetContextReg:
 				if (CutSet(true, b, n)) {
@@ -1037,10 +1045,6 @@ private:
 				KeepSet(true, b, n, &m_run_regs);
 				return true;
 			case kEventWrite: return ((b[0] >> 8u) & 0xfu) != 6u;
-			case kDrawIndirect: // (Plain, but for Options::watch)
-			case kDrawIndexIndirect:
-			case kDrawIndex2:
-			case kDrawIndexAuto: return true;
 			case kNumInstances:
 			case kIndexBase:
 			case kIndexBufferSize:
