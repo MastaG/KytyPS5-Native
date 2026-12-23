@@ -6,8 +6,8 @@
 // OutputSlots, Fsr3Images, Misfits, GuideCopy, a frame's tables). RECORD has it for each boundary, from the question whether the upscaler takes the frame
 // until the frame is owed; the game's threads in CaptureHost, MARK in OutputPassed, the frame worker once a turn to ask what is owed (InFlight).
 // It is held for emitting words and for bookkeeping: under it nobody starts anything, reads a file or waits, but for the reads of a last pass's inputs, which
-// give up after some 1.5 ms (Gpu::TryRead). It is taken before the locks of Session, FrameWorker,
-// LentMemory, RoleImages and the adapters, never after one of them. Nothing outside this class can take it.
+// give up after some 1.5 ms (Gpu::TryRead). It is taken before the locks of Session, FrameWorker, LentMemory, RoleImages and the adapters, never after one of
+// them. Nothing outside this class can take it.
 #pragma once
 
 #include <atomic>
@@ -127,7 +127,7 @@ private:
 
 	// frames.cpp
 	template <class F>
-	auto Locked(F f) { // the one way to the lock from outside a member: for the question the frame worker asks, which holds no lock of its own then
+	auto Locked(F f) { // for one question; the frame worker's too, which asks from outside a member and holds no lock of its own then
 		std::lock_guard lock(mutex_);
 		return f();
 	}
@@ -161,11 +161,12 @@ private:
 	void CheckCode();
 	void FollowGameSize();
 	int  BestSizeFound(const Titles::ResolutionTable::Best& best);
-	Frame*      BuildingOf(const Adapters::Fsr3::Job& job);
+	struct ReadJob;
+	void        TakeJob(const ReadJob& job);
 	[[nodiscard]] bool NotesWorkingMemory() const;
-	void        NoteWorkingMemory(const std::vector<Adapters::Fsr3::Bound>& images);
+	void        NoteWorkingMemory(const std::vector<Adapters::Fsr3::Bound>& images, bool every);
 	void        LogImagesOnce(uint32_t pass, const std::vector<Adapters::Fsr3::Bound>& images);
-	std::string Differs(const Adapters::Fsr3::Job& job, const std::optional<std::vector<Adapters::Fsr3::Bound>>& images, Frame& s) const;
+	std::string Differs(const ReadJob& job, Frame& s) const;
 	// taaRoute.cpp
 	Adapters::Taa::Adapter&      Taa();
 	Adapters::Taa::KeepTaa&      KeepTaa();

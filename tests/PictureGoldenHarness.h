@@ -584,6 +584,13 @@ inline bool WorkerWouldWait() {
 	});
 	return !free;
 }
+// A read that may wait does so for a lock whose holder can wait for work that RECORD still owes, and RECORD waits for the frames' lock: no case makes one under it.
+inline void WatchReads() {
+	Picture::Gpu::SetGuestBacking({.copy = [](uint64_t, void*, size_t) {
+		if (WorkerWouldWait()) Die("guest memory is read under the frames' lock, by a read that may wait");
+		return false; // (process_vm_readv on this process then)
+	}, .patched_hash = Libs::Graphics::NativeGpu::NativePatchedShaderHash, .proc_mem_when_busy = [] { return NU::g_run.title.SlowReads(); }});
+}
 inline void WorkerLooksAtStop() { LooksAtStop(FlightOf(NU::g_run.frames)); }
 inline void HistoryBegun() { (void)NU::g_run.upscaler.TakeHistoryBegins(); } // (the worker has told the helper)
 inline void ExposureOfFrameIs(uint64_t id, float exposure) { // (the GPU wrote it: pack.s)
@@ -948,6 +955,7 @@ inline void MakeWorld() {
 	if (Inside::ReadGuest(kGuest) != 0x1122334455667788ull) Die("this process cannot read its own memory with process_vm_readv: %s", std::strerror(errno));
 	Poke<uint64_t>(kGuest, 0);
 	Block(0x100); // (address 0 of the block stays free: a path's 0 means "no table yet")
+	Inside::WatchReads();
 	Inside::OpenControlPage();
 	(void)Inside::Profile();
 	if (!g_calibration_later) Inside::CalibrationIsRead();
