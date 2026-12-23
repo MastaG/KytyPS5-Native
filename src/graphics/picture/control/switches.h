@@ -100,19 +100,19 @@ struct Diagnostics {
 };
 
 struct Switches {
-	std::string         log_file; // KYTY_NATIVE_UPSCALER_LOG: the log's lines go there too
-	Mode                mode = Mode::Off;
-	std::string         unknown_mode; // what KYTY_NATIVE_UPSCALER says when it is none of them
-	StartChoices        start;
-	std::optional<int>  despeckle; // KYTY_HLX_DESPECKLE: Choices::despeckle at the start
-	TitleSwitches       title;
-	HelperSwitches      helper;
-	GameFsr3Switches    game_fsr3;
-	TaaSwitches         taa;
-	PssrSwitches        pssr;
-	FrameGenSwitches    framegen;
-	Titles::DrsSwitches drs; // KYTY_NATIVE_UPSCALER_DRS_WATCH, _DRS_DUMP, _DRS=<least>,<most>, _RENDER=<w>x<h>
-	Diagnostics         diagnostics;
+	std::string                log_file; // KYTY_NATIVE_UPSCALER_LOG: the log's lines go there too
+	Mode                       mode = Mode::Off;
+	std::optional<std::string> unknown_mode; // what KYTY_NATIVE_UPSCALER says when it is none of them
+	StartChoices               start;
+	std::optional<int>         despeckle; // KYTY_HLX_DESPECKLE: Choices::despeckle at the start
+	TitleSwitches              title;
+	HelperSwitches             helper;
+	GameFsr3Switches           game_fsr3;
+	TaaSwitches                taa;
+	PssrSwitches               pssr;
+	FrameGenSwitches           framegen;
+	Titles::DrsSwitches        drs; // KYTY_NATIVE_UPSCALER_DRS_WATCH, _DRS_DUMP, _DRS=<least>,<most>, _RENDER=<w>x<h>
+	Diagnostics                diagnostics;
 };
 
 // `get`: null without the variable. `exact_inputs`: the name of TaaSwitches::exact_inputs, which holds a title's id.

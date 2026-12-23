@@ -105,6 +105,11 @@ PICTURE_TEST(StartUpscaler) {
 	CHECK(s.choices.upscaler == UpscalerKind::Hlx && s.full_missing);
 	s = StartWith({}, {.upscaler = UpscalerKind::Game, .automatic = true, .automatic_upscaler = UpscalerKind::HlxFull}, facts);
 	CHECK(s.choices.upscaler == UpscalerKind::Game && s.automatic && s.automatic_upscaler == UpscalerKind::Hlx && s.full_missing);
+	// Files nobody needs are not missed: the automatic upscaler's without automatic, and those of a choice the start does not make.
+	s = StartWith({}, {.upscaler = UpscalerKind::HlxDlss, .automatic_upscaler = UpscalerKind::HlxFull}, facts);
+	CHECK(s.choices.upscaler == UpscalerKind::HlxDlss && !s.automatic && !s.full_missing);
+	s = StartWith(With(UpscalerKind::HlxFull, Preset::Quality, 10), {}, facts);
+	CHECK(s.choices.upscaler == UpscalerKind::HlxFull && !s.full_missing);
 	s = StartWith({}, {.upscaler = UpscalerKind::HlxDlss, .hlx_by_mode = true}, Mapped());
 	CHECK(s.choices.upscaler == UpscalerKind::Hlx);
 	s = StartWith(With(UpscalerKind::Fsr3, Preset::Quality, 10), {}, Mapped()); // nothing asked: as it was
@@ -170,6 +175,27 @@ PICTURE_TEST(StartFrameGen) {
 	}
 	s = StartWith({}, {.automatic = true, .framegen = FrameGenMode::Mako}, Mapped()); // needs nothing that has to be proven
 	CHECK(s.choices.framegen == FrameGenMode::Mako && !s.framegen_waits);
+}
+
+PICTURE_TEST(StartLeavesTheRestAlone) {
+	const Quiet quiet;
+	const auto  asked = StartChoices {.upscaler = UpscalerKind::Hlx, .output_h = 1440, .preset = Preset::Quality, .row = "fixed:1080"};
+	auto        c     = Choices {};
+	c.sharpness       = 3; // set in the menu while the start was looked up
+	c.despeckle       = 2;
+	c.framegen        = FrameGenMode::MakoDynamic;
+	TakeStart(StartWith({}, asked, Mapped()), &c);
+	auto expected      = With(UpscalerKind::Hlx, Preset::UltraQuality, 15, 1440);
+	expected.sharpness = 3;
+	expected.despeckle = 2;
+	expected.framegen  = FrameGenMode::MakoDynamic;
+	expected.row       = Kind::Fixed;
+	expected.row_value = 1080;
+	CHECK(c == expected);
+	auto with_framegen     = asked;
+	with_framegen.framegen = FrameGenMode::Fsr3;
+	TakeStart(StartWith({}, with_framegen, Mapped()), &c);
+	CHECK(c.framegen == FrameGenMode::Fsr3);
 }
 
 PICTURE_TEST(ChangeOfTheUpscaler) {

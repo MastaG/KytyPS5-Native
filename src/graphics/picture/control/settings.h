@@ -96,7 +96,7 @@ private:
 struct StartChoices {
 	std::optional<UpscalerKind> upscaler {};
 	bool                        automatic          = false; // the game's own until its input is proven, then `automatic_upscaler`
-	UpscalerKind                automatic_upscaler = UpscalerKind::Hlx;
+	UpscalerKind                automatic_upscaler = UpscalerKind::Hlx; // (only with `automatic`)
 	std::optional<int>          output_h {};
 	std::optional<Preset>       preset {};
 	std::optional<std::string>  row {}; // Render resolution, as RenderResolution::Parse reads it
@@ -121,9 +121,12 @@ struct Start {
 	UpscalerKind automatic_upscaler = UpscalerKind::Hlx;
 	bool         framegen_waits     = false; // and frame generation: choices.framegen is Off, and this will start
 	FrameGenMode automatic_framegen = FrameGenMode::Off;
+	bool         sets_framegen      = false; // choices.framegen is the start's word, not only what it was
 };
 // `now`: the choices so far. Logs what it leaves out.
 Start StartWith(const Choices& now, const StartChoices& asked, const StartFacts& facts);
+// Puts it into the choices in use. What the start does not decide stays as it is there: the menu may have changed it since `now`.
+void TakeStart(const Start& start, Choices* c);
 
 // ---- A change during play ----
 struct ChangeFacts {

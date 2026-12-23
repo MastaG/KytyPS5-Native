@@ -119,14 +119,16 @@ Choices PlayerChoices::Now() const {
 // ---- The start ----
 namespace {
 void ChooseUpscaler(const StartChoices& asked, const StartFacts& facts, Start* s) {
-	if (asked.upscaler) s->choices.upscaler = *asked.upscaler;
-	s->automatic          = asked.automatic;
-	s->automatic_upscaler = asked.automatic_upscaler;
-	for (UpscalerKind* wanted: {&s->choices.upscaler, &s->automatic_upscaler}) {
-		if (*wanted != UpscalerKind::HlxFull || !facts.full_missing()) continue;
-		*wanted         = UpscalerKind::Hlx;
+	const auto with_files = [&](UpscalerKind wanted) {
+		if (wanted != UpscalerKind::HlxFull || !facts.full_missing()) return wanted;
 		s->full_missing = true;
 		LogJson("{\"event\":\"settings\",\"hlx_full_missing\":\"dlls/hlx-full\",\"upscaler\":\"HLX FSR 4\"}");
+		return UpscalerKind::Hlx;
+	};
+	if (asked.upscaler) s->choices.upscaler = with_files(*asked.upscaler);
+	if (asked.automatic) {
+		s->automatic          = true;
+		s->automatic_upscaler = with_files(asked.automatic_upscaler);
 	}
 	if (asked.output_h) s->choices.output_h = *asked.output_h;
 	if (asked.hlx_by_mode) s->choices.upscaler = UpscalerKind::Hlx;
@@ -189,7 +191,19 @@ Start StartWith(const Choices& now, const StartChoices& asked, const StartFacts&
 	ChooseSize(asked, facts, &s);
 	ChooseFrameGen(asked, facts, &s);
 	if (s.automatic) s.choices.upscaler = UpscalerKind::Game;
+	s.sets_framegen = s.choices.framegen != now.framegen;
 	return s;
+}
+
+void TakeStart(const Start& start, Choices* c) {
+	const Choices& s = start.choices;
+	c->upscaler      = s.upscaler;
+	c->preset        = s.preset;
+	c->level         = s.level;
+	c->output_h      = s.output_h;
+	c->row           = s.row;
+	c->row_value     = s.row_value;
+	if (start.sets_framegen) c->framegen = s.framegen;
 }
 
 // ---- A change during play ----

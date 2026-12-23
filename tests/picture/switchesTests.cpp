@@ -76,7 +76,7 @@ PICTURE_TEST(SwitchesOnAndOff) {
 
 PICTURE_TEST(SwitchesUnset) {
 	const auto s = Read({});
-	CHECK(s.log_file.empty() && s.mode == Mode::Off && s.unknown_mode.empty() && !s.despeckle);
+	CHECK(s.log_file.empty() && s.mode == Mode::Off && !s.unknown_mode && !s.despeckle);
 	const auto& c = s.start;
 	CHECK(!c.upscaler && !c.automatic && c.automatic_upscaler == UpscalerKind::Hlx && !c.output_h && !c.preset && !c.row && !c.framegen);
 	CHECK(!c.framegen_when_slow && !c.level && !c.hlx_by_mode);
@@ -97,6 +97,7 @@ PICTURE_TEST(SwitchesMode) {
 	CHECK(hlx.mode == Mode::Hlx && hlx.start.hlx_by_mode && hlx.start.upscaler == UpscalerKind::Fsr3);
 	const auto unknown = Read({{"KYTY_NATIVE_UPSCALER", "fast"}});
 	CHECK(unknown.mode == Mode::Off && unknown.unknown_mode == "fast");
+	CHECK(Read({{"KYTY_NATIVE_UPSCALER", ""}}).unknown_mode == "" && !hlx.unknown_mode);
 }
 
 PICTURE_TEST(SwitchesStart) {
@@ -105,6 +106,8 @@ PICTURE_TEST(SwitchesStart) {
 	CHECK(c.framegen_when_slow && c.framegen == FrameGenMode::Fsr3);
 	CHECK(Read({{"KYTY_UPSCALER", "auto"}, {"KYTY_UPSCALER_AUTO", "game"}}).start.automatic_upscaler == UpscalerKind::Hlx);
 	CHECK(Read({{"KYTY_UPSCALER_AUTO", "fsr3"}}).start.automatic_upscaler == UpscalerKind::Hlx); // alone it says nothing
+	c = Read({{"KYTY_UPSCALER", "hlx_fsr4"}, {"KYTY_UPSCALER_AUTO", "hlx_fsr4_full"}}).start; // nor beside a choice
+	CHECK(!c.automatic && c.upscaler == UpscalerKind::Hlx && c.automatic_upscaler == UpscalerKind::Hlx);
 	c = Read({{"KYTY_UPSCALE_OUTPUT", "1440"}, {"KYTY_UPSCALE_PRESET", "balanced"}, {"KYTY_RENDER_RESOLUTION", "scale:75"}, {"KYTY_FRAMEGEN", "mako"}}).start;
 	CHECK(c.output_h == 1440 && c.preset == Preset::Balanced && c.row == "scale:75" && c.framegen == FrameGenMode::Mako && !c.framegen_when_slow);
 	CHECK(Read({{"KYTY_UPSCALE_OUTPUT", "native"}}).start.output_h == 0 && Read({{"KYTY_UPSCALE_OUTPUT", "1080"}}).start.output_h == 0);

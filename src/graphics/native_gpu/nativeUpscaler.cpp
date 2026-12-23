@@ -2669,7 +2669,7 @@ void LoadSettings() {
 	                                       .written_level         = Written().Now(),
 	                                       .dynamic_framegen_only = Prof().taa_dynamic_framegen_only,
 	                                       .full_missing          = HlxFullMissing});
-	g_choices.Change([&](Choices& c) { c = start.choices; });
+	g_choices.Change([&](Choices& c) { Control::TakeStart(start, &c); });
 	g_automatic.Wait(start, g_switches.start.framegen_when_slow);
 	if (start.full_missing) g_full_missing = true;
 	if (start.find_best) g_table.FindBest();

@@ -49,7 +49,7 @@ private:
 	const GetVariable get_;
 };
 
-Mode ReadMode(const Variables& v, std::string* unknown) {
+Mode ReadMode(const Variables& v, std::optional<std::string>* unknown) {
 	const auto text = v.Text("KYTY_NATIVE_UPSCALER");
 	if (!text) return Mode::Off;
 	for (const Mode mode: {Mode::Probe, Mode::Roundtrip, Mode::Passthrough, Mode::Hlx}) {
@@ -64,6 +64,8 @@ StartChoices ReadStart(const Variables& v, Mode mode) {
 	if (const auto key = v.Text("KYTY_UPSCALER")) {
 		s.upscaler  = UpscalerOfKey(*key); // (auto: the game's own, at first)
 		s.automatic = *key == "auto";
+	}
+	if (s.automatic) {
 		const auto then = UpscalerOfKey(v.TextOr("KYTY_UPSCALER_AUTO", ""));
 		if (then != UpscalerKind::Game) s.automatic_upscaler = then;
 	}
@@ -213,7 +215,7 @@ Switches ReadSwitches(GetVariable get, const char* exact_inputs) {
 }
 Switches ReadSwitches(const char* exact_inputs) {
 	Switches s = ReadSwitches([](const char* name) -> const char* { return std::getenv(name); }, exact_inputs);
-	if (!s.unknown_mode.empty()) std::fprintf(stderr, "[native upscaler] unknown KYTY_NATIVE_UPSCALER=%s: off\n", s.unknown_mode.c_str());
+	if (s.unknown_mode) std::fprintf(stderr, "[native upscaler] unknown KYTY_NATIVE_UPSCALER=%s: off\n", s.unknown_mode->c_str());
 	return s;
 }
 
