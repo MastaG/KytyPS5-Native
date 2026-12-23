@@ -21,7 +21,7 @@ uint32_t PassthroughHookMask() {
 	static const bool by_shader = !PassRoles(g_title.Profile()).Empty();
 	uint32_t          m         = 0;
 	if (by_shader) m |= kPtHookShader;
-	if (FgWatchDisplay()) m |= kPtHookDisplay; // (not for FgPssrDisplayDraw, eight log lines)
+	if (g_flips.Watching()) m |= kPtHookDisplay; // (not for LogDisplayPass, eight log lines)
 	if (g_choices.Offered()) m |= kPtHookPacket;
 	if (DepthTargetWanted()) m |= kPtHookDepth;
 	return m;
@@ -58,10 +58,7 @@ bool PassthroughHookPacket(uint64_t packet) {
 }
 
 void GpuComplete(uint64_t id, bool reached) {
-	if (reached) { // (tracker thread, in GPU order with the flips: FgNoteFlip)
-		uint64_t last = g_last_boundary.load(std::memory_order_relaxed);
-		while (id > last && !g_last_boundary.compare_exchange_weak(last, id, std::memory_order_acq_rel)) {}
-	}
+	if (reached) g_flips.FramePassed(id);
 	g_worker.InputsDone(id, reached);
 }
 

@@ -3,7 +3,6 @@
 // to become members of, one each.
 #pragma once
 
-#include <array>
 #include <atomic>
 #include <cstdint>
 #include <deque>
@@ -30,6 +29,7 @@
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/emulator.h"
+#include "graphics/picture/run/flipPairing.h"
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/hudPicture.h"
 #include "graphics/picture/run/ownPage.h"
@@ -59,17 +59,6 @@ constexpr uint64_t kStamps         = Gpu::Get(SetId::Stamps).at;
 
 namespace Upscale = Picture::Upscale;
 namespace Wire    = Picture::Upscale::Wire;
-
-// Per display buffer, the boundaries of the last frames drawn into it (translation order, newest last).
-struct FgDisplayRecord {
-	uint64_t addr = 0;
-	uint64_t ids[4] {};
-	unsigned n = 0;
-};
-
-struct FgPairing {
-	uint64_t flips = 0, same = 0, earlier = 0, later = 0, no_image = 0, no_tag = 0, stale = 0;
-};
 
 // The rest of Kyty (native_gpu/nativeUpscaler.cpp).
 extern const Picture::Run::Emulator& kEmulator;
@@ -110,14 +99,6 @@ extern Picture::Run::Guides&     g_guides;
 extern Picture::Run::HudPicture& g_hud;
 
 // The pairing of flips.
-extern std::atomic<uint64_t>                 g_last_boundary;
-extern std::array<std::atomic<uint64_t>, 16> g_flip_boundary;
-extern std::mutex                            g_fg_display_mutex;
-extern std::array<FgDisplayRecord, 16>       g_fg_display;
-extern std::array<std::atomic<uint64_t>, 16> g_disp_addr;
-extern std::array<std::atomic<uint64_t>, 16> g_disp_size;
-extern std::atomic<bool>                     g_disp_any;
-extern FgPairing                             g_fg_pairing;
-extern constinit thread_local bool           t_fg_display_recorded;
+extern Picture::Run::FlipPairing& g_flips;
 
 } // namespace NativeUpscaler

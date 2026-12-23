@@ -1,177 +1,125 @@
-// Whose guides belong to a flip, by the boundary before it on the GPU and by the display buffer that was drawn into: the way before the frame
-// ledger (picture/ledger), which decides with KYTY_FRAME_LEDGER=2.
+#include "graphics/picture/run/flipPairing.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <mutex>
-#include <vector>
 
-#include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/picture/base/base.h"
 #include "graphics/picture/framegen/roleImages.h"
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/gpu/guestRead.h"
-#include "graphics/picture/run/state.h"
+#include "graphics/picture/run/guides.h"
 
-namespace NativeUpscaler {
+namespace Picture::Run {
 
 namespace {
-using Picture::Gpu::CodeHash64;
+unsigned long long Ull(uint64_t v) {
+	return v;
+}
 } // namespace
 
-void FgNoteFlip(int index) {
-	g_guides.Stage().FlipPassed();
-	g_flip_boundary[static_cast<unsigned>(index) & 15u].store(g_last_boundary.load(std::memory_order_acquire), std::memory_order_release);
+void FlipPairing::AddBuffer(uint64_t address, uint64_t size) {
+	if (address == 0 || size == 0) return;
+	for (Buffer& b: buffers_) { // (filled in order, never emptied: its entry, or the first free one)
+		const uint64_t a = b.address.load(std::memory_order_acquire);
+		if (a != 0 && a != address) continue;
+		b.size.store(size, std::memory_order_release);
+		b.address.store(address, std::memory_order_release);
+		any_.store(true, std::memory_order_release);
+		return;
+	}
 }
-
-namespace {
-uint64_t FgFlipBoundary(int index) { // (0: none known)
-	return index >= 0 ? g_flip_boundary[static_cast<unsigned>(index) & 15u].load(std::memory_order_acquire) : 0;
-}
-
-// The one `address` lies in; 0: none.
-uint64_t DisplayBufferAt(uint64_t address) {
-	for (unsigned i = 0; i < g_disp_addr.size() && address != 0; i++) {
-		const uint64_t a = g_disp_addr[i].load(std::memory_order_acquire);
-		if (a != 0 && address >= a && address < a + g_disp_size[i].load(std::memory_order_acquire)) return a;
+uint64_t FlipPairing::BufferAt(uint64_t address) const {
+	if (address == 0) return 0;
+	for (const Buffer& b: buffers_) {
+		const uint64_t a = b.address.load(std::memory_order_acquire);
+		if (a == 0) break; // (filled in order)
+		if (address >= a && address < a + b.size.load(std::memory_order_acquire)) return a;
 	}
 	return 0;
 }
-} // namespace
-
-void FgAddDisplayBuffer(uint64_t addr, uint64_t size) {
-	if (addr == 0 || size == 0) {
-		return;
-	}
-	for (unsigned i = 0; i < g_disp_addr.size(); i++) { // (filled in order, never emptied: its entry, or the first free one)
-		const uint64_t a = g_disp_addr[i].load(std::memory_order_acquire);
-		if (a != 0 && a != addr) continue;
-		g_disp_size[i].store(size, std::memory_order_release);
-		g_disp_addr[i].store(addr, std::memory_order_release);
-		g_disp_any.store(true, std::memory_order_release);
-		return;
-	}
-}
-bool FgWatchDisplay() {
-	return g_disp_any.load(std::memory_order_relaxed) && g_guides.Images().Ready();
+uint32_t FlipPairing::InDisplay(const uint64_t (&targets)[8]) const {
+	uint32_t bits = 0;
+	for (uint32_t i = 0; i < 8; i++) bits |= BufferAt(targets[i]) != 0 ? 1u << i : 0u;
+	return bits;
 }
 
-bool FgDisplayRecorded() {
-	const bool r          = t_fg_display_recorded;
-	t_fg_display_recorded = false;
-	return r;
+void FlipPairing::FramePassed(uint64_t frame) {
+	uint64_t last = passed_.load(std::memory_order_relaxed);
+	while (frame > last && !passed_.compare_exchange_weak(last, frame, std::memory_order_acq_rel)) {}
 }
-bool FgNoteDisplayWrite(uint64_t target) {
-	const uint64_t id = g_guides.Images().sets.Newest();
-	if (target == 0 || !g_guides.Images().Ready()) {
-		return false;
-	}
-	const uint64_t buffer = DisplayBufferAt(target);
-	if (buffer == 0) {
-		return false;
-	}
-	if (id == 0) {
-		return true;
-	}
-	std::lock_guard  lock(g_fg_display_mutex);
-	const auto r = std::find_if(g_fg_display.begin(), g_fg_display.end(), [&](const auto& e) { return e.addr == buffer || e.addr == 0; });
-	if (r == g_fg_display.end()) {
-		return true;
-	}
-	r->addr = buffer; // (filled in order, never emptied)
-	if (r->n > 0 && r->ids[(r->n - 1) % 4] == id) {
-		return true; // the same frame's further draws (its UI)
-	}
-	t_fg_display_recorded = true;
-	r->ids[r->n % 4] = id;
-	r->n++;
-	return true;
+void FlipPairing::FlipPassed(int index) {
+	guides_.Stage().FlipPassed();
+	at_flip_[static_cast<unsigned>(index) % kBuffers].store(Passed(), std::memory_order_release);
 }
-// (frame generation on the PSSR route, diagnostic) The first 8 distinct shaders that draw a full-screen triangle into a registered
-// video-out buffer, with the target's CB format: which final pass the HUD-less frame can come from (FgHudlessShaderMatch says
-// whether the profile knows it). Ends after 8 lines; at most 64 shader addresses looked at.
-void FgPssrDisplayDraw(uint64_t ps, uint64_t target, uint32_t format) {
-	static std::atomic<bool> done {false};
-	if (done.load(std::memory_order_relaxed) || ps == 0 || target == 0 || !g_guides.ForPackets()) return;
-	if (DisplayBufferAt(target) != target) return;
-	static std::mutex          m;
-	static std::vector<uint64_t> seen;
-	std::lock_guard            lock(m);
-	if (std::find(seen.begin(), seen.end(), ps) != seen.end()) return;
-	if (seen.size() >= 64) {
-		done.store(true, std::memory_order_relaxed);
-		return;
-	}
-	seen.push_back(ps);
-	static unsigned logged = 0;
-	const uint64_t  hash   = CodeHash64(ps);
-	LogJson("{\"event\":\"pssr_display_draw\",\"hash\":\"0x%016llx\",\"format\":%u}", static_cast<unsigned long long>(hash), format);
-	if (++logged >= 8) done.store(true, std::memory_order_relaxed);
+
+FlipPairing::Drawn FlipPairing::DrawInto(uint64_t target) {
+	const uint64_t frame = guides_.Images().sets.Newest();
+	if (target == 0 || !guides_.Images().Ready()) return {};
+	const uint64_t buffer = BufferAt(target);
+	if (buffer == 0) return {};
+	if (frame == 0) return {.display = true};
+	std::lock_guard lock(mutex_);
+	const auto      h = std::find_if(holds_.begin(), holds_.end(), [&](const Holds& e) { return e.address == buffer || e.address == 0; });
+	if (h == holds_.end()) return {.display = true};
+	h->address = buffer; // (filled in order, never emptied)
+	if (h->n > 0 && h->frames[(h->n - 1) % h->frames.size()] == frame) return {.display = true}; // the same frame's further draws (its UI)
+	h->frames[h->n % h->frames.size()] = frame;
+	h->n++;
+	return {.display = true, .noted = true};
 }
-// The image decides: the guides of the frame that drew the flipped buffer, the newest one no later than the flip
-// itself (its GPU-order tag). Titles that flip the previous frame's buffer (the flip follows the next frame's TAA)
-// get their own frame's guides, not the next one's; the tag alone is the fallback.
-uint64_t FgFlipGuides(uint64_t buffer, int index) {
-	const uint64_t tag   = FgFlipBoundary(index);
-	const uint64_t limit = tag != 0 ? tag : g_last_boundary.load(std::memory_order_acquire);
+
+uint64_t FlipPairing::FrameOf(uint64_t buffer, int index) {
+	const uint64_t tag   = index >= 0 ? at_flip_[static_cast<unsigned>(index) % kBuffers].load(std::memory_order_acquire) : 0; // (0: none known)
+	const uint64_t limit = tag != 0 ? tag : Passed();
 	uint64_t       image = 0;
-	std::lock_guard lock(g_fg_display_mutex);
-	for (const auto& e: g_fg_display) {
-		if (e.addr != buffer || buffer == 0) {
-			continue;
-		}
-		for (unsigned i = 0; i < std::min(e.n, 4u); i++) {
-			if (e.ids[i] <= limit && e.ids[i] > image) {
-				image = e.ids[i];
-			}
+	std::lock_guard lock(mutex_);
+	for (const Holds& h: holds_) {
+		if (h.address != buffer || buffer == 0) continue;
+		for (const uint64_t frame: h.frames) { // (0 where there has been none yet)
+			if (frame <= limit) image = std::max(image, frame);
 		}
 		break;
 	}
-	auto& p = g_fg_pairing;
-	p.flips++;
+	counts_.flips++;
 	// An image far behind the flip's own tag is stale: the title has stopped drawing this buffer in a way the watch
 	// sees (PPSA03671 in play, after its menus), and its guides were recycled long ago. Asking for them
 	// would stop frame generation for good; the tag stands in, as it does when there is no image.
 	if (image != 0 && tag != 0 && image + 8 < tag) {
 		image = 0;
-		p.stale++;
+		counts_.stale++;
 	}
-	p.no_tag += tag == 0 ? 1 : 0;
-	p.no_image += image == 0 ? 1 : 0;
+	counts_.no_tag += tag == 0 ? 1 : 0;
+	counts_.no_image += image == 0 ? 1 : 0;
 	if (image != 0 && tag != 0) {
-		p.same += image == tag ? 1 : 0;
-		p.earlier += image < tag ? 1 : 0;
-		p.later += image > tag ? 1 : 0;
+		counts_.same += image == tag ? 1 : 0;
+		counts_.earlier += image < tag ? 1 : 0;
+		counts_.later += image > tag ? 1 : 0;
 	}
-	if (p.flips <= 6 || p.flips % 600 == 0) {
-		LogJson("{\"event\":\"framegen_pairing\",\"flips\":%llu,\"buffer\":\"0x%llx\",\"index\":%d,\"tag\":%llu,\"image\":%llu,"
-		        "\"same\":%llu,\"image_earlier\":%llu,\"image_later\":%llu,\"no_image\":%llu,\"no_tag\":%llu,\"stale\":%llu}",
-		        static_cast<unsigned long long>(p.flips), static_cast<unsigned long long>(buffer), index,
-		        static_cast<unsigned long long>(tag), static_cast<unsigned long long>(image), static_cast<unsigned long long>(p.same),
-		        static_cast<unsigned long long>(p.earlier), static_cast<unsigned long long>(p.later),
-		        static_cast<unsigned long long>(p.no_image), static_cast<unsigned long long>(p.no_tag), static_cast<unsigned long long>(p.stale));
-	}
+	if (counts_.flips <= 6 || counts_.flips % 600 == 0) Log(buffer, index, tag, image);
 	return image != 0 ? image : tag;
 }
-
-uint32_t PassthroughHookDisplayBits(const uint64_t* cb) {
-	uint64_t lo[16], hi[16];
-	unsigned n = 0;
-	for (unsigned i = 0; i < g_disp_addr.size(); i++) {
-		if (const uint64_t a = g_disp_addr[i].load(std::memory_order_acquire); a != 0) {
-			lo[n]   = a;
-			hi[n++] = a + g_disp_size[i].load(std::memory_order_acquire);
-		}
-	}
-	uint32_t bits = 0;
-	for (uint32_t c = 0; c < 8 && n != 0; c++) {
-		for (unsigned k = 0; k < n && cb[c] != 0; k++) {
-			if (cb[c] >= lo[k] && cb[c] < hi[k]) {
-				bits |= 1u << c;
-				break;
-			}
-		}
-	}
-	return bits;
+void FlipPairing::Log(uint64_t buffer, int index, uint64_t tag, uint64_t image) const {
+	const Counts& c = counts_;
+	LogJson("{\"event\":\"framegen_pairing\",\"flips\":%llu,\"buffer\":\"0x%llx\",\"index\":%d,\"tag\":%llu,\"image\":%llu,"
+	        "\"same\":%llu,\"image_earlier\":%llu,\"image_later\":%llu,\"no_image\":%llu,\"no_tag\":%llu,\"stale\":%llu}",
+	        Ull(c.flips), Ull(buffer), index, Ull(tag), Ull(image), Ull(c.same), Ull(c.earlier), Ull(c.later), Ull(c.no_image), Ull(c.no_tag), Ull(c.stale));
 }
 
-} // namespace NativeUpscaler
+void FlipPairing::LogDisplayPass(uint64_t shader, uint64_t target, uint32_t format) {
+	PassLog& log = pass_log_;
+	if (log.done.load(std::memory_order_relaxed) || shader == 0 || target == 0 || !guides_.ForPackets()) return;
+	if (BufferAt(target) != target) return;
+	std::lock_guard lock(log.mutex);
+	if (std::find(log.seen.begin(), log.seen.end(), shader) != log.seen.end()) return;
+	if (log.seen.size() >= 64) {
+		log.done.store(true, std::memory_order_relaxed);
+		return;
+	}
+	log.seen.push_back(shader);
+	LogJson("{\"event\":\"pssr_display_draw\",\"hash\":\"0x%016llx\",\"format\":%u}", Ull(Gpu::CodeHash64(shader)), format);
+	if (++log.logged >= 8) log.done.store(true, std::memory_order_relaxed);
+}
+
+} // namespace Picture::Run

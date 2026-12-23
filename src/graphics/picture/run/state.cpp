@@ -23,6 +23,7 @@
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/gpu/kfd.h"
 #include "graphics/picture/run/desk.h"
+#include "graphics/picture/run/flipPairing.h"
 #include "graphics/picture/run/frames.h"
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/hudPicture.h"
@@ -82,17 +83,6 @@ uint64_t                  g_deferred_taa_sequence = 0;
 
 std::atomic<bool>         g_pssr_ready {false};        // the control buffer is there
 
-std::atomic<uint64_t>                 g_last_boundary {0}; // the newest boundary the GPU has passed (tracker order)
-std::array<std::atomic<uint64_t>, 16> g_flip_boundary {};  // by display buffer index
-
-std::mutex                       g_fg_display_mutex;
-std::array<FgDisplayRecord, 16> g_fg_display {};
-// The title's video-out buffers (registration order; written before `addr` is published).
-std::array<std::atomic<uint64_t>, 16> g_disp_addr {}, g_disp_size {};
-std::atomic<bool>                     g_disp_any {false};
-
-FgPairing g_fg_pairing; // (g_fg_display_mutex)
-
-constinit thread_local bool t_fg_display_recorded = false; // FgDisplayRecorded
+Picture::Run::FlipPairing& g_flips = *new Picture::Run::FlipPairing(g_guides);
 
 } // namespace NativeUpscaler

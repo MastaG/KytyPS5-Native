@@ -1,6 +1,7 @@
 // Between the emulator and one game's run through graphics/picture/ (run/): what the run and the modules below it need of the emulator, filled in once.
 #include "graphics/native_gpu/nativeUpscaler.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -183,8 +184,29 @@ void FgFramesAre(Picture::Size size) { g_guides.Stage().FramesAre(size); }
 bool FgHasHudless() { return Picture::Adapters::Hud::HasWay(g_title.Profile()); }
 uint32_t FgDepthFlags() { return g_guides.DepthFlags(); }
 int FgBufferFd(uint64_t* size, uint64_t* generation) { return g_guides.Images().File(size, generation); }
-bool FgTake(uint64_t after, FgFrame* out, uint64_t want) { return g_guides.Take(after, want, out, g_last_boundary.load()); }
+bool FgTake(uint64_t after, FgFrame* out, uint64_t want) { return g_guides.Take(after, want, out, g_flips.Passed()); }
 void FgRelease(int set) { g_guides.Release(set); }
+
+// Which frame a flip shows
+void FgAddDisplayBuffer(uint64_t addr, uint64_t size) { g_flips.AddBuffer(addr, size); }
+uint64_t FgFlipGuides(uint64_t buffer, int index) { return g_flips.FrameOf(buffer, index); }
+void FgNoteFlip(int index) { g_flips.FlipPassed(index); }
+bool FgWatchDisplay() { return g_flips.Watching(); }
+namespace {
+thread_local bool t_display_recorded = false; // FgDisplayRecorded: the translator asks it apart
+} // namespace
+bool FgNoteDisplayWrite(uint64_t target) {
+	const auto drawn   = g_flips.DrawInto(target);
+	t_display_recorded = t_display_recorded || drawn.noted;
+	return drawn.display;
+}
+bool FgDisplayRecorded() { return std::exchange(t_display_recorded, false); }
+uint32_t PassthroughHookDisplayBits(const uint64_t* cb) {
+	uint64_t targets[8];
+	std::copy_n(cb, 8, targets);
+	return g_flips.InDisplay(targets);
+}
+void FgPssrDisplayDraw(uint64_t ps, uint64_t target, uint32_t format) { g_flips.LogDisplayPass(ps, target, format); }
 
 // The picture without HUD: the translator
 bool FgHudlessWanted() { return g_hud.Wanted(); }
