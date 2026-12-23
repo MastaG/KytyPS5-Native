@@ -17,8 +17,10 @@ StampCheck& FrameStamp(); // the running emulator's; only behind LedgerStampOn()
 
 inline bool LedgerStamps() { return LedgerStampOn() && LedgerRecords(); }
 
-// Before the first translated buffer, not on the translation thread: the program and its tables (an allocation can wait for the GPU).
-void StampPrepare();
+// Before the first translated buffer: the memory for the program and its tables, seen by the CPU at `cpu` and by the GPU at `va`, uncached;
+// null: there is none, and nothing is stamped. It is never given back.
+inline constexpr uint64_t kStampMemory = 0x2000;
+void                      StampInstall(uint8_t* cpu, uint64_t va);
 
 // RECORD. `texture`: the T# the picture is written through; w, h: the part of it the game uses, 0: all.
 void StampMadeOf(const uint32_t* texture, uint32_t w, uint32_t h);

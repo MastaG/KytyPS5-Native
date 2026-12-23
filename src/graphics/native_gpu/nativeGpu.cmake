@@ -212,15 +212,23 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_pssr_bridge_tests)
 endif()
 
-# The frame ledger's switch and hooks (frameLedgerHooks.h). The ledger itself is tested in picture_tests.
+# The frame ledger's switch and hooks (frameLedgerHooks.h), and where the translator puts a stamp (frameLedgerStamp.h), with the upscaler's
+# answers given by the test. The ledger itself is tested in picture_tests.
 add_executable(frame_ledger_hooks_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/FrameLedgerHooksTests.cpp"
+	"${KYTY_TESTS_DIR}/FrameLedgerStampTests.cpp"
+	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
+	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerStamp.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/stamp.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/frameLedger.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/frameLedgerShadow.cpp"
 )
 target_include_directories(frame_ledger_hooks_tests PRIVATE ${inc_headers})
+target_compile_definitions(frame_ledger_hooks_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER)
 target_link_libraries(frame_ledger_hooks_tests PRIVATE Threads::Threads)
 
 if(BUILD_TESTING)

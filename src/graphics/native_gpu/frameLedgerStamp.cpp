@@ -8,13 +8,6 @@
 #include <cstring>
 #include <initializer_list>
 
-#if defined(__linux__)
-#include "graphics/native_gpu/gemBacking.h"
-#include "kernel/memory.h"
-
-#include <sys/mman.h>
-#endif
-
 namespace Picture {
 
 namespace {
@@ -22,8 +15,7 @@ using Texture = Libs::Graphics::ShaderTextureResource;
 
 constexpr uint32_t kTables = 64; // by the frame: more than the ring is ever behind
 constexpr uint64_t kCode   = kTables * sizeof(StampTable);
-constexpr uint64_t kBytes  = 0x2000;
-static_assert(kCode % 256 == 0 && kCode + sizeof(k_upscaler_stamp) <= kBytes);
+static_assert(kCode % 256 == 0 && kCode + sizeof(k_upscaler_stamp) <= kStampMemory);
 
 // A buffer of its own, not a place in the upscaler's control buffer: a game with its own upscaler and no frame generation never makes that.
 struct Memory {
@@ -67,26 +59,15 @@ StampCheck& FrameStamp() {
 	return *check;
 }
 
-void StampPrepare() {
-	if (!LedgerStampOn() || Mem().va.load(std::memory_order_acquire) != 0) return;
-	bool ok = false;
-#if defined(__linux__)
-	auto*    gem    = Libs::LibKernel::Memory::GetGemBacking();
-	uint32_t handle = 0;
-	int      fd     = -1;
-	uint64_t va = 0, kfd = 0;
-	if (gem != nullptr && gem->CreateKfdBuffer(kBytes, true, &handle, &fd, &va, &kfd)) {
-		if (void* p = mmap(nullptr, kBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); p != MAP_FAILED) {
-			Mem().cpu = static_cast<uint8_t*>(p);
-			std::memset(Mem().cpu, 0, kBytes);
-			std::memcpy(Mem().cpu + kCode, k_upscaler_stamp, sizeof(k_upscaler_stamp));
-			__builtin_ia32_sfence();
-			Mem().va.store(va, std::memory_order_release);
-			ok = true;
-		}
+void StampInstall(uint8_t* cpu, uint64_t va) {
+	if (cpu != nullptr) {
+		Mem().cpu = cpu;
+		std::memset(cpu, 0, kStampMemory);
+		std::memcpy(cpu + kCode, k_upscaler_stamp, sizeof(k_upscaler_stamp));
+		__builtin_ia32_sfence();
+		Mem().va.store(va, std::memory_order_release);
 	}
-#endif
-	LogJson("{\"event\":\"frame_stamp_ready\",\"ok\":%d}", ok ? 1 : 0);
+	LogJson("{\"event\":\"frame_stamp_ready\",\"ok\":%d}", cpu != nullptr ? 1 : 0);
 }
 
 void StampMadeOf(const uint32_t* texture, uint32_t w, uint32_t h) {

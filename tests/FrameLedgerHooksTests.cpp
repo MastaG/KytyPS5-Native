@@ -22,6 +22,8 @@ constexpr uint64_t A = 0x1000000, kBytes = 0x100000;
 constexpr uint32_t Ctx(uint64_t request) { return 0x08000000u | static_cast<uint32_t>(request & 0xffu); }
 } // namespace
 
+void StampTests(); // FrameLedgerStampTests.cpp
+
 int main(int, char** argv) {
 	const char* const      v    = std::getenv("KYTY_FRAME_LEDGER");
 	const std::string_view mode = v != nullptr ? v : "";
@@ -73,6 +75,7 @@ int main(int, char** argv) {
 		LogSetSink(nullptr);
 		std::printf("%s\n", cost.c_str());
 	}
+	StampTests();
 	std::printf("FrameLedgerHooksTests: ok, KYTY_FRAME_LEDGER=%s\n", v != nullptr ? v : "(unset)");
 	std::fflush(stdout);
 	if (const char* next = v == nullptr ? "0" : mode == "0" ? "1" : mode == "1" ? "stamp" : nullptr; next != nullptr) {
