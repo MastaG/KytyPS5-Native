@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
 	scan_dir("graphics/picture", true);
 	// What has yet to move there.
 	scan_dir("graphics/native_gpu/upscaler", false);
-	for (const char* f: {"graphics/native_gpu/nativeUpscaler.cpp", "graphics/native_gpu/nativeFsr3.cpp", "graphics/presentation/window/frameGen.cpp"}) {
+	for (const char* f: {"graphics/native_gpu/nativeUpscaler.cpp", "graphics/presentation/window/frameGen.cpp"}) {
 		if (fs::exists(src / f)) Scan(src / f, f, false, found);
 	}
 	if (argc > 1 && std::string(argv[1]) == "--list") { // (the list as it would be now)

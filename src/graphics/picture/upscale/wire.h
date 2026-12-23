@@ -1,5 +1,5 @@
 // The messages between Kyty and the server of an upscaler: the HLX helper (beta/hlx-helper), or the FSR 3.1 server in this process
-// (nativeFsr3.cpp). The helper is a Windows build and keeps copies of its own, hlx_server.cpp and vk/hlx_wire.h; tests/picture/wireTests.cpp
+// (fsr31/). The helper is a Windows build and keeps copies of its own, hlx_server.cpp and vk/hlx_wire.h; tests/picture/wireTests.cpp
 // compares them with this.
 //
 // A SOCK_SEQPACKET socket. Kyty sends a WireLayout; the server answers with a WireLayoutReply and six DMA-BUF descriptors (SCM_RIGHTS), in the

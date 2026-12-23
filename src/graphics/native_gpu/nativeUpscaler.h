@@ -48,7 +48,7 @@ struct Boundary {
 using Picture::Gpu::kTouchedSh;
 
 // ---- User settings (in-game menu "Upscaling"), live and persisted per title in _Upscaling/<title>.json ----
-// Hlx = HLX FSR 4, HlxDlss = HLX DLSS Model E (the Wine helper); Fsr3 = FidelityFX FSR 3.1 in this process (nativeFsr3.h);
+// Hlx = HLX FSR 4, HlxDlss = HLX DLSS Model E (the Wine helper); Fsr3 = FidelityFX FSR 3.1 in this process (picture/upscale/fsr31);
 // HlxFull = HLX FSR 4 Full (HelixSR's full FSR 4.1.2 network: the same helper and wire as Hlx, its own DLL from the
 // release's HelixSR Scaler folder, dlls/hlx-full/). Appended, so the values of the others stay.
 enum class UpscalerKind : int { Game = 0, Hlx = 1, HlxDlss = 2, Fsr3 = 3, HlxFull = 4, Count };

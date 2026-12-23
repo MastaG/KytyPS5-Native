@@ -1,5 +1,5 @@
 // The FidelityFX Vulkan backend's few global Vulkan calls (3rdparty/fidelityfx/src/ffx_linux_compat.h), routed to the emulator's dispatcher:
-// the emulator loads Vulkan at run time. The in-process FSR 3.1 upscaler's backend (nativeFsr3.cpp) goes through them too.
+// the emulator loads Vulkan at run time. The in-process FSR 3.1 upscaler's backend (picture/upscale/fsr31) goes through them too.
 #include "graphics/host_gpu/vulkanCommon.h"
 
 extern "C" {

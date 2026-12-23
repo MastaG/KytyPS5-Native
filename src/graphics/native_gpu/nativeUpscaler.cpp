@@ -5,7 +5,7 @@
 
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 #include "graphics/native_gpu/gemBacking.h"
-#include "graphics/native_gpu/nativeFsr3.h"
+#include "graphics/picture/upscale/fsr31/server.h"
 #include "graphics/native_gpu/nativeShaderPatches.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/picture/upscale/frameWorker.h"

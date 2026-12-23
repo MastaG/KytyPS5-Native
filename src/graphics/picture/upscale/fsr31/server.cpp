@@ -1,4 +1,4 @@
-#include "graphics/native_gpu/nativeFsr3.h"
+#include "graphics/picture/upscale/fsr31/server.h"
 
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 #include "graphics/host_gpu/vulkanCommon.h" // VULKAN_HPP_DEFAULT_DISPATCHER: the loader the presenter opened

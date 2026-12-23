@@ -325,12 +325,12 @@ endif()
 
 # The upscaler's commands, tables and decisions for made-up frames of every route, compared word for word with
 # tests/picture-golden. nativeUpscaler.cpp is compiled into the test (no GPU, game or helper program), so its switch is on for this
-# target alone. The modules are linked as they are, a new one without an edit here; systemMemory.cpp alone is not: the cases say what
-# memory there is.
+# target alone. The modules are linked as they are, a new one without an edit here; systemMemory.cpp is not (the cases say what memory
+# there is), nor are the backends, which need Vulkan or FidelityFX.
 if(LINUX)
 	file(GLOB picture_golden_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/*/*/*.cpp")
-	list(FILTER picture_golden_src EXCLUDE REGEX "/memory/systemMemory\.cpp$")
+	list(FILTER picture_golden_src EXCLUDE REGEX "/memory/systemMemory\.cpp$|/framegen/(mako|fsr3)/|/upscale/fsr31/")
 	add_executable(picture_golden_tests EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/PictureGoldenTests.cpp"
 		${picture_golden_src}
