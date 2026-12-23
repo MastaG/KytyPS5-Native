@@ -798,10 +798,8 @@ Guides::Stage& g_fg_stage = *new Guides::Stage({.facts         = FgFacts,
                                                g_fg, g_switches.framegen.memory_guard);
 
 bool Calibrating(); // (taa_static_v1: the title's TAA is still being calibrated; defined with the calibration below)
-// With MAKO FG the switch KYTY_MAKO_FG_GUIDE_LINES takes the place of the 720 lines (the profile's guide_lines does not cap it). The factor stays a
-// whole number, ceil(h / lines): a 1080p render gets 960x540 guides at 720 and 1920x1080 at 1080. MAKO builds its flow at the guide size and warps the output-sized
-// frames with it, so the cap sets the flow's resolution. Costs: the guide buffer and MAKO's flow tensor grow with the
-// lines (1080p render, 1080 lines: planes 2.2x those at 540; the flow tensor 66 MB instead of 17 MB).
+// With MAKO FG the switch KYTY_MAKO_FG_GUIDE_LINES takes the place of the 720 lines: it builds its flow at the size of the guides. A 1080p render
+// gets 960x540 at 720 and 1920x1080 at 1080 (guideLayout.h), which costs planes of 2.2 times the size and a flow tensor of 66 MB instead of 17.
 uint32_t GuideLines() {
 	const bool mako = IsMako(g_choices.Now().framegen);
 	return Guides::GuideLines(Calibrating(), Prof().taa_guide_lines, mako ? g_switches.framegen.mako_lines : 0u);
@@ -1472,6 +1470,7 @@ Control::UpscalerFacts UpscalerFactsNow() {
 	f.hdr_refused      = CompositeSdrOnly() && g_title_hdr.load() && GetMode() == Mode::Hlx;
 	if (CompositeRouteWanted()) f.refused_size = g_render_size.RefusedSize();
 	f.jitter_refused = JitterRefused();
+	f.calibration_waits = g_fg_stage.MeasureWaits();
 	f.calibrating    = Calibrating;
 	return f;
 }

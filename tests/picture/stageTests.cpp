@@ -297,8 +297,18 @@ PICTURE_TEST(StageOfACalibration) { // it reads the same planes itself, with or 
 	w.free            = kPlanes + Memory::kKeepMiB - 1;
 	w.Look(3);
 	CHECK(w.kfd.created == 0 && !w.stage.GuidesFor(kOutput) && KeepLog::Count("\"taa_calibration\",\"waits\":\"memory\"") == 1);
-	w.free = 5000;
-	w.Look();
+	CHECK(w.stage.MeasureWaits() && !w.stage.Holds());
+	w.Choose(kFsr3); // what waits for the calibration waits for the same, and never says otherwise
+	w.Look(3);
+	CHECK(w.Is(State::Waiting, Why::Memory) && w.notices == 1 && w.kfd.created == 0);
+	w.Choose({});
+	w.free       = 5000;
+	w.kfd.refuse = true; // room, and still no buffer
+	w.Look(29 * kLooksASecond);
+	CHECK(w.stage.MeasureWaits() && w.kfd.created == 0 && KeepLog::Count("\"what\":\"frame generation guide buffer\"") == 1);
+	w.kfd.refuse = false; // it is tried again, not for ever later
+	w.Look(2 * kLooksASecond);
+	CHECK(!w.stage.MeasureWaits());
 	CHECK(w.kfd.created == 1 && w.kfd.bytes >> 20u == kPlanes && w.stage.GuidesFor(kOutput) && !w.images.HasPictures() && !w.stage.Runs() && w.Is(State::Off));
 	for (const Choice& c: {kFsr3, kRuntime}) { // one reads the motion that is not known yet, the other would do without the pictures for good
 		w.Choose(c);
@@ -493,6 +503,26 @@ PICTURE_TEST(StageAlsoGivesBackOtherBuffers) {
 	}
 	w.Look(3);
 	CHECK(w.kfd.freed == 2 && copy.State() == Phase::None && !w.stage.Holds());
+}
+
+PICTURE_TEST(StageOfACalibrationOnItsThread) { // refused at first and never told of the memory that is free later: it looks by itself
+	static std::atomic<bool> measuring {true};
+	static std::atomic<long> free {60};
+	FakeKfd::Install();
+	auto& images = *new RoleImages; // (never destroyed, as in play: the thread goes on)
+	auto& stage  = *new Stage({.facts = [] { return Stage::Facts {.measuring = measuring.load()}; }, .plan = World::Plan,
+	                           .memory = [] { return Memory::SystemMemory {.available = free.load()}; }, .before_guides = [] { return true; }, .changed = [] {}},
+	                          images, true);
+	(void)stage.GuidesFor(kOutput);
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	CHECK(!images.Ready());
+	free = 9000;
+	CHECK(PictureTests::Soon([&] { return static_cast<bool>(stage.GuidesFor(kOutput)); }));
+	measuring = false;
+	CHECK(PictureTests::Soon([&] {
+		stage.FlipPassed();
+		return !stage.Holds() && images.State() == Phase::None;
+	}));
 }
 
 PICTURE_TEST(StageOnItsThreads) { // RECORD, MARK, PRESENT and a player who cannot decide, with the stage's own thread. For the thread checker.

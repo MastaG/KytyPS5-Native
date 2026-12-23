@@ -34,7 +34,7 @@ public:
 		bool measuring      = false; // the game's TAA is being calibrated: it needs the guides, with or without frame generation
 	};
 	struct Plan { // for a game with this output; it is 0 x 0 as long as no frame has shown it
-		std::optional<GuideAsk> guides; // nothing: this choice reads none
+		std::optional<GuideAsk> guides; // nothing: this choice reads none. A calibration always does
 		GeneratorAsk            generator; // (its output is the size of the shown frames, once they are known)
 		long                    more_mib = 0; // what other parts allocate for it
 	};
@@ -57,6 +57,7 @@ public:
 	[[nodiscard]] bool        Runs() const { return grant_.load(std::memory_order_acquire) != 0; } // it has leave to; frames are copied for it
 	[[nodiscard]] bool        Holds() const;                                                    // it has memory, or is giving it back
 	[[nodiscard]] long        HeldMiB() const;                                                  // how much, as it was asked for; 0: none
+	[[nodiscard]] bool        MeasureWaits() const { return measure_waits_.load(); }            // a calibration, for memory for its guides
 	// The player's choice; maker None: off. The same one again, while it does not run, is another try.
 	void Choose(const Choice& choice);
 
@@ -92,6 +93,7 @@ private:
 	static constexpr double   kLeavingSec   = 3.0; // what goes at all is gone by then
 	static constexpr int      kTroubleLooks = 8;
 	static constexpr double   kLookSec      = 0.24; // PauseRule is asked every 250 ms, whatever wakes the thread
+	static constexpr double   kAgainSec     = 30.0; // a calibration's buffer that could not be allocated though there was room
 	struct Seen { // a look at what the lock guards
 		Machine  machine;
 		Choice   choice;
@@ -113,6 +115,7 @@ private:
 	void               Watch(const Facts& facts, const Seen& seen);
 	void               NoteWork();
 	void               Measure(const Facts& facts);
+	void               MakeToMeasure(Size output);
 	[[nodiscard]] bool Suits(const Plan& plan) const;
 	[[nodiscard]] bool KeepsGuides(const Facts& facts) const;
 	void               GiveGuidesBack();
@@ -138,7 +141,9 @@ private:
 	std::atomic<uint64_t> shown_ {0};              // the size of the frames that the presenter shows
 	std::atomic<uint64_t> flips_ {0};
 	std::atomic<long>     held_mib_ {0};           // all that the last start was for
-	std::atomic<bool>     guides_wanted_ {false}, measuring_ {false}, worked_ {false};
+	std::atomic<bool>     guides_wanted_ {false}, worked_ {false};
+	std::atomic<bool>     measuring_ {false};      // a calibration has the guide buffer
+	std::atomic<bool>     measure_waits_ {false};  // it wants one, and there was no room
 	std::atomic<bool>     held_ {false};           // the presenter's generator
 	std::atomic<bool>     held_reads_ {false};     // it has the guide buffer imported
 	std::atomic<bool>     leaving_ {false};        // the buffers are closed and not gone
@@ -146,7 +151,8 @@ private:
 	// The thread's own.
 	Memory::PauseRule rule_;
 	double            looked_       = -1;
-	bool              told_no_room_ = false; // a calibration's, for the log
+	bool              to_measure_   = false; // Facts::measuring at the last look
+	double            measure_next_ = 0;     // not asked for a calibration's memory before
 	uint64_t          flips_from_   = 0;
 	double            closed_at_    = 0;
 

@@ -159,7 +159,7 @@ void Stage::Run() {
 		Turn();
 		const State state  = Now().state;
 		const bool  soon   = leaving_.load() || (Asks(state) && held_.load()); // (what it waits for takes a few flips)
-		const bool  idle   = !MayRun(state) && !Asks(state) && !measuring_.load() && !leaving_.load();
+		const bool  idle   = !MayRun(state) && !Asks(state) && !to_measure_ && !leaving_.load();
 		const auto  is_due = [this] { return woken_; };
 		std::unique_lock lock(wake_mutex_);
 		if (idle) {
@@ -224,7 +224,11 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 	const Size output = UnpackSize(output_.load());
 	const Plan plan   = hooks_.plan(seen.choice, output);
 	// (FSR 3 reads the motion that is being measured; and a buffer that is made for the calibration alone lacks what MAKO FG would miss)
-	if (facts.measuring && (seen.choice.maker == Maker::Fsr3 || (plan.guides && images_.Ready() && !Suits(plan)))) return hold(Why::Measuring);
+	if (facts.measuring && (seen.choice.maker == Maker::Fsr3 || (plan.guides && images_.Ready() && !Suits(plan)))) {
+		if (measure_waits_.load()) return hold(Why::Memory);
+		if (measuring_.load()) return hold(Why::Measuring);
+		return; // (its own question comes first, in this look or with the game's first frame)
+	}
 	// What the last run held is not back yet. (A buffer that does not go is used again: a set of it was lost, or this game's flips do not come
 	// from the GPU, and nothing says when it is done.)
 	if (held_.load() || (leaving_.load() && MonoSec() - closed_at_ < kLeavingSec)) return;
@@ -313,33 +317,31 @@ void Stage::Watch(const Facts& facts, const Seen& seen) {
 	(void)Tell(seen, event, Why::None, nullptr, 0);
 }
 
-// The guides of a calibration, which reads them itself: the same question, for the buffer alone.
+// The guides of a calibration, which reads them itself: without them it never ends, and no upscaler starts before it has.
 void Stage::Measure(const Facts& facts) {
-	if (!facts.measuring) {
-		if (measuring_.exchange(false)) {
-			std::lock_guard lock(mutex_);
-			guides_wanted_.store(MayRun(machine_.state) && uses_guides_);
-		}
-		return;
+	to_measure_ = facts.measuring;
+	if (!facts.measuring || IsThere(images_.State())) {
+		measure_waits_.store(false);
+	} else if (const Size output = UnpackSize(output_.load()); output != Size {} && MonoSec() >= measure_next_) {
+		MakeToMeasure(output);
 	}
-	if (images_.State() == Phase::None && UnpackSize(output_.load()) != Size {}) {
-		const Plan plan = hooks_.plan({}, UnpackSize(output_.load()));
-		if (!plan.guides) return;
-		const long need = MiB(LayOutGuides(*plan.guides).total);
-		const auto now  = hooks_.memory();
-		const auto room = guard_ ? Memory::Judge(now, need, 0) : Memory::Room::Fits;
-		if (room != Memory::Room::Fits) {
-			if (!told_no_room_) {
-				LogJson("{\"event\":\"taa_calibration\",\"waits\":\"%s\",\"need_mib\":%ld,\"available_mib\":%ld,\"swappable_mib\":%ld}", Memory::Name(room), need,
-				        now.available, now.swappable);
-			}
-			told_no_room_ = true;
-			return;
-		}
-		if (hooks_.before_guides()) (void)images_.Make(*plan.guides);
-	}
-	measuring_.store(true);
-	guides_wanted_.store(true, std::memory_order_release);
+	const bool      has = facts.measuring && IsThere(images_.State());
+	std::lock_guard lock(mutex_);
+	measuring_.store(has);
+	guides_wanted_.store(has || (MayRun(machine_.state) && uses_guides_), std::memory_order_release);
+}
+
+// The same question as frame generation's, for the buffer alone, and asked until there is one.
+void Stage::MakeToMeasure(Size output) {
+	const Plan plan = hooks_.plan({}, output);
+	const long need = MiB(LayOutGuides(*plan.guides).total);
+	const auto now  = hooks_.memory();
+	const auto room = guard_ ? Memory::Judge(now, need, 0) : Memory::Room::Fits;
+	const bool fits = room == Memory::Room::Fits, made = fits && hooks_.before_guides() && images_.Make(*plan.guides);
+	measure_next_   = MonoSec() + (fits ? kAgainSec : kLookSec);
+	if (measure_waits_.exchange(!made) || made) return; // (said once)
+	LogJson("{\"event\":\"taa_calibration\",\"waits\":\"%s\",\"need_mib\":%ld,\"available_mib\":%ld,\"swappable_mib\":%ld}",
+	        fits ? "allocation" : Memory::Name(room), need, now.available, now.swappable);
 }
 
 // Whether the buffer that is there is the one this plan would make.
