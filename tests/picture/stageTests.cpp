@@ -286,6 +286,52 @@ PICTURE_TEST(StageUpscalerFirst) { // both on at the start: frame generation ask
 	CHECK(w.Is(State::Paused, Why::Memory) && w.notices == 3);
 }
 
+PICTURE_TEST(StageOfFramesItCannotUse) { // the choice stands, and what the player reads is why nothing runs, not what it waited for before
+	const auto run = [](World& w, int looks) { // no frame gets as far as to have guides
+		for (int i = 0; i < looks; i++) {
+			w.Flip();
+			g_now += 0.25;
+			w.stage.Turn();
+		}
+	};
+	World w;
+	w.facts.upscaler_ahead = true;
+	w.Choose(kFsr3);
+	run(w, 8);
+	CHECK(w.Is(State::Waiting, Why::Upscaler));
+	w.facts = {.unusable = true}; // the check gives up: the upscaler will not start, and no frame has guides
+	run(w, 40);
+	CHECK(w.Is(State::Waiting, Why::Unusable) && w.told == std::string("waits: ") + Control::kUnusable && w.memory_reads == 0 && w.HasNothing());
+	w.facts = {}; // not that, but no frame yet either
+	run(w, 2400);
+	CHECK(w.Is(State::Waiting, Why::Frame) && w.told == std::string("waits: ") + Control::kFirstScene && w.memory_reads == 0 && w.notices == 3);
+	w.Look(6 * kLooksASecond);
+	CHECK(w.Is(State::Running) && w.told.empty() && w.notices == 3);
+
+	World scene; // refused from the start, with the upscaler that waits for the same frames: the one thing is said
+	scene.facts = {.upscaler_ahead = true, .unusable = true};
+	scene.Choose(kRuntime);
+	run(scene, 8);
+	CHECK(scene.Is(State::Waiting, Why::Unusable) && scene.notices == 1);
+	scene.facts.upscaler_ahead = false;
+	scene.Choose(kProgram); // reads no guides
+	run(scene, 4);
+	CHECK(scene.Is(State::Running));
+}
+
+PICTURE_TEST(StageOldReasonsEnd) { // the upscaler has started, and the system stays busy: a while later the player reads that
+	World w;
+	w.facts.upscaler_ahead = true;
+	w.Choose(kFsr3);
+	w.Look(4);
+	w.facts.upscaler_ahead = false;
+	w.stall                = 5;
+	w.Look(9 * kLooksASecond);
+	CHECK(w.Is(State::Waiting, Why::Upscaler));
+	w.Look(2 * kLooksASecond);
+	CHECK(w.Is(State::Refused, Why::Pressure) && w.told == std::string("waits: ") + Control::kWaitsForMemory);
+}
+
 PICTURE_TEST(StageAsksForTheSizeShown) { // a generator's images are as large as the frames it gets, not as the largest there could be
 	World w;
 	w.stage.FramesAre({1920, 1080});

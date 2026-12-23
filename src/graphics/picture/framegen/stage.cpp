@@ -218,11 +218,13 @@ bool Stage::Tell(const Seen& seen, Event event, Why why, const Memory::SystemMem
 void Stage::Ask(const Facts& facts, const Seen& seen) {
 	const auto hold = [&](Why why) {
 		rule_.NotYet();
+		other_until_ = MonoSec();
 		(void)Tell(seen, Event::Hold, why, nullptr, 0);
 	};
-	if (!Memory::MayTake(Memory::Stage::FrameGen, {.upscaler_ahead = facts.upscaler_ahead})) return hold(Why::Upscaler);
 	const Size output = UnpackSize(output_.load());
 	const Plan plan   = hooks_.plan(seen.choice, output);
+	if (plan.guides && facts.unusable) return hold(Why::Unusable);
+	if (!Memory::MayTake(Memory::Stage::FrameGen, {.upscaler_ahead = facts.upscaler_ahead})) return hold(Why::Upscaler);
 	// (FSR 3 reads the motion that is being measured; and a buffer that is made for the calibration alone lacks what MAKO FG would miss)
 	const bool other_guides = plan.guides && IsThere(images_.State()) && !Suits(plan); // a buffer made for something else
 	if (facts.measuring && (seen.choice.maker == Maker::Fsr3 || other_guides)) {
@@ -237,7 +239,10 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 		if (leaving_.load()) hold(Why::LastRun);
 		return;
 	}
-	if (plan.guides && output == Size {}) return; // (no frame of the game's could use them yet)
+	if (plan.guides && output == Size {}) { // no frame of the game's could use them yet: nobody has to be told, but what was said before is over
+		if (seen.machine.why != Why::None) hold(Why::Frame);
+		return;
+	}
 
 	const bool first = seen.machine == Machine {State::Waiting};
 	if (guard_ && !first && !RuleIsDue()) return;
@@ -245,7 +250,7 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 	const auto now  = hooks_.memory();
 	if (const Why why = WhyNot(seen, now, need.more); why != Why::None) {
 		// (what it waited for is over but for the last seconds: no other reason for the player to read)
-		const bool nearly = why == Why::Settling || why == Why::Pressure;
+		const bool nearly = (why == Why::Settling || why == Why::Pressure) && MonoSec() - other_until_ < kNearlySec;
 		if (nearly && !OfMemory(seen.machine.why)) return;
 		(void)Tell(seen, Event::Refuse, why, &now, need.more);
 		return;

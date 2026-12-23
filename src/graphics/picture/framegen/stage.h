@@ -32,6 +32,7 @@ public:
 	struct Facts {
 		bool upscaler_ahead = false; // Memory::Claims
 		bool measuring      = false; // the game's TAA is being calibrated: it needs the guides, with or without frame generation
+		bool unusable       = false; // no frame can have guides now: Kyty cannot read this game's picture, or this scene's
 	};
 	struct Plan { // for a game with this output; it is 0 x 0 as long as no frame has shown it
 		std::optional<GuideAsk> guides; // nothing: this choice reads none. A calibration always does
@@ -91,6 +92,7 @@ private:
 	// before its own frame's flip, and a game is two or three frames ahead of the GPU.
 	static constexpr uint64_t kFlips        = 16;
 	static constexpr double   kLeavingSec   = 3.0; // what goes at all is gone by then
+	static constexpr double   kNearlySec    = 10.0; // after something that was not memory: PauseRule's 5 s of calm, and some more
 	static constexpr int      kTroubleLooks = 8;
 	static constexpr double   kLookSec      = 0.24; // PauseRule is asked every 250 ms, whatever wakes the thread
 	static constexpr double   kAgainSec     = 30.0; // a calibration's buffer that could not be allocated though there was room
@@ -151,6 +153,7 @@ private:
 	// The thread's own.
 	Memory::PauseRule rule_;
 	double            looked_       = -1;
+	double            other_until_  = 0;     // it waited for something else than memory until then
 	bool              to_measure_   = false; // Facts::measuring at the last look
 	double            measure_next_ = 0;     // not asked for a calibration's memory before
 	uint64_t          flips_from_   = 0;

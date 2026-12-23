@@ -26,6 +26,8 @@ enum class Why : uint8_t {
 	Pressure,  // there is room, but the system is still busy making it
 	Settling,  // there is room, but not for long enough
 	LastRun,   // the guide buffer of the last run does not suit it, and something still uses that
+	Frame,     // the game's first frame that could have guides
+	Unusable,  // Kyty cannot read the frames there are
 };
 constexpr bool OfMemory(Why w) {
 	return w == Why::Memory || w == Why::GpuWindow || w == Why::Pressure || w == Why::Settling;
@@ -79,7 +81,7 @@ constexpr const char* Name(State s) { // for log lines, as the next
 	return kNames[static_cast<uint8_t>(s)];
 }
 constexpr const char* Name(Why w) {
-	constexpr const char* kNames[] = {"", "hlx_starting", "measuring", "memory", "gpu_limit", "memory_pressure", "stabilizing", "last_run"};
+	constexpr const char* kNames[] = {"", "hlx_starting", "measuring", "memory", "gpu_limit", "memory_pressure", "stabilizing", "last_run", "frame", "unusable"};
 	return kNames[static_cast<uint8_t>(w)];
 }
 

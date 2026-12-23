@@ -134,7 +134,8 @@ bool PssrSession();                        // (KYTY_NATIVE_PSSR=hlx-hdr in Pro m
 bool PssrMakoFg();                         // (KYTY_FRAMEGEN=mako on that route; defined with PssrSession)
 bool PssrFrameGen();                       // (PssrMakoFg or FSR 3 FG on that route; defined with PssrSession)
 void FrameGenWhenSlow(FrameGenMode fg, const std::atomic<int>& frames); // (KYTY_FRAMEGEN=auto; defined with the live check's events)
-bool UpscalerAhead(); // (its start is ahead or under way: frame generation waits; defined with the live check)
+bool UpscalerAhead(); // (its start is ahead or under way: frame generation waits; defined with the live check, as the next)
+bool InputUnusable(); // (no frame of this game's, or of this scene's, can be read)
 void Report(const char* row, const std::optional<Control::Shortfall>& s); // (defined with the menu's status)
 bool JitterRefused(); // (the TAA adapter's: for so long that the player is told; defined with TheTaa)
 // The first of this file's statics: the others read them, and some log. Never freed: threads of this file run until the process has gone.
@@ -810,17 +811,15 @@ Guides::Choice FgChoice() {
 	if (IsMako(m)) return {Guides::Maker::Mako, m == FrameGenMode::MakoDynamic, Libs::Graphics::MakoVariant::Epoch().load(std::memory_order_relaxed)};
 	return {Guides::Maker::Fsr3, m == FrameGenMode::Fsr3Dynamic};
 }
-// The guide planes: for frame generation, or for the calibration (which reads them itself). MAKO FG's program reads
-// none; Kyty's MAKO FG runtime (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h) reads the depth and motion vectors.
+// The guide planes. MAKO FG's program reads none, Kyty's runtime for its model (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h) does.
 bool FgReadsGuides(const Guides::Choice& c) {
 	return c.maker == Guides::Maker::Fsr3 || (c.maker == Guides::Maker::Mako && Picture::Control::Mako::LocalSelected());
 }
 bool FgGuidesWanted() { // by the player's choice, whether it may run now or not
 	return FgReadsGuides(FgChoice()) || Calibrating();
 }
-// The guide buffer for a title that renders at most `render` and shows `output`. A profile with a calibration gets the two planes for its
-// luminance; with KYTY_FRAMEGEN_TRIM_CAL_PLANES=1 (dmorazasanchez, 4ef35f53) only while it still measures: a finished one never reads them, and
-// it never begins again. That saves about 45 MiB at 720 lines and a 16:9 render.
+// The guide buffer for a title that renders at most `render` and shows `output`. A profile with a calibration gets two more planes, for its
+// luminance; with KYTY_FRAMEGEN_TRIM_CAL_PLANES=1 (dmorazasanchez, 4ef35f53: 45 MiB at 720 lines) only while it still measures.
 Guides::GuideAsk FgGuideAsk(Picture::Size render, Picture::Size output) {
 	return {.render      = render,
 	        .lines       = GuideLines(),
@@ -849,13 +848,12 @@ Guides::Stage::Plan FgPlan(const Guides::Choice& choice, Picture::Size seen) {
 	return p;
 }
 Guides::Stage::Facts FgFacts() {
-	return {.upscaler_ahead = UpscalerAhead(), .measuring = Calibrating()};
+	return {.upscaler_ahead = UpscalerAhead(), .measuring = Calibrating(), .unusable = !PssrSession() && InputUnusable()};
 }
-// The player's rows and the overlay follow the stage's state. (The state is read under the lock: of two threads that come here for two changes,
-// the later one tells the later state.)
+// The player's rows follow the stage's state.
 void FgTell() {
 	static std::mutex told;
-	std::lock_guard   lock(told);
+	std::lock_guard   lock(told); // (before the state is read: of two threads with two changes the later one tells the later state)
 	const auto        rows = Control::FrameGenShortfalls(g_fg_stage.Now(), FrameGenName(g_choices.Now().framegen), g_fg_stage.Trouble());
 	Report("framegen", rows.failed);
 	Report("framegen_pause", rows.waits);
@@ -1427,10 +1425,15 @@ bool RuntimeVerified() {
 	return g_check.Passed();
 }
 bool UpscalerAhead() {
-	if (!Upscale::Busy(g_session.Now(), GetMode() == Mode::Hlx)) return false; // (a start that failed is over)
-	// Not one that cannot come here: frame generation would wait for it for ever.
+	const auto run  = g_session.Now();
+	const bool busy = Upscale::Busy(run, GetMode() == Mode::Hlx); // (a start that failed is over)
+	if (!busy || !Upscale::MayStart(run)) return busy;
+	// Still to be asked for. Not one that cannot come here, or not in this scene: frame generation would wait for it for ever.
 	if (PssrSession()) return FgChoice().maker == Guides::Maker::None || PssrFrameGen(); // (Pssr::Reason::Settings)
-	return !g_check.GaveUp() && !(CompositeSdrOnly() && g_title_hdr.load());
+	return !InputUnusable() && !(CompositeSdrOnly() && g_title_hdr.load()) && !(CompositeRouteWanted() && g_render_size.RefusedSize() != Picture::Size {});
+}
+bool InputUnusable() { // (a check that gave up can still pass later)
+	return (g_check.GaveUp() && !g_check.Passed()) || (JitterRefused() && !Calibrating());
 }
 void NoteFailure(bool mismatch, std::string why) {
 	using Failure = Picture::Adapters::LiveCheck::Failure;
@@ -1528,7 +1531,7 @@ void FallbackTick() {
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
 	if (!Prof().taa_upsampling_hashes.empty()) Loader::RenderDrsBounds::WantUpsampling(up != UpscalerKind::Game);
 	if (up == UpscalerKind::Hlx) (void)HlxTierNote(); // (its log line comes also when no menu is opened)
-	// A frame refused for its jitter has no frame generation guides either, whichever upscaler runs.
+	// A frame refused for its jitter has no frame generation guides either, whichever upscaler runs. (Without a grant the stage says so: FgFacts.)
 	const bool no_guides = JitterRefused() && FgWanted() && FgReadsGuides(FgChoice()) && !Calibrating();
 	Report("framegen_inputs", no_guides ? std::optional<Control::Shortfall>({FrameGenName(FrameGen()), "paused", Control::kUnusable, true}) : std::nullopt);
 	const bool d3d12 = BackendFellBack();
@@ -2596,12 +2599,8 @@ void SetFrameGen(FrameGenMode m) {
 	LogJson("{\"event\":\"framegen\",\"mode\":\"%s\"}", FrameGenName(m));
 	g_fg_stage.Choose(FgChoice()); // (after the choice is stored; the rows are told from there)
 }
-bool FrameGenRuns() {
-	return g_fg_stage.Now().state == Guides::State::Running;
-}
-std::string FrameGenStatus() {
-	return Control::FrameGenWaitsFor(g_fg_stage.Now());
-}
+bool FrameGenRuns() { return g_fg_stage.Now().state == Guides::State::Running; }
+std::string FrameGenStatus() { return Control::FrameGenWaitsFor(g_fg_stage.Now()); }
 Guides::Grant FgAllowed() { return g_fg_stage.Allowed(FgChoice()); }
 bool FgHold(const Guides::Grant& grant) { return g_fg_stage.Hold(grant); }
 void FgLetGo() { g_fg_stage.LetGo(); }

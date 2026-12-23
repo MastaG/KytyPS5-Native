@@ -77,5 +77,6 @@ PICTURE_TEST(StageStatesAsThePlayerReadsThem) {
 		CHECK(memory.waits && memory.waits->why == Picture::Control::kWaitsForMemory);
 		for (const W w: {W::GpuWindow, W::Pressure, W::Settling}) CHECK(FrameGenWaitsFor({s, w}) == memory.waits->why); // one reason, so one message
 		CHECK(FrameGenWaitsFor({s, W::Measuring}) == std::string(Picture::Control::kLearnsPicture));
+		CHECK(FrameGenWaitsFor({s, W::Unusable}) == std::string(Picture::Control::kUnusable));
 	}
 }

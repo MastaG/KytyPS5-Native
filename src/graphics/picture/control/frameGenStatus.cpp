@@ -7,6 +7,8 @@ const char* FrameGenWaitsFor(const Picture::FrameGen::Machine& now) {
 	if (!Picture::FrameGen::Asks(now.state)) return "";
 	switch (now.why) {
 		case Why::None: break;
+		case Why::Frame: return kFirstScene;
+		case Why::Unusable: return kUnusable;
 		case Why::Upscaler: return "the upscaler starts first";
 		case Why::Measuring: return kLearnsPicture;
 		case Why::Memory:
