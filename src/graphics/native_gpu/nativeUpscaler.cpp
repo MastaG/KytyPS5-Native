@@ -1059,7 +1059,6 @@ void LoadSettings() {
 	const auto start = Control::StartWith(g_choices.Now(), g_switches.start,
 	                                      {.sizing                = Sizing(),
 	                                       .written_level         = Written().Now(),
-	                                       .free_output           = PssrSession(),
 	                                       .dynamic_framegen_only = Prof().framegen.dynamic_only,
 	                                       .full_missing          = HlxFullMissing});
 	g_choices.Change([&](Choices& c) { Control::TakeStart(start, &c); });
@@ -1162,9 +1161,7 @@ bool TitleSupported() {
 	}
 	return g_title_state.load(std::memory_order_acquire) == 1;
 }
-bool RenderTableMapped() {
-	return TitleSupported() && Prof().render_sizes;
-}
+bool RenderTableMapped() { return TitleSupported() && Prof().render_sizes; }
 RenderResolutionInfo RenderResolutionState() {
 	const auto           now = g_choices.Now();
 	const auto           seen = g_table.Seen();
@@ -1290,7 +1287,8 @@ void ApplySettings(const Settings& in) {
 		const auto level    = Titles::LevelSize(in.level);
 		const int  render_h = level.h != 0 ? static_cast<int>(level.h) : Titles::kFullLines;
 		const long back     = g_pool.MiB() + (FgWanted() ? FgCost().given_back : 0);
-		if (RoomFor(in.upscaler, render_h, Control::TargetLines(in), back, "choice") != Memory::Room::Fits) {
+		const int  output_h = level.h != 0 || PssrSession() ? Control::TargetLines(in) : Titles::kFullLines; // (as MakeRoom counts it)
+		if (RoomFor(in.upscaler, render_h, output_h, back, "choice") != Memory::Room::Fits) {
 			g_refusal.Set(in.upscaler, Control::kNoMemoryNow);
 			return;
 		}
@@ -1458,7 +1456,12 @@ const char* NoProfile() {
 }
 } // namespace
 
-bool        PssrRoute() { return Loader::PssrUnlock::Enabled() || PssrSession(); }
+bool PssrRoute() { return Loader::PssrUnlock::Enabled() || PssrSession(); }
+bool OutputUnused() {
+	const auto now = g_choices.Now();
+	// (each packet of PSSR brings its render size; an engine that takes the output itself writes at it: loader/renderDrsBounds.h)
+	return now.output_h != 0 && now.level < 0 && !PssrSession() && !Loader::RenderDrsBounds::State().target;
+}
 std::string Status() {
 	if (!PssrRoute() && !TitleSupported()) {
 		const char* why = NoProfile();
@@ -1467,11 +1470,10 @@ std::string Status() {
 	const auto now  = g_choices.Now();
 	const auto out  = LastOutput();
 	const bool ours = now.upscaler != UpscalerKind::Game, runs = ours && Control::UpscalerState(UpscalerFactsNow()).AsAsked();
-	// (an engine that takes the size itself writes at it: loader/renderDrsBounds.h)
-	const bool dropped = ours && g_switches.start.output_h.value_or(0) != now.output_h && now.output_h == 0 && !Loader::RenderDrsBounds::State().target;
 	return Control::StatusText({.as_asked       = runs,
 	                            .upscaler_ms    = static_cast<double>(g_last_hlx_ms.load()),
-	                            .output_no_effect = dropped,
+	                            .output_unused  = ours && OutputUnused(),
+	                            .sized_in_play  = Prof().render_sizes.has_value(),
 	                            .size_no_effect = Prof().render_sizes && now.level >= 0 && out != Picture::Size {} && out != Titles::kFullOutput,
 	                            .slower_shaders = runs && now.upscaler == UpscalerKind::Hlx && !HlxTierNote().empty(),
 	                            .old_profile    = Prof().outdated});
@@ -1512,9 +1514,7 @@ void FallbackTick() {
 	SharpenWith(state.running == UpscalerName(UpscalerKind::Game) && !state.starting);
 }
 
-bool Enabled() {
-	return TitleSupported();
-}
+bool Enabled() { return TitleSupported(); }
 
 namespace {
 bool ActiveWindow() { // (under g_mutex)
@@ -2243,9 +2243,7 @@ bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32
 
 // ---- PSSR packets (picture/adapters/pssr) ----
 namespace {
-Pssr::Mode PssrMode() {
-	return g_switches.pssr.mode;
-}
+Pssr::Mode PssrMode() { return g_switches.pssr.mode; }
 // Whether the packets are this game's way to the upscaler; then its TAA is not, for the whole run. On the base console the loader decides,
 // by the executable; Pro mode (--trinity) is never turned on from here.
 bool PssrSession() {
@@ -2928,7 +2926,8 @@ std::pair<uint32_t, uint32_t> TargetSize() {
 std::pair<uint32_t, uint32_t> OutputSize() {
 	return {0, 0};
 }
-bool        PssrRoute() { return false; }
+bool PssrRoute() { return false; }
+bool OutputUnused() { return false; }
 std::string Status() {
 	return "Not available in this build.";
 }

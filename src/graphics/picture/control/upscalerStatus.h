@@ -98,7 +98,8 @@ NotOffered WithoutProfile(const StartChoices& asked, FrameGenMode framegen, cons
 struct StatusFacts {
 	bool   as_asked       = false; // a Kyty upscaler runs
 	double upscaler_ms    = 0;     // a frame
-	bool   output_no_effect = false; // "Upscale to" below 4K is chosen, and nothing fixes the render size (settings.h, StartFacts::free_output)
+	bool   output_unused  = false; // "Upscale to" below 4K is chosen, and nothing fixes the render size
+	bool   sized_in_play  = false; // the player can fix it now; elsewhere it is fixed before the game starts
 	bool   size_no_effect = false; // a render size is chosen, and the game's output is not the one it is for
 	bool   slower_shaders = false; // HLX FSR 4 leaves its fast version out (upscale/helperProcess.h, TierNote)
 	bool   old_profile    = false; // TitleProfile::outdated

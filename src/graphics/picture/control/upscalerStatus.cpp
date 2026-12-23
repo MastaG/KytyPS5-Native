@@ -145,7 +145,10 @@ std::string StatusText(const StatusFacts& facts) {
 		std::snprintf(line, sizeof(line), "The upscaler takes %.1f ms a frame.", facts.upscaler_ms);
 		add(line);
 	}
-	if (facts.output_no_effect) add("Upscale to has no effect now: it needs a fixed Render resolution.");
+	if (facts.output_unused) {
+		add(facts.sized_in_play ? "Upscale to has no effect now: it needs a fixed Render resolution."
+		                        : "Upscale to has no effect in this start: the game must start with one of Kyty's upscalers and a fixed Render resolution.");
+	}
 	if (facts.size_no_effect) add("Render resolution has no effect here: the game's output is not 4K.");
 	if (facts.slower_shaders) {
 		add("A slower version runs: a game once ended while the fast one was being prepared. To try it again: Decky, Flags, Upscaler.");

@@ -110,6 +110,8 @@ std::pair<uint32_t, uint32_t> OutputSize();           // the title's output (its
 std::pair<uint32_t, uint32_t> TargetSize();
 // The game's PSSR packets are what upscales its picture: by the image source PSSR (loader/pssrUnlock.h), or in PS5 Pro mode where they are known.
 bool                          PssrRoute();
+// "Upscale to" below 4K is chosen, and nothing fixes a render size that would leave room for it: the picture is written at the game's size.
+bool                          OutputUnused();
 // For the menu's header: what the status line and the fallbacks do not say (the upscaler's time, a setting without effect
 // here); up to three sentences, or "".
 std::string                   Status();

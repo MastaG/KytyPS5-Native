@@ -180,12 +180,8 @@ PICTURE_TEST(StartSize) {
 PICTURE_TEST(StartWhereNobodySetsTheSize) {
 	const Quiet quiet;
 	const auto  c = StartWith({}, {.upscaler = UpscalerKind::Fsr3, .output_h = 1440, .preset = Preset::Quality, .level = 12}, {.full_missing = No}).choices;
-	CHECK(c.level == kNoLevel && c.preset == Preset::Dynamic && c.output_h == 0 && c.upscaler == UpscalerKind::Fsr3);
-	// PSSR's packets bring their own render size, so the output alone is a choice there.
-	const StartFacts packets {.free_output = true, .full_missing = No};
-	const auto       p = StartWith({}, {.upscaler = UpscalerKind::Fsr3, .output_h = 1440, .preset = Preset::Quality}, packets).choices;
-	CHECK(p.output_h == 1440 && p.level == kNoLevel && p.preset == Preset::Dynamic && TargetLines(p) == 1440);
-	CHECK(StartWith({}, {.output_h = 1440}, {.sizing = {.at_start = true}, .full_missing = No}).choices.output_h == 1440);
+	CHECK(c.level == kNoLevel && c.preset == Preset::Dynamic && c.upscaler == UpscalerKind::Fsr3);
+	CHECK(c.output_h == 1440); // (PSSR's packets bring their own render size; whether they come is not known here)
 
 	// The log says so when a size was asked for, and only then.
 	static int ignored = 0;

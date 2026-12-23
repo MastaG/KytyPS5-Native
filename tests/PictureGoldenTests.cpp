@@ -368,6 +368,25 @@ void NoProfile() {
 	Line("  the profile: usable %s, \"%s\"", YesNo(Inside::Profile().usable), Inside::Profile().why.c_str());
 }
 void MenuLooksOnce() { MenuLooks(); }
+void KytyUpscalerInPlay() {
+	MenuLooks();
+	Step("the player takes FSR 3.1.4 (Kyty)", [] {
+		auto s     = NU::CurrentSettings();
+		s.upscaler = NU::UpscalerKind::Fsr3;
+		NU::ApplySettings(s);
+	});
+	MenuLooks();
+}
+void EngineTakesOutput() { // (loader/renderDrsBounds.h: an engine with an upscale target)
+	g_drs_bounds.target = true;
+	MenuLooks();
+}
+void Fsr3OwnSize() {
+	Fsr3Game g;
+	g.Start();
+	g.Play(61, "written at the game's size");
+	MenuLooks();
+}
 // The executable is not the one the profile is for: the game's FSR 3 has run, and a value of the fingerprint is another.
 void ProfileOfOtherVersion() {
 	Fsr3Game g;
@@ -472,6 +491,12 @@ void TaaSameSize() {
 	t.w = 2560;
 	t.h = 1440;
 	t.Play(62, "the game's dynamic resolution has gone down");
+}
+void OutputUnused() {
+	MenuLooks();
+	TaaPass t(2560, 1440, 3840, 2160);
+	t.Start();
+	t.Play(61, "the upscaler writes at the game's output");
 }
 void SmallerHelperOutput() {
 	Step("a helper with a smaller output (set by hand: no setting gives this on this route)", [] { Inside::HelperOutputIs(2560, 1440); });
@@ -1290,6 +1315,15 @@ void PssrBaseDynamic() {
 	g.Play(4, "larger than the helper was laid out for");
 }
 
+void PssrOpensLater() {
+	MenuLooks();
+	LetIn();
+	MenuLooks();
+	PssrGame g;
+	g.Start();
+	g.Play(2, "the helper's picture is stretched to the game's output");
+}
+
 // ---- A stop waits for the frames that use the helper's images ----
 void WorkerLooks(const char* when) {
 	Step(std::string("the worker looks: ") + when, [] {
@@ -1392,6 +1426,8 @@ const std::vector<Case>& Cases() {
 		    {"pssr_base", "the base console's PSSR, the render size set by the loader", table, With(packets, fsr3), PssrBase},
 		    {"pssr_base_dynamic", "the base console's PSSR, the title's own dynamic resolution, no profile", engine,
 		     With({"KYTY_NATIVE_PSSR=hlx-hdr"}, fsr3), PssrBaseDynamic},
+		    {"pssr_base_opens_later", "the menu has looked before the loader let the title in; an output of 1440 lines", table,
+		     With(packets, With(fsr3, at_1440)), PssrOpensLater},
 
 		    {"settings_once", "what the player has changed is not taken back", own_fsr3, With(o, With(fsr3, With(guides, {"KYTY_NATIVE_PSSR=hlx-hdr"}))),
 		     SettingsLoadedOnce},
@@ -1472,7 +1508,11 @@ const std::vector<Case>& Cases() {
 		    {"no_profile", "a title without a profile, with an upscaler and frame generation asked for", own_fsr3, With(fsr3, guides), NoProfile},
 		    {"no_profile_no_title", "the same for a game without a title id", {"", ""}, fsr3, NoProfile},
 		    {"profile_of_other", "an executable the profile is not for", own_fsr3, With(o, With(fsr3, guides)), ProfileOfOtherVersion},
-		    {"output_without_size", "an output of 1440 lines where nothing fixes the render size", velocity, With(v, With(fsr3, at_1440)), MenuLooksOnce},
+		    {"output_without_size", "an output of 1440 lines where nothing fixes the render size", velocity, With(v, With(fsr3, at_1440)), OutputUnused},
+		    {"output_without_size_table", "the same where the player can fix the size at any time", own_fsr3, With(o, With(fsr3, at_1440)), Fsr3OwnSize},
+		    {"output_with_size", "the same with the render size set before the start", table, With(planned, With(fsr3, at_1440)), MenuLooksOnce},
+		    {"output_of_engine", "the same where the engine takes the output size itself", velocity, With(v, With(fsr3, at_1440)), EngineTakesOutput},
+		    {"output_game_upscaler", "the same with the game's own upscaler, then one of Kyty's", velocity, With(v, at_1440), KytyUpscalerInPlay},
 		    {"probe", "the inputs copied out", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=probe"}), TestMode},
 		    {"roundtrip", "the output copied out and back", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=roundtrip"}), TestMode},
 		    {"passthrough", "the colour written as the output", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=passthrough"}), TestMode},

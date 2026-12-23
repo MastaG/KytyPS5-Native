@@ -128,8 +128,7 @@ void ChooseSize(const StartChoices& asked, const StartFacts& facts, Start* s) {
 		        Titles::PresetName(c.preset));
 	}
 	c.level  = kNoLevel;
-	c.preset = Preset::Dynamic;
-	if (!facts.free_output) c.output_h = 0;
+	c.preset = Preset::Dynamic; // (the output stays chosen: whether it is of use is seen when a picture comes, NativeUpscaler::OutputUnused)
 }
 
 void ChooseFrameGen(const StartChoices& asked, const StartFacts& facts, Start* s) {
