@@ -47,13 +47,20 @@ public:
 	[[nodiscard]] uint64_t Newest() const { return newest_.load(std::memory_order_acquire); }
 
 	void Complete(int set); // the GPU has made the copies
-	void Drop(int set);     // they will not be made, or nobody will show them: the set is free again
+	void Drop(int set);     // nobody will show them: the set is free again
+	void Lost(int set);     // nobody knows whether they have been made or still will be: free again too, but the buffer cannot go any more
 
 	// PRESENT: the set of frame `want`, or with 0 (not known) the newest one; in both cases only one after `after`. Complete sets of older
 	// frames are freed, they will never be shown. Give it back with Release. kNoGuides: none, and none is freed (it says nothing about which
 	// frame is shown, and the next flip may want one that waits).
 	bool Take(uint64_t after, uint64_t want, GuideFrame* out);
 	void Release(int set);
+
+	// Whoever gives the buffer back, once nobody reserves or takes: frees the complete ones, which nobody will show. Whether all are free then,
+	// and so the GPU, the calibration and the presenter are done with every set.
+	bool               Idle();
+	[[nodiscard]] bool HasLost() const { return lost_.load(); }
+	void               Forget(); // the buffer has gone: no frame has guides, until the next one is recorded
 
 	[[nodiscard]] Set         At(int set) const;
 	[[nodiscard]] std::string Describe() const; // [state,frame] of each, for the log
@@ -65,6 +72,7 @@ private:
 	std::array<Set, kSets> sets_ {};
 	uint64_t               recycled_ = 0; // how often a complete set was wanted for another frame
 	std::atomic<uint64_t>  newest_ {0};
+	std::atomic<bool>      lost_ {false};
 };
 
 // Which frame's picture without HUD each of the kSets places holds. They are used in turn: a picture is written when the game draws its last
@@ -80,6 +88,7 @@ public:
 	[[nodiscard]] bool     Has(uint64_t frame) const { return Last() == frame; } // one a frame is enough
 	int                Begin();                   // the next place; nobody finds a picture there before End
 	void               End(int index, uint64_t frame, Size size);
+	void               Forget(); // the buffer has gone
 	// PRESENT
 	[[nodiscard]] std::optional<Found> Of(uint64_t frame) const;
 
@@ -94,28 +103,41 @@ private:
 	uint64_t                 last_ = 0;
 };
 
-// The buffer with both. One for the process, made once and for good: no title and no size gets another.
+// The buffer with both. One at a time: it is made when a frame could use it and given back when frame generation stops (stage.h does both).
 class RoleImages {
 public:
 	[[nodiscard]] Gpu::LateBuffer::Phase State() const { return buffer_.State(); }
 	[[nodiscard]] bool                   Ready() const { return buffer_.Ready(); }
-	[[nodiscard]] bool                   HasPictures() const { return Ready() && layout_.hud_bytes != 0; }
-	// Starts to make it, on a thread of its own. RECORD; once. `before` runs first there (the control buffer, which allocates too).
-	void MakeSoon(const GuideAsk& ask, bool (*before)());
+	[[nodiscard]] bool                   HasPictures() const { return Ready() && has_pictures_.load(); }
+	// To add commands with addresses in it. Empty: there is no buffer.
+	[[nodiscard]] Gpu::LateBuffer::Use Enter() const { return buffer_.Enter(); }
 
-	// The rest is valid once Ready.
+	// Valid within an Enter, and while one has a set.
 	[[nodiscard]] const GuideLayout&      Layout() const { return layout_; }
 	[[nodiscard]] const Gpu::OwnedBuffer& Buffer() const { return buffer_.Buffer(); }
+	// PRESENT: a new DMA-BUF file of it, the caller's; -1: there is none. `number`: which buffer it is.
+	int File(uint64_t* bytes, uint64_t* number) const;
 
 	// GuideSets::Take, with the frame's picture without HUD if there is one.
 	bool Take(uint64_t after, uint64_t want, GuideFrame* out);
+
+	// The thread that makes and gives back. Make: whether there is one now.
+	bool Make(const GuideAsk& ask);
+	void Close() { buffer_.Close(); } // nobody gets in any more
+	void Reopen() { buffer_.Reopen(); }
+	[[nodiscard]] bool Entered() const { return !buffer_.Unused(); } // commands are being written
+	// Once it is closed: whether no set is on its way or taken either. Commands that are written already can still make a picture without HUD,
+	// which nobody reports: the caller waits for them.
+	[[nodiscard]] bool Unused() { return !Entered() && sets.Idle(); }
+	void               Free(); // it is closed and Unused, and the GPU has passed all commands that were written before
 
 	GuideSets   sets;
 	HudPictures pictures;
 
 private:
-	GuideLayout     layout_ {}; // written before the making thread starts
-	Gpu::LateBuffer buffer_;
+	GuideLayout       layout_ {}; // written while there is no buffer
+	std::atomic<bool> has_pictures_ {false};
+	Gpu::LateBuffer   buffer_;
 };
 
 } // namespace Picture::FrameGen

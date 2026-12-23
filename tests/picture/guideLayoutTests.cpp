@@ -48,18 +48,6 @@ PICTURE_TEST(GuideFactorOfSmallerFrames) {
 		CHECK(f == (h + 719) / 720 && (render.w + f - 1) / f <= plane.w && (h + f - 1) / f <= plane.h);
 	}
 }
-
-PICTURE_TEST(FrameGenCost) {
-	const auto cost = [](uint32_t planes, Size without_hud) {
-		return CostOf(LayOutGuides({.render = {3840, 2160}, .lines = 720, .sets = 6, .planes = planes, .without_hud = without_hud}));
-	};
-	const Cost plain = cost(2, {}), hud = cost(2, {3840, 2160}), calibrated = cost(4, {3840, 2160});
-	CHECK(plain.given_back == 175 && plain.kept == 33 + 45);
-	CHECK(hud.given_back == 175 + 64 && hud.kept == 33 + 236); // six pictures without HUD in the buffer, two at the presenter
-	CHECK(calibrated.given_back == hud.given_back && calibrated.kept == 33 + 281);
-	CHECK(hud.given_back + hud.kept >= 470 && calibrated.given_back + calibrated.kept <= 580); // as measured
-}
-
 PICTURE_TEST(GuideLinesByMode) {
 	CHECK(GuideLines(false, 1080, 0) == 720 && GuideLines(false, 540, 0) == 540); // more would not make better pictures
 	CHECK(GuideLines(true, 1080, 0) == 1080 && GuideLines(true, 1080, 1440) == 1080); // a calibration needs what the title's profile says
@@ -75,9 +63,4 @@ PICTURE_TEST(GuidePlacesDoNotOverlap) {
 
 PICTURE_TEST(GuideSizesRoundUp) {
 	CHECK((Reduced({2560, 1440}, 2) == Size {1280, 720}) && (Reduced({2561, 1441}, 2) == Size {1281, 721}) && (Reduced({7, 7}, 1) == Size {7, 7}));
-}
-
-PICTURE_TEST(FrameGenCostToStart) {
-	const Cost cost {.given_back = 239, .kept = 269};
-	CHECK(cost.ToStart(false) == 508 && cost.ToStart(true) == 239); // the guide buffer is made once
 }

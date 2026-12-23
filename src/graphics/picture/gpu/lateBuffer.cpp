@@ -24,14 +24,10 @@ bool LateBuffer::Create(uint64_t bytes) {
 }
 
 // (The thread is not waited for: this object lives as long as the process.)
-void LateBuffer::MakeSoon(uint64_t bytes, bool (*before)(), std::function<void(bool made)> done) {
+void LateBuffer::MakeSoon(uint64_t bytes, std::function<void(bool made)> done) {
 	Phase none = Phase::None;
 	if (!phase_.compare_exchange_strong(none, Phase::Making)) return;
-	std::thread([this, bytes, before, done = std::move(done)] {
-		if (before != nullptr && !before()) {
-			phase_.store(Phase::Failed);
-			return;
-		}
+	std::thread([this, bytes, done = std::move(done)] {
 		const bool made = Create(bytes);
 		done(made);
 		phase_.store(made ? Phase::Ready : Phase::Failed);

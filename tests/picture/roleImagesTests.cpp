@@ -155,28 +155,73 @@ PICTURE_TEST(RoleImagesAreMadeOnce) {
 	RoleImages  images;
 	const auto  layout = LayOutGuides(PictureTests::kAsk);
 	CHECK(images.State() == Phase::None && !images.HasPictures());
-	images.MakeSoon(PictureTests::kAsk, [] { return true; });
-	images.MakeSoon({}, nullptr);
-	CHECK(Soon([&] { return images.Ready(); }) && images.HasPictures());
+	CHECK(!images.Enter() && images.Make(PictureTests::kAsk) && images.Make({}) && images.Ready() && images.HasPictures());
 	CHECK(kfd.created == 1 && kfd.bytes == layout.total && !kfd.uncached && images.Buffer().Size() == layout.total);
 	CHECK(images.Layout().plane_bytes == layout.plane_bytes && images.Layout().planes == 4);
 	CHECK(KeepLog::Count("{\"event\":\"framegen_guides\",\"sets\":6,\"capacity\":[1282,720],\"lines\":720,\"planes\":4,\"bytes\":293732352,") == 1);
-	const int fd = images.Buffer().DupFd();
-	CHECK(fd >= 0 && close(fd) == 0);
+	uint64_t  bytes = 0, number = 0;
+	const int fd = images.File(&bytes, &number);
+	CHECK(fd >= 0 && close(fd) == 0 && bytes == layout.total && number == 1);
 }
 
 PICTURE_TEST(RoleImagesThatFail) {
-	KeepLog  log;
-	FakeKfd& kfd = FakeKfd::Install();
-	{
-		RoleImages images;
-		images.MakeSoon(PictureTests::kAsk, [] { return false; });
-		CHECK(Soon([&] { return images.State() == Phase::Failed; }) && kfd.created == 0 && PictureTests::g_lines.empty()); // (who failed has said why)
-	}
-	kfd.refuse = true;
+	KeepLog    log;
+	FakeKfd&   kfd = FakeKfd::Install();
 	RoleImages images;
-	images.MakeSoon(PictureTests::kAsk, nullptr);
-	CHECK(Soon([&] { return images.State() == Phase::Failed; }) && !images.HasPictures() && KeepLog::Count("frame generation guide buffer") == 1);
+	kfd.refuse = true;
+	CHECK(!images.Make(PictureTests::kAsk) && images.State() == Phase::Failed && !images.HasPictures() && !images.Enter());
+	CHECK(KeepLog::Count("frame generation guide buffer") == 1);
+	kfd.refuse = false; // (when to try again is the caller's to say)
+	CHECK(images.Make(PictureTests::kAsk) && images.HasPictures());
+}
+
+PICTURE_TEST(RoleImagesGivenBack) {
+	PictureTests::GuideWorld world;
+	auto&                    images = world.images;
+	auto&                    kfd    = FakeKfd::The();
+	const int                freed  = kfd.freed;
+	const int                shown = Ready(images.sets, 1), waits = Ready(images.sets, 2), written = Recorded(images.sets, 3);
+	images.pictures.End(images.pictures.Begin(), 3, {1920, 1080});
+	GuideFrame f;
+	CHECK(images.sets.Take(0, 1, &f) && f.set == shown);
+	{
+		const auto use = images.Enter(); // commands are being written
+		CHECK(use);
+		images.Close();
+		uint64_t bytes = 0, number = 0;
+		CHECK(images.State() == Phase::Leaving && !images.Ready() && !images.HasPictures() && !images.Enter() && images.File(&bytes, &number) == -1);
+		images.sets.Release(shown);
+		images.sets.Complete(written);
+		CHECK(!images.Unused());
+	}
+	CHECK(images.Unused() && images.sets.At(waits).state == State::Free); // nobody shows the complete ones any more
+	images.Free();
+	CHECK(images.State() == Phase::None && kfd.freed == freed + 1 && images.sets.Newest() == 0 && images.pictures.Last() == 0 && !images.pictures.Of(3));
+	CHECK(images.Make(PictureTests::kAsk) && images.Enter()); // and another one
+	uint64_t bytes = 0, number = 0;
+	const int fd = images.File(&bytes, &number);
+	CHECK(fd >= 0 && close(fd) == 0 && number == 2); // which the presenter does not take for the first
+}
+
+PICTURE_TEST(RoleImagesNotGivenBackWhileUsed) {
+	PictureTests::GuideWorld world;
+	auto&                    sets = world.images.sets;
+	const int                queued = Recorded(sets, 1);
+	world.images.Close();
+	CHECK(!world.images.Unused()); // the GPU has yet to write it
+	sets.Complete(queued);
+	CHECK(world.images.Unused());
+	world.images.Reopen();
+	GuideFrame f;
+	Ready(sets, 2);
+	CHECK(sets.Take(1, 2, &f));
+	world.images.Close();
+	CHECK(!world.images.Unused()); // the presenter reads it
+	sets.Release(f.set);
+	CHECK(world.images.Unused());
+	const int lost = Recorded(sets, 3); // (reopened or not: the state of a set is its own)
+	sets.Lost(lost);
+	CHECK(!world.images.Unused() && sets.At(lost).state == State::Free && sets.HasLost()); // it may still be written, at any time
 }
 
 PICTURE_TEST(RoleImagesTakenTogether) {

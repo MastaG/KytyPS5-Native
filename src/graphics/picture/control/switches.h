@@ -78,7 +78,7 @@ struct PssrSwitches {
 
 struct FrameGenSwitches {
 	bool     hudless_display = true;  // KYTY_FRAMEGEN_HUDLESS=0: no copy of the display before the game draws its UI there
-	bool     memory_guard    = true;  // KYTY_FRAMEGEN_MEMORY_GUARD=0: it does not pause for memory (memory/pauseRule.h)
+	bool     memory_guard    = true;  // KYTY_FRAMEGEN_MEMORY_GUARD=0: it takes its memory unasked and does not pause for lack of it (framegen/stage.h)
 	bool     trim_planes     = false; // KYTY_FRAMEGEN_TRIM_CAL_PLANES=1: no room for the TAA's measurement once that is done
 	uint32_t mako_lines      = 0;     // KYTY_MAKO_FG_GUIDE_LINES=360..2160: the most lines of MAKO FG's guides; 0: as FSR 3's
 };

@@ -6,7 +6,7 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 |---|---|---|
 | `base/` | the log line, the clock, sizes | 0 |
 | `gpu/` | guest reads, own buffers, the control page with Kyty's programs, command words | 1 |
-| `memory/` | what is free, what each part needs, memory lent back to the system | 1 |
+| `memory/` | what is free, whether something fits, which stage takes its memory first, memory lent back to the system | 1 |
 | `facts/` | what is known of one executable, as plain data | 1 |
 | `ledger/` | which frame a flip shows, so whose guides it has, and two checks of it: beside the code before it, and by a number in the picture | 2 |
 | `upscale/`, `framegen/` | the two stages; neither knows the other | 3 |
@@ -16,7 +16,9 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 
 A generator that needs Vulkan or a vendor's SDK is a folder of its own under `framegen/`, as Kyty's own FSR 3.1 is under `upscale/` (`fsr31`), and
 `picture_tests` builds only those of its files that need neither.
-What the presenter shows when is decided in `framegen/` too (`dynamicCadence`, `doubleCadence`, `realFramePace`, `pairs`, `generatorChoice`; counted and logged by `shownCounts` and `paceLog`); it is
+Frame generation is one object, `framegen/stage`: it owns what it is doing (the table in `stageState.h`, from which the menu's rows, the overlay
+and whether frames are copied for it follow), asks for all its memory before any of it is taken, and gives all of it back when it pauses.
+What the presenter shows when is decided in `framegen/` too (`dynamicCadence`, `doubleCadence`, `realFramePace`, `pairs`; counted and logged by `shownCounts` and `paceLog`); it is
 carried out in `presentation/window/frameGen*`, on the presenter's queue and swapchain.
 `framegen/mako` is MAKO FG by Eugenio Segala: its terms, and what Kyty takes from it, are in `generator.h` there.
 

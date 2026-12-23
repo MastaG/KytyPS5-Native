@@ -44,9 +44,9 @@ public:
 	// Valid within a Use, and for one who knows that it cannot be freed now.
 	[[nodiscard]] const OwnedBuffer& Buffer() const { return buffer_; }
 	[[nodiscard]] uint32_t           Number() const { return number_.load(); } // of this one: each that is made has another
-	// The first call starts to make it on a thread of its own, later ones do nothing: a failure is not tried again before Close. There: `before`, if
-	// there is one, whose false is a failure; the buffer; and `done` with whether there is one, before anybody else is told.
-	void MakeSoon(uint64_t bytes, bool (*before)(), std::function<void(bool made)> done);
+	// The first call starts to make it on a thread of its own, later ones do nothing: a failure is not tried again before Close. `done` is told
+	// there whether there is one, before anybody else is.
+	void MakeSoon(uint64_t bytes, std::function<void(bool made)> done);
 
 	// ---- One thread, which may allocate and wait.
 	bool Make(uint64_t bytes); // here and now. True: there is one, this or an earlier one

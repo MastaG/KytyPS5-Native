@@ -1,0 +1,81 @@
+// What frame generation is doing (stageState.h): every event in every state, and what the player is told of each.
+#include "graphics/picture/control/frameGenStatus.h"
+#include "graphics/picture/framegen/stageState.h"
+#include "picture/check.h"
+
+#include <string>
+
+using namespace Picture::FrameGen;
+using S = State;
+using W = Why;
+
+namespace {
+constexpr S kStates[] = {S::Off, S::Waiting, S::Refused, S::Starting, S::Running, S::Paused, S::Failed};
+struct Row {
+	Event event;
+	S     to[7]; // from each of kStates
+};
+// The table. An event that says nothing in a state leaves it.
+constexpr Row kTable[] = {
+    //                 Off         Waiting      Refused      Starting     Running      Paused       Failed
+    {Event::Chosen,   {S::Waiting, S::Waiting,  S::Waiting,  S::Waiting,  S::Waiting,  S::Waiting,  S::Waiting}},
+    {Event::Off,      {S::Off,     S::Off,      S::Off,      S::Off,      S::Off,      S::Off,      S::Off}},
+    {Event::Hold,     {S::Off,     S::Waiting,  S::Waiting,  S::Starting, S::Running,  S::Paused,   S::Failed}},
+    {Event::Refuse,   {S::Off,     S::Refused,  S::Refused,  S::Starting, S::Running,  S::Paused,   S::Failed}},
+    {Event::Grant,    {S::Off,     S::Starting, S::Starting, S::Starting, S::Running,  S::Starting, S::Failed}},
+    {Event::Worked,   {S::Off,     S::Waiting,  S::Refused,  S::Running,  S::Running,  S::Paused,   S::Failed}},
+    {Event::TakeBack, {S::Off,     S::Waiting,  S::Refused,  S::Paused,   S::Paused,   S::Paused,   S::Failed}},
+    {Event::Broke,    {S::Off,     S::Waiting,  S::Refused,  S::Failed,   S::Failed,   S::Paused,   S::Failed}},
+};
+} // namespace
+
+PICTURE_TEST(StageStates) {
+	static_assert(std::size(kTable) == static_cast<size_t>(Event::Broke) + 1);
+	for (const Row& row: kTable) {
+		for (size_t i = 0; i < std::size(kStates); i++) {
+			const Machine before {kStates[i], Asks(kStates[i]) ? W::Pressure : W::None};
+			const Machine after = Step(before, row.event, W::Memory);
+			CHECK(after.state == row.to[i]);
+			// It has a reason only while it waits: the event's, or the one it had when the event says nothing here.
+			const bool asked = row.event == Event::Hold || row.event == Event::Refuse;
+			if (!Asks(after.state)) {
+				CHECK(after.why == W::None);
+			} else if (row.event == Event::Chosen) {
+				CHECK(after.why == W::None);
+			} else {
+				CHECK(after.why == (asked || (row.event == Event::TakeBack && MayRun(before.state)) ? W::Memory : W::Pressure));
+			}
+		}
+	}
+}
+
+PICTURE_TEST(StageStatesHoldMemoryOnlyWithAGrant) { // from anywhere, by any events: it may run only after a Grant that nothing has ended
+	bool granted = false;
+	Machine m;
+	unsigned random = 1;
+	for (int i = 0; i < 20000; i++) {
+		random        = random * 1103515245u + 12345u;
+		const auto e  = static_cast<Event>((random >> 16u) % std::size(kTable));
+		const bool may_ask = Asks(m.state);
+		m = Step(m, e, W::Memory);
+		if (e == Event::Grant && may_ask) granted = true;
+		if (e == Event::Chosen || e == Event::Off || e == Event::TakeBack || e == Event::Broke) granted = false;
+		CHECK(MayRun(m.state) == granted && !(MayRun(m.state) && Asks(m.state)));
+	}
+}
+
+PICTURE_TEST(StageStatesAsThePlayerReadsThem) {
+	using Picture::Control::FrameGenShortfalls;
+	using Picture::Control::FrameGenWaitsFor;
+	const auto rows = [](Machine m) { return FrameGenShortfalls(m, "FSR 3.1.4 FG (2x)", "it stopped by itself"); };
+	for (const S s: {S::Off, S::Starting, S::Running, S::Waiting}) CHECK(!rows({s}).failed && !rows({s}).waits); // as asked, or not for long
+	const auto failed = rows({S::Failed});
+	CHECK(failed.failed && failed.failed->running == "Off" && failed.failed->why == "it stopped by itself" && !failed.failed->waits && !failed.waits);
+	for (const S s: {S::Waiting, S::Refused, S::Paused}) {
+		const auto upscaler = rows({s, W::Upscaler}), memory = rows({s, W::Memory});
+		CHECK(!upscaler.failed && upscaler.waits && upscaler.waits->waits && upscaler.waits->running == "paused" && upscaler.waits->why == "the upscaler starts first");
+		CHECK(memory.waits && memory.waits->why == Picture::Control::kWaitsForMemory);
+		for (const W w: {W::GpuWindow, W::Pressure, W::Settling}) CHECK(FrameGenWaitsFor({s, w}) == memory.waits->why); // one reason, so one message
+		CHECK(FrameGenWaitsFor({s, W::Measuring}) == std::string(Picture::Control::kLearnsPicture));
+	}
+}

@@ -15,8 +15,8 @@ public:
 	explicit FixedFrameGen(FrameGenCommon& common): m_common(common) {}
 
 	// A flip's real frame, with none waiting (ShowPending). True: the generated picture is on screen, and `real` is kept for its time. False:
-	// the caller shows `real`. `maker`'s generator is made for it, any other freed.
-	bool Flip(Frame& real, FrameGen::Maker maker);
+	// the caller shows `real`. The grant's generator is made for it.
+	bool Flip(Frame& real, const FrameGen::Grant& grant);
 	// Shows what is due after the last flip. False: nothing.
 	bool ShowPending();
 	// Seconds until the real frame is due, infinite if none waits or it has no time of its own. min_frame: the display's shortest frame (0: not
@@ -28,8 +28,8 @@ public:
 	void GiveUp(const Frame* kept);
 
 private:
-	bool FlipFsr3(Frame& real);
-	bool FlipMako(Frame& real);
+	bool FlipFsr3(Frame& real, const FrameGen::Grant& grant);
+	bool FlipMako(Frame& real, const FrameGen::Grant& grant);
 	void ShowGenerated(Frame& generated, Frame& real);
 	void ShowReal();
 	void TellPace(bool on_time);

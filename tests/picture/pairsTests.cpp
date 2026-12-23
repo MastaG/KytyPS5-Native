@@ -1,7 +1,6 @@
-// Which generator works (generatorChoice.h), which pairs it gets (pairs.h), and what is said of it all (shownCounts.h, paceLog.h, the switches).
+// Which pairs a generator gets (pairs.h), and what is said of it all (shownCounts.h, paceLog.h, the switches).
 #include "graphics/picture/control/cadenceSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
-#include "graphics/picture/framegen/generatorChoice.h"
 #include "graphics/picture/framegen/paceLog.h"
 #include "graphics/picture/framegen/pairs.h"
 #include "graphics/picture/framegen/shownCounts.h"
@@ -29,13 +28,6 @@ std::string FileText(const std::string& path) {
 	return {std::istreambuf_iterator<char>(in), {}};
 }
 } // namespace
-
-PICTURE_TEST(GeneratorChoiceOf) {
-	CHECK((Choose(true, Maker::Fsr3, false) == Choice {Maker::Fsr3, false}) && (Choose(true, Maker::Mako, true) == Choice {Maker::Mako, true}));
-	CHECK((Choose(false, Maker::Mako, true) == Choice {})); // off or paused: no generator, and no cadence that keeps frames waiting
-	CHECK(ChangeFor(false, 3, 3) == Change::Make && ChangeFor(false, 2, 3) == Change::Make);
-	CHECK(ChangeFor(true, 3, 3) == Change::Keep && ChangeFor(true, 2, 3) == Change::Renew && ChangeFor(true, 4, 3) == Change::Renew);
-}
 
 PICTURE_TEST(PairsInOrder) {
 	PairChain  chain;

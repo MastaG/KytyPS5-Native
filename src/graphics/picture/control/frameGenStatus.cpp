@@ -1,0 +1,27 @@
+#include "graphics/picture/control/frameGenStatus.h"
+
+namespace Picture::Control {
+
+const char* FrameGenWaitsFor(const Picture::FrameGen::Machine& now) {
+	using Picture::FrameGen::Why;
+	if (!Picture::FrameGen::Asks(now.state)) return "";
+	switch (now.why) {
+		case Why::None: break;
+		case Why::Upscaler: return "the upscaler starts first";
+		case Why::Measuring: return kLearnsPicture;
+		case Why::Memory:
+		case Why::GpuWindow: // (the same memory on this board)
+		case Why::Pressure:
+		case Why::Settling: return kWaitsForMemory;
+	}
+	return "";
+}
+
+FrameGenRows FrameGenShortfalls(const Picture::FrameGen::Machine& now, const std::string& asked, const std::string& trouble) {
+	FrameGenRows rows;
+	if (now.state == Picture::FrameGen::State::Failed) rows.failed = Shortfall {.asked = asked, .running = "Off", .why = trouble};
+	if (const std::string why = FrameGenWaitsFor(now); !why.empty()) rows.waits = Shortfall {.asked = asked, .running = "paused", .why = why, .waits = true};
+	return rows;
+}
+
+} // namespace Picture::Control

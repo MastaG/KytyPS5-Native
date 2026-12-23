@@ -83,9 +83,8 @@ inline void    Advance(double ms) { g_now_ns += static_cast<int64_t>(ms * 1e6); 
 // Threads are counted, not run. The upscaler marks "starting" just before it starts the thread that does the work: that thread
 // is kept.
 bool                         HelperIsStarting(); // (the upscaler's marks: "Inside the upscaler" below)
-bool                         GuidesAreStarting();
 inline unsigned              g_threads = 0;
-inline std::function<void()> g_helper_start, g_guides_start;
+inline std::function<void()> g_helper_start;
 // The helper takes the connection and the layout, then refuses: handing images over needs a GPU. The layout is kept.
 inline std::vector<uint8_t> g_sent;
 
@@ -111,8 +110,6 @@ int pthread_create(pthread_t* id, const pthread_attr_t* attributes, void* (*run)
 	*id = ++Golden::g_threads; // (not 0: that is a std::thread without a thread)
 	if (Golden::HelperIsStarting() && !Golden::g_helper_start) {
 		Golden::g_helper_start = [=] { run(argument); };
-	} else if (Golden::GuidesAreStarting() && !Golden::g_guides_start) {
-		Golden::g_guides_start = [=] { run(argument); };
 	}
 	return 0;
 }
@@ -248,6 +245,7 @@ namespace Inside {
 using Picture::Adapters::Hud::HdrHud;
 using Picture::FrameGen::GuideSets;
 using Picture::FrameGen::RoleImages;
+using Picture::FrameGen::Stage;
 using Picture::Gpu::LateBuffer;
 using Picture::Gpu::OwnedBuffer;
 using Picture::Gpu::ProgramId;
@@ -263,6 +261,8 @@ LateBuffer& BufferOf(RoleImages&);
 LateBuffer& BufferOf(HdrHud&);
 void        MakeReady(LateBuffer&, uint64_t bytes);
 void        MakeRunning(Upscale::Session&);
+Picture::Size OutputOf(const Stage&);
+void        MakeRunning(Stage&, bool framegen);
 bool        TakeAndOpen(Upscale::FrameWorker&, uint64_t id, bool picture, void (*taken)(const Upscale::OwedFrame&));
 template <auto State>
 struct OpenLentMemory {
@@ -290,6 +290,22 @@ struct OpenLateBuffer {
 template struct OpenRoleImages<&RoleImages::buffer_>;
 template struct OpenHdrHud<&HdrHud::buffer_>;
 template struct OpenLateBuffer<&LateBuffer::buffer_, &LateBuffer::phase_>;
+template <auto Output>
+struct OpenStageOutput {
+	friend Picture::Size OutputOf(const Stage& s) {
+		const uint64_t v = (s.*Output).load();
+		return {static_cast<uint32_t>(v >> 32u), static_cast<uint32_t>(v)};
+	}
+};
+template <auto Grant, auto Wanted>
+struct OpenStage { // (as Stage::Start leaves it)
+	friend void MakeRunning(Stage& s, bool framegen) {
+		(s.*Wanted).store(true);
+		if (framegen) (s.*Grant).store(1ull << 32u | 1u);
+	}
+};
+template struct OpenStageOutput<&Stage::output_>;
+template struct OpenStage<&Stage::grant_, &Stage::guides_wanted_>;
 template <auto Of, auto Phase>
 struct OpenSession {
 	friend void MakeRunning(Upscale::Session& s) {
@@ -353,7 +369,7 @@ inline int HelperState() { // 0 none, 1 starting, 2 running, -1 its start has fa
 	return m.phase == Upscale::Phase::Starting ? 1 : Upscale::IsUp(m) ? 2 : m.failed == Upscale::FailedAt::Start ? -1 : 0;
 }
 inline bool StopAsked() { return Upscale::StopAhead(NU::g_session.Now()); }
-inline int  GuidesState() { return static_cast<int>(NU::g_fg.State()); } // (0 none, 1 being made, 2 there, 3 failed)
+inline int  GuidesState() { return NU::g_fg.Ready() ? 2 : OutputOf(NU::g_fg_stage) != Picture::Size {} ? 1 : 0; } // (0 none, 1 a frame could use them, 2 there)
 inline int  UiCopyState() { return static_cast<int>(NU::g_hdr_hud.CopyState()); }
 inline int  GameMemory() { return GameMemoryState(NU::g_pool); } // the game's own FSR 3: 0 there, 1 going, 2 out, 3 coming back
 inline double LastRelease() { return NU::g_session.LastUse(); }
@@ -374,7 +390,12 @@ inline void HelperIsUp() {
 	if (!images) NU::g_staging.va = kStagingVa;
 	MakeRunning(NU::g_session);
 }
+// The stage grants what the frame could use. Whether it does is its own tests' matter: the memory, the upscaler that starts first. The buffer is
+// refused as the others are, and then there.
 inline void GuidesAreUp() {
+	const auto plan = NU::FgPlan(NU::FgChoice(), OutputOf(NU::g_fg_stage));
+	(void)NU::g_fg.Make(*plan.guides);
+	MakeRunning(NU::g_fg_stage, NU::FgChoice().maker != Picture::FrameGen::Maker::None);
 	Give(BufferOf(NU::g_fg), NU::g_fg.Layout().total, kGuidesVa);
 }
 inline void UiCopyIsUp(uint64_t bytes) {
@@ -539,7 +560,6 @@ inline void State() {
 } // namespace Inside
 
 inline bool HelperIsStarting() { return Inside::HelperState() == 1; }
-inline bool GuidesAreStarting() { return Inside::GuidesState() == 1; }
 
 // ---- Guest memory: one block at a fixed address, handed out in order ----
 constexpr uint64_t kGuest = 0x2000000000ull, kGuestBytes = 64ull << 20u;
@@ -762,8 +782,7 @@ inline void HelperStarts() {
 	Said(true);
 }
 inline void GuidesStart() {
-	if (!g_guides_start) Die("no guide buffer was asked for");
-	std::exchange(g_guides_start, nullptr)();
+	if (Inside::GuidesState() != 1) Die("no guide buffer was asked for");
 	Inside::GuidesAreUp();
 	g_text += "\n[the guide buffer]\n";
 	Inside::Regions();

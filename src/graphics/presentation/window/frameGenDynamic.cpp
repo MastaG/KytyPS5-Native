@@ -14,26 +14,19 @@ namespace Libs::Graphics {
 
 using Picture::FrameGen::Pairing;
 
-bool DynamicFrameGen::Flip(Frame& real, const FrameGen::Choice& choice) {
+bool DynamicFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 	auto& generators = m_common.generators;
-	if (!choice.dynamic) {
-		Stop();
-		return false;
-	}
 	if (!FrameGen::CanBeInput(real)) return false;
-	if (!m_on) {
-		generators.CadenceChanges();
-		m_on = true;
-	}
-	generators.KeepOnly(choice.maker);
-	const bool   works    = generators.Ready(choice);
+	m_on = true;
+	if (std::exchange(m_grant, grant) != grant) m_chain.Forget(); // (a new generator has no pair)
+	const bool   works    = generators.Ready(grant);
 	const size_t given_up = m_cadence.Arrived(Picture::MonoSec());
 	auto&        counts   = m_common.counts.dynamic;
 	counts.frames++;
 	counts.unknown += real.fg_boundary == 0 || real.fg_boundary == Picture::FrameGen::kNoGuides ? 1 : 0;
 	Waiting w {&real};
 	if (works) {
-		w.has_guides = choice.maker == FrameGen::Maker::Mako ? generators.Mako()->TakeGuides(&w.guides, real.fg_boundary)
+		w.has_guides = grant.choice.maker == FrameGen::Maker::Mako ? generators.Mako()->TakeGuides(&w.guides, real.fg_boundary)
 		                                                     : generators.Fsr3()->TakeGuides(&w.guides, real.fg_boundary);
 	}
 	m_queue.push_back(w);
@@ -42,9 +35,7 @@ bool DynamicFrameGen::Flip(Frame& real, const FrameGen::Choice& choice) {
 }
 
 void DynamicFrameGen::Stop() {
-	if (!m_on) return;
 	Flush();
-	m_common.generators.CadenceChanges();
 	m_on = false;
 }
 
@@ -54,19 +45,17 @@ bool DynamicFrameGen::Vblank() {
 	auto& counts = m_common.counts.dynamic;
 	if (m_on) counts.vblanks++;
 	if (m_queue.empty()) return false;
-	const FrameGen::Maker maker = FrameGen::MakerSet();
+	const FrameGen::Maker maker = m_grant.choice.maker;
 	m_common.generators.Retire();
 	const auto due = m_cadence.Now(Picture::Control::DynamicClockSmooth());
 	DropOldest(due.passed);
 
 	const auto as_pair = [](const Waiting& w) {
-		const auto& image = w.frame->image;
-		return Picture::FrameGen::PairFrame {
-		    w.frame->serial, {{image.extent.width, image.extent.height}, static_cast<uint32_t>(image.format), w.frame->source_flags}, w.has_guides};
+		return Picture::FrameGen::PairFrame {w.frame->serial, FrameGen::LookOf(*w.frame), w.has_guides};
 	};
 	Waiting&      a         = m_queue[0];
 	Waiting*      b         = m_queue.size() >= 2 ? &m_queue[1] : nullptr;
-	const bool    generator = m_common.generators.WorksDynamic(maker) && FrameGen::Active();
+	const bool    generator = m_common.generators.WorksDynamic();
 	const auto    first     = as_pair(a);
 	const auto    second    = b != nullptr ? as_pair(*b) : Picture::FrameGen::PairFrame {};
 	const Pairing pair      = m_chain.Judge(generator, first, b != nullptr ? &second : nullptr);

@@ -14,18 +14,17 @@ namespace Libs::Graphics {
 namespace MakoSwitches = Picture::Control::Mako;
 using Picture::MonoSec;
 
-bool FixedFrameGen::Flip(Frame& real, FrameGen::Maker maker) {
-	m_common.generators.KeepOnly(maker);
-	switch (maker) {
+bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
+	switch (grant.choice.maker) {
 		case FrameGen::Maker::None: break;
-		case FrameGen::Maker::Fsr3: return FlipFsr3(real);
-		case FrameGen::Maker::Mako: return FlipMako(real);
+		case FrameGen::Maker::Fsr3: return FlipFsr3(real, grant);
+		case FrameGen::Maker::Mako: return FlipMako(real, grant);
 	}
 	return false;
 }
 
-bool FixedFrameGen::FlipFsr3(Frame& real) {
-	(void)m_common.generators.Ready({FrameGen::Maker::Fsr3});
+bool FixedFrameGen::FlipFsr3(Frame& real, const FrameGen::Grant& grant) {
+	if (!m_common.generators.Ready(grant)) return false;
 	auto& fsr3 = *m_common.generators.Fsr3();
 	if (++m_flips <= 3 || m_flips % 600 == 0) {
 		std::fprintf(stderr, "[frame generation] input %llu: format=%u hdr=%u blank=%u usage=0x%x guides=%lld\n",
@@ -79,11 +78,11 @@ bool FixedFrameGen::FlipFsr3(Frame& real) {
 
 // Two submissions: the real frame into the generator's history (MAKO FG's program is told by a semaphore), then, once it was asked for the
 // picture between that frame and the one before, its output into a frame of the pool (waiting for the program on the GPU).
-bool FixedFrameGen::FlipMako(Frame& real) {
+bool FixedFrameGen::FlipMako(Frame& real, const FrameGen::Grant& grant) {
 	const double now = MonoSec();
 	m_pace.Flip(now);
 	m_common.log.Line('F', now);
-	if (!m_common.generators.Ready({FrameGen::Maker::Mako})) return false;
+	if (!m_common.generators.Ready(grant)) return false;
 	auto& mako = *m_common.generators.Mako();
 	if (!FrameGen::CanBeInput(real)) {
 		mako.Reset();

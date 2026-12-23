@@ -16,6 +16,7 @@ inline constexpr const char* kPlainScaling   = "Plain scaling (softer)"; // with
 inline constexpr const char* kNotInTheFiles  = "it is not part of the upscaler files on this PC";
 inline constexpr const char* kWaitsForMemory = "the game needs the memory. It starts by itself when there is enough";
 inline constexpr const char* kUnusable       = "it can't use the picture of this scene";
+inline constexpr const char* kLearnsPicture  = "Kyty is learning this game's picture, about a minute of play";
 inline constexpr const char* kNoMemoryNow    = "there is not enough memory for it right now";
 
 // One row of the menu that does not run as asked.

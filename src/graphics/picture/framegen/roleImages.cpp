@@ -55,6 +55,10 @@ void GuideSets::Complete(int set) {
 void GuideSets::Drop(int set) {
 	Move(set, State::Queued, State::Free);
 }
+void GuideSets::Lost(int set) {
+	lost_.store(true);
+	Drop(set);
+}
 void GuideSets::Release(int set) {
 	Move(set, State::Held, State::Free);
 }
@@ -75,6 +79,19 @@ bool GuideSets::Take(uint64_t after, uint64_t want, GuideFrame* out) {
 	best->state = State::Held;
 	*out        = best->frame;
 	return true;
+}
+
+bool GuideSets::Idle() {
+	std::lock_guard lock(mutex_);
+	bool            all_free = true;
+	for (Set& s: sets_) {
+		if (s.state == State::Complete) s.state = State::Free;
+		all_free = all_free && s.state == State::Free;
+	}
+	return all_free && !HasLost();
+}
+void GuideSets::Forget() {
+	newest_.store(0, std::memory_order_release);
 }
 
 GuideSets::Set GuideSets::At(int set) const {
@@ -108,6 +125,11 @@ void HudPictures::End(int index, uint64_t frame, Size size) {
 	places_[static_cast<size_t>(index)] = {frame, size};
 	last_                               = frame;
 }
+void HudPictures::Forget() {
+	std::lock_guard lock(mutex_);
+	places_ = {};
+	last_   = 0;
+}
 std::optional<HudPictures::Found> HudPictures::Of(uint64_t frame) const {
 	std::lock_guard lock(mutex_);
 	for (int i = 0; i < kSets; i++) {
@@ -116,18 +138,33 @@ std::optional<HudPictures::Found> HudPictures::Of(uint64_t frame) const {
 	return std::nullopt;
 }
 
-void RoleImages::MakeSoon(const GuideAsk& ask, bool (*before)()) {
-	if (State() != Gpu::LateBuffer::Phase::None) return;
+bool RoleImages::Make(const GuideAsk& ask) {
+	const auto was = State();
+	if (was != Gpu::LateBuffer::Phase::None && was != Gpu::LateBuffer::Phase::Failed) return Ready();
 	layout_ = LayOutGuides(ask);
-	buffer_.MakeSoon(layout_.total, before, [this, lines = ask.lines](bool made) {
-		if (!made) {
-			LogJson("{\"event\":\"error\",\"what\":\"frame generation guide buffer\"}");
-			return;
-		}
-		LogJson("{\"event\":\"framegen_guides\",\"sets\":%d,\"capacity\":[%u,%u],\"lines\":%u,\"planes\":%u,\"bytes\":%llu,\"va\":\"0x%llx\"}", kSets,
-		        layout_.plane.w, layout_.plane.h, lines, layout_.planes, static_cast<unsigned long long>(Buffer().Size()),
-		        static_cast<unsigned long long>(Buffer().Va()));
-	});
+	has_pictures_.store(layout_.hud_bytes != 0);
+	if (!buffer_.Make(layout_.total)) {
+		LogJson("{\"event\":\"error\",\"what\":\"frame generation guide buffer\"}");
+		return false;
+	}
+	LogJson("{\"event\":\"framegen_guides\",\"sets\":%d,\"capacity\":[%u,%u],\"lines\":%u,\"planes\":%u,\"bytes\":%llu,\"va\":\"0x%llx\"}", kSets,
+	        layout_.plane.w, layout_.plane.h, ask.lines, layout_.planes, static_cast<unsigned long long>(Buffer().Size()),
+	        static_cast<unsigned long long>(Buffer().Va()));
+	return true;
+}
+
+void RoleImages::Free() {
+	buffer_.Free();
+	sets.Forget();
+	pictures.Forget();
+}
+
+int RoleImages::File(uint64_t* bytes, uint64_t* number) const {
+	const auto use = Enter();
+	if (!use) return -1;
+	*bytes  = Buffer().Size();
+	*number = buffer_.Number();
+	return Buffer().DupFd();
 }
 
 bool RoleImages::Take(uint64_t after, uint64_t want, GuideFrame* out) {

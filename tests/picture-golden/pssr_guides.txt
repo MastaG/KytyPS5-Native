@@ -117,7 +117,6 @@ title PPSA38500 01.002.001, Pro mode
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 3840x2160
   frames waiting:; in flight: 2; gates open for:
   PSSR: upscaled 1, plain 1, unwritten 0; plain since 0 ms, last reason starting; unwritten for 0 ms; output still read by: 2, plain by:
-  log: {"event":"taa_calibration","how":"loaded","jitter":{"block":"table","path":"[2,656,0]","dword":24,"dword_y":25,"units":"pixels","scale":[-960,540]},"exposure":null,"motion_vectors":{"sx":1,"sy":1,"units":"pixels"},"depth_inverted":1,"frames":0,"shifts":0}
   log: {"event":"pssr_packet","mode":"hlx-hdr","seq":2,"version":2,"source":3,"ring":"gfx","render":[1920,1080],"rect":[0,0],"flags":1,"title_flags":1,"present":544,"issues":0,"jitter":[0.12500,0.37500],"motion_scale":[1,1],"pre_exposure":1,"depth_range":[0.125,1024],"motion_offset":[0,0],"motion_gamma":0,"sharpness":0,"particle_bits":0,"encoding":0,"color_space":0,"context":[3840,2160],"context_generation":1,"output":{"fmt":36,"size":[3840,2160],"tile":1,"type":9,"levels":[0,0],"meta":0,"dst":4012},"color":{"fmt":71,"size":[2560,1440],"tile":27,"type":9,"levels":[0,0],"meta":0,"dst":4012},"depth":{"fmt":22,"size":[2560,1440],"tile":24,"type":9,"levels":[0,0],"meta":0,"dst":4012},"motion":{"fmt":29,"size":[2560,1440],"tile":27,"type":9,"levels":[0,0],"meta":0,"dst":4012},"exposure":null,"previous_depth":null,"particle_mask":null,"linear_refusals":0,"temporal_refusals":0,"hlx_contract":1,"action":"hlx","reason":"gated","counts":{"hlx":1,"linear":1,"refused":0}}
 
 [the guide buffer]
@@ -128,6 +127,7 @@ title PPSA38500 01.002.001, Pro mode
   r_transparency_and_composition_mask  at 0x21e0000, 0x21c000 bytes, 1920x1080, pitch 2048, format 1, 1 bytes a pixel
   rw_upscaled_output                   at 0x2400000, 0x3f48000 bytes, 3840x2160, pitch 3840, format 71, 8 bytes a pixel
   guide buffer: 0x11820000 bytes, planes 4 of 1282x720, pitch 1344, 0x3c0000 bytes each, pictures without UI at 0x5a00000, 0x1fb0000 bytes each
+  log: {"event":"taa_calibration","how":"loaded","jitter":{"block":"table","path":"[2,656,0]","dword":24,"dword_y":25,"units":"pixels","scale":[-960,540]},"exposure":null,"motion_vectors":{"sx":1,"sy":1,"units":"pixels"},"depth_inverted":1,"frames":0,"shifts":0}
   log: {"event":"error","what":"frame generation guide buffer"}
 
 [packet 3: with guides, the camera from the scene's projection]

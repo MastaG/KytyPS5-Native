@@ -14,7 +14,6 @@ public:
 
 	void UpscalerChosen() { upscaler_waits_.store(false); }
 	void FrameGenChosen();
-	[[nodiscard]] unsigned FrameGenChoices() const { return chosen_.load(); } // how often the player has chosen: another number, another choice
 
 	// Each is given once.
 	std::optional<UpscalerKind> TakeUpscaler();

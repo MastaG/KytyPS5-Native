@@ -16,11 +16,12 @@ public:
 	using Frame = Presenter::Frame;
 	explicit DynamicFrameGen(FrameGenCommon& common): m_common(common) {}
 
-	// A flip's real frame. True: it waits in the queue, and Vblank shows it. False: not this cadence, or not a frame a picture can be made from.
-	bool Flip(Frame& real, const FrameGen::Choice& choice);
+	// A flip's real frame, under a grant for this cadence. True: it waits in the queue, and Vblank shows it. False: not a frame a picture can be
+	// made from.
+	bool Flip(Frame& real, const FrameGen::Grant& grant);
 	// Every vblank, after its flips: shows what is due on it. False: nothing new.
 	bool Vblank();
-	// Another cadence, or none, from here on.
+	// Another cadence, or none, from here on: what waits is given back as Flush does.
 	void Stop();
 	// Empties the queue: the newest frame is shown, the others go back.
 	void Flush();
@@ -53,6 +54,7 @@ private:
 	Picture::FrameGen::PairChain      m_chain;
 	std::deque<Waiting>               m_queue; // as many as the cadence counts, the newest last
 	bool                              m_on     = false;
+	FrameGen::Grant                   m_grant; // the last flip's
 	double                            m_vblank = 0, m_content = 0; // for the pacing log: this vblank, and the content time on screen
 };
 

@@ -48,8 +48,7 @@ struct GuideWorld {
 	explicit GuideWorld(const Picture::FrameGen::GuideAsk& ask = kAsk) {
 		FakeKfd::Install();
 		CHECK(page.Open({}));
-		images.MakeSoon(ask, nullptr);
-		CHECK(Soon([&] { return images.Ready(); }));
+		CHECK(images.Make(ask));
 		g_lines.clear();
 	}
 	// A frame has its guides, so its picture without HUD is the next one wanted.

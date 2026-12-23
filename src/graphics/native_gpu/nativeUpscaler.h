@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "graphics/picture/control/settings.h"
+#include "graphics/picture/framegen/generatorChoice.h"
 #include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/gpu/touchedRegisters.h"
 
@@ -201,11 +202,17 @@ uint32_t     FgDepthFlags();
 void         SetFrameGen(FrameGenMode m);
 // Why frame generation waits (memory, the upscaler starts first), as a fallback's `why`; else empty.
 std::string  FrameGenStatus();
-// The setting is on and not paused for memory: the presenter generates frames.
-bool         FrameGenActive();
-// Presenter, every 250 ms while the setting is on: pauses frame generation when free memory falls
-// too low (the presenter then frees its memory) and resumes it when enough is free again. Returns FrameGenActive().
-bool         FgMemoryTick();
+// It makes pictures now. Any thread.
+bool         FrameGenRuns();
+// The presenter: what frame generation may run now, and what becomes of it (Picture::FrameGen::Stage's functions of these names; the player's
+// choice is read here, once a call).
+Picture::FrameGen::Grant FgAllowed();
+bool                     FgHold(const Picture::FrameGen::Grant& grant);
+void                     FgLetGo();
+void                     FgWorked();
+void                     FgWorks();
+void                     FgBroke(const char* why);
+void                     FgFramesAre(Picture::Size size);
 using FgPlane = Picture::FrameGen::GuidePlane;
 using FgFrame = Picture::FrameGen::GuideFrame;
 // The picture without HUD, made by the translator inside the frame. graphics/picture/adapters/hud/ways.h explains the ways to it and which a

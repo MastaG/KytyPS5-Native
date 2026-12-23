@@ -91,7 +91,7 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 		                      Lasts::Waits);
 	}
 	if (f.jitter_refused) return answer.Instead(kUnusable, Lasts::Waits);
-	if (f.calibrating()) return answer.Instead("Kyty is learning this game's picture, about a minute of play", Lasts::Waits);
+	if (f.calibrating()) return answer.Instead(kLearnsPicture, Lasts::Waits);
 	return f.runs ? answer.AsStandIn() : answer.Instead("", Lasts::Starts);
 }
 } // namespace
