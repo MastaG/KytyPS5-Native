@@ -92,19 +92,28 @@ bool DynamicFrameGen::Vblank() {
 
 bool DynamicFrameGen::ShowDue(const Picture::FrameGen::DynamicCadence::Shows& due, Frame* generated) {
 	Frame* frame = generated != nullptr ? generated : m_queue[due.second ? 1 : 0].frame;
-	if (frame == (m_later.empty() ? m_common.host.main.frame : m_later.back().frame)) {
+	// The last picture stays: it is due again, or an older one is. That happens when a picture between two frames is on the screen, or waits for it, and no
+	// further one can be made: the first of the two is then the nearer. (It can still wait in front of that picture, and must not be in the list twice.)
+	const double content = generated != nullptr ? due.generated_time : due.real_time;
+	if (frame == (m_later.empty() ? m_common.host.main.frame : m_later.back().frame) || content < m_content || Waits(frame)) {
+		if (generated != nullptr) m_common.host.frames.Release(generated); // (once the GPU is done with it)
 		LogShown(2);
 		return ShowLater();
 	}
-	m_content = generated != nullptr ? due.generated_time : due.real_time;
+	m_content = content;
 	LogShown(generated != nullptr ? 1 : 0);
 	m_real_alone = generated != nullptr ? 0 : m_real_alone + 1;
-	if (generated != nullptr) {
+	if (generated != nullptr && m_asked == 0) { // (one at a time: with a picture a vblank, one that takes longer than that would never be seen done)
 		m_tick  = generated->present_tick;
 		m_asked = m_vblank;
 	}
 	const double after = Delay();
-	(void)ShowLater(); // (never more than one waits longer than a vblank)
+	(void)ShowLater();
+	if (m_later.size() >= kMost) { // (vblanks that come faster than they did)
+		Frame* const oldest = m_later.front().frame;
+		m_later.pop_front();
+		GiveBack(oldest);
+	}
 	m_later.push_back({frame, generated != nullptr, m_vblank + after});
 	if (after > 0 && m_common.host.pace.draw_ahead) m_common.host.draw_ahead(*frame);
 	return ShowLater();
@@ -112,7 +121,7 @@ bool DynamicFrameGen::ShowDue(const Picture::FrameGen::DynamicCadence::Shows& du
 
 double DynamicFrameGen::Delay() const {
 	if (!m_common.host.pace.On() || m_real_alone > kRealAlone) return 0; // (a game that needs no pictures between its own waits for none)
-	return m_follows ? m_latency.Usual() : m_slots.Late();
+	return m_follows ? std::min(m_latency.Usual(), kLongest * m_cadence.Period()) : m_slots.Late();
 }
 
 bool DynamicFrameGen::ShowLater() {
@@ -237,8 +246,11 @@ void DynamicFrameGen::Show(Frame& frame) {
 void DynamicFrameGen::GiveBack(Frame* frame) {
 	const auto is_it = [frame](const Waiting& w) { return w.frame == frame; };
 	if (frame == nullptr || frame == m_common.host.main.frame || std::any_of(m_queue.begin(), m_queue.end(), is_it)) return;
-	if (std::ranges::any_of(m_later, [frame](const Later& l) { return l.frame == frame; })) return;
-	m_common.host.frames.Release(frame);
+	if (!Waits(frame)) m_common.host.frames.Release(frame);
+}
+
+bool DynamicFrameGen::Waits(const Frame* frame) const {
+	return std::ranges::any_of(m_later, [frame](const Later& l) { return l.frame == frame; });
 }
 
 void DynamicFrameGen::DropOldest(size_t n) {
@@ -251,8 +263,12 @@ void DynamicFrameGen::DropOldest(size_t n) {
 }
 
 void DynamicFrameGen::Flush() {
-	const std::deque<Later> later = std::exchange(m_later, {}); // (older than the newest frame, which is shown)
-	for (const Later& l: later) GiveBack(l.frame);
+	while (!m_later.empty()) { // (older than the newest frame, which is shown)
+		Frame* const frame = m_later.front().frame;
+		m_later.pop_front();
+		GiveBack(frame); // (not while it is in the list once more)
+	}
+	m_content = 0; // (the next frames count from anew)
 	if (m_queue.empty()) return;
 	for (const Waiting& w: m_queue) {
 		if (w.has_guides) NativeUpscaler::FgRelease(w.guides.set);

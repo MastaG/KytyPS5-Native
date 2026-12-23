@@ -199,7 +199,13 @@ export const FLAG_TABS: FlagTab[] = [
         title: "Presentation",
         flags: [
           f("KYTY_FLIP_AHEAD", "Flip ahead", "Off", "A flip's copy is queued right behind its frame. Effect not measured"),
-          f("KYTY_VBLANK_LEAD_MS", "Vblank lead (ms)", "0", "Fewer frames reach the screen a moment late, so motion is more even. Without VRR, Kyty's vblank timer runs this many ms ahead of the screen's own vblank; 0: at no fixed distance", nums("0", "2", "4", "6")),
+          {
+            ...f("KYTY_VBLANK_FOLLOW", "Vblank follows the screen", "On", "No frame is repeated or dropped every 16 seconds on a TV of 59.94 Hz. Without VRR, the game's vblanks keep step with the screen's, as on the console; Off: a timer of Kyty's own, 60.00 a second", [
+              ["0", "Off"],
+            ]),
+            needs: "vblank_follow",
+          },
+          f("KYTY_VBLANK_LEAD_MS", "Vblank lead (ms)", "6", "Fewer frames reach the screen a moment late, so motion is more even. Without VRR, the game's vblank comes this many ms ahead of the screen's own; 0: at no fixed distance, as with Vblank follows the screen off", nums("0", "2", "4", "9", "12")),
           f("KYTY_VBLANK_HIGH_RATE", "120 Hz for every game", "Only games that ask", "Games without a 120 Hz mode can reach 120 fps too, but some then run at twice their speed. Only with Screen refresh rate set to 120 Hz by hand, not on Screen; by default only a game that asks for the PS5's 120 Hz mode gets 120, the rest 60", [
             ["always", "Every game"],
           ]),
@@ -520,7 +526,7 @@ export const FLAG_TABS: FlagTab[] = [
         title: "Frame generation: when frames are shown",
         flags: [
           {
-            ...f("KYTY_FRAMEGEN_PACE", "Pacing of 2x", "Midpoint", "Frame generation at 2x (FSR 3 and MAKO FG): when the real frame is shown after the generated one, so that both stay about as long on screen. Midpoint: with VRR midway between the generated frame and the next one's predicted time; without VRR each frame gets the screen refresh nearest to its time, the game is not held to half the refresh rate, and when the screen has no refresh for both the generated one is left out. Half interval: with VRR half a real-frame interval after the generated frame is done; without VRR as Midpoint. Off: with VRR the real frame waits for the next flip and stays on screen for one refresh only; without VRR it takes the next vblank and the game runs at half the refresh rate at most. A title that streams its command buffers needs KYTY_NATIVE_GPU_STREAM_SLICE=1, or the generated frame arrives a frame late. Measured with VRR only", [
+            ...f("KYTY_FRAMEGEN_PACE", "Pacing of 2x", "Midpoint", "Frame generation at 2x (FSR 3 and MAKO FG): when the real frame is shown after the generated one, so that both stay about as long on screen. Midpoint: with VRR midway between the generated frame and the next one's predicted time; without VRR each frame gets the screen refresh nearest to its time, the game is not held to half the refresh rate, and when the screen has no refresh for both the generated one is left out. Half interval: with VRR half a real-frame interval after the generated frame is done; without VRR as Midpoint. Off: with VRR the real frame waits for the next flip and stays on screen for one refresh only; without VRR it takes the next vblank and the game runs at half the refresh rate at most. Without VRR a real frame waits for half a real-frame interval and one vblank at most (with VRR and one refresh). Without frame generation, on a 120 Hz screen without VRR: a frame that has missed its vblank by a little is shown at the refresh in between; Off: at the next vblank. A title that streams its command buffers needs KYTY_NATIVE_GPU_STREAM_SLICE=1, or the generated frame arrives a frame late. Measured with VRR only", [
               ["0", "Off"],
               ["1", "Half interval"],
             ]),

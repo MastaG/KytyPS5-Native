@@ -192,6 +192,70 @@ void TestDisplayVblank() {
 
 } // namespace
 
+// What the title is told, tick by tick, as the fixed-rate loop of VideoOut makes them, beside a display that loses its timing, comes back with another
+// phase, changes its mode and has VRR for a while.
+struct Display {
+	double vblank = 0, period = 0; // 0: nothing to read
+	bool   varies = false;
+	uint32_t hz   = 60;
+};
+std::vector<double> Ticks(const Display& (*at)(double), double seconds, bool follow) {
+	namespace Dv = Libs::VideoOut::DisplayVblank;
+	const double        period = 1.0 / 60;
+	std::vector<double> ticks;
+	double              now = 1000.0123;
+	unsigned            noise = 1;
+	while (now < 1000.0 + seconds) {
+		noise = noise * 1103515245u + 12345u;
+		now += static_cast<double>(noise >> 16u & 0x3fu) * 1e-6; // (a wait ends a little late, 0 to 63 us)
+		ticks.push_back(now);
+		const Display& d = at(now);
+		Dv::Reading    reading {d.vblank + std::floor((now - d.vblank) / (d.period > 0 ? d.period : 1)) * d.period, d.period};
+		now += period + (follow ? Dv::Step(now, period, d.period > 0 ? &reading : nullptr, d.varies, d.hz, Dv::kLead) : 0);
+	}
+	return ticks;
+}
+void TestTitleSeesTheDisplaysRate() {
+	namespace Dv = Libs::VideoOut::DisplayVblank;
+	static const Display tv {990.0, 1.001 / 60};
+	const auto           free = Ticks([](double) -> const Display& { return tv; }, 120, false), led = Ticks([](double) -> const Display& { return tv; }, 120, true);
+	// (the first second: the way to the display's vblank)
+	const auto rate = [](const std::vector<double>& t) { return static_cast<double>(t.size() - 61) / (t.back() - t[60]); };
+	Check(std::fabs(rate(led) - 60 / 1.001) < 0.002, "a title on a 59.94 Hz display gets 59.94 vblanks a second");
+	Check(rate(free) > 59.85 && rate(free) <= 60.0, "60 less its own lateness with the timer free");
+	for (size_t i = 1; i < led.size(); i++) {
+		Check(std::fabs(led[i] - led[i - 1] - 1.0 / 60) < Dv::kMostStep + 7e-5, "no vblank is longer or shorter by more than the limit");
+		if (i > 60) Check(std::fabs(led[i] - led[i - 1] - 1.001 / 60) < 1.2e-4, "and once it follows none by more than its lateness");
+		if (i > 60) Check(std::fabs(Dv::Before(led[i], 1.0 / 60, {tv.vblank, tv.period}) - Dv::kLead) < 1.5e-4, "all of them as long before the display's");
+	}
+}
+void TestDisplayThatChanges() {
+	namespace Dv = Libs::VideoOut::DisplayVblank;
+	static const Display before {990.0, 1.001 / 60}, gone {}, back {990.0053, 1.001 / 60}, fast {990.0011, 1.001 / 120, false, 120}, other {990.0, 1.0 / 50, false, 50},
+	    vrr {990.0, 1.0 / 60.2, true, 120}, average {990.0, 1.0 / 63.2, false, 120};
+	const auto at = [](double t) -> const Display& { // the display is lost (standby), comes back; 120 Hz; 50 Hz; VRR; another average than its rate; and again
+		const double s = t - 1000;
+		return s < 10 ? before : s < 14 ? gone : s < 24 ? back : s < 34 ? fast : s < 39 ? other : s < 44 ? vrr : s < 49 ? average : before;
+	};
+	const auto ticks = Ticks(at, 60, true);
+	for (size_t i = 1; i < ticks.size(); i++) {
+		const double s = ticks[i - 1] - 1000, off = std::fabs(ticks[i] - ticks[i - 1] - 1.0 / 60);
+		Check(off < Dv::kMostStep + 7e-5, "no jump, whatever the display does");
+		const bool alone = (s > 10 && s < 14) || (s > 34 && s < 49);
+		if (alone) Check(off < 7e-5, "nothing to follow: a timer as before, with VRR too");
+		const double e = ticks[i] - 1000;
+		if ((s > 15 && e < 24) || (s > 25 && e < 34) || s > 50) {
+			const Display& d = at(ticks[i]);
+			Check(std::fabs(Dv::Before(ticks[i], 1.0 / 60, {d.vblank, d.period}) - Dv::kLead) < 1.5e-4, "a second later it follows again");
+		}
+	}
+	// The switches.
+	const auto s = [](const char* follow, const char* lead) { return Dv::SettingsFrom(follow, lead); };
+	Check(s(nullptr, nullptr).follow && Near(s(nullptr, nullptr).lead, 0.006) && s("", "").follow && s("1", nullptr).follow, "on by default");
+	Check(!s("0", nullptr).follow && !s("0", "4").follow && !s(nullptr, "0").follow, "both ways back");
+	Check(s(nullptr, "2").follow && Near(s(nullptr, "2").lead, 0.002) && !s(nullptr, "-3").follow, "the lead alone");
+}
+
 int main() {
 	TestTitleVblankHz();
 	TestRefreshes();
@@ -199,6 +263,8 @@ int main() {
 	TestNextVblank();
 	TestTitles();
 	TestDisplayVblank();
+	TestTitleSeesTheDisplaysRate();
+	TestDisplayThatChanges();
 	std::printf("VideoOutVrrTests: ok\n");
 	return 0;
 }

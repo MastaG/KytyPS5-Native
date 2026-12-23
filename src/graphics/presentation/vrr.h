@@ -91,6 +91,9 @@ inline double NextVblank(double last_vblank, double flip_due, bool flip_pending,
 // title that pegs the output to a fixed rate (sceVideoOutVrrPegToFixedRate) gets the fixed rate until
 // it unpegs.
 [[nodiscard]] bool Active();
+// gamescope has VRR in use on its display, whether flips are timed for it or not (KYTY_VRR=0, a title that pegs the output): its vblanks then follow
+// the pictures.
+[[nodiscard]] bool InUseOnDisplay();
 // The display's refresh rate as gamescope reports it (GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK), its
 // highest under VRR; without gamescope the one the window system names for the window's display
 // (NoteWindowDisplayHz); 0 when neither is known.

@@ -7,14 +7,17 @@
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/run/present.h"
+#include "graphics/presentation/earlyFrame.h"
 #include "graphics/presentation/displayVblank.h"
 #include "graphics/presentation/makoModel.h"
+#include "graphics/presentation/presentLoop.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/frameGenPresenter.h"
 #include "graphics/presentation/window/handedQueue.h"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -68,6 +71,7 @@ struct World {
 	uint32_t grants     = 0;
 	int      generators = 0, made = 0, refuse = 0 /* percent of the frames a generator refuses */;
 	bool     held = false, revoked = false; // revoked: the grant ends between being read and a generator being made
+	int      rooms = 0;                     // how often that changed
 	bool     room = true;                   // what the player was told: the display has refreshes for a second picture
 	bool     ended = false;                 // MAKO FG's generator, by itself
 	bool     ready = true;                  // MAKO FG's generator is there, not still starting
@@ -125,6 +129,10 @@ struct World {
 		mixed += kinds[static_cast<uint64_t>(pair_from)] != kinds[static_cast<uint64_t>(pair_to)] ? 1 : 0;
 	}
 	std::map<uint64_t, double> taken; // when the flip of each of the game's frames was, by its number among them
+	uint64_t            pictures  = 0;     // handed over
+	double              on_screen = 0;     // which of the game's frames the last one shows, in between for a generated one
+	int                 back      = 0;     // how often that went back
+	bool                no_output = false; // FSR 3 makes none
 	uint64_t            ahead   = 0; // the frame whose image is drawn already
 
 	bool Chance(int percent) { return static_cast<int>(random() % 100) < percent; }
@@ -153,6 +161,7 @@ void HandOver(const Frame& f) {
 	g.handed.push_back(h);
 }
 void Show() { // the layers reach the display
+	g.pictures++;
 	if (g.screen.On()) HandOver(*g.layers[0].frame);
 	for (auto& layer: g.layers) {
 		if (layer.frame == nullptr) continue;
@@ -161,6 +170,10 @@ void Show() { // the layers reach the display
 		g.done[g.tick]            = g.now + 0.001;
 	}
 	const uint64_t serial = g.layers[0].frame->serial;
+	if (const auto c = g.content.find(serial); c != g.content.end()) {
+		if (c->second < g.on_screen - 1e-6) g.back++; // an older moment of the game than the one before
+		g.on_screen = c->second;
+	}
 	if (g.generated.contains(serial)) {
 		g.shown_generated++;
 	} else if (g.shown.empty() || g.shown.back() != serial) {
@@ -302,6 +315,7 @@ bool Generator::Advance(vk::CommandBuffer, const Target* previous, const Target&
 }
 bool Generator::Generate(vk::CommandBuffer, const Target&, const Target&, float phase) {
 	CHECK(phase > 0 && phase < 1);
+	if (g.no_output) return false;
 	g.phases.push_back(phase);
 	g.Made(static_cast<double>(phase));
 	return true;
@@ -374,6 +388,7 @@ struct Side {
 	                                 [](bool room) {
 		                                 CHECK(room != g.room); // told once
 		                                 g.room = room;
+		                                 g.rooms++;
 	                                 }}};
 	uint64_t          boundary = 0;
 	vk::Extent2D      size {1280, 720};
@@ -452,32 +467,43 @@ struct Game {
 };
 constexpr double kWakes = 0.00005; // (a wait ends a little late)
 
+// The presenter's functions for the present loop (presentLoop.h).
+struct Pictures {
+	FrameGenPresenter& framegen;
+
+	bool   PresentPendingFrame() { return framegen.ShowPending(); }
+	bool   FixedRefresh(int refreshes, double lead) { return framegen.Tick(refreshes, lead); }
+	double PendingSlotIn() { return framegen.SlotIn(); }
+	double PendingFrameIn(double min_frame) { return framegen.PendingIn(min_frame); }
+	bool   FrameGenTick() { return framegen.Vblank(); }
+	bool   FrameGenDynamic() { return framegen.Dynamic(); }
+};
+
 // A display that follows the flips. The title gets `vblank_hz` vblanks a second at most.
 void PlayVrr(Side& side, Game& game, uint32_t vblank_hz, uint32_t display_hz) {
 	const auto timing = Libs::VideoOut::Vrr::MakeTiming(vblank_hz, display_hz);
 	g.screen          = {.shortest = timing.min_frame, .newest = g.screen.newest};
-	double vblank = g.now, flip = g.now - 1;
+	Pictures pictures {side.framegen};
+	double   vblank = g.now, flip = g.now - 1;
 	game.Start();
-	while (!game.Over()) {
+	const auto due       = [&] { return game.flips.empty() ? kNever : Libs::VideoOut::Vrr::FlipDue(flip, game.rate, timing); };
+	const auto next_flip = [&] {
 		game.Work(side);
-		const bool   dynamic = side.framegen.Dynamic();
-		const double due     = game.flips.empty() ? kNever : Libs::VideoOut::Vrr::FlipDue(flip, game.rate, timing);
-		const double next    = Libs::VideoOut::Vrr::NextVblank(vblank, dynamic ? kNever : due, !dynamic, timing);
-		if (g.now >= next) {
-			vblank = g.now;
-			if (!game.flips.empty() && g.now + 1e-4 >= due) {
-				flip = g.now;
-				side.Flip(game.Take());
-			}
-			(void)side.framegen.Vblank();
-			continue;
+		return Libs::VideoOut::VrrFlip {due(), true};
+	};
+	const auto wait = [&](double until) {
+		g.now = std::max(std::min(until, game.Next()), g.now) + kWakes;
+		return !game.Over();
+	};
+	while (!game.Over()) {
+		const auto next = Libs::VideoOut::WaitForVrrVblank(pictures, timing, vblank, next_flip, [] { return g.now; }, wait);
+		if (g.now < next.scheduled) break; // (the game is over)
+		vblank = next.at;
+		if (!game.flips.empty() && vblank + 1e-4 >= due()) {
+			flip = vblank;
+			side.Flip(game.Take());
 		}
-		const double in = side.framegen.PendingIn(timing.min_frame);
-		if (in <= 0) {
-			CHECK(side.framegen.ShowPending());
-			continue;
-		}
-		g.now = std::max(std::min({next, g.now + in, game.Next()}), g.now) + kWakes;
+		(void)pictures.FrameGenTick();
 	}
 }
 
@@ -492,30 +518,39 @@ void PlayFixed(Side& side, Game& game, const FixedRate& rate) {
 	const double refresh = 1.0 / rate.display_hz, period = 1.0 / rate.vblank_hz + rate.off;
 	if (g.screen.refresh == 0) g.screen = {.refresh = refresh, .phase = g.now + 0.75 * refresh, .newest = g.screen.newest};
 	const int refreshes = Libs::VideoOut::Vrr::RefreshesPerVblank(rate.vblank_hz, rate.display_hz);
-	double    tick = g.now;
-	int64_t   vblanks = 0, flipped = -9;
+	// A plain frame may go out a refresh before its vblank (earlyFrame.h, FlipQueue::ShowEarly).
+	Libs::VideoOut::EarlyFrame early;
+	const bool                 may_be_early = refreshes > 1 && g.grant.choice.maker == Maker::None && side.pace.mode != PaceMode::Off;
+	bool                       shown        = false; // the first flip's frame
+	Pictures     pictures {side.framegen};
+	double       tick = g.now;
+	int64_t      vblanks = 0, flipped = -9;
+	const auto   ns = [](double seconds) { return std::chrono::nanoseconds(std::llround(seconds * 1e9)); };
 	game.Start();
+	const auto show_early = [&] {
+		if (game.flips.empty() || !early.May(static_cast<uint64_t>(vblanks - flipped), game.rate)) return;
+		side.Flip(*game.flips.front());
+		shown = true;
+	};
+	const auto sleep = [&](std::chrono::nanoseconds time) {
+		g.now = std::max(std::min(g.now + static_cast<double>(time.count()) * 1e-9, game.Next()), g.now) + kWakes;
+		game.Work(side);
+		return true;
+	};
+	const auto flip = [&] {
+		if (game.flips.empty() || vblanks - flipped < game.rate + 1) return false;
+		early.Flipped(static_cast<uint64_t>(vblanks - flipped), shown);
+		flipped  = vblanks;
+		Frame& f = game.Take();
+		if (!std::exchange(shown, false)) side.Flip(f);
+		return true;
+	};
 	while (!game.Over()) {
 		tick = std::max(tick + period, g.now - 4 * period);
-		while (g.now < tick) {
-			const double in = side.framegen.SlotIn();
-			if (in <= 0) {
-				CHECK(side.framegen.ShowPending());
-				continue;
-			}
-			g.now = std::max(std::min({tick, g.now + in, game.Next()}), g.now) + kWakes;
-			game.Work(side);
-		}
+		Libs::VideoOut::WaitForFixedVblank(pictures, [&] { return ns(tick - g.now); }, ns(period / refreshes), may_be_early, show_early, sleep);
 		game.Work(side);
 		const double lead = rate.lead_known ? Libs::VideoOut::DisplayVblank::Before(g.now, period, {g.screen.phase, g.screen.refresh}) : 0;
-		if (!side.framegen.Tick(refreshes, lead)) {
-			const bool flips = !game.flips.empty() && vblanks - flipped >= game.rate + 1;
-			if (flips) {
-				flipped = vblanks;
-				side.Flip(game.Take());
-			}
-			if (!side.framegen.Vblank() && !flips) (void)side.framegen.ShowPending();
-		}
+		(void)Libs::VideoOut::AtFixedVblank(pictures, refreshes, lead, flip);
 		vblanks++;
 	}
 }

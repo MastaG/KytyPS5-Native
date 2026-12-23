@@ -50,6 +50,10 @@ double SlotPace::Arrive(int64_t slot) {
 	const double time = clock_.Arrived(static_cast<double>(slot), follows_, slots_);
 	if (!std::exchange(follows_, true) || clock_.Interval() <= 0) needed_ = {};
 	if (clock_.Late()) return time;
+	if (clock_.Changed()) { // what the frames of another rate needed is not theirs
+		needed_ = {};
+		lag_    = 0;
+	}
 	needed_[frames_++ % needed_.size()] = static_cast<double>(slot) - time;
 	const double needed                 = std::clamp(*std::max_element(needed_.begin(), needed_.end()), 0.0, 1.0);
 	lag_                                = std::max(needed, lag_ - 0.02);

@@ -16,10 +16,12 @@ void PlayFixed(Side& side, double interval, int frames, uint32_t hz) {
 	PlayFixed(side, game, {.vblank_hz = hz, .display_hz = hz});
 }
 // ---- Whatever happens: every frame of the game is shown once, in order, or was given up; nothing is lost, kept or freed twice ----
-void AnyDisplay(int seed) {
+// `latency`: of each submission, in seconds; below 0: any, up to a few milliseconds.
+void AnyDisplay(int seed, double latency = -1) {
 	Begin("AnyDisplay", seed, kChoices[seed % 5]);
+	g.latency = latency;
 	Side         side({.mode = seed % 7 == 0 ? PaceMode::Off : PaceMode::Midway});
-	const bool   vrr       = g.Chance(50);
+	bool         vrr       = g.Chance(50);
 	const int    refreshes = 1 + seed % 3 % 2; // of the display, a vblank
 	const double refresh  = 1.0 / std::array {60, 90, 120}[g.random() % 3];
 	const double interval = 1.0 / std::array {60, 47, 30, 29, 24, 12}[g.random() % 6];
@@ -37,6 +39,7 @@ void AnyDisplay(int seed) {
 		if (g.Chance(rare)) g.now += 0.3; // a stall
 		if (g.Chance(rare)) g.ready = !g.ready;
 		if (g.Chance(rare)) side.Clear();
+		if (g.Chance(rare)) vrr = !vrr; // the display begins to follow the pictures, or stops
 		for (; g.now >= next_frame; next_frame = std::max(next_frame + interval, g.now - interval)) {
 			if (flips.size() < 2) flips.push_back(&side.NewFrame());
 		}
@@ -67,6 +70,7 @@ void AnyDisplay(int seed) {
 		}
 	}
 	CHECK(g.frames.size() <= 10); // (four that wait or are queued at the dynamic cadence, two flips, the one on screen, what is being made)
+	CHECK(g.back == 0); // no picture shows an older moment of the game than the one before
 	CHECK(!g.shown.empty() && std::is_sorted(g.shown.begin(), g.shown.end()));
 	if (rare == 0 && g.refuse == 0 && g.grant.choice.maker != Maker::None && interval > 1.5 * refresh) CHECK(g.shown_generated > 0);
 	// The end: off, and one more frame.
@@ -80,6 +84,83 @@ void AnyDisplay(int seed) {
 	CHECK(g.generators == 0 && !g.held && !side.framegen.HoldsReal());
 	side.Clear();
 	CHECK(g.free.size() == g.frames.size());
+}
+
+// ---- A loaded GPU: pictures at the dynamic cadence wait for several vblanks. One of the game's frames waits, a generated picture behind it, and the
+// generator stops making them (its program is not ready, the memory for one is gone): the same frame would be due once more. Then all is given back. ----
+void FrameThatIsDueAgain() {
+	int again = 0;
+	for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+		for (int stop = 420; stop < 440; stop++) {
+			for (const int more: {1, 2, 3, 4, 5, 6}) {
+				Begin("FrameThatIsDueAgain", stop, {maker, true});
+				g.latency = 0.09;
+				Side side;
+				for (int vblank = 0; vblank < stop + more; vblank++) { // on 60 vblanks 60 frames a second less one now and then, so that a picture is seen done, then 12
+					g.now += 1.0 / 60;
+					if (vblank >= stop) maker == Maker::Mako ? void(g.ready = false) : void(g.no_output = true);
+					while (side.framegen.PendingIn(1.0 / 60) <= 0) (void)side.framegen.ShowPending();
+					if (vblank < 360 ? vblank % 12 != 0 : vblank % 5 == 0) side.Flip(side.NewFrame());
+					const uint64_t shown = g.pictures;
+					(void)side.framegen.Vblank();
+					again += vblank >= stop && g.pictures == shown ? 1 : 0;
+				}
+				side.Clear(); // (a frame that is given back twice ends the emulator: FramePool::Release)
+				CHECK(g.free.size() == g.frames.size());
+			}
+		}
+	}
+	CHECK(again > 0);
+}
+
+// ---- A loaded GPU at the dynamic cadence, with a picture every vblank: each takes longer than one, and they are held back until they are done ----
+void HeldBackUntilDone() {
+	for (const bool vrr: {true, false}) {
+		for (int step = 0; step < 16; step++) { // (where between two vblanks the game's frames come: with some every single picture is a generated one)
+			Begin("HeldBackUntilDone", step, {Maker::Fsr3, true});
+			g.latency = vrr ? 0.025 : 0.04;
+			Side side;
+			Game game {.interval = [step](int i) { return i == 0 ? 0.001 * step : 1 / 30.0; }, .frames = 120};
+			vrr ? PlayVrr(side, game, 60, 60) : PlayFixed(side, game, {.vblank_hz = 60, .display_hz = 60});
+			side.Clear();
+			int all = 0, done = 0;
+			for (const World::Handed& h: g.handed) {
+				if (!h.generated || h.at < g.handed.front().at + 2) continue;
+				all++;
+				done += h.ready < h.at + (vrr ? 0.0006 : 0.0125) ? 1 : 0; // (at a fixed rate: by the next vblank of the display, 12.5 ms later)
+			}
+			if (std::getenv("TABLE") != nullptr) std::printf("held back, %s %2d: %d of %d done\n", vrr ? "VRR" : "fixed", step, done, all);
+			CHECK(all > 50 && done > 0.95 * all);
+		}
+	}
+}
+
+// ---- VRR comes on while pictures wait for refreshes, and a flip is there at once: they are older than its own ----
+void VrrComesOnWhileSomeWait() {
+	int waited = 0;
+	for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+		for (const double fps: {31.0, 26.0, 40.0, 47.0}) {
+			for (int step = 0; step < 24; step++) {
+				Begin("VrrComesOnWhileSomeWait", step, {maker});
+				g.latency = 0.005 + 0.001 * step;
+				Side side;
+				Game game {.interval = [fps](int) { return 1 / fps; }, .frames = 40 + step};
+				PlayFixed(side, game, {.vblank_hz = 60, .display_hz = 120});
+				waited += side.framegen.HoldsReal() ? 1 : 0;
+				(void)side.framegen.PendingIn(1.0 / 120);
+				for (int i = 0; i < 4; i++) {
+					side.Flip(side.NewFrame());
+					while (side.framegen.PendingIn(1.0 / 120) <= 0) (void)side.framegen.ShowPending();
+					g.now += 0.012;
+					while (side.framegen.PendingIn(1.0 / 120) <= 0) (void)side.framegen.ShowPending();
+				}
+				CHECK(g.back == 0);
+				side.Clear();
+				CHECK(g.free.size() == g.frames.size());
+			}
+		}
+	}
+	CHECK(waited > 20);
 }
 
 // ---- A real frame that is given up takes its time with it ----
@@ -644,6 +725,10 @@ int main() {
 	Picture::MonoSetSource([] { return g.now; });
 	std::freopen("/dev/null", "w", stderr); // (the presenter's own lines)
 	for (int seed = 0; seed < 600; seed++) AnyDisplay(seed);
+	for (int seed = 0; seed < 600; seed++) AnyDisplay(seed, std::array {0.02, 0.035, 0.06}[seed % 3]); // (a loaded GPU: pictures wait for vblanks)
+	FrameThatIsDueAgain();
+	HeldBackUntilDone();
+	VrrComesOnWhileSomeWait();
 	GivenUpFrameTakesItsTime();
 	RealFrameMidwayWithVrr();
 	ShortestRefreshOfAnyDisplay();

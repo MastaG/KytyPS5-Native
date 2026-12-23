@@ -98,7 +98,9 @@ struct Played {
 	std::vector<double> late;       // ... and how long after its flip
 	std::vector<double> stood;      // how long each picture stood
 	std::vector<double> at;         // from when
+	std::vector<std::pair<double, double>> delays; // of each picture: when it came on the screen, and how long after its place in the game's time
 	std::vector<double> gap;       // from the flip before to that of each frame
+	int                 rooms = 0; // how often generating ended or began for want of refreshes
 	int                 generated = 0, back = 0; // pictures that show an earlier moment than the one before
 	double              off       = 0; // how far a picture's time on the screen is from its place in the game's time, the mean
 };
@@ -115,6 +117,7 @@ Played Play(const Case& c, const Choice& choice, const PaceSettings& pace, bool 
 	}
 	side.Clear();
 	Played p;
+	p.rooms = g.rooms;
 	for (size_t i = 0; i < c.game.size(); i++) p.gap.push_back(i > 0 ? g.taken.at(i + 1) - g.taken.at(i) : 0);
 	p.frame.resize(c.game.size() + 2);
 	p.late.resize(c.game.size() + 2);
@@ -139,6 +142,7 @@ Played Play(const Case& c, const Choice& choice, const PaceSettings& pace, bool 
 		}
 		delay.push_back(t - (game.began[from] + (content - static_cast<double>(from)) * (game.began[from + 1] - game.began[from])));
 		mean += delay.back();
+		p.delays.emplace_back(t, delay.back());
 	}
 	mean /= static_cast<double>(delay.size());
 	for (const double d: delay) p.off += std::abs(d - mean) / static_cast<double>(delay.size());
@@ -174,15 +178,17 @@ void Uneven() {
 							continue;
 						}
 						const double usual = std::max(Usual(p.gap, i), std::min({p.gap[i - 2], p.gap[i - 1], p.gap[i]}));
-						// The third longest of the last forty: so long the pacing remembers a slower stretch, but not one frame or two.
-						std::vector<double> last(p.gap.begin() + static_cast<std::ptrdiff_t>(i > 40 ? i - 40 : 1), p.gap.begin() + static_cast<std::ptrdiff_t>(i + 1));
+						// The third longest of the last eight: so long the pacing remembers a slower stretch, but not one frame or two. (The dynamic cadence's
+						// latency looks back over 16 frames and then has to be given back.)
+						const size_t back = way.choice.dynamic ? 24 : 8;
+						std::vector<double> last(p.gap.begin() + static_cast<std::ptrdiff_t>(i > back ? i - back : 1), p.gap.begin() + static_cast<std::ptrdiff_t>(i + 1));
 						std::ranges::sort(last, std::greater {});
 						const double now = std::max(usual, last[2]);
 						sum += p.late[i];
 						most = std::max(most, p.late[i]);
 						const double may = way.choice.dynamic ? now + step : 0.5 * now + step;
 						over = std::max(over, p.late[i] - (may + base)); // half the game's interval and a refresh, the title's vblank at a fixed rate; the dynamic cadence: a whole one and a vblank
-						if (p.gap[i] > 1.45 * usual + (vrr ? 0.0005 : 1.05 / c.vblank_hz)) late = std::max(late, p.late[i]);
+						if (p.gap[i] > 1.45 * usual + (vrr && !way.choice.dynamic ? 0.0005 : 1.05 / c.vblank_hz)) late = std::max(late, p.late[i]);
 						n++;
 					}
 					std::string fault;
@@ -204,6 +210,57 @@ void Uneven() {
 		}
 	}
 	CHECK(faults == 0);
+}
+
+// ---- A rate that changes for good: from the fifth frame after it on no less even than without pacing, and no frame waits longer than at that rate ----
+void NewRateIsLearnt() {
+	const bool print = std::getenv("TABLE") != nullptr;
+	int        wrong = 0;
+	for (const auto& [from, to, vblank_hz]: {std::tuple {30.0, 24.0, 60u}, {24.0, 30.0, 60u}, {60.0, 45.0, 60u}, {45.0, 60.0, 60u}, {40.0, 32.0, 120u}, {32.0, 40.0, 120u}, {30.0, 15.0, 60u}, {15.0, 30.0, 60u}}) {
+		for (const uint32_t hz: {60u, 120u}) {
+			if (vblank_hz > hz) continue;
+			for (const bool vrr: {true, false}) {
+				Intervals game = Even(1000 / from, 150);
+				game.insert(game.end(), 60, 1000 / to);
+				const Case c {"NewRateIsLearnt", vblank_hz, game};
+				struct Judged {
+					double off = 0, most = 0;
+					bool   rests = false; // generating begins or ends for want of refreshes: once, everything is a refresh sooner or later from then on
+				};
+				const auto judge = [&](const Choice& choice, PaceMode mode) { // the frames 5 to 45 after the change
+					const Played p = Play(c, choice, {.mode = mode}, vrr, hz);
+					Judged       j;
+					double       mean = 0;
+					int          n    = 0;
+					j.rests           = p.rooms != 0;
+					for (const auto& [t, delay]: p.delays) {
+						if (t < p.frame[155] || t > p.frame[195]) continue;
+						mean += delay;
+						n++;
+					}
+					for (const auto& [t, delay]: p.delays) {
+						if (t >= p.frame[155] && t <= p.frame[195]) j.off += std::abs(delay - mean / n) / n;
+					}
+					for (size_t i = 155; i < 195; i++) j.most = std::max(j.most, p.late[i]);
+					return j;
+				};
+				const Judged plain = judge({}, PaceMode::Midway);
+				for (const Way& way: kWays) {
+					if (way.choice.maker == Maker::None) continue;
+					const Judged paced = judge(way.choice, PaceMode::Midway), unpaced = judge(way.choice, PaceMode::Off);
+					const double refresh = 1.0 / hz, interval = std::max(1 / to, 1.0 / vblank_hz), step = vrr && !way.choice.dynamic ? refresh : 1.0 / vblank_hz;
+					const double may     = (way.choice.dynamic ? interval + step : 0.5 * interval + step) + (vrr ? 0.0068 : 0.0098 + 0.8 * refresh);
+					const bool   ok      = paced.off < std::max({plain.off, unpaced.off, 0.25 * refresh}) + 0.0005 + (paced.rests ? 0.5 * refresh : 0) && paced.most < may;
+					wrong += ok ? 0 : 1;
+					if (print || !ok) {
+						std::printf("%2.0f to %2.0f, %3u Hz %-5s %-9s: off %4.1f (plain %4.1f, unpaced %4.1f), longest wait %4.1f of %4.1f%s\n", from, to, hz, vrr ? "VRR" : "fixed", way.name,
+						            paced.off * 1e3, plain.off * 1e3, unpaced.off * 1e3, paced.most * 1e3, may * 1e3, ok ? "" : " WRONG");
+					}
+				}
+			}
+		}
+	}
+	CHECK(wrong == 0);
 }
 
 // ---- After a dropped frame, or two, the row is what it was within three frames of the game's; how often the display repeats a picture says it ----
@@ -233,6 +290,7 @@ void RhythmComesBack() {
 int main() {
 	Picture::MonoSetSource([] { return g.now; });
 	std::freopen("/dev/null", "w", stderr);
+	NewRateIsLearnt();
 	Uneven();
 	RhythmComesBack();
 	std::printf("PresenterUnevenTests: ok\n");

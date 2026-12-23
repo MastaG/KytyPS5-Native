@@ -123,20 +123,6 @@ void Print(const Row& row, const char* way, const char* mode, const Seen& s) {
 	            s.off * 1e3, s.held.empty() ? "" : s.steady ? "; steady" : "; UNSTEADY", s.held.c_str());
 }
 
-// What is not even yet, and why. A row that gets even has to leave the list.
-struct Known {
-	const char* what;
-	const char* way; // the beginning of its name; "": every one
-} constexpr kKnown[] = {
-    // A title at 60 vblanks a second has its flips at those on a 120 Hz screen too: a frame that comes late is held 4 refreshes in place of 2.
-    {"120 Hz, 31.6 uncapped", "plain"},
-    {"120 Hz, 60 mode at 52", "plain"},
-    {"120 Hz, 60 mode 45-61", "plain"},
-};
-bool IsKnown(const Row& row, const Way& way) {
-	return std::ranges::any_of(kKnown, [&](const Known& k) { return std::string(row.what) == k.what && std::string(way.name).starts_with(k.way); });
-}
-
 void Parity() {
 	const bool print = std::getenv("TABLE") != nullptr;
 	for (const Row& row: kRows) {
@@ -153,8 +139,8 @@ void Parity() {
 					CHECK(fixed.off < std::max(plain.off, 0.25 / row.display_hz) + 0.0007 && vrr.off < plain_vrr.off + 0.0035); // nor more uneven
 				}
 			}
-			if (all_even == IsKnown(row, way)) std::printf("%s, %s: %s\n", row.what, way.name, all_even ? "even now: off the list" : "not even");
-			CHECK(all_even != IsKnown(row, way));
+			if (!all_even) std::printf("%s, %s: not even\n", row.what, way.name);
+			CHECK(all_even);
 		}
 	}
 }
