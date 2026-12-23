@@ -5488,22 +5488,38 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 
 // ---- From a frame that a pass or a packet asked for to the work that is put into the game's commands (picture/adapters) ----
 namespace {
-// What the ways of a frame ask of the upscaler's run: here and nowhere else.
+// What the ways of a frame ask of the upscaler's run, and tell it: here and nowhere else.
 UpscalerRun RunNow() {
 	const int  state  = g_run.state.load(std::memory_order_acquire);
 	const auto as_run = state == 0 ? RunState::None : state == 1 ? RunState::Starting : state == 2 ? RunState::Running : RunState::Failed;
 	return {.state = as_run, .healthy = g_hlx_healthy.load(), .stop_asked = g_hlx_retire.load()};
+}
+bool HasUpscaler() { // (a test mode has a run without one)
+	return RunNow().state == RunState::Running && g_hlx >= 0;
 }
 // On a thread of its own: an allocation on the translator could wait behind GPU work that waits for the commands it still owes.
 void StartRun(const Snapshot& s) {
 	g_run.state.store(1, std::memory_order_release);
 	std::thread([copy = s] { g_run.state.store(MakeRoom(copy) && InitDevice(copy) ? 2 : -1, std::memory_order_release); }).detach();
 }
+// The two FSR 4 networks are one program that loads its network once, so the other one needs a new helper. (ApplySettings asks for that at the
+// switch; this is for a helper that was started in between.)
+void StopOtherNetwork() {
+	const int  up   = g_upscaler.load(), full = g_hlx_spawned_full.load();
+	const bool fsr4 = up == static_cast<int>(UpscalerKind::Hlx) || up == static_cast<int>(UpscalerKind::HlxFull);
+	if (full >= 0 && fsr4 && full != (up == static_cast<int>(UpscalerKind::HlxFull) ? 1 : 0)) RequestHlxStop();
+}
 void UsesRunsImages() { // work that nothing else shows to be under way: a stop waits a second from now
 	g_hlx_last_release.store(MonoSec());
 }
 UpscalerImages RunsImages() {
 	return {g_layout.region, g_layout.hlx};
+}
+// The frame is under way: the GPU's end marks and the helper's answers find it by its id.
+void Register(const std::shared_ptr<Snapshot>& s) {
+	g_inflight[s->id] = s;
+	StartWorker();
+	if (s->gated && s->stage != kPssrStage) PrerecordHint(s->id);
 }
 
 AdmissionFacts AdmissionNow() {
@@ -5544,13 +5560,7 @@ bool SkipWanted() {
 // Whether the upscaler takes this frame: answered at the first of its passes, and kept so that the others agree. g_mutex is held.
 bool Decide(Snapshot& s) {
 	if (s.use_hlx < 0) {
-		// The two FSR 4 networks are one program that loads its network once: the other one needs a new helper. (ApplySettings asks for that
-		// at the switch; this is for a helper that was started in between.)
-		if (const int up = g_upscaler.load(), full = g_hlx_spawned_full.load();
-		    full >= 0 && (up == static_cast<int>(UpscalerKind::Hlx) || up == static_cast<int>(UpscalerKind::HlxFull)) &&
-		    full != (up == static_cast<int>(UpscalerKind::HlxFull) ? 1 : 0)) {
-			RequestHlxStop();
-		}
+		StopOtherNetwork();
 		AdmissionFacts f = AdmissionNow();
 		if (Admit(f) == Admission::Takes) {
 			f.in_window = ActiveWindow();
@@ -5571,12 +5581,6 @@ bool Takes(Snapshot& s, Mode mode) {
 	if (mode == Mode::Hlx) return Decide(s);
 	// (a test mode: its buffer is there for good)
 	return AskRun(s, {.chosen = true, .checked = true, .run = {RunNow().state, true, false}}) == Admission::Takes && ActiveWindow();
-}
-
-// The frame is under way: the GPU's end marks and the helper's answers find it by its id.
-void Register(const std::shared_ptr<Snapshot>& s) {
-	g_inflight[s->id] = s;
-	StartWorker();
 }
 
 // The game's upscaler has lent its memory, and Kyty's does not take the frame. Nothing would write the output then, and what the game draws
@@ -5659,7 +5663,6 @@ void InsertUpscaling(const std::shared_ptr<Snapshot>& s, const WriterChoice& cho
 	out->skip_dispatch = choice.drop_pass;
 	s->compute_ring    = at.compute_ring;
 	Register(s);
-	if (!packet) PrerecordHint(s->id);
 }
 void InsertTestMode(const std::shared_ptr<Snapshot>& s, Mode mode, FrameTables& at, Boundary* out) {
 	const TestMode test = mode == Mode::Probe ? TestMode::Probe : mode == Mode::Roundtrip ? TestMode::Roundtrip : TestMode::Passthrough;
@@ -5736,7 +5739,7 @@ void FollowRenderSize(Picture::Size render, bool whole) {
 	if (!to) return;
 	g_level  = *to;
 	g_preset = PresetOfLevel(*to);
-	if (RunNow().state == RunState::Running && g_hlx >= 0) RequestHlxStop();
+	if (HasUpscaler()) RequestHlxStop();
 	LogJson("{\"event\":\"%s\",\"from\":%d,\"to\":%d,\"render\":[%u,%u]}", event, from, *to, render.w, render.h);
 }
 // Whether the last pass will be able to give this frame to the upscaler: a TAA that is dropped for nothing shows a jittering scene.
@@ -6011,7 +6014,7 @@ Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, P
 	const auto&         input = g_layout.region[kColor];
 	const Pssr::MadeFor made {.render = {input.w, input.h}, .output = {g_pssr_layout_out_w.load(), g_pssr_layout_out_h.load()},
 	                          .flags = g_layout_flags.load(), .smaller_too = Loader::PssrUnlock::DynamicInputs()};
-	if (g_hlx < 0 || !Pssr::Serves(made, *s)) {
+	if (!HasUpscaler() || !Pssr::Serves(made, *s)) {
 		RequestHlxStop();
 		g_hlx_reset.store(true);
 		return Reason::Layout;
