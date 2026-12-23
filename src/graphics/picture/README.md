@@ -37,6 +37,10 @@ the title's* at a fixed refresh rate (16.7 ms at 60 vblanks a second, also on 12
 frames up to one vblank from their place, and with a limit of one refresh the pictures would go out as uneven as they came. Both are longer by what the GPU
 needs for a generated picture that would miss its refresh.
 
+Where the display's rate is no multiple of the title's vblanks (60 on 90 or 144 Hz) the flips still come at those, but `slotPace` counts the display's own refreshes, if
+Kyty can read when they are (`presentation/displayVblank.h`); if not, there is a picture for each of the title's vblanks at most. Steam's frame limit counts as the
+display's rate wherever pictures are paced (`presentation/vrr.h`, `PictureHz`).
+
 `framegen/mako` is MAKO FG by Eugenio Segala: its terms, and what Kyty takes from it, are in `generator.h` there.
 
 An include points to its own or a lower layer. The lower layers know no game, menu, file or setting: what they need arrives as an argument, or through one struct
@@ -150,7 +154,8 @@ host in `run/upscaler` and a choice between the two in `Session::Parts`.
    `presentation/gameMenu.cpp` a line in `files_there` that looks for them. Without that line the menu greys it as missing.
 
 It gets depth, motion, camera and, where the title has one, the picture without the HUD (`guideFrame.h`), all from the title's profile. Pacing, pausing for memory and
-the errands' thread are not its business.
+the errands' thread are not its business. A frame that it can make nothing from, in a format it does not take or with guides that are none, is no failure of its: it
+tells the stage of every one (`unusableFrames.h`) and keeps what it has.
 
 ## Rules and threads
 
@@ -180,7 +185,7 @@ thread (`framegen/errands.h`), and until it is over the game's frames are shown 
   submission (FSR 3: for its whole queue), for only that says when they are free. (It also waits for a GPU that is more than three frames behind it.)
   FidelityFX's contexts, whose making compiles all their shaders, and what goes with them are an errand (`framegen/madeAside.h`).
 - The answer of MAKO FG's program to each frame: 100 ms at most. After three late ones with no generated frame answered in time between them it asks no
-  more (`mako/program.cpp`); a program that is late only now and then costs that each time. A frame that the program has promised and never makes holds
+  more (`mako/program.cpp`), nor when the waits, less one refresh of 60 Hz each, came to more than 0.4 s of the last ten (`mako/answerWaits.h`). A frame that the program has promised and never makes holds
   PRESENT's queue for 3.5 s (`mako/programLink.cpp`), and PRESENT with it, for it waits for a GPU that is more than three frames behind.
 - When it makes MAKO FG's generator it asks the file system whether the program, or the model, is there (`MakoModel::HostPath`, `ModelFolder`). It opens no file.
 - The diagnostics, dumps and the pacing log, write their files on it.

@@ -5,15 +5,17 @@
 //   3. a second submission waits for v + 1 and copies the output into a presenter frame, shown at the flip's vblank;
 //      the real frame follows at the next one (as FSR 3's 2x, presentation/window/frameGenFixed.cpp).
 // The program is started, given a context for the frames' size and ended by the stage's thread (programLink.h); meanwhile the game's frames are
-// shown alone. So they are when an answer to 2. takes longer than PRESENT waits for one. If it refuses, is late too often, ends or hangs, frame
-// generation stays off. Only when it has ended or hangs is the timeline signalled from here, so that no presenter submission waits for ever.
+// shown alone. So they are when an answer to 2. takes longer than PRESENT waits for one. If it refuses, holds the game's frames up, ends or hangs,
+// frame generation stays off. Only when it has ended or hangs is the timeline signalled from here, so that no presenter submission waits for ever.
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/framegen/mako/answerWaits.h"
 #include "graphics/picture/framegen/mako/generator.h"
 #include "graphics/picture/framegen/mako/programLink.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -28,8 +30,9 @@ using Libs::Graphics::GraphicContext;
 using Libs::Graphics::SubmitInfo;
 using Protocol::Encoding;
 
-// An answer to Schedule says that the program has put its work on the GPU. PRESENT waits for it so long at most, and never again once so many
-// were late with no generated frame answered in time between them: that is what a program that hangs or crawls can cost the game's frames.
+// An answer to Schedule says that the program has put its work on the GPU. PRESENT waits for it so long at most. It never does again once so many were
+// late with no generated frame answered in time between them, or once the waits have taken too much of the last seconds, in time or not (answerWaits.h):
+// that is what a program that hangs or crawls can cost the game's frames.
 constexpr int kPatienceMs = 100;
 constexpr int kMostLate   = 3;
 
@@ -70,13 +73,14 @@ private:
 	uint64_t        m_last_tick = 0;
 	uint64_t        m_generated = 0, m_primed = 0, m_late = 0;
 	int             m_late_now  = 0; // answers since the last generated frame that was answered in time
+	AnswerWaits     m_waits;
 	double          m_input_submitted = 0;
 };
 
 Program::~Program() {
 	m_link->End(m_last_tick);
-	std::fprintf(stderr, "[MAKO FG] stopped: %llu frames generated, %llu histories primed, %llu answers late\n", static_cast<unsigned long long>(m_generated),
-	             static_cast<unsigned long long>(m_primed), static_cast<unsigned long long>(m_late));
+	std::fprintf(stderr, "[MAKO FG] stopped: %llu frames generated, %llu histories primed, %llu answers late, %s\n", static_cast<unsigned long long>(m_generated),
+	             static_cast<unsigned long long>(m_primed), static_cast<unsigned long long>(m_late), m_waits.Describe().c_str());
 }
 
 bool Program::RecordInput(vk::CommandBuffer command, const FrameRef& real, SubmitInfo* submit) {
@@ -105,7 +109,16 @@ bool Program::Ask() {
 	Channel&        context = m_link->Context();
 	Protocol::Reply reply;
 	const bool      sent   = context.Send(Protocol::Schedule(m_turns.Prime(), m_interval));
+	const double    since  = MonoSec();
 	const auto      answer = sent ? context.Receive(&reply, kPatienceMs) : Channel::Answer::Gone;
+	const double    now    = MonoSec();
+	m_waits.Add(now, now - since);
+	if (m_waits.TooMuch(now) && answer != Channel::Answer::Gone && reply.failed == 0) {
+		m_late += answer == Channel::Answer::NotYet ? 1 : 0;
+		m_link->Fail("mako-fg-host holds the game's frames up: " + std::to_string(std::lround(m_waits.Held(now) * 1e3)) + " ms of the last " +
+		             std::to_string(AnswerWaits::kWindowSec) + " s");
+		return false;
+	}
 	if (answer == Channel::Answer::There && reply.failed == 0) {
 		if (!m_turns.Prime()) m_late_now = 0; // (a prime asks for no work, and one follows every late answer: that it is quick says nothing)
 		return true;
@@ -139,8 +152,8 @@ bool Program::Schedule() {
 	if (m_latency_log) m_link->Latency().Add(input, m_output, m_input_submitted);
 	m_generated++;
 	if (m_generated <= 3 || m_generated % 3600 == 0) {
-		std::fprintf(stderr, "[MAKO FG] %llu frames generated (interval %.1f ms)\n", static_cast<unsigned long long>(m_generated),
-		             static_cast<double>(m_interval) * 1000.0);
+		std::fprintf(stderr, "[MAKO FG] %llu frames generated (interval %.1f ms), %s\n", static_cast<unsigned long long>(m_generated),
+		             static_cast<double>(m_interval) * 1000.0, m_waits.Describe().c_str());
 	}
 	return true;
 }

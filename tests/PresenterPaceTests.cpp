@@ -112,6 +112,7 @@ constexpr Row kRows[] = {
     // (rates set by hand, where the title's vblank is the game's own rate; and a screen whose rate is no multiple of the vblank's)
     {60, 30, 40, 0, 0.1, "60 Hz, vblank at 30"},         {120, 40, 50, 0, 0.1, "120 Hz, vblank at 40"},
     {90, 60, 40, 1, 0.1, "90 Hz, 30 fps mode"},          {90, 60, 70, 0, 0.1, "90 Hz, 60 fps mode"},
+    {144, 60, 40, 1, 0.1, "144 Hz, 30 fps mode"},        {144, 60, 70, 0, 0.1, "144 Hz, 60 fps mode"},
 };
 struct Way {
 	const char* name;
@@ -258,6 +259,97 @@ void RefusedAndResting() {
 	}
 }
 
+// ---- A display whose refreshes lie beside the title's vblanks: at 2x the pictures go out at the display's own refreshes. Without knowing when those are there is
+// one picture for each of the title's vblanks at most, 60 a second. (The display's rate is never quite the round one, so the two slide past each other.) ----
+void BesideTheVblanks() {
+	for (const double hz: {90.0, 89.91, 144.0, 143.86, 165.0}) {
+		for (const double fps: {36.0, 40.0, 45.0, 52.0, 60.0}) {
+			for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+				for (const bool newest: {true, false}) {
+					const auto play = [&](bool known) {
+						Begin("BesideTheVblanks", static_cast<int>(fps), {maker});
+						g.latency = 0.0055;
+						g.screen  = {.refresh = 1 / hz, .phase = g.now + 0.0031, .newest = newest};
+						Side side;
+						Game game {.interval = [&](int) { return 1 / fps; }, .frames = 700};
+						PlayFixed(side, game, {.vblank_hz = 60, .display_hz = static_cast<uint32_t>(std::lround(hz)), .lead_known = known});
+						side.Clear();
+						return Look(game.began);
+					};
+					const Seen seen = play(true), before = play(false);
+					if (std::getenv("TABLE") != nullptr) {
+						std::printf("%.2f Hz, %.0f fps, %s: %5.1f pictures, %4.1f-%4.1f ms, off %.1f; without the display's vblanks %5.1f, %4.1f-%4.1f ms, off %.1f\n", hz, fps,
+						            newest ? "mailbox" : "FIFO", seen.pictures, seen.low * 1e3, seen.high * 1e3, seen.off * 1e3, before.pictures, before.low * 1e3, before.high * 1e3, before.off * 1e3);
+					}
+					CHECK(seen.pictures > 0.96 * std::min(2 * fps, hz) && before.pictures < 61 && seen.frames > 0.96 * fps);
+					CHECK(seen.high - seen.low < 1 / hz + 1e-4 && seen.off < before.off + 0.0002);
+				}
+			}
+		}
+	}
+}
+
+// ---- Steam's frame limit: gamescope shows fewer pictures than the display could. What is made beyond that waits in line, and the game's frames with it: a
+// generated picture is made only where there is a place for it ----
+void FrameLimit() {
+	struct Limited {
+		uint32_t limit;
+		double   fps;
+		bool     vrr, fixed; // whether there is a place at 2x (at a fixed rate one generated picture in five frames is worth making: slotPace.h)
+		bool     dynamic;    // ... for a picture at each of 60 vblanks a second
+	};
+	for (const Limited& l: {Limited {60, 30, true, true, true}, {60, 37, false, true, true}, {60, 52, false, true, true}, {60, 70, false, false, true}, {40, 30, false, true, false},
+	                        {40, 45, false, false, false}, {0, 52, true, true, true}}) {
+		for (const Way& way: kWays) {
+			for (const bool vrr: {true, false}) {
+				const auto play = [&](bool known, uint32_t display_hz, uint32_t limit) { // how long a picture waits for its turn on the screen, the longest of the last 300
+					Begin("FrameLimit", static_cast<int>(l.fps), way.choice);
+					g.latency        = 0.0055;
+					g_told_of_limits = known;
+					Side side;
+					Game game {.interval = [&](int) { return 1 / l.fps; }, .frames = 600};
+					if (vrr) {
+						PlayVrr(side, game, 60, display_hz, limit);
+					} else {
+						PlayFixed(side, game, {.vblank_hz = 60, .display_hz = display_hz, .limit = limit});
+					}
+					double waited = 0;
+					for (size_t i = g.handed.size() - 300; i < g.handed.size(); i++) waited = std::max(waited, g.handed[i].shown - g.handed[i].ready);
+					side.Clear();
+					g_told_of_limits = true;
+					return waited;
+				};
+				const double waited = play(true, 120, l.limit);
+				const bool   room   = g.room;
+				if (std::getenv("TABLE") != nullptr) std::printf("limit %u, %.0f fps, %s, %s: waits %.1f ms, room %d\n", l.limit, l.fps, way.name, vrr ? "VRR" : "fixed", waited * 1e3, room);
+				if (way.choice.maker != Maker::None) CHECK(room == (way.choice.dynamic ? l.dynamic : vrr ? l.vrr : l.fixed));
+				if (l.limit == 0) continue;
+				const double not_told = play(false, 120, l.limit);
+				if (std::getenv("TABLE") != nullptr) std::printf("  without knowing of the limit %.1f ms\n", not_told * 1e3);
+				CHECK(waited < not_told + 0.001);
+				if (vrr) CHECK(waited < 0.6 / l.limit && (room || not_told > waited + 0.01));
+			}
+		}
+	}
+	// The limit goes, and comes back.
+	for (const Choice& choice: {Choice {Maker::Fsr3}, Choice {Maker::Fsr3, true}}) {
+		Begin("FrameLimit", 0, choice);
+		g.latency = 0.0055;
+		Side side;
+		for (const uint32_t limit: {40u, 0u, 40u}) {
+			Game game {.interval = [](int) { return 1.0 / 30; }, .frames = 200};
+			const int before = g.shown_generated;
+			PlayVrr(side, game, 60, 120, limit);
+			CHECK(g.room == (limit == 0) && (g.shown_generated - before > 150) == (limit == 0));
+		}
+		g.Allow({});
+		Game game {.interval = [](int) { return 1.0 / 30; }, .frames = 20};
+		PlayVrr(side, game, 60, 120, 40);
+		CHECK(g.room); // (of nothing that runs)
+		side.Clear();
+	}
+}
+
 // ---- HDR beside SDR: the same rows, though drawing an HDR frame takes the present thread a millisecond more ----
 void HdrIsAsEven() {
 	for (const Row& row: kRows) {
@@ -338,6 +430,8 @@ int main() {
 	NothingWaitsForNothing();
 	SlowGenerator();
 	RefusedAndResting();
+	BesideTheVblanks();
+	FrameLimit();
 	HdrIsAsEven();
 	HdrChangesInPlay();
 	std::printf("PresenterPaceTests: ok\n");

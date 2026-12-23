@@ -21,6 +21,7 @@
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/framegen/mako/settings.h"
+#include "graphics/picture/framegen/unusableFrames.h"
 
 #include <cstdint>
 #include <memory>
@@ -85,8 +86,9 @@ public:
 // Kyty's runtime for MAKO FG's model. What Kyty supplies instead of MAKO's private stages: the motion (optical flow between the frames,
 // or the title's motion vectors) with the title's depth, so only titles whose profile gives the frame generation guides, a zero HUD
 // mask and no camera-motion model (both switch the compositor's HUD and camera paths off). It runs on Kyty's device and queue, in the
-// presenter's submissions: no second process, device or shared memory. The model is read and its shaders are compiled as an errand.
+// presenter's submissions: no second process, device or shared memory. The model is read and its shaders are compiled as an errand. `unusable`: told
+// of every frame that it can make nothing from.
 [[nodiscard]] std::unique_ptr<Generator> MakeRuntime(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler,
-                                                     Errands& errands, const GuideSource& guides, RuntimeSettings settings);
+                                                     Errands& errands, const GuideSource& guides, TellUnusable unusable, RuntimeSettings settings);
 
 } // namespace Picture::FrameGen::Mako

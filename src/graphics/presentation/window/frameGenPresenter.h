@@ -18,7 +18,7 @@ public:
 	bool Flip(std::span<const Presenter::Layer> layers);
 	// The next six: Presenter::PresentPendingFrame, FixedRefresh, PendingSlotIn, PendingFrameIn, FrameGenTick and FrameGenDynamic.
 	bool   ShowPending() { return m_dynamic.On() ? m_dynamic.ShowLater() : m_fixed.Slots().Empty() ? m_fixed.ShowPending() : m_fixed.Slots().ShowDue(!m_fixed.InSlots()); }
-	bool   Tick(int slots, double lead) { return m_fixed.Tick(slots, lead); }
+	bool   Tick(const VideoOut::FixedVblank& at) { return m_fixed.Tick(at); }
 	double SlotIn() { return m_dynamic.On() ? m_dynamic.In(false) : m_fixed.Slots().In(); }
 	double PendingIn(double min_frame) {
 		const double in = m_fixed.PendingIn(min_frame); // (it hears of the display in any case)
@@ -39,11 +39,15 @@ private:
 	// goes, and with it the frames that waited for it.
 	FrameGen::Grant TakeGrant();
 
+	// Whether every vblank of the title's has a refresh for a picture of the dynamic cadence.
+	bool DynamicRoom();
+
 	FrameGenCommon  m_common;
 	FixedFrameGen   m_fixed;
 	DynamicFrameGen m_dynamic;
 	Picture::FrameGen::Look m_look; // the last real frame's
 	uint64_t                m_flips = 0; // for the log
+	double                  m_too_long = 0; // the display's shortest frame for which there was none; 0: there is
 };
 
 } // namespace Libs::Graphics

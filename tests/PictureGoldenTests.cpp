@@ -1681,6 +1681,18 @@ void SettingsLoadedOnce() {
 	g.Play(1, "the game's FSR 3 shows that the profile is its");
 	Step("what is chosen now", framegen);
 }
+// The same in a title's first menus, before its FSR 3 has shown that the profile is its: MAKO FG, which needs none, is on already, and the row with it.
+void SettingsBeforeTheStart() {
+	Fsr3Game   g;
+	const auto framegen = [] { Line("  frame generation: %s", NU::FrameGenName(NU::FrameGen())); };
+	Step("the player turns frame generation off", [&] {
+		framegen();
+		NU::SetFrameGen(NU::FrameGenMode::Off);
+		framegen();
+	});
+	g.Play(2, "the game's FSR 3 shows that the profile is its, and the settings are loaded");
+	Step("what is chosen now", framegen);
+}
 void PssrBase() {
 	LetIn();
 	PssrGame g;
@@ -1945,6 +1957,7 @@ const std::vector<Case>& Cases() {
 
 		    {"settings_once", "what the player has changed is not taken back", own_fsr3, With(o, With(fsr3, With(guides, {"KYTY_NATIVE_PSSR=hlx-hdr"}))),
 		     SettingsLoadedOnce},
+		    {"settings_chosen_before", "nor what he has changed before they are loaded", own_fsr3, With(o, With(fsr3, {"KYTY_FRAMEGEN=mako"})), SettingsBeforeTheStart},
 		    {"fsr3", "the game's FSR 3 replaced", own_fsr3, With(o, chosen), Fsr3Accepted},
 		    {"fsr3_network_size", "an upscaler whose network is for one size", own_fsr3, With(o, With(chosen, dlss)), Fsr3NetworkSize},
 		    {"fsr3_dump", "the same, and a dump", own_fsr3, With(o, With(chosen, {"KYTY_NATIVE_UPSCALER_DUMP_COUNT=1", "KYTY_NATIVE_UPSCALER_DUMP_EVERY=2"})), Fsr3Dump},

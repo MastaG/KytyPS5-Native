@@ -11,8 +11,8 @@ namespace Libs::Graphics {
 using Picture::MonoSec;
 using Picture::FrameGen::SlotPace;
 
-void FrameGenSlots::Tick(int slots, double lead) {
-	m_pace.Tick(MonoSec(), slots, lead);
+void FrameGenSlots::Tick(const VideoOut::FixedVblank& at) {
+	m_pace.Tick(MonoSec(), at.refreshes, at.lead, at.refresh);
 }
 
 void FrameGenSlots::Add(const Waiting& w) {

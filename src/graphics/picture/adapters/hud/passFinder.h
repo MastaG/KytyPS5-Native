@@ -1,5 +1,6 @@
 // Which of a title's passes a shader is. A profile knows them by the hash of their code; a draw only has the code's address.
 #pragma once
+#include <atomic>
 #include <cstdint>
 
 #include "graphics/picture/facts/titleProfile.h"
@@ -27,11 +28,14 @@ public:
 
 	// Other also for a shader that cannot be read now; it is looked at again at its next draw.
 	Pass Of(const TitleProfile& title, uint64_t shader);
+	// Any thread: whether the game has drawn with such a pass.
+	[[nodiscard]] bool Seen(Pass pass) const { return (seen_.load(std::memory_order_relaxed) & 1u << static_cast<unsigned>(pass)) != 0; }
 
 private:
 	const Classify           classify_;
 	const Note               found_;
 	Gpu::ShaderClasses<Pass> passes_ {4096};
+	std::atomic<uint32_t>    seen_ {0}; // a bit for each Pass but Other
 };
 
 } // namespace Picture::Adapters::Hud

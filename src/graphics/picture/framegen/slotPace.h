@@ -2,6 +2,8 @@
 //
 // Refreshes are counted in slots. The output's vblank, at which the game's flips are taken, comes every slot, or every second one and so on where the
 // display is faster than the output (a 120 Hz screen and a title at 60 vblanks a second): the pictures use all of them, the title's clock stays.
+// On a display whose rate is no multiple of the title's (60 on 90 or 144 Hz) the slots are the display's own refreshes, each from the moment at which a
+// picture has to be handed over for it, and the title's vblanks, with their flips, come anywhere in between.
 // A picture has an ideal time: the frame's smoothed arrival, the real frame half an interval after the generated one. It goes to the slot nearest to
 // it, so that 30 frames a second stand 2/2 slots at 120 Hz, 40 stand 1/2, and what is left over at an odd rate is spread evenly. When both fall into
 // one slot, or the next flip comes before the real frame's turn, the generated picture is the one that is not shown: the game never waits for it.
@@ -23,12 +25,12 @@ public:
 	};
 
 	// The output's vblank, before its flip is taken: `slots` refreshes of the display until the next one. `lead`: how long before a vblank of the
-	// display it comes, in seconds; 0: not known.
-	void Tick(double now, int slots, double lead);
+	// display it comes, in seconds; 0: not known. `refresh`: of a display whose refreshes lie beside the title's vblanks, in seconds; `lead` is known then.
+	void Tick(double now, double slots, double lead, double refresh = 0);
 	// A real frame and the picture before it, at a vblank. `last`: the slot of the last picture there was, shown or waiting: these come after it.
 	Pair Flip(double now, int64_t last);
 	// The same for a frame that no picture is made before: it only tells when the game's frames come.
-	void Passed(double now) { Arrive(Slot(now)); }
+	void Passed(double now) { Arrive(CameAt(now)); }
 	// The generated picture was done on the GPU so long after its flip. Where that is too late for the slot of the flip, it is shown a slot later, and
 	// everything with it: a picture that is handed over unfinished stands a slot too short.
 	void Done(double latency);
@@ -39,14 +41,16 @@ public:
 	[[nodiscard]] int64_t Slot(double now) const;             // the one that is on now
 	[[nodiscard]] double  In(int64_t slot, double now) const; // seconds until it begins, 0 or less: it has begun
 	[[nodiscard]] double  Period() const { return period_; }  // of a slot; 0: not known
-	[[nodiscard]] int     Slots() const { return slots_; }     // of a vblank
+	[[nodiscard]] double  Slots() const { return slots_; }     // of a vblank
 
 private:
 	[[nodiscard]] double Position(double now) const;
-	double               Arrive(int64_t slot); // its ideal time without the GPU's part
+	[[nodiscard]] double CameAt(double now) const { return beside_ ? Position(now) : static_cast<double>(Slot(now)); } // a flip, in slots
+	double               Arrive(double at); // its ideal time without the GPU's part
 
-	int64_t base_    = 0; // the slot of the last vblank
-	int     slots_   = 1;
+	double  base_    = 0; // the last vblank, in slots: whole ones but for `beside_`
+	double  slots_   = 1;
+	bool    beside_  = false; // the slots are not counted from the title's vblanks
 	double  tick_at_ = 0, period_ = 0, lead_ = 0; // seconds
 
 	ArrivalClock                clock_ {0.15, 0.05, true}; // (steadier than the dynamic cadence's: a pattern of refreshes shows every jump)

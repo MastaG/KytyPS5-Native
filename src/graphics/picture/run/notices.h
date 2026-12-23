@@ -22,7 +22,7 @@ namespace Picture::Run {
 
 class Notices {
 public:
-	Notices(const Title& title, Choices& choices, Guides& guides, const HudPicture& hud, Upscaler& upscaler, Frames& frames, const Changes& changes,
+	Notices(const Title& title, Choices& choices, Guides& guides, HudPicture& hud, Upscaler& upscaler, Frames& frames, const Changes& changes,
 	        const Emulator& emulator);
 	Notices(const Notices&)            = delete;
 	Notices& operator=(const Notices&) = delete;
@@ -46,7 +46,7 @@ private:
 	const Title&      title_;
 	Choices&          choices_;
 	Guides&           guides_;
-	const HudPicture& hud_;
+	HudPicture&       hud_;
 	Upscaler&         upscaler_;
 	Frames&           frames_;
 	const Changes&    changes_;

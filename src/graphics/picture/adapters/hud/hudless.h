@@ -23,6 +23,8 @@ public:
 	// Whether the HUD comes after that pass, so that the display is without it once the pass has run. Not in HDR where the game blends the HUD
 	// into the scene before.
 	bool ComesBeforeHud(const TitleProfile& title, uint64_t shader);
+	// Any thread: whether the game has drawn with one that counts for that output.
+	[[nodiscard]] bool CompositeSeen(bool hdr) const { return composites_.Seen(Pass::Composite) || (hdr && composites_.Seen(Pass::HdrComposite)); }
 
 	// `ud`, `have`: the pixel shader's user data registers, as in guestRead.h.
 

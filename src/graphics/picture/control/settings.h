@@ -101,6 +101,7 @@ struct StartFacts {
 	Titles::Sizing sizing {};
 	int            written_level         = Titles::kNoLevel; // the size this start was made with (titles/renderSize.h, WrittenSize)
 	bool           dynamic_framegen_only = false;
+	bool           framegen_chosen       = false; // the player has chosen since the game began: the start has no word in it any more
 	std::function<bool(UpscalerKind)> library_missing = [](UpscalerKind) { return false; }; // asked only of one with a stand-in: it looks for the file
 };
 struct Start {

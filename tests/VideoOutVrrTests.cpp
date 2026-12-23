@@ -80,6 +80,14 @@ void TestRefreshes() {
 	Check(Vrr::RefreshesPerVblank(30, 60) == 2 && Vrr::RefreshesPerVblank(40, 120) == 3, "a vblank rate set by hand");
 	Check(Vrr::RefreshesPerVblank(60, 90) == 1 && Vrr::RefreshesPerVblank(60, 144) == 1 && Vrr::RefreshesPerVblank(60, 100) == 1, "no multiple");
 	Check(Vrr::RefreshesPerVblank(120, 60) == 1 && Vrr::RefreshesPerVblank(60, 0) == 1 && Vrr::RefreshesPerVblank(0, 60) == 1, "a slower display, or not known");
+	// gamescope's frame limit: how many pictures a second it lets through.
+	Check(Vrr::PictureHz(120, 0, true) == 120 && Vrr::PictureHz(120, 0, false) == 120 && Vrr::PictureHz(0, 60, true) == 0, "no limit, no display");
+	Check(Vrr::PictureHz(120, 60, true) == 60 && Vrr::PictureHz(120, 119, true) == 120 && Vrr::PictureHz(120, 118, true) == 118 && Vrr::PictureHz(120, 144, true) == 120, "with VRR");
+	Check(Vrr::PictureHz(120, 60, false) == 60 && Vrr::PictureHz(120, 50, false) == 60 && Vrr::PictureHz(144, 60, false) == 72 && Vrr::PictureHz(90, 60, false) == 90 &&
+	          Vrr::PictureHz(165, 60, false) == 82.5 && Vrr::PictureHz(60, 60, false) == 60,
+	      "whole refreshes at a fixed rate");
+	Check(Vrr::RefreshesPerVblank(60, Vrr::PictureHz(120, 60, false)) == 1 && Vrr::RefreshesPerVblank(60, 82.5) == 1 && Vrr::RefreshesPerVblank(60, 119.88) == 2, "a vblank of a limited one");
+	Check(Near(Vrr::MakeTiming(60, 40).min_frame, 0.025), "the shortest frame");
 	// How long before the display's vblank a tick comes.
 	namespace Display = Libs::VideoOut::DisplayVblank;
 	const double p = 1.0 / 120;
@@ -87,6 +95,12 @@ void TestRefreshes() {
 	Check(Near(Display::Before(10.0, 1.0 / 60, {9.999, p}), p - 0.001), "the next one");
 	Check(Display::Before(10.0, 1.0 / 60, {10.002, 1.0 / 90}) == 0 && Display::Before(10.0, 1.0 / 60, {10.002, 0.0158}) == 0, "another rate, or one that varies: not known");
 	Check(Display::Before(10.0, 1.0 / 60, {10.002, 1.001 / 60}) > 0, "59.94 is near enough");
+	// A display that the title's vblanks do not follow.
+	const auto beside = Display::BesideOf(10.0, 1.0 / 60, {9.999, 1.0 / 144}, 144);
+	Check(Near(beside.refreshes, 2.4) && Near(beside.lead, 1.0 / 144 - 0.001), "its refreshes, and the next one");
+	const auto none = [](double period, double hz) { return Display::BesideOf(10.0, 1.0 / 60, {10.002, period}, hz).refreshes == 0; };
+	Check(none(1.0 / 120, 120) && none(1.0 / 60, 60) && none(1.001 / 60, 60) && none(1.0 / 50, 50), "one that they follow, and a slower one");
+	Check(none(1.0 / 144, 72) && none(1.0 / 144, 0) && none(0, 144), "a frame limit, or another rate than the display is said to have");
 }
 
 void TestFlipDue() {

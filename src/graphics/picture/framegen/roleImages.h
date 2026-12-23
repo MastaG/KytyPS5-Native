@@ -67,7 +67,11 @@ public:
 	bool               Idle();
 	[[nodiscard]] bool HasLost() const { return lost_.load(); }
 	void               Forget(); // the buffer has gone: no frame has guides, until the next one is recorded
-	void               SetAside(); // the same, though the GPU may still write it
+	void               SetAside(); // the same, though the GPU may still write it. Of one buffer at a time: the next one after ForgetAside
+	// Whether the sets that were on their way for the buffer that was set aside have come: the GPU does not write them any more. Never when one was lost.
+	[[nodiscard]] bool AsideIdle() const;
+	[[nodiscard]] bool AsideLost() const { return aside_lost_.load(); }
+	void               ForgetAside() { aside_lost_.store(false); }
 
 	[[nodiscard]] Set         At(int set) const;
 	[[nodiscard]] std::string Describe() const; // [state,frame] of each, for the log
@@ -79,7 +83,7 @@ private:
 	std::array<Set, kSets> sets_ {};
 	uint64_t               recycled_ = 0; // how often a complete set was wanted for another frame
 	std::atomic<uint64_t>  newest_ {0};
-	std::atomic<bool>      lost_ {false};
+	std::atomic<bool>      lost_ {false}, aside_lost_ {false}; // of the present buffer, of the one set aside
 };
 
 // Which frame's picture without HUD each of the kSets places holds. They are used in turn: a picture is written when the game draws its last
@@ -128,6 +132,8 @@ public:
 
 	// GuideSets::Take, with the frame's picture without HUD if there is one.
 	bool Take(uint64_t after, uint64_t want, GuideFrame* out);
+	// Any thread: how many frames in a row were taken without one, of this buffer, where one could have been.
+	[[nodiscard]] uint32_t WithoutPicture() const { return without_picture_.load(std::memory_order_relaxed); }
 
 	// The thread that makes and gives back. Make: whether there is one now.
 	bool Make(const GuideAsk& ask);
@@ -137,7 +143,8 @@ public:
 	// Once it is closed: whether no set is on its way or taken either. Commands that are written already can still make a picture without HUD,
 	// which nobody reports: the caller waits for them.
 	[[nodiscard]] bool Unused() { return !Entered() && sets.Idle(); }
-	void               SetAside(); // it is closed, and stays there for good: the next Make makes another
+	// It is closed: the next Make makes another. The caller has it from now on, and may free it when its sets are AsideIdle and Free's last condition holds.
+	[[nodiscard]] Gpu::OwnedBuffer SetAside();
 	void               Free(); // it is closed and Unused, and the GPU has passed all commands that were written before
 
 	GuideSets   sets;
@@ -146,6 +153,7 @@ public:
 private:
 	GuideLayout       layout_ {}; // written while there is no buffer
 	std::atomic<bool> has_pictures_ {false};
+	std::atomic<uint32_t> without_picture_ {0};
 	Gpu::LateBuffer   buffer_;
 };
 

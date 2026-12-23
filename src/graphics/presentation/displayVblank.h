@@ -80,6 +80,20 @@ inline double Before(double tick, double period, const Reading& display) {
 	return before > 0 ? before : before + display.period;
 }
 
+// A tick of the title's vblanks beside a display that they do not follow, for the pictures that go out at the display's own refreshes: how many of those a
+// vblank lasts, and how long the tick comes before the next. Nothing where the title's vblanks follow the display (Grid), where that is slower, or where what
+// is read is not the rate the display is said to have (`display_hz`).
+struct Beside {
+	double refreshes = 0, lead = 0;
+};
+inline Beside BesideOf(double tick, double period, const Reading& display, double display_hz) {
+	if (display.period <= 0 || display.period > 0.99 * period || Grid(period, display.period) > 0 || std::fabs(display.period * display_hz - 1.0) > 0.01) {
+		return {};
+	}
+	const double before = std::fmod(display.vblank - tick, display.period);
+	return {period / display.period, before > 0 ? before : before + display.period};
+}
+
 } // namespace Libs::VideoOut::DisplayVblank
 
 #endif // EMULATOR_SRC_GRAPHICS_PRESENTATION_DISPLAYVBLANK_H_

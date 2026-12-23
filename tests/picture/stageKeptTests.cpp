@@ -85,9 +85,65 @@ PICTURE_TEST(StageOfABufferThatStays) { // it does not suit the next choice and 
 	CHECK(w.images.sets.At(queued).state == GuideSets::State::Aside);
 	w.images.sets.Complete(queued); // the mark comes, after all: the set is free, and no frame of the new buffer's is taken for done
 	CHECK(w.images.sets.At(queued).state == GuideSets::State::Free);
+	w.stage.Turn();
+	CHECK(w.kfd.freed == 1 && w.kfd.freed_handle == 1 && w.Is(State::Running) && KeepLog::Count("\"of\":\"one that was kept\"") == 1); // and with it the old buffer
 	w.Choose({});
 	w.Look(3);
-	CHECK(w.kfd.freed == 1 && !w.stage.Holds() && w.images.State() == Phase::None); // the new one goes as always
+	CHECK(w.kfd.freed == 2 && !w.stage.Holds() && w.images.State() == Phase::None); // the new one goes as always
+}
+
+// A load without a flip for more than 30 s, in which the player chooses another generator whose guides have more lines: the old buffer is out of the way of the
+// new one, and goes when the load is over. With it goes what is freed with it (the copy of the HDR HUD).
+PICTURE_TEST(StageKeptOverALoad) {
+	for (const bool turned_off: {false, true}) {
+		World w;
+		World::runtime_lines = 1080;
+		Gpu::LateBuffer other;
+		w.stage.AlsoGivesBack(other);
+		w.Choose(kFsr3);
+		w.Look(2);
+		CHECK(w.Is(State::Running) && other.Make(4096) && w.kfd.created == 2);
+		w.gpu_flips = false;
+		w.Choose(kRuntime);
+		w.Look(40 * kLooksASecond);
+		CHECK(w.Is(State::Running) && w.kfd.created == 3 && w.kfd.freed == 0 && other.State() == Phase::None && KeepLog::Count("memory_kept") == 1);
+		if (turned_off) w.Choose({});
+		w.Look(8);
+		CHECK(w.kfd.freed == 0);
+		for (int i = 0; i < 15; i++) w.stage.FlipPassed();
+		w.stage.Turn();
+		CHECK(w.kfd.freed == 0); // the GPU can still be at commands written before the old buffer was closed
+		w.gpu_flips = true;
+		w.Look(turned_off ? 3 : 1);
+		CHECK(w.kfd.freed == (turned_off ? 3 : 2) && (turned_off ? !w.stage.Holds() : w.Is(State::Running)));
+		// The same can happen again: it does not count as stuck twice.
+		if (turned_off) continue;
+		w.gpu_flips = false;
+		w.Choose(kFsr3);
+		w.Look(40 * kLooksASecond);
+		CHECK(w.Is(State::Running) && w.kfd.created == 4);
+	}
+}
+
+// One whose mark was given up stays, however many flips come: nothing proves that its commands will not run any more.
+PICTURE_TEST(StageKeptForGood) {
+	for (const bool lost_later: {false, true}) {
+		World w;
+		World::runtime_lines = 1080;
+		w.Choose(kFsr3);
+		w.Look(2);
+		const int set = w.images.sets.Reserve(7);
+		if (!lost_later) w.images.sets.Lost(set);
+		w.Choose(kRuntime);
+		w.Look(40 * kLooksASecond);
+		CHECK(w.Is(State::Running) && w.kfd.created == 2);
+		if (lost_later) w.images.sets.Lost(set);
+		w.Look(100 * kLooksASecond);
+		CHECK(w.kfd.freed == 0 && w.Is(State::Running) && !w.images.sets.HasLost());
+		w.Choose({});
+		w.Look(3);
+		CHECK(w.kfd.freed == 1 && w.kfd.freed_handle == 2 && !w.stage.Holds());
+	}
 }
 
 PICTURE_TEST(StageStuckTwice) { // as an upscaler (session.h, GpuStuckTwice): a third buffer is not made, the player reads what helps

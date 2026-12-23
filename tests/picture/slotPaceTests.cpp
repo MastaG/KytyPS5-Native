@@ -129,6 +129,30 @@ PICTURE_TEST(SlotPaceClock) {
 	CHECK(first.generated == slot + 10 && first.real == slot + 11);
 }
 
+// 60 vblanks a second beside a display of 144 Hz: the slots begin 6 ms before each of the display's vblanks, wherever the title's lie.
+PICTURE_TEST(SlotPaceBesideTheDisplay) {
+	constexpr double kRefresh = 1.0 / 144, kPeriod = 1.0 / 60;
+	SlotPace         p;
+	const auto       tick = [&](double now) {
+		const double since = std::fmod(now - 100, kRefresh); // (the display has a vblank at 100)
+		p.Tick(now, kPeriod / kRefresh, kRefresh - since, kRefresh);
+	};
+	double  now  = 100.0005;
+	int64_t last = -1;
+	for (int i = 0; i < 300; i++, now += kPeriod) {
+		tick(now);
+		const int64_t on = p.Slot(now);
+		CHECK(p.In(on, now) == 0);
+		const double next = now + p.In(on + 1, now), before = kRefresh - std::fmod(next - 100, kRefresh);
+		CHECK(next > now && next <= now + 1.06 * kRefresh && std::abs(before - 0.006) < 1e-6);
+		CHECK(last < 0 || on - last == 2 || on - last == 3);
+		last = on;
+	}
+	CHECK(p.Slots() > 2.39 && p.Slots() < 2.41 && std::abs(p.Period() - kRefresh) < 1e-9);
+	p.Tick(now, 2, 0.004); // another display, which the title's vblanks follow: counted from them again, and never back
+	CHECK(p.Slot(now) >= last && p.Slots() == 2 && p.Period() == 0);
+}
+
 PICTURE_TEST(RoomForTwoPictures) {
 	using Picture::FrameGen::RoomForTwo;
 	const auto run = [](RoomForTwo& r, double interval, double shortest, bool follows, int flips) {

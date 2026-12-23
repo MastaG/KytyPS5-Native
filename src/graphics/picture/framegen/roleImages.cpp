@@ -1,6 +1,7 @@
 #include "graphics/picture/framegen/roleImages.h"
 
 #if defined(__linux__)
+#include <algorithm>
 #include <cstdio>
 
 namespace Picture::FrameGen {
@@ -63,7 +64,8 @@ void GuideSets::Lost(int set) {
 	if (set < 0 || set >= kSets) return;
 	std::lock_guard lock(mutex_);
 	State&          state = sets_[static_cast<size_t>(set)].state;
-	if (state == State::Queued) lost_.store(true); // (one that is aside says nothing of the present buffer)
+	if (state == State::Queued) lost_.store(true);
+	if (state == State::Aside) aside_lost_.store(true); // (it says nothing of the present buffer)
 	if (state == State::Queued || state == State::Aside) state = State::Free;
 }
 void GuideSets::Release(int set) {
@@ -107,9 +109,13 @@ void GuideSets::SetAside() {
 		for (Set& s: sets_) {
 			if (s.state == State::Queued) s.state = State::Aside;
 		}
-		lost_.store(false);
+		aside_lost_.store(lost_.exchange(false));
 	}
 	Forget();
+}
+bool GuideSets::AsideIdle() const {
+	std::lock_guard lock(mutex_);
+	return !AsideLost() && std::none_of(sets_.begin(), sets_.end(), [](const Set& s) { return s.state == State::Aside; });
 }
 
 GuideSets::Set GuideSets::At(int set) const {
@@ -168,6 +174,7 @@ bool RoleImages::Make(const GuideAsk& ask) {
 	if (was != Gpu::LateBuffer::Phase::None && was != Gpu::LateBuffer::Phase::Failed) return Ready();
 	layout_ = LayOutGuides(ask);
 	has_pictures_.store(layout_.hud_bytes != 0);
+	without_picture_.store(0);
 	if (!buffer_.Make(layout_.total)) {
 		LogJson("{\"event\":\"error\",\"what\":\"frame generation guide buffer\"}");
 		return false;
@@ -178,10 +185,11 @@ bool RoleImages::Make(const GuideAsk& ask) {
 	return true;
 }
 
-void RoleImages::SetAside() {
-	buffer_.SetAside();
+Gpu::OwnedBuffer RoleImages::SetAside() {
+	auto buffer = buffer_.SetAside();
 	sets.SetAside();
 	pictures.Forget();
+	return buffer;
 }
 
 void RoleImages::Free() {
@@ -203,6 +211,11 @@ bool RoleImages::Take(uint64_t after, uint64_t want, GuideFrame* out) {
 	const auto picture = pictures.Of(out->seq);
 	out->hudless_ok    = picture.has_value();
 	if (picture) out->hudless = {layout_.PictureAt(picture->index), picture->size.w, picture->size.h, picture->size.w};
+	if (picture || !HasPictures()) {
+		without_picture_.store(0, std::memory_order_relaxed);
+	} else {
+		without_picture_.fetch_add(1, std::memory_order_relaxed);
+	}
 	return true;
 }
 

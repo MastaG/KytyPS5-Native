@@ -53,7 +53,9 @@ public:
 	void Close();              // Ready becomes Leaving, Failed becomes None. One that is being made stays: close it when it is there
 	void Reopen();             // Leaving becomes Ready again
 	[[nodiscard]] bool Unused() const { return users_.load() == 0; }
-	void SetAside();           // Leaving becomes None, and the buffer is never freed: the next Make makes another
+	// Leaving becomes None, and the next Make makes another. The buffer is the caller's, who frees it once he knows what Free asks for; dropped, it stays for
+	// good. Without one (it was not Leaving) an empty one.
+	[[nodiscard]] OwnedBuffer SetAside();
 	void Free();               // Leaving becomes None. The caller knows that it is Unused, and that the GPU and any other driver are done with it
 
 private:

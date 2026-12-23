@@ -141,10 +141,18 @@ void Stage::Works() {
 	if (MayRun(machine_.state)) trouble_.clear();
 }
 void Stage::Broke(const char* why) {
+	InTheWay(why, false);
+}
+void Stage::Unusable(const char* why) {
+	InTheWay(why, true);
+}
+void Stage::InTheWay(const char* why, bool of_frames) {
 	std::lock_guard lock(mutex_);
+	told_ = true;
 	if (!MayRun(machine_.state) || trouble_ == why) return; // (some say it at every frame)
 	trouble_       = why;
-	trouble_looks_ = 0;
+	of_frames_     = of_frames;
+	trouble_looks_ = quiet_looks_ = 0;
 	worked_.store(false);
 }
 void Stage::Lost(const Grant& grant) {
@@ -193,7 +201,7 @@ void Stage::Run() {
 		Turn();
 		const State state  = Now().state;
 		const bool  soon   = (leaving_.load() && !kept_.load()) || !errands_.Empty() || (Asks(state) && held_.load()); // (what it waits for takes a few flips)
-		const bool  idle   = !MayRun(state) && !Asks(state) && !to_measure_ && !leaving_.load() && errands_.Empty();
+		const bool  idle   = !MayRun(state) && !Asks(state) && !to_measure_ && !leaving_.load() && !AsideCanGo() && errands_.Empty();
 		const auto  is_due = [this] { return woken_; };
 		std::unique_lock lock(wake_mutex_);
 		if (idle) {
@@ -207,6 +215,7 @@ void Stage::Run() {
 
 void Stage::Turn() {
 	errands_.Turn();
+	FreeWhatIsAside(); // (first: a start may ask for its memory)
 	const Facts facts = hooks_.facts();
 	const Seen  seen  = Look();
 	if (MayRun(seen.machine.state)) {
@@ -279,7 +288,7 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 		if (leaving_.load()) hold(Why::LastRun);
 		return;
 	}
-	if (other_guides && aside_ + 1 >= Memory::kMostKept) return hold(Why::Stuck); // (with this one)
+	if (other_guides && aside_) return hold(Why::Stuck); // (this one would be the kMostKept-th)
 	if (plan.guides && output == Size {}) { // (no frame of the game could use them yet: what was told before is over)
 		if (seen.machine.why != Why::None) hold(Why::Frame);
 		return;
@@ -363,18 +372,28 @@ void Stage::Watch(const Facts& facts, const Seen& seen) {
 			return;
 		}
 	}
-	Event event = Event::Worked;
+	std::optional<Event> event;
+	Why                  why = Why::None;
 	{
 		std::lock_guard lock(mutex_);
-		if (worked_.exchange(false)) {
-			trouble_.clear();
-		} else if (!trouble_.empty() && ++trouble_looks_ >= kTroubleLooks) {
-			event = Event::Broke;
-		} else {
-			return;
-		}
+		event = WhatCameOfIt();
+		if (event == Event::Idle && !trouble_.empty()) why = Why::Frames;
 	}
-	(void)Tell(seen, event, Why::None, nullptr, 0);
+	if (event) (void)Tell(seen, *event, why, nullptr, 0);
+}
+std::optional<Event> Stage::WhatCameOfIt() {
+	if (worked_.exchange(false)) {
+		trouble_.clear();
+		return Event::Worked;
+	}
+	if (trouble_.empty()) return machine_.why != Why::None ? std::optional(Event::Idle) : std::nullopt;
+	quiet_looks_ = std::exchange(told_, false) ? 0 : quiet_looks_ + 1;
+	if (of_frames_ && quiet_looks_ >= kTroubleLooks) { // (a menu, or a load: what is missing there is not said by the generator)
+		trouble_.clear();
+		return Event::Idle;
+	}
+	if (++trouble_looks_ < kTroubleLooks) return std::nullopt;
+	return of_frames_ && (made_.load() || trouble_looks_ < kNoPictureLooks) ? Event::Idle : Event::Broke;
 }
 
 // The guides of a calibration, which reads them itself: without them it never ends, and no upscaler starts before it has.
@@ -439,22 +458,36 @@ void Stage::WaitForTheGuides(const Holder& by) {
 	if (kept_.load() || since < by.kept_after) return;
 	uint64_t bytes = images_.Buffer().Size();
 	for (const auto* b: others_) bytes += b->State() == Phase::Leaving ? b->Buffer().Size() : 0;
-	Memory::LogKept("frame generation's guide buffer", by.name, bytes, aside_ + 1);
+	Memory::LogKept("frame generation's guide buffer", by.name, bytes, aside_ ? 2 : 1);
 	kept_.store(true);
 }
 
-// A start finds a buffer that has not gone. One that does not suit it has been kept, and stays where it is.
+// A start finds a buffer that has not gone. One that does not suit it has been kept, and goes when it can after all.
+static_assert(Memory::kMostKept == 2); // (so at most one is aside while there is another: GuideSets::SetAside, aside_)
 void Stage::UseGuidesAgain(const Plan& plan) {
 	if (Suits(plan)) {
 		images_.Reopen();
 		for (auto* b: others_) b->Reopen();
 	} else {
-		aside_++;
-		images_.SetAside();
-		for (auto* b: others_) b->SetAside();
+		aside_.emplace(Aside {.buffers = {}, .flips_from = flips_from_});
+		aside_->buffers.push_back(images_.SetAside());
+		for (auto* b: others_) aside_->buffers.push_back(b->SetAside());
 	}
 	leaving_.store(false);
 	kept_.store(false);
+}
+
+// What was in its way has ended after all: its flips have come, as after a long load, and with them or later the marks of its sets.
+void Stage::FreeWhatIsAside() {
+	if (!aside_ || flips_.load(std::memory_order_relaxed) - aside_->flips_from < kFlips || !images_.sets.AsideIdle()) return;
+	uint64_t bytes = 0;
+	for (auto& b: aside_->buffers) {
+		bytes += b.Size();
+		b.Free();
+	}
+	aside_.reset();
+	images_.sets.ForgetAside();
+	LogJson("{\"event\":\"framegen_guides\",\"given_back\":1,\"of\":\"one that was kept\",\"mib\":%llu}", static_cast<unsigned long long>((bytes + kMiB - 1) / kMiB));
 }
 
 void Stage::GiveGuidesBack() {

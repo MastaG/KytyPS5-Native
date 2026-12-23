@@ -257,8 +257,7 @@ struct VideoOutConfig {
 	int                                 bus         = 0;
 	VideoOutConfig*                     master      = nullptr;
 	uint32_t                            slave_count = 0;
-	int                                 flip_rate   = 0;
-	int                                 title_flip_rate = -1; // What the title asked for (VideoOutSetFlipRate); -1: nothing yet.
+	int                                 title_flip_rate = -1; // What the title asked for (VideoOutSetFlipRate); -1: nothing yet. What holds: FlipRateOf.
 	uint32_t                            global_blend_space = 0; // VideoOutSetGlobalBlendSpace; nothing reads it yet
 	uint64_t                            output_mode = VIDEO_OUT_OUTPUT_MODE_DEFAULT;
 	float                               gamma       = 1.0f;
@@ -749,10 +748,25 @@ static int DeleteVideoOutEvent(int handle, EventQueue::KernelEqueue eq, VideoOut
 	return result == LibKernel::KERNEL_ERROR_ENOENT ? OK : result;
 }
 
-// A flip is due once flip_rate + 1 vblanks have passed since the last flip, so a late frame flips
+// KYTY_FLIP_RATE=0|1|2 overrides the title's rate (0: a flip at every vblank, 1: every second, 2: every third);
+// anything else leaves the title's own. A title that caps itself at 30 fps (rate 1) on a host with room for more then
+// flips up to the vblank frequency; a title whose own timing follows its frame rate may then run fast. The in-game
+// menu (Upscaling page) switches it while the game runs: VideoOutSetFlipRateOverride.
+static std::atomic<int> g_flip_rate_override {[] {
+	const char* v = std::getenv("KYTY_FLIP_RATE");
+	return v != nullptr && v[0] >= '0' && v[0] <= '2' && v[1] == '\0' ? v[0] - '0' : -1;
+}()};
+
+// The flip rate that holds for a port, whether its title ever asks for one or not: the override, else the title's, else every vblank.
+static int FlipRateOf(const VideoOutConfig& cfg) {
+	const int forced = VideoOutFlipRateOverride();
+	return forced >= 0 ? forced : std::max(cfg.title_flip_rate, 0);
+}
+
+// A flip is due once FlipRateOf + 1 vblanks have passed since the last flip, so a late frame flips
 // at the next vblank.
 static bool IsFlipDueLocked(const VideoOutConfig& cfg) {
-	const auto interval = static_cast<uint64_t>(cfg.flip_rate) + 1;
+	const auto interval = static_cast<uint64_t>(FlipRateOf(cfg)) + 1;
 
 	return interval <= 1 || cfg.vblank_status.count - cfg.flip_vblank >= interval;
 }
@@ -812,14 +826,14 @@ static int VrrAnchorMode() {
 constexpr double kVrrAnchorMax = 0.0005;
 
 static Vrr::Timing VrrTimingNow() {
-	return Vrr::MakeTiming(TitleVblankHzNow(), Vrr::DisplayHz());
+	return Vrr::MakeTiming(TitleVblankHzNow(), Vrr::PictureHz());
 }
 
 // With VRR the flip rate counts time, not vblanks, which then come with the frames
 // (Vrr::FlipDue). A tenth of a millisecond of slack covers the clock reads between the vblank thread's
 // wait and this check.
 static bool IsFlipDueLocked(const VideoOutConfig& cfg, double now, const Vrr::Timing& timing) {
-	return now + 1e-4 >= Vrr::FlipDue(cfg.vrr_flip_time, cfg.flip_rate, timing);
+	return now + 1e-4 >= Vrr::FlipDue(cfg.vrr_flip_time, FlipRateOf(cfg), timing);
 }
 
 static bool IsValidBufferIndex(int index) {
@@ -1120,7 +1134,7 @@ int VideoOutDriver::Impl::Open(int bus_type, int index) {
 		EXIT_IF(!config.events->vblank.empty());
 		EXIT_IF(!config.events->output_mode.empty());
 	}
-	EXIT_IF(config.flip_rate != 0);
+	EXIT_IF(config.title_flip_rate != -1);
 	for (const auto& buffer: config.buffers) {
 		EXIT_IF(buffer.Occupied());
 	}
@@ -1177,7 +1191,6 @@ bool VideoOutDriver::Impl::Close(int handle) {
 				vblank_events      = std::move(config.events->vblank);
 				output_mode_events = std::move(config.events->output_mode);
 			}
-			config.flip_rate   = 0;
 			if (std::exchange(config.title_flip_rate, -1) >= 0) {
 				g_title_flip_rate.store(-1, std::memory_order_relaxed);
 			}
@@ -1436,7 +1449,7 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 		const auto sleep_begin = Clock::now();
 		// Without it a plain frame may go out one refresh before the vblank of its flip, where a vblank lasts several (earlyFrame.h).
 		const bool        early_on  = Picture::Control::ReadPaceSettings().mode != Picture::FrameGen::PaceMode::Off;
-		const int         refreshes = Vrr::RefreshesPerVblank(hz, Vrr::DisplayHz());
+		const int         refreshes = Vrr::RefreshesPerVblank(hz, Vrr::PictureHz());
 		const auto        refresh   = std::chrono::duration_cast<std::chrono::nanoseconds>(period) / refreshes;
 		const bool        early     = early_on && refreshes > 1 && !Graphics::FrameGen::Enabled() && !Vrr::InUseOnDisplay();
 		WaitForFixedVblank(m_presenter, [&] { return std::chrono::nanoseconds(total_wait - (Clock::now() - sleep_begin)); }, refresh, early,
@@ -1454,11 +1467,17 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 
 		VblankBegin();
 		const uint32_t shown_hz = Vrr::DisplayHz();
-		double         lead     = 0;
+		FixedVblank    vblank {.refreshes = static_cast<double>(refreshes), .shortest = Vrr::MakeTiming(hz, Vrr::PictureHz()).min_frame};
 		if (DisplayVblank::Reading display; Graphics::FrameGen::Enabled() && !Vrr::InUseOnDisplay() && DisplayVblank::Read(&display)) {
-			lead = DisplayVblank::Before(std::chrono::duration<double>(frame_begin.time_since_epoch()).count(), std::chrono::duration<double>(period).count(), display);
+			const double tick = std::chrono::duration<double>(frame_begin.time_since_epoch()).count(), length = std::chrono::duration<double>(period).count();
+			vblank.lead       = DisplayVblank::Before(tick, length, display);
+			if (const auto beside = DisplayVblank::BesideOf(tick, length, display, Vrr::PictureHz()); beside.refreshes > 0) {
+				vblank.refreshes = beside.refreshes;
+				vblank.lead      = beside.lead;
+				vblank.refresh   = display.period;
+			}
 		}
-		bool presented = AtFixedVblank(m_presenter, Vrr::RefreshesPerVblank(hz, shown_hz), lead, [this] { return m_flip_queue.Flip(); });
+		bool presented = AtFixedVblank(m_presenter, vblank, [this] { return m_flip_queue.Flip(); });
 		if (!presented && m_presenter.NeedsSystemOverlayRefresh() && OverlayFrameReady()) {
 			if (!m_presenter.PresentLastFrame()) {
 				m_presenter.Present(m_presenter.PrepareBlankFrame(width, height, true));
@@ -2294,7 +2313,7 @@ double FlipQueue::VrrShowableAt(const Vrr::Timing& timing, uint64_t& serial, boo
 	for (auto* cfg: cfgs) {
 		if (cfg != nullptr) {
 			Common::LockGuard lock(cfg->mutex);
-			due = std::min(due, Vrr::FlipDue(cfg->vrr_flip_time, cfg->flip_rate, timing));
+			due = std::min(due, Vrr::FlipDue(cfg->vrr_flip_time, FlipRateOf(*cfg), timing));
 		}
 	}
 	return due;
@@ -2462,7 +2481,7 @@ void FlipQueue::ShowEarly() {
 	bool show = false;
 	{
 		Common::LockGuard lock(r.cfg->mutex);
-		show = r.cfg->generation == r.generation && !r.cfg->last_shown_direct && m_early.May(r.cfg->vblank_status.count - r.cfg->flip_vblank, r.cfg->flip_rate);
+		show = r.cfg->generation == r.generation && !r.cfg->last_shown_direct && m_early.May(r.cfg->vblank_status.count - r.cfg->flip_vblank, FlipRateOf(*r.cfg));
 	}
 	if (show) {
 		const Graphics::Presenter::Layer layer {r.frame, r.cfg->bus, r.premultiplied_alpha};
@@ -2624,7 +2643,7 @@ bool FlipQueue::PumpDirectLocked(VideoOutConfig& cfg, double now) {
 		// FIFO by target MSC: each flip stays on screen for at least `interval` vblanks (the flip
 		// rate), the next free vblank when nothing is queued; an immediate (HSYNC) flip goes at once.
 		// Under VRR time keeps the flip rate (above), and the flip goes at the next free vblank.
-		const uint64_t interval = vrr ? 1 : static_cast<uint64_t>(cfg.flip_rate) + 1;
+		const uint64_t interval = vrr ? 1 : static_cast<uint64_t>(FlipRateOf(cfg)) + 1;
 		const uint64_t last_msc = m_direct->LastMsc();
 		uint64_t       target   = 0;
 		if (!async && cfg.direct_last_target != 0) {
@@ -2984,15 +3003,6 @@ KYTY_SYSV_ABI void VideoOutSetBufferAttribute2(VideoOutBufferAttribute2* attribu
 	attribute->dcc_control                 = dcc_control;
 }
 
-// KYTY_FLIP_RATE=0|1|2 overrides the title's rate (0: a flip at every vblank, 1: every second, 2: every third);
-// anything else leaves the title's own. A title that caps itself at 30 fps (rate 1) on a host with room for more then
-// flips up to the vblank frequency; a title whose own timing follows its frame rate may then run fast. The in-game
-// menu (Upscaling page) switches it while the game runs: VideoOutSetFlipRateOverride.
-static std::atomic<int> g_flip_rate_override {[] {
-	const char* v = std::getenv("KYTY_FLIP_RATE");
-	return v != nullptr && v[0] >= '0' && v[0] <= '2' && v[1] == '\0' ? v[0] - '0' : -1;
-}()};
-
 uint32_t VideoOutVblankHz() {
 	return TitleVblankHzNow();
 }
@@ -3004,15 +3014,8 @@ int VideoOutFlipRateOverride() {
 void VideoOutSetFlipRateOverride(int rate) {
 	rate = rate >= 0 && rate <= 2 ? rate : -1;
 	g_flip_rate_override.store(rate, std::memory_order_release);
-	for (int handle = 1; handle < VideoOutDriver::Impl::VIDEO_OUT_NUM_MAX; handle++) {
-		if (auto* ctx = DriverState().Get(handle); ctx != nullptr) {
-			Common::LockGuard lock(ctx->mutex);
-			ctx->flip_rate = rate >= 0 ? rate : std::max(ctx->title_flip_rate, 0); // (every vblank until it asks)
-			if (LogFlips()) {
-				std::fprintf(stderr, "flip [%.2f]: rate %d (menu; the title asked for %d)\n", FlipLogMs(), ctx->flip_rate,
-				             ctx->title_flip_rate);
-			}
-		}
+	if (LogFlips()) {
+		std::fprintf(stderr, "flip [%.2f]: rate %d (menu; the title asked for %d)\n", FlipLogMs(), rate, VideoOutTitleFlipRate());
 	}
 }
 
@@ -3034,16 +3037,13 @@ KYTY_SYSV_ABI int VideoOutSetFlipRate(int handle, int rate) {
 		return VIDEO_OUT_ERROR_INVALID_VALUE;
 	}
 
-	const int forced = VideoOutFlipRateOverride();
-	if (forced >= 0 && forced != rate) {
-		LOGF("\trate %d from the title, %d by KYTY_FLIP_RATE\n", rate, forced);
-	}
-
 	Common::LockGuard lock(ctx->mutex);
 	ctx->title_flip_rate = rate;
 	g_title_flip_rate.store(rate, std::memory_order_relaxed);
-	ctx->flip_rate       = forced >= 0 ? forced : rate;
-	rate                 = ctx->flip_rate;
+	if (const int holds = FlipRateOf(*ctx); holds != rate) {
+		LOGF("\trate %d from the title, %d by KYTY_FLIP_RATE\n", rate, holds);
+		rate = holds;
+	}
 	if (LogFlips()) {
 		std::fprintf(stderr, "flip [%.2f]: rate %d (a flip every %d vblanks)\n", FlipLogMs(), rate, rate + 1);
 	}

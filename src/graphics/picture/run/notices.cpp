@@ -35,7 +35,7 @@ using Control::UpscalerKind;
 using Control::UpscalerName;
 } // namespace
 
-Notices::Notices(const Title& title, Choices& choices, Guides& guides, const HudPicture& hud, Upscaler& upscaler, Frames& frames, const Changes& changes,
+Notices::Notices(const Title& title, Choices& choices, Guides& guides, HudPicture& hud, Upscaler& upscaler, Frames& frames, const Changes& changes,
                  const Emulator& emulator)
     : title_(title), choices_(choices), guides_(guides), hud_(hud), upscaler_(upscaler), frames_(frames), changes_(changes), emulator_(emulator) {}
 
@@ -134,7 +134,7 @@ void Notices::TellGuides() {
 	const bool        takes = guides_.Stage().Runs() && Guides::ReadsGuides(guides_.Chosen()) && !title_.Calibrating();
 	const std::string shown = Control::WhyNoGuides(emulator_.guides_missing(takes)), why = takes && frames_.JitterRefused() ? Control::kUnusable : shown;
 	Report("framegen_inputs", !why.empty() ? std::optional<Control::Shortfall>({FrameGenName(choices_.Now().framegen), "paused", why, true}) : std::nullopt);
-	Report("framegen_hud", Control::HudWithTheScene(hud_.CopyRefused()));
+	Report("framegen_hud", Control::HudWithTheScene(hud_.Miss()));
 }
 void Notices::TellBackend() { // (a helper that does not say what it serves on is not reported)
 	const bool d3d12 = Upscale::IsUp(upscaler_.Session().Now()) && upscaler_.Session().RunsOn().on == Upscale::Wire::kRunsD3d12;

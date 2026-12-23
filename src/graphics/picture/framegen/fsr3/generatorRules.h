@@ -68,32 +68,4 @@ private:
 	int      m_stands = 0; // frames in a row that said m_next
 };
 
-// Frames come that nothing can be generated from, though the generator itself works. The player is told once when that lasts, and once when it
-// is over: a few such frames in a loading screen are no news, nor is a usual one between them. So "off" stays while a picture format that cannot be
-// taken comes back more often than every kOver frames, though the frames between it get pictures: a notice that is late, not one that flickers.
-class Interruption {
-public:
-	enum class Tell : uint8_t { Nothing, Off, Running };
-
-	Tell Unusable(int worth_telling) { // one more frame; told from this many in a row on
-		m_usable = 0;
-		if (m_told || ++m_unusable < worth_telling) return Tell::Nothing;
-		m_told = true;
-		return Tell::Off;
-	}
-	Tell Usable() {
-		m_unusable = 0;
-		if (!m_told || ++m_usable < kOver) return Tell::Nothing;
-		m_told = false;
-		return Tell::Running;
-	}
-	void Running() { *this = {}; } // the player was told so for another reason
-
-	static constexpr int kOver = 30;
-
-private:
-	int  m_unusable = 0, m_usable = 0;
-	bool m_told = false;
-};
-
 } // namespace Picture::FrameGen::Fsr3

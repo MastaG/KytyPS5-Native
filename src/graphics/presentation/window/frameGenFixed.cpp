@@ -3,6 +3,7 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/picture/base/base.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <limits>
 #include <utility>
@@ -59,7 +60,7 @@ bool FixedFrameGen::Unpaired() {
 // Whether the display has refreshes for a second picture a frame. Without them none is made, and the player reads why.
 bool FixedFrameGen::Room() {
 	const bool   before   = m_room.Room();
-	const double shortest = m_follows ? m_shortest : m_slots.Refresh();
+	const double shortest = m_follows ? m_shortest : std::max(m_shortest, m_slots.Refresh()); // (a slot can be shorter: gamescope's frame limit)
 	const bool   room     = !m_common.host.pace.On() || m_room.Flip(m_pace.Interval(), shortest, m_follows);
 	if (room == before) return room;
 	m_common.host.room(room);
@@ -95,9 +96,10 @@ void FixedFrameGen::ShowGenerated(Frame& generated, Frame& real) {
 	m_cadence.Generated();
 }
 
-bool FixedFrameGen::Tick(int slots, double lead) {
-	m_follows = false;
-	m_slots.Tick(slots, lead);
+bool FixedFrameGen::Tick(const VideoOut::FixedVblank& at) {
+	m_follows  = false;
+	m_shortest = at.shortest;
+	m_slots.Tick(at);
 	return !InSlots() && ShowPending();
 }
 
@@ -145,7 +147,7 @@ void FixedFrameGen::CountPace(bool on_time, double late) {
 
 double FixedFrameGen::PendingIn(double min_frame) {
 	m_follows = true;
-	if (min_frame > 0) m_shortest = min_frame;
+	m_shortest = min_frame;
 	m_tell_shortest |= min_frame > 0 && m_pace.SetShortestFrame(min_frame);
 	if (m_tell_shortest && m_cadence.HoldsReal()) {
 		m_tell_shortest = false;

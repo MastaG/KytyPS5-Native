@@ -2,6 +2,7 @@
 // refuses or ends. What Kyty shares with it is three images of the frame's size, 96 MiB at 4K.
 #include "generators/makoWorld.h"
 #include "generators/standInProgram.h"
+#include "graphics/picture/framegen/mako/answerWaits.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/framegen/mako/hostProcess.h"
 #include "picture/check.h"
@@ -361,22 +362,23 @@ PICTURE_TEST(MakoProgramBreaksAPromise) { // it answered in time, PRESENT's queu
 }
 
 // Some of its answers take longer than PRESENT waits. After three of them without a frame answered in time it is given up, however quickly it takes
-// a history's first input, which makes it no work and comes after every late answer.
+// a history's first input, which makes it no work and comes after every late answer. Or when the waits have taken too much of the last seconds: the frames
+// between them do not help it then, nor that no answer was late.
 PICTURE_TEST(MakoProgramCrawls) {
 	struct Result {
 		bool failed;
 		int  late, made;
 	};
-	const auto play = [](bool (*is_late)(int, bool)) {
+	const auto play = [](bool (*is_late)(int, bool), int ms = 200) {
 		std::atomic<int> late {0};
-		StandInProgram::Prepare({.before_answer = [&late, is_late](int n, bool prime) {
+		StandInProgram::Prepare({.before_answer = [&late, is_late, ms](int n, bool prime) {
 			if (!is_late(n, prime)) return;
 			late++;
-			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 		}});
 		MakoWorld w(MakoWorld::OwnProgram {});
 		int       made = 0;
-		for (int i = 0; i < 16 && !w.Get().Failed(); i++) made += w.Fixed() ? 1 : 0;
+		for (int i = 0; i < 40 && !w.Get().Failed(); i++) made += w.Fixed() ? 1 : 0;
 		const bool failed = w.Get().Failed();
 		w.Drop();
 		return Result {failed, late, made};
@@ -388,7 +390,31 @@ PICTURE_TEST(MakoProgramCrawls) {
 	const auto at_some_primes = play([](int n, bool) { return n % 3 != 0; }); // (it never comes to a frame)
 	CHECK(at_some_primes.failed && at_some_primes.late == 3 && at_some_primes.made == 0);
 	const auto twice_and_not_again = play([](int n, bool) { return n % 5 == 2 || n % 5 == 4; }); // prime, late, prime, late, prime, a frame in time
-	CHECK(!twice_and_not_again.failed && twice_and_not_again.late > 3 && twice_and_not_again.made > 1);
+	CHECK(twice_and_not_again.failed && twice_and_not_again.late == 5 && twice_and_not_again.made >= 1);
+	const auto just_in_time = play([](int, bool) { return true; }, 60);
+	CHECK(just_in_time.failed && just_in_time.late >= 8 && just_in_time.late <= 10 && just_in_time.made == just_in_time.late - 2);
+	const auto quick_enough = play([](int, bool) { return true; }, 5);
+	CHECK(!quick_enough.failed && quick_enough.made == 39);
+}
+
+PICTURE_TEST(MakoAnswerWaits) {
+	using Waits = Picture::FrameGen::Mako::AnswerWaits;
+	double at   = 100;
+	Waits  even;
+	for (int i = 0; i < 6000; i++) even.Add(at += 1.0 / 60, 0.012); // each within a refresh, though they come to most of the time
+	CHECK(even.Held(at) == 0 && !even.TooMuch(at));
+	Waits now_and_then; // one in three seconds is as late as can be: loads, shaders
+	for (int i = 0; i < 100; i++) now_and_then.Add(at += 3, 0.1), CHECK(!now_and_then.TooMuch(at));
+	Waits burst;
+	for (int i = 0; i < 4; i++) burst.Add(at += 0.1, 0.1);
+	CHECK(!burst.TooMuch(at) && burst.Held(at) > 0.33);
+	CHECK(burst.Held(at + 11) == 0); // forgotten
+	burst.Add(at += 0.1, 0.1);
+	CHECK(burst.TooMuch(at));
+	Waits told;
+	for (int i = 0; i < 1000; i++) told.Add(at, i < 980 ? 0.0009 : i < 999 ? 0.0041 : 0.25);
+	CHECK(told.Describe() == "answers after 1.00 ms (median), 4.25 (99 %), 250.0 at most");
+	CHECK(Waits().Describe() == "answers after 0.00 ms (median), 0.00 (99 %), 0.0 at most");
 }
 
 // It is given up while its GPU still makes the frame that PRESENT's queue waits for. That frame is the program's to signal: done in its place, the queue

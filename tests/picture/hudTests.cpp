@@ -466,7 +466,52 @@ PICTURE_TEST(HudHdrLearnsAgain) {
 	std::memset(world.hud_table + 8, 0, 32);
 	CHECK(world.Empty() == 0 && KeepLog::Count("UI blend has no UI texture") == 1);
 	world.hud_registers.have = 1;
-	CHECK(world.Empty() == 0 && world.Replace());
+	CHECK(world.Empty() == 0);
+}
+
+// The pass that blends the HUD dithers every pixel. A copy that it was not drawn onto differs from the real frame in half of them: no picture without HUD
+// is better than that one. It cannot be drawn when its table cannot be read, or the translator does not ask because of what the target is.
+PICTURE_TEST(HudHdrCopyWithoutTheDither) {
+	HdrFrames world;
+	world.Settle();
+	CHECK(world.Save());
+	world.out.clear();
+	CHECK(!world.Replace() && world.out.empty() && KeepLog::Count("the UI blend was not drawn onto the copy\",\"boundary\":63") == 1);
+	world.FrameWithGuides(64);
+	world.hud_registers.have = 1;
+	CHECK(world.Save() && world.Empty() == 0 && !world.Replace());
+	world.hud_registers.have = 3;
+	world.FrameWithGuides(65);
+	CHECK(world.Save() && world.Empty() != 0 && world.Replace());
+	world.FrameWithGuides(66);
+	CHECK(world.Save() && !world.Replace()); // (that the last frame's was says nothing of this one)
+}
+
+// A game that draws its frames into several images in turn: each has a picture without HUD once the last pass has read it.
+PICTURE_TEST(HudHdrImagesInTurn) {
+	HdrFrames world;
+	world.Settle();
+	const auto     first = world.scene;
+	uint64_t       frame = 63;
+	const auto     play  = [&](uint64_t image) { // whether that frame has one
+		world.FrameWithGuides(++frame);
+		world.target.base = first.Base40() + image * 0x4000000;
+		world.scene       = Tiled(3840, 2160, kR11g11b10f, world.target.base);
+		std::memcpy(world.last_table + 4, world.scene.fields, 32);
+		world.out.clear();
+		if (world.Save()) {
+			CHECK((world.Empty() & 0xff00u) == (world.target.base & 0xff00u));
+		} else {
+			CHECK(world.out.empty());
+		}
+		return world.Replace();
+	};
+	for (const uint64_t images: {2, 3, 4}) {
+		for (uint64_t i = 0; i < images; i++) (void)play(i); // (seen once)
+		for (uint64_t i = 0; i < 4 * images; i++) CHECK(play(i % images));
+	}
+	CHECK(play(3) && !play(4) && play(4)); // a fifth takes the place of the oldest
+	CHECK(play(3) && play(2) && play(1) && !play(0));
 }
 
 PICTURE_TEST(HudHdrOnlyTheFrameItself) {

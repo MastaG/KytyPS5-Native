@@ -16,7 +16,7 @@ enum class State : uint8_t {
 	Failed,   // it could not start or was lost: no other try before the player chooses again, or the game shows another kind of frames
 };
 
-// What it waits for: Waiting, Refused, Paused.
+// What it waits for: Waiting, Refused, Paused; and Frames alone while it may run.
 enum class Why : uint8_t {
 	None,
 	Upscaler,  // which takes its memory first (memory/order.h)
@@ -29,6 +29,7 @@ enum class Why : uint8_t {
 	Stuck,     // the same, and the GPU will not be done with it any more: too many have been kept already (memory/keptForGpu.h)
 	Frame,     // the game's first frame that could have guides
 	Unusable,  // Kyty cannot read the frames there are
+	Frames,    // the generator can make nothing from the frames there are: it keeps its memory, for others that come
 };
 constexpr bool OfMemory(Why w) {
 	return w == Why::Memory || w == Why::GpuWindow || w == Why::Pressure || w == Why::Settling;
@@ -43,6 +44,7 @@ enum class Event : uint8_t {
 	Worked,   // a picture was made
 	TakeBack, // it has to go for a while
 	Broke,
+	Idle, // with Why::Frames; with None it is over
 };
 
 struct Machine {
@@ -70,9 +72,10 @@ constexpr Machine Step(Machine m, Event e, Why why = Why::None) {
 			if (!Asks(m.state)) return m;
 			return {m.state == State::Paused ? State::Paused : State::Refused, why};
 		case Event::Grant: return Asks(m.state) ? Machine {State::Starting} : m;
-		case Event::Worked: return m.state == State::Starting ? Machine {State::Running} : m;
+		case Event::Worked: return MayRun(m.state) ? Machine {State::Running} : m;
 		case Event::TakeBack: return MayRun(m.state) ? Machine {State::Paused, why} : m;
 		case Event::Broke: return MayRun(m.state) ? Machine {State::Failed} : m;
+		case Event::Idle: return MayRun(m.state) ? Machine {m.state, why} : m;
 	}
 	return m;
 }
@@ -82,7 +85,7 @@ constexpr const char* Name(State s) { // for log lines, as the next
 	return kNames[static_cast<uint8_t>(s)];
 }
 constexpr const char* Name(Why w) {
-	constexpr const char* kNames[] = {"", "hlx_starting", "measuring", "memory", "gpu_limit", "memory_pressure", "stabilizing", "last_run", "stuck", "frame", "unusable"};
+	constexpr const char* kNames[] = {"", "hlx_starting", "measuring", "memory", "gpu_limit", "memory_pressure", "stabilizing", "last_run", "stuck", "frame", "unusable", "frames"};
 	return kNames[static_cast<uint8_t>(w)];
 }
 

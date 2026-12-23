@@ -470,6 +470,17 @@ if(LINUX)
 		add_dependencies(kyty_tests video_out_title_tests)
 	endif()
 
+	# The frame rate that the performance overlay shows: the real performanceOverlay.cpp, linked in the same way.
+	add_executable(performance_overlay_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PerformanceOverlayTests.cpp")
+	target_include_directories(performance_overlay_tests PRIVATE ${inc_headers})
+	target_compile_options(performance_overlay_tests PRIVATE -fno-pie)
+	target_link_options(performance_overlay_tests PRIVATE -no-pie LINKER:--unresolved-symbols=ignore-all)
+	target_link_libraries(performance_overlay_tests PRIVATE fmt::fmt Vulkan::Headers Threads::Threads)
+	if(BUILD_TESTING)
+		add_test(NAME performance_overlay COMMAND $<TARGET_FILE:performance_overlay_tests>)
+		add_dependencies(kyty_tests performance_overlay_tests)
+	endif()
+
 	# Three programs over one world (tests/presenterWorld.h): what may happen, how even the pictures are, and what becomes of an uneven game.
 	foreach(name presenter_framegen presenter_pace presenter_uneven)
 		string(REGEX REPLACE "^presenter_framegen$" "PresenterFrameGenTests" main ${name})

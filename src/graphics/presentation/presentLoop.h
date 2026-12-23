@@ -4,6 +4,7 @@
 //
 // `Pictures` is Graphics::Presenter, or whatever has its functions for the pictures of frame generation.
 #pragma once
+#include "graphics/presentation/fixedVblank.h"
 #include "graphics/presentation/vrr.h"
 
 #include <algorithm>
@@ -39,8 +40,8 @@ void WaitForFixedVblank(Pictures& pictures, const Left& left, std::chrono::nanos
 // (KYTY_FRAMEGEN_PACE=0: a waiting real frame comes first, and the flip at the next vblank, so the title runs at half the refresh rate). At the dynamic
 // cadence a flip only queued its frame, and the picture of this vblank goes out here.
 template <class Pictures, class Flip>
-[[nodiscard]] bool AtFixedVblank(Pictures& pictures, int refreshes, double lead, const Flip& flip) {
-	if (pictures.FixedRefresh(refreshes, lead)) return true;
+[[nodiscard]] bool AtFixedVblank(Pictures& pictures, const FixedVblank& at, const Flip& flip) {
+	if (pictures.FixedRefresh(at)) return true;
 	bool presented = flip();
 	presented      = pictures.FrameGenTick() || presented;
 	return presented || pictures.PresentPendingFrame();

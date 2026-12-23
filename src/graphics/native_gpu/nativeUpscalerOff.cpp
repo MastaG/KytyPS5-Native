@@ -79,6 +79,7 @@ void FgLetGo() {}
 void FgWorked() {}
 void FgWorks() {}
 void FgBroke(const char*) {}
+void FgUnusable(const char*) {}
 void FgLost(const FrameGen::Grant&) {}
 void FgFramesAre(Size) {}
 bool FgHasHudless() { return false; }

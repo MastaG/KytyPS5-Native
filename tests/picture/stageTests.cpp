@@ -436,6 +436,65 @@ PICTURE_TEST(StageTroubleThatPasses) { // one frame in a format it does not take
 	CHECK(w.Is(State::Running));
 }
 
+// Frames of the game's that the generator can make nothing from: it keeps its memory, and the player reads that it waits for as long as they come without a
+// picture. Then it goes on, without a start of its own.
+PICTURE_TEST(StageFramesOfNoUse) {
+	constexpr const char* kFormat = "it can't use this game's picture format";
+	World                 w;
+	const auto odd = [&](int looks) {
+		for (int i = 0; i < looks; i++) w.stage.Unusable(kFormat), w.Look();
+	};
+	w.Choose(kFsr3);
+	w.Look(2);
+	for (int i = 0; i < 40; i++) odd(1), w.Look(); // among usual ones that get pictures
+	CHECK(w.Is(State::Running) && w.notices == 0);
+	w.works = false; // one more among them, and after that none but those: nobody tells it anew because it was told before
+	odd(7);
+	CHECK(w.Is(State::Running) && w.told.empty());
+	odd(2);
+	CHECK(w.Is(State::Running, Why::Frames) && w.told == std::string("waits: ") + kFormat && w.notices == 1 && w.stage.Runs());
+	odd(4000); // a film
+	CHECK(w.Is(State::Running, Why::Frames) && w.starts == 1 && w.kfd.freed == 0 && w.notices == 1);
+	w.works = true;
+	w.Look();
+	CHECK(w.Is(State::Running) && w.told.empty() && w.starts == 1);
+
+	w.works = false;
+	odd(20);
+	CHECK(w.Is(State::Running, Why::Frames));
+	w.stage.Works(); // its images are made anew
+	w.Look();
+	CHECK(w.Is(State::Running) && w.told.empty());
+	odd(20);
+	CHECK(w.Is(State::Running, Why::Frames));
+	w.Look(20); // a menu that brings no such frames, and no pictures either: the reason has gone
+	CHECK(w.Is(State::Running) && w.told.empty() && w.starts == 1);
+	odd(20);
+	w.stage.Broke("it stopped by itself"); // the generator itself
+	w.Look(8);
+	CHECK(w.Is(State::Failed) && w.told == "off: it stopped by itself");
+}
+
+// All frames of the game are like that: it gives the memory back in the end, and tries again only when they change their look.
+PICTURE_TEST(StageFramesNeverOfUse) {
+	World w;
+	w.works        = false;
+	const auto odd = [&](int looks) {
+		for (int i = 0; i < looks; i++) w.stage.Unusable("this game's depth and motion can't be used"), w.Look();
+	};
+	w.Choose(kRuntime);
+	w.Look(2);
+	odd(29 * kLooksASecond);
+	CHECK(w.Is(State::Starting, Why::Frames) && w.told == "waits: this game's depth and motion can't be used" && w.stage.Holds());
+	odd(2 * kLooksASecond);
+	w.Look(3);
+	CHECK(w.Is(State::Failed) && w.told == "off: this game's depth and motion can't be used" && w.HasNothing() && w.starts == 1);
+	w.works = true;
+	w.stage.FramesAre({2560, 1440});
+	w.Look(2);
+	CHECK(w.Is(State::Running) && w.told.empty() && w.starts == 2);
+}
+
 PICTURE_TEST(StageOtherChoices) {
 	World w;
 	w.Choose(kFsr3);
