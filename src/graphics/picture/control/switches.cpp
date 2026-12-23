@@ -51,7 +51,7 @@ private:
 Mode ReadMode(const Variables& v, std::optional<std::string>* unknown) {
 	const auto text = v.Text("KYTY_NATIVE_UPSCALER");
 	if (!text) return Mode::Off;
-	for (const Mode mode: {Mode::Probe, Mode::Roundtrip, Mode::Passthrough, Mode::Hlx}) {
+	for (const Mode mode: {Mode::Off, Mode::Probe, Mode::Roundtrip, Mode::Passthrough, Mode::Hlx}) {
 		if (*text == Name(mode)) return mode;
 	}
 	*unknown = *text;

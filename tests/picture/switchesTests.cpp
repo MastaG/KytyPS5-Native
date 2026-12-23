@@ -104,6 +104,8 @@ PICTURE_TEST(SwitchesMode) {
 	const auto unknown = Read({{"KYTY_NATIVE_UPSCALER", "fast"}});
 	CHECK(unknown.mode == Mode::Off && unknown.unknown_mode == "fast");
 	CHECK(Read({{"KYTY_NATIVE_UPSCALER", ""}}).unknown_mode == "" && !hlx.unknown_mode);
+	const auto off = Read({{"KYTY_NATIVE_UPSCALER", "off"}});
+	CHECK(off.mode == Mode::Off && !off.unknown_mode);
 }
 
 PICTURE_TEST(SwitchesStart) {
