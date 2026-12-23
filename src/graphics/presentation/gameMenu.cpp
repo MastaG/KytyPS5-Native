@@ -5072,6 +5072,7 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 			const auto it = std::find_if(presets.begin(), presets.end(), [h](const std::string& p) { return PresetHeightOf(p) == h; });
 			if (h == 0 || it != presets.end()) {
 				set(&NextStart::preset, h == 0 ? std::string() : *it);
+				set(&NextStart::render, ""); // (no row here writes that line, and the run script puts it before the preset's)
 				done = true;
 			}
 		} else {
