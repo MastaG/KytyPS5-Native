@@ -4,6 +4,8 @@
 #include <bit>
 #include <cmath>
 
+#include <sys/mman.h>
+
 using namespace Picture;
 using namespace Picture::Adapters;
 using Gpu::ProgramId;
@@ -224,7 +226,26 @@ PICTURE_TEST(GuideCopySaysWhyAFewTimes) {
 	no_depth.res[kDepth].present = false;
 	five_times(no_depth);
 	CHECK(KeepLog::Count("\"skipped\":\"inputs\"") == 3);
-	CHECK(KeepLog::Count("\"event\":\"motion_input\"") == 3 && KeepLog::Count("\"nonzero_of_65536\":2,\"first_nonzero\":\"0x00000007\"") == 3);
+	CHECK(KeepLog::Count("\"event\":\"motion_input\"") == 3 && KeepLog::Count("\"read\":65536,\"nonzero\":2,\"first_nonzero\":\"0x00000007\"") == 3);
+}
+
+PICTURE_TEST(GuideCopyLooksAtMotionThatCannotBeRead) {
+	GuideWorld         world;
+	GuideCopy          copy(world.page, world.images);
+	const TitleProfile title;
+	auto               frame = Frame();
+	frame.res[kDepth].present = false;
+	const size_t page  = 4096;
+	auto* const  start = static_cast<uint32_t*>(mmap(nullptr, 4 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	CHECK(start != MAP_FAILED && munmap(start + 2 * page / 4, 2 * page) == 0); // the image ends after two pages
+	start[page / 4] = 9;
+	frame.res[kMotion].t = Tiled(2560, 1440, kRg16f, reinterpret_cast<uint64_t>(start));
+	Copy(world, copy, frame, {.title = title, .lines = 720});
+	CHECK(KeepLog::Count("\"read\":2048,\"nonzero\":1,\"first_nonzero\":\"0x00000009\"") == 1);
+	CHECK(munmap(start, 2 * page) == 0);
+	frame.res[kMotion].t = Tiled(2560, 1440, kRg16f, 0x900000000); // nothing there at all
+	Copy(world, copy, frame, {.title = title, .lines = 720});
+	CHECK(KeepLog::Count("\"read\":0,\"nonzero\":0") == 1);
 }
 
 PICTURE_TEST(LuminanceForACalibration) {

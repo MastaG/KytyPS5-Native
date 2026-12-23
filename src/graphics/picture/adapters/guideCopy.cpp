@@ -1,9 +1,11 @@
 #include "graphics/picture/adapters/guideCopy.h"
 
 #include "graphics/picture/adapters/calibration/luminance.h"
+#include "graphics/picture/gpu/guestRead.h"
 
 #if defined(__linux__)
 #include <algorithm>
+#include <iterator>
 
 namespace Picture::Adapters {
 namespace {
@@ -195,21 +197,23 @@ void GuideCopy::LogUnreadable(const CapturedFrame& frame) {
 		        static_cast<unsigned>(d.t.Type()), static_cast<unsigned>(m.t.Type()));
 	}
 	if (!m.present || !motion_()) return;
-	// What the game has bound as its motion image instead, and whether the start of it holds anything.
-	constexpr uint32_t             kDwords = 65536;
-	const uint64_t                 base    = m.t.Base40();
-	const volatile uint32_t* const p       = reinterpret_cast<const volatile uint32_t*>(base);
-	uint32_t                       nonzero = 0, first = 0;
-	for (uint32_t i = 0; base != 0 && i < kDwords; i++) {
-		const uint32_t v = p[i];
-		if (v != 0 && nonzero++ == 0) first = v;
+	// What the game has bound as its motion image instead, and whether the start of it holds anything. That can be any address: only what can be
+	// read is looked at.
+	constexpr uint32_t kDwords = 65536;
+	const uint64_t     base    = m.t.Base40();
+	uint32_t           words[1024], read = 0, nonzero = 0, first = 0;
+	while (read < kDwords && Gpu::TryRead(base + read * 4ull, words, sizeof(words)) == sizeof(words)) {
+		for (const uint32_t v: words) {
+			if (v != 0 && nonzero++ == 0) first = v;
+		}
+		read += std::size(words);
 	}
 	const auto& t = m.t.fields;
 	LogJson("{\"event\":\"motion_input\",\"invocation\":%llu,\"base\":\"0x%llx\",\"size\":[%u,%u],\"depth_size\":[%u,%u],"
-	        "\"format\":%u,\"tile\":%u,\"dims\":[%u,%u],\"nonzero_of_65536\":%u,\"first_nonzero\":\"0x%08x\","
+	        "\"format\":%u,\"tile\":%u,\"dims\":[%u,%u],\"read\":%u,\"nonzero\":%u,\"first_nonzero\":\"0x%08x\","
 	        "\"fields\":[\"0x%08x\",\"0x%08x\",\"0x%08x\",\"0x%08x\",\"0x%08x\",\"0x%08x\",\"0x%08x\",\"0x%08x\"]}",
 	        static_cast<unsigned long long>(frame.id), static_cast<unsigned long long>(base), m.t.Width5() + 1u, m.t.Height5() + 1u, d.t.Width5() + 1u,
-	        d.t.Height5() + 1u, FormatOf(m), (t[3] >> 20u) & 31u, frame.dims[kMotion][0], frame.dims[kMotion][1], nonzero, first, t[0], t[1], t[2], t[3],
+	        d.t.Height5() + 1u, FormatOf(m), (t[3] >> 20u) & 31u, frame.dims[kMotion][0], frame.dims[kMotion][1], read, nonzero, first, t[0], t[1], t[2], t[3],
 	        t[4], t[5], t[6], t[7]);
 }
 
