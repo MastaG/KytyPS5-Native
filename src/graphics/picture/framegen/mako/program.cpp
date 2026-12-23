@@ -46,8 +46,8 @@ public:
 
 	// The program makes the frame halfway only.
 	[[nodiscard]] bool CanDynamic() const override { return false; }
-	[[nodiscard]] bool TakeGuides(NativeUpscaler::FgFrame* /*out*/, uint64_t /*boundary*/) override { return false; }
-	[[nodiscard]] bool RecordInputDynamic(vk::CommandBuffer /*command*/, const FrameRef& /*real*/, const NativeUpscaler::FgFrame* guides) override {
+	[[nodiscard]] bool TakeGuides(GuideFrame* /*out*/, uint64_t /*boundary*/) override { return false; }
+	[[nodiscard]] bool RecordInputDynamic(vk::CommandBuffer /*command*/, const FrameRef& /*real*/, const GuideFrame* guides) override {
 		if (guides != nullptr) Guides::Drop(*guides);
 		return false;
 	}

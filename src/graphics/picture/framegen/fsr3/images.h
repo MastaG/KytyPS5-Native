@@ -1,13 +1,14 @@
 // The generator's Vulkan images: made, moved between layouts, copied, scaled and freed. What is in them is their owners' matter.
 #pragma once
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/base/base.h"
 
 namespace Picture::FrameGen::Fsr3 {
 
 using Libs::Graphics::GraphicContext;
-using Guides = NativeUpscaler::FgFrame; // one frame's depth and motion in the guide buffer, its camera, and its picture without HUD if any
+using Guides = GuideFrame; // one frame's depth and motion in the guide buffer, its camera, and its picture without HUD if any
 
 // A frame of the presenter's.
 struct Target {

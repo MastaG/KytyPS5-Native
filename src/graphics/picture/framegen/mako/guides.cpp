@@ -17,19 +17,19 @@ bool Guides::TitleDepthInverted() {
 	return (NativeUpscaler::FgDepthFlags() & 1u) != 0;
 }
 
-void Guides::Drop(const NativeUpscaler::FgFrame& frame) {
+void Guides::Drop(const GuideFrame& frame) {
 	NativeUpscaler::FgRelease(frame.set);
 }
 
-bool Guides::Take(uint64_t boundary, NativeUpscaler::FgFrame* out) {
-	NativeUpscaler::FgFrame f {};
+bool Guides::Take(uint64_t boundary, GuideFrame* out) {
+	GuideFrame f {};
 	if (!NativeUpscaler::FgTake(m_last_boundary, &f, boundary)) return false;
 	m_last_boundary = std::max(m_last_boundary, f.seq);
 	*out            = f;
 	return true;
 }
 
-void Guides::Read(const NativeUpscaler::FgFrame& frame, bool for_pair) {
+void Guides::Read(const GuideFrame& frame, bool for_pair) {
 	m_recorded      = frame.set;
 	m_for_pair      = for_pair;
 	m_last_boundary = std::max(m_last_boundary, frame.seq); // (it may have been taken by the generator before this one)

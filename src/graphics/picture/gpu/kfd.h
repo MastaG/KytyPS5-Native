@@ -67,6 +67,8 @@ inline constexpr uint64_t kImportRoom = 256 * kMiB;
 std::optional<Imported> ImportImage(int fd, uint64_t va, uint64_t bytes, uint32_t format, uint32_t w, uint32_t h);
 // The caller knows that the GPU is done with them.
 void FreeImported(std::span<const uint64_t> handles);
+// What a reader of the memory behind a DMA-BUF has to wait for now, its writers' jobs, as a sync_file. -1: the kernel does not say (errno).
+int WriterFence(int dma_buf);
 
 // The T# that RADV stores with an image, with `va` as its address. Nothing unless it describes a plain w x h image of `format`: 2D, one
 // level, no compression. (`metadata`, as amdgpu gives it back: [0] version, [1] vendor and device, [2..9] the T# without its address.)

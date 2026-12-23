@@ -30,6 +30,7 @@ private:
 };
 
 double MonoSec();             // CLOCK_MONOTONIC, in seconds
+void   MonoSetSource(double (*now)()); // tests: the time is what it says; null: the real one again
 float  HalfToFloat(uint16_t); // IEEE half; every NaN becomes a quiet one
 
 } // namespace Picture

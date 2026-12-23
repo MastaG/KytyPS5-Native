@@ -11,7 +11,7 @@ enum class Network : uint8_t { None, Fsr4, Fsr4Full, Dlss, Fsr31 };
 enum class Phase : uint8_t {
 	Off,      // nothing runs, a start is allowed
 	Starting, // on the start's own thread: memory, process, connection, shared images
-	Running,  // frames are let in
+	Running,  // frames are let in, and in no other phase
 	Draining, // a stop is wanted: no frame is let in any more, those let in are still served
 	Stopping, // nobody reads the shared images any more: the process goes, and the memory with it
 	Failed,   // the start or a frame failed: no new start before the player makes another choice
@@ -108,12 +108,16 @@ enum class Act : uint8_t {
 
 // `wanted`: the player has chosen an upscaler of Kyty's, not the game's own.
 
-// Whether a frame may be given to the upscaler.
-constexpr bool Admits(const Machine& m) {
-	return m.phase == Phase::Running;
-}
 constexpr bool MayStart(const Machine& m) {
 	return m.phase == Phase::Off;
+}
+// Whether its server is there, with the memory that takes: from the end of the start until that of the stop.
+constexpr bool IsUp(const Machine& m) {
+	return m.phase == Phase::Running || m.phase == Phase::Draining || m.phase == Phase::Stopping;
+}
+// Whether a stop has been asked for and has not ended.
+constexpr bool StopAhead(const Machine& m) {
+	return m.stop_asked || m.phase == Phase::Draining || m.phase == Phase::Stopping;
 }
 // Whether a change of the choice, or of a size the images were laid out for, needs a stop: something runs, or is starting, for the old one.
 constexpr bool StopNeeded(const Machine& m, bool changed) {

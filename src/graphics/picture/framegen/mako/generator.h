@@ -18,14 +18,11 @@
 // private runtime (its motion search, HUD and camera-motion stages) is used.
 #pragma once
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/framegen/mako/settings.h"
 
 #include <cstdint>
 #include <memory>
-
-namespace NativeUpscaler {
-struct FgFrame;
-} // namespace NativeUpscaler
 
 namespace Libs::Graphics {
 class CommandScheduler;
@@ -72,8 +69,8 @@ public:
 	// none), Schedule says whether the pair can be interpolated, and any number of frames at times t in (0, 1) may follow
 	// (RecordOutputAt, in the same or later command buffers) until the next input.
 	[[nodiscard]] virtual bool CanDynamic() const                                                                                              = 0;
-	[[nodiscard]] virtual bool TakeGuides(NativeUpscaler::FgFrame* out, uint64_t boundary)                                                     = 0;
-	[[nodiscard]] virtual bool RecordInputDynamic(vk::CommandBuffer command, const FrameRef& real, const NativeUpscaler::FgFrame* guides)      = 0;
+	[[nodiscard]] virtual bool TakeGuides(GuideFrame* out, uint64_t boundary)                                                     = 0;
+	[[nodiscard]] virtual bool RecordInputDynamic(vk::CommandBuffer command, const FrameRef& real, const GuideFrame* guides)      = 0;
 	virtual void               RecordOutputAt(vk::CommandBuffer command, const FrameRef& output, float t)                                      = 0;
 };
 

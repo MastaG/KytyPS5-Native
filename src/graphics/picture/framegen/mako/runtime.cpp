@@ -31,7 +31,6 @@ namespace {
 using Libs::Graphics::CommandScheduler;
 using Libs::Graphics::GraphicContext;
 using Libs::Graphics::SubmitInfo;
-using NativeUpscaler::FgFrame;
 
 constexpr auto kHdr10 = vk::Format::eA2B10G10R10UnormPack32;
 
@@ -54,8 +53,8 @@ public:
 	void               Submitted(uint64_t tick) override;
 
 	[[nodiscard]] bool CanDynamic() const override { return true; }
-	[[nodiscard]] bool TakeGuides(FgFrame* out, uint64_t boundary) override { return !m_failed && m_guides.Take(boundary, out); }
-	[[nodiscard]] bool RecordInputDynamic(vk::CommandBuffer command, const FrameRef& real, const FgFrame* guides) override {
+	[[nodiscard]] bool TakeGuides(GuideFrame* out, uint64_t boundary) override { return !m_failed && m_guides.Take(boundary, out); }
+	[[nodiscard]] bool RecordInputDynamic(vk::CommandBuffer command, const FrameRef& real, const GuideFrame* guides) override {
 		return Input(command, real, true, guides);
 	}
 	void RecordOutputAt(vk::CommandBuffer command, const FrameRef& output, float t) override { Output(command, output, t); }
@@ -65,14 +64,14 @@ private:
 	bool Start();
 	bool UploadWeights(const std::vector<float>& weights);
 
-	bool Input(vk::CommandBuffer command, const FrameRef& real, bool dynamic, const FgFrame* given);
+	bool Input(vk::CommandBuffer command, const FrameRef& real, bool dynamic, const GuideFrame* given);
 	bool EnsureTargets(const FrameRef& real);
 	void PrepareTargets(vk::CommandBuffer command);
 	void CopyReal(vk::CommandBuffer command, const Passes::Sets& sets, const FrameRef& real);
-	bool Usable(const FgFrame& f);
+	bool Usable(const GuideFrame& f);
 	bool EnsureFlow(Size guides);
-	bool MakeFlow(vk::CommandBuffer command, const Passes::Sets& sets, const FgFrame& f, Dump::Sample sample);
-	bool TakeHudless(vk::CommandBuffer command, const Passes::Sets& sets, const FgFrame& f);
+	bool MakeFlow(vk::CommandBuffer command, const Passes::Sets& sets, const GuideFrame& f, Dump::Sample sample);
+	bool TakeHudless(vk::CommandBuffer command, const Passes::Sets& sets, const GuideFrame& f);
 
 	void Output(vk::CommandBuffer command, const FrameRef& output, float t);
 	void Retime(vk::CommandBuffer command, const Passes::Sets& sets, float t);
@@ -206,7 +205,7 @@ bool Runtime::Schedule() {
 }
 
 // `given`: the guides of the dynamic cadence, taken before (null: none); at 2x they are taken here.
-bool Runtime::Input(vk::CommandBuffer command, const FrameRef& real, bool dynamic, const FgFrame* given) {
+bool Runtime::Input(vk::CommandBuffer command, const FrameRef& real, bool dynamic, const GuideFrame* given) {
 	m_can_retime = false;
 	m_guides.NextFrame(m_last_tick);
 	if (m_failed || !EnsureTargets(real)) {
@@ -230,7 +229,7 @@ bool Runtime::Input(vk::CommandBuffer command, const FrameRef& real, bool dynami
 	frame.image2   = m_images.Has(2);
 	frame.sample   = sample != Dump::Sample::None;
 	frame.held_out = sample == Dump::Sample::Kept;
-	FgFrame f {};
+	GuideFrame f {};
 	bool    have = given != nullptr;
 	if (dynamic) {
 		if (have) f = *given;
@@ -298,7 +297,7 @@ void Runtime::CopyReal(vk::CommandBuffer command, const Passes::Sets& sets, cons
 }
 
 // Whether a flow tensor can be made from these guides: their planes agree, and the buffers are there.
-bool Runtime::Usable(const FgFrame& f) {
+bool Runtime::Usable(const GuideFrame& f) {
 	if (f.motion.width != f.depth.width || f.motion.height != f.depth.height || f.motion.width < 8 || f.motion.height < 8) return false;
 	std::string why;
 	if (!m_guides.Refresh(m_last_tick, &why)) return why.empty() ? false : Fail(why);
@@ -316,7 +315,7 @@ bool Runtime::EnsureFlow(Size guides) {
 }
 
 // This frame's guides into the flow tensor, and its picture without HUD into the history. True: it had one.
-bool Runtime::MakeFlow(vk::CommandBuffer command, const Passes::Sets& sets, const FgFrame& f, Dump::Sample sample) {
+bool Runtime::MakeFlow(vk::CommandBuffer command, const Passes::Sets& sets, const GuideFrame& f, Dump::Sample sample) {
 	vk::BufferMemoryBarrier written {}; // by the title's submissions
 	written.srcAccessMask       = vk::AccessFlagBits::eMemoryWrite;
 	written.dstAccessMask       = vk::AccessFlagBits::eShaderRead;
@@ -348,7 +347,7 @@ bool Runtime::MakeFlow(vk::CommandBuffer command, const Passes::Sets& sets, cons
 }
 
 // The real frame to image 2, its picture without HUD in its place in the history. False: it came without one.
-bool Runtime::TakeHudless(vk::CommandBuffer command, const Passes::Sets& sets, const FgFrame& f) {
+bool Runtime::TakeHudless(vk::CommandBuffer command, const Passes::Sets& sets, const GuideFrame& f) {
 	if (!f.hudless_ok || f.hudless.width != m_extent.width || f.hudless.height != m_extent.height) {
 		m_not_hudless++;
 		return false;

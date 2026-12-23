@@ -1,5 +1,6 @@
 #include "graphics/picture/base/base.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -9,6 +10,7 @@
 
 namespace Picture {
 namespace {
+std::atomic<double (*)()> g_clock {nullptr}; // null: the real one
 struct Log {
 	std::mutex mutex;
 	FILE*      file = nullptr;
@@ -52,9 +54,13 @@ void LogJson(const char* fmt, ...) {
 }
 
 double MonoSec() {
+	if (const auto now = g_clock.load(std::memory_order_relaxed)) return now();
 	timespec ts {};
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+}
+void MonoSetSource(double (*now)()) {
+	g_clock.store(now);
 }
 
 float HalfToFloat(uint16_t h) {
