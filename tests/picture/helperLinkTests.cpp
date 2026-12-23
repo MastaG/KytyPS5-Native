@@ -2,6 +2,7 @@
 #include "picture/check.h"
 #include "picture/fakeServer.h"
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -207,6 +208,47 @@ PICTURE_TEST(LinkFrameLimitIsTheFrames) {
 	server.join();
 	sigaction(SIGUSR1, &before, nullptr);
 	CHECK(a.end == FrameEnd::Timeout && a.waited_ms >= 490 && a.waited_ms < 900);
+}
+
+// The limit passes while Kyty is at the server's note. For a socket no time left at all is no limit: the wait must still end.
+PICTURE_TEST(LinkFrameLimitPassesAtANote) {
+	static double now = 0;
+	Connected     c;
+	c.Prove();
+	now = 100;
+	MonoSetSource([] { return now; });
+	std::atomic<bool> answered {false};
+	std::thread       watch([&] { // (so that a wait without an end is a failure of this test, not its end)
+        for (int i = 0; i < 2000 && !answered; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        shutdown(c.server.own.Get(), SHUT_WR);
+	});
+	c.server.Note(5);
+	const FrameAnswer a = c.link.Render(5, {}, [](uint64_t) { now += HelperLink::kFrameMs / 1e3; });
+	answered            = true;
+	watch.join();
+	MonoSetSource(nullptr);
+	CHECK(a.end == FrameEnd::Timeout && a.err == EAGAIN && a.waited_ms == HelperLink::kFrameMs);
+}
+
+// Signals come while nothing else does, and then the answer: it is taken.
+PICTURE_TEST(LinkFrameSignals) {
+	struct sigaction act {}, before {};
+	act.sa_handler = [](int) {};
+	CHECK(sigaction(SIGUSR1, &act, &before) == 0);
+	Connected c;
+	c.Prove();
+	std::thread server([&c, waits = pthread_self()] {
+		for (int i = 0; i < 5; i++) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			CHECK(pthread_kill(waits, SIGUSR1) == 0);
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		c.server.Done(5);
+	});
+	const FrameAnswer a = c.link.Render(5, {}, kNoNote);
+	server.join();
+	sigaction(SIGUSR1, &before, nullptr);
+	CHECK(a.end == FrameEnd::Ok && a.reply_id == 5);
 }
 
 // A first frame that has failed proves nothing: the next one is a first one too.
