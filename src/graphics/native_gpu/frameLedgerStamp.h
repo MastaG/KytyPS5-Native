@@ -38,8 +38,6 @@ inline void StampMade(const Adapters::CapturedFrame& frame) { // into its output
 	const auto& output = frame.res[Adapters::kOutput];
 	if (output.present) StampMade(output.t.fields, frame.n.output.w, frame.n.output.h);
 }
-// Something writes the output image of a PSSR packet (Pssr::PacketRoute): it may be a display buffer itself, and it is a picture for a stamp.
-void StampOutputWritten(const uint32_t (&output)[8]);
 inline void StampDrop() {
 	if (LedgerStamps()) StampForget();
 }

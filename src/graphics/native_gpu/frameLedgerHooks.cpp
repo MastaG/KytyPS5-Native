@@ -88,6 +88,11 @@ NoGuides LedgerMissing(bool wanted) { return LedgerDecides() ? g_missing.Lasting
 void     LedgerCallBegan(uint64_t packet) {
 	if (LedgerSees()) LedgerRecord(LedgerCall::Dispatch)->Call(LedgerRecords(), packet);
 }
+void LedgerOutputWritten(const uint32_t (&output)[8]) {
+	if (!LedgerRecords()) return;
+	const uint64_t base = ((static_cast<uint64_t>(output[1] & 0xffu) << 32u) | output[0]) << 8u; // (any other address is ignored)
+	LedgerRecord(LedgerCall::Write)->Write(base, base + 1);
+}
 void LedgerTake(uint32_t ctx, uint64_t request) {
 	const LedgerTime time(LedgerThread::Mark);
 	LedgerShadow().Take(ctx, request, t_ledger_passed, t_ledger_from);

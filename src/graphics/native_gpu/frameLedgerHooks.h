@@ -112,6 +112,8 @@ private:
 
 // RECORD: the title's own TAA has come (Taa::Adapter::Options::began).
 void  LedgerCallBegan(uint64_t packet);
+// RECORD: something writes the output image (its T#) of a PSSR packet (Pssr::PacketRoute), which may be a display buffer itself.
+void  LedgerOutputWritten(const uint32_t (&output)[8]);
 void  LedgerTake(uint32_t ctx, uint64_t request);                       // Take, from the thread that raises the flip's interrupt
 FlipFrame LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today); // Compare, and its line to the log; the ledger's answer
 // Why frame generation has had no guides for some time, for the player; None unless the ledger decides. wanted: whether anything takes guides now.

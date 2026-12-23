@@ -1,6 +1,7 @@
 // Where the translator puts a frame's stamp (graphics/native_gpu/frameLedgerStamp.h): behind the pass that makes the picture, between two
 // barriers, with the title's registers back afterwards, and nothing at all without the switch. The upscaler's side of each route is played here.
 // Part of frame_ledger_hooks_tests, which runs it with every value of the switch.
+#include "FrameLedgerUpscaler.h"
 #include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/nativePassCapture.h"
 #include "graphics/native_gpu/nativePm4.h"
@@ -16,6 +17,8 @@
 
 using namespace Libs::Graphics::NativeGpu;
 
+TestUpscaler g_up; // what it answers for the dispatch of kTaa, and for a PSSR packet
+
 namespace {
 void Check(bool ok, const char* what) {
 	if (!ok) {
@@ -26,13 +29,6 @@ void Check(bool ok, const char* what) {
 using Words = std::vector<uint32_t>;
 constexpr uint64_t kTaa = 0x1234500, kOther = 0x7654300, kPicture = 0x40000000, kMemory = PictureTests::FakeKfd::kVa;
 
-// One step of the upscaler: what it answers for the dispatch of kTaa, and for a PSSR packet.
-struct Upscaler {
-	bool                     hit = false;
-	NativeUpscaler::Boundary boundary;
-	Words                    picture = Words(8, 0); // T#
-	uint32_t                 w = 0, h = 0;          // the part in use
-} g_up;
 std::vector<uint64_t> g_first_jobs; // packets, where FSR 3 calls start
 bool                  g_by_packet = false; // the game has those, not a TAA
 
@@ -197,12 +193,12 @@ bool TakeBoundary(uint64_t, uint64_t shader, bool, Boundary* out) {
 bool PssrPacket(uint64_t, const uint32_t*, uint32_t, bool, bool, bool, Boundary* out) {
 	uint32_t output[8];
 	std::copy(g_up.picture.begin(), g_up.picture.end(), output);
-	if (g_up.hit) Picture::StampOutputWritten(output); // (as Pssr::PacketRoute)
+	if (g_up.hit) Picture::LedgerOutputWritten(output), Picture::StampMade(output); // (as Pssr::PacketRoute)
 	*out = g_up.boundary;
 	return g_up.hit;
 }
-bool     TaaBoundaryBeforeDispatch() { return false; }
-bool     TaaRasterShaderMatch(uint64_t) { return false; }
+bool     TaaBoundaryBeforeDispatch() { return g_up.raster_taa != 0; }
+bool     TaaRasterShaderMatch(uint64_t shader) { return shader != 0 && shader == g_up.raster_taa; }
 bool     TaaRasterConsumerMatch(uint64_t) { return false; }
 void     TaaRasterCapture(uint64_t, const uint32_t*, uint32_t, uint64_t) {}
 bool     TakeRasterBoundary(uint64_t, uint64_t, const uint32_t*, uint32_t, uint64_t, uint64_t, uint32_t, uint32_t, Boundary*) { return false; }
@@ -242,7 +238,7 @@ void StampTests() {
 	const auto title = [](const Result& r) { return r.shader == kOther && r.data == std::array<uint32_t, 6> {11, 12, 13, 14, 15, 16}; };
 	Words      frame = Dispatch(kTaa, 100); // the game: its TAA, then a pass that reads the picture
 	Add(frame, Dispatch(kOther, 7));
-	g_up = {false, {}, Texture(2560, 1440), 0, 0};
+	g_up = {}, g_up.picture = Texture(2560, 1440);
 	const Words plain = Translate(frame).ib;
 	Check(Stamps(Translate(frame)) == 0, "nothing without the memory for it");
 	(void)PictureTests::FakeKfd::Install();
@@ -334,7 +330,7 @@ void StampTests() {
 		Check(Stamps(Translate(Pssr())) == 0, "nothing was written");
 	}
 	{ // Images that are not stamped: too small, compressed and not written so, another kind of view. A compute queue's pass is not either.
-		g_up = {false, {}, Texture(320, 180), 0, 0};
+		g_up = {}, g_up.picture = Texture(320, 180);
 		Check(Stamps(Translate(frame)) == 0, "too small");
 		g_up.picture = Texture(2560, 1440);
 		g_up.picture[6] |= 1u << 21u;

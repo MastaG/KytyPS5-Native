@@ -277,7 +277,7 @@ std::atomic<int>  g_layout_hdr {-1};     // the variant HLX's flags were sent fo
 // The PSSR context's output size the running helper was laid out for. Its own output image is smaller with Upscale to
 // 1800p / 1440p, so the packets are compared with this (Pssr::MadeFor), not with the helper's output region.
 std::atomic<uint32_t> g_pssr_layout_out_w {0}, g_pssr_layout_out_h {0};
-Pssr::PacketRoute             g_pssr {Picture::StampOutputWritten}; // the PSSR packets' way
+Pssr::PacketRoute             g_pssr {[](const auto& output) { Picture::LedgerOutputWritten(output), Picture::StampMade(output); }}; // the PSSR packets' way
 // The way to the game's last pass. g_handover and g_render_size: under g_mutex.
 Composite::RenderSizeFollower g_render_size;
 Composite::Handover           g_handover;
