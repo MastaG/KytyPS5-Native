@@ -248,10 +248,10 @@ bool FgHudlessWanted();
 bool FgHudlessShaderMatch(uint64_t shader);
 // (diagnostic, MAKO FG on PPSA38500's PSSR route) logs the first full-screen draws into a video-out buffer: shader hash and CB format.
 void FgPssrDisplayDraw(uint64_t shader, uint64_t target, uint32_t format);
-// At a dispatch on the graphics ring, with its descriptor table: the pass of a PSSR title that has the scene's projection (Pssr::ScenePass).
+// At a dispatch on the graphics ring, with its descriptor table: the pass of a PSSR title that has the scene's projection (Pssr::SceneProjection).
 void PssrObserveDispatch(uint64_t shader, uint64_t table);
 // At a full-screen draw (its pixel shader) or a dispatch of a TAA title: a pass that needs the game's TAA keeps it for a moment
-// (picture/adapters/composite/keepTaa.h).
+// (picture/adapters/taa/keepTaa.h).
 void NoteKeepTaaShader(uint64_t shader, bool dispatch);
 // The translator, at a draw into a display buffer on the graphics ring, with the pixel shader's address and user data:
 // when it is the profile's UI composite, the dispatch saving this frame's HUD-less scene into `ib` (it writes the

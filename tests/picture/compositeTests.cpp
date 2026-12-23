@@ -1,5 +1,4 @@
 #include "graphics/picture/adapters/composite/handover.h"
-#include "graphics/picture/adapters/composite/keepTaa.h"
 #include "graphics/picture/adapters/composite/lastPassDraw.h"
 #include "graphics/picture/adapters/composite/renderSize.h"
 #include "picture/check.h"
@@ -56,51 +55,6 @@ PICTURE_TEST(RenderSizeRefusedIsToldLate) {
 	CHECK(f.RefusedSize() == none);
 }
 
-// ---- The passes that need the game's TAA ----
-
-namespace {
-constexpr uint64_t kPlain = 0x1000, kBoth = 0x2000, kHdr = 0x3000, kLost = 0x4000;
-TitleProfile       KeepProfile() {
-	TitleProfile p;
-	p.taa_composite_table     = true;
-	p.taa_keep_taa_hashes     = {22};
-	p.taa_keep_taa_hashes_hdr = {33};
-	return p;
-}
-} // namespace
-
-PICTURE_TEST(KeepTaaHolds) {
-	const Shaders      shaders({{kPlain, 11}, {kBoth, 22}, {kHdr, 33}, {kLost, 0}});
-	const TitleProfile p = KeepProfile();
-	KeepTaa            k;
-	CHECK(!k.Holds(0) && !k.Holds(100));
-	k.Seen({.shader = kPlain, .now = 10}, p, true, false);
-	k.Seen({.shader = kHdr, .now = 10}, p, true, false); // (its pass counts in HDR alone)
-	k.Seen({.shader = kLost, .now = 10}, p, true, false);
-	k.Seen({.shader = 0, .now = 10}, p, true, false);
-	k.Seen({.shader = kBoth, .now = 10}, p, false, true); // only logged
-	CHECK(!k.Holds(10));
-	k.Seen({.shader = kBoth, .now = 10}, p, true, false);
-	CHECK(k.Holds(10) && k.Holds(10.11) && !k.Holds(10.13));
-	k.Seen({.shader = kHdr, .hdr = true, .now = 20}, p, true, false);
-	CHECK(k.Holds(20.1));
-	TitleProfile other        = p;
-	other.taa_composite_table = false;
-	k.Seen({.shader = kBoth, .now = 30}, other, true, false);
-	CHECK(!k.Holds(30));
-}
-
-PICTURE_TEST(KeepTaaHashesAShaderOnce) {
-	const Shaders      shaders({{kPlain, 11}, {kBoth, 22}});
-	const TitleProfile p = KeepProfile();
-	KeepTaa            k;
-	for (int i = 0; i < 5; i++) {
-		k.Seen({.shader = kPlain, .now = 1.0 + i}, p, true, false);
-		k.Seen({.shader = kBoth, .now = 1.0 + i}, p, true, false);
-	}
-	CHECK(Shaders::Asked() == 2);
-}
-
 // ---- The last pass ----
 
 PICTURE_TEST(LastPassShadersKnown) {
@@ -114,8 +68,13 @@ PICTURE_TEST(LastPassShadersKnown) {
 	CHECK(both.Of(0x2000, p) == LastPass::Hdr && both.Of(0x3000, p) == LastPass::None);
 	const int asked = Shaders::Asked();
 	CHECK(both.Of(0x3000, p) == LastPass::None && Shaders::Asked() == asked);
-	alignas(8) static uint32_t nowhere;
-	CHECK(both.Of(reinterpret_cast<uint64_t>(&nowhere) & 0xfff, p) == LastPass::None); // cannot be read: asked again
+	const uint64_t unmapped = 0x700000000000ull; // cannot be read: asked again
+	CHECK(both.Of(unmapped, p) == LastPass::None);
+	Shaders::All()[unmapped] = 22;
+	CHECK(both.Of(unmapped, p) == LastPass::Hdr);
+	const Shaders   lost({{0x4000, 0}}); // hashed as 0 for good, which is what a profile without that pass has, too
+	LastPassShaders none;
+	CHECK(none.Of(0x4000, {}) == LastPass::None);
 }
 
 namespace {

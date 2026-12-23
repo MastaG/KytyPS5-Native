@@ -13,7 +13,6 @@
 #include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/picture/upscale/wire.h"
 #include "graphics/picture/adapters/composite/handover.h"
-#include "graphics/picture/adapters/composite/keepTaa.h"
 #include "graphics/picture/adapters/composite/lastPassDraw.h"
 #include "graphics/picture/adapters/composite/renderSize.h"
 #include "graphics/picture/adapters/frameCommands.h"
@@ -22,6 +21,7 @@
 #include "graphics/picture/adapters/pssr/outputSlots.h"
 #include "graphics/picture/adapters/pssr/packetRoute.h"
 #include "graphics/picture/adapters/pssr/scenePass.h"
+#include "graphics/picture/adapters/taa/keepTaa.h"
 #include "graphics/picture/adapters/testCopies.h"
 #include "graphics/picture/adapters/writerChoice.h"
 #include "graphics/native_gpu/upscaler/temporalInputs.h"
@@ -370,7 +370,6 @@ Pssr::PacketRoute             g_pssr; // the PSSR packets' way
 // The way to the game's last pass. g_handover and g_render_size: under g_mutex.
 Composite::RenderSizeFollower g_render_size;
 Composite::Handover           g_handover;
-Composite::KeepTaa            g_keep_taa;
 Composite::LastPassShaders    g_last_pass_shaders;
 Composite::LastPassReader     g_last_pass_reader;
 std::atomic<uint32_t> g_layout_flags {0}; // the creation flags the running helper got (KYTY_PPSA38500_TEMPORAL's camera convention)
@@ -3671,23 +3670,25 @@ bool EarlyGuidesWanted() {
 	return v;
 }
 uint64_t                  g_deferred_taa_sequence = 0;
-// KYTY_UPSCALER_KEEP_TAA_HASHES=1 (off by default): the title's TAA stays while one of the passes runs that its profile lists for this.
-bool KeepTaaHashesWanted() {
-	static const bool v = [] {
-		const char* e = std::getenv("KYTY_UPSCALER_KEEP_TAA_HASHES");
-		return e != nullptr && e[0] == '1';
+// KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1: the game's TAA always runs, and the upscaler takes its result at the last pass, with no jitter.
+// KYTY_UPSCALER_KEEP_TAA_HASHES=1: only while a pass runs that the profile lists (keep_taa_shader_hashes). KYTY_UPSCALER_KEEP_TAA_LOG=1 logs
+// the passes there are. All for a last pass that reads a table.
+Taa::KeepTaa& KeepTaaHere() {
+	static auto& keep = *[] {
+		const auto on = [](const char* name) {
+			const char* v = std::getenv(name);
+			return Prof().taa_composite_table && v != nullptr && v[0] == '1';
+		};
+		return new Taa::KeepTaa({.always     = on("KYTY_UPSCALER_COMPOSITE_KEEP_TAA"),
+		                         .by_pass    = on("KYTY_UPSCALER_KEEP_TAA_HASHES"),
+		                         .passes     = Prof().taa_keep_taa_hashes,
+		                         .hdr_passes = Prof().taa_keep_taa_hashes_hdr,
+		                         .log        = on("KYTY_UPSCALER_KEEP_TAA_LOG")});
 	}();
-	return v;
+	return keep;
 }
-// Whether the title's TAA stays in the frame it is about to run in: always with KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1. What was decided for a
-// frame is g_handover's to say: a listed pass that runs after the TAA changes only the next frame.
-bool CompositeKeepsTaa() {
-	static const bool always = [] {
-		const char* e = std::getenv("KYTY_UPSCALER_COMPOSITE_KEEP_TAA");
-		return e != nullptr && e[0] == '1';
-	}();
-	return Prof().taa_composite_table && (always || (KeepTaaHashesWanted() && g_keep_taa.Holds(MonoSec())));
-}
+// Asked once a frame, at its TAA; what follows in the frame asks g_handover.
+bool CompositeKeepsTaa() { return KeepTaaHere().NextFrame(); }
 // Despeckle (NativeUpscaler::Despeckle; KYTY_HLX_DESPECKLE at start, the menu file's line or the env file's; the menu's
 // Despeckle row live). 0: the composite route copies the title's scene into the upscaler's colour input as it is (keeps
 // 1-pixel wires, foliage and highlights). 1 (default): the copy clamps each pixel to its 8 neighbours (despeckle4.s): the
@@ -3898,15 +3899,10 @@ bool FgHudlessWanted() {
 }
 
 void NoteKeepTaaShader(uint64_t shader, bool dispatch) {
-	static const bool log = [] { // KYTY_UPSCALER_KEEP_TAA_LOG=1: the shaders of all such passes in the log, to find those that need the TAA
-		const char* e = std::getenv("KYTY_UPSCALER_KEEP_TAA_LOG");
-		return e != nullptr && e[0] == '1';
-	}();
-	const bool act = KeepTaaHashesWanted();
-	if (!act && !log) return;
-	g_keep_taa.Seen({.shader = shader, .dispatch = dispatch, .hdr = CompositeHdr(), .hdr_seen = g_composite_seen.load(std::memory_order_relaxed) >= 0,
-	                 .taa_frame = g_taa_diag[0].load(std::memory_order_relaxed) + g_taa_diag[1].load(std::memory_order_relaxed), .now = MonoSec()},
-	                Prof(), act, log);
+	auto& keep = KeepTaaHere();
+	if (!keep.Watching()) return;
+	keep.Saw(shader, dispatch, {.hdr = CompositeHdr(), .hdr_from_pass = g_composite_seen.load(std::memory_order_relaxed) >= 0,
+	                            .taa_runs = g_taa_diag[0].load(std::memory_order_relaxed) + g_taa_diag[1].load(std::memory_order_relaxed)});
 }
 
 // The display-copy route: the title composites its own scene into the video-out buffer (an 8_8_8_8 surface, its
@@ -5534,7 +5530,7 @@ bool PssrTonemapBridgeWanted() {
 	return on;
 }
 // KYTY_PSSR_FG_LIVE_FOV (on unless it is set to something else than 1): FSR 3's frame generation gets the field of view of the scene, where
-// a pass of the game shows it (Pssr::ScenePass), instead of the profile's stand-in.
+// a pass of the game shows it (Pssr::SceneProjection), instead of the profile's stand-in.
 bool PssrLiveFovWanted() {
 	static const bool v = [] {
 		const char* e  = std::getenv("KYTY_PSSR_FG_LIVE_FOV");
@@ -5548,6 +5544,7 @@ bool PssrLiveFovWanted() {
 	return v && PssrFsr3Fg();
 }
 constexpr Pssr::ScenePass kPssrScenePass {.shader_hash = 0x9de67a7435960e6aull, .constants = 0xd0, .projection = 64}; // (PPSA38500 01.002.001)
+Pssr::SceneProjection     g_pssr_scene {kPssrScenePass};
 std::atomic<bool>         g_pssr_reverse_depth {true}; // of the last packet meant for the upscaler (FgDepthFlags)
 std::atomic<bool>         g_pssr_ready {false};        // the control buffer is there
 
@@ -5601,7 +5598,7 @@ Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, P
 
 void PssrObserveDispatch(uint64_t shader, uint64_t table) {
 	float projection[16] {};
-	if (PssrLiveFovWanted() && Pssr::ReadProjection(kPssrScenePass, shader, table, projection)) g_pssr.ProjectionSeen(projection);
+	if (PssrLiveFovWanted() && g_pssr_scene.Read(shader, table, projection)) g_pssr.ProjectionSeen(projection);
 }
 
 void PreparePssr() {

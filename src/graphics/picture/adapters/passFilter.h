@@ -4,14 +4,13 @@
 // TAA, a last pass, the draw of a UI. This says which. One too many costs time at every pass with that shader; one missing, and the part
 // that waits for it never sees its frame.
 #pragma once
-#include <array>
-#include <atomic>
 #include <cstdint>
-#include <mutex>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
+#include "graphics/picture/base/base.h"
 #include "graphics/picture/facts/titleProfile.h"
+#include "graphics/picture/gpu/shaderClasses.h"
 
 namespace Picture::Adapters {
 
@@ -52,11 +51,9 @@ public:
 private:
 	void Log(uint64_t shader, const PassRoles::Role& role);
 
-	const PassRoles                   roles_;
-	std::atomic<uint32_t>             generation_ {1}; // of the map: a thread's own copy of an entry is good for one
-	std::mutex                        mutex_;
-	std::unordered_map<uint64_t, Cut> shaders_; // emptied when it is full, since a game loads and unloads its code
-	unsigned                          told_ = 0;
+	const PassRoles         roles_;
+	Gpu::ShaderClasses<Cut> cuts_ {4096};
+	FirstFew                tell_ {32};
 };
 
 // The depth image that a draw writes, from its context registers (from 0x28000 on, by dword).

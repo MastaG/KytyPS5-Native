@@ -2,9 +2,7 @@
 // upscaler's picture instead.
 #pragma once
 #include <array>
-#include <atomic>
 #include <cstdint>
-#include <map>
 #include <mutex>
 #include <optional>
 
@@ -12,6 +10,7 @@
 #include "graphics/picture/facts/titleProfile.h"
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/gpu/image.h"
+#include "graphics/picture/gpu/shaderClasses.h"
 
 namespace Picture::Adapters::Composite {
 
@@ -24,9 +23,9 @@ public:
 	LastPass Of(uint64_t shader, const TitleProfile& profile); // None as well while the shader cannot be read
 
 private:
-	std::mutex                   mutex_;
-	std::map<uint64_t, LastPass> shaders_; // by address; emptied when it is full, since a game loads and unloads its code
-	FirstFew                     tell_full_ {1};
+	static constexpr size_t      kMaxShaders = 4096;
+	Gpu::ShaderClasses<LastPass> passes_ {kMaxShaders};
+	size_t                       met_ = 0; // under the lock of passes_
 };
 
 // What the draw reads. There are two kinds. One gets a table that holds the scene's descriptor and a pointer to its constants (`table`). The

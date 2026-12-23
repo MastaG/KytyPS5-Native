@@ -10,7 +10,6 @@
 
 namespace Picture::Adapters::Composite {
 namespace {
-constexpr size_t   kMaxShaders  = 4096;
 constexpr uint32_t kRootWords   = 24; // of the constants that a root points to; the scene's descriptor is at word 16
 constexpr uint32_t kSceneInRoot = 16;
 
@@ -37,17 +36,12 @@ bool ReadRoot(const uint32_t* ud, const TitleProfile& profile, DrawInputs* in) {
 } // namespace
 
 LastPass LastPassShaders::Of(uint64_t shader, const TitleProfile& profile) {
-	std::lock_guard lock(mutex_);
-	if (const auto it = shaders_.find(shader); it != shaders_.end()) return it->second;
-	const uint64_t hash = Gpu::CodeHash64(shader);
-	if (hash == 0) return LastPass::None;
-	if (shaders_.size() >= kMaxShaders) {
-		if (tell_full_()) LogJson("{\"event\":\"composite_shader_cache_cleared\",\"entries\":%zu,\"cap\":%zu}", shaders_.size(), kMaxShaders);
-		shaders_.clear();
-	}
-	const LastPass pass = hash == profile.taa_composite_hash ? LastPass::Sdr : hash == profile.taa_composite_hash_hdr ? LastPass::Hdr : LastPass::None;
-	shaders_.emplace(shader, pass);
-	return pass;
+	const auto pass = passes_.Of(shader, [&](uint64_t, uint64_t hash) {
+		if (++met_ == kMaxShaders + 1) LogJson("{\"event\":\"composite_shader_cache_cleared\",\"entries\":%zu,\"cap\":%zu}", kMaxShaders, kMaxShaders);
+		if (hash == 0) return LastPass::None; // (a profile without an HDR pass has a 0 there)
+		return hash == profile.taa_composite_hash ? LastPass::Sdr : hash == profile.taa_composite_hash_hdr ? LastPass::Hdr : LastPass::None;
+	});
+	return pass.value_or(LastPass::None);
 }
 
 bool LastPassReader::ReadTable(const uint32_t* ud, uint32_t have, const TitleProfile& profile, DrawInputs* in) const {

@@ -147,17 +147,30 @@ PICTURE_TEST(PssrFieldOfView) {
 	CHECK(r.FieldOfView(p, true) == 0); // another frame's jitter
 }
 
-PICTURE_TEST(PssrScenePass) {
-	const Shaders      shaders({{0x1000, 77}, {0x2000, 78}});
-	const ScenePass    pass {.shader_hash = 77, .constants = 8, .projection = 16};
-	alignas(16) float  constants[20] {0, 0, 0, 0, 1.5f, 2.5f};
+PICTURE_TEST(PssrSceneProjection) {
+	const Shaders        shaders({{0x1000, 77}, {0x2000, 78}});
+	alignas(16) float    constants[20] {0, 0, 0, 0, 1.5f, 2.5f};
 	alignas(16) uint64_t table[2] {0, reinterpret_cast<uint64_t>(constants)};
-	float              m[16] {};
-	const auto         at = reinterpret_cast<uint64_t>(table);
-	CHECK(!ReadProjection(pass, 0x2000, at, m) && !ReadProjection(pass, 0, at, m) && !ReadProjection({}, 0x1000, at, m) && !ReadProjection(pass, 0x1000, 0, m));
-	CHECK(ReadProjection(pass, 0x1000, at, m) && m[0] == 1.5f && m[1] == 2.5f);
+	const auto           at = reinterpret_cast<uint64_t>(table);
+	float                m[16] {};
+	SceneProjection      scene({.shader_hash = 77, .constants = 8, .projection = 16}), none({});
+	CHECK(!scene.Read(0x2000, at, m) && !scene.Read(0, at, m) && !none.Read(0x1000, at, m) && !scene.Read(0x1000, 0, m));
+	CHECK(scene.Read(0x1000, at, m) && m[0] == 1.5f && m[1] == 2.5f);
 	table[1] = 0;
-	CHECK(!ReadProjection(pass, 0x1000, at, m));
+	CHECK(!scene.Read(0x1000, at, m));
+}
+
+PICTURE_TEST(PssrSceneProjectionOfTwoTitles) { // each keeps its own answers
+	const Shaders        shaders({{0x1000, 77}, {0x2000, 78}});
+	alignas(16) float    constants[16] {1.5f};
+	alignas(16) uint64_t table[1] {reinterpret_cast<uint64_t>(constants)};
+	const auto           at = reinterpret_cast<uint64_t>(table);
+	float                m[16] {};
+	SceneProjection      one({.shader_hash = 77}), other({.shader_hash = 78});
+	for (int i = 0; i < 2; i++) {
+		CHECK(one.Read(0x1000, at, m) && !other.Read(0x1000, at, m) && !one.Read(0x2000, at, m) && other.Read(0x2000, at, m));
+	}
+	CHECK(Shaders::Asked() == 4); // once each
 }
 
 PICTURE_TEST(PssrOutputSlots) {
