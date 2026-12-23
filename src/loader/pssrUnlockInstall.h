@@ -168,8 +168,8 @@ inline bool Install(Program* p) {
 	if (t == nullptr) return refuse("no entry for this title and version: ", (id + " " + ver).c_str());
 	// The route's own conditions (what TryPssrHlx needs at the first packet; checked here so a refusal leaves the title
 	// on its base path, where the PSSR output is never left unwritten).
-	// (the upscalers served through the native boundary: HLX FSR 4, HLX DLSS, FSR 3.1.4 (Kyty); nativeUpscaler.cpp
-	// UpscalerFromKey. With the game's own upscaler nothing would take the PSSR inputs.)
+	// (the upscalers served through the native boundary: HLX FSR 4, HLX DLSS, FSR 3.1.4 (Kyty); picture/control/optionValues.h
+	// UpscalerOfKey. With the game's own upscaler nothing would take the PSSR inputs.)
 	const char* up = std::getenv("KYTY_UPSCALER");
 	if (up == nullptr || (std::strcmp(up, "hlx_fsr4") != 0 && std::strcmp(up, "hlx_dlss_e") != 0 &&
 	                      std::strcmp(up, "hlx_fsr4_full") != 0 && std::strcmp(up, "fsr3") != 0)) {
@@ -180,7 +180,7 @@ inline bool Install(Program* p) {
 	}
 	// Frame generation: off, FSR 3 (fsr3, fsr3_dynamic, auto), or MAKO FG with Kyty's runtime (KYTY_MAKO_FG_RUNTIME=kyty, or unset
 	// without KYTY_MAKO_FG_HOST: makoSwitches.h LocalSelected), whose guides and HUD-less frame this route provides
-	// (nativeUpscaler.cpp PssrFrameGen). MAKO's own program is not ported to it.
+	// (picture/run/pssrRoute.cpp PssrFrameGen). MAKO's own program is not ported to it.
 	const bool mako_kyty = Libs::Graphics::MakoVariant::FromEnv() != Libs::Graphics::MakoVariant::Kind::Program; // (makoVariant.h)
 	if (const char* fg = std::getenv("KYTY_FRAMEGEN"); fg != nullptr && *fg != '\0' && std::strcmp(fg, "off") != 0 &&
 	                                                   std::strcmp(fg, "fsr3") != 0 && std::strcmp(fg, "fsr3_dynamic") != 0 &&
@@ -188,7 +188,7 @@ inline bool Install(Program* p) {
 		return refuse("frame generation is on and neither FSR 3 nor MAKO FG in Kyty's runtime (the ones ported to this route): ", fg,
 		              "it does not work with the Original MAKO FG program");
 	}
-	// (1800 / 1440 / 2160: the size HLX makes, stretched into the title's output, nativeUpscaler.cpp InitDevice; 1080 is
+	// (1800 / 1440 / 2160: the size HLX makes, stretched into the title's output, picture/run/upscaler.cpp InitDevice; 1080 is
 	// the game's own upscaler told of a 1080p screen, which leaves nothing for the route)
 	if (const char* o = std::getenv("KYTY_UPSCALE_OUTPUT");
 	    o != nullptr && *o != '\0' && std::strcmp(o, "1800") != 0 && std::strcmp(o, "1440") != 0 && std::strcmp(o, "2160") != 0) {

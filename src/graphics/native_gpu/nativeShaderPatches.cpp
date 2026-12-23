@@ -85,7 +85,7 @@ void ArenaInit(GemBacking* gem) {
 // copy is enough: copies are shared only by originals with the same code.
 std::mutex                             g_original_mutex;
 std::unordered_map<uint64_t, uint64_t> g_original_hash;
-// FNV-1a 64 over the first 64 dwords at `code` (nativeUpscaler.cpp CodeHash64, nativePassCapture.cpp CodeHash): from
+// FNV-1a 64 over the first 64 dwords at `code` (picture/gpu/guestRead.h CodeHash64, nativePassCapture.cpp CodeHash): from
 // the copy already made of the shader where it is that long, else read past its end as those do; 0 when unreadable.
 uint64_t OriginalHash(uint64_t code, const std::vector<uint32_t>& original) {
 	uint32_t w[64] {};

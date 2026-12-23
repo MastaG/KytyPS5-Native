@@ -19,8 +19,8 @@
 namespace {
 namespace fs = std::filesystem;
 
-constexpr const char* kLayers[] = {"base", "gpu", "memory", "facts", "ledger", "upscale", "framegen", "adapters", "titles", "control"};
-constexpr int         kLevel[]  = {0, 1, 1, 1, 2, 3, 3, 4, 5, 6};
+constexpr const char* kLayers[] = {"base", "gpu", "memory", "facts", "ledger", "upscale", "framegen", "adapters", "titles", "control", "run"};
+constexpr int         kLevel[]  = {0, 1, 1, 1, 2, 3, 3, 4, 5, 6, 7};
 constexpr int         kFileLines = 800, kFunctionLines = 120;
 // Written from beta/image-options.json by a script: its title ids are that file's data.
 constexpr const char* kGeneratedCatalog = "graphics/picture/control/imageOptionsCatalog.h";
@@ -71,7 +71,7 @@ void Scan(const fs::path& file, const std::string& name, bool ours, Found& found
 		const std::string  c = Code(l);
 		std::smatch        m;
 		if (ours && std::regex_search(l, m, kInclude) && LayerOf(m[1]) > layer) found["include " + name]++;
-		if (layer < 6 && c.find("getenv(") != std::string::npos) found["getenv " + name]++;
+		if (layer != 6 && c.find("getenv(") != std::string::npos) found["getenv " + name]++;
 		if (name != kGeneratedCatalog && std::regex_search(l.substr(0, l.find("//")), kTitle)) found["title " + name]++; // (strings count, comments do not)
 		if (!c.empty() && c[0] != ' ' && c[0] != '\t' && c[0] != '}' && c[0] != '#' && c.back() == '{' && c.find('(') != std::string::npos &&
 		    !c.starts_with("namespace")) {
@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
 	scan_dir("graphics/picture", true);
 	// What has yet to move there.
 	scan_dir("graphics/native_gpu/upscaler", false);
-	for (const char* f: {"graphics/native_gpu/nativeUpscaler.cpp", "graphics/presentation/window/frameGen.cpp"}) {
+	for (const char* f: {"graphics/presentation/window/frameGen.cpp"}) {
 		if (fs::exists(src / f)) Scan(src / f, f, false, found);
 	}
 	if (argc > 1 && std::string(argv[1]) == "--list") { // (the list as it would be now)

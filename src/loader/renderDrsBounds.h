@@ -58,7 +58,7 @@ inline Bounds BoundsAtOutput(Bounds b, double game_min, double game_max, int out
 
 // A title whose TAA step can upscale (Unreal Engine 4's r.TemporalAA.Upsampling; kTitles' upsample_obj, PPSA10112):
 // with `on` the cvar is held at 1, so the TAA pass writes at the output size and a Kyty upscaler that replaces it does
-// too; without, the game's own value is put back. Called every half second by the upscaler (nativeUpscaler.cpp
+// too; without, the game's own value is put back. Called every half second by the upscaler (picture/run/status.cpp
 // FallbackTick) for a profile that names the upsampling shader. KYTY_RENDER_DRS_UPSAMPLING=0: never written.
 // While it is on, the Upscale to row's height (KYTY_UPSCALE_OUTPUT 1800 / 1440, read at the start) is the size that
 // step writes at: r.SecondaryScreenPercentage.GameViewport (kTitles' secondary_obj) is held at 100 * height / 2160,

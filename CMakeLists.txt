@@ -259,6 +259,9 @@ file(GLOB kyty_emulator_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/loader/*.cpp"
 	"${KYTY_SOURCE_DIR}/loader/*.h"
 )
+# What nativeUpscaler.h offers is in graphics/picture/run/ with the upscaler, in nativeUpscalerOff.cpp for a build without it. This list is one without
+# (the tests that link the whole emulator use it as it is); kyty_emulator changes the one for the other, see KYTY_NATIVE_UPSCALER.
+list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/picture/run/[^/]*\\.cpp$")
 
 find_program(KYTY_GLSLANG_VALIDATOR NAMES glslangValidator glslang REQUIRED)
 set(gpu_tiler_shader_dir "${KYTY_SOURCE_DIR}/graphics/host_gpu/shaders")
@@ -1183,13 +1186,20 @@ endif()
 
 include("${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeGpu.cmake")
 
-add_executable(kyty_emulator "${KYTY_SOURCE_DIR}/main.cpp" "${KYTY_SOURCE_DIR}/buildTime.cpp" ${kyty_emulator_src})
+# BC-250 fork: the native HLX upscaler, FSR 3.1 upscaling and FSR 3 frame generation (graphics/picture/run,
+# graphics/picture/upscale/fsr31, graphics/picture/framegen/fsr3, AMD FidelityFX SDK in 3rdparty/fidelityfx). OFF: the plain emulator.
+option(KYTY_NATIVE_UPSCALER "Build the BC-250 native upscaler and FSR 3 frame generation" OFF)
+set(kyty_executable_src ${kyty_emulator_src})
+if(KYTY_NATIVE_UPSCALER AND LINUX)
+	list(REMOVE_ITEM kyty_executable_src "${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscalerOff.cpp")
+	file(GLOB kyty_picture_run_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/picture/run/*.cpp")
+	list(APPEND kyty_executable_src ${kyty_picture_run_src})
+endif()
+
+add_executable(kyty_emulator "${KYTY_SOURCE_DIR}/main.cpp" "${KYTY_SOURCE_DIR}/buildTime.cpp" ${kyty_executable_src})
 add_dependencies(kyty_emulator KytyBuildTime)
 configure_macos_guest_address_space(kyty_emulator)
 
-# BC-250 fork: the native HLX upscaler, FSR 3.1 upscaling and FSR 3 frame generation (graphics/native_gpu/nativeUpscaler.cpp,
-# graphics/picture/upscale/fsr31, graphics/picture/framegen/fsr3, AMD FidelityFX SDK in 3rdparty/fidelityfx). OFF: the plain emulator.
-option(KYTY_NATIVE_UPSCALER "Build the BC-250 native upscaler and FSR 3 frame generation" OFF)
 if(KYTY_NATIVE_UPSCALER AND LINUX)
 	add_subdirectory("${KYTY_THIRD_PARTY_DIR}/fidelityfx" "${CMAKE_CURRENT_BINARY_DIR}/3rdparty/fidelityfx")
 	target_compile_definitions(kyty_emulator PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)

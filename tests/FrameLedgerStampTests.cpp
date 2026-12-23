@@ -186,7 +186,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t*, uint32_t, boo
 UpscaleCalls UpscaleCallsBy() { return g_by_packet ? UpscaleCalls::ByPacket : UpscaleCalls::ByShader; }
 bool TakeBoundary(uint64_t, uint64_t shader, bool, Boundary* out) {
 	if (shader != kTaa) return false;
-	Picture::StampMade(g_up.picture.data(), g_up.w, g_up.h); // (as nativeUpscaler.cpp: whatever comes of it)
+	Picture::StampMade(g_up.picture.data(), g_up.w, g_up.h); // (as picture/run/frames.cpp: whatever comes of it)
 	if (g_up.hit) *out = g_up.boundary;
 	return g_up.hit;
 }
