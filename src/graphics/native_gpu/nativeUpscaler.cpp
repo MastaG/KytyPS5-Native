@@ -86,13 +86,11 @@ using Picture::MonoSec;
 using Picture::Gpu::At;
 using Picture::Gpu::CodeHash64;
 using Picture::Gpu::Read;
-using Picture::Gpu::ReadBlock;
-using Picture::Gpu::ReadCacheScope;
 using Picture::Gpu::ReadPath;
 using Picture::Gpu::ResolvePath;
 using Picture::Gpu::TryRead;
-using Picture::Gpu::t_blocking_reads;
-using Picture::Gpu::t_no_retry;
+using ReadCacheScope = Picture::Gpu::Prefetch;
+using ReadBlock      = Picture::Gpu::Prefetch::Block;
 namespace Prospero = Libs::Graphics::Prospero;
 namespace Memory   = Picture::Memory;
 bool CalibratedHlxFlags(uint32_t* flags); // (taa_static_v1 calibration; defined with it)
@@ -117,7 +115,7 @@ bool GuestCopy(uint64_t va, void* dst, size_t n) {
 Picture::Gpu::GuestBacking::Try GuestTryCopy(uint64_t va, void* dst, size_t n) {
 	using Try = Picture::Gpu::GuestBacking::Try;
 	auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-	return gem == nullptr ? Try::None : gem->TryReadGuest(va, dst, n) == n ? Try::Copied : Try::NotNow;
+	return gem == nullptr ? Try::NoBacking : gem->TryReadGuest(va, dst, n) == n ? Try::Copied : Try::NotNow;
 }
 bool                        GuestProcMemWhenBusy(); // (KYTY_UPSCALER_PROCMEM; defined with the title profile)
 [[maybe_unused]] const bool g_guest_backing_set =
@@ -2390,12 +2388,8 @@ bool CalibratedHlxFlags(uint32_t* flags) {
 void CalSnapshot(uint64_t id, const uint32_t* ud, uint32_t have, uint32_t rw, uint32_t rh) {
 	const TitleProfile&             P = Prof();
 	// On the translator: one lock attempt per read, as before (its size-halving retries would each wait 1.5 ms: the open-world title
-	// 11-27 went to 51 ms per frame). The snapshot thread (t_blocking_reads) waits for the lock instead.
-	struct NoRetry {
-		bool prev = t_no_retry;
-		NoRetry() { t_no_retry = !t_blocking_reads; }
-		~NoRetry() { t_no_retry = prev; }
-	} no_retry;
+	// 11-27 went to 51 ms per frame). The snapshot thread (BlockingReads) waits for the lock instead.
+	const Picture::Gpu::SingleAttempt once;
 	std::vector<std::vector<float>> blocks;
 	// Fixed-size blocks; what cannot be read stays zero (a table ending before 1 KiB, a buffer smaller than 256 bytes):
 	// zeros never pass as jitter or exposure. A frame where nothing could be read is skipped.
@@ -2439,7 +2433,7 @@ void CalSnapshot(uint64_t id, const uint32_t* ud, uint32_t have, uint32_t rw, ui
 	g_cal_rh        = rh;
 	while (g_cal_snaps.size() > 96) g_cal_snaps.erase(g_cal_snaps.begin());
 }
-// The snapshot thread: CalSnapshot with reads that wait for GemBacking's lock (t_blocking_reads), so a busy lock does not
+// The snapshot thread: CalSnapshot with reads that wait for GemBacking's lock (BlockingReads), so a busy lock does not
 // lose the frame's constants (the open-world title 11-27: 40 % of the translator's snapshots failed). The user data are copied.
 void CalSnapshotAsync(uint64_t id, const uint32_t* ud, uint32_t have, uint32_t rw, uint32_t rh) {
 	struct Job {
@@ -2453,7 +2447,7 @@ void CalSnapshotAsync(uint64_t id, const uint32_t* ud, uint32_t have, uint32_t r
 	static std::once_flag          start;
 	std::call_once(start, [] {
 		std::thread([] {
-			t_blocking_reads = true;
+			const Picture::Gpu::BlockingReads waits;
 			for (;;) {
 				Job j;
 				{
