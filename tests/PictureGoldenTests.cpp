@@ -816,6 +816,31 @@ void CompositeRefused() {
 	Inside::HelperMotionLines(1440);
 	Step(FrameName(67, "composite: it does not take frame 66's"), [&] { g.draw.Draw(67); });
 }
+// A frame whose last pass does not come, and the next one's TAA is not read, or is not what the profile says: it runs as always.
+void CompositeTaaRefused() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "upscaled");
+	const auto alone = [&](uint64_t n) {
+		NextFrame();
+		Step(FrameName(n, "TAA, its last pass does not come"), [&] { g.taa.Dispatch(n); });
+	};
+	const auto depth = g.taa.depth, output = g.taa.output;
+	alone(62);
+	g.taa.depth = Tex(2560, 1440, kR16f, kDepthVa, kDepthTile);
+	g.Play(63, "a depth image the profile does not know: nothing of frame 62 is left");
+	g.taa.depth = depth;
+	alone(64);
+	g.taa.output = Tex(3840, 2160, static_cast<uint32_t>(output.Format()), kOutputVa);
+	g.Play(65, "an output the exact inputs do not allow: nothing of frame 64 is left");
+	g.taa.output = output;
+	alone(66);
+	Advance(600);
+	g.taa.readable = false;
+	g.Play(67, "tables that cannot be read, and no recent ones: nothing of frame 66 is left");
+	g.taa.readable = true;
+	g.Play(68, "itself again");
+}
 // A title with two last passes: the start waits until one of them was drawn, since the helper is told of its colours.
 void CompositeNotDrawnYet() {
 	CompositeGame  g;
@@ -1439,6 +1464,7 @@ const std::vector<Case>& Cases() {
 		     CompositeOneFrame},
 		    {"composite_raw_scene", "no filter", table, With(planned, With(fsr3, {"KYTY_HLX_DESPECKLE=0"})), CompositeOneFrame},
 		    {"composite_refused", "scenes that are not what the profile says", table, With(planned, fsr3), CompositeRefused},
+		    {"composite_taa_refused", "a last pass that does not come, then a TAA that is not taken", table, With(planned, fsr3), CompositeTaaRefused},
 		    {"composite_follows", "another render size while the game runs", table, With(planned, fsr3), CompositeFollows},
 		    {"composite_other_size", "a render size the route never takes", table, With(planned, fsr3), CompositeOtherSize},
 		    {"composite_old_profile", "a profile from an older Kyty: no mask, no camera, looser checks", table,

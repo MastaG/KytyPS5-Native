@@ -58,7 +58,7 @@ public:
 	struct Captured {
 		std::optional<CapturedFrame> frame; // all but its id
 		std::string                  refused; // why there is none
-		bool                         bad_jitter = false; // that is why
+		Size                         render;  // what the run works at, taken or not; 0 x 0: its colour image could not be read
 	};
 	Captured Capture(const Run&, const Route&);
 	void     Taken(const Run&, const CapturedFrame&); // the frame has its id and goes on

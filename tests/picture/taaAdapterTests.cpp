@@ -193,7 +193,7 @@ PICTURE_TEST(TaaFrameByPaths) {
 	const float exposure = 2.5f;
 	std::memcpy(&w.memory.more[1], &exposure, 4);
 	const auto c = w.Frame();
-	CHECK(c.frame && c.refused.empty() && !c.bad_jitter);
+	CHECK(c.frame && c.refused.empty() && c.render == kRender);
 	const auto& s = *c.frame;
 	CHECK(s.stage == 4 && s.packet == 0x77 && s.shader == w.shader && s.source_id == 1 && !s.keep_taa && !s.live_camera);
 	CHECK(s.res[kColor].t.Base40() == 0x1000000 && s.res[kDepth].t.Base40() == 0x2000000 && s.res[kMotion].t.Base40() == 0x3000000 &&
@@ -214,6 +214,9 @@ PICTURE_TEST(TaaSizesOfTheConstants) {
 	CHECK(size(w) == kRender); // 0 x 0 is none
 	w.memory.Constant(16, 1920.0f, 1079.6f);
 	w.memory.Constant(24, 3200.0f, 1800.0f);
+	w.facts.taa->images.formats[2] = 13; // (told of a frame that is refused, too)
+	CHECK(!w.Frame().frame && w.Frame().render == (Size {1920, 1080}));
+	w.facts.taa->images.formats[2] = 0;
 	CHECK((size(w) == Size {1920, 1080}) && (w.Frame().frame->n.output == Size {3200, 1800}) && w.Frame().frame->n.motion_scale[0] == -1920.0f);
 	w.memory.Constant(16, 2561.0f, 1080.0f); // larger than the image
 	CHECK(size(w) == kRender);
@@ -235,17 +238,17 @@ PICTURE_TEST(TaaFrameRefused) {
 	World w(PathFacts());
 	w.memory.Constant(0, 1.0f, 0.0f); // a whole image to the side
 	const auto wild = w.Frame();
-	CHECK(!wild.frame && wild.bad_jitter && wild.refused == "the jitter read is 2560, 0 pixels, more than 2" && !w.taa->JitterRefused());
+	CHECK(!wild.frame && wild.render == kRender && wild.refused == "the jitter read is 2560, 0 pixels, more than 2" && !w.taa->JitterRefused());
 	w.memory.Constant(0, 0.0f, 0.0f);
 
 	w.facts.taa->images.formats[1] = 13;
 	const auto format     = w.Frame();
-	CHECK(!format.frame && !format.bad_jitter && format.refused == "TAA r_input_depth format 22, profile says 13");
+	CHECK(!format.frame && format.render == kRender && format.refused == "TAA r_input_depth format 22, profile says 13");
 	w.facts.taa->images.formats[1] = 22;
 	CHECK(w.Frame().frame);
 
 	const auto unread = w.Unread();
-	CHECK(!unread.frame && unread.refused == "TAA r_input_color_jittered could not be read" && !unread.bad_jitter);
+	CHECK(!unread.frame && unread.refused == "TAA r_input_color_jittered could not be read" && unread.render == Size {});
 
 	w.facts.taa->rebuilt_motion.emplace().view = {4, {0}};
 	CHECK(w.Frame().refused == "TAA motion reconstruction: the view constant buffer could not be read");

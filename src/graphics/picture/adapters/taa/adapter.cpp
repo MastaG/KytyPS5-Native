@@ -218,7 +218,6 @@ bool Adapter::ReadNumbers(const Run& run, const Route& route, const Calibration:
 	const Size color = SizeOf(s->res[kColor].t);
 	diagnostics_.Sizes(run, color);
 	auto& n  = s->n;
-	n.render = ReadSize(taa_.numbers, run.ud, taa_.numbers.render_size, color);
 	n.output = ReadSize(taa_.numbers, run.ud, taa_.numbers.output_size, SizeOf(s->res[kOutput].t));
 	FillTiming(s);
 	n.motion_scale[0] = taa_.numbers.motion_sign * static_cast<float>(n.render.w);
@@ -294,7 +293,10 @@ Adapter::Captured Adapter::Capture(const Run& run, const Route& route) {
 	s.keep_taa    = run.ud.Read(taa_.keep_flag, &keep, sizeof(keep)) && keep != 0;
 	if (!run.history.IsNull()) s.raster_history = {.t = run.history, .present = true};
 
-	if (!ReadImages(run, &s, &out.refused)) return out;
+	const bool  read  = ReadImages(run, &s, &out.refused);
+	const auto& color = s.res[kColor];
+	if (color.present) out.render = s.n.render = ReadSize(taa_.numbers, run.ud, taa_.numbers.render_size, SizeOf(color.t));
+	if (!read) return out;
 	if (taa_.converter && !TakeConverted(&s)) {
 		out.refused = "the pass that converts the TAA's result has not run yet";
 		return out;
@@ -309,8 +311,7 @@ Adapter::Captured Adapter::Capture(const Run& run, const Route& route) {
 		return out;
 	}
 	if (auto why = jitter_guard_.Refuses({s.n.jitter[0], s.n.jitter[1]})) {
-		out.refused    = std::move(*why);
-		out.bad_jitter = true;
+		out.refused = std::move(*why);
 		return out;
 	}
 	if (route.exact != nullptr && !IsExact(run, *route.exact, found, s)) {

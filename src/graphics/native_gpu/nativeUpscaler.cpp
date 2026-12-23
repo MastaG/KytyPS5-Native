@@ -1809,6 +1809,13 @@ void HandOverConverted(const Taa::Pass& pass, const Resource& image) {
 	s->shader = pass.shader;
 	QueueForBoundary(std::move(s));
 }
+// The scene's TAA runs again: what it left for a last pass that never came is another frame's, whatever becomes of this run. Only HandOver gives
+// the last pass something new. The same shader can also run for another image, which has another size and ends nothing. A run whose size
+// cannot be read counts as the scene's: at worst one frame shows the scene as the game has it, where another frame's motion would smear it.
+void EndHandover(Picture::Size render) {
+	std::lock_guard lock(g_mutex);
+	if (render == Picture::Size {} || render == Titles::LevelSize(g_choices.Now().level)) g_handover.Disarm();
+}
 bool JitterRefused() { return TheTaa().JitterRefused(); }
 } // namespace
 
@@ -1833,10 +1840,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 	if (!run) return;
 	FirstTaaRun();
 	auto captured = TheTaa().Capture(*run, TaaRoute());
-	if (captured.bad_jitter) {
-		std::lock_guard lock(g_mutex);
-		g_handover.Disarm(); // (every pass of this frame reads this jitter: an earlier frame must not lend it its inputs)
-	}
+	EndHandover(captured.render);
 	if (!captured.refused.empty()) NoteFailure(false, std::move(captured.refused));
 	if (captured.frame) HandOverTaa(*run, std::move(*captured.frame));
 }
@@ -2116,11 +2120,7 @@ bool HandOver(const Snapshot& s, bool compute_ring, Boundary* out) {
 	f.fits                    = f.takes && (!strict || (!compute_ring && g_switches.taa.early_guides && Composite::ExactCopies(s, g_layout.region)));
 	f.game_resolves           = f.fits && (CompositeKeepsTaa() || s.keep_taa);
 	const WriterChoice choice = ChooseWriter(f);
-	if (choice.writer != Writer::LaterPass) {
-		// The scene's TAA runs as always, so the last pass must not take what an earlier one has left. (At another size it may be another image's.)
-		if (s.n.render == Titles::LevelSize(g_choices.Now().level)) g_handover.Disarm();
-		return false;
-	}
+	if (choice.writer != Writer::LaterPass) return false;
 	const FrameTables at {g_control, static_cast<uint32_t>(s.id % kSlots), compute_ring};
 	g_handover.Arm(s.id, EarlyCopies(s, at, out), !choice.drop_pass);
 	const uint32_t rank = g_switches.taa.glint_rank; // (before the game's bloom spreads single bright pixels)
