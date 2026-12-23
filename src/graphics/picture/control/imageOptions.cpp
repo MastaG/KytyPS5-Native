@@ -4,6 +4,7 @@
 #include "graphics/picture/control/optionCosts.h"
 
 #include <algorithm>
+#include <string_view>
 #include <utility>
 
 // One function a row, called by Resolve at the end. A rule that repeats one of the engine's names the place it repeats.
@@ -31,6 +32,10 @@ Ask AskOf(const TitleCaps& caps, const ImageSettings& want, const DisplayState& 
 	return {caps, want, disp, mem, kyty, pssr_only, pssr, pssr && caps.pssr_path && kyty};
 }
 
+bool MakoChosen(const Ask& a) {
+	return a.want.framegen == FrameGen::Mako || a.want.framegen == FrameGen::MakoDynamic;
+}
+
 std::string Needs(RowKey row, const char* value) {
 	return std::string("needs:") + RowName(row) + "=" + value;
 }
@@ -47,9 +52,17 @@ RowPlan& SetRow(Plan& p, RowKey k, bool visible, When when, int selected = -1) {
 	for (auto& o: r.options) o.when = when;
 	return r;
 }
-// The option with this menu-file value. (at: a value that has left the catalog stops the tests here, instead of dropping its rule.)
-OptionState& Option(Plan& p, RowKey k, const std::string& value) {
-	return p.Row(k).options.at(static_cast<size_t>(OptionIndex(k, value)));
+// An option a rule names, by its menu-file value. One that has left the catalog does not compile, instead of dropping the rule.
+struct Named {
+	RowKey row;
+	size_t index = 0;
+	consteval Named(RowKey k, std::string_view value): row(k) {
+		const auto& options = Catalog::kRows[static_cast<size_t>(k)];
+		while (value != options.options[index].value) index++; // (past the last one: not a constant expression)
+	}
+};
+OptionState& Option(Plan& p, Named o) {
+	return p.Row(o.row).options[o.index];
 }
 void Off(OptionState& o, std::string reason) {
 	if (!o.ok) return; // the first reason found is the one shown
@@ -121,10 +134,11 @@ void RenderRows(const Ask& a, Plan& p) {
 	const int      sel  = kind == RR::Kind::Scale ? 1 : kind == RR::Kind::Fixed ? 2 : 0;
 	auto&          r    = SetRow(p, RowKey::Render, shown, when, sel);
 	if (caps.backend_unavailable) r.reason = "other_version";
-	if (caps.backend == Backend::Tier || presets) Off(Option(p, RowKey::Render, "scale"), "no_hook"); // (Fixed only)
+	if (caps.backend == Backend::Tier || presets) Off(Option(p, {RowKey::Render, "scale"}), "no_hook"); // (Fixed only)
 	// The level table is the 4K output's: at another output the game's own choice stays (nativeUpscaler.cpp ApplyLevel).
 	if (caps.backend == Backend::Table && caps.output_h != 2160) {
-		for (const char* v: {"scale", "fixed"}) Off(Option(p, RowKey::Render, v), Needs(RowKey::Output, "game"));
+		Off(Option(p, {RowKey::Render, "scale"}), Needs(RowKey::Output, "game"));
+		Off(Option(p, {RowKey::Render, "fixed"}), Needs(RowKey::Output, "game"));
 	}
 	SetRow(p, RowKey::RenderValue, shown && !caps.backend_unavailable && sel != 0, when);
 	SetRow(p, RowKey::Lowest, shown && !caps.backend_unavailable && caps.backend == Backend::Bounds, when);
@@ -157,11 +171,11 @@ void UpscalerRow(const Ask& a, Plan& p) {
 void SourceRow(const Ask& a, Plan& p) {
 	const auto& s = a.want;
 	SetRow(p, RowKey::Source, a.caps.pssr_path, When::NextStart, a.pssr && a.kyty ? 1 : 0);
-	if (a.pssr_only && a.kyty) Off(Option(p, RowKey::Source, "standard"), "no_hook");
-	auto& o = Option(p, RowKey::Source, "pssr");
+	if (a.pssr_only && a.kyty) Off(Option(p, {RowKey::Source, "standard"}), "no_hook");
+	auto& o = Option(p, {RowKey::Source, "pssr"});
 	// Of frame generation only MAKO FG's own program is in the way (pssrUnlockInstall.h). Its other variants need a profile: without one
 	// frame generation has to be off.
-	if ((s.framegen == FrameGen::Mako || s.framegen == FrameGen::MakoDynamic) && !s.mako_kyty) {
+	if (MakoChosen(a) && !s.mako_kyty) {
 		Off(o, a.pssr_only ? Needs(RowKey::FrameGen, "off") : "not_with_mako_program");
 	}
 	if (s.output == 1080) Off(o, Needs(RowKey::Output, "game"));
@@ -177,10 +191,10 @@ void FrameGenRow(const Ask& a, Plan& p) {
 	const bool  guides = caps.profile && caps.fg_guides;
 	const bool  shown  = guides || caps.mako_package || s.framegen != FrameGen::Off;
 	auto&       r      = SetRow(p, RowKey::FrameGen, shown, When::Apply, static_cast<int>(s.framegen));
-	auto&       fsr3   = Option(p, RowKey::FrameGen, "fsr3");
-	auto&       fsr3_d = Option(p, RowKey::FrameGen, "fsr3_dynamic");
-	auto&       mako   = Option(p, RowKey::FrameGen, "mako");
-	auto&       mako_d = Option(p, RowKey::FrameGen, "mako_dynamic");
+	auto&       fsr3   = Option(p, {RowKey::FrameGen, "fsr3"});
+	auto&       fsr3_d = Option(p, {RowKey::FrameGen, "fsr3_dynamic"});
+	auto&       mako   = Option(p, {RowKey::FrameGen, "mako"});
+	auto&       mako_d = Option(p, {RowKey::FrameGen, "mako_dynamic"});
 	// MAKO FG's own program shares a semaphore that the device asks for at start only.
 	mako.when = mako_d.when = caps.mako_at_start || caps.mako_live ? When::Apply : When::NextStart;
 
@@ -208,15 +222,15 @@ void OutputRow(const Ask& a, Plan& p) {
 	const int   asked    = OptionIndex(RowKey::Output, s.output == 0 ? "" : std::to_string(s.output));
 	const bool  any_size = !caps.outputs_kyty.empty() || !caps.outputs_game.empty();
 	auto&       r        = SetRow(p, RowKey::Output, false, caps.output_live ? When::Live : When::NextStart, asked >= 0 ? asked : titles);
-	for (const int h: {1800, 1440}) {
-		auto& o = Option(p, RowKey::Output, std::to_string(h));
+	for (const auto& [h, name]: {std::pair {1800, Named {RowKey::Output, "1800"}}, std::pair {1440, Named {RowKey::Output, "1440"}}}) {
+		auto& o = Option(p, name);
 		if (!has(caps.outputs_kyty, h)) Off(o, "no_hook");
 		// HLX keeps 4K for an output below the render size (nativeUpscaler.cpp TargetHeight).
 		if (a.kyty && s.render_h > h && !caps.output_caps_render) Off(o, "below_render");
 		if (!a.kyty) Off(o, NotWith(RowKey::Upscaler, "game"));
 		if (a.kyty) SetMiB(a, o, AddedMiB(a, s.upscaler, h, s.framegen, s.source));
 	}
-	auto& o1080 = Option(p, RowKey::Output, "1080");
+	auto& o1080 = Option(p, {RowKey::Output, "1080"});
 	if (a.kyty) Off(o1080, Needs(RowKey::Upscaler, "game"));
 	if (!has(caps.outputs_game, 1080)) Off(o1080, any_size ? "untested" : "no_hook");
 	r.visible = any_size || s.output != 0;
@@ -224,9 +238,6 @@ void OutputRow(const Ask& a, Plan& p) {
 
 bool SetByEnv(const Ask& a, RowKey k) {
 	return (a.want.env_set & (1u << static_cast<unsigned>(k))) != 0;
-}
-bool MakoChosen(const Ask& a) {
-	return a.want.framegen == FrameGen::Mako || a.want.framegen == FrameGen::MakoDynamic;
 }
 
 // The rows whose options are all open whenever the row shows.
@@ -256,9 +267,10 @@ void MakoVariantRow(const Ask& a, Plan& p) {
 	const auto& caps = a.caps;
 	SetRow(p, RowKey::MakoVariant, MakoChosen(a), When::Apply, !a.want.mako_kyty ? 2 : a.want.mako_flow ? 0 : 1);
 	if (!(caps.profile && caps.fg_guides)) { // (with either, depth decides which surface is in front)
-		for (const char* v: {"flow", "game"}) Off(Option(p, RowKey::MakoVariant, v), "no_hook");
+		Off(Option(p, {RowKey::MakoVariant, "flow"}), "no_hook");
+		Off(Option(p, {RowKey::MakoVariant, "game"}), "no_hook");
 	}
-	auto& program = Option(p, RowKey::MakoVariant, "program");
+	auto& program = Option(p, {RowKey::MakoVariant, "program"});
 	program.when  = caps.mako_at_start ? When::Apply : When::NextStart; // (the semaphore, as above)
 	if (a.on_pssr) Off(program, a.pssr_only ? Needs(RowKey::Upscaler, "game") : NotWith(RowKey::Source, "pssr"));
 	if (a.want.framegen == FrameGen::MakoDynamic) Off(program, NotWith(RowKey::FrameGen, "mako_dynamic"));
@@ -267,7 +279,7 @@ void MakoVariantRow(const Ask& a, Plan& p) {
 // The mask needs Kyty's runtime and a frame without the HUD.
 void MakoHudMaskRow(const Ask& a, Plan& p) {
 	SetRow(p, RowKey::MakoHudMask, MakoChosen(a), When::NextStart, a.want.mako_hud_mask ? 0 : 1);
-	auto& on = Option(p, RowKey::MakoHudMask, "1");
+	auto& on = Option(p, {RowKey::MakoHudMask, "1"});
 	if (!a.want.mako_kyty) Off(on, "not_with_mako_program");
 	if (!a.caps.hudless) Off(on, "no_hook");
 }
@@ -277,7 +289,7 @@ void ProModeRow(const Ask& a, Plan& p) {
 	const bool env = SetByEnv(a, RowKey::ProMode);
 	auto&      r   = SetRow(p, RowKey::ProMode, a.caps.pro_mode_ok || env, When::NextStart, a.want.pro_mode ? 1 : 0);
 	if (a.caps.pro_mode_ok) return;
-	Off(Option(p, RowKey::ProMode, "1"), "pro_unchecked");
+	Off(Option(p, {RowKey::ProMode, "1"}), "pro_unchecked");
 	if (!env) r.reason = "pro_unchecked";
 }
 
