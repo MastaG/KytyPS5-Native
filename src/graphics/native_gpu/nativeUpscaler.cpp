@@ -1868,17 +1868,19 @@ const Snapshot& CapturedOf(const Upscale::OwedFrame& f) {
 }
 // The end of this frame's commands is to be waited for, and with a gate its picture. Caller holds g_mutex.
 void OweFrame(const std::shared_ptr<Snapshot>& s) {
-	const auto& out   = g_layout.region[kOutput];
-	auto        f     = std::make_shared<FrontFrame>();
-	f->id             = s->id;
-	f->numbers        = s->n;
-	f->numbers.render = {s->dims[kColor][0], s->dims[kColor][1]};
-	f->numbers.output = {std::min(s->dims[kOutput][0], out.w), std::min(s->dims[kOutput][1], out.h)}; // (the output resolution setting)
-	f->gated          = s->gated;
-	f->compute_ring   = s->compute_ring;
-	f->pipelining     = s->stage != kPssrStage;
-	f->late_reader    = s->stage == kPssrStage;
-	f->captured       = s;
+	auto f     = std::make_shared<FrontFrame>();
+	f->id      = s->id;
+	f->numbers = s->n;
+	if (s->gated) { // (only then has the start ended, whose thread writes g_layout; and only then does anybody ask for these sizes)
+		const auto& out   = g_layout.region[kOutput];
+		f->numbers.render = {s->dims[kColor][0], s->dims[kColor][1]};
+		f->numbers.output = {std::min(s->dims[kOutput][0], out.w), std::min(s->dims[kOutput][1], out.h)}; // (the output resolution setting)
+	}
+	f->gated        = s->gated;
+	f->compute_ring = s->compute_ring;
+	f->pipelining   = s->stage != kPssrStage;
+	f->late_reader  = s->stage == kPssrStage;
+	f->captured     = s;
 	g_worker.Owe(std::move(f));
 	StartWorker();
 }

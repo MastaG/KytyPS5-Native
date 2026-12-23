@@ -161,7 +161,7 @@ constexpr uint64_t kControlVa = 0x600000000000ull; // the upscaler's own GPU mem
 constexpr uint64_t kStagingVa = 0x610000000000ull;
 constexpr uint64_t kGuidesVa  = 0x620000000000ull;
 constexpr uint64_t kUiCopyVa  = 0x630000000000ull;
-constexpr uint64_t kHelperVa  = 0x640000000000ull;   // (Upscale::SharedImages::kBase)
+constexpr uint64_t kHelperVa  = Picture::Upscale::SharedImages::kBase;
 constexpr uint32_t kUntouched = 0xc5c5c5c5u;         // what the control page holds before each step
 
 // ---- What a case sets of the machine ----
@@ -334,7 +334,7 @@ inline void HelperIsUp() {
 	for (unsigned k = 0; images && k < std::size(NU::kHlxOrder); k++) {
 		const auto&    r  = NU::g_layout.region[NU::kHlxOrder[k]];
 		auto&          t  = NU::g_layout.hlx[NU::kHlxOrder[k]];
-		const uint64_t va = kHelperVa + k * 0x10000000ull;
+		const uint64_t va = kHelperVa + k * Picture::Gpu::kImportRoom;
 		t                 = {};
 		t.fields[0]       = static_cast<uint32_t>(va >> 8u);
 		t.fields[1]       = static_cast<uint32_t>(va >> 40u) | (r.format << 20u) | (((r.w - 1u) & 3u) << 30u);
@@ -401,11 +401,37 @@ inline void ExposureOfFrameIs(uint64_t id, float exposure) { // (the GPU wrote i
 	std::memcpy(ControlPage() + NU::kPssrExposureSamples + id % NU::kSlots * 16u, &exposure, 4);
 }
 
+// What the frame worker was handed is what was captured of the frame, which is what a case writes down.
+inline void HandedOver(const Upscale::OwedFrame& f, const NU::Snapshot& s) {
+	const auto id     = static_cast<unsigned long long>(s.id);
+	const bool packet = s.stage == NU::kPssrStage;
+	if (f.id != s.id || f.gated != s.gated || f.compute_ring != s.compute_ring) Die("frame %llu: another gate than the captured frame's", id);
+	if (f.pipelining == packet || f.late_reader != packet) Die("frame %llu: a PSSR packet's frame has a late reader and no pipelining, no other has", id);
+	auto n = s.n;
+	if (s.gated) { // (the sizes the server gets: the output is at most the image that was laid out for it)
+		const auto& out = NU::g_layout.region[NU::kOutput];
+		n.render        = {s.dims[NU::kColor][0], s.dims[NU::kColor][1]};
+		n.output        = {std::min(s.dims[NU::kOutput][0], out.w), std::min(s.dims[NU::kOutput][1], out.h)};
+	}
+	const auto wanted = Upscale::Encode(s.id, n, Upscale::Network::Fsr4, 0), got = Upscale::Encode(s.id, f.numbers, Upscale::Network::Fsr4, 0);
+	if (std::memcmp(&wanted, &got, sizeof(got)) != 0 || f.numbers.output_scale != n.output_scale) Die("frame %llu: other numbers than the captured frame's", id);
+	const auto way = [] {
+		switch (NU::GetMode()) {
+			case NU::Mode::Hlx: return Upscale::Way::Upscale;
+			case NU::Mode::Roundtrip:
+			case NU::Mode::Passthrough: return Upscale::Way::Copy;
+			default: return Upscale::Way::None;
+		}
+	}();
+	if (NU::WayOfFrame() != way) Die("frame %llu: not what the mode wants behind its gate", id);
+}
+
 // The frame as the helper will be told of it.
 inline void Request(uint64_t id) {
 	const auto owed = NU::g_worker.Find(id);
 	if (owed == nullptr) return;
 	const NU::Snapshot& s = NU::CapturedOf(*owed);
+	HandedOver(*owed, s);
 	const auto&         n = s.n;
 	auto                f = [](float v) { return static_cast<double>(v); };
 	const bool          own_fsr3 = !NU::Prof().taa && s.stage != NU::kPssrStage; // (it has no such number; nobody reads what stands there)
