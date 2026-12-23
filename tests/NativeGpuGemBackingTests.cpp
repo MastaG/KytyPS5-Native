@@ -376,7 +376,9 @@ int main() {
 		         static_cast<uint32_t>(all.size()));
 		Check(tail[0] == 0, "a GPU write to a non-resident block must not reach the view");
 		Check(gem->DummyWritten(), "DummyWritten must report the stray GPU write");
+		Check(!gem->GuestRangeResident(tail_va, 0x10000), "the tail block must not count as resident yet");
 		Check(gem->PromoteGuestRange(tail_va, 0x10000) == 1, "PromoteGuestRange must promote the tail block");
+		Check(gem->GuestRangeResident(tail_va, 0x10000), "the promoted tail block must count as resident");
 		all = gem->CreatedHandles();
 		RunStore(fd, ctx, ib, code, tail_va, 0x77000000u, 0x10000 / 256, all.data(),
 		         static_cast<uint32_t>(all.size()));

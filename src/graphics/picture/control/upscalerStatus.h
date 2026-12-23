@@ -13,7 +13,7 @@
 namespace Picture::Control {
 
 // Reasons more than one place gives. All texts are shown as "X isn't running. Using Y instead: <why>."
-inline constexpr const char* kPlainScaling   = "Plain scaling (softer)"; // with PSSR there is no upscaler of the game's to go back to
+inline constexpr const char* kPlainScaling   = "Plain scaling (softer)"; // where there is no upscaler of the game's to go back to
 inline constexpr const char* kNotInTheFiles  = "it is not part of the upscaler files on this PC";
 inline constexpr const char* kWaitsForMemory = "the game needs the memory. It starts by itself when there is enough";
 inline constexpr const char* kUnusable       = "it can't use the picture of this scene";
@@ -53,6 +53,8 @@ struct UpscalerFacts {
 	Packets packets;
 	// Without PSSR
 	bool title_supported = false;
+	bool own_lent        = false; // the game's own upscaler has no memory: Kyty's got it (memory/lentMemory.h)
+	bool own_waits       = false; // it is wanted again, and there was not enough to give it back
 	bool packets_refused = false; // the game sends packets all the same (Pro mode), and its profile does not say that they are known
 	bool old_profile     = false; // TitleProfile::outdated
 	bool input_proven    = false; // adapters/liveCheck.h

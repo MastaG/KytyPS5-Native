@@ -8,16 +8,17 @@
 using Picture::Memory::LentMemory;
 
 namespace {
-std::atomic<int>      g_gives {0}, g_takes {0};
+std::atomic<int>      g_gives {0}, g_takes {0}, g_fails_at {0};
 std::atomic<uint64_t> g_given {0};
 LentMemory::Ops Counting() {
-	g_gives = g_takes = 0;
+	g_gives = g_takes = g_fails_at = 0;
 	g_given           = 0;
-	return {[](uint64_t, uint64_t bytes) { g_gives++; g_given += bytes; return bytes; }, [](uint64_t, uint64_t) { g_takes++; return 7u; }};
+	return {[](uint64_t, uint64_t bytes) { g_gives++; g_given += bytes; return bytes; },
+	        [](uint64_t, uint64_t) { return LentMemory::Ops::Taken {7, ++g_takes != g_fails_at}; }};
 }
 template <class Done>
 bool Soon(Done done) { // (a move runs on its own thread)
-	for (int i = 0; i < 2000 && !done(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	for (int i = 0; i < 6000 && !done(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	return done();
 }
 constexpr uint64_t kA = 0x10000000, kB = 0x20000000, k16 = 16ull << 20;
@@ -67,4 +68,19 @@ PICTURE_TEST(LentOneMoveAtATime) {
 	CHECK(g_gives == 1);
 	go = true;
 	CHECK(Soon([&] { return !m.Away(); }) && asked == 1 && g_takes == 1);
+}
+
+PICTURE_TEST(LentAllOfItOrNothing) { // the system has too little for the second range
+	LentMemory m(Counting());
+	m.SetRanges({{kA, kA + k16}, {kB, kB + 2 * k16}});
+	m.Give();
+	g_fails_at        = 2;
+	const auto wanted = [] { return false; };
+	CHECK(!m.Short());
+	m.TakeSoon(wanted);
+	CHECK(Soon([&] { return m.Short(); }) && m.Away() && g_takes == 2 && g_gives == 4 && m.MiB() == 0); // what came has gone again
+	for (int i = 0; i < 100; i++) m.TakeSoon(wanted); // (asked at every frame)
+	CHECK(g_takes == 2);
+	CHECK(Soon([&] { m.TakeSoon(wanted); return !m.Away(); }));
+	CHECK(!m.Short() && g_takes == 4 && m.MiB() == 48);
 }

@@ -657,9 +657,11 @@ Memory::LentMemory g_pool {{[](uint64_t va, uint64_t bytes) {
 	                            auto* gem = Libs::LibKernel::Memory::GetGemBacking();
 	                            return gem != nullptr ? gem->DemoteGuestRange(va, bytes, true) : 0;
                             },
-                            [](uint64_t va, uint64_t bytes) {
+                            [](uint64_t va, uint64_t bytes) -> Memory::LentMemory::Ops::Taken {
 	                            auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-	                            return gem != nullptr ? gem->PromoteGuestRange(va, bytes) : 0;
+	                            if (gem == nullptr) return {};
+	                            const uint32_t blocks = gem->PromoteGuestRange(va, bytes);
+	                            return {blocks, gem->GuestRangeResident(va, bytes)};
                             }}};
 std::map<std::string, std::pair<uint64_t, uint64_t>>         g_pool_res; // name -> (base, bytes), from the jobs' bindings
 
@@ -1426,6 +1428,8 @@ Control::UpscalerFacts UpscalerFactsNow() {
 		return f;
 	}
 	f.title_supported  = TitleSupported();
+	f.own_lent         = g_pool.Away();
+	f.own_waits        = g_pool.Short() && Upscale::GameUpscales(run, GetMode() == Mode::Hlx);
 	f.packets_refused  = g_switches.pssr.mode == Pssr::Mode::HlxHdr && !PssrSession() && g_pssr.Now().unwritten_ms >= 0;
 	f.old_profile      = Prof().outdated;
 	f.input_proven     = g_check.Passed();

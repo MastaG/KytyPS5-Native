@@ -16,8 +16,12 @@ public:
 	struct Ops {
 		// Gives the range's memory back; reads and writes of it go nowhere from then on. The bytes given back.
 		uint64_t (*give)(uint64_t va, uint64_t bytes) = nullptr;
-		// Puts memory behind the range again, all zero. The blocks brought back.
-		uint32_t (*take)(uint64_t va, uint64_t bytes) = nullptr;
+		// Puts memory behind the range again, all zero.
+		struct Taken {
+			uint32_t blocks = 0;     // brought back, for the log
+			bool     whole  = false; // there is memory behind all of the range now
+		};
+		Taken (*take)(uint64_t va, uint64_t bytes) = nullptr;
 	};
 	explicit LentMemory(Ops ops): ops_(ops) {}
 
@@ -33,17 +37,23 @@ public:
 	// there is nothing to move, or a move is under way.
 	void Give();
 	void GiveSoon(); // on a thread of its own
-	// Takes it back on a thread of its own, unless `still_unused` (asked there first; it may wait) says true.
-	void TakeSoon(std::function<bool()> still_unused);
+	// Takes it back on a thread of its own, unless `still_unused` (asked there first; it may wait) says true. All of it or nothing: when the
+	// system has too little, what came is given back, and the next call within kRetrySeconds does nothing.
+	static constexpr double kRetrySeconds = 2.0;
+	void                    TakeSoon(std::function<bool()> still_unused);
+	// The last try to take it back has failed so.
+	[[nodiscard]] bool Short() const { return retry_at_.load(std::memory_order_acquire) != 0; }
 
 private:
 	enum class State : int { Here, Leaving, Gone, Returning };
+	void Take();
 
-	Ops                ops_;
-	mutable std::mutex mutex_;
-	std::vector<Range> ranges_; // under mutex_ until located_, constant after
-	std::atomic<bool>  located_ {false};
-	std::atomic<State> state_ {State::Here};
+	Ops                 ops_;
+	mutable std::mutex  mutex_;
+	std::vector<Range>  ranges_; // under mutex_ until located_, constant after
+	std::atomic<bool>   located_ {false};
+	std::atomic<State>  state_ {State::Here};
+	std::atomic<double> retry_at_ {0}; // 0: the last try did not fail
 };
 
 } // namespace Picture::Memory
