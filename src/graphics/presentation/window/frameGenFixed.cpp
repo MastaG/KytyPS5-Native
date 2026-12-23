@@ -44,8 +44,7 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 	m_common.log.Line('G', m_generated_at);
 	const auto& host = m_common.host;
 	m_pace.Generated(host.pace.On());
-	// (At a fixed refresh rate the real frame has no time of its own: whether it is drawn ahead there all the same is the generator's.)
-	if (m_pace.Paced() && host.pace.draw_ahead && (m_follows || Of(grant.choice.maker).drawn_ahead)) host.draw_ahead(real);
+	if (m_pace.Paced() && host.pace.draw_ahead) host.draw_ahead(real); // (only with VRR: at a fixed refresh rate it waits in a slot, or has no time of its own)
 	return true;
 }
 

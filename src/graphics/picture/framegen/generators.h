@@ -20,13 +20,11 @@ struct Description {
 	bool needs_profile = true;
 	bool own_motion    = false; // it takes the motion that a calibration measures, and so waits until that is over
 	bool live_fov      = false; // it wants the field of view of the scene itself (KYTY_PSSR_FG_LIVE_FOV)
-	// At 2x with a fixed refresh rate, not paced: the real frame's image is drawn right after the generated one's, before its turn.
-	bool drawn_ahead = false;
 };
 inline constexpr Description kGenerators[] = {
     {.maker = Maker::None},
     {.maker = Maker::Fsr3, .own_motion = true, .live_fov = true},
-    {.maker = Maker::Mako, .needs_profile = false, .drawn_ahead = true},
+    {.maker = Maker::Mako, .needs_profile = false},
 };
 
 // In the order of the menu's row. Files hold the keys, never these numbers.

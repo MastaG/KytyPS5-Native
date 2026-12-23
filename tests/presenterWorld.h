@@ -73,6 +73,7 @@ struct World {
 	bool     room = true;                   // what the player was told: the display has refreshes for a second picture
 	bool     ended = false;                 // MAKO FG's generator, by itself
 	bool     ready = true;                  // MAKO FG's generator is there, not still starting
+	bool     no_first = false;              // MAKO FG's generator does not take the first frame of a pair that follows no other
 	int      losses = 0;                    // how often the stage was told
 	std::string broke;                      // why nothing comes, as the stage is told
 	int      spare_frames = 0;              // how often the pool was told that frame generation has begun, and not that it has ended
@@ -346,7 +347,7 @@ struct Fake final: Generator {
 			Read(guides->set);
 			g.resets += std::exchange(reset, false) ? 1 : 0;
 		}
-		return true;
+		return guides != nullptr || !g.no_first;
 	}
 	void RecordOutputAt(vk::CommandBuffer, const FrameRef&, float phase) override { g.Made(static_cast<double>(phase)); }
 };
