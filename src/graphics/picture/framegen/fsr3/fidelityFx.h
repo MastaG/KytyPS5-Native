@@ -33,9 +33,10 @@ public:
 		vk::Extent2D frame, guides, flow; // the guides': the largest there will be
 		vk::Format   format = vk::Format::eUndefined;
 		bool         pq     = false;
+		uint32_t     depth  = 0; // Front::depth_flags
 	};
-	[[nodiscard]] bool Make(const Sizes& sizes, uint32_t (*depth_flags)()); // the game's depth: Front::depth_flags. False: nothing is left
-	void               Free();                                             // once the GPU is idle
+	[[nodiscard]] bool Make(const Sizes& sizes); // false: nothing is left
+	void               Free();                   // once the GPU is idle
 	bool               Made() const { return created; }
 
 	// The steps of a frame, in this order. `id` is FidelityFX's number of the pair of frames, one more at each.
@@ -53,7 +54,7 @@ public:
 
 private:
 	bool MakeBackend();
-	bool MakeContexts(const Sizes& sizes, uint32_t depth);
+	bool MakeContexts(const Sizes& sizes);
 	bool MakeShared();
 
 	struct AlignedFree {

@@ -45,3 +45,13 @@ PICTURE_TEST(Fsr3GuidesUsable) {
 		CHECK(!with([&](auto& f) { f.mv_scale[0] = none; }) && !with([&](auto& f) { f.mv_scale[1] = none; }));
 	}
 }
+
+PICTURE_TEST(Fsr3DepthConvention) {
+	DepthConvention d;
+	CHECK(d.Settled(3, false) == 3 && d.Settled(3, true) == 3);
+	for (int i = 1; i < DepthConvention::kStands; i++) CHECK(d.Settled(1, true) == 3);
+	CHECK(d.Settled(1, true) == 1 && d.Settled(1, true) == 1); // it has stood
+	for (int i = 0; i < 200; i++) CHECK(d.Settled(i % 2 == 0 ? 3 : 1, true) == 1); // one that changes with every frame never counts
+	for (int i = 0; i < 200; i++) CHECK(d.Settled(i % 2 == 0 ? 3 : 0, true) == 1);
+	CHECK(d.Settled(2, false) == 2); // nothing is made for the old one
+}

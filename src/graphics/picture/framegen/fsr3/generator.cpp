@@ -64,10 +64,13 @@ struct Generator::Impl {
 
 	// What the resources are made for.
 	vk::Extent2D size {}, largest_guides {};
+	uint32_t     depth_flags = 0;
 	vk::Format   format    = vk::Format::eUndefined;
 	bool         pq        = false;
 	bool         pq_wanted = false; // SetHdr: for the next frame
 	bool         linear    = false; // of the last frame; no resource depends on it
+
+	DepthConvention depth_convention;
 
 	Guides   guides {};            // of the last frame
 	uint64_t last_boundary = 0;    // of the last guides taken
@@ -107,7 +110,8 @@ bool Generator::Impl::MakeResources(const Target& real, vk::Extent2D largest) {
 		reset  = true;
 		prime  = true;
 	}
-	if (ffx.Made() && size == real.extent && format == real.format && pq == pq_wanted && largest.width <= largest_guides.width &&
+	const uint32_t depth = depth_convention.Settled(setup.front.depth_flags(), ffx.Made());
+	if (ffx.Made() && size == real.extent && format == real.format && pq == pq_wanted && depth_flags == depth && largest.width <= largest_guides.width &&
 	    largest.height <= largest_guides.height) {
 		return true;
 	}
@@ -117,7 +121,7 @@ bool Generator::Impl::MakeResources(const Target& real, vk::Extent2D largest) {
 		health.Fail("image allocation failed");
 		return false;
 	}
-	if (!ffx.Make({real.extent, largest, inputs.FlowExtent(), real.format, pq_wanted}, setup.front.depth_flags)) return false;
+	if (!ffx.Make({real.extent, largest, inputs.FlowExtent(), real.format, pq_wanted, depth})) return false;
 	if (setup.front.has_hudless()) inputs.MakeWithoutHud(real.format, real.extent);
 	if (setup.settings.motion_check && !check.Make(real.format, inputs.Motion(), inputs.Depth())) {
 		Report("motion-vector check unavailable (its resources could not be created)\n");
@@ -128,10 +132,12 @@ bool Generator::Impl::MakeResources(const Target& real, vk::Extent2D largest) {
 	size           = real.extent;
 	format         = real.format;
 	pq             = pq_wanted;
+	depth_flags    = depth;
 	largest_guides = largest;
 	reset          = true;
-	Report("FSR 3.1 frame interpolation %ux%u, depth and motion up to %ux%u, optical flow %ux%u (FidelityFX SDK 1.1.4)\n", size.width, size.height,
-	       largest.width, largest.height, inputs.FlowExtent().width, inputs.FlowExtent().height);
+	Report("FSR 3.1 frame interpolation %ux%u, depth and motion up to %ux%u, optical flow %ux%u, %s depth%s (FidelityFX SDK 1.1.4)\n", size.width,
+	       size.height, largest.width, largest.height, inputs.FlowExtent().width, inputs.FlowExtent().height, (depth & 1u) != 0 ? "inverted" : "usual",
+	       (depth & 2u) != 0 ? " to an infinite far plane" : "");
 	return true;
 }
 

@@ -91,6 +91,24 @@ PICTURE_TEST(Fsr3TellsOfAFormat) {
 	}
 }
 
+// The game's depth becomes known only later: the contexts are made again for it, once, and frames go on.
+PICTURE_TEST(Fsr3TakesALateDepth) {
+	for (const bool dynamic: {false, true}) {
+		Fsr3World  w;
+		const auto next = [&] { return dynamic ? w.Dynamic() : w.Fixed(); };
+		CHECK(!next() && next());
+		const long before = FakeVulkan::LastImage();
+		w.depth_flags     = 0;
+		for (int i = 1; i < Fsr3::DepthConvention::kStands; i++) CHECK(next());
+		CHECK(FakeVulkan::LastImage() == before);
+		CHECK(!next() && next() && FakeVulkan::LastImage() > before); // (a new history)
+		const long after = FakeVulkan::LastImage();
+		for (int i = 0; i < 40; i++) CHECK(next());
+		CHECK(FakeVulkan::LastImage() == after && !w.off);
+		CheckRules();
+	}
+}
+
 // Guides that cannot be used: told when it lasts.
 PICTURE_TEST(Fsr3TellsOfUnusableGuides) {
 	Fsr3World w;

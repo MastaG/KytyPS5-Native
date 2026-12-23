@@ -77,14 +77,14 @@ bool FidelityFx::MakeShared() {
 	return true;
 }
 
-bool FidelityFx::Make(const Sizes& sizes, uint32_t (*depth_flags)()) {
-	created = MakeBackend() && MakeContexts(sizes, depth_flags()) && MakeShared();
+bool FidelityFx::Make(const Sizes& sizes) {
+	created = MakeBackend() && MakeContexts(sizes) && MakeShared();
 	if (!created) Free();
 	return created;
 }
 
 // (One that fails leaves nothing of its own.)
-bool FidelityFx::MakeContexts(const Sizes& sizes, uint32_t depth) {
+bool FidelityFx::MakeContexts(const Sizes& sizes) {
 	FfxOpticalflowContextDescription flow {};
 	flow.backendInterface = backend;
 	flow.resolution       = {sizes.flow.width, sizes.flow.height};
@@ -92,8 +92,8 @@ bool FidelityFx::MakeContexts(const Sizes& sizes, uint32_t depth) {
 	has_flow = true;
 
 	FfxFrameInterpolationContextDescription description {};
-	description.flags = ((depth & 1u) != 0 ? FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INVERTED : 0u) |
-	                    ((depth & 2u) != 0 ? FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INFINITE : 0u) |
+	description.flags = ((sizes.depth & 1u) != 0 ? FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INVERTED : 0u) |
+	                    ((sizes.depth & 2u) != 0 ? FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INFINITE : 0u) |
 	                    (sizes.pq ? FFX_FRAMEINTERPOLATION_ENABLE_HDR_COLOR_INPUT : 0u);
 	description.maxRenderSize                     = {sizes.guides.width, sizes.guides.height};
 	description.displaySize                       = {sizes.frame.width, sizes.frame.height};
