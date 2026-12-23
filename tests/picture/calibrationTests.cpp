@@ -94,10 +94,16 @@ PICTURE_TEST(CalibrationExposure) {
 		return FindExposure(r, frames);
 	};
 	CHECK(of(32, 1.03, 0)->none && !of(32, 1.1, 0));
-	CHECK(of(28, 1, 1.5)->none && !of(27, 1, 1.5)->none);
-	CHECK(!of(16, 1.06, 0.98)); // one on average: every constant 1 would follow it
+	CHECK(of(28, 1, 1.5)->none && !of(27, 1, 1.5)); // (the constants that are 1 are no exposure)
+	CHECK(!of(16, 1.06, 0.98));                     // one on average
+	for (const double r: {0.945, 0.955, 1.045, 1.05, 1.06}) CHECK(!of(32, r, 0)); // a little brighter or darker: no constant says so
 	for (auto& f: frames) f[1][2] = 2;
 	CHECK(of(27, 2, 3) && !of(26, 2, 3));
+	for (auto& f: frames) f[1][2] = 1.05f; // as near to 1 as that, but it is one
+	const auto close = of(16, 1.045, 1.06);
+	CHECK(close && !close->none && close->block == 1 && close->dword == 2);
+	frames[3][1][2] = 0; // (of no use in one frame)
+	CHECK(of(32, 1.05, 0));
 }
 
 PICTURE_TEST(CalibrationMotionVotes) {
