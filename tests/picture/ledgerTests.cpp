@@ -384,6 +384,37 @@ PICTURE_TEST(LedgerShownAgain) { // A buffer shown twice; a menu that draws with
 	Check(Is(l.Take(F(4), true), NoFrame::UnseenWriter), "an old buffer that nobody was seen to write");
 }
 
+PICTURE_TEST(LedgerOverlappingBuffers) { // A large buffer over a small one: a flip shows the one it names, a write counts for each it touches.
+	FrameLedger l;
+	l.AddSurface(A, 32 * kBytes), l.AddSurface(A + 16 * kBytes, kBytes);
+	const uint64_t small = A + 16 * kBytes;
+	const auto     f1    = l.Open();
+	l.Write(small), l.Flip(F(1), small);
+	const auto f2 = l.Open();
+	l.Write(A), l.Flip(F(2), small), l.Flip(F(3), A), l.Commit();
+	Check(Is(l.Take(F(1), true), f1) && Is(l.Take(F(2), true), f1, true), "the small one keeps its frame");
+	Check(Is(l.Take(F(3), true), f2), "the large one has the new");
+}
+
+PICTURE_TEST(LedgerBufferChanges) { // The newest size counts, a buffer registered again is a new one, and nobody has to record for the table to stay small.
+	FrameLedger l;
+	l.AddSurface(A, 4 * kBytes), l.AddSurface(A, kBytes), l.RemoveSurface(A);
+	Check(l.Covers(A) && !l.Covers(A + kBytes), "smaller");
+	l.AddSurface(A, 2 * kBytes), l.RemoveSurface(A);
+	const auto f = l.Open();
+	Check(l.Write(A + kBytes), "larger");
+	l.Commit();
+	for (int i = 0; i < 1000; i++) l.AddSurface(B, kBytes), l.RemoveSurface(B);
+	l.Flip(F(1), A), l.Commit();
+	Check(Is(l.Take(F(1), true), f), "another buffer's changes leave it its frame");
+	l.Write(A), l.Commit();
+	l.RemoveSurface(A), l.AddSurface(A, kBytes);
+	l.Flip(F(2), A), l.Commit();
+	Check(Is(l.Take(F(2), true), NoFrame::UnseenWriter), "the same base, and not the same buffer");
+	l.AddSurface(0, kBytes), l.AddSurface(B, 0), l.RemoveSurface(C);
+	Check(l.Count().refused == 3 && l.Surfaces().size() == 1, "calls that make no sense");
+}
+
 PICTURE_TEST(LedgerNoAnswer) { // Before the first call; a flip that did not come from the ring; no proof from the GPU.
 	Ledger l;
 	l.Write(A), l.Flip(F(1), A), l.Commit();

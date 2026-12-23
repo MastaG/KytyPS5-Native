@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <utility>
 
 namespace Picture {
 
@@ -19,66 +20,56 @@ const char* Name(NoFrame why) {
 
 void FrameLedger::AddSurface(uint64_t base, uint64_t bytes) {
 	std::lock_guard lock(m_mutex);
-	const auto      it = std::find_if(m_registered.begin(), m_registered.end(), [&](const auto& r) { return r.first.base == base; });
-	if (it != m_registered.end()) {
-		it->second++;
-		if (bytes <= it->first.bytes) return;
-		it->first.bytes = bytes;
-	} else {
-		if (base == 0 || bytes == 0 || m_registered.size() >= kSurfaces) {
-			m_counts.refused++;
-			return;
-		}
-		m_registered.push_back({{base, bytes}, 1});
+	const auto      it = std::find_if(m_registered.begin(), m_registered.end(), [&](const auto& r) { return r.base == base; });
+	if (base == 0 || bytes == 0 || (it == m_registered.end() && m_registered.size() >= kSurfaces)) {
+		m_counts.refused++;
+		return;
 	}
-	m_changes.push_back({base, bytes});
+	if (it != m_registered.end()) {
+		it->times++;
+		if (std::exchange(it->bytes, bytes) == bytes) return;
+	} else {
+		m_registered.push_back({base, bytes, ++m_serial, 1});
+	}
 	m_changed.store(true, std::memory_order_release);
 }
 void FrameLedger::RemoveSurface(uint64_t base) {
 	std::lock_guard lock(m_mutex);
-	const auto      it = std::find_if(m_registered.begin(), m_registered.end(), [&](const auto& r) { return r.first.base == base; });
+	const auto      it = std::find_if(m_registered.begin(), m_registered.end(), [&](const auto& r) { return r.base == base; });
 	if (it == m_registered.end()) {
 		m_counts.refused++;
 		return;
 	}
-	if (--it->second > 0) return;
+	if (--it->times > 0) return;
 	m_registered.erase(it);
-	m_changes.push_back({base, 0});
 	m_changed.store(true, std::memory_order_release);
 }
 
 std::vector<std::pair<uint64_t, uint64_t>> FrameLedger::Surfaces() const {
 	std::lock_guard                            lock(m_mutex);
 	std::vector<std::pair<uint64_t, uint64_t>> all;
-	for (const auto& [surface, times]: m_registered) all.emplace_back(surface.base, surface.bytes);
+	for (const auto& r: m_registered) all.emplace_back(r.base, r.bytes);
 	return all;
 }
 
-// What the game registered since the last call, into both views: a registration is not a packet of the ring and is not taken back.
+// What is registered now, into both views: a registration is not a packet of the ring and is not taken back.
 void FrameLedger::TakeChanges() {
 	if (!m_changed.load(std::memory_order_acquire)) return;
-	std::vector<Change> changes;
+	std::array<Registered, kSurfaces> now {};
+	size_t                            count = 0;
 	{
 		std::lock_guard lock(m_mutex);
-		changes.swap(m_changes);
+		for (const Registered& r: m_registered) now[count++] = r;
 		m_changed.store(false, std::memory_order_relaxed);
 	}
 	for (State* s: {&m_now, &m_kept}) {
-		for (const Change& c: changes) {
-			auto* const end = s->surfaces.data() + s->used;
-			auto* const at  = std::find_if(s->surfaces.data(), end, [&](const Surface& f) { return f.base == c.base; });
-			if (c.bytes == 0) {
-				if (at != end) {
-					*at     = *(end - 1);
-					*(end - 1) = {};
-					s->used--;
-				}
-			} else if (at != end) {
-				at->bytes = c.bytes;
-			} else if (s->used < kSurfaces) {
-				s->surfaces[s->used++] = {c.base, c.bytes, FrameId {}, false};
-			}
+		const auto before = std::exchange(s->surfaces, {});
+		for (size_t i = 0; i < count; i++) {
+			const auto at      = std::find_if(before.begin(), before.end(), [&](const Surface& f) { return f.serial == now[i].serial; });
+			s->surfaces[i]     = at != before.end() ? *at : Surface {.base = now[i].base, .serial = now[i].serial};
+			s->surfaces[i].bytes = now[i].bytes;
 		}
+		s->used = count;
 	}
 	m_from = m_now.used != 0 ? ~0ull : 0;
 	m_to   = 0;
@@ -86,13 +77,6 @@ void FrameLedger::TakeChanges() {
 		m_from = std::min(m_from, m_now.surfaces[i].base);
 		m_to   = std::max(m_to, m_now.surfaces[i].base + m_now.surfaces[i].bytes);
 	}
-}
-
-FrameLedger::Surface* FrameLedger::Find(State& s, uint64_t address) {
-	for (size_t i = 0; i < s.used; i++) {
-		if (address >= s.surfaces[i].base && address - s.surfaces[i].base < s.surfaces[i].bytes) return &s.surfaces[i];
-	}
-	return nullptr;
 }
 
 FrameId FrameLedger::Open() {
@@ -120,7 +104,9 @@ void FrameLedger::Flip(FlipId flip, uint64_t base) {
 	TakeChanges();
 	if (std::any_of(m_new.begin(), m_new.end(), [&](const Entry& e) { return e.flip == flip; })) return; // (a buffer submitted twice)
 	Entry    e {flip, {m_now.lost ? NoFrame::Lost : NoFrame::UnseenWriter, false}, false};
-	Surface* s = Find(m_now, base);
+	const auto end = m_now.surfaces.begin() + static_cast<std::ptrdiff_t>(m_now.used);
+	const auto at  = std::find_if(m_now.surfaces.begin(), end, [&](const Surface& f) { return f.base == base; });
+	Surface*   s   = at != end ? &*at : nullptr;
 	if (s != nullptr && s->written) {
 		if (s->frame == FrameId {}) {
 			e.shown.frame = NoFrame::NoCall;

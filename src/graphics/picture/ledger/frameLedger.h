@@ -42,7 +42,8 @@ class FrameLedger {
 public:
 	static constexpr size_t kSurfaces = 16, kFlips = 32; // VideoOut's buffers, and twice its queue
 
-	// GAME: a display buffer of the main output is registered or removed. Two registrations may share a base: the buffer goes with the last.
+	// GAME: a display buffer of the main output is registered or removed. Two registrations may share a base: the buffer goes with the last, and
+	// has the size of the newest. Buffers may overlap; a flip shows the one that has its base.
 	void AddSurface(uint64_t base, uint64_t bytes);
 	void RemoveSurface(uint64_t base);
 	[[nodiscard]] std::vector<std::pair<uint64_t, uint64_t>> Surfaces() const; // base and size of those registered now. Any thread
@@ -92,7 +93,7 @@ public:
 
 private:
 	struct Surface {
-		uint64_t base = 0, bytes = 0;
+		uint64_t base = 0, bytes = 0, serial = 0;
 		FrameId  frame {};      // what it shows; 0 with written: drawn before any upscale call
 		bool     written = false; // since it was last flipped
 	};
@@ -109,11 +110,12 @@ private:
 		Shown  shown;
 		bool   before_call = false;
 	};
-	struct Change {
-		uint64_t base = 0, bytes = 0; // bytes 0: removed
+	struct Registered {
+		uint64_t base = 0, bytes = 0;
+		uint64_t serial = 0; // of its first registration: the same base, removed and registered again, is another buffer
+		uint32_t times  = 0; // registrations that share it
 	};
-	Surface* Find(State& s, uint64_t address);
-	void     TakeChanges();
+	void TakeChanges();
 
 	State              m_now, m_kept; // RECORD's own: with and without what is not committed
 	std::vector<Entry> m_new;         // RECORD's own: flips not committed
@@ -123,9 +125,9 @@ private:
 	mutable std::mutex                 m_mutex; // below
 	std::array<Entry, kFlips>          m_flips {};
 	size_t                             m_count = 0;
-	std::vector<std::pair<Change, int>> m_registered; // base and size, how often
-	std::vector<Change>                m_changes;
-	std::atomic<bool>                  m_changed {false};
+	std::vector<Registered>            m_registered; // at most kSurfaces
+	uint64_t                           m_serial = 0;
+	std::atomic<bool>                  m_changed {false}; // since RECORD looked
 	Counts                             m_counts;
 };
 
