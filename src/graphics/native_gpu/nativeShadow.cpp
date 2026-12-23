@@ -2282,6 +2282,12 @@ public:
 			return false;
 		}
 		m_pt_pending = false;
+		// KYTY_PASS_CAPTURE: a window wants every pass, and the translator sees them only in a whole buffer. Asked for, so no fallback
+		// (NoteWholeLocked). A buffer that is in parts already goes on as it began (NoteUnseen, in Submit).
+		if (!later && NativePassCapture::Active()) {
+			m_pt_take_why = "a pass capture window is open";
+			return false;
+		}
 		// superkeka's PassthroughStateWhyLocked, which the port had for compute buffers only: the CP fetches every segment
 		// and what it reads through the title's VM, so all of it has to be there (the translator's per-job references,
 		// MakeResident, do not see a segment's packets), and a GDS shader in a segment needs the partition. Whole until then.
@@ -2884,7 +2890,8 @@ public:
 		// KYTY_NATIVE_GPU_PASSTHROUGH_ACB=1 (G69 stage 3): an ACB its scan lays out goes as the stream of its cuts, its
 		// segments as IBs of its KFD queue's ring (AcbPassthroughLocked). Not on the ACB thread (TranslateAcb).
 		const std::span<const uint32_t> acb_whole = dcb;
-		const bool acb_pt = acb && pre == nullptr && source == nullptr && AcbPassthroughWanted() && AcbPassthroughLocked(dcb, tr);
+		const bool acb_pt = acb && pre == nullptr && source == nullptr && AcbPassthroughWanted() && !NativePassCapture::Active() &&
+		                    AcbPassthroughLocked(dcb, tr); // (a capture window: whole, as in PassthroughTake)
 		if (acb_pt) {
 			dcb = m_acb_stream;
 		}
@@ -2978,6 +2985,7 @@ public:
 				dcb    = flat.empty() ? acb_whole : std::span<const uint32_t>(flat);
 				result = tr.Translate(dcb);
 			} else if (result.ok) {
+				if (NativePassCapture::Active()) NativePassCapture::NoteUnseen(true); // (it opened just now)
 				m_acb_pt.taken++;
 				m_acb_pt.stream_dw += dcb.size();
 				m_acb_pt.span_dw += result.stats.passthrough_dw;
@@ -3001,6 +3009,7 @@ public:
 					             static_cast<unsigned long long>(frame), DirectRefusalName(result.direct_refused), result.direct_refused_dw);
 				}
 			} else if (result.ok) {
+				if (NativePassCapture::Active()) NativePassCapture::NoteUnseen(false);
 				m_pt_win.buffers++;
 				m_pt_win.stream_dw += dcb.size();
 				m_pt_win.span_dw += result.stats.passthrough_dw;

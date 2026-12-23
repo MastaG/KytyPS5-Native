@@ -820,6 +820,10 @@ add_executable(event_queue_lifetime_tests EXCLUDE_FROM_ALL
 target_link_libraries(event_queue_lifetime_tests common fmt::fmt)
 target_include_directories(event_queue_lifetime_tests PRIVATE ${inc_headers})
 
+# When the pass capture has a window open.
+add_executable(pass_capture_clock_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PassCaptureClockTests.cpp")
+target_include_directories(pass_capture_clock_tests PRIVATE ${inc_headers})
+
 # Where a patch file's writes go, on a made-up executable.
 if(NOT WIN32)
 	add_executable(game_patch_tests EXCLUDE_FROM_ALL
@@ -1000,6 +1004,7 @@ if(BUILD_TESTING)
 	if(TARGET game_patch_tests)
 		add_test(NAME game_patch COMMAND $<TARGET_FILE:game_patch_tests>)
 	endif()
+	add_test(NAME pass_capture_clock COMMAND $<TARGET_FILE:pass_capture_clock_tests>)
 	add_test(NAME add_content COMMAND $<TARGET_FILE:add_content_tests>)
 	add_test(NAME kernel_file_system COMMAND $<TARGET_FILE:kernel_file_system_tests>)
 	add_test(NAME kernel_file_system_mutex_fast COMMAND $<TARGET_FILE:kernel_file_system_tests>)
@@ -1156,6 +1161,7 @@ if(BUILD_TESTING)
 		resource_materialization_tests
 		resource_tracking_tests
 		event_queue_lifetime_tests
+		pass_capture_clock_tests
 		add_content_tests
 		kernel_file_system_tests
 		sync_on_address_tests

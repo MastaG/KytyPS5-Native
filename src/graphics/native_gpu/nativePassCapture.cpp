@@ -1,6 +1,7 @@
 #include "graphics/native_gpu/nativePassCapture.h"
 
 #include "graphics/native_gpu/gemBacking.h"
+#include "graphics/native_gpu/passCaptureClock.h"
 #include "graphics/native_gpu/nativeShaderPatches.h"
 #include "graphics/picture/facts/codeHash.h"
 #include "kernel/memory.h"
@@ -31,11 +32,9 @@ namespace NativePassCapture {
 namespace {
 
 struct Config {
-	bool        on = false;
-	std::string dir;
-	double      start = 45, every = 20, max_secs = 4;
-	int         windows = 4, frames = 6;
-	size_t      max_records = 200000;
+	bool                on = false;
+	std::string         dir;
+	CaptureClock::Rules rules;
 };
 
 const Config& Cfg() {
@@ -49,18 +48,19 @@ const Config& Cfg() {
 			const char* v = std::getenv(name);
 			return v != nullptr ? std::strtod(v, nullptr) : def;
 		};
-		k.start   = num("KYTY_PASS_CAPTURE_START", 45);
-		k.every   = num("KYTY_PASS_CAPTURE_EVERY", 20);
-		k.windows = static_cast<int>(num("KYTY_PASS_CAPTURE_WINDOWS", 4));
-		k.frames  = static_cast<int>(num("KYTY_PASS_CAPTURE_FRAMES", 6));
-		std::fprintf(stderr, "[pass capture] on: %s, start %.0f s, every %.0f s, %d windows of %d flips\n", k.dir.c_str(), k.start, k.every,
-		             k.windows, k.frames);
+		auto& r   = k.rules;
+		r.start   = num("KYTY_PASS_CAPTURE_START", r.start);
+		r.every   = num("KYTY_PASS_CAPTURE_EVERY", r.every);
+		r.windows = static_cast<int>(num("KYTY_PASS_CAPTURE_WINDOWS", r.windows));
+		r.frames  = static_cast<uint32_t>(std::max(1.0, num("KYTY_PASS_CAPTURE_FRAMES", r.frames)));
+		std::fprintf(stderr, "[pass capture] on: %s, start %.0f s, every %.0f s, %d windows of %u flips\n", k.dir.c_str(), r.start, r.every,
+		             r.windows, r.frames);
 		return k;
 	}();
 	return c;
 }
 
-double Now() {
+double Seconds() {
 	timespec ts {};
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
@@ -73,18 +73,19 @@ struct Item {
 	int      window = 0;
 };
 
-std::atomic<uint32_t> g_flips {0};
-std::atomic<bool>     g_open {false};
-std::atomic<double>   g_next_check {0};
-std::mutex            g_mutex; // window state and queue
+std::atomic<bool>       g_open {false};  // as the clock has it, for the translator's question at every pass
+std::atomic<uint32_t>   g_unseen[2] {};  // graphics and compute buffers of the window that the translator did not walk
+std::mutex              g_mutex;         // the clock and the queue
 std::condition_variable g_cv;
-std::deque<Item>      g_queue;
-double                g_t0 = 0, g_opened = 0;
-int                   g_window = -1, g_next_window = 0;
-uint32_t              g_flip0 = 0;
-uint64_t              g_seq = 0, g_records = 0;
-bool                  g_closing = false;   // the current window closed; the worker finishes its file
-bool                  g_worker = false;
+std::deque<Item>        g_queue;
+uint64_t                g_seq     = 0;
+bool                    g_closing = false; // the current window closed; the worker finishes its file
+bool                    g_worker  = false;
+
+CaptureClock& Clock() { // under g_mutex
+	static CaptureClock clock(Cfg().rules);
+	return clock;
+}
 
 // Guest reads off the translator thread: GemBacking's alias for resident memory, else process_vm_readv.
 size_t ReadGuest(uint64_t va, uint32_t* dst, size_t dwords) {
@@ -428,6 +429,26 @@ void Write(FILE* f, const Item& it) {
 	std::fwrite(line.data(), 1, line.size(), f);
 }
 
+// Under g_mutex.
+void After(CaptureClock::Event event, double now) {
+	const auto& clock = Clock();
+	if (event == CaptureClock::Event::Opened) {
+		for (auto& n: g_unseen) n.store(0, std::memory_order_relaxed);
+		std::fprintf(stderr, "[pass capture] window %d open at %.1f s\n", clock.Window(), clock.Seconds(now));
+	} else if (event == CaptureClock::Event::Closed) {
+		g_closing = true;
+		g_cv.notify_one();
+		std::fprintf(stderr, "[pass capture] window %d closed: %llu passes, %u flips\n", clock.Window(), static_cast<unsigned long long>(clock.Records()),
+		             clock.Frame());
+		if (const uint32_t gfx = g_unseen[0].load(), compute = g_unseen[1].load(); gfx + compute != 0) {
+			std::fprintf(stderr, "[pass capture] window %d is not complete: %u graphics and %u compute buffers ran as the title wrote them, their "
+			                     "passes are not in it\n",
+			             clock.Window(), gfx, compute);
+		}
+	}
+	g_open.store(clock.Open(), std::memory_order_release);
+}
+
 void Worker() {
 	FILE* f      = nullptr;
 	int   window = -1;
@@ -437,6 +458,8 @@ void Worker() {
 		{
 			std::unique_lock lock(g_mutex);
 			g_cv.wait_for(lock, std::chrono::milliseconds(200), [] { return !g_queue.empty() || g_closing; });
+			const double now = Seconds();
+			After(Clock().Passed(now), now); // (a window ends without flips and passes too)
 			if (!g_queue.empty()) {
 				item = std::move(g_queue.front());
 				g_queue.pop_front();
@@ -466,67 +489,37 @@ void Worker() {
 
 } // namespace
 
-std::atomic<uint32_t> g_path_flips[8] {};
 void NoteFlip(int source) {
-	// Each flip path counts on its own; the frame number is the busiest path's count (a flip reported by two
-	// paths is not counted twice, a path used only at start-up does not stop the count).
-	const uint32_t mine = g_path_flips[source & 7].fetch_add(1, std::memory_order_relaxed) + 1;
-	uint32_t       cur  = g_flips.load(std::memory_order_relaxed);
-	while (mine > cur && !g_flips.compare_exchange_weak(cur, mine, std::memory_order_relaxed)) {
+	if (!Cfg().on) return;
+	std::lock_guard lock(g_mutex);
+	const double    now   = Seconds();
+	const auto      event = Clock().Flip(source, now);
+	if (event == CaptureClock::Event::Opened) ReloadPaths(); // (the paths file may have been written since the last window)
+	After(event, now);
+	if (!g_worker) {
+		g_worker = true;
+		std::thread(Worker).detach();
 	}
 }
 
 bool Active() {
-	const Config& c = Cfg();
-	if (!c.on) return false;
-	const double now = Now();
-	if (!g_open.load(std::memory_order_relaxed) && now < g_next_check.load(std::memory_order_relaxed)) return false;
-	std::lock_guard lock(g_mutex);
-	if (g_t0 == 0) {
-		g_t0 = now;
-		g_next_check.store(now + c.start, std::memory_order_relaxed);
-		if (!g_worker) {
-			g_worker = true;
-			std::thread(Worker).detach();
-		}
-		return false;
-	}
-	if (g_open.load(std::memory_order_relaxed)) {
-		const bool done = g_flips.load(std::memory_order_relaxed) - g_flip0 >= static_cast<uint32_t>(c.frames) || now - g_opened >= c.max_secs ||
-		                  g_records >= c.max_records;
-		if (done) {
-			g_open.store(false, std::memory_order_relaxed);
-			g_closing = true;
-			g_cv.notify_one();
-			std::fprintf(stderr, "[pass capture] window %d closed: %llu passes, %u flips\n", g_window, static_cast<unsigned long long>(g_records),
-			             g_flips.load() - g_flip0);
-			g_next_check.store(g_next_window < c.windows ? g_t0 + c.start + g_next_window * c.every : 1e300, std::memory_order_relaxed);
-		}
-		return !done;
-	}
-	if (g_next_window < c.windows && now >= g_t0 + c.start + g_next_window * c.every) {
-		ReloadPaths(); // (the paths file may have been written since the last window)
-		g_window  = g_next_window++;
-		g_opened  = now;
-		g_flip0   = g_flips.load(std::memory_order_relaxed);
-		g_records = 0;
-		g_open.store(true, std::memory_order_relaxed);
-		std::fprintf(stderr, "[pass capture] window %d open at %.1f s (flip %u)\n", g_window, now - g_t0, g_flip0);
-		return true;
-	}
-	g_next_check.store(g_next_window < c.windows ? g_t0 + c.start + g_next_window * c.every : 1e300, std::memory_order_relaxed);
-	return false;
+	return Cfg().on && g_open.load(std::memory_order_acquire);
+}
+
+void NoteUnseen(bool compute) {
+	g_unseen[compute ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
 }
 
 void Submit(const Pass& p) {
 	std::lock_guard lock(g_mutex);
-	if (!g_open.load(std::memory_order_relaxed)) return;
+	auto&           clock = Clock();
+	if (!clock.Open()) return;
 	Item it;
 	it.p      = p;
 	it.seq    = g_seq++;
-	it.flip   = g_flips.load(std::memory_order_relaxed) - g_flip0;
-	it.window = g_window;
-	g_records++;
+	it.flip   = clock.Frame();
+	it.window = clock.Window();
+	clock.Record();
 	g_queue.push_back(std::move(it));
 	g_cv.notify_one();
 }
