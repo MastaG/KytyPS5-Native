@@ -174,6 +174,10 @@ constexpr uint32_t kDbHtileBaseHi    = 0x01E;
 	                                 op == IT_DRAW_INDEX_AUTO || op == IT_DRAW_INDEX_OFFSET_2 || op == IT_DRAW_INDEX_INDIRECT_MULTI ||
 	                                 op == IT_DRAW_INDEX_MULTI_INST);
 }
+[[maybe_unused]] constexpr bool IsDispatch(uint32_t header) {
+	const uint32_t op = (header >> 8u) & 0xffu;
+	return (header >> 30u) == 3u && (op == IT_DISPATCH_DIRECT || op == IT_DISPATCH_INDIRECT);
+}
 [[maybe_unused]] constexpr bool IsCopy(uint32_t header) { // the CP writes memory, more than a label
 	const uint32_t op = (header >> 8u) & 0xffu;
 	return (header >> 30u) == 3u && (op == IT_DMA_DATA || op == IT_WRITE_DATA);
@@ -7422,7 +7426,12 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			}
 		}
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-		if (ledger != nullptr && ledger->CutWaits() && (IsDraw(dcb[dw]) || IsCopy(dcb[dw]))) { // (the scan notes these alone)
+		if (ledger_looks && IsDispatch(dcb[dw])) { // (else the scan has noted it)
+			Picture::StoringPass pass {.shader = (static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u)};
+			for (uint32_t i = 0; i < 16; i++) pass.ud[i] = reg(sh, 0x240u + i);
+			LedgerRecord(LedgerCall::Pass)->Pass(pass);
+		}
+		if (ledger != nullptr && ledger->CutWaits() && (IsDraw(dcb[dw]) || IsCopy(dcb[dw]) || IsDispatch(dcb[dw]))) { // (the scan notes these alone)
 			uint32_t       left = 0;
 			const uint64_t va   = source_va(dw, &left);
 			if (ledger->CutAt(va)) {

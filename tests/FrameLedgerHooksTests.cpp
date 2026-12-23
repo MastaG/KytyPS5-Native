@@ -101,9 +101,9 @@ int main(int, char** argv) {
 	}
 	Check(LedgerMissing(true) == (LedgerDecides() ? NoGuides::FromCpu : NoGuides::None) && LedgerMissing(false) == NoGuides::None, "why there are no guides");
 	StampTests();
-	LedgerCostTests();
 	LedgerWritersTests();
-	LedgerTranslatorTests();
+	LedgerTranslatorTests(); // (before the cost: a part that runs as written leaves the translator's copy of the registers incomplete)
+	LedgerCostTests();
 	std::printf("FrameLedgerHooksTests: ok, KYTY_FRAME_LEDGER=%s\n", v != nullptr ? v : "(unset)");
 	std::fflush(stdout);
 	if (const char* next = v == nullptr ? "0" : mode == "0" ? "1" : mode == "1" ? "2" : mode == "2" ? "stamp" : mode == "stamp" ? "watch" : nullptr; next != nullptr) {

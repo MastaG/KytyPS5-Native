@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -82,6 +83,19 @@ FlipFrame Flip(const Words& dcb, Run run = {}) {
 	Picture::LedgerTake(ctx, request);
 	Picture::t_ledger_from = Picture::FlipFrom::Graphics;
 	return Picture::LedgerCompare(request, run.buffer, 0);
+}
+// A shader that stores through the descriptor at 288 of the table in user data 12, and the table.
+constexpr uint64_t kCompose = 0x6666600, kTable = 0x7000000;
+bool StoresOfShader(uint64_t shader, Picture::ShaderStores* out) {
+	*out = {};
+	if (shader == kCompose) out->images = 1, out->through = {{.ud = 12, .depth = 1, .off = {288, 0}}};
+	return true;
+}
+size_t ReadTable(uint64_t va, void* dst, size_t n) {
+	const uint32_t image[4] = {static_cast<uint32_t>((A + 0x100) >> 8u), 0, 0, 9u << 28u};
+	if (va != kTable + 288 || n != sizeof(image)) return 0;
+	std::memcpy(dst, image, n);
+	return n;
 }
 uint64_t FrameOf(const FlipFrame& f) {
 	const auto* const id = std::get_if<Picture::FrameId>(&f.shown.frame);
@@ -159,6 +173,23 @@ void LedgerTranslatorTests() {
 	Check(FrameOf(Flip(Cat({Call(), Copy(kElsewhere, 64)}))) != 0, "a copy the translator walks, by the scan's note");
 	noted(kSource + 4 * Call().size() + 4, false);
 	Check(Nothing(Flip(Cat({Call(), Draw()}))), "a draw the scan did not note");
+	{ // A dispatch that stores into the display buffer: found from the flip, wherever it was told.
+		ledger.ReadsPassesWith({.read = ReadTable, .stores = StoresOfShader});
+		const Words    compose = Cat({Sh(0x20C, kCompose, true), {Pkt(0x76, 3, true), 0x24C, static_cast<uint32_t>(kTable), 0, Pkt(0x15, 4, true), 8, 8, 1, 0x41}});
+		const Words    other   = Cat({Sh(0x20C, kCompose + 0x100, true), {Pkt(0x15, 4, true), 8, 8, 1, 0x41}});
+		const uint64_t from    = Writes("a dispatch", Cat({compose, other}));
+		Check(FrameOf(Flip(Cat({Call(), Sh(0x20C, kCompose, true), {Pkt(0x76, 3, true), 0x24C, static_cast<uint32_t>(kTable), 0, Pkt(0x16, 2, true), 0, 0x41}}))) > from, "a dispatch whose size the GPU decides");
+		WritesNothing("a dispatch that stores elsewhere", other);
+		const uint64_t before = FrameOf(Flip(Cat({Call(), drawn})));
+		Check(FrameOf(Flip(Cat({drawn, Call(), compose}))) == before + 1, "over a clear from before the call");
+		uint32_t ud[16] {};
+		ud[12] = static_cast<uint32_t>(kTable);
+		ledger.ScanBegins(), ledger.ScanPass(kSpan + 0x20, 0, kCompose, ud), ledger.RunsAsWritten();
+		Check(FrameOf(Flip(Call(), {.spans = stretch(Call())})) != 0, "a dispatch in a stretch");
+		ledger.ScanBegins(), ledger.ScanPass(kSource + 4 * Call().size(), 0, kCompose, ud), ledger.RunsAsWritten();
+		Check(FrameOf(Flip(Cat({Call(), {Pkt(0x15, 4, true), 8, 8, 1, 0x41}}))) != 0, "a dispatch the translator walks, by the scan's note");
+		ledger.ReadsPassesWith({});
+	}
 	// ---- another ring ----
 	(void)Flip(Cat({Call(), drawn}));
 	Check(None(Flip(Cat({Call(), drawn}), {.graphics = false}), NoFrame::FromCompute), "a compute queue's flip");

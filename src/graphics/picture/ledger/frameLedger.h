@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -69,7 +70,16 @@ public:
 		if (m_changed.load(std::memory_order_relaxed)) TakeChanges();
 		return {m_from, m_to};
 	}
-	void                  Flip(FlipId flip, uint64_t base); // the packet that ends the flip's frame
+	// Before Flip: whether the buffer may have a newer writer than the one seen, one that a look back at the passes could find. Nothing: it was
+	// seen written since the newest call, or is not known.
+	struct Unsure {
+		uint64_t bytes = 0;
+		uint64_t since = 0; // Flip's `place` at its last flip
+		FrameId  frame {};  // of the write seen since then; 0: none
+	};
+	[[nodiscard]] std::optional<Unsure> AskFor(uint64_t base);
+	void                  WrittenBy(uint64_t base, FrameId frame); // what the look back found
+	void                  Flip(FlipId flip, uint64_t base, uint64_t place = 0); // the packet that ends the flip's frame; place: the caller's, for AskFor
 	void                  Commit();
 	void                  Abandon();
 	// The ring runs commands here that nobody records: what they opened, wrote or flipped is not known. Not Abandon, whose commands do not
@@ -96,6 +106,7 @@ private:
 		uint64_t base = 0, bytes = 0, serial = 0;
 		FrameId  frame {};      // what it shows; 0 with written: drawn before any upscale call
 		bool     written = false; // since it was last flipped
+		uint64_t since   = 0;     // AskFor
 	};
 	struct State { // the ring's view at one point of the commands
 		std::array<Surface, kSurfaces> surfaces {};
@@ -115,7 +126,8 @@ private:
 		uint64_t serial = 0; // of its first registration: the same base, removed and registered again, is another buffer
 		uint32_t times  = 0; // registrations that share it
 	};
-	void TakeChanges();
+	void     TakeChanges();
+	Surface* Of(uint64_t base); // the registered buffer with that base, now
 
 	State              m_now, m_kept; // RECORD's own: with and without what is not committed
 	std::vector<Entry> m_new;         // RECORD's own: flips not committed

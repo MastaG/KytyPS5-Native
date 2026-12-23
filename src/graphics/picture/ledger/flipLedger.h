@@ -1,5 +1,6 @@
 #pragma once
 #include "graphics/picture/ledger/frameLedger.h"
+#include "graphics/picture/ledger/passTrail.h"
 
 
 // Which frame each flip of the running emulator shows: FrameLedger, driven by what the emulator's hooks see (a flip's packet carries a context, a
@@ -48,10 +49,14 @@ public:
 		return bits;
 	}
 
+	// Before anything is recorded: how a look back at the passes reads them. Without it there is none.
+	void ReadsPassesWith(const PassTrail::Outside& outside) { m_trail.ReadsWith(outside); }
+
 	// RECORD, inside a part.
 	void Named(uint64_t id); // the number today's code gave the last call (the boundary's id)
-	void Write(uint64_t lo, uint64_t hi) { Settle(), (void)m_ledger.Write(lo, hi - lo); }
+	void Write(uint64_t lo, uint64_t hi) { Settle(), PlacePass(), (void)m_ledger.Write(lo, hi - lo); }
 	void Draw(const uint64_t* targets); // a draw the translator walks: the eight colour targets, 0: none
+	void Pass(const StoringPass& pass); // a dispatch the translator walks. It counts behind the packet: a call that begins with it comes first
 	void Flip(uint32_t ctx);            // the RELEASE_MEM that carries it
 	[[nodiscard]] uint64_t Frame() { return Settle(), static_cast<uint64_t>(m_ledger.Current()); } // of the last call; 0: not known
 	void End(bool accepted);
@@ -61,9 +66,10 @@ public:
 	// RECORD, a buffer that runs as written (native path). The scan sees its draws before the translator sees the packets around them, and
 	// with the registers the CP has there (the translator's copy lacks some): the scan's draws and copies are kept, and counted where the translator
 	// lays the stretch of memory that holds them, or walks them itself.
-	void ScanBegins() { m_notes = m_note_at = m_cut_at = 0; }
+	void ScanBegins() { m_notes = m_note_at = m_cut_at = 0, m_note_passes = 0; }
 	void ScanDraw(uint64_t va, uint32_t run, const uint64_t* targets); // SafeForms::TargetWatch::draw
 	void ScanCopy(uint64_t va, uint32_t run, uint64_t lo, uint64_t hi); // ... and copy
+	void ScanPass(uint64_t va, uint32_t run, uint64_t shader, const uint32_t* ud); // a dispatch; `ud`: its 16 user data registers
 	void RunsAsWritten() { m_from_scan = m_ran_as_written = true; }    // the next part does
 	void Span(uint64_t va, uint64_t bytes);                            // this stretch runs here
 	void Cut(uint64_t va);                                             // the translator walks the packet that was here
@@ -79,7 +85,8 @@ public:
 
 	static constexpr uint64_t kEvery = 600; // flips between two lines
 	static constexpr uint64_t kTold  = 6;   // differences told one by one, of each kind
-	static constexpr size_t   kNotes = 4096; // draws into display buffers in one buffer or part
+	static constexpr size_t   kNotes = 16384; // draws into display buffers, copies into them and dispatches in one buffer or part
+	static constexpr size_t   kNotesForPasses = kNotes - 2048; // (dispatches leave room for the others)
 	static constexpr size_t   kCalls = 8;    // calls of one part known again by their packet
 
 private:
@@ -89,6 +96,7 @@ private:
 	struct Note {
 		uint64_t va = 0, target = 0, bytes = 1; // (of a draw into a target: its base)
 		uint32_t run = 0;
+		uint32_t pass = 0; // 1 + its place in m_note_pass; 0: a draw or a copy
 	};
 	struct Opened {
 		uint64_t packet = 0, id = 0; // id: Named
@@ -118,10 +126,20 @@ private:
 	size_t                  Judge(const FlipFrame& ledger, uint64_t today);
 
 	void Settle() { // before each event of the ring
-		if (m_off_ring.load(std::memory_order_relaxed) && m_off_ring.exchange(false, std::memory_order_acq_rel)) m_ledger.Lost(), m_epoch++;
+		if (m_off_ring.load(std::memory_order_relaxed) && m_off_ring.exchange(false, std::memory_order_acq_rel)) m_ledger.Lost(), m_trail.Clear(), m_epoch++;
+	}
+
+	void Place(const Note& note);
+	void PlacePass() { // the dispatch walked last, once something else comes
+		if (std::exchange(m_pass_waits, false)) m_trail.Add(m_pass, m_ledger.Current());
 	}
 
 	FrameLedger                m_ledger;
+	PassTrail                  m_trail;
+	StoringPass                m_pass;
+	bool                       m_pass_waits = false;
+	std::vector<StoringPass>   m_note_pass; // the notes' dispatches, the first m_note_passes of them (never cleared: a frame has thousands)
+	size_t                     m_note_passes = 0;
 	std::array<Reserved, 256>  m_reserved {}; // by the context's low byte. At most 16 flips of a port are pending
 	std::atomic<uint64_t>      m_elsewhere {0}, m_missed {0}, m_unplaced {0}, m_renumbered {0};
 	std::atomic<bool>          m_off_ring {false}; // a call elsewhere since the ring's last event
@@ -131,7 +149,7 @@ private:
 	std::array<uint64_t, 256>          m_recorded {}; // by the low byte: the last request committed (a buffer submitted twice)
 	std::array<uint64_t, FrameLedger::kFlips> m_flips {}; // of this part
 	size_t                             m_flips_used = 0;
-	std::array<Note, kNotes>           m_note {};
+	std::vector<Note>                  m_note = std::vector<Note>(kNotes);
 	size_t                             m_notes = 0, m_note_at = 0;
 	size_t                             m_cut_at = 0; // [m_cut_at, m_note_at): the notes of the packet the translator walks now
 	bool                               m_from_scan = false;      // the part runs as written: its draws are the scan's

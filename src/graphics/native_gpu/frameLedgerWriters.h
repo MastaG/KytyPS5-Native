@@ -9,6 +9,9 @@
 
 namespace Picture {
 
+// Before the first translated buffer: how the ledger reads the passes it looks back at (graphics/picture/ledger/passTrail.h).
+void LedgerReadsPasses();
+
 WriterSearch& LedgerWriters(); // only behind LedgerOn()
 // How the search asks where an address lies, from whoever has the mappings (nativeShadow.cpp), before the first look. It must not wait.
 inline std::atomic<WriterSearch::Place (*)(uint64_t va)> g_ledger_place {nullptr};

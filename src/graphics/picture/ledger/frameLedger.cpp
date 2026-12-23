@@ -100,13 +100,29 @@ bool FrameLedger::Write(uint64_t address, uint64_t bytes) {
 	}
 	return any;
 }
-void FrameLedger::Flip(FlipId flip, uint64_t base) {
+FrameLedger::Surface* FrameLedger::Of(uint64_t base) {
+	const auto end = m_now.surfaces.begin() + static_cast<std::ptrdiff_t>(m_now.used);
+	const auto at  = std::find_if(m_now.surfaces.begin(), end, [&](const Surface& f) { return f.base == base; });
+	return at != end ? &*at : nullptr;
+}
+std::optional<FrameLedger::Unsure> FrameLedger::AskFor(uint64_t base) {
+	TakeChanges();
+	const Surface* const s = Of(base);
+	if (s == nullptr || m_now.lost || (s->written && s->frame == m_now.current)) return std::nullopt;
+	return Unsure {s->bytes, s->since, s->written ? s->frame : FrameId {}};
+}
+void FrameLedger::WrittenBy(uint64_t base, FrameId frame) {
+	Surface* const s = Of(base);
+	if (s == nullptr || m_now.lost) return;
+	if (s->written && s->frame != frame) m_now.mixed++;
+	s->frame   = frame;
+	s->written = true;
+}
+void FrameLedger::Flip(FlipId flip, uint64_t base, uint64_t place) {
 	TakeChanges();
 	if (std::any_of(m_new.begin(), m_new.end(), [&](const Entry& e) { return e.flip == flip; })) return; // (a buffer submitted twice)
 	Entry    e {flip, {m_now.lost ? NoFrame::Lost : NoFrame::UnseenWriter, false}, false};
-	const auto end = m_now.surfaces.begin() + static_cast<std::ptrdiff_t>(m_now.used);
-	const auto at  = std::find_if(m_now.surfaces.begin(), end, [&](const Surface& f) { return f.base == base; });
-	Surface*   s   = at != end ? &*at : nullptr;
+	Surface* const s = Of(base);
 	if (s != nullptr && s->written) {
 		if (s->frame == FrameId {}) {
 			e.shown.frame = NoFrame::NoCall;
@@ -116,7 +132,7 @@ void FrameLedger::Flip(FlipId flip, uint64_t base) {
 	} else if (s != nullptr && s->base == m_now.flipped_base && s->frame != FrameId {}) {
 		e.shown = {s->frame, true}; // (shown a second time, and no other in between)
 	}
-	if (s != nullptr) s->written = false;
+	if (s != nullptr) s->written = false, s->since = place;
 	const auto* frame  = std::get_if<FrameId>(&e.shown.frame);
 	e.before_call      = frame != nullptr && *frame != m_now.current;
 	m_now.flipped      = frame != nullptr ? *frame : FrameId {};

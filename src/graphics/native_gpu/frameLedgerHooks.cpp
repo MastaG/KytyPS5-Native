@@ -40,7 +40,7 @@ std::array<Spent, 3>& Cost() {
 	return cost;
 }
 constexpr uint64_t kEvery = FlipLedger::kEvery;
-constexpr std::array<const char*, static_cast<size_t>(LedgerCall::Count)> kCallNames {"look", "draw", "write", "dispatch", "scan", "other"};
+constexpr std::array<const char*, static_cast<size_t>(LedgerCall::Count)> kCallNames {"look", "draw", "write", "dispatch", "scan", "pass", "other"};
 
 void TellCost() {
 	char         line[1024];

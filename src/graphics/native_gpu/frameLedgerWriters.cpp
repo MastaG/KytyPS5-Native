@@ -30,6 +30,8 @@ size_t ReadOnce(uint64_t va, void* dst, size_t n) {
 }
 } // namespace
 
+void LedgerReadsPasses() { TheFlipLedger().ReadsPassesWith({.read = ReadOnce, .stores = ReadStores}); }
+
 WriterSearch& LedgerWriters() {
 	static auto* const search = new WriterSearch({.read = ReadOnce, .stores = ReadStores, .place = PlaceOf}); // (never freed, as the ledger)
 	return *search;
