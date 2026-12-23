@@ -4,13 +4,33 @@
 #include "generators/fakeVulkan.h"
 #include "graphics/picture/framegen/mako/generator.h"
 
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
+#include <vector>
+
+namespace Libs::Graphics {
+class CommandScheduler;
+} // namespace Libs::Graphics
 
 namespace GeneratorTests {
 
 namespace Mako = Picture::FrameGen::Mako;
+
+// The game's guide sets and the presenter's submissions, as a generator meets them: who has which set, and what the GPU has done.
+struct Books {
+	uint64_t      frame = 100; // the newest that has guides
+	std::set<int> held;        // sets taken and not given back. One given back twice, or handed out while it is held, ends the test
+	uint64_t      buffer = 1;  // which guide buffer there is; 0: none
+
+	uint64_t              tick = 0, done = 0; // the last submission, and the last one known to be done
+	uint64_t              behind = 2;         // so many submissions the GPU is behind at most
+	std::vector<uint64_t> waits;              // submissions that somebody waited for
+};
+Books&                            TheBooks();
+Libs::Graphics::CommandScheduler& Scheduler();
 
 // One world at a time.
 struct MakoWorld {
@@ -31,7 +51,8 @@ struct MakoWorld {
 
 	std::function<void()> after_input; // called once the copy of the next real frame is submitted
 
-	Mako::Generator& Get() { return *m_generator; }
+	Mako::Generator&                Get() { return *m_generator; }
+	Libs::Graphics::GraphicContext& Graphics() { return m_graphics; }
 	static std::string Folder(); // of the model files, and for dumps
 
 private:
