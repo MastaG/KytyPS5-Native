@@ -17,7 +17,7 @@
 
 namespace NativeUpscaler {
 
-// ---- KYTY_NATIVE_GPU_PASSTHROUGH: which draws and dispatches the hooks above act on (picture/adapters/passFilter.h) ----
+// ---- KYTY_NATIVE_GPU_PASSTHROUGH: which draws and dispatches the functions of nativeUpscaler.h act on (picture/adapters/passFilter.h) ----
 uint32_t PassthroughHookMask() {
 	static const bool by_shader = !PassRoles(Prof()).Empty();
 	uint32_t          m         = 0;

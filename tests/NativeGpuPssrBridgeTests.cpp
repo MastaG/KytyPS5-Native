@@ -61,7 +61,7 @@ Packet Ppsa38500At1080() {
 	p.e.present      = Pssr::kHasColorSpace;
 	return p;
 }
-// The loader's session as nativeUpscaler.cpp hands it on.
+// The loader's session as picture/run/pssrRoute.cpp hands it on.
 BaseSession Session() {
 	const auto* u = Loader::PssrUnlock::Active();
 	if (u == nullptr) return {};

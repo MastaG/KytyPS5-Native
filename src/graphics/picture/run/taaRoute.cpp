@@ -94,7 +94,7 @@ void NoteKeepTaaShader(uint64_t shader, bool dispatch) {
 }
 
 namespace {
-// ---- The TAA adapter's place in this file ----
+// ---- The TAA adapter ----
 Taa::Diagnostics::Options TaaDiagnosticsWanted() {
 	const auto&               d = g_switches.diagnostics;
 	Taa::Diagnostics::Options o {.log_images = d.log_shaders, .images_of = d.table_of, .find_image = d.find_image, .find_size = d.find_size,

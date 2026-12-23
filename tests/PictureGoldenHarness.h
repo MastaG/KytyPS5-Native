@@ -212,7 +212,7 @@ inline std::map<uint64_t, uint64_t> g_shader_hash; // shader address -> code has
 
 } // namespace Golden
 
-// ---- Link stubs: what the upscaler and its modules call outside themselves, imagePipeline.cpp and liveFlags.cpp apart ----
+// ---- Link stubs: what the upscaler and its modules call outside themselves, the ledger's hooks and liveFlags.cpp apart ----
 namespace Libs::LibKernel::Memory {
 Libs::Graphics::NativeGpu::GemBacking* GetGemBacking() { return nullptr; } // (guest reads: process_vm_readv on this process)
 } // namespace Libs::LibKernel::Memory

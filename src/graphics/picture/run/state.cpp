@@ -57,7 +57,7 @@
 
 namespace NativeUpscaler {
 
-// The first of this file's statics: the others read them, and some log. Never freed: threads of this file run until the process has gone.
+// The first: the others read them while they are made, and some log. Never freed: the run's threads go on until the process has gone.
 const Control::Switches& g_switches = *new Control::Switches(Control::ReadSwitches("KYTY_PPSA38500_TEMPORAL"));
 [[maybe_unused]] const bool g_log_file_set = (Picture::LogSetFile(g_switches.log_file.c_str()), true);
 

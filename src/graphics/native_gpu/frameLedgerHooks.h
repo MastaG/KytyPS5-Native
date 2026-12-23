@@ -5,7 +5,7 @@
 // Decide, LedgerGuides is asked in VideoOut alone, for every generator; a flip without a frame has no guides, the log says why (flips_get in
 // the frame_ledger line), and after a while the player is told (LedgerMissing).
 //
-// Beside nativeUpscaler.cpp and not in graphics/picture/ledger/: it speaks of the translator's threads. A hook is a one-line call behind
+// Beside the translator and not in graphics/picture/ledger/: it speaks of the translator's threads. A hook is a one-line call behind
 // LedgerOn(), LedgerRecords() or LedgerSees(). With the switch off a hook on a hot path costs a load and a branch or two; what is set up once
 // for a buffer (the scan's watch, LedgerPart) a few more; and VideoOut puts an empty answer aside for each flip.
 #pragma once

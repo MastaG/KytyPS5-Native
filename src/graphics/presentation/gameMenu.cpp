@@ -367,7 +367,7 @@ std::string OutputChoiceName(const std::string& h) {
 //   4K output, as on a PS5), Fixed a height at the output; both up to what its render memory plan takes (2560 x 1440
 //   at 4K: 728 MiB asserts above it; the ultra-quality preset's patch raises it). It has no graphics modes that change
 //   it. The same with HLX and FSR 3.1.4 (Kyty), live (RrWhich).
-// - A mapped dynamic-resolution table (Ghost of Yotei): the level override (nativeUpscaler.cpp). Scale is a percent of
+// - A mapped dynamic-resolution table (a title profile's render sizes): the level override (picture/run/choices.cpp). Scale is a percent of
 //   the best level the game's current graphics mode allows, Fixed a height; both upper limits (the mode can clamp
 //   them). Live with the game's own FSR3 at the 4K output; with HLX or FSR 3.1.4 (Kyty) for the next start: a level change
 //   restarts their helper, which sizes its textures and network for the render size.
@@ -976,7 +976,7 @@ V2Image V2ImageNow(bool staged = true) {
 	const auto& instead   = im.plan_run.fallbacks;
 	im.run.hlx_vulkan     = IP::HlxVulkanAsked() && std::none_of(instead.begin(), instead.end(), [](const auto& f) { return f.row == "hlx_backend"; });
 	// The height that is written: the 1080p screen the run script told the game of; the game's own upscaler or the plain
-	// scaling in place of Kyty's, an output below the render size (nativeUpscaler.cpp hlx_output_kept), and one that no fixed render size goes
+	// scaling in place of Kyty's, an output below the render size (picture/run/upscaler.cpp hlx_output_kept), and one that no fixed render size goes
 	// with, keep 4K.
 	bool stands_in = false;
 	for (const auto& f: im.plan_run.fallbacks) {
