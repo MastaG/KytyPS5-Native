@@ -331,17 +331,21 @@ endif()
 
 # The upscaler's commands, tables and decisions for made-up frames of every route, compared word for word with
 # tests/picture-golden. nativeUpscaler.cpp is compiled into the test (no GPU, game or helper program), so its switch is on for this
-# target alone.
+# target alone. The modules are linked as they are, a new one without an edit here; systemMemory.cpp alone is not: the cases say what
+# memory there is.
 if(LINUX)
+	file(GLOB picture_golden_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp")
+	list(FILTER picture_golden_src EXCLUDE REGEX "/memory/systemMemory\.cpp$")
 	add_executable(picture_golden_tests EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/PictureGoldenTests.cpp"
+		${picture_golden_src}
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/imagePipeline.cpp"
 		"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 	)
 	target_include_directories(picture_golden_tests PRIVATE ${inc_headers})
 	target_compile_definitions(picture_golden_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1
 		KYTY_GOLDEN_DIR="${KYTY_TESTS_DIR}/picture-golden" KYTY_GOLDEN_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
-	target_link_libraries(picture_golden_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt Vulkan::Headers Threads::Threads)
+	target_link_libraries(picture_golden_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt Vulkan::Headers Threads::Threads ${CMAKE_DL_LIBS})
 
 	if(BUILD_TESTING)
 		add_test(NAME picture_golden COMMAND $<TARGET_FILE:picture_golden_tests>)
