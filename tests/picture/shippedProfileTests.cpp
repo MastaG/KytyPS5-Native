@@ -68,6 +68,19 @@ PICTURE_TEST(ShippedProfilesHaveADescription) {
 	}
 }
 
+// The passes of PPSA38500 that need its own TAA. Not among them: ac7b3d2a9e05ab85 and 93d8e45d1163a218, which blur its pause and loading screens but
+// also run while a vehicle is entered or left, where the game's TAA would show as a blurred picture (#30).
+PICTURE_TEST(ShippedPassesThatKeepTheTaa) {
+	int seen = 0;
+	for (const auto& path: Profiles()) {
+		if (!path.filename().string().starts_with("PPSA38500-")) continue;
+		const auto p = Titles::LoadProfile(path.string());
+		CHECK(p.last_pass->keep_taa == (std::vector<uint64_t> {0xf04bb0d015b87db4ull, 0xbf5294393cabf721ull, 0x5ce35234bfeffb1full}) && p.last_pass->keep_taa_hdr.empty());
+		seen++;
+	}
+	CHECK(seen == 2);
+}
+
 // What a title's behaviour hangs on and no other test would miss: a value lost in an edit of a file reads as "not known".
 PICTURE_TEST(ShippedProfilesHaveTheirFacts) {
 	int fsr3 = 0, sizes = 0, taa = 0, draws = 0, rebuilt = 0, converted = 0, measured = 0, last = 0, hdr = 0, exact = 0, pro = 0, ways[3] = {};

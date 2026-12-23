@@ -55,10 +55,9 @@ dispatcher return `0x16284`, slots −0xb0/−0xb8/−0x9b30, description store 
   games (truth from the seed's source and Codex's identifier JSONs, not from the scanner) and 8 synthetic cases
   assembled with llvm-mc: global/stack blocks behind wrappers, another revision's layout rejected, clobbered or
   unresolvable parameter register, no callers. **27/27 pass.**
-- `experiments/auto-upscaler/tests/profile_test.cpp` (built `-fno-exceptions` like Kyty): the emulator's parser reads
-  the scanned Yōtei profile into exactly the built-in (previously hard-coded) values; DeS/Astro profiles are rejected
-  with the scanner's reason; malformed JSON, wrong types, negative addresses, a positive frame slot are rejected
-  without aborting; a profile without a resolution controller is usable with presets off. **Pass.**
+- `tests/picture/profileReaderTests.cpp` and `shippedProfileTests.cpp` (in `picture_tests`): the emulator's reader of
+  profiles; malformed JSON, wrong types, negative addresses and a positive frame slot are refused without aborting.
+  `scanned_profile_test <scanned> <shipped>` compares what the scanner made of an executable with the shipped profile.
 - Emulator build `experiments/auto-upscaler/build/kyty_emulator_auto_upscaler` compiles and links (production flags,
   production objects read-only); the only warning is the seed's pre-existing `PoolProtected`.
 - Launcher copy: `--verify` **106 checks pass** (3 new). Selector dry runs: Yōtei → profile build with
@@ -67,7 +66,7 @@ dispatcher return `0x16284`, slots −0xb0/−0xb8/−0x9b30, description store 
 
 **Not yet done: a live run.** The profile build has not run a game. Until it has, it is not wired into the launcher.
 
-## Emulator changes (`src/graphics/native_gpu/nativeUpscaler.cpp`, `upscaler/titleProfile.h`)
+## Emulator changes (`src/graphics/native_gpu/nativeUpscaler.cpp`, `src/graphics/picture/titles/profileReader.h`)
 
 - All game-specific addresses come from the profile (`KYTY_UPSCALER_PROFILE`). (The old constants were built in as one
   until 2026-12-23; they are `beta/title-profiles/PPSA26344-02.002.000-0c5377bb5fa7.json` now.)

@@ -291,6 +291,15 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests picture_tests)
 endif()
 
+# By hand, with a scan of one's own copy of a game: tests/ScannedProfileTest.cpp says how.
+add_executable(scanned_profile_test EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/ScannedProfileTest.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/titles/profileReader.cpp"
+)
+target_include_directories(scanned_profile_test PRIVATE ${inc_headers})
+target_link_libraries(scanned_profile_test PRIVATE nlohmann_json::nlohmann_json)
+
 # The rules of the picture path's source (src/graphics/picture/README.md), checked on the files themselves.
 add_executable(picture_rules_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PictureRulesTests.cpp")
 target_compile_definitions(picture_rules_tests PRIVATE

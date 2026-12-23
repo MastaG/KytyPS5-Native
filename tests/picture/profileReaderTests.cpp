@@ -84,6 +84,13 @@ PICTURE_TEST(ProfileWithoutWhatFsr3Needs) {
 		const auto p = Read(r);
 		CHECK(!p.usable && !p.fsr3 && !p.render_sizes && p.why == "profile runtime block incomplete" && p.title == "PPSA00000 01.000");
 	}
+	auto negative                    = Fsr3(); // an address, not a number to wrap around
+	negative["shader_header_range"]  = {-1, 5};
+	CHECK(!Read(negative).usable);
+	auto words                    = Fsr3();
+	words["executor_return_rvas"] = "x";
+	words["executor_job_slot"]    = "-176";
+	CHECK(!Read(words).usable);
 	auto above                 = Fsr3();
 	above["executor_job_slot"] = 176; // above the frame pointer is nothing of the function's own
 	CHECK(!Read(above).usable);
@@ -165,8 +172,12 @@ PICTURE_TEST(ProfileOfRebuiltMotion) {
 	const auto p                 = Read(r);
 	CHECK(p.usable && p.RebuildsMotion() && Is(p.taa->rebuilt_motion->view, 12, {240}) && p.taa->rebuilt_motion->encoding.matrix_off == 1952);
 	CHECK(p.taa->rebuilt_motion->encoding.velocity_scale == 4.0f && p.taa->rebuilt_motion->encoding.velocity_bias == -2.0f && p.taa->numbers.motion_sign == -1.0f);
-	taa["motion_reconstruction"]["clip_to_prev_clip"] = 70000;
-	CHECK(!Read(r).usable);
+	// Raw velocities must not pass for motion: an unusable block refuses the whole profile.
+	for (const auto& [key, value]: std::vector<std::pair<const char*, Json>> {{"clip_to_prev_clip", 70000}, {"velocity_scale", 0}, {"view", "12/240"}, {"view", {12}}}) {
+		auto bad                                = r;
+		bad["taa"]["motion_reconstruction"][key] = value;
+		CHECK(!Read(bad).usable && !Read(bad).taa);
+	}
 }
 
 PICTURE_TEST(ProfileOfTheLastPass) {
@@ -199,6 +210,13 @@ PICTURE_TEST(ProfileOfTheLastPass) {
 	CHECK(Read(r).last_pass && !Read(r).last_pass->hdr && Read(r).last_pass->keep_taa_hdr.empty());
 	pass["kind"] = "another";
 	CHECK(!Read(r).last_pass);
+	pass          = TableAtLastPass(); // the lists belong to the kind with a table, and the HDR one to its pass
+	pass["keep_taa_shader_hashes_hdr"] = {"d3"};
+	pass["hdr"].erase("shader_hash");
+	CHECK(Read(r).last_pass->keep_taa == std::vector<uint64_t> {0xd1} && !Read(r).last_pass->hdr && Read(r).last_pass->keep_taa_hdr.empty());
+	pass["kind"]  = "scene_ui_bicubic_v1";
+	pass["scene"] = Parse("[0, 0, 64]");
+	CHECK(Read(r).last_pass && Read(r).last_pass->keep_taa.empty());
 }
 
 PICTURE_TEST(ProfileOfThePictureWithoutHud) {

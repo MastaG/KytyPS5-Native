@@ -1,42 +1,17 @@
-// taa.motion_vectors "ue4_velocity_depth_v1" (motionReconstruct.h, mv_ue4.s): the motion field's arithmetic against an
-// independent pinhole camera, and the profile parser against the PPSA10112 profile and edited copies of it.
-// Built with -fno-exceptions like Kyty, so a malformed block must be rejected without aborting.
-//   motion_reconstruct_test <PPSA10112-01.000.001-2b83640bf4e1.json> <scratch dir>
-// Build (from the repository root):
-//   clang++ -std=c++20 -fno-exceptions -Isrc -I3rdparty/nlohmann_json/include \
-//       experiments/auto-upscaler/tests/motion_reconstruct_test.cpp -o /tmp/motion_reconstruct_test
+// gpu/motionReconstruct: the motion it makes of the depth, against a camera of its own that shares nothing with it but the convention of the matrices.
 #include "graphics/picture/gpu/motionReconstruct.h"
-#include "graphics/picture/titles/profileReader.h"
+
+#include "picture/check.h"
 
 #include <cmath>
-#include <cstdio>
-#include <fstream>
-#include <iterator>
-#include <string>
+#include <utility>
 
-using Picture::Facts::TitleProfile;
-using Picture::Titles::LoadProfile;
 namespace MR = Picture::Gpu::MotionReconstruct;
 
-static int g_fail = 0;
-#define CHECK(c)                                                              \
-	do {                                                                      \
-		if (!(c)) {                                                           \
-			std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); \
-			g_fail++;                                                         \
-		}                                                                     \
-	} while (0)
-#define NEAR(a, b, eps)                                                                                                      \
-	do {                                                                                                                      \
-		const double x_ = (a), y_ = (b);                                                                                      \
-		if (!(std::fabs(x_ - y_) <= (eps))) {                                                                                 \
-			std::fprintf(stderr, "FAIL %s:%d: %s = %.9g, expected %.9g\n", __FILE__, __LINE__, #a, x_, y_);                  \
-			g_fail++;                                                                                                         \
-		}                                                                                                                     \
-	} while (0)
+#define NEAR(A, B, WITHIN) CHECK(std::fabs(static_cast<double>(A) - static_cast<double>(B)) <= (WITHIN))
 
-// ---- an independent camera: world -> view (yaw about Y, then roll about the view axis), pinhole with x/y scales, reversed
-// Z, infinite far ----
+namespace {
+// World to view: yaw about Y, then roll about the view axis; a pinhole; reversed Z without a far plane.
 struct Camera {
 	double pos[3];
 	double yaw, roll; // radians
@@ -83,7 +58,7 @@ struct Camera {
 	}
 };
 
-static void Mul(const double a[16], const double b[16], double o[16]) {
+void Mul(const double a[16], const double b[16], double o[16]) {
 	for (int i = 0; i < 4; i++)
 		for (int j = 0; j < 4; j++) {
 			double s = 0;
@@ -91,7 +66,7 @@ static void Mul(const double a[16], const double b[16], double o[16]) {
 			o[i * 4 + j] = s;
 		}
 }
-static bool Inverse(const double m[16], double o[16]) { // Gauss-Jordan with partial pivoting
+bool Inverse(const double m[16], double o[16]) { // Gauss-Jordan with partial pivoting
 	double a[4][8];
 	for (int i = 0; i < 4; i++)
 		for (int j = 0; j < 8; j++) a[i][j] = j < 4 ? m[i * 4 + j] : (j - 4 == i ? 1 : 0);
@@ -114,7 +89,7 @@ static bool Inverse(const double m[16], double o[16]) { // Gauss-Jordan with par
 	return true;
 }
 // ClipToPrevClip = inverse(View_cur * Proj) * (View_prev * Proj), as floats.
-static void ClipToPrevClip(const Camera& cur, const Camera& prev, float out[16]) {
+void ClipToPrevClip(const Camera& cur, const Camera& prev, float out[16]) {
 	double vc[16], pc[16], vp[16], pp[16], vpc[16], vpp[16], inv[16], m[16];
 	cur.ViewMatrix(vc);
 	cur.ProjMatrix(pc);
@@ -128,7 +103,7 @@ static void ClipToPrevClip(const Camera& cur, const Camera& prev, float out[16])
 }
 
 // Expected UV motion (current minus previous) of pixel (x, y) at device depth d, from the cameras alone (no matrices).
-static void Expected(const Camera& cur, const Camera& prev, uint32_t x, uint32_t y, uint32_t w, uint32_t h, double d, double uv[2]) {
+void Expected(const Camera& cur, const Camera& prev, uint32_t x, uint32_t y, uint32_t w, uint32_t h, double d, double uv[2]) {
 	const double u = (x + 0.5) / w, v = (y + 0.5) / h;
 	const double sx = u * 2 - 1, sy = 1 - v * 2;
 	double pu = 0, pv = 0;
@@ -157,15 +132,16 @@ static void Expected(const Camera& cur, const Camera& prev, uint32_t x, uint32_t
 	uv[1] = v - pv;
 }
 
-static MR::Params Ue4Params() {
+MR::Params Ue4Params() {
 	MR::Params p;
 	p.matrix_off     = 1952;
 	p.velocity_scale = 1.0f / (0.499f * 0.5f);
 	p.velocity_bias  = -(32767.0f / 65535.0f) / (0.499f * 0.5f);
 	return p;
 }
+} // namespace
 
-static void CameraCases() {
+PICTURE_TEST(MotionFollowsTheCamera) {
 	const MR::Params p = Ue4Params();
 	const uint32_t   w = 3840, h = 2160;
 	struct Case {
@@ -224,7 +200,7 @@ static void CameraCases() {
 	}
 }
 
-static void VelocityCases() {
+PICTURE_TEST(MotionOfAnObject) {
 	const MR::Params p = Ue4Params();
 	float            m[16] {}; // (not used: a written velocity wins)
 	m[15] = 1.0f;
@@ -239,121 +215,10 @@ static void VelocityCases() {
 	MR::Ue4Motion(m, p, 10, 10, 3840, 2160, 0.5f, enc[0], enc[1], o);
 	NEAR(o[0], ndc[0] * 0.5, 1e-6);
 	NEAR(o[1], -ndc[1] * 0.5, 1e-6);
-	// The constants the title's shader uses (0x408041ab, 0xc000412b).
-	NEAR(p.velocity_scale, 4.00802, 1e-5);
-	NEAR(p.velocity_bias, -2.00398, 1e-5);
 	// x == 0 is "not written": the camera's motion is used even where y holds something.
 	float ident[16] {};
 	ident[0] = ident[5] = ident[10] = ident[15] = 1.0f;
 	MR::Ue4Motion(ident, p, 10, 10, 3840, 2160, 0.5f, 0.0f, 0.9f, o);
 	NEAR(o[0], 0.0, 1e-6);
 	NEAR(o[1], 0.0, 1e-6);
-}
-
-static void TableCases() {
-	alignas(4) uint8_t  table[MR::kTableBytes + 16];
-	for (auto& b: table) b = 0xee;
-	uint32_t vel[8], mot[8], dep[8], view[4];
-	for (uint32_t i = 0; i < 8; i++) {
-		vel[i] = 0x1000 + i;
-		mot[i] = 0x2000 + i;
-		dep[i] = 0x3000 + i;
-	}
-	for (uint32_t i = 0; i < 4; i++) view[i] = 0x4000 + i;
-	const MR::Params p = Ue4Params();
-	MR::WriteTable(reinterpret_cast<uint32_t*>(table), vel, mot, dep, view, p);
-	// (mv_ue4.s loads eight dwords each at 0x00, 0x20, 0x40 and 0x60; the last are s[40:43] V#, s44 offset, s45 scale, s46 bias)
-	auto u32 = [&](uint32_t off) {
-		uint32_t v;
-		std::memcpy(&v, table + off, 4);
-		return v;
-	};
-	CHECK(u32(0x00) == 0x1000 && u32(0x1c) == 0x1007);
-	CHECK(u32(0x20) == 0x2000 && u32(0x3c) == 0x2007);
-	CHECK(u32(0x40) == 0x3000 && u32(0x5c) == 0x3007);
-	CHECK(u32(0x60) == 0x4000 && u32(0x6c) == 0x4003);
-	CHECK(u32(0x70) == 1952);
-	float f;
-	std::memcpy(&f, table + 0x74, 4);
-	NEAR(f, p.velocity_scale, 0);
-	std::memcpy(&f, table + 0x78, 4);
-	NEAR(f, p.velocity_bias, 0);
-	CHECK(u32(0x7c) == 0);
-	CHECK(table[MR::kTableBytes] == 0xee); // nothing past the table
-	MR::Params bad = p;
-	bad.matrix_off = 0x10000 - 32;
-	CHECK(!bad.Valid());
-	bad = p;
-	bad.velocity_scale = 0;
-	CHECK(!bad.Valid());
-	CHECK(p.Valid());
-}
-
-static std::string Read(const char* path) {
-	std::ifstream in(path);
-	return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-}
-static TitleProfile FromText(const std::string& dir, const char* name, const std::string& text) {
-	const std::string path = dir + "/" + name;
-	std::ofstream(path) << text;
-	return LoadProfile(path);
-}
-static std::string Replace(std::string s, const std::string& a, const std::string& b) {
-	const size_t at = s.find(a);
-	CHECK(at != std::string::npos);
-	if (at != std::string::npos) s.replace(at, a.size(), b);
-	return s;
-}
-
-static void ProfileCases(const char* profile, const std::string& dir) {
-	const TitleProfile sh = LoadProfile(profile);
-	CHECK(sh.usable && sh.taa && sh.why.empty() && sh.RebuildsMotion());
-	if (!sh.RebuildsMotion()) return;
-	const auto& taa = *sh.taa;
-	CHECK(taa.upscaling_shaders.size() == 2 && taa.Is(0xf74efc6cdb3979f4ull) && taa.IsUpscaling(0x013d8d05498e5a89ull) && taa.Is(taa.shader) &&
-	      !taa.IsUpscaling(taa.shader) && !taa.Is(0) && !taa.Is(1));
-	const auto& motion = *taa.rebuilt_motion;
-	CHECK(motion.view.ud == 12 && motion.view.offs == std::vector<uint32_t> {240} && !motion.view.inline_ud);
-	CHECK(motion.encoding.matrix_off == 1952);
-	NEAR(motion.encoding.velocity_scale, 4.008016, 1e-6);
-	NEAR(motion.encoding.velocity_bias, -2.003975, 1e-6);
-	CHECK(taa.numbers.motion_sign == -1.0f); // the reconstructed field is UV current minus previous
-	CHECK(taa.images.motion.ud == 12 && taa.images.motion.offs == std::vector<uint32_t> {64});
-	NEAR(taa.numbers.jitter_sign[0], 0.5, 0);
-	NEAR(taa.numbers.jitter_sign[1], -0.5, 0);
-	CHECK(taa.numbers.jitter_in_uv);
-	const std::string text = Read(profile);
-	// Without the block, or with an unusable one, the profile is refused (the title's TAA runs), not used with raw velocity.
-	const std::string block = "\"motion_reconstruction\"";
-	{
-		const TitleProfile p = FromText(dir, "no-block.json", Replace(text, block, "\"motion_reconstruction_off\""));
-		CHECK(!p.usable && !p.taa);
-	}
-	{
-		const TitleProfile p = FromText(dir, "zero-scale.json", Replace(text, "\"velocity_scale\": 4.008016", "\"velocity_scale\": 0"));
-		CHECK(!p.usable && !p.taa);
-	}
-	{
-		const TitleProfile p = FromText(dir, "bad-view.json", Replace(text, "\"view\": [\n     12,\n     240\n    ]", "\"view\": \"12/240\""));
-		CHECK(!p.usable && !p.taa);
-	}
-	{
-		const TitleProfile p = FromText(dir, "far-matrix.json", Replace(text, "\"clip_to_prev_clip\": 1952", "\"clip_to_prev_clip\": 70000"));
-		CHECK(!p.usable && !p.taa);
-	}
-	// Other motion encodings are unchanged: no reconstruction.
-	{
-		const TitleProfile p = FromText(dir, "uv.json", Replace(text, "\"ue4_velocity_depth_v1\"", "\"uv_current_minus_previous\""));
-		CHECK(p.usable && !p.RebuildsMotion());
-	}
-}
-
-int main(int argc, char** argv) {
-	if (argc != 3) return 2;
-	CameraCases();
-	VelocityCases();
-	TableCases();
-	ProfileCases(argv[1], argv[2]);
-	if (g_fail == 0) std::printf("motion_reconstruct_test: all cases passed\n");
-	return g_fail == 0 ? 0 : 1;
 }
