@@ -1,0 +1,60 @@
+taa_calibrating: a TAA still being measured
+title PPSA38500 01.002.001
+  KYTY_UPSCALER_PROFILE=@profiles/PPSA38500-01.002.001-4a8b2d1dc72d.json
+  KYTY_UPSCALER=fsr3
+  KYTY_UPSCALER_CALIBRATION=/nowhere/none.json
+
+[frame 60: the check has passed]
+  drops the TAA beforehand: no
+  inserts work at the TAA: no
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 2
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
+  frames waiting:; in flight:; gates open for:
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  log: {"event":"runtime_check","verified":1,"invocations":60,"rejected":0,"mismatches":0}
+
+[the guide buffer]
+  guide buffer: 0x182a0000 bytes, planes 4 of 1922x1080, pitch 1984, 0x830000 bytes each, pictures without UI at 0xc480000, 0x1fb0000 bytes each
+  log: {"event":"error","what":"frame generation guide buffer"}
+
+[frame 61: the game's TAA is still being measured: guides and brightness, nothing replaced]
+  drops the TAA beforehand: no
+  inserts work at the TAA: yes
+  the picture comes from: the game's pass; the game's pass is dropped: no; guides for frame generation: yes
+  id 61, gate none, opens at 0, skip_dispatch 0, reads_later 0, retire_id 0, reads_images 0, early_copies 0
+  frame 61: route 4, waits at the gate: no, compute ring: no, guide set 0, source 61
+    render 2560x1440, output 2560x1440, jitter 0 0, motion scale -2560 -1440, 15.625 ms, pre-exposure 1, new history 0
+    camera near 0.1, far 10000, fov 1, unit 1, exposure 1
+    images: r_input_color_jittered 2560x1440 r_input_depth 2560x1440 r_input_motion_vectors 2560x1440 rw_upscaled_output 2560x1440
+  before the gate: 96 words
+    c0027602 0000020c 00000008 00000060  ; shader at control+0x800
+    c0027602 00000212 402c0003 0000018c
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0067602 00000240 0000a880 00006000 00000500 000002d0 000007c0 00000002  ; table at control+0xa880
+    c0031500 000000a0 0000005a 00000001 00000045  ; dispatch 160x90x1, graphics
+    c0027602 0000020c 00000168 00000060  ; shader at control+0x16800
+    c0027602 00000212 402c0003 0000018c
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0067602 00000240 00016a00 00006000 00000500 000002d0 000007c0 00000002  ; table at control+0x16a00
+    c0031500 000000a0 0000005a 00000001 00000045  ; dispatch 160x90x1, graphics
+    c0027602 0000020c 00000168 00000060  ; shader at control+0x16800
+    c0027602 00000212 402c0003 0000018c
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0067602 00000240 00016a40 00006000 00000500 000002d0 000007c0 00000002  ; table at control+0x16a40
+    c0031500 000000a0 0000005a 00000001 00000045  ; dispatch 160x90x1, graphics
+  after the gate: 0 words
+  control page:
+    0a880: 03000000 c1600000 0167c27f 91800fac 00000000 00000000 00000000 00000000 04000000 c1d00000 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    0a8c0: 00000000 00046200 0020b200 01016fac 00830000 00046200 0020b200 0101dfac 000009ff 00000000 00000001 00000000 ........ ........ ........ ........
+    16a00: 02000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 01060000 00046200 0020b200 01016fac ........ ........ ........ ........
+    16a40: 05000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 01890000 00046200 0020b200 01016fac ........ ........ ........ ........
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 1
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
+  frames waiting:; in flight: 61; gates open for:
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 0 0 0 0 0; newest frame with guides 61, without UI 0
+    set 0: frame 61, depth at 0x0 1280x720, motion at 0x830000, 1/2 of 2560x1440, output 2560x1440, jitter 0 0, motion scale -1280 -720, near 0.1, far 10000, fov 1, 15.625 ms, new history 0

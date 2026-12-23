@@ -1,0 +1,686 @@
+#pragma once
+// What tests/PictureGoldenTests.cpp runs the upscaler (nativeUpscaler.cpp) in: a machine without a GPU, a game or a helper
+// program, in which the same frame always gives the same words.
+//   - the upscaler's source is compiled into this test, so its unnamed namespace can be reached;
+//   - time stands still until a case moves it (Advance);
+//   - no thread runs: the ones the upscaler starts are kept, and a case runs what it needs of them (HelperStarts);
+//   - the helper program is an answer to the layout message; memory, title and mode are what the case says;
+//   - guest memory, the control page and every GPU address are at fixed addresses. The only host addresses the upscaler gives
+//     out are those of its gate words: they are written as gates+<offset>.
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <deque>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/uio.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace Golden {
+
+[[noreturn]] inline void Die(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+inline void Die(const char* fmt, ...) {
+	va_list ap;
+	va_start(ap, fmt);
+	std::vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	std::fputc('\n', stderr);
+	std::fflush(stderr);
+	std::_Exit(3);
+}
+
+// ---- Time, threads and the helper program, as the upscaler's source sees them ----
+inline int64_t g_now_ns = 1000ll * 1000000000ll;
+inline void    Advance(double ms) { g_now_ns += static_cast<int64_t>(ms * 1e6); }
+inline int     Clock(int, timespec* ts) {
+	ts->tv_sec  = static_cast<time_t>(g_now_ns / 1000000000ll);
+	ts->tv_nsec = static_cast<long>(g_now_ns % 1000000000ll);
+	return 0;
+}
+
+// Threads are counted, not run. The upscaler marks "starting" just before it starts the thread that does the work: that thread
+// is kept.
+bool                         HelperIsStarting(); // (the upscaler's marks: "Inside the upscaler" below)
+bool                         GuidesAreStarting();
+inline unsigned              g_threads = 0;
+inline std::function<void()> g_helper_start, g_guides_start;
+struct HeldThread {
+	HeldThread() = default;
+	template <class F>
+	explicit HeldThread(F f) {
+		g_threads++;
+		if (HelperIsStarting() && !g_helper_start) {
+			g_helper_start = std::move(f);
+		} else if (GuidesAreStarting() && !g_guides_start) {
+			g_guides_start = std::move(f);
+		}
+	}
+	void detach() {}
+	void join() {}
+	bool joinable() const { return false; }
+};
+
+// The helper takes the connection and the layout, then refuses: handing images over needs a GPU. The layout is kept.
+inline std::vector<uint8_t> g_sent;
+inline int                  Connect() { return 0; }
+inline ssize_t              Send(const void* data, size_t bytes) {
+	const auto* p = static_cast<const uint8_t*>(data);
+	g_sent.assign(p, p + bytes);
+	return static_cast<ssize_t>(bytes);
+}
+inline ssize_t Receive(msghdr* m) {
+	const uint32_t refused[2] = {0, 1}; // {magic, status}
+	std::memset(m->msg_iov[0].iov_base, 0, m->msg_iov[0].iov_len);
+	std::memcpy(m->msg_iov[0].iov_base, refused, sizeof(refused));
+	m->msg_controllen = 0;
+	return static_cast<ssize_t>(m->msg_iov[0].iov_len);
+}
+
+} // namespace Golden
+
+namespace std { // (the upscaler writes std::thread)
+using golden_thread = Golden::HeldThread;
+} // namespace std
+
+#define thread                    golden_thread
+#define clock_gettime(id, ts)     Golden::Clock(id, ts)
+#define connect(s, address, size) Golden::Connect()
+#define send(s, data, size, how)  Golden::Send(data, size)
+#define recvmsg(s, message, how)  Golden::Receive(message)
+#define opendir(path)             static_cast<DIR*>(nullptr) // (profile store, /proc: this machine's)
+#include "graphics/native_gpu/nativeUpscaler.cpp"            // NOLINT(bugprone-suspicious-include)
+#undef thread
+#undef clock_gettime
+#undef connect
+#undef send
+#undef recvmsg
+#undef opendir
+
+namespace NU = NativeUpscaler;
+
+namespace Golden {
+
+using Texture = Libs::Graphics::ShaderTextureResource;
+using Path    = NU::Profiles::TitleProfile::Path;
+
+constexpr uint64_t kControlVa = 0x600000000000ull; // the upscaler's own GPU memory: none of it exists but the control page
+constexpr uint64_t kStagingVa = 0x610000000000ull;
+constexpr uint64_t kGuidesVa  = 0x620000000000ull;
+constexpr uint64_t kUiCopyVa  = 0x630000000000ull;
+constexpr uint64_t kHelperVa  = 0x640000000000ull;   // (as ConnectHlx maps the helper's images)
+constexpr uint32_t kUntouched = 0xc5c5c5c5u;         // what the control page holds before each step
+
+// ---- What a case sets of the machine ----
+inline std::string                  g_title_id, g_app_ver;
+inline bool                         g_pro_mode = false;
+inline Picture::Memory::SystemMemory g_memory {6000, 500, 0.0, 5000, 14000};
+inline Loader::RenderModeTable::Info g_mode_table;
+inline std::map<uint64_t, uint64_t> g_shader_hash; // shader address -> code hash
+
+} // namespace Golden
+
+// ---- Link stubs: everything the upscaler calls outside itself, imagePipeline.cpp and liveFlags.cpp apart ----
+namespace Libs::LibKernel::Memory {
+Libs::Graphics::NativeGpu::GemBacking* GetGemBacking() { return nullptr; } // (guest reads: process_vm_readv on this process)
+} // namespace Libs::LibKernel::Memory
+namespace Libs::Graphics::NativeGpu {
+void ShadowWakeHeld() {}
+bool ShadowSetGfxInFence(int) { return false; }
+bool NativePatchedShaderHash(uint64_t address, uint64_t* hash) { // every shader of a case is one whose hash is known
+	const auto it = Golden::g_shader_hash.find(address);
+	if (it == Golden::g_shader_hash.end()) return false;
+	*hash = it->second;
+	return true;
+}
+} // namespace Libs::Graphics::NativeGpu
+namespace Libs::Graphics::MakoFrameGen {
+bool Selected() { return false; }
+bool DynamicSelected() { return false; }
+bool LocalSelected() { return false; }
+} // namespace Libs::Graphics::MakoFrameGen
+namespace Libs::Graphics::PostFx {
+int  SharpenStep() { return -1; }
+void SetSharpenStep(int, bool) {}
+} // namespace Libs::Graphics::PostFx
+namespace NativeUpscaler::Fsr3 {
+int  Start(LogFn) { return ::open("/dev/null", O_RDWR | O_CLOEXEC); } // (its end of the socket: Send and Receive answer)
+bool Join(double) { return true; }
+} // namespace NativeUpscaler::Fsr3
+namespace Common::ChildLauncher {
+int  Spawn(const Request&, Child*) { return ENOSYS; }
+bool Exited(Child&, int, int* wait_status) {
+	if (wait_status != nullptr) *wait_status = 0;
+	return true;
+}
+bool Kill(Child&, int) { return true; }
+} // namespace Common::ChildLauncher
+namespace Loader {
+bool SystemContentIsTrinityMode() { return Golden::g_pro_mode; }
+bool SystemContentParamSfoGetString(const char* name, std::string* value) {
+	*value = std::strcmp(name, "TITLE_ID") == 0 ? Golden::g_title_id : std::strcmp(name, "APP_VER") == 0 ? Golden::g_app_ver : std::string();
+	return !value->empty();
+}
+namespace RenderDrsBounds {
+void WantUpsampling(bool) {}
+} // namespace RenderDrsBounds
+namespace RenderModeTable {
+Info State() { return Golden::g_mode_table; }
+} // namespace RenderModeTable
+} // namespace Loader
+namespace Picture::Memory {
+SystemMemory ReadSystemMemory(bool) { return Golden::g_memory; }
+long         AvailableMiB() { return Golden::g_memory.available; }
+} // namespace Picture::Memory
+
+namespace Golden {
+
+// ---- The text of a case ----
+inline std::string g_text;
+inline void        Line(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+inline void        Line(const char* fmt, ...) {
+	char    b[4096];
+	va_list ap;
+	va_start(ap, fmt);
+	std::vsnprintf(b, sizeof(b), fmt, ap);
+	va_end(ap);
+	g_text += b;
+	g_text += '\n';
+}
+inline const char* YesNo(bool v) { return v ? "yes" : "no"; }
+
+// ---- Inside the upscaler ----
+// Everything this test reads or sets of the upscaler that is not in nativeUpscaler.h. When its state moves or is renamed, this
+// is the place that follows; the golden files do not change.
+namespace Inside {
+
+using NU::kResCount;
+constexpr size_t   kControlBytes = NU::kControlSize;
+constexpr uint64_t kCodeOfPlainScale = NU::kCodeScale4A0, kCodeOfExposedCopy = NU::kCodeCopy4Scale, kCodeOfGlintCopy = NU::kCodeGlintTaa,
+                   kCodeOfGuides = NU::kCodeFgGuides;
+constexpr uint64_t kPssrSceneHash = NU::kPssrSceneCsHash;
+
+inline const NU::Profiles::TitleProfile& Profile() { return NU::Prof(); }
+inline bool                              Verified() { return NU::RuntimeVerified(); }
+inline uint64_t                          ReadGuest(uint64_t at) { return NU::At<uint64_t>(at); }
+inline uint64_t                          GateOffset(uint64_t gate) {
+	const uint64_t gates = reinterpret_cast<uint64_t>(&NU::g_gates[0]);
+	if (gate < gates || gate >= gates + sizeof(NU::g_gates)) Die("the gate is not one of the upscaler's gate words");
+	return gate - gates;
+}
+
+inline void UseControlPage(uint8_t* cpu) {
+	NU::g_dev.control.cpu  = cpu;
+	NU::g_dev.control.va   = kControlVa;
+	NU::g_dev.control.size = kControlBytes;
+}
+inline uint8_t* ControlPage() { return NU::g_dev.control.cpu; }
+
+inline int  HelperState() { return NU::g_dev.state.load(); } // 0 none, 1 starting, 2 running, -1 failed
+inline bool StopAsked() { return NU::g_hlx_retire.load(); }
+inline int  GuidesState() { return NU::g_fg.state.load(); }
+inline int  UiCopyState() { return NU::g_hdr_ui.state.load(); }
+inline int  GameMemory() { return NU::g_pool_state.load(); } // the game's own FSR 3: 0 there, 1 going, 2 out, 3 coming back
+inline double LastRelease() { return NU::g_hlx_last_release.load(); }
+
+// What a start leaves when it has succeeded, after the start itself ran up to the images it cannot get here.
+inline void HelperIsUp() {
+	const bool images = NU::GetMode() == NU::Mode::Hlx;
+	for (unsigned k = 0; images && k < std::size(NU::kHlxOrder); k++) {
+		const auto&    r  = NU::g_dev.region[NU::kHlxOrder[k]];
+		auto&          t  = NU::g_dev.hlx[NU::kHlxOrder[k]];
+		const uint64_t va = kHelperVa + k * 0x10000000ull;
+		t                 = {};
+		t.fields[0]       = static_cast<uint32_t>(va >> 8u);
+		t.fields[1]       = static_cast<uint32_t>(va >> 40u) | (r.format << 20u) | (((r.w - 1u) & 3u) << 30u);
+		t.fields[2]       = ((r.w - 1u) >> 2u) | ((r.h - 1u) << 14u);
+		t.fields[3]       = 0xfacu | (27u << 20u) | (9u << 28u);
+	}
+	if (images) {
+		NU::g_hlx = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+	} else {
+		NU::g_dev.staging.va = kStagingVa;
+	}
+	NU::g_server_state.store(2);
+	NU::g_dev.ok = true;
+	NU::g_dev.state.store(2);
+}
+inline void GuidesAreUp() {
+	NU::g_fg.buf.va   = kGuidesVa;
+	NU::g_fg.buf.size = NU::g_fg.hl_base + NU::g_fg.hl_bytes * NU::g_fg.hl_id.size();
+	NU::g_fg.state.store(2);
+}
+inline void UiCopyIsUp(uint64_t bytes) {
+	NU::g_hdr_ui.base  = kUiCopyVa;
+	NU::g_hdr_ui.bytes = bytes;
+	NU::g_hdr_ui.state.store(2);
+}
+inline void Regions() {
+	for (unsigned i = 0; i < kResCount; i++) {
+		const auto& r = NU::g_dev.region[i];
+		if (r.bytes != 0) {
+			Line("  %-36s at 0x%llx, 0x%llx bytes, %ux%u, pitch %u, format %u, %u bytes a pixel", NU::kNames[i], static_cast<unsigned long long>(r.offset),
+			     static_cast<unsigned long long>(r.bytes), r.w, r.h, r.pitch, r.format, r.bpp);
+		}
+	}
+	if (NU::g_fg.buf.va != 0) {
+		Line("  guide buffer: 0x%llx bytes, planes %u of %ux%u, pitch %u, 0x%llx bytes each, pictures without UI at 0x%llx, 0x%llx bytes each",
+		     static_cast<unsigned long long>(NU::g_fg.buf.size), NU::g_fg.planes, NU::g_fg.cap_w, NU::g_fg.cap_h, NU::g_fg.pitch,
+		     static_cast<unsigned long long>(NU::g_fg.plane_bytes), static_cast<unsigned long long>(NU::g_fg.hl_base),
+		     static_cast<unsigned long long>(NU::g_fg.hl_bytes));
+	}
+}
+
+// The game's own FSR 3 has working memory that can go: `mib` of it, located.
+inline void GameMemoryLocated(uint64_t mib) {
+	std::lock_guard lock(NU::g_pool_mutex);
+	NU::g_pool.ranges.clear();
+	if (mib != 0) NU::g_pool.ranges.emplace_back(0x100000000ull, 0x100000000ull + (mib << 20u));
+	NU::g_pool.ready = true;
+}
+// (a layout no player's choice gives on this route: see the case)
+inline void HelperOutputIs(uint32_t w, uint32_t h) {
+	auto& r = NU::g_dev.region[NU::kOutput];
+	r.w     = w;
+	r.h     = h;
+	r.pitch = ((w * r.bpp + 255u) & ~255u) / r.bpp;
+	r.bytes = static_cast<uint64_t>(r.pitch) * h * r.bpp;
+	HelperIsUp();
+}
+inline void HelperMotionLines(uint32_t h) { NU::g_dev.region[NU::kMotion].h = h; }
+
+// The worker's end of a frame the helper has answered (`ok`) or failed, a millisecond later.
+inline void FrameDone(uint64_t id, bool ok) {
+	Advance(1);
+	std::shared_ptr<NU::Snapshot> s;
+	{
+		std::lock_guard lock(NU::g_mutex);
+		const auto      it = NU::g_inflight.find(id);
+		if (it == NU::g_inflight.end()) Die("frame %llu is not in flight", static_cast<unsigned long long>(id));
+		s = it->second;
+		NU::g_inflight.erase(it);
+	}
+	if (s->fg_set >= 0) NU::FgComplete(s->fg_set, true);
+	if (s->gated) NU::Release(*s, ok);
+}
+// The worker's look, between two frames, at whether a stop asked for can happen now.
+inline void WorkerLooksAtStop() { NU::MaybeRetireHlx(); }
+inline void ExposureOfFrameIs(uint64_t id, float exposure) { // (the GPU wrote it: pack.s)
+	std::memcpy(NU::g_dev.control.cpu + NU::kPssrExposureSamples + id % NU::kSlots * 16u, &exposure, 4);
+}
+
+// The frame as the helper will be told of it.
+inline void Request(uint64_t id) {
+	std::lock_guard lock(NU::g_mutex);
+	const auto      it = NU::g_inflight.find(id);
+	if (it == NU::g_inflight.end()) return;
+	const NU::Snapshot& s = *it->second;
+	auto                f = [&](unsigned at) { return static_cast<double>(s.Field<float>(at)); };
+	Line("  frame %llu: route %u, waits at the gate: %s, compute ring: %s, guide set %d, source %llu", static_cast<unsigned long long>(id), s.stage,
+	     YesNo(s.gated), YesNo(s.compute_ring), s.fg_set, static_cast<unsigned long long>(s.source_id));
+	Line("    render %ux%u, output %ux%u, jitter %.6g %.6g, motion scale %.6g %.6g, %.6g ms, pre-exposure %.6g, new history %u", s.Field<uint32_t>(0x6f8),
+	     s.Field<uint32_t>(0x6fc), s.Field<uint32_t>(0x700), s.Field<uint32_t>(0x704), f(0x6e8), f(0x6ec), f(0x6f0), f(0x6f4), f(0x710), f(0x714),
+	     s.Field<uint8_t>(0x718));
+	Line("    camera near %.6g, far %.6g, fov %.6g, unit %.6g, exposure %.6g", f(0x71c), f(0x720), f(0x724), f(0x728), f(0x72c));
+	if (s.stage == NU::kPssrStage) {
+		Line("    flags 0x%x, repairs %u, depth range %.6g %.6g, live fov %.6g", s.pssr_flags, s.pssr_pack, static_cast<double>(s.pssr_range[0]),
+		     static_cast<double>(s.pssr_range[1]), static_cast<double>(s.pssr_fov));
+	}
+	std::string sizes;
+	for (unsigned i = 0; i < kResCount; i++) {
+		if (s.res[i].present) sizes += " " + std::string(NU::kNames[i]) + " " + std::to_string(s.dims[i][0]) + "x" + std::to_string(s.dims[i][1]);
+	}
+	Line("    images:%s", sizes.c_str());
+}
+
+inline void GuideFrames() {
+	std::string sets;
+	for (int i = 0; i < NU::kFgSets; i++) sets += " " + std::to_string(NU::g_fg.set[i].load());
+	Line("  guide sets (0 free, 1 queued, 2 complete):%s; newest frame with guides %llu, without UI %llu", sets.c_str(),
+	     static_cast<unsigned long long>(NU::g_fg_translated.load()), static_cast<unsigned long long>(NU::g_fg.hl_last.load()));
+	for (int i = 0; i < NU::kFgSets; i++) {
+		if (NU::g_fg.set[i].load() == 0) continue;
+		const auto& f = NU::g_fg.frame[i];
+		Line("    set %d: frame %llu, depth at 0x%llx %ux%u, motion at 0x%llx, 1/%u of %ux%u, output %ux%u, jitter %.6g %.6g, motion scale %.6g %.6g, "
+		     "near %.6g, far %.6g, fov %.6g, %.6g ms, new history %d",
+		     i, static_cast<unsigned long long>(f.seq), static_cast<unsigned long long>(f.depth.offset), f.depth.width, f.depth.height,
+		     static_cast<unsigned long long>(f.motion.offset), f.factor, f.render_w, f.render_h, f.output_w, f.output_h, static_cast<double>(f.jitter[0]),
+		     static_cast<double>(f.jitter[1]), static_cast<double>(f.mv_scale[0]), static_cast<double>(f.mv_scale[1]), static_cast<double>(f.near_plane),
+		     static_cast<double>(f.far_plane), static_cast<double>(f.fov_y), static_cast<double>(f.frame_ms), f.reset ? 1 : 0);
+	}
+}
+
+// What the upscaler remembers after a step.
+inline void State() {
+	std::string waiting, flying, readers, plain, gates;
+	auto        add = [](std::string& to, uint64_t v) { to += " " + std::to_string(v); };
+	{
+		std::lock_guard lock(NU::g_mutex);
+		for (const auto& s: NU::g_pending) add(waiting, s->id);
+		for (const auto& [id, s]: NU::g_inflight) add(flying, id);
+		for (uint64_t v: NU::g_pssr_readers) if (v != 0) add(readers, v);
+		for (uint64_t v: NU::g_pssr_spatial) if (v != 0) add(plain, v);
+		for (uint32_t v: NU::g_gates) if (v != 0) add(gates, v);
+	}
+	Line("  helper %d, stop asked %d, game's FSR 3 memory %d, new history next %d, level %d, output %ux%u", HelperState(), StopAsked() ? 1 : 0, GameMemory(),
+	     NU::g_hlx_reset.load() ? 1 : 0, NU::g_level.load(), NU::g_last_output.load() >> 16u, NU::g_last_output.load() & 0xffffu);
+	Line("  frames waiting:%s; in flight:%s; gates open for:%s", waiting.c_str(), flying.c_str(), gates.c_str());
+	if (NU::Prof().taa_composite_hash != 0 && !NU::PssrSession()) {
+		Line("  composite: last pass %d, frame without its TAA %llu, early depth and motion of %llu, early mask of %llu, game's TAA kept %d, refused size %ux%u",
+		     NU::g_composite_seen.load(), static_cast<unsigned long long>(NU::g_composite_armed), static_cast<unsigned long long>(NU::g_early_guides),
+		     static_cast<unsigned long long>(NU::g_early_mask), NU::g_composite_kept_taa.load() ? 1 : 0, NU::g_composite_refused.load() >> 16u,
+		     NU::g_composite_refused.load() & 0xffffu);
+	}
+	if (NU::PssrMode() != NU::PssrBridge::Mode::Off) {
+		const char* why = NU::g_pssr_spatial_reason.load();
+		Line("  PSSR: upscaled %llu, plain %llu, unwritten %llu; plain since %lld ms, last reason %s; unwritten for %lld ms; output still read by:%s, plain by:%s",
+		     static_cast<unsigned long long>(NU::g_pssr.hlx), static_cast<unsigned long long>(NU::g_pssr.linear),
+		     static_cast<unsigned long long>(NU::g_pssr.refused), static_cast<long long>(NU::g_pssr_spatial_since_ms.load()), why != nullptr ? why : "-",
+		     static_cast<long long>(NU::g_pssr_unwritten_ms.load()), readers.c_str(), plain.c_str());
+	}
+	if (NU::FitOn()) {
+		Line("  fitted sizes: inputs wanted 0x%x, output wanted 0x%x, misfits %d, grown %d", NU::g_fit_need_in.load(), NU::g_fit_need_out.load(),
+		     NU::g_fit_misses.load(), NU::g_fit_grows.load());
+	}
+	if (GuidesState() == 2) GuideFrames();
+}
+
+} // namespace Inside
+
+inline bool HelperIsStarting() { return Inside::HelperState() == 1; }
+inline bool GuidesAreStarting() { return Inside::GuidesState() == 1; }
+
+// ---- Guest memory: one block at a fixed address, handed out in order ----
+constexpr uint64_t kGuest = 0x2000000000ull, kGuestBytes = 64ull << 20u;
+inline uint64_t    g_guest_next = kGuest;
+inline void        MapFixed(uint64_t at, uint64_t bytes) {
+	void* p = ::mmap(reinterpret_cast<void*>(at), bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+	if (p != reinterpret_cast<void*>(at)) Die("no memory at 0x%llx: %s", static_cast<unsigned long long>(at), std::strerror(errno));
+}
+inline uint64_t Block(uint64_t bytes = 0x4000) {
+	const uint64_t at = g_guest_next;
+	g_guest_next += (bytes + 0xffu) & ~0xffull;
+	if (g_guest_next > kGuest + kGuestBytes) Die("guest memory is used up");
+	return at;
+}
+template <class T>
+void Poke(uint64_t at, const T& v) {
+	std::memcpy(reinterpret_cast<void*>(at), &v, sizeof(v));
+}
+template <class T>
+T Peek(uint64_t at) {
+	T v;
+	std::memcpy(&v, reinterpret_cast<const void*>(at), sizeof(v));
+	return v;
+}
+
+inline Texture Tex(uint32_t w, uint32_t h, uint32_t format, uint64_t address, uint32_t tile = 27) {
+	Texture t {};
+	t.fields[0] = static_cast<uint32_t>(address >> 8u);
+	t.fields[1] = static_cast<uint32_t>(address >> 40u) | (((w - 1u) & 3u) << 30u) | (format << 20u);
+	t.fields[2] = ((w - 1u) >> 2u) | ((h - 1u) << 14u);
+	t.fields[3] = (9u << 28u) | (tile << 20u) | 0xfacu; // 2D, X Y Z W in order
+	return t;
+}
+
+struct UserData {
+	uint32_t r[32] {};
+	uint32_t have = 0;
+	void     Set(unsigned at, const void* p, size_t bytes) {
+		std::memcpy(r + at, p, bytes);
+		for (size_t i = 0; i < (bytes + 3) / 4; i++) have |= 1u << (at + i);
+	}
+	// `p` at the end of a profile's path; the tables on the way are made when they are not there yet.
+	uint64_t Put(const Path& path, const void* p, size_t bytes) {
+		if (path.inline_ud) {
+			Set(path.ud, p, bytes);
+			return 0;
+		}
+		if ((have >> path.ud & 3u) != 3u) {
+			const uint64_t block = Block();
+			Set(path.ud, &block, 8);
+		}
+		uint64_t at = 0;
+		std::memcpy(&at, r + path.ud, 8);
+		at &= 0xffffffffffffull;
+		for (size_t i = 0; i + 1 < path.offs.size(); i++) {
+			uint64_t next = Peek<uint64_t>(at + path.offs[i]) & 0xffffffffffffull;
+			if (next == 0) {
+				next = Block();
+				Poke(at + path.offs[i], next);
+			}
+			at = next;
+		}
+		std::memcpy(reinterpret_cast<void*>(at + path.offs.back()), p, bytes);
+		return at + path.offs.back();
+	}
+	void Put(const Path& path, const Texture& t) { Put(path, t.fields, 32); }
+	// A constant buffer's descriptor at the end of the path; the buffer's address.
+	uint64_t PutBuffer(const Path& path, uint32_t bytes = 0x4000) {
+		const uint64_t base  = Block(bytes);
+		const uint32_t v[4] = {static_cast<uint32_t>(base), static_cast<uint32_t>(base >> 32u) | (16u << 16u), bytes / 16u, 0x31016facu};
+		Put(path, v, 16);
+		return base;
+	}
+};
+
+// ---- Commands and boundaries as text ----
+inline std::string Annotation(const uint32_t* p, uint32_t body) {
+	const uint32_t op = (p[0] >> 8u) & 0xffu;
+	char           b[128] = "";
+	auto           own = [](uint64_t va) { return va >= kControlVa && va < kControlVa + Inside::kControlBytes; };
+	if (op == 0x76u && body >= 3) {
+		const uint64_t va = p[2] | (static_cast<uint64_t>(p[3]) << 32u);
+		if (p[1] == 0x20cu) {
+			std::snprintf(b, sizeof(b), "shader at control+0x%llx", static_cast<unsigned long long>((va << 8u) - kControlVa));
+		} else if ((p[1] == 0x240u || p[1] == 0xcu) && own(va)) {
+			std::snprintf(b, sizeof(b), "table at control+0x%llx", static_cast<unsigned long long>(va - kControlVa));
+		}
+	} else if (op == 0x15u) {
+		std::snprintf(b, sizeof(b), "dispatch %ux%ux%u%s", p[1], p[2], p[3], (p[0] & 2u) != 0 ? "" : ", graphics");
+	} else if (op == 0x22u && body == 4) {
+		const uint64_t va = p[1] | (static_cast<uint64_t>(p[2]) << 32u);
+		std::snprintf(b, sizeof(b), "the next %u words only if control+0x%llx is not 0", p[4], static_cast<unsigned long long>(va - kControlVa));
+	}
+	return b;
+}
+inline void Commands(const char* name, const std::vector<uint32_t>& ib) {
+	Line("  %s: %zu words", name, ib.size());
+	for (size_t i = 0; i < ib.size();) {
+		const uint32_t body = ((ib[i] >> 16u) & 0x3fffu) + 1u;
+		const bool     packet = (ib[i] >> 30u) == 3u && i + 1 + body <= ib.size();
+		const size_t   n = packet ? 1 + body : ib.size() - i;
+		std::string    line = "   ";
+		for (size_t k = 0; k < n; k++) {
+			char w[12];
+			std::snprintf(w, sizeof(w), " %08x", ib[i + k]);
+			line += w;
+		}
+		if (const std::string note = packet ? Annotation(&ib[i], body) : std::string("not a packet"); !note.empty()) line += "  ; " + note;
+		g_text += line + "\n";
+		i += n;
+	}
+}
+inline bool Runs(const std::vector<uint32_t>& ib, uint64_t code) {
+	for (size_t i = 0; i + 3 < ib.size(); i++) {
+		if (ib[i + 1] == 0x20cu && ((ib[i] >> 8u) & 0xffu) == 0x76u && ib[i + 2] == static_cast<uint32_t>((kControlVa + code) >> 8u)) return true;
+	}
+	return false;
+}
+inline std::string InControl(uint64_t va) {
+	char b[40];
+	std::snprintf(b, sizeof(b), va == 0 ? "none" : "control+0x%llx", static_cast<unsigned long long>(va - kControlVa));
+	return b;
+}
+inline void Show(const NU::Boundary& b) {
+	const bool  network = b.gate != 0;
+	const bool  plain   = !network && Runs(b.before, Inside::kCodeOfPlainScale);
+	const bool  exposed = !network && (Runs(b.before, Inside::kCodeOfExposedCopy) || Runs(b.before, Inside::kCodeOfGlintCopy));
+	const char* writer  = network ? (b.after.empty() && !b.reads_later ? "the game's pass" : "the work behind the gate") : plain ? "plain scaling" : exposed ? "an exposed copy, the upscaler later" : "the game's pass";
+	Line("  the picture comes from: %s; the game's pass is dropped: %s; guides for frame generation: %s", writer, YesNo(b.skip_dispatch),
+	     YesNo(Runs(b.before, Inside::kCodeOfGuides)));
+	std::string gate = "none";
+	if (b.gate != 0) {
+		gate = "gates+" + std::to_string(Inside::GateOffset(b.gate));
+	}
+	Line("  id %llu, gate %s, opens at %u, skip_dispatch %d, reads_later %d, retire_id %llu, reads_images %d, early_copies %llu",
+	     static_cast<unsigned long long>(b.id), gate.c_str(), b.gate_ref, b.skip_dispatch ? 1 : 0, b.reads_later ? 1 : 0,
+	     static_cast<unsigned long long>(b.retire_id), b.reads_images ? 1 : 0, static_cast<unsigned long long>(b.early_copies));
+	if (b.id != 0) Inside::Request(b.id);
+	Commands("before the gate", b.before);
+	Commands("after the gate", b.after);
+}
+
+// ---- Steps ----
+inline int    g_log_fd = -1; // the upscaler's own log file
+inline size_t g_log_read = 0;
+inline void   Said(bool print) {
+	std::string text;
+	char        b[4096];
+	for (ssize_t n; (n = ::pread(g_log_fd, b, sizeof(b), static_cast<off_t>(g_log_read))) > 0;) {
+		text.append(b, static_cast<size_t>(n));
+		g_log_read += static_cast<size_t>(n);
+	}
+	size_t at = 0;
+	while (print && at < text.size()) {
+		const size_t end = std::min(text.find('\n', at), text.size());
+		Line("  log: %s", text.substr(at, end - at).c_str());
+		at = end + 1;
+	}
+}
+inline void ClearControl() {
+	auto* p = reinterpret_cast<uint32_t*>(Inside::ControlPage());
+	std::fill(p, p + Inside::kControlBytes / 4u, kUntouched);
+}
+inline void ControlRows() {
+	const auto* p = reinterpret_cast<const uint32_t*>(Inside::ControlPage());
+	Line("  control page:");
+	for (size_t row = 0; row < Inside::kControlBytes / 64u; row++) {
+		const uint32_t* w = p + row * 16u;
+		if (std::all_of(w, w + 16, [](uint32_t v) { return v == kUntouched; })) continue;
+		std::string line;
+		for (unsigned i = 0; i < 16; i++) {
+			char word[12];
+			std::snprintf(word, sizeof(word), w[i] == kUntouched ? " ........" : " %08x", w[i]);
+			line += word;
+		}
+		Line("    %05zx:%s", row * 64u, line.c_str());
+	}
+}
+// One recorded call or group of calls: what `body` writes down, then the control page's written rows (a word nobody wrote is
+// dots), what was asked for, what is remembered and what was logged.
+template <class F>
+void Step(const std::string& name, F body) {
+	ClearControl();
+	const int      helper = Inside::HelperState(), memory = Inside::GameMemory();
+	const bool     stop = Inside::StopAsked();
+	const double   release = Inside::LastRelease();
+	const unsigned threads = g_threads;
+	g_text += "\n[" + name + "]\n";
+	body();
+	ControlRows();
+	Line("  asked for: start %s, stop %s, the game's FSR 3 memory back %s; the helper's images count as in use from now: %s; threads %u",
+	     YesNo(helper == 0 && Inside::HelperState() == 1), YesNo(!stop && Inside::StopAsked()), YesNo(memory == 2 && Inside::GameMemory() == 3),
+	     YesNo(Inside::LastRelease() != release), g_threads - threads);
+	Inside::State();
+	Said(true);
+}
+inline bool Answer(const char* call, bool v) {
+	Line("  %s: %s", call, YesNo(v));
+	return v;
+}
+// Frames that are not written down.
+template <class F>
+void Unrecorded(F body) {
+	std::string text = std::move(g_text);
+	body();
+	g_text = std::move(text);
+	Said(false);
+}
+constexpr double kFrameMs = 15.625; // (exact in binary)
+inline void      NextFrame() { Advance(kFrameMs); }
+
+// The start the upscaler asked for, on this thread: it runs until the helper refuses, then the state is the one of a start that
+// succeeded.
+inline void HelperStarts() {
+	if (!g_helper_start) Die("no start was asked for");
+	g_text += "\n[the helper starts]\n";
+	const auto start = std::exchange(g_helper_start, nullptr);
+	g_sent.clear();
+	start();
+	if (g_sent.size() == sizeof(NU::Wire::WireLayout)) {
+		NU::Wire::WireLayout l;
+		std::memcpy(&l, g_sent.data(), sizeof(l));
+		Line("  layout: magic %08x, %u images, 0x%llx bytes, flags 0x%x, pad 0x%x", l.magic, l.count, static_cast<unsigned long long>(l.total), l.flags, l.pad);
+		for (const auto& r: l.r) {
+			Line("    at 0x%llx, %ux%u, pitch %u, format %u, %u bytes a pixel", static_cast<unsigned long long>(r.offset), r.w, r.h, r.pitch, r.format, r.bpp);
+		}
+	}
+	Inside::HelperIsUp();
+	Inside::Regions();
+	Said(true);
+}
+inline void GuidesStart() {
+	if (!g_guides_start) Die("no guide buffer was asked for");
+	std::exchange(g_guides_start, nullptr)();
+	Inside::GuidesAreUp();
+	g_text += "\n[the guide buffer]\n";
+	Inside::Regions();
+	Said(true);
+}
+
+// Before a case: what the upscaler finds at its start.
+inline void MakeWorld() {
+	g_log_fd = static_cast<int>(::memfd_create("upscaler-log", 0));
+	if (g_log_fd < 0) Die("no log file: %s", std::strerror(errno));
+	::setenv("KYTY_NATIVE_UPSCALER_LOG", ("/proc/self/fd/" + std::to_string(g_log_fd)).c_str(), 1);
+	MapFixed(kGuest, kGuestBytes);
+	Poke<uint64_t>(kGuest, 0x1122334455667788ull);
+	if (Inside::ReadGuest(kGuest) != 0x1122334455667788ull) Die("this process cannot read its own memory with process_vm_readv: %s", std::strerror(errno));
+	Poke<uint64_t>(kGuest, 0);
+	Block(0x100); // (address 0 of the block stays free: a path's 0 means "no table yet")
+	void* control = ::mmap(nullptr, Inside::kControlBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (control == MAP_FAILED) Die("no control page");
+	Inside::UseControlPage(static_cast<uint8_t*>(control));
+	(void)Inside::Profile();
+	Said(false);
+}
+
+} // namespace Golden

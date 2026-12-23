@@ -1,0 +1,1460 @@
+// The upscaler's work on made-up frames, word for word: the commands it inserts, the tables it writes, what it decides and what it
+// asks for, on every route (PSSR, a game's FSR 3, its TAA in place, on a final composite and as a draw, the picture without UI, the
+// test modes). A change of the source that is not meant to change behaviour reproduces tests/picture-golden/<case>.txt; one that is
+// meant to rewrites them, and the difference of those files is what it changed.
+//   picture_golden_tests             runs every case and compares
+//   picture_golden_tests <case>...   only these
+//   picture_golden_tests --write     writes the files instead of comparing (with cases: only theirs)
+//   picture_golden_tests --list      the cases and what each is about
+// Settings and the title's profile are read once a process, so each case runs in a process of its own with an environment of its own.
+#include "PictureGoldenHarness.h"
+
+#include <filesystem>
+#include <sstream>
+
+namespace {
+using namespace Golden;
+using NU::UpscalerKind;
+
+constexpr uint32_t kR8 = 1, kR16f = 13, kR32f = 22, kRg16f = 29, kR11g11b10f = 36, kRgb10a2 = 50, kRg32f = 64, kRgba16f = 71, kRgba32f = 77;
+constexpr uint32_t kDepthTile = 24;
+constexpr uint64_t kShaders = 0x2100000000ull, kPackets = 0x2200000000ull; // never read: hashes are known, packets are names
+constexpr uint64_t kColorVa = 0x200000000ull, kDepthVa = 0x300000000ull, kMotionVa = 0x400000000ull, kOutputVa = 0x500000000ull,
+                   kReactiveVa = 0x600000000ull, kCompositionVa = 0x610000000ull, kExposureVa = 0x620000000ull, kHistoryVa = 0x700000000ull,
+                   kDilatedMotionVa = 0x710000000ull, kDilatedDepthVa = 0x720000000ull, kSceneVa = 0x730000000ull, kUiVa = 0x740000000ull,
+                   kDisplayVa = 0x750000000ull;
+
+uint64_t Packet(uint64_t frame, unsigned job = 0) { return kPackets + frame * 0x1000u + job * 0x40u; }
+uint64_t Shader(unsigned n, uint64_t hash) {
+	const uint64_t at = kShaders + n * 0x100u;
+	g_shader_hash[at] = hash;
+	return at;
+}
+std::string FrameName(uint64_t n, const char* what) { return "frame " + std::to_string(n) + ": " + what; }
+
+// The sample offsets of a frame, in render pixels (exact in binary).
+constexpr float kJitter[4][2] = {{0.25f, -0.125f}, {-0.375f, 0.25f}, {0.125f, 0.375f}, {-0.25f, -0.375f}};
+
+// The frames until the route counts as checked. The last one may ask for the start and is left to the caller.
+template <class F>
+uint64_t WarmUp(F frame) {
+	uint64_t n = 1;
+	Unrecorded([&] {
+		for (; n < 60; n++) {
+			if (frame(n)) Die("frame %llu was taken before the check has passed", static_cast<unsigned long long>(n));
+			NextFrame();
+		}
+	});
+	if (Inside::Verified()) Die("the check has passed before frame 60");
+	return n;
+}
+// What the frame that passed the check has asked for.
+void Starts() {
+	if (Inside::GuidesState() == 1) GuidesStart();
+	if (Inside::HelperState() == 1) HelperStarts();
+}
+
+void Choose(const char* what, UpscalerKind upscaler, int output_h = 0) {
+	Step(std::string("the player chooses: ") + what, [&] {
+		NU::Settings s = NU::CurrentSettings();
+		s.upscaler     = upscaler;
+		s.output_h     = output_h;
+		NU::ApplySettings(s);
+	});
+}
+
+// ---- A game's own FSR 3: its four jobs, as its executor hands them over ----
+struct Fsr3Game {
+	uint32_t render_w = 2560, render_h = 1440;
+	Texture  images[9]; // (in the order of kNames)
+
+	static constexpr const char* kNames[9]   = {"r_input_color_jittered", "r_input_depth", "r_input_motion_vectors", "r_input_exposure", "r_reactive_mask",
+	                                            "r_transparency_and_composition_mask", "rw_upscaled_output", "rw_dilated_motion_vectors", "rw_dilated_depth"};
+	static constexpr uint32_t    kHandles[7] = {8, 0xb8, 0x168, 0x218, 0x2c8, 0x378, 0x638}; // of the images, in the description
+
+	Fsr3Game() {
+		const auto& p = Inside::Profile();
+		MapFixed(p.base, 0x5500000);
+		for (const auto& c: p.fingerprint) std::memcpy(reinterpret_cast<void*>(c.va), &c.value, c.bytes);
+		for (uint32_t l = 0; l < 16; l++) {
+			Poke<uint32_t>(p.drs_table + l * 8u, 3840 - 128 * l);
+			Poke<uint32_t>(p.drs_table + l * 8u + 4u, 2160 - 72 * l);
+		}
+		Poke<int32_t>(p.drs_override, -1);
+		Inputs(3840, 2160);
+		images[3] = Tex(1, 1, kRg32f, kExposureVa, 1);
+		images[6] = Tex(3840, 2160, kRgba16f, kOutputVa);
+		images[7] = Tex(3840, 2160, kRg16f, kDilatedMotionVa);
+		images[8] = Tex(3840, 2160, kR32f, kDilatedDepthVa);
+
+		host                      = Block(0x100);
+		const uint64_t frame      = Block(0x1000) + 0x800;
+		const uint64_t dispatcher = Block(0xa000) + 0x9c00;
+		const uint64_t backend    = Block(0x100);
+		job                       = Block(0xa000);
+		pipeline                  = Block(0x100);
+		params                    = Block(0x800);
+		table                     = Block(0x1000);
+		code                      = Shader(1, 0x1111111111111111ull);
+		Poke(host, frame);
+		Poke(frame, dispatcher);
+		Poke(frame + 8, p.disp_ret);
+		Poke(frame + p.job_slot, job);
+		Poke(frame + p.backend_slot, backend);
+		Poke(backend + 0x30, table);
+		Poke(dispatcher + p.desc_slot, params);
+		Poke<uint32_t>(job, 2);
+		Poke(job + 0xa0, pipeline);
+		Poke<uint32_t>(pipeline, 17);
+		Poke(pipeline + 8, pipeline + 0x40);
+		Poke(pipeline + 0x48, p.shader_lo);
+		Poke(p.shader_lo + 16, code);
+		for (const uint32_t at: kHandles) Poke(params + at, Block(0x100));
+	}
+	void Inputs(uint32_t w, uint32_t h) {
+		images[0] = Tex(w, h, kRgba16f, kColorVa);
+		images[1] = Tex(w, h, kR32f, kDepthVa, kDepthTile);
+		images[2] = Tex(w, h, kRg16f, kMotionVa);
+		images[4] = Tex(w, h, kR8, kReactiveVa);
+		images[5] = Tex(w, h, kR8, kCompositionVa);
+	}
+	template <class T>
+	void Set(unsigned at, T v) {
+		Poke(params + at, v);
+	}
+	void Bind(bool written, unsigned at, unsigned image) {
+		const uint64_t record = job + (written ? 0xcc : 0x23cc) + at * 0x8cu;
+		for (unsigned i = 0; i < 64; i++) {
+			Poke<uint16_t>(record + 12 + i * 2u, i < std::strlen(kNames[image]) ? static_cast<uint16_t>(kNames[image][i]) : uint16_t {0});
+		}
+		Poke<int32_t>(job + (written ? 0x9408 + at * 8u : 0x8f04 + at * 4u), static_cast<int32_t>(image + 1));
+	}
+	// The game records frame `n`.
+	void Record(uint64_t n) {
+		const auto& p = Inside::Profile();
+		for (unsigned i = 0; i < 9; i++) {
+			if (i < 7) Poke(Peek<uint64_t>(params + kHandles[i]), images[i]);
+			Poke(table + (i + 1) * 0x54u, images[i]);
+		}
+		Poke(p.drs_render_size, render_w);
+		Poke(p.drs_render_size + 4, render_h);
+		Set(0x6e8, kJitter[n % 4][0]);
+		Set(0x6ec, kJitter[n % 4][1]);
+		Set(0x6f0, -static_cast<float>(render_w));
+		Set(0x6f4, -static_cast<float>(render_h));
+		Set(0x6f8, render_w);
+		Set(0x6fc, render_h);
+		Set(0x700, images[6].Width5() + 1u);
+		Set(0x704, images[6].Height5() + 1u);
+		Set<uint8_t>(0x708, 1);
+		Set(0x70c, 0.5f);
+		Set(0x710, 15.625f);
+		Set(0x714, 1.5f);
+		Set<uint8_t>(0x718, 0);
+		Set(0x71c, 1000.0f);
+		Set(0x720, 0.125f);
+		Set(0x724, 1.0f);
+		Set(0x728, 1.0f);
+		constexpr uint32_t kPasses[4] = {0, 4, 5, 6};
+		for (unsigned j = 0; j < 4; j++) {
+			const uint32_t bound = j == 0 || j == 3 ? 2 : 0; // images read, images written
+			Poke(pipeline + 4, kPasses[j]);
+			Poke(job + 0xa8, bound);
+			Poke(job + 0xac, bound);
+			Bind(false, 0, j == 0 ? 1 : 0);
+			Bind(false, 1, 2);
+			Bind(true, 0, j == 0 ? 7 : 6);
+			Bind(true, 1, 8);
+			NU::CaptureHost(p.returns[0], host, Packet(n, j));
+		}
+	}
+	bool Skips(uint64_t n, unsigned j) { return Answer(("drops job " + std::to_string(j)).c_str(), NU::SkipFsr3Dispatch(Packet(n, j))); }
+	bool LastJob(uint64_t n, bool compute_ring = false) {
+		if (!compute_ring) Skips(n, 3);
+		NU::Boundary b;
+		const bool   taken = Answer("inserts work at the last job", NU::TakeBoundary(Packet(n, 3), code, compute_ring, &b));
+		if (taken) Show(b);
+		return taken;
+	}
+	// The recorded commands are translated.
+	bool Translate(uint64_t n, bool compute_ring = false) {
+		for (unsigned j = 0; j < 3 && !compute_ring; j++) Skips(n, j);
+		return LastJob(n, compute_ring);
+	}
+	void Play(uint64_t n, const char* what, bool compute_ring = false) {
+		NextFrame();
+		Record(n);
+		Step(FrameName(n, what), [&] { Translate(n, compute_ring); });
+	}
+	// Up to a running helper: the next frame is the 61st. `own_mib`: what the game's own FSR 3 can give back.
+	void Start(uint64_t own_mib = 0) {
+		const uint64_t n = WarmUp([&](uint64_t f) {
+			Record(f);
+			return Translate(f);
+		});
+		Record(n);
+		Step(FrameName(n, "the check has passed"), [&] { Translate(n); });
+		Inside::GameMemoryLocated(own_mib);
+		Starts();
+	}
+
+private:
+	uint64_t host = 0, job = 0, pipeline = 0, params = 0, table = 0, code = 0;
+};
+
+void Fsr3Accepted() {
+	Fsr3Game g;
+	g.Start();
+	g.Play(61, "the upscaler replaces the game's FSR 3");
+	g.Play(62, "the next one");
+	Step("frame 61: the helper has answered", [] { Inside::FrameDone(61, true); });
+	Step("frame 62: the helper has failed", [] { Inside::FrameDone(62, false); });
+	g.Play(63, "on the compute ring", true);
+}
+void Fsr3Guides() {
+	Fsr3Game g;
+	g.Start();
+	g.Play(61, "upscaled, with guides");
+	Step("frame 61: the helper has answered", [] { Inside::FrameDone(61, true); });
+	g.Play(62, "the next one");
+}
+void Fsr3GuidesOnly() {
+	Fsr3Game g;
+	g.Start();
+	g.Play(61, "the game's FSR 3, with guides");
+	g.Play(62, "the next one");
+}
+// More frames than there are guide sets: the oldest complete one is taken again, the newest never.
+void Fsr3GuidesRecycled() {
+	Fsr3Game g;
+	g.Start();
+	for (uint64_t n = 61; n < 67; n++) {
+		NextFrame();
+		g.Record(n);
+		Unrecorded([&] { g.Translate(n); });
+	}
+	Inside::FrameDone(61, true);
+	Inside::FrameDone(62, true);
+	g.Play(67, "two of six sets are complete, none is free");
+	g.Play(68, "one is complete, none is free: no guides");
+}
+void Fsr3StandIn() {
+	Fsr3Game g;
+	g.Start(508);
+	g.Play(61, "upscaled; the game's FSR 3 has given its memory back");
+	Choose("another output size", UpscalerKind::Fsr3, 1440);
+	g.Play(62, "the helper restarts, the game's FSR 3 cannot run");
+	Choose("the game's own upscaler", UpscalerKind::Game);
+	g.Play(63, "the game's FSR 3 is wanted again");
+	g.Play(64, "its memory is on the way");
+}
+void Fsr3Misfit() {
+	Fsr3Game g;
+	g.Start();
+	g.images[1] = Tex(3840, 2160, kR16f, kDepthVa);
+	g.Play(61, "the depth image has another format: the first three jobs are gone, the last one runs");
+	g.Inputs(3840, 2160);
+	g.render_w = 3840;
+	g.render_h = 2160;
+	g.Play(62, "a frame larger than the helper's images");
+	g.render_w = 2560;
+	g.render_h = 1440;
+	NextFrame();
+	g.Record(63);
+	Step(FrameName(63, "the first three jobs"), [&] {
+		for (unsigned j = 0; j < 3; j++) g.Skips(63, j);
+	});
+	Choose("the game's own upscaler, in the middle of the frame", UpscalerKind::Game);
+	Step(FrameName(63, "the last job"), [&] { g.LastJob(63); });
+}
+void Fsr3MisfitGuides() {
+	Fsr3Game g;
+	g.Start();
+	Inside::HelperMotionLines(1080);
+	g.Play(61, "the motion does not fit: guides only");
+}
+void Fsr3Scaled() {
+	Fsr3Game g;
+	g.Start();
+	const auto level = NU::LevelSize(NU::CurrentSettings().level); // (a preset is relative to the output asked for)
+	g.render_w       = level.first;
+	g.render_h       = level.second;
+	g.Play(61, "the helper's picture is stretched to the game's output");
+}
+void Fsr3Fitted() {
+	Fsr3Game g;
+	g.Inputs(2560, 1440);
+	g.Start();
+	g.Play(61, "images as large as the game's");
+	const auto output = g.images[6];
+	g.images[6]       = Tex(4096, 2160, kRgba16f, kOutputVa);
+	g.Play(62, "a larger output");
+	g.images[6] = output;
+	g.Inputs(2944, 1656);
+	g.render_w = 2944;
+	g.render_h = 1656;
+	g.Play(63, "a larger frame");
+	for (uint64_t n = 64; n < 69; n++) {
+		NextFrame();
+		g.Record(n);
+		Unrecorded([&] { g.Translate(n); });
+	}
+	g.Play(69, "the eighth misfit in a row: the images grow");
+}
+// Probe, round trip and pass-through: inputs into a buffer of Kyty's, and (not probe) something back.
+void TestMode() {
+	Fsr3Game g;
+	g.render_w = 3840;
+	g.render_h = 2160;
+	g.Play(1, "the buffer is asked for");
+	HelperStarts();
+	g.Play(2, "copied out");
+	g.render_w = 2560;
+	g.render_h = 1440;
+	g.Play(3, "rendered smaller than the output");
+	g.images[1] = Tex(3840, 2160, kR16f, kDepthVa);
+	g.Play(4, "without a depth it can copy");
+}
+
+// User data whose every pointer leads where nothing is mapped.
+const UserData& Nowhere() {
+	static const UserData ud = [] {
+		UserData       v;
+		const uint64_t at = 0x3000000000ull;
+		for (unsigned i = 0; i < 16; i += 2) v.Set(i, &at, 8);
+		return v;
+	}();
+	return ud;
+}
+
+// ---- A game's TAA pass, its images and constants where the profile's paths say ----
+struct TaaPass {
+	uint64_t shader = Shader(2, Inside::Profile().taa_hash);
+	UserData ud;
+	uint32_t w, h, out_w, out_h;
+	float    exposure = 1.0f;
+	Texture  color, depth, motion, output, mask;
+	bool     has_mask = false, has_camera = true, readable = true;
+
+	TaaPass(uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh): w(rw), h(rh), out_w(ow), out_h(oh) {
+		const auto& p      = Inside::Profile();
+		auto        format = [&](int i, uint32_t otherwise) { return p.taa_format[i] != 0 ? p.taa_format[i] : otherwise; };
+		color              = Tex(w, h, format(0, kR11g11b10f), kColorVa);
+		depth              = Tex(w, h, format(1, kR16f), kDepthVa, kDepthTile);
+		motion             = Tex(w, h, format(2, kRg16f), kMotionVa);
+		output             = Tex(out_w, out_h, format(3, kR11g11b10f), kOutputVa);
+		mask               = Tex(w, h, kR8, kReactiveVa);
+		if (p.taa_mv_reconstruct) ud.PutBuffer(p.taa_mv_view);
+	}
+	void Put(uint64_t n) {
+		const auto& p = Inside::Profile();
+		ud.Put(p.taa_color, color);
+		ud.Put(p.taa_depth, depth);
+		ud.Put(p.taa_motion, motion);
+		if (p.taa_out_consumer_hash == 0) ud.Put(p.taa_output, output);
+		const float render[2] = {static_cast<float>(w), static_cast<float>(h)}, out[2] = {static_cast<float>(out_w), static_cast<float>(out_h)};
+		if (p.taa_render_size.Valid()) ud.Put(p.taa_render_size, render, 8);
+		if (p.taa_output_size.Valid()) ud.Put(p.taa_output_size, out, 8);
+		if (p.taa_scale.Valid()) {
+			if (scale == 0) scale = ud.PutBuffer(p.taa_scale);
+			Poke(scale + p.taa_scale_off, exposure);
+		}
+		if (has_mask) ud.Put(Path {2, {336}}, mask); // (read at a fixed place, no path of the profile)
+		const float* px = kJitter[n % 4];
+		if (p.taa_jitter.Valid()) {
+			const float uv[2] = {px[0] / static_cast<float>(w) / p.taa_jitter_sign[0], px[1] / static_cast<float>(h) / p.taa_jitter_sign[1]};
+			ud.Put(p.taa_jitter, uv, 8);
+		} else if (p.taa_composite_table) { // part of the projection matrix: reversed Z, near 0.125, far 1024
+			float m[16] {};
+			m[0]  = 0.84375f;
+			m[5]  = 1.5f;
+			m[8]  = -2.0f * px[0] / static_cast<float>(w);
+			m[9]  = 2.0f * px[1] / static_cast<float>(h);
+			m[10] = 0.125f / 1023.875f;
+			m[11] = has_camera ? -1.0f : 0.0f;
+			m[14] = 128.0f / 1023.875f;
+			ud.Put(Path {2, {656, 64}}, m, sizeof(m));
+		} else { // where the shipped calibration has found it
+			if (constants == 0) constants = ud.PutBuffer(Path {12, {240}});
+			Poke(constants + 46 * 4, px[0]);
+			Poke(constants + 47 * 4, px[1]);
+		}
+	}
+	bool Dispatch(uint64_t n, bool compute_ring = false) {
+		Put(n);
+		const UserData& seen = readable ? ud : Nowhere();
+		NU::TaaCapture(Packet(n), shader, seen.r, seen.have, compute_ring);
+		if (!compute_ring) Answer("drops the TAA beforehand", NU::SkipFsr3Dispatch(Packet(n)));
+		NU::Boundary b;
+		const bool   taken = Answer("inserts work at the TAA", NU::TakeBoundary(Packet(n), shader, compute_ring, &b));
+		if (taken) Show(b);
+		return taken;
+	}
+	void Play(uint64_t n, const char* what, bool compute_ring = false) {
+		NextFrame();
+		Step(FrameName(n, what), [&] { Dispatch(n, compute_ring); });
+	}
+	void Start(bool compute_ring = false) {
+		const uint64_t n = WarmUp([&](uint64_t f) { return Dispatch(f, compute_ring); });
+		Step(FrameName(n, "the check has passed"), [&] { Dispatch(n, compute_ring); });
+		Starts();
+	}
+
+private:
+	uint64_t scale = 0, constants = 0;
+};
+
+void TaaSameSize() {
+	TaaPass t(3840, 2160, 3840, 2160);
+	t.Start();
+	t.Play(61, "the upscaler at the TAA's own size, motion rebuilt from velocity and depth");
+	t.w = 2560;
+	t.h = 1440;
+	t.Play(62, "the game's dynamic resolution has gone down");
+}
+void SmallerHelperOutput() {
+	Step("a helper with a smaller output (set by hand: no setting gives this on this route)", [] { Inside::HelperOutputIs(2560, 1440); });
+}
+void TaaScaledOutput() {
+	TaaPass t(2560, 1440, 3840, 2160);
+	t.Start();
+	SmallerHelperOutput();
+	t.Play(61, "the helper's picture is stretched to the game's output");
+}
+void TaaExposure() {
+	TaaPass t(2560, 1440, 3840, 2160);
+	t.exposure = 2.5f;
+	t.Start();
+	t.Play(61, "the helper's picture times the TAA's exposure");
+	t.exposure = 0.75f;
+	NextFrame();
+	t.Play(62, "another exposure, a frame later than usual");
+	t.output = Tex(4096, 2160, kRgba16f, kOutputVa);
+	t.out_w  = 4096;
+	t.Play(63, "an output larger than the helper's");
+}
+void TaaExposureScaledOutput() {
+	TaaPass t(2560, 1440, 3840, 2160);
+	t.exposure = 2.5f;
+	t.Start();
+	SmallerHelperOutput();
+	t.Play(61, "stretched: the exposure is not applied");
+}
+void TaaGuides() {
+	TaaPass t(2560, 1440, 3840, 2160);
+	t.Start();
+	t.Play(61, "upscaled, with guides mirrored for the display");
+	Inside::HelperMotionLines(1080);
+	t.Play(62, "the motion does not fit: guides only");
+}
+void TaaComputeRing() {
+	TaaPass t(2560, 1440, 3840, 2160);
+	t.Start(true);
+	t.Play(61, "the TAA runs on a compute ring", true);
+}
+void TaaRefused() {
+	TaaPass t(2560, 1440, 3840, 2160);
+	t.Start();
+	const auto output = t.output, depth = t.depth;
+	t.output = t.color;
+	t.Play(61, "the output is the colour input: the check says no, a running helper goes on");
+	t.output = output;
+	t.depth  = Tex(2560, 1440, kR16f, kDepthVa);
+	t.Play(62, "a depth image the profile does not know");
+	t.depth = depth;
+	NextFrame();
+	Step(FrameName(63, "a jitter of many pixels"), [&] {
+		t.Put(63);
+		const float far[2] = {1.0f, 0.0f};
+		t.ud.Put(Inside::Profile().taa_jitter, far, 8);
+		NU::TaaCapture(Packet(63), t.shader, t.ud.r, t.ud.have, false);
+		NU::Boundary b;
+		Answer("inserts work at the TAA", NU::TakeBoundary(Packet(63), t.shader, false, &b));
+	});
+	NextFrame();
+	t.readable = false;
+	t.Play(64, "tables that cannot be read");
+	t.readable = true;
+	t.Play(65, "the TAA is itself again");
+}
+// The TAA's result goes through a later pass: the upscaler takes that one's place. The depth is view depth.
+void TaaLaterPass() {
+	TaaPass        t(2560, 1440, 3840, 2160);
+	const uint64_t later = Shader(3, Inside::Profile().taa_out_consumer_hash);
+	UserData       ud;
+	ud.Put(Inside::Profile().taa_out_consumer_output, t.output);
+	auto frame = [&](uint64_t n) {
+		const bool early = t.Dispatch(n);
+		NU::TaaCapture(Packet(n, 1), later, ud.r, ud.have, false);
+		Answer("drops the later pass beforehand", NU::SkipFsr3Dispatch(Packet(n, 1)));
+		NU::Boundary b;
+		const bool   taken = Answer("inserts work at the later pass", NU::TakeBoundary(Packet(n, 1), later, false, &b));
+		if (taken) Show(b);
+		return early || taken;
+	};
+	uint64_t n = WarmUp(frame);
+	Step(FrameName(n, "not checked yet: the first frame could not count, its later pass had not run"), [&] { frame(n); });
+	NextFrame();
+	Step(FrameName(++n, "the check has passed"), [&] { frame(n); });
+	Starts();
+	NextFrame();
+	Step(FrameName(++n, "the upscaler writes the later pass's image"), [&] { frame(n); });
+}
+void TaaCalibrating() {
+	TaaPass t(2560, 1440, 2560, 1440);
+	t.Start();
+	t.Play(61, "the game's TAA is still being measured: guides and brightness, nothing replaced");
+}
+
+// ---- A final composite that reads the scene the TAA made ----
+struct CompositeDraw {
+	uint64_t ps;
+	UserData ud;
+	Texture  scene;
+	float    source_w, source_h;
+	bool     readable = true;
+
+	CompositeDraw(const TaaPass& t, uint64_t hash, uint32_t scene_format, unsigned shader = 4)
+	    : ps(Shader(shader, hash)), scene(Tex(t.w, t.h, scene_format, kSceneVa)), source_w(static_cast<float>(t.w)), source_h(static_cast<float>(t.h)) {
+		const auto& p = Inside::Profile();
+		ud.Set(p.taa_composite_table ? p.taa_composite_ud : 0u, &table, 8);
+		for (uint32_t i = 0; i < 64; i++) Poke<uint32_t>(constants + i * 4u, 0x3f000000u + i);
+	}
+	void Put() {
+		const auto& p = Inside::Profile();
+		Poke(constants, source_w);
+		Poke(constants + 4, source_h);
+		if (p.taa_composite_table) {
+			Poke(table + p.taa_composite_scene_off, scene);
+			Poke(table + p.taa_composite_consts_ptr, constants);
+		} else {
+			Poke(table, constants);
+			Poke(table + 8, uint64_t {kUiVa});
+			Poke(constants + 64, scene);
+		}
+	}
+	bool Draw(uint64_t n) {
+		Put();
+		NU::Boundary b;
+		uint64_t     instead = 0;
+		const auto&  seen    = readable ? ud : Nowhere();
+		const bool   taken   = Answer("inserts work at the composite", NU::TakeComposite(Packet(n, 2), ps, seen.r, seen.have, &b, &instead));
+		if (taken) {
+			Show(b);
+			Line("  the draw's user data %u: %s", NU::CompositeUserData(), instead == 0 ? "the game's" : InControl(instead).c_str());
+		}
+		return taken;
+	}
+
+private:
+	uint64_t table = Block(0x100), constants = Block(0x100);
+};
+
+struct CompositeGame {
+	TaaPass       taa;
+	CompositeDraw draw;
+
+	explicit CompositeGame(uint32_t w = 2560, uint32_t h = 1440, bool hdr = false)
+	    : taa(w, h, w, h), draw(taa, hdr ? Inside::Profile().taa_composite_hash_hdr : Inside::Profile().taa_composite_hash,
+	                            hdr ? Inside::Profile().taa_composite_scene_format_hdr : Inside::Profile().taa_composite_scene_format) {
+		NU::NoteTitleHdr(hdr);
+		taa.has_mask = Inside::Profile().taa_composite_table;
+	}
+	void Play(uint64_t n, const char* what) {
+		NextFrame();
+		Step(FrameName(n, "TAA, ") + what, [&] { taa.Dispatch(n); });
+		Step(FrameName(n, "composite, ") + what, [&] { draw.Draw(n); });
+	}
+	void Start() {
+		const uint64_t n = WarmUp([&](uint64_t f) {
+			const bool taken = taa.Dispatch(f);
+			return draw.Draw(f) || taken;
+		});
+		Step(FrameName(n, "TAA, the check has passed"), [&] { taa.Dispatch(n); });
+		Step(FrameName(n, "composite"), [&] { draw.Draw(n); });
+		Starts();
+	}
+};
+void FirstAnswered() {
+	Step("the first upscaled frame: the helper has answered", [] { Inside::FrameDone(1, true); });
+}
+
+void Composite() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "the first upscaled one");
+	g.Play(62, "the next one");
+	FirstAnswered();
+	g.taa.mask = Tex(2560, 1440, kRgba16f, kReactiveVa); // (not a mask)
+	g.Play(63, "without a mask");
+	g.taa.has_camera = false;
+	g.Play(64, "without a projection");
+}
+// The guest's memory cannot be read for a while: the last frame's tables and the jitter's known order stand in.
+void CompositeUnread() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "read");
+	g.taa.readable = g.draw.readable = false;
+	g.Play(62, "not read");
+	Advance(600);
+	g.Play(63, "not read for longer than the last ones count");
+	g.taa.readable = g.draw.readable = true;
+	g.Play(64, "read again");
+}
+// The display changes to HDR: the other last pass, with a helper laid out for the first.
+void CompositeVariant() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "SDR");
+	NU::NoteTitleHdr(true);
+	NextFrame();
+	Step(FrameName(62, "TAA"), [&] { g.taa.Dispatch(62); });
+	const auto&   p = Inside::Profile();
+	CompositeDraw hdr(g.taa, p.taa_composite_hash_hdr, p.taa_composite_scene_format_hdr, 8);
+	Step(FrameName(62, "the HDR composite"), [&] { hdr.Draw(62); });
+}
+void CompositeHdr() {
+	CompositeGame g(2560, 1440, true);
+	g.Start();
+	g.Play(61, "HDR");
+	g.Play(62, "the next one");
+}
+void CompositeGuides() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "the guide buffer is asked for");
+	Starts();
+	g.Play(62, "guides and a picture without UI");
+	Step("frame 2 of the helper: answered, its guides are complete", [] { Inside::FrameDone(2, true); });
+	NextFrame();
+	Step(FrameName(63, "TAA"), [&] { g.taa.Dispatch(63); });
+	Inside::HelperMotionLines(1080);
+	Step(FrameName(63, "composite, the motion does not fit: guides only, the draw keeps the game's scene"), [&] { g.draw.Draw(63); });
+}
+void CompositeHdrGuides() {
+	CompositeGame g(2560, 1440, true);
+	g.Start();
+	g.Play(61, "the guide buffer is asked for");
+	Starts();
+	g.Play(62, "guides, no picture without UI");
+}
+void CompositeOneFrame() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "the first one with a helper");
+}
+void CompositeKeepFlag() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "the game's TAA is replaced");
+	const uint32_t flag = 1;
+	g.taa.ud.Put(Inside::Profile().taa_keep_flag, &flag, 4);
+	g.Play(62, "the game asks for its TAA");
+}
+void CompositeKeepPass() {
+	CompositeGame  g;
+	const uint64_t post = Shader(5, Inside::Profile().taa_keep_taa_hashes.at(0));
+	g.Start();
+	NextFrame();
+	Step(FrameName(61, "TAA"), [&] { g.taa.Dispatch(61); });
+	NU::NoteKeepTaaShader(post, false);
+	Step(FrameName(61, "composite, a pass that needs the game's TAA has run since"), [&] { g.draw.Draw(61); });
+	g.Play(62, "the game's TAA stays");
+	Advance(200);
+	g.Play(63, "the pass has not run for a while");
+}
+void CompositeRefused() {
+	CompositeGame g;
+	g.Start();
+	const auto good = g.draw.scene;
+	g.draw.scene    = Tex(2560, 1440, kRgba16f, kSceneVa);
+	g.Play(61, "the scene has another format");
+	g.draw.scene = Tex(1920, 1080, kRgb10a2, kSceneVa);
+	g.Play(62, "the scene has another size");
+	g.draw.scene    = good;
+	g.draw.source_w = 1920;
+	g.Play(63, "the constants say another size");
+	g.draw.source_w = 2560;
+	NextFrame();
+	Step(FrameName(64, "a composite with no TAA since: it takes the depth and motion of frame 63"), [&] { g.draw.Draw(64); });
+	NextFrame();
+	Step(FrameName(65, "another one: those are used up"), [&] { g.draw.Draw(65); });
+	g.Play(66, "itself again");
+}
+// The render size changes while the game runs: the route follows after 30 frames, the helper restarts.
+void CompositeFollows() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "at the size of the start");
+	CompositeGame small(1920, 1080);
+	small.Play(62, "at another size: the game's TAA stays");
+	for (uint64_t n = 63; n < 91; n++) {
+		NextFrame();
+		Unrecorded([&] {
+			small.taa.Dispatch(n);
+			small.draw.Draw(n);
+		});
+	}
+	small.Play(91, "the 30th in a row: the route takes that size");
+}
+void CompositeOtherSize() {
+	CompositeGame g;
+	g.Start();
+	CompositeGame off(2500, 1400);
+	off.Play(61, "a size that is no level");
+	for (uint64_t n = 62; n < 180; n++) {
+		NextFrame();
+		Unrecorded([&] { off.taa.Dispatch(n); });
+	}
+	off.Play(180, "the 120th in a row: it is said");
+}
+// A composite whose globals and UI hang on one root, at a render size the mode table wrote before the start.
+void CompositeRoots() {
+	g_mode_table.status     = 1;
+	g_mode_table.width      = 1920;
+	g_mode_table.height     = 1080;
+	g_mode_table.every_mode = true;
+	CompositeGame g(1920, 1080);
+	g.taa.exposure = 1.25f;
+	g.Start();
+	g.Play(61, "the first upscaled one");
+	g.Play(62, "the next one");
+}
+
+// Two sizes written before the start, one for each of the game's display modes: the route follows the mode.
+void CompositeTwoSizes() {
+	g_mode_table.status     = 1;
+	g_mode_table.width      = 1920;
+	g_mode_table.height     = 1080;
+	g_mode_table.cin_width  = 2560;
+	g_mode_table.cin_height = 1440;
+	CompositeGame g(1920, 1080);
+	g.Start();
+	g.Play(61, "the first mode");
+	CompositeGame other(2560, 1440);
+	other.Play(62, "the other mode: the helper restarts");
+}
+
+// ---- A TAA that is a draw: replaced at the draw once the pass that reads it has shown its descriptor ----
+struct RasterTaa {
+	uint64_t output = kOutputVa;
+	uint32_t w = 2560, h = 1440;
+
+	bool Frame(uint64_t n) {
+		const auto&    p       = Inside::Profile();
+		const Texture  color   = Tex(3840, 2160, kRgba16f, kColorVa), motion = Tex(3840, 2160, kRgba16f, kMotionVa);
+		const uint64_t history = kHistoryVa + (n % 2) * 0x8000000u; // two that take turns
+		const Texture  last    = Tex(3840, 2160, kRgba16f, kHistoryVa + ((n + 1) % 2) * 0x8000000u), result = Tex(3840, 2160, kRgba16f, output);
+		const Texture  depth   = Tex(3840, 2160, kR32f, kDepthVa, kDepthTile);
+		const float    uv[2]   = {kJitter[n % 4][0] / static_cast<float>(w), kJitter[n % 4][1] / static_cast<float>(h)};
+		const uint32_t size[2] = {w, h};
+		ud.Put(p.taa_color, color);
+		ud.Set(8, last.fields, 32);
+		ud.Put(p.taa_motion, motion);
+		ud.Put(p.taa_jitter, uv, 8);
+		ud.Put(p.taa_render_size, size, 8);
+		// a draw that writes depth, a pass that samples it, the TAA, and the pass that reads its result
+		NU::NoteDepthTarget(kDepthVa, 3840, 2160, 3);
+		UserData samples, reads;
+		samples.Set(0, depth.fields, 32);
+		NU::TaaCapture(Packet(n, 0), other, samples.r, samples.have, false);
+		NU::TaaRasterCapture(ps, ud.r, ud.have, output);
+		NU::Boundary at_draw, at_reader;
+		const bool   drawn = Answer("inserts work at the draw", NU::TakeRasterBoundary(Packet(n, 1), ps, ud.r, ud.have, output, history, 3840, 2160, &at_draw));
+		if (drawn) Show(at_draw);
+		reads.Set(0, result.fields, 32);
+		NU::TaaCapture(Packet(n, 2), reader, reads.r, reads.have, false);
+		const bool read = Answer("inserts work at the pass that reads the result", NU::TakeBoundary(Packet(n, 2), reader, false, &at_reader));
+		if (read) Show(at_reader);
+		return drawn || read;
+	}
+	void Play(uint64_t n, const char* what) {
+		NextFrame();
+		Step(FrameName(n, what), [&] { Frame(n); });
+	}
+	void Start() {
+		const uint64_t n = WarmUp([&](uint64_t f) { return Frame(f); });
+		Step(FrameName(n, "the check has passed"), [&] { Frame(n); });
+		Starts();
+	}
+
+private:
+	uint64_t ps     = Shader(2, Inside::Profile().taa_hash);
+	uint64_t reader = Shader(3, Inside::Profile().taa_consumer_hash);
+	uint64_t other  = Shader(6, 0x2222222222222222ull);
+	UserData ud;
+};
+void Raster() {
+	RasterTaa g;
+	g.Start();
+	g.Play(61, "replaced at the draw, its history kept current");
+	g.Play(62, "the other history image");
+	g.output = kOutputVa + 0x8000000u;
+	g.Play(63, "a result image not seen before: replaced at its reader");
+}
+void RasterOneFrame() {
+	RasterTaa g;
+	g.Start();
+	g.Play(61, "replaced at the draw");
+}
+
+// ---- The picture without its UI, for frame generation ----
+void ShowCopy(const char* call, bool made, const std::vector<uint32_t>& ib) {
+	if (Answer(call, made)) Commands("commands", ib);
+}
+void UiFreeScene() { // the composite's scene, mirrored as the display shows it
+	TaaPass       t(2560, 1440, 3840, 2160);
+	CompositeDraw d(t, Inside::Profile().taa_hl_hash, kRgba16f);
+	t.Start();
+	t.Play(61, "the game's own upscaler, with guides");
+	Step("the composite of frame 61", [&] {
+		d.scene = Tex(3840, 2160, kRgba16f, kSceneVa);
+		d.Put();
+		std::vector<uint32_t> ib;
+		ShowCopy("copies the scene", NU::FgHudlessDraw(d.ps, d.ud.r, d.ud.have, ib), ib);
+		ib.clear();
+		ShowCopy("copies it again", NU::FgHudlessDraw(d.ps, d.ud.r, d.ud.have, ib), ib);
+	});
+}
+NU::HudlessDisplay::DisplayTarget Display(uint32_t format) {
+	NU::HudlessDisplay::DisplayTarget d;
+	d.base   = kDisplayVa;
+	d.width  = 3840;
+	d.height = 2160;
+	d.tile   = 27;
+	d.format = format;
+	return d;
+}
+void UiFreeDisplay() { // the display, copied between the game's composite and its UI
+	TaaPass t(2560, 1440, 2560, 1440);
+	t.Start();
+	t.Play(61, "the game's own upscaler, with guides");
+	Step("after the composite of frame 61", [&] {
+		std::vector<uint32_t> ib;
+		ShowCopy("copies the display", NU::FgHudlessDisplayCopy(Display(NU::HudlessDisplay::kChannelLayout8888), ib), ib);
+	});
+	t.Play(62, "the next one");
+	Step("after the composite of frame 62: a display it cannot copy", [&] {
+		auto d = Display(NU::HudlessDisplay::kChannelLayout8888);
+		d.dcc  = true;
+		std::vector<uint32_t> ib;
+		ShowCopy("copies the display", NU::FgHudlessDisplayCopy(d, ib), ib);
+	});
+}
+void UiFreeReplay() { // the composite drawn once with an empty UI, then the display copied
+	RasterTaa      g;
+	const uint64_t ps = Shader(4, Inside::Profile().taa_hl_hash);
+	g.Start();
+	g.Play(61, "the game's own upscaler, with guides");
+	Step("the composite of frame 61", [&] {
+		UserData      ud;
+		const Texture scene = Tex(3840, 2160, kRgba16f, kSceneVa), ui = Tex(3840, 2160, kRgba16f, kUiVa);
+		ud.Set(0, scene.fields, 32);
+		ud.Set(8, ui.fields, 32);
+		std::vector<uint32_t> ib;
+		ShowCopy("draws it with an empty UI", NU::FgHudlessReplayDraw(ps, ud.r, ud.have, ib), ib);
+		ib.clear();
+		ShowCopy("copies the display", NU::FgHudlessReplayCopy(kDisplayVa, 3840, 2160, 27, ib), ib);
+	});
+}
+void UiFreeHdr() { // the UI is blended into the scene before the last pass: a copy from before it, and the last pass drawn over that
+	TaaPass        t(2560, 1440, 2560, 1440);
+	const uint64_t blend = Shader(4, Inside::Profile().taa_hl_hashes_hdr_ui.at(0)), last = Shader(5, Inside::Profile().taa_hl_hashes_hdr.at(0));
+	const Texture  target = Tex(3840, 2160, kR11g11b10f, kSceneVa | 0x300u), ui = Tex(3840, 2160, kRgba16f, kUiVa);
+	NU::NoteTitleHdr(true);
+	UserData       blend_ud, last_ud;
+	const uint64_t blend_table = Block(0x100), last_table = Block(0x100);
+	for (uint32_t i = 0; i < 24; i++) {
+		Poke<uint32_t>(blend_table + i * 4u, 0x11110000u + i);
+		Poke<uint32_t>(last_table + i * 4u, 0x22220000u + i);
+	}
+	Poke(blend_table + 0x20, ui);
+	Poke(last_table + 0x10, target);
+	blend_ud.Set(0, &blend_table, 8);
+	last_ud.Set(0, &last_table, 8);
+	auto draws = [&](uint64_t n, const char* what) {
+		Step(FrameName(n, what), [&] {
+			std::vector<uint32_t> ib;
+			ShowCopy("copies the scene before the UI", NU::FgHdrUiSnapshot(blend, target.Base40(), 3840, 2160, 7, false, ib), ib);
+			ib.clear();
+			uint64_t base = 0;
+			ShowCopy("draws the blend with an empty UI", NU::FgHdrUiBlendReplay(blend_ud.r, blend_ud.have, ib, &base), ib);
+			if (base != 0) Line("  into 0x%llx", static_cast<unsigned long long>(base));
+			ib.clear();
+			ShowCopy("draws the last pass over the copy", NU::FgHdrReplayDraw(last, last_ud.r, last_ud.have, ib), ib);
+			ib.clear();
+			ShowCopy("copies the display", NU::FgHudlessDisplayCopy(Display(NU::HudlessDisplay::kChannelLayout2101010), ib), ib);
+		});
+	};
+	t.Start();
+	t.Play(61, "the game's own upscaler, with guides");
+	draws(61, "the last pass shows which image it reads");
+	t.Play(62, "the next one");
+	draws(62, "the copy's memory is asked for");
+	if (Inside::UiCopyState() != 1) Die("no memory was asked for");
+	Inside::UiCopyIsUp(3840u * 2304u * 4u);
+	t.Play(63, "the next one");
+	draws(63, "a picture without UI");
+}
+
+// ---- PSSR packets ----
+struct PssrGame {
+	Libs::Graphics::Pssr::Request   r {};
+	Libs::Graphics::Pssr::Extension e {};
+	static void Put(uint32_t (&to)[8], const Texture& t) { std::memcpy(to, t.fields, 32); }
+
+	PssrGame() {
+		namespace P = Libs::Graphics::Pssr;
+		Put(r.output, Tex(3840, 2160, kR11g11b10f, kOutputVa, 1));
+		Images(2560, 1440);
+		Render(1920, 1080);
+		r.context         = 42;
+		r.motion_scale[0] = r.motion_scale[1] = 1.0f;
+		r.pre_exposure                        = 1.0f;
+		r.flags                               = P::kReverseDepth;
+		e.magic                               = P::ExtensionMagic;
+		e.dwords                              = P::ExtensionDwords;
+		e.source                              = static_cast<uint32_t>(P::Source::Mfsr2);
+		e.title_flags                         = r.flags;
+		e.present                             = P::kHasColorSpace | P::kHasDepthRange;
+		e.depth_range[0]                      = 0.125f;
+		e.depth_range[1]                      = 1024.0f;
+		e.context_width                       = 3840;
+		e.context_height                      = 2160;
+		e.context_generation                  = 1;
+	}
+	void Images(uint32_t w, uint32_t h) {
+		Put(r.input, Tex(w, h, kRgba16f, kColorVa));
+		Put(r.depth, Tex(w, h, kR32f, kDepthVa, kDepthTile));
+		Put(r.motion, Tex(w, h, kRg16f, kMotionVa));
+	}
+	void Render(uint32_t w, uint32_t h) { // the part of the images a frame fills
+		r.width  = w;
+		r.height = h;
+	}
+	bool Send(uint64_t n, bool compute_ring = false, bool cond_exec = false) {
+		r.jitter[0]   = kJitter[n % 4][0];
+		r.jitter[1]   = kJitter[n % 4][1];
+		e.dispatch_id = static_cast<uint32_t>(100 + n);
+		uint32_t body[Libs::Graphics::Pssr::PacketBodyV2];
+		std::memcpy(body, &r, sizeof(r));
+		std::memcpy(body + Libs::Graphics::Pssr::RequestDwords, &e, sizeof(e));
+		NU::Boundary b;
+		const bool   taken = Answer("writes the output", NU::PssrPacket(Packet(n), body, std::size(body), compute_ring, cond_exec, true, &b));
+		if (taken) Show(b);
+		return taken;
+	}
+	void Play(uint64_t n, const char* what, bool compute_ring = false, bool cond_exec = false) {
+		NextFrame();
+		Step("packet " + std::to_string(n) + ": " + what, [&] { Send(n, compute_ring, cond_exec); });
+	}
+	void Start() {
+		NU::PreparePssr();
+		Play(1, "the first one asks for the start");
+		Starts();
+		NU::OutputComplete(1, true);
+	}
+};
+void Pssr() {
+	PssrGame g;
+	g.Start();
+	g.Play(2, "upscaled");
+	g.Play(3, "the next one");
+	Step("packet 2: the helper has answered", [] { Inside::FrameDone(2, true); });
+	Step("packet 2: its output has been read", [] { NU::OutputComplete(2, true); });
+	Step("packet 3: the helper has failed", [] { Inside::FrameDone(3, false); });
+	Step("packet 3: it is not known whether its output has been read", [] { NU::OutputComplete(3, false); });
+}
+void PssrOneFrame() {
+	PssrGame g;
+	g.Start();
+	g.Play(2, "the first one with a helper");
+}
+void PssrOwn() {
+	PssrGame g;
+	NU::PreparePssr();
+	g.Play(1, "the game's own upscaler is chosen: there is none, plain scaling");
+	g.Play(2, "the next one");
+}
+void PssrLinear() {
+	PssrGame g;
+	g.Play(1, "before the control page is there");
+	NU::PreparePssr();
+	g.Play(2, "plain scaling is asked for");
+	g.Play(3, "the next one");
+}
+void PssrRefused() {
+	PssrGame g;
+	g.Start();
+	g.r.motion_scale[0] = 0.0f;
+	g.Play(2, "a motion scale of 0: outside the contract");
+	g.r.motion_scale[0] = 1.0f;
+	g.Play(3, "inside a conditional range", false, true);
+	g.Play(4, "on a compute ring", true);
+	g.r.flags = g.e.title_flags = Libs::Graphics::Pssr::kReverseDepth | Libs::Graphics::Pssr::kAutoExposure;
+	g.Play(5, "other flags than the helper was laid out for");
+	g.Play(6, "the helper is on its way out");
+}
+void PssrBusy() {
+	PssrGame g;
+	g.Start();
+	g.Play(2, "upscaled, its output never said to be read");
+	for (uint64_t n = 3; n < 66; n++) {
+		NextFrame();
+		Unrecorded([&] {
+			g.Send(n);
+			NU::OutputComplete(n, true);
+			Inside::FrameDone(n, true);
+		});
+	}
+	g.Play(66, "its slot is still taken: nothing is written");
+	Step("packet 2: its output has been read", [] { NU::OutputComplete(2, true); });
+	g.Play(67, "the slot is free");
+}
+void PssrMemory() {
+	const auto roomy = g_memory;
+	g_memory.available = 700;
+	g_memory.gpu       = 13500;
+	PssrGame g;
+	NU::PreparePssr();
+	g.Play(1, "no room for the upscaler: plain scaling");
+	g_memory = roomy;
+	g.Play(2, "there is room now");
+}
+void PssrOutside() {
+	PssrGame g;
+	NU::PreparePssr();
+	g.Play(1, "no Pro mode and no base console session: nothing is written");
+}
+void PssrFrameGenChoice() {
+	PssrGame g;
+	NU::PreparePssr();
+	g.Play(1, "a frame generation this route does not take: plain scaling");
+}
+void PssrGuides() {
+	PssrGame       g;
+	const uint64_t scene = Shader(7, Inside::kPssrSceneHash), table = Block(), constants = Block();
+	Poke(table + 0xd0, constants);
+	g.Start();
+	g.Play(2, "the guide buffer is asked for");
+	Starts();
+	float m[16] {}; // the scene pass's projection: the packet's planes and its jitter
+	m[0]  = 0.84375f;
+	m[5]  = 1.5f;
+	m[8]  = kJitter[3][0] / -960.0f;
+	m[9]  = kJitter[3][1] / 540.0f;
+	m[10] = 0.125f / 1023.875f;
+	m[11] = -1.0f;
+	m[14] = 128.0f / 1023.875f;
+	std::memcpy(reinterpret_cast<void*>(constants + 64), m, sizeof(m));
+	NU::PssrObserveDispatch(scene, table);
+	g.Play(3, "with guides, the camera from the scene's projection");
+	g.Play(4, "no projection seen since");
+	Inside::HelperMotionLines(540);
+	g.Play(5, "the motion does not fit: plain scaling, the guides are given up");
+}
+void PssrBridges() { // compressed colour for a network that wants display colours, and the shadow repair
+	PssrGame g;
+	PssrGame::Put(g.r.exposure, Tex(1, 1, kRgba32f, kExposureVa, 1));
+	g.Start();
+	g.Play(2, "compressed on the way in, expanded on the way out");
+	Step("packet 2: read, exposure 1", [] {
+		Inside::ExposureOfFrameIs(2, 1.0f);
+		NU::OutputComplete(2, true);
+	});
+	g.Play(3, "the next one");
+	Step("packet 3: read, exposure 8: a jump", [] {
+		Inside::ExposureOfFrameIs(3, 8.0f);
+		NU::OutputComplete(3, true);
+	});
+	PssrGame::Put(g.r.exposure, Texture {});
+	g.Play(4, "no exposure image");
+}
+// The base console's PSSR: the loader has let the title in.
+Loader::PssrUnlock::Session& LetIn() {
+	static Loader::PssrUnlock::Session s {};
+	s.title    = Loader::PssrUnlock::Find(g_title_id.c_str(), g_app_ver.c_str());
+	s.render_w = 1920;
+	s.render_h = 1080;
+	if (s.title == nullptr) Die("the loader does not know this title");
+	Loader::PssrUnlock::g_active.store(&s);
+	return s;
+}
+void PssrBase() {
+	LetIn();
+	PssrGame g;
+	g.Images(1920, 1080);
+	PssrGame::Put(g.r.output, Tex(3840, 2160, kRgba16f, kOutputVa));
+	PssrGame::Put(g.r.exposure, Tex(1, 1, kRgba32f, kExposureVa, 1));
+	g.Start();
+	g.Play(2, "upscaled");
+}
+void PssrBaseDynamic() {
+	LetIn().max_render = [](uint32_t* w, uint32_t* h) { *w = 2560, *h = 1440; };
+	PssrGame g;
+	g.e.depth_range[0] = 10.0f;
+	g.e.depth_range[1] = std::numeric_limits<float>::infinity();
+	g.e.issues         = Libs::Graphics::Pssr::kNonFiniteDepthRange;
+	g.Start();
+	g.Play(2, "upscaled, no far plane, no profile");
+	g.Render(1600, 900);
+	g.Play(3, "the game's dynamic resolution has gone down");
+	g.Images(3840, 2160);
+	g.Render(2880, 1620);
+	g.Play(4, "larger than the helper was laid out for");
+}
+
+// ---- A stop waits for the frames that use the helper's images ----
+void WorkerLooks(const char* when) {
+	Step(std::string("the worker looks: ") + when, [] {
+		Inside::WorkerLooksAtStop();
+		Line("  the helper is gone: %s", YesNo(Inside::HelperState() == 0));
+	});
+}
+void StopWaitsForFrame() {
+	Fsr3Game g;
+	g.Start();
+	g.Play(61, "handed to the helper");
+	Choose("the game's own upscaler", UpscalerKind::Game);
+	Advance(2000);
+	WorkerLooks("the frame is in flight");
+	Inside::FrameDone(61, true);
+	Advance(500);
+	WorkerLooks("half a second after its release");
+	Advance(1000);
+	WorkerLooks("a second and a half after it");
+}
+void StopWaitsForReader() {
+	PssrGame g;
+	g.Start();
+	g.Play(2, "handed to the helper");
+	Choose("the game's own upscaler", UpscalerKind::Game);
+	Inside::FrameDone(2, true);
+	Advance(2000);
+	WorkerLooks("released, its output not read yet");
+	NU::OutputComplete(2, true);
+	WorkerLooks("its output has been read");
+}
+void StopWaitsForEarlyCopies() {
+	CompositeGame g;
+	g.Start();
+	Advance(5000);
+	Step(FrameName(61, "TAA: copies into the helper's images, no gate"), [&] { g.taa.Dispatch(61); });
+	Choose("the game's own upscaler", UpscalerKind::Game);
+	Advance(500);
+	WorkerLooks("half a second after the copies");
+	Advance(1000);
+	WorkerLooks("a second and a half after them");
+}
+
+// ---- The cases ----
+using Env = std::vector<std::string>; // (@profiles: beta/title-profiles)
+struct Title {
+	const char *id, *version;
+};
+struct Case {
+	const char* name;
+	const char* what;
+	Title       title;
+	Env         env;
+	void (*run)();
+	bool pro_mode = false;
+};
+Env With(Env a, const Env& b) {
+	a.insert(a.end(), b.begin(), b.end());
+	return a;
+}
+
+const std::vector<Case>& Cases() {
+	static const std::vector<Case> cases = [] {
+		const Title own_fsr3 = {"PPSA26344", "02.002.000"}, table = {"PPSA38500", "01.002.001"}, roots = {"PPSA01341", "01.007.000"},
+		            velocity = {"PPSA10112", "01.000.001"}, later = {"PPSA03671", "01.001.005"}, draw = {"PPSA21564", "01.019.000"},
+		            engine = {"PPSA07631", "01.005.002"};
+		// (the first word of each environment is the title's: its profile, and the plan its render size was started with)
+		const Env t      = {"KYTY_UPSCALER_PROFILE=@profiles/PPSA38500-01.002.001-4a8b2d1dc72d.json"};
+		const Env r      = {"KYTY_UPSCALER_PROFILE=@profiles/PPSA01341-01.007.000-d499226cdc4b.json"};
+		const Env v      = {"KYTY_UPSCALER_PROFILE=@profiles/PPSA10112-01.000.001-2b83640bf4e1.json"};
+		const Env l      = {"KYTY_UPSCALER_PROFILE=@profiles/PPSA03671-01.001.005-3f15c99ec93a.json"};
+		const Env d      = {"KYTY_UPSCALER_PROFILE=@profiles/PPSA21564-01.019.000-869427fee21b.json"};
+		const Env planned = With(t, {"KYTY_UPSCALE_PRESET=quality", "KYTY_RENDER_PRESET_PATCH=@profiles/PPSA38500-render-quality.json"});
+		const Env packets = With(t, {"KYTY_NATIVE_PSSR=hlx-hdr"});
+		const Env fsr3 = {"KYTY_UPSCALER=fsr3"}, guides = {"KYTY_FRAMEGEN=fsr3"}, at_1440 = {"KYTY_UPSCALE_OUTPUT=1440"};
+		const Env chosen = With(fsr3, {"KYTY_UPSCALE_PRESET=quality"});
+		// a helper that is there already
+		const Env fsr4 = {"KYTY_UPSCALER=hlx_fsr4", "KYTY_HLX_SOCKET=/nowhere/helper.sock"}, dlss = {"KYTY_UPSCALER=hlx_dlss_e", fsr4[1]};
+		return std::vector<Case> {
+		    {"pssr", "accepted, answered, failed, not known to be read", table, With(packets, fsr3), Pssr, true},
+		    {"pssr_output_1440", "an output of 1440 lines, stretched", table, With(With(planned, {"KYTY_NATIVE_PSSR=hlx-hdr"}), With(fsr3, at_1440)),
+		     PssrOneFrame, true},
+		    {"pssr_output_1440_no_plan", "the same setting without a render preset plan", table, With(packets, With(fsr3, at_1440)), PssrOneFrame, true},
+		    {"pssr_plain", "the game's own upscaler chosen", table, packets, PssrOwn, true},
+		    {"pssr_linear", "plain scaling as a mode of its own", table, With(t, With(fsr3, {"KYTY_NATIVE_PSSR=linear"})), PssrLinear, true},
+		    {"pssr_refused", "outside the contract, unsafe places, another layout", table, With(packets, fsr3), PssrRefused, true},
+		    {"pssr_busy", "a slot whose output was never read", table, With(packets, fsr3), PssrBusy, true},
+		    {"pssr_memory", "no room for the upscaler", table, With(packets, fsr3), PssrMemory, true},
+		    {"pssr_settings", "a frame generation the route does not take", table, With(packets, With(fsr3, {"KYTY_FRAMEGEN=mako"})), PssrFrameGenChoice, true},
+		    {"pssr_outside", "the route asked for where it does not exist", table, With(packets, fsr3), PssrOutside},
+		    {"pssr_guides", "with frame generation", table, With(packets, With(fsr3, guides)), PssrGuides, true},
+		    {"pssr_bridges", "colour compression and shadow repair", table,
+		     With(packets, With(dlss, {"KYTY_PSSR_TONEMAP_BRIDGE=1", "KYTY_PSSR_CB_SIL=1"})), PssrBridges, true},
+		    {"pssr_base", "the base console's PSSR, the render size set by the loader", table, With(packets, fsr3), PssrBase},
+		    {"pssr_base_dynamic", "the base console's PSSR, the title's own dynamic resolution, no profile", engine,
+		     With({"KYTY_NATIVE_PSSR=hlx-hdr"}, fsr3), PssrBaseDynamic},
+
+		    {"fsr3", "the game's FSR 3 replaced", own_fsr3, chosen, Fsr3Accepted},
+		    {"fsr3_dynamic", "the same at the game's own dynamic resolution", own_fsr3, fsr3, Fsr3Accepted},
+		    {"fsr3_guides", "with frame generation", own_fsr3, With(chosen, guides), Fsr3Guides},
+		    {"fsr3_guides_only", "frame generation beside the game's FSR 3", own_fsr3, guides, Fsr3GuidesOnly},
+		    {"fsr3_guides_recycled", "more frames than guide sets", own_fsr3, guides, Fsr3GuidesRecycled},
+		    {"fsr3_stand_in", "the game's FSR 3 has no memory", own_fsr3, chosen, Fsr3StandIn},
+		    {"fsr3_stand_in_guides", "the same with frame generation", own_fsr3, With(chosen, guides), Fsr3StandIn},
+		    {"fsr3_misfit", "decided at the first job, refused at the last", own_fsr3, chosen, Fsr3Misfit},
+		    {"fsr3_misfit_guides", "refused at the last job, with frame generation", own_fsr3, With(chosen, guides), Fsr3MisfitGuides},
+		    {"fsr3_output_1440", "an output of 1440 lines, stretched", own_fsr3, With(chosen, at_1440), Fsr3Scaled},
+		    {"fsr3_fitted", "images that fit, and grow", own_fsr3, With(fsr3, {"KYTY_UPSCALER_FIT=1"}), Fsr3Fitted},
+
+		    {"taa_same_size", "no scaling, motion rebuilt", velocity, With(v, fsr3), TaaSameSize},
+		    {"taa_scaled_output", "stretched to the output", velocity, With(v, fsr3), TaaScaledOutput},
+		    {"taa_exposure", "the TAA's exposure applied", roots, With(r, fsr3), TaaExposure},
+		    {"taa_exposure_scaled_output", "exposure and stretching", roots, With(r, fsr3), TaaExposureScaledOutput},
+		    {"taa_guides", "with frame generation", roots, With(r, With(fsr3, guides)), TaaGuides},
+		    {"taa_compute_ring", "on a compute ring", roots, With(r, fsr3), TaaComputeRing},
+		    {"taa_refused", "frames that are not what the profile says", roots, With(r, fsr3), TaaRefused},
+		    {"taa_later_pass", "the result written by a later pass, view depth", later, With(l, fsr3), TaaLaterPass},
+		    {"taa_calibrating", "a TAA still being measured", table, With(t, With(fsr3, {"KYTY_UPSCALER_CALIBRATION=/nowhere/none.json"})), TaaCalibrating},
+
+		    {"composite", "the TAA replaced by a copy, the upscaler at the composite", table, With(planned, fsr4), Composite},
+		    {"composite_hdr", "the same in HDR", table, With(planned, fsr3), CompositeHdr},
+		    {"composite_variant", "SDR, then HDR", table, With(planned, fsr3), CompositeVariant},
+		    {"composite_unread", "guest memory that cannot be read for a while", table, With(planned, fsr3), CompositeUnread},
+		    {"composite_guides", "with frame generation", table, With(planned, With(fsr3, guides)), CompositeGuides},
+		    {"composite_hdr_guides", "HDR with frame generation", table, With(planned, With(fsr3, guides)), CompositeHdrGuides},
+		    {"composite_output_1440", "the helper's picture at 1440 lines", table, With(planned, With(fsr3, at_1440)), CompositeOneFrame},
+		    {"composite_no_early_guides", "depth and motion not copied at the TAA: refused", table, With(planned, With(fsr3, {"KYTY_HLX_EARLY_GUIDES=0"})),
+		     CompositeOneFrame},
+		    {"composite_late_guides", "the same where it is allowed: copied at the composite", table,
+		     With(planned, With(fsr3, {"KYTY_HLX_EARLY_GUIDES=0", "KYTY_PPSA38500_TEMPORAL=0"})), CompositeOneFrame},
+		    {"composite_loose_inputs", "no mask, no camera, looser checks", table, With(planned, With(fsr3, {"KYTY_PPSA38500_TEMPORAL=0"})), CompositeOneFrame},
+		    {"composite_keep_taa", "the game's TAA always kept", table, With(planned, With(fsr3, {"KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1"})), CompositeOneFrame},
+		    {"composite_keep_taa_flag", "the game's own flag keeps its TAA", table, With(planned, fsr3), CompositeKeepFlag},
+		    {"composite_keep_taa_pass", "a pass that needs the game's TAA", table, With(planned, With(fsr3, {"KYTY_UPSCALER_KEEP_TAA_HASHES=1"})),
+		     CompositeKeepPass},
+		    {"composite_glints", "both filters against bright points", table, With(planned, With(fsr3, {"KYTY_HLX_GLINT_RANK=2", "KYTY_HLX_DESPECKLE=2"})),
+		     CompositeOneFrame},
+		    {"composite_raw_scene", "no filter", table, With(planned, With(fsr3, {"KYTY_HLX_DESPECKLE=0"})), CompositeOneFrame},
+		    {"composite_refused", "scenes that are not what the profile says", table, With(planned, fsr3), CompositeRefused},
+		    {"composite_follows", "another render size while the game runs", table, With(planned, fsr3), CompositeFollows},
+		    {"composite_other_size", "a render size the route never takes", table, With(planned, fsr3), CompositeOtherSize},
+		    {"composite_roots", "a composite read through a root of pointers", roots, With(r, With(fsr3, {"KYTY_UPSCALER_RR_COMPOSITE=1"})), CompositeRoots},
+		    {"composite_two_sizes", "the render size follows the display mode", roots, With(r, With(fsr3, {"KYTY_UPSCALER_RR_COMPOSITE=1"})), CompositeTwoSizes},
+
+		    {"raster", "a TAA that is a draw", draw, With(d, fsr3), Raster},
+		    {"raster_output_1440", "an output of 1440 lines, stretched", draw,
+		     With(d, With(With(chosen, at_1440), {"KYTY_RENDER_PRESET_PATCH=@profiles/PPSA21564-render-quality.json"})), RasterOneFrame},
+		    {"raster_guides", "with frame generation", draw, With(d, With(fsr3, guides)), RasterOneFrame},
+
+		    {"ui_free_scene", "a picture without UI from the composite's scene", roots, With(r, guides), UiFreeScene},
+		    {"ui_free_display", "from the display", table, With(t, guides), UiFreeDisplay},
+		    {"ui_free_replay", "from the composite drawn with an empty UI", draw, With(d, guides), UiFreeReplay},
+		    {"ui_free_hdr", "in HDR, where the UI comes before the last pass", table, With(t, guides), UiFreeHdr},
+
+		    {"stop_frame", "a stop waits for a frame in flight", own_fsr3, chosen, StopWaitsForFrame},
+		    {"stop_reader", "a stop waits until the output has been read", table, With(packets, fsr3), StopWaitsForReader, true},
+		    {"stop_early_copies", "a stop waits for copies without a gate", table, With(planned, fsr3), StopWaitsForEarlyCopies},
+
+		    {"probe", "the inputs copied out", own_fsr3, {"KYTY_NATIVE_UPSCALER=probe"}, TestMode},
+		    {"roundtrip", "the output copied out and back", own_fsr3, {"KYTY_NATIVE_UPSCALER=roundtrip"}, TestMode},
+		    {"passthrough", "the colour written as the output", own_fsr3, {"KYTY_NATIVE_UPSCALER=passthrough"}, TestMode},
+		};
+	}();
+	return cases;
+}
+
+// ---- One case in this process ----
+[[noreturn]] void RunCase(const Case& c, int out) {
+	g_title_id = c.title.id;
+	g_app_ver  = c.title.version;
+	g_pro_mode = c.pro_mode;
+	Line("%s: %s", c.name, c.what);
+	Line("title %s %s%s", c.title.id, c.title.version, g_pro_mode ? ", Pro mode" : "");
+	for (const auto& e: c.env) Line("  %s", e.c_str());
+	MakeWorld();
+	c.run();
+	for (size_t at = 0; (at = g_text.find(KYTY_GOLDEN_PROFILES, at)) != std::string::npos;) g_text.replace(at, std::strlen(KYTY_GOLDEN_PROFILES), "@profiles");
+	for (size_t at = 0; at < g_text.size();) {
+		const ssize_t n = ::write(out, g_text.data() + at, g_text.size() - at);
+		if (n <= 0) Die("the text cannot be written: %s", std::strerror(errno));
+		at += static_cast<size_t>(n);
+	}
+	std::_Exit(0);
+}
+
+// ---- All cases, each in its own process ----
+std::string ReadAll(int fd) {
+	std::string text;
+	char        b[65536];
+	for (ssize_t n; (n = ::pread(fd, b, sizeof(b), static_cast<off_t>(text.size()))) > 0;) text.append(b, static_cast<size_t>(n));
+	return text;
+}
+bool Spawn(const Case& c, std::string* text, std::string* said) {
+	const int         out = ::memfd_create("text", 0), err = ::memfd_create("said", 0);
+	const std::string number = std::to_string(out);
+	Env               env    = c.env;
+	for (auto& e: env) {
+		if (const size_t at = e.find("@profiles"); at != std::string::npos) e.replace(at, 9, KYTY_GOLDEN_PROFILES);
+	}
+	if (const char* path = std::getenv("LD_LIBRARY_PATH")) env.push_back(std::string("LD_LIBRARY_PATH=") + path);
+	std::vector<char*> argv, envp;
+	for (const char* a: {"picture_golden_tests", "--child", c.name, number.c_str()}) argv.push_back(const_cast<char*>(a));
+	for (auto& e: env) envp.push_back(e.data());
+	argv.push_back(nullptr);
+	envp.push_back(nullptr);
+	std::fflush(stdout);
+	const pid_t pid = ::fork();
+	if (pid == 0) {
+		::dup2(err, STDOUT_FILENO);
+		::dup2(err, STDERR_FILENO);
+		::alarm(60);
+		::execve("/proc/self/exe", argv.data(), envp.data());
+		std::_Exit(127);
+	}
+	int status = -1;
+	while (pid > 0 && ::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+	*text = ReadAll(out);
+	*said = ReadAll(err);
+	::close(out);
+	::close(err);
+	if (pid > 0 && WIFSIGNALED(status)) *said += "\nended by signal " + std::to_string(WTERMSIG(status)) + (WTERMSIG(status) == SIGALRM ? " (60 s)" : "") + "\n";
+	return pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+std::vector<std::string> Lines(const std::string& text) {
+	std::vector<std::string> v;
+	std::istringstream       in(text);
+	for (std::string l; std::getline(in, l);) v.push_back(l);
+	return v;
+}
+// The lines that differ, each group under the step it is in.
+void PrintDifference(const std::string& stored, const std::string& now) {
+	const auto a = Lines(stored), b = Lines(now);
+	size_t     from = 0, ae = a.size(), be = b.size();
+	while (from < ae && from < be && a[from] == b[from]) from++;
+	while (ae > from && be > from && a[ae - 1] == b[be - 1]) ae--, be--;
+	const size_t n = ae - from, m = be - from;
+	// longest common subsequence of what is left (a file has some hundred lines)
+	std::vector<uint32_t> len((n + 1) * (m + 1), 0);
+	auto                  at = [&](size_t i, size_t j) -> uint32_t& { return len[i * (m + 1) + j]; };
+	for (size_t i = n; i-- > 0;) {
+		for (size_t j = m; j-- > 0;) at(i, j) = a[from + i] == b[from + j] ? at(i + 1, j + 1) + 1 : std::max(at(i + 1, j), at(i, j + 1));
+	}
+	std::string step = "(before the first step)", told;
+	auto        look = [&](const std::string& line) {
+		if (!line.empty() && line[0] == '[') step = line;
+	};
+	for (size_t i = 0; i < from; i++) look(a[i]);
+	unsigned shown = 0, differ = 0;
+	auto     print = [&](char sign, const std::string& line) {
+		differ++;
+		if (shown >= 60) return;
+		if (told != step) std::printf("    %s\n", step.c_str());
+		told = step;
+		shown++;
+		std::printf("    %c %s\n", sign, line.substr(0, 400).c_str());
+	};
+	for (size_t i = 0, j = 0; i < n || j < m;) {
+		if (i < n && j < m && a[from + i] == b[from + j]) {
+			look(a[from + i]);
+			i++, j++;
+		} else if (i < n && (j == m || at(i + 1, j) >= at(i, j + 1))) {
+			print('-', a[from + i++]);
+		} else {
+			print('+', b[from + j++]);
+		}
+	}
+	if (differ > shown) std::printf("    ... and %u more lines\n", differ - shown);
+}
+
+int RunAll(const std::vector<std::string>& wanted, bool write) {
+	namespace fs = std::filesystem;
+	const fs::path  folder = KYTY_GOLDEN_DIR;
+	unsigned        ran = 0, failed = 0;
+	std::error_code ec;
+	if (write) fs::create_directories(folder, ec);
+	for (const auto& w: wanted) {
+		if (std::none_of(Cases().begin(), Cases().end(), [&](const Case& c) { return w == c.name; })) {
+			std::printf("no case %s (--list)\n", w.c_str());
+			return 2;
+		}
+	}
+	for (const auto& c: Cases()) {
+		if (!wanted.empty() && std::find(wanted.begin(), wanted.end(), c.name) == wanted.end()) continue;
+		ran++;
+		const fs::path file = folder / (std::string(c.name) + ".txt");
+		std::string    text, said;
+		if (!Spawn(c, &text, &said)) {
+			failed++;
+			std::printf("FAILED %s: the case did not end\n%s\n", c.name, said.substr(said.size() > 6000 ? said.size() - 6000 : 0).c_str());
+			continue;
+		}
+		if (write) {
+			std::ofstream out(file, std::ios::binary);
+			out << text;
+			out.close();
+			if (!out) {
+				failed++;
+				std::printf("FAILED %s: %s cannot be written\n", c.name, file.c_str());
+			}
+			continue;
+		}
+		std::ifstream in(file, std::ios::binary);
+		if (!in.is_open()) {
+			failed++;
+			std::printf("FAILED %s: no %s (--write makes it)\n", c.name, file.c_str());
+			continue;
+		}
+		const std::string stored((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		if (stored != text) {
+			failed++;
+			std::printf("FAILED %s (%s): - %s, + now\n", c.name, c.what, file.c_str());
+			PrintDifference(stored, text);
+		}
+	}
+	if (wanted.empty()) { // a file nothing is compared with
+		for (const auto& e: fs::directory_iterator(folder, ec)) {
+			const std::string stem = e.path().stem().string();
+			if (std::none_of(Cases().begin(), Cases().end(), [&](const Case& c) { return stem == c.name; })) {
+				failed++;
+				std::printf("FAILED %s: no such case\n", e.path().c_str());
+			}
+		}
+	}
+	std::printf("PictureGoldenTests: %u cases %s, %u failed\n", ran, write ? "written" : "compared", failed);
+	return failed == 0 ? 0 : 1;
+}
+} // namespace
+
+int main(int argc, char** argv) {
+	std::vector<std::string> args(argv + 1, argv + argc), wanted;
+	if (args.size() == 3 && args[0] == "--child") {
+		for (const auto& c: Cases()) {
+			if (args[1] == c.name) RunCase(c, std::atoi(args[2].c_str()));
+		}
+		std::_Exit(4);
+	}
+	bool write = false;
+	for (const auto& a: args) {
+		if (a == "--list") {
+			for (const auto& c: Cases()) std::printf("%-28s %s\n", c.name, c.what);
+			return 0;
+		}
+		if (a == "--write") {
+			write = true;
+		} else {
+			wanted.push_back(a);
+		}
+	}
+	const int answer = RunAll(wanted, write);
+	std::fflush(stdout);
+	std::_Exit(answer);
+}
