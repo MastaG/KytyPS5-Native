@@ -34,7 +34,7 @@ public:
 	[[nodiscard]] std::pair<uint64_t, uint64_t> Range() { return m_ledger.Range(); }
 	[[nodiscard]] uint32_t Epoch() const { return m_epoch; } // a write already told need not be told again while this stays the same
 	[[nodiscard]] bool     Again() const { return m_again.n != 0; } // this part may be translated a second time: Dispatch wants every one
-	[[nodiscard]] bool     CutWaits() const { return m_from_scan && m_cut_at < m_notes; } // the scan's draws are not all placed: CutAt, for a draw
+	[[nodiscard]] bool     CutWaits() const { return m_from_scan && m_cut_at < m_notes; } // what the scan saw is not all placed: CutAt, for a draw or a copy
 	[[nodiscard]] bool     CutAt(uint64_t va) const { return m_cut_at != m_note_at || (m_note_at < m_notes && m_note[m_note_at].va == va); }
 	[[nodiscard]] bool     CutTaken() const { return m_cut_at < m_note_at; } // the packet walked now is one of them: Draw
 	[[nodiscard]] bool     SpanHolds(uint64_t va, uint64_t bytes) const {
@@ -58,10 +58,11 @@ public:
 	void Lost();
 
 	// RECORD, a buffer that runs as written (native path). The scan sees its draws before the translator sees the packets around them, and
-	// with the registers the CP has there (the translator's copy lacks some): the scan's draws are kept, and counted where the translator
+	// with the registers the CP has there (the translator's copy lacks some): the scan's draws and copies are kept, and counted where the translator
 	// lays the stretch of memory that holds them, or walks them itself.
 	void ScanBegins() { m_notes = m_note_at = m_cut_at = 0; }
 	void ScanDraw(uint64_t va, uint32_t run, const uint64_t* targets); // SafeForms::TargetWatch::draw
+	void ScanCopy(uint64_t va, uint32_t run, uint64_t lo, uint64_t hi); // ... and copy
 	void RunsAsWritten() { m_from_scan = m_ran_as_written = true; }    // the next part does
 	void Span(uint64_t va, uint64_t bytes);                            // this stretch runs here
 	void Cut(uint64_t va);                                             // the translator walks the packet that was here
@@ -85,7 +86,7 @@ private:
 		std::atomic<uint64_t> request {0}, base {0};
 	};
 	struct Note {
-		uint64_t va = 0, target = 0;
+		uint64_t va = 0, target = 0, bytes = 1; // (of a draw into a target: its base)
 		uint32_t run = 0;
 	};
 	struct Opened {

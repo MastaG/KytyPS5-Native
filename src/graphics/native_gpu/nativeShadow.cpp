@@ -2640,6 +2640,7 @@ public:
 				watch->draw    = [](uint64_t va, uint32_t run, const uint64_t(&targets)[8]) {
 					Picture::LedgerRecord(LedgerCall::Scan)->ScanDraw(va, run, targets);
 				};
+				watch->copy = [](uint64_t va, uint32_t run, uint64_t lo, uint64_t hi) { Picture::LedgerRecord(LedgerCall::Scan)->ScanCopy(va, run, lo, hi); };
 			}
 			std::apply([&](uint64_t from, uint64_t to) { watch->Begin(from, to); }, Picture::LedgerShadow().Range());
 			Picture::LedgerShadow().ScanBegins();

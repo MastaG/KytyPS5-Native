@@ -177,6 +177,21 @@ PICTURE_TEST(LedgerUnseenWriterAfterADraw) { // What a wrong answer looks like: 
 	Check(b.Counts(3).find("\"before_call\":1,") != std::string::npos, "not the flip of the newest frame");
 }
 
+PICTURE_TEST(LedgerScanCopies) { // What the CP copies in a stretch that runs as written: in its place between the calls, into every buffer it touches.
+	Beside b;
+	b.s->ScanBegins();
+	b.s->ScanCopy(0x104, 0, A - 0x10, A + 0x10), b.s->ScanCopy(0x204, 0, B, B + 4), b.s->ScanCopy(0x208, 0, 0x7000000, 0x7000100);
+	b.s->RunsAsWritten();
+	b.s->Reserve(Ctx(1), 1, A), b.s->Reserve(Ctx(2), 2, B);
+	b.s->Call(true), b.s->Named(1), b.s->Span(0x100, 0x100), b.s->Flip(Ctx(1));
+	b.s->Call(true), b.s->Named(2);
+	b.s->Cut(0x204), b.s->Draw(nullptr); // (the translator walks this one)
+	b.s->Flip(Ctx(2)), b.s->End(true);
+	Check(!b.Show(1, A, 1) && !b.Show(2, B, 2), "each to its call");
+	const std::string c = b.Counts(2);
+	Check(c.find("\"agree\":2") != std::string::npos && c.find("\"scan_unplaced\":0") != std::string::npos, "all placed");
+}
+
 PICTURE_TEST(LedgerPartTwice) { // A part that is refused and translated again: once. A command buffer submitted a second time: not another flip.
 	Beside b;
 	b.s->Reserve(Ctx(1), 1, A);

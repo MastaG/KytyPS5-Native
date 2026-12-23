@@ -1089,7 +1089,15 @@ private:
 					}
 				}
 				break;
+			case kDmaData:
+				if (const uint32_t dst = n >= 6u ? (b[0] >> 20u) & 3u : 1u; (dst == 0u || dst == 3u) && (b[5] & (1u << 27u)) == 0u) {
+					t.Copy(va, Addr(b[3], b[4]), b[5] & 0x3ffffffu);
+				}
+				break;
 			case kWriteData: // to context registers: the translator's SETs of them
+				if (const uint32_t dst = n >= 4u ? (b[0] >> 8u) & 0xfu : 0u; dst == 1u || dst == 2u || dst == 5u) {
+					t.Copy(va, Addr(b[1], b[2]) & ~3ull, 4ull * (((b[0] >> 16u) & 1u) != 0u ? 1u : n - 3u));
+				}
 				if (n >= 4u && ((b[0] >> 8u) & 0xfu) == 0u && b[2] == 0u && b[1] >= 0xa000u && b[1] < 0xb000u) {
 					for (uint32_t i = 0; i + 3u < n; i++) {
 						t.Set(b[1] - 0xa000u + (((b[0] >> 16u) & 1u) != 0u ? 0u : i), b[3 + i]);

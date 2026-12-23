@@ -54,7 +54,7 @@ void FrameLedgerShadow::Named(uint64_t id) {
 void FrameLedgerShadow::Draw(const uint64_t* targets) {
 	Settle();
 	if (m_from_scan) {
-		for (; m_cut_at < m_note_at; m_cut_at++) (void)m_ledger.Write(m_note[m_cut_at].target);
+		for (; m_cut_at < m_note_at; m_cut_at++) (void)m_ledger.Write(m_note[m_cut_at].target, m_note[m_cut_at].bytes);
 		return;
 	}
 	for (int i = 0; i < 8; i++) {
@@ -98,8 +98,16 @@ void FrameLedgerShadow::ScanDraw(uint64_t va, uint32_t run, const uint64_t* targ
 			m_missed.fetch_add(1, std::memory_order_relaxed);
 			continue;
 		}
-		m_note[m_notes++] = {va, targets[i], run};
+		m_note[m_notes++] = {va, targets[i], 1, run};
 	}
+}
+void FrameLedgerShadow::ScanCopy(uint64_t va, uint32_t run, uint64_t lo, uint64_t hi) {
+	if (!m_ledger.Covers(lo, hi - lo)) return;
+	if (m_notes == m_note.size()) {
+		m_missed.fetch_add(1, std::memory_order_relaxed);
+		return;
+	}
+	m_note[m_notes++] = {va, lo, hi - lo, run};
 }
 // The scan walks the packets in the order the ring runs them, so the next draw kept is in this stretch or in a later one. A stretch that is
 // called twice is in the list twice, each time with a run of its own.
@@ -109,7 +117,7 @@ void FrameLedgerShadow::Span(uint64_t va, uint64_t bytes) {
 	for (; m_note_at < m_notes; m_note_at++) {
 		const Note& n = m_note[m_note_at];
 		if (n.run != m_note[first].run || n.va < va || n.va - va >= bytes) break;
-		(void)m_ledger.Write(n.target);
+		(void)m_ledger.Write(n.target, n.bytes);
 	}
 	m_cut_at = m_note_at;
 }
