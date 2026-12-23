@@ -8,6 +8,7 @@
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/frameGenPresenter.h"
+#include "graphics/presentation/window/handedQueue.h"
 
 #include <algorithm>
 #include <array>
@@ -595,6 +596,61 @@ void EachPaceSettingHolds() {
 	CHECK(std::abs(midway.generated.most - midway.generated.least - 0.002) < 0.0005 && std::abs(midway.real.most - midway.real.least - 0.006) < 0.0005); // (what cannot be known is what the next one takes)
 }
 
+// ---- KYTY_PRESENT_SIG's lines: the pictures in the order and with the time they were handed over, whenever they were drawn ----
+void NotedWhenHandedOver() {
+	HandedQueue<char>  q;
+	uint64_t           done = 0; // the GPU has finished all submissions up to this one
+	std::string        lines, dropped;
+	std::vector<double> times;
+	const auto         collect = [&] {
+		q.Collect([&](uint64_t tick) { return tick <= done; },
+		          [&](char what, uint64_t serial, double time) {
+			          CHECK(serial == static_cast<uint64_t>(what - 'a' + 1));
+			          lines += what;
+			          times.push_back(time);
+		          },
+		          [&](char what) { dropped += what; });
+	};
+	g_case = "NotedWhenHandedOver";
+	CHECK(!q.Knows(1));
+	q.Drawn(2, 'b'); // a generated picture, handed over, and its real frame (an older number) drawn ahead
+	q.Submitted(10);
+	q.Handed(2, 5.0);
+	q.Handed(2, 5.001); // (shown once more: it keeps its time)
+	q.Drawn(1, 'a');
+	q.Submitted(11);
+	CHECK(q.Knows(1) && q.Knows(2) && !q.Knows(3));
+	collect();
+	CHECK(lines.empty()); // on the GPU still
+	done = 11;
+	collect();
+	CHECK(lines == "b" && q.Knows(2)); // the real frame waits for its time; the one on screen may be drawn again
+	q.Handed(1, 5.016);
+	collect();
+	CHECK(lines == "ba" && times == (std::vector<double> {5.0, 5.016}) && !q.Knows(2) && q.Knows(1));
+	q.Handed(1, 5.02); // shown once more: no line
+	q.Drawn(3, 'c');   // drawn ahead for a flip that is never shown
+	q.Submitted(12);
+	q.Drawn(4, 'd');
+	q.Submitted(13);
+	q.Handed(4, 5.05);
+	q.Handed(9, 5.06); // one that was not noted
+	done = 12;
+	collect();
+	CHECK(dropped == "c" && lines == "ba");
+	done = 13;
+	collect();
+	CHECK(lines == "bad" && times.back() == 5.05);
+	q.Drawn(5, 'e'); // handed over before it is known to be submitted: not written
+	q.Handed(5, 6.0);
+	done = ~uint64_t {0};
+	collect();
+	CHECK(lines == "bad");
+	q.Submitted(14);
+	collect();
+	CHECK(lines == "bade");
+}
+
 // ---- The lines of every 5 seconds tell the one from the other ----
 void EvennessIsTold() {
 	const std::string path = std::filesystem::temp_directory_path() / ("kyty-told-" + std::to_string(::getpid()));
@@ -858,6 +914,7 @@ int main() {
 	GivenUpFrameTakesItsTime();
 	RealFrameMidwayWithVrr();
 	EachPaceSettingHolds();
+	NotedWhenHandedOver();
 	EvennessIsTold();
 	GameOfAnyRateWithVrr();
 	FixedRefreshStays();
