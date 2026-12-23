@@ -38,6 +38,7 @@ struct World {
 	Grant        made; // the presenter's generator
 	bool         works = true, gpu_flips = true;
 	int          starts = 0;
+	void (*meanwhile)(World&) = nullptr; // what another thread does while the memory is read, once
 	Stage        stage;
 
 	explicit World(bool guard = true)
@@ -69,6 +70,7 @@ struct World {
 	}
 	Memory::SystemMemory Reads() {
 		memory_reads++;
+		if (meanwhile != nullptr) std::exchange(meanwhile, nullptr)(*this);
 		return {.available = std::max(0L, free - Taken()), .stall = stall, .gpu = 5000, .gpu_limit = 14336};
 	}
 	void Told() {
@@ -194,6 +196,22 @@ PICTURE_TEST(StagePauseGivesEverythingBack) { // PPSA26344, 2026-12-23: 28 MiB w
 	CHECK(w.Is(State::Running) && w.kfd.created == 2 && w.starts == 2 && number == 2 && fd >= 0 && close(fd) == 0 && w.notices == 1);
 }
 
+PICTURE_TEST(StageWaitsForThePresenter) { // the generator has the buffer imported: freeing it here would give nothing back
+	World w;
+	w.Choose(kFsr3);
+	w.Look(2);
+	w.stage.Choose({});
+	for (int i = 0; i < 10; i++) { // the game goes on, the presenter does not flip
+		for (int k = 0; k < 15; k++) w.stage.FlipPassed();
+		g_now += 0.25;
+		w.stage.Turn();
+	}
+	CHECK(w.kfd.freed == 0 && w.stage.Holds());
+	w.Choose({});
+	w.Look(1);
+	CHECK(w.kfd.freed == 1 && w.HasNothing());
+}
+
 PICTURE_TEST(StageWaitsForWrittenCommands) { // a picture without HUD that no set stands for: the GPU has made it before its frame's flip
 	World w;
 	w.Choose(kFsr3);
@@ -291,6 +309,7 @@ PICTURE_TEST(StageOfACalibration) { // it reads the same planes itself, with or 
 	w.Look(2);
 	CHECK(w.Is(State::Running) && w.kfd.created == 1 && w.stage.GuidesFor(kOutput));
 	w.Choose(kFsr3);
+	CHECK(w.stage.GuidesFor(kOutput)); // (at once: not a frame of it is missed)
 	w.Look(4);
 	CHECK(w.stage.GuidesFor(kOutput) && w.kfd.freed == 0 && w.made.choice.maker == Maker::None); // the calibration goes on
 	w.facts.measuring = false;
@@ -353,7 +372,9 @@ PICTURE_TEST(StageTroubleThatPasses) { // one frame in a format it does not take
 		w.Look(2);
 	}
 	CHECK(w.Is(State::Running) && w.starts == 1 && w.notices == 0);
-	w.works = false;
+	w.works = false; // a menu, without generated pictures: what passed is over
+	w.Look(20);
+	CHECK(w.Is(State::Running));
 	w.stage.Broke("it can't use this game's picture format");
 	w.stage.Works(); // its images are made anew
 	w.Look(20);
@@ -386,6 +407,34 @@ PICTURE_TEST(StageOtherChoices) {
 	w.Choose(kRuntime);
 	w.Look(2);
 	CHECK(w.Is(State::Refused, Why::Memory));
+}
+
+PICTURE_TEST(StageChoiceDuringAnAnswer) { // the answer is about the choice it was asked for
+	World w;
+	w.meanwhile = [](World& o) { o.Choose({}); };
+	w.Choose(kFsr3);
+	w.Look();
+	CHECK(w.memory_reads == 1 && w.Is(State::Off) && !w.stage.Runs() && w.HasNothing() && w.told.empty());
+	w.free      = 100;
+	w.meanwhile = [](World& o) { o.Choose(kProgram); };
+	w.Choose(kFsr3);
+	w.Look();
+	CHECK(w.Is(State::Waiting) && w.told.empty()); // not refused: that has not been asked yet
+}
+
+PICTURE_TEST(StageCountsTimeNotTurns) { // whatever wakes the thread, the five seconds of calm are five seconds
+	World w;
+	w.free = 200;
+	w.Choose(kFsr3);
+	w.Look();
+	w.free = 5000;
+	for (int i = 0; i < 49; i++) {
+		for (int k = 0; k < 10; k++) w.stage.Turn();
+		g_now += 0.1;
+	}
+	CHECK(w.Is(State::Refused, Why::Settling));
+	w.Look(4);
+	CHECK(w.stage.Runs());
 }
 
 PICTURE_TEST(StageBufferTheGpuMayStillWrite) { // commands were given up: nobody knows whether they run, so the buffer is never freed, but used again

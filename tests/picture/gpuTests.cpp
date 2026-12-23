@@ -148,7 +148,7 @@ PICTURE_TEST(GpuLateBufferIsNotFreedInUse) { // threads that write to it, one th
 			}
 		});
 	}
-	for (int round = 0; round < 300; round++) {
+	for (int round = 0; round < 20000; round++) {
 		CHECK(late.Make(4096));
 		std::this_thread::yield();
 		late.Close();

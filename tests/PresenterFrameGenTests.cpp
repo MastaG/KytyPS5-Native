@@ -51,7 +51,7 @@ struct World {
 	Grant    grant; // the stage's, as the presenter may read it
 	uint32_t grants     = 0;
 	int      generators = 0, made = 0, refuse = 0 /* percent of the frames a generator refuses */;
-	bool     held = false;
+	bool     held = false, revoked = false; // revoked: the grant ends between being read and a generator being made
 	std::set<int> sets; // the guides that somebody has
 	int           next_set = 0, resets = 0;
 	uint64_t      last_boundary = 0; // of the last pair a generator got
@@ -101,7 +101,7 @@ bool         FrameGenRuns() { return g.grant.choice.maker != Maker::None; }
 Grant        FgAllowed() { return g.grant; }
 bool         FgHold(const Grant& grant) {
 	CHECK(!g.held && g.generators == 0); // the one before is gone, all of it
-	return g.held = grant == g.grant;
+	return g.held = grant == g.grant && !g.revoked;
 }
 void FgLetGo() {
 	CHECK(g.held && g.generators == 0);
@@ -381,6 +381,14 @@ void GrantThatEnds() {
 			(void)side.framegen.Vblank();
 		}
 		CHECK(g.made == 2 && (!choice.dynamic || g.resets == resets + 1));
+		g.Allow(choice);
+		g.revoked = true; // taken back while the presenter was about to make another: it makes none
+		for (int i = 0; i < 4; i++) {
+			g.now += 1.0 / 30;
+			side.Flip(side.NewFrame());
+			(void)side.framegen.Vblank();
+		}
+		CHECK(g.made == 2 && g.generators == 0 && !g.held);
 		g.Allow({});
 		side.Clear();
 	}
